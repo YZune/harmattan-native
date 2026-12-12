@@ -4,19 +4,21 @@
 
 这是面向 **OnePlus 6T（fajita）** 的临时启动实验。手机从 RAM 运行适配 SDM845 的 64 位 Linux 内核，直接执行诺基亚 N9 固件中的 32 位 ARM 程序。安装在手机里的系统无需参与。构建、启动和验证均不运行 QEMU。
 
+[增强版指南](hardware.zh-CN.md)介绍「6T 设置」、Adreno 缩放、扬声器及新增配对字段。**真机启动已禁用 Wi-Fi 版。** 自动和手动开启基带后都曾出现 Qualcomm CrashDump Mode。另有只做过主机测试的 USB 以太网实验版。单镜像与双文件 RAM 演练的适用范围见[独立启动 ROM 方案](rom.zh-CN.md)。下文命令构建基础版。
+
 ## 使用范围
 
 - 原版 Home 有应用、任务和事件三页。左右滑动切页，点图标打开应用，点任务卡恢复窗口。可用的程序为计算器、备忘、时钟和日历。首次打开日历时选择离线使用。
 - 原版 Home 的启动按钮有约 5 秒的超时。刚启动就关闭应用时，等图标文字恢复后再点。机上测试用窗口、进程号和计算器像素区分恢复与重新启动。X11 可以复用窗口编号。
 - 在应用内从左右边缘向内滑过屏幕宽度的三分之一返回桌面。键盘显示时，从**键盘边缘**快速向内横滑切换英语和简体拼音，从键盘上方的侧边滑回桌面。从顶部向下滑过内容高度的三分之一，请求当前应用自行关闭。未保存的内容由应用处理。
-- 交互版接受单指触控，界面时限约两分钟。界面出现后短按并松开电源键可请求提前结束。系统会尝试返回 fastboot。备忘、日历、设置和输入历史只存在于本次 RAM 会话。
-- 时间取自发送镜像前的一次主机 UTC 采样，使用上海时区，含传输和启动延迟。内核电量计通过 ContextKit 提供实时读数。状态栏使用原版 sysuid 和本地唤醒计时服务。未移植基带、联网、相机、音频、持久存储、系统休眠或完整的后台服务。没有验证闹钟唤醒、同步及其余应用。
+- 交互版接受单指触控。基础版每轮约两分钟，增强版可设置为 120 至 1800 秒。界面出现后短按并松开电源键可请求提前结束。系统会尝试返回 fastboot。备忘、日历、设置和输入历史只存在于本次 RAM 会话。
+- 时间取自发送镜像前的一次主机 UTC 采样，使用上海时区，含传输和启动延迟。内核电量计通过 ContextKit 提供实时读数。状态栏使用原版 sysuid 和本地唤醒计时服务。未移植通话、相机、持久存储、系统休眠或完整的后台服务。没有验证闹钟唤醒、同步及其余应用。
 
 ## 工作原理
 
 [构建程序](build.py) 核对原始文件摘要，用 debugfs 只读提取程序、动态库、语言包、字体和主题，生成包含新 PID 1 的 initramfs。内核、设备树和驱动均来自锁定的 postmarketOS 软件包。Nokia ARM32 使用原版 glibc 和 Qt 4，AArch64 辅助程序使用 musl。桌面和应用以 UID 1000 运行。临时根目录和用户目录均在内存中，不挂载手机存储分区。
 
-手机上的 Xvfb 提供本地 X11 显示。[显示桥](bridge.c) 读取 480 × 854 画面，等比放大至 1080 × 1922，在 1080 × 2340 面板上居中，并读回帧缓冲逐行比较。窗口管理使用 XComposite、XShape、ICCCM 和部分 EWMH 协议。它支持原版任务卡及键盘遮罩，尚未运行诺基亚 mcompositor 或 GPU 加速。触屏使用 Linux type B 触点槽，Home 另有 [Qt 4 单点触控转换](touch-context.cpp)。应用启动器只接受选定的原版桌面和 D-Bus 调用。
+手机上的 Xvfb 提供本地 X11 显示。[显示桥](bridge.c) 读取 480 × 854 画面，等比放大至 1080 × 1922，在 1080 × 2340 面板上居中，并读回帧缓冲逐行比较。窗口管理使用 XComposite、XShape、ICCCM 和部分 EWMH 协议。它支持原版任务卡及键盘遮罩。Qt 4 使用软件光栅化，未运行诺基亚 mcompositor。增强版使用 Adreno 计算着色器加速最终画面的缩放。触屏使用 Linux type B 触点槽，Home 另有 [Qt 4 单点触控转换](touch-context.cpp)。应用启动器只接受选定的原版桌面和 D-Bus 调用。
 
 ## 实体屏幕
 
@@ -34,7 +36,7 @@
 
 按[原始介质说明](../../docs/guest-inputs.zh-CN.md)准备固件和 Qt SDK 安装包。这里只将安装包当作压缩文件读取。设置 `LZO_LIBRARY` 和 `APK_SOURCE`，分别指向本机 LZO 动态库和本地软件包目录。`collect_packages.py` 不带参数时列出文件名与 SHA-256，支持按镜像目录结构、原始 APK 文件名或输入锁中的缓存名收集文件。使用锁定的 Alpine 和 postmarketOS 版本，缺少精确输入时停止。所有输出目录都应为新目录。
 
-复现已验证配置时，为这台手机设置固定的私有 `PANEL_USB_ID`，格式为 `HT6` 后接十个大写十六进制字符，与构建编号分开。[屏幕状态回传](panel_report.h)通过单向 USB 串口发送启动过程、电量、显示驱动状态、筛选后的内核信息和触摸计数。此版本接受真人操作，不包含自动点击、截图或备忘数据库提取。
+复现已验证配置时，为这台手机设置固定的私有 `PANEL_USB_ID`，格式为 `HT6` 后接十个大写十六进制字符，与构建编号分开。基础版的[屏幕状态回传](panel_report.h)通过单向 USB 串口发送启动过程、电量、显示驱动状态、筛选后的内核信息和触摸计数。此版本接受真人操作，不包含自动点击、截图或备忘数据库提取。
 
 构建 AMS641RW 版本时，按[输入锁](inputs.json)指定的地址和摘要，准备 SDM845 源码归档和 v6.19 面板驱动单文件，将本地路径分别设为 `SDM_SOURCE`、`PANEL_SOURCE`。`GNUMAKE` 指向 GNU Make 4.4.1 可执行文件，`NATIVE_SDK` 指向包含 `llvm/bin` 和 `sysroot` 的 SDK 目录。[build_panel.py](build_panel.py) 面向 macOS arm64，使用 Apple Clang 21.0.0 与 OpenHarmony 原生 LLVM 15.0.4 工具链。它从锁定的内核读出 IKCONFIG 配置，由 SDK Clang 生成内置符号导出表，Apple Clang 准备并编译外部模块。只有通过摘要比对的两个模块会进入内存镜像。Kbuild 需要数 GiB 本地临时空间。更换工具链可能导致摘要变化。
 
@@ -85,7 +87,7 @@ python3 -B -m unittest discover -s ports/fajita/tests -p 'test_*.py' -v
 python3 -B ports/fajita/tests/run_windows.py --sanitizers
 ```
 
-第二项另需 Xvfb、pkg-config 和 X11、Xtst、Xcomposite、Xext 开发文件。测试在独立本地显示上使用合成窗口，不接触手机。
+第二项另需 Xvfb、pkg-config 和 X11、Xtst、Xcomposite、XDamage、Xext 开发文件。测试在独立本地显示上使用合成窗口，不接触手机。
 
 自动诊断使用另一个新目录，省略面板模块和 `--ams641rw`、`--panel-state`，再将构建参数 `--panel-usb` 换成 `--diagnostic-usb`，沿用同一个 USB 标识，另加 `--shell-views` 和 `--app-cycle`。诊断版会自动输入测试文字并通过独立串口回传画面和日志。只应使用无个人数据的隔离环境。macOS 上 `receiver.py BUILD --out CAPTURE` 只接收数据，`verify.py BUILD --capture CAPTURE` 核对相同编号、原版进程与 UID、画面、输入路由及备忘数据库。诊断版本不交给交互启动器。
 

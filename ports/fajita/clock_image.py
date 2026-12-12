@@ -18,6 +18,7 @@ def stamp(data, utc):
 
 
 def prepare(build, meta, out):
+    require(meta.get('mode') != 'standalone', 'standalone clock uses the local UI')
     require(meta.get('system_ui'), 'clock sample requires a System UI build')
     data = (build/'boot.img').read_bytes()
     require(sha(data) == meta['sha256'], 'image changed')

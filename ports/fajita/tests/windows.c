@@ -13,6 +13,7 @@
 #include "../touch.h"
 #define IPC_DIR "."
 #define WITH_ORGANISER
+#define WITH_HARDWARE
 #include "../windows.h"
 
 static Display *client;
@@ -104,12 +105,19 @@ static void verify_buttons(int expected, Window w, int x, int y) {
 }
 int main(int argc, char **argv) {
     assert(argc == 2 && argv[1][0] == ':' && strlen(argv[1]) >= 2);
+    assert(XInitThreads());
     d = XOpenDisplay(argv[1]);
     client = XOpenDisplay(argv[1]);
     assert(d && client && DisplayWidth(d, 0) == WIDTH && DisplayHeight(d, 0) == HEIGHT);
     root = DefaultRootWindow(d);
     XSetErrorHandler(xerror);
     assert(stacking_init());
+    assert(start_damage());
+    assert(need_frame(0, 1));
+    XSync(d, False);
+    assert(!need_frame(80, 0) && idle_skips == 1);
+    assert(need_frame(1300, 0));
+    XSync(d, False);
     Atom type;
     int format;
     unsigned long n, left;
@@ -121,6 +129,28 @@ int main(int argc, char **argv) {
     XFree(features);
     Window home = make_window("meegotouchhome", WIDTH, HEIGHT, 0x102030);
     assert(front == DESKTOP && !can_leave());
+    XSync(d, False);
+    assert(need_frame(1450, 0));
+    XSync(d, False);
+    assert(!need_frame(1500, 0));
+    XClearArea(client, home, 5, 8, 32, 32, False);
+    XSync(client, False);
+    XSync(d, False);
+    assert(need_frame(1550, 0) && display_reads == 4);
+    assert(need_frame(1600, 1));
+    int shared = attach_surface(getuid());
+    for (int i = 0; i < 8; ++i) {
+        XImage *image = desktop_image();
+        assert(image && XGetPixel(image, 239, 417) == 0x102030);
+        XPutPixel(image, 239, 417, 0xff7722);
+        release_image(image);
+    }
+    assert(!shared || shared_frames == 8);
+    printf("Shared surface reads %d\n", shared_frames);
+    detach_surface();
+    XImage *copy = desktop_image();
+    assert(copy && XGetPixel(copy, 239, 417) == 0x102030);
+    release_image(copy);
     Window auxiliary = make_window("meegotouchhome", 160, 480, 0x362436);
     XMoveWindow(client, auxiliary, 320, 0);
     XSync(client, False);
@@ -186,6 +216,64 @@ int main(int argc, char **argv) {
     XSync(client, False);
     inspect();
     assert(pixel(38, 122) == 0x113355 && pixel(38, 550) == 0x443311);
+    /* Exercise the blank transition and a keyboard with a split candidate
+     * bar as it maps above the settings page. Do not retain stale bounds. */
+    Window settings_editor = make_window("fajita-settings", WIDTH, HEIGHT, 0x214365);
+    assert(front == SETTINGS_APP);
+#ifdef KEYBOARD_STRESS
+    const int steps = 2048;
+#else
+    const int steps = 48;
+#endif
+    int shared_before = shared_frames, shared_expected = 0;
+    for (int step = 0; step < steps; ++step) {
+        /* Alternate capture paths. Servers without MIT-SHM must keep
+         * working, and changing the local copy cannot affect the server. */
+        if (step % 32 == 0) {
+            detach_surface();
+            if (step % 64 == 0)
+                assert(attach_surface(getuid()) == shared);
+        }
+        XShapeCombineRectangles(client, panel, ShapeInput, 0, 0, NULL, 0, ShapeSet, Unsorted);
+        XSync(client, False);
+        inspect();
+        assert(pixel(50, 600) == 0x214365);
+        int top = 360 + (step * 23) % 257;
+        XRectangle areas[] = {{0, top, 192, 45}, {276, top, WIDTH - 276, 45},
+                              {0, top+45, WIDTH, HEIGHT - top - 45}};
+        XShapeCombineRectangles(client, panel, ShapeInput, 0, 0, areas, 3, ShapeSet, Unsorted);
+        XSync(client, False);
+        inspect();
+        assert(pixel(50, top+4) == 0x443311 && pixel(211, top+4) == 0x214365);
+        assert(pixel(200, 700) == 0x443311 && pixel(200, top-1) == 0x214365);
+        check_focus(settings_editor);
+        if (step % 3 == 0) {
+            XUnmapWindow(client, panel);
+            XSync(client, False);
+            inspect();
+            assert(!keyboard);
+            XMapWindow(client, panel);
+            XSync(client, False);
+            inspect();
+            assert(keyboard == panel && pixel(51, 700) == 0x443311);
+        }
+        assert(need_frame(2000+step*25, 0));
+        shared_expected += shared && step % 64 < 32;
+        XImage *full = desktop_image();
+        assert(full && (XGetPixel(full, 200, 700) & 0xffffff) == 0x443311);
+        assert((XGetPixel(full, 211, top+4) & 0xffffff) == 0x214365);
+        XPutPixel(full, 211, top+4, 0xffff00);
+        release_image(full);
+        assert(pixel(211, top+4) == 0x214365);
+    }
+    detach_surface();
+    assert(shared_frames - shared_before == shared_expected);
+    printf("Keyboard transitions %d shared %d ordinary %d\n", steps, shared_expected, steps - shared_expected);
+    XDestroyWindow(client, settings_editor);
+    XShapeCombineRectangles(client, panel, ShapeInput, 0, 0, &keyboard_area, 1, ShapeSet, Unsorted);
+    XSync(client, False);
+    inspect();
+    assert(front == NOTES && pixel(38, 122) == 0x113355 && pixel(38, 550) == 0x443311);
     sample(panel_x(163), panel_y(575), 1);
     sample(panel_x(163), panel_y(575), 0);
     verify_buttons(1, panel, 163, 575);
@@ -339,6 +427,14 @@ int main(int argc, char **argv) {
     check_clients(stack_atom, (Window[]){calendar, time_app, notes, calc, home}, 5);
     check_hidden_pixmap(time_app, 0x445566);
     check_hidden_pixmap(calendar, 0x13579b);
+    Window settings = make_window("Fajita-settings", WIDTH, HEIGHT, 0x103050);
+    assert(front == SETTINGS_APP && can_leave());
+    sample(1, 940, 1);
+    sample(790, 940, 1);
+    sample(790, 940, 0);
+    assert(front == DESKTOP && returning == 8);
+    check_hidden_pixmap(settings, 0x103050);
+    XDestroyWindow(client, settings);
     XDestroyWindow(client, calendar);
     XDestroyWindow(client, time_app);
     XDestroyWindow(client, notes);
@@ -347,6 +443,7 @@ int main(int argc, char **argv) {
     inspect();
     assert(!win[NOTES] && !win[CALC] && front == DESKTOP && !errors);
     check_clients(clients_atom, (Window[]){home}, 1);
+    stop_damage();
     XCloseDisplay(client);
     XCloseDisplay(d);
     puts("PASS real X11 input, edges, focus, EWMH lists, hidden pixmaps, popup and WM_DELETE");

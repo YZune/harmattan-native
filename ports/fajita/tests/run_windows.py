@@ -21,12 +21,14 @@ def main():
     ap.add_argument('--xkbdir', type=Path)
     ap.add_argument('--library-dir', type=Path, help='non-system X11 library directory for this test')
     ap.add_argument('--sanitizers', action='store_true')
+    ap.add_argument('--keyboard-stress', action='store_true',
+                    help='exercise 2048 keyboard transitions with shared and ordinary reads')
     args = ap.parse_args()
     if not args.xvfb:
         ap.error('Xvfb required')
     cc = os.environ.get('CC', 'cc')
     pkgconfig = subprocess.check_output(['pkg-config', '--cflags', '--libs',
-                                         'xtst', 'xcomposite', 'xext', 'x11'], text=True)
+                                         'xtst', 'xcomposite', 'xdamage', 'xext', 'x11'], text=True)
     src = Path(__file__).resolve().with_name('windows.c')
     os.umask(0o077)
     env = os.environ.copy()
@@ -38,6 +40,8 @@ def main():
         root = Path(work)
         exe = root/'windows'
         options = ['-fsanitize=address,undefined'] if args.sanitizers else []
+        if args.keyboard_stress:
+            options.append('-DKEYBOARD_STRESS=1')
         subprocess.run([cc, '-std=gnu11', '-Wall', '-Wextra', '-Werror', *options, src,
                         *shlex.split(pkgconfig), '-o', exe], check=True)
         auth = root/'auth'
@@ -61,8 +65,11 @@ def main():
                 number = os.read(read_number, 64).strip()
                 if not number.isdigit() or p.poll() is not None:
                     raise RuntimeError('private Xvfb did not start')
-                subprocess.run([exe, ':'+number.decode('ascii')], env=env, cwd=work, timeout=12,
-                               check=True)
+                subprocess.run([exe, ':'+number.decode('ascii')], env=env, cwd=work,
+                               timeout=180 if args.keyboard_stress else 12, check=True)
+            except subprocess.CalledProcessError:
+                print('Private X server status', p.poll(), flush=True)
+                raise
             finally:
                 os.close(read_number)
                 if p.poll() is None:

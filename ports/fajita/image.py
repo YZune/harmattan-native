@@ -148,6 +148,29 @@ def check_dtb(dtb):
             'not a fajita DTB')
 
 
+def change_property(dtb, prop, old, new):
+    """Change just one pinned property. Do not reserialize the entire tree."""
+    check_dtb(dtb)
+    require(dtb.count(old) == 1, 'not a unique DTB value')
+    p = dtb.index(old)
+    op, size, key = struct.unpack_from('>III', dtb, p-12)
+    header = list(struct.unpack_from('>10I', dtb))
+    names = header[3]
+    require(op == 3 and size == len(old) and dtb.startswith(prop+b'\0', names+key)
+            and header[1] == names + header[8] and header[2]+header[9] == names
+            and header[2] < p < names-len(old), 'unexpected DTB property')
+    end = (p+len(old)+3) & ~3
+    require(not any(dtb[p+len(old):end]), 'nonzero binding padding')
+    replacement = new + bytes(-len(new) % 4)
+    delta = len(replacement) - (end-p)
+    for i in (1, 3, 9):  # totalsize, off_dt_strings and size_dt_struct
+        header[i] += delta
+    result = (struct.pack('>10I', *header) + dtb[40:p-8] + struct.pack('>I', len(new)) +
+              dtb[p-4:p] + replacement + dtb[end:])
+    check_dtb(result)
+    return result
+
+
 def boot_id(kernel, ramdisk):
     d = hashlib.sha1()
     for item in (kernel, ramdisk, b''):

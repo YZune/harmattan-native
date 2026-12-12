@@ -125,7 +125,7 @@ class Retail:
                 tree.link(link, '/'+name)
         tree.link('usr/share/meegotouch/icu', '/usr/share/mlocale/icu')
 
-    def programs(self, keyboard, system_ui=False, organiser=False):
+    def programs(self, keyboard, system_ui=False, organiser=False, *, clock=False):
         for path in ('/bin/busybox', '/usr/bin/qdbus', '/usr/bin/meegotouchhome',
                      '/usr/bin/calc', '/usr/bin/notes', '/usr/bin/mservicemapper',
                      '/usr/lib/gconf2/gconfd-2',
@@ -147,9 +147,10 @@ class Retail:
                 self.include(path, executable=True)
         if system_ui:
             self.include('/usr/bin/sysuid', executable=True)
+        if clock or organiser:
+            self.include('/usr/bin/clock', executable=True)
         if organiser:
-            for path in ('/usr/bin/organiser', '/usr/bin/clock',
-                         '/usr/lib/maemo-meegotouch-services/libcom.nokia.Calendar.so'):
+            for path in ('/usr/bin/organiser', '/usr/lib/maemo-meegotouch-services/libcom.nokia.Calendar.so'):
                 self.include(path, executable=True)
 
     def chinese(self):
@@ -166,7 +167,7 @@ class Retail:
         for name in ('libcontextprovider.so.0','libcontextsubscriber.so.0'):
             self.include('/usr/lib/'+name, 'lib/'+name, True)
 
-    def resources(self, keyboard, system_ui=False, organiser=False):
+    def resources(self, keyboard, system_ui=False, organiser=False, *, clock=False):
         modules = {'calc', 'notes', 'meegotouchhome', 'liborganiser', 'libcolorpicker',
                    'libdatepicker2', 'libtimepicker', 'organiser', 'locale', 'constants.ini',
                    'images.cache', 'icons.cache', 'ids.txt', 'font-preloading.conf'}
@@ -181,22 +182,27 @@ class Retail:
             self.subtree('/usr/share/themes/blanco/meegotouch/images/meegotouch-status-menu')
             self.subtree('/usr/share/l10n/meegotouch', lambda n: re.fullmatch(
                 r'(notification|clock|volume|status)(_en(_US)?)?\.qm', n))
+        if clock or organiser:
+            modules.update(('clock', 'libclockwidgets', 'libclockalarm'))
+            self.include('/usr/share/gconf/schemas/clock.schemas')
         if organiser:
-            modules.update(('clock', 'libclockwidgets', 'libclockalarm', 'liblocationpicker',
-                            'libcalendarsettings', 'synchronization'))
+            modules.update(('liblocationpicker', 'libcalendarsettings', 'synchronization'))
             self.subtree('/usr/share/themes/blanco/meegotouch/images/accounts-ui',
                          lambda s: s.startswith('meegotouch-accounts-') and 'background' in s)
             self.subtree('/usr/share/themes/blanco/meegotouch/images/synchronization-ui')
             self.include('/usr/lib/maemo-meegotouch-services/com.nokia.Calendar.xml')
-            self.include('/usr/share/gconf/schemas/clock.schemas')
-            for app in ('clock', 'calendar'):
+        if clock or organiser:
+            apps = ('clock', 'calendar') if organiser else ('clock',)
+            for app in apps:
                 self.include('/usr/share/applications/'+app+'.desktop')
                 self.include('/usr/share/dbus-1/services/com.nokia.'+app+'.service')
                 self.subtree('/usr/share/themes/blanco/meegotouch/images/'+app)
-            self.subtree('/usr/share/themes/blanco/meegotouch/images/splash',
-                         lambda s: s.startswith(('meegotouch-clock-', 'meegotouch-calendar-')))
-            self.subtree('/usr/share/themes/blanco/meegotouch/icons', lambda s: s.startswith((
-                'icon-l-calendar', 'icon-l-clock', 'icon-s-calendar', 'icon-m-clock', 'icon-m-alarm')))
+            splashes = tuple('meegotouch-'+app+'-' for app in apps)
+            icons = ('icon-l-clock', 'icon-m-clock', 'icon-m-alarm')
+            if organiser:
+                icons += ('icon-l-calendar', 'icon-s-calendar')
+            self.subtree('/usr/share/themes/blanco/meegotouch/images/splash', lambda s: s.startswith(splashes))
+            self.subtree('/usr/share/themes/blanco/meegotouch/icons', lambda s: s.startswith(icons))
         for theme in ('base', 'blanco'):
             root = '/usr/share/themes/'+theme
             self.include(root+'/index.theme')
@@ -206,7 +212,7 @@ class Retail:
         self.subtree(blanco+'images', lambda s: s in ('calc', 'backgrounds', 'notes', 'meegotouch-home',
                                                      'empty-state-background', 'datepicker'))
         accents = {'basement', 'color2', 'color19'}
-        if organiser:
+        if clock or organiser:
             accents.add('color14')
         self.subtree(blanco+'images/theme', lambda s: s in accents)
         self.subtree(blanco+'images/splash', lambda s: s.startswith(('meegotouch-notes-',
@@ -233,7 +239,7 @@ class Retail:
         for base in ('schemas', 'desktop', 'schemas/desktop'):
             self.include('/etc/gconf/gconf.xml.defaults/'+base+'/%gconf.xml')
         self.subtree('/etc/gconf/gconf.xml.defaults/schemas/desktop/meego')
-        if organiser:
+        if clock or organiser:
             self.include('/etc/gconf/gconf.xml.defaults/schemas/apps/%gconf.xml')
             self.subtree('/etc/gconf/gconf.xml.defaults/schemas/apps/clock')
         self.subtree('/usr/share/fonts/nokia/Nokia Pure/Proportional', lambda s: s.endswith('.ttf'))

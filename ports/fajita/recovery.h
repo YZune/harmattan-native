@@ -3,8 +3,19 @@
  * requests a fresh DCS transfer, even when the old property was nonzero. */
 #define BACKLIGHT "/sys/class/backlight/ae94000.dsi.0"
 
+#ifdef WITH_HARDWARE
+#include "brightness.h"
+#endif
+
 static int set_brightness(const char *level) {
-    if ((strcmp(level, "480") && strcmp(level, "512")) || !is_fajita_panel() ||
+#ifdef WITH_HARDWARE
+    if (strcmp(level, "480") && !known_level(level))
+        return ENODEV;
+#else
+    if (strcmp(level, "480") && strcmp(level, "512"))
+        return ENODEV;
+#endif
+    if (!is_fajita_panel() ||
         !display_active() || !field_is(BACKLIGHT "/max_brightness", "1023") ||
         !field_is(BACKLIGHT "/bl_power", "0"))
         return ENODEV;

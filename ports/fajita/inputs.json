@@ -41,6 +41,22 @@
       "contextprovider/context/property.h": "546986c86c7743269c7923518830b9de6aea8e042e493eaaa6151ed4d28c872e",
       "contextsubscriber/contextproperty.h": "0045d9aef056a661e63156b50eb1412a0b8aa4c2b174a7898484bf2bcea3c17b",
       "c++/4.4.1/arm-linux-gnueabi/bits/c++config.h": "4c2ce0209bd01951d2a32034f40a5fc775ba9775eec6d8bf86fc869b069facd0"
+    },
+    "hardware_headers": {
+      "asm-generic/errno-base.h": "889fe661e86321cf161164f95d9c860f44e01982f1e848375ff7b4de35aa7a93",
+      "asm-generic/errno.h": "fe595906921dec1d98df2c03bfb8a6bac5d1be8c23fc09916afe316a31fb2dde",
+      "asm-generic/param.h": "f0e6d334735ca400ec6233e1885d51b015500339cd0a58775a050451e1c22875",
+      "asm/errno.h": "01b88550e268c045778d808f9e7a4c7d86dd374418fee3c23a48db49a23095da",
+      "asm/param.h": "2432739808f5ce7858db0a48b9b5540a1185bd9a9471cbe9b49bb9a47e8d13f8",
+      "asm/socket.h": "bae395b38d7a056533df14f8525c273d6615c801d0cdf7649fbef9edf3a41c41",
+      "asm/sockios.h": "f40058659848fbda6fe5e0777038216ee5341cf10154b0766cc6eaaf0a6d20b0",
+      "bits/socket.h": "0d9f98158bdc01e8dd3e7a0d3d0ed56c3cb2fd637484576811df54087172b329",
+      "linux/errno.h": "82bc33bfed10fa403be199530119f859e27dbef92c4337361838aa599af62194",
+      "linux/param.h": "633173c5ae0a10bbe640570d681eeaacb0529a1b2bc127f18db1e1ab6bcb1a00",
+      "qt4/QtGui/qlineedit.h": "27328ea0fefb345706c02d23f006a579c83f17413025319d18c5c4e631ee5833",
+      "qt4/QtGui/qpainter.h": "1b82704f7b820ba33608ac085307afbfdc18e25b6615774e43be94c1687c472e",
+      "sys/socket.h": "1933af280b045c887fb72f1288a47000d93a06e779a54d8e27aa1a7155c7198e",
+      "sys/un.h": "526b9c4ca16e253bbbcad7905ab179d7eeb753b798a8c513847354d5628ab917"
     }
   },
   "modules": {
@@ -230,6 +246,644 @@
     "xorgproto.apk": {
       "source": "alpine/v3.23/main/aarch64/xorgproto-2024.1-r0.apk",
       "sha256": "8d53e4b89f3067a4d24f7645127b100a4d46a567eccb82428fe5256c17316b0d"
+    }
+  },
+  "hardware": {
+    "test_dtb_sha256": "5c0a4124e2cd14cba5326183719512becfda058b8f15949302e71d03b0776acb",
+    "packages": {
+      "busybox.apk": {
+        "source": "alpine/v3.23/main/aarch64/busybox-1.37.0-r31.apk",
+        "sha256": "9bb7137e44588e72c42c8e2d013b940b0a6148fad06f17d1b22c5069ec689db4"
+      },
+      "c-ares.apk": {
+        "source": "alpine/v3.23/main/aarch64/c-ares-1.34.9-r0.apk",
+        "sha256": "2af302c4a232fff2abeb56ec9f16edabdb06f0e5f8d040d6e466e91f1c473d00"
+      },
+      "ca-certificates-bundle.apk": {
+        "source": "alpine/v3.23/main/aarch64/ca-certificates-bundle-20261020-r0.apk",
+        "sha256": "bdf6033710a251d8239f63236eacf40c84afdf8f7b25bb58d69a2c75202350e7"
+      },
+      "curl-dev.apk": {
+        "source": "alpine/v3.23/main/aarch64/curl-dev-8.23.0-r0.apk",
+        "sha256": "e34c30d0f193c577fc3f75a89053c08cb8bc9e2975190b926fdfd3e726458e89"
+      },
+      "dbus-libs.apk": {
+        "source": "alpine/v3.23/main/aarch64/dbus-libs-1.16.6-r0.apk",
+        "sha256": "f5c4603aa0316086a85e5ae3466d0bf7e6d547766acbd7a1355af074af7a5be2"
+      },
+      "eudev-libs.apk": {
+        "source": "alpine/v3.23/main/aarch64/eudev-libs-3.2.14-r6.apk",
+        "sha256": "163dee026e19892dc87528f4a8dfc75f8d736c039064c501dc1334c572ee9082"
+      },
+      "firmware-oneplus-sdm845.apk": {
+        "source": "postmarketOS/v25.12/aarch64/firmware-oneplus-sdm845-10-r2.apk",
+        "sha256": "af332890e594619c611ddada30eb8f0b4de25e0ae63857e3d347849747a98d9f"
+      },
+      "firmware-qcom-adreno-a630.apk": {
+        "source": "postmarketOS/v25.12/aarch64/firmware-qcom-adreno-a630-20241110-r0.apk",
+        "sha256": "8208aba826c4768998d6f9c1abb5aa0a1ecee343a736826ca0f66d0e5643bd80"
+      },
+      "lame-libs.apk": {
+        "source": "alpine/v3.23/main/aarch64/lame-libs-3.100-r5.apk",
+        "sha256": "d3750275875e83ac8374d64885af0753e7edc4529bb7d7161c2cc262d8ee419b"
+      },
+      "libasyncns.apk": {
+        "source": "alpine/v3.23/community/aarch64/libasyncns-0.8-r4.apk",
+        "sha256": "9df23f4a236124bf4938af7900b1df3a1fb3b430d82fbe4264b944608af0460c"
+      },
+      "libcap2.apk": {
+        "source": "alpine/v3.23/main/aarch64/libcap2-2.78-r0.apk",
+        "sha256": "b92145d3ceaf2ba81106241e2939eafc7aacb9c32590e4b1be37171fd2f61112"
+      },
+      "libcrypto3.apk": {
+        "source": "alpine/v3.23/main/aarch64/libcrypto3-3.5.10-r0.apk",
+        "sha256": "233e91c5384879545d29a74188591e6e8022936715703ca5bbb39035ef821650"
+      },
+      "libcurl.apk": {
+        "source": "alpine/v3.23/main/aarch64/libcurl-8.23.0-r0.apk",
+        "sha256": "a7cf7d0813d3a96f2cb65fbf873e8a8661866a843f2b7769b629024d9e5809bc"
+      },
+      "libffi.apk": {
+        "source": "alpine/v3.23/main/aarch64/libffi-3.8.3-r0.apk",
+        "sha256": "989abaa6f097726b6165949a7ee40828bb55d01bf4a701f72bcc7c0d2a356a53"
+      },
+      "libflac.apk": {
+        "source": "alpine/v3.23/main/aarch64/libflac-1.4.3-r2.apk",
+        "sha256": "a68412ee71df8c03f18b46afd9c4bcac6291ee7edf5ae786e5997d070d95d6ea"
+      },
+      "libgcc.apk": {
+        "source": "alpine/v3.23/main/aarch64/libgcc-15.2.0-r2.apk",
+        "sha256": "eaaafda78fde1c904e1741680ddea91649f051e29a343152c8a4327605704b0f"
+      },
+      "libgomp.apk": {
+        "source": "alpine/v3.23/main/aarch64/libgomp-15.2.0-r2.apk",
+        "sha256": "d2989f9476a67085442d916c1e55ebe213e269f3221225b3285585f3e47a33af"
+      },
+      "libidn2.apk": {
+        "source": "alpine/v3.23/main/aarch64/libidn2-2.3.8-r0.apk",
+        "sha256": "71db3591a2cb251aae463b966f9731c9ecae3bff4dccea552e0033002b92fd75"
+      },
+      "libintl.apk": {
+        "source": "alpine/v3.23/main/aarch64/libintl-0.24.1-r1.apk",
+        "sha256": "291a89bbb0e511e9875ff7aa9d6d07dc9a2fec8bf94c2a686d1a9153b8c58903"
+      },
+      "libltdl.apk": {
+        "source": "alpine/v3.23/main/aarch64/libltdl-2.5.4-r2.apk",
+        "sha256": "b27062095febb09b6becf613e666402c32e35106141aa51e95e499f045cf7abf"
+      },
+      "libnl3.apk": {
+        "source": "alpine/v3.23/main/aarch64/libnl3-3.11.0-r0.apk",
+        "sha256": "47bf42b751721d62447978b5486d1b675a56dbbe0e07b9bb66036eb3287323f7"
+      },
+      "libogg.apk": {
+        "source": "alpine/v3.23/main/aarch64/libogg-1.3.6-r0.apk",
+        "sha256": "7c075055b7fc4280ecd26d120f6e84a40785c180af3697295c0d317e380e3c7a"
+      },
+      "libpsl.apk": {
+        "source": "alpine/v3.23/main/aarch64/libpsl-0.21.5-r3.apk",
+        "sha256": "3078398181f0955da453826965a9e184494e4d9dfd22391e28d72f7561a0ca2b"
+      },
+      "libpulse.apk": {
+        "source": "alpine/v3.23/community/aarch64/libpulse-17.0-r5.apk",
+        "sha256": "e057c9da96a516e1c891a6a2081e726c2dddd436c6522af903b381f149649eb8"
+      },
+      "libsndfile.apk": {
+        "source": "alpine/v3.23/main/aarch64/libsndfile-1.2.2-r2.apk",
+        "sha256": "38e8ca3c591500d030d78e3a03d1132a14eff6443132eca35fac858533b6d02e"
+      },
+      "libssl3.apk": {
+        "source": "alpine/v3.23/main/aarch64/libssl3-3.5.10-r0.apk",
+        "sha256": "ff7acc47c314b825b88f64b9dcbb79fa59d679bca04a27bb311412adb9b0863b"
+      },
+      "libstdc++.apk": {
+        "source": "alpine/v3.23/main/aarch64/libstdc++-15.2.0-r2.apk",
+        "sha256": "10d72e25f6fcc0f3d9fdd801c9bdaed81d6e836aa2b65b63f25d2d97f860a7d1"
+      },
+      "libunistring.apk": {
+        "source": "alpine/v3.23/main/aarch64/libunistring-1.4.1-r0.apk",
+        "sha256": "03f26b1c897ad74af51b475d5f6cebad50efe90e4d42a0c38ffcb37859077481"
+      },
+      "libvorbis.apk": {
+        "source": "alpine/v3.23/main/aarch64/libvorbis-1.3.7-r2.apk",
+        "sha256": "4884c5170e290d01e648381781130ca428e1e04238781fbe7d77d71853a12b2b"
+      },
+      "libxdamage.apk": {
+        "source": "alpine/v3.23/main/aarch64/libxdamage-1.1.6-r5.apk",
+        "sha256": "e80502b1b5cc1040077fbe99848af7b51658351ec16374f1a88d09f66c23e800"
+      },
+      "libxdamage-dev.apk": {
+        "source": "alpine/v3.23/main/aarch64/libxdamage-dev-1.1.6-r5.apk",
+        "sha256": "e00b5a0d271ebc7863d7c7677740e9ca065b87dd4d6f6474cc6fa594e8bb88d7"
+      },
+      "libxml2.apk": {
+        "source": "alpine/v3.23/main/aarch64/libxml2-2.13.9-r2.apk",
+        "sha256": "f21b68c3f42e80886c16777fd9b7a83ddff96ea6c31a60db90f3c52f4936766d"
+      },
+      "libxml2-dev.apk": {
+        "source": "alpine/v3.23/main/aarch64/libxml2-dev-2.13.9-r2.apk",
+        "sha256": "76ced434c62555b301a998e6ac90dbb1d3ddab8c46aaa19d2f26701ac04812dd"
+      },
+      "linux-firmware-ath10k.apk": {
+        "source": "alpine/v3.23/main/aarch64/linux-firmware-ath10k-20251125-r1.apk",
+        "sha256": "6e59e52d31cd5f6d6cffbd619c9cada17731bccc42917a27996575a48865e75d"
+      },
+      "mesa-vulkan-freedreno.apk": {
+        "source": "alpine/v3.23/main/aarch64/mesa-vulkan-freedreno-25.2.7-r1.apk",
+        "sha256": "c6afea9a52e3a2df8c8a46e2b2b9d3c1ef981a7f54c71d5b37bc803b5a02580e"
+      },
+      "mpg123-dev.apk": {
+        "source": "alpine/v3.23/main/aarch64/mpg123-dev-1.33.3-r0.apk",
+        "sha256": "dcc9384e3cdfbf9503ddae9df445514659aa632da05e170abbe49a0f86c0ce6f"
+      },
+      "mpg123-libs.apk": {
+        "source": "alpine/v3.23/main/aarch64/mpg123-libs-1.33.3-r0.apk",
+        "sha256": "5e25a629550cb8239f94a3ccdc57c314908ec62c00d774f90f8730327d3c41bc"
+      },
+      "nghttp2-libs.apk": {
+        "source": "alpine/v3.23/main/aarch64/nghttp2-libs-1.69.0-r0.apk",
+        "sha256": "2e17aa1d7d4a37b2d029210d239b8b2e4ac40748d9a8c8912a6b607011034fd1"
+      },
+      "opus.apk": {
+        "source": "alpine/v3.23/main/aarch64/opus-1.5.2-r1.apk",
+        "sha256": "755820af1c649f03cbee0a54238e0ce787d7941a436cd9222d110eb7a600cd11"
+      },
+      "orc.apk": {
+        "source": "alpine/v3.23/main/aarch64/orc-0.4.41-r0.apk",
+        "sha256": "247593bcc01a6847ec2a588e684fbf589690ce16f99141a37cea1f00a1ae687f"
+      },
+      "pcsc-lite-libs.apk": {
+        "source": "alpine/v3.23/main/aarch64/pcsc-lite-libs-2.4.0-r1.apk",
+        "sha256": "8b436b649abc801ff52c943d5248e1e4085599193c3340a458ff32417325bab4"
+      },
+      "pd-mapper.apk": {
+        "source": "postmarketOS/v25.12/aarch64/pd-mapper-1.0-r1.apk",
+        "sha256": "166dac033cba48aec852c6b950d185d76b79196da8d606ebb88627684c6f8bce"
+      },
+      "pulseaudio.apk": {
+        "source": "alpine/v3.23/community/aarch64/pulseaudio-17.0-r5.apk",
+        "sha256": "6221d85a88dd3c60aeba5cb8f84903db2aaa685769d907e2712885178f32e751"
+      },
+      "pulseaudio-dev.apk": {
+        "source": "alpine/v3.23/community/aarch64/pulseaudio-dev-17.0-r5.apk",
+        "sha256": "b95a0dd85d8ceff4fefb55d453adce9b9e954a1104d7d3acdb17785e821127cb"
+      },
+      "qrtr-libs.apk": {
+        "source": "alpine/v3.23/community/aarch64/qrtr-libs-1.1-r0.apk",
+        "sha256": "88e29335fee6dee53c2b1a2b101516c00e452109b599c469b40a1434fc916b32"
+      },
+      "rmtfs.apk": {
+        "source": "postmarketOS/v25.12/aarch64/rmtfs-1.1.1-r2.apk",
+        "sha256": "068fab32623dac7ff6f04118fced7ef22a453693bfaffcb6b5e141d2697bcdf5"
+      },
+      "soxr.apk": {
+        "source": "alpine/v3.23/community/aarch64/soxr-0.1.3-r7.apk",
+        "sha256": "3e64c5cb7c43b9f3ae0e577d5e3542d772d89e18c0e740f616e0e978f5cbd2d0"
+      },
+      "speexdsp.apk": {
+        "source": "alpine/v3.23/main/aarch64/speexdsp-1.2.1-r2.apk",
+        "sha256": "5993ab0e01e125ea0c183096d07012f0e1e6571d1321c41a554aa4750f121c77"
+      },
+      "spirv-tools.apk": {
+        "source": "alpine/v3.23/main/aarch64/spirv-tools-1.4.321.0-r1.apk",
+        "sha256": "6bcbe672ebccb7b38d64ad4d7f038b2de7253bfa39e0690aa67c0ac64c9b5451"
+      },
+      "tdb-libs.apk": {
+        "source": "alpine/v3.23/main/aarch64/tdb-libs-1.4.14-r0.apk",
+        "sha256": "c57443a97c877af254bdc8edbeefe23b1d55ed41746690656cc6ac448c14cf9b"
+      },
+      "tinyalsa-dev.apk": {
+        "source": "alpine/v3.23/community/aarch64/tinyalsa-dev-2.0.0-r2.apk",
+        "sha256": "9cce4ed46ee44839137f99325976697a4bd6030f75a0557798fe98d8e1152b76"
+      },
+      "tinyalsa-libs.apk": {
+        "source": "alpine/v3.23/community/aarch64/tinyalsa-libs-2.0.0-r2.apk",
+        "sha256": "8331a9ce5446e278ce57067b9f2c53a89eeb1bf8ec8a79340c4a14f31d801e85"
+      },
+      "tqftpserv.apk": {
+        "source": "postmarketOS/v25.12/aarch64/tqftpserv-1.1-r0.apk",
+        "sha256": "34adb0ddc07059eaa22e52d41462c1c9fd403b60e38a482cee320a774302b18b"
+      },
+      "vulkan-headers.apk": {
+        "source": "alpine/v3.23/main/aarch64/vulkan-headers-1.4.321.0-r0.apk",
+        "sha256": "6aa73d84310585aa8f7212318f06ee3b4e7b517a8f4323a09f6b3fac0eab486b"
+      },
+      "wayland-libs-client.apk": {
+        "source": "alpine/v3.23/main/aarch64/wayland-libs-client-1.24.0-r0.apk",
+        "sha256": "47634dcc2befcae378f9f60681d2af1864db85e57f65e11a3557a43f77911073"
+      },
+      "wireless-regdb.apk": {
+        "source": "alpine/v3.23/main/aarch64/wireless-regdb-2025.07.10-r0.apk",
+        "sha256": "a0a68637e39bebd0ac01f3b398e34bcf212b20a2a62752239649ffb3941c1157"
+      },
+      "wpa_supplicant.apk": {
+        "source": "alpine/v3.23/main/aarch64/wpa_supplicant-2.11-r3.apk",
+        "sha256": "aea1caa2a0bfd07314886ddfeb66d76daddce6af38b0baa17d1718d7596bb558"
+      },
+      "xz-libs.apk": {
+        "source": "alpine/v3.23/main/aarch64/xz-libs-5.8.5-r0.apk",
+        "sha256": "4a14c05e188a22dc9c0c38159109504db1d5bf25155b81741832b411d9d1cfde"
+      },
+      "zlib-dev.apk": {
+        "source": "alpine/v3.23/main/aarch64/zlib-dev-1.4-r0.apk",
+        "sha256": "0a3a7a4f23f1bc853d8aad7ab892e73b9b81f103fa74b53d427966db729ff399"
+      },
+      "zstd-libs.apk": {
+        "source": "alpine/v3.23/main/aarch64/zstd-libs-1.6.0-r1.apk",
+        "sha256": "621c9247644e398fd3d32bba10fbf68c18f05b7941f1d055c4d48311fbfa9673"
+      }
+    },
+    "modules": {
+      "algif_hash.ko": "116ae0598f24a076199051dac554e54b2dc187021916c2c876cc8eabce2ef21a",
+      "ath.ko": "7df9806f0ee1efc8d61c4262f18e420ac9219bf44bcc1da883fee8c5e201522c",
+      "ath10k_core.ko": "c816acd0698ae806135cc286f472e6685dd29d4ee58315be325dfe1466d55118",
+      "ath10k_snoc.ko": "c0cf2dd0da07b6383e9c9d088d41e2a7a6e4c027d4b12a8a8342784f6bbade36",
+      "cfg80211.ko": "f5daefce14e489dd51a7ec2a9de61aa8b9f6a0d270d2e405c32047f04eeb2b63",
+      "gpio-wcd934x.ko": "d26e13bd9044b92e8e49be65e66b0c8b8b6e06ae1078b17c13745c9e15107737",
+      "libarc4.ko": "c8a1726db40953fcf17fc3a226ed81ba8600ac337c398694b712e3ef4b70f190",
+      "lpasscc-sdm845.ko": "d29ed3b387be1239ba064401a383cc611422afb63149299b947e7eb923a81768",
+      "mac80211.ko": "8e8e2c5b09c152f179b0f93fd9bb721d64220bdbde75d43df49a2a3c5bf1dcf0",
+      "q6adm.ko": "c67c8585cc9400d0f875974bcb138be8c9cd1cfed5046e47f4f0bceab24314a5",
+      "q6afe-clocks.ko": "d2eebb1e1237da816c1fc68d64aedae7d8fbb2c5c5d6c73a4caf86702bf03e3d",
+      "q6afe-dai.ko": "75ab5cda93838910b809b88a0e6c589f326585f299bbad4de4ea2a6f43b0d828",
+      "q6afe.ko": "9d19c657cc4c9ce4b485657fc42be6778027e610953ee2fb1c0137e25872f102",
+      "q6asm-dai.ko": "a1ecc3d1531635a6565b206f10746096ce33938d8df97fefedd895a11d9cd3a2",
+      "q6asm.ko": "7c8530181c6bba6601b03f16e4edb94c132f619141780f3987fce1674ad9b498",
+      "q6core.ko": "eb064f960ae825eab79c022a0846709335d7795c999f02e11ec8184b2462d740",
+      "q6cvp.ko": "402758128ef5f9b9c38ed5d5512365dd6b6b5308272ece12e319e790da67d3e5",
+      "q6cvs.ko": "a5afba1050d04466c0b69ae39f43d4197755a3021d5f48ad89f770418edc1572",
+      "q6mvm.ko": "46a66783c336101162fa20aef33294aea16634ff43c7cc349b5b4e5c68d44526",
+      "q6routing.ko": "577d38bb8a017b2aca0f1afcbb89dbceb7cf0e19731fb5beaa913d3da992f584",
+      "q6voice-common.ko": "9ac451da78a8f5ab5cf6ca5cd0e756bf9b84ab844765b7a4b74e39220d0b3169",
+      "q6voice-dai.ko": "71e794342cbd7fc25eddf3de71f2bbaf99b581a28a085af8bb257db968772d96",
+      "q6voice.ko": "c797ae1e97a76a823d763c9776fc1f5d620b666f6563cb1fb0fd2940f434c554",
+      "qcom_common.ko": "b4ae300f43bdd111644df6994f9245859af53720a12bcd1ec3a2be69b78516e7",
+      "qcom_glink_smem.ko": "11f722d84887a3ed4d56f83b58db27b71f7b7f76d0494aa0658de8a7a27c858e",
+      "qcom_pil_info.ko": "344c8c9608200474eb90ebabac1fb47a6916aec5c95691c3088307779bdbd6a1",
+      "qcom_q6v5.ko": "bf0f60337214576311a6a94a461dece09979eb07b1ffaf66b597ddee903f3537",
+      "qcom_q6v5_mss.ko": "fe8a1926314ef5a1dff98fb87b7e5c68bc8129af1b3f59229e7ead43c8a1ac0c",
+      "qcom_q6v5_pas.ko": "7a25d16f575fe4428960f77cbb287312365d17614c6e8844b5070e63aba14bad",
+      "qcom_sysmon.ko": "5e06465cc80186ecbe15b4a2f163f48a3f154810e293da1971c164d86ede0a7a",
+      "qrtr-smd.ko": "37e55a74dd03591af671e874ef9f533f4fbe7fc0b82bf6dc227d21ca9b58c11a",
+      "qrtr.ko": "f6fc8621ace062f5e933c6405be669833d014d0730336d38b07e3e56d7977a43",
+      "regmap-slimbus.ko": "d355c5d708e003a68486bf65a2a939d3f675963178afc9b43afca3cbba5e965e",
+      "reset-qcom-pdc.ko": "0cb87eda1a8c3e6cd410b2740c31f60fcd5cab18206c69f9ceab6601461b5181",
+      "rfkill.ko": "7af9f0406e7ab704aa14184da6cc5b96f4b5533ed930538c51d25c9723f1ead1",
+      "slim-qcom-ngd-ctrl.ko": "e66fc44e28139b401d1ea81b2d6486d7d108522d537a9e50389218f65002258f",
+      "snd-q6dsp-common.ko": "c7e7f3d6972db0d62f48cca245db91474d6d51ad314556436fd07050ae9bf70a",
+      "snd-soc-qcom-common.ko": "3fb009a1a40fea13f76dbbedefbee4fcad3aecfafc59cd9ab1861abcfd95558c",
+      "snd-soc-qcom-sdw.ko": "d8401cf685935740a103f9f477c4b4aab949647106bbf5597170ced064187e8b",
+      "snd-soc-rl6231.ko": "aa3409b3377c9e711fee977229b94f3f113367106cf004c2cef7238ed553e465",
+      "snd-soc-rt5663.ko": "6257c420b3e39bfb173431705f9476527a890594b6574755829ca6d30c122871",
+      "snd-soc-sdm845.ko": "3cb7ca50684fc544dce2fdb042cc773bfc12a5fa98f32515128dd93096a96847",
+      "snd-soc-tfa98xx.ko": "5fb62a09ee51e9b1f72fdc62c10236f10777015630e044c0a703c4fcb6b4f0e1",
+      "snd-soc-wcd-classh.ko": "c38ed149d67a6d2ec25b73b39ec041d4cd20307d48e43bfffc55ebee538ffd30",
+      "snd-soc-wcd-mbhc.ko": "069b6ef5af9d8f80e2da6a10139a10d5962860b9c0e3ad81a91ff6747cecbb0f",
+      "snd-soc-wcd934x.ko": "4df72c228dc3f5c4e2afe29a06fbc92f262873a3d4adb24691c8ab0002f36246",
+      "soundwire-bus.ko": "9e243748e454be094537109d8436031db15158bfb89b236ef45f699681037a0e",
+      "wcd934x.ko": "3bc92a228d0306cbf9fbfef40b5a6713fdd90be8fdd5c09c316dd28c5fbb8f4c"
+    },
+    "lengths": {
+      "modules/ath.ko": 47776,
+      "modules/ath10k_core.ko": 820032,
+      "modules/ath10k_snoc.ko": 84664,
+      "modules/cfg80211.ko": 1500760,
+      "modules/gpio-wcd934x.ko": 10368,
+      "modules/libarc4.ko": 5352,
+      "modules/lpasscc-sdm845.ko": 10488,
+      "modules/mac80211.ko": 1518528,
+      "modules/q6adm.ko": 20688,
+      "modules/q6afe-clocks.ko": 12272,
+      "modules/q6afe-dai.ko": 99128,
+      "modules/q6afe.ko": 29440,
+      "modules/q6asm-dai.ko": 47632,
+      "modules/q6asm.ko": 35064,
+      "modules/q6core.ko": 14176,
+      "modules/q6cvp.ko": 11888,
+      "modules/q6cvs.ko": 7608,
+      "modules/q6mvm.ko": 10944,
+      "modules/q6routing.ko": 658104,
+      "modules/q6voice-common.ko": 14960,
+      "modules/q6voice-dai.ko": 176824,
+      "modules/q6voice.ko": 14288,
+      "modules/qcom_common.ko": 19928,
+      "modules/qcom_glink_smem.ko": 12112,
+      "modules/qcom_pil_info.ko": 8376,
+      "modules/qcom_q6v5.ko": 15064,
+      "modules/qcom_q6v5_mss.ko": 66152,
+      "modules/qcom_q6v5_pas.ko": 63872,
+      "modules/qcom_sysmon.ko": 24824,
+      "modules/qrtr-smd.ko": 9440,
+      "modules/qrtr.ko": 65216,
+      "modules/regmap-slimbus.ko": 6920,
+      "modules/reset-qcom-pdc.ko": 10096,
+      "modules/rfkill.ko": 57952,
+      "modules/slim-qcom-ngd-ctrl.ko": 39712,
+      "modules/snd-q6dsp-common.ko": 55888,
+      "modules/snd-soc-qcom-common.ko": 15816,
+      "modules/snd-soc-qcom-sdw.ko": 8168,
+      "modules/snd-soc-rl6231.ko": 10184,
+      "modules/snd-soc-rt5663.ko": 116840,
+      "modules/snd-soc-sdm845.ko": 21104,
+      "modules/snd-soc-tfa98xx.ko": 361224,
+      "modules/snd-soc-wcd-classh.ko": 24408,
+      "modules/snd-soc-wcd-mbhc.ko": 39552,
+      "modules/snd-soc-wcd934x.ko": 387848,
+      "modules/soundwire-bus.ko": 174992,
+      "modules/wcd934x.ko": 14280
+    },
+    "files": {
+      "xl/lib/libvulkan_freedreno.so": {
+        "size": 10497608,
+        "sha256": "a80811361d8f2a93f711879e80a7e345879b90d85035286915597bffc0a163a0"
+      },
+      "xl/lib/libgcc_s.so.1": {
+        "size": 133008,
+        "sha256": "fd240181fecbb70409aa70ccb76671a96ac22be540e6398fe66d6800a16b2b18"
+      },
+      "xl/lib/libstdc++.so.6": {
+        "size": 2820600,
+        "sha256": "bafcd4d332533ba4b30d09e8e59fd305818abb633742f68151a1efcdc24be213"
+      },
+      "xl/lib/libffi.so.8": {
+        "size": 67544,
+        "sha256": "e127dba8c8e643cfaa163a371726430e4de09eb6f48fde65d61b3982b9670bae"
+      },
+      "xl/lib/libwayland-client.so.0": {
+        "size": 68272,
+        "sha256": "de95e507b46fde7bc1c1f77f9dd3b69a16df8d5c394e249a2adc33201465de08"
+      },
+      "xl/lib/libSPIRV-Tools.so": {
+        "size": 1116544,
+        "sha256": "544bda91753700bf8960aeda0b4b4a11f7443690cb870d3d086c91d8054d51bb"
+      },
+      "xl/lib/libudev.so.1": {
+        "size": 67488,
+        "sha256": "83fe88a925f9c43ef8d185b6f1baec5bd6b02455e02b2c558302f6d18d0ad77f"
+      },
+      "xl/lib/libqrtr.so.1": {
+        "size": 67376,
+        "sha256": "c712fd98851f4b42cb25ee2cf9879f08f6def03a97bfbace9d4b312f0f677000"
+      },
+      "xl/lib/libzstd.so.1": {
+        "size": 591800,
+        "sha256": "5f997d1af17732927049ab05640b586b6684e3185da884894e2fbe48401c7788"
+      },
+      "xl/lib/libtinyalsa.so.2": {
+        "size": 67592,
+        "sha256": "76d5a48655d3956b7ac2d81f08bd33b74ba8fdda762e9f6ca3fd784122492b04"
+      },
+      "xl/lib/libXdamage.so.1": {
+        "size": 67240,
+        "sha256": "7c707aa7668a9ce5f0933c289da809974eb523c266e92f87fcca66d8839e6028"
+      },
+      "xl/lib/libdbus-1.so.3": {
+        "size": 329760,
+        "sha256": "a5917426977d2a22baee495c33ab2f4bab0aebd19aa9003598d1e4cc1cf90792"
+      },
+      "xl/lib/libcap.so.2": {
+        "size": 67432,
+        "sha256": "92ede5cdbf01a77c33d2e573be228a842f13dce911583167fef4dcc4f69dc83c"
+      },
+      "xl/lib/libltdl.so.7": {
+        "size": 67328,
+        "sha256": "699bf99ff2294db20bff9dbca95f4bbd34274a1883f7a8595d49cf36fcf96475"
+      },
+      "xl/lib/libasyncns.so.0": {
+        "size": 67240,
+        "sha256": "7c6133a4379e63b92da55dab12094d8290c189be01bf7ae67542d82bb547489b"
+      },
+      "xl/lib/libgomp.so.1": {
+        "size": 330312,
+        "sha256": "a7426a25338db4aa6ad307f65bf7804de91e7a5d0453c84e1aaba1cd30ef0b97"
+      },
+      "xl/lib/libintl.so.8": {
+        "size": 198408,
+        "sha256": "8c2588462fad390737fb2bf4bb474642e60e728e6f94c3eff9ce55c21eff1831"
+      },
+      "xl/lib/liborc-0.4.so.0": {
+        "size": 605224,
+        "sha256": "7872afcc9ee5f75924b95de8a48941796b2a0409aa42c026a73023402427af13"
+      },
+      "xl/lib/libsndfile.so.1": {
+        "size": 461896,
+        "sha256": "84c929b0c7c40d162f3ab9bd4db23e113e0d818bda90a629b14a0b6e4ef715d8"
+      },
+      "xl/lib/libmp3lame.so.0": {
+        "size": 263968,
+        "sha256": "515376fdecb8056c05f238aa35a8316ea5bdd1885ed65ea6dda2e398a272b58b"
+      },
+      "xl/lib/libFLAC.so.12": {
+        "size": 329488,
+        "sha256": "93632060269f521316814a0e760bf1770ef442f659c1a6055e622dde45e44324"
+      },
+      "xl/lib/libogg.so.0": {
+        "size": 67240,
+        "sha256": "4b85cd7e96d85e2e7ebfab2f5c7ca6af3b4a4e0ddfff47f2d50d87cca1ec1cc4"
+      },
+      "xl/lib/libvorbis.so.0": {
+        "size": 198392,
+        "sha256": "c97eaf0027c9a2f7f7e65b20907ffb4627d01967d90dc45c69ba3a4ac7a94047"
+      },
+      "xl/lib/libvorbisenc.so.2": {
+        "size": 591664,
+        "sha256": "273e79df2f1640ecabe171fea289564a82a9644ae9813b7c71cb60dd380a5b78"
+      },
+      "xl/lib/libopus.so.0": {
+        "size": 395000,
+        "sha256": "19f094db82e2321b82f82516d4bec1ad863a90e321ffdf5a73459e746d3a487f"
+      },
+      "xl/lib/libsoxr.so.0": {
+        "size": 133344,
+        "sha256": "0d55cc2e4c7cdb9ac49ff0f9b34b72cd15d3b0bbf9709561dfdf0d70b54881ea"
+      },
+      "xl/lib/libmpg123.so.0": {
+        "size": 265376,
+        "sha256": "d84e423a6c8323603e2809da4225e7a9530311521f90776f25d8a3372a2310da"
+      },
+      "xl/lib/libspeexdsp.so.1": {
+        "size": 67320,
+        "sha256": "d52267f5203f466b01949c9ca287008c578fd1307ac44f67484140bb1033ff89"
+      },
+      "xl/lib/libtdb.so.1": {
+        "size": 133024,
+        "sha256": "d3895be1d804e89ab4abcee0baa858f8dc5ca0df8a3d452c6e2bbfa072394fc7"
+      },
+      "xl/lib/libpulse-simple.so.0": {
+        "size": 67480,
+        "sha256": "9c01101ff62dbeae09290a2fd64bcb82ee6607d4ee3ad3aaae71cf65b05fdb56"
+      },
+      "xl/lib/libpulse.so.0": {
+        "size": 330616,
+        "sha256": "6a8738abf730de182dc92a1fd51d18f7a314e44a6dbb74122f50b9ec6e07a016"
+      },
+      "xl/lib/libpulsecommon-17.0.so": {
+        "size": 526320,
+        "sha256": "5ddfd31d6e6aa230306e6e786e8ed6d3be6c3480a1a3d96249ddedccd21a402b"
+      },
+      "xl/lib/libpulsecore-17.0.so": {
+        "size": 592440,
+        "sha256": "d2810aeeb3715f5aa400572ad719a86fe89613f4c9b0fcfdd800593984b037cd"
+      },
+      "xl/lib/libnl-3.so.200": {
+        "size": 133104,
+        "sha256": "993bf161ea93cee308d7ff0afa5d8689a774adba8db0fd93e926b08ab68b4566"
+      },
+      "xl/lib/libnl-genl-3.so.200": {
+        "size": 68240,
+        "sha256": "4f241f84f9f05806908b112ebc03880f0d16b591e602b85a403f128e669d099a"
+      },
+      "xl/lib/libcrypto.so.3": {
+        "size": 4533144,
+        "sha256": "5536091b6cf0ce5b032307435398d6901035beec70a19ba89f5ec756b03e9d09"
+      },
+      "xl/lib/libssl.so.3": {
+        "size": 868240,
+        "sha256": "1f86582514acae44a48026b0114510fdd1f325682f82935c0def3ab0e23beb3f"
+      },
+      "xl/lib/libpcsclite.so.1": {
+        "size": 67456,
+        "sha256": "9a0c1a83620a587eca240667b3de989c5a22c086c4238cd9b3dd2d35c2bc3c42"
+      },
+      "xl/lib/libcurl.so.4": {
+        "size": 790928,
+        "sha256": "1a8be003f3a2fb953404c34919c2ca62672c9dd127c19d837c953a933fc38bbd"
+      },
+      "xl/lib/libxml2.so.2": {
+        "size": 1182624,
+        "sha256": "95eaf831f67bde38b75d59e49eb77e6aae84b4296d34783862785e766d4a97d3"
+      },
+      "xl/lib/liblzma.so.5": {
+        "size": 263928,
+        "sha256": "2014a003e050ab7f1462f24a3aea18d04e7ce0e7e6cfc1583ac5a7e63b567d23"
+      },
+      "xl/lib/libidn2.so.0": {
+        "size": 198640,
+        "sha256": "f59bb0d377794b0fd4b2760299afca05cb627def87df1a6c301c5f0752a0cdff"
+      },
+      "xl/lib/libunistring.so.5": {
+        "size": 1967944,
+        "sha256": "15831769893b2c1db45d61e4b65f28a5143be2dee87acee5f2cfcf62fc0fd16e"
+      },
+      "xl/lib/libcares.so.2": {
+        "size": 263952,
+        "sha256": "a590c38edf77bb6220d28162478eb1b0284db07a4340ee028830b30a6ce3452a"
+      },
+      "xl/lib/libnghttp2.so.14": {
+        "size": 198456,
+        "sha256": "1f559d770daa23c67d61114358f8bc22cc0b951fc7b705e5e9049b0ed7425c20"
+      },
+      "xl/lib/libpsl.so.5": {
+        "size": 132936,
+        "sha256": "75c5b0c48fab2367b2627049458ceb384081167ec86f53cf73982a6b3ae3006e"
+      },
+      "bin/pulseaudio": {
+        "size": 133136,
+        "sha256": "2bf7ff14e295d933ae2e42489177987ffd3ece650f49c5d9af50f4795fe74e15"
+      },
+      "xl/lib/libprotocol-native.so": {
+        "size": 132856,
+        "sha256": "3591b6eb25b6dcb818ce5740dc20164fed2fc990025a734c0bfcbe54d13216f7"
+      },
+      "xl/lib/module-native-protocol-unix.so": {
+        "size": 67472,
+        "sha256": "e483b11f38656ac16e0b5c1760f2264aed9d6cd93d65c2e98cb543b8ab817b46"
+      },
+      "xl/lib/module-pipe-sink.so": {
+        "size": 67320,
+        "sha256": "1f5ca311d93be36fb87c9db89c644d16f0c6c5447f2446e0137f0b3ae225b16e"
+      },
+      "xl/lib/module-suspend-on-idle.so": {
+        "size": 67320,
+        "sha256": "a9973e5dbe1677a1ca9765412ef334d86d27bb5d9fdb29d69bfca2e91a370a3c"
+      },
+      "lib/firmware/ath10k/WCN3990/hw1.0/board-2.bin.zst": {
+        "size": 13028,
+        "sha256": "ec5ac387b0e514f2a6787c312db5918c2755c317d2c5e2367285bbd565885866"
+      },
+      "lib/firmware/ath10k/WCN3990/hw1.0/firmware-5.bin.zst": {
+        "size": 66,
+        "sha256": "cc26ed34f4d8c062262d49cc084bb652359fe5730313b0aa2953011f1866ed88"
+      },
+      "lib/firmware/regulatory.db": {
+        "size": 6248,
+        "sha256": "872b1654f84b09d70bb5c63248dbafd757aa4ac0ead2170d1cb2747892e8d37a"
+      },
+      "lib/firmware/regulatory.db.p7s": {
+        "size": 1085,
+        "sha256": "ee7c528c844b4c24753d0b4673b533052bf4d8a8493e7f62d25ba7ca328a32e3"
+      },
+      "bin/wpa_supplicant": {
+        "size": 2169232,
+        "sha256": "e1eef397f2e9c6220db619779271ca386db3eab45bccdbf81d408625a4cf85a0"
+      },
+      "bin/netbox": {
+        "size": 919304,
+        "sha256": "b6989432104031b25ad2633660a3b2f3f6db6caf46944b215df437e470823194"
+      },
+      "bin/rmtfs": {
+        "size": 69192,
+        "sha256": "432d6050eb6275687a34ed696b968cf1f9dc9d0b939ce7431235fe144e821ef3"
+      },
+      "xl/lib/ca-certificates.crt": {
+        "size": 178791,
+        "sha256": "5961c0a3c65459931c023e0075c09733f09aea4ca439cb85bc4a08bb4f3f568b"
+      },
+      "lib/firmware/qcom/sdm845/oneplus6/a630_zap.mbn": {
+        "size": 14256,
+        "sha256": "9780956733759d24740b3df5bd804e5dddc48bc0e956271b0288631890080df9"
+      },
+      "lib/firmware/qcom/sdm845/oneplus6/adsp.mbn": {
+        "size": 11128744,
+        "sha256": "d7be2977263061155b2694a140548783f7cd40108cc72b7816a3ef41b95dc923"
+      },
+      "lib/firmware/qcom/sdm845/oneplus6/adspr.jsn": {
+        "size": 403,
+        "sha256": "4781dc9312fa017b0e611c752dae2183c0f205af8300b28417a496dae511b0a5"
+      },
+      "lib/firmware/qcom/sdm845/oneplus6/adspua.jsn": {
+        "size": 555,
+        "sha256": "d6c6376f53e5449eb4f7b9e5a30679ebc2a9afaad28c13ff171f979e7b1af1f6"
+      },
+      "lib/firmware/qcom/sdm845/oneplus6/mba.mbn": {
+        "size": 242400,
+        "sha256": "816f734cfd4346e434f97589a534205470c5d415766123e8f56db45dcd5d7217"
+      },
+      "lib/firmware/qcom/sdm845/oneplus6/modem.mbn": {
+        "size": 60346576,
+        "sha256": "d7387fe1d377e7fe98a77fc8dd83690bfaaa3abe79623360285ddd8ee4184b5c"
+      },
+      "lib/firmware/qcom/sdm845/oneplus6/modemr.jsn": {
+        "size": 405,
+        "sha256": "44ebb965dd299e798c69914718ae23525db343b5f2169b81e686bdd7db841e3d"
+      },
+      "lib/firmware/qcom/sdm845/oneplus6/modemuw.jsn": {
+        "size": 713,
+        "sha256": "e75d94b61df3e86c5b3f7a976d93f726cb85f2b897a8ea80a0924b9bb9c1a3bf"
+      },
+      "lib/firmware/qcom/sdm845/oneplus6/wlanmdsp.mbn": {
+        "size": 3035424,
+        "sha256": "141b2c6f58e95c0288c543073b83f3821b11c4c360e9ed8f91eca141a4368b79"
+      },
+      "lib/firmware/tfa98xx.cnt": {
+        "size": 11385,
+        "sha256": "43df73e9bd78efa1f78d3d171d9f5aff561e04281d642ac0b162ec6bba36b7a7"
+      },
+      "lib/firmware/qcom/a630_gmu.bin": {
+        "size": 32768,
+        "sha256": "da8d9b1b1f5c1a0b311f32567093b4828f3c80031dd8435f91ac13c664e173a6"
+      },
+      "lib/firmware/qcom/a630_sqe.fw": {
+        "size": 34188,
+        "sha256": "1c21b527d9183487cc550dabbb3f43e555df5a977a461934fc61f0635a9aa90c"
+      },
+      "bin/pd-mapper": {
+        "size": 68280,
+        "sha256": "0dd5d342b2f5b4549493b11cbd93707b307581d21d5527f32f2defc3b5321aef"
+      },
+      "bin/tqftpserv": {
+        "size": 67344,
+        "sha256": "56172142eee524195b552358c508baf93ac9fa0cc7a1bcabb6a035be15cbd63e"
+      }
     }
   }
 }

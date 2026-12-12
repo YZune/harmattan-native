@@ -46,9 +46,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--source', type=Path, help='mirror root, flat download folder or build cache')
     parser.add_argument('--out', type=Path, help='new private directory for --packages')
+    parser.add_argument('--hardware', action='store_true', help='use the separate 6T hardware package lock')
     args = parser.parse_args()
     os.umask(0o077)
-    packages = json.loads(Path(__file__).with_name('inputs.json').read_bytes())['packages']
+    lock = json.loads(Path(__file__).with_name('inputs.json').read_bytes())
+    packages = (lock['hardware'] if args.hardware else lock)['packages']
     if not args.source and not args.out:
         for _, origin, digest in sources(packages):
             print(digest, origin.as_posix(), sep='  ')

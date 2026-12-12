@@ -1,4 +1,4 @@
-/* Single-use Linux initramfs for a 6T. No disk mounts, network or command channel. */
+/* Single-use Linux initramfs for a 6T. No disk mounts or USB command channel. */
 #define _GNU_SOURCE
 #include <unistd.h>
 #include <sys/mount.h>
@@ -23,7 +23,7 @@
 
 static int vt = -1;
 static char report[49152];
-#if defined(DIAGNOSTIC) || defined(PANEL_REPORT)
+#if defined(DIAGNOSTIC) || (defined(PANEL_REPORT) && !defined(WITH_STANDALONE))
 #define WITH_USB 1
 static int port = -1;
 static char controller[256];
@@ -34,6 +34,8 @@ static char controller[256];
 #else
 #define LIFETIME 108
 #endif
+#elif defined(WITH_HARDWARE)
+#define LIFETIME (UI_SECONDS + 15)
 #else
 #define LIFETIME 135
 #endif
@@ -98,6 +100,13 @@ static int gadget(void) {
         mkdir(G "/functions/acm.usb0", 0700) ||
         symlink(G "/functions/acm.usb0", G "/configs/c.1/acm.usb0"))
         return -1;
+#ifdef WITH_USB_NET
+    /* Preserve the serial interface and configure the optional ECM function
+     * before the one UDC bind. Never disconnect ACM to change USB roles. */
+    if (mkdir(G "/functions/ecm.usb0", 0700) ||
+        symlink(G "/functions/ecm.usb0", G "/configs/c.1/ecm.usb0"))
+        return -1;
+#endif
     return 0;
 }
 static void bind_usb(void) {
@@ -201,6 +210,9 @@ static void devices(void) {
 #include "panel_read.h"
 #endif
 #include "session.h"
+#ifdef WITH_HARDWARE
+#include "extension.h"
+#endif
 #ifdef PANEL_REPORT
 #include "panel_report.h"
 #endif
@@ -281,6 +293,12 @@ int main(void) {
     setenv("USER", "user", 1);
     setenv("LOGNAME", "user", 1);
     setenv("HOME", "/home/user", 1);
+#ifdef WITH_HARDWARE
+    setenv("PULSE_RUNTIME_PATH", "/run/pulse", 1);
+    setenv("PULSE_STATE_PATH", "/run/pulse", 1);
+    setenv("PULSE_COOKIE", "/run/pulse/cookie", 1);
+    setenv("PULSE_SERVER", "unix:/run/pulse/native", 1);
+#endif
     setenv("TMPDIR", "/tmp", 1);
     setenv("PATH", "/bin", 1);
     setenv("LC_ALL", "C", 1);
@@ -293,7 +311,7 @@ int main(void) {
 #endif
 #ifdef SYSTEM_UI
     if (!sample_time()) {
-        say("CLOCK missing current host sample, returning to bootloader\n");
+        say("CLOCK unavailable, returning to bootloader\n");
 #ifdef WITH_USB
         for (int attempt = 0; attempt < 14; ++attempt) {
             bind_usb();
@@ -402,9 +420,17 @@ int main(void) {
             say("Power key available=%d\n", button >= 0);
             start_view();
         }
-        if (!finish_at && button >= 0 && released_power(button)) {
-            say("Early return: power key or input error\n");
-            finish_at = ms() + 250;
+        if (!finish_at && button >= 0) {
+            int power = released_power(button);
+            if (power) {
+#ifdef WITH_HARDWARE
+                say("Early return: %s\n", power > 0 ? "power key" : "power input error");
+                finish_at = ms() + 1250;
+#else
+                say("Early return: power key or input error\n");
+                finish_at = ms() + 250;
+#endif
+            }
         }
         if (sampled && !finish_at)
             check_view();
@@ -418,12 +444,37 @@ int main(void) {
 #endif
         }
 #ifdef PANEL_REPORT
+#ifdef WITH_HARDWARE
+        if (sampled && !finish_at) {
+            monitor_hardware();
+#if defined(WITH_STANDALONE) || defined(WITH_USB_NET)
+            if (loader < 0 && hardware_service <= 0) {
+#ifdef WITH_USB_NET
+                say("Early return: USB network service unavailable\n");
+#else
+                say("Early return: no matching ROM payload or hardware service\n");
+#endif
+                finish_at = ms() + 2500;
+            }
+#endif
+        }
+#endif
         if (sampled)
             monitor_panel(start);
 #endif
 #ifdef WITH_USB
         if (port >= 0 && ms() > next) {
+#ifdef WITH_HARDWARE
+            static size_t sent;
+            static long repeat;
+            if (sent != used || ms() >= repeat || finish_at || loader > 0) {
+                send_frame();
+                sent = used;
+                repeat = ms() + 5000;
+            }
+#else
             send_frame();
+#endif
 #ifdef DIAGNOSTIC
             send_preview();
 #endif

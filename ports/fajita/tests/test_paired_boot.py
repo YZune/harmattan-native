@@ -25,6 +25,68 @@ class Pairing(unittest.TestCase):
         self.meta = dict(mode='interactive', usb_id=None, system_ui=True, heartbeat=True, display_cycle=True,
                          compression='xz',sha256=image.sha(self.blob))
 
+    def test_no_standalone_image_can_be_paired(self):
+        for meta in (self.meta | dict(mode='standalone'), self.meta | dict(hardware=dict(embedded=True))):
+            with self.assertRaisesRegex(ValueError, 'standalone'):
+                pb.check_target(self.profile, meta)
+
+    def test_usb_network_is_a_distinct_profile(self):
+        extra = dict(wifi=False, sha256='3'*64, seconds=120, usb_network=True)
+        profile = self.profile | dict(panel_usb_id='HT6ABCDEF0000', hardware_sha256='3'*64,
+                                      wifi_calibration_readonly=False, usb_network=True)
+        meta = self.meta | dict(mode='panel', usb_id=profile['panel_usb_id'], run_id='HT61111111111',
+                                display_cycle=False, ams641rw=True, panel_state=True, display_recovery=True,
+                                display_recommit=True, hardware=extra)
+        pb.check_target(profile, meta, panel=True)
+        for change in (dict(usb_network=False), dict(usb_network=1), dict(wifi=True),
+                       dict(storage_survey=True), dict(acoustic_check=True), dict(rom={})):
+            with self.assertRaisesRegex(ValueError, 'USB network'):
+                pb.check_target(profile, meta | dict(hardware=extra | change), panel=True)
+        for invalid in (None, False, 1):
+            with self.assertRaisesRegex(ValueError, 'USB network'):
+                pb.check_target(profile | dict(usb_network=invalid), meta, panel=True)
+        with self.assertRaisesRegex(ValueError, 'USB network'):
+            pb.check_target(profile, self.meta)
+
+    def test_size_query_only_after_opt_in_and_pairing(self):
+        phone = pb.PairedPhone(self.profile, Path(sys.executable))
+        self.profile.update(panel_usb_id='HT6ABCDEF0000', hardware_sha256='3'*64,
+                            wifi_calibration_readonly=False)
+        survey = dict(sha256='3'*64, seconds=120, wifi=False, storage_survey=True)
+        meta = self.meta | dict(mode='panel', usb_id=self.profile['panel_usb_id'], run_id='HT61111111111',
+                                display_cycle=False, ams641rw=True, panel_state=True, display_recovery=True,
+                                display_recommit=True, hardware=survey)
+        with self.assertRaisesRegex(ValueError, 'survey'):
+            pb.check_target(self.profile, meta, panel=True)
+        with patch.object(phone, 'check') as check:
+            with self.assertRaisesRegex(ValueError, 'unpaired'):
+                phone.check_layout({})
+            check.assert_not_called()
+        self.profile.update(storage_survey=True)
+        pb.check_target(self.profile, meta, panel=True)
+        for change in (dict(seconds=121), dict(storage_survey=1), dict(storage_survey=False)):
+            with self.assertRaises(ValueError):
+                pb.check_target(self.profile, meta | dict(hardware=survey | change), panel=True)
+        def reply(*args):
+            self.assertEqual(args[:3], ('-s', self.device, 'getvar'))
+            self.assertIn(args[3], ['partition-size:'+label for label in pb.layout.SIZES])
+            return args[3] + ': 0x04000000\n'
+        with patch.object(phone, 'check', return_value=(self.device, self.state)) as check, \
+                patch.object(phone, '_command', side_effect=reply) as cmd:
+            table = {name: dict(bytes=67108864) for name in pb.layout.SIZES}
+            sizes, before, after = phone.check_layout(table)
+            self.assertEqual(before, after)
+            self.assertEqual(sizes, dict.fromkeys(pb.layout.SIZES, 67108864))
+            self.assertEqual(check.call_count, 2)
+            self.assertEqual(cmd.call_count, 7)
+            table['boot_a']['bytes'] //= 2
+            with self.assertRaisesRegex(ValueError, 'different partition'):
+                phone.check_layout(table)
+            self.assertEqual(cmd.call_count, 8)
+        for bad in ('0x', '-1', '0x1001', '0x0', '99999999999999999', '0x1000 OKAY'):
+            with self.assertRaises(ValueError):
+                pb.layout.fastboot_size(bad)
+
     def test_selection_and_ambiguous_reply(self):
         other = 'other\tfastboot\n'
         row = self.device+'\tfastboot\n'
@@ -120,6 +182,31 @@ class Pairing(unittest.TestCase):
             with self.assertRaises(ValueError):
                 pb.check_target(profile,meta|changes,panel=True)
 
+    def test_private_command_timeout(self):
+        phone = pb.PairedPhone(self.profile, Path(sys.executable))
+        error = pb.subprocess.TimeoutExpired(['fake', '-s', self.device, 'getvar', 'product'], 1)
+        with patch.object(pb.subprocess, 'run', side_effect=error), self.assertRaises(TimeoutError) as failed:
+            phone._command('-s', self.device, 'getvar', 'product')
+        self.assertNotIn(self.device, str(failed.exception))
+
+    def test_usb_inventory_failure_preserves_return_checks(self):
+        profile = self.profile | dict(panel_usb_id='HT60011223344')
+        meta = self.meta | dict(mode='panel', usb_id=profile['panel_usb_id'], run_id='HT6FF00112233')
+        phone = pb.PairedPhone(profile, Path(sys.executable))
+        messages = []
+        with tempfile.TemporaryDirectory() as tmp, patch.object(phone, '_command', return_value='OKAY OKAY') as cmd, \
+                patch.object(phone, 'check', return_value=(self.device, self.state)) as checked, \
+                patch.object(phone, 'connected', side_effect=[None, self.device]), patch.object(pb.time, 'sleep'), \
+                patch.object(pb.subprocess, 'check_output', side_effect=pb.subprocess.CalledProcessError(1, 'ioreg')):
+            folder = Path(tmp)
+            (folder/'boot.img').write_bytes(self.blob)
+            phone.boot_once(folder, meta, panel_out=folder/'status', progress=messages.append)
+            self.assertIsInstance(phone.panel_error, pb.subprocess.CalledProcessError)
+            self.assertEqual(checked.call_count, 2)
+            self.assertEqual(cmd.call_count, 1)
+            self.assertEqual(len(messages), 1)
+            self.assertIn('report interrupted', messages[0])
+
     def test_missing_status_still_checks_return_and_never_reboots_again(self):
         profile = self.profile|dict(panel_usb_id='HT60011223344')
         meta = self.meta|dict(mode='panel',usb_id=profile['panel_usb_id'],run_id='HT6FF00112233')
@@ -186,3 +273,38 @@ class Pairing(unittest.TestCase):
                 phone.boot_once(folder,self.meta)
             self.assertEqual(send.call_count,1)
             self.assertEqual([p.name for p in folder.iterdir()],['boot.img'])
+
+    def test_hardware_capture_binds_utc_and_return(self):
+        import json
+        import verify
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            (folder/'boot.img').write_bytes(self.blob)
+            utc = 1700000000
+            meta = self.meta | dict(run_id='sample', hardware=dict(seconds=120))
+            req = dict(before=self.state, sha256=meta['sha256'], run_id='sample', host_utc=utc,
+                       boot_sha256=image.sha(pb.clock_image.stamp(self.blob, utc)))
+            report = f'CLOCK source=host sample={utc} realtime={utc}\n'
+            ret = dict(before=self.state, after=self.state, image=meta['sha256'], elapsed=146)
+            def check(request=req, returned=ret, text=report):
+                for name, values in [('request', request), ('return', returned)]:
+                    (folder/(name+'.json')).write_text(json.dumps(values))
+                (folder/'report.txt').write_text(text)
+                return verify.check_paired_return(meta, folder, folder)
+            self.assertEqual(check()['battery_mv'], [3890, 3890])
+            verify.check_paired_return(meta, folder, folder, expected_ab=self.profile['ab'])
+            with self.assertRaisesRegex(ValueError, 'different A/B states'):
+                verify.check_paired_return(meta, folder, folder, expected_ab=self.profile['ab'] | {'current-slot':'a'})
+            for key, value in [('elapsed', 15), ('image', '0'*64), ('before', {}),
+                               ('after', self.state | {'slot-retry-count:a': '3'}),
+                               ('after', self.state | {'slot-unbootable:b': 'yes'}),
+                               ('after', self.state | {'battery-voltage': '3420'})]:
+                with self.subTest(key=key), self.assertRaises(ValueError):
+                    check(returned=ret | {key: value})
+            for key, value in [('boot_sha256', 'b'*64), ('host_utc', utc+1), ('run_id', 'older')]:
+                with self.subTest(key=key), self.assertRaises(ValueError):
+                    check(request=req | {key: value})
+            with self.assertRaises(ValueError):
+                check(text=report+report)
+            with self.assertRaises(ValueError):
+                check(text=report.replace(str(utc), str(utc-100)))

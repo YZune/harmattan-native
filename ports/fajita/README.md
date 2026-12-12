@@ -4,19 +4,21 @@
 
 This temporary boot experiment targets the **OnePlus 6T (fajita)**. A 64-bit SDM845 Linux kernel boots from RAM. Its ARM compatibility support runs 32-bit ARM programs from the Nokia N9 firmware directly on the phone. The installed OS stays offline. Building, booting and verification do not run QEMU.
 
+The [hardware guide](hardware.md) covers the 6T Settings app, Adreno scaling, speaker output and the extra pairing fields. **Wi-Fi is disabled for device use.** Qualcomm CrashDump Mode has occurred after both automatic and manual modem startup. The separate USB Ethernet experiment has only been checked on the host. See [standalone ROM designs](rom.md) for the self-contained build and limits of the two-file RAM rehearsal. The commands below describe the base build.
+
 ## What to try
 
 - Swipe between the original Home launcher, running tasks and Events. Tap an icon to launch or a task card to resume. Calculator, Notes, Clock and Calendar are included. Choose offline use on Calendar's first run.
 - The original Home button has a five-second launch timeout. After an immediate close, wait for the icon label to return to normal before tapping again. The on-device test uses windows, process IDs and Calculator pixels to distinguish resume and relaunch. X11 can reuse a window ID.
 - From an app, swipe in from either side across one third of the screen width to return to Home. When the keyboard is visible, swipe quickly from **the keyboard edge** to switch between English and Simplified Chinese Pinyin. Start above it to return to Home. Drag down from the top beyond one third of the content height to request a close. The application handles unsaved changes.
-- The interactive session accepts one contact and lasts up to about two minutes. After the UI appears, briefly press and release Power to request an early exit. The system attempts to return to fastboot. Notes, calendar entries, settings and input history live in RAM for this run only.
-- The system takes one host UTC sample before transfer and uses the Shanghai time zone. Transfer and startup introduce a small delay. A ContextKit provider publishes live gauge readings. The original sysuid uses a local wakeup timer service. Cellular service, networking, camera, audio, persistent storage, suspend and full background services remain outside this port. Alarm wakeup, sync and other applications are unverified.
+- The interactive session accepts one contact. The base configuration lasts about two minutes and the hardware build accepts 120–1800 seconds. After the UI appears, briefly press and release Power to request an early exit. The system attempts to return to fastboot. Notes, calendar entries, settings and input history live in RAM for this run only.
+- The system takes one host UTC sample before transfer and uses the Shanghai time zone. Transfer and startup introduce a small delay. A ContextKit provider publishes live gauge readings. The original sysuid uses a local wakeup timer service. Calls, camera, persistent storage, suspend and full background services remain outside this port. Alarm wakeup, sync and other applications are unverified.
 
 ## Architecture
 
 The [builder](build.py) checks the original media identities, uses debugfs to select binaries, shared objects, translations, fonts and themes read-only, and constructs an initramfs with a new PID 1. The kernel, device tree and modules come from the locked postmarketOS package. Nokia ARM32 programs use the original glibc and Qt 4. AArch64 helpers use musl. The desktop and applications run as UID 1000. Both the root and the user directory are RAM-backed. Init does not mount phone storage partitions.
 
-Xvfb runs on the phone as a local X11 display. The [display bridge](bridge.c) scales a 480 × 854 surface to 1080 × 1922, centers it on the 1080 × 2340 display and compares the framebuffer readback line by line. The window manager implements XComposite, XShape, ICCCM and a subset of EWMH for task cards and keyboard clipping. The port currently uses software rendering without Nokia mcompositor or GPU acceleration. The touchscreen feeds Linux type B slots, with an extra [Qt 4 single-contact adapter](touch-context.cpp) for Home. The launcher accepts only selected original desktop and D-Bus invocations.
+Xvfb runs on the phone as a local X11 display. The [display bridge](bridge.c) scales a 480 × 854 surface to 1080 × 1922, centers it on the 1080 × 2340 display and compares the framebuffer readback line by line. The window manager implements XComposite, XShape, ICCCM and a subset of EWMH for task cards and keyboard clipping. Qt 4 uses raster rendering without Nokia mcompositor. The optional Adreno compute path accelerates the final scaling pass. The touchscreen feeds Linux type B slots, with an extra [Qt 4 single-contact adapter](touch-context.cpp) for Home. The launcher accepts only selected original desktop and D-Bus invocations.
 
 ## Physical display
 
@@ -34,7 +36,7 @@ Run commands from the repository root. Provide Python 3.12 or newer, Clang and l
 
 Prepare the firmware and Qt SDK installer listed in [original media](../../docs/guest-inputs.md). Here the installer is only an archive. Set `LZO_LIBRARY` to the local LZO shared library and `APK_SOURCE` to a local package directory. With no options, `collect_packages.py` prints the filenames and SHA-256 digests. It accepts a mirror hierarchy, flat original APK filenames or the cache names in the input lock. Use the locked Alpine and postmarketOS versions. Stop if an exact input is unavailable. Each output directory must be new.
 
-For the tested configuration, set `PANEL_USB_ID` to a private, stable identifier for this handset, using `HT6` followed by ten uppercase hexadecimal digits. Keep it separate from the build ID. [Panel status](panel_report.h) uses a single outbound USB serial report for startup, power, display driver state, filtered kernel messages and touch counts. The panel build accepts real input and excludes automated replay, screenshots and Notes extraction.
+For the tested configuration, set `PANEL_USB_ID` to a private, stable identifier for this handset, using `HT6` followed by ten uppercase hexadecimal digits. Keep it separate from the build ID. [Panel status](panel_report.h) in the base build uses a single outbound USB serial report for startup, power, display driver state, filtered kernel messages and touch counts. The panel build accepts real input and excludes automated replay, screenshots and Notes extraction.
 
 For the AMS641RW build, set `SDM_SOURCE` and `PANEL_SOURCE` to local copies of the SDM845 archive and the v6.19 panel source file identified by [inputs.json](inputs.json). Set `GNUMAKE` to GNU Make 4.4.1 and `NATIVE_SDK` to the SDK directory with `llvm/bin` and `sysroot`. [build_panel.py](build_panel.py) targets macOS arm64 with Apple Clang 21.0.0 and the OpenHarmony native LLVM 15.0.4 toolchain. It reads IKCONFIG from the locked kernel, builds the built-in export table with SDK Clang and prepares the external modules with Apple Clang. Only the two byte-verified modules enter the RAM image. Kbuild needs several GiB of local scratch space. A different toolchain may produce a different digest.
 
@@ -85,7 +87,7 @@ python3 -B -m unittest discover -s ports/fajita/tests -p 'test_*.py' -v
 python3 -B ports/fajita/tests/run_windows.py --sanitizers
 ```
 
-The second command also requires Xvfb, pkg-config and development files for X11, Xtst, Xcomposite and Xext. It uses synthetic windows on a private local display without phone access.
+The second command also requires Xvfb, pkg-config and development files for X11, Xtst, Xcomposite, XDamage and Xext. It uses synthetic windows on a private local display without phone access.
 
 For automated diagnostics, use a fresh directory, omit the panel modules and both `--ams641rw` and `--panel-state`, then replace `--panel-usb` with `--diagnostic-usb` using the same USB identifier. Add `--shell-views` and `--app-cycle`. Diagnostics type test text and send images and logs over a dedicated serial interface. Use only an isolated session without personal data. On macOS, `receiver.py BUILD --out CAPTURE` only receives data. Run `verify.py BUILD --capture CAPTURE` to check the run ID, original processes and UIDs, images, input routing and Notes database. The interactive launcher rejects diagnostics.
 

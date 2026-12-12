@@ -7,8 +7,16 @@
 #define IPC_DIR "/tmp"
 #endif
 
-enum role { EMPTY, DESKTOP, CALC, NOTES, CLOCK_APP, CALENDAR_APP, ROLE_COUNT };
-static const char *name_of[] = {"none", "home", "calc", "notes", "clock", "organiser"};
+enum role { EMPTY, DESKTOP, CALC, NOTES, CLOCK_APP, CALENDAR_APP,
+#ifdef WITH_HARDWARE
+            SETTINGS_APP,
+#endif
+            ROLE_COUNT };
+static const char *name_of[] = {"none", "home", "calc", "notes", "clock", "organiser",
+#ifdef WITH_HARDWARE
+                                "fajita-settings",
+#endif
+};
 static Display *d;
 static Window root, win[ROLE_COUNT], focus, sliding;
 static Window keyboard;
@@ -18,6 +26,11 @@ static enum role front;
 static int errors, returning, restored, shifted, dismissals;
 
 #include "clients.h"
+#ifdef WITH_HARDWARE
+#include "damage.h"
+#include "surface.h"
+static int shape_event, empty_input;
+#endif
 
 /* Announce exactly the EWMH protocol handled by this small stacking manager.
  * Qt 4 may otherwise set input focus without bringing a window to the top. */
@@ -26,6 +39,14 @@ static int stacking_init(void) {
     if (!XCompositeQueryExtension(d, &event, &error) ||
         !XCompositeQueryVersion(d, &major, &minor) || (major == 0 && minor < 2))
         return 0;
+#ifdef WITH_HARDWARE
+    int shape_major, shape_minor;
+    if (!XShapeQueryExtension(d, &shape_event, &error) ||
+        !XShapeQueryVersion(d, &shape_major, &shape_minor) ||
+        shape_major < 1 || (shape_major == 1 && shape_minor < 1))
+        return 0;
+    shape_event += ShapeNotify;
+#endif
     /* Keep genuine pixmaps available while Home covers a running application.
      * The X server still composites children into the root on its own. */
     XCompositeRedirectSubwindows(d, root, CompositeRedirectAutomatic);
@@ -60,7 +81,12 @@ static int stacking_init(void) {
 }
 
 static int xerror(Display *display, XErrorEvent *e) {
+#ifdef WITH_HARDWARE
+    if (surface_error(display, e))
+        return 0;
+#else
     (void)display;
+#endif
     /* Qt also creates short-lived popup windows. A window gone between
        QueryTree and inspection must not become a focus or swipe target. */
     if (e->error_code == BadWindow &&
@@ -79,13 +105,19 @@ static enum role classify(XClassHint h) {
             continue;
         if (!strcasecmp(keys[i], "meegotouchhome"))
             return DESKTOP;
+#ifdef WITH_HARDWARE
+        if (!strcasecmp(keys[i], "fajita-settings"))
+            return SETTINGS_APP;
+#endif
         if (!strcasecmp(keys[i], "calc"))
             return CALC;
         if (!strcasecmp(keys[i], "notes"))
             return NOTES;
-#ifdef WITH_ORGANISER
+#if defined(WITH_ORGANISER) || defined(WITH_CLOCK)
         if (!strcasecmp(keys[i], "clock"))
             return CLOCK_APP;
+#endif
+#ifdef WITH_ORGANISER
         if (!strcasecmp(keys[i], "organiser") || !strcasecmp(keys[i], "calendar"))
             return CALENDAR_APP;
 #endif
@@ -107,6 +139,13 @@ static void activate(Window w) {
  * the root. Use the keyboard's own dynamic hit region for its visible shape.
  * Leave the original keyboard geometry and input shape untouched. */
 static void keyboard_shape(Window w) {
+#ifdef WITH_HARDWARE
+    /* Keep both regions on the X server. Maliit can go through a short
+     * empty shape while the keyboard opens, changes layout or unmaps.
+     * Copy the input region as one operation, without querying rectangles
+     * twice across a concurrent change or replaying stale geometry. */
+    XShapeCombineShape(d, w, ShapeBounding, 0, 0, w, ShapeInput, ShapeSet);
+#else
     int n = 0, order = 0, nb = 0, border_order;
     XRectangle *input = XShapeGetRectangles(d, w, ShapeInput, &n, &order);
     XRectangle *bounds = XShapeGetRectangles(d, w, ShapeBounding, &nb, &border_order);
@@ -119,6 +158,7 @@ static void keyboard_shape(Window w) {
         XFree(bounds);
     if (input)
         XFree(input);
+#endif
 }
 
 static void inspect(void) {
@@ -194,11 +234,22 @@ static void inspect(void) {
             unsigned long state[] = {NormalState, None};
             XChangeProperty(d, keyboard, state_atom, state_atom, 32, PropModeReplace,
                             (const unsigned char *)state, 2);
+#ifdef WITH_HARDWARE
+            empty_input = 0;
+            XShapeSelectInput(d, keyboard, ShapeNotifyMask);
+            keyboard_shape(keyboard);
+#endif
         }
+#ifndef WITH_HARDWARE
         keyboard_shape(keyboard);
+#endif
         /* Maliit determines the shape and input region. It must be above
          * the editor without becoming the focused application itself. */
-        if ((top == NOTES || top == CALENDAR_APP) &&
+        int editor = top == NOTES || top == CALENDAR_APP;
+#ifdef WITH_HARDWARE
+        editor = !empty_input && (editor || top == SETTINGS_APP);
+#endif
+        if (editor &&
             (keyboard_at < front_at || keyboard != prior_keyboard)) {
             XWindowChanges position = {.sibling = win[top], .stack_mode = Above};
             XConfigureWindow(d, keyboard, CWSibling | CWStackMode, &position);
@@ -233,6 +284,26 @@ static void inspect(void) {
     while (XPending(d)) {
         XEvent e;
         XNextEvent(d, &e);
+#ifdef WITH_HARDWARE
+        if (e.type == shape_event) {
+            const XShapeEvent *shape = (const XShapeEvent *)&e;
+            if (keyboard && shape->window == keyboard && shape->kind == ShapeInput) {
+                int hidden = !shape->width || !shape->height;
+                if (hidden) {
+                    XLowerWindow(d, keyboard);
+                } else {
+                    keyboard_shape(keyboard);
+                    if (empty_input && !sliding &&
+                        (top == NOTES || top == CALENDAR_APP || top == SETTINGS_APP)) {
+                        XWindowChanges position = {.sibling = win[top], .stack_mode = Above};
+                        XConfigureWindow(d, keyboard, CWSibling | CWStackMode, &position);
+                    }
+                }
+                empty_input = hidden;
+            }
+            continue;
+        }
+#endif
         if (sliding || e.type != ClientMessage || e.xclient.format != 32 ||
             !application_window(e.xclient.window))
             continue;

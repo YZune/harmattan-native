@@ -1,0 +1,127 @@
+/* Only the paired reader receives a readable USB descriptor, once.
+ * Standalone reads one fixed slot or uses built-in files. No privileged shell. */
+#include "hardware_events.h"
+static pid_t loader, hardware_service;
+static int events[2];
+#ifndef WITH_EMBEDDED
+static long pack_deadline;
+#endif
+
+static pid_t start_hardware_child(const char *path, int input) {
+    pid_t pid = fork();
+    if (!pid) {
+        if ((input >= 0 && dup2(input, 0) < 0) || dup2(events[1], 1) < 0)
+            _exit(125);
+        close(events[0]);
+        close(events[1]);
+        alarm(input >= 0 ? 100 : LIFETIME);
+        execl(path, path, (char *)NULL);
+        _exit(127);
+    }
+    return pid;
+}
+
+static void start_loaded_hardware(pid_t *service) {
+    int fd = open("/run/loaded", O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, 0644);
+    if (fd >= 0) {
+        close(fd);
+        *service = start_hardware_child("/bin/hardware", -1);
+    }
+}
+
+static void monitor_hardware(void) {
+#ifdef WITH_EMBEDDED
+    /* Already in the boot archive, with no second transport or loader. */
+    if (!loader) {
+        loader = -1;
+        if (pipe2(events, O_CLOEXEC | O_NONBLOCK))
+            return;
+        say("HARDWARE session=" UI_SECONDS_TEXT " wifi=" RADIO_TEXT "\n");
+        say("ROM embedded\n");
+        start_loaded_hardware(&hardware_service);
+    }
+#else
+#ifdef WITH_STANDALONE
+    int source = -1;
+    if (!loader) {
+#else
+    int source = port;
+    if (!loader && source >= 0) {
+#endif
+        if (module("/algif_hash.ko") || pipe2(events, O_CLOEXEC | O_NONBLOCK)) {
+            say("PACK unavailable\n");
+            loader = -1;
+            return;
+        }
+        loader = start_hardware_child("/bin/load-pack", source);
+        if (loader > 0) {
+            say("HARDWARE session=" UI_SECONDS_TEXT " wifi=" RADIO_TEXT "\n");
+#ifdef WITH_STANDALONE
+            say("ROM system_b\n");
+#else
+            say("PACK ready\n");
+#ifdef WITH_USB_NET
+            say("USB_NET mode=manual\n");
+#endif
+#ifdef WITH_ROM
+            say("ROM rehearsal\n");
+#endif
+#endif
+#ifdef WITH_STORAGE_SURVEY
+            say("SURVEY signatures-only\n");
+#endif
+            pack_deadline = ms() + 100000;
+        }
+    }
+    if (loader > 0) {
+        int status;
+        if (ms() > pack_deadline)
+            kill(loader, SIGKILL);
+        if (waitpid(loader, &status, WNOHANG) == loader) {
+            loader = -1;
+            int rc = WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
+            say("PACK result=%d\n", rc);
+            if (!rc)
+                start_loaded_hardware(&hardware_service);
+        }
+    }
+#endif
+    if (events[0] > 0) {
+        static struct event_reader input;
+        unsigned char data[1024];
+        ssize_t n = read(events[0], data, sizeof data);
+        for (ssize_t i = 0; i < n; ++i) {
+            const char *line = event_byte(&input, data[i]);
+            if (line)
+                say("%s\n", line);
+        }
+    }
+    static pid_t check, music_check;
+#ifdef WITH_WEB
+    static pid_t reader_check;
+#endif
+    if (!check && hardware_service > 0 && !access("/run/fajita", F_OK) &&
+        !access("/run/ui-until", F_OK)) {
+        setenv("QT_IM_MODULE", "MInputContext", 1);
+        check = launch("/tmp/settings-check.log", (char *[]){"/usr/bin/fajita-settings", "--check", NULL});
+        unsetenv("QT_IM_MODULE");
+        music_check = launch("/tmp/music-check.log", (char *[]){"/bin/music", "--check", NULL});
+#ifdef WITH_WEB
+        reader_check = launch("/tmp/reader-check.log", (char *[]){"/bin/web-read", "--check", NULL});
+#endif
+    }
+    child_status(&check, "settings-check");
+    child_status(&music_check, "music-check");
+    child_status(&hardware_service, "hardware");
+#ifdef WITH_WEB
+    child_status(&reader_check, "reader-check");
+#endif
+#ifdef WITH_USB_NET
+    if (hardware_service < 0)
+        unlink("/run/usb-online");
+#endif
+#ifdef WITH_WIFI
+    if (hardware_service < 0)
+        unlink("/run/wifi-state");
+#endif
+}

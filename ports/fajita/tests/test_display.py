@@ -36,6 +36,22 @@ def fake_tree(binding=ams.LEGACY, prop='compatible'):
 
 
 class Driver(unittest.TestCase):
+    def test_mic_clock_is_pinned_separately_and_reversible(self):
+        stock = fake_tree(packages.ROUTING, 'audio-routing')
+        test = fake_tree(packages.TEST_ROUTING, 'audio-routing')
+        lock = dict(ams641rw=dict(dtb_sha256=image.sha(stock)),
+                    hardware=dict(test_dtb_sha256=image.sha(test)))
+        self.assertEqual(packages.mic_clock(stock, lock), test)
+        self.assertEqual(packages.mic_clock(test, lock, undo=True), stock)
+        for bad in (test, stock.replace(b'BIAS3', b'BIAS2'), fake_tree(packages.ROUTING)):
+            with self.assertRaises(ValueError):
+                packages.mic_clock(bad, lock)
+        with self.assertRaises(ValueError):
+            packages.mic_clock(stock, lock | dict(hardware=dict(test_dtb_sha256=image.sha(stock))))
+        with self.assertRaises(ValueError):
+            image.change_property(fake_tree(packages.ROUTING), b'audio-routing',
+                                  packages.ROUTING, packages.TEST_ROUTING)
+
     def test_module_config_is_from_the_pinned_kernel(self):
         config = b'CONFIG_IKCONFIG=y\n# CONFIG_MODVERSIONS is not set\n'
         raw = b'ARMd' + b'IKCFG_ST' + gzip.compress(config) + b'IKCFG_ED'

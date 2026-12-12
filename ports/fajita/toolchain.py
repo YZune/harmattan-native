@@ -61,7 +61,8 @@ def build_tools(tree, scratch, flags, diagnostic, context_sysroot=None, touch_sy
         return obj
 
     if context_sysroot:
-        obj = qt_object(context_sysroot, 'power-context', '-fno-pie', '-fno-use-cxa-atexit')
+        opts = ['-DWITH_WIFI=1'] if '-DWITH_WIFI=1' in flags else []
+        obj = qt_object(context_sysroot, 'power-context', '-fno-pie', '-fno-use-cxa-atexit', *opts)
         compile_one('bin/power-context', *arm32, obj,
                     *libraries('lib/libcontextprovider.so.0', 'lib/libcontextsubscriber.so.0',
                                'lib/libQtDBus.so.4', 'lib/libQtCore.so.4', 'lib/libstdc++.so.6',
@@ -80,9 +81,43 @@ def build_tools(tree, scratch, flags, diagnostic, context_sysroot=None, touch_sy
     for source, dest in native:
         compile_one(dest, *arm64, *flags, '-static', '-Wl,--gc-sections,-s', start, init,
                     SRC/source, musl/'lib'/'libc.a', builtins, fini)
-    compile_one('bin/xbridge', *arm64, *flags, '-Wl,-no-pie,--allow-shlib-undefined',
+    if '-DWITH_HARDWARE=1' in flags:
+        subprocess.run([os.environ.get('GLSLANG_VALIDATOR', 'glslangValidator'), '-V',
+                        '--vn', 'scale_spv', '-o', scratch/'scale_spv.h', SRC/'scale.comp'], check=True)
+        opts = [flag for flag in flags if flag in ('-DWITH_CHINESE=1', '-DWITH_WIFI=1',
+                                                  '-DWITH_ROM=1', '-DWITH_EMBEDDED=1',
+                                                  '-DWITH_WEB=1', '-DWITH_USB_NET=1')]
+        obj = qt_object(touch_sysroot, 'settings', '-fno-pie', '-fno-use-cxa-atexit', *opts)
+        compile_one('usr/bin/fajita-settings', *arm32, obj,
+                    *libraries('lib/libQtGui.so.4', 'lib/libQtCore.so.4', 'lib/libstdc++.so.6',
+                               'lib/libgcc_s.so.1', 'lib/libc.so.6'))
+        pulse = ['-isystem', scratch/'pulse'/'usr'/'include']
+        compile_one('bin/alert', *arm32, '--sysroot='+str(touch_sysroot.resolve()), *pulse,
+                    SRC/'alert.c', *libraries('lib/libpulse-simple.so.0', 'lib/libc.so.6'))
+        test = ['-DWITH_ACOUSTIC=1'] if '-DWITH_ACOUSTIC=1' in flags else []
+        compile_one('bin/music', *arm64, *pulse, *test, '-Wl,-no-pie,--allow-shlib-undefined',
+                    '-Wl,--dynamic-linker=/lib/ld-musl-aarch64.so.1', start, init, SRC/'music.c',
+                    *libraries('xl/lib/libmpg123.so.0', 'xl/lib/libpulse-simple.so.0',
+                               'lib/ld-musl-aarch64.so.1'), builtins, fini)
+        hwlibs = ['xl/lib/libtinyalsa.so.2']
+        if '-DWITH_WIFI=1' in flags:
+            hwlibs.append('xl/lib/libcrypto.so.3')
+        if '-DWITH_WEB=1' in flags:
+            compile_one('bin/web-read', *arm64, *opts, '-isystem', musl/'include'/'libxml2',
+                        '-Wl,-no-pie,--allow-shlib-undefined', '-Wl,--dynamic-linker=/lib/ld-musl-aarch64.so.1',
+                        start, init, SRC/'web-read.c', *libraries('xl/lib/libcurl.so.4', 'xl/lib/libxml2.so.2',
+                                                                 'lib/ld-musl-aarch64.so.1'), builtins, fini)
+        tools = [('hardware', hwlibs)]
+        if '-DWITH_EMBEDDED=1' not in flags:
+            tools.insert(0, ('load-pack', ['xl/lib/libz.so.1']))
+        for source, libs in tools:
+            compile_one('bin/'+source, *arm64, *flags, '-Wl,-no-pie,--allow-shlib-undefined',
+                        '-Wl,--dynamic-linker=/lib/ld-musl-aarch64.so.1', start, init, SRC/(source+'.c'),
+                        *libraries(*libs, 'lib/ld-musl-aarch64.so.1'), builtins, fini)
+    damage = ['xl/lib/libXdamage.so.1'] if '-DWITH_HARDWARE=1' in flags else []
+    compile_one('bin/xbridge', *arm64, *flags, '-I', scratch, '-Wl,-no-pie,--allow-shlib-undefined',
                 '-Wl,--dynamic-linker=/lib/ld-musl-aarch64.so.1', start, init, SRC/'bridge.c',
-                *libraries('xl/lib/libX11.so.6', 'xl/lib/libXtst.so.6',
+                *libraries(*damage, 'xl/lib/libX11.so.6', 'xl/lib/libXtst.so.6',
                            'xl/lib/libXcomposite.so.1', 'xl/lib/libXext.so.6', 'xl/lib/libz.so.1',
                            'lib/ld-musl-aarch64.so.1'), builtins, fini)
 
@@ -93,7 +128,7 @@ def check_elf(tree, scratch):
     cache = {}
     readelf = scratch/'linked'
     for name, item in tree.rows.items():
-        if not stat.S_ISREG(item.mode) or not item.data.startswith(b'\x7fELF') or name.endswith('.ko'):
+        if not stat.S_ISREG(item.mode) or not item.data.startswith(b'\x7fELF') or name.endswith('.ko') or name.startswith('lib/firmware/'):
             continue
         b = item.data
         arch = b[4]
@@ -128,7 +163,8 @@ def check_elf(tree, scratch):
                     exports.add(symbol.split('@')[0])
         defs[name] = arch, needed, imports, exports
     for name, (arch, _, _, _) in defs.items():
-        if not name.startswith(('bin/', 'usr/bin/', 'usr/lib/')) and name != 'init':
+        if not name.startswith(('bin/', 'usr/bin/', 'usr/lib/', 'xl/lib/module-')) and name not in (
+                'init', 'xl/lib/libvulkan_freedreno.so'):
             continue
         todo, done = [name], set()
         while todo:

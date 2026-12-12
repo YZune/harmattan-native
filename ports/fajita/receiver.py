@@ -112,6 +112,9 @@ class Capture:
                             self.panel and line.startswith(('PANEL_REPORT ', 'DISPLAY_', 'DRM', 'PRESENT ',
                                                             'CONTACT ', 'KMS ', 'DISPLAY ', 'INPUT ',
                                                             'BRIGHTNESS ', 'REFRESH ', 'WAKE_KEY ',
+                                                            'HARDWARE ', 'PACK ', 'AUDIO ', 'GPU ',
+                                                            'LIGHT ', 'CONTROLS ', 'STORAGE ',
+                                                            'WIFI ', 'USB_NET ', 'DSP ', 'MODEM ', 'DRIVER ',
                                                             'WAKE_REQUEST ', 'DCS phase='))):
                             print(line, flush=True)
                     self.report = rec
@@ -120,11 +123,67 @@ class Capture:
                 return
 
 
-def listen(manifest, out, timeout=160, *, expected_utc=None, progress=None):
+class Sender:
+    """Send only the checked byte stream once, after a matching, fresh panel report."""
+    def __init__(self, manifest, wire, expected_utc):
+        self.sent = 0
+        self.wire = wire
+        if wire is not None:
+            import hardware
+            require(not hardware.radio_hold(manifest), hardware.RADIO_HOLD)
+            extra = manifest['hardware']
+            require('embedded' not in extra, 'standalone image is not a USB transfer')
+            self.ready = (f'\nHARDWARE session={extra["seconds"]} wifi={int(extra["wifi"])}'
+                          '\nPACK ready\n').encode('ascii')
+            if extra.get('usb_network'):
+                require(not extra['wifi'] and 'rom' not in extra, 'mixed USB network transfer')
+                self.ready += b'USB_NET mode=manual\n'
+            desc = extra.get('rom', extra)
+            if 'rom' in extra:
+                require(desc['source'] == 'usb', 'partition payload cannot be sent')
+                self.ready += b'ROM rehearsal\n'
+            require(manifest['mode'] == 'panel' and expected_utc is not None and
+                    len(wire) == desc['bytes'] and sha(wire) == desc['sha256'],
+                    'unexpected transfer')
+
+    def pending(self, record):
+        return (self.wire is not None and self.sent < len(self.wire) and
+                record.count(self.ready) == 1 and
+                record.count(b'\nUSB_NET mode=') == int(b'USB_NET mode=manual' in self.ready) and
+                b'\nPACK result=' not in record and
+                b'\nEarly return:' not in record)
+
+    def write(self, fd):
+        count = os.write(fd, memoryview(self.wire)[self.sent:self.sent+65536])
+        require(count > 0, 'hardware transfer stalled')
+        self.sent += count
+
+
+def hardware_ending(report):
+    """An acknowledged request or an unplugged serial port is not successful completion."""
+    endings = re.findall(rb'^Early return: (.*)$', report, re.M)
+    ends = re.findall(rb'^END (.*)$', report, re.M)
+    require(re.findall(rb'^PACK result=(.*)$', report, re.M) == [b'0'] and
+            not re.search(rb'^EXIT hardware=', report, re.M), 'incomplete payload or failed hardware service')
+    if endings == [b'power key'] and not ends:
+        require(not re.search(rb'^(?:EXIT bridge=|VIEWER_EXIT=|GPU completed=|GPU display_error=)',
+                              report, re.M), 'conflicting power and bridge exit records')
+        return 'power key'
+    require(not endings and report.count(b'\nVIEWER_EXIT=finished\n') == 1 and
+            re.findall(rb'^EXIT bridge=(.*)$', report, re.M) == [b'0'] and
+            len(ends) == 1 and re.fullmatch(rb'status=0 updates=[1-9]\d* touch=\d+ swipes=\d+ '
+                                           rb'cancelled=\d+ errors=0', ends[0]) and
+            len(re.findall(rb'^GPU completed=\d+ dispatch_ms=\d+ fallback=[01]$', report, re.M)) == 1,
+            'incomplete or abnormal hardware session, do not retry automatically')
+    return 'completed'
+
+
+def listen(manifest, out, timeout=160, *, expected_utc=None, progress=None, wire=None):
     device = manifest['usb_id']
     require(re.fullmatch('HT6[0-9A-F]{10}', device) and device != manifest['run_id'], 'USB ID')
     reader = Capture(manifest['run_id'], out, panel=manifest.get('mode') == 'panel',
                      expected_utc=expected_utc, progress=progress)
+    sender = Sender(manifest, wire, expected_utc)
     fd = None
     start = time.monotonic()
     stop = start+timeout
@@ -137,7 +196,8 @@ def listen(manifest, out, timeout=160, *, expected_utc=None, progress=None):
                      '-c', 'IOUSBHostDevice', '-l', '-w0', '-d', '12'],
                      text=True, errors='replace', timeout=5)
                 candidates = set(ports(tree, device))
-                if len(candidates) != 1:
+                require(len(candidates) <= 1, 'ambiguous USB status interface')
+                if not candidates:
                     time.sleep(.35)
                     continue
                 try:
@@ -152,7 +212,10 @@ def listen(manifest, out, timeout=160, *, expected_utc=None, progress=None):
                     time.sleep(.35)
                     continue
             try:
-                if not select.select([fd], [], [], 1)[0]:
+                read, write, _ = select.select([fd], [fd] if sender.pending(reader.report) else [], [], 1)
+                if write:
+                    sender.write(fd)
+                if not read:
                     continue
                 data = os.read(fd, 16384)
             except BlockingIOError:
@@ -171,6 +234,10 @@ def listen(manifest, out, timeout=160, *, expected_utc=None, progress=None):
             with (out/'frames.json').open('x') as f:
                 f.write(json.dumps(reader.files, indent=2)+'\n')
     require(reader.report, 'no report with matching ID')
+    if wire is not None:
+        require(sender.sent == len(wire) and b'\nPACK result=0\n' in reader.report,
+                'no verified RAM extension receipt')
+        print('Hardware session ended:', hardware_ending(reader.report))
     if not progress:
         print('Received', len(reader.report), 'bytes and', len(reader.files), 'images')
 
@@ -184,6 +251,7 @@ def main():
     os.umask(0o077)
     meta = check_build(args.build)
     require(meta['mode'] in ('diagnostic', 'panel'), 'regular interactive images have no USB interface')
+    require(not meta.get('hardware'), 'hardware builds require paired_boot.py with --panel-status')
     require(Path('/usr/sbin/ioreg').is_file(), 'this receiver needs macOS IOKit')
     args.out.mkdir(parents=True, exist_ok=False)
     timeout = 5580 if meta['wait_on_usb'] else 185 if meta['mode'] == 'panel' else 160

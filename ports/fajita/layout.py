@@ -1,0 +1,51 @@
+"""Only sizes and known format names. No generic partition reader or device writes."""
+import re
+
+from image import require
+
+LABELS = ('boot_a', 'boot_b', 'system_a', 'system_b', 'vendor_a', 'vendor_b',
+          'dtbo_a', 'dtbo_b', 'vbmeta_a', 'vbmeta_b', 'userdata', 'metadata',
+          'cache', 'recovery', 'product_a', 'product_b', 'odm_a', 'odm_b', 'super', 'misc')
+SIZES = LABELS[:6] + ('userdata',)
+
+
+def size_ok(n):
+    return type(n) is int and 4096 <= n <= 2**40 and n % 512 == 0
+
+
+def formats(name):
+    if name in ('misc', 'super'):
+        return ('unprobed',)
+    if name.startswith('boot_') or name == 'recovery':
+        return ('android', 'unknown')
+    if name.startswith('vbmeta_'):
+        return ('avb', 'unknown')
+    if name.startswith('dtbo_'):
+        return ('dtbo', 'unknown')
+    return ('erofs', 'ext', 'f2fs', 'unknown')
+
+
+def survey(text, enabled):
+    lines = [line for line in text.splitlines() if line.startswith('STORAGE')]
+    if not enabled:
+        require(not lines, 'unexpected storage report')
+        return {}
+    require(2 <= len(lines) <= len(LABELS) + 1 and lines[-1] == f'STORAGE count={len(lines)-1}',
+            'incomplete storage survey')
+    result = {}
+    last = -1
+    for line in lines[:-1]:
+        row = re.fullmatch(r'STORAGE name=([a-z_]+) bytes=([1-9][0-9]{0,12}) type=([a-z0-9]+)', line)
+        require(row and row[1] in LABELS and LABELS.index(row[1]) > last and
+                size_ok(int(row[2])) and row[3] in formats(row[1]), 'invalid storage metadata')
+        last = LABELS.index(row[1])
+        result[row[1]] = dict(bytes=int(row[2]), type=row[3])
+    return result
+
+
+def fastboot_size(value):
+    require(re.fullmatch(r'0[xX][0-9A-Fa-f]{1,16}|[1-9][0-9]{0,12}', value),
+            'invalid fastboot size')
+    n = int(value, 0)
+    require(size_ok(n), 'invalid partition capacity')
+    return n

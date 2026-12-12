@@ -4,7 +4,9 @@
 
 Run selected Nokia N9 PR1.3 applications on the **OnePlus 6T (fajita)**. An SDM845 Linux kernel runs the original 32-bit ARM binaries through its compatibility support. A small display and input bridge connects the 480 × 854 desktop to the phone. The repository builds independently of QEMU.
 
-The current experiment boots once into RAM on a paired, unlocked test phone. Home, Calculator, Notes, Clock, Calendar and the English and Chinese keyboards are included. Each session lasts about two minutes and its data is volatile. The port lacks calls, networking, audio, camera, GPU acceleration and persistent storage. A temporary boot can still fail or affect boot metadata. Read the [device precautions](ports/fajita/README.md) before using a handset.
+The system boots once into RAM on a paired, unlocked test phone. Home, Calculator, Notes, Clock, Calendar and the English and Chinese keyboards are included. The base session lasts about two minutes. The optional [6T hardware build](ports/fajita/hardware.md) adds Adreno 630 scaling, speaker playback, brightness and volume controls. Hardware sessions last 2–30 minutes.
+
+All session data is volatile. Calls, camera, persistent storage and system suspend remain unavailable. A temporary boot can still fail or affect boot metadata. Read the [device precautions](ports/fajita/README.md) before using a handset. **Wi-Fi is on hold.** Two RAM rehearsals entered Qualcomm CrashDump Mode after modem startup, including one with manual activation. The default build is offline. A separate experimental USB Ethernet build needs no modem and has only been tested on the host. The [standalone candidates](ports/fajita/rom.md) include a self-contained image with Clock and a two-file version with Calendar. Neither has been installed or booted from phone storage.
 
 ## Check the source offline
 

@@ -1,0 +1,19 @@
+#version 450
+// Preserve the exact pixel-centre transform used for physical touch coordinates.
+// The scanout stride is supplied in words and includes the fbdev row padding.
+layout(local_size_x = 16, local_size_y = 8) in;
+layout(binding = 0, std430) readonly buffer Source { uint src[]; };
+layout(binding = 1, std430) writeonly buffer Frame { uint dst[]; };
+layout(push_constant) uniform Dimensions { uint stride; };
+void main() {
+    uint x = gl_GlobalInvocationID.x, y = gl_GlobalInvocationID.y;
+    if (x >= stride || y >= 2340u)
+        return;
+    uint pixel = 0;
+    if (x < 1080u && y >= 209u && y < 2131u) {
+        uint sx = ((2u * x + 1u) * 480u) / 2160u;
+        uint sy = ((2u * (y - 209u) + 1u) * 854u) / 3844u;
+        pixel = src[sy * 480u + sx] | 0xff000000u;
+    }
+    dst[y * stride + x] = pixel;
+}

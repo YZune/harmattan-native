@@ -1,0 +1,513 @@
+"""No firmware, personal identifiers, partitions or USB devices used."""
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+SRC = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(SRC))
+import hardware as hw
+import layout
+import image
+import paired_boot
+import receiver
+import rom
+
+
+class Hardware(unittest.TestCase):
+    def test_hardware_bridge_and_independent_shader(self):
+        import verify
+        prefix = (b'/xl/lib/libvulkan_freedreno.so\0GPU device=630 backend=turnip compare=exact\0'
+                  b'GPU completed=\0GPU fallback step=\0XDamageSubtract\0')
+        module = b'\x03\x02\x23\x07' + bytes(24)
+        build = prefix + module + b'after'
+        verify.check_scaler(build)
+        verify.check_scaler(build, module)
+        for bridge in (prefix, module, build.replace(b'turnip', b'cpu'),
+                       build.replace(b'XDamageSubtract', b''), build+module):
+            with self.assertRaises(ValueError):
+                verify.check_scaler(bridge, module)
+        for changed in (module[:20], module[:-1], module[:-1]+b'x', bytes(28)):
+            with self.assertRaises(ValueError):
+                verify.check_scaler(build, changed)
+
+    def test_input_lock_closure(self):
+        lock = json.loads((SRC/'inputs.json').read_text())['hardware']
+        self.assertEqual(set(hw.paths(True)) | set(hw.BASE_FILES),
+                         set(lock['files']) | set(lock['lengths']))
+        self.assertEqual(set(lock['modules']), {Path(k).name for k in lock['lengths']} | {'algif_hash.ko'})
+        self.assertEqual(set(lock['packages']), {k+'.apk' for k in hw.files(True)} |
+                         {name+'.apk' for name in hw.HEADERS + hw.WEB_HEADERS})
+        plain = set(hw.paths(False))
+        for name in ('bin/rmtfs', 'bin/wpa_supplicant', 'bin/netbox', 'modules/qcom_q6v5_mss.ko',
+                     'xl/lib/libcurl.so.4', 'xl/lib/ca-certificates.crt',
+                     hw.QUALCOMM+'modem.mbn', hw.QUALCOMM+'wlanmdsp.mbn', 'modules/ath10k_snoc.ko'):
+            self.assertIn(name, hw.paths(True))
+            self.assertNotIn(name, plain)
+
+    def sample(self, folder, wifi, usb_network=False):
+        tree = image.Tree()
+        lock = dict(files={}, lengths={}, modules={})
+        for name in hw.paths(wifi, usb_network) + list(hw.BASE_FILES):
+            data = b'test:' + name.encode()
+            tree.file(name, data)
+            if name.endswith('.ko'):
+                lock['lengths'][name] = len(data)
+                lock['modules'][Path(name).name] = image.sha(data)
+            else:
+                lock['files'][name] = dict(size=len(data), sha256=image.sha(data))
+        init = f'/bin/load-pack HARDWARE session=120 wifi={int(wifi)}\n'.encode()
+        if usb_network:
+            init += b'/functions/ecm.usb0 USB_NET mode=manual'
+        tree.file('init', init)
+        for group, names in hw.groups(wifi).items():
+            tree.file('etc/modules.'+group, ''.join('/modules/'+n+'.ko\n' for n in names).encode())
+        tree.file('etc/pulse/fajita.pa', hw.PULSE)
+        tree.file('etc/pulse/daemon.conf', hw.DAEMON)
+        tree.file('etc/pulse/client.conf', hw.CLIENT)
+        tree.file('bin/load-pack', b'stdin')
+        service = b'/boot/modem_fs1 MODEM requested=manual MODEM deferred=1' if wifi else b'offline'
+        if usb_network:
+            service += b'USB_NET requested=manual /run/usb-online /sys/class/net/usb0/carrier'
+        tree.file('bin/hardware', service)
+        if wifi:
+            tree.file('etc/wpa.conf', hw.WPA)
+        if wifi or usb_network:
+            link = b'/run/wifi-state' if wifi else b'/run/usb-online'
+            tree.file('bin/web-read', b'libcurl.so.4 libxml2.so.2 /xl/lib/ca-certificates.crt '+link)
+        info = hw.pack(tree, folder, wifi, 120, usb_network=usb_network)
+        return tree, lock, info
+
+    def test_usb_network_excludes_the_modem_and_requires_its_own_transfer_request(self):
+        self.run_native('usb_network')
+        self.run_native('lease', '-DWITH_USB_NET=1')
+        self.run_native('events', '-DWITH_USB_NET=1')
+        wired = set(hw.paths(False, True))
+        self.assertTrue(set(hw.paths(False)) < wired < set(hw.paths(True)))
+        self.assertTrue({'bin/netbox', 'xl/lib/libcurl.so.4', 'xl/lib/ca-certificates.crt'} <= wired)
+        self.assertFalse(wired.intersection({'bin/wpa_supplicant', 'bin/rmtfs', hw.QUALCOMM+'mba.mbn',
+            'modules/qcom_q6v5_mss.ko', 'modules/ath10k_snoc.ko', hw.QUALCOMM+'modem.mbn'}))
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            tree, pins, info = self.sample(out, False, True)
+            hw.verify(tree, out, info, pins)
+            wire = hw.transfer_bytes(out, info)
+            report = b'host\nHARDWARE session=120 wifi=0\nPACK ready\n'
+            ecm = report + b'USB_NET mode=manual\n'
+            sender = receiver.Sender(dict(mode='panel', hardware=info), wire, 1)
+            self.assertTrue(sender.pending(ecm))
+            for unexpected in (report, ecm + ecm, ecm + b'USB_NET mode=extra\n'):
+                self.assertFalse(sender.pending(unexpected))
+            regular = receiver.Sender(dict(mode='panel', hardware=info | dict(usb_network=False)), wire, 1)
+            self.assertTrue(regular.pending(report))
+            self.assertFalse(regular.pending(ecm))
+            for change in (dict(wifi=True), dict(usb_network=1), dict(usb_network=False),
+                           dict(storage_survey=True), dict(acoustic_check=True)):
+                with self.assertRaises(ValueError):
+                    hw.verify(tree, out, info | change, pins)
+            for path in ('bin/hardware', 'bin/web-read', 'init'):
+                entry = tree.rows.pop(path)
+                tree.file(path, entry.data.replace(b'usb', b'bad'))
+                with self.assertRaises(ValueError):
+                    hw.verify(tree, out, info, pins)
+                tree.rows[path] = entry
+
+    def test_self_contained_file_lock_and_no_loader(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            tree, pins, _ = self.sample(folder, False)
+            info = dict(embedded=True, seed=rom.MIN_SEED, seconds=120, wifi=False)
+            for name in ('init', 'bin/load-pack', 'bin/hardware', hw.BOOT):
+                tree.rows.pop(name)
+            tree.file('init', f'CLOCK source=seed value={rom.MIN_SEED}\nROM embedded\n'
+                      'HARDWARE session=120 wifi=0\n'.encode())
+            tree.file('bin/hardware', b'/run/clock-set')
+            for name in hw.paths(False):
+                tree.file(name, b'test:' + name.encode(), hw.permissions(name))
+            hw.verify(tree, folder, info, pins, standalone=True)
+            with self.assertRaises(ValueError):
+                hw.verify(tree, folder, info, pins, standalone=False)
+            with self.assertRaisesRegex(ValueError, 'standalone'):
+                hw.transfer_bytes(folder, info)
+            with self.assertRaisesRegex(ValueError, 'standalone'):
+                receiver.Sender(dict(mode='panel', hardware=info), b'test', 123)
+            for change in (dict(embedded=1), dict(seed=rom.MAX_SEED), dict(seconds=121),
+                           dict(storage_survey=True), dict(wifi=True), dict(rom={}), dict(acoustic_check=True)):
+                with self.assertRaises(ValueError):
+                    hw.verify(tree, folder, info | change, pins, standalone=True)
+            for path in ('bin/load-pack', hw.BOOT, 'bin/rmtfs', 'modules/qcom_q6v5_mss.ko',
+                         hw.QUALCOMM+'modem.mbn'):
+                tree.file(path, b'unexpected')
+                with self.assertRaises(ValueError):
+                    hw.verify(tree, folder, info, pins, standalone=True)
+                tree.rows.pop(path)
+            for name in ('init', 'bin/hardware', 'modules/q6core.ko', hw.QUALCOMM+'adsp.mbn'):
+                saved = tree.rows.pop(name)
+                tree.file(name, saved.data + b'/sys/class/block', saved.mode)
+                with self.assertRaises(ValueError):
+                    hw.verify(tree, folder, info, pins, standalone=True)
+                tree.rows[name] = saved
+            path = 'modules/q6core.ko'
+            old = tree.rows.pop(path)
+            tree.file(path, old.data, 0o755)
+            with self.assertRaisesRegex(ValueError, 'wrong embedded file'):
+                hw.verify(tree, folder, info, pins, standalone=True)
+
+    def test_self_contained_build_rejects_mixed_options_before_creating_output(self):
+        import build
+        from types import SimpleNamespace
+        options = dict(self_contained=rom.MIN_SEED, usb_network=False, hardware=True, keyboard=True, system_ui=True,
+                       wifi=False, organiser=False, storage_survey=False, acoustic_check=False,
+                       rehearse_rom=False, standalone_b=None, panel_usb=None, diagnostic_usb=None)
+        for name, value in options.items():
+            change = not value if name != 'self_contained' else rom.MAX_SEED+1
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                build.create(SimpleNamespace(**(options | {name:change})))
+
+    def test_clock_without_calendar(self):
+        self.run_native('invoker', '-DWITH_CLOCK=1')
+
+    def test_unpack_verify_and_reject_substitutions(self):
+        for wifi in (False, True):
+            with self.subTest(wifi=wifi), tempfile.TemporaryDirectory() as out:
+                folder = Path(out)
+                tree, pins, info = self.sample(folder, wifi)
+                hw.verify(tree, folder, info, pins)
+                for change in (dict(bytes=1), dict(sha256='a'*64), dict(wifi=not wifi),
+                               dict(seconds=True), dict(seconds=1801), dict(seconds=121)):
+                    with self.assertRaises(ValueError):
+                        hw.verify(tree, folder, info | change, pins)
+                saved = tree.rows.pop(hw.BOOT)
+                tree.file(hw.BOOT, saved.data.replace(b'/bin/', b'/dev/'), 0o600)
+                with self.assertRaisesRegex(ValueError, 'plan'):
+                    hw.verify(tree, folder, info, pins)
+                tree.rows[hw.BOOT] = saved
+                wire = hw.wire_bytes(folder, info)
+                (folder/hw.NAME).write_bytes(wire+wire)
+                with self.assertRaisesRegex(ValueError, 'stream'):
+                    hw.verify(tree, folder, info | dict(bytes=len(wire)*2, sha256=image.sha(wire*2)), pins)
+                (folder/hw.NAME).write_bytes(wire)
+                pins['modules']['q6core.ko'] = 'a'*64
+                with self.assertRaisesRegex(ValueError, 'q6core'):
+                    hw.verify(tree, folder, info, pins)
+
+    def test_disconnection_is_not_completion(self):
+        start = b'report\nPACK result=0\nEXIT settings-check=0\n'
+        bridge = b'EXIT bridge=0\nVIEWER_EXIT=finished\n'
+        end = b'END status=0 updates=125 touch=0 swipes=0 cancelled=0 errors=0\n'
+        gpu = b'GPU completed=120 dispatch_ms=814 fallback=0\n'
+        full = start + bridge + end + gpu
+        self.assertEqual(receiver.hardware_ending(full), 'completed')
+        self.assertEqual(receiver.hardware_ending(start+b'Early return: power key\n'), 'power key')
+        for bad in (start, start+bridge, full+end, start+b'Early return: power input error\n',
+                    full.replace(b'bridge=0', b'bridge=134'), full.replace(b'errors=0', b'errors=1'),
+                    full+b'Early return: power key\n', start+bridge+end, full+b'EXIT hardware=1\n',
+                    start+b'EXIT bridge=134\nEarly return: power key\n',
+                    start+b'GPU display_error=2\nEarly return: power key\n',
+                    full+b'PACK result=5\n', full.replace(b'PACK result=0\n', b'')):
+            with self.assertRaises(ValueError):
+                receiver.hardware_ending(bad)
+
+    def test_ambiguous_interfaces_never_receive_the_payload(self):
+        meta = dict(run_id='HT6111100000A', usb_id='HT6222200000B', mode='panel')
+        with tempfile.TemporaryDirectory() as tmp, patch.object(receiver.subprocess, 'check_output', return_value=''), \
+                patch.object(receiver, 'ports', return_value=['port1', 'port2']), \
+                patch.object(receiver.os, 'open') as opened, self.assertRaisesRegex(ValueError, 'ambiguous USB'):
+            receiver.listen(meta, Path(tmp), expected_utc=1700000000)
+        opened.assert_not_called()
+
+    def test_sender_only_after_verified_fresh_report(self):
+        data = b'example bytes'
+        meta = dict(mode='panel', hardware=dict(sha256=image.sha(data), bytes=len(data), wifi=True, seconds=120))
+        for invalid, stamp in ((data, None), (data+b'x', 123)):
+            with self.assertRaises(ValueError):
+                receiver.Sender(meta, invalid, stamp)
+        sender = receiver.Sender(meta, data, 123)
+        ready = b'test\nHARDWARE session=120 wifi=1\nPACK ready\n'
+        self.assertFalse(receiver.Sender(meta, None, 123).pending(ready))
+        self.assertFalse(sender.pending(b'PACK ready\n'))
+        self.assertFalse(sender.pending(ready.replace(b'wifi=1', b'wifi=0')))
+        self.assertFalse(sender.pending(ready.replace(b'120', b'121')))
+        self.assertFalse(sender.pending(ready*2))
+        self.assertFalse(sender.pending(ready+b'PACK result=4\n'))
+        self.assertFalse(sender.pending(ready+b'Early return: power guard\n'))
+        output = bytearray()
+        def short_write(fd, b):
+            self.assertEqual(fd, 11)
+            output.extend(b[:3])
+            return len(b[:3])
+        with patch.object(receiver.os, 'write', side_effect=short_write):
+            while sender.pending(ready):
+                sender.write(11)
+        self.assertEqual(output, data)
+        self.assertFalse(sender.pending(ready))
+
+    def test_pairing_requires_pack_and_calibration_policy(self):
+        ab = dict(**{'current-slot': 'a'})
+        for s in 'ab':
+            ab.update({'slot-unbootable:'+s:'no', 'slot-successful:'+s:'yes', 'slot-retry-count:'+s:'7'})
+        profile = dict(model='oneplus,fajita', serial_sha256='1'*64, image_sha256='2'*64,
+                       panel_usb_id='HT6ABCDEF0123', hardware_sha256='3'*64, ab=ab)
+        meta = dict(mode='panel', run_id='HT60000000000', usb_id=profile['panel_usb_id'], sha256='2'*64,
+                    ams641rw=True, panel_state=True, display_cycle=False, display_recovery=True,
+                    display_recommit=True, system_ui=True, heartbeat=True, compression='xz',
+                    hardware=dict(sha256='3'*64, seconds=120, wifi=True, manual_wifi=True))
+        good = profile | dict(wifi_calibration_readonly=True, manual_wifi=True)
+        paired_boot.check_target(good, meta, panel=True)
+        with tempfile.TemporaryDirectory() as tmp:
+            phone = paired_boot.PairedPhone(good, Path(sys.executable))
+            held = meta | dict(kernel_sha256=hw.CRASHDUMP_KERNEL)
+            with patch.object(phone, '_command') as command, self.assertRaisesRegex(ValueError, 'CrashDump'):
+                phone.boot_once(Path(tmp), held, panel_out=Path(tmp)/'unused')
+            command.assert_not_called()
+            self.assertFalse(phone.sent)
+            self.assertFalse((Path(tmp)/'unused').exists())
+        for bad in (profile, good | dict(manual_wifi=False), good | dict(hardware_sha256='4'*64), good | dict(wifi_calibration_readonly=1),
+                    good | dict(wifi_calibration_readonly=False), good | dict(acoustic_check=True)):
+            with self.assertRaises(ValueError):
+                paired_boot.check_target(bad, meta, panel=True)
+
+    def test_crashdump_platform_never_starts_or_sends_radio_payload(self):
+        from types import SimpleNamespace
+        import build
+        import check_rom
+        kernel = json.loads((SRC/'inputs.json').read_text())['vmlinuz']
+        self.assertEqual(kernel, hw.CRASHDUMP_KERNEL)
+        with self.assertRaisesRegex(ValueError, 'CrashDump'):
+            build.create(SimpleNamespace(wifi=True, standalone_b=rom.MIN_SEED, self_contained=None))
+        bare = dict(kernel_sha256=kernel)
+        self.assertFalse(hw.radio_hold(bare))
+        self.assertFalse(hw.radio_hold(bare | dict(hardware=dict(wifi=False))))
+        for duration in (120, 1800):
+            meta = bare | dict(mode='panel', hardware=dict(wifi=True, manual_wifi=True, seconds=duration))
+            self.assertTrue(hw.radio_hold(meta))
+            with self.assertRaisesRegex(ValueError, 'CrashDump'):
+                receiver.Sender(meta, b'unused', 1)
+            with patch.object(check_rom.verify, 'check_build', return_value=meta), \
+                    self.assertRaisesRegex(ValueError, 'CrashDump'):
+                check_rom.compare(SimpleNamespace(candidate='test'))
+
+    def test_storage_is_a_separate_bounded_opt_in(self):
+        self.run_native('survey')
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            tree, pins, info = self.sample(folder, False)
+            survey = info | dict(storage_survey=True)
+            with self.assertRaisesRegex(ValueError, 'survey'):
+                hw.verify(tree, folder, survey, pins)
+            for path, data in [('bin/hardware', b'STORAGE name='), ('init', b'SURVEY signatures-only')]:
+                previous = tree.rows.pop(path)
+                tree.file(path, previous.data + data)
+            hw.verify(tree, folder, survey, pins)
+            with self.assertRaisesRegex(ValueError, 'survey'):
+                hw.verify(tree, folder, info, pins)
+        good = 'STORAGE name=boot_a bytes=4096 type=android\nSTORAGE count=1\n'
+        self.assertEqual(layout.survey(good, True), {'boot_a': dict(bytes=4096, type='android')})
+        self.assertEqual(layout.survey('GPU reads=1\n', False), {})
+        with self.assertRaisesRegex(ValueError, 'unexpected'):
+            layout.survey(good, False)
+        for bad in ('', good * 2, good.replace('=1\n', '=2\n'), good.replace('android', 'ext'),
+                    good.replace('boot_a', 'fsg'), good.replace('4096', '4097'),
+                    good.replace('android', 'android value=private')):
+            with self.assertRaises(ValueError):
+                layout.survey(bad, True)
+
+    def test_local_civil_time(self):
+        self.run_native('civil')
+
+    def test_rom_slot_and_header(self):
+        self.run_native('rom')
+
+    def test_hardware_event_fragments(self):
+        self.run_native('events')
+
+    def test_manual_station_and_lease_lifecycle(self):
+        self.run_native('station')
+
+    def test_dhcp_transactions(self):
+        self.run_native('lease')
+
+    def test_networks_lease_brightness(self):
+        self.run_native('hardware')
+
+    def test_tone_detection(self):
+        self.run_native('acoustic')
+
+    def test_sole_acoustic_opt_in(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            tree, pins, info = self.sample(out, False)
+            mic = info | dict(acoustic_check=True)
+            with self.assertRaisesRegex(ValueError, 'acoustic'):
+                hw.verify(tree, out, mic, pins)
+            tree.rows.pop('bin/hardware')
+            tree.file('bin/hardware', b'AMIC MUX6 AUDIO acoustic=speaker MultiMedia4 Mixer SLIMBUS_1_TX')
+            with self.assertRaisesRegex(ValueError, 'acoustic'):
+                hw.verify(tree, out, info, pins)
+            hw.verify(tree, out, mic, pins)
+
+    def test_calibration_allowlist(self):
+        self.run_native('calibration')
+
+    def run_native(self, name, *flags):
+        with tempfile.TemporaryDirectory() as tmp:
+            exe = Path(tmp)/'test'
+            subprocess.run(['cc', '-std=c11', '-Wall', '-Wextra', '-Werror', *flags,
+                            SRC/'tests'/(name+'.c'), '-o', exe, '-lm'], check=True)
+            subprocess.run([exe], cwd=tmp, check=True)
+
+    def test_driver_reports_are_not_interchangeable(self):
+        info = dict(seconds=120, wifi=True)
+        text = """header
+HARDWARE session=120 wifi=1
+PACK ready
+PACK result=0
+GPU damage=1
+GPU device=630 backend=turnip compare=exact
+DRIVER events adsp=5 slim=1 tfa=1 ath=2 mss=5 crashes=0 load_errors=0
+DSP running=1 card=1 control=1 pd=1 tftp=1
+CONTROLS ready=1
+EXIT settings-check=0
+EXIT music-check=0
+EXIT reader-check=0
+AUDIO server=1 fifo=1
+AUDIO arm32=0
+AUDIO amplifier=1 firmware=1 active=1
+AUDIO flow written=40960 hw=32768 app=40960 state=3 peak=971
+AUDIO pcm=2 rate=48000 frames=22528 drained=1
+AUDIO gaps=0 interrupted=0
+[OK] ContextKit subscriber rc=0
+MODEM calibration_ram=1 driver=1
+MODEM running=1 rmtfs=1 interface=1
+WIFI scan=complete networks=2
+WIFI listed=1
+GPU reads=38 skipped=345
+GPU completed=19 dispatch_ms=127 fallback=0
+"""
+        result = hw.observations(text, info, 23)
+        hw.require_active(result)
+        for failure in ('DRIVER reset=0 auth=1 timeouts=0 fatal=0 board=0 qmi=0',
+                        'AUDIO mp3=12', 'AUDIO amplifier=1 firmware=1 active=0',
+                        'WIFI supplicant=0', 'DSP running=0 card=1 control=1 pd=1 tftp=1'):
+            with self.subTest(failure=failure), self.assertRaises(ValueError):
+                hw.require_active(hw.observations(text+failure+'\n', info, 23))
+        self.assertEqual(result['turnip_frames'], 19)
+        markers = ['requested=manual', 'dhcp=started', 'lease=ipv4']
+        wired = info | dict(wifi=False, usb_network=True)
+        base = '\n'.join(line for line in text.splitlines() if not line.startswith(('MODEM ', 'WIFI ')))
+        base = base.replace('wifi=1', 'wifi=0').replace('PACK ready', 'PACK ready\nUSB_NET mode=manual')
+        base += '\nUSB_NET ready=1\n'
+        def observed(events):
+            return hw.observations(base+''.join('USB_NET '+s+'\n' for s in events), wired, 23)
+        hw.require_active(observed([]))
+        with self.assertRaisesRegex(ValueError, 'USB connection'):
+            hw.require_active(observed([]), connected=True)
+        success = observed(markers+['stopped=manual']+markers)
+        self.assertEqual((success['usb_requests'], success['usb_leases']), (2, 2))
+        self.assertNotIn('wlan0', success)
+        hw.require_active(success, connected=True)
+        for wrong in [['lease=ipv4'], ['dhcp=started'], markers[:1], markers+markers,
+                      markers+['stopped=error'], markers+['lease=ipv4'], ['address=private']]:
+            with self.assertRaises(ValueError):
+                hw.require_active(observed(wrong), connected=True)
+        with self.assertRaisesRegex(ValueError, 'unpaired USB'):
+            hw.observations(base, dict(seconds=120, wifi=False), 23)
+        with self.assertRaisesRegex(ValueError, 'radio'):
+            hw.observations(base+'MODEM requested=manual\n', wired, 23)
+        self.assertFalse(result['associated'] or result['ipv4_lease'])
+        self.assertEqual(result['pcm_active_frames'], 22528)
+        self.assertEqual(result['x_skipped'], 345)
+        telemetry = """GPU shm=1
+GPU shared_reads=38
+CONTROLS volume_keys=1
+CONTROLS volume_steps=1
+GPU volume_frames=4
+"""
+        shared = hw.observations(text+telemetry, info, 23)
+        self.assertEqual(shared['shared_reads'], 38)
+        self.assertEqual(shared['volume_overlay_frames'], 4)
+        for bad in [('shm=1', 'shm=0'), ('reads=38', 'reads=39'), ('steps=1', 'steps=2'),
+                    ('keys=1', 'keys=0'), ('frames=4', 'frames=24')]:
+            with self.assertRaises(ValueError):
+                hw.observations(text+telemetry.replace(*bad), info, 23)
+        for before, after in [('listed=1', 'listed=0'), ('listed=1', 'listed=3'),
+                              ('reads=38', 'reads=22'), ('damage=1', 'damage=0'),
+                              ('app=40960', 'app=1024'), ('hw=32768', 'hw=0'),
+                              ('state=3', 'state=2'), ('peak=971', 'peak=0'),
+                              ('amplifier=1', 'amplifier=0'), ('gaps=0', 'gaps=-1'),
+                              ('subscriber rc=0', 'subscriber rc=1'), ('reader-check=0', 'reader-check=1'),
+                              ('PACK result=0', 'PACK result=1'), ('arm32=0', 'arm32=4'),
+                              ('settings-check=0', 'settings-check=4'), ('fifo=1', 'fifo=0'),
+                              ('drained=1', 'drained=0'), ('crashes=0', 'crashes=1'),
+                              ('interface=1', 'interface=0'), ('fallback=0', 'fallback=1'),
+                              ('completed=19', 'completed=24'), ('compare=exact', 'compare=failed')]:
+            with self.subTest(after=after), self.assertRaises(ValueError):
+                hw.require_active(hw.observations(text.replace(before, after), info, 23))
+        with self.assertRaisesRegex(ValueError, 'radio'):
+            hw.observations(text.replace('wifi=1', 'wifi=0'), info | dict(wifi=False), 23)
+        with self.assertRaisesRegex(ValueError, 'lease'):
+            hw.observations(text+'WIFI lease=ipv4\n', info, 23)
+        with self.assertRaisesRegex(ValueError, 'manual'):
+            hw.require_active(result, connected=True)
+        requested = text+'WIFI association=requested\n'
+        with self.assertRaisesRegex(ValueError, 'manual'):
+            hw.observations(text+'WIFI association=completed\n', info, 23)
+        with self.assertRaisesRegex(ValueError, 'lease'):
+            hw.observations(requested+'WIFI lease=ipv4\nWIFI association=completed\n', info, 23)
+        with self.assertRaisesRegex(ValueError, 'lease'):
+            hw.observations(requested+'WIFI association=completed\nWIFI lease=stopped\nWIFI lease=ipv4\n',
+                            info, 23)
+        joined = hw.observations(requested+'WIFI association=completed\nWIFI lease=ipv4\n', info, 23)
+        self.assertTrue(joined['associated'] and joined['ipv4_lease'])
+        hw.require_active(joined, connected=True)
+
+    def test_radio_start_is_manual_and_one_shot(self):
+        self.run_native('radio')
+        quiet = 'header\nMODEM deferred=1\nAUDIO pcm=2 rate=48000 frames=4096 drained=1\n'
+        self.assertTrue(hw.check_radio_start(quiet))
+        active = quiet + """MODEM requested=manual
+DRIVER group=modem count=2 errno=0
+MODEM calibration_ram=1 driver=1
+MODEM start_errno=0
+MODEM started=1
+MODEM ready=1
+DRIVER group=wifi count=7 errno=0
+MODEM running=1 rmtfs=1 interface=1
+WIFI supplicant=1 scan=started
+"""
+        self.assertFalse(hw.check_radio_start(active))
+        self.assertFalse(hw.check_radio_start(active+'MODEM running=1 rmtfs=1 interface=1\n'))
+        for line in ('MODEM calibration_ram=1 driver=1', 'MODEM ready=1', 'WIFI listed=3',
+                     'WIFI supplicant=1 scan=started', 'MODEM running=1 rmtfs=1 interface=1'):
+            with self.subTest(early=line), self.assertRaises(ValueError):
+                hw.check_radio_start(active.replace('MODEM started=1\n', line+'\nMODEM started=1\n'))
+        for bad in (active.replace('MODEM requested=manual\n', ''),
+                    active.replace('MODEM ready=1\n', ''), active.replace('AUDIO pcm=2', 'AUDIO pcm=1'),
+                    active + 'MODEM requested=manual\n', active + 'MODEM failed=3\n',
+                    active + 'MODEM running=0 rmtfs=1 interface=1\n',
+                    active + 'DRIVER group=wifi count=7 errno=0\n',
+                    active.replace('MODEM start_errno=0\n', ''), active.replace('start_errno=0', 'start_errno=1'),
+                    active.replace('drained=1', 'drained=0'),
+                    quiet + 'DRIVER group=wifi count=7 errno=0\n', quiet + 'WIFI listed=3\n',
+                    quiet + 'MODEM calibration_ram=1 driver=1\n'):
+            with self.assertRaises(ValueError):
+                hw.check_radio_start(bad)
+
+    def test_radio_free_pack_and_sound_server(self):
+        self.assertNotIn(b'tcp', hw.PULSE)
+        self.assertNotIn(b'auth-anonymous=yes', hw.PULSE)
+        self.assertNotIn(b'alsa-source', hw.PULSE)
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            tree, pins, info = self.sample(folder, False)
+            tree.file('etc/wpa.conf', b'')
+            with self.assertRaisesRegex(ValueError, 'calibration'):
+                hw.verify(tree, folder, info, pins)
+            tree.rows.pop('etc/wpa.conf')
+            tree.rows.pop('etc/pulse/fajita.pa')
+            tree.file('etc/pulse/fajita.pa', b'load-module module-native-protocol-tcp')
+            with self.assertRaisesRegex(ValueError, 'sound'):
+                hw.verify(tree, folder, info, pins)

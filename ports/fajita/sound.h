@@ -1,0 +1,258 @@
+/* The local sound server, ARM32 notification client and MP3 decoder all run
+ * as UID 1000. Only the small PCM worker can change the 6T mixer route. */
+#include <grp.h>
+#include <sys/mman.h>
+
+static struct audio_meter {
+    volatile int volume, frames, drained, error, playing, active, starved, interrupted;
+} *meter;
+static pid_t pulse, sink, player;
+static long sound_since;
+static int startup_tone, client_tested;
+
+static pid_t desktop_process(char *const args[]) {
+    pid_t pid = fork();
+    if (!pid) {
+        if (!strcmp(args[0], "/bin/pulseaudio")) {
+            int log = open("/run/pulse-start", O_CREAT | O_EXCL | O_CLOEXEC | O_WRONLY, 0600);
+            if (log >= 0) {
+                dup2(log, 2);
+                close(log);
+            }
+        }
+        if (dup2(2, 1) < 0 || setgroups(0, NULL) || setgid(1000) || setuid(1000) ||
+            getuid() != 1000)
+            _exit(126);
+        alarm(UI_SECONDS + 10);
+        execv(args[0], args);
+        _exit(127);
+    }
+    return pid;
+}
+
+/* Read complete stereo frames even when a PulseAudio FIFO write is split.
+ * Pace silent periods without leaving the physical speaker powered on. */
+static int pump_pcm(int fd) {
+    struct speaker s = {0};
+    int16_t buf[SAMPLES];
+    size_t have = 0;
+    int quiet = 0;
+    for (;;) {
+        struct pollfd event = {fd, POLLIN, 0};
+        /* Keep several of the eight 1024-frame periods in reserve. */
+        int ready = poll(&event, 1, s.pcm ? 40 : 240);
+        if (ready < 0 && errno == EINTR)
+            continue;
+        if (ready < 0 || (ready && !(event.revents & POLLIN)))
+            return speaker_close(&s, 11);
+        if (ready) {
+            ssize_t n = read(fd, (char *)buf + have, sizeof buf - have);
+            if (n < 0 && (errno == EINTR || errno == EAGAIN))
+                continue;
+            if (n <= 0)
+                return speaker_close(&s, 11);
+            have += n;
+            if (have < sizeof buf)
+                continue;
+        } else if (!have && !s.pcm) {
+            continue;
+        } else {
+            if (s.pcm && meter->playing && !quiet)
+                ++meter->starved;
+            if (have % (CHANNELS * sizeof(int16_t)))
+                return speaker_close(&s, 12);
+            memset((char *)buf + have, 0, sizeof buf - have);
+        }
+        have = 0;
+        int volume = meter->volume;
+        int active = 0;
+        for (int i = 0; i < SAMPLES && volume; ++i)
+            active |= buf[i] * volume / 16;
+        if (!active && !s.pcm) {
+            usleep(1000000 * FRAMES / 48000);
+            continue;
+        }
+        if (!s.pcm) {
+            int rc = speaker_open(&s);
+            if (rc)
+                return rc;
+        }
+        if (period(&s, buf, volume))
+            return speaker_close(&s, 8);
+        if (active) {
+            meter->active = 1;
+            meter->frames += FRAMES;
+            quiet = 0;
+        } else if (++quiet >= 20 && (!meter->playing || quiet >= 100)) {
+            if (meter->playing)
+                ++meter->interrupted;
+            int rc = speaker_close(&s, 0);
+            meter->active = 0;
+            if (rc)
+                return rc;
+            ++meter->drained;
+            quiet = 0;
+        }
+    }
+}
+
+static pid_t start_sink(int direct) {
+    if (direct && (mkfifo("/run/music", 0600) || chown("/run/music", 1000, 1000)))
+        return -1;
+    int fd = open(direct ? "/run/music" : "/run/pulse/out",
+                  (direct ? O_RDWR : O_RDONLY) | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW);
+    if (fd < 0)
+        return -1;
+    struct stat st;
+    pid_t pid = -1;
+    if (!fstat(fd, &st) && S_ISFIFO(st.st_mode) && st.st_uid == 1000)
+        pid = fork();
+    if (!pid) {
+        alarm(UI_SECONDS + 5);
+        int rc = pump_pcm(fd);
+        meter->error = rc;
+        _exit(rc);
+    }
+    close(fd);
+    return pid;
+}
+
+static void start_audio(void) {
+    meter = mmap(NULL, sizeof *meter, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+    if (meter == MAP_FAILED) {
+        meter = NULL;
+        return;
+    }
+    meter->volume = state.volume;
+    if (mkdir("/run/pulse", 0700) || chown("/run/pulse", 1000, 1000))
+        return;
+    sound_since = now_ms();
+    setenv("OMP_NUM_THREADS", "1", 1);
+    setenv("PULSE_CONFIG", "/etc/pulse/daemon.conf", 1);
+    setenv("PULSE_CLIENTCONFIG", "/etc/pulse/client.conf", 1);
+    setenv("PULSE_DLPATH", "/xl/lib", 1);
+    unsetenv("PULSE_SERVER");
+    pulse = desktop_process((char *[]){"/bin/pulseaudio", "-n", "-F", "/etc/pulse/fajita.pa",
+        "-p", "/xl/lib", "--daemonize=no", "--exit-idle-time=-1", "--disable-shm=yes",
+        "--use-pid-file=no", "--high-priority=no", "--realtime=no", "--disallow-module-loading=yes",
+        "--disallow-exit=yes", "--log-target=stderr", NULL});
+    setenv("PULSE_SERVER", "unix:/run/pulse/native", 1);
+}
+
+static void stop_tone(void) {
+    if (player > 0) {
+        kill(player, SIGKILL);
+        waitpid(player, NULL, 0);
+        player = 0;
+    }
+    state.track = 0;
+    if (meter)
+        meter->playing = 0;
+}
+
+static void play_tone(unsigned track) {
+    if (track > 5 || !state.volume)
+        return;
+    stop_tone();
+    if (state.pulse || (track && state.direct)) {
+        char index[] = {'0' + track, 0};
+        player = track ? desktop_process((char *[]){"/bin/music", index, NULL})
+                       : desktop_process((char *[]){"/bin/alert", NULL});
+        if (player > 0) {
+            state.track = track + 1;
+            meter->playing = 1;
+        }
+    } else if (!track) {
+        int rc = play_chime(state.volume);
+        state.audio = rc ? 2 : 1;
+        dprintf(1, "AUDIO card=0 pcm=2 rate=48000 chime=%d\n", rc);
+    }
+}
+
+#ifdef WITH_ACOUSTIC
+#include "route.h"
+#include "acoustic.h"
+#endif
+
+static void audio_tick(long now, int card) {
+    static int frames, drains;
+    if (meter)
+        meter->volume = state.volume;
+    int pulse_status = 0;
+    if (pulse > 0 && waitpid(pulse, &pulse_status, WNOHANG) == pulse) {
+        pulse = -1;
+        state.pulse = 0;
+        char log[4096] = {0};
+        int fd = open("/run/pulse-start", O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+        if (fd >= 0) {
+            if (read(fd, log, sizeof log - 1) < 0)
+                log[0] = 0;
+            close(fd);
+        }
+        dprintf(1, "AUDIO server=0 rc=%d pipe=%d native=%d loader=%d denied=%d config=%d\n",
+                WIFEXITED(pulse_status) ? WEXITSTATUS(pulse_status) : 128 + WTERMSIG(pulse_status),
+                !!strstr(log, "module-pipe"), !!strstr(log, "module-native"),
+                !!strstr(log, "Error loading"), !!strstr(log, "denied"),
+                !!strstr(log, "configuration"));
+        const char *causes[] = {"Invalid", "failed to open", "not found", "No such file", "unable",
+            "refusing", "daemon.conf", "client.conf", "assertion", "error", "module", "directory",
+            "No data", "not supported", "runtime", "unknown", "symbol", "dlsym", "failed to load",
+            "shared memory", "No space", "too many", "machine-id", "cannot", "not permitted",
+            "access", "user", "failed to create", "fajita.pa", "syntax", "argument"};
+        unsigned bits = 0;
+        for (unsigned i = 0; i < sizeof causes / sizeof causes[0]; ++i)
+            if (strcasestr(log, causes[i]))
+                bits |= 1u << i;
+        dprintf(1, "AUDIO errors=%08x bus=%d policy=%d cookie=%d lock=%d\n", bits,
+                !!strstr(log, "org.PulseAudio1"), !!strstr(log, "AccessDenied"),
+                !!strcasestr(log, "cookie"), !!strstr(log, "autospawn"));
+    }
+    if (pulse > 0 && !sink && !access("/run/pulse/native", F_OK)) {
+        sink = start_sink(0);
+        state.pulse = sink > 0;
+        dprintf(1, "AUDIO server=1 fifo=%d\n", state.pulse);
+    }
+    if (pulse < 0 && !sink && meter) {
+        sink = start_sink(1);
+        state.direct = sink > 0;
+        dprintf(1, "AUDIO direct=%d\n", state.direct);
+    }
+    if (sink > 0 && !running(sink)) {
+        meter->active = 0;
+        sink = -1;
+        state.direct = 0;
+        state.pulse = 0;
+        state.audio = 2;
+        dprintf(1, "AUDIO fifo=0 errno=%d\n", meter->error);
+    }
+    if (!startup_tone && card && now - sound_since > 3000 &&
+        (state.pulse || pulse <= 0 || now - sound_since > 6000)) {
+        startup_tone = 1;
+#ifdef WITH_ACOUSTIC
+        acoustic_check();
+#endif
+        state.audio = 1;
+        play_tone(0);
+    }
+    int status;
+    if (player > 0 && waitpid(player, &status, WNOHANG) == player) {
+        int rc = WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
+        if (state.track == 1 && !client_tested) {
+            dprintf(1, "AUDIO arm32=%d\n", rc);
+            client_tested = 1;
+        } else if (state.track > 1)
+            dprintf(1, "AUDIO mp3=%d\n", rc);
+        player = 0;
+        state.track = 0;
+        meter->playing = 0;
+        state.audio = rc ? 2 : 1;
+    }
+    if (meter && meter->drained > drains && meter->frames > frames) {
+        drains = meter->drained;
+        frames = meter->frames;
+        if (drains <= 12 || drains % 20 == 0) {
+            dprintf(1, "AUDIO pcm=2 rate=48000 frames=%d drained=%d\n", frames, drains);
+            dprintf(1, "AUDIO gaps=%d interrupted=%d\n", meter->starved, meter->interrupted);
+        }
+    }
+}

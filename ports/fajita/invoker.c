@@ -15,7 +15,8 @@
 #define NOTES "/usr/bin/notes"
 #define TIME_APP "/usr/bin/clock"
 #define ORGANISER "/usr/bin/organiser"
-enum app { UNKNOWN, CALCULATOR, NOTEPAD, TIMEKEEPER, CALENDAR };
+#define SETTINGS "/usr/bin/fajita-settings"
+enum app { UNKNOWN, CALCULATOR, NOTEPAD, TIMEKEEPER, CALENDAR, DEVICE_SETTINGS };
 
 static enum app recognize(int n, char **arg) {
     if (n == 4 && !strcmp(arg[0], "--splash") && !strcmp(arg[1], SPLASH "calculator-splash.jpg") &&
@@ -30,14 +31,20 @@ static enum app recognize(int n, char **arg) {
         !strcmp(arg[2], "--wait-term") && !strcmp(arg[3], "--delay=10") &&
         !strcmp(arg[4], "--type=m") && !strcmp(arg[5], NOTES))
         return NOTEPAD;
-#ifdef WITH_ORGANISER
+#if defined(WITH_ORGANISER) || defined(WITH_CLOCK)
     if (n == 5 && !strcmp(arg[0], "--single-instance") && !strcmp(arg[1], "--splash") &&
         !strcmp(arg[2], SPLASH "clock-splash.jpg") && !strcmp(arg[3], "--type=m") &&
         !strcmp(arg[4], TIME_APP))
         return TIMEKEEPER;
+#endif
+#ifdef WITH_ORGANISER
     if ((n == 2 || (n == 3 && !strcmp(arg[2], "-prestart"))) && !strcmp(arg[0], "--type=m") &&
         !strcmp(arg[1], ORGANISER))
         return CALENDAR;
+#endif
+#ifdef WITH_HARDWARE
+    if (n == 2 && !strcmp(arg[0], "--type=m") && !strcmp(arg[1], SETTINGS))
+        return DEVICE_SETTINGS;
 #endif
     return UNKNOWN;
 }
@@ -52,7 +59,11 @@ int main(int argc, char **argv) {
         dprintf(logfd, "Unknown invoker command argc=%d\n", argc);
         return 64;
     }
-    static const char *const apps[] = {NULL, CALC, NOTES, TIME_APP, ORGANISER};
+    static const char *const apps[] = {NULL, CALC, NOTES, TIME_APP, ORGANISER
+#ifdef WITH_HARDWARE
+                                        , SETTINGS
+#endif
+    };
     const char *app = apps[which];
     const char *name = strrchr(app, '/') + 1;
     char lock_path[80], raise_path[80], log_path[80];
@@ -86,7 +97,7 @@ int main(int argc, char **argv) {
     setenv("M_FORCE_LOCAL_THEME", "1", 1);
     setenv("QT_PLUGIN_PATH", "/usr/lib/qt4/plugins", 1);
 #ifdef WITH_IME
-    if (which == NOTEPAD || which == CALENDAR)
+    if (which == NOTEPAD || which == CALENDAR || which == DEVICE_SETTINGS)
         setenv("QT_IM_MODULE", "MInputContext", 1);
 #ifdef DIAGNOSTIC
     setenv("MALIIT_DEBUG", "1", 1);
@@ -99,6 +110,12 @@ int main(int argc, char **argv) {
         dup2(out, 2);
         close(out);
     }
+#ifdef WITH_HARDWARE
+    if (which == DEVICE_SETTINGS) {
+        execl(app, name, (char *)NULL);
+        return 127;
+    }
+#endif
     const char *option = which == NOTEPAD ? "-showWindow" : NULL;
     if (which == CALENDAR && argc == 4)
         option = "-prestart";

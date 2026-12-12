@@ -1,5 +1,8 @@
 #define CHECK_INVOKER
+#ifndef WITH_CLOCK
 #define WITH_ORGANISER
+#endif
+#define WITH_HARDWARE
 #include "../invoker.c"
 #include <assert.h>
 int main(void) {
@@ -11,6 +14,9 @@ int main(void) {
                  "--delay=10",
                  "--type=m",
                  NOTES};
+    char *settings[] = {"--type=m", SETTINGS, "--check"};
+    assert(recognize(2, settings) == DEVICE_SETTINGS);
+    assert(recognize(3, settings) == UNKNOWN);
     assert(recognize(0, NULL) == UNKNOWN);
     assert(recognize(4, a) == CALCULATOR);
     assert(recognize(5, a) == UNKNOWN);
@@ -23,8 +29,13 @@ int main(void) {
     char *calendar[] = {"--type=m", ORGANISER, "-prestart"};
     assert(recognize(5, clock) == TIMEKEEPER);
     assert(recognize(4, clock) == UNKNOWN);
+#ifdef WITH_ORGANISER
     assert(recognize(2, calendar) == CALENDAR);
     assert(recognize(3, calendar) == CALENDAR);
+#else
+    assert(recognize(2, calendar) == UNKNOWN);
+    assert(recognize(3, calendar) == UNKNOWN);
+#endif
     calendar[2] = "-other";
     assert(recognize(3, calendar) == UNKNOWN);
     clock[4] = "/bin/busybox";

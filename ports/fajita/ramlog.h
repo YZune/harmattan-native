@@ -1,7 +1,9 @@
 #include <sys/socket.h>
 #include <sys/un.h>
 static int logger = -1;
+#ifndef PANEL_REPORT
 static char logs[1550];
+#endif
 static void start_log(void) {
     struct sockaddr_un sa = {.sun_family = AF_UNIX, .sun_path = "/dev/log"};
     logger = socket(AF_UNIX, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
@@ -16,6 +18,7 @@ static void pump_log(void) {
         int n = recv(logger, line, sizeof line - 2, 0);
         if (n <= 0)
             break;
+#ifndef PANEL_REPORT
         line[n] = 0;
         if (!strstr(line, "notes") && !strstr(line, "keyboard") && !strstr(line, "calc") &&
             !strstr(line, "style") && !strstr(line, "Style") && !strstr(line, "theme") &&
@@ -29,6 +32,7 @@ static void pump_log(void) {
             memmove(logs, logs + delta, sz - delta + 1);
         }
         strcat(logs, line);
+#endif
     }
 }
 #ifndef PANEL_REPORT

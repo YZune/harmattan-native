@@ -59,7 +59,28 @@ GLYPHS = {
 }
 
 
-def check_build(folder):
+def check_scaler(bridge, module=None):
+    """Match a separate compiler output against the executable, without loading either."""
+    magic = b'\x03\x02\x23\x07'
+    require(all(marker in bridge for marker in (
+        b'/xl/lib/libvulkan_freedreno.so', b'GPU device=630 backend=turnip compare=exact',
+        b'GPU completed=', b'GPU fallback step=', b'XDamageSubtract', magic)),
+        'missing Adreno scaler or damage tracking')
+    if module is not None:
+        require(len(module) > 20 and not len(module) % 4 and module.startswith(magic) and
+                bridge.count(module) == 1, 'embedded compute shader differs from scale.comp')
+
+
+def compile_scaler():
+    source = Path(__file__).with_name('scale.comp')
+    with tempfile.TemporaryDirectory() as folder:
+        binary = Path(folder)/'scale.spv'
+        subprocess.run([os.environ.get('GLSLANG_VALIDATOR', 'glslangValidator'), '-V',
+                        '-o', binary, source], check=True, stdout=subprocess.PIPE, timeout=30)
+        return binary.read_bytes()
+
+
+def check_build(folder, *, check_shader=False):
     from build import power_flags, verify_mode
     meta = json.loads((folder/'manifest.json').read_bytes())
     data = (folder/'boot.img').read_bytes()
@@ -79,8 +100,9 @@ def check_build(folder):
     tree.rows = unpack(decompress_ramdisk(data[start:start+rs], meta.get('compression', 'gzip')))
     require(tree.manifest() == meta['entries'], 'manifest mismatch')
     verify(data, kernel, tree)
-    panel = meta['mode'] == 'panel'
-    require(meta['mode'] in (('diagnostic', 'panel') if meta['usb_id'] else ('interactive',)),
+    standalone = meta['mode'] == 'standalone'
+    panel = meta['mode'] == 'panel' or standalone
+    require(meta['mode'] in (('diagnostic', 'panel') if meta['usb_id'] else ('interactive', 'standalone')),
             'mode mismatch')
     if meta['usb_id']:
         require(re.fullmatch('HT6[A-F0-9]{10}', meta['usb_id']), 'invalid USB identity')
@@ -118,7 +140,8 @@ def check_build(folder):
         require(meta['keyboard'] and b'qt_translateRawTouchEvent' in tree.resolve(touch_lib),
                 'missing Qt contact translator')
     require(('usr/bin/sysuid' in tree.rows) == bool(meta.get('system_ui')) and
-            (b'HARMATTAN_UTC=' in init) == bool(meta.get('system_ui')), 'System UI mode mismatch')
+            (b'HARMATTAN_UTC=' in init) == (bool(meta.get('system_ui')) and not standalone),
+            'System UI mode mismatch')
     if meta.get('system_ui'):
         require(sha(tree.resolve('usr/bin/sysuid')) ==
                 '6f80aef6204815ba235ab1336d0f2ef86891f32202275129dc583903159c0465',
@@ -156,9 +179,32 @@ def check_build(folder):
                 b'/sys/module/fajita_ams641rw/parameters/prepared',
                 b'/sys/module/fajita_ams641rw/parameters/enabled')),
             'wrong AMS641RW configuration')
-    packages.verify_payload(tree, lock, kernel[:-len(dtb)], dtb, meta.get('kernel_power'), state, ams)
-    verify_mode(tree, meta['run_id'], meta['usb_id'], meta['keyboard'], panel)
+    import hardware
+    extra = meta.get('hardware')
+    require(extra is None or (panel and ams and meta.get('system_ui') and meta.get('power_context')
+                               and touch), 'unexpected hardware extension')
+    embedded = bool(extra and extra.get('embedded'))
+    packages.verify_payload(tree, lock, kernel[:-len(dtb)], dtb, meta.get('kernel_power'), state, ams,
+                            extra is not None, bool(extra and extra.get('acoustic_check')), embedded=embedded)
+    require(not standalone or (extra and meta['usb_id'] is None), 'incomplete standalone image')
+    hardware.verify(tree, folder, extra, lock.get('hardware'), standalone=standalone)
+    if extra:
+        from build import context_provider, session_bus
+        require(tree.resolve('etc/bus.conf') == session_bus(True) and
+                tree.resolve('usr/share/contextkit/providers/fajita.context') ==
+                context_provider(extra['wifi']), 'different session service policy')
+        require(tree.resolve('usr/share/applications/fajita-settings.desktop') ==
+                hardware.launcher(meta.get('chinese')) and
+                b'/run/fajita' in tree.resolve('usr/bin/fajita-settings') and
+                b'/usr/bin/fajita-settings' in tree.resolve('usr/bin/invoker') and
+                b'/run/fajita' in tree.resolve('bin/hardware') and
+                b'libpulse-simple.so.0' in tree.resolve('bin/alert') and
+                b'libmpg123.so.0' in tree.resolve('bin/music'), 'missing hardware clients')
+    verify_mode(tree, meta['run_id'], meta['usb_id'], meta['keyboard'], panel, standalone=standalone)
     bridge = tree.resolve('bin/xbridge')
+    require(not check_shader or extra, 'shader comparison needs a hardware build')
+    if extra:
+        check_scaler(bridge, compile_scaler() if check_shader else None)
     state_path = b'/sys/module/fajita_panel_state/parameters/status'
     require((b'/fajita_panel_state.ko' in init) == state and
             all((state_path in program) == state for program in (init, bridge)),
@@ -170,7 +216,7 @@ def check_build(folder):
             (b'DISPLAY_COMMIT status=' in bridge) == recommit and
             (b'DISPLAY_REWAKE down=' in bridge) == (recovery and not recommit),
             'display commit mode mismatch')
-    require(type(recovery) is bool and (not recovery or meta['mode'] in ('interactive', 'panel')) and
+    require(type(recovery) is bool and (not recovery or meta['mode'] in ('interactive', 'panel', 'standalone')) and
             all((marker in bridge) == recovery for marker in (
                 b'WAKE_REQUEST n=', b'Volume keys',
                 b'/sys/class/backlight/ae94000.dsi.0/brightness', b'BRIGHTNESS phase=',
@@ -192,8 +238,17 @@ def check_build(folder):
         require(meta['keyboard'], 'Qt input switcher without keyboard')
         required['usr/lib/qt4/plugins/inputmethods/libqimsw-multi.so'] = (
             'b7e1b0622b1669bb3e82e6fde9a6564271661acd8c324d11f5f14859db0fec86')
-    require(all((name in tree.rows) == bool(meta.get('organiser')) for name in ORGANISER),
-            'organiser mode mismatch')
+    if embedded:
+        require(meta['keyboard'] and not meta['organiser'] and meta['compression'] == 'xz' and
+                'usr/bin/organiser' not in tree.rows and 'usr/share/applications/calendar.desktop' not in tree.rows
+                and 'usr/share/dbus-1/services/com.nokia.calendar.service' not in tree.rows and
+                'usr/share/applications/clock.desktop' in tree.rows and
+                'usr/share/dbus-1/services/com.nokia.clock.service' in tree.rows and
+                b'clock-splash.jpg' in tree.resolve('usr/bin/invoker'), 'wrong self-contained app set')
+        required['usr/bin/clock'] = ORGANISER['usr/bin/clock']
+    else:
+        require(all((name in tree.rows) == bool(meta.get('organiser')) for name in ORGANISER),
+                'organiser mode mismatch')
     if meta.get('organiser'):
         require(meta.get('system_ui'), 'clock without time sample support')
         required.update(ORGANISER)
@@ -534,7 +589,7 @@ def dcs_readings(text, manual, *, ams=False):
     return rows
 
 
-def check_ams_readings(rows):
+def check_ams_readings(rows, levels=()):
     """Require unambiguous hardware responses. These do not measure emitted light."""
     expected = {'first': 480, 'manual': 480, 'settled': 512, 'restored': 512, 'online': 512}
     for row in rows:
@@ -544,7 +599,7 @@ def check_ams_readings(rows):
         require(row['mode'] & 0x7c == 0x1c and row['control'] & 0x20,
                 'panel not in normal display mode at '+phase)
         # Init snapshots may run during either leg of a requested repaint.
-        require(row['level'] in ((expected[phase],) if phase in expected else (480, 512)),
+        require(row['level'] in ((expected[phase],) if phase in expected else (480, 512, *levels)),
                 'unexpected DCS brightness at '+phase)
 
 
@@ -560,6 +615,33 @@ def check_dpu(text):
         vsync.append(int(rows[0]))
     require(vsync == sorted(vsync) and vsync[-1] > vsync[0], 'no display encoder progress')
     return vsync
+
+
+def check_paired_return(meta, build, session, *, expected_ab=None):
+    """Tie the report to the one-use boot header and the two fastboot snapshots."""
+    import clock_image
+    from paired_boot import AB_KEYS, validate_ab, validate_phone
+    request = json.loads((session/'request.json').read_bytes())
+    returned = json.loads((session/'return.json').read_bytes())
+    utc = request['host_utc']
+    require(request['run_id'] == meta['run_id'] and
+            request['sha256'] == returned['image'] == meta['sha256'] and
+            request['boot_sha256'] == sha(clock_image.stamp((build/'boot.img').read_bytes(), utc)),
+            'mismatched paired image or UTC sample')
+    text = (session/'report.txt').read_text(errors='replace')
+    samples = re.findall(r'^CLOCK source=host sample=(\d+) realtime=(\d+)$', text, re.M)
+    require(len(samples) == 1 and int(samples[0][0]) == utc and utc <= int(samples[0][1]) <= utc + 2,
+            'unmatched clock in report')
+    require(request['before'] == returned['before'] and type(returned['elapsed']) is int and
+            meta['hardware']['seconds'] <= returned['elapsed'] <= meta['hardware']['seconds'] + 75,
+            'unexpected boot duration or initial state')
+    ab = {key: request['before'].get(key) for key in AB_KEYS}
+    validate_ab(ab)
+    require(expected_ab is None or ab == expected_ab, 'survey and paired profile have different A/B states')
+    for reading in (request['before'], returned['after']):
+        validate_phone({'ab': ab}, reading)
+    return dict(elapsed=returned['elapsed'], slots_unchanged=True,
+                battery_mv=[int(returned[k]['battery-voltage']) for k in ('before', 'after')])
 
 
 def check_panel(meta, session):
@@ -607,9 +689,14 @@ def check_panel(meta, session):
     require(len(rows) == 1 and len(re.findall('^END ', text, re.M)) == 1, 'incomplete bridge report')
     updates, touches, swipes = map(int, rows[0])
     logged = list(map(int, re.findall(r'^CONTACT count=(\d+) ready=[01]$', text, re.M)))
-    require(len(logged) == min(touches, 10) + max(0, touches//10-1) and
-            all(n == (i if i <= 10 else (i-9)*10) for i, n in enumerate(logged, 1)),
-            'inconsistent physical touch count')
+    if meta.get('hardware'):
+        expected = (list(range(1, min(touches, 10)+1)) + list(range(20, min(touches, 1000)+1, 10)) +
+                    list(range(1250, min(touches, 20000)+1, 250)))
+        require(logged == expected, 'inconsistent physical touch count')
+    else:
+        require(len(logged) == min(touches, 10) + max(0, touches//10-1) and
+                all(n == (i if i <= 10 else (i-9)*10) for i, n in enumerate(logged, 1)),
+                'inconsistent physical touch count')
     warnings = sorted(set(re.findall(r'^DISPLAY_KERNEL .*?(\*ERROR\* .+)$', text, re.M)))
     result = dict(updates=updates, contacts=touches, swipes=swipes, kernel_errors=warnings)
     if meta.get('display_recovery'):
@@ -619,7 +706,19 @@ def check_panel(meta, session):
         result['dcs'] = dcs_readings(text, result['manual_wakes'], ams=ams)
         result['dpu_vsync'] = check_dpu(text)
         if ams:
-            check_ams_readings(result['dcs'])
+            levels = []
+            if meta.get('hardware'):
+                for line in re.findall('^LIGHT .+$', text, re.M):
+                    target = re.fullmatch(r'LIGHT target=(128|256|384|512|640) status=0', line)
+                    require(target, 'unexpected brightness change')
+                    levels.append(int(target[1]))
+                result['brightness_targets'] = levels
+            check_ams_readings(result['dcs'], levels)
+        if meta.get('hardware'):
+            import hardware
+            from receiver import hardware_ending
+            require(hardware_ending(text.encode()) == 'completed', 'unfinished hardware session')
+            result['hardware'] = hardware.observations(text, meta['hardware'], updates)
     else:
         require(not re.search(r'^(DCS |DISPLAY_DPU |module /fajita_panel_state\.ko )', text, re.M),
                 'unexpected panel probe')
@@ -859,14 +958,45 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument('build', type=Path)
     ap.add_argument('--capture', type=Path)
+    ap.add_argument('--check-shader', action='store_true',
+                    help='recompile scale.comp with the same glslangValidator and compare embedded SPIR-V')
+    ap.add_argument('--require-hardware', action='store_true',
+                    help='require confirmed Turnip frames, PCM drain and a nonempty scan if Wi-Fi is included')
+    ap.add_argument('--require-radio-idle', action='store_true',
+                    help='require GPU and sound with the Wi-Fi build left in its default off state')
+    ap.add_argument('--require-connection', action='store_true',
+                    help='require a manual connection and IPv4 lease on the configured transport')
     ap.add_argument('--rootfs', type=Path, help='compare every selected original by path with the pinned ext4')
     args = ap.parse_args()
-    meta = check_build(args.build)
+    meta = check_build(args.build, check_shader=args.check_shader)
+    import hardware
+    if hardware.radio_hold(meta):
+        print(hardware.RADIO_HOLD, 'Verifying local files only.', flush=True)
+    if args.check_shader:
+        print('Verified embedded SPIR-V against scale.comp', flush=True)
     print('Verified boot image', meta['mode'], meta['run_id'], meta['sha256'], flush=True)
     if args.rootfs:
         print('Verified original PR1.3 files', compare_retail(meta, args.rootfs), flush=True)
+    if args.require_radio_idle and (args.require_connection or args.require_hardware or
+                                    not (args.capture and meta.get('hardware', {}).get('manual_wifi'))):
+        ap.error('--require-radio-idle needs a Wi-Fi capture without active radio checks')
+    if args.require_connection and not (args.capture and any(
+            meta.get('hardware', {}).get(k) for k in ('wifi', 'usb_network'))):
+        ap.error('--require-connection needs a Wi-Fi or USB network capture')
+    if args.require_hardware and not (args.capture and meta.get('hardware')):
+        ap.error('--require-hardware needs a captured hardware build')
+    if args.capture and meta['mode'] == 'standalone':
+        ap.error('standalone images have no USB capture')
     if args.capture and meta['mode'] == 'panel':
-        print(json.dumps(check_panel(meta, args.capture), indent=2))
+        result = check_panel(meta, args.capture)
+        if meta.get('hardware'):
+            result['paired_return'] = check_paired_return(meta, args.build, args.capture)
+        print(json.dumps(result, indent=2))
+        if args.require_hardware or args.require_connection or args.require_radio_idle:
+            require(not result['kernel_errors'], 'display errors in kernel report')
+            hardware.require_active(result['hardware'], connected=args.require_connection,
+                                    radio_idle=args.require_radio_idle)
+            print('Hardware counters verified. Check audibility and Internet access separately.')
         print('Checked driver startup and local rendering. Check physical visibility separately.')
     elif args.capture:
         report, frames = inspect_capture(meta, args.capture)

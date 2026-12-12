@@ -10,6 +10,7 @@
 #include <linux/input.h>
 #include <linux/fb.h>
 #include <linux/kd.h>
+#include <poll.h>
 #include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -77,6 +78,48 @@ static void report_to_init(const char *fmt, ...) {
 #endif
 #endif
 
+#ifdef WITH_HARDWARE
+#include "volume.h"
+#include "level_display.h"
+static int indicator = -1, media_active, level_frames;
+
+static int read_level(long now) {
+    char text[48];
+    int level, playing;
+    long until;
+    int last = indicator;
+    if (!get(VOLUME_STATUS, text, sizeof text) &&
+        sscanf(text, "%d %d %ld", &level, &playing, &until) == 3 &&
+        level >= 0 && level <= 5 && (playing == 0 || playing == 1)) {
+        indicator = now < until && until - now <= VOLUME_HOLD_MS ? level : -1;
+        media_active = playing;
+    } else {
+        indicator = -1;
+        media_active = 0;
+    }
+    return last != indicator;
+}
+
+static void adjust_light(struct light *l, long now, long left, int active, int refreshed) {
+    char buf[4];
+    int pref = 0;
+    if (now >= l->poll) {
+        if (!get("/run/brightness", buf, sizeof buf) && !buf[1])
+            pref = buf[0] - '0';
+        l->poll = now + 300;
+    }
+    int level = target_light(l, now, left, active, refreshed, pref);
+    if (level != l->applied && !refreshed) {
+        int err = set_brightness(levels[level-1]);
+        if (err || !(l->seen & (1 << level)))
+            printf("LIGHT target=%s status=%d\n", levels[level-1], err);
+        l->seen |= 1 << level;
+        /* Never continuously retry a failing write. */
+        l->applied = level;
+    }
+}
+#endif
+
 static int find_touch(void) {
     for (int i = 0; i < 24; i++) {
         char path[128], name[128] = {0};
@@ -130,7 +173,7 @@ static unsigned rgbhash(const XImage *im, int *different) {
     return hash;
 }
 
-static int show(const XImage *im) {
+static void scale_cpu(const XImage *im) {
     static int map[W], initialized;
     if (!initialized) {
         for (int x = 0; x < W; x++)
@@ -150,12 +193,45 @@ static int show(const XImage *im) {
             previous = sy;
         }
     }
+}
+
+#ifdef WITH_HARDWARE
+#include "adreno.h"
+#endif
+static int show(const XImage *im) {
     int n = H * stride;
-    if (lseek(fb, 0, SEEK_SET) || write(fb, frame, n) != n || lseek(fb, 0, SEEK_SET) ||
+    const unsigned char *pixels = frame;
+#ifdef WITH_HARDWARE
+    if (!gpu_off && !access("/run/loaded", R_OK)) {
+        int success = gpu_render(im);
+        if (success && (!gpu_frames || gpu_frames % 120 == 0)) {
+            scale_cpu(im);
+            success = !memcmp(frame, output_surface.data, n);
+            if (!success)
+                gpu_step = -1;
+        }
+        if (success) {
+            pixels = output_surface.data;
+            if (!gpu_frames++) {
+                int fd = open("/run/turnip", O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, 0600);
+                if (fd >= 0)
+                    close(fd);
+                printf("GPU device=630 backend=turnip compare=exact\n");
+            }
+        } else {
+            unlink("/run/turnip");
+            gpu_off = 1;
+            printf("GPU fallback step=%d\n", gpu_step);
+        }
+    }
+#endif
+    if (pixels == frame)
+        scale_cpu(im);
+    if (lseek(fb, 0, SEEK_SET) || write(fb, pixels, n) != n || lseek(fb, 0, SEEK_SET) ||
         read(fb, back, n) != n)
         return 0;
     for (int y = 0; y < H; y++)
-        if (memcmp(frame + y * stride, back + y * stride, W * 4))
+        if (memcmp(pixels + y * stride, back + y * stride, W * 4))
             return 0;
     return 1;
 }
@@ -174,7 +250,11 @@ static int frame_has_content(void) {
 }
 
 static int present_frame(const char *refresh) {
+#ifdef WITH_HARDWARE
+    XImage *im = desktop_image();
+#else
     XImage *im = XGetImage(d, root, 0, 0, WIDTH, HEIGHT, AllPlanes, ZPixmap);
+#endif
     if (!im)
         return 0;
     int valid = im->bits_per_pixel == 32 && im->byte_order == LSBFirst &&
@@ -182,6 +262,10 @@ static int present_frame(const char *refresh) {
                 im->green_mask == 0xff00 && im->blue_mask == 255;
     if (valid) {
         int distinct = 0;
+#ifdef WITH_HARDWARE
+        if (ready)
+            level_display((unsigned char *)im->data, im->bytes_per_line, indicator);
+#endif
         unsigned hash = rgbhash(im, &distinct);
         if ((ready || (win[DESKTOP] && distinct > 3)) && (refresh || hash != last_hash)) {
             if (!ready && ioctl(vt, KDSETMODE, KD_GRAPHICS))
@@ -191,7 +275,13 @@ static int present_frame(const char *refresh) {
                     ready = msec();
                 last_hash = hash;
                 updates++;
+#ifdef WITH_HARDWARE
+                if (indicator >= 0)
+                    ++level_frames;
+                if (updates == 1 || (updates % 50 == 0 && updates <= 1000))
+#else
                 if (updates == 1 || updates % 50 == 0)
+#endif
                     printf("PRESENT updates=%d contacts=%d\n", updates, real_events);
                 if (refresh)
                     printf("REFRESH phase=%s updates=%d content=%d\n", refresh, updates,
@@ -200,7 +290,11 @@ static int present_frame(const char *refresh) {
                 valid = 0;
         }
     }
+#ifdef WITH_HARDWARE
+    release_image(im);
+#else
     XDestroyImage(im);
+#endif
     return valid;
 }
 
@@ -237,7 +331,12 @@ static int physical(int input) {
                 tracking_id(&panel, e.value);
                 if (e.value >= 0) {
                     real_events++;
+#ifdef WITH_HARDWARE
+                    if (real_events <= 10 || (real_events <= 1000 && real_events % 10 == 0) ||
+                        (real_events <= 20000 && real_events % 250 == 0))
+#else
                     if (real_events <= 10 || real_events % 10 == 0)
+#endif
                         printf("CONTACT count=%d ready=%d\n", real_events, ready != 0);
                 }
             }
@@ -276,10 +375,18 @@ int main(int argc, char **argv) {
 #else
     if (argc != 2 || strcmp(argv[1], "--interactive"))
         return 1;
+#ifdef WITH_HARDWARE
+    const long limit = UI_SECONDS * 1000L;
+#else
     const long limit = 120000;
+#endif
 #endif
     setvbuf(stdout, NULL, _IONBF, 0);
     alarm(limit / 1000 + 5);
+#ifdef WITH_HARDWARE
+    if (!XInitThreads())
+        return 13;
+#endif
     for (int i = 0; !d && i < 50; i++) {
         d = XOpenDisplay(":0");
         if (!d)
@@ -311,6 +418,18 @@ int main(int argc, char **argv) {
     close(marker);
     long start = msec(), next = 0, inspect_at = 0;
     int status = 0;
+#ifdef WITH_HARDWARE
+    printf("GPU damage=%d\n", start_damage());
+    printf("GPU shm=%d\n", attach_surface(1000));
+    struct light light = {.selected = 4, .applied = 4};
+    int previous_contacts = 0;
+    long responsive = start + 14000;
+    FILE *deadline = fopen("/run/ui-until", "we");
+    if (deadline) {
+        fprintf(deadline, "%ld\n", start + limit);
+        fclose(deadline);
+    }
+#endif
 #ifndef DIAGNOSTIC
     struct recovery wake = {.fd = key_device("Volume keys")};
     printf("WAKE_KEY available=%d\n", wake.fd >= 0);
@@ -326,16 +445,45 @@ int main(int argc, char **argv) {
             status = 5;
             break;
         }
+#ifdef WITH_HARDWARE
+        int activity = previous_contacts != real_events || finger.state != IDLE ||
+                       panel.primary >= 0 || sliding;
+        if (activity) {
+            if (previous_contacts != real_events)
+                next = now;
+            responsive = now + 1800;
+            previous_contacts = real_events;
+            light.activity = now;
+        }
+#endif
         if (now < next) {
+#ifdef WITH_HARDWARE
+            struct pollfd wait_input = {input, POLLIN, 0};
+            poll(&wait_input, 1, next - now);
+#else
             usleep(4500);
+#endif
             continue;
         }
         const char *refresh = NULL;
 #ifndef DIAGNOSTIC
         int idle = !sliding && finger.state == IDLE && panel.primary < 0 && !panel.ignore;
-        refresh = refresh_display(&wake, fb, now, ready, idle, start + limit - now);
+#ifdef WITH_HARDWARE
+        int overlay_changed = read_level(now);
+        idle = idle && !media_active && indicator < 0;
 #endif
-        if (!present_frame(refresh)) {
+        refresh = refresh_display(&wake, fb, now, ready, idle, start + limit - now);
+#ifdef WITH_HARDWARE
+        if (wake.stage == 2 && !wake.followup)
+            adjust_light(&light, now, start + limit - now, activity || indicator >= 0, refresh != NULL);
+#endif
+#endif
+#ifdef WITH_HARDWARE
+        int draw = need_frame(now, !ready || refresh || activity || overlay_changed);
+#else
+        int draw = 1;
+#endif
+        if (draw && !present_frame(refresh)) {
             printf("Frame readback failed\n");
             status = 6;
             break;
@@ -363,7 +511,12 @@ int main(int argc, char **argv) {
             }
         }
 #endif
+#ifdef WITH_HARDWARE
+        /* Keep evdev responsive even when the desktop has been idle for a while. */
+        next = now + (sliding ? 21 : (now < responsive ? 24 : (damage ? 70 : 170)));
+#else
         next = now + (sliding ? 21 : (finger.state == FORWARD ? 32 : 64));
+#endif
     }
 #ifdef DIAGNOSTIC
     if (!complete && !status)
@@ -381,6 +534,14 @@ int main(int argc, char **argv) {
         status = 11;
     printf("END status=%d updates=%d touch=%d swipes=%d cancelled=%d errors=%d\n", status, updates,
            real_events, returning, restored, errors);
+#ifdef WITH_HARDWARE
+    detach_surface();
+    stop_damage();
+    printf("GPU shared_reads=%d\n", shared_frames);
+    printf("GPU volume_frames=%d\n", level_frames);
+    printf("GPU reads=%d skipped=%d\n", display_reads, idle_skips);
+    printf("GPU completed=%d dispatch_ms=%ld fallback=%d\n", gpu_frames, gpu_elapsed, gpu_off);
+#endif
     ioctl(vt, KDSETMODE, KD_TEXT);
     close(fb);
     close(input);

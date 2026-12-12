@@ -5,7 +5,7 @@ import subprocess
 import tarfile
 import zlib
 
-from image import require, sha
+from image import change_property, require, sha
 
 
 def payload(path, lock):
@@ -28,10 +28,44 @@ POWER_MODULES = {
 }
 
 
-def verify_payload(tree, lock, kernel, dtb, kernel_power, panel_state=False, ams=False):
+# The speaker uses the separate TFA amplifier. It does not power the WCD
+# clock through RX_BIAS. Add the dependency for the test input alone.
+# See https://lore.kernel.org/lkml/20261122-b4-fajita-codec-mclk-v1-1-ee4bca21d8ba@enser.io/
+ROUTING = (b'RX_BIAS\0MCLK\0AMIC1\0MIC BIAS3\0AMIC2\0MIC BIAS2\0AMIC3\0MIC BIAS4\0'
+           b'AMIC4\0MIC BIAS1\0AMIC5\0MIC BIAS3\0')
+TEST_ROUTING = ROUTING + b'AMIC3\0MCLK\0'
+
+
+def mic_clock(dtb, lock, *, undo=False):
+    before, after = lock['ams641rw']['dtb_sha256'], lock['hardware']['test_dtb_sha256']
+    old, new = ROUTING, TEST_ROUTING
+    if undo:
+        before, after, old, new = after, before, new, old
+    require(sha(dtb) == before, 'wrong DTB for the microphone test')
+    result = change_property(dtb, b'audio-routing', old, new)
+    require(sha(result) == after and change_property(result, b'audio-routing', new, old) == dtb,
+            'unexpected microphone clock routing')
+    return result
+
+
+def verify_payload(tree, lock, kernel, dtb, kernel_power, panel_state=False, ams=False,
+                   hardware=False, acoustic=False, *, embedded=False):
     """Use the source lock independently of the output manifest."""
     require(sha(kernel) == lock['vmlinuz'], 'wrong kernel or DTB')
+    if acoustic:
+        require(hardware, 'microphone test requires hardware')
+        dtb = mic_clock(dtb, lock, undo=True)
     modules = dict(lock['modules'])
+    require(not embedded or (hardware and not acoustic), 'unexpected embedded hardware mode')
+    if hardware:
+        require(ams, 'hardware extension requires AMS641RW')
+        if embedded:
+            from hardware import groups
+            for group in groups(False).values():
+                for name in group:
+                    modules['modules/'+name+'.ko'] = lock['hardware']['modules'][name+'.ko']
+        else:
+            modules['algif_hash.ko'] = lock['hardware']['modules']['algif_hash.ko']
     if ams:
         import ams641rw
         require(not kernel_power and panel_state and sha(dtb) == lock['ams641rw']['dtb_sha256'],

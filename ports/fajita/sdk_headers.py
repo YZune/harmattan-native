@@ -16,6 +16,9 @@ SRC = Path(__file__).resolve().parent
 
 # Keep unrelated Qt modules, kernel headers with case collisions, sysroot
 # binaries and host-side tools out of the private build directory.
+HARDWARE_HEADERS = ('linux/errno.h', 'asm/errno.h', 'asm-generic/errno.h', 'asm-generic/errno-base.h',
+                  'asm/socket.h', 'asm/sockios.h', 'linux/param.h', 'asm/param.h',
+                    'asm-generic/param.h')
 INCLUDES = ('bits/', 'sys/', 'gnu/', 'c++/4.4/', 'contextprovider/', 'contextsubscriber/',
             'qt4/QtCore/', 'qt4/QtGui/', 'qt4/QtDBus/')
 
@@ -37,7 +40,7 @@ def copy_headers(archive, target, digests):
                         'wrong C++ alias')
                 found = True
                 continue
-            if not (name.startswith(INCLUDES) or name == 'linux/limits.h' or
+            if not (name.startswith(INCLUDES) or name == 'linux/limits.h' or name in HARDWARE_HEADERS or
                     ('/' not in name and name.endswith('.h'))):
                 continue
             require(item.isreg() and item.size <= 8 * 1024**2, 'unexpected header type or size')
@@ -66,7 +69,7 @@ def restore(installer, folder, bsdtar):
             subprocess.run([bsdtar, '-xOf', component, lock['member']],
                            stdout=out, timeout=240, check=True)
         media.verify(archive, {'bytes': lock['sysroot_bytes'], 'sha256': lock['sysroot_archive']})
-        count = copy_headers(archive, work, lock['headers'])
+        count = copy_headers(archive, work, lock['headers'] | lock['hardware_headers'])
         (work/'usr').rename(folder/'usr')
     return count
 

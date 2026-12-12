@@ -113,7 +113,11 @@ static void panel_snapshot(const char *phase) {
 static void monitor_panel(long start) {
     static long next, offset;
     static int stage;
+#ifdef WITH_HARDWARE
+    static const int times[] = {14000, 27000, 64000, UI_SECONDS * 1000 - 15000};
+#else
     static const int times[] = {14000, 27000, 64000, 105000};
+#endif
     if (ms() < next)
         return;
     next = ms() + 340;
@@ -135,7 +139,22 @@ static void monitor_panel(long start) {
             if (!strchr(buf, '\n') && feof(f))
                 break;
             offset = ftell(f);
-            if (!strncmp(buf, "PRESENT ", 8) || !strncmp(buf, "CONTACT ", 8) ||
+#ifdef WITH_HARDWARE
+            /* If a library aborts, retain only the error class. Never
+             * forward stderr, window titles, clipboard or input text. */
+            static int fault;
+            if (!fault && (!strncmp(buf, "[xcb] ", 6) || !strncmp(buf, "Assertion failed:", 17) ||
+                           !strncmp(buf, "X connection to ", 16) || !strncmp(buf, "X_ERROR ", 8))) {
+                fault = 1;
+                say("GPU display_error=%d\n", *buf == '[' ? 1 : *buf == 'A' ? 2 :
+                    !strncmp(buf, "X_ERROR ", 8) ? 3 : 4);
+            }
+#endif
+            if (
+#ifdef WITH_HARDWARE
+                !strncmp(buf, "GPU ", 4) || !strncmp(buf, "LIGHT ", 6) ||
+#endif
+                !strncmp(buf, "PRESENT ", 8) || !strncmp(buf, "CONTACT ", 8) ||
                 !strncmp(buf, "END ", 4) || !strncmp(buf, "DISPLAY ", 8) ||
                 !strncmp(buf, "INPUT ", 6) || !strncmp(buf, "KMS ", 4) ||
                 !strncmp(buf, "SLOTS ", 6) || !strncmp(buf, "Panel ", 6) ||

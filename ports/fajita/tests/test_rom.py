@@ -1,0 +1,148 @@
+"""Offline ROM envelope, USB separation and capacity accounting. No block access."""
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import check_rom
+import clock_image
+import hardware
+import image
+import layout
+import receiver
+import rom
+
+
+class Candidate(unittest.TestCase):
+    def setUp(self):
+        self.wire = b'known test payload' * 817
+        self.info = dict(wifi=True, seconds=120, bytes=len(self.wire), sha256=image.sha(self.wire))
+
+    def make(self, path, standalone):
+        desc = rom.save(path, self.wire, self.info, source='partition' if standalone else 'usb',
+                        seed=rom.MIN_SEED if standalone else None)
+        return self.info | dict(rom=desc)
+
+    def test_envelope_round_trip_and_mixed_inputs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            info = self.make(folder, False)
+            path = folder/rom.NAME
+            raw = path.read_bytes()
+            self.assertEqual(len(raw) % 4096, 0)
+            self.assertEqual(rom.read(folder, info), raw)
+            self.assertEqual(hardware.wire_bytes(folder, info), self.wire)
+            self.assertEqual(hardware.transfer_bytes(folder, info), raw)
+            for field, value in (('capacity', 42), ('target', 'system_a'), ('bytes', len(raw)+1),
+                                 ('sha256', '0'*64)):
+                with self.assertRaises(ValueError):
+                    rom.read(folder, info | dict(rom=info['rom'] | {field:value}))
+            for offset in (0, 16, 4095, 4096, 4096 + len(self.wire) - 1, len(raw) - 1):
+                broken = raw[:offset] + bytes([raw[offset] ^ 1]) + raw[offset+1:]
+                path.write_bytes(broken)
+                # Even rehashing the envelope must not bypass inner identity or padding.
+                with self.assertRaises(ValueError):
+                    rom.read(folder, info | dict(rom=info['rom'] | dict(sha256=image.sha(broken))))
+            path.write_bytes(raw[:-1])
+            with self.assertRaises(ValueError):
+                rom.read(folder, info)
+
+    def test_exact_rehearsal_and_transport_separation(self):
+        with tempfile.TemporaryDirectory() as a, tempfile.TemporaryDirectory() as b:
+            trial, native = self.make(Path(a), False), self.make(Path(b), True)
+            raw = hardware.transfer_bytes(Path(a), trial)
+            self.assertEqual(raw, rom.read(Path(b), native))
+            self.assertEqual(trial['rom']['sha256'], native['rom']['sha256'])
+            meta = dict(mode='panel', hardware=trial)
+            sender = receiver.Sender(meta, raw, 123)
+            ready = b'report\nHARDWARE session=120 wifi=1\nPACK ready\n'
+            self.assertFalse(sender.pending(ready))
+            self.assertTrue(sender.pending(ready+b'ROM rehearsal\n'))
+            with self.assertRaises(ValueError):
+                receiver.Sender(meta, self.wire, 123)
+            with self.assertRaises(ValueError):
+                receiver.Sender(dict(mode='panel', hardware=native), raw, 123)
+            with self.assertRaises(ValueError):
+                hardware.transfer_bytes(Path(b), native)
+            with self.assertRaisesRegex(ValueError, 'standalone'):
+                clock_image.prepare(Path(b), dict(mode='standalone'), Path(b)/'stamped.img')
+
+    def test_clock_seed_and_build_mode(self):
+        for value in (0, True, rom.MIN_SEED-1, rom.MAX_SEED+1, 'now'):
+            self.assertFalse(rom.seed_ok(value))
+        self.assertTrue(rom.seed_ok(rom.MIN_SEED))
+        self.assertTrue(rom.seed_ok(rom.MAX_SEED))
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            for source, seed in [('partition', None), ('usb', 123), ('adb', None)]:
+                with self.assertRaises(ValueError):
+                    rom.save(folder, self.wire, self.info, source=source, seed=seed)
+
+    def test_simulated_calendar_recovery(self):
+        import sqlite3
+        if not all(hasattr(sqlite3.Connection, method) for method in ('serialize', 'deserialize')):
+            self.skipTest('SQLite serialization support required for the recovery model')
+        import run_calendar
+        run_calendar.exercise(run_calendar.seed(None))
+
+    def test_rehearsal_must_cover_identical_drivers_apps_and_timeout(self):
+        def build(identity):
+            data = (image.sha(identity.encode())[:32]+'\n').encode()
+            program = dict(mode='0o100755', sha256=image.sha(identity.encode()))
+            files = {'init':program, 'bin/load-pack':program,
+                     'var/lib/dbus/machine-id':dict(mode='0o100644', size=33, sha256=image.sha(data)),
+                     'bin/hardware':dict(mode='0o100755', sha256='9'*64),
+                     'bin/xbridge':dict(mode='0o100755', sha256='7'*64)}
+            return dict(run_id=identity, hardware=self.info, entries=files)
+
+        target, tested = build('candidate'), build('trial')
+        self.assertEqual(check_rom.compare_sessions(target, tested), 2)
+        with self.assertRaisesRegex(ValueError, 'time limit'):
+            check_rom.compare_sessions(target, tested | dict(hardware=self.info | dict(seconds=180)))
+        with self.assertRaisesRegex(ValueError, 'file set'):
+            check_rom.compare_sessions(target, tested | dict(entries=tested['entries'] | {'other':{}}))
+        for name in tested['entries']:
+            entry = tested['entries'][name]
+            changed = entry | {'mode':'0o100777'}
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                check_rom.compare_sessions(target, tested | dict(entries=tested['entries'] | {name:changed}))
+        with self.assertRaisesRegex(ValueError, 'program'):
+            check_rom.compare_sessions(target, target)
+
+    def test_paired_log_tied_to_survey(self):
+        import json
+        with tempfile.TemporaryDirectory() as tmp:
+            label = Path(tmp)/'sizes'
+            meta = dict(run_id='test', sha256='1'*64)
+            sizes = dict.fromkeys(layout.SIZES, 4096)
+            full = 'Verified test ' + meta['sha256'] + '\n' + (
+                'Matched A/B state before and after capacity check, mV 3800 3804\n') + json.dumps(sizes, sort_keys=True)
+            label.write_text(full+'\n')
+            self.assertEqual(check_rom.sizes(label, meta), sizes)
+            for bad in (full.replace('test', 'another'), full.replace('3804', '3500'),
+                        full.replace('4096', '1025'), full.replace('boot_a', 'unknown'), full+'\nother'):
+                label.write_text(bad)
+                with self.assertRaises(ValueError):
+                    check_rom.sizes(label, meta)
+
+    def test_evidence_is_specific_to_inactive_pair_and_same_payload(self):
+        with tempfile.TemporaryDirectory() as a, tempfile.TemporaryDirectory() as b:
+            base = dict(bytes=59000000, sha256='0'*64, kernel_sha256='a'*64, dtb_sha256='b'*64)
+            candidate = base | dict(mode='standalone', hardware=self.make(Path(a), True))
+            rehearsal = base | dict(mode='panel', hardware=self.make(Path(b), False))
+            cap = {key: rom.BOOT_CAPACITY if 'boot' in key else rom.CAPACITY for key in layout.SIZES}
+            survey = {key: dict(bytes=n, type='android' if 'boot' in key else 'ext') for key, n in cap.items()}
+            result = rom.feasibility(candidate, rehearsal, survey, cap, 'a')
+            self.assertEqual(result['boot_b_spare'], rom.BOOT_CAPACITY-base['bytes'])
+            for changed in (candidate | dict(bytes=image.LIMIT+1), candidate | dict(kernel_sha256='c'*64),
+                            candidate | dict(mode='panel')):
+                with self.assertRaises(ValueError):
+                    rom.feasibility(changed, rehearsal, survey, cap, 'a')
+            for slot, fastboot, kernel in [('b', cap, survey), ('a', cap | dict(system_b=4096), survey),
+                                           ('a', cap, survey | dict(super={})),
+                                           ('a', cap, survey | dict(boot_b=dict(bytes=rom.BOOT_CAPACITY,
+                                                                               type='unknown')))]:
+                with self.assertRaises(ValueError):
+                    rom.feasibility(candidate, rehearsal, kernel, fastboot, slot)

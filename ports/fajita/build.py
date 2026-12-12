@@ -10,13 +10,36 @@ import stat
 import tempfile
 
 import image
+import hardware
+import rom
 from image import Tree, Entry, require, sha
 import packages
 from retail import Retail
 from toolchain import build_tools, check_elf, SRC
 
 
-def layout(tree, run_id, chinese=False):
+def session_bus(sound):
+    data = (SRC/'session.conf').read_bytes()
+    if sound:
+        anchor = b'    <allow own="org.harmattan.Fajita.Power"/>'
+        require(data.count(anchor) == 1, 'unexpected D-Bus policy')
+        data = data.replace(anchor, anchor + b'\n    <allow own="org.PulseAudio1"/>'
+                                            b'\n    <allow own="org.pulseaudio.Server"/>')
+    return data
+
+
+def context_provider(wifi):
+    data = (SRC/'power.context').read_bytes()
+    if wifi:
+        extra = (b'  <key name="Internet.NetworkType"/>\n'
+                 b'  <key name="Internet.NetworkState"/>\n'
+                 b'  <key name="Internet.NetworkWlanAdhoc"/>\n'
+                 b'  <key name="System.WlanEnabled"/>\n')
+        data = data.replace(b'</provider>', extra + b'</provider>')
+    return data
+
+
+def layout(tree, run_id, chinese=False, sound=False):
     for name in ('dev', 'sys', 'proc', 'config', 'bin', 'lib', 'etc', 'home/user',
                  'home/user/.config', 'home/user/.cache', 'home/user/.gconf',
                  'home/user/.local/share/applications', 'var/lib/xkb', 'var/run',
@@ -40,7 +63,7 @@ def layout(tree, run_id, chinese=False):
               b'<cachedir>/tmp</cachedir><alias><family>sans-serif</family>'
               b'<prefer><family>Nokia Pure Text</family>'+fallback+
               b'</prefer></alias></fontconfig>\n')
-    tree.file('etc/bus.conf', (SRC/'session.conf').read_bytes())
+    tree.file('etc/bus.conf', session_bus(sound))
     tree.link('bin/sh', '/bin/busybox')
     tree.link('etc/localtime', '/usr/share/zoneinfo/Asia/Shanghai')
 
@@ -62,13 +85,15 @@ def power_flags(device, wait, driver, target):
     return flags
 
 
-def verify_mode(tree, rid, device, keyboard, panel=False):
+def verify_mode(tree, rid, device, keyboard, panel=False, *, standalone=False):
     init = tree.resolve('init')
     bridge = tree.resolve('bin/xbridge')
     require(rid.encode() in init, 'run ID mismatch')
     require(('usr/bin/meego-im-uiserver' in tree.rows) == keyboard, 'IME mode mismatch')
     require((b'PANEL_REPORT phase=' in init) == bool(panel), 'wrong panel probe mode')
-    if panel:
+    if standalone:
+        require(panel and not device and b'CLOCK source=seed' in init, 'wrong standalone mode')
+    if panel and not standalone:
         require(device and device.encode() in init and b'usb_gadget' in init and
                 b'--interactive' in init and b'--automatic' not in init and
                 b'/tmp/screen' not in init and b'---PNG ' not in init and
@@ -88,15 +113,59 @@ def verify_mode(tree, rid, device, keyboard, panel=False):
 def create(args):
     os.umask(0o077)
     lock = json.loads((SRC/'inputs.json').read_text())
+    embedded = args.self_contained is not None
+    if args.wifi and lock['vmlinuz'] == hardware.CRASHDUMP_KERNEL:
+        require(args.standalone_b is None and not embedded, hardware.RADIO_HOLD)
+        print(hardware.RADIO_HOLD, 'Building only for offline analysis.', flush=True)
+    if args.usb_network:
+        require(args.hardware and args.panel_usb and not args.wifi and not args.rehearse_rom and
+                not args.storage_survey and not args.acoustic_check and args.standalone_b is None and not embedded,
+                'USB networking needs a dedicated radio-free panel build without tests or ROM mode')
+    if embedded:
+        require(args.hardware and args.keyboard and args.system_ui and not args.wifi and
+                not args.organiser and not args.storage_survey and not args.acoustic_check and
+                not args.rehearse_rom and args.standalone_b is None and
+                not args.panel_usb and not args.diagnostic_usb and rom.seed_ok(args.self_contained),
+                'self-contained mode needs a valid seed, keyboard and offline hardware without Calendar or USB')
     out = args.out.resolve()
     out.mkdir(parents=True, exist_ok=False)
     rid = args.run_id or 'HT6'+secrets.token_hex(5).upper()
-    panel = bool(args.panel_usb)
+    seed = args.self_contained if embedded else args.standalone_b
+    standalone = seed is not None
+    panel = bool(args.panel_usb) or standalone
     device = args.diagnostic_usb or args.panel_usb
     require(rid != device, 'report and device IDs must be separate')
     flags = ['-DRUN_ID="'+rid+'"']
+    rom_source = 'partition' if args.standalone_b is not None else 'usb' if args.rehearse_rom else None
+    if embedded:
+        flags += ['-DWITH_EMBEDDED=1', '-DWITH_CLOCK=1', '-DWITH_ROM=1']
+    if rom_source:
+        require(args.hardware and not args.storage_survey and not args.acoustic_check and
+                (not args.rehearse_rom or args.panel_usb), 'ROM mode needs a separate hardware build')
+        flags.append('-DWITH_ROM=1')
+    if standalone:
+        require(rom.seed_ok(seed), 'clock seed outside PR1.3 date range')
+        flags += ['-DWITH_STANDALONE=1', '-DPANEL_REPORT=1', f'-DCLOCK_SEED={seed}']
+    require(not args.wifi or args.hardware, '--wifi requires --hardware')
+    require(120 <= args.session_seconds <= 1800 and (args.hardware or args.session_seconds == 120),
+            'extended session requires --hardware and must be 120..1800 seconds')
+    if args.storage_survey:
+        require(args.hardware and not args.wifi and not args.acoustic_check and args.session_seconds == 120,
+                'storage survey requires a separate 120 second radio-free hardware build')
+        flags.append('-DWITH_STORAGE_SURVEY=1')
+    if args.acoustic_check:
+        require(args.hardware and not args.wifi, 'acoustic check needs a radio-free hardware build')
+        flags.append('-DWITH_ACOUSTIC=1')
+    if args.hardware:
+        require(args.ams641rw and panel and args.system_ui and args.touch_context and args.power_context,
+                'hardware needs the paired AMS641RW build with touch, power and System UI')
+        flags += ['-DWITH_HARDWARE=1', f'-DUI_SECONDS={args.session_seconds}',
+                  f'-DUI_SECONDS_TEXT="{args.session_seconds}"', f'-DRADIO_TEXT="{int(args.wifi)}"']
+        if args.wifi or args.usb_network:
+            flags.append('-DWITH_WEB=1')
+            flags.append('-DWITH_WIFI=1' if args.wifi else '-DWITH_USB_NET=1')
     if args.ams641rw:
-        require(args.panel_state and panel, 'AMS641RW requires --panel-state and --panel-usb')
+        require(args.panel_state and panel, 'AMS641RW requires --panel-state and a panel or standalone build')
         flags.append('-DFAJITA_AMS641RW=1')
     if args.panel_state:
         require(panel, 'panel state is available only with --panel-usb')
@@ -133,10 +202,23 @@ def create(args):
         inc = sysroot.resolve()/'usr'/'include'
         for name, digest in lock['context_sdk']['headers'].items():
             require(image.file_sha(inc/name) == digest, 'wrong SDK header '+name)
-    role = 'panel' if panel else 'diagnostic' if device else 'interactive'
+    if args.hardware:
+        inc = args.touch_context.resolve()/'usr'/'include'
+        for name, digest in lock['context_sdk']['hardware_headers'].items():
+            require((inc/name).is_file() and image.file_sha(inc/name) == digest,
+                    'restore SDK headers with sdk_headers.py for hardware support '+name)
+    role = 'standalone' if standalone else 'panel' if panel else 'diagnostic' if device else 'interactive'
     print('Building', role, rid, flush=True)
     tree = Tree()
-    layout(tree, rid, args.chinese)
+    layout(tree, rid, args.chinese, bool(args.hardware))
+    if args.hardware:
+        tree.directory('run')
+        if args.wifi:
+            tree.directory('boot', 0o700)
+            tree.file('etc/wpa.conf', hardware.WPA)
+        if args.wifi or args.usb_network:
+            tree.rows.pop('etc/nsswitch.conf')
+            tree.file('etc/nsswitch.conf', b'passwd: files\ngroup: files\nhosts: files dns\n')
     with tempfile.TemporaryDirectory(dir=out) as tmp:
         scratch = Path(tmp)
         kernel, dtb = packages.prepare(args.packages, lock['packages'], scratch, tree, args.kernel_power)
@@ -145,23 +227,48 @@ def create(args):
         if args.ams641rw:
             import ams641rw
             dtb = ams641rw.bind(dtb, lock)
+            if args.acoustic_check:
+                dtb = packages.mic_clock(dtb, lock)
             tree.file('fajita_ams641rw.ko', args.ams641rw.read_bytes(), 0o600)
-        packages.verify_payload(tree, lock, kernel, dtb, args.kernel_power, bool(args.panel_state),
-                                bool(args.ams641rw))
+        if args.hardware:
+            hardware.prepare(tree, args.hardware, args.packages/'kernel.apk', lock, scratch, args.wifi,
+                             embedded=embedded, usb_network=args.usb_network)
         retail = Retail(args.rootfs, scratch/'pr13', lock['retail_rootfs'])
-        retail.programs(args.keyboard, args.system_ui, args.organiser)
-        retail.resources(args.keyboard, args.system_ui, args.organiser)
+        retail.programs(args.keyboard, args.system_ui, args.organiser, clock=embedded)
+        retail.resources(args.keyboard, args.system_ui, args.organiser, clock=embedded)
         if args.chinese:
             retail.chinese()
         if args.power_context:
             retail.power_context()
-            tree.file('usr/share/contextkit/providers/fajita.context', (SRC/'power.context').read_bytes())
+            tree.file('usr/share/contextkit/providers/fajita.context', context_provider(args.wifi))
+        if args.hardware:
+            retail.include('/usr/share/sounds/ring-tones/Chat alert.wav', 'etc/chime.wav')
+            retail.include('/usr/lib/libpulse-simple.so.0', 'lib/libpulse-simple.so.0', True)
+            for index, tone in enumerate(hardware.TONES, 1):
+                retail.include('/usr/share/sounds/ring-tones/'+tone, f'etc/tone{index}.mp3')
+            retail.include('/usr/share/themes/blanco/meegotouch/icons/icon-l-settings.png')
+            tree.file('usr/share/applications/fajita-settings.desktop', hardware.launcher(args.chinese))
+        if args.wifi or args.usb_network:
+            retail.include('/lib/libnss_dns.so.2', 'lib/libnss_dns.so.2', True)
         retail.install(tree)
         build_tools(tree, scratch, flags, bool(args.diagnostic_usb), args.power_context, args.touch_context)
         symbols = check_elf(tree, scratch)
-        verify_mode(tree, rid, device, args.keyboard, panel)
+        if args.hardware:
+            if embedded:
+                extra = dict(embedded=True, seed=seed, wifi=False, seconds=args.session_seconds)
+            else:
+                extra = hardware.pack(tree, out, args.wifi, args.session_seconds,
+                                      rom_source=rom_source, seed=seed, usb_network=args.usb_network)
+            if args.acoustic_check:
+                extra['acoustic_check'] = True
+            if args.storage_survey:
+                extra['storage_survey'] = True
+            hardware.verify(tree, out, extra, lock['hardware'], standalone=standalone)
+        packages.verify_payload(tree, lock, kernel, dtb, args.kernel_power, bool(args.panel_state),
+                                bool(args.ams641rw), bool(args.hardware), args.acoustic_check, embedded=embedded)
+        verify_mode(tree, rid, device, args.keyboard, panel, standalone=standalone)
         require(not any('qemu' in path.lower() for path in tree.rows), 'unexpected emulator file')
-        codec = 'xz' if args.organiser or args.chinese else 'gzip'
+        codec = 'xz' if embedded or args.organiser or args.chinese else 'gzip'
         data = image.build(tree, kernel, dtb, codec)
         require(len(data) <= image.LIMIT, 'exceeds the RAM boot size limit')
         image.verify(data, kernel+dtb, tree)
@@ -183,6 +290,8 @@ def create(args):
                   bytes=len(data), sha256=sha(data), kernel_sha256=sha(kernel), dtb_sha256=sha(dtb),
                   retail_sha256=lock['retail_rootfs'], sources=retail.origins, checked=symbols,
                   entries=tree.manifest())
+    if args.hardware:
+        report['hardware'] = extra
     with (out/'boot.img').open('xb') as f:
         f.write(data)
     require(image.file_sha(out/'boot.img') == report['sha256'], 'output changed')
@@ -195,11 +304,28 @@ def main():
     parser.add_argument('--rootfs', type=Path, required=True, help='original PR1.3 ext4')
     parser.add_argument('--packages', type=Path, required=True, help='directory matching inputs.json')
     parser.add_argument('--out', type=Path, required=True, help='new private directory')
+    parser.add_argument('--hardware', type=Path, metavar='CACHE',
+                        help='build a digest-pinned RAM extension with Adreno and speaker support')
+    parser.add_argument('--storage-survey', action='store_true',
+                        help='test only, read fixed partition sizes and filesystem signatures')
+    parser.add_argument('--acoustic-check', action='store_true',
+                        help='test-only, play a reference and use the top mic once for at most 3 s')
+    parser.add_argument('--usb-network', action='store_true',
+                        help='experimental paired CDC ECM with manual IPv4 DHCP, no modem or Wi-Fi')
+    parser.add_argument('--wifi', action='store_true',
+                        help='offline development only, Wi-Fi held after a modem-related system crash')
+    parser.add_argument('--session-seconds', type=int, default=120, help='bounded UI time, 120..1800')
     usb = parser.add_mutually_exclusive_group()
+    usb.add_argument('--self-contained', type=int, metavar='UTC_SECONDS',
+                     help='single offline boot image with Clock, no Calendar, USB or system partition')
+    usb.add_argument('--standalone-b', type=int, metavar='UTC_SECONDS',
+                     help='build a no-USB, read-only slot B candidate with this provisional UTC seed')
+    parser.add_argument('--rehearse-rom', action='store_true',
+                        help='rehearse the ROM payload through paired RAM, without storage access to system_b')
     usb.add_argument('--diagnostic-usb', type=checked_id, help='opt in to replay and one-way USB reports')
-    usb.add_argument('--panel-usb', type=checked_id, help='interactive with one-way display status, no screenshots')
+    usb.add_argument('--panel-usb', type=checked_id, help='interactive display status, no screenshots, paired payload delivery with --hardware')
     parser.add_argument('--panel-state', type=Path, metavar='KO',
-                        help='include the pinned, read-only 6T DCS status module with --panel-usb')
+                        help='include the pinned, read-only 6T DCS status module in a panel or standalone build')
     parser.add_argument('--ams641rw', type=Path, metavar='KO',
                         help='bind the pinned AMS641RW module with its matching DCS probe')
     parser.add_argument('--run-id', type=checked_id, help='reproduce one earlier build without booting it')
