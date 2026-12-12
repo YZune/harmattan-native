@@ -114,9 +114,48 @@ def create(args):
     os.umask(0o077)
     lock = json.loads((SRC/'inputs.json').read_text())
     embedded = args.self_contained is not None
+    review = getattr(args, 'crash_review', None)
+    if review is not None:
+        require(args.panel_usb and args.ams641rw and args.system_ui and not args.hardware and
+                not args.wifi and not args.diagnostic_usb and not embedded and args.standalone_b is None,
+                'crash review needs a private radio-free panel image without a hardware pack')
+        previous = json.loads(review.read_bytes())['host_utc']
+        require(type(previous) is int and 1325376000 <= previous <= 2147480000,
+                'bad prior session timestamp')
     if args.wifi and lock['vmlinuz'] == hardware.CRASHDUMP_KERNEL:
         require(args.standalone_b is None and not embedded, hardware.RADIO_HOLD)
         print(hardware.RADIO_HOLD, 'Building only for offline analysis.', flush=True)
+    modem_check = getattr(args, 'modem_check', None)
+    scan_only = getattr(args, 'wifi_scan_check', False)
+    driver_only = getattr(args, 'wlan_driver_check', False)
+    connection_only = getattr(args, 'wifi_connection_check', False)
+    wireless = args.wifi or scan_only or driver_only or connection_only
+    if connection_only:
+        require(args.hardware and args.panel_usb and args.ams641rw and args.system_ui and
+                not args.wifi and not modem_check and not scan_only and not driver_only and
+                not args.usb_network and not args.storage_survey and not args.acoustic_check and
+                not args.rehearse_rom and args.standalone_b is None and not embedded and
+                not args.diagnostic_usb and args.session_seconds == hardware.CONNECTION_SECONDS,
+                'one manual hotspot connection needs its own 600 second paired panel build')
+    if driver_only:
+        require(args.hardware and args.panel_usb and args.ams641rw and args.system_ui and
+                not args.wifi and not modem_check and not scan_only and not args.usb_network and
+                not args.storage_survey and not args.acoustic_check and not args.rehearse_rom and
+                args.standalone_b is None and not embedded and args.session_seconds == hardware.DRIVER_SECONDS,
+                'manual WLAN driver check needs its own 300 second paired panel build')
+    if scan_only:
+        require(args.hardware and args.panel_usb and args.ams641rw and args.system_ui and
+                not args.wifi and not modem_check and
+                not args.usb_network and not args.storage_survey and not args.acoustic_check and
+                not args.rehearse_rom and args.standalone_b is None and not embedded and
+                args.session_seconds == hardware.SCAN_SECONDS,
+                'passive scan needs its own 300 second paired panel build')
+    if modem_check:
+        require(args.hardware and args.panel_usb and not args.wifi and not args.usb_network and
+                not args.storage_survey and not args.acoustic_check and not args.rehearse_rom and
+                args.standalone_b is None and not embedded and
+                hardware.modem_duration(modem_check, args.session_seconds),
+                'modem check needs its own paired panel build and fixed duration')
     if args.usb_network:
         require(args.hardware and args.panel_usb and not args.wifi and not args.rehearse_rom and
                 not args.storage_survey and not args.acoustic_check and args.standalone_b is None and not embedded,
@@ -136,6 +175,20 @@ def create(args):
     device = args.diagnostic_usb or args.panel_usb
     require(rid != device, 'report and device IDs must be separate')
     flags = ['-DRUN_ID="'+rid+'"']
+    if review is not None:
+        flags.append(f'-DREVIEW_UTC="{previous}"')
+    if modem_check in hardware.HOST_CHECKS:
+        flags += ['-DWITH_MODEM_POWER=1', '-DWITH_HOST_POWER=1']
+        if modem_check == 'host-wlfw':
+            flags.append('-DWITH_WLFW_CHECK=1')
+    elif modem_check:
+        flags.append('-DWITH_MODEM_'+modem_check.upper()+'=1')
+    if connection_only:
+        flags.append('-DWITH_WIFI_JOIN=1')
+    if scan_only:
+        flags.append('-DWITH_WIFI_SCAN=1')
+    if driver_only:
+        flags.append('-DWITH_WLAN_DRIVER=1')
     rom_source = 'partition' if args.standalone_b is not None else 'usb' if args.rehearse_rom else None
     if embedded:
         flags += ['-DWITH_EMBEDDED=1', '-DWITH_CLOCK=1', '-DWITH_ROM=1']
@@ -160,7 +213,7 @@ def create(args):
         require(args.ams641rw and panel and args.system_ui and args.touch_context and args.power_context,
                 'hardware needs the paired AMS641RW build with touch, power and System UI')
         flags += ['-DWITH_HARDWARE=1', f'-DUI_SECONDS={args.session_seconds}',
-                  f'-DUI_SECONDS_TEXT="{args.session_seconds}"', f'-DRADIO_TEXT="{int(args.wifi)}"']
+                  f'-DUI_SECONDS_TEXT="{args.session_seconds}"', f'-DRADIO_TEXT="{int(wireless)}"']
         if args.wifi or args.usb_network:
             flags.append('-DWITH_WEB=1')
             flags.append('-DWITH_WIFI=1' if args.wifi else '-DWITH_USB_NET=1')
@@ -213,8 +266,9 @@ def create(args):
     layout(tree, rid, args.chinese, bool(args.hardware))
     if args.hardware:
         tree.directory('run')
-        if args.wifi:
+        if wireless or modem_check in hardware.POWER_CHECKS:
             tree.directory('boot', 0o700)
+        if args.wifi or connection_only:
             tree.file('etc/wpa.conf', hardware.WPA)
         if args.wifi or args.usb_network:
             tree.rows.pop('etc/nsswitch.conf')
@@ -231,8 +285,9 @@ def create(args):
                 dtb = packages.mic_clock(dtb, lock)
             tree.file('fajita_ams641rw.ko', args.ams641rw.read_bytes(), 0o600)
         if args.hardware:
-            hardware.prepare(tree, args.hardware, args.packages/'kernel.apk', lock, scratch, args.wifi,
-                             embedded=embedded, usb_network=args.usb_network)
+            hardware.prepare(tree, args.hardware, args.packages/'kernel.apk', lock, scratch, wireless,
+                             embedded=embedded, usb_network=args.usb_network, modem_check=modem_check,
+                             scan_only=scan_only or driver_only, connection_only=connection_only)
         retail = Retail(args.rootfs, scratch/'pr13', lock['retail_rootfs'])
         retail.programs(args.keyboard, args.system_ui, args.organiser, clock=embedded)
         retail.resources(args.keyboard, args.system_ui, args.organiser, clock=embedded)
@@ -257,8 +312,10 @@ def create(args):
             if embedded:
                 extra = dict(embedded=True, seed=seed, wifi=False, seconds=args.session_seconds)
             else:
-                extra = hardware.pack(tree, out, args.wifi, args.session_seconds,
-                                      rom_source=rom_source, seed=seed, usb_network=args.usb_network)
+                extra = hardware.pack(tree, out, wireless, args.session_seconds,
+                                      rom_source=rom_source, seed=seed, usb_network=args.usb_network,
+                                      modem_check=modem_check, scan_only=scan_only, driver_only=driver_only,
+                                      connection_only=connection_only)
             if args.acoustic_check:
                 extra['acoustic_check'] = True
             if args.storage_survey:
@@ -292,6 +349,8 @@ def create(args):
                   entries=tree.manifest())
     if args.hardware:
         report['hardware'] = extra
+    if review is not None:
+        report['crash_review_utc'] = previous
     with (out/'boot.img').open('xb') as f:
         f.write(data)
     require(image.file_sha(out/'boot.img') == report['sha256'], 'output changed')
@@ -306,12 +365,22 @@ def main():
     parser.add_argument('--out', type=Path, required=True, help='new private directory')
     parser.add_argument('--hardware', type=Path, metavar='CACHE',
                         help='build a digest-pinned RAM extension with Adreno and speaker support')
+    parser.add_argument('--crash-review', type=Path, metavar='REQUEST',
+                        help='paired base image only, count previous ramoops categories using prior request.json')
     parser.add_argument('--storage-survey', action='store_true',
                         help='test only, read fixed partition sizes and filesystem signatures')
     parser.add_argument('--acoustic-check', action='store_true',
                         help='test-only, play a reference and use the top mic once for at most 3 s')
     parser.add_argument('--usb-network', action='store_true',
                         help='experimental paired CDC ECM with manual IPv4 DHCP, no modem or Wi-Fi')
+    parser.add_argument('--modem-check', choices=hardware.MODEM_SECONDS,
+                        help='no WLAN drivers. Preflight (120 s), power (300 s) or host-wlfw (300 or 1800 s)')
+    parser.add_argument('--wifi-connection-check', action='store_true',
+                        help='one paired manual WPA2/IPv4 check after a verified passive scan, no web reader')
+    parser.add_argument('--wifi-scan-check', action='store_true',
+                        help='one paired manual passive scan after a verified driver check, no association')
+    parser.add_argument('--wlan-driver-check', action='store_true',
+                        help='paired manual driver check with wlan0 down, no scan or station tools')
     parser.add_argument('--wifi', action='store_true',
                         help='offline development only, Wi-Fi held after a modem-related system crash')
     parser.add_argument('--session-seconds', type=int, default=120, help='bounded UI time, 120..1800')

@@ -86,6 +86,43 @@ static inline int add_network(struct controls *state, char *line) {
     return 1;
 }
 
+#ifdef WITH_WIFI_JOIN
+enum station_fault {
+    ST_OK, ST_START, ST_LISTENER, ST_SCAN, ST_SELECT, ST_ASSOC, ST_DHCP, ST_ADDRESS, ST_RECEIVE,
+    ST_HOST, ST_TRUNCATED, ST_BACKLOG, ST_DISCONNECT, ST_REJECT, ST_DISABLED, ST_TERMINATED,
+    ST_SCAN_FAILED, ST_NO_TARGET, ST_INTERFACE
+};
+struct station_observation {
+    int results, no_profile;
+};
+
+/* Match event names, never arbitrary substrings of an SSID. */
+static inline enum station_fault station_event(const char *line, int selected, struct station_observation *seen) {
+    if (line[0] == '<' && line[1] >= '0' && line[1] <= '9' && line[2] == '>')
+        line += 3;
+    size_t n = strcspn(line, " \t\r\n");
+    static const struct { const char *name; enum station_fault fault; } stop[] = {
+        {"CTRL-EVENT-DISCONNECTED", ST_DISCONNECT}, {"CTRL-EVENT-ASSOC-REJECT", ST_REJECT},
+        {"CTRL-EVENT-AUTH-REJECT", ST_REJECT}, {"CTRL-EVENT-SSID-TEMP-DISABLED", ST_DISABLED},
+        {"CTRL-EVENT-TERMINATING", ST_TERMINATED}, {"CTRL-EVENT-SCAN-FAILED", ST_SCAN_FAILED},
+        {"CTRL-EVENT-INTERFACE-DISABLED", ST_INTERFACE}, {NULL, ST_OK}
+    };
+    for (int i = 0; stop[i].name; ++i)
+        if (strlen(stop[i].name) == n && !memcmp(line, stop[i].name, n))
+            return stop[i].fault;
+    if (n == strlen("CTRL-EVENT-SCAN-RESULTS") && !memcmp(line, "CTRL-EVENT-SCAN-RESULTS", n)) {
+        seen->results = 1;
+    } else if (n == strlen("CTRL-EVENT-NETWORK-NOT-FOUND") && !memcmp(line, "CTRL-EVENT-NETWORK-NOT-FOUND", n)) {
+        /* An empty configuration can match no profile even with a full
+         * BSS list. This never substitutes for SCAN-RESULTS. */
+        if (selected)
+            return ST_NO_TARGET;
+        seen->no_profile = 1;
+    }
+    return ST_OK;
+}
+#endif
+
 static inline int valid_key(const struct request *req) {
     if (req->length < 8 || req->length > 64)
         return 0;

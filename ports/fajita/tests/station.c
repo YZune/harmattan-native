@@ -4,6 +4,7 @@
 #include <arpa/inet.h>
 #include <assert.h>
 #include <stdarg.h>
+#include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
@@ -11,7 +12,7 @@
 
 enum { CLIENT = 123, LEASE = 124 };
 static struct controls state;
-static int available = 1, alive, leased, requests, selects, additions, forgets, disconnected;
+static int alive, leased, requests, selects, additions, forgets, disconnected;
 static int key_sent, derive, fail_remove, fail_psk, refuse_auth;
 static const char *status = "wpa_state=SCANNING\n";
 static const char *address;
@@ -19,10 +20,41 @@ static long clock_ms;
 static char trace[4096];
 
 static long now_ms(void) { return clock_ms; }
+#ifdef WITH_WIFI_JOIN
+#include "../networks.h"
+#define IFF_UP 1
+static int scan_window, station_started, station_up, join_requested;
+static int selected_carrier, permit = 1, valid_address = 1, events_ok = 1, scans, finished;
+static int host_token(void) { return permit; }
+static int observe_station(void) { return 1; }
+static enum station_fault station_events(struct station_observation *seen) {
+    if (!events_ok)
+        return station_event("<3>CTRL-EVENT-DISCONNECTED reason=2", join_requested, seen);
+    if (finished && !seen->results) {
+        assert(station_event("<3>CTRL-EVENT-SCAN-RESULTS ", join_requested, seen) == ST_OK);
+        return station_event("<3>CTRL-EVENT-NETWORK-NOT-FOUND ", join_requested, seen);
+    }
+    return ST_OK;
+}
+static int flags_match(const char *path, unsigned mask, unsigned expected) {
+    assert(!strcmp(path, "/sys/class/net/wlan0/flags") && mask == IFF_UP && expected == IFF_UP);
+    return 1;
+}
+static int attr_is(const char *path, const char *value) {
+    assert(!strcmp(path, "/sys/class/net/wlan0/carrier"));
+    return !strcmp(value, selected_carrier ? "1" : "0");
+}
+static int address_present(const void *ip) {
+    assert(ip);
+    return valid_address;
+}
+#else
+static int available = 1;
 static int present(const char *name, int how) {
     assert(!strcmp(name, "/sys/class/net/wlan0") && how == F_OK);
     return available ? 0 : -1;
 }
+#endif
 
 static pid_t service(char *const args[]) {
     assert(!strcmp(args[0], "/bin/wpa_supplicant") && !strcmp(args[2], "-iwlan0"));
@@ -79,6 +111,15 @@ static int event(int fd, const char *format, ...) {
 static int wpa_request(const char *command, char *reply, size_t size) {
     assert(alive && !strstr(command, "test-key") && !strstr(command, "TestNet"));
     const char *value = "OK\n";
+#ifdef WITH_WIFI_JOIN
+    if (!strcmp(command, "PING"))
+        value = "PONG\n";
+    else if (!strcmp(command, "SCAN"))
+        assert(++scans == 1);
+    else if (!strcmp(command, "STA_AUTOCONNECT 0"))
+        assert(!scans);
+    else
+#endif
     if (!strcmp(command, "SCAN_RESULTS"))
         value = "bssid / frequency / signal level / flags / ssid\n"
                 "02:00:00:00:00:01\t2437\t-52\t[WPA2-PSK-CCMP][ESS]\tTestNet\n"
@@ -138,6 +179,91 @@ static void tick(long delta) {
     wifi_tick(clock_ms);
 }
 
+#ifdef WITH_WIFI_JOIN
+int main(int argc, char **argv) {
+    const char *fault = argc == 2 ? argv[1] : "";
+    struct station_observation obs = {0};
+    assert(station_event("<3>CTRL-EVENT-NETWORK-NOT-FOUND ", 0, &obs) == ST_OK);
+    assert(obs.no_profile && !obs.results);
+    assert(station_event("<3>CTRL-EVENT-SCAN-RESULTS", 0, &obs) == ST_OK && obs.results);
+    assert(station_event("<3>CTRL-EVENT-NETWORK-NOT-FOUND", 0, &obs) == ST_OK && obs.results);
+    assert(station_event("<3>CTRL-EVENT-NETWORK-NOT-FOUND ", 1, &obs) == ST_NO_TARGET);
+    assert(station_event("<3>Trying 'CTRL-EVENT-ASSOC-REJECT'", 1, &obs) == ST_OK);
+    assert(station_event("<3>CTRL-EVENT-ASSOC-REJECT status=1", 1, &obs) == ST_REJECT);
+    assert(station_event("<3>CTRL-EVENT-DISCONNECTED reason=2", 1, &obs) == ST_DISCONNECT);
+    assert(station_event("<3>CTRL-EVENT-SSID-TEMP-DISABLED id=41", 1, &obs) == ST_DISABLED);
+    assert(station_event("<3>CTRL-EVENT-SCAN-FAILED ret=-1", 0, &obs) == ST_SCAN_FAILED);
+    assert(station_event("<3>CTRL-EVENT-TERMINATING", 0, &obs) == ST_TERMINATED);
+    assert(station_event("<3>CTRL-EVENT-INTERFACE-DISABLED", 0, &obs) == ST_INTERFACE);
+    state.link = SEARCHING;
+    tick(0);
+    assert(!alive && !scans);
+    scan_window = 1;
+    tick(100);
+    assert(alive && !scans);
+    tick(100);
+    assert(state.scanning && !state.count && !join_requested);
+    tick(1000);
+    assert(!state.count);
+    finished = 1;
+    tick(500);
+    assert(state.link == DISCONNECTED && state.count == 2 && !state.scanning);
+    assert(strstr(trace, "WIFI scan=no_profile\nWIFI scan=complete networks=2\n"));
+    tick(90001);
+    assert(scans == 1 && !join_requested && !requests);
+    struct request req = {.action=JOIN, .length=8, .key="test-key", .ap=state.networks[0]};
+    state.seconds_left = JOIN_MIN_SECONDS-1;
+    join_network(&req);
+    state.seconds_left++;
+    req.ap = state.networks[1];
+    join_network(&req);
+    req.ap = state.networks[0];
+    permit = 0;
+    join_network(&req);
+    permit = 1;
+    assert(!join_requested && !selects && !additions && !derive);
+    join_network(&req);
+    join_network(&req);
+    assert(join_requested && selects == 1 && derive == 1 && state.link == ASSOCIATING);
+    if (!strcmp(fault, "timeout")) {
+        tick(26000);
+        assert(!requests && !alive && state.link == AUTH_FAILED);
+        return 0;
+    }
+    selected_carrier = 1;
+    status = "id=41\nwpa_state=COMPLETED\nkey_mgmt=WPA2-PSK\npairwise_cipher=CCMP\ngroup_cipher=CCMP\n";
+    if (!strcmp(fault, "cipher")) {
+        status = "id=41\nwpa_state=COMPLETED\nkey_mgmt=WPA2-PSK\npairwise_cipher=CCMP\ngroup_cipher=TKIP\n";
+        tick(1000);
+        assert(!requests && !alive && state.link == AUTH_FAILED);
+        return 0;
+    }
+    tick(1000);
+    assert(state.link == DHCP && requests == 1 && leased);
+    address = "192.0.2.123";
+    tick(1000);
+    assert(state.link == CONNECTED && state.ipv4[3] == 123);
+    for (int n = 0; n < 60; ++n)
+        tick(1000);
+    assert(strstr(trace, "WIFI monitor carrier=1 ipv4=1 ms=60000\n"));
+    assert(!strstr(trace, "TestNet") && !strstr(trace, "test-key") && !strstr(trace, "192.0.2."));
+    assert(!strstr(trace, "abababab") && !strstr(trace, "02:00:"));
+    fputs(trace, stdout);
+    if (!strcmp(fault, "event")) events_ok = 0;
+    else if (!strcmp(fault, "lease")) address = NULL;
+    else if (!strcmp(fault, "address")) valid_address = 0;
+    else if (!strcmp(fault, "carrier")) selected_carrier = 0;
+    else if (!strcmp(fault, "host")) permit = 0;
+    else status = "wpa_state=DISCONNECTED\n";
+    tick(1000);
+    assert(!alive && !leased && !address && !state.selected.length && !state.ipv4[3]);
+    assert(strstr(trace, "WIFI failed="));
+    permit = 1;
+    join_network(&req);
+    tick(200000);
+    assert(!alive && !leased && requests == 1 && scans == 1 && selects == 1 && forgets == 1);
+}
+#else
 int main(void) {
     tick(0);
     tick(1000);
@@ -227,3 +353,4 @@ int main(void) {
     assert(!strstr(trace, "TestNet") && !strstr(trace, "test-key") && !strstr(trace, "192.0.2."));
     assert(!strstr(trace, "abababab") && !strstr(trace, "02:00:"));
 }
+#endif

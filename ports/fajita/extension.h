@@ -60,6 +60,21 @@ static void monitor_hardware(void) {
             say("ROM system_b\n");
 #else
             say("PACK ready\n");
+#ifdef WITH_MODEM_PREFLIGHT
+            say("MODEM_TEST mode=preflight\n");
+#elif defined(WITH_WLFW_CHECK)
+            say("MODEM_TEST mode=host-wlfw\n");
+#elif defined(WITH_HOST_POWER)
+            say("MODEM_TEST mode=host-power\n");
+#elif defined(WITH_MODEM_POWER)
+            say("MODEM_TEST mode=power\n");
+#elif defined(WITH_WLAN_DRIVER)
+            say("WLAN_TEST driver=1\n");
+#elif defined(WITH_WIFI_SCAN)
+            say("WIFI_TEST passive=1 guarded=1\n");
+#elif defined(WITH_WIFI_JOIN)
+            say("WIFI_TEST connection=1 guarded=1 events=2\n");
+#endif
 #ifdef WITH_USB_NET
             say("USB_NET mode=manual\n");
 #endif
@@ -113,6 +128,10 @@ static void monitor_hardware(void) {
     child_status(&check, "settings-check");
     child_status(&music_check, "music-check");
     child_status(&hardware_service, "hardware");
+#ifdef WITH_RADIO_GUARD
+    if (hardware_service > 0)
+        monitor_host_power();
+#endif
 #ifdef WITH_WEB
     child_status(&reader_check, "reader-check");
 #endif

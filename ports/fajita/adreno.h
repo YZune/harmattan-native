@@ -14,6 +14,7 @@ static VkCommandBuffer commands;
 static VkFence fence;
 static VkPhysicalDeviceMemoryProperties memory;
 static int gpu_frames, gpu_off, gpu_step;
+static VkResult gpu_result;
 static long gpu_elapsed;
 static PFN_vkQueueSubmit submit;
 static PFN_vkWaitForFences wait_fences;
@@ -26,7 +27,11 @@ struct surface {
 };
 static struct surface input_surface, output_surface;
 
-#define GPU_CHECK(call) do { gpu_step = __LINE__; if ((call) != VK_SUCCESS) return 0; } while (0)
+#define GPU_CHECK(call) do { \
+    gpu_step = __LINE__; \
+    gpu_result = (call); \
+    if (gpu_result != VK_SUCCESS) return 0; \
+} while (0)
 #define GPU_FN(name) ((PFN_vk##name)vk_proc(instance, "vk" #name))
 
 static int create_surface(struct surface *s, size_t bytes) {

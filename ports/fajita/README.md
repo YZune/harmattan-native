@@ -4,7 +4,7 @@
 
 This temporary boot experiment targets the **OnePlus 6T (fajita)**. A 64-bit SDM845 Linux kernel boots from RAM. Its ARM compatibility support runs 32-bit ARM programs from the Nokia N9 firmware directly on the phone. The installed OS stays offline. Building, booting and verification do not run QEMU.
 
-The [hardware guide](hardware.md) covers the 6T Settings app, Adreno scaling, speaker output and the extra pairing fields. **Wi-Fi is disabled for device use.** Qualcomm CrashDump Mode has occurred after both automatic and manual modem startup. The separate USB Ethernet experiment has only been checked on the host. See [standalone ROM designs](rom.md) for the self-contained build and limits of the two-file RAM rehearsal. The commands below describe the base build.
+The [hardware guide](hardware.md) covers the 6T Settings app, Adreno scaling, speaker output and the extra pairing fields. **Normal Wi-Fi and older scan images remain blocked.** The [manual driver check](hardware.md#manual-wlan-driver-check) keeps the interface down. A separate [single passive scan](hardware.md#single-passive-scan) needs a successful driver check, a new preflight and confirmation on the phone. A [manual hotspot check](hardware.md#manual-hotspot-connection) accepts a verified scan or a completed check of the same client. Every session needs a new preflight. Three sessions entered Qualcomm CrashDump Mode after modem startup, including the [passive scan trial](hardware.md#failed-passive-scan). The separate USB Ethernet experiment has only been checked on the host. See [standalone ROM designs](rom.md) for the self-contained build and limits of the two-file RAM rehearsal. The commands below describe the base build.
 
 ## What to try
 

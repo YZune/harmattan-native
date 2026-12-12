@@ -94,6 +94,18 @@ class Settings : public QWidget {
         return false;
     }
 
+#ifdef WITH_WIFI_JOIN
+    bool canJoin() const {
+        return state.link == DISCONNECTED && !state.scanning && state.seconds_left >= JOIN_MIN_SECONDS;
+    }
+
+    QString joinTime() const {
+        return state.seconds_left >= JOIN_MIN_SECONDS ?
+            label("Connect within %1 s", "连接还剩 %1 秒").arg(state.seconds_left - JOIN_MIN_SECONDS + 1) :
+            label("Time expired", "连接已超时");
+    }
+#endif
+
     void issue(unsigned action, unsigned level = 0) {
         if (fd >= 0) {
             if (action == QUERY || busy)
@@ -111,7 +123,12 @@ class Settings : public QWidget {
             applying = true;
         }
 #endif
+#if !defined(WITH_WIFI_SCAN) && !defined(WITH_WLAN_DRIVER)
         if (action == JOIN) {
+#ifdef WITH_WIFI_JOIN
+            if (!canJoin())
+                return;
+#endif
             if (!listed(chosen)) {
                 expired = true;
                 update();
@@ -127,6 +144,7 @@ class Settings : public QWidget {
                 return;
             }
         }
+#endif
         fd = submit(req);
         busy = fd >= 0 && action != QUERY;
         if (fd < 0) {
@@ -135,8 +153,10 @@ class Settings : public QWidget {
             applying = false;
 #endif
         }
+#if !defined(WITH_WIFI_SCAN) && !defined(WITH_WLAN_DRIVER)
         else if (action == JOIN)
             navigate(Networks);
+#endif
         age = 0;
         update();
     }
@@ -209,7 +229,15 @@ class Settings : public QWidget {
     }
 
     static QString networkTitle() {
-#ifdef WITH_USB_NET
+#ifdef WITH_WLAN_DRIVER
+        return label("WLAN driver test", "WLAN 驱动测试");
+#elif defined(WITH_WIFI_SCAN)
+        return label("Wi-Fi scan test", "Wi-Fi 扫描测试");
+#elif defined(WITH_WIFI_JOIN)
+        return label("Wi-Fi connection test", "Wi-Fi 连接测试");
+#elif defined(WITH_MODEM_POWER)
+        return label("Modem test", "基带测试");
+#elif defined(WITH_USB_NET)
         return label("USB network", "USB 网络");
 #else
         return QString("Wi-Fi");
@@ -230,9 +258,37 @@ class Settings : public QWidget {
         case ASSOCIATING: return label("Connecting…", "正在连接…");
 #endif
         case DHCP: return label("Obtaining address…", "正在获取地址…");
+#ifdef WITH_WIFI_JOIN
+        case CONNECTED: return label("Connected. IPv4 lease", "已连接，已获取 IPv4 地址");
+        case AUTH_FAILED: return label("Association failed", "连接失败，已停止测试");
+        case DHCP_FAILED: return label("No IPv4 lease", "未能获取 IPv4 地址");
+#else
         case CONNECTED: return QString("%1.%2.%3.%4").arg(state.ipv4[0]).arg(state.ipv4[1])
                                       .arg(state.ipv4[2]).arg(state.ipv4[3]);
-#ifndef WITH_USB_NET
+#endif
+#ifdef WITH_RADIO_TEST
+        case RADIO_OFF:
+#if defined(WITH_WIFI_SCAN) || defined(WITH_WIFI_JOIN)
+            if (state.seconds_left < TEST_MIN_SECONDS)
+                return label("Time expired. Modem off", "确认已超时，基带未上电");
+            return label("Off. %1 s to confirm", "点此查看，确认还剩 %1 秒")
+                .arg(state.seconds_left - TEST_MIN_SECONDS + 1);
+#else
+            return label("Off. Tap for details", "未上电，轻点查看详情");
+#endif
+        case RADIO_STARTING: return label("Starting modem…", "正在启动基带…");
+#ifdef WITH_WLAN_DRIVER
+        case DRIVER_READY: return label("Driver ready. WLAN down", "驱动就绪，WLAN 接口关闭");
+#elif defined(WITH_WIFI_SCAN)
+        case DRIVER_READY: return label("Checking driver for 30 s", "驱动就绪，观察 30 秒后扫描");
+        case SCAN_COMPLETE: return label("Scan complete. %1 BSS", "扫描完成，%1 条结果").arg(state.scan_bss);
+#elif defined(WITH_WIFI_JOIN)
+        case DRIVER_READY: return label("Checking driver for 30 s", "驱动就绪，观察 30 秒后搜索热点");
+#else
+        case MODEM_READY: return label("Modem running", "基带运行中");
+#endif
+        case RADIO_ERROR: return label("Test stopped", "测试异常，已停止检测");
+#elif !defined(WITH_USB_NET)
         case AUTH_FAILED: return label("Connection failed", "连接失败，请检查密码");
         case DHCP_FAILED: return label("No IPv4 lease", "未能获取 IPv4 地址");
         case RADIO_ERROR: return label("Radio unavailable", "无线服务异常");
@@ -281,7 +337,7 @@ class Settings : public QWidget {
         text(p, QRect(28, 107, 384, 46), state.selected.length ?
              displayName(state.selected) : networkTitle(), 30);
         text(p, QRect(28, 155, 384, 42), status(), 23, gray());
-#ifdef WITH_WEB
+#if defined(WITH_WEB) || defined(WITH_RADIO_TEST)
         text(p, QRect(415, 110, 54, 84), QString::fromUtf8("›"), 48, blue());
 #endif
         p.fillRect(0, 232, 480, 184, Qt::white);
@@ -356,8 +412,84 @@ class Settings : public QWidget {
         pill(p, QRect(70, 766, 340, 62), label("Back", "返回"));
     }
 
+#ifdef WITH_RADIO_TEST
+    void radioPrompt(QPainter &p) {
+        const bool off = state.link == RADIO_OFF;
+#ifdef WITH_HOST_POWER
+        const QString question = label("Paired host test", "配对主机测试");
+#else
+        const bool onTime = state.seconds_left >= TEST_MIN_SECONDS;
+#ifdef WITH_WLAN_DRIVER
+        const QString question = label("Start modem and driver?", "启动基带并加载驱动？");
+        const QString confirm = label("Confirm load", "确认加载");
+        const QString late = label("Less than 120 s left", "剩余不到两分钟，无法加载");
+#elif defined(WITH_WIFI_SCAN)
+        const QString question = label("Start modem and scan?", "启动基带并扫描 Wi-Fi？");
+        const QString confirm = label("Confirm scan", "确认扫描");
+        const QString late = label("Less than 150 s left", "剩余不到 150 秒，无法扫描");
+#elif defined(WITH_WIFI_JOIN)
+        const QString question = label("Start modem and Wi-Fi?", "启动基带和 Wi-Fi？");
+        const QString confirm = label("Confirm start", "确认开启");
+        const QString late = label("Start window closed", "已超时，本次无法开启");
+#else
+        const QString question = label("Power on modem?", "确认给基带上电？");
+        const QString confirm = label("Power on once", "确认上电");
+        const QString late = label("Under a minute remains", "剩余不到一分钟，无法上电");
+#endif
+#endif
+        text(p, QRect(26, 119, 434, 60), off ? question : status(), 30);
+        p.fillRect(0, 204, 480, 383, Qt::white);
+        const QString lines[] = {
+#ifdef WITH_WLAN_DRIVER
+            label("Driver only. No scan or connection.", "仅加载驱动，不扫描或连接热点。"),
+#elif defined(WITH_WIFI_SCAN)
+            label("One passive scan. No connection.", "仅被动扫描一次，不连接热点。"),
+#elif defined(WITH_WIFI_JOIN)
+            label("Choose one trusted WPA2 hotspot.", "仅手动连接一次可信 WPA2 热点。"),
+#elif defined(WITH_WLFW_CHECK)
+            label("WLAN firmware only. No scan.", "仅观察 WLAN 固件服务，不扫描。"),
+#else
+            label("One attempt. No Wi-Fi or data call.", "仅上电一次，不启用 Wi-Fi 或数据连接。"),
+#endif
+            label("Calibration is copied to RAM only.", "只读复制本机校准数据到内存。"),
+            label("The modem may join a cell network.", "基带可能自行注册蜂窝网络。"),
+            label("It stays on until the phone restarts.", "上电后基带会运行到自动重启。"),
+            label("Keep the USB cable connected.", "请保持 USB 连接。"),
+            label("Prior tests crashed the phone.", "此前测试中发生过整机崩溃。"),
+        };
+        for (int i = 0; i < 6; ++i)
+            text(p, QRect(26, 226+56*i, 430, 51), lines[i], 22, i == 5 ? QColor(158, 53, 21) : ink());
+#ifdef WITH_HOST_POWER
+        text(p, QRect(26, 612, 433, 66), label("One start authorized on the host.", "已由主机授权单次上电。"), 21, gray());
+#else
+#if defined(WITH_WIFI_SCAN) || defined(WITH_WIFI_JOIN)
+        if (off && online && onTime)
+            text(p, QRect(26, 685, 430, 55), label("Confirm within %1 s", "确认还剩 %1 秒")
+                 .arg(state.seconds_left - TEST_MIN_SECONDS + 1), 24, blue(), Qt::AlignRight);
+#endif
+        text(p, QRect(26, 612, 433, 66), !online ? status() : off ?
+             (onTime ? label("Back leaves the modem off.", "点「返回」可保持基带关闭。") : late) :
+#ifdef WITH_WIFI_JOIN
+             label("Wait for the list. No saved keys.", "请等待热点列表，密码不会保存。"), 21, gray());
+#else
+             label("Wait for automatic restart.", "请等待设备自动重启。"), 21, gray());
+#endif
+        if (off)
+            pill(p, QRect(250, 770, 206, 60), confirm, onTime && online && !busy);
+#endif
+        pill(p, QRect(23, 770, 206, 60), label("Back", "返回"));
+    }
+#endif
+
     void networks(QPainter &p) {
-#ifdef WITH_USB_NET
+#ifdef WITH_WIFI_JOIN
+        if (state.link == RADIO_OFF || state.link == RADIO_STARTING || state.link == DRIVER_READY ||
+            state.link == RADIO_ERROR || state.link == AUTH_FAILED || state.link == DHCP_FAILED)
+            return radioPrompt(p);
+#endif
+#if defined(WITH_RADIO_TEST) && !defined(WITH_WIFI_JOIN)
+        radioPrompt(p);
+#elif defined(WITH_USB_NET)
         const bool active = state.link == DHCP || state.link == CONNECTED;
         const bool enabled = online && !busy && state.link != UNAVAILABLE &&
                              (active || state.seconds_left >= 35);
@@ -410,9 +542,16 @@ class Settings : public QWidget {
         text(p, QRect(24, 96, 273, 40), selected ? displayName(state.selected) : status(), 24);
         text(p, QRect(24, 137, 270, 36), selected ? status() :
              label("WPA2 Personal only", "仅支持 WPA2 个人版"), 19, gray());
+#ifdef WITH_WIFI_JOIN
+        if (selected)
+            pill(p, QRect(304, 104, 150, 58), label("Disconnect", "断开"), online && !busy);
+        else if (!state.scanning)
+            text(p, QRect(260, 104, 200, 58), joinTime(), 20, blue(), Qt::AlignRight);
+#else
         pill(p, QRect(304, 104, 150, 58), selected ? label("Disconnect", "断开") :
              (state.scanning ? label("Scanning", "扫描中") : label("Scan", "扫描")),
              online && !busy && (selected || !state.scanning));
+#endif
         for (int i = 0; i < PerPage && i + offset < state.count; ++i) {
             const network &ap = state.networks[i+offset];
             int y = 186 + 82*i;
@@ -431,7 +570,12 @@ class Settings : public QWidget {
         text(p, QRect(170, 694, 140, 54), QString("%1 / %2").arg(1+offset/PerPage)
              .arg(qMax(1, (state.count+PerPage-1)/PerPage)), 23, gray(), Qt::AlignCenter);
         pill(p, QRect(310, 694, 147, 54), label("Next", "下一页"), offset+PerPage < state.count);
-#ifdef WITH_WIFI
+#ifdef WITH_WIFI_JOIN
+        pill(p, QRect(23, 770, 206, 60), label("Back", "返回"));
+        if (selected)
+            text(p, QRect(232, 770, 228, 60), label("Restart in %1 s", "%1 秒后重启")
+                 .arg(state.seconds_left), 21, gray(), Qt::AlignRight);
+#elif defined(WITH_WIFI)
         pill(p, QRect(23, 770, 206, 60), label("Back", "返回"));
         pill(p, QRect(250, 770, 206, 60), state.clock_mode == NEEDS_TIME ?
              label("Set time", "确认时间") : label("Read web", "网页阅读"), online && state.link == CONNECTED);
@@ -469,6 +613,7 @@ class Settings : public QWidget {
     }
 #endif
 
+#if !defined(WITH_WIFI_SCAN) && !defined(WITH_WLAN_DRIVER)
     void password(QPainter &p) {
         text(p, QRect(26, 101, 428, 58), displayName(chosen), 29);
         text(p, QRect(26, 165, 330, 42), label("Wi-Fi password", "无线网络密码"), 23, gray());
@@ -482,9 +627,17 @@ class Settings : public QWidget {
         }
         text(p, QRect(26, 279, 434, 62), expired ? label("Select the network again", "网络已变化，请重新选择") :
              invalid ? label("8–63 ASCII or 64 hex digits", "请输入 8–63 位 ASCII 或 64 位十六进制") :
+#ifdef WITH_WIFI_JOIN
+             joinTime(), 20, invalid ? QColor(171, 36, 24) : gray());
+#else
              label("For this session only", "仅用于本次临时启动"), 20, invalid ? QColor(171, 36, 24) : gray());
+#endif
         pill(p, QRect(24, 355, 206, 62), label("Cancel", "取消"));
-        pill(p, QRect(250, 355, 206, 62), label("Connect", "连接"), !busy && online && !expired);
+        bool active = !busy && online && !expired;
+#ifdef WITH_WIFI_JOIN
+        active = active && canJoin();
+#endif
+        pill(p, QRect(250, 355, 206, 62), label("Connect", "连接"), active);
         p.fillRect(0, KEYS_Y-8, 480, 854-KEYS_Y+8, QColor(193, 204, 211));
         for (int row = 0; row < 5; ++row)
             for (int col = 0; col < 10; ++col) {
@@ -506,6 +659,7 @@ class Settings : public QWidget {
             }
     }
 
+#endif
 protected:
     void paintEvent(QPaintEvent *) {
         QPainter p(this);
@@ -536,12 +690,15 @@ protected:
         else if (page == Address || page == Article)
             web(p);
 #endif
+#if !defined(WITH_WIFI_SCAN) && !defined(WITH_WLAN_DRIVER)
         else
             password(p);
+#endif
     }
 
     void mousePressEvent(QMouseEvent *e) {
         start = e->pos();
+#if !defined(WITH_WIFI_SCAN) && !defined(WITH_WLAN_DRIVER)
         held = page == Password ? key_at(&key, start.x(), start.y()) : 0;
         repeat = 0;
         if (held)
@@ -552,9 +709,11 @@ protected:
             if (index < state.count)
                 pressed = state.networks[index];
         }
+#endif
     }
     void mouseReleaseEvent(QMouseEvent *e) {
         int x = e->x(), y = e->y();
+#if !defined(WITH_WIFI_SCAN) && !defined(WITH_WLAN_DRIVER)
         if (page == Password && held) {
             if (held == key_at(&key, x, y) && (held != KEY_ERASE || repeat < 5)) {
                 password_key(&key, held);
@@ -564,6 +723,7 @@ protected:
             update();
             return;
         }
+#endif
 #ifdef WITH_WEB
         if (page == Article && start.y() > 157 && start.y() < 687 &&
             qAbs(y-start.y()) > qMax(64, qAbs(x-start.x()))) {
@@ -577,7 +737,7 @@ protected:
         if (page == Device) {
             if (QRect(70, 761, 340, 64).contains(e->pos()))
                 close();
-#ifdef WITH_WEB
+#if defined(WITH_WEB) || defined(WITH_RADIO_TEST)
             else if (y >= 97 && y < 215)
                 navigate(Networks);
 #endif
@@ -638,7 +798,22 @@ protected:
             update();
 #endif
         } else if (page == Networks) {
-#ifdef WITH_USB_NET
+#if defined(WITH_RADIO_TEST) && !defined(WITH_WIFI_JOIN)
+            if (QRect(23, 770, 206, 60).contains(e->pos()))
+                navigate(Device);
+#ifndef WITH_HOST_POWER
+            const QRect confirm(250, 770, 206, 60);
+            if (online && !busy && state.link == RADIO_OFF && state.seconds_left >= TEST_MIN_SECONDS &&
+                confirm.contains(start) && confirm.contains(e->pos()))
+#ifdef WITH_WLAN_DRIVER
+                issue(TEST_WLAN_DRIVER);
+#elif defined(WITH_WIFI_SCAN)
+                issue(TEST_WIFI_SCAN);
+#else
+                issue(TEST_MODEM);
+#endif
+#endif
+#elif defined(WITH_USB_NET)
             QRect toggle(54, 586, 372, 65);
             if (QRect(23, 770, 206, 60).contains(e->pos()))
                 navigate(Device);
@@ -668,9 +843,20 @@ protected:
                     navigate(Address);
             }
 #endif
+#ifdef WITH_WIFI_JOIN
+            else if (state.link == RADIO_OFF && online && !busy && state.seconds_left >= TEST_MIN_SECONDS &&
+                     QRect(250, 770, 206, 60).contains(e->pos()) && QRect(250, 770, 206, 60).contains(start))
+                issue(TEST_WIFI_JOIN);
+            else if (state.selected.length && online && !busy && QRect(304, 104, 150, 58).contains(e->pos()) &&
+                     QRect(304, 104, 150, 58).contains(start))
+                issue(FORGET);
+            else if (!canJoin())
+                return;
+#else
             else if (QRect(304, 104, 150, 58).contains(e->pos()) && online &&
                      (state.selected.length || !state.scanning))
                 issue(state.selected.length ? FORGET : SCAN);
+#endif
             else if (y >= 186 && y < 678 && index < state.count && state.networks[index].secure &&
                      online && !busy) {
                 /* A scan may have replaced this row while the finger was down. */
@@ -684,10 +870,14 @@ protected:
                 offset += PerPage;
 #endif
             update();
-        } else if (QRect(24, 355, 206, 62).contains(e->pos()))
+        }
+#if !defined(WITH_WIFI_SCAN) && !defined(WITH_WLAN_DRIVER)
+        else if (QRect(24, 355, 206, 62).contains(e->pos()))
             navigate(Networks);
-        else if (QRect(250, 355, 206, 62).contains(e->pos()) && online)
+        else if (QRect(250, 355, 206, 62).contains(e->pos()) && online &&
+                 QRect(250, 355, 206, 62).contains(start))
             issue(JOIN);
+#endif
     }
 
     bool event(QEvent *e) {
@@ -697,11 +887,13 @@ protected:
     }
 
     void timerEvent(QTimerEvent *) {
+#if !defined(WITH_WIFI_SCAN) && !defined(WITH_WLAN_DRIVER)
         if (page == Password && held == KEY_ERASE && ++repeat >= 5 && key.length) {
             password_key(&key, KEY_ERASE);
             invalid = false;
             update();
         }
+#endif
         receive();
 #ifdef WITH_WEB
         if (reader.poll())
@@ -759,7 +951,18 @@ public:
         if (!session_time(civil_to_utc(&local)) || state.clock_mode == FROM_HOST)
             return 18;
 #endif
-#ifdef WITH_WEB
+#ifdef WITH_RADIO_TEST
+        page = Networks;
+        render(&sample);
+        if (state.link != RADIO_OFF || sample.pixel(12, 355) != qRgb(255, 255, 255) ||
+#ifdef WITH_HOST_POWER
+            sample.pixel(285, 800) == qRgb(0, 116, 178))
+#else
+            sample.pixel(285, 800) != qRgb(0, 116, 178))
+#endif
+            return 21;
+        const int last = Sounds;
+#elif defined(WITH_WEB)
         if (!reader.check())
             return 16;
 #ifdef WITH_USB_NET
@@ -784,7 +987,7 @@ public:
 #endif
         for (int i = Device; i <= last; ++i) {
             page = Page(i);
-#ifdef WITH_USB_NET
+#if defined(WITH_USB_NET) || defined(WITH_WIFI_SCAN) || defined(WITH_WLAN_DRIVER)
             if (page == Password)
                 continue;
 #endif

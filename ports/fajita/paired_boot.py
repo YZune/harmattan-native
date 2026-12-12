@@ -115,10 +115,22 @@ class PairedPhone:
         require(again == serial, 'different phone after size check')
         return sizes, before, after
 
-    def boot_once(self, build, meta, accepted=None, *, panel_out=None, progress=None):
+    def boot_once(self, build, meta, accepted=None, *, panel_out=None, progress=None,
+                  preflight=None, host_mode=None, wlfw=None, driver=None, expired_scan=None, scan=None,
+                  station_stop=None, connection=None):
         require(not self.sent, 'a boot was already attempted')
         check_target(self.profile, meta, panel=panel_out is not None)
-        require(not hardware.radio_hold(meta), hardware.RADIO_HOLD)
+        require(host_mode == hardware.launch_mode(meta),
+                'need the matching build and --host-power-once, --host-wlfw-once, --wlan-driver-once '
+                '--passive-scan-once or --wifi-connection-once')
+        receipt = check_preflight(self.profile, meta, preflight)
+        driver_receipt = check_wlfw(self.profile, meta, wlfw)
+        scan_receipt = check_driver(self.profile, meta, driver, expired_scan=expired_scan, preflight=preflight)
+        connection_receipt = check_connection_source(self.profile, meta, scan, preflight=preflight,
+                                                     station_stop=station_stop, connection=connection)
+        if 'crash_review_utc' in meta:
+            receipt = build/'review-requested'
+            require(not receipt.exists(), 'this crash review has already been requested')
         # Finder can open a second terminal while a run is in flight. Keep
         # an advisory lock on the pinned base, including the USB return wait.
         with (build/'boot.img').open('rb') as base:
@@ -128,9 +140,15 @@ class PairedPhone:
                 raise ValueError('an interactive boot is already in progress') from exc
             if panel_out is not None:
                 panel_out.mkdir(mode=0o700, exist_ok=False)
-            return self._transfer(build, meta, accepted, panel_out, progress)
+            for ticket in (receipt, driver_receipt, scan_receipt, connection_receipt):
+                if ticket is None:
+                    continue
+                # One attempt even if the transfer or return check fails.
+                with ticket.open('x') as record:
+                    record.write(meta['sha256']+'\n')
+            return self._transfer(build, meta, accepted, panel_out, progress, host_mode)
 
-    def _transfer(self, build, meta, accepted, panel_out, progress):
+    def _transfer(self, build, meta, accepted, panel_out, progress, host_mode):
         extra = meta.get('hardware')
         wire = hardware.transfer_bytes(build, extra) if extra else None
         duration = extra['seconds'] if extra else 120
@@ -165,10 +183,11 @@ class PairedPhone:
                     # the accessory. Still check the phone and both slots.
                     try:
                         receiver.listen(meta, panel_out, timeout=duration + 38,
-                                        expected_utc=utc, progress=progress, wire=wire)
+                                        expected_utc=utc, progress=progress, wire=wire, host_mode=host_mode)
                     except (OSError, ValueError, subprocess.SubprocessError) as error:
                         self.panel_error = error
-                        message = 'Panel report interrupted. No retry. Waiting for paired return checks.'
+                        detail = str(error) if isinstance(error, hardware.ModemCheckError) else 'Panel report interrupted'
+                        message = detail+'. No retry. Waiting for paired return checks.'
                         if progress:
                             progress(message)
                         else:
@@ -182,6 +201,215 @@ class PairedPhone:
         raise TimeoutError(f'no verified fastboot return within {duration + 65} seconds')
 
 
+def check_preflight(profile, meta, folder):
+    info = meta.get('hardware') or {}
+    trial = hardware.driver_mode(info) or hardware.guarded_scan(info) or hardware.connection_mode(info)
+    if info.get('modem_check') not in hardware.POWER_CHECKS and not trial:
+        require(folder is None, 'unexpected preflight evidence')
+        return None
+    import verify
+    require(folder is not None, 'power test requires an unpowered preflight')
+    pre = verify.check_build(folder)
+    prior = json.loads((folder/'profile.json').read_bytes())
+    check_target(prior, pre, panel=True)
+    require((pre.get('hardware') or {}).get('modem_check') == 'preflight' and
+            pre['sha256'] == profile.get('preflight_sha256') and
+            all(prior[k] == profile[k] for k in ('model', 'serial_sha256', 'panel_usb_id', 'ab')) and
+            all(pre[k] == meta[k] for k in ('kernel_sha256', 'dtb_sha256')) and
+            pre['run_id'] != meta['run_id'], 'different preflight, platform or phone')
+    status = folder/'status'
+    result = verify.check_panel(pre, status)
+    verify.check_paired_return(pre, folder, status, expected_ab=profile['ab'])
+    if hardware.host_check(meta) or trial:
+        reports = result.get('radio_reports')
+        require(type(reports) is int and reports >= 2, 'host power needs a journaled preflight')
+    require(not result['kernel_errors'] and result['hardware'].get('modem_check') == 'preflight',
+            'unverified offline modem status')
+    hardware.require_active(result['hardware'])
+    receipt = status/'power-requested'
+    require(not receipt.exists(), 'this preflight has already been used')
+    return receipt
+
+
+def check_wlfw(profile, meta, folder):
+    """Require an independent successful firmware-only session on this phone."""
+    if not hardware.driver_mode(meta.get('hardware') or {}):
+        require(folder is None, 'unexpected WLAN firmware evidence')
+        return None
+    require(folder is not None, 'driver test requires a journaled host-wlfw session')
+    return check_radio_evidence(profile, meta, folder, source='host-wlfw')
+
+
+def check_driver(profile, meta, folder, *, expired_scan=None, preflight=None):
+    """A scan needs the completed driver-only trial, never an old scan or a firmware-only boot."""
+    require((expired_scan is not None) == ('expired_scan_sha256' in profile),
+            'expired scan needs its own paired evidence')
+    if not hardware.guarded_scan(meta.get('hardware') or {}):
+        require(folder is None and expired_scan is None, 'unexpected WLAN driver evidence')
+        return None
+    require(folder is not None, 'passive scan requires a journaled driver check')
+    return check_radio_evidence(profile, meta, folder, source='wlan-driver', expired_scan=expired_scan,
+                                preflight=preflight)
+
+
+def check_connection_source(profile, meta, folder, *, preflight=None, station_stop=None, connection=None):
+    require((connection is not None) == ('connection_sha256' in profile),
+            'previous connection needs its own paired evidence')
+    require((station_stop is not None) == ('station_stop_sha256' in profile),
+            'station stop needs its own paired evidence')
+    if not hardware.guarded_connection(meta.get('hardware') or {}):
+        require(folder is None and station_stop is None and connection is None, 'unexpected connection evidence')
+        return None
+    if connection is not None:
+        require(folder is None and station_stop is None and preflight is not None and 'scan_sha256' not in profile,
+                'use one completed connection and a fresh preflight')
+        return check_radio_evidence(profile, meta, connection, source='wifi-connection', preflight=preflight)
+    require(folder is not None and preflight is not None,
+            'connection needs a completed guarded scan and new preflight')
+    return check_radio_evidence(profile, meta, folder, source='passive-scan', preflight=preflight,
+                                station_stop=station_stop)
+
+
+def check_radio_evidence(profile, meta, folder, *, source, expired_scan=None, preflight=None, station_stop=None):
+    import verify
+    previous = verify.check_build(folder)
+    prior = json.loads((folder/'profile.json').read_bytes())
+    check_target(prior, previous, panel=True)
+    pin, ticket = {
+        'host-wlfw': ('wlfw_sha256', 'driver-requested'),
+        'wlan-driver': ('driver_sha256', 'scan-requested'),
+        'passive-scan': ('scan_sha256', 'connection-requested'),
+        'wifi-connection': ('connection_sha256', 'next-connection-requested'),
+    }[source]
+    require(hardware.launch_mode(previous) == source and previous['sha256'] == profile[pin]
+            and prior['preflight_sha256'] != profile['preflight_sha256']
+            and all(prior[k] == profile[k] for k in ('model', 'serial_sha256', 'panel_usb_id', 'ab'))
+            and all(previous[k] == meta[k] for k in ('kernel_sha256', 'dtb_sha256'))
+            and (source != 'wlan-driver' or prior['hardware_sha256'] == profile['hardware_sha256'])
+            and previous['run_id'] != meta['run_id'], 'different radio check, platform, payload or phone')
+    status = folder/'status'
+    result = verify.check_panel(previous, status)
+    returned = verify.check_paired_return(previous, folder, status, expected_ab=profile['ab'])
+    hw = result['hardware']
+    require(not result['kernel_errors'] and result.get('radio_reports', 0) >= 2,
+            'incomplete WLAN evidence')
+    if source == 'wifi-connection':
+        check_matching_station(previous, meta)
+        require(hw.get('wifi_connection_only') is True and hw.get('associated') is True and
+                hw.get('ipv4_lease') is True and hw.get('connection_observed_ms', 0) >= 60000,
+                'incomplete previous connection')
+    elif source == 'passive-scan':
+        require(hw.get('wifi_scan_only') is True and hw.get('scan_recheck') is True and
+                hw.get('scan_bss', 0) > 0 and hw.get('scan_observed_ms', 0) >= 60000 and
+                hw.get('driver_observed_ms', 0) >= 30000 and
+                hw.get('associated') is False and hw.get('ipv4_lease') is False,
+                'incomplete passive scan observation')
+    if source in ('passive-scan', 'wifi-connection'):
+        request = json.loads((status/'request.json').read_bytes())
+        fresh = json.loads((preflight/'status/request.json').read_bytes())
+        require(fresh['sha256'] == profile['preflight_sha256'] and
+                request['host_utc'] + returned['elapsed'] < fresh['host_utc'],
+                'need a new preflight after the guarded scan or connection')
+    elif source == 'wlan-driver':
+        require(hw.get('wifi_driver_only') is True and hw.get('wlan_down') is True and
+                hw.get('driver_observed_ms', 0) >= 60000, 'incomplete WLAN driver observation')
+    else:
+        require(hw.get('modem_check') == 'host-wlfw' and hw.get('modem_observed_ms', 0) >= 240000,
+                'incomplete WLAN firmware observation')
+    hardware.require_active(hw, connected=source == 'wifi-connection')
+    receipt = status/ticket
+    if expired_scan is not None:
+        # The first receipt is immutable. Allow a single separately requested
+        # session only after a fully observed, late first touch without arming.
+        require(source == 'wlan-driver' and preflight is not None and not receipt.is_symlink() and
+                receipt.read_bytes() == (profile['expired_scan_sha256']+'\n').encode(),
+                'different original driver receipt')
+        check_expired_scan(profile, meta, expired_scan, preflight)
+        receipt = status/'scan-after-expiry-requested'
+    if station_stop is not None:
+        # The original scan receipt remains spent. A distinct revised
+        # image can use a new ticket only for the archived listener stop.
+        require(source == 'passive-scan' and not receipt.is_symlink() and
+                receipt.read_bytes() == (profile['station_stop_sha256']+'\n').encode(),
+                'different original connection receipt')
+        check_station_history(profile, meta, station_stop, preflight,
+                              request['host_utc'] + returned['elapsed'])
+        receipt = status/'connection-after-station-stop-requested'
+    require(not receipt.exists(), 'this radio test has already been used')
+    return receipt
+
+
+def check_matching_station(previous, meta):
+    """Only the same guarded client, firmware and configuration can qualify again.
+
+    The verified init binary and D-Bus identity embed the per-image run ID.
+    The paired tool independently pins the entire new boot image.
+    """
+    variable = {'init', 'var/lib/dbus/machine-id'}
+
+    def fixed(build):
+        common = {k: v for k, v in build.items() if k not in ('bytes', 'run_id', 'sha256', 'entries')}
+        entries = build['entries'].copy()
+        for name in variable:
+            entries[name] = {k: v for k, v in entries[name].items() if k != 'sha256'}
+        return common, entries
+
+    required = variable | {'bin/hardware', 'bin/xbridge', 'usr/bin/fajita-settings', 'etc/wpa.conf',
+                           'etc/hardware.list'}
+    require(hardware.guarded_connection(previous['hardware']) and previous['sha256'] != meta['sha256']
+            and previous['run_id'] != meta['run_id'] and 'retail_sha256' in meta
+            and all(required.issubset(m['entries']) for m in (previous, meta))
+            and fixed(previous) == fixed(meta), 'different guarded station build')
+
+
+def check_station_history(profile, meta, folder, preflight, scan_end):
+    import verify
+    prior = json.loads((folder/'profile.json').read_bytes())
+    validate_profile(prior)
+    previous = verify.check_build(folder)
+    info = previous.get('hardware') or {}
+    require(hardware.guarded_connection(meta['hardware']) and hardware.connection_mode(info) and
+            not hardware.guarded_connection(info) and 'station_stop_sha256' not in prior and
+            'connection_sha256' not in prior and
+            all(prior.get(k) is True for k in ('manual_wifi', 'wifi_calibration_readonly', 'wifi_connection_only'))
+            and previous['sha256'] == prior['image_sha256'] == profile['station_stop_sha256']
+            and previous['mode'] == 'panel' and previous['ams641rw'] is True
+            and previous['run_id'] != meta['run_id'] and previous['usb_id'] == profile['panel_usb_id']
+            and info['sha256'] == profile['hardware_sha256']
+            and all(prior[k] == profile[k] for k in ('model', 'serial_sha256', 'panel_usb_id', 'ab',
+                                                     'scan_sha256', 'hardware_sha256'))
+            and all(previous[k] == meta[k] for k in ('kernel_sha256', 'dtb_sha256'))
+            and prior['preflight_sha256'] != profile['preflight_sha256'],
+            'different or repeated station stop')
+    stopped = verify.check_station_stop(previous, folder, expected_ab=profile['ab'])
+    original = json.loads((folder/'status/request.json').read_bytes())
+    fresh = json.loads((preflight/'status/request.json').read_bytes())
+    require(scan_end < original['host_utc'] < stopped < fresh['host_utc'] and
+            fresh['sha256'] == profile['preflight_sha256'], 'need a new preflight after the station stop')
+
+
+def check_expired_scan(profile, meta, folder, preflight):
+    import verify
+    previous = verify.check_build(folder)
+    prior = json.loads((folder/'profile.json').read_bytes())
+    check_target(prior, previous, panel=True)
+    require(hardware.guarded_scan(previous.get('hardware') or {}) and 'expired_scan_sha256' not in prior and
+            previous['sha256'] == profile['expired_scan_sha256'] and previous['run_id'] != meta['run_id'] and
+            prior['preflight_sha256'] != profile['preflight_sha256'] and
+            all(prior[k] == profile[k] for k in ('driver_sha256', 'hardware_sha256', 'model',
+                                                'serial_sha256', 'panel_usb_id', 'ab')) and
+            all(previous[k] == meta[k] for k in ('kernel_sha256', 'dtb_sha256')),
+            'different or repeated expired scan')
+    status = folder/'status'
+    verify.check_expired_scan(previous, status)
+    returned = verify.check_paired_return(previous, folder, status, expected_ab=profile['ab'])
+    request = json.loads((status/'request.json').read_bytes())
+    fresh = json.loads((preflight/'status/request.json').read_bytes())
+    require(fresh['sha256'] == profile['preflight_sha256'] and
+            request['host_utc'] + returned['elapsed'] < fresh['host_utc'],
+            'need a new preflight after the expired scan')
+
+
 def check_target(profile, meta, *, panel=False):
     validate_profile(profile)
     require(meta.get('mode') != 'standalone' and 'embedded' not in (meta.get('hardware') or {}),
@@ -193,6 +421,50 @@ def check_target(profile, meta, *, panel=False):
                          meta.get('display_recommit') is True and meta.get('display_recovery') is True)),
             'image lacks the OnePlus 6T display wake sequence')
     extra = meta.get('hardware')
+    review = meta.get('crash_review_utc')
+    require(('crash_review_utc' in meta) == ('crash_review_utc' in profile) and
+            ('crash_review_utc' not in meta or
+             (panel and ams and extra is None and type(review) is int and
+              1325376000 <= review <= 2147480000 and profile['crash_review_utc'] == review and
+              not any(profile.get(k) for k in ('hardware_sha256', 'manual_wifi', 'wifi_calibration_readonly')))),
+            'unpaired or mixed crash review')
+    check = hardware.modem_mode(extra or {})
+    driver = hardware.driver_mode(extra or {})
+    scan = hardware.guarded_scan(extra or {})
+    connection = hardware.guarded_connection(extra or {})
+    if 'station_stop_sha256' in profile:
+        digest = profile['station_stop_sha256']
+        require(connection and 'scan_sha256' in profile and isinstance(digest, str) and re.fullmatch('[0-9a-f]{64}', digest) and
+                digest not in (profile.get('preflight_sha256'), profile.get('scan_sha256'), meta['sha256']),
+                'invalid station stop pin')
+    if 'expired_scan_sha256' in profile:
+        digest = profile['expired_scan_sha256']
+        require(scan and isinstance(digest, str) and re.fullmatch('[0-9a-f]{64}', digest) and
+                digest not in (profile.get('preflight_sha256'), profile.get('driver_sha256'), meta['sha256']),
+                'invalid expired scan pin')
+    require((not hardware.radio_hold(meta) or driver or scan or connection) and
+            ('wifi_scan_only' in profile) == ('scan_recheck' in profile) == ('driver_sha256' in profile) == scan and
+            'modem_evidence_sha256' not in profile, hardware.RADIO_HOLD)
+    require(('wifi_driver_only' in profile) == ('wlfw_sha256' in profile) == driver, 'unpaired driver check')
+    source_pins = {'scan_sha256', 'connection_sha256'}.intersection(profile)
+    require(('wifi_connection_only' in profile) == connection and len(source_pins) == int(connection),
+            'unpaired connection check')
+    if scan or driver or connection:
+        mode, marker, pin = (('wifi-connection', 'wifi_connection_only', next(iter(source_pins))) if connection else
+                             ('passive-scan', 'wifi_scan_only', 'driver_sha256') if scan else
+                             ('wlan-driver', 'wifi_driver_only', 'wlfw_sha256'))
+        require(panel and ams and 'modem_check' not in profile and
+                profile[marker] is True and
+                (not scan or profile['scan_recheck'] is True) and
+                hardware.launch_mode(meta) == mode and
+                all(isinstance(profile.get(k), str) and re.fullmatch('[0-9a-f]{64}', profile[k])
+                    for k in ('preflight_sha256', pin)) and
+                len({profile['preflight_sha256'], profile[pin], meta['sha256']}) == 3,
+                'unpaired WLAN diagnostic')
+    require(check == profile.get('modem_check') and
+            (check in hardware.POWER_CHECKS or driver or scan or connection) == ('preflight_sha256' in profile) and
+            (not check or (panel and ams and meta['kernel_sha256'] == hardware.CRASHDUMP_KERNEL)),
+            'unpaired modem check')
     usb_network = (extra or {}).get('usb_network', False)
     require(type(usb_network) is bool and profile.get('usb_network', False) is usb_network and
             (not usb_network or (panel and not extra['wifi'] and 'rom' not in extra and
@@ -202,7 +474,8 @@ def check_target(profile, meta, *, panel=False):
         require(panel and ams and re.fullmatch('[0-9a-f]{64}', extra.get('sha256', '')) and
                 extra['sha256'] == profile.get('hardware_sha256') and
                 type(extra['seconds']) is int and 120 <= extra['seconds'] <= 1800 and
-                type(extra['wifi']) is bool and extra['wifi'] is profile.get('wifi_calibration_readonly'),
+                type(extra['wifi']) is bool and
+                (extra['wifi'] or check in hardware.POWER_CHECKS) is profile.get('wifi_calibration_readonly'),
                 'unpaired hardware pack or calibration policy')
         require(extra.get('manual_wifi', False) is extra['wifi'] and
                 profile.get('manual_wifi', False) is extra['wifi'], 'unpaired manual Wi-Fi policy')
@@ -241,16 +514,49 @@ def main():
     parser.add_argument('--fastboot', type=Path, help='trusted local platform-tools executable')
     parser.add_argument('--panel-status', type=Path,
                         help='new status directory for --boot, completed survey for --check-layout')
+    parser.add_argument('--preflight', type=Path,
+                        help='before radio startup, verified preflight build with profile.json and status/')
+    parser.add_argument('--wlfw-evidence', type=Path,
+                        help='driver test only, verified host-wlfw build with profile.json and status/')
+    parser.add_argument('--driver-evidence', type=Path,
+                        help='passive scan only, verified driver-only build with profile.json and status/')
+    station = parser.add_mutually_exclusive_group()
+    station.add_argument('--scan-evidence', type=Path,
+                         help='connection only, verified guarded scan with profile.json and status/')
+    station.add_argument('--connection-evidence', type=Path,
+                         help='same guarded station only, a completed WPA2 and DHCP session with paired return')
+    parser.add_argument('--station-stop-evidence', type=Path,
+                        help='separately authorized revised station test after the original pre-list event stop')
+    parser.add_argument('--expired-scan', type=Path,
+                        help='one newly authorized session after a verified late touch with no radio request')
     group = parser.add_mutually_exclusive_group()
     group.add_argument('--check-phone', action='store_true', help='read the paired phone state only')
     group.add_argument('--check-layout', action='store_true', help='read paired boot/system/vendor and userdata sizes')
     group.add_argument('--boot', action='store_true', help='request one temporary interactive boot')
+    host = parser.add_mutually_exclusive_group()
+    host.add_argument('--host-power-once', action='store_const', const='host-power', dest='host_mode',
+                      help='authorize one modem start without a handset tap. No WLAN firmware or driver')
+    host.add_argument('--host-wlfw-once', action='store_const', const='host-wlfw', dest='host_mode',
+                      help='authorize one modem start with WLAN firmware. No handset tap, WLAN driver or scan')
+    host.add_argument('--wlan-driver-once', action='store_const', const='wlan-driver', dest='host_mode',
+                      help='allow one manual modem and WLAN driver start after a handset tap, no scan')
+    host.add_argument('--passive-scan-once', action='store_const', const='passive-scan', dest='host_mode',
+                      help='one passive scan after manual confirmation and driver stabilization, no association')
+    host.add_argument('--wifi-connection-once', action='store_const', const='wifi-connection', dest='host_mode',
+                      help='one guarded manual WPA2 hotspot test with IPv4 DHCP, no web reader')
     args = parser.parse_args()
     os.umask(0o077)
     profile = json.loads(args.profile.read_bytes())
     meta = check_build(args.build)
     check_target(profile, meta, panel=args.panel_status is not None)
-    require(not hardware.radio_hold(meta), hardware.RADIO_HOLD)
+    if args.host_mode and not args.boot:
+        parser.error('host test authorization requires --boot')
+    if not args.boot:
+        check_preflight(profile, meta, args.preflight)
+        check_wlfw(profile, meta, args.wlfw_evidence)
+        check_driver(profile, meta, args.driver_evidence, expired_scan=args.expired_scan, preflight=args.preflight)
+        check_connection_source(profile, meta, args.scan_evidence, preflight=args.preflight,
+                                station_stop=args.station_stop_evidence, connection=args.connection_evidence)
     print('Verified', meta['run_id'], meta['sha256'], flush=True)
     if args.check_phone or args.check_layout or args.boot:
         if not args.fastboot:
@@ -272,13 +578,17 @@ def main():
         else:
             before, after, elapsed = phone.boot_once(args.build, meta,
                 lambda: print('Boot acknowledged, waiting for fastboot to return.', flush=True),
-                panel_out=args.panel_status)
+                panel_out=args.panel_status, preflight=args.preflight, host_mode=args.host_mode,
+                wlfw=args.wlfw_evidence, driver=args.driver_evidence, expired_scan=args.expired_scan,
+                scan=args.scan_evidence, station_stop=args.station_stop_evidence, connection=args.connection_evidence)
             print('Verified A/B return', elapsed, 'seconds, mV',
                   before['battery-voltage'], after['battery-voltage'])
             if args.panel_status:
                 with (args.panel_status/'return.json').open('x') as f:
                     json.dump(dict(before=before, after=after, elapsed=elapsed, image=meta['sha256']),
                               f, indent=2)
+            if isinstance(phone.panel_error, hardware.ModemCheckError):
+                raise phone.panel_error
             if phone.panel_error:
                 raise ValueError('no verified panel report') from phone.panel_error
 

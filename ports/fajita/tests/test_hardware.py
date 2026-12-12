@@ -43,15 +43,18 @@ class Hardware(unittest.TestCase):
                          {name+'.apk' for name in hw.HEADERS + hw.WEB_HEADERS})
         plain = set(hw.paths(False))
         for name in ('bin/rmtfs', 'bin/wpa_supplicant', 'bin/netbox', 'modules/qcom_q6v5_mss.ko',
+                     'modules/ipa.ko', hw.QUALCOMM+'ipa_fws.mbn',
                      'xl/lib/libcurl.so.4', 'xl/lib/ca-certificates.crt',
                      hw.QUALCOMM+'modem.mbn', hw.QUALCOMM+'wlanmdsp.mbn', 'modules/ath10k_snoc.ko'):
             self.assertIn(name, hw.paths(True))
             self.assertNotIn(name, plain)
 
-    def sample(self, folder, wifi, usb_network=False):
+    def sample(self, folder, wifi, usb_network=False, *, modem_check=None, scan_only=False, driver_only=False):
         tree = image.Tree()
         lock = dict(files={}, lengths={}, modules={})
-        for name in hw.paths(wifi, usb_network) + list(hw.BASE_FILES):
+        trial = scan_only or driver_only
+        seconds = hw.SCAN_SECONDS if trial else hw.MODEM_SECONDS.get(modem_check, 120)
+        for name in hw.paths(wifi, usb_network, modem_check, scan_only=trial) + list(hw.BASE_FILES):
             data = b'test:' + name.encode()
             tree.file(name, data)
             if name.endswith('.ko'):
@@ -59,27 +62,160 @@ class Hardware(unittest.TestCase):
                 lock['modules'][Path(name).name] = image.sha(data)
             else:
                 lock['files'][name] = dict(size=len(data), sha256=image.sha(data))
-        init = f'/bin/load-pack HARDWARE session=120 wifi={int(wifi)}\n'.encode()
+        init = f'/bin/load-pack HARDWARE session={seconds} wifi={int(wifi)}\n'.encode()
+        if modem_check:
+            init += f'MODEM_TEST mode={modem_check}\n'.encode()
+        if modem_check in hw.HOST_CHECKS:
+            init += b'/run/host-power-once MODEM host_check=1\n'
+        if trial:
+            init += b'WIFI_TEST passive=1 guarded=1\n' if scan_only else b'WLAN_TEST driver=1\n'
+            init += b'/run/host-power-once WLAN permit= RADIO_LOG ready=1\n'
         if usb_network:
             init += b'/functions/ecm.usb0 USB_NET mode=manual'
         tree.file('init', init)
-        for group, names in hw.groups(wifi).items():
+        for group, names in hw.groups(wifi, modem_check).items():
             tree.file('etc/modules.'+group, ''.join('/modules/'+n+'.ko\n' for n in names).encode())
         tree.file('etc/pulse/fajita.pa', hw.PULSE)
         tree.file('etc/pulse/daemon.conf', hw.DAEMON)
         tree.file('etc/pulse/client.conf', hw.CLIENT)
         tree.file('bin/load-pack', b'stdin')
         service = b'/boot/modem_fs1 MODEM requested=manual MODEM deferred=1' if wifi else b'offline'
+        if wifi or modem_check:
+            service += b' /sys/class/rmtfs/qcom_rmtfs_mem1/phys_addr /net/rmnet_ipa0/flags'
+        if wifi:
+            service += b' MODEM services=1 recovery=disabled MODEM ready=1 ipa=1 wlfw=1'
+        if trial:
+            tree.directory('boot', 0o700)
+            tree.file('usr/bin/fajita-settings',
+                      b'Confirm scan Scan complete. %1 BSS' if scan_only else b'Confirm load')
+            service += (b' /bin/rmtfs MODEM running=1 rmtfs=1 interface=1'
+                        b' /boot/modem_fs2 /boot/modem_fsg /boot/modem_fsc /sys/class/block'
+                        b' /config/usb_gadget/h/UDC RADIO_WINDOW ms= /run/host-power-once'
+                        b' WLAN armed=button\nWLAN inserting= WLAN inserted= WLAN monitor down=1 '
+                        b' /sys/class/net/wlan0/flags /sys/class/net/wlan0/phy80211'
+                        b' /sys/bus/platform/drivers/ath10k_snoc/18800000.wifi')
+        if scan_only:
+            service += (b' WIFI scan=opening WIFI scan=up carrier=0 WIFI scan=ack WIFI scan=results'
+                        b' /sys/class/net/wlan0/carrier'
+                        b' WIFI scan=passive api=nl80211 WIFI scan=complete bss= WIFI monitor carrier=0 ms=')
+        if modem_check in hw.POWER_CHECKS:
+            tree.directory('boot', 0o700)
+            host = modem_check in hw.HOST_CHECKS
+            wlfw = modem_check == 'host-wlfw'
+            settings = b'Paired host test' if host else b'Power on once'
+            tree.file('usr/bin/fajita-settings', settings+(b' WLAN firmware only.' if wlfw else b''))
+            service += b' /run/host-power-once MODEM requested=host' if host else b' MODEM requested=button'
+            if host:
+                service += b' /config/usb_gadget/h/UDC RADIO_WINDOW ms='
+            service += (b' /boot/modem_fs1 /boot/modem_fs2 /boot/modem_fsg /boot/modem_fsc'
+                        b' /bin/rmtfs /sys/class/block MODEM deferred=1'
+                        b' MODEM services=1 recovery=disabled MODEM start_errno=0'
+                        b' MODEM ready=1 ipa=1 link_down=1 MODEM monitor running=1 rmtfs=1 ipa=1 link_down=1 ms=')
+            if wlfw:
+                service = service.replace(b'link_down=1', b'link_down=1 wlfw=1')
+        elif modem_check:
+            tree.file('usr/bin/fajita-settings', b'Off')
+            service += b' MODEM preflight memory=1'
         if usb_network:
             service += b'USB_NET requested=manual /run/usb-online /sys/class/net/usb0/carrier'
         tree.file('bin/hardware', service)
-        if wifi:
+        if wifi and not trial:
             tree.file('etc/wpa.conf', hw.WPA)
-        if wifi or usb_network:
+        if (wifi and not trial) or usb_network:
             link = b'/run/wifi-state' if wifi else b'/run/usb-online'
             tree.file('bin/web-read', b'libcurl.so.4 libxml2.so.2 /xl/lib/ca-certificates.crt '+link)
-        info = hw.pack(tree, folder, wifi, 120, usb_network=usb_network)
+        info = hw.pack(tree, folder, wifi, seconds, usb_network=usb_network, modem_check=modem_check,
+                       scan_only=scan_only, driver_only=driver_only)
         return tree, lock, info
+
+    def test_driver_only_image_needs_manual_controls_and_live_checks(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            tree, pins, info = self.sample(out, True, driver_only=True)
+            hw.verify(tree, out, info, pins)
+            for name, markers in [('init', (b'WLAN_TEST driver=1', b'WLAN permit=', b'RADIO_LOG ready=1')),
+                                  ('usr/bin/fajita-settings', (b'Confirm load',)),
+                                  ('bin/hardware', (b'/run/host-power-once', b'/config/usb_gadget/h/UDC',
+                                                    b'WLAN armed=button', b'/sys/class/net/wlan0/phy80211',
+                                                    b'/sys/class/net/wlan0/flags', b'/boot/modem_fsc',
+                                                    b'WLAN inserted=', b'WLAN monitor down=1'))]:
+                original = tree.resolve(name)
+                for key in markers:
+                    tree.rows.pop(name)
+                    tree.file(name, original.replace(key, b''))
+                    with self.subTest(key=key), self.assertRaises(ValueError):
+                        hw.verify(tree, out, info, pins)
+                tree.rows.pop(name)
+                tree.file(name, original)
+            service = tree.resolve('bin/hardware')
+            for extra in (b' WIFI scan=passive api=nl80211', b' /bin/netbox', b' /bin/wpa_supplicant'):
+                tree.rows.pop('bin/hardware')
+                tree.file('bin/hardware', service+extra)
+                with self.assertRaises(ValueError):
+                    hw.verify(tree, out, info, pins)
+
+    def test_passive_scan_image_has_no_station_client(self):
+        scan = set(hw.paths(True, scan_only=True))
+        power = set(hw.paths(False, modem_check='power'))
+        self.assertEqual(scan - power, {'modules/'+m+'.ko' for m in hw.WIFI} |
+                         {hw.QUALCOMM+'wlanmdsp.mbn', hw.WCN+'board-2.bin.zst', hw.WCN+'firmware-5.bin.zst',
+                          'lib/firmware/regulatory.db', 'lib/firmware/regulatory.db.p7s'})
+        self.assertTrue(power < scan < set(hw.paths(True)))
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            tree, pins, info = self.sample(out, True, scan_only=True)
+            hw.verify(tree, out, info, pins)
+            for key in ('wifi_scan_only', 'manual_wifi', 'modem_ipa', 'scan_recheck'):
+                with self.assertRaises(ValueError):
+                    hw.verify(tree, out, {k: v for k, v in info.items() if k != key}, pins)
+            service = tree.resolve('bin/hardware')
+            for key in (b'WIFI scan=opening', b'WIFI scan=ack', b'WIFI scan=results', b'WLAN inserted=',
+                        b'WLAN monitor down=1', b'/sys/class/net/wlan0/carrier', b'/run/host-power-once'):
+                tree.rows.pop('bin/hardware')
+                tree.file('bin/hardware', service.replace(key, b''))
+                with self.subTest(key=key), self.assertRaises(ValueError):
+                    hw.verify(tree, out, info, pins)
+            tree.rows.pop('bin/hardware')
+            tree.file('bin/hardware', service)
+            for name in ('bin/web-read', 'etc/wpa.conf', 'bin/wpa_supplicant', 'bin/netbox', 'boot/modem_fs1'):
+                tree.file(name, b'plain')
+                with self.subTest(name=name), self.assertRaises(ValueError):
+                    hw.verify(tree, out, info, pins)
+                del tree.rows[name]
+            del tree.rows['usr/bin/fajita-settings']
+            tree.file('usr/bin/fajita-settings', b'Confirm scan Scan complete. %1 BSS Wi-Fi password')
+            with self.assertRaises(ValueError):
+                hw.verify(tree, out, info, pins)
+
+    def test_dedicated_modem_images_match_their_controls_and_payloads(self):
+        for mode in hw.MODEM_SECONDS:
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as tmp:
+                out = Path(tmp)
+                tree, pins, info = self.sample(out, False, modem_check=mode)
+                hw.verify(tree, out, info, pins)
+                for name in ('modules/ath10k_snoc.ko', hw.WCN+'board-2.bin.zst', 'etc/modules.wifi',
+                             'bin/netbox', 'bin/web-read', 'bin/wpa_supplicant'):
+                    tree.file(name, b'injected')
+                    with self.subTest(name=name), self.assertRaises(ValueError):
+                        hw.verify(tree, out, info, pins)
+                    del tree.rows[name]
+                service = tree.resolve('bin/hardware')
+                powered = mode in hw.POWER_CHECKS
+                for bad in (service+b' /bin/wpa_supplicant', service+b' MODEM requested=manual',
+                            service.replace(b'/net/rmnet_ipa0/flags', b''),
+                            service.replace(b'MODEM ready=', b'') if powered else service+b' /bin/rmtfs',
+                            service.replace(b'/boot/modem_fsc', b'') if powered else service+b' /sys/class/block'):
+                    tree.rows.pop('bin/hardware')
+                    tree.file('bin/hardware', bad)
+                    with self.assertRaises(ValueError):
+                        hw.verify(tree, out, info, pins)
+                tree.rows.pop('bin/hardware')
+                tree.file('bin/hardware', service)
+                tree.rows.pop('usr/bin/fajita-settings')
+                tree.file('usr/bin/fajita-settings', b'Power on once' if not powered else
+                          b'WLAN firmware only.' if mode == 'host-wlfw' else b'Off')
+                with self.assertRaisesRegex(ValueError, 'confirmation'):
+                    hw.verify(tree, out, info, pins)
 
     def test_usb_network_excludes_the_modem_and_requires_its_own_transfer_request(self):
         self.run_native('usb_network')
@@ -89,7 +225,8 @@ class Hardware(unittest.TestCase):
         self.assertTrue(set(hw.paths(False)) < wired < set(hw.paths(True)))
         self.assertTrue({'bin/netbox', 'xl/lib/libcurl.so.4', 'xl/lib/ca-certificates.crt'} <= wired)
         self.assertFalse(wired.intersection({'bin/wpa_supplicant', 'bin/rmtfs', hw.QUALCOMM+'mba.mbn',
-            'modules/qcom_q6v5_mss.ko', 'modules/ath10k_snoc.ko', hw.QUALCOMM+'modem.mbn'}))
+            'modules/qcom_q6v5_mss.ko', 'modules/ath10k_snoc.ko', hw.QUALCOMM+'modem.mbn',
+            'modules/ipa.ko', hw.QUALCOMM+'ipa_fws.mbn'}))
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp)
             tree, pins, info = self.sample(out, False, True)
@@ -202,6 +339,14 @@ class Hardware(unittest.TestCase):
         full = start + bridge + end + gpu
         self.assertEqual(receiver.hardware_ending(full), 'completed')
         self.assertEqual(receiver.hardware_ending(start+b'Early return: power key\n'), 'power key')
+        info = dict(wifi=True, manual_wifi=True, modem_ipa=True)
+        idle = start+b'MODEM deferred=1\n'
+        for tail, status in ((bridge+end+gpu, 'completed'), (b'Early return: power key\n', 'power key')):
+            self.assertEqual(receiver.hardware_ending(idle+tail, info=info), status)
+            for line in (b'MODEM start_errno=5', b'MODEM running=0 rmtfs=1 interface=1',
+                         b'MODEM failed=3 services=11', b'MODEM started=1'):
+                with self.assertRaises(ValueError):
+                    receiver.hardware_ending(idle+b'MODEM requested=manual\n'+line+b'\n'+tail, info=info)
         for bad in (start, start+bridge, full+end, start+b'Early return: power input error\n',
                     full.replace(b'bridge=0', b'bridge=134'), full.replace(b'errors=0', b'errors=1'),
                     full+b'Early return: power key\n', start+bridge+end, full+b'EXIT hardware=1\n',
@@ -210,6 +355,39 @@ class Hardware(unittest.TestCase):
                     full+b'PACK result=5\n', full.replace(b'PACK result=0\n', b'')):
             with self.assertRaises(ValueError):
                 receiver.hardware_ending(bad)
+
+    def test_ipa_files_and_manual_start_must_agree(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            tree, pins, info = self.sample(folder, True)
+            self.assertIs(info['modem_ipa'], True)
+            self.assertEqual(tree.resolve('etc/modules.ipa'), b'/modules/ipa.ko\n')
+            self.assertTrue(hw.IPA_FILES <= set(hw.paths(True)))
+            legacy = {k: v for k, v in info.items() if k != 'modem_ipa'}
+            for bad in (legacy, info | dict(modem_ipa=1), info | dict(modem_ipa=False)):
+                with self.assertRaisesRegex(ValueError, 'IPA'):
+                    hw.verify(tree, folder, bad, pins)
+            for path in ('modules/ipa.ko', hw.QUALCOMM+'ipa_fws.mbn'):
+                tree.file(path, b'out of place')
+                with self.assertRaisesRegex(ValueError, 'IPA'):
+                    hw.verify(tree, folder, info, pins)
+                tree.rows.pop(path)
+            pins['modules']['ipa.ko'] = 'a'*64
+            with self.assertRaisesRegex(ValueError, 'ipa.ko'):
+                hw.verify(tree, folder, info, pins)
+            pins['files'][hw.QUALCOMM+'ipa_fws.mbn']['sha256'] = 'c'*64
+            with self.assertRaisesRegex(ValueError, 'ipa_fws.mbn'):
+                hw.verify(tree, folder, info, pins)
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            tree, pins, info = self.sample(folder, False)
+            with self.assertRaisesRegex(ValueError, 'IPA'):
+                hw.verify(tree, folder, info | dict(modem_ipa=True), pins)
+            for path in ('etc/modules.ipa', 'modules/ipa.ko', hw.QUALCOMM+'ipa_fws.mbn'):
+                tree.file(path, b'unexpected')
+                with self.assertRaisesRegex(ValueError, 'IPA'):
+                    hw.verify(tree, folder, info, pins)
+                tree.rows.pop(path)
 
     def test_ambiguous_interfaces_never_receive_the_payload(self):
         meta = dict(run_id='HT6111100000A', usb_id='HT6222200000B', mode='panel')
@@ -283,6 +461,8 @@ class Hardware(unittest.TestCase):
         self.assertFalse(hw.radio_hold(bare | dict(hardware=dict(wifi=False))))
         for duration in (120, 1800):
             meta = bare | dict(mode='panel', hardware=dict(wifi=True, manual_wifi=True, seconds=duration))
+            if duration == 1800:
+                meta['hardware']['modem_ipa'] = True
             self.assertTrue(hw.radio_hold(meta))
             with self.assertRaisesRegex(ValueError, 'CrashDump'):
                 receiver.Sender(meta, b'unused', 1)
@@ -352,12 +532,91 @@ class Hardware(unittest.TestCase):
     def test_calibration_allowlist(self):
         self.run_native('calibration')
 
-    def run_native(self, name, *flags):
+    def test_modem_start_and_faults_with_fake_devices(self):
+        startup = self.run_native('modem', capture=True)
+        report = ('MODEM deferred=1\nAUDIO pcm=2 rate=48000 frames=4096 drained=1\n'
+                  'MODEM requested=manual\n') + startup
+        self.assertFalse(hw.check_radio_start(report, ipa=True))
+        self.assertEqual(startup.count('MODEM start_errno=0\n'), 1)
+        self.assertEqual(startup.count('MODEM running=1 rmtfs=1 interface=1\n'), 2)
+
+    def test_modem_only_requires_confirmation_and_continuous_monitoring(self):
+        startup = self.run_native('modem', '-DWITH_MODEM_POWER=1', capture=True)
+        report = ('header\nPACK ready\nMODEM_TEST mode=power\nPACK result=0\n'
+                  'MODEM deferred=1\nAUDIO pcm=2 rate=48000 frames=4096 drained=1\n'
+                  'MODEM requested=button\n') + startup
+        self.assertEqual(hw.check_modem_report(report, 'power'), dict(
+            modem_check='power', modem_powered=True, modem_observed_ms=30000))
+        for bad in (report.replace('MODEM requested=button\n', ''),
+                    report.replace('MODEM services=1 recovery=disabled\n', ''),
+                    report.replace('ms=10000', 'ms=15001'), report.replace('rmtfs=1', 'rmtfs=0'),
+                    report+'MODEM start_errno=0\n', report+'DRIVER group=wifi count=7 errno=0\n',
+                    report+'MODEM failed=6\n', report.rsplit('MODEM monitor', 1)[0]):
+            with self.assertRaises(ValueError):
+                hw.check_modem_report(bad, 'power')
+
+    def test_scan_driver_with_simulated_modem(self):
+        flag = '-DWITH_WIFI_SCAN=1'
+        startup = self.run_native('modem', flag, capture=True)
+        self.assertEqual(startup.count('MODEM ready=1 ipa=1 wlfw=1\n'), 1)
+        self.assertEqual(startup.count('DRIVER group=wifi count=7 errno=0\n'), 1)
+        self.assertEqual(startup.count('WLAN monitor down=1 ms='), 4)
+        events = ('WIFI scan=opening\nWIFI scan=up carrier=0\nWIFI scan=passive api=nl80211\n'
+                  'WIFI scan=ack\nWIFI scan=results\nWIFI scan=complete bss=2\n' +
+                  ''.join(f'WIFI monitor carrier=0 ms={i*10000}\n' for i in range(7)))
+        if sys.platform.startswith('linux'):
+            # Uses the Linux UAPI declarations, with all system calls mocked.
+            self.assertEqual(self.run_native('scan', flag, capture=True).strip(), events.strip())
+        prefix = ('header\nHARDWARE session=300 wifi=1\nPACK ready\nWIFI_TEST passive=1 guarded=1\nPACK result=0\n'
+                  'RADIO_LOG ready=1\nMODEM deferred=1\nCONTROLS ready=1\nEXIT settings-check=0\n'
+                  'EXIT music-check=0\nDSP running=1 card=1 control=1 pd=1 tftp=1\n'
+                  'GPU device=630 backend=turnip compare=exact\nAUDIO pcm=2 rate=48000 frames=8192 drained=1\n'
+                  'CONTACT count=1 ready=1\nWLAN armed=button\nWLAN permit=1\nMODEM requested=manual\n')
+        report = prefix+startup+events
+        result = hw.check_scan_report(report, guarded=True)
+        self.assertEqual(result['scan_bss'], 2)
+        self.assertEqual(result['driver_observed_ms'], 30000)
+        self.assertEqual(result['scan_observed_ms'], 60000)
+        ack, done = 'WIFI scan=ack\n', 'WIFI scan=results\n'
+        self.assertEqual(hw.check_scan_report(report.replace(ack+done, done+ack), guarded=True), result)
+        with self.assertRaises(ValueError):
+            hw.check_scan_report(report)
+        for marker in (' guarded=1', 'WLAN permit=1', 'WLAN inserted=7', 'WLAN monitor down=1 ms=30000',
+                       'WIFI scan=opening', 'WIFI scan=up carrier=0', 'WIFI scan=passive api=nl80211',
+                       ack, done, 'WIFI scan=complete bss=2', 'WIFI monitor carrier=0 ms=60000'):
+            for repl in ('', marker+marker):
+                with self.subTest(marker=marker, repl=repl), self.assertRaises(ValueError):
+                    hw.check_scan_report(report.replace(marker, repl), guarded=True)
+        for extra in ('WIFI scan=passive api=nl80211', 'WIFI association=completed', 'WIFI lease=ipv4',
+                      'WIFI scan=complete bss=4', 'WIFI monitor carrier=1 ms=70000', 'WIFI failed=2',
+                      'WIFI name=private', 'MODEM failed=5 services=63 ipa_link=1', 'RADIO_LOG lost=1',
+                      'RADIO_LOG event=ath_error ms=90000', 'GPU fallback step=185'):
+            with self.assertRaises(ValueError):
+                hw.check_scan_report(report+extra+'\n', guarded=True)
+
+    def test_modem_event_filter_keeps_failures_and_excludes_network_events(self):
+        self.run_native('events', '-DWITH_MODEM_PREFLIGHT=1')
+        self.run_native('events', '-DWITH_MODEM_POWER=1')
+        self.run_native('events', '-DWITH_WIFI_SCAN=1')
+
+    def test_preflight_waits_for_audio_and_stops_on_a_stale_service(self):
+        output = self.run_native('preflight', capture=True)
+        text = ('header\nPACK ready\nMODEM_TEST mode=preflight\nPACK result=0\n'
+                'AUDIO pcm=2 rate=48000 frames=8192 drained=1\n') + output
+        prior, failure, detail = text.partition('MODEM failed=')
+        self.assertEqual(detail, '4 services=15 listings=6\n')
+        self.assertTrue(failure)
+        self.assertEqual(hw.check_modem_report(prior, 'preflight')['modem_observed_ms'], 60000)
+        with self.assertRaises(hw.ModemCheckError):
+            hw.check_modem_report(text, 'preflight')
+
+    def run_native(self, name, *flags, capture=False):
         with tempfile.TemporaryDirectory() as tmp:
             exe = Path(tmp)/'test'
             subprocess.run(['cc', '-std=c11', '-Wall', '-Wextra', '-Werror', *flags,
                             SRC/'tests'/(name+'.c'), '-o', exe, '-lm'], check=True)
-            subprocess.run([exe], cwd=tmp, check=True)
+            return subprocess.run([exe], cwd=tmp, check=True, text=True,
+                                  stdout=subprocess.PIPE if capture else None).stdout
 
     def test_driver_reports_are_not_interchangeable(self):
         info = dict(seconds=120, wifi=True)
@@ -395,6 +654,38 @@ GPU completed=19 dispatch_ms=127 fallback=0
             with self.subTest(failure=failure), self.assertRaises(ValueError):
                 hw.require_active(hw.observations(text+failure+'\n', info, 23))
         self.assertEqual(result['turnip_frames'], 19)
+        idle = '\n'.join(line for line in text.splitlines()
+                         if not line.startswith(('MODEM ', 'WIFI ', 'EXIT reader-check=', '[OK] ContextKit')))
+        idle = idle.replace('session=120', 'session=300').replace(
+            'PACK ready', 'PACK ready\nWIFI_TEST passive=1 guarded=1')
+        idle = idle.replace('ath=2 mss=5', 'ath=0 mss=1') + '\nRADIO_LOG ready=1\nMODEM deferred=1\n'
+        idle += 'DRIVER events adsp=10 slim=3 tfa=2 ath=0 mss=1 crashes=0 load_errors=0\n'
+        scan = dict(seconds=300, bytes=3, sha256='a'*64, wifi=True, wifi_scan_only=True,
+                    manual_wifi=True, scan_recheck=True, modem_ipa=True)
+        with self.assertRaises(ValueError):
+            hw.observations(idle, scan, 23)
+        inactive = hw.observations(idle, scan, 23, expired_scan=True)
+        self.assertTrue(inactive['expired_scan'])
+        with self.assertRaises(ValueError):
+            hw.require_active(inactive)
+        for marker in ('WLAN armed=button', 'WLAN permit=0', 'RADIO_LOG lost=1', 'RADIO_LOG event=mss ms=5',
+                       'MODEM requested=manual', 'DRIVER group=modem count=2 errno=0', 'MODEM calibration_ram=1 driver=1',
+                       'MODEM started=1', 'MODEM failed=5 services=63 ipa_link=1', 'WIFI scan=opening',
+                       'WIFI association=completed', 'Early return: power key', 'DRIVER events crashes=1',
+                       'DRIVER events adsp=10 slim=3 tfa=2 ath=0 mss=5 crashes=0 load_errors=0',
+                       'DRIVER events adsp=10 slim=3 tfa=2 ath=1 mss=1 crashes=0 load_errors=0'):
+            with self.subTest(marker=marker), self.assertRaises(ValueError):
+                hw.observations(idle+marker+'\n', scan, 23, expired_scan=True)
+        fallback = text.replace('fallback=0', 'fallback=1')+'GPU fallback step=185'
+        for code in (None, 2, -4):
+            observation = hw.observations(fallback+('' if code is None else f' vk_result={code}')+'\n', info, 23)
+            self.assertEqual(observation['gpu_fallback_step'], 185)
+            self.assertEqual(observation.get('vk_result'), code)
+            with self.assertRaises(ValueError):
+                hw.require_active(observation)
+        for invalid in ('0', 'text', '2 vk_result=-4'):
+            with self.assertRaises(ValueError):
+                hw.observations(fallback+f' vk_result={invalid}\n', info, 23)
         markers = ['requested=manual', 'dhcp=started', 'lease=ipv4']
         wired = info | dict(wifi=False, usb_network=True)
         base = '\n'.join(line for line in text.splitlines() if not line.startswith(('MODEM ', 'WIFI ')))
@@ -480,6 +771,20 @@ WIFI supplicant=1 scan=started
 """
         self.assertFalse(hw.check_radio_start(active))
         self.assertFalse(hw.check_radio_start(active+'MODEM running=1 rmtfs=1 interface=1\n'))
+        guard = 'DRIVER group=ipa count=1 errno=0\nMODEM services=1 recovery=disabled\n'
+        new = active.replace('MODEM start_errno=', guard+'MODEM start_errno=').replace(
+            'MODEM ready=1', 'MODEM ready=1 ipa=1 wlfw=1')
+        self.assertTrue(hw.check_radio_start(quiet, ipa=True))
+        self.assertFalse(hw.check_radio_start(new, ipa=True))
+        with self.assertRaises(ValueError):
+            hw.check_radio_start(new)
+        for bad in (active, new.replace(guard, ''), new.replace(guard, guard*2),
+                    new.replace('recovery=disabled', 'recovery=enabled'),
+                    new.replace('ipa=1', 'ipa=0'), new.replace('wlfw=1', 'wlfw=0'),
+                    new+'MODEM failed=5\n', new+'DRIVER group=ipa count=1 errno=0\n',
+                    quiet+'DRIVER group=ipa count=1 errno=0\n'):
+            with self.assertRaises(ValueError):
+                hw.check_radio_start(bad, ipa=True)
         for line in ('MODEM calibration_ram=1 driver=1', 'MODEM ready=1', 'WIFI listed=3',
                      'WIFI supplicant=1 scan=started', 'MODEM running=1 rmtfs=1 interface=1'):
             with self.subTest(early=line), self.assertRaises(ValueError):

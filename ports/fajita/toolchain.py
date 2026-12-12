@@ -86,7 +86,9 @@ def build_tools(tree, scratch, flags, diagnostic, context_sysroot=None, touch_sy
                         '--vn', 'scale_spv', '-o', scratch/'scale_spv.h', SRC/'scale.comp'], check=True)
         opts = [flag for flag in flags if flag in ('-DWITH_CHINESE=1', '-DWITH_WIFI=1',
                                                   '-DWITH_ROM=1', '-DWITH_EMBEDDED=1',
-                                                  '-DWITH_WEB=1', '-DWITH_USB_NET=1')]
+                                                  '-DWITH_WEB=1', '-DWITH_USB_NET=1', '-DWITH_MODEM_POWER=1',
+                                                  '-DWITH_WIFI_SCAN=1', '-DWITH_WLAN_DRIVER=1', '-DWITH_WIFI_JOIN=1',
+                                                  '-DWITH_HOST_POWER=1', '-DWITH_WLFW_CHECK=1')]
         obj = qt_object(touch_sysroot, 'settings', '-fno-pie', '-fno-use-cxa-atexit', *opts)
         compile_one('usr/bin/fajita-settings', *arm32, obj,
                     *libraries('lib/libQtGui.so.4', 'lib/libQtCore.so.4', 'lib/libstdc++.so.6',
@@ -100,7 +102,7 @@ def build_tools(tree, scratch, flags, diagnostic, context_sysroot=None, touch_sy
                     *libraries('xl/lib/libmpg123.so.0', 'xl/lib/libpulse-simple.so.0',
                                'lib/ld-musl-aarch64.so.1'), builtins, fini)
         hwlibs = ['xl/lib/libtinyalsa.so.2']
-        if '-DWITH_WIFI=1' in flags:
+        if '-DWITH_WIFI=1' in flags or '-DWITH_WIFI_JOIN=1' in flags:
             hwlibs.append('xl/lib/libcrypto.so.3')
         if '-DWITH_WEB=1' in flags:
             compile_one('bin/web-read', *arm64, *opts, '-isystem', musl/'include'/'libxml2',

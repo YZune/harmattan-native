@@ -1,0 +1,50 @@
+/* Each finit_module can block. For dependent drivers check the live
+ * prerequisites after opening each file, before handing it to the kernel. */
+#ifndef FAJITA_MODULE_LOADER_H
+#define FAJITA_MODULE_LOADER_H
+static int load_modules(const char *group, int (*allow)(void *), void *context) {
+    char path[128];
+    snprintf(path, sizeof path, "/etc/modules.%s", group);
+    FILE *f = fopen(path, "re");
+    if (!f)
+        return 0;
+    int count = 0, error = 0;
+    while (fgets(path, sizeof path, f)) {
+        size_t end = strcspn(path, "\n");
+        if (!path[end] || strncmp(path, "/modules/", 9) || strstr(path, "..")) {
+            error = EINVAL;
+            break;
+        }
+        path[end] = 0;
+        int fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+        if (fd < 0) {
+            error = errno;
+            break;
+        }
+#ifdef WITH_WLAN_TRIAL
+        if (allow)
+            dprintf(1, "WLAN inserting=%d\n", count + 1);
+#endif
+        if (allow && !allow(context))
+            error = ECANCELED;
+        else if (syscall(SYS_finit_module, fd, "", 0))
+            error = errno;
+        close(fd);
+        if (error)
+            break;
+        ++count;
+#ifdef WITH_WLAN_TRIAL
+        if (allow)
+            dprintf(1, "WLAN inserted=%d\n", count);
+#endif
+    }
+    int ok = count && feof(f) && !ferror(f) && !error;
+    fclose(f);
+    dprintf(1, "DRIVER group=%s count=%d errno=%d\n", group, count, error);
+    return ok;
+}
+
+static int modules(const char *group) {
+    return load_modules(group, NULL, NULL);
+}
+#endif

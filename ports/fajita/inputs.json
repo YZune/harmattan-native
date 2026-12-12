@@ -499,6 +499,7 @@
       "ath10k_snoc.ko": "c0cf2dd0da07b6383e9c9d088d41e2a7a6e4c027d4b12a8a8342784f6bbade36",
       "cfg80211.ko": "f5daefce14e489dd51a7ec2a9de61aa8b9f6a0d270d2e405c32047f04eeb2b63",
       "gpio-wcd934x.ko": "d26e13bd9044b92e8e49be65e66b0c8b8b6e06ae1078b17c13745c9e15107737",
+      "ipa.ko": "306e1bb7611daac040f4d1a8f530e94c60149a1d228b24fba80320e60936f83a",
       "libarc4.ko": "c8a1726db40953fcf17fc3a226ed81ba8600ac337c398694b712e3ef4b70f190",
       "lpasscc-sdm845.ko": "d29ed3b387be1239ba064401a383cc611422afb63149299b947e7eb923a81768",
       "mac80211.ko": "8e8e2c5b09c152f179b0f93fd9bb721d64220bdbde75d43df49a2a3c5bf1dcf0",
@@ -548,6 +549,7 @@
       "modules/ath10k_snoc.ko": 84664,
       "modules/cfg80211.ko": 1500760,
       "modules/gpio-wcd934x.ko": 10368,
+      "modules/ipa.ko": 337272,
       "modules/libarc4.ko": 5352,
       "modules/lpasscc-sdm845.ko": 10488,
       "modules/mac80211.ko": 1518528,
@@ -843,6 +845,10 @@
       "lib/firmware/qcom/sdm845/oneplus6/adspua.jsn": {
         "size": 555,
         "sha256": "d6c6376f53e5449eb4f7b9e5a30679ebc2a9afaad28c13ff171f979e7b1af1f6"
+      },
+      "lib/firmware/qcom/sdm845/oneplus6/ipa_fws.mbn": {
+        "size": 33088,
+        "sha256": "aaa3508196ee7a0807dd92a1e0cc32ee071d6f28c51f42c8a791842017505d0f"
       },
       "lib/firmware/qcom/sdm845/oneplus6/mba.mbn": {
         "size": 242400,

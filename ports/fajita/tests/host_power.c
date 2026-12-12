@@ -1,0 +1,171 @@
+/* Run the PID 1 gate against synthetic power, USB and kernel observations.
+ * No real device nodes or root filesystem access. */
+#define _GNU_SOURCE
+#define _DARWIN_C_SOURCE
+#if !defined(WITH_WLAN_DRIVER) && !defined(WITH_WIFI_SCAN) && !defined(WITH_WIFI_JOIN)
+#define WITH_MODEM_POWER 1
+#define WITH_HOST_POWER 1
+#endif
+#define WITH_USB 1
+#include <assert.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <unistd.h>
+#include <fcntl.h>
+#include "../battery.h"
+#include "../controls.h"
+
+static int grant, revoked, lost, failed, port = 7, connected = 1, unsafe;
+static char controller[] = "mock";
+static char report[4096];
+static int samples, index_now;
+static const char *messages[] = {
+    "6,11,5500000,-;booting 4080000.remoteproc PRIVATE\n",
+    "11,22,6600000,-;Kernel panic from userspace\n",
+    "6,33,7700000,-;other\n EXTRA=kernel panic\n", NULL
+};
+static void say(const char *fmt, ...) {
+    va_list args;
+    va_start(args, fmt);
+    size_t start = strlen(report);
+    int n = vsnprintf(report+start, sizeof report-start, fmt, args);
+    va_end(args);
+    assert(n >= 0 && (size_t)n < sizeof report-start);
+}
+static long ms(void) { return 9000; }
+static int guest_open(const char *name, int mode, ...) {
+    if (!strcmp(name, "/dev/kmsg")) {
+        assert(mode == (O_RDONLY | O_CLOEXEC | O_NONBLOCK | O_NOFOLLOW));
+        return 12;
+    }
+    assert(!strcmp(name, "/run/host-power-once"));
+    assert(mode == (O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW));
+    assert(grant++ == 0);
+    return 13;
+}
+static int guest_close(int fd) { assert(fd == 13); return 0; }
+static int guest_unlink(const char *name) {
+    assert(grant == 1 && !strcmp(name, "/run/host-power-once") && !revoked);
+    ++revoked;
+    return 0;
+}
+static off_t seek_tail(int fd, off_t offset, int whence) {
+    assert(fd == 12 && !offset && whence == SEEK_END);
+    return 0;
+}
+static ssize_t read_log(int fd, char *dest, size_t n) {
+    assert(fd == 12);
+    if (!messages[index_now]) {
+        errno = lost ? EPIPE : EAGAIN;
+        return -1;
+    }
+    const char *next = messages[index_now++];
+    assert(strlen(next) < n);
+    memcpy(dest, next, strlen(next));
+    return strlen(next);
+}
+static int get(const char *path, char *dst, size_t n) {
+    assert(!strcmp(path, "/sys/class/udc/mock/state"));
+    snprintf(dst, n, "%s", connected ? "configured" : "not attached");
+    return 0;
+}
+static int gauge(struct reading *r, int verbose) {
+    assert(verbose);
+    ++samples;
+    *r = (struct reading){40, 3810000, 12000, unsafe ? 430 : 301, 1};
+    return 1;
+}
+#define open guest_open
+#define lseek seek_tail
+#define read read_log
+#define close guest_close
+#define unlink guest_unlink
+#include "../host_power.h"
+
+int main(int argc, char **argv) {
+    assert(argc == 2);
+    int normal = !strcmp(argv[1], "normal");
+    assert(!strcmp(radio_event("kernel panic - not syncing"), "kernel"));
+    assert(!strcmp(radio_event("qcom mss: fatal error received"), "remote"));
+    assert(!strcmp(radio_event("arm-smmu Unhandled context fault"), "memory"));
+    assert(!strcmp(radio_event("GPU hang"), "gpu"));
+    assert(!strcmp(radio_event("firmware crashed"), "remote"));
+    assert(!strcmp(radio_event("ath10k failed to load wlanmdsp.mbn"), "firmware"));
+    assert(!strcmp(radio_event("ath10k wlanmdsp.mbn"), "wlan"));
+#if defined(WITH_WLFW_CHECK) || defined(WITH_WLAN_TRIAL)
+    assert(!strcmp(radio_event("loading wlanmdsp.mbn"), "wlfw"));
+#else
+    assert(!strcmp(radio_event("loading wlanmdsp.mbn"), "wlan"));
+#endif
+    assert(!radio_event("unknown PRIVATE"));
+    lost = !strcmp(argv[1], "lost");
+    unsafe = !strcmp(argv[1], "hot");
+    connected = strcmp(argv[1], "offline") != 0;
+    failed = !strcmp(argv[1], "crash");
+    monitor_host_power();
+    assert(!grant && !strstr(report, "PRIVATE") && !strstr(report, "event=kernel"));
+    assert(strstr(report, "RADIO_LOG event=mss ms=9000\n"));
+    say("PACK result=0\nMODEM deferred=1\nCONTROLS ready=1\nEXIT settings-check=0\nEXIT music-check=0\n"
+        "DSP running=1 card=1 control=1 pd=1 tftp=1\nGPU device=630 backend=turnip compare=exact\n"
+        "AUDIO pcm=2 rate=48000 frames=8000 drained=1\n");
+    if (failed)
+        say("RADIO_LOG event=remote ms=9700\n");
+#ifdef WITH_WLAN_TRIAL
+    assert(!strcmp(radio_event("ath10k qmi failed"), "ath_error"));
+    assert(!strcmp(radio_event("ath10k msa event"), "ath_msa"));
+    assert(!strcmp(radio_event("ath10k board id"), "ath_board"));
+    assert(!strcmp(radio_event("ath10k qmi version"), "ath_qmi"));
+    if (!strcmp(argv[1], "wlan"))
+        say("RADIO_LOG event=ath_error ms=9700\n");
+    if (strcmp(argv[1], "contact"))
+        say("CONTACT count=1 ready=1\n");
+    monitor_host_power();
+    assert(!grant);
+    say("WLAN armed=button\n");
+    monitor_host_power();
+    assert(grant == normal);
+    if (!strcmp(argv[1], "contact"))
+        return 0;
+    assert((strstr(report, "WLAN permit=1\n") != NULL) == normal);
+    say("RADIO_LOG event=wlan ms=10000\n");
+#else
+    if (!strcmp(argv[1], "wlan"))
+        say("RADIO_LOG event=wlan ms=9700\n");
+    if (!strcmp(argv[1], "contact"))
+        say("CONTACT count=1 ready=1\n");
+    monitor_host_power();
+    assert(!grant);
+    say("MODEM awaiting=host\n");
+#endif
+    monitor_host_power();
+    assert(grant == normal);
+    connected = 1;
+    lost = unsafe = 0;
+    monitor_host_power();
+    assert(grant == normal && samples <= 1);
+#ifndef WITH_WLAN_TRIAL
+    assert((strstr(report, "MODEM host_check=1\n") != NULL) == normal);
+#endif
+    assert(host_connected() && host_fault() != normal);
+    if (normal) {
+#ifdef WITH_WIFI_JOIN
+        say("WIFI association=completed\nWIFI lease=ipv4\nWIFI monitor carrier=1 ipv4=1 ms=0\n");
+        assert(!host_fault());
+        say("WIFI failed=8\n");
+        assert(host_fault());
+#elif defined(WITH_WIFI_SCAN)
+        say("WIFI scan=opening\nWIFI scan=passive api=nl80211\n");
+        assert(!host_fault());
+        say("WIFI failed=1\n");
+        assert(host_fault());
+#endif
+        connected = 0;
+        assert(!host_connected());
+        say("MODEM failed=6 services=63 ipa_link=0 reason=ipa\n");
+        assert(host_fault());
+    }
+    revoke_host_power();
+    revoke_host_power();
+    monitor_host_power();
+    assert(grant == normal && revoked == normal && !host_granted);
+}

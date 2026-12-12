@@ -57,6 +57,24 @@ static void control_command(const struct request *request) {
             end_usb_network(DISCONNECTED);
         break;
 #endif
+#ifdef WITH_WLAN_TRIAL
+#ifdef WITH_WIFI_SCAN
+    case TEST_WIFI_SCAN:
+#elif defined(WITH_WIFI_JOIN)
+    case TEST_WIFI_JOIN:
+#else
+    case TEST_WLAN_DRIVER:
+#endif
+        arm_driver(now_ms());
+        break;
+#elif defined(WITH_MODEM_POWER) && !defined(WITH_HOST_POWER)
+    case TEST_MODEM:
+        if (state.link == RADIO_OFF && radio_request(&radio_state, now_ms(), state.seconds_left)) {
+            dprintf(1, "MODEM requested=button\n");
+            state.link = RADIO_STARTING;
+        }
+        break;
+#endif
 #ifdef WITH_WIFI
     case ENABLE_WIFI:
         if (state.link == RADIO_OFF && radio_request(&radio_state, now_ms(), state.seconds_left)) {
@@ -68,12 +86,21 @@ static void control_command(const struct request *request) {
         if (wpa > 0 && !state.scanning)
             next_scan = 0;
         break;
+#endif
+#if defined(WITH_WIFI) || defined(WITH_WIFI_JOIN)
     case JOIN:
         join_network(request);
         break;
     case FORGET:
+#ifdef WITH_WIFI_JOIN
+        if (radio_state.stage == RADIO_RUNNING && selected_id >= 0) {
+            disconnect_wifi(RADIO_OFF);
+            dprintf(1, "WIFI stopped=manual\n");
+        }
+#else
         if (radio_state.stage == RADIO_RUNNING)
             disconnect_wifi(DISCONNECTED);
+#endif
         break;
 #endif
     case SET_VOLUME:

@@ -16,7 +16,7 @@ static inline int nv_size(uint64_t n) {
     return n >= 4096 && n <= 16 * 1024 * 1024 && n % 512 == 0;
 }
 
-#ifdef WITH_WIFI
+#if defined(WITH_WIFI) || defined(WITH_MODEM_POWER) || defined(WITH_WLAN_TRIAL)
 static int copy_calibration(int i, const char *name) {
     uint64_t size;
     int src = open_partition(name, &size);

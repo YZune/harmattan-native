@@ -181,6 +181,20 @@ def check_build(folder, *, check_shader=False):
             'wrong AMS641RW configuration')
     import hardware
     extra = meta.get('hardware')
+    review = 'crash_review_utc' in meta
+    require(all((token in init) == review for token in
+                (b'/tmp/ramoops', b'PSTORE mounted=', b'PSTORE category=', b'%s-ramoops-%d')),
+            'unannounced or incomplete crash review')
+    if review:
+        previous = meta['crash_review_utc']
+        require(panel and ams and not standalone and extra is None and meta.get('system_ui') and
+                type(previous) is int and 1325376000 <= previous <= 2147480000 and
+                ('HARMATTAN_UTC='+str(previous)).encode() in init and
+                not any(key in init for key in (b'/sys/class/block', b'/dev/block/', b'/bin/load-pack',
+                                                 b'/bin/hardware', b'pmsg-ramoops')) and
+                not {'bin/hardware', 'bin/load-pack', 'bin/rmtfs', 'bin/wpa_supplicant',
+                     'etc/wpa.conf', 'bin/netbox', 'bin/web-read', 'boot'}.intersection(tree.rows) and
+                not set(hardware.paths(True)).intersection(tree.rows), 'unexpected crash review image')
     require(extra is None or (panel and ams and meta.get('system_ui') and meta.get('power_context')
                                and touch), 'unexpected hardware extension')
     embedded = bool(extra and extra.get('embedded'))
@@ -192,7 +206,9 @@ def check_build(folder, *, check_shader=False):
         from build import context_provider, session_bus
         require(tree.resolve('etc/bus.conf') == session_bus(True) and
                 tree.resolve('usr/share/contextkit/providers/fajita.context') ==
-                context_provider(extra['wifi']), 'different session service policy')
+                context_provider(extra['wifi'] and not (hardware.scan_mode(extra) or hardware.driver_mode(extra)
+                                                        or hardware.connection_mode(extra))),
+                'different session service policy')
         require(tree.resolve('usr/share/applications/fajita-settings.desktop') ==
                 hardware.launcher(meta.get('chinese')) and
                 b'/run/fajita' in tree.resolve('usr/bin/fajita-settings') and
@@ -617,35 +633,241 @@ def check_dpu(text):
     return vsync
 
 
-def check_paired_return(meta, build, session, *, expected_ab=None):
-    """Tie the report to the one-use boot header and the two fastboot snapshots."""
+def check_paired_request(meta, build, request, text, *, expected_ab=None):
+    """Check identity and clock even if the phone never returned to fastboot."""
     import clock_image
     from paired_boot import AB_KEYS, validate_ab, validate_phone
-    request = json.loads((session/'request.json').read_bytes())
-    returned = json.loads((session/'return.json').read_bytes())
     utc = request['host_utc']
     require(request['run_id'] == meta['run_id'] and
-            request['sha256'] == returned['image'] == meta['sha256'] and
+            request['sha256'] == meta['sha256'] and
             request['boot_sha256'] == sha(clock_image.stamp((build/'boot.img').read_bytes(), utc)),
             'mismatched paired image or UTC sample')
-    text = (session/'report.txt').read_text(errors='replace')
     samples = re.findall(r'^CLOCK source=host sample=(\d+) realtime=(\d+)$', text, re.M)
     require(len(samples) == 1 and int(samples[0][0]) == utc and utc <= int(samples[0][1]) <= utc + 2,
             'unmatched clock in report')
-    require(request['before'] == returned['before'] and type(returned['elapsed']) is int and
-            meta['hardware']['seconds'] <= returned['elapsed'] <= meta['hardware']['seconds'] + 75,
-            'unexpected boot duration or initial state')
     ab = {key: request['before'].get(key) for key in AB_KEYS}
     validate_ab(ab)
     require(expected_ab is None or ab == expected_ab, 'survey and paired profile have different A/B states')
-    for reading in (request['before'], returned['after']):
-        validate_phone({'ab': ab}, reading)
+    validate_phone({'ab': ab}, request['before'])
+    return ab
+
+
+def check_paired_return(meta, build, session, *, expected_ab=None):
+    """Tie the report to the one-use boot header and the two fastboot snapshots."""
+    from paired_boot import validate_phone
+    request = json.loads((session/'request.json').read_bytes())
+    returned = json.loads((session/'return.json').read_bytes())
+    text = (session/'report.txt').read_text(errors='replace')
+    ab = check_paired_request(meta, build, request, text, expected_ab=expected_ab)
+    duration = 120 if 'crash_review_utc' in meta else meta['hardware']['seconds']
+    require(returned['image'] == meta['sha256'] and request['before'] == returned['before'] and
+            type(returned['elapsed']) is int and
+            duration <= returned['elapsed'] <= duration + 75,
+            'unexpected boot duration or initial state')
+    validate_phone({'ab': ab}, returned['after'])
     return dict(elapsed=returned['elapsed'], slots_unchanged=True,
                 battery_mv=[int(returned[k]['battery-voltage']) for k in ('before', 'after')])
 
 
+def check_crash_review(text):
+    """Validate fixed counters. A successful check can still find no retained record."""
+    labels = set(('kernel panic oops abort watchdog memory smmu scm remote modem rmtfs ipa qrtr wifi '
+                  'msa board firmware gpu fence regulator ecc').split())
+    rows = [row for row in text.splitlines() if row.startswith('PSTORE ')]
+    require(rows and not re.search(r'^(?:HARDWARE |PACK |MODEM[_ ]|WIFI[_ ]|WLAN[_ ]|USB_NET |STORAGE )', text, re.M),
+            'missing or mixed crash review')
+    summary = re.fullmatch(r'PSTORE mounted=1 opened=1 records=(\d{1,2}) errors=(\d{1,2}) detached=1', rows[-1])
+    require(summary, 'ramoops inventory unavailable')
+    records = {}
+    record = None
+    for row in rows[:-1]:
+        header = re.fullmatch(r'PSTORE record=(console|dmesg) index=(\d{1,2}) '
+                              r'clock=(unknown|different|matched) lines=(\d{1,6})', row)
+        if header:
+            kind, index, clock, lines = header.groups()
+            name = kind+'-'+index
+            require(name not in records and 0 <= int(index) < (1 if kind == 'console' else 16)
+                    and int(lines) <= 260*1024, 'invalid or repeated previous record')
+            record = dict(clock=clock, lines=int(lines), categories={})
+            records[name] = record
+            continue
+        hit = re.fullmatch(r'PSTORE category=([a-z]+) count=(\d{1,6}) errors=(\d{1,6})', row)
+        require(hit and record and record['clock'] != 'different' and hit[1] in labels and
+                hit[1] not in record['categories'] and 0 < int(hit[2]) <= record['lines'] and
+                int(hit[3]) <= int(hit[2]), 'invalid previous-boot counters')
+        record['categories'][hit[1]] = dict(lines=int(hit[2]), error_lines=int(hit[3]))
+    require(len(records) == int(summary[1]) and len(records)+int(summary[2]) <= 17,
+            'inconsistent previous-boot inventory')
+    return dict(records=records, unreadable=int(summary[2]))
+
+
+def check_timeline(session, info=None):
+    """Verify host arrival times against the exact successive USB prefixes."""
+    data = (session/'report.txt').read_bytes()
+    elapsed, end = 0, 0
+    times = []
+    for row in (session/'timeline.jsonl').read_text().splitlines():
+        item = json.loads(row)
+        require(isinstance(item, dict) and set(item) == {'ms', 'size', 'sha256'}
+                and type(item['ms']) is int and item['ms'] >= elapsed
+                and type(item['size']) is int and end < item['size'] <= len(data)
+                and data[item['size']-1] == 10
+                and item['sha256'] == sha(data[:item['size']]), 'invalid radio timeline')
+        elapsed, end = item['ms'], item['size']
+        times.append((elapsed, end))
+    require(times and end == len(data), 'incomplete radio timeline')
+    if info is not None:
+        # An end-of-run dump or two copies of the final state cannot prove
+        # that we observed the window live. Compare intervals, not epochs.
+        samples = []
+        offset = 0
+        connection = info.get('wifi_connection_only')
+        scan = info.get('scan_recheck') or connection
+        driver = info.get('wifi_driver_only') or scan
+        link = rb'carrier=1 ipv4=1' if connection else rb'carrier=0'
+        modules = []
+        post_scan = []
+        sample = rb'^WLAN monitor down=1 ms=(\d+)$' if driver else (
+            rb'^MODEM (?:monitor |preflight host=)[^\n]* ms=(\d+)$')
+        for ms, size in times:
+            chunk = data[offset:size]
+            if driver:
+                for match in re.finditer(rb'^WLAN (inserting|inserted)=([1-7])$', chunk, re.M):
+                    modules.append((match[1], int(match[2]), ms))
+            if scan:
+                for match in re.finditer(rb'^WIFI monitor '+link+rb' ms=(\d+)$', chunk, re.M):
+                    post_scan.append((ms, int(match[1])))
+            for match in re.finditer(sample, chunk, re.M):
+                samples.append((ms, int(match[1])))
+            offset = size
+        if driver:
+            # A completion and the next start can share a USB prefix.
+            # Each start must reach the host before its own completion.
+            expected = [(event, i) for i in range(1, 8) for event in (b'inserting', b'inserted')]
+            require([(event, i) for event, i, ms in modules] == expected and
+                    all(a[2] < b[2] for a, b in zip(modules[::2], modules[1::2])) and
+                    samples and modules[-1][2] < samples[0][0], 'incomplete live driver timeline')
+        seconds = info['seconds']
+        if scan:
+            require(len(samples) == 4 and samples[0][1] == 0 and samples[-1][1] >= 30000 and
+                    all(abs(host-samples[0][0]-device) <= 5000 for host, device in samples) and
+                    all(a[0] < b[0] for a, b in zip(samples, samples[1:])) and
+                    post_scan and samples[-1][0] < post_scan[0][0], 'incomplete pre-scan timeline')
+            samples = post_scan
+        if connection:
+            # A lease seen only in the final transfer is not live coverage.
+            marker = b'\nVIEWER_EXIT='
+            exit_at = data.find(marker)
+            require(exit_at >= 0, 'missing connection timeline exit')
+            exit_ms = next(ms for ms, size in times if size >= exit_at + len(marker))
+            require(samples and samples[-1][0] < exit_ms, 'late connection timeline')
+        minimum = 60000 if driver else 30000 if info['modem_check'] == 'power' else (seconds-60)*1000
+        require(samples and samples[0][1] == 0 and
+                minimum <= samples[-1][1] <= seconds*1000 and
+                0 <= elapsed-samples[-1][0] <= 15000 and
+                seconds*1000 <= elapsed <= (seconds+38)*1000 and
+                all(abs(host-samples[0][0]-device) <= 5000 for host, device in samples) and
+                all(a[0] < b[0] for a, b in zip(samples, samples[1:])),
+                'missing live coverage in radio timeline')
+    return times
+
+
+def check_station_stop(meta, folder, *, expected_ab):
+    """Classify the original listener's controlled exit before a list.
+
+    This is never a successful connection or a full-duration return.
+    Only the old event parser can enter this specific evidence path.
+    """
+    import hardware
+    from paired_boot import validate_phone
+    info = meta['hardware']
+    require(hardware.connection_mode(info) and not hardware.guarded_connection(info),
+            'expected the archived station listener')
+    session = folder/'status'
+    data = (session/'report.txt').read_bytes()
+    text = data.decode('utf-8', errors='replace')
+    end = 'Early return: modem observation stopped\n'
+    require(data.startswith(('HARMATTAN-RAM '+meta['run_id']+'\n').encode()) and len(data) < 49152 and
+            b'\0' not in data and text.count('\nHARDWARE ') == text.count('\nPACK ready\n') == 1 and
+            text.endswith('WIFI failed=8\n'+end) and text.count('Early return:') == 1 and
+            '\nHARDWARE session=600 wifi=1\nPACK ready\nWIFI_TEST connection=1 guarded=1\n' in text and
+            re.findall(r'^WIFI_TEST (.*)$', text, re.M) == ['connection=1 guarded=1'] and
+            re.findall(r'^WIFI (.*)$', text, re.M) ==
+            ['station=starting', 'supplicant=1 scan=started', 'failed=8'] and
+            re.findall(r'^PACK result=(.*)$', text, re.M) == ['0'] and
+            json.loads((session/'frames.json').read_bytes()) == {} and not any(session.glob('*.png')) and
+            not re.search(r'^(?:EXIT (?:hardware|reader-check|bridge)=|GPU display_error=|DISPLAY_KERNEL .*ERROR|'
+                          r'REPLAY |FRAME |USB_NET |WLAN_TEST |MODEM_TEST |PSTORE |VIEWER_EXIT=|END |'
+                          r'DRIVER .*?(?:crashes|fatal|load_errors|errno|reset|auth|timeouts)=[1-9])', text, re.M),
+            'expected a single controlled station event stop before selection')
+    check_power(meta, text)
+    check_display_init(text)
+    hardware.check_driver_start(text.removesuffix(end), scan=True)
+    request = json.loads((session/'request.json').read_bytes())
+    ab = check_paired_request(meta, folder, request, text, expected_ab=expected_ab)
+    returned = json.loads((session/'return.json').read_bytes())
+    validate_phone({'ab': ab}, returned['after'])
+    elapsed = returned['elapsed']
+    times = check_timeline(session)
+
+    def received(line):
+        marker = ('\n'+line+'\n').encode()
+        at = data.find(marker)
+        require(at >= 0, 'missing station stop milestone')
+        return next(ms for ms, size in times if size >= at+len(marker))
+
+    for i in range(1, 8):
+        require(received(f'WLAN inserting={i}') < received(f'WLAN inserted={i}'), 'missing live loading report')
+    down = [(received(line), int(ms)) for line, ms in re.findall(r'^(WLAN monitor down=1 ms=(\d+))$', text, re.M)]
+    start = received('WIFI supplicant=1 scan=started')
+    last = times[-1][0]
+    require(len(down) == 4 and received('WLAN inserted=7') < down[0][0] and
+            all(a[0] < b[0] for a, b in zip(down, down[1:])) and
+            all(abs(t-down[0][0]-ms) <= 5000 for t, ms in down) and
+            down[-1][0] < start < received('WIFI failed=8') <= last <= start+20000 and
+            returned['image'] == meta['sha256'] and request['before'] == returned['before'] and
+            type(elapsed) is int and elapsed < info['seconds'] and 0 <= elapsed*1000-last <= 35000,
+            'incomplete station stop timeline or return')
+    return request['host_utc'] + elapsed
+
+
+def check_expired_timeline(session, text):
+    """Only a full, journaled desktop whose first touch was too late can qualify."""
+    times = check_timeline(session)
+    data = text.encode()
+    require(data == (session/'report.txt').read_bytes() and times[0][0] < 30000 and
+            300000 <= times[-1][0] <= 338000 and
+            all(b[0]-a[0] <= 60000 for a, b in zip(times, times[1:])),
+            'incomplete expired scan timeline')
+
+    def first(marker):
+        offset = data.find(marker)
+        require(offset >= 0, 'missing expired scan milestone')
+        return next(ms for ms, size in times if size >= offset+len(marker))
+
+    display = first(b'\nDISPLAY stride=')
+    touch = first(b'\nCONTACT ')
+    require('\nCONTACT count=1 ready=1\n' in text and
+            160000 <= touch-display < 300000 and touch < first(b'\nVIEWER_EXIT=finished\n') and
+            295000 <= times[-1][0]-display <= 315000, 'first touch must follow the confirmation deadline')
+    return len(times)
+
+
 def check_panel(meta, session):
     """Validate the driver's sequence. Visibility still needs a person looking at the panel."""
+    return _panel(meta, session, expired_scan=False)
+
+
+def check_expired_scan(meta, session):
+    """Review a missed local confirmation. Never accept it as radio evidence."""
+    import hardware
+    require(hardware.guarded_scan(meta.get('hardware') or {}), 'expected a guarded passive scan')
+    result = _panel(meta, session, expired_scan=True)
+    require(not result['kernel_errors'] and result['hardware'].get('expired_scan') is True,
+            'invalid expired scan report')
+
+
+def _panel(meta, session, *, expired_scan):
     ams = meta.get('ams641rw', False)
     require(meta['mode'] == 'panel' and type(ams) is bool and
             meta.get('display_cycle') is (not ams) and (not ams or meta.get('panel_state') is True)
@@ -659,6 +881,15 @@ def check_panel(meta, session):
     require(not any(item in text for item in ('REPLAY ', 'FRAME ', '---PNG ', 'Early return:',
                                              'N00_NOTES_COUNT', 'Frame readback failed',
                                              'Failed to initialize panel')), 'unsuitable panel run')
+    require(('\nPSTORE ' in text) == ('crash_review_utc' in meta), 'unexpected crash review mode')
+    if (meta.get('hardware') or {}).get('wifi_connection_only'):
+        from hardware import check_connection_report
+        check_connection_report(text)
+    if not expired_scan and (meta.get('hardware') or {}).get('wifi_scan_only'):
+        # Identify the explicit failure before secondary truncation symptoms
+        # such as missing power samples or a missing normal desktop exit.
+        from hardware import check_scan_report, guarded_scan
+        check_scan_report(text, guarded=guarded_scan(meta['hardware']))
     check_power(meta, text)
     if ams:
         check_display_init(text)
@@ -699,6 +930,15 @@ def check_panel(meta, session):
                 'inconsistent physical touch count')
     warnings = sorted(set(re.findall(r'^DISPLAY_KERNEL .*?(\*ERROR\* .+)$', text, re.M)))
     result = dict(updates=updates, contacts=touches, swipes=swipes, kernel_errors=warnings)
+    if 'crash_review_utc' in meta:
+        result['crash_review'] = check_crash_review(text)
+    import hardware
+    info = meta.get('hardware') or {}
+    driver = hardware.driver_mode(info) or hardware.guarded_scan(info) or hardware.connection_mode(info)
+    if hardware.host_check(meta) or driver or (session/'timeline.jsonl').exists():
+        require(driver or (meta.get('hardware') or {}).get('modem_check'), 'unexpected radio timeline')
+        result['radio_reports'] = (check_expired_timeline(session, text) if expired_scan else
+                                   len(check_timeline(session, meta['hardware'])))
     if meta.get('display_recovery'):
         result['manual_wakes'] = check_recovery(text, updates,
                                                  recommit=meta.get('display_recommit', False))
@@ -715,10 +955,9 @@ def check_panel(meta, session):
                 result['brightness_targets'] = levels
             check_ams_readings(result['dcs'], levels)
         if meta.get('hardware'):
-            import hardware
             from receiver import hardware_ending
             require(hardware_ending(text.encode()) == 'completed', 'unfinished hardware session')
-            result['hardware'] = hardware.observations(text, meta['hardware'], updates)
+            result['hardware'] = hardware.observations(text, meta['hardware'], updates, expired_scan=expired_scan)
     else:
         require(not re.search(r'^(DCS |DISPLAY_DPU |module /fajita_panel_state\.ko )', text, re.M),
                 'unexpected panel probe')
@@ -970,7 +1209,18 @@ def main():
     args = ap.parse_args()
     meta = check_build(args.build, check_shader=args.check_shader)
     import hardware
-    if hardware.radio_hold(meta):
+    if hardware.driver_mode(meta.get('hardware') or {}):
+        if args.require_connection or args.require_radio_idle:
+            ap.error('use --require-hardware for the WLAN driver test')
+    elif hardware.scan_mode(meta.get('hardware') or {}):
+        if not hardware.guarded_scan(meta['hardware']):
+            print(hardware.RADIO_HOLD, 'Legacy scan, verifying local files only.', flush=True)
+        if args.require_connection or args.require_radio_idle:
+            ap.error('use --require-hardware for the passive scan test')
+    elif hardware.guarded_connection(meta.get('hardware') or {}):
+        if args.require_radio_idle:
+            ap.error('use --require-connection for the Wi-Fi connection test')
+    elif hardware.radio_hold(meta):
         print(hardware.RADIO_HOLD, 'Verifying local files only.', flush=True)
     if args.check_shader:
         print('Verified embedded SPIR-V against scale.comp', flush=True)
@@ -989,7 +1239,7 @@ def main():
         ap.error('standalone images have no USB capture')
     if args.capture and meta['mode'] == 'panel':
         result = check_panel(meta, args.capture)
-        if meta.get('hardware'):
+        if meta.get('hardware') or 'crash_review_utc' in meta:
             result['paired_return'] = check_paired_return(meta, args.build, args.capture)
         print(json.dumps(result, indent=2))
         if args.require_hardware or args.require_connection or args.require_radio_idle:

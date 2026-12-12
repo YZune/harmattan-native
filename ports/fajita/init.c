@@ -20,6 +20,9 @@
 #include <termios.h>
 #include <grp.h>
 #include "home.h"
+#ifdef WITH_HARDWARE
+#include "controls.h"
+#endif
 
 static int vt = -1;
 static char report[49152];
@@ -210,11 +213,20 @@ static void devices(void) {
 #include "panel_read.h"
 #endif
 #include "session.h"
+#ifdef WITH_RADIO_GUARD
+#include "host_power.h"
+#endif
 #ifdef WITH_HARDWARE
 #include "extension.h"
 #endif
 #ifdef PANEL_REPORT
 #include "panel_report.h"
+#endif
+#ifdef REVIEW_UTC
+#if !defined(PANEL_REPORT) || !defined(SYSTEM_UI) || defined(WITH_HARDWARE) || defined(WITH_STANDALONE)
+#error Crash review requires a plain paired panel image
+#endif
+#include "crash_review.h"
 #endif
 #ifdef WAIT_ON_BATTERY
 #define MAX_IDLE_SECONDS 5400
@@ -323,6 +335,9 @@ int main(void) {
         reboot_loader();
     }
 #endif
+#ifdef REVIEW_UTC
+    review_crash();
+#endif
 #ifdef FAJITA_AMS641RW
     module("/fajita_ams641rw.ko");
 #endif
@@ -383,7 +398,15 @@ int main(void) {
         bind_usb();
 #endif
         if (!finish_at && ms() >= check_after) {
-            int stop = power_sample(!sampled || ms() > start + LIFETIME * 1000L - 4000);
+            int verbose = !sampled || ms() > start + LIFETIME * 1000L - 4000;
+#ifdef WITH_RADIO_GUARD
+            static long next_gauge;
+            if (ms() >= next_gauge) {
+                verbose = 1;
+                next_gauge = ms() + 60000;
+            }
+#endif
+            int stop = power_sample(verbose);
             if (stop || !ok || !bus) {
                 say("Early return: %s\n", stop ? "power guard" : "core services");
                 finish_at = ms() + 2600;
@@ -447,6 +470,15 @@ int main(void) {
 #ifdef WITH_HARDWARE
         if (sampled && !finish_at) {
             monitor_hardware();
+#ifdef WITH_RADIO_GUARD
+            if (hardware_service > 0 && !host_connected()) {
+                say("Early return: modem monitor disconnected\n");
+                finish_at = ms() + 2600;
+            } else if (host_fault() || used >= sizeof report - 2048) {
+                say("Early return: modem observation stopped\n");
+                finish_at = ms() + 2600;
+            }
+#endif
 #if defined(WITH_STANDALONE) || defined(WITH_USB_NET)
             if (loader < 0 && hardware_service <= 0) {
 #ifdef WITH_USB_NET
@@ -458,6 +490,10 @@ int main(void) {
             }
 #endif
         }
+#endif
+#ifdef WITH_RADIO_GUARD
+        if (finish_at)
+            revoke_host_power();
 #endif
         if (sampled)
             monitor_panel(start);
@@ -478,7 +514,11 @@ int main(void) {
 #ifdef DIAGNOSTIC
             send_preview();
 #endif
+#ifdef WITH_RADIO_GUARD
+            next = ms() + (loader < 0 ? 50 : 480);
+#else
             next = ms() + 480;
+#endif
         }
 #endif
         if (finish_at && ms() >= finish_at)

@@ -6,7 +6,7 @@
 
 系统在已解锁、已配对的测试机上临时启动，提供 Home 桌面、计算器、备忘、时钟、日历和中英文键盘。基础版每轮约两分钟。可选的 [6T 硬件增强版](ports/fajita/hardware.zh-CN.md)支持 Adreno 630 画面缩放、扬声器播放、亮度和音量控制。增强版每轮可设置为 2 至 30 分钟。
 
-数据只保留在内存中。通话、相机、持久存储和系统休眠尚未适配。临时启动仍有失败或影响引导元数据的风险，使用真机前请阅读[真机边界](ports/fajita/README.zh-CN.md)。**Wi-Fi 已停用。** 自动和手动开启基带的两次 RAM 演练都进入了 Qualcomm CrashDump Mode。默认使用纯离线版。独立的 USB 以太网实验版不需要基带，目前只做过主机测试。[独立启动候选方案](ports/fajita/rom.zh-CN.md)包括带原版时钟的单镜像和另带日历的双文件版，都未安装或实测从手机分区启动。
+数据只保留在内存中。通话、相机、持久存储和系统休眠尚未适配。临时启动仍有失败或影响引导元数据的风险，使用真机前请阅读[真机边界](ports/fajita/README.zh-CN.md)。**常规 Wi-Fi 版和旧扫描版仍禁止真机启动。** [驱动测试](ports/fajita/hardware.zh-CN.md#手动加载-wlan-驱动)保持接口关闭。独立的[单次被动扫描](ports/fajita/hardware.zh-CN.md#单次被动扫描)需先通过驱动验收并在手机端确认。[手动连接热点](ports/fajita/hardware.zh-CN.md#手动连接热点)首次需通过扫描验收，同版复测可使用上次成功连接的记录。每轮均需重新预检。此前三次 RAM 会话在基带启动后进入 Qualcomm CrashDump Mode。[第三次](ports/fajita/hardware.zh-CN.md#被动扫描测试失败)发生在 WLAN 模块加载后。默认使用纯离线版。独立的 USB 以太网实验版不需要基带，目前只做过主机测试。[独立启动候选方案](ports/fajita/rom.zh-CN.md)包括带原版时钟的单镜像和另带日历的双文件版，都未安装或实测从手机分区启动。
 
 ## 离线检查源码
 

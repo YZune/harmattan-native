@@ -6,7 +6,10 @@ extern int PKCS5_PBKDF2_HMAC_SHA1(const char *, int, const unsigned char *, int,
                                   unsigned char *);
 static pid_t wpa, dhcp;
 static int selected_id = -1;
-static long next_scan, scan_ready, next_status, link_timeout;
+static long next_status, link_timeout;
+#ifndef WITH_WIFI_JOIN
+static long next_scan, scan_ready;
+#endif
 
 static int wpa_ok(const char *command) {
     char reply[64];
@@ -71,6 +74,10 @@ static int configure_psk(const struct request *req, int id) {
     erase_secret(command, sizeof command);
     if (!ok)
         return 0;
+#ifdef WITH_WIFI_JOIN
+    if (host_token() != 1)
+        return 0;
+#endif
     snprintf(command, sizeof command, "SELECT_NETWORK %d", id);
     return wpa_ok(command);
 }
@@ -83,9 +90,16 @@ static void join_network(const struct request *req) {
         found |= same_network(&req->ap, &state.networks[i]);
     if (!found)
         return;
+#ifdef WITH_WIFI_JOIN
+    if (!scan_window || !station_up || join_requested || state.link != DISCONNECTED ||
+        state.scanning || state.seconds_left < JOIN_MIN_SECONDS || host_token() != 1)
+        return;
+    join_requested = 1;
+#else
     disconnect_wifi(DISCONNECTED);
     if (wpa < 1)
         return;
+#endif
     char reply[64];
     if (wpa_request("ADD_NETWORK", reply, sizeof reply)) {
         int id;
@@ -95,15 +109,41 @@ static void join_network(const struct request *req) {
             state.selected = req->ap;
             state.link = ASSOCIATING;
             state.scanning = 0;
+#ifndef WITH_WIFI_JOIN
             next_scan = now_ms() + 90000;
+#endif
             link_timeout = now_ms() + 25000;
             dprintf(1, "WIFI association=requested\n");
             return;
         }
     }
     disconnect_wifi(RADIO_ERROR);
+#ifdef WITH_WIFI_JOIN
+    dprintf(1, "WIFI failed=4\n");
+#endif
 }
 
+static int read_networks(char *reply, size_t size) {
+    if (!wpa_request("SCAN_RESULTS", reply, size) || strncmp(reply, "bssid /", 7))
+        return 0;
+    int rows = 0;
+    state.count = 0;
+    memset(state.networks, 0, sizeof state.networks);
+    char *line = strchr(reply, '\n'), *save = NULL;
+    for (char *ap = line ? strtok_r(line+1, "\n", &save) : NULL; ap; ap = strtok_r(NULL, "\n", &save)) {
+        rows++;
+        add_network(&state, ap);
+    }
+    if (state.link == SEARCHING)
+        state.link = DISCONNECTED;
+    dprintf(1, "WIFI scan=complete networks=%d\n", rows);
+    dprintf(1, "WIFI listed=%u\n", (unsigned)state.count);
+    return 1;
+}
+
+#ifdef WITH_WIFI_JOIN
+#include "station_trial.h"
+#else
 static void check_link(long now) {
     char text[4096];
     if (!state.selected.length || now < next_status)
@@ -195,18 +235,6 @@ static void wifi_tick(long now) {
     }
     state.scanning = 0;
     next_scan = now + 90000;
-    if (!wpa_request("SCAN_RESULTS", reply, sizeof reply) || strncmp(reply, "bssid /", 7))
-        return;
-    int rows = 0;
-    state.count = 0;
-    memset(state.networks, 0, sizeof state.networks);
-    char *line = strchr(reply, '\n'), *save = NULL;
-    for (char *ap = line ? strtok_r(line+1, "\n", &save) : NULL; ap; ap = strtok_r(NULL, "\n", &save)) {
-        rows++;
-        add_network(&state, ap);
-    }
-    if (state.link == SEARCHING)
-        state.link = DISCONNECTED;
-    dprintf(1, "WIFI scan=complete networks=%d\n", rows);
-    dprintf(1, "WIFI listed=%u\n", (unsigned)state.count);
+    read_networks(reply, sizeof reply);
 }
+#endif

@@ -1,5 +1,6 @@
 """Read one diagnostic session from its macOS serial child. Never issues a boot command."""
 import argparse
+from contextlib import ExitStack
 import json
 import os
 from pathlib import Path
@@ -53,13 +54,35 @@ def decode(data):
     return pixels
 
 
+class RadioJournal:
+    """Persist each fresh, complete USB report before any progress callback.
+
+    The receipt time is relative to the host listener, not the device clock.
+    A partial capture can be inspected but is never a completion receipt.
+    """
+    def __init__(self, out, files):
+        self.report = files.enter_context((out/'report.txt').open('xb'))
+        self.times = files.enter_context((out/'timeline.jsonl').open('x'))
+        self.start = time.monotonic_ns()
+
+    def append(self, prior, record):
+        elapsed = (time.monotonic_ns() - self.start) // 1000000
+        self.report.write(record[len(prior):])
+        self.report.flush()
+        os.fsync(self.report.fileno())
+        self.times.write(json.dumps(dict(ms=elapsed, size=len(record), sha256=sha(record)))+'\n')
+        self.times.flush()
+        os.fsync(self.times.fileno())
+
+
 class Capture:
-    def __init__(self, run_id, out, panel=False, expected_utc=None, progress=None):
+    def __init__(self, run_id, out, panel=False, expected_utc=None, progress=None, journal=None):
         require(re.fullmatch('HT6[0-9A-F]{10}', run_id), 'bad report ID')
         self.out = out
         self.panel = panel
         self.expected_utc = expected_utc
         self.progress = progress
+        self.journal = journal
         self.head = ('HARMATTAN-RAM '+run_id+'\n').encode()
         self.begin = ('---BEGIN '+run_id+'---\n').encode()
         self.end = ('---END '+run_id+'---\n').encode()
@@ -103,6 +126,8 @@ class Capture:
                     times = re.findall(rb'^CLOCK source=host sample=(\d+) realtime=\d+$', rec, re.M)
                     require(times == [str(self.expected_utc).encode('ascii')], 'wrong boot time')
                 if rec != self.report:
+                    if self.journal:
+                        self.journal.append(self.report, rec)
                     for line in rec[len(self.report):].decode('utf-8', 'replace').splitlines():
                         if self.progress:
                             self.progress(line)
@@ -113,8 +138,10 @@ class Capture:
                                                             'CONTACT ', 'KMS ', 'DISPLAY ', 'INPUT ',
                                                             'BRIGHTNESS ', 'REFRESH ', 'WAKE_KEY ',
                                                             'HARDWARE ', 'PACK ', 'AUDIO ', 'GPU ',
-                                                            'LIGHT ', 'CONTROLS ', 'STORAGE ',
-                                                            'WIFI ', 'USB_NET ', 'DSP ', 'MODEM ', 'DRIVER ',
+                                                            'LIGHT ', 'CONTROLS ', 'STORAGE ', 'PSTORE ',
+                                                            'WIFI ', 'WIFI_TEST ', 'WLAN ', 'WLAN_TEST ',
+                                                            'USB_NET ', 'DSP ',
+                                                            'MODEM ', 'MODEM_TEST ', 'RADIO_LOG ', 'RADIO_WINDOW ', 'DRIVER ',
                                                             'WAKE_REQUEST ', 'DCS phase='))):
                             print(line, flush=True)
                     self.report = rec
@@ -125,16 +152,26 @@ class Capture:
 
 class Sender:
     """Send only the checked byte stream once, after a matching, fresh panel report."""
-    def __init__(self, manifest, wire, expected_utc):
+    def __init__(self, manifest, wire, expected_utc, *, host_mode=None):
+        import hardware
         self.sent = 0
         self.wire = wire
+        require(host_mode == hardware.launch_mode(manifest) and (not host_mode or wire is not None),
+                'missing or misplaced host power authorization')
         if wire is not None:
-            import hardware
-            require(not hardware.radio_hold(manifest), hardware.RADIO_HOLD)
             extra = manifest['hardware']
             require('embedded' not in extra, 'standalone image is not a USB transfer')
             self.ready = (f'\nHARDWARE session={extra["seconds"]} wifi={int(extra["wifi"])}'
                           '\nPACK ready\n').encode('ascii')
+            check = hardware.modem_mode(extra)
+            if check:
+                self.ready += ('MODEM_TEST mode='+check+'\n').encode('ascii')
+            if hardware.driver_mode(extra):
+                self.ready += b'WLAN_TEST driver=1\n'
+            if hardware.guarded_scan(extra):
+                self.ready += b'WIFI_TEST passive=1 guarded=1\n'
+            if hardware.guarded_connection(extra):
+                self.ready += b'WIFI_TEST connection=1 guarded=1 events=2\n'
             if extra.get('usb_network'):
                 require(not extra['wifi'] and 'rom' not in extra, 'mixed USB network transfer')
                 self.ready += b'USB_NET mode=manual\n'
@@ -149,6 +186,9 @@ class Sender:
     def pending(self, record):
         return (self.wire is not None and self.sent < len(self.wire) and
                 record.count(self.ready) == 1 and
+                record.count(b'\nMODEM_TEST ') == int(b'MODEM_TEST mode=' in self.ready) and
+                record.count(b'\nWLAN_TEST ') == int(b'WLAN_TEST driver=1' in self.ready) and
+                record.count(b'\nWIFI_TEST ') == int(b'\nWIFI_TEST ' in self.ready) and
                 record.count(b'\nUSB_NET mode=') == int(b'USB_NET mode=manual' in self.ready) and
                 b'\nPACK result=' not in record and
                 b'\nEarly return:' not in record)
@@ -159,12 +199,33 @@ class Sender:
         self.sent += count
 
 
-def hardware_ending(report):
+def hardware_ending(report, *, info=None):
     """An acknowledged request or an unplugged serial port is not successful completion."""
     endings = re.findall(rb'^Early return: (.*)$', report, re.M)
     ends = re.findall(rb'^END (.*)$', report, re.M)
     require(re.findall(rb'^PACK result=(.*)$', report, re.M) == [b'0'] and
             not re.search(rb'^EXIT hardware=', report, re.M), 'incomplete payload or failed hardware service')
+    if info and info.get('wifi_connection_only'):
+        from hardware import check_connection_report, guarded_connection
+        require(guarded_connection(info), 'invalid connection session')
+        check_connection_report(report.decode('utf-8', errors='replace'))
+    elif info and info.get('wifi_driver_only'):
+        from hardware import check_driver_report, driver_mode
+        require(driver_mode(info), 'invalid driver session')
+        check_driver_report(report.decode('utf-8', errors='replace'))
+    elif info and info.get('wifi_scan_only'):
+        from hardware import check_scan_report, scan_mode, guarded_scan
+        require(scan_mode(info) and not endings, 'scan ended early')
+        check_scan_report(report.decode('utf-8', errors='replace'), guarded=guarded_scan(info))
+    elif info and info.get('manual_wifi'):
+        # A normal display exit (or Power) cannot clear a failed modem attempt.
+        from hardware import check_radio_start
+        check_radio_start(report.decode('utf-8', errors='replace'), ipa=info.get('modem_ipa', False))
+    if info and info.get('modem_check'):
+        from hardware import check_modem_report
+        check_modem_report(report.decode('utf-8', errors='replace'), info['modem_check'], info['seconds'],
+                           measured=info.get('host_recheck'))
+        require(not endings, 'modem check ended early')
     if endings == [b'power key'] and not ends:
         require(not re.search(rb'^(?:EXIT bridge=|VIEWER_EXIT=|GPU completed=|GPU display_error=)',
                               report, re.M), 'conflicting power and bridge exit records')
@@ -178,16 +239,21 @@ def hardware_ending(report):
     return 'completed'
 
 
-def listen(manifest, out, timeout=160, *, expected_utc=None, progress=None, wire=None):
+def listen(manifest, out, timeout=160, *, expected_utc=None, progress=None, wire=None, host_mode=None):
     device = manifest['usb_id']
     require(re.fullmatch('HT6[0-9A-F]{10}', device) and device != manifest['run_id'], 'USB ID')
     reader = Capture(manifest['run_id'], out, panel=manifest.get('mode') == 'panel',
                      expected_utc=expected_utc, progress=progress)
-    sender = Sender(manifest, wire, expected_utc)
+    sender = Sender(manifest, wire, expected_utc, host_mode=host_mode)
     fd = None
+    files = ExitStack()
     start = time.monotonic()
     stop = start+timeout
     try:
+        if wire is not None and expected_utc is not None and (
+                manifest['hardware'].get('modem_check') or manifest['hardware'].get('wifi_driver_only') or
+                manifest['hardware'].get('scan_recheck') or manifest['hardware'].get('wifi_connection_only')):
+            reader.journal = RadioJournal(out, files)
         while time.monotonic() < stop:
             if fd is None:
                 if time.monotonic() - start > 65:
@@ -226,18 +292,20 @@ def listen(manifest, out, timeout=160, *, expected_utc=None, progress=None, wire
                 break
             reader.add(data)
     finally:
+        files.close()
         if fd is not None:
             os.close(fd)
         if reader.report:
-            with (out/'report.txt').open('xb') as f:
-                f.write(reader.report)
+            if not reader.journal:
+                with (out/'report.txt').open('xb') as f:
+                    f.write(reader.report)
             with (out/'frames.json').open('x') as f:
                 f.write(json.dumps(reader.files, indent=2)+'\n')
     require(reader.report, 'no report with matching ID')
     if wire is not None:
         require(sender.sent == len(wire) and b'\nPACK result=0\n' in reader.report,
                 'no verified RAM extension receipt')
-        print('Hardware session ended:', hardware_ending(reader.report))
+        print('Hardware session ended:', hardware_ending(reader.report, info=manifest['hardware']))
     if not progress:
         print('Received', len(reader.report), 'bytes and', len(reader.files), 'images')
 

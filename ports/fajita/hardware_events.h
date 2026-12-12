@@ -35,6 +35,53 @@ static inline const char *event_byte(struct event_reader *input, unsigned char c
         if (!strcmp(input->line, usb_events[i]))
             return input->line;
 #endif
+#ifdef WITH_WLAN_TRIAL
+    if (!strcmp(input->line, "WLAN armed=button"))
+        return input->line;
+    static const char *const wlan_numeric[] = {
+        "WLAN inserting=", "WLAN inserted=", "WLAN monitor down=1 ms=", NULL
+    };
+    for (int i = 0; wlan_numeric[i]; ++i) {
+        size_t len = strlen(wlan_numeric[i]);
+        if (n > len && n <= len + 6 && !strncmp(input->line, wlan_numeric[i], len) &&
+            strspn(input->line + len, "0123456789") == n - len &&
+            (i == 2 || (n == len + 1 && input->line[len] >= '1' && input->line[len] <= '7')))
+            return input->line;
+    }
+#endif
+#if defined(WITH_WIFI_JOIN) || defined(WITH_WIFI_SCAN)
+    /* Fixed milestones and bounded counts only. */
+#ifdef WITH_WIFI_JOIN
+    static const char *const scan_events[] = {
+        "WIFI station=starting", "WIFI supplicant=1 scan=started", "WIFI scan=no_profile",
+        "WIFI association=requested",
+        "WIFI association=completed", "WIFI lease=ipv4", "WIFI stopped=manual",
+        "WIFI association=timeout", "WIFI lease=timeout", "WIFI lease=stopped",
+        "WIFI supplicant=0", NULL
+    };
+    static const char *const numeric[] = {
+        "WIFI scan=complete networks=", "WIFI listed=", "WIFI failed=",
+        "WIFI monitor carrier=1 ipv4=1 ms=", NULL
+    };
+#else
+    static const char *const scan_events[] = {
+        "WIFI scan=opening", "WIFI scan=up carrier=0", "WIFI scan=passive api=nl80211",
+        "WIFI scan=ack", "WIFI scan=results", NULL
+    };
+    static const char *const numeric[] = {
+        "WIFI scan=complete bss=", "WIFI failed=", "WIFI monitor carrier=0 ms=", NULL
+    };
+#endif
+    for (int i = 0; scan_events[i]; ++i)
+        if (!strcmp(input->line, scan_events[i]))
+            return input->line;
+    for (int i = 0; numeric[i]; ++i) {
+        size_t len = strlen(numeric[i]);
+        if (n > len && n <= len + 6 && !strncmp(input->line, numeric[i], len) &&
+            strspn(input->line + len, "0123456789") == n - len)
+            return input->line;
+    }
+#endif
     static const char *const prefixes[] = {
         "PACK received_mib=", "DRIVER ", "DSP ", "CONTROLS ready=", "AUDIO ",
         "CONTROLS volume_keys=", "CONTROLS volume_steps=",
@@ -44,8 +91,13 @@ static inline const char *event_byte(struct event_reader *input, unsigned char c
 #ifdef WITH_STORAGE_SURVEY
         "STORAGE ",
 #endif
+#if defined(WITH_WIFI) || defined(WITH_RADIO_TEST)
+        "RADIO_WINDOW ",
+#endif
 #ifdef WITH_WIFI
         "MODEM ", "WIFI ",
+#elif defined(WITH_MODEM_PREFLIGHT) || defined(WITH_RADIO_TEST)
+        "MODEM ",
 #endif
         NULL
     };

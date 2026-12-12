@@ -35,39 +35,14 @@ static long now_ms(void) {
     return t.tv_sec * 1000 + t.tv_nsec / 1000000;
 }
 
-static int modules(const char *group) {
-    char path[128];
-    snprintf(path, sizeof path, "/etc/modules.%s", group);
-    FILE *f = fopen(path, "re");
-    if (!f)
-        return 0;
-    int count = 0, error = 0;
-    while (fgets(path, sizeof path, f)) {
-        path[strcspn(path, "\n")] = 0;
-        if (strncmp(path, "/modules/", 9) || strstr(path, ".."))
-            break;
-        int fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
-        if (fd < 0 || syscall(SYS_finit_module, fd, "", 0)) {
-            error = errno;
-            if (fd >= 0)
-                close(fd);
-            break;
-        }
-        close(fd);
-        ++count;
-    }
-    int ok = count && feof(f) && !error;
-    fclose(f);
-    dprintf(1, "DRIVER group=%s count=%d errno=%d\n", group, count, error);
-    return ok;
-}
+#include "module_loader.h"
 
 static pid_t service(char *const args[]) {
     pid_t pid = fork();
     if (!pid) {
         if (dup2(2, 1) < 0)
             _exit(126);
-#ifdef WITH_WEB
+#if defined(WITH_WEB) || defined(WITH_WIFI_JOIN)
         if (!strcmp(args[0], "udhcpc"))
             execv("/bin/netbox", args);
         else
@@ -82,7 +57,7 @@ static int running(pid_t pid) {
     return pid > 0 && !waitpid(pid, NULL, WNOHANG);
 }
 
-static int remote(const char *name, const char *state, int start) {
+static int remote_is(const char *name, const char *state) {
     char path[160], buf[256];
     for (int i = 0; i < 8; ++i) {
         snprintf(path, sizeof path, "/sys/class/remoteproc/remoteproc%d/firmware", i);
@@ -91,24 +66,17 @@ static int remote(const char *name, const char *state, int start) {
         snprintf(path, sizeof path, "/sys/class/remoteproc/remoteproc%d/state", i);
         if (get(path, buf, sizeof buf) || strcmp(buf, state))
             return 0;
-        if (!start)
-            return 1;
-        int fd = open(path, O_WRONLY | O_CLOEXEC);
-        if (fd < 0)
-            return 0;
-        int ok = write(fd, "start", 5) == 5;
-        int error = ok ? 0 : errno;
-        close(fd);
-        dprintf(1, "MODEM start_errno=%d\n", error);
-        return ok;
+        return 1;
     }
     return 0;
 }
 #define FW "qcom/sdm845/oneplus6/"
 
-#ifdef WITH_WEB
+#if defined(WITH_WEB) || defined(WITH_WIFI_JOIN)
 #include "dhcp.h"
+#endif
 
+#if defined(WITH_WEB) || defined(WITH_RADIO_TEST)
 static void stop_client(pid_t pid) {
     if (pid > 1 && running(pid)) {
         kill(pid, SIGTERM);
@@ -125,67 +93,28 @@ static void stop_client(pid_t pid) {
 #include "usb_network.h"
 #endif
 
-#ifdef WITH_WIFI
+#if defined(WITH_WIFI) || defined(WITH_RADIO_TEST)
 #include "calibration.h"
-#include "wifi.h"
-#include "radio.h"
-static struct radio radio_state;
-static pid_t rmt = -1;
+#endif
+#if defined(WITH_WIFI) || defined(WITH_MODEM_PREFLIGHT) || defined(WITH_RADIO_TEST)
+#include <net/if.h>
+#include <sys/sysmacros.h>
+#include "qrtr_watch.h"
 #endif
 #ifdef WITH_STORAGE_SURVEY
 #include "survey.h"
 #endif
 #include "sound.h"
-#include "controls_server.h"
-
-#ifdef WITH_WIFI
-/* Keep modem loading separate from the first playback and UI startup.
- * Never attempt to recover a failing modem by cycling it or a partition. */
-static int advance_radio(long now, pid_t pd, pid_t tftp) {
-    if (!radio_busy(&radio_state))
-        return 1;
-    int quiet = startup_tone && now - sound_since >= 8000 && !state.track && meter &&
-                meter->drained && !meter->active && !meter->error;
-    enum radio_stage before = radio_state.stage;
-    enum radio_stage stage = radio_next(&radio_state, now, quiet,
-                                       !access("/sys/class/net/wlan0", F_OK));
-    if (stage == before)
-        return 1;
-    if (stage == RADIO_STOPPED || !running(pd) || !running(tftp) ||
-        !remote(FW "adsp.mbn", "running", 0))
-        return 0;
-    if (stage == LOAD_MODEM) {
-        int nv = calibration();
-        int modem = nv && modules("modem");
-        dprintf(1, "MODEM calibration_ram=%d driver=%d\n", nv, modem);
-        return modem;
-    }
-    if (stage == START_MODEM) {
-        if (!remote(FW "mba.mbn", "offline", 0) || access("/dev/qcom_rmtfs_mem1", F_OK))
-            return 0;
-        rmt = service((char *[]){"/bin/rmtfs", NULL});
-        usleep(400000);
-        if (!running(rmt) || !remote(FW "mba.mbn", "offline", 1))
-            return 0;
-        dprintf(1, "MODEM started=1\n");
-        radio_state.earliest = now_ms() + 4000;
-    } else if (stage == LOAD_WLAN) {
-        if (!running(rmt) || (!remote(FW "mba.mbn", "running", 0) &&
-                              !remote(FW "modem.mbn", "running", 0)))
-            return 0;
-        dprintf(1, "MODEM ready=1\n");
-        if (!modules("wifi"))
-            return 0;
-    } else if (stage == RADIO_RUNNING) {
-        if (!running(rmt) || (!remote(FW "mba.mbn", "running", 0) &&
-                              !remote(FW "modem.mbn", "running", 0)))
-            return 0;
-        dprintf(1, "MODEM running=1 rmtfs=1 interface=1\n");
-        state.link = SEARCHING;
-    }
-    return 1;
-}
+#if defined(WITH_WIFI) || defined(WITH_MODEM_PREFLIGHT) || defined(WITH_RADIO_TEST)
+#include "modem.h"
 #endif
+#ifdef WITH_WIFI_SCAN
+#include "wifi_scan.h"
+#endif
+#if defined(WITH_WIFI) || defined(WITH_WIFI_JOIN)
+#include "wifi.h"
+#endif
+#include "controls_server.h"
 
 /* A root-owned RAM record, containing only volume and overlay timing.
  * Publish on changes so the display path never waits on the audio worker. */
@@ -261,7 +190,7 @@ int main(int argc, char **argv) {
     if (getuid() != 0 || access("/run/loaded", R_OK))
         return 1;
     umask(0077);
-#ifdef WITH_WEB
+#if defined(WITH_WEB) || defined(WITH_WIFI_JOIN)
     if (argc == 2)
         return client_event(argv[1]);
 #else
@@ -275,7 +204,7 @@ int main(int argc, char **argv) {
 #endif
     if (!modules("common"))
         return 2;
-#ifdef WITH_WIFI
+#if defined(WITH_WIFI) || defined(WITH_RADIO_TEST)
     state.link = RADIO_OFF;
     dprintf(1, "MODEM deferred=1\n");
 #endif
@@ -301,12 +230,41 @@ int main(int argc, char **argv) {
             volume_tick(keys, now);
             audio_tick(now, card);
         }
-#ifdef WITH_WIFI
-        if (!advance_radio(now, pd, tftp)) {
-            dprintf(1, "MODEM failed=%d\n", radio_state.stage);
-            state.link = RADIO_ERROR;
-            radio_state.stage = RADIO_STOPPED;
+#if defined(WITH_WIFI) || defined(WITH_MODEM_PREFLIGHT) || defined(WITH_RADIO_TEST)
+        int quiet = startup_tone && now - sound_since >= 8000 && !state.track && sink > 0 &&
+                    meter && meter->drained && !meter->active && !meter->error;
+#ifdef WITH_MODEM_PREFLIGHT
+        modem_preflight(now_ms(), begin, quiet, pd, tftp);
+#else
+#ifdef WITH_RADIO_GUARD
+        request_host_power(now_ms(), begin, quiet);
+#endif
+        if (radio_active(&radio_state)) {
+            if (!advance_radio(now_ms(), quiet, pd, tftp, now >= next)) {
+                driver_status();
+#ifdef WITH_WIFI_SCAN
+                close_scan();
+#endif
+#if defined(WITH_WIFI) || defined(WITH_WIFI_JOIN)
+                stop_client(wpa);
+                wpa = -1;
+                disconnect_wifi(RADIO_ERROR);
+                state.count = 0;
+                memset(state.networks, 0, sizeof state.networks);
+#else
+                state.link = RADIO_ERROR;
+#endif
+            }
         }
+#endif
+#endif
+#ifdef WITH_WIFI_SCAN
+        if (radio_state.stage == RADIO_RUNNING && scan_window && state.link != RADIO_ERROR)
+            passive_scan_tick(now_ms());
+#elif defined(WITH_WIFI_JOIN)
+        if (radio_state.stage == RADIO_RUNNING && scan_window && state.link != RADIO_ERROR)
+            wifi_tick(now_ms());
+#elif defined(WITH_WIFI)
         if (radio_state.stage == RADIO_RUNNING)
             wifi_tick(now);
         publish_link();
@@ -316,14 +274,8 @@ int main(int argc, char **argv) {
 #endif
         if (now >= next) {
             dprintf(1, "DSP running=%d card=%d control=%d pd=%d tftp=%d\n",
-                    remote(FW "adsp.mbn", "running", 0), card, !access("/dev/snd/controlC0", F_OK),
+                    remote_is(FW "adsp.mbn", "running"), card, !access("/dev/snd/controlC0", F_OK),
                     running(pd), running(tftp));
-#ifdef WITH_WIFI
-            if (radio_state.stage == RADIO_RUNNING)
-                dprintf(1, "MODEM running=%d rmtfs=%d interface=%d\n",
-                        remote(FW "mba.mbn", "running", 0) || remote(FW "modem.mbn", "running", 0),
-                        running(rmt), !access("/sys/class/net/wlan0", F_OK));
-#endif
             driver_status();
             next = now + (now - begin < 15000 ? 5000 : 60000);
         }

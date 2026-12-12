@@ -221,7 +221,10 @@ static int show(const XImage *im) {
         } else {
             unlink("/run/turnip");
             gpu_off = 1;
-            printf("GPU fallback step=%d\n", gpu_step);
+            if (gpu_result != VK_SUCCESS)
+                printf("GPU fallback step=%d vk_result=%d\n", gpu_step, (int)gpu_result);
+            else
+                printf("GPU fallback step=%d\n", gpu_step);
         }
     }
 #endif

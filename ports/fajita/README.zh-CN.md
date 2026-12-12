@@ -4,7 +4,7 @@
 
 这是面向 **OnePlus 6T（fajita）** 的临时启动实验。手机从 RAM 运行适配 SDM845 的 64 位 Linux 内核，直接执行诺基亚 N9 固件中的 32 位 ARM 程序。安装在手机里的系统无需参与。构建、启动和验证均不运行 QEMU。
 
-[增强版指南](hardware.zh-CN.md)介绍「6T 设置」、Adreno 缩放、扬声器及新增配对字段。**真机启动已禁用 Wi-Fi 版。** 自动和手动开启基带后都曾出现 Qualcomm CrashDump Mode。另有只做过主机测试的 USB 以太网实验版。单镜像与双文件 RAM 演练的适用范围见[独立启动 ROM 方案](rom.zh-CN.md)。下文命令构建基础版。
+[增强版指南](hardware.zh-CN.md)介绍「6T 设置」、Adreno 缩放、扬声器及新增配对字段。**常规 Wi-Fi 版和旧扫描版仍禁止真机启动。** [手动驱动测试](hardware.zh-CN.md#手动加载-wlan-驱动)保持接口关闭。独立的[单次被动扫描](hardware.zh-CN.md#单次被动扫描)需要通过驱动验收、重新预检并在手机端确认。[手动连接热点](hardware.zh-CN.md#手动连接热点)首次需通过扫描验收，同版复测可使用上次成功连接的记录。每轮均需重新预检。包括[被动扫描测试](hardware.zh-CN.md#被动扫描测试失败)在内，已有三次会话在启动基带后进入 Qualcomm CrashDump Mode。另有只做过主机测试的 USB 以太网实验版。单镜像与双文件 RAM 演练的适用范围见[独立启动 ROM 方案](rom.zh-CN.md)。下文命令构建基础版。
 
 ## 使用范围
 

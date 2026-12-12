@@ -23,8 +23,61 @@ static int wpa_request(const char *command, char *reply, size_t size) {
     return 1;
 }
 
+#ifdef WITH_WIFI_JOIN
+#include "networks.h"
+/* A separate listener detects loss between STATUS polls. The event
+ * bodies and assigned addresses never leave the handset. */
+static int observer = -1;
+
+static int observe_station(void) {
+    struct sockaddr_un local = {.sun_family = AF_UNIX, .sun_path = "/run/wpa-observer"};
+    struct sockaddr_un peer = {.sun_family = AF_UNIX, .sun_path = "/run/wpa/wlan0"};
+    observer = socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
+    struct pollfd p = {observer, POLLIN, 0};
+    char answer[8];
+    return observer >= 0 && !bind(observer, (struct sockaddr *)&local, sizeof local) &&
+           !chmod(local.sun_path, 0600) && !connect(observer, (struct sockaddr *)&peer, sizeof peer) &&
+           send(observer, "ATTACH", 6, MSG_NOSIGNAL) == 6 &&
+           poll(&p, 1, 750) == 1 && (p.revents & POLLIN) &&
+           recv(observer, answer, sizeof answer, MSG_TRUNC) == 3 && !memcmp(answer, "OK\n", 3);
+}
+
+static enum station_fault station_events(struct station_observation *seen) {
+    for (int i = 0; i < 64; ++i) {
+        char data[4096];
+        ssize_t n = recv(observer, data, sizeof data - 1, MSG_TRUNC);
+        if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK))
+            return ST_OK;
+        if (n <= 0)
+            return ST_RECEIVE;
+        if ((size_t)n >= sizeof data || memchr(data, 0, n))
+            return ST_TRUNCATED;
+        data[n] = 0;
+        enum station_fault fault = station_event(data, join_requested, seen);
+        if (fault != ST_OK)
+            return fault;
+    }
+    return ST_BACKLOG;
+}
+
+static int address_present(const void *ip) {
+    struct ifreq req = {0};
+    strcpy(req.ifr_name, NET_INTERFACE);
+    int fd = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+    if (fd < 0)
+        return 0;
+    int ok = !ioctl(fd, SIOCGIFADDR, &req);
+    close(fd);
+    struct sockaddr_in address;
+    memcpy(&address, &req.ifr_addr, sizeof address);
+    return ok && address.sin_family == AF_INET && unicast(address.sin_addr) &&
+           !memcmp(&address.sin_addr, ip, sizeof address.sin_addr);
+}
+#endif
+
 #include "station.h"
 
+#ifdef WITH_WIFI
 /* The stock sysuid subscribes through ContextKit. Never put SSIDs or
  * addresses in a public property. "connected" requires an active lease. */
 static void publish_link(void) {
@@ -44,3 +97,4 @@ static void publish_link(void) {
     if (ok && !rename("/run/wifi-next", "/run/wifi-state"))
         last = status;
 }
+#endif
