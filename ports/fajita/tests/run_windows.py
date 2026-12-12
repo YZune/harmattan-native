@@ -1,0 +1,78 @@
+#!/usr/bin/env python3
+"""Compile and test the real stacking code against a new, local Xvfb display."""
+import argparse
+import os
+from pathlib import Path
+import secrets
+import shlex
+import shutil
+import struct
+import subprocess
+import tempfile
+
+
+def field(data):
+    return struct.pack('>H', len(data)) + data
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument('--xvfb', default=shutil.which('Xvfb'))
+    ap.add_argument('--xkbdir', type=Path)
+    ap.add_argument('--library-dir', type=Path, help='non-system X11 library directory for this test')
+    ap.add_argument('--sanitizers', action='store_true')
+    args = ap.parse_args()
+    if not args.xvfb:
+        ap.error('Xvfb required')
+    cc = os.environ.get('CC', 'cc')
+    pkgconfig = subprocess.check_output(['pkg-config', '--cflags', '--libs',
+                                         'xtst', 'xcomposite', 'xext', 'x11'], text=True)
+    src = Path(__file__).resolve().with_name('windows.c')
+    os.umask(0o077)
+    env = os.environ.copy()
+    env.pop('DISPLAY', None)
+    if args.library_dir:
+        env['DYLD_LIBRARY_PATH' if os.uname().sysname == 'Darwin' else 'LD_LIBRARY_PATH'] = str(
+            args.library_dir.resolve())
+    with tempfile.TemporaryDirectory(prefix='fajita-x11-') as work:
+        root = Path(work)
+        exe = root/'windows'
+        options = ['-fsanitize=address,undefined'] if args.sanitizers else []
+        subprocess.run([cc, '-std=gnu11', '-Wall', '-Wextra', '-Werror', *options, src,
+                        *shlex.split(pkgconfig), '-o', exe], check=True)
+        auth = root/'auth'
+        # FamilyWild and an empty display number cover exactly this random cookie
+        # in the private file, including the display allocated by -displayfd.
+        auth.write_bytes(b'\xff\xff'+field(b'')+field(b'')+field(b'MIT-MAGIC-COOKIE-1')
+                         +field(secrets.token_bytes(16)))
+        env.update({'XAUTHORITY': str(auth), 'HOME': str(root)})
+        read_number, send_number = os.pipe()
+        cmd = [str(Path(args.xvfb).resolve()), '-displayfd', str(send_number),
+               '-screen', '0', '480x854x24', '-nolisten', 'tcp', '-auth', str(auth),
+               '-noreset', '-nocursor', '-fp', 'built-ins']
+        if args.xkbdir:
+            cmd.extend(['-xkbdir', str(args.xkbdir.resolve())])
+        with subprocess.Popen(cmd, pass_fds=(send_number,), env=env, cwd=work) as p:
+            os.close(send_number)
+            try:
+                import select
+                if not select.select([read_number], [], [], 15)[0]:
+                    raise RuntimeError('Xvfb readiness timed out')
+                number = os.read(read_number, 64).strip()
+                if not number.isdigit() or p.poll() is not None:
+                    raise RuntimeError('private Xvfb did not start')
+                subprocess.run([exe, ':'+number.decode('ascii')], env=env, cwd=work, timeout=12,
+                               check=True)
+            finally:
+                os.close(read_number)
+                if p.poll() is None:
+                    p.terminate()
+                    try:
+                        p.wait(timeout=6)
+                    except subprocess.TimeoutExpired:
+                        p.kill()
+                        p.wait(timeout=4)
+
+
+if __name__ == '__main__':
+    main()

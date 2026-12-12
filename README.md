@@ -1,0 +1,29 @@
+# Harmattan Native
+
+[简体中文](README.zh-CN.md) · [OnePlus 6T build and controls](ports/fajita/README.md) · [Original media](docs/guest-inputs.md) · [Notices](NOTICE)
+
+Run selected Nokia N9 PR1.3 applications on the **OnePlus 6T (fajita)**. An SDM845 Linux kernel runs the original 32-bit ARM binaries through its compatibility support. A small display and input bridge connects the 480 × 854 desktop to the phone. The repository builds independently of QEMU.
+
+The current experiment boots once into RAM on a paired, unlocked test phone. Home, Calculator, Notes, Clock, Calendar and the English and Chinese keyboards are included. Each session lasts about two minutes and its data is volatile. The port lacks calls, networking, audio, camera, GPU acceleration and persistent storage. A temporary boot can still fail or affect boot metadata. Read the [device precautions](ports/fajita/README.md) before using a handset.
+
+## Check the source offline
+
+Run from the repository root with Python 3.12 or newer and a host C compiler. These checks need no firmware, SDK, USB connection or running display server.
+
+```sh
+python3 -B -m unittest discover -s ports/fajita/tests -p 'test_*.py' -v
+python3 -B scripts/check-public-tree.py
+```
+
+For a build, first [identify the inputs](docs/guest-inputs.md), then follow the [port guide](ports/fajita/README.md). It covers the pinned panel driver, the optional X11 tests, image verification, pairing and the limits of the physical display tests. The paired launcher defaults to an offline check.
+
+## Repository layout
+
+| Path | Purpose |
+| --- | --- |
+| [ports/fajita](ports/fajita/README.md) | Boot image, kernel modules, runtime bridge, USB status and tests |
+| [common/armel](common/armel/start-armel-libc.S) | ARM startup and the read-only Notes diagnostic helper |
+| [docs/guest-media.json](docs/guest-media.json) and [ports/fajita/inputs.json](ports/fajita/inputs.json) | Required input identities |
+| `downloads/`, `extracted/`, `local/`, `artifacts/` | Ignored private inputs, build directories, pairing data and local reports |
+
+Only source and metadata belong in Git. Review [NOTICE](NOTICE) and [LICENSE](LICENSE) before sharing changes. The original applications and firmware remain separate.

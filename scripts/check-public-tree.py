@@ -1,0 +1,109 @@
+#!/usr/bin/env python3
+"""Check the exact source set in Git's index, or in an exported source tree."""
+import argparse
+import os
+from pathlib import Path
+import re
+import subprocess
+from urllib.parse import unquote, urlsplit
+
+ROOT = Path(__file__).resolve().parents[1]
+ROOT_FILES = {'.gitignore', '.gitattributes', 'LICENSE', 'NOTICE', 'README.md', 'README.zh-CN.md',
+              'AGENTS.md', 'AGENTS.zh-CN.md'}
+LOCKS = {'docs/guest-media.json', 'ports/fajita/inputs.json'}
+PRIVATE = {'.git', 'artifacts', 'downloads', 'extracted', 'local', '.venv', '__pycache__'}
+# /home/user/ is the fixed Harmattan guest account.
+SENSITIVE = re.compile(
+    r'/(?:Users/|home/(?!user/))[\w.-]+/|-----BEGIN [\w ]*PRIVATE KEY-----|'
+    r'\b(?:gh[pousr]_[a-zA-Z0-9]{30,}|github_pat_[a-zA-Z0-9_]{40,})\b|'
+    r'"(?:serial_sha256|panel_usb_id|image_sha256)"\s*:\s*"[^"]+"'
+)
+
+
+def allowed(name):
+    if name in ROOT_FILES or name in LOCKS or name == 'ports/fajita/panel-state/Kbuild':
+        return True
+    suffix = Path(name).suffix
+    return ((name.startswith('docs/') and suffix == '.md') or
+            (name.startswith('scripts/') and suffix == '.py') or
+            (name.startswith('common/') and suffix in {'.c', '.h', '.S'}) or
+            (name.startswith('ports/') and suffix in {'.c', '.h', '.cpp', '.S', '.py', '.md'}) or
+            name in {'ports/fajita/power.context', 'ports/fajita/session.conf'})
+
+
+def selected(index):
+    if index:
+        result = subprocess.check_output(['git', 'ls-files', '--stage', '-z'], cwd=ROOT)
+        for item in result.decode().split('\0'):
+            if not item:
+                continue
+            fields, name = item.split('\t', 1)
+            mode, blob, stage = fields.split()
+            if mode not in ('100644', '100755') or stage != '0' or not allowed(name):
+                raise ValueError(f'unexpected path, mode or stage: {name}')
+            yield name, subprocess.check_output(['git', 'cat-file', 'blob', blob], cwd=ROOT)
+    else:
+        for parent, dirs, files in os.walk(ROOT):
+            dirs[:] = [d for d in dirs if d not in PRIVATE]
+            for name in dirs + files:
+                path = Path(parent) / name
+                if path.is_symlink():
+                    raise ValueError(f'unexpected link: {path.relative_to(ROOT)}')
+            for name in files:
+                if name == '.DS_Store':
+                    continue
+                path = Path(parent) / name
+                yield path.relative_to(ROOT).as_posix(), path.read_bytes()
+
+
+def check(files):
+    errors = []
+    for required in sorted(LOCKS | {'README.md', 'LICENSE', 'NOTICE'}):
+        if required not in files:
+            errors.append(f'required source missing: {required}')
+    for name, data in files.items():
+        if not allowed(name) or len(data) > 1_000_000 or b'\x00' in data:
+            errors.append(f'unexpected source path, size or binary data: {name}')
+            continue
+        try:
+            text = data.decode('utf-8')
+        except UnicodeError:
+            errors.append(f'non-UTF-8 file: {name}')
+            continue
+        if SENSITIVE.search(text):
+            errors.append(f'possible personal path or credential: {name}')
+        if not name.endswith('.md'):
+            continue
+        other = (name.removesuffix('.zh-CN.md') + '.md' if name.endswith('.zh-CN.md')
+                 else name.removesuffix('.md') + '.zh-CN.md')
+        if other not in files:
+            errors.append(f'missing translation: {other}')
+        for url in re.findall(r'\]\(([^)]+)\)', re.sub(r'```.*?```', '', text, flags=re.S)):
+            dest = urlsplit(url)
+            if dest.scheme in ('http', 'https') or url.startswith('#'):
+                continue
+            path = os.path.normpath(os.path.join(os.path.dirname(name), unquote(dest.path)))
+            if dest.scheme or dest.netloc or path not in files:
+                errors.append(f'broken or non-local link in {name}: {url}')
+    return errors
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--index', action='store_true', help='require a Git checkout')
+    args = parser.parse_args()
+    index = (ROOT / '.git').exists()
+    if args.index and not index:
+        parser.error('Git index unavailable')
+    try:
+        files = dict(selected(index))
+    except (ValueError, OSError, subprocess.CalledProcessError) as exc:
+        raise SystemExit(str(exc)) from exc
+    errors = check(files)
+    if errors:
+        raise SystemExit('\n'.join(errors))
+    print('Checked', len(files), 'source files and local links in', 'Git index' if index else 'source tree')
+
+
+if __name__ == '__main__':
+    main()

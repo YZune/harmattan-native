@@ -1,0 +1,7 @@
+<?xml version="1.0"?>
+<provider xmlns="http://contextkit.freedesktop.org/Provider" bus="session"
+          service="org.harmattan.Fajita.Power">
+  <key name="Battery.ChargePercentage"/>
+  <key name="Battery.ChargeBars"/>
+  <key name="Battery.IsCharging"/>
+</provider>

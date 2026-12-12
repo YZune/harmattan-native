@@ -1,0 +1,879 @@
+#!/usr/bin/env python3
+"""Verify an offline build or an actual phone capture. Never connects to a device."""
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+import struct
+import subprocess
+import tempfile
+
+from image import Tree, PAGE, check_dtb, decompress_ramdisk, require, sha, unpack, verify
+from receiver import decode
+
+RETAIL = {
+    'usr/bin/meegotouchhome': 'ed36fd7097327d490ec8ea5ada334d37382573a2cbb1fb81907ee9e899cb0f76',
+    'usr/bin/calc': '042d1d712e0b87470e26565af3afdbb4cb11f0d81e7c793a171075c1499ccb41',
+    'usr/bin/notes': '56ac095e846637e3bc4f0f974216496aed65b89dff1b42b07864d44eaf988e13',
+    'lib/libQtCore.so.4': '0fc6e2823ec376813d3e1f23a430f05748c4ee6fa05629a6b5211ab18002a52a',
+    'lib/libQtGui.so.4': 'b5d9900f445eccb8d008b49fd0fa7b057f6ea7a8069ebdec5fe515e7bc27d49b',
+}
+IME = {
+    'usr/bin/meego-im-uiserver': '57e154e522c80df5a41f06fdf270e91842c449527e0033a1e16fe9510db14131',
+    'usr/lib/meego-im-plugins/libmeego-keyboard.so':
+        '3fa4afa2244519a026d86abd0dd4da85195de8a83b918f61b07f090744d731a9',
+    'usr/lib/qt4/plugins/inputmethods/libminputcontext.so':
+        '96110c3cccbef55ef5a9138d99f48c264ac002513cb1965cdda6149c348995d5',
+}
+ORGANISER = {
+    'usr/bin/clock': '6dfba92f9e6bc92df62202191c9145bd3dd90cf68509ef837da4d892c9b6d6f1',
+    'usr/bin/organiser': '3ace0645929ce85afa0151485a196f71f2cec8dae77ac995dd1aff595cea00df',
+}
+CHINESE = {
+    'usr/lib/meego-imengines/drivers/words/libmeegosogou.so':
+        'f15332eab15490b2daf40d68795dc09c91e40f599564b891eb4cabe3e95b82b5',
+    'usr/share/fonts/nokia/MHei18030C5.ttf':
+        '5514cb7f3c8b88419eca1a3de78aa06a07234182fd6705e622e8403967764fb5',
+    'usr/share/l10n/meegotouch/essentials_zh.qm':
+        '6ceef9970a0eef11b3686edfbfaafc3c19ffb279790a7a4eee8d48108af8bbf5',
+    'usr/share/l10n/meegotouch/home_zh.qm':
+        '1de605ab0ede20a6de491294feb2dd82ac0d72fd71f5d76a4da8eb81de4e298a',
+    'usr/share/l10n/meegotouch/notes_zh.qm':
+        'd0868888660f51343e178cb89f72f119894011bff533a29d12efc96d42e577bc',
+    'usr/share/l10n/meegotouch/calendar_zh.qm':
+        '30b03b91df702c7ffa6a1aaaf5a6c99571d4e4b809870451660556d342b7b92a',
+}
+# Original, visually inspected 480x854 display bytes recovered from the earlier
+# independent Calculator and Home -> Calculator boots on the same 6T.
+ZERO = 'bfaac64f54e8cc20f8f8ace8a8eef6ce923268e0fb690b2314f389a50a79f6f1'
+FIVE = 'fcaf7c4b3bc22522a7acaf87a2624e3eb451aa3ebfcb3c2f526842771f11e889'
+
+# Small 480x854 RGB crops checked visually in the first independent Pinyin
+# run. They exclude the date, blinking caret and surrounding animations.
+# Prove that the glyphs reached the screen as well as the SQLite database.
+GLYPHS = {
+    'candidates': (6, 480, 84, 55, '73057e4a9a76ea298f3afdec7a5eaafbfcf2e3b52e1d7c5c5a324daf134e0bd3'),
+    'committed': (14, 135, 53, 35, 'a0cb2d3f0c361eefd6df78467357de0f286627ef2809f280d40112f42f2dd8b3'),
+    'saved_zh': (14, 79, 54, 27, '6d8f7716acd017029c346ac63952a1d74e5de1db033dd14e3086ca3db984cdd7'),
+}
+
+
+def check_build(folder):
+    from build import power_flags, verify_mode
+    meta = json.loads((folder/'manifest.json').read_bytes())
+    data = (folder/'boot.img').read_bytes()
+    require(len(data) == meta['bytes'] and sha(data) == meta['sha256'], 'image digest mismatch')
+    ks, _, rs = struct.unpack_from('<III', data, 8)
+    kernel = data[PAGE:PAGE+ks]
+    import zlib
+    kz = zlib.decompressobj(31)
+    unpacked = kz.decompress(kernel)
+    dtb = kz.unused_data
+    require(kz.eof and dtb and unpacked[56:60] == b'ARMd', 'wrong kernel')
+    check_dtb(dtb)
+    require(sha(dtb) == meta['dtb_sha256'] and sha(kernel[:-len(dtb)]) == meta['kernel_sha256'],
+            'kernel digest mismatch')
+    start = PAGE + ((ks+PAGE-1)//PAGE)*PAGE
+    tree = Tree()
+    tree.rows = unpack(decompress_ramdisk(data[start:start+rs], meta.get('compression', 'gzip')))
+    require(tree.manifest() == meta['entries'], 'manifest mismatch')
+    verify(data, kernel, tree)
+    panel = meta['mode'] == 'panel'
+    require(meta['mode'] in (('diagnostic', 'panel') if meta['usb_id'] else ('interactive',)),
+            'mode mismatch')
+    if meta['usb_id']:
+        require(re.fullmatch('HT6[A-F0-9]{10}', meta['usb_id']), 'invalid USB identity')
+    require(not panel or not any(meta.get(k) for k in ('shell_views','app_cycle','wait_on_usb',
+                                                        'kernel_power')), 'unexpected panel options')
+    require(not any('qemu' in name.lower() for name in tree.rows), 'unexpected emulator')
+    require(re.fullmatch('HT6[A-F0-9]{10}', meta['run_id']) and meta['run_id'] != meta['usb_id'],
+            'invalid run id')
+    machine_id = (sha(meta['run_id'].encode('ascii'))[:32]+'\n').encode('ascii')
+    require(tree.resolve('var/lib/dbus/machine-id') == machine_id, 'unexpected D-Bus machine ID')
+    import packages
+    power_flags(None if panel else meta['usb_id'], meta.get('wait_on_usb'), meta.get('kernel_power'),
+                meta.get('charge_to', 9))
+    init = tree.resolve('init')
+    require((b'DISPLAY_CYCLE down=' in init) == bool(meta.get('display_cycle')),
+            'panel power sequence mismatch')
+    if 'single_pointer' in meta:
+        require(meta['single_pointer'] == meta['keyboard'] ==
+                (b'/meegotouch/inputmethods/multitouch/enabled' in init), 'wrong input mode')
+    if 'calendar_setup' in meta:
+        require(meta['calendar_setup'] == meta['organiser'] and
+                (b'calendar_setup' in tree.resolve('bin/xbridge')) ==
+                (meta['organiser'] and meta['mode'] == 'diagnostic'), 'wrong Calendar diagnostic')
+    require(not meta.get('shell_views') or meta.get('touch_context'), 'missing Home touch context')
+    require((b'CYCLE original pid=' in tree.resolve('bin/xbridge')) == bool(meta.get('app_cycle'))
+            and (not meta.get('app_cycle') or meta['mode'] == 'diagnostic'),
+            'application lifetime check mode mismatch')
+    if b'mode=0700,size=96m' in init:
+        require(len(tree.resolve('home/user/.calendar/db')) == 2315264, 'missing calendar seed')
+    touch_lib = 'usr/lib/qt4/plugins/inputmethods/libfajitatouch.so'
+    touch = bool(meta.get('touch_context'))
+    require((touch_lib in tree.rows) == touch and (b'FajitaTouch' in init) == touch,
+            'Qt touch mode mismatch')
+    if touch:
+        require(meta['keyboard'] and b'qt_translateRawTouchEvent' in tree.resolve(touch_lib),
+                'missing Qt contact translator')
+    require(('usr/bin/sysuid' in tree.rows) == bool(meta.get('system_ui')) and
+            (b'HARMATTAN_UTC=' in init) == bool(meta.get('system_ui')), 'System UI mode mismatch')
+    if meta.get('system_ui'):
+        require(sha(tree.resolve('usr/bin/sysuid')) ==
+                '6f80aef6204815ba235ab1336d0f2ef86891f32202275129dc583903159c0465',
+                'changed PR1.3 System UI')
+    require(('bin/heartbeat' in tree.rows) == bool(meta.get('heartbeat')) and
+            (b'/bin/heartbeat' in init) == bool(meta.get('heartbeat')),
+            'wrong heartbeat mode')
+    if meta.get('heartbeat'):
+        require(meta.get('system_ui') and b'/dev/shm/iphb' in tree.resolve('bin/heartbeat'),
+                'local heartbeat service missing')
+    require(('bin/power-context' in tree.rows) == bool(meta.get('power_context')),
+            'power context mode mismatch')
+    if meta.get('power_context'):
+        require(meta.get('system_ui'), 'ContextKit without System UI')
+        for path, digest in {
+              'lib/libcontextprovider.so.0': '2a410dac7435db5e79351a959087f6ead56d51ebba5c350bb70151a3270ca3bd',
+              'lib/libcontextsubscriber.so.0': '5fbaa4d7822a5d30f4a9ce7db893167884246fa128c4ab16145409cab220451a',
+              'usr/bin/update-contextkit-providers': 'a1e5f3ba808d0951560e554fabe59a716a73c1ad1dae7d63bdd944d9fb43fec5',
+        }.items():
+            require(sha(tree.resolve(path)) == digest, 'changed ContextKit '+path)
+    for marker in (b'IDLE USB disconnected', b'IDLE Power key pressed', b'IDLE exit elapsed='):
+        require((marker in init) == bool(meta.get('wait_on_usb')), 'power monitoring mode mismatch')
+    require((b'/qcom_smbx.ko' in init) == bool(meta.get('kernel_power')), 'power driver mismatch')
+    if 'charge_to' in meta and meta.get('wait_on_usb'):
+        target = ('IDLE monitoring USB power target=%d\n' % meta['charge_to']).encode()
+        require(target in init, 'charge target mismatch')
+    lock = json.loads(Path(__file__).with_name('inputs.json').read_text())
+    require(meta['retail_sha256'] == lock['retail_rootfs'], 'wrong PR1.3 source')
+    state = meta.get('panel_state', False)
+    require(type(state) is bool and (not state or panel), 'unexpected panel state module')
+    ams = meta.get('ams641rw', False)
+    require(type(ams) is bool and (not ams or state and meta.get('display_cycle') is False)
+            and all((s in init) == ams for s in (
+                b'/fajita_ams641rw.ko', b'DISPLAY_INIT driver=ams641rw ',
+                b'/sys/module/fajita_ams641rw/parameters/prepared',
+                b'/sys/module/fajita_ams641rw/parameters/enabled')),
+            'wrong AMS641RW configuration')
+    packages.verify_payload(tree, lock, kernel[:-len(dtb)], dtb, meta.get('kernel_power'), state, ams)
+    verify_mode(tree, meta['run_id'], meta['usb_id'], meta['keyboard'], panel)
+    bridge = tree.resolve('bin/xbridge')
+    state_path = b'/sys/module/fajita_panel_state/parameters/status'
+    require((b'/fajita_panel_state.ko' in init) == state and
+            all((state_path in program) == state for program in (init, bridge)),
+            'panel state mode mismatch')
+    recovery = meta.get('display_recovery', False)
+    recommit = meta.get('display_recommit', False)
+    require(not state or recommit is True, 'DCS trace requires an interactive bridge')
+    require(type(recommit) is bool and (not recommit or recovery) and
+            (b'DISPLAY_COMMIT status=' in bridge) == recommit and
+            (b'DISPLAY_REWAKE down=' in bridge) == (recovery and not recommit),
+            'display commit mode mismatch')
+    require(type(recovery) is bool and (not recovery or meta['mode'] in ('interactive', 'panel')) and
+            all((marker in bridge) == recovery for marker in (
+                b'WAKE_REQUEST n=', b'Volume keys',
+                b'/sys/class/backlight/ae94000.dsi.0/brightness', b'BRIGHTNESS phase=',
+                b'REFRESH phase=')), 'display recovery mismatch')
+    require((b'HOME flick dir=' in bridge) == bool(meta.get('shell_views')), 'view replay mismatch')
+    if meta.get('composite'):
+        require(b'XCompositeRedirectSubwindows' in bridge and b'_NET_CLIENT_LIST_STACKING' in bridge,
+                'missing switcher support')
+        require('xl/lib/libXcomposite.so.1' in tree.rows, 'missing XComposite library')
+    if meta.get('service_mapper') or 'usr/bin/mservicemapper' in tree.rows:
+        require(sha(tree.resolve('usr/bin/mservicemapper')) ==
+                '449ce8905eee2760c7cdec6383cb7e34e210dadd2b76b7c30fedbf666bf61e43',
+                'changed PR1.3 service mapper')
+        require(b'Name=com.nokia.MServiceFw\n' in
+                tree.resolve('usr/share/dbus-1/services/com.nokia.mservicefw.service'),
+                'unexpected service mapper configuration')
+    required = RETAIL | (IME if meta['keyboard'] else {})
+    if meta.get('qt_im_switcher'):
+        require(meta['keyboard'], 'Qt input switcher without keyboard')
+        required['usr/lib/qt4/plugins/inputmethods/libqimsw-multi.so'] = (
+            'b7e1b0622b1669bb3e82e6fde9a6564271661acd8c324d11f5f14859db0fec86')
+    require(all((name in tree.rows) == bool(meta.get('organiser')) for name in ORGANISER),
+            'organiser mode mismatch')
+    if meta.get('organiser'):
+        require(meta.get('system_ui'), 'clock without time sample support')
+        required.update(ORGANISER)
+    zh = bool(meta.get('chinese'))
+    require(all((name in tree.rows) == zh for name in CHINESE) and
+            (b'zh_CN' in init) == zh and (b'zh_cn_pinyin.xml' in init) == zh,
+            'Chinese mode mismatch')
+    if zh:
+        require(meta['keyboard'] and b'MHeiGB18030C-Medium' in tree.resolve('etc/fonts/fonts.conf')
+                and b'zh_CN' in tree.resolve('usr/bin/invoker'), 'incomplete Chinese locale')
+        required.update(CHINESE)
+    require(set(required) <= meta['sources'].keys(), 'missing factory source records')
+    for name, digest in required.items():
+        require(sha(tree.resolve(name)) == digest, 'original content changed '+name)
+    for name, info in meta['sources'].items():
+        require(sha(tree.resolve(name)) == info['sha256'], 'source mismatch '+name)
+    return meta
+
+
+def compare_retail(meta, rootfs):
+    """Check records independently by pathname instead of the builder's inode map."""
+    from image import file_sha, valid_name
+    lock = json.loads(Path(__file__).with_name('inputs.json').read_bytes())
+    rootfs = rootfs.resolve(strict=True)
+    require(file_sha(rootfs) == meta['retail_sha256'] == lock['retail_rootfs'],
+            'wrong original rootfs')
+    rows = sorted(meta['sources'].items())
+    require(rows, 'empty factory source list')
+    commands = []
+    for i, (name, info) in enumerate(rows):
+        origin = info['source']
+        require(origin.startswith('/') and valid_name(origin[1:]) and
+                valid_name(name) and meta['entries'][name]['sha256'] == info['sha256'],
+                'invalid original source '+name)
+        commands.append(f'dump "{origin}" {i}\n')
+    # Numeric host filenames avoid case-folding, alias and quoting issues.
+    with tempfile.TemporaryDirectory() as tmp:
+        subprocess.run([os.environ.get('HARMATTAN_DEBUGFS', 'debugfs'), '-f', '-', rootfs],
+                       input=''.join(commands).encode('utf-8'), stdout=subprocess.DEVNULL,
+                       stderr=subprocess.PIPE, cwd=tmp, timeout=180, check=True)
+        for i, (name, info) in enumerate(rows):
+            file = Path(tmp)/str(i)
+            require(file.is_file() and file.stat().st_size == meta['entries'][name]['size'] and
+                    file_sha(file) == info['sha256'], 'factory contents mismatch '+name)
+    return len(rows)
+
+
+def reverse_rgb(data):
+    """Invert the panel mapping and check every horizontal and vertical repeat."""
+    raw = decode(data)
+    stride = 3241
+    require(not any(raw[:209*stride]) and not any(raw[2131*stride:]), 'pixels outside viewport')
+    xmap = tuple((2*x+1)*480//2160 for x in range(1080))
+    source_x = tuple(3*((2*x+1)*1080//960) for x in range(480))
+    result = bytearray()
+    prior_y, previous = -1, None
+    for row in range(1922):
+        y = (2*row+1)*854//3844
+        start = (row+209)*stride+1
+        line = raw[start:start+3240]
+        if y == prior_y:
+            require(line == previous, 'different adjacent scanlines')
+            continue
+        require(y == prior_y+1, 'lost logical row')
+        rgb = b''.join(line[x:x+3] for x in source_x)
+        require(line == b''.join(rgb[x*3:x*3+3] for x in xmap), 'unmatched panel pixel')
+        result.extend(rgb)
+        previous, prior_y = line, y
+    require(len(result) == 480*854*3, 'incomplete logical image')
+    return bytes(result)
+
+
+def fnv32(rgb):
+    h = 2166136261
+    for r, g, b in struct.iter_unpack('BBB', rgb):
+        h = ((h ^ (r<<16 | g<<8 | b))*16777619) & 0xffffffff
+    return f'{h:08x}'
+
+
+def inspect_capture(meta, session):
+    require(meta['mode'] == 'diagnostic', 'interactive image has no USB reports')
+    text = (session/'report.txt').read_text(errors='replace')
+    require(text.startswith('HARMATTAN-RAM '+meta['run_id']+'\n'), 'stale report')
+    records = re.findall(r'^FRAME (\d+) (\w+) role=(\w+) id=([0-9a-f]+) fnv=([0-9a-f]{8})$',
+                         text, re.M)
+    require(len(records) == len(list(session.glob('frame-*.png'))), 'frame log mismatch')
+    frames = {}
+    checksums = json.loads((session/'frames.json').read_bytes())
+    for i, (number, label, role, window, digest) in enumerate(records):
+        require(int(number) == i and label not in frames, 'wrong frame order')
+        data = (session/f'frame-{i:02}.png').read_bytes()
+        require(sha(data) == checksums.get(str(i)), 'capture digest mismatch '+label)
+        rgb = reverse_rgb(data)
+        require(fnv32(rgb) == digest, 'X11/readback mismatch '+label)
+        frames[label] = dict(index=i, role=role, window=window, rgb=sha(rgb), png=sha(data))
+        if meta.get('chinese') and label in GLYPHS:
+            x, y, width, height, _ = GLYPHS[label]
+            glyphs = b''.join(rgb[(row*480+x)*3:(row*480+x+width)*3]
+                              for row in range(y, y+height))
+            frames[label]['glyphs'] = sha(glyphs)
+        if label in ('editor', 'typed') and meta.get('keyboard'):
+            keys = struct.iter_unpack('BBB', rgb[555*1440:615*1440])
+            dark, light = 0, 0
+            for key in keys:
+                dark += max(key) < 64
+                light += min(key) >= 240
+            frames[label].update(keys_dark=dark, keys_light=light)
+        if label in ('calendar_setup', 'calendar') and meta.get('calendar_setup'):
+            frames[label]['error_red'] = sum(c == (255,64,64) for c in struct.iter_unpack('BBB', rgb))
+        if meta.get('system_ui'):
+            # Compare the entire application to the independent reference with
+            # its original black 36-row band. Validate the live provider below.
+            size = 480*36*3
+            frames[label].update(body=sha(bytes(size)+rgb[size:]),
+                                 bar=sha(rgb[:size]), ink=sum(v != 0 for v in rgb[:size]))
+            if role == 'home':
+                right = b''.join(rgb[row*1440+960:(row+1)*1440] for row in range(36))
+                left = b''.join(rgb[row*1440:row*1440+960] for row in range(36))
+                frames[label].update(clock=sha(right),
+                                     left=sum(any(c) for c in struct.iter_unpack('BBB', left)),
+                                     right=sum(any(c) for c in struct.iter_unpack('BBB', right)))
+    require(len(checksums) == len(frames), 'extra capture digests')
+    return text, frames
+
+
+def check_power(meta, text):
+    stats = re.findall(r'^POWER bq27411-\d+ capacity=(\d+) voltage_uV=(\d+) current_uA=(-?\d+) '
+                       r'temp_dC=(-?\d+) status=(.+)$', text, re.M)
+    require(len(stats) >= 2, 'insufficient real battery samples')
+    target = meta.get('charge_to', 9)
+    active = text.split('SESSION_BUS=PASS\n', 1)[-1]
+    samples = re.findall(r'^POWER bq27411-\d+ capacity=(\d+) voltage_uV=(\d+) current_uA=-?\d+ '
+                         r'temp_dC=(-?\d+) status=.+$', active, re.M)
+    require(len(samples) >= 2 and int(samples[0][0]) >= target and
+            all(9 <= int(capacity) <= 100 and 3500000 <= int(volts) <= 4500000 and
+                50 <= int(temp) < 420 for capacity,volts,temp in samples), 'unsafe session reading')
+    if meta.get('wait_on_usb') and int(stats[0][0]) < target:
+        require(re.search(r'^IDLE exit elapsed=\d+ permit=1$', text, re.M), 'charging wait failed')
+        if meta.get('kernel_power'):
+            require('SUPPLY pmi8998-charger online=1 status=Charging health=Good ' in text and
+                    any(int(s[2]) > 0 and s[4] == 'Charging' for s in stats),
+                    'no matched charging evidence')
+
+
+def check_processes(meta, text):
+    expected = {'Calc':('calc', 'libmeegotouchcore'), 'Notes':('notes', 'libminputcontext')}
+    if meta.get('keyboard'):
+        expected['IME'] = ('meego-im-uiserver', 'libmeego-keyboard')
+    if meta.get('process_owners'):
+        expected['Home'] = ('meegotouchhome', 'libmeegotouchhome')
+        if meta.get('system_ui'):
+            expected['SystemUI'] = ('sysuid', 'libmeegotouchcore')
+        if meta.get('organiser'):
+            expected.update(Clock=('clock','libclockwidgets'),Calendar=('organiser','liborganiser'))
+    pids = set()
+    for role, (exe, lib) in expected.items():
+        mapped = int(role != 'Notes' or meta.get('keyboard', False))
+        hits = re.findall(rf'^PROCESS {role} /usr/bin/{exe} pid=(\d+) QtGui=1 {lib}={mapped} '
+                          r'emulation=0$', text, re.M)
+        require(len(hits) == 1 and int(hits[0]) > 1 and hits[0] not in pids, 'process mismatch '+role)
+        pids.add(hits[0])
+        if meta.get('process_owners'):
+            require(f'OWNER {role} pid={hits[0]} uid=1000 gid=1000\n' in text, 'owner mismatch '+role)
+        if role == 'Home' and meta.get('touch_context'):
+            require(f'PROCESS Touch /usr/bin/meegotouchhome pid={hits[0]} QtGui=1 '
+                    'libfajitatouch=1 emulation=0\n' in text and
+                    f'OWNER Touch pid={hits[0]} uid=1000 gid=1000\n' in text and
+                    'TOUCH_BRIDGE ready\n' in text, 'no touch context in Home')
+        if role == 'IME' and meta.get('single_pointer'):
+            require(f'[OK] Maliit owner rc=0\n{hits[0]}\n' in text and
+                    '[OK] Single pointer rc=0\n' in text and
+                    '[OK] GConf multitouch rc=0\nfalse\n' in text, 'wrong keyboard owner or mode')
+        if role == 'SystemUI':
+            require(f'System UI pid={hits[0]}\n' in text, 'unexpected System UI process')
+
+
+def check_typed(text, frames):
+    block = text.split('FRAME 7 editor ', 1)[-1].split('FRAME 8 typed ', 1)[0]
+    owners = re.findall(r'^EDITOR keyboard=([a-f0-9]+)$', block, re.M)
+    require(len(owners) == 1 and int(owners[0], 16) and
+            f'IME_FOCUS active={frames["editor"]["window"]} ' in block, 'wrong Notes focus')
+    target = owners[0]
+    require(target != frames['editor']['window'] and 'IME_REGION 0 536 480 318\n' in block,
+            'invalid keyboard shape')
+    taps = re.findall(r'^REPLAY tap (\d+) (\d+)\nTAP_TARGET ([a-f0-9]+) mask=([a-f0-9]+) '
+                      r'keyboard=([a-f0-9]+)$', block, re.M)
+    expected = [(str(x), '580', target, '100', target) for x in (456, 408, 168, 216)]
+    require(taps == expected and block.count('REPLAY tap ') == 4 and
+            'REPLAY onscreen P o r t\n' in block and 'undrawn probe' not in text,
+            'keyboard taps missed Maliit')
+    require(frames['editor']['keys_dark'] > 18000 and frames['editor']['keys_light'] > 300,
+            'no visible keys on the panel')
+
+
+def check_status(text, frames):
+    started = re.findall(r'^System UI pid=(\d+)$', text, re.M)
+    owner = re.findall(r'^\[OK\] Status bar owner rc=0\n(\d+)\n', text, re.M)
+    handle = re.findall(r'^\[OK\] Status bar pixmap rc=0\n(\d+)\n', text, re.M)
+    records = re.findall(r'^STATUS window=([0-9a-f]+) pixmap=([0-9a-f]+) '
+                         r'size=(\d+)x(\d+) depth=(\d+)$', text, re.M)
+    require(len(started) == 1 and int(started[0]) > 1 and started == owner and
+            'EXIT System UI=' not in text, 'no matching real System UI owner')
+    require(len(records) == 2 and len(set(records)) == 1 and len(handle) == 1 and
+            'STATUS absent' not in text, 'inconsistent status provider')
+    w, p, width, height, depth = records[0]
+    require(int(w, 16) and int(p, 16) == int(handle[0]) != 0 and
+            480 <= int(width) <= 1024 and int(height) == 72 and int(depth) in (24, 32),
+            'status pixmap or geometry mismatch')
+    clock = re.findall(r'^CLOCK source=host sample=(\d+) realtime=(\d+)$', text, re.M)
+    require(len(clock) == 1 and 1325376000 <= int(clock[0][0]) <= 2147480000 and
+            0 <= int(clock[0][1])-int(clock[0][0]) < 2, 'unverified wall time')
+    require(all(frames[k]['ink'] >= 40 for k in ('home','final_home')), 'empty status bar')
+
+
+def check_clock(text, frames, full_minute):
+    uid = re.findall(r'^System UI pid=(\d+)$', text, re.M)
+    require(len(uid) == 1 and 'TIMER ready uid=1000\n' in text and
+            f'WAIT pid={uid[0]} ' in text and 'EXIT Heartbeat=' not in text, 'timer unavailable')
+    sample = re.findall(r'^STATUS_INK row=1 left=(\d+) right=(\d+) extra=0$', text, re.M)
+    require(len(sample) == 2, 'missing portrait status samples')
+    for key, (left, right) in zip(('home','final_home'),sample):
+        require(int(left) == frames[key]['left'] >= 40 and
+                int(right) == frames[key]['right'] >= 40,
+                'status pixmap and panel do not match '+key)
+    if full_minute:
+        require(f'WAKE pid={uid[0]} ' in text and
+                len({f['clock'] for f in frames.values() if 'clock' in f}) >= 2,
+                'no minute change in the active status bar')
+
+
+def check_display_cycle(text):
+    """The sysfs defaults can describe an active display even while it is dark."""
+    rows = re.findall(r'^DISPLAY_CYCLE .+$', text, re.M)
+    require(len(rows) == 1 and
+            re.fullmatch(r'DISPLAY_CYCLE down=0 off=1 up=0 on=1 elapsed=[1-9]\d*', rows[0])
+            and int(rows[0].split('=')[-1]) >= 460, 'no confirmed display off/on cycle')
+    prior, _, after = text.partition(rows[0])
+    require('display=msmdrmfb\n' in prior and 'fb0=1080,2340\n' in prior and
+            'DEVICES_SAMPLED\n' in after and 'DISPLAY stride=' not in prior and
+            'Display power sequence was not confirmed' not in text, 'display cycle out of order')
+
+
+def check_recovery(text, updates, *, recommit=False):
+    """Check paired driver requests and forced copies, never physical luminance."""
+    events = [line for line in text.splitlines() if line.startswith((
+        'WAKE_KEY ', 'PRESENT updates=1 ', 'WAKE_REQUEST ', 'DISPLAY_REWAKE ',
+        'DISPLAY_COMMIT ', 'BRIGHTNESS ', 'REFRESH ', 'END '))]
+    def take(pattern):
+        match = events and re.fullmatch(pattern, events[0])
+        require(match, 'incomplete or failed recovery step '+pattern.split()[0])
+        events.pop(0)
+        return tuple(map(int, match.groups()))
+
+    take('WAKE_KEY available=1')
+    take(r'PRESENT updates=1 contacts=\d+')
+    previous = 1
+    last_age = 0
+    def repaint(phase, level, minimum):
+        nonlocal previous, last_age
+        age, = take(rf'BRIGHTNESS phase={phase} target={level} status=0 age=(\d+)')
+        frame, content = take(rf'REFRESH phase={phase} updates=(\d+) content=([01])')
+        require(max(minimum, last_age) <= age and previous < frame <= updates,
+                'recovery timing or frame count mismatch')
+        require(phase == 'first' or content, 'dark rendered frame after refresh')
+        previous, last_age = frame, age
+
+    repaint('first', 480, 350)
+    repaint('settled', 512, 1900)
+    manual = 0
+    earliest = last_age
+    while events and events[0].startswith('WAKE_REQUEST '):
+        manual += 1
+        age, = take(rf'WAKE_REQUEST n={manual} age=(\d+)')
+        require(manual <= 3 and age >= max(earliest, last_age),
+                'unexpected display wake request')
+        if recommit:
+            committed, = take(r'DISPLAY_COMMIT status=0 age=(\d+)')
+            require(committed >= age, 'premature display commit')
+            repaint('manual', 480, committed)
+            earliest = last_age + 3500
+            repaint('restored', 512, last_age + 450)
+        else:
+            elapsed, = take(r'DISPLAY_REWAKE down=0 off=1 up=0 on=1 elapsed=(\d+)')
+            require(elapsed >= 850, 'manual wake too short')
+            repaint('manual', 512, age + elapsed)
+            earliest = age + elapsed + 3500
+    require(len(events) == 1 and events[0].startswith('END '), 'unexpected display recovery events')
+    return manual
+
+
+def check_display_init(text):
+    """Check direct hardware bring-up, distinct from the legacy FBIOBLANK workaround."""
+    require('DISPLAY_CYCLE ' not in text and 'First prepare!' not in text and
+            'samsung_s6e3fc2x01_probe' not in text, 'unexpected legacy panel path')
+    driver = 'module /fajita_ams641rw.ko loaded\n'
+    status = 'DISPLAY_INIT driver=ams641rw bound=1 prepared=1 enabled=1 active=1\n'
+    require(text.count('module /fajita_ams641rw.ko ') == 1 and
+            text.count('DISPLAY_INIT ') == 1, 'ambiguous AMS641RW setup')
+    for item in (driver, 'fb0=1080,2340\n', 'display=msmdrmfb\n', 'PANEL_REPORT phase=boot ',
+                 status, 'module /fajita_panel_state.ko loaded\n', 'DCS phase=online ',
+                 'DEVICES_SAMPLED\n', 'DISPLAY stride='):
+        _, found, text = text.partition(item)
+        require(found, 'missing or out-of-order AMS641RW setup '+item.strip())
+
+
+def dcs_readings(text, manual, *, ams=False):
+    """Decode panel responses separately from cached backlight class values."""
+    module = 'module /fajita_panel_state.ko loaded\n'
+    require(text.count(module) == 1 and text.count('module /fajita_panel_state.ko ') == 1,
+            'no matching DCS module')
+    rows = []
+    for line in text.splitlines():
+        if not line.startswith('DCS '):
+            continue
+        m = re.fullmatch(r'DCS phase=([a-z]+) seq=(\d+) mode=(-?\d+) control=(-?\d+) level=(-?\d+)', line)
+        require(m, 'missing or malformed panel reading '+line[:48])
+        seq, mode, control, level = map(int, m.groups()[1:])
+        require(1 <= seq <= 32 and -4095 <= mode <= 255 and -4095 <= control <= 255
+                and -4095 <= level <= 65535, 'panel reading outside DCS range')
+        rows.append(dict(seq=seq, phase=m[1], mode=mode, control=control, level=level))
+    # The bridge log and init snapshots can be delivered out of order.
+    rows.sort(key=lambda x: x['seq'])
+    phases = [x['phase'] for x in rows]
+    initial = ['online'] if ams else ['before', 'after']
+    require([x['seq'] for x in rows] == list(range(1, len(rows)+1)) and
+            phases[:len(initial)] == initial and
+            [p for p in phases if p in ('home', 'end')] == ['home', 'end'] and
+            [p for p in phases if p not in ('home', 'end')] ==
+            initial + ['first', 'settled'] + ['manual', 'restored'] * manual,
+            'missing, repeated or out-of-order DCS sample')
+    if ams:
+        require(text.index(module) < text.index('DCS phase=online ') < text.index('DEVICES_SAMPLED\n'),
+                'DCS reading outside initial setup')
+    else:
+        require(text.index(module) < text.index('DCS phase=before ') < text.index('DISPLAY_CYCLE ')
+                < text.index('DCS phase=after ') < text.index('DEVICES_SAMPLED\n'),
+                'DCS samples do not bracket the display cycle')
+    return rows
+
+
+def check_ams_readings(rows):
+    """Require unambiguous hardware responses. These do not measure emitted light."""
+    expected = {'first': 480, 'manual': 480, 'settled': 512, 'restored': 512, 'online': 512}
+    for row in rows:
+        phase = row['phase']
+        require(min(row['mode'], row['control'], row['level']) >= 0,
+                'failed DCS read at '+phase)
+        require(row['mode'] & 0x7c == 0x1c and row['control'] & 0x20,
+                'panel not in normal display mode at '+phase)
+        # Init snapshots may run during either leg of a requested repaint.
+        require(row['level'] in ((expected[phase],) if phase in expected else (480, 512)),
+                'unexpected DCS brightness at '+phase)
+
+
+def check_dpu(text):
+    """One SDM845 DSI encoder per snapshot. The counter is not an FPS measurement."""
+    chunks = re.split(r'^PANEL_REPORT phase=', text, flags=re.M)
+    require([s.split()[0] for s in chunks[1:] if s.strip()] == ['boot', 'home', 'live', 'live', 'end']
+            and text.count('DISPLAY_DPU ') == 5, 'missing display controller snapshots')
+    vsync = []
+    for block in chunks[1:]:
+        rows = re.findall(r'^DISPLAY_DPU intf=1 vsync=(\d+) underrun=0 timeout=0$', block, re.M)
+        require(len(rows) == 1, 'display encoder missing or reporting errors')
+        vsync.append(int(rows[0]))
+    require(vsync == sorted(vsync) and vsync[-1] > vsync[0], 'no display encoder progress')
+    return vsync
+
+
+def check_panel(meta, session):
+    """Validate the driver's sequence. Visibility still needs a person looking at the panel."""
+    ams = meta.get('ams641rw', False)
+    require(meta['mode'] == 'panel' and type(ams) is bool and
+            meta.get('display_cycle') is (not ams) and (not ams or meta.get('panel_state') is True)
+            and (not meta.get('panel_state') or (meta.get('display_recovery') is True
+                                                  and meta.get('display_recommit') is True)),
+            'missing display fix')
+    text = (session/'report.txt').read_text(errors='replace')
+    require(text.startswith('HARMATTAN-RAM '+meta['run_id']+'\n') and
+            json.loads((session/'frames.json').read_bytes()) == {} and
+            not any(session.glob('frame-*.png')), 'wrong run or unexpected screenshots')
+    require(not any(item in text for item in ('REPLAY ', 'FRAME ', '---PNG ', 'Early return:',
+                                             'N00_NOTES_COUNT', 'Frame readback failed',
+                                             'Failed to initialize panel')), 'unsuitable panel run')
+    check_power(meta, text)
+    if ams:
+        check_display_init(text)
+    else:
+        check_display_cycle(text)
+    for item in ('OnePlus 6T | Linux 6.16.7-sdm845 aarch64 | page=4096',
+                 'CORE=PASS\n', 'SESSION_BUS=PASS\n', 'INPUT Synaptics S3706B',
+                 'DISPLAY stride=4352 view=1080x1922 y=209\n', 'PRESENT updates=1 contacts=',
+                 'EXIT bridge=0\n', 'VIEWER_EXIT=finished\n'):
+        require(item in text, 'missing panel record '+item.strip())
+    boot, mark, rest = text.partition('PANEL_REPORT phase=home ')
+    require(mark and 'PANEL_REPORT phase=boot ' in boot and
+            ('DISPLAY_INIT ' in boot if ams else
+             'First prepare!' in boot and 'DISPLAY_CYCLE ' in boot), 'no matching pre-UI trace')
+    home = rest.split('PANEL_REPORT phase=', 1)[0]
+    for item in ('card0-DSI-1/enabled=enabled', 'card0-DSI-1/dpms=On',
+                 'card0-DSI-1/status=connected', 'card0-DSI-1/modes=1080x2340',
+                 'DRM0 active=1', 'ae94000.dsi.0/bl_power=0'):
+        require(item+'\n' in home, 'missing active panel field '+item)
+    require(re.search(r'ae94000\.dsi\.0/actual_brightness=[1-9]\d*\n', home),
+            'no nonzero display brightness')
+    if not ams:
+        for event in ('First prepare!', 'samsung_s6e3fc2x01_disable', 'samsung_s6e3fc2x01_prepare'):
+            _, match, home = home.partition(event)
+            require(match, 'no driver reinitialization '+event)
+    rows = re.findall(r'^END status=0 updates=([1-9]\d*) touch=(\d+) swipes=(\d+) '
+                      r'cancelled=\d+ errors=0$', text, re.M)
+    require(len(rows) == 1 and len(re.findall('^END ', text, re.M)) == 1, 'incomplete bridge report')
+    updates, touches, swipes = map(int, rows[0])
+    logged = list(map(int, re.findall(r'^CONTACT count=(\d+) ready=[01]$', text, re.M)))
+    require(len(logged) == min(touches, 10) + max(0, touches//10-1) and
+            all(n == (i if i <= 10 else (i-9)*10) for i, n in enumerate(logged, 1)),
+            'inconsistent physical touch count')
+    warnings = sorted(set(re.findall(r'^DISPLAY_KERNEL .*?(\*ERROR\* .+)$', text, re.M)))
+    result = dict(updates=updates, contacts=touches, swipes=swipes, kernel_errors=warnings)
+    if meta.get('display_recovery'):
+        result['manual_wakes'] = check_recovery(text, updates,
+                                                 recommit=meta.get('display_recommit', False))
+    if meta.get('panel_state'):
+        result['dcs'] = dcs_readings(text, result['manual_wakes'], ams=ams)
+        result['dpu_vsync'] = check_dpu(text)
+        if ams:
+            check_ams_readings(result['dcs'])
+    else:
+        require(not re.search(r'^(DCS |DISPLAY_DPU |module /fajita_panel_state\.ko )', text, re.M),
+                'unexpected panel probe')
+    return result
+
+
+def check_run(meta, text, frames):
+    if meta.get('display_cycle'):
+        check_display_cycle(text)
+    views = meta.get('shell_views', False)
+    field = 'body' if meta.get('system_ui') else 'rgb'
+    expected = ['home', 'zero', 'five', 'swiping', 'return', 'resume', 'notes', 'editor',
+                'typed', 'saved', 'home_after_notes', 'reopen_notes', 'final_home']
+    if views:
+        expected += ['task_view', 'selected', 'task_return', 'launcher', 'events', 'launcher_again']
+    swipes = 5 if views else 4
+    if meta.get('organiser'):
+        expected += ['clock', 'after_clock']
+        if meta.get('calendar_setup'):
+            expected.append('calendar_setup')
+        expected += ['calendar', 'after_calendar']
+        swipes += 2
+    if meta.get('chinese'):
+        expected += ['notes_again','layout_en','layout_zh','candidates','committed','saved_zh',
+                     'exit_home']
+        swipes += 1
+    if meta.get('app_cycle'):
+        expected += ['before_close','dropping','closed','cold_calc','cycle_home']
+        swipes += 1
+    for tag in ('OnePlus 6T | Linux 6.16.7-sdm845 aarch64 | page=4096', 'CORE=PASS',
+                'HARMATTAN_ARM64_EXEC_OK', 'HARMATTAN_ARM32_EXEC_OK', 'PR13_BusyBox_42',
+                'retail libc=2.10.1 Qt=4.7.4 pointer=4', 'thread=ok', 'HARMATTAN_QTCORE_OK',
+                '[OK] GConf theme rc=0\nblanco', '[OK] PR1.3 services rc=0',
+                'SESSION_BUS=PASS', 'DISPLAY stride=4352 view=1080x1922 y=209',
+                'INPUT Synaptics S3706B', 'EXIT bridge=0', 'VIEWER_EXIT=finished',
+                'CALC_RESTORED same_id=1 ', 'NOTES_RESTORED same_id=1',
+                f'REPLAY completed images={len(expected)}\n', 'END status=0',
+                f'touch=0 swipes={swipes} cancelled=0 errors=0',
+                'REPLAY tap 240 680', 'REPLAY tap 380 330', 'REPLAY tap 380 680', 'REPLAY tap 380 790',
+                'PROCESS Calc /usr/bin/calc ', 'PROCESS Notes /usr/bin/notes '):
+        require(tag in text, 'missing '+tag)
+    require('REPLAY failure' not in text and 'X_ERROR' not in text and 'Early return' not in text,
+            'runtime failure')
+    require(list(frames) == expected, 'incomplete sequence')
+    check_power(meta, text)
+    check_processes(meta, text)
+    if meta.get('power_context'):
+        matches = re.findall(r'^CONTEXT verified capacity=(\d+) charging=([01])$',text,re.M)
+        require('[OK] ContextKit directory rc=0' in text and '[OK] ContextKit subscriber rc=0' in text
+                and len(matches) == 1 and f'PROVIDER capacity={matches[0][0]} charging={matches[0][1]}' in text,
+                'no confirmed live battery subscription')
+    if meta.get('service_mapper'):
+        require('[OK] PR1.3 service mapper rc=0' in text and 'com.nokia.MServiceFw\n' in text,
+                'service mapper missing')
+    if meta.get('composite'):
+        require(re.search(r'^COMPOSITE [0-9]+\.[0-9]+ automatic$', text, re.M) and
+                'CLIENTS count=3 ' in text, 'missing XComposite or client list')
+    for role, names in [('home', ['home','return','home_after_notes','final_home']),
+                        ('calc', ['zero','five','swiping','resume']),
+                        ('notes', ['notes','editor','typed','saved','reopen_notes'])]:
+        ids = {frames[n]['window'] for n in names}
+        require(len(ids) == 1 and '0' not in ids and all(frames[n]['role'] == role for n in names),
+                'window not preserved '+role)
+    if meta.get('system_ui'):
+        check_status(text, frames)
+        if meta.get('heartbeat'):
+            check_clock(text, frames, bool(views and meta.get('calendar_setup')))
+    else:
+        require('CALC_RESTORED same_id=1 same_pixels=1' in text, 'calculator changed on restore')
+    require(frames['zero'][field] == ZERO and frames['five'][field] == frames['resume'][field] == FIVE,
+            'incorrect calculator pixels')
+    require(len({frames[n][field] for n in ['home','return','home_after_notes','final_home']}) == 1,
+            'Home pixels changed')
+    require(frames['swiping'][field] not in (FIVE, frames['home'][field]), 'no in-progress swipe')
+    require(len({frames[n][field] for n in ('notes','editor','typed','saved')}) == 4, 'no Notes change')
+    if meta['keyboard']:
+        for marker in ('REPLAY onscreen P o r t', 'libmeego-keyboard=1', 'libminputcontext=1',
+                       '[OK] Maliit on bus rc=0', 'PROCESS IME /usr/bin/meego-im-uiserver '):
+            require(marker in text, 'missing IME proof '+marker)
+        require('hardware-key alternative' not in text, 'unexpected hardware key events')
+        if meta.get('single_pointer'):
+            check_typed(text, frames)
+    rows = re.findall(r'^N00_NOTES_TEXT_HEX ([0-9A-F]+)$', text, re.M)
+    count = 2 if meta.get('chinese') else 1
+    require(f'N00_NOTES_COUNT {count}\n' in text and len(rows) == count and
+            bytes.fromhex(rows[0]) in (b'Port', b'port'), 'unexpected Notes database contents')
+    if meta.get('chinese'):
+        require(bytes.fromhex(rows[1]) == '你好'.encode(), 'wrong Chinese note')
+        check_chinese(text, frames, field)
+    if views:
+        check_views(text, frames, field)
+    if meta.get('app_cycle'):
+        check_cycle(text, frames, field)
+    if meta.get('organiser'):
+        for key, role, name, lib in (('clock','clock','Clock','libclockwidgets'),
+                                     ('calendar','organiser','Calendar','liborganiser')):
+            pattern = rf'^PROCESS {name} /usr/bin/{role} pid=\d+ QtGui=1 {lib}=1 emulation=0$'
+            require(re.search(pattern,text,re.M), 'missing process proof '+name)
+            f = frames[key]
+            require(f['role'] == role and f['window'] != '0' and f[field] != frames['home'][field],
+                    'no application window '+name)
+            after = frames['after_'+key]
+            require(after['window'] == frames['home']['window'] and
+                    after['role'] == 'home' and after[field] == frames['home'][field],
+                    'Home not restored after '+name)
+        require('CLIENTS count=5 ' in text, 'not all four applications remained mapped')
+        if meta.get('calendar_setup'):
+            setup, month = frames['calendar_setup'], frames['calendar']
+            require(max(setup['error_red'], month['error_red']) < 2000, 'missing Calendar texture')
+            require(setup['window'] == month['window'] and setup['role'] == 'organiser' and
+                    setup[field] != month[field] and 'REPLAY tap 240 748\n' in text,
+                    'Calendar setup did not advance')
+
+
+def check_cycle(text, frames, field):
+    home, old = frames['home'], frames['five']
+    for label in ('closed','cycle_home'):
+        frame = frames[label]
+        require(frame['role'] == 'home' and frame['window'] == home['window'] and
+                frame[field] == home[field], 'missing Home in '+label)
+    for label in ('before_close','dropping'):
+        frame = frames[label]
+        require(frame['role'] == 'calc' and frame['window'] == old['window'], 'wrong close target')
+    new = frames['cold_calc']
+    require(frames['before_close'][field] == FIVE and
+            frames['dropping'][field] not in (ZERO, FIVE, home[field]) and
+            new['role'] == 'calc' and int(new['window'],16) and new[field] == ZERO,
+            'incorrect Calculator pixels during close or relaunch')
+    # X11 can recycle an ID when a client disconnects. Require a fresh
+    # process in addition to a withdrawn window and a new launcher request.
+    pids = re.findall(r'Launch /usr/bin/calc pid=(\d+)\n', text)
+    require(len(set(pids)) == len(pids) == 2 and min(map(int, pids)) > 1,
+            'expected two Calculator processes')
+    evidence = (f"CYCLE original pid={pids[0]} id={old['window']}\n", ' dropping role=calc ',
+                f"CLOSE request id={old['window']}\n", f"DISMISS calc id={old['window']} dy=",
+                ' closed role=home ', 'CYCLE launcher ready elapsed=', 'CYCLE withdrawn=1 exited=1\n',
+                ' cold_calc role=calc ',
+                f"CYCLE reopened pid={pids[1]} id={new['window']}\n", ' cycle_home role=home ',
+                f'PROCESS Calc /usr/bin/calc pid={pids[1]} ')
+    pos = 0
+    for marker in evidence:
+        at = text.find(marker, pos)
+        require(at >= 0, 'missing or out of order '+marker.strip())
+        pos = at + len(marker)
+    require(text.count('CLOSE request id=') == 1 and text.count('DISMISS ') == 1,
+            'unexpected close requests')
+    start = text.split('CYCLE withdrawn=1 exited=1\n', 1)[1]
+    block = start.split(' cold_calc role=', 1)[0]
+    taps = re.findall(r'^REPLAY tap (\d+) 100\nTAP_TARGET ([0-9a-f]+) mask=100 keyboard=0$',
+                      block, re.M)
+    require(len(taps) == 1 and block.count('REPLAY tap ') == 1 and
+            taps[0][1] == home['window'] and
+            text.split(' zero role=calc ',1)[0].count('REPLAY tap '+taps[0][0]+' 100\n') == 1,
+            'relaunch must use one tap on the original Home icon')
+
+
+def check_chinese(text, frames, field):
+    for marker in ('[OK] Set Chinese rc=0', '[OK] GConf locale rc=0\nzh\n',
+                   '[OK] GConf dates rc=0\nzh_CN\n',
+                   '[OK] Dual layout rc=0', '[OK] GConf Pinyin rc=0\n'
+                   '[libmeego-keyboard.so,en_gb.xml,libmeego-keyboard.so,zh_cn_pinyin.xml]',
+                   '[OK] Current layout rc=0\n[libmeego-keyboard.so,zh_cn_pinyin.xml]',
+                   'REPLAY pinyin n i h a o'):
+        require(marker in text, 'missing locale proof '+marker)
+    ime = re.findall(r'^PROCESS IME /usr/bin/meego-im-uiserver pid=(\d+) ', text, re.M)
+    require(len(ime) == 1 and f'PROCESS Pinyin /usr/bin/meego-im-uiserver pid={ime[0]} '
+            'QtGui=1 libmeegosogou=1 emulation=0\n' in text and
+            f'OWNER Pinyin pid={ime[0]} uid=1000 gid=1000\n' in text, 'no Sogou engine in Maliit')
+    notes = frames['saved']
+    stages = ('notes_again', 'layout_en', 'layout_zh','candidates','committed','saved_zh')
+    require(all((frames[k]['role'],frames[k]['window']) == ('notes',notes['window'])
+                for k in stages), 'wrong Notes window for Pinyin')
+    require(len({frames[k][field] for k in stages}) == len(stages), 'no visible layout or edit')
+    for label, (*_, digest) in GLYPHS.items():
+        require(frames[label].get('glyphs') == digest, 'unexpected Chinese glyphs '+label)
+    regions = re.findall(r'^IME_REGION (.*)$', text, re.M)
+    require(regions == ['0 536 480 318']*2 + ['0 471 480 383']*2,
+            'no confirmed switch to Pinyin candidate region')
+    require(frames['exit_home']['window'] == frames['home']['window'] and
+            frames['exit_home'][field] == frames['home'][field], 'no desktop after Chinese input')
+    keyboard = re.findall(r'^LAYOUT swipe keyboard=([0-9a-f]+)$', text, re.M)
+    require(len(keyboard) == 1 and int(keyboard[0],16), 'no keyboard gesture')
+    require('EDITOR keyboard='+keyboard[0]+'\n' in text and
+            'WITHDRAW id='+keyboard[0]+' keyboard=1\n' in text and
+            text.count('LAYER keyboard '+keyboard[0]+' over notes\n') >= 2,
+            'keyboard did not return to the same editor')
+    block = text.split('REPLAY pinyin n i h a o\n',1)[-1].split(' committed role=',1)[0]
+    taps = re.findall(r'^REPLAY tap (\d+) (\d+)\nTAP_TARGET ([a-f0-9]+) mask=([a-f0-9]+) '
+                      r'keyboard=([a-f0-9]+)$', block, re.M)
+    coords = ((336,736),(360,580),(288,654),(48,654),(408,580),(46,507))
+    require(taps == [(str(x),str(y),keyboard[0],'100',keyboard[0]) for x,y in coords],
+            'missing Pinyin or candidate keypress')
+
+
+def check_views(text, frames, field):
+    require(re.findall(r'^HOME flick dir=(-?1)$', text, re.M) == ['-1','1','1','-1'],
+            'desktop gestures missing')
+    home = frames['home']
+    for stage in ('task_view','task_return','events','launcher','launcher_again'):
+        require(frames[stage]['role'] == 'home' and frames[stage]['window'] == home['window'],
+                'not the same Home window '+stage)
+    for stage in ('launcher', 'launcher_again'):
+        require(frames[stage][field] == home[field], 'launcher was not restored '+stage)
+    require(len({frames[k][field] for k in ('home','task_view','events')}) == 3 and
+            frames['task_return'][field] != home[field], 'missing Home view')
+    selected = frames['selected']
+    require(selected['role'] in ('notes','calc'), 'no application selected')
+    prior = frames['resume' if selected['role'] == 'calc' else 'reopen_notes']
+    require(selected['window'] == prior['window'] and selected[field] == prior[field],
+            'card did not restore original application')
+    begin = text.split('FRAME 13 task_view ',1)[-1].split('FRAME 14 selected ',1)[0]
+    check_card(begin, home['window'], selected['role'], selected['window'])
+    pans = re.findall(r'^PANNING xy=(\d+),(\d+) fnv=([0-9a-f]{8}) child=([0-9a-f]+) '
+                      r'buttons=([0-9a-f]+)$', text, re.M)
+    expected_x = (340, 240, 140, 40, 140, 240, 340, 440, 140, 240, 340, 440, 340, 240, 140, 40)
+    require(len(pans) == len(expected_x) and
+            all((int(x), y, window, mask) == (want, '620', home['window'], '100')
+                for (x, y, _, window, mask), want in zip(pans, expected_x)) and
+            all(len({p[2] for p in pans[i:i+4]}) > 1 for i in range(0, 16, 4)),
+            'missing pointer drag or page movement on Home')
+
+
+def check_card(block, home_id, role, window):
+    coords = re.findall(rf'^CARD {role} id={window} xy=(\d+),(\d+) wh=(\d+)x(\d+)$', block, re.M)
+    require(len(coords) == 1, 'missing selected card geometry')
+    x, y, width, height = map(int, coords[0])
+    require(48 < width <= 480-x and 48 < height <= 854-y, 'invalid card geometry')
+    steps = [f'CARD tap source={role}\n', f'REPLAY tap {x+width//2} {y+height//2}\n',
+             f'TAP_TARGET {home_id} mask=100 keyboard=0\n', f'ACTIVE request id={window}\n',
+             f'FRONT {role} id={window}\n']
+    for item in steps:
+        _, match, block = block.partition(item)
+        require(match, 'no card-driven activation '+item.strip())
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument('build', type=Path)
+    ap.add_argument('--capture', type=Path)
+    ap.add_argument('--rootfs', type=Path, help='compare every selected original by path with the pinned ext4')
+    args = ap.parse_args()
+    meta = check_build(args.build)
+    print('Verified boot image', meta['mode'], meta['run_id'], meta['sha256'], flush=True)
+    if args.rootfs:
+        print('Verified original PR1.3 files', compare_retail(meta, args.rootfs), flush=True)
+    if args.capture and meta['mode'] == 'panel':
+        print(json.dumps(check_panel(meta, args.capture), indent=2))
+        print('Checked driver startup and local rendering. Check physical visibility separately.')
+    elif args.capture:
+        report, frames = inspect_capture(meta, args.capture)
+        print(json.dumps(frames, indent=2), flush=True)
+        check_run(meta, report, frames)
+        print('Verified phone replay and Notes database')
+
+
+if __name__ == '__main__':
+    main()

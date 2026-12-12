@@ -1,0 +1,252 @@
+"""Select original PR1.3 programs, their ARM32 imports and resources from read-only ext4."""
+from functools import lru_cache
+from pathlib import PurePosixPath
+import os
+import posixpath
+import re
+import stat
+import subprocess
+
+from image import file_sha, require, valid_name, sha
+
+
+class Retail:
+    def __init__(self, fs, files, expected):
+        self.fs = fs.resolve()
+        require(file_sha(self.fs) == expected, 'unexpected original rootfs SHA-256')
+        self.files = files
+        files.mkdir()
+        self.index = {}
+        self.origins = {}
+        self.executables = {}
+        self.debugfs = os.environ.get('HARMATTAN_DEBUGFS', 'debugfs')
+
+    def read(self, command):
+        return subprocess.check_output([self.debugfs, '-R', command, self.fs],
+                                       stderr=subprocess.PIPE).decode('utf-8')
+
+    @lru_cache(maxsize=None)
+    def listing(self, directory):
+        result = {}
+        require(directory == '/' or valid_name(directory.lstrip('/')), directory)
+        for line in self.read(f'ls -p "{directory}"').splitlines():
+            row = line.split('/')
+            if len(row) >= 8 and row[5] not in ('.', '..', ''):
+                result[row[5]] = int(row[1]), int(row[2], 8), int(row[6] or 0)
+        return result
+
+    def lookup(self, source):
+        directory, name = posixpath.split(source)
+        return self.listing(directory).get(name)
+
+    @lru_cache(maxsize=None)
+    def resolve(self, path):
+        for _ in range(12):
+            require(path.startswith('/') and valid_name(path[1:]), 'invalid source ' + path)
+            item = self.lookup(path)
+            require(item is not None, 'missing retail path ' + path)
+            inode, mode, size = item
+            if not stat.S_ISLNK(mode):
+                require(stat.S_ISREG(mode), 'expected a regular file ' + path)
+                return path, inode, size
+            m = re.search(r'Fast link dest: "([^"]+)"', self.read(f'stat <{inode}>'))
+            require(m is not None, 'cannot resolve ' + path)
+            path = posixpath.normpath(posixpath.join(posixpath.dirname(path), m[1]))
+        raise ValueError('symbolic link loop ' + path)
+
+    def include(self, source, target=None, executable=False):
+        path, inode, size = self.resolve(source)
+        name = target or source[1:]
+        require(valid_name(name), name)
+        value = (path, inode, size, executable)
+        require(name not in self.index or self.index[name] == value, 'duplicate destination ' + name)
+        self.index[name] = value
+        return self.files/str(inode)
+
+    def subtree(self, directory, keep=lambda _: True, executable=False):
+        for name, (_, mode, _) in sorted(self.listing(directory).items()):
+            if not keep(name):
+                continue
+            path = directory + '/' + name
+            if stat.S_ISDIR(mode):
+                self.subtree(path, executable=executable)
+            elif stat.S_ISREG(mode):
+                self.include(path, executable=executable)
+
+    def dump(self):
+        # Dump by numeric inode so case-only names and host paths cannot collide.
+        pending = sorted({inode for _, inode, _, _ in self.index.values()
+                          if not (self.files/str(inode)).exists()})
+        if pending:
+            commands = ''.join(f'dump <{n}> {n}\n' for n in pending).encode()
+            subprocess.run([self.debugfs, '-f', '-', self.fs], cwd=self.files, input=commands,
+                           check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+
+    def link_dependencies(self):
+        queue = {name for name, (_, _, _, executable) in self.index.items() if executable}
+        done = set()
+        while queue:
+            self.dump()
+            for path in sorted(queue):
+                src, ino, _, _ = self.index[path]
+                file = self.files/str(ino)
+                done.add(path)
+                data = file.read_bytes()
+                require(data[:6] == b'\x7fELF\x01\x01' and data[18:20] == b'\x28\0', src)
+                self.executables[path] = file
+                text = subprocess.check_output(['llvm-readelf', '-d', file], text=True)
+                for name in re.findall(r'\(NEEDED\).*Shared library: \[([^\]]+)\]', text):
+                    require('/' not in name and valid_name(name), name)
+                    if 'lib/'+name in self.index:
+                        continue
+                    for prefix in ('/lib/', '/usr/lib/'):
+                        if self.lookup(prefix+name):
+                            self.include(prefix+name, 'lib/'+name, True)
+                            break
+                    else:
+                        raise ValueError(f'{path} needs {name}')
+            queue = {name for name, (_, _, _, ex) in self.index.items() if ex} - done
+
+    def install(self, tree):
+        self.link_dependencies()
+        self.dump()
+        aliases = {}
+        for name, (source, inode, size, ex) in sorted(self.index.items()):
+            data = (self.files/str(inode)).read_bytes()
+            require(len(data) == size, 'truncated ' + source)
+            tree.file(name, data, 0o755 if ex else 0o644)
+            self.origins[name] = dict(source=source, sha256=sha(data))
+            if name.startswith('lib/'):
+                aliases[source[1:]] = name
+                if source.startswith('/usr/lib/'):
+                    aliases['usr/'+name] = name
+        for link, name in sorted(aliases.items()):
+            if link not in tree.rows:
+                tree.link(link, '/'+name)
+        tree.link('usr/share/meegotouch/icu', '/usr/share/mlocale/icu')
+
+    def programs(self, keyboard, system_ui=False, organiser=False):
+        for path in ('/bin/busybox', '/usr/bin/qdbus', '/usr/bin/meegotouchhome',
+                     '/usr/bin/calc', '/usr/bin/notes', '/usr/bin/mservicemapper',
+                     '/usr/lib/gconf2/gconfd-2',
+                     '/usr/bin/gconftool-2', '/usr/lib/qt4/plugins/sqldrivers/libqsqlite.so',
+                     '/usr/lib/qt4/plugins/imageformats/libqjpeg.so',
+                     '/usr/lib/qt4/plugins/graphicssystems/libqmeegographicssystem.so',
+                     '/usr/lib/qt4/plugins/graphicssystems/libqglgraphicssystem.so',
+                     '/usr/lib/libgconf2/2/libgconfbackend-xml.so'):
+            self.include(path, executable=True)
+        self.include('/usr/bin/dbus-daemon', 'bin/dbus-daemon', True)
+        for path in ('/lib/ld-linux.so.3', '/lib/libnss_files.so.2',
+                     '/usr/lib/libQtSql.so.4', '/usr/lib/libQtDeclarative.so.4',
+                     '/usr/lib/libQtScript.so.4', '/usr/lib/libQtXmlPatterns.so.4'):
+            self.include(path, 'lib/'+PurePosixPath(path).name, True)
+        if keyboard:
+            for path in ('/usr/bin/meego-im-uiserver', '/usr/lib/meego-im-plugins/libmeego-keyboard.so',
+                         '/usr/lib/qt4/plugins/inputmethods/libqimsw-multi.so',
+                         '/usr/lib/qt4/plugins/inputmethods/libminputcontext.so'):
+                self.include(path, executable=True)
+        if system_ui:
+            self.include('/usr/bin/sysuid', executable=True)
+        if organiser:
+            for path in ('/usr/bin/organiser', '/usr/bin/clock',
+                         '/usr/lib/maemo-meegotouch-services/libcom.nokia.Calendar.so'):
+                self.include(path, executable=True)
+
+    def chinese(self):
+        self.include('/usr/share/fonts/nokia/MHei18030C5.ttf')
+        self.include('/usr/lib/meego-imengines/drivers/words/libmeegosogou.so', executable=True)
+        self.subtree('/usr/share/l10n/meegotouch', lambda n: re.fullmatch(
+            r'(common|essentials|home|notes|calendar|clock|date-time|region|synchronization|theme|'
+            r'virtual-keyboard|chinese-input|text-input-settings|notification|status|volume)_zh\.qm', n))
+
+    def power_context(self):
+        self.include('/usr/bin/update-contextkit-providers', executable=True)
+        self.include('/usr/share/contextkit/core.context')
+        self.include('/usr/share/contextkit/types/core.types')
+        for name in ('libcontextprovider.so.0','libcontextsubscriber.so.0'):
+            self.include('/usr/lib/'+name, 'lib/'+name, True)
+
+    def resources(self, keyboard, system_ui=False, organiser=False):
+        modules = {'calc', 'notes', 'meegotouchhome', 'liborganiser', 'libcolorpicker',
+                   'libdatepicker2', 'libtimepicker', 'organiser', 'locale', 'constants.ini',
+                   'images.cache', 'icons.cache', 'ids.txt', 'font-preloading.conf'}
+        if keyboard:
+            modules.update(('libmeego-keyboard', 'meego-im-uiserver'))
+            self.subtree('/usr/share/meegotouch/virtual-keyboard')
+            self.subtree('/etc/meego-input-method-configuration')
+            self.subtree('/usr/share/meegotouch/imtoolbars')
+        if system_ui:
+            modules.add('sysuid')
+            self.subtree('/usr/share/meegotouch/notifications/eventtypes')
+            self.subtree('/usr/share/themes/blanco/meegotouch/images/meegotouch-status-menu')
+            self.subtree('/usr/share/l10n/meegotouch', lambda n: re.fullmatch(
+                r'(notification|clock|volume|status)(_en(_US)?)?\.qm', n))
+        if organiser:
+            modules.update(('clock', 'libclockwidgets', 'libclockalarm', 'liblocationpicker',
+                            'libcalendarsettings', 'synchronization'))
+            self.subtree('/usr/share/themes/blanco/meegotouch/images/accounts-ui',
+                         lambda s: s.startswith('meegotouch-accounts-') and 'background' in s)
+            self.subtree('/usr/share/themes/blanco/meegotouch/images/synchronization-ui')
+            self.include('/usr/lib/maemo-meegotouch-services/com.nokia.Calendar.xml')
+            self.include('/usr/share/gconf/schemas/clock.schemas')
+            for app in ('clock', 'calendar'):
+                self.include('/usr/share/applications/'+app+'.desktop')
+                self.include('/usr/share/dbus-1/services/com.nokia.'+app+'.service')
+                self.subtree('/usr/share/themes/blanco/meegotouch/images/'+app)
+            self.subtree('/usr/share/themes/blanco/meegotouch/images/splash',
+                         lambda s: s.startswith(('meegotouch-clock-', 'meegotouch-calendar-')))
+            self.subtree('/usr/share/themes/blanco/meegotouch/icons', lambda s: s.startswith((
+                'icon-l-calendar', 'icon-l-clock', 'icon-s-calendar', 'icon-m-clock', 'icon-m-alarm')))
+        for theme in ('base', 'blanco'):
+            root = '/usr/share/themes/'+theme
+            self.include(root+'/index.theme')
+            self.subtree(root+'/meegotouch', lambda n: n.startswith('libmeegotouch') or n in modules)
+        self.subtree('/usr/share/themes/base/meegotouch/images')
+        blanco = '/usr/share/themes/blanco/meegotouch/'
+        self.subtree(blanco+'images', lambda s: s in ('calc', 'backgrounds', 'notes', 'meegotouch-home',
+                                                     'empty-state-background', 'datepicker'))
+        accents = {'basement', 'color2', 'color19'}
+        if organiser:
+            accents.add('color14')
+        self.subtree(blanco+'images/theme', lambda s: s in accents)
+        self.subtree(blanco+'images/splash', lambda s: s.startswith(('meegotouch-notes-',
+                                                                    'meegotouch-calculator-')))
+        self.subtree(blanco+'icons', lambda n: n.endswith('.png') and n.startswith((
+            'icon-m-toolbar-', 'icon-m-common-', 'icon-m-telephony-', 'icon-m-framework-',
+            'icon-s-unselected-page', 'icon-s-selected-page', 'icon-s-current-page',
+            'icon-m-notification-sim-services', 'icon-l-calculator', 'icon-l-notes', 'icon-s-status-',
+            'icon-m-input-', 'icon-m-home', 'icon-s-home', 'icon-m-content-', 'icon-s-common',
+            'icon-m-status-', 'icon-m-energy-management-battery', 'icon-s-framework',
+            'icon-m-calendar', 'icon-m-notes', 'icon-m-text',
+            'icon-m-keyboard', 'icon-s-input', 'icon-m-editor', 'icon-m-empty', 'icon-l-empty')))
+        self.subtree('/usr/share/l10n/meegotouch', lambda n: re.fullmatch(
+            r'(essentials|common|libmeegotouch|meegotouch|theme|locale|qt|numbers|region|dui|calc|'
+            r'calculator|home|meegotouchhome|notes|calendar|date-time|text-input|keyboard|inputmethods)'
+            r'(_en(_US)?)?\.qm', n))
+        for path in ('/usr/share/meegotouch/targets', '/etc/meegotouch', '/usr/share/mlocale/icu',
+                     '/usr/share/meegotouch/locationdatabase', '/etc/gconf/gconf.xml.defaults/meegotouch',
+                     '/etc/gconf/gconf.xml.defaults/schemas/meegotouch', '/usr/share/tzdata-calendar',
+                     '/etc/gconf/gconf.xml.defaults/desktop/meego', '/etc/osso-af-init/gconf-dir/meegotouch'):
+            self.subtree(path)
+        # Even empty %gconf.xml files mark a directory for the XML backend.
+        # Missing ancestors make valid embedded schema defaults disappear.
+        for base in ('schemas', 'desktop', 'schemas/desktop'):
+            self.include('/etc/gconf/gconf.xml.defaults/'+base+'/%gconf.xml')
+        self.subtree('/etc/gconf/gconf.xml.defaults/schemas/desktop/meego')
+        if organiser:
+            self.include('/etc/gconf/gconf.xml.defaults/schemas/apps/%gconf.xml')
+            self.subtree('/etc/gconf/gconf.xml.defaults/schemas/apps/clock')
+        self.subtree('/usr/share/fonts/nokia/Nokia Pure/Proportional', lambda s: s.endswith('.ttf'))
+        for name in ('UTF-16.so', 'gconv-modules', 'gconv-modules.cache'):
+            self.include('/usr/lib/gconv/'+name)
+        for path in ('/usr/lib/locale/locale-archive', '/etc/gconf/2/path',
+                     '/etc/xdg/meegotouchhome-nokia/launcherbuttons.data',
+                     '/usr/share/dbus-1/services/gconf.service',
+                     '/usr/share/dbus-1/services/com.nokia.mservicefw.service',
+                     '/usr/share/zoneinfo/UTC',
+                     '/usr/share/zoneinfo/Asia/Shanghai', '/usr/share/zoneinfo/zone.tab'):
+            self.include(path)
+        for app in ('calc', 'notes'):
+            self.include('/usr/share/applications/'+app+'.desktop')
+            self.include('/usr/share/dbus-1/services/com.nokia.'+app+'.service')
+        self.include('/etc/skel/.calendar/db', 'home/user/.calendar/db')

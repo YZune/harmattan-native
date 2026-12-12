@@ -1,0 +1,145 @@
+"""Cross-link Linux helpers without importing any Android or OpenHarmony runtime."""
+import os
+from pathlib import Path
+import re
+import stat
+import subprocess
+
+from image import require
+
+SRC = Path(__file__).resolve().parent
+HELPERS = SRC.parents[1]/'common'/'armel'
+
+
+def build_tools(tree, scratch, flags, diagnostic, context_sysroot=None, touch_sysroot=None):
+    compiler = os.environ.get('HARMATTAN_ARMEL_CLANG', 'clang')
+    resource = Path(subprocess.check_output([compiler, '-print-resource-dir'], text=True).strip())
+    musl = scratch/'musl'/'usr'
+    start, init, fini = (musl/'lib'/obj for obj in ('crt1.o', 'crti.o', 'crtn.o'))
+    builtins = os.environ.get('FAJITA_BUILTINS', str(resource/'lib'/'aarch64-linux-ohos'/
+                                                    'libclang_rt.builtins.a'))
+    require(Path(builtins).is_file(), 'set FAJITA_BUILTINS to ARM64 compiler-rt')
+    cflags = [compiler, '-fuse-ld=lld', '-nostdlib', '-Wall', '-Wextra', '-Werror', '-O2',
+              '-fno-stack-protector', '-fno-pie', '-Wl,--build-id=none,-z,max-page-size=4096']
+    arm64 = ['--target=aarch64-linux-musl', '-nostdinc', '-isystem', musl/'include']
+    arm32 = ['--target=arm-linux-gnueabihf', '-mcpu=cortex-a8', '-mfpu=neon', '-mfloat-abi=hard',
+             '-ffreestanding', '-fno-builtin', '-Wl,--hash-style=sysv,--allow-shlib-undefined',
+             '-Wl,-no-pie,--dynamic-linker=/lib/ld-linux.so.3', HELPERS/'start-armel-libc.S']
+
+    def libraries(*names):
+        result = []
+        for name in names:
+            path = scratch/Path(name).name
+            path.write_bytes(tree.resolve(name))
+            result.append(path)
+        return result
+
+    def compile_one(output, *args):
+        out = scratch/Path(output).name
+        subprocess.run([*cflags, *args, '-o', out], check=True)
+        tree.file(output, out.read_bytes(), 0o755)
+
+    for target, source in (('arm-linux-gnueabihf', 'armv7'), ('aarch64-linux-musl', 'arm64')):
+        compile_one('bin/'+source, '--target='+target, '-static', SRC/(source+'.S'))
+    compile_one('bin/qt-smoke', *arm32, SRC/'qt-smoke.c',
+                *libraries('lib/libQtCore.so.4', 'lib/libpthread.so.0', 'lib/libc.so.6'))
+    if diagnostic:
+        compile_one('bin/notes-read', *arm32, HELPERS/'keyboard-notes-read.c',
+                    *libraries('lib/libsqlite3.so.0', 'lib/libc.so.6'))
+    def qt_object(sysroot, name, *options):
+        inc = sysroot.resolve()/'usr'/'include'
+        cxx, qt = inc/'c++'/'4.4.1', inc/'qt4'
+        includes = [cxx, cxx/'arm-linux-gnueabi', resource/'include', inc, qt, qt/'QtCore',
+                    qt/'QtDBus', qt/'QtGui']
+        obj = scratch/(name+'.o')
+        subprocess.run([compiler, *arm32[:4], '--sysroot='+str(sysroot.resolve()),
+                        '-fno-stack-protector', '-fno-exceptions', '-fno-rtti',
+                        *options, '-nostdinc', '-std=gnu++98',
+                        *[arg for p in includes for arg in ('-isystem',p)],
+                        '-DQT_NO_DEBUG', '-DQT_NO_EXCEPTIONS', '-O2', '-Wall', '-Wextra', '-Werror',
+                        '-c', SRC/(name+'.cpp'), '-o', obj], check=True)
+        return obj
+
+    if context_sysroot:
+        obj = qt_object(context_sysroot, 'power-context', '-fno-pie', '-fno-use-cxa-atexit')
+        compile_one('bin/power-context', *arm32, obj,
+                    *libraries('lib/libcontextprovider.so.0', 'lib/libcontextsubscriber.so.0',
+                               'lib/libQtDBus.so.4', 'lib/libQtCore.so.4', 'lib/libstdc++.so.6',
+                               'lib/libgcc_s.so.1', 'lib/libc.so.6'))
+    if touch_sysroot:
+        opts = ['-DDIAGNOSTIC=1'] if diagnostic else []
+        obj = qt_object(touch_sysroot, 'touch-context', '-fPIC', '-DQT_PLUGIN', '-DQT_SHARED', *opts)
+        compile_one('usr/lib/qt4/plugins/inputmethods/libfajitatouch.so', *arm32[:4],
+                    '-shared', '-Wl,--hash-style=sysv,--allow-shlib-undefined,-z,defs',
+                    '-Wl,-soname,libfajitatouch.so', obj,
+                    *libraries('lib/libQtGui.so.4', 'lib/libQtCore.so.4', 'lib/libstdc++.so.6',
+                               'lib/libgcc_s.so.1', 'lib/libc.so.6'))
+    native = [('init.c', 'init'), ('invoker.c', 'usr/bin/invoker')]
+    if '-DSYSTEM_UI=1' in flags:
+        native.append(('heartbeat.c', 'bin/heartbeat'))
+    for source, dest in native:
+        compile_one(dest, *arm64, *flags, '-static', '-Wl,--gc-sections,-s', start, init,
+                    SRC/source, musl/'lib'/'libc.a', builtins, fini)
+    compile_one('bin/xbridge', *arm64, *flags, '-Wl,-no-pie,--allow-shlib-undefined',
+                '-Wl,--dynamic-linker=/lib/ld-musl-aarch64.so.1', start, init, SRC/'bridge.c',
+                *libraries('xl/lib/libX11.so.6', 'xl/lib/libXtst.so.6',
+                           'xl/lib/libXcomposite.so.1', 'xl/lib/libXext.so.6', 'xl/lib/libz.so.1',
+                           'lib/ld-musl-aarch64.so.1'), builtins, fini)
+
+
+def check_elf(tree, scratch):
+    """Check DT_NEEDED and symbol versions independently per executable/plugin closure."""
+    defs = {}
+    cache = {}
+    readelf = scratch/'linked'
+    for name, item in tree.rows.items():
+        if not stat.S_ISREG(item.mode) or not item.data.startswith(b'\x7fELF') or name.endswith('.ko'):
+            continue
+        b = item.data
+        arch = b[4]
+        require((arch, b[5], int.from_bytes(b[18:20], 'little')) in ((1, 1, 40), (2, 1, 183)), name)
+        readelf.write_bytes(b)
+        text = subprocess.check_output(['llvm-readelf', '-l', '-d', '--dyn-syms', readelf], text=True)
+        interp = re.findall(r'Requesting program interpreter: ([^\]]+)', text)
+        if interp:
+            require(interp == ['/lib/ld-linux.so.3' if arch == 1 else '/lib/ld-musl-aarch64.so.1'],
+                    'unexpected loader for '+name)
+            require(tree.resolve(interp[0][1:])[4] == arch, name)
+        prefix = 'lib/' if arch == 1 else 'xl/lib/'
+        needed = set()
+        for soname in re.findall(r'\(NEEDED\).*Shared library: \[([^\]]+)\]', text):
+            dep = prefix+soname
+            require(tree.resolve(dep)[4] == arch, 'ABI mismatch for '+name)
+            while stat.S_ISLNK(tree.rows[dep].mode):
+                dep = tree.rows[dep].data.decode('ascii')[1:]
+            needed.add(dep)
+        imports, exports = set(), set()
+        for line in text.splitlines():
+            cols = line.split()
+            if len(cols) < 8 or not cols[0].endswith(':') or cols[4] not in ('GLOBAL', 'WEAK'):
+                continue
+            symbol = cols[7].replace('@@', '@')
+            if cols[6] == 'UND':
+                if cols[4] == 'GLOBAL':
+                    imports.add(symbol)
+            else:
+                exports.add(symbol)
+                if '@@' in cols[7]:
+                    exports.add(symbol.split('@')[0])
+        defs[name] = arch, needed, imports, exports
+    for name, (arch, _, _, _) in defs.items():
+        if not name.startswith(('bin/', 'usr/bin/', 'usr/lib/')) and name != 'init':
+            continue
+        todo, done = [name], set()
+        while todo:
+            member = todo.pop()
+            if member in done:
+                continue
+            done.add(member)
+            todo.extend(defs[member][1])
+        imports = set().union(*(defs[n][2] for n in done))
+        exports = set().union(*(defs[n][3] for n in done))
+        missing = sorted(imports-exports)
+        require(not missing, f'{name} missing {len(missing)} strong symbols {missing[:8]}')
+        cache[name] = dict(bits=32*arch, objects=len(done), checked_strong_imports=len(imports))
+    return cache

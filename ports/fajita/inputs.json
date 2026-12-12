@@ -1,0 +1,235 @@
+{
+  "retail_rootfs": "0376b8fc4a27b85007984842883be2f502a6fd72a6eaa70827dc05bc779e7805",
+  "vmlinuz": "c6ff3e49830aa21a79dd983ca4fcb06c36d4d399b65c54642d49b856e1608fd2",
+  "dtb": "b0a8795ec0fab176c8527b567309b0f8b50e51abaf9b9a52b4dce66b566ec342",
+  "ams641rw": {
+    "upstream": "https://raw.githubusercontent.com/torvalds/linux/v6.19/drivers/gpu/drm/panel/panel-samsung-s6e3fc2x01.c",
+    "source_sha256": "c3f88b4e22fce489296dbd46cc31d7b87e960c39778ef9f63d4bc6a53aae3fd6",
+    "adapted_sha256": "ccf68475972336a1efc06918e1ae30b0fcf9e87105d7f398a432b324f76c4228",
+    "dtb_sha256": "330d70f1c667f657e9a2fa8028350a2185cfe5cfffccb09e36b7837599cb1174",
+    "sha256": "19a0be79f3838357dcc889c36bf07ce5018e3ae2a7bcce29816c89b7a4600536",
+    "state_sha256": "1f48a7215b3863000770bce00fae540a6f3ecfdac16d1355c678a34ac8d58b29"
+  },
+  "panel_state": {
+    "sha256": "5b66c1900554950e9e18ee2f86c9dcbc375e9a4b82ed110616ea0e389505040c",
+    "kernel_source": "https://gitlab.com/sdm845-mainline/linux/-/archive/sdm845-6.16.7-r0/linux-sdm845-6.16.7-r0.tar.gz",
+    "kconfig_sha256": "cca4392d651fbc95ebee97f4d890e72c982a27241c254cba88b8ea159427239f",
+    "elf_header_sha256": "3a0670d7c776adaf70285de3ab3ecf4e6230dbdda76712665b63c6d127c5cd5f",
+    "kernel_source_sha512": "803d2cf85b248c3da41a9c9178d69d211eccf5d1adb72acd5343e09cbb65782f727e579939287c91712c69a862bed7344a0e2bc893c2791a971b6fed95ec6f1a",
+    "sources": {
+      "fajita_panel_state.c": "ae01c290dbfe344d8a9c923c201e850fc1f86ee2016e55d761a897667ebdda17",
+      "Kbuild": "d4faa9f872236397d2b10f880ece9c284471e44a6d0d2060ef768f7c89b09ba8"
+    }
+  },
+  "context_sdk": {
+    "component": {
+      "offset": 217048341,
+      "bytes": 206472096,
+      "sha256": "4b6b63805ac2dd0ec162876a6b2f1e192df450893e1db63b80b1bd28d8859728"
+    },
+    "member": "Madde/cache/harmattan-meego-arm-sysroot-1122-slim.tar.gz",
+    "sysroot_bytes": 210012934,
+    "sysroot_archive": "8e7f1fd9ab148b6193cdf85854973dd2df70720c17d6974986f1f22e1aa416bd",
+    "headers": {
+      "qt4/QtGui/qinputcontextplugin.h": "dcb3c6f318238b6685f3d33702744d6becc10a0a1e1c221aea3a75054cb6722e",
+      "qt4/QtGui/qevent.h": "c8528a9c09ebf469c30470f2ce3a32c548282738bd24e336ce04437ca84b569d",
+      "qt4/QtGui/qapplication.h": "c71466910b2c558096481da6e3ee64c0b5312276596241a37f3a4ad207302573",
+      "qt4/QtCore/qplugin.h": "656d8641d2f16d2960129feb2ccdbe8792988ef77439f518146abb8cef032af5",
+      "qt4/QtCore/qglobal.h": "ccc97d466e5000fc2e5c875aebf8c128a0f64a04a6cf676590f1a2938438f90d",
+      "qt4/QtCore/qconfig.h": "de4421339c30eab8ea04430c92a41feca67186d6c08ebe0595d653d253c13801",
+      "contextprovider/context/service.h": "e2a4c8f709905abe432ac061fc34ec411a68875f19352440cb79d8ef68c469ea",
+      "contextprovider/context/property.h": "546986c86c7743269c7923518830b9de6aea8e042e493eaaa6151ed4d28c872e",
+      "contextsubscriber/contextproperty.h": "0045d9aef056a661e63156b50eb1412a0b8aa4c2b174a7898484bf2bcea3c17b",
+      "c++/4.4.1/arm-linux-gnueabi/bits/c++config.h": "4c2ce0209bd01951d2a32034f40a5fc775ba9775eec6d8bf86fc869b069facd0"
+    }
+  },
+  "modules": {
+    "bq27xxx_battery.ko": "261c43d38563f9ddf0278b41841aa2ef025c976b81e035e06a7a7f59eebc9704",
+    "bq27xxx_battery_i2c.ko": "64e3a6a99bf4d44f00e0e4642013ffcab31bb2a1e4ee34779c19b36f61f500b6",
+    "gpi.ko": "b6ba188d5b9fc8f6e4153085666906f680ce872f0e2bf96e0cb4f969ac0caee2",
+    "rmi_core.ko": "f912547c701b80a49832e6393b5f9ef85af03fe7e8bea74db81f3e8d50deb1dc",
+    "rmi_i2c.ko": "021ba52e5c600232fa5d95ebb4c7951a0d029c21e73362f5dd36a4090a8fc1dd"
+  },
+  "packages": {
+    "x11pkg/libxcomposite.apk": {
+      "source": "alpine/v3.23/main/aarch64/libxcomposite-0.4.6-r5.apk",
+      "sha256": "f9640bb6ceb71408453015db573ac0d9a14e9c803b500bddaa58ae9bae4a5b8a"
+    },
+    "libxcomposite-dev.apk": {
+      "source": "alpine/v3.23/main/aarch64/libxcomposite-dev-0.4.6-r5.apk",
+      "sha256": "bf33a93fbb1b6efe45e0004a1a02b1b473c3d05ea6219c0f0e78e28346bd0170"
+    },
+    "kernel.apk": {
+      "source": "postmarketOS/v25.12/main/aarch64/linux-postmarketos-qcom-sdm845-6.16.7-r3.apk",
+      "sha256": "8e48f0bbcf33021c67b04fa38addd3339ecd32b8ff7b59f59e4f07d55f96b10e"
+    },
+    "musl.apk": {
+      "source": "alpine/v3.23/main/aarch64/musl-dev-1.2.5-r24.apk",
+      "sha256": "8e3a2e5b78069ebd1307cb092972de2f95deb0b21b866a788d1ac7d6972db43e"
+    },
+    "x11pkg/brotli-libs.apk": {
+      "source": "alpine/v3.23/main/aarch64/brotli-libs-1.2.1-r0.apk",
+      "sha256": "bec9ee522095e9fd01113d8732119847944e3152f228034246a33e2ab82e4195"
+    },
+    "x11pkg/font-cursor-misc.apk": {
+      "source": "alpine/v3.23/main/aarch64/font-cursor-misc-1.0.4-r1.apk",
+      "sha256": "ca36db3a0d7078141242806531d9c2a98c4a38651a694d64c27428e44f3a314f"
+    },
+    "x11pkg/font-misc-misc.apk": {
+      "source": "alpine/v3.23/main/aarch64/font-misc-misc-1.1.3-r1.apk",
+      "sha256": "741f67779b7ebfe4eafd779debf263834285a34f8f4e50db0376a737a05aa7ed"
+    },
+    "x11pkg/freetype.apk": {
+      "source": "alpine/v3.23/main/aarch64/freetype-2.14.3-r0.apk",
+      "sha256": "b1012afa50bdebe872fab255b1c6db8c2c05b0dc4fc274c48d714e1887401b4e"
+    },
+    "x11pkg/gmp.apk": {
+      "source": "alpine/v3.23/main/aarch64/gmp-6.3.0-r4.apk",
+      "sha256": "dc1b69ae15ad58a9f933b750fd4463defc32f7467f1ce9b57d80f893a6635377"
+    },
+    "x11pkg/libbsd.apk": {
+      "source": "alpine/v3.23/main/aarch64/libbsd-0.12.2-r0.apk",
+      "sha256": "358715f27bfe492dcb11f3589c8f106c37071780f55adafc52b2c5cfd3771e4d"
+    },
+    "x11pkg/libbz2.apk": {
+      "source": "alpine/v3.23/main/aarch64/libbz2-1.0.8-r6.apk",
+      "sha256": "ccd478f4d5346a25911d4ee977690e2695e0ca3acf3e6b1a8c1300b2f4311e2f"
+    },
+    "x11pkg/libdrm.apk": {
+      "source": "alpine/v3.23/main/aarch64/libdrm-2.4.131-r0.apk",
+      "sha256": "74f98a36698cbeaa3220b92c37ebbe0d7df5295ae6a47fd53bda02bcc9dfb41d"
+    },
+    "x11pkg/libexpat.apk": {
+      "source": "alpine/v3.23/main/aarch64/libexpat-2.11.0-r0.apk",
+      "sha256": "9fedb90b0b9c206b0263fe3faa53860d02f2089d2edf5511406e281344d6780d"
+    },
+    "x11pkg/libfontenc.apk": {
+      "source": "alpine/v3.23/main/aarch64/libfontenc-1.1.10-r0.apk",
+      "sha256": "2d93824dd9c87ebd004af733934682e5da4a59c9b17d84f43be4bdfba9d87747"
+    },
+    "x11pkg/libmd.apk": {
+      "source": "alpine/v3.23/main/aarch64/libmd-1.1.0-r0.apk",
+      "sha256": "8818536cdc38dd3c252d6c6915f65ddd49390aa209cc7f70b87c446adedf820c"
+    },
+    "x11pkg/libpciaccess.apk": {
+      "source": "alpine/v3.23/main/aarch64/libpciaccess-0.18.1-r1.apk",
+      "sha256": "1272723b4ce086956b9e46a771440a372e722a9b2571a82fd82506c471afd595"
+    },
+    "x11pkg/libpng.apk": {
+      "source": "alpine/v3.23/main/aarch64/libpng-1.6.59-r0.apk",
+      "sha256": "087102199da459dd8985c118a67d6d6c463de6798f243424feb239d1087b1064"
+    },
+    "x11pkg/libx11.apk": {
+      "source": "alpine/v3.23/main/aarch64/libx11-1.8.12-r1.apk",
+      "sha256": "7f53f6f26293abac468b9563f2a90bc9a34306ec8a677af23d01d7455e3db943"
+    },
+    "x11pkg/libxau.apk": {
+      "source": "alpine/v3.23/main/aarch64/libxau-1.0.12-r0.apk",
+      "sha256": "ddfad479041b53e5f57a2fdfac12454993ae3937f6f893d67cd98cbd63abfcf0"
+    },
+    "x11pkg/libxcb.apk": {
+      "source": "alpine/v3.23/main/aarch64/libxcb-1.17.0-r1.apk",
+      "sha256": "8609cadcd7af03c1aade3663fdf3bbe27e4180fe0edbe98d3f12f0ae6e95aedc"
+    },
+    "x11pkg/libxdmcp.apk": {
+      "source": "alpine/v3.23/main/aarch64/libxdmcp-1.1.5-r1.apk",
+      "sha256": "f95a668a5b8888aadbee24e8ffb30f60e4d40cdf8ef61b35383e7ecf49182c66"
+    },
+    "x11pkg/libxext.apk": {
+      "source": "alpine/v3.23/main/aarch64/libxext-1.3.6-r2.apk",
+      "sha256": "bb7e84c1d38e5dcdfdb56e543394469f9c884cb13e09f5e07986863a9bea62e7"
+    },
+    "x11pkg/libxfixes.apk": {
+      "source": "alpine/v3.20/main/aarch64/libxfixes-6.0.1-r4.apk",
+      "sha256": "690b13eb456c3f785711e6e02197634a110758d88d3d6c1bc1a7a8953a6f05b8"
+    },
+    "x11pkg/libxfont2.apk": {
+      "source": "alpine/v3.23/community/aarch64/libxfont2-2.0.7-r0.apk",
+      "sha256": "503baf388cea0fa91b367bcbbf3b339b84424e454ca69b1dc09a8ac2d75d5c80"
+    },
+    "x11pkg/libxkbfile.apk": {
+      "source": "alpine/v3.23/main/aarch64/libxkbfile-1.1.3-r0.apk",
+      "sha256": "2d31c9cfb8eb6c06844d8ac6a1db4a7822e621af179e7fd56c178ca84e1f6be7"
+    },
+    "x11pkg/libxshmfence.apk": {
+      "source": "alpine/v3.23/main/aarch64/libxshmfence-1.3.3-r0.apk",
+      "sha256": "3c41aa160390902259cfcf6ec5c2d75386a391e2c04da5e6a02cdba06fc11468"
+    },
+    "x11pkg/libxtst.apk": {
+      "source": "alpine/v3.23/main/aarch64/libxtst-1.2.5-r0.apk",
+      "sha256": "8807c47cd9f977c785b7fb80783738f0eae202207e3acf5f96cadb6624669349"
+    },
+    "x11pkg/libxxf86vm.apk": {
+      "source": "alpine/v3.23/main/aarch64/libxxf86vm-1.1.7-r0.apk",
+      "sha256": "49b69116add68ceb8f50103eeaed9a38bc42892748e59fcfa19c10d0009b07ba"
+    },
+    "x11pkg/mesa-gl.apk": {
+      "source": "alpine/v3.20/main/aarch64/mesa-gl-24.0.9-r1.apk",
+      "sha256": "4d9d63501f1d74ba65d9ba6569980417b25f808794b3e1fc199c8d01fcc104b2"
+    },
+    "x11pkg/mesa-glapi.apk": {
+      "source": "alpine/v3.20/main/aarch64/mesa-glapi-24.0.9-r1.apk",
+      "sha256": "46caff3ba031d23ba96a959a300686b41daed1343c3ad794c31b5f6d2033df07"
+    },
+    "x11pkg/musl.apk": {
+      "source": "alpine/v3.23/main/aarch64/musl-1.2.5-r24.apk",
+      "sha256": "d7043c549029c98d438e9bc94213b006e5c88540eb58d1f5b0f0d1d56dbf9c98"
+    },
+    "x11pkg/nettle.apk": {
+      "source": "alpine/v3.23/main/aarch64/nettle-3.10.2-r0.apk",
+      "sha256": "12fc69994c1c4ee09df0ee436dab00094b2c436fcf2be434f9626c92ae136cab"
+    },
+    "x11pkg/pixman.apk": {
+      "source": "alpine/v3.23/main/aarch64/pixman-0.46.4-r0.apk",
+      "sha256": "a632fc8caa8ee72ef828a635888386100badf09a4d88b28dd644420764b845a5"
+    },
+    "x11pkg/xkbcomp.apk": {
+      "source": "alpine/v3.23/main/aarch64/xkbcomp-1.5.0-r0.apk",
+      "sha256": "d669a10986a60db956c2e0626abb96610464e84d8a266c8f1cb2279fb3796276"
+    },
+    "x11pkg/xkeyboard-config.apk": {
+      "source": "alpine/v3.23/main/aarch64/xkeyboard-config-2.46-r0.apk",
+      "sha256": "a2b701a8825f0b2d39b130649ba8c8e174e6db79b13738fe76af260d51097099"
+    },
+    "x11pkg/xorg-server-common.apk": {
+      "source": "alpine/v3.23/community/aarch64/xorg-server-common-21.1.23-r0.apk",
+      "sha256": "2addd8f3ed985bd7abc4dde360b82d17b281781f202229ba51fad23a25dbfe5c"
+    },
+    "x11pkg/xvfb.apk": {
+      "source": "alpine/v3.23/community/aarch64/xvfb-21.1.23-r0.apk",
+      "sha256": "da5b2be2936f29be035368e7c2dbcdc9f08474c6759ba72829bdeed64e44ad0b"
+    },
+    "x11pkg/zlib.apk": {
+      "source": "alpine/v3.23/main/aarch64/zlib-1.4-r0.apk",
+      "sha256": "c9bc3c75104ffba5785277b38eb83bf90ea83539e3bb26c617864fb78dcb4462"
+    },
+    "libx11-dev.apk": {
+      "source": "alpine/v3.23/main/aarch64/libx11-dev-1.8.12-r1.apk",
+      "sha256": "114785b13b6df10d7997e9e8e12bf95fd5f0e6644fd420fa84dcfc0956cdecb9"
+    },
+    "libxext-dev.apk": {
+      "source": "alpine/v3.23/main/aarch64/libxext-dev-1.3.6-r2.apk",
+      "sha256": "9b70dc8e575dbc28feed289a4336bc181cc7327886364aefe4bb3bb81a98c49b"
+    },
+    "libxfixes-dev.apk": {
+      "source": "alpine/v3.23/main/aarch64/libxfixes-dev-6.0.2-r0.apk",
+      "sha256": "d366cb86ce137f886e03f7a660aa5ef5c4b7f0b24cfc2a40df726c4047a17389"
+    },
+    "libxi-dev.apk": {
+      "source": "alpine/v3.23/main/aarch64/libxi-dev-1.8.2-r0.apk",
+      "sha256": "927f7bff732457f9c18cc8c4fc1087ef7e6442aad7fd97c51a0ed98e3570c061"
+    },
+    "libxtst-dev.apk": {
+      "source": "alpine/v3.23/main/aarch64/libxtst-dev-1.2.5-r0.apk",
+      "sha256": "948b769ba7049f128e80e86631704394aabec358747d6cfaeeea318d2dc23965"
+    },
+    "linux-headers.apk": {
+      "source": "alpine/v3.23/main/aarch64/linux-headers-6.16.12-r0.apk",
+      "sha256": "955f0df4b10c2bbeda03ba366bf4aef7d5113d35a943e355dc89e006d28b0d66"
+    },
+    "xorgproto.apk": {
+      "source": "alpine/v3.23/main/aarch64/xorgproto-2024.1-r0.apk",
+      "sha256": "8d53e4b89f3067a4d24f7645127b100a4d46a567eccb82428fe5256c17316b0d"
+    }
+  }
+}

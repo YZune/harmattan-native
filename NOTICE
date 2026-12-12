@@ -1,0 +1,32 @@
+Harmattan Native
+
+Copyright holders retain ownership of their respective work.
+Project additions without a more specific notice: Copyright (C) 2026 YZune
+and contributors, GPL-2.0-or-later. LICENSE contains the GNU GPL version 2
+text. File-specific terms take precedence. The panel adaptation scripts
+and panel-state kernel module are GPL-2.0-only.
+
+The OnePlus 6T sources started as a local experiment in ports/fajita.
+The following shared material was imported from Harmattan QEMU
+https://github.com/YZune/harmattan-qemu/tree/b9a2aa33c665e4fc5faecea94f6943a8e4a61769
+under GPL-2.0-or-later.
+- common/armel/start-armel-libc.S and common/armel/keyboard-notes-read.c
+  are from scripts/harmattan-qemu/.
+- ports/fajita/original_media.py adapts the verification and extraction
+  routines in scripts/prepare-guest.py. The historical Nokia chunk and
+  sparse format description by ali1234 is credited there.
+- docs/guest-media.json retains just the original media and filesystem
+  checks from the file of the same name.
+
+The Linux panel source and kernel archive are separate inputs. Preserve
+the respective upstream copyright and license notices when using them.
+Firmware, SDK installers, system images, fonts, application packages,
+personal data and device credentials are excluded from the Git sources.
+The project license does not grant rights to redistribute those materials.
+Nokia and OnePlus names and trademarks belong to their respective owners.
+
+中文说明
+各权利人保留各自作品的权利。无更具体声明的新增内容采用 GPL-2.0-or-later。
+面板适配脚本和 panel-state 内核模块采用 GPL-2.0-only。上游文件保留原许可。
+原始固件、SDK、系统镜像、字体、应用包、个人数据和设备凭据均不纳入源码仓库。
+项目许可不授予这些材料的再分发权。

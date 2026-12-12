@@ -1,0 +1,688 @@
+"""Private data and a handset are unnecessary for these tests."""
+import gzip
+import json
+from pathlib import Path
+import struct
+import subprocess
+import sys
+import tempfile
+import unittest
+import zlib
+
+SRC = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(SRC))
+
+import build
+import clock_image
+import collect_packages
+import image
+import packages
+import receiver
+import rootfs
+import sdk_headers
+import verify
+
+
+class SourceOnly(unittest.TestCase):
+    def test_compare_retail_rejects_invalid_source_and_changed_extraction(self):
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as tmp:
+            raw = Path(tmp)/'test.ext4'
+            raw.write_bytes(b'wrong')
+            digest = json.loads((SRC/'inputs.json').read_bytes())['retail_rootfs']
+            record = dict(source='/usr/bin/app',sha256=image.sha(b'ok'))
+            meta = dict(retail_sha256=digest,sources={'bin/app':record},
+                        entries={'bin/app':dict(sha256=record['sha256'],size=2)})
+            with self.assertRaisesRegex(ValueError, 'wrong original'):
+                verify.compare_retail(meta, raw)
+            real_digest = image.file_sha
+            def readable(p):
+                return digest if p == raw.resolve() else real_digest(p)
+            def extract(*args,**kw):
+                self.assertEqual(kw['input'],b'dump "/usr/bin/app" 0\n')
+                (Path(kw['cwd'])/'0').write_bytes(b'ok')
+            with patch.object(image,'file_sha',side_effect=readable), \
+                 patch.object(verify.subprocess,'run',side_effect=extract):
+                self.assertEqual(verify.compare_retail(meta, raw),1)
+                meta['entries']['bin/app']['size'] = 1
+                with self.assertRaisesRegex(ValueError, 'factory contents'):
+                    verify.compare_retail(meta,raw)
+                for path in ('../bad','/../bad','/a/b\ncmd','/usr/"bin"'):
+                    record['source'] = path
+                    with self.assertRaisesRegex(ValueError,'invalid original'):
+                        verify.compare_retail(meta,raw)
+
+    def test_offline_collection(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            source = base/'downloads'
+            source.mkdir()
+            out = base/'cache'
+            name, origin = 'sub/example.apk', 'alpine/v1/main/aarch64/real-1.apk'
+            table = {name: {'source': origin, 'sha256': image.sha(b'abc')}}
+            with self.assertRaisesRegex(ValueError, 'missing'):
+                collect_packages.collect(table, source, out)
+            flat = source/Path(origin).name
+            flat.write_bytes(b'wrong')
+            with self.assertRaisesRegex(ValueError, 'wrong SHA-256'):
+                collect_packages.collect(table, source, out)
+            self.assertFalse(out.exists())
+            flat.write_bytes(b'abc')
+            self.assertEqual(collect_packages.collect(table, source, out), 1)
+            flat.write_bytes(b'changed')
+            self.assertEqual((out/name).read_bytes(), b'abc')
+            with self.assertRaisesRegex(ValueError, 'fresh directory'):
+                collect_packages.collect(table, source, out)
+            with self.assertRaisesRegex(ValueError, 'invalid package'):
+                collect_packages.collect({'../bad.apk':table[name]}, source, base/'unsafe')
+            self.assertFalse((base/'unsafe').exists())
+
+    def test_sdk_rejects_wrong_installer_without_launching_tools(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            wrong = folder/'sdk.exe'
+            wrong.write_bytes(b'unrecognized')
+            with self.assertRaisesRegex(ValueError, 'Wrong size'):
+                sdk_headers.restore(wrong, folder/'new', 'absent-bsdtar')
+            self.assertFalse((folder/'new').exists())
+            with self.assertRaisesRegex(ValueError, 'fresh directory'):
+                sdk_headers.restore(wrong, folder, 'absent-bsdtar')
+
+    def test_header_subset_and_link_safety(self):
+        import io
+        import tarfile
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            archive = folder/'input.tar.gz'
+            def make(alias='4.4', extra=None):
+                with tarfile.open(archive, 'w:gz') as tar:
+                    for name in ['usr/include/c++/4.4/vector', 'usr/include/qt4/QtCore/qglobal.h',
+                                 'usr/include/qt4/phonon/Phonon', 'usr/bin/unwanted']:
+                        info = tarfile.TarInfo('./'+name)
+                        info.size = 3
+                        tar.addfile(info, io.BytesIO(b'abc'))
+                    info = tarfile.TarInfo('./usr/include/c++/4.4.1')
+                    info.type = tarfile.SYMTYPE
+                    info.linkname = alias
+                    tar.addfile(info)
+                    if extra:
+                        info = tarfile.TarInfo('./usr/include/'+extra)
+                        info.type = tarfile.SYMTYPE
+                        info.linkname = '/tmp'
+                        tar.addfile(info)
+            make()
+            out = folder/'headers'
+            digests = {'c++/4.4.1/vector': image.sha(b'abc')}
+            self.assertEqual(sdk_headers.copy_headers(archive, out, digests), 2)
+            self.assertEqual((out/'usr/include/c++/4.4.1/vector').read_bytes(), b'abc')
+            self.assertFalse((out/'usr/bin').exists())
+            self.assertFalse((out/'usr/include/qt4/phonon').exists())
+            with self.assertRaisesRegex(ValueError, 'wrong SDK header'):
+                sdk_headers.copy_headers(archive, folder/'tampered', {'c++/4.4/vector':'0'*64})
+            for idx, (alias, extra) in enumerate((('/tmp', None), ('4.4','sys/fake.h'),
+                                                  ('4.4','sys/../../../bad'))):
+                make(alias, extra)
+                with self.assertRaises(ValueError):
+                    sdk_headers.copy_headers(archive, folder/str(idx), digests)
+            self.assertFalse((folder/'bad').is_symlink())
+
+    def test_reject_wrong_firmware_before_output(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            wrong = folder/'wrong'
+            wrong.write_bytes(b'unrecognized')
+            with self.assertRaisesRegex(ValueError,'Wrong size'):
+                rootfs.restore(wrong,folder/'absent-library',folder/'new')
+            self.assertFalse((folder/'new').exists())
+            with self.assertRaisesRegex(ValueError,'fresh directory'):
+                rootfs.restore(wrong,folder/'absent-library',folder)
+            self.assertEqual(wrong.read_bytes(),b'unrecognized')
+
+    def test_session_owns_both_notes_names(self):
+        from xml.etree import ElementTree
+        bus = ElementTree.parse(SRC/'session.conf')
+        names = {e.get('own') for e in bus.findall('./policy/allow') if e.get('own')}
+        self.assertTrue({'com.nokia.notes', 'com.nokia.Notes', 'com.nokia.calc',
+                         'com.nokia.calendar', 'com.nokia.Calendar', 'com.nokia.clock',
+                         'com.nokia.Calendar.Splashless', 'com.nokia.Calendar.Backup',
+                         'com.nokia.clock.Backup',
+                         'org.maliit.server', 'com.nokia.MServiceFw'} <= names)
+        self.assertNotIn('*', names)
+        self.assertEqual([e.text for e in bus.findall('./listen')], ['unix:path=/tmp/bus'])
+
+    def test_local_c(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for unit in ('touch','contacts','invoker','battery','heartbeat','display','recovery',
+                         'ams641rw'):
+                exe = Path(tmp)/unit
+                subprocess.run(['cc','-std=c11','-O2','-Wall','-Wextra','-Werror',
+                                SRC/'tests'/(unit+'.c'),'-o',exe], check=True)
+                subprocess.run([exe], check=True)
+
+    def test_safe_input_lock(self):
+        lock = json.loads((SRC/'inputs.json').read_bytes())
+        self.assertRegex(lock['retail_rootfs'], '^[a-f0-9]{64}$')
+        self.assertTrue({'kernel.apk','musl.apk','x11pkg/xvfb.apk'} <= lock['packages'].keys())
+        for name, meta in lock['packages'].items():
+            self.assertTrue(image.valid_name(name))
+            self.assertTrue(image.valid_name(meta['source']))
+            self.assertRegex(meta['sha256'], '^[a-f0-9]{64}$')
+        with tempfile.TemporaryDirectory() as tmp:
+            f = Path(tmp)/'kernel.apk'
+            f.write_bytes(b'wrong')
+            with self.assertRaisesRegex(ValueError, 'checksum'):
+                packages.payload(f,lock['packages']['kernel.apk'])
+
+    def test_pinned_kernel(self):
+        t = image.Tree()
+        lock = {'vmlinuz':image.sha(b'kernel'), 'dtb':image.sha(b'dtb'),
+                'modules':{'driver.ko':image.sha(b'driver')}}
+        with self.assertRaisesRegex(ValueError, 'unexpected modules'):
+            packages.verify_payload(t, lock, b'kernel', b'dtb', False)
+        t.file('driver.ko', b'driver')
+        packages.verify_payload(t, lock, b'kernel', b'dtb', False)
+        for k, d, power in ((b'kernel',b'dtb',True), (b'bad',b'dtb',False), (b'kernel',b'bad',False)):
+            with self.assertRaises(ValueError):
+                packages.verify_payload(t, lock, k, d, power)
+        t.rows['driver.ko'] = image.Entry(0o100600,b'changed')
+        with self.assertRaisesRegex(ValueError, 'changed kernel module'):
+            packages.verify_payload(t, lock, b'kernel', b'dtb', False)
+        t.file('other.ko', b'other')
+        with self.assertRaisesRegex(ValueError, 'unexpected modules'):
+            packages.verify_payload(t, lock, b'kernel', b'dtb', False)
+
+    def test_archive_paths_and_aliases(self):
+        t = image.Tree()
+        for name in ('', '../init', 'bin/../init', 'x//y', '/dev/sda', 'bad\0name',
+                     'ignored\nnext', 'bad/', 'TRAILER!!!', 'lib/./a'):
+            with self.assertRaises(ValueError):
+                t.file(name, b'')
+        t.file('bin/app', b'sample', 0o755)
+        t.link('bin/alias','/bin/app')
+        self.assertEqual(t.resolve('bin/alias'), b'sample')
+        with self.assertRaises(ValueError):
+            t.file('bin/app', b'changed')
+        with self.assertRaises(ValueError):
+            t.file('bin/alias/child', b'')
+        with self.assertRaises(ValueError):
+            t.link('symbol','/../host')
+        archive = t.pack()
+        self.assertEqual(t.rows, image.unpack(archive))
+        for bad in (archive[:-501], archive[:-1]+b'1', archive.replace(b'bin/app',b'../init'),
+                    archive.replace(b'070701',b'0707010',1),archive.replace(b'bin/app',b'bin/../')):
+            with self.assertRaises(ValueError):
+                image.unpack(bad)
+        t.link('circle','/circle')
+        with self.assertRaises(ValueError):
+            t.pack()
+
+    def test_mode_separation(self):
+        rid = 'HT60000000000'
+        usb = 'HT6FEED000111'
+        t = image.Tree()
+        t.file('init',rid.encode()+b' --interactive')
+        t.file('bin/xbridge',b'local only')
+        build.verify_mode(t,rid,None,False)
+        with self.assertRaises(ValueError):
+            build.verify_mode(t,rid,usb,False)
+        with self.assertRaises(ValueError):
+            build.verify_mode(t,rid,None,True)
+        t.rows['bin/xbridge'] = image.Entry(0o100755,b'REPLAY')
+        with self.assertRaises(ValueError):
+            build.verify_mode(t,rid,None,False)
+
+    def test_panel_status_is_interactive_without_capture_or_replay(self):
+        rid, usb = 'HT60000000000', 'HT60123456789'
+        init = (rid+' '+usb+' --interactive usb_gadget PANEL_REPORT phase=').encode()
+        t = image.Tree()
+        t.file('init', init)
+        t.file('bin/xbridge', b'PRESENT updates=')
+        build.verify_mode(t,rid,usb,False,True)
+        for device,panel in ((None,True), (usb,False), (None,False), (rid+'F',True)):
+            with self.assertRaises(ValueError):
+                build.verify_mode(t,rid,device,False,panel)
+        for key,extra in [('init', b'--automatic'), ('init', b'---PNG '),
+                          ('init', b'/tmp/screen'), ('bin/xbridge', b'/tmp/screen'),
+                          ('bin/xbridge', b'REPLAY')]:
+            original = t.rows[key]
+            t.rows[key] = image.Entry(0o100755,original.data+extra)
+            with self.assertRaises(ValueError):
+                build.verify_mode(t,rid,usb,False,True)
+            t.rows[key] = original
+        t.file('bin/notes-read',b'not allowed')
+        with self.assertRaises(ValueError):
+            build.verify_mode(t,rid,usb,False,True)
+
+    def test_display_recovery_requires_brightness_repaint_and_complete_cycles(self):
+        start = ('WAKE_KEY available=1\nPRESENT updates=1 contacts=0\n'
+                 'BRIGHTNESS phase=first target=480 status=0 age=370\n'
+                 'REFRESH phase=first updates=2 content=0\n'
+                 'BRIGHTNESS phase=settled target=512 status=0 age=1950\n'
+                 'REFRESH phase=settled updates=5 content=1\n')
+        def wake(k,age,frame):
+            return (f'WAKE_REQUEST n={k} age={age}\n'
+                    'DISPLAY_REWAKE down=0 off=1 up=0 on=1 elapsed=1310\n'
+                    f'BRIGHTNESS phase=manual target=512 status=0 age={age+1315}\n'
+                    f'REFRESH phase=manual updates={frame} content=1\n')
+        end = 'END status=0 updates=60 touch=0 swipes=0 cancelled=0 errors=0\n'
+        for total in range(5):
+            record = start+''.join(wake(i, i*7000, i*10) for i in range(1,total+1))+end
+            if total < 4:
+                self.assertEqual(verify.check_recovery(record,60),total)
+            else:
+                with self.assertRaises(ValueError):
+                    verify.check_recovery(record,60)
+        record = start+wake(1,7000,8)+wake(2,14000,10)+end
+        for bad in (('available=1','available=0'),('target=480','target=0'),
+                    ('age=370','age=100'),('age=1950','age=1750'),('status=0 age','status=5 age'),
+                    ('content=1','content=0'),('off=1','off=0'),('on=1','on=0'),('up=0','up=1'),
+                    ('n=2','n=4'),('age=14000','age=8400'),('elapsed=1310','elapsed=60'),
+                    ('updates=10','updates=8'),('updates=10','updates=77'),('WAKE_REQUEST','OMIT'),
+                    ('DISPLAY_REWAKE','DISPLAY_CYCLE'),('REFRESH phase=manual','MISSING'),
+                    ('END ', 'WAKE_KEY lost\nEND ')):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                verify.check_recovery(record.replace(*bad),60)
+
+    def test_recommit_preserves_power_and_requires_both_repaints(self):
+        record = ('WAKE_KEY available=1\nPRESENT updates=1 contacts=0\n'
+                  'BRIGHTNESS phase=first target=480 status=0 age=370\n'
+                  'REFRESH phase=first updates=2 content=0\n'
+                  'BRIGHTNESS phase=settled target=512 status=0 age=1950\n'
+                  'REFRESH phase=settled updates=5 content=1\n'
+                  'WAKE_REQUEST n=1 age=3070\nDISPLAY_COMMIT status=0 age=3090\n'
+                  'BRIGHTNESS phase=manual target=480 status=0 age=3093\n'
+                  'REFRESH phase=manual updates=8 content=1\n'
+                  'BRIGHTNESS phase=restored target=512 status=0 age=3543\n'
+                  'REFRESH phase=restored updates=9 content=1\n'
+                  'END status=0 updates=12 touch=0 swipes=0 cancelled=0 errors=0\n')
+        self.assertEqual(verify.check_recovery(record,12,recommit=True),1)
+        with self.assertRaises(ValueError):
+            verify.check_recovery(record,12)
+        for bad in (('DISPLAY_COMMIT','DISPLAY_REWAKE'),('COMMIT status=0','COMMIT status=5'),
+                    ('age=3090','age=3069'),('age=3543','age=3542'),
+                    ('restored target=512','restored target=480'),('updates=9','updates=8'),
+                    ('REFRESH phase=restored','DISPLAY_REWAKE down=0 off=1 up=0 on=1 elapsed=995\n'
+                                              'REFRESH phase=restored')):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                verify.check_recovery(record.replace(*bad),12,recommit=True)
+
+    def test_panel_cycle_needs_both_transitions_before_ui(self):
+        prefix='fb0=1080,2340\ndisplay=msmdrmfb\n'
+        cycle='DISPLAY_CYCLE down=0 off=1 up=0 on=1 elapsed=995\n'
+        suffix='DEVICES_SAMPLED\nDISPLAY stride=4352 view=1080x1922 y=209\n'
+        verify.check_display_cycle(prefix+cycle+suffix)
+        for bad in ('', cycle*2, cycle.replace('off=1','off=0'), cycle.replace('on=1','on=0'),
+                    cycle.replace('down=0','down=22'), cycle.replace('up=0','up=6'),
+                    cycle.replace('995','9'), 'DISPLAY_SYS card0-DSI-1/dpms=On\n'):
+            with self.assertRaises(ValueError):
+                verify.check_display_cycle(prefix+bad+suffix)
+        with self.assertRaises(ValueError):
+            verify.check_display_cycle(prefix+suffix+cycle)
+
+    def test_monitored_power_is_opt_in(self):
+        usb = 'HT6FEED000111'
+        self.assertEqual(build.power_flags(None, False, False, 9), [])
+        self.assertIn('-DCHARGE_TARGET=20', build.power_flags(usb, True, True, 20))
+        for opts in ((None, True, True, 20), (None, True, False, 9), (usb, False, True, 9),
+                     (usb, True, False, 20), (usb, True, True, 8), (usb, True, True, 41),
+                     (usb, True, True, 9.5)):
+            with self.assertRaises(ValueError):
+                build.power_flags(*opts)
+
+    def test_compiler_input_ids(self):
+        for token in ('HT6abcdef8912','HT6123','HT6F123400000 ','hello', 'HT6A0000000"0'):
+            with self.assertRaises(build.argparse.ArgumentTypeError):
+                build.checked_id(token)
+        self.assertEqual(build.checked_id('HT63BCDEF0001'),'HT63BCDEF0001')
+
+    def test_clock_header_only(self):
+        raw = (image.MAGIC.ljust(64, b'\0') + image.CMDLINE.ljust(512, b'\0')
+               + b'\xaa' * image.PAGE)
+        live = clock_image.stamp(raw, 1797033600)
+        self.assertEqual(len(raw), len(live))
+        self.assertEqual(live[:64]+live[576:], raw[:64]+raw[576:])
+        self.assertEqual(live[64:576].rstrip(b'\0'), image.CMDLINE+b' HARMATTAN_UTC=1797033600')
+        for blob, utc in ((raw, 0), (raw, 2147483648), (live, 1797033600),
+                          (raw, '1234567890'), (raw[1:], 1797033600)):
+            with self.assertRaises(ValueError):
+                clock_image.stamp(blob, utc)
+
+    def test_boot_geometry(self):
+        t = image.Tree()
+        t.file('init',b'entry',0o755)
+        # Minimal DT fixture, independent of any real phone or firmware.
+        fields = {'model':b'OnePlus 6T\0','compatible':b'oneplus,fajita\0',
+                  'qcom,board-id':struct.pack('>4I',8,0,18801,41)}
+        names, props = b'', struct.pack('>II',1,0)
+        for name, value in fields.items():
+            props += struct.pack('>III',3,len(value),len(names))+image.padded(value,4)
+            names += name.encode()+b'\0'
+        props += struct.pack('>II',2,9)
+        dtb = struct.pack('>IIII',0xd00dfeed,16+len(props)+len(names),16,16+len(props))+props+names
+        k = gzip.compress(bytes(56)+b'ARMd'+bytes(128))
+        out = image.build(t,k,dtb)
+        image.verify(out,k+dtb,t)
+        packed = image.build(t,k,dtb,'xz')
+        self.assertNotEqual(out, packed)
+        image.verify(packed,k+dtb,t)
+        size = struct.unpack_from('<I', packed, 16)[0]
+        stream = packed[8192:8192+size]
+        self.assertEqual(image.decompress_ramdisk(stream, 'xz'), t.pack())
+        for bad in [stream[:-1], stream+b'x', stream*2]:
+            with self.assertRaises(ValueError):
+                image.decompress_ramdisk(bad, 'xz')
+        with self.assertRaises(ValueError):
+            image.decompress_ramdisk(stream, 'gzip')
+        with self.assertRaises(ValueError):
+            image.build(t,k,dtb,'zstd')
+        gz = gzip.compress(t.pack(), mtime=0)
+        self.assertEqual(image.decompress_ramdisk(gz), t.pack())
+        for bad in (gz+b'0', gz[:-1], gz+gz, b'\x28\xb5\x2f\xfd'):
+            with self.assertRaises(ValueError):
+                image.decompress_ramdisk(bad)
+        with self.assertRaises(ValueError):
+            image.build(t,k,dtb,'unknown')
+        for where in (0,12,16,36,64,577,1012,4096,8202,len(out)-1):
+            b=bytearray(out)
+            b[where]^=1
+            with self.assertRaises(ValueError):
+                image.verify(bytes(b),k+dtb,t)
+        for wrong in (dtb.replace(b'6T',b'6X'),dtb.replace(b'fajita',b'xxxxxx'), dtb[:-1]):
+            with self.assertRaises(ValueError):
+                image.build(t,k,wrong)
+
+
+def chunk(kind,payload):
+    return (struct.pack('>I',len(payload))+kind+payload
+            +struct.pack('>I',zlib.crc32(kind+payload)))
+
+
+def packet(raw):
+    return (b'\x89PNG\r\n\x1a\n'+chunk(b'IHDR',struct.pack('>IIBBBBB',1080,2340,8,2,0,0,0))
+            +chunk(b'IDAT',zlib.compress(raw,1))+chunk(b'IEND',b''))
+
+
+class Transport(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.raw = bytes(3241*209)+(b'\0'+b'\x29\x55\xb3'*1080)*1922+bytes(3241*209)
+        cls.data = packet(cls.raw)
+
+    def test_inverse_and_bad_png(self):
+        self.assertEqual(verify.reverse_rgb(self.data), b'\x29\x55\xb3'*480*854)
+        for bad in (b'',self.data[:40],self.data[:-1],self.data+b'1',self.data[:40]+b'X'+self.data[41:],
+                    packet(self.raw[:-1]),packet(self.raw+b'X'),packet(b'1'+self.raw[1:])):
+            with self.assertRaises((ValueError,zlib.error)):
+                receiver.decode(bad)
+        for offset in (12, 209*3241+1, 210*3241+9):
+            b=bytearray(self.raw)
+            b[offset]^=1
+            with self.assertRaises(ValueError):
+                verify.reverse_rgb(packet(b))
+
+    def test_segmented_and_stale(self):
+        rid='HT6CC00114455'
+        with tempfile.TemporaryDirectory() as tmp:
+            c=receiver.Capture(rid,Path(tmp))
+            msg=c.begin+c.head+b'OK\n'+c.end
+            png=f'---PNG {rid} 12 {len(self.data)}---\n'.encode()+self.data
+            data=msg.replace(rid.encode(),b'HT60011223344')+msg+png
+            for offset in range(0,len(data),17):
+                c.add(data[offset:offset+17])
+            self.assertEqual(c.report,c.head+b'OK\n')
+            self.assertEqual(c.files,{12:image.sha(self.data)})
+            with self.assertRaises(ValueError):
+                c.add(png)
+            with self.assertRaises(ValueError):
+                c.add(msg.replace(b'OK',b'!'))
+
+    def test_panel_receiver_refuses_screenshots(self):
+        rid = 'HT6CC00114455'
+        with tempfile.TemporaryDirectory() as tmp:
+            c = receiver.Capture(rid,Path(tmp),panel=True)
+            c.add(c.begin+c.head+b'STATUS\n'+c.end)
+            self.assertEqual(c.report,c.head+b'STATUS\n')
+            with self.assertRaisesRegex(ValueError,'image in panel status'):
+                c.add(f'---PNG {rid} 0 {len(self.data)}---\n'.encode()+self.data)
+            self.assertEqual(list(Path(tmp).iterdir()),[])
+
+    def test_panel_receiver_rejects_a_reused_image_with_an_old_clock(self):
+        rid = 'HT6FF00112233'
+        with tempfile.TemporaryDirectory() as tmp:
+            lines = []
+            c = receiver.Capture(rid,Path(tmp),panel=True,expected_utc=1800000000,
+                                 progress=lines.append)
+            msg=c.begin+c.head+b'CLOCK source=host sample=1800000000 realtime=1800000000\n'+c.end
+            with self.assertRaisesRegex(ValueError,'boot time'):
+                c.add(msg.replace(b'1800000000',b'1799999999'))
+            self.assertEqual(lines,[])
+            for i in range(0,len(msg),3):
+                c.add(msg[i:i+3])
+            c.add(msg)
+            self.assertEqual(len(lines),2)
+            self.assertIn('sample=1800000000',lines[1])
+
+    def test_panel_reports_verify_driver_and_touch_separately_from_visibility(self):
+        meta = dict(run_id='HT60000000123',mode='panel',display_cycle=True)
+        sample = ('POWER bq27411-0 capacity=20 voltage_uV=3870000 current_uA=11000 '
+                  'temp_dC=230 status=Charging\n')
+        record = ('HARMATTAN-RAM '+meta['run_id']+'\n'
+                  'OnePlus 6T | Linux 6.16.7-sdm845 aarch64 | page=4096\n'
+                  'CORE=PASS\nSESSION_BUS=PASS\n'+sample+
+                  'fb0=1080,2340\ndisplay=msmdrmfb\nPANEL_REPORT phase=boot uptime=7000\n'
+                  'First prepare!\nDISPLAY_CYCLE down=0 off=1 up=0 on=1 elapsed=980\n'
+                  'DEVICES_SAMPLED\nINPUT Synaptics S3706B\nDISPLAY stride=4352 view=1080x1922 y=209\n'
+                  'PRESENT updates=1 contacts=0\nPANEL_REPORT phase=home uptime=17000\n'
+                  'DISPLAY_SYS card0-DSI-1/enabled=enabled\nDISPLAY_SYS card0-DSI-1/status=connected\n'
+                  'DISPLAY_SYS card0-DSI-1/dpms=On\nDISPLAY_SYS card0-DSI-1/modes=1080x2340\n'
+                  'DISPLAY_SYS ae94000.dsi.0/actual_brightness=512\nDISPLAY_SYS ae94000.dsi.0/bl_power=0\n'
+                  'DRM0 active=1\nFirst prepare!\nsamsung_s6e3fc2x01_disable\n'
+                  'samsung_s6e3fc2x01_prepare\nDISPLAY_KERNEL [drm] *ERROR* test\n'
+                  'CONTACT count=1 ready=1\nEND status=0 updates=30 touch=1 swipes=1 cancelled=0 errors=0\n'
+                  'EXIT bridge=0\n'+sample+'VIEWER_EXIT=finished\n')
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            (out/'frames.json').write_text('{}\n')
+            log = out/'report.txt'
+            log.write_text(record)
+            self.assertEqual(verify.check_panel(meta,out),dict(updates=30,contacts=1,swipes=1,
+                                                              kernel_errors=['*ERROR* test']))
+            for bad in (('disable\n','unconfirmed\n'), ('dpms=On','dpms=Off'),
+                        ('active=1','active=0'), ('brightness=512','brightness=0'),
+                        ('touch=1','touch=11'), ('status=0','status=7'), ('off=1','off=0'),
+                        ('HT60000000123','HT60000000456'), ('PRESENT ','REPLAY ')):
+                with self.subTest(bad=bad):
+                    log.write_text(record.replace(*bad))
+                    with self.assertRaises(ValueError):
+                        verify.check_panel(meta,out)
+            log.write_text(record)
+            (out/'frame-00.png').touch()
+            with self.assertRaisesRegex(ValueError,'screenshots'):
+                verify.check_panel(meta,out)
+
+    def test_extended_captures_cross_the_c_python_boundary(self):
+        rid = 'HT6BEAF100010'
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            exe = folder/'capture'
+            subprocess.run(['cc','-std=c11','-Wall','-Wextra','-Werror','-O2',
+                            SRC/'tests'/'capture.c','-lz','-o',exe], check=True)
+            limits = subprocess.check_output([exe], cwd=folder, text=True).split()
+            self.assertEqual(list(map(int,limits)),[receiver.FRAME_COUNT_LIMIT,
+                                                     receiver.FRAME_BYTES_LIMIT])
+            c = receiver.Capture(rid,folder)
+            def put(index, png):
+                c.add(f'---PNG {rid} {index} {len(png)}---\n'.encode()+png)
+            for index in (0,24,receiver.FRAME_COUNT_LIMIT-1):
+                put(index,(folder/f'screen{index}').read_bytes())
+                received = (folder/f'frame-{index:02}.png').read_bytes()
+                self.assertEqual(receiver.decode(received),self.raw)
+            with self.assertRaises(ValueError):
+                put(receiver.FRAME_COUNT_LIMIT,self.data)
+
+    def test_interface_selection(self):
+        body = ('+-o USB\n  "USB Product Name" = "Fajita Harmattan RAM"\n  '
+                '"USB Serial Number" = "HT60000112233"\n  "idVendor" = 7531\n'
+                '  "idProduct" = 260\n +-o CDC\n  "IOCalloutDevice" = "/dev/cu.usbmodem6"\n')
+        self.assertEqual(list(receiver.ports(body,'HT60000112233')),['/dev/cu.usbmodem6'])
+        self.assertFalse(list(receiver.ports(body,'HT61000112233')))
+        for value in ('7531','260','Fajita','/dev/cu.usbmodem'):
+            self.assertFalse(list(receiver.ports(body.replace(value,'other'),'HT60000112233')))
+
+    def test_power_stop_is_not_gui_success(self):
+        with self.assertRaises(ValueError):
+            verify.check_run({'keyboard':True}, 'CORE=PASS\nSESSION_BUS=PASS\nEarly return: power guard\n', {})
+
+    def test_low_or_missing_samples_are_rejected(self):
+        meta = dict(wait_on_usb=True, kernel_power=True, charge_to=20)
+        power = 'POWER bq27411-0 capacity={} voltage_uV=4000000 current_uA=1200000 temp_dC=270 status=Charging\n'
+        text = (power.format(8)+'SUPPLY pmi8998-charger online=1 status=Charging health=Good x\n'
+                'IDLE exit elapsed=720 permit=1\nSESSION_BUS=PASS\n'+power.format(20)+power.format(20))
+        verify.check_power(meta, text)
+        for before, after in [('online=1','online=0'),('permit=1','permit=0'),
+                              ('capacity=20','capacity=19'),('temp_dC=270','temp_dC=420'),
+                              ('current_uA=1200000','current_uA=-65000')]:
+            with self.assertRaises(ValueError):
+                verify.check_power(meta,text.replace(before,after))
+        with self.assertRaises(ValueError):
+            verify.check_power(meta,text[:-len(power.format(20))])
+
+    def test_process_identity(self):
+        meta = dict(process_owners=True, keyboard=True)
+        rows = [('Calc','calc','libmeegotouchcore'), ('Notes','notes','libminputcontext'),
+                ('Home','meegotouchhome','libmeegotouchhome'),
+                ('IME','meego-im-uiserver','libmeego-keyboard')]
+        text = ''.join(f'PROCESS {k} /usr/bin/{app} pid={i} QtGui=1 {lib}=1 emulation=0\n'
+                       f'OWNER {k} pid={i} uid=1000 gid=1000\n'
+                       for i,(k,app,lib) in enumerate(rows,100))
+        verify.check_processes(meta,text)
+        for before, after in [('pid=100','pid=101'),('uid=1000','uid=0'),('libminputcontext=1','libminputcontext=0'),
+                              ('emulation=0','emulation=1'),('QtGui=1','QtGui=0'),('/usr/bin/notes','/usr/bin/notnotes')]:
+            with self.assertRaises(ValueError):
+                verify.check_processes(meta,text.replace(before,after))
+
+    def test_keyboard_needs_focused_editor_visible_keys_and_real_targets(self):
+        frames = {'editor':dict(window='aa', keys_dark=24000, keys_light=1000)}
+        text = ('FRAME 7 editor role=notes id=aa fnv=0aa0a0a0\nEDITOR keyboard=bb\n'
+                'IME_FOCUS active=aa children=0\nIME_REGION 0 536 480 318\n'
+                'REPLAY onscreen P o r t\n')
+        text += ''.join(f'REPLAY tap {x} 580\nTAP_TARGET bb mask=100 keyboard=bb\n'
+                        for x in (456,408,168,216))
+        text += 'FRAME 8 typed role=notes id=aa fnv=21212323\n'
+        verify.check_typed(text,frames)
+        for before,after in (('active=aa','active=bb'),('TARGET bb','TARGET aa'),
+                             ('456 580','216 580'),('onscreen','undrawn probe'),
+                             ('mask=100','mask=0'),('536 480','0 480')):
+            with self.assertRaises(ValueError):
+                verify.check_typed(text.replace(before,after,1),frames)
+        frames['editor']['keys_dark'] = 0
+        with self.assertRaises(ValueError):
+            verify.check_typed(text,frames)
+
+    def test_pinyin_requires_glyphs_regions_owner_and_every_tap(self):
+        text = ('[OK] Set Chinese rc=0\n[OK] GConf locale rc=0\nzh\n'
+                '[OK] GConf dates rc=0\nzh_CN\n[OK] Dual layout rc=0\n[OK] GConf Pinyin rc=0\n'
+                '[libmeego-keyboard.so,en_gb.xml,libmeego-keyboard.so,zh_cn_pinyin.xml]\n'
+                'PROCESS IME /usr/bin/meego-im-uiserver pid=209 QtGui=1\n'
+                'PROCESS Pinyin /usr/bin/meego-im-uiserver pid=209 QtGui=1 libmeegosogou=1 emulation=0\n'
+                'OWNER Pinyin pid=209 uid=1000 gid=1000\n'
+                '[OK] Current layout rc=0\n[libmeego-keyboard.so,zh_cn_pinyin.xml]\n'
+                'LAYER keyboard aa over notes\nEDITOR keyboard=aa\nIME_REGION 0 536 480 318\n'
+                'WITHDRAW id=aa keyboard=1\nLAYER keyboard aa over notes\n'
+                'IME_REGION 0 536 480 318\nLAYOUT swipe keyboard=aa\nIME_REGION 0 471 480 383\n'
+                'REPLAY pinyin n i h a o\n')
+        for x,y in [(336,736),(360,580),(288,654),(48,654),(408,580),(46,507)]:
+            if y == 507:
+                text += 'IME_REGION 0 471 480 383\n'
+            text += f'REPLAY tap {x} {y}\nTAP_TARGET aa mask=100 keyboard=aa\n'
+        text += 'FRAME 28 committed role=notes id=bb\n'
+        frames = {k:dict(role='notes',window='bb',rgb=k)
+                  for k in ('saved','notes_again','layout_en','layout_zh','candidates','committed','saved_zh')}
+        for name, values in verify.GLYPHS.items():
+            frames[name]['glyphs'] = values[-1]
+        frames['exit_home'] = frames['home'] = dict(window='cc',rgb='home')
+        verify.check_chinese(text, frames, 'rgb')
+        for old, bad in (('209 uid=1000','209 uid=0'), ('libmeegosogou=1','libmeegosogou=0'),
+                         ('id=aa keyboard=1','id=aa keyboard=0'), ('471 480 383','536 480 318'),
+                         ('TARGET aa','TARGET bb'), ('tap 46 507','tap 360 580')):
+            with self.assertRaises(ValueError):
+                verify.check_chinese(text.replace(old,bad,1), frames, 'rgb')
+        for name in verify.GLYPHS:
+            damaged = frames|{name:frames[name]|dict(glyphs='missing')}
+            with self.assertRaisesRegex(ValueError,'glyphs'):
+                verify.check_chinese(text,damaged,'rgb')
+
+    def test_calculator_restarts_even_if_the_server_reuses_a_window_number(self):
+        home = dict(window='11', role='home', rgb='abc')
+        calc = dict(window='22', role='calc', rgb=verify.FIVE)
+        frames = dict(home=home, five=calc, closed=home, cycle_home=home, before_close=calc,
+                      dropping=calc|dict(rgb='partial'), cold_calc=calc|dict(rgb=verify.ZERO))
+        text = ('Launch /usr/bin/calc pid=204\nLaunch /usr/bin/calc pid=239\n'
+                'REPLAY tap 297 100\nFRAME 1 zero role=calc id=22\n'
+                'CYCLE original pid=204 id=22\nFRAME 32 dropping role=calc id=22\n'
+                'CLOSE request id=22\nDISMISS calc id=22 dy=497\n'
+                'FRAME 33 closed role=home id=11\nCYCLE launcher ready elapsed=5092\n'
+                'CYCLE withdrawn=1 exited=1\nREPLAY tap 297 100\nTAP_TARGET 11 mask=100 keyboard=0\n'
+                'FRAME 34 cold_calc role=calc id=22\nCYCLE reopened pid=239 id=22\n'
+                'FRAME 35 cycle_home role=home id=11\nPROCESS Calc /usr/bin/calc pid=239 QtGui=1\n')
+        verify.check_cycle(text, frames, 'rgb')
+        for old, new in [('exited=1','exited=0'), ('withdrawn=1','withdrawn=0'),
+                         ('pid=239','pid=204'), ('pid=204','pid=1'),
+                         ('CLOSE request id=22','CLOSE request id=11'),
+                         ('TAP_TARGET 11','TAP_TARGET 22'), ('CYCLE launcher ready','pending'),
+                         ('DISMISS calc','DISMISS notes'), ('reopened pid=239','reopened pid=211'),
+                         ('PROCESS Calc /usr/bin/calc pid=239','PROCESS Calc /usr/bin/calc pid=204')]:
+            with self.assertRaises(ValueError):
+                verify.check_cycle(text.replace(old,new), frames, 'rgb')
+        for key, bad in [('cold_calc',calc), ('closed',calc), ('dropping',calc),
+                         ('cycle_home',calc), ('before_close',home)]:
+            with self.assertRaises(ValueError):
+                verify.check_cycle(text, frames|{key:bad}, 'rgb')
+
+    def test_app_card_activates_its_own_window(self):
+        text = ('CARD calc id=12 xy=250,60 wh=216x368\nCARD tap source=calc\n'
+                'REPLAY tap 358 244\nTAP_TARGET 11 mask=100 keyboard=0\n'
+                'ACTIVE request id=12\nFRONT calc id=12\n')
+        verify.check_card(text,'11','calc','12')
+        for before,after in (('source=calc','source=notes'), ('358 244','40 244'),
+                             ('216x368','216x900'),('TARGET 11','TARGET 12'),
+                             ('ACTIVE request id=12','ACTIVE request id=21'),
+                             ('FRONT calc','FRONT notes'),('id=12 xy','id=1a xy')):
+            with self.assertRaises(ValueError):
+                verify.check_card(text.replace(before,after,1),'11','calc','12')
+
+    def test_status_requires_a_real_owner_and_drawable(self):
+        text = ('CLOCK source=host sample=1797033600 realtime=1797033600\nSystem UI pid=350\n'
+                'STATUS window=17 pixmap=aa size=864x72 depth=24\n'
+                'STATUS window=17 pixmap=aa size=864x72 depth=24\n'
+                '[OK] Status bar owner rc=0\n350\n[OK] Status bar pixmap rc=0\n170\n')
+        f = {'home':{'ink':300}, 'final_home':{'ink':290}}
+        verify.check_status(text, f)
+        for old, bad in (('pid=350','pid=4'),('aa','ba'),('170\n','0\n'),
+                         ('size=864x72','size=480x40'),('realtime=1797033600','realtime=0')):
+            with self.assertRaises(ValueError):
+                verify.check_status(text.replace(old,bad,1),f)
+        f['final_home']['ink'] = 0
+        with self.assertRaises(ValueError):
+            verify.check_status(text,f)
+
+    def test_clock_pixels_and_wakeup(self):
+        text = ('System UI pid=567\nTIMER ready uid=1000\nWAIT pid=567 earliest=4 latest=5\n'
+                'STATUS_INK row=1 left=403 right=392 extra=0\n'
+                'WAKE pid=567 elapsed_ms=5001\n'
+                'STATUS_INK row=1 left=421 right=376 extra=0\n')
+        f = {'home':dict(clock='original',left=403,right=392),
+             'final_home':dict(clock='later',left=421,right=376)}
+        verify.check_clock(text,f,True)
+        for old,new in (('right=392','right=0'),('left=421','left=403'),
+                        ('uid=1000','uid=0'),('WAKE pid=567','WAKE pid=568')):
+            with self.assertRaises(ValueError):
+                verify.check_clock(text.replace(old,new),f,True)
+        f['final_home']['clock'] = 'original'
+        with self.assertRaises(ValueError):
+            verify.check_clock(text,f,True)
+        verify.check_clock(text,f,False)
+
+
+if __name__ == '__main__':
+    unittest.main()

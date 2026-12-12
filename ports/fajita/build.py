@@ -1,0 +1,231 @@
+#!/usr/bin/env python3
+"""Offline construction of a one-shot RAM boot experiment. No device access."""
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import stat
+import tempfile
+
+import image
+from image import Tree, Entry, require, sha
+import packages
+from retail import Retail
+from toolchain import build_tools, check_elf, SRC
+
+
+def layout(tree, run_id, chinese=False):
+    for name in ('dev', 'sys', 'proc', 'config', 'bin', 'lib', 'etc', 'home/user',
+                 'home/user/.config', 'home/user/.cache', 'home/user/.gconf',
+                 'home/user/.local/share/applications', 'var/lib/xkb', 'var/run',
+                 'usr/share/meegotouch/applicationextensions', 'usr/share/contextkit/providers',
+                 'usr/lib/maemo-meegotouch-services',
+                 'etc/xdg/meegotouchhome-nokia/applications', 'etc/gconf/gconf.xml.mandatory',
+                 'var/cache/meegotouch/css', 'var/cache/meegotouch/themedaemon/images'):
+        tree.directory(name)
+    for name in ('tmp', 'var/tmp', 'dev/shm'):
+        tree.directory(name, 0o1777)
+    tree.insert('dev/console', Entry(stat.S_IFCHR | 0o600, major=5, minor=1))
+    tree.insert('dev/null', Entry(stat.S_IFCHR | 0o666, major=1, minor=3))
+    tree.file('etc/passwd', b'root:x:0:0:root:/:/bin/false\nuser:x:1000:1000:user:/home/user:/bin/sh\n')
+    tree.file('etc/group', b'root:x:0:\nuser:x:1000:\n')
+    tree.file('etc/nsswitch.conf', b'passwd: files\ngroup: files\nhosts: files\n')
+    tree.file('etc/hosts', b'127.0.0.1 localhost\n')
+    tree.file('var/lib/dbus/machine-id', (sha(run_id.encode())[:32]+'\n').encode())
+    fallback = b'<family>MHeiGB18030C-Medium</family>' if chinese else b''
+    tree.file('etc/fonts/fonts.conf',
+              b'<fontconfig><dir>/usr/share/fonts/nokia</dir>'
+              b'<cachedir>/tmp</cachedir><alias><family>sans-serif</family>'
+              b'<prefer><family>Nokia Pure Text</family>'+fallback+
+              b'</prefer></alias></fontconfig>\n')
+    tree.file('etc/bus.conf', (SRC/'session.conf').read_bytes())
+    tree.link('bin/sh', '/bin/busybox')
+    tree.link('etc/localtime', '/usr/share/zoneinfo/Asia/Shanghai')
+
+
+def checked_id(s):
+    if not re.fullmatch('HT6[A-F0-9]{10}', s):
+        raise argparse.ArgumentTypeError('expected HT6 followed by ten uppercase hex digits')
+    return s
+
+
+def power_flags(device, wait, driver, target):
+    require(not wait or device, 'USB wait is diagnostic-only')
+    require(not driver or (wait and device), 'kernel power requires monitored diagnostics')
+    require(type(target) is int and 9 <= target <= 40, 'UI charge target must be 9..40')
+    require(target == 9 or driver, 'extra charge reserve requires monitored kernel power')
+    flags = [f'-DCHARGE_TARGET={target}', '-DWAIT_ON_BATTERY=1'] if wait else []
+    if driver:
+        flags.append('-DKERNEL_POWER=1')
+    return flags
+
+
+def verify_mode(tree, rid, device, keyboard, panel=False):
+    init = tree.resolve('init')
+    bridge = tree.resolve('bin/xbridge')
+    require(rid.encode() in init, 'run ID mismatch')
+    require(('usr/bin/meego-im-uiserver' in tree.rows) == keyboard, 'IME mode mismatch')
+    require((b'PANEL_REPORT phase=' in init) == bool(panel), 'wrong panel probe mode')
+    if panel:
+        require(device and device.encode() in init and b'usb_gadget' in init and
+                b'--interactive' in init and b'--automatic' not in init and
+                b'/tmp/screen' not in init and b'---PNG ' not in init and
+                b'REPLAY' not in bridge and b'/tmp/screen' not in bridge and
+                'bin/notes-read' not in tree.rows, 'unexpected panel replay or capture')
+    elif device:
+        require(device.encode() in init and b'usb_gadget' in init and b'--automatic' in init,
+                'diagnostic mode mismatch')
+        require(b'REPLAY' in bridge and 'bin/notes-read' in tree.rows, 'incomplete diagnostic')
+    else:
+        require(all(s not in init for s in (b'usb_gadget', b'--automatic', b'/dev/ttyGS0'))
+                and b'--interactive' in init, 'unexpected USB or automation')
+        require(b'REPLAY' not in bridge and b'/tmp/screen' not in bridge and
+                'bin/notes-read' not in tree.rows, 'unexpected diagnostic payload')
+
+
+def create(args):
+    os.umask(0o077)
+    lock = json.loads((SRC/'inputs.json').read_text())
+    out = args.out.resolve()
+    out.mkdir(parents=True, exist_ok=False)
+    rid = args.run_id or 'HT6'+secrets.token_hex(5).upper()
+    panel = bool(args.panel_usb)
+    device = args.diagnostic_usb or args.panel_usb
+    require(rid != device, 'report and device IDs must be separate')
+    flags = ['-DRUN_ID="'+rid+'"']
+    if args.ams641rw:
+        require(args.panel_state and panel, 'AMS641RW requires --panel-state and --panel-usb')
+        flags.append('-DFAJITA_AMS641RW=1')
+    if args.panel_state:
+        require(panel, 'panel state is available only with --panel-usb')
+        for name, digest in lock['panel_state']['sources'].items():
+            require(sha((SRC/'panel-state'/name).read_bytes()) == digest, 'changed panel probe '+name)
+        flags += ['-DPANEL_STATE=1']
+    if device:
+        flags += ['-DPANEL_REPORT=1' if panel else '-DDIAGNOSTIC=1', '-DDEVICE_ID="'+device+'"']
+    flags += power_flags(args.diagnostic_usb, args.wait_on_usb, args.kernel_power, args.charge_to)
+    if args.keyboard:
+        flags.append('-DWITH_IME=1')
+    if args.chinese:
+        require(args.keyboard, 'Chinese input requires --keyboard')
+        flags.append('-DWITH_CHINESE=1')
+    if args.shell_views:
+        require(args.diagnostic_usb, 'shell view replay is diagnostic-only')
+        require(args.touch_context, 'the PR1.3 Home pan recognizer needs --touch-context')
+        flags.append('-DSHELL_VIEWS=1')
+    if args.app_cycle:
+        require(args.diagnostic_usb, 'application lifecycle replay is diagnostic-only')
+        flags.append('-DAPP_CYCLE=1')
+    if args.system_ui:
+        flags.append('-DSYSTEM_UI=1')
+    if args.organiser:
+        require(args.system_ui, 'Clock and Calendar need a current time sample and System UI')
+        flags.append('-DWITH_ORGANISER=1')
+    if args.power_context:
+        require(args.system_ui, 'ContextKit power readings require System UI')
+        flags.append('-DPOWER_CONTEXT=1')
+    if args.touch_context:
+        require(args.keyboard, 'Qt touch translation delegates text input to Maliit')
+        flags.append('-DTOUCH_CONTEXT=1')
+    for sysroot in set(filter(None, (args.power_context, args.touch_context))):
+        inc = sysroot.resolve()/'usr'/'include'
+        for name, digest in lock['context_sdk']['headers'].items():
+            require(image.file_sha(inc/name) == digest, 'wrong SDK header '+name)
+    role = 'panel' if panel else 'diagnostic' if device else 'interactive'
+    print('Building', role, rid, flush=True)
+    tree = Tree()
+    layout(tree, rid, args.chinese)
+    with tempfile.TemporaryDirectory(dir=out) as tmp:
+        scratch = Path(tmp)
+        kernel, dtb = packages.prepare(args.packages, lock['packages'], scratch, tree, args.kernel_power)
+        if args.panel_state:
+            tree.file('fajita_panel_state.ko', args.panel_state.read_bytes(), 0o600)
+        if args.ams641rw:
+            import ams641rw
+            dtb = ams641rw.bind(dtb, lock)
+            tree.file('fajita_ams641rw.ko', args.ams641rw.read_bytes(), 0o600)
+        packages.verify_payload(tree, lock, kernel, dtb, args.kernel_power, bool(args.panel_state),
+                                bool(args.ams641rw))
+        retail = Retail(args.rootfs, scratch/'pr13', lock['retail_rootfs'])
+        retail.programs(args.keyboard, args.system_ui, args.organiser)
+        retail.resources(args.keyboard, args.system_ui, args.organiser)
+        if args.chinese:
+            retail.chinese()
+        if args.power_context:
+            retail.power_context()
+            tree.file('usr/share/contextkit/providers/fajita.context', (SRC/'power.context').read_bytes())
+        retail.install(tree)
+        build_tools(tree, scratch, flags, bool(args.diagnostic_usb), args.power_context, args.touch_context)
+        symbols = check_elf(tree, scratch)
+        verify_mode(tree, rid, device, args.keyboard, panel)
+        require(not any('qemu' in path.lower() for path in tree.rows), 'unexpected emulator file')
+        codec = 'xz' if args.organiser or args.chinese else 'gzip'
+        data = image.build(tree, kernel, dtb, codec)
+        require(len(data) <= image.LIMIT, 'exceeds the RAM boot size limit')
+        image.verify(data, kernel+dtb, tree)
+    report = dict(run_id=rid, usb_id=device, mode=role, keyboard=args.keyboard, service_mapper=True,
+                  composite=True, shell_views=args.shell_views, app_cycle=args.app_cycle,
+                  display_cycle=not bool(args.ams641rw), display_recovery=not bool(args.diagnostic_usb),
+                  ams641rw=bool(args.ams641rw),
+                  display_recommit=not bool(args.diagnostic_usb),
+                  panel_state=bool(args.panel_state),
+                  system_ui=args.system_ui,
+                  organiser=args.organiser, calendar_setup=args.organiser, chinese=args.chinese,
+                  single_pointer=args.keyboard, compression=codec, process_owners=True,
+                  power_context=bool(args.power_context),
+                  touch_context=bool(args.touch_context),
+                  heartbeat=args.system_ui,
+                  qt_im_switcher=args.keyboard,
+                  wait_on_usb=args.wait_on_usb, kernel_power=args.kernel_power,
+                  charge_to=args.charge_to,
+                  bytes=len(data), sha256=sha(data), kernel_sha256=sha(kernel), dtb_sha256=sha(dtb),
+                  retail_sha256=lock['retail_rootfs'], sources=retail.origins, checked=symbols,
+                  entries=tree.manifest())
+    with (out/'boot.img').open('xb') as f:
+        f.write(data)
+    require(image.file_sha(out/'boot.img') == report['sha256'], 'output changed')
+    (out/'manifest.json').write_text(json.dumps(report, indent=2, sort_keys=True)+'\n')
+    print(role, rid, len(tree.rows), 'entries', len(data), 'bytes', report['sha256'])
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--rootfs', type=Path, required=True, help='original PR1.3 ext4')
+    parser.add_argument('--packages', type=Path, required=True, help='directory matching inputs.json')
+    parser.add_argument('--out', type=Path, required=True, help='new private directory')
+    usb = parser.add_mutually_exclusive_group()
+    usb.add_argument('--diagnostic-usb', type=checked_id, help='opt in to replay and one-way USB reports')
+    usb.add_argument('--panel-usb', type=checked_id, help='interactive with one-way display status, no screenshots')
+    parser.add_argument('--panel-state', type=Path, metavar='KO',
+                        help='include the pinned, read-only 6T DCS status module with --panel-usb')
+    parser.add_argument('--ams641rw', type=Path, metavar='KO',
+                        help='bind the pinned AMS641RW module with its matching DCS probe')
+    parser.add_argument('--run-id', type=checked_id, help='reproduce one earlier build without booting it')
+    parser.add_argument('--wait-on-usb', action='store_true',
+                        help='allow up to 90 minutes of monitored charging before UI, diagnostics only')
+    parser.add_argument('--kernel-power', action='store_true',
+                        help='probe the stock SDM845 charger and ADC drivers during a low-battery wait')
+    parser.add_argument('--charge-to', type=int, default=9,
+                        help='wait for a reserve of 9..40 percent before the UI (monitored driver only)')
+    parser.add_argument('--keyboard', action='store_true', help='include the original Maliit keyboard')
+    parser.add_argument('--chinese', action='store_true',
+                        help='use PR1.3 Simplified Chinese with English and Pinyin layouts')
+    parser.add_argument('--shell-views', action='store_true',
+                        help='also exercise the original task switcher and Events via pointer gestures')
+    parser.add_argument('--app-cycle', action='store_true',
+                        help='also test exit and cold relaunch via the top edge in a diagnostic')
+    parser.add_argument('--system-ui', action='store_true',
+                        help='include PR1.3 sysuid and require a fresh clock_image.py copy to boot')
+    parser.add_argument('--organiser', action='store_true',
+                        help='also include the original Clock and Calendar, requires --system-ui')
+    parser.add_argument('--power-context', type=Path, metavar='SDK_SYSROOT',
+                        help='publish live 6T battery readings using PR1.3 ContextKit')
+    parser.add_argument('--touch-context', type=Path, metavar='SDK_SYSROOT',
+                        help='also deliver single-contact touch events to the ARM Qt Home process')
+    create(parser.parse_args())
+
+
+if __name__ == '__main__':
+    main()

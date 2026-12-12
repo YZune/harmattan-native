@@ -1,0 +1,439 @@
+/* Single-use Linux initramfs for a 6T. No disk mounts, network or command channel. */
+#define _GNU_SOURCE
+#include <unistd.h>
+#include <sys/mount.h>
+#include <sys/reboot.h>
+#include <sys/stat.h>
+#include <sys/syscall.h>
+#include <sys/wait.h>
+#include <sys/utsname.h>
+#include <sys/sysmacros.h>
+#include <fcntl.h>
+#include <dirent.h>
+#include <errno.h>
+#include <signal.h>
+#include <stdlib.h>
+#include <stdio.h>
+#include <string.h>
+#include <stdarg.h>
+#include <time.h>
+#include <termios.h>
+#include <grp.h>
+#include "home.h"
+
+static int vt = -1;
+static char report[49152];
+#if defined(DIAGNOSTIC) || defined(PANEL_REPORT)
+#define WITH_USB 1
+static int port = -1;
+static char controller[256];
+#endif
+#ifdef DIAGNOSTIC
+#ifdef APP_CYCLE
+#define LIFETIME 118
+#else
+#define LIFETIME 108
+#endif
+#else
+#define LIFETIME 135
+#endif
+static size_t used;
+static long ms(void) {
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return t.tv_sec * 1000 + t.tv_nsec / 1000000;
+}
+static void say(const char *fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    char tmp[1280];
+    vsnprintf(tmp, sizeof tmp, fmt, ap);
+    va_end(ap);
+    size_t n = strlen(tmp);
+    if (used + n < sizeof report) {
+        memcpy(report + used, tmp, n + 1);
+        used += n;
+    }
+    if (vt >= 0)
+        write(vt, tmp, n);
+}
+#ifdef WITH_USB
+static int put(const char *path, const char *s) {
+    int fd = open(path, O_WRONLY | O_CLOEXEC);
+    if (fd < 0)
+        return -1;
+    int ok = write(fd, s, strlen(s)) == (ssize_t)strlen(s);
+    close(fd);
+    return ok ? 0 : -1;
+}
+#endif
+#include "sysread.h"
+static void reboot_loader(void) {
+    syscall(SYS_reboot, 0xfee1deadU, 672274793U, 0xa1b2c3d4U, "bootloader");
+    reboot(RB_AUTOBOOT);
+    for (;;)
+        pause();
+}
+static int module(const char *path) {
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    int rc = fd < 0 ? -1 : syscall(SYS_finit_module, fd, "", 0);
+    say("module %s %s\n", path, rc ? strerror(errno) : "loaded");
+    if (fd >= 0)
+        close(fd);
+    return rc;
+}
+#ifdef WITH_USB
+#define G "/config/usb_gadget/h"
+static int gadget(void) {
+    if (mount("configfs", "/config", "configfs", 0, 0))
+        return -1;
+    if (mkdir(G, 0700) || put(G "/idVendor", "0x1d6b") || put(G "/idProduct", "0x0104") ||
+        put(G "/bDeviceClass", "0xef") || put(G "/bDeviceSubClass", "0x02") ||
+        put(G "/bDeviceProtocol", "0x01") || mkdir(G "/strings/0x409", 0700) ||
+        put(G "/strings/0x409/serialnumber", DEVICE_ID) ||
+        put(G "/strings/0x409/manufacturer", "Linux") ||
+        put(G "/strings/0x409/product", "Fajita Harmattan RAM") || mkdir(G "/configs/c.1", 0700) ||
+        mkdir(G "/configs/c.1/strings/0x409", 0700) ||
+        put(G "/configs/c.1/strings/0x409/configuration", "Diagnostics") ||
+        mkdir(G "/functions/acm.usb0", 0700) ||
+        symlink(G "/functions/acm.usb0", G "/configs/c.1/acm.usb0"))
+        return -1;
+    return 0;
+}
+static void bind_usb(void) {
+    if (!controller[0]) {
+        DIR *dir = opendir("/sys/class/udc");
+        if (!dir)
+            return;
+        struct dirent *d;
+        while ((d = readdir(dir))) {
+            if (d->d_name[0] == '.')
+                continue;
+            if (!put(G "/UDC", d->d_name)) {
+                snprintf(controller, sizeof controller, "%s", d->d_name);
+                say("USB ACM bound to %s\n", controller);
+                break;
+            }
+        }
+        closedir(dir);
+    }
+    if (controller[0] && port < 0) {
+        port = open("/dev/ttyGS0", O_RDWR | O_NOCTTY | O_NONBLOCK | O_CLOEXEC);
+        if (port < 0)
+            return;
+        struct termios t;
+        if (tcgetattr(port, &t) == 0) {
+            cfmakeraw(&t);
+            tcsetattr(port, TCSANOW, &t);
+        }
+    }
+}
+#endif
+static void as_user(void) {
+    if (setgroups(0, NULL) || setgid(1000) || setuid(1000) || getuid() != 1000)
+        _exit(126);
+}
+static int run(const char *tag, char *const argv[], const char *expected) {
+    int f = open("/tmp/out", O_CREAT | O_TRUNC | O_RDWR | O_CLOEXEC, 0600);
+    if (f < 0)
+        return 0;
+    int status = 0;
+    pid_t p = fork();
+    if (!p) {
+        dup2(f, 1);
+        dup2(f, 2);
+        close(f);
+        as_user();
+        alarm(8);
+        execv(argv[0], argv);
+        dprintf(2, "exec errno=%d %s\n", errno, strerror(errno));
+        _exit(127);
+    }
+    if (p < 0) {
+        close(f);
+        return 0;
+    }
+    long end = ms() + 9000;
+    while (1) {
+        int r = waitpid(p, &status, WNOHANG);
+        if (r == p)
+            break;
+        if (r < 0 && errno != EINTR) {
+            close(f);
+            return 0;
+        }
+        if (ms() >= end) {
+            kill(p, SIGKILL);
+            waitpid(p, &status, 0);
+            break;
+        }
+        usleep(20000);
+    }
+    char output[1024] = {0};
+    ssize_t n = pread(f, output, sizeof output - 1, 0);
+    close(f);
+    int code = WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
+    int ok = !code && (!expected || (n > 0 && strstr(output, expected) != NULL));
+    say("[%s] %s rc=%d\n%s\n", ok ? "OK" : "FAIL", tag, code, output);
+    return ok;
+}
+static void devices(void) {
+    char buf[256], path[256];
+    if (!get("/sys/class/graphics/fb0/virtual_size", buf, sizeof buf))
+        say("fb0=%s\n", buf);
+    if (!get("/sys/class/graphics/fb0/name", buf, sizeof buf))
+        say("display=%s\n", buf);
+    for (int i = 0; i < 20; i++) {
+        snprintf(path, sizeof path, "/sys/class/input/event%d/device/name", i);
+        if (!get(path, buf, sizeof buf))
+            say("input%d=%s\n", i, buf);
+    }
+}
+#include "power.h"
+#ifdef SYSTEM_UI
+#include "walltime.h"
+#endif
+#include "ramlog.h"
+#include <linux/fb.h>
+#include <sys/ioctl.h>
+#include "display.h"
+#ifdef PANEL_STATE
+#include "panel_read.h"
+#endif
+#include "session.h"
+#ifdef PANEL_REPORT
+#include "panel_report.h"
+#endif
+#ifdef WAIT_ON_BATTERY
+#define MAX_IDLE_SECONDS 5400
+#include "idle.h"
+#else
+#define MAX_IDLE_SECONDS 0
+#endif
+int main(void) {
+    if (getpid() != 1)
+        return 2;
+    long start = ms();
+    pid_t watchdog = fork();
+    if (!watchdog) {
+        sleep(MAX_IDLE_SECONDS + LIFETIME + 20);
+        reboot_loader();
+    }
+    if (watchdog < 0)
+        reboot_loader();
+    if (mount("devtmpfs", "/dev", "devtmpfs", MS_NOSUID, 0) ||
+        mount("proc", "/proc", "proc", MS_NOSUID | MS_NODEV | MS_NOEXEC, 0) ||
+        mount("sysfs", "/sys", "sysfs", MS_NOSUID | MS_NODEV | MS_NOEXEC, 0) ||
+        mount("tmpfs", "/tmp", "tmpfs", MS_NOSUID | MS_NODEV, "size=128m,mode=1777") ||
+        !make_home())
+        reboot_loader();
+    umask(0022);
+    mkdir("/tmp/.X11-unix", 01777);
+    chmod("/tmp/.X11-unix", 01777);
+    const char *dirs[] = {"/home/user",
+                          "/home/user/.config",
+                          "/home/user/.gconf",
+                          "/home/user/.cache",
+                          "/home/user/.local",
+                          "/home/user/.local/share",
+                          "/home/user/.local/share/applications",
+                          "/home/user/.calendar",
+                          "/home/user/.calendar/db",
+                          "/etc/osso-af-init/gconf-dir",
+                          "/etc/osso-af-init/gconf-dir/meegotouch",
+                          "/etc/osso-af-init/gconf-dir/meegotouch/theme",
+                          "/etc/osso-af-init/gconf-dir/meegotouch/%gconf.xml",
+                          "/etc/osso-af-init/gconf-dir/meegotouch/theme/%gconf.xml",
+                          "/var/lib/xkb",
+                          "/var/cache/meegotouch",
+                          "/var/cache/meegotouch/css",
+                          "/var/cache/meegotouch/themedaemon",
+                          "/var/cache/meegotouch/themedaemon/images",
+                          NULL};
+    for (int i = 0; dirs[i]; i++)
+        if (chown(dirs[i], 1000, 1000))
+            reboot_loader();
+    chmod("/home/user", 0700);
+    chmod("/etc/osso-af-init/gconf-dir", 0700);
+    int null = open("/dev/null", O_RDWR);
+    if (null >= 0) {
+        for (int i = 0; i < 3; i++)
+            dup2(null, i);
+        if (null > 2)
+            close(null);
+    }
+    vt = open("/dev/tty1", O_WRONLY | O_NOCTTY | O_NONBLOCK | O_CLOEXEC);
+    if (vt < 0)
+        vt = open("/dev/console", O_WRONLY | O_NOCTTY | O_NONBLOCK | O_CLOEXEC);
+    if (vt >= 0)
+        dprintf(vt, "\033[2J\033[H\033[1;36mHARMATTAN / ONEPLUS 6T / RAM ONLY\033[0m\n\n");
+    struct utsname u = {0};
+    uname(&u);
+    char model[256] = "unknown";
+    get("/proc/device-tree/model", model, sizeof model);
+    say("HARMATTAN-RAM %s\n%s | Linux %s %s | page=%ld\n", RUN_ID, model, u.release, u.machine,
+        sysconf(_SC_PAGESIZE));
+    say("No disk mounts. Automatic return to bootloader.\n");
+    if (strcmp(model, "OnePlus 6T") || strcmp(u.machine, "aarch64") ||
+        sysconf(_SC_PAGESIZE) != 4096)
+        reboot_loader();
+    clearenv();
+    setenv("USER", "user", 1);
+    setenv("LOGNAME", "user", 1);
+    setenv("HOME", "/home/user", 1);
+    setenv("TMPDIR", "/tmp", 1);
+    setenv("PATH", "/bin", 1);
+    setenv("LC_ALL", "C", 1);
+    setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path=/tmp/bus", 1);
+    setenv("DBUS_SYSTEM_BUS_ADDRESS", "unix:path=/tmp/unused-system", 1);
+#ifdef WITH_USB
+    if (gadget())
+        say("configfs error %s\n", strerror(errno));
+    bind_usb();
+#endif
+#ifdef SYSTEM_UI
+    if (!sample_time()) {
+        say("CLOCK missing current host sample, returning to bootloader\n");
+#ifdef WITH_USB
+        for (int attempt = 0; attempt < 14; ++attempt) {
+            bind_usb();
+            if (port >= 0)
+                send_frame();
+            usleep(250000);
+        }
+#endif
+        reboot_loader();
+    }
+#endif
+#ifdef FAJITA_AMS641RW
+    module("/fajita_ams641rw.ko");
+#endif
+    module("/gpi.ko");
+    module("/rmi_core.ko");
+    module("/rmi_i2c.ko");
+    module("/bq27xxx_battery.ko");
+    module("/bq27xxx_battery_i2c.ko");
+#ifdef WAIT_ON_BATTERY
+    if (!wait_on_usb()) {
+        say("Early return: power guard\n");
+        gauge(&(struct reading){0}, 1);
+        for (int i = 0; i < 10; i++) {
+            bind_usb();
+            if (port >= 0)
+                send_frame();
+            usleep(350000);
+        }
+        reboot_loader();
+    }
+    start = ms();
+    pid_t active_timer = fork();
+    if (!active_timer) {
+        sleep(LIFETIME + 15);
+        reboot_loader();
+    }
+    if (active_timer < 0)
+        reboot_loader();
+#endif
+    int ok = run("arm64", (char *[]){"/bin/arm64", 0}, "HARMATTAN_ARM64_EXEC_OK");
+    ok &= run("arm32", (char *[]){"/bin/armv7", 0}, "HARMATTAN_ARM32_EXEC_OK");
+    ok &= run("Nokia BusyBox",
+              (char *[]){"/bin/busybox", "sh", "-c", "echo PR13_BusyBox_$((20+22))", 0},
+              "PR13_BusyBox_42");
+    ok &= run("Qt version", (char *[]){"/bin/qt-smoke", "--version-only", 0},
+              "libc=2.10.1 Qt=4.7.4 pointer=4");
+    ok &= run("Qt threads + timer", (char *[]){"/bin/qt-smoke", 0}, "HARMATTAN_QTCORE_OK");
+
+    say("CORE=%s\n", ok ? "PASS" : "FAIL");
+    int bus = run("PR1.3 dbus-daemon",
+                  (char *[]){"/bin/dbus-daemon", "--config-file=/etc/bus.conf", "--fork",
+                             "--print-address=1", 0},
+                  "unix:path=/tmp/bus");
+    if (bus)
+        bus = run("PR1.3 qdbus ListNames",
+                  (char *[]){"/usr/bin/qdbus", "org.freedesktop.DBus", "/org/freedesktop/DBus",
+                             "org.freedesktop.DBus.ListNames", 0},
+                  "org.freedesktop.DBus");
+    say("SESSION_BUS=%s\n", bus ? "PASS" : "FAIL");
+
+    int sampled = 0, button = -1;
+    long check_after = 0, finish_at = 0;
+#ifdef WITH_USB
+    long next = 0;
+#endif
+    while (ms() < start + LIFETIME * 1000L) {
+#ifdef WITH_USB
+        bind_usb();
+#endif
+        if (!finish_at && ms() >= check_after) {
+            int stop = power_sample(!sampled || ms() > start + LIFETIME * 1000L - 4000);
+            if (stop || !ok || !bus) {
+                say("Early return: %s\n", stop ? "power guard" : "core services");
+                finish_at = ms() + 2600;
+            }
+            check_after = ms() + 3500;
+        }
+        if (!finish_at && !sampled && ms() > start + 4500) {
+            devices();
+#ifdef PANEL_REPORT
+            panel_snapshot("boot");
+#endif
+#ifdef FAJITA_AMS641RW
+            if (panel_initialized() && !module("/fajita_panel_state.ko"))
+                report_dcs("online", say);
+            else {
+                say("Early return: AMS641RW setup failed\n");
+                finish_at = ms() + 3200;
+                continue;
+            }
+#else
+#ifdef PANEL_STATE
+            if (is_fajita_panel() && display_active() && !module("/fajita_panel_state.ko"))
+                report_dcs("before", say);
+#endif
+            if (!cycle_display())
+                say("Display power sequence was not confirmed\n");
+#ifdef PANEL_STATE
+            report_dcs("after", say);
+#endif
+#endif
+            say("DEVICES_SAMPLED\n");
+            sampled = 1;
+            button = power_key();
+            say("Power key available=%d\n", button >= 0);
+            start_view();
+        }
+        if (!finish_at && button >= 0 && released_power(button)) {
+            say("Early return: power key or input error\n");
+            finish_at = ms() + 250;
+        }
+        if (sampled && !finish_at)
+            check_view();
+        if (!finish_at && exited) {
+            power_sample(1);
+            say("VIEWER_EXIT=finished\n");
+#ifdef WITH_USB
+            finish_at = ms() + 2700;
+#else
+            break;
+#endif
+        }
+#ifdef PANEL_REPORT
+        if (sampled)
+            monitor_panel(start);
+#endif
+#ifdef WITH_USB
+        if (port >= 0 && ms() > next) {
+            send_frame();
+#ifdef DIAGNOSTIC
+            send_preview();
+#endif
+            next = ms() + 480;
+        }
+#endif
+        if (finish_at && ms() >= finish_at)
+            break;
+        usleep(50000);
+    }
+    say("Returning to bootloader.\n");
+    reboot_loader();
+}

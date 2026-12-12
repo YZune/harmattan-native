@@ -1,0 +1,223 @@
+"""Build and independently inspect the bounded boot image used on fajita."""
+from dataclasses import dataclass
+import gzip
+import hashlib
+import lzma
+import re
+import stat
+import struct
+import subprocess
+import zlib
+
+PAGE = 4096
+LIMIT = 60500000
+RAM_LIMIT = 256 * 1024 * 1024
+CMDLINE = (b'console=ttyMSM0,115200 console=tty0 rdinit=/init ro quiet loglevel=3 '
+           b'panic=10 consoleblank=0')
+MAGIC = b'ANDROID!'
+TRAILER = 'TRAILER!!!'
+
+
+def require(ok, message):
+    if not ok:
+        raise ValueError(message)
+
+
+def sha(b):
+    return hashlib.sha256(b).hexdigest()
+
+
+def file_sha(path):
+    with path.open('rb') as f:
+        return hashlib.file_digest(f, 'sha256').hexdigest()
+
+
+def padded(data, n):
+    return data + bytes(-len(data) % n)
+
+
+@dataclass(frozen=True)
+class Entry:
+    mode: int
+    data: bytes = b''
+    major: int = 0
+    minor: int = 0
+
+
+def valid_name(name):
+    return (bool(re.fullmatch(r'[a-zA-Z0-9_.+!%/@, ():~=\-]+', name))
+            and all(part not in ('', '.', '..') for part in name.split('/'))
+            and len(name) < 512 and name != TRAILER)
+
+
+class Tree:
+    def __init__(self):
+        self.rows = {}
+
+    def insert(self, name, item):
+        require(valid_name(name), 'invalid path ' + name)
+        if '/' in name:
+            parent = name.rsplit('/', 1)[0]
+            if parent not in self.rows:
+                self.directory(parent)
+            require(stat.S_ISDIR(self.rows[parent].mode), 'parent is not a directory ' + parent)
+        require(name not in self.rows or self.rows[name] == item, 'conflicting entry ' + name)
+        self.rows[name] = item
+
+    def directory(self, name, mode=0o755):
+        self.insert(name, Entry(stat.S_IFDIR | mode))
+
+    def file(self, name, data, mode=0o644):
+        self.insert(name, Entry(stat.S_IFREG | mode, data))
+
+    def link(self, name, target):
+        require(target.startswith('/') and valid_name(target[1:]), 'bad link ' + target)
+        self.insert(name, Entry(stat.S_IFLNK | 0o777, target.encode('ascii')))
+
+    def resolve(self, name):
+        visited = set()
+        while name in self.rows and stat.S_ISLNK(self.rows[name].mode):
+            require(name not in visited, 'link cycle ' + name)
+            visited.add(name)
+            name = self.rows[name].data.decode('ascii')[1:]
+        require(name in self.rows, 'unknown target ' + name)
+        return self.rows[name].data
+
+    def manifest(self):
+        return {name: dict(mode=oct(e.mode), size=len(e.data), sha256=sha(e.data))
+                for name, e in sorted(self.rows.items())}
+
+    def pack(self):
+        out = bytearray()
+        entries = sorted(self.rows.items()) + [(TRAILER, Entry(0))]
+        for ino, (name, e) in enumerate(entries, 1):
+            if stat.S_ISLNK(e.mode):
+                self.resolve(name)
+            attrs = (ino, e.mode, 0, 0, 2 if stat.S_ISDIR(e.mode) else 1, 0, len(e.data),
+                     0, 0, e.major, e.minor, len(name) + 1, 0)
+            header = b'070701' + b''.join(b'%08x' % x for x in attrs)
+            out += padded(header + name.encode('ascii') + b'\0', 4)
+            out += padded(e.data, 4)
+        return padded(bytes(out), 512)
+
+
+def unpack(data):
+    rows, i = {}, 0
+    while True:
+        require(data[i:i+6] == b'070701' and i + 110 <= len(data), 'bad newc header')
+        fields = [int(data[j:j+8], 16) for j in range(i+6, i+110, 8)]
+        mode, n, nl = fields[1], fields[6], fields[11]
+        end = i + 110 + nl
+        require(1 < nl <= 512 and end <= len(data) and data[end-1] == 0, 'bad filename')
+        name = data[i+110:end-1].decode('ascii')
+        i = (end+3) & ~3
+        require(not any(data[end:i]) and i+n <= len(data), 'bad file length')
+        require(fields[2:4] == [0, 0] and fields[5] == fields[7] == fields[8] == fields[12] == 0,
+                'unexpected owner, time or device')
+        payload = data[i:i+n]
+        end = i+n
+        i = (end+3) & ~3
+        require(not any(data[end:i]), 'nonzero data padding')
+        if name == TRAILER:
+            require(not n and not mode and not any(data[i:]), 'bad trailer')
+            return rows
+        require(valid_name(name) and name not in rows, 'unsafe or duplicate ' + name)
+        rows[name] = Entry(mode, payload, fields[9], fields[10])
+
+
+def check_dtb(dtb):
+    magic, size, offset, names = struct.unpack_from('>IIII', dtb)
+    require(magic == 0xd00dfeed and size == len(dtb), 'bad DTB')
+    props = {}
+    while True:
+        op, = struct.unpack_from('>I', dtb, offset)
+        offset += 4
+        if op == 1 and dtb[offset] == 0:
+            offset += 4
+        elif op == 3:
+            count, key = struct.unpack_from('>II', dtb, offset)
+            offset += 8
+            name = dtb[names+key:dtb.index(0, names+key)].decode()
+            props[name] = dtb[offset:offset+count]
+            offset += (count + 3) & ~3
+        elif op != 4:
+            break
+    require(props.get('model') == b'OnePlus 6T\0'
+            and b'oneplus,fajita' in props.get('compatible', b'').split(b'\0')
+            and props.get('qcom,board-id') == struct.pack('>4I', 8, 0, 18801, 41),
+            'not a fajita DTB')
+
+
+def boot_id(kernel, ramdisk):
+    d = hashlib.sha1()
+    for item in (kernel, ramdisk, b''):
+        d.update(item)
+        d.update(struct.pack('<I', len(item)))
+    return d.digest()
+
+
+def decompress_ramdisk(data, codec=None):
+    if data.startswith(b'\x1f\x8b'):
+        require(codec in (None, 'gzip'), 'ramdisk compression mismatch')
+        stream = zlib.decompressobj(31)
+        try:
+            result = stream.decompress(data, RAM_LIMIT)
+        except zlib.error as e:
+            raise ValueError('invalid gzip stream') from e
+        require(stream.eof and not stream.unused_data and not stream.unconsumed_tail,
+                'wrong gzip stream length')
+    elif data.startswith(b'\xfd7zXZ\x00'):
+        require(codec in (None, 'xz'), 'ramdisk compression mismatch')
+        stream = lzma.LZMADecompressor(format=lzma.FORMAT_XZ, memlimit=16*1024*1024)
+        try:
+            result = stream.decompress(data, max_length=RAM_LIMIT)
+        except lzma.LZMAError as e:
+            raise ValueError('invalid or oversized xz stream') from e
+        require(stream.eof and not stream.unused_data and stream.check == lzma.CHECK_CRC32,
+                'wrong xz stream length or integrity check')
+    else:
+        raise ValueError('unsupported initramfs compression')
+    require(len(result) < RAM_LIMIT, 'oversized initramfs')
+    return result
+
+
+def build(tree, vmlinuz, dtb, codec='gzip'):
+    check_dtb(dtb)
+    require(gzip.decompress(vmlinuz)[56:60] == b'ARMd', 'missing ARM64 kernel')
+    k = vmlinuz + dtb
+    require(len(k) + 0x8000 < 0x1000000, 'kernel overlaps initramfs')
+    cpio = tree.pack()
+    require(len(cpio) < RAM_LIMIT, 'unexpected initramfs size')
+    require(codec in ('gzip', 'xz'), 'unknown compression')
+    if codec == 'xz':
+        # The pinned kernel has RD_XZ and XZ_DEC_ARM. Use CRC32 and the
+        # 8 MiB dictionary of preset 6. Almost all executable code is ARM32.
+        rd = lzma.compress(cpio, format=lzma.FORMAT_XZ, check=lzma.CHECK_CRC32,
+                           filters=[{'id': lzma.FILTER_ARM},
+                                    {'id': lzma.FILTER_LZMA2, 'preset': 6}])
+    else:
+        rd = gzip.compress(cpio, compresslevel=6, mtime=0)
+    require(PAGE + len(padded(k, PAGE)) + len(padded(rd, PAGE)) <= LIMIT,
+            f'image exceeds experiment size limit ({len(k)} kernel, {len(rd)} ramdisk)')
+    header = struct.pack('<8s10I16s512s32s1024s', MAGIC, len(k), 0x8000, len(rd), 0x1000000,
+                         0, 0, 0x100, PAGE, 0, 0, b'', CMDLINE, boot_id(k, rd), b'')
+    return b''.join(padded(b, PAGE) for b in (header, k, rd))
+
+
+def verify(data, kernel, tree):
+    require(PAGE < len(data) < LIMIT and not len(data) % PAGE, 'wrong image length')
+    ks, ka, rs, ra, ss, sa, ta, pg, ver, osver = struct.unpack_from('<10I', data, 8)
+    require((data[:8], ka, ra, ss, sa, ta, pg, ver, osver) ==
+            (MAGIC, 32768, 0x1000000, 0, 0, 256, PAGE, 0, 0), 'incorrect boot header')
+    require(data[64:576].rstrip(b'\0') == CMDLINE and not any(data[48:64])
+            and not any(data[596:pg]), 'unexpected header fields')
+    start = pg + ((ks+pg-1)//pg)*pg
+    rd = data[start:start+rs]
+    require(data[pg:pg+ks] == kernel and len(rd) == rs and not any(data[pg+ks:start])
+            and not any(data[start+rs:]) and len(data)-start-rs < pg, 'kernel or padding changed')
+    require(data[576:596] == boot_id(kernel, rd), 'stale boot id')
+    cpio = decompress_ramdisk(rd)
+    require(unpack(cpio) == tree.rows, 'initramfs contents changed')
+    require(tree.pack() == cpio, 'non-canonical initramfs')
+    listing = subprocess.run(['cpio', '-it'], input=cpio, capture_output=True, check=True)
+    require(set(listing.stdout.decode().splitlines()) == set(tree.rows), 'cpio listing differs')

@@ -1,0 +1,115 @@
+/* OnePlus 6T portrait surface and single-finger edge swipes. No X11 dependency. */
+#ifndef FAJITA_TOUCH_H
+#define FAJITA_TOUCH_H
+
+#include <stdlib.h>
+#include <stdint.h>
+
+enum {
+    W = 1080,
+    H = 2340,
+    WIDTH = 480,
+    HEIGHT = 854,
+    VIEW = (W * HEIGHT + WIDTH / 2) / WIDTH,
+    TOP = (H - VIEW) / 2,
+    EDGE = 32,
+    SLOP = 24,
+    DISTANCE = W / 3,
+    CLOSE_DISTANCE = VIEW / 3
+};
+
+static inline int map_pixel(int x, int from, int to) { return ((2 * x + 1) * to) / (2 * from); }
+static inline int ui_x(int x) { return map_pixel(x, W, WIDTH); }
+static inline int ui_y(int y) { return map_pixel(y - TOP, VIEW, HEIGHT); }
+static inline int panel_x(int x) { return map_pixel(x, WIDTH, W); }
+static inline int panel_y(int y) { return TOP + map_pixel(y, HEIGHT, VIEW); }
+static inline int in_view(int x, int y) { return x >= 0 && x < W && y >= TOP && y < TOP + VIEW; }
+
+enum event_kind { NONE, DOWN, MOVE, UP, TAP, DRAG, RESET, HOME, DISMISS };
+struct action {
+    enum event_kind kind;
+    int x, y;
+};
+enum phase { IDLE, FORWARD, POSSIBLE, SWIPING, IGNORED };
+struct touch {
+    enum phase state;
+    /* +1 from the left, -1 from the right, 0 from the top. */
+    int x0, y0, x, y, dir;
+};
+
+static inline struct action cancel_touch(struct touch *t) {
+    enum event_kind a = t->state == FORWARD ? UP : t->state == SWIPING ? RESET : NONE;
+    t->state = IGNORED;
+    return (struct action){a, t->x, t->y};
+}
+
+/* All coordinates here are physical pixels, including for the diagnostic replay. */
+static inline struct action track(struct touch *t, int down, int x, int y, int can_leave) {
+    struct action quiet = {NONE, 0, 0};
+    if (!down) {
+        enum phase state = t->state;
+        t->state = IDLE;
+        if (state == FORWARD)
+            return (struct action){UP, t->x, t->y};
+        if (state == POSSIBLE)
+            return in_view(t->x0, t->y0) ? (struct action){TAP, t->x0, t->y0} : quiet;
+        if (state == SWIPING) {
+            if (!t->dir) {
+                int dy = t->y - t->y0;
+                int pass = can_leave && dy >= CLOSE_DISTANCE && abs(t->x - t->x0) * 2 < dy;
+                return (struct action){pass ? DISMISS : RESET, t->x, t->y};
+            }
+            int dx = (t->x - t->x0) * t->dir;
+            int dy = abs(t->y - t->y0);
+            int pass = can_leave && dx >= DISTANCE && dy * 2 < dx;
+            return (struct action){pass ? HOME : RESET, t->x, t->y};
+        }
+        return quiet;
+    }
+    if (t->state == IGNORED)
+        return quiet;
+    /* The N9 surface is letterboxed. A drag through the empty top band
+     * may enter the app, but a tap there must never reach an application. */
+    if (can_leave && t->state == IDLE && x >= EDGE && x < W - EDGE && y >= 0 && y < TOP + EDGE) {
+        t->x = t->x0 = x;
+        t->y = t->y0 = y < TOP ? TOP - 1 : y;
+        t->state = POSSIBLE;
+        t->dir = 0;
+        return quiet;
+    }
+    if (t->state == POSSIBLE && !t->dir && t->y0 < TOP && y >= 0 && y < TOP && x >= 0 && x < W)
+        return quiet;
+    if (!in_view(x, y))
+        return cancel_touch(t);
+    if (t->state == IDLE) {
+        t->x = t->x0 = x;
+        t->y = t->y0 = y;
+        if (can_leave && (x < EDGE || x >= W - EDGE)) {
+            t->dir = x < EDGE ? 1 : -1;
+            t->state = POSSIBLE;
+            return quiet;
+        }
+        t->state = FORWARD;
+        return (struct action){DOWN, x, y};
+    }
+    if (t->x == x && t->y == y)
+        return quiet;
+    t->x = x;
+    t->y = y;
+    if (t->state == FORWARD)
+        return (struct action){MOVE, x, y};
+    if (!can_leave)
+        return cancel_touch(t);
+    if (t->state == POSSIBLE) {
+        int along = t->dir ? (x - t->x0) * t->dir : y - t->y0;
+        int across = t->dir ? abs(y - t->y0) : abs(x - t->x0);
+        if (across >= SLOP && across >= along)
+            return cancel_touch(t);
+        if (along < SLOP)
+            return quiet;
+        t->state = SWIPING;
+    }
+    return (struct action){DRAG, x, y};
+}
+
+#endif
