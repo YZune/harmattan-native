@@ -14,6 +14,39 @@ static int contains(const Window *list, int n, Window w) {
     return 0;
 }
 
+#ifdef WITH_RETAIL_UI
+/* All managed application windows already occupy the entire undecorated
+ * display. Acknowledge EWMH fullscreen in place. Otherwise Qt 4 re-creates
+ * the wallpaper editor window and MSheet treats its unmap as a dismissal. */
+static void fullscreen_request(const XClientMessageEvent *e) {
+    long action = e->data.l[0];
+    if (action < 0 || action > 2 ||
+        ((Atom)e->data.l[1] != fullscreen && (Atom)e->data.l[2] != fullscreen))
+        return;
+    Atom type;
+    int format;
+    unsigned long n, left;
+    unsigned char *data = NULL;
+    if (XGetWindowProperty(d, e->window, net_state, 0, 32, False, XA_ATOM, &type, &format,
+                           &n, &left, &data) == Success && !left &&
+        (type == None || (type == XA_ATOM && format == 32))) {
+        Atom *states = (Atom *)data;
+        unsigned long i = 0;
+        while (i < n && states[i] != fullscreen)
+            ++i;
+        if (i == n && n < 32 && action != 0) {
+            XChangeProperty(d, e->window, net_state, XA_ATOM, 32, PropModeAppend,
+                            (unsigned char *)&fullscreen, 1);
+        } else if (i < n && action != 1) {
+            states[i] = states[n - 1];
+            XChangeProperty(d, e->window, net_state, XA_ATOM, 32, PropModeReplace, data, n - 1);
+        }
+    }
+    if (data)
+        XFree(data);
+}
+#endif
+
 static void publish_clients(const Window *children, unsigned count) {
     static Window mapped[ROLE_COUNT], stacking[ROLE_COUNT];
     static int previous = 0;

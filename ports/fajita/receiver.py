@@ -138,6 +138,7 @@ class Capture:
                                                             'CONTACT ', 'KMS ', 'DISPLAY ', 'INPUT ',
                                                             'BRIGHTNESS ', 'REFRESH ', 'WAKE_KEY ',
                                                             'HARDWARE ', 'PACK ', 'AUDIO ', 'GPU ',
+                                                            'LOCK ', 'STANDBY ',
                                                             'LIGHT ', 'CONTROLS ', 'STORAGE ', 'PSTORE ',
                                                             'WIFI ', 'WIFI_TEST ', 'WLAN ', 'WLAN_TEST ',
                                                             'USB_NET ', 'DSP ',
@@ -163,6 +164,8 @@ class Sender:
             require('embedded' not in extra, 'standalone image is not a USB transfer')
             self.ready = (f'\nHARDWARE session={extra["seconds"]} wifi={int(extra["wifi"])}'
                           '\nPACK ready\n').encode('ascii')
+            if host_mode == 'ui-check':
+                self.ready += b'UI_CHECK isolated=1\n'
             check = hardware.modem_mode(extra)
             if check:
                 self.ready += ('MODEM_TEST mode='+check+'\n').encode('ascii')
@@ -179,13 +182,15 @@ class Sender:
             if 'rom' in extra:
                 require(desc['source'] == 'usb', 'partition payload cannot be sent')
                 self.ready += b'ROM rehearsal\n'
-            require(manifest['mode'] == 'panel' and expected_utc is not None and
+            require(manifest['mode'] == ('ui-check' if host_mode == 'ui-check' else 'panel')
+                    and expected_utc is not None and
                     len(wire) == desc['bytes'] and sha(wire) == desc['sha256'],
                     'unexpected transfer')
 
     def pending(self, record):
         return (self.wire is not None and self.sent < len(self.wire) and
                 record.count(self.ready) == 1 and
+                record.count(b'\nUI_CHECK ') == int(b'UI_CHECK isolated=1' in self.ready) and
                 record.count(b'\nMODEM_TEST ') == int(b'MODEM_TEST mode=' in self.ready) and
                 record.count(b'\nWLAN_TEST ') == int(b'WLAN_TEST driver=1' in self.ready) and
                 record.count(b'\nWIFI_TEST ') == int(b'\nWIFI_TEST ' in self.ready) and

@@ -1,5 +1,131 @@
 {
   "retail_rootfs": "0376b8fc4a27b85007984842883be2f502a6fd72a6eaa70827dc05bc779e7805",
+  "retail_ui_pack": {
+    "lib/libMOS.so.1": {
+      "size": 8034872,
+      "sha256": "2a0b2d902c3db030b9492161c34fa3977d16f75d018a4e075ac4751d70b10e86"
+    },
+    "lib/libnokia_facerecognition.so.1": {
+      "size": 2475152,
+      "sha256": "48617afc13ab984b8c8cc84fc682e571137a8b21652df1fc91c584234c22d7f7"
+    },
+    "usr/share/backgrounds/Antti_Uotila.jpg": {
+      "size": 374153,
+      "sha256": "016000ef93f2d46d36e494c31f446da6ded210d3777dcc4bfbda87b5d6204d0f"
+    },
+    "usr/share/backgrounds/Autumn.jpg": {
+      "size": 439067,
+      "sha256": "fc531a1f68bcf837438e36be60148125d4c719d1d1bd4b3b957dd9456e18763e"
+    },
+    "usr/share/backgrounds/Blue-Bird.jpg": {
+      "size": 714223,
+      "sha256": "0d533d3189cb422d8eea42fdb26a96e0b699794a01d4581a535294e4c24e8370"
+    },
+    "usr/share/backgrounds/Bomboland.jpg": {
+      "size": 285494,
+      "sha256": "31f238f38166e6d8afb602b458b6405e14e1c8ad996168310751a693a2d69c20"
+    },
+    "usr/share/backgrounds/Brown-Feathers.jpg": {
+      "size": 498123,
+      "sha256": "875a03982247efd214da0036faa44ceb3b0c381a7d9a744224c52f0eb65cea4b"
+    },
+    "usr/share/backgrounds/Feathers.jpg": {
+      "size": 400039,
+      "sha256": "59dbb6c6b1cd11af577124c9a403f136b4798770af9d5bafc65fb2ea1069b124"
+    },
+    "usr/share/backgrounds/Fishpond.jpg": {
+      "size": 358858,
+      "sha256": "650e57af4dc8f7599b0d7d157f806404d0bf759f91271986c4460716dea224cf"
+    },
+    "usr/share/backgrounds/Genevieve_Gauckler.jpg": {
+      "size": 229088,
+      "sha256": "3ac265ce5bc20ed1ae4de9c23464d8de32ee168ea6ff2a645b69a620ddbe0012"
+    },
+    "usr/share/backgrounds/Iain_McArthur.jpg": {
+      "size": 619577,
+      "sha256": "73a589fa857082aad8dd659e35e7f35ccd9d31c673cd1ca35ebd0d44cdf43666"
+    },
+    "usr/share/backgrounds/Iosefatu_Sua.jpg": {
+      "size": 179951,
+      "sha256": "722268e6a3f7eb46ce3d610add85ea92a194e795f1a39df78f45509dbdadfc8c"
+    },
+    "usr/share/backgrounds/Jeremy_Dower.jpg": {
+      "size": 151545,
+      "sha256": "f8eb3e5d47b3976e76defb0046db8bebd33f2cbe94d53dd8c73a558776c09773"
+    },
+    "usr/share/backgrounds/Joe_Van_Wetering.jpg": {
+      "size": 353225,
+      "sha256": "8d8552cf20cb44523cddb68a67d86ba908bbf00c608410e94949f8dcbe50f67b"
+    },
+    "usr/share/backgrounds/Katrin_Olina.jpg": {
+      "size": 383422,
+      "sha256": "11c32a36704de1e0cf67953c9e8e48f0fdbb52acc4224d6afb0920ea2fd752db"
+    },
+    "usr/share/backgrounds/Leaves.jpg": {
+      "size": 367414,
+      "sha256": "4768597dd776d79f28ec64853167f85002aa69764747282f1f1a3b5e10f5f263"
+    },
+    "usr/share/backgrounds/Mayuko_Fujino.jpg": {
+      "size": 400012,
+      "sha256": "a1a6da33f58ec4f405ed64d80538f4a0e7fd857eecd4ed997b45269d11f08f97"
+    },
+    "usr/share/backgrounds/Places002.jpg": {
+      "size": 289407,
+      "sha256": "57d1cfb022ad296863e455a73b6b31a2088d363c35bed93be1b3f3535bf527f7"
+    },
+    "usr/share/backgrounds/Places003.jpg": {
+      "size": 256477,
+      "sha256": "1d98a5b5bf0a8b181aaa3f90c6bfcad678f75c6492079c1992177ff636f6a90f"
+    },
+    "usr/share/backgrounds/Raymond_Lemstra.jpg": {
+      "size": 384805,
+      "sha256": "1ef64a75e30fa8139fb316105bd0970a32fa42a51d01af4c3ec54758da1eca8b"
+    },
+    "usr/share/backgrounds/Sam_Flores.jpg": {
+      "size": 286722,
+      "sha256": "bcdc6808bc3c6cd4740584773c5daa0a355feddb84459b2d712f5806b0a0bca7"
+    },
+    "usr/share/backgrounds/Sanna_Annuka.jpg": {
+      "size": 298217,
+      "sha256": "0e64e8405a4aacc6c1c2622fcc851776ba175a4dace999d7db3d16aca2b36e29"
+    },
+    "usr/share/backgrounds/ShoboShobo.jpg": {
+      "size": 374293,
+      "sha256": "29ca143465e37fd47af05594190239ba8993f195aaaab33f5527e1f33d26ba4b"
+    },
+    "usr/share/backgrounds/Siggi_Eggertson.jpg": {
+      "size": 242638,
+      "sha256": "9a2c434989442fb4e659e303f4ac028faa217986cd774b6d0f7616ac34ccd558"
+    },
+    "usr/share/backgrounds/TADO.jpg": {
+      "size": 561325,
+      "sha256": "9c7d323407296cb98b814fc7d93c9b18cc0a109b14ca6cf8a68063f336decec4"
+    },
+    "usr/share/backgrounds/Trees.jpg": {
+      "size": 268721,
+      "sha256": "8c01b60e1cb83bbca9ab65b95b34408b536761a859cd7d49687b65e32c49dee2"
+    },
+    "usr/share/backgrounds/Typographic001.jpg": {
+      "size": 172573,
+      "sha256": "48e62d58def87f5a4b2a584d1353b3e8551caf12217fc464ce1d221eac012bbc"
+    },
+    "usr/share/backgrounds/Typographic003.jpg": {
+      "size": 164709,
+      "sha256": "6e90ff4828ee1f61f8289f51f43765cd1063807dffbcb0182e5f5f84d5483c14"
+    },
+    "usr/share/backgrounds/Typographic006.jpg": {
+      "size": 118540,
+      "sha256": "588e3ebcfcb943a6c5b179717c4cd2b4a4e0f95cbd40f0befc1ffbb6c5ad2e17"
+    },
+    "usr/share/backgrounds/Ville_Savimaa.jpg": {
+      "size": 301177,
+      "sha256": "cbda63c06faf76daa55f875490788c6663a322eccc7af276e0210c13682ff487"
+    },
+    "usr/share/backgrounds/Water-Drops.jpg": {
+      "size": 520563,
+      "sha256": "30ed26968e21821028bfe16cb27b84e4b0a934dab706bf38fcce7bdfd5f98ad3"
+    }
+  },
   "vmlinuz": "c6ff3e49830aa21a79dd983ca4fcb06c36d4d399b65c54642d49b856e1608fd2",
   "dtb": "b0a8795ec0fab176c8527b567309b0f8b50e51abaf9b9a52b4dce66b566ec342",
   "ams641rw": {
@@ -41,6 +167,23 @@
       "contextprovider/context/property.h": "546986c86c7743269c7923518830b9de6aea8e042e493eaaa6151ed4d28c872e",
       "contextsubscriber/contextproperty.h": "0045d9aef056a661e63156b50eb1412a0b8aa4c2b174a7898484bf2bcea3c17b",
       "c++/4.4.1/arm-linux-gnueabi/bits/c++config.h": "4c2ce0209bd01951d2a32034f40a5fc775ba9775eec6d8bf86fc869b069facd0"
+    },
+    "retail_ui_headers": {
+      "asm/sigcontext.h": "df6cd2dff1efd6fdcbac7a5b156baa06f7d18646f397173892ee81d806ad9e3e",
+      "dbus-1.0/dbus/dbus-arch-deps.h": "04cd9575fac9307517f1928b86db5c4430101246ba4bb1fe8a9e05955cd343a7",
+      "dbus-1.0/dbus/dbus.h": "f2b37ad42c3f496baf071e734e56da4c81402b5e48cff6e887dce562b390d0ac",
+      "gconf/2/gconf/gconf-client.h": "46baf7b115cf1841b423a2aff59346d578b43b8ab171f92ecb8c2f974a66f0f9",
+      "glib-2.0/glib.h": "088bcbe614820579608f79e6e7e0475fd0df00f48ded140d0a0068971c1fb830",
+      "glib-2.0/glibconfig.h": "3ba196ef3f236b3111f835951dc64fc9d9c0f402283b1181475866cb928b1e5a",
+      "mce/dbus-names.h": "12bd20c47603b359d5cfa47bb4583846eaf87c4e5866b9b5f46c7011c5953537",
+      "mce/mode-names.h": "0f99f0ac343efc04e210fc263bc94c4f7083db5b9665d59e98b72ff50683e6b7",
+      "meegotouch/mdeviceprofile.h": "ddc62a4abe3293221a0f454bf79b1d25b88b2b4c1189c4613b2501bd9dd52dea",
+      "meegotouch/mexport.h": "381e342739a5c789248370561a79bc1ed867c363912c78486e21cd5997794905",
+      "meegotouch/mnamespace.h": "cc6da859b63433676350239fe5cff364615209ad920933ea2adfb597918fb2a0",
+      "qmsystem2/qmbattery.h": "ebe9981b56634f7a0de79b54840e1af8287b289d1ec697934fc26140c4be1e54",
+      "qmsystem2/system_global.h": "5bbe13619ce85af6719b65387e1905c9938694aa6575a7d996886213e4b7c40a",
+      "qt4/QtMobility/qmobilityglobal.h": "089c9eba23989d9b5f397419339aa4c27c0275a2a5c5a67555f401369634e54c",
+      "qt4/QtSystemInfo/qsystemdeviceinfo.h": "c9416746f5ba43f6d6f237acb2c8ecae2128a1be4ff18c9938f183876ef7780e"
     },
     "hardware_headers": {
       "asm-generic/errno-base.h": "889fe661e86321cf161164f95d9c860f44e01982f1e848375ff7b4de35aa7a93",

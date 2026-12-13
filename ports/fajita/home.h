@@ -12,6 +12,10 @@ static int make_home(void) {
     const char *dirs[] = {"/home/user/.config",      "/home/user/.gconf",
                           "/home/user/.cache",       "/home/user/.local",
                           "/home/user/.local/share", "/home/user/.local/share/applications",
+#ifdef WITH_RETAIL_UI
+                          "/home/user/MyDocs",       "/home/user/MyDocs/.wallpapers",
+                          "/home/user/.wallpapers",
+#endif
                           "/home/user/.calendar",    NULL};
     for (int i = 0; dirs[i]; ++i)
         if (mkdir(dirs[i], 0700))

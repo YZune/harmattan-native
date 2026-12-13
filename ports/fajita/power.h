@@ -3,6 +3,9 @@
 #include <linux/input.h>
 #include <sys/ioctl.h>
 #include "key_device.h"
+#ifdef WITH_RETAIL_UI
+#include "screen.h"
+#endif
 
 static int power_key(void) {
     return key_device("pm8941_pwrkey");
@@ -11,7 +14,12 @@ static int power_key(void) {
 /* Require a complete press/release after startup. Ignore repeats, a release
  * left over from boot selection, and input lost due to a dropped report. */
 static int released_power(int fd) {
+#ifdef WITH_RETAIL_UI
+    static struct screen_button button;
+    static int dropped;
+#else
     static int pressed;
+#endif
     struct input_event events[16];
     ssize_t n = read(fd, events, sizeof events);
     if (n < 0 && (errno == EAGAIN || errno == EINTR))
@@ -20,14 +28,33 @@ static int released_power(int fd) {
         return -1;
     for (unsigned i = 0; i < n / sizeof events[0]; ++i) {
         struct input_event e = events[i];
+#ifdef WITH_RETAIL_UI
+        if (e.type == EV_SYN && e.code == SYN_DROPPED) {
+            button.pressed = 0;
+            dropped = 1;
+        }
+        if (dropped) {
+            if (e.type == EV_SYN && e.code == SYN_REPORT)
+                dropped = 0;
+            continue;
+        }
+        if (e.type == EV_KEY && e.code == KEY_POWER) {
+            int action = screen_key(&button, e.value, e.time.tv_sec * 1000L + e.time.tv_usec / 1000);
+            if (action)
+                return action;
+        }
+#else
         if (e.type == EV_SYN && e.code == SYN_DROPPED)
             pressed = 0;
         if (e.type != EV_KEY || e.code != KEY_POWER)
             continue;
         if (e.value == 1)
             pressed = 1;
-        if (!e.value && pressed)
+        if (!e.value && pressed) {
+            pressed = 0;
             return 1;
+        }
+#endif
     }
     return 0;
 }

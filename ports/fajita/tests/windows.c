@@ -6,6 +6,7 @@
 #include <X11/Xproto.h>
 #include <X11/extensions/XTest.h>
 #include <assert.h>
+#include <errno.h>
 #include <stdio.h>
 #include <strings.h>
 #include <string.h>
@@ -14,10 +15,13 @@
 #define IPC_DIR "."
 #define WITH_ORGANISER
 #define WITH_HARDWARE
+#define WITH_RETAIL_UI
 #include "../windows.h"
 
 static Display *client;
 static struct touch t;
+static long contact_ms;
+static long msec(void) { return contact_ms; }
 
 static Window make_window(char *name, int w, int h, unsigned color) {
     Window result = XCreateSimpleWindow(client, DefaultRootWindow(client), 0, 0, w, h, 0, 0, color);
@@ -103,6 +107,8 @@ static void verify_buttons(int expected, Window w, int x, int y) {
     }
     assert(press == expected && release == expected);
 }
+#include "lock.h"
+
 int main(int argc, char **argv) {
     assert(argc == 2 && argv[1][0] == ':' && strlen(argv[1]) >= 2);
     assert(XInitThreads());
@@ -124,8 +130,9 @@ int main(int argc, char **argv) {
     unsigned char *features = NULL;
     assert(XGetWindowProperty(client, root, XInternAtom(client, "_NET_SUPPORTED", True), 0, 16,
                               False, XA_ATOM, &type, &format, &n, &left, &features) == Success);
-    assert(type == XA_ATOM && format == 32 && n == 5 && !left);
+    assert(type == XA_ATOM && format == 32 && n == 7 && !left);
     assert(((Atom *)features)[1] == active_atom);
+    assert(((Atom *)features)[5] == net_state && ((Atom *)features)[6] == fullscreen);
     XFree(features);
     Window home = make_window("meegotouchhome", WIDTH, HEIGHT, 0x102030);
     assert(front == DESKTOP && !can_leave());
@@ -443,6 +450,7 @@ int main(int argc, char **argv) {
     inspect();
     assert(!win[NOTES] && !win[CALC] && front == DESKTOP && !errors);
     check_clients(clients_atom, (Window[]){home}, 1);
+    check_lock(home);
     stop_damage();
     XCloseDisplay(client);
     XCloseDisplay(d);

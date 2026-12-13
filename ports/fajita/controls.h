@@ -15,6 +15,16 @@
 #define CONTROL_VERSION 3
 #endif
 
+#if defined(WITH_RETAIL_UI) && (defined(WITH_MODEM_POWER) || defined(WITH_MODEM_PREFLIGHT) || \
+    defined(WITH_WIFI) || defined(WITH_WIFI_SCAN) || defined(WITH_WIFI_JOIN) || defined(WITH_WLAN_DRIVER) || \
+    defined(WITH_WEB) || defined(WITH_USB_NET) || defined(WITH_ROM) || defined(WITH_STANDALONE) || \
+    defined(WITH_STORAGE_SURVEY) || defined(WITH_ACOUSTIC) || defined(DIAGNOSTIC))
+#error The PR1.3 UI requires a dedicated offline panel build
+#endif
+#if defined(UI_CHECK) && !defined(WITH_RETAIL_UI)
+#error The fixed UI replay requires the PR1.3 panel and screen service
+#endif
+
 #if defined(WITH_HOST_POWER) && (!defined(WITH_MODEM_POWER) || defined(WITH_MODEM_PREFLIGHT) || \
     defined(WITH_WIFI) || defined(WITH_WIFI_SCAN) || defined(WITH_WEB) || defined(WITH_USB_NET) || \
     defined(WITH_ROM) || defined(WITH_STORAGE_SURVEY) || defined(WITH_ACOUSTIC))
@@ -51,7 +61,7 @@
 
 enum command { QUERY, SCAN, JOIN, FORGET, SET_VOLUME, CHIME, SET_BRIGHTNESS, STOP_TONE, SET_CLOCK,
                ENABLE_WIFI, CONNECT_USB, DISCONNECT_USB, TEST_MODEM, TEST_WIFI_SCAN, TEST_WLAN_DRIVER,
-               TEST_WIFI_JOIN };
+               TEST_WIFI_JOIN, READ_SETTINGS };
 enum session_clock { FROM_HOST, NEEDS_TIME, CONFIRMED };
 enum wifi_state { UNAVAILABLE, SEARCHING, DISCONNECTED, ASSOCIATING, DHCP, CONNECTED,
                   AUTH_FAILED, DHCP_FAILED, RADIO_ERROR, RADIO_OFF, RADIO_STARTING, MODEM_READY, SCAN_COMPLETE,

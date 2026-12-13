@@ -78,6 +78,21 @@ def build_tools(tree, scratch, flags, diagnostic, context_sysroot=None, touch_sy
     native = [('init.c', 'init'), ('invoker.c', 'usr/bin/invoker')]
     if '-DSYSTEM_UI=1' in flags:
         native.append(('heartbeat.c', 'bin/heartbeat'))
+    if '-DWITH_RETAIL_UI=1' in flags:
+        inc = touch_sysroot.resolve()/'usr'/'include'
+        for source, name in (('dcp-compat', 'libfajita-dcp.so'), ('sysuid-profile', 'libfajita-profile.so')):
+            obj = qt_object(touch_sysroot, source, '-fPIC', '-DQT_SHARED', '-D_GNU_SOURCE',
+                            '-isystem', inc/'qt4/QtMobility')
+            compile_one('usr/lib/'+name, *arm32[:4], '-shared',
+                        '-Wl,--hash-style=sysv,--allow-shlib-undefined,-z,defs,-soname,'+name,
+                        obj, *libraries('lib/libmeegotouchcore.so.0', 'lib/libQtGui.so.4',
+                                        'lib/libQtCore.so.4', 'lib/libstdc++.so.6', 'lib/libdl.so.2',
+                                        'lib/libgcc_s.so.1', 'lib/libc.so.6'))
+        compile_one('bin/screen-service', *arm32, '--sysroot='+str(touch_sysroot.resolve()),
+                    '-isystem', inc/'dbus-1.0', '-isystem', inc/'gconf/2', '-isystem', inc/'glib-2.0',
+                    *flags, SRC/'screen-service.c',
+                    *libraries('lib/libdbus-1.so.3', 'lib/libgconf-2.so.4', 'lib/libglib-2.0.so.0',
+                               'lib/libgobject-2.0.so.0', 'lib/libgcc_s.so.1', 'lib/libc.so.6'))
     for source, dest in native:
         compile_one(dest, *arm64, *flags, '-static', '-Wl,--gc-sections,-s', start, init,
                     SRC/source, musl/'lib'/'libc.a', builtins, fini)
@@ -85,6 +100,7 @@ def build_tools(tree, scratch, flags, diagnostic, context_sysroot=None, touch_sy
         subprocess.run([os.environ.get('GLSLANG_VALIDATOR', 'glslangValidator'), '-V',
                         '--vn', 'scale_spv', '-o', scratch/'scale_spv.h', SRC/'scale.comp'], check=True)
         opts = [flag for flag in flags if flag in ('-DWITH_CHINESE=1', '-DWITH_WIFI=1',
+                                                  '-DWITH_RETAIL_UI=1',
                                                   '-DWITH_ROM=1', '-DWITH_EMBEDDED=1',
                                                   '-DWITH_WEB=1', '-DWITH_USB_NET=1', '-DWITH_MODEM_POWER=1',
                                                   '-DWITH_WIFI_SCAN=1', '-DWITH_WLAN_DRIVER=1', '-DWITH_WIFI_JOIN=1',
@@ -113,7 +129,12 @@ def build_tools(tree, scratch, flags, diagnostic, context_sysroot=None, touch_sy
         if '-DWITH_EMBEDDED=1' not in flags:
             tools.insert(0, ('load-pack', ['xl/lib/libz.so.1']))
         for source, libs in tools:
-            compile_one('bin/'+source, *arm64, *flags, '-Wl,-no-pie,--allow-shlib-undefined',
+            opts = []
+            if source == 'load-pack' and '-DWITH_RETAIL_UI=1' in flags:
+                from retail_ui import LATE
+                require(all(re.fullmatch(r'[a-zA-Z0-9_./-]+', n) for n in LATE), 'unexpected pack path')
+                opts.append('-DRETAIL_FILES='+','.join(f'"/{name}"' for name in LATE))
+            compile_one('bin/'+source, *arm64, *flags, *opts, '-Wl,-no-pie,--allow-shlib-undefined',
                         '-Wl,--dynamic-linker=/lib/ld-musl-aarch64.so.1', start, init, SRC/(source+'.c'),
                         *libraries(*libs, 'lib/ld-musl-aarch64.so.1'), builtins, fini)
     damage = ['xl/lib/libXdamage.so.1'] if '-DWITH_HARDWARE=1' in flags else []
@@ -169,6 +190,13 @@ def check_elf(tree, scratch):
                 'init', 'xl/lib/libvulkan_freedreno.so'):
             continue
         todo, done = [name], set()
+        # These two PR1.3 plugins import the Tumbler API from their host's
+        # DT_NEEDED closure. Include that actual host in the symbol check.
+        if name in ('usr/lib/tumbler-1/plugins/cache/tumbler-cache-plugin.so',
+                    'usr/lib/tumbler-1/plugins/tumbler-quill-thumbnailer.so'):
+            host = 'usr/lib/tumbler-1/tumblerd'
+            require(host in defs and defs[host][0] == arch, 'missing thumbnail host')
+            todo.append(host)
         while todo:
             member = todo.pop()
             if member in done:

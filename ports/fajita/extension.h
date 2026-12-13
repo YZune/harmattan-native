@@ -60,6 +60,9 @@ static void monitor_hardware(void) {
             say("ROM system_b\n");
 #else
             say("PACK ready\n");
+#ifdef UI_CHECK
+            say("UI_CHECK isolated=1\n");
+#endif
 #ifdef WITH_MODEM_PREFLIGHT
             say("MODEM_TEST mode=preflight\n");
 #elif defined(WITH_WLFW_CHECK)

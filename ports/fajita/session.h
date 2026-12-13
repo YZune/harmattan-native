@@ -1,5 +1,13 @@
 #include "locale_mode.h"
 static pid_t xpid, cpid, bridge;
+#ifdef WITH_RETAIL_UI
+static int screen_pair[2] = {-1, -1};
+static pid_t screen_service;
+static int send_screen_key(void) {
+    unsigned char event = SCREEN_KEY;
+    return send(screen_pair[0], &event, 1, MSG_NOSIGNAL) == 1;
+}
+#endif
 #ifdef SYSTEM_UI
 static pid_t system_ui, heartbeat;
 #endif
@@ -13,8 +21,18 @@ static pid_t launch(const char *name, char *const args[]) {
         dup2(f, 1);
         dup2(f, 2);
         close(f);
+#ifdef WITH_RETAIL_UI
+        if ((!strcmp(args[0], "/bin/screen-service") && dup2(screen_pair[0], 0) < 0) ||
+            (!strcmp(args[0], "/bin/xbridge") && dup2(screen_pair[1], 0) < 0))
+            _exit(125);
+#endif
         if (strcmp(args[0], "/bin/xbridge"))
             as_user();
+#ifdef WITH_RETAIL_UI
+        if (!strcmp(args[0], "/usr/bin/sysuid") &&
+            (getuid() != 1000 || setenv("LD_PRELOAD", "/usr/lib/libfajita-profile.so", 1)))
+            _exit(125);
+#endif
         alarm(LIFETIME + 5);
         execv(args[0], args);
         dprintf(2, "Failed to exec %s, errno=%d\n", args[0], errno);
@@ -23,6 +41,7 @@ static pid_t launch(const char *name, char *const args[]) {
     close(f);
     return pid;
 }
+#if defined(DIAGNOSTIC) || defined(UI_CHECK)
 #ifdef DIAGNOSTIC
 static void graphics_report(void) {
     int f = open("/tmp/graphics", O_RDONLY);
@@ -39,6 +58,7 @@ static void graphics_report(void) {
     close(f);
     say("\n");
 }
+#endif
 static void process_report(int pid, const char *role, const char *library) {
     char buf[140], exe[160] = {0};
     if (pid <= 1)
@@ -71,6 +91,7 @@ static void mapped(const char *lock, const char *role, const char *library) {
     if (!get(lock, buf, sizeof buf) && number(buf, &pid))
         process_report(pid, role, library);
 }
+#ifdef DIAGNOSTIC
 static void readlog(const char *name, int max) {
     char buf[1130] = {0};
     int f = open(name, O_RDONLY);
@@ -89,7 +110,8 @@ static void readlog(const char *name, int max) {
     }
     close(f);
 }
-#ifdef WITH_IME
+#endif
+#if defined(WITH_IME) && defined(DIAGNOSTIC)
 static void input_report(const char *path) {
     FILE *f = fopen(path, "r");
     if (!f)
@@ -170,6 +192,17 @@ static void start_view(void) {
         NULL);
     run("GConf dates", (char *[]){"/usr/bin/gconftool-2", "-g", "/meegotouch/i18n/lc_time", 0},
         SESSION_LANG);
+#ifdef WITH_RETAIL_UI
+    run("Set region",
+        (char *[]){"/usr/bin/gconftool-2", "-t", "string", "-s", "/meegotouch/i18n/region",
+                   SESSION_LANG, 0}, NULL);
+    run("Set locale formats",
+        (char *[]){"/usr/bin/gconftool-2", "-t", "string", "-s",
+                   "/meegotouch/i18n/lc_numeric", SESSION_LANG,
+                   "/meegotouch/i18n/lc_monetary", SESSION_LANG,
+                   "/meegotouch/i18n/lc_timeformat24h", "24",
+                   "/meegotouch/i18n/lc_collate", SESSION_LANG, 0}, NULL);
+#endif
     /* Retain the factory English layout first. Use the two native entries
      * listed by /etc/meego-input-method-configuration/virtual-keyboard/zh. */
     char layouts[] = "/meegotouch/inputmethods/onscreen/enabled";
@@ -229,17 +262,47 @@ static void start_view(void) {
     if (heartbeat <= 0 || access("/dev/shm/iphb", F_OK))
         return;
     say("Heartbeat pid=%d\n", heartbeat);
+#ifdef WITH_RETAIL_UI
+    if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC | SOCK_NONBLOCK, 0, screen_pair))
+        return;
+    screen_service = launch("/tmp/lock-peer.log", (char *[]){"/bin/screen-service", 0});
+    if (screen_service <= 0)
+        return;
+    usleep(200000);
+    child_status(&screen_service, "screen-service");
+    if (screen_service <= 0)
+        return;
+    setenv("QT_IM_MODULE", "FajitaTouch", 1);
+#endif
     system_ui =
         launch("/tmp/sysuid.log", (char *[]){"/usr/bin/sysuid", "-local-theme", "-graphicssystem",
-                                             "raster", "-target", "Default", 0});
+                                             "raster", "-target",
+#ifdef WITH_RETAIL_UI
+                                             "DefaultPortrait", "-fixed-orientation", "0",
+#else
+                                             "Default",
+#endif
+                                             0});
     say("System UI pid=%d\n", system_ui);
+#ifdef WITH_RETAIL_UI
+    unsetenv("QT_IM_MODULE");
+#endif
     usleep(800000);
     child_status(&system_ui, "System UI");
+#ifdef WITH_RETAIL_UI
+    if (system_ui <= 0)
+        return;
 #endif
-#ifdef DIAGNOSTIC
+#endif
+#ifdef UI_CHECK
+    bridge = launch("/tmp/graphics", (char *[]){"/bin/xbridge", "--ui-check", 0});
+#elif defined(DIAGNOSTIC)
     bridge = launch("/tmp/graphics", (char *[]){"/bin/xbridge", "--automatic", 0});
 #else
     bridge = launch("/tmp/graphics", (char *[]){"/bin/xbridge", "--interactive", 0});
+#endif
+#ifdef WITH_RETAIL_UI
+    close(screen_pair[1]);
 #endif
     /* Both the keyboard and Home query the window manager when connecting. */
     for (int i = 0; i < 40 && access("/tmp/stacking-ready", F_OK); i++)
@@ -285,6 +348,29 @@ static void check_view(void) {
     child_status(&xpid, "server");
     child_status(&cpid, "Home");
     child_status(&bridge, "bridge");
+#ifdef WITH_RETAIL_UI
+    child_status(&system_ui, "System UI");
+    child_status(&screen_service, "screen-service");
+#endif
+#ifdef UI_CHECK
+    static int checked, keyed;
+    if (!keyed && !access("/run/ui-key", F_OK)) {
+        keyed = 1;
+        struct screen_button simulated = {0};
+        if (screen_key(&simulated, 1, 0) || screen_key(&simulated, 0, 170) != SCREEN_KEY ||
+            !send_screen_key())
+            say("UI_TEST failed=key\n");
+    }
+    if (!checked && !access("/run/ui-inspect", F_OK)) {
+        checked = 1;
+        process_report(system_ui, "ScreenLock", "libsysuid-screenlock-nokia.so");
+        process_report(system_ui, "Profile", "libfajita-profile.so");
+        process_report(screen_service, "ScreenService", "libgconf-2.so");
+        mapped("/tmp/duicontrolpanel.launch.lock", "DCP", "libduicontrolpanel.so");
+        mapped("/tmp/duicontrolpanel.launch.lock", "Brightness", "libdisplayapplet.so");
+        mapped("/tmp/duicontrolpanel.launch.lock", "ControlPanelAdapter", "libfajita-dcp.so");
+    }
+#endif
     char msg[256] = {0};
     static char previous[256];
     if (!get("/tmp/panel", msg, sizeof msg) && strcmp(msg, previous)) {
@@ -292,7 +378,11 @@ static void check_view(void) {
         if (used < 5800)
             say("%s\n", msg);
     }
-    if (xpid <= 0 || cpid <= 0 || bridge <= 0) {
+    int stopped = xpid <= 0 || cpid <= 0 || bridge <= 0;
+#ifdef WITH_RETAIL_UI
+    stopped = stopped || system_ui <= 0 || screen_service <= 0;
+#endif
+    if (stopped) {
 #ifndef PANEL_REPORT
         printlog();
 #endif
@@ -387,7 +477,7 @@ static void send_frame(void) {
     }
 }
 #endif
-#ifdef DIAGNOSTIC
+#if defined(DIAGNOSTIC) || defined(UI_CHECK)
 #include "capture_limits.h"
 static void send_preview(void) {
     static int screen;

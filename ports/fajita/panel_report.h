@@ -151,6 +151,13 @@ static void monitor_panel(long start) {
             }
 #endif
             if (
+#ifdef WITH_RETAIL_UI
+                !strncmp(buf, "LOCK ", 5) || !strncmp(buf, "STANDBY ", 8) ||
+#endif
+#ifdef UI_CHECK
+                !strncmp(buf, "UI_TEST ", 8) || !strncmp(buf, "X_WINDOW ", 9) ||
+                !strncmp(buf, "FRONT ", 6) || !strncmp(buf, "X_ERROR ", 8) ||
+#endif
 #ifdef WITH_HARDWARE
                 !strncmp(buf, "GPU ", 4) || !strncmp(buf, "LIGHT ", 6) ||
 #endif

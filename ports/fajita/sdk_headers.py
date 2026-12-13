@@ -17,10 +17,15 @@ SRC = Path(__file__).resolve().parent
 # Keep unrelated Qt modules, kernel headers with case collisions, sysroot
 # binaries and host-side tools out of the private build directory.
 HARDWARE_HEADERS = ('linux/errno.h', 'asm/errno.h', 'asm-generic/errno.h', 'asm-generic/errno-base.h',
-                  'asm/socket.h', 'asm/sockios.h', 'linux/param.h', 'asm/param.h',
+                    'asm/socket.h', 'asm/sockios.h', 'linux/param.h', 'asm/param.h',
                     'asm-generic/param.h')
 INCLUDES = ('bits/', 'sys/', 'gnu/', 'c++/4.4/', 'contextprovider/', 'contextsubscriber/',
-            'qt4/QtCore/', 'qt4/QtGui/', 'qt4/QtDBus/')
+            'qt4/QtCore/', 'qt4/QtGui/', 'qt4/QtDBus/', 'dbus-1.0/dbus/', 'glib-2.0/',
+            'gconf/2/gconf/', 'mce/')
+ARCH_HEADERS = {
+    'usr/lib/dbus-1.0/include/dbus/dbus-arch-deps.h': 'dbus-1.0/dbus/dbus-arch-deps.h',
+    'usr/lib/glib-2.0/include/glibconfig.h': 'glib-2.0/glibconfig.h',
+}
 
 
 def copy_headers(archive, target, digests):
@@ -31,6 +36,8 @@ def copy_headers(archive, target, digests):
     with tarfile.open(archive, 'r|gz') as tar:
         for item in tar:
             path = item.name.removeprefix('./')
+            if path in ARCH_HEADERS:
+                path = 'usr/include/' + ARCH_HEADERS[path]
             if not path.startswith('usr/include/') or item.isdir():
                 continue
             name = path[len('usr/include/'):]
@@ -40,7 +47,8 @@ def copy_headers(archive, target, digests):
                         'wrong C++ alias')
                 found = True
                 continue
-            if not (name.startswith(INCLUDES) or name == 'linux/limits.h' or name in HARDWARE_HEADERS or
+            if not (name.startswith(INCLUDES) or name in digests or name == 'linux/limits.h' or
+                    name in HARDWARE_HEADERS or
                     ('/' not in name and name.endswith('.h'))):
                 continue
             require(item.isreg() and item.size <= 8 * 1024**2, 'unexpected header type or size')
@@ -69,7 +77,8 @@ def restore(installer, folder, bsdtar):
             subprocess.run([bsdtar, '-xOf', component, lock['member']],
                            stdout=out, timeout=240, check=True)
         media.verify(archive, {'bytes': lock['sysroot_bytes'], 'sha256': lock['sysroot_archive']})
-        count = copy_headers(archive, work, lock['headers'] | lock['hardware_headers'])
+        count = copy_headers(archive, work, lock['headers'] | lock['hardware_headers'] |
+                             lock['retail_ui_headers'])
         (work/'usr').rename(folder/'usr')
     return count
 

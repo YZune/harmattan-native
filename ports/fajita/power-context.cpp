@@ -2,7 +2,7 @@
  * Supply live gauge values and optionally the Wi-Fi link state for sysuid.
  * Do not extrapolate time, signal strength or other unavailable properties. */
 #include <QCoreApplication>
-#include <QFile>
+#include "battery_gauge.h"
 #include <QTimerEvent>
 #include <QVariant>
 #include <contextprovider/context/service.h>
@@ -20,23 +20,6 @@ static const char *const network_state = "Internet.NetworkState";
 static const char *const network_type = "Internet.NetworkType";
 static const char *const wlan = "System.WlanEnabled";
 #endif
-
-static QByteArray read_value(const char *key) {
-    QFile input(QString::fromLatin1("/sys/class/power_supply/bq27411-0/") + key);
-    return input.open(QIODevice::ReadOnly) ? input.read(48).trimmed() : QByteArray();
-}
-
-static bool gauge(int &level, bool &is_charging) {
-    bool valid = false;
-    QByteArray state = read_value("status");
-    level = read_value("capacity").toInt(&valid);
-    if (!valid || level < 0 || level > 100 ||
-        !(state == "Charging" || state == "Full" || state == "Discharging" ||
-          state == "Not charging"))
-        return false;
-    is_charging = state == "Charging";
-    return true;
-}
 
 class Power : public QObject {
     ContextProvider::Service service;

@@ -23,6 +23,8 @@ def main():
     ap.add_argument('--sanitizers', action='store_true')
     ap.add_argument('--keyboard-stress', action='store_true',
                     help='exercise 2048 keyboard transitions with shared and ordinary reads')
+    ap.add_argument('--lock-stress', action='store_true',
+                    help='cycle the lock 1024 times across all edge and letterbox starting positions')
     args = ap.parse_args()
     if not args.xvfb:
         ap.error('Xvfb required')
@@ -42,6 +44,8 @@ def main():
         options = ['-fsanitize=address,undefined'] if args.sanitizers else []
         if args.keyboard_stress:
             options.append('-DKEYBOARD_STRESS=1')
+        if args.lock_stress:
+            options.append('-DLOCK_STRESS=1')
         subprocess.run([cc, '-std=gnu11', '-Wall', '-Wextra', '-Werror', *options, src,
                         *shlex.split(pkgconfig), '-o', exe], check=True)
         auth = root/'auth'
@@ -66,7 +70,7 @@ def main():
                 if not number.isdigit() or p.poll() is not None:
                     raise RuntimeError('private Xvfb did not start')
                 subprocess.run([exe, ':'+number.decode('ascii')], env=env, cwd=work,
-                               timeout=180 if args.keyboard_stress else 12, check=True)
+                               timeout=180 if args.keyboard_stress or args.lock_stress else 12, check=True)
             except subprocess.CalledProcessError:
                 print('Private X server status', p.poll(), flush=True)
                 raise

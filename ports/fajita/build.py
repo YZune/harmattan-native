@@ -11,6 +11,7 @@ import tempfile
 
 import image
 import hardware
+import retail_ui
 import rom
 from image import Tree, Entry, require, sha
 import packages
@@ -18,13 +19,18 @@ from retail import Retail
 from toolchain import build_tools, check_elf, SRC
 
 
-def session_bus(sound):
+def session_bus(sound, retail=False):
     data = (SRC/'session.conf').read_bytes()
     if sound:
         anchor = b'    <allow own="org.harmattan.Fajita.Power"/>'
         require(data.count(anchor) == 1, 'unexpected D-Bus policy')
         data = data.replace(anchor, anchor + b'\n    <allow own="org.PulseAudio1"/>'
                                             b'\n    <allow own="org.pulseaudio.Server"/>')
+    if retail:
+        anchor = b'    <allow own="com.nokia.sysuid"/>'
+        require(data.count(anchor) == 1, 'unexpected D-Bus policy')
+        data = data.replace(anchor, anchor + b''.join(
+            f'\n    <allow own="{name}"/>'.encode() for name in retail_ui.SERVICES))
     return data
 
 
@@ -39,7 +45,7 @@ def context_provider(wifi):
     return data
 
 
-def layout(tree, run_id, chinese=False, sound=False):
+def layout(tree, run_id, chinese=False, sound=False, retail=False):
     for name in ('dev', 'sys', 'proc', 'config', 'bin', 'lib', 'etc', 'home/user',
                  'home/user/.config', 'home/user/.cache', 'home/user/.gconf',
                  'home/user/.local/share/applications', 'var/lib/xkb', 'var/run',
@@ -63,7 +69,7 @@ def layout(tree, run_id, chinese=False, sound=False):
               b'<cachedir>/tmp</cachedir><alias><family>sans-serif</family>'
               b'<prefer><family>Nokia Pure Text</family>'+fallback+
               b'</prefer></alias></fontconfig>\n')
-    tree.file('etc/bus.conf', session_bus(sound))
+    tree.file('etc/bus.conf', session_bus(sound, retail))
     tree.link('bin/sh', '/bin/busybox')
     tree.link('etc/localtime', '/usr/share/zoneinfo/Asia/Shanghai')
 
@@ -85,7 +91,7 @@ def power_flags(device, wait, driver, target):
     return flags
 
 
-def verify_mode(tree, rid, device, keyboard, panel=False, *, standalone=False):
+def verify_mode(tree, rid, device, keyboard, panel=False, *, standalone=False, ui_check=False):
     init = tree.resolve('init')
     bridge = tree.resolve('bin/xbridge')
     require(rid.encode() in init, 'run ID mismatch')
@@ -93,7 +99,13 @@ def verify_mode(tree, rid, device, keyboard, panel=False, *, standalone=False):
     require((b'PANEL_REPORT phase=' in init) == bool(panel), 'wrong panel probe mode')
     if standalone:
         require(panel and not device and b'CLOCK source=seed' in init, 'wrong standalone mode')
-    if panel and not standalone:
+    require((b'--ui-check' in init) == (b'--ui-check' in bridge) == ui_check, 'unexpected UI check')
+    if ui_check:
+        require(panel and device and device.encode() in init and b'usb_gadget' in init
+                and not standalone and b'--automatic' not in init and b'--interactive' not in init
+                and b'---PNG ' in init and b'/tmp/screen' in bridge and b'REPLAY' not in bridge
+                and 'bin/notes-read' not in tree.rows, 'wrong UI check mode')
+    elif panel and not standalone:
         require(device and device.encode() in init and b'usb_gadget' in init and
                 b'--interactive' in init and b'--automatic' not in init and
                 b'/tmp/screen' not in init and b'---PNG ' not in init and
@@ -130,6 +142,16 @@ def create(args):
     driver_only = getattr(args, 'wlan_driver_check', False)
     connection_only = getattr(args, 'wifi_connection_check', False)
     wireless = args.wifi or scan_only or driver_only or connection_only
+    retail_mode = getattr(args, 'retail_ui', False)
+    ui_check = getattr(args, 'ui_check', False)
+    require(not ui_check or retail_mode and args.chinese and args.session_seconds == retail_ui.CHECK_SECONDS,
+            f'--ui-check requires --retail-ui --chinese and {retail_ui.CHECK_SECONDS} seconds')
+    if retail_mode:
+        require(args.hardware and args.panel_usb and args.ams641rw and args.organiser and
+                args.keyboard and args.system_ui and not wireless and not modem_check and
+                not args.storage_survey and not args.acoustic_check and not args.usb_network and
+                not args.rehearse_rom and args.standalone_b is None and not embedded,
+                'retail UI needs its own paired offline hardware build with Calendar and keyboard')
     if connection_only:
         require(args.hardware and args.panel_usb and args.ams641rw and args.system_ui and
                 not args.wifi and not modem_check and not scan_only and not driver_only and
@@ -175,6 +197,10 @@ def create(args):
     device = args.diagnostic_usb or args.panel_usb
     require(rid != device, 'report and device IDs must be separate')
     flags = ['-DRUN_ID="'+rid+'"']
+    if retail_mode:
+        flags.append('-DWITH_RETAIL_UI=1')
+    if ui_check:
+        flags.append('-DUI_CHECK=1')
     if review is not None:
         flags.append(f'-DREVIEW_UTC="{previous}"')
     if modem_check in hardware.HOST_CHECKS:
@@ -257,13 +283,18 @@ def create(args):
             require(image.file_sha(inc/name) == digest, 'wrong SDK header '+name)
     if args.hardware:
         inc = args.touch_context.resolve()/'usr'/'include'
-        for name, digest in lock['context_sdk']['hardware_headers'].items():
+        headers = lock['context_sdk']['hardware_headers']
+        if retail_mode:
+            headers = headers | lock['context_sdk']['retail_ui_headers']
+        for name, digest in headers.items():
             require((inc/name).is_file() and image.file_sha(inc/name) == digest,
                     'restore SDK headers with sdk_headers.py for hardware support '+name)
     role = 'standalone' if standalone else 'panel' if panel else 'diagnostic' if device else 'interactive'
+    if ui_check:
+        role = 'ui-check'
     print('Building', role, rid, flush=True)
     tree = Tree()
-    layout(tree, rid, args.chinese, bool(args.hardware))
+    layout(tree, rid, args.chinese, bool(args.hardware), retail_mode)
     if args.hardware:
         tree.directory('run')
         if wireless or modem_check in hardware.POWER_CHECKS:
@@ -302,10 +333,15 @@ def create(args):
             for index, tone in enumerate(hardware.TONES, 1):
                 retail.include('/usr/share/sounds/ring-tones/'+tone, f'etc/tone{index}.mp3')
             retail.include('/usr/share/themes/blanco/meegotouch/icons/icon-l-settings.png')
-            tree.file('usr/share/applications/fajita-settings.desktop', hardware.launcher(args.chinese))
+            tree.file('usr/share/applications/fajita-settings.desktop',
+                      hardware.launcher(args.chinese, retail=retail_mode))
+        if retail_mode:
+            retail_ui.select(retail, args.chinese)
         if args.wifi or args.usb_network:
             retail.include('/lib/libnss_dns.so.2', 'lib/libnss_dns.so.2', True)
-        retail.install(tree)
+        retail.install(tree, late=retail_ui.LATE if retail_mode else ())
+        if retail_mode:
+            tree.file(retail_ui.MAIN, retail_ui.launcher(tree.resolve(retail_ui.ORIGINAL_ENTRY)))
         build_tools(tree, scratch, flags, bool(args.diagnostic_usb), args.power_context, args.touch_context)
         symbols = check_elf(tree, scratch)
         if args.hardware:
@@ -315,7 +351,7 @@ def create(args):
                 extra = hardware.pack(tree, out, wireless, args.session_seconds,
                                       rom_source=rom_source, seed=seed, usb_network=args.usb_network,
                                       modem_check=modem_check, scan_only=scan_only, driver_only=driver_only,
-                                      connection_only=connection_only)
+                                      connection_only=connection_only, retail=retail_mode)
             if args.acoustic_check:
                 extra['acoustic_check'] = True
             if args.storage_survey:
@@ -323,7 +359,7 @@ def create(args):
             hardware.verify(tree, out, extra, lock['hardware'], standalone=standalone)
         packages.verify_payload(tree, lock, kernel, dtb, args.kernel_power, bool(args.panel_state),
                                 bool(args.ams641rw), bool(args.hardware), args.acoustic_check, embedded=embedded)
-        verify_mode(tree, rid, device, args.keyboard, panel, standalone=standalone)
+        verify_mode(tree, rid, device, args.keyboard, panel, standalone=standalone, ui_check=ui_check)
         require(not any('qemu' in path.lower() for path in tree.rows), 'unexpected emulator file')
         codec = 'xz' if embedded or args.organiser or args.chinese else 'gzip'
         data = image.build(tree, kernel, dtb, codec)
@@ -365,6 +401,10 @@ def main():
     parser.add_argument('--out', type=Path, required=True, help='new private directory')
     parser.add_argument('--hardware', type=Path, metavar='CACHE',
                         help='build a digest-pinned RAM extension with Adreno and speaker support')
+    parser.add_argument('--retail-ui', action='store_true',
+                        help='add the original Settings and sysuid screen lock to offline hardware')
+    parser.add_argument('--ui-check', action='store_true',
+                        help='separate paired synthetic Settings and lock check with private screenshots')
     parser.add_argument('--crash-review', type=Path, metavar='REQUEST',
                         help='paired base image only, count previous ramoops categories using prior request.json')
     parser.add_argument('--storage-survey', action='store_true',

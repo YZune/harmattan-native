@@ -10,8 +10,9 @@ Three RAM sessions entered **Qualcomm CrashDump Mode** after modem startup and b
 
 ## On the phone
 
-- Open **6T Settings** in the original Home. It shows time remaining, the scaling backend, playback state and brightness. Set brightness from 1 to 5. After about 60 seconds of inactivity it dims until touched. The display stays active throughout.
-- **Sounds** offers one WAV alert and five original MP3 ringtones. Tap to play or stop. Volume 0 mutes playback and levels 1–5 are limited. During playback or on the Sounds page, press and release either volume key to adjust the level and show a temporary overlay. Otherwise, start with Volume Down and use either key within 3.2 seconds. Volume Up alone while idle retains the panel refresh function. Briefly press and release Power to request early return to fastboot.
+- With [`--retail-ui`](retail-ui.md), **Settings** opens the original N9 control panel and **6T Settings** becomes **6T Controls**. In an interactive run, tap Power to lock or brighten. Hold it for about two seconds and release to exit early.
+- Open **6T Settings** or **6T Controls** in the original Home. It shows time remaining, the scaling backend, playback state and brightness. Set brightness from 1 to 5. After about 60 seconds of inactivity it dims until touched. The display stays active throughout.
+- **Sounds** offers one WAV alert and five original MP3 ringtones. Tap to play or stop. Volume 0 mutes playback and levels 1–5 are limited. During playback or on the Sounds page, press and release either volume key to adjust the level and show a temporary overlay. Otherwise, start with Volume Down and use either key within 3.2 seconds. Volume Up alone while idle retains the panel refresh function. In the default build, briefly press and release Power to request early return to fastboot.
 
 ### Wireless development history
 

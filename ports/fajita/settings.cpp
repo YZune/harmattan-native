@@ -28,6 +28,11 @@
 #ifdef WITH_WEB
 #include "reader_ui.h"
 #endif
+#ifdef WITH_RETAIL_UI
+#define DEVICE_TITLE label("6T Controls", "6T 控制")
+#else
+#define DEVICE_TITLE label("6T Settings", "6T 设置")
+#endif
 
 static QString displayName(const network &n) {
     QString text = QString::fromUtf8((const char *)n.ssid, qMin<int>(n.length, 32));
@@ -666,7 +671,7 @@ protected:
         p.setRenderHint(QPainter::Antialiasing);
         p.fillRect(rect(), paper());
         p.fillRect(0, 0, 480, 83, blue());
-        text(p, QRect(25, 5, 263, 74), page == Device ? label("6T Settings", "6T 设置") :
+        text(p, QRect(25, 5, 263, 74), page == Device ? DEVICE_TITLE :
 #ifdef WITH_ROM
              page == LocalTime ? label("Date and time", "日期和时间") :
 #endif
@@ -917,7 +922,7 @@ public:
         memset(&key, 0, sizeof key);
         held = repeat = 0;
         resize(480, 854);
-        setWindowTitle(label("6T Settings", "6T 设置"));
+        setWindowTitle(DEVICE_TITLE);
         edit.hide();
         edit.setGeometry(24, 211, 432, 66);
         edit.setMaxLength(1024);

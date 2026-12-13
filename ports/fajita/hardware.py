@@ -6,6 +6,7 @@ import subprocess
 import zlib
 
 import layout
+import retail_ui
 import rom
 from image import PAGE, require, sha
 from packages import payload
@@ -65,9 +66,10 @@ def modem_duration(mode, seconds):
             (seconds == MODEM_SECONDS.get(mode) or (mode == 'host-wlfw' and seconds == WLFW_SOAK_SECONDS)))
 
 
-def launcher(chinese):
-    title = '6T 设置' if chinese else '6T Settings'
-    return (f'[Desktop Entry]\nType=Application\nName={title}\nIcon=icon-l-settings\n'
+def launcher(chinese, *, retail=False):
+    title = ('6T 控制' if chinese else '6T Controls') if retail else ('6T 设置' if chinese else '6T Settings')
+    icon = 'icon-l-sdk-connection' if retail else 'icon-l-settings'
+    return (f'[Desktop Entry]\nType=Application\nName={title}\nIcon={icon}\n'
             'Exec=/usr/bin/invoker --type=m /usr/bin/fajita-settings\nOnlyShowIn=X-MeeGo;\n').encode()
 
 
@@ -219,7 +221,7 @@ def prepare(tree, cache, kernel, lock, scratch, wifi, *, embedded=False, usb_net
 def permissions(name):
     if name.endswith('.ko'):
         return 0o600
-    return 0o644 if name.startswith('lib/firmware/') or name.endswith('.crt') else 0o755
+    return 0o644 if name.startswith('lib/firmware/') or name.endswith(('.crt', '.jpg')) else 0o755
 
 
 def paths(wifi, usb_network=False, modem_check=None, *, scan_only=False, connection_only=False):
@@ -239,7 +241,10 @@ def descriptor(wire, records):
 
 
 def pack(tree, out, wifi, seconds, *, rom_source=None, seed=None, usb_network=False,
-         modem_check=None, scan_only=False, driver_only=False, connection_only=False):
+         modem_check=None, scan_only=False, driver_only=False, connection_only=False, retail=False):
+    if retail:
+        require(not (wifi or modem_check or usb_network or rom_source or scan_only or driver_only or
+                     connection_only), 'mixed retail UI pack')
     require(not connection_only or (not rom_source and seconds == CONNECTION_SECONDS),
             'invalid connection session')
     require(not driver_only or (not scan_only and not rom_source and seconds == DRIVER_SECONDS),
@@ -250,12 +255,16 @@ def pack(tree, out, wifi, seconds, *, rom_source=None, seed=None, usb_network=Fa
             modem_duration(modem_check, seconds)), 'mixed or invalid modem check')
     selected = paths(wifi, usb_network, modem_check, scan_only=scan_only or driver_only,
                      connection_only=connection_only)
+    if retail:
+        selected.extend(retail_ui.LATE)
     records = [(name, tree.rows.pop(name).data) for name in selected]
     raw = b''.join(data for _, data in records)
     wire = gzip.compress(raw, compresslevel=6, mtime=0)
     require(0 < len(wire) <= MAX_WIRE and 0 < len(raw) <= MAX_RAW, 'hardware pack too large')
     tree.file(BOOT, descriptor(wire, records), 0o600)
     info = dict(sha256=sha(wire), bytes=len(wire), wifi=wifi, seconds=seconds)
+    if retail:
+        info['retail_ui'] = True
     if modem_check:
         info['modem_check'] = modem_check
         if modem_check in HOST_CHECKS:
@@ -363,6 +372,8 @@ def guarded_connection(info):
 def launch_mode(meta):
     """Each guarded trial has a separate authorization and banner."""
     info = meta.get('hardware') or {}
+    if retail_ui.mode(meta) and meta['mode'] == 'ui-check':
+        return 'ui-check'
     if driver_mode(info) or guarded_scan(info) or guarded_connection(info):
         require(meta.get('mode') == 'panel' and meta.get('ams641rw') is True and
                 meta.get('kernel_sha256') == CRASHDUMP_KERNEL, RADIO_HOLD)
@@ -575,6 +586,18 @@ def verify(tree, folder, info, pins, *, standalone=False):
                     'wrong packed file '+name)
             offset += length
             records.append((name, data))
+    late = {}
+    if info.get('retail_ui'):
+        require(not (embedded or standalone or wifi or check or usb_network or 'rom' in info),
+                'mixed retail UI extension')
+        for name, pin in retail_ui.LATE.items():
+            data = raw[offset:offset+pin['size']]
+            require(len(data) == pin['size'] and sha(data) == pin['sha256'] and name not in tree.rows
+                    and ('/'+name).encode() in tree.resolve('bin/load-pack'),
+                    'wrong original file in extension '+name)
+            offset += len(data)
+            late[name] = data
+            records.append((name, data))
     if not embedded:
         require(offset == len(raw) and tree.resolve(BOOT) == descriptor(wire, records) and
                 tree.rows[BOOT].mode == stat.S_IFREG | 0o600, 'wrong RAM extension plan')
@@ -585,6 +608,7 @@ def verify(tree, folder, info, pins, *, standalone=False):
             continue
         require(tree.resolve('etc/modules.'+group) ==
                 ''.join('/modules/'+m+'.ko\n' for m in modules).encode(), 'wrong module order')
+    return late
 
 
 def observations(text, info, updates, *, expired_scan=False):

@@ -19,6 +19,7 @@ import clock_image
 import hardware
 import layout
 import receiver
+import retail_ui
 from image import file_sha, require, sha
 
 
@@ -121,7 +122,8 @@ class PairedPhone:
         require(not self.sent, 'a boot was already attempted')
         check_target(self.profile, meta, panel=panel_out is not None)
         require(host_mode == hardware.launch_mode(meta),
-                'need the matching build and --host-power-once, --host-wlfw-once, --wlan-driver-once '
+                'need the matching build and --ui-check-once, --host-power-once, --host-wlfw-once, '
+                '--wlan-driver-once, '
                 '--passive-scan-once or --wifi-connection-once')
         receipt = check_preflight(self.profile, meta, preflight)
         driver_receipt = check_wlfw(self.profile, meta, wlfw)
@@ -131,6 +133,9 @@ class PairedPhone:
         if 'crash_review_utc' in meta:
             receipt = build/'review-requested'
             require(not receipt.exists(), 'this crash review has already been requested')
+        if host_mode == 'ui-check':
+            receipt = build/'ui-check-requested'
+            require(not receipt.exists(), 'this UI check has already been requested')
         # Finder can open a second terminal while a run is in flight. Keep
         # an advisory lock on the pinned base, including the USB return wait.
         with (build/'boot.img').open('rb') as base:
@@ -412,6 +417,10 @@ def check_expired_scan(profile, meta, folder, preflight):
 
 def check_target(profile, meta, *, panel=False):
     validate_profile(profile)
+    retail_ui.mode(meta)
+    ui_check = meta.get('mode') == 'ui-check'
+    require(('ui_check' in profile) == ui_check and (not ui_check or profile['ui_check'] is True),
+            'unpaired UI check')
     require(meta.get('mode') != 'standalone' and 'embedded' not in (meta.get('hardware') or {}),
             'standalone images are for offline examination only')
     require(meta['sha256'] == profile['image_sha256'], 'unpaired image')
@@ -495,7 +504,7 @@ def check_target(profile, meta, *, panel=False):
     else:
         require(not profile.get('storage_survey'), 'storage check requires its own paired image')
     if panel:
-        require(meta['mode'] == 'panel' and meta.get('usb_id') == profile.get('panel_usb_id')
+        require(meta['mode'] in ('panel', 'ui-check') and meta.get('usb_id') == profile.get('panel_usb_id')
                 and re.fullmatch('HT6[0-9A-F]{10}', meta.get('usb_id') or '')
                 and meta.get('run_id') != meta['usb_id'], 'unpaired panel monitor')
     else:
@@ -534,6 +543,8 @@ def main():
     group.add_argument('--check-layout', action='store_true', help='read paired boot/system/vendor and userdata sizes')
     group.add_argument('--boot', action='store_true', help='request one temporary interactive boot')
     host = parser.add_mutually_exclusive_group()
+    host.add_argument('--ui-check-once', action='store_const', const='ui-check', dest='host_mode',
+                      help='one isolated offline Settings and lock check with synthetic input and screenshots')
     host.add_argument('--host-power-once', action='store_const', const='host-power', dest='host_mode',
                       help='authorize one modem start without a handset tap. No WLAN firmware or driver')
     host.add_argument('--host-wlfw-once', action='store_const', const='host-wlfw', dest='host_mode',

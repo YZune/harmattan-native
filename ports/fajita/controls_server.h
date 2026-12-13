@@ -1,11 +1,11 @@
 /* The only client interface is a fixed-size message from the local desktop.
  * Root owns /run. Never take paths, device numbers or shell commands here. */
-#ifdef WITH_ROM
+#if defined(WITH_ROM) || defined(WITH_RETAIL_UI)
 #include "civil.h"
 static void set_clock(uint32_t utc) {
     state.clock_mode = NEEDS_TIME;
     unlink("/run/clock-set");
-    if (!session_time(utc) || !access("/sys/class/rtc/rtc0", F_OK))
+    if (!session_time(utc) || !access("/sys/class/rtc/rtc0", F_OK) || errno != ENOENT)
         return;
     struct timespec sample = {utc, 0};
     int out = open("/run/clock-set.new", O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC | O_NOFOLLOW, 0644);
@@ -40,10 +40,15 @@ static int start_controls(void) {
 static long sound_focus_until;
 static void control_command(const struct request *request) {
     switch (request->action) {
+#ifdef WITH_RETAIL_UI
+    case READ_SETTINGS:
+        /* Unlike the Sounds page, background synchronization never takes focus. */
+        break;
+#endif
     case QUERY:
         sound_focus_until = request->level == 1 ? now_ms() + 1700 : 0;
         break;
-#ifdef WITH_ROM
+#if defined(WITH_ROM) || defined(WITH_RETAIL_UI)
     case SET_CLOCK:
         set_clock(request->utc);
         break;

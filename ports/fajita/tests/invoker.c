@@ -3,6 +3,7 @@
 #define WITH_ORGANISER
 #endif
 #define WITH_HARDWARE
+#define WITH_RETAIL_UI
 #include "../invoker.c"
 #include <assert.h>
 int main(void) {
@@ -17,6 +18,16 @@ int main(void) {
     char *settings[] = {"--type=m", SETTINGS, "--check"};
     assert(recognize(2, settings) == DEVICE_SETTINGS);
     assert(recognize(3, settings) == UNKNOWN);
+    char *dcp[] = {"--type=m", "--splash=" SPLASH "settings-splash.jpg", DCP, "-outprocess"};
+    char *service[] = {dcp[0], dcp[1], DCP, "-servicefw", "-outprocess", "extra"};
+    assert(recognize(4, dcp) == CONTROL_PANEL);
+    assert(recognize(5, service) == CONTROL_PANEL);
+    assert(recognize(6, service) == UNKNOWN);
+    assert(recognize(4, service) == UNKNOWN);
+    service[3] = "-appletloader";
+    assert(recognize(5, service) == UNKNOWN);
+    dcp[2] = "/usr/bin/other";
+    assert(recognize(4, dcp) == UNKNOWN);
     assert(recognize(0, NULL) == UNKNOWN);
     assert(recognize(4, a) == CALCULATOR);
     assert(recognize(5, a) == UNKNOWN);

@@ -1,0 +1,80 @@
+# N9 Settings and swipe lock on OnePlus 6T
+
+[简体中文](retail-ui.zh-CN.md) · [Port guide](README.md) · [Hardware build](hardware.md) · [Notices](../../NOTICE)
+
+Use this option with the paired, offline RAM build. Home launches the original PR1.3 control panel. The original `sysuid` process runs Nokia's screen lock extension. Both use the retail ARM code, Blanco theme and translation catalogs. The 6T window manager supplies swipe gestures and the local service connects the apps to supported hardware.
+
+## Using the phone
+
+1. Wait for Home and the first lock. Swipe inward from any edge across at least one third of the display. A short drag springs back. Start a vertical gesture at the edge of the picture or in the black margin. Only one contact is supported.
+2. Open **Settings**. Its brightness slider and **6T Controls** share the same five levels. The separate 6T menu retains session status, audio and volume controls.
+3. Under **Device → Display**, choose a timeout of 15, 30, 60, 120 or 180 seconds. The default is one minute. The swipe lock appears over the current app when idle. Unlock to continue there.
+4. The lock dims after 15 seconds. With the standby screen enabled, the original clock appears on a black background. Double-tap near the same point to show the full lock. The display settings control both options. A single tap on the clock stays on that screen. Swiping from the edge still unlocks it.
+5. Choose **Wallpaper**, tap one of the 30 original images, then use **Done** in the editor. **Cancel** keeps the previous image. The next lock uses the saved choice.
+6. Briefly press and release Power to lock or to show the full lock again. To end an interactive session early, hold Power for about two seconds and release it. A release after at least 1.5 seconds requests a return to fastboot.
+
+Keep the USB cable attached through the paired return. All changes live in RAM. The lock guards against accidental input. Anyone can swipe it open. The standby view runs in software. The panel and touch controller stay powered. There is no hardware low-power mode, system suspend, PIN or fingerprint authentication.
+
+## Scope
+
+[The selection](retail_ui.py) includes the original display and brightness controls, battery, wallpaper, input preferences, regional formats, date and time, Calendar preferences, event feed, notification privacy, sound profiles and product information. Some controls are specific to Nokia services. Changing a preference cannot add missing hardware support.
+
+- Brightness writes use the existing bounded 6T controls. The battery applet reads charge and charging status from the fuel gauge. Battery wear and remaining time are unknown. The About page reads the 6T model from the device tree. It does not populate wireless or cellular identifiers.
+- The session starts from a host UTC sample with the Shanghai time zone. The clock format is shared with the lock. The manual time path only permits a bounded session clock update when the RTC is absent. There is no network time service.
+- The port provides no telephony, radio, account setup or device password service. No calibration, IMEI or stored user data is needed. The sound and notification pages do not establish that incoming calls, vibration or external services work.
+
+[The screen service](screen-service.c) runs as UID 1000. It implements the display and touch-lock calls used by PR1.3, without starting the Nokia hardware daemon. The window manager accepts a lock only after a successful reply and a matching portrait `sysuid` surface. It keeps the lock out of Home's task list. The helpers for [Settings](dcp-compat.cpp) and [the status bar](sysuid-profile.cpp) load only into their respective clients. The original executables and applet libraries remain byte-for-byte identical to the source filesystem.
+
+The launcher keeps the original name, icon, translations and command. The build saves the original desktop entry in `/etc/duicontrolpanel.desktop` and removes the D-Bus shortcut from the Home copy. This lets the local invoker resume the foreground page and its wallpaper editor. The window manager handles fullscreen requests in place so Qt does not unmap the editor when it opens.
+
+## Building and checking
+
+Follow the [base build](README.md) and [hardware steps](hardware.md) with Python 3.12 or later. Extract a fresh SDK header directory with [sdk_headers.py](sdk_headers.py). Keep the existing input hashes. Use the hardware guide's `fajita_hardware_build` function and new private output directories.
+
+```sh
+fajita_hardware_build --organiser --retail-ui --panel-usb "$PANEL_USB_ID" \
+    --session-seconds 1800 --out "$D/retail-ui"
+python3.12 -B "$P/verify.py" "$D/retail-ui" \
+    --rootfs "$D/retail/retail-rootfs.ext4" --check-shader
+```
+
+The optional resources travel in the same authenticated `hardware.gz`. The base image contains the initial lock background. The loader checks the exact additional filenames, sizes and hashes. Use an independently verified private [pairing profile](README.md) for this image and hardware pack. Set `wifi_calibration_readonly` to false. Omit `ui_check` for interactive use. This build cannot be combined with radio, USB networking, storage, acoustic or standalone modes.
+
+```sh
+python3.12 -B "$P/paired_boot.py" "$D/retail-ui" --profile "$RETAIL_PROFILE" \
+    --panel-status "$D/retail-status" --fastboot "$FASTBOOT" --check-phone
+```
+
+The command above only checks the paired phone. Follow the [device precautions](README.md) and obtain authorization before device access. Replace `--check-phone` with `--boot` only for an authorized temporary boot. Use a fresh status directory each time. Stop on any unexpected phone state. After a complete session, check the image, driver reports, lock transitions and paired return.
+
+```sh
+python3.12 -B "$P/verify.py" "$D/retail-ui" --rootfs "$D/retail/retail-rootfs.ext4" \
+    --check-shader --capture "$D/retail-status" --require-hardware
+```
+
+## Isolated UI check
+
+For a host-only test, install the [X11 test dependencies](README.md) and run the following from the repository root. The test uses synthetic windows in a private Xvfb display. It exercises 1024 lock and unlock cycles across the four edges, varying the start point through the black margins and into the picture. It also checks cancellation, focus and keyboard transitions. It needs no phone or original media.
+
+```sh
+python3.12 -B ports/fajita/tests/run_windows.py --sanitizers --lock-stress --keyboard-stress
+```
+
+For the on-device test, use a separate build and profile. The fixed replay captures screen contents and must run without personal data. It cannot receive input commands from the host. A real contact stops the replay. On this build any complete Power press requests an early exit.
+
+```sh
+fajita_hardware_build --organiser --retail-ui --ui-check --panel-usb "$PANEL_USB_ID" \
+    --session-seconds 150 --out "$D/ui-check"
+python3.12 -B "$P/verify.py" "$D/ui-check" \
+    --rootfs "$D/retail/retail-rootfs.ext4" --check-shader
+```
+
+Keep Chinese enabled for the fixed coordinates. Add the boolean `ui_check` set to true to the new private profile. Run the same read-only check using the new paths. For one authorized boot, replace `--check-phone` with `--boot --ui-check-once`. The request is recorded before transfer. Use a fresh build for another run. Verify the capture with the same options as above and the matching paths.
+
+The bridge sends fixed contacts through the gesture recognizer and follows the on-screen menus. A simulated short Power press takes the same socket path as the key handler. For each of the 40 readbacks the verifier matches the foreground window and the last confirmed lock and standby states. It also checks process owners, loaded modules, the Power input device, the original page headings, selected values and wallpaper changes. Interactive sessions do not contain the replay or transmit screenshots. Host tests, native execution and active display reports cannot establish what a person saw or whether a physical finger or button worked.
+
+## On-device results
+
+On 13 December 2026, a paired 6T completed the 150-second Chinese replay. The 40 readbacks covered three lock and unlock cycles, cancellation of a short swipe, brightness, the 15-second timeout, 12-hour time, wallpaper preview and saving, and the standby clock. The editor resumed after a trip through Home. A double tap returned to the full lock, and a right-edge swipe resumed Settings. The phone replay exercised the left, right and bottom edges. A separate host X11 test covered all four edges.
+
+The interactive build completed an unattended 1800-second session with no screenshots or contacts. The lock and standby transitions were acknowledged and the brightness dropped to 128. Both runs reported Adreno 630 rendering without CPU fallback, no display underruns or timeouts and an unchanged A/B state on return to fastboot. No one observed the physical display or operated the touchscreen or Power key during these checks.

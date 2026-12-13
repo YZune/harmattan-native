@@ -107,7 +107,7 @@ class Retail:
                         raise ValueError(f'{path} needs {name}')
             queue = {name for name, (_, _, _, ex) in self.index.items() if ex} - done
 
-    def install(self, tree):
+    def install(self, tree, *, late=()):
         self.link_dependencies()
         self.dump()
         aliases = {}
@@ -116,7 +116,9 @@ class Retail:
             require(len(data) == size, 'truncated ' + source)
             tree.file(name, data, 0o755 if ex else 0o644)
             self.origins[name] = dict(source=source, sha256=sha(data))
-            if name.startswith('lib/'):
+            # A library delivered later is resolved by its SONAME in /lib.
+            # Do not leave dangling /usr aliases in the initial archive.
+            if name.startswith('lib/') and name not in late:
                 aliases[source[1:]] = name
                 if source.startswith('/usr/lib/'):
                     aliases['usr/'+name] = name

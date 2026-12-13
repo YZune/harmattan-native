@@ -1,0 +1,207 @@
+"""The original ARM clients run on the phone. These tests need no media or handset."""
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import build
+import hardware
+import image
+import paired_boot
+import receiver
+import retail_ui as ui
+
+
+class RetailUI(unittest.TestCase):
+    def setUp(self):
+        slots = {'current-slot': 'b'}
+        for slot in ('a', 'b'):
+            slots['slot-unbootable:'+slot] = 'no'
+            slots['slot-successful:'+slot] = 'no'
+            slots['slot-retry-count:'+slot] = '7'
+        self.pack = b'test offline bytes'
+        self.info = dict(bytes=len(self.pack), seconds=ui.CHECK_SECONDS, sha256=image.sha(self.pack),
+                         wifi=False, retail_ui=True)
+        self.profile = dict(model='oneplus,fajita', serial_sha256='1'*64, image_sha256='2'*64,
+                            ab=slots, hardware_sha256=self.info['sha256'], wifi_calibration_readonly=False,
+                            panel_usb_id='HT6ABCDEF0000', ui_check=True)
+        self.meta = dict(mode='ui-check', run_id='HT61111111111', usb_id=self.profile['panel_usb_id'],
+                         sha256=self.profile['image_sha256'], hardware=self.info, system_ui=True,
+                         ams641rw=True, keyboard=True, organiser=True, chinese=True, display_cycle=False,
+                         display_recovery=True, panel_state=True, display_recommit=True, heartbeat=True, compression='xz')
+
+    def test_retail_mode_is_offline_and_disjoint(self):
+        self.assertFalse(ui.mode({}))
+        self.assertTrue(ui.mode(self.meta))
+        self.assertEqual(hardware.launch_mode(self.meta), 'ui-check')
+        ordinary = self.meta | dict(mode='panel', chinese=False, hardware=self.info | dict(seconds=1800))
+        self.assertTrue(ui.mode(ordinary))
+        self.assertFalse(hardware.launch_mode(ordinary))
+        for seconds in (True, '120', 120.0, 119, 1801):
+            with self.subTest(seconds=seconds), self.assertRaises(ValueError):
+                ui.mode(ordinary | dict(hardware=self.info | dict(seconds=seconds)))
+        for delta in (dict(wifi=True), dict(seconds=1800), dict(retail_ui=1), dict(embedded=False),
+                      dict(bytes=True), dict(bytes=0), dict(bytes=-1), dict(sha256='x'*64), dict(sha256=None),
+                      dict(usb_network=True), dict(rom={}), dict(storage_survey=True), dict(acoustic_check=True),
+                      dict(modem_check='host-power'), dict(wifi_scan_only=True)):
+            with self.subTest(delta=delta), self.assertRaises(ValueError):
+                ui.mode(self.meta | dict(hardware=self.info | delta))
+        for delta in (dict(hardware=None), dict(mode='standalone'), dict(mode='diagnostic'),
+                      dict(chinese=False), dict(ams641rw=False), dict(system_ui=False),
+                      dict(organiser=False), dict(keyboard=False)):
+            with self.subTest(delta=delta), self.assertRaises(ValueError):
+                ui.mode(self.meta | delta)
+
+    def test_paired_ui_check_needs_separate_one_use_consent(self):
+        paired_boot.check_target(self.profile, self.meta, panel=True)
+        main = self.meta | dict(mode='panel')
+        standard = self.profile.copy()
+        del standard['ui_check']
+        paired_boot.check_target(standard, main, panel=True)
+        for profile, meta in ((self.profile, main), (standard, self.meta),
+                              (self.profile | dict(ui_check=1), self.meta),
+                              (standard | dict(ui_check=False), main)):
+            with self.assertRaisesRegex(ValueError, 'unpaired UI check'):
+                paired_boot.check_target(profile, meta, panel=True)
+        phone = paired_boot.PairedPhone(self.profile, Path(sys.executable))
+        with tempfile.TemporaryDirectory() as tmp, patch.object(phone, '_transfer') as transfer:
+            folder = Path(tmp)
+            (folder/'boot.img').touch()
+            with self.assertRaises(ValueError):
+                phone.boot_once(folder, self.meta, panel_out=folder/'a')
+            transfer.assert_not_called()
+            phone.boot_once(folder, self.meta, panel_out=folder/'a', host_mode='ui-check')
+            transfer.assert_called_once()
+            with self.assertRaisesRegex(ValueError, 'already been requested'):
+                phone.boot_once(folder, self.meta, panel_out=folder/'b', host_mode='ui-check')
+            transfer.assert_called_once()
+
+    def test_transfer_needs_isolated_marker(self):
+        for mode in (None, 'host-power', 'passive-scan'):
+            with self.assertRaises(ValueError):
+                receiver.Sender(self.meta, self.pack, 1800000000, host_mode=mode)
+        sender = receiver.Sender(self.meta, self.pack, 1800000000, host_mode='ui-check')
+        ready = f'\nHARDWARE session={ui.CHECK_SECONDS} wifi=0\nPACK ready\n'.encode()
+        mark = b'UI_CHECK isolated=1\n'
+        self.assertTrue(sender.pending(ready+mark))
+        self.assertFalse(sender.pending(ready))
+        self.assertFalse(sender.pending(ready+mark+mark))
+        self.assertFalse(sender.pending(ready+mark+b'MODEM_TEST mode=host-power\n'))
+        ordinary = receiver.Sender(self.meta | dict(mode='panel'), self.pack, 1800000000)
+        self.assertFalse(ordinary.pending(ready+mark))
+        self.assertTrue(ordinary.pending(ready))
+
+    def test_bus_and_pack_are_scoped(self):
+        for name in ui.SERVICES:
+            rule = f'<allow own="{name}"/>'.encode()
+            self.assertNotIn(rule, build.session_bus(True))
+            self.assertEqual(build.session_bus(True, True).count(rule), 1)
+        pictures = [n for n in ui.LATE if n.endswith('.jpg')]
+        self.assertEqual(len(pictures), 29)
+        self.assertTrue(all(hardware.permissions(n) == 0o644 and ' ' not in n for n in pictures))
+        self.assertTrue(all(n.startswith(('lib/', 'usr/share/backgrounds/')) for n in ui.LATE))
+        self.assertIn('usr/share/backgrounds/Blue lights.jpg', ui.PINS)
+
+    def test_desktop_keeps_exec_and_uses_the_existing_window(self):
+        example = b'[Desktop Entry]\nName=Settings\nExec=/usr/bin/invoker test\n'
+        service = b'X-Maemo-Service=com.nokia.DuiControlPanel\n'
+        self.assertEqual(ui.launcher(example+service), example)
+        self.assertEqual(ui.launcher(service+example), example)
+        for invalid in (example, example+service*2, example+service.replace(b'nokia', b'test')):
+            with self.assertRaisesRegex(ValueError, 'desktop entry'):
+                ui.launcher(invalid)
+
+    def test_lock_records_require_complete_transitions(self):
+        a = 'LOCK cause=initial delay=60\nLOCK request=1\nLOCK visible=1 opens=1 closes=0\n'
+        b = 'LOCK request=0\nLOCK visible=0 opens=1 closes=1\n'
+        self.assertEqual(ui.check_locks(a), dict(opened=1, unlocked=0))
+        self.assertEqual(ui.check_locks(a+b), dict(opened=1, unlocked=1))
+        dim = 'STANDBY request=1 cause=idle\nSTANDBY visible=1\n'
+        wake = 'STANDBY request=0 cause=double\nSTANDBY visible=0\n'
+        self.assertEqual(ui.check_locks(a+dim), dict(opened=1, unlocked=0))
+        self.assertEqual(ui.check_locks(a+dim+b), dict(opened=1, unlocked=1))
+        self.assertEqual(ui.check_locks(a+dim+wake+b), dict(opened=1, unlocked=1))
+        for invalid in (dim, a+wake, a+b+dim, a+dim+dim, a+dim+wake+wake, a+dim.splitlines()[0],
+                        a+dim.replace('idle', 'key'), a+dim+wake.replace('visible=0', 'visible=1')):
+            with self.subTest(report=invalid), self.assertRaises(ValueError):
+                ui.check_locks(invalid)
+        c = a.replace('initial delay=60', 'idle delay=15').replace('opens=1 closes=0', 'opens=2 closes=1')
+        self.assertEqual(ui.check_locks(a+b+c), dict(opened=2, unlocked=1))
+        for invalid in ('', b, a.replace('initial', 'idle'), a+b+c.replace('15', '0'), a+a, a+b+a, a+'LOCK request=0\n', a+'LOCK timeout=1\n',
+                        a+b+'EXIT screen-service=2\n', a+b+'LOCK service_failed=1\n'):
+            with self.assertRaises(ValueError):
+                ui.check_locks(invalid)
+
+    def test_match_clients_to_their_unprivileged_processes(self):
+        def client(role, pid, exe, library):
+            return (f'PROCESS {role} /{exe} pid={pid} QtGui={int(exe != "bin/screen-service")} '
+                    f'{library}=1 emulation=0\nOWNER {role} pid={pid} uid=1000 gid=1000\n')
+        lock = client('ScreenLock', 21, 'usr/bin/sysuid', 'libsysuid-screenlock-nokia.so')
+        profile = client('Profile', 21, 'usr/bin/sysuid', 'libfajita-profile.so')
+        peer = client('ScreenService', 20, 'bin/screen-service', 'libgconf-2.so')
+        control = client('DCP', 27, ui.DCP, 'libduicontrolpanel.so')
+        light = client('Brightness', 27, ui.DCP, 'libdisplayapplet.so')
+        adapter = client('ControlPanelAdapter', 27, ui.DCP, 'libfajita-dcp.so')
+        report = lock + profile + peer + control + light + adapter
+        self.assertEqual(len(ui.check_clients(report)), 6)
+        for bad in (report + light, report.replace('uid=1000', 'uid=0', 1), report.replace(peer, ''),
+                    report.replace('emulation=0', 'emulation=1', 1),
+                    report.replace(profile, profile.replace('pid=21', 'pid=27')),
+                    report.replace(adapter, adapter.replace('pid=27', 'pid=28')),
+                    report.replace('libdisplayapplet.so=1', 'libdisplayapplet.so=0'),
+                    report.replace('pid=20', 'pid=21'), report.replace('sysuid pid', 'other pid')):
+            with self.assertRaises(ValueError):
+                ui.check_clients(bad)
+
+    @patch.object(ui, 'SHOTS', ['settings', 'over_dcp', 'standby', 'woken'])
+    def test_replay_matches_the_foreground_and_lock_at_each_readback(self):
+        marker = 'UI_CHECK isolated=1\n'
+        front = 'FRONT duicontrolpanel.launch id=abc\n'
+        start = (marker + 'X_WINDOW abc duicontrolpanel.launch/Duicontrolpanel.launch xy=0,0 wh=480x854 depth=24\n'
+                 + front)
+        opening = 'LOCK request=1\nX_WINDOW def sysuid/Sysuid xy=0,0 wh=480x854 depth=32\n'
+        visible = 'LOCK visible=1 opens=1 closes=0\n'
+        dim = 'STANDBY request=1 cause=idle\nSTANDBY visible=1\n'
+        wake = 'STANDBY request=0 cause=double\nSTANDBY visible=0\n'
+        shots = [f'UI_TEST image={i} label={label} front=duicontrolpanel.launch window=abc '
+                 f'lock={"def" if i else "0"} phase={2 if i else 0} hash=01234567\n'
+                 for i, label in enumerate(ui.SHOTS)]
+        end = 'END status=0 updates=99 touch=0 swipes=2 cancelled=1 errors=0\n'
+        report = start + shots[0] + opening + visible + shots[1] + dim + shots[2] + wake + shots[3] + end
+        self.assertEqual([row[0] for row in ui.replay_images(report)], ui.SHOTS)
+        for invalid in (marker + report, report.removeprefix(marker), report.replace(front, '') + front,
+                        report.replace(visible + shots[1], shots[1] + visible),
+                        report.replace(shots[2] + wake, wake + shots[2]),
+                        report.replace(shots[3], 'FRONT home id=aaa\n' + shots[3] + front),
+                        report.replace('xy=0,0', 'xy=0,1'), report.replace('sysuid/Sysuid', 'other/Other'),
+                        report.replace('swipes=2', 'swipes=1'), report.replace('cancelled=1', 'cancelled=0'),
+                        report.replace('touch=0', 'touch=1'), report + end, report.removesuffix(end)):
+            with self.subTest(report=invalid), self.assertRaises(ValueError):
+                ui.replay_images(invalid)
+
+    def test_replay_and_verifier_agree_on_every_image(self):
+        import re
+        folder = Path(__file__).resolve().parents[1]
+        cases = re.findall(r'SNAP\(\d+, (\w+)\)', (folder/'ui_check.h').read_text())
+        self.assertEqual(cases, ui.SHOTS)
+        self.assertEqual(len(cases), len(set(cases)))
+        self.assertLessEqual(len(cases), receiver.FRAME_COUNT_LIMIT)
+        self.assertTrue(set(ui.TITLES) | set(ui.BANDS) <= set(cases))
+        self.assertEqual(len(set(ui.TITLES.values())), len(ui.TITLES))
+        for digest in ui.TITLES.values():
+            self.assertRegex(digest, '^[a-f0-9]{64}$')
+        black = bytes(480*854*3)
+        for label in set(ui.TITLES) | set(ui.BANDS) | {'cancel', 'standby', 'single', 'woken', 'last_lock', 'last_home'}:
+            with self.subTest(label=label), self.assertRaises(ValueError):
+                ui.check_render(label, black)
+        with self.assertRaisesRegex(ValueError, 'portrait size'):
+            ui.check_render('home', black[:-3])
+
+    def test_untrusted_payload_cannot_select_a_different_hardware_mode(self):
+        for option in ('wifi', 'usb_network', 'scan_only', 'driver_only', 'connection_only',
+                       'modem_check', 'rom_source'):
+            with self.subTest(option=option), self.assertRaises(ValueError):
+                hardware.pack(None, None, option == 'wifi', 120, retail=True,
+                              **({} if option == 'wifi' else {option: True}))

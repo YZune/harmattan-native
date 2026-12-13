@@ -11,10 +11,16 @@ enum role { EMPTY, DESKTOP, CALC, NOTES, CLOCK_APP, CALENDAR_APP,
 #ifdef WITH_HARDWARE
             SETTINGS_APP,
 #endif
+#ifdef WITH_RETAIL_UI
+            DCP_APP,
+#endif
             ROLE_COUNT };
 static const char *name_of[] = {"none", "home", "calc", "notes", "clock", "organiser",
 #ifdef WITH_HARDWARE
                                 "fajita-settings",
+#endif
+#ifdef WITH_RETAIL_UI
+                                "duicontrolpanel.launch",
 #endif
 };
 static Display *d;
@@ -24,6 +30,13 @@ static Atom active_atom, clients_atom, stack_atom, close_atom, protocols_atom, d
     state_atom;
 static enum role front;
 static int errors, returning, restored, shifted, dismissals;
+#ifdef WITH_RETAIL_UI
+static Atom net_state, fullscreen;
+static Window dcp_parent;
+#include "lock_window.h"
+#else
+static int locking(void) { return 0; }
+#endif
 
 #include "clients.h"
 #ifdef WITH_HARDWARE
@@ -63,7 +76,15 @@ static int stacking_init(void) {
     protocols_atom = XInternAtom(d, "WM_PROTOCOLS", False);
     delete_atom = XInternAtom(d, "WM_DELETE_WINDOW", False);
     state_atom = XInternAtom(d, "WM_STATE", False);
-    Atom features[] = {support, active_atom, clients_atom, stack_atom, close_atom};
+#ifdef WITH_RETAIL_UI
+    net_state = XInternAtom(d, "_NET_WM_STATE", False);
+    fullscreen = XInternAtom(d, "_NET_WM_STATE_FULLSCREEN", False);
+#endif
+    Atom features[] = {support, active_atom, clients_atom, stack_atom, close_atom,
+#ifdef WITH_RETAIL_UI
+                       net_state, fullscreen,
+#endif
+    };
     /* Qt's activation protocol and PR1.3 Switcher::windowToFront use
      * different masks for _NET_ACTIVE_WINDOW sent to the root. */
     XSelectInput(d, root, SubstructureNotifyMask | StructureNotifyMask);
@@ -105,6 +126,10 @@ static enum role classify(XClassHint h) {
             continue;
         if (!strcasecmp(keys[i], "meegotouchhome"))
             return DESKTOP;
+#ifdef WITH_RETAIL_UI
+        if (!strcasecmp(keys[i], "duicontrolpanel.launch") || !strcasecmp(keys[i], "duicontrolpanel"))
+            return DCP_APP;
+#endif
 #ifdef WITH_HARDWARE
         if (!strcasecmp(keys[i], "fajita-settings"))
             return SETTINGS_APP;
@@ -170,6 +195,10 @@ static void inspect(void) {
     memset(win, 0, sizeof win);
     enum role top = EMPTY;
     int desk_at = -1, guard_at = -1, keyboard_at = -1, front_at = -1;
+#ifdef WITH_RETAIL_UI
+    int lock_at = -1, panel_at = -1;
+    dcp_parent = None;
+#endif
     Window prior_keyboard = keyboard;
     keyboard = 0;
     static Window recorded[32];
@@ -194,6 +223,10 @@ static void inspect(void) {
         XClassHint h = {0};
         XGetClassHint(d, child[i], &h);
         enum role which = classify(h);
+#ifdef WITH_RETAIL_UI
+        if (locking() && a.width == WIDTH && a.height == HEIGHT && system_surface(&h, child[i]))
+            lock_at = i;
+#endif
         if (h.res_name && !strcasecmp(h.res_name, "meego-im-uiserver") && a.width == WIDTH &&
             a.height == HEIGHT) {
             keyboard = child[i];
@@ -220,6 +253,18 @@ static void inspect(void) {
         if (which && a.width == WIDTH && a.height == HEIGHT) {
             top = which;
             front_at = i;
+#ifdef WITH_RETAIL_UI
+            if (which == DCP_APP) {
+                /* A systemwide MSheet is another full-size DCP window.
+                 * Keep its page underneath it on a return from Home. */
+                dcp_parent = win[which];
+                if (dcp_parent && panel_at < desk_at) {
+                    XWindowChanges below = {.sibling = child[i], .stack_mode = Below};
+                    XConfigureWindow(d, dcp_parent, CWSibling | CWStackMode, &below);
+                }
+                panel_at = i;
+            }
+#endif
             if (which == DESKTOP)
                 desk_at = i;
             win[which] = child[i];
@@ -229,7 +274,7 @@ static void inspect(void) {
         XLowerWindow(d, child[guard_at]);
         printf("LAYER auxiliary %lx below portrait Home\n", child[guard_at]);
     }
-    if (keyboard && !sliding) {
+    if (keyboard && !sliding && !locking()) {
         if (keyboard != prior_keyboard) {
             unsigned long state[] = {NormalState, None};
             XChangeProperty(d, keyboard, state_atom, state_atom, 32, PropModeReplace,
@@ -246,6 +291,9 @@ static void inspect(void) {
         /* Maliit determines the shape and input region. It must be above
          * the editor without becoming the focused application itself. */
         int editor = top == NOTES || top == CALENDAR_APP;
+#ifdef WITH_RETAIL_UI
+        editor |= top == DCP_APP;
+#endif
 #ifdef WITH_HARDWARE
         editor = !empty_input && (editor || top == SETTINGS_APP);
 #endif
@@ -259,6 +307,17 @@ static void inspect(void) {
             XLowerWindow(d, keyboard);
     }
     publish_clients(child, count);
+#ifdef WITH_RETAIL_UI
+    Window was_locked = guard.window;
+    guard.window = lock_at >= 0 ? child[lock_at] : None;
+    if (guard.window) {
+        if (!was_locked && guard.phase == OPENING)
+            XMoveWindow(d, guard.window, 0, 0);
+        if (lock_at < front_at || lock_at < keyboard_at)
+            XRaiseWindow(d, guard.window);
+        activate(guard.window);
+    }
+#endif
     if (child)
         XFree(child);
     if (sliding && sliding != win[front])
@@ -266,11 +325,12 @@ static void inspect(void) {
     if (!sliding && (top != front || old[top] != win[top])) {
         printf("FRONT %s id=%lx\n", name_of[top], win[top]);
         front = top;
-        activate(win[front]);
+        if (!locking())
+            activate(win[front]);
     }
     /* The desktop may issue another invoker request for a running app.
        Only reuse a live, mapped instance of that exact application. */
-    if (!sliding)
+    if (!sliding && !locking())
         for (int k = CALC; k < ROLE_COUNT; k++) {
             char file[120];
             snprintf(file, sizeof file, IPC_DIR "/raise.%s", name_of[k]);
@@ -293,8 +353,12 @@ static void inspect(void) {
                     XLowerWindow(d, keyboard);
                 } else {
                     keyboard_shape(keyboard);
-                    if (empty_input && !sliding &&
-                        (top == NOTES || top == CALENDAR_APP || top == SETTINGS_APP)) {
+                    if (empty_input && !sliding && !locking() &&
+                        (top == NOTES || top == CALENDAR_APP || top == SETTINGS_APP
+#ifdef WITH_RETAIL_UI
+                         || top == DCP_APP
+#endif
+                         )) {
                         XWindowChanges position = {.sibling = win[top], .stack_mode = Above};
                         XConfigureWindow(d, keyboard, CWSibling | CWStackMode, &position);
                     }
@@ -304,7 +368,7 @@ static void inspect(void) {
             continue;
         }
 #endif
-        if (sliding || e.type != ClientMessage || e.xclient.format != 32 ||
+        if (sliding || locking() || e.type != ClientMessage || e.xclient.format != 32 ||
             !application_window(e.xclient.window))
             continue;
         if (e.xclient.message_type == active_atom) {
@@ -313,8 +377,12 @@ static void inspect(void) {
             activate(e.xclient.window);
         } else if (e.xclient.message_type == close_atom)
             close_request(e.xclient.window, e.xclient.data.l[0]);
+#ifdef WITH_RETAIL_UI
+        else if (e.xclient.message_type == net_state)
+            fullscreen_request(&e.xclient);
+#endif
     }
-    if (!sliding && front == DESKTOP && focus == win[DESKTOP]) {
+    if (!sliding && !locking() && front == DESKTOP && focus == win[DESKTOP]) {
         /* Some legacy clients use XSetInputFocus without an EWMH request.
          * Never promote an unknown window, keyboard or pop-up. */
         Window requested = 0;
@@ -327,12 +395,16 @@ static void inspect(void) {
     }
 }
 
-static int can_leave(void) { return win[DESKTOP] && application_window(win[front]); }
+static int can_leave(void) { return !locking() && win[DESKTOP] && application_window(win[front]); }
 
 /* Maliit's own layout pan starts in its outermost 15 logical pixels.
  * Decide ownership only at press time, using the current XShape region.
  * Starting above the keyboard still lets the shell take the edge swipe. */
 static struct action route_contacts(struct contacts *input, struct touch *t, int enabled) {
+#ifdef WITH_RETAIL_UI
+    if (locking())
+        return lock_contacts(input, t, enabled);
+#endif
     int leave = can_leave();
     if (leave && keyboard && t->state == IDLE && enabled && !input->ignore) {
         for (int i = 0; i < input->count; ++i) {
@@ -351,6 +423,28 @@ static struct action route_contacts(struct contacts *input, struct touch *t, int
 }
 
 static void handle(struct action a, struct touch *t) {
+#ifdef WITH_RETAIL_UI
+    if (locking()) {
+        if (!lock_is_ready())
+            return;
+        if (guard.standby && a.kind != NONE) {
+            standby_contact(a, t, msec());
+            if (a.kind == DOWN || a.kind == MOVE || a.kind == UP || a.kind == TAP)
+                return;
+        }
+        if (a.kind == DRAG || a.kind == HOME || a.kind == DISMISS || a.kind == RESET) {
+            lock_motion(a, t);
+            return;
+        }
+        if (a.kind == TAP || a.kind == DOWN) {
+            int x, y;
+            Window child;
+            if (!XTranslateCoordinates(d, root, root, ui_x(a.x), ui_y(a.y), &x, &y, &child) ||
+                child != guard.window)
+                return;
+        }
+    }
+#endif
     switch (a.kind) {
     case NONE:
         return;
@@ -389,7 +483,13 @@ static void handle(struct action a, struct touch *t) {
             if (a.kind == DISMISS)
                 XMoveWindow(d, sliding, 0, 0);
             if (a.kind == HOME && can_leave() && win[front] == sliding) {
-                XLowerWindow(d, sliding);
+#ifdef WITH_RETAIL_UI
+                if (front == DCP_APP && dcp_parent) {
+                    Window group[] = {win[DESKTOP], sliding, dcp_parent};
+                    XRestackWindows(d, group, 3);
+                } else
+#endif
+                    XLowerWindow(d, sliding);
                 activate(win[DESKTOP]);
                 /* The touch is over. Do not leave X11's invisible cursor
                  * parked on a focused launcher label after lowering a client. */

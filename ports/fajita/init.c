@@ -261,6 +261,11 @@ int main(void) {
                           "/home/user/.local",
                           "/home/user/.local/share",
                           "/home/user/.local/share/applications",
+#ifdef WITH_RETAIL_UI
+                          "/home/user/MyDocs",
+                          "/home/user/MyDocs/.wallpapers",
+                          "/home/user/.wallpapers",
+#endif
                           "/home/user/.calendar",
                           "/home/user/.calendar/db",
                           "/etc/osso-af-init/gconf-dir",
@@ -445,6 +450,10 @@ int main(void) {
         }
         if (!finish_at && button >= 0) {
             int power = released_power(button);
+#if defined(WITH_RETAIL_UI) && !defined(UI_CHECK)
+            if (power == SCREEN_KEY)
+                power = send_screen_key() ? 0 : -1;
+#endif
             if (power) {
 #ifdef WITH_HARDWARE
                 say("Early return: %s\n", power > 0 ? "power key" : "power input error");
@@ -511,7 +520,7 @@ int main(void) {
 #else
             send_frame();
 #endif
-#ifdef DIAGNOSTIC
+#if defined(DIAGNOSTIC) || defined(UI_CHECK)
             send_preview();
 #endif
 #ifdef WITH_RADIO_GUARD

@@ -5,6 +5,7 @@
 #include "../password.h"
 #include "../lease.h"
 #include "../brightness.h"
+#include "../screen.h"
 #include "../level_display.h"
 enum { EV_SYN, EV_KEY, SYN_REPORT, SYN_DROPPED, KEY_VOLUMEUP, KEY_VOLUMEDOWN };
 #include "../volume.h"
@@ -75,6 +76,25 @@ static void leases(void) {
     assert(!parse_lease(&l, ip, "255.255.255.255", gw, gw));
     assert(!parse_lease(&l, "224.0.0.1", mask, gw, gw));
     assert(!parse_lease(&l, ip, mask, gw, NULL));
+}
+
+static void display_controls(void) {
+    struct screen_button key = {0};
+    assert(!screen_key(&key, 0, 9));
+    assert(!screen_key(&key, 1, 10) && !screen_key(&key, 2, 60));
+    assert(screen_key(&key, 0, 1509) == SCREEN_KEY && !screen_key(&key, 0, 1510));
+    assert(!screen_key(&key, 1, 1800) && !screen_key(&key, 1, 2300));
+    assert(screen_key(&key, 0, 3300) == 1);
+    assert(!screen_key(&key, 1, 4000) && screen_key(&key, 0, 3999) == 1);
+    assert(!screen_key(&key, 1, 5000) && screen_key(&key, 0, 5000) == SCREEN_KEY);
+    for (int i = -1; i < 256; i++) {
+        assert(valid_brightness(i) == (i >= 1 && i <= 5));
+        assert(screen_delay(i) == (i == 15 || i == 30 || i == 60 || i == 120 || i == 180));
+    }
+    assert(lock_light(4, 1, 14999, 10000) == 4);
+    assert(lock_light(4, 1, 15000, 10000) == 1);
+    assert(lock_light(3, 0, 15000, 10000) == 3);
+    assert(lock_light(4, 1, 60000, 3999) == 4);
 }
 
 static void brightness(void) {
@@ -155,6 +175,7 @@ int main(void) {
     stations();
     leases();
     brightness();
+    display_controls();
     keyboard();
     volume();
 }

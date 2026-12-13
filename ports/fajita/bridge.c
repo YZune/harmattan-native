@@ -31,6 +31,9 @@ static unsigned last_hash;
 static long ready;
 static struct touch finger;
 static struct contacts panel;
+#ifdef WITH_RETAIL_UI
+#include "lock_session.h"
+#endif
 
 /* Recover the selected type-B slot and the axes the kernel may suppress on
  * the next contact. Never continue a gesture across an evdev overrun. */
@@ -109,6 +112,9 @@ static void adjust_light(struct light *l, long now, long left, int active, int r
         l->poll = now + 300;
     }
     int level = target_light(l, now, left, active, refreshed, pref);
+#ifdef WITH_RETAIL_UI
+    level = lock_light(level, guard.phase == LOCKED, guard.standby ? STANDBY_MS : now - l->activity, left);
+#endif
     if (level != l->applied && !refreshed) {
         int err = set_brightness(levels[level-1]);
         if (err || !(l->seen & (1 << level)))
@@ -350,11 +356,15 @@ static int physical(int input) {
         }
         if (e.type != EV_SYN || e.code != SYN_REPORT)
             continue;
-#ifdef DIAGNOSTIC
+#if defined(DIAGNOSTIC) || defined(UI_CHECK)
         if (real_events)
             return 1;
 #else
-        handle(route_contacts(&panel, &finger, ready != 0), &finger);
+        int enabled = ready != 0;
+#ifdef WITH_RETAIL_UI
+        enabled = enabled && !guard.first;
+#endif
+        handle(route_contacts(&panel, &finger, enabled), &finger);
 #endif
     }
     return 1;
@@ -364,6 +374,10 @@ static int physical(int input) {
 static int present(void) { return present_frame(NULL); }
 #include "capture.h"
 #include "replay.h"
+#endif
+#ifdef UI_CHECK
+#include "capture.h"
+#include "ui_check.h"
 #endif
 
 int main(int argc, char **argv) {
@@ -376,7 +390,11 @@ int main(int argc, char **argv) {
     const long limit = 90000;
 #endif
 #else
+#ifdef UI_CHECK
+    if (argc != 2 || strcmp(argv[1], "--ui-check"))
+#else
     if (argc != 2 || strcmp(argv[1], "--interactive"))
+#endif
         return 1;
 #ifdef WITH_HARDWARE
     const long limit = UI_SECONDS * 1000L;
@@ -448,6 +466,16 @@ int main(int argc, char **argv) {
             status = 5;
             break;
         }
+#ifdef UI_CHECK
+        if (real_events) {
+            printf("UI_TEST stopped=contact\n");
+            status = 8;
+            break;
+        }
+        if (ready)
+            ui_check(now);
+        now = msec();
+#endif
 #ifdef WITH_HARDWARE
         int activity = previous_contacts != real_events || finger.state != IDLE ||
                        panel.primary >= 0 || sliding;
@@ -457,6 +485,11 @@ int main(int argc, char **argv) {
             responsive = now + 1800;
             previous_contacts = real_events;
             light.activity = now;
+#ifdef WITH_RETAIL_UI
+            /* A single read may contain a complete tap, leaving no held
+             * finger by the time the lock's idle timer runs. */
+            guard.activity = now;
+#endif
         }
 #endif
         if (now < next) {
@@ -474,6 +507,15 @@ int main(int argc, char **argv) {
 #ifdef WITH_HARDWARE
         int overlay_changed = read_level(now);
         idle = idle && !media_active && indicator < 0;
+#ifdef WITH_RETAIL_UI
+        int lit;
+        if (!lock_tick(now, idle, &lit)) {
+            printf("LOCK service_failed=1\n");
+            status = 14;
+            break;
+        }
+        activity |= lit;
+#endif
 #endif
         refresh = refresh_display(&wake, fb, now, ready, idle, start + limit - now);
 #ifdef WITH_HARDWARE

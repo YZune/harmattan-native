@@ -8,6 +8,7 @@ import re
 import struct
 import subprocess
 import tempfile
+import retail_ui
 
 from image import Tree, PAGE, check_dtb, decompress_ramdisk, require, sha, unpack, verify
 from receiver import decode
@@ -101,8 +102,9 @@ def check_build(folder, *, check_shader=False):
     require(tree.manifest() == meta['entries'], 'manifest mismatch')
     verify(data, kernel, tree)
     standalone = meta['mode'] == 'standalone'
-    panel = meta['mode'] == 'panel' or standalone
-    require(meta['mode'] in (('diagnostic', 'panel') if meta['usb_id'] else ('interactive', 'standalone')),
+    ui_check = meta['mode'] == 'ui-check'
+    panel = meta['mode'] == 'panel' or standalone or ui_check
+    require(meta['mode'] in (('diagnostic', 'panel', 'ui-check') if meta['usb_id'] else ('interactive', 'standalone')),
             'mode mismatch')
     if meta['usb_id']:
         require(re.fullmatch('HT6[A-F0-9]{10}', meta['usb_id']), 'invalid USB identity')
@@ -201,22 +203,25 @@ def check_build(folder, *, check_shader=False):
     packages.verify_payload(tree, lock, kernel[:-len(dtb)], dtb, meta.get('kernel_power'), state, ams,
                             extra is not None, bool(extra and extra.get('acoustic_check')), embedded=embedded)
     require(not standalone or (extra and meta['usb_id'] is None), 'incomplete standalone image')
-    hardware.verify(tree, folder, extra, lock.get('hardware'), standalone=standalone)
+    late = hardware.verify(tree, folder, extra, lock.get('hardware'), standalone=standalone) or {}
+    retail_ui.verify(tree, meta)
     if extra:
         from build import context_provider, session_bus
-        require(tree.resolve('etc/bus.conf') == session_bus(True) and
+        ui = retail_ui.mode(meta)
+        require(tree.resolve('etc/bus.conf') == session_bus(True, ui) and
                 tree.resolve('usr/share/contextkit/providers/fajita.context') ==
                 context_provider(extra['wifi'] and not (hardware.scan_mode(extra) or hardware.driver_mode(extra)
                                                         or hardware.connection_mode(extra))),
                 'different session service policy')
         require(tree.resolve('usr/share/applications/fajita-settings.desktop') ==
-                hardware.launcher(meta.get('chinese')) and
+                hardware.launcher(meta.get('chinese'), retail=ui) and
                 b'/run/fajita' in tree.resolve('usr/bin/fajita-settings') and
                 b'/usr/bin/fajita-settings' in tree.resolve('usr/bin/invoker') and
                 b'/run/fajita' in tree.resolve('bin/hardware') and
                 b'libpulse-simple.so.0' in tree.resolve('bin/alert') and
                 b'libmpg123.so.0' in tree.resolve('bin/music'), 'missing hardware clients')
-    verify_mode(tree, meta['run_id'], meta['usb_id'], meta['keyboard'], panel, standalone=standalone)
+    verify_mode(tree, meta['run_id'], meta['usb_id'], meta['keyboard'], panel,
+                standalone=standalone, ui_check=ui_check)
     bridge = tree.resolve('bin/xbridge')
     require(not check_shader or extra, 'shader comparison needs a hardware build')
     if extra:
@@ -232,7 +237,7 @@ def check_build(folder, *, check_shader=False):
             (b'DISPLAY_COMMIT status=' in bridge) == recommit and
             (b'DISPLAY_REWAKE down=' in bridge) == (recovery and not recommit),
             'display commit mode mismatch')
-    require(type(recovery) is bool and (not recovery or meta['mode'] in ('interactive', 'panel', 'standalone')) and
+    require(type(recovery) is bool and (not recovery or meta['mode'] in ('interactive', 'panel', 'standalone', 'ui-check')) and
             all((marker in bridge) == recovery for marker in (
                 b'WAKE_REQUEST n=', b'Volume keys',
                 b'/sys/class/backlight/ae94000.dsi.0/brightness', b'BRIGHTNESS phase=',
@@ -280,7 +285,8 @@ def check_build(folder, *, check_shader=False):
     for name, digest in required.items():
         require(sha(tree.resolve(name)) == digest, 'original content changed '+name)
     for name, info in meta['sources'].items():
-        require(sha(tree.resolve(name)) == info['sha256'], 'source mismatch '+name)
+        require(sha(late[name] if name in late else tree.resolve(name)) == info['sha256'],
+                'source mismatch '+name)
     return meta
 
 
@@ -293,11 +299,12 @@ def compare_retail(meta, rootfs):
             'wrong original rootfs')
     rows = sorted(meta['sources'].items())
     require(rows, 'empty factory source list')
+    entries = meta['entries'] | (retail_ui.LATE if retail_ui.mode(meta) else {})
     commands = []
     for i, (name, info) in enumerate(rows):
         origin = info['source']
         require(origin.startswith('/') and valid_name(origin[1:]) and
-                valid_name(name) and meta['entries'][name]['sha256'] == info['sha256'],
+                valid_name(name) and entries[name]['sha256'] == info['sha256'],
                 'invalid original source '+name)
         commands.append(f'dump "{origin}" {i}\n')
     # Numeric host filenames avoid case-folding, alias and quoting issues.
@@ -307,7 +314,7 @@ def compare_retail(meta, rootfs):
                        stderr=subprocess.PIPE, cwd=tmp, timeout=180, check=True)
         for i, (name, info) in enumerate(rows):
             file = Path(tmp)/str(i)
-            require(file.is_file() and file.stat().st_size == meta['entries'][name]['size'] and
+            require(file.is_file() and file.stat().st_size == entries[name]['size'] and
                     file_sha(file) == info['sha256'], 'factory contents mismatch '+name)
     return len(rows)
 
@@ -869,15 +876,16 @@ def check_expired_scan(meta, session):
 
 def _panel(meta, session, *, expired_scan):
     ams = meta.get('ams641rw', False)
-    require(meta['mode'] == 'panel' and type(ams) is bool and
+    require(meta['mode'] in ('panel', 'ui-check') and type(ams) is bool and
             meta.get('display_cycle') is (not ams) and (not ams or meta.get('panel_state') is True)
             and (not meta.get('panel_state') or (meta.get('display_recovery') is True
                                                   and meta.get('display_recommit') is True)),
             'missing display fix')
     text = (session/'report.txt').read_text(errors='replace')
-    require(text.startswith('HARMATTAN-RAM '+meta['run_id']+'\n') and
-            json.loads((session/'frames.json').read_bytes()) == {} and
-            not any(session.glob('frame-*.png')), 'wrong run or unexpected screenshots')
+    require(text.startswith('HARMATTAN-RAM '+meta['run_id']+'\n'), 'wrong panel run')
+    if meta['mode'] != 'ui-check':
+        require(json.loads((session/'frames.json').read_bytes()) == {} and
+                not any(session.glob('frame-*.png')), 'unexpected screenshots')
     require(not any(item in text for item in ('REPLAY ', 'FRAME ', '---PNG ', 'Early return:',
                                              'N00_NOTES_COUNT', 'Frame readback failed',
                                              'Failed to initialize panel')), 'unsuitable panel run')
@@ -930,6 +938,14 @@ def _panel(meta, session, *, expired_scan):
                 'inconsistent physical touch count')
     warnings = sorted(set(re.findall(r'^DISPLAY_KERNEL .*?(\*ERROR\* .+)$', text, re.M)))
     result = dict(updates=updates, contacts=touches, swipes=swipes, kernel_errors=warnings)
+    if retail_ui.mode(meta):
+        require(re.findall(r'^Power key available=(.*)$', text, re.M) == ['1'], 'missing power key device')
+        if meta['mode'] == 'ui-check':
+            require(not touches, 'unexpected input during UI check')
+            result['retail_ui'] = retail_ui.check_session(session, text)
+        else:
+            require('UI_TEST ' not in text and 'UI_CHECK ' not in text, 'unexpected UI replay')
+            result['retail_ui'] = retail_ui.check_locks(text)
     if 'crash_review_utc' in meta:
         result['crash_review'] = check_crash_review(text)
     import hardware
@@ -1237,7 +1253,7 @@ def main():
         ap.error('--require-hardware needs a captured hardware build')
     if args.capture and meta['mode'] == 'standalone':
         ap.error('standalone images have no USB capture')
-    if args.capture and meta['mode'] == 'panel':
+    if args.capture and meta['mode'] in ('panel', 'ui-check'):
         result = check_panel(meta, args.capture)
         if meta.get('hardware') or 'crash_review_utc' in meta:
             result['paired_return'] = check_paired_return(meta, args.build, args.capture)
@@ -1246,7 +1262,10 @@ def main():
             require(not result['kernel_errors'], 'display errors in kernel report')
             hardware.require_active(result['hardware'], connected=args.require_connection,
                                     radio_idle=args.require_radio_idle)
-            print('Hardware counters verified. Check audibility and Internet access separately.')
+            if 'retail_ui' in result:
+                print('Offline hardware counters verified. Physical gestures, key presses and sound need separate checks.')
+            else:
+                print('Hardware counters verified. Check audibility and Internet access separately.')
         print('Checked driver startup and local rendering. Check physical visibility separately.')
     elif args.capture:
         report, frames = inspect_capture(meta, args.capture)

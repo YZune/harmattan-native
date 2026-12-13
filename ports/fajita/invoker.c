@@ -16,7 +16,8 @@
 #define TIME_APP "/usr/bin/clock"
 #define ORGANISER "/usr/bin/organiser"
 #define SETTINGS "/usr/bin/fajita-settings"
-enum app { UNKNOWN, CALCULATOR, NOTEPAD, TIMEKEEPER, CALENDAR, DEVICE_SETTINGS };
+#define DCP "/usr/bin/duicontrolpanel.launch"
+enum app { UNKNOWN, CALCULATOR, NOTEPAD, TIMEKEEPER, CALENDAR, DEVICE_SETTINGS, CONTROL_PANEL };
 
 static enum app recognize(int n, char **arg) {
     if (n == 4 && !strcmp(arg[0], "--splash") && !strcmp(arg[1], SPLASH "calculator-splash.jpg") &&
@@ -45,6 +46,12 @@ static enum app recognize(int n, char **arg) {
 #ifdef WITH_HARDWARE
     if (n == 2 && !strcmp(arg[0], "--type=m") && !strcmp(arg[1], SETTINGS))
         return DEVICE_SETTINGS;
+#ifdef WITH_RETAIL_UI
+    if ((n == 4 || (n == 5 && !strcmp(arg[3], "-servicefw"))) &&
+        !strcmp(arg[0], "--type=m") && !strcmp(arg[1], "--splash=" SPLASH "settings-splash.jpg") &&
+        !strcmp(arg[2], DCP) && !strcmp(arg[n - 1], "-outprocess"))
+        return CONTROL_PANEL;
+#endif
 #endif
     return UNKNOWN;
 }
@@ -62,6 +69,9 @@ int main(int argc, char **argv) {
     static const char *const apps[] = {NULL, CALC, NOTES, TIME_APP, ORGANISER
 #ifdef WITH_HARDWARE
                                         , SETTINGS
+#ifdef WITH_RETAIL_UI
+                                        , DCP
+#endif
 #endif
     };
     const char *app = apps[which];
@@ -115,6 +125,19 @@ int main(int argc, char **argv) {
         execl(app, name, (char *)NULL);
         return 127;
     }
+#ifdef WITH_RETAIL_UI
+    if (which == CONTROL_PANEL) {
+        /* Use DCP's native in-process mode. All included applets run as the
+         * same unprivileged user and share one task and navigation stack. */
+        if (access("/run/loaded", F_OK) || getuid() != 1000 ||
+            setenv("LD_PRELOAD", "/usr/lib/libfajita-dcp.so", 1))
+            return 69;
+        setenv("QT_IM_MODULE", "FajitaTouch", 1);
+        execl(app, name, "-local-theme", "-graphicssystem", "raster", "-target", "DefaultPortrait",
+              "-fixed-orientation", "0", argc == 6 ? "-servicefw" : NULL, (char *)NULL);
+        return 127;
+    }
+#endif
 #endif
     const char *option = which == NOTEPAD ? "-showWindow" : NULL;
     if (which == CALENDAR && argc == 4)

@@ -67,6 +67,16 @@ static int authenticated(const unsigned char *wire, unsigned length, const char 
     return !strcmp(value, digest);
 }
 
+#ifdef WITH_RETAIL_UI
+static int retail_file(const char *path) {
+    static const char *const paths[] = {RETAIL_FILES};
+    for (unsigned i = 0; i < sizeof paths / sizeof paths[0]; i++)
+        if (!strcmp(path, paths[i]))
+            return 1;
+    return 0;
+}
+#endif
+
 int main(void) {
     if (getuid() != 0)
         return 1;
@@ -113,7 +123,11 @@ int main(void) {
         if (!length || length > total - offset || strstr(path, "..") ||
             (mode != 0600 && mode != 0644 && mode != 0755) ||
             (strncmp(path, "/lib/firmware/", 14) && strncmp(path, "/xl/lib/", 8) &&
-             strncmp(path, "/bin/", 5) && strncmp(path, "/modules/", 9)))
+             strncmp(path, "/bin/", 5) && strncmp(path, "/modules/", 9)
+#ifdef WITH_RETAIL_UI
+             && !retail_file(path)
+#endif
+             ))
             return 7;
         int fd = open(path, O_WRONLY | O_CLOEXEC | O_CREAT | O_EXCL | O_NOFOLLOW, mode);
         if (fd < 0 || write(fd, raw + offset, length) != length || close(fd))
