@@ -1,0 +1,81 @@
+/* Helpers for the local 480x854 desktop. Bounds are half-open scanlines.
+ * Preserve the panel's original letterboxing and any framebuffer padding. */
+#ifndef FAJITA_PRESENTATION_H
+#define FAJITA_PRESENTATION_H
+#include <string.h>
+#include <stdint.h>
+#include "touch.h"
+
+struct rows {
+    int begin, end;
+};
+
+#ifdef WITH_HARDWARE
+/* scale.comp has eight output rows per workgroup. An empty range must
+ * remain empty, even when its first row is not a multiple of eight. */
+static inline struct rows row_groups(struct rows range) {
+    return range.begin < range.end ? (struct rows){range.begin / 8, (range.end + 7) / 8} :
+                                    (struct rows){0, 0};
+}
+
+/* First physical row sampling source row y or higher. Use the very same
+ * pixel centres as the shader, including at non-integral scale factors. */
+static int row_boundary(int y) {
+    int lo = TOP, hi = TOP + VIEW;
+    while (lo < hi) {
+        int mid = (lo + hi) / 2;
+        if (ui_y(mid) < y)
+            lo = mid + 1;
+        else
+            hi = mid;
+    }
+    return lo;
+}
+
+/* musl's bytewise memcmp can dominate a mostly static frame. Reduce wide
+ * XORs instead. memcpy handles unaligned X rows without aliasing casts. */
+static int same_row(const unsigned char *a, const unsigned char *b) {
+    uint64_t different = 0;
+    _Static_assert(WIDTH * 4 % sizeof(uint64_t) == 0, "partial word");
+    for (int x = 0; x < WIDTH * 4; x += sizeof(uint64_t)) {
+        uint64_t u, v;
+        memcpy(&u, a + x, sizeof u);
+        memcpy(&v, b + x, sizeof v);
+        different |= u ^ v;
+    }
+    return !different;
+}
+
+/* Compare normal cached X memory. Reading the display or a mapped Vulkan
+ * buffer here would lose most of the benefit of limiting framebuffer I/O. */
+static struct rows update_rows(unsigned char *previous, const unsigned char *image, int pitch,
+                               int repaint) {
+    const int bytes = WIDTH * 4;
+    int first = 0, end = HEIGHT;
+    if (!repaint) {
+        while (first < end && same_row(previous + first * bytes, image + first * pitch))
+            ++first;
+        if (first == end)
+            return (struct rows){0, 0};
+        while (same_row(previous + (end - 1) * bytes, image + (end - 1) * pitch))
+            --end;
+    }
+    if (pitch == bytes)
+        memcpy(previous + first * bytes, image + first * bytes, (end - first) * bytes);
+    else
+        for (int i = first; i < end; ++i)
+            memcpy(previous + i * bytes, image + i * pitch, bytes);
+    return repaint ? (struct rows){0, H} :
+                     (struct rows){row_boundary(first), row_boundary(end)};
+}
+
+/* Keep the fractional milliseconds across frames. Do not run a burst of
+ * late frames after an idle interval, a slow render or a debug capture. */
+static long frame_deadline(long *phase, long now) {
+    if (!*phase || now * 60 > *phase + 4 * 60)
+        *phase = now * 60;
+    *phase += 1000;
+    return (*phase + 59) / 60;
+}
+#endif /* WITH_HARDWARE */
+#endif /* FAJITA_PRESENTATION_H */

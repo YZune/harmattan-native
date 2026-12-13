@@ -1,8 +1,47 @@
 #include "locale_mode.h"
 static pid_t xpid, cpid, bridge;
 #ifdef WITH_RETAIL_UI
+#include <sched.h>
+#include "render_cores.h"
+
+/* Home rasterizes the switcher, the X server composites it and xbridge
+ * submits the scaled frames. Adjust only the three known children, once.
+ * The inherited mask and kernel CPU policy remain the fallback. */
+static void render_affinity(void) {
+    pid_t clients[] = {cpid, xpid, bridge};
+    cpu_set_t cpus;
+    int capacity[8] = {0};
+    unsigned allowed = 0xff;
+    for (unsigned j = 0; j < 3; ++j) {
+        if (clients[j] <= 0 || sched_getaffinity(clients[j], sizeof cpus, &cpus))
+            return;
+        for (unsigned i = 0; i < 8; ++i)
+            if (!CPU_ISSET(i, &cpus))
+                allowed &= ~(1u << i);
+    }
+    for (unsigned i = 0; i < 8; ++i) {
+        if (!(allowed & (1u << i)))
+            continue;
+        char path[96], value[24];
+        snprintf(path, sizeof path, "/sys/devices/system/cpu/cpu%u/cpu_capacity", i);
+        if (get(path, value, sizeof value) || !number(value, &capacity[i]))
+            return;
+    }
+    unsigned mask = render_mask(allowed, capacity);
+    if (!mask)
+        return;
+    CPU_ZERO(&cpus);
+    for (unsigned i = 0; i < 8; ++i)
+        if (mask & (1u << i))
+            CPU_SET(i, &cpus);
+    int count = 0;
+    for (unsigned j = 0; j < 3; ++j)
+        count += !sched_setaffinity(clients[j], sizeof cpus, &cpus);
+    say("CPU render_mask=%x clients=%d\n", mask, count);
+}
+
 static int screen_pair[2] = {-1, -1};
-static pid_t screen_service;
+static pid_t screen_service, gallery_index, store, cards, renderer;
 static int send_screen_key(void) {
     unsigned char event = SCREEN_KEY;
     return send(screen_pair[0], &event, 1, MSG_NOSIGNAL) == 1;
@@ -29,8 +68,11 @@ static pid_t launch(const char *name, char *const args[]) {
         if (strcmp(args[0], "/bin/xbridge"))
             as_user();
 #ifdef WITH_RETAIL_UI
+        if (!strcmp(args[0], "/usr/bin/tracker-sparql") && !seed_pictures())
+            _exit(124);
         if (!strcmp(args[0], "/usr/bin/sysuid") &&
-            (getuid() != 1000 || setenv("LD_PRELOAD", "/usr/lib/libfajita-profile.so", 1)))
+            (getuid() != 1000 || setenv("PULSE_DBUS_SERVER", VOLUME_ADDRESS, 1) ||
+             setenv("LD_PRELOAD", "/usr/lib/libfajita-profile.so", 1)))
             _exit(125);
 #endif
         alarm(LIFETIME + 5);
@@ -92,24 +134,7 @@ static void mapped(const char *lock, const char *role, const char *library) {
         process_report(pid, role, library);
 }
 #ifdef DIAGNOSTIC
-static void readlog(const char *name, int max) {
-    char buf[1130] = {0};
-    int f = open(name, O_RDONLY);
-    if (f < 0)
-        return;
-    int n = read(f, buf, max);
-    long size = lseek(f, 0, SEEK_END);
-    if (n > 0)
-        say("%s: %s\n", name, buf);
-    if (size > max && lseek(f, size > 1050 ? -1050 : -size, SEEK_END) >= 0) {
-        int len = read(f, buf, 1050);
-        if (len > 0) {
-            buf[len] = 0;
-            say("tail: %s\n", buf);
-        }
-    }
-    close(f);
-}
+#include "diagnostic_log.h"
 #endif
 #if defined(WITH_IME) && defined(DIAGNOSTIC)
 static void input_report(const char *path) {
@@ -133,15 +158,7 @@ static void input_report(const char *path) {
 }
 #endif
 #endif
-static void child_status(pid_t *child, const char *name) {
-    if (*child <= 0)
-        return;
-    int status = 0;
-    if (waitpid(*child, &status, WNOHANG) == *child) {
-        *child = -1;
-        say("EXIT %s=%d\n", name, WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status));
-    }
-}
+#include "session_exit.h"
 static void start_view(void) {
     mkdir("/dev/shm", 01777);
     chmod("/dev/shm", 01777);
@@ -232,6 +249,9 @@ static void start_view(void) {
                    "org.freedesktop.DBus.ListNames", 0},
         "org.gnome.GConf");
     pid_t mapper = launch("/tmp/mapper.log", (char *[]){"/usr/bin/mservicemapper", 0});
+#ifdef WITH_RETAIL_UI
+    store = launch("/tmp/store.log", (char *[]){"/usr/lib/tracker/tracker-store", 0});
+#endif
     usleep(300000);
     child_status(&mapper, "mapper");
     run("PR1.3 service mapper",
@@ -337,23 +357,47 @@ static void start_view(void) {
                              "-target", "DefaultPortrait", "-fullscreen", "-fixed-orientation", "0",
                              0});
     say("X pid=%d Home pid=%d bridge pid=%d\n", xpid, cpid, bridge);
+#ifdef WITH_RETAIL_UI
+    render_affinity();
+#endif
 #ifdef TOUCH_CONTEXT
     unsetenv("QT_IM_MODULE");
 #endif
 }
 static void check_view(void) {
+    poll_display_exit();
     if (exited)
         return;
     pump_log();
     child_status(&xpid, "server");
     child_status(&cpid, "Home");
-    child_status(&bridge, "bridge");
 #ifdef WITH_RETAIL_UI
     child_status(&system_ui, "System UI");
-    child_status(&screen_service, "screen-service");
+    child_status(&store, "tracker-store");
+    if (!gallery_index && !access("/run/loaded", R_OK))
+        gallery_index = launch("/tmp/media-index.log", (char *[]){"/usr/bin/tracker-sparql",
+                               "--update", "--file", "/etc/media.rq", 0});
+    if (!renderer && !access("/run/loaded", R_OK))
+        renderer = launch("/dev/null", (char *[]){"/usr/bin/qmafw-dbus-wrapper",
+                          "/usr/lib/qmafw-plugin/libqmafw-gst-renderer-plugin.so", 0});
+    child_status(&renderer, "media-service");
+    if (child_status(&gallery_index, "gallery-index")) {
+        int fd = open("/run/index-ready", O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0444);
+        if (fd >= 0)
+            close(fd);
+        cards = launch("/dev/null", (char *[]){"/bin/events", 0});
+    }
+    child_status(&cards, "events");
 #endif
 #ifdef UI_CHECK
     static int checked, keyed;
+#ifdef DESKTOP_CHECK
+    static int original;
+    if (!original && !access("/run/ui-first-book", F_OK)) {
+        original = 1;
+        mapped("/tmp/contacts.lock", "FirstBook", "libfajita-contacts.so");
+    }
+#endif
     if (!keyed && !access("/run/ui-key", F_OK)) {
         keyed = 1;
         struct screen_button simulated = {0};
@@ -366,9 +410,25 @@ static void check_view(void) {
         process_report(system_ui, "ScreenLock", "libsysuid-screenlock-nokia.so");
         process_report(system_ui, "Profile", "libfajita-profile.so");
         process_report(screen_service, "ScreenService", "libgconf-2.so");
+#ifdef DESKTOP_CHECK
+        process_report(system_ui, "StatusVolume", "libstatusindicatormenu-volume-nokia.so");
+        process_report(store, "Store", "libtracker-data.so");
+        mapped("/tmp/contacts.lock", "AddressBook", "libfajita-contacts.so");
+        mapped("/tmp/gallery.lock", "Gallery", "libgallerycore.so");
+        mapped("/tmp/userguide.lock", "Guide", "libQtWebKit.so");
+#elif defined(APPS_CHECK)
+        mapped("/tmp/calc.lock", "Calculator", "libmeegotouchcore");
+        mapped("/tmp/music-suite.lock", "Music", "libqmafw");
+        process_report(renderer, "Player", "libqmafw-gst-renderer-plugin.so");
+        mapped("/tmp/notes.lock", "DailyNotes", "libminputcontext");
+        mapped("/tmp/clock.lock", "Clock", "libclockwidgets");
+        mapped("/tmp/organiser.lock", "Calendar", "liborganiser");
+        mapped("/tmp/ime.pid", "Keyboard", "libmeego-keyboard");
+#else
         mapped("/tmp/duicontrolpanel.launch.lock", "DCP", "libduicontrolpanel.so");
         mapped("/tmp/duicontrolpanel.launch.lock", "Brightness", "libdisplayapplet.so");
         mapped("/tmp/duicontrolpanel.launch.lock", "ControlPanelAdapter", "libfajita-dcp.so");
+#endif
     }
 #endif
     char msg[256] = {0};

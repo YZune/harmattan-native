@@ -34,7 +34,7 @@ static void ui_tap(int x, int y) {
 
 static void ui_shot(const char *label) {
     static int index;
-    if (!need_frame(msec(), 1) || !present_frame(NULL) || !capture(index)) {
+    if (!need_frame(msec(), 1) || !render_frame(NULL, 1) || !capture(index)) {
         printf("UI_TEST failed=%s\n", label);
         return;
     }
@@ -43,7 +43,7 @@ static void ui_shot(const char *label) {
 }
 
 /* Fixed actions only. Times are measured from the first valid Home frame. */
-enum test_action { IMAGE, TOUCH, TWICE, STROKE, MAPS, KEY, LAUNCH, MINIMIZE };
+enum test_action { IMAGE, TOUCH, TWICE, STROKE, MAPS, KEY, LAUNCH, MINIMIZE, GLIDE, HOLD };
 struct test_step {
     int when;
     enum test_action action;
@@ -51,15 +51,24 @@ struct test_step {
     int x, y, dx, dy;
 };
 #define SNAP(at, name) {at, IMAGE, #name, 0, 0, 0, 0}
-#define SETTINGS(at) {at, LAUNCH, NULL, 297, 101, 0, 0}
+#define OPEN(at, role, x, y) {at, LAUNCH, NULL, x, y, role, 0}
+#define SETTINGS(at) OPEN(at, DCP_APP, 182, 245)
 #define LEAVE(at) {at, MINIMIZE, NULL, 2, 420, 385, 0}
+#define LEAVE_UP(at) {at, MINIMIZE, NULL, 220, 853, 0, -650}
+#define QUICK(at) {at, HOLD, NULL, 220, 853, 0, -160}
 #define BACK(at) PRESS(at, 43, 816)
 #define PRESS(at, x, y) {at, TOUCH, NULL, x, y, 0, 0}
+#define PLAY_PAUSE(at) {at, TOUCH, "player", 360, 435, 0, 0}
 #define SWIPE(at, x, y, dx, dy) {at, STROKE, NULL, x, y, dx, dy}
 static const struct test_step steps[] = {
+#ifdef DESKTOP_CHECK
+#include "desktop_check.h"
+#elif defined(APPS_CHECK)
+#include "apps_check.h"
+#else
     SNAP(1500, home), SNAP(4600, lock),
     SWIPE(5250, 2, 390, 70, 0), SNAP(6250, cancel),
-    SWIPE(6800, 2, 390, 395, 0), SNAP(8100, unlocked),
+    {6650, GLIDE, "lock", 2, 390, 395, 0}, SNAP(8100, unlocked),
     SETTINGS(8650), SNAP(11300, settings), {12000, MAPS, NULL, 0, 0, 0, 0},
     SWIPE(12500, 321, 167, -145, 0), SNAP(13900, light),
     PRESS(14400, 167, 251), SNAP(15900, phone),
@@ -75,40 +84,92 @@ static const struct test_step steps[] = {
     PRESS(52500, 174, 136), SNAP(54600, calendar), BACK(55200), BACK(56500),
     PRESS(57900, 168, 670), SNAP(59300, notification),
     PRESS(59800, 168, 135), SNAP(61400, privacy), BACK(61900),
-    PRESS(62900, 168, 216), SNAP(64400, events), BACK(64900), BACK(65900),
-    PRESS(67000, 171, 350), SNAP(68900, tones), BACK(69500),
-    PRESS(70600, 149, 750), SNAP(72600, about), BACK(73200),
-    PRESS(74400, 223, 430), SNAP(77700, wallpaper),
-    PRESS(78200, 228, 186), SNAP(80200, preview),
-    LEAVE(80800), SNAP(82300, editor_home),
-    SETTINGS(83000), SNAP(84900, reopened),
-    PRESS(85500, 90, 35), SNAP(87000, discarded),
-    PRESS(87600, 228, 186), SNAP(89500, chosen),
-    PRESS(90000, 390, 35), SNAP(92100, applied),
-    BACK(92800), SNAP(94800, root),
-    SNAP(110000, over_dcp), SNAP(125400, standby),
-    PRESS(126000, 206, 475), SNAP(127000, single),
-    {127500, TWICE, NULL, 206, 475, 0, 0}, SNAP(129200, woken),
-    SWIPE(129800, 477, 450, -390, 0), SNAP(131500, resumed),
-    LEAVE(132100), SNAP(133800, final_home),
-    {134500, KEY, NULL, 0, 0, 0, 0}, SNAP(136500, last_lock),
-    SWIPE(137400, 220, 853, 0, -699), SNAP(139500, last_home),
+    PRESS(62900, 168, 216), SNAP(64400, events), BACK(64900), BACK(66200),
+    /* Allow the second Back transition to finish. Exercise the PR1.3
+     * Sound slider, take a readback at step 2 and restore step 1. */
+    PRESS(67600, 171, 350), PRESS(69400, 198, 216), SNAP(70400, tones),
+    PRESS(70900, 110, 216), BACK(71600),
+    PRESS(72700, 149, 750), SNAP(74700, about), BACK(75300),
+    PRESS(76500, 223, 430), SNAP(79800, wallpaper),
+    PRESS(80300, 228, 186), SNAP(82300, preview),
+    LEAVE(82900), SNAP(84400, editor_home),
+    SETTINGS(85100), SNAP(87000, reopened),
+    PRESS(87600, 90, 35), SNAP(89100, discarded),
+    PRESS(89700, 228, 186), SNAP(91600, chosen),
+    PRESS(92100, 390, 35), SNAP(94200, applied),
+    BACK(94900), SNAP(96900, root),
+    SNAP(112100, over_dcp), SNAP(127500, standby),
+    PRESS(128100, 206, 475), SNAP(129100, single),
+    {129600, TWICE, NULL, 206, 475, 0, 0}, SNAP(131300, woken),
+    SWIPE(131900, 477, 450, -390, 0), SNAP(133600, resumed),
+    LEAVE(134200), SNAP(135900, final_home),
+    {136600, KEY, NULL, 0, 0, 0, 0}, SNAP(138600, last_lock),
+    SWIPE(139500, 220, 853, 0, -699), SNAP(141600, last_home),
+    {142800, GLIDE, "home", 390, 690, -300, 0},
+#endif
 };
 
 static void ui_check(long now) {
     static unsigned step;
     static enum role expected = DESKTOP;
     static Window editor;
+    static long started;
     if (step >= sizeof steps / sizeof steps[0] || now - ready < steps[step].when ||
-        guard.easing || guard.switching || guard.phase == OPENING || guard.phase == CLOSING)
+        guard.easing || settle.kind || guard.switching || guard.phase == OPENING || guard.phase == CLOSING)
         return;
     const struct test_step *op = &steps[step++];
+#ifdef APPS_CHECK
+    /* The fixed Music test must remain muted, even if its menu tap missed. */
+    if (op->action == TOUCH && (front == MUSIC_APP || op->label) && observed_volume != 0) {
+        printf("UI_TEST failed=mute\n");
+        step = sizeof steps / sizeof steps[0];
+        return;
+    }
+#endif
     if (front != expected) {
         printf("UI_TEST failed=foreground\n");
         step = sizeof steps / sizeof steps[0];
         return;
     }
     switch (op->action) {
+    case HOLD: {
+        if (!started)
+            started = now;
+        long elapsed = now - started;
+        if (elapsed >= 800) {
+            ui_point(0, 0, 0);
+            started = 0;
+        } else {
+            int phase = elapsed < 220 ? (int)elapsed : 220;
+            ui_point(panel_x(op->x), panel_y(op->y + op->dy * phase / 220), 1);
+            --step;
+        }
+        break;
+    }
+    case GLIDE: {
+        /* Wall-clock motion through the normal frame loop. Keep holding
+         * while reversing the Home pan. Never count a screenshot pause. */
+        int home = !strcmp(op->label, "home");
+        int duration = home ? 3200 : 900;
+        if (!started) {
+            started = now;
+            begin_motion(op->label);
+        }
+        long elapsed = now - started;
+        if (elapsed >= duration) {
+            end_motion();
+            ui_point(0, 0, 0);
+            started = 0;
+        } else {
+            int phase = home ? (int)(elapsed % 1600) : (int)elapsed;
+            if (home && phase > 800)
+                phase = 1600 - phase;
+            int x = op->x + op->dx * phase / (home ? 800 : duration);
+            ui_point(panel_x(x), panel_y(op->y), 1);
+            --step;
+        }
+        break;
+    }
     case IMAGE:
         ui_shot(op->label);
         if (!strcmp(op->label, "preview"))
@@ -121,7 +182,7 @@ static void ui_check(long now) {
         }
         break;
     case LAUNCH:
-        expected = DCP_APP;
+        expected = (enum role)op->dx;
         ui_tap(op->x, op->y);
         break;
     case MINIMIZE:
@@ -138,6 +199,10 @@ static void ui_check(long now) {
     case MAPS:
     case KEY: {
         const char *path = op->action == MAPS ? "/run/ui-inspect" : "/run/ui-key";
+#ifdef DESKTOP_CHECK
+        if (op->action == MAPS && op->x)
+            path = "/run/ui-first-book";
+#endif
         int f = open(path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
         if (f < 0)
             printf("UI_TEST failed=signal\n");

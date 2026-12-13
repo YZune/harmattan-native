@@ -11,7 +11,7 @@ enum lock_phase { UNLOCKED, OPENING, LOCKED, CLOSING };
 static struct lock_state {
     enum lock_phase phase;
     Window window;
-    int service, confirmed, bottom, delay, first;
+    int service, confirmed, delay, first;
     int pending_key, vertical, easing, from, to;
     int options, standby, switching, tapped;
     struct taps taps;
@@ -90,8 +90,6 @@ static void lock_motion(struct action a, struct touch *t) {
         sliding = guard.window;
         guard.vertical = !t->dir;
         shifted = guard.vertical ? (a.y - t->y0) * HEIGHT / VIEW : (a.x - t->x0) * WIDTH / W;
-        if (guard.vertical && guard.bottom)
-            shifted = -shifted;
         lock_position(shifted);
     } else if (sliding) {
         int commit = a.kind == HOME || a.kind == DISMISS;
@@ -120,29 +118,4 @@ static int lock_settle(long now) {
         return lock_request(0, now);
     restored++;
     return 1;
-}
-
-static struct action lock_contacts(struct contacts *input, struct touch *t, int enabled) {
-    if (t->state == IDLE && input->primary < 0) {
-        guard.bottom = 0;
-        for (int i = 0; i < input->count; i++) {
-            struct point p = input->slot[i];
-            if (p.id >= 0 && p.y >= TOP + VIEW - EDGE && p.y < H &&
-                p.x >= EDGE && p.x < W - EDGE)
-                guard.bottom = 1;
-        }
-    }
-    if (!guard.bottom)
-        return sync_contacts(input, t, enabled && lock_is_ready(), 1);
-    /* Mirror only the bottom edge for the existing vertical swipe recognizer. */
-    struct contacts mirror = *input;
-    for (int i = 0; i < input->count; i++)
-        if (mirror.slot[i].id >= 0 && mirror.slot[i].y >= 0 && mirror.slot[i].y < H)
-            mirror.slot[i].y = H - 1 - mirror.slot[i].y;
-    struct action a = sync_contacts(&mirror, t, enabled && lock_is_ready(), 1);
-    input->primary = mirror.primary;
-    input->ignore = mirror.ignore;
-    if (a.kind == TAP)
-        a.y = H - 1 - a.y;
-    return a;
 }

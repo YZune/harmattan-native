@@ -1,5 +1,257 @@
 {
   "retail_rootfs": "0376b8fc4a27b85007984842883be2f502a6fd72a6eaa70827dc05bc779e7805",
+  "music_pack": {
+    "lib/libgstapp-0.10.so.0": {
+      "sha256": "6a654af1652074d779e4658ae7f7d7194b43b2f1ad6892527934d7a83c16b610",
+      "size": 38624
+    },
+    "lib/libgstaudio-0.10.so.0": {
+      "sha256": "d997887855ccfeaddd99b4079c338801eb847f01550ea162ee04b1e9a9cc2797",
+      "size": 81972
+    },
+    "lib/libgstcontroller-0.10.so.0": {
+      "sha256": "04a2507bb1ae128b5f0d12caeb84e359a04dd4cb1043ab133406b43e373bf88e",
+      "size": 148188
+    },
+    "lib/libgstriff-0.10.so.0": {
+      "sha256": "64aac8aaeb810cd26c06e7f9fe7ccfa66092c7559d3221ac81cd0b3a23bd03b3",
+      "size": 37440
+    },
+    "lib/libgsttag-0.10.so.0": {
+      "sha256": "404e6cd2fe10e23b2e0d1ab1ff923c2346d66c50b79cdbae54b7f974065e7236",
+      "size": 115716
+    },
+    "lib/libid3-3.8.so.3": {
+      "sha256": "0bff770dc71b11078714ee8a1476613ac8de1b56e4e2f8133378a2a66ddb1aec",
+      "size": 208008
+    },
+    "lib/libmagic.so.1": {
+      "sha256": "16e6fdf083dcb5441f197d4346a6e25259108377857127aa839de111e2c85eab",
+      "size": 113960
+    },
+    "lib/libmediaextension-interfaces.so.1": {
+      "sha256": "be57a058ad5e53756cecd67eccae7396897130d40684a7a29d51a2cc4ccf297b",
+      "size": 44776
+    },
+    "lib/libmediasuite.so.0": {
+      "sha256": "9974eac7a091167c0f83c2d2a0ae9a2b6a72649357575b390eaaa628be9aef1c",
+      "size": 196632
+    },
+    "lib/liborc-0.4.so.0": {
+      "sha256": "e98e27e28608bc4c540ad2aec8e2e6e0415b4567e960f0407b886b5ed8418aa8",
+      "size": 527768
+    },
+    "lib/liborc-test-0.4.so.0": {
+      "sha256": "759715af854a4c8a26836f3179290ac4f9105fe1b633576dac9d9fa0aa72631b",
+      "size": 25396
+    },
+    "lib/libqmafw-shared.so.0": {
+      "sha256": "cbdc0b6db1c71362972a27ed31aa10d20a8820b9886606ea984452a782e3aff2",
+      "size": 392192
+    },
+    "lib/libqmafw-tracker-util.so.0": {
+      "sha256": "4445df263998a748ce2efa248ea7bcb569810e8d9c38f252c08489b7843c23a0",
+      "size": 510564
+    },
+    "lib/libqmafw.so.0": {
+      "sha256": "dc9e207ac4d00a1ffc78b6dc4dcd725a07eea6e190a00e2ed450fee2aaad9630",
+      "size": 419912
+    },
+    "lib/libtotem-plparser.so.17": {
+      "sha256": "79449cb0f1a8d0854ee30784a8c38e2a02ac3ebe850b87891ee13ef8091939b2",
+      "size": 93848
+    },
+    "usr/bin/music-suite": {
+      "sha256": "1fd0ab48e1642f0c44bfe3e3d6b76efd15e992c6316c2b5772ccf686bc571f47",
+      "size": 1913168
+    },
+    "usr/bin/qmafw-dbus-wrapper": {
+      "sha256": "4c225acebf4c6dd1905213c4183b9f7dbfd19d880859d3858c212a0e93248e25",
+      "size": 293432
+    },
+    "usr/lib/gstreamer-0.10/gst-plugin-scanner": {
+      "sha256": "064cae381824eaa7da41ad0f71f9a74c7b7b7484c5b37a73d632733b222176c4",
+      "size": 7644
+    },
+    "usr/lib/gstreamer-0.10/libgstapp.so": {
+      "sha256": "7d398d08cae9b4b4431f474c106aab03e17ded148c5592dd9a9cb827a0b99b52",
+      "size": 3384
+    },
+    "usr/lib/gstreamer-0.10/libgstaudioconvert.so": {
+      "sha256": "91ca2e603be2e18daacecb93c6fa20fa3ee04779ca24242fc499f9273cbe8b24",
+      "size": 101140
+    },
+    "usr/lib/gstreamer-0.10/libgstaudioparsersbad.so": {
+      "sha256": "f02c3ac2a6efed504589e2b0735e08401253767a5ea0f9c325df59056075d359",
+      "size": 48084
+    },
+    "usr/lib/gstreamer-0.10/libgstaudiorate.so": {
+      "sha256": "eedaf796b5b588780202c06e6da2509e98091d77030f80d95920232ff57eb0b5",
+      "size": 15432
+    },
+    "usr/lib/gstreamer-0.10/libgstaudioresample.so": {
+      "sha256": "b183f7ffb9d3e43510fbb7c51a34a577b4d40b62c45702d02162bd0290074bde",
+      "size": 60560
+    },
+    "usr/lib/gstreamer-0.10/libgstautodetect.so": {
+      "sha256": "875870bda69306ee1e45b91cc329474a773fef8eb960f34e189a126c2dc374ae",
+      "size": 22912
+    },
+    "usr/lib/gstreamer-0.10/libgstcoreelements.so": {
+      "sha256": "e908d59b9916bfc9127e96f02c10b1f31c999f5e7fca3cad8f01f2bb04a01407",
+      "size": 154976
+    },
+    "usr/lib/gstreamer-0.10/libgstcoreindexers.so": {
+      "sha256": "5db80ccb08c94a8736fc96fccfd97f3607bdd66bda975143d40ac5fd0df3dcdd",
+      "size": 17632
+    },
+    "usr/lib/gstreamer-0.10/libgstdecodebin.so": {
+      "sha256": "eb5b28750fe98186f82700e5279b2750b574d3b112b5889bcadcde5a349f4abc",
+      "size": 24796
+    },
+    "usr/lib/gstreamer-0.10/libgstdecodebin2.so": {
+      "sha256": "298f1df57eb71c2d7328ee90bb2e333ecb1f1870338bec8f3872dc991d63d460",
+      "size": 64760
+    },
+    "usr/lib/gstreamer-0.10/libgstgio.so": {
+      "sha256": "3a201d4d1028535b46327e0525918adff3126250e591563c98d1703cba171805",
+      "size": 27516
+    },
+    "usr/lib/gstreamer-0.10/libgstid3demux.so": {
+      "sha256": "01486733cffc4612f0f3bf6e71c375930f2806233cca0b630d46cb72c9b8da71",
+      "size": 27328
+    },
+    "usr/lib/gstreamer-0.10/libgstnokiadhmmix.so": {
+      "sha256": "59810c1bd8348507559e281416c23b1437fd3b154d43051d5e46fa3950c81d2f",
+      "size": 159352
+    },
+    "usr/lib/gstreamer-0.10/libgstnokiamp3dec.so": {
+      "sha256": "0d90ee806f597b6dc33753141b09694eb1368c13bd7eb4c9db699b53b381a532",
+      "size": 64416
+    },
+    "usr/lib/gstreamer-0.10/libgstplaybin.so": {
+      "sha256": "14d4dd660a839cabf8dfa474bef9189d839149e1730dd755ea8f1d8197b03d11",
+      "size": 151964
+    },
+    "usr/lib/gstreamer-0.10/libgstpulse.so": {
+      "sha256": "dc86ade9f970477f29fca9757af6be561555af51a361cb5416917cde36b2ef8c",
+      "size": 66428
+    },
+    "usr/lib/gstreamer-0.10/libgsttypefindfunctions.so": {
+      "sha256": "d2a1141ba56982ca179ab590d2fc0c8651750606108a0fd372e5c832c7bdbe04",
+      "size": 76660
+    },
+    "usr/lib/gstreamer-0.10/libgstvolume.so": {
+      "sha256": "17f934eeaf62a98e30001fb7188774ca9a7e82164c9a5de633ece1a8852ad770",
+      "size": 34928
+    },
+    "usr/lib/gstreamer-0.10/libgstwavparse.so": {
+      "sha256": "09dd0653caa48fae227e562bc238411a84db3532b794a55e924ea35c313ed89a",
+      "size": 31136
+    },
+    "usr/lib/qmafw-plugin/libqmafw-gst-renderer-plugin.so": {
+      "sha256": "7f005d7e93ccd8fe82fa2e36c63ac30d6afea696fb784dc947023894dc953c69",
+      "size": 319812
+    }
+  },
+  "desktop_pack": {
+    "lib/libQtMultimediaKit.so.1": {
+      "sha256": "cae4dd74eb4b05e6dc53804dafc848bd95ab67d674a9228264c0dc4d46d50984",
+      "size": 693128
+    },
+    "lib/libQtSensors.so.1": {
+      "sha256": "0a7c72057536bf8296a5b9bf409908d0bdab5abb871476c14e1ac5500b7c9483",
+      "size": 131576
+    },
+    "lib/libQtWebKit.so.4": {
+      "sha256": "f3ba0056e8d9718c36bc8934486d4542603af88f43fe12a888235342aae8e03a",
+      "size": 21874772
+    },
+    "lib/libmaemomeegotouchvideosuiteinterface.so.1": {
+      "sha256": "3990737bd671f3003a6a0a17ba79d2c1377ca63bf0de4bbf08374e2119e09e9a",
+      "size": 25940
+    },
+    "usr/share/userguide/contents/images/backup-files.png": {
+      "sha256": "6e05ee4af4f3e071f23b8efd06278e82701dc02db3edb4b8306936c55950e2ad",
+      "size": 69984
+    },
+    "usr/share/userguide/contents/images/bluetooth.png": {
+      "sha256": "e23f4eebfd9a12d3fe2b9069b289de3f8b845155e0df5ddd3fcdffa30f487172",
+      "size": 56906
+    },
+    "usr/share/userguide/contents/images/charger-connection.png": {
+      "sha256": "abccd23dc3786f29e3418ff7ece24b51307e6ab4eede5540f6182bee0e753b98",
+      "size": 74836
+    },
+    "usr/share/userguide/contents/images/close-application-video-thumbnail.png": {
+      "sha256": "c7792716698273cc9b7c255a63410f1d13a1674db7dfc7167970d350b11ce978",
+      "size": 96520
+    },
+    "usr/share/userguide/contents/images/compass-calibration-portrait.png": {
+      "sha256": "b8163c863a281beba9319dc3e215d54a036b318ffda28f1a1fa40c70aa99fe64",
+      "size": 57145
+    },
+    "usr/share/userguide/contents/images/conference-call.png": {
+      "sha256": "75b969ae4a1eb868ea6f629b2c399b25de76c71cbc8088acd9ded5fbeaa6177b",
+      "size": 46576
+    },
+    "usr/share/userguide/contents/images/drag-display-portrait.png": {
+      "sha256": "b1e781bfd3727200bea26c61491d26f39e5b52382bb859e9de872f5ae25a8416",
+      "size": 51718
+    },
+    "usr/share/userguide/contents/images/headset-connector.png": {
+      "sha256": "a975391c52130c2575cd2b25732c1d23e4c95a992d7edbaeb84d6c2d332a6352",
+      "size": 48046
+    },
+    "usr/share/userguide/contents/images/insert-simcard-2.png": {
+      "sha256": "ba637c45ff3b32aa1da856fede8f634f7811334c763770fa12900c0466a54465",
+      "size": 54203
+    },
+    "usr/share/userguide/contents/images/insert-simcard-3-and-4.png": {
+      "sha256": "b3b10a33a47d29a760e6ed1142a29ac6b1fe94c1570314004b86cddce41b0cd8",
+      "size": 53334
+    },
+    "usr/share/userguide/contents/images/keys-parts-back.png": {
+      "sha256": "a7906b252dc00a46d658e0bd00eb92066e07ada10efd626ee8bb5b9844a57f3f",
+      "size": 45712
+    },
+    "usr/share/userguide/contents/images/keys-parts-front.png": {
+      "sha256": "878a8f7cf4129ceb7541e28666bfaffcac5efc7c0d6ec9887d44905d46c3ea41",
+      "size": 64419
+    },
+    "usr/share/userguide/contents/images/quick-launch-bar-video-thumbnail.png": {
+      "sha256": "b3dd806f2f440410e3f6b5fc3ee4b5cf9e0af38161737d02f3b98b74cd101aad",
+      "size": 77590
+    },
+    "usr/share/userguide/contents/images/rohs-zh.png": {
+      "sha256": "5e438c824af780228dd23214394c9840f88d5afdf9548a7ca184e49d3a28ecb4",
+      "size": 45174
+    },
+    "usr/share/userguide/contents/images/set-availability-video-thumbnail.png": {
+      "sha256": "22b2b24d5ca9fdef7c44216410ff2d538d60a506506558c01f91a35fbcc5cdde",
+      "size": 63382
+    },
+    "usr/share/userguide/contents/images/tippit-connect-headset.png": {
+      "sha256": "8e65873657314ac2e5c910c5a3e88f603604eec9b726318930016e32d42baade",
+      "size": 70940
+    },
+    "usr/share/userguide/contents/images/transfer-music.png": {
+      "sha256": "172bf69e8f86fa8a1845d04463efe3e54e067c78175bf4fc93b627d0325b4240",
+      "size": 62171
+    },
+    "usr/share/userguide/contents/images/tv-out.png": {
+      "sha256": "826e59ac9f6078b3128ba19cfedaac24be46ae84575ab6c59442c64062313d8f",
+      "size": 49500
+    },
+    "usr/share/userguide/contents/images/unlock-powerkey-swipe.png": {
+      "sha256": "6fd18fa987a006da56b3b24eaf8d976e68717722cdc17016100bea2075fcfb28",
+      "size": 61185
+    },
+    "usr/share/userguide/contents/images/usb-cable-usage.png": {
+      "sha256": "71cf25e9e0692d90ff356b135bc367f4118a31c92500e4410ab79bba9128e00b",
+      "size": 67129
+    }
+  },
   "retail_ui_pack": {
     "lib/libMOS.so.1": {
       "size": 8034872,
@@ -169,6 +421,12 @@
       "c++/4.4.1/arm-linux-gnueabi/bits/c++config.h": "4c2ce0209bd01951d2a32034f40a5fc775ba9775eec6d8bf86fc869b069facd0"
     },
     "retail_ui_headers": {
+      "meegotouch/MAction": "507ff4217558533b6da4d6b6679f8a7ab0949e1c4f4f186f5d418ee573250b3c",
+      "meegotouch/MExport": "9c4ba69143ebf4ef2cf17dae1f7ad54de9335f4773f42c1ce83b602626ffd357",
+      "meegotouch/MRemoteAction": "247b718a4c679b63824e2fd252e53eec0ab129d4ad67f1a3d1e133ef89e01c03",
+      "meegotouch/maction.h": "1518fa1a37d069e6ee62819e95b9655cef2ea64d6fc0920e5bef3be8b1709542",
+      "meegotouch/mexport.h": "381e342739a5c789248370561a79bc1ed867c363912c78486e21cd5997794905",
+      "meegotouch/mremoteaction.h": "b4a8fa4cfab3c22a553f27fab67031951123c3275b6ef018a300323c77ad828b",
       "asm/sigcontext.h": "df6cd2dff1efd6fdcbac7a5b156baa06f7d18646f397173892ee81d806ad9e3e",
       "dbus-1.0/dbus/dbus-arch-deps.h": "04cd9575fac9307517f1928b86db5c4430101246ba4bb1fe8a9e05955cd343a7",
       "dbus-1.0/dbus/dbus.h": "f2b37ad42c3f496baf071e734e56da4c81402b5e48cff6e887dce562b390d0ac",
@@ -182,6 +440,21 @@
       "meegotouch/mnamespace.h": "cc6da859b63433676350239fe5cff364615209ad920933ea2adfb597918fb2a0",
       "qmsystem2/qmbattery.h": "ebe9981b56634f7a0de79b54840e1af8287b289d1ec697934fc26140c4be1e54",
       "qmsystem2/system_global.h": "5bbe13619ce85af6719b65387e1905c9938694aa6575a7d996886213e4b7c40a",
+      "qt4/QtContacts/qcontact.h": "ec5c3c3512d4159d40fb14f84759c6c4104fc29ce1228cf9d98f8e3172c94294",
+      "qt4/QtContacts/qcontactdetail.h": "f321a9840a472821c29bca28104204bb671e81c39f3badc0c24f27422b55b4b2",
+      "qt4/QtContacts/qcontactdetaildefinition.h": "b235abfdc29895410bee7b76e7a81e7eee076a533ca5dc53bea871c72bd8fc71",
+      "qt4/QtContacts/qcontactdetailfielddefinition.h": "c6d254ef3832b682d77c092aa44c3c78fea54cdd1d69519f1b9bc09586051a15",
+      "qt4/QtContacts/qcontactdisplaylabel.h": "7dfdf82c0dee43311c31695aa3816d2e8dacb1b30fddb2956a4d6a20eba81381",
+      "qt4/QtContacts/qcontactfetchhint.h": "1c6ab7be35ae038f6ec5592b1b47ecacb4477dec832f122e9f2e6a912bf535e8",
+      "qt4/QtContacts/qcontactfilter.h": "fa11c16e951756915ff27ef422519401486b0c5074aaf696012e64cc1e359146",
+      "qt4/QtContacts/qcontactid.h": "937c07ef82edaaee6c3a0f63aa1fc36018cfe8a599a5073e3bd570f0854a4726",
+      "qt4/QtContacts/qcontactmanager.h": "4346f1f83e727ccf7e21720016635ad5572e363c519898562816cb024366c8cc",
+      "qt4/QtContacts/qcontactrelationship.h": "f47855d95eb2e4c2dbfdca3e09b23c6b522488693c3564d61c48a0b17c435e4d",
+      "qt4/QtContacts/qcontactrelationshipfilter.h": "de69333214d79dd659b923fd5dd5e39e629b587f994f701aa6701d32c4b54904",
+      "qt4/QtContacts/qcontactsortorder.h": "969d4aacc486f1c437e7fc8e1aee3034d1253759b042886f7e593cf1623429e2",
+      "qt4/QtContacts/qcontacttype.h": "e93635a73b51458d806a112618216e424557a5fb6f65a06869fe67d5ad4d19da",
+      "qt4/QtContacts/qtcontactsglobal.h": "a54d02bfde3b02e36dbe80d872947fefb1ba10b5b504beee7b69396a9946b5d6",
+      "qt4/QtMobility/qlatin1constant.h": "035187cff412f48ecfa592cbf7f570034748d6c3fd88d89d82d326bdedbcc3db",
       "qt4/QtMobility/qmobilityglobal.h": "089c9eba23989d9b5f397419339aa4c27c0275a2a5c5a67555f401369634e54c",
       "qt4/QtSystemInfo/qsystemdeviceinfo.h": "c9416746f5ba43f6d6f237acb2c8ecae2128a1be4ff18c9938f183876ef7780e"
     },

@@ -5,6 +5,9 @@
  * Leave button handling and all gesture decisions to the original widgets.
  */
 #include <QApplication>
+#ifdef WITH_RETAIL_UI
+#include <QGraphicsView>
+#endif
 #include <QInputContext>
 #include <QInputContextFactory>
 #include <QInputContextPlugin>
@@ -31,6 +34,25 @@ class ContactPlugin : public QInputContextPlugin {
     QPoint previous;
 
     bool eventFilter(QObject *receiver, QEvent *event) {
+#ifdef WITH_RETAIL_UI
+        // PR1.3 Home pre-rotates this view for the N9 compositor. Our X
+        // root is already portrait. Keep the original scene and hit tests.
+        if (!translating && receiver->isWidgetType() &&
+            (event->type() == QEvent::Show || event->type() == QEvent::Resize ||
+             event->type() == QEvent::WindowTitleChange)) {
+            QWidget *w = static_cast<QWidget *>(receiver);
+            if (w->isWindow() && w->windowTitle() == QLatin1String("Quick Launch Bar")) {
+                QGraphicsView *view = qobject_cast<QGraphicsView *>(w);
+                if (view) {
+                    translating = true;
+                    view->resetTransform();
+                    view->setFixedSize(480, 160);
+                    view->move(0, 854 - 160);
+                    translating = false;
+                }
+            }
+        }
+#endif
         if (translating || !event->spontaneous() || !receiver->isWidgetType())
             return false;
         QEvent::Type kind = event->type();

@@ -339,9 +339,15 @@ class Settings : public QWidget {
 
     void device(QPainter &p) {
         p.fillRect(0, 97, 480, 118, Qt::white);
+#ifdef WITH_RETAIL_UI
+        text(p, QRect(28, 107, 424, 46), label("Offline session", "离线会话"), 30);
+        text(p, QRect(28, 155, 424, 42), label("Hold Power for 2 s and release to exit",
+             "按住电源键 2 秒再松开可退出"), 22, gray());
+#else
         text(p, QRect(28, 107, 384, 46), state.selected.length ?
              displayName(state.selected) : networkTitle(), 30);
         text(p, QRect(28, 155, 384, 42), status(), 23, gray());
+#endif
 #if defined(WITH_WEB) || defined(WITH_RADIO_TEST)
         text(p, QRect(415, 110, 54, 84), QString::fromUtf8("›"), 48, blue());
 #endif
@@ -359,12 +365,18 @@ class Settings : public QWidget {
         p.fillRect(0, 433, 480, 173, Qt::white);
         text(p, QRect(28, 444, 415, 54), label("Brightness", "屏幕亮度"), 28);
         bar(p, 506, state.brightness, 1);
+#ifdef WITH_RETAIL_UI
+        text(p, QRect(28, 565, 418, 37), label("Also in the status menu", "轻点状态栏也可调整亮度和音量"), 20, gray());
+#else
         text(p, QRect(28, 565, 418, 37), label("Dims after 1 minute of inactivity", "闲置 1 分钟后自动调暗"), 20, gray());
+#endif
         text(p, QRect(28, 621, 430, 50), state.gpu ? QString("Adreno 630  /  Turnip") :
              label("CPU scaling", "CPU 缩放"), 26);
 #ifdef WITH_ROM
         pill(p, QRect(28, 675, 424, 60), state.clock_mode == CONFIRMED ?
              label("Date and time", "日期和时间") : label("Confirm local time", "请确认日期和时间"), online);
+#elif defined(WITH_RETAIL_UI)
+        text(p, QRect(28, 672, 425, 70), label("Data is cleared on restart", "重启后本次会话的数据将清除"), 21, gray());
 #else
         text(p, QRect(28, 672, 425, 70), label("Settings last until restart", "重启后不保留设置和密码"), 21, gray());
 #endif

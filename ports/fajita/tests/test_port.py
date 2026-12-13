@@ -1,7 +1,9 @@
 """Private data and a handset are unnecessary for these tests."""
 import gzip
 import json
+import os
 from pathlib import Path
+import shutil
 import struct
 import subprocess
 import sys
@@ -18,12 +20,82 @@ import collect_packages
 import image
 import packages
 import receiver
+import retail
 import rootfs
 import sdk_headers
+import toolchain
 import verify
 
 
 class SourceOnly(unittest.TestCase):
+    def test_read_only_directory_and_link_batches(self):
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as tmp:
+            fs = Path(tmp)/'sample'
+            fs.write_bytes(b'test')
+            source = retail.Retail(fs, Path(tmp)/'out', image.sha(b'test'))
+            listing = b'/99/100644/0/0/example/123/\n'
+            cmds = ['ls -p "/a b"', 'ls -p "/c"']
+            with patch.object(subprocess, 'check_output', return_value=(
+                    b'debugfs: ls -p "/a b"\n' + listing + b'debugfs: ls -p "/c"\n')) as reader:
+                source.prefetch(source.directory_command(p) for p in ('/a b', '/c', '/c'))
+                self.assertEqual(reader.call_args.args[0], [source.debugfs, '-f', '-', fs.resolve()])
+                self.assertEqual(reader.call_args.kwargs['input'], ('\n'.join(cmds)+'\n').encode())
+                self.assertEqual(source.listing('/c'), {})
+                self.assertEqual(source.lookup('/a b/example'), (99, 0o100644, 123))
+                self.assertEqual(reader.call_count, 1)
+                with self.assertRaises(ValueError):
+                    source.prefetch(source.directory_command(p) for p in ('/ok', '/bad"\nstat <3>'))
+                self.assertEqual(reader.call_count, 1)
+            # An unexpected command echo cannot supply the result for another inode.
+            with patch.object(subprocess, 'check_output', side_effect=[
+                    b'debugfs: stat <4>\nA\ndebugfs: stat <2>\nB\n', b'correct']) as reader:
+                source.prefetch(['stat <2>', 'stat <4>'])
+                self.assertEqual(source.read('stat <2>'), 'correct')
+                self.assertEqual(reader.call_args.args[0], [source.debugfs, '-R', 'stat <2>', fs.resolve()])
+
+    def test_llvm_groups_preserve_file_boundaries(self):
+        from unittest.mock import patch
+        files = [Path(f'folder with spaces/{i}') for i in range(33)]
+
+        def inspect(cmd, *, text):
+            self.assertTrue(text)
+            self.assertEqual(cmd[:2], ['llvm-readelf', '-d'])
+            paths = cmd[2:]
+            if len(paths) == 1:
+                return 'entry ' + paths[0] + '\n'
+            return ''.join(f'\nFile: {p}\nentry {p}\n' for p in paths)
+
+        with patch.object(subprocess, 'check_output', side_effect=inspect) as reader:
+            reports = list(toolchain.elf_reports(files, '-d'))
+            self.assertEqual([text.strip() for text in reports], ['entry '+str(p) for p in files])
+            self.assertEqual(reader.call_count, 2)
+        for invalid in ('other layout', 'File: b\nsecond\nFile: a\nfirst\n',
+                        'File: a\nfirst\nFile: b\n', 'File: a\nfirst\nFile: c\nsecond\n'):
+            with patch.object(subprocess, 'check_output', side_effect=[invalid, 'first', 'second']) as reader:
+                self.assertEqual(list(toolchain.elf_reports(['a', 'b'], '-d')), ['first', 'second'])
+                self.assertEqual(reader.call_count, 3)
+
+    def test_unrelated_elf_export_cannot_resolve_import_in_same_batch(self):
+        from unittest.mock import patch
+        tree = image.Tree()
+        arm = b'\x7fELF\x01\x01' + bytes(12) + b'\x28\x00'
+        tree.file('bin/app', arm)
+        tree.file('lib/other.so', arm)
+
+        def symbols(cmd, *, text):
+            self.assertEqual(len(cmd), 6)
+            return (f'File: {cmd[-2]}\n' + needed + '1: 0 0 FUNC GLOBAL DEFAULT UND example@ABI\n'
+                    f'File: {cmd[-1]}\n2: 0 0 FUNC GLOBAL DEFAULT 2 example@@ABI\n')
+
+        with tempfile.TemporaryDirectory() as tmp, patch.object(subprocess, 'check_output', side_effect=symbols):
+            needed = ''
+            with self.assertRaisesRegex(ValueError, 'missing 1 strong symbols'):
+                toolchain.check_elf(tree, Path(tmp))
+            needed = '0x1 (NEEDED) Shared library: [other.so]\n'
+            self.assertEqual(toolchain.check_elf(tree, Path(tmp))['bin/app'],
+                             dict(bits=32, objects=2, checked_strong_imports=1))
+
     def test_compare_retail_rejects_invalid_source_and_changed_extraction(self):
         from unittest.mock import patch
         with tempfile.TemporaryDirectory() as tmp:
@@ -153,11 +225,11 @@ class SourceOnly(unittest.TestCase):
     def test_local_c(self):
         with tempfile.TemporaryDirectory() as tmp:
             for unit in ('touch','contacts','invoker','battery','heartbeat','display','recovery',
-                         'ams641rw'):
+                         'ams641rw', 'presentation', 'render_cores', 'diagnostic_log', 'session_exit'):
                 exe = Path(tmp)/unit
                 subprocess.run(['cc','-std=c11','-O2','-Wall','-Wextra','-Werror',
                                 SRC/'tests'/(unit+'.c'),'-o',exe], check=True)
-                subprocess.run([exe], check=True)
+                subprocess.run([exe], check=True, cwd=tmp)
 
     def test_safe_input_lock(self):
         lock = json.loads((SRC/'inputs.json').read_bytes())
@@ -347,6 +419,21 @@ class SourceOnly(unittest.TestCase):
             with self.assertRaises(ValueError):
                 clock_image.stamp(blob, utc)
 
+    @unittest.skipUnless(shutil.which('xz'), 'optional xz command unavailable')
+    def test_parallel_xz_multiblock(self):
+        from unittest.mock import patch
+        source = b'ARMd' * (6 * 1024 * 1024) + b'end of archive'
+        with patch.dict(os.environ, XZ_DEFAULTS='--format=raw', XZ_OPT='--check=none'):
+            packed = image.parallel_ramdisk(source)
+        self.assertEqual(image.decompress_ramdisk(packed, 'xz'), source)
+        # The index starts with indicator zero and the VLI block count.
+        index_size = (struct.unpack_from('<I', packed, len(packed)-8)[0] + 1) * 4
+        index = len(packed) - 12 - index_size
+        self.assertEqual(packed[index:index+2], b'\x00\x02')
+        with patch.object(shutil, 'which', return_value=None):
+            with self.assertRaisesRegex(ValueError, 'needs the xz command'):
+                image.parallel_ramdisk(b'x')
+
     def test_boot_geometry(self):
         t = image.Tree()
         t.file('init',b'entry',0o755)
@@ -363,8 +450,21 @@ class SourceOnly(unittest.TestCase):
         out = image.build(t,k,dtb)
         image.verify(out,k+dtb,t)
         packed = image.build(t,k,dtb,'xz')
+        with self.assertRaisesRegex(ValueError, 'requires an XZ image'):
+            image.build(t, k, dtb, 'gzip', parallel_xz=True)
+        if shutil.which('xz'):
+            fast = image.build(t, k, dtb, 'xz', parallel_xz=True)
+            image.verify(fast, k+dtb, t)
         self.assertNotEqual(out, packed)
         image.verify(packed,k+dtb,t)
+        from unittest.mock import patch
+        with patch.object(image, 'decompress_ramdisk', wraps=image.decompress_ramdisk) as decode:
+            self.assertEqual(image.verified_tree(packed, k+dtb, 'xz').rows, t.rows)
+            decode.assert_called_once()
+        with self.assertRaisesRegex(ValueError, 'compression mismatch'):
+            image.verified_tree(packed, k+dtb, 'gzip')
+        with self.assertRaisesRegex(ValueError, 'contents changed'):
+            image.verify(out, k+dtb, image.Tree())
         size = struct.unpack_from('<I', packed, 16)[0]
         stream = packed[8192:8192+size]
         self.assertEqual(image.decompress_ramdisk(stream, 'xz'), t.pack())

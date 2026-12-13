@@ -1,4 +1,6 @@
 """Cross-link Linux helpers without importing any Android or OpenHarmony runtime."""
+from itertools import batched
+import json
 import os
 from pathlib import Path
 import re
@@ -69,6 +71,8 @@ def build_tools(tree, scratch, flags, diagnostic, context_sysroot=None, touch_sy
                                'lib/libgcc_s.so.1', 'lib/libc.so.6'))
     if touch_sysroot:
         opts = ['-DDIAGNOSTIC=1'] if diagnostic else []
+        if '-DWITH_RETAIL_UI=1' in flags:
+            opts.append('-DWITH_RETAIL_UI=1')
         obj = qt_object(touch_sysroot, 'touch-context', '-fPIC', '-DQT_PLUGIN', '-DQT_SHARED', *opts)
         compile_one('usr/lib/qt4/plugins/inputmethods/libfajitatouch.so', *arm32[:4],
                     '-shared', '-Wl,--hash-style=sysv,--allow-shlib-undefined,-z,defs',
@@ -79,19 +83,35 @@ def build_tools(tree, scratch, flags, diagnostic, context_sysroot=None, touch_sy
     if '-DSYSTEM_UI=1' in flags:
         native.append(('heartbeat.c', 'bin/heartbeat'))
     if '-DWITH_RETAIL_UI=1' in flags:
+        from desktop import PLAYLIST_STEM, TRACKS
+
         inc = touch_sysroot.resolve()/'usr'/'include'
-        for source, name in (('dcp-compat', 'libfajita-dcp.so'), ('sysuid-profile', 'libfajita-profile.so')):
-            obj = qt_object(touch_sysroot, source, '-fPIC', '-DQT_SHARED', '-D_GNU_SOURCE',
-                            '-isystem', inc/'qt4/QtMobility')
+        for source, name in (('dcp-compat', 'libfajita-dcp.so'), ('sysuid-profile', 'libfajita-profile.so'),
+                             ('contacts-memory', 'libfajita-contacts.so'), ('playlist', 'libfajita-playlist.so')):
+            extra = ('lib/libQtContacts.so.1',) if source == 'contacts-memory' else ()
+            options = [f'-DPLAYLIST_STEM="{PLAYLIST_STEM}"'] if source == 'playlist' else []
+            if source == 'sysuid-profile':
+                extra = ('lib/libQtDBus.so.4',)
+                options.append('-DTRACK_LABELS='+','.join(json.dumps(name) for name, _, _ in TRACKS))
+            obj = qt_object(touch_sysroot, source, *options, '-fPIC', '-DQT_SHARED', '-D_GNU_SOURCE',
+                            '-isystem', inc/'qt4/QtMobility', '-isystem', inc/'gconf/2',
+                            '-isystem', inc/'glib-2.0', '-isystem', inc/'dbus-1.0')
             compile_one('usr/lib/'+name, *arm32[:4], '-shared',
                         '-Wl,--hash-style=sysv,--allow-shlib-undefined,-z,defs,-soname,'+name,
-                        obj, *libraries('lib/libmeegotouchcore.so.0', 'lib/libQtGui.so.4',
+                        obj, *libraries(*extra, 'lib/libmeegotouchcore.so.0', 'lib/libQtGui.so.4',
+                                        'lib/libgconf-2.so.4', 'lib/libgobject-2.0.so.0',
                                         'lib/libQtCore.so.4', 'lib/libstdc++.so.6', 'lib/libdl.so.2',
                                         'lib/libgcc_s.so.1', 'lib/libc.so.6'))
+        language = ['-DWITH_CHINESE=1'] if '-DWITH_CHINESE=1' in flags else []
+        obj = qt_object(touch_sysroot, 'events', '-fno-pie', '-fno-use-cxa-atexit',
+                        '-isystem', inc/'meegotouch', *language)
+        compile_one('bin/events', *arm32, obj,
+                    *libraries('lib/libmeegotouchcore.so.0', 'lib/libQtDBus.so.4', 'lib/libQtGui.so.4',
+                               'lib/libQtCore.so.4', 'lib/libstdc++.so.6', 'lib/libgcc_s.so.1', 'lib/libc.so.6'))
         compile_one('bin/screen-service', *arm32, '--sysroot='+str(touch_sysroot.resolve()),
                     '-isystem', inc/'dbus-1.0', '-isystem', inc/'gconf/2', '-isystem', inc/'glib-2.0',
                     *flags, SRC/'screen-service.c',
-                    *libraries('lib/libdbus-1.so.3', 'lib/libgconf-2.so.4', 'lib/libglib-2.0.so.0',
+                    *libraries('lib/libdbus-1.so.3', 'lib/libdbus-glib-1.so.2', 'lib/libgconf-2.so.4', 'lib/libglib-2.0.so.0',
                                'lib/libgobject-2.0.so.0', 'lib/libgcc_s.so.1', 'lib/libc.so.6'))
     for source, dest in native:
         compile_one(dest, *arm64, *flags, '-static', '-Wl,--gc-sections,-s', start, init,
@@ -131,9 +151,9 @@ def build_tools(tree, scratch, flags, diagnostic, context_sysroot=None, touch_sy
         for source, libs in tools:
             opts = []
             if source == 'load-pack' and '-DWITH_RETAIL_UI=1' in flags:
-                from retail_ui import LATE
-                require(all(re.fullmatch(r'[a-zA-Z0-9_./-]+', n) for n in LATE), 'unexpected pack path')
-                opts.append('-DRETAIL_FILES='+','.join(f'"/{name}"' for name in LATE))
+                from retail_ui import DESKTOP_FILES
+                require(all(re.fullmatch(r'[a-zA-Z0-9_./-]+', n) for n in DESKTOP_FILES), 'unexpected pack path')
+                opts.append('-DRETAIL_FILES='+','.join(f'"/{name}"' for name in DESKTOP_FILES))
             compile_one('bin/'+source, *arm64, *flags, *opts, '-Wl,-no-pie,--allow-shlib-undefined',
                         '-Wl,--dynamic-linker=/lib/ld-musl-aarch64.so.1', start, init, SRC/(source+'.c'),
                         *libraries(*libs, 'lib/ld-musl-aarch64.so.1'), builtins, fini)
@@ -145,19 +165,40 @@ def build_tools(tree, scratch, flags, diagnostic, context_sysroot=None, touch_sy
                            'lib/ld-musl-aarch64.so.1'), builtins, fini)
 
 
+def elf_reports(files, *options):
+    """Amortize LLVM startup while keeping each file's symbols separate."""
+    for group in batched(files, 32):
+        paths = [str(path) for path in group]
+        report = subprocess.check_output(['llvm-readelf', *options, *paths], text=True)
+        if len(group) == 1:
+            yield report
+            continue
+        parts = re.split(r'^File: (.+)\n', report, flags=re.M)
+        if not parts[0].strip() and parts[1::2] == paths and all(x.strip() for x in parts[2::2]):
+            yield from parts[2::2]
+        else:
+            # Some tool versions use other file headings. Never guess which
+            # object contributed a dependency or an exported symbol.
+            for path in paths:
+                yield subprocess.check_output(['llvm-readelf', *options, path], text=True)
+
+
 def check_elf(tree, scratch):
     """Check DT_NEEDED and symbol versions independently per executable/plugin closure."""
     defs = {}
     cache = {}
-    readelf = scratch/'linked'
+    files = {}
     for name, item in tree.rows.items():
         if not stat.S_ISREG(item.mode) or not item.data.startswith(b'\x7fELF') or name.endswith('.ko') or name.startswith('lib/firmware/'):
             continue
         b = item.data
         arch = b[4]
         require((arch, b[5], int.from_bytes(b[18:20], 'little')) in ((1, 1, 40), (2, 1, 183)), name)
-        readelf.write_bytes(b)
-        text = subprocess.check_output(['llvm-readelf', '-l', '-d', '--dyn-syms', readelf], text=True)
+        files[name] = scratch/f'linked-{len(files)}'
+        files[name].write_bytes(b)
+    reports = elf_reports(files.values(), '-l', '-d', '--dyn-syms')
+    for name, text in zip(files, reports, strict=True):
+        arch = tree.rows[name].data[4]
         interp = re.findall(r'Requesting program interpreter: ([^\]]+)', text)
         if interp:
             require(interp == ['/lib/ld-linux.so.3' if arch == 1 else '/lib/ld-musl-aarch64.so.1'],

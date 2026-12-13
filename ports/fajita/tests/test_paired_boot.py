@@ -25,6 +25,27 @@ class Pairing(unittest.TestCase):
         self.meta = dict(mode='interactive', usb_id=None, system_ui=True, heartbeat=True, display_cycle=True,
                          compression='xz',sha256=image.sha(self.blob))
 
+    def test_prepare_rechecks_base_and_final_copy(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            build = Path(tmp)
+            base = build/'boot.img'
+            out = build/'one-use.img'
+            base.write_bytes(self.blob + b'changed')
+            with self.assertRaisesRegex(ValueError, 'image changed'):
+                pb.clock_image.prepare(build, self.meta, out)
+            self.assertFalse(out.exists())
+            base.write_bytes(self.blob)
+            read = Path.read_bytes
+            def corrupt(path):
+                data = read(path)
+                return data[:64]+b'?'+data[65:] if path == out else data
+            with patch.object(Path, 'read_bytes', corrupt), self.assertRaisesRegex(ValueError, 'stamped image'):
+                pb.clock_image.prepare(build, self.meta, out)
+            with self.assertRaises(FileExistsError):
+                pb.clock_image.prepare(build, self.meta, out)
+            utc, digest = pb.clock_image.prepare(build, self.meta, build/'fresh.img')
+            self.assertEqual(digest, image.sha(pb.clock_image.stamp(self.blob, utc)))
+
     def test_no_standalone_image_can_be_paired(self):
         for meta in (self.meta | dict(mode='standalone'), self.meta | dict(hardware=dict(embedded=True))):
             with self.assertRaisesRegex(ValueError, 'standalone'):

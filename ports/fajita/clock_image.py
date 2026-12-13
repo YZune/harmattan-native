@@ -5,7 +5,7 @@ import os
 from pathlib import Path
 import time
 
-from image import CMDLINE, MAGIC, PAGE, file_sha, require, sha
+from image import CMDLINE, MAGIC, PAGE, require, sha
 
 
 def stamp(data, utc):
@@ -26,9 +26,10 @@ def prepare(build, meta, out):
     final = stamp(data, utc)
     with out.open('xb') as f:
         f.write(final)
-    digest = sha(final)
-    require(file_sha(out) == digest, 'stamped image changed')
-    return utc, digest
+    # A single read proves byte-for-byte equality, including the UTC field,
+    # independently of the digest recorded in the transfer receipt.
+    require(out.read_bytes() == final, 'stamped image changed')
+    return utc, sha(final)
 
 
 def main():

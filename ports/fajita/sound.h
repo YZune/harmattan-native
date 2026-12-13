@@ -5,6 +5,9 @@
 
 static struct audio_meter {
     volatile int volume, frames, drained, error, playing, active, starved, interrupted;
+#ifdef APPS_CHECK
+    volatile int muted_frames;
+#endif
 } *meter;
 static pid_t pulse, sink, player;
 static long sound_since;
@@ -66,6 +69,17 @@ static int pump_pcm(int fd) {
         have = 0;
         int volume = meter->volume;
         int active = 0;
+#ifdef APPS_CHECK
+        /* Count only non-silent blocks received from the local PulseAudio
+         * sink before attenuation. The normal speaker path stays muted. */
+        if (!volume) {
+            for (int i = 0; i < SAMPLES; ++i)
+                if (buf[i]) {
+                    meter->muted_frames += FRAMES;
+                    break;
+                }
+        }
+#endif
         for (int i = 0; i < SAMPLES && volume; ++i)
             active |= buf[i] * volume / 16;
         if (!active && !s.pcm) {
@@ -176,6 +190,13 @@ static void play_tone(unsigned track) {
 
 static void audio_tick(long now, int card) {
     static int frames, drains;
+#ifdef APPS_CHECK
+    static int reported;
+    if (meter && meter->muted_frames >= reported + 48000 && reported < 480000) {
+        reported = meter->muted_frames;
+        dprintf(1, "AUDIO muted=%d\n", reported);
+    }
+#endif
     if (meter)
         meter->volume = state.volume;
     int pulse_status = 0;

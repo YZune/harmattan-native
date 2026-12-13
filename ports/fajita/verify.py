@@ -10,7 +10,7 @@ import subprocess
 import tempfile
 import retail_ui
 
-from image import Tree, PAGE, check_dtb, decompress_ramdisk, require, sha, unpack, verify
+from image import PAGE, check_dtb, require, sha, verified_tree
 from receiver import decode
 
 RETAIL = {
@@ -86,7 +86,7 @@ def check_build(folder, *, check_shader=False):
     meta = json.loads((folder/'manifest.json').read_bytes())
     data = (folder/'boot.img').read_bytes()
     require(len(data) == meta['bytes'] and sha(data) == meta['sha256'], 'image digest mismatch')
-    ks, _, rs = struct.unpack_from('<III', data, 8)
+    ks, = struct.unpack_from('<I', data, 8)
     kernel = data[PAGE:PAGE+ks]
     import zlib
     kz = zlib.decompressobj(31)
@@ -96,11 +96,11 @@ def check_build(folder, *, check_shader=False):
     check_dtb(dtb)
     require(sha(dtb) == meta['dtb_sha256'] and sha(kernel[:-len(dtb)]) == meta['kernel_sha256'],
             'kernel digest mismatch')
-    start = PAGE + ((ks+PAGE-1)//PAGE)*PAGE
-    tree = Tree()
-    tree.rows = unpack(decompress_ramdisk(data[start:start+rs], meta.get('compression', 'gzip')))
+    if 'parallel_xz' in meta:
+        require(meta['parallel_xz'] is True and meta.get('compression') == 'xz',
+                'inconsistent parallel compression metadata')
+    tree = verified_tree(data, kernel, meta.get('compression', 'gzip'))
     require(tree.manifest() == meta['entries'], 'manifest mismatch')
-    verify(data, kernel, tree)
     standalone = meta['mode'] == 'standalone'
     ui_check = meta['mode'] == 'ui-check'
     panel = meta['mode'] == 'panel' or standalone or ui_check
@@ -208,13 +208,13 @@ def check_build(folder, *, check_shader=False):
     if extra:
         from build import context_provider, session_bus
         ui = retail_ui.mode(meta)
-        require(tree.resolve('etc/bus.conf') == session_bus(True, ui) and
+        require(tree.resolve('etc/bus.conf') == session_bus(True, ui, extended=extra.get('desktop')) and
                 tree.resolve('usr/share/contextkit/providers/fajita.context') ==
                 context_provider(extra['wifi'] and not (hardware.scan_mode(extra) or hardware.driver_mode(extra)
                                                         or hardware.connection_mode(extra))),
                 'different session service policy')
         require(tree.resolve('usr/share/applications/fajita-settings.desktop') ==
-                hardware.launcher(meta.get('chinese'), retail=ui) and
+                hardware.launcher(meta.get('chinese'), retail=ui, desktop=extra.get('desktop')) and
                 b'/run/fajita' in tree.resolve('usr/bin/fajita-settings') and
                 b'/usr/bin/fajita-settings' in tree.resolve('usr/bin/invoker') and
                 b'/run/fajita' in tree.resolve('bin/hardware') and
@@ -299,7 +299,10 @@ def compare_retail(meta, rootfs):
             'wrong original rootfs')
     rows = sorted(meta['sources'].items())
     require(rows, 'empty factory source list')
-    entries = meta['entries'] | (retail_ui.LATE if retail_ui.mode(meta) else {})
+    late = {}
+    if retail_ui.mode(meta):
+        late = retail_ui.DESKTOP_FILES if meta['hardware'].get('desktop') else retail_ui.LATE
+    entries = meta['entries'] | late
     commands = []
     for i, (name, info) in enumerate(rows):
         origin = info['source']
@@ -940,9 +943,18 @@ def _panel(meta, session, *, expired_scan):
     result = dict(updates=updates, contacts=touches, swipes=swipes, kernel_errors=warnings)
     if retail_ui.mode(meta):
         require(re.findall(r'^Power key available=(.*)$', text, re.M) == ['1'], 'missing power key device')
+        if meta['hardware'].get('desktop'):
+            retail_ui.check_desktop_services(text)
         if meta['mode'] == 'ui-check':
             require(not touches, 'unexpected input during UI check')
-            result['retail_ui'] = retail_ui.check_session(session, text)
+            if meta.get('apps_check'):
+                import apps_replay
+                result['retail_ui'] = apps_replay.check_session(session, text)
+            elif meta.get('desktop_check'):
+                import desktop_replay
+                result['retail_ui'] = desktop_replay.check_session(session, text)
+            else:
+                result['retail_ui'] = retail_ui.check_session(session, text, extended=meta['hardware'].get('desktop', False))
         else:
             require('UI_TEST ' not in text and 'UI_CHECK ' not in text, 'unexpected UI replay')
             result['retail_ui'] = retail_ui.check_locks(text)

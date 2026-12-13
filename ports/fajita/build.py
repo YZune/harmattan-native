@@ -12,6 +12,7 @@ import tempfile
 import image
 import hardware
 import retail_ui
+import desktop
 import rom
 from image import Tree, Entry, require, sha
 import packages
@@ -19,7 +20,7 @@ from retail import Retail
 from toolchain import build_tools, check_elf, SRC
 
 
-def session_bus(sound, retail=False):
+def session_bus(sound, retail=False, *, extended=False):
     data = (SRC/'session.conf').read_bytes()
     if sound:
         anchor = b'    <allow own="org.harmattan.Fajita.Power"/>'
@@ -29,8 +30,9 @@ def session_bus(sound, retail=False):
     if retail:
         anchor = b'    <allow own="com.nokia.sysuid"/>'
         require(data.count(anchor) == 1, 'unexpected D-Bus policy')
+        names = retail_ui.SERVICES + (desktop.SERVICES if extended else ())
         data = data.replace(anchor, anchor + b''.join(
-            f'\n    <allow own="{name}"/>'.encode() for name in retail_ui.SERVICES))
+            f'\n    <allow own="{name}"/>'.encode() for name in names))
     return data
 
 
@@ -69,7 +71,7 @@ def layout(tree, run_id, chinese=False, sound=False, retail=False):
               b'<cachedir>/tmp</cachedir><alias><family>sans-serif</family>'
               b'<prefer><family>Nokia Pure Text</family>'+fallback+
               b'</prefer></alias></fontconfig>\n')
-    tree.file('etc/bus.conf', session_bus(sound, retail))
+    tree.file('etc/bus.conf', session_bus(sound, retail, extended=retail))
     tree.link('bin/sh', '/bin/busybox')
     tree.link('etc/localtime', '/usr/share/zoneinfo/Asia/Shanghai')
 
@@ -126,6 +128,10 @@ def create(args):
     os.umask(0o077)
     lock = json.loads((SRC/'inputs.json').read_text())
     embedded = args.self_contained is not None
+    parallel_xz = getattr(args, 'parallel_xz', False)
+    if parallel_xz:
+        require(embedded or args.organiser or args.chinese,
+                '--parallel-xz requires --organiser, --chinese or --self-contained')
     review = getattr(args, 'crash_review', None)
     if review is not None:
         require(args.panel_usb and args.ams641rw and args.system_ui and not args.hardware and
@@ -143,9 +149,11 @@ def create(args):
     connection_only = getattr(args, 'wifi_connection_check', False)
     wireless = args.wifi or scan_only or driver_only or connection_only
     retail_mode = getattr(args, 'retail_ui', False)
-    ui_check = getattr(args, 'ui_check', False)
+    desktop_check = getattr(args, 'desktop_check', False)
+    apps_check = getattr(args, 'apps_check', False)
+    ui_check = getattr(args, 'ui_check', False) or desktop_check or apps_check
     require(not ui_check or retail_mode and args.chinese and args.session_seconds == retail_ui.CHECK_SECONDS,
-            f'--ui-check requires --retail-ui --chinese and {retail_ui.CHECK_SECONDS} seconds')
+            f'UI replays require --retail-ui --chinese and {retail_ui.CHECK_SECONDS} seconds')
     if retail_mode:
         require(args.hardware and args.panel_usb and args.ams641rw and args.organiser and
                 args.keyboard and args.system_ui and not wireless and not modem_check and
@@ -201,6 +209,10 @@ def create(args):
         flags.append('-DWITH_RETAIL_UI=1')
     if ui_check:
         flags.append('-DUI_CHECK=1')
+    if desktop_check:
+        flags.append('-DDESKTOP_CHECK=1')
+    if apps_check:
+        flags.append('-DAPPS_CHECK=1')
     if review is not None:
         flags.append(f'-DREVIEW_UTC="{previous}"')
     if modem_check in hardware.HOST_CHECKS:
@@ -321,7 +333,8 @@ def create(args):
                              scan_only=scan_only or driver_only, connection_only=connection_only)
         retail = Retail(args.rootfs, scratch/'pr13', lock['retail_rootfs'])
         retail.programs(args.keyboard, args.system_ui, args.organiser, clock=embedded)
-        retail.resources(args.keyboard, args.system_ui, args.organiser, clock=embedded)
+        retail.resources(args.keyboard, args.system_ui, args.organiser, clock=embedded,
+                         calendar_override=retail_mode)
         if args.chinese:
             retail.chinese()
         if args.power_context:
@@ -334,14 +347,16 @@ def create(args):
                 retail.include('/usr/share/sounds/ring-tones/'+tone, f'etc/tone{index}.mp3')
             retail.include('/usr/share/themes/blanco/meegotouch/icons/icon-l-settings.png')
             tree.file('usr/share/applications/fajita-settings.desktop',
-                      hardware.launcher(args.chinese, retail=retail_mode))
+                      hardware.launcher(args.chinese, retail=retail_mode, desktop=retail_mode))
         if retail_mode:
             retail_ui.select(retail, args.chinese)
+            desktop.select(retail, args.chinese)
         if args.wifi or args.usb_network:
             retail.include('/lib/libnss_dns.so.2', 'lib/libnss_dns.so.2', True)
-        retail.install(tree, late=retail_ui.LATE if retail_mode else ())
+        retail.install(tree, late=retail_ui.DESKTOP_FILES if retail_mode else ())
         if retail_mode:
             tree.file(retail_ui.MAIN, retail_ui.launcher(tree.resolve(retail_ui.ORIGINAL_ENTRY)))
+            desktop.install(tree, retail.origins)
         build_tools(tree, scratch, flags, bool(args.diagnostic_usb), args.power_context, args.touch_context)
         symbols = check_elf(tree, scratch)
         if args.hardware:
@@ -362,7 +377,7 @@ def create(args):
         verify_mode(tree, rid, device, args.keyboard, panel, standalone=standalone, ui_check=ui_check)
         require(not any('qemu' in path.lower() for path in tree.rows), 'unexpected emulator file')
         codec = 'xz' if embedded or args.organiser or args.chinese else 'gzip'
-        data = image.build(tree, kernel, dtb, codec)
+        data = image.build(tree, kernel, dtb, codec, parallel_xz=parallel_xz)
         require(len(data) <= image.LIMIT, 'exceeds the RAM boot size limit')
         image.verify(data, kernel+dtb, tree)
     report = dict(run_id=rid, usb_id=device, mode=role, keyboard=args.keyboard, service_mapper=True,
@@ -385,6 +400,12 @@ def create(args):
                   entries=tree.manifest())
     if args.hardware:
         report['hardware'] = extra
+    if parallel_xz:
+        report['parallel_xz'] = True
+    if desktop_check:
+        report['desktop_check'] = True
+    if apps_check:
+        report['apps_check'] = True
     if review is not None:
         report['crash_review_utc'] = previous
     with (out/'boot.img').open('xb') as f:
@@ -399,12 +420,19 @@ def main():
     parser.add_argument('--rootfs', type=Path, required=True, help='original PR1.3 ext4')
     parser.add_argument('--packages', type=Path, required=True, help='directory matching inputs.json')
     parser.add_argument('--out', type=Path, required=True, help='new private directory')
+    parser.add_argument('--parallel-xz', action='store_true',
+                        help='use the host xz command for a faster, slightly larger XZ image')
     parser.add_argument('--hardware', type=Path, metavar='CACHE',
                         help='build a digest-pinned RAM extension with Adreno and speaker support')
     parser.add_argument('--retail-ui', action='store_true',
-                        help='add the original Settings and sysuid screen lock to offline hardware')
-    parser.add_argument('--ui-check', action='store_true',
+                        help='add the original Settings, lock, status menu and offline desktop applications')
+    replay = parser.add_mutually_exclusive_group()
+    replay.add_argument('--ui-check', action='store_true',
                         help='separate paired synthetic Settings and lock check with private screenshots')
+    replay.add_argument('--desktop-check', action='store_true',
+                        help='paired offline desktop replay with fixed touches and private screenshots')
+    replay.add_argument('--apps-check', action='store_true',
+                        help='paired organiser and Events replay with fixed touches and private screenshots')
     parser.add_argument('--crash-review', type=Path, metavar='REQUEST',
                         help='paired base image only, count previous ramoops categories using prior request.json')
     parser.add_argument('--storage-survey', action='store_true',

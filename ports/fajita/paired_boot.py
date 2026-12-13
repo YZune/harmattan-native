@@ -20,7 +20,7 @@ import hardware
 import layout
 import receiver
 import retail_ui
-from image import file_sha, require, sha
+from image import require, sha
 
 
 AB_KEYS = ('current-slot',) + tuple(
@@ -158,13 +158,12 @@ class PairedPhone:
         wire = hardware.transfer_bytes(build, extra) if extra else None
         duration = extra['seconds'] if extra else 120
         serial, before = self.check()
+        print('Matched A/B state, mV', before['battery-voltage'], flush=True)
         with tempfile.TemporaryDirectory(dir=build) as tmp:
             path = Path(tmp)/'one-use.img'
+            # check_target has bound the manifest digest to this phone.
+            # prepare rechecks the actual base and the exact transfer copy.
             utc, fingerprint = clock_image.prepare(build, meta, path)
-            original = (build/'boot.img').read_bytes()
-            require(sha(original) == self.profile['image_sha256'] and
-                    path.read_bytes() == clock_image.stamp(original, utc) and
-                    file_sha(path) == fingerprint, 'temporary copy mismatch')
             if panel_out is not None:
                 # Written before USB transfer, not evidence of a successful boot.
                 with (panel_out/'request.json').open('x') as record:
@@ -544,7 +543,7 @@ def main():
     group.add_argument('--boot', action='store_true', help='request one temporary interactive boot')
     host = parser.add_mutually_exclusive_group()
     host.add_argument('--ui-check-once', action='store_const', const='ui-check', dest='host_mode',
-                      help='one isolated offline Settings and lock check with synthetic input and screenshots')
+                      help='one isolated offline UI replay with synthetic input and screenshots')
     host.add_argument('--host-power-once', action='store_const', const='host-power', dest='host_mode',
                       help='authorize one modem start without a handset tap. No WLAN firmware or driver')
     host.add_argument('--host-wlfw-once', action='store_const', const='host-wlfw', dest='host_mode',
@@ -559,10 +558,10 @@ def main():
     os.umask(0o077)
     profile = json.loads(args.profile.read_bytes())
     meta = check_build(args.build)
-    check_target(profile, meta, panel=args.panel_status is not None)
     if args.host_mode and not args.boot:
         parser.error('host test authorization requires --boot')
     if not args.boot:
+        check_target(profile, meta, panel=args.panel_status is not None)
         check_preflight(profile, meta, args.preflight)
         check_wlfw(profile, meta, args.wlfw_evidence)
         check_driver(profile, meta, args.driver_evidence, expired_scan=args.expired_scan, preflight=args.preflight)

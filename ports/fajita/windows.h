@@ -12,7 +12,7 @@ enum role { EMPTY, DESKTOP, CALC, NOTES, CLOCK_APP, CALENDAR_APP,
             SETTINGS_APP,
 #endif
 #ifdef WITH_RETAIL_UI
-            DCP_APP,
+            DCP_APP, CONTACTS_APP, GALLERY_APP, GUIDE_APP, MUSIC_APP,
 #endif
             ROLE_COUNT };
 static const char *name_of[] = {"none", "home", "calc", "notes", "clock", "organiser",
@@ -20,7 +20,7 @@ static const char *name_of[] = {"none", "home", "calc", "notes", "clock", "organ
                                 "fajita-settings",
 #endif
 #ifdef WITH_RETAIL_UI
-                                "duicontrolpanel.launch",
+                                "duicontrolpanel.launch", "contacts", "gallery", "userguide", "music-suite",
 #endif
 };
 static Display *d;
@@ -39,6 +39,9 @@ static int locking(void) { return 0; }
 #endif
 
 #include "clients.h"
+#ifdef WITH_RETAIL_UI
+#include "quick_launch.h"
+#endif
 #ifdef WITH_HARDWARE
 #include "damage.h"
 #include "surface.h"
@@ -129,6 +132,9 @@ static enum role classify(XClassHint h) {
 #ifdef WITH_RETAIL_UI
         if (!strcasecmp(keys[i], "duicontrolpanel.launch") || !strcasecmp(keys[i], "duicontrolpanel"))
             return DCP_APP;
+        for (int role = CONTACTS_APP; role < ROLE_COUNT; ++role)
+            if (!strcasecmp(keys[i], name_of[role]))
+                return role;
 #endif
 #ifdef WITH_HARDWARE
         if (!strcasecmp(keys[i], "fajita-settings"))
@@ -186,6 +192,21 @@ static void keyboard_shape(Window w) {
 #endif
 }
 
+static int can_edit(enum role which) {
+    if (which == NOTES || which == CALENDAR_APP)
+        return 1;
+#ifdef WITH_RETAIL_UI
+    if (which == DCP_APP || which == CONTACTS_APP || which == GALLERY_APP ||
+        which == GUIDE_APP || which == MUSIC_APP)
+        return 1;
+#endif
+#ifdef WITH_HARDWARE
+    if (which == SETTINGS_APP)
+        return 1;
+#endif
+    return 0;
+}
+
 static void inspect(void) {
     Window r, parent, *child = NULL, old[ROLE_COUNT];
     unsigned count = 0;
@@ -196,7 +217,7 @@ static void inspect(void) {
     enum role top = EMPTY;
     int desk_at = -1, guard_at = -1, keyboard_at = -1, front_at = -1;
 #ifdef WITH_RETAIL_UI
-    int lock_at = -1, panel_at = -1;
+    int lock_at = -1, panel_at = -1, bar_at = -1;
     dcp_parent = None;
 #endif
     Window prior_keyboard = keyboard;
@@ -236,6 +257,11 @@ static void inspect(void) {
          * right-hand columns of the real portrait launcher and switcher. */
         if (which == DESKTOP && a.x == 320 && !a.y && a.width == 160 && a.height == 480)
             guard_at = i;
+#ifdef WITH_RETAIL_UI
+        if (which == DESKTOP && !a.x && a.y == HEIGHT - BAR_HEIGHT &&
+            a.width == WIDTH && a.height == BAR_HEIGHT)
+            bar_at = i;
+#endif
         int known = 0;
         for (int j = 0; j < recorded_count; j++)
             if (recorded[j] == child[i])
@@ -274,6 +300,11 @@ static void inspect(void) {
         XLowerWindow(d, child[guard_at]);
         printf("LAYER auxiliary %lx below portrait Home\n", child[guard_at]);
     }
+#ifdef WITH_RETAIL_UI
+    inspect_bar(bar_at >= 0 ? child[bar_at] : None, top);
+    if (!bar.owner && desk_at >= 0 && bar_at > desk_at)
+        XLowerWindow(d, bar.window);
+#endif
     if (keyboard && !sliding && !locking()) {
         if (keyboard != prior_keyboard) {
             unsigned long state[] = {NormalState, None};
@@ -290,12 +321,9 @@ static void inspect(void) {
 #endif
         /* Maliit determines the shape and input region. It must be above
          * the editor without becoming the focused application itself. */
-        int editor = top == NOTES || top == CALENDAR_APP;
-#ifdef WITH_RETAIL_UI
-        editor |= top == DCP_APP;
-#endif
+        int editor = can_edit(top);
 #ifdef WITH_HARDWARE
-        editor = !empty_input && (editor || top == SETTINGS_APP);
+        editor &= !empty_input;
 #endif
         if (editor &&
             (keyboard_at < front_at || keyboard != prior_keyboard)) {
@@ -353,12 +381,7 @@ static void inspect(void) {
                     XLowerWindow(d, keyboard);
                 } else {
                     keyboard_shape(keyboard);
-                    if (empty_input && !sliding && !locking() &&
-                        (top == NOTES || top == CALENDAR_APP || top == SETTINGS_APP
-#ifdef WITH_RETAIL_UI
-                         || top == DCP_APP
-#endif
-                         )) {
+                    if (empty_input && !sliding && !locking() && can_edit(top)) {
                         XWindowChanges position = {.sibling = win[top], .stack_mode = Above};
                         XConfigureWindow(d, keyboard, CWSibling | CWStackMode, &position);
                     }
@@ -397,19 +420,110 @@ static void inspect(void) {
 
 static int can_leave(void) { return !locking() && win[DESKTOP] && application_window(win[front]); }
 
+static void end_slide(enum event_kind kind, int dir) {
+    /* The application may decline to close or show a dialog. */
+    if (kind == DISMISS)
+        XMoveWindow(d, sliding, 0, 0);
+    if (kind == HOME && can_leave() && win[front] == sliding) {
+#ifdef WITH_RETAIL_UI
+        if (front == DCP_APP && dcp_parent) {
+            Window group[] = {win[DESKTOP], sliding, dcp_parent};
+            XRestackWindows(d, group, 3);
+        } else
+#endif
+            XLowerWindow(d, sliding);
+        activate(win[DESKTOP]);
+        /* The touch is over. Do not leave X11's invisible cursor
+         * parked on a focused launcher label after lowering a client. */
+        XTestFakeMotionEvent(d, 0, WIDTH / 2, HEIGHT - 2, 0);
+        printf("SWIPE %s dir=%d id=%lx %s=%d\n", name_of[front], dir, sliding, dir ? "dx" : "dy", shifted);
+        returning++;
+    } else if (kind == DISMISS && can_leave() && win[front] == sliding) {
+        /* Park the pointer outside the launchers, as on a side swipe. */
+        XTestFakeMotionEvent(d, 0, WIDTH / 2, HEIGHT - 2, 0);
+        Window current;
+        int revert;
+        if (XGetInputFocus(d, &current, &revert) && current == sliding &&
+            close_request(sliding, CurrentTime)) {
+            printf("DISMISS %s id=%lx dy=%d\n", name_of[front], sliding, shifted);
+            dismissals++;
+        } else
+            restored++;
+    } else
+        restored++;
+    if (kind != DISMISS)
+        XMoveWindow(d, sliding, 0, 0);
+    XSync(d, False);
+    sliding = 0;
+    shifted = 0;
+    inspect();
+}
+
+#ifdef WITH_RETAIL_UI
+/* Finish a Home swipe or ease an aborted edge drag back to its original
+ * position. Keep reading evdev. A new press finishes the transition before
+ * deciding its destination and keyboard ownership. */
+static struct app_settle {
+    enum event_kind kind;
+    int dir;
+    long released;
+} settle;
+
+static void settle_slide(long now, int interrupt) {
+    if (!settle.kind)
+        return;
+    if (XPending(d)) {
+        XWindowAttributes a;
+        if (!sliding || !XGetWindowAttributes(d, sliding, &a) || a.map_state != IsViewable) {
+            sliding = None;
+            settle.kind = NONE;
+            shifted = 0;
+            inspect();
+            return;
+        }
+    }
+    long remaining = 150 - (now - settle.released);
+    if (interrupt || remaining <= 0) {
+        enum event_kind kind = settle.kind;
+        settle.kind = NONE;
+        end_slide(kind, settle.dir);
+        return;
+    }
+    if (remaining > 150)
+        remaining = 150;
+    int target = settle.kind == HOME ? (settle.dir ? settle.dir * WIDTH : -HEIGHT) : 0;
+    int offset = target + (shifted - target) * remaining * remaining / (150 * 150);
+    XMoveWindow(d, sliding, settle.dir ? offset : 0, settle.dir ? 0 : offset);
+    XFlush(d);
+}
+#endif
+
 /* Maliit's own layout pan starts in its outermost 15 logical pixels.
  * Decide ownership only at press time, using the current XShape region.
  * Starting above the keyboard still lets the shell take the edge swipe. */
 static struct action route_contacts(struct contacts *input, struct touch *t, int enabled) {
 #ifdef WITH_RETAIL_UI
+    if (settle.kind && enabled && !input->ignore) {
+        for (int i = 0; i < input->count; ++i)
+            if (input->slot[i].id >= 0) {
+                settle_slide(msec(), 1);
+                break;
+            }
+    }
     if (locking())
-        return lock_contacts(input, t, enabled);
+        return sync_contacts(input, t, enabled && lock_is_ready(), 1);
+    if (bar.owner || bar.pressed) {
+        struct action a = sync_contacts(input, t, enabled, 0);
+        bar_contact(a, t, !enabled || input->ignore);
+        return (struct action){NONE, 0, 0};
+    }
 #endif
     int leave = can_leave();
     if (leave && keyboard && t->state == IDLE && enabled && !input->ignore) {
         for (int i = 0; i < input->count; ++i) {
             struct point p = input->slot[i];
-            if (p.id < 0 || !in_view(p.x, p.y) || (p.x >= EDGE && p.x < W - EDGE))
+            if (p.id < 0 || !in_view(p.x, p.y) ||
+                (p.x >= EDGE && p.x < W - EDGE && p.y < TOP + VIEW - EDGE))
                 continue;
             int x, y;
             Window child = None;
@@ -473,50 +587,39 @@ static void handle(struct action a, struct touch *t) {
                 shifted = (a.y - t->y0) * HEIGHT / VIEW;
                 XMoveWindow(d, sliding, 0, shifted);
             }
+#ifdef WITH_RETAIL_UI
+            bar_drag(t, msec());
+#endif
         }
         break;
     case DISMISS:
     case HOME:
     case RESET:
-        if (sliding) {
-            /* The application may decline to close or show a dialog. */
-            if (a.kind == DISMISS)
-                XMoveWindow(d, sliding, 0, 0);
-            if (a.kind == HOME && can_leave() && win[front] == sliding) {
 #ifdef WITH_RETAIL_UI
-                if (front == DCP_APP && dcp_parent) {
-                    Window group[] = {win[DESKTOP], sliding, dcp_parent};
-                    XRestackWindows(d, group, 3);
-                } else
+        bar.due = 0;
 #endif
-                    XLowerWindow(d, sliding);
-                activate(win[DESKTOP]);
-                /* The touch is over. Do not leave X11's invisible cursor
-                 * parked on a focused launcher label after lowering a client. */
-                XTestFakeMotionEvent(d, 0, WIDTH / 2, HEIGHT - 2, 0);
-                printf("SWIPE %s dir=%d id=%lx dx=%d\n", name_of[front], t->dir, sliding, shifted);
-                returning++;
-            } else if (a.kind == DISMISS && can_leave() && win[front] == sliding) {
-                /* Park the pointer outside the launchers, as on a side swipe. */
-                XTestFakeMotionEvent(d, 0, WIDTH / 2, HEIGHT - 2, 0);
-                Window current;
-                int revert;
-                if (XGetInputFocus(d, &current, &revert) && current == sliding &&
-                    close_request(sliding, CurrentTime)) {
-                    printf("DISMISS %s id=%lx dy=%d\n", name_of[front], sliding, shifted);
-                    dismissals++;
-                } else
-                    restored++;
-            } else
-                restored++;
-            if (a.kind != DISMISS)
-                XMoveWindow(d, sliding, 0, 0);
-            XSync(d, False);
-            sliding = 0;
-            shifted = 0;
-            inspect();
+        if (sliding) {
+#ifdef WITH_RETAIL_UI
+            /* A lost tracking ID or extra finger must reset immediately. */
+            if (t->state == IDLE && shifted && a.kind != DISMISS) {
+                settle = (struct app_settle){a.kind, t->dir, msec()};
+                break;
+            }
+#endif
+            end_slide(a.kind, t->dir);
         }
         break;
     }
     XFlush(d);
+}
+
+static void cancel_input(struct touch *t) {
+    struct action a = cancel_touch(t);
+#ifdef WITH_RETAIL_UI
+    if (bar.owner || bar.pressed) {
+        bar_contact(a, t, 1);
+        return;
+    }
+#endif
+    handle(a, t);
 }

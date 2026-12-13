@@ -2,6 +2,11 @@
  * power key events. The screen service has no evdev or framebuffer access. */
 #ifndef FAJITA_SCREEN_H
 #define FAJITA_SCREEN_H
+#define VOLUME_ID "/home/user/.cache/fajita-volume.id"
+#define VOLUME_ADDRESS "unix:path=/home/user/.cache/fajita-volume"
+
+#define DISPLAY_DIR "/system/osso/dsm/display"
+#define BRIGHTNESS DISPLAY_DIR "/display_brightness"
 
 enum screen_event {
     SCREEN_OPEN = 1, SCREEN_CLOSE, SCREEN_ON, SCREEN_OFF, SCREEN_KEY, SCREEN_ERROR,

@@ -33,3 +33,39 @@ static int make_home(void) {
     }
     return count == st.st_size && !close(from) && !close(to);
 }
+
+#ifdef WITH_RETAIL_UI
+/* The Gallery may edit and delete its pictures. Copy the stock JPEGs into
+ * the session tmpfs as the desktop user, keeping the lock assets intact. */
+static int seed_pictures(void) {
+    if (getuid() != 1000 || mkdir("/home/user/MyDocs/Pictures", 0700))
+        return 0;
+    DIR *src = opendir("/usr/share/backgrounds");
+    int dst = open("/home/user/MyDocs/Pictures", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (!src || dst < 0)
+        return 0;
+    int count = 0;
+    struct dirent *entry;
+    while ((entry = readdir(src))) {
+        const char *file = entry->d_name;
+        const char *suffix = strrchr(file, '.');
+        if (!suffix || strcmp(suffix, ".jpg"))
+            continue;
+        int from = openat(dirfd(src), file, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+        int to = openat(dst, file, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+        if (from < 0 || to < 0)
+            return 0;
+        char data[16384];
+        ssize_t n;
+        while ((n = read(from, data, sizeof data)) > 0)
+            if (write(to, data, n) != n)
+                return 0;
+        if (n || close(from) || close(to))
+            return 0;
+        ++count;
+    }
+    closedir(src);
+    close(dst);
+    return count == 30;
+}
+#endif

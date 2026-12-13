@@ -5,6 +5,7 @@ import stat
 import subprocess
 import zlib
 
+import frame_time
 import layout
 import retail_ui
 import rom
@@ -66,9 +67,11 @@ def modem_duration(mode, seconds):
             (seconds == MODEM_SECONDS.get(mode) or (mode == 'host-wlfw' and seconds == WLFW_SOAK_SECONDS)))
 
 
-def launcher(chinese, *, retail=False):
+def launcher(chinese, *, retail=False, desktop=False):
     title = ('6T 控制' if chinese else '6T Controls') if retail else ('6T 设置' if chinese else '6T Settings')
     icon = 'icon-l-sdk-connection' if retail else 'icon-l-settings'
+    if desktop:
+        icon = 'icon-l-widget-gallery'
     return (f'[Desktop Entry]\nType=Application\nName={title}\nIcon={icon}\n'
             'Exec=/usr/bin/invoker --type=m /usr/bin/fajita-settings\nOnlyShowIn=X-MeeGo;\n').encode()
 
@@ -221,7 +224,9 @@ def prepare(tree, cache, kernel, lock, scratch, wifi, *, embedded=False, usb_net
 def permissions(name):
     if name.endswith('.ko'):
         return 0o600
-    return 0o644 if name.startswith('lib/firmware/') or name.endswith(('.crt', '.jpg')) else 0o755
+    if name == 'usr/share/qmafw/mafw-gst-renderer-plugin.conf':
+        return 0o644
+    return 0o644 if name.startswith('lib/firmware/') or name.endswith(('.crt', '.jpg', '.png')) else 0o755
 
 
 def paths(wifi, usb_network=False, modem_check=None, *, scan_only=False, connection_only=False):
@@ -256,7 +261,7 @@ def pack(tree, out, wifi, seconds, *, rom_source=None, seed=None, usb_network=Fa
     selected = paths(wifi, usb_network, modem_check, scan_only=scan_only or driver_only,
                      connection_only=connection_only)
     if retail:
-        selected.extend(retail_ui.LATE)
+        selected.extend(retail_ui.DESKTOP_FILES)
     records = [(name, tree.rows.pop(name).data) for name in selected]
     raw = b''.join(data for _, data in records)
     wire = gzip.compress(raw, compresslevel=6, mtime=0)
@@ -265,6 +270,7 @@ def pack(tree, out, wifi, seconds, *, rom_source=None, seed=None, usb_network=Fa
     info = dict(sha256=sha(wire), bytes=len(wire), wifi=wifi, seconds=seconds)
     if retail:
         info['retail_ui'] = True
+        info['desktop'] = True
     if modem_check:
         info['modem_check'] = modem_check
         if modem_check in HOST_CHECKS:
@@ -590,7 +596,8 @@ def verify(tree, folder, info, pins, *, standalone=False):
     if info.get('retail_ui'):
         require(not (embedded or standalone or wifi or check or usb_network or 'rom' in info),
                 'mixed retail UI extension')
-        for name, pin in retail_ui.LATE.items():
+        files = retail_ui.DESKTOP_FILES if info.get('desktop') else retail_ui.LATE
+        for name, pin in files.items():
             data = raw[offset:offset+pin['size']]
             require(len(data) == pin['size'] and sha(data) == pin['sha256'] and name not in tree.rows
                     and ('/'+name).encode() in tree.resolve('bin/load-pack'),
@@ -670,6 +677,9 @@ def observations(text, info, updates, *, expired_scan=False):
                   driver_errors=bool(re.search(r'^GPU display_error=|^WIFI supplicant=0$|'
                                                r'^DRIVER .*?(?:crashes|fatal|load_errors|errno|reset|auth|timeouts)=[1-9]',
                                                text, re.M)))
+    timings = frame_time.observations(text, updates, frames, required=info.get('desktop', False))
+    if timings:
+        result['presentation'] = timings
     if failures:
         step, code = failures[0]
         result['gpu_fallback_step'] = int(step)

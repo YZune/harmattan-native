@@ -2,7 +2,7 @@
 
 [简体中文](retail-ui.zh-CN.md) · [Port guide](README.md) · [Hardware build](hardware.md) · [Notices](../../NOTICE)
 
-Use this option with the paired, offline RAM build. Home launches the original PR1.3 control panel. The original `sysuid` process runs Nokia's screen lock extension. Both use the retail ARM code, Blanco theme and translation catalogs. The 6T window manager supplies swipe gestures and the local service connects the apps to supported hardware.
+Use this option with the paired, offline RAM build. See the [desktop guide](desktop.md) for the status menu, Contacts, Gallery, Music, User Guide and app replays. Home launches the original PR1.3 control panel. The original `sysuid` process runs Nokia's screen lock extension. Both use the retail ARM code, Blanco theme and translation catalogs. The 6T window manager supplies swipe gestures and the local service connects the apps to supported hardware.
 
 ## Using the phone
 
@@ -19,6 +19,7 @@ Keep the USB cable attached through the paired return. All changes live in RAM. 
 
 [The selection](retail_ui.py) includes the original display and brightness controls, battery, wallpaper, input preferences, regional formats, date and time, Calendar preferences, event feed, notification privacy, sound profiles and product information. Some controls are specific to Nokia services. Changing a preference cannot add missing hardware support.
 
+- The original volume slider under **Sounds and vibrations** shares six steps with the status menu and 6T Controls. The [local service](main_volume.h) accepts two clients under the same user ID. Passing its temporary D-Bus server ID to Settings lets the original applet reuse the connection when reopened.
 - Brightness writes use the existing bounded 6T controls. The battery applet reads charge and charging status from the fuel gauge. Battery wear and remaining time are unknown. The About page reads the 6T model from the device tree. It does not populate wireless or cellular identifiers.
 - The session starts from a host UTC sample with the Shanghai time zone. The clock format is shared with the lock. The manual time path only permits a bounded session clock update when the RTC is absent. There is no network time service.
 - The port provides no telephony, radio, account setup or device password service. No calibration, IMEI or stored user data is needed. The sound and notification pages do not establish that incoming calls, vibration or external services work.
@@ -45,7 +46,7 @@ python3.12 -B "$P/paired_boot.py" "$D/retail-ui" --profile "$RETAIL_PROFILE" \
     --panel-status "$D/retail-status" --fastboot "$FASTBOOT" --check-phone
 ```
 
-The command above only checks the paired phone. Follow the [device precautions](README.md) and obtain authorization before device access. Replace `--check-phone` with `--boot` only for an authorized temporary boot. Use a fresh status directory each time. Stop on any unexpected phone state. After a complete session, check the image, driver reports, lock transitions and paired return.
+The command above is an optional read-only check. An authorized `--boot` performs the same device checks before transfer. Follow the [device precautions](README.md) and obtain authorization before device access. Replace `--check-phone` with `--boot` only for an authorized temporary boot. Use a fresh status directory each time. Stop on any unexpected phone state. After a complete session, check the image, driver reports, lock transitions and paired return.
 
 ```sh
 python3.12 -B "$P/verify.py" "$D/retail-ui" --rootfs "$D/retail/retail-rootfs.ext4" \
@@ -69,12 +70,12 @@ python3.12 -B "$P/verify.py" "$D/ui-check" \
     --rootfs "$D/retail/retail-rootfs.ext4" --check-shader
 ```
 
-Keep Chinese enabled for the fixed coordinates. Add the boolean `ui_check` set to true to the new private profile. Run the same read-only check using the new paths. For one authorized boot, replace `--check-phone` with `--boot --ui-check-once`. The request is recorded before transfer. Use a fresh build for another run. Verify the capture with the same options as above and the matching paths.
+Keep Chinese enabled for the fixed coordinates. Add the boolean `ui_check` set to true to the new private profile. Use the new paths. For one authorized boot, replace `--check-phone` with `--boot --ui-check-once`. The request is recorded before transfer. Use a fresh build for another run. Verify the capture with the same options as above and the matching paths.
 
-The bridge sends fixed contacts through the gesture recognizer and follows the on-screen menus. A simulated short Power press takes the same socket path as the key handler. For each of the 40 readbacks the verifier matches the foreground window and the last confirmed lock and standby states. It also checks process owners, loaded modules, the Power input device, the original page headings, selected values and wallpaper changes. Interactive sessions do not contain the replay or transmit screenshots. Host tests, native execution and active display reports cannot establish what a person saw or whether a physical finger or button worked.
+The bridge sends fixed contacts through the gesture recognizer and follows the on-screen menus. A simulated short Power press takes the same socket path as the key handler. The lock and Home pans run through the live presentation loop and record the intervals between completed writes. For each of the 40 readbacks the verifier matches the foreground window and the last confirmed lock and standby states. It also checks process owners, loaded modules, the Power input device, the original page headings, selected values and wallpaper changes. Interactive sessions do not contain the replay or transmit screenshots. Host tests, native execution and active display reports cannot establish what a person saw or whether a physical finger or button worked.
 
 ## On-device results
 
-On 13 December 2026, a paired 6T completed the 150-second Chinese replay. The 40 readbacks covered three lock and unlock cycles, cancellation of a short swipe, brightness, the 15-second timeout, 12-hour time, wallpaper preview and saving, and the standby clock. The editor resumed after a trip through Home. A double tap returned to the full lock, and a right-edge swipe resumed Settings. The phone replay exercised the left, right and bottom edges. A separate host X11 test covered all four edges.
+On 13 December 2026, a paired 6T completed the 150-second Chinese replay. The 40 readbacks covered three lock and unlock cycles, cancellation of a short swipe, brightness, volume, the 15-second timeout, 12-hour time, wallpaper preview and saving, and the standby clock. The editor resumed after a trip through Home. A double tap returned to the full lock, and a right-edge swipe resumed Settings. The phone replay exercised the left, right and bottom edges. A separate host X11 test covered all four edges.
 
-The interactive build completed an unattended 1800-second session with no screenshots or contacts. The lock and standby transitions were acknowledged and the brightness dropped to 128. Both runs reported Adreno 630 rendering without CPU fallback, no display underruns or timeouts and an unchanged A/B state on return to fastboot. No one observed the physical display or operated the touchscreen or Power key during these checks.
+The interactive build completed an unattended 1800-second session with no screenshots or contacts. The lock and standby transitions were acknowledged and the brightness dropped to 128. Both runs used the Adreno 630 for scaling without CPU fallback. Neither reported display underruns or timeouts. The A/B state was unchanged on return to fastboot. No one observed the physical display or operated the touchscreen or Power key during these checks.

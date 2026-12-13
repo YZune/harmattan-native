@@ -10,7 +10,7 @@ Three RAM sessions entered **Qualcomm CrashDump Mode** after modem startup and b
 
 ## On the phone
 
-- With [`--retail-ui`](retail-ui.md), **Settings** opens the original N9 control panel and **6T Settings** becomes **6T Controls**. In an interactive run, tap Power to lock or brighten. Hold it for about two seconds and release to exit early.
+- With [`--retail-ui`](retail-ui.md) and its [desktop apps](desktop.md), **Settings** opens the original N9 control panel and **6T Settings** becomes **6T Controls**. In an interactive run, tap Power to lock or brighten. Hold it for about two seconds and release to exit early.
 - Open **6T Settings** or **6T Controls** in the original Home. It shows time remaining, the scaling backend, playback state and brightness. Set brightness from 1 to 5. After about 60 seconds of inactivity it dims until touched. The display stays active throughout.
 - **Sounds** offers one WAV alert and five original MP3 ringtones. Tap to play or stop. Volume 0 mutes playback and levels 1–5 are limited. During playback or on the Sounds page, press and release either volume key to adjust the level and show a temporary overlay. Otherwise, start with Volume Down and use either key within 3.2 seconds. Volume Up alone while idle retains the panel refresh function. In the default build, briefly press and release Power to request early return to fastboot.
 
@@ -207,7 +207,9 @@ On the phone, the interface starts down. Opening **6T Settings → USB network**
 
 ## Evidence and limits
 
-The [bridge](bridge.c) uses XDamage to skip unchanged reads, preferring a private MIT-SHM surface with ordinary readback as fallback. Qt 4 still rasterizes in software. Mesa Turnip executes the [final scaling pass](scale.comp) on Adreno 630 from 480 × 854 to a centered 1080 × 1922. It checks pixels against the CPU on the first GPU frame and periodically thereafter, with a fallback on failure. Counters, timings and framebuffer readback cannot establish latency or physical visibility.
+The [bridge](bridge.c) uses XDamage to wake on change and reads a private MIT-SHM surface when available. Qt 4 still rasterizes in software. Mesa Turnip executes the [scaling pass](scale.comp) on Adreno 630 from 480 × 854 to a centered 1080 × 1922. [Changed rows](presentation.h) bound framebuffer writes and, with Vulkan 1.1 dispatch offsets, GPU work. Other Vulkan paths retain a full dispatch. The first GPU result and forced repaints are checked against CPU scaling. A failed GPU path falls back to a full CPU repaint and fails hardware acceptance.
+
+Full framebuffer comparisons cover the first frame, forced repaints, replay captures and the final submission. A capture of a stationary page checks the pixels already displayed against a fresh CPU reference. [Replay timings](desktop.md) measure completed writes of changed frames. Neither the display controller's interrupts nor these submissions measure physical visibility or touch latency.
 
 The [audio service](sound.h) connects ARM32 clients, a local PulseAudio socket, a 48 kHz pipe, ADSP, WCD934x and TFA9894. Verification checks application and hardware pointer progress, active frames and drain. Earlier successful writes left the hardware pointer stationary and the speaker silent. After direct PCM writes and progress checks a listener confirmed the ringtone. A separate authorized `--acoustic-check` also detected the reference using the handset microphone. This requires a separate radio-free test build and `acoustic_check` set to `true` in its profile. The test device tree adjusts the microphone route. It samples for at most three seconds, compares the background and reference in RAM and reports only test and restoration status. Regular images omit capture.
 

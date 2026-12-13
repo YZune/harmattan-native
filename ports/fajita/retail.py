@@ -8,6 +8,7 @@ import stat
 import subprocess
 
 from image import file_sha, require, valid_name, sha
+from toolchain import elf_reports
 
 
 class Retail:
@@ -20,16 +21,35 @@ class Retail:
         self.origins = {}
         self.executables = {}
         self.debugfs = os.environ.get('HARMATTAN_DEBUGFS', 'debugfs')
+        self.pending = {}
+
+    def prefetch(self, commands):
+        """Read sibling directories or library links from the same locked volume."""
+        commands = list(dict.fromkeys(commands))
+        if len(commands) < 2:
+            return
+        data = ''.join(cmd+'\n' for cmd in commands).encode()
+        raw = subprocess.check_output([self.debugfs, '-f', '-', self.fs], input=data, stderr=subprocess.PIPE)
+        parts = re.split(r'^debugfs: (.+)\n', raw.decode('utf-8'), flags=re.M)
+        # If this debugfs uses different delimiters, read singly as before.
+        if not parts[0].strip() and parts[1::2] == commands:
+            self.pending.update(zip(commands, parts[2::2], strict=True))
 
     def read(self, command):
+        if command in self.pending:
+            return self.pending.pop(command)
         return subprocess.check_output([self.debugfs, '-R', command, self.fs],
                                        stderr=subprocess.PIPE).decode('utf-8')
+
+    @staticmethod
+    def directory_command(directory):
+        require(directory == '/' or valid_name(directory.lstrip('/')), directory)
+        return f'ls -p "{directory}"'
 
     @lru_cache(maxsize=None)
     def listing(self, directory):
         result = {}
-        require(directory == '/' or valid_name(directory.lstrip('/')), directory)
-        for line in self.read(f'ls -p "{directory}"').splitlines():
+        for line in self.read(self.directory_command(directory)).splitlines():
             row = line.split('/')
             if len(row) >= 8 and row[5] not in ('.', '..', ''):
                 result[row[5]] = int(row[1]), int(row[2], 8), int(row[6] or 0)
@@ -64,10 +84,10 @@ class Retail:
         return self.files/str(inode)
 
     def subtree(self, directory, keep=lambda _: True, executable=False):
-        for name, (_, mode, _) in sorted(self.listing(directory).items()):
-            if not keep(name):
-                continue
-            path = directory + '/' + name
+        entries = [(directory+'/'+name, mode) for name, (_, mode, _) in sorted(self.listing(directory).items())
+                   if keep(name)]
+        self.prefetch(self.directory_command(path) for path, mode in entries if stat.S_ISDIR(mode))
+        for path, mode in entries:
             if stat.S_ISDIR(mode):
                 self.subtree(path, executable=executable)
             elif stat.S_ISREG(mode):
@@ -87,6 +107,7 @@ class Retail:
         done = set()
         while queue:
             self.dump()
+            files = {}
             for path in sorted(queue):
                 src, ino, _, _ = self.index[path]
                 file = self.files/str(ino)
@@ -94,17 +115,26 @@ class Retail:
                 data = file.read_bytes()
                 require(data[:6] == b'\x7fELF\x01\x01' and data[18:20] == b'\x28\0', src)
                 self.executables[path] = file
-                text = subprocess.check_output(['llvm-readelf', '-d', file], text=True)
+                files[path] = file
+            targets = {}
+            links = []
+            for path, text in zip(files, elf_reports(files.values(), '-d'), strict=True):
                 for name in re.findall(r'\(NEEDED\).*Shared library: \[([^\]]+)\]', text):
                     require('/' not in name and valid_name(name), name)
-                    if 'lib/'+name in self.index:
+                    if 'lib/'+name in self.index or name in targets:
                         continue
                     for prefix in ('/lib/', '/usr/lib/'):
-                        if self.lookup(prefix+name):
-                            self.include(prefix+name, 'lib/'+name, True)
+                        item = self.lookup(prefix+name)
+                        if item:
+                            targets[name] = prefix+name
+                            if stat.S_ISLNK(item[1]):
+                                links.append(f'stat <{item[0]}>')
                             break
                     else:
                         raise ValueError(f'{path} needs {name}')
+            self.prefetch(links)
+            for name, source in targets.items():
+                self.include(source, 'lib/'+name, True)
             queue = {name for name, (_, _, _, ex) in self.index.items() if ex} - done
 
     def install(self, tree, *, late=()):
@@ -169,7 +199,7 @@ class Retail:
         for name in ('libcontextprovider.so.0','libcontextsubscriber.so.0'):
             self.include('/usr/lib/'+name, 'lib/'+name, True)
 
-    def resources(self, keyboard, system_ui=False, organiser=False, *, clock=False):
+    def resources(self, keyboard, system_ui=False, organiser=False, *, clock=False, calendar_override=False):
         modules = {'calc', 'notes', 'meegotouchhome', 'liborganiser', 'libcolorpicker',
                    'libdatepicker2', 'libtimepicker', 'organiser', 'locale', 'constants.ini',
                    'images.cache', 'icons.cache', 'ids.txt', 'font-preloading.conf'}
@@ -196,7 +226,8 @@ class Retail:
         if clock or organiser:
             apps = ('clock', 'calendar') if organiser else ('clock',)
             for app in apps:
-                self.include('/usr/share/applications/'+app+'.desktop')
+                original = 'etc/calendar.desktop' if app == 'calendar' and calendar_override else None
+                self.include('/usr/share/applications/'+app+'.desktop', original)
                 self.include('/usr/share/dbus-1/services/com.nokia.'+app+'.service')
                 self.subtree('/usr/share/themes/blanco/meegotouch/images/'+app)
             splashes = tuple('meegotouch-'+app+'-' for app in apps)

@@ -9,6 +9,10 @@
 #include <sys/file.h>
 #include <unistd.h>
 #include "locale_mode.h"
+#ifdef WITH_RETAIL_UI
+#include <sys/stat.h>
+#include "screen.h"
+#endif
 
 #define SPLASH "/usr/share/themes/blanco/meegotouch/images/splash/meegotouch-"
 #define CALC "/usr/bin/calc"
@@ -17,7 +21,12 @@
 #define ORGANISER "/usr/bin/organiser"
 #define SETTINGS "/usr/bin/fajita-settings"
 #define DCP "/usr/bin/duicontrolpanel.launch"
-enum app { UNKNOWN, CALCULATOR, NOTEPAD, TIMEKEEPER, CALENDAR, DEVICE_SETTINGS, CONTROL_PANEL };
+#define CONTACTS "/usr/bin/contacts"
+#define GALLERY "/usr/bin/gallery"
+#define MUSIC "/usr/bin/music-suite"
+#define USER_GUIDE "/usr/bin/userguide"
+enum app { UNKNOWN, CALCULATOR, NOTEPAD, TIMEKEEPER, CALENDAR, DEVICE_SETTINGS, CONTROL_PANEL,
+           ADDRESS_BOOK, PHOTOS, GUIDE, MUSIC_SUITE };
 
 static enum app recognize(int n, char **arg) {
     if (n == 4 && !strcmp(arg[0], "--splash") && !strcmp(arg[1], SPLASH "calculator-splash.jpg") &&
@@ -47,6 +56,17 @@ static enum app recognize(int n, char **arg) {
     if (n == 2 && !strcmp(arg[0], "--type=m") && !strcmp(arg[1], SETTINGS))
         return DEVICE_SETTINGS;
 #ifdef WITH_RETAIL_UI
+    if (n == 2 && !strcmp(arg[0], "--type=m") && !strcmp(arg[1], CONTACTS))
+        return ADDRESS_BOOK;
+    if (n == 2 && !strcmp(arg[0], "--type=m") && !strcmp(arg[1], GALLERY))
+        return PHOTOS;
+    if (n == 6 && !strcmp(arg[0], "--global-syms") && !strcmp(arg[1], "--single-instance") &&
+        !strcmp(arg[2], "--type=m") && !strcmp(arg[3], "--splash") &&
+        !strcmp(arg[4], SPLASH "music-splash.jpg") && !strcmp(arg[5], MUSIC))
+        return MUSIC_SUITE;
+    if (n == 3 && !strcmp(arg[0], "--type=m") && !strcmp(arg[1], USER_GUIDE) &&
+        !strcmp(arg[2], "-mainpage"))
+        return GUIDE;
     if ((n == 4 || (n == 5 && !strcmp(arg[3], "-servicefw"))) &&
         !strcmp(arg[0], "--type=m") && !strcmp(arg[1], "--splash=" SPLASH "settings-splash.jpg") &&
         !strcmp(arg[2], DCP) && !strcmp(arg[n - 1], "-outprocess"))
@@ -56,6 +76,23 @@ static enum app recognize(int n, char **arg) {
     return UNKNOWN;
 }
 
+#ifdef WITH_RETAIL_UI
+/* A shared connection needs the server GUID when DCP recreates its
+ * volume widget. The file can supply a hex ID, never a socket address. */
+static int volume_env(const char *path) {
+    char address[sizeof(VOLUME_ADDRESS ",guid=") + 32] = VOLUME_ADDRESS ",guid=";
+    char *id = address + strlen(address);
+    int fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+    int valid = 0;
+    if (fd >= 0) {
+        struct stat st;
+        valid = !fstat(fd, &st) && S_ISREG(st.st_mode) && read(fd, id, 33) == 32 &&
+                strspn(id, "0123456789abcdef") == 32;
+        close(fd);
+    }
+    return setenv("PULSE_DBUS_SERVER", valid ? address : VOLUME_ADDRESS, 1);
+}
+#endif
 #ifndef CHECK_INVOKER
 int main(int argc, char **argv) {
     if (argc < 1)
@@ -70,7 +107,7 @@ int main(int argc, char **argv) {
 #ifdef WITH_HARDWARE
                                         , SETTINGS
 #ifdef WITH_RETAIL_UI
-                                        , DCP
+                                        , DCP, CONTACTS, GALLERY, USER_GUIDE, MUSIC
 #endif
 #endif
     };
@@ -126,10 +163,22 @@ int main(int argc, char **argv) {
         return 127;
     }
 #ifdef WITH_RETAIL_UI
+    if (which == ADDRESS_BOOK || which == PHOTOS || which == GUIDE || which == MUSIC_SUITE) {
+        if (access("/run/loaded", F_OK) || getuid() != 1000)
+            return 69;
+        if (which == MUSIC_SUITE && setenv("LD_PRELOAD", "/usr/lib/libfajita-playlist.so", 1))
+            return 69;
+        if (which == ADDRESS_BOOK && setenv("LD_PRELOAD", "/usr/lib/libfajita-contacts.so", 1))
+            return 69;
+        setenv("QT_IM_MODULE", which == ADDRESS_BOOK ? "MInputContext" : "FajitaTouch", 1);
+        execl(app, name, "-local-theme", "-graphicssystem", "raster", "-target", "DefaultPortrait",
+              "-fixed-orientation", "0", which == GUIDE ? "-mainpage" : NULL, (char *)NULL);
+        return 127;
+    }
     if (which == CONTROL_PANEL) {
         /* Use DCP's native in-process mode. All included applets run as the
          * same unprivileged user and share one task and navigation stack. */
-        if (access("/run/loaded", F_OK) || getuid() != 1000 ||
+        if (access("/run/loaded", F_OK) || getuid() != 1000 || volume_env(VOLUME_ID) ||
             setenv("LD_PRELOAD", "/usr/lib/libfajita-dcp.so", 1))
             return 69;
         setenv("QT_IM_MODULE", "FajitaTouch", 1);

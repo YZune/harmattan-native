@@ -36,6 +36,17 @@ static Window make_window(char *name, int w, int h, unsigned color) {
 static void sample(int x, int y, int down) {
     struct action a = track(&t, down, x, y, can_leave());
     handle(a, &t);
+    if (settle.kind) {
+        assert(!down && (a.kind == RESET || a.kind == HOME));
+        XWindowAttributes mid;
+        int target = a.kind == HOME ? (t.dir ? t.dir * WIDTH : -HEIGHT) : 0;
+        int start = shifted;
+        settle_slide(contact_ms + 75, 0);
+        assert(settle.kind && XGetWindowAttributes(d, sliding, &mid));
+        assert((t.dir ? mid.x : mid.y) == target + (start - target)/4);
+        settle_slide(contact_ms + 150, 0);
+        assert(!settle.kind && !sliding);
+    }
     XSync(d, False);
     XSync(client, False);
 }
@@ -108,6 +119,83 @@ static void verify_buttons(int expected, Window w, int x, int y) {
     assert(press == expected && release == expected);
 }
 #include "lock.h"
+
+static void show_shortcuts(struct contacts *input, Window app) {
+    contact_ms = 600;
+    lock_point(input, 480, H-1, 30);
+    lock_point(input, 480, panel_y(695), 30);
+    assert(bar.due == contact_ms + BAR_HOLD_MS);
+    lock_point(input, 482, panel_y(696), 30);
+    bar_tick(&t, contact_ms + BAR_HOLD_MS - 1);
+    assert(sliding == app && !bar.owner);
+    bar_tick(&t, contact_ms + BAR_HOLD_MS);
+    assert(!sliding && bar.owner == app && t.state == IGNORED);
+    lock_point(input, 480, panel_y(742), 30);
+    lock_point(input, 480, panel_y(742), -1);
+    inspect();
+    assert(bar.owner == app && t.state == IDLE && !bar.pressed);
+    assert(pixel(122, 693) == 0x224466 && pixel(122, 694) == 0x886622);
+    check_focus(app);
+    verify_buttons(0, None, 0, 0);
+}
+
+static void check_shortcuts(Window home) {
+    struct contacts input;
+    assert(init_contacts(&input, 2, 0));
+    Window tray = make_window("meegotouchhome", WIDTH, BAR_HEIGHT, 0x886622);
+    XMoveWindow(client, tray, 0, HEIGHT - BAR_HEIGHT);
+    XSync(client, False);
+    inspect();
+    assert(bar.window == tray && !bar.owner && pixel(122, 730) == 0x102030);
+    Window app = make_window("clock", WIDTH, HEIGHT, 0x224466);
+    show_shortcuts(&input, app);
+    lock_point(&input, 420, panel_y(300), 31);
+    lock_point(&input, 420, panel_y(300), -1);
+    assert(!bar.owner && pixel(122, 730) == 0x224466);
+    show_shortcuts(&input, app);
+    lock_point(&input, 420, panel_y(762), 32);
+    lock_point(&input, 630, panel_y(762), 32);
+    lock_point(&input, 630, panel_y(762), -1);
+    assert(!bar.owner && !bar.pressed);
+    show_shortcuts(&input, app);
+    lock_point(&input, 420, panel_y(762), 33);
+    assert(select_slot(&input, 1));
+    lock_point(&input, 500, panel_y(762), 34);
+    lock_point(&input, 500, panel_y(762), -1);
+    assert(select_slot(&input, 0));
+    lock_point(&input, 420, panel_y(762), -1);
+    assert(!bar.owner && !bar.launching && !input.ignore);
+    show_shortcuts(&input, app);
+    lock_point(&input, 420, panel_y(762), 36);
+    cancel_input(&t);
+    lock_point(&input, 420, panel_y(762), -1);
+    assert(!bar.owner && !bar.pressed && t.state == IDLE);
+    show_shortcuts(&input, app);
+    guard.phase = OPENING;
+    inspect();
+    assert(!bar.owner && pixel(122, 730) == 0x224466);
+    guard.phase = UNLOCKED;
+    show_shortcuts(&input, app);
+    lock_point(&input, panel_x(420), panel_y(774), 35);
+    lock_point(&input, panel_x(420), panel_y(774), -1);
+    verify_buttons(1, tray, 420, 80);
+    assert(!bar.owner && bar.launching == app);
+    lock_point(&input, 420, panel_y(762), -1); /* Empty report during a cold launch. */
+    Window launched = make_window("notes", WIDTH, HEIGHT, 0x335577);
+    inspect();
+    assert(front == NOTES && !bar.launching);
+    check_clients(stack_atom, (Window[]){app, home, launched}, 3);
+    sample(2, 950, 1);
+    sample(810, 950, 1);
+    sample(810, 950, 0);
+    assert(front == DESKTOP && pixel(122, 730) == 0x102030);
+    XDestroyWindow(client, launched);
+    XDestroyWindow(client, app);
+    XDestroyWindow(client, tray);
+    XSync(client, False);
+    inspect();
+    assert(!bar.window && !bar.owner && !errors);
+}
 
 int main(int argc, char **argv) {
     assert(argc == 2 && argv[1][0] == ':' && strlen(argv[1]) >= 2);
@@ -313,6 +401,12 @@ int main(int argc, char **argv) {
         }
     }
     assert(pressed == 1 && released == 1 && front == NOTES);
+    keys.slot[2] = (struct point){5, panel_x(242), panel_y(849)};
+    assert(route_contacts(&keys, &t, 1).kind == DOWN);
+    keys.slot[2].y = panel_y(352);
+    assert(route_contacts(&keys, &t, 1).kind == MOVE);
+    tracking_id(&keys, -1);
+    assert(route_contacts(&keys, &t, 1).kind == UP && t.state == IDLE);
     keys.slot[2] = (struct point){6, panel_x(7), panel_y(535)};
     assert(route_contacts(&keys, &t, 1).kind == NONE && t.state == POSSIBLE);
     keys.slot[2].x = panel_x(409);
@@ -450,6 +544,61 @@ int main(int argc, char **argv) {
     inspect();
     assert(!win[NOTES] && !win[CALC] && front == DESKTOP && !errors);
     check_clients(clients_atom, (Window[]){home}, 1);
+    for (enum role role = CONTACTS_APP; role < ROLE_COUNT; ++role) {
+        unsigned color = 0x456780 + role;
+        Window app = make_window((char *)name_of[role], WIDTH, HEIGHT, color);
+        assert(front == role && can_leave() && can_edit(role) && win[role] == app);
+        check_focus(app);
+        if (role == MUSIC_APP) {
+            sample(516, H-1, 1);
+            sample(516, TOP+VIEW-320, 1);
+            assert(shifted < 0 && sliding == app);
+            sample(516, TOP+VIEW-320, 0);
+            assert(front == MUSIC_APP && !sliding);
+            sample(516, H-1, 1);
+            sample(516, TOP+VIEW-820, 1);
+            sample(516, TOP+VIEW-820, 0);
+        } else {
+            sample(1, 960, 1);
+            sample(820, 960, 1);
+        }
+        if (role == CONTACTS_APP) {
+            handle(track(&t, 0, 820, 960, can_leave()), &t);
+            assert(settle.kind == HOME && sliding == app);
+            struct contacts next;
+            assert(init_contacts(&next, 2, 0));
+            tracking_id(&next, 11);
+            next.slot[0].x = panel_x(130);
+            next.slot[0].y = panel_y(200);
+            handle(route_contacts(&next, &t, 1), &t);
+            assert(!settle.kind && !sliding && front == DESKTOP && t.state == FORWARD);
+            tracking_id(&next, -1);
+            handle(route_contacts(&next, &t, 1), &t);
+            XSync(d, False);
+            XSync(client, False);
+            verify_buttons(1, home, 130, 200);
+        } else if (role != MUSIC_APP)
+            sample(820, 960, 0);
+        assert(front == DESKTOP && !errors);
+        check_hidden_pixmap(app, color);
+        check_clients(clients_atom, (Window[]){home, app}, 2);
+        XDestroyWindow(client, app);
+        XSync(client, False);
+        inspect();
+        assert(!win[role] && !errors);
+        check_clients(clients_atom, (Window[]){home}, 1);
+    }
+    Window closing = make_window("Contacts", WIDTH, HEIGHT, 0x3388bc);
+    sample(1, 960, 1);
+    sample(250, 960, 1);
+    handle(track(&t, 0, 250, 960, can_leave()), &t);
+    assert(settle.kind == RESET && sliding == closing);
+    XDestroyWindow(client, closing);
+    XSync(client, False);
+    XSync(d, False);
+    settle_slide(contact_ms+20, 0);
+    assert(!settle.kind && !sliding && front == DESKTOP && !errors);
+    check_shortcuts(home);
     check_lock(home);
     stop_damage();
     XCloseDisplay(client);

@@ -23,11 +23,14 @@
 #include "touch.h"
 #include "contacts.h"
 #include "windows.h"
+#include "presentation.h"
 
 #define STRIDE_MAX 4608
 _Alignas(16) static unsigned char back[STRIDE_MAX * H], frame[STRIDE_MAX * H];
 static int stride, fb, vt, updates, real_events;
+#if !defined(WITH_HARDWARE) || defined(UI_CHECK)
 static unsigned last_hash;
+#endif
 static long ready;
 static struct touch finger;
 static struct contacts panel;
@@ -85,6 +88,9 @@ static void report_to_init(const char *fmt, ...) {
 #include "volume.h"
 #include "level_display.h"
 static int indicator = -1, media_active, level_frames;
+#ifdef UI_CHECK
+static int observed_volume = -1;
+#endif
 
 static int read_level(long now) {
     char text[48];
@@ -96,9 +102,20 @@ static int read_level(long now) {
         level >= 0 && level <= 5 && (playing == 0 || playing == 1)) {
         indicator = now < until && until - now <= VOLUME_HOLD_MS ? level : -1;
         media_active = playing;
+#ifdef UI_CHECK
+        /* This record is written by the hardware service, independent of
+         * the menu's own cached value. Only report actual level changes. */
+        if (observed_volume != level) {
+            printf("MAIN_VOLUME %s=%d\n", observed_volume < 0 ? "read" : "set", level);
+            observed_volume = level;
+        }
+#endif
     } else {
         indicator = -1;
         media_active = 0;
+#ifdef APPS_CHECK
+        observed_volume = -1;
+#endif
     }
     return last != indicator;
 }
@@ -203,16 +220,38 @@ static void scale_cpu(const XImage *im) {
 
 #ifdef WITH_HARDWARE
 #include "adreno.h"
+#include "frame_time.h"
+static unsigned char previous[WIDTH * HEIGHT * 4];
+static const unsigned char *unverified;
 #endif
-static int show(const XImage *im) {
+
+static int readback(const unsigned char *pixels) {
+#ifdef WITH_HARDWARE
+    long checking = frame_us();
+#endif
     int n = H * stride;
+    if (lseek(fb, 0, SEEK_SET) || read(fb, back, n) != n)
+        return 0;
+    for (int y = 0; y < H; y++)
+        if (memcmp(pixels + y * stride, back + y * stride, W * 4))
+            return 0;
+#ifdef WITH_HARDWARE
+    totals.check_us += frame_us() - checking;
+    ++totals.checks;
+    unverified = NULL;
+#endif
+    return 1;
+}
+
+static int show(const XImage *im, struct rows rows, int check) {
     const unsigned char *pixels = frame;
 #ifdef WITH_HARDWARE
+    long scaling = frame_us();
     if (!gpu_off && !access("/run/loaded", R_OK)) {
-        int success = gpu_render(im);
-        if (success && (!gpu_frames || gpu_frames % 120 == 0)) {
+        int success = gpu_render(im, rows);
+        if (success && (!gpu_frames || check)) {
             scale_cpu(im);
-            success = !memcmp(frame, output_surface.data, n);
+            success = !memcmp(frame, output_surface.data, H * stride);
             if (!success)
                 gpu_step = -1;
         }
@@ -227,6 +266,8 @@ static int show(const XImage *im) {
         } else {
             unlink("/run/turnip");
             gpu_off = 1;
+            rows = (struct rows){0, H};
+            check = 1;
             if (gpu_result != VK_SUCCESS)
                 printf("GPU fallback step=%d vk_result=%d\n", gpu_step, (int)gpu_result);
             else
@@ -236,13 +277,25 @@ static int show(const XImage *im) {
 #endif
     if (pixels == frame)
         scale_cpu(im);
-    if (lseek(fb, 0, SEEK_SET) || write(fb, pixels, n) != n || lseek(fb, 0, SEEK_SET) ||
-        read(fb, back, n) != n)
+#ifdef WITH_HARDWARE
+    long writing = frame_us();
+    totals.scale_us += writing - scaling;
+#endif
+    int offset = rows.begin * stride, n = (rows.end - rows.begin) * stride;
+    if (lseek(fb, offset, SEEK_SET) != offset || write(fb, pixels + offset, n) != n)
         return 0;
-    for (int y = 0; y < H; y++)
-        if (memcmp(pixels + y * stride, back + y * stride, W * 4))
-            return 0;
-    return 1;
+#ifdef WITH_HARDWARE
+    long submitted = frame_us();
+    totals.write_us += submitted - writing;
+    totals.written += n;
+    /* Both backing buffers are retained until the next call to show().
+     * The last submitted frame is checked before leaving graphics mode. */
+    unverified = pixels;
+#ifdef UI_CHECK
+    sample_motion(submitted);
+#endif
+#endif
+    return !check || readback(pixels);
 }
 
 /* A coarse non-black check of the verified fb0 copy. Report just one bit,
@@ -258,8 +311,9 @@ static int frame_has_content(void) {
     return 0;
 }
 
-static int present_frame(const char *refresh) {
+static int render_frame(const char *refresh, int snapshot) {
 #ifdef WITH_HARDWARE
+    long source = frame_us();
     XImage *im = desktop_image();
 #else
     XImage *im = XGetImage(d, root, 0, 0, WIDTH, HEIGHT, AllPlanes, ZPixmap);
@@ -274,15 +328,46 @@ static int present_frame(const char *refresh) {
 #ifdef WITH_HARDWARE
         if (ready)
             level_display((unsigned char *)im->data, im->bytes_per_line, indicator);
+        if (!ready)
+            rgbhash(im, &distinct);
+#ifdef UI_CHECK
+        if (snapshot)
+            last_hash = rgbhash(im, &distinct);
 #endif
+        int repaint = !ready || refresh;
+        int check = repaint || snapshot;
+        struct rows rows = update_rows(previous, (unsigned char *)im->data, im->bytes_per_line, repaint);
+        int changed = rows.end > rows.begin;
+#ifdef UI_CHECK
+        /* Check the actual composite left by partial updates. A full repaint
+         * just before reading fb0 would conceal stale rows in the live path. */
+        if (snapshot && !changed) {
+            totals.source_us += frame_us() - source;
+            long scaling = frame_us();
+            scale_cpu(im);
+            totals.scale_us += frame_us() - scaling;
+            valid = readback(frame);
+        }
+#endif
+#else
+        (void)snapshot;
         unsigned hash = rgbhash(im, &distinct);
-        if ((ready || (win[DESKTOP] && distinct > 3)) && (refresh || hash != last_hash)) {
+        int changed = refresh || hash != last_hash;
+        struct rows rows = {0, H};
+        int check = 1;
+#endif
+        if ((ready || (win[DESKTOP] && distinct > 3)) && changed) {
+#ifdef WITH_HARDWARE
+            totals.source_us += frame_us() - source;
+#endif
             if (!ready && ioctl(vt, KDSETMODE, KD_GRAPHICS))
                 valid = 0;
-            if (valid && show(im)) {
+            if (valid && show(im, rows, check)) {
                 if (!ready)
                     ready = msec();
+#ifndef WITH_HARDWARE
                 last_hash = hash;
+#endif
                 updates++;
 #ifdef WITH_HARDWARE
                 if (indicator >= 0)
@@ -307,6 +392,22 @@ static int present_frame(const char *refresh) {
     return valid;
 }
 
+static int present_frame(const char *refresh) { return render_frame(refresh, 0); }
+
+#ifdef WITH_HARDWARE
+/* Prefer a newly drawn surface to polling the same pixels again. Leave
+ * the other half of this interval for scaling and writing to fb0. */
+static int await_redraw(int input, long until) {
+    long budget = until - msec();
+    if (budget <= 0)
+        return 0;
+    if (XPending(watch))
+        return 1;
+    struct pollfd fds[] = {{input, POLLIN, 0}, {ConnectionNumber(watch), POLLIN, 0}};
+    return poll(fds, 2, budget) > 0 && !fds[0].revents && (fds[1].revents & POLLIN);
+}
+#endif
+
 /* Ignore multi-touch sequences for this single-pointer UI rather than
  * releasing an application action on behalf of a second finger. */
 static int physical(int input) {
@@ -321,7 +422,7 @@ static int physical(int input) {
         struct input_event e = ev[i];
         if (e.type == EV_SYN && e.code == SYN_DROPPED) {
             if (ready)
-                handle(cancel_touch(&finger), &finger);
+                cancel_input(&finger);
             dropped = 1;
             continue;
         }
@@ -444,7 +545,8 @@ int main(int argc, char **argv) {
     printf("GPU shm=%d\n", attach_surface(1000));
     struct light light = {.selected = 4, .applied = 4};
     int previous_contacts = 0;
-    long responsive = start + 14000;
+    long responsive = start + 14000, phase = 0;
+    int idle_poll = 0;
     FILE *deadline = fopen("/run/ui-until", "we");
     if (deadline) {
         fprintf(deadline, "%ld\n", start + limit);
@@ -457,7 +559,20 @@ int main(int argc, char **argv) {
 #endif
     while (msec() < start + limit) {
         long now = msec();
-        if (now >= inspect_at && !sliding) {
+#ifdef WITH_RETAIL_UI
+        if (now >= next && settle.kind)
+            settle_slide(now, 0);
+#endif
+        int inspect_now = now >= inspect_at;
+#ifdef WITH_HARDWARE
+        /* Each inspection queries every top-level window. Root structure
+         * changes still wake us immediately during a drag. Defer only the
+         * periodic scan for legacy clients until the contact is released. */
+        if (finger.state != IDLE && now < inspect_at + 1000)
+            inspect_now = 0;
+        inspect_now |= !sliding && now >= next && XPending(d);
+#endif
+        if (!sliding && inspect_now) {
             inspect();
             inspect_at = now + 160;
         }
@@ -476,11 +591,15 @@ int main(int argc, char **argv) {
             ui_check(now);
         now = msec();
 #endif
+#ifdef WITH_RETAIL_UI
+        /* Process any queued lift or second finger before expiring a hold. */
+        bar_tick(&finger, now);
+#endif
 #ifdef WITH_HARDWARE
         int activity = previous_contacts != real_events || finger.state != IDLE ||
                        panel.primary >= 0 || sliding;
         if (activity) {
-            if (previous_contacts != real_events)
+            if (idle_poll && previous_contacts != real_events)
                 next = now;
             responsive = now + 1800;
             previous_contacts = real_events;
@@ -494,8 +613,15 @@ int main(int argc, char **argv) {
 #endif
         if (now < next) {
 #ifdef WITH_HARDWARE
-            struct pollfd wait_input = {input, POLLIN, 0};
-            poll(&wait_input, 1, next - now);
+            /* A redraw after a long pause must not wait for the next idle
+             * timer. During animation coalesce notifications until due. */
+            struct pollfd wait_input[] = {{input, POLLIN, 0}, {-1, POLLIN, 0}};
+            if (idle_poll && damage)
+                wait_input[1].fd = ConnectionNumber(watch);
+            if (idle_poll && damage && XPending(watch))
+                next = now;
+            else if (poll(wait_input, 2, next - now) > 0 && (wait_input[1].revents & POLLIN))
+                next = msec();
 #else
             usleep(4500);
 #endif
@@ -514,6 +640,8 @@ int main(int argc, char **argv) {
             status = 14;
             break;
         }
+        if (locking())
+            hide_bar();
         activity |= lit;
 #endif
 #endif
@@ -524,6 +652,10 @@ int main(int argc, char **argv) {
 #endif
 #endif
 #ifdef WITH_HARDWARE
+        int before = updates;
+        int forwarded = damage && ready && finger.state == FORWARD && !refresh && !overlay_changed;
+        if (forwarded)
+            await_redraw(input, now + 8);
         int draw = need_frame(now, !ready || refresh || activity || overlay_changed);
 #else
         int draw = 1;
@@ -533,6 +665,17 @@ int main(int argc, char **argv) {
             status = 6;
             break;
         }
+#ifdef WITH_HARDWARE
+        /* The Qt raster client draws asynchronously after a motion event.
+         * If we sampled the old frame, let XDamage wake us within this same
+         * interval. Never hold a new physical contact or wait on a lock drag. */
+        if (forwarded && before == updates && await_redraw(input, now + 8) &&
+            need_frame(msec(), 0) && !present_frame(NULL)) {
+            printf("Frame readback failed\n");
+            status = 6;
+            break;
+        }
+#endif
 #ifdef PANEL_STATE
         if (refresh)
             report_dcs(refresh, report_to_init);
@@ -557,8 +700,10 @@ int main(int argc, char **argv) {
         }
 #endif
 #ifdef WITH_HARDWARE
-        /* Keep evdev responsive even when the desktop has been idle for a while. */
-        next = now + (sliding ? 21 : (now < responsive ? 24 : (damage ? 70 : 170)));
+        if (updates != before && responsive < now + 160)
+            responsive = now + 160;
+        idle_poll = !sliding && now >= responsive;
+        next = idle_poll ? now + (damage ? 70 : 170) : frame_deadline(&phase, now);
 #else
         next = now + (sliding ? 21 : (finger.state == FORWARD ? 32 : 64));
 #endif
@@ -575,6 +720,12 @@ int main(int argc, char **argv) {
     XDeleteProperty(d, root, XInternAtom(d, "_NET_SUPPORTED", False));
     XSync(d, False);
     usleep(60000);
+#ifdef WITH_HARDWARE
+    if (!status && unverified && !readback(unverified)) {
+        printf("Frame readback failed\n");
+        status = 6;
+    }
+#endif
     if (!ready || !updates || errors)
         status = 11;
     printf("END status=%d updates=%d touch=%d swipes=%d cancelled=%d errors=%d\n", status, updates,
@@ -585,6 +736,8 @@ int main(int argc, char **argv) {
     printf("GPU shared_reads=%d\n", shared_frames);
     printf("GPU volume_frames=%d\n", level_frames);
     printf("GPU reads=%d skipped=%d\n", display_reads, idle_skips);
+    printf("GPU partial_frames=%u\n", partial_frames);
+    report_times();
     printf("GPU completed=%d dispatch_ms=%ld fallback=%d\n", gpu_frames, gpu_elapsed, gpu_off);
 #endif
     ioctl(vt, KDSETMODE, KD_TEXT);

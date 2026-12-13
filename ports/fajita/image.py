@@ -4,6 +4,7 @@ import gzip
 import hashlib
 import lzma
 import re
+import shutil
 import stat
 import struct
 import subprocess
@@ -204,7 +205,19 @@ def decompress_ramdisk(data, codec=None):
     return result
 
 
-def build(tree, vmlinuz, dtb, codec='gzip'):
+def parallel_ramdisk(cpio):
+    """One XZ stream, with independent blocks for the build host's workers."""
+    xz = shutil.which('xz')
+    require(xz, '--parallel-xz needs the xz command')
+    # Keep the same filters, dictionary and integrity check as the default.
+    # Ignore XZ_DEFAULTS/XZ_OPT, including any user-set output or codec flags.
+    return subprocess.run([xz, '--format=xz', '--threads=8', '--block-size=24MiB',
+                           '--no-adjust', '--check=crc32', '--arm', '--lzma2=preset=6',
+                           '--stdout'], input=cpio, stdout=subprocess.PIPE, env={},
+                          check=True, timeout=240).stdout
+
+
+def build(tree, vmlinuz, dtb, codec='gzip', *, parallel_xz=False):
     check_dtb(dtb)
     require(gzip.decompress(vmlinuz)[56:60] == b'ARMd', 'missing ARM64 kernel')
     k = vmlinuz + dtb
@@ -212,7 +225,10 @@ def build(tree, vmlinuz, dtb, codec='gzip'):
     cpio = tree.pack()
     require(len(cpio) < RAM_LIMIT, 'unexpected initramfs size')
     require(codec in ('gzip', 'xz'), 'unknown compression')
-    if codec == 'xz':
+    require(not parallel_xz or codec == 'xz', '--parallel-xz requires an XZ image')
+    if parallel_xz:
+        rd = parallel_ramdisk(cpio)
+    elif codec == 'xz':
         # The pinned kernel has RD_XZ and XZ_DEC_ARM. Use CRC32 and the
         # 8 MiB dictionary of preset 6. Almost all executable code is ARM32.
         rd = lzma.compress(cpio, format=lzma.FORMAT_XZ, check=lzma.CHECK_CRC32,
@@ -227,7 +243,8 @@ def build(tree, vmlinuz, dtb, codec='gzip'):
     return b''.join(padded(b, PAGE) for b in (header, k, rd))
 
 
-def verify(data, kernel, tree):
+def verified_tree(data, kernel, codec=None):
+    """Validate the envelope and return the exact archive that passed all checks."""
     require(PAGE < len(data) < LIMIT and not len(data) % PAGE, 'wrong image length')
     ks, ka, rs, ra, ss, sa, ta, pg, ver, osver = struct.unpack_from('<10I', data, 8)
     require((data[:8], ka, ra, ss, sa, ta, pg, ver, osver) ==
@@ -239,8 +256,14 @@ def verify(data, kernel, tree):
     require(data[pg:pg+ks] == kernel and len(rd) == rs and not any(data[pg+ks:start])
             and not any(data[start+rs:]) and len(data)-start-rs < pg, 'kernel or padding changed')
     require(data[576:596] == boot_id(kernel, rd), 'stale boot id')
-    cpio = decompress_ramdisk(rd)
-    require(unpack(cpio) == tree.rows, 'initramfs contents changed')
+    cpio = decompress_ramdisk(rd, codec)
+    tree = Tree()
+    tree.rows = unpack(cpio)
     require(tree.pack() == cpio, 'non-canonical initramfs')
     listing = subprocess.run(['cpio', '-it'], input=cpio, capture_output=True, check=True)
     require(set(listing.stdout.decode().splitlines()) == set(tree.rows), 'cpio listing differs')
+    return tree
+
+
+def verify(data, kernel, tree):
+    require(verified_tree(data, kernel).rows == tree.rows, 'initramfs contents changed')

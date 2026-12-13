@@ -15,7 +15,7 @@ enum {
     EDGE = 32,
     SLOP = 24,
     DISTANCE = W / 3,
-    CLOSE_DISTANCE = VIEW / 3
+    VERTICAL_DISTANCE = VIEW / 3
 };
 
 static inline int map_pixel(int x, int from, int to) { return ((2 * x + 1) * to) / (2 * from); }
@@ -33,9 +33,13 @@ struct action {
 enum phase { IDLE, FORWARD, POSSIBLE, SWIPING, IGNORED };
 struct touch {
     enum phase state;
-    /* +1 from the left, -1 from the right, 0 from the top. */
+    /* +1 from the left, -1 from the right, 0 for either vertical edge. */
     int x0, y0, x, y, dir;
 };
+
+static inline int from_bottom(const struct touch *t) {
+    return !t->dir && t->y0 >= TOP + VIEW - EDGE;
+}
 
 static inline struct action cancel_touch(struct touch *t) {
     enum event_kind a = t->state == FORWARD ? UP : t->state == SWIPING ? RESET : NONE;
@@ -55,9 +59,10 @@ static inline struct action track(struct touch *t, int down, int x, int y, int c
             return in_view(t->x0, t->y0) ? (struct action){TAP, t->x0, t->y0} : quiet;
         if (state == SWIPING) {
             if (!t->dir) {
-                int dy = t->y - t->y0;
-                int pass = can_leave && dy >= CLOSE_DISTANCE && abs(t->x - t->x0) * 2 < dy;
-                return (struct action){pass ? DISMISS : RESET, t->x, t->y};
+                int bottom = from_bottom(t);
+                int dy = bottom ? t->y0 - t->y : t->y - t->y0;
+                int pass = can_leave && dy >= VERTICAL_DISTANCE && abs(t->x - t->x0) * 2 < dy;
+                return (struct action){pass ? (bottom ? HOME : DISMISS) : RESET, t->x, t->y};
             }
             int dx = (t->x - t->x0) * t->dir;
             int dy = abs(t->y - t->y0);
@@ -68,16 +73,19 @@ static inline struct action track(struct touch *t, int down, int x, int y, int c
     }
     if (t->state == IGNORED)
         return quiet;
-    /* The N9 surface is letterboxed. A drag through the empty top band
-     * may enter the app, but a tap there must never reach an application. */
-    if (can_leave && t->state == IDLE && x >= EDGE && x < W - EDGE && y >= 0 && y < TOP + EDGE) {
+    /* An inward drag can start in either empty band. Exclude the band
+     * from the distance threshold and never send a tap there to an app. */
+    if (can_leave && t->state == IDLE && x >= EDGE && x < W - EDGE && y >= 0 && y < H &&
+        (y < TOP + EDGE || y >= TOP + VIEW - EDGE)) {
         t->x = t->x0 = x;
-        t->y = t->y0 = y < TOP ? TOP - 1 : y;
+        t->y = t->y0 = y < TOP ? TOP - 1 : y >= TOP + VIEW ? TOP + VIEW : y;
         t->state = POSSIBLE;
         t->dir = 0;
         return quiet;
     }
-    if (t->state == POSSIBLE && !t->dir && t->y0 < TOP && y >= 0 && y < TOP && x >= 0 && x < W)
+    if (t->state == POSSIBLE && !t->dir && x >= 0 && x < W &&
+        ((t->y0 < TOP && y >= 0 && y < TOP) ||
+         (t->y0 >= TOP + VIEW && y >= TOP + VIEW && y < H)))
         return quiet;
     if (!in_view(x, y))
         return cancel_touch(t);
@@ -102,6 +110,8 @@ static inline struct action track(struct touch *t, int down, int x, int y, int c
         return cancel_touch(t);
     if (t->state == POSSIBLE) {
         int along = t->dir ? (x - t->x0) * t->dir : y - t->y0;
+        if (from_bottom(t))
+            along = -along;
         int across = t->dir ? abs(y - t->y0) : abs(x - t->x0);
         if (across >= SLOP && across >= along)
             return cancel_touch(t);

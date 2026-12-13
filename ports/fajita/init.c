@@ -315,6 +315,9 @@ int main(void) {
     setenv("PULSE_STATE_PATH", "/run/pulse", 1);
     setenv("PULSE_COOKIE", "/run/pulse/cookie", 1);
     setenv("PULSE_SERVER", "unix:/run/pulse/native", 1);
+#ifdef WITH_RETAIL_UI
+    setenv("GST_PLUGIN_SCANNER", "/usr/lib/gstreamer-0.10/gst-plugin-scanner", 1);
+#endif
 #endif
     setenv("TMPDIR", "/tmp", 1);
     setenv("PATH", "/bin", 1);
@@ -464,7 +467,7 @@ int main(void) {
 #endif
             }
         }
-        if (sampled && !finish_at)
+        if (sampled && (!finish_at || exited))
             check_view();
         if (!finish_at && exited) {
             power_sample(1);

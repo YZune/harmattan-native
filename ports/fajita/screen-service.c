@@ -12,12 +12,11 @@
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/un.h>
+#include <time.h>
 #include <unistd.h>
 #include "controls.h"
 #include "screen.h"
 
-#define DISPLAY_DIR "/system/osso/dsm/display"
-#define BRIGHTNESS DISPLAY_DIR "/display_brightness"
 #define DIM_TIME DISPLAY_DIR "/display_dim_timeout"
 #define LOCK_DIR "/system/osso/dsm/locks"
 #define SYSUI "com.nokia.system_ui"
@@ -103,6 +102,7 @@ static void lock_reply(DBusMessage *reply) {
 
 static int control(const struct request *req, struct controls *reply);
 #include "screen_time.h"
+#include "main_volume.h"
 
 static void handle_message(DBusMessage *query) {
     if (waiting && dbus_message_get_reply_serial(query) == waiting) {
@@ -114,6 +114,27 @@ static void handle_message(DBusMessage *query) {
     DBusMessage *response = NULL;
     if (dbus_message_has_path(query, TIME_PATH) && dbus_message_has_interface(query, TIME_SERVICE))
         response = clock_query(query);
+    /* Tracker has no general file crawler here. Report completion only
+     * after the fixed local media transaction returned success. */
+    else if (dbus_message_has_path(query, "/org/freedesktop/Tracker1/Miner/Files") &&
+             dbus_message_is_method_call(query, "org.freedesktop.Tracker1.Miner", "GetStatus") &&
+             dbus_message_has_signature(query, "") && !access("/run/index-ready", R_OK)) {
+        const char *status = "Idle";
+        response = dbus_message_new_method_return(query);
+        if (!response || !dbus_message_append_args(response, DBUS_TYPE_STRING, &status, DBUS_TYPE_INVALID))
+            _exit(4);
+    }
+    else if (dbus_message_has_path(query, "/org/harmattan/Fajita/Desktop") &&
+             dbus_message_has_interface(query, "org.harmattan.Fajita.Desktop") &&
+             dbus_message_has_signature(query, "") && !locked && !waiting && !access("/run/loaded", F_OK)) {
+        /* Only fixed local launchers. Do not interpret a feed item's data as a path or arguments. */
+        char *program = dbus_message_has_member(query, "Pictures") ? "/usr/bin/gallery" :
+                        dbus_message_has_member(query, "Controls") ? "/usr/bin/fajita-settings" : NULL;
+        char *args[] = {"/usr/bin/invoker", "--type=m", program, NULL};
+        if (program && g_spawn_async(NULL, args, NULL, G_SPAWN_STDOUT_TO_DEV_NULL | G_SPAWN_STDERR_TO_DEV_NULL,
+                                     NULL, NULL, NULL, NULL))
+            response = dbus_message_new_method_return(query);
+    }
     else if (dbus_message_has_path(query, MCE_REQUEST_PATH) && dbus_message_has_interface(query, MCE_REQUEST_IF)) {
         const char *value = NULL;
         if (dbus_message_has_member(query, MCE_DISPLAY_STATUS_GET))
@@ -162,7 +183,33 @@ static int control(const struct request *req, struct controls *reply) {
     return ok;
 }
 
+/* PR1.3 includes all 31 icons. Only rewrite the user's RAM copy. */
+static void calendar_icon(void) {
+    static int day;
+    static time_t minute;
+    time_t now = time(NULL);
+    struct tm local;
+    if (now / 60 == minute || !localtime_r(&now, &local))
+        return;
+    minute = now / 60;
+    if (day == local.tm_mday)
+        return;
+    char *original;
+    if (!g_file_get_contents("/etc/calendar.desktop", &original, NULL, NULL))
+        return;
+    char **parts = g_strsplit(original, "\nIcon=icon-l-calendar\n", 3);
+    if (parts[0] && parts[1] && !parts[2]) {
+        char *entry = g_strdup_printf("%s\nIcon=icon-l-calendar-%02d\n%s", parts[0], local.tm_mday, parts[1]);
+        if (g_file_set_contents("/home/user/.local/share/calendar.desktop", entry, -1, NULL))
+            day = local.tm_mday;
+        g_free(entry);
+    }
+    g_strfreev(parts);
+    g_free(original);
+}
+
 static void settings(void) {
+    calendar_icon();
     static int common = 4, timeout, options;
     int next = SCREEN_OPTIONS;
     if (gconf_client_get_bool(config, DISPLAY_DIR "/use_low_power_mode", NULL))
@@ -187,6 +234,7 @@ static void settings(void) {
     struct controls state;
     if (!control(&req, &state))
         return;
+    volume_update(state.volume);
     int level = state.brightness;
     if (valid_brightness(level) && (level == value ||
                   (value == common && gconf_client_set_int(config, BRIGHTNESS, level, NULL)))) {
@@ -207,16 +255,28 @@ int main(void) {
     bus = dbus_bus_get_private(DBUS_BUS_SESSION, NULL);
     if (!bus || dbus_bus_request_name(bus, MCE_SERVICE, DBUS_NAME_FLAG_DO_NOT_QUEUE, NULL) !=
                 DBUS_REQUEST_NAME_REPLY_PRIMARY_OWNER ||
+                dbus_bus_request_name(bus, "org.freedesktop.Tracker1.Miner.Files", DBUS_NAME_FLAG_DO_NOT_QUEUE, NULL) !=
+                DBUS_REQUEST_NAME_REPLY_PRIMARY_OWNER ||
                 dbus_bus_request_name(bus, TIME_SERVICE, DBUS_NAME_FLAG_DO_NOT_QUEUE, NULL) !=
                 DBUS_REQUEST_NAME_REPLY_PRIMARY_OWNER)
         return 2;
     config = gconf_client_get_default();
-    if (!config)
+    if (!config || !volume_start())
         return 2;
     gconf_client_add_dir(config, DISPLAY_DIR, GCONF_CLIENT_PRELOAD_ONELEVEL, NULL);
     gconf_client_add_dir(config, LOCK_DIR, GCONF_CLIENT_PRELOAD_ONELEVEL, NULL);
+    gconf_client_set_bool(config, "/apps/gallery/faceRecognition", FALSE, NULL);
     gconf_client_set_int(config, BRIGHTNESS, 4, NULL);
     gconf_client_set_int(config, DIM_TIME, 60, NULL);
+    /* A fresh RAM session has no online accounts. Start in the local
+     * address book and month view without repeating the sync wizards. */
+    if (!g_mkdir_with_parents("/home/user/.config/Nokia", 0700)) {
+        g_file_set_contents("/home/user/.config/Nokia/Contacts.ini",
+                            "[General]\nfirstTimeLaunch=false\n", -1, NULL);
+        g_file_set_contents("/home/user/.config/Nokia/organiser_settings.conf",
+                            "[General]\nfirst_run=false\n", -1, NULL);
+    }
+    calendar_icon();
     notify(SCREEN_READY);
     gint64 next = 0;
     while (dbus_connection_read_write(bus, 40)) {
