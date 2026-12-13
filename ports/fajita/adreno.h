@@ -228,7 +228,13 @@ static int gpu_render(const XImage *im, struct rows rows) {
     VkSubmitInfo job = {.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
                         .commandBufferCount = 1, .pCommandBuffers = &commands};
     GPU_CHECK(submit(queue, 1, &job, fence));
+#if defined(WITH_THREADS) && defined(WITH_WORKLOAD)
+    long waiting = frame_us();
+#endif
     GPU_CHECK(wait_fences(device, 1, &fence, VK_TRUE, 300000000));
+#if defined(WITH_THREADS) && defined(WITH_WORKLOAD)
+    gpu_wait_us += frame_us() - waiting;
+#endif
     GPU_CHECK(reset_fences(device, 1, &fence));
     if (rows.begin > 0)
         ++partial_frames;

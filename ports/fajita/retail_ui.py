@@ -123,6 +123,8 @@ def mode(meta):
     extended = 'desktop' in info
     require('performance' not in meta or (meta['performance'] is True and extended),
             'performance sampling needs the offline desktop')
+    require('threads' not in meta or (meta['threads'] is True and meta.get('performance')),
+            'thread sampling needs performance monitoring')
     require(not extended or (info.get('retail_ui') is True and info['desktop'] is True),
             'invalid offline desktop mode')
     replays = {'desktop_check', 'apps_check'} & meta.keys()
@@ -156,9 +158,14 @@ def verify(tree, meta):
         require((name in tree.rows) == enabled, 'wrong retail UI contents '+name)
     init = tree.resolve('init')
     require(all((marker in init) == ('performance' in meta) for marker in
-                (b'---PERF v1 ', b'PERFORMANCE v=1 samples=', b'drm-engine-gpu:',
-                 b'/sys/class/devfreq/5000000.gpu/cur_freq')), 'performance monitor mismatch')
+                (b'drm-engine-gpu:', b'/sys/class/devfreq/5000000.gpu/cur_freq')) and
+            all((marker in init) == enabled for version, enabled in
+                [(1, 'performance' in meta and 'threads' not in meta), (2, 'threads' in meta)]
+                for marker in (f'---PERF v{version} '.encode(), f'PERFORMANCE v={version} samples='.encode())) and
+            (b'schedstat' in init) == ('threads' in meta), 'performance monitor mismatch')
     bridge = tree.resolve('bin/xbridge')
+    require((b'STAGES %ld' in bridge) == ('threads' in meta and 'workload' in meta),
+            'thread replay monitor mismatch')
     require((b'WORKLOAD %s %s ' in bridge) == ('workload' in meta), 'workload monitor mismatch')
     invoker = tree.resolve('usr/bin/invoker')
     require((b'/bin/screen-service' in init) == enabled and

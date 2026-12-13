@@ -101,6 +101,14 @@ The [validator](performance.py) checks the run ID, session UTC, sequence, interv
 
 CPU and GPU percentages are weighted by valid elapsed time. The first reading sets the baseline. Unavailable counters, regressions and GPU client changes leave the affected intervals blank. Clock and memory snapshots use the arithmetic mean of valid samples. State breakdowns use intervals with the same known state at both ends. An unlocked device may still be idle. Sampling adds reads and USB traffic. Match the monitoring option, workload and power conditions across comparisons.
 
+### CPU and scheduler time by thread
+
+Use `--threads` in place of `--performance` in the build above. It includes the basic monitor and uses the same paired boot, capture and export commands. The [sampler](thread_samples.h) reads only known clients, confirming each executable against the [fixed list](thread_counters.h). The numeric stream contains no thread names, kernel symbols or input. Each poll prioritizes main threads, then workers, within 64 threads and a 4 KiB record. The report counts incomplete polls and invalid intervals. Brief tasks can start and exit between polls.
+
+- `threads.csv` contains consecutive observations matched by role, PID, TID and thread start time. A thread at 100% occupied one core for the interval. The process column appears on leader rows and includes workers. Its tick counters have coarser resolution and may include workers that have exited. Do not add the two columns.
+- Linux [schedstat](https://docs.kernel.org/6.16/scheduler/sched-stats.html) provides CPU time, time waiting to run and timeslices. Other elapsed time includes normal sleep and input waits. A queue delay can be accounted for across an interval boundary. Missing scheduler counters fall back to CPU ticks with blank queue and other times. The last CPU and the wait-channel category describe only the sampling instant. A futex sample cannot identify a lock owner or measure lock contention.
+- For monitored desktop and app replays, choose an action in the report or use `action_threads.csv` for the main threads. A newly observed process contributes lifetime counters only if its birth falls inside the measured window. `workloads.csv` also includes X11 read, Vulkan fence wait and framebuffer write durations. Fence wait is included in scaling. These wall times overlap CPU accounting. Boundary reads and periodic monitoring add work. The report shows the cost of reading counters separately.
+
 ### Measuring individual operations
 
 Combining `--performance` with `--desktop-check` or `--apps-check` adds [counter reads](workload.h) at selected action boundaries. The [validator](workload.py) matches each window to the next verified image and rejects missing or overlapping markers. The offline report can switch between the full window and the first second. It also exports `workloads.csv` and the `workloads` array in `summary.json`. The ordinary once-per-second charts include capture and startup work.
@@ -136,3 +144,15 @@ Two separate 150-second offline RAM replays on the same phone each returned to f
 | Muted playback between screenshots | 2.394 s | 2.44% | 0.013% | 744.26 MiB |
 
 Before opening apps and with three background apps, Home wrote 59.70 and 60.07 changed frames/s respectively. Both P95 intervals were 19 ms. The gestures occurred at different times after boot, once per condition. With three background apps the system RAM estimate rose from 658.64 to 907.75 MiB during the pan and fell to 670.57 MiB by the last sample. The four process RSS series do not explain that rise. These data cannot isolate its cause. Playback progress and 404,480 muted PCM frames were verified across the music test. The short window above cannot establish long-term playback cost.
+
+### Thread measurements on 13 December 2026
+
+Two further 150 s offline RAM replays with `--threads` each returned to fastboot with unchanged slots, 143 samples, 40 verified images and no physical touches. Thread reads took a mean 5.37 ms per poll for the desktop and 6.25 ms for apps. No thread sample hit the limit or yielded a regressing interval. The desktop run missed the input method because its PID file lacked a newline. The apps run included the fix and measured the input method during Pinyin composition. After comparing the desktop keyboard with a prior capture, we accepted one additional exact hash. The difference was at most two gray levels at 901 dark key-edge pixels.
+
+| Operation | All eight cores | Home main | Xvfb main | xbridge main | Home queued |
+|---|---:|---:|---:|---:|---:|
+| Home pan before opening apps, 3.202 s | 7.41% | 21.24% | 11.93% | 12.96% | 3.07 ms |
+| Home pan with three apps open, 3.202 s | 15.00% | 71.25% | 20.09% | 15.26% | 8.82 ms |
+| Four-card switcher, first 1.004 s | 14.25% | 71.98% | 17.42% | 8.61% | 2.98 ms |
+
+Thread percentages use one core as 100%. Home used the most CPU on the second pan. Its queue time was 0.28% of that window. The bridge wrote 59.38 changed frames/s with a 20 ms P95 interval. These single observations at different times after boot do not establish a CPU ceiling or identify which calls cost Home the most time.

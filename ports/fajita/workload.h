@@ -4,6 +4,41 @@
 
 static const char *workload;
 static long workload_tick;
+#ifdef WITH_THREADS
+#include "thread_counters.h"
+static enum role workload_target;
+
+/* Measure only leaders here. PID 1 samples workers independently so a
+ * timed drag never has to enumerate task directories between frames. */
+static void workload_threads(long now) {
+    char buf[96];
+    int known[5] = {0};
+    if (get("/run/thread-pids", buf, sizeof buf) ||
+        sscanf(buf, "%d %d %d %d %d", known, known+1, known+2, known+3, known+4) != 5 ||
+        known[TH_BRIDGE] != getpid())
+        return;
+    int count = 0;
+    for (int i = 0; i < THREAD_ROLES; ++i) {
+        if ((i == TH_PLAYER && workload_target != MUSIC_APP && strcmp(workload, "menu_playing")) ||
+            (i == TH_IME && strcmp(workload, "candidates")) ||
+            (i >= TH_FIRST_APP && strcmp(name_of[workload_target], strrchr(thread_exe[i], '/')+1)))
+            continue;
+        int pid = thread_pid(i, known);
+        int dir = thread_open(pid);
+        if (dir < 0)
+            continue;
+        struct thread_stat s = {0}, group = {0};
+        if (thread_read(dir, pid, &s) && thread_stat_read(dir, &group) && s.born == group.born) {
+            printf("TASK %ld %d %d %ld %ld %ld %ld %ld\n",
+                   now, i, pid, s.born, group.cpu, s.run, s.queue, s.slices);
+            ++count;
+        }
+        close(dir);
+    }
+    printf("STAGES %ld %d %ld %ld %ld %ld %ld\n", now, count, x_read_us, gpu_wait_us,
+           totals.scale_us, totals.write_us, frame_us()-now);
+}
+#endif
 
 static void workload_sample(const char *point) {
     long now = frame_us();
@@ -26,6 +61,9 @@ static void workload_sample(const char *point) {
     }
     if ((size_t)n < sizeof line - 1)
         printf("%s\n", line);
+#ifdef WITH_THREADS
+    workload_threads(now);
+#endif
 }
 
 static void workload_begin(const char *label, int glide) {
@@ -60,6 +98,10 @@ static void workload_action(const struct test_step *op) {
 #endif
     };
     for (unsigned i = 0; i < sizeof selected / sizeof selected[0]; ++i)
-        if (op->when == selected[i].when)
+        if (op->when == selected[i].when) {
+#ifdef WITH_THREADS
+            workload_target = op->action == LAUNCH ? (enum role)op->dx : front;
+#endif
             workload_begin(selected[i].shot, op->action == GLIDE);
+        }
 }

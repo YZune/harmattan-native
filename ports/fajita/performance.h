@@ -2,6 +2,14 @@
  * app arguments, names, mappings or input. All times use the device clock. */
 #include <stdint.h>
 #include "performance_counters.h"
+#ifdef WITH_THREADS
+#include "thread_samples.h"
+#define PERF_VERSION "2"
+#define PERF_SIZE 4096
+#else
+#define PERF_VERSION "1"
+#define PERF_SIZE 1024
+#endif
 
 static long perf_frequency(const char *path) {
     char value[32];
@@ -31,8 +39,8 @@ static void performance_poll(int port_fd, int home, int xserver, int display, in
     next = now + 1000;
     struct perf_core cores[8];
     perf_ticks(cores);
-    char row[1024], path[128];
-    int n = snprintf(row, sizeof row, "---PERF v1 " RUN_ID " %ld %u %ld",
+    char row[PERF_SIZE], path[128];
+    int n = snprintf(row, sizeof row, "---PERF v" PERF_VERSION " " RUN_ID " %ld %u %ld",
                      performance_utc, ++perf_count, now);
     for (int i = 0; i < 8; ++i) {
         if (n < 0 || (size_t)n >= sizeof row)
@@ -68,6 +76,18 @@ static void performance_poll(int port_fd, int home, int xserver, int display, in
     if (tail < 0 || (size_t)(n + tail) >= sizeof row)
         return;
     n += tail;
+#ifdef WITH_THREADS
+    /* Put the elapsed cost of the entire poll after the thread data. */
+    --n;
+    int extra = thread_samples(row+n, sizeof row-n-32, (int[]){home, xserver, display, ui, renderer});
+    if (extra < 0)
+        return;
+    n += extra;
+    int suffix = snprintf(row+n, sizeof row-n, " %ld\n", ms()-now);
+    if (suffix <= 0 || (size_t)(n + suffix) >= sizeof row)
+        return;
+    n += suffix;
+#endif
     /* CRC32 covers every attempted sample including its newline. Keep rows
      * outside the cumulative status buffer. A short nonblocking write must
      * never delay power checks, input or return. The host detects any loss. */
@@ -81,5 +101,5 @@ static void performance_poll(int port_fd, int home, int xserver, int display, in
 }
 
 static void performance_end(void) {
-    say("PERFORMANCE v=1 samples=%u crc32=%08x\n", perf_count, (unsigned)~perf_crc);
+    say("PERFORMANCE v=" PERF_VERSION " samples=%u crc32=%08x\n", perf_count, (unsigned)~perf_crc);
 }

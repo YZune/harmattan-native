@@ -43,11 +43,13 @@ REGIONS = {
     'article': ((0, 38, 450, 492), 'd31ec57672cc008a876f5c5ba4b0dd031d19467ef3d219229c5abca7a46792c0'),
 }
 MENU = ('menu', 'louder', 'silent', 'ring', 'quiet', 'darker', 'restored')
-# These two captures differ by at most two gray levels along the key edges.
 # Match the entire letter area exactly, independently of the form header.
+# The third reviewed rendering differs from the first at 901 dark edge
+# pixels (levels 0–77, maximum delta 2). The letter shapes are unchanged.
 LETTER_KEYS = {
     '2ac4b22780c93c34bc9d51a82f2cae0723eddba290e40dba84d54e8b01edadd9',
     'd86f67b5a63c768d6d9b8c2dc9ce8e9a43bdace16dfb5f9931dc7541c5d2a20f',
+    '712364eb73306e0418b7b7115a767e3181454cc341035dd17b4ffd26d09eaaaf',
 }
 
 

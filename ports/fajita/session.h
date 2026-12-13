@@ -377,9 +377,17 @@ static void check_view(void) {
     if (!gallery_index && !access("/run/loaded", R_OK))
         gallery_index = launch("/tmp/media-index.log", (char *[]){"/usr/bin/tracker-sparql",
                                "--update", "--file", "/etc/media.rq", 0});
-    if (!renderer && !access("/run/loaded", R_OK))
+    if (!renderer && !access("/run/loaded", R_OK)) {
         renderer = launch("/dev/null", (char *[]){"/usr/bin/qmafw-dbus-wrapper",
                           "/usr/lib/qmafw-plugin/libqmafw-gst-renderer-plugin.so", 0});
+#if defined(WITH_THREADS) && defined(WITH_WORKLOAD)
+        int ids = open("/run/thread-pids", O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+        if (ids >= 0) {
+            dprintf(ids, "%d %d %d %d %d\n", cpid, xpid, bridge, system_ui, renderer);
+            close(ids);
+        }
+#endif
+    }
     child_status(&renderer, "media-service");
     if (child_status(&gallery_index, "gallery-index")) {
         int fd = open("/run/index-ready", O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0444);

@@ -10,6 +10,7 @@ import subprocess
 import tempfile
 import performance
 import workload
+import thread_metrics
 import retail_ui
 
 from image import PAGE, check_dtb, require, sha, verified_tree
@@ -865,9 +866,9 @@ def check_expired_timeline(session, text):
     return len(times)
 
 
-def check_panel(meta, session, *, samples=None):
+def check_panel(meta, session, *, samples=None, threads=None):
     """Validate the driver's sequence. Visibility still needs a person looking at the panel."""
-    return _panel(meta, session, expired_scan=False, samples=samples)
+    return _panel(meta, session, expired_scan=False, samples=samples, threads=threads)
 
 
 def check_expired_scan(meta, session):
@@ -879,7 +880,7 @@ def check_expired_scan(meta, session):
             'invalid expired scan report')
 
 
-def _panel(meta, session, *, expired_scan, samples=None):
+def _panel(meta, session, *, expired_scan, samples=None, threads=None):
     ams = meta.get('ams641rw', False)
     require(meta['mode'] in ('panel', 'ui-check') and type(ams) is bool and
             meta.get('display_cycle') is (not ams) and (not ams or meta.get('panel_state') is True)
@@ -948,7 +949,12 @@ def _panel(meta, session, *, expired_scan, samples=None):
         result['performance'] = stream.summary()
         if samples is not None:
             samples.extend(stream.rows)
+        if threads is not None and stream.threads:
+            threads.extend(stream.threads.rows)
     windows = workload.checked(meta, text, updates)
+    actions = thread_metrics.action_counters(meta, text, windows)
+    if actions:
+        result['performance']['action_threads'] = actions
     if windows:
         result['performance']['workloads'] = windows
     if retail_ui.mode(meta):
@@ -1280,8 +1286,8 @@ def main():
     if args.performance_out and not (meta.get('performance') and args.capture and args.require_hardware):
         ap.error('--performance-out needs a monitored build, --capture and --require-hardware')
     if args.capture and meta['mode'] in ('panel', 'ui-check'):
-        rows = []
-        result = check_panel(meta, args.capture, samples=rows)
+        rows, threads = [], []
+        result = check_panel(meta, args.capture, samples=rows, threads=threads)
         if meta.get('hardware') or 'crash_review_utc' in meta:
             result['paired_return'] = check_paired_return(meta, args.build, args.capture)
         print(json.dumps(result, indent=2))
@@ -1290,7 +1296,7 @@ def main():
             hardware.require_active(result['hardware'], connected=args.require_connection,
                                     radio_idle=args.require_radio_idle)
             if args.performance_out:
-                performance.export(args.performance_out, rows, result['performance'], meta)
+                performance.export(args.performance_out, rows, result['performance'], meta, threads=threads)
             if 'retail_ui' in result:
                 print('Offline hardware counters verified. Physical gestures, key presses and sound need separate checks.')
             else:

@@ -78,7 +78,7 @@ class RadioJournal:
 
 class Capture:
     def __init__(self, run_id, out, panel=False, expected_utc=None, progress=None, journal=None,
-                 performance_log=None, seconds=None):
+                 performance_log=None, seconds=None, threads=False):
         require(re.fullmatch('HT6[0-9A-F]{10}', run_id), 'bad report ID')
         self.out = out
         self.panel = panel
@@ -88,7 +88,7 @@ class Capture:
         self.performance_log = performance_log
         if performance_log is not None:
             require(expected_utc is not None and seconds is not None, 'unpaired performance capture')
-            self.samples = performance.Samples(run_id, expected_utc, seconds)
+            self.samples = performance.Samples(run_id, expected_utc, seconds, threads=threads, retain=False)
         self.head = ('HARMATTAN-RAM '+run_id+'\n').encode()
         self.begin = ('---BEGIN '+run_id+'---\n').encode()
         self.end = ('---END '+run_id+'---\n').encode()
@@ -117,6 +117,9 @@ class Capture:
                 self.performance_log.flush()
                 if len(self.samples.rows) == 2 or len(self.samples.rows) % 5 == 0:
                     message = 'PERF '+performance.describe(row)
+                    top = self.samples.peak
+                    if top:
+                        message += f"  ·  top {top['role']}/{top['tid']} {top['thread_cpu_pct']}% of one CPU"
                     if self.progress:
                         self.progress(message)
                     else:
@@ -281,7 +284,7 @@ def listen(manifest, out, timeout=160, *, expected_utc=None, progress=None, wire
         perf = files.enter_context((out/'performance.txt').open('xb')) if manifest.get('performance') else None
         reader = Capture(manifest['run_id'], out, panel=manifest.get('mode') == 'panel',
                          expected_utc=expected_utc, progress=progress, performance_log=perf,
-                         seconds=(manifest.get('hardware') or {}).get('seconds'))
+                         seconds=(manifest.get('hardware') or {}).get('seconds'), threads=manifest.get('threads'))
         if wire is not None and expected_utc is not None and (
                 manifest['hardware'].get('modem_check') or manifest['hardware'].get('wifi_driver_only') or
                 manifest['hardware'].get('scan_recheck') or manifest['hardware'].get('wifi_connection_only')):

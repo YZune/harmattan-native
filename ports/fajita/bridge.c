@@ -219,8 +219,11 @@ static void scale_cpu(const XImage *im) {
 }
 
 #ifdef WITH_HARDWARE
-#include "adreno.h"
 #include "frame_time.h"
+#if defined(WITH_THREADS) && defined(WITH_WORKLOAD)
+static long gpu_wait_us, x_read_us;
+#endif
+#include "adreno.h"
 static unsigned char previous[WIDTH * HEIGHT * 4];
 static const unsigned char *unverified;
 #endif
@@ -315,6 +318,9 @@ static int render_frame(const char *refresh, int snapshot) {
 #ifdef WITH_HARDWARE
     long source = frame_us();
     XImage *im = desktop_image();
+#if defined(WITH_THREADS) && defined(WITH_WORKLOAD)
+    x_read_us += frame_us() - source;
+#endif
 #else
     XImage *im = XGetImage(d, root, 0, 0, WIDTH, HEIGHT, AllPlanes, ZPixmap);
 #endif

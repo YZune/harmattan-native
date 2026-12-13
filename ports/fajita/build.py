@@ -149,7 +149,8 @@ def create(args):
     connection_only = getattr(args, 'wifi_connection_check', False)
     wireless = args.wifi or scan_only or driver_only or connection_only
     retail_mode = getattr(args, 'retail_ui', False)
-    performance = getattr(args, 'performance', False)
+    threads = getattr(args, 'threads', False)
+    performance = getattr(args, 'performance', False) or threads
     require(not performance or retail_mode, '--performance requires the paired offline --retail-ui desktop')
     desktop_check = getattr(args, 'desktop_check', False)
     apps_check = getattr(args, 'apps_check', False)
@@ -211,6 +212,8 @@ def create(args):
         flags.append('-DWITH_RETAIL_UI=1')
     if performance:
         flags.append('-DWITH_PERFORMANCE=1')
+        if threads:
+            flags.append('-DWITH_THREADS=1')
         if desktop_check or apps_check:
             flags.append('-DWITH_WORKLOAD=1')
     if ui_check:
@@ -414,6 +417,8 @@ def create(args):
         report['apps_check'] = True
     if performance:
         report['performance'] = True
+        if threads:
+            report['threads'] = True
         if desktop_check or apps_check:
             report['workload'] = True
     if review is not None:
@@ -438,6 +443,8 @@ def main():
                         help='add the original Settings, lock, status menu and offline desktop applications')
     parser.add_argument('--performance', action='store_true',
                         help='stream numeric CPU, display GPU, memory and battery samples on the offline desktop')
+    parser.add_argument('--threads', action='store_true',
+                        help='include process and thread CPU and scheduling counters (implies --performance)')
     replay = parser.add_mutually_exclusive_group()
     replay.add_argument('--ui-check', action='store_true',
                         help='separate paired synthetic Settings and lock check with private screenshots')

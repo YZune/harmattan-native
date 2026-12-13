@@ -168,6 +168,9 @@ static void monitor_panel(long start) {
 #endif
 #ifdef WITH_WORKLOAD
                 !strncmp(buf, "WORKLOAD ", 9) ||
+#ifdef WITH_THREADS
+                !strncmp(buf, "TASK ", 5) || !strncmp(buf, "STAGES ", 7) ||
+#endif
 #endif
 #ifdef WITH_HARDWARE
                 !strncmp(buf, "GPU ", 4) || !strncmp(buf, "LIGHT ", 6) ||

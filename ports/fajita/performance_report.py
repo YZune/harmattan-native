@@ -2,8 +2,21 @@
 import json
 
 
-def render(rows, summary, *, chinese, replay):
-    payload = json.dumps([rows, summary, bool(chinese), bool(replay)], separators=(',', ':'), allow_nan=False)
+def render(rows, summary, *, chinese, replay, threads=None):
+    # Sparse intervals keyed by the verified thread lifetimes. Do not
+    # connect across gaps or repeat a process total for each worker.
+    history = []
+    if threads:
+        tasks = summary['threads']['tasks']
+        indices = {r['uptime_ms']: i for i, r in enumerate(rows)}
+        series = {(r['role'], r['pid'], r['tid'], r['born_us']): [] for r in tasks}
+        for r in threads:
+            index = indices[(r['start_us']+r['span_us'])//1000]
+            series[r['role'], r['pid'], r['tid'], r['born_us']].append(
+                (index, r['thread_cpu_pct'], r['process_cpu_pct'], r['queue_ms']))
+        history = list(series.values())
+    payload = json.dumps([rows, summary, bool(chinese), bool(replay), history],
+                         separators=(',', ':'), allow_nan=False)
     return PAGE.replace('@@data@@', payload.replace('<', r'\u003c'))
 
 
@@ -32,7 +45,14 @@ select{padding:5px 9px;border-radius:6px;background:white;border:1px solid #b1c7
 table{width:100%;margin:16px 0;border-collapse:collapse;text-align:right;font-size:14px}
 td,th{border-bottom:1px solid #d8e2e4;padding:6px 10px}th{color:#48646b;font-size:13px;font-weight:500}
 td:first-child,th:first-child{text-align:left}
-#actions{margin-top:16px}
+#actions,#threads{margin-top:16px}
+#threads select,nav select{max-width:100%}
+#threads p{font-size:13px}
+#threads div{overflow-x:auto}
+#threads td{white-space:nowrap}
+#threads table{margin:9px 0}
+#threads small{display:block;height:4px;border-radius:2px;background:#e8eff1;margin-top:5px;min-width:52px}
+#threads i{display:block;background:#08766e;height:100%;border-radius:2px}
 #actions button{background:#e6f4f0;color:#00675e;border:1px solid #b3dad2;border-radius:6px;
 font:inherit;font-size:13px;padding:5px 10px;cursor:pointer}
 #actions p{font-size:13px}
@@ -49,6 +69,8 @@ td,th{font-size:12px;padding:6px 3px}#summary b{font-size:20px}output{min-width:
 <body><main>
 <header><strong>HARMATTAN &nbsp; / &nbsp; ONEPLUS 6T</strong><span id="session"></span></header>
 <h1></h1><div id="summary"></div>
+<section hidden id="threads"><header><h2></h2></header>
+<p id="stage"></p><div><table></table></div><p id="scope"></p></section>
 <section hidden id="actions"><header><h2></h2><button aria-pressed="false"></button></header>
 <p></p><table></table></section>
 <table id="screens"></table>
@@ -57,7 +79,7 @@ td,th{font-size:12px;padding:6px 3px}#summary b{font-size:20px}output{min-width:
 <footer><p id="note"></p><p id="about"></p><a href="samples.csv">CSV</a><a href="summary.json">JSON</a></footer>
 </main>
 <script>
-const [rows,stats,zh,replay]=@@data@@;
+const [rows,stats,zh,replay,historyRows]=@@data@@;
 const t=(en,cn)=>zh?cn:en, $=s=>document.querySelector(s);
 const num=v=>v==null?'—':v.toLocaleString(zh?'zh-CN':'en-US',
   {maximumFractionDigits:Math.abs(v)<.01?6:Math.abs(v)<1?3:2});
@@ -78,7 +100,7 @@ for (const [label,k,unit,stat] of [
  b.textContent=num(v)+(v==null?'':' '+unit);
  box.append(b);$('#summary').append(box);
 }
-const slider=$('input'), picker=$('select'), colors=['#00776e','#4d61bf','#ba5c1f','#a5427f'];
+const slider=$('input'), picker=$('nav select'), colors=['#00776e','#4d61bf','#ba5c1f','#a5427f'];
 slider.max=rows.length-1;
 slider.setAttribute('aria-label',t('Time','时间'));
 picker.setAttribute('aria-label',t('CPU core','CPU 核心'));
@@ -99,16 +121,75 @@ for(const [i,name] of ['unlocked','locked','dim_clock'].entries()){
     tr.insertCell().textContent=label;
 }
 table.hidden=!body.rows.length;
-if(stats.workloads){
- const panel=$('#actions'), button=$('#actions button'), table=$('#actions table');
- const labels={
+const labels={
   unlocked:'锁屏拖动',early:'桌面横滑 · 启动应用前',after_pan:'桌面横滑 · 三个后台应用',
   contacts:'打开通讯录',contact_resume:'恢复通讯录',grid:'打开图库',picture:'打开照片',
   next:'图库横滑翻页',guide:'打开指南',scrolled:'指南滚动',switcher:'进入任务切换器',
   switch_to_contacts:'切回通讯录',zero:'打开计算器',clock:'打开时钟',notes:'快速启动备忘',
   candidates:'输入拼音',calendar:'打开日历',fast_resume:'恢复计算器',from_event:'事件页打开图库',
   music:'打开音乐',playing:'开始播放',advanced:'持续播放',paused:'暂停播放',menu_playing:'菜单恢复播放'
- };
+};
+const taskPicker=document.createElement('select');
+if(stats.threads){
+ const panel=$('#threads'), select=document.createElement('select'), table=$('#threads table'), threads=stats.threads;
+ $('#threads header').append(select);
+ if(historyRows.length){
+  taskPicker.setAttribute('aria-label',t('Chart thread','曲线显示的线程'));
+  threads.tasks.forEach((r,i)=>{
+   const name=r.role+' · '+(r.pid===r.tid?t('main ','主线程 '):'TID ')+r.tid;
+   taskPicker.add(new Option(name,i));
+   if(r.role==='home' && r.pid===r.tid)taskPicker.value=i;
+  });
+  $('nav').append(taskPicker);
+  taskPicker.onchange=charts;
+ }
+ panel.hidden=false;
+ $('#threads h2').textContent=t('CPU by thread','线程 CPU 与调度等待');
+ select.setAttribute('aria-label',t('Measurement window','统计区间'));
+ select.add(new Option(t('All threads · periodic samples','全部线程 · 逐秒统计'),-1));
+ const windows=stats.action_threads?stats.workloads:[];
+ windows.forEach((r,i)=>{
+  const part=r.point==='end'?t('full','全程'):t('initial','首段');
+  select.add(new Option(t(r.label,labels[r.label])+' · '+part,i));
+  if(['after_pan','early'].includes(r.label))select.value=i;
+ });
+ function drawThreads(){
+  const w=windows[Number(select.value)];
+  table.replaceChildren();
+  const head=table.createTHead().insertRow(), body=table.createTBody();
+  const fields=w?[t('Process','进程'),t('Process %','进程 %'),t('Main %','主线程 %'),t('Run','运行'),
+    t('Queued','排队'),t('Other','其余')]:[t('Role','角色'),'PID / TID',t('Time (s)','覆盖秒数'),
+    t('Mean %','平均 %'),t('Peak %','最高 %'),t('Queued','排队')];
+  for(const f of fields){const cell=document.createElement('th');cell.textContent=f;head.append(cell)}
+  const list=w?stats.action_threads.filter(r=>r.start_us===w.start_us && r.span_us===w.span_us):threads.tasks;
+  for(const r of list){
+   const tr=body.insertRow();
+   const columns=w?[r.role,num(r.process_cpu_pct),num(r.thread_cpu_pct),num(r.run_ms),num(r.queue_ms),num(r.other_ms)]:
+    [r.role+(r.pid===r.tid?t(' · main',' · 主') : ''),r.pid+' / '+r.tid,num(r.observed_ms/1000),
+      num(r.mean_pct),num(r.peak_pct),num(r.queue_ms)];
+   for(const v of columns)tr.insertCell().textContent=v;
+   const bar=document.createElement('small'),fill=document.createElement('i');
+   fill.style.width=(w?r.thread_cpu_pct:r.mean_pct)+'%';
+   bar.append(fill);tr.cells[w?2:3].append(bar);
+  }
+  $('#stage').textContent=w?[
+   num(w.span_us/1000)+' ms',t('X11 reads ','X11 取图 ')+num(w.x_read_us/1000)+' ms',
+   t('Fence waits ','GPU 栅栏等待 ')+num(w.gpu_wait_us/1000)+' ms',
+   t('Framebuffer writes ','帧缓冲写入 ')+num(w.write_us/1000)+' ms'
+  ].join(' · '):t('Intervals omitted after a counter anomaly ','计数异常跳过区间 ')+threads.invalid_intervals+
+    t(' · Samples at the thread limit or with incomplete enumeration ',' · 达到上限或枚举不全的样本 ')+threads.truncated_samples;
+  $('#scope').textContent=t(
+    'One CPU is 100%. A process includes its workers. Times are in ms. Queue time measures runnable delays. Other time includes sleep and input waits. Call durations overlap thread times.',
+    '一个核心为 100%。进程包含工作线程。运行、排队和其余时间以毫秒计。排队表示可运行但未获得 CPU，其余包含休眠、等待输入等。调用耗时与线程时间重叠。');
+ }
+ select.onchange=drawThreads;drawThreads();
+ for(const [file,caption] of [['threads',t('Threads CSV','逐线程 CSV')],['action_threads',t('Action threads CSV','分操作线程 CSV')]]){
+  if(file==='action_threads' && !windows.length)continue;
+  const link=document.createElement('a');link.href=file+'.csv';link.textContent=caption;$('footer').append(link);
+ }
+}
+if(stats.workloads){
+ const panel=$('#actions'), button=$('#actions button'), table=$('#actions table');
  panel.hidden=false;
  $('#actions h2').textContent=t('Replay actions','回放操作负载');
  button.textContent=t('First second','看首秒');
@@ -188,6 +269,17 @@ function inspect(){
 function charts(){
  $('#plots').replaceChildren();pointers=[];
  const core='cpu'+picker.value,name='CPU '+picker.value;
+ if(historyRows.length){
+  const n=Number(taskPicker.value), task=stats.threads.tasks[n];
+  for(const r of rows)r.thread=r.process=r.queue=null;
+  for(const [index,cpu,proc,q] of historyRows[n]){
+   const r=rows[index];r.thread=cpu;r.process=proc;r.queue=q;
+  }
+  const series={thread:t('Thread','线程')};
+  if(task.pid===task.tid)series.process=t('Process total','进程合计');
+  plot(taskPicker.selectedOptions[0].text,'%',series);
+  plot(t('Time queued for CPU','排队等待 CPU'),'ms',{queue:task.role+' / '+task.tid});
+ }
  plot(t('CPU load','处理器负载'),'%',{cpu_pct:t('Overall','全部核心'),[core+'_pct']:name});
  plot(t('GPU busy time','GPU 忙碌率'),'%',{bridge_gpu_pct:'xbridge'});
  plot(t('Reported clocks','驱动报告频率'),'MHz',{[core+'_mhz']:name,gpu_mhz:'Adreno 630'});
