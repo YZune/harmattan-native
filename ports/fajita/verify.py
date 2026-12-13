@@ -11,6 +11,7 @@ import tempfile
 import performance
 import workload
 import thread_metrics
+import frame_time
 import retail_ui
 import resident
 
@@ -64,20 +65,21 @@ GLYPHS = {
 }
 
 
-def check_scaler(bridge, module=None):
+def check_scaler(bridge, module=None, composition=None, card=None):
     """Match a separate compiler output against the executable, without loading either."""
     magic = b'\x03\x02\x23\x07'
     require(all(marker in bridge for marker in (
         b'/xl/lib/libvulkan_freedreno.so', b'GPU device=630 backend=turnip compare=exact',
         b'GPU completed=', b'GPU fallback step=', b'XDamageSubtract', magic)),
         'missing Adreno scaler or damage tracking')
-    if module is not None:
-        require(len(module) > 20 and not len(module) % 4 and module.startswith(magic) and
-                bridge.count(module) == 1, 'embedded compute shader differs from scale.comp')
+    for name, code in (('scale', module), ('compose', composition), ('card', card)):
+        if code is not None:
+            require(len(code) > 20 and not len(code) % 4 and code.startswith(magic) and
+                    bridge.count(code) == 1, 'embedded compute shader differs from '+name+'.comp')
 
 
-def compile_scaler():
-    source = Path(__file__).with_name('scale.comp')
+def compile_scaler(name='scale'):
+    source = Path(__file__).with_name(name+'.comp')
     with tempfile.TemporaryDirectory() as folder:
         binary = Path(folder)/'scale.spv'
         subprocess.run([os.environ.get('GLSLANG_VALIDATOR', 'glslangValidator'), '-V',
@@ -242,8 +244,15 @@ def check_build(folder, *, check_shader=False):
                 standalone=standalone, ui_check=ui_check)
     bridge = tree.resolve('bin/xbridge')
     require(not check_shader or extra, 'shader comparison needs a hardware build')
+    require(('frame_slots' not in meta or (extra and type(meta['frame_slots']) is int and
+            meta['frame_slots'] == 2)) and (b'GPU queue=all slots=2 ' in bridge) == ('frame_slots' in meta),
+            'unexpected display queue')
+    require(('gpu_layers' not in meta or (meta.get('frame_slots') and meta['gpu_layers'] is True)) and
+            (b'GPU layers=' in bridge) == ('gpu_layers' in meta), 'unexpected display compositor')
     if extra:
-        check_scaler(bridge, compile_scaler() if check_shader else None)
+        check_scaler(bridge, compile_scaler() if check_shader else None,
+                     compile_scaler('compose') if check_shader and meta.get('gpu_layers') else None,
+                     compile_scaler('card') if check_shader and meta.get('card_filter') else None)
     state_path = b'/sys/module/fajita_panel_state/parameters/status'
     require((b'/fajita_panel_state.ko' in init) == state and
             all((state_path in program) == state for program in (init, bridge)),
@@ -992,6 +1001,11 @@ def _panel(meta, session, *, expired_scan, samples=None, threads=None):
         else:
             require('UI_TEST ' not in text and 'UI_CHECK ' not in text, 'unexpected UI replay')
             result['retail_ui'] = retail_ui.check_locks(text)
+    cards = retail_ui.card_counts(meta, text)
+    if cards is not None:
+        result['retail_ui']['cards'] = cards
+        if stream:
+            result['performance']['cards'] = cards
     if 'crash_review_utc' in meta:
         result['crash_review'] = check_crash_review(text)
     import hardware
@@ -1020,6 +1034,25 @@ def _panel(meta, session, *, expired_scan, samples=None, threads=None):
             from receiver import hardware_ending
             require(hardware_ending(text.encode()) == 'completed', 'unfinished hardware session')
             result['hardware'] = hardware.observations(text, meta['hardware'], updates, expired_scan=expired_scan)
+            require(bool(meta.get('gpu_layers')) == bool(re.search(r'^GPU layers', text, re.M)),
+                    'unexpected layer evidence')
+            if meta.get('frame_slots'):
+                hw = result['hardware']
+                timing = hw.get('presentation', {})
+                require(timing, 'missing frame timing for queued presentation')
+                timing['queue'] = frame_time.queue_observations(text, timing, hw['turnip_frames'])
+                if meta.get('gpu_layers'):
+                    timing['composition'] = frame_time.composition(text, hw)
+                tests = re.findall(r'^GPU offscreen=(.*)$', text, re.M)
+                offscreen = meta.get('card_filter') and meta['mode'] == 'ui-check' and not hw['cpu_fallback']
+                require(tests == (['2 translate=1 blend=1 compare=exact'] if offscreen else []),
+                        'wrong offscreen comparison evidence')
+                if offscreen:
+                    timing['offscreen_verified'] = 2
+                if stream:
+                    result['performance']['presentation'] = timing
+            else:
+                require(not re.search(r'^GPU queue', text, re.M), 'unannounced display queue')
     else:
         require(not re.search(r'^(DCS |DISPLAY_DPU |module /fajita_panel_state\.ko )', text, re.M),
                 'unexpected panel probe')
@@ -1262,7 +1295,7 @@ def main():
     ap.add_argument('--performance-out', type=Path, metavar='NEW_DIR',
                     help='write offline HTML, CSV and JSON after paired hardware verification')
     ap.add_argument('--check-shader', action='store_true',
-                    help='recompile scale.comp with the same glslangValidator and compare embedded SPIR-V')
+                    help='recompile the display shaders with the same glslangValidator and compare embedded SPIR-V')
     ap.add_argument('--require-hardware', action='store_true',
                     help='require confirmed Turnip frames, PCM drain and a nonempty scan if Wi-Fi is included')
     ap.add_argument('--require-radio-idle', action='store_true',
@@ -1287,7 +1320,9 @@ def main():
     elif hardware.radio_hold(meta):
         print(hardware.RADIO_HOLD, 'Verifying local files only.', flush=True)
     if args.check_shader:
-        print('Verified embedded SPIR-V against scale.comp', flush=True)
+        print('Verified embedded SPIR-V against scale.comp'+
+              (', compose.comp, card.comp' if meta.get('card_filter') else
+               ' and compose.comp' if meta.get('gpu_layers') else ''), flush=True)
     print('Verified boot image', meta['mode'], meta['run_id'], meta['sha256'], flush=True)
     if args.rootfs:
         print('Verified original PR1.3 files', compare_retail(meta, args.rootfs), flush=True)
@@ -1313,6 +1348,12 @@ def main():
             require(not result['kernel_errors'], 'display errors in kernel report')
             hardware.require_active(result['hardware'], connected=args.require_connection,
                                     radio_idle=args.require_radio_idle)
+            if meta.get('card_filter') and meta['mode'] == 'ui-check':
+                cards = result['retail_ui']['cards']
+                timing = result['hardware']['presentation']
+                require(timing['composition']['frames'] and not cards.get('mismatch') and
+                        (not (meta.get('desktop_check') or meta.get('apps_check')) or cards.get('gpu')),
+                        'missing GPU window or card rendering, or card reference mismatch')
             if args.performance_out:
                 performance.export(args.performance_out, rows, result['performance'], meta, threads=threads)
             if 'retail_ui' in result:

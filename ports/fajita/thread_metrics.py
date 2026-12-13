@@ -105,10 +105,12 @@ def action_counters(meta, text, windows):
         require(not lines, 'unexpected thread markers')
         return []
     expected = {r['start_us'] for r in windows} | {r['start_us']+r['span_us'] for r in windows}
-    samples, tasks, previous, last = {}, {}, [0]*4, 0
+    asynchronous = meta.get('frame_slots') == 2
+    fields = STAGES + (('producer_block_us',) if asynchronous else ())
+    samples, tasks, previous, last = {}, {}, [0]*len(fields), 0
     for line in lines:
         parts = line.split(' ')
-        require(len(line) < 279 and len(parts) == (9 if parts[0] == 'TASK' else 8) and
+        require(len(line) < 279 and len(parts) == (9 if parts[0] == 'TASK' else 4 + len(fields)) and
                 all(re.fullmatch(r'-1|0|[1-9][0-9]{0,17}', v) for v in parts[1:]),
                 'malformed thread marker')
         now, *values = map(int, parts[1:])
@@ -121,12 +123,15 @@ def action_counters(meta, text, windows):
             tasks[key] = (now, counters)
         else:
             count, *stages, cost = values
-            read, wait, scale, write = (v-p for p, v in zip(previous, stages))
-            # The bridge performs these calls sequentially. Fence waits are
-            # inside the scaling interval, including across marker boundaries.
+            read, wait, scale, write, *block = (v-p for p, v in zip(previous, stages))
+            # In a two-slot build X reads and preparation run on the producer,
+            # while fence waits and writes run serially on the consumer.
+            span = now-last
+            bounded = (read+scale+write <= span if not asynchronous else
+                       block[0] >= 0 and read+scale-wait+block[0] <= span and wait+write <= span)
             require(count == len(tasks) and all(v[0] == now for v in tasks.values()) and
                     set(ROLES[:3]) <= {k[0] for k in tasks} and 0 <= cost < 1000000 and
-                    min(read, write) >= 0 and 0 <= wait <= scale and read+scale+write <= now-last,
+                    min(read, write) >= 0 and 0 <= wait <= scale and bounded,
                     'inconsistent thread or stage counters')
             samples[now] = ({k: v[1] for k, v in tasks.items()}, stages, cost)
             previous, tasks, last = stages, {}, now
@@ -137,7 +142,7 @@ def action_counters(meta, text, windows):
         end = start+w['span_us']
         before, s0, cost0 = samples[start]
         after, s1, cost1 = samples[end]
-        w.update(zip(STAGES, (b-a for a, b in zip(s0, s1))))
+        w.update(zip(fields, (b-a for a, b in zip(s0, s1))))
         w.update(begin_read_us=cost0, end_read_us=cost1)
         for key, counters in after.items():
             prev = before.get(key)

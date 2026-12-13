@@ -225,11 +225,20 @@ class SourceOnly(unittest.TestCase):
     def test_local_c(self):
         with tempfile.TemporaryDirectory() as tmp:
             for unit in ('touch','contacts','invoker','battery','heartbeat','display','recovery',
-                         'ams641rw', 'presentation', 'render_cores', 'diagnostic_log', 'session_exit'):
+                         'ams641rw', 'presentation', 'card_wire', 'render_cores', 'diagnostic_log', 'session_exit'):
                 exe = Path(tmp)/unit
                 subprocess.run(['cc','-std=c11','-O2','-Wall','-Wextra','-Werror',
                                 SRC/'tests'/(unit+'.c'),'-o',exe], check=True)
                 subprocess.run([exe], check=True, cwd=tmp)
+
+    def test_async_scanout(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            exe = Path(tmp)/'scanout'
+            subprocess.run(['cc', '-std=c11', '-O2', '-pthread', '-Wall', '-Wextra', '-Werror',
+                            SRC/'tests/scanout.c', '-o', exe], check=True)
+            for mode in ('ok', 'cpu', 'timeout', 'mismatch', 'probe', 'bad-probe', 'submit', 'write', 'read'):
+                with self.subTest(mode=mode):
+                    subprocess.run([exe, mode], check=True, cwd=tmp, stdout=subprocess.PIPE, timeout=10)
 
     def test_safe_input_lock(self):
         lock = json.loads((SRC/'inputs.json').read_bytes())

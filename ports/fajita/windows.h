@@ -36,6 +36,11 @@ static Atom active_atom, clients_atom, stack_atom, close_atom, protocols_atom, d
     state_atom;
 static enum role front;
 static int errors, returning, restored, shifted, dismissals;
+#ifdef WITH_HARDWARE
+static void drag_window(Window w, int x, int y);
+#else
+static void drag_window(Window w, int x, int y) { XMoveWindow(d, w, x, y); }
+#endif
 #ifdef WITH_RETAIL_UI
 static Atom net_state, fullscreen;
 static Window dcp_parent;
@@ -51,6 +56,7 @@ static int locking(void) { return 0; }
 #ifdef WITH_HARDWARE
 #include "damage.h"
 #include "surface.h"
+#include "layers.h"
 static int shape_event, empty_input;
 #endif
 
@@ -114,6 +120,10 @@ static int xerror(Display *display, XErrorEvent *e) {
 #ifdef WITH_HARDWARE
     if (surface_error(display, e))
         return 0;
+    if (display == layers.display) {
+        layers.failed = 1;
+        return 0;
+    }
 #else
     (void)display;
 #endif
@@ -499,7 +509,7 @@ static void settle_slide(long now, int interrupt) {
         remaining = 150;
     int target = settle.kind == HOME ? (settle.dir ? settle.dir * WIDTH : -HEIGHT) : 0;
     int offset = target + (shifted - target) * remaining * remaining / (150 * 150);
-    XMoveWindow(d, sliding, settle.dir ? offset : 0, settle.dir ? 0 : offset);
+    drag_window(sliding, settle.dir ? offset : 0, settle.dir ? 0 : offset);
     XFlush(d);
 }
 #endif
@@ -588,10 +598,10 @@ static void handle(struct action a, struct touch *t) {
                 sliding = win[front];
             if (t->dir) {
                 shifted = (a.x - t->x0) * WIDTH / W;
-                XMoveWindow(d, sliding, shifted, 0);
+                drag_window(sliding, shifted, 0);
             } else {
                 shifted = (a.y - t->y0) * HEIGHT / VIEW;
-                XMoveWindow(d, sliding, 0, shifted);
+                drag_window(sliding, 0, shifted);
             }
 #ifdef WITH_RETAIL_UI
             bar_drag(t, msec());

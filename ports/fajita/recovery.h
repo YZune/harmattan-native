@@ -5,6 +5,7 @@
 
 #ifdef WITH_HARDWARE
 #include "brightness.h"
+static int retire_frames(unsigned keep);
 #endif
 
 static int set_brightness(const char *level) {
@@ -108,6 +109,13 @@ static const char *refresh_display(struct recovery *r, int display, long now, lo
     int manual = volume_request(r, allow);
     const char *phase, *level;
     if (manual) {
+#ifdef WITH_HARDWARE
+        /* A manual pan must not race the worker writing this same fb. */
+        if (!retire_frames(0)) {
+            ++errors;
+            return NULL;
+        }
+#endif
         printf("WAKE_REQUEST n=%d age=%ld\n", ++r->requests, age);
         int rc = recommit_display(display);
         printf("DISPLAY_COMMIT status=%d age=%ld\n", rc, msec() - first);

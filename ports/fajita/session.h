@@ -41,6 +41,19 @@ static void render_affinity(void) {
 }
 
 static int screen_pair[2] = {-1, -1};
+static int card_pair[2] = {-1, -1};
+static void pass_card_socket(int end) {
+    if (end < 0)
+        return;
+    int fd = fcntl(end, F_DUPFD, 3);
+    if (fd < 0)
+        return;
+    char number[16];
+    snprintf(number, sizeof number, "%d", fd);
+    if (setenv("FAJITA_CARD_FD", number, 1))
+        close(fd);
+}
+
 static pid_t screen_service, gallery_index, store, cards, renderer;
 static int send_screen_key(void) {
     unsigned char event = SCREEN_KEY;
@@ -78,6 +91,13 @@ static pid_t launch(const char *name, char *const args[]) {
 #ifdef WITH_RETAIL_UI
         if (!strcmp(args[0], "/usr/bin/tracker-sparql") && !seed_pictures())
             _exit(124);
+        if (!strcmp(args[0], "/usr/bin/meegotouchhome")) {
+            if (getuid() != 1000 || setenv("LD_PRELOAD", "/usr/lib/libfajita-paint.so", 1))
+                _exit(125);
+            pass_card_socket(card_pair[0]);
+        } else if (!strcmp(args[0], "/bin/xbridge")) {
+            pass_card_socket(card_pair[1]);
+        }
         if (!strcmp(args[0], "/usr/bin/sysuid") &&
             (getuid() != 1000 || setenv("PULSE_DBUS_SERVER", VOLUME_ADDRESS, 1) ||
              setenv("LD_PRELOAD", "/usr/lib/libfajita-profile.so", 1)))
@@ -298,6 +318,9 @@ static void start_view(void) {
         return;
     say("Heartbeat pid=%d\n", heartbeat);
 #ifdef WITH_RETAIL_UI
+    /* Failed optional card transport leaves the original Qt path usable. */
+    if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC | SOCK_NONBLOCK, 0, card_pair))
+        card_pair[0] = card_pair[1] = -1;
     if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC | SOCK_NONBLOCK, 0, screen_pair))
         return;
     screen_service = launch("/tmp/lock-peer.log", (char *[]){"/bin/screen-service", 0});
@@ -338,6 +361,8 @@ static void start_view(void) {
 #endif
 #ifdef WITH_RETAIL_UI
     close(screen_pair[1]);
+    if (card_pair[1] >= 0)
+        close(card_pair[1]);
 #endif
     /* Both the keyboard and Home query the window manager when connecting. */
     for (int i = 0; i < 40 && access("/tmp/stacking-ready", F_OK); i++)
@@ -373,6 +398,8 @@ static void start_view(void) {
                              0});
     say("X pid=%d Home pid=%d bridge pid=%d\n", xpid, cpid, bridge);
 #ifdef WITH_RETAIL_UI
+    if (card_pair[0] >= 0)
+        close(card_pair[0]);
     render_affinity();
 #endif
 #ifdef TOUCH_CONTEXT
@@ -439,6 +466,7 @@ static void check_view(void) {
     }
     if (!checked && !access("/run/ui-inspect", F_OK)) {
         checked = 1;
+        process_report(cpid, "HomePaint", "libfajita-paint.so");
         process_report(system_ui, "ScreenLock", "libsysuid-screenlock-nokia.so");
         process_report(system_ui, "Profile", "libfajita-profile.so");
         process_report(screen_service, "ScreenService", "libgconf-2.so");

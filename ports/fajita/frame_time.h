@@ -2,11 +2,15 @@
  * Only the fixed, isolated replay reports a cadence. Idle time and screenshot
  * encoding make an average across an interactive session meaningless. */
 struct frame_totals {
-    long source_us, scale_us, write_us, check_us;
+    long source_us, scale_us, write_us, check_us, wait_us, block_us;
     long written;
     int checks;
+    long age_us;
+    unsigned live, overlap;
 };
 static struct frame_totals totals;
+static long last_write, max_age;
+static unsigned peak;
 
 static long frame_us(void) {
     struct timespec t;
@@ -22,6 +26,7 @@ static struct {
     int pulses;
     int count, slow;
     int histogram[101];
+    int age[101];
 } motion;
 
 /* Read the same command-mode encoder counter as the panel report.
@@ -46,9 +51,13 @@ static void begin_motion(const char *name) {
     motion.when = frame_us();
 }
 
-static void sample_motion(long now) {
+static void sample_motion(long now, long age) {
     if (!motion.name)
         return;
+    if (age) {
+        long ms = (age + 999) / 1000;
+        ++motion.age[ms < 100 ? ms : 100];
+    }
     if (!motion.count++)
         motion.first = now;
     else {
@@ -76,11 +85,23 @@ static void end_motion(void) {
            motion.name, motion.count, motion.last - motion.first, p95, motion.slow,
            totals.source_us - motion.start.source_us, totals.scale_us - motion.start.scale_us,
            totals.write_us - motion.start.write_us, totals.check_us - motion.start.check_us);
+    n = 0;
+    for (p95 = 0; p95 <= 100; ++p95) {
+        n += motion.age[p95];
+        if (100u * n >= 95u * (totals.live - motion.start.live))
+            break;
+    }
+    printf("GPU queue=%s live=%u overlap=%u age_us=%ld p95_ms=%d wait_us=%ld block_us=%ld\n",
+           motion.name, totals.live - motion.start.live, totals.overlap - motion.start.overlap,
+           totals.age_us - motion.start.age_us, p95, totals.wait_us - motion.start.wait_us,
+           totals.block_us - motion.start.block_us);
     motion.name = NULL;
 }
 #endif
 
 static void report_times(void) {
+    printf("GPU queue=all slots=2 peak=%u live=%u overlap=%u age_us=%ld max_us=%ld wait_us=%ld block_us=%ld\n",
+           peak, totals.live, totals.overlap, totals.age_us, max_age, totals.wait_us, totals.block_us);
     printf("GPU source_us=%ld scale_us=%ld write_us=%ld check_us=%ld checks=%d written=%ld\n",
            totals.source_us, totals.scale_us, totals.write_us, totals.check_us,
            totals.checks, totals.written);

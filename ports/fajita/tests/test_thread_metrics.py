@@ -144,6 +144,17 @@ class ThreadMetrics(unittest.TestCase):
                 tm.action_counters(meta, data, windows)
         with self.assertRaises(ValueError):
             tm.action_counters({}, text, windows)
+        # Two parallel lanes can consume more than one second in a one
+        # second sample. Each lane must still fit in that interval.
+        queued = text.replace(' 1200\n', ' 0 1200\n').replace(
+            '180000 180000 180100 180000 0', '500000 500000 600100 500000 300000')
+        meta['frame_slots'] = 2
+        tm.action_counters(meta, queued, windows)
+        self.assertEqual(windows[0]['producer_block_us'], 300000)
+        for data in (text, queued.replace('300000 1200', '400001 1200'),
+                     queued.replace('600100 500000', '600100 500001')):
+            with self.assertRaises(ValueError):
+                tm.action_counters(meta, data, windows)
 
     def test_thread_mode_is_explicit(self):
         with self.assertRaises(ValueError):

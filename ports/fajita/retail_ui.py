@@ -173,6 +173,29 @@ def verify(tree, meta):
                 for marker in (f'---PERF v{version} '.encode(), f'PERFORMANCE v={version} samples='.encode())) and
             (b'schedstat' in init) == ('threads' in meta), 'performance monitor mismatch')
     bridge = tree.resolve('bin/xbridge')
+    cache = 'card_cache' in meta
+    paint = 'usr/lib/libfajita-paint.so'
+    require((not cache or (enabled and meta['card_cache'] is True)) and
+            (paint in tree.rows) == cache and (('/'+paint).encode() in init) == cache,
+            'unexpected Home painting adapter')
+    filtering = 'card_filter' in meta
+    worker = 'card_worker' in meta
+    require(not worker or (filtering and meta['card_worker'] is True), 'unexpected preview worker')
+    require((not filtering or (cache and meta.get('gpu_layers') and meta['card_filter'] is True)) and
+            (b'GPU cards=' in bridge) == filtering and
+            (b'GPU offscreen=2' in bridge) == (filtering and meta['mode'] == 'ui-check'),
+            'unexpected card filter or offscreen test')
+    if cache:
+        module = tree.resolve(paint)
+        require((b'QThreadPool' in module) == worker and
+                (b'checked=%lu unavailable=%lu native=%lu' in bridge) == (worker and meta['mode'] == 'ui-check'),
+                'unexpected background card checks')
+        require(all((b'FAJITA_CARD_FD' in program) == filtering for program in (module, init, bridge)),
+                'incomplete private card channel')
+        require(all(marker in module for marker in (b'XDamageCreate', b'XDamageSubtract',
+                b'_ZN8QPainter8fillPathERK12QPainterPathRK6QBrush', b'_ZN7QPixmap13fromX11PixmapEmNS_9ShareModeE'))
+                and all((b'_FAJITA_CARD_COUNTS' in program) == (meta['mode'] == 'ui-check')
+                        for program in (module, bridge)), 'incomplete Home image cache')
     require((b'STAGES %ld' in bridge) == ('threads' in meta and 'workload' in meta),
             'thread replay monitor mismatch')
     require((b'WORKLOAD %s %s ' in bridge) == ('workload' in meta), 'workload monitor mismatch')
@@ -270,6 +293,59 @@ def client_owners(text, roles):
     require(len({(roles[role][0], pid) for role, pid in owners.items()}) == len(programs) ==
             len(set(owners.values())), 'wrong process for a UI module')
     return list(owners)
+
+
+def card_counts(meta, text):
+    """The ARM32 Home cache is independent of xbridge GPU counters."""
+    lines = re.findall(r'^CARDS (.*)$', text, re.M)
+    filters = re.findall(r'^GPU cards=(.*)$', text, re.M)
+    filtered = meta.get('card_filter')
+    server = {}
+    if filtered:
+        row = len(filters) == 1 and re.fullmatch(r'(\d+) declined=(\d+)', filters[0])
+        require(row, 'missing or malformed card renderer counters')
+        server = dict(delivered=int(row[1]), declined=int(row[2]))
+    else:
+        require(not filters, 'unexpected GPU card renderer')
+    if not meta.get('card_cache') or meta.get('mode') != 'ui-check':
+        require(not lines and not re.search(r'^(PROCESS|OWNER) HomePaint ', text, re.M),
+                'unexpected card metrics')
+        return server or None
+    client_owners(text, {'HomePaint': ('usr/bin/meegotouchhome', 'libfajita-paint.so')})
+    expected = meta.get('desktop_check') or meta.get('apps_check')
+    if not lines and not expected:
+        return dict(cached=0, filtered=0, invalidated=0, **server)
+    worker = meta.get('card_worker')
+    suffix = r' gpu=(\d+) missed=(\d+) mismatch=(\d+)' if filtered else ''
+    if worker:
+        suffix += r' shared=(\d+) checked=(\d+) unavailable=(\d+) native=(\d+)'
+    elif filtered:
+        suffix += r'(?: shared=(\d+))?'
+    row = len(lines) == 1 and re.fullmatch(r'cached=(\d+) filtered=(\d+) invalidated=(\d+)'+suffix, lines[0])
+    require(row, 'missing or malformed Home card counters')
+    hits, builds, changes, *extra = map(int, row.groups('0'))
+    if filtered:
+        gpu, missed, mismatch, shared, *checks = extra
+        verified = 0
+        if worker:
+            verified, unavailable, native = checks
+            # Validation replies are never rendered. A failed or pending
+            # check leaves the original Qt brush in use.
+            require(verified + unavailable + mismatch <= 4 and verified + mismatch <= native and
+                    verified + mismatch <= shared and (not gpu or verified),
+                    'inconsistent background card checks')
+            server.update(checked=verified, unavailable=unavailable, native=native)
+        if row[7] is not None:
+            require(shared <= builds + verified + (mismatch if worker else 0), 'unexpected shared preview count')
+            server['shared_inputs'] = shared
+        require(gpu + verified + mismatch <= server['delivered'] and
+                gpu + missed + (0 if worker else mismatch) <= builds and
+                mismatch <= 4, 'inconsistent card renderer counters')
+        server.update(gpu=gpu, missed=missed, mismatch=mismatch)
+    require(all(n <= 0xffffffff for n in (hits, builds, changes, *extra)) and changes <= builds and
+            (builds or (not expected and not hits and server.get('native'))) and
+            (not expected or hits > 0), 'inconsistent Home card counters')
+    return dict(cached=hits, filtered=builds, invalidated=changes, **server)
 
 
 def check_clients(text):

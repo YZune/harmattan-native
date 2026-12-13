@@ -46,7 +46,7 @@ def main():
             options.append('-DKEYBOARD_STRESS=1')
         if args.lock_stress:
             options.append('-DLOCK_STRESS=1')
-        subprocess.run([cc, '-std=gnu11', '-Wall', '-Wextra', '-Werror', *options, src,
+        subprocess.run([cc, '-std=gnu11', '-pthread', '-Wall', '-Wextra', '-Werror', *options, src,
                         *shlex.split(pkgconfig), '-o', exe], check=True)
         auth = root/'auth'
         # FamilyWild and an empty display number cover exactly this random cookie

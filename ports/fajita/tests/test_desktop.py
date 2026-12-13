@@ -242,6 +242,16 @@ class Desktop(unittest.TestCase):
             with self.subTest(label=label), self.assertRaises(ValueError):
                 replay.check_render(label, bytes(480*854*3))
 
+    def test_switcher_checks_the_original_lower_row_sampling(self):
+        pixels = bytearray(480*854*3)
+        for top in (100, 500):
+            for y in range(top, top + 240):
+                start = (y*480+30)*3
+                pixels[start:start+540] = b'\xff'*540
+        pixels[(100*480+268)*3] = 1
+        with self.assertRaisesRegex(ValueError, 'lower-row Contacts preview'):
+            replay.check_render('switcher', bytes(pixels))
+
     def test_apps_replay_order_and_content(self):
         steps = (SRC/'apps_check.h').read_text()
         snaps = re.findall(r'SNAP\(\d+, (\w+)\)', steps)
@@ -318,6 +328,36 @@ class FrameTime(unittest.TestCase):
         self.assertEqual(timing['motion']['lock']['submissions_per_second'], 60)
         self.assertEqual(timing['motion']['lock']['encoder']['vsync'], 22)
         self.assertNotIn('encoder', timing['motion']['home'])
+
+    def test_completed_queue(self):
+        timing = frame_time.observations(self.report, 69, 65)
+        report = ('GPU queue=lock live=21 overlap=1 age_us=21000 p95_ms=2 wait_us=40 block_us=0\n'
+                  'GPU queue=home live=41 overlap=3 age_us=40000 p95_ms=1 wait_us=80 block_us=0\n'
+                  'GPU queue=all slots=2 peak=2 live=63 overlap=4 age_us=63000 max_us=2200 '
+                  'wait_us=1050 block_us=300\n')
+        stats = frame_time.queue_observations(report, timing, 65)
+        self.assertEqual(stats['all']['mean_us'], 1000)
+        for old, new in (('slots=2', 'slots=3'), ('overlap=3', 'overlap=42'), ('max_us=2200', 'max_us=999'),
+                         ('wait_us=40', 'wait_us=51'), ('p95_ms=2', 'p95_ms=0'), ('peak=2', 'peak=0'),
+                         ('live=21', 'live=22'), ('live=63', 'live=66'), ('age_us=63000', 'age_us=60000'),
+                         ('queue=home', 'queue=lock'), ('queue=all', 'missing')):
+            with self.subTest(change=old), self.assertRaises(ValueError):
+                frame_time.queue_observations(report.replace(old, new), timing, 65)
+
+    def test_layer_counts(self):
+        line = ('GPU layers=53 reused=47 captures=11 bypasses=2 fades=7 verified=7 samples=60 shm=9\n')
+        hw = dict(turnip_frames=116, x_reads=150, shared_reads=88, volume_overlay_frames=18, cpu_fallback=False)
+        result = frame_time.composition(line, hw)
+        self.assertEqual(result['root_reads'], 90)
+        self.assertEqual(result['shared_captures'], 9)
+        self.assertTrue(result['translated_checked'] and result['fade_checked'])
+        for a, b in (('layers=53', 'layers=62'), ('verified=7', 'verified=3'), ('fades=7', 'fades=19'),
+                     ('reused=47', 'reused=54'), ('captures=11', 'captures=1'), ('shm=9', 'shm=12'),
+                     ('samples=60', 'samples=63'), ('verified=7', 'verified=6'), ('GPU', 'skip')):
+            with self.subTest(change=a), self.assertRaises(ValueError):
+                frame_time.composition(line.replace(a, b), hw)
+        with self.assertRaises(ValueError):
+            frame_time.composition(line*2, hw)
 
     def test_reject_truncation_and_inconsistent_counters(self):
         for old, new in (('frames=21', 'frames=1'), ('frames=41', 'frames=62'),

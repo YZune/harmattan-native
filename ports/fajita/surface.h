@@ -5,12 +5,15 @@
 #include <sys/ipc.h>
 #include <sys/shm.h>
 
-static XShmSegmentInfo segment;
-static XImage *shared_surface;
-static int shm_opcode, shm_waiting, shm_failed, shared_frames;
+/* The optional thumbnail thread uses its own X connection and segment. */
+static _Thread_local XShmSegmentInfo segment;
+static _Thread_local XImage *shared_surface;
+static _Thread_local Display *shm_display;
+static _Thread_local int shm_opcode, shm_waiting, shm_failed, thumbnail_reader;
+static int shared_frames;
 
 static int surface_error(Display *display, XErrorEvent *event) {
-    if (shm_waiting && display == d && event->request_code == shm_opcode) {
+    if (thumbnail_reader || (shm_waiting && display == shm_display && event->request_code == shm_opcode)) {
         shm_failed = 1;
         return 1;
     }
@@ -21,8 +24,8 @@ static void detach_surface(void) {
     if (!shared_surface)
         return;
     shm_waiting = 1;
-    XShmDetach(d, &segment);
-    XSync(d, False);
+    XShmDetach(shm_display, &segment);
+    XSync(shm_display, False);
     shm_waiting = 0;
     shared_surface->data = NULL;
     XDestroyImage(shared_surface);
@@ -30,7 +33,8 @@ static void detach_surface(void) {
     shmdt(segment.shmaddr);
 }
 
-static int attach_surface(uid_t server) {
+static int attach_image(Display *d, uid_t server) {
+    shm_display = d;
     int first, error;
     if (!XQueryExtension(d, "MIT-SHM", &shm_opcode, &first, &error) || !XShmQueryExtension(d))
         return 0;
@@ -83,13 +87,21 @@ fail:
     return 0;
 }
 
+static int attach_surface(uid_t server) { return attach_image(d, server); }
+
+static int shared_image(Drawable object) {
+    if (!shared_surface)
+        return 0;
+    shm_waiting = 1;
+    shm_failed = 0;
+    int ok = XShmGetImage(shm_display, object, shared_surface, 0, 0, AllPlanes);
+    shm_waiting = 0;
+    return ok && !shm_failed;
+}
+
 static XImage *desktop_image(void) {
     if (shared_surface) {
-        shm_waiting = 1;
-        shm_failed = 0;
-        int ok = XShmGetImage(d, root, shared_surface, 0, 0, AllPlanes);
-        shm_waiting = 0;
-        if (ok && !shm_failed) {
+        if (shared_image(root)) {
             ++shared_frames;
             return shared_surface;
         }

@@ -79,7 +79,7 @@ static void standby_contact(struct action a, const struct touch *t, long now) {
 }
 
 static void lock_position(int position) {
-    XMoveWindow(d, guard.window, guard.vertical ? 0 : position, guard.vertical ? position : 0);
+    drag_window(guard.window, guard.vertical ? 0 : position, guard.vertical ? position : 0);
     XFlush(d);
 }
 
@@ -110,7 +110,8 @@ static int lock_settle(long now) {
         lock_position(guard.to + (guard.from - guard.to) * remaining * remaining / (150 * 150));
         return 1;
     }
-    lock_position(guard.to);
+    XMoveWindow(d, guard.window, guard.vertical ? 0 : guard.to, guard.vertical ? guard.to : 0);
+    XFlush(d);
     guard.easing = 0;
     sliding = None;
     shifted = 0;

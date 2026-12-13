@@ -1,0 +1,219 @@
+/* One FIFO writer. Xlib, event processing, submissions, counters and recovery
+ * belong to the producer. A fence alone does not free a slot: fb0 may still
+ * be reading from its mapping. No new frame is needed to flush a lone job. */
+#include <pthread.h>
+
+struct frame_job {
+    struct rows rows;
+    int check, level, partial, layers, faded;
+    long started, scaling, submitted;
+    long waited, writing, finished;
+    VkResult result;
+    int mismatch, written;
+    unsigned probe;
+};
+
+static unsigned layered_frames, faded_frames, verified, probing;
+
+static struct {
+    pthread_mutex_t mutex;
+    pthread_cond_t changed;
+    pthread_t writer;
+    unsigned produced, completed, retired;
+    int running, stop, failed;
+    struct frame_job jobs[FRAME_SLOTS];
+} output = {.mutex = PTHREAD_MUTEX_INITIALIZER, .changed = PTHREAD_COND_INITIALIZER};
+
+static void *write_frames(void *unused) {
+    (void)unused;
+    int failed = 0;
+    pthread_mutex_lock(&output.mutex);
+    for (;;) {
+        while (output.completed == output.produced && !output.stop)
+            pthread_cond_wait(&output.changed, &output.mutex);
+        if (output.completed == output.produced)
+            break;
+        unsigned index = output.completed % FRAME_SLOTS;
+        struct frame_job *job = &output.jobs[index];
+        struct gpu_slot *slot = &slots[index];
+        pthread_mutex_unlock(&output.mutex);
+
+        if (!failed) {
+            long start = frame_us();
+            job->result = gpu_finish(slot);
+            job->waited = frame_us() - start;
+            if (job->result == VK_SUCCESS) {
+                const unsigned char *pixels = slot->output.data;
+                job->mismatch = (job->check || job->probe) && !same_pixels(frame, pixels, stride * H);
+                job->writing = frame_us();
+                job->written = !job->mismatch && write_rows(pixels, job->rows);
+                job->finished = frame_us();
+            }
+            /* Never apply a later delta after a failed update. Quarantine
+             * both slots until process exit on any error, including timeout. */
+            failed = !job->written;
+        }
+        pthread_mutex_lock(&output.mutex);
+        ++output.completed;
+        pthread_cond_signal(&output.changed);
+    }
+    pthread_mutex_unlock(&output.mutex);
+    return NULL;
+}
+
+static void stop_writer(void) {
+    if (!output.running)
+        return;
+    pthread_mutex_lock(&output.mutex);
+    output.stop = 1;
+    pthread_cond_signal(&output.changed);
+    pthread_mutex_unlock(&output.mutex);
+    pthread_join(output.writer, NULL);
+    output.running = 0;
+}
+
+static void gpu_disable(int step, VkResult result) {
+    unlink("/run/turnip");
+    gpu_off = 1;
+    if (result != VK_SUCCESS)
+        printf("GPU fallback step=%d vk_result=%d\n", step, (int)result);
+    else
+        printf("GPU fallback step=%d\n", step);
+}
+
+static void completed_write(struct frame_job job) {
+    long time = job.finished;
+    long age = 0;
+    if (job.started && !job.check) {
+        age = time - job.started;
+        totals.age_us += age;
+        ++totals.live;
+        totals.overlap += job.started < last_write;
+        if (age > max_age)
+            max_age = age;
+    }
+    last_write = time;
+    totals.write_us += time - job.writing;
+    totals.written += (job.rows.end - job.rows.begin) * stride;
+    if (job.level >= 0)
+        ++level_frames;
+    ++updates;
+    if (updates == 1 || (updates % 50 == 0 && updates <= 1000))
+        printf("PRESENT updates=%d contacts=%d\n", updates, real_events);
+    unverified = 1;
+#ifdef UI_CHECK
+    sample_motion(time, age);
+#endif
+}
+
+static int cpu_write(struct rows rows, int check, int level) {
+    long start = frame_us();
+    scale_reference();
+    long writing = frame_us();
+    totals.scale_us += writing - start;
+    if (!write_rows(frame, rows))
+        return 0;
+    completed_write((struct frame_job){.rows = rows, .level = level,
+                                       .writing = writing, .finished = frame_us()});
+    return !check || readback(frame);
+}
+
+/* Reap ready work. Only sleep to make room, to check exact pixels or at a
+ * measurement/exit boundary. The newest CPU shadow survives a lost device. */
+static int retire_frames(unsigned keep) {
+    if (output.failed)
+        return 0;
+    while (output.retired != output.produced) {
+        pthread_mutex_lock(&output.mutex);
+        if (output.retired == output.completed) {
+            if (output.produced - output.retired <= keep) {
+                pthread_mutex_unlock(&output.mutex);
+                break;
+            }
+            long start = frame_us();
+            do {
+                pthread_cond_wait(&output.changed, &output.mutex);
+            } while (output.retired == output.completed);
+            totals.block_us += frame_us() - start;
+        }
+        struct frame_job job = output.jobs[output.retired++ % FRAME_SLOTS];
+        pthread_mutex_unlock(&output.mutex);
+        if (!job.written) {
+            stop_writer();
+            output.retired = output.produced;
+            if (job.result == VK_SUCCESS && !job.mismatch) {
+                output.failed = 1;
+                return 0;
+            }
+            gpu_disable(job.mismatch ? -1 : __LINE__, job.result);
+            output.failed = !cpu_write((struct rows){0, H}, 1, view.level);
+            return !output.failed;
+        }
+        if (!gpu_frames++) {
+            int fd = open("/run/turnip", O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, 0600);
+            if (fd >= 0)
+                close(fd);
+            printf("GPU device=630 backend=turnip compare=exact\n");
+        }
+        partial_frames += job.partial;
+        layered_frames += job.layers;
+        verified |= job.probe;
+        faded_frames += job.faded;
+        gpu_elapsed += job.writing - job.scaling;
+        totals.wait_us += job.waited;
+        totals.scale_us += job.submitted - job.scaling + job.waited;
+        completed_write(job);
+        if (job.check && !readback(frame)) {
+            output.failed = 1;
+            return 0;
+        }
+    }
+    return 1;
+}
+
+/* X11 has already read into an independent CPU shadow. Frame n+2 can
+ * therefore be sampled while the GPU computes n+1 and fb0 consumes n.
+ * Reserve a slot only now, and only when there is a change to submit. */
+static int show(struct rows rows, int check, long source) {
+    if (gpu_off || (!device && access("/run/loaded", R_OK)))
+        return cpu_write(rows, check, view.level);
+    check |= !gpu_frames;
+    /* Compare the first real use of each composition mode. Wait before
+     * reusing the single reference image, never after a live submission. */
+    unsigned mode = (view.pair ? 1u : 0u) | (view.level < 0 ? 0u : view.opacity == 255 ? 2u : 4u);
+    unsigned probe = mode & ~probing;
+    if (!retire_frames(check || probe ? 0 : FRAME_SLOTS - 1))
+        return 0;
+    if (gpu_off)
+        return 1; /* recovery already repainted the current shadow */
+    unsigned index = output.produced % FRAME_SLOTS;
+    long scaling = frame_us();
+    if (!output.running && (device || gpu_init())) {
+        gpu_step = -2;
+        output.running = !pthread_create(&output.writer, NULL, write_frames, NULL);
+    }
+    if (!output.running || !gpu_submit(&slots[index], previous, check || probe ? (struct rows){0, H} : rows, view)) {
+        if (!retire_frames(0))
+            return 0;
+        if (gpu_off)
+            return 1;
+        stop_writer();
+        gpu_disable(gpu_step, gpu_result);
+        return cpu_write((struct rows){0, H}, 1, view.level);
+    }
+    if (check || probe)
+        scale_reference();
+    probing |= probe;
+    struct frame_job job = {.rows = rows, .check = check, .probe = probe, .level = view.level,
+                            .layers = !!view.pair, .faded = view.level >= 0 && view.opacity < 255,
+                            .partial = slots[index].groups.begin > 0, .started = source,
+                            .scaling = scaling, .submitted = frame_us()};
+    pthread_mutex_lock(&output.mutex);
+    output.jobs[index] = job;
+    ++output.produced;
+    if (output.produced - output.completed > peak)
+        peak = output.produced - output.completed;
+    pthread_cond_signal(&output.changed);
+    pthread_mutex_unlock(&output.mutex);
+    return !check || retire_frames(0);
+}

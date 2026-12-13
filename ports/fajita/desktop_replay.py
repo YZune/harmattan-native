@@ -102,6 +102,12 @@ def check_render(label, rgb):
         require(light == [True, label == 'after_switch', label == 'switcher'] and
                 all(any(crop(rgb, x, y, x+180, y+240)) for x, y in cards) and
                 not any(crop(rgb, 268, 500, 448, 740)), 'wrong switcher cards')
+        if label == 'switcher':
+            # The original Contacts heading in the second row includes
+            # a sampling tie that differs when rendered at the origin.
+            require(sha(crop(rgb, 22, 454, 210, 476)) ==
+                    '9f1b74aee4db93111377730a5cd5b4cd0881ce30dca8e1b49548a0f1b258a8b7',
+                    'wrong lower-row Contacts preview')
     elif label == 'events':
         require(ui.bright_pixels(rgb, 0, 47, 250, 65) >= 400 and
                 sha(crop(rgb, 0, 228, 464, 334)) == '6b127f98378901f9460d2eea5e708a73128fd6decdabdf2b73ade2c4f019425a'

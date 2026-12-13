@@ -52,3 +52,54 @@ def observations(text, updates, gpu_frames, *, required=False):
     if motion:
         totals['motion'] = motion
     return totals
+
+
+def queue_observations(text, timing, gpu_frames):
+    """One aggregate plus a pair of motion samples in the isolated replay."""
+    lines = [s for s in text.splitlines() if s.startswith('GPU queue')]
+    motion = timing.get('motion', {})
+    require(len(lines) == len(motion)+1, 'missing or duplicate display queue statistics')
+    stats = {}
+    for name, line in zip([*motion, 'all'], lines, strict=True):
+        aggregate = name == 'all'
+        prefix = r' slots=2 peak=([012])' if aggregate else ''
+        limit = 'max_us' if aggregate else 'p95_ms'
+        row = re.fullmatch('GPU queue='+name+prefix+r' live=(\d+) overlap=(\d+) age_us=(\d+) '+
+                           limit+r'=(\d+) wait_us=(\d+) block_us=(\d+)', line)
+        require(row, 'malformed display queue counters')
+        *peak, live, overlap, age, high, wait, block = map(int, row.groups())
+        times = timing if aggregate else motion[name]
+        require(overlap <= live <= (gpu_frames if aggregate else times['frames']) and
+                wait <= times['scale_us'] and bool(age) == bool(live), 'inconsistent queue measurements')
+        stats[name] = dict(live=live, overlap=overlap, age_us=age, wait_us=wait, block_us=block,
+                           mean_us=round(age/live, 2) if live else None)
+        if aggregate:
+            require((not gpu_frames or peak[0]) and high <= age <= high*live, 'wrong slot or age counters')
+            stats[name].update(slots=2, peak=peak[0], max_us=high)
+        else:
+            require(high <= 100 and bool(live) == bool(high), 'bad frame age percentile')
+            stats[name]['p95_ms'] = high
+    for key in ('live', 'overlap', 'age_us', 'wait_us', 'block_us'):
+        require(sum(stats[name][key] for name in motion) <= stats['all'][key], 'queue totals smaller than motions')
+    return stats
+
+
+def composition(text, hardware):
+    """Distinguish cached X layers from root transfers and HUD-only work."""
+    lines = [s for s in text.splitlines() if s.startswith('GPU layers')]
+    row = len(lines) == 1 and re.fullmatch(
+        r'GPU layers=(\d+) reused=(\d+) captures=(\d+) bypasses=(\d+) fades=(\d+) '
+        r'verified=([0-7]) samples=(\d+)(?: shm=(\d+))?', lines[0])
+    require(row, 'missing or malformed layer counters')
+    frames, reused, captures, bypasses, fades, checks, samples, shared = map(int, row.groups('0'))
+    reads = hardware['x_reads']
+    require(frames <= hardware['turnip_frames'] and frames <= samples <= reads and
+            shared <= captures and hardware.get('shared_reads', 0) <= reads-samples and reused <= samples and
+            (not frames or captures >= 2) and fades <= hardware.get('volume_overlay_frames', 0) and
+            (not frames or checks & 1) and (not fades or checks & 4), 'inconsistent layer counters')
+    if not hardware['cpu_fallback']:
+        require(reused <= frames and bool(checks & 1) == bool(frames) and
+                bool(checks & 4) == bool(fades), 'unexpected shader checks')
+    return dict(frames=frames, reused=reused, captures=captures, bypasses=bypasses,
+                fades=fades, translated_checked=bool(checks & 1), volume_checked=bool(checks & 2),
+                fade_checked=bool(checks & 4), root_reads=reads-samples, layer_samples=samples, shared_captures=shared)

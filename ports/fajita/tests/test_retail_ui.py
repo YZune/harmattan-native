@@ -15,6 +15,57 @@ import retail_ui as ui
 
 
 class RetailUI(unittest.TestCase):
+    def test_home_cache_evidence(self):
+        meta = dict(mode='ui-check', card_cache=True, desktop_check=True)
+        owner = ('PROCESS HomePaint /usr/bin/meegotouchhome pid=23 QtGui=1 libfajita-paint.so=1 emulation=0\n'
+                 'OWNER HomePaint pid=23 uid=1000 gid=1000\n')
+        record = 'CARDS cached=429 filtered=17 invalidated=9\n'
+        self.assertEqual(ui.card_counts(meta, owner+record), dict(cached=429, filtered=17, invalidated=9))
+        self.assertIsNone(ui.card_counts({}, ''))
+        for data in (owner, record, owner+record*2, owner.replace('uid=1000', 'uid=0')+record,
+                     owner+record.replace('429', '0'), owner+record.replace('=9', '=18')):
+            with self.assertRaises(ValueError):
+                ui.card_counts(meta, data)
+        with self.assertRaises(ValueError):
+            ui.card_counts(dict(meta, mode='panel'), owner+record)
+        meta['card_filter'] = True
+        server = 'GPU cards=16 declined=1\n'
+        data = owner+server+record.rstrip()+' gpu=15 missed=2 mismatch=0\n'
+        self.assertEqual(ui.card_counts(meta, data)['gpu'], 15)
+        self.assertNotIn('shared_inputs', ui.card_counts(meta, data))
+        self.assertEqual(ui.card_counts(meta, data.rstrip()+' shared=5\n')['shared_inputs'], 5)
+        with self.assertRaises(ValueError):
+            ui.card_counts(meta, data.rstrip()+' shared=18\n')
+        self.assertEqual(ui.card_counts(dict(meta, mode='panel'), server),
+                         dict(delivered=16, declined=1))
+        for a, b in (('cards=16', 'cards=14'), ('missed=2', 'missed=3'), ('gpu=15', 'gpu=-1'),
+                     ('mismatch=0', 'mismatch=5'), (server, server*2)):
+            with self.assertRaises(ValueError):
+                ui.card_counts(meta, data.replace(a, b))
+
+    def test_card_checks_are_not_presented_textures(self):
+        meta = dict(mode='ui-check', card_cache=True, card_filter=True, card_worker=True, desktop_check=True)
+        start = ('PROCESS HomePaint /usr/bin/meegotouchhome pid=23 QtGui=1 libfajita-paint.so=1 emulation=0\n'
+                 'OWNER HomePaint pid=23 uid=1000 gid=1000\n')
+        data = (start + 'GPU cards=6 declined=0\n'
+                'CARDS cached=91 filtered=4 invalidated=3 gpu=3 missed=1 mismatch=0 '
+                'shared=4 checked=3 unavailable=1 native=7\n')
+        counts = ui.card_counts(meta, data)
+        self.assertEqual((counts['gpu'], counts['checked'], counts['unavailable'], counts['native']),
+                         (3, 3, 1, 7))
+        for old, new in (('cards=6', 'cards=5'), ('checked=3', 'checked=0'), ('native=7', 'native=2'),
+                         ('unavailable=1', 'unavailable=2'), ('shared=4', 'shared=2'),
+                         ('missed=1', 'missed=2'), ('native=7', 'native=4294967296'),
+                         (' checked=3 unavailable=1 native=7', '')):
+            with self.subTest(new=new), self.assertRaises(ValueError):
+                ui.card_counts(meta, data.replace(old, new))
+        waiting = (start + 'GPU cards=1 declined=0\n'
+                   'CARDS cached=0 filtered=0 invalidated=0 gpu=0 missed=0 mismatch=0 '
+                   'shared=0 checked=0 unavailable=0 native=1\n')
+        self.assertEqual(ui.card_counts(dict(meta, desktop_check=False), waiting)['gpu'], 0)
+        with self.assertRaises(ValueError):
+            ui.card_counts(meta, waiting)
+
     def setUp(self):
         slots = {'current-slot': 'b'}
         for slot in ('a', 'b'):

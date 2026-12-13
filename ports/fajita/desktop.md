@@ -34,6 +34,20 @@ Each image check decompresses the archive once. The verifier uses that same arch
 
 The builder groups [read-only filesystem queries](retail.py) and [ELF inspections](toolchain.py). It matches the output sections to the requested commands and paths in order. An unfamiliar output format triggers individual queries. Each executable and plugin still has its own dependency and symbol checks. No results carry over to the next build. To reproduce an image for a host-side comparison, supply its original `--run-id` and compression options in a fresh output directory. Keep that copy off the phone.
 
+## Home rendering
+
+The [launcher](session.h) starts Xvfb with GLX disabled. Both original ARM32 graphics plugins (`libqglgraphicssystem.so` and `libqmeegographicssystem.so`) link to `libGLESv2.so`. The PR1.3 EGL and GLES libraries target PowerVR SGX530. Changing the Qt startup flag alone cannot connect them to the 64-bit Turnip driver. Applications keep the Qt 4 `raster` engine.
+
+The [paint adapter](paint.cpp) loads into Home only. It recognizes the two smooth 480 × 854 to 216 × 368 task preview transforms, with and without the 36-row status area. It keeps the upper and lower rows distinct because the ARM rasterizer rounds some interpolation weights differently after translation. Qt retains the path, clipping, opacity, text and press feedback. Other sizes, transforms and drawing operations continue through Qt.
+
+On a cache miss, Home sends a ticket, X pixmap ID and layout number over a private inherited socket. A [worker in xbridge](cards.h) reads that pixmap into owner-only XShm, returns the segment ID and runs the [Adreno filter](card.comp) with its own buffers and fence. Qt can map the same pixels read-only for the first comparison of each transform in each row or for a fallback. Home detaches before its next request. The cached texture owns a separate copy.
+
+When a layout first appears, a Qt pool task checks the full GPU preview against the ARM raster engine on the same snapshot. Only this task can read replies until it detaches and publishes the result. It allows 16 ms for the snapshot notice and 32 ms overall for replies. During this check, Home keeps using the original Qt brush on cache misses. A missing or unequal reference leaves that layout on Qt for this session.
+
+For a verified layout, the GUI allows 4 ms for the snapshot notice and 8 ms from the same start for the filtered result. These limits apply to polling. A fallback Qt paint can take longer. Late packets are discarded by ticket. The six-entry cache holds about 1.82 MiB of filtered pixels when full. XDamage invalidates each entry independently, even if the application updates an existing pixmap.
+
+[Window composition and asynchronous presentation](hardware.md#evidence-and-limits) run separately. The bridge GPU counter includes all these compute passes. The report separates filter replies, background checks, original paints during checks, GPU results used by Home and paints served by the cache.
+
 ## Isolated replays and performance
 
 Choose one build flag per replay. Follow the [isolated UI test](retail-ui.md) using the corresponding flag below in place of `--ui-check`. Use Chinese, 150 seconds, a fresh output directory and a separate private profile. All three profiles use the boolean `ui_check=true` and the same launch options `--boot --ui-check-once`. The request is recorded before transfer. Only use these builds without personal data. A real contact stops replay.
@@ -101,13 +115,15 @@ The [validator](performance.py) checks the run ID, session UTC, sequence, interv
 
 CPU and GPU percentages are weighted by valid elapsed time. The first reading sets the baseline. Unavailable counters, regressions and GPU client changes leave the affected intervals blank. Clock and memory snapshots use the arithmetic mean of valid samples. State breakdowns use intervals with the same known state at both ends. An unlocked device may still be idle. Sampling adds reads and USB traffic. Match the monitoring option, workload and power conditions across comparisons.
 
+The [sampler](performance_counters.h) leaves the MSM debugfs `perf` file closed. In the [pinned kernel](inputs.json), `drivers/gpu/drm/msm/msm_perf.c` starts profiling on open. `msm_gpu_perfcntr_start` in `msm_gpu.c` takes a runtime power reference, and the software `%BUSY` counter tracks time with outstanding fences on any ring. Using it would change idle behavior and would still leave shader utilization unknown.
+
 ### CPU and scheduler time by thread
 
 Use `--threads` in place of `--performance` in the build above. It includes the basic monitor and uses the same paired boot, capture and export commands. The [sampler](thread_samples.h) reads only known clients, confirming each executable against the [fixed list](thread_counters.h). The numeric stream contains no thread names, kernel symbols or input. Each poll prioritizes main threads, then workers, within 64 threads and a 4 KiB record. The report counts incomplete polls and invalid intervals. Brief tasks can start and exit between polls.
 
 - `threads.csv` contains consecutive observations matched by role, PID, TID and thread start time. A thread at 100% occupied one core for the interval. The process column appears on leader rows and includes workers. Its tick counters have coarser resolution and may include workers that have exited. Do not add the two columns.
 - Linux [schedstat](https://docs.kernel.org/6.16/scheduler/sched-stats.html) provides CPU time, time waiting to run and timeslices. Other elapsed time includes normal sleep and input waits. A queue delay can be accounted for across an interval boundary. Missing scheduler counters fall back to CPU ticks with blank queue and other times. The last CPU and the wait-channel category describe only the sampling instant. A futex sample cannot identify a lock owner or measure lock contention.
-- For monitored desktop and app replays, choose an action in the report or use `action_threads.csv` for the main threads. A newly observed process contributes lifetime counters only if its birth falls inside the measured window. `workloads.csv` also includes X11 read, Vulkan fence wait and framebuffer write durations. Fence wait is included in scaling. These wall times overlap CPU accounting. Boundary reads and periodic monitoring add work. The report shows the cost of reading counters separately.
+- For monitored desktop and app replays, choose an action in the report or use `action_threads.csv` for the main threads. A newly observed process contributes lifetime counters only if its birth falls inside the measured window. `workloads.csv` also includes X11 read, Vulkan fence wait and framebuffer write durations. The writer's fence waits are included in scaling. `producer_block_us` measures how long the X11 thread waited for space or a required drain. These wall times overlap CPU accounting and can overlap across the two threads. The queue P95 in the replay measures sampling to completed write for unchecked GPU frames. It includes waiting for a free slot after sampling and excludes input processing and physical scanout. Boundary reads and periodic monitoring add work. The report shows the cost of reading counters separately.
 
 ### Measuring individual operations
 
@@ -156,3 +172,26 @@ Two further 150 s offline RAM replays with `--threads` each returned to fastboot
 | Four-card switcher, first 1.004 s | 14.25% | 71.98% | 17.42% | 8.61% | 2.98 ms |
 
 Thread percentages use one core as 100%. Home used the most CPU on the second pan. Its queue time was 0.28% of that window. The bridge wrote 59.38 changed frames/s with a 20 ms P95 interval. These single observations at different times after boot do not establish a CPU ceiling or identify which calls cost Home the most time.
+
+### Asynchronous display and task previews on 13 December 2026
+
+One paired phone ran the same Chinese `--desktop-check --threads` workload twice on `563aba7` and twice with the changes. The Home pan lasted 3.2 s with Contacts, Gallery and User Guide open. CPU covers all eight cores. Main thread percentages use one core as 100%. GPU covers the bridge only. Each row is one run.
+
+| Build | CPU | Home main | Xvfb main | Bridge main | Bridge GPU | Writes | Gap P95 | Gaps >25 ms |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Original 1 | 14.92% | 70.56% | 19.74% | 15.54% | 13.26% | 185 | 19 ms | 0 |
+| Original 2 | 15.21% | 71.37% | 19.94% | 15.43% | 13.24% | 185 | 20 ms | 0 |
+| Updated 1 | 9.37% | 27.07% | 12.82% | 7.95% | 12.98% | 185 | 19 ms | 0 |
+| Updated 2 | 9.46% | 27.50% | 12.99% | 8.17% | 12.97% | 185 | 19 ms | 1 |
+
+The writer spent 459.3 and 476.3 ms waiting for fences in the two updated pans. The producer spent 0.00 and 2.92 ms waiting for free slots or draining the queue. The whole bridge process, including workers, went from 15.6% to 16.9% of one core on average. Moving work to the writer accounts for part of the main thread reduction.
+
+A separate run with only timing probes added to the original bridge measured a mean of 5.50 ms and P95 of 7 ms from sampling to write completion over 185 frames. The updated means were 5.80 and 5.96 ms with a P95 of 7 ms in both runs. These times exclude input processing, waiting for Qt to redraw and panel scanout.
+
+Each updated session reached two frames in flight. Over each full 150 s session two samples began before the previous write completed. During both measured pans every write finished before the next sample. The bridge composited 348 frames across the two runs and reused both source images on 329 of them.
+
+Home served 1,007 paints from the cache. It used 37 GPU previews and generated one in Qt when the reply missed its deadline. All four layouts passed their background pixel comparisons in each session. Home drew ten paths with the original brush during these checks. During the first second of switching to three task cards, mean Home main thread usage dropped from 59.8% to 16.0% of one core. The sample windows ranged from 1.004 to 1.073 s.
+
+The battery readings during the original pans were 29.8 and 29.4 °C, compared with 26.1 and 25.9 °C during the updated pans. To check for a run-order effect, we repeated the original build after the updated runs. At a battery reading of 25.8 °C, it used 15.09% CPU and 71.16% of one core on the Home main thread. The battery gauge does not measure chip temperature. This additional run is separate from the four above.
+
+These short tests reflect CPU usage with the combined cache and GPU paths. Both versions stayed close to 60 writes/s. Only the second updated pan had an interval over 25 ms. These measurements cannot isolate any single change or establish a higher visible frame rate.

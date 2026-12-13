@@ -1,0 +1,29 @@
+#version 450
+// Exact PR1.3 Home 216x368 SmoothPixmapTransform over opaque 480x854.
+// Reproduce the rounding of the original painter in each task switcher row.
+layout(local_size_x = 16, local_size_y = 8) in;
+layout(binding = 0, std430) readonly buffer Source { uint src[]; };
+layout(binding = 1, std430) writeonly buffer Preview { uint dst[]; };
+layout(push_constant) uniform Card { uint pitch; uint crop; uint origin; };
+
+uvec3 rgb(uint p) {
+    return (uvec3(p) >> uvec3(0, 8, 16)) & 255u;
+}
+
+void main() {
+    uint x = gl_GlobalInvocationID.x, y = gl_GlobalInvocationID.y;
+    if (x >= pitch || y >= 368u)
+        return;
+    // Four-bit fractional weights. At exact 1/16 boundaries Qt's fixed
+    // horizontal step rounds down by one unit. Vertical ties depend on
+    // the translation in the painter's inverse transform.
+    uint fx = ((2u*x + 1u)*480u*8u - 1u) / 216u - 8u;
+    uint adjust = origin == 60u && (crop == 0u || y <= 34u) ? 1u : 0u;
+    uint fy = ((2u*y + 1u)*(854u - crop)*8u - adjust) / 368u - 8u + crop*16u;
+    uint i = (fy >> 4)*480u + (fx >> 4);
+    uint u = fx & 15u, v = fy & 15u;
+    uvec3 top = rgb(src[i])*(16u-u) + rgb(src[i+1u])*u;
+    uvec3 bottom = rgb(src[i+480u])*(16u-u) + rgb(src[i+481u])*u;
+    uvec3 c = (top*(16u-v) + bottom*v) >> 8;
+    dst[y*pitch + x] = 0xff000000u | (c.z << 16) | (c.y << 8) | c.x;
+}

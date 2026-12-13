@@ -1,6 +1,5 @@
-/* Temporary volume indicator. Draw on the bridge's disposable desktop
- * copy, before both scaling paths. No X window or input region is added. */
-static inline void level_display(unsigned char *pixels, int pitch, int level) {
+/* Logical CPU reference for the indicator in compose.comp. */
+static inline void level_display(unsigned char *pixels, int pitch, int level, unsigned opacity) {
     if (level < 0 || level > 5)
         return;
     for (int y = 0; y < 62; y++) {
@@ -17,7 +16,12 @@ static inline void level_display(unsigned char *pixels, int pitch, int level) {
                 color = 0xffad75;
             if (x >= 69 && x < 224 && (x-69)%31 < 26 && dy < 9)
                 color = (x-69)/31 < level ? 0x39c5ff : 0x52646d;
-            row[x+118] = color | 0xff000000;
+            unsigned pixel = 0xff000000;
+            for (int shift = 0; shift <= 16; shift += 8) {
+                unsigned fg = (color >> shift) & 255, bg = (row[x+118] >> shift) & 255;
+                pixel |= ((fg * opacity + bg * (255 - opacity) + 127) / 255) << shift;
+            }
+            row[x+118] = pixel;
         }
     }
 }

@@ -7,6 +7,7 @@
 #include <X11/extensions/XTest.h>
 #include <assert.h>
 #include <errno.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <strings.h>
 #include <string.h>
@@ -197,6 +198,100 @@ static void check_shortcuts(Window home) {
     assert(!bar.window && !bar.owner && !errors);
 }
 
+/* The card reader and the root reader can be in XShmGetImage at the
+ * same time. A stale client XID must affect only the former connection. */
+static void *read_card(void *arg) {
+    Pixmap id = *(const Pixmap *)arg;
+    thumbnail_reader = 1;
+    Display *c = XOpenDisplay(DisplayString(d));
+    assert(c && !shared_surface && attach_image(c, getuid()));
+    for (int i = 0; i < 16; ++i) {
+        assert(shared_image(id));
+        assert(XGetPixel(shared_surface, 239, 417) == 0x112233);
+    }
+    assert(!shared_image(None));
+    assert(shared_image(id) && !shm_failed);
+    detach_surface();
+    XCloseDisplay(c);
+    return NULL;
+}
+
+/* Compare a translated pair to the actual X11 composition, then exercise
+ * live damage on both the hidden Home and the foreground window. */
+static void check_layers(Window home) {
+    static unsigned images[2][HEIGHT][WIDTH];
+    unsigned char *bytes = (unsigned char *)images;
+    Window app = make_window("clock", WIDTH, HEIGHT, 0x112233);
+    assert(win[CLOCK_APP] == app && win[DESKTOP] == home);
+    assert(!layer_frame(bytes, 1));
+    sliding = app;
+    drag_window(app, 57, 0);
+    assert(layer_frame(bytes, 1) && layers.captures == 2 && layers.x == 57);
+    assert(images[0][25][16] == 0x102030 && images[1][25][16] == 0x112233);
+    assert(pixel(16, 25) == 0x112233); /* no real movement */
+    if (shared_surface) {
+        pthread_t reader;
+        assert(!pthread_create(&reader, NULL, read_card, &layers.pixmap[1]));
+        for (int i = 0; i < 16; ++i) {
+            assert(shared_image(layers.pixmap[0]));
+            assert(XGetPixel(shared_surface, 239, 417) == 0x102030);
+        }
+        assert(!pthread_join(reader, NULL) && !shm_failed && !thumbnail_reader);
+    }
+    Display *observer = XOpenDisplay(DisplayString(d));
+    int first, error, major, minor;
+    assert(observer && XDamageQueryExtension(observer, &first, &error) &&
+           XDamageQueryVersion(observer, &major, &minor));
+    Damage monitor = XDamageCreate(observer, layers.pixmap[1], XDamageReportNonEmpty);
+    XDamageSubtract(observer, monitor, None, None);
+    XSync(observer, True);
+    unsigned serial = layers.serial;
+    drag_window(app, -15, 0);
+    assert(layer_frame(bytes, 1) && layers.serial == serial && layers.x == -15);
+    XSetWindowBackground(client, app, 0x115577);
+    XClearArea(client, app, 10, 20, 43, 12, False);
+    XSync(client, False);
+    XSync(observer, False);
+    assert(XPending(observer));
+    XCloseDisplay(observer);
+    XSync(layers.display, False);
+    assert(layer_frame(bytes, 1) && layers.serial != serial && layers.captures == 3);
+    assert(images[1][25][16] == 0x115577 && images[1][31][9] == 0x112233);
+    XSetWindowBackground(client, home, 0x557799);
+    XClearWindow(client, home);
+    XSync(client, False);
+    XSync(layers.display, False);
+    assert(layer_frame(bytes, 1) && layers.captures == 4 && images[0][25][16] == 0x557799);
+    Window popup = XCreateSimpleWindow(client, root, 0, 0, 8, 8, 0, 0, 0x010101);
+    XMapRaised(client, popup);
+    XSync(client, False);
+    XSync(layers.display, False);
+    assert(!layer_frame(bytes, 1) && layers.bypasses == 1 && !layers.display);
+    assert(pixel(1, 1) == 0x010101 && pixel(1, 25) == 0x115577 && pixel(478, 25) == 0x557799);
+    drag_window(app, 20, 0);
+    assert(pixel(9, 25) == 0x557799);
+    XDestroyWindow(client, popup);
+    XMoveWindow(client, app, 0, 0);
+    XSync(client, False);
+    sliding = None;
+    assert(!layer_frame(bytes, 1) && !layers.failed);
+    XRectangle shape = {0, 0, WIDTH-1, HEIGHT};
+    XShapeCombineRectangles(client, app, ShapeBounding, 0, 0, &shape, 1, ShapeSet, Unsorted);
+    XSync(client, False);
+    sliding = app;
+    drag_window(app, 0, -17);
+    assert(!layer_frame(bytes, 1) && layers.bypasses == 2);
+    assert(pixel(15, HEIGHT-1) == 0x557799);
+    sliding = None;
+    assert(!layer_frame(bytes, 0) && !layers.owner);
+    XDestroyWindow(client, app);
+    XSetWindowBackground(client, home, 0x102030);
+    XClearWindow(client, home);
+    XSync(client, False);
+    inspect();
+    assert(!errors && pixel(20, 20) == 0x102030);
+}
+
 int main(int argc, char **argv) {
     assert(argc == 2 && argv[1][0] == ':' && strlen(argv[1]) >= 2);
     assert(XInitThreads());
@@ -246,6 +341,14 @@ int main(int argc, char **argv) {
     XImage *copy = desktop_image();
     assert(copy && XGetPixel(copy, 239, 417) == 0x102030);
     release_image(copy);
+    check_layers(home);
+    if (shared) {
+        assert(attach_surface(getuid()));
+        memset(&layers, 0, sizeof layers);
+        check_layers(home);
+        assert(layers.shared == 4);
+        detach_surface();
+    }
     Window auxiliary = make_window("meegotouchhome", 160, 480, 0x362436);
     XMoveWindow(client, auxiliary, 320, 0);
     XSync(client, False);

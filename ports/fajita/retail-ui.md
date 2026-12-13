@@ -74,6 +74,8 @@ Keep Chinese enabled for the fixed coordinates. Add the boolean `ui_check` set t
 
 The bridge sends fixed contacts through the gesture recognizer and follows the on-screen menus. A simulated short Power press takes the same socket path as the key handler. The lock and Home pans run through the live presentation loop and record the intervals between completed writes. For each of the 40 readbacks the verifier matches the foreground window and the last confirmed lock and standby states. It also checks process owners, loaded modules, the Power input device, the original page headings, selected values and wallpaper changes. Interactive sessions do not contain the replay or transmit screenshots. Host tests, native execution and active display reports cannot establish what a person saw or whether a physical finger or button worked.
 
+In one replay, **Sounds and vibrations** was still sliding into view 2.8 seconds after the first tap. The fixed replay now allows four seconds before tapping the volume slider once. N9 desktop acceptance still requires the original profile and slider at step 2 in the readback and the independent hardware service readings 1 → 2 → 1. This timing change affects only the isolated Settings replay.
+
 ## On-device results
 
 On 13 December 2026, a paired 6T completed the 150-second Chinese replay. The 40 readbacks covered three lock and unlock cycles, cancellation of a short swipe, brightness, volume, the 15-second timeout, 12-hour time, wallpaper preview and saving, and the standby clock. The editor resumed after a trip through Home. A double tap returned to the full lock, and a right-edge swipe resumed Settings. The phone replay exercised the left, right and bottom edges. A separate host X11 test covered all four edges.

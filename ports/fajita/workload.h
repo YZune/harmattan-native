@@ -35,12 +35,14 @@ static void workload_threads(long now) {
         }
         close(dir);
     }
-    printf("STAGES %ld %d %ld %ld %ld %ld %ld\n", now, count, x_read_us, gpu_wait_us,
-           totals.scale_us, totals.write_us, frame_us()-now);
+    printf("STAGES %ld %d %ld %ld %ld %ld %ld %ld\n", now, count, x_read_us, totals.wait_us,
+           totals.scale_us, totals.write_us, totals.block_us, frame_us()-now);
 }
 #endif
 
 static void workload_sample(const char *point) {
+    if (!retire_frames(0))
+        ++errors;
     long now = frame_us();
     struct perf_core cores[8];
     perf_ticks(cores);

@@ -1,4 +1,26 @@
 /* Dedicated offline check. Never accept remote commands or real contacts. */
+/* After the final fb readback, exercise both slots with different scenes.
+ * Never change volume, touch the screen or count these as presented frames. */
+static int check_composition(void) {
+    const struct scene samples[FRAME_SLOTS] = {
+        {.level = 0, .opacity = 255},
+        {.level = 3, .opacity = 117, .pair = UINT32_MAX, .dx = -103, .dy = 47}
+    };
+    for (int i = 0; i < SURFACE_BYTES; ++i)
+        previous[SURFACE_BYTES+i] = previous[i] ^ 0x5a;
+    for (int i = 0; i < FRAME_SLOTS; ++i)
+        if (!gpu_submit(&slots[i], previous, (struct rows){0, H}, samples[i]))
+            return 0;
+    for (int i = 0; i < FRAME_SLOTS; ++i) {
+        view = samples[i];
+        scale_reference();
+        if (gpu_finish(&slots[i]) != VK_SUCCESS || !same_pixels(frame, slots[i].output.data, stride * H))
+            return 0;
+    }
+    printf("GPU offscreen=2 translate=1 blend=1 compare=exact\n");
+    return 1;
+}
+
 static void ui_point(int x, int y, int down) {
     static struct contacts input;
     static int id;
@@ -87,17 +109,18 @@ static const struct test_step steps[] = {
     PRESS(57900, 168, 670), SNAP(59300, notification),
     PRESS(59800, 168, 135), SNAP(61400, privacy), BACK(61900),
     PRESS(62900, 168, 216), SNAP(64400, events), BACK(64900), BACK(66200),
-    /* Allow the second Back transition to finish. Exercise the PR1.3
-     * Sound slider, take a readback at step 2 and restore step 1. */
-    PRESS(67600, 171, 350), PRESS(69400, 198, 216), SNAP(70400, tones),
-    PRESS(70900, 110, 216), BACK(71600),
-    PRESS(72700, 149, 750), SNAP(74700, about), BACK(75300),
-    PRESS(76500, 223, 430), SNAP(79800, wallpaper),
-    PRESS(80300, 228, 186), SNAP(82300, preview),
-    LEAVE(82900), SNAP(84400, editor_home),
-    SETTINGS(85100), SNAP(87000, reopened),
-    PRESS(87600, 90, 35), SNAP(89100, discarded),
-    PRESS(89700, 228, 186), SNAP(91600, chosen),
+    /* The cold Sound applet can still be sliding in after 2.8 s.
+     * Allow 4 s before the single step-2 tap. Keep the same readback,
+     * restore step 1 and rejoin the original schedule before idle lock. */
+    PRESS(67600, 171, 350), PRESS(71600, 198, 216), SNAP(72500, tones),
+    PRESS(73000, 110, 216), BACK(73700),
+    PRESS(74800, 149, 750), SNAP(76400, about), BACK(77000),
+    PRESS(78200, 223, 430), SNAP(81000, wallpaper),
+    PRESS(81500, 228, 186), SNAP(83200, preview),
+    LEAVE(83800), SNAP(85200, editor_home),
+    SETTINGS(85800), SNAP(87400, reopened),
+    PRESS(88000, 90, 35), SNAP(89400, discarded),
+    PRESS(90000, 228, 186), SNAP(91600, chosen),
     PRESS(92100, 390, 35), SNAP(94200, applied),
     BACK(94900), SNAP(96900, root),
     SNAP(112100, over_dcp), SNAP(127500, standby),
@@ -169,10 +192,14 @@ static void ui_check(long now) {
         int duration = home ? 3200 : 900;
         if (!started) {
             started = now;
+            if (!retire_frames(0))
+                ++errors;
             begin_motion(op->label);
         }
         long elapsed = now - started;
         if (elapsed >= duration) {
+            if (!retire_frames(0))
+                ++errors;
             end_motion();
 #ifdef WITH_WORKLOAD
             workload_end();

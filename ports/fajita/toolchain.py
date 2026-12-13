@@ -86,10 +86,15 @@ def build_tools(tree, scratch, flags, diagnostic, context_sysroot=None, touch_sy
         from desktop import PLAYLIST_STEM, TRACKS
 
         inc = touch_sysroot.resolve()/'usr'/'include'
-        for source, name in (('dcp-compat', 'libfajita-dcp.so'), ('sysuid-profile', 'libfajita-profile.so'),
+        for source, name in (('paint', 'libfajita-paint.so'), ('dcp-compat', 'libfajita-dcp.so'),
+                             ('sysuid-profile', 'libfajita-profile.so'),
                              ('contacts-memory', 'libfajita-contacts.so'), ('playlist', 'libfajita-playlist.so')):
             extra = ('lib/libQtContacts.so.1',) if source == 'contacts-memory' else ()
             options = [f'-DPLAYLIST_STEM="{PLAYLIST_STEM}"'] if source == 'playlist' else []
+            if source == 'paint':
+                extra = ('lib/libXdamage.so.1', 'lib/libX11.so.6')
+                if '-DUI_CHECK=1' in flags:
+                    options.append('-DUI_CHECK=1')
             if source == 'sysuid-profile':
                 extra = ('lib/libQtDBus.so.4',)
                 options.append('-DTRACK_LABELS='+','.join(json.dumps(name) for name, _, _ in TRACKS))
@@ -123,8 +128,12 @@ def build_tools(tree, scratch, flags, diagnostic, context_sysroot=None, touch_sy
         compile_one(dest, *arm64, *flags, '-static', '-Wl,--gc-sections,-s', start, init,
                     SRC/source, musl/'lib'/'libc.a', builtins, fini)
     if '-DWITH_HARDWARE=1' in flags:
-        subprocess.run([os.environ.get('GLSLANG_VALIDATOR', 'glslangValidator'), '-V',
-                        '--vn', 'scale_spv', '-o', scratch/'scale_spv.h', SRC/'scale.comp'], check=True)
+        kernels = ['scale', 'compose']
+        if '-DWITH_RETAIL_UI=1' in flags:
+            kernels.append('card')
+        for kernel in kernels:
+            subprocess.run([os.environ.get('GLSLANG_VALIDATOR', 'glslangValidator'), '-V',
+                            '--vn', kernel+'_spv', '-o', scratch/(kernel+'_spv.h'), SRC/(kernel+'.comp')], check=True)
         opts = [flag for flag in flags if flag in ('-DWITH_CHINESE=1', '-DWITH_WIFI=1',
                                                   '-DWITH_RETAIL_UI=1', '-DWITH_RESIDENT=1',
                                                   '-DWITH_ROM=1', '-DWITH_EMBEDDED=1',

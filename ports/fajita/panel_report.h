@@ -160,7 +160,7 @@ static void monitor_panel(long start) {
 #ifdef UI_CHECK
                 !strncmp(buf, "UI_TEST ", 8) || !strncmp(buf, "X_WINDOW ", 9) ||
                 !strncmp(buf, "FRONT ", 6) || !strncmp(buf, "X_ERROR ", 8) ||
-                !strncmp(buf, "MAIN_VOLUME ", 12) ||
+                !strncmp(buf, "MAIN_VOLUME ", 12) || !strncmp(buf, "CARDS ", 6) ||
 #endif
 #if defined(DESKTOP_CHECK) || defined(APPS_CHECK)
                 !strncmp(buf, "CLOSE request id=", 17) ||

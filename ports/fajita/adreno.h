@@ -5,18 +5,21 @@
 #include <vulkan/vulkan_core.h>
 #include <dlfcn.h>
 #include "scale_spv.h"
+#include "compose_spv.h"
+#ifdef WITH_RETAIL_UI
+#include "card_wire.h"
+#include "card_spv.h"
+#include <pthread.h>
+#endif
 
 static PFN_vkGetInstanceProcAddr vk_proc;
 static VkInstance instance;
 static VkDevice device;
 static VkQueue queue;
-static VkCommandBuffer commands;
-static VkPipeline pipeline;
+static VkPipeline pipeline, compositor;
 static VkPipelineLayout layout;
-static VkDescriptorSet set;
 static PFN_vkCmdDispatchBase dispatch_base;
 static unsigned int partial_frames;
-static VkFence fence;
 static VkPhysicalDeviceMemoryProperties memory;
 static int gpu_frames, gpu_off, gpu_step;
 static VkResult gpu_result;
@@ -30,7 +33,28 @@ struct surface {
     VkDeviceMemory allocation;
     void *data;
 };
-static struct surface input_surface, output_surface;
+/* The producer exclusively owns a slot until submission. It cannot
+ * record or upload again until the consumer has also finished the fb write. */
+enum { FRAME_SLOTS = 2 };
+struct gpu_slot {
+    struct surface input, output;
+    VkCommandBuffer commands;
+    VkDescriptorSet set;
+    VkFence fence;
+    struct rows groups;
+    struct scene scene;
+};
+static struct gpu_slot slots[FRAME_SLOTS];
+#ifdef WITH_RETAIL_UI
+/* A thumbnail never consumes a presentation slot. All fixed commands are
+ * recorded before either thread runs. Only the queue is shared. */
+enum { BUFFER_SETS = FRAME_SLOTS + 1 };
+static struct gpu_slot thumbnail;
+static VkCommandBuffer filters[CARD_LAYOUTS];
+static pthread_mutex_t queue_mutex = PTHREAD_MUTEX_INITIALIZER;
+#else
+enum { BUFFER_SETS = FRAME_SLOTS };
+#endif
 
 #define GPU_CHECK(call) do { \
     gpu_step = __LINE__; \
@@ -65,6 +89,8 @@ static int create_surface(struct surface *s, size_t bytes) {
     return 1;
 }
 
+static int create_scaler(VkPhysicalDevice gpu, int use_base);
+
 static int gpu_init(void) {
     gpu_step = 1;
     /* No persistent shader cache or layer discovery. */
@@ -97,8 +123,68 @@ static int gpu_init(void) {
     if (properties.vendorID != 0x5143 || !strstr(properties.deviceName, "630") ||
         properties.deviceType != VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU)
         return 0;
+    return create_scaler(gpu, app.apiVersion >= VK_API_VERSION_1_1 &&
+                              properties.apiVersion >= VK_API_VERSION_1_1);
+}
+
+static int make_pipeline(VkPipeline *target, const uint32_t *code, size_t size) {
+    VkShaderModuleCreateInfo shader_info = {.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
+                                             .codeSize = size, .pCode = code};
+    VkShaderModule shader;
+    GPU_CHECK(GPU_FN(CreateShaderModule)(device, &shader_info, NULL, &shader));
+    VkComputePipelineCreateInfo pipeline_info = {
+        .flags = dispatch_base ? VK_PIPELINE_CREATE_DISPATCH_BASE_BIT : 0,
+        .sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO, .layout = layout,
+        .stage = {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+                  .stage = VK_SHADER_STAGE_COMPUTE_BIT, .module = shader, .pName = "main"}};
+    GPU_CHECK(GPU_FN(CreateComputePipelines)(device, VK_NULL_HANDLE, 1, &pipeline_info, NULL, target));
+    GPU_FN(DestroyShaderModule)(device, shader, NULL);
+    return 1;
+}
+
+static int record_dispatch(VkCommandBuffer commands, VkDescriptorSet set, VkPipeline selected,
+                           struct rows groups, struct scene scene) {
+    VkCommandBufferBeginInfo begin = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+    GPU_CHECK(GPU_FN(BeginCommandBuffer)(commands, &begin));
+    GPU_FN(CmdBindPipeline)(commands, VK_PIPELINE_BIND_POINT_COMPUTE, selected);
+    GPU_FN(CmdBindDescriptorSets)(commands, VK_PIPELINE_BIND_POINT_COMPUTE, layout, 0, 1, &set, 0, NULL);
+    uint32_t pitch = scene.pitch;
+    GPU_FN(CmdPushConstants)(commands, layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof scene, &scene);
+    if (groups.begin)
+        dispatch_base(commands, 0, groups.begin, 0, (pitch + 15)/16, groups.end - groups.begin, 1);
+    else
+        GPU_FN(CmdDispatch)(commands, (pitch + 15)/16, groups.end, 1);
+    VkMemoryBarrier barrier = {.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
+                                .srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT, .dstAccessMask = VK_ACCESS_HOST_READ_BIT};
+    GPU_FN(CmdPipelineBarrier)(commands, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_HOST_BIT,
+                                0, 1, &barrier, 0, NULL, 0, NULL);
+    GPU_CHECK(GPU_FN(EndCommandBuffer)(commands));
+    return 1;
+}
+
+static int create_slot(struct gpu_slot *slot, int src, int dst,
+                       const VkCommandBufferAllocateInfo *commands,
+                       const VkDescriptorSetAllocateInfo *descriptors) {
+    VkFenceCreateInfo f = {.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+    if (!create_surface(&slot->input, src) || !create_surface(&slot->output, dst))
+        return 0;
+    GPU_CHECK(GPU_FN(AllocateCommandBuffers)(device, commands, &slot->commands));
+    GPU_CHECK(GPU_FN(CreateFence)(device, &f, NULL, &slot->fence));
+    GPU_CHECK(GPU_FN(AllocateDescriptorSets)(device, descriptors, &slot->set));
+    VkDescriptorBufferInfo buffers[] = {{slot->input.buffer, 0, VK_WHOLE_SIZE},
+                                         {slot->output.buffer, 0, VK_WHOLE_SIZE}};
+    VkWriteDescriptorSet writes[2];
+    for (unsigned j = 0; j < 2; ++j)
+        writes[j] = (VkWriteDescriptorSet){.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+            .dstSet = slot->set, .dstBinding = j, .descriptorCount = 1,
+            .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .pBufferInfo = &buffers[j]};
+    GPU_FN(UpdateDescriptorSets)(device, 2, writes, 0, NULL);
+    return 1;
+}
+
+static int create_scaler(VkPhysicalDevice gpu, int use_base) {
     VkQueueFamilyProperties families[16];
-    count = 16;
+    uint32_t count = 16;
     GPU_FN(GetPhysicalDeviceQueueFamilyProperties)(gpu, &count, families);
     uint32_t family = 0;
     while (family < count && !(families[family].queueFlags & VK_QUEUE_COMPUTE_BIT))
@@ -113,9 +199,6 @@ static int gpu_init(void) {
     GPU_CHECK(GPU_FN(CreateDevice)(gpu, &dev, NULL, &device));
     GPU_FN(GetDeviceQueue)(device, family, 0, &queue);
     GPU_FN(GetPhysicalDeviceMemoryProperties)(gpu, &memory);
-    if (!create_surface(&input_surface, WIDTH * HEIGHT * 4) ||
-        !create_surface(&output_surface, stride * H))
-        return 0;
 
     VkDescriptorSetLayoutBinding bindings[2];
     for (unsigned i = 0; i < 2; i++)
@@ -125,40 +208,24 @@ static int gpu_init(void) {
         .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, .bindingCount = 2, .pBindings = bindings};
     VkDescriptorSetLayout set_layout;
     GPU_CHECK(GPU_FN(CreateDescriptorSetLayout)(device, &descriptors, NULL, &set_layout));
-    VkPushConstantRange range = {VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(uint32_t)};
+    VkPushConstantRange range = {VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(struct scene)};
     VkPipelineLayoutCreateInfo layout_info = {
         .sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, .setLayoutCount = 1, .pSetLayouts = &set_layout,
         .pushConstantRangeCount = 1, .pPushConstantRanges = &range};
     GPU_CHECK(GPU_FN(CreatePipelineLayout)(device, &layout_info, NULL, &layout));
-    VkShaderModuleCreateInfo shader_info = {.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
-                                             .codeSize = sizeof scale_spv, .pCode = scale_spv};
-    VkShaderModule shader;
-    GPU_CHECK(GPU_FN(CreateShaderModule)(device, &shader_info, NULL, &shader));
-    if (app.apiVersion >= VK_API_VERSION_1_1 && properties.apiVersion >= VK_API_VERSION_1_1)
+    if (use_base)
         dispatch_base = GPU_FN(CmdDispatchBase);
-    VkComputePipelineCreateInfo pipeline_info = {
-        .flags = dispatch_base ? VK_PIPELINE_CREATE_DISPATCH_BASE_BIT : 0,
-        .sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO, .layout = layout,
-        .stage = {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
-                  .stage = VK_SHADER_STAGE_COMPUTE_BIT, .module = shader, .pName = "main"}};
-    GPU_CHECK(GPU_FN(CreateComputePipelines)(device, VK_NULL_HANDLE, 1, &pipeline_info, NULL, &pipeline));
-    VkDescriptorPoolSize size = {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 2};
+    if (!make_pipeline(&pipeline, scale_spv, sizeof scale_spv) ||
+        !make_pipeline(&compositor, compose_spv, sizeof compose_spv))
+        return 0;
+    VkDescriptorPoolSize size = {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 2 * BUFFER_SETS};
     VkDescriptorPoolCreateInfo pool_info = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
-                                             .maxSets = 1, .poolSizeCount = 1, .pPoolSizes = &size};
+                                             .maxSets = BUFFER_SETS, .poolSizeCount = 1, .pPoolSizes = &size};
     VkDescriptorPool pool;
     GPU_CHECK(GPU_FN(CreateDescriptorPool)(device, &pool_info, NULL, &pool));
     VkDescriptorSetAllocateInfo set_info = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
                                              .descriptorPool = pool, .descriptorSetCount = 1,
                                              .pSetLayouts = &set_layout};
-    GPU_CHECK(GPU_FN(AllocateDescriptorSets)(device, &set_info, &set));
-    VkDescriptorBufferInfo buffers[] = {{input_surface.buffer, 0, VK_WHOLE_SIZE},
-                                        {output_surface.buffer, 0, VK_WHOLE_SIZE}};
-    VkWriteDescriptorSet writes[2];
-    for (unsigned i = 0; i < 2; i++)
-        writes[i] = (VkWriteDescriptorSet){.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
-            .dstSet = set, .dstBinding = i, .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
-            .pBufferInfo = &buffers[i]};
-    GPU_FN(UpdateDescriptorSets)(device, 2, writes, 0, NULL);
     VkCommandPoolCreateInfo cmd = {.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
                                     .flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT,
                                     .queueFamilyIndex = family};
@@ -167,79 +234,88 @@ static int gpu_init(void) {
     VkCommandBufferAllocateInfo ai = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
                                       .commandPool = cmd_pool, .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY,
                                       .commandBufferCount = 1};
-    GPU_CHECK(GPU_FN(AllocateCommandBuffers)(device, &ai, &commands));
-    VkFenceCreateInfo f = {.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
-    GPU_CHECK(GPU_FN(CreateFence)(device, &f, NULL, &fence));
+    for (int i = 0; i < FRAME_SLOTS; ++i)
+        if (!create_slot(&slots[i], 2 * SURFACE_BYTES, stride * H, &ai, &set_info))
+            return 0;
+#ifdef WITH_RETAIL_UI
+    VkPipeline card;
+    /* Optional preview resources must not disable an otherwise healthy display. */
+    if (make_pipeline(&card, card_spv, sizeof card_spv) &&
+        create_slot(&thumbnail, SURFACE_BYTES, CARD_BYTES, &ai, &set_info)) {
+        filters[0] = thumbnail.commands;
+        for (int i = 0; i < CARD_LAYOUTS; ++i) {
+            struct scene args = {.pitch = CARD_WIDTH, .dx = card_crop(i), .dy = card_origin(i)};
+            if ((i && GPU_FN(AllocateCommandBuffers)(device, &ai, &filters[i]) != VK_SUCCESS) ||
+                !record_dispatch(filters[i], thumbnail.set, card, (struct rows){0, CARD_HEIGHT/8}, args)) {
+                filters[0] = VK_NULL_HANDLE;
+                break;
+            }
+        }
+    }
+#endif
     submit = GPU_FN(QueueSubmit);
     wait_fences = GPU_FN(WaitForFences);
     reset_fences = GPU_FN(ResetFences);
     return submit && wait_fences && reset_fences;
 }
 
-/* The old fence is always complete before recording. The first dispatch
- * covers the full buffer, including black padding. */
-static int record_groups(unsigned first, unsigned end) {
-    static unsigned old_first, old_end;
-    if (first == old_first && end == old_end)
+static int record_groups(struct gpu_slot *slot, struct rows groups, struct scene scene) {
+    if (groups.begin == slot->groups.begin && groups.end == slot->groups.end &&
+        !memcmp(&scene, &slot->scene, sizeof scene))
         return 1;
-    VkCommandBufferBeginInfo begin = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
-    GPU_CHECK(GPU_FN(BeginCommandBuffer)(commands, &begin));
-    GPU_FN(CmdBindPipeline)(commands, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline);
-    GPU_FN(CmdBindDescriptorSets)(commands, VK_PIPELINE_BIND_POINT_COMPUTE, layout, 0, 1, &set, 0, NULL);
-    uint32_t pitch = stride / 4;
-    GPU_FN(CmdPushConstants)(commands, layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pitch, &pitch);
-    if (first)
-        dispatch_base(commands, 0, first, 0, (pitch + 15)/16, end - first, 1);
-    else
-        GPU_FN(CmdDispatch)(commands, (pitch + 15)/16, end, 1);
-    VkMemoryBarrier barrier = {.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
-                                .srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT, .dstAccessMask = VK_ACCESS_HOST_READ_BIT};
-    GPU_FN(CmdPipelineBarrier)(commands, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_HOST_BIT,
-                                0, 1, &barrier, 0, NULL, 0, NULL);
-    GPU_CHECK(GPU_FN(EndCommandBuffer)(commands));
-    old_first = first;
-    old_end = end;
+    VkCommandBuffer commands = slot->commands;
+    VkPipeline selected = scene.pair || scene.level >= 0 ? compositor : pipeline;
+    if (!record_dispatch(commands, slot->set, selected, groups, scene))
+        return 0;
+    slot->groups = groups;
+    slot->scene = scene;
     return 1;
 }
 
-static int gpu_render(const XImage *im, struct rows rows) {
-    if (!device && !gpu_init())
-        return 0;
-    long start = msec();
-    if (!dispatch_base || !gpu_frames)
-        rows = (struct rows){0, H};
-    struct rows groups = row_groups(rows);
-    if (!record_groups(groups.begin, groups.end))
-        return 0;
-    int y0 = 0, y1 = HEIGHT;
-    if (rows.begin > 0) {
-        y0 = ui_y(rows.begin);
-        y1 = ui_y(rows.end - 1) + 1;
-    }
-    /* Input and output are persistent coherent allocations. The previous
-     * contents also cover the extra pixels of both boundary workgroups. */
-    if (im->bytes_per_line == WIDTH * 4) {
-        memcpy((char *)input_surface.data + y0 * WIDTH * 4, im->data + y0 * WIDTH * 4,
-               (y1 - y0) * WIDTH * 4);
-    } else {
-        for (int y = y0; y < y1; y++)
-            memcpy((char *)input_surface.data + y * WIDTH * 4, im->data + y * im->bytes_per_line, WIDTH * 4);
-    }
+static VkResult enqueue_gpu(struct gpu_slot *slot, VkCommandBuffer commands) {
     VkSubmitInfo job = {.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
                         .commandBufferCount = 1, .pCommandBuffers = &commands};
-    GPU_CHECK(submit(queue, 1, &job, fence));
-#if defined(WITH_THREADS) && defined(WITH_WORKLOAD)
-    long waiting = frame_us();
+#ifdef WITH_RETAIL_UI
+    pthread_mutex_lock(&queue_mutex);
 #endif
-    GPU_CHECK(wait_fences(device, 1, &fence, VK_TRUE, 300000000));
-#if defined(WITH_THREADS) && defined(WITH_WORKLOAD)
-    gpu_wait_us += frame_us() - waiting;
+    VkResult result = submit(queue, 1, &job, slot->fence);
+#ifdef WITH_RETAIL_UI
+    pthread_mutex_unlock(&queue_mutex);
 #endif
-    GPU_CHECK(reset_fences(device, 1, &fence));
-    if (rows.begin > 0)
-        ++partial_frames;
-    gpu_elapsed += msec() - start;
+    return result;
+}
+
+/* The shadow is always tightly packed. A slot can be several changes behind
+ * the last frame. Upload every source row sampled by both boundary groups,
+ * then copy ONLY the requested rows from the output to the framebuffer. */
+static int gpu_submit(struct gpu_slot *slot, const unsigned char *shadow, struct rows rows,
+                      struct scene scene) {
+    if (!dispatch_base)
+        rows = (struct rows){0, H};
+    struct rows groups = row_groups(rows);
+    uint32_t cached = slot->scene.pair;
+    scene.pitch = stride / 4;
+    if (!record_groups(slot, groups, scene))
+        return 0;
+    if (scene.pair) {
+        /* The two X pixmaps stay resident across translations. Never
+         * overwrite the slot currently being written to the framebuffer. */
+        if (cached != scene.pair)
+            memcpy(slot->input.data, shadow, 2 * SURFACE_BYTES);
+    } else {
+        int first = groups.begin * 8 <= TOP ? 0 : ui_y(groups.begin * 8);
+        int end = groups.end * 8 >= TOP + VIEW ? HEIGHT : ui_y(groups.end * 8 - 1) + 1;
+        memcpy((char *)slot->input.data + first * WIDTH * 4, shadow + first * WIDTH * 4,
+               (end - first) * WIDTH * 4);
+    }
+    GPU_CHECK(enqueue_gpu(slot, slot->commands));
     return 1;
+}
+
+/* Only the writer waits. No producer-side diagnostics or counters here. */
+static VkResult gpu_finish(struct gpu_slot *slot) {
+    VkResult result = wait_fences(device, 1, &slot->fence, VK_TRUE, 300000000);
+    return result == VK_SUCCESS ? reset_fences(device, 1, &slot->fence) : result;
 }
 #undef GPU_CHECK
 #undef GPU_FN

@@ -51,6 +51,9 @@ td:first-child,th:first-child{text-align:left}
 #threads div{overflow-x:auto}
 #threads td{white-space:nowrap}
 #threads table{margin:9px 0}
+#display{overflow:auto}
+#display p{font-size:14px;line-height:1.6;color:#48646b}
+#display td{white-space:nowrap}
 #threads small{display:block;height:4px;border-radius:2px;background:#e8eff1;margin-top:5px;min-width:52px}
 #threads i{display:block;background:#08766e;height:100%;border-radius:2px}
 #actions button{background:#e6f4f0;color:#00675e;border:1px solid #b3dad2;border-radius:6px;
@@ -69,6 +72,7 @@ td,th{font-size:12px;padding:6px 3px}#summary b{font-size:20px}output{min-width:
 <body><main>
 <header><strong>HARMATTAN &nbsp; / &nbsp; ONEPLUS 6T</strong><span id="session"></span></header>
 <h1></h1><div id="summary"></div>
+<section hidden id="display"><h2></h2><p></p><table></table><p></p></section>
 <section hidden id="threads"><header><h2></h2></header>
 <p id="stage"></p><div><table></table></div><p id="scope"></p></section>
 <section hidden id="actions"><header><h2></h2><button aria-pressed="false"></button></header>
@@ -100,6 +104,46 @@ for (const [label,k,unit,stat] of [
  b.textContent=num(v)+(v==null?'':' '+unit);
  box.append(b);$('#summary').append(box);
 }
+const display=stats.presentation;
+if(display?.queue){
+ const q=display.queue, layers=display.composition, cards=stats.cards;
+ $('#display').hidden=false;
+ $('#display h2').textContent=t('Display pipeline','显示流水线');
+ const counters=[t('Peak slots in use ','在用缓冲峰值 ')+q.all.peak+' / '+q.all.slots,
+   t('Overlapping frames ','并行帧 ')+num(q.all.overlap)];
+ if(layers)counters.push(t('GPU window composites ','GPU 窗口合成 ')+num(layers.frames),
+   t('Reused layer pairs ','复用图层 ')+num(layers.reused),
+   t('Volume fades ','音量淡出帧 ')+num(layers.fades));
+ if(cards?.cached!=null)counters.push(t('Qt card hits ','Qt 卡片命中 ')+num(cards.cached),
+    t('Filtered textures ','缩略图生成 ')+num(cards.filtered));
+ if(cards?.delivered!=null)counters.push(t('GPU thumbnails delivered ','GPU 返回缩略图 ')+num(cards.delivered));
+ if(cards?.gpu!=null)counters.push(t('GPU thumbnails used ','GPU 缩略图采用 ')+num(cards.gpu),
+   t('Missed replies ','未及时取得缩略图 ')+num(cards.missed),
+   t('Pixel mismatches ','像素不符 ')+num(cards.mismatch));
+ if(cards?.shared_inputs!=null)counters.push(t('Qt source snapshots reused ','Qt 复用源图 ')+num(cards.shared_inputs));
+ if(cards?.checked!=null)counters.push(t('Layouts verified ','后台核对布局 ')+num(cards.checked),
+   t('Unavailable checks ','无法核对 ')+num(cards.unavailable),
+   t('Original paints during checks ','核对时沿用原绘制 ')+num(cards.native));
+ $('#display p').textContent=counters.join(' · ');
+ const grid=$('#display table'), head=grid.createTHead().insertRow(), body=grid.createTBody();
+ for(const title of [t('Interval','区间'),t('Live GPU frames','实时 GPU 帧'),
+   t('Frame gap P95','帧间隔 P95'),t('Mean latency','平均耗时'),t('Latency P95','耗时 P95'),
+   t('Writer waits','写屏线程等待'),t('Producer blocked','主线程阻塞')]){
+   const cell=document.createElement('th');cell.textContent=title;head.append(cell);
+ }
+ const ms=v=>v==null?'—':num(v)+' ms', percentile=v=>v===100?'≥100 ms':ms(v);
+ for(const [key,label] of [['lock',t('Lock drag','锁屏拖动')],['home',t('Home pan','桌面滑动')],
+                           ['all',t('Session','整轮')]]){
+   const r=q[key];if(!r)continue;
+   const row=body.insertRow();
+   for(const value of [label,num(r.live),percentile(display.motion?.[key]?.p95_ms),
+     ms(r.live?r.mean_us/1000:null),percentile(r.live?r.p95_ms:null),ms(r.wait_us/1000),ms(r.block_us/1000)])
+      row.insertCell().textContent=value;
+ }
+ $('#display p:last-child').textContent=t(
+   'Latency runs from sampling to the completed framebuffer write for live GPU frames. Waits are totals and can overlap. Panel light and touch latency were not measured.',
+   '实时 GPU 帧耗时从开始采样算到帧缓冲写完。两项等待均为区间累计值，可能重叠。未测面板发光时间或触摸延迟。');
+}
 const slider=$('input'), picker=$('nav select'), colors=['#00776e','#4d61bf','#ba5c1f','#a5427f'];
 slider.max=rows.length-1;
 slider.setAttribute('aria-label',t('Time','时间'));
@@ -109,7 +153,7 @@ picker.value='4';
 const view=[t('Starting','启动中'),t('Unlocked','已解锁'),t('Locked','锁屏'),t('Dim clock','待机时钟')];
 const table=$('#screens'),heading=table.createTHead().insertRow();
 for(const title of [t('UI state','界面状态'),t('Time','时长'),t('Avg CPU','平均 CPU')+' %',
-  t('Avg GPU','平均 GPU')+' %',t('Mean RAM','平均内存')+' MiB']){
+  t('Mean bridge GPU','显示桥平均 GPU')+' %',t('Mean RAM','平均内存')+' MiB']){
   const header=document.createElement('th');header.textContent=title;
   heading.append(header);
 }
@@ -174,7 +218,8 @@ if(stats.threads){
   }
   $('#stage').textContent=w?[
    num(w.span_us/1000)+' ms',t('X11 reads ','X11 取图 ')+num(w.x_read_us/1000)+' ms',
-   t('Fence waits ','GPU 栅栏等待 ')+num(w.gpu_wait_us/1000)+' ms',
+   ...(w.producer_block_us==null?[]:[t('Producer blocked ','主线程等待帧槽 ')+num(w.producer_block_us/1000)+' ms']),
+   (w.producer_block_us==null?t('Fence waits ','GPU 栅栏等待 '):t('Writer fence waits ','写屏线程栅栏等待 '))+num(w.gpu_wait_us/1000)+' ms',
    t('Framebuffer writes ','帧缓冲写入 ')+num(w.write_us/1000)+' ms'
   ].join(' · '):t('Intervals omitted after a counter anomaly ','计数异常跳过区间 ')+threads.invalid_intervals+
     t(' · Samples at the thread limit or with incomplete enumeration ',' · 达到上限或枚举不全的样本 ')+threads.truncated_samples;
@@ -197,7 +242,7 @@ if(stats.workloads){
   'From input until the next screenshot, including waits. Drags use the full contact. Playback is measured between two images. The first-second view uses actual elapsed times. GPU covers xbridge only. Charts below include capture overhead.',
   '从输入到下一次截图前，包含等待。锁屏和桌面拖动取全程，持续播放取两张图之间的时间。首秒按实际时长统计，拖动仍取全程。GPU 仅计显示桥。下方整轮图表包含截图开销。');
  const head=table.createTHead().insertRow(), body=table.createTBody();
- for(const s of [t('Action','操作'),t('Time (s)','秒'),'CPU %','GPU %',t('End MiB','结束时 MiB')]){
+ for(const s of [t('Action','操作'),t('Time (s)','秒'),'CPU %',t('Bridge GPU','显示桥 GPU')+' %',t('End MiB','结束时 MiB')]){
    const cell=document.createElement('th');cell.textContent=s;head.append(cell);
  }
  function actions(short){
@@ -281,7 +326,7 @@ function charts(){
   plot(t('Time queued for CPU','排队等待 CPU'),'ms',{queue:task.role+' / '+task.tid});
  }
  plot(t('CPU load','处理器负载'),'%',{cpu_pct:t('Overall','全部核心'),[core+'_pct']:name});
- plot(t('GPU busy time','GPU 忙碌率'),'%',{bridge_gpu_pct:'xbridge'});
+ plot(t('GPU busy time · display bridge','GPU 忙碌率 · 显示桥'),'%',{bridge_gpu_pct:'xbridge'});
  plot(t('Reported clocks','驱动报告频率'),'MHz',{[core+'_mhz']:name,gpu_mhz:'Adreno 630'});
  plot(t('Resident memory','进程常驻内存'),'MiB',{home_rss_mib:'Home',xvfb_rss_mib:'Xvfb',bridge_rss_mib:'xbridge',sysuid_rss_mib:'sysuid'});
  plot(t('RAM used','整机内存占用'),'MiB',{used_mib:'MemTotal − MemAvailable'},false);

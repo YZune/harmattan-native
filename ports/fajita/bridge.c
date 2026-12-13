@@ -87,8 +87,9 @@ static void report_to_init(const char *fmt, ...) {
 
 #ifdef WITH_HARDWARE
 #include "volume.h"
-#include "level_display.h"
+#include "compose.h"
 static int indicator = -1, media_active, level_frames;
+static unsigned opacity;
 #ifdef UI_CHECK
 static int observed_volume = -1;
 #endif
@@ -98,10 +99,14 @@ static int read_level(long now) {
     int level, playing;
     long until;
     int last = indicator;
+    unsigned alpha = opacity;
+    opacity = 0;
     if (!get(VOLUME_STATUS, text, sizeof text) &&
         sscanf(text, "%d %d %ld", &level, &playing, &until) == 3 &&
         level >= 0 && level <= 5 && (playing == 0 || playing == 1)) {
         indicator = now < until && until - now <= VOLUME_HOLD_MS ? level : -1;
+        if (indicator >= 0)
+            opacity = until - now >= 160 ? 255 : (until - now) * 255 / 160;
         media_active = playing;
 #ifdef UI_CHECK
         /* This record is written by the hardware service, independent of
@@ -118,7 +123,7 @@ static int read_level(long now) {
         observed_volume = -1;
 #endif
     }
-    return last != indicator;
+    return last != indicator || alpha != opacity;
 }
 
 static void adjust_light(struct light *l, long now, long left, int active, int refreshed) {
@@ -222,11 +227,25 @@ static void scale_cpu(const XImage *im) {
 #ifdef WITH_HARDWARE
 #include "frame_time.h"
 #if defined(WITH_THREADS) && defined(WITH_WORKLOAD)
-static long gpu_wait_us, x_read_us;
+static long x_read_us;
 #endif
 #include "adreno.h"
-static unsigned char previous[WIDTH * HEIGHT * 4];
-static const unsigned char *unverified;
+_Alignas(16) static unsigned char previous[2 * SURFACE_BYTES], composite[SURFACE_BYTES];
+static struct scene view = {.level = -1};
+static int unverified;
+static unsigned requested;
+
+static XImage logical_reference(void) {
+    int layers = view.pair || view.level >= 0;
+    if (layers)
+        compose_reference(composite, previous, view);
+    return (XImage){.data = (char *)(layers ? composite : previous), .bytes_per_line = WIDTH * 4};
+}
+
+static void scale_reference(void) {
+    XImage shadow = logical_reference();
+    scale_cpu(&shadow);
+}
 #endif
 
 static int readback(const unsigned char *pixels) {
@@ -237,70 +256,27 @@ static int readback(const unsigned char *pixels) {
     if (lseek(fb, 0, SEEK_SET) || read(fb, back, n) != n)
         return 0;
     for (int y = 0; y < H; y++)
-        if (memcmp(pixels + y * stride, back + y * stride, W * 4))
+        if (!same_pixels(pixels + y * stride, back + y * stride, W * 4))
             return 0;
 #ifdef WITH_HARDWARE
     totals.check_us += frame_us() - checking;
     ++totals.checks;
-    unverified = NULL;
+    unverified = 0;
 #endif
     return 1;
 }
 
-static int show(const XImage *im, struct rows rows, int check) {
-    const unsigned char *pixels = frame;
-#ifdef WITH_HARDWARE
-    long scaling = frame_us();
-    if (!gpu_off && !access("/run/loaded", R_OK)) {
-        int success = gpu_render(im, rows);
-        if (success && (!gpu_frames || check)) {
-            scale_cpu(im);
-            success = !memcmp(frame, output_surface.data, H * stride);
-            if (!success)
-                gpu_step = -1;
-        }
-        if (success) {
-            pixels = output_surface.data;
-            if (!gpu_frames++) {
-                int fd = open("/run/turnip", O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, 0600);
-                if (fd >= 0)
-                    close(fd);
-                printf("GPU device=630 backend=turnip compare=exact\n");
-            }
-        } else {
-            unlink("/run/turnip");
-            gpu_off = 1;
-            rows = (struct rows){0, H};
-            check = 1;
-            if (gpu_result != VK_SUCCESS)
-                printf("GPU fallback step=%d vk_result=%d\n", gpu_step, (int)gpu_result);
-            else
-                printf("GPU fallback step=%d\n", gpu_step);
-        }
-    }
-#endif
-    if (pixels == frame)
-        scale_cpu(im);
-#ifdef WITH_HARDWARE
-    long writing = frame_us();
-    totals.scale_us += writing - scaling;
-#endif
+static int write_rows(const unsigned char *pixels, struct rows rows) {
     int offset = rows.begin * stride, n = (rows.end - rows.begin) * stride;
-    if (lseek(fb, offset, SEEK_SET) != offset || write(fb, pixels + offset, n) != n)
-        return 0;
-#ifdef WITH_HARDWARE
-    long submitted = frame_us();
-    totals.write_us += submitted - writing;
-    totals.written += n;
-    /* Both backing buffers are retained until the next call to show().
-     * The last submitted frame is checked before leaving graphics mode. */
-    unverified = pixels;
-#ifdef UI_CHECK
-    sample_motion(submitted);
-#endif
-#endif
-    return !check || readback(pixels);
+    return lseek(fb, offset, SEEK_SET) == offset && write(fb, pixels + offset, n) == n;
 }
+
+#ifdef WITH_HARDWARE
+#include "scanout.h"
+#ifdef WITH_RETAIL_UI
+#include "cards.h"
+#endif
+#endif
 
 /* A coarse non-black check of the verified fb0 copy. Report just one bit,
  * never the pixels or their positions. This says nothing about panel light. */
@@ -317,41 +293,71 @@ static int frame_has_content(void) {
 
 static int render_frame(const char *refresh, int snapshot) {
 #ifdef WITH_HARDWARE
+    if (!retire_frames(refresh || snapshot ? 0 : FRAME_SLOTS))
+        return 0;
     long source = frame_us();
-    XImage *im = desktop_image();
+    unsigned bypasses = layers.bypasses;
+    int paired = layer_frame(previous, ready && gpu_frames && !gpu_off && damage);
+    XImage *im = paired ? NULL : desktop_image();
 #if defined(WITH_THREADS) && defined(WITH_WORKLOAD)
     x_read_us += frame_us() - source;
 #endif
 #else
     XImage *im = XGetImage(d, root, 0, 0, WIDTH, HEIGHT, AllPlanes, ZPixmap);
 #endif
-    if (!im)
-        return 0;
-    int valid = im->bits_per_pixel == 32 && im->byte_order == LSBFirst &&
+    int valid = im && im->bits_per_pixel == 32 && im->byte_order == LSBFirst &&
                 im->bytes_per_line >= WIDTH * 4 && im->red_mask == 0xff0000 &&
                 im->green_mask == 0xff00 && im->blue_mask == 255;
+#ifdef WITH_HARDWARE
+    valid |= paired;
+#else
+    if (!im)
+        return 0;
+#endif
     if (valid) {
         int distinct = 0;
 #ifdef WITH_HARDWARE
-        if (ready)
-            level_display((unsigned char *)im->data, im->bytes_per_line, indicator);
-        if (!ready)
-            rgbhash(im, &distinct);
-#ifdef UI_CHECK
-        if (snapshot)
-            last_hash = rgbhash(im, &distinct);
-#endif
         int repaint = !ready || refresh;
         int check = repaint || snapshot;
-        struct rows rows = update_rows(previous, (unsigned char *)im->data, im->bytes_per_line, repaint);
+        if (!ready)
+            rgbhash(im, &distinct);
+        struct scene target = {.level = ready ? indicator : -1, .opacity = ready ? opacity : 0};
+        struct rows rows = {0, 0};
+        if (paired) {
+            ++layers.samples;
+            target.pair = layers.serial;
+            target.dx = layers.x;
+            target.dy = layers.y;
+            if (repaint || target.pair != view.pair || target.dx != view.dx || target.dy != view.dy) {
+                rows = repaint ? (struct rows){0, H} : (struct rows){TOP, TOP + VIEW};
+                layers.reuses += target.pair == view.pair;
+            }
+        } else {
+            /* The previous background alone cannot describe a translated
+             * framebuffer. A failed capture may also have read just one layer. */
+            rows = update_rows(previous, (unsigned char *)im->data, im->bytes_per_line,
+                               repaint || view.pair || bypasses != layers.bypasses);
+        }
+        if (target.level != view.level || target.opacity != view.opacity) {
+            int begin = row_boundary(64), end = row_boundary(126);
+            if (rows.begin == rows.end || rows.begin > begin)
+                rows.begin = begin;
+            if (rows.end < end)
+                rows.end = end;
+        }
+        view = target;
         int changed = rows.end > rows.begin;
 #ifdef UI_CHECK
+        if (snapshot) {
+            XImage logical = logical_reference();
+            last_hash = rgbhash(&logical, &distinct);
+        }
         /* Check the actual composite left by partial updates. A full repaint
          * just before reading fb0 would conceal stale rows in the live path. */
         if (snapshot && !changed) {
             totals.source_us += frame_us() - source;
             long scaling = frame_us();
-            scale_cpu(im);
+            scale_reference();
             totals.scale_us += frame_us() - scaling;
             valid = readback(frame);
         }
@@ -360,8 +366,6 @@ static int render_frame(const char *refresh, int snapshot) {
         (void)snapshot;
         unsigned hash = rgbhash(im, &distinct);
         int changed = refresh || hash != last_hash;
-        struct rows rows = {0, H};
-        int check = 1;
 #endif
         if ((ready || (win[DESKTOP] && distinct > 3)) && changed) {
 #ifdef WITH_HARDWARE
@@ -369,21 +373,20 @@ static int render_frame(const char *refresh, int snapshot) {
 #endif
             if (!ready && ioctl(vt, KDSETMODE, KD_GRAPHICS))
                 valid = 0;
-            if (valid && show(im, rows, check)) {
+#ifdef WITH_HARDWARE
+            if (valid && show(rows, check, source)) {
+                ++requested;
+#else
+            if (valid)
+                scale_cpu(im);
+            if (valid && write_rows(frame, (struct rows){0, H}) && readback(frame)) {
+                last_hash = hash;
+                updates++;
+                if (updates == 1 || updates % 50 == 0)
+                    printf("PRESENT updates=%d contacts=%d\n", updates, real_events);
+#endif
                 if (!ready)
                     ready = msec();
-#ifndef WITH_HARDWARE
-                last_hash = hash;
-#endif
-                updates++;
-#ifdef WITH_HARDWARE
-                if (indicator >= 0)
-                    ++level_frames;
-                if (updates == 1 || (updates % 50 == 0 && updates <= 1000))
-#else
-                if (updates == 1 || updates % 50 == 0)
-#endif
-                    printf("PRESENT updates=%d contacts=%d\n", updates, real_events);
                 if (refresh)
                     printf("REFRESH phase=%s updates=%d content=%d\n", refresh, updates,
                            frame_has_content());
@@ -392,7 +395,8 @@ static int render_frame(const char *refresh, int snapshot) {
         }
     }
 #ifdef WITH_HARDWARE
-    release_image(im);
+    if (im)
+        release_image(im);
 #else
     XDestroyImage(im);
 #endif
@@ -402,8 +406,8 @@ static int render_frame(const char *refresh, int snapshot) {
 static int present_frame(const char *refresh) { return render_frame(refresh, 0); }
 
 #ifdef WITH_HARDWARE
-/* Prefer a newly drawn surface to polling the same pixels again. Leave
- * the other half of this interval for scaling and writing to fb0. */
+/* Wait only for XDamage from a forwarded contact. New input wakes this
+ * poll immediately, even when the application has stopped drawing. */
 static int await_redraw(int input, long until) {
     long budget = until - msec();
     if (budget <= 0)
@@ -486,6 +490,25 @@ static int present(void) { return present_frame(NULL); }
 #ifdef UI_CHECK
 #include "capture.h"
 #include "ui_check.h"
+
+/* The isolated replay exports only unsigned counts from Home. */
+static void report_cards(void) {
+    Atom property = XInternAtom(d, "_FAJITA_CARD_COUNTS", True), type;
+    unsigned char *data = NULL;
+    int format;
+    unsigned long n, rest;
+    if (property && XGetWindowProperty(d, root, property, 0, 10, False, XA_CARDINAL,
+                                       &type, &format, &n, &rest, &data) == Success &&
+        type == XA_CARDINAL && format == 32 && n == 10 && !rest) {
+        unsigned long *counts = (unsigned long *)data;
+        printf("CARDS cached=%lu filtered=%lu invalidated=%lu gpu=%lu missed=%lu mismatch=%lu "
+               "shared=%lu checked=%lu unavailable=%lu native=%lu\n",
+               counts[0], counts[1], counts[2], counts[3], counts[4], counts[5], counts[6],
+               counts[7], counts[8], counts[9]);
+    }
+    if (data)
+        XFree(data);
+}
 #endif
 
 int main(int argc, char **argv) {
@@ -521,6 +544,9 @@ int main(int argc, char **argv) {
 #endif
         alarm(limit / 1000 + 5);
 #ifdef WITH_HARDWARE
+#ifdef WITH_RETAIL_UI
+    card_server.fd = card_endpoint();
+#endif
     if (!XInitThreads())
         return 13;
 #endif
@@ -578,7 +604,17 @@ int main(int argc, char **argv) {
 #endif
     while (msec() < start + limit) {
         long now = msec();
+#ifdef WITH_HARDWARE
+        if (!retire_frames(FRAME_SLOTS)) {
+            status = 6;
+            break;
+        }
+#endif
 #ifdef WITH_RETAIL_UI
+        if (gpu_frames && !gpu_off && !card_server.started)
+            start_cards();
+        if (gpu_off)
+            stop_cards();
         if (now >= next && settle.kind)
             settle_slide(now, 0);
 #endif
@@ -695,11 +731,17 @@ int main(int argc, char **argv) {
 #endif
 #endif
 #ifdef WITH_HARDWARE
-        int before = updates;
-        int forwarded = damage && ready && finger.state == FORWARD && !refresh && !overlay_changed;
+        unsigned before = requested;
+        int forwarded = damage && ready && finger.state == FORWARD && !refresh && !overlay_changed &&
+                        !sliding && !layers.owner;
+        /* At 60 Hz the asynchronous producer only needs to read and submit
+         * before the next tick. Give a late Qt paint another 4 ms to arrive
+         * instead of capturing a duplicate at the old half-frame cutoff. */
+        long redraw_until = now + (output.running ? 12 : 8);
         if (forwarded)
-            await_redraw(input, now + 8);
-        int draw = need_frame(now, !ready || refresh || activity || overlay_changed);
+            await_redraw(input, redraw_until);
+        int draw = need_frame(now, !ready || refresh || (activity && !forwarded) ||
+                                   overlay_changed || layers.owner);
 #else
         int draw = 1;
 #endif
@@ -712,7 +754,7 @@ int main(int argc, char **argv) {
         /* The Qt raster client draws asynchronously after a motion event.
          * If we sampled the old frame, let XDamage wake us within this same
          * interval. Never hold a new physical contact or wait on a lock drag. */
-        if (forwarded && before == updates && await_redraw(input, now + 8) &&
+        if (forwarded && before == requested && await_redraw(input, redraw_until) &&
             need_frame(msec(), 0) && !present_frame(NULL)) {
             printf("Frame readback failed\n");
             status = 6;
@@ -743,7 +785,7 @@ int main(int argc, char **argv) {
         }
 #endif
 #ifdef WITH_HARDWARE
-        if (updates != before && responsive < now + 160)
+        if (requested != before && responsive < now + 160)
             responsive = now + 160;
         idle_poll = !sliding && now >= responsive;
         next = idle_poll ? now + (damage ? 70 : 170) : frame_deadline(&phase, now);
@@ -764,24 +806,44 @@ int main(int argc, char **argv) {
     XSync(d, False);
     usleep(60000);
 #ifdef WITH_HARDWARE
-    if (!status && unverified && !readback(unverified)) {
+    if (!retire_frames(0))
+        status = 6;
+    stop_writer();
+#ifdef WITH_RETAIL_UI
+    stop_cards();
+    printf("GPU cards=%u declined=%u\n", card_server.completed, card_server.refused);
+#endif
+    if (!status && unverified)
+        scale_reference();
+    if (!status && unverified && !readback(frame)) {
         printf("Frame readback failed\n");
         status = 6;
     }
+#ifdef UI_CHECK
+    if (!status && gpu_frames && !gpu_off && !check_composition())
+        status = 6;
+#endif
 #endif
     if (!ready || !updates || errors)
         status = 11;
     printf("END status=%d updates=%d touch=%d swipes=%d cancelled=%d errors=%d\n", status, updates,
            real_events, returning, restored, errors);
 #ifdef WITH_HARDWARE
+    close_layers();
+#ifdef UI_CHECK
+    report_cards();
+#endif
     detach_surface();
     stop_damage();
     printf("GPU shared_reads=%d\n", shared_frames);
     printf("GPU volume_frames=%d\n", level_frames);
     printf("GPU reads=%d skipped=%d\n", display_reads, idle_skips);
     printf("GPU partial_frames=%u\n", partial_frames);
+    printf("GPU layers=%u reused=%u captures=%u bypasses=%u fades=%u verified=%u samples=%u shm=%u\n",
+           layered_frames, layers.reuses, layers.captures, layers.bypasses, faded_frames, verified,
+           layers.samples, layers.shared);
     report_times();
-    printf("GPU completed=%d dispatch_ms=%ld fallback=%d\n", gpu_frames, gpu_elapsed, gpu_off);
+    printf("GPU completed=%d dispatch_ms=%ld fallback=%d\n", gpu_frames, gpu_elapsed / 1000, gpu_off);
 #endif
     ioctl(vt, KDSETMODE, KD_TEXT);
     close(fb);

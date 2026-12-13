@@ -456,6 +456,12 @@ def create(args):
                   entries=tree.manifest())
     if args.hardware:
         report['hardware'] = extra
+        report['frame_slots'] = 2
+        report['gpu_layers'] = True
+        if retail_mode:
+            report['card_cache'] = True
+            report['card_filter'] = True
+            report['card_worker'] = True
     if install:
         report['maintenance'] = dict(plan=install, key=sha(key))
     if rescue:
