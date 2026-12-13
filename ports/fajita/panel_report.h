@@ -139,6 +139,9 @@ static void monitor_panel(long start) {
             if (!strchr(buf, '\n') && feof(f))
                 break;
             offset = ftell(f);
+#ifdef WITH_PERFORMANCE
+            performance_screen(buf);
+#endif
 #ifdef WITH_HARDWARE
             /* If a library aborts, retain only the error class. Never
              * forward stderr, window titles, clipboard or input text. */
@@ -162,6 +165,9 @@ static void monitor_panel(long start) {
 #if defined(DESKTOP_CHECK) || defined(APPS_CHECK)
                 !strncmp(buf, "CLOSE request id=", 17) ||
                 !strncmp(buf, "DISMISS contacts id=", 20) ||
+#endif
+#ifdef WITH_WORKLOAD
+                !strncmp(buf, "WORKLOAD ", 9) ||
 #endif
 #ifdef WITH_HARDWARE
                 !strncmp(buf, "GPU ", 4) || !strncmp(buf, "LIGHT ", 6) ||

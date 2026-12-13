@@ -149,6 +149,8 @@ def create(args):
     connection_only = getattr(args, 'wifi_connection_check', False)
     wireless = args.wifi or scan_only or driver_only or connection_only
     retail_mode = getattr(args, 'retail_ui', False)
+    performance = getattr(args, 'performance', False)
+    require(not performance or retail_mode, '--performance requires the paired offline --retail-ui desktop')
     desktop_check = getattr(args, 'desktop_check', False)
     apps_check = getattr(args, 'apps_check', False)
     ui_check = getattr(args, 'ui_check', False) or desktop_check or apps_check
@@ -207,6 +209,10 @@ def create(args):
     flags = ['-DRUN_ID="'+rid+'"']
     if retail_mode:
         flags.append('-DWITH_RETAIL_UI=1')
+    if performance:
+        flags.append('-DWITH_PERFORMANCE=1')
+        if desktop_check or apps_check:
+            flags.append('-DWITH_WORKLOAD=1')
     if ui_check:
         flags.append('-DUI_CHECK=1')
     if desktop_check:
@@ -406,6 +412,10 @@ def create(args):
         report['desktop_check'] = True
     if apps_check:
         report['apps_check'] = True
+    if performance:
+        report['performance'] = True
+        if desktop_check or apps_check:
+            report['workload'] = True
     if review is not None:
         report['crash_review_utc'] = previous
     with (out/'boot.img').open('xb') as f:
@@ -426,6 +436,8 @@ def main():
                         help='build a digest-pinned RAM extension with Adreno and speaker support')
     parser.add_argument('--retail-ui', action='store_true',
                         help='add the original Settings, lock, status menu and offline desktop applications')
+    parser.add_argument('--performance', action='store_true',
+                        help='stream numeric CPU, display GPU, memory and battery samples on the offline desktop')
     replay = parser.add_mutually_exclusive_group()
     replay.add_argument('--ui-check', action='store_true',
                         help='separate paired synthetic Settings and lock check with private screenshots')

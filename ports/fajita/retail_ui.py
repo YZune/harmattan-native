@@ -121,11 +121,15 @@ def mode(meta):
     info = meta.get('hardware') or {}
     test = meta.get('mode') == 'ui-check'
     extended = 'desktop' in info
+    require('performance' not in meta or (meta['performance'] is True and extended),
+            'performance sampling needs the offline desktop')
     require(not extended or (info.get('retail_ui') is True and info['desktop'] is True),
             'invalid offline desktop mode')
     replays = {'desktop_check', 'apps_check'} & meta.keys()
     require(not replays or (len(replays) == 1 and extended and test and meta[next(iter(replays))] is True),
             'unexpected desktop or application replay')
+    require('workload' not in meta or (meta['workload'] is True and replays and meta.get('performance')),
+            'workload markers need a monitored desktop or application replay')
     if 'retail_ui' not in info:
         require(not test, 'UI check without retail services')
         return False
@@ -151,7 +155,11 @@ def verify(tree, meta):
                  'usr/lib/libfajita-profile.so'):
         require((name in tree.rows) == enabled, 'wrong retail UI contents '+name)
     init = tree.resolve('init')
+    require(all((marker in init) == ('performance' in meta) for marker in
+                (b'---PERF v1 ', b'PERFORMANCE v=1 samples=', b'drm-engine-gpu:',
+                 b'/sys/class/devfreq/5000000.gpu/cur_freq')), 'performance monitor mismatch')
     bridge = tree.resolve('bin/xbridge')
+    require((b'WORKLOAD %s %s ' in bridge) == ('workload' in meta), 'workload monitor mismatch')
     invoker = tree.resolve('usr/bin/invoker')
     require((b'/bin/screen-service' in init) == enabled and
             (b'/usr/lib/libfajita-profile.so' in init) == enabled and

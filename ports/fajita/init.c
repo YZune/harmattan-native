@@ -219,6 +219,9 @@ static void devices(void) {
 #ifdef WITH_HARDWARE
 #include "extension.h"
 #endif
+#ifdef WITH_PERFORMANCE
+#include "performance.h"
+#endif
 #ifdef PANEL_REPORT
 #include "panel_report.h"
 #endif
@@ -471,6 +474,9 @@ int main(void) {
             check_view();
         if (!finish_at && exited) {
             power_sample(1);
+#ifdef WITH_PERFORMANCE
+            performance_end();
+#endif
             say("VIEWER_EXIT=finished\n");
 #ifdef WITH_USB
             finish_at = ms() + 2700;
@@ -482,6 +488,10 @@ int main(void) {
 #ifdef WITH_HARDWARE
         if (sampled && !finish_at) {
             monitor_hardware();
+#ifdef WITH_PERFORMANCE
+            if (hardware_service > 0 && bridge > 0)
+                performance_poll(port, cpid, xpid, bridge, system_ui);
+#endif
 #ifdef WITH_RADIO_GUARD
             if (hardware_service > 0 && !host_connected()) {
                 say("Early return: modem monitor disconnected\n");

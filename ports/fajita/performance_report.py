@@ -1,0 +1,210 @@
+"""Standalone bilingual report. Only numeric measurements and known field names are embedded."""
+import json
+
+
+def render(rows, summary, *, chinese, replay):
+    payload = json.dumps([rows, summary, bool(chinese), bool(replay)], separators=(',', ':'), allow_nan=False)
+    return PAGE.replace('@@data@@', payload.replace('<', r'\u003c'))
+
+
+PAGE = r"""<!DOCTYPE html>
+<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>Harmattan · OnePlus 6T</title>
+<style>
+*{box-sizing:border-box}body{margin:0;color:#192d36;background:#f0f4f5;font:15px/1.5 system-ui,sans-serif;
+font-variant-numeric:tabular-nums}main{margin:auto;max-width:1200px;padding:36px 4% 48px}
+header,footer,.key,nav{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+header{justify-content:space-between;color:#41616b;font-size:13px}strong{letter-spacing:.09em;color:#08766e}
+h1{font-weight:650;font-size:clamp(26px,4vw,38px);letter-spacing:-.035em;margin:18px 0}
+h2{font-weight:600;font-size:16px;margin:0}p{margin:6px 0;color:#48646b}
+#summary,#plots{display:grid;gap:14px;grid-template-columns:repeat(2,minmax(0,1fr))}
+#summary{grid-template-columns:repeat(4,minmax(0,1fr));gap:1px;overflow:hidden;border-radius:14px;background:#34535e}
+#summary div{background:#123641;color:#c6e3e5;padding:17px 20px;font-size:13px}
+b{font-weight:600}#summary b{font-size:clamp(21px,3vw,33px);display:block;color:white;line-height:1.5}
+section{padding:18px 20px 11px;border:1px solid #d9e5e7;border-radius:14px;background:white}
+svg{display:block;width:100%;cursor:crosshair;touch-action:pan-y;margin-top:10px}
+text{font:12px system-ui;fill:#54717a}.key{margin-top:9px;gap:5px 14px;min-height:22px;font-size:13px}
+.key span:before{content:"";display:inline-block;width:9px;height:9px;border-radius:50%;background:var(--series);margin-right:5px}
+.key b{margin-left:6px}nav{margin:14px 0;padding:11px 0;position:sticky;top:0;z-index:2;background:#f0f4f5f5}
+input{flex:auto;min-width:100px;accent-color:#097e78}output{min-width:125px;color:#096861;font-weight:600}
+select{padding:5px 9px;border-radius:6px;background:white;border:1px solid #b1c7cd;color:inherit;font:inherit}
+table{width:100%;margin:16px 0;border-collapse:collapse;text-align:right;font-size:14px}
+td,th{border-bottom:1px solid #d8e2e4;padding:6px 10px}th{color:#48646b;font-size:13px;font-weight:500}
+td:first-child,th:first-child{text-align:left}
+#actions{margin-top:16px}
+#actions button{background:#e6f4f0;color:#00675e;border:1px solid #b3dad2;border-radius:6px;
+font:inherit;font-size:13px;padding:5px 10px;cursor:pointer}
+#actions p{font-size:13px}
+#actions table{margin:10px 0 4px}
+#actions th{vertical-align:bottom}
+#actions td:not(:first-child){white-space:nowrap}
+#actions button[aria-pressed=true]{background:#096861;color:white}
+footer{margin-top:20px;font-size:14px;gap:2px 16px;color:#48646b}
+footer p{width:100%}a{color:#00675e}#note{font-size:13px}
+@media(max-width:760px){#summary{grid-template-columns:1fr 1fr}#plots{grid-template-columns:1fr}
+main{padding:18px 3% 32px}section,#summary div{padding:14px}nav{font-size:13px;gap:5px}header{gap:4px}
+td,th{font-size:12px;padding:6px 3px}#summary b{font-size:20px}output{min-width:112px}}
+</style></head>
+<body><main>
+<header><strong>HARMATTAN &nbsp; / &nbsp; ONEPLUS 6T</strong><span id="session"></span></header>
+<h1></h1><div id="summary"></div>
+<section hidden id="actions"><header><h2></h2><button aria-pressed="false"></button></header>
+<p></p><table></table></section>
+<table id="screens"></table>
+<nav><output></output><input type="range" min="0" step="1"><select></select></nav>
+<div id="plots"></div>
+<footer><p id="note"></p><p id="about"></p><a href="samples.csv">CSV</a><a href="summary.json">JSON</a></footer>
+</main>
+<script>
+const [rows,stats,zh,replay]=@@data@@;
+const t=(en,cn)=>zh?cn:en, $=s=>document.querySelector(s);
+const num=v=>v==null?'—':v.toLocaleString(zh?'zh-CN':'en-US',
+  {maximumFractionDigits:Math.abs(v)<.01?6:Math.abs(v)<1?3:2});
+const clock=ms=>Math.floor(ms/60000)+':'+String(Math.floor(ms/1000)%60).padStart(2,'0');
+document.documentElement.lang=t('en','zh-CN');
+$('h1').textContent=t('Hardware performance','硬件性能监测');
+$('#session').textContent=(replay?t('Isolated replay','隔离回放'):t('Offline desktop','离线桌面'))+
+  '   ·   '+clock(stats.span_ms)+'   ·   '+stats.samples+t(' samples',' 个样本');
+const metrics=stats.metrics;
+for (const [label,k,unit,stat] of [
+ [t('Mean CPU','平均 CPU 负载'),'cpu_pct','%','mean'],
+ [t('Mean GPU · bridge','平均 GPU 忙碌率 · 显示桥'),'bridge_gpu_pct','%','mean'],
+ [t('Peak RAM used','内存占用峰值'),'used_mib','MiB','max'],
+ [t('Mean battery flow','电池端平均净功率'),'battery_mw','mW','mean']]){
+ const box=document.createElement('div'), v=metrics[k]?.[stat];
+ box.append(label);
+ const b=document.createElement('b');
+ b.textContent=num(v)+(v==null?'':' '+unit);
+ box.append(b);$('#summary').append(box);
+}
+const slider=$('input'), picker=$('select'), colors=['#00776e','#4d61bf','#ba5c1f','#a5427f'];
+slider.max=rows.length-1;
+slider.setAttribute('aria-label',t('Time','时间'));
+picker.setAttribute('aria-label',t('CPU core','CPU 核心'));
+for(let k=0;k<8;k++)picker.add(new Option('CPU '+k,k));
+picker.value='4';
+const view=[t('Starting','启动中'),t('Unlocked','已解锁'),t('Locked','锁屏'),t('Dim clock','待机时钟')];
+const table=$('#screens'),heading=table.createTHead().insertRow();
+for(const title of [t('UI state','界面状态'),t('Time','时长'),t('Avg CPU','平均 CPU')+' %',
+  t('Avg GPU','平均 GPU')+' %',t('Mean RAM','平均内存')+' MiB']){
+  const header=document.createElement('th');header.textContent=title;
+  heading.append(header);
+}
+const body=table.createTBody();
+for(const [i,name] of ['unlocked','locked','dim_clock'].entries()){
+  const s=stats.screens[name];if(!s)continue;
+  const tr=body.insertRow();
+  for(const label of [view[i+1],clock(s.span_ms),num(s.cpu_pct?.mean),num(s.bridge_gpu_pct?.mean),num(s.used_mib?.mean)])
+    tr.insertCell().textContent=label;
+}
+table.hidden=!body.rows.length;
+if(stats.workloads){
+ const panel=$('#actions'), button=$('#actions button'), table=$('#actions table');
+ const labels={
+  unlocked:'锁屏拖动',early:'桌面横滑 · 启动应用前',after_pan:'桌面横滑 · 三个后台应用',
+  contacts:'打开通讯录',contact_resume:'恢复通讯录',grid:'打开图库',picture:'打开照片',
+  next:'图库横滑翻页',guide:'打开指南',scrolled:'指南滚动',switcher:'进入任务切换器',
+  switch_to_contacts:'切回通讯录',zero:'打开计算器',clock:'打开时钟',notes:'快速启动备忘',
+  candidates:'输入拼音',calendar:'打开日历',fast_resume:'恢复计算器',from_event:'事件页打开图库',
+  music:'打开音乐',playing:'开始播放',advanced:'持续播放',paused:'暂停播放',menu_playing:'菜单恢复播放'
+ };
+ panel.hidden=false;
+ $('#actions h2').textContent=t('Replay actions','回放操作负载');
+ button.textContent=t('First second','看首秒');
+ $('#actions p').textContent=t(
+  'From input until the next screenshot, including waits. Drags use the full contact. Playback is measured between two images. The first-second view uses actual elapsed times. GPU covers xbridge only. Charts below include capture overhead.',
+  '从输入到下一次截图前，包含等待。锁屏和桌面拖动取全程，持续播放取两张图之间的时间。首秒按实际时长统计，拖动仍取全程。GPU 仅计显示桥。下方整轮图表包含截图开销。');
+ const head=table.createTHead().insertRow(), body=table.createTBody();
+ for(const s of [t('Action','操作'),t('Time (s)','秒'),'CPU %','GPU %',t('End MiB','结束时 MiB')]){
+   const cell=document.createElement('th');cell.textContent=s;head.append(cell);
+ }
+ function actions(short){
+  body.replaceChildren();
+  button.setAttribute('aria-pressed',String(short));
+  for(const row of stats.workloads.filter(r=>r.point==='end')){
+   const r=(short && stats.workloads.find(v=>v.label===row.label && v.point==='first')) || row;
+   const tr=body.insertRow();
+   for(const value of [t(r.label,labels[r.label]),(r.span_us/1e6).toFixed(3),num(r.cpu_pct),num(r.bridge_gpu_pct),num(r.end_mib)])
+    tr.insertCell().textContent=value;
+  }
+ }
+ actions(false);
+ button.onclick=()=>actions(button.getAttribute('aria-pressed')!=='true');
+ const link=document.createElement('a');
+ link.href='workloads.csv';link.textContent=t('Actions CSV','操作负载 CSV');$('footer').append(link);
+}
+const first=rows[0].uptime_ms,span=stats.span_ms;
+const x=r=>54+434*(r.uptime_ms-first)/span, time=i=>clock(rows[i].uptime_ms-first);
+let pointers=[];
+function plot(title,unit,series,zero=true) {
+ const box=document.createElement('section'), key=document.createElement('div');
+ const keys=Object.keys(series);
+ const vs=rows.flatMap(r=>keys.map(k=>r[k])).filter(v=>v!=null);
+ let lo=vs.length?Math.min(...vs):0,hi=vs.length?Math.max(...vs):1;
+ if(zero){lo=Math.min(lo,0);hi=Math.max(hi,0)}
+ if(hi===lo){hi+=1;if(!zero)lo-=1}
+ const y=v=>120-106*(v-lo)/(hi-lo);
+ const curves=keys.map((k,i)=>{
+   let open=false,d='';
+   for(const row of rows){
+     if(row[k]==null){open=false;continue}
+     d+=(open?'L':'M')+x(row).toFixed(2)+' '+y(row[k]).toFixed(2)+' ';
+     open=true;
+   }
+   return '<path stroke="'+colors[i]+'" d="'+d+'" stroke-width="1.8" fill="none" stroke-linejoin="round"/>';
+ });
+ const labels=[hi,(hi+lo)/2,lo].map(v=>'<path stroke="#dce6e8" d="M54 '+y(v)+' h434"/>'+
+   '<text x="48" y="'+(y(v)+4)+'" text-anchor="end">'+num(Number(v.toPrecision(4)))+'</text>');
+ box.innerHTML='<h2>'+title+' · '+unit+'</h2>';
+ key.className='key';
+ key.innerHTML=keys.map((k,i)=>'<span style="--series:'+colors[i]+'">'+series[k]+'<b></b></span>').join('');
+ box.append(key);
+ const graph=document.createElement('div');
+ graph.innerHTML='<svg viewBox="0 0 500 149" role="img" aria-label="'+title+'">'+labels.join('')+curves.join('')+
+   '<text x="54" y="142">0:00</text><text text-anchor="end" x="488" y="142">'+clock(span)+'</text>'+
+   (vs.length?'':'<text x="250" y="62" text-anchor="middle">'+t('Unavailable','无数据')+'</text>')+
+   '<line stroke="#54717a" stroke-dasharray="4 3" y1="8" y2="121"/></svg>';
+ const cursor=graph.querySelector('line'), vals=key.querySelectorAll('b');
+ pointers.push(r=>{
+   cursor.setAttribute('x1',x(r));cursor.setAttribute('x2',x(r));
+   keys.forEach((k,i)=>vals[i].textContent=num(r[k]));
+ });
+ function choose(e) {
+   const rect=graph.getBoundingClientRect();
+   const target=(500*(e.clientX-rect.left)/rect.width-54)/434*span+first;
+   let i=0;
+   while(i<rows.length-1 && target>(rows[i].uptime_ms+rows[i+1].uptime_ms)/2)i++;
+   slider.value=i;inspect();
+ }
+ graph.onpointermove=choose;graph.onpointerdown=choose;
+ box.append(graph);$('#plots').append(box);
+}
+function inspect(){
+ const i=Number(slider.value);
+ $('output').textContent=time(i)+' · '+view[rows[i].screen+1];
+ pointers.forEach(draw=>draw(rows[i]));
+}
+function charts(){
+ $('#plots').replaceChildren();pointers=[];
+ const core='cpu'+picker.value,name='CPU '+picker.value;
+ plot(t('CPU load','处理器负载'),'%',{cpu_pct:t('Overall','全部核心'),[core+'_pct']:name});
+ plot(t('GPU busy time','GPU 忙碌率'),'%',{bridge_gpu_pct:'xbridge'});
+ plot(t('Reported clocks','驱动报告频率'),'MHz',{[core+'_mhz']:name,gpu_mhz:'Adreno 630'});
+ plot(t('Resident memory','进程常驻内存'),'MiB',{home_rss_mib:'Home',xvfb_rss_mib:'Xvfb',bridge_rss_mib:'xbridge',sysuid_rss_mib:'sysuid'});
+ plot(t('RAM used','整机内存占用'),'MiB',{used_mib:'MemTotal − MemAvailable'},false);
+ plot(t('Battery temperature','电池温度'),'°C',{battery_c:'BQ27411'},false);
+ plot(t('Net battery power','电池端净功率'),'mW',{battery_mw:'BQ27411'});
+ plot(t('Battery current','电池电流'),'mA',{current_ma:'BQ27411'});
+ inspect();
+}
+slider.value=rows.length-1;slider.oninput=inspect;picker.onchange=charts;charts();
+$('#note').textContent=t('Slide or point at a chart to compare readings. Gaps indicate missing data. ',
+ '拖动时间条或在图中移动指针可同步查看各项读数。曲线断开表示没有有效读数。')+
+ t('Longest sample interval ','最长采样间隔 ')+num(stats.longest_interval_ms)+' ms · '+
+ t('Gauge readings ','电量计采样 ')+stats.battery_samples;
+$('#about').textContent=t(
+ 'State averages exclude transition intervals. GPU time covers only the display bridge. RSS may count shared pages more than once. Battery flow uses voltage × signed current. USB power prevents inferring total consumption. The dim clock keeps the panel on.',
+ '分状态均值排除了切换区间。GPU 只统计显示桥占用引擎的时间。各进程可能重复计入共享内存。电池端净功率按电压乘以带符号电流计算，USB 供电时不能用来推算整机功耗。待机时钟仍保持面板供电。');
+</script></body></html>
+"""

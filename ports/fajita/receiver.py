@@ -13,6 +13,7 @@ import time
 import tty
 import zlib
 
+import performance
 from image import require, sha
 
 FRAME_COUNT_LIMIT = 40
@@ -76,13 +77,18 @@ class RadioJournal:
 
 
 class Capture:
-    def __init__(self, run_id, out, panel=False, expected_utc=None, progress=None, journal=None):
+    def __init__(self, run_id, out, panel=False, expected_utc=None, progress=None, journal=None,
+                 performance_log=None, seconds=None):
         require(re.fullmatch('HT6[0-9A-F]{10}', run_id), 'bad report ID')
         self.out = out
         self.panel = panel
         self.expected_utc = expected_utc
         self.progress = progress
         self.journal = journal
+        self.performance_log = performance_log
+        if performance_log is not None:
+            require(expected_utc is not None and seconds is not None, 'unpaired performance capture')
+            self.samples = performance.Samples(run_id, expected_utc, seconds)
         self.head = ('HARMATTAN-RAM '+run_id+'\n').encode()
         self.begin = ('---BEGIN '+run_id+'---\n').encode()
         self.end = ('---END '+run_id+'---\n').encode()
@@ -97,7 +103,25 @@ class Capture:
         while True:
             a = self.buf.find(self.begin)
             m = self.png.search(self.buf)
-            if m and (a < 0 or m.start() < a):
+            p = self.buf.find(performance.MARK)
+            if p >= 0 and (a < 0 or p < a) and (not m or p < m.start()):
+                require(self.performance_log is not None, 'unexpected performance stream')
+                stop = self.buf.find(b'\n', p)
+                if stop < 0:
+                    require(len(self.buf) - p < performance.LIMIT, 'oversized performance row')
+                    return
+                line = bytes(self.buf[p:stop+1])
+                del self.buf[:stop+1]
+                row = self.samples.add(line)
+                self.performance_log.write(line)
+                self.performance_log.flush()
+                if len(self.samples.rows) == 2 or len(self.samples.rows) % 5 == 0:
+                    message = 'PERF '+performance.describe(row)
+                    if self.progress:
+                        self.progress(message)
+                    else:
+                        print(message, flush=True)
+            elif m and (a < 0 or m.start() < a):
                 require(not self.panel, 'image in panel status stream')
                 index, n = int(m[1]), int(m[2])
                 require(0 <= index < FRAME_COUNT_LIMIT and 57 < n <= FRAME_BYTES_LIMIT,
@@ -247,14 +271,17 @@ def hardware_ending(report, *, info=None):
 def listen(manifest, out, timeout=160, *, expected_utc=None, progress=None, wire=None, host_mode=None):
     device = manifest['usb_id']
     require(re.fullmatch('HT6[0-9A-F]{10}', device) and device != manifest['run_id'], 'USB ID')
-    reader = Capture(manifest['run_id'], out, panel=manifest.get('mode') == 'panel',
-                     expected_utc=expected_utc, progress=progress)
     sender = Sender(manifest, wire, expected_utc, host_mode=host_mode)
     fd = None
+    reader = None
     files = ExitStack()
     start = time.monotonic()
     stop = start+timeout
     try:
+        perf = files.enter_context((out/'performance.txt').open('xb')) if manifest.get('performance') else None
+        reader = Capture(manifest['run_id'], out, panel=manifest.get('mode') == 'panel',
+                         expected_utc=expected_utc, progress=progress, performance_log=perf,
+                         seconds=(manifest.get('hardware') or {}).get('seconds'))
         if wire is not None and expected_utc is not None and (
                 manifest['hardware'].get('modem_check') or manifest['hardware'].get('wifi_driver_only') or
                 manifest['hardware'].get('scan_recheck') or manifest['hardware'].get('wifi_connection_only')):
@@ -300,7 +327,7 @@ def listen(manifest, out, timeout=160, *, expected_utc=None, progress=None, wire
         files.close()
         if fd is not None:
             os.close(fd)
-        if reader.report:
+        if reader is not None and reader.report:
             if not reader.journal:
                 with (out/'report.txt').open('xb') as f:
                     f.write(reader.report)
@@ -310,7 +337,10 @@ def listen(manifest, out, timeout=160, *, expected_utc=None, progress=None, wire
     if wire is not None:
         require(sender.sent == len(wire) and b'\nPACK result=0\n' in reader.report,
                 'no verified RAM extension receipt')
-        print('Hardware session ended:', hardware_ending(reader.report, info=manifest['hardware']))
+        ending = hardware_ending(reader.report, info=manifest['hardware'])
+        if ending == 'completed' and reader.performance_log is not None:
+            reader.samples.check_receipt(reader.report.decode('utf-8', 'replace'))
+        print('Hardware session ended:', ending)
     if not progress:
         print('Received', len(reader.report), 'bytes and', len(reader.files), 'images')
 

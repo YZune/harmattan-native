@@ -1,5 +1,8 @@
 /* The temporary kernel has no RTC module and no network time service.
  * Set CLOCK_REALTIME in this kernel only. Do not open or program the RTC. */
+#ifdef WITH_PERFORMANCE
+static long performance_utc;
+#endif
 static int sample_time(void) {
 #ifdef WITH_STANDALONE
 #define AS_TEXT_(x) #x
@@ -26,6 +29,9 @@ static int sample_time(void) {
     struct timespec sample = {utc, 0};
     if (clock_settime(CLOCK_REALTIME, &sample) != 0)
         return 0;
+#ifdef WITH_PERFORMANCE
+    performance_utc = utc;
+#endif
     say("CLOCK source=host sample=%ld realtime=%ld\n", utc, (long)time(NULL));
     return 1;
 #endif

@@ -68,3 +68,71 @@ One paired 6T completed all three Chinese replays with 40 verified framebuffer c
 | Lock drag, updated Settings replay | 53 | 60.21 | 19 ms | 0 / 52 |
 
 On the earlier Home pan, full readbacks took an average of 54.36 ms per changed frame. The updated run kept full comparisons outside that pan. Each of the three updated runs used Adreno scaling with no CPU fallback. Short measurement windows can exceed 60 completed writes per second. The panel mode remained 60 Hz. These numbers cannot show how many distinct frames were visible.
+
+## Hardware performance monitoring
+
+Prepare the offline desktop using the [Settings and lock guide](retail-ui.md). Add `--performance` at build time for an interactive desktop or any of the three isolated replays. It is off by default. Interactive builds send no screenshots. Replay authorization and screenshot rules still apply. This example builds a five-minute interactive session.
+
+```sh
+fajita_hardware_build --organiser --retail-ui --performance --panel-usb "$PANEL_USB_ID" \
+    --session-seconds 300 --out "$D/monitor"
+python3.12 -B "$P/verify.py" "$D/monitor" --rootfs "$D/retail/retail-rootfs.ext4" --check-shader
+```
+
+Independently check a [private profile](README.md) for the new image. Preserve device, power, slot and hardware pack checks. Follow the paired boot procedure above only with authorization for this run. Use a new status directory at `$D/monitor-status`. Monitoring leaves the clock, charging and suspend policies unchanged. Keep USB connected and stop on unexpected state.
+
+After pack loading the [sampler](performance.h) reads counters about once a second using the device monotonic clock. Numeric records share the serial link with the cumulative report but travel separately. The [receiver](receiver.py) displays the second reading and then every fifth reading, saving the raw stream in private `performance.txt`. After a complete run use the following command.
+
+```sh
+python3.12 -B "$P/verify.py" "$D/monitor" --rootfs "$D/retail/retail-rootfs.ext4" \
+    --check-shader --capture "$D/monitor-status" --require-hardware \
+    --performance-out "$D/monitor-report"
+```
+
+The [validator](performance.py) checks the run ID, session UTC, sequence, intervals, ranges, count and CRC32. After hardware verification and paired return, the new directory contains an interactive offline `index.html`, per-sample `samples.csv` and `summary.json`. Omitting `--performance-out` still verifies the capture and prints summary statistics. Retain partial or corrupt evidence. An early exit, lost sample or damaged stream cannot pass a full run. Keep all captures and exports private.
+
+| Metric | Interpretation |
+|---|---|
+| CPU | Per-core differences from `/proc/stat`. Idle and I/O wait are excluded from busy time. Guest time is counted once. Aggregate load uses total ticks across valid cores. Per-core clocks come from `scaling_cur_freq` |
+| GPU | The change in the MSM `drm-engine-gpu` counter for the same xbridge [DRM client](https://docs.kernel.org/6.16/gpu/drm-usage-stats.html) divided by elapsed time measures display bridge engine use. Whole-device GPU utilization and panel frame rate remain unknown. The `devfreq` snapshot may retain a pre-idle clock |
+| Memory | `MemTotal − MemAvailable` estimates system usage. The separate RSS measurements for Home, Xvfb, xbridge and sysuid may count shared pages repeatedly. Values are in MiB |
+| Battery | Reuses guard readings roughly every 3.5 seconds. Voltage times signed current gives net battery power. USB power prevents inferring total consumption or battery life. Each gauge timestamp counts once in the summary |
+| Context | `read_ms` measures counter collection in milliseconds. The last acknowledged UI state in `screen` is −1 unknown, 0 unlocked, 1 locked or 2 dim clock. This does not establish physical visibility or suspend |
+
+CPU and GPU percentages are weighted by valid elapsed time. The first reading sets the baseline. Unavailable counters, regressions and GPU client changes leave the affected intervals blank. Clock and memory snapshots use the arithmetic mean of valid samples. State breakdowns use intervals with the same known state at both ends. An unlocked device may still be idle. Sampling adds reads and USB traffic. Match the monitoring option, workload and power conditions across comparisons.
+
+### Measuring individual operations
+
+Combining `--performance` with `--desktop-check` or `--apps-check` adds [counter reads](workload.h) at selected action boundaries. The [validator](workload.py) matches each window to the next verified image and rejects missing or overlapping markers. The offline report can switch between the full window and the first second. It also exports `workloads.csv` and the `workloads` array in `summary.json`. The ordinary once-per-second charts include capture and startup work.
+
+- The lock drag and Home pan span the contact up to release. There are no intermediate reads from the bridge during timed motion. For write cadence use the separate changed-frame timings above.
+- Other windows begin immediately before the first input and end before rendering and encoding the next screenshot. They include animation and settling time. The playback-only window runs from completion of the playing screenshot to the start of the next one. USB transfers, sampling and background work can still contribute.
+- Both `first` and `end` use the same start. The former ends at the first loop checkpoint after one second. Read `span_us` for the measured duration. Do not add overlapping intervals or interpret their duration as launch latency. `cpu_count` gives the number of valid cores, `bridge_gpu_pct` covers xbridge alone and `end_mib` is a system snapshot.
+
+### Monitoring results on 13 December 2026
+
+One 300-second interactive Chinese offline RAM session took 325 seconds through paired return with unchanged A/B state. The 291 samples covered 296.697 seconds with a median interval of 1.020 seconds and a longest interval of 1.048 seconds. Counter reads took 1–4 milliseconds each. The additional energy cost of monitoring was not measured separately. There were no touches, screenshots or unlocks. These results cover one idle handset only.
+
+| Screen | Time in stable intervals | Mean CPU load | Mean GPU busy time for the bridge | Mean system RAM used |
+|---|---:|---:|---:|---:|
+| Lock | 18.341 s | 1.057% | 0.003671% | 605.20 MiB |
+| Dim clock | 276.297 s | 0.497% | 0.000664% | 577.01 MiB |
+
+All eight CPUs had 290 valid intervals. The GPU had 289 because no client counter was available before the initial work. The gauge provided 85 readings. Battery level stayed at 51% and battery temperature fell from 29.5 °C to 29.0 °C. This run did not test gestures, application load, physical screen visibility or battery life.
+
+### Monitored replays on 13 December 2026
+
+Two separate 150-second offline RAM replays on the same phone each returned to fastboot after 175 seconds with A/B unchanged. Each provided 40 verified images, 144 periodic samples and zero physical contacts. Across 26 action windows the bridge logged all eight cores, a consistent DRM client and no framebuffer readbacks within a window. Selected results follow. “First” uses the measured initial interval. Other rows use the full gesture or playback window.
+
+| Action | Window | CPU | Bridge GPU | System RAM at end |
+|---|---:|---:|---:|---:|
+| Home pan before opening apps | 3.207 s | 7.40% | 7.37% | 645.48 MiB |
+| Home pan with Contacts, Gallery and User Guide open | 3.204 s | 14.93% | 13.34% | 907.75 MiB |
+| Launch Gallery, first | 1.012 s | 14.00% | 9.26% | 641.25 MiB |
+| Next photo, first | 1.016 s | 8.77% | 7.59% | 644.90 MiB |
+| Open the four-card switcher, first | 1.002 s | 14.14% | 7.03% | 852.32 MiB |
+| Return to Contacts from the three-card switcher, first | 1.005 s | 5.85% | 1.64% | 842.41 MiB |
+| Open Music, first | 1.003 s | 20.65% | 0.52% | 752.13 MiB |
+| Muted playback between screenshots | 2.394 s | 2.44% | 0.013% | 744.26 MiB |
+
+Before opening apps and with three background apps, Home wrote 59.70 and 60.07 changed frames/s respectively. Both P95 intervals were 19 ms. The gestures occurred at different times after boot, once per condition. With three background apps the system RAM estimate rose from 658.64 to 907.75 MiB during the pan and fell to 670.57 MiB by the last sample. The four process RSS series do not explain that rise. These data cannot isolate its cause. Playback progress and 404,480 muted PCM frames were verified across the music test. The short window above cannot establish long-term playback cost.

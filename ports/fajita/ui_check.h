@@ -109,11 +109,21 @@ static const struct test_step steps[] = {
 #endif
 };
 
+#ifdef WITH_WORKLOAD
+#include "workload.h"
+#endif
+
 static void ui_check(long now) {
     static unsigned step;
     static enum role expected = DESKTOP;
     static Window editor;
     static long started;
+#ifdef WITH_WORKLOAD
+    if (workload_tick && frame_us() >= workload_tick) {
+        workload_sample("first");
+        workload_tick = 0;
+    }
+#endif
     if (step >= sizeof steps / sizeof steps[0] || now - ready < steps[step].when ||
         guard.easing || settle.kind || guard.switching || guard.phase == OPENING || guard.phase == CLOSING)
         return;
@@ -131,6 +141,10 @@ static void ui_check(long now) {
         step = sizeof steps / sizeof steps[0];
         return;
     }
+#ifdef WITH_WORKLOAD
+    if (!started)
+        workload_action(op);
+#endif
     switch (op->action) {
     case HOLD: {
         if (!started)
@@ -158,6 +172,9 @@ static void ui_check(long now) {
         long elapsed = now - started;
         if (elapsed >= duration) {
             end_motion();
+#ifdef WITH_WORKLOAD
+            workload_end();
+#endif
             ui_point(0, 0, 0);
             started = 0;
         } else {
@@ -171,7 +188,15 @@ static void ui_check(long now) {
         break;
     }
     case IMAGE:
+#ifdef WITH_WORKLOAD
+        workload_end();
+#endif
         ui_shot(op->label);
+#if defined(WITH_WORKLOAD) && defined(APPS_CHECK)
+        /* Audio is already running. Start after completing the PNG. */
+        if (!strcmp(op->label, "playing"))
+            workload_begin("advanced", 0);
+#endif
         if (!strcmp(op->label, "preview"))
             editor = win[DCP_APP];
         if ((!strcmp(op->label, "preview") || !strcmp(op->label, "reopened") ||

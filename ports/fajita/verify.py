@@ -8,6 +8,8 @@ import re
 import struct
 import subprocess
 import tempfile
+import performance
+import workload
 import retail_ui
 
 from image import PAGE, check_dtb, require, sha, verified_tree
@@ -863,9 +865,9 @@ def check_expired_timeline(session, text):
     return len(times)
 
 
-def check_panel(meta, session):
+def check_panel(meta, session, *, samples=None):
     """Validate the driver's sequence. Visibility still needs a person looking at the panel."""
-    return _panel(meta, session, expired_scan=False)
+    return _panel(meta, session, expired_scan=False, samples=samples)
 
 
 def check_expired_scan(meta, session):
@@ -877,7 +879,7 @@ def check_expired_scan(meta, session):
             'invalid expired scan report')
 
 
-def _panel(meta, session, *, expired_scan):
+def _panel(meta, session, *, expired_scan, samples=None):
     ams = meta.get('ams641rw', False)
     require(meta['mode'] in ('panel', 'ui-check') and type(ams) is bool and
             meta.get('display_cycle') is (not ams) and (not ams or meta.get('panel_state') is True)
@@ -941,6 +943,14 @@ def _panel(meta, session, *, expired_scan):
                 'inconsistent physical touch count')
     warnings = sorted(set(re.findall(r'^DISPLAY_KERNEL .*?(\*ERROR\* .+)$', text, re.M)))
     result = dict(updates=updates, contacts=touches, swipes=swipes, kernel_errors=warnings)
+    stream = performance.checked(meta, session, text)
+    if stream:
+        result['performance'] = stream.summary()
+        if samples is not None:
+            samples.extend(stream.rows)
+    windows = workload.checked(meta, text, updates)
+    if windows:
+        result['performance']['workloads'] = windows
     if retail_ui.mode(meta):
         require(re.findall(r'^Power key available=(.*)$', text, re.M) == ['1'], 'missing power key device')
         if meta['hardware'].get('desktop'):
@@ -1225,6 +1235,8 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument('build', type=Path)
     ap.add_argument('--capture', type=Path)
+    ap.add_argument('--performance-out', type=Path, metavar='NEW_DIR',
+                    help='write offline HTML, CSV and JSON after paired hardware verification')
     ap.add_argument('--check-shader', action='store_true',
                     help='recompile scale.comp with the same glslangValidator and compare embedded SPIR-V')
     ap.add_argument('--require-hardware', action='store_true',
@@ -1265,8 +1277,11 @@ def main():
         ap.error('--require-hardware needs a captured hardware build')
     if args.capture and meta['mode'] == 'standalone':
         ap.error('standalone images have no USB capture')
+    if args.performance_out and not (meta.get('performance') and args.capture and args.require_hardware):
+        ap.error('--performance-out needs a monitored build, --capture and --require-hardware')
     if args.capture and meta['mode'] in ('panel', 'ui-check'):
-        result = check_panel(meta, args.capture)
+        rows = []
+        result = check_panel(meta, args.capture, samples=rows)
         if meta.get('hardware') or 'crash_review_utc' in meta:
             result['paired_return'] = check_paired_return(meta, args.build, args.capture)
         print(json.dumps(result, indent=2))
@@ -1274,6 +1289,8 @@ def main():
             require(not result['kernel_errors'], 'display errors in kernel report')
             hardware.require_active(result['hardware'], connected=args.require_connection,
                                     radio_idle=args.require_radio_idle)
+            if args.performance_out:
+                performance.export(args.performance_out, rows, result['performance'], meta)
             if 'retail_ui' in result:
                 print('Offline hardware counters verified. Physical gestures, key presses and sound need separate checks.')
             else:

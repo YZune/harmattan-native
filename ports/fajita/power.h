@@ -91,7 +91,17 @@ static int gauge(struct reading *value, int report_stats) {
     closedir(dir);
     return found;
 }
+#ifdef WITH_PERFORMANCE
+static struct reading last_power;
+static long last_power_ms;
+#endif
 static int power_sample(int report_stats) {
     struct reading r = {0};
-    return !gauge(&r, report_stats) || decide(&r, 0) != ALLOW_SESSION;
+    if (!gauge(&r, report_stats) || decide(&r, 0) != ALLOW_SESSION)
+        return 1;
+#ifdef WITH_PERFORMANCE
+    last_power = r;
+    last_power_ms = ms();
+#endif
+    return 0;
 }
