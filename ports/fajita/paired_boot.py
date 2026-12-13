@@ -534,9 +534,9 @@ def main():
     station.add_argument('--connection-evidence', type=Path,
                          help='same guarded station only, a completed WPA2 and DHCP session with paired return')
     parser.add_argument('--station-stop-evidence', type=Path,
-                        help='separately authorized revised station test after the original pre-list event stop')
+                        help='original connection build that stopped before listing networks, for one revised test')
     parser.add_argument('--expired-scan', type=Path,
-                        help='one newly authorized session after a verified late touch with no radio request')
+                        help='previous scan build with a verified late touch and no radio request, for one follow-up')
     group = parser.add_mutually_exclusive_group()
     group.add_argument('--check-phone', action='store_true', help='read the paired phone state only')
     group.add_argument('--check-layout', action='store_true', help='read paired boot/system/vendor and userdata sizes')

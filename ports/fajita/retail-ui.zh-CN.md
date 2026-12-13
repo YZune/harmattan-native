@@ -30,7 +30,7 @@
 
 ## 构建和检查
 
-使用 Python 3.12 或更新版本，按照[基础构建](README.zh-CN.md)和[增强版指南](hardware.zh-CN.md)准备输入。用 [sdk_headers.py](sdk_headers.py) 提取新的 SDK 头文件目录，保留已有输入哈希。使用增强版指南中的 `fajita_hardware_build` 函数，每次构建指定新的私有输出目录。
+使用 Python 3.12 或更新版本，按照[基础构建](README.zh-CN.md)和[增强版指南](hardware.zh-CN.md)准备输入。可复用通过当前输入校验的 SDK 头文件。需要重新提取时，用 [sdk_headers.py](sdk_headers.py) 输出到新目录。使用增强版指南中的 `fajita_hardware_build` 函数，每次构建指定新的私有输出目录。
 
 ```sh
 fajita_hardware_build --organiser --retail-ui --panel-usb "$PANEL_USB_ID" \
@@ -46,7 +46,7 @@ python3.12 -B "$P/paired_boot.py" "$D/retail-ui" --profile "$RETAIL_PROFILE" \
     --panel-status "$D/retail-status" --fastboot "$FASTBOOT" --check-phone
 ```
 
-上面是可选的只读检查。授权后直接使用 `--boot` 也会在传输前执行相同的设备检查。接触设备前先阅读[真机注意事项](README.zh-CN.md)并取得授权。已获本次临时启动许可时才把 `--check-phone` 换成 `--boot`。每次使用新的状态目录。发现设备状态异常时停止。完整运行后核对镜像、驱动记录、锁屏切换和配对返回。
+上面是可选的只读检查。交互版可按[配对流程](README.zh-CN.md#真机边界)直接将 `--check-phone` 换成 `--boot`，传输前会执行相同的设备检查。每次使用新的状态目录。发现设备状态异常时停止。完整运行后核对镜像、驱动记录、锁屏切换和配对返回。
 
 ```sh
 python3.12 -B "$P/verify.py" "$D/retail-ui" --rootfs "$D/retail/retail-rootfs.ext4" \
@@ -70,7 +70,7 @@ python3.12 -B "$P/verify.py" "$D/ui-check" \
     --rootfs "$D/retail/retail-rootfs.ext4" --check-shader
 ```
 
-固定坐标以中文版为准。在新的私有配置中加入布尔值为 true 的 `ui_check`。使用新路径。获准本次测试后，将 `--check-phone` 换成 `--boot --ui-check-once`。启动请求在传输前记录，再测需重新构建。用上面的验收参数和对应路径核对采集结果。
+固定坐标以中文版为准。在新的私有配置中加入布尔值为 true 的 `ui_check`。使用新路径。将 `--check-phone` 换成 `--boot --ui-check-once` 进行单次回放。启动请求在传输前记录，再测需重新构建。用上面的验收参数和对应路径核对采集结果。
 
 显示桥把固定触点送入手势识别器，按屏幕菜单逐层打开各子页面。模拟的短按电源键事件与实体按键处理程序共用套接字通道。锁屏和桌面拖动经过正常显示循环，记录相邻两次画面写完的间隔。验证程序将 40 张帧缓冲回读画面逐一与当时的前台窗口、已确认的锁屏和待机状态匹配。它还核对进程身份、加载模块、电源键输入设备、原版页面标题、所选设置值和壁纸变更。交互镜像不包含回放，也不传送截屏。主机测试、原生执行记录和面板活动报告均不能证明有人看到了画面，或用手指和实体按键完成了操作。
 

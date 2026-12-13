@@ -38,9 +38,9 @@ fajita_hardware_build --organiser --out "$D/survey" --panel-usb "$PANEL_USB_ID" 
 python3 -B "$P/verify.py" "$D/survey" --rootfs "$D/retail/retail-rootfs.ext4"
 ```
 
-With separate device authorization, use a dedicated `SURVEY_PROFILE` for one 120-second `survey` RAM boot per the hardware guide, with `$D/survey-status` for the report. Add `storage_survey` set to `true` to the radio-free fields. The microphone and radio are disabled. The survey returns only [allowlisted labels](survey.h), sizes and format names. It tests a few fixed signature bytes according to type. It never lists files, copies partitions or sends raw bytes, disk identifiers or user content.
+Use a dedicated `SURVEY_PROFILE` for one 120-second `survey` RAM boot per the hardware guide, with `$D/survey-status` for the report. Add `storage_survey` set to `true` to the radio-free fields. The microphone and radio are disabled. The survey returns only [allowlisted labels](survey.h), sizes and format names. It tests a few fixed signature bytes according to type. It never lists files, copies partitions or sends raw bytes, disk identifiers or user content.
 
-The second command below accesses the paired phone and **requires authorization for fastboot size queries**. It verifies the same completed survey, matches the before/after A/B states and compares seven capacities covering both boot, system and vendor pairs plus userdata. Stop on any failure.
+The second command below reads partition sizes from the paired phone via fastboot. It verifies the same completed survey, matches the before/after A/B states and compares seven capacities covering both boot, system and vendor pairs plus userdata. Stop on any failure.
 
 ```sh
 python3 -B "$P/verify.py" "$D/survey" --rootfs "$D/retail/retail-rootfs.ext4" \
@@ -62,7 +62,7 @@ python3 -B "$P/verify.py" "$D/rehearsal" --rootfs "$D/retail/retail-rootfs.ext4"
 cmp "$D/candidate/system_b.img" "$D/rehearsal/system_b.img"
 ```
 
-Use a separate private pairing profile with the hardware fields, plus `rom_sha256` pinned to the verified digest of the complete `system_b.img`. For an authorized paired RAM boot use **only the rehearsal directory** and `$D/rehearsal-status`. The host supplies the same complete envelope over USB. This exercises header, digest, decompression and application checks in RAM **without reading the actual system_b or switching slots**. After a full session run this offline comparison.
+Use a separate private pairing profile with the hardware fields, plus `rom_sha256` pinned to the verified digest of the complete `system_b.img`. For a paired RAM boot use **only the rehearsal directory** and `$D/rehearsal-status`. The host supplies the same complete envelope over USB. This exercises header, digest, decompression and application checks in RAM **without reading the actual system_b or switching slots**. After a full session run this offline comparison.
 
 ```sh
 python3 -B "$P/check_rom.py" "$D/candidate" --rootfs "$D/retail/retail-rootfs.ext4" \
@@ -75,6 +75,6 @@ The [checker](check_rom.py) compares kernel, device tree, original files, payloa
 ## Before standalone use
 
 1. Establish a recoverable original boot chain with the correct device-specific recovery material. Neither observed slot was marked successful. The [Android A/B boot contract](https://source.android.com/docs/core/architecture/bootloader/updating) allows an unconfirmed slot to run out of retries. The [postmarketOS SDM845 work](https://gitlab.com/postmarketOS/pmaports/-/merge_requests/3190) illustrates the need for OS-side acknowledgement. This project neither implements nor executes a success mark. A is an unverified fallback.
-2. Independently verify the bootloader's actual slot arguments, [AVB](https://source.android.com/docs/security/features/verifiedboot/avb), device tree and rollback behavior. Retain an independently checked recovery plan. A RAM rehearsal cannot cover these steps or rule out another full crash like the two radio incidents.
+2. Independently verify the bootloader's actual slot arguments, [AVB](https://source.android.com/docs/security/features/verifiedboot/avb), device tree and rollback behavior. Retain an independently checked recovery plan. A RAM rehearsal cannot cover these steps or rule out another full crash like the [earlier radio incidents](hardware.md#failed-passive-scan).
 3. A future persistent version needs a dedicated data area and explicit scope for Notes and Calendar. Exclude network keys, calibration, input history and recordings. Current sessions always use RAM. The [host rehearsal](tests/run_calendar.py) uses SQLite backup and two alternating records with the commit marker last. Run `python3 -B "$P/tests/run_calendar.py" --rootfs "$D/retail/retail-rootfs.ext4"` with SQLite serialization support. This copies only the pinned empty factory calendar and uses synthetic entries. It checks interrupted updates, corruption, deletion and capacity in memory. Actual storage durability, encryption and PR1.3 application restore remain untested.
-4. Installation, slot selection, marking success and writing a data area each require new explicit authorization. No such operations are issued here.
+4. Installation, slot selection, marking success and writing a data area require an explicit user request covering those changes. No such operations are issued here.

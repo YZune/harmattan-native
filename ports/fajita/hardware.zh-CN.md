@@ -55,7 +55,7 @@ python3 -B "$P/verify.py" "$D/offline" --rootfs "$D/retail/retail-rootfs.ext4"
 python3 -B "$P/paired_boot.py" "$D/offline" --profile "$OFFLINE_PROFILE" --panel-status "$D/offline-status"
 ```
 
-另行获准且满足[真机要求](README.zh-CN.md)后，追加 `--fastboot "$FASTBOOT" --check-phone` 只读核对设备。明确授权本次临时启动时将 `--check-phone` 换成 `--boot`，每次给 `--panel-status` 指定新目录。全程保持连接。配对启动器会再次检查电量、机型、解锁和 A/B 状态，返回后复核。重启、断线或收到启动应答本身均不足以通过整轮验收。
+在[已配对的手机](README.zh-CN.md#真机边界)上启动离线交互版时，直接追加 `--fastboot "$FASTBOOT" --boot`。只读核对设备时将 `--boot` 换成 `--check-phone`。每次启动给 `--panel-status` 指定新目录。全程保持连接。配对启动器会再次检查电量、机型、解锁和 A/B 状态，返回后复核。重启、断线或收到启动应答本身均不足以通过整轮验收。
 
 ```sh
 python3 -B "$P/verify.py" "$D/offline" --rootfs "$D/retail/retail-rootfs.ext4" \
@@ -72,15 +72,15 @@ python3 -B "$P/verify.py" "$D/offline" --rootfs "$D/retail/retail-rootfs.ext4" \
 
 ## 不含 Wi-Fi 的基带诊断
 
-各项诊断分别使用配对的 RAM 镜像，均不含 Linux WLAN 驱动、认证程序、联网客户端或网页阅读器。不能与其他硬件实验、ROM 模式或 Wi-Fi 混用。每轮都需要明确授权和新的输出目录，仍有再次出现 CrashDump 的风险。
+各项诊断分别使用配对的 RAM 镜像，均不含 Linux WLAN 驱动、认证程序、联网客户端或网页阅读器。不能与其他硬件实验、ROM 模式或 Wi-Fi 混用。每轮使用新的输出目录，仍有再次出现 CrashDump 的风险。
 
 1. 在上述离线构建参数中加入 `--modem-check preflight --session-seconds 120`。将私有配对文件保存在该构建目录下的 `profile.json`，设置 `modem_check` 为 `preflight`、`wifi_calibration_readonly` 为 `false`，将新的 `status/` 子目录传给 `--panel-status`。[预检](modem_preflight.h)加载复位、基带和 IPA 驱动，检查本机服务。镜像不含基带固件、校准读取代码、RMTFS 进程或基带状态写入代码。使用 `--require-hardware` 并核对原始文件系统、着色器、完整回传和配对返回。离线状态需连续采样至少 60 秒。
-2. 仅在预检通过且另获单次上电授权后，使用 `--modem-check power --session-seconds 300`。独立核对新镜像和载荷。设置 `modem_check` 为 `power`、`wifi_calibration_readonly` 为 `true`，将 `preflight_sha256` 设为已核验的预检基础镜像摘要。两份配对文件均省略 `manual_wifi` 和 `usb_network`。给配对启动器加 `--preflight` 并指定上一轮构建目录。它核对预检报告、手机、双槽、面板、内核与设备树，在传输前于预检目录创建 `status/power-requested`。即使后续失败也保留该记录。
+2. 预检通过后，使用 `--modem-check power --session-seconds 300`。独立核对新镜像和载荷。设置 `modem_check` 为 `power`、`wifi_calibration_readonly` 为 `true`，将 `preflight_sha256` 设为已核验的预检基础镜像摘要。两份配对文件均省略 `manual_wifi` 和 `usb_network`。给配对启动器加 `--preflight` 并指定上一轮构建目录。它核对预检报告、手机、双槽、面板、内核与设备树，在传输前于预检目录创建 `status/power-requested`。即使后续失败也保留该记录。
 3. 手机端「6T 设置 → 基带测试 → 确认上电」仅在剩余至少一分钟时可用。未确认则基带保持关闭。保持 USB 连接，等待自动返回。按上文用 `--require-hardware` 核对。验证要求仅有一次启动、远端 IPA 服务已注册、`rmnet_ipa0` 已注册且未启用，并连续监测至少 30 秒。结果只反映短时运行状态，不能证明长期稳定性、蜂窝注册、Wi-Fi 功能或人眼实际所见。
 
 ### 主机授权的诊断
 
-仅在明确获准无人值守测试时使用。每次都需按第 1 步重新预检并核验，证据只能用一次。按第 2 步设置配对参数，将 `--modem-check` 和配对文件中的模式同时改为下表对应值。普通 `power` 版仍需手机端确认，主机授权版的设置页没有上电按钮。仅在使用 `--boot` 时添加对应的单次授权参数，配对启动器和载荷发送器各自核对授权。
+任务需要无人值守的基带测试时，使用下列模式。每次都需按第 1 步重新预检并核验，证据只能用一次。按第 2 步设置配对参数，将 `--modem-check` 和配对文件中的模式同时改为下表对应值。普通 `power` 版仍需手机端确认，主机授权版的设置页没有上电按钮。仅在使用 `--boot` 时添加对应的单次授权参数，配对启动器和载荷发送器各自核对授权。
 
 | 模式 | 秒数 | 单次授权参数 | 观察范围 |
 | --- | --- | --- | --- |
@@ -120,10 +120,10 @@ python3 -B "$P/radio_review.py" "$BUILD" --profile "$BUILD/profile.json" --captu
 
 ## 手动加载 WLAN 驱动
 
-此版使用 `--wlan-driver-check --session-seconds 300` 构建，只允许在配对的 RAM 会话中加载一次 Linux 驱动，`wlan0` 保持关闭。服务不含扫描程序、热点认证程序、DHCP 客户端或网页阅读器。常规 Wi-Fi 和旧扫描版继续禁用。基带可能自行注册蜂窝网络。**仍可能出现需要手动返回 fastboot 的整机 CrashDump。** 仅在另有明确授权且有人在设备旁时使用。
+此版使用 `--wlan-driver-check --session-seconds 300` 构建，只允许在配对的 RAM 会话中加载一次 Linux 驱动，`wlan0` 保持关闭。服务不含扫描程序、热点认证程序、DHCP 客户端或网页阅读器。常规 Wi-Fi 和旧扫描版继续禁用。基带可能自行注册蜂窝网络。**仍可能出现需要手动返回 fastboot 的整机 CrashDump。** 测试时需要有人在设备旁。
 
 1. 用原版文件系统和锁定输入核对镜像及载荷。需要新一轮带实时记录的不上电预检，以及独立通过且含 USB 复查的 `host-wlfw` 会话。两者的配对手机、A/B 状态、内核及设备树都必须匹配。
-2. 在私有配对文件中照常固定镜像和载荷摘要，将 `manual_wifi`、`wifi_calibration_readonly`、`wifi_driver_only` 设为 true。分别用 `preflight_sha256`、`wlfw_sha256` 固定两份证据的镜像摘要。通过 `--preflight` 和 `--wlfw-evidence` 指定对应构建目录，先核对手机。只有获准执行 `--boot` 时才加 `--wlan-driver-once`。传输前就会消耗两份凭据，失败也不能复用。
+2. 在私有配对文件中照常固定镜像和载荷摘要，将 `manual_wifi`、`wifi_calibration_readonly`、`wifi_driver_only` 设为 true。分别用 `preflight_sha256`、`wlfw_sha256` 固定两份证据的镜像摘要。通过 `--preflight` 和 `--wlfw-evidence` 指定对应构建目录，先执行 `--check-phone`，再执行 `--boot --wlan-driver-once`。传输前就会消耗两份凭据，失败也不能复用。
 3. 启动检查通过后，在剩余至少两分钟时点击「6T 设置 → WLAN 驱动测试 → 确认加载」。PID 1 要求有触摸输入，并复查供电、USB 及启动状态。服务在每个模块加载前复查许可与无线服务。主机逐项保存开始、完成标记和固定类别的内核事件。
 4. 保持 USB 连接，等手机自动返回后用 `--require-hardware` 验收，并核对配对返回状态。需要驱动已绑定、物理无线设备存在、接口已注册且未启用，实时采样至少覆盖最后 60 秒。报告中断、扫描、连接、内核故障或图形回退均视为未通过。不要重试。
 
@@ -135,14 +135,14 @@ python3 -B "$P/radio_review.py" "$BUILD" --profile "$BUILD/profile.json" --captu
 
 ## 单次被动扫描
 
-用 `--wifi-scan-check --session-seconds 300` 构建配对的 RAM 测试版。仅在用户明确授权且有人在设备旁时使用。镜像不含热点认证程序、DHCP 客户端或网页阅读器。基带可能自行注册蜂窝网络，整机 CrashDump 仍可能需要手动返回 fastboot。
+用 `--wifi-scan-check --session-seconds 300` 构建配对的 RAM 测试版。测试时需要有人在设备旁。镜像不含热点认证程序、DHCP 客户端或网页阅读器。基带可能自行注册蜂窝网络，整机 CrashDump 仍可能需要手动返回 fastboot。
 
 1. 用原始文件系统和锁定输入验证新镜像与载荷。构建必须有 `scan_recheck` 及相应的启动标记。用 `--preflight` 指定新的不上电预检，用 `--driver-evidence` 指定已通过的[驱动测试](#手动加载-wlan-驱动)。两者均需核验 USB 记录和配对返回，手机、槽位、内核和设备树须一致。驱动测试的硬件载荷还需逐字节相同。
 2. 在私有配对文件中锁定新镜像与载荷，将 `manual_wifi`、`wifi_calibration_readonly`、`wifi_scan_only`、`scan_recheck` 设为 true。用 `preflight_sha256` 和 `driver_sha256` 锁定两份证据的镜像。先执行 `--check-phone`，再执行 `--boot --passive-scan-once`，两次都要指定两份证据的路径。传输前即消耗两份凭据，启动失败也不可复用。
 3. 等启动检查完成，在剩余至少 150 秒时，打开「6T 设置 → Wi-Fi 扫描测试」，点一次「确认扫描」。保持 USB 连接直到返回。沿用驱动测试的检查，先用四次采样确认 `wlan0` 保持关闭至少 30 秒。[扫描程序](wifi_scan.h)随后启用接口，仅带接口索引发出一次 nl80211 扫描请求。收到请求应答和扫描完成通知后才统计 BSS 条数，不回传热点名称或地址。同一网络名称可能对应多条记录。
 4. 核对配对返回并用 `--require-hardware` 验收。要求结果非空，扫描后继续实时观察至少 60 秒，直到结束均未检测到载波。遇到故障或中断时立即停止，保留证据，不重试。
 
-手机会单独显示确认倒计时。超时后基带保持关闭。桌面正常退出但未收到确认时，扫描验收仍不通过。如果首次触摸已错过时限，经用户另行确认后可用原驱动证据再进行一次手动测试。必须另行核验新镜像，并在上一次返回后重新预检。用 `expired_scan_sha256` 锁定超时镜像，两次配对命令均需增加 `--expired-scan` 指定该镜像的构建目录。
+手机会单独显示确认倒计时。超时后基带保持关闭。桌面正常退出但未收到确认时，扫描验收仍不通过。如果首次触摸已错过时限，可用原驱动证据再进行一次手动测试。必须另行核验新镜像，并在上一次返回后重新预检。用 `expired_scan_sha256` 锁定超时镜像，两次配对命令均需增加 `--expired-scan` 指定该镜像的构建目录。
 
 这一流程要求核验上轮全部 USB 记录，且主机在显示初始化至少 160 秒后才收到第一次触摸。若更早触摸过、请求过上电，或发生过无线活动、中断、错误或异常返回，均不可使用。配对工具保留原来的 `scan-requested`，在传输前消耗 `scan-after-expiry-requested`，此后不可再次延用。
 
@@ -161,13 +161,13 @@ python3 -B "$P/radio_review.py" "$BUILD" --profile "$BUILD/profile.json" --captu
 3. 启动检查通过且剩余至少 240 秒时，在「6T 设置 → Wi-Fi 连接测试」点「确认开启」。沿用驱动检查，先确认接口保持关闭至少 30 秒。[单次连接程序](station_trial.h)随后请求一次热点列表。选择可信 WPA2 热点，仅在手机上输入密码，在剩余至少 135 秒时点「连接」。不自动加入热点、不保存密码、不周期刷新列表、不发起网页请求。USB 报告不含网络名称、地址或密码。
 4. 保持连接，等手机自动返回。使用 `--require-hardware --require-connection` 并核验配对返回。主机需确认只选择了一次热点、WPA2/CCMP 关联成功、获得 DHCP 租约，并持续核对载波及接口实际配置的 IPv4 地址至少 60 秒直到结束。这项测试不能证明能访问互联网。断开连接、出现异常或中断均结束本轮，保留私有证据，不重试。
 
-**同版复测。** 另行授权后，可用上一次通过验收的连接记录复测一次。用 `connection_sha256` 和 `--connection-evidence` 替换 `scan_sha256` 和 `--scan-evidence`，不再传入旧版提前停止的凭据。上次必须保持租约到结束，且返回后双槽状态符合预期。返回之后重新预检，另用新运行编号、单独核验的新镜像和新配对文件。手机、构建选项、内核、设备树、原始文件系统、载荷与连接程序均需匹配。只有随运行编号变化的 `init` 和 D-Bus 机器标识允许文件摘要不同。传输前即消耗 `next-connection-requested` 和新预检凭据。手机端手动确认及 600 秒时限不变。
+**同版复测。** 可用上一次通过验收的连接记录复测一次。用 `connection_sha256` 和 `--connection-evidence` 替换 `scan_sha256` 和 `--scan-evidence`，不再传入旧版提前停止的凭据。上次必须保持租约到结束，且返回后双槽状态符合预期。返回之后重新预检，另用新运行编号、单独核验的新镜像和新配对文件。手机、构建选项、内核、设备树、原始文件系统、载荷与连接程序均需匹配。只有随运行编号变化的 `init` 和 D-Bus 机器标识允许文件摘要不同。传输前即消耗 `next-connection-requested` 和新预检凭据。手机端手动确认及 600 秒时限不变。
 
 **2026 年 12 月 13 日，首次连接测试在选择热点前停止。** 四次采样确认接口保持关闭 30.101 秒。主机收到搜索标记后 2.680 秒收到了 `WIFI failed=8`。该错误码同时涵盖控制事件和监听异常。没有列出热点、选择网络、请求认证或获取租约的记录。54 份报告均通过前缀核验，手机在 98 秒后返回 fastboot，双槽状态一致。本轮未通过连接验收。
 
 新版监听程序区分扫描完成和没有匹配配置这两个事件。[wpa_supplicant 2.11 的操作示例](https://www.nxp.com/docs/en/reference-manual/RM00297.pdf#page=62)展示了两者相继出现的情况。旧错误码无法确认具体触发事件。新版必须有 `station_events` 和 `events=2` 启动标记。选择热点后若找不到目标或连接断开，测试仍会停止。
 
-仅在上述特定保护退出后，另行授权的验证可使用新镜像及本轮返回之后完成的新预检。用 `station_stop_sha256` 锁定旧连接镜像，并对两次配对命令都用 `--station-stop-evidence` 指定其构建目录。工具核对原始扫描凭据、相同的硬件载荷、完整记录和配对返回，保留原有凭据，另消耗一次新凭据。崩溃、缺少报告、已请求连接或再次提前结束均不符合条件。
+仅在上述特定保护退出后，才可按此流程复测。复测须使用新镜像，并在本轮返回后重新预检。用 `station_stop_sha256` 锁定旧连接镜像，并对两次配对命令都用 `--station-stop-evidence` 指定其构建目录。工具核对原始扫描凭据、相同的硬件载荷、完整记录和配对返回，保留原有凭据，另消耗一次新凭据。崩溃、缺少报告、已请求连接或再次提前结束均不符合条件。
 
 **2026 年 12 月 13 日，修订版手动连接通过真机验收。** 新预检的 11 次离线采样覆盖 100.313 秒，手机在 145 秒后返回 fastboot。随后连接测试中，基带运行且 IPA 和 WLFW 服务就绪的连续 41 次采样覆盖 4.002 秒。七个 WLAN 模块均加载成功，四次采样确认接口保持关闭 30.102 秒。选择热点前，监听程序收到了没有匹配配置的通知，也收到了实际扫描结果。用户手动选择一个热点。主机收到连接请求回报后 3.184 秒收到 WPA2 个人版与 CCMP 关联成功回报，又过 3.084 秒收到 DHCP 租约回报。用户确认手机显示已连接并获取了 IPv4 地址。
 
@@ -185,7 +185,7 @@ USB 最后一行是 `GPU fallback step=185`，表示[等待 Vulkan 栅栏](adren
 
 ## 不启动无线的崩溃取证
 
-另获授权后可在配对手机上运行一次 120 秒的基础面板版。用 `--crash-review` 指定上一轮的私有 `status/request.json`。使用 AMS641RW 面板和系统界面，省略 `--hardware`。独立核对新镜像，在私有配对文件中将 `crash_review_utc` 设为上一轮请求的 `host_utc`，省略增强载荷和无线字段。保留单次使用记录 `review-requested`。按常规流程检查手机、配对启动并用原始文件系统核对完整回传。基础版不含着色器和增强载荷。
+在配对手机上运行一次 120 秒的基础面板版。用 `--crash-review` 指定上一轮的私有 `status/request.json`。使用 AMS641RW 面板和系统界面，省略 `--hardware`。独立核对新镜像，在私有配对文件中将 `crash_review_utc` 设为上一轮请求的 `host_utc`，省略增强载荷和无线字段。保留单次使用记录 `review-requested`。按常规流程检查手机、配对启动并用原始文件系统核对完整回传。基础版不含着色器和增强载荷。
 
 [取证程序](crash_review.h)在桌面启动前以只读方式挂载 pstore，仅检查 ramoops 的控制台和内核转储记录，只回传固定分类及计数。程序跳过应用日志，不删除记录，但启动本身仍可能覆盖 RAM。记录缺失或没有时间标记时，不能据此确定崩溃原因。只有上一轮时间标记匹配才能将记录归到目标会话。
 
@@ -201,7 +201,7 @@ fajita_hardware_build --organiser --out "$D/usb-net" --panel-usb "$PANEL_USB_ID"
 python3 -B "$P/verify.py" "$D/usb-net" --rootfs "$D/retail/retail-rootfs.ext4" --check-shader
 ```
 
-USB 枚举时电脑可能看到一块新网卡。构建和配对工具不会更改电脑的路由、共享或防火墙。macOS 的[互联网共享](https://support.apple.com/zh-sg/guide/mac-help/mchlp1540/27/mac/27)能否选到这块网卡仍未验证，不能据此认定可以上网。后续真机试验需要单独授权，并在匹配的私有配对文件中将 `usb_network` 设为 `true`、`wifi_calibration_readonly` 设为 `false`。
+USB 枚举时电脑可能看到一块新网卡。构建和配对工具不会更改电脑的路由、共享或防火墙。macOS 的[互联网共享](https://support.apple.com/zh-sg/guide/mac-help/mchlp1540/27/mac/27)能否选到这块网卡仍未验证，不能据此认定可以上网。真机试验时，在匹配的私有配对文件中将 `usb_network` 设为 `true`、`wifi_calibration_readonly` 设为 `false`。
 
 手机端网卡初始关闭。打开「6T 设置 → USB 网络」不会发出 DHCP 请求。只有点「连接」才会在 `usb0` 上申请地址。「断开连接」、超时、掉线或租约失效会清除地址、路由和 DNS 配置，不自动重连。有租约后可以进入 HTTPS 阅读器。共享网络的电脑能观察到网络流量。网络状态报告只传固定事件，不含 MAC、IP、网址或正文。此构建的 `--require-hardware` 检查手机端网卡和阅读器启动，另加 `--require-connection` 要求先有手动请求，再有 DHCP 租约。两者都无法证明网页已加载。[主机测试](tests/usb_network.c)在临时目录中模拟状态变化。
 

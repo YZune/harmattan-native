@@ -26,9 +26,9 @@
 
 ## 缩短开发循环
 
-1. 按[增强版指南](hardware.zh-CN.md)准备输入，用当前 [sdk_headers.py](sdk_headers.py) 在新目录提取头文件。SDK、PR1.3 文件系统和包缓存可复用。每次构建使用新输出目录。
+1. 可复用已核验的[增强版输入](hardware.zh-CN.md)，包括 SDK 头文件、PR1.3 文件系统和包缓存。头文件缺失或未通过当前校验时，再用 [sdk_headers.py](sdk_headers.py) 提取到新目录。每次构建使用新输出目录。
 2. 按[设置和锁屏指南](retail-ui.zh-CN.md)构建、核对原始文件和着色器。可选参数 `--parallel-xz` 用主机的 `xz` 命令和最多八个工作线程生成单条多块 XZ 流，块大小为 24 MiB，沿用 ARM 过滤器、8 MiB 字典和 CRC32。[内核解码器](https://raw.githubusercontent.com/torvalds/linux/v6.16/lib/xz/xz_dec_stream.c)按块处理。此选项会改变镜像摘要，通常略微增加体积。没有合适的 xz、主机内存不足或超出 60,500,000 字节限制时，在新的目录去掉该选项重建。默认构建不依赖 xz 命令。
-3. 对已核验且获准启动的离线构建，直接使用配对启动命令即可。单独的 `--check-phone` 可用于只读核对。`--boot` 已包含机型、配对身份、镜像、供电和槽位检查。结束后仍用 `verify.py --rootfs … --check-shader --capture … --require-hardware` 核验整轮。设备状态异常时停止。
+3. 已核验的离线交互版可直接使用配对启动命令。单独的 `--check-phone` 可用于只读核对。`--boot` 已包含机型、配对身份、镜像、供电和槽位检查。结束后仍用 `verify.py --rootfs … --check-shader --capture … --require-hardware` 核验整轮。设备状态异常时停止。
 
 每次镜像检查只解压一次。验证程序从经过校验的同一份归档核对文件清单、规范化重打包结果和独立 cpio 目录。启动前还会重新核对基础镜像，把带本次时钟的临时副本逐字节读回。主机测试和截图回放均为开发工具，正常交互启动无需先运行它们。
 
@@ -36,7 +36,7 @@
 
 ## 隔离回放与性能
 
-三种回放共用同一套配对流程，每次只选一个构建参数。按[隔离界面测试](retail-ui.zh-CN.md)的步骤执行，将示例中的 `--ui-check` 换成下表中的对应参数。保持中文、150 秒、新输出目录和独立的私有配置。三种配置都用布尔值 `ui_check=true`，授权后的启动参数都是 `--boot --ui-check-once`。本次请求在传输前记录。只在没有个人数据的隔离环境中使用，真实触点会终止回放。
+三种回放共用同一套配对流程，每次只选一个构建参数。按[隔离界面测试](retail-ui.zh-CN.md)的步骤执行，将示例中的 `--ui-check` 换成下表中的对应参数。保持中文、150 秒、新输出目录和独立的私有配置。三种配置都用布尔值 `ui_check=true`，启动参数都是 `--boot --ui-check-once`。本次请求在传输前记录。只在没有个人数据的隔离环境中使用，真实触点会终止回放。
 
 | 构建参数 | 回读画面 | 核对内容 |
 |---|---:|---|
@@ -71,7 +71,7 @@
 
 ## 硬件性能监测
 
-按[设置和锁屏指南](retail-ui.zh-CN.md)准备离线桌面。构建时可选 `--performance`，交互版和三种隔离回放均支持。默认关闭。交互版不回传截图，回放仍需遵守单次授权和截图规则。以下示例为五分钟交互版。
+按[设置和锁屏指南](retail-ui.zh-CN.md)准备离线桌面。构建时可选 `--performance`，交互版和三种隔离回放均支持。默认关闭。交互版不回传截图，回放仍使用 `--ui-check-once` 并采集截图。以下示例为五分钟交互版。
 
 ```sh
 fajita_hardware_build --organiser --retail-ui --performance --panel-usb "$PANEL_USB_ID" \
@@ -79,7 +79,7 @@ fajita_hardware_build --organiser --retail-ui --performance --panel-usb "$PANEL_
 python3.12 -B "$P/verify.py" "$D/monitor" --rootfs "$D/retail/retail-rootfs.ext4" --check-shader
 ```
 
-为新镜像单独核对[私有配对配置](README.zh-CN.md)，保留设备、电量、双槽及增强包检查。使用上述指南的配对启动流程，只有在获准后才能启动手机。将本轮新状态目录指定为 `$D/monitor-status`。监测不改变频率、充电或休眠策略。保持 USB 连接，异常时停止。
+为新镜像单独核对[私有配对配置](README.zh-CN.md)，保留设备、电量、双槽及增强包检查。按上述配对流程启动，将本轮新状态目录指定为 `$D/monitor-status`。监测不改变频率、充电或休眠策略。保持 USB 连接，异常时停止。
 
 [采样器](performance.h)在增强包加载后约每秒读取一次计数，使用设备单调时钟。独立数字记录与现有状态报告共用串口。[接收器](receiver.py)在第二个样本及此后每五个样本时显示当前读数，原始数据保存在私有的 `performance.txt`。整轮结束后运行以下命令。
 

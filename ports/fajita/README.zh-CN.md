@@ -4,7 +4,7 @@
 
 这是面向 **OnePlus 6T（fajita）** 的临时启动实验。手机从 RAM 运行适配 SDM845 的 64 位 Linux 内核，直接执行诺基亚 N9 固件中的 32 位 ARM 程序。安装在手机里的系统无需参与。构建、启动和验证均不运行 QEMU。
 
-[增强版指南](hardware.zh-CN.md)介绍「6T 设置」、Adreno 缩放、扬声器及新增配对字段。**常规 Wi-Fi 版和旧扫描版仍禁止真机启动。** [手动驱动测试](hardware.zh-CN.md#手动加载-wlan-驱动)保持接口关闭。独立的[单次被动扫描](hardware.zh-CN.md#单次被动扫描)需要通过驱动验收、重新预检并在手机端确认。[手动连接热点](hardware.zh-CN.md#手动连接热点)首次需通过扫描验收，同版复测可使用上次成功连接的记录。每轮均需重新预检。包括[被动扫描测试](hardware.zh-CN.md#被动扫描测试失败)在内，已有三次会话在启动基带后进入 Qualcomm CrashDump Mode。另有只做过主机测试的 USB 以太网实验版。单镜像与双文件 RAM 演练的适用范围见[独立启动 ROM 方案](rom.zh-CN.md)。下文命令构建基础版。
+[增强版指南](hardware.zh-CN.md)介绍「6T 设置」、Adreno 缩放、扬声器及新增配对字段。**常规 Wi-Fi 版和旧扫描版仍禁止真机启动。** [手动驱动测试](hardware.zh-CN.md#手动加载-wlan-驱动)保持接口关闭。独立的[单次被动扫描](hardware.zh-CN.md#单次被动扫描)需要通过驱动验收、重新预检并在手机端确认。[手动连接热点](hardware.zh-CN.md#手动连接热点)首次需通过扫描验收，同版复测可使用上次成功连接的记录。每轮可能启动基带的测试都要重新预检。包括[被动扫描测试](hardware.zh-CN.md#被动扫描测试失败)在内，已有三次会话在启动基带后进入 Qualcomm CrashDump Mode。另有只做过主机测试的 USB 以太网实验版。单镜像与双文件 RAM 演练的适用范围见[独立启动 ROM 方案](rom.zh-CN.md)。下文命令构建基础版。
 
 ## 使用范围
 
@@ -77,7 +77,9 @@ python3 -B "$P/paired_boot.py" "$D/interactive" --profile "$PRIVATE_PROFILE" \
   --fastboot "$FASTBOOT" --panel-status "$D/status" --check-phone
 ```
 
-取得本次临时启动授权后，将 `--check-phone` 换成 `--boot`。离线版可以直接使用这条启动命令，它会在传输前执行相同的设备检查，无需另外跑一次只读检查。启动器检查电量标志和 3750 至 4500 mV 的实验范围，观察 USB 断开、同一设备返回和槽位标志。电压不能代替电量百分比。启动器不提供刷写、抹除、切槽或自动修复。macOS 仍可能为状态串口或 fastboot 询问配件授权，见 [Apple 说明](https://support.apple.com/zh-cn/102282)。
+临时启动时将 `--check-phone` 换成 `--boot`。离线交互版可直接用 `--boot`，传输前会执行相同的设备检查。启动器检查电量标志和 3750 至 4500 mV 的实验范围，观察 USB 断开、同一设备返回和槽位标志。电压不能代替电量百分比。启动器不提供刷写、抹除、切槽或自动修复。macOS 仍可能为状态串口或 fastboot 询问配件授权，见 [Apple 说明](https://support.apple.com/zh-cn/102282)。
+
+对于需要一次性凭据的[硬件测试](hardware.zh-CN.md)，先用 `--check-phone` 确认设备已连接且状态匹配。`--boot` 会先消耗凭据，再执行传输前的设备检查，检查失败也无法复用凭据。保留对应模式要求的预检和手机端确认。
 
 配对接收器会校验镜像编号和本轮 UTC。私有的 `request.json` 在 USB 传输前记录待发送镜像信息。完整运行后，可执行 `python3 -B "$P/verify.py" "$D/interactive" --capture "$D/status"` 核对驱动绑定、初始化计数、DCS 回读、显示控制器进度、强制重绘、手动刷新和输入计数。请核查报告列出的内核错误，并单独确认实体屏幕是否可见。如需无回传版本，省略模块构建和 `--ams641rw`、`--panel-state`、`--panel-usb`、`--panel-status` 四个参数。该版本仍使用旧显示驱动。不同基础镜像需要分别核对摘要。
 

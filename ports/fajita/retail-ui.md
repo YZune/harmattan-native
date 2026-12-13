@@ -30,7 +30,7 @@ The launcher keeps the original name, icon, translations and command. The build 
 
 ## Building and checking
 
-Follow the [base build](README.md) and [hardware steps](hardware.md) with Python 3.12 or later. Extract a fresh SDK header directory with [sdk_headers.py](sdk_headers.py). Keep the existing input hashes. Use the hardware guide's `fajita_hardware_build` function and new private output directories.
+Follow the [base build](README.md) and [hardware steps](hardware.md) with Python 3.12 or later. Reuse SDK headers that pass the current input checks. If needed, extract them into a new directory with [sdk_headers.py](sdk_headers.py). Use the hardware guide's `fajita_hardware_build` function and new private output directories.
 
 ```sh
 fajita_hardware_build --organiser --retail-ui --panel-usb "$PANEL_USB_ID" \
@@ -46,7 +46,7 @@ python3.12 -B "$P/paired_boot.py" "$D/retail-ui" --profile "$RETAIL_PROFILE" \
     --panel-status "$D/retail-status" --fastboot "$FASTBOOT" --check-phone
 ```
 
-The command above is an optional read-only check. An authorized `--boot` performs the same device checks before transfer. Follow the [device precautions](README.md) and obtain authorization before device access. Replace `--check-phone` with `--boot` only for an authorized temporary boot. Use a fresh status directory each time. Stop on any unexpected phone state. After a complete session, check the image, driver reports, lock transitions and paired return.
+The read-only check above is optional. For an interactive session, follow the [paired workflow](README.md#physical-device-precautions) and use `--boot` in place of `--check-phone`. It performs the same checks before transfer. Use a fresh status directory each time. Stop on any unexpected phone state. After a complete session, check the image, driver reports, lock transitions and paired return.
 
 ```sh
 python3.12 -B "$P/verify.py" "$D/retail-ui" --rootfs "$D/retail/retail-rootfs.ext4" \
@@ -70,7 +70,7 @@ python3.12 -B "$P/verify.py" "$D/ui-check" \
     --rootfs "$D/retail/retail-rootfs.ext4" --check-shader
 ```
 
-Keep Chinese enabled for the fixed coordinates. Add the boolean `ui_check` set to true to the new private profile. Use the new paths. For one authorized boot, replace `--check-phone` with `--boot --ui-check-once`. The request is recorded before transfer. Use a fresh build for another run. Verify the capture with the same options as above and the matching paths.
+Keep Chinese enabled for the fixed coordinates. Add the boolean `ui_check` set to true to the new private profile. Use the new paths. For one replay, replace `--check-phone` with `--boot --ui-check-once`. The request is recorded before transfer. Use a fresh build for another run. Verify the capture with the same options as above and the matching paths.
 
 The bridge sends fixed contacts through the gesture recognizer and follows the on-screen menus. A simulated short Power press takes the same socket path as the key handler. The lock and Home pans run through the live presentation loop and record the intervals between completed writes. For each of the 40 readbacks the verifier matches the foreground window and the last confirmed lock and standby states. It also checks process owners, loaded modules, the Power input device, the original page headings, selected values and wallpaper changes. Interactive sessions do not contain the replay or transmit screenshots. Host tests, native execution and active display reports cannot establish what a person saw or whether a physical finger or button worked.
 

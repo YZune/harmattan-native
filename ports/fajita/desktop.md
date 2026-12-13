@@ -26,9 +26,9 @@ Use `--organiser --retail-ui` with the offline hardware build on a paired OnePlu
 
 ## Shortening the development cycle
 
-1. Prepare the [hardware inputs](hardware.md) and use the current [sdk_headers.py](sdk_headers.py) to extract headers into a new directory. Reuse the SDK, PR1.3 filesystem and package cache. Build into a new directory each time.
+1. Reuse verified [hardware inputs](hardware.md), including the SDK headers, PR1.3 filesystem and package cache. If headers are missing or fail the current checks, extract them into a fresh directory with [sdk_headers.py](sdk_headers.py). Build into a new directory each time.
 2. Follow the [Settings and lock guide](retail-ui.md) to build and check the original files and shader. Optionally add `--parallel-xz` to build a single XZ stream in 24 MiB blocks with up to eight workers using the host `xz` command. It retains the ARM filter, 8 MiB dictionary and CRC32. The [kernel decoder](https://raw.githubusercontent.com/torvalds/linux/v6.16/lib/xz/xz_dec_stream.c) processes successive blocks. This option changes the digest and usually adds a little size. If the command is unavailable, host memory is limited or the image exceeds 60,500,000 bytes, rebuild in a fresh directory without that option. The default build has no xz command dependency.
-3. For a verified offline image and an authorized boot, run the paired boot command directly. The standalone `--check-phone` command is optional. The `--boot` path already checks model, pairing, image, battery and slot state. After return, use `verify.py --rootfs … --check-shader --capture … --require-hardware` to check the whole session. Stop on unexpected device state.
+3. For a verified offline interactive image, run the paired boot command directly. The standalone `--check-phone` command is optional. The `--boot` path already checks model, pairing, image, battery and slot state. After return, use `verify.py --rootfs … --check-shader --capture … --require-hardware` to check the whole session. Stop on unexpected device state.
 
 Each image check decompresses the archive once. The verifier uses that same archive for manifest comparison, canonical repacking and independent cpio listing. Before transfer the launcher rechecks the base image and reads back the exact temporary copy with the session clock. Host tests and screenshot replays are development tools. Interactive boots do not require running them first.
 
@@ -36,7 +36,7 @@ The builder groups [read-only filesystem queries](retail.py) and [ELF inspection
 
 ## Isolated replays and performance
 
-Choose one build flag per replay. Follow the [isolated UI test](retail-ui.md) using the corresponding flag below in place of `--ui-check`. Use Chinese, 150 seconds, a fresh output directory and a separate private profile. All three profiles use the boolean `ui_check=true` and the same authorized launch options `--boot --ui-check-once`. The request is recorded before transfer. Only use these builds without personal data. A real contact stops replay.
+Choose one build flag per replay. Follow the [isolated UI test](retail-ui.md) using the corresponding flag below in place of `--ui-check`. Use Chinese, 150 seconds, a fresh output directory and a separate private profile. All three profiles use the boolean `ui_check=true` and the same launch options `--boot --ui-check-once`. The request is recorded before transfer. Only use these builds without personal data. A real contact stops replay.
 
 | Build flag | Readbacks | Checks |
 |---|---:|---|
@@ -71,7 +71,7 @@ On the earlier Home pan, full readbacks took an average of 54.36 ms per changed 
 
 ## Hardware performance monitoring
 
-Prepare the offline desktop using the [Settings and lock guide](retail-ui.md). Add `--performance` at build time for an interactive desktop or any of the three isolated replays. It is off by default. Interactive builds send no screenshots. Replay authorization and screenshot rules still apply. This example builds a five-minute interactive session.
+Prepare the offline desktop using the [Settings and lock guide](retail-ui.md). Add `--performance` at build time for an interactive desktop or any of the three isolated replays. It is off by default. Interactive builds send no screenshots. Replays still use `--ui-check-once` and capture screenshots. This example builds a five-minute interactive session.
 
 ```sh
 fajita_hardware_build --organiser --retail-ui --performance --panel-usb "$PANEL_USB_ID" \
@@ -79,7 +79,7 @@ fajita_hardware_build --organiser --retail-ui --performance --panel-usb "$PANEL_
 python3.12 -B "$P/verify.py" "$D/monitor" --rootfs "$D/retail/retail-rootfs.ext4" --check-shader
 ```
 
-Independently check a [private profile](README.md) for the new image. Preserve device, power, slot and hardware pack checks. Follow the paired boot procedure above only with authorization for this run. Use a new status directory at `$D/monitor-status`. Monitoring leaves the clock, charging and suspend policies unchanged. Keep USB connected and stop on unexpected state.
+Independently check a [private profile](README.md) for the new image. Preserve device, power, slot and hardware pack checks. Follow the paired boot procedure above with a fresh `$D/monitor-status` directory. Monitoring leaves the clock, charging and suspend policies unchanged. Keep USB connected and stop on unexpected state.
 
 After pack loading the [sampler](performance.h) reads counters about once a second using the device monotonic clock. Numeric records share the serial link with the cumulative report but travel separately. The [receiver](receiver.py) displays the second reading and then every fifth reading, saving the raw stream in private `performance.txt`. After a complete run use the following command.
 
