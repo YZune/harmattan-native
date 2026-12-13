@@ -1,4 +1,4 @@
-/* Diagnostic-only support for the unmodified, matched SDM845 kernel modules.
+/* Power-supply support for the unmodified, matched SDM845 kernel modules.
  * The kernel owns the charging policy. This process reads power_supply only. */
 static int charge_driver_status(int verbose) {
     DIR *dir = opendir("/sys/class/power_supply");
@@ -28,6 +28,32 @@ static int charge_driver_status(int verbose) {
     return detected;
 }
 
+#ifdef WITH_RESIDENT
+/* Load only the unmodified pair pinned for the board. No D-Bus, sysfs
+ * or control socket function changes current limits or gauge settings. */
+static long supply_started, supply_report;
+static int resident_charger(void) {
+    struct reading r;
+    if (!gauge(&r, 0) || decide(&r, 0) != ALLOW_SESSION ||
+        r.decicelsius >= 380 || r.voltage_uv > 4400000 ||
+        module("/qcom-spmi-rradc.ko") || module("/qcom_smbx.ko"))
+        return 0;
+    supply_started = ms();
+    return 1;
+}
+static int resident_supply_ok(void) {
+    if (!supply_started || ms()-supply_started < 10000)
+        return 1;
+    char health[48];
+    if (ms() >= supply_report) {
+        charge_driver_status(1);
+        gauge(&(struct reading){0}, 1);
+        supply_report = ms()+30000;
+    }
+    return !get("/sys/class/power_supply/pmi8998-charger/health", health, sizeof health)
+           && !strcmp(health, "Good");
+}
+#else
 static int probe_supply(struct reading *r) {
     if (!input_ok(r))
         return 0;
@@ -54,3 +80,4 @@ static int probe_supply(struct reading *r) {
     }
     return 0;
 }
+#endif

@@ -23,12 +23,17 @@ static inline int rom_header(const unsigned char *header, unsigned length, const
 
 static inline int rom_slot(const char *cmdline) {
     const char key[] = "androidboot.slot_suffix=";
+#ifdef WITH_RESIDENT
+    const char expected[] = "_a";
+#else
+    const char expected[] = "_b";
+#endif
     int found = 0;
     while (*cmdline) {
         cmdline += strspn(cmdline, " \t");
         size_t n = strcspn(cmdline, " \t");
         if (!strncmp(cmdline, key, sizeof key - 1)) {
-            if (found || n != sizeof key + 1 || strncmp(cmdline + sizeof key - 1, "_b", 2))
+            if (found || n != sizeof key + 1 || strncmp(cmdline + sizeof key - 1, expected, 2))
                 return 0;
             found = 1;
         } else if (!strncmp(cmdline, "androidboot.slot=", 17)) {

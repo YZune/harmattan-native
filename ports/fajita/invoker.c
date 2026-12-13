@@ -12,6 +12,9 @@
 #ifdef WITH_RETAIL_UI
 #include <sys/stat.h>
 #include "screen.h"
+#ifdef WITH_RESIDENT
+#include "power_menu.h"
+#endif
 #endif
 
 #define SPLASH "/usr/share/themes/blanco/meegotouch/images/splash/meegotouch-"
@@ -97,6 +100,14 @@ static int volume_env(const char *path) {
 int main(int argc, char **argv) {
     if (argc < 1)
         return 64;
+#ifdef WITH_RESIDENT
+    if (argc == 3 && !strcmp(argv[1], "--type=m") && !strcmp(argv[2], POWER_PROGRAM)) {
+        int fd = open(POWER_SHOW_FILE, O_WRONLY | O_CLOEXEC | O_NOFOLLOW | O_CREAT | O_EXCL, 0600);
+        if (fd >= 0)
+            return close(fd) ? 1 : 0;
+        return errno == EEXIST ? 0 : 1;
+    }
+#endif
     int logfd = open("/tmp/invoker.log", O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0600);
     enum app which = recognize(argc - 1, argv + 1);
     if (!which) {

@@ -49,3 +49,42 @@ def fastboot_size(value):
     n = int(value, 0)
     require(size_ok(n), 'invalid partition capacity')
     return n
+
+
+FIRMWARE = ('xbl', 'abl', 'tz', 'hyp', 'devcfg', 'keymaster', 'cmnlib', 'cmnlib64',
+            'aop', 'xbl_config', 'qupfw', 'storsec')
+
+
+def boot_audit(text, enabled):
+    """Decode a read-only inventory. An audit records discrepancies, it never repairs them."""
+    rows = [s for s in text.splitlines() if s.startswith('BOOT_AUDIT')]
+    if not enabled:
+        require(not rows, 'unexpected boot audit')
+        return {}
+    require(len(rows) >= 8 + len(FIRMWARE), 'incomplete boot audit')
+
+    def fields(index, pattern):
+        match = re.fullmatch(r'BOOT_AUDIT ' + pattern, rows[index])
+        require(match, 'invalid boot audit row')
+        return [int(s) for s in match.groups()]
+
+    slot, suffixes, aliases = fields(0, r'slot=([012]) suffixes=(\d+) aliases=(\d+)')
+    error, page, count, a, b = fields(1, r'gpt=(\d+) page=(\d+) entries=(\d+) a=(\d+) b=(\d+)')
+    require(0 <= a < 256 and 0 <= b < 256 and 0 <= error <= 18 and
+            (error or (page in (512, 4096) and 2 <= count <= 128)), 'invalid GPT observation')
+    result = dict(slot='?ab'[slot], suffixes=suffixes, aliases=aliases, gpt_error=error,
+                  page=page, entries=count, attributes=dict(a=a, b=b), firmware={})
+    if error in (5, 18) and rows[2].startswith('BOOT_AUDIT geometry='):
+        result['geometry'] = fields(2, r'geometry=(\d+),(\d+),(\d+)')
+        del rows[2]
+    require(len(rows) == 8 + len(FIRMWARE), 'extra boot audit observations')
+    for i, name in enumerate('ab'):
+        version, block = fields(2+i, rf'boot_{name} format=(\d+) page=(\d+)')
+        flags, = fields(4+i, rf'vbmeta_{name} flags=(\d+)')
+        zero, = fields(6+i, rf'dtbo_{name} zero_page=([01])')
+        result[name] = dict(version=version, page=block, avb_flags=flags, dtbo_zero_page=bool(zero))
+    for i, name in enumerate(FIRMWARE):
+        row = re.fullmatch(rf'BOOT_AUDIT pair={name}_a result=(same|different|absent|error|empty-[ab])', rows[8+i])
+        require(row, 'invalid firmware comparison')
+        result['firmware'][name] = row[1]
+    return result

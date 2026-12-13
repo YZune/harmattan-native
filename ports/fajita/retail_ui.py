@@ -127,7 +127,13 @@ def mode(meta):
             'thread sampling needs performance monitoring')
     require(not extended or (info.get('retail_ui') is True and info['desktop'] is True),
             'invalid offline desktop mode')
-    replays = {'desktop_check', 'apps_check'} & meta.keys()
+    installed = info.get('resident', False)
+    require(('resident' not in info or (installed is True and extended and 'performance' not in meta
+            and isinstance(info.get('rom'), dict) and info['rom'].get('source') ==
+            ('partition' if meta.get('mode') == 'standalone' else 'usb')))
+            and ('power_check' not in meta or installed) and
+            (not installed or not test or meta.get('power_check') is True), 'wrong resident mode')
+    replays = {'desktop_check', 'apps_check', 'power_check'} & meta.keys()
     require(not replays or (len(replays) == 1 and extended and test and meta[next(iter(replays))] is True),
             'unexpected desktop or application replay')
     require('workload' not in meta or (meta['workload'] is True and replays and meta.get('performance')),
@@ -138,8 +144,11 @@ def mode(meta):
     fields = {'bytes', 'seconds', 'sha256', 'wifi', 'retail_ui'}
     if extended:
         fields.add('desktop')
+    if installed:
+        fields.update(('resident', 'rom'))
     require(info['retail_ui'] is True and set(info) == fields
-            and info['wifi'] is False and meta.get('mode') in ('panel', 'ui-check')
+            and info['wifi'] is False and (meta.get('mode') in ('panel', 'ui-check')
+                                            or (installed and meta.get('mode') == 'standalone'))
             and type(info['bytes']) is int and info['bytes'] > 0
             and isinstance(info['sha256'], str) and re.fullmatch(r'[0-9a-f]{64}', info['sha256'])
             and type(info['seconds']) is int and 120 <= info['seconds'] <= 1800
@@ -430,6 +439,7 @@ CLASSES = {'home': 'meegotouchhome/Meegotouchhome',
            'calc': 'calc/Calc', 'notes': 'notes/Notes', 'clock': 'clock/Clock',
            'organiser': 'organiser/Organiser',
            'fajita-settings': 'fajita-settings/Fajita-settings',
+           'fajita-power': 'fajita-power/Fajita-power',
            'duicontrolpanel.launch': 'duicontrolpanel.launch/Duicontrolpanel.launch',
            'contacts': 'contacts/Contacts', 'gallery': 'gallery/Gallery', 'userguide': 'userguide/Userguide',
            'music-suite': 'music-suite/Music-suite'}

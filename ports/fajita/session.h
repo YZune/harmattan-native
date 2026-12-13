@@ -51,6 +51,10 @@ static int send_screen_key(void) {
 static pid_t system_ui, heartbeat;
 #endif
 static int exited;
+#ifdef WITH_RESIDENT
+#include "power_menu.h"
+static int menu_input = -1;
+#endif
 static pid_t launch(const char *name, char *const args[]) {
     int f = open(name, O_WRONLY | O_CLOEXEC | O_TRUNC | O_CREAT, 0600);
     if (f < 0)
@@ -65,6 +69,10 @@ static pid_t launch(const char *name, char *const args[]) {
             (!strcmp(args[0], "/bin/xbridge") && dup2(screen_pair[1], 0) < 0))
             _exit(125);
 #endif
+#ifdef WITH_RESIDENT
+        if (!strcmp(args[0], POWER_PROGRAM) && dup2(menu_input, 0) < 0)
+            _exit(125);
+#endif
         if (strcmp(args[0], "/bin/xbridge"))
             as_user();
 #ifdef WITH_RETAIL_UI
@@ -75,7 +83,9 @@ static pid_t launch(const char *name, char *const args[]) {
              setenv("LD_PRELOAD", "/usr/lib/libfajita-profile.so", 1)))
             _exit(125);
 #endif
+#ifndef INSTALLED_DESKTOP
         alarm(LIFETIME + 5);
+#endif
         execv(args[0], args);
         dprintf(2, "Failed to exec %s, errno=%d\n", args[0], errno);
         _exit(127);
@@ -127,12 +137,14 @@ static void process_report(int pid, const char *role, const char *library) {
         cpu);
     say("OWNER %s pid=%d uid=%d gid=%d\n", role, pid, (int)st.st_uid, (int)st.st_gid);
 }
+#ifndef POWER_CHECK
 static void mapped(const char *lock, const char *role, const char *library) {
     char buf[40] = {0};
     int pid = -1;
     if (!get(lock, buf, sizeof buf) && number(buf, &pid))
         process_report(pid, role, library);
 }
+#endif
 #ifdef DIAGNOSTIC
 #include "diagnostic_log.h"
 #endif
@@ -159,6 +171,9 @@ static void input_report(const char *path) {
 #endif
 #endif
 #include "session_exit.h"
+#ifdef WITH_RESIDENT
+#include "power_service.h"
+#endif
 static void start_view(void) {
     mkdir("/dev/shm", 01777);
     chmod("/dev/shm", 01777);
@@ -406,6 +421,15 @@ static void check_view(void) {
         mapped("/tmp/contacts.lock", "FirstBook", "libfajita-contacts.so");
     }
 #endif
+#ifdef POWER_CHECK
+    if (!unlink("/run/ui-menu")) {
+        struct screen_button simulated = {0};
+        if (screen_key(&simulated, 1, 0) || screen_key(&simulated, 0, 2000) != SCREEN_MENU)
+            say("UI_TEST failed=menu-key\n");
+        else
+            open_power_menu();
+    }
+#endif
     if (!keyed && !access("/run/ui-key", F_OK)) {
         keyed = 1;
         struct screen_button simulated = {0};
@@ -418,7 +442,9 @@ static void check_view(void) {
         process_report(system_ui, "ScreenLock", "libsysuid-screenlock-nokia.so");
         process_report(system_ui, "Profile", "libfajita-profile.so");
         process_report(screen_service, "ScreenService", "libgconf-2.so");
-#ifdef DESKTOP_CHECK
+#ifdef POWER_CHECK
+        process_report(power_client, "PowerMenu", "libQtGui.so");
+#elif defined(DESKTOP_CHECK)
         process_report(system_ui, "StatusVolume", "libstatusindicatormenu-volume-nokia.so");
         process_report(store, "Store", "libtracker-data.so");
         mapped("/tmp/contacts.lock", "AddressBook", "libfajita-contacts.so");

@@ -14,6 +14,9 @@ enum role { EMPTY, DESKTOP, CALC, NOTES, CLOCK_APP, CALENDAR_APP,
 #ifdef WITH_RETAIL_UI
             DCP_APP, CONTACTS_APP, GALLERY_APP, GUIDE_APP, MUSIC_APP,
 #endif
+#ifdef WITH_RESIDENT
+            POWER_APP,
+#endif
             ROLE_COUNT };
 static const char *name_of[] = {"none", "home", "calc", "notes", "clock", "organiser",
 #ifdef WITH_HARDWARE
@@ -21,6 +24,9 @@ static const char *name_of[] = {"none", "home", "calc", "notes", "clock", "organ
 #endif
 #ifdef WITH_RETAIL_UI
                                 "duicontrolpanel.launch", "contacts", "gallery", "userguide", "music-suite",
+#endif
+#ifdef WITH_RESIDENT
+                                "fajita-power",
 #endif
 };
 static Display *d;

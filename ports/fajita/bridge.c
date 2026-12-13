@@ -20,6 +20,7 @@
 #include <sys/ioctl.h>
 #include <time.h>
 #include <unistd.h>
+#include <limits.h>
 #include "touch.h"
 #include "contacts.h"
 #include "windows.h"
@@ -504,13 +505,21 @@ int main(int argc, char **argv) {
 #endif
         return 1;
 #ifdef WITH_HARDWARE
+#ifdef WITH_RESIDENT
+    int installed = !access("/run/resident", F_OK);
+    const long limit = installed ? LONG_MAX / 2 : UI_SECONDS * 1000L;
+#else
     const long limit = UI_SECONDS * 1000L;
+#endif
 #else
     const long limit = 120000;
 #endif
 #endif
     setvbuf(stdout, NULL, _IONBF, 0);
-    alarm(limit / 1000 + 5);
+#ifdef WITH_RESIDENT
+    if (!installed)
+#endif
+        alarm(limit / 1000 + 5);
 #ifdef WITH_HARDWARE
     if (!XInitThreads())
         return 13;
@@ -555,7 +564,11 @@ int main(int argc, char **argv) {
     int idle_poll = 0;
     FILE *deadline = fopen("/run/ui-until", "we");
     if (deadline) {
+#ifdef WITH_RESIDENT
+        fprintf(deadline, "%ld\n", installed ? 0L : start + limit);
+#else
         fprintf(deadline, "%ld\n", start + limit);
+#endif
         fclose(deadline);
     }
 #endif
@@ -648,6 +661,30 @@ int main(int argc, char **argv) {
         }
         if (locking())
             hide_bar();
+#ifdef WITH_RESIDENT
+        static int menu_active;
+        int active = !locking() && !sliding && front == POWER_APP;
+        if (active != menu_active) {
+            if (active) {
+                int fd = open("/run/power-active", O_WRONLY | O_CLOEXEC | O_CREAT | O_EXCL, 0444);
+                if (fd >= 0)
+                    close(fd);
+            } else {
+                unlink("/run/power-active");
+            }
+            menu_active = active;
+        }
+        static long next_beat;
+        if (now >= next_beat) {
+            int fd = open("/run/ui-alive", O_WRONLY | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600);
+            if (fd >= 0) {
+                if (write(fd, &now, sizeof now) != sizeof now)
+                    unlink("/run/ui-alive");
+                close(fd);
+            }
+            next_beat = now + 3000;
+        }
+#endif
         activity |= lit;
 #endif
 #endif

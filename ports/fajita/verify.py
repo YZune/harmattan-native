@@ -12,6 +12,7 @@ import performance
 import workload
 import thread_metrics
 import retail_ui
+import resident
 
 from image import PAGE, check_dtb, require, sha, verified_tree
 from receiver import decode
@@ -169,7 +170,9 @@ def check_build(folder, *, check_shader=False):
             require(sha(tree.resolve(path)) == digest, 'changed ContextKit '+path)
     for marker in (b'IDLE USB disconnected', b'IDLE Power key pressed', b'IDLE exit elapsed='):
         require((marker in init) == bool(meta.get('wait_on_usb')), 'power monitoring mode mismatch')
-    require((b'/qcom_smbx.ko' in init) == bool(meta.get('kernel_power')), 'power driver mismatch')
+    with_charger = bool((meta.get('hardware') or {}).get('resident'))
+    require((b'/qcom_smbx.ko' in init) == (b'/qcom-spmi-rradc.ko' in init) ==
+            (with_charger or bool(meta.get('kernel_power'))), 'power driver mismatch')
     if 'charge_to' in meta and meta.get('wait_on_usb'):
         target = ('IDLE monitoring USB power target=%d\n' % meta['charge_to']).encode()
         require(target in init, 'charge target mismatch')
@@ -204,10 +207,22 @@ def check_build(folder, *, check_shader=False):
                                and touch), 'unexpected hardware extension')
     embedded = bool(extra and extra.get('embedded'))
     packages.verify_payload(tree, lock, kernel[:-len(dtb)], dtb, meta.get('kernel_power'), state, ams,
-                            extra is not None, bool(extra and extra.get('acoustic_check')), embedded=embedded)
+                            extra is not None, bool(extra and extra.get('acoustic_check')), embedded=embedded,
+                            resident=with_charger)
     require(not standalone or (extra and meta['usb_id'] is None), 'incomplete standalone image')
     late = hardware.verify(tree, folder, extra, lock.get('hardware'), standalone=standalone) or {}
+    copy = meta.get('rescue_copy')
+    require(('etc/rescue' in tree.rows) == ('rescue_copy' in meta or 'maintenance' in meta)
+            and (b'RESCUE/4 ' in init) == ('rescue_copy' in meta)
+            and ('rescue_copy' not in meta or (isinstance(copy, str) and re.fullmatch('[a-f0-9]{64}', copy)
+                 and extra and extra.get('boot_audit') is True and meta['mode'] == 'panel'
+                 and not extra['wifi'] and b'COPY COMPLETE' in init
+                 and tree.resolve('etc/rescue') == (copy+'\n').encode()
+                 and tree.rows['etc/rescue'].mode == 0o100600)), 'unexpected rescue copy')
+    import commission
+    commission.verify_tool(tree, meta)
     retail_ui.verify(tree, meta)
+    resident.verify(tree, meta)
     if extra:
         from build import context_provider, session_bus
         ui = retail_ui.mode(meta)
@@ -963,7 +978,10 @@ def _panel(meta, session, *, expired_scan, samples=None, threads=None):
             retail_ui.check_desktop_services(text)
         if meta['mode'] == 'ui-check':
             require(not touches, 'unexpected input during UI check')
-            if meta.get('apps_check'):
+            if meta.get('power_check'):
+                import power_replay
+                result['retail_ui'] = power_replay.check_session(session, text)
+            elif meta.get('apps_check'):
                 import apps_replay
                 result['retail_ui'] = apps_replay.check_session(session, text)
             elif meta.get('desktop_check'):

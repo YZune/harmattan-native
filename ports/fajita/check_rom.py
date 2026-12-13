@@ -82,11 +82,14 @@ def compare(args):
     result['transport_specific'] = ['init', 'bin/load-pack', 'var/lib/dbus/machine-id']
     if args.rootfs:
         result['original_files'] = verify.compare_retail(candidate, args.rootfs)
+    if candidate['hardware'].get('resident'):
+        result.update(boot_target='boot_a', system_target='system_b', slot_success='separate acceptance',
+                      installation='separate paired tool required', automatic_timeout=False)
     result.update(current_slot=ab['current-slot'], successful=[s for s in ('a', 'b')
                   if ab['slot-successful:'+s] == 'yes'], boot_bytes=candidate['bytes'],
                   system_bytes=candidate['hardware']['rom']['bytes'],
                   rehearsal_seconds=trial['hardware']['seconds'],
-                  candidate_seconds=candidate['hardware']['seconds'],
+                  candidate_seconds=None if candidate['hardware'].get('resident') else candidate['hardware']['seconds'],
                   reboot_verified='RAM to fastboot only', clock_confirmed=hw.get('clock_confirmed', False),
                   wifi_included=trial['hardware']['wifi'], wifi_scan=bool(hw.get('scan_counts')),
                   ipv4_lease=hw.get('ipv4_lease', False))

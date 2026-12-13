@@ -120,6 +120,7 @@ class PairedPhone:
                   preflight=None, host_mode=None, wlfw=None, driver=None, expired_scan=None, scan=None,
                   station_stop=None, connection=None):
         require(not self.sent, 'a boot was already attempted')
+        require('maintenance' not in meta, 'maintenance images require commission.py and independent evidence')
         check_target(self.profile, meta, panel=panel_out is not None)
         require(host_mode == hardware.launch_mode(meta),
                 'need the matching build and --ui-check-once, --host-power-once, --host-wlfw-once, '
@@ -133,6 +134,11 @@ class PairedPhone:
         if 'crash_review_utc' in meta:
             receipt = build/'review-requested'
             require(not receipt.exists(), 'this crash review has already been requested')
+        if host_mode == 'rescue-copy':
+            import rescue
+            rescue.preflight(build, meta, self.profile, panel_out)
+            receipt = build/'rescue-requested'
+            require(not receipt.exists(), 'this rescue copy has already been requested')
         if host_mode == 'ui-check':
             receipt = build/'ui-check-requested'
             require(not receipt.exists(), 'this UI check has already been requested')
@@ -153,10 +159,12 @@ class PairedPhone:
                     record.write(meta['sha256']+'\n')
             return self._transfer(build, meta, accepted, panel_out, progress, host_mode)
 
-    def _transfer(self, build, meta, accepted, panel_out, progress, host_mode):
+    def _transfer(self, build, meta, accepted, panel_out, progress, host_mode, *, service=None):
         extra = meta.get('hardware')
-        wire = hardware.transfer_bytes(build, extra) if extra else None
-        duration = extra['seconds'] if extra else 120
+        copying = host_mode == 'rescue-copy'
+        require(('maintenance' in meta) == (service is not None), 'wrong maintenance transport')
+        wire = hardware.transfer_bytes(build, extra) if extra and not (copying or service) else None
+        duration = 360 if service else 1800 if copying else extra['seconds'] if extra else 120
         serial, before = self.check()
         print('Matched A/B state, mV', before['battery-voltage'], flush=True)
         with tempfile.TemporaryDirectory(dir=build) as tmp:
@@ -186,11 +194,20 @@ class PairedPhone:
                     # The device can return to fastboot even if macOS declines
                     # the accessory. Still check the phone and both slots.
                     try:
-                        receiver.listen(meta, panel_out, timeout=duration + 38,
-                                        expected_utc=utc, progress=progress, wire=wire, host_mode=host_mode)
+                        if service:
+                            service.exchange(build, meta, panel_out, utc)
+                        elif copying:
+                            import rescue
+                            rescue.listen(build, meta, panel_out, utc)
+                        else:
+                            receiver.listen(meta, panel_out, timeout=duration + 38,
+                                            expected_utc=utc, progress=progress, wire=wire, host_mode=host_mode)
                     except (OSError, ValueError, subprocess.SubprocessError) as error:
                         self.panel_error = error
                         detail = str(error) if isinstance(error, hardware.ModemCheckError) else 'Panel report interrupted'
+                        if copying or service:
+                            cause = str(error) if isinstance(error, ValueError) else f'OS error {getattr(error, "errno", None)}'
+                            detail = 'Paired transfer stopped, '+cause
                         message = detail+'. No retry. Waiting for paired return checks.'
                         if progress:
                             progress(message)
@@ -199,7 +216,10 @@ class PairedPhone:
                     panel_out = None
             elif disconnected:
                 require(serial == current, 'unexpected device')
-                again, after = self.check()
+                if service:
+                    again, after = service.check_return(self)
+                else:
+                    again, after = self.check()
                 require(again == serial, 'different phone returned')
                 return before, after, int(time.monotonic()-start)
         raise TimeoutError(f'no verified fastboot return within {duration + 65} seconds')
@@ -429,6 +449,19 @@ def check_target(profile, meta, *, panel=False):
                          meta.get('display_recommit') is True and meta.get('display_recovery') is True)),
             'image lacks the OnePlus 6T display wake sequence')
     extra = meta.get('hardware')
+    require(('maintenance' in meta) == ('maintenance' in profile) and
+            ('maintenance' not in meta or (panel and meta['mode'] == 'panel' and
+             profile['maintenance'] == meta['maintenance']['key'] and not (extra or {}).get('wifi') and
+             'rescue_copy' not in meta)), 'unpaired maintenance tool')
+    require(('rescue_copy' in meta) == ('rescue_copy' in profile) and
+            ('rescue_copy' not in meta or (panel and meta.get('mode') == 'panel' and
+             meta['rescue_copy'] == profile['rescue_copy'] and (extra or {}).get('boot_audit') is True and
+             re.fullmatch('[a-f0-9]{64}', meta['rescue_copy']))), 'unpaired rescue copy')
+    audit = (extra or {}).get('boot_audit', False)
+    require(type(audit) is bool and audit is profile.get('boot_audit', False)
+            and (not audit or (extra.get('storage_survey') is True and not extra.get('wifi')
+                               and not extra.get('modem_check') and 'rom' not in extra)),
+            'unpaired boot audit')
     review = meta.get('crash_review_utc')
     require(('crash_review_utc' in meta) == ('crash_review_utc' in profile) and
             ('crash_review_utc' not in meta or
@@ -542,6 +575,8 @@ def main():
     group.add_argument('--check-layout', action='store_true', help='read paired boot/system/vendor and userdata sizes')
     group.add_argument('--boot', action='store_true', help='request one temporary interactive boot')
     host = parser.add_mutually_exclusive_group()
+    host.add_argument('--rescue-copy-once', action='store_const', const='rescue-copy', dest='host_mode',
+                      help='make one private read-only boot_a and system_b backup on the paired host')
     host.add_argument('--ui-check-once', action='store_const', const='ui-check', dest='host_mode',
                       help='one isolated offline UI replay with synthetic input and screenshots')
     host.add_argument('--host-power-once', action='store_const', const='host-power', dest='host_mode',
@@ -600,6 +635,8 @@ def main():
             if isinstance(phone.panel_error, hardware.ModemCheckError):
                 raise phone.panel_error
             if phone.panel_error:
+                if meta.get('rescue_copy') and isinstance(phone.panel_error, ValueError):
+                    raise ValueError('rescue interrupted: '+str(phone.panel_error)) from phone.panel_error
                 raise ValueError('no verified panel report') from phone.panel_error
 
 

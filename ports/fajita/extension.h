@@ -14,7 +14,12 @@ static pid_t start_hardware_child(const char *path, int input) {
             _exit(125);
         close(events[0]);
         close(events[1]);
+#ifdef INSTALLED_DESKTOP
+        if (!strcmp(path, "/bin/load-pack"))
+            alarm(100);
+#else
         alarm(input >= 0 ? 100 : LIFETIME);
+#endif
         execl(path, path, (char *)NULL);
         _exit(127);
     }
@@ -22,6 +27,12 @@ static pid_t start_hardware_child(const char *path, int input) {
 }
 
 static void start_loaded_hardware(pid_t *service) {
+#ifdef WITH_RESIDENT
+    if (!resident_charger()) {
+        say("SUPPLY unavailable\n");
+        return;
+    }
+#endif
     int fd = open("/run/loaded", O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, 0644);
     if (fd >= 0) {
         close(fd);
@@ -86,7 +97,11 @@ static void monitor_hardware(void) {
 #endif
 #endif
 #ifdef WITH_STORAGE_SURVEY
+#ifdef WITH_BOOT_AUDIT
+            say("SURVEY read-only boot audit\n");
+#else
             say("SURVEY signatures-only\n");
+#endif
 #endif
             pack_deadline = ms() + 100000;
         }

@@ -4,11 +4,13 @@
 
 在**一加 6T（fajita）**上运行诺基亚 N9 的 Harmattan PR1.3 应用。SDM845 Linux 内核通过 ARM 兼容模式直接执行原版 32 位程序。显示和输入桥接程序将 480 × 854 的桌面接入手机屏幕和触控设备。仓库可独立构建，无需 QEMU。
 
-系统在已解锁、已配对的测试机上临时启动，提供 Home 桌面、计算器、备忘、时钟、日历和中英文键盘。基础版每轮约两分钟。可选的 [6T 硬件增强版](ports/fajita/hardware.zh-CN.md)支持 Adreno 630 画面缩放、扬声器播放、亮度和音量控制。增强版每轮可设置为 2 至 30 分钟。体验完整度最高的是离线 [N9 桌面版](ports/fajita/desktop.zh-CN.md)，其中增加了通讯录、多媒体资料、音乐、用户指南、状态菜单、本地事件卡片以及[原版设置和滑动锁屏](ports/fajita/retail-ui.zh-CN.md)。
+默认版本在已解锁、已配对的测试机上临时启动，提供 Home 桌面、计算器、备忘、时钟、日历和中英文键盘。基础版每轮约两分钟。可选的 [6T 硬件增强版](ports/fajita/hardware.zh-CN.md)支持 Adreno 630 画面缩放、扬声器播放、亮度和音量控制。增强版每轮可设置为 2 至 30 分钟。体验完整度最高的是离线 [N9 桌面版](ports/fajita/desktop.zh-CN.md)，其中增加了通讯录、多媒体资料、音乐、用户指南、状态菜单、本地事件卡片以及[原版设置和滑动锁屏](ports/fajita/retail-ui.zh-CN.md)。
+
+另有[常驻桌面版](ports/fajita/resident.zh-CN.md)，沿用 A 引导链，从 `boot_a` 启动并只读加载 `system_b` 中经校验的扩展包。「电源管理」提供关机、重启和进入 fastboot。安装将覆盖原系统的部分内容，须经明确授权、备份校验、恢复演练和人工验收。安装后没有会话时限，用户数据仍只在内存中保留。
 
 离线桌面可选用 `--performance` 开启[硬件性能监测](ports/fajita/desktop.zh-CN.md#硬件性能监测)，记录各核 CPU 负载、显示桥 GPU 时间、内存和电池读数。改用 `--threads` 还会记录进程和线程 CPU 占用及调度等待。验收后可导出离线交互图表、CSV 和 JSON。
 
-数据只保留在内存中。通话、相机、持久存储和系统休眠尚未适配。临时启动仍有失败或影响引导元数据的风险，使用真机前请阅读[真机边界](ports/fajita/README.zh-CN.md)。**常规 Wi-Fi 版和旧扫描版仍禁止真机启动。** [驱动测试](ports/fajita/hardware.zh-CN.md#手动加载-wlan-驱动)保持接口关闭。独立的[单次被动扫描](ports/fajita/hardware.zh-CN.md#单次被动扫描)需先通过驱动验收并在手机端确认。[手动连接热点](ports/fajita/hardware.zh-CN.md#手动连接热点)首次需通过扫描验收，同版复测可使用上次成功连接的记录。每轮可能启动基带的测试都要重新预检。此前三次 RAM 会话在基带启动后进入 Qualcomm CrashDump Mode。[第三次](ports/fajita/hardware.zh-CN.md#被动扫描测试失败)发生在 WLAN 模块加载后。默认使用纯离线版。独立的 USB 以太网实验版不需要基带，目前只做过主机测试。[独立启动候选方案](ports/fajita/rom.zh-CN.md)包括带原版时钟的单镜像和另带日历的双文件版，都未安装或实测从手机分区启动。
+数据只保留在内存中。通话、相机、持久存储和系统休眠尚未适配。临时启动仍有失败或影响引导元数据的风险，使用真机前请阅读[真机边界](ports/fajita/README.zh-CN.md)。**常规 Wi-Fi 版和旧扫描版仍禁止真机启动。** [驱动测试](ports/fajita/hardware.zh-CN.md#手动加载-wlan-驱动)保持接口关闭。独立的[单次被动扫描](ports/fajita/hardware.zh-CN.md#单次被动扫描)需先通过驱动验收并在手机端确认。[手动连接热点](ports/fajita/hardware.zh-CN.md#手动连接热点)首次需通过扫描验收，同版复测可使用上次成功连接的记录。每轮可能启动基带的测试都要重新预检。此前三次 RAM 会话在基带启动后进入 Qualcomm CrashDump Mode。[第三次](ports/fajita/hardware.zh-CN.md#被动扫描测试失败)发生在 WLAN 模块加载后。默认使用纯离线版。独立的 USB 以太网实验版不需要基带，目前只做过主机测试。早期[独立启动候选方案](ports/fajita/rom.zh-CN.md)包括带原版时钟的单镜像和另带日历的双文件版，都未安装或实测从手机分区启动。
 
 ## 离线检查源码
 

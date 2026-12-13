@@ -2,7 +2,7 @@
 
 [简体中文](rom.zh-CN.md) · [Hardware build](hardware.md) · [Device precautions](README.md)
 
-**For offline comparison and paired RAM rehearsal only. There is no installer. Booting from phone storage remains untested.** Passing size and rehearsal checks gives no permission to flash. The paired launcher rejects both standalone images. Use only radio-free images. Both automatic and manual modem starts have been followed by a full system crash.
+**The two earlier designs here are for offline comparison and paired RAM rehearsal only.** The [resident A desktop](resident.md) uses a separate build, power service and installation procedure. Passing size and rehearsal checks gives no permission to flash. The paired launcher rejects both standalone images. Use only radio-free images. Both automatic and manual modem starts have been followed by a full system crash.
 
 ## Single boot image
 
@@ -74,7 +74,7 @@ The [checker](check_rom.py) compares kernel, device tree, original files, payloa
 
 ## Before standalone use
 
-1. Establish a recoverable original boot chain with the correct device-specific recovery material. Neither observed slot was marked successful. The [Android A/B boot contract](https://source.android.com/docs/core/architecture/bootloader/updating) allows an unconfirmed slot to run out of retries. The [postmarketOS SDM845 work](https://gitlab.com/postmarketOS/pmaports/-/merge_requests/3190) illustrates the need for OS-side acknowledgement. This project neither implements nor executes a success mark. A is an unverified fallback.
+1. Establish a recoverable original boot chain with the correct device-specific recovery material. Neither slot was marked successful in the initial survey. The [Android A/B boot contract](https://source.android.com/docs/core/architecture/bootloader/updating) allows an unconfirmed slot to run out of retries. The [postmarketOS SDM845 work](https://gitlab.com/postmarketOS/pmaports/-/merge_requests/3190) illustrates the need for OS-side acknowledgement. Neither design on this page marks a slot successful. The original survey did not establish a usable fallback.
 2. Independently verify the bootloader's actual slot arguments, [AVB](https://source.android.com/docs/security/features/verifiedboot/avb), device tree and rollback behavior. Retain an independently checked recovery plan. A RAM rehearsal cannot cover these steps or rule out another full crash like the [earlier radio incidents](hardware.md#failed-passive-scan).
 3. A future persistent version needs a dedicated data area and explicit scope for Notes and Calendar. Exclude network keys, calibration, input history and recordings. Current sessions always use RAM. The [host rehearsal](tests/run_calendar.py) uses SQLite backup and two alternating records with the commit marker last. Run `python3 -B "$P/tests/run_calendar.py" --rootfs "$D/retail/retail-rootfs.ext4"` with SQLite serialization support. This copies only the pinned empty factory calendar and uses synthetic entries. It checks interrupted updates, corruption, deletion and capacity in memory. Actual storage durability, encryption and PR1.3 application restore remain untested.
 4. Installation, slot selection, marking success and writing a data area require an explicit user request covering those changes. No such operations are issued here.

@@ -14,7 +14,7 @@ enum screen_event {
 };
 /* Delay values are sent as seconds. Keep preferences disjoint from them. */
 enum screen_option { SHOW_CLOCK = 1, DOUBLE_TAP = 2, SCREEN_OPTIONS = 128 };
-enum { STANDBY_MS = 15000 };
+enum { STANDBY_MS = 15000, SCREEN_MENU = 64 };
 static inline int screen_delay(int value) {
     return value == 15 || value == 30 || value == 60 || value == 120 || value == 180;
 }
@@ -37,7 +37,13 @@ static inline int screen_key(struct screen_button *button, int value, long now) 
         button->start = now;
     } else if (!value && button->pressed) {
         button->pressed = 0;
+#ifdef WITH_RESIDENT
+        if (now < button->start || now - button->start >= 4000)
+            return 1;
+        return now - button->start >= 1500 ? SCREEN_MENU : SCREEN_KEY;
+#else
         return now < button->start || now - button->start >= 1500 ? 1 : SCREEN_KEY;
+#endif
     }
     return 0;
 }

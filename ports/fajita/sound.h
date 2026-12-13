@@ -26,7 +26,10 @@ static pid_t desktop_process(char *const args[]) {
         if (dup2(2, 1) < 0 || setgroups(0, NULL) || setgid(1000) || setuid(1000) ||
             getuid() != 1000)
             _exit(126);
-        alarm(UI_SECONDS + 10);
+#ifdef WITH_RESIDENT
+        if (access("/run/resident", F_OK))
+#endif
+            alarm(UI_SECONDS + 10);
         execv(args[0], args);
         _exit(127);
     }
@@ -122,7 +125,10 @@ static pid_t start_sink(int direct) {
     if (!fstat(fd, &st) && S_ISFIFO(st.st_mode) && st.st_uid == 1000)
         pid = fork();
     if (!pid) {
-        alarm(UI_SECONDS + 5);
+#ifdef WITH_RESIDENT
+        if (access("/run/resident", F_OK))
+#endif
+            alarm(UI_SECONDS + 5);
         int rc = pump_pcm(fd);
         meter->error = rc;
         _exit(rc);

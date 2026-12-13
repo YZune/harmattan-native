@@ -2,9 +2,11 @@
 
 [简体中文](README.zh-CN.md) · [Input lock](inputs.json) · [Original media](../../docs/guest-media.json) · [Notices](../../NOTICE)
 
-This temporary boot experiment targets the **OnePlus 6T (fajita)**. A 64-bit SDM845 Linux kernel boots from RAM. Its ARM compatibility support runs 32-bit ARM programs from the Nokia N9 firmware directly on the phone. The installed OS stays offline. Building, booting and verification do not run QEMU.
+The default temporary boot targets the **OnePlus 6T (fajita)**. A 64-bit SDM845 Linux kernel boots from RAM. Its ARM compatibility support runs 32-bit ARM programs from the Nokia N9 firmware directly on the phone. The installed OS stays offline. Building, booting and verification do not run QEMU.
 
 The [hardware guide](hardware.md) covers the 6T Settings app, Adreno scaling, speaker output and the extra pairing fields. **Normal Wi-Fi and older scan images remain blocked.** The [manual driver check](hardware.md#manual-wlan-driver-check) keeps the interface down. A separate [single passive scan](hardware.md#single-passive-scan) needs a successful driver check, a new preflight and confirmation on the phone. A [manual hotspot check](hardware.md#manual-hotspot-connection) accepts a verified scan or a completed check of the same client. Each test that can power up the modem needs a fresh preflight. Three sessions entered Qualcomm CrashDump Mode after modem startup, including the [passive scan trial](hardware.md#failed-passive-scan). The separate USB Ethernet experiment has only been checked on the host. See [standalone ROM designs](rom.md) for the self-contained build and limits of the two-file RAM rehearsal. The commands below describe the base build.
+
+The separate [resident desktop](resident.md) uses the current A boot chain and has a Power app. On this version, release Power after about two seconds to open the menu, or after 4–5 seconds to leave for fastboot. These timings differ from the temporary builds below. The device-specific installer is separate from the RAM launcher.
 
 ## What to try
 
@@ -29,7 +31,7 @@ The tested interactive build uses the [Samsung AMS641RW driver from Linux v6.19]
 
 The [previous driver](https://gitlab.com/sdm845-mainline/linux/-/blob/sdm845-6.16.7-r0/drivers/gpu/drm/panel/panel-samsung-s6e3fc2x01.c#L143-175) can inherit the bootloader state on first prepare. Even a successful off/on cycle and two manual refreshes left one test unit dark. Its [read-only DCS probe](panel-state/fajita_panel_state.c) reported active display mode and brightness changing between 480 and 512. The controller had no underrun or frame timeout. An earlier graphics-mode power cycle could also darken a working screen. These measurements and non-black framebuffer pixels cannot prove visible light.
 
-On the test handset with the new driver, a person confirmed two launches from Finder. Both showed the desktop automatically, including a launch more than three minutes after returning to fastboot. Calculator remained visible and accepted digits after Volume Up in one session. This limited sample cannot rule out intermittent failures. If the screen stays black for about 25 seconds, try one short press and wait three seconds. If still dark, keep the handset connected until it returns to fastboot and preserve the report. Recovery from an already black screen remains unconfirmed.
+On the test handset with the new driver, a person confirmed two launches from Finder. Both showed the desktop automatically, including a launch more than three minutes after returning to fastboot. Calculator remained visible and accepted digits after Volume Up in one session. This limited sample cannot rule out intermittent failures. If the screen stays black for about 25 seconds, try one short press and wait three seconds. If a timed RAM session stays dark, keep the handset connected until it returns to fastboot and preserve the report. On the [resident desktop](resident.md) use the separate 4–5 second Power shortcut. Recovery from an already black screen remains unconfirmed.
 
 ## Offline build
 
@@ -65,6 +67,8 @@ python3 -B "$P/verify.py" "$D/interactive" --rootfs "$D/retail/retail-rootfs.ext
 Checks cover ELF dependencies, kernel modules, device tree, boot header, decompressed archive, original files and mode isolation. The builder extracts by inode. The verifier's `--rootfs` option reads every selected source again by pathname and compares the contents. Rebuild in a fresh directory with the same tools and `--run-id` to compare the base image and manifest. Only a one-use transport copy gets the UTC sample. Keep firmware, SDK files, fonts, generated images, serials, private data and device reports out of public trees.
 
 ## Physical device precautions
+
+On the [installed A desktop](resident.md#development-after-installation), enter fastboot through Power. Use a private profile matching the **accepted** A state for subsequent RAM tests. Keep the original profiles with their captures.
 
 Use only a previously unlocked, independently identified test handset with sufficient charge and a recovery plan. The product field `sdm845` alone cannot identify a 6T. Temporary boots can hang or affect boot metadata. During development a larger experimental image produced no report. A subsequent boot failed and the current slot appeared unbootable after re-entering the bootloader. The cause is undetermined. The current builder limits image size and uses XZ with ARM filtering and CRC32 for Chinese builds. Check both slots before and after each run. Stop and investigate changed flags without retrying in a loop.
 

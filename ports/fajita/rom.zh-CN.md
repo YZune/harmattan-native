@@ -2,7 +2,7 @@
 
 [English](rom.md) · [增强版构建](hardware.zh-CN.md) · [真机注意事项](README.zh-CN.md)
 
-**目前只供离线核对和配对 RAM 演练。没有安装程序，也未实测从手机分区启动。** 即使容量和演练检查都通过，也不能据此刷写。配对启动器拒绝直接发送两种候选镜像。仅使用纯离线包。自动和手动开启基带后都出现过整机崩溃。
+**本文的两个早期方案只供离线核对和配对 RAM 演练。** [A 槽常驻桌面版](resident.zh-CN.md)使用独立的构建、电源服务和安装流程。即使容量和演练检查都通过，也不能据此刷写。配对启动器拒绝直接发送两种候选镜像。仅使用纯离线包。自动和手动开启基带后都出现过整机崩溃。
 
 ## 单启动镜像
 
@@ -74,7 +74,7 @@ python3 -B "$P/check_rom.py" "$D/candidate" --rootfs "$D/retail/retail-rootfs.ex
 
 ## 独立使用之前
 
-1. 先确认现有系统和设备专用恢复材料能恢复原启动链。实测两个槽均没有标记为启动成功。按 [Android A/B 启动规则](https://source.android.com/docs/core/architecture/bootloader/updating)，未成功的槽可能耗尽重试次数。[postmarketOS 针对 SDM845 的处理](https://gitlab.com/postmarketOS/pmaports/-/merge_requests/3190)说明了系统侧确认的必要性。本方案未实现或执行成功标记，不能把 A 视作已验证的后备系统。
+1. 先确认现有系统和设备专用恢复材料能恢复原启动链。首次勘测时两个槽均没有标记为启动成功。按 [Android A/B 启动规则](https://source.android.com/docs/core/architecture/bootloader/updating)，未成功的槽可能耗尽重试次数。[postmarketOS 针对 SDM845 的处理](https://gitlab.com/postmarketOS/pmaports/-/merge_requests/3190)说明了系统侧确认的必要性。本文的两种方案均不标记启动成功。首次勘测没有验证可用的后备系统。
 2. 单独验证引导程序对槽位参数、[AVB](https://source.android.com/docs/security/features/verifiedboot/avb)、设备树与回退的实际处理。保留可独立核对的原版恢复方案。RAM 演练无法覆盖这些行为，也无法排除[此前无线测试](hardware.zh-CN.md#被动扫描测试失败)中出现的整机崩溃。
 3. 首个持久化版本应另设专用数据区，范围限于用户同意的备忘和日历，不保存无线密码、校准内容、输入历史或录音。当前版本始终使用 RAM。[主机演练](tests/run_calendar.py)通过 SQLite 备份生成两个交替记录，最后写入提交标记。可用支持 SQLite 序列化的 Python 执行 `python3 -B "$P/tests/run_calendar.py" --rootfs "$D/retail/retail-rootfs.ext4"`。它只复制摘要匹配的原厂空库，使用合成条目在内存中测试更新中断、损坏、删除和容量不足。尚未实测介质掉电恢复、加密和原版应用重新打开。
 4. 实际安装、选择槽位、标记成功、写入数据区均须在用户明确要求的范围内。当前方案没有为这些操作发出命令。

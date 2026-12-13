@@ -1,0 +1,101 @@
+"""No live phone, raw device, privileged operation, or guest media."""
+import io
+import os
+from pathlib import Path
+import re
+import struct
+import zlib
+import subprocess
+import sys
+import tempfile
+import unittest
+
+SRC = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(SRC), str(SRC/'tests')]
+import hardware
+from image import sha
+import power_replay
+import rescue
+import resident
+import retail_ui
+from test_boot_gpt import disk
+
+
+class Resident(unittest.TestCase):
+    def test_confirmation_timing_and_power_key(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            binary = Path(tmp)/'menu'
+            subprocess.run([os.getenv('CC', 'cc'), '-std=c11', '-Wall', '-Wextra', '-Werror',
+                            SRC/'tests/resident.c', '-o', binary], check=True)
+            subprocess.run([binary], check=True)
+
+    def test_ui_build_pairs(self):
+        info = dict(bytes=20, sha256='b'*64, seconds=150, wifi=False, retail_ui=True,
+                    desktop=True, resident=True, rom=dict(source='usb'))
+        base = dict(mode='panel', ams641rw=True, organiser=True, keyboard=True, system_ui=True, chinese=True)
+        candidate = base | dict(mode='standalone', hardware=info | dict(rom=dict(source='partition')))
+        replay = base | dict(mode='ui-check', power_check=True, hardware=info)
+        self.assertEqual(hardware.launch_mode(replay), 'ui-check')
+        self.assertTrue(retail_ui.mode(candidate))
+        self.assertTrue(retail_ui.mode(base | dict(hardware=info)))
+        for item in (candidate | dict(hardware=info), replay | dict(mode='standalone'),
+                     replay | dict(performance=True), replay | dict(power_check=False),
+                     replay | dict(ui_check=True, desktop_check=True), candidate | dict(power_check=True),
+                     *(replay | dict(hardware=info | {k: v}) for k, v in
+                       (('wifi', True), ('desktop', False), ('rom', {}), ('resident', 1), ('modem_check', 'power')))):
+            with self.assertRaises(ValueError):
+                retail_ui.mode(item)
+        self.assertEqual(re.findall(r'SNAP\(\d+, (\w+)\)', (SRC/'power_check.h').read_text()), power_replay.SHOTS)
+        for chinese in (True, False):
+            entry = resident.launcher(chinese)
+            self.assertIn(b'Exec=/usr/bin/invoker --type=m /usr/bin/fajita-power\n', entry)
+            self.assertNotIn(b'reboot', entry)
+        self.assertTrue(resident.icon().startswith(b'\x89PNG\r\n\x1a\n'))
+
+    def test_paired_gpt_receipt(self):
+        with tempfile.TemporaryFile() as f:
+            p = rescue.PAGE
+            disk(f, p, n=96)
+            f.seek(p)
+            header = f.read(p)
+            entries = f.read(96*128)
+            f.seek(-p, 2)
+            data = header + f.read(p) + entries
+        self.assertEqual(rescue.boot_table(data), {'boot_a': 1, 'boot_b': 2})
+        for bad in (data[:-1], data+bytes(1), data[:p]+header+entries, data[:2*p]+bytes(len(entries))):
+            with self.assertRaises(ValueError):
+                rescue.boot_table(bad)
+
+    def test_private_readback(self):
+        class Stream(io.BytesIO):
+            def send(self, data):
+                if data != b'\3':
+                    self.last = struct.unpack('<I', data)[0]
+
+            def receive(self, n):
+                b = self.read(n)
+                if len(b) != n:
+                    raise ValueError('short')
+                return b
+
+        data = b'*'*rescue.CHUNK + bytes(rescue.CHUNK) + b'\xff'*rescue.CHUNK
+        block = data[:rescue.CHUNK]
+        sample = (struct.pack('<III', 0, 1, zlib.crc32(block)) + block +
+                  struct.pack('<III', 1, 0, 0) + struct.pack('<III', 2, 2, 0) + sha(data).encode())
+        previous = os.umask(0o077)
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp)/'backup'
+                self.assertEqual(rescue.copy_image(Stream(sample), path, len(data)), sha(data))
+                self.assertEqual(data, path.read_bytes())
+                with self.assertRaises(FileExistsError):
+                    rescue.copy_image(Stream(sample), path, len(data))
+                for i, bad in enumerate((b'\2', b'\1'+sample[1:], sample[:12]+b'X'+sample[13:],
+                                         sample[:-1], sample[:-64]+b'0'*64)):
+                    with self.assertRaises(ValueError):
+                        rescue.copy_image(Stream(bad), Path(tmp)/str(i), len(data))
+                path.chmod(0o644)
+                with self.assertRaises(ValueError):
+                    rescue.private_file(path, len(data))
+        finally:
+            os.umask(previous)

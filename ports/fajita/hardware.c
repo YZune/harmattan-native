@@ -104,6 +104,9 @@ static void stop_client(pid_t pid) {
 #ifdef WITH_STORAGE_SURVEY
 #include "survey.h"
 #endif
+#ifdef WITH_BOOT_AUDIT
+#include "boot_audit.h"
+#endif
 #include "sound.h"
 #if defined(WITH_WIFI) || defined(WITH_MODEM_PREFLIGHT) || defined(WITH_RADIO_TEST)
 #include "modem.h"
@@ -201,6 +204,9 @@ int main(int argc, char **argv) {
 #ifdef WITH_STORAGE_SURVEY
     if (!storage_survey())
         return 3;
+#endif
+#ifdef WITH_BOOT_AUDIT
+    boot_audit();
 #endif
     if (!modules("common"))
         return 2;

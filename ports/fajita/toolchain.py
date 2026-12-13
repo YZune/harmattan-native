@@ -103,6 +103,12 @@ def build_tools(tree, scratch, flags, diagnostic, context_sysroot=None, touch_sy
                                         'lib/libQtCore.so.4', 'lib/libstdc++.so.6', 'lib/libdl.so.2',
                                         'lib/libgcc_s.so.1', 'lib/libc.so.6'))
         language = ['-DWITH_CHINESE=1'] if '-DWITH_CHINESE=1' in flags else []
+        if '-DWITH_RESIDENT=1' in flags:
+            language.append('-DWITH_RESIDENT=1')
+            obj = qt_object(touch_sysroot, 'power-menu', '-fno-pie', '-fno-use-cxa-atexit', *language)
+            compile_one('usr/bin/fajita-power', *arm32, obj,
+                        *libraries('lib/libQtGui.so.4', 'lib/libQtCore.so.4', 'lib/libstdc++.so.6',
+                                   'lib/libgcc_s.so.1', 'lib/libc.so.6'))
         obj = qt_object(touch_sysroot, 'events', '-fno-pie', '-fno-use-cxa-atexit',
                         '-isystem', inc/'meegotouch', *language)
         compile_one('bin/events', *arm32, obj,
@@ -120,7 +126,7 @@ def build_tools(tree, scratch, flags, diagnostic, context_sysroot=None, touch_sy
         subprocess.run([os.environ.get('GLSLANG_VALIDATOR', 'glslangValidator'), '-V',
                         '--vn', 'scale_spv', '-o', scratch/'scale_spv.h', SRC/'scale.comp'], check=True)
         opts = [flag for flag in flags if flag in ('-DWITH_CHINESE=1', '-DWITH_WIFI=1',
-                                                  '-DWITH_RETAIL_UI=1',
+                                                  '-DWITH_RETAIL_UI=1', '-DWITH_RESIDENT=1',
                                                   '-DWITH_ROM=1', '-DWITH_EMBEDDED=1',
                                                   '-DWITH_WEB=1', '-DWITH_USB_NET=1', '-DWITH_MODEM_POWER=1',
                                                   '-DWITH_WIFI_SCAN=1', '-DWITH_WLAN_DRIVER=1', '-DWITH_WIFI_JOIN=1',

@@ -61,7 +61,9 @@ struct test_step {
 #define PLAY_PAUSE(at) {at, TOUCH, "player", 360, 435, 0, 0}
 #define SWIPE(at, x, y, dx, dy) {at, STROKE, NULL, x, y, dx, dy}
 static const struct test_step steps[] = {
-#ifdef DESKTOP_CHECK
+#ifdef POWER_CHECK
+#include "power_check.h"
+#elif defined(DESKTOP_CHECK)
 #include "desktop_check.h"
 #elif defined(APPS_CHECK)
 #include "apps_check.h"
@@ -224,6 +226,12 @@ static void ui_check(long now) {
     case MAPS:
     case KEY: {
         const char *path = op->action == MAPS ? "/run/ui-inspect" : "/run/ui-key";
+#ifdef POWER_CHECK
+        if (op->action == KEY && op->x) {
+            path = "/run/ui-menu";
+            expected = POWER_APP;
+        }
+#endif
 #ifdef DESKTOP_CHECK
         if (op->action == MAPS && op->x)
             path = "/run/ui-first-book";

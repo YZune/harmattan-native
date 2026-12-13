@@ -91,6 +91,9 @@ static inline const char *event_byte(struct event_reader *input, unsigned char c
 #ifdef WITH_STORAGE_SURVEY
         "STORAGE ",
 #endif
+#ifdef WITH_BOOT_AUDIT
+        "BOOT_AUDIT ",
+#endif
 #if defined(WITH_WIFI) || defined(WITH_RADIO_TEST)
         "RADIO_WINDOW ",
 #endif

@@ -40,8 +40,13 @@ int main(int argc, char **argv) {
     const QString stamp = QDateTime::currentDateTime().toString(Qt::ISODate);
     bool controls = add_card(stamp, "Controls", "icon-l-widget-gallery",
                       localText("Offline session started", "离线会话已开始"),
+#ifdef WITH_RESIDENT
+                      localText("Data lasts until restart. Hold Power for 2 seconds and release for the power menu.",
+                                "数据仅保留至重启。按住电源键两秒后松开，打开电源管理。"),
+#else
                       localText("Changes are kept in RAM until restart. Hold Power for two seconds and release to exit.",
                               "本次修改会在重启后清除。要结束会话，请按住电源键两秒后松开。"),
+#endif
                       localText("6T Controls", "6T 控制"));
     bool gallery = add_card(stamp, "Pictures", "icon-l-gallery",
                       localText("30 original wallpapers", "30 张原版壁纸"),

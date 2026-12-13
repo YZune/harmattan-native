@@ -86,8 +86,9 @@ def feasibility(standalone, rehearsal, survey, fastboot, current):
     require(set(fastboot) == set(layout.SIZES) and
             all(layout.size_ok(fastboot[k]) and fastboot[k] == survey[k]['bytes']
                 for k in layout.SIZES), 'inconsistent partition capacities')
-    require(current == 'a' and fastboot['boot_b'] == BOOT_CAPACITY and
-            fastboot[TARGET] == CAPACITY and survey['boot_b']['type'] == 'android' and
+    boot = 'boot_a' if standalone['hardware'].get('resident') else 'boot_b'
+    require(current == 'a' and fastboot[boot] == BOOT_CAPACITY and
+            fastboot[TARGET] == CAPACITY and survey[boot]['type'] == 'android' and
             survey[TARGET]['type'] == 'ext' and 'super' not in survey, 'unsupported candidate layout')
     s, r = standalone['hardware'], rehearsal['hardware']
     require(standalone['mode'] == 'standalone' and rehearsal['mode'] == 'panel' and
@@ -97,7 +98,7 @@ def feasibility(standalone, rehearsal, survey, fastboot, current):
             standalone['dtb_sha256'] == rehearsal['dtb_sha256'], 'rehearsal does not match candidate')
     require(0 < standalone['bytes'] <= LIMIT and 0 < s['rom']['bytes'] <= CAPACITY,
             'candidate too large')
-    return dict(boot_b_spare=BOOT_CAPACITY - standalone['bytes'],
+    return dict(**{boot+'_spare': BOOT_CAPACITY - standalone['bytes']},
                 system_b_spare=CAPACITY - s['rom']['bytes'], hardware_sha256=s['sha256'],
                 image_sha256=standalone['sha256'], system_sha256=s['rom']['sha256'],
                 storage='volatile', slot_success='unimplemented', installation='not authorized')

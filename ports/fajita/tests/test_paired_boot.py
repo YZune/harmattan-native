@@ -85,6 +85,12 @@ class Pairing(unittest.TestCase):
             check.assert_not_called()
         self.profile.update(storage_survey=True)
         pb.check_target(self.profile, meta, panel=True)
+        audit = meta | dict(hardware=survey | dict(boot_audit=True))
+        peer = self.profile | dict(boot_audit=True)
+        pb.check_target(peer, audit, panel=True)
+        for client, image in ((self.profile, audit), (peer, meta), (peer | dict(boot_audit=1), audit)):
+            with self.assertRaisesRegex(ValueError, 'unpaired boot audit'):
+                pb.check_target(client, image, panel=True)
         for change in (dict(seconds=121), dict(storage_survey=1), dict(storage_survey=False)):
             with self.assertRaises(ValueError):
                 pb.check_target(self.profile, meta | dict(hardware=survey | change), panel=True)

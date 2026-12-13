@@ -246,9 +246,11 @@ def descriptor(wire, records):
 
 
 def pack(tree, out, wifi, seconds, *, rom_source=None, seed=None, usb_network=False,
-         modem_check=None, scan_only=False, driver_only=False, connection_only=False, retail=False):
+         modem_check=None, scan_only=False, driver_only=False, connection_only=False, retail=False,
+         resident=False):
+    require(not resident or (retail and rom_source in ('partition', 'usb')), 'invalid resident pack')
     if retail:
-        require(not (wifi or modem_check or usb_network or rom_source or scan_only or driver_only or
+        require(not (wifi or modem_check or usb_network or (rom_source and not resident) or scan_only or driver_only or
                      connection_only), 'mixed retail UI pack')
     require(not connection_only or (not rom_source and seconds == CONNECTION_SECONDS),
             'invalid connection session')
@@ -271,6 +273,8 @@ def pack(tree, out, wifi, seconds, *, rom_source=None, seed=None, usb_network=Fa
     if retail:
         info['retail_ui'] = True
         info['desktop'] = True
+        if resident:
+            info['resident'] = True
     if modem_check:
         info['modem_check'] = modem_check
         if modem_check in HOST_CHECKS:
@@ -378,6 +382,10 @@ def guarded_connection(info):
 def launch_mode(meta):
     """Each guarded trial has a separate authorization and banner."""
     info = meta.get('hardware') or {}
+    if meta.get('rescue_copy'):
+        require(info.get('boot_audit') is True and info.get('storage_survey') is True and
+                not info.get('wifi') and not info.get('modem_check'), 'not a rescue image')
+        return 'rescue-copy'
     if retail_ui.mode(meta) and meta['mode'] == 'ui-check':
         return 'ui-check'
     if driver_mode(info) or guarded_scan(info) or guarded_connection(info):
@@ -547,8 +555,13 @@ def verify(tree, folder, info, pins, *, standalone=False):
     survey = info.get('storage_survey', False)
     require(type(survey) is bool and not (survey and (wifi or mic or info['seconds'] != 120)),
             'wrong storage survey policy')
-    require((b'STORAGE name=' in service) == survey and (b'SURVEY signatures-only' in init) == survey,
-            'wrong storage survey executable')
+    audit = info.get('boot_audit', False)
+    require((b'STORAGE name=' in service) == survey and
+            (b'SURVEY signatures-only' in init) == (survey and not audit), 'wrong storage survey executable')
+    require(type(audit) is bool and (not audit or survey and not standalone and not check)
+            and (b'EFI PART' in service) == (b'SURVEY read-only boot audit' in init) == audit
+            and (b'BOOT_AUDIT gpt=' in service) == (b'BOOT_AUDIT pair=' in service) == audit,
+            'wrong boot audit policy')
     if station:
         require(tree.resolve('etc/wpa.conf') == WPA, 'unexpected station configuration')
     usb_network = info.get('usb_network', False)
@@ -594,7 +607,8 @@ def verify(tree, folder, info, pins, *, standalone=False):
             records.append((name, data))
     late = {}
     if info.get('retail_ui'):
-        require(not (embedded or standalone or wifi or check or usb_network or 'rom' in info),
+        require(not (embedded or wifi or check or usb_network) and
+                ('rom' in info) == info.get('resident', False) and (not standalone or 'rom' in info),
                 'mixed retail UI extension')
         files = retail_ui.DESKTOP_FILES if info.get('desktop') else retail_ui.LATE
         for name, pin in files.items():
@@ -624,6 +638,10 @@ def observations(text, info, updates, *, expired_scan=False):
     require(text.splitlines().count(header) == 1 and text.count('\nPACK ready\n') == 1 and
             re.findall(r'^PACK result=(.*)$', text, re.M) == ['0'], 'missing RAM extension receipt')
     require(text.splitlines().count('ROM rehearsal') == int('rom' in info), 'wrong ROM receipt')
+    if info.get('resident'):
+        supply = [line for line in text.splitlines() if line.startswith('SUPPLY ')]
+        require(len(supply) >= 3 and all(line.startswith('SUPPLY pmi8998-charger online=1 ') and
+                ' health=Good ' in line for line in supply), 'missing matched charger observations')
     check = modem_mode(info)
     require(text.count('\nMODEM_TEST ') == int(bool(check)), 'wrong modem check banner')
     scan = scan_mode(info)
@@ -685,11 +703,15 @@ def observations(text, info, updates, *, expired_scan=False):
         result['gpu_fallback_step'] = int(step)
         if code:
             result['vk_result'] = int(code)
-    require(text.splitlines().count('SURVEY signatures-only') == int(info.get('storage_survey', False)),
+    mode = 'read-only boot audit' if info.get('boot_audit') else 'signatures-only'
+    require(re.findall(r'^SURVEY (.*)$', text, re.M) == ([mode] if info.get('storage_survey') else []),
             'wrong storage survey mode')
     storage = layout.survey(text, info.get('storage_survey', False))
     if storage:
         result['partitions'] = storage
+    audit = layout.boot_audit(text, info.get('boot_audit', False))
+    if audit:
+        result['boot_audit'] = audit
     if '\nGPU shm=' in text or '\nGPU shared_reads=' in text:
         shared = re.findall(r'^GPU shm=([01])$', text, re.M)
         shared_reads = re.findall(r'^GPU shared_reads=(\d+)$', text, re.M)

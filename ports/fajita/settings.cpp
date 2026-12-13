@@ -341,8 +341,13 @@ class Settings : public QWidget {
         p.fillRect(0, 97, 480, 118, Qt::white);
 #ifdef WITH_RETAIL_UI
         text(p, QRect(28, 107, 424, 46), label("Offline session", "离线会话"), 30);
+#ifdef WITH_RESIDENT
+        text(p, QRect(28, 155, 424, 42), label("Hold Power 2 s for the power menu",
+             "按住电源键 2 秒再松开可打开电源管理"), 22, gray());
+#else
         text(p, QRect(28, 155, 424, 42), label("Hold Power for 2 s and release to exit",
              "按住电源键 2 秒再松开可退出"), 22, gray());
+#endif
 #else
         text(p, QRect(28, 107, 384, 46), state.selected.length ?
              displayName(state.selected) : networkTitle(), 30);
@@ -959,7 +964,11 @@ public:
             usleep(50000);
             receive();
         }
+#ifdef WITH_RESIDENT
+        if (!online || (!state.seconds_left && access("/run/resident", F_OK)))
+#else
         if (!online || !state.seconds_left)
+#endif
             return 2;
         QImage sample(size(), QImage::Format_RGB32);
         if (sample.isNull())

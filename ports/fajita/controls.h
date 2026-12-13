@@ -17,9 +17,17 @@
 
 #if defined(WITH_RETAIL_UI) && (defined(WITH_MODEM_POWER) || defined(WITH_MODEM_PREFLIGHT) || \
     defined(WITH_WIFI) || defined(WITH_WIFI_SCAN) || defined(WITH_WIFI_JOIN) || defined(WITH_WLAN_DRIVER) || \
-    defined(WITH_WEB) || defined(WITH_USB_NET) || defined(WITH_ROM) || defined(WITH_STANDALONE) || \
+    defined(WITH_WEB) || defined(WITH_USB_NET) || \
+    (!defined(WITH_RESIDENT) && (defined(WITH_ROM) || defined(WITH_STANDALONE))) || \
     defined(WITH_STORAGE_SURVEY) || defined(WITH_ACOUSTIC) || defined(DIAGNOSTIC))
 #error The PR1.3 UI requires a dedicated offline panel build
+#endif
+#if defined(WITH_RESIDENT) && (!defined(WITH_RETAIL_UI) || !defined(WITH_ROM) || defined(WITH_EMBEDDED) || \
+    defined(WITH_PERFORMANCE) || (defined(UI_CHECK) && !defined(POWER_CHECK)))
+#error The installed desktop and its paired rehearsal require the dedicated ROM build
+#endif
+#if defined(POWER_CHECK) && (!defined(WITH_RESIDENT) || !defined(UI_CHECK) || defined(WITH_STANDALONE))
+#error Only a paired desktop rehearsal may run the power replay
 #endif
 #if defined(UI_CHECK) && !defined(WITH_RETAIL_UI)
 #error The fixed UI replay requires the PR1.3 panel and screen service

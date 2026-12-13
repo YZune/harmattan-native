@@ -22,6 +22,10 @@
 #include "home.h"
 #ifdef WITH_HARDWARE
 #include "controls.h"
+#if defined(WITH_RESIDENT) && defined(WITH_STANDALONE)
+#define INSTALLED_DESKTOP 1
+#include <poll.h>
+#endif
 #endif
 
 static int vt = -1;
@@ -202,6 +206,9 @@ static void devices(void) {
     }
 }
 #include "power.h"
+#ifdef WITH_RESIDENT
+#include "supply.h"
+#endif
 #ifdef SYSTEM_UI
 #include "walltime.h"
 #endif
@@ -218,6 +225,12 @@ static void devices(void) {
 #endif
 #ifdef WITH_HARDWARE
 #include "extension.h"
+#endif
+#if defined(WITH_RESCUE_COPY) || defined(INSTALL_STAGE)
+#include "rescue.h"
+#endif
+#ifdef INSTALL_STAGE
+#include "commission.h"
 #endif
 #ifdef WITH_PERFORMANCE
 #include "performance.h"
@@ -241,13 +254,51 @@ int main(void) {
     if (getpid() != 1)
         return 2;
     long start = ms();
+#ifdef INSTALLED_DESKTOP
+    /* The installed system has no session deadline. Require independent
+     * heartbeats from PID 1 and the X bridge instead. */
+    int pulse[2];
+    if (pipe2(pulse, O_CLOEXEC | O_NONBLOCK))
+        reboot_loader();
+#endif
     pid_t watchdog = fork();
     if (!watchdog) {
+#ifdef INSTALLED_DESKTOP
+        close(pulse[1]);
+        struct pollfd p = {pulse[0], POLLIN, 0};
+        unsigned char ticks[32];
+        int limit = 145000;
+        while (poll(&p, 1, limit) > 0 && (p.revents & POLLIN) && read(p.fd, ticks, sizeof ticks) > 0)
+            limit = 35000;
+#else
+#ifdef INSTALL_STAGE
+        sleep(360);
+#elif defined(WITH_RESCUE_COPY)
+        sleep(1800);
+#else
         sleep(MAX_IDLE_SECONDS + LIFETIME + 20);
+#endif
+#endif
         reboot_loader();
     }
     if (watchdog < 0)
         reboot_loader();
+#ifdef INSTALLED_DESKTOP
+    close(pulse[0]);
+    /* The first initramfs console can be absent. Keep the pipe out of
+     * stdin/stdout/stderr before those descriptors are initialized. */
+    if (pulse[1] < 3) {
+        int fd = fcntl(pulse[1], F_DUPFD_CLOEXEC, 3);
+        if (fd < 0)
+            reboot_loader();
+        close(pulse[1]);
+        pulse[1] = fd;
+    }
+    int marker = open("/run/resident", O_CREAT | O_EXCL | O_CLOEXEC | O_WRONLY, 0444);
+    if (marker < 0)
+        reboot_loader();
+    close(marker);
+#endif
     if (mount("devtmpfs", "/dev", "devtmpfs", MS_NOSUID, 0) ||
         mount("proc", "/proc", "proc", MS_NOSUID | MS_NODEV | MS_NOEXEC, 0) ||
         mount("sysfs", "/sys", "sysfs", MS_NOSUID | MS_NODEV | MS_NOEXEC, 0) ||
@@ -298,14 +349,22 @@ int main(void) {
     if (vt < 0)
         vt = open("/dev/console", O_WRONLY | O_NOCTTY | O_NONBLOCK | O_CLOEXEC);
     if (vt >= 0)
+#ifdef INSTALLED_DESKTOP
+        dprintf(vt, "\033[2J\033[H\033[1;36mHARMATTAN / ONEPLUS 6T\033[0m\n\n");
+#else
         dprintf(vt, "\033[2J\033[H\033[1;36mHARMATTAN / ONEPLUS 6T / RAM ONLY\033[0m\n\n");
+#endif
     struct utsname u = {0};
     uname(&u);
     char model[256] = "unknown";
     get("/proc/device-tree/model", model, sizeof model);
     say("HARMATTAN-RAM %s\n%s | Linux %s %s | page=%ld\n", RUN_ID, model, u.release, u.machine,
         sysconf(_SC_PAGESIZE));
+#ifdef INSTALLED_DESKTOP
+    say("No disk mounts. Hold Power 4 s and release for fastboot.\n");
+#else
     say("No disk mounts. Automatic return to bootloader.\n");
+#endif
     if (strcmp(model, "OnePlus 6T") || strcmp(u.machine, "aarch64") ||
         sysconf(_SC_PAGESIZE) != 4096)
         reboot_loader();
@@ -357,6 +416,24 @@ int main(void) {
     module("/rmi_i2c.ko");
     module("/bq27xxx_battery.ko");
     module("/bq27xxx_battery_i2c.ko");
+#ifdef INSTALL_STAGE
+    if (!access("/etc/install", R_OK)) {
+        say("Paired maintenance. Keep USB connected.\n");
+        int result = commission();
+        say("Maintenance status=%d\n", result);
+        sleep(2);
+        reboot_loader();
+    }
+#endif
+#ifdef WITH_RESCUE_COPY
+    if (!access("/etc/rescue", R_OK)) {
+        say("One-use rescue copy. Keep USB connected.\n");
+        int done = rescue_copy();
+        say("Rescue copy complete=%d\n", done);
+        sleep(2);
+        reboot_loader();
+    }
+#endif
 #ifdef WAIT_ON_BATTERY
     if (!wait_on_usb()) {
         say("Early return: power guard\n");
@@ -404,12 +481,30 @@ int main(void) {
 #ifdef WITH_USB
     long next = 0;
 #endif
+#ifdef INSTALLED_DESKTOP
+    while (1) {
+#else
     while (ms() < start + LIFETIME * 1000L) {
+#endif
 #ifdef WITH_USB
         bind_usb();
 #endif
         if (!finish_at && ms() >= check_after) {
+#ifdef INSTALLED_DESKTOP
+            int verbose = !sampled;
+            long beat = 0;
+            int fd = open("/run/ui-alive", O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+            if (fd >= 0) {
+                if (read(fd, &beat, sizeof beat) != sizeof beat)
+                    beat = 0;
+                close(fd);
+            }
+            if ((ms()-start < 40000 || (beat > 0 && beat <= ms() && ms()-beat < 15000)) &&
+                write(pulse[1], "1", 1) != 1)
+                reboot_loader();
+#else
             int verbose = !sampled || ms() > start + LIFETIME * 1000L - 4000;
+#endif
 #ifdef WITH_RADIO_GUARD
             static long next_gauge;
             if (ms() >= next_gauge) {
@@ -418,6 +513,15 @@ int main(void) {
             }
 #endif
             int stop = power_sample(verbose);
+#ifdef WITH_RESIDENT
+            stop |= !resident_supply_ok();
+#endif
+#ifdef INSTALLED_DESKTOP
+            if (stop) {
+                sync();
+                reboot(RB_POWER_OFF);
+            }
+#endif
             if (stop || !ok || !bus) {
                 say("Early return: %s\n", stop ? "power guard" : "core services");
                 finish_at = ms() + 2600;
@@ -454,8 +558,21 @@ int main(void) {
             say("Power key available=%d\n", button >= 0);
             start_view();
         }
+#ifdef WITH_RESIDENT
+        int show_power = 0;
+#endif
         if (!finish_at && button >= 0) {
             int power = released_power(button);
+#ifdef WITH_RESIDENT
+            if (power)
+                power_disarm();
+#ifndef UI_CHECK
+            if (power == SCREEN_MENU) {
+                show_power = 1;
+                power = 0;
+            }
+#endif
+#endif
 #if defined(WITH_RETAIL_UI) && !defined(UI_CHECK)
             if (power == SCREEN_KEY)
                 power = send_screen_key() ? 0 : -1;
@@ -470,6 +587,10 @@ int main(void) {
 #endif
             }
         }
+#ifdef WITH_RESIDENT
+        if (sampled && !finish_at)
+            poll_power_menu(show_power);
+#endif
         if (sampled && (!finish_at || exited))
             check_view();
         if (!finish_at && exited) {

@@ -49,7 +49,7 @@ def mic_clock(dtb, lock, *, undo=False):
 
 
 def verify_payload(tree, lock, kernel, dtb, kernel_power, panel_state=False, ams=False,
-                   hardware=False, acoustic=False, *, embedded=False):
+                   hardware=False, acoustic=False, *, embedded=False, resident=False):
     """Use the source lock independently of the output manifest."""
     require(sha(kernel) == lock['vmlinuz'], 'wrong kernel or DTB')
     if acoustic:
@@ -75,7 +75,9 @@ def verify_payload(tree, lock, kernel, dtb, kernel_power, panel_state=False, ams
         modules['fajita_ams641rw.ko'] = lock['ams641rw']['sha256']
     else:
         require(sha(dtb) == lock['dtb'], 'wrong kernel or DTB')
-    if kernel_power:
+    require(not resident or (hardware and ams and panel_state and not acoustic and not kernel_power and
+            not embedded), 'unexpected resident charger configuration')
+    if kernel_power or resident:
         modules.update({k+'.ko': v[0] for k, v in POWER_MODULES.items()})
     if panel_state:
         require(not kernel_power and 'panel_state' in lock, 'unrecognized display module')
