@@ -71,6 +71,8 @@ python3.12 -B ports/fajita/tests/run_windows.py --sanitizers --lock-stress --key
 
 手机端测试使用独立的镜像和配对配置。固定回放会采集屏幕内容，只用于没有个人数据的测试会话。此版本不能从主机接收输入指令。检测到真实触点便停止回放，完整按下并松开电源键会请求提前退出。
 
+sysuid 锁屏后面的 Home 窗口可能仍处于映射状态。[回放](ui_check.h)采集 `unlocked` 画面后，如果锁屏窗口仍在或切换尚未完成，就保留该帧并停止后续输入。复核旧记录时，[校验程序](retail_ui.py)也会先检查这一帧的锁屏窗口和状态，以免后续菜单或应用的错误掩盖解锁失败。
+
 ```sh
 fajita_hardware_build --mcompositor "$D/mesa/install/usr" --ui-check --panel-usb "$PANEL_USB_ID" \
     --session-seconds 150 --out "$D/ui-check"

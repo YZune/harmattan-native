@@ -419,6 +419,14 @@ static void ui_check(long now) {
         workload_end();
 #endif
         ui_shot(op->label);
+        /* Home stays mapped behind sysuid. Keep the failed readback, but
+         * never send the remaining application taps to the lock surface. */
+        if (!strcmp(op->label, "unlocked") &&
+            (locking() || guard.window || guard.standby || guard.switching)) {
+            printf("UI_TEST failed=unlock\n");
+            step = sizeof steps / sizeof steps[0];
+            return;
+        }
 #if defined(WITH_WORKLOAD) && defined(APPS_CHECK)
         /* Audio is already running. Start after completing the PNG. */
         if (!strcmp(op->label, "playing"))

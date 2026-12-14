@@ -268,6 +268,13 @@ def check_desktop_services(text, *, fixtures):
 def check_replay_progress(text):
     """A stopped replay may never reach the step that records loaded modules."""
     stop = re.search(r'^UI_TEST (failed|stopped)=([^\n]*)$', text, re.M)
+    # Earlier images kept replaying on the lock surface. Report the failed
+    # unlock before a subsequent menu or application timeout.
+    unlock = re.search(r'^UI_TEST image=(\d{1,4}) label=unlocked front=home window=[0-9a-f]+ '
+                       r'lock=([0-9a-f]+) phase=([0-3]) hash=[0-9a-f]{8}$',
+                       text[:stop.start()] if stop else text, re.M)
+    if unlock and (int(unlock[2], 16) or unlock[3] != '0'):
+        raise ValueError(f'UI replay failed (unlock) at frame {unlock[1]} (unlocked)')
     if not stop:
         return
     reason = stop[2] if re.fullmatch(r'[a-zA-Z0-9_-]{1,64}', stop[2]) else 'unknown'

@@ -278,6 +278,21 @@ class RetailUI(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, r'failed \(unknown\) before the first frame$'):
             ui.check_replay_progress('UI_TEST failed=unexpected extra text\n')
 
+    def test_unlock_must_clear_sysuid_before_menu_or_app_input(self):
+        image = ('UI_TEST image=2 label=unlocked front=home window=1200002 '
+                 'lock=0 phase=0 hash=1bab23ef\n')
+        ui.check_replay_progress(image)
+        for state in ('lock=8000a6 phase=2', 'lock=8000a6 phase=0', 'lock=0 phase=3'):
+            failed = image.replace('lock=0 phase=0', state)
+            for tail in ('', 'UI_TEST failed=unlock\n', 'UI_TEST failed=menu_early\n'):
+                with self.subTest(state=state, tail=tail), self.assertRaisesRegex(
+                        ValueError, r'failed \(unlock\) at frame 2 \(unlocked\)$'):
+                    ui.check_replay_progress(failed + tail)
+            with self.assertRaisesRegex(ValueError, r'stopped \(contact\) before the first frame$'):
+                ui.check_replay_progress('UI_TEST stopped=contact\n' + failed)
+        with self.assertRaisesRegex(ValueError, r'failed \(menu_early\) after frame 2 \(unlocked\)$'):
+            ui.check_replay_progress(image + 'UI_TEST failed=menu_early\n')
+
     def test_mode_owners_and_module_placement(self):
         rows = ['Heartbeat pid=42', 'MODE desktop=ready', 'System UI pid=44']
         processes = {'sbin/dsme-server': 42, 'sbin/mce': 43, 'usr/bin/sysuid': 44}

@@ -71,6 +71,8 @@ python3.12 -B ports/fajita/tests/run_windows.py --sanitizers --lock-stress --key
 
 For the on-device test, use a separate build and profile. The fixed replay captures screen contents and must run without personal data. It cannot receive input commands from the host. A real contact stops the replay. On this build any complete Power press requests an early exit.
 
+Home can remain mapped behind the sysuid lock screen. At the `unlocked` capture, the [replay](ui_check.h) saves the frame and stops further input if the lock surface or a lock transition is still active. For older captures, the [verifier](retail_ui.py) also checks the recorded lock window and phase before reporting later menu or application failures.
+
 ```sh
 fajita_hardware_build --mcompositor "$D/mesa/install/usr" --ui-check --panel-usb "$PANEL_USB_ID" \
     --session-seconds 150 --out "$D/ui-check"
