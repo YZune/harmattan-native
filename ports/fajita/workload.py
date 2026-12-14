@@ -7,7 +7,7 @@ from performance import load, percent
 DESKTOP = ('unlocked contacts contact_resume grid picture next guide scrolled after_pan '
            'switcher switch_to_contacts').split()
 APPS = ('unlocked early zero clock notes candidates calendar fast_resume switcher '
-        'from_event music playing advanced paused menu_playing').split()
+        'from_event music playing advanced paused resumed').split()
 GLIDES = {'unlocked', 'early', 'after_pan'}
 
 

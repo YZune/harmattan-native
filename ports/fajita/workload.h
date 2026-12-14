@@ -19,7 +19,7 @@ static void workload_threads(long now) {
         return;
     int count = 0;
     for (int i = 0; i < THREAD_ROLES; ++i) {
-        if ((i == TH_PLAYER && workload_target != MUSIC_APP && strcmp(workload, "menu_playing")) ||
+        if ((i == TH_PLAYER && workload_target != MUSIC_APP) ||
             (i == TH_IME && strcmp(workload, "candidates")) ||
             (i >= TH_FIRST_APP && strcmp(name_of[workload_target], strrchr(thread_exe[i], '/')+1)))
             continue;
@@ -96,7 +96,7 @@ static void workload_action(const struct test_step *op) {
         {8100, "early"}, {13400, "zero"}, {23300, "clock"}, {30200, "notes"},
         {54700, "candidates"}, {65500, "calendar"}, {76200, "fast_resume"},
         {80100, "switcher"}, {85400, "from_event"}, {107200, "music"},
-        {115100, "playing"}, {122700, "paused"}, {128400, "menu_playing"},
+        {115100, "playing"}, {122700, "paused"}, {125100, "resumed"},
 #endif
     };
     for (unsigned i = 0; i < sizeof selected / sizeof selected[0]; ++i)

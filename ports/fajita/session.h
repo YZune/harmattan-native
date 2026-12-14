@@ -122,7 +122,7 @@ static pid_t launch(const char *name, char *const args[]) {
         }
         if (!strcmp(args[0], "/usr/bin/sysuid") &&
             (getuid() != 1000 || setenv("PULSE_DBUS_SERVER", VOLUME_ADDRESS, 1) ||
-             setenv("LD_PRELOAD", "/usr/lib/libfajita-profile.so" RASTER_EXTRA, 1)))
+             setenv("LD_PRELOAD", RASTER_LIB, 1)))
             _exit(125);
 #endif
 #ifndef INSTALLED_DESKTOP
@@ -174,6 +174,9 @@ static void boosted(const char *app, const char *role, const char *library) {
 #endif
 #endif
 #include "session_exit.h"
+#ifdef WITH_RETAIL_UI
+#include "sysuid.h"
+#endif
 #ifdef WITH_RESIDENT
 #include "power_service.h"
 #endif
@@ -308,6 +311,7 @@ static void start_view(void) {
         card_pair[0] = card_pair[1] = -1;
     if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC | SOCK_NONBLOCK, 0, screen_pair))
         return;
+    start_policy();
     screen_service = launch("/tmp/lock-peer.log", (char *[]){"/bin/screen-service", 0});
     if (screen_service <= 0)
         return;
@@ -446,6 +450,10 @@ static void start_view(void) {
 #ifdef WITH_RETAIL_UI
     if (card_pair[0] >= 0)
         close(card_pair[0]);
+    /* qmkeyd2 opens the keypad on demand when the original volume
+     * extension subscribes. Inspect it only once sysuid is running. */
+    poll_policy();
+    say("POLICY input=%d manager=%d context=%d\n", key_reader_ready(), policy_pid > 0, context_pid > 0);
     render_affinity();
 #endif
 #ifdef TOUCH_CONTEXT
@@ -468,6 +476,7 @@ static void check_view(void) {
     child_status(&gles_pid, "gles-worker");
 #endif
 #ifdef WITH_RETAIL_UI
+    poll_policy();
     child_status(&system_ui, "System UI");
     child_status(&store, "tracker-store");
     if (!gallery_index && !access("/run/loaded", R_OK))
@@ -522,7 +531,7 @@ static void check_view(void) {
         checked = 1;
         process_report(cpid, "HomePaint", "libfajita-paint.so");
         process_report(system_ui, "ScreenLock", "libsysuid-screenlock-nokia.so");
-        process_report(system_ui, "Profile", "libfajita-profile.so");
+        sysuid_check();
         process_report(screen_service, "ScreenService", "libgconf-2.so");
 #ifdef POWER_CHECK
         process_report(power_client, "PowerMenu", "libQtGui.so");
@@ -532,7 +541,6 @@ static void check_view(void) {
         boosted("/usr/bin/calc", "MotionCalc", "libmeegotouchcore");
         boosted("/usr/bin/contacts", "MotionContacts", "libqtcontacts_tracker.so");
 #elif defined(DESKTOP_CHECK)
-        process_report(system_ui, "StatusVolume", "libstatusindicatormenu-volume-nokia.so");
         process_report(store, "Store", "libtracker-data.so");
         boosted("/usr/bin/contacts", "BookInput", "libminputcontext.so");
         boosted("/usr/bin/contacts", "AddressBook", "libqtcontacts_tracker.so");
@@ -542,6 +550,7 @@ static void check_view(void) {
         boosted("/usr/bin/calc", "Calculator", "libmeegotouchcore");
         boosted("/usr/bin/music-suite", "Music", "libqmafw");
         process_report(renderer, "Player", "libqmafw-gst-renderer-plugin.so");
+        process_report(renderer, "PlayerPolicy", "libqmafw-maemo-renderer-policy-plugin.so");
         boosted("/usr/bin/notes", "DailyNotes", "libminputcontext");
         boosted("/usr/bin/clock", "Clock", "libclockwidgets");
         boosted("/usr/bin/organiser", "Calendar", "liborganiser");

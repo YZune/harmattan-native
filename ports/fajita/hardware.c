@@ -22,7 +22,9 @@
 #include <time.h>
 #include <unistd.h>
 #include "sysread.h"
+#ifndef WITH_RETAIL_UI
 #include "key_device.h"
+#endif
 #include "volume.h"
 #include "speaker.h"
 #include "controls.h"
@@ -119,14 +121,17 @@ static void stop_client(pid_t pid) {
 #endif
 #include "controls_server.h"
 
-/* A root-owned RAM record, containing only volume and overlay timing.
+/* A root-owned RAM record of volume and media activity.
  * Publish on changes so the display path never waits on the audio worker. */
 static void volume_tick(int fd, long now) {
-    static struct volume_keys keys;
     static int level = -1, playing = -1;
-    static long until;
-    static unsigned steps;
     int active = now < sound_focus_until || !!state.track || (meter && meter->active);
+#ifdef WITH_RETAIL_UI
+    /* qmkeyd2 owns both volume buttons. Only publish the audio state. */
+    (void)fd;
+#else
+    static struct volume_keys keys;
+    static unsigned steps;
     struct input_event events[32];
     ssize_t bytes = fd < 0 ? -1 : read(fd, events, sizeof events);
     if (bytes > 0 && !(bytes % sizeof events[0])) {
@@ -143,18 +148,18 @@ static void volume_tick(int fd, long now) {
             }
         }
     }
-    if (level == state.volume && playing == active && until == keys.until)
+#endif
+    if (level == state.volume && playing == active)
         return;
     int out = open(VOLUME_STATUS ".new", O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC | O_NOFOLLOW, 0600);
     if (out < 0)
         return;
     char value[48];
-    int n = snprintf(value, sizeof value, "%u %d %ld", (unsigned)state.volume, active, keys.until);
+    int n = snprintf(value, sizeof value, "%u %d", (unsigned)state.volume, active);
     int ok = write(out, value, n) == n;
     if (!close(out) && ok && !rename(VOLUME_STATUS ".new", VOLUME_STATUS)) {
         level = state.volume;
         playing = active;
-        until = keys.until;
     }
 }
 
@@ -224,8 +229,11 @@ int main(int argc, char **argv) {
     dprintf(1, "DSP pd=%d tftp=%d\n", running(pd), running(tftp));
     if (audio)
         start_audio();
-    int keys = audio ? key_device("Volume keys") : -1;
+    int keys = -1;
+#ifndef WITH_RETAIL_UI
+    keys = audio ? key_device("Volume keys") : -1;
     dprintf(1, "CONTROLS volume_keys=%d\n", keys >= 0);
+#endif
     int listener = start_controls();
     dprintf(1, "CONTROLS ready=%d\n", listener >= 0);
     long begin = now_ms(), next = begin;

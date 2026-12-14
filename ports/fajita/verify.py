@@ -271,14 +271,16 @@ def _checked_image(folder, *, check_shader):
             'panel state mode mismatch')
     recovery = meta.get('display_recovery', False)
     recommit = meta.get('display_recommit', False)
-    require(not state or recommit is True, 'DCS trace requires an interactive bridge')
+    desktop = retail_ui.mode(meta)
+    require(not state or meta.get('display_recommit') is (not desktop), 'wrong panel recovery mode')
     require(type(recommit) is bool and (not recommit or recovery) and
             (b'DISPLAY_COMMIT status=' in bridge) == recommit and
-            (b'DISPLAY_REWAKE down=' in bridge) == (recovery and not recommit),
+            (b'DISPLAY_REWAKE down=' in bridge) == (recovery and not desktop and not recommit),
             'display commit mode mismatch')
     require(type(recovery) is bool and (not recovery or meta['mode'] in ('interactive', 'panel', 'standalone', 'ui-check')) and
+            all((marker in bridge) == (recovery and not desktop) for marker in (
+                b'WAKE_REQUEST n=', b'Volume keys', b'WAKE_KEY available=')) and
             all((marker in bridge) == recovery for marker in (
-                b'WAKE_REQUEST n=', b'Volume keys',
                 b'/sys/class/backlight/ae94000.dsi.0/brightness', b'BRIGHTNESS phase=',
                 b'REFRESH phase=')), 'display recovery mismatch')
     require((b'HOME flick dir=' in bridge) == bool(meta.get('shell_views')), 'view replay mismatch')
@@ -323,7 +325,7 @@ def _checked_image(folder, *, check_shader):
                 'source mismatch '+name)
     references = ()
     if meta.get('motion_check'):
-        references = tree.resolve(compositor.SWIPE), tree.resolve(pixels.CLOSE_ICON)
+        references = tree.resolve(compositor.SWIPE), tree.resolve(pixels.CLOSE_ICON), pixels.menu_masks(tree)
     return meta, references
 
 
@@ -554,7 +556,7 @@ def check_display_cycle(text):
             'Display power sequence was not confirmed' not in text, 'display cycle out of order')
 
 
-def check_recovery(text, updates, *, recommit=False):
+def check_recovery(text, updates, *, recommit=False, desktop=False):
     """Check paired driver requests and forced copies, never physical luminance."""
     events = [line for line in text.splitlines() if line.startswith((
         'WAKE_KEY ', 'PRESENT updates=1 ', 'WAKE_REQUEST ', 'DISPLAY_REWAKE ',
@@ -565,7 +567,8 @@ def check_recovery(text, updates, *, recommit=False):
         events.pop(0)
         return tuple(map(int, match.groups()))
 
-    take('WAKE_KEY available=1')
+    if not desktop:
+        take('WAKE_KEY available=1')
     take(r'PRESENT updates=1 contacts=\d+')
     previous = 1
     last_age = 0
@@ -582,7 +585,7 @@ def check_recovery(text, updates, *, recommit=False):
     repaint('settled', 512, 1900)
     manual = 0
     earliest = last_age
-    while events and events[0].startswith('WAKE_REQUEST '):
+    while not desktop and events and events[0].startswith('WAKE_REQUEST '):
         manual += 1
         age, = take(rf'WAKE_REQUEST n={manual} age=(\d+)')
         require(manual <= 3 and age >= max(earliest, last_age),
@@ -919,7 +922,7 @@ def _panel(meta, session, *, expired_scan, samples=None, threads=None, motion=No
     require(meta['mode'] in ('panel', 'ui-check') and type(ams) is bool and
             meta.get('display_cycle') is (not ams) and (not ams or meta.get('panel_state') is True)
             and (not meta.get('panel_state') or (meta.get('display_recovery') is True
-                                                  and meta.get('display_recommit') is True)),
+                                                  and meta.get('display_recommit') is (not retail_ui.mode(meta)))),
             'missing display fix')
     text = (session/'report.txt').read_text(errors='replace')
     require(text.startswith('HARMATTAN-RAM '+meta['run_id']+'\n'), 'wrong panel run')
@@ -1034,7 +1037,7 @@ def _panel(meta, session, *, expired_scan, samples=None, threads=None, motion=No
         result['radio_reports'] = (check_expired_timeline(session, text) if expired_scan else
                                    len(check_timeline(session, meta['hardware'])))
     if meta.get('display_recovery'):
-        result['manual_wakes'] = check_recovery(text, updates,
+        result['manual_wakes'] = check_recovery(text, updates, desktop=retail_ui.mode(meta),
                                                  recommit=meta.get('display_recommit', False))
     if meta.get('panel_state'):
         result['dcs'] = dcs_readings(text, result['manual_wakes'], ams=ams)

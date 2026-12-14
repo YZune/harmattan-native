@@ -5,6 +5,7 @@ import re
 from pathlib import Path
 import desktop
 import launcher
+import sysuid
 import retail_pixels as pixels
 from image import require, sha
 
@@ -43,7 +44,7 @@ PINS = {
 # the authenticated RAM extension. The initial Blue lights wallpaper remains
 # local so the lock is usable even before the UI receives the extension.
 LATE = json.loads(Path(__file__).with_name('inputs.json').read_bytes())['retail_ui_pack']
-DESKTOP_FILES = LATE | desktop.LATE
+DESKTOP_FILES = LATE | desktop.LATE | sysuid.LATE
 APPLETS = {
     'displayapplet': ('brightness', 'display'),
     'batteryapplet': ('battery',),
@@ -60,12 +61,13 @@ APPLETS = {
 CATEGORIES = ('phone', 'timendate', 'wallpaper', 'applications', 'sounds_n_vibra',
               'notificationsevents', 'notifications', 'eventsfeed', 'aboutmydevice')
 THUMBNAILS = ('Cache1', 'Manager1', 'Thumbnailer1')
-SERVICES = ('com.nokia.DuiControlPanel', 'com.nokia.DcpAppletLauncher', 'com.nokia.systemui.ScreenLock', 'com.nokia.mce',
+SERVICES = sysuid.SERVICES + ('com.nokia.DuiControlPanel', 'com.nokia.DcpAppletLauncher', 'com.nokia.systemui.ScreenLock', 'com.nokia.mce',
             'com.meego.inputmethodpluginmanager1', 'com.nokia.profiled', 'com.nokia.time') + tuple(
                 'org.freedesktop.thumbnails.'+name for name in THUMBNAILS)
 
 
 def select(retail, chinese):
+    sysuid.select(retail, chinese)
     for name in (DCP, LOCK, 'usr/bin/duicontrolpanel-briefsupplier', 'usr/bin/profiled',
                  'usr/lib/tumbler-1/tumblerd'):
         retail.include('/'+name, executable=True)
@@ -164,7 +166,7 @@ def verify(tree, meta):
     enabled = mode(meta)
     desktop.verify(tree, meta)
     for name in (DCP, LOCK, MAIN, EXTENSION, 'bin/screen-service', 'usr/lib/libfajita-dcp.so',
-                 'usr/lib/libfajita-profile.so'):
+                 'usr/sbin/qmkeyd2'):
         require((name in tree.rows) == enabled, 'wrong retail UI contents '+name)
     init = tree.resolve('init')
     require(all((marker in init) == ('performance' in meta) for marker in
@@ -210,7 +212,7 @@ def verify(tree, meta):
     require((b'WORKLOAD %s %s ' in bridge) == ('workload' in meta), 'workload monitor mismatch')
     adapter = tree.resolve('usr/lib/libfajita-session.so') if enabled else b''
     require((b'/bin/screen-service' in init) == enabled and
-            (b'/usr/lib/libfajita-profile.so' in init) == enabled and
+            b'libfajita-profile.so' not in init and 'usr/lib/libfajita-profile.so' not in tree.rows and
             (b'/usr/bin/duicontrolpanel.launch' in adapter) == enabled and
             (b'/usr/lib/libfajita-dcp.so' in init) == enabled and
             (b'duicontrolpanel.launch' in bridge) == enabled, 'retail UI client mismatch')
@@ -220,6 +222,7 @@ def verify(tree, meta):
             'missing original Settings or screen lock records')
     for name, digest in PINS.items():
         require(sha(tree.resolve(name)) == digest, 'changed original UI input '+name)
+    sysuid.verify(tree, meta)
     pixels.verify_player(tree)
     service = tree.resolve('bin/screen-service')
     replay = meta['mode'] == 'ui-check'
@@ -244,6 +247,10 @@ def verify(tree, meta):
 
 def check_desktop_services(text):
     """Use post-run service reports for interactive sessions and all UI replays."""
+    require(re.findall(r'^POLICY (.*)$', text, re.M) == ['input=1 manager=1 context=1'] and
+            not re.search(r'^EXIT (?:qmkeyd2|pcfd|ohmd)=', text, re.M), 'incomplete original key or policy service')
+    require(not re.search(r'^(?:GPU volume_frames|CONTROLS volume_(?:steps|keys))=', text, re.M),
+            'extra key handler or volume overlay')
     jobs = re.findall(r'^EXIT (gallery-index|events)=(.*)$', text, re.M)
     require(jobs == [('gallery-index', '0'), ('events', '0')],
             'missing or failed media index or local Events')
@@ -286,7 +293,7 @@ def check_locks(text):
 
 SYSTEM_CLIENTS = {
     'ScreenLock': ('usr/bin/sysuid', 'libsysuid-screenlock-nokia.so'),
-    'Profile': ('usr/bin/sysuid', 'libfajita-profile.so'),
+    **sysuid.CLIENTS,
     'ScreenService': ('bin/screen-service', 'libgconf-2.so'),
 }
 
@@ -295,7 +302,7 @@ def client_owners(text, roles):
     owners = {}
     for role, (program, module) in roles.items():
         lines = re.findall(rf'^PROCESS {role} (.*)$', text, re.M)
-        gui = int(role not in ('ScreenService', 'Store', 'Freedreno'))
+        gui = int(role not in ('ScreenService', 'Store', 'Freedreno', 'Policy', 'KeyService', 'PolicyContext'))
         executable = launcher.DAEMON if program in launcher.APPS else program
         parsed = re.fullmatch(rf'/{re.escape(executable)} pid=([1-9]\d*) QtGui={gui} '
                               rf'{re.escape(module)}=1 emulation=0', lines[0]) if len(lines) == 1 else None

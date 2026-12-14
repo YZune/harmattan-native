@@ -154,6 +154,252 @@
       "size": 319812
     }
   },
+  "sysuid": {
+    "etc/ohm/modules.ini": {
+      "sha256": "90e266c34d0f0a32b31b8191fea58c49c04f2a54fe46c0ee60ee319b3e5a94c7",
+      "size": 269
+    },
+    "etc/ohm/plugins.d/auth.ini": {
+      "sha256": "b5943dbef11e0b32a30ec5f6d4ac2cf617306461965de4c6916763e633eec608",
+      "size": 20
+    },
+    "etc/ohm/plugins.d/dres.ini": {
+      "sha256": "4128d34a2227a1fae9988978b1f7c149b7582369896e49a5254a354388862357",
+      "size": 72
+    },
+    "etc/ohm/plugins.d/media.ini": {
+      "sha256": "ffd843b44a957e20c4dd263755b79023675c1a80df2b6c0aeeb49b8544eeeb30",
+      "size": 11
+    },
+    "etc/ohm/plugins.d/resource.ini": {
+      "sha256": "d6cd25bf765d41f92f88cff41373527aac18460e1c4c09eed9100388a8cc2691",
+      "size": 208
+    },
+    "etc/ohm/plugins.d/rule_engine.ini": {
+      "sha256": "c999ea1d37a69b47c6d56cff34872b96831b1b7e495419877b01ed18cc73e417",
+      "size": 150
+    },
+    "lib/libconbtdui.so.0": {
+      "sha256": "9f69fb3148d62f05080cdfaac807be96b5603b208f7ca5c2e04f939f43007994",
+      "size": 562332
+    },
+    "lib/libconinetdui.so.0": {
+      "sha256": "123ed6ff617f75af0756fbabf94bee015861d7b6f57d4b600d052fdc571c1ee7",
+      "size": 435340
+    },
+    "lib/libconndui.so.0": {
+      "sha256": "f5d972866118290b433455208774bf54a7f12bfd249ae2ab1e7cc0510589afa3",
+      "size": 271944
+    },
+    "lib/libconnsettings.so.0": {
+      "sha256": "75b8946bead31f72fc50c12bfdc6a31df1e8d3ef705b18dd2f59448cfb1941b7",
+      "size": 22324
+    },
+    "lib/libdres.so.0": {
+      "sha256": "8baddd8ce03de3299f5d1eab6fbce56bd56f30f266a5873bcf5d94bacae8ebc7",
+      "size": 142348
+    },
+    "lib/libmlocknice.so.0": {
+      "sha256": "18d793b22b8d9a9a439fde46f611fa258055142d07fe96fa4162bd87569411ae",
+      "size": 5952
+    },
+    "lib/libohmfact.so.2": {
+      "sha256": "6165bbffbf51df9daa604939aeedfca8051c8cb941c54d38fe2f6f83579c2eb4",
+      "size": 47316
+    },
+    "lib/libohmplugin.so.2": {
+      "sha256": "9888d75e51ae21bea4c85ffb4c84db929a4fad07e8099f21d9e3d21212a2ac4a",
+      "size": 15592
+    },
+    "lib/libpl.so": {
+      "sha256": "b39de9bccaeb904cbeadf70c56d05b689a2b8aedce512056d68cc92780e634ea",
+      "size": 904004
+    },
+    "lib/libpresence0.so.0": {
+      "sha256": "48801707af002939baab8eade69a181479abe8811d0272144d574fa4d2452138",
+      "size": 482392
+    },
+    "lib/libpresenceuiinterface.so.0": {
+      "sha256": "b8a17a157da76f562848d38cc9888116e13a361f110b86ca2845477025f66d64",
+      "size": 20328
+    },
+    "lib/libprolog.so.0": {
+      "sha256": "01a5c85c9982be3b47b9f66b832294454e7297be384e98eabc14257b542e0a93",
+      "size": 35476
+    },
+    "lib/libqjson.so.0": {
+      "sha256": "c3703712efe613c76e648384fb9fec3b5c0adefaac903372425032fcec31cdde",
+      "size": 122488
+    },
+    "lib/libsimple-trace.so.0": {
+      "sha256": "e307766fa4334b702a93f27926c1d961fc0a4d35601ce3ae666ccfc44bc6cf2f",
+      "size": 21532
+    },
+    "lib/libtuiclient.so.0": {
+      "sha256": "e333847783280f3662773c7a266972e9095c86b016f787e2510d8c08e0292723",
+      "size": 141544
+    },
+    "usr/lib/meegotouch/applicationextensions/libstatusindicatormenu-alarms.so": {
+      "sha256": "dec1b642bd9f170f301a6961985f47313e2b427d4af43df0a6674fee98d6b51d",
+      "size": 119256
+    },
+    "usr/lib/meegotouch/applicationextensions/libstatusindicatormenu-bluetooth.so": {
+      "sha256": "0d77ad349009b6aab9d985a27e8b542f322526804b0e9ccc8fc8dba918018f52",
+      "size": 42296
+    },
+    "usr/lib/meegotouch/applicationextensions/libstatusindicatormenu-call.so": {
+      "sha256": "70490c9ed7cf276b5aebd9d302e48a1aacf79f8e054ae211ced7915e8bd05f1a",
+      "size": 37164
+    },
+    "usr/lib/meegotouch/applicationextensions/libstatusindicatormenu-dlna.so": {
+      "sha256": "b9bac2aaeb4ae9c3fd1b8715b889390609ea38831bf119ece0e43ccfc1767c7c",
+      "size": 46004
+    },
+    "usr/lib/meegotouch/applicationextensions/libstatusindicatormenu-internetconnection.so": {
+      "sha256": "b5981a1c29d6dfbdf2b023965967ca105ad0e0f32ff212d277c7021bccc3b0ba",
+      "size": 33784
+    },
+    "usr/lib/meegotouch/applicationextensions/libstatusindicatormenu-presence.so": {
+      "sha256": "6a41010a1cbb032bb26c62537621de5944988c04cec1cfdba32931852685efce",
+      "size": 17760
+    },
+    "usr/lib/meegotouch/applicationextensions/libsysuid-volume-nokia.so": {
+      "sha256": "825e17f3ec73a48e9204727dead6617bb41ce65673934637e09b838dd1df6cbe",
+      "size": 158236
+    },
+    "usr/lib/meegotouch/applicationextensions/libtransfereventextension.so": {
+      "sha256": "ff09d6f6a32ad1d1720658ab2386d85356909a90fda010e56e49c21b72b26048",
+      "size": 58764
+    },
+    "usr/lib/ohm/libohm_auth.so": {
+      "sha256": "74171fd59d392e883dd5499bce790e79633e000dc50b5d954cb7195aa644181f",
+      "size": 12676
+    },
+    "usr/lib/ohm/libohm_dbus.so": {
+      "sha256": "b38e158b239cd935130995f1e8d4169f42ed33d4be9218c906f786d7e64b4ad6",
+      "size": 20764
+    },
+    "usr/lib/ohm/libohm_delay.so": {
+      "sha256": "463128a1c3a804d653ae70e0a5dd58ee21eb2250a16379fc761439c66d04fd23",
+      "size": 18612
+    },
+    "usr/lib/ohm/libohm_dres.so": {
+      "sha256": "1bf209cbe080be1efef8375c406051917bd881c4c421e52e719af40cf21876b8",
+      "size": 33092
+    },
+    "usr/lib/ohm/libohm_media.so": {
+      "sha256": "e2d0e423de01fcf7602232618a4cfeaca4e39ccf4c5acaee72cef269c69da40f",
+      "size": 32636
+    },
+    "usr/lib/ohm/libohm_resource.so": {
+      "sha256": "0da6c385d601669550b6d85c4b4b4e1a9b6742cf0c5dc6eb8bf491f19fb245d8",
+      "size": 53228
+    },
+    "usr/lib/ohm/libohm_rule_engine.so": {
+      "sha256": "37495c4f30a8c9d8197ae9aef1af9de7d2e8da5e4404454e9a1e28af9b81e795",
+      "size": 11000
+    },
+    "usr/lib/ohm/libohm_signaling.so": {
+      "sha256": "487cf2db0f49e168ba0298ff9680aff32504109f1aed0d3ffc4c7b3e33701698",
+      "size": 35360
+    },
+    "usr/lib/prolog/extensions/fact.so": {
+      "sha256": "c3c1d9862111fb5b1b5c4e42b662bd7f43498806ba22bf24c43393ae9c95a0ea",
+      "size": 6784
+    },
+    "usr/lib/qmafw-plugin/policy/libqmafw-maemo-renderer-policy-plugin.so": {
+      "sha256": "f256b9b79d1ca7a41ec30d906ccf3f535fd1d80e69717d5547cf26ce2777d0bc",
+      "size": 36168
+    },
+    "usr/sbin/ohmd": {
+      "sha256": "2b87409da81b3124f145dd63286a8110e61f32bae298229c76054339820813d2",
+      "size": 53836
+    },
+    "usr/sbin/pcfd": {
+      "sha256": "0566e2491979d83c36cbe65da780c26228388d10ff77dcdb0afdd3d91fe3fee3",
+      "size": 129224
+    },
+    "usr/sbin/qmkeyd2": {
+      "sha256": "7d086101329ef7ceb51fff94618850b83cdba3b5cb640649da316b40662b024c",
+      "size": 45924
+    },
+    "usr/share/contextkit/providers/com.nokia.policy.pcfd.context": {
+      "sha256": "bb350099daca0fa71b461b3070c0f687714fefbc10ad6d98d5cd27c9e3a4259e",
+      "size": 2587
+    },
+    "usr/share/libprolog/libprolog.pl": {
+      "sha256": "b98aeed4b79ae6ee23ef72215edb90fe5241a74b9086435db3ef6dce79572071",
+      "size": 7886
+    },
+    "usr/share/meegotouch/applicationextensions/statusindicatormenu-alarms.desktop": {
+      "sha256": "bac2d8ae1c74d78a379ba74c730259e183f9c65b8344286dba83cd4818edfa73",
+      "size": 235
+    },
+    "usr/share/meegotouch/applicationextensions/statusindicatormenu-bluetooth.desktop": {
+      "sha256": "1e5cf2b9c3d507a29db387154c4b40d49d18a3483edf77bb998d241b0cb7ab59",
+      "size": 241
+    },
+    "usr/share/meegotouch/applicationextensions/statusindicatormenu-call.desktop": {
+      "sha256": "9a4df72e37e21d4d86dab3e1c716a349c452c61de77257ba0c674ab06fe5802e",
+      "size": 231
+    },
+    "usr/share/meegotouch/applicationextensions/statusindicatormenu-dlna.desktop": {
+      "sha256": "5aa0db461845c5e0948da2e687a895d6902ca0627dd91f75fbb4cf2e07be3706",
+      "size": 231
+    },
+    "usr/share/meegotouch/applicationextensions/statusindicatormenu-internetconnection.desktop": {
+      "sha256": "619b778895b6be65eed5aae3d5904c3ba8018e1daed834fba76c293293cc2659",
+      "size": 249
+    },
+    "usr/share/meegotouch/applicationextensions/statusindicatormenu-presence.desktop": {
+      "sha256": "fc51d4af8e341045772b2c1ee87576df6911c10c326610de211a682340786f44",
+      "size": 227
+    },
+    "usr/share/meegotouch/applicationextensions/statusindicatormenu-transfer.desktop": {
+      "sha256": "865f04afd70a5154618d8c0ef24308417dee72c1843167aef20ea7c8742bb854",
+      "size": 235
+    },
+    "usr/share/meegotouch/applicationextensions/statusindicatormenu-volume.desktop": {
+      "sha256": "b8c244dace26c3d39d99e84a0dc00c69b6ef7167cdf64f74daa8ca93cbf8a47b",
+      "size": 232
+    },
+    "usr/share/meegotouch/applicationextensions/sysuid-screenlock.desktop": {
+      "sha256": "c4bd4b42aba203fb0218bac2ad6b84f1c25da4ade57d0da55e499b8692221df5",
+      "size": 212
+    },
+    "usr/share/meegotouch/applicationextensions/sysuid-volume.desktop": {
+      "sha256": "aa5e71d056ef4658a49fa0a175dadbf8172d42d9da5297f2da5c248ac9662be5",
+      "size": 193
+    },
+    "usr/share/policy/etc/noswap/pcfd.conf": {
+      "sha256": "feff867fdc6e6247a57c5558fd05ce74c3f491cc8dc3139a0f5d9eb84643f8b7",
+      "size": 4708
+    },
+    "usr/share/policy/rules/noswap/policy.dresc": {
+      "sha256": "cb1a9aa5377334523e78786e841783d1dcfcaa0e958d07526c5d63ed67eeacc6",
+      "size": 55904
+    },
+    "usr/share/policy/rules/noswap/policy.plc": {
+      "sha256": "d27c6a1906be2a6873b6442dd931d751b61e519ef8d09ccd0088cd92b2dc663e",
+      "size": 199014
+    },
+    "usr/share/themes/base/meegotouch/sysuid/style/statusindicatormenu.css": {
+      "sha256": "94ea56ba9bb3cb88a2f5c601445096cbc70a29448c58abebab7f303a9f74b3cb",
+      "size": 3364
+    },
+    "usr/share/themes/blanco/meegotouch/sysuid/style/sysuid.css": {
+      "sha256": "c89af1970eb0fdb0b7d50ef0feb81c7a1159098f60e09d9ece875d858e1fa9ea",
+      "size": 3418
+    },
+    "usr/share/themes/blanco/meegotouch/sysuid/style/volume.css": {
+      "sha256": "f6e0ec5144d8826dd6fcdbfac20901307c25ae07c038320a40220a9241bb74bd",
+      "size": 7106
+    },
+    "usr/share/themes/blanco/meegotouch/sysuid/sysuid.conf": {
+      "sha256": "b2e89539565a0efb4bded0dc457de54196dee4e611f17d342f96c8bacedfe928",
+      "size": 165
+    }
+  },
   "desktop_pack": {
     "lib/libQtMultimediaKit.so.1": {
       "sha256": "cae4dd74eb4b05e6dc53804dafc848bd95ab67d674a9228264c0dc4d46d50984",

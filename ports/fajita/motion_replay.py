@@ -33,95 +33,135 @@ MENU_FRAMES = (
 MENUS = tuple(group[0] for group in MENU_FRAMES)
 
 
-def half_track(rgb, shift):
-    """Independent evidence that PanelLevels is exactly between two rows."""
-    # At half coverage the orange fill is painted over a half-covered
-    # grey undercoat. Its channels are 0.5*fill + 0.25*50. Check both
-    # straight rims across the coloured and unfilled parts of the track.
-    half = bytes((2*v+50)//4 for v in (255, 178, 26))*370
-    for y in (248-shift, 272-shift):
-        if y < 36 or shell.crop(rgb, 382, y, 472, y+1) != bytes([25])*270:
-            return False
-        if any(abs(a-b) > 1 for a, b in zip(shell.crop(rgb, 8, y, 378, y+1), half, strict=True)):
-            return False
-    return True
+def menu_positions(shift):
+    """PR1.3 statusindicatormenu.css, top origin, 350 ms InOutQuint."""
+    if not shift:
+        return (0.,)
+    # The 382 px panel includes the area hidden by the 36 px status
+    # bar. The 12 px bottom separator slides with the panel.
+    positions = []
+    for ms in range(1, 351):
+        t = ms/350
+        y = 394 * (16*t**5 if ms <= 175 else 1-16*(1-t)**5)
+        if round(y) == shift:
+            positions.append(y-shift)
+    require(positions, 'status menu is off the original slide curve')
+    return positions
+
+
+def menu_raster(opened, shift, fraction):
+    """Predict the complete translated PR1.3 menu above its shadow."""
+    # On the rotated Qt raster viewport glyph baselines and pixmap
+    # origins snap separately. Keep whole lines together, including the
+    # profile names on the first slider. Never search for a matching row.
+    source = opened
+    if fraction < 0:
+        source = bytearray(opened[:382*1440])
+        for top, bottom, left, right in ((56, 81, 6, 96), (90, 109, 10, 220), (136, 161, 6, 96)):
+            for row in range(top, bottom):
+                start, end = row*1440+left*3, row*1440+right*3
+                source[start+1440:end+1440] = opened[start:end]
+    elif fraction >= .5-1/64:
+        # The connection labels snap a QFixed unit before the icons.
+        # PR1.3 QFontEngine::getGlyphPositions converts at 1/64 px.
+        source = bytearray(opened[:382*1440])
+        for row in range(230, 372):
+            start, end = row*1440+96*3, row*1440+275*3
+            source[start:end] = opened[start+1440:end+1440]
+    return source[(36+shift)*1440:382*1440]
 
 
 def menu_offset(opened, closing):
-    """Track the actual moving captions, excluding numeric battery/time fields."""
-    def caption(rgb, y):
-        return rgb[y*1440:y*1440+174*3]
-
-    # A fractional translation can extend the last glyph one extra row.
-    # A coverage of 1/256 leaves a single level only under its brightest
-    # pixels. Locate the actual baseline before measuring slider positions.
-    def end(rgb):
-        return next((y for y in range(853, 35, -1) if max(caption(rgb, y)) > 1), 35)
-
-    base, edge = end(opened), end(closing)
-    anchor = caption(opened, base)
-    require(base == 369 and 36 <= edge <= base and
-            all(abs(a-b) <= 1 for a, b in zip(anchor, caption(closing, edge), strict=True)),
-            'misplaced or missing countdown')
-    shift = base - edge
-    fringe = bytes(v >> 7 for v in anchor) + bytes(1440-len(anchor))
-    tail = closing[(edge+1)*1440:(edge+2)*1440]
-    require((not any(tail) or tail == fringe) and not any(closing[(edge+2)*1440:]),
-            'menu left pixels below its trailing edge')
-
-    def rows_match(row, other):
-        return row == other or all(abs(a-b) <= 2 for a, b in zip(row, other, strict=True))
-
-    # The upper sysuid controls and their labels are one native block.
-    # Only at the measured half-pixel tie can that whole block round one
-    # row below the embedded PanelLevels countdown. Never choose per row.
-    offsets = [(0, 0), (0, -1)]
-    if half_track(closing, shift):
-        offsets.append((-1, -1))
-    track = opened[260*1440:261*1440]
-    for y in range(36, edge+1):
-        # Only the right-aligned charge and countdown values are live.
-        # Check the entire width of both sliders, including their ends.
-        source = y + shift
-        w = 300 if 295 <= source <= 330 else 400 if 342 <= source <= 369 else 480
-        row = closing[y*1440:y*1440+w*3]
-        start = source*1440
-        ref = opened[start:start+w*3]
-        # Profile caption, text inside its buttons and volume caption
-        # on the pinned Chinese PR1.3 menu. PanelLevels starts at y=202.
-        if source < 202:
-            label = source < 85 or 91 <= source < 109 or 125 <= source < 163
-            offsets = [pair for pair in offsets
-                       if rows_match(row, opened[start+pair[label]*1440:start+(pair[label]+1)*1440])]
-            valid = bool(offsets)
-        elif 247 <= source <= 249 or 270 <= source <= 272:
-            # PanelLevels draws two rounded 24 px tracks at y=248.
-            # Only their rims have fractional coverage. A half-pixel
-            # shift can add up to 50*a*(1-a) from the grey undercoat
-            # (at most 12.5 levels) plus three levels of rounding.
-            above = opened[start-1440:start]
-            below = opened[start+1440:start+2880]
-            valid = all(min(a, b, c)-3 <= v <= max(a, b, c)+3 and abs(v-b) <= peak//2+16
-                        for v, a, b, c, peak in zip(row, above, ref, below, track, strict=True))
-        else:
-            valid = rows_match(row, ref)
-        require(valid, 'stale or detached menu content at row '+str(y))
-    if 247-shift >= 36:
-        # Where both edges are visible, extra coverage on one edge
-        # must come from the opposite edge. Allow the undercoat and
-        # rounding budget above once per rim, per column and channel.
-        before = opened[247*1440:273*1440]
-        during = closing[(247-shift)*1440:(273-shift)*1440]
-        require(all(abs(sum(before[i::1440])-sum(during[i::1440])) <= 32 for i in range(1440)),
-                'detached brightness slider edge')
-    return shift
+    """Locate the icon independently of the X trace and check every row."""
+    row = opened[372*1440:373*1440]
+    require(row[41*3:55*3] == bytes([46])*42, 'missing native menu edge')
+    candidates = [y for y in range(60, 373) if
+                  closing[y*1440+39*3:y*1440+57*3] == row[39*3:57*3]]
+    for y in reversed(candidates):
+        shift = 372-y
+        moved = closing[36*1440:(382-shift)*1440]
+        valid = []
+        for fraction in menu_positions(shift):
+            source = menu_raster(opened, shift, fraction)
+            if source == moved or all(abs(a-b) <= 2 for a, b in zip(moved, source, strict=True)):
+                valid.append(fraction)
+        if valid:
+            return shift, valid
+    raise ValueError('stale or detached menu content')
 
 
-def menu_motion(frames):
+def menu_shadow(home, frame, edge, shade, shadow, fractions):
+    """Every channel must agree on one animation tick, including the shadow."""
+    def matches(fraction):
+        for row, alpha in enumerate(shadow):
+            y = edge + row
+            if fraction < 0 and not row:
+                # The panel still covers the first row.
+                if any(frame[y*1440:(y+1)*1440]):
+                    return False
+                continue
+            adjacent = row + (1 if fraction >= 0 else -1)
+            other = shadow[adjacent] if adjacent < len(shadow) else 0
+            light = (255-alpha+(alpha-other)*abs(fraction))/255
+            for x in range(480):
+                i = y*1440+x*3
+                gain = shade(x, y)*light
+                if any(abs(frame[c]-home[c]*gain) > 3.5 for c in range(i, i+3)):
+                    return False
+        return True
+    require(any(matches(f) for f in fractions), 'menu left pixels in its shadow')
+
+
+def menu_dimmer(home, frame, shift, masks, fractions):
+    """Fit one opacity, then verify every pixel below the original menu."""
+    dimmer, shadow = masks
+    edge = 382-shift
+    # Sample bright Home pixels below the separate 12 px shadow.
+    # The input is a black 256 x 256 mask stretched to the viewport.
+    xs = [int((x+.5)*256/480) for x in range(480)]
+    ys = [int((y+.5)*256/854)*256 for y in range(854)]
+    total = samples = 0
+    for y in range(edge+12, 854, 2):
+        for x in range(0, 480, 3):
+            i = y*1440+x*3
+            if home[i] > 155:
+                total += (1-frame[i]/home[i])*255/dimmer[ys[y]+xs[x]]
+                samples += 1
+    require(samples >= 100, 'no visible Home behind status menu')
+    opacity = total/samples
+    # The 350 ms inoutquint fade and slide run on the same scene clock.
+    # Allow the measured coverage rounding at fractional positions.
+    fractions = [q for q in fractions if abs(opacity - .893*(1-(shift+q)/394)) <= .012]
+    require(fractions, 'menu dimmer detached from slide')
+    def shade(x, y):
+        return 1-opacity*dimmer[ys[y]+xs[x]]/255
+
+    menu_shadow(home, frame, edge, shade, shadow, fractions)
+    for y in range(edge+len(shadow), 854):
+        for x in range(480):
+            i = y*1440+x*3
+            gain = shade(x, y)
+            if any(abs(frame[i+c]-round(home[i+c]*gain)) > 3 for c in range(3)):
+                raise ValueError(f'menu left pixels below its trailing edge at {x},{y}')
+    return opacity
+
+
+def menu_readbacks(text, offsets):
+    # The X reader only requests a snapshot. Independently locate the same
+    # icon on the active page, then require the same five source positions.
+    expected = [f'{name} edge={372-shift}'
+                for (_, name, _), shift in zip(MENU_FRAMES, offsets, strict=True)]
+    require(re.findall(r'^WM menu=(.*)$', text, re.M) == expected, 'menu source and readback differ')
+
+
+def menu_motion(frames, masks):
     offsets = []
-    for opened, closing, _ in MENU_FRAMES:
+    for opened, closing, after in MENU_FRAMES:
         try:
-            offsets.append(menu_offset(frames[opened], frames[closing]))
+            shift, fractions = menu_offset(frames[opened], frames[closing])
+            menu_dimmer(frames[after], frames[opened], 0, masks, [0.])
+            menu_dimmer(frames[after], frames[closing], shift, masks, fractions)
+            offsets.append(shift)
         except ValueError as exc:
             raise ValueError(f'{closing} {exc}') from exc
     require(min(offsets) > 0 and max(offsets) - min(offsets) >= 100,
@@ -467,7 +507,8 @@ def backdrop(moving, home, milli, style):
 class Capture:
     """Keep the verified bytes in memory for private export. Never reopen unverified files."""
 
-    def __init__(self, swipe, button):
+    def __init__(self, swipe, button, masks):
+        self.masks = masks
         self.style = swipe_style(swipe)
         self.button = button_rgba(button)
         self.pngs = {}
@@ -786,7 +827,8 @@ def check_session(session, text, capture):
     require(len(set(windows.values())) == 4 and all(bodies[k] == bodies['home'] for k in LAUNCHER),
             'failed to restore the entire launcher')
     menu_status(frames, charging=charging_observed(text))
-    offsets = menu_motion(frames)
+    offsets = menu_motion(frames, capture.masks)
+    menu_readbacks(text, offsets)
     pan = [pan_offset(frames['final_home'], frames['pan_left'], -1),
            pan_offset(frames['final_home'], frames['pan_right'], 1)]
     card_edit(capture.button, frames['switcher'], frames['editing_cards'], frames['editing_idle'],

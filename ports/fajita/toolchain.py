@@ -1,6 +1,5 @@
 """Cross-link Linux helpers without importing any Android or OpenHarmony runtime."""
 from itertools import batched
-import json
 import os
 from pathlib import Path
 import re
@@ -105,11 +104,10 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None):
     if '-DSYSTEM_UI=1' in flags:
         native.append(('heartbeat.c', 'bin/heartbeat'))
     if '-DWITH_RETAIL_UI=1' in flags:
-        from desktop import PLAYLIST_STEM, TRACKS
+        from desktop import PLAYLIST_STEM
 
         inc = touch_sysroot.resolve()/'usr'/'include'
         adapters = [('paint', 'libfajita-paint.so'), ('dcp-compat', 'libfajita-dcp.so'),
-                    ('sysuid-profile', 'libfajita-profile.so'),
                     ('playlist', 'libfajita-playlist.so')]
         if '-DWITH_MCOMPOSITOR=1' in flags:
             adapters.append(('raster', 'libfajita-raster.so'))
@@ -122,9 +120,6 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None):
                 extra = ('lib/libXdamage.so.1', 'lib/libX11.so.6')
                 if '-DUI_CHECK=1' in flags:
                     options.append('-DUI_CHECK=1')
-            if source == 'sysuid-profile':
-                extra = ('lib/libQtDBus.so.4',)
-                options.append('-DTRACK_LABELS='+','.join(json.dumps(name) for name, _, _ in TRACKS))
             obj = qt_object(touch_sysroot, source, *options, '-fPIC', '-DQT_SHARED', '-D_GNU_SOURCE',
                             '-isystem', inc/'qt4/QtMobility', '-isystem', inc/'gconf/2',
                             '-isystem', inc/'glib-2.0', '-isystem', inc/'dbus-1.0')
@@ -270,13 +265,16 @@ def check_elf(tree, scratch):
                     exports.add(symbol.split('@')[0])
         defs[name] = arch, needed, imports, exports
     for name, (arch, _, _, _) in defs.items():
-        if not name.startswith(('bin/', 'usr/bin/', 'usr/lib/', 'xl/lib/module-')) and name not in (
+        if not name.startswith(('bin/', 'usr/bin/', 'usr/sbin/', 'usr/lib/', 'xl/lib/module-')) and name not in (
                 'init', 'xl/lib/libvulkan_freedreno.so', 'xl/lib/dri_gbm.so'):
             continue
         todo, done = [name], set()
         if name.startswith('usr/lib/applauncherd/') or name == 'usr/bin/single-instance':
             # X11 calls are resolved from the real launcher host.
             todo.append('usr/bin/applauncherd.bin')
+        # The policy daemon exports the OHM API to its modules.
+        if name.startswith('usr/lib/ohm/') or name == 'usr/lib/prolog/extensions/fact.so':
+            todo.append('usr/sbin/ohmd')
         # These two PR1.3 plugins import the Tumbler API from their host's
         # DT_NEEDED closure. Include that actual host in the symbol check.
         if name in ('usr/lib/tumbler-1/plugins/cache/tumbler-cache-plugin.so',

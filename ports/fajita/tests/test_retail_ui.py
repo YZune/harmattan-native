@@ -137,7 +137,7 @@ class RetailUI(unittest.TestCase):
                          mode='ui-check', run_id='HT61111111111', usb_id=self.profile['panel_usb_id'],
                          sha256=self.profile['image_sha256'], hardware=self.info, system_ui=True,
                          ams641rw=True, keyboard=True, organiser=True, chinese=True, display_cycle=False,
-                         display_recovery=True, panel_state=True, display_recommit=True, heartbeat=True, compression='xz')
+                         display_recovery=True, panel_state=True, display_recommit=False, heartbeat=True, compression='xz')
 
     def test_retail_mode_is_offline_and_disjoint(self):
         self.assertFalse(ui.mode({}))
@@ -163,6 +163,9 @@ class RetailUI(unittest.TestCase):
 
     def test_paired_ui_check_needs_separate_one_use_consent(self):
         paired_boot.check_target(self.profile, self.meta, panel=True)
+        for value in (True, None, 0):
+            with self.subTest(recommit=value), self.assertRaisesRegex(ValueError, 'wake sequence'):
+                paired_boot.check_target(self.profile, self.meta | dict(display_recommit=value), panel=True)
         main = self.meta | dict(mode='panel')
         standard = self.profile.copy()
         del standard['ui_check']
@@ -244,19 +247,23 @@ class RetailUI(unittest.TestCase):
             if exe in launcher.APPS:
                 owner = f'BOOSTED {role} /{exe} pid={pid}\n'
                 exe = launcher.DAEMON
-            return (owner + f'PROCESS {role} /{exe} pid={pid} QtGui={int(exe != "bin/screen-service")} '
+            gui = int(exe != 'bin/screen-service' and not exe.startswith('usr/sbin/'))
+            return (owner + f'PROCESS {role} /{exe} pid={pid} QtGui={gui} '
                     f'{library}=1 emulation=0\nOWNER {role} pid={pid} uid=1000 gid=1000\n')
         lock = client('ScreenLock', 21, 'usr/bin/sysuid', 'libsysuid-screenlock-nokia.so')
-        profile = client('Profile', 21, 'usr/bin/sysuid', 'libfajita-profile.so')
+        volume = client('VolumeBar', 21, 'usr/bin/sysuid', 'libsysuid-volume-nokia.so')
+        policy = (client('KeyService', 31, 'usr/sbin/qmkeyd2', 'libQtNetwork.so.4') +
+                  client('Policy', 32, 'usr/sbin/ohmd', 'libohm_resource.so') +
+                  client('PolicyContext', 33, 'usr/sbin/pcfd', 'libcontextprovider.so.0'))
         peer = client('ScreenService', 20, 'bin/screen-service', 'libgconf-2.so')
         control = client('DCP', 27, ui.DCP, 'libduicontrolpanel.so')
         light = client('Brightness', 27, ui.DCP, 'libdisplayapplet.so')
         adapter = client('ControlPanelAdapter', 27, ui.DCP, 'libfajita-dcp.so')
-        report = lock + profile + peer + control + light + adapter
-        self.assertEqual(len(ui.check_clients(report)), 6)
+        report = lock + volume + policy + peer + control + light + adapter
+        self.assertEqual(len(ui.check_clients(report)), 9)
         for bad in (report + light, report.replace('uid=1000', 'uid=0', 1), report.replace(peer, ''),
                     report.replace('emulation=0', 'emulation=1', 1),
-                    report.replace(profile, profile.replace('pid=21', 'pid=27')),
+                    report.replace(volume, volume.replace('pid=21', 'pid=27')), report.replace(policy, ''),
                     report.replace(adapter, adapter.replace('pid=27', 'pid=28')),
                     report.replace('libdisplayapplet.so=1', 'libdisplayapplet.so=0'),
                     report.replace('pid=20', 'pid=21'), report.replace('sysuid pid', 'other pid')):

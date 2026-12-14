@@ -414,6 +414,7 @@ def create(args):
             retail.include('/lib/libnss_dns.so.2', 'lib/libnss_dns.so.2', True)
         retail.install(tree, late=retail_ui.DESKTOP_FILES if retail_mode else ())
         if retail_mode:
+            retail_ui.sysuid.install(tree)
             desktop.install(tree, retail.origins)
             if resident_mode:
                 resident.install(tree, args.chinese)
@@ -445,7 +446,7 @@ def create(args):
                   composite=True, shell_views=False, app_cycle=False,
                   display_cycle=not bool(args.ams641rw), display_recovery=True,
                   ams641rw=bool(args.ams641rw),
-                  display_recommit=True,
+                  display_recommit=not retail_mode,
                   panel_state=bool(args.panel_state),
                   system_ui=args.system_ui,
                   organiser=args.organiser, calendar_setup=args.organiser, chinese=args.chinese,

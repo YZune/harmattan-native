@@ -226,7 +226,7 @@ class SourceOnly(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             for unit in ('touch','contacts','invoker','battery','heartbeat','display','recovery',
                          'ams641rw', 'presentation', 'page_flip', 'gles_wire', 'capture_stream', 'card_wire',
-                         'render_cores', 'diagnostic_log', 'session_exit'):
+                         'frame_map', 'render_cores', 'diagnostic_log', 'session_exit'):
                 exe = Path(tmp)/unit
                 subprocess.run(['cc','-std=c11','-O2','-Wall','-Wextra','-Werror',
                                 SRC/'tests'/(unit+'.c'),'-o',exe], check=True)
@@ -378,6 +378,11 @@ class SourceOnly(unittest.TestCase):
                   'REFRESH phase=restored updates=9 content=1\n'
                   'END status=0 updates=12 touch=0 swipes=0 cancelled=0 errors=0\n')
         self.assertEqual(verify.check_recovery(record,12,recommit=True),1)
+        auto = record.split('WAKE_REQUEST')[0].split('\n', 1)[1]
+        self.assertEqual(verify.check_recovery(auto+'END status=0\n', 12, desktop=True), 0)
+        for bad in (record, record.split('\n', 1)[1], 'WAKE_KEY available=1\n'+auto+'END status=0\n'):
+            with self.assertRaises(ValueError):
+                verify.check_recovery(bad, 12, desktop=True)
         with self.assertRaises(ValueError):
             verify.check_recovery(record,12)
         for bad in (('DISPLAY_COMMIT','DISPLAY_REWAKE'),('COMMIT status=0','COMMIT status=5'),

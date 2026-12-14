@@ -12,7 +12,7 @@ Three RAM sessions entered **Qualcomm CrashDump Mode** after modem startup and b
 
 - [Settings](retail-ui.md) opens the original control panel. In a paired desktop session, tap Power to lock or brighten. Hold it for about two seconds and release to exit early.
 - Open **6T Settings** or **6T Controls** in the original Home. It shows time remaining, the scaling backend, playback state and brightness. Set brightness from 1 to 5. After about 60 seconds of inactivity it dims until touched. The display stays active throughout.
-- Volume 0 mutes playback. Levels 1–5 are limited. The scanout bridge no longer draws a volume display. The original sysuid overlay still needs integration. Volume Up alone while idle retains the panel refresh function.
+- Volume 0 mutes playback. Levels 1–5 are limited. On the offline desktop, [sysuid](desktop.md) owns the key overlay. Volume Up can refresh the panel manually only in the separate hardware diagnostic.
 
 ### Wireless development history
 

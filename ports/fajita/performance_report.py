@@ -168,7 +168,7 @@ const labels={
   next:'图库横滑翻页',guide:'打开指南',scrolled:'指南滚动',switcher:'进入任务切换器',
   switch_to_contacts:'切回通讯录',zero:'打开计算器',clock:'打开时钟',notes:'快速启动备忘',
   candidates:'输入拼音',calendar:'打开日历',fast_resume:'恢复计算器',from_event:'事件页打开图库',
-  music:'打开音乐',playing:'开始播放',advanced:'持续播放',paused:'暂停播放',menu_playing:'菜单恢复播放'
+  music:'打开音乐',playing:'开始播放',advanced:'持续播放',paused:'暂停播放',resumed:'恢复播放'
 };
 const taskPicker=document.createElement('select');
 if(stats.threads){

@@ -11,7 +11,17 @@ PLAYER = {
     PLAY: '818e32bd400fecd2806d741269dd6c8d57ef0d896b4afefce6b56ba7d1281137',
     PAUSE: '624ada9e5aa3e4a128b325e88a41b5d33320649f9d39dd215f69d5f05ca4ace4',
 }
+MUTED = '1d927272d2d68c60d1ddc5de8304bfd9b853526f558cf479368aa2d04059af94'
+MENU = 'usr/share/themes/blanco/meegotouch/images/meegotouch-status-menu/meegotouch-'
+DIMMER = MENU+'statusmenu-dimmer.png'
+SHADOW = MENU+'statusmenu-shadow-horizontal.png'
 PINS = {
+    DIMMER: 'e1a01c6e7c2196e901976fdcd3f7a8ac597e0142d6d24c61970af7934cfeeb43',
+    SHADOW: '89ef686a63c750923c3f9875f107eedf0d09b860a521f0f6a02f6e523a06d176',
+    MENU+'ringer-active.png': 'aa73ea96c1e50572a299df8cf50fece2c7eb4c14a4d287f88379c347fe434f01',
+    MENU+'ringer-inactive.png': '84a8c91313edbf54a58d72971c04323a990664309c2af8129e5b3ee897213145',
+    MENU+'volume-background.png': '61ca772d322884467d4386350752deceab11ab4fbb59ddccb3e37a9b2d4d81c2',
+    MENU+'mediavolume.png': 'd805c868bebcfab1a7c03633e1c81caa041d577fb103f36a5d58f06e97ad6298',
     PLAY: '1bb390e4c27c9cc65a45c61ca95136c9eead30b32cba666ac2d1b6da195e8ea7',
     PAUSE: '9beb7e9aad6f400e8debda3a7adf613e7b31d563d0d4cdda4a8bd72a12af6492',
     CLOSE_ICON: '2969b00432b89497fdd7e2736de08883a2a3267ee955e12f530b8f5303b6581e',
@@ -71,6 +81,14 @@ def decode(png, digest, width, height, channels, name='PR1.3 picture'):
     return unfilter(zlib.decompress(stream), width, height, channels)
 
 
+def menu_masks(tree):
+    shade = decode(tree.resolve(DIMMER), PINS[DIMMER], 256, 256, 4)
+    shadow = decode(tree.resolve(SHADOW), PINS[SHADOW], 12, 12, 4)
+    require(not any(any(pixels[i::4]) for pixels in (shade, shadow) for i in range(3)) and
+            all(shadow[3::48] == shadow[i::48] for i in range(7, 48, 4)), 'changed menu mask')
+    return shade[3::4], shadow[3::48]
+
+
 def blanco_icon(png, path, size):
     return decode(png, PINS[path], size, size, 4, 'Blanco button reference')
 
@@ -111,7 +129,24 @@ def player_control(rgba, half_row):
     return bytes(84*8*3)+rows+bytes(84*14*3)
 
 
+def muted_track(rgba):
+    # PR1.3 VolumeBarStyle uses a 3 px border and a 2.4 mm groove in
+    # a 3.6 mm black overlay at 10 px/mm. Step zero leaves the base.
+    out = bytearray(480*36*3)
+    for y in range(24):
+        src_y = y if y < 3 else (y-4 if y >= 21 else 3+(y-3)*14//18)
+        for x in range(480):
+            src_x = x if x < 3 else (x-460 if x >= 477 else 3+(x-3)*14//474)
+            i = (20*src_y+src_x)*4
+            for channel in range(3):
+                out[(480*y+x)*3+channel] = (rgba[i+channel]*rgba[i+3]+127)//255
+    return bytes(out)
+
+
 def verify_player(tree):
+    path = MENU+'volume-background.png'
+    require(sha(muted_track(blanco_icon(tree.resolve(path), path, 20))) == MUTED,
+            'changed media volume track')
     for path, digest in PLAYER.items():
         rgba = blanco_icon(tree.resolve(path), path, 40)
         if path == PLAY:

@@ -32,6 +32,14 @@ static int set_brightness(const char *level) {
     return err;
 }
 
+struct recovery {
+    int fd, stage, pressed, dropped, requests;
+    long cooldown, followup;
+};
+
+/* The original desktop reserves both keys for qmkeyd2. Only the
+ * standalone panel diagnostic can request manual display recovery. */
+#ifndef WITH_RETAIL_UI
 /* Request a fresh atomic commit with the existing scanout origin. Do not
  * blank, move the viewport, change resolution or fall back to power-down
  * on failure. A real 6T could stay dark after blank in graphics mode. */
@@ -45,19 +53,10 @@ static int recommit_display(int fd) {
         v.yres_virtual != v.yres || v.bits_per_pixel != 32 || v.xoffset || v.yoffset ||
         (v.vmode & FB_VMODE_YWRAP))
         return EINVAL;
-#ifdef WITH_RETAIL_UI
-    if (pages.fd >= 0)
-        return recommit_page();
-#endif
     if (ioctl(fd, FBIOPAN_DISPLAY, &v))
         return errno;
     return !v.xoffset && !v.yoffset && display_active() ? 0 : EIO;
 }
-
-struct recovery {
-    int fd, stage, pressed, dropped, requests;
-    long cooldown, followup;
-};
 
 /* Discard an orphan release, key repeat or partial report. Drain held and
  * suppressed input too, so it cannot become a future wake request. */
@@ -103,15 +102,18 @@ static int volume_request(struct recovery *r, int accept) {
     return fire;
 }
 
+#endif
+
 /* A repaint is mandatory even if the X surface has not changed. Never use
  * lack of touch as a reason to power-cycle a working display. */
 static const char *refresh_display(struct recovery *r, int display, long now, long first,
                                    int idle, long left) {
     long age = now - first;
+    const char *phase, *level;
+#ifndef WITH_RETAIL_UI
     int allow = first && r->stage == 2 && idle && !r->followup && left > 4000 && now >= r->cooldown &&
                 r->requests < 3;
     int manual = volume_request(r, allow);
-    const char *phase, *level;
     if (manual) {
 #ifdef WITH_HARDWARE
         /* A manual pan must not race the worker writing this same fb. */
@@ -129,7 +131,13 @@ static const char *refresh_display(struct recovery *r, int display, long now, lo
         phase = "restored";
         level = "512";
         r->followup = 0;
-    } else if (first && !r->stage && age >= 350) {
+    } else
+#else
+    (void)display;
+    (void)idle;
+    (void)left;
+#endif
+    if (first && !r->stage && age >= 350) {
         r->stage++;
         phase = "first";
         level = "480";
@@ -141,9 +149,11 @@ static const char *refresh_display(struct recovery *r, int display, long now, lo
         return NULL;
     int err = set_brightness(level);
     printf("BRIGHTNESS phase=%s target=%s status=%d age=%ld\n", phase, level, err, msec() - first);
+#ifndef WITH_RETAIL_UI
     if (manual) {
         r->followup = msec() + 450;
         r->cooldown = msec() + 3500;
     }
+#endif
     return phase;
 }

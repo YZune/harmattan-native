@@ -176,9 +176,9 @@ int main(void) {
     assert(flip_rows(pixels, full) && active == 12 && buffers[0][0] == 0x33);
     assert(front_active() && pages.checks == 0);
     assert(read_page(readback) && !memcmp(pixels, readback, BYTES));
-    assert(!recommit_page() && active == 12 && pages.flips == 2 && pages.checks == 1);
+    assert(active == 12 && pages.flips == 2 && pages.checks == 1);
     active = 11;
-    assert(!front_active() && !read_page(readback) && recommit_page() == EIO);
+    assert(!front_active() && !read_page(readback));
     active = 12;
     assert(restore_page() && active == 10 && unmaps == 2 && !opened);
     for (int i = FORMAT; i <= INACTIVE; ++i) {

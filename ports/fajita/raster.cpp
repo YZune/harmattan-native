@@ -2,6 +2,7 @@
  * for some exact quarter-turn draws. Keep native pixel centres on the
  * rotated canvas. Leave resizes, fractional movement and easing alone. */
 #include <QGraphicsView>
+#include <QPaintEvent>
 #include <QImage>
 #include <QPainter>
 #include <QPixmap>
@@ -43,6 +44,16 @@ void QGraphicsView::paintEvent(QPaintEvent *event) {
     static Paint paint = reinterpret_cast<Paint>(dlsym(RTLD_NEXT, "_ZN13QGraphicsView10paintEventEP11QPaintEvent"));
     if (!paint)
         _exit(126);
+    /* A translucent MWindow disables viewport auto-fill. Qt raster
+     * retains the backing pixels across frames. Restore the transparent
+     * destination in the paint region before Qt renders the next scene. */
+    if (window()->testAttribute(Qt::WA_TranslucentBackground)) {
+        QPainter clear(viewport());
+        if (clear.isActive()) {
+            clear.setCompositionMode(QPainter::CompositionMode_Source);
+            clear.fillRect(event->rect(), Qt::transparent);
+        }
+    }
     ViewportPaint current = {viewport(), false};
     ViewportPaint *previous = active;
     active = &current;

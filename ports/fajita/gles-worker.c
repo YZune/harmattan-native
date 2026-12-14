@@ -116,6 +116,8 @@ static int open_swap(void) {
     return !shmctl(swap_segment, IPC_RMID, NULL) && swap_pixels != (void *)-1;
 }
 
+#include "frame_map.h"
+
 static int copy_frame(void) {
     if (!eglSwapBuffers(dpy, surface))
         return 0;
@@ -123,26 +125,11 @@ static int copy_frame(void) {
     if (!bo)
         return 0;
     unsigned pitch = gbm_bo_get_stride(bo);
-    int ok = 0, fd = -1;
+    int ok = 0;
     if (gbm_bo_get_width(bo) == GL_WIDTH && gbm_bo_get_height(bo) == GL_HEIGHT &&
         gbm_bo_get_format(bo) == GBM_FORMAT_ARGB8888 && gbm_bo_get_plane_count(bo) == 1 &&
-        !gbm_bo_get_offset(bo, 0) && pitch >= GL_WIDTH * 4 && pitch <= GL_WIDTH * 8)
-        fd = gbm_bo_get_fd(bo);
-    if (fd >= 0) {
-        size_t length = pitch * GL_HEIGHT;
-        unsigned char *p = mmap(NULL, length, PROT_READ, MAP_SHARED, fd, 0);
-        if (p != MAP_FAILED) {
-            struct dma_buf_sync sync = {.flags = DMA_BUF_SYNC_START | DMA_BUF_SYNC_READ};
-            if (!ioctl(fd, DMA_BUF_IOCTL_SYNC, &sync)) {
-                for (int y = 0; y < GL_HEIGHT; ++y)
-                    copy_row(swap_pixels + y * GL_WIDTH * 4, p + y * pitch);
-                sync.flags = DMA_BUF_SYNC_END | DMA_BUF_SYNC_READ;
-                ok = !ioctl(fd, DMA_BUF_IOCTL_SYNC, &sync);
-            }
-            munmap(p, length);
-        }
-        close(fd);
-    }
+        !gbm_bo_get_offset(bo, 0))
+        ok = read_frame(bo, pitch, swap_pixels);
     gbm_surface_release_buffer(target, bo);
     return ok;
 }

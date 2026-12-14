@@ -110,10 +110,13 @@ class Desktop(unittest.TestCase):
     def test_desktop_services_in_finished_capture(self):
         index = 'EXIT gallery-index=0\n'
         feed = 'EXIT events=0\n'
-        done = index + 'EXIT settings-check=0\n' + feed
+        done = 'POLICY input=1 manager=1 context=1\n' + index + 'EXIT settings-check=0\n' + feed
         ui.check_desktop_services(done)
         ui.check_desktop_services(done + 'EXIT media-service=0\n')
-        for bad in (index, feed, feed + index, done + feed, done.replace('events=0', 'events=1'),
+        for bad in (index, feed, feed + index, done + feed, done + 'EXIT ohmd=1\n',
+                    done + 'GPU volume_frames=0\n', done + 'CONTROLS volume_steps=1\n',
+                    done + 'CONTROLS volume_keys=1\n',
+                    done.replace('manager=1', 'manager=0'), done + 'EXIT qmkeyd2=0\n', done.replace('events=0', 'events=1'),
                     done + 'EXIT media-service=1\n', done + 'EXIT tracker-store=139\n'):
             with self.subTest(text=bad), self.assertRaises(ValueError):
                 ui.check_desktop_services(bad)
@@ -157,21 +160,26 @@ class Desktop(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     replay.check_render('form', changed)
 
-    def test_menu_player_tracks_state_without_unmuting(self):
+    def test_no_extra_status_controls_or_detached_ringer(self):
         blank = bytes(480*854*3)
-        with patch.object(replay, 'check_menu') as levels:
+        with patch.dict(replay.SLIDERS, muted=ui.sha(blank[36*1440:202*1440])), \
+                patch.object(replay, 'CONNECTIONS', ui.sha(blank[202*1440:382*1440])), \
+                patch.object(replay, 'SHADED_HOME', ui.sha(blank[382*1440:])):
             apps.check_render('muted', blank)
-            self.assertEqual(levels.call_args.args[0], 'muted')
-            playing = bytearray(blank)
-            playing[400*1440] = 255
-            with self.assertRaises(ValueError):
-                apps.check_render('muted', playing)
-            box, _ = apps.REGIONS['menu_playing']
-            with patch.dict(apps.REGIONS, menu_playing=(box, ui.sha(replay.crop(playing, *box)))):
-                apps.check_render('menu_playing', playing)
-                self.assertEqual(levels.call_args.args[0], 'muted')
+            for y in (190, 260, 360, 420):
+                changed = bytearray(blank)
+                changed[y*1440] = 240
                 with self.assertRaises(ValueError):
-                    apps.check_render('menu_paused', playing)
+                    apps.check_render('muted', changed)
+        with patch.dict(replay.RINGER, key_up=ui.sha(blank[:36*1440])):
+            replay.check_ringer('key_up', blank, blank)
+            for y in (3, 35, 36, 853):
+                changed = bytearray(blank)
+                changed[y*1440] = 3
+                with self.assertRaises(ValueError):
+                    replay.check_ringer('key_up', changed, blank)
+            with self.assertRaises(ValueError):
+                replay.check_ringer('key_down', blank, blank)
 
     def test_shanghai_calendar_and_rollover(self):
         self.assertEqual(len(ui.CALENDAR_DATES), 31)
@@ -269,17 +277,34 @@ class Desktop(unittest.TestCase):
         self.assertNotIn(b'<allow own="*"', build.session_bus(True, True, extended=True))
         self.assertEqual(hardware.permissions('usr/share/qmafw/mafw-gst-renderer-plugin.conf'), 0o644)
 
+    def test_volume_bar_is_from_the_theme_and_keeps_the_player_intact(self):
+        tile = bytearray([50, 50, 50, 255])*400
+        for y in (0, 19):
+            for x in (0, 19):
+                i = (20*y+x)*4+3
+                tile[i] = 64
+                tile[i+(4 if not x else -4)] = tile[i+(80 if not y else -80)] = 239
+        bar = pixels.muted_track(tile)
+        self.assertEqual(pixels.sha(bar), pixels.MUTED)
+        advanced = bytes(854*1440)
+        playing = bar+advanced[len(bar):]
+        apps.media_key(playing, advanced)
+        for left, right in ((advanced, advanced), (playing, playing),
+                            (playing, advanced[:500*1440]+b'\x04'+advanced[500*1440+1:])):
+            with self.assertRaises(ValueError):
+                apps.media_key(left, right)
+
     def test_music_requires_muted_nonzero_audio_and_visible_progress(self):
         report = ('MAIN_VOLUME read=1\nMAIN_VOLUME set=0\n'
                   'AUDIO muted=50176\nAUDIO muted=98304\nAUDIO muted=148480\n')
-        positions = dict(playing=50, advanced=115, paused=144)
+        positions = dict(playing=50, advanced=115, paused=144, resumed=177, repaused=183)
         self.assertEqual(apps.check_playback(report, positions), 148480)
         for change in (report.replace('set=0', 'set=1'), report+'MAIN_VOLUME set=3\n',
                        report.replace('50176', '50175'), report.replace('98304', '50176'),
                        report.replace('148480', '?'), report.split('AUDIO')[0]):
             with self.assertRaises(ValueError):
                 apps.check_playback(change, positions)
-        for change in (dict(playing=6), dict(advanced=50), dict(paused=112)):
+        for change in (dict(playing=6), dict(advanced=50), dict(paused=112), dict(resumed=144), dict(repaused=176)):
             with self.assertRaises(ValueError):
                 apps.check_playback(report, positions | change)
 
@@ -343,10 +368,10 @@ class Desktop(unittest.TestCase):
             'calc', 'clock', 'notes', 'organiser', 'gallery', 'fajita-settings', 'music-suite', 'home'})
         self.assertEqual(steps.count('LEAVE('), 7)
         self.assertEqual(steps.count('QUICK('), 1)
-        self.assertEqual(steps.count('PLAY_PAUSE('), 2)
+        self.assertEqual(steps.count(', 242, 655)'), 3)
         self.assertEqual(steps.count('LEAVE_UP('), 2)
         for label in (*apps.REGIONS, 'switcher', 'candidates', 'committed', 'saved_zh', 'from_event', 'events',
-                      'muted', 'playing', 'advanced', 'paused'):
+                      'muted', 'playing', 'advanced', 'paused', 'resumed', 'repaused'):
             with self.subTest(label=label), self.assertRaises(ValueError):
                 apps.check_render(label, bytes(480*854*3))
 
@@ -377,12 +402,22 @@ class Desktop(unittest.TestCase):
             with self.assertRaises(ValueError):
                 replay.check_relaunch(text.replace(old, new), 'c0000e')
 
+    def test_renderer_must_use_the_pr13_media_policy(self):
+        players = {key: apps.CLIENTS[key] for key in ('Player', 'PlayerPolicy')}
+        text = ''.join(f'PROCESS {key} /{path} pid=48 QtGui=1 {lib}=1 emulation=0\n'
+                       f'OWNER {key} pid=48 uid=1000 gid=1000\n' for key, (path, lib) in players.items())
+        self.assertEqual(ui.client_owners(text, players), list(players))
+        for bad in (text.replace('libqmafw-maemo-renderer-policy-plugin.so=1', 'other.so=1'),
+                    text.replace('pid=48', 'pid=52', 2)):
+            with self.assertRaises(ValueError):
+                ui.client_owners(bad, players)
+
     def test_arm_clients_and_modules(self):
         programs = {}
         text = ''
         for name, (path, library) in replay.CLIENTS.items():
             pid = programs.setdefault(path, len(programs)+20)
-            gui = int(path not in ('bin/screen-service', desktop.STORE))
+            gui = int(path not in ('bin/screen-service', desktop.STORE) and not path.startswith('usr/sbin/'))
             if path in launcher.APPS:
                 text += f'BOOSTED {name} /{path} pid={pid}\n'
                 path = launcher.DAEMON
@@ -391,7 +426,7 @@ class Desktop(unittest.TestCase):
         self.assertEqual(ui.client_owners(text, replay.CLIENTS), list(replay.CLIENTS))
         for old, new in (('libqtcontacts_tracker.so=1', 'libqtcontacts_tracker.so=0'),
                          ('libtracker-data.so', 'other.so'), ('uid=1000', 'uid=0'),
-                         ('emulation=0', 'emulation=1'), ('StatusVolume', 'Other'),
+                         ('emulation=0', 'emulation=1'), ('MenuMedia', 'Other'),
                          ('BOOSTED Guide', 'UNKNOWN'), ('/usr/bin/applauncherd.bin', '/usr/bin/gallery')):
             with self.assertRaises(ValueError):
                 ui.client_owners(text.replace(old, new), replay.CLIENTS)

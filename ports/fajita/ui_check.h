@@ -1,3 +1,5 @@
+#include <sys/stat.h>
+
 /* Dedicated offline check. Never accept remote commands or real contacts. */
 /* Validate both scanout slots against an independent CPU scale of the
  * actual last desktop frame. These dispatches never reach a display page. */
@@ -72,7 +74,11 @@ static void save_motion(void) {
 #endif
 
 /* Fixed actions only. Times are measured from the first valid Home frame. */
-enum test_action { IMAGE, TOUCH, TWICE, STROKE, MAPS, KEY, LAUNCH, MINIMIZE, GLIDE, HOLD, PAN,
+enum test_action { IMAGE,
+#if defined(DESKTOP_CHECK) || defined(APPS_CHECK)
+                   VOLUME_KEY,
+#endif
+                   TOUCH, TWICE, STROKE, MAPS, KEY, LAUNCH, MINIMIZE, GLIDE, HOLD, PAN,
 #ifdef MOTION_CHECK
                    RETRACT,
 #endif
@@ -97,7 +103,6 @@ static struct sound_probe slider;
 #define QUICK(at) {at, HOLD, NULL, 220, 853, 0, -160}
 #define BACK(at) PRESS(at, 43, 816)
 #define PRESS(at, x, y) {at, TOUCH, NULL, x, y, 0, 0}
-#define PLAY_PAUSE(at) {at, TOUCH, "player", 360, 435, 0, 0}
 #define SWIPE(at, x, y, dx, dy) {at, STROKE, NULL, x, y, dx, dy}
 static const struct test_step steps[] = {
 #ifdef POWER_CHECK
@@ -253,7 +258,8 @@ static void ui_check(long now) {
     const struct test_step *op = &steps[step++];
 #ifdef APPS_CHECK
     /* The fixed Music test must remain muted, even if its menu tap missed. */
-    if (op->action == TOUCH && (front == MUSIC_APP || op->label) && observed_volume != 0) {
+    if (((op->action == TOUCH && (front == MUSIC_APP || op->label)) || op->action == VOLUME_KEY)
+        && observed_volume != 0) {
         printf("UI_TEST failed=mute\n");
         step = sizeof steps / sizeof steps[0];
         return;
@@ -473,6 +479,24 @@ static void ui_check(long now) {
         ui_tap(op->x, op->y);
         break;
     case STROKE: ui_drag(op->x, op->y, op->dx, op->dy); break;
+#if defined(DESKTOP_CHECK) || defined(APPS_CHECK)
+    case VOLUME_KEY: {
+        /* qmkeyd2 consumes Linux input_event records from the ARM32 ABI. */
+        struct arm_event {
+            int sec, usec;
+            unsigned short type, code;
+            int value;
+        } events[2] = {{now / 1000, (now % 1000) * 1000, EV_KEY, op->x, op->y},
+                       {now / 1000, (now % 1000) * 1000, EV_SYN, SYN_REPORT, 0}};
+        int fd = open("/dev/input/gpio-keys", O_WRONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW);
+        struct stat st;
+        if (fd < 0 || fstat(fd, &st) || !S_ISFIFO(st.st_mode) || write(fd, events, sizeof events) != sizeof events)
+            printf("UI_TEST failed=volume-key\n");
+        if (fd >= 0)
+            close(fd);
+        break;
+    }
+#endif
     case MAPS:
     case KEY: {
         const char *path = op->action == MAPS ? "/run/ui-inspect" : "/run/ui-key";

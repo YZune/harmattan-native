@@ -69,7 +69,9 @@ static long msec(void) {
 }
 
 #include "sysread.h"
+#ifndef WITH_RETAIL_UI
 #include "key_device.h"
+#endif
 #include "panel.h"
 #ifdef WITH_RETAIL_UI
 #include "page_flip.h"
@@ -96,9 +98,8 @@ static int observed_volume = -1;
 static void read_level(void) {
     char text[48];
     int level, playing;
-    long until;
     if (!get(VOLUME_STATUS, text, sizeof text) &&
-        sscanf(text, "%d %d %ld", &level, &playing, &until) == 3 &&
+        sscanf(text, "%d %d", &level, &playing) == 2 &&
         level >= 0 && level <= 5 && (playing == 0 || playing == 1)) {
         media_active = playing;
 #ifdef UI_CHECK
@@ -605,8 +606,12 @@ int main(int argc, char **argv) {
         fclose(deadline);
     }
 #endif
+#ifdef WITH_RETAIL_UI
+    struct recovery wake = {0};
+#else
     struct recovery wake = {.fd = key_device("Volume keys")};
     printf("WAKE_KEY available=%d\n", wake.fd >= 0);
+#endif
     while (msec() < start + limit) {
         long now = msec();
 #ifdef WITH_HARDWARE
@@ -772,8 +777,10 @@ int main(int argc, char **argv) {
         next = now + (finger.state == FORWARD ? 32 : 64);
 #endif
     }
+#ifndef WITH_RETAIL_UI
     if (wake.fd >= 0)
         close(wake.fd);
+#endif
     XSync(d, False);
     usleep(60000);
 #ifdef WITH_HARDWARE

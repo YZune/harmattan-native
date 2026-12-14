@@ -8,7 +8,7 @@ This offline N9 desktop boots from `boot_a` on an unlocked test phone. The loade
 
 - Swipe inward from an edge to unlock. A short Power press locks or brightens the screen. The lock prevents accidental touches and does not authenticate anyone.
 - Tap **Power** or hold Power for about two seconds and release. Choose **Power off**, **Restart** or **Enter fastboot**. Read the warning, wait for the button to activate and confirm within 12 seconds. Cancel, backgrounding, locking or expiry clears the pending choice. Only PID 1 can execute these fixed commands. The Qt client runs as the desktop user.
-- To request fastboot independently of the menu, hold Power for 4–5 seconds and release while the service is running. If the desktop may be running with a dark panel, try one short Volume Up press with no finger on the display. An unresponsive kernel may also prevent either key from working.
+- To request fastboot independently of the menu, hold Power for 4–5 seconds and release while the service is running. This also works independently of screen visibility. An unresponsive kernel may prevent the key from working.
 - Notes, settings, new media and the clock adjustment live in RAM. The clock starts at a build-time seed in the Shanghai time zone. Check the time after every boot. Calls, Wi-Fi, camera, secure lock and suspend are unavailable. Dimming does not suspend the device. Battery and thermal checks can stop a session. The charger uses the two locked kernel modules without user-space limit changes. Long-term operation and unattended charging remain unqualified.
 
 ## Observed on the test handset

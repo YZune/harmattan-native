@@ -10,13 +10,13 @@ from image import require, sha
 SHOTS = ('home lock unlocked early zero five calc_home clock quick notes note text stored notes_home '
          'notes_again layout_en layout_zh candidates committed saved_zh calendar again '
          'fast_resume fast_home switcher events from_event event_return controls controls_return final_home '
-         'muted music songs playing advanced paused menu_paused menu_playing locked_again').split()
+         'muted music songs playing advanced paused resumed repaused locked_again').split()
 ROLES = dict.fromkeys(SHOTS, 'home')
 ROLES.update(dict.fromkeys(('zero', 'five', 'again', 'fast_resume'), 'calc'))
 ROLES.update(dict.fromkeys(('notes', 'note', 'text', 'stored', 'notes_again', 'layout_en', 'layout_zh',
                             'candidates', 'committed', 'saved_zh'), 'notes'))
 ROLES.update(clock='clock', quick='clock', calendar='organiser', from_event='gallery', controls='fajita-settings')
-ROLES.update(dict.fromkeys(('music', 'songs', 'playing', 'advanced', 'paused'), 'music-suite'))
+ROLES.update(dict.fromkeys(('music', 'songs', 'playing', 'advanced', 'paused', 'resumed', 'repaused'), 'music-suite'))
 CLIENTS = ui.SYSTEM_CLIENTS | {
     'Calculator': ('usr/bin/calc', 'libmeegotouchcore'),
     'DailyNotes': ('usr/bin/notes', 'libminputcontext'),
@@ -25,6 +25,7 @@ CLIENTS = ui.SYSTEM_CLIENTS | {
     'Keyboard': ('usr/bin/meego-im-uiserver', 'libmeego-keyboard'),
     'Music': ('usr/bin/music-suite', 'libqmafw'),
     'Player': ('usr/bin/qmafw-dbus-wrapper', 'libqmafw-gst-renderer-plugin.so'),
+    'PlayerPolicy': ('usr/bin/qmafw-dbus-wrapper', 'libqmafw-maemo-renderer-policy-plugin.so'),
 }
 
 # Exact invariant areas in the PR1.3 Chinese rendering. The remaining
@@ -52,8 +53,6 @@ REGIONS = {
     # The stock Music app chooses a different album art colour on each run.
     'music': ((0, 180, 480, 854), '42f1b5da68fb820bfeeda9c2549d6f7556b23548ed50827f77168cdd2215e57f'),
     'songs': ((0, 0, 480, 659), 'f8557094a5526f94ba81e8241930586b7f586fcd3f8677acce91bfd56fd29fc6'),
-    'menu_paused': ((0, 388, 480, 482), '8996e43b5cbc949a29f29ab7074723f4fe1cfc4072639a88555909d67e99c904'),
-    'menu_playing': ((0, 388, 480, 482), 'b6505d6163a19bb8661266b165457377a9b889b31bb888b93fde244e8eece32e'),
 }
 
 
@@ -109,6 +108,21 @@ def player_position(rgb, paused):
     require(sha(shell.crop(rgb, 0, 480, 480, 625)) == name and
             sha(shell.crop(rgb, 395, 740, 473, 779)) == duration and
             sha(shell.crop(rgb, 198, 627, 282, 689)) == control, 'wrong track, duration or play button')
+    return progress(rgb)
+
+
+def media_key(playing, advanced):
+    # PR1.3 VolumeBarStyle at step zero. The 24 px track has no elapsed
+    # fill and no profile labels. Compare the redirected player against
+    # the independently pinned track, duration and control after fade.
+    require(sha(playing[:36*1440]) == pixels.MUTED and sha(advanced[:36*1440]) != pixels.MUTED,
+            'wrong media volume overlay or timeout')
+    for box in ((0, 480, 480, 625), (395, 740, 473, 779), (198, 627, 282, 689)):
+        require(all(abs(a-b) <= 2 for a, b in zip(shell.crop(playing, *box),
+                    shell.crop(advanced, *box), strict=True)), 'media key changed the player')
+
+
+def progress(rgb):
     red = bytes.fromhex('ff4040')
     # The moving white handle occludes four or five red pixels in
     # the middle. Measure both unobstructed edges of the same bar.
@@ -129,7 +143,8 @@ def check_playback(text, positions):
     counts = list(map(int, muted))
     require(all(48000 <= current-previous <= 96000 and current % 1024 == 0
                 for previous, current in pairwise([0, *counts])), 'invalid muted PCM counters')
-    require(6 < positions['playing'] < positions['advanced'] <= positions['paused'] < 418,
+    require(6 < positions['playing'] < positions['advanced'] <= positions['paused'] <
+            positions['resumed'] <= positions['repaused'] < 418,
             'stalled playback position')
     return counts[-1]
 
@@ -151,12 +166,13 @@ def check_render(label, rgb):
         shell.check_render(label, rgb)
     elif label == 'from_event':
         shell.check_region('grid', rgb)
-    elif label in ('muted', 'menu_paused', 'menu_playing'):
+    elif label == 'muted':
         shell.check_menu('muted', rgb)
-        if label == 'muted':
-            require(max(shell.crop(rgb, 0, 388, 480, 482)) < 32, 'player shown before playback')
-    elif label in ('playing', 'advanced', 'paused'):
-        return player_position(rgb, label == 'paused')
+    elif label == 'playing':
+        require(sha(rgb[:36*1440]) == pixels.MUTED, 'missing muted media volume bar')
+        return progress(rgb)
+    elif label in ('advanced', 'paused', 'resumed', 'repaused'):
+        return player_position(rgb, label in ('paused', 'repaused'))
     elif label in ('clock', 'quick'):
         end = 854 if label == 'clock' else 694
         expected = COMPOSITED['alarms'+label]
@@ -181,12 +197,16 @@ def check_session(session, text):
                               swipes=9, cancelled=0)
     launcher = ('home', 'unlocked', 'early', 'calc_home', 'notes_home', 'fast_home', 'final_home')
     windows, bodies, positions = {}, {}, {}
-    strip = alarms = None
+    strip = alarms = playing = None
     for label, window, _, rgb in ui.verified_frames(session, images):
         role = ROLES[label]
         require(windows.setdefault(role, window) == window, 'replaced window '+label)
         position = check_render(label, rgb)
-        if label == 'clock':
+        if label == 'playing':
+            playing = rgb
+        elif label == 'advanced':
+            media_key(playing, rgb)
+        elif label == 'clock':
             alarms = rgb[508*1440:]
         elif label == 'quick':
             check_quick(alarms, rgb[348*1440:694*1440])
@@ -207,5 +227,5 @@ def check_session(session, text):
             'failed to resume Events')
     decoded = check_playback(text, positions)
     return dict(**locks, clients=clients, frames=len(images), calculator=5, notes=2, pinyin=True,
-                muted_pcm_frames=decoded, songs=5, paused=True, menu_resumed=True,
+                muted_pcm_frames=decoded, media_key=True, songs=5, paused=True, resumed=True,
                 calendar=True, quick_launch='notes', switcher_cards=4, events=['gallery', 'fajita-settings'])

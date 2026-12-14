@@ -153,12 +153,6 @@ static int read_page(unsigned char *target) {
     return 1;
 }
 
-static int recommit_page(void) {
-    uint32_t current;
-    return pages.front >= 0 && active_page(&current) && current == pages.id[pages.front] &&
-           flip_to(current) ? 0 : EIO;
-}
-
 /* Only after the queue has stopped. Return scanout to the original fbdev
  * buffer before giving up DRM ownership. Do not issue a second commit
  * if the last event was lost. */

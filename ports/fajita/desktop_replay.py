@@ -6,7 +6,7 @@ from image import require, sha
 import retail_pixels as pixels
 import retail_ui as ui
 
-SHOTS = ('home lock unlocked menu louder silent ring quiet darker restored closed '
+SHOTS = ('home lock unlocked menu louder silent ring quiet key_down key_up closed '
          'contacts form name saved contact_home contact_resume contact_reopened grid picture next tools favorite gallery_home '
          'guide chapter article scrolled guide_home after_pan switcher switch_to_contacts after_switch '
          'events again controls tones back_to_controls controls_home locked_again').split()
@@ -16,8 +16,7 @@ ROLES.update(dict.fromkeys(('contacts', 'form', 'name', 'saved', 'contact_resume
 ROLES.update(dict.fromkeys(('grid', 'picture', 'next', 'tools', 'favorite'), 'gallery'))
 ROLES.update(dict.fromkeys(('guide', 'chapter', 'article', 'scrolled'), 'userguide'))
 ROLES.update(dict.fromkeys(('controls', 'tones', 'back_to_controls'), 'fajita-settings'))
-CLIENTS = ui.SYSTEM_CLIENTS | {
-    'StatusVolume': ('usr/bin/sysuid', desktop.VOLUME.split('/')[-1]),
+CLIENTS = ui.SYSTEM_CLIENTS | ui.sysuid.MENU_CLIENTS | {
     'Store': (desktop.STORE, 'libtracker-data.so'),
     'BookInput': (desktop.CONTACTS, 'libminputcontext.so'),
     'AddressBook': (desktop.CONTACTS, 'libqtcontacts_tracker.so'),
@@ -45,32 +44,42 @@ REGIONS = {
     'chapter': ((0, 38, 450, 392), '5738021ec2647b38888afffa29a5647fbe5665cd407a64dc979237ca500f5c85'),
     'article': ((0, 38, 450, 492), 'f7ff460e847df6dc86edfe44c4ff0555ce6f9188ba0babd373da74615f666e5d'),
 }
-MENU = ('menu', 'louder', 'silent', 'ring', 'quiet', 'darker', 'restored')
+MENU = ('menu', 'louder', 'silent', 'ring', 'quiet')
 
 
 def crop(rgb, x, y, end_x, end_y):
     return b''.join(rgb[r*1440+x*3:r*1440+end_x*3] for r in range(y, end_y))
 
 
+# The upper 166 rows also match the earlier PR1.3 controls verbatim.
+SLIDERS = {
+    'menu': '2931f57b7f8bb524d412aec0e1b86dfa68b0fd49801135a441f77194efd6538f',
+    'louder': '8efbce3aa9c66e5eb7113233055f85c2a901571e754b21a8d8e00538017548c4',
+    'silent': '749f50866908b7b30d9df3118d3f565c1b1c4582ad34fa39a65b270f98aac082',
+    'ring': 'cb1550d4a65c1d5658faf491d3df812dc189000e57aa62c85da8c15ad6e75972',
+    'quiet': '0b51c6433644507edce7b2cb317048b83f5e6abe6a9025672f29a7ac65598a57',
+    'muted': '5c2fb5279e25584ed6bd1110c3eaba60c61355b0ce08576f168109b308001fc2',
+}
+CONNECTIONS = 'e8c1e66f4ef92c6f283f8e3f90245ea661fff7e60186daa6338f74bb0753239d'
+SHADED_HOME = '4c00c1f00617754c0a639f3e2ef205434dfed720b28c9c6d733fb820548e1f8b'
+RINGER = {
+    'key_down': '1406fdeec9681b192343f16c60cbd1c5a824a7b5f579804760880ff75ed55e7d',
+    'key_up': '9252f3a8cb3087140850bdf92f33080388ad4801f7b847c599df84a3d114c7e5',
+}
+
+
 def check_menu(label, rgb):
-    captions = b''.join(crop(rgb, *box) for box in (
-        (5, 40, 168, 85), (5, 126, 140, 165), (5, 210, 140, 242), (5, 289, 135, 331)))
-    # Keep premultiplied coverage from the native EGLImage. The Qt copy
-    # round trip changed some antialiased glyph channels by one level.
-    labels = '9881906408d3f8a245925195aa3e621255dfe5a93546dba7dc16e366b6bd7bbb'
-    timer = 'bc8c45a712973bf303126d339b5289baaf4ef43a591688c19fe8dcfde791daae'
-    require(sha(captions) == labels and ui.bright_pixels(rgb, 407, 282, 67, 50) >= 30,
-            'missing menu or charge level')
-    require(sha(crop(rgb, 5, 342, 174, 382)) == timer and ui.bright_pixels(rgb, 407, 342, 67, 40) >= 30,
-            'missing session countdown')
-    blue = bytes.fromhex('4591ff')
-    require((crop(rgb, 60, 106, 61, 107) == blue) == (label == 'silent') and
-            (crop(rgb, 220, 106, 221, 107) == blue) == (label != 'silent'), 'wrong sound profile')
-    volume = 0 if label == 'muted' else 281 if label in ('louder', 'silent', 'ring') else 94
-    brightness = 187 if label == 'darker' else 374
-    require(crop(rgb, 0, 180, 480, 181).count(bytes.fromhex('cc09ba')) == volume and
-            crop(rgb, 0, 260, 480, 261).count(bytes.fromhex('ffb21a')) == brightness,
-            'wrong volume or brightness slider '+label)
+    require(sha(rgb[36*1440:202*1440]) == SLIDERS[label], 'wrong profile or media slider '+label)
+    require(sha(rgb[202*1440:382*1440]) == CONNECTIONS, 'wrong offline connection or Bluetooth row')
+    require(sha(rgb[382*1440:]) == SHADED_HOME, 'wrong shade or extra controls below the status menu')
+
+
+def check_ringer(label, rgb, home):
+    require(sha(rgb[:36*1440]) == RINGER[label], 'wrong original ringer overlay '+label)
+    # The overlay temporarily redirects Home through mcompositor. Compare
+    # all underlying RGB channels against direct scanout.
+    require(all(abs(a-b) <= 2 for a, b in zip(rgb[36*1440:], home[36*1440:], strict=True)),
+            'ringer changed the launcher')
 
 
 # The original compositor uses the PR1.3 854 x 480 canvas. Pin rotated
@@ -188,27 +197,24 @@ def check_session(session, text):
                               swipes=7, cancelled=0)
     require(re.findall(r'^MAIN_VOLUME (.*)$', text, re.M) == ['read=1', 'set=3', 'set=1'],
             'unconfirmed volume changes')
-    changes = re.findall(r'^(?:LIGHT (.*)|UI_TEST image=\d+ label=(quiet|darker|restored) .*)$', text, re.M)
-    require([a or b for a, b in changes][:5] ==
-            ['quiet', 'target=256 status=0', 'darker', 'target=512 status=0', 'restored'],
-            'unconfirmed brightness changes')
     launcher = ('home', 'unlocked', 'closed', 'contact_home',
                 'gallery_home', 'guide_home', 'after_pan', 'again', 'controls_home')
-    windows, bodies, countdown = {}, {}, {}
+    windows, bodies, home = {}, {}, None
     for label, window, _, rgb in ui.verified_frames(session, images):
         role = ROLES[label]
         if label == 'contact_reopened':
             check_relaunch(text, windows['contacts'])
         require(windows.setdefault(role, window) == window, 'replaced window '+label)
         check_render(label, rgb)
-        if label in MENU:
-            countdown[label] = crop(rgb, 407, 342, 474, 382)
+        if label == 'unlocked':
+            home = rgb
+        elif label in RINGER:
+            check_ringer(label, rgb, home)
         bodies[label] = ui.body_digest(label, rgb, text, launcher)
-    require(countdown['menu'] != countdown['restored'], 'frozen session countdown')
     require(len(set(windows.values())) == 5 and all(bodies[k] == bodies['home'] for k in launcher),
         'failed to restore Home')
     require(bodies['saved'] == bodies['contact_resume'] == bodies['contact_reopened'] == bodies['switch_to_contacts']
             and bodies['article'] != bodies['scrolled'], 'lost contact or failed to scroll article')
-    return dict(**locks, clients=clients, frames=len(images), volume=[1, 3, 1], brightness=[4, 2, 4],
+    return dict(**locks, clients=clients, frames=len(images), volume=[1, 3, 1], ringer_keys=True,
                 contacts_resumed=True, contacts_reopened=True, favorite_selected=True,
                 article_scrolled=True, switcher_cards=3)

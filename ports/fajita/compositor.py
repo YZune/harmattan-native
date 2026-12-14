@@ -87,6 +87,7 @@ def verify_raster(driver):
     required = (b'_ZN13QGraphicsView9showEventEP10QShowEvent',
                 b'_ZN13QGraphicsView21setViewportUpdateModeENS_18ViewportUpdateModeE', b'MWindow',
                 b'_ZN13QGraphicsView10paintEventEP11QPaintEvent', b'_fajitaDeferredDamage',
+                b'_ZN8QPainter18setCompositionModeENS_15CompositionModeE',
                 b'_ZN8QPainter9drawImageERK6QRectFRK6QImageS2_6QFlagsIN2Qt19ImageConversionFlagEE')
     forbidden = (b'userguide', b'MImageWidget', b'video-thumbnail', b'QImage4load',
                  b'/tmp/boost-check', b'guide_probe', b'QPropertyAnimation')
@@ -126,6 +127,8 @@ def verify(tree, meta):
             and b'MTextureFromPixmap6update' not in tree.resolve(ADAPTER)
             and b'MStatusBarTexture12updatePixmap' not in tree.resolve(ADAPTER)
             and b'EGL shared_swap=1' in tree.resolve(ADAPTER) and b'shmget' in tree.resolve(WORKER)
+            and b'gbm_bo_get_user_data' in tree.resolve(WORKER)
+            and b'gbm_bo_set_user_data' in tree.resolve(WORKER)
             and b'GLES texture_image=1' in tree.resolve(WORKER)
             and b'EGL transfer=' in tree.resolve(ADAPTER)
             and tree.resolve(WORKER).startswith(b'\x7fELF\x02') and b'GLES renderer=FD630' in tree.resolve(WORKER),

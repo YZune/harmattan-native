@@ -438,7 +438,7 @@ def check_expired_scan(profile, meta, folder, preflight):
 
 def check_target(profile, meta, *, panel=False):
     validate_profile(profile)
-    retail_ui.mode(meta)
+    desktop = retail_ui.mode(meta)
     ui_check = meta.get('mode') == 'ui-check'
     require(('ui_check' in profile) == ui_check and (not ui_check or profile['ui_check'] is True),
             'unpaired UI check')
@@ -448,7 +448,7 @@ def check_target(profile, meta, *, panel=False):
     ams = meta.get('ams641rw', False)
     require(type(ams) is bool and meta.get('display_cycle') is (not ams) and
             (not ams or (panel and meta.get('panel_state') is True and
-                         meta.get('display_recommit') is True and meta.get('display_recovery') is True)),
+                         meta.get('display_recommit') is (not desktop) and meta.get('display_recovery') is True)),
             'image lacks the OnePlus 6T display wake sequence')
     extra = meta.get('hardware')
     require(('maintenance' in meta) == ('maintenance' in profile) and

@@ -64,6 +64,7 @@ class Motion(unittest.TestCase):
         driver = (b'_ZN13QGraphicsView9showEventEP10QShowEvent\0'
                   b'_ZN13QGraphicsView21setViewportUpdateModeENS_18ViewportUpdateModeE\0MWindow\0'
                   b'_ZN13QGraphicsView10paintEventEP11QPaintEvent\0_fajitaDeferredDamage\0'
+                  b'_ZN8QPainter18setCompositionModeENS_15CompositionModeE\0'
                   b'_ZN8QPainter9drawImageERK6QRectFRK6QImageS2_6QFlagsIN2Qt19ImageConversionFlagEE')
         compositor.verify_raster(driver)
         for symbol in driver.split(b'\0'):
@@ -459,114 +460,141 @@ class Motion(unittest.TestCase):
                 with self.subTest(y=y), self.assertRaisesRegex(ValueError, 'split rows'):
                     motion.pan_offset(self.detail, broken, direction)
 
+    def menu_sample(self, shift):
+        menu = bytearray(self.detail[:382*ROW])
+        menu[372*ROW+41*3:372*ROW+55*3] = bytes([46])*42
+        return bytearray(menu[shift*ROW:])+bytearray(SIZE-(382-shift)*ROW)
+
     def test_disappearing_status_menu(self):
-        opened = bytearray(SIZE)
-        opened[36*ROW:370*ROW] = self.detail[36*ROW:370*ROW]
-        moving = bytearray(SIZE)
-        moving[36*ROW:200*ROW] = opened[206*ROW:370*ROW]
-        self.assertEqual(motion.menu_offset(opened, moving), 170)
-        # Qt can leave one extra row of antialiasing at exactly those
-        # positions whose preceding coverage rounds up at 1/256.
-        fringe = moving.copy()
-        fringe[200*ROW:200*ROW+174*3] = bytes(v >> 7 for v in moving[199*ROW:199*ROW+174*3])
-        self.assertEqual(motion.menu_offset(opened, fringe), 170)
-        for i in (200*ROW+16, 200*ROW+410*3, 201*ROW+395*3):
-            ghost = fringe.copy()
-            ghost[i] ^= 1
-            with self.assertRaisesRegex(ValueError, 'left pixels'):
-                motion.menu_offset(opened, ghost)
-        for row, x in [(90, 446), (112, 50), (253, 410), (319, 100)]:
-            ghost = moving.copy()
-            i = row*ROW+x*3
-            ghost[i:i+12] = bytes([255])*12
-            with self.assertRaises(ValueError):
-                motion.menu_offset(opened, ghost)
-
-    def test_menu_rows_cannot_each_pick_a_different_offset(self):
-        opened = bytearray(SIZE)
-        opened[36*ROW:370*ROW] = self.detail[36*ROW:370*ROW]
-        moving = bytearray(SIZE)
-        moving[36*ROW:350*ROW] = opened[56*ROW:370*ROW]
-        # The three native label runs can round together to the next
-        # pixel while button backgrounds and the volume track stay put.
-        rounded = moving.copy()
-        for top, end in ((56, 85), (91, 109), (125, 163)):
-            rounded[(top-20)*ROW:(end-20)*ROW] = opened[(top-1)*ROW:(end-1)*ROW]
-        self.assertEqual(motion.menu_offset(opened, rounded), 20)
-        for source in (72, 99, 146, 178, 221, 261, 311, 357):
-            broken = moving.copy()
-            row = source - 20
-            broken[row*ROW:(row+1)*ROW] = opened[(source-1)*ROW:source*ROW]
-            with self.subTest(source=source), self.assertRaisesRegex(ValueError, 'detached'):
-                motion.menu_offset(opened, broken)
-
-    def test_native_menu_may_round_as_a_block_at_half_coverage_only(self):
-        opened = bytearray(SIZE)
-        opened[36*ROW:200*ROW] = self.detail[36*ROW:200*ROW]
-        opened[217*ROW:237*ROW] = self.detail[217*ROW:237*ROW]
-        opened[349*ROW:370*ROW] = self.detail[349*ROW:370*ROW]
-        solid = bytes(18) + bytes((255, 178, 26))*374 + bytes((50, 50, 50))*94 + bytes(18)
-        half = bytes(18) + bytes((140, 101, 25))*374 + bytes((25, 25, 25))*94 + bytes(18)
-        opened[248*ROW:272*ROW] = solid*24
-        moving = bytearray(SIZE)
-        moving[36*ROW:345*ROW] = opened[61*ROW:370*ROW]
-        moving[36*ROW:177*ROW] = opened[60*ROW:201*ROW]
-        with self.assertRaisesRegex(ValueError, 'detached'):
-            motion.menu_offset(opened, moving)
-        moving[223*ROW:224*ROW] = moving[247*ROW:248*ROW] = half
-        self.assertEqual(motion.menu_offset(opened, moving), 25)
-        for y in (223, 247):
-            for x in (55, 430):
-                broken = moving.copy()
-                broken[y*ROW+3*x] -= 3
-                with self.assertRaisesRegex(ValueError, 'detached'):
-                    motion.menu_offset(opened, broken)
-        for y in (63, 99, 154, 196):
-            broken = moving.copy()
-            broken[y*ROW:(y+1)*ROW] = moving[(y+1)*ROW:(y+2)*ROW]
+        source = self.menu_sample(0)
+        for offset in (0, 3, 82, 142, 224, 280, 306, 312):
+            frame = self.menu_sample(offset)
+            self.assertEqual(motion.menu_offset(source, frame)[0], offset)
+            frame[36*ROW+1439] ^= 128
             with self.assertRaisesRegex(ValueError, 'detached'):
-                motion.menu_offset(opened, broken)
+                motion.menu_offset(source, frame)
 
-    def test_fractional_menu_edge_cannot_add_a_slider_row(self):
-        opened = bytearray(SIZE)
-        opened[349*ROW:370*ROW] = self.detail[349*ROW:370*ROW]
-        solid = bytes((255, 178, 26))*374 + bytes((50, 50, 50))*106
-        opened[248*ROW:272*ROW] = solid*24
-        moving = bytearray(SIZE)
-        moving[36*ROW:200*ROW] = opened[206*ROW:370*ROW]
-        half = bytes((v+1)//2 for v in solid)
-        rounded = moving.copy()
-        rounded[78*ROW:79*ROW] = rounded[102*ROW:103*ROW] = half
-        self.assertEqual(motion.menu_offset(opened, rounded), 170)
-        for y, extra in ((77, solid), (102, solid), (102, half)):
-            broken = moving.copy()
-            broken[y*ROW:(y+1)*ROW] = extra
-            with self.subTest(y=y, red=extra[0]), self.assertRaisesRegex(ValueError, 'detached'):
-                motion.menu_offset(opened, broken)
+    def test_menu_text_and_icon_cannot_move_separately(self):
+        source = self.menu_sample(0)
+        for row in (65, 106, 180, 272, 352, 372, 379):
+            moving = self.menu_sample(16)
+            y = row-16
+            moving[y*ROW:(y+1)*ROW] = moving[(y+1)*ROW:(y+2)*ROW]
+            with self.assertRaises(ValueError):
+                motion.menu_offset(source, moving)
+
+    def test_glyph_rounding_follows_the_same_tick_as_the_shadow(self):
+        # 83 and 84 ms both round to five rows. At 83 only, all three
+        # visible groups of volume labels land a row below the panel.
+        source = self.menu_sample(0)
+        straight = source[5*ROW:] + bytes(5*ROW)
+        snapped = straight.copy()
+        for first, last, x, width in ((52, 77, 6, 90), (86, 105, 10, 210), (132, 157, 6, 90)):
+            for row in range(first, last):
+                a = row*ROW+3*x
+                b = a+3*width
+                snapped[a:b] = straight[a-ROW:b-ROW]
+        self.assertEqual(motion.menu_offset(source, snapped)[1], motion.menu_positions(5)[:1])
+        self.assertEqual(motion.menu_offset(source, straight)[1], motion.menu_positions(5)[1:])
+        for y in (60, 98, 144):
+            broken = snapped.copy()
+            broken[y*ROW:(y+1)*ROW] = straight[y*ROW:(y+1)*ROW]
+            with self.assertRaisesRegex(ValueError, 'detached'):
+                motion.menu_offset(source, broken)
+        # At 171 ms the offline and Bluetooth labels both round up.
+        late = source[175*ROW:] + bytes(175*ROW)
+        for y in range(230-175, 372-175):
+            a, b = y*ROW+96*3, y*ROW+275*3
+            late[a:b] = late[a+ROW:b+ROW]
+        self.assertEqual(motion.menu_offset(source, late)[0], 175)
+        for x, y in ((38, 265), (100, 245), (102, 361)):
+            bad = late.copy()
+            bad[(y-175)*ROW+3*x] ^= 32
+            with self.assertRaisesRegex(ValueError, 'detached'):
+                motion.menu_offset(source, bad)
+
+    def test_native_dismissal_ticks(self):
+        self.assertEqual(motion.menu_positions(0), (0.,))
+        self.assertEqual(len(motion.menu_positions(5)), 3)
+        for shift, ms in ((77, 145), (175, 171), (224, 180), (280, 193)):
+            fraction, = motion.menu_positions(shift)
+            side = min(ms, 350-ms)/175
+            self.assertAlmostEqual(shift+fraction, 197*side**5 if ms < 175 else 394-197*side**5)
+        for shift in (83, 145, 241, 308):
+            with self.assertRaisesRegex(ValueError, 'original slide'):
+                motion.menu_positions(shift)
+
+    def test_shadow_uses_a_single_fraction_across_its_width_and_height(self):
+        mask = bytes([226, 158, 106, 69, 42, 24, 13, 6, 2, 1, 0, 0])
+        home = bytes([255])*SIZE
+        edge = 102
+        def shade(x, y):
+            return .8
+        for step, fraction in ((1, .26), (-1, .5)):
+            moving = bytearray(SIZE)
+            for i, value in enumerate(mask):
+                other = mask[i+step] if i+step < len(mask) else 0
+                alpha = value+(other-value)*fraction
+                if i == 0 and step < 0:
+                    alpha = 255
+                moving[(edge+i)*ROW:(edge+i+1)*ROW] = bytes([round(.8*(255-alpha))])*ROW
+            motion.menu_shadow(home, moving, edge, shade, mask, [step*fraction])
+            with self.assertRaisesRegex(ValueError, 'shadow'):
+                motion.menu_shadow(home, moving, edge, shade, mask, [0., -step*fraction])
+            for pos in (edge*ROW+200, (edge+1)*ROW+500, (edge+11)*ROW):
+                bad = moving.copy()
+                bad[pos] += 12
+                with self.assertRaises(ValueError):
+                    motion.menu_shadow(home, bad, edge, shade, mask, [step*fraction])
+            with self.assertRaises(ValueError):
+                motion.menu_shadow(home, moving, edge, shade, mask[::-1], [step*fraction])
+
+    def test_menu_dimmer_requires_one_opacity_and_original_shadow(self):
+        masks = bytes([200])*65536, bytes([220, 170, 110, 80, 45, 30, 11, 6, 2, 1, 0, 0])
+        # A constant source exposes a stale glyph even at the bottom.
+        for offset in (0, 290):
+            home = bytes([255])*SIZE
+            edge = 382-offset
+            ticks = motion.menu_positions(offset)
+            target = 255-.893*(1-offset/394)*200
+            shade = bytearray([round(target)])*SIZE
+            for i, alpha in enumerate(masks[1]):
+                shade[(edge+i)*ROW:(edge+i+1)*ROW] = bytes([round(target*(1-alpha/255))])*ROW
+            motion.menu_dimmer(home, shade, offset, masks, ticks)
+            for i in (edge*ROW, (edge+5)*ROW, (edge+40)*ROW+1439, SIZE-1):
+                ghost = shade.copy()
+                ghost[i] ^= 128
+                with self.assertRaisesRegex(ValueError, 'left pixels'):
+                    motion.menu_dimmer(home, ghost, offset, masks, ticks)
+            with self.assertRaisesRegex(ValueError, 'detached'):
+                motion.menu_dimmer(home, bytes([173])*SIZE, offset, masks, ticks)
+            with self.assertRaisesRegex(ValueError, 'no visible'):
+                motion.menu_dimmer(bytes(SIZE), shade, offset, masks, ticks)
+
+    def test_dismissal_capture_must_match_the_source_and_the_active_page(self):
+        shifted = [4, 117, 182, 270, 51]
+        text = ''.join(f'WM menu={group[1]} edge={372-delta}\n'
+                       for group, delta in zip(motion.MENU_FRAMES, shifted, strict=True))
+        motion.menu_readbacks(text, shifted)
+        for bad in (text.replace('edge=368', 'edge=367'), text+text, text.replace('menu_late', 'menu_tail'),
+                    text.split('\n', 1)[1]):
+            with self.assertRaisesRegex(ValueError, 'source and readback'):
+                motion.menu_readbacks(bad, shifted)
 
     def test_repeated_menu_samples_must_cover_different_stages(self):
-        opened = bytearray(SIZE)
-        opened[36*ROW:370*ROW] = self.detail[36*ROW:370*ROW]
-
         def series(offsets):
-            frames = dict.fromkeys(motion.MENUS, opened)
-            for name, shift in zip(('menu_early', 'menu_middle', 'menu_late',
-                                    'menu_tail', 'repeat_middle'), offsets, strict=True):
-                frame = bytearray(SIZE)
-                frame[36*ROW:(370-shift)*ROW] = opened[(36+shift)*ROW:370*ROW]
-                frames[name] = frame
+            frames = {}
+            for (a, b, c), step in zip(motion.MENU_FRAMES, offsets, strict=True):
+                frames.update({a: self.menu_sample(0), b: self.menu_sample(step), c: self.detail})
             return frames
-
-        good = [27, 109, 184, 248, 75]
-        self.assertEqual(motion.menu_motion(series(good)), good)
-        for bad in ([0, 109, 184, 248, 75], [127, 188, 144, 218, 144]):
-            with self.assertRaisesRegex(ValueError, 'at least 100 px') as failed:
-                motion.menu_motion(series(bad))
-            self.assertIn(str(bad), str(failed.exception))
-        stale = series(good)
-        stale['menu_tail'][230*ROW+410*3] = 1
-        with self.assertRaisesRegex(ValueError, 'menu_tail .*left pixels'):
-            motion.menu_motion(stale)
+        good = [35, 126, 219, 287, 82]
+        with patch.object(motion, 'menu_dimmer') as check:
+            self.assertEqual(motion.menu_motion(series(good), None), good)
+            self.assertEqual(check.call_count, 10)
+            for bad in ([0, 91, 219, 300, 74], [126, 186, 142, 219, 142]):
+                with self.assertRaisesRegex(ValueError, 'at least 100 px') as failed:
+                    motion.menu_motion(series(bad), None)
+                self.assertIn(str(bad), str(failed.exception))
 
     def test_button_filter_and_final_blend(self):
         # The locked 48 px RGBA icon uses all five PNG filters.
@@ -690,7 +718,7 @@ class Motion(unittest.TestCase):
     def test_motion_review_uses_only_verified_images_and_metrics(self):
         with patch.object(motion, 'swipe_style', return_value=(0.8, 0.3, bytes(22))), \
                 patch.object(motion, 'button_rgba', return_value=bytes(48*48*4)):
-            capture = motion.Capture(b'test', b'icon')
+            capture = motion.Capture(b'test', b'icon', (bytes(65536), bytes(12)))
         with patch.object(verify, '_panel', return_value={}) as panel:
             verify.check_panel({}, None, motion=capture)
             self.assertIs(panel.call_args.kwargs['motion'], capture)

@@ -11,7 +11,7 @@ The [PR1.3 compositor](mcompositor.md) loads Nokia Swipe for every desktop sessi
 - **Unlock and navigate** by swiping inward from an edge. Swipe sideways on Home to change pages. Tap a task card to return to its window.
 - **Quick launch** by swiping up from the bottom of an app and pausing. Lift and tap a shortcut in Home’s bar. Nokia Swipe controls the hold.
 - **Return or close** by swiping inward from either side or up from the bottom to return Home, or down from the top to request a close. The display bridge forwards edge contacts to the plugin.
-- **Open the status menu** by tapping the clock at the top right. The PR1.3 sysuid components show profiles and media volume. Settings → Sounds and vibrations and 6T Controls share the same volume. Step 0 mutes audio. Steps 1–5 select the playback level. The port adds a brightness slider, a battery gauge and a countdown below them. The countdown uses the display session’s monotonic deadline and updates only while the menu is visible. The same five brightness levels appear in Settings. While an indexed track plays or is paused, the [Music row](menu-player.h) below the countdown shows the track title and the previous, play or pause, and next buttons. The menu queries the original MAFW renderer only while visible. Opening the menu cannot start playback. Selecting a sound profile does not establish call or vibration support.
+- **Open the status menu** by tapping the clock at the top right. Use the original profile and media controls. The offline Internet and Bluetooth indicators do not enable wireless services. Change brightness in Settings and control playback in Music.
 - **Lock or leave** with the Power button. A short press locks the screen or brightens the lock. Double-tap the standby clock to return to the full lock. To end early, hold Power for about two seconds and release. Keep USB connected through the paired device and A/B return checks. The swipe lock offers no authentication.
 
 ## Offline applications
@@ -25,6 +25,16 @@ The [PR1.3 compositor](mcompositor.md) loads Nokia Swipe for every desktop sessi
 | Calculator, Clock, Calendar | Calculate a result, return to Home and reopen. Check the local clock. Tap plus in Calendar, enter a title and save the event | Uses host UTC and Shanghai time. Home selects the original icon for the date. Calendar skips online setup. Alarm wakeup is unverified |
 | Notes | Save and reopen text. Swipe quickly from the keyboard edge to switch between English and Simplified Chinese Pinyin | Start a side swipe above the keyboard to return to Home |
 | Settings, 6T Controls | Choose a wallpaper, adjust the display timeout, check the session countdown and preview tones | See [supported settings](retail-ui.md). This build has no modem, network, camera, persistent storage or suspend |
+
+## System UI and volume keys
+
+[The system UI input list](sysuid.py) pins all ten PR1.3 extensions and descriptors. Blanco selects `StatusIndicatorMenuVerticalView`. The filter in the original `sysuid` selects volume, call, Internet, Bluetooth, DLNA, presence and transfers. Alarms belongs to the base theme’s drop-down list. The process check requires the seven vertical modules, screen lock and volume overlay in a single original process.
+
+[Device setup](sysuid.h) exposes just the two volume keys through the original GPIO keypad name. The unprivileged PR1.3 `qmkeyd2`, OHM resource manager and policy context provider serve the original volume extension. Only the local policy modules are installed. The decision engine uses the original rules without its TCP console. The isolated desktop replay feeds a read-only pipe with ARM32 input records. It checks the ringer strip at two positions, the entire underlying launcher and its return. An interactive session uses the real evdev device. Neither test confirms a physical press.
+
+The N9 audio route and speaker tuning are unavailable on this board. The [MainVolume peer](main_volume.h) supplies the original clients with six bounded media levels, including mute. The [original QMAFW policy plugin](sysuid.py) requests playback resources from OHM. The original system UI chooses the ringer profile or media volume. The driver never applies a second volume step to a key already handled by sysuid.
+
+On 14 December 2026 a paired 6T loaded the seven menu modules, screen lock and volume overlay in one original sysuid process. The five profile and slider crops matched the earlier PR1.3 controls exactly. The two key overlays changed the underlying launcher by at most two levels per channel during redirection. After dismissal all launcher pixels matched. A separate Music replay confirmed that the QMAFW playback policy and renderer shared one process. A timed resident rehearsal verified that qmkeyd2 opened the physical volume keypad. These were RAM runs without hands-on input.
 
 ## applauncherd
 
@@ -73,13 +83,13 @@ Choose one build flag per replay. Follow the [isolated UI test](retail-ui.md) us
 | Build flag | Readbacks | Checks |
 |---|---:|---|
 | [`--ui-check`](ui_check.h) | 40 | Original Settings, main volume 1 → 2 → 1, wallpaper, standby, three lock and resume cycles |
-| [`--desktop-check`](desktop_check.h) | 40 | Status menu, saving a contact across closing and reopening its window, browsing and starring pictures, scrolling an illustrated guide, three task cards and Events |
+| [`--desktop-check`](desktop_check.h) | 40 | Stock status menu and ringer overlay, saving a contact through window close and reopen, browsing and starring photos, scrolling the illustrated guide, three task cards and Events |
 | [`--motion-check`](motion_check.h) | 40 | Requires [`--mcompositor PREFIX`](mcompositor.md). Side entry, raise and card restore, pan timing and row alignment, task button shadows and five menu dismissals |
-| [`--apps-check`](apps_check.h) | 40 | Calculator 2 + 3, bottom swipe and fast resume, quick launch from Clock to Notes, Pinyin input for 你好, month view, four task cards, both Events actions, muted Music playback, pause and resume through the menu |
+| [`--apps-check`](apps_check.h) | 40 | Calculator 2 + 3, bottom swipe and fast resume, quick launch from Clock to Notes, Pinyin input for 你好, month view, four task cards, both Events actions, muted playback and pause and resume in Music |
 
 The [media index](desktop.py) inserts only the chosen wallpaper and sound records into Tracker. The local service answers the file miner’s status query only after that transaction succeeds. A [Music-only adapter](playlist.cpp) gives the active queue a name from a pool of 16 exact D-Bus entries. No file system scan or network access is needed.
 
-The Music replay mutes through the status menu before selecting a song. It checks the original app, the renderer, the track, progression of the seek bar, the pause button change, the hidden, paused and playing states in the menu, and non-silent PCM blocks before attenuation. It records counters only. A pass cannot establish how the speaker sounds.
+The Music replay mutes through the status menu before selecting a song. During playback it presses Volume Down. It derives the muted track from the 20 × 20 original image with 3 px borders, then checks the entire overlay and its disappearance. It checks the original app and renderer, the track, seek position, both pause and resume controls, and non-silent PCM blocks before attenuation. It records counters only. A pass cannot establish how the speaker sounds.
 
 Each measurement runs from the first completed write of a changed frame through the last. Submissions per second are `(frames - 1) × 1,000,000 / span_us`. P95 is the 95th percentile of intervals rounded up to milliseconds, with 100 representing 100 ms or longer. Captures and idle waits are outside these intervals. The lock drag lasts 0.9 seconds and the Home pan reverses over 3.2 seconds. The desktop replay pans after opening three apps. The apps replay pans before opening any. Account for this difference in background load.
 

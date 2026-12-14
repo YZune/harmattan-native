@@ -1,4 +1,4 @@
-/* Peer used by the PR1.3 status menu and Sound settings. No playback or
+/* Peer used by the PR1.3 status menu, key overlay and Sound settings. No playback or
  * routing requests, bus name ownership or remote transports on this socket. */
 #include <dbus/dbus-glib-lowlevel.h>
 
@@ -8,7 +8,7 @@ static const dbus_uint32_t step_count = 6;
 static struct volume_peer {
     DBusConnection *conn;
     dbus_uint32_t sent;
-} volume_peers[2];
+} volume_peers[3];
 
 static int volume_field(DBusMessageIter *array, const char *name, dbus_uint32_t n) {
     DBusMessageIter item, value;

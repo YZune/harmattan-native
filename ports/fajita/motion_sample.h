@@ -38,16 +38,24 @@ static int sample_moving_image(const XImage *im) {
     if (!motion_label || locking())
         return 0;
     if (motion_role == DESKTOP) {
+        /* The desktop stays visible under the stock dimmer. Follow
+         * the solid centre of the bottom Bluetooth icon, verified
+         * independently against the full native menu on the host. */
         int y;
-        for (y = HEIGHT - 1; y >= 36; --y) {
+        for (y = 372; y >= 60; --y) {
             const unsigned *row = (const unsigned *)(im->data + y * im->bytes_per_line);
-            int x = 0;
-            while (x < 174 && !(row[x] & 0xffffff))
-                ++x;
-            if (x < 174)
+            int hits = 0;
+            for (int x = 39; x < 57; ++x) {
+                unsigned pixel = row[x] & 0xffffff;
+                int grey = pixel & 255;
+                hits += grey >= 44 && grey <= 48 && pixel == 0x010101u * grey;
+            }
+            if (hits >= 12)
                 break;
         }
         motion_sampled = win[DESKTOP] && y >= 60 && y <= motion_edge;
+        if (motion_sampled)
+            printf("WM menu=%s edge=%d\n", motion_label, y);
     } else {
         if (abs(swap_x) < 60 || abs(swap_x) > 335 ||
             swap_tag != motion_tag(im->data, im->bytes_per_line, TAG_UPRIGHT))

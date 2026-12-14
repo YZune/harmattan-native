@@ -2,17 +2,18 @@
     SNAP(1500, home), SNAP(4600, lock),
     {5100, GLIDE, "lock", 2, 390, 395, 0}, SNAP(6900, unlocked),
     /* Use separate dismissals. Reading a whole frame and encoding the PNG
-     * can take longer than a display interval. The final painted row
-     * starts at 369. Allow two chances to catch the first few pixels,
-     * and sample the tail before sysuid hides the whole window. */
+     * can take longer than a display interval. The icon ends at row
+     * 372. A single frame near the steep part of InOutQuint can move
+     * it over 200 px. Arm two samples early and the last after 127 px,
+     * before the icon can cross the status bar on the next frame. */
     PRESS(8100, 380, 17), SNAP(10000, menu),
-    CLOSE_MENU(11400, menu_early, 361), SNAP(12500, first_return),
+    CLOSE_MENU(11400, menu_early, 370), SNAP(12500, first_return),
     PRESS(14300, 380, 17), SNAP(16000, menu_again),
-    CLOSE_MENU(17500, menu_middle, 292), SNAP(18500, second_return),
+    CLOSE_MENU(17500, menu_middle, 322), SNAP(18500, second_return),
     PRESS(19800, 380, 17), SNAP(21500, third_menu),
-    CLOSE_MENU(22700, menu_late, 238), SNAP(23700, third_return),
+    CLOSE_MENU(22700, menu_late, 274), SNAP(23700, third_return),
     PRESS(24800, 380, 17), SNAP(26200, last_menu),
-    CLOSE_MENU(27600, menu_tail, 161), SNAP(28800, closed),
+    CLOSE_MENU(27600, menu_tail, 245), SNAP(28800, closed),
     {30200, LAUNCH, "opening_calc", 295, 244, CALC, 0}, SNAP(34200, zero),
     {35600, MINIMIZE, NULL, 477, 420, -385, 0}, SNAP(37200, calc_home),
     {38900, LAUNCH, "raising_calc", 295, 244, CALC, 0}, SNAP(40800, resumed_calc),
@@ -28,7 +29,7 @@
     LEAVE_UP(87800), SNAP(89700, back_to_cards),
     SWIPE(92100, 60, 600, 324, 0), SNAP(94700, reverse),
     PRESS(98200, 380, 17), SNAP(100000, repeat_menu),
-    CLOSE_MENU(101700, repeat_middle, 343), SNAP(102800, immediate_return),
+    CLOSE_MENU(101700, repeat_middle, 365), SNAP(102800, immediate_return),
     SNAP(103800, final_home),
     {105000, PAN, "pan_left", 390, 690, -130, 0},
     {108000, PAN, "pan_right", 90, 690, 130, 0}, SNAP(111000, centred),

@@ -184,18 +184,11 @@ def verify(tree, meta):
     bridge = tree.resolve('bin/xbridge')
     adapter = tree.resolve('usr/lib/libfajita-session.so')
     service = tree.resolve('bin/screen-service')
-    profile = tree.resolve('usr/lib/libfajita-profile.so')
-    require(b'libQtDBus.so.4' in profile and b'get_status' in profile and
-            b'/com/nokia/mafw/renderer/mafw_gst_renderer' in profile and
-            all(title.encode() in profile for title, _, _ in TRACKS) and
-            all('usr/share/themes/blanco/meegotouch/icons/icon-m-toolbar-mediacontrol-'+action+'-white.png'
-                in meta['sources'] for action in ('previous', 'play', 'pause', 'next')),
-            'missing status menu music controls')
     require(b'PULSE_DBUS_SERVER' in init and b'PULSE_DBUS_SERVER' in adapter and
             all(b'/home/user/.cache/fajita-volume.id' in binary for binary in (service, adapter)) and
             b'com.Nokia.MainVolume1' in service and (b'MAIN_VOLUME ' in bridge) == (meta['mode'] == 'ui-check'),
             'missing local volume controls or unexpected reporting')
-    for key, shot, module in (('desktop_check', b'switch_to_contacts', b'StatusVolume'),
+    for key, shot, module in (('desktop_check', b'switch_to_contacts', b'MenuMedia'),
                               ('motion_check', b'editing_cards', b'MotionCalc'),
                               ('apps_check', b'notes_again', b'DailyNotes')):
         require((shot in bridge) == (module in init) == meta.get(key, False), 'wrong replay entry points')
