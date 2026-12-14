@@ -76,6 +76,9 @@ class RadioJournal:
         os.fsync(self.times.fileno())
 
 
+NO_UI_EXIT_SPACE = 'UI report has no room for the missing VIEWER_EXIT marker'
+
+
 class CaptureError(ValueError):
     """Safe diagnostics. Never include untrusted report text, paths or USB names."""
 
@@ -84,7 +87,8 @@ class CaptureError(ValueError):
                  'unexpected panel', 'bad PNG end', 'unexpected PNG trailer',
                  'unexpected image header', 'repeated frame', 'invalid report',
                  'non-monotonic report', 'wrong boot time', 'oversized diagnostic record',
-                 'unexpected performance stream', 'nested diagnostic record', 'PNG scanlines differ')
+                 'unexpected performance stream', 'nested diagnostic record', 'PNG scanlines differ',
+                 NO_UI_EXIT_SPACE)
         if isinstance(fault, OSError):
             code = f'OS error {fault.errno}'
         elif isinstance(fault, zlib.error):
@@ -98,6 +102,15 @@ class CaptureError(ValueError):
 def report_limit(workload):
     # Mirrors init.c. Per-action counters are exclusive to offline UI replays.
     return 65536 if workload else 49152
+
+
+def check_ui_report_space(report, limit):
+    # init.c appends whole lines with a trailing NUL. A complete USB record
+    # can therefore lack the final lines even when every PNG arrived.
+    marker = b'VIEWER_EXIT=finished\n'
+    if (len(report) + len(marker) >= limit and b'\n'+marker not in report and
+            b'\nEarly return:' not in report):
+        raise ValueError(NO_UI_EXIT_SPACE)
 
 
 class Capture:
@@ -376,6 +389,8 @@ def listen(manifest, out, timeout=160, *, expected_utc=None, progress=None, wire
         if manifest.get('mode') == 'ui-check' and (reader.begin in reader.buf or reader.png.search(reader.buf)):
             raise CaptureError(ValueError('partial record'), reader)
         try:
+            if manifest.get('mode') == 'ui-check':
+                check_ui_report_space(reader.report, reader.report_limit)
             ending = hardware_ending(reader.report, info=manifest['hardware'])
         except ValueError as error:
             if manifest.get('mode') == 'ui-check':

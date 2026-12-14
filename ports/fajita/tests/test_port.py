@@ -565,6 +565,37 @@ class Transport(unittest.TestCase):
             crc = receiver.CaptureError(ValueError('bad CRC'), capture)
             self.assertIn('bad CRC', str(crc))
 
+    def test_full_ui_report_cannot_fit_its_exit_marker(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            rid = 'HT6CC00114455'
+            capture = receiver.Capture(rid, out)
+            report = (capture.head + b'PACK result=0\n').ljust(49147, b'x') + b'\n'
+            capture.add(capture.begin + report + capture.end)
+            self.assertEqual(capture.report, report)
+            with self.assertRaisesRegex(ValueError, 'no room') as error:
+                receiver.check_ui_report_space(capture.report, capture.report_limit)
+            message = str(receiver.CaptureError(error.exception, capture))
+            self.assertIn('VIEWER_EXIT', message)
+            self.assertIn('report=49148', message)
+            self.assertNotIn(rid, message)
+            (out/'report.txt').write_bytes(report)
+            meta = dict(run_id=rid, mode='ui-check', display_cycle=True)
+            with self.assertRaisesRegex(ValueError, 'no room'):
+                verify.check_panel(meta, out)
+            receiver.check_ui_report_space(report, receiver.report_limit(True))
+
+    def test_ui_report_reserves_the_trailing_nul(self):
+        marker = b'VIEWER_EXIT=finished\n'
+        for workload in (False, True):
+            limit = receiver.report_limit(workload)
+            report = b'\n' * (limit - len(marker))
+            with self.assertRaisesRegex(ValueError, 'no room'):
+                receiver.check_ui_report_space(report, limit)
+            receiver.check_ui_report_space(report[:-1], limit)
+            receiver.check_ui_report_space(report[:-1] + marker, limit)
+            receiver.check_ui_report_space(report[:-10] + b'Early return: power key\n', limit)
+
     def test_panel_receiver_refuses_screenshots(self):
         rid = 'HT6CC00114455'
         with tempfile.TemporaryDirectory() as tmp:

@@ -18,7 +18,7 @@ import retail_pixels as pixels
 import resident
 
 from image import PAGE, check_dtb, require, sha, verified_tree
-from receiver import decode, report_limit
+from receiver import check_ui_report_space, decode, report_limit
 
 RETAIL = {
     'usr/bin/meegotouchhome': 'ed36fd7097327d490ec8ea5ada334d37382573a2cbb1fb81907ee9e899cb0f76',
@@ -931,10 +931,13 @@ def _panel(meta, session, *, expired_scan, samples=None, threads=None, motion=No
                                                   and meta.get('display_recommit') is (not retail_ui.mode(meta)))),
             'missing display fix')
     report = (session/'report.txt').read_bytes()
-    require(len(report) < report_limit(meta.get('workload')) and b'\0' not in report, 'invalid panel report')
+    limit = report_limit(meta.get('workload'))
+    require(len(report) < limit and b'\0' not in report, 'invalid panel report')
     text = report.decode(errors='replace')
     require(text.startswith('HARMATTAN-RAM '+meta['run_id']+'\n'), 'wrong panel run')
-    if meta['mode'] != 'ui-check':
+    if meta['mode'] == 'ui-check':
+        check_ui_report_space(report, limit)
+    else:
         require(json.loads((session/'frames.json').read_bytes()) == {} and
                 not any(session.glob('frame-*.png')), 'unexpected screenshots')
     require(not any(item in text for item in ('REPLAY ', 'FRAME ', '---PNG ', 'Early return:',

@@ -50,6 +50,8 @@ python3.12 -B "$P/paired_boot.py" "$D/motion" --profile "$MOTION_PROFILE" \
 
 单次启动时把 `--check-phone` 换为 `--boot --ui-check-once`。配对工具会在传输前记录一次性请求。遇到意外设备状态或报告中断，立即停止并保留现场，不重试该镜像。正常返回后核验整轮采集。
 
+图像与文字报告分开传输。动作回放即使收齐 40 张图，也需要完整报告。[初始化程序](init.c)按整行写入 48 KiB 缓冲区，并为末尾的空字符预留一个字节。如果报告缺少 `VIEWER_EXIT=finished` 且剩余空间已放不下这一行，[接收程序](receiver.py)和[离线校验程序](verify.py)都会提示空间不足。下次构建时应精简额外的诊断输出。
+
 ```sh
 python3.12 -B "$P/verify.py" "$D/motion" --rootfs "$D/retail/retail-rootfs.ext4" \
     --check-shader --capture "$D/motion-status" --require-hardware \

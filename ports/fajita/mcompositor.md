@@ -50,6 +50,8 @@ python3.12 -B "$P/paired_boot.py" "$D/motion" --profile "$MOTION_PROFILE" \
 
 For one run replace `--check-phone` with `--boot --ui-check-once`. The launcher records a one-use request before transfer. Stop on an unexpected phone state or interrupted report and keep all evidence. Do not retry the image. After a complete return, check the captured session.
 
+Images travel separately from the text report. Even with all 40 images, a motion replay needs a complete report. [Init](init.c) writes whole lines into a 48 KiB buffer and reserves one byte for a trailing NUL. If the missing `VIEWER_EXIT=finished` line can no longer fit, both the [receiver](receiver.py) and the [offline verifier](verify.py) report the lack of space. Reduce extra diagnostic output in the next build.
+
 ```sh
 python3.12 -B "$P/verify.py" "$D/motion" --rootfs "$D/retail/retail-rootfs.ext4" \
     --check-shader --capture "$D/motion-status" --require-hardware \
