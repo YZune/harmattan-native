@@ -87,6 +87,14 @@ These checks cover synthetic input, composition, active framebuffer contents and
 
 ## Device results
 
+### PR1.3 Xorg and mtev
+
+The paired and resident desktops still use Xvfb. A separate OnePlus 6T RAM trial ran PR1.3 Xorg 1.9.5 with Nokia’s `mtev.so`, a software framebuffer driver and the original compositor and Swipe extension. A virtual touchscreen translated one scripted contact into type A events. Repeating the last point before a separate `BTN_TOUCH=0` report allowed sysuid to unlock. With axis maxima of 853 and 479, Xorg mapped (480, 291) to (481, 292). With 854 and 480 it reported the requested point exactly.
+
+In the standard replay, Calculator completed all three edge gestures. Clock then stayed in front after a left-edge swipe. In a diagnostic run with the launches reversed, Clock returned to Home over 41 page flips and Calculator stayed in front. Both applications had focus when tested. The failure followed the launch order in this comparison. Its cause remains open.
+
+Check [crossfades and edge gestures](motion_replay.py) separately. In one Clock fade the compositor hid its overlay and switched to direct display after swap 504. The darker grid from swap 505 matched none of the recorded scanout pages. Another run ended the fade at the expected brightness and still failed to leave Clock. These trials used scripted input. Physical touch, multitouch and panel visibility remain unverified on this path.
+
 ### Home and Quick Launch
 
 PR1.3 Home reads `launcherbuttons.data` and its four shortcut links. [The input checks](launcher.py) pin the launcher data and stock entries. Compare the nine retained icons and labels in their new cells before updating the full Home reference. Each 114 × 144 crop matched. All four restored icons matched the original Blanco 80 × 80 PNGs over black. The daily Calendar image moved to (29, 208). Its 31 original references still apply. The resident [power replay](power_replay.py) verifies the one additional tile including its label at (126, 480), then requires the ordinary Home page everywhere else.
