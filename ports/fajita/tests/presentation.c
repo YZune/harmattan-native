@@ -2,6 +2,7 @@
 #define WITH_HARDWARE 1
 #include "../presentation.h"
 #include "../pan_watch.h"
+#include "../edge_watch.h"
 #include "../sound_probe.h"
 
 static unsigned char shadow[HEIGHT * WIDTH * 4], source[HEIGHT * (WIDTH * 4 + 16)];
@@ -79,6 +80,34 @@ static void rigid_pan(void) {
     assert(pan.left == -350 && pan.right == 350 && pan.jump == 350);
 }
 
+static void edge_content(void) {
+    const int axes[][2] = {{-1, 0}, {1, 0}, {0, -1}, {0, 1}};
+    for (int y = 0; y < HEIGHT; ++y)
+        for (int x = 0; x < WIDTH; ++x)
+            memset(source + (y*WIDTH+x)*4, 1 + (x/11 + (y/13)*31)%251, 4);
+    for (unsigned i = 0; i < 4; ++i) {
+        struct edge_watch edge;
+        int dx = axes[i][0], dy = axes[i][1];
+        edge_begin(&edge, source, dx, dy, 1);
+        assert(edge.count > 300 && edge_coverage(&edge, source) == 1000);
+        memset(shadow, 0, sizeof shadow);
+        assert(!edge_coverage(&edge, shadow));
+        for (int n = 1; n <= EDGE_RANGE; n += 43) {
+            int x = n*dx, y = n*dy;
+            memset(shadow, 0, sizeof shadow);
+            for (int j = 36; j < HEIGHT; ++j)
+                if (j+y >= 36 && j+y < HEIGHT)
+                    memcpy(shadow + ((j+y)*WIDTH + (x > 0 ? x : 0))*4,
+                           source + (j*WIDTH + (x < 0 ? -x : 0))*4, (WIDTH-abs(x))*4);
+            assert(edge_coverage(&edge, shadow) == 1000);
+            memset(shadow + 330*WIDTH*4, 0, 180*WIDTH*4);
+            assert(edge_coverage(&edge, shadow) < 900);
+        }
+    }
+    memset(source, 0, sizeof source);
+    memset(shadow, 0, sizeof shadow);
+}
+
 static void sound_slider(void) {
     enum { pitch = 4352 };
     static unsigned char image[pitch*H];
@@ -113,6 +142,7 @@ static void sound_slider(void) {
 
 int main(void) {
     sound_slider();
+    edge_content();
     rigid_pan();
     alternating_pages();
     for (int y = 0; y <= H; ++y)

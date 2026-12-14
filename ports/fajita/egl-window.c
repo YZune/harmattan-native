@@ -4,6 +4,7 @@
 #define _GNU_SOURCE
 #define USE_X11
 #include <EGL/egl.h>
+#include <X11/Xatom.h>
 #include <X11/Xutil.h>
 #include <X11/extensions/XShm.h>
 #include <dlfcn.h>
@@ -23,6 +24,9 @@ static EGLint error = EGL_SUCCESS;
 static EGLSurface current, reading;
 static EGLContext context;
 static Display *display;
+static Window swap_listener;
+static Atom swap_atom;
+static int handoff_pending;
 static char config, group;
 
 struct surface {
@@ -279,6 +283,20 @@ XImage *egl_upload_buffer(Display **d) {
     return s && s->attached ? s->image : NULL;
 }
 
+/* Use the same connection as Qt's redirect requests and the fullscreen
+ * put. An empty property on the bridge's private input-only window marks
+ * the interval in which the contents of the X root are not a frame. */
+__attribute__((visibility("hidden")))
+void egl_handoff(int entering) {
+    if (!swap_listener || handoff_pending == entering)
+        return;
+    handoff_pending = entering;
+    if (entering)
+        XChangeProperty(display, swap_listener, swap_atom, XA_CARDINAL, 32, PropModeReplace, NULL, 0);
+    else
+        XDeleteProperty(display, swap_listener, swap_atom);
+}
+
 EGLBoolean eglSwapBuffers(EGLDisplay d, EGLSurface handle) {
     struct surface *s = handle;
     if (!s || !s->id || d != display || (!s->attached && (s->gc || !attach(s)))) {
@@ -291,18 +309,17 @@ EGLBoolean eglSwapBuffers(EGLDisplay d, EGLSurface handle) {
     int ok = XShmPutImage(display, s->id, s->gc, s->image, 0, 0, 0, 0, GL_WIDTH, GL_HEIGHT, False);
     /* A redirected overlay update need not damage the X root. Send the
      * display reader a wakeup on this connection, after the actual put. */
-    static Window listener;
-    static Atom atom;
     static unsigned serial;
-    if (!atom)
-        atom = XInternAtom(display, "_FAJITA_SWAP", False);
-    if (!listener)
-        listener = XGetSelectionOwner(display, atom);
-    if (listener && ok) {
+    if (!swap_atom)
+        swap_atom = XInternAtom(display, "_FAJITA_SWAP", False);
+    if (!swap_listener)
+        swap_listener = XGetSelectionOwner(display, swap_atom);
+    if (swap_listener && ok) {
+        egl_handoff(0);
         XEvent e = {0};
         e.xclient.type = ClientMessage;
-        e.xclient.window = listener;
-        e.xclient.message_type = atom;
+        e.xclient.window = swap_listener;
+        e.xclient.message_type = swap_atom;
         e.xclient.format = 32;
         e.xclient.data.l[0] = ++serial;
 #ifdef MOTION_CHECK
@@ -310,7 +327,7 @@ EGLBoolean eglSwapBuffers(EGLDisplay d, EGLSurface handle) {
         e.xclient.data.l[2] = stamp;
         e.xclient.data.l[3] = motion_tag(s->image->data, s->image->bytes_per_line, TAG_X11);
 #endif
-        XSendEvent(display, listener, False, NoEventMask, &e);
+        XSendEvent(display, swap_listener, False, NoEventMask, &e);
     }
     XSync(display, False);
     return ok;

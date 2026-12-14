@@ -396,6 +396,33 @@ class Motion(unittest.TestCase):
             with self.subTest(source=source), self.assertRaisesRegex(ValueError, 'detached'):
                 motion.menu_offset(opened, broken)
 
+    def test_native_menu_may_round_as_a_block_at_half_coverage_only(self):
+        opened = bytearray(SIZE)
+        opened[36*ROW:200*ROW] = self.detail[36*ROW:200*ROW]
+        opened[217*ROW:237*ROW] = self.detail[217*ROW:237*ROW]
+        opened[349*ROW:370*ROW] = self.detail[349*ROW:370*ROW]
+        solid = bytes(18) + bytes((255, 178, 26))*374 + bytes((50, 50, 50))*94 + bytes(18)
+        half = bytes(18) + bytes((140, 101, 25))*374 + bytes((25, 25, 25))*94 + bytes(18)
+        opened[248*ROW:272*ROW] = solid*24
+        moving = bytearray(SIZE)
+        moving[36*ROW:345*ROW] = opened[61*ROW:370*ROW]
+        moving[36*ROW:177*ROW] = opened[60*ROW:201*ROW]
+        with self.assertRaisesRegex(ValueError, 'detached'):
+            motion.menu_offset(opened, moving)
+        moving[223*ROW:224*ROW] = moving[247*ROW:248*ROW] = half
+        self.assertEqual(motion.menu_offset(opened, moving), 25)
+        for y in (223, 247):
+            for x in (55, 430):
+                broken = moving.copy()
+                broken[y*ROW+3*x] -= 3
+                with self.assertRaisesRegex(ValueError, 'detached'):
+                    motion.menu_offset(opened, broken)
+        for y in (63, 99, 154, 196):
+            broken = moving.copy()
+            broken[y*ROW:(y+1)*ROW] = moving[(y+1)*ROW:(y+2)*ROW]
+            with self.assertRaisesRegex(ValueError, 'detached'):
+                motion.menu_offset(opened, broken)
+
     def test_fractional_menu_edge_cannot_add_a_slider_row(self):
         opened = bytearray(SIZE)
         opened[349*ROW:370*ROW] = self.detail[349*ROW:370*ROW]
@@ -564,6 +591,7 @@ class Motion(unittest.TestCase):
         capture.paths = {'opening_calc': [(0, 480000, False), (33000, 273000, True)]}
         capture.drag = [(125000, 54000), (142000, 61000)]
         capture.flips = dict.fromkeys(('clock', 'contacts'), [(0, 480000, 23345), (16000, 364944, None)])
+        capture.edges = [[(65554, 77555, 996)] for _ in motion.EDGE_STROKES]
         timing = dict(motion=dict(home=dict(submissions_per_second=59.5, p95_ms=18),
                                   lock=dict(p95_ms=21)),
                       queue=dict(home=dict(p95_ms=24), lock=dict(p95_ms=19)),
@@ -571,6 +599,7 @@ class Motion(unittest.TestCase):
         result = dict(paired_return=dict(slots_unchanged=True), private='never export',
                       hardware=dict(presentation=timing), retail_ui=dict(
                           entrances={'opening_calc': dict(dx=273)}, pan_trace=dict(frames=185),
+                          edges=[dict(checked=1, pages=35) for _ in motion.EDGE_STROKES],
                           menu_px=[65, 120, 168, 182, 70], pan_px=[-121, 120]))
         with tempfile.TemporaryDirectory() as root:
             out = Path(root)/'review'
@@ -583,12 +612,16 @@ class Motion(unittest.TestCase):
             self.assertIn('[125000,54000]', page)
             self.assertIn('"ages":{"lock":19,"home":24}', page)
             self.assertIn('[0,480000,23345],[16000,364944,null]', page)
+            self.assertIn('[65554,77555,996]', page)
+            self.assertIn('"edgePages":210', page)
             self.assertEqual(page.count('cGl4ZWw='), len(motion.SHOTS))
             self.assertNotIn('never export', page)
             self.assertNotIn('@@data@@', page)
             with self.assertRaises(FileExistsError):
                 motion_report.export(out, capture, result)
             with patch.dict(capture.flips, clock=[]), self.assertRaises(ValueError):
+                motion_report.export(out, capture, result)
+            with patch.object(capture, 'edges', capture.edges[:-1]), self.assertRaises(ValueError):
                 motion_report.export(out, capture, result)
             for key in ('slots_unchanged', 'synchronised', 'image'):
                 with self.subTest(key=key), self.assertRaises(ValueError):
@@ -612,6 +645,50 @@ class Motion(unittest.TestCase):
             with self.assertRaises(ValueError):
                 motion.unlock_drag('\n'.join(bad))
 
+    def test_first_page_of_every_edge_drag_belongs_to_the_application(self):
+        windows = {'calc': '3a', 'clock': '3b', 'contacts': '3c'}
+        frames = dict.fromkeys(('zero', 'resumed_calc', 'contacts', 'from_card'), self.detail)
+        tag = motion.grid_tag(self.detail)
+        lines = []
+        for index, (app, dx, dy) in enumerate(motion.EDGE_STROKES):
+            start = 100*(index+1)
+            target = f'{app} id={windows[app]}'
+            lines.append(f'WM edge={target} dx={dx} dy={dy} start={start} probes=500 tag={tag}')
+            for n in range(7):
+                t = 73000+n*18000
+                lines.append(f'WM paint={start+n} us={t} tag={500+n}')
+                lines.append(f'WM page={start+n+1} read={t+1000} us={t+16000} tag={500+n} cover=999 ok=1')
+            lines.append(f'WM edge_end={start+38} pages=38 checked=7 redirect=1 release=1')
+            if dy <= 0:
+                lines.append(f'WM leave={target} mapped=1')
+        report = '\n'.join(lines)
+        result = motion.edge_traces(report, windows, frames)
+        self.assertEqual([item['pages'] for item in result], [38]*6)
+        self.assertEqual([item['first_us'] for item in result], [89000]*6)
+        with self.assertRaisesRegex(ValueError, r'late calc .*page 1, flip 101 .*50001 us'):
+            motion.edge_traces(report.replace('us=89000', 'us=124001', 1), windows, frames)
+        with self.assertRaisesRegex(ValueError, r'disappeared .*page 1, flip 101 .*879 per mille'):
+            motion.edge_traces(report.replace('cover=999', 'cover=879', 1), windows, frames)
+        # A single exposed Home frame was enough for a visible flash. Even
+        # a matching GLES swap cannot legitimise the wrong window contents.
+        for old, new in (('tag=500 cover=', 'tag=33 cover='), ('cover=999', 'cover=879'),
+                         ('ok=1', 'ok=0'), ('page=101', 'page=102'), ('us=89000', 'us=70000'),
+                         ('paint=101', 'paint=103'), ('id=3b', 'id=3c'), ('dy=178', 'dy=0'),
+                         ('start=100', 'start=99'), ('checked=7', 'checked=6'),
+                         ('redirect=1', 'redirect=0'), ('release=1', 'release=0'),
+                         (f'start=300 probes=500 tag={tag}', 'start=300 probes=500 tag=1'),
+                         ('probes=500', 'probes=0'), ('probes=500', 'probes=676'),
+                         ('dy=178 start=200 probes=500', 'dy=178 start=200 probes=892'),
+                         ('pages=38', 'pages=37'),
+                         ('edge_end=138', 'edge_end=139'), ('tag=501 cover=', 'tag=500 cover=')):
+            with self.subTest(old=old), self.assertRaises(ValueError):
+                motion.edge_traces(report.replace(old, new, 1), windows, frames)
+        for bad in ('', report + '\n' + report, lines[0], '\n'.join(lines[:-1]),
+                    report.replace(lines[2], ''), report.replace(lines[1], ''),
+                    report.replace('WM edge=calc id=3a dx=385', 'WM leave=calc id=3a mapped=1')):
+            with self.assertRaises(ValueError):
+                motion.edge_traces(bad, windows, frames)
+
     def test_page_flip_and_cadence_are_required(self):
         pan = dict(frames=183, span_us=3082000, submissions_per_second=59,
                    p95_ms=18, over_25ms=2)
@@ -621,8 +698,11 @@ class Motion(unittest.TestCase):
         timing = dict(scanout=dict(synchronised=True, flips=820), checks=44,
                       motion=dict(home=pan, lock=lock), queue=queues)
         sample = 'WM pan frames=183 positions=121 left=-290 right=0 jump=18 splits=0 pages=183\n'
-        replay = dict(frames=40, pan_trace=motion.pan_trace(sample),
+        replay = dict(frames=40, pan_trace=motion.pan_trace(sample), edges=[dict(last_flip=665)],
                       continuous={'contacts': dict(last_flip=510)})
+        jitter = dict(frames=47, p95_ms=29, over_25ms=3)
+        with self.assertRaisesRegex(ValueError, '47 frames, P95 29 ms, 3 intervals over 25 ms'):
+            motion.check_timing(timing | dict(motion=dict(home=pan, lock=lock | jitter)), replay)
         for bad in ('', sample*2, sample.replace('splits=0', 'splits=1'),
                     sample.replace('positions=121', 'positions=1'), sample.replace('pages=183', 'pages=182'),
                     sample.replace('jump=18', 'jump=110'), sample.replace('-290', '-65')):
@@ -639,6 +719,7 @@ class Motion(unittest.TestCase):
                 motion.check_timing(timing | dict(motion=dict(home=pan, lock=lock | change)), replay)
         for overrides in (dict(scanout=dict(synchronised=False)), dict(checks=39),
                           dict(scanout=dict(synchronised=True, flips=509)),
+                          dict(scanout=dict(synchronised=True, flips=664)),
                           dict(motion=dict(lock=lock, home=pan | dict(frames=182))),
                           dict(motion=dict(lock=lock, home=pan | dict(p95_ms=27))),
                           dict(motion=dict(lock=lock, home=pan | dict(submissions_per_second=31)))):

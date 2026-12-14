@@ -3,7 +3,7 @@ import base64
 import json
 
 from image import require
-from motion_replay import MENU_FRAMES, SHOTS
+from motion_replay import EDGE_STROKES, MENU_FRAMES, SHOTS
 
 CAPTIONS = {
     'home': ('初始桌面', 'Initial Home'),
@@ -44,11 +44,15 @@ def export(out, capture, result):
     timing = result['hardware']['presentation']
     require(list(capture.pngs) == SHOTS and capture.drag and set(capture.paths) == set(ui['entrances']) and
             set(capture.flips) == {'clock', 'contacts'} and all(capture.flips.values()) and
+            len(capture.edges) == len(ui['edges']) == len(EDGE_STROKES) and
+            all(len(points) == item['checked'] > 0
+                for points, item in zip(capture.edges, ui['edges'], strict=True)) and
             result['paired_return']['slots_unchanged'] and timing['scanout']['synchronised'],
             'incomplete motion review')
     data = dict(captions=CAPTIONS, paths=capture.paths, entries=ui['entrances'],
                 dismissals=MENU_FRAMES, menu=ui['menu_px'], pan=ui['pan_px'],
-                drag=capture.drag, delivery=capture.flips, lockP95=timing['motion']['lock']['p95_ms'],
+                drag=capture.drag, delivery=capture.flips, edges=capture.edges,
+                edgePages=sum(entry['pages'] for entry in ui['edges']), lockP95=timing['motion']['lock']['p95_ms'],
                 ages={name: timing['queue'][name]['p95_ms'] for name in ('lock', 'home')},
                 sweep=ui['pan_trace'], rate=timing['motion']['home']['submissions_per_second'],
                 p95=timing['motion']['home']['p95_ms'], flips=timing['scanout']['flips'],
@@ -92,8 +96,8 @@ aside{align-self:start;padding:18px 20px 21px;background:#1c232b;border:1px soli
 b{color:#c5fff4;font-weight:600}svg{width:100%;margin-top:14px;display:block}
 #legend{font-size:13px;color:#b8c6cf}#hint{margin:18px 0 6px;font-size:13px}
 details{margin-top:14px}summary{color:#91e3d6;cursor:pointer}#guide{margin:8px 0;font-size:14px}
-#graphs{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,360px),1fr));gap:12px}
-#graphs svg{max-width:none}#graphs p{font-size:13px}
+#graphs,#edges{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr));gap:12px}
+#graphs svg,#edges svg{max-width:none}#graphs p,#edges p{font-size:13px}
 footer{border-top:1px solid #354049;margin-top:14px;padding-top:12px;font-size:13px}
 dialog{padding:0;background:#0d1217;color:white;border:1px solid #39404a;max-width:96vw;width:max-content}
 dialog::backdrop{background:#06080be8}dialog header{padding:6px 10px;flex-wrap:nowrap;font-size:14px}
@@ -108,7 +112,7 @@ dialog::backdrop{background:#06080be8}dialog header{padding:6px 10px;flex-wrap:n
 <header><div><small>OnePlus 6T · Harmattan PR1.3 · mcompositor</small><h1 id="heading"></h1></div>
 <button id="lang">English</button></header>
 <nav id="tabs"></nav><div id="choices"></div>
-<section id="layout"><div><div id="frames"></div><div id="rims"></div></div>
+<section id="layout"><div><div id="frames"></div><div id="rims"></div><div id="edges"></div></div>
 <aside aria-live="polite"><small id="badge"></small><h2 id="title"></h2><p id="desc"></p>
 <div id="plot"></div><p id="legend"></p><div id="meta"></div></aside></section>
 <p id="hint"></p>
@@ -120,7 +124,9 @@ dialog::backdrop{background:#06080be8}dialog header{padding:6px 10px;flex-wrap:n
 <div id="inspect"><img alt="" id="zoomed"></div></dialog>
 <script>
 const data=@@data@@, names=Object.keys(data.images), el=id=>document.getElementById(id)
-let zh=true, page=0, selected=0, current=0
+const sections=['entry','pan','tasks','menu','unlock','edge-drags','all']
+const section=()=>Math.max(0,sections.indexOf(location.hash.slice(1)))
+let zh=true, page=section(), selected=0, current=0
 const t=(cn,en)=>zh?cn:en
 function button(text,active,fn){
  const b=document.createElement('button')
@@ -191,12 +197,12 @@ function curve(points,drag=false){
  el('legend').textContent=drag?t('灰线为输入位移，绿点为锁屏窗口的实际位置。','Grey shows input, green marks the lock window position.'):
   t('灰线为原版曲线，绿点为实际换帧，橙点对应中间画面。','Grey shows OutQuint, green marks swaps and orange marks the captured frame.')
 }
-function timeline(name,points){
+function timeline(name,points,edge=false){
  const card=document.createElement('aside'), title=document.createElement('b'), stats=document.createElement('p')
- const ms=v=>(v/1000).toFixed(1)+' ms', x=us=>14+us*328/410000
+ const period=edge?200:300, ms=v=>(v/1000).toFixed(1)+' ms', x=us=>14+240*us/(period*1000)
  let previous=null, gap=0, slowest=0, matched=0, dots=''
  for(const [us,px,lag] of points){
-  const label=ms(us)+' · '+(px/1000).toFixed(2)+' px'
+  const label=ms(us)+' · '+(edge?(px/10).toFixed(1)+'%':(px/1000).toFixed(2)+' px')
   if(lag!==null){
    const end=us+lag
    if(previous!==null)gap=Math.max(gap,end-previous)
@@ -208,14 +214,16 @@ function timeline(name,points){
   }
   dots+='<circle fill="'+(lag===null?'none':'#76e6d7')+'" stroke="#76e6d7" r="3" cx="'+x(us)+'" cy="22"><title>'+label+'</title></circle>'
  }
- title.textContent=name+' · '+matched+' / '+points.length+t(' 次换帧匹配到翻页',' swaps matched to flips')
+ title.textContent=name+' · '+(edge?matched+t(' 次翻页',' flips'):
+  matched+' / '+points.length+t(' 次换帧匹配到翻页',' swaps matched to flips'))
  card.append(title)
  card.insertAdjacentHTML('beforeend','<svg viewBox="0 0 356 76" role="img" aria-label="'+name+'">'+
   '<path d="M14 15V65 M254 15V65" stroke="#46525e"/><g font-size="11" fill="#afbbc6">'+
-  '<text x="10" y="11">0</text><text x="231" y="11">300 ms</text></g>'+dots+'</svg>')
- stats.textContent=t('最大翻页间隔 ','Longest interval ')+ms(gap)+t(' · 最长换帧到翻页 ',' · Longest swap to flip ')+ms(slowest)
+  '<text x="10" y="11">0</text><text x="231" y="11">'+period+' ms</text></g>'+dots+'</svg>')
+ stats.textContent=(edge?t('首张活动页 ','First flip ')+ms(points[0][0]+points[0][2]):
+  t('最大翻页间隔 ','Longest interval ')+ms(gap))+t(' · 最长换帧到翻页 ',' · Longest swap to flip ')+ms(slowest)
  card.append(stats)
- el('graphs').append(card)
+ el(edge?'edges':'graphs').append(card)
 }
 function render(){
  document.documentElement.lang=t('zh-CN','en')
@@ -229,13 +237,18 @@ function render(){
   'Numbers follow capture order. Open a frame and select a detail for native pixels. Use the arrows to compare the same area across frames.')
  el('scope').textContent=t('使用模拟触点。截图来自已完成翻页的活动缓冲，未插帧。屏幕实际可见性、撕裂和手指操作仍需现场确认。',
   'Synthetic input and active buffer readbacks after completed page flips. No interpolated frames. Check panel visibility, tearing and physical touch separately.')
- const tabs=t(['侧滑进场','桌面横滑','多任务','状态菜单','解锁','全部画面'],['Entry','Pan','Tasks','Menu','Unlock','All frames'])
- el('tabs').replaceChildren(...tabs.map((name,i)=>button(name,i===page,()=>{page=i;selected=0;render()})))
+ const tabs=t(['侧滑进场','桌面横滑','多任务','状态菜单','解锁','边缘拖动','全部画面'],
+  ['Entry','Pan','Tasks','Menu','Unlock','Edge drags','All frames'])
+ el('tabs').replaceChildren(...tabs.map((name,i)=>button(name,i===page,()=>{
+  page=i;selected=0;render()
+  location.hash=sections[i]
+ })))
  const choices=[
   t(['首次打开计算器','再次唤起','从卡片恢复'],['Open Calculator','Raise Calculator','Restore card']),
-  [],[],data.menu.map((v,i)=>t('第 '+(i+1)+' 次','Pass '+(i+1))+' · '+v+' px'),[],[]][page]
+  [],[],data.menu.map((v,i)=>t('第 '+(i+1)+' 次','Pass '+(i+1))+' · '+v+' px'),[],[],[]][page]
  el('choices').replaceChildren(...choices.map((name,i)=>button(name,i===selected,()=>{selected=i;render()})))
- for(const id of ['meta','plot','frames','rims','legend']) el(id).replaceChildren()
+ for(const id of ['meta','plot','frames','rims','legend','edges']) el(id).replaceChildren()
+ el('hint').hidden=page===5
  el('title').textContent=tabs[page]
  const trio=(images,labels)=>images.forEach((name,i)=>shot(name,labels[i]))
  el('stream').hidden=page!==0
@@ -296,6 +309,17 @@ function render(){
   row(t('移动换帧数','Moving swaps'),data.drag.length)
   row(t('帧间隔 P95','P95 interval'),data.lockP95+' ms')
   row(t('读取到翻页 P95','Read to flip P95'),data.ages.lock+' ms')
+ }else if(page===5){
+  const labels=t(['计算器 · 右侧','计算器 · 顶部撤回','计算器 · 左侧','时钟 · 左侧','通讯录 · 左侧','任务卡片恢复后 · 底部'],
+    ['Calculator · Right','Calculator · Top, cancel','Calculator · Left','Clock · Left','Contacts · Left','Restored card · Bottom'])
+  data.edges.forEach((pairs,i)=>timeline(labels[i],pairs.map(([us,end,cover])=>[us,cover,end-us]),true))
+  el('desc').textContent=t('从按下开始计时。前 200 毫秒内读取的画面，在翻页后都要匹配合成器输出和原应用内容。',
+    'Timing starts at press. Every page sourced in the first 200 ms must match a compositor swap and the original application.')
+  el('legend').textContent=t('绿点是匹配的合成换帧，橙点是前台翻页。线段连接同一帧的两次观测。',
+    'Each line links a matched compositor swap in green to the active page in orange.')
+  row(t('起手核对帧数','Early pages'),data.edges.flat().length)
+  row(t('应用采样点最低匹配率','Lowest app sample match'),(Math.min(...data.edges.flat().map(p=>p[2]))/10).toFixed(1)+'%')
+  row(t('整段拖动核对页数','Pages across full drags'),data.edgePages)
  }else{
   names.forEach(name=>shot(name,t(...data.captions[name])))
   el('desc').textContent=t('按采集顺序列出所有已核验画面。','All verified readbacks in capture order.')
@@ -303,6 +327,11 @@ function render(){
  }
  row(t('整轮 KMS 翻页','Session KMS flips'),data.flips)
 }
+window.addEventListener('hashchange',()=>{
+ if(page===section())return
+ el('big').close()
+ page=section();selected=0;render()
+})
 el('lang').onclick=()=>{zh=!zh;render()}
 el('close').onclick=()=>el('big').close()
 el('prev').onclick=()=>inspectFrame(current-1)

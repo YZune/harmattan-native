@@ -26,6 +26,25 @@ static void *next(const char *name) {
 
 #include "window_upload.h"
 
+/* PR1.3 redirects the fullscreen client before expanding the two overlay
+ * shapes. A software X server exposes the backing desktop in between.
+ * Bracket just the return from direct rendering. The native manager still
+ * owns the overlay, redirection, input shape and the whole Swipe animation. */
+extern void egl_handoff(int);
+
+void _ZN24MCompositeManagerPrivate17showOverlayWindowEb(void *manager, _Bool show) {
+    static void (*original)(void *, _Bool);
+    static int hidden;
+    if (!original)
+        original = next("_ZN24MCompositeManagerPrivate17showOverlayWindowEb");
+    if (show && hidden)
+        egl_handoff(1);
+    original(manager, show);
+    hidden = !show;
+    if (!show)
+        egl_handoff(0); /* Cancelled before the first swap. */
+}
+
 /* The world-matrix cache in this release is shared by multiple programs.
  * Invalidate it at a program boundary so the stock setter can upload the
  * actual transform even when it matches the preceding program. */

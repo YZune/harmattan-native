@@ -14,7 +14,7 @@ struct frame_job {
 #ifdef MOTION_CHECK
     const char *trace;
     unsigned tag;
-    int matched;
+    int matched, coverage;
 #endif
 };
 
@@ -121,7 +121,15 @@ static void completed_write(struct frame_job job) {
     if (job.trace) {
         if (!strcmp(job.trace, "home"))
             pan_pages += job.matched;
-        else
+        else if (!strcmp(job.trace, "edge")) {
+            edge_probe.pages += job.matched;
+            if (job.started - edge_probe.start <= EDGE_SPAN_US) {
+                ++edge_probe.checked;
+                printf("WM page=%d read=%ld us=%ld tag=%u cover=%d ok=%d\n",
+                       updates, job.started - edge_probe.start, time - edge_probe.start,
+                       job.tag, job.coverage, job.matched);
+            }
+        } else
             printf("WM shown=%s flip=%d us=%u tag=%u ok=%d\n",
                    job.trace, updates, (unsigned)time, job.tag, job.matched);
     }
@@ -241,6 +249,11 @@ static int show(struct rows rows, int check, long source) {
                             .scaling = scaling, .submitted = frame_us()};
 #ifdef MOTION_CHECK
     job.trace = motion.name && !strcmp(motion.name, "home") ? motion.name : stream_app;
+    if (edge_probe.start) {
+        job.trace = "edge";
+        if (source - edge_probe.start <= EDGE_SPAN_US)
+            job.coverage = edge_coverage(&edge_probe, previous);
+    }
     if (job.trace) {
         job.tag = motion_tag(previous, WIDTH*4, TAG_UPRIGHT);
         /* A submitted frame may precede its X notification. Keep sampling

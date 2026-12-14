@@ -25,6 +25,8 @@ def main():
                     help='exercise 2048 keyboard transitions with shared and ordinary reads')
     ap.add_argument('--lock-stress', action='store_true',
                     help='cycle the lock 1024 times across all edge and letterbox starting positions')
+    ap.add_argument('--handoff-stress', action='store_true',
+                    help='race 1024 overlay transitions per available root read method')
     args = ap.parse_args()
     if not args.xvfb:
         ap.error('Xvfb required')
@@ -46,6 +48,8 @@ def main():
             options.append('-DKEYBOARD_STRESS=1')
         if args.lock_stress:
             options.append('-DLOCK_STRESS=1')
+        if args.handoff_stress:
+            options.append('-DHANDOFF_STRESS=1')
         subprocess.run([cc, '-std=gnu11', '-pthread', '-Wall', '-Wextra', '-Werror', *options, src,
                         *shlex.split(pkgconfig), '-o', exe], check=True)
         observer = root/'observer'
@@ -73,8 +77,9 @@ def main():
                     number = os.read(read_number, 64).strip()
                     if not number.isdigit() or p.poll() is not None:
                         raise RuntimeError('private Xvfb did not start')
+                    stress = args.keyboard_stress or args.lock_stress or args.handoff_stress
                     subprocess.run([program, ':'+number.decode('ascii')], env=env, cwd=work,
-                                   timeout=180 if args.keyboard_stress or args.lock_stress else 12, check=True)
+                                   timeout=180 if stress else 12, check=True)
                 except subprocess.CalledProcessError:
                     print('Private X server status', p.poll(), flush=True)
                     raise

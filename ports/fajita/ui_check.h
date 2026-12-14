@@ -80,7 +80,11 @@ static void save_motion(void) {
 #endif
 
 /* Fixed actions only. Times are measured from the first valid Home frame. */
-enum test_action { IMAGE, TOUCH, TWICE, STROKE, MAPS, KEY, LAUNCH, MINIMIZE, GLIDE, HOLD, PAN };
+enum test_action { IMAGE, TOUCH, TWICE, STROKE, MAPS, KEY, LAUNCH, MINIMIZE, GLIDE, HOLD, PAN,
+#ifdef MOTION_CHECK
+                   RETRACT,
+#endif
+};
 struct test_step {
     int when;
     enum test_action action;
@@ -364,10 +368,46 @@ static void ui_check(long now) {
         expected = (enum role)op->dx;
         ui_tap(op->x, op->y);
         break;
+#ifdef MOTION_CHECK
+    case RETRACT:
+    case MINIMIZE: {
+        /* A sleeping ui_drag can skip a one-refresh exposure at gesture
+         * recognition. Exercise the normal poll, read and flip loop. */
+        if (!started) {
+            if (!retire_frames(0))
+                ++errors;
+            started = now;
+            edge_begin(&edge_probe, previous, op->dx, op->dy, frame_us());
+            printf("WM edge=%s id=%lx dx=%d dy=%d start=%d probes=%d tag=%u\n",
+                   name_of[front], win[front], op->dx, op->dy, updates, edge_probe.count,
+                   motion_tag(previous, WIDTH*4, TAG_UPRIGHT));
+        }
+        int elapsed = now - started;
+        if (elapsed >= 700) {
+            if (!retire_frames(0))
+                ++errors;
+            printf("WM edge_end=%d pages=%u checked=%u redirect=%u release=%u\n",
+                   updates, edge_probe.pages, edge_probe.checked, edge_probe.redirects, edge_probe.releases);
+            edge_probe.start = 0;
+            ui_point(0, 0, 0);
+            started = 0;
+            if (op->action == MINIMIZE)
+                expected = DESKTOP;
+        } else {
+            int phase = elapsed;
+            if (op->action == RETRACT)
+                phase = 2*(elapsed < 350 ? elapsed : 700-elapsed);
+            ui_point(panel_x(op->x + op->dx*phase/700), panel_y(op->y + op->dy*phase/700), 1);
+            --step;
+        }
+        break;
+    }
+#else
     case MINIMIZE:
         expected = DESKTOP;
         ui_drag(op->x, op->y, op->dx, op->dy);
         break;
+#endif
     case TOUCH:
 #ifdef SOUND_CHECK
         if (op->label && !strcmp(op->label, "open_sound"))

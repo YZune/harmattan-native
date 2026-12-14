@@ -10,8 +10,34 @@ static long resync;
 #ifdef WITH_MCOMPOSITOR
 static Window swap_listener;
 static Atom swap_message;
+static int overlay_pending;
+
+static Bool overlay_marker(Display *display, XEvent *e, XPointer data) {
+    (void)display;
+    (void)data;
+    return e->type == PropertyNotify && e->xproperty.window == swap_listener &&
+           e->xproperty.atom == swap_message;
+}
+
+/* The root read and PropertyNotify use the same connection. A redirect
+ * can start after need_frame() drained the queue, even during XSync.
+ * By the synchronous image reply every preceding marker is queued. Leave
+ * it for need_frame(), including the wakeup for a completed handoff. */
+static int overlay_ready(void) {
+    XEvent event;
+    if (overlay_pending)
+        return 0;
+    if (watch && XEventsQueued(watch, QueuedAlready) &&
+        XCheckIfEvent(watch, &event, overlay_marker, NULL)) {
+        XPutBackEvent(watch, &event);
+        return 0;
+    }
+    return 1;
+}
 #ifdef MOTION_CHECK
 #include "motion_tag.h"
+#include "edge_watch.h"
+static struct edge_watch edge_probe;
 static int swap_x;
 static unsigned swap_serial, swap_tag, motion_points, unlock_origin;
 static const char *motion_path, *stream_app;
@@ -21,6 +47,11 @@ static void observe_swap(const XClientMessageEvent *event) {
     int milli = (int)event->data.l[1];
     swap_x = milli / 1000;
     swap_tag = (unsigned)event->data.l[3];
+    if (edge_probe.start) {
+        unsigned elapsed = (unsigned)event->data.l[2] - (unsigned)edge_probe.start;
+        if (elapsed <= EDGE_SPAN_US + 50000)
+            printf("WM paint=%u us=%u tag=%u\n", swap_serial, elapsed, swap_tag);
+    }
     if (unlock_origin && milli)
         printf("WM drag=%u us=%u milli=%d\n", swap_serial,
                (unsigned)event->data.l[2] - unlock_origin, milli);
@@ -58,6 +89,8 @@ static int start_damage(void) {
 #ifdef WITH_MCOMPOSITOR
     swap_message = XInternAtom(watch, "_FAJITA_SWAP", False);
     swap_listener = XCreateWindow(watch, root, 0, 0, 1, 1, 0, 0, InputOnly, CopyFromParent, 0, NULL);
+    overlay_pending = 0;
+    XSelectInput(watch, swap_listener, PropertyChangeMask);
     XSetSelectionOwner(watch, swap_message, swap_listener, CurrentTime);
     if (!swap_listener || XGetSelectionOwner(watch, swap_message) != swap_listener) {
         stop_damage();
@@ -90,6 +123,17 @@ static int need_frame(long now, int forced) {
             XEvent e;
             XNextEvent(watch, &e);
 #ifdef WITH_MCOMPOSITOR
+            if (overlay_marker(watch, &e, NULL)) {
+                overlay_pending = e.xproperty.state == PropertyNewValue;
+#ifdef MOTION_CHECK
+                if (edge_probe.start) {
+                    edge_probe.redirects += overlay_pending;
+                    edge_probe.releases += !overlay_pending;
+                }
+#endif
+                dirty = 1;
+                continue;
+            }
             if (e.type == ClientMessage && e.xclient.window == swap_listener &&
                 e.xclient.message_type == swap_message && e.xclient.format == 32) {
                 dirty = 1;
@@ -109,7 +153,7 @@ static int need_frame(long now, int forced) {
             ++idle_skips;
             return 0;
         }
-        /* Clear the old region before XGetImage on the other connection.
+        /* Clear the old region before the screen read.
          * A change after this round trip must trigger another frame. */
         XDamageSubtract(watch, damage, None, None);
         XSync(watch, False);

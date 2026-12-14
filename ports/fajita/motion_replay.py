@@ -32,6 +32,20 @@ MENU_FRAMES = (
 MENUS = tuple(group[0] for group in MENU_FRAMES)
 
 
+def half_track(rgb, shift):
+    """Independent evidence that PanelLevels is exactly between two rows."""
+    # At half coverage the orange fill is painted over a half-covered
+    # grey undercoat. Its channels are 0.5*fill + 0.25*50. Check both
+    # straight rims across the coloured and unfilled parts of the track.
+    half = bytes((2*v+50)//4 for v in (255, 178, 26))*370
+    for y in (248-shift, 272-shift):
+        if y < 36 or shell.crop(rgb, 382, y, 472, y+1) != bytes([25])*270:
+            return False
+        if any(abs(a-b) > 1 for a, b in zip(shell.crop(rgb, 8, y, 378, y+1), half, strict=True)):
+            return False
+    return True
+
+
 def menu_offset(opened, closing):
     """Track the actual moving captions, excluding numeric battery/time fields."""
     def caption(rgb, y):
@@ -57,9 +71,12 @@ def menu_offset(opened, closing):
     def rows_match(row, other):
         return row == other or all(abs(a-b) <= 2 for a, b in zip(row, other, strict=True))
 
-    # Native sysuid labels round their common fractional position
-    # separately from the backgrounds. Each label must move as a whole.
-    label_offsets = (0, -1)
+    # The upper sysuid controls and their labels are one native block.
+    # Only at the measured half-pixel tie can that whole block round one
+    # row below the embedded PanelLevels countdown. Never choose per row.
+    offsets = [(0, 0), (0, -1)]
+    if half_track(closing, shift):
+        offsets.append((-1, -1))
     track = opened[260*1440:261*1440]
     for y in range(36, edge+1):
         # Only the right-aligned charge and countdown values are live.
@@ -70,11 +87,12 @@ def menu_offset(opened, closing):
         start = source*1440
         ref = opened[start:start+w*3]
         # Profile caption, text inside its buttons and volume caption
-        # on the pinned Chinese PR1.3 menu. The button edges stay put.
-        if source < 85 or 91 <= source < 109 or 125 <= source < 163:
-            label_offsets = tuple(d for d in label_offsets
-                                  if rows_match(row, opened[start+d*1440:start+(d+1)*1440]))
-            valid = bool(label_offsets)
+        # on the pinned Chinese PR1.3 menu. PanelLevels starts at y=202.
+        if source < 202:
+            label = source < 85 or 91 <= source < 109 or 125 <= source < 163
+            offsets = [pair for pair in offsets
+                       if rows_match(row, opened[start+pair[label]*1440:start+(pair[label]+1)*1440])]
+            valid = bool(offsets)
         elif 247 <= source <= 249 or 270 <= source <= 272:
             # PanelLevels draws two rounded 24 px tracks at y=248.
             # Only their rims have fractional coverage. A half-pixel
@@ -474,6 +492,7 @@ class Capture:
         self.paths = {}
         self.drag = []
         self.flips = {}
+        self.edges = []
 
 
 def entrances(text, frames, capture):
@@ -526,6 +545,96 @@ def unlock_drag(text, capture=None):
                 last_px=round(points[-1][2]/1000, 1), swaps=len(points))
 
 
+EDGE_STROKES = (('calc', -385, 0), ('calc', 0, 178), ('calc', 385, 0),
+                ('clock', 385, 0), ('contacts', 385, 0), ('contacts', 0, -650))
+
+
+def grid_tag(rgb):
+    """The body grid from motion_tag.h in a verified upright RGB readback."""
+    tag = 2166136261
+    for y in range(42, 854, 23):
+        for x in range(1, 480, 13):
+            i = (y*480+x)*3
+            tag = (tag ^ int.from_bytes(rgb[i:i+3], 'big')) * 16777619 & 0xffffffff
+    return tag
+
+
+def edge_traces(text, windows, frames, capture=None):
+    """Check every page from press, including exposures before the first moving swap."""
+    records = iter(line for line in text.splitlines()
+                   if line.startswith(('WM edge', 'WM page=', 'WM paint=', 'WM leave=')))
+    results = []
+    last_flip = last_swap = 0
+    # Reuse the same body after retracting from the top. Only Clock has
+    # live hands between the settled readback and the following press.
+    references = ('zero', 'resumed_calc', 'resumed_calc', None, 'contacts', 'from_card')
+    for (app, dx, dy), reference in zip(EDGE_STROKES, references, strict=True):
+        window = windows[app]
+        start = re.fullmatch(rf'WM edge={app} id={window} dx={dx} dy={dy} '
+                             r'start=(\d+) probes=(\d+) tag=(\d+)', next(records, ''))
+        # edge_watch.h starts with 27 columns and 45 rows, then excludes
+        # 216 / 18 grid lines along the travel axis before filtering texels.
+        max_probes = (27-12)*45 if dx else 27*(45-12)
+        require(start and int(start[1]) > last_flip and 300 <= int(start[2]) <= max_probes,
+                'missing edge press or insufficient application samples '+app)
+        require(int(start[3]) < 2**32 and (not reference or int(start[3]) == grid_tag(frames[reference])),
+                'application not restored before edge press '+app)
+        before = int(start[1])
+        swaps, pages = [], []
+        for line in records:
+            if line.startswith('WM paint='):
+                point = re.fullmatch(r'WM paint=(\d+) us=(\d+) tag=(\d+)', line)
+                require(point, 'malformed edge swap')
+                swaps.append(tuple(map(int, point.groups())))
+            elif line.startswith('WM page='):
+                point = re.fullmatch(r'WM page=(\d+) read=(\d+) us=(\d+) tag=(\d+) cover=(\d+) ok=1', line)
+                require(point, f'unverified active page {len(pages)+1} during {app} edge drag')
+                pages.append(tuple(map(int, point.groups())))
+            else:
+                break
+        else:
+            raise ValueError('missing edge release '+app)
+        end = re.fullmatch(r'WM edge_end=(\d+) pages=(\d+) checked=(\d+) redirect=1 release=1', line)
+        require(end and 20 <= int(end[1])-before == int(end[2]) <= 55 and
+                4 <= len(pages) == int(end[3]) <= int(end[2]), 'incomplete edge page trace '+app)
+        require(4 <= len(swaps) <= 32 and swaps[0][0] > last_swap and
+                0 < swaps[0][1] < swaps[-1][1] <= 250000 and
+                all(b[0] == a[0]+1 and b[1] > a[1] for a, b in zip(swaps, swaps[1:])) and
+                all(tag < 2**32 for _, _, tag in swaps), 'invalid edge swap order '+app)
+        # Read and swap wakeups can cross, and identical paints can coalesce.
+        # Every early flip must still have an earlier, distinct matching swap.
+        pairs = []
+        previous = finished = 0
+        for i, (flip, read, us, tag, coverage) in enumerate(pages, 1):
+            where = f'{app} ({dx}, {dy}) page {i}, flip {flip}'
+            require(flip == before+i, f'missing or reordered {where}, expected flip {before+i}')
+            require(previous < read <= 200000 and read < us and finished < us,
+                    f'invalid edge timing for {where} (read {read} us, flip {us} us)')
+            require(us-read <= 50000, f'late {where} ({us-read} us from read to flip, limit 50000 us)')
+            require(960 <= coverage <= 1000,
+                    f'application disappeared during {where} (sample match {coverage} per mille, minimum 960)')
+            match = next(((serial, t) for serial, t, rgb in swaps
+                          if serial > last_swap and rgb == tag and 0 < us-t <= 50000), None)
+            require(match, f'edge page without a matching compositor swap for {where} at {us} us')
+            last_swap, painted = match
+            pairs.append((painted, us, coverage))
+            previous, finished = read, us
+        require(previous >= 150000 and len({p[3] for p in pages}) >= 4 and
+                all(b[1]-a[1] <= 50000 for a, b in zip(pairs, pairs[1:])),
+                'stalled or truncated edge drag '+app)
+        last_swap, last_flip = swaps[-1][0], int(end[1])
+        if dy <= 0:
+            require(next(records, '') == f'WM leave={app} id={window} mapped=1',
+                    'wrong application after edge drag '+app)
+        if capture is not None:
+            capture.edges.append(pairs)
+        results.append(dict(app=app, dx=dx, dy=dy, pages=int(end[2]), checked=len(pairs),
+                            first_us=pairs[0][1], min_per_mille=min(v for _, _, v in pairs),
+                            last_flip=last_flip))
+    require(next(records, None) is None, 'unexpected edge trace')
+    return results
+
+
 def pan_trace(text):
     lines = re.findall(r'^WM pan (.*)$', text, re.M)
     match = len(lines) == 1 and re.fullmatch(
@@ -569,15 +678,18 @@ def check_session(session, text, capture):
               frames['done_editing'], frames['back_to_cards'])
     return dict(**locks, clients=clients, frames=len(images), pan_px=pan, menu_px=offsets,
                 entrances=entrances(text, frames, capture), pan_trace=pan_trace(text),
+                edges=edge_traces(text, windows, frames, capture),
                 unlock_drag=unlock_drag(text, capture), continuous=continuous_entries(text, capture))
 
 
 def check_timing(timing, replay):
     lock = timing['motion']['lock']
     require(lock['frames'] >= 32 and lock['p95_ms'] <= 25 and lock['over_25ms'] * 20 <= lock['frames'] - 1,
-            'uneven first lock drag')
+            f"uneven first lock drag ({lock['frames']} frames, P95 {lock['p95_ms']} ms, "
+            f"{lock['over_25ms']} intervals over 25 ms)")
     pan = timing['motion']['home']
     require(timing['scanout']['synchronised'] and timing['checks'] >= replay['frames'] and
+            timing['scanout']['flips'] >= replay['edges'][-1]['last_flip'] and
             timing['scanout']['flips'] >= replay['continuous']['contacts']['last_flip'] and
             pan['frames'] == replay['pan_trace']['frames'] and
             pan['span_us'] >= 2800000 and pan['submissions_per_second'] >= 50 and

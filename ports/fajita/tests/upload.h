@@ -24,7 +24,7 @@ int upload_xrgb(unsigned id, const uint32_t *pixels, int opaque) {
 }
 
 static void check_pixmaps(void) {
-    if (!attach_surface(getuid())) {
+    if (!attach_image(d, getuid())) {
         puts("SKIP pixmap transfer without MIT-SHM");
         return;
     }

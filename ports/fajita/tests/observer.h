@@ -1,4 +1,5 @@
 #include "upload.h"
+#include "handoff.h"
 
 /* A second connection owns the redirect and the lock window. The display
  * bridge must never restack, take focus, or synthesise its own swipe. */
@@ -27,6 +28,7 @@ static void check_observer(void) {
     assert(read(contact[0], &sample, 1) == 1 && sample == 'X');
     close(contact[0]);
     close(contact[1]);
+    check_handoff();
 
     Window home = make_window("meegotouchhome", CANVAS_W, CANVAS_H, 0x888888);
     Window app = make_window("calc", CANVAS_W, CANVAS_H, 0x111111);

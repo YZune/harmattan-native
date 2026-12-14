@@ -88,7 +88,10 @@ fail:
     return 0;
 }
 
-static int attach_surface(uid_t server) { return attach_image(d, server); }
+/* Order the root read with the overlay markers, including the non-SHM
+ * fallback. Keep the thumbnail worker on its independent connection. */
+static Display *screen_reader(void) { return native_wm && watch ? watch : d; }
+static int attach_surface(uid_t server) { return attach_image(screen_reader(), server); }
 
 static int shared_image(Drawable object) {
     if (!shared_surface)
@@ -108,7 +111,7 @@ static XImage *root_image(void) {
         }
         detach_surface();
     }
-    return XGetImage(d, root, 0, 0, CANVAS_W, CANVAS_H, AllPlanes, ZPixmap);
+    return XGetImage(screen_reader(), root, 0, 0, CANVAS_W, CANVAS_H, AllPlanes, ZPixmap);
 }
 
 #ifdef WITH_MCOMPOSITOR

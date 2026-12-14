@@ -14,7 +14,9 @@ under GPL-2.0-or-later.
   are from scripts/harmattan-qemu/.
 - ports/fajita/compositor-compat.c and the framebuffer target guard in
   ports/fajita/gles-client.c adapt the compositor-matrices-guest.c and
-  compositor-fbo-guest.c fixes in scripts/harmattan-qemu/.
+  compositor-fbo-guest.c fixes in scripts/harmattan-qemu/. The overlay
+  transition uses the same PR1.3 entry point as compositor-handoff-guest.c
+  in that directory. The 6T orders the screen read with the original swap.
 - ports/fajita/original_media.py adapts the verification and extraction
   routines in scripts/prepare-guest.py. The historical Nokia chunk and
   sparse format description by ali1234 is credited there.

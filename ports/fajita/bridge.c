@@ -328,10 +328,22 @@ static int render_frame(const char *refresh, int snapshot) {
 #ifdef WITH_HARDWARE
     if (!retire_frames(refresh || snapshot ? 0 : FRAME_SLOTS))
         return 0;
+#ifdef WITH_MCOMPOSITOR
+    if (overlay_pending)
+        return !snapshot;
+#endif
     long source = frame_us();
     unsigned bypasses = layers.bypasses;
     int paired = layer_frame(previous, ready && gpu_frames && !gpu_off && damage);
     XImage *im = paired ? NULL : desktop_image();
+#ifdef WITH_MCOMPOSITOR
+    /* Do not let a transient root exposure reach either the CPU shadow
+     * or the flip queue. A requested readback must never pass on old data. */
+    if (im && !overlay_ready()) {
+        release_image(im);
+        return !snapshot;
+    }
+#endif
 #if defined(WITH_THREADS) && defined(WITH_WORKLOAD)
     x_read_us += frame_us() - source;
 #endif
