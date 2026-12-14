@@ -4,6 +4,7 @@ import re
 import tempfile
 import sys
 import unittest
+from replay_script import script
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -131,7 +132,7 @@ class Motion(unittest.TestCase):
                     self.assertTrue(marker.startswith(prefixes))
 
     def test_script_and_readbacks_agree(self):
-        source = (SRC/'motion_check.h').read_text()
+        source = script(SRC, 'motion_check.h')
         shots = [next(filter(None, match)) for match in re.findall(
             r'SNAP\(\d+, (\w+)\)|CLOSE_MENU\(\d+, (\w+),|(?:LAUNCH|PAN), "(\w+)"', source)]
         self.assertEqual(shots, motion.SHOTS)

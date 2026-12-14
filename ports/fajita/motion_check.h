@@ -1,5 +1,4 @@
 #define CLOSE_MENU(at, name, edge) {at, TOUCH, #name, 240, 725, 0, edge}
-    SNAP(1500, home), SNAP(4600, lock),
     {5100, GLIDE, "lock", 2, 390, 395, 0}, SNAP(6900, unlocked),
     /* Use separate dismissals. Reading a whole frame and encoding the PNG
      * can take longer than a display interval. The icon ends at row
@@ -34,4 +33,4 @@
     SNAP(103800, final_home),
     {105000, PAN, "pan_left", 390, 690, -130, 0},
     {108000, PAN, "pan_right", 90, 690, 130, 0}, SNAP(111000, centred),
-    {122000, KEY, NULL, 0, 0, 0, 0}, SNAP(125000, locked_again),
+    SHORT_KEY(122000), SHORT_KEY(124100), SNAP(125000, locked_again),

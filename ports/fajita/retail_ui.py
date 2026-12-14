@@ -4,6 +4,7 @@ import time
 import re
 from pathlib import Path
 import desktop
+import device_mode
 import launcher
 import sysuid
 import retail_pixels as pixels
@@ -61,13 +62,14 @@ APPLETS = {
 CATEGORIES = ('phone', 'timendate', 'wallpaper', 'applications', 'sounds_n_vibra',
               'notificationsevents', 'notifications', 'eventsfeed', 'aboutmydevice')
 THUMBNAILS = ('Cache1', 'Manager1', 'Thumbnailer1')
-SERVICES = sysuid.SERVICES + ('com.nokia.DuiControlPanel', 'com.nokia.DcpAppletLauncher', 'com.nokia.systemui.ScreenLock', 'com.nokia.mce',
+SERVICES = device_mode.SERVICES + sysuid.SERVICES + ('com.nokia.DuiControlPanel', 'com.nokia.DcpAppletLauncher', 'com.nokia.systemui.ScreenLock', 'com.nokia.mce',
             'com.meego.inputmethodpluginmanager1', 'com.nokia.profiled', 'com.nokia.time') + tuple(
                 'org.freedesktop.thumbnails.'+name for name in THUMBNAILS)
 
 
 def select(retail, chinese):
     sysuid.select(retail, chinese)
+    device_mode.select(retail)
     for name in (DCP, LOCK, 'usr/bin/duicontrolpanel-briefsupplier', 'usr/bin/profiled',
                  'usr/lib/tumbler-1/tumblerd'):
         retail.include('/'+name, executable=True)
@@ -223,17 +225,20 @@ def verify(tree, meta):
     for name, digest in PINS.items():
         require(sha(tree.resolve(name)) == digest, 'changed original UI input '+name)
     sysuid.verify(tree, meta)
+    device_mode.verify(tree, meta)
     pixels.verify_player(tree)
     service = tree.resolve('bin/screen-service')
     replay = meta['mode'] == 'ui-check'
-    sound_probe = replay and meta['hardware'].get('mcompositor', False) and not any(
+    settings_probe = replay and meta['hardware'].get('mcompositor', False) and not any(
         meta.get(mode) for mode in ('power_check', 'motion_check', 'desktop_check', 'apps_check'))
-    require((b'WM sound_slider=' in bridge) == sound_probe, 'unexpected Sound replay timing')
+    require((b'WM sound_slider=' in bridge) == (b'WM idle_ms=' in bridge) == settings_probe,
+            'unexpected Settings replay timing')
     require((b'UI_CHECK isolated=1' in init) == replay and
             (b'UI_TEST image=' in bridge) == replay and
             (b'/run/ui-key' in init) == (b'/run/ui-key' in bridge) == replay and
             b'appletPage' not in service, 'wrong retail UI test entry points')
-    require(all(x in service for x in (b'tklock_open', b'tklock_close', b'/run/fajita',
+    require(b'tklock_open' not in service and b'tklock_close' not in service and
+            all(x in service for x in (b'tklock_mode_ind', b'display_status_ind', b'/run/fajita',
             b'/system/osso/dsm/display/display_brightness')) and
             b'Extension=libsysuid-screenlock-nokia.so' in tree.resolve(EXTENSION) and
             meta['sources'][MAIN]['source'] == '/'+MAIN,
@@ -260,18 +265,27 @@ def check_desktop_services(text, *, fixtures):
             'media service failure')
 
 
+def check_mode_services(text):
+    client_owners(text, device_mode.CLIENTS)
+    state = re.search(r'^PROCESS State /sbin/dsme-server pid=([1-9]\d*) ', text, re.M)
+    require(state and re.findall(r'^Heartbeat pid=(.*)$', text, re.M) == [state[1]] and
+            re.findall(r'^MODE desktop=(.*)$', text, re.M) == ['ready'] and
+            not re.search(r'^EXIT (?:Heartbeat|mce)=', text, re.M), 'original mode services unavailable')
+
+
 def check_locks(text):
     """Count only completed, acknowledged transitions with a matching X layer."""
     rows = [line for line in text.splitlines() if line.startswith(('LOCK ', 'STANDBY '))]
-    require(rows and not re.search(r'^EXIT (?:System UI|screen-service)=(?!0$)', text, re.M),
+    require((rows or 'MODE desktop=ready\n' in text) and
+            not re.search(r'^EXIT (?:System UI|screen-service)=(?!0$)', text, re.M),
             'missing lock or incomplete transition')
     opens = closes = cursor = 0
     standby = False
     while cursor < len(rows):
         if rows[cursor].startswith('STANDBY '):
-            change = re.fullmatch(r'STANDBY request=(0|1) cause=(idle|key|double|setting)', rows[cursor])
-            require(change and opens > closes and (change[1] == '1') == (not standby) ==
-                    (change[2] == 'idle') and rows[cursor+1:cursor+2] == ['STANDBY visible='+change[1]],
+            change = re.fullmatch(r'STANDBY request=(0|1) cause=mode', rows[cursor])
+            require(change and opens > closes and (change[1] == '1') == (not standby) and
+                    rows[cursor+1:cursor+2] == ['STANDBY visible='+change[1]],
                     'unconfirmed standby transition')
             standby = not standby
             cursor += 2
@@ -279,8 +293,8 @@ def check_locks(text):
         standby = False
         enabled = int(opens == closes)
         if enabled:
-            cause = re.fullmatch(r'LOCK cause=(initial|key|idle) delay=(15|30|60|120|180)', rows[cursor])
-            require(cause and (cause[1] == 'initial') == (opens == 0), 'unexpected lock cause')
+            require(re.fullmatch(r'LOCK mode=locked delay=(15|30|60|120|180)', rows[cursor]),
+                    'missing MCE indication or unknown timeout')
             cursor += 1
         opens += enabled
         closes += 1-enabled
@@ -302,7 +316,8 @@ def client_owners(text, roles):
     owners = {}
     for role, (program, module) in roles.items():
         lines = re.findall(rf'^PROCESS {role} (.*)$', text, re.M)
-        gui = int(role not in ('ScreenService', 'Store', 'Freedreno', 'Policy', 'KeyService', 'PolicyContext'))
+        gui = int(role not in device_mode.CLIENTS and role not in
+                  ('ScreenService', 'Store', 'Freedreno', 'Policy', 'KeyService', 'PolicyContext'))
         executable = launcher.DAEMON if program in launcher.APPS else program
         parsed = re.fullmatch(rf'/{re.escape(executable)} pid=([1-9]\d*) QtGui={gui} '
                               rf'{re.escape(module)}=1 emulation=0', lines[0]) if len(lines) == 1 else None
@@ -394,9 +409,9 @@ def check_clients(text):
     })
 
 
-SHOTS = ('home lock cancel unlocked settings light phone display timeout short_timeout battery language '
+SHOTS = ('home lock cancel unlocked settings light phone display timeout short_timeout standby single woken battery language '
          'clock hour_menu twelve region input apps calendar notification privacy events tones about wallpaper preview '
-         'editor_home reopened discarded chosen applied root over_dcp standby single woken resumed '
+         'editor_home reopened discarded chosen applied root over_dcp resumed '
          'final_home last_lock last_home').split()
 
 
@@ -651,13 +666,29 @@ def check_sound_steps(text):
     return int(event[3])
 
 
+def check_idle(text):
+    """Measure the idle lock from the last release in Display settings."""
+    idle = text.partition(' label=short_timeout ')[2].partition(' label=battery ')[0]
+    samples = re.findall(r'^WM idle_ms=(.*)$', text, re.M)
+    times = re.fullmatch(r'(\d+) sample_ms=(\d+)', samples[0]) if len(samples) == 1 else None
+    require(times and 15000 <= int(times[1]) <= int(times[2]) and
+            'POWER_EDGE ' not in idle and 'LOCK mode=locked delay=15\n' in idle,
+            'missing or premature idle lock')
+    order = re.findall(r'^STANDBY visible=[01]$|^WM idle_ms=.*$| label=(?:standby|single|woken) ', idle, re.M)
+    require(order == ['STANDBY visible=1', 'WM idle_ms='+samples[0], ' label=standby ',
+                      ' label=single ', 'STANDBY visible=0', ' label=woken '],
+            'wrong standby or double-tap order')
+    return int(times[1])
+
+
 def check_session(session, text):
     locks = check_locks(text)
-    require(locks == dict(opened=3, unlocked=3), 'incomplete lock replay')
-    require(re.findall(r'^LOCK cause=(.*)$', text, re.M) ==
-            ['initial delay=30', 'idle delay=15', 'key delay=15'], 'wrong lock controls')
-    require(re.findall(r'^STANDBY request=(.*)$', text, re.M) ==
-            ['1 cause=idle', '0 cause=double'], 'wrong standby controls')
+    require(locks == dict(opened=4, unlocked=4), 'incomplete lock replay')
+    device_mode.check_keys(text, ('short',)*6)
+    require(re.findall(r'^LOCK mode=locked delay=(.*)$', text, re.M) ==
+            ['30', '15', '15', '15'], 'wrong PR1.3 lock controls')
+    require(re.findall(r'^STANDBY visible=(.*)$', text, re.M) == ['1', '0']*4, 'wrong standby controls')
+    idle_ms = check_idle(text)
     clients = check_clients(text)
     images = replay_images(text)
     tapped = check_sound_steps(text)
@@ -685,12 +716,12 @@ def check_session(session, text):
             and frames['preview']['body'] == frames['reopened']['body'] == frames['chosen']['body']
             and gallery['tiles'] == frames['discarded']['tiles'] != frames['applied']['tiles'],
             'wallpaper editor preview, cancellation or save failed')
-    require(all(frames[k]['window'] == frames['root']['window'] and
-                frames[k]['lock'] == frames['over_dcp']['lock'] for k in ('standby', 'single', 'woken')),
+    require(all(frames[k]['window'] == frames['phone']['window'] and
+                frames[k]['lock'] == frames['standby']['lock'] for k in ('standby', 'single', 'woken')),
             'standby changed the lock or underlying application')
-    require(frames['over_dcp']['background'] == frames['woken']['background'] ==
-            frames['last_lock']['background'] !=
-            frames['lock']['background'], 'wallpaper change not reflected in both locks')
-    return dict(**locks, clients=clients, frames=len(frames), brightness=2, timeout=15,
+    require(frames['over_dcp']['background'] == frames['last_lock']['background'] !=
+            frames['lock']['background'] == frames['woken']['background'],
+            'wallpaper change not reflected in both locks')
+    return dict(**locks, clients=clients, frames=len(frames), brightness=2, timeout=15, idle_ms=idle_ms,
                 clock_format=12, wallpaper_changed=True, standby_clock=True, double_tap=True,
                 sound_tap_ms=tapped)

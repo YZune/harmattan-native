@@ -12,7 +12,7 @@ The [PR1.3 compositor](mcompositor.md) loads Nokia Swipe for every desktop sessi
 - **Quick launch** by swiping up from the bottom of an app and pausing. Lift and tap Phone, Messaging, Camera or Web. Nokia Swipe controls the hold. Home follows the four original PR1.3 shortcut links.
 - **Return or close** by swiping inward from either side or up from the bottom to return Home, or down from the top to request a close. The display bridge forwards edge contacts to the plugin.
 - **Open the status menu** by tapping the clock at the top right. Use the original profile and media controls. The offline Internet and Bluetooth indicators do not enable wireless services. Change brightness in Settings and control playback in Music.
-- **Lock or leave** with the Power button. A short press locks the screen or brightens the lock. Double-tap the standby clock to return to the full lock. To end early, hold Power for about two seconds and release. Keep USB connected through the paired device and A/B return checks. The swipe lock offers no authentication.
+- **Lock or leave** with Power. A short press locks the device. Press again or double-tap the standby clock to reveal the full lock. Swipe inward to unlock. Holding Power on the unlocked desktop starts the original shutdown sequence. A RAM run returns to fastboot after the preview. Keep USB attached through the paired return check.
 
 ## Offline applications
 
@@ -86,7 +86,7 @@ Choose one build flag per replay. Follow the [isolated UI test](retail-ui.md) us
 
 | Build flag | Readbacks | Checks |
 |---|---:|---|
-| [`--ui-check`](ui_check.h) | 40 | Original Settings, main volume 1 → 2 → 1, wallpaper, standby, three lock and resume cycles |
+| [`--ui-check`](ui_check.h) | 40 | Original Settings, main volume 1 → 2 → 1, wallpaper, standby, four lock and resume cycles |
 | [`--desktop-check`](desktop_check.h) | 40 | Stock status menu and ringer, Contacts welcome and save across close and reopen, Gallery prompt and favourites, User Guide, three task cards, empty Events, Phone and Messaging |
 | [`--motion-check`](motion_check.h) | 40 | Requires [`--mcompositor PREFIX`](mcompositor.md). Side entry, raise and card restore, pan timing and row alignment, task button shadows and five menu dismissals |
 | [`--apps-check`](apps_check.h) | 40 | Calculator 2 + 3 and fast resume, Pinyin input for 你好, Calendar welcome and month, four task cards, empty Events, quick launch from Clock to Web, Camera prompt and muted playback in Music |

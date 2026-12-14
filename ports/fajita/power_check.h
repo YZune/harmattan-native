@@ -1,5 +1,4 @@
     /* No reboot operation is compiled into the preview command path. */
-    SNAP(1500, home), SNAP(4600, lock),
     {5100, GLIDE, "lock", 2, 390, 395, 0}, SNAP(6900, unlocked),
     OPEN(8000, POWER_APP, 182, 528), SNAP(11200, power), {12000, MAPS, NULL, 0, 0, 0, 0},
     PRESS(13200, 175, 285), SNAP(14300, off), PRESS(15100, 240, 770), SNAP(16300, cancelled),
@@ -12,4 +11,10 @@
     OPEN(53300, POWER_APP, 182, 528), SNAP(55800, raised),
     LEAVE(57000), SNAP(59000, final_home),
     {60300, GLIDE, "home", 390, 690, -300, 0},
-    {67000, KEY, NULL, 0, 0, 0, 0}, SNAP(69100, locked_again),
+    SHORT_KEY(67000), SHORT_KEY(68200), SNAP(69100, locked_again),
+    /* A hold on the lock screen must not request shutdown. */
+    {69900, KEY, NULL, 1, 0, 0, 0}, SNAP(71000, locked_pressed), SNAP(71900, locked_held),
+    SNAP(74900, standby), SHORT_KEY(76700), SNAP(78200, after_key),
+    SWIPE(79200, 2, 390, 395, 0), SNAP(81800, back_home),
+    {83300, KEY, NULL, 1, 0, 0, 0}, SNAP(84400, holding),
+    SNAP(85400, shutdown), SNAP(86050, logo), SNAP(87100, blank), SNAP(89800, end),

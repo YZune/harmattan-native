@@ -5,7 +5,11 @@ import re
 import stat
 
 from image import require, sha
+from retail_pixels import decode
 
+SHUTDOWN_STYLE = 'usr/share/themes/base/meegotouch/sysuid/style/shutdownscreen.css'
+SHUTDOWN_LOGO = 'usr/share/themes/blanco/meegotouch/icons/icon-l-startup-nokia-logo-portrait.png'
+SHUTDOWN_FRAME = '1ea1ecdf3d2e1bbe736e98a5314fe8a1f30ee3c9936ac58eb46d558b5ecf4c8f'
 PIN = json.loads(Path(__file__).with_name('inputs.json').read_bytes())['sysuid']
 LATE = {p: lock for p, lock in PIN.items() if p.startswith('lib/')}
 SERVICES = ('org.freedesktop.ohm', 'com.nokia.policy', 'org.maemo.resource.manager', 'com.nokia.policy.pcfd')
@@ -51,7 +55,7 @@ def select(retail, chinese):
                                  'icon-m-transfer-', 'icon-m-presence-', 'icon-s-transfer-',
                                  'icon-m-common-volume', 'icon-s-common-presence-')))
     langs = 'en(_US)?|zh' if chinese else 'en(_US)?'
-    catalogs = 'connectivity|transfer|dlna|presence|offline'
+    catalogs = 'connectivity|transfer|dlna|presence|offline|shutdown'
     retail.subtree('/usr/share/l10n/meegotouch',
                    lambda n: re.fullmatch(rf'({catalogs})(_({langs}))?\.qm', n))
 
@@ -68,6 +72,16 @@ def install(tree):
 
 
 def verify(tree, meta):
+    # Build the reference from the original CSS and 154x26 portrait
+    # asset, independently of the observed device or compositor.
+    require(b'image: "icon-l-startup-nokia-logo-portrait"' in tree.resolve(SHUTDOWN_STYLE),
+            'unexpected shutdown image')
+    logo = decode(tree.resolve(SHUTDOWN_LOGO), PIN[SHUTDOWN_LOGO]['sha256'], 154, 26, 3)
+    frame = bytearray(480*854*3)
+    for y in range(26):
+        offset = (480*(414+y)+163)*3
+        frame[offset:offset+154*3] = logo[y*154*3:(y+1)*154*3]
+    require(sha(frame) == SHUTDOWN_FRAME, 'wrong shutdown reference')
     for path, record in PIN.items():
         key = 'etc/ohm/dres.original' if path == DRES else path
         src = meta['sources'].get(key, {})

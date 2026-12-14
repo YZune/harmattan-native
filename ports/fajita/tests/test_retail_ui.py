@@ -7,6 +7,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import build
+import device_mode
 import hardware
 import image
 import launcher
@@ -220,26 +221,96 @@ class RetailUI(unittest.TestCase):
         self.assertIn('usr/bin/invoker', launcher.RUNTIME)
         self.assertIn('usr/bin/single-instance', launcher.RUNTIME)
 
+    def test_mode_configuration_changes_only_the_hardware_list(self):
+        data = (b'[Modules]\nModules=radiostates;display;inactivity\n[PowerKey]\n'
+                b'PowerKeyLongDelay=1500\nPowerKeyShortAction=tklock-lock\nPowerKeyLongAction=poweroff\n')
+        with patch.dict(device_mode.PIN, {device_mode.CONFIG: {'sha256': image.sha(data)}}):
+            self.assertEqual(device_mode.config(data), data.replace(b'Modules=radiostates;display;inactivity',
+                                                                    device_mode.MODULES))
+            for wrong in (data.replace(b'1500', b'1000'), data.replace(b'poweroff', b'menu')):
+                with self.assertRaises(ValueError):
+                    device_mode.config(wrong)
+        for name in ('req_trigger_powerkey_event', 'req_powerup', 'req_shutdown', 'req_reboot'):
+            rule = f'send_member="{name}"'.encode()
+            self.assertEqual(build.session_bus(True, True).count(rule), 1)
+            self.assertNotIn(rule, build.session_bus(True))
+
+    def test_hold_announced_by_the_native_daemon_before_release(self):
+        data = ('Heartbeat pid=34\nPOWER_EDGE down=1 ms=1000\nPOWER_EDGE down=0 ms=1200\n'
+                'POWER_EDGE down=1 ms=4000\nMODE shutdown=dsme pid=34 ms=5540 held=1\n'
+                'POWER_EDGE down=0 ms=6420\n')
+        self.assertEqual(device_mode.check_keys(data, ('short', 'shutdown')), 1540)
+        for wrong in (data.replace('held=1', 'held=0'), data.replace('dsme pid=34', 'dsme pid=35'),
+                      data.replace('5540', '5499'), data.replace('5540', '6450'), data.replace('1200', '2501'),
+                      data.replace('down=1', 'down=0'), data+'POWER_EDGE down=1 ms=6430\n'):
+            with self.assertRaises(ValueError):
+                device_mode.check_keys(wrong, ('short', 'shutdown'))
+        with self.assertRaises(ValueError):
+            device_mode.check_keys(data, ('short',)*2)
+
+    def test_locked_hold_and_wake_cannot_request_shutdown(self):
+        prior = ('Heartbeat pid=42\nPOWER_EDGE down=1 ms=2000\nPOWER_EDGE down=0 ms=4400\n'
+                 'POWER_EDGE down=1 ms=6400\nPOWER_EDGE down=0 ms=6600\n')
+        release = 'POWER_EDGE down=1 ms=8400\nPOWER_EDGE down=0 ms=10800\n'
+        expected = ('locked', 'short', 'shutdown')
+        event = 'MODE shutdown=dsme pid=42 ms=9970 held=1\n'
+        data = prior + release.replace('POWER_EDGE down=0', event+'POWER_EDGE down=0')
+        self.assertEqual(device_mode.check_keys(data, expected), 1570)
+        for wrong in (prior+release, prior+release+event, prior+event+release,
+                      data.replace('4400', '2190'), data.replace('9970', '3560'),
+                      data.replace('6600', '8820'), data+event, data.replace('10800', '10600')):
+            with self.assertRaises(ValueError):
+                device_mode.check_keys(wrong, expected)
+
+    def test_mode_owners_and_module_placement(self):
+        rows = ['Heartbeat pid=42', 'MODE desktop=ready']
+        for role, (name, module) in device_mode.CLIENTS.items():
+            pid = 42 if name == 'sbin/dsme-server' else 43
+            rows += [f'PROCESS {role} /{name} pid={pid} QtGui=0 {module}=1 emulation=0',
+                     f'OWNER {role} pid={pid} uid=1000 gid=1000']
+        text = '\n'.join(rows)+'\n'
+        ui.check_mode_services(text)
+        for wrong in (text.replace('pid=43', 'pid=42'), text.replace('uid=1000', 'uid=0'),
+                      text.replace('display.so=1', 'display.so=0'), text.replace('iphb.so', 'timer.so'),
+                      text.replace('libproximity.so', 'libmock.so'),
+                      text+'EXIT mce=0\n', text+'EXIT Heartbeat=1\n', text.replace('desktop=ready', '')):
+            with self.assertRaises(ValueError):
+                ui.check_mode_services(wrong)
+
     def test_lock_records_require_complete_transitions(self):
-        a = 'LOCK cause=initial delay=60\nLOCK request=1\nLOCK visible=1 opens=1 closes=0\n'
+        a = 'LOCK mode=locked delay=60\nLOCK request=1\nLOCK visible=1 opens=1 closes=0\n'
         b = 'LOCK request=0\nLOCK visible=0 opens=1 closes=1\n'
         self.assertEqual(ui.check_locks(a), dict(opened=1, unlocked=0))
         self.assertEqual(ui.check_locks(a+b), dict(opened=1, unlocked=1))
-        dim = 'STANDBY request=1 cause=idle\nSTANDBY visible=1\n'
-        wake = 'STANDBY request=0 cause=double\nSTANDBY visible=0\n'
+        dim = 'STANDBY request=1 cause=mode\nSTANDBY visible=1\n'
+        wake = 'STANDBY request=0 cause=mode\nSTANDBY visible=0\n'
         self.assertEqual(ui.check_locks(a+dim), dict(opened=1, unlocked=0))
         self.assertEqual(ui.check_locks(a+dim+b), dict(opened=1, unlocked=1))
         self.assertEqual(ui.check_locks(a+dim+wake+b), dict(opened=1, unlocked=1))
         for invalid in (dim, a+wake, a+b+dim, a+dim+dim, a+dim+wake+wake, a+dim.splitlines()[0],
-                        a+dim.replace('idle', 'key'), a+dim+wake.replace('visible=0', 'visible=1')):
+                        a+dim.replace('mode', 'key'), a+dim+wake.replace('visible=0', 'visible=1')):
             with self.subTest(report=invalid), self.assertRaises(ValueError):
                 ui.check_locks(invalid)
-        c = a.replace('initial delay=60', 'idle delay=15').replace('opens=1 closes=0', 'opens=2 closes=1')
+        c = a.replace('delay=60', 'delay=15').replace('opens=1 closes=0', 'opens=2 closes=1')
         self.assertEqual(ui.check_locks(a+b+c), dict(opened=2, unlocked=1))
-        for invalid in ('', b, a.replace('initial', 'idle'), a+b+c.replace('15', '0'), a+a, a+b+a, a+'LOCK request=0\n', a+'LOCK timeout=1\n',
+        for invalid in ('', b, a.replace('mode=locked', 'cause=initial'), a+b+c.replace('15', '0'), a+a, a+b+a, a+'LOCK request=0\n', a+'LOCK timeout=1\n',
                         a+b+'EXIT screen-service=2\n', a+b+'LOCK service_failed=1\n'):
             with self.assertRaises(ValueError):
                 ui.check_locks(invalid)
+
+    def test_standby_requires_an_idle_lock_and_a_double_tap_before_unlock(self):
+        sample = 'WM idle_ms=20431 sample_ms=27197\n'
+        data = ('UI_TEST image=9 label=short_timeout front=dcp\nLOCK mode=locked delay=15\n'
+                'STANDBY visible=1\n'+sample+'UI_TEST image=10 label=standby front=dcp\n'
+                'UI_TEST image=11 label=single front=dcp\nSTANDBY visible=0\n'
+                'UI_TEST image=12 label=woken front=dcp\nUI_TEST image=13 label=battery front=dcp\n')
+        self.assertEqual(ui.check_idle(data), 20431)
+        for bad in (data.replace('20431', '14999'), data.replace('27197', '20300'),
+                    data.replace(sample, ''), data+sample, data.replace('15\n', '30\n'),
+                    data.replace(sample, sample+'POWER_EDGE down=1 ms=40000\n'),
+                    data.replace('STANDBY visible=0\n', '').replace('UI_TEST image=11', 'STANDBY visible=0\nUI_TEST image=11')):
+            with self.assertRaises(ValueError):
+                ui.check_idle(bad)
 
     def test_match_clients_to_their_unprivileged_processes(self):
         def client(role, pid, exe, library):
@@ -278,8 +349,8 @@ class RetailUI(unittest.TestCase):
                  + front)
         opening = 'LOCK request=1\nX_WINDOW def sysuid/Sysuid xy=0,0 wh=854x480 depth=32\n'
         visible = 'LOCK visible=1 opens=1 closes=0\n'
-        dim = 'STANDBY request=1 cause=idle\nSTANDBY visible=1\n'
-        wake = 'STANDBY request=0 cause=double\nSTANDBY visible=0\n'
+        dim = 'STANDBY request=1 cause=mode\nSTANDBY visible=1\n'
+        wake = 'STANDBY request=0 cause=mode\nSTANDBY visible=0\n'
         shots = [f'UI_TEST image={i} label={label} front=duicontrolpanel.launch window=abc '
                  f'lock={"def" if i else "0"} phase={2 if i else 0} hash=01234567\n'
                  for i, label in enumerate(ui.SHOTS)]

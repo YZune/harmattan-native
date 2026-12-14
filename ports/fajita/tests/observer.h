@@ -83,8 +83,10 @@ static void check_observer(void) {
     struct contacts input;
     assert(init_contacts(&input, 2, 0));
     service_event(channel[1], SCREEN_READY);
-    assert(lock_tick(2800, 1, &wake) && guard.phase == OPENING);
-    expect_command(channel[1], SCREEN_OPEN);
+    assert(lock_tick(2800, &wake) && guard.phase == UNLOCKED);
+    expect_command(channel[1], SCREEN_DESKTOP);
+    service_event(channel[1], SCREEN_ON);
+    assert(lock_tick(2805, &wake) && guard.phase == OPENING);
     Window layer = make_window("sysuid", CANVAS_W, CANVAS_H, 0x404040);
     XStoreName(client, layer, "Screen Lock");
     Window edge = XCreateWindow(client, root, 0, CANVAS_H-18, CANVAS_W, 18, 0, 0, InputOnly,
@@ -94,8 +96,7 @@ static void check_observer(void) {
     XSelectInput(client, edge, ButtonPressMask | ButtonReleaseMask | PointerMotionMask);
     XSync(client, False);
     inspect();
-    service_event(channel[1], SCREEN_ON);
-    assert(lock_tick(2810, 1, &wake) && lock_is_ready());
+    assert(lock_tick(2810, &wake) && lock_is_ready());
     check_focus(app);
     /* A margin must never turn into an ordinary app tap. */
     lock_point(&input, 540, 0, 5);
@@ -113,7 +114,25 @@ static void check_observer(void) {
     assert(t.state == IGNORED);
     lock_point(&input, 372, TOP+72, -1);
     assert(t.state == IDLE);
-    guard.standby = 1;
+    service_event(channel[1], SCREEN_DIMMED);
+    assert(lock_tick(2830, &wake) && guard.standby);
+    unsigned previous = activity;
+    lock_point(&input, 540, H-1, 8);
+    lock_point(&input, 540, TOP+VIEW-108, 8);
+    lock_point(&input, 540, TOP+VIEW-108, -1);
+    assert(!swipe_pressed && !gestures && activity == previous);
+    contact_ms = 1200;
+    lock_point(&input, 250, TOP+400, 9);
+    contact_ms += 40;
+    lock_point(&input, 250, TOP+400, -1);
+    assert(!gestures && activity == previous);
+    contact_ms += 170;
+    lock_point(&input, 250, TOP+400, 10);
+    contact_ms += 40;
+    lock_point(&input, 250, TOP+400, -1);
+    assert(gestures == 1 && activity == previous && guard.standby);
+    service_event(channel[1], SCREEN_AWAKE);
+    assert(lock_tick(2900, &wake) && !guard.standby && wake);
     lock_point(&input, 540, H-1, 6);
     assert(t.state == MARGIN && !swipe_pressed);
     lock_point(&input, 540, TOP+VIEW-108, 6);
@@ -138,7 +157,6 @@ static void check_observer(void) {
         check_focus(app);
     }
 #endif
-    guard.standby = 0;
     lock_point(&input, 3, TOP+462, 1);
     lock_point(&input, 900, TOP+462, 1);
     lock_point(&input, 900, TOP+462, -1);
@@ -146,12 +164,10 @@ static void check_observer(void) {
     XUnmapWindow(client, layer);
     XSync(client, False);
     inspect();
-    assert(lock_tick(3030, 1, &wake) && locking() && !lock_is_ready());
-    service_event(channel[1], SCREEN_CALLBACK);
-    assert(lock_tick(3050, 1, &wake) && guard.phase == CLOSING);
-    expect_command(channel[1], SCREEN_CLOSE);
+    assert(lock_tick(3030, &wake) && locking() && !lock_is_ready());
+    assert(lock_tick(3050, &wake) && guard.phase == LOCKED);
     service_event(channel[1], SCREEN_OFF);
-    assert(lock_tick(3070, 1, &wake) && !locking() && !returning);
+    assert(lock_tick(3070, &wake) && !locking() && !returning);
     lock_point(&input, 3, TOP+462, 2);
     lock_point(&input, 880, TOP+462, 2);
     lock_point(&input, 880, TOP+462, -1);
@@ -174,8 +190,8 @@ static void check_observer(void) {
     assert(front == CALC && !errors);
     /* Losing the lock window alone may never grant a successful unlock. */
     guard.phase = LOCKED;
-    assert(lock_tick(4000, 1, &wake) && !lock_is_ready());
-    assert(!lock_tick(5501, 1, &wake) && locking());
+    assert(lock_tick(4000, &wake) && !lock_is_ready());
+    assert(!lock_tick(5501, &wake) && locking());
     close(channel[1]);
     close(0);
     stop_damage();

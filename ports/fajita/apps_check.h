@@ -1,4 +1,3 @@
-    SNAP(1500, home), SNAP(4600, lock),
     {5100, GLIDE, "lock", 2, 390, 395, 0}, SNAP(6900, unlocked),
     {8100, GLIDE, "home", 390, 690, -300, 0}, SNAP(12500, early),
     OPEN(13400, CALC, 297, 396), SNAP(16900, zero),
@@ -34,4 +33,4 @@
     {125800, MAPS, NULL, 0, 0, 0, 0}, PRESS(126500, 242, 655), SNAP(128300, paused),
     PRESS(128900, 242, 655), SNAP(131700, resumed),
     PRESS(132200, 242, 655), SNAP(133600, repaused), LEAVE_UP(134200),
-    {135900, KEY, NULL, 0, 0, 0, 0}, SNAP(138500, locked_again),
+    SHORT_KEY(135900), SHORT_KEY(137600), SNAP(138500, locked_again),

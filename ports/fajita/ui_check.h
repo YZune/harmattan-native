@@ -27,7 +27,6 @@ static void ui_point(int x, int y, int down) {
         tracking_id(&input, -1);
     p->x = x;
     p->y = y;
-    guard.activity = msec();
     handle(route_contacts(&input, &finger, 1), &finger);
     XSync(d, False);
 }
@@ -59,9 +58,15 @@ static void ui_save(const char *label) {
 }
 
 static void ui_shot(const char *label) {
-    if (need_frame(msec(), 1) && render_frame(NULL, 1))
+    long start = msec();
+    if (need_frame(start, 1) && render_frame(NULL, 1)) {
+#ifdef POWER_CHECK
+        /* Init and xbridge use CLOCK_MONOTONIC. Serial delivery can
+         * reorder their logs, especially during compression of a PNG. */
+        printf("WM power_frame=%s start=%ld end=%ld\n", label, start, msec());
+#endif
         ui_save(label);
-    else
+    } else
         printf("UI_TEST failed=%s\n", label);
 }
 
@@ -90,7 +95,7 @@ struct test_step {
     int x, y, dx, dy;
 };
 #if !defined(POWER_CHECK) && !defined(MOTION_CHECK) && !defined(APPS_CHECK) && !defined(DESKTOP_CHECK)
-#define SOUND_CHECK
+#define SETTINGS_CHECK
 #include "sound_probe.h"
 static struct sound_probe slider;
 #endif
@@ -104,7 +109,10 @@ static struct sound_probe slider;
 #define BACK(at) PRESS(at, 43, 816)
 #define PRESS(at, x, y) {at, TOUCH, NULL, x, y, 0, 0}
 #define SWIPE(at, x, y, dx, dy) {at, STROKE, NULL, x, y, dx, dy}
+#define SHORT_KEY(at) {at, KEY, NULL, 0, 0, 0, 0}
 static const struct test_step steps[] = {
+    /* Replay real edges. PR1.3 locks into low power first, then wakes. */
+    SNAP(1500, home), SHORT_KEY(2100), SHORT_KEY(3700), SNAP(4600, lock),
 #ifdef POWER_CHECK
 #include "power_check.h"
 #elif defined(MOTION_CHECK)
@@ -114,7 +122,6 @@ static const struct test_step steps[] = {
 #elif defined(APPS_CHECK)
 #include "apps_check.h"
 #else
-    SNAP(1500, home), SNAP(4600, lock),
     SWIPE(5250, 2, 390, 70, 0), SNAP(6250, cancel),
     {6650, GLIDE, "lock", 2, 390, 395, 0}, SNAP(8100, unlocked),
     SETTINGS(8650), SNAP(11300, settings), {12000, MAPS, NULL, 0, 0, 0, 0},
@@ -124,46 +131,50 @@ static const struct test_step steps[] = {
     /* MDialog waits 200 ms and runs its content animation for 550 ms
      * after activation. Sample the settled sheet after a 100 ms tap. */
     PRESS(18800, 226, 146), SNAP(20300, timeout), PRESS(20700, 110, 341),
-    SNAP(21800, short_timeout), BACK(22200), PRESS(23400, 166, 136), SNAP(25400, battery),
-    BACK(26100), BACK(27300), PRESS(28500, 160, 510), SNAP(30200, language),
-    PRESS(30900, 155, 136), SNAP(32900, clock),
-    PRESS(33500, 217, 305), SNAP(35000, hour_menu), PRESS(35400, 80, 437),
-    SNAP(36800, twelve), BACK(37500), PRESS(38700, 178, 215), SNAP(41000, region),
-    BACK(41700), PRESS(43000, 172, 296), SNAP(46200, input),
-    BACK(47000), BACK(48300), PRESS(49600, 157, 592), SNAP(51700, apps),
-    PRESS(52500, 174, 136), SNAP(54600, calendar), BACK(55200), BACK(56500),
-    PRESS(57900, 168, 670), SNAP(59300, notification),
-    PRESS(59800, 168, 135), SNAP(61400, privacy), BACK(61900),
-    PRESS(62900, 168, 216), SNAP(64400, events), BACK(64900), BACK(66200),
-#ifdef SOUND_CHECK
-    {67600, TOUCH, "open_sound", 171, 350, 0, 0},
-    {67800, TOUCH, "slider", 198, 216, 0, 0},
+    SNAP(21800, short_timeout), {22200, TOUCH, "leave_display", 43, 816, 0, 0},
+    /* Let MCE dim and lock without a key. Sample beyond its covered
+     * proximity timeout, then wake through the touchscreen driver. */
+    SNAP(49500, standby), {50800, TOUCH, "single_tap", 206, 475, 0, 0}, SNAP(52500, single),
+    {53000, TWICE, "wake", 206, 475, 0, 0}, SNAP(54600, woken),
+    {55100, STROKE, "resume", 477, 450, -390, 0},
+    PRESS(57200, 166, 136), SNAP(59200, battery),
+    BACK(59900), BACK(61100), PRESS(62300, 160, 510), SNAP(64000, language),
+    PRESS(64700, 155, 136), SNAP(66700, clock),
+    PRESS(67300, 217, 305), SNAP(68800, hour_menu), PRESS(69200, 80, 437),
+    SNAP(70600, twelve), BACK(71300), PRESS(72500, 178, 215), SNAP(74800, region),
+    BACK(75500), PRESS(76800, 172, 296), SNAP(80000, input),
+    BACK(80800), BACK(82100), PRESS(83400, 157, 592), SNAP(85500, apps),
+    PRESS(86300, 174, 136), SNAP(88400, calendar), BACK(89000), BACK(90300),
+    PRESS(91700, 168, 670), SNAP(93100, notification),
+    PRESS(93600, 168, 135), SNAP(95200, privacy), BACK(95700),
+    PRESS(96700, 168, 216), SNAP(98200, events), BACK(98700), BACK(100000),
+#ifdef SETTINGS_CHECK
+    {101400, TOUCH, "open_sound", 171, 350, 0, 0},
+    {101600, TOUCH, "slider", 198, 216, 0, 0},
 #else
-    PRESS(67600, 171, 350), PRESS(71600, 198, 216),
+    PRESS(101400, 171, 350), PRESS(105400, 198, 216),
 #endif
-    SNAP(72500, tones),
-    PRESS(73000, 110, 216), BACK(73700),
-    PRESS(74800, 149, 750), SNAP(76400, about), BACK(77000),
-    PRESS(78200, 223, 430), SNAP(81000, wallpaper),
-    PRESS(81500, 228, 186), SNAP(83200, preview),
-    LEAVE(83800), SNAP(85200, editor_home),
+    SNAP(106300, tones),
+    PRESS(106800, 110, 216), BACK(107500),
+    PRESS(108600, 149, 750), SNAP(110200, about), BACK(110800),
+    PRESS(112000, 223, 430), SNAP(114800, wallpaper),
+    PRESS(115300, 228, 186), SNAP(117000, preview),
+    LEAVE(117600), SNAP(119000, editor_home),
     /* The original Settings entry requests the root page over D-Bus.
      * Restore the specific open sheet through Home's task card. */
-    SWIPE(85600, 391, 600, -324, 0), OPEN(86700, DCP_APP, 95, 225), SNAP(87600, reopened),
-    PRESS(88100, 90, 35), SNAP(89400, discarded),
-    PRESS(90000, 228, 186), SNAP(91600, chosen),
-    PRESS(92100, 390, 35), SNAP(94200, applied),
-    BACK(94900), SNAP(96900, root),
-    SNAP(112100, over_dcp), SNAP(127500, standby),
-    PRESS(128100, 206, 475), SNAP(129100, single),
-    {129600, TWICE, NULL, 206, 475, 0, 0}, SNAP(131300, woken),
-    SWIPE(131900, 477, 450, -390, 0), SNAP(133600, resumed),
+    SWIPE(119400, 391, 600, -324, 0), OPEN(120500, DCP_APP, 95, 225), SNAP(121400, reopened),
+    PRESS(121900, 90, 35), SNAP(123200, discarded),
+    PRESS(123800, 228, 186), SNAP(125400, chosen),
+    PRESS(125900, 390, 35), SNAP(128000, applied),
+    BACK(128700), SNAP(130700, root),
+    SHORT_KEY(131400), SHORT_KEY(132700), SNAP(133800, over_dcp),
+    SWIPE(134400, 477, 450, -390, 0), SNAP(136100, resumed),
     /* Returning from that card takes us to the switcher. Slide back
      * to Applications before checking its full content and the lock. */
-    LEAVE(134200), SWIPE(135500, 60, 600, 324, 0), SNAP(137100, final_home),
-    {137600, KEY, NULL, 0, 0, 0, 0}, SNAP(139000, last_lock),
-    SWIPE(139500, 220, 853, 0, -699), SNAP(141600, last_home),
-    {142800, GLIDE, "home", 390, 690, -300, 0},
+    LEAVE(136700), SWIPE(138000, 60, 600, 324, 0), SNAP(139600, final_home),
+    SHORT_KEY(140100), SHORT_KEY(141050), SNAP(141900, last_lock),
+    SWIPE(142400, 220, 853, 0, -699), SNAP(144100, last_home),
+    {145300, GLIDE, "home", 390, 690, -300, 0},
 #endif
 };
 
@@ -202,7 +213,7 @@ static int replay_time(unsigned step) {
 #endif
     }
 #endif
-#ifdef SOUND_CHECK
+#ifdef SETTINGS_CHECK
     at += slider.delay;
 #endif
     return at;
@@ -256,6 +267,27 @@ static void ui_check(long now) {
         guard.switching || guard.phase == OPENING || guard.phase == CLOSING)
         return;
     const struct test_step *op = &steps[step++];
+#ifdef SETTINGS_CHECK
+    /* A missing idle transition must stop the test before an intended
+     * unlock swipe can minimize Settings or a tap can change a setting. */
+    static long inactive;
+    static Window idle_lock;
+    if (inactive) {
+        int full = op->label && (!strcmp(op->label, "woken") || !strcmp(op->label, "resume"));
+        if (!op->label || !lock_is_ready() || guard.delay != 15 || guard.standby != !full ||
+            (idle_lock && idle_lock != guard.window)) {
+            printf("UI_TEST failed=idle-%s\n", op->label ? op->label : "unknown");
+            step = sizeof steps / sizeof steps[0];
+            return;
+        }
+        if (!idle_lock) {
+            idle_lock = guard.window;
+            printf("WM idle_ms=%ld sample_ms=%ld\n", guard.changed - inactive, now - inactive);
+        }
+        if (!strcmp(op->label, "resume"))
+            inactive = 0;
+    }
+#endif
 #ifdef APPS_CHECK
     /* The fixed Music test must remain muted, even if its menu tap missed. */
     if (((op->action == TOUCH && (front == MUSIC_APP || op->label)) || op->action == VOLUME_KEY)
@@ -446,7 +478,7 @@ static void ui_check(long now) {
         break;
 #endif
     case TOUCH:
-#ifdef SOUND_CHECK
+#ifdef SETTINGS_CHECK
         if (op->label && !strcmp(op->label, "open_sound"))
             slider.opened = now;
         if (op->label && !strcmp(op->label, "slider")) {
@@ -472,6 +504,10 @@ static void ui_check(long now) {
         }
 #endif
         ui_tap(op->x, op->y);
+#ifdef SETTINGS_CHECK
+        if (op->label && !strcmp(op->label, "leave_display"))
+            inactive = msec();
+#endif
         break;
     case TWICE:
         ui_tap(op->x, op->y);
@@ -500,6 +536,10 @@ static void ui_check(long now) {
     case MAPS:
     case KEY: {
         const char *path = op->action == MAPS ? "/run/ui-inspect" : "/run/ui-key";
+#ifdef POWER_CHECK
+        if (op->action == KEY && op->x)
+            path = "/run/ui-hold";
+#endif
 #ifdef DESKTOP_CHECK
         if (op->action == MAPS && op->x)
             path = "/run/ui-first-book";

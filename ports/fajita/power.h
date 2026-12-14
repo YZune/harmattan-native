@@ -5,6 +5,9 @@
 #include "key_device.h"
 #ifdef WITH_RETAIL_UI
 #include "screen.h"
+#ifndef UI_CHECK
+static int forward_power(int pressed);
+#endif
 #endif
 
 static int power_key(void) {
@@ -30,6 +33,8 @@ static int released_power(int fd) {
         struct input_event e = events[i];
 #ifdef WITH_RETAIL_UI
         if (e.type == EV_SYN && e.code == SYN_DROPPED) {
+            if (button.pressed)
+                return -1;
             button.pressed = 0;
             dropped = 1;
         }
@@ -40,8 +45,15 @@ static int released_power(int fd) {
         }
         if (e.type == EV_KEY && e.code == KEY_POWER) {
             int action = screen_key(&button, e.value, e.time.tv_sec * 1000L + e.time.tv_usec / 1000);
-            if (action)
-                return action;
+            if (action < 0)
+                return -1;
+#ifdef UI_CHECK
+            if (action == KEY_RELEASED)
+                return 1;  /* Physical interruption of a fixed offline replay. */
+#else
+            if (action && !forward_power(action == KEY_PRESSED))
+                return -1;
+#endif
         }
 #else
         if (e.type == EV_SYN && e.code == SYN_DROPPED)

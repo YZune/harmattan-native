@@ -4,6 +4,15 @@ static void forward_contact(struct action a, struct touch *t) {
     static int pressed;
     if (a.kind != DOWN && a.kind != MOVE && a.kind != UP)
         return;
+    if (guard.standby && !pressed) {
+        standby_contact(a, t, msec());
+        if (guard.tapped) {
+            if (!activity_event(1, 0))
+                ++errors;
+            guard.tapped = 0;
+        }
+        return;
+    }
     if (a.kind == DOWN) {
         int x, y;
         Window child = None;
@@ -23,12 +32,10 @@ static void forward_contact(struct action a, struct touch *t) {
             guard.taps = (struct taps){0};
         }
     }
-    if (guard.standby && !swipe_pressed && !pressed) {
-        standby_contact(a, t, msec());
-        return;
-    }
     if (a.kind != DOWN && !pressed)
         return;
+    if ((a.kind == DOWN || a.kind == UP) && !activity_event(0, a.kind == DOWN))
+        ++errors;
     XTestFakeMotionEvent(d, 0, ui_y(a.y), WIDTH - 1 - ui_x(a.x), 0);
     if (a.kind == DOWN) {
         XTestFakeButtonEvent(d, 1, True, 0);

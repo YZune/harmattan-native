@@ -4,6 +4,7 @@ static pid_t xpid, cpid, bridge;
 #ifdef WITH_RETAIL_UI
 #include <sched.h>
 #include "render_cores.h"
+#include "mode_device.h"
 #ifdef WITH_MCOMPOSITOR
 #include "compositor_session.h"
 #if (defined(UI_CHECK) && !defined(POWER_CHECK)) || defined(WITH_THREADS)
@@ -71,9 +72,19 @@ static pid_t screen_service, store, renderer;
 #if defined(DESKTOP_CHECK) || defined(APPS_CHECK)
 static pid_t gallery_index;
 #endif
-static int send_screen_key(void) {
-    unsigned char event = SCREEN_KEY;
-    return send(screen_pair[0], &event, 1, MSG_NOSIGNAL) == 1;
+static struct power_hold power_hold;
+static long shutdown_since;
+static int forward_power(int pressed) {
+    if (mode_keys < 0 || mce_pid <= 0 || !mode_event(mode_keys, EV_KEY, KEY_POWER, pressed))
+        return 0;
+    if (pressed)
+        power_hold = (struct power_hold){ms(), 0};
+    else
+        power_hold.up = ms();
+#ifdef UI_CHECK
+    say("POWER_EDGE down=%d ms=%ld\n", pressed, pressed ? power_hold.down : power_hold.up);
+#endif
+    return 1;
 }
 #endif
 #ifdef SYSTEM_UI
@@ -94,10 +105,14 @@ static pid_t launch(const char *name, char *const args[]) {
         dup2(f, 2);
         close(f);
 #ifdef WITH_RETAIL_UI
+        if ((!strcmp(args[0], MCE_PROGRAM) && !mode_namespace()) ||
+            (!strcmp(args[0], "/usr/bin/sysuid") && !panel_namespace()))
+            _exit(124);
         /* Only this child and the PR1.3 calendar script see the writable
          * launcher directory. Home and other clients keep the system tree. */
         if (!strcmp(args[0], "/bin/screen-service") &&
-            (dup2(screen_pair[0], 0) < 0 || unshare(CLONE_NEWNS) ||
+            (dup2(screen_pair[0], 0) < 0 || dup2(mode_status[1], MODE_STATUS_FD) < 0 ||
+             fcntl(MODE_STATUS_FD, F_SETFD, 0) || unshare(CLONE_NEWNS) ||
              mount(NULL, "/", NULL, MS_PRIVATE | MS_REC, NULL) ||
              mount("/home/user/.local/share", "/usr/share/applications", NULL, MS_BIND, NULL)))
             _exit(125);
@@ -112,6 +127,13 @@ static pid_t launch(const char *name, char *const args[]) {
             as_user();
 #ifdef WITH_MCOMPOSITOR
         bind_gles(args[0]);
+        if (!strcmp(args[0], DSME_PROGRAM) &&
+            (getuid() != 1000 || setenv("LD_PRELOAD", "/usr/lib/libfajita-mode-peer.so", 1) ||
+             setenv("BOOTSTATE", "USER", 1)))
+            _exit(125);
+        if (!strcmp(args[0], MCE_PROGRAM) &&
+            (getuid() != 1000 || setenv("LD_PRELOAD", "/usr/lib/libfajita-mode-input.so", 1)))
+            _exit(125);
         if (!strcmp(args[0], LAUNCHER) && (getuid() != 1000 ||
             setenv("LD_PRELOAD", "/usr/lib/libfajita-session.so /usr/lib/libfajita-dcp.so" RASTER_EXTRA, 1)))
             _exit(125);
@@ -146,7 +168,7 @@ static pid_t launch(const char *name, char *const args[]) {
     close(f);
     return pid;
 }
-#ifdef UI_CHECK
+#if defined(UI_CHECK) || defined(WITH_RETAIL_UI)
 static void process_report(int pid, const char *role, const char *library) {
     char buf[140], exe[160] = {0};
     if (pid <= 1)
@@ -173,7 +195,7 @@ static void process_report(int pid, const char *role, const char *library) {
         cpu);
     say("OWNER %s pid=%d uid=%d gid=%d\n", role, pid, (int)st.st_uid, (int)st.st_gid);
 }
-#ifndef POWER_CHECK
+#if defined(UI_CHECK) && !defined(POWER_CHECK)
 static void boosted(const char *app, const char *role, const char *library) {
     int pid;
     app_processes("", &app, &pid, 1);
@@ -309,7 +331,15 @@ static void start_view(void) {
     if (xpid <= 0)
         return;
 #ifdef SYSTEM_UI
+#ifdef WITH_RETAIL_UI
+    if (!mode_devices())
+        return;
+    heartbeat = launch("/tmp/dsme.log", (char *[]){DSME_PROGRAM, "-l", "stderr", "-v", "3",
+        "-p", "/lib/dsme/dbusproxy.so", "-p", "/lib/dsme/state.so",
+        "-p", "/lib/dsme/iphb.so", "-p", "/lib/dsme/dbusautoconnector.so", NULL});
+#else
     heartbeat = launch("/tmp/heartbeat.log", (char *[]){"/bin/heartbeat", 0});
+#endif
     for (int i = 0; i < 25 && access("/dev/shm/iphb", F_OK); i++)
         usleep(20000);
     child_status(&heartbeat, "Heartbeat");
@@ -323,7 +353,12 @@ static void start_view(void) {
     if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC | SOCK_NONBLOCK, 0, screen_pair))
         return;
     start_policy();
+    mce_pid = launch("/tmp/mce.log", (char *[]){MCE_PROGRAM, "--force-stderr", "--quiet", NULL});
+    if (mce_pid <= 0)
+        return;
     screen_service = launch("/tmp/lock-peer.log", (char *[]){"/bin/screen-service", 0});
+    close(mode_status[1]);
+    mode_status[1] = -1;
     if (screen_service <= 0)
         return;
     usleep(200000);
@@ -469,6 +504,14 @@ static void start_view(void) {
         close(card_pair[0]);
     /* qmkeyd2 opens the keypad on demand when the original volume
      * extension subscribes. Inspect it only once sysuid is running. */
+    child_status(&heartbeat, "Heartbeat");
+    child_status(&mce_pid, "mce");
+    process_report(heartbeat, "State", "/lib/dsme/state.so");
+    process_report(heartbeat, "Wakeups", "/lib/dsme/iphb.so");
+    process_report(heartbeat, "StateBus", "/lib/dsme/dbusproxy.so");
+    process_report(mce_pid, "Display", "/usr/lib/mce/modules/libdisplay.so");
+    process_report(mce_pid, "Inactivity", "/usr/lib/mce/modules/libinactivity.so");
+    process_report(mce_pid, "Proximity", "/usr/lib/mce/modules/libproximity.so");
     poll_policy();
     say("POLICY input=%d manager=%d context=%d\n", key_reader_ready(), policy_pid > 0, context_pid > 0);
     render_affinity();
@@ -493,6 +536,8 @@ static void check_view(void) {
     child_status(&gles_pid, "gles-worker");
 #endif
 #ifdef WITH_RETAIL_UI
+    child_status(&heartbeat, "Heartbeat");
+    child_status(&mce_pid, "mce");
     poll_policy();
     child_status(&system_ui, "System UI");
     child_status(&store, "tracker-store");
@@ -522,7 +567,8 @@ static void check_view(void) {
 #endif
 #endif
 #ifdef UI_CHECK
-    static int checked, keyed;
+    static int checked;
+    static long release_at;
 #ifdef DESKTOP_CHECK
     static int original;
     if (!original && !access("/run/ui-first-book", F_OK)) {
@@ -530,12 +576,21 @@ static void check_view(void) {
         boosted("/usr/bin/contacts", "FirstBook", "libqtcontacts_tracker.so");
     }
 #endif
-    if (!keyed && !access("/run/ui-key", F_OK)) {
-        keyed = 1;
-        struct screen_button simulated = {0};
-        if (screen_key(&simulated, 1, 0) || screen_key(&simulated, 0, 170) != SCREEN_KEY ||
-            !send_screen_key())
-            say("UI_TEST failed=key\n");
+    if (release_at && ms() >= release_at) {
+        if (!forward_power(0))
+            say("UI_TEST failed=key-up\n");
+        release_at = 0;
+    }
+    int press_ms = !unlink("/run/ui-key") ? 170 : 0;
+#ifdef POWER_CHECK
+    if (!unlink("/run/ui-hold"))
+        press_ms = 2400;
+#endif
+    if (press_ms) {
+        if (release_at || !forward_power(1))
+            say("UI_TEST failed=key-down\n");
+        else
+            release_at = power_hold.down + press_ms;
     }
     if (!checked && !access("/run/ui-inspect", F_OK)) {
         checked = 1;
@@ -593,7 +648,7 @@ static void check_view(void) {
     stopped |= theme_pid <= 0 || compositor_pid <= 0 || gles_pid <= 0 || launcher_pid <= 0;
 #endif
 #ifdef WITH_RETAIL_UI
-    stopped = stopped || system_ui <= 0 || screen_service <= 0;
+    stopped |= system_ui <= 0 || screen_service <= 0 || mce_pid <= 0 || heartbeat <= 0;
 #endif
     if (stopped)
         exited = 1;

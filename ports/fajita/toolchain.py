@@ -101,7 +101,15 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None):
                     '-fPIC', '-shared', '-Wl,--hash-style=sysv,--allow-shlib-undefined,-z,defs',
                     '-Wl,-soname,libfajita-session.so', *flags, SRC/'launcher-compat.c',
                     *libraries('lib/libcreds.so.2', 'lib/libdl.so.2', 'lib/libgcc_s.so.1', 'lib/libc.so.6'))
-    if '-DSYSTEM_UI=1' in flags:
+        from device_mode import ADAPTERS
+        for name in ADAPTERS:
+            soname = 'libfajita-'+name+'.so'
+            compile_one('usr/lib/'+soname, *arm32[:4], '--sysroot='+str(touch_sysroot.resolve()),
+                        '-fPIC', '-shared', '-Wl,--hash-style=sysv,--allow-shlib-undefined,-z,defs',
+                        '-Wl,-soname,'+soname, SRC/(name+'.c'),
+                        *libraries(*(['lib/libcreds.so.2'] if name == 'mode-peer' else []),
+                                   'lib/libdl.so.2', 'lib/libgcc_s.so.1', 'lib/libc.so.6'))
+    elif '-DSYSTEM_UI=1' in flags:
         native.append(('heartbeat.c', 'bin/heartbeat'))
     if '-DWITH_RETAIL_UI=1' in flags:
         from desktop import PLAYLIST_STEM
@@ -261,13 +269,18 @@ def check_elf(tree, scratch):
                     exports.add(symbol.split('@')[0])
         defs[name] = arch, needed, imports, exports
     for name, (arch, _, _, _) in defs.items():
-        if not name.startswith(('bin/', 'usr/bin/', 'usr/sbin/', 'usr/lib/', 'xl/lib/module-')) and name not in (
+        if not name.startswith(('bin/', 'sbin/', 'lib/dsme/', 'usr/bin/', 'usr/sbin/', 'usr/lib/', 'xl/lib/module-')) and name not in (
                 'init', 'xl/lib/libvulkan_freedreno.so', 'xl/lib/dri_gbm.so'):
             continue
         todo, done = [name], set()
         if name.startswith('usr/lib/applauncherd/') or name == 'usr/bin/single-instance':
             # X11 calls are resolved from the real launcher host.
             todo.append('usr/bin/applauncherd.bin')
+        # Device-mode plugins resolve the PR1.3 host API from their executable.
+        if name.startswith('usr/lib/mce/modules/'):
+            todo.append('sbin/mce')
+        if name.startswith('lib/dsme/'):
+            todo.extend(('sbin/dsme-server', 'lib/dsme/dbusproxy.so'))
         # The policy daemon exports the OHM API to its modules.
         if name.startswith('usr/lib/ohm/') or name == 'usr/lib/prolog/extensions/fact.so':
             todo.append('usr/sbin/ohmd')

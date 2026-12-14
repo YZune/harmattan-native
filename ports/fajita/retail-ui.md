@@ -6,12 +6,12 @@ Home launches the PR1.3 control panel. The original `sysuid` loads Nokia’s scr
 
 ## Using the phone
 
-1. Wait for Home and the first lock. Swipe inward from an edge to unlock. With a short drag, watch Nokia Swipe return the lock to its original position.
+1. Wait for Home. A short Power press locks the session. Press again to wake. Swipe inward from an edge to unlock. With a short drag, watch Nokia Swipe restore the lock.
 2. Open **Settings**. The original brightness slider controls five hardware levels. It starts at the PR1.3 default of 3.
 3. Under **Device → Display**, choose a timeout of 15, 30, 60, 120 or 180 seconds. The default is 30 seconds. The swipe lock appears over the current app when idle. Unlock to continue there.
-4. The lock dims after 15 seconds. With the standby screen enabled, the original clock appears on a black background. Double-tap near the same point to show the full lock. The display settings control both options. A single tap on the clock stays on that screen. Swiping from the edge still unlocks it.
+4. The original MCE display and inactivity modules apply the timeout and standby settings. The PR1.3 standby clock appears against black. A single tap keeps the clock in place. Double-tap nearby to wake the full lock before swiping.
 5. Choose **Wallpaper**, tap one of the 30 original images, then use **Done** in the editor. **Cancel** keeps the previous image. The next lock uses the saved choice.
-6. Briefly press and release Power to lock or to show the full lock again. To end an interactive session early, hold Power for about two seconds and release it. A release after at least 1.5 seconds requests a return to fastboot.
+6. With the phone unlocked, hold Power for 1.5 seconds. PR1.3 requests shutdown before release. A temporary interactive boot shows the original logo, then returns to fastboot. Leave the cable attached.
 
 Keep the USB cable attached through the paired return. All changes live in RAM. The lock guards against accidental input. Anyone can swipe it open. The standby view runs in software. The panel and touch controller stay powered. There is no hardware low-power mode, system suspend, PIN or fingerprint authentication.
 
@@ -24,7 +24,13 @@ Keep the USB cable attached through the paired return. All changes live in RAM. 
 - The session starts from a host UTC sample with the Shanghai time zone. The clock format is shared with the lock. The manual time path only permits a bounded session clock update when the RTC is absent. There is no network time service.
 - The port provides no telephony, radio, account setup or device password service. No calibration, IMEI or stored user data is needed. The sound and notification pages do not establish that incoming calls, vibration or external services work.
 
-[The screen service](screen-service.c) runs as UID 1000. It implements the display and touch-lock calls used by PR1.3, without starting the Nokia hardware daemon. The window manager accepts a lock only after a successful reply and a matching portrait `sysuid` surface. It keeps the lock out of Home's task list. The [Settings helper](dcp-compat.cpp) loads only in Settings. The [system UI](sysuid.py) loads its own PR1.3 extensions. The original executables and applet libraries remain byte-for-byte identical to the source filesystem.
+The original [MCE and DSME](device_mode.py) run as UID 1000. The [screen service](screen-service.c) sends the user runlevel, desktop and init notifications from the PR1.3 X session jobs. MCE talks directly to sysuid. The display bridge requires the MCE indication and the matching sysuid X window. The [Settings helper](dcp-compat.cpp) remains local to Settings. The executable and applet files are unchanged.
+
+The port keeps the PR1.3 PowerKey and TKLock sections intact. It changes only the hardware module list in MCE's configuration. [ARM32 input records](mode_evdev.h) carry both edges of Power and touchscreen activity. MCE's display, inactivity and proximity modules choose when to show the clock. With no proximity samples from this kernel, the [device interface](mode-input.c) reports an uncovered sensor on its initial read. An actual cover or pocket cannot be detected. MCE otherwise treats the missing input as a covered sensor and blanks the clock after five seconds.
+
+The [display driver](bridge.c) implements the original framebuffer blanking request using an unlit scanout on the active panel. It never sends that ioctl to the physical framebuffer. The PR1.3 lock extension and MCE share RAM backlight properties in their private mount namespaces. No Nokia panel controls are exposed to applications.
+
+One input difference remains. PR1.3 MCE expects a double-tap event from the touchscreen controller. The 6T kernel's Synaptics F12 driver reports contacts without that gesture. The [existing touch adapter](lock_window.h) still approximates the tap pair and reports `MSC_GESTURE` value 4. MCE applies the user's wake setting. The timing and distance thresholds have not been verified against N9 hardware.
 
 Home reads the unmodified PR1.3 Settings entry, including its D-Bus service. Both desktop and service activation use the [original invoker and M booster](desktop.md#applauncherd). Settings keeps its shipped `-outprocess` argument. The original window manager owns focus and the transition. The original applet launcher can open a separate window. Tapping Settings again requests the root page. To return to the wallpaper editor, restore its task card.
 
@@ -74,7 +80,7 @@ python3.12 -B "$P/verify.py" "$D/ui-check" \
 
 Keep Chinese enabled for the fixed coordinates. Add the boolean `ui_check` set to true to the new private profile. Use the new paths. For one replay, replace `--check-phone` with `--boot --ui-check-once`. The request is recorded before transfer. Use a fresh build for another run. Verify the capture with the same options as above and the matching paths.
 
-The bridge sends fixed contacts through the gesture recognizer and follows the on-screen menus. A simulated short Power press takes the same socket path as the key handler. The lock and Home pans run through the live presentation loop and record the intervals between completed writes. For each of the 40 readbacks the verifier matches the foreground window and the last confirmed lock and standby states. It also checks process owners, loaded modules, the Power input device, the original page headings, selected values and wallpaper changes. Interactive sessions do not contain the replay or transmit screenshots. Host tests, native execution and active display reports cannot establish what a person saw or whether a physical finger or button worked.
+Fixed tests start with short Power presses to lock and wake. The tests use the same ARM32 evdev records as the driver and disable physical contact input. The verifier checks the original MCE and DSME module mappings and service owners, key timing, foreground windows, lock states, page titles, selected values and wallpaper. The lock and Home pans run through the live display loop. Interactive sessions transmit no screenshots. These automated checks cannot confirm panel visibility or a person’s touch or button press.
 
 The PR1.3 dialog stylesheet delays the title by 250 ms, then moves it for 400 ms. It delays the options by 200 ms and scales and fades them over 550 ms. The previous timeout check captured 800 ms after press, just 700 ms after release. On one boot its title was still a row too high.
 
@@ -85,6 +91,10 @@ In a separate eight-opening check, all eight samples at 800 or 810 ms passed the
 GStreamer writes its registry into a private RAM cache. It scans the pinned plugins in process with `GST_REGISTRY_FORK=no`. This avoids repeatedly launching the external scanner when the M booster opens the sound applet.
 
 ## On-device results
+
+The Settings replay measures idle time from the last release after selecting 15 seconds. That setting controls dimming. The standby clock can appear later. The replay must observe the lock indication and the same sysuid window before tapping the clock, then the full lock before swiping. A missed transition stops the replay so a test gesture cannot dismiss Settings.
+
+On 14 December 2026, an earlier replay reached the Device page but missed the expected idle lock. The cause of the delay remains open. With the checks above, two subsequent 180-second runs on the paired 6T recorded standby after 23,850 ms and 23,811 ms respectively, the latter with thread monitoring. Each returned 40 images covering four lock cycles, the clock before and after a single tap, the full lock after a double tap and Settings after unlock. Both returned with unchanged A/B state and no CPU fallback. These runs used scripted input. Physical touch, Power presses and panel visibility still require hands-on checks.
 
 On 13 December 2026, a paired 6T completed the 150-second Chinese replay. The 40 readbacks covered three lock and unlock cycles, cancellation of a short swipe, brightness, volume, the 15-second timeout, 12-hour time, wallpaper preview and saving, and the standby clock. The editor resumed after a trip through Home. A double tap returned to the full lock, and a right-edge swipe resumed Settings. The phone replay exercised the left, right and bottom edges. A separate host X11 test covered all four edges.
 

@@ -589,10 +589,6 @@ int main(void) {
             if (power)
                 power_disarm();
 #endif
-#if defined(WITH_RETAIL_UI) && !defined(UI_CHECK)
-            if (power == SCREEN_KEY)
-                power = send_screen_key() ? 0 : -1;
-#endif
             if (power) {
 #ifdef WITH_HARDWARE
                 say("Early return: %s\n", power > 0 ? "power key" : "power input error");
@@ -603,9 +599,44 @@ int main(void) {
 #endif
             }
         }
+#ifdef WITH_RETAIL_UI
+        if (!finish_at && mode_status[0] >= 0 && !shutdown_since) {
+            unsigned peer;
+            ssize_t count = read(mode_status[0], &peer, sizeof peer);
+            long now = ms();
+            if (count == sizeof peer && heartbeat > 0 && peer == (unsigned)heartbeat &&
+                mce_pid > 0 && matching_hold(power_hold, now)) {
+                shutdown_since = now;
+                say("MODE shutdown=dsme pid=%u ms=%ld held=%d\n", peer, now, !power_hold.up);
+            } else if (!count) {
+                /* The observer closes normally with xbridge. check_view()
+                 * reaps both and detects any premature exit separately. */
+                close(mode_status[0]);
+                mode_status[0] = -1;
+            } else if (count > 0 || (errno != EAGAIN && errno != EINTR)) {
+                say("Early return: unconfirmed mode service\n");
+                finish_at = now + 2600;
+            }
+        }
 #ifdef WITH_RESIDENT
-        if (sampled && !finish_at)
+        if (shutdown_since || (power_hold.down && !power_hold.up))
+            power_disarm();
+        else if (sampled && !finish_at)
             poll_power_menu();
+#endif
+        /* PR1.3 shutdown.conf gives sysuid five seconds. No power-off
+         * command on a temporary boot. A fixed replay runs to its end. */
+#ifndef UI_CHECK
+        if (!finish_at && shutdown_since && ms() - shutdown_since >= 5000) {
+#ifdef INSTALLED_DESKTOP
+            sync();
+            reboot(RB_POWER_OFF);
+#else
+            say("Early return: power key\n");
+#endif
+            finish_at = ms() + 1250;
+        }
+#endif
 #endif
         if (sampled && (!finish_at || exited)
 #ifdef WITH_MCOMPOSITOR

@@ -25,5 +25,10 @@ static int target_light(struct light *l, long now, long left, int active, int re
     }
     if (left < 4000)
         return 4;
+#ifdef WITH_RETAIL_UI
+    /* Only PR1.3 MCE decides when to dim the desktop. */
+    return l->selected;
+#else
     return now - l->activity >= 60000 ? 1 : l->selected;
+#endif
 }

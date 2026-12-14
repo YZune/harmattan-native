@@ -162,12 +162,15 @@ def _checked_image(folder, *, check_shader):
         require(sha(tree.resolve('usr/bin/sysuid')) ==
                 '6f80aef6204815ba235ab1336d0f2ef86891f32202275129dc583903159c0465',
                 'changed PR1.3 System UI')
-    require(('bin/heartbeat' in tree.rows) == bool(meta.get('heartbeat')) and
-            (b'/bin/heartbeat' in init) == bool(meta.get('heartbeat')),
-            'wrong heartbeat mode')
+    native_timer = bool((meta.get('hardware') or {}).get('desktop'))
+    diagnostic_timer = bool(meta.get('heartbeat')) and not native_timer
+    require(('bin/heartbeat' in tree.rows) == diagnostic_timer and
+            (b'/bin/heartbeat' in init) == diagnostic_timer and
+            (b'/lib/dsme/iphb.so' in init) == native_timer, 'wrong heartbeat mode')
     if meta.get('heartbeat'):
-        require(meta.get('system_ui') and b'/dev/shm/iphb' in tree.resolve('bin/heartbeat'),
-                'local heartbeat service missing')
+        timer = 'lib/dsme/iphb.so' if native_timer else 'bin/heartbeat'
+        require(meta.get('system_ui') and b'/dev/shm/iphb' in tree.resolve(timer),
+                'heartbeat service missing')
     require(('bin/power-context' in tree.rows) == bool(meta.get('power_context')),
             'power context mode mismatch')
     if meta.get('power_context'):
@@ -1003,6 +1006,7 @@ def _panel(meta, session, *, expired_scan, samples=None, threads=None, motion=No
         require(re.findall(r'^Power key available=(.*)$', text, re.M) == ['1'], 'missing power key device')
         if meta['hardware'].get('desktop'):
             retail_ui.check_desktop_services(text, fixtures=bool(meta.get('desktop_check') or meta.get('apps_check')))
+            retail_ui.check_mode_services(text)
         if meta['mode'] == 'ui-check':
             require(not touches, 'unexpected input during UI check')
             if meta.get('power_check'):

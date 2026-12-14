@@ -14,6 +14,7 @@ import hardware
 import compositor
 import launcher
 import retail_ui
+import device_mode
 import resident
 import desktop
 import rom
@@ -36,6 +37,7 @@ def session_bus(sound, retail=False, *, extended=False):
         names = retail_ui.SERVICES + (desktop.SERVICES if extended else ())
         data = data.replace(anchor, anchor + b''.join(
             f'\n    <allow own="{name}"/>'.encode() for name in names))
+        data = device_mode.restrict_bus(data)
     return data
 
 
@@ -415,6 +417,7 @@ def create(args):
         retail.install(tree, late=retail_ui.DESKTOP_FILES if retail_mode else ())
         if retail_mode:
             retail_ui.sysuid.install(tree)
+            retail_ui.device_mode.install(tree)
             desktop.install(tree, retail.origins, fixtures=desktop_check or apps_check, music=apps_check)
             if resident_mode:
                 resident.install(tree, args.chinese)

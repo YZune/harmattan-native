@@ -25,11 +25,16 @@ int main(void) {
     struct screen_button b = {0};
     assert(!screen_key(&b, 0, 1000));
     for (long ms = 0; ms < 5100; ms++) {
-        assert(!screen_key(&b, 1, 500));
+        assert(screen_key(&b, 1, 500) == KEY_PRESSED);
         assert(!screen_key(&b, 2, 500 + ms/2));
-        assert(screen_key(&b, 0, 500 + ms) == (ms < 1500 ? SCREEN_KEY : 1));
+        assert(screen_key(&b, 0, 500 + ms) == KEY_RELEASED);
+        assert(matching_hold((struct power_hold){500, 0}, 500+ms) == (ms >= 1500));
+        assert(matching_hold((struct power_hold){500, 500+ms}, 700+ms) == (ms >= 1500));
+        assert(!matching_hold((struct power_hold){500, 500+ms}, 2001+ms));
     }
-    assert(!screen_key(&b, 1, 500) && screen_key(&b, 0, 499) == 1);
+    assert(screen_key(&b, 1, 500) == KEY_PRESSED && screen_key(&b, 0, 499) < 0);
+    assert(!matching_hold((struct power_hold){0, 0}, 4096));
+    assert(!matching_hold((struct power_hold){100, 2000}, 1999));
     assert(rom_slot("test androidboot.slot_suffix=_a quiet"));
     assert(!rom_slot("androidboot.slot_suffix=_b"));
     assert(!rom_slot("androidboot.slot_suffix=_a androidboot.slot_suffix=_a"));

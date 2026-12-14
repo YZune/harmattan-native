@@ -78,22 +78,21 @@ static void leases(void) {
 }
 
 static void display_controls(void) {
+    assert(lock_light(4, 0, 10000) == 4);
+    assert(lock_light(4, 1, 10000) == 1);
+    assert(lock_light(4, 1, 3999) == 4);
     struct screen_button key = {0};
     assert(!screen_key(&key, 0, 9));
-    assert(!screen_key(&key, 1, 10) && !screen_key(&key, 2, 60));
-    assert(screen_key(&key, 0, 1509) == SCREEN_KEY && !screen_key(&key, 0, 1510));
-    assert(!screen_key(&key, 1, 1800) && !screen_key(&key, 1, 2300));
-    assert(screen_key(&key, 0, 3300) == 1);
-    assert(!screen_key(&key, 1, 4000) && screen_key(&key, 0, 3999) == 1);
-    assert(!screen_key(&key, 1, 5000) && screen_key(&key, 0, 5000) == SCREEN_KEY);
+    assert(screen_key(&key, 1, 10) == KEY_PRESSED && !screen_key(&key, 2, 60));
+    assert(screen_key(&key, 0, 1509) == KEY_RELEASED && !screen_key(&key, 0, 1510));
+    assert(screen_key(&key, 1, 1800) == KEY_PRESSED && !screen_key(&key, 1, 2300));
+    assert(screen_key(&key, 0, 3300) == KEY_RELEASED);
+    assert(screen_key(&key, 1, 4000) == KEY_PRESSED && screen_key(&key, 0, 3999) < 0);
+    assert(screen_key(&key, 1, 5000) == KEY_PRESSED && screen_key(&key, 0, 5000) == KEY_RELEASED);
     for (int i = -1; i < 256; i++) {
         assert(valid_brightness(i) == (i >= 1 && i <= 5));
         assert(screen_delay(i) == (i == 15 || i == 30 || i == 60 || i == 120 || i == 180));
     }
-    assert(lock_light(4, 1, 14999, 10000) == 4);
-    assert(lock_light(4, 1, 15000, 10000) == 1);
-    assert(lock_light(3, 0, 15000, 10000) == 3);
-    assert(lock_light(4, 1, 60000, 3999) == 4);
 }
 
 static void brightness(void) {

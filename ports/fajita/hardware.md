@@ -10,7 +10,7 @@ Three RAM sessions entered **Qualcomm CrashDump Mode** after modem startup and b
 
 ## On the phone
 
-- [Settings](retail-ui.md) opens the original control panel. In a paired desktop session, tap Power to lock or brighten. Hold it for about two seconds and release to exit early.
+- [Settings](retail-ui.md) opens the original control panel. On the paired desktop, press Power briefly to lock or wake. Hold it while unlocked to preview the PR1.3 shutdown and leave the temporary boot.
 - The separate hardware diagnostic uses **6T Settings** to report time remaining, scaling, playback and brightness. The desktop uses only the PR1.3 control panel. Its initial display timeout is 30 seconds.
 - Volume 0 mutes playback. Levels 1–5 are limited. On the offline desktop, [sysuid](desktop.md) owns the key overlay. Volume Up can refresh the panel manually only in the separate hardware diagnostic.
 

@@ -37,6 +37,17 @@ static void compare_rows(int pitch) {
     assert(dirty.begin == TOP && dirty.end == H - TOP);
     for (int i = 0; i < HEIGHT; ++i)
         assert(!memcmp(shadow + i * WIDTH * 4, source + i * pitch, WIDTH * 4));
+    static const unsigned char dark[WIDTH * 4];
+    memset(shadow, 0x55, sizeof shadow);
+    dirty = update_rows(shadow, dark, 0, 0);
+    assert(dirty.begin == TOP && dirty.end == H - TOP);
+    for (int i = 0; i < HEIGHT; ++i)
+        assert(!memcmp(shadow + i * WIDTH * 4, dark, WIDTH * 4));
+    dirty = update_rows(shadow, dark, 0, 0);
+    assert(!dirty.begin && !dirty.end);
+    update_rows(shadow, source, pitch, 0);
+    for (int i = 0; i < HEIGHT; ++i)
+        assert(!memcmp(shadow + i * WIDTH * 4, source + i * pitch, WIDTH * 4));
 }
 
 static void alternating_pages(void) {

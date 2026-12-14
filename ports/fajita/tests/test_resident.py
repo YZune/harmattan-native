@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from replay_script import script
 from unittest.mock import patch
 
 SRC = Path(__file__).resolve().parents[1]
@@ -65,12 +66,37 @@ class Resident(unittest.TestCase):
                        (('wifi', True), ('desktop', False), ('rom', {}), ('resident', 1), ('modem_check', 'power')))):
             with self.assertRaises(ValueError):
                 retail_ui.mode(item)
-        self.assertEqual(re.findall(r'SNAP\(\d+, (\w+)\)', (SRC/'power_check.h').read_text()), power_replay.SHOTS)
+        steps = script(SRC, 'power_check.h')
+        self.assertEqual(re.findall(r'SNAP\(\d+, (\w+)\)', steps), power_replay.SHOTS)
+        self.assertEqual(re.findall(r'GLIDE, "(\w+)"', steps), ['lock', 'home'])
         for chinese in (True, False):
             entry = resident.launcher(chinese)
             self.assertIn(b'Exec=/usr/bin/fajita-power --show\n', entry)
             self.assertNotIn(b'reboot', entry)
         self.assertTrue(resident.icon().startswith(b'\x89PNG\r\n\x1a\n'))
+
+    def test_power_order_uses_readback_intervals_not_serial_delivery(self):
+        def key(start, duration=200, indication=''):
+            return (f'POWER_EDGE down=1 ms={start}\n{indication}'
+                    f'POWER_EDGE down=0 ms={start+duration}\n')
+
+        mode = 'Heartbeat pid=13\n'+''.join(key(2000*i) for i in range(1, 5))
+        mode += key(20000, 2400)+key(24000)
+        mode += key(28000, 2400, 'MODE shutdown=dsme pid=13 ms=29575 held=1\n')
+        samples = dict(locked_again=19000, locked_pressed=21000, locked_held=22000,
+                       standby=23600, after_key=25000, back_home=27000, holding=29000,
+                       shutdown=30100, logo=30750, blank=31800, end=34500)
+        frames = ''
+        for i, label in enumerate(power_replay.SHOTS, 1):
+            start = samples.get(label, i*1000)
+            frames += f'WM power_frame={label} start={start} end={start+30}\n'
+        self.assertEqual(power_replay.check_power_timing(mode+frames), 1575)
+        for changed in (frames+frames, frames.replace('locked_held', 'wrong'),
+                        frames.replace('start=22000', 'start=21499'), frames.replace('end=22030', 'end=22401'),
+                        frames.replace('end=29030', 'end=29576'), frames.replace('start=30100', 'start=29574'),
+                        frames.replace('end=30130', 'end=30401'), frames.replace('start=30750', 'start=30399')):
+            with self.assertRaises(ValueError):
+                power_replay.check_power_timing(mode+changed)
 
     def test_paired_gpt_receipt(self):
         with tempfile.TemporaryFile() as f:

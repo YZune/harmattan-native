@@ -1,4 +1,3 @@
-    SNAP(1500, home), SNAP(4600, lock),
     {5100, GLIDE, "lock", 2, 390, 395, 0}, SNAP(6900, unlocked),
     PRESS(7700, 380, 17), SNAP(9700, menu), PRESS(10400, 285, 180), SNAP(11800, louder),
     PRESS(12400, 33, 100), SNAP(13700, silent), PRESS(14200, 411, 100), SNAP(15400, ring),
@@ -35,4 +34,4 @@
     OPEN(113000, PHONE_APP, 69, 100), SNAP(116900, phone), LEAVE(117600),
     OPEN(119500, MESSAGING_APP, 411, 100), SNAP(123200, messages),
     {123800, MAPS, NULL, 0, 0, 0, 0}, LEAVE_UP(124200),
-    {126300, KEY, NULL, 0, 0, 0, 0}, SNAP(129300, locked_again),
+    SHORT_KEY(126300), SHORT_KEY(128400), SNAP(129300, locked_again),

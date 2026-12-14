@@ -3,6 +3,7 @@ from pathlib import Path
 import re
 import sys
 import unittest
+from replay_script import script
 from unittest.mock import patch
 
 SRC = Path(__file__).resolve().parents[1]
@@ -359,7 +360,7 @@ class Desktop(unittest.TestCase):
                     apps.check_render(wrong, frame)
 
     def test_replay_agrees_with_selected_windows(self):
-        steps = (SRC/'desktop_check.h').read_text()
+        steps = script(SRC, 'desktop_check.h')
         snaps = re.findall(r'SNAP\(\d+, (\w+)\)', steps)
         self.assertEqual(snaps, replay.SHOTS)
         self.assertEqual(len(snaps), len(set(snaps)))
@@ -400,7 +401,7 @@ class Desktop(unittest.TestCase):
             replay.check_render('switcher', bytes(pixels))
 
     def test_apps_replay_order_and_content(self):
-        steps = (SRC/'apps_check.h').read_text()
+        steps = script(SRC, 'apps_check.h')
         snaps = re.findall(r'SNAP\(\d+, (\w+)\)', steps)
         self.assertEqual(snaps, apps.SHOTS)
         self.assertEqual(len(snaps), len(set(snaps)))

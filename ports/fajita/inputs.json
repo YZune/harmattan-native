@@ -348,6 +348,52 @@
       "size": 319812
     }
   },
+  "device_mode": {
+    "etc/mce/mce.ini": {
+      "sha256": "482ab27e5702aded5b73a4c556b44504f0365af4f3f6dcc6950be4da8524751d",
+      "size": 26011
+    },
+    "lib/dsme/dbusautoconnector.so": {
+      "sha256": "c6ba3ba3f94f2d511e3148ebb38751a449c15f8d4e8d5c21d54bf5deb67e1db1",
+      "size": 5812
+    },
+    "lib/dsme/dbusproxy.so": {
+      "sha256": "c119c3e0e68ed2b6043ea77e16f7d893fa7fed335261b5f51dd843f2107e2b42",
+      "size": 15948
+    },
+    "lib/dsme/iphb.so": {
+      "sha256": "2c9ed509005656f483d2d1cbff06facad3bc6edfcd50e939eeab4d6783786ab6",
+      "size": 12768
+    },
+    "lib/dsme/state.so": {
+      "sha256": "7bfa005e4976c7915388adc3002fc51171d2089e8fabc4079fc10a46101690d0",
+      "size": 15736
+    },
+    "sbin/dsme-server": {
+      "sha256": "50e21997dc5e032b99a6e05978140c92be2041ec59bbce9f05a38bbfd3677af3",
+      "size": 28644
+    },
+    "sbin/mce": {
+      "sha256": "ee4fb397661f4b5853b8239c810e6e62956f0a6ff5203904cb7f8a91b5a55e58",
+      "size": 107180
+    },
+    "usr/lib/mce/modules/libdisplay.so": {
+      "sha256": "cebf3d3079a969133f36bf7425945c6839bb3091df2d03ef6d57899031698de2",
+      "size": 64136
+    },
+    "usr/lib/mce/modules/libfilter-brightness-simple.so": {
+      "sha256": "94d0e40d276a753b80af073717ea730ca50df38e2e1de8e482d07cb10a4eba42",
+      "size": 40024
+    },
+    "usr/lib/mce/modules/libinactivity.so": {
+      "sha256": "8df88f9945ff814253e7dfa60c5b2f249a3b5c5328f541229e2ff3cb2711f705",
+      "size": 43964
+    },
+    "usr/lib/mce/modules/libproximity.so": {
+      "sha256": "1b9bf76dc9bafb5473dece62ece242858e6772f248189b373f9c6a43a6d66b65",
+      "size": 45272
+    }
+  },
   "sysuid": {
     "etc/ohm/modules.ini": {
       "sha256": "90e266c34d0f0a32b31b8191fea58c49c04f2a54fe46c0ee60ee319b3e5a94c7",
@@ -577,9 +623,17 @@
       "sha256": "d27c6a1906be2a6873b6442dd931d751b61e519ef8d09ccd0088cd92b2dc663e",
       "size": 199014
     },
+    "usr/share/themes/base/meegotouch/sysuid/style/shutdownscreen.css": {
+      "sha256": "65fbb3b536aa8fb70f9c47130f17b4996bea394f9a43ab60d96568fa2f1a48fb",
+      "size": 404
+    },
     "usr/share/themes/base/meegotouch/sysuid/style/statusindicatormenu.css": {
       "sha256": "94ea56ba9bb3cb88a2f5c601445096cbc70a29448c58abebab7f303a9f74b3cb",
       "size": 3364
+    },
+    "usr/share/themes/blanco/meegotouch/icons/icon-l-startup-nokia-logo-portrait.png": {
+      "sha256": "9040182f826647de785162dc9c41e158b4f56025d4c92298224da4b1b18d27f0",
+      "size": 4690
     },
     "usr/share/themes/blanco/meegotouch/sysuid/style/sysuid.css": {
       "sha256": "c89af1970eb0fdb0b7d50ef0feb81c7a1159098f60e09d9ece875d858e1fa9ea",

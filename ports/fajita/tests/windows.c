@@ -15,6 +15,16 @@
 #define WITH_ORGANISER
 #define WITH_HARDWARE
 #define WITH_RETAIL_UI
+static unsigned activity, gestures;
+static int activity_event(int gesture, int pressed) {
+    assert(gesture == 0 || gesture == 1);
+    assert(pressed == 0 || pressed == 1);
+    if (gesture)
+        ++gestures;
+    else
+        ++activity;
+    return 1;
+}
 #include "../windows.h"
 
 static Display *client;

@@ -148,12 +148,14 @@ def check_render(label, rgb):
                 rgb.count(bytes.fromhex('0047ba')) > 250, 'missing user guide illustration')
 
 
-def check_desktop(text):
+def check_desktop(text, *, power=False):
     locks = ui.check_locks(text)
-    require(locks == dict(opened=2, unlocked=1) and re.findall(r'^LOCK cause=(.*)$', text, re.M) ==
-            ['initial delay=30', 'key delay=30'] and
-            re.findall(r'^STANDBY request=(.*)$', text, re.M) == ['1 cause=idle'],
-            'wrong desktop lock sequence')
+    delays = re.findall(r'^LOCK mode=locked delay=(.*)$', text, re.M)
+    standby = re.findall(r'^STANDBY visible=(.*)$', text, re.M)
+    require(locks == dict(opened=2, unlocked=2 if power else 1) and delays == ['30', '30'] and
+            standby == ['1', '0', '1', '0'] + (['1', '0'] if power else ['1']), 'wrong desktop lock sequence')
+    if not power:
+        ui.device_mode.check_keys(text, ('short',)*4)
     return locks
 
 

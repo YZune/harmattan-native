@@ -23,6 +23,19 @@
 #include <limits.h>
 #include "touch.h"
 #include "contacts.h"
+#ifdef WITH_RETAIL_UI
+#include "mode_evdev.h"
+
+/* MCE monitors touchscreen activity and the controller's MSC_GESTURE.
+ * No contact IDs or positions enter the system service. */
+static int activity_event(int gesture, int pressed) {
+    static int fd = -1;
+    if (fd < 0)
+        fd = open(MODE_INPUT "/event1", O_WRONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+    return fd >= 0 && (gesture ? mode_event(fd, EV_MSC, MSC_GESTURE, 4) :
+                                mode_event(fd, EV_KEY, BTN_TOUCH, pressed));
+}
+#endif
 #include "windows.h"
 #include "presentation.h"
 
@@ -91,6 +104,23 @@ static void report_to_init(const char *fmt, ...) {
 #ifdef WITH_HARDWARE
 #include "volume.h"
 static int media_active;
+#ifdef WITH_RETAIL_UI
+/* Emulate FBIOBLANK at scanout. Never power-cycle the actual controller.
+ * An active PR1.3 low-power clock leaves this register unblanked. */
+static int blanked;
+static int panel_blanking(int *repaint) {
+    char state[4];
+    if (get("/run/mode-light/blank", state, sizeof state) ||
+        (strcmp(state, "0") && strcmp(state, "1")))
+        return 0;
+    int blank = state[0] == '1';
+    if (blank != blanked) {
+        blanked = blank;
+        *repaint = 1;
+    }
+    return 1;
+}
+#endif
 #ifdef UI_CHECK
 static int observed_volume = -1;
 #endif
@@ -128,7 +158,7 @@ static void adjust_light(struct light *l, long now, long left, int active, int r
     }
     int level = target_light(l, now, left, active, refreshed, pref);
 #ifdef WITH_RETAIL_UI
-    level = lock_light(level, guard.phase == LOCKED, guard.standby ? STANDBY_MS : now - l->activity, left);
+    level = lock_light(level, guard.standby || guard.dim, left);
 #endif
     if (level != l->applied && !refreshed) {
         int err = set_brightness(levels[level-1]);
@@ -357,7 +387,16 @@ static int render_frame(const char *refresh, int snapshot) {
         if (sampled)
             snapshot = check = 1;
 #endif
-        struct rows rows = update_rows(previous, (unsigned char *)im->data, im->bytes_per_line, repaint);
+        const unsigned char *pixels = (unsigned char *)im->data;
+        int pitch = im->bytes_per_line;
+#ifdef WITH_RETAIL_UI
+        if (blanked) {
+            static const unsigned char dark[WIDTH * 4];
+            pixels = dark;
+            pitch = 0;
+        }
+#endif
+        struct rows rows = update_rows(previous, pixels, pitch, repaint);
         int changed = rows.end > rows.begin;
 #ifdef UI_CHECK
         if (snapshot) {
@@ -663,11 +702,6 @@ int main(int argc, char **argv) {
             responsive = now + 1800;
             previous_contacts = real_events;
             light.activity = now;
-#ifdef WITH_RETAIL_UI
-            /* A single read may contain a complete tap, leaving no held
-             * finger by the time the lock's idle timer runs. */
-            guard.activity = now;
-#endif
         }
 #endif
         if (now < next) {
@@ -693,7 +727,7 @@ int main(int argc, char **argv) {
         idle = idle && !media_active;
 #ifdef WITH_RETAIL_UI
         int lit;
-        if (!lock_tick(now, idle, &lit)) {
+        if (!lock_tick(now, &lit) || !panel_blanking(&lit)) {
             printf("LOCK service_failed=1\n");
             status = 14;
             break;

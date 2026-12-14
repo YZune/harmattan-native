@@ -10,33 +10,14 @@ enum lock_phase { UNLOCKED, OPENING, LOCKED, CLOSING };
 static struct lock_state {
     enum lock_phase phase;
     Window window;
-    int service, confirmed, delay, first;
-    int pending_key;
-    int options, standby, switching, tapped;
+    int service, delay, first;
+    int dim, standby, switching, tapped;
     struct taps taps;
-    long changed, activity;
+    long changed;
     unsigned opens, closes;
     int callback;
     long unmapped;
 } guard = {.delay = 30, .first = 1};
-
-static int lock_request(int enable, long now) {
-    if (!guard.service || (enable ? guard.phase != UNLOCKED : guard.phase != LOCKED))
-        return 0;
-    unsigned char event = enable ? SCREEN_OPEN : SCREEN_CLOSE;
-    if (send(0, &event, 1, MSG_NOSIGNAL) != 1)
-        return 0;
-    guard.phase = enable ? OPENING : CLOSING;
-    guard.callback = 0;
-    guard.unmapped = 0;
-    guard.confirmed = 0;
-    guard.taps = (struct taps){0};
-    guard.tapped = 0;
-    guard.changed = guard.activity = now;
-    guard.first = 0;
-    printf("LOCK request=%d\n", enable);
-    return 1;
-}
 
 static int system_surface(const XClassHint *h, Window w) {
     if (!((h->res_name && !strcasecmp(h->res_name, "sysuid")) ||
@@ -60,7 +41,7 @@ static int lock_is_ready(void) {
  * finger breaks the pair. Neither tap is forwarded to a client. */
 static void standby_contact(struct action a, const struct touch *t, long now) {
     struct taps *pair = &guard.taps;
-    if (!(guard.options & DOUBLE_TAP) || t->state == IGNORED) {
+    if (t->state == IGNORED) {
         *pair = (struct taps){0};
         return;
     }
