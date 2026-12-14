@@ -67,7 +67,10 @@ static void pass_card_socket(int end) {
         close(fd);
 }
 
-static pid_t screen_service, gallery_index, store, cards, renderer;
+static pid_t screen_service, store, renderer;
+#if defined(DESKTOP_CHECK) || defined(APPS_CHECK)
+static pid_t gallery_index;
+#endif
 static int send_screen_key(void) {
     unsigned char event = SCREEN_KEY;
     return send(screen_pair[0], &event, 1, MSG_NOSIGNAL) == 1;
@@ -91,8 +94,14 @@ static pid_t launch(const char *name, char *const args[]) {
         dup2(f, 2);
         close(f);
 #ifdef WITH_RETAIL_UI
-        if ((!strcmp(args[0], "/bin/screen-service") && dup2(screen_pair[0], 0) < 0) ||
-            (!strcmp(args[0], "/bin/xbridge") && dup2(screen_pair[1], 0) < 0))
+        /* Only this child and the PR1.3 calendar script see the writable
+         * launcher directory. Home and other clients keep the system tree. */
+        if (!strcmp(args[0], "/bin/screen-service") &&
+            (dup2(screen_pair[0], 0) < 0 || unshare(CLONE_NEWNS) ||
+             mount(NULL, "/", NULL, MS_PRIVATE | MS_REC, NULL) ||
+             mount("/home/user/.local/share", "/usr/share/applications", NULL, MS_BIND, NULL)))
+            _exit(125);
+        if (!strcmp(args[0], "/bin/xbridge") && dup2(screen_pair[1], 0) < 0)
             _exit(125);
 #endif
 #ifdef WITH_RESIDENT
@@ -111,8 +120,10 @@ static pid_t launch(const char *name, char *const args[]) {
             _exit(125);
 #endif
 #ifdef WITH_RETAIL_UI
+#ifdef DESKTOP_CHECK
         if (!strcmp(args[0], "/usr/bin/tracker-sparql") && !seed_pictures())
             _exit(124);
+#endif
         if (!strcmp(args[0], "/usr/bin/meegotouchhome")) {
             if (getuid() != 1000 || setenv("LD_PRELOAD", "/usr/lib/libfajita-paint.so" RASTER_EXTRA, 1))
                 _exit(125);
@@ -434,6 +445,12 @@ static void start_view(void) {
         return;
     }
 #endif
+#ifdef WITH_RETAIL_UI
+    for (int i = 0; i < 100 && access("/usr/share/applications/calendar.desktop", R_OK); ++i)
+        usleep(20000);
+    if (access("/usr/share/applications/calendar.desktop", R_OK))
+        return;
+#endif
     cpid = launch("/tmp/home.log",
                   (char *[]){"/usr/bin/meegotouchhome", "-graphicssystem", "raster",
                              "-target", QT_TARGET, "-fullscreen", "-fixed-orientation", QT_ROTATION,
@@ -479,9 +496,11 @@ static void check_view(void) {
     poll_policy();
     child_status(&system_ui, "System UI");
     child_status(&store, "tracker-store");
+#if defined(DESKTOP_CHECK) || defined(APPS_CHECK)
     if (!gallery_index && !access("/run/loaded", R_OK))
         gallery_index = launch("/tmp/media-index.log", (char *[]){"/usr/bin/tracker-sparql",
                                "--update", "--file", "/etc/media.rq", 0});
+#endif
     if (!renderer && !access("/run/loaded", R_OK)) {
         renderer = launch("/dev/null", (char *[]){"/usr/bin/qmafw-dbus-wrapper",
                           "/usr/lib/qmafw-plugin/libqmafw-gst-renderer-plugin.so", 0});
@@ -494,13 +513,13 @@ static void check_view(void) {
 #endif
     }
     child_status(&renderer, "media-service");
+#if defined(DESKTOP_CHECK) || defined(APPS_CHECK)
     if (child_status(&gallery_index, "gallery-index")) {
         int fd = open("/run/index-ready", O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0444);
         if (fd >= 0)
             close(fd);
-        cards = launch("/dev/null", (char *[]){"/bin/events", 0});
     }
-    child_status(&cards, "events");
+#endif
 #endif
 #ifdef UI_CHECK
     static int checked, keyed;
@@ -509,15 +528,6 @@ static void check_view(void) {
     if (!original && !access("/run/ui-first-book", F_OK)) {
         original = 1;
         boosted("/usr/bin/contacts", "FirstBook", "libqtcontacts_tracker.so");
-    }
-#endif
-#ifdef POWER_CHECK
-    if (!unlink("/run/ui-menu")) {
-        struct screen_button simulated = {0};
-        if (screen_key(&simulated, 1, 0) || screen_key(&simulated, 0, 2000) != SCREEN_MENU)
-            say("UI_TEST failed=menu-key\n");
-        else
-            open_power_menu();
     }
 #endif
     if (!keyed && !access("/run/ui-key", F_OK)) {
@@ -546,6 +556,8 @@ static void check_view(void) {
         boosted("/usr/bin/contacts", "AddressBook", "libqtcontacts_tracker.so");
         boosted("/usr/bin/gallery", "Gallery", "libgallerycore.so");
         boosted("/usr/bin/userguide", "Guide", "libQtWebKit.so");
+        boosted("/usr/bin/call-history", "Phone", "libdialerui0.so");
+        boosted("/usr/bin/messaging-ui", "Messages", "libmessagingwidgets0.so");
 #elif defined(APPS_CHECK)
         boosted("/usr/bin/calc", "Calculator", "libmeegotouchcore");
         boosted("/usr/bin/music-suite", "Music", "libqmafw");
@@ -554,6 +566,8 @@ static void check_view(void) {
         boosted("/usr/bin/notes", "DailyNotes", "libminputcontext");
         boosted("/usr/bin/clock", "Clock", "libclockwidgets");
         boosted("/usr/bin/organiser", "Calendar", "liborganiser");
+        boosted("/usr/bin/grob", "Browser", "libQtWebKit2experimental.so");
+        boosted("/usr/bin/camera-ui", "Camera", "libqcamera.so");
         char ime_id[40];
         int ime_task;
         if (!get("/tmp/ime.pid", ime_id, sizeof ime_id) && number(ime_id, &ime_task))

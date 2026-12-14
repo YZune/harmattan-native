@@ -118,6 +118,22 @@ class Monitor(unittest.TestCase):
                 self.assertEqual(sink.getvalue(), sample(1)+sample(2))
                 self.assertEqual((Path(tmp)/'frame-00.png').read_bytes(), image)
 
+    def test_extra_task_evidence_is_limited_to_the_offline_workload(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for workload, limit in ((False, 49152), (True, 65536)):
+                capture = receiver.Capture(RUN, Path(tmp), expected_utc=UTC, performance_log=io.BytesIO(),
+                                           seconds=150, workload=workload)
+                record = (capture.head+CLOCK.encode()).ljust(limit-1, b'\n')
+                capture.add(capture.begin+record+capture.end)
+                self.assertEqual(capture.report, record)
+                with self.assertRaises(ValueError):
+                    capture.add(capture.begin+record+b'\n'+capture.end)
+            with self.assertRaises(ValueError):
+                receiver.Capture(RUN, Path(tmp), panel=True, expected_utc=UTC, performance_log=io.BytesIO(),
+                                 seconds=150, workload=True)
+            with self.assertRaises(ValueError):
+                receiver.Capture(RUN, Path(tmp), workload=True)
+
     def test_reject_malformed_or_unpaired_readings(self):
         good = sample(1) + sample(2)
         with tempfile.TemporaryDirectory() as tmp:

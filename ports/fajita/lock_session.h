@@ -27,6 +27,8 @@ static int lock_tick(long now, int idle, int *wake) {
             return 0;
         if (event == SCREEN_READY)
             guard.service = 1;
+        else if (event == SCREEN_CONTROLS)
+            printf("PANEL controls=ready\n");
         else if (event == SCREEN_KEY)
             guard.pending_key = 1;
         else if (screen_delay(event))

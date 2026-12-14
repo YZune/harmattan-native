@@ -37,7 +37,7 @@ static void open_power_menu(void) {
 #endif
 }
 
-static void poll_power_menu(int key) {
+static void poll_power_menu(void) {
     if (power_client > 0) {
         child_status(&power_client, "power-menu");
         if (power_client <= 0) {
@@ -46,7 +46,7 @@ static void poll_power_menu(int key) {
             prompt.action = P_CANCEL;
         }
     }
-    if (!unlink(POWER_SHOW_FILE) || key)
+    if (!unlink(POWER_SHOW_FILE))
         open_power_menu();
     if (power_client <= 0)
         return;
@@ -58,7 +58,7 @@ static void poll_power_menu(int key) {
     ssize_t n = recv(power_fd, data, sizeof data, MSG_DONTWAIT);
     if (n < 0 && (errno == EAGAIN || errno == EINTR))
         return;
-    if (n != 1 || !foreground || key) {
+    if (n != 1 || !foreground) {
         prompt.action = P_CANCEL;
         power_reply(P_RESET);
         return;

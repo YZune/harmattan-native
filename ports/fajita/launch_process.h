@@ -44,10 +44,6 @@ static void app_processes(const char *root, const char *const *apps, int *pids, 
             fclose(f);
             if (!booster)
                 continue;
-        } else if (!strcmp(exe, "/usr/bin/fajita-settings")) {
-            for (int i = 0; i < count; i++)
-                if (!strcmp(exe, apps[i]))
-                    role = i;
         }
         if (role >= 0)
             pids[role] = pids[role] ? -1 : pid;

@@ -18,7 +18,7 @@ import retail_pixels as pixels
 import resident
 
 from image import PAGE, check_dtb, require, sha, verified_tree
-from receiver import decode
+from receiver import decode, report_limit
 
 RETAIL = {
     'usr/bin/meegotouchhome': 'ed36fd7097327d490ec8ea5ada334d37382573a2cbb1fb81907ee9e899cb0f76',
@@ -247,11 +247,14 @@ def _checked_image(folder, *, check_shader):
                                                         or hardware.connection_mode(extra)),
                                  bool(extra.get('mcompositor'))),
                 'different session service policy')
-        require(tree.resolve('usr/share/applications/fajita-settings.desktop') ==
-                hardware.launcher(meta.get('chinese'), retail=ui, desktop=extra.get('desktop')) and
-                b'/run/fajita' in tree.resolve('usr/bin/fajita-settings') and
-                b'/usr/bin/fajita-settings' in tree.resolve('usr/share/applications/fajita-settings.desktop') and
-                b'/run/fajita' in tree.resolve('bin/hardware') and
+        diagnostic = 'usr/bin/fajita-settings'
+        entry = 'usr/share/applications/fajita-settings.desktop'
+        require(all((name in tree.rows) != ui for name in (diagnostic, entry)) and
+                (b'/usr/bin/fajita-settings' in init) != ui and
+                (ui or (tree.resolve(entry) == hardware.launcher(meta.get('chinese')) and
+                        b'/run/fajita' in tree.resolve(diagnostic))),
+                'diagnostic UI in desktop or missing diagnostic client')
+        require(b'/run/fajita' in tree.resolve('bin/hardware') and
                 b'libpulse-simple.so.0' in tree.resolve('bin/alert') and
                 b'libmpg123.so.0' in tree.resolve('bin/music'), 'missing hardware clients')
     verify_mode(tree, meta['run_id'], meta['usb_id'], meta['keyboard'], panel,
@@ -924,7 +927,9 @@ def _panel(meta, session, *, expired_scan, samples=None, threads=None, motion=No
             and (not meta.get('panel_state') or (meta.get('display_recovery') is True
                                                   and meta.get('display_recommit') is (not retail_ui.mode(meta)))),
             'missing display fix')
-    text = (session/'report.txt').read_text(errors='replace')
+    report = (session/'report.txt').read_bytes()
+    require(len(report) < report_limit(meta.get('workload')) and b'\0' not in report, 'invalid panel report')
+    text = report.decode(errors='replace')
     require(text.startswith('HARMATTAN-RAM '+meta['run_id']+'\n'), 'wrong panel run')
     if meta['mode'] != 'ui-check':
         require(json.loads((session/'frames.json').read_bytes()) == {} and
@@ -997,7 +1002,7 @@ def _panel(meta, session, *, expired_scan, samples=None, threads=None, motion=No
     if retail_ui.mode(meta):
         require(re.findall(r'^Power key available=(.*)$', text, re.M) == ['1'], 'missing power key device')
         if meta['hardware'].get('desktop'):
-            retail_ui.check_desktop_services(text)
+            retail_ui.check_desktop_services(text, fixtures=bool(meta.get('desktop_check') or meta.get('apps_check')))
         if meta['mode'] == 'ui-check':
             require(not touches, 'unexpected input during UI check')
             if meta.get('power_check'):

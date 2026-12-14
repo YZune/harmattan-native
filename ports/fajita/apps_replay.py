@@ -7,21 +7,23 @@ import retail_pixels as pixels
 import retail_ui as ui
 from image import require, sha
 
-SHOTS = ('home lock unlocked early zero five calc_home clock quick notes note text stored notes_home '
-         'notes_again layout_en layout_zh candidates committed saved_zh calendar again '
-         'fast_resume fast_home switcher events from_event event_return controls controls_return final_home '
+SHOTS = ('home lock unlocked early zero five calc_home clock clock_home notes note text stored notes_home '
+         'notes_again layout_en layout_zh candidates committed saved_zh calendar_intro calendar again '
+         'fast_resume fast_home switcher events quick web camera final_home '
          'muted music songs playing advanced paused resumed repaused locked_again').split()
 ROLES = dict.fromkeys(SHOTS, 'home')
 ROLES.update(dict.fromkeys(('zero', 'five', 'again', 'fast_resume'), 'calc'))
 ROLES.update(dict.fromkeys(('notes', 'note', 'text', 'stored', 'notes_again', 'layout_en', 'layout_zh',
                             'candidates', 'committed', 'saved_zh'), 'notes'))
-ROLES.update(clock='clock', quick='clock', calendar='organiser', from_event='gallery', controls='fajita-settings')
+ROLES.update(clock='clock', quick='clock', calendar_intro='organiser', calendar='organiser', web='grob', camera='camera-ui')
 ROLES.update(dict.fromkeys(('music', 'songs', 'playing', 'advanced', 'paused', 'resumed', 'repaused'), 'music-suite'))
 CLIENTS = ui.SYSTEM_CLIENTS | {
     'Calculator': ('usr/bin/calc', 'libmeegotouchcore'),
     'DailyNotes': ('usr/bin/notes', 'libminputcontext'),
     'Clock': ('usr/bin/clock', 'libclockwidgets'),
     'Calendar': ('usr/bin/organiser', 'liborganiser'),
+    'Browser': ('usr/bin/grob', 'libQtWebKit2experimental.so'),
+    'Camera': ('usr/bin/camera-ui', 'libqcamera.so'),
     'Keyboard': ('usr/bin/meego-im-uiserver', 'libmeego-keyboard'),
     'Music': ('usr/bin/music-suite', 'libqmafw'),
     'Player': ('usr/bin/qmafw-dbus-wrapper', 'libqmafw-gst-renderer-plugin.so'),
@@ -40,7 +42,12 @@ REGIONS = {
     # PR1.3 Clock keeps its status bar. The same original title begins
     # at y=36 with the unmodified application arguments.
     'clock': ((0, 36, 480, 101), 'f98608b431635e1197b55da2b7309e21ad64b5a4458b06c9f24e9d2965dc66db'),
-    'quick': ((0, 694, 480, 854), 'dde2d7786ff2c0f578a71500265edf3eb93d8d2ad1e1b731b3aace56a92d9a85'),
+    'quick': ((0, 694, 480, 854), '3816666e0be0fe32c52a6af610c1400df40ced35c806f91f8c413d78954ed3a3'),
+    # grob overlays its own history and PR1.3 bookmarks below the status bar.
+    'web': ((0, 36, 480, 854), 'af636c55b37dae6f916ad80b4ae93e85170a02f7f9494fee8726c9caca97f6da'),
+    # No camera device or location service. Stock camera-ui shows
+    # its location consent dialog and the hardware failure banner.
+    'camera': ((0, 0, 480, 854), 'fbf0ad0f906724c880753657b37613c93eb6939e38579fa6eb3df373b12aa163'),
     # The status bar leaves 818 rows. The original empty label stays
     # centred and the toolbar stays bottom-aligned.
     'notes': ((0, 36, 480, 854), 'f6630a36657a1a1318c340384f6ab2521585eca5fec0124994aab7837b0adf36'),
@@ -49,6 +56,7 @@ REGIONS = {
     'layout_zh': ((0, 548, 480, 854), '876668f2022d7c5859e572366965e257544e5313151f1dfb461eadcdbc4d0655'),
     'text': ((0, 170, 66, 216), '71728b08d79751439a0f3c8f67f3a170d8fd96aa432a384438f9f9b9fac38e47'),
     'stored': ((0, 36, 480, 180), 'b37854b91b262fb69d2b8a3ec0960482edc693e7a1c2a3082166d25286e0aec4'),
+    'calendar_intro': ((0, 36, 480, 854), 'ad6c89dc0bf45e2f4e174bc421345d2aab377112b2f5b0cd1135b790a565bf09'),
     'calendar': ((0, 557, 480, 854), '42ba528dab58ea2e4a7601a511c183704d731c759a8308250b243c03602edd5f'),
     # The stock Music app chooses a different album art colour on each run.
     'music': ((0, 180, 480, 854), '42f1b5da68fb820bfeeda9c2549d6f7556b23548ed50827f77168cdd2215e57f'),
@@ -92,6 +100,17 @@ def check_ime(label, rgb):
                 all(strip[y:y+1440] == strip[y:y+3]*480 for y in range(0, len(strip), 1440)),
                 'stale Pinyin candidate or missing background')
         return strip
+
+
+def check_shortcuts(home, bar):
+    # Qt and the composited bar round premultiplied edges differently.
+    # Keep the exact full bar pin as well as comparing all four icons.
+    for index, (x, y) in enumerate(((29, 60), (371, 60), (257, 208), (257, 60))):
+        left = 20+120*index
+        tile = shell.crop(home, x, y, x+80, y+80)
+        icon = shell.crop(bar, left, 734, left+80, 814)
+        require(len(icon) == len(tile) == 80*80*3 and
+                all(abs(a-b) <= 1 for a, b in zip(tile, icon, strict=True)), 'wrong shortcut icon or order')
 
 
 def check_quick(clock, raised):
@@ -162,10 +181,8 @@ def check_render(label, rgb):
             y += 36
         expected = COMPOSITED[label]
         require(sha(shell.crop(rgb, x, y, x+w, y+h)) == expected, 'wrong Pinyin content '+label)
-    elif label in ('home', 'lock', 'locked_again', 'events', 'controls'):
+    elif label in ('home', 'lock', 'locked_again', 'events'):
         shell.check_render(label, rgb)
-    elif label == 'from_event':
-        shell.check_region('grid', rgb)
     elif label == 'muted':
         shell.check_menu('muted', rgb)
     elif label == 'playing':
@@ -194,21 +211,24 @@ def check_session(session, text):
     locks = shell.check_desktop(text)
     clients = ui.client_owners(text, CLIENTS)
     images = ui.replay_images(text, shots=SHOTS, roles=ROLES, locked_shots=('lock', 'locked_again'),
-                              swipes=9, cancelled=0)
-    launcher = ('home', 'unlocked', 'early', 'calc_home', 'notes_home', 'fast_home', 'final_home')
+                              swipes=10, cancelled=0)
+    launcher = ('home', 'unlocked', 'early', 'calc_home', 'clock_home', 'notes_home', 'fast_home', 'final_home')
     windows, bodies, positions = {}, {}, {}
-    strip = alarms = playing = None
+    strip = alarms = playing = home = None
     for label, window, _, rgb in ui.verified_frames(session, images):
         role = ROLES[label]
         require(windows.setdefault(role, window) == window, 'replaced window '+label)
         position = check_render(label, rgb)
-        if label == 'playing':
+        if label == 'home':
+            home = rgb
+        elif label == 'playing':
             playing = rgb
         elif label == 'advanced':
             media_key(playing, rgb)
         elif label == 'clock':
             alarms = rgb[508*1440:]
         elif label == 'quick':
+            check_shortcuts(home, rgb)
             check_quick(alarms, rgb[348*1440:694*1440])
         elif label == 'layout_zh':
             strip = check_ime(label, rgb)
@@ -223,9 +243,7 @@ def check_session(session, text):
         'failed to return to Home')
     require(bodies['five'] == bodies['again'] == bodies['fast_resume'] and
             bodies['stored'] == bodies['notes_again'], 'lost result or note')
-    require(bodies['events'] == bodies['event_return'] == bodies['controls_return'],
-            'failed to resume Events')
     decoded = check_playback(text, positions)
     return dict(**locks, clients=clients, frames=len(images), calculator=5, notes=2, pinyin=True,
                 muted_pcm_frames=decoded, media_key=True, songs=5, paused=True, resumed=True,
-                calendar=True, quick_launch='notes', switcher_cards=4, events=['gallery', 'fajita-settings'])
+                calendar=True, quick_launch='grob', camera_error=True, switcher_cards=4, events=[])

@@ -1,7 +1,7 @@
     /* No reboot operation is compiled into the preview command path. */
     SNAP(1500, home), SNAP(4600, lock),
     {5100, GLIDE, "lock", 2, 390, 395, 0}, SNAP(6900, unlocked),
-    OPEN(8000, POWER_APP, 295, 390), SNAP(11200, power), {12000, MAPS, NULL, 0, 0, 0, 0},
+    OPEN(8000, POWER_APP, 182, 528), SNAP(11200, power), {12000, MAPS, NULL, 0, 0, 0, 0},
     PRESS(13200, 175, 285), SNAP(14300, off), PRESS(15100, 240, 770), SNAP(16300, cancelled),
     PRESS(17700, 175, 285), PRESS(19000, 240, 570), SNAP(20200, off_done), PRESS(21000, 240, 770),
     PRESS(22200, 175, 408), SNAP(23400, restart), PRESS(24400, 240, 570), SNAP(25700, restart_done),
@@ -9,7 +9,7 @@
     PRESS(30800, 240, 570), SNAP(32000, fastboot_done), PRESS(33400, 240, 770),
     PRESS(34800, 175, 285), SNAP(36100, waiting), SNAP(48600, expired),
     LEAVE(49900), SNAP(52000, power_home),
-    {53300, KEY, "menu", 1, 0, 0, 0}, SNAP(55800, raised),
+    OPEN(53300, POWER_APP, 182, 528), SNAP(55800, raised),
     LEAVE(57000), SNAP(59000, final_home),
     {60300, GLIDE, "home", 390, 690, -300, 0},
     {67000, KEY, NULL, 0, 0, 0, 0}, SNAP(69100, locked_again),

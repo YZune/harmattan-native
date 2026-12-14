@@ -1,9 +1,10 @@
 /* Only PR1.3 entry points present in this image are launchable. */
-enum client_id { UNKNOWN, CALC, NOTES, CLOCK, CALENDAR, SETTINGS, BOOK, GALLERY, MUSIC, GUIDE };
+enum client_id { UNKNOWN, CALC, NOTES, CLOCK, CALENDAR, SETTINGS, BOOK, GALLERY, MUSIC, GUIDE, PHONE, MESSAGING, CAMERA, BROWSER };
 static int launch_target(const char *name) {
     static const char *const apps[] = {NULL, "/usr/bin/calc", "/usr/bin/notes", "/usr/bin/clock",
         "/usr/bin/organiser", "/usr/bin/duicontrolpanel.launch", "/usr/bin/contacts",
-        "/usr/bin/gallery", "/usr/bin/music-suite", "/usr/bin/userguide"};
+        "/usr/bin/gallery", "/usr/bin/music-suite", "/usr/bin/userguide", "/usr/bin/call-history",
+        "/usr/bin/messaging-ui", "/usr/bin/camera-ui", "/usr/bin/grob"};
     if (name)
         for (unsigned i = 1; i < sizeof apps / sizeof *apps; ++i)
             if (!strcmp(name, apps[i]))

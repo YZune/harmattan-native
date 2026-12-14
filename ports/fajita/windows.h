@@ -5,22 +5,24 @@
 #include "contacts.h"
 
 enum role { EMPTY, DESKTOP, CALC, NOTES, CLOCK_APP, CALENDAR_APP,
-#ifdef WITH_HARDWARE
+#if defined(WITH_HARDWARE) && !defined(WITH_RETAIL_UI)
             SETTINGS_APP,
 #endif
 #ifdef WITH_RETAIL_UI
             DCP_APP, CONTACTS_APP, GALLERY_APP, GUIDE_APP, MUSIC_APP,
+            PHONE_APP, MESSAGING_APP, CAMERA_APP, BROWSER_APP,
 #endif
 #ifdef WITH_RESIDENT
             POWER_APP,
 #endif
             ROLE_COUNT };
 static const char *name_of[] = {"none", "home", "calc", "notes", "clock", "organiser",
-#ifdef WITH_HARDWARE
+#if defined(WITH_HARDWARE) && !defined(WITH_RETAIL_UI)
                                 "fajita-settings",
 #endif
 #ifdef WITH_RETAIL_UI
                                 "duicontrolpanel.launch", "contacts", "gallery", "userguide", "music-suite",
+                                "call-history", "messaging-ui", "camera-ui", "grob",
 #endif
 #ifdef WITH_RESIDENT
                                 "fajita-power",
@@ -113,7 +115,7 @@ static enum role classify(XClassHint h) {
             if (!strcasecmp(keys[i], name_of[role]))
                 return role;
 #endif
-#ifdef WITH_HARDWARE
+#if defined(WITH_HARDWARE) && !defined(WITH_RETAIL_UI)
         if (!strcasecmp(keys[i], "fajita-settings"))
             return SETTINGS_APP;
 #endif

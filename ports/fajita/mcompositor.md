@@ -85,6 +85,14 @@ These checks cover synthetic input, composition, active framebuffer contents and
 
 ## Device results
 
+### Home and Quick Launch
+
+PR1.3 Home reads `launcherbuttons.data` and its four shortcut links. [The input checks](launcher.py) pin the launcher data and stock entries. Compare the nine retained icons and labels in their new cells before updating the full Home reference. Each 114 × 144 crop matched. All four restored icons matched the original Blanco 80 × 80 PNGs over black. The daily Calendar image moved to (29, 208). Its 31 original references still apply. The resident [power replay](power_replay.py) verifies the one additional tile including its label at (126, 480), then requires the ordinary Home page everywhere else.
+
+Nokia Swipe raises and shades Clock. The [app replay](apps_replay.py) checks the 346 alarm rows, all 160 rows of the original shortcut strip and each icon against Home. The individual icons differ by at most one level per channel at translucent edges. Opening Web shows the original grob bookmarks. The camera reference covers the location question and the original hardware error on the 6T. The welcome pages and Gallery consent prompt use the default PR1.3 settings. The new brightness and timeout references follow the shipped GConf defaults of 3 and 30 seconds.
+
+On the paired 6T the Calculator splash crossed 11 positions before settling. The original compositor produced 17 intermediate fade frames for Calculator and 16 for Clock. Home crossed 106 positions in 184 displayed frames. Both timed drags had a P95 interval of 18 ms.
+
 ### Original system UI
 
 With the original sysuid extensions, the paired replay on 14 December 2026 verified 40 images, 44 full readbacks and 1,024 flips. The five dismissals moved 10, 72, 290, 293 and 74 px. Home returned intact each time. All 19 swaps matched active pages for both Clock and Contacts. Calculator and Clock showed 15 and 16 verified fade intermediates. The six edge gestures covered 236 pages, 56 of them checked in the first 200 ms.
@@ -94,6 +102,7 @@ Two earlier replays missed the first unlock timing target with P95 intervals of 
 A separate run with the mapping change passed the drag timing checks but failed the minimum splash trajectory. The original crossFadeTo took over after 111.6 ms and six distinct intermediate positions. All 16 subsequent Calculator fade samples matched. The acceptance limits remain 120 ms and seven positions. The passing replay recorded 160.4 ms and nine positions.
 
 The motion, desktop, music and Settings replays, the power preview and an interactive RAM rehearsal together checked 177 images, 201 full readbacks and 5,971 flips. No run used CPU fallback or changed A/B state. The muted Music run decoded 452,608 PCM frames. All 7,237 candidate entries matched the interactive rehearsal. The candidate and both resident rehearsals used identical ROM payloads and 5,733 verified firmware inputs. The candidate was never installed.
+
 ### Original launcher
 
 After restoring applauncherd, the paired 6T ran one native PR1.3 mcompositor with Nokia Swipe. The motion replay checked 40 images, 44 full readbacks and 1,055 KMS flips. Calculator, Clock and Contacts each used one verified invoker and M booster. Raising Calculator and restoring Contacts reused the existing windows.

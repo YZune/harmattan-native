@@ -1,5 +1,199 @@
 {
   "retail_rootfs": "0376b8fc4a27b85007984842883be2f502a6fd72a6eaa70827dc05bc779e7805",
+  "quick_launch_pack": {
+    "lib/libAccountsLoginStorage.so.1": {
+      "sha256": "bb77dadb69b08f6148e3679648c4b5b3e68f17eea7de220685815b4bf38c2129",
+      "size": 67872
+    },
+    "lib/libQtWebKit2experimental.so.4": {
+      "sha256": "03a98f03623e1bdca3270fbff5147c1dc7cf63796dc3c47279154b8823a19ce4",
+      "size": 19575036
+    },
+    "lib/libXv.so.1": {
+      "sha256": "91b25845dbd21a946a4a89038dc85812edff770f29d72f1d87745600607b8ab2",
+      "size": 15800
+    },
+    "lib/libcafnips.so.0": {
+      "sha256": "7e36482ec7ce87f2355fb2e7dbd516c1eb40d3463d1afa9775cade6c67dadf3b",
+      "size": 52752
+    },
+    "lib/libcallui0.so.2": {
+      "sha256": "054bbc78820a923b3c557b02bd89c493eff3174a455a9e573f83062d8e1f8286",
+      "size": 38416
+    },
+    "lib/libcanberra.so.0": {
+      "sha256": "9862daabbe306155fb9cc0e94f9f9b323fb112f587765a5a3bde8d9e43a99db7",
+      "size": 53700
+    },
+    "lib/libdialerui0.so.0": {
+      "sha256": "06ee37db5245745d12f25e29056ac9d44cabfcea5ccef44bdebe0139e4e03261",
+      "size": 291356
+    },
+    "lib/libemoticontransform0.so.0": {
+      "sha256": "0c4220581a0551c1cfec400df9a4c05eaeecbdd2931eef9c1d2904970e004122",
+      "size": 241004
+    },
+    "lib/libflickerdetect.so.0": {
+      "sha256": "be3ca94ebe97e359462e2fa2628b784f3d0b19e5bf2682e47a99f4ab9fd72306",
+      "size": 26164
+    },
+    "lib/libgallerycamera.so.1": {
+      "sha256": "c62268b47e5d796cc4f78c765ed4faac62f2de9a132e44337982c00440ae7270",
+      "size": 119612
+    },
+    "lib/libgoogleurl.so.1": {
+      "sha256": "7549f20373dbc3117b636e51a5cf7312fa182ebe376635f1e3cbd1fabdfe9e63",
+      "size": 166552
+    },
+    "lib/libgstbasecamerabinsrc-0.10.so.0": {
+      "sha256": "065e5f3157e96438a3c58fb6dcc393bcf7d99e7c404b1a4af9f3194937e301cf",
+      "size": 18696
+    },
+    "lib/libgstcamera2-0.10.so.0": {
+      "sha256": "9856f78b5c4f20fb5df3df967cd5bd8a04145a99d4587cb1d5381ee064dfe7f0",
+      "size": 123032
+    },
+    "lib/libgstphotography-0.10.so.0": {
+      "sha256": "af7c2975f3280208d89a6f3bcc2b29ee871efba302a5adbba07cb63f5a80ea98",
+      "size": 23344
+    },
+    "lib/libgstrtp-0.10.so.0": {
+      "sha256": "c71b6a46bdfe4ceb016a88ed26742df1031fa007ecde85d6216027a3a725a012",
+      "size": 78484
+    },
+    "lib/libltdl.so.7": {
+      "sha256": "6acb955d7b737c5c4f72c58a357cad6796cf1b99e05a6fb70ebab1879d8d11b4",
+      "size": 32928
+    },
+    "lib/libmaemomeegotouchcontentsearchinterface.so.1": {
+      "sha256": "9fa20c2b7daeb77f921d0075b9667b275cfae77707dd57c25ba66134b71fc7d8",
+      "size": 19140
+    },
+    "lib/libmaemomeegotouchgalleryinterface.so.1": {
+      "sha256": "97e2e68d13bbecdf9666be39c230d3a6be4d3a3346056a6421d326ada1f7b15c",
+      "size": 22716
+    },
+    "lib/libmessaging0.so.0": {
+      "sha256": "fdc15ce7d1cf55d3ae44da280fa4ab30418d26e3dc2c43c42dcd2c44dc83a4b7",
+      "size": 469192
+    },
+    "lib/libmessagingwidgets0.so.0": {
+      "sha256": "d1b41ed66128ec62b6fef78f502497e6f9e291c2d0f0b1b3d53d9171cbee6bc3",
+      "size": 465432
+    },
+    "lib/libomap3camd.so.0": {
+      "sha256": "3d44208b036d15f67d99d19d2565355f2a4494afb7517ae67e72596274990ede",
+      "size": 699108
+    },
+    "lib/libprofile-qt.so.1": {
+      "sha256": "1808e2f8dd85436cf519261284b2cc07b8e7b1f563f799385f72cdbcae121422",
+      "size": 47420
+    },
+    "lib/libqcamera.so.1": {
+      "sha256": "89a3e12b93f4af310eb3a4112cd80d9c464058242d52a8c357b728042924c9fb",
+      "size": 278732
+    },
+    "usr/bin/QtWebProcess": {
+      "sha256": "2bf6b89587989adb5ed5f52ae3c448abe28cd33f402087881b5ff794cf1761a0",
+      "size": 25328
+    },
+    "usr/bin/call-history": {
+      "sha256": "b6308fcdfed208b794b814ecf243a08e6a466c2217ff3e3d39c472bf07bfc960",
+      "size": 516160
+    },
+    "usr/bin/camera-ui": {
+      "sha256": "6ce7cc5236bc1dfc78c67a929b1015ff7b7bb5cb277a3d7d272d0fb93ce1c253",
+      "size": 1027332
+    },
+    "usr/bin/grob": {
+      "sha256": "c0cd8e101827a2227d01a67388e1ae547ff76e9557f6e08b0178847952691cc6",
+      "size": 1294744
+    },
+    "usr/bin/messaging-ui": {
+      "sha256": "4b6777bf6810d482797f3dd3fec1252428c98e0500ed2e8132e6cf0bc7c12191",
+      "size": 707524
+    },
+    "usr/lib/gstreamer-0.10/libgstanalysisbin.so": {
+      "sha256": "6016d2d1a6f66fcedbd00a0a81fce9e3273f100deab48c2d17588355fc86e007",
+      "size": 10476
+    },
+    "usr/lib/gstreamer-0.10/libgstcamerabin2.so": {
+      "sha256": "1d576a5c21185ed276bf616f1d015b7cc369b664562f8c4f4d4ea150ef740e15",
+      "size": 47784
+    },
+    "usr/lib/gstreamer-0.10/libgstcamsrcbin.so": {
+      "sha256": "154d35a85bd6061ed851a9084344fadb0a9a0e30d6ac6c3b207fe7dd4485ea87",
+      "size": 18488
+    },
+    "usr/lib/gstreamer-0.10/libgstdsp.so": {
+      "sha256": "0d7dcccef2c71005b389b40b2f98cc2a20e61914db08b70fc60cbff5555f6a42",
+      "size": 139100
+    },
+    "usr/lib/gstreamer-0.10/libgstencodebin.so": {
+      "sha256": "5965857bd13cd7848c5ac2b08a02eb363b9b3325dff998c5d583a6c11db7824a",
+      "size": 36408
+    },
+    "usr/lib/gstreamer-0.10/libgstffmpegcolorspace.so": {
+      "sha256": "8243b3e31be9bc47dd7d753b2aec4261952adaa117318337c4626a4c8cd59a90",
+      "size": 347244
+    },
+    "usr/lib/gstreamer-0.10/libgstgltexturesink.so": {
+      "sha256": "0670623d1df88bcbb973a3d607a0a493e899e8e01912aaa3411db38e2c490919",
+      "size": 40468
+    },
+    "usr/lib/gstreamer-0.10/libgstisomp4.so": {
+      "sha256": "c30adaf7c9f7b95b635f4cdccd9c3bbdf23798779371c1b6e21ab90e7440e0d4",
+      "size": 234128
+    },
+    "usr/lib/gstreamer-0.10/libgstjpeg.so": {
+      "sha256": "c99e90aa70723532ce2abbcf73b277fd8b6e0d8a73a6bc89ca0d8cf267a81800",
+      "size": 53352
+    },
+    "usr/lib/gstreamer-0.10/libgstjpegformat.so": {
+      "sha256": "a6065ba8dd32d26e7e304e50926cb74cbb08661da9ba227e65dc5b291e55e579",
+      "size": 23840
+    },
+    "usr/lib/gstreamer-0.10/libgstomapxvsink.so": {
+      "sha256": "72f51ac8d4d0dc026f8aef89d04ec77a46476c974ca572d418886d24206589d6",
+      "size": 27444
+    },
+    "usr/lib/gstreamer-0.10/libgstsubdevcam2.so": {
+      "sha256": "0acdb238c4d6484462523b239dd33e59235ff90ebbf71b18720a4bf4eff5d9ff",
+      "size": 40460
+    },
+    "usr/lib/gstreamer-0.10/libgstvideo4linux2.so": {
+      "sha256": "4a4ab26e069117f7172fda0fed91ae70fc658aef1aaaed6a71f3b4db445ec673",
+      "size": 81036
+    },
+    "usr/lib/gstreamer-0.10/libgstvideocrop.so": {
+      "sha256": "f790c1c75bf52a65db210d939761d4b4e17b76c3d85e1d66727dac89aa960530",
+      "size": 26856
+    },
+    "usr/lib/gstreamer-0.10/libgstvideofilter.so": {
+      "sha256": "8b59f03e04bba516c56775667cd6460b072d947875f86505b0e74224d6c1536e",
+      "size": 49616
+    },
+    "usr/lib/gstreamer-0.10/libgstvideorate.so": {
+      "sha256": "93f51f53401d5c7ae7ad4fbd826a3360de10bec8d44e4bf06986379d095b76a5",
+      "size": 14784
+    },
+    "usr/lib/gstreamer-0.10/libgstvideoscale.so": {
+      "sha256": "54635d414ee7af581e1c0df1a25b1ddc4a4e9c072a6a9b804c50b169e8cabf35",
+      "size": 96140
+    },
+    "usr/lib/gstreamer-0.10/libgstxvimagesink.so": {
+      "sha256": "c61bcb31a658cddddbfed5f8c0b470d2eea7fa3ee1a6f7bea93c7012118c31f7",
+      "size": 48032
+    },
+    "usr/lib/qt4/imports/Qt/labs/gestures/libqmlgesturesplugin.so": {
+      "sha256": "b4585a93d210ad139085a07205bffad291baae279d9c853cb8f5b31af86e9305",
+      "size": 48428
+    },
+    "usr/lib/qt4/imports/Qt/labs/shaders/libqmlshadersplugin.so": {
+      "sha256": "3b21f534fb1e8bcb66febdc61845aba862f63f6138e965c46ec454c6366140d4",
+      "size": 74744
+    }
+  },
   "music_pack": {
     "lib/libgstapp-0.10.so.0": {
       "sha256": "6a654af1652074d779e4658ae7f7d7194b43b2f1ad6892527934d7a83c16b610",

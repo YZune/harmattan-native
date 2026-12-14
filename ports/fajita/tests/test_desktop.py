@@ -97,7 +97,11 @@ class Desktop(unittest.TestCase):
             self.assertEqual(build.session_bus(True, True, extended=True).count(rule), 1)
         self.assertFalse(set(ui.LATE) & set(desktop.LATE))
         for path, record in desktop.LATE.items():
-            if path in desktop.MUSIC_FILES:
+            if path in desktop.QUICK_FILES:
+                self.assertTrue(path.startswith(('lib/', 'usr/lib/gstreamer-0.10/', 'usr/lib/qt4/imports/Qt/labs/')) or path in {
+                    'usr/bin/call-history', 'usr/bin/messaging-ui', 'usr/bin/camera-ui',
+                    'usr/bin/grob', 'usr/bin/QtWebProcess'})
+            elif path in desktop.MUSIC_FILES:
                 self.assertTrue(path.startswith(('lib/', 'usr/lib/gstreamer-0.10/')) or path in {
                     'usr/bin/music-suite', 'usr/bin/qmafw-dbus-wrapper',
                     'usr/lib/qmafw-plugin/libqmafw-gst-renderer-plugin.so',
@@ -110,30 +114,67 @@ class Desktop(unittest.TestCase):
     def test_desktop_services_in_finished_capture(self):
         index = 'EXIT gallery-index=0\n'
         feed = 'EXIT events=0\n'
-        done = 'POLICY input=1 manager=1 context=1\n' + index + 'EXIT settings-check=0\n' + feed
-        ui.check_desktop_services(done)
-        ui.check_desktop_services(done + 'EXIT media-service=0\n')
-        for bad in (index, feed, feed + index, done + feed, done + 'EXIT ohmd=1\n',
+        policy = 'POLICY input=1 manager=1 context=1\n'
+        done = policy + index
+        ui.check_desktop_services(policy, fixtures=False)
+        ui.check_desktop_services(done, fixtures=True)
+        ui.check_desktop_services(done + 'EXIT media-service=0\n', fixtures=True)
+        for bad in (done, policy + feed, done + feed):
+            with self.subTest(text=bad), self.assertRaises(ValueError):
+                ui.check_desktop_services(bad, fixtures=False)
+        for bad in (policy, index, feed, feed + index, done + feed, done + 'EXIT ohmd=1\n',
                     done + 'GPU volume_frames=0\n', done + 'CONTROLS volume_steps=1\n',
                     done + 'CONTROLS volume_keys=1\n',
-                    done.replace('manager=1', 'manager=0'), done + 'EXIT qmkeyd2=0\n', done.replace('events=0', 'events=1'),
+                    done.replace('manager=1', 'manager=0'), done + 'EXIT qmkeyd2=0\n', done.replace('index=0', 'index=1'),
                     done + 'EXIT media-service=1\n', done + 'EXIT tracker-store=139\n'):
             with self.subTest(text=bad), self.assertRaises(ValueError):
-                ui.check_desktop_services(bad)
+                ui.check_desktop_services(bad, fixtures=True)
 
     def test_desktop_clients_must_have_pinned_service_and_desktop_entries(self):
-        services = {'music-suite': 'musicsuite'}
+        services = {'music-suite': 'musicsuite', 'camera-ui': 'maemo.CameraService',
+                    'call-history': 'telephony.callhistory'}
         for app in desktop.APPS:
             self.assertIn('usr/share/applications/'+app+'.desktop', launcher.ENTRIES)
             service = 'usr/share/dbus-1/services/com.nokia.'+services.get(app, app)+'.service'
             self.assertIn(service, launcher.ENTRIES)
-            self.assertIn('usr/bin/'+app, launcher.APPS)
+            self.assertIn('usr/bin/'+('grob' if app == 'browser' else app), launcher.APPS)
+
+    def test_desktop_driver_and_diagnostic_client_cannot_substitute_for_each_other(self):
+        panel = 'PANEL controls=ready\n'
+        settings = 'EXIT settings-check=0\n'
+        self.assertEqual(hardware.control_reply(panel, desktop=True), dict(panel_controls=True))
+        for bad in ('', panel*2, panel+'EXIT settings-check=2\n', panel+settings, settings,
+                    panel.replace('ready', 'error')):
+            with self.subTest(reply=bad), self.assertRaises(ValueError):
+                hardware.control_reply(bad, desktop=True)
+        self.assertEqual(hardware.control_reply(settings, desktop=False), dict(settings_check=True))
+        self.assertFalse(hardware.control_reply('', desktop=False)['settings_check'])
+        with self.assertRaises(ValueError):
+            hardware.control_reply(panel+settings, desktop=False)
+
+    def test_shortcut_order_and_translucent_edge_rounding(self):
+        home = bytearray(480*854*3)
+        bar = bytearray(len(home))
+        for index, (x, y) in enumerate(((29, 60), (371, 60), (257, 208), (257, 60))):
+            for row in range(80):
+                source = ((y+row)*480+x)*3
+                dest = ((734+row)*480+20+120*index)*3
+                home[source:source+240] = bytes([40+20*index])*240
+                bar[dest:dest+240] = bytes([41+20*index])*240
+        apps.check_shortcuts(home, bar)
+        for x in (20, 140, 260, 380):
+            changed = bar.copy()
+            changed[(734*480+x)*3] += 1
+            with self.assertRaises(ValueError):
+                apps.check_shortcuts(home, changed)
+        with self.assertRaises(ValueError):
+            apps.check_shortcuts(home, bar[3:]+bytes(3))
 
     def test_quick_launch_targets_are_real_offline_apps(self):
         self.assertEqual(desktop.SHORTCUTS, {
             'etc/xdg/meegotouchhome-nokia/applications/quicklaunchbar%d.desktop' % i:
                 '/usr/share/applications/%s.desktop' % name
-            for i, name in enumerate(('contacts', 'gallery', 'calc', 'notes'))
+            for i, name in enumerate(('call-history', 'messaging-ui', 'camera-ui', 'browser'))
         })
         self.assertEqual(apps.ROLES['quick'], 'clock')
 
@@ -205,26 +246,26 @@ class Desktop(unittest.TestCase):
         stable = ui.without_calendar(canvas)
         self.assertEqual(len(stable), len(canvas))
         self.assertEqual(stable.count(0), 80*80*3)
-        self.assertFalse(any(replay.crop(stable, 143, 60, 223, 140)))
+        self.assertFalse(any(replay.crop(stable, 29, 208, 109, 288)))
 
     def test_only_a_valid_calendar_can_change_across_launcher_shots(self):
         first = bytes(480*854*3)
         later = bytearray(first)
-        later[(60*480+143)*3] = 1
+        later[(208*480+29)*3] = 1
         clock = 'CLOCK source=host sample=1735660700 realtime=1735660700'
         names = ('home', 'again')
         days = list(ui.CALENDAR_DATES)
         for index, data in ((30, first), (0, later)):
-            days[index] = ui.sha(replay.crop(data, 143, 60, 223, 140))
+            days[index] = ui.sha(replay.crop(data, 29, 208, 109, 288))
         with patch.object(ui, 'CALENDAR_DATES', days):
             expected = ui.body_digest('home', first, clock, names)
             self.assertEqual(ui.body_digest('again', later, clock, names), expected)
             self.assertNotEqual(ui.body_digest('app', later, '', names), expected)
             with self.assertRaises(ValueError):
                 ui.body_digest('home', later, clock, names)
-            later[(139*480+223)*3] = 2
+            later[(287*480+109)*3] = 2
             self.assertNotEqual(ui.body_digest('again', later, clock, names), expected)
-            later[(139*480+222)*3] = 3
+            later[(287*480+108)*3] = 3
             with self.assertRaises(ValueError):
                 ui.body_digest('again', later, clock, names)
 
@@ -324,9 +365,10 @@ class Desktop(unittest.TestCase):
         self.assertEqual(len(snaps), len(set(snaps)))
         self.assertLessEqual(len(snaps), receiver.FRAME_COUNT_LIMIT)
         self.assertEqual(set(snaps), set(replay.ROLES))
-        self.assertEqual(set(replay.ROLES.values()), {'contacts', 'gallery', 'userguide', 'home', 'fajita-settings'})
+        self.assertEqual(set(replay.ROLES.values()), {'contacts', 'gallery', 'userguide', 'home', 'call-history', 'messaging-ui'})
         self.assertEqual(steps.count('LEAVE_UP('), 1)
-        self.assertTrue(set(desktop.APPS) <= set(replay.ROLES.values()) | set(apps.ROLES.values()))
+        self.assertTrue({('grob' if app == 'browser' else app) for app in desktop.APPS}
+                        <= set(replay.ROLES.values()) | set(apps.ROLES.values()))
         self.assertTrue(set(replay.REGIONS) | set(replay.MENU) <= set(snaps))
         for box, digest in replay.REGIONS.values():
             self.assertRegex(digest, r'^[0-9a-f]{64}$')
@@ -365,12 +407,12 @@ class Desktop(unittest.TestCase):
         self.assertLessEqual(len(snaps), receiver.FRAME_COUNT_LIMIT)
         self.assertEqual(set(snaps), set(apps.ROLES))
         self.assertEqual(set(apps.ROLES.values()), {
-            'calc', 'clock', 'notes', 'organiser', 'gallery', 'fajita-settings', 'music-suite', 'home'})
-        self.assertEqual(steps.count('LEAVE('), 7)
+            'calc', 'clock', 'notes', 'organiser', 'grob', 'camera-ui', 'music-suite', 'home'})
+        self.assertEqual(steps.count('LEAVE('), 8)
         self.assertEqual(steps.count('QUICK('), 1)
         self.assertEqual(steps.count(', 242, 655)'), 3)
         self.assertEqual(steps.count('LEAVE_UP('), 2)
-        for label in (*apps.REGIONS, 'switcher', 'candidates', 'committed', 'saved_zh', 'from_event', 'events',
+        for label in (*apps.REGIONS, 'switcher', 'candidates', 'committed', 'saved_zh', 'events',
                       'muted', 'playing', 'advanced', 'paused', 'resumed', 'repaused'):
             with self.subTest(label=label), self.assertRaises(ValueError):
                 apps.check_render(label, bytes(480*854*3))

@@ -4,10 +4,10 @@ import re
 from image import require
 from performance import load, percent
 
-DESKTOP = ('unlocked contacts contact_resume grid picture next guide scrolled after_pan '
+DESKTOP = ('unlocked book_intro contact_resume faces picture next guide scrolled after_pan '
            'switcher switch_to_contacts').split()
-APPS = ('unlocked early zero clock notes candidates calendar fast_resume switcher '
-        'from_event music playing advanced paused resumed').split()
+APPS = ('unlocked early zero clock notes candidates calendar_intro fast_resume switcher '
+        'web camera music playing advanced paused resumed').split()
 GLIDES = {'unlocked', 'early', 'after_pan'}
 
 

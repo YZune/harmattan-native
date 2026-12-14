@@ -15,7 +15,15 @@ MUTED = '1d927272d2d68c60d1ddc5de8304bfd9b853526f558cf479368aa2d04059af94'
 MENU = 'usr/share/themes/blanco/meegotouch/images/meegotouch-status-menu/meegotouch-'
 DIMMER = MENU+'statusmenu-dimmer.png'
 SHADOW = MENU+'statusmenu-shadow-horizontal.png'
+ICONS = 'usr/share/themes/blanco/meegotouch/icons/'
 PINS = {
+    ICONS+'icon-s-voicemail.png': '9837557d55bb10b944f2d0f926ae5667d5b77d0e9e4ea1f8bc0adf0d048ec661',
+    ICONS+'icon-l-content-voicemail.png': '0c4fbbb045d0723cb7dfea865f69f05c2dac92886cd9d2938097d06d0a2d4959',
+    ICONS+'icon-s-facebook-card-chat.png': '0d43d031c46b5ceea4727885381bee6d80d82a438e74952b9887d913af24d7c5',
+    ICONS+'icon-l-telephony.png': 'd68ba4245df6cdc231f8deb67f4b2947c71c83360fe15fc2ae12f1846cc4a586',
+    ICONS+'icon-l-conversation.png': '87e8bdb739ef7ba56bbf9c2b83e49af7bb7116677a2bbb1e0743717140406837',
+    ICONS+'icon-l-camera.png': '1b7af24a8d7b90069ec76682cd77b3c832412bd1f74cf44acb8453c673d263b4',
+    ICONS+'icon-l-browser.png': '28d1b23d708a81e0ea99c0c7b7bfa67c25293e7ee72c9d820cdf967735ca17a2',
     DIMMER: 'e1a01c6e7c2196e901976fdcd3f7a8ac597e0142d6d24c61970af7934cfeeb43',
     SHADOW: '89ef686a63c750923c3f9875f107eedf0d09b860a521f0f6a02f6e523a06d176',
     MENU+'ringer-active.png': 'aa73ea96c1e50572a299df8cf50fece2c7eb4c14a4d287f88379c347fe434f01',

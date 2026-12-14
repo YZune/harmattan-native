@@ -2,13 +2,13 @@
 
 [简体中文](retail-ui.zh-CN.md) · [Port guide](README.md) · [Hardware build](hardware.md) · [Notices](../../NOTICE)
 
-Use this option with the paired, offline RAM build. See the [desktop guide](desktop.md) for the status menu, Contacts, Gallery, Music, User Guide and app replays. Home launches the original PR1.3 control panel. The original `sysuid` process runs Nokia's screen lock extension. Both use the retail ARM code, Blanco theme and translation catalogs. The 6T window manager supplies swipe gestures by default. With [`--mcompositor PREFIX`](mcompositor.md), the original Nokia Swipe extension receives the gestures. A local service connects apps to supported hardware.
+Home launches the PR1.3 control panel. The original `sysuid` loads Nokia’s screen lock extension. Both use the retail ARM code, Blanco theme and translations. Every desktop uses [Nokia Swipe](mcompositor.md). A local service connects these clients to the 6T drivers. See the [desktop guide](desktop.md) for the status menu, apps and replays.
 
 ## Using the phone
 
 1. Wait for Home and the first lock. Swipe inward from an edge to unlock. With a short drag, watch Nokia Swipe return the lock to its original position.
-2. Open **Settings**. Its brightness slider and **6T Controls** share the same five levels. The separate 6T menu retains session status, audio and volume controls.
-3. Under **Device → Display**, choose a timeout of 15, 30, 60, 120 or 180 seconds. The default is one minute. The swipe lock appears over the current app when idle. Unlock to continue there.
+2. Open **Settings**. The original brightness slider controls five hardware levels. It starts at the PR1.3 default of 3.
+3. Under **Device → Display**, choose a timeout of 15, 30, 60, 120 or 180 seconds. The default is 30 seconds. The swipe lock appears over the current app when idle. Unlock to continue there.
 4. The lock dims after 15 seconds. With the standby screen enabled, the original clock appears on a black background. Double-tap near the same point to show the full lock. The display settings control both options. A single tap on the clock stays on that screen. Swiping from the edge still unlocks it.
 5. Choose **Wallpaper**, tap one of the 30 original images, then use **Done** in the editor. **Cancel** keeps the previous image. The next lock uses the saved choice.
 6. Briefly press and release Power to lock or to show the full lock again. To end an interactive session early, hold Power for about two seconds and release it. A release after at least 1.5 seconds requests a return to fastboot.
@@ -19,7 +19,7 @@ Keep the USB cable attached through the paired return. All changes live in RAM. 
 
 [The selection](retail_ui.py) includes the original display and brightness controls, battery, wallpaper, input preferences, regional formats, date and time, Calendar preferences, event feed, notification privacy, sound profiles and product information. Some controls are specific to Nokia services. Changing a preference cannot add missing hardware support.
 
-- The original volume slider under **Sounds and vibrations** shares six steps with the status menu and 6T Controls. The [local service](main_volume.h) accepts up to three local client connections under the same user ID. Passing its temporary D-Bus server ID to Settings lets the original applet reuse the connection when reopened.
+- The original volume slider under **Sounds and vibrations** shares six steps with the status menu. The [local service](main_volume.h) accepts up to three local client connections under the same user ID. Passing its temporary D-Bus server ID to Settings lets the original applet reuse the connection when reopened.
 - Brightness writes use the existing bounded 6T controls. The battery applet reads charge and charging status from the fuel gauge. Battery wear and remaining time are unknown. The About page reads the 6T model from the device tree. It does not populate wireless or cellular identifiers.
 - The session starts from a host UTC sample with the Shanghai time zone. The clock format is shared with the lock. The manual time path only permits a bounded session clock update when the RTC is absent. There is no network time service.
 - The port provides no telephony, radio, account setup or device password service. No calibration, IMEI or stored user data is needed. The sound and notification pages do not establish that incoming calls, vibration or external services work.

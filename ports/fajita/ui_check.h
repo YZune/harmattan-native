@@ -97,7 +97,7 @@ static struct sound_probe slider;
 
 #define SNAP(at, name) {at, IMAGE, #name, 0, 0, 0, 0}
 #define OPEN(at, role, x, y) {at, LAUNCH, NULL, x, y, role, 0}
-#define SETTINGS(at) OPEN(at, DCP_APP, 182, 245)
+#define SETTINGS(at) OPEN(at, DCP_APP, 183, 396)
 #define LEAVE(at) {at, MINIMIZE, NULL, 2, 420, 385, 0}
 #define LEAVE_UP(at) {at, MINIMIZE, NULL, 220, 853, 0, -650}
 #define QUICK(at) {at, HOLD, NULL, 220, 853, 0, -160}
@@ -188,7 +188,7 @@ static int replay_time(unsigned step) {
 #ifdef APPS_CHECK
         if (shorten && gap > 450)
             at -= gap - 450;
-        if (!strcmp(label, "controls_return"))
+        if (!strcmp(label, "final_home"))
             shorten = 0;
 #else
         if (shorten && gap > 400)
@@ -500,12 +500,6 @@ static void ui_check(long now) {
     case MAPS:
     case KEY: {
         const char *path = op->action == MAPS ? "/run/ui-inspect" : "/run/ui-key";
-#ifdef POWER_CHECK
-        if (op->action == KEY && op->x) {
-            path = "/run/ui-menu";
-            expected = POWER_APP;
-        }
-#endif
 #ifdef DESKTOP_CHECK
         if (op->action == MAPS && op->x)
             path = "/run/ui-first-book";

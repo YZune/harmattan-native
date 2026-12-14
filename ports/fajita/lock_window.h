@@ -18,7 +18,7 @@ static struct lock_state {
     unsigned opens, closes;
     int callback;
     long unmapped;
-} guard = {.delay = 60, .first = 1};
+} guard = {.delay = 30, .first = 1};
 
 static int lock_request(int enable, long now) {
     if (!guard.service || (enable ? guard.phase != UNLOCKED : guard.phase != LOCKED))

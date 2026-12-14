@@ -399,8 +399,8 @@ def create(args):
             for index, tone in enumerate(hardware.TONES, 1):
                 retail.include('/usr/share/sounds/ring-tones/'+tone, f'etc/tone{index}.mp3')
             retail.include('/usr/share/themes/blanco/meegotouch/icons/icon-l-settings.png')
-            tree.file('usr/share/applications/fajita-settings.desktop',
-                      hardware.launcher(args.chinese, retail=retail_mode, desktop=retail_mode))
+            if not retail_mode:
+                tree.file('usr/share/applications/fajita-settings.desktop', hardware.launcher(args.chinese))
         if retail_mode:
             retail_ui.select(retail, args.chinese)
             desktop.select(retail, args.chinese)
@@ -415,7 +415,7 @@ def create(args):
         retail.install(tree, late=retail_ui.DESKTOP_FILES if retail_mode else ())
         if retail_mode:
             retail_ui.sysuid.install(tree)
-            desktop.install(tree, retail.origins)
+            desktop.install(tree, retail.origins, fixtures=desktop_check or apps_check, music=apps_check)
             if resident_mode:
                 resident.install(tree, args.chinese)
         build_tools(tree, scratch, flags, args.power_context, args.touch_context)

@@ -29,7 +29,13 @@
 #endif
 
 static int vt = -1;
+/* The offline per-action replay also records every observed task.
+ * Keep the radio and ordinary session bounds unchanged. */
+#ifdef WITH_WORKLOAD
+static char report[65536];
+#else
 static char report[49152];
+#endif
 #if defined(PANEL_REPORT) && !defined(WITH_STANDALONE)
 #define WITH_USB 1
 static int port = -1;
@@ -359,7 +365,7 @@ int main(void) {
     say("HARMATTAN-RAM %s\n%s | Linux %s %s | page=%ld\n", RUN_ID, model, u.release, u.machine,
         sysconf(_SC_PAGESIZE));
 #ifdef INSTALLED_DESKTOP
-    say("No disk mounts. Hold Power 4 s and release for fastboot.\n");
+    say("No disk mounts. Use the Power application for maintenance.\n");
 #else
     say("No disk mounts. Automatic return to bootloader.\n");
 #endif
@@ -577,20 +583,11 @@ int main(void) {
             }
         }
 #endif
-#ifdef WITH_RESIDENT
-        int show_power = 0;
-#endif
         if (!finish_at && button >= 0) {
             int power = released_power(button);
 #ifdef WITH_RESIDENT
             if (power)
                 power_disarm();
-#ifndef UI_CHECK
-            if (power == SCREEN_MENU) {
-                show_power = 1;
-                power = 0;
-            }
-#endif
 #endif
 #if defined(WITH_RETAIL_UI) && !defined(UI_CHECK)
             if (power == SCREEN_KEY)
@@ -608,7 +605,7 @@ int main(void) {
         }
 #ifdef WITH_RESIDENT
         if (sampled && !finish_at)
-            poll_power_menu(show_power);
+            poll_power_menu();
 #endif
         if (sampled && (!finish_at || exited)
 #ifdef WITH_MCOMPOSITOR

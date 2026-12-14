@@ -164,10 +164,10 @@ for(const [i,name] of ['unlocked','locked','dim_clock'].entries()){
 table.hidden=!body.rows.length;
 const labels={
   unlocked:'锁屏拖动',early:'桌面横滑 · 启动应用前',after_pan:'桌面横滑 · 三个后台应用',
-  contacts:'打开通讯录',contact_resume:'恢复通讯录',grid:'打开图库',picture:'打开照片',
+  book_intro:'打开通讯录',contact_resume:'恢复通讯录',faces:'打开图库',picture:'打开照片',
   next:'图库横滑翻页',guide:'打开指南',scrolled:'指南滚动',switcher:'进入任务切换器',
-  switch_to_contacts:'切回通讯录',zero:'打开计算器',clock:'打开时钟',notes:'快速启动备忘',
-  candidates:'输入拼音',calendar:'打开日历',fast_resume:'恢复计算器',from_event:'事件页打开图库',
+  switch_to_contacts:'切回通讯录',zero:'打开计算器',clock:'打开时钟',notes:'打开备忘',
+  candidates:'输入拼音',calendar_intro:'打开日历',fast_resume:'恢复计算器',web:'快捷栏打开网络',camera:'打开相机',
   music:'打开音乐',playing:'开始播放',advanced:'持续播放',paused:'暂停播放',resumed:'恢复播放'
 };
 const taskPicker=document.createElement('select');

@@ -9,7 +9,7 @@ The [PR1.3 compositor](mcompositor.md) loads Nokia Swipe for every desktop sessi
 ## Using Home
 
 - **Unlock and navigate** by swiping inward from an edge. Swipe sideways on Home to change pages. Tap a task card to return to its window.
-- **Quick launch** by swiping up from the bottom of an app and pausing. Lift and tap a shortcut in Home’s bar. Nokia Swipe controls the hold.
+- **Quick launch** by swiping up from the bottom of an app and pausing. Lift and tap Phone, Messaging, Camera or Web. Nokia Swipe controls the hold. Home follows the four original PR1.3 shortcut links.
 - **Return or close** by swiping inward from either side or up from the bottom to return Home, or down from the top to request a close. The display bridge forwards edge contacts to the plugin.
 - **Open the status menu** by tapping the clock at the top right. Use the original profile and media controls. The offline Internet and Bluetooth indicators do not enable wireless services. Change brightness in Settings and control playback in Music.
 - **Lock or leave** with the Power button. A short press locks the screen or brightens the lock. Double-tap the standby clock to return to the full lock. To end early, hold Power for about two seconds and release. Keep USB connected through the paired device and A/B return checks. The swipe lock offers no authentication.
@@ -18,13 +18,17 @@ The [PR1.3 compositor](mcompositor.md) loads Nokia Swipe for every desktop sessi
 
 | Entry | Try this | Scope |
 |---|---|---|
-| Contacts | Tap plus, add a contact, save it, close and reopen | The PR1.3 Qt Contacts Tracker plugin reads and writes the user’s Tracker database in this session’s private tmpfs. Closing Contacts keeps the data until reboot. Calls, SIM access, group sync and cloud services are unavailable |
-| Gallery | Browse 30 original wallpapers, tap to view full screen, swipe between pictures, tap to show the toolbar and select the star | [Tracker](desktop.py) indexes content prepared for the session. Choose a lock background in Settings → Wallpaper |
-| Music | Open Songs, choose Nokia tune, pause and resume | The original player and GStreamer use the same five PR1.3 ringtone files as 6T Controls. The local index groups them as Nokia N9. No streaming, downloads or media import |
+| Contacts | Skip the welcome screen, tap plus, add a contact, save it, close and reopen | The original Qt Contacts Tracker plugin keeps contacts in this session’s private database until reboot. SIM access, sync and cloud services are unavailable |
+| Gallery | Choose how to handle the original face recognition prompt | An ordinary session starts with no personal photos. The 30 stock wallpapers remain available in Settings → Wallpaper |
+| Music | Open the library | The initial library is empty. No streaming, downloads or media import |
 | User Guide | Open the quick guide, select a chapter and scroll through illustrated instructions | The manual describes the N9 hardware. Video files, web links and external tutorial services are unavailable |
-| Calculator, Clock, Calendar | Calculate a result, return to Home and reopen. Check the local clock. Tap plus in Calendar, enter a title and save the event | Uses host UTC and Shanghai time. Home selects the original icon for the date. Calendar skips online setup. Alarm wakeup is unverified |
+| Calculator, Clock, Calendar | Calculate a result and reopen. Check local time. Skip Calendar setup and save an event | Uses Shanghai time. The original `calendar_update_icon.sh` updates the day icon in a private RAM mount. Alarm wakeup is unverified |
 | Notes | Save and reopen text. Swipe quickly from the keyboard edge to switch between English and Simplified Chinese Pinyin | Start a side swipe above the keyboard to return to Home |
-| Settings, 6T Controls | Choose a wallpaper, adjust the display timeout, check the session countdown and preview tones | See [supported settings](retail-ui.md). This build has no modem, network, camera, persistent storage or suspend |
+| Phone, Messaging, Web | Open the dial pad, message list or browser bookmarks | Offline only. No calls, texts or web access |
+| Camera | Check the original location prompt and camera error | The N9 camera driver is unavailable. Capture, positioning and geotagging are unsupported |
+| Settings | Choose a wallpaper or change the display timeout | See [supported settings](retail-ui.md). No persistent storage or suspend |
+
+Home lists the 13 included applications in PR1.3 order. The only extra icon on the [resident desktop](resident.md) is Power. Events starts empty. The hardware diagnostic runs separately. The original Contacts welcome page may still name the N9. The board publishes its actual model through the product-name cache. The PR1.3 translations are unchanged.
 
 ## System UI and volume keys
 
@@ -40,7 +44,7 @@ On 14 December 2026 a paired 6T loaded the seven menu modules, screen lock and v
 
 The original `mthemedaemon` serves the shared theme. Its Unix socket and the single-instance locks live in RAM. Start the daemon before prewarming Qt. The input server must be ready when the M booster creates the input context.
 
-[The input list](launcher.py) pins the nine stock application entries, their service files, invoker, applauncherd, M booster and single-instance plugin to the original PR1.3 filesystem. The session starts the original daemon as the same unprivileged user as Home. X and language settings reach D-Bus activation and desktop launches alike. When an application requests a splash, the booster sends `_MEEGO_SPLASH_SCREEN` to [mcompositor](mcompositor.md). The display bridge has no application activation command.
+[The input list](launcher.py) pins the 13 stock application entries, their service files, invoker, applauncherd, M booster and single-instance plugin to the original PR1.3 filesystem. The session starts the original daemon as the same unprivileged user as Home. X and language settings reach D-Bus activation and desktop launches alike. When an application requests a splash, the booster sends `_MEEGO_SPLASH_SCREEN` to [mcompositor](mcompositor.md). The display bridge has no application activation command.
 
 This kernel lacks Nokia Aegis. The [compatibility library](launcher-compat.c) checks the Unix peer, user, groups and the immutable invoker and application files in the verified RAM image. It can only launch the listed applications under the current user. It cannot reproduce the original security domains. Keep this session isolated.
 
@@ -83,11 +87,11 @@ Choose one build flag per replay. Follow the [isolated UI test](retail-ui.md) us
 | Build flag | Readbacks | Checks |
 |---|---:|---|
 | [`--ui-check`](ui_check.h) | 40 | Original Settings, main volume 1 → 2 → 1, wallpaper, standby, three lock and resume cycles |
-| [`--desktop-check`](desktop_check.h) | 40 | Stock status menu and ringer overlay, saving a contact through window close and reopen, browsing and starring photos, scrolling the illustrated guide, three task cards and Events |
+| [`--desktop-check`](desktop_check.h) | 40 | Stock status menu and ringer, Contacts welcome and save across close and reopen, Gallery prompt and favourites, User Guide, three task cards, empty Events, Phone and Messaging |
 | [`--motion-check`](motion_check.h) | 40 | Requires [`--mcompositor PREFIX`](mcompositor.md). Side entry, raise and card restore, pan timing and row alignment, task button shadows and five menu dismissals |
-| [`--apps-check`](apps_check.h) | 40 | Calculator 2 + 3, bottom swipe and fast resume, quick launch from Clock to Notes, Pinyin input for 你好, month view, four task cards, both Events actions, muted playback and pause and resume in Music |
+| [`--apps-check`](apps_check.h) | 40 | Calculator 2 + 3 and fast resume, Pinyin input for 你好, Calendar welcome and month, four task cards, empty Events, quick launch from Clock to Web, Camera prompt and muted playback in Music |
 
-The [media index](desktop.py) inserts only the chosen wallpaper and sound records into Tracker. The local service answers the file miner’s status query only after that transaction succeeds. A [Music-only adapter](playlist.cpp) gives the active queue a name from a pool of 16 exact D-Bus entries. No file system scan or network access is needed.
+The [media index](desktop.py) adds the 30 stock wallpapers only for the Gallery replay and five PR1.3 ringtones only for the Music replay. The local service answers the file miner’s status query only after that transaction succeeds. A [Music-only adapter](playlist.cpp) gives the active queue a name from a pool of 16 exact D-Bus entries. No file system scan or network access is needed.
 
 The Music replay mutes through the status menu before selecting a song. During playback it presses Volume Down. It derives the muted track from the 20 × 20 original image with 3 px borders, then checks the entire overlay and its disappearance. It checks the original app and renderer, the track, seek position, both pause and resume controls, and non-silent PCM blocks before attenuation. It records counters only. A pass cannot establish how the speaker sounds.
 
@@ -158,7 +162,7 @@ Use `--threads` in place of `--performance` in the build above. It includes the 
 
 ### Measuring individual operations
 
-Combining `--performance` with `--desktop-check` or `--apps-check` adds [counter reads](workload.h) at selected action boundaries. The [validator](workload.py) matches each window to the next verified image and rejects missing or overlapping markers. The offline report can switch between the full window and the first second. It also exports `workloads.csv` and the `workloads` array in `summary.json`. The ordinary once-per-second charts include capture and startup work.
+Combining `--performance` with `--desktop-check` or `--apps-check` adds [counter reads](workload.h) at selected action boundaries. The [validator](workload.py) matches each window to the next verified image and rejects missing or overlapping markers. The offline report can switch between the full window and the first second. It also exports `workloads.csv` and the `workloads` array in `summary.json`. The ordinary once-per-second charts include capture and startup work. Only these offline workload reports have a 64 KiB limit. The ordinary and radio diagnostic limits remain 48 KiB. An incomplete report fails even if all 40 images arrived.
 
 - The lock drag and Home pan span the contact up to release. There are no intermediate reads from the bridge during timed motion. For write cadence use the separate changed-frame timings above.
 - Other windows begin immediately before the first input and end before rendering and encoding the next screenshot. They include animation and settling time. The playback-only window runs from completion of the playing screenshot to the start of the next one. USB transfers, sampling and background work can still contribute.

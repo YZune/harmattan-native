@@ -2,7 +2,7 @@
 
 [简体中文](hardware.zh-CN.md) · [Base build and device precautions](README.md) · [Standalone candidate](rom.md)
 
-**Use the radio-free, offline build for routine device tests.** It includes Adreno scaling, the internal speaker and 6T Settings. It omits the cellular modem driver pack, calibration copy and wireless features. A separate USB Ethernet experiment has no device acceptance. Sessions last 2–30 minutes. Notes, appointments, volume and clock changes disappear on reboot. Persistent storage, calls, camera, suspend/resume and complete system audio remain unavailable. Do not rely on this port for calls, wakeup alarms or the only copy of any data.
+**Use the radio-free, offline build for routine device tests.** It includes Adreno scaling, the internal speaker and the original Settings app on Home. It omits the cellular modem driver pack, calibration copy and wireless features. A separate USB Ethernet experiment has no device acceptance. Sessions last 2–30 minutes. Notes, appointments, volume and clock changes disappear on reboot. Persistent storage, calls, camera, suspend/resume and complete system audio remain unavailable. Do not rely on this port for calls, wakeup alarms or the only copy of any data.
 
 Three RAM sessions entered **Qualcomm CrashDump Mode** after modem startup and before the first scan. The first enabled the radio automatically. The second ran for about 26 minutes with the modem off, waited for manual confirmation and idle audio, then lost USB status after a successful modem start request. No modem-ready or WLAN module load message was received in that run. The [third incident](#failed-passive-scan) followed WLAN module loading. All three returned to fastboot with unchanged A/B state and failed acceptance. The last status cannot identify the cause. Stop on a crash, interrupted report, battery problem or unexpected slot state. Preserve the private evidence and do not retry.
 
@@ -11,7 +11,7 @@ Three RAM sessions entered **Qualcomm CrashDump Mode** after modem startup and b
 ## On the phone
 
 - [Settings](retail-ui.md) opens the original control panel. In a paired desktop session, tap Power to lock or brighten. Hold it for about two seconds and release to exit early.
-- Open **6T Settings** or **6T Controls** in the original Home. It shows time remaining, the scaling backend, playback state and brightness. Set brightness from 1 to 5. After about 60 seconds of inactivity it dims until touched. The display stays active throughout.
+- The separate hardware diagnostic uses **6T Settings** to report time remaining, scaling, playback and brightness. The desktop uses only the PR1.3 control panel. Its initial display timeout is 30 seconds.
 - Volume 0 mutes playback. Levels 1–5 are limited. On the offline desktop, [sysuid](desktop.md) owns the key overlay. Volume Up can refresh the panel manually only in the separate hardware diagnostic.
 
 ### Wireless development history

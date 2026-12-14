@@ -129,21 +129,28 @@ static void monitor_hardware(void) {
                 say("%s\n", line);
         }
     }
-    static pid_t check, music_check;
+    static pid_t music_check;
+#ifndef WITH_RETAIL_UI
+    static pid_t check;
+#endif
 #ifdef WITH_WEB
     static pid_t reader_check;
 #endif
-    if (!check && hardware_service > 0 && !access("/run/fajita", F_OK) &&
+    if (!music_check && hardware_service > 0 && !access("/run/fajita", F_OK) &&
         !access("/run/ui-until", F_OK)) {
+#ifndef WITH_RETAIL_UI
         setenv("QT_IM_MODULE", "MInputContext", 1);
         check = launch("/tmp/settings-check.log", (char *[]){"/usr/bin/fajita-settings", "--check", NULL});
         unsetenv("QT_IM_MODULE");
+#endif
         music_check = launch("/tmp/music-check.log", (char *[]){"/bin/music", "--check", NULL});
 #ifdef WITH_WEB
         reader_check = launch("/tmp/reader-check.log", (char *[]){"/bin/web-read", "--check", NULL});
 #endif
     }
+#ifndef WITH_RETAIL_UI
     child_status(&check, "settings-check");
+#endif
     child_status(&music_check, "music-check");
     child_status(&hardware_service, "hardware");
 #ifdef WITH_RADIO_GUARD

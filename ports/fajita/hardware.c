@@ -29,7 +29,13 @@
 #include "speaker.h"
 #include "controls.h"
 
-static struct controls state = {.version = CONTROL_VERSION, .volume = 1, .brightness = 4};
+static struct controls state = {.version = CONTROL_VERSION, .volume = 1,
+#ifdef WITH_RETAIL_UI
+                                .brightness = 3
+#else
+                                .brightness = 4
+#endif
+};
 
 static long now_ms(void) {
     struct timespec t;

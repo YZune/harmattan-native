@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 SRC = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(SRC), str(SRC/'tests')]
@@ -28,6 +29,24 @@ class Resident(unittest.TestCase):
             subprocess.run([os.getenv('CC', 'cc'), '-std=c11', '-Wall', '-Wextra', '-Werror',
                             SRC/'tests/resident.c', '-o', binary], check=True)
             subprocess.run([binary], check=True)
+
+    def test_only_the_power_tile_can_differ_from_home(self):
+        page = bytearray(480*854*3)
+        for row in range(480, 624):
+            start = (480*row+126)*3
+            page[start:start+114*3] = b'x'*(114*3)
+        with patch.object(power_replay, 'POWER_TILE', sha(b'x'*(114*144*3))), \
+                patch.object(retail_ui, 'check_calendar') as date, \
+                patch.object(power_replay.shell, 'check_render') as render:
+            power_replay.check_launcher(page, 'clock', first=True)
+            date.assert_called_once_with(page, 'clock', first=True)
+            render.assert_called_once_with('home', bytes(len(page)))
+            page[(480*624+126)*3] = 1
+            power_replay.check_launcher(page, 'clock', first=False)
+            self.assertEqual(sum(render.call_args.args[1]), 1)
+            page[(480*623+239)*3] = 1
+            with self.assertRaises(ValueError):
+                power_replay.check_launcher(page, 'clock', first=False)
 
     def test_ui_build_pairs(self):
         info = dict(bytes=20, sha256='b'*64, seconds=150, wifi=False, retail_ui=True, mcompositor=True,

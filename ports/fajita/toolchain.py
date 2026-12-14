@@ -136,11 +136,6 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None):
             compile_one('usr/bin/fajita-power', *arm32, obj,
                         *libraries('lib/libQtGui.so.4', 'lib/libQtCore.so.4', 'lib/libstdc++.so.6',
                                    'lib/libgcc_s.so.1', 'lib/libc.so.6'))
-        obj = qt_object(touch_sysroot, 'events', '-fno-pie', '-fno-use-cxa-atexit',
-                        '-isystem', inc/'meegotouch', *language)
-        compile_one('bin/events', *arm32, obj,
-                    *libraries('lib/libmeegotouchcore.so.0', 'lib/libQtDBus.so.4', 'lib/libQtGui.so.4',
-                               'lib/libQtCore.so.4', 'lib/libstdc++.so.6', 'lib/libgcc_s.so.1', 'lib/libc.so.6'))
         compile_one('bin/screen-service', *arm32, '--sysroot='+str(touch_sysroot.resolve()),
                     '-isystem', inc/'dbus-1.0', '-isystem', inc/'gconf/2', '-isystem', inc/'glib-2.0',
                     *flags, SRC/'screen-service.c',
@@ -162,10 +157,11 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None):
                                                   '-DWITH_WEB=1', '-DWITH_USB_NET=1', '-DWITH_MODEM_POWER=1',
                                                   '-DWITH_WIFI_SCAN=1', '-DWITH_WLAN_DRIVER=1', '-DWITH_WIFI_JOIN=1',
                                                   '-DWITH_HOST_POWER=1', '-DWITH_WLFW_CHECK=1')]
-        obj = qt_object(touch_sysroot, 'settings', '-fno-pie', '-fno-use-cxa-atexit', *opts)
-        compile_one('usr/bin/fajita-settings', *arm32, obj,
-                    *libraries('lib/libQtGui.so.4', 'lib/libQtCore.so.4', 'lib/libstdc++.so.6',
-                               'lib/libgcc_s.so.1', 'lib/libc.so.6'))
+        if '-DWITH_RETAIL_UI=1' not in flags:
+            obj = qt_object(touch_sysroot, 'settings', '-fno-pie', '-fno-use-cxa-atexit', *opts)
+            compile_one('usr/bin/fajita-settings', *arm32, obj,
+                        *libraries('lib/libQtGui.so.4', 'lib/libQtCore.so.4', 'lib/libstdc++.so.6',
+                                   'lib/libgcc_s.so.1', 'lib/libc.so.6'))
         pulse = ['-isystem', scratch/'pulse'/'usr'/'include']
         compile_one('bin/alert', *arm32, '--sysroot='+str(touch_sysroot.resolve()), *pulse,
                     SRC/'alert.c', *libraries('lib/libpulse-simple.so.0', 'lib/libc.so.6'))

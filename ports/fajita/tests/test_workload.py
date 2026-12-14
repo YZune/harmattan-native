@@ -92,9 +92,9 @@ class Workload(unittest.TestCase):
         for broken in ('', data+data, data.replace('unlocked end', 'early end'),
                        data.replace('label=next', 'label=picture'),
                        data.replace('12000000 ', '9000000 ', 1),
-                       data.replace('contacts first', 'contacts begin'),
+                       data.replace('book_intro first', 'book_intro begin'),
                        data.replace('WORKLOAD next end', 'UI_TEST image=0 label=next front=home\nWORKLOAD next end'),
-                       re.sub('WORKLOAD contacts first .*\n', '', data),
+                       re.sub('WORKLOAD book_intro first .*\n', '', data),
                        data.replace('30', 'broken', 1)):
             with self.assertRaises(ValueError):
                 workload.checked(self.meta, broken, 2000)

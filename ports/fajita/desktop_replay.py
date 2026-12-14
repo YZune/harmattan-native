@@ -7,29 +7,33 @@ import retail_pixels as pixels
 import retail_ui as ui
 
 SHOTS = ('home lock unlocked menu louder silent ring quiet key_down key_up closed '
-         'contacts form name saved contact_home contact_resume contact_reopened grid picture next tools favorite gallery_home '
+         'book_intro contacts form name saved contact_home contact_resume contact_reopened faces grid picture next tools favorite gallery_home '
          'guide chapter article scrolled guide_home after_pan switcher switch_to_contacts after_switch '
-         'events again controls tones back_to_controls controls_home locked_again').split()
+         'events again phone messages locked_again').split()
 ROLES = dict.fromkeys(SHOTS, 'home')
-ROLES.update(dict.fromkeys(('contacts', 'form', 'name', 'saved', 'contact_resume',
+ROLES.update(dict.fromkeys(('book_intro', 'contacts', 'form', 'name', 'saved', 'contact_resume',
                             'contact_reopened', 'switch_to_contacts'), 'contacts'))
-ROLES.update(dict.fromkeys(('grid', 'picture', 'next', 'tools', 'favorite'), 'gallery'))
+ROLES.update(dict.fromkeys(('faces', 'grid', 'picture', 'next', 'tools', 'favorite'), 'gallery'))
 ROLES.update(dict.fromkeys(('guide', 'chapter', 'article', 'scrolled'), 'userguide'))
-ROLES.update(dict.fromkeys(('controls', 'tones', 'back_to_controls'), 'fajita-settings'))
+ROLES.update(phone='call-history', messages='messaging-ui')
 CLIENTS = ui.SYSTEM_CLIENTS | ui.sysuid.MENU_CLIENTS | {
     'Store': (desktop.STORE, 'libtracker-data.so'),
     'BookInput': (desktop.CONTACTS, 'libminputcontext.so'),
     'AddressBook': (desktop.CONTACTS, 'libqtcontacts_tracker.so'),
     'Gallery': (desktop.GALLERY, 'libgallerycore.so'),
     'Guide': (desktop.GUIDE, 'libQtWebKit.so'),
+    'Phone': ('usr/bin/call-history', 'libdialerui0.so'),
+    'Messages': ('usr/bin/messaging-ui', 'libmessagingwidgets0.so'),
 }
 
 # Stable PR1.3 regions in logical coordinates. Keep time, blinking caret,
 # status indicators and scroll position outside the exact comparisons.
 REGIONS = {
-    'home': ((0, 36, 480, 502), 'b08e8fba9c9e2b0aa53f8ca0ebb9fd2e5ccb2da532d10748703b4ca87e7b06d1'),
-    'controls': ((0, 84, 480, 854), '6f28569d2d7bb18e02ef6936d45565fec2c0f2c4000168d3dd1e951b6b7bcf21'),
-    'tones': ((0, 84, 480, 854), '6ff9738b1509d9ea7baa32b9b140d71ef588399f7349715030af8387dff8f995'),
+    'home': ((0, 36, 480, 854), 'c8464ec59f3d3b5f65c6a678e0f37fe53f0dced1d9a8b798dabf1f8af8043fa1'),
+    'book_intro': ((0, 36, 480, 854), '4103987c172c9922b6df9ef1451c401f56a2573ec3f9b2b2a56c7bc9e4ed86a7'),
+    'phone': ((0, 36, 480, 854), '6e0b2ea7943cf41b12025619eb4d33c264bc3154e4fd5af5a9c82b4d82c764e7'),
+    'messages': ((0, 36, 480, 854), 'ae67a68e9a65be99365119ccc9ce9cfbf29ddcf7be081b6cc7a83ce4cfad209a'),
+    'faces': ((0, 36, 480, 854), '6ec7da6602bf4c6be03ec717aee4f2d2ef799fb9981b1f304f585502261c8d88'),
     'contacts': ((0, 36, 459, 165), 'cddc9b8c52a53a1cf4d61dd04f79ec3207c2612faa2b14c7a7784e404294fcf5'),
     'form': ((0, 36, 460, 204), 'f1c823f3f96e39d6328639a7a3e7da49107427274944330c9c59687e6d0b96f2'),
     'name': ((12, 216, 112, 257), '2280c29a13a36df68c94482cac8908829a2525a3a462fa717aa0fe71a04b37d5'),
@@ -61,7 +65,7 @@ SLIDERS = {
     'muted': '5c2fb5279e25584ed6bd1110c3eaba60c61355b0ce08576f168109b308001fc2',
 }
 CONNECTIONS = 'e8c1e66f4ef92c6f283f8e3f90245ea661fff7e60186daa6338f74bb0753239d'
-SHADED_HOME = '4c00c1f00617754c0a639f3e2ef205434dfed720b28c9c6d733fb820548e1f8b'
+SHADED_HOME = '0d02e80a7ea8b889acd8a4dd9f90a1debbd22214cd368d1f4d1f8b6d7097fa37'
 RINGER = {
     'key_down': '1406fdeec9681b192343f16c60cbd1c5a824a7b5f579804760880ff75ed55e7d',
     'key_up': '9252f3a8cb3087140850bdf92f33080388ad4801f7b847c599df84a3d114c7e5',
@@ -87,8 +91,6 @@ def check_ringer(label, rgb, home):
 # full-size photos must still match the portrait references exactly.
 COMPOSITED = {
     'desktop_switcher': 'b475de066f634021ffbf484ec64031bcc309258ea34ba367a1bf029e205f36da',
-    'event1': '29c2da01b718b4fea3a7751a5bb57351d39610fa2f03afd7d08dfd9654f38aa5',
-    'event2': '4456387b14c9ccde66f27837292381e9fb30fd445345f40498af7703a88d217e',
 }
 
 
@@ -118,8 +120,6 @@ def check_render(label, rgb):
         ui.check_render(label, rgb)
     elif label in COMPOSITED_KEYS:
         require(sha(rgb[536*1440:]) == COMPOSITED_KEYS[label], 'wrong keyboard or stale keycap '+label)
-    elif label == 'back_to_controls':
-        check_region('controls', rgb)
     elif label in ('lock', 'locked_again'):
         ui.check_render('lock', rgb)
     elif label in MENU:
@@ -140,10 +140,9 @@ def check_render(label, rgb):
             require(sha(crop(rgb, 22, 454, 210, 476)) == preview,
                     'wrong lower-row Contacts preview')
     elif label == 'events':
-        first, second = COMPOSITED['event1'], COMPOSITED['event2']
+        # The factory-empty feed contains only Home's day and date.
         require(ui.bright_pixels(rgb, 0, 47, 250, 65) >= 400 and
-                sha(crop(rgb, 0, 228, 464, 334)) == first and sha(crop(rgb, 0, 363, 464, 463)) == second,
-                'missing session or gallery event')
+                not any(rgb[175*1440:]), 'missing date or unexpected Events content')
     elif label == 'scrolled':
         require(ui.bright_pixels(rgb, 15, 80, 431, 660) > 160000 and
                 rgb.count(bytes.fromhex('0047ba')) > 250, 'missing user guide illustration')
@@ -152,7 +151,7 @@ def check_render(label, rgb):
 def check_desktop(text):
     locks = ui.check_locks(text)
     require(locks == dict(opened=2, unlocked=1) and re.findall(r'^LOCK cause=(.*)$', text, re.M) ==
-            ['initial delay=60', 'key delay=60'] and
+            ['initial delay=30', 'key delay=30'] and
             re.findall(r'^STANDBY request=(.*)$', text, re.M) == ['1 cause=idle'],
             'wrong desktop lock sequence')
     return locks
@@ -194,11 +193,11 @@ def check_session(session, text):
     locks = check_desktop(text)
     clients = ui.client_owners(text, CLIENTS)
     images = ui.replay_images(text, shots=SHOTS, roles=ROLES, locked_shots=('lock', 'locked_again'),
-                              swipes=7, cancelled=0)
+                              swipes=8, cancelled=0)
     require(re.findall(r'^MAIN_VOLUME (.*)$', text, re.M) == ['read=1', 'set=3', 'set=1'],
             'unconfirmed volume changes')
     launcher = ('home', 'unlocked', 'closed', 'contact_home',
-                'gallery_home', 'guide_home', 'after_pan', 'again', 'controls_home')
+                'gallery_home', 'guide_home', 'after_pan', 'again')
     windows, bodies, home = {}, {}, None
     for label, window, _, rgb in ui.verified_frames(session, images):
         role = ROLES[label]
@@ -211,7 +210,7 @@ def check_session(session, text):
         elif label in RINGER:
             check_ringer(label, rgb, home)
         bodies[label] = ui.body_digest(label, rgb, text, launcher)
-    require(len(set(windows.values())) == 5 and all(bodies[k] == bodies['home'] for k in launcher),
+    require(len(set(windows.values())) == 6 and all(bodies[k] == bodies['home'] for k in launcher),
         'failed to restore Home')
     require(bodies['saved'] == bodies['contact_resume'] == bodies['contact_reopened'] == bodies['switch_to_contacts']
             and bodies['article'] != bodies['scrolled'], 'lost contact or failed to scroll article')

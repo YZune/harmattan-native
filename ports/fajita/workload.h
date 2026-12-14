@@ -88,15 +88,15 @@ static void workload_action(const struct test_step *op) {
     static const struct { int when; const char *shot; } selected[] = {
         {5100, "unlocked"},
 #ifdef DESKTOP_CHECK
-        {24500, "contacts"}, {43600, "contact_resume"}, {53400, "grid"},
+        {24500, "book_intro"}, {43600, "contact_resume"}, {53400, "faces"},
         {59000, "picture"}, {62100, "next"}, {71600, "guide"},
         {83300, "scrolled"}, {91700, "after_pan"}, {98000, "switcher"},
         {101200, "switch_to_contacts"},
 #else
         {8100, "early"}, {13400, "zero"}, {23300, "clock"}, {30200, "notes"},
-        {54700, "candidates"}, {65500, "calendar"}, {76200, "fast_resume"},
-        {80100, "switcher"}, {85400, "from_event"}, {107200, "music"},
-        {115100, "playing"}, {122700, "paused"}, {125100, "resumed"},
+        {54700, "candidates"}, {65500, "calendar_intro"}, {76200, "fast_resume"},
+        {80100, "switcher"}, {90700, "web"}, {96700, "camera"}, {111000, "music"},
+        {118900, "playing"}, {126500, "paused"}, {128900, "resumed"},
 #endif
     };
     for (unsigned i = 0; i < sizeof selected / sizeof selected[0]; ++i)

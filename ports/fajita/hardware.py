@@ -67,12 +67,9 @@ def modem_duration(mode, seconds):
             (seconds == MODEM_SECONDS.get(mode) or (mode == 'host-wlfw' and seconds == WLFW_SOAK_SECONDS)))
 
 
-def launcher(chinese, *, retail=False, desktop=False):
-    title = ('6T 控制' if chinese else '6T Controls') if retail else ('6T 设置' if chinese else '6T Settings')
-    icon = 'icon-l-sdk-connection' if retail else 'icon-l-settings'
-    if desktop:
-        icon = 'icon-l-widget-gallery'
-    return (f'[Desktop Entry]\nType=Application\nName={title}\nIcon={icon}\n'
+def launcher(chinese):
+    title = '6T 设置' if chinese else '6T Settings'
+    return (f'[Desktop Entry]\nType=Application\nName={title}\nIcon=icon-l-settings\n'
             'Exec=/usr/bin/fajita-settings\nOnlyShowIn=X-MeeGo;\n').encode()
 
 
@@ -648,6 +645,17 @@ def verify(tree, folder, info, pins, *, standalone=False):
     return late
 
 
+def control_reply(text, *, desktop):
+    """Require the reply from the one control client compiled into this image."""
+    panel = re.findall(r'^PANEL controls=(.*)$', text, re.M)
+    settings = re.findall(r'^EXIT settings-check=(.*)$', text, re.M)
+    if desktop:
+        require(panel == ['ready'] and not settings, 'missing desktop driver reply or unexpected diagnostics')
+        return dict(panel_controls=True)
+    require(not panel, 'unexpected desktop reply in diagnostics')
+    return dict(settings_check=settings == ['0'])
+
+
 def observations(text, info, updates, *, expired_scan=False):
     """Return separate evidence levels. A successful write cannot tell us what a person heard."""
     header = f'HARDWARE session={info["seconds"]} wifi={int(info["wifi"])}'
@@ -691,7 +699,6 @@ def observations(text, info, updates, *, expired_scan=False):
     result = dict(turnip_frames=frames, dispatch_ms=elapsed, cpu_fallback=bool(fallback),
                   xdamage=damage == ['1'], x_reads=int(reads[0][0]), x_skipped=int(reads[0][1]),
                   controls='\nCONTROLS ready=1\n' in text,
-                  settings_check=re.findall(r'^EXIT settings-check=(.+)$', text, re.M) == ['0'],
                   decoder_check=re.findall(r'^EXIT music-check=(.+)$', text, re.M) == ['0'],
                   adsp_running=re.findall(r'^DSP running=.*$', text, re.M)[-1:] ==
                                ['DSP running=1 card=1 control=1 pd=1 tftp=1'],
@@ -711,6 +718,7 @@ def observations(text, info, updates, *, expired_scan=False):
                   driver_errors=bool(re.search(r'^GPU display_error=|^WIFI supplicant=0$|'
                                                r'^DRIVER .*?(?:crashes|fatal|load_errors|errno|reset|auth|timeouts)=[1-9]',
                                                text, re.M)))
+    result.update(control_reply(text, desktop=info.get('desktop', False)))
     timings = frame_time.observations(text, updates, frames, required=info.get('desktop', False))
     if timings:
         result['presentation'] = timings
@@ -1110,7 +1118,8 @@ def check_radio_start(text, *, ipa=False):
 
 def require_desktop(result):
     require(result['turnip_frames'] and not result['cpu_fallback'], 'no confirmed Adreno frames')
-    require(result['controls'] and result['settings_check'], 'settings self-test failed')
+    require(result['controls'] and (result.get('panel_controls') or result.get('settings_check')),
+            'missing panel controls or failed settings self-test')
     require(not result['driver_errors'], 'driver failures in boot report')
     require(result['adsp_running'] and result['pcm_drained'] and result['amplifier_ready'],
             'unconfirmed amplifier or playback drain')

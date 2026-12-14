@@ -3,7 +3,8 @@ import re
 from image import require, sha
 
 APPS = tuple('usr/bin/'+name for name in ('calc', 'notes', 'clock', 'organiser', 'duicontrolpanel.launch',
-                                         'contacts', 'gallery', 'music-suite', 'userguide'))
+                                         'contacts', 'gallery', 'music-suite', 'userguide',
+                                         'call-history', 'messaging-ui', 'camera-ui', 'grob'))
 
 THEME = 'usr/bin/mthemedaemon'
 DAEMON = 'usr/bin/applauncherd.bin'
@@ -20,6 +21,16 @@ RUNTIME = {
 
 SPLASH = 'usr/share/themes/blanco/meegotouch/images/splash/meegotouch-'
 ENTRIES = {
+    'usr/share/applications/browser.desktop': '9a156983db860dbf940506ca826737674a8818b2a9aaf81efdd61854e9352d8c',
+    'usr/share/applications/call-history.desktop': 'b3047c5990b8da21a44c1ed6a0089b3a7fdc18ba687bbe49575447b930477fe3',
+    'usr/share/applications/camera-ui.desktop': 'dee8fdcd4f58bdeab3fcc2245ce02d42c3288de56f5b53e339a0da9ac80a550e',
+    'usr/share/applications/messaging-ui.desktop': '33097aad671990336329f6a87cfd235475e69597c4bbcb4625ce8f08889f0c9b',
+    'usr/share/dbus-1/services/com.nokia.browser.service': 'cf9fadde55be6fc5cf712c1c7a39a08467f7e69837b6ad86d6d82a6df1794ec5',
+    'usr/share/dbus-1/services/com.nokia.maemo.CameraService.service': '927420ec3d133bc8dfc3830cd92a282c55e50501f733f3486ffc80ffe6901177',
+    'usr/share/dbus-1/services/com.nokia.messaging-ui.service': 'a4dc09798641a5a6c5285771e6cc4981ef0ebf985d5cde45c93696d2e1dfca25',
+    'usr/share/dbus-1/services/com.nokia.telephony.callhistory.service': 'b150564f38d56e60491dc571258ff6b1cbe6caefbbd6fd20098cb2e020a95d14',
+    'usr/bin/calendar_update_icon.sh': 'd065831051e41b7d4ce11c434fb64218650a8363871e5bc61ea64ab3204da705',
+    'etc/xdg/meegotouchhome-nokia/launcherbuttons.data': 'c1bc251d93d427bb637109397212440a6bdee7374e4954482ed615299c39938c',
     SPLASH + 'calculator-splash.jpg': 'f977f66bc603d43f3e361b9ab58b0001e45dab4bebd1f74b1294b0bcab04cacb',
     SPLASH + 'clock-splash.jpg': 'd98d00f58f6f39aaeaab42a98f9108eb2ebab72727cc29041dd2de7eaf3aa81d',
     SPLASH + 'gallery-open-splash.jpg': 'f977f66bc603d43f3e361b9ab58b0001e45dab4bebd1f74b1294b0bcab04cacb',
@@ -58,6 +69,7 @@ ENTRIES = {
 def select(retail):
     for name in RUNTIME:
         retail.include('/'+name, executable=not name.endswith('.conf'))
+    retail.include('/usr/bin/calendar_update_icon.sh')
     for name in ENTRIES:
         if name.endswith('.service') and name not in retail.index:
             retail.include('/'+name)

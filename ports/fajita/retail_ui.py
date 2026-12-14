@@ -245,15 +245,15 @@ def verify(tree, meta):
             'unexpected control panel applet')
 
 
-def check_desktop_services(text):
+def check_desktop_services(text, *, fixtures):
     """Use post-run service reports for interactive sessions and all UI replays."""
     require(re.findall(r'^POLICY (.*)$', text, re.M) == ['input=1 manager=1 context=1'] and
             not re.search(r'^EXIT (?:qmkeyd2|pcfd|ohmd)=', text, re.M), 'incomplete original key or policy service')
     require(not re.search(r'^(?:GPU volume_frames|CONTROLS volume_(?:steps|keys))=', text, re.M),
             'extra key handler or volume overlay')
     jobs = re.findall(r'^EXIT (gallery-index|events)=(.*)$', text, re.M)
-    require(jobs == [('gallery-index', '0'), ('events', '0')],
-            'missing or failed media index or local Events')
+    require(jobs == ([('gallery-index', '0')] if fixtures else []),
+            'unexpected desktop content or failed replay index')
     # The renderer can exit normally on closing Music. The original D-Bus
     # service activates it again when the player is reopened.
     require(not re.search(r'^EXIT (?:tracker-store|media-service)=(?!0$)', text, re.M),
@@ -422,7 +422,7 @@ TITLES = {
 }
 BANDS = {
     'lock': (240, 780, '3b09dfd230e36e3ccc39e551d082792ef271abf096d4cc821ccce4561c96c581'),
-    'display': (96, 177, 'c4500fdc2b3b5307622ac4ae6d13f44af174dbfc5bcf724746f52b325d1c8087'),
+    'display': (96, 177, '999a3db5cc98d24a56c754ebc009c8572e76d321ee58e51b0a0a8a156d4d5c6b'),
     'short_timeout': (96, 177, '7ec44756fbc28be92ce99ef67bd1bd102549922a5cb738d19b961000d22459a5'),
     'timeout': (249, 306, 'a4d35c9996f49ccbe702ed45708a5c8c5ae0bebf57628cd4a8087eda58a6d302'),
     'clock': (270, 340, '7c6617eae8c2632139e0a940954a83856bf143a0c67ceee557d5faa9c5e63335'),
@@ -487,8 +487,8 @@ CALENDAR_DATES = (
 
 def without_calendar(rgb):
     blank = bytearray(rgb)
-    for row in range(60, 140):
-        start = (row*480 + 143)*3
+    for row in range(208, 288):
+        start = (row*480 + 29)*3
         blank[start:start+240] = bytes(240)
     return bytes(blank)
 
@@ -499,7 +499,7 @@ def check_calendar(rgb, text, *, first=True):
     local = int(samples[0]) + 8*3600
     # Allow a Shanghai midnight during startup or the 150 s replay.
     days = {time.gmtime(local + seconds).tm_mday for seconds in (0, 60 if first else 210)}
-    icon = b''.join(rgb[row*1440+143*3:row*1440+223*3] for row in range(60, 140))
+    icon = b''.join(rgb[row*1440+29*3:row*1440+109*3] for row in range(208, 288))
     require(sha(icon) in {CALENDAR_DATES[day-1] for day in days}, 'wrong Calendar icon or day')
 
 
@@ -510,8 +510,9 @@ def body_digest(label, rgb, text, launcher_shots):
     return sha(rgb[36*1440:])
 
 
-# The title above can already match while the options are still moving.
-TIMEOUT_DIALOG = '66413162ea80a21275701319092c67d3883f929f5c9d910db168b42fe34b856b'
+# The PR1.3 GConf default selects the second row (30 s). The title
+# alone can already match while the options are still moving.
+TIMEOUT_DIALOG = '28b44d614f11f1ac2153fec5b9dcb125a6df252dfadf7e3fb5dd4e015f7277b7'
 
 
 def check_render(label, rgb):
@@ -558,7 +559,8 @@ LOCK_SHOTS = ('lock', 'cancel', 'over_dcp', 'standby', 'single', 'woken', 'last_
 CLASSES = {'home': 'meegotouchhome/Meegotouchhome',
            'calc': 'calc/Calc', 'notes': 'notes/Notes', 'clock': 'clock/Clock',
            'organiser': 'organiser/Organiser',
-           'fajita-settings': 'fajita-settings/Fajita-settings',
+           'call-history': 'call-history/Call-history', 'messaging-ui': 'messaging-ui/Messaging-ui',
+           'camera-ui': 'camera-ui/Camera-ui', 'grob': 'browser/Grob',
            'fajita-power': 'fajita-power/Fajita-power',
            'duicontrolpanel.launch': 'duicontrolpanel.launch/Duicontrolpanel.launch',
            'contacts': 'contacts/Contacts', 'gallery': 'gallery/Gallery', 'userguide': 'userguide/Userguide',
@@ -653,7 +655,7 @@ def check_session(session, text):
     locks = check_locks(text)
     require(locks == dict(opened=3, unlocked=3), 'incomplete lock replay')
     require(re.findall(r'^LOCK cause=(.*)$', text, re.M) ==
-            ['initial delay=60', 'idle delay=15', 'key delay=15'], 'wrong lock controls')
+            ['initial delay=30', 'idle delay=15', 'key delay=15'], 'wrong lock controls')
     require(re.findall(r'^STANDBY request=(.*)$', text, re.M) ==
             ['1 cause=idle', '0 cause=double'], 'wrong standby controls')
     clients = check_clients(text)

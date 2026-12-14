@@ -29,6 +29,11 @@ static void check_volume_peer(void) {
 int main(void) {
     check_volume_peer();
     assert(launch_target("/usr/bin/calc") == CALC);
+    assert(launch_target("/usr/bin/call-history") == PHONE);
+    assert(launch_target("/usr/bin/camera-ui") == CAMERA);
+    assert(launch_target("/usr/bin/grob") == BROWSER);
+    assert(launch_target("/usr/bin/messaging-ui") == MESSAGING);
+    assert(!launch_target("/usr/bin/QtWebProcess"));
     assert(launch_target("/usr/bin/duicontrolpanel.launch") == SETTINGS);
     assert(!launch_target(NULL) && !launch_target("/usr/bin/calc --help"));
     assert(!launch_target("/usr/bin/../bin/calc") && !launch_target("/usr/bin/fajita-settings"));

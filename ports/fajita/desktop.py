@@ -18,14 +18,20 @@ INDICATOR = 'usr/share/meegotouch/applicationextensions/statusindicatormenu-volu
 PLAYBACK = 'usr/lib/libfajita-playlist.so'
 CALENDAR = 'usr/share/applications/calendar.desktop'
 DAILY = 'home/user/.local/share/calendar.desktop'
+# The board is checked against the device tree before starting any client.
+# libsysinfo reads this public field from sysinfod's unprivileged cache.
+MODEL = 'var/cache/sysinfod/values'
+MODEL_VALUE = b'/component/product-name=OnePlus 6T\n'
 SHORTCUTS = {
     f'etc/xdg/meegotouchhome-nokia/applications/quicklaunchbar{i}.desktop':
         '/usr/share/applications/'+name+'.desktop'
-    for i, name in enumerate(('contacts', 'gallery', 'calc', 'notes'))
+    for i, name in enumerate(('call-history', 'messaging-ui', 'camera-ui', 'browser'))
 }
 HOME_STYLE = 'usr/share/themes/base/meegotouch/libmeegotouchhome/style/'
-HOME_HEADING = '65377b52726eaa5a3d3299d0145844133d1699865391b142d75c061f08ea24f5'
-APPS = {'contacts': 'com.nokia.contacts', 'gallery': 'com.nokia.Gallery',
+HOME_HEADING = '65b552330307c96554ef785429b387dbb374d72e309e8a6fab2be5ace215643c'
+APPS = {'call-history': 'com.nokia.telephony.callhistory', 'messaging-ui': 'com.nokia.messaging-ui',
+        'camera-ui': 'com.nokia.maemo.CameraService', 'browser': 'com.nokia.browser',
+        'contacts': 'com.nokia.contacts', 'gallery': 'com.nokia.Gallery',
         'userguide': 'com.nokia.userguide', 'music-suite': 'com.nokia.music-suite'}
 PLAYLIST_STEM = 'mafw'+'0'*11+'40008000'+'0'*16
 PLAYLISTS = tuple('com.nokia.mafw.playlist.'+PLAYLIST_STEM+format(n, 'x')
@@ -38,7 +44,7 @@ SERVICES = (*APPS.values(), 'com.nokia.maemo.meegotouch.Contacts',
             'com.nokia.mafw.renderer.MafwGstRendererPlugin.mafw_gst_renderer',
             'com.nokia.mafw.renderer.MafwGstRendererPlugin.mafw_gst_internal_video_renderer',
             *PLAYLISTS)
-# Match the numbered files used by 6T Controls.
+# Only the seeded gallery and music replays use a media catalogue.
 # Durations are rounded to whole seconds. Dates are factory file mtimes.
 TRACKS = (
     ('Nokia tune', 18, '2011-05-03T07:23:05Z'),
@@ -49,7 +55,8 @@ TRACKS = (
 )
 _inputs = json.loads(Path(__file__).with_name('inputs.json').read_bytes())
 MUSIC_FILES = _inputs['music_pack']
-LATE = _inputs['desktop_pack'] | MUSIC_FILES
+QUICK_FILES = _inputs['quick_launch_pack']
+LATE = _inputs['desktop_pack'] | MUSIC_FILES | QUICK_FILES
 PINS = {
     CONTACTS: 'b68b6686ad4d9b705224170ca8bb0979fe111497b4cb32c7d0840f1c27c4fc6f',
     GALLERY: 'c7ae6fe9613affd78408497990e55a7e42cb2bc07be081ef833fd08bce550135',
@@ -75,6 +82,20 @@ def songs():
 
 
 def select(retail, chinese):
+    for link, target in SHORTCUTS.items():
+        require(retail.resolve('/'+link)[0] == target, 'unexpected quick launch target '+link)
+    for name in QUICK_FILES:
+        if name.startswith(('usr/bin/', 'usr/lib/')):
+            retail.include('/'+name, executable=True)
+    for module in ('gestures', 'shaders'):
+        retail.include('/usr/lib/qt4/imports/Qt/labs/'+module+'/qmldir')
+    for prefix in ('', 'schemas/'):
+        root = '/etc/gconf/gconf.xml.defaults/'+prefix+'apps/'
+        for app in ('grob', 'camera-ui', 'call-history'):
+            retail.subtree(root+app)
+    retail.include('/usr/share/libqcamera/libqcamera.gep')
+    retail.include('/etc/camera-ui-settings.ini')
+    retail.subtree('/usr/share/grob')
     for name in MUSIC_FILES:
         if name.startswith(('usr/bin/', 'usr/lib/')):
             retail.include('/'+name, executable=True)
@@ -100,29 +121,32 @@ def select(retail, chinese):
     retail.subtree(contents+'/images', lambda n: n.endswith(('.jpg', '.png')) and '.mp4.' not in n)
     for theme in ('base', 'blanco'):
         retail.subtree('/usr/share/themes/'+theme+'/meegotouch',
-                       lambda n: n in APPS or n in ('libcontactswidgets', 'libgallerycore', 'libmediasuite'))
+                       lambda n: n in APPS or n in ('libcontactswidgets', 'libgallerycore', 'libmediasuite',
+                                                     'grob', 'libdialerui0', 'libmessagingwidgets0'))
     base = '/usr/share/themes/blanco/meegotouch/'
-    retail.include(base+'icons/icon-l-widget-gallery.png')
+    for name in ('icon-s-voicemail', 'icon-l-content-voicemail', 'icon-s-facebook-card-chat'):
+        retail.include(base+'icons/'+name+'.png')
     retail.include(base+'images/video/meegotouch-video-background.png')
-    retail.subtree(base+'images', lambda n: n in APPS or n == 'music')
+    retail.subtree(base+'images', lambda n: n in APPS or n in ('music', 'callui', 'empty-state-background'))
     retail.subtree(base+'images/splash',
                    lambda n: n.startswith(('meegotouch-gallery-', 'meegotouch-user-guide-', 'meegotouch-music-')))
     retail.subtree(base+'icons', lambda n: re.match(
         r'icon-[lsm]-(contact|gallery|photo|image|user-guide|favorite|favourite|volume|alarm|'
+        r'telephony|browser|grob|conversation|messaging|camera|content-call|content-chat|'
         r'music|media|play|pause|shuffle|repeat|add-|album|artist|song|'
         r'content-avatar|content-photoalbum|telephony-contact|common-video-playback|viewfinder-camera|'
         r'common-search|common-add|common-favorite|call|chat|email|sms|invitation|telephony-add)', n))
     langs = 'en(_US)?|zh' if chinese else 'en(_US)?'
     retail.subtree('/usr/share/l10n/meegotouch',
-                   lambda n: re.fullmatch(rf'(contacts|gallery|volume|status|music)(_({langs}))?\.qm', n))
+                   lambda n: re.fullmatch(rf'(contacts|gallery|volume|status|music|telephony|messaging|camera|grob)(_({langs}))?\.qm', n))
 
 
-def media_index(sources):
+def media_index(sources, *, music=False):
     names = sorted(name for name in sources if name.startswith('usr/share/backgrounds/'))
     require(len(names) == 30, 'incomplete original wallpaper set')
-    rows = songs()
+    rows = songs() if music else []
     # All 30 wallpapers have the same mtime on the locked PR1.3 volume.
-    for name in names:
+    for name in ([] if music else names):
         filename = name.split('/')[-1]
         require(re.fullmatch(r'[A-Za-z0-9_ -]+\.jpg', filename), 'unexpected wallpaper name')
         url = 'file:///home/user/MyDocs/Pictures/'+quote(filename)
@@ -132,7 +156,8 @@ def media_index(sources):
     return ('INSERT {\n'+'\n'.join(rows)+'\n}\n').encode()
 
 
-def install(tree, sources):
+def install(tree, sources, *, fixtures, music):
+    tree.file(MODEL, MODEL_VALUE)
     # Home copies these four XDG defaults into its per-session launcher.
     for link, target in SHORTCUTS.items():
         tree.link(link, target)
@@ -140,7 +165,10 @@ def install(tree, sources):
     # to the factory bytes until make_home overlays the session tmpfs.
     tree.link(DAILY, '/etc/calendar.desktop')
     tree.link(CALENDAR, '/'+DAILY)
-    tree.file('etc/media.rq', media_index(sources))
+    for name in ('date', 'sleep', 'mv'):
+        tree.link('bin/'+name, '/bin/busybox')
+    if fixtures:
+        tree.file('etc/media.rq', media_index(sources, music=music))
 
 
 def check_home_style(tree):
@@ -152,11 +180,16 @@ def check_home_style(tree):
 
 def verify(tree, meta):
     enabled = (meta.get('hardware') or {}).get('desktop', False)
-    for_desktop = (*PINS, INDICATOR, PLAYBACK, 'etc/media.rq', 'bin/events', *SHORTCUTS)
+    for_desktop = (*PINS, INDICATOR, PLAYBACK, MODEL, *SHORTCUTS)
     require(all((name in tree.rows) == enabled for name in for_desktop),
             'unexpected desktop application set')
     if not enabled:
         return
+    fixtures = meta.get('desktop_check') or meta.get('apps_check') or False
+    require(tree.resolve(MODEL) == MODEL_VALUE, 'unexpected system information cache')
+    require(('etc/media.rq' in tree.rows) == fixtures and 'bin/events' not in tree.rows and
+            (not fixtures or tree.resolve('etc/media.rq') == media_index(meta['sources'], music=meta.get('apps_check'))),
+            'unexpected desktop content')
     require(set(PINS) | set(LATE) | {INDICATOR} <= meta['sources'].keys(), 'missing desktop sources')
     require(all(stat.S_ISLNK(tree.rows[link].mode) and tree.rows[link].data == target.encode()
                 and tree.resolve(link) for link, target in SHORTCUTS.items()),
@@ -171,13 +204,13 @@ def verify(tree, meta):
             'incomplete Calendar launcher')
     for name, digest in PINS.items():
         require(sha(tree.resolve(name)) == digest, 'changed original program '+name)
-    for name, pin in MUSIC_FILES.items():
+    for name, pin in (MUSIC_FILES | QUICK_FILES).items():
         origin = meta['sources'][name]
         require(origin['sha256'] == pin['sha256'] and
-                (name.startswith('lib/') or origin['source'] == '/'+name), 'changed music input '+name)
+                (name.startswith('lib/') or origin['source'] == '/'+name), 'changed desktop input '+name)
     for i, (title, _, _) in enumerate(TRACKS, 1):
         require(meta['sources'][f'etc/tone{i}.mp3']['source'] == '/usr/share/sounds/ring-tones/'+title+'.mp3',
-                'track order differs from 6T Controls')
+                'wrong decoder test input')
     init = tree.resolve('init')
     require(b'GST_REGISTRY_FORK' in init and b'/home/user/.cache/registry.arm.bin' in init,
             'missing local GStreamer registry')
@@ -194,14 +227,19 @@ def verify(tree, meta):
         require((shot in bridge) == (module in init) == meta.get(key, False), 'wrong replay entry points')
     require((b'UI_TEST failed=mute' in bridge) == meta.get('apps_check', False),
             'wrong Music replay mode')
-    require(b'/usr/bin/qmafw-dbus-wrapper' in init and b'/run/index-ready' in init and
+    require(b'/usr/bin/qmafw-dbus-wrapper' in init and (b'/run/index-ready' in init) == fixtures and
             b'org.freedesktop.Tracker1.Miner.Files' in service and
             ('/'+PLAYBACK).encode() in adapter and
             PLAYLIST_STEM.encode() in tree.resolve(PLAYBACK) and
             b'_ZN12MafwPlaylist16getNewPlaylistIdEv' in tree.resolve(PLAYBACK), 'missing music integration')
-    require(tree.resolve('etc/media.rq') == media_index(meta['sources']) and
-            b'/bin/events' in init and b'com.nokia.home.EventFeed' in tree.resolve('bin/events') and
-            b'org.harmattan.Fajita.Desktop' in service and b'/usr/bin/tracker-sparql' in init and
+    require(all(tree.resolve('bin/'+command) == tree.resolve('bin/busybox')
+                for command in ('date', 'sleep', 'mv')) and
+            b'/usr/bin/calendar_update_icon.sh' in service and b'icon-l-calendar-' not in service and
+            not any(token in service for token in (b'firstTimeLaunch', b'first_run=', b'faceRecognition',
+                                                    b'org.harmattan.Fajita.Desktop', b'fajita-settings')) and
+            b'/bin/events' not in init and (b'/etc/media.rq' in init) == fixtures and
+            (b'/home/user/MyDocs/Pictures' in init) == bool(meta.get('desktop_check')) and
+            (b'/usr/bin/tracker-sparql' in init) == fixtures and
             b'TrackerReadAccess' in adapter and b'TrackerWriteAccess' in adapter and
             'usr/lib/libfajita-contacts.so' not in tree.rows and
             'home/user/.local/share/contacts.ram' not in tree.rows and
