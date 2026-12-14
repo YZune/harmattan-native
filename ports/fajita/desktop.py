@@ -26,9 +26,6 @@ SHORTCUTS = {
     for i, name in enumerate(('contacts', 'gallery', 'calc', 'notes'))
 }
 HOME_STYLE = 'usr/share/themes/base/meegotouch/libmeegotouchhome/style/'
-# Only the fallback manager needs a shorter icon launch timeout.
-# With Nokia Swipe, Home can use its original style even on a fast raise.
-CUSTOM_STYLE = b'LauncherButtonStyle {\n    launch-timeout: 600;\n}\n'
 HOME_HEADING = '65377b52726eaa5a3d3299d0145844133d1699865391b142d75c061f08ea24f5'
 APPS = {'contacts': 'com.nokia.contacts', 'gallery': 'com.nokia.Gallery',
         'userguide': 'com.nokia.userguide', 'music-suite': 'com.nokia.music-suite'}
@@ -145,7 +142,7 @@ def media_index(sources):
     return ('INSERT {\n'+'\n'.join(rows)+'\n}\n').encode()
 
 
-def install(tree, sources, *, native=False):
+def install(tree, sources):
     for name, service in APPS.items():
         original = tree.resolve('etc/'+name+'.desktop')
         tree.file('usr/share/applications/'+name+'.desktop', launcher(original, service))
@@ -156,17 +153,14 @@ def install(tree, sources, *, native=False):
     # to the factory bytes until make_home overlays the session tmpfs.
     tree.link(DAILY, '/etc/calendar.desktop')
     tree.link(CALENDAR, '/'+DAILY)
-    if not native:
-        tree.file(HOME_STYLE+'custom.css', CUSTOM_STYLE)
     tree.file('etc/media.rq', media_index(sources))
 
 
-def check_home_style(tree, native):
+def check_home_style(tree):
     custom = HOME_STYLE+'custom.css'
     require(b'@import "custom.css";' in tree.resolve(HOME_STYLE+'libmeegotouchhome.css') and
             b'launch-timeout: 5000;' in tree.resolve(HOME_STYLE+'libmeegotouchhome-default.css') and
-            (custom not in tree.rows if native else
-             tree.resolve(custom) == CUSTOM_STYLE), 'wrong Home launch timeout')
+            custom not in tree.rows, 'wrong Home launch timeout')
 
 
 def verify(tree, meta):
@@ -180,7 +174,7 @@ def verify(tree, meta):
     require(all(stat.S_ISLNK(tree.rows[link].mode) and tree.rows[link].data == target.encode()
                 and tree.resolve(link) for link, target in SHORTCUTS.items()),
             'wrong Home quick launch entries')
-    check_home_style(tree, meta['hardware'].get('mcompositor', False))
+    check_home_style(tree)
     icons = 'usr/share/themes/blanco/meegotouch/icons/icon-l-calendar-'
     require(meta['sources']['etc/calendar.desktop']['source'] == '/'+CALENDAR and
             all(stat.S_ISLNK(tree.rows[name].mode) and tree.rows[name].data == ('/'+target).encode()

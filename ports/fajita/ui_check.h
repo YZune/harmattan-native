@@ -1,23 +1,15 @@
 /* Dedicated offline check. Never accept remote commands or real contacts. */
-/* After the final fb readback, exercise both slots with different scenes.
- * Never change volume, touch the screen or count these as presented frames. */
-static int check_composition(void) {
-    const struct scene samples[FRAME_SLOTS] = {
-        {.level = 0, .opacity = 255},
-        {.level = 3, .opacity = 117, .pair = UINT32_MAX, .dx = -103, .dy = 47}
-    };
-    for (int i = 0; i < SURFACE_BYTES; ++i)
-        previous[SURFACE_BYTES+i] = previous[i] ^ 0x5a;
+/* Validate both scanout slots against an independent CPU scale of the
+ * actual last desktop frame. These dispatches never reach a display page. */
+static int check_scaling(void) {
+    scale_reference();
     for (int i = 0; i < FRAME_SLOTS; ++i)
-        if (!gpu_submit(&slots[i], previous, (struct rows){0, H}, samples[i]))
+        if (!gpu_submit(&slots[i], previous, (struct rows){0, H}))
             return 0;
-    for (int i = 0; i < FRAME_SLOTS; ++i) {
-        view = samples[i];
-        scale_reference();
+    for (int i = 0; i < FRAME_SLOTS; ++i)
         if (gpu_finish(&slots[i]) != VK_SUCCESS || !same_pixels(frame, slots[i].output.data, stride * H))
             return 0;
-    }
-    printf("GPU offscreen=2 translate=1 blend=1 compare=exact\n");
+    printf("GPU offscreen=2 scale=1 compare=exact\n");
     return 1;
 }
 
@@ -91,7 +83,7 @@ struct test_step {
     const char *label;
     int x, y, dx, dy;
 };
-#if defined(WITH_MCOMPOSITOR) && !defined(MOTION_CHECK) && !defined(APPS_CHECK) && !defined(DESKTOP_CHECK)
+#if !defined(POWER_CHECK) && !defined(MOTION_CHECK) && !defined(APPS_CHECK) && !defined(DESKTOP_CHECK)
 #define SOUND_CHECK
 #include "sound_probe.h"
 static struct sound_probe slider;
@@ -173,7 +165,7 @@ static const struct test_step steps[] = {
  * only, leaving gesture spans, app startup and the 15 s standby intact. */
 static int replay_time(unsigned step) {
     int at = steps[step].when;
-#if defined(WITH_MCOMPOSITOR) && !defined(DESKTOP_CHECK) && !defined(MOTION_CHECK)
+#if !defined(POWER_CHECK) && !defined(DESKTOP_CHECK) && !defined(MOTION_CHECK)
     int shorten = 0;
     for (unsigned i = 0; i < step; ++i) {
         if (steps[i].action != IMAGE)
@@ -205,7 +197,40 @@ static int replay_time(unsigned step) {
     return at;
 }
 
+#ifdef DESKTOP_CHECK
+/* Observe the two original X clients and the finished scene during
+ * Contacts' indicator fade. Neither the driver nor the capture schedule
+ * depends on the readings. */
+static void inspect_keyboard(long elapsed) {
+    static unsigned sample;
+    const int times[] = {30800, 31300, 31500, 31700, 31900, 32100, 32400, 35100};
+    if (sample >= sizeof times / sizeof *times || elapsed < times[sample] ||
+        front != CONTACTS_APP || !keyboard)
+        return;
+    ++sample;
+    XImage *keys = XGetImage(d, keyboard, 536, 5, 92, 5, AllPlanes, ZPixmap);
+    XImage *book = XGetImage(d, win[front], 536, 5, 92, 5, AllPlanes, ZPixmap);
+    if (keys && book) {
+        unsigned a, b, c;
+        memcpy(&a, previous + 4 * (553 * WIDTH + 472), sizeof a);
+        memcpy(&b, previous + 4 * (611 * WIDTH + 471), sizeof b);
+        memcpy(&c, previous + 4 * (536 * WIDTH + 470), sizeof c);
+        printf("WM key_edge=%u ms=%ld keys=%08lx,%08lx,%08lx book=%06lx,%06lx,%06lx display=%06x,%06x,%06x\n",
+               sample, elapsed, XGetPixel(keys, 17, 2), XGetPixel(keys, 75, 3), XGetPixel(keys, 0, 4),
+               XGetPixel(book, 17, 2), XGetPixel(book, 75, 3), XGetPixel(book, 0, 4),
+               a & 0xffffff, b & 0xffffff, c & 0xffffff);
+    }
+    if (keys)
+        XDestroyImage(keys);
+    if (book)
+        XDestroyImage(book);
+}
+#endif
+
 static void ui_check(long now) {
+#ifdef DESKTOP_CHECK
+    inspect_keyboard(now - ready);
+#endif
     static unsigned step;
     static enum role expected = DESKTOP;
     static Window editor;
@@ -217,7 +242,7 @@ static void ui_check(long now) {
     }
 #endif
     if (step >= sizeof steps / sizeof steps[0] || now - ready < replay_time(step) ||
-        guard.easing || settle.kind || guard.switching || guard.phase == OPENING || guard.phase == CLOSING)
+        guard.switching || guard.phase == OPENING || guard.phase == CLOSING)
         return;
     const struct test_step *op = &steps[step++];
 #ifdef APPS_CHECK

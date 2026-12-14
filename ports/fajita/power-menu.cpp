@@ -98,13 +98,16 @@ class PowerMenu : public QWidget {
         }
         return pos.y() >= 725 && pos.y() <= 817 ? Back : 0;
     }
+    static QPoint position(QMouseEvent *event) {
+        return QPoint(479 - event->y(), event->x());
+    }
     void mousePressEvent(QMouseEvent *event) {
-        origin = event->pos();
+        origin = position(event);
         down = event->button() == Qt::LeftButton ? hit(origin) : 0;
         update();
     }
     void mouseMoveEvent(QMouseEvent *event) {
-        if (down && (event->pos()-origin).manhattanLength() > 26) {
+        if (down && (position(event)-origin).manhattanLength() > 26) {
             down = 0;
             update();
         }
@@ -113,8 +116,8 @@ class PowerMenu : public QWidget {
         int action = down;
         down = 0;
         update();
-        if (!action || event->button() != Qt::LeftButton || hit(event->pos()) != action ||
-            (event->pos()-origin).manhattanLength() > 26)
+        if (!action || event->button() != Qt::LeftButton || hit(position(event)) != action ||
+            (position(event)-origin).manhattanLength() > 26)
             return;
         if (action == Back) {
             if (selection)
@@ -185,6 +188,8 @@ class PowerMenu : public QWidget {
         p.setRenderHint(QPainter::Antialiasing);
         const QColor white(Qt::white), muted(175,183,190), blue(58,193,245), red(255,105,90);
         p.fillRect(rect(), QColor(9,11,14));
+        p.translate(0, 480);
+        p.rotate(-90);
         writeText(p, QRect(28,40,424,82), words("Power", "电源管理"), 42, white);
         p.fillRect(30,130,420,1,QColor(60,66,73));
         if (level >= 0) {
@@ -239,7 +244,7 @@ public:
     PowerMenu() : mode(0), selection(0), down(0), level(-1), ticks(0),
                   charging(false), ready(false), sent(false), failed(false) {
         setWindowTitle(words("Power", "电源管理"));
-        setFixedSize(480,854);
+        setFixedSize(854,480);
         startTimer(50);
     }
 };

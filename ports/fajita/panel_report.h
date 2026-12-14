@@ -162,10 +162,6 @@ static void monitor_panel(long start) {
                 !strncmp(buf, "FRONT ", 6) || !strncmp(buf, "X_ERROR ", 8) ||
                 !strncmp(buf, "MAIN_VOLUME ", 12) || !strncmp(buf, "CARDS ", 6) ||
 #endif
-#if defined(DESKTOP_CHECK) || defined(APPS_CHECK) || defined(MOTION_CHECK)
-                !strncmp(buf, "CLOSE request id=", 17) ||
-                !strncmp(buf, "DISMISS contacts id=", 20) ||
-#endif
 #ifdef WITH_WORKLOAD
                 !strncmp(buf, "WORKLOAD ", 9) ||
 #ifdef WITH_THREADS

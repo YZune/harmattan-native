@@ -90,7 +90,7 @@ fail:
 
 /* Order the root read with the overlay markers, including the non-SHM
  * fallback. Keep the thumbnail worker on its independent connection. */
-static Display *screen_reader(void) { return native_wm && watch ? watch : d; }
+static Display *screen_reader(void) { return watch ? watch : d; }
 static int attach_surface(uid_t server) { return attach_image(screen_reader(), server); }
 
 static int shared_image(Drawable object) {

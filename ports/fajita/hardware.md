@@ -10,9 +10,9 @@ Three RAM sessions entered **Qualcomm CrashDump Mode** after modem startup and b
 
 ## On the phone
 
-- With [`--retail-ui`](retail-ui.md) and its [desktop apps](desktop.md), **Settings** opens the original N9 control panel and **6T Settings** becomes **6T Controls**. In an interactive run, tap Power to lock or brighten. Hold it for about two seconds and release to exit early.
+- [Settings](retail-ui.md) opens the original control panel. In a paired desktop session, tap Power to lock or brighten. Hold it for about two seconds and release to exit early.
 - Open **6T Settings** or **6T Controls** in the original Home. It shows time remaining, the scaling backend, playback state and brightness. Set brightness from 1 to 5. After about 60 seconds of inactivity it dims until touched. The display stays active throughout.
-- **Sounds** offers one WAV alert and five original MP3 ringtones. Tap to play or stop. Volume 0 mutes playback and levels 1–5 are limited. During playback or on the Sounds page, press and release either volume key to adjust the level and show a temporary overlay. Otherwise, start with Volume Down and use either key within 3.2 seconds. Volume Up alone while idle retains the panel refresh function. In the default build, briefly press and release Power to request early return to fastboot.
+- Volume 0 mutes playback. Levels 1–5 are limited. The scanout bridge no longer draws a volume display. The original sysuid overlay still needs integration. Volume Up alone while idle retains the panel refresh function.
 
 ### Wireless development history
 
@@ -39,12 +39,13 @@ fajita_hardware_build() {
     --packages "$D/packages" --hardware "$D/hw-cache" --keyboard --system-ui \
     --power-context "$D/headers" --touch-context "$D/headers" --chinese "$@"
 }
-fajita_hardware_build --organiser --out "$D/offline" --panel-usb "$PANEL_USB_ID" --session-seconds 180
+# Prepare the pinned Mesa prefix as described in mcompositor.md.
+fajita_hardware_build --mcompositor "$D/mesa/install/usr" --out "$D/offline" --panel-usb "$PANEL_USB_ID" --session-seconds 180
 python3 -B "$P/verify.py" "$D/offline" --rootfs "$D/retail/retail-rootfs.ext4"
 ```
 
-- With the build's compiler available, add `--check-shader` to `verify.py`. It independently recompiles [scale.comp](scale.comp), [compose.comp](compose.comp) and, for the N9 desktop, [card.comp](card.comp). Each applicable SPIR-V module must occur exactly once inside the packaged bridge. Earlier scale-only images retain their original check. Different compiler versions can change the result. Runtime evidence is verified separately.
-- `--organiser` selects Clock and Calendar. Only the [self-contained build](rom.md) includes Clock by itself.
+- Use `--check-shader` with the build compiler. It recompiles [scale.comp](scale.comp) and, for the desktop, [card.comp](card.comp). Each applicable SPIR-V module must occur exactly once in the bridge.
+- `--mcompositor PREFIX` includes Home, Clock, Calendar, the keyboard, Settings and the original window manager.
 - `--session-seconds` defaults to 120 and accepts up to 1800. `--wifi` is retained only for offline development of USB builds. See the [standalone design](rom.md) for candidate and rehearsal modes.
 - The base image contains early GPU firmware, programs and a fixed file list. Standard hardware builds put extra resources in `hardware.gz`. The host checks the image, manifest and payload, then sends it once over the serial link after matching the paired USB ID, run ID, clock and request. The phone checks the SHA-256 with kernel AF_ALG before expanding into RAM. The embedded list fixes names, modes and lengths. Do not concatenate images or send the payload with the generic receiver.
 - Independently verify `image_sha256` and `panel_usb_id` in the existing [private pairing profile](README.md). Add `hardware_sha256` (`hardware.sha256` from `manifest.json`) and the boolean `wifi_calibration_readonly`. Set it to `false` and leave out `manual_wifi` and `usb_network`. No pairing field overrides the hold. Never trust a profile generated from an unchecked manifest.
@@ -207,7 +208,7 @@ On the phone, the interface starts down. Opening **6T Settings → USB network**
 
 ## Optional host GPU test
 
-On a host with a C compiler, Python 3.12+, `glslangValidator`, Vulkan headers and an existing local Vulkan library exporting `vkGetInstanceProcAddr`, run the [pixel test](tests/run_gpu.py). Omit `--include` if the headers are already on the compiler search path. Supply one or more library paths. This test checks both slots, three row strides, partial updates, translated layers, alpha blending and both preview transforms. It does not use a phone or exercise the panel.
+The optional [pixel check](tests/run_gpu.py) needs a host C compiler, Python 3.12+, glslangValidator, Vulkan headers and a local library exporting vkGetInstanceProcAddr. It checks both slots, three row pitches, partial updates and the original task preview layouts without a phone.
 
 ```sh
 python3.12 -B ports/fajita/tests/run_gpu.py --include "$VULKAN_INCLUDE" "$VULKAN_LIBRARY"
@@ -219,11 +220,11 @@ The [bridge](bridge.c) wakes on XDamage and reads a private MIT-SHM surface when
 
 The [two-slot queue](scanout.h) separates X11 sampling and submission from fence waits and ordered writes to the display. Each slot owns its input, output, descriptors, commands and fence until the ordered write completes. The producer can read another change into a separate CPU image while both slots are busy. It waits for space only before submitting that change. For a forwarded gesture XDamage can wake the producer up to 12 ms into the frame period. New touch input interrupts this wait. It drains pending work before readback, manual display recommit, measurement boundaries and exit. A GPU error or pixel mismatch retires the queue, discards dependent changes and repaints the latest scene on the CPU. A framebuffer I/O error fails the session.
 
-With `--retail-ui`, [synchronised page flips](page_flip.h) use two KMS framebuffers in the existing DSI mode. This pair is separate from the Vulkan queue. Writes cover changes to the current and previous frame so the back page catches up. Readbacks check the current CRTC framebuffer. The original fb0 is restored before exit. A failure to open this path leaves fb0 available, but the new desktop's hardware check requires the matching flip and restore evidence.
+On the desktop, [synchronised page flips](page_flip.h) use two KMS framebuffers in the existing DSI mode. This pair is separate from the Vulkan queue. Writes cover changes to the current and previous frame so the back page catches up. Readbacks check the current CRTC framebuffer. The original fb0 is restored before exit. A failure to open this path leaves fb0 available, but the new desktop's hardware check requires the matching flip and restore evidence.
 
-The optional [original mcompositor](mcompositor.md) handles window motion and stacking in GLES2. It submits the composed X image to the same scaling and presentation path. With the default manager, during an edge swipe the [window tracker](layers.h) accepts only a full-screen, unshaped foreground over full-screen Home. The [compositor](compose.comp) translates the foreground, draws and blends the volume indicator and scales the result in one pass. The indicator fades over the last 160 ms. XDamage refreshes changed source images. A popup, stacking change or unsupported shape returns the drag to X11. Focus, input ownership, final position and application activation stay with the existing window manager.
+[PR1.3 mcompositor](mcompositor.md) performs all window composition in GLES2. Only its finished output enters the scaler. The bridge neither redirects application windows nor combines their pixmaps. The build verifier rejects the retired window manager and layer pipeline.
 
-The bridge compares the first GPU result, first use of each composition mode and forced repaints against a CPU reference. A display fallback fails hardware acceptance. After the last readback an isolated UI check submits two different scenes offscreen and compares both outputs, including the mute icon and partial opacity. These checks do not change the volume or add to display frame counts.
+The bridge compares initial scaling, forced repaints and readbacks with an independent CPU reference. The isolated replay also checks both GPU slots against the last composed frame offscreen. These checks do not count as presentations. GPU failure stops hardware acceptance.
 
 Full framebuffer comparisons cover the first frame, forced repaints, replay captures and the final submission. A capture of a stationary page checks the pixels already displayed against a fresh CPU reference. [Replay timings](desktop.md) measure completed writes of changed frames. Neither the display controller's interrupts nor these submissions measure physical visibility or touch latency.
 

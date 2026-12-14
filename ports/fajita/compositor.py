@@ -1,4 +1,4 @@
-"""Original PR1.3 compositor and private Adreno ES2 support for the RAM UI."""
+"""Original PR1.3 compositor and private Adreno ES2 support for the desktop."""
 from pathlib import Path
 import re
 from image import require, sha
@@ -58,6 +58,19 @@ def install(tree, prefix, scratch):
     gles_api.generate(include)
 
 
+def verify_observer(bridge, meta):
+    # Check the ELF as well as the manifest. The bridge can query XComposite
+    # and send EWMH client requests, but must never manage the windows.
+    forbidden = (b'GPU layers=', b'XCompositeRedirect', b'XCompositeUnredirect',
+                 b'XCompositeNameWindowPixmap', b'XCompositeGetOverlayWindow',
+                 b'XRaiseWindow', b'XLowerWindow', b'XRestackWindows',
+                 b'XSetInputFocus', b'XMoveWindow', b'XMoveResizeWindow', b'XResizeWindow',
+                 b'XConfigureWindow', b'XReparentWindow', b'XIconifyWindow',
+                 b'_NET_SUPPORTING_WM_CHECK', b'_NET_CLIENT_LIST_STACKING')
+    require('gpu_layers' not in meta and b'WM observer=1' in bridge and
+            not any(marker in bridge for marker in forbidden), 'unexpected bridge window management')
+
+
 def verify(tree, meta):
     info = meta.get('hardware') or {}
     enabled = 'mcompositor' in info
@@ -74,7 +87,7 @@ def verify(tree, meta):
     if not enabled:
         return
     require(info['mcompositor'] is True and meta.get('page_flip') and info.get('desktop')
-            and not info.get('resident') and not info['wifi'], 'invalid compositor profile')
+            and not info['wifi'], 'invalid compositor profile')
     for name, digest in ORIGINALS.items():
         require(meta['sources'].get(name, {}).get('sha256') == digest and sha(tree.resolve(name)) == digest,
                 'wrong original compositor file '+name)

@@ -33,9 +33,10 @@ def fixture(labels):
 
 
 class Workload(unittest.TestCase):
-    meta = dict(mode='ui-check', keyboard=True, organiser=True, system_ui=True, ams641rw=True,
+    meta = dict(page_flip=True, card_cache=True, card_filter=True, card_worker=True,
+                mode='ui-check', keyboard=True, organiser=True, system_ui=True, ams641rw=True,
                 chinese=True, performance=True, workload=True, desktop_check=True,
-                hardware=dict(seconds=150, desktop=True, bytes=20, retail_ui=True, wifi=False, sha256='1'*64))
+                hardware=dict(seconds=150, desktop=True, bytes=20, retail_ui=True, mcompositor=True, wifi=False, sha256='1'*64))
 
     def test_only_monitored_app_replays(self):
         self.assertTrue(retail_ui.mode(self.meta))

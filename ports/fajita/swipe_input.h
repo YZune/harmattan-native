@@ -40,8 +40,7 @@ static void forward_contact(struct action a, struct touch *t) {
         if (swipe_pressed && swipe_origin) {
             swipe_released = msec();
 #ifdef UI_CHECK
-            if (!locking() && t->state == IDLE && t->y0 < TOP + EDGE &&
-                a.y - t->y0 > SLOP)
+            if (!locking() && t->state == IDLE && t->y0 < TOP + 32 && a.y - t->y0 > 24)
                 printf("WM down=%lx dy=%d\n", swipe_origin, ui_y(a.y) - ui_y(t->y0 < TOP ? TOP : t->y0));
 #endif
         }

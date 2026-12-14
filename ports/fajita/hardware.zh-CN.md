@@ -10,9 +10,9 @@
 
 ## 在手机上使用
 
-- 加上 [`--retail-ui`](retail-ui.zh-CN.md) 及其[桌面应用](desktop.zh-CN.md)后，桌面上的「设置」打开原版 N9 控制面板，原来的「6T 设置」改名为「6T 控制」。交互时短按电源键锁屏或调亮，按住约两秒再松开可提前退出。
+- [设置](retail-ui.zh-CN.md)打开原版控制面板。配对桌面会话中，短按电源键锁屏或调亮锁屏，按住约两秒再松开可提前退出。
 - 在原版 Home 打开「6T 设置」或「6T 控制」。可查看剩余时间、缩放后端、播放状态和亮度。亮度 1 至 5 档。约 60 秒无操作后调暗，触摸恢复。保持显示链路工作，未做真正的息屏待机。
-- 「试听」提供 1 个 WAV 提示音和 5 个原机 MP3 铃声。触摸播放或停止，音量 0 为静音，1 至 5 档均有限幅。播放时或在试听页短按并松开音量键可调节，显示短暂浮层。其他时候先按音量减，在 3.2 秒内可用加减键。闲置时单按音量加保留面板刷新功能。默认构建中短按并松开电源键会请求提前返回 fastboot。
+- 音量 0 为静音，1 至 5 档均有限幅。显示桥已移除自绘音量提示，原版 sysuid 音量浮层待接入。闲置时单按音量加保留面板刷新功能。
 
 ### 无线功能开发记录
 
@@ -39,12 +39,13 @@ fajita_hardware_build() {
     --packages "$D/packages" --hardware "$D/hw-cache" --keyboard --system-ui \
     --power-context "$D/headers" --touch-context "$D/headers" --chinese "$@"
 }
-fajita_hardware_build --organiser --out "$D/offline" --panel-usb "$PANEL_USB_ID" --session-seconds 180
+# 先按 mcompositor.zh-CN.md 准备锁定的 Mesa 驱动。
+fajita_hardware_build --mcompositor "$D/mesa/install/usr" --out "$D/offline" --panel-usb "$PANEL_USB_ID" --session-seconds 180
 python3 -B "$P/verify.py" "$D/offline" --rootfs "$D/retail/retail-rootfs.ext4"
 ```
 
-- 构建用编译器可用时，可给 `verify.py` 加 `--check-shader`。它独立编译 [scale.comp](scale.comp)、[compose.comp](compose.comp)，N9 桌面版还会编译 [card.comp](card.comp)。每个适用的 SPIR-V 模块在打包后的显示桥中必须恰好出现一次且逐字节一致。只有缩放功能的旧镜像沿用原校验。编译器版本不同可能影响结果。真机执行证据另行核对。
-- `--organiser` 同时开启时钟和日历。只有[单镜像版](rom.zh-CN.md)单独保留原版时钟。
+- 使用构建时的编译器和 `--check-shader` 重新编译 [scale.comp](scale.comp)。桌面还会编译 [card.comp](card.comp)。每个适用的 SPIR-V 模块在显示桥中必须恰好出现一次。
+- `--mcompositor PREFIX` 一并启用 Home、时钟、日历、键盘、设置和原版窗口管理器。
 - `--session-seconds` 默认 120，最长 1800。`--wifi` 只保留用于 USB 构建的离线开发。独立启动和演练另见[方案](rom.zh-CN.md)。
 - 基础镜像包含早期 GPU 固件、程序和固定的文件清单。一般增强版把额外资源放在 `hardware.gz`。主机核对镜像、清单和载荷后，待手机的配对 USB 标识、运行编号、时钟和接收请求匹配，再经同一串口发送一次。手机先用内核 AF_ALG 核对 SHA-256，再按内置清单解压到 RAM。只接受指定文件、权限和长度。不得手工拼接或由通用接收器发送。
 - 在原有[私有配对文件](README.zh-CN.md)中独立核对 `image_sha256` 和 `panel_usb_id`，另加 `hardware_sha256`（`manifest.json` 的 `hardware.sha256`）和布尔值 `wifi_calibration_readonly`。设为 `false` 并省略 `manual_wifi` 和 `usb_network`。任何配对字段都无法解除无线限制。不要从未检查的清单自动生成可信配对记录。
@@ -207,7 +208,7 @@ USB 枚举时电脑可能看到一块新网卡。构建和配对工具不会更�
 
 ## 可选的主机 GPU 测试
 
-如果主机已有 C 编译器、Python 3.12 或更高版本、`glslangValidator`、Vulkan 头文件和导出 `vkGetInstanceProcAddr` 的本地 Vulkan 库，可以运行[像素对比测试](tests/run_gpu.py)。头文件已在编译器搜索路径中时可省略 `--include`。可传入一个或多个库路径。测试覆盖两个缓冲槽、三种行跨度、局部更新、图层平移、透明度混合及两种任务预览变换，不使用手机或测试面板。
+[主机像素检查](tests/run_gpu.py)需要 C 编译器、Python 3.12+、glslangValidator、Vulkan 头文件和导出 vkGetInstanceProcAddr 的本地库。它检查两个缓冲槽、三种行跨度、局部更新和原版任务预览布局，无需手机。
 
 ```sh
 python3.12 -B ports/fajita/tests/run_gpu.py --include "$VULKAN_INCLUDE" "$VULKAN_LIBRARY"
@@ -219,11 +220,11 @@ python3.12 -B ports/fajita/tests/run_gpu.py --include "$VULKAN_INCLUDE" "$VULKAN
 
 [双缓冲队列](scanout.h)把 X11 采样和任务提交交给主线程，把栅栏等待及顺序写屏交给工作线程。每个缓冲槽独享输入、输出、描述符、命令缓冲和栅栏，写屏完成后才可复用。两槽都忙时仍可把下一帧读取到独立的 CPU 图像中，只在提交变化前等待空位。转发手势时，在每帧开始后的 12 毫秒内可由 XDamage 唤醒，新触摸输入会打断等待。回读、手动重新提交显示、计时区间边界和退出前会先完成在途任务。GPU 报错或像素不一致时停用队列，丢弃依赖失败帧的增量，用 CPU 重绘最新画面。帧缓冲读写出错则本轮失败。
 
-启用 `--retail-ui` 后，[同步翻页](page_flip.h)沿用当前 DSI 模式，在两块 KMS 帧缓冲之间切换。它们独立于 Vulkan 队列。写入时覆盖本帧和上一帧的变化，让后台页补齐更新。回读时核对当前 CRTC 使用的帧缓冲，退出前恢复原来的 fb0。初始化失败仍可使用 fb0，但新版桌面硬件验收要求完整的翻页和恢复记录。
+在桌面上，[同步翻页](page_flip.h)沿用当前 DSI 模式，在两块 KMS 帧缓冲之间切换。它们独立于 Vulkan 队列。写入时覆盖本帧和上一帧的变化，让后台页补齐更新。回读时核对当前 CRTC 使用的帧缓冲，退出前恢复原来的 fb0。初始化失败仍可使用 fb0，但新版桌面硬件验收要求完整的翻页和恢复记录。
 
-可选的[原版 mcompositor](mcompositor.zh-CN.md)用 GLES2 处理窗口运动与层级，将合成后的 X 画面交给同一条缩放和显示路径。使用默认窗口管理器时，边缘滑动期间的[窗口跟踪器](layers.h)只接受前台和下层 Home 都是全屏矩形的组合。[合成着色器](compose.comp)一次完成前台平移、音量图形绘制及混合、画面缩放。音量图形在最后 160 毫秒淡出。XDamage 通知对应图层更新。出现弹窗、层级变化或不支持的形状时，本次拖动改由 X11 处理。焦点、输入归属、最终位置及应用激活仍由原窗口管理逻辑负责。
+[PR1.3 原版合成器](mcompositor.zh-CN.md)用 GLES2 完成所有窗口合成。缩放器只接收最终画面。显示桥不重定向应用窗口，也不混合各窗口的像素图。镜像验证拒绝旧窗口管理器和旧图层合成路径。
 
-首个 GPU 结果、每种合成操作首次执行和强制重绘都与 CPU 参考逐像素比较。显示回退到 CPU 时硬件验收失败。隔离回放在最后一次回读后会同时提交两个不同的屏外画面，检查静音图标、半透明混合等输出。这些检查不改变音量，也不计入写屏帧数。
+显示桥把首次缩放、强制重绘和回读结果与独立 CPU 参考比对。隔离回放还会用最后一帧合成画面检查两个 GPU 槽的屏外缩放结果。屏外检查不计入写屏帧数。GPU 故障时硬件验收失败。
 
 首帧、强制重绘、回放截图和最后一次提交均有完整帧缓冲比较。对静止页面截图时，直接把已提交的像素与重新计算的 CPU 结果比较。[回放计时](desktop.zh-CN.md)统计已写完的变化帧。显示控制器中断和这些提交次数均不能证明屏幕实际可见或测出触控延迟。
 

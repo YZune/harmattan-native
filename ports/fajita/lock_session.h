@@ -38,18 +38,10 @@ static int lock_tick(long now, int idle, int *wake) {
         else if ((event == SCREEN_ON && guard.phase == OPENING) ||
                  (event == SCREEN_OFF && guard.phase == CLOSING))
             guard.confirmed = 1;
-#ifdef WITH_MCOMPOSITOR
         else if (event == SCREEN_CALLBACK && guard.phase == LOCKED && !guard.switching &&
                  (!guard.standby || swipe_origin))
             guard.callback = 1;
-#else
-        else if (event == SCREEN_CALLBACK && lock_is_ready() && !guard.standby && idle) {
-            if (!lock_request(0, now))
-                return 0;
-        }
-#endif
     }
-#ifdef WITH_MCOMPOSITOR
     /* Swipe iconifies Screen Lock. Its X unmap and the verified sysuid
      * callback can arrive in either order. Until the close reply arrives
      * no input can be routed to an underlying app. */
@@ -67,7 +59,6 @@ static int lock_tick(long now, int idle, int *wake) {
         }
         guard.unmapped = 0;
     }
-#endif
     if (guard.switching) {
         if (guard.confirmed && guard.window) {
             guard.standby = guard.switching == SCREEN_DIMMED;
@@ -86,11 +77,8 @@ static int lock_tick(long now, int idle, int *wake) {
             guard.standby = 0;
             if (opened)
                 guard.opens++;
-            else {
+            else
                 guard.closes++;
-                focus = None;
-                activate(win[front]);
-            }
             guard.activity = now;
             *wake = 1;
             printf("LOCK visible=%d opens=%u closes=%u\n", opened, guard.opens, guard.closes);
@@ -102,8 +90,6 @@ static int lock_tick(long now, int idle, int *wake) {
     }
     if (guard.phase == LOCKED && !guard.window)
         return 0;
-    if (guard.easing)
-        return lock_settle(now);
     if (!ready || !idle || now - ready < 2500)
         return 1;
     int power = guard.pending_key;

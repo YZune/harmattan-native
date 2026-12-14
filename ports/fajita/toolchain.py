@@ -13,7 +13,7 @@ SRC = Path(__file__).resolve().parent
 HELPERS = SRC.parents[1]/'common'/'armel'
 
 
-def build_tools(tree, scratch, flags, diagnostic, context_sysroot=None, touch_sysroot=None):
+def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None):
     compiler = os.environ.get('HARMATTAN_ARMEL_CLANG', 'clang')
     resource = Path(subprocess.check_output([compiler, '-print-resource-dir'], text=True).strip())
     musl = scratch/'musl'/'usr'
@@ -45,9 +45,6 @@ def build_tools(tree, scratch, flags, diagnostic, context_sysroot=None, touch_sy
         compile_one('bin/'+source, '--target='+target, '-static', SRC/(source+'.S'))
     compile_one('bin/qt-smoke', *arm32, SRC/'qt-smoke.c',
                 *libraries('lib/libQtCore.so.4', 'lib/libpthread.so.0', 'lib/libc.so.6'))
-    if diagnostic:
-        compile_one('bin/notes-read', *arm32, HELPERS/'keyboard-notes-read.c',
-                    *libraries('lib/libsqlite3.so.0', 'lib/libc.so.6'))
     def qt_object(sysroot, name, *options):
         inc = sysroot.resolve()/'usr'/'include'
         cxx, qt = inc/'c++'/'4.4.1', inc/'qt4'
@@ -70,7 +67,7 @@ def build_tools(tree, scratch, flags, diagnostic, context_sysroot=None, touch_sy
                                'lib/libQtDBus.so.4', 'lib/libQtCore.so.4', 'lib/libstdc++.so.6',
                                'lib/libgcc_s.so.1', 'lib/libc.so.6'))
     if touch_sysroot:
-        opts = ['-DDIAGNOSTIC=1'] if diagnostic else []
+        opts = []
         if '-DWITH_RETAIL_UI=1' in flags:
             opts.append('-DWITH_RETAIL_UI=1')
         if '-DWITH_MCOMPOSITOR=1' in flags:
@@ -151,7 +148,7 @@ def build_tools(tree, scratch, flags, diagnostic, context_sysroot=None, touch_sy
         compile_one(dest, *arm64, *flags, '-static', '-Wl,--gc-sections,-s', start, init,
                     SRC/source, musl/'lib'/'libc.a', builtins, fini)
     if '-DWITH_HARDWARE=1' in flags:
-        kernels = ['scale', 'compose']
+        kernels = ['scale']
         if '-DWITH_RETAIL_UI=1' in flags:
             kernels.append('card')
         for kernel in kernels:

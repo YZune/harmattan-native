@@ -143,8 +143,9 @@ class Monitor(unittest.TestCase):
                 performance.checked({}, Path(tmp), receipt(good))
 
     def test_explicit_offline_desktop_only(self):
-        info = dict(bytes=123, seconds=150, wifi=False, retail_ui=True, desktop=True, sha256='0'*64)
-        meta = dict(hardware=info, mode='panel', keyboard=True, organiser=True, system_ui=True,
+        info = dict(bytes=123, seconds=150, wifi=False, retail_ui=True, mcompositor=True, desktop=True, sha256='0'*64)
+        meta = dict(page_flip=True, card_cache=True, card_filter=True, card_worker=True,
+                    hardware=info, mode='panel', keyboard=True, organiser=True, system_ui=True,
                     ams641rw=True, performance=True, chinese=True)
         self.assertTrue(retail_ui.mode(meta))
         self.assertTrue(retail_ui.mode(meta | dict(mode='ui-check')))

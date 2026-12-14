@@ -94,24 +94,3 @@ def queue_observations(text, timing, gpu_frames):
     for key in ('live', 'overlap', 'age_us', 'wait_us', 'block_us'):
         require(sum(stats[name][key] for name in motion) <= stats['all'][key], 'queue totals smaller than motions')
     return stats
-
-
-def composition(text, hardware):
-    """Distinguish cached X layers from root transfers and HUD-only work."""
-    lines = [s for s in text.splitlines() if s.startswith('GPU layers')]
-    row = len(lines) == 1 and re.fullmatch(
-        r'GPU layers=(\d+) reused=(\d+) captures=(\d+) bypasses=(\d+) fades=(\d+) '
-        r'verified=([0-7]) samples=(\d+)(?: shm=(\d+))?', lines[0])
-    require(row, 'missing or malformed layer counters')
-    frames, reused, captures, bypasses, fades, checks, samples, shared = map(int, row.groups('0'))
-    reads = hardware['x_reads']
-    require(frames <= hardware['turnip_frames'] and frames <= samples <= reads and
-            shared <= captures and hardware.get('shared_reads', 0) <= reads-samples and reused <= samples and
-            (not frames or captures >= 2) and fades <= hardware.get('volume_overlay_frames', 0) and
-            (not frames or checks & 1) and (not fades or checks & 4), 'inconsistent layer counters')
-    if not hardware['cpu_fallback']:
-        require(reused <= frames and bool(checks & 1) == bool(frames) and
-                bool(checks & 4) == bool(fades), 'unexpected shader checks')
-    return dict(frames=frames, reused=reused, captures=captures, bypasses=bypasses,
-                fades=fades, translated_checked=bool(checks & 1), volume_checked=bool(checks & 2),
-                fade_checked=bool(checks & 4), root_reads=reads-samples, layer_samples=samples, shared_captures=shared)

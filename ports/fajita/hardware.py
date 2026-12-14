@@ -248,7 +248,7 @@ def descriptor(wire, records):
 def pack(tree, out, wifi, seconds, *, rom_source=None, seed=None, usb_network=False,
          modem_check=None, scan_only=False, driver_only=False, connection_only=False, retail=False,
          resident=False, mcompositor=False):
-    require(not mcompositor or retail and not resident, 'invalid compositor pack')
+    require(bool(mcompositor) == bool(retail), 'invalid compositor pack')
     require(not resident or (retail and rom_source in ('partition', 'usb')), 'invalid resident pack')
     if retail:
         require(not (wifi or modem_check or usb_network or (rom_source and not resident) or scan_only or driver_only or
@@ -628,7 +628,7 @@ def verify(tree, folder, info, pins, *, standalone=False):
     if 'mcompositor' in info:
         import compositor
         require(info['mcompositor'] is True and info.get('desktop') and info.get('retail_ui') and
-                not (embedded or standalone or info.get('resident')), 'unexpected ES2 driver pack')
+                not embedded and (not standalone or info.get('resident')), 'unexpected ES2 driver pack')
         for name, (length, digest) in compositor.DRIVERS.items():
             data = raw[offset:offset+length]
             require(len(data) == length and sha(data) == digest and name not in tree.rows,
@@ -739,11 +739,12 @@ def observations(text, info, updates, *, expired_scan=False):
         levels = re.findall(r'^GPU volume_frames=(\d+)$', text, re.M)
         steps = [int(value) for value in re.findall(r'^CONTROLS volume_steps=(\d+)$', text, re.M)]
         series = list(range(1, 11)) + list(range(50, 1001, 50))
-        require(len(keys) == len(levels) == 1 and int(levels[0]) <= updates and steps == series[:len(steps)]
-                and (not steps or keys == ['1']) and (steps or levels == ['0']),
+        require(len(keys) == 1 and len(levels) <= 1 and (not levels or int(levels[0]) <= updates) and steps == series[:len(steps)]
+                and (not steps or keys == ['1']) and (steps or not levels or levels == ['0']),
                 'inconsistent volume key report')
-        result.update(volume_keys=keys == ['1'], volume_steps_at_least=steps[-1] if steps else 0,
-                      volume_overlay_frames=int(levels[0]))
+        result.update(volume_keys=keys == ['1'], volume_steps_at_least=steps[-1] if steps else 0)
+        if levels:  # Archived capture format.
+            result['volume_overlay_frames'] = int(levels[0])
     if 'rom' in info:
         result['clock_confirmed'] = '\nCONTROLS clock=confirmed\n' in text
     tests = re.findall(r'^AUDIO acoustic=(.*)$', text, re.M)

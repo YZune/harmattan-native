@@ -2,7 +2,7 @@
 
 [简体中文](mcompositor.zh-CN.md) · [Desktop](desktop.md) · [Paired RAM sessions](README.md#physical-device-precautions) · [Notices](../../NOTICE)
 
-Use `--mcompositor PREFIX` with the paired offline desktop to run the **original PR1.3 window manager and Nokia Swipe extension**. This path is optional. It needs a private ARM64 Mesa build and accepts the interactive panel or one isolated UI replay. Leave out `--performance`, `--threads`, resident, standalone, storage, acoustic and networking options. Existing builds without this option keep their window manager.
+The desktop always uses the **PR1.3 window manager and Nokia Swipe**. Supply `--mcompositor PREFIX` to identify the pinned ARM64 Mesa build. Paired RAM sessions, monitoring, resident packaging and replays use this same desktop. For repeatable timings, run `--motion-check` separately from profiling. Storage, acoustic and networking probes are separate engineering tools.
 
 ## What to look for
 
@@ -34,7 +34,7 @@ Set `LLVM` to the OpenHarmony native SDK's `llvm` directory, including compiler-
 
 ```sh
 python3.12 -B "$P/freedreno.py" --inputs "$MESA_INPUTS" --llvm "$LLVM" --out "$D/mesa"
-fajita_hardware_build --organiser --retail-ui --mcompositor "$D/mesa/install/usr" \
+fajita_hardware_build --mcompositor "$D/mesa/install/usr" \
     --motion-check --panel-usb "$PANEL_USB_ID" --session-seconds 150 --out "$D/motion"
 python3.12 -B "$P/verify.py" "$D/motion" --rootfs "$D/retail/retail-rootfs.ext4" --check-shader
 ```
@@ -83,6 +83,12 @@ The [negative tests](tests/test_motion.py) deliberately introduce a wrong curve,
 These checks cover synthetic input, composition, active framebuffer contents and completed page flips. Verify physical visibility, tearing on the panel, touch, Power and audio separately. The compatibility layer targets this firmware and its single display. It does not provide general EGL support for other applications.
 
 ## Device results
+
+After removing the bridge window manager, the paired 6T used the original PR1.3 mcompositor and Nokia Swipe in one process. The replay verified 40 screenshots, 44 full readbacks and 1,085 KMS flips. Calculator opened at +273 px, returned at −273 px and the Contacts card opened at +273 px in the sampled frames. Each transition had 17 distinct intermediate positions. All 182 Home sweep submissions reached the active page.
+
+The first two monitored desktop checks failed the keyboard comparison. At 2.4 s after opening the form the Contacts scroll indicator was still fading below the translucent right edge of Maliit. Sampling the two windows and the final scene separately showed unchanged ARGB key corners while the underlying colour changed. The settled form sample is now at 3.15 s. Derive its reference from the earlier verified upper-case form by taking just the settled indicator rectangle [470,476) × [536,628) from the same replay’s lower-case frame. Both complete 480 × 318 keyboard crops must match exactly. No cropping around the indicator or colour tolerance is allowed.
+
+The monitored desktop replay then passed all 40 images and 1,234 flips. A separate non-executing resident rehearsal verified 17 images and 535 flips. Its payload was byte-identical to the uninstalled A candidate. All three tests used synthetic contacts, restored the original framebuffer and returned with unchanged A/B flags. They cover RAM execution only.
 
 On 14 December 2026, all five instrumented drags from an app exposed Home or the task switcher for one page before the first compositor swap. Consecutive flip events were 16.7–30.0 ms apart at that point. After the change the first active page matched the original compositor for all five drags. The expanded replay added a top-edge reversal and verified 227 active pages across six gestures, including 47 sourced in the first 200 ms. Each handoff had a start and a release. Substituting each of the five old exposure tags into separate copies of the new trace failed verification.
 

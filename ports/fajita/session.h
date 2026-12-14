@@ -126,24 +126,7 @@ static pid_t launch(const char *name, char *const args[]) {
     close(f);
     return pid;
 }
-#if defined(DIAGNOSTIC) || defined(UI_CHECK)
-#ifdef DIAGNOSTIC
-static void graphics_report(void) {
-    int f = open("/tmp/graphics", O_RDONLY);
-    if (f < 0)
-        return;
-    char text[1010];
-    for (int i = 0; i < 20; i++) {
-        ssize_t n = read(f, text, 1000);
-        if (n <= 0)
-            break;
-        text[n] = 0;
-        say("%s", text);
-    }
-    close(f);
-    say("\n");
-}
-#endif
+#ifdef UI_CHECK
 static void process_report(int pid, const char *role, const char *library) {
     char buf[140], exe[160] = {0};
     if (pid <= 1)
@@ -176,30 +159,6 @@ static void mapped(const char *lock, const char *role, const char *library) {
     int pid = -1;
     if (!get(lock, buf, sizeof buf) && number(buf, &pid))
         process_report(pid, role, library);
-}
-#endif
-#ifdef DIAGNOSTIC
-#include "diagnostic_log.h"
-#endif
-#if defined(WITH_IME) && defined(DIAGNOSTIC)
-static void input_report(const char *path) {
-    FILE *f = fopen(path, "r");
-    if (!f)
-        return;
-    char line[480];
-    int kept = 0;
-    while (kept < 26 && fgets(line, sizeof line, f)) {
-        if (strcasestr(line, "pixmap") || strcasestr(line, "QFont"))
-            continue;
-        if (!strcasestr(line, "keyboard") && !strcasestr(line, "input") &&
-            !strcasestr(line, "maliit") && !strcasestr(line, "activation") &&
-            !strcasestr(line, "focus") && !strcasestr(line, "layout") &&
-            !strcasestr(line, "debug:"))
-            continue;
-        say("IM(%s) %.190s\n", path, line);
-        kept++;
-    }
-    fclose(f);
 }
 #endif
 #endif
@@ -284,13 +243,6 @@ static void start_view(void) {
     run("Single pointer",
         (char *[]){"/usr/bin/gconftool-2", "-t", "bool", "-s", single_key, "false", 0}, NULL);
     run("GConf multitouch", (char *[]){"/usr/bin/gconftool-2", "-g", single_key, 0}, "false");
-#endif
-#if defined(WITH_IME) && defined(DIAGNOSTIC)
-    run("GConf keyboard",
-        (char *[]){"/usr/bin/gconftool-2", "-g", "/meegotouch/inputmethods/onscreen/active", 0},
-        "libmeego-keyboard.so");
-    run("GConf locale", (char *[]){"/usr/bin/gconftool-2", "-g", "/meegotouch/i18n/language", 0},
-        SESSION_CATALOG);
 #endif
     run("PR1.3 services",
         (char *[]){"/usr/bin/qdbus", "org.freedesktop.DBus", "/org/freedesktop/DBus",
@@ -377,8 +329,6 @@ static void start_view(void) {
 #endif
 #ifdef UI_CHECK
     bridge = launch("/tmp/graphics", (char *[]){"/bin/xbridge", "--ui-check", 0});
-#elif defined(DIAGNOSTIC)
-    bridge = launch("/tmp/graphics", (char *[]){"/bin/xbridge", "--automatic", 0});
 #else
     bridge = launch("/tmp/graphics", (char *[]){"/bin/xbridge", "--interactive", 0});
 #endif
@@ -387,13 +337,10 @@ static void start_view(void) {
     if (card_pair[1] >= 0)
         close(card_pair[1]);
 #endif
-    /* Both the keyboard and Home query the window manager when connecting. */
-    for (int i = 0; i < 40 && access("/tmp/stacking-ready", F_OK); i++)
+    /* Start clients once the display observer is listening for their maps. */
+    for (int i = 0; i < 40 && access("/tmp/observer-ready", F_OK); i++)
         usleep(25000);
 #ifdef WITH_IME
-#ifdef DIAGNOSTIC
-    setenv("MALIIT_DEBUG", "1", 1);
-#endif
     setenv("QT_IM_MODULE", "MInputContext", 1);
     pid_t ime =
         launch("/tmp/ime.log", (char *[]){"/usr/bin/meego-im-uiserver", "-software", "-local-theme",
@@ -545,80 +492,8 @@ static void check_view(void) {
 #ifdef WITH_RETAIL_UI
     stopped = stopped || system_ui <= 0 || screen_service <= 0;
 #endif
-    if (stopped) {
-#ifndef PANEL_REPORT
-        printlog();
-#endif
-#ifdef DIAGNOSTIC
-        readlog("/tmp/gconf.log", 420);
-        readlog("/tmp/mapper.log", 550);
-        if (xpid <= 0)
-            readlog("/tmp/xserver.log", 540);
-        readlog("/tmp/invoker.log", 800);
-        graphics_report();
-        readlog("/tmp/calc.log", 550);
-        readlog("/tmp/notes.log", 640);
-        readlog("/tmp/home.log", 820);
-#ifdef POWER_CONTEXT
-        readlog("/tmp/power.log", 550);
-#endif
-        process_report(cpid, "Home", "libmeegotouchhome");
-#ifdef TOUCH_CONTEXT
-        process_report(cpid, "Touch", "libfajitatouch");
-#endif
-#ifdef SYSTEM_UI
-        child_status(&system_ui, "System UI");
-        child_status(&heartbeat, "Heartbeat");
-        readlog("/tmp/heartbeat.log", 960);
-        process_report(system_ui, "SystemUI", "libmeegotouchcore");
-        readlog("/tmp/sysuid.log", 800);
-        run("Status bar owner",
-            (char *[]){"/usr/bin/qdbus", "org.freedesktop.DBus", "/org/freedesktop/DBus",
-                       "org.freedesktop.DBus.GetConnectionUnixProcessID",
-                       "com.meego.core.MStatusBar", 0},
-            "");
-        run("Status bar pixmap",
-            (char *[]){"/usr/bin/qdbus", "com.meego.core.MStatusBar", "/statusbar",
-                       "com.meego.core.MStatusBar.sharedPixmapHandle", 0},
-            "");
-#endif
-        mapped("/tmp/calc.lock", "Calc", "libmeegotouchcore");
-        mapped("/tmp/notes.lock", "Notes", "libminputcontext");
-#ifdef WITH_ORGANISER
-        mapped("/tmp/clock.lock", "Clock", "libclockwidgets");
-        mapped("/tmp/organiser.lock", "Calendar", "liborganiser");
-        readlog("/tmp/clock.log", 560);
-        readlog("/tmp/organiser.log", 1050);
-#endif
-#ifdef WITH_IME
-        mapped("/tmp/ime.pid", "IME", "libmeego-keyboard");
-#ifdef WITH_CHINESE
-        mapped("/tmp/ime.pid", "Pinyin", "libmeegosogou");
-        run("Current layout",
-            (char *[]){"/usr/bin/gconftool-2", "-g", "/meegotouch/inputmethods/onscreen/active", 0},
-            "libmeego-keyboard.so");
-#endif
-        run("Maliit owner",
-            (char *[]){"/usr/bin/qdbus", "org.freedesktop.DBus", "/org/freedesktop/DBus",
-                       "org.freedesktop.DBus.GetConnectionUnixProcessID", "org.maliit.server", 0},
-            "");
-        readlog("/tmp/ime.log", 700);
-        input_report("/tmp/ime.log");
-        input_report("/tmp/notes.log");
-        run("Maliit address",
-            (char *[]){"/usr/bin/qdbus", "org.maliit.server", "/org/maliit/server/address",
-                       "org.freedesktop.DBus.Properties.Get", "org.maliit.Server.Address",
-                       "address", 0},
-            "unix:");
-        run("Maliit on bus",
-            (char *[]){"/usr/bin/qdbus", "org.freedesktop.DBus", "/org/freedesktop/DBus",
-                       "org.freedesktop.DBus.ListNames", 0},
-            "org.maliit.server");
-#endif
-        run("Notes storage", (char *[]){"/bin/notes-read", 0}, "N00_NOTES_COUNT");
-#endif
+    if (stopped)
         exited = 1;
-    }
 }
 #ifdef WITH_USB
 #if defined(UI_CHECK) && defined(WITH_MCOMPOSITOR)
@@ -649,7 +524,7 @@ static void send_frame(void) {
     }
 }
 #endif
-#if defined(DIAGNOSTIC) || defined(UI_CHECK)
+#ifdef UI_CHECK
 #include "capture_limits.h"
 static void send_preview(void) {
     static int screen;

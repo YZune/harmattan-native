@@ -5,12 +5,11 @@
 
 struct frame_job {
     struct rows rows;
-    int check, level, partial, layers, faded;
+    int check, partial;
     long started, scaling, submitted;
     long waited, writing, finished;
     VkResult result;
     int mismatch, written;
-    unsigned probe;
 #ifdef MOTION_CHECK
     const char *trace;
     unsigned tag;
@@ -21,8 +20,6 @@ struct frame_job {
 #ifdef MOTION_CHECK
 static unsigned pan_pages;
 #endif
-
-static unsigned layered_frames, faded_frames, verified, probing;
 
 static struct {
     pthread_mutex_t mutex;
@@ -53,7 +50,7 @@ static void *write_frames(void *unused) {
             job->waited = frame_us() - start;
             if (job->result == VK_SUCCESS) {
                 const unsigned char *pixels = slot->output.data;
-                job->mismatch = (job->check || job->probe) && !same_pixels(frame, pixels, stride * H);
+                job->mismatch = job->check && !same_pixels(frame, pixels, stride * H);
                 job->writing = frame_us();
                 job->written = !job->mismatch && write_rows(pixels, job->rows);
                 job->finished = frame_us();
@@ -111,8 +108,6 @@ static void completed_write(struct frame_job job) {
     last_write = time;
     totals.write_us += time - job.writing;
     totals.written += (job.rows.end - job.rows.begin) * stride;
-    if (job.level >= 0)
-        ++level_frames;
     ++updates;
     if (updates == 1 || (updates % 50 == 0 && updates <= 1000))
         printf("PRESENT updates=%d contacts=%d\n", updates, real_events);
@@ -139,7 +134,7 @@ static void completed_write(struct frame_job job) {
 #endif
 }
 
-static int cpu_write(struct rows rows, int check, int level) {
+static int cpu_write(struct rows rows, int check) {
 #ifdef WITH_RETAIL_UI
     /* A lost queue can skip more than one delta. Refresh both pages
      * from the full CPU shadow after a display GPU failure. */
@@ -152,7 +147,7 @@ static int cpu_write(struct rows rows, int check, int level) {
     totals.scale_us += writing - start;
     if (!write_rows(frame, rows))
         return 0;
-    completed_write((struct frame_job){.rows = rows, .level = level,
+    completed_write((struct frame_job){.rows = rows,
                                        .writing = writing, .finished = frame_us()});
     return !check || readback(frame);
 }
@@ -185,7 +180,7 @@ static int retire_frames(unsigned keep) {
                 return 0;
             }
             gpu_disable(job.mismatch ? -1 : __LINE__, job.result);
-            output.failed = !cpu_write((struct rows){0, H}, 1, view.level);
+            output.failed = !cpu_write((struct rows){0, H}, 1);
             return !output.failed;
         }
         if (!gpu_frames++) {
@@ -195,9 +190,6 @@ static int retire_frames(unsigned keep) {
             printf("GPU device=630 backend=turnip compare=exact\n");
         }
         partial_frames += job.partial;
-        layered_frames += job.layers;
-        verified |= job.probe;
-        faded_frames += job.faded;
         gpu_elapsed += job.writing - job.scaling;
         totals.wait_us += job.waited;
         totals.scale_us += job.submitted - job.scaling + job.waited;
@@ -215,13 +207,9 @@ static int retire_frames(unsigned keep) {
  * Reserve a slot only now, and only when there is a change to submit. */
 static int show(struct rows rows, int check, long source) {
     if (gpu_off || (!device && access("/run/loaded", R_OK)))
-        return cpu_write(rows, check, view.level);
+        return cpu_write(rows, check);
     check |= !gpu_frames;
-    /* Compare the first real use of each composition mode. Wait before
-     * reusing the single reference image, never after a live submission. */
-    unsigned mode = (view.pair ? 1u : 0u) | (view.level < 0 ? 0u : view.opacity == 255 ? 2u : 4u);
-    unsigned probe = mode & ~probing;
-    if (!retire_frames(check || probe ? 0 : FRAME_SLOTS - 1))
+    if (!retire_frames(check ? 0 : FRAME_SLOTS - 1))
         return 0;
     if (gpu_off)
         return 1; /* recovery already repainted the current shadow */
@@ -231,20 +219,18 @@ static int show(struct rows rows, int check, long source) {
         gpu_step = -2;
         output.running = !pthread_create(&output.writer, NULL, write_frames, NULL);
     }
-    if (!output.running || !gpu_submit(&slots[index], previous, check || probe ? (struct rows){0, H} : rows, view)) {
+    if (!output.running || !gpu_submit(&slots[index], previous, check ? (struct rows){0, H} : rows)) {
         if (!retire_frames(0))
             return 0;
         if (gpu_off)
             return 1;
         stop_writer();
         gpu_disable(gpu_step, gpu_result);
-        return cpu_write((struct rows){0, H}, 1, view.level);
+        return cpu_write((struct rows){0, H}, 1);
     }
-    if (check || probe)
+    if (check)
         scale_reference();
-    probing |= probe;
-    struct frame_job job = {.rows = rows, .check = check, .probe = probe, .level = view.level,
-                            .layers = !!view.pair, .faded = view.level >= 0 && view.opacity < 255,
+    struct frame_job job = {.rows = rows, .check = check,
                             .partial = slots[index].groups.begin > 0, .started = source,
                             .scaling = scaling, .submitted = frame_us()};
 #ifdef MOTION_CHECK

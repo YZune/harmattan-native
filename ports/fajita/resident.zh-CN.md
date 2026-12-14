@@ -17,7 +17,7 @@
 
 ## 安装后的开发调试
 
-1. 日常使用直接开机。调试改动时，在新目录构建，走[配对 RAM 流程](README.zh-CN.md#真机边界)。常驻版没有 USB 调试通道。要演练电源菜单，可在离线增强版上加 `--organiser --retail-ui --resident --rehearse-rom --panel-usb ID`，扩展包传到内存，电源命令只预览。
+1. 日常使用直接开机。调试改动时，在新目录构建，走[配对 RAM 流程](README.zh-CN.md#真机边界)。常驻版没有 USB 调试通道。要演练电源菜单，可在离线增强版上加 `--mcompositor PREFIX --resident --rehearse-rom --panel-usb ID`，扩展包传到内存，电源命令只预览。
 2. 为同一部手机**新建**私有配置，固定已验证的 RAM 镜像及对应的增强包或 ROM 摘要。保留序列号摘要和面板标识，使用安装后验收的 A/B 记录。这台手机只有 `slot-successful:a` 从 `no` 变为 `yes`。检查失败时不可照抄现场值来更新基准。旧配置与一次性回执随原构建保留。
 3. 手机上点**电源管理 → 进入 fastboot** 并确认。连接 USB，指定本次构建、配对配置和新采集路径，先运行 `paired_boot.py --check-phone`，匹配后用 `--boot` 临时启动一次。[无线限制与预检](hardware.zh-CN.md)仍然有效。
 4. 等临时会话返回 fastboot，核对配对返回、两槽状态和采集结果，再选 **Start** 正常启动常驻桌面。遇到异常就停止并保留日志。日常测试不重跑安装程序、不切槽、不重复标记 A 成功。永久升级需要另行授权并重新准备恢复方案。
@@ -28,7 +28,7 @@
 
 1. 用独立配对的 `--storage-survey --boot-audit` 镜像和 `--check-layout` 交叉核对。支持的初态为 A 槽启动，两槽均未确认成功、各剩 7 次尝试且可引导，扇区为 4096 字节，引导盘 GPT 有 96 项。测试机的两套底层固件存在差异，不激活 B。原系统和依赖 `system_b` 的后备启动可能失效。
 2. 用新建的勘测镜像加 `--rescue-copy` 执行一次配对读回。[rescue.py](rescue.py) 核对手机摘要、完整 64 MiB 的 `boot_a`、完整 2860 MiB 的 `system_b`、引导盘主备 GPT 头和两者共用的条目内容。再保存一份校验过的副本。保留原配对配置、回执和验证过的恢复工具。若无法进入引导程序，本地备份不能保证救回设备。
-3. 用 `--organiser --retail-ui --resident` 构建中文离线桌面。候选版使用 `--standalone-a UTC_SECONDS`，对应的独立 RAM 版使用 `--panel-usb ID --rehearse-rom`。两者使用相同的 `--session-seconds`，仅演练版受此时限约束。比较扩展包并[核对 ROM](check_rom.py)。另建 150 秒的 RAM 版加 `--power-check`，用配对 UI 检查验证三项预览、取消、超时与返回桌面。人工核对亮屏、触摸和按键。预览不会真正执行电源命令。
+3. 用 `--mcompositor PREFIX --resident` 构建中文离线桌面。候选版使用 `--standalone-a UTC_SECONDS`，对应的独立 RAM 版使用 `--panel-usb ID --rehearse-rom`。两者使用相同的 `--session-seconds`，仅演练版受此时限约束。比较扩展包并[核对 ROM](check_rom.py)。另建 150 秒的 RAM 版加 `--power-check`，用配对 UI 检查验证三项预览、取消、超时与返回桌面。人工核对亮屏、触摸和按键。预览不会真正执行电源命令。
 4. 私有上下文文件将 `candidate`、`rehearsal`、`capture`、`menu`、`menu_capture`、`survey`、`survey_capture`、`sizes`、`copy`、`backup` 和 `rootfs` 映射到相应路径。采集目录须对应已返回的会话。全程使用同一私有历史目录。[commission.py](commission.py) 检查证据，可用 `--prepare` 生成单步离线计划。每步分别用 `--install-plan` 新建配对离线增强版工具，并对照备份核对恢复计划。常规 [RAM 启动器](paired_boot.py) 拒绝维护镜像和独立启动镜像。
 
 ## 顺序与恢复

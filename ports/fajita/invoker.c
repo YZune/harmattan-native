@@ -158,10 +158,6 @@ int main(int argc, char **argv) {
 #ifdef WITH_IME
     if (which == NOTEPAD || which == CALENDAR || which == DEVICE_SETTINGS)
         setenv("QT_IM_MODULE", "MInputContext", 1);
-#ifdef DIAGNOSTIC
-    setenv("MALIIT_DEBUG", "1", 1);
-    setenv("MIC_ENABLE_DEBUG", "1", 1);
-#endif
 #endif
     int out = open(log_path, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC | O_NOFOLLOW, 0600);
     if (out >= 0) {

@@ -26,14 +26,10 @@ class Hardware(unittest.TestCase):
         build = prefix + module + b'after'
         verify.check_scaler(build)
         verify.check_scaler(build, module)
-        other = module[:-1]+b'x'
-        verify.check_scaler(build+other, module, other)
-        with self.assertRaises(ValueError):
-            verify.check_scaler(build, module, other)
         card = module[:-1]+b'c'
-        verify.check_scaler(build+other+card, module, other, card)
+        verify.check_scaler(build+card, module, card)
         with self.assertRaises(ValueError):
-            verify.check_scaler(build+other+card*2, module, other, card)
+            verify.check_scaler(build+card*2, module, card)
         for bridge in (prefix, module, build.replace(b'turnip', b'cpu'),
                        build.replace(b'XDamageSubtract', b''), build+module):
             with self.assertRaises(ValueError):

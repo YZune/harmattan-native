@@ -74,11 +74,12 @@ class RetailUI(unittest.TestCase):
             slots['slot-retry-count:'+slot] = '7'
         self.pack = b'test offline bytes'
         self.info = dict(bytes=len(self.pack), seconds=ui.CHECK_SECONDS, sha256=image.sha(self.pack),
-                         wifi=False, retail_ui=True)
+                         wifi=False, desktop=True, retail_ui=True, mcompositor=True)
         self.profile = dict(model='oneplus,fajita', serial_sha256='1'*64, image_sha256='2'*64,
                             ab=slots, hardware_sha256=self.info['sha256'], wifi_calibration_readonly=False,
                             panel_usb_id='HT6ABCDEF0000', ui_check=True)
-        self.meta = dict(mode='ui-check', run_id='HT61111111111', usb_id=self.profile['panel_usb_id'],
+        self.meta = dict(page_flip=True, card_cache=True, card_filter=True, card_worker=True,
+                         mode='ui-check', run_id='HT61111111111', usb_id=self.profile['panel_usb_id'],
                          sha256=self.profile['image_sha256'], hardware=self.info, system_ui=True,
                          ams641rw=True, keyboard=True, organiser=True, chinese=True, display_cycle=False,
                          display_recovery=True, panel_state=True, display_recommit=True, heartbeat=True, compression='xz')
@@ -208,11 +209,11 @@ class RetailUI(unittest.TestCase):
 
     @patch.object(ui, 'SHOTS', ['settings', 'over_dcp', 'standby', 'woken'])
     def test_replay_matches_the_foreground_and_lock_at_each_readback(self):
-        marker = 'UI_CHECK isolated=1\n'
+        marker = 'UI_CHECK isolated=1\nWM observer=1 composite=0.4\n'
         front = 'FRONT duicontrolpanel.launch id=abc\n'
-        start = (marker + 'X_WINDOW abc duicontrolpanel.launch/Duicontrolpanel.launch xy=0,0 wh=480x854 depth=24\n'
+        start = (marker + 'X_WINDOW abc duicontrolpanel.launch/Duicontrolpanel.launch xy=0,0 wh=854x480 depth=24\n'
                  + front)
-        opening = 'LOCK request=1\nX_WINDOW def sysuid/Sysuid xy=0,0 wh=480x854 depth=32\n'
+        opening = 'LOCK request=1\nX_WINDOW def sysuid/Sysuid xy=0,0 wh=854x480 depth=32\n'
         visible = 'LOCK visible=1 opens=1 closes=0\n'
         dim = 'STANDBY request=1 cause=idle\nSTANDBY visible=1\n'
         wake = 'STANDBY request=0 cause=double\nSTANDBY visible=0\n'
@@ -223,6 +224,7 @@ class RetailUI(unittest.TestCase):
         report = start + shots[0] + opening + visible + shots[1] + dim + shots[2] + wake + shots[3] + end
         self.assertEqual([row[0] for row in ui.replay_images(report)], ui.SHOTS)
         for invalid in (marker + report, report.removeprefix(marker), report.replace(front, '') + front,
+                        report.replace('wh=854x480', 'wh=480x854'), report.replace('WM observer=1', 'COMPOSITE'),
                         report.replace(visible + shots[1], shots[1] + visible),
                         report.replace(shots[2] + wake, wake + shots[2]),
                         report.replace(shots[3], 'FRONT home id=aaa\n' + shots[3] + front),

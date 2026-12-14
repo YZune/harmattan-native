@@ -6,7 +6,7 @@ Use this option with the paired, offline RAM build. See the [desktop guide](desk
 
 ## Using the phone
 
-1. Wait for Home and the first lock. Swipe inward from any edge across at least one third of the display. A short drag springs back. Start a vertical gesture at the edge of the picture or in the black margin. Only one contact is supported.
+1. Wait for Home and the first lock. Swipe inward from an edge to unlock. With a short drag, watch Nokia Swipe return the lock to its original position.
 2. Open **Settings**. Its brightness slider and **6T Controls** share the same five levels. The separate 6T menu retains session status, audio and volume controls.
 3. Under **Device → Display**, choose a timeout of 15, 30, 60, 120 or 180 seconds. The default is one minute. The swipe lock appears over the current app when idle. Unlock to continue there.
 4. The lock dims after 15 seconds. With the standby screen enabled, the original clock appears on a black background. Double-tap near the same point to show the full lock. The display settings control both options. A single tap on the clock stays on that screen. Swiping from the edge still unlocks it.
@@ -33,7 +33,7 @@ The launcher keeps the original name, icon, translations and command. The build 
 Follow the [base build](README.md) and [hardware steps](hardware.md) with Python 3.12 or later. Reuse SDK headers that pass the current input checks. If needed, extract them into a new directory with [sdk_headers.py](sdk_headers.py). Use the hardware guide's `fajita_hardware_build` function and new private output directories.
 
 ```sh
-fajita_hardware_build --organiser --retail-ui --panel-usb "$PANEL_USB_ID" \
+fajita_hardware_build --mcompositor "$D/mesa/install/usr" --panel-usb "$PANEL_USB_ID" \
     --session-seconds 1800 --out "$D/retail-ui"
 python3.12 -B "$P/verify.py" "$D/retail-ui" \
     --rootfs "$D/retail/retail-rootfs.ext4" --check-shader
@@ -55,9 +55,9 @@ python3.12 -B "$P/verify.py" "$D/retail-ui" --rootfs "$D/retail/retail-rootfs.ex
 
 ## Isolated UI check
 
-For the [original compositor](mcompositor.md), add `--mcompositor PREFIX` to the build below. This keeps the Settings replay and checks the rotated display, loaded graphics modules and page flips. Use a separate `--motion-check` build for in-flight window, menu and task checks.
+Settings replay checks the rotated display, the loaded [original compositor](mcompositor.md) and active page flips. Use a separate `--motion-check` run for transitions and task editing.
 
-For a host-only test, install the [X11 test dependencies](README.md) and run the following from the repository root. The test uses synthetic windows in a private Xvfb display. It exercises 1024 lock and unlock cycles across the four edges, varying the start point through the black margins and into the picture. It also checks cancellation, focus and keyboard transitions. It needs no phone or original media.
+The [host X11 test](README.md) uses a private Xvfb and synthetic client windows. It checks lock input forwarding, keyboard shape changes and overlay handoff without taking over WM ownership.
 
 ```sh
 python3.12 -B ports/fajita/tests/run_windows.py --sanitizers --lock-stress --keyboard-stress
@@ -66,7 +66,7 @@ python3.12 -B ports/fajita/tests/run_windows.py --sanitizers --lock-stress --key
 For the on-device test, use a separate build and profile. The fixed replay captures screen contents and must run without personal data. It cannot receive input commands from the host. A real contact stops the replay. On this build any complete Power press requests an early exit.
 
 ```sh
-fajita_hardware_build --organiser --retail-ui --ui-check --panel-usb "$PANEL_USB_ID" \
+fajita_hardware_build --mcompositor "$D/mesa/install/usr" --ui-check --panel-usb "$PANEL_USB_ID" \
     --session-seconds 150 --out "$D/ui-check"
 python3.12 -B "$P/verify.py" "$D/ui-check" \
     --rootfs "$D/retail/retail-rootfs.ext4" --check-shader

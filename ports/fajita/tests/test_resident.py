@@ -30,9 +30,10 @@ class Resident(unittest.TestCase):
             subprocess.run([binary], check=True)
 
     def test_ui_build_pairs(self):
-        info = dict(bytes=20, sha256='b'*64, seconds=150, wifi=False, retail_ui=True,
+        info = dict(bytes=20, sha256='b'*64, seconds=150, wifi=False, retail_ui=True, mcompositor=True,
                     desktop=True, resident=True, rom=dict(source='usb'))
-        base = dict(mode='panel', ams641rw=True, organiser=True, keyboard=True, system_ui=True, chinese=True)
+        base = dict(page_flip=True, card_cache=True, card_filter=True, card_worker=True,
+                    mode='panel', ams641rw=True, organiser=True, keyboard=True, system_ui=True, chinese=True)
         candidate = base | dict(mode='standalone', hardware=info | dict(rom=dict(source='partition')))
         replay = base | dict(mode='ui-check', power_check=True, hardware=info)
         self.assertEqual(hardware.launch_mode(replay), 'ui-check')

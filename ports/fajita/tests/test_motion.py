@@ -41,21 +41,40 @@ class Motion(unittest.TestCase):
         cls.detail = bytes((x*89 + y*23) % 251 for y in range(854) for x in range(ROW))
 
     def test_reject_mixed_builds_before_creating_an_image(self):
-        options = dict(self_contained=None, hardware=True, retail_ui=True, wifi=False, panel_usb=True,
+        options = dict(self_contained=None, hardware=True, retail_ui=True, wifi=False, panel_usb=True, diagnostic_usb=None,
                        mcompositor=Path('prefix'), motion_check=True, chinese=True, session_seconds=150,
                        ams641rw=True, organiser=True, keyboard=True, system_ui=True, storage_survey=False,
                        acoustic_check=False, usb_network=False, rehearse_rom=False, standalone_b=None)
         for bad in (dict(mcompositor=None), dict(performance=True), dict(threads=True), dict(resident=True),
-                    dict(panel_usb=None), dict(retail_ui=False), dict(usb_network=True), dict(modem_check='host'),
+                    dict(panel_usb=None), dict(usb_network=True), dict(modem_check='host'),
                     dict(wifi_scan_check=True), dict(standalone_b=1500000000), dict(session_seconds=301)):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 build.create(SimpleNamespace(**(options | bad)))
+
+    def test_no_desktop_target_can_omit_the_original_manager(self):
+        defaults = dict(wifi=False, storage_survey=False, acoustic_check=False, usb_network=False,
+                        hardware=True, panel_usb=True, rehearse_rom=False)
+        for mode in ({}, dict(desktop_check=True), dict(threads=True), dict(apps_check=True),
+                     dict(resident=True, standalone_a=1500000000), dict(resident=True, rehearse_rom=True)):
+            with self.subTest(mode=mode), self.assertRaisesRegex(ValueError, '--mcompositor'):
+                build.create(SimpleNamespace(**(defaults | mode)))
+
+    def test_bridge_cannot_reintroduce_window_management(self):
+        observer = b'WM observer=1 composite=%d.%d\0XCompositeQueryVersion\0_NET_ACTIVE_WINDOW'
+        compositor.verify_observer(observer, {})
+        for symbol in (b'XCompositeRedirectSubwindows', b'XCompositeRedirectWindow', b'XRaiseWindow',
+                       b'XSetInputFocus', b'XMoveResizeWindow', b'_NET_CLIENT_LIST_STACKING', b'GPU layers='):
+            with self.subTest(symbol=symbol), self.assertRaises(ValueError):
+                compositor.verify_observer(observer + b'\0' + symbol, {})
+        for bridge, meta in ((b'', {}), (observer, {'gpu_layers': False})):
+            with self.assertRaises(ValueError):
+                compositor.verify_observer(bridge, meta)
 
     def test_manifest_requires_paired_original_renderer_and_card_pipeline(self):
         pack = dict(bytes=123, seconds=150, wifi=False, retail_ui=True, desktop=True,
                     sha256='2'*64, mcompositor=True)
         base = dict(hardware=pack, keyboard=True, organiser=True, system_ui=True, ams641rw=True,
-                    chinese=True, page_flip=True, gpu_layers=True, card_cache=True, card_filter=True,
+                    chinese=True, page_flip=True, card_cache=True, card_filter=True,
                     card_worker=True)
         self.assertTrue(ui.mode(base | dict(mode='panel')))
         replay = base | dict(mode='ui-check', motion_check=True)
@@ -313,13 +332,13 @@ class Motion(unittest.TestCase):
     def test_contact_keyboard_checks_preview_after_typing_and_dark_edges(self):
         keys = desktop.sha(self.detail[536*ROW:])
         for label in ('form', 'name'):
-            with patch.object(desktop, 'check_region'), patch.dict(desktop.COMPOSITED_KEYS, {label: {keys}}):
-                desktop.check_render(label, self.detail, composited=True)
-                for x, y in ((120, 536), (120, 552), (472, 553), (471, 611), (17, 829)):
+            with patch.object(desktop, 'check_region'), patch.dict(desktop.COMPOSITED_KEYS, {label: keys}):
+                desktop.check_render(label, self.detail)
+                for x, y in ((120, 536), (120, 552), (470, 536), (472, 553), (471, 611), (475, 627), (17, 829)):
                     bad = bytearray(self.detail)
                     bad[y*ROW+x*3] ^= 1
                     with self.assertRaisesRegex(ValueError, 'keycap'):
-                        desktop.check_render(label, bad, composited=True)
+                        desktop.check_render(label, bad)
 
     def test_stale_ime_pixels_even_outside_the_glyph_crop(self):
         clean = bytearray(SIZE)
@@ -568,7 +587,8 @@ class Motion(unittest.TestCase):
                       'GLES swaps=100 draws=103 uploads=30 programs=6 errors=0',
                       'GLES swaps=200 draws=92 uploads=30 programs=6 errors=0',
                       'GLES swaps=200 draws=120 uploads=30 programs=6 errors=1',
-                      'EXIT gles-worker=1', 'EGL disconnected=64'):
+                      'EXIT gles-worker=1', 'EGL disconnected=64', 'COMPOSITE frame=1',
+                      'WM observer=1 composite=0.4'):
             with self.subTest(extra=extra), self.assertRaises(ValueError):
                 compositor.check_runtime(report+extra+'\n', True)
 

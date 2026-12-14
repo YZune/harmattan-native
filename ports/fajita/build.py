@@ -118,9 +118,7 @@ def verify_mode(tree, rid, device, keyboard, panel=False, *, standalone=False, u
                 b'REPLAY' not in bridge and b'/tmp/screen' not in bridge and
                 'bin/notes-read' not in tree.rows, 'unexpected panel replay or capture')
     elif device:
-        require(device.encode() in init and b'usb_gadget' in init and b'--automatic' in init,
-                'diagnostic mode mismatch')
-        require(b'REPLAY' in bridge and 'bin/notes-read' in tree.rows, 'incomplete diagnostic')
+        raise ValueError('retired unpaired replay')
     else:
         require(all(s not in init for s in (b'usb_gadget', b'--automatic', b'/dev/ttyGS0'))
                 and b'--interactive' in init, 'unexpected USB or automation')
@@ -131,31 +129,37 @@ def verify_mode(tree, rid, device, keyboard, panel=False, *, standalone=False, u
 def create(args):
     os.umask(0o077)
     lock = json.loads((SRC/'inputs.json').read_text())
-    embedded = args.self_contained is not None
+    if args.wifi and lock['vmlinuz'] == hardware.CRASHDUMP_KERNEL:
+        require(all(getattr(args, target, None) is None for target in
+                    ('standalone_a', 'standalone_b', 'self_contained')), hardware.RADIO_HOLD)
+        print(hardware.RADIO_HOLD, 'Building only for offline analysis.', flush=True)
+    gles = getattr(args, 'mcompositor', None)
+    if gles:
+        args.keyboard = args.system_ui = args.organiser = True
+    require(not any(getattr(args, name, None) is not None for name in
+                    ('standalone_b', 'self_contained', 'diagnostic_usb')), 'retired desktop target')
     parallel_xz = getattr(args, 'parallel_xz', False)
     if parallel_xz:
-        require(embedded or args.organiser or args.chinese,
-                '--parallel-xz requires --organiser, --chinese or --self-contained')
+        require(args.organiser or args.chinese,
+                '--parallel-xz requires --organiser or --chinese')
     review = getattr(args, 'crash_review', None)
     if review is not None:
         require(args.panel_usb and args.ams641rw and args.system_ui and not args.hardware and
-                not args.wifi and not args.diagnostic_usb and not embedded and args.standalone_b is None,
+                not args.wifi,
                 'crash review needs a private radio-free panel image without a hardware pack')
         previous = json.loads(review.read_bytes())['host_utc']
         require(type(previous) is int and 1325376000 <= previous <= 2147480000,
                 'bad prior session timestamp')
-    if args.wifi and lock['vmlinuz'] == hardware.CRASHDUMP_KERNEL:
-        require(args.standalone_b is None and not embedded, hardware.RADIO_HOLD)
-        print(hardware.RADIO_HOLD, 'Building only for offline analysis.', flush=True)
     modem_check = getattr(args, 'modem_check', None)
     scan_only = getattr(args, 'wifi_scan_check', False)
     driver_only = getattr(args, 'wlan_driver_check', False)
     connection_only = getattr(args, 'wifi_connection_check', False)
     wireless = args.wifi or scan_only or driver_only or connection_only
-    retail_mode = getattr(args, 'retail_ui', False)
+    retail_mode = bool(gles)
+    require(not getattr(args, 'retail_ui', False) or gles, 'the desktop requires --mcompositor PREFIX')
     threads = getattr(args, 'threads', False)
     performance = getattr(args, 'performance', False) or threads
-    require(not performance or retail_mode, '--performance requires the paired offline --retail-ui desktop')
+    require(not performance or retail_mode, '--performance requires the paired offline --mcompositor desktop')
     desktop_check = getattr(args, 'desktop_check', False)
     apps_check = getattr(args, 'apps_check', False)
     motion_check = getattr(args, 'motion_check', False)
@@ -163,68 +167,63 @@ def create(args):
     resident_mode = getattr(args, 'resident', False)
     boot_a = getattr(args, 'standalone_a', None)
     ui_check = getattr(args, 'ui_check', False) or desktop_check or apps_check or power_check or motion_check
-    gles = getattr(args, 'mcompositor', None)
-    require(not motion_check or gles, 'the motion replay needs the original compositor')
-    require(not gles or (retail_mode and args.panel_usb and not resident_mode and not performance),
-            'the stock compositor needs a paired offline retail UI build')
-    require(not resident_mode or (retail_mode and not performance and not embedded
-            and args.standalone_b is None and not args.diagnostic_usb
+    require(not motion_check or (gles and not performance),
+            'use the uninstrumented original compositor for motion timing')
+    require(gles or wireless or modem_check or args.storage_survey or args.acoustic_check or
+            args.usb_network or review or getattr(args, 'install_plan', None),
+            'the desktop requires --mcompositor PREFIX, including standalone and rehearsal images')
+    require(not resident_mode or (retail_mode and not performance
             and ((boot_a is not None and not args.panel_usb and not args.rehearse_rom)
                  or (boot_a is None and args.panel_usb and args.rehearse_rom))
             and (not ui_check or power_check)), 'resident mode needs a dedicated A candidate or paired rehearsal')
     require(boot_a is None or resident_mode, '--standalone-a requires --resident')
     require(not power_check or (resident_mode and args.rehearse_rom), 'power check requires a resident rehearsal')
     require(not ui_check or retail_mode and args.chinese and args.session_seconds == retail_ui.CHECK_SECONDS,
-            f'UI replays require --retail-ui --chinese and {retail_ui.CHECK_SECONDS} seconds')
+            f'UI replays require --mcompositor PREFIX --chinese and {retail_ui.CHECK_SECONDS} seconds')
     if retail_mode:
         require(args.hardware and (args.panel_usb or resident_mode) and args.ams641rw and args.organiser and
                 args.keyboard and args.system_ui and not wireless and not modem_check and
                 not args.storage_survey and not args.acoustic_check and not args.usb_network and
-                (not args.rehearse_rom or resident_mode) and args.standalone_b is None and not embedded,
+                (not args.rehearse_rom or resident_mode),
                 'retail UI needs its own paired offline hardware build with Calendar and keyboard')
     if connection_only:
         require(args.hardware and args.panel_usb and args.ams641rw and args.system_ui and
                 not args.wifi and not modem_check and not scan_only and not driver_only and
                 not args.usb_network and not args.storage_survey and not args.acoustic_check and
-                not args.rehearse_rom and args.standalone_b is None and not embedded and
-                not args.diagnostic_usb and args.session_seconds == hardware.CONNECTION_SECONDS,
+                not args.rehearse_rom and
+                args.session_seconds == hardware.CONNECTION_SECONDS,
                 'one manual hotspot connection needs its own 600 second paired panel build')
     if driver_only:
         require(args.hardware and args.panel_usb and args.ams641rw and args.system_ui and
                 not args.wifi and not modem_check and not scan_only and not args.usb_network and
                 not args.storage_survey and not args.acoustic_check and not args.rehearse_rom and
-                args.standalone_b is None and not embedded and args.session_seconds == hardware.DRIVER_SECONDS,
+                args.session_seconds == hardware.DRIVER_SECONDS,
                 'manual WLAN driver check needs its own 300 second paired panel build')
     if scan_only:
         require(args.hardware and args.panel_usb and args.ams641rw and args.system_ui and
                 not args.wifi and not modem_check and
                 not args.usb_network and not args.storage_survey and not args.acoustic_check and
-                not args.rehearse_rom and args.standalone_b is None and not embedded and
+                not args.rehearse_rom and
                 args.session_seconds == hardware.SCAN_SECONDS,
                 'passive scan needs its own 300 second paired panel build')
     if modem_check:
         require(args.hardware and args.panel_usb and not args.wifi and not args.usb_network and
                 not args.storage_survey and not args.acoustic_check and not args.rehearse_rom and
-                args.standalone_b is None and not embedded and
                 hardware.modem_duration(modem_check, args.session_seconds),
                 'modem check needs its own paired panel build and fixed duration')
     if args.usb_network:
         require(args.hardware and args.panel_usb and not args.wifi and not args.rehearse_rom and
-                not args.storage_survey and not args.acoustic_check and args.standalone_b is None and not embedded,
+                not args.storage_survey and not args.acoustic_check,
                 'USB networking needs a dedicated radio-free panel build without tests or ROM mode')
-    if embedded:
-        require(args.hardware and args.keyboard and args.system_ui and not args.wifi and
-                not args.organiser and not args.storage_survey and not args.acoustic_check and
-                not args.rehearse_rom and args.standalone_b is None and
-                not args.panel_usb and not args.diagnostic_usb and rom.seed_ok(args.self_contained),
-                'self-contained mode needs a valid seed, keyboard and offline hardware without Calendar or USB')
+    require(args.panel_usb or boot_a is not None, 'missing panel pairing or resident target')
+    require(not args.rehearse_rom or resident_mode, 'only the resident desktop uses a rehearsal')
     out = args.out.resolve()
     out.mkdir(parents=True, exist_ok=False)
     rid = args.run_id or 'HT6'+secrets.token_hex(5).upper()
-    seed = args.self_contained if embedded else boot_a if boot_a is not None else args.standalone_b
+    seed = boot_a
     standalone = seed is not None
     panel = bool(args.panel_usb) or standalone
-    device = args.diagnostic_usb or args.panel_usb
+    device = args.panel_usb
     require(rid != device, 'report and device IDs must be separate')
     flags = ['-DRUN_ID="'+rid+'"']
     if gles:
@@ -263,9 +262,7 @@ def create(args):
         flags.append('-DWITH_WIFI_SCAN=1')
     if driver_only:
         flags.append('-DWITH_WLAN_DRIVER=1')
-    rom_source = 'partition' if standalone and not embedded else 'usb' if args.rehearse_rom else None
-    if embedded:
-        flags += ['-DWITH_EMBEDDED=1', '-DWITH_CLOCK=1', '-DWITH_ROM=1']
+    rom_source = 'partition' if standalone else 'usb' if args.rehearse_rom else None
     if rom_source:
         require(args.hardware and not args.storage_survey and not args.acoustic_check and
                 (not args.rehearse_rom or args.panel_usb), 'ROM mode needs a separate hardware build')
@@ -291,7 +288,7 @@ def create(args):
         import commission
         require(args.panel_usb and args.hardware and args.ams641rw and args.system_ui and
                 not (rescue or args.storage_survey or args.acoustic_check or wireless or modem_check
-                     or args.usb_network or retail_mode or embedded or rom_source or review or ui_check)
+                     or args.usb_network or retail_mode or rom_source or review or ui_check)
                 and args.session_seconds == 120, 'maintenance requires a dedicated offline paired panel')
         install = json.loads(install_path.read_bytes())
         flags.extend(commission.compile_flags(install))
@@ -319,20 +316,12 @@ def create(args):
             require(sha((SRC/'panel-state'/name).read_bytes()) == digest, 'changed panel probe '+name)
         flags += ['-DPANEL_STATE=1']
     if device:
-        flags += ['-DPANEL_REPORT=1' if panel else '-DDIAGNOSTIC=1', '-DDEVICE_ID="'+device+'"']
-    flags += power_flags(args.diagnostic_usb, args.wait_on_usb, args.kernel_power, args.charge_to)
+        flags += ['-DPANEL_REPORT=1', '-DDEVICE_ID="'+device+'"']
     if args.keyboard:
         flags.append('-DWITH_IME=1')
     if args.chinese:
         require(args.keyboard, 'Chinese input requires --keyboard')
         flags.append('-DWITH_CHINESE=1')
-    if args.shell_views:
-        require(args.diagnostic_usb, 'shell view replay is diagnostic-only')
-        require(args.touch_context, 'the PR1.3 Home pan recognizer needs --touch-context')
-        flags.append('-DSHELL_VIEWS=1')
-    if args.app_cycle:
-        require(args.diagnostic_usb, 'application lifecycle replay is diagnostic-only')
-        flags.append('-DAPP_CYCLE=1')
     if args.system_ui:
         flags.append('-DSYSTEM_UI=1')
     if args.organiser:
@@ -356,7 +345,7 @@ def create(args):
         for name, digest in headers.items():
             require((inc/name).is_file() and image.file_sha(inc/name) == digest,
                     'restore SDK headers with sdk_headers.py for hardware support '+name)
-    role = 'standalone' if standalone else 'panel' if panel else 'diagnostic' if device else 'interactive'
+    role = 'standalone' if standalone else 'panel'
     if ui_check:
         role = 'ui-check'
     print('Building', role, rid, flush=True)
@@ -381,7 +370,7 @@ def create(args):
     with tempfile.TemporaryDirectory(dir=out) as tmp:
         scratch = Path(tmp)
         kernel, dtb = packages.prepare(args.packages, lock['packages'], scratch, tree,
-                                       args.kernel_power or resident_mode)
+                                       resident_mode)
         if args.panel_state:
             tree.file('fajita_panel_state.ko', args.panel_state.read_bytes(), 0o600)
         if args.ams641rw:
@@ -392,11 +381,11 @@ def create(args):
             tree.file('fajita_ams641rw.ko', args.ams641rw.read_bytes(), 0o600)
         if args.hardware:
             hardware.prepare(tree, args.hardware, args.packages/'kernel.apk', lock, scratch, wireless,
-                             embedded=embedded, usb_network=args.usb_network, modem_check=modem_check,
+                             usb_network=args.usb_network, modem_check=modem_check,
                              scan_only=scan_only or driver_only, connection_only=connection_only)
         retail = Retail(args.rootfs, scratch/'pr13', lock['retail_rootfs'])
-        retail.programs(args.keyboard, args.system_ui, args.organiser, clock=embedded)
-        retail.resources(args.keyboard, args.system_ui, args.organiser, clock=embedded,
+        retail.programs(args.keyboard, args.system_ui, args.organiser)
+        retail.resources(args.keyboard, args.system_ui, args.organiser,
                          calendar_override=retail_mode)
         if args.chinese:
             retail.chinese()
@@ -422,20 +411,17 @@ def create(args):
         retail.install(tree, late=retail_ui.DESKTOP_FILES if retail_mode else ())
         if retail_mode:
             tree.file(retail_ui.MAIN, retail_ui.launcher(tree.resolve(retail_ui.ORIGINAL_ENTRY)))
-            desktop.install(tree, retail.origins, native=bool(gles))
+            desktop.install(tree, retail.origins)
             if resident_mode:
                 resident.install(tree, args.chinese)
-        build_tools(tree, scratch, flags, bool(args.diagnostic_usb), args.power_context, args.touch_context)
+        build_tools(tree, scratch, flags, args.power_context, args.touch_context)
         symbols = check_elf(tree, scratch)
         if args.hardware:
-            if embedded:
-                extra = dict(embedded=True, seed=seed, wifi=False, seconds=args.session_seconds)
-            else:
-                extra = hardware.pack(tree, out, wireless, args.session_seconds,
-                                      rom_source=rom_source, seed=seed, usb_network=args.usb_network,
-                                      modem_check=modem_check, scan_only=scan_only, driver_only=driver_only,
-                                      connection_only=connection_only, retail=retail_mode, resident=resident_mode,
-                                      mcompositor=bool(gles))
+            extra = hardware.pack(tree, out, wireless, args.session_seconds,
+                                  rom_source=rom_source, seed=seed, usb_network=args.usb_network,
+                                  modem_check=modem_check, scan_only=scan_only, driver_only=driver_only,
+                                  connection_only=connection_only, retail=retail_mode, resident=resident_mode,
+                                  mcompositor=bool(gles))
             if args.acoustic_check:
                 extra['acoustic_check'] = True
             if args.storage_survey:
@@ -443,20 +429,20 @@ def create(args):
                 if getattr(args, 'boot_audit', False):
                     extra['boot_audit'] = True
             hardware.verify(tree, out, extra, lock['hardware'], standalone=standalone)
-        packages.verify_payload(tree, lock, kernel, dtb, args.kernel_power, bool(args.panel_state),
-                                bool(args.ams641rw), bool(args.hardware), args.acoustic_check, embedded=embedded,
+        packages.verify_payload(tree, lock, kernel, dtb, False, bool(args.panel_state),
+                                bool(args.ams641rw), bool(args.hardware), args.acoustic_check,
                                 resident=resident_mode)
         verify_mode(tree, rid, device, args.keyboard, panel, standalone=standalone, ui_check=ui_check)
         require(not any('qemu' in path.lower() for path in tree.rows), 'unexpected emulator file')
-        codec = 'xz' if embedded or args.organiser or args.chinese else 'gzip'
+        codec = 'xz' if args.organiser or args.chinese else 'gzip'
         data = image.build(tree, kernel, dtb, codec, parallel_xz=parallel_xz)
         require(len(data) <= image.LIMIT, 'exceeds the RAM boot size limit')
         image.verify(data, kernel+dtb, tree)
     report = dict(run_id=rid, usb_id=device, mode=role, keyboard=args.keyboard, service_mapper=True,
-                  composite=True, shell_views=args.shell_views, app_cycle=args.app_cycle,
-                  display_cycle=not bool(args.ams641rw), display_recovery=not bool(args.diagnostic_usb),
+                  composite=True, shell_views=False, app_cycle=False,
+                  display_cycle=not bool(args.ams641rw), display_recovery=True,
                   ams641rw=bool(args.ams641rw),
-                  display_recommit=not bool(args.diagnostic_usb),
+                  display_recommit=True,
                   panel_state=bool(args.panel_state),
                   system_ui=args.system_ui,
                   organiser=args.organiser, calendar_setup=args.organiser, chinese=args.chinese,
@@ -465,15 +451,14 @@ def create(args):
                   touch_context=bool(args.touch_context),
                   heartbeat=args.system_ui,
                   qt_im_switcher=args.keyboard,
-                  wait_on_usb=args.wait_on_usb, kernel_power=args.kernel_power,
-                  charge_to=args.charge_to,
+                  wait_on_usb=False, kernel_power=False,
+                  charge_to=9,
                   bytes=len(data), sha256=sha(data), kernel_sha256=sha(kernel), dtb_sha256=sha(dtb),
                   retail_sha256=lock['retail_rootfs'], sources=retail.origins, checked=symbols,
                   entries=tree.manifest())
     if args.hardware:
         report['hardware'] = extra
         report['frame_slots'] = 2
-        report['gpu_layers'] = True
         if retail_mode:
             report['page_flip'] = True
             report['card_cache'] = True
@@ -516,11 +501,9 @@ def main():
     parser.add_argument('--parallel-xz', action='store_true',
                         help='use the host xz command for a faster, slightly larger XZ image')
     parser.add_argument('--mcompositor', type=Path, metavar='PREFIX',
-                        help='run the original PR1.3 window manager with the verified Freedreno ES2 build')
+                        help='build the PR1.3 desktop using the verified Freedreno ES2 prefix')
     parser.add_argument('--hardware', type=Path, metavar='CACHE',
                         help='build a digest-pinned RAM extension with Adreno and speaker support')
-    parser.add_argument('--retail-ui', action='store_true',
-                        help='add the original Settings, lock, status menu and offline desktop applications')
     parser.add_argument('--performance', action='store_true',
                         help='stream numeric CPU, display GPU, memory and battery samples on the offline desktop')
     parser.add_argument('--threads', action='store_true',
@@ -564,34 +547,19 @@ def main():
                         help='offline development only, Wi-Fi held after a modem-related system crash')
     parser.add_argument('--session-seconds', type=int, default=120, help='bounded UI time, 120..1800')
     usb = parser.add_mutually_exclusive_group()
-    usb.add_argument('--self-contained', type=int, metavar='UTC_SECONDS',
-                     help='single offline boot image with Clock, no Calendar, USB or system partition')
     usb.add_argument('--standalone-a', type=int, metavar='UTC_SECONDS',
                      help='resident candidate for boot_a with a fixed read-only system_b payload')
-    usb.add_argument('--standalone-b', type=int, metavar='UTC_SECONDS',
-                     help='build a no-USB, read-only slot B candidate with this provisional UTC seed')
     parser.add_argument('--rehearse-rom', action='store_true',
                         help='rehearse the ROM payload through paired RAM, without storage access to system_b')
-    usb.add_argument('--diagnostic-usb', type=checked_id, help='opt in to replay and one-way USB reports')
     usb.add_argument('--panel-usb', type=checked_id, help='interactive display status, no screenshots, paired payload delivery with --hardware')
     parser.add_argument('--panel-state', type=Path, metavar='KO',
                         help='include the pinned, read-only 6T DCS status module in a panel or standalone build')
     parser.add_argument('--ams641rw', type=Path, metavar='KO',
                         help='bind the pinned AMS641RW module with its matching DCS probe')
     parser.add_argument('--run-id', type=checked_id, help='reproduce one earlier build without booting it')
-    parser.add_argument('--wait-on-usb', action='store_true',
-                        help='allow up to 90 minutes of monitored charging before UI, diagnostics only')
-    parser.add_argument('--kernel-power', action='store_true',
-                        help='probe the stock SDM845 charger and ADC drivers during a low-battery wait')
-    parser.add_argument('--charge-to', type=int, default=9,
-                        help='wait for a reserve of 9..40 percent before the UI (monitored driver only)')
     parser.add_argument('--keyboard', action='store_true', help='include the original Maliit keyboard')
     parser.add_argument('--chinese', action='store_true',
                         help='use PR1.3 Simplified Chinese with English and Pinyin layouts')
-    parser.add_argument('--shell-views', action='store_true',
-                        help='also exercise the original task switcher and Events via pointer gestures')
-    parser.add_argument('--app-cycle', action='store_true',
-                        help='also test exit and cold relaunch via the top edge in a diagnostic')
     parser.add_argument('--system-ui', action='store_true',
                         help='include PR1.3 sysuid and require a fresh clock_image.py copy to boot')
     parser.add_argument('--organiser', action='store_true',

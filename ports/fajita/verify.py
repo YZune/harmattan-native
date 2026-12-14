@@ -65,14 +65,14 @@ GLYPHS = {
 }
 
 
-def check_scaler(bridge, module=None, composition=None, card=None):
+def check_scaler(bridge, module=None, card=None):
     """Match a separate compiler output against the executable, without loading either."""
     magic = b'\x03\x02\x23\x07'
     require(all(marker in bridge for marker in (
         b'/xl/lib/libvulkan_freedreno.so', b'GPU device=630 backend=turnip compare=exact',
         b'GPU completed=', b'GPU fallback step=', b'XDamageSubtract', magic)),
         'missing Adreno scaler or damage tracking')
-    for name, code in (('scale', module), ('compose', composition), ('card', card)):
+    for name, code in (('scale', module), ('card', card)):
         if code is not None:
             require(len(code) > 20 and not len(code) % 4 and code.startswith(magic) and
                     bridge.count(code) == 1, 'embedded compute shader differs from '+name+'.comp')
@@ -116,7 +116,7 @@ def _checked_image(folder, *, check_shader):
     standalone = meta['mode'] == 'standalone'
     ui_check = meta['mode'] == 'ui-check'
     panel = meta['mode'] == 'panel' or standalone or ui_check
-    require(meta['mode'] in (('diagnostic', 'panel', 'ui-check') if meta['usb_id'] else ('interactive', 'standalone')),
+    require(meta['mode'] in (('panel', 'ui-check') if meta['usb_id'] else ('standalone',)),
             'mode mismatch')
     if meta['usb_id']:
         require(re.fullmatch('HT6[A-F0-9]{10}', meta['usb_id']), 'invalid USB identity')
@@ -256,11 +256,9 @@ def _checked_image(folder, *, check_shader):
     require(('frame_slots' not in meta or (extra and type(meta['frame_slots']) is int and
             meta['frame_slots'] == 2)) and (b'GPU queue=all slots=2 ' in bridge) == ('frame_slots' in meta),
             'unexpected display queue')
-    require(('gpu_layers' not in meta or (meta.get('frame_slots') and meta['gpu_layers'] is True)) and
-            (b'GPU layers=' in bridge) == ('gpu_layers' in meta), 'unexpected display compositor')
+    compositor.verify_observer(bridge, meta)
     if extra:
         check_scaler(bridge, compile_scaler() if check_shader else None,
-                     compile_scaler('compose') if check_shader and meta.get('gpu_layers') else None,
                      compile_scaler('card') if check_shader and meta.get('card_filter') else None)
     state_path = b'/sys/module/fajita_panel_state/parameters/status'
     require((b'/fajita_panel_state.ko' in init) == state and
@@ -281,10 +279,10 @@ def _checked_image(folder, *, check_shader):
     require((b'HOME flick dir=' in bridge) == bool(meta.get('shell_views')), 'view replay mismatch')
     if meta.get('composite'):
         native = bool(extra and extra.get('mcompositor'))
-        owner = tree.resolve(compositor.LIBRARY) if native else bridge
-        require(b'XCompositeRedirectSubwindows' in owner and b'_NET_CLIENT_LIST_STACKING' in owner and
-                (b'WM observer=1' in bridge) == native and
-                (b'XCompositeRedirectSubwindows' in bridge) != native, 'wrong window manager')
+        if native:
+            owner = tree.resolve(compositor.LIBRARY)
+            require(b'XCompositeRedirectSubwindows' in owner and b'_NET_CLIENT_LIST_STACKING' in owner,
+                    'wrong original window manager')
         require('xl/lib/libXcomposite.so.1' in tree.rows, 'missing XComposite library')
     if meta.get('service_mapper') or 'usr/bin/mservicemapper' in tree.rows:
         require(sha(tree.resolve('usr/bin/mservicemapper')) ==
@@ -1016,7 +1014,7 @@ def _panel(meta, session, *, expired_scan, samples=None, threads=None, motion=No
                 import desktop_replay
                 result['retail_ui'] = desktop_replay.check_session(session, text)
             else:
-                result['retail_ui'] = retail_ui.check_session(session, text, extended=meta['hardware'].get('desktop', False))
+                result['retail_ui'] = retail_ui.check_session(session, text)
         else:
             require('UI_TEST ' not in text and 'UI_CHECK ' not in text, 'unexpected UI replay')
             result['retail_ui'] = retail_ui.check_locks(text)
@@ -1056,22 +1054,20 @@ def _panel(meta, session, *, expired_scan, samples=None, threads=None, motion=No
             from receiver import hardware_ending
             require(hardware_ending(text.encode()) == 'completed', 'unfinished hardware session')
             result['hardware'] = hardware.observations(text, meta['hardware'], updates, expired_scan=expired_scan)
-            require(bool(meta.get('gpu_layers')) == bool(re.search(r'^GPU layers', text, re.M)),
+            require(not re.search(r'^GPU layers', text, re.M),
                     'unexpected layer evidence')
             if meta.get('frame_slots'):
                 hw = result['hardware']
                 timing = hw.get('presentation', {})
                 require(timing, 'missing frame timing for queued presentation')
                 timing['queue'] = frame_time.queue_observations(text, timing, hw['turnip_frames'])
-                if meta.get('gpu_layers'):
-                    timing['composition'] = frame_time.composition(text, hw)
                 if meta.get('page_flip'):
                     timing['scanout'] = frame_time.page_flips(text, updates, timing['checks'])
                     if meta.get('motion_check'):
                         motion_replay.check_timing(timing, result['retail_ui'])
                 tests = re.findall(r'^GPU offscreen=(.*)$', text, re.M)
                 offscreen = meta.get('card_filter') and meta['mode'] == 'ui-check' and not hw['cpu_fallback']
-                require(tests == (['2 translate=1 blend=1 compare=exact'] if offscreen else []),
+                require(tests == (['2 scale=1 compare=exact'] if offscreen else []),
                         'wrong offscreen comparison evidence')
                 if offscreen:
                     timing['offscreen_verified'] = 2
@@ -1349,8 +1345,7 @@ def main():
         print(hardware.RADIO_HOLD, 'Verifying local files only.', flush=True)
     if args.check_shader:
         print('Verified embedded SPIR-V against scale.comp'+
-              (', compose.comp, card.comp' if meta.get('card_filter') else
-               ' and compose.comp' if meta.get('gpu_layers') else ''), flush=True)
+              (' and card.comp' if meta.get('card_filter') else ''), flush=True)
     print('Verified boot image', meta['mode'], meta['run_id'], meta['sha256'], flush=True)
     if args.rootfs:
         print('Verified original PR1.3 files', compare_retail(meta, args.rootfs), flush=True)

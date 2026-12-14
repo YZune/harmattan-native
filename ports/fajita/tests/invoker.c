@@ -4,6 +4,7 @@
 #endif
 #define WITH_HARDWARE
 #define WITH_RETAIL_UI
+#define WITH_MCOMPOSITOR
 #include "../invoker.c"
 #include <assert.h>
 

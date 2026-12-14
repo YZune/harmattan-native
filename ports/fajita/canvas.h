@@ -3,6 +3,9 @@
  * 480 x 854, including the original replay coordinates. */
 #ifndef FAJITA_CANVAS_H
 #define FAJITA_CANVAS_H
+#if defined(WITH_RETAIL_UI) && !defined(WITH_MCOMPOSITOR)
+#error The Harmattan desktop requires the PR1.3 compositor
+#endif
 #ifdef WITH_MCOMPOSITOR
 #define X_SCREEN "854x480x24"
 #define RASTER_LIB "/usr/lib/libfajita-raster.so"

@@ -6,7 +6,7 @@
 
 ## 在手机上使用
 
-1. 等待 Home 和首次锁屏出现。从任一边缘向内滑过画面的三分之一即可划开，短距离拖动再松手会回弹。上下滑动可以从画面边缘或黑边开始。仅支持单指。
+1. 等待 Home 与首次锁屏出现。从任一边缘向内滑动解锁。短拖并松手，观察诺基亚 Swipe 将锁屏送回原位。
 2. 打开「设置」。主页面的亮度滑块和「6T 控制」共用五档亮度。「6T 控制」仍提供会话状态、试听和音量调节。
 3. 在「设备 → 显示」中选择 15 秒、30 秒、1 分钟、2 分钟或 3 分钟的显示超时，默认为 1 分钟。无操作达到这个时间后，在当前应用上方显示锁屏。划开即可继续使用原来的应用。
 4. 锁屏静置 15 秒后会降到最低支持亮度。开启「待机屏幕」时，会显示原版黑底时钟。开启「点击两次开启屏幕」后，在相近位置双击可唤回完整锁屏。这两项都在「显示」中设置。单击时钟会保留待机画面，从边缘滑动仍可直接解锁。
@@ -33,7 +33,7 @@
 使用 Python 3.12 或更新版本，按照[基础构建](README.zh-CN.md)和[增强版指南](hardware.zh-CN.md)准备输入。可复用通过当前输入校验的 SDK 头文件。需要重新提取时，用 [sdk_headers.py](sdk_headers.py) 输出到新目录。使用增强版指南中的 `fajita_hardware_build` 函数，每次构建指定新的私有输出目录。
 
 ```sh
-fajita_hardware_build --organiser --retail-ui --panel-usb "$PANEL_USB_ID" \
+fajita_hardware_build --mcompositor "$D/mesa/install/usr" --panel-usb "$PANEL_USB_ID" \
     --session-seconds 1800 --out "$D/retail-ui"
 python3.12 -B "$P/verify.py" "$D/retail-ui" \
     --rootfs "$D/retail/retail-rootfs.ext4" --check-shader
@@ -55,9 +55,9 @@ python3.12 -B "$P/verify.py" "$D/retail-ui" --rootfs "$D/retail/retail-rootfs.ex
 
 ## 隔离界面测试
 
-使用[原版合成器](mcompositor.zh-CN.md)时，在下方构建命令中加上 `--mcompositor PREFIX`。设置回放保持原有操作，并核对旋转后的画面、已加载的图形模块和翻页。检查窗口过渡、菜单收起及任务编辑时，单独构建 `--motion-check` 版本。
+设置回放核对旋转后的画面、已加载的[原版合成器](mcompositor.zh-CN.md)和活动显示页。窗口过渡和任务编辑由单独的 `--motion-check` 会话验收。
 
-仅在主机测试时，准备好 [X11 测试依赖](README.zh-CN.md)，从仓库根目录执行以下命令。测试在独立的 Xvfb 显示上创建合成窗口，循环锁屏和解锁 1024 次，从四边分别滑入，改变滑动起点以覆盖黑边和画面边缘。还会核对取消手势、窗口焦点和键盘切换。无需手机或原始介质。
+[主机 X11 测试](README.zh-CN.md)在独立 Xvfb 中创建测试窗口，检查锁屏输入转发、键盘区域变化和合成层交接，并确认显示桥没有取得窗口管理权。
 
 ```sh
 python3.12 -B ports/fajita/tests/run_windows.py --sanitizers --lock-stress --keyboard-stress
@@ -66,7 +66,7 @@ python3.12 -B ports/fajita/tests/run_windows.py --sanitizers --lock-stress --key
 手机端测试使用独立的镜像和配对配置。固定回放会采集屏幕内容，只用于没有个人数据的测试会话。此版本不能从主机接收输入指令。检测到真实触点便停止回放，完整按下并松开电源键会请求提前退出。
 
 ```sh
-fajita_hardware_build --organiser --retail-ui --ui-check --panel-usb "$PANEL_USB_ID" \
+fajita_hardware_build --mcompositor "$D/mesa/install/usr" --ui-check --panel-usb "$PANEL_USB_ID" \
     --session-seconds 150 --out "$D/ui-check"
 python3.12 -B "$P/verify.py" "$D/ui-check" \
     --rootfs "$D/retail/retail-rootfs.ext4" --check-shader

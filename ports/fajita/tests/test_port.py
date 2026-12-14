@@ -237,7 +237,7 @@ class SourceOnly(unittest.TestCase):
             exe = Path(tmp)/'scanout'
             subprocess.run(['cc', '-std=c11', '-O2', '-pthread', '-Wall', '-Wextra', '-Werror',
                             SRC/'tests/scanout.c', '-o', exe], check=True)
-            for mode in ('ok', 'cpu', 'timeout', 'mismatch', 'probe', 'bad-probe', 'submit', 'write', 'read'):
+            for mode in ('ok', 'cpu', 'timeout', 'mismatch', 'checked', 'submit', 'write', 'read'):
                 with self.subTest(mode=mode):
                     subprocess.run([exe, mode], check=True, cwd=tmp, stdout=subprocess.PIPE, timeout=10)
 

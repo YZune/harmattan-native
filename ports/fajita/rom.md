@@ -2,32 +2,11 @@
 
 [简体中文](rom.zh-CN.md) · [Hardware build](hardware.md) · [Device precautions](README.md)
 
-**The two earlier designs here are for offline comparison and paired RAM rehearsal only.** The [resident A desktop](resident.md) uses a separate build, power service and installation procedure. Passing size and rehearsal checks gives no permission to flash. The paired launcher rejects both standalone images. Use only radio-free images. Both automatic and manual modem starts have been followed by a full system crash.
+The earlier single-image and slot B experiments are retired. The [resident A target](resident.md) uses the same PR1.3 desktop as the paired session. The read-only layout checks below do not authorize installation.
 
-## Single boot image
+## Layout
 
-The [hardware build function](hardware.md) can put the desktop, Adreno, audio and the original Clock directly in `boot.img`. This mode needs no USB interface, loader, extension file, slot argument or system partition. It deliberately leaves out Calendar and its dependency tree to stay within 60,500,000 bytes. It retains Home, Notes, Calculator, Chinese and English input, local time adjustment, brightness, speaker playback and the time limit. All data is volatile. There is no radio, recording or storage survey.
-
-```sh
-SEED="$(date -u +%s)"
-fajita_hardware_build --out "$D/single" --self-contained "$SEED" --session-seconds 1800
-python3 -B "$P/verify.py" "$D/single" --rootfs "$D/retail/retail-rootfs.ext4" --check-shader
-```
-
-Do not add `--organiser` to this command. Keep the UTC seed and run ID for offline reproduction. Check Shanghai time on each startup. A 30-minute build measured 58,445,824 bytes with 3,817 original files checked against PR1.3. Offline verification checks every embedded module, firmware and library from the hardware lock, absence of the secondary loader and separation from the USB builds. No handset has booted this image. It lacks a storage-backed boot test and a confirmed slot fallback. The two-file rehearsal below cannot validate this mode.
-
-## Two-file layout with Calendar
-
-This design targets the observed layout with A current and two consistent size observations. B already has an Android boot header and an ext signature. Even a dedicated handset needs a fallback. Replacing B would destroy its existing contents.
-
-| Object | Read-only observation | Design |
-| --- | --- | --- |
-| `boot_b` | 64 MiB, Android boot header | `boot.img` with pinned kernel, device tree, temporary root and PR1.3 desktop. Retain the 60,500,000 byte limit |
-| `system_b` | 2,860 MiB, ext signature | `system_b.img`, a single raw payload aligned to 4 KiB. It has no Android filesystem. Do not treat it as free space or an ext image |
-| A, `vendor`, `odm`, `dtbo`, `vbmeta`, `misc` | Two AVB headers found, DTBO type unconfirmed. No content read from `misc` | Leave intact. Installed boot chain, verification and rollback behavior remain untested |
-| `userdata` | F2FS signature | Never mount, format or use for this port |
-
-The [loader](load-pack.c) requires a unique `androidboot.slot_suffix=_b` on the kernel command line before attempting a read-only open. It checks the exact label, device number and 2,998,927,360 byte capacity. It rejects aliases, duplicates, other slots and malformed headers. The [envelope](rom.py) binds the target, compressed length, inner SHA-256 and zero padding. The loader checks the embedded plan before decompression. The candidate has no USB session and uses a provisional UTC seed provided at build time. Check and confirm Shanghai time in **6T Settings**. Time adjustments affect the kernel session clock only. Battery monitoring, time limits and the Power key return to fastboot remain in place.
+The only resident target is a verified `boot_a` candidate with a fixed, read-only `system_b` payload. The [loader](load-pack.c) checks the expected slot, device size, envelope, hash and padding. A paired rehearsal consumes the same payload in RAM over USB. Both partitions contain existing data. Follow the [backup and recovery requirements](resident.md) before any separately authorized change.
 
 ## Read-only survey
 
@@ -55,8 +34,8 @@ Use the same duration and features for both builds. The [radio hold](hardware.md
 
 ```sh
 SEED="$(date -u +%s)"
-fajita_hardware_build --organiser --out "$D/candidate" --standalone-b "$SEED" --session-seconds 180
-fajita_hardware_build --organiser --out "$D/rehearsal" --panel-usb "$PANEL_USB_ID" --rehearse-rom --session-seconds 180
+fajita_hardware_build --mcompositor "$D/mesa/install/usr" --resident --out "$D/candidate" --standalone-a "$SEED" --session-seconds 180
+fajita_hardware_build --mcompositor "$D/mesa/install/usr" --resident --out "$D/rehearsal" --panel-usb "$PANEL_USB_ID" --rehearse-rom --session-seconds 180
 python3 -B "$P/verify.py" "$D/candidate" --rootfs "$D/retail/retail-rootfs.ext4" &&
 python3 -B "$P/verify.py" "$D/rehearsal" --rootfs "$D/retail/retail-rootfs.ext4" &&
 cmp "$D/candidate/system_b.img" "$D/rehearsal/system_b.img"

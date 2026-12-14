@@ -25,21 +25,19 @@ class Desktop(unittest.TestCase):
         files = {base+'libmeegotouchhome.css': b'@import "custom.css";',
                  base+'libmeegotouchhome-default.css': b'launch-timeout: 5000;'}
         tree = SimpleNamespace(rows=files, resolve=lambda key: files.get(key, b''))
-        desktop.check_home_style(tree, True)
+        desktop.check_home_style(tree)
+        files[base+'custom.css'] = b'LauncherButtonStyle { launch-timeout: 600; }'
         with self.assertRaises(ValueError):
-            desktop.check_home_style(tree, False)
-        files[base+'custom.css'] = desktop.CUSTOM_STYLE
-        desktop.check_home_style(tree, False)
-        with self.assertRaises(ValueError):
-            desktop.check_home_style(tree, True)
+            desktop.check_home_style(tree)
         del files[base+'custom.css']
-        files[base+'libmeegotouchhome-default.css'] = desktop.CUSTOM_STYLE
+        files[base+'libmeegotouchhome-default.css'] = b'launch-timeout: 600;'
         with self.assertRaises(ValueError):
-            desktop.check_home_style(tree, True)
+            desktop.check_home_style(tree)
 
     def test_separate_offline_replay(self):
-        info = dict(bytes=123, seconds=150, wifi=False, retail_ui=True, desktop=True, sha256='2'*64)
-        meta = dict(hardware=info, mode='ui-check', keyboard=True, organiser=True, system_ui=True,
+        info = dict(bytes=123, seconds=150, wifi=False, retail_ui=True, mcompositor=True, desktop=True, sha256='2'*64)
+        meta = dict(page_flip=True, card_cache=True, card_filter=True, card_worker=True,
+                    hardware=info, mode='ui-check', keyboard=True, organiser=True, system_ui=True,
                     ams641rw=True, chinese=True, desktop_check=True)
         self.assertTrue(ui.mode(meta))
         self.assertEqual(hardware.launch_mode(meta), 'ui-check')
@@ -98,12 +96,22 @@ class Desktop(unittest.TestCase):
         })
         self.assertEqual(apps.ROLES['quick'], 'clock')
 
+    def test_keyboard_checks_the_original_clients_independently(self):
+        report = ''.join(f'WM key_edge={i} ms={i * 150} keys=fe474747,fd0f0f0f,fa000000 '
+                         'book=e0e1e2,e0e1e2,e0e1e2 display=484848,111111,040404\n' for i in range(1, 9))
+        replay.check_keyboard_sources(report)
+        for bad in ('', report + report, report.replace('ms=600', 'ms=301'),
+                    report.replace('fe474747', 'fe474748'), report.replace('e0e1e2', 'e0e1e1'),
+                    report.replace('111111', '101010')):
+            with self.assertRaises(ValueError):
+                replay.check_keyboard_sources(bad)
+
     def test_contact_form_requires_both_header_and_keyboard(self):
         canvas = bytearray(480*854*3)
         header = ui.sha(replay.crop(canvas, 0, 36, 460, 204))
-        keys = ui.sha(replay.crop(canvas, 0, 542, 480, 762))
+        keys = ui.sha(canvas[536*1440:])
         with patch.dict(replay.REGIONS, form=((0, 36, 460, 204), header)), \
-                patch.object(replay, 'LETTER_KEYS', {keys}):
+                patch.dict(replay.COMPOSITED_KEYS, form=keys):
             replay.check_render('form', canvas)
             for row in (50, 596):
                 changed = canvas.copy()
@@ -190,14 +198,13 @@ class Desktop(unittest.TestCase):
     def test_sound_slider_requires_board_confirmation_and_restore(self):
         report = ('MAIN_VOLUME read=1\nMAIN_VOLUME set=2\n'
                   'UI_TEST image=22 label=tones front=duicontrolpanel.launch\nMAIN_VOLUME set=1\n')
-        ui.check_sound_steps(report)
         ready = 'WM sound_slider=0 stable_ms=4051 tap_ms=4350\n'
         traced = report.replace('MAIN_VOLUME set=2', ready+'MAIN_VOLUME set=2')
-        self.assertEqual(ui.check_sound_steps(traced, composited=True), 4350)
+        self.assertEqual(ui.check_sound_steps(traced), 4350)
         for bad in (report, report+ready, ready+report, traced+ready, traced.replace('slider=0','slider=1'),
                     traced.replace('4350','6001'), traced.replace('4051','4200')):
             with self.assertRaises(ValueError):
-                ui.check_sound_steps(bad, composited=True)
+                ui.check_sound_steps(bad)
         for bad in (report.replace('set=2', 'set=3'), report.replace('tones', 'phone'),
                     report.split('MAIN_VOLUME set=1')[0], report+'MAIN_VOLUME set=1\n',
                     report.replace('MAIN_VOLUME set=2\n', '')+'MAIN_VOLUME set=2\n'):
@@ -205,9 +212,8 @@ class Desktop(unittest.TestCase):
                 ui.check_sound_steps(bad)
         with patch.object(ui, 'sha', return_value=ui.TITLES['tones']):
             black = bytes(480*854*3)
-            ui.check_render('tones', black)
             with self.assertRaisesRegex(ValueError, 'volume slider'):
-                ui.check_render('tones', black, extended=True)
+                ui.check_render('tones', black)
 
     def test_music_uses_the_same_five_tones_and_private_queues(self):
         data = '\n'.join(desktop.songs())
@@ -296,7 +302,8 @@ class Desktop(unittest.TestCase):
                 apps.check_render(label, bytes(480*854*3))
 
     def test_foreground_class_and_identity(self):
-        text = ('UI_CHECK isolated=1\nX_WINDOW 23 gallery/Gallery xy=0,0 wh=480x854 depth=24\n'
+        text = ('UI_CHECK isolated=1\nWM observer=1 composite=0.4\n'
+                'X_WINDOW 23 gallery/Gallery xy=0,0 wh=854x480 depth=24\n'
                 'FRONT gallery id=23\nUI_TEST image=0 label=grid front=gallery window=23 '
                 'lock=0 phase=0 hash=01234567\nEND status=0 updates=99 touch=0 swipes=5 cancelled=0 errors=0\n')
         def parse(report):
@@ -309,12 +316,13 @@ class Desktop(unittest.TestCase):
 
     def test_reopened_book_requires_new_process_and_actual_close(self):
         text = ('PROCESS FirstBook /usr/bin/contacts pid=200 QtGui=1 libfajita-contacts.so=1 emulation=0\n'
-                'OWNER FirstBook pid=200 uid=1000 gid=1000\nCLOSE request id=c0000e\n'
-                'DISMISS contacts id=c0000e dy=690\nOWNER AddressBook pid=203 uid=1000 gid=1000\n')
+                'OWNER FirstBook pid=200 uid=1000 gid=1000\n label=contact_resume sample\n'
+                'WM down=c0000e dy=690\nWM destroyed=c0000e\n label=contact_reopened sample\n'
+                'OWNER AddressBook pid=203 uid=1000 gid=1000\n')
         replay.check_relaunch(text, 'c0000e')
         for old, new in (('pid=203', 'pid=200'), ('FirstBook', 'AddressBook'),
                          ('dy=690', 'dy=0'), ('libfajita-contacts.so=1', 'libfajita-contacts.so=0'),
-                         ('CLOSE request', 'RAISE'), ('id=c0000e', 'id=2000b')):
+                         ('WM destroyed=', 'RAISE'), ('down=c0000e', 'down=2000b')):
             with self.assertRaises(ValueError):
                 replay.check_relaunch(text.replace(old, new), 'c0000e')
 
@@ -368,21 +376,6 @@ class FrameTime(unittest.TestCase):
                          ('queue=home', 'queue=lock'), ('queue=all', 'missing')):
             with self.subTest(change=old), self.assertRaises(ValueError):
                 frame_time.queue_observations(report.replace(old, new), timing, 65)
-
-    def test_layer_counts(self):
-        line = ('GPU layers=53 reused=47 captures=11 bypasses=2 fades=7 verified=7 samples=60 shm=9\n')
-        hw = dict(turnip_frames=116, x_reads=150, shared_reads=88, volume_overlay_frames=18, cpu_fallback=False)
-        result = frame_time.composition(line, hw)
-        self.assertEqual(result['root_reads'], 90)
-        self.assertEqual(result['shared_captures'], 9)
-        self.assertTrue(result['translated_checked'] and result['fade_checked'])
-        for a, b in (('layers=53', 'layers=62'), ('verified=7', 'verified=3'), ('fades=7', 'fades=19'),
-                     ('reused=47', 'reused=54'), ('captures=11', 'captures=1'), ('shm=9', 'shm=12'),
-                     ('samples=60', 'samples=63'), ('verified=7', 'verified=6'), ('GPU', 'skip')):
-            with self.subTest(change=a), self.assertRaises(ValueError):
-                frame_time.composition(line.replace(a, b), hw)
-        with self.assertRaises(ValueError):
-            frame_time.composition(line*2, hw)
 
     def test_reject_truncation_and_inconsistent_counters(self):
         for old, new in (('frames=21', 'frames=1'), ('frames=41', 'frames=62'),

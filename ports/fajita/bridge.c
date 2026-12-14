@@ -68,7 +68,6 @@ static long msec(void) {
     return t.tv_sec * 1000 + t.tv_nsec / 1000000;
 }
 
-#ifndef DIAGNOSTIC
 #include "sysread.h"
 #include "key_device.h"
 #include "panel.h"
@@ -86,30 +85,21 @@ static void report_to_init(const char *fmt, ...) {
     va_end(ap);
 }
 #endif
-#endif
 
 #ifdef WITH_HARDWARE
 #include "volume.h"
-#include "compose.h"
-static int indicator = -1, media_active, level_frames;
-static unsigned opacity;
+static int media_active;
 #ifdef UI_CHECK
 static int observed_volume = -1;
 #endif
 
-static int read_level(long now) {
+static void read_level(void) {
     char text[48];
     int level, playing;
     long until;
-    int last = indicator;
-    unsigned alpha = opacity;
-    opacity = 0;
     if (!get(VOLUME_STATUS, text, sizeof text) &&
         sscanf(text, "%d %d %ld", &level, &playing, &until) == 3 &&
         level >= 0 && level <= 5 && (playing == 0 || playing == 1)) {
-        indicator = now < until && until - now <= VOLUME_HOLD_MS ? level : -1;
-        if (indicator >= 0)
-            opacity = until - now >= 160 ? 255 : (until - now) * 255 / 160;
         media_active = playing;
 #ifdef UI_CHECK
         /* This record is written by the hardware service, independent of
@@ -120,13 +110,11 @@ static int read_level(long now) {
         }
 #endif
     } else {
-        indicator = -1;
         media_active = 0;
 #ifdef APPS_CHECK
         observed_volume = -1;
 #endif
     }
-    return last != indicator || alpha != opacity;
 }
 
 static void adjust_light(struct light *l, long now, long left, int active, int refreshed) {
@@ -233,16 +221,12 @@ static void scale_cpu(const XImage *im) {
 static long x_read_us;
 #endif
 #include "adreno.h"
-_Alignas(16) static unsigned char previous[2 * SURFACE_BYTES], composite[SURFACE_BYTES];
-static struct scene view = {.level = -1};
+_Alignas(16) static unsigned char previous[SURFACE_BYTES];
 static int unverified;
 static unsigned requested;
 
 static XImage logical_reference(void) {
-    int layers = view.pair || view.level >= 0;
-    if (layers)
-        compose_reference(composite, previous, view);
-    return (XImage){.data = (char *)(layers ? composite : previous), .bytes_per_line = WIDTH * 4};
+    return (XImage){.data = (char *)previous, .bytes_per_line = WIDTH * 4};
 }
 
 static void scale_reference(void) {
@@ -333,9 +317,7 @@ static int render_frame(const char *refresh, int snapshot) {
         return !snapshot;
 #endif
     long source = frame_us();
-    unsigned bypasses = layers.bypasses;
-    int paired = layer_frame(previous, ready && gpu_frames && !gpu_off && damage);
-    XImage *im = paired ? NULL : desktop_image();
+    XImage *im = desktop_image();
 #ifdef WITH_MCOMPOSITOR
     /* Do not let a transient root exposure reach either the CPU shadow
      * or the flip queue. A requested readback must never pass on old data. */
@@ -353,9 +335,7 @@ static int render_frame(const char *refresh, int snapshot) {
     int valid = im && im->bits_per_pixel == 32 && im->byte_order == LSBFirst &&
                 im->bytes_per_line >= WIDTH * 4 && im->red_mask == 0xff0000 &&
                 im->green_mask == 0xff00 && im->blue_mask == 255;
-#ifdef WITH_HARDWARE
-    valid |= paired;
-#else
+#ifndef WITH_HARDWARE
     if (!im)
         return 0;
 #endif
@@ -376,31 +356,7 @@ static int render_frame(const char *refresh, int snapshot) {
         if (sampled)
             snapshot = check = 1;
 #endif
-        struct scene target = {.level = ready ? indicator : -1, .opacity = ready ? opacity : 0};
-        struct rows rows = {0, 0};
-        if (paired) {
-            ++layers.samples;
-            target.pair = layers.serial;
-            target.dx = layers.x;
-            target.dy = layers.y;
-            if (repaint || target.pair != view.pair || target.dx != view.dx || target.dy != view.dy) {
-                rows = repaint ? (struct rows){0, H} : (struct rows){TOP, TOP + VIEW};
-                layers.reuses += target.pair == view.pair;
-            }
-        } else {
-            /* The previous background alone cannot describe a translated
-             * framebuffer. A failed capture may also have read just one layer. */
-            rows = update_rows(previous, (unsigned char *)im->data, im->bytes_per_line,
-                               repaint || view.pair || bypasses != layers.bypasses);
-        }
-        if (target.level != view.level || target.opacity != view.opacity) {
-            int begin = row_boundary(64), end = row_boundary(126);
-            if (rows.begin == rows.end || rows.begin > begin)
-                rows.begin = begin;
-            if (rows.end < end)
-                rows.end = end;
-        }
-        view = target;
+        struct rows rows = update_rows(previous, (unsigned char *)im->data, im->bytes_per_line, repaint);
         int changed = rows.end > rows.begin;
 #ifdef UI_CHECK
         if (snapshot) {
@@ -533,7 +489,7 @@ static int physical(int input) {
         }
         if (e.type != EV_SYN || e.code != SYN_REPORT)
             continue;
-#if defined(DIAGNOSTIC) || defined(UI_CHECK)
+#ifdef UI_CHECK
         if (real_events)
             return 1;
 #else
@@ -547,11 +503,6 @@ static int physical(int input) {
     return 1;
 }
 
-#ifdef DIAGNOSTIC
-static int present(void) { return present_frame(NULL); }
-#include "capture.h"
-#include "replay.h"
-#endif
 #ifdef UI_CHECK
 #include "capture.h"
 #include "ui_check.h"
@@ -577,15 +528,6 @@ static void report_cards(void) {
 #endif
 
 int main(int argc, char **argv) {
-#ifdef DIAGNOSTIC
-    if (argc != 2 || strcmp(argv[1], "--automatic"))
-        return 1;
-#ifdef APP_CYCLE
-    const long limit = 100000;
-#else
-    const long limit = 90000;
-#endif
-#else
 #ifdef UI_CHECK
     if (argc != 2 || strcmp(argv[1], "--ui-check"))
 #else
@@ -601,7 +543,6 @@ int main(int argc, char **argv) {
 #endif
 #else
     const long limit = 120000;
-#endif
 #endif
     setvbuf(stdout, NULL, _IONBF, 0);
 #ifdef WITH_RESIDENT
@@ -626,7 +567,7 @@ int main(int argc, char **argv) {
     }
     XSetErrorHandler(xerror);
     root = DefaultRootWindow(d);
-    if (!stacking_init()) {
+    if (!observer_init()) {
         printf("Window manager setup failed\n");
         return 13;
     }
@@ -640,7 +581,7 @@ int main(int argc, char **argv) {
         return 4;
     }
     printf("DISPLAY stride=%d view=%dx%d y=%d\n", stride, W, VIEW, TOP);
-    int marker = open("/tmp/stacking-ready", O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, 0600);
+    int marker = open("/tmp/observer-ready", O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, 0600);
     if (marker < 0)
         return 12;
     close(marker);
@@ -663,10 +604,8 @@ int main(int argc, char **argv) {
         fclose(deadline);
     }
 #endif
-#ifndef DIAGNOSTIC
     struct recovery wake = {.fd = key_device("Volume keys")};
     printf("WAKE_KEY available=%d\n", wake.fd >= 0);
-#endif
     while (msec() < start + limit) {
         long now = msec();
 #ifdef WITH_HARDWARE
@@ -680,8 +619,6 @@ int main(int argc, char **argv) {
             start_cards();
         if (gpu_off)
             stop_cards();
-        if (now >= next && settle.kind)
-            settle_slide(now, 0);
 #endif
         int inspect_now = now >= inspect_at;
 #ifdef WITH_HARDWARE
@@ -690,9 +627,9 @@ int main(int argc, char **argv) {
          * periodic scan for legacy clients until the contact is released. */
         if (finger.state != IDLE && now < inspect_at + 1000)
             inspect_now = 0;
-        inspect_now |= !sliding && now >= next && XPending(d);
+        inspect_now |= now >= next && XPending(d);
 #endif
-        if (!sliding && inspect_now) {
+        if (inspect_now) {
             inspect();
             inspect_at = now + 160;
         }
@@ -711,13 +648,9 @@ int main(int argc, char **argv) {
             ui_check(now);
         now = msec();
 #endif
-#ifdef WITH_RETAIL_UI
-        /* Process any queued lift or second finger before expiring a hold. */
-        bar_tick(&finger, now);
-#endif
 #ifdef WITH_HARDWARE
         int activity = previous_contacts != real_events || finger.state != IDLE ||
-                       panel.primary >= 0 || sliding;
+                       panel.primary >= 0;
         if (activity) {
             if (idle_poll && previous_contacts != real_events)
                 next = now;
@@ -737,11 +670,10 @@ int main(int argc, char **argv) {
              * on its swaps so successive entrance frames stay distinct.
              * During a drag keep the frame budget to avoid input backlog. */
             int released = finger.state == IDLE && panel.primary < 0;
-            int listen = idle_poll || (native_wm && ready && released);
+            int listen = idle_poll || (ready && released);
             if (poll_redraw(input, next - now, listen)) {
                 next = msec();
-                if (native_wm)
-                    phase = 0;
+                phase = 0;
             }
 #else
             usleep(4500);
@@ -749,11 +681,10 @@ int main(int argc, char **argv) {
             continue;
         }
         const char *refresh = NULL;
-#ifndef DIAGNOSTIC
-        int idle = !sliding && finger.state == IDLE && panel.primary < 0 && !panel.ignore;
+        int idle = finger.state == IDLE && panel.primary < 0 && !panel.ignore;
 #ifdef WITH_HARDWARE
-        int overlay_changed = read_level(now);
-        idle = idle && !media_active && indicator < 0;
+        read_level();
+        idle = idle && !media_active;
 #ifdef WITH_RETAIL_UI
         int lit;
         if (!lock_tick(now, idle, &lit)) {
@@ -761,11 +692,9 @@ int main(int argc, char **argv) {
             status = 14;
             break;
         }
-        if (locking())
-            hide_bar();
 #ifdef WITH_RESIDENT
         static int menu_active;
-        int active = !locking() && !sliding && front == POWER_APP;
+        int active = !locking() && front == POWER_APP;
         if (active != menu_active) {
             if (active) {
                 int fd = open("/run/power-active", O_WRONLY | O_CLOEXEC | O_CREAT | O_EXCL, 0444);
@@ -793,21 +722,18 @@ int main(int argc, char **argv) {
         refresh = refresh_display(&wake, fb, now, ready, idle, start + limit - now);
 #ifdef WITH_HARDWARE
         if (wake.stage == 2 && !wake.followup)
-            adjust_light(&light, now, start + limit - now, activity || indicator >= 0, refresh != NULL);
-#endif
+            adjust_light(&light, now, start + limit - now, activity, refresh != NULL);
 #endif
 #ifdef WITH_HARDWARE
         unsigned before = requested;
-        int forwarded = damage && ready && finger.state == FORWARD && !refresh && !overlay_changed &&
-                        !sliding && !layers.owner;
+        int forwarded = damage && ready && finger.state == FORWARD && !refresh;
         /* At 60 Hz the asynchronous producer only needs to read and submit
          * before the next tick. Give a late Qt paint another 4 ms to arrive
          * instead of capturing a duplicate at the old half-frame cutoff. */
         long redraw_until = now + (output.running ? 12 : 8);
         if (forwarded)
             poll_redraw(input, redraw_until - msec(), 1);
-        int draw = need_frame(now, !ready || refresh || (activity && !forwarded) ||
-                                   overlay_changed || layers.owner);
+        int draw = need_frame(now, !ready || refresh || (activity && !forwarded));
 #else
         int draw = 1;
 #endif
@@ -836,41 +762,17 @@ int main(int argc, char **argv) {
             status = 7;
             break;
         }
-#ifdef DIAGNOSTIC
-        if (real_events) {
-            printf("Physical contact stopped replay\n");
-            status = 8;
-            break;
-        }
-        if (ready) {
-            int result = replay(now);
-            if (result) {
-                status = result == 1 ? 0 : 9;
-                break;
-            }
-        }
-#endif
 #ifdef WITH_HARDWARE
         if (requested != before && responsive < now + 160)
             responsive = now + 160;
-        idle_poll = !sliding && now >= responsive;
+        idle_poll = now >= responsive;
         next = idle_poll ? now + (damage ? 70 : 170) : frame_deadline(&phase, now);
 #else
-        next = now + (sliding ? 21 : (finger.state == FORWARD ? 32 : 64));
+        next = now + (finger.state == FORWARD ? 32 : 64);
 #endif
     }
-#ifdef DIAGNOSTIC
-    if (!complete && !status)
-        status = 10;
-#else
     if (wake.fd >= 0)
         close(wake.fd);
-#endif
-    if (!native_wm) {
-        /* Let Qt drop our check window before it is destroyed on disconnect. */
-        XDeleteProperty(d, root, XInternAtom(d, "_NET_SUPPORTING_WM_CHECK", False));
-        XDeleteProperty(d, root, XInternAtom(d, "_NET_SUPPORTED", False));
-    }
     XSync(d, False);
     usleep(60000);
 #ifdef WITH_HARDWARE
@@ -892,7 +794,7 @@ int main(int argc, char **argv) {
         status = 6;
 #endif
 #ifdef UI_CHECK
-    if (!status && gpu_frames && !gpu_off && !check_composition())
+    if (!status && gpu_frames && !gpu_off && !check_scaling())
         status = 6;
 #endif
 #endif
@@ -901,19 +803,14 @@ int main(int argc, char **argv) {
     printf("END status=%d updates=%d touch=%d swipes=%d cancelled=%d errors=%d\n", status, updates,
            real_events, returning, restored, errors);
 #ifdef WITH_HARDWARE
-    close_layers();
 #ifdef UI_CHECK
     report_cards();
 #endif
     detach_surface();
     stop_damage();
     printf("GPU shared_reads=%d\n", shared_frames);
-    printf("GPU volume_frames=%d\n", level_frames);
     printf("GPU reads=%d skipped=%d\n", display_reads, idle_skips);
     printf("GPU partial_frames=%u\n", partial_frames);
-    printf("GPU layers=%u reused=%u captures=%u bypasses=%u fades=%u verified=%u samples=%u shm=%u\n",
-           layered_frames, layers.reuses, layers.captures, layers.bypasses, faded_frames, verified,
-           layers.samples, layers.shared);
     report_times();
     printf("GPU completed=%d dispatch_ms=%ld fallback=%d\n", gpu_frames, gpu_elapsed / 1000, gpu_off);
 #endif

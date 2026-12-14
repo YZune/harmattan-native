@@ -6,12 +6,11 @@
 #define WITH_RETAIL_UI 1
 #include "../canvas.h"
 #include "../presentation.h"
-#include "../compose.h"
 
 static int stride;
 #include "../adreno.h"
 
-_Alignas(16) static unsigned char shadow[2 * SURFACE_BYTES], reference[FRAME_SLOTS][SURFACE_BYTES];
+_Alignas(16) static unsigned char shadow[SURFACE_BYTES], reference[FRAME_SLOTS][SURFACE_BYTES];
 static unsigned source[HEIGHT][WIDTH];
 
 /* Independent channel interpolation using the fixed steps and tie samples
@@ -68,9 +67,9 @@ static void *filter_cards(void *unused) {
     return NULL;
 }
 
-static void dispatch(int i, struct rows part, struct scene view) {
-    assert(gpu_submit(slots + i, shadow, part, view));
-    compose_reference(reference[i], shadow, view);
+static void dispatch(int i, struct rows part) {
+    assert(gpu_submit(slots + i, shadow, part));
+    memcpy(reference[i], shadow, SURFACE_BYTES);
 }
 
 static void verify(int i, struct rows part) {
@@ -117,7 +116,6 @@ int main(int argc, char **argv) {
         for (int x = 0; x < WIDTH; ++x)
             source[y][x] = (unsigned)rand();
     struct rows full = {0, H};
-    struct scene plain = {.level = -1};
     /* Different consecutive updates. Poison the alternate slot so missing
      * uploads on a boundary row cannot be hidden by full-frame warm-up. */
     for (int j = 0; j < 32; ++j) {
@@ -127,36 +125,20 @@ int main(int argc, char **argv) {
             source[y][0] ^= 0x112233;
             part[i] = update_rows(shadow, (void *)source, WIDTH*4, j%10 == 0);
             memset(slots[i].input.data, 0x55, SURFACE_BYTES);
-            dispatch(i, part[i], plain);
+            dispatch(i, part[i]);
         }
         verify(0, part[0]);
         verify(1, part[1]);
     }
-    static const int offsets[] = {-854, -853, -480, -479, -2, -1, 0, 1, 2, 117, 479, 480, 853, 854};
-    static const unsigned fades[] = {0, 1, 32, 96, 127, 128, 192, 254, 255};
     /* The source stays immutable from now on. Exercise card submissions
      * from a second thread while both frame slots use the same queue. */
     pthread_t cards;
     assert(!pthread_create(&cards, NULL, filter_cards, NULL));
-    for (int k = 0; k < 2; ++k) {
-        for (int j = SURFACE_BYTES; j < 2*SURFACE_BYTES; ++j)
-            shadow[j] = (unsigned char)rand();
-        for (unsigned j = 0; j < sizeof offsets / sizeof offsets[0]; ++j) {
-            struct scene view = {.level = -1, .pair = k + 1, .dx = offsets[j]};
-            dispatch(0, full, view);
-            view.dy = view.dx;
-            view.dx = 0;
-            view.level = j % 6;
-            view.opacity = fades[j % 9];
-            dispatch(1, full, view);
-            verify(0, full);
-            verify(1, full);
-        }
-    }
-    struct rows band = {row_boundary(64), row_boundary(126)};
-    for (int j = 0; j < 6; ++j) {
-        dispatch(0, band, (struct scene){.level = j, .opacity = 255});
-        dispatch(1, full, plain);
+    for (int j = 0; j < 34; ++j) {
+        int y = j * (HEIGHT - 13) / 33;
+        struct rows band = {row_boundary(y), row_boundary(y+13)};
+        dispatch(0, band);
+        dispatch(1, full);
         verify(0, band);
         verify(1, full);
     }

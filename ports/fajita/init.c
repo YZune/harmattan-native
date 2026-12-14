@@ -30,18 +30,12 @@
 
 static int vt = -1;
 static char report[49152];
-#if defined(DIAGNOSTIC) || (defined(PANEL_REPORT) && !defined(WITH_STANDALONE))
+#if defined(PANEL_REPORT) && !defined(WITH_STANDALONE)
 #define WITH_USB 1
 static int port = -1;
 static char controller[256];
 #endif
-#ifdef DIAGNOSTIC
-#ifdef APP_CYCLE
-#define LIFETIME 118
-#else
-#define LIFETIME 108
-#endif
-#elif defined(WITH_MCOMPOSITOR)
+#ifdef WITH_MCOMPOSITOR
 #define LIFETIME COMPOSITOR_LIFETIME
 #elif defined(WITH_HARDWARE)
 #define LIFETIME (UI_SECONDS + 15)
@@ -674,7 +668,7 @@ int main(void) {
 #else
             send_frame();
 #endif
-#if defined(DIAGNOSTIC) || defined(UI_CHECK)
+#ifdef UI_CHECK
             send_preview();
 #endif
 #ifdef WITH_RADIO_GUARD

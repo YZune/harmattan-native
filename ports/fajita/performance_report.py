@@ -106,14 +106,11 @@ for (const [label,k,unit,stat] of [
 }
 const display=stats.presentation;
 if(display?.queue){
- const q=display.queue, layers=display.composition, cards=stats.cards;
+ const q=display.queue, cards=stats.cards;
  $('#display').hidden=false;
  $('#display h2').textContent=t('Display pipeline','显示流水线');
  const counters=[t('Peak slots in use ','在用缓冲峰值 ')+q.all.peak+' / '+q.all.slots,
    t('Overlapping frames ','并行帧 ')+num(q.all.overlap)];
- if(layers)counters.push(t('GPU window composites ','GPU 窗口合成 ')+num(layers.frames),
-   t('Reused layer pairs ','复用图层 ')+num(layers.reused),
-   t('Volume fades ','音量淡出帧 ')+num(layers.fades));
  if(cards?.cached!=null)counters.push(t('Qt card hits ','Qt 卡片命中 ')+num(cards.cached),
     t('Filtered textures ','缩略图生成 ')+num(cards.filtered));
  if(cards?.delivered!=null)counters.push(t('GPU thumbnails delivered ','GPU 返回缩略图 ')+num(cards.delivered));

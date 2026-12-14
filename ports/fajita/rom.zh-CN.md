@@ -2,32 +2,11 @@
 
 [English](rom.md) · [增强版构建](hardware.zh-CN.md) · [真机注意事项](README.zh-CN.md)
 
-**本文的两个早期方案只供离线核对和配对 RAM 演练。** [A 槽常驻桌面版](resident.zh-CN.md)使用独立的构建、电源服务和安装流程。即使容量和演练检查都通过，也不能据此刷写。配对启动器拒绝直接发送两种候选镜像。仅使用纯离线包。自动和手动开启基带后都出现过整机崩溃。
+早期单镜像和 B 槽方案已停用。[常驻 A 目标](resident.zh-CN.md)与配对会话共用同一套 PR1.3 桌面。下方只读布局检查不授权安装。
 
-## 单启动镜像
+## 布局
 
-使用[增强版构建函数](hardware.zh-CN.md)可将桌面、Adreno、音频和原版时钟直接放进 `boot.img`。此模式无需 USB 接口、额外加载器、扩展文件、槽位参数或 system 分区。为遵守 60,500,000 字节上限，去掉了日历及其依赖。保留 Home、备忘、计算器、中英文输入、校时、亮度、扬声器播放和会话时限。数据只在 RAM 中，无无线、录音或分区检查功能。
-
-```sh
-SEED="$(date -u +%s)"
-fajita_hardware_build --out "$D/single" --self-contained "$SEED" --session-seconds 1800
-python3 -B "$P/verify.py" "$D/single" --rootfs "$D/retail/retail-rootfs.ext4" --check-shader
-```
-
-该命令不要加 `--organiser`。保留 UTC 初值和运行编号以便离线复现。每次启动都需核对上海时间。一次 30 分钟配置的构建实测为 58,445,824 字节，按 PR1.3 原始路径核对了 3,817 个文件。离线检查逐一核对硬件锁所列的内嵌模块、固件、库以及与额外加载器、USB 构建的隔离。此镜像尚未在手机上启动过，缺少从存储启动和槽位回退的验证。下方双文件演练无法验收本模式。
-
-## 含日历的双文件布局
-
-本方案只适用于当前槽为 A 且两路检查相符的指定布局。实测 B 已有 Android 启动头和 ext 文件系统签名。独占使用也仍需保护回退路径。覆盖 B 会破坏原有内容。
-
-| 对象 | 本机只读检查 | 候选用途 |
-| --- | --- | --- |
-| `boot_b` | 64 MiB，Android 启动头 | `boot.img`，含固定内核、设备树、临时根目录和 PR1.3 桌面。继续限制在 60,500,000 字节内 |
-| `system_b` | 2,860 MiB，ext 签名 | `system_b.img`，单个按 4 KiB 对齐的原始载荷。它没有 Android 文件系统，不能当作空闲空间或普通 ext 镜像 |
-| A 槽、`vendor`、`odm`、`dtbo`、`vbmeta`、`misc` | 检出两份 AVB 头，DTBO 类型未确认。`misc` 不读内容 | 保留原状。尚未验证已安装启动链、签名和回退行为 |
-| `userdata` | F2FS 签名 | 不挂载、不格式化、不用作本系统的数据区 |
-
-[加载器](load-pack.c)只在内核参数中出现唯一的 `androidboot.slot_suffix=_b` 时尝试打开指定分区。它按精确标签、设备号和 2,998,927,360 字节容量核对，只读打开，拒绝别名、重复、其他槽位和异常头部。[封装](rom.py)固定目标、压缩长度、内部 SHA-256 和零填充。解压前与启动镜像内的清单核对。候选版无 USB 会话，初始时钟为构建时提供的临时 UTC 值，请在「6T 设置」核对并确认上海时间。校时只改内核会话时钟。保留电量监控、时限和按键返回 fastboot 的逻辑。
+常驻目标只使用经校验的 `boot_a` 候选镜像和固定、只读加载的 `system_b` 扩展包。[加载器](load-pack.c)核对预期槽位、设备容量、封装、摘要和填充。配对演练通过 USB 将同一扩展包传到 RAM。两个分区都有原有数据。任何单独授权的改动都要遵循[备份与恢复要求](resident.zh-CN.md)。
 
 ## 只读检查
 
@@ -55,8 +34,8 @@ python3 -B "$P/paired_boot.py" "$D/survey" --profile "$SURVEY_PROFILE" \
 
 ```sh
 SEED="$(date -u +%s)"
-fajita_hardware_build --organiser --out "$D/candidate" --standalone-b "$SEED" --session-seconds 180
-fajita_hardware_build --organiser --out "$D/rehearsal" --panel-usb "$PANEL_USB_ID" --rehearse-rom --session-seconds 180
+fajita_hardware_build --mcompositor "$D/mesa/install/usr" --resident --out "$D/candidate" --standalone-a "$SEED" --session-seconds 180
+fajita_hardware_build --mcompositor "$D/mesa/install/usr" --resident --out "$D/rehearsal" --panel-usb "$PANEL_USB_ID" --rehearse-rom --session-seconds 180
 python3 -B "$P/verify.py" "$D/candidate" --rootfs "$D/retail/retail-rootfs.ext4" &&
 python3 -B "$P/verify.py" "$D/rehearsal" --rootfs "$D/retail/retail-rootfs.ext4" &&
 cmp "$D/candidate/system_b.img" "$D/rehearsal/system_b.img"

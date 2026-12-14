@@ -659,13 +659,13 @@ def check_session(session, text, capture):
         role = ROLES[label]
         require(windows.setdefault(role, window) == window, 'replaced window '+label)
         if label in MENUS:
-            shell.check_menu('menu', rgb, composited=True)
+            shell.check_menu('menu', rgb)
         if label in ('zero', 'resumed_calc', 'clock'):
-            apps.check_render('clock' if label == 'clock' else 'zero', rgb, composited=True)
+            apps.check_render('clock' if label == 'clock' else 'zero', rgb)
         if label in ('contacts', 'from_card'):
-            shell.check_region('contacts', rgb, composited=True)
+            shell.check_region('contacts', rgb)
         if label in ('home', 'lock', 'locked_again'):
-            shell.check_render(label, rgb, composited=True)
+            shell.check_render(label, rgb)
         bodies[label] = ui.body_digest(label, rgb, text, LAUNCHER)
         frames[label] = rgb
     require(len(set(windows.values())) == 4 and all(bodies[k] == bodies['home'] for k in LAUNCHER),

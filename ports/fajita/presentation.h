@@ -25,12 +25,9 @@ static inline int same_pixels(const unsigned char *a, const unsigned char *b, in
 }
 
 #ifdef WITH_HARDWARE
-/* pair is zero for a root image, otherwise it identifies an immutable
- * background/foreground pair. Layout shared with compose.comp. */
-struct scene {
-    uint32_t pitch;
-    int32_t dx, dy, level;
-    uint32_t opacity, pair;
+/* Push constants for the scanout scaler and Home's thumbnail filter. */
+struct dimensions {
+    uint32_t pitch, crop, origin;
 };
 enum { SURFACE_BYTES = WIDTH * HEIGHT * 4 };
 

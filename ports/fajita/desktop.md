@@ -2,15 +2,15 @@
 
 [简体中文](desktop.zh-CN.md) · [Build and pairing](README.md) · [Settings and screen lock](retail-ui.md) · [Hardware](hardware.md)
 
-Use `--organiser --retail-ui` with the offline hardware build on a paired OnePlus 6T. Data lives in RAM. Restarting clears contacts, notes, calendar entries, favorites, wallpaper choices and settings. Use test data and keep copies elsewhere. Interactive builds send no screenshots over USB.
+Build the offline desktop with `--mcompositor PREFIX`. Data stays in RAM. A restart clears local changes.
 
-For the [original PR1.3 compositor](mcompositor.md), add `--mcompositor PREFIX`. The gestures below describe the default implementation. With the original compositor, Nokia Swipe controls the thresholds, easing, quick launch and direction of entry. Home keeps its original five-second icon timeout.
+The [PR1.3 compositor](mcompositor.md) loads Nokia Swipe for every desktop session, including the resident target and performance checks.
 
 ## Using Home
 
-- **Unlock and navigate** by swiping inward from any edge across a third of the view. Swipe horizontally on Home to move between applications, open tasks and Events. A task card resumes its window. Two local Events cards open 6T Controls and Gallery. Refresh has no external service.
-- **Switch directly from an app** by dragging up about one icon row from the bottom and holding still for 350 ms. Lift your finger, then tap Contacts, Gallery, Calculator or Notes in Home's [quick launch bar](quick_launch.h). Tap outside to dismiss. The four shortcuts point to offline apps. The bar is unavailable on the lock screen and when the keyboard owns the initial touch.
-- **Return or close** by starting at an edge of the application. Swipe in from either side across a third of the width or up from the bottom across a third of the content height to return to Home. A vertical gesture can start in the black margin. The keyboard keeps touches that start on its own keys. Shorter swipes spring back. Both transitions ease over 150 ms. A new press can interrupt them immediately. Swipe down from the top over a third of the content height to ask the application to close. Home's theme override in `custom.css` reduces the launch timeout from five seconds to 600 ms. The launcher still reuses a running application.
+- **Unlock and navigate** by swiping inward from an edge. Swipe sideways on Home to change pages. Tap a task card to return to its window.
+- **Quick launch** by swiping up from the bottom of an app and pausing. Lift and tap a shortcut in Home’s bar. Nokia Swipe controls the hold.
+- **Return or close** by swiping inward from either side or up from the bottom to return Home, or down from the top to request a close. The display bridge forwards edge contacts to the plugin.
 - **Open the status menu** by tapping the clock at the top right. The PR1.3 sysuid components show profiles and media volume. Settings → Sounds and vibrations and 6T Controls share the same volume. Step 0 mutes audio. Steps 1–5 select the playback level. The port adds a brightness slider, a battery gauge and a countdown below them. The countdown uses the display session’s monotonic deadline and updates only while the menu is visible. The same five brightness levels appear in Settings. While an indexed track plays or is paused, the [Music row](menu-player.h) below the countdown shows the track title and the previous, play or pause, and next buttons. The menu queries the original MAFW renderer only while visible. Opening the menu cannot start playback. Selecting a sound profile does not establish call or vibration support.
 - **Lock or leave** with the Power button. A short press locks the screen or brightens the lock. Double-tap the standby clock to return to the full lock. To end early, hold Power for about two seconds and release. Keep USB connected through the paired device and A/B return checks. The swipe lock offers no authentication.
 
@@ -40,7 +40,7 @@ The builder groups [read-only filesystem queries](retail.py) and [ELF inspection
 
 The [launcher](session.h) starts Xvfb with GLX disabled. Both original ARM32 graphics plugins (`libqglgraphicssystem.so` and `libqmeegographicssystem.so`) link to `libGLESv2.so`. The PR1.3 EGL and GLES libraries target PowerVR SGX530. Changing the Qt startup flag alone cannot connect them to the 64-bit Turnip driver. Applications keep the Qt 4 `raster` engine.
 
-The optional [original compositor](mcompositor.md) runs its own ES2 code on Adreno through an ARM32 adapter and an ARM64 Freedreno worker. It uses the original 854 × 480 X orientation, with 368 × 216 task textures before rotation. The quarter-turn path checks full-size and status-cropped previews in both rows independently.
+The [original compositor](mcompositor.md) runs its own ES2 code on Adreno through an ARM32 adapter and an ARM64 Freedreno worker. It uses the original 854 × 480 X orientation, with 368 × 216 task textures before rotation. The quarter-turn path checks full-size and status-cropped previews in both rows independently.
 
 The [paint adapter](paint.cpp) loads into Home only. It recognizes the two smooth 480 × 854 to 216 × 368 task preview transforms, with and without the 36-row status area. It keeps the upper and lower rows distinct because the ARM rasterizer rounds some interpolation weights differently after translation. Qt retains the path, clipping, opacity, text and press feedback. Other sizes, transforms and drawing operations continue through Qt.
 
@@ -50,7 +50,7 @@ When a layout first appears, a Qt pool task checks the full GPU preview against 
 
 For a verified layout, the GUI allows 4 ms for the snapshot notice and 8 ms from the same start for the filtered result. These limits apply to polling. A fallback Qt paint can take longer. Late packets are discarded by ticket. The six-entry cache holds about 1.82 MiB of filtered pixels when full. XDamage invalidates each entry independently, even if the application updates an existing pixmap.
 
-[Window composition and asynchronous presentation](hardware.md#evidence-and-limits) run separately. The bridge GPU counter includes all these compute passes. The report separates filter replies, background checks, original paints during checks, GPU results used by Home and paints served by the cache.
+The bridge GPU counter includes [scaling and presentation](hardware.md#evidence-and-limits) and the thumbnail filter. The original compositor has its own GLES worker. The report separates filter replies, background checks, original paints during checks, GPU results used by Home and paints served by the cache.
 
 ## Isolated replays and performance
 
@@ -71,7 +71,7 @@ Each measurement runs from the first completed write of a changed frame through 
 
 [Timing counters](frame_time.h) cover X11 source reads, scaling, framebuffer writes and readbacks. Reading back the whole framebuffer on every frame dominated the old path. The updated bridge alternates 16 and 17 ms intervals during activity and waits on XDamage and input while idle. The [hardware guide](hardware.md) details the full comparisons. Native execution and fixed gestures cannot establish physical visibility, touch, key operation or audible playback.
 
-The [session launcher](session.h) checks the allowed CPU mask and the kernel's capacity data once for the three display tasks. The optional original compositor and GLES worker join this check when present. If the 6T's four higher-capacity cores are available, it assigns the Home, Xvfb and xbridge main threads to that cluster. Missing topology data or an unsupported affinity request leaves normal scheduling in place. There are no frequency, voltage or thermal overrides. In two interleaved runs with three background apps, the six samples per configuration averaged 56.83 submissions/s on the default scheduler and 59.93 with all three tasks on the faster cluster. These figures describe this handset and workload. Power consumption was not measured.
+The [session launcher](session.h) checks the allowed CPU mask and the kernel's capacity data once for the three display tasks. The original compositor and GLES worker also take part. If the 6T's four higher-capacity cores are available, it assigns the Home, Xvfb and xbridge main threads to that cluster. Missing topology data or an unsupported affinity request leaves normal scheduling in place. There are no frequency, voltage or thermal overrides. In two interleaved runs with three background apps, the six samples per configuration averaged 56.83 submissions/s on the default scheduler and 59.93 with all three tasks on the faster cluster. These figures describe this handset and workload. Power consumption was not measured.
 
 ### Measurements on 13 December 2026
 
@@ -90,12 +90,12 @@ On the earlier Home pan, full readbacks took an average of 54.36 ms per changed 
 
 ## Hardware performance monitoring
 
-This monitoring mode uses the default window manager. The original compositor has separate [motion and GPU checks](mcompositor.md).
+Monitoring uses the [same PR1.3 window manager](mcompositor.md). Keep motion timing checks separate from monitoring. Results below from earlier window managers are historical measurements only.
 
 Prepare the offline desktop using the [Settings and lock guide](retail-ui.md). Add `--performance` at build time for an interactive desktop or any of the three isolated replays. It is off by default. Interactive builds send no screenshots. Replays still use `--ui-check-once` and capture screenshots. This example builds a five-minute interactive session.
 
 ```sh
-fajita_hardware_build --organiser --retail-ui --performance --panel-usb "$PANEL_USB_ID" \
+fajita_hardware_build --mcompositor "$D/mesa/install/usr" --performance --panel-usb "$PANEL_USB_ID" \
     --session-seconds 300 --out "$D/monitor"
 python3.12 -B "$P/verify.py" "$D/monitor" --rootfs "$D/retail/retail-rootfs.ext4" --check-shader
 ```

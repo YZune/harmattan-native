@@ -6,7 +6,6 @@
 #include "../lease.h"
 #include "../brightness.h"
 #include "../screen.h"
-#include "../level_display.h"
 enum { EV_SYN, EV_KEY, SYN_REPORT, SYN_DROPPED, KEY_VOLUMEUP, KEY_VOLUMEDOWN };
 #include "../volume.h"
 
@@ -164,15 +163,6 @@ static void volume(void) {
     assert(!key_step(&v, EV_SYN, SYN_REPORT, 0, 7320, 1, 0));
     assert(!key_step(&v, EV_KEY, KEY_VOLUMEDOWN, 0, 7400, 1, 0));
     assert(bounded_volume(0, -1) == 0 && bounded_volume(5, 1) == 5);
-    static unsigned display[854][484];
-    level_display((unsigned char *)display, sizeof display[0], 3, 255);
-    assert(!display[0][0] && display[95][190] == 0xff39c5ff && display[95][311] == 0xff52646d);
-    level_display((unsigned char *)display, sizeof display[0], 0, 0);
-    assert(display[95][190] == 0xff39c5ff);
-    level_display((unsigned char *)display, sizeof display[0], 0, 128);
-    assert(display[95][190] == 0xff4694b6);
-    for (int y = 0; y < 854; ++y)
-        assert(!display[y][480]);
 }
 
 int main(void) {

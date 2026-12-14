@@ -5,6 +5,19 @@
  * bridge must never restack, take focus, or synthesise its own swipe. */
 static void check_observer(void) {
     check_upload();
+    const char *reserved[] = {"_NET_SUPPORTING_WM_CHECK", "_NET_SUPPORTED", "_NET_ACTIVE_WINDOW",
+                              "_NET_CLIENT_LIST", "_NET_CLIENT_LIST_STACKING"};
+    for (unsigned i = 0; i < sizeof reserved / sizeof reserved[0]; ++i) {
+        Atom actual;
+        int format;
+        unsigned long count, after;
+        unsigned char *data = NULL;
+        Atom key = XInternAtom(client, reserved[i], False);
+        assert(XGetWindowProperty(client, root, key, 0, 1, False, AnyPropertyType,
+                                  &actual, &format, &count, &after, &data) == Success && actual == None);
+        XFree(data);
+    }
+    assert(XGetSelectionOwner(client, XInternAtom(client, "_NET_WM_CM_S0", False)) == None);
     XSelectInput(client, root, SubstructureRedirectMask);
     XSync(client, False);
     assert(!errors);
@@ -35,8 +48,34 @@ static void check_observer(void) {
     XSetInputFocus(client, app, RevertToParent, CurrentTime);
     XSync(client, False);
     inspect();
-    assert(front == CALC && focus == None && !sliding);
+    assert(front == CALC);
     check_focus(app);
+    /* A shape update may change the visible keyboard contour only. */
+    Window im = make_window("meego-im-uiserver", CANVAS_W, CANVAS_H, 0x555555);
+    assert(im == keyboard);
+#ifdef KEYBOARD_STRESS
+    int layouts = 2048;
+#else
+    int layouts = 4;
+#endif
+    for (int i = 0; i < layouts; ++i) {
+        XRectangle layout = {565, 0, 289, 480};
+        XShapeCombineRectangles(client, im, ShapeInput, 0, 0, &layout, i%2, ShapeSet, Unsorted);
+        XSync(client, False);
+        XSync(d, False);
+        inspect();
+        XSync(d, False);
+        int n, order;
+        XRectangle *shape = XShapeGetRectangles(client, im, ShapeBounding, &n, &order);
+        assert(n == i%2 && (!n || !memcmp(&layout, shape, sizeof layout)));
+        if (shape)
+            XFree(shape);
+        check_focus(app);
+    }
+    XDestroyWindow(client, im);
+    XSync(client, False);
+    inspect();
+    assert(!keyboard);
     int channel[2], wake;
     assert(!socketpair(AF_UNIX, SOCK_STREAM, 0, channel));
     assert(dup2(channel[0], 0) == 0);
@@ -69,23 +108,41 @@ static void check_observer(void) {
     XMapRaised(client, bottom);
     XSelectInput(client, bottom, ButtonPressMask | ButtonReleaseMask | PointerMotionMask);
     XSync(client, False);
+    lock_point(&input, 372, TOP+72, 7);
+    cancel_input(&t);
+    assert(t.state == IGNORED);
+    lock_point(&input, 372, TOP+72, -1);
+    assert(t.state == IDLE);
     guard.standby = 1;
     lock_point(&input, 540, H-1, 6);
     assert(t.state == MARGIN && !swipe_pressed);
     lock_point(&input, 540, TOP+VIEW-108, 6);
     assert(t.state == FORWARD && swipe_pressed && swipe_origin == layer);
     lock_point(&input, 540, TOP+VIEW-108, -1);
-    assert(!guard.tapped && !swipe_pressed && !sliding && !guard.easing);
+    assert(!guard.tapped && !swipe_pressed);
     XEvent button;
     assert(XCheckTypedWindowEvent(client, bottom, ButtonPress, &button));
     assert(button.xbutton.x_root == CANVAS_W-1 && button.xbutton.y_root == 479-ui_x(540));
     assert(XCheckTypedWindowEvent(client, bottom, ButtonRelease, &button));
     assert(button.xbutton.x_root == ui_y(TOP+VIEW-108) && button.xbutton.y_root == 479-ui_x(540));
+#ifdef LOCK_STRESS
+    for (int i = 0; i < 1024; ++i) {
+        int x = 25 + i % (W-100);
+        lock_point(&input, x, H-1-i%TOP, i+10);
+        lock_point(&input, x, TOP+VIEW-123, i+10);
+        lock_point(&input, x, TOP+VIEW-123, -1);
+        assert(XCheckTypedWindowEvent(client, bottom, ButtonPress, &button));
+        assert(button.xbutton.x_root == CANVAS_W-1 && button.xbutton.y_root == 479-ui_x(x));
+        assert(XCheckTypedWindowEvent(client, bottom, ButtonRelease, &button));
+        assert(lock_is_ready() && !swipe_pressed && !guard.tapped);
+        check_focus(app);
+    }
+#endif
     guard.standby = 0;
     lock_point(&input, 3, TOP+462, 1);
     lock_point(&input, 900, TOP+462, 1);
     lock_point(&input, 900, TOP+462, -1);
-    assert(swipe_origin == layer && !sliding && !guard.easing && !returning);
+    assert(swipe_origin == layer && !returning);
     XUnmapWindow(client, layer);
     XSync(client, False);
     inspect();
@@ -98,7 +155,7 @@ static void check_observer(void) {
     lock_point(&input, 3, TOP+462, 2);
     lock_point(&input, 880, TOP+462, 2);
     lock_point(&input, 880, TOP+462, -1);
-    assert(swipe_origin == app && !sliding && !returning && front == CALC);
+    assert(swipe_origin == app && !returning && front == CALC);
     XRaiseWindow(client, home);
     XSync(client, False);
     inspect();
