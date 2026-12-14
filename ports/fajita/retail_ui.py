@@ -265,6 +265,17 @@ def check_desktop_services(text, *, fixtures):
             'media service failure')
 
 
+def check_replay_progress(text):
+    """A stopped replay may never reach the step that records loaded modules."""
+    stop = re.search(r'^UI_TEST (failed|stopped)=([^\n]*)$', text, re.M)
+    if not stop:
+        return
+    reason = stop[2] if re.fullmatch(r'[a-zA-Z0-9_-]{1,64}', stop[2]) else 'unknown'
+    frames = re.findall(r'^UI_TEST image=(\d{1,4}) label=([a-zA-Z0-9_-]{1,64}) ', text[:stop.start()], re.M)
+    where = ' after frame {} ({})'.format(*frames[-1]) if frames else ' before the first frame'
+    raise ValueError(f'UI replay {stop[1]} ({reason}){where}')
+
+
 def check_mode_services(text):
     client_owners(text, device_mode.CLIENTS | SYSTEM_CLIENTS)
     system_ui = re.findall(r'^System UI pid=(.*)$', text, re.M)

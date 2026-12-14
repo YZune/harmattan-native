@@ -267,6 +267,17 @@ class RetailUI(unittest.TestCase):
             with self.assertRaises(ValueError):
                 device_mode.check_keys(wrong, expected)
 
+    def test_replay_reports_first_stop_and_last_preceding_frame(self):
+        images = ('UI_TEST image=19 label=resumed_calc front=calc\n'
+                  'UI_TEST image=20 label=clock front=clock\n')
+        ui.check_replay_progress(images)
+        with self.assertRaisesRegex(ValueError, r'failed \(foreground\) after frame 20 \(clock\)$'):
+            ui.check_replay_progress(images+'UI_TEST failed=foreground\n'+images+'UI_TEST failed=editor\n')
+        with self.assertRaisesRegex(ValueError, r'stopped \(contact\) before the first frame$'):
+            ui.check_replay_progress('UI_TEST stopped=contact\n'+images)
+        with self.assertRaisesRegex(ValueError, r'failed \(unknown\) before the first frame$'):
+            ui.check_replay_progress('UI_TEST failed=unexpected extra text\n')
+
     def test_mode_owners_and_module_placement(self):
         rows = ['Heartbeat pid=42', 'MODE desktop=ready', 'System UI pid=44']
         processes = {'sbin/dsme-server': 42, 'sbin/mce': 43, 'usr/bin/sysuid': 44}

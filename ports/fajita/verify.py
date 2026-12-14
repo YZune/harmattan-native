@@ -1004,11 +1004,13 @@ def _panel(meta, session, *, expired_scan, samples=None, threads=None, motion=No
         result['performance']['workloads'] = windows
     if retail_ui.mode(meta):
         require(re.findall(r'^Power key available=(.*)$', text, re.M) == ['1'], 'missing power key device')
+        if meta['mode'] == 'ui-check':
+            require(not touches, 'unexpected input during UI check')
+            retail_ui.check_replay_progress(text)
         if meta['hardware'].get('desktop'):
             retail_ui.check_desktop_services(text, fixtures=bool(meta.get('desktop_check') or meta.get('apps_check')))
             retail_ui.check_mode_services(text)
         if meta['mode'] == 'ui-check':
-            require(not touches, 'unexpected input during UI check')
             if meta.get('power_check'):
                 import power_replay
                 result['retail_ui'] = power_replay.check_session(session, text)
