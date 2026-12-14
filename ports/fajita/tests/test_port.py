@@ -225,7 +225,8 @@ class SourceOnly(unittest.TestCase):
     def test_local_c(self):
         with tempfile.TemporaryDirectory() as tmp:
             for unit in ('touch','contacts','invoker','battery','heartbeat','display','recovery',
-                         'ams641rw', 'presentation', 'card_wire', 'render_cores', 'diagnostic_log', 'session_exit'):
+                         'ams641rw', 'presentation', 'page_flip', 'gles_wire', 'capture_stream', 'card_wire',
+                         'render_cores', 'diagnostic_log', 'session_exit'):
                 exe = Path(tmp)/unit
                 subprocess.run(['cc','-std=c11','-O2','-Wall','-Wextra','-Werror',
                                 SRC/'tests'/(unit+'.c'),'-o',exe], check=True)
@@ -544,6 +545,20 @@ class Transport(unittest.TestCase):
                 c.add(png)
             with self.assertRaises(ValueError):
                 c.add(msg.replace(b'OK',b'!'))
+
+    def test_truncated_report_cannot_absorb_a_new_record(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            capture = receiver.Capture('HT6CC00114455', Path(tmp))
+            msg = capture.begin + capture.head + b'OK\n'
+            capture.add(msg)
+            with self.assertRaisesRegex(ValueError, 'nested diagnostic record'):
+                capture.add(msg + capture.end)
+            self.assertFalse(capture.report)
+            private = receiver.CaptureError(ValueError('do not relay raw content'), capture)
+            self.assertNotIn('raw content', str(private))
+            self.assertIn('frames=0', str(private))
+            crc = receiver.CaptureError(ValueError('bad CRC'), capture)
+            self.assertIn('bad CRC', str(crc))
 
     def test_panel_receiver_refuses_screenshots(self):
         rid = 'HT6CC00114455'

@@ -4,6 +4,8 @@
 
 Use `--organiser --retail-ui` with the offline hardware build on a paired OnePlus 6T. Data lives in RAM. Restarting clears contacts, notes, calendar entries, favorites, wallpaper choices and settings. Use test data and keep copies elsewhere. Interactive builds send no screenshots over USB.
 
+For the [original PR1.3 compositor](mcompositor.md), add `--mcompositor PREFIX`. The gestures below describe the default implementation. With the original compositor, Nokia Swipe controls the thresholds, easing, quick launch and direction of entry. Home keeps its original five-second icon timeout.
+
 ## Using Home
 
 - **Unlock and navigate** by swiping inward from any edge across a third of the view. Swipe horizontally on Home to move between applications, open tasks and Events. A task card resumes its window. Two local Events cards open 6T Controls and Gallery. Refresh has no external service.
@@ -38,6 +40,8 @@ The builder groups [read-only filesystem queries](retail.py) and [ELF inspection
 
 The [launcher](session.h) starts Xvfb with GLX disabled. Both original ARM32 graphics plugins (`libqglgraphicssystem.so` and `libqmeegographicssystem.so`) link to `libGLESv2.so`. The PR1.3 EGL and GLES libraries target PowerVR SGX530. Changing the Qt startup flag alone cannot connect them to the 64-bit Turnip driver. Applications keep the Qt 4 `raster` engine.
 
+The optional [original compositor](mcompositor.md) runs its own ES2 code on Adreno through an ARM32 adapter and an ARM64 Freedreno worker. It uses the original 854 × 480 X orientation, with 368 × 216 task textures before rotation. The quarter-turn path checks full-size and status-cropped previews in both rows independently.
+
 The [paint adapter](paint.cpp) loads into Home only. It recognizes the two smooth 480 × 854 to 216 × 368 task preview transforms, with and without the 36-row status area. It keeps the upper and lower rows distinct because the ARM rasterizer rounds some interpolation weights differently after translation. Qt retains the path, clipping, opacity, text and press feedback. Other sizes, transforms and drawing operations continue through Qt.
 
 On a cache miss, Home sends a ticket, X pixmap ID and layout number over a private inherited socket. A [worker in xbridge](cards.h) reads that pixmap into owner-only XShm, returns the segment ID and runs the [Adreno filter](card.comp) with its own buffers and fence. Qt can map the same pixels read-only for the first comparison of each transform in each row or for a fallback. Home detaches before its next request. The cached texture owns a separate copy.
@@ -50,12 +54,13 @@ For a verified layout, the GUI allows 4 ms for the snapshot notice and 8 ms from
 
 ## Isolated replays and performance
 
-Choose one build flag per replay. Follow the [isolated UI test](retail-ui.md) using the corresponding flag below in place of `--ui-check`. Use Chinese, 150 seconds, a fresh output directory and a separate private profile. All three profiles use the boolean `ui_check=true` and the same launch options `--boot --ui-check-once`. The request is recorded before transfer. Only use these builds without personal data. A real contact stops replay.
+Choose one build flag per replay. Follow the [isolated UI test](retail-ui.md) using the corresponding flag below in place of `--ui-check`. Use Chinese, 150 seconds, a fresh output directory and a separate private profile. All four profiles use the boolean `ui_check=true` and the same launch options `--boot --ui-check-once`. The request is recorded before transfer. Only use these builds without personal data. A real contact stops replay.
 
 | Build flag | Readbacks | Checks |
 |---|---:|---|
 | [`--ui-check`](ui_check.h) | 40 | Original Settings, main volume 1 → 2 → 1, wallpaper, standby, three lock and resume cycles |
 | [`--desktop-check`](desktop_check.h) | 40 | Status menu, saving a contact across a process restart, browsing and starring pictures, scrolling an illustrated guide, three task cards and Events |
+| [`--motion-check`](motion_check.h) | 40 | Requires [`--mcompositor PREFIX`](mcompositor.md). Side entry, raise and card restore, pan timing and row alignment, task button shadows and five menu dismissals |
 | [`--apps-check`](apps_check.h) | 40 | Calculator 2 + 3, bottom swipe and fast resume, quick launch from Clock to Notes, Pinyin input for 你好, month view, four task cards, both Events actions, muted Music playback, pause and resume through the menu |
 
 The [media index](desktop.py) inserts only the chosen wallpaper and sound records into Tracker. The local service answers the file miner’s status query only after that transaction succeeds. A [Music-only adapter](playlist.cpp) gives the active queue a name from a pool of 16 exact D-Bus entries. No file system scan or network access is needed.
@@ -66,7 +71,7 @@ Each measurement runs from the first completed write of a changed frame through 
 
 [Timing counters](frame_time.h) cover X11 source reads, scaling, framebuffer writes and readbacks. Reading back the whole framebuffer on every frame dominated the old path. The updated bridge alternates 16 and 17 ms intervals during activity and waits on XDamage and input while idle. The [hardware guide](hardware.md) details the full comparisons. Native execution and fixed gestures cannot establish physical visibility, touch, key operation or audible playback.
 
-The [session launcher](session.h) checks the allowed CPU mask and the kernel's capacity data once for the three display tasks. If the 6T's four higher-capacity cores are available, it assigns the Home, Xvfb and xbridge main threads to that cluster. Missing topology data or an unsupported affinity request leaves normal scheduling in place. There are no frequency, voltage or thermal overrides. In two interleaved runs with three background apps, the six samples per configuration averaged 56.83 submissions/s on the default scheduler and 59.93 with all three tasks on the faster cluster. These figures describe this handset and workload. Power consumption was not measured.
+The [session launcher](session.h) checks the allowed CPU mask and the kernel's capacity data once for the three display tasks. The optional original compositor and GLES worker join this check when present. If the 6T's four higher-capacity cores are available, it assigns the Home, Xvfb and xbridge main threads to that cluster. Missing topology data or an unsupported affinity request leaves normal scheduling in place. There are no frequency, voltage or thermal overrides. In two interleaved runs with three background apps, the six samples per configuration averaged 56.83 submissions/s on the default scheduler and 59.93 with all three tasks on the faster cluster. These figures describe this handset and workload. Power consumption was not measured.
 
 ### Measurements on 13 December 2026
 
@@ -84,6 +89,8 @@ One paired 6T completed all three Chinese replays with 40 verified framebuffer c
 On the earlier Home pan, full readbacks took an average of 54.36 ms per changed frame. The updated run kept full comparisons outside that pan. Each of the three updated runs used Adreno scaling with no CPU fallback. Short measurement windows can exceed 60 completed writes per second. The panel mode remained 60 Hz. These numbers cannot show how many distinct frames were visible.
 
 ## Hardware performance monitoring
+
+This monitoring mode uses the default window manager. The original compositor has separate [motion and GPU checks](mcompositor.md).
 
 Prepare the offline desktop using the [Settings and lock guide](retail-ui.md). Add `--performance` at build time for an interactive desktop or any of the three isolated replays. It is off by default. Interactive builds send no screenshots. Replays still use `--ui-check-once` and capture screenshots. This example builds a five-minute interactive session.
 

@@ -244,9 +244,9 @@ static int create_scaler(VkPhysicalDevice gpu, int use_base) {
         create_slot(&thumbnail, SURFACE_BYTES, CARD_BYTES, &ai, &set_info)) {
         filters[0] = thumbnail.commands;
         for (int i = 0; i < CARD_LAYOUTS; ++i) {
-            struct scene args = {.pitch = CARD_WIDTH, .dx = card_crop(i), .dy = card_origin(i)};
+            struct scene args = {.pitch = CARD_PITCH, .dx = card_crop(i), .dy = card_origin(i)};
             if ((i && GPU_FN(AllocateCommandBuffers)(device, &ai, &filters[i]) != VK_SUCCESS) ||
-                !record_dispatch(filters[i], thumbnail.set, card, (struct rows){0, CARD_HEIGHT/8}, args)) {
+                !record_dispatch(filters[i], thumbnail.set, card, (struct rows){0, CARD_ROWS/8}, args)) {
                 filters[0] = VK_NULL_HANDLE;
                 break;
             }

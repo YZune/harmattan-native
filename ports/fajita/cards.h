@@ -1,5 +1,5 @@
 /* A single fixed-size task preview, on demand. Home remains the owner of
- * all XIDs. This worker can only read a 480x854 drawable on the same server.
+ * all XIDs. This worker can only read a canvas-sized drawable on the same server.
  * It has a separate X connection, SHM transfer, command buffers and fence. */
 static struct {
     pthread_t thread;
@@ -14,7 +14,7 @@ static int fetch_card(Display *connection, const struct card_request *request) {
     shm_failed = 0;
     if (request->layout >= CARD_LAYOUTS || !request->ticket || !request->pixmap ||
         !XGetGeometry(connection, request->pixmap, &parent, &x, &y, &w, &h, &border, &depth) ||
-        border || w != WIDTH || h != HEIGHT || depth != 24 || shm_failed ||
+        border || w != CANVAS_W || h != CANVAS_H || depth != 24 || shm_failed ||
         !shared_image(request->pixmap))
         return 0;
     /* The GUI is the only producer and issues its next request only after

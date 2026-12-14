@@ -1,5 +1,6 @@
 /* ARM32 Qt 4 client and provider on the isolated RAM session bus.
  * Supply live gauge values and optionally the Wi-Fi link state for sysuid.
+ * On the fixed portrait X server, report the logical top edge to Swipe.
  * Do not extrapolate time, signal strength or other unavailable properties. */
 #include <QCoreApplication>
 #include "battery_gauge.h"
@@ -14,6 +15,9 @@
 static const char *const percentage = "Battery.ChargePercentage";
 static const char *const bars = "Battery.ChargeBars";
 static const char *const charging = "Battery.IsCharging";
+#ifdef WITH_MCOMPOSITOR
+static const char *const top = "Screen.TopEdge";
+#endif
 
 #ifdef WITH_WIFI
 static const char *const network_state = "Internet.NetworkState";
@@ -24,6 +28,9 @@ static const char *const wlan = "System.WlanEnabled";
 class Power : public QObject {
     ContextProvider::Service service;
     ContextProvider::Property percent, pair, plugged;
+#ifdef WITH_MCOMPOSITOR
+    ContextProvider::Property orientation;
+#endif
 #ifdef WITH_WIFI
     ContextProvider::Property link, transport, adhoc, enabled;
     QByteArray last_link;
@@ -83,6 +90,9 @@ class Power : public QObject {
     Power()
         : service(QDBusConnection::SessionBus, "org.harmattan.Fajita.Power", false),
           percent(service, percentage), pair(service, bars), plugged(service, charging),
+#ifdef WITH_MCOMPOSITOR
+          orientation(service, top),
+#endif
 #ifdef WITH_WIFI
           link(service, network_state), transport(service, network_type),
           adhoc(service, "Internet.NetworkWlanAdhoc"), enabled(service, wlan),
@@ -91,6 +101,9 @@ class Power : public QObject {
     bool begin() {
         if (!service.start() || !read_gauge())
             return false;
+#ifdef WITH_MCOMPOSITOR
+        orientation.setValue(QString::fromLatin1("left"));
+#endif
         return startTimer(1500) > 0;
     }
 };
@@ -99,6 +112,10 @@ class Power : public QObject {
  * unmodified subscriber library, without direct access to the provider. */
 static int check() {
     ContextProperty percent(percentage), pair(bars), plugged(charging);
+#ifdef WITH_MCOMPOSITOR
+    ContextProperty orientation(top);
+    orientation.subscribe();
+#endif
 #ifdef WITH_WIFI
     ContextProperty radio(wlan), link(network_state);
     radio.subscribe();
@@ -116,6 +133,9 @@ static int check() {
 #ifdef WITH_WIFI
             radio.value().isValid() && !radio.value().toBool() &&
             link.value().toString() == "disconnected" &&
+#endif
+#ifdef WITH_MCOMPOSITOR
+            orientation.value().toString() == "left" &&
 #endif
             percent.value().isValid() && charge.size() == 2 && plugged.value().isValid() &&
             gauge(level, state) && percent.value().toInt() == level &&

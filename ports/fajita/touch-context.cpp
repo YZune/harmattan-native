@@ -34,7 +34,7 @@ class ContactPlugin : public QInputContextPlugin {
     QPoint previous;
 
     bool eventFilter(QObject *receiver, QEvent *event) {
-#ifdef WITH_RETAIL_UI
+#if defined(WITH_RETAIL_UI) && !defined(WITH_MCOMPOSITOR)
         // PR1.3 Home pre-rotates this view for the N9 compositor. Our X
         // root is already portrait. Keep the original scene and hit tests.
         if (!translating && receiver->isWidgetType() &&

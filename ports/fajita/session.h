@@ -1,18 +1,25 @@
 #include "locale_mode.h"
+#include "canvas.h"
 static pid_t xpid, cpid, bridge;
 #ifdef WITH_RETAIL_UI
 #include <sched.h>
 #include "render_cores.h"
+#ifdef WITH_MCOMPOSITOR
+#include "compositor_session.h"
+#endif
 
-/* Home rasterizes the switcher, the X server composites it and xbridge
- * submits the scaled frames. Adjust only the three known children, once.
- * The inherited mask and kernel CPU policy remain the fallback. */
+/* Restrict the rendering path to the fast cluster only on the expected
+ * topology. The kernel still controls frequencies, cooling and scheduling. */
 static void render_affinity(void) {
-    pid_t clients[] = {cpid, xpid, bridge};
+    pid_t clients[] = {cpid, xpid, bridge,
+#ifdef WITH_MCOMPOSITOR
+                       compositor_pid, gles_pid,
+#endif
+    };
     cpu_set_t cpus;
     int capacity[8] = {0};
     unsigned allowed = 0xff;
-    for (unsigned j = 0; j < 3; ++j) {
+    for (unsigned j = 0; j < sizeof clients / sizeof clients[0]; ++j) {
         if (clients[j] <= 0 || sched_getaffinity(clients[j], sizeof cpus, &cpus))
             return;
         for (unsigned i = 0; i < 8; ++i)
@@ -35,7 +42,7 @@ static void render_affinity(void) {
         if (mask & (1u << i))
             CPU_SET(i, &cpus);
     int count = 0;
-    for (unsigned j = 0; j < 3; ++j)
+    for (unsigned j = 0; j < sizeof clients / sizeof clients[0]; ++j)
         count += !sched_setaffinity(clients[j], sizeof cpus, &cpus);
     say("CPU render_mask=%x clients=%d\n", mask, count);
 }
@@ -88,11 +95,17 @@ static pid_t launch(const char *name, char *const args[]) {
 #endif
         if (strcmp(args[0], "/bin/xbridge"))
             as_user();
+#ifdef WITH_MCOMPOSITOR
+        bind_gles(args[0]);
+        if (!strcmp(args[0], "/usr/bin/meego-im-uiserver") &&
+            (getuid() != 1000 || setenv("LD_PRELOAD", RASTER_LIB, 1)))
+            _exit(125);
+#endif
 #ifdef WITH_RETAIL_UI
         if (!strcmp(args[0], "/usr/bin/tracker-sparql") && !seed_pictures())
             _exit(124);
         if (!strcmp(args[0], "/usr/bin/meegotouchhome")) {
-            if (getuid() != 1000 || setenv("LD_PRELOAD", "/usr/lib/libfajita-paint.so", 1))
+            if (getuid() != 1000 || setenv("LD_PRELOAD", "/usr/lib/libfajita-paint.so" RASTER_EXTRA, 1))
                 _exit(125);
             pass_card_socket(card_pair[0]);
         } else if (!strcmp(args[0], "/bin/xbridge")) {
@@ -100,7 +113,7 @@ static pid_t launch(const char *name, char *const args[]) {
         }
         if (!strcmp(args[0], "/usr/bin/sysuid") &&
             (getuid() != 1000 || setenv("PULSE_DBUS_SERVER", VOLUME_ADDRESS, 1) ||
-             setenv("LD_PRELOAD", "/usr/lib/libfajita-profile.so", 1)))
+             setenv("LD_PRELOAD", "/usr/lib/libfajita-profile.so" RASTER_EXTRA, 1)))
             _exit(125);
 #endif
 #ifndef INSTALLED_DESKTOP
@@ -294,7 +307,7 @@ static void start_view(void) {
                    "org.freedesktop.DBus.ListNames", 0},
         "com.nokia.MServiceFw");
     xpid = launch("/tmp/xserver.log",
-                  (char *[]){"/usr/bin/Xvfb", ":0", "-screen", "0", "480x854x24", "-dpi", "254",
+                  (char *[]){"/usr/bin/Xvfb", ":0", "-screen", "0", X_SCREEN, "-dpi", "254",
                              "-nolisten", "tcp", "-noreset", "-nocursor", "-extension", "GLX",
                              "-fp", "built-ins", 0});
     for (int i = 0; i < 55; i++) {
@@ -330,13 +343,23 @@ static void start_view(void) {
     child_status(&screen_service, "screen-service");
     if (screen_service <= 0)
         return;
+#ifdef WITH_MCOMPOSITOR
+    if (!start_compositor())
+        return;
+    usleep(500000);
+    poll_compositor();
+    child_status(&compositor_pid, "mcompositor");
+    child_status(&gles_pid, "gles-worker");
+    if (compositor_pid <= 0 || gles_pid <= 0)
+        return;
+#endif
     setenv("QT_IM_MODULE", "FajitaTouch", 1);
 #endif
     system_ui =
         launch("/tmp/sysuid.log", (char *[]){"/usr/bin/sysuid", "-local-theme", "-graphicssystem",
                                              "raster", "-target",
 #ifdef WITH_RETAIL_UI
-                                             "DefaultPortrait", "-fixed-orientation", "0",
+                                             QT_TARGET, "-fixed-orientation", QT_ROTATION,
 #else
                                              "Default",
 #endif
@@ -374,8 +397,8 @@ static void start_view(void) {
     setenv("QT_IM_MODULE", "MInputContext", 1);
     pid_t ime =
         launch("/tmp/ime.log", (char *[]){"/usr/bin/meego-im-uiserver", "-software", "-local-theme",
-                                          "-graphicssystem", "raster", "-target", "DefaultPortrait",
-                                          "-fixed-orientation", "0", 0});
+                                          "-graphicssystem", "raster", "-target", QT_TARGET,
+                                          "-fixed-orientation", QT_ROTATION, 0});
     unsetenv("QT_IM_MODULE");
     if (ime > 0) {
         char pid[40];
@@ -394,8 +417,14 @@ static void start_view(void) {
 #endif
     cpid = launch("/tmp/home.log",
                   (char *[]){"/usr/bin/meegotouchhome", "-local-theme", "-graphicssystem", "raster",
-                             "-target", "DefaultPortrait", "-fullscreen", "-fixed-orientation", "0",
+                             "-target", QT_TARGET, "-fullscreen", "-fixed-orientation", QT_ROTATION,
                              0});
+#if defined(WITH_MCOMPOSITOR) && defined(UI_CHECK)
+    process_report(compositor_pid, "Compositor", "libmcompositor.so.1");
+    process_report(compositor_pid, "Swipe", "libnokiaswipeextension.so");
+    process_report(compositor_pid, "Graphics", "libGLESv2.so");
+    process_report(gles_pid, "Freedreno", "libgallium-25.2.7.so");
+#endif
     say("X pid=%d Home pid=%d bridge pid=%d\n", xpid, cpid, bridge);
 #ifdef WITH_RETAIL_UI
     if (card_pair[0] >= 0)
@@ -413,6 +442,11 @@ static void check_view(void) {
     pump_log();
     child_status(&xpid, "server");
     child_status(&cpid, "Home");
+#ifdef WITH_MCOMPOSITOR
+    poll_compositor();
+    child_status(&compositor_pid, "mcompositor");
+    child_status(&gles_pid, "gles-worker");
+#endif
 #ifdef WITH_RETAIL_UI
     child_status(&system_ui, "System UI");
     child_status(&store, "tracker-store");
@@ -472,6 +506,10 @@ static void check_view(void) {
         process_report(screen_service, "ScreenService", "libgconf-2.so");
 #ifdef POWER_CHECK
         process_report(power_client, "PowerMenu", "libQtGui.so");
+#elif defined(MOTION_CHECK)
+        process_report(system_ui, "MotionMenu", "libstatusindicatormenu-volume-nokia.so");
+        mapped("/tmp/calc.lock", "MotionCalc", "libmeegotouchcore");
+        mapped("/tmp/contacts.lock", "MotionContacts", "libfajita-contacts.so");
 #elif defined(DESKTOP_CHECK)
         process_report(system_ui, "StatusVolume", "libstatusindicatormenu-volume-nokia.so");
         process_report(store, "Store", "libtracker-data.so");
@@ -501,6 +539,9 @@ static void check_view(void) {
             say("%s\n", msg);
     }
     int stopped = xpid <= 0 || cpid <= 0 || bridge <= 0;
+#ifdef WITH_MCOMPOSITOR
+    stopped |= compositor_pid <= 0 || gles_pid <= 0;
+#endif
 #ifdef WITH_RETAIL_UI
     stopped = stopped || system_ui <= 0 || screen_service <= 0;
 #endif
@@ -580,11 +621,20 @@ static void check_view(void) {
     }
 }
 #ifdef WITH_USB
+#if defined(UI_CHECK) && defined(WITH_MCOMPOSITOR)
+#include "capture_stream.h"
+#endif
 static void send_frame(void) {
     char buf[sizeof report + 128];
     int len =
         snprintf(buf, sizeof buf, "\n---BEGIN %s---\n%s---END %s---\n", RUN_ID, report, RUN_ID);
     long deadline = ms() + 250;
+#if defined(UI_CHECK) && defined(WITH_MCOMPOSITOR)
+    if (compositor_pid > 0) {
+        send_record(port, buf, len, deadline);
+        return;
+    }
+#endif
     int offset = 0;
     while (offset < len && ms() < deadline) {
         int n = write(port, buf + offset, len - offset);
@@ -616,6 +666,11 @@ static void send_preview(void) {
     if (n < 57)
         return;
     int len = snprintf(header, sizeof header, "\n---PNG %s %d %d---\n", RUN_ID, screen, n);
+#if defined(UI_CHECK) && defined(WITH_MCOMPOSITOR)
+    long deadline = ms() + 1700;
+    if (send_record(port, header, len, deadline) && send_record(port, data, n, deadline))
+        ++screen;
+#else
     if (write(port, header, len) != len)
         return;
     int offset = 0;
@@ -631,5 +686,6 @@ static void send_preview(void) {
     }
     if (offset == n)
         screen++;
+#endif
 }
 #endif

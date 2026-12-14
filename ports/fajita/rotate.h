@@ -1,0 +1,29 @@
+/* N9 X pixels (854 x 480) to the logical portrait image (480 x 854).
+ * A 4x4 transpose keeps reads and writes contiguous. Two columns at the
+ * right of the X screen form the last two rows on the phone. */
+#include <stdint.h>
+#ifdef __ARM_NEON
+#include <arm_neon.h>
+#endif
+
+static void rotate_screen(uint32_t *restrict dst, const uint32_t *restrict src) {
+    enum { WIDE = 854, TALL = 480 };
+    int y = 0;
+#ifdef __ARM_NEON
+    for (; y + 4 <= WIDE; y += 4) {
+        for (int x = 0; x < TALL; x += 4) {
+            const uint32_t *p = src + (TALL - 1 - x)*WIDE + y;
+            uint32x4x2_t ab = vtrnq_u32(vld1q_u32(p), vld1q_u32(p - WIDE));
+            uint32x4x2_t cd = vtrnq_u32(vld1q_u32(p - 2*WIDE), vld1q_u32(p - 3*WIDE));
+            uint32_t *q = dst + y*TALL + x;
+            vst1q_u32(q, vcombine_u32(vget_low_u32(ab.val[0]), vget_low_u32(cd.val[0])));
+            vst1q_u32(q + TALL, vcombine_u32(vget_low_u32(ab.val[1]), vget_low_u32(cd.val[1])));
+            vst1q_u32(q + 2*TALL, vcombine_u32(vget_high_u32(ab.val[0]), vget_high_u32(cd.val[0])));
+            vst1q_u32(q + 3*TALL, vcombine_u32(vget_high_u32(ab.val[1]), vget_high_u32(cd.val[1])));
+        }
+    }
+#endif
+    for (; y < WIDE; y++)
+        for (int x = 0; x < TALL; x++)
+            dst[y*TALL + x] = src[(TALL - 1 - x)*WIDE + y];
+}

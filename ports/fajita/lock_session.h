@@ -38,11 +38,36 @@ static int lock_tick(long now, int idle, int *wake) {
         else if ((event == SCREEN_ON && guard.phase == OPENING) ||
                  (event == SCREEN_OFF && guard.phase == CLOSING))
             guard.confirmed = 1;
+#ifdef WITH_MCOMPOSITOR
+        else if (event == SCREEN_CALLBACK && guard.phase == LOCKED && !guard.switching &&
+                 (!guard.standby || swipe_origin))
+            guard.callback = 1;
+#else
         else if (event == SCREEN_CALLBACK && lock_is_ready() && !guard.standby && idle) {
             if (!lock_request(0, now))
                 return 0;
         }
+#endif
     }
+#ifdef WITH_MCOMPOSITOR
+    /* Swipe iconifies Screen Lock. Its X unmap and the verified sysuid
+     * callback can arrive in either order. Until the close reply arrives
+     * no input can be routed to an underlying app. */
+    if (guard.phase == LOCKED && !guard.switching) {
+        if (guard.callback && idle) {
+            printf("WM unlock=callback\n");
+            return lock_request(0, now);
+        }
+        if (!guard.window) {
+            if (!guard.unmapped)
+                guard.unmapped = now;
+            if (now - guard.unmapped > 1500)
+                printf("WM unlock=timeout\n");
+            return now - guard.unmapped <= 1500;
+        }
+        guard.unmapped = 0;
+    }
+#endif
     if (guard.switching) {
         if (guard.confirmed && guard.window) {
             guard.standby = guard.switching == SCREEN_DIMMED;

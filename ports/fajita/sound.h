@@ -29,7 +29,11 @@ static pid_t desktop_process(char *const args[]) {
 #ifdef WITH_RESIDENT
         if (access("/run/resident", F_OK))
 #endif
+#ifdef WITH_MCOMPOSITOR
+            alarm(COMPOSITOR_LIFETIME);
+#else
             alarm(UI_SECONDS + 10);
+#endif
         execv(args[0], args);
         _exit(127);
     }
@@ -128,7 +132,11 @@ static pid_t start_sink(int direct) {
 #ifdef WITH_RESIDENT
         if (access("/run/resident", F_OK))
 #endif
+#ifdef WITH_MCOMPOSITOR
+            alarm(COMPOSITOR_LIFETIME);
+#else
             alarm(UI_SECONDS + 5);
+#endif
         int rc = pump_pcm(fd);
         meter->error = rc;
         _exit(rc);

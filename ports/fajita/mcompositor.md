@@ -1,0 +1,90 @@
+# Original N9 compositor on OnePlus 6T
+
+[简体中文](mcompositor.zh-CN.md) · [Desktop](desktop.md) · [Paired RAM sessions](README.md#physical-device-precautions) · [Notices](../../NOTICE)
+
+Use `--mcompositor PREFIX` with the paired offline desktop to run the **original PR1.3 window manager and Nokia Swipe extension**. This path is optional. It needs a private ARM64 Mesa build and accepts the interactive panel or one isolated UI replay. Leave out `--performance`, `--threads`, resident, standalone, storage, acoustic and networking options. Existing builds without this option keep their window manager.
+
+## What to look for
+
+After unlocking from the left, open Calculator. The opaque window enters from the right at its original size while Home shrinks and darkens behind it. Swipe inward from the right to return, then tap Calculator again. It enters from the left. Open a task card to check restore. The last swipe matters. Home keeps its original five-second icon timeout. The image verifier rejects the fallback manager’s 600 ms override on this path. The icon's pressed state and timeout do not identify the window transition.
+
+Drag the launcher slowly back and forth, watching for a horizontal break through the same icon. Hold a task card and inspect the edges around each close button. Tap outside the cards to finish editing. Open the clock menu, dismiss it several times and watch the sliders, labels and area below the moving edge. Try a bottom drag and hold in Clock to bring up the quick launch bar. The original extension decides how far to move the window, whether to snap it back and when to activate a gesture.
+
+## Graphics and input
+
+- [Input identities](compositor.py) pin `mcompositor`, `libmcompositor.so.1` and `libnokiaswipeextension.so`. The builder takes them unchanged from the verified PR1.3 filesystem. [Init](compositor_session.h) starts two processes as UID 1000. Only the ARM64 GLES worker receives the Adreno render node from init. The pair exchanges checked records and replies over a private socket pair and a size-sealed RAM mapping.
+- The [ARM32 EGL window](egl-window.c) and [GLES client](gles-client.c) implement the subset used by this compositor. The [worker](gles-worker.c) executes its shaders, vertex data, texture uploads and draw calls with Freedreno on Adreno 630. It checks a test pattern through EGL, GBM and the same DMA buffer mapping as a real frame. A linear render target with coherent CPU reads keeps the copy into Xvfb short. Applications still use Qt 4 raster painting.
+- [Compatibility code](compositor-compat.c) handles shader projection, state shared between shader programs, the live status texture and the X grab which would otherwise stall the display reader. Xvfb supplies named pixmaps in the N9's 854 × 480 orientation. The [bridge](windows.h) observes focus and stacking, sends a single rotated [pointer stream](swipe_input.h) to the original input windows and reads the composed image. Qt’s image conversion reverses row order. The adapter restores X order for the status texture and the original Swipe extension’s 854 × 22 side shadows. It leaves the perpendicular strips alone. The Swipe window uses core pointer events so one gesture is delivered once. The bridge keeps the lock and standby handshake.
+- The [pixmap upload](window_upload.h) acknowledges the current XDamage region immediately before reading that window. Xvfb returns a snapshot. Clearing the damage afterwards can discard a repaint that arrived during the copy and leave the last keyboard popup or menu frame on screen. A [two-client test](tests/upload.h) reproduces the missed repaint and checks that the next notification survives.
+- [Full-size texture transfers](texture_rows.h) reuse the private EGL segment between swaps. XSync finishes the preceding put first. A 24-bit pixmap is opaque. A 32-bit pixmap takes this path only when every pixel is opaque or zero. The adapter reverses rows and swaps red and blue as it writes the GLES record. Other pixmaps retain Qt’s original conversion, including unpremultiplication for translucent pixels.
+- [Raster adjustments](raster.cpp) keep aligned, quarter-turned pixmaps sharp and clear the keyboard repaint region. [Home](paint.cpp) retains the clipping path and button artwork. Four preview layouts have independent GPU checks against Qt. The added [status controls](status-panel.h) follow the original moving menu and repaint the area it exposes.
+- During a drag the [bridge](bridge.c) paces display reads while continuing to process input. This keeps old frames from queuing up. After release it wakes on [swap notifications](damage.h) and XDamage. Qt's 16 ms animation tick can otherwise overtake the 60 Hz poll. The original extension continues to choose the window transform and timing.
+- A [quarter turn](rotate.h) yields 480 × 854. Turnip scales this to 1080 × 1922. [KMS page flips](page_flip.h) replace the primary framebuffer on the active 60 Hz DSI output. The worker updates the back page with changes since that page was last used and waits for the matching event before reuse. Each checked readback identifies the active page. Exit restores the original framebuffer. The verifier rejects unsynchronised fallback.
+
+## Prepare the private driver
+
+Work from the repository root with Python 3.12 or newer. First prepare the [base inputs](README.md), original ext4, verified SDK headers, panel modules and [hardware build function](hardware.md#build-and-verify) in a private workspace `D`. Keep all inputs, binaries and captures outside Git.
+
+Set `MESA_INPUTS` to a directory holding `mesa-25.2.7.tar.xz` ([release checksums](https://www.mail-archive.com/mesa-dev%40lists.freedesktop.org/msg225080.html)) and the exact AArch64 APKs in [freedreno.py](freedreno.py) from Alpine v3.23 main. The script checks the source and package digests before use. It makes one local change to request cache-coherent reads for linear render targets, builds only the MSM Freedreno driver offline, then checks the installed libraries and headers. The package list is separate from the base image lock.
+
+Set `LLVM` to the OpenHarmony native SDK's `llvm` directory, including compiler-rt for AArch64. The verified build used Clang 15, pkg-config, Meson 1.12.1, Ninja 1.13.2, Mako 1.4.3, PLY 3.11, PyYAML 6.0.4, packaging 26.4, Flex 2.6.4 and Bison 3.8.2. Use a fresh output directory. If hashes differ, investigate the inputs and toolchain before using the output.
+
+```sh
+python3.12 -B "$P/freedreno.py" --inputs "$MESA_INPUTS" --llvm "$LLVM" --out "$D/mesa"
+fajita_hardware_build --organiser --retail-ui --mcompositor "$D/mesa/install/usr" \
+    --motion-check --panel-usb "$PANEL_USB_ID" --session-seconds 150 --out "$D/motion"
+python3.12 -B "$P/verify.py" "$D/motion" --rootfs "$D/retail/retail-rootfs.ext4" --check-shader
+```
+
+## Paired replay
+
+Follow the [isolated UI check](retail-ui.md#isolated-ui-check) with Chinese enabled. Use a new private profile `MOTION_PROFILE` independently matched to this device, image and hardware payload. Set `wifi_calibration_readonly` to false and `ui_check` to true. Use the dedicated paired 6T in fastboot, keep USB connected and leave the phone untouched. A physical contact stops the replay.
+
+```sh
+python3.12 -B "$P/paired_boot.py" "$D/motion" --profile "$MOTION_PROFILE" \
+    --fastboot "$FASTBOOT" --panel-status "$D/motion-status" --check-phone
+```
+
+For one run replace `--check-phone` with `--boot --ui-check-once`. The launcher records a one-use request before transfer. Stop on an unexpected phone state or interrupted report and keep all evidence. Do not retry the image. After a complete return, check the captured session.
+
+```sh
+python3.12 -B "$P/verify.py" "$D/motion" --rootfs "$D/retail/retail-rootfs.ext4" \
+    --check-shader --capture "$D/motion-status" --require-hardware \
+    --motion-out "$D/motion-review"
+```
+
+The optional [offline review](motion_report.py) writes `index.html` to a new private directory after the paired return and hardware checks. Switch languages, compare before, during and after a transition, or open the original PNG. Select a detail to view the original pixels. Use the left and right arrows to compare the same area across frames. The chart plots actual swap positions against OutQuint. Its highlighted point identifies the readback. Expand the entry timeline to compare Clock and Contacts swaps with the corresponding page flips. Hollow points have no distinct matching page. The Unlock chart compares the window position to the input drag. The Tasks tab magnifies the button edges from the same edit-mode image. The page includes the 40 verified images and selected measurements. Keep it out of Git.
+
+Use separate builds and profiles for `--desktop-check`, `--apps-check` and `--ui-check`. For hands-on use omit all replay flags and the profile's `ui_check` field, choose 120–1800 seconds, use `--boot` alone and a fresh status path. The interactive image omits replay and screenshot capture. A short Power press locks or brightens the screen. Hold for about two seconds and release to leave early. All data stays in RAM.
+
+## What qualifies as a pass
+
+For graphics changes, run the [offline tests](../../README.md#check-the-source-offline), the X11 tests and the relevant device replays. The [motion replay](motion_check.h) uses 40 full readbacks, intermediate positions and a continuous Home pan. [Verification](motion_replay.py) checks the following.
+
+| Interaction | Evidence required |
+|---|---|
+| Launch, raise and restore | Matching process owners and modules, actual swaps of the fullscreen quad and the correct direction. Each position must fit a whole millisecond on the 300 ms OutQuint path within 0.002 px. Allow 35 ms separately for the difference between the animation tick and the measured swap time relative to the first swap. Require at least 14 distinct intermediate positions, no swap gap over 42 ms and at most two over 25 ms. The sampled application must retain its full height and scale. Use the measured subpixel position to check the same horizontal translation on every scanline. Use the pinned Swipe extension’s Home zoom (0.8), dimming (0.3) and 22 shadow levels to check the exposed launcher against its earlier frame. The pressed Calculator button can change. Exposed status graphics must match the adjacent states. |
+| Uninterrupted entry | Open Clock and Contacts without encoding a PNG during either animation. Check the same 37 × 36 RGB grid at the original swap, on the submitted image and on the active page after the matching flip event. Require at least 14 distinct matches per entry, from one of the first two swaps to within one pixel of the final position. Allow at most one swap without a separate matching flip over the entire entry. Require the final RGB sample to reach the active page. Reject a delay over 50 ms, a gap over 42 ms or more than two gaps over 25 ms. |
+| First unlock | Follow a 395 px, 900 ms drag. The first moving swap must appear within 250 ms of the synthetic press, including gesture recognition. Require at least 32 moving swaps, no position jump over 24 px and P95 frame interval at most 25 ms. |
+| Home pan | Check both directions in the readbacks down to the bottom scanline. Require a single horizontal offset per submitted launcher image during the timed sweep. Confirm the RGB grid on every corresponding active page. At least 50 submissions/s, P95 at most 25 ms and at most 5% over 25 ms. |
+| Task editing | Decode the pinned 48 × 48 Blanco icon directly from the verified image. For each of three buttons, reproduce the source-over blend against its own dimmed background. Check 1,488 opaque pixels exactly and allow one level of rounding on 250 partially transparent pixels. Also match the full reviewed tile digest. Check the surrounding card brightness against Home’s 1.08 and 0.5 styles, a stationary second sample and exact restoration outside the sweep of the Clock hands. Limit this exception to a radius of 86 px around the pivot, keeping the lower edge of the close button in the comparison. GPU calibration replies are counted separately from previews used by Home. |
+| Status menu | Five separate dismissals spanning at least 100 px. Locate the caption baseline independently of the one-level antialiased row directly below it. The three native text runs share one rounding offset. Check the remaining fixed content and both sliders against the measured translation, allowing two levels of raster rounding. Only the rounded brightness edges allow fractional coverage. When both edges are visible, compare total coverage in each column to detect an extra translucent row. The tail must clear and the launcher must return intact. Check the top 36 rows in all 15 menu images against adjacent visible status bars. Allow a minute change and, with evidence of charging, animation inside the battery outline. |
+
+During the timed Home and lock drags, measure both the interval between consecutive flips and the age of each frame. Age starts at the source read and ends at the matching flip event. Require a measurement for every changed frame, P95 age at most 34 ms and queue blocking time at most 5% of the span. A full queue can keep a regular cadence while displaying old frames. Neither measurement includes the time from a physical touch to a change in panel light.
+
+The [negative tests](tests/test_motion.py) deliberately introduce a wrong curve, missing or reordered page flips, broken scanlines, missing glyphs, stale menu or keyboard pixels, a bad shadow and inconsistent GPU evidence. Keep the original pixel references until a difference is explained against the firmware, an independent rendering path or a verified capture. Record the reason for any new reference. A new digest alone cannot establish visual fidelity.
+
+These checks cover synthetic input, composition, active framebuffer contents and completed page flips. Verify physical visibility, tearing on the panel, touch, Power and audio separately. The compatibility layer targets this firmware and its single display. It does not provide general EGL support for other applications.
+
+## Device results
+
+On 14 December 2026 the paired 6T completed separate Motion, Apps, Desktop and Settings replays with the original compositor. Across those four runs, the verifier checked 160 PNGs, 176 full readbacks and 5,161 KMS flips. Adreno 630 ran the original compositor’s GLES commands through Freedreno. Turnip handled the final scale. The display bridge restored the original framebuffer each time.
+
+| Motion replay | Observation |
+|---|---|
+| Calculator launch, raise and Contacts card restore | The sampled window offsets were +273, −273 and +273 px, respectively. Each path had 17 distinct intermediate positions. The app kept its size while Home shrank and dimmed behind Calculator. |
+| Clock and Contacts launched without a mid-animation screenshot | Each of the 19 measured swaps per application matched a separate active page. The longest swap-to-flip delay was 23.2 ms. |
+| Timed Home sweep | All 181 submissions matched the sampled pixels on the active page. The launcher showed no split rows in the submitted images. There were 58.12 changed frames/s. P95 was 21 ms between flips and 31 ms from source read to flip. Five intervals exceeded 25 ms. |
+| Task cards and status menu | Three close buttons matched their original artwork over the correct backing in both edit samples. The five dismissals moved up 28, 136, 207, 221 and 66 px at capture. The launcher returned intact after each one. |
+
+Separate five- and thirty-minute interactive RAM sessions reported dim standby without any touch input or screenshots. Including boot and restart, they took 329 and 1,829 seconds to return. All six sessions returned to fastboot with unchanged A/B state. No one observed the physical display or tested touch, Power or sound by hand. The dimmed clock does not establish suspend.

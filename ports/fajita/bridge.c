@@ -72,6 +72,9 @@ static long msec(void) {
 #include "sysread.h"
 #include "key_device.h"
 #include "panel.h"
+#ifdef WITH_RETAIL_UI
+#include "page_flip.h"
+#endif
 #include "recovery.h"
 #ifdef PANEL_STATE
 #include <stdarg.h>
@@ -253,6 +256,12 @@ static int readback(const unsigned char *pixels) {
     long checking = frame_us();
 #endif
     int n = H * stride;
+#ifdef WITH_RETAIL_UI
+    if (pages.fd >= 0) {
+        if (!read_page(back))
+            return 0;
+    } else
+#endif
     if (lseek(fb, 0, SEEK_SET) || read(fb, back, n) != n)
         return 0;
     for (int y = 0; y < H; y++)
@@ -267,6 +276,10 @@ static int readback(const unsigned char *pixels) {
 }
 
 static int write_rows(const unsigned char *pixels, struct rows rows) {
+#ifdef WITH_RETAIL_UI
+    if (pages.fd >= 0)
+        return flip_rows(pixels, rows);
+#endif
     int offset = rows.begin * stride, n = (rows.end - rows.begin) * stride;
     return lseek(fb, offset, SEEK_SET) == offset && write(fb, pixels + offset, n) == n;
 }
@@ -278,7 +291,7 @@ static int write_rows(const unsigned char *pixels, struct rows rows) {
 #endif
 #endif
 
-/* A coarse non-black check of the verified fb0 copy. Report just one bit,
+/* A coarse non-black check of the verified display copy. Report just one bit,
  * never the pixels or their positions. This says nothing about panel light. */
 static int frame_has_content(void) {
     int visible = 0;
@@ -290,6 +303,26 @@ static int frame_has_content(void) {
     }
     return 0;
 }
+
+#ifdef WITH_MCOMPOSITOR
+/* A banner can map over an unpainted compositor surface while Home is
+ * starting. Wait for content in the body before revealing the panel. */
+static int body_painted(const XImage *im) {
+    const unsigned first = *(const unsigned *)(im->data + 184 * im->bytes_per_line) & 0xffffff;
+    int count = 0;
+    for (int y = 184; y < HEIGHT - 48; y += 4) {
+        const unsigned *row = (const unsigned *)(im->data + y * im->bytes_per_line);
+        for (int x = 0; x < WIDTH; x += 4)
+            if ((row[x] & 0xffffff) != first && ++count >= 512)
+                return 1;
+    }
+    return 0;
+}
+#endif
+
+#ifdef MOTION_CHECK
+#include "motion_sample.h"
+#endif
 
 static int render_frame(const char *refresh, int snapshot) {
 #ifdef WITH_HARDWARE
@@ -319,8 +352,18 @@ static int render_frame(const char *refresh, int snapshot) {
 #ifdef WITH_HARDWARE
         int repaint = !ready || refresh;
         int check = repaint || snapshot;
-        if (!ready)
+        if (!ready) {
             rgbhash(im, &distinct);
+#ifdef WITH_MCOMPOSITOR
+            if (!body_painted(im))
+                distinct = 0;
+#endif
+        }
+#ifdef MOTION_CHECK
+        int sampled = !snapshot && im && sample_moving_image(im);
+        if (sampled)
+            snapshot = check = 1;
+#endif
         struct scene target = {.level = ready ? indicator : -1, .opacity = ready ? opacity : 0};
         struct rows rows = {0, 0};
         if (paired) {
@@ -355,6 +398,11 @@ static int render_frame(const char *refresh, int snapshot) {
         /* Check the actual composite left by partial updates. A full repaint
          * just before reading fb0 would conceal stale rows in the live path. */
         if (snapshot && !changed) {
+            if (!retire_frames(0)) {
+                if (im)
+                    release_image(im);
+                return 0;
+            }
             totals.source_us += frame_us() - source;
             long scaling = frame_us();
             scale_reference();
@@ -368,11 +416,26 @@ static int render_frame(const char *refresh, int snapshot) {
         int changed = refresh || hash != last_hash;
 #endif
         if ((ready || (win[DESKTOP] && distinct > 3)) && changed) {
+#ifdef MOTION_CHECK
+            if (motion.name && !strcmp(motion.name, "home"))
+                pan_observe(&pan_watch, previous);
+#endif
 #ifdef WITH_HARDWARE
             totals.source_us += frame_us() - source;
 #endif
             if (!ready && ioctl(vt, KDSETMODE, KD_GRAPHICS))
                 valid = 0;
+#ifdef WITH_RETAIL_UI
+            if (valid && !ready) {
+                int step = open_pages();
+                if (step) {
+                    printf("KMS unavailable=%d errno=%d\n", step, errno);
+                    close_pages();
+                }
+            }
+            if (pages.fd >= 0)
+                rows = page_rows(&pages.missed, rows);
+#endif
 #ifdef WITH_HARDWARE
             if (valid && show(rows, check, source)) {
                 ++requested;
@@ -395,6 +458,10 @@ static int render_frame(const char *refresh, int snapshot) {
         }
     }
 #ifdef WITH_HARDWARE
+#ifdef MOTION_CHECK
+    if (valid && motion_sampled)
+        save_motion();
+#endif
     if (im)
         release_image(im);
 #else
@@ -404,20 +471,6 @@ static int render_frame(const char *refresh, int snapshot) {
 }
 
 static int present_frame(const char *refresh) { return render_frame(refresh, 0); }
-
-#ifdef WITH_HARDWARE
-/* Wait only for XDamage from a forwarded contact. New input wakes this
- * poll immediately, even when the application has stopped drawing. */
-static int await_redraw(int input, long until) {
-    long budget = until - msec();
-    if (budget <= 0)
-        return 0;
-    if (XPending(watch))
-        return 1;
-    struct pollfd fds[] = {{input, POLLIN, 0}, {ConnectionNumber(watch), POLLIN, 0}};
-    return poll(fds, 2, budget) > 0 && !fds[0].revents && (fds[1].revents & POLLIN);
-}
-#endif
 
 /* Ignore multi-touch sequences for this single-pointer UI rather than
  * releasing an application action on behalf of a second finger. */
@@ -668,15 +721,16 @@ int main(int argc, char **argv) {
 #endif
         if (now < next) {
 #ifdef WITH_HARDWARE
-            /* A redraw after a long pause must not wait for the next idle
-             * timer. During animation coalesce notifications until due. */
-            struct pollfd wait_input[] = {{input, POLLIN, 0}, {-1, POLLIN, 0}};
-            if (idle_poll && damage)
-                wait_input[1].fd = ConnectionNumber(watch);
-            if (idle_poll && damage && XPending(watch))
-                next = now;
-            else if (poll(wait_input, 2, next - now) > 0 && (wait_input[1].revents & POLLIN))
+            /* Nokia's 16 ms Qt tick is faster than the 60 Hz poll. Wake
+             * on its swaps so successive entrance frames stay distinct.
+             * During a drag keep the frame budget to avoid input backlog. */
+            int released = finger.state == IDLE && panel.primary < 0;
+            int listen = idle_poll || (native_wm && ready && released);
+            if (poll_redraw(input, next - now, listen)) {
                 next = msec();
+                if (native_wm)
+                    phase = 0;
+            }
 #else
             usleep(4500);
 #endif
@@ -739,7 +793,7 @@ int main(int argc, char **argv) {
          * instead of capturing a duplicate at the old half-frame cutoff. */
         long redraw_until = now + (output.running ? 12 : 8);
         if (forwarded)
-            await_redraw(input, redraw_until);
+            poll_redraw(input, redraw_until - msec(), 1);
         int draw = need_frame(now, !ready || refresh || (activity && !forwarded) ||
                                    overlay_changed || layers.owner);
 #else
@@ -754,7 +808,7 @@ int main(int argc, char **argv) {
         /* The Qt raster client draws asynchronously after a motion event.
          * If we sampled the old frame, let XDamage wake us within this same
          * interval. Never hold a new physical contact or wait on a lock drag. */
-        if (forwarded && before == requested && await_redraw(input, redraw_until) &&
+        if (forwarded && before == requested && poll_redraw(input, redraw_until - msec(), 1) &&
             need_frame(msec(), 0) && !present_frame(NULL)) {
             printf("Frame readback failed\n");
             status = 6;
@@ -800,9 +854,11 @@ int main(int argc, char **argv) {
     if (wake.fd >= 0)
         close(wake.fd);
 #endif
-    /* Let Qt drop the check window before it is destroyed on disconnect. */
-    XDeleteProperty(d, root, XInternAtom(d, "_NET_SUPPORTING_WM_CHECK", False));
-    XDeleteProperty(d, root, XInternAtom(d, "_NET_SUPPORTED", False));
+    if (!native_wm) {
+        /* Let Qt drop our check window before it is destroyed on disconnect. */
+        XDeleteProperty(d, root, XInternAtom(d, "_NET_SUPPORTING_WM_CHECK", False));
+        XDeleteProperty(d, root, XInternAtom(d, "_NET_SUPPORTED", False));
+    }
     XSync(d, False);
     usleep(60000);
 #ifdef WITH_HARDWARE
@@ -819,6 +875,10 @@ int main(int argc, char **argv) {
         printf("Frame readback failed\n");
         status = 6;
     }
+#ifdef WITH_RETAIL_UI
+    if (pages.fd >= 0 && !restore_page())
+        status = 6;
+#endif
 #ifdef UI_CHECK
     if (!status && gpu_frames && !gpu_off && !check_composition())
         status = 6;

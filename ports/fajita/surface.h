@@ -2,6 +2,7 @@
  * Do not expose it over USB. The ordinary XGetImage path stays available on
  * local servers without MIT-SHM or if a transfer fails. */
 #include <X11/extensions/XShm.h>
+#include "canvas.h"
 #include <sys/ipc.h>
 #include <sys/shm.h>
 
@@ -39,14 +40,14 @@ static int attach_image(Display *d, uid_t server) {
     if (!XQueryExtension(d, "MIT-SHM", &shm_opcode, &first, &error) || !XShmQueryExtension(d))
         return 0;
     XImage *im = XShmCreateImage(d, DefaultVisual(d, DefaultScreen(d)), DefaultDepth(d, DefaultScreen(d)),
-                                 ZPixmap, NULL, &segment, WIDTH, HEIGHT);
+                                 ZPixmap, NULL, &segment, CANVAS_W, CANVAS_H);
     if (!im)
         return 0;
     segment.shmid = -1;
     segment.shmaddr = (char *)-1;
-    if (im->bits_per_pixel != 32 || im->bytes_per_line != WIDTH*4)
+    if (im->bits_per_pixel != 32 || im->bytes_per_line != CANVAS_W*4)
         goto fail;
-    segment.shmid = shmget(IPC_PRIVATE, HEIGHT * (size_t)im->bytes_per_line, IPC_CREAT | 0600);
+    segment.shmid = shmget(IPC_PRIVATE, CANVAS_H * (size_t)im->bytes_per_line, IPC_CREAT | 0600);
     if (segment.shmid < 0)
         goto fail;
     segment.shmaddr = shmat(segment.shmid, NULL, 0);
@@ -99,7 +100,7 @@ static int shared_image(Drawable object) {
     return ok && !shm_failed;
 }
 
-static XImage *desktop_image(void) {
+static XImage *root_image(void) {
     if (shared_surface) {
         if (shared_image(root)) {
             ++shared_frames;
@@ -107,10 +108,39 @@ static XImage *desktop_image(void) {
         }
         detach_surface();
     }
-    return XGetImage(d, root, 0, 0, WIDTH, HEIGHT, AllPlanes, ZPixmap);
+    return XGetImage(d, root, 0, 0, CANVAS_W, CANVAS_H, AllPlanes, ZPixmap);
 }
 
+#ifdef WITH_MCOMPOSITOR
+#include "rotate.h"
+static XImage portrait;
+static XImage *desktop_image(void) {
+    static uint32_t logical[HEIGHT * WIDTH];
+    XImage *im = root_image();
+    if (!im)
+        return NULL;
+    int ok = im->bits_per_pixel == 32 && im->bytes_per_line == CANVAS_W * 4;
+    if (ok) {
+        portrait = *im;
+        portrait.width = WIDTH;
+        portrait.height = HEIGHT;
+        portrait.data = (char *)logical;
+        portrait.bytes_per_line = WIDTH * 4;
+        rotate_screen(logical, (const uint32_t *)im->data);
+    }
+    if (im != shared_surface)
+        XDestroyImage(im);
+    return ok ? &portrait : NULL;
+}
+#else
+static XImage *desktop_image(void) { return root_image(); }
+#endif
+
 static void release_image(XImage *im) {
+#ifdef WITH_MCOMPOSITOR
+    if (im == &portrait)
+        return;
+#endif
     if (im != shared_surface)
         XDestroyImage(im);
 }

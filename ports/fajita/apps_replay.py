@@ -49,13 +49,86 @@ REGIONS = {
 }
 
 
-def player_position(rgb, paused):
+# Fixed regions reviewed in the original N9 270-degree orientation.
+# The same row in the clock is dimmed when the quick launch bar is up.
+COMPOSITED = {
+    'zero': '28f94ac7872a5cc27087314ac00430c0a8c1197d8b3ce1d838127e0594590c8d',
+    'five': 'adf5c1219160a025944ff9a09def6084b50f3634284a4e9092cf7aeb8804ba45',
+    'clock': 'f98608b431635e1197b55da2b7309e21ad64b5a4458b06c9f24e9d2965dc66db',
+    'alarmsclock': 'cf3e825558c882c46f62c9bc8026b5bff9f28fb25efae3b29b233d161028a1e3',
+    'alarmsquick': 'b28dcbef037ea9b6f66c03b0dedc7afc07a15f7f8f7c3e94e306d1245c7c7ac3',
+    'quick': '4f7b93c47219c0d27f6c74752b21217475bf6a02bf41133a79603c94b71b654d',
+    'notes': '83b15918702893c22dd37e2ea1dc22054007bc4e3313f4c8846e2ea5c67f3538',
+    'note': '338ef77b8d731ed09834566c322a6daad830d8c83c9971834d5534f5efcad8fd',
+    'layout_zh': '4a290b700124614d1fde56e97e87c215e2e4d804dde2963b746ab6541f260ac1',
+    'text': 'aa5a2582c54d87eb41993fd7b158d969ef1e1f43c70c3809e48e2e3a13980864',
+    'stored': 'b37854b91b262fb69d2b8a3ec0960482edc693e7a1c2a3082166d25286e0aec4',
+    'candidates': 'f58b8ed3dacecf6401421dfc762f4f47df894f52fef74e98a8d849e42a1e8d4a',
+    'committed': '94b5793abdc0736faa6c2590e2622f1bf8b62798d5608c40398cbbd98fc3f1dc',
+    'saved_zh': '99a0498f505515375d9208d3bc41d4fb4568652b0dc4a82a1b56ffbfdec132b3',
+    'calendar': 'cc8dc75ee4a04cc330eb71c10b76bf23b95914b2adf4c7aa8dcbb051a82ee00c',
+    'month': '7b58c37f74f3233f1cc2c1a409b0bb2f443dfcfe79f049908957f9526d500251',
+    'app_switcher': '1cae4a5f22bf80ec0a991b5dc29e4fff7c86d730e00fae0b24e60470751bb47a',
+    'music': '42f1b5da68fb820bfeeda9c2549d6f7556b23548ed50827f77168cdd2215e57f',
+    'songs': 'f8557094a5526f94ba81e8241930586b7f586fcd3f8677acce91bfd56fd29fc6',
+    'menu_paused': 'a6b65836251bc0d4d1dc1cd35a547e259ae78fbf1133c5d4b81835f66375624a',
+    'menu_playing': 'db733b969ae667d1d3c56d7cc335568e40ddf0d37f8e9639ce66e4d96363f1ec',
+    'playing_name': 'ddfa81f2654f5cf9aa80c72dbdedc356e3e8c1bd7862e37811cb10fffa8019b8',
+    'duration': 'e908036f312f0f639cd356f8eebdcc5140d487a69871c657324e0b27d1efdc37',
+    'playing': '624ada9e5aa3e4a128b325e88a41b5d33320649f9d39dd215f69d5f05ca4ace4',
+    'paused': '07db62bbae03705913d2cfdf0f5e2b83d6c98a989fe1c9c8ce5cdacb6dcb4de4',
+}
+COMPOSITED['layout_en'] = COMPOSITED['note']
+
+
+def check_ime(label, rgb):
+    # No part of the old input view may cover the editor or remain
+    # behind a dismissed candidate list. Check every column, including
+    # those outside the candidate glyphs.
+    require(min(rgb[183*1440:467*1440]) == 255, 'stale keyboard pixels over Notes')
+    strip = rgb[477*1440:533*1440]
+    if label == 'candidates':
+        # The last key popup can still cover candidates to the right of
+        # the selected phrase. Include the complete width, even for 你好.
+        require(sha(strip) == 'f551f31f08a6b8b062a29e64d368ef942bdc8ad54de91ee2fd66a7b0bfa34885',
+                'stale key preview or incomplete Pinyin list')
+    if label in ('layout_zh', 'committed'):
+        require(20 < min(strip) < max(strip) < 48 and
+                all(strip[y:y+1440] == strip[y:y+3]*480 for y in range(0, len(strip), 1440)),
+                'stale Pinyin candidate or missing background')
+        return strip
+
+
+def check_quick(clock, raised):
+    # The original gesture raises the app by 160 px and darkens it.
+    # Check the full alarm list against the same app before the swipe.
+    require(len(raised) == len(clock) == 346*1440 and
+            all(abs(2*p - 5*q) <= 4 for p, q in zip(clock, raised, strict=True)),
+            'lost, scaled or undimmed Clock behind quick launch')
+
+
+def player_position(rgb, paused, *, composited=False):
     control = ('07db62bbae03705913d2cfdf0f5e2b83d6c98a989fe1c9c8ce5cdacb6dcb4de4' if paused else
                '98d1bcf68f195931e0eedde84ffa534dc13fe7e041c3031f92bd679b85f8b686')
-    require(sha(shell.crop(rgb, 0, 480, 480, 625)) == '4b2b09f0ff413ec8df2e5eda94d21d09c80b6baf9e1638138eaca622d81a4bad'
-            and sha(shell.crop(rgb, 395, 740, 473, 779)) == '13118903b86092945f3cfdb20cd6e307ed9b94142cf75c2447dfe7ca9d478040'
-            and sha(shell.crop(rgb, 198, 627, 282, 689)) == control, 'wrong track, duration or play button')
-    return shell.crop(rgb, 26, 728, 453, 729).count(bytes.fromhex('ff4040'))
+    name = '4b2b09f0ff413ec8df2e5eda94d21d09c80b6baf9e1638138eaca622d81a4bad'
+    duration = '13118903b86092945f3cfdb20cd6e307ed9b94142cf75c2447dfe7ca9d478040'
+    if composited:
+        name, duration = COMPOSITED['playing_name'], COMPOSITED['duration']
+        control = COMPOSITED['paused' if paused else 'playing']
+    require(sha(shell.crop(rgb, 0, 480, 480, 625)) == name and
+            sha(shell.crop(rgb, 395, 740, 473, 779)) == duration and
+            sha(shell.crop(rgb, 198, 627, 282, 689)) == control, 'wrong track, duration or play button')
+    red = bytes.fromhex('ff4040')
+    if composited:
+        # The moving white handle occludes four or five red pixels in
+        # the middle. Measure both unobstructed edges of the same bar.
+        top = shell.crop(rgb, 27, 724, 453, 725)
+        bottom = shell.crop(rgb, 27, 731, 453, 732)
+        n = top.count(red)
+        require(top.startswith(red*n) and bottom.startswith(red*n) and bottom.count(red) == n,
+                'split playback progress')
+        return n
+    return shell.crop(rgb, 26, 728, 453, 729).count(red)
 
 
 def check_playback(text, positions):
@@ -72,38 +145,47 @@ def check_playback(text, positions):
     return counts[-1]
 
 
-def check_render(label, rgb):
+def check_render(label, rgb, *, composited=False):
     from verify import GLYPHS
 
     require(len(rgb) == 480*854*3, 'wrong portrait size')
     if label in REGIONS:
         box, expected = REGIONS[label]
+        if composited:
+            expected = COMPOSITED[label]
         require(sha(shell.crop(rgb, *box)) == expected, 'wrong application content '+label)
     if label in GLYPHS:
         x, y, w, h, expected = GLYPHS[label]
+        if composited:
+            expected = COMPOSITED[label]
         require(sha(shell.crop(rgb, x, y, x+w, y+h)) == expected, 'wrong Pinyin content '+label)
     elif label in ('home', 'lock', 'locked_again', 'events', 'controls'):
-        shell.check_render(label, rgb)
+        shell.check_render(label, rgb, composited=composited)
     elif label == 'from_event':
-        shell.check_region('grid', rgb)
+        shell.check_region('grid', rgb, composited=composited)
     elif label in ('muted', 'menu_paused', 'menu_playing'):
-        shell.check_menu('muted', rgb)
+        shell.check_menu('muted', rgb, composited=composited)
         if label == 'muted':
             require(max(shell.crop(rgb, 0, 388, 480, 482)) < 32, 'player shown before playback')
     elif label in ('playing', 'advanced', 'paused'):
-        return player_position(rgb, label == 'paused')
+        return player_position(rgb, label == 'paused', composited=composited)
     elif label in ('clock', 'quick'):
         end = 854 if label == 'clock' else 694
-        require(sha(rgb[(end-346)*1440:end*1440]) == 'abf0479130e5293e6e055e2ebc51a0838981e25fd48c4ced0999c0e49641673b',
+        expected = (COMPOSITED['alarms'+label] if composited else
+                    'abf0479130e5293e6e055e2ebc51a0838981e25fd48c4ced0999c0e49641673b')
+        require(sha(rgb[(end-346)*1440:end*1440]) == expected,
                 'missing alarm section')
     elif label == 'calendar':
-        require(sha(rgb[59*1440:98*1440]) == 'cbc5b3733ff329854f7fcf6cc60480d463c504c0e984b18a3ae7f6c650531d17',
+        expected = (COMPOSITED['month'] if composited else
+                    'cbc5b3733ff329854f7fcf6cc60480d463c504c0e984b18a3ae7f6c650531d17')
+        require(sha(rgb[59*1440:98*1440]) == expected,
                 'missing month view')
     elif label == 'switcher':
         cards = [(30, 90), (268, 90), (30, 495), (268, 495)]
         light = [ui.bright_pixels(rgb, x, y, 180, 250) > 25000 for x, y in cards]
-        require(light == [False, True, True, True] and
-                sha(shell.crop(rgb, 35, 77, 179, 152)) == '01fe8519704faf7bf79a5f43f2e9d7b4743b5f1da1621a457a999a0767c95806',
+        expected = (COMPOSITED['app_switcher'] if composited else
+                    '01fe8519704faf7bf79a5f43f2e9d7b4743b5f1da1621a457a999a0767c95806')
+        require(light == [False, True, True, True] and sha(shell.crop(rgb, 35, 77, 179, 152)) == expected,
                 'missing app cards or lost calculator result')
 
 
@@ -114,10 +196,23 @@ def check_session(session, text):
                               swipes=9, cancelled=0)
     launcher = ('home', 'unlocked', 'early', 'calc_home', 'notes_home', 'fast_home', 'final_home')
     windows, bodies, positions = {}, {}, {}
+    composited = 'WM observer=1' in text
+    strip = alarms = None
     for label, window, _, rgb in ui.verified_frames(session, images):
         role = ROLES[label]
         require(windows.setdefault(role, window) == window, 'replaced window '+label)
-        position = check_render(label, rgb)
+        position = check_render(label, rgb, composited=composited)
+        if composited:
+            if label == 'clock':
+                alarms = rgb[508*1440:]
+            elif label == 'quick':
+                check_quick(alarms, rgb[348*1440:694*1440])
+            elif label == 'layout_zh':
+                strip = check_ime(label, rgb)
+            elif label == 'candidates':
+                check_ime(label, rgb)
+            elif label == 'committed':
+                require(strip == check_ime(label, rgb), 'candidate list did not clear')
         if position is not None:
             positions[label] = position
         bodies[label] = ui.body_digest(label, rgb, text, launcher)

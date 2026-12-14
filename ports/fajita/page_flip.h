@@ -1,0 +1,172 @@
+/* Keep the bootloader's active DSI mode. Only replace the primary plane's
+ * framebuffer, never blank the connector or change its timing or origin.
+ * The locked musl headers omit DRM. These are the fixed-width Linux UAPI
+ * layouts used here (include/uapi/drm/{drm,drm_mode}.h in the input kernel). */
+#include <sys/mman.h>
+struct kms_mode {
+    uint32_t clock;
+    uint16_t width, horizontal[4], height, vertical[4];
+    uint32_t refresh, flags, type;
+    char name[32];
+};
+struct kms_connector {
+    uint64_t encoders, modes, properties, values;
+    uint32_t mode_count, property_count, encoder_count, encoder, id, type, index,
+             connection, mm_width, mm_height, subpixel, pad;
+};
+struct kms_encoder { uint32_t id, type, crtc, possible, clones; };
+struct kms_crtc {
+    uint64_t connectors;
+    uint32_t count, id, fb, x, y, gamma, valid;
+    struct kms_mode mode;
+};
+struct kms_fb { uint32_t id, width, height, pitch, bpp, depth, handle; };
+struct kms_create { uint32_t height, width, bpp, flags, handle, pitch; uint64_t size; };
+struct kms_map { uint32_t handle, pad; uint64_t offset; };
+struct kms_flip { uint32_t crtc, fb, flags, reserved; uint64_t ticket; };
+struct kms_event { uint32_t type, length; uint64_t ticket; uint32_t seconds, us, sequence, crtc; };
+
+#define KMS_GET_CRTC   _IOWR('d', 0xa1, struct kms_crtc)
+#define KMS_ENCODER    _IOWR('d', 0xa6, struct kms_encoder)
+#define KMS_CONNECTOR  _IOWR('d', 0xa7, struct kms_connector)
+#define KMS_GET_FB     _IOWR('d', 0xad, struct kms_fb)
+#define KMS_ADD_FB     _IOWR('d', 0xae, struct kms_fb)
+#define KMS_PAGE_FLIP  _IOWR('d', 0xb0, struct kms_flip)
+#define KMS_CREATE     _IOWR('d', 0xb2, struct kms_create)
+#define KMS_MAP        _IOWR('d', 0xb3, struct kms_map)
+
+static struct {
+    int fd, front, pending;
+    uint32_t crtc, original, id[2];
+    unsigned char *data[2];
+    uint64_t ticket;
+    unsigned flips, checks;
+    struct rows missed;
+} pages = {.fd = -1, .front = -1};
+
+static int active_page(uint32_t *id) {
+    struct kms_crtc c = {.id = pages.crtc};
+    if (ioctl(pages.fd, KMS_GET_CRTC, &c) || !c.valid || c.id != pages.crtc || !c.fb ||
+        c.x || c.y || c.mode.width != W || c.mode.height != H || c.mode.refresh != 60)
+        return 0;
+    *id = c.fb;
+    return 1;
+}
+
+static void close_pages(void) {
+    for (int i = 0; i < 2; ++i)
+        if (pages.data[i] && pages.data[i] != MAP_FAILED)
+            munmap(pages.data[i], (size_t)stride * H);
+    /* This private fd owns both dumb handles, their FBs and the GETFB handle. */
+    if (pages.fd >= 0)
+        close(pages.fd);
+    pages.fd = -1;
+}
+
+static int open_pages(void) {
+    char text[32], tail;
+    struct kms_mode mode;
+    /* Nonzero count requests cached modes only. Do not re-probe the panel. */
+    struct kms_connector output = {.mode_count = 1, .modes = (uintptr_t)&mode};
+    if (!is_fajita_panel() || !display_active() || get(DSI "/connector_id", text, sizeof text) ||
+        sscanf(text, "%u%c", &output.id, &tail) != 1 || !output.id)
+        return 1;
+    pages.fd = open("/dev/dri/card0", O_RDWR | O_CLOEXEC | O_NONBLOCK | O_NOFOLLOW);
+    if (pages.fd < 0 || ioctl(pages.fd, KMS_CONNECTOR, &output) || output.type != 16 ||
+        output.index != 1 || output.connection != 1 || !output.encoder)
+        return 2;
+    struct kms_encoder encoder = {.id = output.encoder};
+    if (ioctl(pages.fd, KMS_ENCODER, &encoder) || !encoder.crtc)
+        return 3;
+    pages.crtc = encoder.crtc;
+    if (!active_page(&pages.original))
+        return 4;
+    struct kms_fb initial = {.id = pages.original};
+    if (ioctl(pages.fd, KMS_GET_FB, &initial) || !initial.handle || initial.width != W ||
+        initial.height != H || initial.pitch != (unsigned)stride || initial.bpp != 32 ||
+        (initial.depth != 24 && initial.depth != 32))
+        return 5;
+    for (int i = 0; i < 2; ++i) {
+        struct kms_create buffer = {.width = W, .height = H, .bpp = 32};
+        size_t length = (size_t)stride * H;
+        if (ioctl(pages.fd, KMS_CREATE, &buffer) || buffer.pitch != (unsigned)stride ||
+            !buffer.handle || buffer.size < length)
+            return 6;
+        struct kms_map map = {.handle = buffer.handle};
+        if (ioctl(pages.fd, KMS_MAP, &map))
+            return 7;
+        pages.data[i] = mmap(NULL, length, PROT_READ | PROT_WRITE, MAP_SHARED, pages.fd, map.offset);
+        if (pages.data[i] == MAP_FAILED)
+            return 8;
+        struct kms_fb add = {.width = W, .height = H, .pitch = stride, .bpp = 32,
+                             .depth = initial.depth, .handle = buffer.handle};
+        if (ioctl(pages.fd, KMS_ADD_FB, &add) || !add.id || add.id == pages.original ||
+            (i && add.id == pages.id[0]))
+            return 9;
+        pages.id[i] = add.id;
+    }
+    pages.missed = (struct rows){0, H};
+    return 0;
+}
+
+/* At most one commit outstanding. A timeout, short read or unrelated event
+ * cannot grant permission to draw into the former front page. */
+static int flip_to(uint32_t id) {
+    struct kms_flip flip = {.crtc = pages.crtc, .fb = id, .flags = 1, .ticket = ++pages.ticket};
+    if (pages.pending || ioctl(pages.fd, KMS_PAGE_FLIP, &flip))
+        return 0;
+    pages.pending = 1;
+    struct pollfd p = {pages.fd, POLLIN, 0};
+    struct kms_event e;
+    if (poll(&p, 1, 300) != 1 || p.revents != POLLIN ||
+        read(pages.fd, &e, sizeof e) != sizeof e ||
+        e.type != 2 || e.length != sizeof e || e.ticket != flip.ticket || e.crtc != flip.crtc)
+        return 0;
+    pages.pending = 0;
+    return 1;
+}
+
+static int flip_rows(const unsigned char *pixels, struct rows rows) {
+    if (pages.pending)
+        return 0;
+    int dest = pages.front == 0 ? 1 : 0;
+    int offset = rows.begin * stride;
+    memcpy(pages.data[dest] + offset, pixels + offset, (rows.end - rows.begin) * stride);
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);
+    if (!flip_to(pages.id[dest]))
+        return 0;
+    pages.front = dest;
+    ++pages.flips;
+    return 1;
+}
+
+static int front_active(void) {
+    uint32_t current;
+    return !pages.pending && pages.front >= 0 && active_page(&current) && current == pages.id[pages.front];
+}
+
+static int read_page(unsigned char *target) {
+    if (!front_active())
+        return 0;
+    memcpy(target, pages.data[pages.front], stride * H);
+    ++pages.checks;
+    return 1;
+}
+
+static int recommit_page(void) {
+    uint32_t current;
+    return pages.front >= 0 && active_page(&current) && current == pages.id[pages.front] &&
+           flip_to(current) ? 0 : EIO;
+}
+
+/* Only after the queue has stopped. Return scanout to the original fbdev
+ * buffer before giving up DRM ownership. Do not issue a second commit
+ * if the last event was lost. */
+static int restore_page(void) {
+    uint32_t current;
+    int ok = !pages.pending && (pages.front < 0 ||
+        (flip_to(pages.original) && active_page(&current) && current == pages.original));
+    printf("KMS flips=%u readbacks=%u restored=%d\n", pages.flips, pages.checks, ok);
+    close_pages();
+    return ok;
+}

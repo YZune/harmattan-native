@@ -6,6 +6,8 @@
 
 默认版本在已解锁、已配对的测试机上临时启动，提供 Home 桌面、计算器、备忘、时钟、日历和中英文键盘。基础版每轮约两分钟。可选的 [6T 硬件增强版](ports/fajita/hardware.zh-CN.md)支持 Adreno 630 异步缩放和窗口合成、扬声器播放、亮度和音量控制。增强版每轮可设置为 2 至 30 分钟。体验完整度最高的是离线 [N9 桌面版](ports/fajita/desktop.zh-CN.md)，其中增加了由 GPU 缩放的任务卡片预览、通讯录、多媒体资料、音乐、用户指南、状态菜单、本地事件卡片以及[原版设置和滑动锁屏](ports/fajita/retail-ui.zh-CN.md)。
 
+体验原版窗口过渡时，可在配对的离线桌面版中选用 [N9 原版 mcompositor](ports/fajita/mcompositor.zh-CN.md)。诺基亚 Swipe 扩展直接在 6T 上运行。独立的动作回放通过活动显示缓冲核对侧向进场、桌面横滑、任务按钮和菜单收起。
+
 另有[常驻桌面版](ports/fajita/resident.zh-CN.md)，沿用 A 引导链，从 `boot_a` 启动并只读加载 `system_b` 中经校验的扩展包。「电源管理」提供关机、重启和进入 fastboot。安装将覆盖原系统的部分内容，须经明确授权、备份校验、恢复演练和人工验收。安装后没有会话时限，用户数据仍只在内存中保留。
 
 离线桌面可选用 `--performance` 开启[硬件性能监测](ports/fajita/desktop.zh-CN.md#硬件性能监测)，记录各核 CPU 负载、显示桥 GPU 时间、内存和电池读数。改用 `--threads` 还会记录进程和线程 CPU 占用及调度等待。验收后可导出离线交互图表、CSV 和 JSON。

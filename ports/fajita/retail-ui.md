@@ -2,7 +2,7 @@
 
 [简体中文](retail-ui.zh-CN.md) · [Port guide](README.md) · [Hardware build](hardware.md) · [Notices](../../NOTICE)
 
-Use this option with the paired, offline RAM build. See the [desktop guide](desktop.md) for the status menu, Contacts, Gallery, Music, User Guide and app replays. Home launches the original PR1.3 control panel. The original `sysuid` process runs Nokia's screen lock extension. Both use the retail ARM code, Blanco theme and translation catalogs. The 6T window manager supplies swipe gestures and the local service connects the apps to supported hardware.
+Use this option with the paired, offline RAM build. See the [desktop guide](desktop.md) for the status menu, Contacts, Gallery, Music, User Guide and app replays. Home launches the original PR1.3 control panel. The original `sysuid` process runs Nokia's screen lock extension. Both use the retail ARM code, Blanco theme and translation catalogs. The 6T window manager supplies swipe gestures by default. With [`--mcompositor PREFIX`](mcompositor.md), the original Nokia Swipe extension receives the gestures. A local service connects apps to supported hardware.
 
 ## Using the phone
 
@@ -55,6 +55,8 @@ python3.12 -B "$P/verify.py" "$D/retail-ui" --rootfs "$D/retail/retail-rootfs.ex
 
 ## Isolated UI check
 
+For the [original compositor](mcompositor.md), add `--mcompositor PREFIX` to the build below. This keeps the Settings replay and checks the rotated display, loaded graphics modules and page flips. Use a separate `--motion-check` build for in-flight window, menu and task checks.
+
 For a host-only test, install the [X11 test dependencies](README.md) and run the following from the repository root. The test uses synthetic windows in a private Xvfb display. It exercises 1024 lock and unlock cycles across the four edges, varying the start point through the black margins and into the picture. It also checks cancellation, focus and keyboard transitions. It needs no phone or original media.
 
 ```sh
@@ -74,7 +76,7 @@ Keep Chinese enabled for the fixed coordinates. Add the boolean `ui_check` set t
 
 The bridge sends fixed contacts through the gesture recognizer and follows the on-screen menus. A simulated short Power press takes the same socket path as the key handler. The lock and Home pans run through the live presentation loop and record the intervals between completed writes. For each of the 40 readbacks the verifier matches the foreground window and the last confirmed lock and standby states. It also checks process owners, loaded modules, the Power input device, the original page headings, selected values and wallpaper changes. Interactive sessions do not contain the replay or transmit screenshots. Host tests, native execution and active display reports cannot establish what a person saw or whether a physical finger or button worked.
 
-In one replay, **Sounds and vibrations** was still sliding into view 2.8 seconds after the first tap. The fixed replay now allows four seconds before tapping the volume slider once. N9 desktop acceptance still requires the original profile and slider at step 2 in the readback and the independent hardware service readings 1 → 2 → 1. This timing change affects only the isolated Settings replay.
+**Sounds and vibrations** can still be sliding into view after 2.8 seconds. In a later run a fixed four-second delay also missed the change. Both the image and the board service stayed at step 1. With the original compositor the [isolated Settings replay](sound_probe.h) now checks the active page for the slider at step 1. It requires the same position for at least 250 ms and waits at least four seconds before tapping once. It stops the replay if the target is still unavailable after six seconds. The report gives the start of the stable interval and the time of the tap relative to opening Sound. The readback still needs the original profile and slider at step 2, and the service must independently confirm 1 → 2 → 1. These waits apply only to the replay.
 
 ## On-device results
 

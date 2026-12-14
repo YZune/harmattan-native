@@ -19,6 +19,24 @@ import retail_ui as ui
 
 
 class Desktop(unittest.TestCase):
+    def test_native_home_uses_original_launch_timeout(self):
+        from types import SimpleNamespace
+        base = desktop.HOME_STYLE
+        files = {base+'libmeegotouchhome.css': b'@import "custom.css";',
+                 base+'libmeegotouchhome-default.css': b'launch-timeout: 5000;'}
+        tree = SimpleNamespace(rows=files, resolve=lambda key: files.get(key, b''))
+        desktop.check_home_style(tree, True)
+        with self.assertRaises(ValueError):
+            desktop.check_home_style(tree, False)
+        files[base+'custom.css'] = desktop.CUSTOM_STYLE
+        desktop.check_home_style(tree, False)
+        with self.assertRaises(ValueError):
+            desktop.check_home_style(tree, True)
+        del files[base+'custom.css']
+        files[base+'libmeegotouchhome-default.css'] = desktop.CUSTOM_STYLE
+        with self.assertRaises(ValueError):
+            desktop.check_home_style(tree, True)
+
     def test_separate_offline_replay(self):
         info = dict(bytes=123, seconds=150, wifi=False, retail_ui=True, desktop=True, sha256='2'*64)
         meta = dict(hardware=info, mode='ui-check', keyboard=True, organiser=True, system_ui=True,
@@ -173,6 +191,13 @@ class Desktop(unittest.TestCase):
         report = ('MAIN_VOLUME read=1\nMAIN_VOLUME set=2\n'
                   'UI_TEST image=22 label=tones front=duicontrolpanel.launch\nMAIN_VOLUME set=1\n')
         ui.check_sound_steps(report)
+        ready = 'WM sound_slider=0 stable_ms=4051 tap_ms=4350\n'
+        traced = report.replace('MAIN_VOLUME set=2', ready+'MAIN_VOLUME set=2')
+        self.assertEqual(ui.check_sound_steps(traced, composited=True), 4350)
+        for bad in (report, report+ready, ready+report, traced+ready, traced.replace('slider=0','slider=1'),
+                    traced.replace('4350','6001'), traced.replace('4051','4200')):
+            with self.assertRaises(ValueError):
+                ui.check_sound_steps(bad, composited=True)
         for bad in (report.replace('set=2', 'set=3'), report.replace('tones', 'phone'),
                     report.split('MAIN_VOLUME set=1')[0], report+'MAIN_VOLUME set=1\n',
                     report.replace('MAIN_VOLUME set=2\n', '')+'MAIN_VOLUME set=2\n'):

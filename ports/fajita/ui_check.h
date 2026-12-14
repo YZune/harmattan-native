@@ -54,9 +54,9 @@ static void ui_tap(int x, int y) {
     ui_point(0, 0, 0);
 }
 
-static void ui_shot(const char *label) {
+static void ui_save(const char *label) {
     static int index;
-    if (!need_frame(msec(), 1) || !render_frame(NULL, 1) || !capture(index)) {
+    if (!capture(index)) {
         printf("UI_TEST failed=%s\n", label);
         return;
     }
@@ -64,14 +64,35 @@ static void ui_shot(const char *label) {
            index++, label, name_of[front], win[front], guard.window, guard.phase, last_hash);
 }
 
+static void ui_shot(const char *label) {
+    if (need_frame(msec(), 1) && render_frame(NULL, 1))
+        ui_save(label);
+    else
+        printf("UI_TEST failed=%s\n", label);
+}
+
+#ifdef MOTION_CHECK
+static void save_motion(void) {
+    ui_save(motion_label);
+    motion_label = NULL;
+    motion_sampled = 0;
+}
+#endif
+
 /* Fixed actions only. Times are measured from the first valid Home frame. */
-enum test_action { IMAGE, TOUCH, TWICE, STROKE, MAPS, KEY, LAUNCH, MINIMIZE, GLIDE, HOLD };
+enum test_action { IMAGE, TOUCH, TWICE, STROKE, MAPS, KEY, LAUNCH, MINIMIZE, GLIDE, HOLD, PAN };
 struct test_step {
     int when;
     enum test_action action;
     const char *label;
     int x, y, dx, dy;
 };
+#if defined(WITH_MCOMPOSITOR) && !defined(MOTION_CHECK) && !defined(APPS_CHECK) && !defined(DESKTOP_CHECK)
+#define SOUND_CHECK
+#include "sound_probe.h"
+static struct sound_probe slider;
+#endif
+
 #define SNAP(at, name) {at, IMAGE, #name, 0, 0, 0, 0}
 #define OPEN(at, role, x, y) {at, LAUNCH, NULL, x, y, role, 0}
 #define SETTINGS(at) OPEN(at, DCP_APP, 182, 245)
@@ -85,6 +106,8 @@ struct test_step {
 static const struct test_step steps[] = {
 #ifdef POWER_CHECK
 #include "power_check.h"
+#elif defined(MOTION_CHECK)
+#include "motion_check.h"
 #elif defined(DESKTOP_CHECK)
 #include "desktop_check.h"
 #elif defined(APPS_CHECK)
@@ -109,10 +132,13 @@ static const struct test_step steps[] = {
     PRESS(57900, 168, 670), SNAP(59300, notification),
     PRESS(59800, 168, 135), SNAP(61400, privacy), BACK(61900),
     PRESS(62900, 168, 216), SNAP(64400, events), BACK(64900), BACK(66200),
-    /* The cold Sound applet can still be sliding in after 2.8 s.
-     * Allow 4 s before the single step-2 tap. Keep the same readback,
-     * restore step 1 and rejoin the original schedule before idle lock. */
-    PRESS(67600, 171, 350), PRESS(71600, 198, 216), SNAP(72500, tones),
+#ifdef SOUND_CHECK
+    {67600, TOUCH, "open_sound", 171, 350, 0, 0},
+    {67800, TOUCH, "slider", 198, 216, 0, 0},
+#else
+    PRESS(67600, 171, 350), PRESS(71600, 198, 216),
+#endif
+    SNAP(72500, tones),
     PRESS(73000, 110, 216), BACK(73700),
     PRESS(74800, 149, 750), SNAP(76400, about), BACK(77000),
     PRESS(78200, 223, 430), SNAP(81000, wallpaper),
@@ -138,6 +164,43 @@ static const struct test_step steps[] = {
 #include "workload.h"
 #endif
 
+/* Keep the legacy performance sampling times intact. The N9 path
+ * starts later and paces USB captures. Recover idle gaps after snapshots
+ * only, leaving gesture spans, app startup and the 15 s standby intact. */
+static int replay_time(unsigned step) {
+    int at = steps[step].when;
+#if defined(WITH_MCOMPOSITOR) && !defined(DESKTOP_CHECK) && !defined(MOTION_CHECK)
+    int shorten = 0;
+    for (unsigned i = 0; i < step; ++i) {
+        if (steps[i].action != IMAGE)
+            continue;
+        const char *label = steps[i].label;
+        int gap = steps[i+1].when - steps[i].when;
+        if (!strcmp(label, "unlocked"))
+            shorten = 1;
+#ifdef APPS_CHECK
+        if (shorten && gap > 450)
+            at -= gap - 450;
+        if (!strcmp(label, "controls_return"))
+            shorten = 0;
+#else
+        if (shorten && gap > 400)
+            at -= gap - 400;
+        if (!strcmp(label, "reopened") && i + 1 < step)
+            at += 1300; /* Wait for the Gallery scrollbar to disappear after Cancel. */
+        if (!strcmp(label, "applied"))
+            shorten = 0;
+        if (!strcmp(label, "last_home") && gap > 600)
+            at -= gap - 600;
+#endif
+    }
+#endif
+#ifdef SOUND_CHECK
+    at += slider.delay;
+#endif
+    return at;
+}
+
 static void ui_check(long now) {
     static unsigned step;
     static enum role expected = DESKTOP;
@@ -149,7 +212,7 @@ static void ui_check(long now) {
         workload_tick = 0;
     }
 #endif
-    if (step >= sizeof steps / sizeof steps[0] || now - ready < steps[step].when ||
+    if (step >= sizeof steps / sizeof steps[0] || now - ready < replay_time(step) ||
         guard.easing || settle.kind || guard.switching || guard.phase == OPENING || guard.phase == CLOSING)
         return;
     const struct test_step *op = &steps[step++];
@@ -170,12 +233,59 @@ static void ui_check(long now) {
     if (!started)
         workload_action(op);
 #endif
+#ifdef MOTION_CHECK
+    /* Keep the real bridge moving during a menu dismiss. A sleeping
+     * tap here can skip almost the entire original slide. */
+    if (op->action == TOUCH && started) {
+        if (now - started < 100)
+            --step;
+        else {
+            ui_point(0, 0, 0);
+            started = 0;
+        }
+        return;
+    }
+    /* Clock and Contacts run uninterrupted. No mid-transition PNG. */
+    stream_app = op->action == LAUNCH && !op->label ? name_of[op->dx] : NULL;
+    motion_path = stream_app;
+    motion_points = 0;
+    if (motion_label) {
+        printf("UI_TEST failed=%s\n", motion_label);
+        motion_label = NULL;
+    }
+    if ((op->action == LAUNCH || op->action == TOUCH) && op->label) {
+        motion_label = op->label;
+        motion_role = op->action == LAUNCH ? (enum role)op->dx : DESKTOP;
+        motion_edge = op->dy;
+        if (motion_role == DESKTOP) {
+            started = now;
+            ui_point(panel_x(op->x), panel_y(op->y), 1);
+            --step;
+            return;
+        }
+        motion_path = op->label;
+    }
+#endif
     switch (op->action) {
+    case PAN:
+        /* Sample both neighbours outside the timed glide. Backtrack before
+         * lifting to check the entire restored launcher as well. */
+        for (int i = 0; i <= 36; ++i) {
+            int phase = i < 16 ? i : i < 32 ? 32 - i : 0;
+            ui_point(panel_x(op->x + op->dx * phase / 16), panel_y(op->y), 1);
+            usleep(21000);
+            if (i == 16)
+                ui_shot(op->label);
+            else if (!need_frame(msec(), 1) || !present_frame(NULL))
+                ++errors;
+        }
+        ui_point(0, 0, 0);
+        break;
     case HOLD: {
         if (!started)
             started = now;
         long elapsed = now - started;
-        if (elapsed >= 800) {
+        if (elapsed >= (op->dy ? 800 : 1250)) {
             ui_point(0, 0, 0);
             started = 0;
         } else {
@@ -194,13 +304,28 @@ static void ui_check(long now) {
             started = now;
             if (!retire_frames(0))
                 ++errors;
+#ifdef MOTION_CHECK
+            if (home)
+                memcpy(pan_watch.home, previous, SURFACE_BYTES);
+#endif
             begin_motion(op->label);
+#ifdef MOTION_CHECK
+            if (!home)
+                unlock_origin = (unsigned)motion.when;
+#endif
         }
         long elapsed = now - started;
         if (elapsed >= duration) {
             if (!retire_frames(0))
                 ++errors;
             end_motion();
+#ifdef MOTION_CHECK
+            unlock_origin = 0;
+            if (home)
+                printf("WM pan frames=%u positions=%u left=%d right=%d jump=%d splits=%u pages=%u\n",
+                       pan_watch.frames, pan_watch.positions, pan_watch.left, pan_watch.right,
+                       pan_watch.jump, pan_watch.splits, pan_pages);
+#endif
 #ifdef WITH_WORKLOAD
             workload_end();
 #endif
@@ -243,7 +368,34 @@ static void ui_check(long now) {
         expected = DESKTOP;
         ui_drag(op->x, op->y, op->dx, op->dy);
         break;
-    case TOUCH: ui_tap(op->x, op->y); break;
+    case TOUCH:
+#ifdef SOUND_CHECK
+        if (op->label && !strcmp(op->label, "open_sound"))
+            slider.opened = now;
+        if (op->label && !strcmp(op->label, "slider")) {
+            /* Only inspect an active page while the writer is quiescent. */
+            const unsigned char *pixels = NULL;
+            if (observed_volume == 1 && output.retired == output.produced &&
+                pages.fd >= 0 && front_active())
+                pixels = pages.data[pages.front];
+            long elapsed = now - slider.opened;
+            int result = sound_target(&slider, elapsed, pixels, stride);
+            if (result < 0) {
+                printf("UI_TEST failed=sound-target\n");
+                step = sizeof steps / sizeof steps[0];
+                return;
+            }
+            if (!result) {
+                --step;
+                return;
+            }
+            printf("WM sound_slider=%d stable_ms=%ld tap_ms=%ld\n", slider.inset, slider.stable, elapsed);
+            /* Keep the full 900 ms before readback and all later intervals. */
+            slider.delay = now - ready + 900 - replay_time(step);
+        }
+#endif
+        ui_tap(op->x, op->y);
+        break;
     case TWICE:
         ui_tap(op->x, op->y);
         usleep(90000);

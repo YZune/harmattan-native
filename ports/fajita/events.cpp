@@ -3,6 +3,7 @@
 #include <QApplication>
 #include <QDateTime>
 #include <QtDBus/QDBusConnection>
+#include <QtDBus/QDBusConnectionInterface>
 #include <QtDBus/QDBusMessage>
 #include <QtDBus/QDBusReply>
 #include <MRemoteAction>
@@ -37,6 +38,15 @@ int main(int argc, char **argv) {
     if (getuid() != 1000 || argc != 1)
         return 64;
     QApplication app(argc, argv);
+    /* A preloaded graphics pack lets Tracker finish before Home connects.
+     * Wait for its own service, never repeat a possibly successful addItem. */
+    QDBusConnectionInterface *bus = QDBusConnection::sessionBus().interface();
+    for (int i = 0; i < 60 && bus; ++i) {
+        QDBusReply<bool> present = bus->isServiceRegistered(QLatin1String("com.nokia.home.EventFeed"));
+        if (present.isValid() && present.value())
+            break;
+        usleep(100000);
+    }
     const QString stamp = QDateTime::currentDateTime().toString(Qt::ISODate);
     bool controls = add_card(stamp, "Controls", "icon-l-widget-gallery",
                       localText("Offline session started", "离线会话已开始"),

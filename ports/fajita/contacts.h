@@ -47,7 +47,7 @@ static inline void tracking_id(struct contacts *c, int id) {
 }
 
 static inline struct action sync_contacts(struct contacts *c, struct touch *t, int enabled,
-                                          int can_leave) {
+                                          int edges) {
     int slot = -1;
     for (int i = 0; i < c->count; ++i) {
         if (c->slot[i].id < 0)
@@ -64,13 +64,13 @@ static inline struct action sync_contacts(struct contacts *c, struct touch *t, i
             t->state = IDLE;
             return result;
         }
-        return track(t, 0, 0, 0, can_leave);
+        return track(t, 0, 0, 0, edges);
     }
     if (c->ignore || (c->primary >= 0 && slot != c->primary)) {
         c->ignore = 1;
         return cancel_touch(t);
     }
     c->primary = slot;
-    return track(t, 1, c->slot[slot].x, c->slot[slot].y, can_leave);
+    return track(t, 1, c->slot[slot].x, c->slot[slot].y, edges);
 }
 #endif

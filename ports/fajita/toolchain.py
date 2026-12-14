@@ -63,7 +63,7 @@ def build_tools(tree, scratch, flags, diagnostic, context_sysroot=None, touch_sy
         return obj
 
     if context_sysroot:
-        opts = ['-DWITH_WIFI=1'] if '-DWITH_WIFI=1' in flags else []
+        opts = [x for x in flags if x in ('-DWITH_WIFI=1', '-DWITH_MCOMPOSITOR=1')]
         obj = qt_object(context_sysroot, 'power-context', '-fno-pie', '-fno-use-cxa-atexit', *opts)
         compile_one('bin/power-context', *arm32, obj,
                     *libraries('lib/libcontextprovider.so.0', 'lib/libcontextsubscriber.so.0',
@@ -73,12 +73,30 @@ def build_tools(tree, scratch, flags, diagnostic, context_sysroot=None, touch_sy
         opts = ['-DDIAGNOSTIC=1'] if diagnostic else []
         if '-DWITH_RETAIL_UI=1' in flags:
             opts.append('-DWITH_RETAIL_UI=1')
+        if '-DWITH_MCOMPOSITOR=1' in flags:
+            opts.append('-DWITH_MCOMPOSITOR=1')
         obj = qt_object(touch_sysroot, 'touch-context', '-fPIC', '-DQT_PLUGIN', '-DQT_SHARED', *opts)
         compile_one('usr/lib/qt4/plugins/inputmethods/libfajitatouch.so', *arm32[:4],
                     '-shared', '-Wl,--hash-style=sysv,--allow-shlib-undefined,-z,defs',
                     '-Wl,-soname,libfajitatouch.so', obj,
                     *libraries('lib/libQtGui.so.4', 'lib/libQtCore.so.4', 'lib/libstdc++.so.6',
                                'lib/libgcc_s.so.1', 'lib/libc.so.6'))
+    if '-DWITH_MCOMPOSITOR=1' in flags:
+        import compositor
+        inc = ['-isystem', scratch/'gles']
+        test_gl = ['-DMOTION_CHECK=1'] if '-DMOTION_CHECK=1' in flags else []
+        compile_one(compositor.ADAPTER, *test_gl, *arm32[:4], '--sysroot='+str(touch_sysroot.resolve()),
+                    *inc, '-fPIC', '-shared', '-Wl,--hash-style=sysv,--allow-shlib-undefined,-z,defs',
+                    '-Wl,-soname,libGLESv2.so', SRC/'gles-client.c', SRC/'egl-window.c',
+                    SRC/'compositor-compat.c',
+                    *libraries('lib/libX11.so.6', 'lib/libXext.so.6', 'lib/libdl.so.2',
+                               'lib/libgcc_s.so.1', 'lib/libc.so.6'))
+        tree.link(compositor.EGL, '/'+compositor.ADAPTER)
+        compile_one(compositor.WORKER, *arm64, *inc, *test_gl, '-isystem', resource/'include',
+                    '-Wl,-no-pie,--allow-shlib-undefined',
+                    '-Wl,--dynamic-linker=/lib/ld-musl-aarch64.so.1', start, init, SRC/'gles-worker.c',
+                    *libraries('xl/lib/libEGL.so.1', 'xl/lib/libGLESv2.so.2',
+                               'xl/lib/libgbm.so.1', 'lib/ld-musl-aarch64.so.1'), builtins, fini)
     native = [('init.c', 'init'), ('invoker.c', 'usr/bin/invoker')]
     if '-DSYSTEM_UI=1' in flags:
         native.append(('heartbeat.c', 'bin/heartbeat'))
@@ -86,12 +104,17 @@ def build_tools(tree, scratch, flags, diagnostic, context_sysroot=None, touch_sy
         from desktop import PLAYLIST_STEM, TRACKS
 
         inc = touch_sysroot.resolve()/'usr'/'include'
-        for source, name in (('paint', 'libfajita-paint.so'), ('dcp-compat', 'libfajita-dcp.so'),
-                             ('sysuid-profile', 'libfajita-profile.so'),
-                             ('contacts-memory', 'libfajita-contacts.so'), ('playlist', 'libfajita-playlist.so')):
+        adapters = [('paint', 'libfajita-paint.so'), ('dcp-compat', 'libfajita-dcp.so'),
+                    ('sysuid-profile', 'libfajita-profile.so'), ('contacts-memory', 'libfajita-contacts.so'),
+                    ('playlist', 'libfajita-playlist.so')]
+        if '-DWITH_MCOMPOSITOR=1' in flags:
+            adapters.append(('raster', 'libfajita-raster.so'))
+        for source, name in adapters:
             extra = ('lib/libQtContacts.so.1',) if source == 'contacts-memory' else ()
             options = [f'-DPLAYLIST_STEM="{PLAYLIST_STEM}"'] if source == 'playlist' else []
             if source == 'paint':
+                if '-DWITH_MCOMPOSITOR=1' in flags:
+                    options.append('-DWITH_MCOMPOSITOR=1')
                 extra = ('lib/libXdamage.so.1', 'lib/libX11.so.6')
                 if '-DUI_CHECK=1' in flags:
                     options.append('-DUI_CHECK=1')
@@ -135,7 +158,7 @@ def build_tools(tree, scratch, flags, diagnostic, context_sysroot=None, touch_sy
             subprocess.run([os.environ.get('GLSLANG_VALIDATOR', 'glslangValidator'), '-V',
                             '--vn', kernel+'_spv', '-o', scratch/(kernel+'_spv.h'), SRC/(kernel+'.comp')], check=True)
         opts = [flag for flag in flags if flag in ('-DWITH_CHINESE=1', '-DWITH_WIFI=1',
-                                                  '-DWITH_RETAIL_UI=1', '-DWITH_RESIDENT=1',
+                                                  '-DWITH_RETAIL_UI=1', '-DWITH_RESIDENT=1', '-DWITH_MCOMPOSITOR=1',
                                                   '-DWITH_ROM=1', '-DWITH_EMBEDDED=1',
                                                   '-DWITH_WEB=1', '-DWITH_USB_NET=1', '-DWITH_MODEM_POWER=1',
                                                   '-DWITH_WIFI_SCAN=1', '-DWITH_WLAN_DRIVER=1', '-DWITH_WIFI_JOIN=1',
@@ -173,7 +196,8 @@ def build_tools(tree, scratch, flags, diagnostic, context_sysroot=None, touch_sy
                         '-Wl,--dynamic-linker=/lib/ld-musl-aarch64.so.1', start, init, SRC/(source+'.c'),
                         *libraries(*libs, 'lib/ld-musl-aarch64.so.1'), builtins, fini)
     damage = ['xl/lib/libXdamage.so.1'] if '-DWITH_HARDWARE=1' in flags else []
-    compile_one('bin/xbridge', *arm64, *flags, '-I', scratch, '-Wl,-no-pie,--allow-shlib-undefined',
+    neon = ['-isystem', resource/'include'] if '-DWITH_MCOMPOSITOR=1' in flags else []
+    compile_one('bin/xbridge', *arm64, *flags, *neon, '-I', scratch, '-Wl,-no-pie,--allow-shlib-undefined',
                 '-Wl,--dynamic-linker=/lib/ld-musl-aarch64.so.1', start, init, SRC/'bridge.c',
                 *libraries(*damage, 'xl/lib/libX11.so.6', 'xl/lib/libXtst.so.6',
                            'xl/lib/libXcomposite.so.1', 'xl/lib/libXext.so.6', 'xl/lib/libz.so.1',
@@ -243,7 +267,7 @@ def check_elf(tree, scratch):
         defs[name] = arch, needed, imports, exports
     for name, (arch, _, _, _) in defs.items():
         if not name.startswith(('bin/', 'usr/bin/', 'usr/lib/', 'xl/lib/module-')) and name not in (
-                'init', 'xl/lib/libvulkan_freedreno.so'):
+                'init', 'xl/lib/libvulkan_freedreno.so', 'xl/lib/dri_gbm.so'):
             continue
         todo, done = [name], set()
         # These two PR1.3 plugins import the Tumbler API from their host's
@@ -259,6 +283,17 @@ def check_elf(tree, scratch):
                 continue
             done.add(member)
             todo.extend(defs[member][1])
+        if name in ('usr/bin/mcompositor', 'usr/lib/mcompositor/libnokiaswipeextension.so'):
+            # The compositor's private loader path replaces the PR1.3 PowerVR
+            # pair. They cannot satisfy any imports of this process.
+            import compositor
+            driver = compositor.ADAPTER
+            require(driver in defs and defs[driver][0] == 1, 'missing ARM32 GLES adapter')
+            for soname in ('lib/libEGL.so', 'lib/libGLESv2.so'):
+                while stat.S_ISLNK(tree.rows[soname].mode):
+                    soname = tree.rows[soname].data.decode('ascii')[1:]
+                done.discard(soname)
+            done.add(driver)
         imports = set().union(*(defs[n][2] for n in done))
         exports = set().union(*(defs[n][3] for n in done))
         missing = sorted(imports-exports)

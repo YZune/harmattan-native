@@ -120,6 +120,9 @@ static void verify_buttons(int expected, Window w, int x, int y) {
     assert(press == expected && release == expected);
 }
 #include "lock.h"
+#ifdef WITH_MCOMPOSITOR
+#include "observer.h"
+#endif
 
 static void show_shortcuts(struct contacts *input, Window app) {
     contact_ms = 600;
@@ -297,7 +300,7 @@ int main(int argc, char **argv) {
     assert(XInitThreads());
     d = XOpenDisplay(argv[1]);
     client = XOpenDisplay(argv[1]);
-    assert(d && client && DisplayWidth(d, 0) == WIDTH && DisplayHeight(d, 0) == HEIGHT);
+    assert(d && client && DisplayWidth(d, 0) == CANVAS_W && DisplayHeight(d, 0) == CANVAS_H);
     root = DefaultRootWindow(d);
     XSetErrorHandler(xerror);
     assert(stacking_init());
@@ -307,6 +310,10 @@ int main(int argc, char **argv) {
     assert(!need_frame(80, 0) && idle_skips == 1);
     assert(need_frame(1300, 0));
     XSync(d, False);
+#ifdef WITH_MCOMPOSITOR
+    check_observer();
+    return 0;
+#endif
     Atom type;
     int format;
     unsigned long n, left;

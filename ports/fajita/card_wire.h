@@ -15,7 +15,14 @@
 #include <string.h>
 
 enum { CARD_WIDTH = 216, CARD_HEIGHT = 368, CARD_BYTES = CARD_WIDTH * CARD_HEIGHT * 4,
-       CARD_CROPPED = 1, CARD_LOWER = 2, CARD_LAYOUTS = 4 };
+       CARD_CROPPED = 1, CARD_SECOND = 2, CARD_LAYOUTS = 4 };
+/* The wire texture stays in X order. The original Home transform
+ * cancels the screen rotation, leaving an axis-aligned scale. */
+#ifdef WITH_MCOMPOSITOR
+enum { CARD_PITCH = CARD_HEIGHT, CARD_ROWS = CARD_WIDTH };
+#else
+enum { CARD_PITCH = CARD_WIDTH, CARD_ROWS = CARD_HEIGHT };
+#endif
 struct card_request {
     uint32_t ticket, pixmap, layout;
 };
@@ -57,7 +64,15 @@ static inline const void *card_pixels(int segment) {
     return NULL;
 }
 
-static inline int card_origin(unsigned layout) { return layout & CARD_LOWER ? 448 : 60; }
+/* Device Y controls the vertical sampler's ties. In N9 orientation
+ * this is the right edge in X coordinates (480 - 14 or 480 - 250). */
+static inline int card_origin(unsigned layout) {
+#ifdef WITH_MCOMPOSITOR
+    return layout & CARD_SECOND ? 230 : 466;
+#else
+    return layout & CARD_SECOND ? 448 : 60;
+#endif
+}
 static inline int card_crop(unsigned layout) { return layout & CARD_CROPPED ? 36 : 0; }
 
 static inline int card_endpoint(void) {

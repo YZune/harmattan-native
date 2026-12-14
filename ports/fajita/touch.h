@@ -30,7 +30,8 @@ struct action {
     enum event_kind kind;
     int x, y;
 };
-enum phase { IDLE, FORWARD, POSSIBLE, SWIPING, IGNORED };
+enum phase { IDLE, FORWARD, POSSIBLE, SWIPING, IGNORED, MARGIN };
+enum edge_policy { PASSTHROUGH, LOCAL_EDGES, WM_EDGES };
 struct touch {
     enum phase state;
     /* +1 from the left, -1 from the right, 0 for either vertical edge. */
@@ -48,7 +49,8 @@ static inline struct action cancel_touch(struct touch *t) {
 }
 
 /* All coordinates here are physical pixels, including for the diagnostic replay. */
-static inline struct action track(struct touch *t, int down, int x, int y, int can_leave) {
+static inline struct action track(struct touch *t, int down, int x, int y, int edges) {
+    int can_leave = edges == LOCAL_EDGES;
     struct action quiet = {NONE, 0, 0};
     if (!down) {
         enum phase state = t->state;
@@ -73,6 +75,26 @@ static inline struct action track(struct touch *t, int down, int x, int y, int c
     }
     if (t->state == IGNORED)
         return quiet;
+    /* Defer a press from a black margin until the first contact in
+     * the picture. Keep the actual point for the first motion event.
+     * The native WM alone decides direction, threshold and completion. */
+    if (edges == WM_EDGES && (t->state == IDLE || t->state == MARGIN)) {
+        if (x < 0 || x >= W || y < 0 || y >= H)
+            return cancel_touch(t);
+        if (t->state == IDLE && !in_view(x, y)) {
+            t->state = MARGIN;
+            t->x0 = x;
+            t->y0 = y;
+        }
+        if (t->state == MARGIN) {
+            if (!in_view(x, y))
+                return (t->y0 < TOP) == (y < TOP) ? quiet : cancel_touch(t);
+            t->state = FORWARD;
+            t->x = x;
+            t->y = y;
+            return (struct action){DOWN, x, t->y0 < TOP ? TOP : TOP + VIEW - 1};
+        }
+    }
     /* An inward drag can start in either empty band. Exclude the band
      * from the distance threshold and never send a tap there to an app. */
     if (can_leave && t->state == IDLE && x >= EDGE && x < W - EDGE && y >= 0 && y < H &&

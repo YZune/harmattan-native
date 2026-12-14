@@ -1,0 +1,130 @@
+"""Original PR1.3 compositor and private Adreno ES2 support for the RAM UI."""
+from pathlib import Path
+import re
+from image import require, sha
+
+PROGRAM = 'usr/bin/mcompositor'
+LIBRARY = 'lib/libmcompositor.so.1'
+SWIPE = 'usr/lib/mcompositor/libnokiaswipeextension.so'
+ADAPTER = 'usr/lib/fajita-gl/libGLESv2.so'
+EGL = 'usr/lib/fajita-gl/libEGL.so'
+WORKER = 'bin/gles-worker'
+ORIGINALS = {
+    PROGRAM: '66aa76a42b5f4e176054ec2c3edecbc8663d4a535e0fbc3b8ca96d220a35eb7c',
+    LIBRARY: 'e9fcdb50530076abce62aaae65f5116a71badc283c89111a0d5e38f13b4a8c1b',
+    SWIPE: 'f5575a1bd935d75cf357803ad276187c4d3b05424245b3b35e38fbb7e44c903c',
+}
+
+# Freedreno only, Mesa 25.2.7. Checked separately from the original inputs.
+DRIVERS = {
+    'xl/lib/libEGL.so.1': (230512, '180f72c071f46f919dc594572ceb9189ed80e3772c0bef237b7113e1dbce6f6f'),
+    'xl/lib/libGLESv2.so.2': (71856, 'de164afa737b37907b9be7916a26118623747f28b224147e2f166c04742bfef0'),
+    'xl/lib/libgbm.so.1': (16408, '0892c69dd096eaccd790ada24b6712ab868dcdb8fbb51eba74b2f841e609035d'),
+    'xl/lib/libgallium-25.2.7.so': (12858760, 'c60d59366f4eda8643e7881e28cd63ba5cd25f1f2dd13d650a7db59c9de519e4'),
+    'xl/lib/dri_gbm.so': (48840, '44436bdceef6ab4547850bba6c1494622041ca771644ff7a4749041c2a001cb3'),
+}
+HEADERS = {
+    'GLES2/gl2.h': '80f2c16d6543bc5ed3f9431c21fd4825d29af1dd82beab2edf31e377e6e70995',
+    'GLES2/gl2platform.h': 'f5da0747540a50be5f44aad264aae45bdf157a192c40f17487dd9a2f99c71b6c',
+    'EGL/egl.h': 'f5f41711f5d7517eb50d63726d786d471a3e84a52b94fd9aca9b6262b629347c',
+    'EGL/eglext.h': 'efc117e5cbbf21fa4f2e9dbfb3899eedb3235c0152a2f6d9ca4510b7505e400f',
+    'EGL/eglplatform.h': '25b5391655effcf363a38fa00c3154f356a3eab3d35dc067847875513cf1e441',
+    'KHR/khrplatform.h': '7b1e01aaa7ad8f6fc34b5c7bdf79ebf5189bb09e2c4d2e79fc5d350623d11e83',
+    'gbm.h': '95f3b4a6ee5175c7cc5d47368d4efb100063fe49e5a6f5b19030ac2ceed73b81',
+}
+
+
+def select(retail):
+    for name in (PROGRAM, SWIPE):
+        retail.include('/'+name, executable=True)
+
+
+def install(tree, prefix, scratch):
+    import gles_api
+    for name, (size, digest) in DRIVERS.items():
+        file = Path(name).name
+        path = prefix/'lib'/('gbm' if file == 'dri_gbm.so' else '')/file
+        data = path.read_bytes()
+        require(len(data) == size and sha(data) == digest, 'wrong Adreno library '+file)
+        tree.file(name, data, 0o755)
+    include = scratch/'gles'
+    for name, digest in HEADERS.items():
+        data = (prefix/'include'/name).read_bytes()
+        require(sha(data) == digest, 'wrong graphics header '+name)
+        path = include/name
+        path.parent.mkdir(exist_ok=True, parents=True)
+        path.write_bytes(data)
+    (include/'X11').symlink_to((scratch/'musl/usr/include/X11').resolve(), target_is_directory=True)
+    gles_api.generate(include)
+
+
+def verify(tree, meta):
+    info = meta.get('hardware') or {}
+    enabled = 'mcompositor' in info
+    init = tree.resolve('init')
+    require(all((s in init) == enabled for s in (b'/usr/bin/mcompositor', b'/bin/gles-worker',
+                                                 b'FAJITA_RENDER_FD', b'/usr/lib/fajita-gl')),
+            'incomplete compositor startup')
+    for name in (*ORIGINALS, ADAPTER, EGL, WORKER):
+        require((name in tree.rows) == enabled, 'unexpected compositor file '+name)
+    raster = 'usr/lib/libfajita-raster.so'
+    require((raster in tree.rows) == enabled and
+            (raster.encode() in init) == (raster.encode() in tree.resolve('usr/bin/invoker')) == enabled,
+            'incomplete native pixel alignment')
+    if not enabled:
+        return
+    require(info['mcompositor'] is True and meta.get('page_flip') and info.get('desktop')
+            and not info.get('resident') and not info['wifi'], 'invalid compositor profile')
+    for name, digest in ORIGINALS.items():
+        require(meta['sources'].get(name, {}).get('sha256') == digest and sha(tree.resolve(name)) == digest,
+                'wrong original compositor file '+name)
+    require(tree.resolve(EGL) == tree.resolve(ADAPTER) and tree.resolve(ADAPTER).startswith(b'\x7fELF\x01')
+            and b'EGL damage_before_copy=1' in tree.resolve(ADAPTER)
+            and b'EGL shadow_rows=22' in tree.resolve(ADAPTER)
+            and b'EGL transfer=' in tree.resolve(ADAPTER)
+            and tree.resolve(WORKER).startswith(b'\x7fELF\x02') and b'GLES renderer=FD630' in tree.resolve(WORKER),
+            'wrong graphics ABI')
+
+
+def check_runtime(text, replay):
+    import retail_ui
+    lines = text.splitlines()
+    surfaces = [line for line in lines if line.startswith('EGL surface=')]
+    require(lines.count('GLES renderer=FD630 size=854x480 pixel=ok') == 1 and
+            lines.count('WM observer=1 composite=0.4') == 1 and
+            lines.count('GLES linear=1 bgra=1') == 1 and
+            lines.count('EGL swipe_core=1') == lines.count('EGL damage_before_copy=1') == 1 and
+            set(surfaces) == {'EGL surface=854x480 depth=32'} and
+            re.search(r'^EGL projection=854x480 location=\d+$', text, re.M) and
+            not re.search(r'^(?:EGL (?:invalid|disconnected)|GLES (?:error|failed|fault|rejected)|'
+                          r'WM (?:loader-error|setup)|EXIT (?:mcompositor|gles-worker)=|COMPOSITE )', text, re.M),
+            'incomplete original compositor or GLES failure')
+    transfers = [line for line in lines if line.startswith('EGL transfer=')]
+    require(transfers and len(transfers) == len(set(transfers)) and
+            set(transfers) <= {'EGL transfer=24', 'EGL transfer=32'} and (not replay or len(transfers) == 2),
+            'missing or inconsistent full-size window transfers')
+    if replay:
+        require({'EGL concurrent_scanout=1', 'EGL bar_width=854', 'EGL shadow_rows=22'} <= set(lines),
+                'missing live presentation or incomplete portrait textures')
+        retail_ui.client_owners(text, {
+            'Compositor': (PROGRAM, 'libmcompositor.so.1'), 'Swipe': (PROGRAM, Path(SWIPE).name),
+            'Graphics': (PROGRAM, Path(ADAPTER).name), 'Freedreno': (WORKER, 'libgallium-25.2.7.so'),
+        })
+        started = re.findall(r'^WM start=(\d+) renderer=(\d+)$', text, re.M)
+        require(len(started) == 1 and all(f'OWNER {name} pid={pid} uid=1000 gid=1000' in lines
+                for name, pid in zip(('Compositor', 'Freedreno'), started[0], strict=True)),
+                'unmatched compositor processes')
+    last = (0, 0, 0, 0)
+    for line in lines:
+        if not line.startswith('GLES swaps='):
+            continue
+        row = re.fullmatch(r'GLES swaps=(\d+) draws=(\d+) uploads=(\d+) programs=(\d+) errors=0', line)
+        require(row, 'invalid GPU statistics or GL errors')
+        values = tuple(map(int, row.groups()))
+        require(values[0] > last[0] and all(x >= y for x, y in zip(values, last, strict=True)),
+                'inconsistent compositor counters')
+        last = values
+    require(all(last) and last[0] >= (100 if replay else 10), 'no original GLES composition')
+    return dict(renderer='FD630', pixmap_depths=sorted(int(line.split('=')[1]) for line in transfers),
+                swaps_at_least=last[0], draws_at_least=last[1],
+                uploads_at_least=last[2], programs=last[3])

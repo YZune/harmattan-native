@@ -6,6 +6,18 @@ COSTS = r'source_us=(\d+) scale_us=(\d+) write_us=(\d+) check_us=(\d+)'
 STAGES = ('source_us', 'scale_us', 'write_us', 'check_us')
 
 
+def page_flips(text, updates, checks):
+    lines = [s for s in text.splitlines() if s.startswith('KMS ')]
+    require(len(lines) == 1, 'missing or duplicate KMS evidence')
+    if failed := re.fullmatch(r'KMS unavailable=([1-9]) errno=(\d+)', lines[0]):
+        scanout = dict(synchronised=False, step=int(failed[1]), errno=int(failed[2]))
+    else:
+        row = re.fullmatch(r'KMS flips=([1-9]\d*) readbacks=([1-9]\d*) restored=1', lines[0])
+        require(row and int(row[1]) == updates and int(row[2]) == checks, 'incomplete page flips or readback')
+        scanout = dict(synchronised=True, flips=updates, readbacks=checks, restored=True)
+    return scanout
+
+
 def observations(text, updates, gpu_frames, *, required=False):
     rows = re.findall(r'^GPU ((?:source_us|partial_frames|motion|encoder)=.*)$', text, re.M)
     if not rows and not required:

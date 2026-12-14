@@ -41,6 +41,8 @@ static char controller[256];
 #else
 #define LIFETIME 108
 #endif
+#elif defined(WITH_MCOMPOSITOR)
+#define LIFETIME COMPOSITOR_LIFETIME
 #elif defined(WITH_HARDWARE)
 #define LIFETIME (UI_SECONDS + 15)
 #else
@@ -556,8 +558,22 @@ int main(void) {
             sampled = 1;
             button = power_key();
             say("Power key available=%d\n", button >= 0);
+#ifndef WITH_MCOMPOSITOR
             start_view();
+#endif
         }
+#ifdef WITH_MCOMPOSITOR
+        static int started;
+        if (sampled && !finish_at && !started) {
+            if (hardware_service > 0) {
+                started = 1;
+                start_view();
+            } else if (loader < 0 || ms() - start > 15000) {
+                say("Early return: compositor extension unavailable\n");
+                finish_at = ms() + 2600;
+            }
+        }
+#endif
 #ifdef WITH_RESIDENT
         int show_power = 0;
 #endif
@@ -591,7 +607,11 @@ int main(void) {
         if (sampled && !finish_at)
             poll_power_menu(show_power);
 #endif
-        if (sampled && (!finish_at || exited))
+        if (sampled && (!finish_at || exited)
+#ifdef WITH_MCOMPOSITOR
+            && started
+#endif
+            )
             check_view();
         if (!finish_at && exited) {
             power_sample(1);

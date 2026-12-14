@@ -247,7 +247,8 @@ def descriptor(wire, records):
 
 def pack(tree, out, wifi, seconds, *, rom_source=None, seed=None, usb_network=False,
          modem_check=None, scan_only=False, driver_only=False, connection_only=False, retail=False,
-         resident=False):
+         resident=False, mcompositor=False):
+    require(not mcompositor or retail and not resident, 'invalid compositor pack')
     require(not resident or (retail and rom_source in ('partition', 'usb')), 'invalid resident pack')
     if retail:
         require(not (wifi or modem_check or usb_network or (rom_source and not resident) or scan_only or driver_only or
@@ -264,6 +265,9 @@ def pack(tree, out, wifi, seconds, *, rom_source=None, seed=None, usb_network=Fa
                      connection_only=connection_only)
     if retail:
         selected.extend(retail_ui.DESKTOP_FILES)
+    if mcompositor:
+        import compositor
+        selected.extend(compositor.DRIVERS)
     records = [(name, tree.rows.pop(name).data) for name in selected]
     raw = b''.join(data for _, data in records)
     wire = gzip.compress(raw, compresslevel=6, mtime=0)
@@ -273,6 +277,8 @@ def pack(tree, out, wifi, seconds, *, rom_source=None, seed=None, usb_network=Fa
     if retail:
         info['retail_ui'] = True
         info['desktop'] = True
+        if mcompositor:
+            info['mcompositor'] = True
         if resident:
             info['resident'] = True
     if modem_check:
@@ -619,6 +625,16 @@ def verify(tree, folder, info, pins, *, standalone=False):
             offset += len(data)
             late[name] = data
             records.append((name, data))
+    if 'mcompositor' in info:
+        import compositor
+        require(info['mcompositor'] is True and info.get('desktop') and info.get('retail_ui') and
+                not (embedded or standalone or info.get('resident')), 'unexpected ES2 driver pack')
+        for name, (length, digest) in compositor.DRIVERS.items():
+            data = raw[offset:offset+length]
+            require(len(data) == length and sha(data) == digest and name not in tree.rows,
+                    'wrong Adreno library in pack '+name)
+            records.append((name, data))
+            offset += length
     if not embedded:
         require(offset == len(raw) and tree.resolve(BOOT) == descriptor(wire, records) and
                 tree.rows[BOOT].mode == stat.S_IFREG | 0o600, 'wrong RAM extension plan')

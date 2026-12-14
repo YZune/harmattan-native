@@ -17,6 +17,10 @@ static struct lock_state {
     struct taps taps;
     long changed, activity, released;
     unsigned opens, closes;
+#ifdef WITH_MCOMPOSITOR
+    int callback;
+    long unmapped;
+#endif
 } guard = {.delay = 60, .first = 1};
 
 static int lock_request(int enable, long now) {
@@ -26,6 +30,10 @@ static int lock_request(int enable, long now) {
     if (send(0, &event, 1, MSG_NOSIGNAL) != 1)
         return 0;
     guard.phase = enable ? OPENING : CLOSING;
+#ifdef WITH_MCOMPOSITOR
+    guard.callback = 0;
+    guard.unmapped = 0;
+#endif
     guard.confirmed = 0;
     guard.taps = (struct taps){0};
     guard.tapped = 0;

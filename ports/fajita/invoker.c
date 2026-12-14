@@ -20,6 +20,7 @@
 #define SPLASH "/usr/share/themes/blanco/meegotouch/images/splash/meegotouch-"
 #define CALC "/usr/bin/calc"
 #define NOTES "/usr/bin/notes"
+#include "canvas.h"
 #define TIME_APP "/usr/bin/clock"
 #define ORGANISER "/usr/bin/organiser"
 #define SETTINGS "/usr/bin/fajita-settings"
@@ -174,27 +175,31 @@ int main(int argc, char **argv) {
         return 127;
     }
 #ifdef WITH_RETAIL_UI
+#ifdef WITH_MCOMPOSITOR
+    if (setenv("LD_PRELOAD", RASTER_LIB, 1))
+        return 69;
+#endif
     if (which == ADDRESS_BOOK || which == PHOTOS || which == GUIDE || which == MUSIC_SUITE) {
         if (access("/run/loaded", F_OK) || getuid() != 1000)
             return 69;
-        if (which == MUSIC_SUITE && setenv("LD_PRELOAD", "/usr/lib/libfajita-playlist.so", 1))
+        if (which == MUSIC_SUITE && setenv("LD_PRELOAD", "/usr/lib/libfajita-playlist.so" RASTER_EXTRA, 1))
             return 69;
-        if (which == ADDRESS_BOOK && setenv("LD_PRELOAD", "/usr/lib/libfajita-contacts.so", 1))
+        if (which == ADDRESS_BOOK && setenv("LD_PRELOAD", "/usr/lib/libfajita-contacts.so" RASTER_EXTRA, 1))
             return 69;
         setenv("QT_IM_MODULE", which == ADDRESS_BOOK ? "MInputContext" : "FajitaTouch", 1);
-        execl(app, name, "-local-theme", "-graphicssystem", "raster", "-target", "DefaultPortrait",
-              "-fixed-orientation", "0", which == GUIDE ? "-mainpage" : NULL, (char *)NULL);
+        execl(app, name, "-local-theme", "-graphicssystem", "raster", "-target", QT_TARGET,
+              "-fixed-orientation", QT_ROTATION, which == GUIDE ? "-mainpage" : NULL, (char *)NULL);
         return 127;
     }
     if (which == CONTROL_PANEL) {
         /* Use DCP's native in-process mode. All included applets run as the
          * same unprivileged user and share one task and navigation stack. */
         if (access("/run/loaded", F_OK) || getuid() != 1000 || volume_env(VOLUME_ID) ||
-            setenv("LD_PRELOAD", "/usr/lib/libfajita-dcp.so", 1))
+            setenv("LD_PRELOAD", "/usr/lib/libfajita-dcp.so" RASTER_EXTRA, 1))
             return 69;
         setenv("QT_IM_MODULE", "FajitaTouch", 1);
-        execl(app, name, "-local-theme", "-graphicssystem", "raster", "-target", "DefaultPortrait",
-              "-fixed-orientation", "0", argc == 6 ? "-servicefw" : NULL, (char *)NULL);
+        execl(app, name, "-local-theme", "-graphicssystem", "raster", "-target", QT_TARGET,
+              "-fixed-orientation", QT_ROTATION, argc == 6 ? "-servicefw" : NULL, (char *)NULL);
         return 127;
     }
 #endif
@@ -202,8 +207,8 @@ int main(int argc, char **argv) {
     const char *option = which == NOTEPAD ? "-showWindow" : NULL;
     if (which == CALENDAR && argc == 4)
         option = "-prestart";
-    execl(app, name, "-local-theme", "-graphicssystem", "raster", "-target", "DefaultPortrait",
-          "-fullscreen", "-fixed-orientation", "0", option, (char *)NULL);
+    execl(app, name, "-local-theme", "-graphicssystem", "raster", "-target", QT_TARGET,
+          "-fullscreen", "-fixed-orientation", QT_ROTATION, option, (char *)NULL);
     return 127;
 }
 #endif

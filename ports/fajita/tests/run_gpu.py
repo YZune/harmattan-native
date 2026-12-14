@@ -27,12 +27,14 @@ def main():
         for kernel in ('scale', 'compose', 'card'):
             subprocess.run([os.environ.get('GLSLANG_VALIDATOR', 'glslangValidator'), '-V',
                             '--vn', kernel+'_spv', '-o', root/(kernel+'_spv.h'), SRC/(kernel+'.comp')], check=True)
-        subprocess.run([os.environ.get('CC', 'cc'), '-std=gnu11', '-pthread', '-Wall', '-Wextra', '-Werror', '-O2',
-                        '-I', root, SRC/'tests/gpu.c', '-o', root/'test', *options], check=True)
-        for driver in args.drivers:
-            for pitch, base in ((4320, 0), (4352, 1), (4608, 1)):
-                subprocess.run([root/'test', driver.resolve(strict=True), str(pitch), str(base)],
-                               check=True, timeout=90)
+        for program, flags in (('portrait', []), ('n9', ['-DWITH_MCOMPOSITOR=1'])):
+            subprocess.run([os.environ.get('CC', 'cc'), '-std=gnu11', '-pthread', '-Wall', '-Wextra',
+                            '-Werror', '-O2', *flags, '-I', root, SRC/'tests/gpu.c',
+                            '-o', root/program, *options], check=True)
+            for driver in args.drivers:
+                for pitch, base in ((4320, 0), (4352, 1), (4608, 1)):
+                    subprocess.run([root/program, driver.resolve(strict=True), str(pitch), str(base)],
+                                   check=True, timeout=90)
 
 
 if __name__ == '__main__':

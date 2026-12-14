@@ -96,5 +96,27 @@ int main(void) {
     assert(track(&t, 1, 540, TOP + VERTICAL_DISTANCE, 1).kind == DRAG);
     assert(track(&t, 1, 16, TOP + VERTICAL_DISTANCE, 1).kind == DRAG);
     assert(track(&t, 0, 16, TOP + VERTICAL_DISTANCE, 1).kind == RESET);
+    /* Neither margin generates taps. Deliver a clipped press only on
+     * crossing the edge. The plugin, not track(), evaluates the swipe. */
+    for (int y = 0; y < H; ++y) {
+        if (in_view(444, y))
+            continue;
+        assert(track(&t, 1, 444, y, WM_EDGES).kind == NONE && t.state == MARGIN);
+        assert(track(&t, 0, 444, y, WM_EDGES).kind == NONE && t.state == IDLE);
+        assert(track(&t, 1, 444, y, WM_EDGES).kind == NONE);
+        int edge = y < TOP ? TOP : TOP + VIEW - 1;
+        int point = y < TOP ? edge + 87 : edge - 87;
+        struct action press = track(&t, 1, 441, point, WM_EDGES);
+        assert(press.kind == DOWN && press.x == 441 && press.y == edge);
+        assert(t.y0 == y && t.y == point && t.state == FORWARD);
+        assert(track(&t, 1, 444, 1100, WM_EDGES).kind == MOVE);
+        assert(track(&t, 0, 444, 1100, WM_EDGES).kind == UP && t.state == IDLE);
+    }
+    assert(track(&t, 1, 542, 0, WM_EDGES).kind == NONE);
+    assert(track(&t, 1, 542, H-1, WM_EDGES).kind == NONE && t.state == IGNORED);
+    assert(track(&t, 0, 542, H-1, WM_EDGES).kind == NONE);
+    assert(track(&t, 1, 1, 460, WM_EDGES).kind == DOWN);
+    assert(track(&t, 1, 1060, 460, WM_EDGES).kind == MOVE);
+    assert(track(&t, 0, 1060, 460, WM_EDGES).kind == UP);
     puts("PASS 1080x2340 mapping, four edges, cancel, clipping, taps and drags");
 }

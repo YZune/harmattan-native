@@ -1,0 +1,646 @@
+"""Synthetic regressions for details invisible in two stationary frames."""
+from pathlib import Path
+import re
+import tempfile
+import sys
+import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
+
+SRC = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(SRC))
+
+import apps_replay as apps
+import build
+import compositor
+import desktop_replay as desktop
+import motion_replay as motion
+import motion_report
+import receiver
+import retail_ui as ui
+import verify
+
+ROW = 480*3
+SIZE = ROW*854
+
+
+def translate(source, dx, top=36, end=854):
+    moved = bytearray(SIZE)
+    for row in range(top, end):
+        start = ROW*row
+        src = start + 3*max(0, -dx)
+        dst = start + 3*max(0, dx)
+        width = 3*(480-abs(dx))
+        moved[dst:dst+width] = source[src:src+width]
+    return moved
+
+
+class Motion(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.detail = bytes((x*89 + y*23) % 251 for y in range(854) for x in range(ROW))
+
+    def test_reject_mixed_builds_before_creating_an_image(self):
+        options = dict(self_contained=None, hardware=True, retail_ui=True, wifi=False, panel_usb=True,
+                       mcompositor=Path('prefix'), motion_check=True, chinese=True, session_seconds=150,
+                       ams641rw=True, organiser=True, keyboard=True, system_ui=True, storage_survey=False,
+                       acoustic_check=False, usb_network=False, rehearse_rom=False, standalone_b=None)
+        for bad in (dict(mcompositor=None), dict(performance=True), dict(threads=True), dict(resident=True),
+                    dict(panel_usb=None), dict(retail_ui=False), dict(usb_network=True), dict(modem_check='host'),
+                    dict(wifi_scan_check=True), dict(standalone_b=1500000000), dict(session_seconds=301)):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                build.create(SimpleNamespace(**(options | bad)))
+
+    def test_manifest_requires_paired_original_renderer_and_card_pipeline(self):
+        pack = dict(bytes=123, seconds=150, wifi=False, retail_ui=True, desktop=True,
+                    sha256='2'*64, mcompositor=True)
+        base = dict(hardware=pack, keyboard=True, organiser=True, system_ui=True, ams641rw=True,
+                    chinese=True, page_flip=True, gpu_layers=True, card_cache=True, card_filter=True,
+                    card_worker=True)
+        self.assertTrue(ui.mode(base | dict(mode='panel')))
+        replay = base | dict(mode='ui-check', motion_check=True)
+        self.assertTrue(ui.mode(replay))
+        old = pack.copy()
+        del old['mcompositor']
+        for bad in (dict(hardware=old), dict(mode='panel'), dict(mode='standalone'), dict(performance=True),
+                    dict(page_flip=1), dict(gpu_layers=False), dict(card_cache=False), dict(card_filter=False),
+                    dict(card_worker=False), dict(motion_check=1), dict(apps_check=True),
+                    dict(hardware=pack | dict(wifi=True)), dict(hardware=pack | dict(resident=True)),
+                    dict(hardware=pack | dict(mcompositor=1)), dict(hardware=pack | dict(seconds=300))):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                ui.mode(replay | bad)
+
+    def test_checked_card_is_not_a_delivered_preview(self):
+        meta = dict(hardware=dict(mcompositor=True), mode='ui-check', card_filter=True,
+                    page_flip=True, motion_check=True)
+        timing = dict(scanout=dict(synchronised=True), composition=dict(frames=71))
+        report = dict(cards=dict(gpu=7, mismatch=0, checked=3), compositor=dict(renderer='FD630'))
+        result = dict(hardware=dict(presentation=timing), retail_ui=report)
+        ui.require_graphics(meta, result)
+        for bad in (dict(compositor=None), dict(cards=dict(gpu=0, checked=4)), dict(cards=dict(gpu=7, mismatch=1))):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                ui.require_graphics(meta, result | dict(retail_ui=report | bad))
+        timing['scanout']['synchronised'] = False
+        with self.assertRaises(ValueError):
+            ui.require_graphics(meta, result)
+
+    def test_bridge_diagnostics_reach_the_panel_report(self):
+        # The USB report forwards only selected bridge records. Check new
+        # replay evidence before building another one-use image.
+        report = (SRC/'panel_report.h').read_text()
+        prefixes = tuple(s for s, n in re.findall(r'!strncmp\(buf, "([^"]+)", (\d+)\)', report)
+                         if len(s) == int(n))
+        for name in ('ui_check.h', 'damage.h', 'motion_sample.h', 'page_flip.h', 'scanout.h'):
+            for marker in re.findall(r'\bprintf\("([^"\\]+)', (SRC/name).read_text()):
+                with self.subTest(source=name, marker=marker):
+                    self.assertTrue(marker.startswith(prefixes))
+
+    def test_script_and_readbacks_agree(self):
+        source = (SRC/'motion_check.h').read_text()
+        shots = [next(filter(None, match)) for match in re.findall(
+            r'SNAP\(\d+, (\w+)\)|CLOSE_MENU\(\d+, (\w+),|(?:LAUNCH|PAN), "(\w+)"', source)]
+        self.assertEqual(shots, motion.SHOTS)
+        self.assertEqual(len(shots), len(set(shots)))
+        self.assertEqual(set(shots), set(motion.ROLES))
+        self.assertLessEqual(len(shots), receiver.FRAME_COUNT_LIMIT)
+        self.assertIn(b'Screen.TopEdge', build.context_provider(False, True))
+        self.assertNotIn(b'Screen.TopEdge', build.context_provider(False))
+        self.assertNotIn(b'Internet.', build.context_provider(False, True))
+
+    def test_both_directions_require_an_unscaled_full_height_application(self):
+        for dx in (-212, 273):
+            image = translate(self.detail, dx)
+            motion.app_translation(image, self.detail, dx*1000)
+            # Half-texel sampling between consecutive columns is legal.
+            adjacent = translate(self.detail, dx+(1 if dx > 0 else -1))
+            mixed = bytes((a+b)//2 for a, b in zip(image, adjacent, strict=True))
+            motion.app_translation(mixed, self.detail, dx*1000+(500 if dx > 0 else -500))
+            with self.assertRaisesRegex(ValueError, 'split'):
+                motion.app_translation(mixed, self.detail, dx*1000)
+            # Keep the same Y coordinate. Only the last scanline slips horizontally.
+            image[-ROW:] = adjacent[-ROW:]
+            with self.assertRaisesRegex(ValueError, 'split'):
+                motion.app_translation(image, self.detail, dx*1000)
+        correct = translate(self.detail, 212)
+        shifted = bytearray(SIZE)
+        shifted[72*ROW:] = correct[36*ROW:-36*ROW]
+        for wrong, dx in ((shifted, 212), (self.detail, 212), (correct, -212),
+                          (correct, 0), (bytes(SIZE), 212)):
+            with self.assertRaises(ValueError):
+                motion.app_translation(wrong, self.detail, dx*1000)
+        with self.assertRaisesRegex(ValueError, 'detail'):
+            motion.app_translation(bytes(SIZE), bytes(SIZE), 212000)
+
+    def test_only_the_desktop_shrinks_and_both_shadows_fade_outward(self):
+        # Halfway in space. A uniform source maps to a 90% rectangle at
+        # 65% light. Use a synthetic gradient, independent of the firmware.
+        alpha = bytes(range(127, 0, -6))
+        style = (0.8, 0.3, alpha)
+        home = bytes([200])*SIZE
+        ramp = b''.join(bytes([round(130*(1-a/255))])*3 for a in alpha)
+        band = ramp + bytes([130])*3*(216-len(alpha))
+        for side in (-1, 1):
+            row = bytearray(ROW)
+            row[24*3:240*3] = band[::-1]
+            if side < 0:
+                row.reverse()
+            moving = bytearray(ROW*76) + row*735 + bytearray(ROW*43)
+            result = motion.backdrop(moving, home, side*240000, style)
+            self.assertEqual((result['home_scale'], result['home_light']), (0.9, 0.65))
+            self.assertGreater(result['shadow_channels'], 300)
+            for wrong in ((1, 0.3, alpha), (0.8, 1, alpha), (0.8, 0.3, alpha[::-1])):
+                with self.assertRaises(ValueError):
+                    motion.backdrop(moving, home, side*240000, wrong)
+            with self.assertRaises(ValueError):
+                motion.backdrop(bytes(SIZE), home, side*240000, style)
+        for wrong in (b'', bytes(4096)):
+            with self.assertRaises(ValueError):
+                motion.swipe_style(wrong)
+
+    def test_inflight_path_and_exact_sample(self):
+        # The microsecond clock wraps in the middle of this animation.
+        times = range(0, 289, 16)
+        for direction in (-1, 1):
+            points = [(12+i, (2**32 + (t-35)*1000) % 2**32,
+                       direction*int(480000*(1-t/300)**5)) for i, t in enumerate(times)]
+            points[-1] = (*points[-1][:2], 0)
+            sample = (14, int(points[2][2]/1000))
+            self.assertEqual(motion.trajectory(points, direction, sample)['to_subpixel_us'], 288000)
+            for bad, sign, frame in ((points, -direction, sample), (points, direction, (19, 999)),
+                                     (points[:-1], direction, sample),
+                                     (points[:3] + points[4:], direction, sample),
+                                     (points[:2] + points[3:4] + points[2:], direction, sample)):
+                with self.assertRaises(ValueError):
+                    motion.trajectory(bad, sign, frame)
+            # A side entry with the same endpoints but constant speed also fails.
+            linear = [(n, t, direction*(480000-(n-12)*24000)) for n, t, _ in points[:-1]]+[points[-1]]
+            with self.assertRaisesRegex(ValueError, 'easing'):
+                motion.trajectory(linear, direction, (14, direction*432))
+
+    def test_distinguish_nearby_easing_curves_despite_render_jitter(self):
+        # Each Qt tick is an integer millisecond. Rendering finishes later.
+        # Matching the elapsed time alone cannot distinguish OutQuart from
+        # OutQuint, even with all swaps present and the right end point.
+        def render(power):
+            return [(n, n*16000+(4500 if n else 0),
+                     int(480000*(1-(16*n+(1 if n >= 6 else 0))/300)**power))
+                    for n in range(18)] + [(18, 293000, 0)]
+
+        for power in (4, 4.8, 5.2):
+            with self.subTest(power=power), self.assertRaisesRegex(ValueError, 'easing'):
+                motion.trajectory(render(power), 1)
+        path = render(5)
+        motion.trajectory(path, 1)
+        n, t, x = path[5]
+        path[5] = (n, t, x+1000)
+        with self.assertRaisesRegex(ValueError, 'easing'):
+            motion.trajectory(path, 1)
+
+    def test_sparse_or_stalling_side_entrance_with_correct_curve(self):
+        # Consecutive serial numbers and correct positions can mask the
+        # animation clock jumping while the compositor was blocked.
+        def render(skip=(), finish=288):
+            times = [t for t in range(0, 288, 16) if t not in skip]
+            points = [(1+i, t*1000, int(480000*(1-t/300)**5)) for i, t in enumerate(times)]
+            return points+[(len(points)+1, finish*1000, 0)]
+
+        motion.trajectory(render([48]), 1)
+        for path in (render(range(48, 240, 16)), render([96, 112]), render([64, 128, 192]),
+                     render(finish=350)):
+            with self.subTest(path=path), self.assertRaises(ValueError):
+                motion.trajectory(path, 1)
+
+    def test_uninterrupted_entries_must_reach_active_pages_in_order(self):
+        # Two independent launch intervals. The clock wraps. At 60 Hz a
+        # pair of 16 ms Qt updates can legitimately share one scanout.
+        def render(missed):
+            lines = []
+            for i, app in enumerate(('clock', 'contacts')):
+                base = 2**32-35000 + i*8000000
+                n = 100+i*45
+                lines.append(f'WM shown={app} flip={n} us={(base-41000) & 0xffffffff} tag=42 ok=1')
+                flip = n
+                for j, t in enumerate(range(0, 289, 16)):
+                    stamp = base + t*1000
+                    x = int(480000*(1-t/300)**5) if j < 18 else 0
+                    lines.append(f'WM flow={app} swap={n+j} us={stamp & 0xffffffff} milli={x} tag={500+j}')
+                    if j not in missed:
+                        flip += 1
+                        lines.append(f'WM shown={app} flip={flip} us={(stamp+20000) & 0xffffffff} '
+                                     f'tag={500+j} ok=1')
+            return '\n'.join(lines)
+
+        log = render({10})
+        capture = SimpleNamespace(flips={})
+        good = motion.continuous_entries(log, capture)
+        self.assertEqual(capture.flips['contacts'][0], (0, 480000, 20000))
+        self.assertIsNone(capture.flips['clock'][10][-1])
+        self.assertEqual(good['clock']['pages'], 18)
+        self.assertEqual(good['contacts']['max_gap_us'], 32000)
+        self.assertEqual(good['contacts']['max_lag_us'], 20000)
+        self.assertEqual(motion.continuous_entries(render(set()))['contacts']['pages'], 19)
+        for bad in ('', log+log, render({10, 12}), render({18}), log.replace('ok=1', 'ok=0', 1),
+                    log.replace('tag=508 ok', 'tag=507 ok'),
+                    log.replace('tag=512 ok', 'tag=612 ok'),
+                    log.replace('tag=515 ok', 'tag=514 ok'),
+                    log.replace('flip=108', 'flip=107'), log.replace('flip=108', 'flip=110'),
+                    log.replace('us=81000 tag=506', 'us=161000 tag=506'),
+                    log.replace('milli=480000', 'milli=-480000'),
+                    log.replace('shown=clock', 'shown=contacts'),
+                    '\n'.join(s for s in log.splitlines() if 'shown=contacts' not in s or 'tag=50' in s)):
+            with self.subTest(bad=bad[:50]), self.assertRaises(ValueError):
+                motion.continuous_entries(bad)
+
+    def test_status_pixmap_follows_clock_rollover_and_app_coverage(self):
+        old, new = bytearray(SIZE), bytearray(SIZE)
+        for frame in (old, new):
+            frame[:150] = frame[ROW:ROW+150] = bytes([255])*150
+        for frame, level in ((old, 140), (new, 208)):
+            frame[ROW-110:ROW] = frame[2*ROW-110:2*ROW] = bytes([level])*110
+        motion.status_bar(new, old, new, battery=True, clock=True)
+        with self.assertRaisesRegex(ValueError, 'stale'):
+            motion.status_bar(old, new, new, battery=True, clock=True)
+        with self.assertRaisesRegex(ValueError, 'ghost'):
+            motion.status_bar(old, old, new, battery=True, clock=False)
+        with self.assertRaisesRegex(ValueError, 'missing'):
+            motion.status_bar(bytes(SIZE), old, new, battery=True, clock=True)
+
+    def test_status_strip_during_and_after_menu_dismissal(self):
+        old = bytearray(36*ROW)
+        old[:150] = old[ROW:ROW+150] = bytes([255])*150
+        old[ROW-110:ROW] = old[2*ROW-110:2*ROW] = bytes([143])*110
+        new = old.copy()
+        new[ROW-110:ROW] = new[2*ROW-110:2*ROW] = bytes([229])*110
+        # Allow a minute rollover between opening the menu and closing.
+        frames = {k: old if i <= 3 else new for i, k in enumerate(motion.SHOTS)}
+        motion.menu_status(frames, charging=False)
+        for group in motion.MENU_FRAMES:
+            for label in group:
+                for x in (30, 240, 462):
+                    bad = frames[label].copy()
+                    bad[35*ROW+x*3] = 32
+                    with self.subTest(label=label, x=x), self.assertRaisesRegex(ValueError, label):
+                        motion.menu_status(frames | {label: bad}, charging=False)
+
+    def test_status_animation_requires_observed_charging(self):
+        context = 'CONTEXT verified capacity=86 charging=0\n'
+        sample = 'POWER bq27411-0 capacity=86 voltage_uV=4156000 current_uA=11000 temp_dC=245 status=Charging\n'
+        self.assertFalse(motion.charging_observed(context))
+        self.assertFalse(motion.charging_observed(sample+context))
+        self.assertTrue(motion.charging_observed(context.replace('charging=0', 'charging=1')))
+        self.assertTrue(motion.charging_observed(sample+context+sample))
+        self.assertFalse(motion.charging_observed(sample+context+sample.replace('Charging', 'Discharging')))
+
+    def test_charge_animation_is_confined_to_the_fill(self):
+        def icon(n):
+            result = bytearray(SIZE)
+            for y in range(10, 20):
+                result[y*ROW+15:y*ROW+21] = bytes([224])*6
+                result[y*ROW+27:y*ROW+27+n*3] = bytes([224])*3*n
+            return result
+
+        full, partial = icon(19), icon(16)
+        args = dict(battery=True, clock=False)
+        motion.status_bar(full, partial, partial, charging=True, **args)
+        with self.assertRaises(ValueError):
+            motion.status_bar(full, partial, partial, **args)
+        for x in (5, 18, 32):
+            torn = full.copy()
+            torn[14*ROW+3*x] ^= 255
+            with self.assertRaises(ValueError):
+                motion.status_bar(torn, partial, partial, charging=True, **args)
+
+    def test_contact_keyboard_checks_preview_after_typing_and_dark_edges(self):
+        keys = desktop.sha(self.detail[536*ROW:])
+        for label in ('form', 'name'):
+            with patch.object(desktop, 'check_region'), patch.dict(desktop.COMPOSITED_KEYS, {label: {keys}}):
+                desktop.check_render(label, self.detail, composited=True)
+                for x, y in ((120, 536), (120, 552), (472, 553), (471, 611), (17, 829)):
+                    bad = bytearray(self.detail)
+                    bad[y*ROW+x*3] ^= 1
+                    with self.assertRaisesRegex(ValueError, 'keycap'):
+                        desktop.check_render(label, bad, composited=True)
+
+    def test_stale_ime_pixels_even_outside_the_glyph_crop(self):
+        clean = bytearray(SIZE)
+        clean[183*ROW:467*ROW] = bytes([255])*284*ROW
+        for y in range(477, 533):
+            clean[y*ROW:(y+1)*ROW] = bytes([41-(y-477)//4])*ROW
+        self.assertEqual(apps.check_ime('layout_zh', clean), apps.check_ime('committed', clean))
+        with self.assertRaisesRegex(ValueError, 'key preview'):
+            apps.check_ime('candidates', clean)
+        for x, y in ((401, 196), (0, 466), (479, 506)):
+            stale = clean.copy()
+            stale[ROW*y+3*x] = 13
+            with self.assertRaisesRegex(ValueError, 'stale'):
+                apps.check_ime('committed', stale)
+
+    def test_quick_launch_retains_the_dimmed_clock(self):
+        clock = bytes([50, 145, 240])*(346*480)
+        raised = bytes([20, 58, 96])*(346*480)
+        apps.check_quick(clock, raised)
+        for frame in (clock, raised[3:], raised[:-1]+b'\x00'):
+            with self.assertRaises(ValueError):
+                apps.check_quick(clock, frame)
+
+    def test_desktop_split_across_scanlines(self):
+        for dx in (-123, 83):
+            moving = translate(self.detail, dx)
+            direction = 1 if dx > 0 else -1
+            self.assertEqual(motion.pan_offset(self.detail, moving, direction), dx)
+            shifted = translate(self.detail, dx+1)
+            for y in (260, 502, 853):
+                broken = moving.copy()
+                broken[y*ROW:(y+1)*ROW] = shifted[y*ROW:(y+1)*ROW]
+                with self.subTest(y=y), self.assertRaisesRegex(ValueError, 'split rows'):
+                    motion.pan_offset(self.detail, broken, direction)
+
+    def test_disappearing_status_menu(self):
+        opened = bytearray(SIZE)
+        opened[36*ROW:370*ROW] = self.detail[36*ROW:370*ROW]
+        moving = bytearray(SIZE)
+        moving[36*ROW:200*ROW] = opened[206*ROW:370*ROW]
+        self.assertEqual(motion.menu_offset(opened, moving), 170)
+        # Qt can leave one extra row of antialiasing at exactly those
+        # positions whose preceding coverage rounds up at 1/256.
+        fringe = moving.copy()
+        fringe[200*ROW:200*ROW+174*3] = bytes(v >> 7 for v in moving[199*ROW:199*ROW+174*3])
+        self.assertEqual(motion.menu_offset(opened, fringe), 170)
+        for i in (200*ROW+16, 200*ROW+410*3, 201*ROW+395*3):
+            ghost = fringe.copy()
+            ghost[i] ^= 1
+            with self.assertRaisesRegex(ValueError, 'left pixels'):
+                motion.menu_offset(opened, ghost)
+        for row, x in [(90, 446), (112, 50), (253, 410), (319, 100)]:
+            ghost = moving.copy()
+            i = row*ROW+x*3
+            ghost[i:i+12] = bytes([255])*12
+            with self.assertRaises(ValueError):
+                motion.menu_offset(opened, ghost)
+
+    def test_menu_rows_cannot_each_pick_a_different_offset(self):
+        opened = bytearray(SIZE)
+        opened[36*ROW:370*ROW] = self.detail[36*ROW:370*ROW]
+        moving = bytearray(SIZE)
+        moving[36*ROW:350*ROW] = opened[56*ROW:370*ROW]
+        # The three native label runs can round together to the next
+        # pixel while button backgrounds and the volume track stay put.
+        rounded = moving.copy()
+        for top, end in ((56, 85), (91, 109), (125, 163)):
+            rounded[(top-20)*ROW:(end-20)*ROW] = opened[(top-1)*ROW:(end-1)*ROW]
+        self.assertEqual(motion.menu_offset(opened, rounded), 20)
+        for source in (72, 99, 146, 178, 221, 261, 311, 357):
+            broken = moving.copy()
+            row = source - 20
+            broken[row*ROW:(row+1)*ROW] = opened[(source-1)*ROW:source*ROW]
+            with self.subTest(source=source), self.assertRaisesRegex(ValueError, 'detached'):
+                motion.menu_offset(opened, broken)
+
+    def test_fractional_menu_edge_cannot_add_a_slider_row(self):
+        opened = bytearray(SIZE)
+        opened[349*ROW:370*ROW] = self.detail[349*ROW:370*ROW]
+        solid = bytes((255, 178, 26))*374 + bytes((50, 50, 50))*106
+        opened[248*ROW:272*ROW] = solid*24
+        moving = bytearray(SIZE)
+        moving[36*ROW:200*ROW] = opened[206*ROW:370*ROW]
+        half = bytes((v+1)//2 for v in solid)
+        rounded = moving.copy()
+        rounded[78*ROW:79*ROW] = rounded[102*ROW:103*ROW] = half
+        self.assertEqual(motion.menu_offset(opened, rounded), 170)
+        for y, extra in ((77, solid), (102, solid), (102, half)):
+            broken = moving.copy()
+            broken[y*ROW:(y+1)*ROW] = extra
+            with self.subTest(y=y, red=extra[0]), self.assertRaisesRegex(ValueError, 'detached'):
+                motion.menu_offset(opened, broken)
+
+    def test_repeated_menu_samples_must_cover_different_stages(self):
+        opened = bytearray(SIZE)
+        opened[36*ROW:370*ROW] = self.detail[36*ROW:370*ROW]
+
+        def series(offsets):
+            frames = dict.fromkeys(motion.MENUS, opened)
+            for name, shift in zip(('menu_early', 'menu_middle', 'menu_late',
+                                    'menu_tail', 'repeat_middle'), offsets, strict=True):
+                frame = bytearray(SIZE)
+                frame[36*ROW:(370-shift)*ROW] = opened[(36+shift)*ROW:370*ROW]
+                frames[name] = frame
+            return frames
+
+        good = [27, 109, 184, 248, 75]
+        self.assertEqual(motion.menu_motion(series(good)), good)
+        for bad in ([0, 109, 184, 248, 75], [127, 188, 144, 218, 144]):
+            with self.assertRaisesRegex(ValueError, 'at least 100 px') as failed:
+                motion.menu_motion(series(bad))
+            self.assertIn(str(bad), str(failed.exception))
+        stale = series(good)
+        stale['menu_tail'][230*ROW+410*3] = 1
+        with self.assertRaisesRegex(ValueError, 'menu_tail .*left pixels'):
+            motion.menu_motion(stale)
+
+    def test_button_filter_and_final_blend(self):
+        # The locked 48 px RGBA icon uses all five PNG filters.
+        line = bytes((87, 62, 33, 128))*48
+        packed = bytearray()
+        for y in range(48):
+            op = y % 5
+            packed.append(op)
+            if op == 0:
+                packed.extend(line)
+            elif op in (2, 4):
+                packed.extend(bytes(192))
+            elif op == 1:
+                packed.extend(line[:4]+bytes(188))
+            else:
+                packed.extend(bytes(v-v//2 for v in line[:4])+bytes(188))
+        icon = motion.unfilter_button(packed)
+        self.assertEqual(icon, line*48)
+        with self.assertRaisesRegex(ValueError, 'Blanco'):
+            motion.button_rgba(b'wrong.png')
+        before = bytes((67, 94, 188))*48**2
+        tile = bytes((56, 51, 62))*48**2
+        motion.check_button(icon, before, tile)
+        for i in (0, 57, len(tile)-1):
+            wrong = bytearray(tile)
+            wrong[i] += 4
+            with self.assertRaisesRegex(ValueError, 'button'):
+                motion.check_button(icon, before, wrong)
+        solid = bytes((56, 51, 62, 255))*48**2
+        motion.check_button(solid, before, tile)
+        with self.assertRaisesRegex(ValueError, 'button'):
+            motion.check_button(solid, before, bytes([57])+tile[1:])
+
+    def test_task_dimming_and_return(self):
+        icon = bytes(48*48*4)
+        normal = bytes([120])*SIZE
+        editing = bytes([54])*SIZE
+        with self.assertRaisesRegex(ValueError, 'button'):
+            motion.card_edit(icon, normal, editing, editing, normal, normal)
+        # Isolate the surrounding repaint tests from the firmware glyph.
+        with patch.object(motion, 'sha') as digest:
+            digest.return_value.__eq__.return_value = True
+            motion.card_edit(icon, normal, editing, editing, normal, normal)
+            for x, y in ((238, 76), (178, 143), (180, 652), (479, 76)):
+                wrong = bytearray(editing)
+                wrong[ROW*y+x*3] = 57
+                with self.assertRaises(ValueError):
+                    motion.card_edit(icon, normal, wrong, wrong, normal, normal)
+                with self.assertRaises(ValueError):
+                    motion.card_edit(icon, normal, editing, wrong, normal, normal)
+            for done in (editing, normal[:-1]+b'\x00'):
+                with self.assertRaisesRegex(ValueError, 'repaint'):
+                    motion.card_edit(icon, normal, editing, editing, done, normal)
+
+    def test_clock_hands_do_not_hide_the_task_button_edge(self):
+        icon = bytes(48*48*4)
+        normal, editing = bytes([120])*SIZE, bytes([54])*SIZE
+
+        def altered(frame, x, y):
+            result = bytearray(frame)
+            result[(480*y+x)*3] += 3
+            return result
+
+        with patch.object(motion, 'sha') as digest:
+            digest.return_value.__eq__.return_value = True
+            # Real minute and second hands can move between the shots.
+            motion.card_edit(icon, normal, editing, altered(editing, 433, 172),
+                             altered(normal, 358, 90), normal)
+            # A rectangle around the face also masks the bottom of the
+            # Clock close button, its lower rim and the corner of the card.
+            for x, y in ((451, 94), (430, 102), (449, 240)):
+                for index in (2, 3):
+                    args = [normal, editing, editing, normal, normal]
+                    args[index] = altered(args[index], x, y)
+                    with self.subTest(pixel=(x, y), index=index), self.assertRaises(ValueError):
+                        motion.card_edit(icon, *args)
+
+    def test_only_the_stock_swipe_process_can_supply_the_window_manager(self):
+        report = ('GLES renderer=FD630 size=854x480 pixel=ok\nGLES linear=1 bgra=1\n'
+                  'WM observer=1 composite=0.4\nEGL swipe_core=1\nEGL damage_before_copy=1\n'
+                  'EGL surface=854x480 depth=32\nEGL shadow_rows=22\nEGL transfer=32\nEGL transfer=24\n'
+                  'EGL projection=854x480 location=0\nEGL concurrent_scanout=1\n'
+                  'EGL bar_width=854\nEGL status_refresh=1\nWM start=30 renderer=29\n'
+                  'GLES swaps=100 draws=102 uploads=29 programs=6 errors=0\n')
+        for role, pid, module in (('Compositor', 30, 'libmcompositor.so.1'),
+                                  ('Swipe', 30, 'libnokiaswipeextension.so'),
+                                  ('Graphics', 30, 'libGLESv2.so'),
+                                  ('Freedreno', 29, 'libgallium-25.2.7.so')):
+            program = compositor.PROGRAM if pid == 30 else compositor.WORKER
+            report += (f'PROCESS {role} /{program} pid={pid} QtGui={int(pid == 30)} {module}=1 emulation=0\n'
+                       f'OWNER {role} pid={pid} uid=1000 gid=1000\n')
+        runtime = compositor.check_runtime(report, True)
+        self.assertEqual(runtime['renderer'], 'FD630')
+        self.assertEqual(runtime['pixmap_depths'], [24, 32])
+        for key in ('swipe_core=1', 'libnokiaswipeextension.so', 'errors=0', 'renderer=29',
+                    'WM observer=1', 'damage_before_copy=1', 'shadow_rows=22', 'pid=30 uid=1000',
+                    'emulation=0', 'linear=1', 'concurrent_scanout=1', 'bar_width=854',
+                    'transfer=24', 'transfer=32'):
+            with self.assertRaises(ValueError):
+                compositor.check_runtime(report.replace(key, 'wrong'), True)
+        for extra in ('GLES error=1282 swap=96', 'EGL surface=480x854 depth=32',
+                      'EGL transfer=24', 'EGL transfer=16',
+                      'GLES swaps=100 draws=103 uploads=30 programs=6 errors=0',
+                      'GLES swaps=200 draws=92 uploads=30 programs=6 errors=0',
+                      'GLES swaps=200 draws=120 uploads=30 programs=6 errors=1',
+                      'EXIT gles-worker=1', 'EGL disconnected=64'):
+            with self.subTest(extra=extra), self.assertRaises(ValueError):
+                compositor.check_runtime(report+extra+'\n', True)
+
+    def test_motion_review_labels_every_captured_frame(self):
+        self.assertEqual(set(motion_report.CAPTIONS), set(motion.SHOTS))
+        for zh, en in motion_report.CAPTIONS.values():
+            self.assertRegex(zh, r'[\u4e00-\u9fff]')
+            self.assertRegex(en, r'[a-zA-Z]')
+            self.assertNotIn('_', en)
+        self.assertEqual(len(set(motion_report.CAPTIONS.values())), len(motion.SHOTS))
+
+    def test_motion_review_uses_only_verified_images_and_metrics(self):
+        with patch.object(motion, 'swipe_style', return_value=(0.8, 0.3, bytes(22))), \
+                patch.object(motion, 'button_rgba', return_value=bytes(48*48*4)):
+            capture = motion.Capture(b'test', b'icon')
+        with patch.object(verify, '_panel', return_value={}) as panel:
+            verify.check_panel({}, None, motion=capture)
+            self.assertIs(panel.call_args.kwargs['motion'], capture)
+        capture.pngs = dict.fromkeys(motion.SHOTS, b'pixel')
+        capture.paths = {'opening_calc': [(0, 480000, False), (33000, 273000, True)]}
+        capture.drag = [(125000, 54000), (142000, 61000)]
+        capture.flips = dict.fromkeys(('clock', 'contacts'), [(0, 480000, 23345), (16000, 364944, None)])
+        timing = dict(motion=dict(home=dict(submissions_per_second=59.5, p95_ms=18),
+                                  lock=dict(p95_ms=21)),
+                      queue=dict(home=dict(p95_ms=24), lock=dict(p95_ms=19)),
+                      scanout=dict(flips=700, synchronised=True))
+        result = dict(paired_return=dict(slots_unchanged=True), private='never export',
+                      hardware=dict(presentation=timing), retail_ui=dict(
+                          entrances={'opening_calc': dict(dx=273)}, pan_trace=dict(frames=185),
+                          menu_px=[65, 120, 168, 182, 70], pan_px=[-121, 120]))
+        with tempfile.TemporaryDirectory() as root:
+            out = Path(root)/'review'
+            motion_report.export(out, capture, result)
+            page = (out/'index.html').read_text()
+            self.assertIn("default-src 'none'", page)
+            self.assertIn('再次唤起计算器', page)
+            self.assertIn('Restore from card', page)
+            self.assertIn('[33000,273000,true]', page)
+            self.assertIn('[125000,54000]', page)
+            self.assertIn('"ages":{"lock":19,"home":24}', page)
+            self.assertIn('[0,480000,23345],[16000,364944,null]', page)
+            self.assertEqual(page.count('cGl4ZWw='), len(motion.SHOTS))
+            self.assertNotIn('never export', page)
+            self.assertNotIn('@@data@@', page)
+            with self.assertRaises(FileExistsError):
+                motion_report.export(out, capture, result)
+            with patch.dict(capture.flips, clock=[]), self.assertRaises(ValueError):
+                motion_report.export(out, capture, result)
+            for key in ('slots_unchanged', 'synchronised', 'image'):
+                with self.subTest(key=key), self.assertRaises(ValueError):
+                    if key == 'image':
+                        capture.pngs.pop('zero')
+                        motion_report.export(out, capture, result)
+                    else:
+                        source = result['paired_return'] if key == 'slots_unchanged' else timing['scanout']
+                        with patch.dict(source, {key: False}):
+                            motion_report.export(out, capture, result)
+
+    def test_unlock_must_follow_the_first_drag(self):
+        points = [f'WM drag={i} us={i*16000} milli={i*7000}' for i in range(8, 57)]
+        capture = SimpleNamespace()
+        drag = motion.unlock_drag('\n'.join(points), capture)
+        self.assertEqual(capture.drag[0], (128000, 56000))
+        self.assertEqual(drag, dict(first_us=128000, first_px=56, last_px=392, swaps=49))
+        for bad in ([], points[8:], points[:-5], points[:24]+points[25:],
+                    points[:30]+points[29:], ['WM drag=8 us=128000 milli=-56000']+points[1:],
+                    points[:24]+['WM drag=32 us=512000 milli=177000']+points[25:]):
+            with self.assertRaises(ValueError):
+                motion.unlock_drag('\n'.join(bad))
+
+    def test_page_flip_and_cadence_are_required(self):
+        pan = dict(frames=183, span_us=3082000, submissions_per_second=59,
+                   p95_ms=18, over_25ms=2)
+        lock = dict(frames=49, span_us=823000, p95_ms=20, over_25ms=1)
+        queues = dict(home=dict(live=183, p95_ms=24, block_us=12227),
+                      lock=dict(live=49, p95_ms=17, block_us=2144))
+        timing = dict(scanout=dict(synchronised=True, flips=820), checks=44,
+                      motion=dict(home=pan, lock=lock), queue=queues)
+        sample = 'WM pan frames=183 positions=121 left=-290 right=0 jump=18 splits=0 pages=183\n'
+        replay = dict(frames=40, pan_trace=motion.pan_trace(sample),
+                      continuous={'contacts': dict(last_flip=510)})
+        for bad in ('', sample*2, sample.replace('splits=0', 'splits=1'),
+                    sample.replace('positions=121', 'positions=1'), sample.replace('pages=183', 'pages=182'),
+                    sample.replace('jump=18', 'jump=110'), sample.replace('-290', '-65')):
+            with self.assertRaises(ValueError):
+                motion.pan_trace(bad)
+        motion.check_timing(timing, replay)
+        # Perfectly regular flips can still be two or three frames behind.
+        for name in queues:
+            for change in (dict(live=0), dict(p95_ms=49), dict(block_us=200000)):
+                with self.subTest(name=name, change=change), self.assertRaisesRegex(ValueError, 'backlog'):
+                    motion.check_timing(timing | dict(queue=queues | {name: queues[name] | change}), replay)
+        for change in (dict(frames=27), dict(p95_ms=66), dict(over_25ms=3)):
+            with self.assertRaisesRegex(ValueError, 'lock drag'):
+                motion.check_timing(timing | dict(motion=dict(home=pan, lock=lock | change)), replay)
+        for overrides in (dict(scanout=dict(synchronised=False)), dict(checks=39),
+                          dict(scanout=dict(synchronised=True, flips=509)),
+                          dict(motion=dict(lock=lock, home=pan | dict(frames=182))),
+                          dict(motion=dict(lock=lock, home=pan | dict(p95_ms=27))),
+                          dict(motion=dict(lock=lock, home=pan | dict(submissions_per_second=31)))):
+            with self.assertRaises(ValueError):
+                motion.check_timing(timing | overrides, replay)

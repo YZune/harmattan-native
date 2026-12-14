@@ -686,7 +686,15 @@ protected:
     void paintEvent(QPaintEvent *) {
         QPainter p(this);
         p.setRenderHint(QPainter::Antialiasing);
-        p.fillRect(rect(), paper());
+#ifdef WITH_MCOMPOSITOR
+        // Unlike the MeeGo Touch clients, this is a plain QWidget.
+        // The offscreen self-test still has a logical portrait canvas.
+        if (size() == QSize(854, 480)) {
+            p.translate(0, 480);
+            p.rotate(-90);
+        }
+#endif
+        p.fillRect(0, 0, 480, 854, paper());
         p.fillRect(0, 0, 480, 83, blue());
         text(p, QRect(25, 5, 263, 74), page == Device ? DEVICE_TITLE :
 #ifdef WITH_ROM
@@ -718,8 +726,15 @@ protected:
 #endif
     }
 
+    static QPoint logicalPosition(QMouseEvent *e) {
+#ifdef WITH_MCOMPOSITOR
+        return QPoint(479 - e->y(), e->x());
+#else
+        return e->pos();
+#endif
+    }
     void mousePressEvent(QMouseEvent *e) {
-        start = e->pos();
+        start = logicalPosition(e);
 #if !defined(WITH_WIFI_SCAN) && !defined(WITH_WLAN_DRIVER)
         held = page == Password ? key_at(&key, start.x(), start.y()) : 0;
         repeat = 0;
@@ -734,6 +749,10 @@ protected:
 #endif
     }
     void mouseReleaseEvent(QMouseEvent *e) {
+#ifdef WITH_MCOMPOSITOR
+        QMouseEvent logical(e->type(), logicalPosition(e), e->button(), e->buttons(), e->modifiers());
+        e = &logical;
+#endif
         int x = e->x(), y = e->y();
 #if !defined(WITH_WIFI_SCAN) && !defined(WITH_WLAN_DRIVER)
         if (page == Password && held) {
@@ -754,7 +773,7 @@ protected:
             return;
         }
 #endif
-        if ((e->pos()-start).manhattanLength() > 32 || !rect().contains(e->pos()))
+        if ((e->pos()-start).manhattanLength() > 32 || !QRect(0, 0, 480, 854).contains(e->pos()))
             return;
         if (page == Device) {
             if (QRect(70, 761, 340, 64).contains(e->pos()))
@@ -1040,6 +1059,9 @@ int main(int argc, char **argv) {
     Settings settings;
     if (argc == 2 && !strcmp(argv[1], "--check"))
         return settings.check();
+#ifdef WITH_MCOMPOSITOR
+    settings.resize(854, 480);
+#endif
     settings.showFullScreen();
     return app.exec();
 }

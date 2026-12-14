@@ -1,0 +1,593 @@
+"""Pixel and transition checks for the isolated portrait motion replay."""
+import math
+import re
+import struct
+import zlib
+
+import apps_replay as apps
+import desktop_replay as shell
+import retail_ui as ui
+from image import require, sha
+
+SHOTS = ('home lock unlocked menu menu_early first_return menu_again menu_middle second_return '
+         'third_menu menu_late third_return last_menu menu_tail closed opening_calc zero calc_home raising_calc resumed_calc '
+         'clock contacts before_pan after_pan switcher editing_cards editing_idle done_editing '
+         'opening_card from_card back_to_cards reverse repeat_menu repeat_middle immediate_return final_home '
+         'pan_left pan_right centred locked_again').split()
+ROLES = dict.fromkeys(SHOTS, 'home')
+ROLES.update(zero='calc', resumed_calc='calc', clock='clock', contacts='contacts', from_card='contacts')
+ROLES.update(opening_calc='calc', raising_calc='calc', opening_card='contacts')
+CLIENTS = ui.SYSTEM_CLIENTS | {
+    'MotionMenu': ('usr/bin/sysuid', 'libstatusindicatormenu-volume-nokia.so'),
+    'MotionCalc': ('usr/bin/calc', 'libmeegotouchcore'),
+    'MotionContacts': ('usr/bin/contacts', 'libfajita-contacts.so'),
+}
+LAUNCHER = ('home', 'unlocked', 'first_return', 'second_return', 'third_return', 'closed', 'calc_home',
+            'before_pan', 'after_pan', 'reverse', 'immediate_return', 'final_home', 'centred')
+MENU_FRAMES = (
+    ('menu', 'menu_early', 'first_return'), ('menu_again', 'menu_middle', 'second_return'),
+    ('third_menu', 'menu_late', 'third_return'), ('last_menu', 'menu_tail', 'closed'),
+    ('repeat_menu', 'repeat_middle', 'immediate_return'),
+)
+MENUS = tuple(group[0] for group in MENU_FRAMES)
+
+
+def menu_offset(opened, closing):
+    """Track the actual moving captions, excluding numeric battery/time fields."""
+    def caption(rgb, y):
+        return rgb[y*1440:y*1440+174*3]
+
+    # A fractional translation can extend the last glyph one extra row.
+    # A coverage of 1/256 leaves a single level only under its brightest
+    # pixels. Locate the actual baseline before measuring slider positions.
+    def end(rgb):
+        return next((y for y in range(853, 35, -1) if max(caption(rgb, y)) > 1), 35)
+
+    base, edge = end(opened), end(closing)
+    anchor = caption(opened, base)
+    require(base == 369 and 36 <= edge <= base and
+            all(abs(a-b) <= 1 for a, b in zip(anchor, caption(closing, edge), strict=True)),
+            'misplaced or missing countdown')
+    shift = base - edge
+    fringe = bytes(v >> 7 for v in anchor) + bytes(1440-len(anchor))
+    tail = closing[(edge+1)*1440:(edge+2)*1440]
+    require((not any(tail) or tail == fringe) and not any(closing[(edge+2)*1440:]),
+            'menu left pixels below its trailing edge')
+
+    def rows_match(row, other):
+        return row == other or all(abs(a-b) <= 2 for a, b in zip(row, other, strict=True))
+
+    # Native sysuid labels round their common fractional position
+    # separately from the backgrounds. Each label must move as a whole.
+    label_offsets = (0, -1)
+    track = opened[260*1440:261*1440]
+    for y in range(36, edge+1):
+        # Only the right-aligned charge and countdown values are live.
+        # Check the entire width of both sliders, including their ends.
+        source = y + shift
+        w = 300 if 295 <= source <= 330 else 400 if 342 <= source <= 369 else 480
+        row = closing[y*1440:y*1440+w*3]
+        start = source*1440
+        ref = opened[start:start+w*3]
+        # Profile caption, text inside its buttons and volume caption
+        # on the pinned Chinese PR1.3 menu. The button edges stay put.
+        if source < 85 or 91 <= source < 109 or 125 <= source < 163:
+            label_offsets = tuple(d for d in label_offsets
+                                  if rows_match(row, opened[start+d*1440:start+(d+1)*1440]))
+            valid = bool(label_offsets)
+        elif 247 <= source <= 249 or 270 <= source <= 272:
+            # PanelLevels draws two rounded 24 px tracks at y=248.
+            # Only their rims have fractional coverage. A half-pixel
+            # shift can add up to 50*a*(1-a) from the grey undercoat
+            # (at most 12.5 levels) plus three levels of rounding.
+            above = opened[start-1440:start]
+            below = opened[start+1440:start+2880]
+            valid = all(min(a, b, c)-3 <= v <= max(a, b, c)+3 and abs(v-b) <= peak//2+16
+                        for v, a, b, c, peak in zip(row, above, ref, below, track, strict=True))
+        else:
+            valid = rows_match(row, ref)
+        require(valid, 'stale or detached menu content at row '+str(y))
+    if 247-shift >= 36:
+        # Where both edges are visible, extra coverage on one edge
+        # must come from the opposite edge. Allow the undercoat and
+        # rounding budget above once per rim, per column and channel.
+        before = opened[247*1440:273*1440]
+        during = closing[(247-shift)*1440:(273-shift)*1440]
+        require(all(abs(sum(before[i::1440])-sum(during[i::1440])) <= 32 for i in range(1440)),
+                'detached brightness slider edge')
+    return shift
+
+
+def menu_motion(frames):
+    offsets = []
+    for opened, closing, _ in MENU_FRAMES:
+        try:
+            offsets.append(menu_offset(frames[opened], frames[closing]))
+        except ValueError as exc:
+            raise ValueError(f'{closing} {exc}') from exc
+    require(min(offsets) > 0 and max(offsets) - min(offsets) >= 100,
+            f'menu dismissals must move and span at least 100 px, measured {offsets}')
+    return offsets
+
+
+def pan_offset(home, moving, direction):
+    """One rigid translation must explain the visible launcher in every row."""
+    def matches(n, start, end):
+        x0, x1 = (n, 0) if direction < 0 else (0, n)
+        w = 480 - n
+        return shell.crop(home, x0, start, x0 + w, end) == shell.crop(moving, x1, start, x1 + w, end)
+
+    offsets = [i for i in range(45, 176) if matches(i, 205, 240)]
+    require(len(offsets) == 1 and matches(offsets[0], 36, 854),
+            'desktop pan has split rows or an unrecognised translation')
+    return direction * offsets[0]
+
+
+def unfilter_button(packed):
+    """Reconstruct the 48 RGBA rows of the pinned Blanco icon."""
+    require(len(packed) == 48*193, 'bad button rows')
+    pixels = bytearray()
+    above = bytes(192)
+    for i in range(0, len(packed), 193):
+        kind = packed[i]
+        require(kind <= 4, 'bad button row filter')
+        row = bytearray(packed[i+1:i+193])
+        for j, v in enumerate(row):
+            left = row[j-4] if j >= 4 else 0
+            up = above[j]
+            if kind == 4:
+                corner = above[j-4] if j >= 4 else 0
+                target = left+up-corner
+                pred = min((left, up, corner), key=lambda a: abs(target-a))
+            else:
+                pred = (0, left, up, (left+up)//2)[kind]
+            row[j] = (v+pred) & 255
+        pixels.extend(row)
+        above = row
+    return bytes(pixels)
+
+
+def button_rgba(png):
+    # The exact input has one IDAT followed by IEND. Never use the
+    # diagnostic panel decoder for this filtered, straight-alpha PNG.
+    require(sha(png) == ui.PINS[ui.CLOSE_ICON], 'wrong Blanco button reference')
+    icon = unfilter_button(zlib.decompress(png[png.index(b'IDAT')+4:-16]))
+    require(sha(icon) == 'ee97079a0c904e3ac142a2896ea675598fb18592561873f0e49197efc1436d58',
+            'wrong decoded Blanco button')
+    return icon
+
+
+# SwipeSwitcherButtonStyle first adds 20/255 white (brightness 1.08).
+# Undo that blend to predict the edit-mode card at brightness 0.5.
+DIMMED = bytes((max(0, p - 20)*128 + 117)//235 for p in range(256))
+
+
+def check_button(icon, before, tile):
+    require(len(icon) == 48*48*4 and len(before) == len(tile) == 48*48*3, 'missing button pixels')
+    for i in range(48*48):
+        alpha = icon[4*i+3]
+        for c in range(3):
+            base = DIMMED[before[3*i+c]]
+            predicted = (icon[4*i+c]*alpha + base*(255-alpha) + 127)//255
+            # Fully opaque pixels do not depend on card rounding.
+            require(abs(predicted-tile[3*i+c]) <= (0 if alpha == 255 else 1),
+                    'wrong close button blend or shadow at '+str(divmod(i, 48)))
+
+
+def fixed_card_spans(y, begin=0, end=480):
+    # PR1.3 Clock uses 384 px hand images. The longest nontransparent
+    # radius is 185.51 px. The 216/480 preview scale gives 84 px, plus
+    # two for filtering and pixel centres. Avoid masking the close button
+    # and surrounding card corners with the bounding box of the dial.
+    remaining = 86**2 - (y-172)**2
+    areas = ((begin, end),)
+    if remaining >= 0:
+        half = math.isqrt(remaining)
+        areas = ((begin, min(end, 358-half)), (max(begin, 359+half), end))
+    for left, right in areas:
+        if left < right:
+            yield slice(y*1440+left*3, y*1440+right*3)
+
+
+def card_edit(icon, normal, first, second, done, returned):
+    """Check paint outside as well as inside all three close buttons."""
+    # PR1.3 SwipeDetailviewButtonCloseButton uses the 4.8 mm (48 px)
+    # Blanco icon at 254 dpi. Its centre is opaque. The complete tile
+    # includes 250 partially transparent pixels above a different backing
+    # on each card. Check both the source glyph and the final composite.
+    core = 'e6676a60fb64533a2b505ea872d7db2e3ffcd827b7aafbd411c3e349761b46b1'
+    buttons = ((214, 76, 'd36a05a58385eeed6897038f1d4f3073d9cd8dda176f334a0b3ae7fd5456361a'),
+               (450, 76, '4448b8b2d40a4ccf51f7a915a8a412d979b20381b5fb2dcf3fb38ce2fd988a07'),
+               (214, 464, '6e2b82679c01374a9617110b181f05bbb5cd9bd6614575de9275b74907f4d972'))
+    for x, y, digest in buttons:
+        before = shell.crop(normal, x-24, y-24, x+24, y+24)
+        for frame in (first, second):
+            tile = shell.crop(frame, x-24, y-24, x+24, y+24)
+            check_button(icon, before, tile)
+            require(sha(shell.crop(frame, x-16, y-16, x+16, y+16)) == core and sha(tile) == digest,
+                    'wrong close button, outline or backing')
+        # Check all pixels just outside the original 48 px button, including
+        # the gutter above the card and the area to the right of the button.
+        for row in range(y-32, y+33):
+            for col in range(x-32, min(480, x+33)):
+                if y-24 <= row < y+24 and x-24 <= col < x+24:
+                    continue
+                i = (row*480+col)*3
+                require(all(abs(DIMMED[normal[j]]-first[j]) <= 1 for j in range(i, i+3)),
+                        'outside shadow or stale close-button backing')
+    # Only the hands of the live Clock can change on a stationary card.
+    for y in range(36, 854):
+        for span in fixed_card_spans(y):
+            require(normal[span] == done[span] == returned[span], 'card did not repaint on exit')
+            require(first[span] == second[span], 'card shadow changed while idle')
+    for x, y in ((14, 60), (250, 60), (14, 448)):
+        # The edit toolbar starts fading in at y=777.
+        for row in range(y, min(y+368, 777)):
+            end = x + (171 if row < y+45 else 216)
+            for span in fixed_card_spans(row, x, end):
+                require(all(abs(DIMMED[p] - q) <= 1 for p, q in zip(normal[span], first[span], strict=True)),
+                        'undimmed rectangle around a task or its close button')
+
+
+def app_translation(moving, settled, milli):
+    """Prove unscaled, upright content throughout the visible app, including the bottom edge."""
+    dx = int(milli/1000)
+    fraction = abs(milli) % 1000
+    require(60 <= abs(dx) <= 335 and len(moving) == len(settled) == 480*854*3,
+            'no partial side entrance')
+    # Use the same subpixel position for every row. A per-pixel range
+    # between adjacent texels can hide a full column of horizontal shear.
+    # Exclude two columns of boundary filtering at either side of the quad.
+    x = max(dx, 0) + 2
+    src = x - dx
+    width = 480 - abs(dx) - 4
+    step = -1 if dx > 0 else 1
+    pixels = shell.crop(moving, x, 36, x+width, 854)
+    left = shell.crop(settled, src, 36, src+width, 854)
+    right = shell.crop(settled, src+step, 36, src+width+step, 854)
+    require(sum(abs(a-b) > 32 for a, b in zip(left, right, strict=True)) > 500,
+            'insufficient visible application detail')
+    require(all(abs((actual-a)*1000 - (b-a)*fraction) <= 3000
+                for actual, a, b in zip(pixels, left, right, strict=True)),
+            'scaled, shifted, stale or split application content')
+
+
+def steady_entry(gaps):
+    # Apply the same stall limit to the original swaps and the matched
+    # flips. A correct easing curve alone cannot rule out skipped ticks.
+    return bool(gaps) and max(gaps) <= 42000 and sum(t > 25000 for t in gaps) <= 2
+
+
+def trajectory(points, direction, sample=None):
+    """Times are in microseconds, signed window positions in thousandths of a pixel."""
+    require(16 <= len(points) <= 32 and points[0][2] == direction*480000 and not points[-1][2],
+            'incomplete Swipe trajectory')
+    require(all(b[0] == a[0]+1 for a, b in zip(points, points[1:])),
+            'missing compositor swaps')
+    if sample is not None:
+        require(sum((n, int(x/1000)) == sample for n, _, x in points) == 1, 'unmatched display sample')
+    visible = [(n, t, x*direction) for n, t, x in points[1:-1]]
+    distances = [x for _, _, x in visible]
+    positions = len(set(distances))
+    require(positions >= 14 and min(distances) > 0 and max(distances) <= 480000 and
+            distances == sorted(distances, reverse=True), 'sparse, wrong or reversing side entry')
+    elapsed = [(t-points[0][1]) & 0xffffffff for _, t, _ in points]
+    require(elapsed == sorted(set(elapsed)) and abs(elapsed[-1]-300000) <= 35000 and
+            steady_entry([b-a for a, b in zip(elapsed, elapsed[1:])]),
+            'stalled or instantaneous entry')
+    # Qt evaluates the animation at integer milliseconds. Recover the
+    # nearest tick from each position independently of rendering latency.
+    # A time-only comparison also accepts OutQuart. Allow one thousandth
+    # for the float matrix and one for truncation in motion_quad.h.
+    for _, t, x in visible:
+        tick = round(300 * (1 - (x/480000)**0.2))
+        expected = 480000 * (1-tick/300)**5
+        require(abs(x-expected) <= 2 and abs(((t-points[0][1]) & 0xffffffff)/1000 - tick) <= 35,
+                'entry disagrees with the stock easing curve')
+    return dict(positions=positions, to_subpixel_us=elapsed[-1])
+
+
+def continuous_entries(text, capture=None):
+    """Link the unpaused Clock and Contacts swaps to completed KMS flips."""
+    streams = {name: ([], []) for name in ('clock', 'contacts')}
+    for line in text.splitlines():
+        if line.startswith('WM flow='):
+            row = re.fullmatch(r'WM flow=(clock|contacts) swap=(\d+) us=(\d+) milli=(-?\d+) tag=(\d+)', line)
+            require(row, 'malformed entry trace')
+            streams[row[1]][0].append(tuple(map(int, row.groups()[1:])))
+        elif line.startswith('WM shown='):
+            row = re.fullmatch(r'WM shown=(clock|contacts) flip=(\d+) us=(\d+) tag=(\d+) ok=1', line)
+            require(row, 'unverified active page')
+            streams[row[1]][1].append(tuple(map(int, row.groups()[1:])))
+
+    results = {}
+    last_swap = last_flip = 0
+    for name, (swaps, flips) in streams.items():
+        path = trajectory([point[:3] for point in swaps], 1)
+        require(flips and swaps[0][0] > last_swap and flips[0][0] > last_flip and
+                all(0 <= point[1] < 2**32 and 0 <= point[-1] < 2**32 for point in swaps+flips) and
+                all(b[0] == a[0]+1 and 0 < ((b[1]-a[1]) & 0xffffffff) < 4000000
+                    for a, b in zip(flips, flips[1:])), 'inconsistent entry sequence '+name)
+        last_swap, last_flip = swaps[-1][0], flips[-1][0]
+        # Allow icon feedback before the first full-screen transform.
+        # A 16 ms Qt update can overtake the preceding one at 60 Hz.
+        # Never count two flips for one swap or bridge a missing page.
+        matches = []
+        for flip, end, tag in flips:
+            candidates = [(i, (end-start) & 0xffffffff) for i, (_, start, _, src) in enumerate(swaps)
+                          if tag == src and 0 < ((end-start) & 0xffffffff) <= 50000]
+            if candidates:
+                i, lag = candidates[0]
+                matches.append((i, flip, end, lag, tag))
+        gaps = [(b[2]-a[2]) & 0xffffffff for a, b in zip(matches, matches[1:])]
+        # Over a 300 ms entry, allow a single 16 ms tick to coalesce
+        # with its neighbour. The final sampled RGB must still arrive.
+        require(len({m[4] for m in matches}) >= 14 and len(matches) >= len(swaps)-1 and
+                matches[0][0] <= 1 and matches[-1][4] == swaps[-1][3] and
+                swaps[matches[-1][0]][2] <= 1000 and steady_entry(gaps) and
+                all(1 <= b[0]-a[0] <= 2 and b[1] == a[1]+1 for a, b in zip(matches, matches[1:])),
+                'missing, stalled or reordered active pages '+name)
+        if capture is not None:
+            lag_by_swap = {i: lag for i, _, _, lag, _ in matches}
+            capture.flips[name] = [((t-swaps[0][1]) & 0xffffffff, x, lag_by_swap.get(i))
+                                   for i, (_, t, x, _) in enumerate(swaps)]
+        results[name] = dict(**path, swaps=len(swaps), pages=len(matches), last_flip=last_flip,
+                             max_lag_us=max(m[3] for m in matches), max_gap_us=max(gaps))
+    return results
+
+
+def battery_fill(icon):
+    """Return the icon with a valid solid charging bar removed, or None."""
+    # PR1.3 alternates between the current level and a full 19 x 10 bar.
+    # Allow an intermediate level only inside the original outline. Reject
+    # holes, uneven rows, missing frame or changes to the adjacent signal.
+    ink = icon[(10*65+5)*3:(10*65+6)*3]
+    if min(ink) < 200:
+        return None
+    row = icon[(10*65+9)*3:(10*65+28)*3]
+    width = next((x for x in range(19) if row[x*3:x*3+3] == bytes(3)), 19)
+    expected = ink*width + bytes(3*(19-width))
+    blank = bytearray(icon)
+    for y in range(10, 20):
+        start = (y*65+9)*3
+        if any(abs(a-b) > 2 for a, b in zip(icon[start:start+57], expected, strict=True)):
+            return None
+        blank[start:start+57] = bytes(57)
+    return bytes(blank), width
+
+
+def same_icon(actual, reference, charging):
+    def matches(a, b):
+        return all(abs(x-y) <= 2 for x, y in zip(a, b, strict=True))
+
+    if matches(actual, reference):
+        return True
+    if charging:
+        a, b = battery_fill(actual), battery_fill(reference)
+        return a and b and max(a[1], b[1]) == 19 and matches(a[0], b[0])
+    return False
+
+
+def status_bar(moving, earlier, later, *, battery, clock, charging=False):
+    """Require the exposed glyphs and the blank band above a fullscreen client."""
+    for start, end, shown in ((0, 65, battery), (65, 410, False), (410, 480, clock)):
+        region = shell.crop(moving, start, 0, end, 36)
+        if not shown:
+            require(not any(region), 'duplicated or ghost status graphics')
+            continue
+        # The minute or charging level can change during an entrance.
+        refs = (shell.crop(frame, start, 0, end, 36) for frame in (earlier, later))
+        require(sum(v > 80 for v in region) >= 200 and
+                any(same_icon(region, ref, charging and start == 0) for ref in refs),
+                'missing, stale or inverted status glyphs')
+
+
+def charging_observed(text):
+    # ContextKit takes one sample on startup. The gauge can change
+    # before sysuid paints. The independent readings checked by
+    # verify.check_power also bracket the entire replay.
+    states = re.findall(r'^POWER bq27411-\d+ capacity=\d+ voltage_uV=\d+ current_uA=-?\d+ '
+                        r'temp_dC=-?\d+ status=(.+)$', text, re.M)
+    return bool(re.search(r'^CONTEXT verified capacity=\d+ charging=1$', text, re.M) or
+                len(states) >= 2 and states[0] == states[-1] == 'Charging')
+
+
+def menu_status(frames, *, charging):
+    # Bracket each sample with its neighbours on which the whole bar
+    # is exposed. A fullscreen app can legitimately hide the clock.
+    targets = {label for group in MENU_FRAMES for label in group}
+    visible = [label for label in SHOTS if label in targets or label in LAUNCHER]
+    for before, label, after in zip(visible, visible[1:], visible[2:]):
+        if label not in targets:
+            continue
+        try:
+            status_bar(frames[label], frames[before], frames[after], battery=True, clock=True, charging=charging)
+        except ValueError as exc:
+            raise ValueError(f'{label} between {before} and {after} {exc}') from exc
+
+
+def swipe_style(swipe):
+    """Read the defaults and alpha ramp from this build's original PR1.3 extension."""
+    import compositor
+    require(swipe and sha(swipe) == compositor.ORIGINALS[compositor.SWIPE], 'wrong Swipe reference')
+    # MCompositeManager::config defaults for home-zoom and home-dim.
+    zoom, dim = struct.unpack_from('<dd', swipe, 0x10f28)
+    # MDropShadowEffect::genPrecomputedTexture expands these 22 alpha
+    # levels along one axis. Only the verifier needs to read the table.
+    return zoom, dim, swipe[0x209a0:0x209a0+22]
+
+
+def backdrop(moving, home, milli, style):
+    """Check the exposed Home independently of the app's translation."""
+    zoom, dim, alpha = style
+    width = abs(milli)/1000
+    progress = 1 - width/480
+    scale = 1 + (zoom - 1)*progress
+    light = 1 + (dim - 1)*progress
+    edge = round(width)
+    require(60 <= edge <= 336 and len(moving) == len(home) == 480*854*3, 'invalid exposed Home')
+
+    def inverse(pixel, centre):
+        v = (pixel - centre)/scale + centre
+        index = math.floor(v)
+        return index, v - index
+
+    columns = []
+    for distance in range(edge):
+        x = edge-1-distance if milli > 0 else 480-edge+distance
+        u, fx = inverse(x, 239.5)
+        shade = 1 - alpha[distance]/255 if distance < len(alpha) else 1
+        columns.append((x, u, fx, light*shade))
+    shaded = detail = 0
+    for y in range(36, 854):
+        v, fy = inverse(y, 426.5)
+        for distance, (x, u, fx, gain) in enumerate(columns):
+            dst = (y*480+x)*3
+            if not (0 <= u < 479 and 36 <= v < 853):
+                require(not any(moving[dst:dst+3]), 'stale pixels outside scaled Home')
+                continue
+            # The tapped calculator button can still show press feedback.
+            if 236 <= u < 354 and 194 <= v < 342:
+                continue
+            pos = (v*480+u)*3
+            for c in range(3):
+                k = pos+c
+                top = home[k]*(1-fx) + home[k+3]*fx
+                bottom = home[k+1440]*(1-fx) + home[k+1443]*fx
+                value = top*(1-fy) + bottom*fy
+                if value > 80:
+                    detail += 1
+                    shaded += distance < len(alpha)
+                require(abs(moving[dst+c] - value*gain) <= 3,
+                        'incorrect Home zoom, dimming or window shadow')
+    require(detail > 1000, 'insufficient exposed Home detail')
+    return dict(home_scale=round(scale, 4), home_light=round(light, 4), shadow_channels=shaded)
+
+
+class Capture:
+    """Keep the verified bytes in memory for private export. Never reopen unverified files."""
+
+    def __init__(self, swipe, button):
+        self.style = swipe_style(swipe)
+        self.button = button_rgba(button)
+        self.pngs = {}
+        self.paths = {}
+        self.drag = []
+        self.flips = {}
+
+
+def entrances(text, frames, capture):
+    results = {}
+    for name, target, direction in (('opening_calc', 'zero', 1), ('raising_calc', 'resumed_calc', -1),
+                                    ('opening_card', 'from_card', 1)):
+        before = text.split(' label='+name+' ', 1)[0].rsplit('UI_TEST image=', 2)
+        trace = re.findall(r'^WM sample=(\d+) x=(-?\d+) front=(\w+)$',
+                           before[-2] if len(before) == 3 else '', re.M)
+        require(len(trace) == 1 and trace[0][2] == ROLES[name], 'missing compositor sample '+name)
+        serial, dx = map(int, trace[0][:2])
+        require(dx * direction > 0, 'wrong side of entry '+name)
+        path = re.findall(rf'^WM path={name} swap=(\d+) us=(\d+) milli=(-?\d+)$', text, re.M)
+        points = [tuple(map(int, row)) for row in path]
+        results[name] = dict(dx=dx, **trajectory(points, direction, (serial, dx)))
+        capture.paths[name] = [((t-points[0][1]) & 0xffffffff, x, n == serial) for n, t, x in points]
+        milli = next(x for n, _, x in points if n == serial)
+        app_translation(frames[name], frames[target], milli)
+        if target != 'from_card':
+            home = frames['closed' if direction > 0 else 'calc_home']
+            results[name].update(backdrop(frames[name], home, milli, capture.style))
+    require(sum(data.get('shadow_channels', 0) for data in results.values()) >= 300,
+            'insufficient window shadow detail')
+    charging = charging_observed(text)
+    status_bar(frames['opening_calc'], frames['closed'], frames['calc_home'],
+               battery=True, clock=False, charging=charging)
+    status_bar(frames['raising_calc'], frames['calc_home'], frames['contacts'], battery=False, clock=True)
+    status_bar(frames['opening_card'], frames['done_editing'], frames['from_card'],
+               battery=True, clock=True, charging=charging)
+    return results
+
+
+def unlock_drag(text, capture=None):
+    """Compare the lock window's own transform to the 395 px, 900 ms input."""
+    points = []
+    for line in text.splitlines():
+        if line.startswith('WM drag='):
+            row = re.fullmatch(r'WM drag=(\d+) us=(\d+) milli=(-?\d+)', line)
+            require(row, 'malformed unlock trace')
+            points.append(tuple(map(int, row.groups())))
+    require(32 <= len(points) <= 64 and 0 < points[0][1] <= 250000 and
+            840000 <= points[-1][1] <= 910000 and points[-1][2] >= 350000,
+            'late or incomplete first lock drag')
+    require(all(x > 0 and abs(x - t*395/900) <= 24000 for _, t, x in points) and
+            all(b[0] == a[0]+1 and 0 < b[1]-a[1] <= 50000 and 0 <= b[2]-a[2] <= 24000
+                for a, b in zip(points, points[1:])), 'lock drag detached from input')
+    if capture is not None:
+        capture.drag = [(t, x) for _, t, x in points]
+    return dict(first_us=points[0][1], first_px=round(points[0][2]/1000, 1),
+                last_px=round(points[-1][2]/1000, 1), swaps=len(points))
+
+
+def pan_trace(text):
+    lines = re.findall(r'^WM pan (.*)$', text, re.M)
+    match = len(lines) == 1 and re.fullmatch(
+        r'frames=(\d+) positions=(\d+) left=(-?\d+) right=(-?\d+) jump=(\d+) splits=0 pages=(\d+)', lines[0])
+    require(match, 'missing pan evidence or split launcher rows')
+    count, positions, left, right, jump, pages = map(int, match.groups())
+    require(pages == count, 'missing or stale active page during pan')
+    require(60 <= positions <= count and positions <= right-left+1 and
+            -350 <= left <= -180 and 0 <= right <= 350 and 0 < jump <= 45,
+            'incomplete, discontinuous or stationary desktop pan')
+    return dict(frames=count, positions=positions, left=left, right=right, max_jump=jump, pages=pages)
+
+
+def check_session(session, text, capture):
+    locks = shell.check_desktop(text)
+    require('EGL status_refresh=1' in text.splitlines(), 'no live status pixmap refresh')
+    clients = ui.client_owners(text, CLIENTS)
+    images = ui.replay_images(text, shots=SHOTS, roles=ROLES, locked_shots=('lock', 'locked_again'),
+                              swipes=5, cancelled=0)
+    windows, frames, bodies = {}, {}, {}
+    for label, window, _, rgb in ui.verified_frames(session, images, originals=capture.pngs):
+        role = ROLES[label]
+        require(windows.setdefault(role, window) == window, 'replaced window '+label)
+        if label in MENUS:
+            shell.check_menu('menu', rgb, composited=True)
+        if label in ('zero', 'resumed_calc', 'clock'):
+            apps.check_render('clock' if label == 'clock' else 'zero', rgb, composited=True)
+        if label in ('contacts', 'from_card'):
+            shell.check_region('contacts', rgb, composited=True)
+        if label in ('home', 'lock', 'locked_again'):
+            shell.check_render(label, rgb, composited=True)
+        bodies[label] = ui.body_digest(label, rgb, text, LAUNCHER)
+        frames[label] = rgb
+    require(len(set(windows.values())) == 4 and all(bodies[k] == bodies['home'] for k in LAUNCHER),
+            'failed to restore the entire launcher')
+    menu_status(frames, charging=charging_observed(text))
+    offsets = menu_motion(frames)
+    pan = [pan_offset(frames['final_home'], frames['pan_left'], -1),
+           pan_offset(frames['final_home'], frames['pan_right'], 1)]
+    card_edit(capture.button, frames['switcher'], frames['editing_cards'], frames['editing_idle'],
+              frames['done_editing'], frames['back_to_cards'])
+    return dict(**locks, clients=clients, frames=len(images), pan_px=pan, menu_px=offsets,
+                entrances=entrances(text, frames, capture), pan_trace=pan_trace(text),
+                unlock_drag=unlock_drag(text, capture), continuous=continuous_entries(text, capture))
+
+
+def check_timing(timing, replay):
+    lock = timing['motion']['lock']
+    require(lock['frames'] >= 32 and lock['p95_ms'] <= 25 and lock['over_25ms'] * 20 <= lock['frames'] - 1,
+            'uneven first lock drag')
+    pan = timing['motion']['home']
+    require(timing['scanout']['synchronised'] and timing['checks'] >= replay['frames'] and
+            timing['scanout']['flips'] >= replay['continuous']['contacts']['last_flip'] and
+            pan['frames'] == replay['pan_trace']['frames'] and
+            pan['span_us'] >= 2800000 and pan['submissions_per_second'] >= 50 and
+            pan['p95_ms'] <= 25 and pan['over_25ms'] * 20 <= pan['frames'] - 1,
+            'insufficient display coverage or uneven desktop pan')
+    # A full FIFO can keep flipping at 60 Hz while the image lags behind.
+    # Measure from the start of the source read to flip completion, before
+    # the active-page probe. Exclude checks and PNG encoding from this span.
+    for name in ('home', 'lock'):
+        window = timing['motion'][name]
+        queue = timing['queue'][name]
+        require(queue['live'] == window['frames'] and 0 < queue['p95_ms'] <= 34 and
+                queue['block_us']*20 <= window['span_us'], 'display backlog during '+name)

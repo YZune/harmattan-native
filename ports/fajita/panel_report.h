@@ -155,14 +155,14 @@ static void monitor_panel(long start) {
 #endif
             if (
 #ifdef WITH_RETAIL_UI
-                !strncmp(buf, "LOCK ", 5) || !strncmp(buf, "STANDBY ", 8) ||
+                !strncmp(buf, "WM ", 3) || !strncmp(buf, "LOCK ", 5) || !strncmp(buf, "STANDBY ", 8) ||
 #endif
 #ifdef UI_CHECK
                 !strncmp(buf, "UI_TEST ", 8) || !strncmp(buf, "X_WINDOW ", 9) ||
                 !strncmp(buf, "FRONT ", 6) || !strncmp(buf, "X_ERROR ", 8) ||
                 !strncmp(buf, "MAIN_VOLUME ", 12) || !strncmp(buf, "CARDS ", 6) ||
 #endif
-#if defined(DESKTOP_CHECK) || defined(APPS_CHECK)
+#if defined(DESKTOP_CHECK) || defined(APPS_CHECK) || defined(MOTION_CHECK)
                 !strncmp(buf, "CLOSE request id=", 17) ||
                 !strncmp(buf, "DISMISS contacts id=", 20) ||
 #endif

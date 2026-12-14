@@ -45,6 +45,10 @@ static int recommit_display(int fd) {
         v.yres_virtual != v.yres || v.bits_per_pixel != 32 || v.xoffset || v.yoffset ||
         (v.vmode & FB_VMODE_YWRAP))
         return EINVAL;
+#ifdef WITH_RETAIL_UI
+    if (pages.fd >= 0)
+        return recommit_page();
+#endif
     if (ioctl(fd, FBIOPAN_DISPLAY, &v))
         return errno;
     return !v.xoffset && !v.yoffset && display_active() ? 0 : EIO;

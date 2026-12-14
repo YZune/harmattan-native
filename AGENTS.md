@@ -6,6 +6,7 @@
 - Keep media, firmware, SDKs, images, private USB identifiers, pairing profiles, captures and logs out of Git. Reuse verified inputs. Build and capture in fresh directories. Preserve existing inputs, builds and evidence.
 - Use Python 3.12+. For behavior changes, run relevant unit tests before the [source check](README.md#check-the-source-offline). For docs alone, the source check suffices. The checker reads the Git **index**. Stage only intended changes, review staged and unstaged diffs and run `git diff --cached --check`.
 - Check changed images with `verify.py`, supplying the original filesystem when available. Report host tests, native execution and hands-on tests separately. Panel reports alone cannot confirm visibility or human touch.
+- For graphics changes, use the [motion checks](ports/fajita/mcompositor.md#what-qualifies-as-a-pass) to examine intermediate frames as well as endpoints. Trace the reference to the original component that owns the transition. Explain differences before changing a pixel reference.
 
 ## Paired OnePlus 6T
 

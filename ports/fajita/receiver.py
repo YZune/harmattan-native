@@ -76,6 +76,25 @@ class RadioJournal:
         os.fsync(self.times.fileno())
 
 
+class CaptureError(ValueError):
+    """Safe diagnostics. Never include untrusted report text, paths or USB names."""
+
+    def __init__(self, fault, reader):
+        known = ('bad PNG length', 'short PNG chunk', 'wrong PNG chunk', 'bad CRC',
+                 'unexpected panel', 'bad PNG end', 'unexpected PNG trailer',
+                 'unexpected image header', 'repeated frame', 'invalid report',
+                 'non-monotonic report', 'wrong boot time', 'oversized diagnostic record',
+                 'unexpected performance stream', 'nested diagnostic record', 'PNG scanlines differ')
+        if isinstance(fault, OSError):
+            code = f'OS error {fault.errno}'
+        elif isinstance(fault, zlib.error):
+            code = 'PNG compression'
+        else:
+            code = str(fault) if str(fault) in known else 'incomplete stream'
+        super().__init__(f'{code}, frames={len(reader.files)} report={len(reader.report)} '
+                         f'buffered={len(reader.buf)}')
+
+
 class Capture:
     def __init__(self, run_id, out, panel=False, expected_utc=None, progress=None, journal=None,
                  performance_log=None, seconds=None, threads=False):
@@ -145,6 +164,7 @@ class Capture:
                 if b < 0:
                     return
                 rec = bytes(self.buf[a+len(self.begin):b])
+                require(self.begin not in rec and not self.png.search(rec), 'nested diagnostic record')
                 del self.buf[:b+len(self.end)]
                 require(rec.startswith(self.head) and len(rec) < 49152 and b'\0' not in rec,
                         'invalid report')
@@ -325,7 +345,12 @@ def listen(manifest, out, timeout=160, *, expected_utc=None, progress=None, wire
                 break
             if not data:
                 break
-            reader.add(data)
+            try:
+                reader.add(data)
+            except (ValueError, OSError, zlib.error) as error:
+                if manifest.get('mode') == 'ui-check':
+                    raise CaptureError(error, reader) from error
+                raise
     finally:
         files.close()
         if fd is not None:
@@ -340,7 +365,14 @@ def listen(manifest, out, timeout=160, *, expected_utc=None, progress=None, wire
     if wire is not None:
         require(sender.sent == len(wire) and b'\nPACK result=0\n' in reader.report,
                 'no verified RAM extension receipt')
-        ending = hardware_ending(reader.report, info=manifest['hardware'])
+        if manifest.get('mode') == 'ui-check' and (reader.begin in reader.buf or reader.png.search(reader.buf)):
+            raise CaptureError(ValueError('partial record'), reader)
+        try:
+            ending = hardware_ending(reader.report, info=manifest['hardware'])
+        except ValueError as error:
+            if manifest.get('mode') == 'ui-check':
+                raise CaptureError(error, reader) from error
+            raise
         if ending == 'completed' and reader.performance_log is not None:
             reader.samples.check_receipt(reader.report.decode('utf-8', 'replace'))
         print('Hardware session ended:', ending)

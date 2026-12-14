@@ -1,0 +1,333 @@
+/* X11 side of the compositor-only EGL adapter. Qt 4.7 uses one ES2 share
+ * group and one full-screen drawing surface. Do not advertise PowerVR pixmap
+ * extensions. The stock compositor will upload its named X pixmaps. */
+#define _GNU_SOURCE
+#define USE_X11
+#include <EGL/egl.h>
+#include <X11/Xutil.h>
+#include <X11/extensions/XShm.h>
+#include <dlfcn.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/ipc.h>
+#include <sys/shm.h>
+#include "gles_wire.h"
+
+extern int gles_init(void);
+extern const unsigned char *gles_swap(long *, unsigned *);
+#ifdef MOTION_CHECK
+#include "motion_tag.h"
+#endif
+static EGLint error = EGL_SUCCESS;
+static EGLSurface current, reading;
+static EGLContext context;
+static Display *display;
+static char config, group;
+
+struct surface {
+    Drawable id;
+    unsigned width, height, depth;
+    GC gc;
+    XImage *image;
+    XShmSegmentInfo shm;
+    int attached;
+};
+
+EGLDisplay eglGetDisplay(EGLNativeDisplayType d) {
+    if (!display)
+        display = d;
+    if (!display) {
+        Display *(*qt_display)(void) = dlsym(RTLD_DEFAULT, "_ZN8QX11Info7displayEv");
+        if (qt_display)
+            display = qt_display();
+    }
+    return display;
+}
+
+EGLBoolean eglInitialize(EGLDisplay d, EGLint *major, EGLint *minor) {
+    if (!d || !gles_init()) {
+        error = EGL_NOT_INITIALIZED;
+        return EGL_FALSE;
+    }
+    if (major)
+        *major = 1;
+    if (minor)
+        *minor = 4;
+    return EGL_TRUE;
+}
+
+EGLint eglGetError(void) {
+    EGLint result = error;
+    error = EGL_SUCCESS;
+    return result;
+}
+
+EGLBoolean eglTerminate(EGLDisplay d) { return d == display; }
+EGLBoolean eglBindAPI(EGLenum api) { return api == EGL_OPENGL_ES_API; }
+EGLenum eglQueryAPI(void) { return EGL_OPENGL_ES_API; }
+EGLBoolean eglWaitClient(void) { return EGL_TRUE; }
+EGLBoolean eglWaitGL(void) { return EGL_TRUE; }
+EGLBoolean eglWaitNative(EGLint engine) {
+    if (display)
+        XSync(display, False);
+    return engine == EGL_CORE_NATIVE_ENGINE;
+}
+
+const char *eglQueryString(EGLDisplay d, EGLint key) {
+    (void)d;
+    switch (key) {
+    case EGL_VERSION: return "1.4";
+    case EGL_VENDOR: return "Harmattan Native";
+    case EGL_CLIENT_APIS: return "OpenGL_ES";
+    case EGL_EXTENSIONS: return "";
+    default: error = EGL_BAD_PARAMETER; return NULL;
+    }
+}
+
+EGLBoolean eglGetConfigs(EGLDisplay d, EGLConfig *out, EGLint capacity, EGLint *count) {
+    if (!d || !count || capacity < 0)
+        return EGL_FALSE;
+    *count = !out || capacity > 0;
+    if (out && capacity)
+        out[0] = &config;
+    return EGL_TRUE;
+}
+
+EGLBoolean eglChooseConfig(EGLDisplay d, const EGLint *attrs, EGLConfig *out,
+                           EGLint capacity, EGLint *count) {
+    if (!eglGetConfigs(d, out, capacity, count))
+        return EGL_FALSE;
+    for (const EGLint *p = attrs; p && *p != EGL_NONE; p += 2) {
+        if (p[1] == EGL_DONT_CARE)
+            continue;
+        if ((p[0] == EGL_RENDERABLE_TYPE && !(p[1] & EGL_OPENGL_ES2_BIT)) ||
+            (p[0] == EGL_SAMPLES && p[1] > 0) || (p[0] == EGL_SAMPLE_BUFFERS && p[1] > 0))
+            *count = 0;
+    }
+    return EGL_TRUE;
+}
+
+EGLBoolean eglGetConfigAttrib(EGLDisplay d, EGLConfig cfg, EGLint key, EGLint *out) {
+    if (!d || cfg != &config || !out)
+        return EGL_FALSE;
+    switch (key) {
+    case EGL_CONFIG_ID: *out = 1; break;
+    case EGL_BUFFER_SIZE: *out = 32; break;
+    case EGL_RED_SIZE: case EGL_GREEN_SIZE: case EGL_BLUE_SIZE: case EGL_ALPHA_SIZE:
+    case EGL_STENCIL_SIZE: *out = 8; break;
+    case EGL_DEPTH_SIZE: *out = 24; break;
+    case EGL_RENDERABLE_TYPE: case EGL_CONFORMANT: *out = EGL_OPENGL_ES2_BIT; break;
+    case EGL_SURFACE_TYPE: *out = EGL_WINDOW_BIT | EGL_PBUFFER_BIT; break;
+    case EGL_COLOR_BUFFER_TYPE: *out = EGL_RGB_BUFFER; break;
+    case EGL_NATIVE_VISUAL_ID: *out = XVisualIDFromVisual(DefaultVisual(display, DefaultScreen(display))); break;
+    case EGL_NATIVE_VISUAL_TYPE: *out = TrueColor; break;
+    case EGL_CONFIG_CAVEAT: case EGL_TRANSPARENT_TYPE: *out = EGL_NONE; break;
+    case EGL_MAX_PBUFFER_WIDTH: *out = GL_WIDTH; break;
+    case EGL_MAX_PBUFFER_HEIGHT: *out = GL_HEIGHT; break;
+    case EGL_MAX_PBUFFER_PIXELS: *out = GL_WIDTH * GL_HEIGHT; break;
+    case EGL_MAX_SWAP_INTERVAL: *out = 1; break;
+    default: *out = 0; break;
+    }
+    return EGL_TRUE;
+}
+
+EGLContext eglCreateContext(EGLDisplay d, EGLConfig cfg, EGLContext share, const EGLint *attrs) {
+    (void)attrs;
+    if (!d || cfg != &config || (share && share != &group)) {
+        error = EGL_BAD_MATCH;
+        return EGL_NO_CONTEXT;
+    }
+    return &group;
+}
+
+EGLBoolean eglDestroyContext(EGLDisplay d, EGLContext ctx) {
+    return d == display && ctx == &group;
+}
+
+EGLSurface eglCreateWindowSurface(EGLDisplay d, EGLConfig cfg, EGLNativeWindowType window,
+                                  const EGLint *attrs) {
+    (void)attrs;
+    struct surface *s = calloc(1, sizeof *s);
+    Window root;
+    int x, y;
+    unsigned border;
+    if (!d || !s || cfg != &config || !window ||
+        !XGetGeometry(d, window, &root, &x, &y, &s->width, &s->height, &border, &s->depth) ||
+        s->width != GL_WIDTH || s->height != GL_HEIGHT || s->depth != 32) {
+        free(s);
+        error = EGL_BAD_NATIVE_WINDOW;
+        return EGL_NO_SURFACE;
+    }
+    s->id = window;
+    fprintf(stderr, "EGL surface=%ux%u depth=%u\n", s->width, s->height, s->depth);
+    return s;
+}
+
+EGLSurface eglCreatePbufferSurface(EGLDisplay d, EGLConfig cfg, const EGLint *attrs) {
+    if (!d || cfg != &config)
+        return EGL_NO_SURFACE;
+    struct surface *s = calloc(1, sizeof *s);
+    if (!s)
+        return EGL_NO_SURFACE;
+    for (const EGLint *p = attrs; p && *p != EGL_NONE; p += 2) {
+        if (p[0] == EGL_WIDTH)
+            s->width = p[1];
+        if (p[0] == EGL_HEIGHT)
+            s->height = p[1];
+    }
+    if (s->width > GL_WIDTH || s->height > GL_HEIGHT) {
+        free(s);
+        error = EGL_BAD_ALLOC;
+        return EGL_NO_SURFACE;
+    }
+    return s;
+}
+
+EGLSurface eglCreatePixmapSurface(EGLDisplay d, EGLConfig cfg, EGLNativePixmapType pixmap,
+                                  const EGLint *attrs) {
+    (void)d; (void)cfg; (void)pixmap; (void)attrs;
+    error = EGL_BAD_MATCH;
+    return EGL_NO_SURFACE;
+}
+
+EGLBoolean eglDestroySurface(EGLDisplay d, EGLSurface handle) {
+    struct surface *s = handle;
+    if (!s || d != display)
+        return EGL_FALSE;
+    if (s->image) {
+        if (s->shm.shmaddr) {
+            if (s->attached) {
+                XShmDetach(d, &s->shm);
+                XSync(d, False);
+            }
+            shmdt(s->shm.shmaddr);
+            s->image->data = NULL;
+        }
+        XDestroyImage(s->image);
+    }
+    if (s->gc)
+        XFreeGC(d, s->gc);
+    if (current == handle)
+        current = EGL_NO_SURFACE;
+    if (reading == handle)
+        reading = EGL_NO_SURFACE;
+    free(s);
+    return EGL_TRUE;
+}
+
+EGLBoolean eglQuerySurface(EGLDisplay d, EGLSurface handle, EGLint key, EGLint *value) {
+    struct surface *s = handle;
+    if (!s || d != display)
+        return EGL_FALSE;
+    switch (key) {
+    case EGL_WIDTH: *value = s->width; break;
+    case EGL_HEIGHT: *value = s->height; break;
+    case EGL_RENDER_BUFFER: *value = EGL_BACK_BUFFER; break;
+    case EGL_SWAP_BEHAVIOR: *value = EGL_BUFFER_PRESERVED; break;
+    case EGL_CONFIG_ID: *value = 1; break;
+    default: *value = 0; break;
+    }
+    return EGL_TRUE;
+}
+
+EGLBoolean eglMakeCurrent(EGLDisplay d, EGLSurface draw, EGLSurface read, EGLContext ctx) {
+    if (!d || (ctx && ctx != &group))
+        return EGL_FALSE;
+    current = draw;
+    reading = read;
+    context = ctx;
+    return EGL_TRUE;
+}
+
+EGLContext eglGetCurrentContext(void) { return context; }
+EGLDisplay eglGetCurrentDisplay(void) { return context ? display : EGL_NO_DISPLAY; }
+EGLSurface eglGetCurrentSurface(EGLint kind) { return kind == EGL_DRAW ? current : reading; }
+EGLBoolean eglSwapInterval(EGLDisplay d, EGLint n) { return d == display && n >= 0; }
+
+static int attach(struct surface *s) {
+    s->gc = XCreateGC(display, s->id, 0, NULL);
+    if (!s->gc)
+        return 0;
+    XShmSegmentInfo *shm = &s->shm;
+    s->image = XShmCreateImage(display, DefaultVisual(display, DefaultScreen(display)), s->depth,
+                               ZPixmap, NULL, shm, GL_WIDTH, GL_HEIGHT);
+    if (!s->image || s->image->bits_per_pixel != 32 ||
+        s->image->bytes_per_line != GL_WIDTH * 4 || s->image->byte_order != LSBFirst)
+        return 0;
+    shm->shmid = shmget(IPC_PRIVATE, GL_BYTES, IPC_CREAT | 0600);
+    if (shm->shmid < 0)
+        return 0;
+    char *data = shmat(shm->shmid, NULL, 0);
+    if (data != (char *)-1) {
+        /* Xvfb also fills this private segment with input pixmaps. */
+        shm->readOnly = False;
+        s->image->data = shm->shmaddr = data;
+        s->attached = XShmAttach(display, shm);
+        XSync(display, False);
+    }
+    shmctl(shm->shmid, IPC_RMID, NULL);
+    return s->attached;
+}
+
+/* Single-threaded GL. XSync finishes the last put before this buffer
+ * can receive another pixmap. The next swap replaces it in full. */
+__attribute__((visibility("hidden")))
+XImage *egl_upload_buffer(Display **d) {
+    struct surface *s = current;
+    *d = display;
+    return s && s->attached ? s->image : NULL;
+}
+
+EGLBoolean eglSwapBuffers(EGLDisplay d, EGLSurface handle) {
+    struct surface *s = handle;
+    if (!s || !s->id || d != display || (!s->attached && (s->gc || !attach(s)))) {
+        error = EGL_BAD_SURFACE;
+        return EGL_FALSE;
+    }
+    long dx;
+    unsigned stamp;
+    memcpy(s->image->data, gles_swap(&dx, &stamp), GL_BYTES);
+    int ok = XShmPutImage(display, s->id, s->gc, s->image, 0, 0, 0, 0, GL_WIDTH, GL_HEIGHT, False);
+    /* A redirected overlay update need not damage the X root. Send the
+     * display reader a wakeup on this connection, after the actual put. */
+    static Window listener;
+    static Atom atom;
+    static unsigned serial;
+    if (!atom)
+        atom = XInternAtom(display, "_FAJITA_SWAP", False);
+    if (!listener)
+        listener = XGetSelectionOwner(display, atom);
+    if (listener && ok) {
+        XEvent e = {0};
+        e.xclient.type = ClientMessage;
+        e.xclient.window = listener;
+        e.xclient.message_type = atom;
+        e.xclient.format = 32;
+        e.xclient.data.l[0] = ++serial;
+#ifdef MOTION_CHECK
+        e.xclient.data.l[1] = dx;
+        e.xclient.data.l[2] = stamp;
+        e.xclient.data.l[3] = motion_tag(s->image->data, s->image->bytes_per_line, TAG_X11);
+#endif
+        XSendEvent(display, listener, False, NoEventMask, &e);
+    }
+    XSync(display, False);
+    return ok;
+}
+
+EGLBoolean eglBindTexImage(EGLDisplay d, EGLSurface s, EGLint b) {
+    (void)d; (void)s; (void)b;
+    error = EGL_BAD_MATCH;
+    return EGL_FALSE;
+}
+
+EGLBoolean eglReleaseTexImage(EGLDisplay d, EGLSurface s, EGLint b) {
+    return eglBindTexImage(d, s, b);
+}
+
+__eglMustCastToProperFunctionPointerType eglGetProcAddress(const char *name) {
+    if (strncmp(name, "gl", 2) && strncmp(name, "egl", 3))
+        return NULL;
+    return (__eglMustCastToProperFunctionPointerType)dlsym(RTLD_DEFAULT, name);
+}

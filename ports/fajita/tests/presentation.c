@@ -1,6 +1,8 @@
 #include <assert.h>
 #define WITH_HARDWARE 1
 #include "../presentation.h"
+#include "../pan_watch.h"
+#include "../sound_probe.h"
 
 static unsigned char shadow[HEIGHT * WIDTH * 4], source[HEIGHT * (WIDTH * 4 + 16)];
 
@@ -36,7 +38,83 @@ static void compare_rows(int pitch) {
         assert(!memcmp(shadow + i * WIDTH * 4, source + i * pitch, WIDTH * 4));
 }
 
+static void alternating_pages(void) {
+    struct rows prior = {0, H};
+    struct rows all = page_rows(&prior, (struct rows){500, 530});
+    assert(!all.begin && all.end == H);
+    struct rows idle = page_rows(&prior, (struct rows){0, 0});
+    assert(!idle.begin && !idle.end && prior.begin == 500 && prior.end == 530);
+    struct rows pair = page_rows(&prior, (struct rows){30, 80});
+    assert(pair.begin == 30 && pair.end == 530);
+    pair = page_rows(&prior, (struct rows){77, 98});
+    assert(pair.begin == 30 && pair.end == 98);
+    pair = page_rows(&prior, (struct rows){0, H});
+    assert(pair.begin == 0 && pair.end == H);
+    pair = page_rows(&prior, (struct rows){H-1, H});
+    assert(pair.begin == 0 && pair.end == H);
+    pair = page_rows(&prior, (struct rows){H-2, H-1});
+    assert(pair.begin == H-2 && pair.end == H);
+    prior = (struct rows){0, 0};
+    pair = page_rows(&prior, (struct rows){320, 321});
+    assert(pair.begin == 320 && pair.end == 321);
+}
+
+static void rigid_pan(void) {
+    static struct pan_watch pan;
+    for (unsigned i = 0; i < SURFACE_BYTES; ++i)
+        pan.home[i] = (i*123u + i/7) % 251;
+    for (int dx = -350; dx <= 350; dx += 50) {
+        memset(shadow, 0, sizeof shadow);
+        for (int y = 36; y < HEIGHT; ++y) {
+            unsigned n = y*WIDTH;
+            memcpy(shadow + 4*(n + (dx > 0 ? dx : 0)),
+                   pan.home + 4*(n + (dx < 0 ? -dx : 0)), 4*(WIDTH-abs(dx)));
+        }
+        pan_observe(&pan, shadow);
+        assert(pan.last == dx);
+        shadow[4*((HEIGHT-1)*WIDTH + (dx > 0 ? dx : 0))] ^= 1;
+        pan_observe(&pan, shadow);
+    }
+    assert(pan.frames == 30 && pan.positions == 15 && pan.splits == 15);
+    assert(pan.left == -350 && pan.right == 350 && pan.jump == 350);
+}
+
+static void sound_slider(void) {
+    enum { pitch = 4352 };
+    static unsigned char image[pitch*H];
+    for (int x = 0; x <= 16; x += 16) {
+        struct sound_probe probe = {0};
+        memset(image, 0, sizeof image);
+        assert(!sound_target(&probe, 4000, image, pitch));
+        for (int row = 208; row < 232; ++row) {
+            for (int col = 0; col < 448; ++col) {
+                uint32_t color = col < 90 ? 0xffcc09ba : 0xff323232;
+                memcpy(image+pitch*panel_y(row)+4*panel_x(x+col), &color, 4);
+            }
+        }
+        assert(!sound_target(&probe, 4100, image, pitch));
+        assert(probe.inset == x);
+        assert(!sound_target(&probe, 4300, image, pitch));
+        /* Transient page, moved by one pixel, or a stale level. */
+        unsigned char *edge = image+pitch*panel_y(216)+4*panel_x(x+90);
+        *edge ^= 0x80;
+        assert(!sound_target(&probe, 4360, image, pitch) && !probe.stable);
+        *edge ^= 0x80;
+        assert(!sound_target(&probe, 4430, image, pitch));
+        assert(sound_target(&probe, 4700, image, pitch) == 1);
+        assert(sound_target(&probe, 6001, image, pitch) == -1);
+        assert(sound_target(&probe, 6001, NULL, pitch) == -1);
+        memset(&probe, 0, sizeof probe);
+        assert(!sound_target(&probe, 900, image, pitch));
+        assert(!sound_target(&probe, 1200, image, pitch));
+        assert(sound_target(&probe, 4000, image, pitch) == 1);
+    }
+}
+
 int main(void) {
+    sound_slider();
+    rigid_pan();
+    alternating_pages();
     for (int y = 0; y <= H; ++y)
         assert(row_groups((struct rows){y, y}).end == 0);
     compare_rows(WIDTH * 4);

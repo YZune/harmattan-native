@@ -4,6 +4,7 @@
 #include <stdio.h>
 #define WITH_HARDWARE 1
 #define WITH_RETAIL_UI 1
+#include "../canvas.h"
 #include "../presentation.h"
 #include "../compose.h"
 
@@ -17,30 +18,42 @@ static unsigned source[HEIGHT][WIDTH];
  * measured with the original ARM Qt painter in both switcher rows. */
 static void verify_card(int mode) {
     assert(filters[mode]);
-    memcpy(thumbnail.input.data, source, sizeof source);
+    static unsigned input[CANVAS_H][CANVAS_W];
+    memcpy(input, source, sizeof input);
+    memcpy(thumbnail.input.data, input, sizeof input);
     assert(enqueue_gpu(&thumbnail, filters[mode]) == VK_SUCCESS);
     assert(gpu_finish(&thumbnail) == VK_SUCCESS);
     const unsigned *pixels = thumbnail.output.data;
-    for (int y = 0; y < CARD_HEIGHT; ++y) {
+    for (int y = 0; y < CARD_ROWS; ++y) {
         int crop = card_crop(mode);
+#ifdef WITH_MCOMPOSITOR
+        int v = (int)((y+.5)*CANVAS_H*16/CARD_ROWS) - 8;
+        if ((y-4)%9 == 0 && (card_origin(mode) == 466 ? y <= 202 : y <= 157 && y != 94))
+            --v;
+#else
         int v = (int)((y+.5)*(HEIGHT-crop)*16/CARD_HEIGHT) + crop*16 - 8;
         if (mode == 0)
             v = (76043 + y*152086) / 4096 - 8;
         else if (mode == CARD_CROPPED)
             v -= y == 11 || y == 34;
-        for (int x = 0; x < CARD_WIDTH; ++x) {
+#endif
+        for (int x = 0; x < CARD_PITCH; ++x) {
+#ifdef WITH_MCOMPOSITOR
+            int u = (crop ? 2432133 + x*145675 : 76043 + x*152086) / 4096 - 8;
+#else
             int u = (72817 + x*145635) / 4096 - 8;
+#endif
             unsigned color = 0xff000000u;
             for (int shift = 0; shift < 24; shift += 8) {
                 unsigned sum = 0;
                 for (int j = 0; j < 2; ++j)
                     for (int i = 0; i < 2; ++i) {
                         int weight = (i ? u%16 : 16-u%16) * (j ? v%16 : 16-v%16);
-                        sum += ((source[v/16+j][u/16+i] >> shift) & 255) * weight;
+                        sum += ((input[v/16+j][u/16+i] >> shift) & 255) * weight;
                     }
                 color |= (sum/256) << shift;
             }
-            assert(pixels[y*CARD_WIDTH+x] == color);
+            assert(pixels[y*CARD_PITCH+x] == color);
         }
     }
 }

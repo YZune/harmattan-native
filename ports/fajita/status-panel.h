@@ -1,13 +1,15 @@
-/* Supplement the two PR1.3 controls in the portrait sysuid menu. This is
- * a Qt child of the menu itself, not a global overlay. GConf has the same
- * five steps as Display in DCP. The existing service applies the limits. */
+/* Supplement the two PR1.3 controls in the portrait sysuid menu.
+ * GConf uses the five Display steps. The service applies the limits. */
 #include <QApplication>
 #include <QElapsedTimer>
+#include <QGraphicsView>
+#include <QGraphicsProxyWidget>
 #include <QMouseEvent>
+#include <QPointer>
 #include <QPainter>
 #include <QWidget>
 #include "screen.h"
-#include "battery_gauge.h"
+#include "qm-gauge.h"
 #include "menu-player.h"
 
 class PanelLevels : public QWidget {
@@ -120,29 +122,52 @@ class PanelLevels : public QWidget {
     }
 
 public:
-    PanelLevels(QWidget *menu, GConfClient *settings) : QWidget(menu), client(settings),
+    explicit PanelLevels(GConfClient *settings) : client(settings),
         step(0), charge(-1), timer(0), charging(false), sliding(false), chinese(qgetenv("LANG").startsWith("zh")),
         deadline(0), player(this, chinese) {
         setFocusPolicy(Qt::NoFocus);
-        setGeometry(0, 202, 480, 186);
-        show();
-        raise();
+        resize(480, 186);
     }
     ~PanelLevels() { g_object_unref(client); }
 };
 
 class MenuWatcher : public QObject {
-    bool eventFilter(QObject *obj, QEvent *event) {
-        if (event->type() == QEvent::Show && obj->isWidgetType() &&
-            obj->inherits("StatusIndicatorMenuWindow") && !obj->property("panelLevels").toBool()) {
-            QWidget *menu = static_cast<QWidget *>(obj);
-            if (menu->width() == 480 && menu->height() == 854) {
-                GConfClient *settings = gconf_client_get_default();
-                if (settings) {
-                    menu->setProperty("panelLevels", true);
-                    new PanelLevels(menu, settings);
-                }
+    QPointer<PanelLevels> panel;
+
+    void attach(QGraphicsView *menu) {
+        // Redraw the black area exposed when the menu slides out, even
+        // when the software viewport retains the preceding frame.
+        menu->setViewportUpdateMode(QGraphicsView::FullViewportUpdate);
+        menu->setBackgroundBrush(Qt::black);
+        foreach (QGraphicsItem *item, menu->scene()->items()) {
+            QGraphicsObject *object = item->toGraphicsObject();
+            if (!object || !object->inherits("StatusIndicatorMenu"))
+                continue;
+            GConfClient *settings = gconf_client_get_default();
+            if (settings) {
+                // Follow the actual PR1.3 slide, including cancellation.
+                // The menu's origin is below the 36-pixel status area.
+                QGraphicsProxyWidget *proxy = new QGraphicsProxyWidget(item);
+                proxy->setZValue(10);
+                panel = new PanelLevels(settings);
+                proxy->setWidget(panel);
+                proxy->setPos(0, 202 - 36);
             }
+            return;
+        }
+    }
+
+    bool eventFilter(QObject *obj, QEvent *event) {
+        if ((event->type() == QEvent::Show || event->type() == QEvent::Hide) &&
+            obj->isWidgetType() && obj->inherits("StatusIndicatorMenuWindow")) {
+            QGraphicsView *menu = qobject_cast<QGraphicsView *>(obj);
+            bool show = event->type() == QEvent::Show;
+            if (!panel && show && menu && menu->scene() && (menu->size() == QSize(480, 854) || menu->size() == QSize(854, 480)))
+                attach(menu);
+            // Hiding a view does not hide an embedded widget. Stop the
+            // battery, countdown and media timers when sysuid unmaps.
+            if (panel)
+                panel->setVisible(show);
         }
         return false;
     }

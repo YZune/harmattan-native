@@ -1,0 +1,128 @@
+#include "upload.h"
+
+/* A second connection owns the redirect and the lock window. The display
+ * bridge must never restack, take focus, or synthesise its own swipe. */
+static void check_observer(void) {
+    check_upload();
+    XSelectInput(client, root, SubstructureRedirectMask);
+    XSync(client, False);
+    assert(!errors);
+    assert(swap_listener && XGetSelectionOwner(client, swap_message) == swap_listener);
+    XEvent notice = {0};
+    notice.xclient.type = ClientMessage;
+    notice.xclient.window = swap_listener;
+    notice.xclient.message_type = swap_message;
+    notice.xclient.format = 32;
+    assert(XSendEvent(client, swap_listener, False, NoEventMask, &notice));
+    XSync(client, False);
+    /* A swap can arrive while the next timer is still in the future.
+     * Coalescing or an expired budget must not consume it. */
+    assert(!poll_redraw(-1, 1, 0) && !poll_redraw(-1, 0, 1));
+    assert(poll_redraw(-1, 100, 1));
+    assert(need_frame(1301, 0) && !need_frame(1302, 0));
+    int contact[2];
+    char sample;
+    assert(!pipe(contact) && write(contact[1], "X", 1) == 1);
+    assert(!poll_redraw(contact[0], 100, 1));
+    assert(read(contact[0], &sample, 1) == 1 && sample == 'X');
+    close(contact[0]);
+    close(contact[1]);
+
+    Window home = make_window("meegotouchhome", CANVAS_W, CANVAS_H, 0x888888);
+    Window app = make_window("calc", CANVAS_W, CANVAS_H, 0x111111);
+    XSetInputFocus(client, app, RevertToParent, CurrentTime);
+    XSync(client, False);
+    inspect();
+    assert(front == CALC && focus == None && !sliding);
+    check_focus(app);
+    int channel[2], wake;
+    assert(!socketpair(AF_UNIX, SOCK_STREAM, 0, channel));
+    assert(dup2(channel[0], 0) == 0);
+    close(channel[0]);
+    struct contacts input;
+    assert(init_contacts(&input, 2, 0));
+    service_event(channel[1], SCREEN_READY);
+    assert(lock_tick(2800, 1, &wake) && guard.phase == OPENING);
+    expect_command(channel[1], SCREEN_OPEN);
+    Window layer = make_window("sysuid", CANVAS_W, CANVAS_H, 0x404040);
+    XStoreName(client, layer, "Screen Lock");
+    Window edge = XCreateWindow(client, root, 0, CANVAS_H-18, CANVAS_W, 18, 0, 0, InputOnly,
+                                CopyFromParent, 0, NULL);
+    XStoreName(client, edge, "MCompositor swipe");
+    XMapRaised(client, edge);
+    XSelectInput(client, edge, ButtonPressMask | ButtonReleaseMask | PointerMotionMask);
+    XSync(client, False);
+    inspect();
+    service_event(channel[1], SCREEN_ON);
+    assert(lock_tick(2810, 1, &wake) && lock_is_ready());
+    check_focus(app);
+    /* A margin must never turn into an ordinary app tap. */
+    lock_point(&input, 540, 0, 5);
+    lock_point(&input, 540, TOP+25, 5);
+    assert(t.state == IGNORED && !swipe_pressed);
+    lock_point(&input, 540, TOP+25, -1);
+    Window bottom = XCreateWindow(client, root, CANVAS_W-8, 0, 8, CANVAS_H, 0, 0,
+                                  InputOnly, CopyFromParent, 0, NULL);
+    XStoreName(client, bottom, "MCompositor swipe");
+    XMapRaised(client, bottom);
+    XSelectInput(client, bottom, ButtonPressMask | ButtonReleaseMask | PointerMotionMask);
+    XSync(client, False);
+    guard.standby = 1;
+    lock_point(&input, 540, H-1, 6);
+    assert(t.state == MARGIN && !swipe_pressed);
+    lock_point(&input, 540, TOP+VIEW-108, 6);
+    assert(t.state == FORWARD && swipe_pressed && swipe_origin == layer);
+    lock_point(&input, 540, TOP+VIEW-108, -1);
+    assert(!guard.tapped && !swipe_pressed && !sliding && !guard.easing);
+    XEvent button;
+    assert(XCheckTypedWindowEvent(client, bottom, ButtonPress, &button));
+    assert(button.xbutton.x_root == CANVAS_W-1 && button.xbutton.y_root == 479-ui_x(540));
+    assert(XCheckTypedWindowEvent(client, bottom, ButtonRelease, &button));
+    assert(button.xbutton.x_root == ui_y(TOP+VIEW-108) && button.xbutton.y_root == 479-ui_x(540));
+    guard.standby = 0;
+    lock_point(&input, 3, TOP+462, 1);
+    lock_point(&input, 900, TOP+462, 1);
+    lock_point(&input, 900, TOP+462, -1);
+    assert(swipe_origin == layer && !sliding && !guard.easing && !returning);
+    XUnmapWindow(client, layer);
+    XSync(client, False);
+    inspect();
+    assert(lock_tick(3030, 1, &wake) && locking() && !lock_is_ready());
+    service_event(channel[1], SCREEN_CALLBACK);
+    assert(lock_tick(3050, 1, &wake) && guard.phase == CLOSING);
+    expect_command(channel[1], SCREEN_CLOSE);
+    service_event(channel[1], SCREEN_OFF);
+    assert(lock_tick(3070, 1, &wake) && !locking() && !returning);
+    lock_point(&input, 3, TOP+462, 2);
+    lock_point(&input, 880, TOP+462, 2);
+    lock_point(&input, 880, TOP+462, -1);
+    assert(swipe_origin == app && !sliding && !returning && front == CALC);
+    XRaiseWindow(client, home);
+    XSync(client, False);
+    inspect();
+    assert(front == DESKTOP && returning == 1 && !errors);
+    check_focus(app);
+    /* An activation request sent after inspecting the children must stay
+     * queued for the next stacking check. The original manager raises it. */
+    FILE *request = fopen("raise.calc", "wx");
+    assert(request && !fclose(request));
+    inspect();
+    assert(front == DESKTOP && XPending(d));
+    XEvent activation;
+    assert(XCheckTypedEvent(client, ClientMessage, &activation) &&
+           activation.xclient.window == app && activation.xclient.message_type == active_atom);
+    XRaiseWindow(client, app);
+    XSync(client, False);
+    inspect();
+    assert(front == CALC && !errors);
+    /* Losing the lock window alone may never grant a successful unlock. */
+    guard.phase = LOCKED;
+    assert(lock_tick(4000, 1, &wake) && !lock_is_ready());
+    assert(!lock_tick(5501, 1, &wake) && locking());
+    close(channel[1]);
+    close(0);
+    stop_damage();
+    XCloseDisplay(client);
+    XCloseDisplay(d);
+    puts("PASS X11 observe-only display, overlay swap, original swipe input and lock ordering");
+}

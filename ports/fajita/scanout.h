@@ -11,7 +11,16 @@ struct frame_job {
     VkResult result;
     int mismatch, written;
     unsigned probe;
+#ifdef MOTION_CHECK
+    const char *trace;
+    unsigned tag;
+    int matched;
+#endif
 };
+
+#ifdef MOTION_CHECK
+static unsigned pan_pages;
+#endif
 
 static unsigned layered_frames, faded_frames, verified, probing;
 
@@ -48,6 +57,13 @@ static void *write_frames(void *unused) {
                 job->writing = frame_us();
                 job->written = !job->mismatch && write_rows(pixels, job->rows);
                 job->finished = frame_us();
+#ifdef MOTION_CHECK
+                /* Only the writer can flip. Inspect the active page before
+                 * it can become a back buffer again, even with two jobs queued. */
+                if (job->written && job->trace)
+                    job->matched = front_active() &&
+                        motion_tag(pages.data[pages.front], stride, TAG_PANEL) == job->tag;
+#endif
             }
             /* Never apply a later delta after a failed update. Quarantine
              * both slots until process exit on any error, including timeout. */
@@ -101,12 +117,27 @@ static void completed_write(struct frame_job job) {
     if (updates == 1 || (updates % 50 == 0 && updates <= 1000))
         printf("PRESENT updates=%d contacts=%d\n", updates, real_events);
     unverified = 1;
+#ifdef MOTION_CHECK
+    if (job.trace) {
+        if (!strcmp(job.trace, "home"))
+            pan_pages += job.matched;
+        else
+            printf("WM shown=%s flip=%d us=%u tag=%u ok=%d\n",
+                   job.trace, updates, (unsigned)time, job.tag, job.matched);
+    }
+#endif
 #ifdef UI_CHECK
     sample_motion(time, age);
 #endif
 }
 
 static int cpu_write(struct rows rows, int check, int level) {
+#ifdef WITH_RETAIL_UI
+    /* A lost queue can skip more than one delta. Refresh both pages
+     * from the full CPU shadow after a display GPU failure. */
+    if (gpu_off && pages.fd >= 0)
+        rows = pages.missed = (struct rows){0, H};
+#endif
     long start = frame_us();
     scale_reference();
     long writing = frame_us();
@@ -208,6 +239,16 @@ static int show(struct rows rows, int check, long source) {
                             .layers = !!view.pair, .faded = view.level >= 0 && view.opacity < 255,
                             .partial = slots[index].groups.begin > 0, .started = source,
                             .scaling = scaling, .submitted = frame_us()};
+#ifdef MOTION_CHECK
+    job.trace = motion.name && !strcmp(motion.name, "home") ? motion.name : stream_app;
+    if (job.trace) {
+        job.tag = motion_tag(previous, WIDTH*4, TAG_UPRIGHT);
+        /* A submitted frame may precede its X notification. Keep sampling
+         * through the first stable swap or the next replay operation. */
+        if (stream_app && !motion_path && job.tag == swap_tag)
+            stream_app = NULL;
+    }
+#endif
     pthread_mutex_lock(&output.mutex);
     output.jobs[index] = job;
     ++output.produced;

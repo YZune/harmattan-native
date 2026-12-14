@@ -1,13 +1,12 @@
 /* The PR1.3 QmBattery backend requires Nokia's battery management daemon.
  * Supply just the read methods used by the original battery applet in DCP.
  * Do not infer battery health, charger current or duration from percentage. */
-#include <qmsystem2/qmbattery.h>
 #include <QtSystemInfo/qsystemdeviceinfo.h>
 #include <unistd.h>
 #include <dlfcn.h>
 #include <stdlib.h>
 #include <string.h>
-#include "battery_gauge.h"
+#include "qm-gauge.h"
 
 __attribute__((constructor)) static void local_only() { unsetenv("LD_PRELOAD"); }
 
@@ -36,32 +35,6 @@ QString qtTrId(const char *id, int n) {
     return translate(id, n);
 }
 
-using MeeGo::QmBattery;
-
-int QmBattery::getRemainingCapacityPct() const {
-    int level;
-    bool charging;
-    return gauge(level, charging) ? level : -1;
-}
-
-QmBattery::BatteryState QmBattery::getBatteryState() const {
-    int level = getRemainingCapacityPct();
-    if (level < 0)
-        return StateError;
-    if (level == 100)
-        return StateFull;
-    if (level == 0)
-        return StateEmpty;
-    return level <= 15 ? StateLow : StateOK;
-}
-
-QmBattery::ChargingState QmBattery::getChargingState() const {
-    int level;
-    bool charging;
-    return gauge(level, charging) && charging ? StateCharging : StateNotCharging;
-}
-
-QmBattery::ChargerType QmBattery::getChargerType() const { return Unknown; }
 QmBattery::BatteryCondition QmBattery::getBatteryCondition() const { return ConditionUnknown; }
 int QmBattery::getRemainingChargingTime() const { return -1; }
 int QmBattery::getRemainingIdleTime(RemainingTimeMode) const { return -1; }

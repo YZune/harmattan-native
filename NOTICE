@@ -12,6 +12,9 @@ https://github.com/YZune/harmattan-qemu/tree/b9a2aa33c665e4fc5faecea94f6943a8e4a
 under GPL-2.0-or-later.
 - common/armel/start-armel-libc.S and common/armel/keyboard-notes-read.c
   are from scripts/harmattan-qemu/.
+- ports/fajita/compositor-compat.c and the framebuffer target guard in
+  ports/fajita/gles-client.c adapt the compositor-matrices-guest.c and
+  compositor-fbo-guest.c fixes in scripts/harmattan-qemu/.
 - ports/fajita/original_media.py adapts the verification and extraction
   routines in scripts/prepare-guest.py. The historical Nokia chunk and
   sparse format description by ali1234 is credited there.

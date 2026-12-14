@@ -11,6 +11,7 @@ import tempfile
 
 import image
 import hardware
+import compositor
 import retail_ui
 import resident
 import desktop
@@ -37,8 +38,10 @@ def session_bus(sound, retail=False, *, extended=False):
     return data
 
 
-def context_provider(wifi):
+def context_provider(wifi, compositor=False):
     data = (SRC/'power.context').read_bytes()
+    if compositor:
+        data = data.replace(b'</provider>', b'  <key name="Screen.TopEdge"/>\n</provider>')
     if wifi:
         extra = (b'  <key name="Internet.NetworkType"/>\n'
                  b'  <key name="Internet.NetworkState"/>\n'
@@ -155,10 +158,15 @@ def create(args):
     require(not performance or retail_mode, '--performance requires the paired offline --retail-ui desktop')
     desktop_check = getattr(args, 'desktop_check', False)
     apps_check = getattr(args, 'apps_check', False)
+    motion_check = getattr(args, 'motion_check', False)
     power_check = getattr(args, 'power_check', False)
     resident_mode = getattr(args, 'resident', False)
     boot_a = getattr(args, 'standalone_a', None)
-    ui_check = getattr(args, 'ui_check', False) or desktop_check or apps_check or power_check
+    ui_check = getattr(args, 'ui_check', False) or desktop_check or apps_check or power_check or motion_check
+    gles = getattr(args, 'mcompositor', None)
+    require(not motion_check or gles, 'the motion replay needs the original compositor')
+    require(not gles or (retail_mode and args.panel_usb and not resident_mode and not performance),
+            'the stock compositor needs a paired offline retail UI build')
     require(not resident_mode or (retail_mode and not performance and not embedded
             and args.standalone_b is None and not args.diagnostic_usb
             and ((boot_a is not None and not args.panel_usb and not args.rehearse_rom)
@@ -219,6 +227,8 @@ def create(args):
     device = args.diagnostic_usb or args.panel_usb
     require(rid != device, 'report and device IDs must be separate')
     flags = ['-DRUN_ID="'+rid+'"']
+    if gles:
+        flags.append('-DWITH_MCOMPOSITOR=1')
     if retail_mode:
         flags.append('-DWITH_RETAIL_UI=1')
     if resident_mode:
@@ -237,6 +247,8 @@ def create(args):
         flags.append('-DDESKTOP_CHECK=1')
     if apps_check:
         flags.append('-DAPPS_CHECK=1')
+    if motion_check:
+        flags.append('-DMOTION_CHECK=1')
     if review is not None:
         flags.append(f'-DREVIEW_UTC="{previous}"')
     if modem_check in hardware.HOST_CHECKS:
@@ -390,7 +402,7 @@ def create(args):
             retail.chinese()
         if args.power_context:
             retail.power_context()
-            tree.file('usr/share/contextkit/providers/fajita.context', context_provider(args.wifi))
+            tree.file('usr/share/contextkit/providers/fajita.context', context_provider(args.wifi, bool(gles)))
         if args.hardware:
             retail.include('/usr/share/sounds/ring-tones/Chat alert.wav', 'etc/chime.wav')
             retail.include('/usr/lib/libpulse-simple.so.0', 'lib/libpulse-simple.so.0', True)
@@ -402,12 +414,15 @@ def create(args):
         if retail_mode:
             retail_ui.select(retail, args.chinese)
             desktop.select(retail, args.chinese)
+        if gles:
+            compositor.select(retail)
+            compositor.install(tree, gles, scratch)
         if args.wifi or args.usb_network:
             retail.include('/lib/libnss_dns.so.2', 'lib/libnss_dns.so.2', True)
         retail.install(tree, late=retail_ui.DESKTOP_FILES if retail_mode else ())
         if retail_mode:
             tree.file(retail_ui.MAIN, retail_ui.launcher(tree.resolve(retail_ui.ORIGINAL_ENTRY)))
-            desktop.install(tree, retail.origins)
+            desktop.install(tree, retail.origins, native=bool(gles))
             if resident_mode:
                 resident.install(tree, args.chinese)
         build_tools(tree, scratch, flags, bool(args.diagnostic_usb), args.power_context, args.touch_context)
@@ -419,7 +434,8 @@ def create(args):
                 extra = hardware.pack(tree, out, wireless, args.session_seconds,
                                       rom_source=rom_source, seed=seed, usb_network=args.usb_network,
                                       modem_check=modem_check, scan_only=scan_only, driver_only=driver_only,
-                                      connection_only=connection_only, retail=retail_mode, resident=resident_mode)
+                                      connection_only=connection_only, retail=retail_mode, resident=resident_mode,
+                                      mcompositor=bool(gles))
             if args.acoustic_check:
                 extra['acoustic_check'] = True
             if args.storage_survey:
@@ -459,6 +475,7 @@ def create(args):
         report['frame_slots'] = 2
         report['gpu_layers'] = True
         if retail_mode:
+            report['page_flip'] = True
             report['card_cache'] = True
             report['card_filter'] = True
             report['card_worker'] = True
@@ -472,6 +489,8 @@ def create(args):
         report['desktop_check'] = True
     if apps_check:
         report['apps_check'] = True
+    if motion_check:
+        report['motion_check'] = True
     if power_check:
         report['power_check'] = True
     if performance:
@@ -496,6 +515,8 @@ def main():
     parser.add_argument('--out', type=Path, required=True, help='new private directory')
     parser.add_argument('--parallel-xz', action='store_true',
                         help='use the host xz command for a faster, slightly larger XZ image')
+    parser.add_argument('--mcompositor', type=Path, metavar='PREFIX',
+                        help='run the original PR1.3 window manager with the verified Freedreno ES2 build')
     parser.add_argument('--hardware', type=Path, metavar='CACHE',
                         help='build a digest-pinned RAM extension with Adreno and speaker support')
     parser.add_argument('--retail-ui', action='store_true',
@@ -509,6 +530,8 @@ def main():
                         help='separate paired synthetic Settings and lock check with private screenshots')
     replay.add_argument('--desktop-check', action='store_true',
                         help='paired offline desktop replay with fixed touches and private screenshots')
+    replay.add_argument('--motion-check', action='store_true',
+                        help='paired offline launch, menu, pan and task editing replay with private screenshots')
     replay.add_argument('--power-check', action='store_true',
                         help='exercise all menu confirmations in a non-executing paired rehearsal')
     parser.add_argument('--resident', action='store_true',

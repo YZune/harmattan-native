@@ -205,6 +205,8 @@ class PairedPhone:
                     except (OSError, ValueError, subprocess.SubprocessError) as error:
                         self.panel_error = error
                         detail = str(error) if isinstance(error, hardware.ModemCheckError) else 'Panel report interrupted'
+                        if isinstance(error, receiver.CaptureError):
+                            detail += ', '+str(error)
                         if copying or service:
                             cause = str(error) if isinstance(error, ValueError) else f'OS error {getattr(error, "errno", None)}'
                             detail = 'Paired transfer stopped, '+cause

@@ -13,7 +13,9 @@ MAIN = 'usr/share/applications/duicontrolpanel.desktop'
 ORIGINAL_ENTRY = 'etc/duicontrolpanel.desktop'
 EXTENSION = 'usr/share/meegotouch/applicationextensions/sysuid-screenlock.desktop'
 PLUGIN = 'usr/lib/duicontrolpanel/applets/'
+CLOSE_ICON = 'usr/share/themes/blanco/meegotouch/icons/icon-m-framework-close-thumbnail.png'
 PINS = {
+    CLOSE_ICON: '2969b00432b89497fdd7e2736de08883a2a3267ee955e12f530b8f5303b6581e',
     ORIGINAL_ENTRY: 'c412db68b90f6d53e41ecf2ae61c7c79f5d48ad103a7fbbf9245a618fb95805d',
     'usr/share/backgrounds/Blue lights.jpg': '6b37d344c0e9da96bf8a6b7d56b65a4ddcf1787cb9e4073d11b11eb086ad7908',
     DCP: '1db02048ea83075ebaf3802a8a7a10ced307a88b7bff03d08224feb33adb6dfc',
@@ -133,15 +135,24 @@ def mode(meta):
             ('partition' if meta.get('mode') == 'standalone' else 'usb')))
             and ('power_check' not in meta or installed) and
             (not installed or not test or meta.get('power_check') is True), 'wrong resident mode')
-    replays = {'desktop_check', 'apps_check', 'power_check'} & meta.keys()
+    replays = {'desktop_check', 'apps_check', 'power_check', 'motion_check'} & meta.keys()
     require(not replays or (len(replays) == 1 and extended and test and meta[next(iter(replays))] is True),
             'unexpected desktop or application replay')
-    require('workload' not in meta or (meta['workload'] is True and replays and meta.get('performance')),
+    require('workload' not in meta or (meta['workload'] is True and
+            replays & {'desktop_check', 'apps_check'} and meta.get('performance')),
             'workload markers need a monitored desktop or application replay')
+    require('motion_check' not in meta or info.get('mcompositor') is True,
+            'motion replay without original compositor')
     if 'retail_ui' not in info:
-        require(not test, 'UI check without retail services')
+        require(not test and 'mcompositor' not in info, 'UI check without retail services')
         return False
     fields = {'bytes', 'seconds', 'sha256', 'wifi', 'retail_ui'}
+    if 'mcompositor' in info:
+        require(info['mcompositor'] is True and extended and not installed and 'performance' not in meta
+                and all(meta.get(key) is True for key in ('page_flip', 'gpu_layers', 'card_cache',
+                                                          'card_filter', 'card_worker')),
+                'wrong original compositor mode')
+        fields.add('mcompositor')
     if extended:
         fields.add('desktop')
     if installed:
@@ -173,6 +184,14 @@ def verify(tree, meta):
                 for marker in (f'---PERF v{version} '.encode(), f'PERFORMANCE v={version} samples='.encode())) and
             (b'schedstat' in init) == ('threads' in meta), 'performance monitor mismatch')
     bridge = tree.resolve('bin/xbridge')
+    flipping = 'page_flip' in meta
+    require((not flipping or (enabled and meta.get('gpu_layers') and meta['page_flip'] is True)) and
+            all((marker in bridge) == flipping for marker in
+                (b'KMS flips=', b'KMS unavailable=')),
+            'unexpected presentation path')
+    require(all((marker in bridge) == meta.get('motion_check', False)
+                for marker in (b'opening_card', b'pan_left', b'WM drag=')) and
+            (not meta.get('motion_check') or flipping), 'unexpected motion capture code')
     cache = 'card_cache' in meta
     paint = 'usr/lib/libfajita-paint.so'
     require((not cache or (enabled and meta['card_cache'] is True)) and
@@ -210,9 +229,12 @@ def verify(tree, meta):
     require(set(PINS) | set(LATE) | {EXTENSION} <= meta['sources'].keys(),
             'missing original Settings or screen lock records')
     for name, digest in PINS.items():
-        require(sha(tree.resolve(name)) == digest, 'changed original UI program '+name)
+        require(sha(tree.resolve(name)) == digest, 'changed original UI input '+name)
     service = tree.resolve('bin/screen-service')
     replay = meta['mode'] == 'ui-check'
+    sound_probe = replay and meta['hardware'].get('mcompositor', False) and not any(
+        meta.get(mode) for mode in ('motion_check', 'desktop_check', 'apps_check'))
+    require((b'WM sound_slider=' in bridge) == sound_probe, 'unexpected Sound replay timing')
     require((b'UI_CHECK isolated=1' in init) == replay and
             (b'UI_TEST image=' in bridge) == replay and
             (b'/run/ui-key' in init) == (b'/run/ui-key' in bridge) == replay and
@@ -231,7 +253,7 @@ def verify(tree, meta):
 
 
 def check_desktop_services(text):
-    """Use existing post-run reports for interactive sessions and all three replays."""
+    """Use post-run service reports for interactive sessions and all UI replays."""
     jobs = re.findall(r'^EXIT (gallery-index|events)=(.*)$', text, re.M)
     require(jobs == [('gallery-index', '0'), ('events', '0')],
             'missing or failed media index or local Events')
@@ -283,7 +305,7 @@ def client_owners(text, roles):
     owners = {}
     for role, (program, module) in roles.items():
         lines = re.findall(rf'^PROCESS {role} (.*)$', text, re.M)
-        gui = int(role not in ('ScreenService', 'Store'))
+        gui = int(role not in ('ScreenService', 'Store', 'Freedreno'))
         parsed = re.fullmatch(rf'/{re.escape(program)} pid=([1-9]\d*) QtGui={gui} '
                               rf'{re.escape(module)}=1 emulation=0', lines[0]) if len(lines) == 1 else None
         require(parsed and int(parsed[1]) > 1 and re.findall(rf'^OWNER {role} (.*)$', text, re.M) ==
@@ -312,7 +334,7 @@ def card_counts(meta, text):
                 'unexpected card metrics')
         return server or None
     client_owners(text, {'HomePaint': ('usr/bin/meegotouchhome', 'libfajita-paint.so')})
-    expected = meta.get('desktop_check') or meta.get('apps_check')
+    expected = meta.get('desktop_check') or meta.get('apps_check') or meta.get('motion_check')
     if not lines and not expected:
         return dict(cached=0, filtered=0, invalidated=0, **server)
     worker = meta.get('card_worker')
@@ -346,6 +368,22 @@ def card_counts(meta, text):
             (builds or (not expected and not hits and server.get('native'))) and
             (not expected or hits > 0), 'inconsistent Home card counters')
     return dict(cached=hits, filtered=builds, invalidated=changes, **server)
+
+
+def require_graphics(meta, result):
+    """Require both the display and preview paths exercised by this replay."""
+    timing = result['hardware']['presentation']
+    if meta.get('page_flip'):
+        require(timing['scanout']['synchronised'], 'missing synchronised scanout')
+    if meta.get('card_filter') and meta['mode'] == 'ui-check':
+        report = result['retail_ui']
+        cards = report['cards']
+        native = meta['hardware'].get('mcompositor')
+        require(report.get('compositor') if native else timing['composition']['frames'],
+                'missing window composition')
+        require(not cards.get('mismatch'), 'card reference mismatch')
+        if meta.get('desktop_check') or meta.get('apps_check') or meta.get('motion_check'):
+            require(cards.get('gpu'), 'missing GPU card rendering')
 
 
 def check_clients(text):
@@ -398,6 +436,40 @@ BANDS = {
     'preview': (0, 114, '0cbbededff845c68f8532a5aa0a3dfddf14e721729c97911c067de01e5d3de58'),
     'chosen': (240, 780, '5b0144e414f057adc0350e96eea973487215978fb5153e524adb8e6e62d871a2'),
     'over_dcp': (240, 780, '837dfa7ad56d7becbac1ced25c288ddcbf71eaad8b77c83e697bf08700e18615'),
+}
+
+
+# The 270-degree PR1.3 raster path independently positions text and
+# controls. Home, lock and chosen wallpaper still share their references.
+NATIVE_TITLES = {
+    'settings': 'd03f89742e6c071371a8aa7c97943173d4d53eb26c2523f66f5d37475c06bcfa',
+    'phone': '457fcae7342c82381e0fa571d0810db6cd265432d183d983ddfb46597a2068ce',
+    'display': '18ef3737281176cb03001ea6ae2207132f1b556b1ff8eb04a1f41fd8a453aa4e',
+    'battery': '2e0220c3fda2fff3d787402d32d8f0f1fe7af197c0265ab47e5b45dec8144c2c',
+    'language': '8a6618cc0b84462d4e105c4be593c76d66bb70b0ec6f292e08c3ae72a5dddeb4',
+    'clock': 'd0fbb1b1d62ef037268e754c0fa36f276443312a57deb1c876ea870b0642ebc7',
+    'region': 'f51fb7d93dd35260c7aa45ef0d79fc1d4905f484c3d464f3cfdab5a1d895451e',
+    'input': '906c88c975a356695e513ab9beb38e68e036d0fa788cff33c160e6e4eb6e381b',
+    'apps': '3d35e5e8d6e26b24ac99668876647c7a28a923152a8410f8619419c62b5b01df',
+    'calendar': 'f381cda8d592bc7a7909ff2d47a300f54d4c74c3382ad38fde453cd657428676',
+    'notification': '6423529b89b713ed4f4ab7aa79f33a37b92fb96b6ca8e5563e63372ffa4816ff',
+    'tones': 'e9cbc879c4fc1f57e9241d9c3e42b7f5acab240efa5b52a4c8a9dc7adc626fab',
+    'about': '59077d2fc611f22665056393068324ba6cd988b82645d7c0baa68089dcb44624',
+    'wallpaper': '421b19644fb092848435ea62fdcd44b11ae37cc03a95aa2d90e1f2fb28d8eb97',
+}
+NATIVE_BANDS = {
+    'display': 'c4500fdc2b3b5307622ac4ae6d13f44af174dbfc5bcf724746f52b325d1c8087',
+    'timeout': 'a4d35c9996f49ccbe702ed45708a5c8c5ae0bebf57628cd4a8087eda58a6d302',
+    'short_timeout': '7ec44756fbc28be92ce99ef67bd1bd102549922a5cb738d19b961000d22459a5',
+    'battery': 'd212c53ee85817443f2d69ace00c9ce88aae5f5a0267526d4ae0b7489bf76dd2',
+    'clock': '7c6617eae8c2632139e0a940954a83856bf143a0c67ceee557d5faa9c5e63335',
+    'hour_menu': 'd97cc9b2f1dbc631ea6db4fa17feec548d7c916521a112cab20332f46f6428ef',
+    'twelve': '2616ba80240254748618e92fc5ea029dd01d04e3550263eec937a9825f2f4b32',
+    'notification': 'e2f46d51bbdf78a60401bfc81a012a63f8a3071344d5169b2d8e43e96ac06023',
+    'privacy': '94ec0e0ff9bf454df0fd6ee6d1b5ff917bf54273ea18e2e8141886d75d2c02ee',
+    'events': '7ebbd3f2a5465176aa3b5676c8142072ef2f577d57ca158c15e2d4b85f559907',
+    'about': '3e562874861a1c172db44c1dbcf880c77b18ea5538942c5a9228a0b2d767c472',
+    'preview': 'bdbb7219f9bf0955909710cca758835b86069cce30ee3f394f00602420f3b3b5',
 }
 
 
@@ -472,7 +544,7 @@ def body_digest(label, rgb, text, launcher_shots):
     return sha(rgb[36*1440:])
 
 
-def check_render(label, rgb, *, extended=False):
+def check_render(label, rgb, *, extended=False, composited=False):
     require(len(rgb) == 480*854*3, 'wrong portrait size')
     if label == 'home' and extended:
         rgb = without_calendar(rgb)
@@ -480,15 +552,20 @@ def check_render(label, rgb, *, extended=False):
         # The transient scroll indicator occupies columns 471 to 474.
         heading = b''.join(rgb[y*1440:y*1440+468*3] for y in range(36, 96))
         expected = desktop.HOME_HEADING if label == 'home' and extended else TITLES[label]
+        if composited:
+            expected = NATIVE_TITLES.get(label, expected)
         require(sha(heading) == expected, 'wrong PR1.3 page '+label)
     if label == 'tones' and extended:
         # PR1.3 can place this 448-pixel widget flush left or inset 16 px.
         # Compare the entire profile and step-two slider in either position.
-        expected = 'b85d391125253cfca890c5481150b149380a6ba0d22840226c710ff9b7f3e713'
+        expected = ('ab335fd14e7baab3f1982d89b84b14fa294bde4f002636ef775520f4c5f7e0f6' if composited else
+                    'b85d391125253cfca890c5481150b149380a6ba0d22840226c710ff9b7f3e713')
         require(any(sha(b''.join(rgb[y*1440+3*x:y*1440+3*(x+448)] for y in range(96, 234))) == expected
                     for x in (0, 16)), 'wrong Sound profile or volume slider')
     if label in BANDS:
         first, end, digest = BANDS[label]
+        if composited:
+            digest = NATIVE_BANDS.get(label, digest)
         band = rgb[first*1440:end*1440]
         if label == 'about':
             # The same transient scroll indicator as in the heading can
@@ -529,12 +606,13 @@ def replay_images(text, *, shots=None, roles=ROLES, locked_shots=LOCK_SHOTS, swi
     front = None
     locked = standby = changing = isolated = finished = False
     images = []
+    canvas = '854x480' if 'WM observer=1 composite=0.4' in text.splitlines() else '480x854'
     for line in text.splitlines():
         if line.startswith('UI_CHECK '):
             require(not isolated and line == 'UI_CHECK isolated=1', 'wrong UI check marker')
             isolated = True
         elif line.startswith('X_WINDOW '):
-            window = re.fullmatch(r'X_WINDOW ([1-9a-f][0-9a-f]*) (\S+) xy=0,0 wh=480x854 .*', line)
+            window = re.fullmatch(rf'X_WINDOW ([1-9a-f][0-9a-f]*) (\S+) xy=0,0 wh={canvas} .*', line)
             if window:
                 surfaces[window[1]] = window[2]
         elif line.startswith('FRONT '):
@@ -573,7 +651,7 @@ def replay_images(text, *, shots=None, roles=ROLES, locked_shots=LOCK_SHOTS, swi
     return images
 
 
-def verified_frames(session, images):
+def verified_frames(session, images, *, originals=None):
     from verify import reverse_rgb, fnv32
 
     checksums = json.loads((session/'frames.json').read_bytes())
@@ -584,15 +662,25 @@ def verified_frames(session, images):
         require(sha(data) == checksums[str(index)], 'wrong PNG '+label)
         rgb = reverse_rgb(data)
         require(fnv32(rgb) == digest, 'readback mismatch '+label)
+        if originals is not None:
+            originals[label] = data
         yield label, window, lock, rgb
 
 
-def check_sound_steps(text):
+def check_sound_steps(text, *, composited=False):
     # Correlate the Settings image with the board service, independently
     # of what the original applet paints in its own cached state.
     rows = re.findall(r'^MAIN_VOLUME (.*)$|^UI_TEST image=\d+ label=(tones) .*$', text, re.M)
     require([step or label for step, label in rows] == ['read=1', 'set=2', 'tones', 'set=1'],
             'unconfirmed Sound volume changes')
+    if composited:
+        target = re.findall(r'^WM (sound_slider=.*)$', text, re.M)
+        event = len(target) == 1 and re.fullmatch(
+            r'sound_slider=(0|16) stable_ms=(\d+) tap_ms=(\d+)', target[0])
+        require(event and 0 < int(event[2]) <= int(event[3])-250 and 4000 <= int(event[3]) <= 6000 and
+                text.index('MAIN_VOLUME read=1') < text.index('WM '+target[0]) <
+                text.index('MAIN_VOLUME set=2'), 'missing or moving Sound slider')
+        return int(event[3])
 
 
 def check_session(session, text, *, extended=False):
@@ -604,12 +692,12 @@ def check_session(session, text, *, extended=False):
             ['1 cause=idle', '0 cause=double'], 'wrong standby controls')
     clients = check_clients(text)
     images = replay_images(text)
-    if extended:
-        check_sound_steps(text)
+    composited = 'WM observer=1' in text
+    tapped = check_sound_steps(text, composited=composited) if extended else None
     frames = {}
     launcher = ('home', 'unlocked', 'editor_home', 'final_home', 'last_home') if extended else ()
     for label, window, lock, rgb in verified_frames(session, images):
-        check_render(label, rgb, extended=extended)
+        check_render(label, rgb, extended=extended, composited=composited)
         frames[label] = dict(window=window, lock=lock, body=body_digest(label, rgb, text, launcher),
                              tiles=sha(rgb[112*1440:268*1440]),
                              background=sha(rgb[240*1440:780*1440]))
@@ -637,4 +725,5 @@ def check_session(session, text, *, extended=False):
             frames['last_lock']['background'] !=
             frames['lock']['background'], 'wallpaper change not reflected in both locks')
     return dict(**locks, clients=clients, frames=len(frames), brightness=2, timeout=15,
-                clock_format=12, wallpaper_changed=True, standby_clock=True, double_tap=True)
+                clock_format=12, wallpaper_changed=True, standby_clock=True, double_tap=True,
+                **({'sound_tap_ms': tapped} if tapped else {}))

@@ -88,6 +88,12 @@ def compile_scaler(name='scale'):
 
 
 def check_build(folder, *, check_shader=False):
+    meta, _ = _checked_image(folder, check_shader=check_shader)
+    return meta
+
+
+def _checked_image(folder, *, check_shader):
+    """Keep the pinned Swipe and button inputs for motion verification only."""
     from build import power_flags, verify_mode
     meta = json.loads((folder/'manifest.json').read_bytes())
     data = (folder/'boot.img').read_bytes()
@@ -224,6 +230,8 @@ def check_build(folder, *, check_shader=False):
     import commission
     commission.verify_tool(tree, meta)
     retail_ui.verify(tree, meta)
+    import compositor
+    compositor.verify(tree, meta)
     resident.verify(tree, meta)
     if extra:
         from build import context_provider, session_bus
@@ -231,7 +239,8 @@ def check_build(folder, *, check_shader=False):
         require(tree.resolve('etc/bus.conf') == session_bus(True, ui, extended=extra.get('desktop')) and
                 tree.resolve('usr/share/contextkit/providers/fajita.context') ==
                 context_provider(extra['wifi'] and not (hardware.scan_mode(extra) or hardware.driver_mode(extra)
-                                                        or hardware.connection_mode(extra))),
+                                                        or hardware.connection_mode(extra)),
+                                 bool(extra.get('mcompositor'))),
                 'different session service policy')
         require(tree.resolve('usr/share/applications/fajita-settings.desktop') ==
                 hardware.launcher(meta.get('chinese'), retail=ui, desktop=extra.get('desktop')) and
@@ -271,8 +280,11 @@ def check_build(folder, *, check_shader=False):
                 b'REFRESH phase=')), 'display recovery mismatch')
     require((b'HOME flick dir=' in bridge) == bool(meta.get('shell_views')), 'view replay mismatch')
     if meta.get('composite'):
-        require(b'XCompositeRedirectSubwindows' in bridge and b'_NET_CLIENT_LIST_STACKING' in bridge,
-                'missing switcher support')
+        native = bool(extra and extra.get('mcompositor'))
+        owner = tree.resolve(compositor.LIBRARY) if native else bridge
+        require(b'XCompositeRedirectSubwindows' in owner and b'_NET_CLIENT_LIST_STACKING' in owner and
+                (b'WM observer=1' in bridge) == native and
+                (b'XCompositeRedirectSubwindows' in bridge) != native, 'wrong window manager')
         require('xl/lib/libXcomposite.so.1' in tree.rows, 'missing XComposite library')
     if meta.get('service_mapper') or 'usr/bin/mservicemapper' in tree.rows:
         require(sha(tree.resolve('usr/bin/mservicemapper')) ==
@@ -314,7 +326,10 @@ def check_build(folder, *, check_shader=False):
     for name, info in meta['sources'].items():
         require(sha(late[name] if name in late else tree.resolve(name)) == info['sha256'],
                 'source mismatch '+name)
-    return meta
+    references = ()
+    if meta.get('motion_check'):
+        references = tree.resolve(compositor.SWIPE), tree.resolve(retail_ui.CLOSE_ICON)
+    return meta, references
 
 
 def compare_retail(meta, rootfs):
@@ -890,9 +905,9 @@ def check_expired_timeline(session, text):
     return len(times)
 
 
-def check_panel(meta, session, *, samples=None, threads=None):
+def check_panel(meta, session, *, samples=None, threads=None, motion=None):
     """Validate the driver's sequence. Visibility still needs a person looking at the panel."""
-    return _panel(meta, session, expired_scan=False, samples=samples, threads=threads)
+    return _panel(meta, session, expired_scan=False, samples=samples, threads=threads, motion=motion)
 
 
 def check_expired_scan(meta, session):
@@ -904,7 +919,7 @@ def check_expired_scan(meta, session):
             'invalid expired scan report')
 
 
-def _panel(meta, session, *, expired_scan, samples=None, threads=None):
+def _panel(meta, session, *, expired_scan, samples=None, threads=None, motion=None):
     ams = meta.get('ams641rw', False)
     require(meta['mode'] in ('panel', 'ui-check') and type(ams) is bool and
             meta.get('display_cycle') is (not ams) and (not ams or meta.get('panel_state') is True)
@@ -990,6 +1005,10 @@ def _panel(meta, session, *, expired_scan, samples=None, threads=None):
             if meta.get('power_check'):
                 import power_replay
                 result['retail_ui'] = power_replay.check_session(session, text)
+            elif meta.get('motion_check'):
+                import motion_replay
+                require(motion is not None, 'missing verified Swipe reference')
+                result['retail_ui'] = motion_replay.check_session(session, text, motion)
             elif meta.get('apps_check'):
                 import apps_replay
                 result['retail_ui'] = apps_replay.check_session(session, text)
@@ -1001,6 +1020,9 @@ def _panel(meta, session, *, expired_scan, samples=None, threads=None):
         else:
             require('UI_TEST ' not in text and 'UI_CHECK ' not in text, 'unexpected UI replay')
             result['retail_ui'] = retail_ui.check_locks(text)
+    if (meta.get('hardware') or {}).get('mcompositor'):
+        import compositor
+        result['retail_ui']['compositor'] = compositor.check_runtime(text, meta['mode'] == 'ui-check')
     cards = retail_ui.card_counts(meta, text)
     if cards is not None:
         result['retail_ui']['cards'] = cards
@@ -1043,6 +1065,10 @@ def _panel(meta, session, *, expired_scan, samples=None, threads=None):
                 timing['queue'] = frame_time.queue_observations(text, timing, hw['turnip_frames'])
                 if meta.get('gpu_layers'):
                     timing['composition'] = frame_time.composition(text, hw)
+                if meta.get('page_flip'):
+                    timing['scanout'] = frame_time.page_flips(text, updates, timing['checks'])
+                    if meta.get('motion_check'):
+                        motion_replay.check_timing(timing, result['retail_ui'])
                 tests = re.findall(r'^GPU offscreen=(.*)$', text, re.M)
                 offscreen = meta.get('card_filter') and meta['mode'] == 'ui-check' and not hw['cpu_fallback']
                 require(tests == (['2 translate=1 blend=1 compare=exact'] if offscreen else []),
@@ -1292,6 +1318,8 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument('build', type=Path)
     ap.add_argument('--capture', type=Path)
+    ap.add_argument('--motion-out', type=Path, metavar='NEW_DIR',
+                    help='write a private offline comparison of verified motion frames and swap positions')
     ap.add_argument('--performance-out', type=Path, metavar='NEW_DIR',
                     help='write offline HTML, CSV and JSON after paired hardware verification')
     ap.add_argument('--check-shader', action='store_true',
@@ -1304,7 +1332,7 @@ def main():
                     help='require a manual connection and IPv4 lease on the configured transport')
     ap.add_argument('--rootfs', type=Path, help='compare every selected original by path with the pinned ext4')
     args = ap.parse_args()
-    meta = check_build(args.build, check_shader=args.check_shader)
+    meta, references = _checked_image(args.build, check_shader=args.check_shader)
     import hardware
     if hardware.driver_mode(meta.get('hardware') or {}):
         if args.require_connection or args.require_radio_idle:
@@ -1336,11 +1364,17 @@ def main():
         ap.error('--require-hardware needs a captured hardware build')
     if args.capture and meta['mode'] == 'standalone':
         ap.error('standalone images have no USB capture')
+    if args.motion_out and not (meta.get('motion_check') and args.capture and args.require_hardware):
+        ap.error('--motion-out needs a motion replay, --capture and --require-hardware')
     if args.performance_out and not (meta.get('performance') and args.capture and args.require_hardware):
         ap.error('--performance-out needs a monitored build, --capture and --require-hardware')
     if args.capture and meta['mode'] in ('panel', 'ui-check'):
         rows, threads = [], []
-        result = check_panel(meta, args.capture, samples=rows, threads=threads)
+        motion = None
+        if meta.get('motion_check'):
+            import motion_replay
+            motion = motion_replay.Capture(*references)
+        result = check_panel(meta, args.capture, samples=rows, threads=threads, motion=motion)
         if meta.get('hardware') or 'crash_review_utc' in meta:
             result['paired_return'] = check_paired_return(meta, args.build, args.capture)
         print(json.dumps(result, indent=2))
@@ -1348,12 +1382,11 @@ def main():
             require(not result['kernel_errors'], 'display errors in kernel report')
             hardware.require_active(result['hardware'], connected=args.require_connection,
                                     radio_idle=args.require_radio_idle)
-            if meta.get('card_filter') and meta['mode'] == 'ui-check':
-                cards = result['retail_ui']['cards']
-                timing = result['hardware']['presentation']
-                require(timing['composition']['frames'] and not cards.get('mismatch') and
-                        (not (meta.get('desktop_check') or meta.get('apps_check')) or cards.get('gpu')),
-                        'missing GPU window or card rendering, or card reference mismatch')
+            if meta.get('page_flip') or meta.get('card_filter'):
+                retail_ui.require_graphics(meta, result)
+            if args.motion_out:
+                import motion_report
+                motion_report.export(args.motion_out, motion, result)
             if args.performance_out:
                 performance.export(args.performance_out, rows, result['performance'], meta, threads=threads)
             if 'retail_ui' in result:

@@ -29,6 +29,12 @@ static const char *name_of[] = {"none", "home", "calc", "notes", "clock", "organ
                                 "fajita-power",
 #endif
 };
+#ifdef WITH_MCOMPOSITOR
+enum { native_wm = 1 };
+#else
+enum { native_wm = 0 };
+#endif
+#include "canvas.h"
 static Display *d;
 static Window root, win[ROLE_COUNT], focus, sliding;
 static Window keyboard;
@@ -36,6 +42,22 @@ static Atom active_atom, clients_atom, stack_atom, close_atom, protocols_atom, d
     state_atom;
 static enum role front;
 static int errors, returning, restored, shifted, dismissals;
+#ifdef WITH_MCOMPOSITOR
+static Window swipe_origin;
+static long swipe_released;
+static int swipe_pressed;
+static int swipe_input(Window child) {
+    if (!child)
+        return 0;
+    XWindowAttributes attrs;
+    char *name = NULL;
+    int match = XGetWindowAttributes(d, child, &attrs) && attrs.class == InputOnly &&
+                XFetchName(d, child, &name) && name && !strcmp(name, "MCompositor swipe");
+    if (name)
+        XFree(name);
+    return match;
+}
+#endif
 #ifdef WITH_HARDWARE
 static void drag_window(Window w, int x, int y);
 #else
@@ -75,6 +97,16 @@ static int stacking_init(void) {
         return 0;
     shape_event += ShapeNotify;
 #endif
+    if (native_wm) {
+        /* mcompositor takes SubstructureRedirect, Composite and all EWMH
+         * state. Observe maps for input isolation and fixed replay labels. */
+        active_atom = XInternAtom(d, "_NET_ACTIVE_WINDOW", False);
+        state_atom = XInternAtom(d, "WM_STATE", False);
+        XSelectInput(d, root, SubstructureNotifyMask | StructureNotifyMask);
+        XSync(d, False);
+        printf("WM observer=1 composite=%d.%d\n", major, minor);
+        return !errors;
+    }
     /* Keep genuine pixmaps available while Home covers a running application.
      * The X server still composites children into the root on its own. */
     XCompositeRedirectSubwindows(d, root, CompositeRedirectAutomatic);
@@ -173,7 +205,7 @@ static enum role classify(XClassHint h) {
 }
 
 static void activate(Window w) {
-    if (w && w != focus) {
+    if (!native_wm && w && w != focus) {
         XSetInputFocus(d, w, RevertToParent, CurrentTime);
         XChangeProperty(d, root, active_atom, XA_WINDOW, 32, PropModeReplace, (unsigned char *)&w,
                         1);
@@ -225,6 +257,10 @@ static int can_edit(enum role which) {
 
 static void inspect(void) {
     Window r, parent, *child = NULL, old[ROLE_COUNT];
+    /* In observer mode keep notices that arrive after the tree snapshot.
+     * Raising an existing app can otherwise consume its own stack change
+     * and leave the observer on Home until the 160 ms periodic scan. */
+    int notices = native_wm ? XPending(d) : 0;
     unsigned count = 0;
     if (!XQueryTree(d, root, &r, &parent, &child, &count))
         return;
@@ -248,7 +284,7 @@ static void inspect(void) {
          * until its WM_STATE reflects the unmap. In particular Maliit uses
          * the same XID for successive editing sessions. A swipe lowers a
          * mapped window and must not withdraw it. */
-        if (a.map_state == IsUnmapped &&
+        if (!native_wm && a.map_state == IsUnmapped &&
             (child[i] == prior_keyboard || contains(old, ROLE_COUNT, child[i]))) {
             unsigned long state[] = {WithdrawnState, None};
             XChangeProperty(d, child[i], state_atom, state_atom, 32, PropModeReplace,
@@ -261,11 +297,11 @@ static void inspect(void) {
         XGetClassHint(d, child[i], &h);
         enum role which = classify(h);
 #ifdef WITH_RETAIL_UI
-        if (locking() && a.width == WIDTH && a.height == HEIGHT && system_surface(&h, child[i]))
+        if (locking() && a.width == CANVAS_W && a.height == CANVAS_H && system_surface(&h, child[i]))
             lock_at = i;
 #endif
-        if (h.res_name && !strcasecmp(h.res_name, "meego-im-uiserver") && a.width == WIDTH &&
-            a.height == HEIGHT) {
+        if (h.res_name && !strcasecmp(h.res_name, "meego-im-uiserver") && a.width == CANVAS_W &&
+            a.height == CANVAS_H) {
             keyboard = child[i];
             keyboard_at = i;
         }
@@ -292,7 +328,7 @@ static void inspect(void) {
             XFree(h.res_name);
         if (h.res_class)
             XFree(h.res_class);
-        if (which && a.width == WIDTH && a.height == HEIGHT) {
+        if (which && a.width == CANVAS_W && a.height == CANVAS_H) {
             top = which;
             front_at = i;
 #ifdef WITH_RETAIL_UI
@@ -300,7 +336,7 @@ static void inspect(void) {
                 /* A systemwide MSheet is another full-size DCP window.
                  * Keep its page underneath it on a return from Home. */
                 dcp_parent = win[which];
-                if (dcp_parent && panel_at < desk_at) {
+                if (!native_wm && dcp_parent && panel_at < desk_at) {
                     XWindowChanges below = {.sibling = child[i], .stack_mode = Below};
                     XConfigureWindow(d, dcp_parent, CWSibling | CWStackMode, &below);
                 }
@@ -312,16 +348,24 @@ static void inspect(void) {
             win[which] = child[i];
         }
     }
-    if (desk_at >= 0 && guard_at > desk_at) {
+    if (!native_wm && desk_at >= 0 && guard_at > desk_at) {
         XLowerWindow(d, child[guard_at]);
         printf("LAYER auxiliary %lx below portrait Home\n", child[guard_at]);
     }
 #ifdef WITH_RETAIL_UI
-    inspect_bar(bar_at >= 0 ? child[bar_at] : None, top);
-    if (!bar.owner && desk_at >= 0 && bar_at > desk_at)
+    if (!native_wm)
+        inspect_bar(bar_at >= 0 ? child[bar_at] : None, top);
+    if (!native_wm && !bar.owner && desk_at >= 0 && bar_at > desk_at)
         XLowerWindow(d, bar.window);
 #endif
-    if (keyboard && !sliding && !locking()) {
+#if defined(WITH_HARDWARE) && defined(WITH_MCOMPOSITOR)
+    if (keyboard && keyboard != prior_keyboard) {
+        XShapeSelectInput(d, keyboard, ShapeNotifyMask);
+        keyboard_shape(keyboard);
+        XFlush(d);
+    }
+#endif
+    if (!native_wm && keyboard && !sliding && !locking()) {
         if (keyboard != prior_keyboard) {
             unsigned long state[] = {NormalState, None};
             XChangeProperty(d, keyboard, state_atom, state_atom, 32, PropModeReplace,
@@ -350,11 +394,39 @@ static void inspect(void) {
         } else if (top == DESKTOP && keyboard_at > desk_at)
             XLowerWindow(d, keyboard);
     }
-    publish_clients(child, count);
+    if (!native_wm)
+        publish_clients(child, count);
 #ifdef WITH_RETAIL_UI
     Window was_locked = guard.window;
     guard.window = lock_at >= 0 ? child[lock_at] : None;
-    if (guard.window) {
+#ifdef WITH_MCOMPOSITOR
+    if (guard.phase == LOCKED && was_locked && was_locked == swipe_origin && !guard.switching) {
+        Atom actual;
+        int format;
+        unsigned long length, after;
+        unsigned char *state = NULL;
+        if (XGetWindowProperty(d, was_locked, state_atom, 0, 2, False, state_atom,
+                               &actual, &format, &length, &after, &state) == Success &&
+            actual == state_atom && format == 32 && length == 2 && !after &&
+            *(unsigned long *)state == IconicState) {
+            printf("WM lock=iconic\n");
+            guard.callback = 1;
+            swipe_origin = None;
+        }
+        if (state)
+            XFree(state);
+    }
+    /* A returned lock surface after button-up is observable independently
+     * of the plugin's distance and velocity thresholds. */
+    if (swipe_released && !swipe_pressed && swipe_origin && !guard.callback &&
+        lock_is_ready() && swipe_origin == guard.window && msec() - swipe_released >= 400) {
+        ++restored;
+        swipe_origin = None;
+        swipe_released = 0;
+        printf("WM lock=restored\n");
+    }
+#endif
+    if (guard.window && !native_wm) {
         if (!was_locked && guard.phase == OPENING)
             XMoveWindow(d, guard.window, 0, 0);
         if (lock_at < front_at || lock_at < keyboard_at)
@@ -368,8 +440,17 @@ static void inspect(void) {
         sliding = 0;
     if (!sliding && (top != front || old[top] != win[top])) {
         printf("FRONT %s id=%lx\n", name_of[top], win[top]);
+#ifdef WITH_MCOMPOSITOR
+        if (swipe_origin && swipe_origin == old[front] && front >= CALC && top == DESKTOP) {
+#ifdef UI_CHECK
+            printf("WM leave=%s id=%lx mapped=%d\n", name_of[front], swipe_origin, !!win[front]);
+#endif
+            ++returning;
+        }
+        swipe_origin = None;
+#endif
         front = top;
-        if (!locking())
+        if (!native_wm && !locking())
             activate(win[front]);
     }
     /* The desktop may issue another invoker request for a running app.
@@ -379,15 +460,49 @@ static void inspect(void) {
             char file[120];
             snprintf(file, sizeof file, IPC_DIR "/raise.%s", name_of[k]);
             if (win[k] && !unlink(file)) {
-                XRaiseWindow(d, win[k]);
-                activate(win[k]);
+                if (native_wm) {
+                    XEvent request = {0};
+                    request.xclient.type = ClientMessage;
+                    request.xclient.window = win[k];
+                    request.xclient.message_type = active_atom;
+                    request.xclient.format = 32;
+                    request.xclient.data.l[0] = 2;
+                    XSendEvent(d, root, False, SubstructureRedirectMask | SubstructureNotifyMask, &request);
+                } else {
+                    XRaiseWindow(d, win[k]);
+                    activate(win[k]);
+                }
                 XSync(d, False);
                 printf("RAISE %s id=%lx\n", name_of[k], win[k]);
             }
         }
-    while (XPending(d)) {
+#if defined(WITH_MCOMPOSITOR) && defined(DESKTOP_CHECK)
+    static Window book;
+    if (win[CONTACTS_APP])
+        book = win[CONTACTS_APP];
+#endif
+    while (native_wm ? notices-- > 0 : XPending(d)) {
         XEvent e;
         XNextEvent(d, &e);
+        if (native_wm) {
+#if defined(WITH_HARDWARE) && defined(WITH_MCOMPOSITOR)
+            if (keyboard && e.type == shape_event) {
+                const XShapeEvent *shape = (const XShapeEvent *)&e;
+                if (shape->window == keyboard && shape->kind == ShapeInput) {
+                    keyboard_shape(keyboard);
+                    XFlush(d);
+                }
+            }
+#endif
+#if defined(WITH_MCOMPOSITOR) && defined(DESKTOP_CHECK)
+            if (book && e.type == DestroyNotify && !e.xdestroywindow.send_event &&
+                e.xdestroywindow.event == root && e.xdestroywindow.window == book) {
+                printf("WM destroyed=%lx\n", book);
+                book = None;
+            }
+#endif
+            continue;
+        }
 #ifdef WITH_HARDWARE
         if (e.type == shape_event) {
             const XShapeEvent *shape = (const XShapeEvent *)&e;
@@ -421,7 +536,7 @@ static void inspect(void) {
             fullscreen_request(&e.xclient);
 #endif
     }
-    if (!sliding && !locking() && front == DESKTOP && focus == win[DESKTOP]) {
+    if (!native_wm && !sliding && !locking() && front == DESKTOP && focus == win[DESKTOP]) {
         /* Some legacy clients use XSetInputFocus without an EWMH request.
          * Never promote an unknown window, keyboard or pop-up. */
         Window requested = 0;
@@ -526,15 +641,18 @@ static struct action route_contacts(struct contacts *input, struct touch *t, int
                 break;
             }
     }
+    if (native_wm)
+        return sync_contacts(input, t, enabled && (!locking() || lock_is_ready()),
+                             locking() || can_leave() ? WM_EDGES : PASSTHROUGH);
     if (locking())
-        return sync_contacts(input, t, enabled && lock_is_ready(), 1);
+        return sync_contacts(input, t, enabled && lock_is_ready(), LOCAL_EDGES);
     if (bar.owner || bar.pressed) {
         struct action a = sync_contacts(input, t, enabled, 0);
         bar_contact(a, t, !enabled || input->ignore);
         return (struct action){NONE, 0, 0};
     }
 #endif
-    int leave = can_leave();
+    int leave = !native_wm && can_leave();
     if (leave && keyboard && t->state == IDLE && enabled && !input->ignore) {
         for (int i = 0; i < input->count; ++i) {
             struct point p = input->slot[i];
@@ -552,7 +670,15 @@ static struct action route_contacts(struct contacts *input, struct touch *t, int
     return sync_contacts(input, t, enabled, leave);
 }
 
+#ifdef WITH_MCOMPOSITOR
+#include "swipe_input.h"
+#endif
+
 static void handle(struct action a, struct touch *t) {
+#ifdef WITH_MCOMPOSITOR
+    forward_contact(a, t);
+    return;
+#endif
 #ifdef WITH_RETAIL_UI
     if (locking()) {
         if (!lock_is_ready())
