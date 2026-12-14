@@ -67,8 +67,8 @@ static void start_policy(void) {
     context_pid = launch("/tmp/pcfd.log", (char *[]){"/usr/sbin/pcfd", NULL});
 }
 
-#ifdef UI_CHECK
 static void sysuid_check(void) {
+    process_report(system_ui, "ScreenLock", "libsysuid-screenlock-nokia.so");
     process_report(system_ui, "VolumeBar", "libsysuid-volume-nokia.so");
     process_report(key_pid, "KeyService", "libQtNetwork.so.4");
     process_report(policy_pid, "Policy", "libohm_resource.so");
@@ -82,5 +82,5 @@ static void sysuid_check(void) {
     process_report(system_ui, "MenuTransfer", "libtransfereventextension.so");
     process_report(system_ui, "MenuMedia", "libstatusindicatormenu-volume-nokia.so");
 #endif
+    process_report(screen_service, "ScreenService", "libgconf-2.so");
 }
-#endif

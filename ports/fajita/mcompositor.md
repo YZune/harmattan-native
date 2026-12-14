@@ -62,6 +62,8 @@ Use separate builds and profiles for `--desktop-check`, `--apps-check` and `--ui
 
 ## What qualifies as a pass
 
+Every paired desktop report, including a timed resident rehearsal or a monitored session, must identify the processes and libraries used at runtime. [Verification](compositor.py) matches the reported window manager PID to the PR1.3 compositor, Nokia Swipe and the GLES client. The separate renderer must load Freedreno. It also checks the original theme and launch services, sysuid lock and volume extensions, key and policy services, MCE and DSME. These checks use fixed module names and process owners. They require no screenshots or user actions. A normal startup alone cannot establish gesture or animation fidelity.
+
 Run `python3.12 -B ports/fajita/tests/run_windows.py --sanitizers --handoff-stress` to race a reader against 1,024 transitions on a private Xvfb display. The test repeats with MIT-SHM when available. It cancels every third transition before painting. It counts exposed desktop reads, including those caught only after the read (`late`). Counts vary with scheduling. Any exposed desktop accepted as a frame fails the test. The ordinary X11 test also forces a redirect after the damage poll without relying on timing.
 
 For graphics changes, run the [offline tests](../../README.md#check-the-source-offline), the X11 tests and the relevant device replays. The [motion replay](motion_check.h) uses 40 full readbacks, intermediate positions and a continuous Home pan. [Verification](motion_replay.py) checks the following.
@@ -94,6 +96,8 @@ Nokia Swipe raises and shades Clock. The [app replay](apps_replay.py) checks the
 On the paired 6T the Calculator splash crossed 11 positions before settling. The original compositor produced 17 intermediate fade frames for Calculator and 16 for Clock. Home crossed 106 positions in 184 displayed frames. Both timed drags had a P95 interval of 18 ms.
 
 ### Original system UI
+
+On 14 December 2026, two 150-second runs on the paired 6T checked all 18 process and module records outside scripted replays. The first rehearsed the resident payload in RAM. The second ran the interactive desktop with thread monitoring. Each entered lock and standby, completed 25 flips and four readbacks without CPU fallback, collected no screenshots and returned with unchanged A/B state. The standalone candidate matched all 7,722 session entries in the rehearsal. It was checked offline only.
 
 With the original sysuid extensions, the paired replay on 14 December 2026 verified 40 images, 44 full readbacks and 1,024 flips. The five dismissals moved 10, 72, 290, 293 and 74 px. Home returned intact each time. All 19 swaps matched active pages for both Clock and Contacts. Calculator and Clock showed 15 and 16 verified fade intermediates. The six edge gestures covered 236 pages, 56 of them checked in the first 200 ms.
 

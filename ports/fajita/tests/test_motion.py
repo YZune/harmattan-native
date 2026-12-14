@@ -691,6 +691,15 @@ class Motion(unittest.TestCase):
         runtime = compositor.check_runtime(report, True)
         self.assertEqual(runtime['renderer'], 'FD630')
         self.assertEqual(runtime['pixmap_depths'], [24, 32])
+        panel = report.replace('EGL transfer=24\n', '').replace('EGL window_damage=1\n', '')
+        self.assertEqual(compositor.check_runtime(panel, False)['pixmap_depths'], [32])
+        for invalid in (panel.split('PROCESS ')[0], panel.replace('libnokiaswipeextension.so=1', 'missing=0'),
+                        panel.replace('Swipe /'+compositor.PROGRAM+' pid=30', 'Swipe /'+compositor.PROGRAM+' pid=31')
+                        .replace('OWNER Swipe pid=30', 'OWNER Swipe pid=31'),
+                        panel.replace('renderer=29', 'renderer=28'), panel+'WM start=bad\n',
+                        panel.replace('WM start=30 renderer=29\n', ''), panel.replace('uid=1000', 'uid=0')):
+            with self.assertRaises(ValueError):
+                compositor.check_runtime(invalid, False)
         for key in ('swipe_core=1', 'libnokiaswipeextension.so', 'errors=0', 'renderer=29',
                     'WM observer=1', 'live_pixmap=1', 'window_damage=1', 'shared_swap=1',
                     'texture_image=1', 'pid=30 uid=1000',

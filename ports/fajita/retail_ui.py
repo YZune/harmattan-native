@@ -266,7 +266,11 @@ def check_desktop_services(text, *, fixtures):
 
 
 def check_mode_services(text):
-    client_owners(text, device_mode.CLIENTS)
+    client_owners(text, device_mode.CLIENTS | SYSTEM_CLIENTS)
+    system_ui = re.findall(r'^System UI pid=(.*)$', text, re.M)
+    require(len(system_ui) == 1 and
+            f'OWNER ScreenLock pid={system_ui[0]} uid=1000 gid=1000' in text.splitlines(),
+            'unmatched sysuid process')
     state = re.search(r'^PROCESS State /sbin/dsme-server pid=([1-9]\d*) ', text, re.M)
     require(state and re.findall(r'^Heartbeat pid=(.*)$', text, re.M) == [state[1]] and
             re.findall(r'^MODE desktop=(.*)$', text, re.M) == ['ready'] and

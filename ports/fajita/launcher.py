@@ -116,16 +116,16 @@ def check_runtime(text, meta):
     theme = re.findall(r'^THEME pid=([1-9]\d*) ready=1$', text, re.M)
     require(len(theme) == 1 and int(theme[0]) > 1 and theme != started and text.count('THEME pid=') == 1 and
             'EXIT mthemedaemon=' not in text, 'missing original theme service or service exit')
-    if not replay:
-        require(not re.search(r'^(?:BOOST(?:ED)? |LAUNCHER event=|EGL splash)', text, re.M),
-                'unexpected launcher diagnostics')
-        return dict(service=DAEMON)
     retail_ui.client_owners(text, {'Launcher': (DAEMON, 'libapplauncherd.so'),
                                   'Theme': (THEME, 'libQtSvg.so.4')})
     require(f'OWNER Theme pid={theme[0]} uid=1000 gid=1000' in text.splitlines(),
             'wrong theme process')
     require(f'OWNER Launcher pid={started[0]} uid=1000 gid=1000' in text.splitlines(),
             'wrong launcher process')
+    if not replay:
+        require(not re.search(r'^(?:BOOST(?:ED)? |LAUNCHER event=|EGL splash)', text, re.M),
+                'unexpected launcher diagnostics')
+        return dict(service=DAEMON)
     peers, apps, metadata = {}, {}, {}
     for line in re.findall(r'^BOOST (.*)$', text, re.M):
         record = re.fullmatch(r'(invoker|app|owner|tracker)=([1-9]\d*) pid=([1-9]\d*)', line)

@@ -48,7 +48,12 @@ class RetailUI(unittest.TestCase):
         dispatch = 'BOOST app=1 pid=43\n'
         mapped = 'BOOSTED MotionCalc /usr/bin/calc pid=43\n'
         replay = dict(mode='ui-check')
-        self.assertEqual(launcher.check_runtime(startup, dict(mode='panel'))['service'], launcher.DAEMON)
+        panel = dict(mode='panel')
+        self.assertEqual(launcher.check_runtime(startup+service, panel)['service'], launcher.DAEMON)
+        for invalid in (startup, startup+service.replace('libapplauncherd.so=1', 'libapplauncherd.so=0'),
+                        startup.replace('pid=39', 'pid=37')+service, startup.replace('pid=42', 'pid=48')+service):
+            with self.assertRaises(ValueError):
+                launcher.check_runtime(invalid, panel)
         self.assertEqual(launcher.check_runtime(startup+service, dict(replay, power_check=True))['requests'], 0)
         good = startup+service+request+dispatch+mapped
         self.assertEqual(launcher.check_runtime(good, replay)['launches'], ['usr/bin/calc'])
@@ -263,16 +268,22 @@ class RetailUI(unittest.TestCase):
                 device_mode.check_keys(wrong, expected)
 
     def test_mode_owners_and_module_placement(self):
-        rows = ['Heartbeat pid=42', 'MODE desktop=ready']
-        for role, (name, module) in device_mode.CLIENTS.items():
-            pid = 42 if name == 'sbin/dsme-server' else 43
-            rows += [f'PROCESS {role} /{name} pid={pid} QtGui=0 {module}=1 emulation=0',
+        rows = ['Heartbeat pid=42', 'MODE desktop=ready', 'System UI pid=44']
+        processes = {'sbin/dsme-server': 42, 'sbin/mce': 43, 'usr/bin/sysuid': 44}
+        for role, (name, module) in (device_mode.CLIENTS | ui.SYSTEM_CLIENTS).items():
+            pid = processes.setdefault(name, 42+len(processes))
+            gui = int(name == 'usr/bin/sysuid')
+            rows += [f'PROCESS {role} /{name} pid={pid} QtGui={gui} {module}=1 emulation=0',
                      f'OWNER {role} pid={pid} uid=1000 gid=1000']
         text = '\n'.join(rows)+'\n'
         ui.check_mode_services(text)
         for wrong in (text.replace('pid=43', 'pid=42'), text.replace('uid=1000', 'uid=0'),
                       text.replace('display.so=1', 'display.so=0'), text.replace('iphb.so', 'timer.so'),
                       text.replace('libproximity.so', 'libmock.so'),
+                      text.replace('System UI pid=44', 'System UI pid=49'), text.replace('pid=44', 'pid=43'),
+                      text.replace('libsysuid-screenlock-nokia.so=1', 'libsysuid-screenlock-nokia.so=0'),
+                      text.replace('libsysuid-volume-nokia.so=1', 'libsysuid-volume-nokia.so=0'),
+                      text.replace('PROCESS KeyService', 'PROCESS Other'),
                       text+'EXIT mce=0\n', text+'EXIT Heartbeat=1\n', text.replace('desktop=ready', '')):
             with self.assertRaises(ValueError):
                 ui.check_mode_services(wrong)

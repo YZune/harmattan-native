@@ -157,14 +157,15 @@ def check_runtime(text, replay):
         require(lines.count('EGL window_damage=1') == lines.count('EGL shared_swap=1') == 1 and
                 {'EGL concurrent_scanout=1', 'EGL bar_width=854'} <= set(lines),
                 'missing live presentation or incomplete portrait textures')
-        retail_ui.client_owners(text, {
-            'Compositor': (PROGRAM, 'libmcompositor.so.1'), 'Swipe': (PROGRAM, Path(SWIPE).name),
-            'Graphics': (PROGRAM, Path(ADAPTER).name), 'Freedreno': (WORKER, 'libgallium-25.2.7.so'),
-        })
-        started = re.findall(r'^WM start=(\d+) renderer=(\d+)$', text, re.M)
-        require(len(started) == 1 and all(f'OWNER {name} pid={pid} uid=1000 gid=1000' in lines
+    retail_ui.client_owners(text, {
+        'Compositor': (PROGRAM, 'libmcompositor.so.1'), 'Swipe': (PROGRAM, Path(SWIPE).name),
+        'Graphics': (PROGRAM, Path(ADAPTER).name), 'Freedreno': (WORKER, 'libgallium-25.2.7.so'),
+    })
+    started = re.findall(r'^WM start=(\d+) renderer=(\d+)$', text, re.M)
+    require(len(started) == 1 and text.count('WM start=') == 1 and
+            all(f'OWNER {name} pid={pid} uid=1000 gid=1000' in lines
                 for name, pid in zip(('Compositor', 'Freedreno'), started[0], strict=True)),
-                'unmatched compositor processes')
+            'unmatched compositor processes')
     last = (0, 0, 0, 0)
     for line in lines:
         if not line.startswith('GLES swaps='):

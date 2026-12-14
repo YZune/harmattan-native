@@ -490,7 +490,7 @@ static void start_view(void) {
                   (char *[]){"/usr/bin/meegotouchhome", "-graphicssystem", "raster",
                              "-target", QT_TARGET, "-fullscreen", "-fixed-orientation", QT_ROTATION,
                              0});
-#if defined(WITH_MCOMPOSITOR) && defined(UI_CHECK)
+#ifdef WITH_MCOMPOSITOR
     process_report(compositor_pid, "Compositor", "libmcompositor.so.1");
     process_report(compositor_pid, "Swipe", "libnokiaswipeextension.so");
     process_report(theme_pid, "Theme", "libQtSvg.so.4");
@@ -513,6 +513,10 @@ static void start_view(void) {
     process_report(mce_pid, "Inactivity", "/usr/lib/mce/modules/libinactivity.so");
     process_report(mce_pid, "Proximity", "/usr/lib/mce/modules/libproximity.so");
     poll_policy();
+#ifndef UI_CHECK
+    /* Replays inspect these same services after the scripted interaction. */
+    sysuid_check();
+#endif
     say("POLICY input=%d manager=%d context=%d\n", key_reader_ready(), policy_pid > 0, context_pid > 0);
     render_affinity();
 #endif
@@ -595,9 +599,7 @@ static void check_view(void) {
     if (!checked && !access("/run/ui-inspect", F_OK)) {
         checked = 1;
         process_report(cpid, "HomePaint", "libfajita-paint.so");
-        process_report(system_ui, "ScreenLock", "libsysuid-screenlock-nokia.so");
         sysuid_check();
-        process_report(screen_service, "ScreenService", "libgconf-2.so");
 #ifdef POWER_CHECK
         process_report(power_client, "PowerMenu", "libQtGui.so");
 #elif defined(MOTION_CHECK)
