@@ -12,7 +12,7 @@ struct frame_job {
     int mismatch, written;
 #ifdef MOTION_CHECK
     const char *trace;
-    unsigned tag;
+    unsigned tag, sum;
     int matched, coverage;
 #endif
 };
@@ -124,7 +124,10 @@ static void completed_write(struct frame_job job) {
                        updates, job.started - edge_probe.start, time - edge_probe.start,
                        job.tag, job.coverage, job.matched);
             }
-        } else
+        } else if (!strcmp(job.trace, "fade"))
+            printf("WM fade_page=%d us=%u tag=%u sum=%u ok=%d\n",
+                   updates, (unsigned)time, job.tag, job.sum, job.matched);
+        else
             printf("WM shown=%s flip=%d us=%u tag=%u ok=%d\n",
                    job.trace, updates, (unsigned)time, job.tag, job.matched);
     }
@@ -235,13 +238,16 @@ static int show(struct rows rows, int check, long source) {
                             .scaling = scaling, .submitted = frame_us()};
 #ifdef MOTION_CHECK
     job.trace = motion.name && !strcmp(motion.name, "home") ? motion.name : stream_app;
+    if (!job.trace && fade && (unsigned)source - fade_start <= 420000)
+        job.trace = "fade";
     if (edge_probe.start) {
         job.trace = "edge";
         if (source - edge_probe.start <= EDGE_SPAN_US)
             job.coverage = edge_coverage(&edge_probe, previous);
     }
     if (job.trace) {
-        job.tag = motion_tag(previous, WIDTH*4, TAG_UPRIGHT);
+        job.tag = motion_grid(previous, WIDTH*4, TAG_UPRIGHT,
+                              !strcmp(job.trace, "fade") ? &job.sum : NULL);
         /* A submitted frame may precede its X notification. Keep sampling
          * through the first stable swap or the next replay operation. */
         if (stream_app && !motion_path && job.tag == swap_tag)

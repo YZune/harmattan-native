@@ -73,7 +73,7 @@ def launcher(chinese, *, retail=False, desktop=False):
     if desktop:
         icon = 'icon-l-widget-gallery'
     return (f'[Desktop Entry]\nType=Application\nName={title}\nIcon={icon}\n'
-            'Exec=/usr/bin/invoker --type=m /usr/bin/fajita-settings\nOnlyShowIn=X-MeeGo;\n').encode()
+            'Exec=/usr/bin/fajita-settings\nOnlyShowIn=X-MeeGo;\n').encode()
 
 
 def groups(wifi, modem_check=None):

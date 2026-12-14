@@ -26,7 +26,7 @@ Keep the USB cable attached through the paired return. All changes live in RAM. 
 
 [The screen service](screen-service.c) runs as UID 1000. It implements the display and touch-lock calls used by PR1.3, without starting the Nokia hardware daemon. The window manager accepts a lock only after a successful reply and a matching portrait `sysuid` surface. It keeps the lock out of Home's task list. The helpers for [Settings](dcp-compat.cpp) and [the status bar](sysuid-profile.cpp) load only into their respective clients. The original executables and applet libraries remain byte-for-byte identical to the source filesystem.
 
-The launcher keeps the original name, icon, translations and command. The build saves the original desktop entry in `/etc/duicontrolpanel.desktop` and removes the D-Bus shortcut from the Home copy. This lets the local invoker resume the foreground page and its wallpaper editor. The window manager handles fullscreen requests in place so Qt does not unmap the editor when it opens.
+Home reads the unmodified PR1.3 Settings entry, including its D-Bus service. Both desktop and service activation use the [original invoker and M booster](desktop.md#applauncherd). Settings keeps its shipped `-outprocess` argument. The original window manager owns focus and the transition. The original applet launcher can open a separate window. Tapping Settings again requests the root page. To return to the wallpaper editor, restore its task card.
 
 ## Building and checking
 
@@ -76,7 +76,13 @@ Keep Chinese enabled for the fixed coordinates. Add the boolean `ui_check` set t
 
 The bridge sends fixed contacts through the gesture recognizer and follows the on-screen menus. A simulated short Power press takes the same socket path as the key handler. The lock and Home pans run through the live presentation loop and record the intervals between completed writes. For each of the 40 readbacks the verifier matches the foreground window and the last confirmed lock and standby states. It also checks process owners, loaded modules, the Power input device, the original page headings, selected values and wallpaper changes. Interactive sessions do not contain the replay or transmit screenshots. Host tests, native execution and active display reports cannot establish what a person saw or whether a physical finger or button worked.
 
+The PR1.3 dialog stylesheet delays the title by 250 ms, then moves it for 400 ms. It delays the options by 200 ms and scales and fades them over 550 ms. The previous timeout check captured 800 ms after press, just 700 ms after release. On one boot its title was still a row too high.
+
+In a separate eight-opening check, all eight samples at 800 or 810 ms passed the title comparison while the list was still changing. All 20 samples from 1,330 to 3,800 ms agreed byte for byte. The replay now captures both selection dialogs 1,500 ms after press. It retains the title check and requires the complete width of rows 249–621 in the timeout dialog to match the settled reference.
+
 **Sounds and vibrations** can still be sliding into view after 2.8 seconds. In a later run a fixed four-second delay also missed the change. Both the image and the board service stayed at step 1. With the original compositor the [isolated Settings replay](sound_probe.h) now checks the active page for the slider at step 1. It requires the same position for at least 250 ms and waits at least four seconds before tapping once. It stops the replay if the target is still unavailable after six seconds. The report gives the start of the stable interval and the time of the tap relative to opening Sound. The readback still needs the original profile and slider at step 2, and the service must independently confirm 1 → 2 → 1. These waits apply only to the replay.
+
+GStreamer writes its registry into a private RAM cache. It scans the pinned plugins in process with `GST_REGISTRY_FORK=no`. This avoids repeatedly launching the external scanner when the M booster opens the sound applet.
 
 ## On-device results
 

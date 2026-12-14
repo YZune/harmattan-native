@@ -3,6 +3,7 @@ import re
 
 import desktop
 from image import require, sha
+import retail_pixels as pixels
 import retail_ui as ui
 
 SHOTS = ('home lock unlocked menu louder silent ring quiet darker restored closed '
@@ -18,7 +19,8 @@ ROLES.update(dict.fromkeys(('controls', 'tones', 'back_to_controls'), 'fajita-se
 CLIENTS = ui.SYSTEM_CLIENTS | {
     'StatusVolume': ('usr/bin/sysuid', desktop.VOLUME.split('/')[-1]),
     'Store': (desktop.STORE, 'libtracker-data.so'),
-    'AddressBook': (desktop.CONTACTS, 'libfajita-contacts.so'),
+    'BookInput': (desktop.CONTACTS, 'libminputcontext.so'),
+    'AddressBook': (desktop.CONTACTS, 'libqtcontacts_tracker.so'),
     'Gallery': (desktop.GALLERY, 'libgallerycore.so'),
     'Guide': (desktop.GUIDE, 'libQtWebKit.so'),
 }
@@ -30,15 +32,16 @@ REGIONS = {
     'controls': ((0, 84, 480, 854), '6f28569d2d7bb18e02ef6936d45565fec2c0f2c4000168d3dd1e951b6b7bcf21'),
     'tones': ((0, 84, 480, 854), '6ff9738b1509d9ea7baa32b9b140d71ef588399f7349715030af8387dff8f995'),
     'contacts': ((0, 36, 459, 165), 'cddc9b8c52a53a1cf4d61dd04f79ec3207c2612faa2b14c7a7784e404294fcf5'),
-    'form': ((0, 36, 460, 204), 'fd7138d0583113a0bb4d86e3a69f2d61b87723d7e49a6f351cd368a3dbb92a16'),
-    'name': ((12, 216, 112, 257), '4656732fa37ddc58c94c713bd3f246c9017a578c7f8778ba713f652ab3ffa86a'),
+    'form': ((0, 36, 460, 204), 'f1c823f3f96e39d6328639a7a3e7da49107427274944330c9c59687e6d0b96f2'),
+    'name': ((12, 216, 112, 257), '2280c29a13a36df68c94482cac8908829a2525a3a462fa717aa0fe71a04b37d5'),
     'saved': ((10, 189, 355, 317), '027089fad01346f7fce53074560247318983cffeefc1e2e0a9dcc0181018e25f'),
     'grid': ((0, 12, 320, 307), 'f21865be6670ca1615cf34c6ec8651eef7b7f6b055eb74a502af04aef5afeb12'),
     'picture': ((0, 100, 480, 750), 'c1423d173bae02219738c80830e7831ee758e756a3b118ade318f97ad0d4c1fe'),
-    'next': ((0, 100, 480, 750), '90012d49d267317a444bf57712a843a2f26d61d06a305a4bd43d340ef14be8af'),
-    'tools': ((120, 796, 161, 839), '17966712d73a9e3e401a7976e5958e90963a151bf6b6ebc7b1a09fd63c559d78'),
-    'favorite': ((120, 796, 161, 839), 'f9739ade5b0e4a14228cf2e5463c62d045d69153748c225c7ec73dbeeeccdcd7'),
-    'guide': ((0, 38, 450, 451), 'fa514c27b761df102241c7cc3ba72bdd7e1f3eda8e93411ced689a496c2d61c8'),
+    'next': ((0, 80, 480, 773), '2bf628297b97a269e7ecb29ea18c3bab2fc93234a8a1862501661402b25eb83e'),
+    'tools': ((0, 773, 480, 854), 'e9cfdf98c0ec4ae1e0011cb6803a1562b1fb26d0676d6bbd12e7eb2346824ccf'),
+    'favorite': ((0, 773, 480, 854), '3709568b81910670aa3669d1c7b2c942b06e3093076d99d64f1d1b6de4f06dea'),
+    # Include every column of all three stock thumbnails before the first tap.
+    'guide': ((0, 38, 472, 451), '70ea3f2f3bfa4e3c35426ae93ba251f636513bb61ad8a1decd8d7c5ac95dfad4'),
     'chapter': ((0, 38, 450, 392), '5738021ec2647b38888afffa29a5647fbe5665cd407a64dc979237ca500f5c85'),
     'article': ((0, 38, 450, 492), 'f7ff460e847df6dc86edfe44c4ff0555ce6f9188ba0babd373da74615f666e5d'),
 }
@@ -52,9 +55,10 @@ def crop(rgb, x, y, end_x, end_y):
 def check_menu(label, rgb):
     captions = b''.join(crop(rgb, *box) for box in (
         (5, 40, 168, 85), (5, 126, 140, 165), (5, 210, 140, 242), (5, 289, 135, 331)))
-    # Quarter-turn rasterization changes coverage on antialiased edges.
-    labels = '1a393343ed61727200a0a75858f1db4fcbd9f3f14fa9fe060facee2c1c09bdd6'
-    timer = '3875339882960c42cddccbb9f3fa12a80ff1fc652da570112dd5b09db7b79948'
+    # Keep premultiplied coverage from the native EGLImage. The Qt copy
+    # round trip changed some antialiased glyph channels by one level.
+    labels = '9881906408d3f8a245925195aa3e621255dfe5a93546dba7dc16e366b6bd7bbb'
+    timer = 'bc8c45a712973bf303126d339b5289baaf4ef43a591688c19fe8dcfde791daae'
     require(sha(captions) == labels and ui.bright_pixels(rgb, 407, 282, 67, 50) >= 30,
             'missing menu or charge level')
     require(sha(crop(rgb, 5, 342, 174, 382)) == timer and ui.bright_pixels(rgb, 407, 342, 67, 40) >= 30,
@@ -79,13 +83,13 @@ COMPOSITED = {
 }
 
 
-# Sample both layouts after the Contacts scroll indicator settles. Derive
-# the upper case reference from the verified PR1.3 form, with its 6 x 92
-# indicator strip (470,536) taken from the settled lower case readback.
-# Compare the *entire* keyboard, including that strip and both corners.
+# Pin both settled layouts, including the 6 x 92 indicator strip and
+# both corners. With EGLImage the former Qt conversion is gone. A
+# channel-by-channel comparison of the entire form and typed view
+# against the verified Qt path showed at most one level of rounding.
 COMPOSITED_KEYS = {
-    'form': 'c53c7a110140bdb9830c043978cef85c60f4987812bf03f285760d0efdd0ea36',
-    'name': 'b5b93bd01c5f51fd4131da724e2abe227f56ae009db89963d7dfaf81bb1bfca3',
+    'form': 'ef7d3d0340a243086411b4269af3fcef69701a9d30d8f52d7d1090e692d49e28',
+    'name': '544cf5cd7105e973274e532f679d11b1ee44bc6667ffa831e08948f45747fe08',
 }
 
 
@@ -98,7 +102,10 @@ def check_render(label, rgb):
     require(len(rgb) == 480*854*3, 'wrong portrait size')
     if label in REGIONS:
         check_region(label, ui.without_calendar(rgb) if label == 'home' else rgb)
-    if label == 'home':
+    if label == 'guide':
+        for name, (x, y, _, expected) in pixels.GUIDE.items():
+            require(sha(crop(rgb, x, y, x+216, y+121)) == expected, 'wrong guide tile '+name)
+    elif label == 'home':
         ui.check_render(label, rgb)
     elif label in COMPOSITED_KEYS:
         require(sha(rgb[536*1440:]) == COMPOSITED_KEYS[label], 'wrong keyboard or stale keycap '+label)
@@ -143,19 +150,19 @@ def check_desktop(text):
 
 
 def check_relaunch(text, old):
-    # X can reuse the same window ID for a new client. Check both process
-    # owners, the close request and the actual change of PID.
+    # PR1.3 Contacts sets LazyShutdownMultiWindow in main. Distinguish
+    # closing a window from sending a still-mapped window to the background.
     ui.client_owners(text, {'FirstBook': CLIENTS['AddressBook']})
     first, second = (re.findall(rf'^OWNER {role} pid=(\d+) ', text, re.M)
                      for role in ('FirstBook', 'AddressBook'))
-    # The plugin receives the gesture and sends its own close request.
-    # Require a real DestroyNotify between the two verified readbacks.
-    events = re.findall(r'^WM (down=.+|destroyed=.+)$', text, re.M)
-    closed = (events == [f'down={old} dy=690', f'destroyed={old}'] and
-              re.search(r' label=contact_resume .*?\nWM down=.*?\nWM destroyed=.*?'
-                        r' label=contact_reopened ', text, re.S))
-    require(len(first) == len(second) == 1 and first != second and closed,
-            'missing Contacts process restart')
+    between = text.partition(' label=contact_resume ')[2].partition(' label=contact_reopened ')[0]
+    actions = re.findall(r'^WM (down=.+|destroyed=.+|book_(?:unmap|map)=.+)$', between, re.M)
+    require(first == second and len(first) == 1 and
+            actions == [f'down={old} dy=690', f'book_unmap={old}', f'book_map={old}'] and
+            f'WM leave=contacts id={old} mapped=0' in between.splitlines() and
+            re.findall(r'^FRONT (.*)$', between, re.M)[-1:] == [f'contacts id={old}'] and
+            re.search(r'^FRONT home id=[0-9a-f]+$', between, re.M),
+            'missing Contacts close and prestarted window return')
 
 
 def check_keyboard_sources(text):
@@ -191,7 +198,7 @@ def check_session(session, text):
     for label, window, _, rgb in ui.verified_frames(session, images):
         role = ROLES[label]
         if label == 'contact_reopened':
-            check_relaunch(text, windows.pop('contacts'))
+            check_relaunch(text, windows['contacts'])
         require(windows.setdefault(role, window) == window, 'replaced window '+label)
         check_render(label, rgb)
         if label in MENU:

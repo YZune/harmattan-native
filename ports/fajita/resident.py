@@ -14,7 +14,7 @@ ICON = 'usr/share/themes/blanco/meegotouch/icons/icon-l-fajita-power.png'
 def launcher(chinese):
     name = '电源管理' if chinese else 'Power'
     return (f'[Desktop Entry]\nType=Application\nName={name}\nIcon=icon-l-fajita-power\n'
-            f'Exec=/usr/bin/invoker --type=m /{PROGRAM}\nOnlyShowIn=X-MeeGo;\n').encode()
+            f'Exec=/{PROGRAM} --show\nOnlyShowIn=X-MeeGo;\n').encode()
 
 
 @functools.lru_cache(maxsize=1)
@@ -65,7 +65,7 @@ def verify(tree, meta):
             'unexpected power application')
     init, bridge = tree.resolve('init'), tree.resolve('bin/xbridge')
     require((b'/tmp/fajita-show-power' in init) == (b'/run/power-active' in bridge) == active
-            and (b'/tmp/fajita-show-power' in tree.resolve('usr/bin/invoker')) == active,
+            and (not active or b'/tmp/fajita-show-power' in tree.resolve(PROGRAM)),
             'unexpected power channel')
     if not active:
         return
@@ -77,5 +77,5 @@ def verify(tree, meta):
             and b'/run/resident' in bridge and b'/run/ui-alive' in bridge
             and (b'POWER_MENU preview=' in init) != installed
             and (b'PowerMenu' in init) == meta.get('power_check', False)
-            and b'/usr/bin/fajita-power' in init and b'/usr/bin/fajita-power' in tree.resolve('usr/bin/invoker'),
+            and b'/usr/bin/fajita-power' in init and b'--show' in tree.resolve(PROGRAM),
             'wrong installed desktop or rehearsal')

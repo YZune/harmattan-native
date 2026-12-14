@@ -1,0 +1,155 @@
+/* Kernel credential adapter for the unprivileged PR1.3 M booster.
+ * The port has no Aegis kernel. Bind a session grant to the real Unix
+ * peer and a root-owned PR1.3 executable. Never grant a new Linux ID,
+ * capability or group. The original booster still processes the request. */
+#define _GNU_SOURCE
+#include <sys/creds.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+extern int prctl(int, ...);
+#include <dlfcn.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <string.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <unistd.h>
+#include "screen.h"
+#include "launcher_policy.h"
+
+static creds_t session;
+static pid_t recipient;
+static int application;
+
+/* Qt and QmSystem can already be linked by the shared booster. Keep
+ * DCP-specific lookups restricted to the verified Settings children. */
+int fajita_settings_client(void) { return application == SETTINGS; }
+
+static int as_user(void) {
+    return getuid() == 1000 && geteuid() == 1000 && getgid() == 1000 && getegid() == 1000 &&
+           !getgroups(0, NULL);
+}
+
+#ifdef UI_CHECK
+static void audit(const char *event, int code) {
+    int fd = open("/tmp/boost-check", O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK, 0600);
+    if (fd >= 0) {
+        char b[96];
+        int n = snprintf(b, sizeof b, "BOOST %s=%d pid=%d\n", event, code, (int)getpid());
+        if (n > 0 && n < (int)sizeof b)
+            write(fd, b, n);
+        close(fd);
+    }
+}
+#else
+#define audit(event, code) ((void)0)
+#endif
+
+static long translate(const char *name, creds_value_t *value) {
+    long (*lookup)(const char *, creds_value_t *) = dlsym(RTLD_NEXT, "creds_str2creds");
+    return lookup ? lookup(name, value) : CREDS_BAD;
+}
+
+/* The stock Tracker contacts engine asks MssfQt about its own task.
+ * Translate to the real owner of the session-only home, without adding
+ * metadata groups, system privileges or access to other tasks. */
+static int own_store(void) {
+    struct stat home, data;
+    return application == BOOK && as_user() &&
+           !lstat("/home/user", &home) && S_ISDIR(home.st_mode) &&
+           home.st_uid == getuid() && (home.st_mode & 0777) == 0700 &&
+           !lstat("/home/user/.cache", &data) && S_ISDIR(data.st_mode) &&
+           data.st_uid == home.st_uid && data.st_dev == home.st_dev &&
+           !access("/home/user/.cache", R_OK | W_OK | X_OK);
+}
+
+creds_t creds_gettask(pid_t pid) {
+    creds_t (*real)(pid_t) = dlsym(RTLD_NEXT, "creds_gettask");
+    creds_t task = real ? real(pid) : NULL;
+    if ((pid && pid != getpid()) || !own_store())
+        return task;
+    creds_value_t value;
+    long type = translate("UID::user", &value);
+    if (type != CREDS_BAD && value == (long)getuid() && !task)
+        creds_add(&task, type, value);
+    audit("owner", task && type != CREDS_BAD && creds_have_p(task, type, value));
+    return task;
+}
+
+/* In this isolated session the right to invoke maps to the user credential
+ * in a verified peer handle. Do not change the application's credentials. */
+long creds_str2creds(const char *name, creds_value_t *value) {
+    if (tracker_label(name) && own_store()) {
+        audit("tracker", !strcmp(name, "TrackerReadAccess") ? 1 : 2);
+        return translate("UID::user", value);
+    }
+    if (!application && launch_label(name)) {
+        long type = translate("UID::user", value);
+        if (type == CREDS_BAD)
+            audit("unresolved", (int)type);
+        return type;
+    }
+    return translate(name, value);
+}
+
+creds_t creds_getpeer(int fd) {
+    if (application) {
+        creds_t (*real)(int) = dlsym(RTLD_NEXT, "creds_getpeer");
+        return real ? real(fd) : NULL;
+    }
+    struct ucred peer;
+    socklen_t count = sizeof peer;
+    char path[80];
+    struct stat actual, original;
+    session = NULL;
+    recipient = 0;
+    if (!as_user() || getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &peer, &count) ||
+        count != sizeof peer || peer.uid != 1000 || peer.gid != 1000 || peer.pid < 2) {
+        audit("identity", as_user());
+        return NULL;
+    }
+    snprintf(path, sizeof path, "/proc/%d/exe", (int)peer.pid);
+    if (stat(path, &actual) || lstat("/usr/bin/invoker", &original) || !trusted_file(&original) ||
+        actual.st_dev != original.st_dev || actual.st_ino != original.st_ino) {
+        audit("peer-error", errno);
+        return NULL;
+    }
+    creds_value_t value;
+    long type = translate("UID::user", &value);
+    if (type == CREDS_BAD || value != (long)peer.uid || creds_add(&session, type, value) || !session) {
+        audit("credential-error", errno);
+        return NULL;
+    }
+    recipient = getpid();
+    audit("invoker", peer.pid);
+    return session;
+}
+
+long creds_confine2(const char *path, int flags, const creds_t grant) {
+    if (application) {
+        long (*real)(const char *, int, const creds_t) = dlsym(RTLD_NEXT, "creds_confine2");
+        return real ? real(path, flags, grant) : -1;
+    }
+    struct stat file;
+    int id = launch_target(path);
+    if (!id || recipient != getpid() || !grant || grant != session || !as_user() ||
+        lstat(path, &file) || !trusted_file(&file) || access("/run/loaded", F_OK) ||
+        prctl(38 /* PR_SET_NO_NEW_PRIVS */, 1, 0, 0, 0)) {
+        audit("denied", id);
+        errno = EACCES;
+        return -1;
+    }
+    application = id;
+    session = NULL;
+    audit("app", id);
+    const char *plugin = NULL;
+    if (id == MUSIC)
+        plugin = "/usr/lib/libfajita-playlist.so";
+    else if (id == SETTINGS && volume_env(VOLUME_ID))
+        return -1;
+    if (plugin && !dlopen(plugin, RTLD_LAZY | RTLD_GLOBAL)) {
+        audit("plugin-error", id);
+        return -1;
+    }
+    return 0;
+}

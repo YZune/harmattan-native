@@ -9,7 +9,7 @@ CAPTIONS = {
     'home': ('初始桌面', 'Initial Home'),
     'lock': ('首次锁屏', 'First lock'),
     'unlocked': ('左侧解锁后', 'Unlocked from left'),
-    'opening_calc': ('计算器进场', 'Calculator entry'),
+    'opening_calc': ('计算器启动图进场', 'Calculator splash entry'),
     'zero': ('计算器就绪', 'Calculator ready'),
     'calc_home': ('右侧滑回桌面', 'Return from right'),
     'raising_calc': ('再次唤起计算器', 'Raise Calculator'),
@@ -43,15 +43,17 @@ def export(out, capture, result):
     ui = result['retail_ui']
     timing = result['hardware']['presentation']
     require(list(capture.pngs) == SHOTS and capture.drag and set(capture.paths) == set(ui['entrances']) and
+            set(ui['fades']) == {'calc', 'clock'} and
             set(capture.flips) == {'clock', 'contacts'} and all(capture.flips.values()) and
             len(capture.edges) == len(ui['edges']) == len(EDGE_STROKES) and
             all(len(points) == item['checked'] > 0
                 for points, item in zip(capture.edges, ui['edges'], strict=True)) and
             result['paired_return']['slots_unchanged'] and timing['scanout']['synchronised'],
             'incomplete motion review')
-    data = dict(captions=CAPTIONS, paths=capture.paths, entries=ui['entrances'],
+    data = dict(captions=CAPTIONS, paths=capture.paths, entries=ui['entrances'], fades=ui['fades'],
                 dismissals=MENU_FRAMES, menu=ui['menu_px'], pan=ui['pan_px'],
                 drag=capture.drag, delivery=capture.flips, edges=capture.edges,
+                direct=[entry['direct'] for entry in ui['edges']],
                 edgePages=sum(entry['pages'] for entry in ui['edges']), lockP95=timing['motion']['lock']['p95_ms'],
                 ages={name: timing['queue'][name]['p95_ms'] for name in ('lock', 'home')},
                 sweep=ui['pan_trace'], rate=timing['motion']['home']['submissions_per_second'],
@@ -201,7 +203,7 @@ function timeline(name,points,edge=false){
  const card=document.createElement('aside'), title=document.createElement('b'), stats=document.createElement('p')
  const period=edge?200:300, ms=v=>(v/1000).toFixed(1)+' ms', x=us=>14+240*us/(period*1000)
  let previous=null, gap=0, slowest=0, matched=0, dots=''
- for(const [us,px,lag] of points){
+ for(const [us,px,lag,direct] of points){
   const label=ms(us)+' · '+(edge?(px/10).toFixed(1)+'%':(px/1000).toFixed(2)+' px')
   if(lag!==null){
    const end=us+lag
@@ -212,7 +214,8 @@ function timeline(name,points,edge=false){
    dots+='<path stroke="#657d98" d="M'+x(us)+' 22L'+x(end)+' 57"/>'
    dots+='<circle fill="#ffbe62" r="3.4" cx="'+x(end)+'" cy="57"><title>'+ms(end)+' · +'+ms(lag)+'</title></circle>'
   }
-  dots+='<circle fill="'+(lag===null?'none':'#76e6d7')+'" stroke="#76e6d7" r="3" cx="'+x(us)+'" cy="22"><title>'+label+'</title></circle>'
+  const color=direct?'#96bfff':'#76e6d7'
+  dots+='<circle fill="'+(lag===null?'none':color)+'" stroke="'+color+'" r="3" cx="'+x(us)+'" cy="22"><title>'+label+'</title></circle>'
  }
  title.textContent=name+' · '+(edge?matched+t(' 次翻页',' flips'):
   matched+' / '+points.length+t(' 次换帧匹配到翻页',' swaps matched to flips'))
@@ -221,7 +224,7 @@ function timeline(name,points,edge=false){
   '<path d="M14 15V65 M254 15V65" stroke="#46525e"/><g font-size="11" fill="#afbbc6">'+
   '<text x="10" y="11">0</text><text x="231" y="11">'+period+' ms</text></g>'+dots+'</svg>')
  stats.textContent=(edge?t('首张活动页 ','First flip ')+ms(points[0][0]+points[0][2]):
-  t('最大翻页间隔 ','Longest interval ')+ms(gap))+t(' · 最长换帧到翻页 ',' · Longest swap to flip ')+ms(slowest)
+  t('最大翻页间隔 ','Longest interval ')+ms(gap))+t(' · 最长来源到翻页 ',' · Longest source to flip ')+ms(slowest)
  card.append(stats)
  el(edge?'edges':'graphs').append(card)
 }
@@ -263,14 +266,21 @@ function render(){
   trio([['closed','calc_home','done_editing'][selected],name,['zero','resumed_calc','from_card'][selected]],
    t(['起点','进场中','完成'],['Before','In flight','After']))
   el('title').textContent=entry.dx>0?t('从右侧进入','From the right'):t('从左侧进入','From the left')
-  const action=[t('从左边缘解锁后首次打开计算器。','First launch after unlocking from the left. '),
+  const action=[t('首次打开计算器，原版黑色启动图从右侧滑入，首帧就绪后切换到应用。','The black PR1.3 splash slides in from the right. The first Calculator frame triggers the crossfade. '),
     t('从右边缘滑回桌面，再次点开计算器。','Raise Calculator after returning from the right. '),
     t('点任务卡恢复通讯录。','Return to Contacts from its card. ')][selected]
-  el('desc').textContent=action+t('应用保持原尺寸。曲线记录窗口距终点的距离。','The app keeps its size. The plot shows distance to the final position.')
+  el('desc').textContent=action+t('曲线记录窗口距终点的距离。','The plot shows the distance to the final position.')
   curve(data.paths[name])
   row(t('采样位移','Sample offset'),entry.dx+' px')
   row(t('中间位置数','Intermediate positions'),entry.positions)
   row(t('位移归零','Zero offset'),(entry.to_subpixel_us/1000).toFixed(1)+' ms')
+  if(selected===0){
+   for(const [id,label] of [['calc',t('计算器','Calculator')],['clock',t('时钟','Clock')]]){
+    const fade=data.fades[id]
+    row(label+t('淡入',' crossfade'),(fade.duration_us/1000).toFixed(1)+' ms · '+
+        fade.intermediates+t(' 个中间页',' intermediate pages'))
+   }
+  }
   if(entry.home_scale){
    row(t('桌面缩放','Home scale'),(entry.home_scale*100).toFixed(1)+'%')
    row(t('桌面亮度','Home brightness'),(entry.home_light*100).toFixed(1)+'%')
@@ -312,11 +322,11 @@ function render(){
  }else if(page===5){
   const labels=t(['计算器 · 右侧','计算器 · 顶部撤回','计算器 · 左侧','时钟 · 左侧','通讯录 · 左侧','任务卡片恢复后 · 底部'],
     ['Calculator · Right','Calculator · Top, cancel','Calculator · Left','Clock · Left','Contacts · Left','Restored card · Bottom'])
-  data.edges.forEach((pairs,i)=>timeline(labels[i],pairs.map(([us,end,cover])=>[us,cover,end-us]),true))
-  el('desc').textContent=t('从按下开始计时。前 200 毫秒内读取的画面，在翻页后都要匹配合成器输出和原应用内容。',
-    'Timing starts at press. Every page sourced in the first 200 ms must match a compositor swap and the original application.')
-  el('legend').textContent=t('绿点是匹配的合成换帧，橙点是前台翻页。线段连接同一帧的两次观测。',
-    'Each line links a matched compositor swap in green to the active page in orange.')
+  data.edges.forEach((pairs,i)=>timeline(labels[i],pairs.map(([us,end,cover],j)=>[us,cover,end-us,j<data.direct[i]]),true))
+  el('desc').textContent=t('从按下开始计时。前 200 毫秒内读取的每张活动页都须对应原应用，重定向前逐像素核对窗口，之后核对合成器输出。',
+    'Timing starts at press. Check every page in the first 200 ms against the application. Compare all window pixels before redirection, then match compositor swaps.')
+  el('legend').textContent=t('蓝点是直接绘制的应用帧，绿点是合成换帧，橙点是对应的前台翻页。',
+    'Blue marks a direct application frame, green a compositor swap and orange the matching active page.')
   row(t('起手核对帧数','Early pages'),data.edges.flat().length)
   row(t('应用采样点最低匹配率','Lowest app sample match'),(Math.min(...data.edges.flat().map(p=>p[2]))/10).toFixed(1)+'%')
   row(t('整段拖动核对页数','Pages across full drags'),data.edgePages)

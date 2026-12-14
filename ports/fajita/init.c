@@ -312,6 +312,8 @@ int main(void) {
                           "/home/user/.local/share",
                           "/home/user/.local/share/applications",
 #ifdef WITH_RETAIL_UI
+                          "/var/run/applauncherd.lock",
+                          "/var/run/single-instance-locks",
                           "/home/user/MyDocs",
                           "/home/user/MyDocs/.wallpapers",
                           "/home/user/.wallpapers",
@@ -374,6 +376,10 @@ int main(void) {
     setenv("PULSE_COOKIE", "/run/pulse/cookie", 1);
     setenv("PULSE_SERVER", "unix:/run/pulse/native", 1);
 #ifdef WITH_RETAIL_UI
+    /* Repeated external scanner launches can stall a boosted applet.
+     * Let GStreamer register the pinned plugins in process. */
+    setenv("GST_REGISTRY_FORK", "no", 1);
+    setenv("GST_REGISTRY", "/home/user/.cache/registry.arm.bin", 1);
     setenv("GST_PLUGIN_SCANNER", "/usr/lib/gstreamer-0.10/gst-plugin-scanner", 1);
 #endif
 #endif
@@ -461,6 +467,9 @@ int main(void) {
     ok &= run("Qt threads + timer", (char *[]){"/bin/qt-smoke", 0}, "HARMATTAN_QTCORE_OK");
 
     say("CORE=%s\n", ok ? "PASS" : "FAIL");
+#ifdef WITH_RETAIL_UI
+    session_environment();
+#endif
     int bus = run("PR1.3 dbus-daemon",
                   (char *[]){"/bin/dbus-daemon", "--config-file=/etc/bus.conf", "--fork",
                              "--print-address=1", 0},

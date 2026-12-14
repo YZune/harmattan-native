@@ -78,7 +78,9 @@ VECTORS.update({f'VertexAttrib{i}fv': ('float', i) for i in range(1, 5)})
 VECTORS.update({f'UniformMatrix{i}fv': ('float', i*i) for i in range(2, 5)})
 VECTORS['Uniform1iv'] = ('int', 1)
 TYPES = {'u': 'unsigned', 'i': 'int', 'b': 'unsigned char', 'f': 'float', 'v': 'void'}
-STATE = {'LinkProgram': 'forget_locations(v0)', 'DeleteProgram': 'forget_locations(v0)',
+STATE = {'ActiveTexture': 'pixmap_unit(v0)', 'BindTexture': 'pixmap_bind(v0, v1)',
+         'CopyTexImage2D': 'pixmap_replace(v0)',
+         'LinkProgram': 'forget_locations(v0)', 'DeleteProgram': 'forget_locations(v0)',
          'BindBuffer': 'remember_buffer(v0, v1)', 'DisableVertexAttribArray': 'enable_array(v0, 0)',
          'EnableVertexAttribArray': 'enable_array(v0, 1)', 'PixelStorei': 'pixel_store(v0, v1)'}
 
@@ -93,7 +95,7 @@ def generate(folder):
     folder = Path(folder)
     names = [name for name, _, _ in calls()] + SPECIAL.split() + list(VECTORS)
     names += [prefix + kind for kind in OBJECTS for prefix in ('Gen', 'Delete')]
-    ops = ['Start', 'Swap'] + names
+    ops = ['Start', 'Swap', 'ImageCreate', 'ImageDestroy', 'ImageTarget'] + names
     (folder/'gles_ops.h').write_text('enum gles_op {\n'+''.join(f'    OP_{n},\n' for n in ops)+'};\n')
     client, server = [], []
     for name, args, result in calls():
@@ -118,8 +120,9 @@ def generate(folder):
         dest = 'channel->result = ' if result != 'v' else ''
         server.append(f'case OP_{name}: {dest}gl{name}({get}); return 1;\n')
     for kind in OBJECTS:
+        forget = ' pixmap_deleted(n, v);' if kind == 'Textures' else ''
         client.append(f'void glGen{kind}(int n, unsigned *v) {{ receive_ids(OP_Gen{kind}, n, v); }}\n'
-                      f'void glDelete{kind}(int n, const unsigned *v) {{ send_ids(OP_Delete{kind}, n, v); }}\n')
+                      f'void glDelete{kind}(int n, const unsigned *v) {{ send_ids(OP_Delete{kind}, n, v);{forget} }}\n')
         server.append(f'case OP_Gen{kind}:\n'
                       '    if (a[0] > GL_VECTOR) return 0;\n'
                       f'    glGen{kind}(a[0], (unsigned *)channel->reply);\n'

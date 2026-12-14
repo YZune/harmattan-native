@@ -45,10 +45,14 @@ def wire(root, workers=(30,)):
     client(root, 12, 'xbridge')
     client(root, 13, 'meego-im-uiserver')
     (root/'tmp'/'ime.pid').write_text('13')
-    client(root, 14, 'music-suite')
-    (root/'tmp'/'music-suite.lock').write_text('14\n')
-    (root/'tmp'/'notes.lock').write_text('14\n')
-    (root/'tmp'/'calc.lock').symlink_to('notes.lock')
+    client(root, 14, 'applauncherd.bin')
+    prefix = '10000-20000 r-xp 00000000 00:01 1 '
+    (root/'proc/14/maps').write_text(prefix+'/usr/bin/music-suite\n'+
+                                    prefix+'/usr/lib/applauncherd/libmbooster.so\n')
+    client(root, 15, 'applauncherd.bin')
+    (root/'proc/15/maps').write_text(prefix+'/usr/bin/calc\n')
+    client(root, 16, 'notes')
+    (root/'tmp'/'notes.lock').write_text('16\n')
     exe = root/'monitor'
     subprocess.run(['cc', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror',
                     SRC/'tests/threads.c', '-o', exe], check=True)

@@ -131,7 +131,8 @@ static void handle_message(DBusMessage *query) {
         char *program = dbus_message_has_member(query, "Pictures") ? "/usr/bin/gallery" :
                         dbus_message_has_member(query, "Controls") ? "/usr/bin/fajita-settings" : NULL;
         char *args[] = {"/usr/bin/invoker", "--type=m", program, NULL};
-        if (program && g_spawn_async(NULL, args, NULL, G_SPAWN_STDOUT_TO_DEV_NULL | G_SPAWN_STDERR_TO_DEV_NULL,
+        if (program && g_spawn_async(NULL, dbus_message_has_member(query, "Controls") ? args+2 : args,
+                                     NULL, G_SPAWN_STDOUT_TO_DEV_NULL | G_SPAWN_STDERR_TO_DEV_NULL,
                                      NULL, NULL, NULL, NULL))
             response = dbus_message_new_method_return(query);
     }

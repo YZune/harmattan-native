@@ -15,9 +15,7 @@ QUERY = 'usr/bin/tracker-sparql'
 CONTACT_ENGINE = 'usr/lib/qt4/plugins/contacts/libqtcontacts_tracker.so'
 VOLUME = 'usr/lib/meegotouch/applicationextensions/libstatusindicatormenu-volume-nokia.so'
 INDICATOR = 'usr/share/meegotouch/applicationextensions/statusindicatormenu-volume.desktop'
-ADAPTER = 'usr/lib/libfajita-contacts.so'
 PLAYBACK = 'usr/lib/libfajita-playlist.so'
-BOOK = 'home/user/.local/share/contacts.ram'
 CALENDAR = 'usr/share/applications/calendar.desktop'
 DAILY = 'home/user/.local/share/calendar.desktop'
 SHORTCUTS = {
@@ -88,7 +86,7 @@ def select(retail, chinese):
                    'contacts/libqtcontacts_aggregated', 'imageformats/libqgif'):
         retail.include('/usr/lib/qt4/plugins/'+plugin+'.so', executable=True)
     for name in APPS:
-        retail.include('/usr/share/applications/'+name+'.desktop', 'etc/'+name+'.desktop')
+        retail.include('/usr/share/applications/'+name+'.desktop')
     for name in (INDICATOR, 'etc/xdg/Nokia/Contacts.ini', 'etc/xdg/Nokia/gallery.conf',
                  'usr/share/dbus-1/services/org.freedesktop.Tracker1.service'):
         retail.include('/'+name)
@@ -119,14 +117,6 @@ def select(retail, chinese):
                    lambda n: re.fullmatch(rf'(contacts|gallery|volume|status|music)(_({langs}))?\.qm', n))
 
 
-def launcher(entry, service):
-    # Keep the original Exec line and localised names. Home should return to
-    # the current page through invoker instead of sending a new service call.
-    shortcut = ('X-Maemo-Service='+service+'\n').encode()
-    require(entry.count(shortcut) == 1, 'unexpected desktop service '+service)
-    return entry.replace(shortcut, b'')
-
-
 def media_index(sources):
     names = sorted(name for name in sources if name.startswith('usr/share/backgrounds/'))
     require(len(names) == 30, 'incomplete original wallpaper set')
@@ -143,9 +133,6 @@ def media_index(sources):
 
 
 def install(tree, sources):
-    for name, service in APPS.items():
-        original = tree.resolve('etc/'+name+'.desktop')
-        tree.file('usr/share/applications/'+name+'.desktop', launcher(original, service))
     # Home copies these four XDG defaults into its per-session launcher.
     for link, target in SHORTCUTS.items():
         tree.link(link, target)
@@ -165,7 +152,7 @@ def check_home_style(tree):
 
 def verify(tree, meta):
     enabled = (meta.get('hardware') or {}).get('desktop', False)
-    for_desktop = (*PINS, INDICATOR, ADAPTER, PLAYBACK, 'etc/media.rq', 'bin/events', *SHORTCUTS)
+    for_desktop = (*PINS, INDICATOR, PLAYBACK, 'etc/media.rq', 'bin/events', *SHORTCUTS)
     require(all((name in tree.rows) == enabled for name in for_desktop),
             'unexpected desktop application set')
     if not enabled:
@@ -191,16 +178,11 @@ def verify(tree, meta):
     for i, (title, _, _) in enumerate(TRACKS, 1):
         require(meta['sources'][f'etc/tone{i}.mp3']['source'] == '/usr/share/sounds/ring-tones/'+title+'.mp3',
                 'track order differs from 6T Controls')
-    for name, service in APPS.items():
-        original = 'etc/'+name+'.desktop'
-        entry = 'usr/share/applications/'+name+'.desktop'
-        require(meta['sources'][original]['source'] == '/'+entry and
-                tree.resolve(entry) == launcher(tree.resolve(original), service) and
-                ('/usr/bin/'+name).encode() in tree.resolve('usr/bin/invoker'),
-                'invalid Home entry '+name)
     init = tree.resolve('init')
+    require(b'GST_REGISTRY_FORK' in init and b'/home/user/.cache/registry.arm.bin' in init,
+            'missing local GStreamer registry')
     bridge = tree.resolve('bin/xbridge')
-    invoker = tree.resolve('usr/bin/invoker')
+    adapter = tree.resolve('usr/lib/libfajita-session.so')
     service = tree.resolve('bin/screen-service')
     profile = tree.resolve('usr/lib/libfajita-profile.so')
     require(b'libQtDBus.so.4' in profile and b'get_status' in profile and
@@ -209,8 +191,8 @@ def verify(tree, meta):
             all('usr/share/themes/blanco/meegotouch/icons/icon-m-toolbar-mediacontrol-'+action+'-white.png'
                 in meta['sources'] for action in ('previous', 'play', 'pause', 'next')),
             'missing status menu music controls')
-    require(b'PULSE_DBUS_SERVER' in init and b'PULSE_DBUS_SERVER' in invoker and
-            all(b'/home/user/.cache/fajita-volume.id' in binary for binary in (service, invoker)) and
+    require(b'PULSE_DBUS_SERVER' in init and b'PULSE_DBUS_SERVER' in adapter and
+            all(b'/home/user/.cache/fajita-volume.id' in binary for binary in (service, adapter)) and
             b'com.Nokia.MainVolume1' in service and (b'MAIN_VOLUME ' in bridge) == (meta['mode'] == 'ui-check'),
             'missing local volume controls or unexpected reporting')
     for key, shot, module in (('desktop_check', b'switch_to_contacts', b'StatusVolume'),
@@ -221,14 +203,14 @@ def verify(tree, meta):
             'wrong Music replay mode')
     require(b'/usr/bin/qmafw-dbus-wrapper' in init and b'/run/index-ready' in init and
             b'org.freedesktop.Tracker1.Miner.Files' in service and
-            ('/'+PLAYBACK).encode() in invoker and
+            ('/'+PLAYBACK).encode() in adapter and
             PLAYLIST_STEM.encode() in tree.resolve(PLAYBACK) and
             b'_ZN12MafwPlaylist16getNewPlaylistIdEv' in tree.resolve(PLAYBACK), 'missing music integration')
     require(tree.resolve('etc/media.rq') == media_index(meta['sources']) and
             b'/bin/events' in init and b'com.nokia.home.EventFeed' in tree.resolve('bin/events') and
             b'org.harmattan.Fajita.Desktop' in service and b'/usr/bin/tracker-sparql' in init and
-            ('/'+ADAPTER).encode() in invoker and
-            b'qtcontacts:memory:id=session' in tree.resolve(ADAPTER) and
-            ('/'+BOOK).encode() in tree.resolve(ADAPTER) and BOOK not in tree.rows and
+            b'TrackerReadAccess' in adapter and b'TrackerWriteAccess' in adapter and
+            'usr/lib/libfajita-contacts.so' not in tree.rows and
+            'home/user/.local/share/contacts.ram' not in tree.rows and
             b'Extension=libstatusindicatormenu-volume-nokia.so' in tree.resolve(INDICATOR),
             'incomplete desktop services')

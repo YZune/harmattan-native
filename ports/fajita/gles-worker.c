@@ -23,9 +23,67 @@ static struct gbm_surface *target;
 static EGLDisplay dpy;
 static EGLSurface surface;
 
+/* PR1.3 checks both EGL_KHR_image_pixmap and EGL_KHR_gl_texture_2D_image.
+ * Native pixmaps are owned by X11. GL images stay in Mesa's share group. */
+static EGLImage gl_images[64];
+static void (*image_target)(GLenum, void *);
+
+static unsigned create_image(unsigned texture, unsigned level, unsigned preserve) {
+    if (!texture || level > 31 || preserve > 1)
+        return 0;
+    for (unsigned slot = 1; slot < sizeof gl_images / sizeof *gl_images; ++slot) {
+        if (gl_images[slot])
+            continue;
+        const EGLAttrib attributes[] = {EGL_GL_TEXTURE_LEVEL, level, EGL_IMAGE_PRESERVED, preserve, EGL_NONE};
+        gl_images[slot] = eglCreateImage(dpy, eglGetCurrentContext(), EGL_GL_TEXTURE_2D,
+                                         (EGLClientBuffer)(uintptr_t)texture, attributes);
+        return gl_images[slot] ? slot : 0;
+    }
+    return 0;
+}
+
+static int image_call(unsigned op, unsigned slot) {
+    if (!slot || slot >= sizeof gl_images / sizeof *gl_images || !gl_images[slot])
+        return 0;
+    if (op == OP_ImageTarget)
+        image_target(GL_TEXTURE_2D, gl_images[slot]);
+    else {
+        if (!eglDestroyImage(dpy, gl_images[slot]))
+            return 0;
+        gl_images[slot] = NULL;
+    }
+    return 1;
+}
+
+static int check_texture_image(void) {
+    image_target = (void (*)(GLenum, void *))eglGetProcAddress("glEGLImageTargetTexture2DOES");
+    if (!image_target)
+        return 0;
+    GLuint textures[2], fb;
+    unsigned char pixel[] = {0x17, 0x53, 0x97, 0xff}, output[4] = {0};
+    glGenTextures(2, textures);
+    glBindTexture(GL_TEXTURE_2D, textures[0]);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixel);
+    unsigned slot = create_image(textures[0], 0, 1);
+    glBindTexture(GL_TEXTURE_2D, textures[1]);
+    if (!image_call(OP_ImageTarget, slot) || !image_call(OP_ImageDestroy, slot))
+        return 0;
+    glGenFramebuffers(1, &fb);
+    glBindFramebuffer(GL_FRAMEBUFFER, fb);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, textures[1], 0);
+    glReadPixels(0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, output);
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    glDeleteFramebuffers(1, &fb);
+    glDeleteTextures(2, textures);
+    return glGetError() == GL_NO_ERROR && !memcmp(output, pixel, sizeof pixel);
+}
+
 /* Export only the completed linear buffer. Honour both EGL ownership and
  * the dma-buf CPU access protocol. No descriptor reaches the X client. */
 #include <linux/dma-buf.h>
+#include <sys/ipc.h>
+#include <sys/shm.h>
 #include <sys/ioctl.h>
 #include <arm_neon.h>
 
@@ -42,6 +100,20 @@ static void copy_row(unsigned char *restrict dst, const unsigned char *restrict 
         vst1q_u8_x4(dst + x + 128, c);
     }
     memcpy(dst + x, src + x, GL_WIDTH * 4 - x);
+}
+
+/* One X11 swap surface for the private renderer. Mark it for removal
+ * immediately. Linux keeps it attachable while this mapping is alive.
+ * No GBM mapping, descriptor or address crosses the process boundary. */
+static unsigned char *swap_pixels;
+static int swap_segment;
+
+static int open_swap(void) {
+    swap_segment = shmget(IPC_PRIVATE, GL_BYTES, IPC_CREAT | 0600);
+    if (swap_segment < 0)
+        return 0;
+    swap_pixels = shmat(swap_segment, NULL, 0);
+    return !shmctl(swap_segment, IPC_RMID, NULL) && swap_pixels != (void *)-1;
 }
 
 static int copy_frame(void) {
@@ -63,7 +135,7 @@ static int copy_frame(void) {
             struct dma_buf_sync sync = {.flags = DMA_BUF_SYNC_START | DMA_BUF_SYNC_READ};
             if (!ioctl(fd, DMA_BUF_IOCTL_SYNC, &sync)) {
                 for (int y = 0; y < GL_HEIGHT; ++y)
-                    copy_row(channel->reply + y * GL_WIDTH * 4, p + y * pitch);
+                    copy_row(swap_pixels + y * GL_WIDTH * 4, p + y * pitch);
                 sync.flags = DMA_BUF_SYNC_END | DMA_BUF_SYNC_READ;
                 ok = !ioctl(fd, DMA_BUF_IOCTL_SYNC, &sync);
             }
@@ -113,6 +185,9 @@ static int start_gl(void) {
     surface = eglCreatePlatformWindowSurface(dpy, cfg, target, NULL);
     if (surface == EGL_NO_SURFACE || !eglMakeCurrent(dpy, surface, surface, ctx))
         return 6;
+    if (!check_texture_image())
+        return 11;
+    fprintf(stderr, "GLES texture_image=1\n");
     const char *renderer = (const char *)glGetString(GL_RENDERER);
     if (!renderer || !strstr(renderer, "630") || !strstr(renderer, "FD"))
         return 7;
@@ -132,14 +207,10 @@ static int start_gl(void) {
     glDisable(GL_SCISSOR_TEST);
     glScissor(0, 0, GL_WIDTH, GL_HEIGHT);
     glFinish();
-    if (!copy_frame())
+    if (!open_swap() || !copy_frame())
         return 9;
-    for (int i = 0; i < GL_WIDTH * GL_HEIGHT; ++i) {
-        const unsigned char *p = channel->reply + i*4;
-        int bottom = i >= GL_WIDTH * (GL_HEIGHT-1);
-        if (p[0] != (bottom ? 255 : 0) || p[2] != (bottom ? 0 : 255) || p[3] != 255)
-            return 10;
-    }
+    if (!gl_swap_pattern(swap_pixels))
+        return 10;
     fprintf(stderr, "GLES linear=1 bgra=1\n");
     glClearColor(0, 0, 0, 0);
     glClear(GL_COLOR_BUFFER_BIT);
@@ -201,8 +272,16 @@ static int dispatch(const struct gl_packet *p, const void *data) {
     }
     switch (p->op) {
 #include "gles_dispatch.h"
+    case OP_ImageCreate:
+        if (bytes)
+            return 0;
+        channel->result = create_image(a[0], a[1], a[2]);
+        return 1;
+    case OP_ImageDestroy:
+    case OP_ImageTarget:
+        return !bytes && image_call(p->op, a[0]);
     case OP_Start:
-        channel->result = 1;
+        channel->result = (unsigned)swap_segment + 1;
         return 1;
     case OP_Swap: {
         GLint fb;

@@ -308,9 +308,6 @@ class Hardware(unittest.TestCase):
             with self.subTest(name=name), self.assertRaises(ValueError):
                 build.create(SimpleNamespace(**(options | {name:change})))
 
-    def test_clock_without_calendar(self):
-        self.run_native('invoker', '-DWITH_CLOCK=1')
-
     def test_unpack_verify_and_reject_substitutions(self):
         for wifi in (False, True):
             with self.subTest(wifi=wifi), tempfile.TemporaryDirectory() as out:

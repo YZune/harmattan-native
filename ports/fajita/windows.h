@@ -3,9 +3,6 @@
 #include <X11/extensions/Xcomposite.h>
 #include <X11/extensions/shape.h>
 #include "contacts.h"
-#ifndef IPC_DIR
-#define IPC_DIR "/tmp"
-#endif
 
 enum role { EMPTY, DESKTOP, CALC, NOTES, CLOCK_APP, CALENDAR_APP,
 #ifdef WITH_HARDWARE
@@ -32,7 +29,7 @@ static const char *name_of[] = {"none", "home", "calc", "notes", "clock", "organ
 #include "canvas.h"
 static Display *d;
 static Window root, win[ROLE_COUNT], keyboard;
-static Atom active_atom, state_atom;
+static Atom state_atom;
 static enum role front;
 static int errors, returning, restored;
 #ifdef WITH_MCOMPOSITOR
@@ -56,8 +53,6 @@ static int swipe_input(Window child) {
 #ifdef UI_CHECK
 static Window dcp_parent;
 #endif
-#else
-static int locking(void) { return 0; }
 #endif
 
 #ifdef WITH_HARDWARE
@@ -79,7 +74,6 @@ static int observer_init(void) {
         return 0;
     shape_event += ShapeNotify;
 #endif
-    active_atom = XInternAtom(d, "_NET_ACTIVE_WINDOW", False);
     state_atom = XInternAtom(d, "WM_STATE", False);
     XSelectInput(d, root, SubstructureNotifyMask | StructureNotifyMask);
     XSync(d, False);
@@ -268,24 +262,6 @@ static void inspect(void) {
 #endif
         front = top;
     }
-    /* The desktop may issue another invoker request for a running app.
-       Only reuse a live, mapped instance of that exact application. */
-    if (!locking())
-        for (int k = CALC; k < ROLE_COUNT; k++) {
-            char file[120];
-            snprintf(file, sizeof file, IPC_DIR "/raise.%s", name_of[k]);
-            if (win[k] && !unlink(file)) {
-                XEvent request = {0};
-                request.xclient.type = ClientMessage;
-                request.xclient.window = win[k];
-                request.xclient.message_type = active_atom;
-                request.xclient.format = 32;
-                request.xclient.data.l[0] = 2;
-                XSendEvent(d, root, False, SubstructureRedirectMask | SubstructureNotifyMask, &request);
-                XSync(d, False);
-                printf("RAISE %s id=%lx\n", name_of[k], win[k]);
-            }
-        }
 #if defined(WITH_MCOMPOSITOR) && defined(DESKTOP_CHECK)
     static Window book;
     if (win[CONTACTS_APP])
@@ -304,6 +280,12 @@ static void inspect(void) {
         }
 #endif
 #if defined(WITH_MCOMPOSITOR) && defined(DESKTOP_CHECK)
+        if (book && e.type == UnmapNotify && !e.xunmap.send_event &&
+            e.xunmap.event == root && e.xunmap.window == book)
+            printf("WM book_unmap=%lx\n", book);
+        if (book && e.type == MapNotify && !e.xmap.send_event &&
+            e.xmap.event == root && e.xmap.window == book)
+            printf("WM book_map=%lx\n", book);
         if (book && e.type == DestroyNotify && !e.xdestroywindow.send_event &&
             e.xdestroywindow.event == root && e.xdestroywindow.window == book) {
             printf("WM destroyed=%lx\n", book);

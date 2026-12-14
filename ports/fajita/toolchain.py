@@ -86,7 +86,8 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None):
                     *inc, '-fPIC', '-shared', '-Wl,--hash-style=sysv,--allow-shlib-undefined,-z,defs',
                     '-Wl,-soname,libGLESv2.so', SRC/'gles-client.c', SRC/'egl-window.c',
                     SRC/'compositor-compat.c',
-                    *libraries('lib/libX11.so.6', 'lib/libXext.so.6', 'lib/libdl.so.2',
+                    *libraries('lib/libX11.so.6', 'lib/libXext.so.6', 'lib/libXdamage.so.1',
+                               'lib/libXfixes.so.3', 'lib/libdl.so.2',
                                'lib/libgcc_s.so.1', 'lib/libc.so.6'))
         tree.link(compositor.EGL, '/'+compositor.ADAPTER)
         compile_one(compositor.WORKER, *arm64, *inc, *test_gl, '-isystem', resource/'include',
@@ -94,7 +95,13 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None):
                     '-Wl,--dynamic-linker=/lib/ld-musl-aarch64.so.1', start, init, SRC/'gles-worker.c',
                     *libraries('xl/lib/libEGL.so.1', 'xl/lib/libGLESv2.so.2',
                                'xl/lib/libgbm.so.1', 'lib/ld-musl-aarch64.so.1'), builtins, fini)
-    native = [('init.c', 'init'), ('invoker.c', 'usr/bin/invoker')]
+    native = [('init.c', 'init')]
+    if '-DWITH_RETAIL_UI=1' in flags:
+        import launcher
+        compile_one(launcher.ADAPTER, *arm32[:4], '--sysroot='+str(touch_sysroot.resolve()),
+                    '-fPIC', '-shared', '-Wl,--hash-style=sysv,--allow-shlib-undefined,-z,defs',
+                    '-Wl,-soname,libfajita-session.so', *flags, SRC/'launcher-compat.c',
+                    *libraries('lib/libcreds.so.2', 'lib/libdl.so.2', 'lib/libgcc_s.so.1', 'lib/libc.so.6'))
     if '-DSYSTEM_UI=1' in flags:
         native.append(('heartbeat.c', 'bin/heartbeat'))
     if '-DWITH_RETAIL_UI=1' in flags:
@@ -102,12 +109,12 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None):
 
         inc = touch_sysroot.resolve()/'usr'/'include'
         adapters = [('paint', 'libfajita-paint.so'), ('dcp-compat', 'libfajita-dcp.so'),
-                    ('sysuid-profile', 'libfajita-profile.so'), ('contacts-memory', 'libfajita-contacts.so'),
+                    ('sysuid-profile', 'libfajita-profile.so'),
                     ('playlist', 'libfajita-playlist.so')]
         if '-DWITH_MCOMPOSITOR=1' in flags:
             adapters.append(('raster', 'libfajita-raster.so'))
         for source, name in adapters:
-            extra = ('lib/libQtContacts.so.1',) if source == 'contacts-memory' else ()
+            extra = ()
             options = [f'-DPLAYLIST_STEM="{PLAYLIST_STEM}"'] if source == 'playlist' else []
             if source == 'paint':
                 if '-DWITH_MCOMPOSITOR=1' in flags:
@@ -267,6 +274,9 @@ def check_elf(tree, scratch):
                 'init', 'xl/lib/libvulkan_freedreno.so', 'xl/lib/dri_gbm.so'):
             continue
         todo, done = [name], set()
+        if name.startswith('usr/lib/applauncherd/') or name == 'usr/bin/single-instance':
+            # X11 calls are resolved from the real launcher host.
+            todo.append('usr/bin/applauncherd.bin')
         # These two PR1.3 plugins import the Tumbler API from their host's
         # DT_NEEDED closure. Include that actual host in the symbol check.
         if name in ('usr/lib/tumbler-1/plugins/cache/tumbler-cache-plugin.so',

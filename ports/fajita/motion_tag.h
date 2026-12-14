@@ -4,7 +4,8 @@
 #include "touch.h"
 enum tag_layout { TAG_UPRIGHT, TAG_X11, TAG_PANEL };
 
-static unsigned motion_tag(const void *data, int pitch, enum tag_layout layout) {
+static unsigned motion_grid(const void *data, int pitch, enum tag_layout layout, unsigned *sum) {
+    unsigned total = 0;
     const unsigned char *pixels = data;
     unsigned tag = 2166136261u;
     for (int y = 42; y < HEIGHT; y += 23) {
@@ -19,8 +20,16 @@ static unsigned motion_tag(const void *data, int pitch, enum tag_layout layout) 
                 sy = panel_y(y);
             }
             memcpy(&pixel, pixels + pitch*sy + 4*sx, sizeof pixel);
+            if (sum)
+                total += (pixel & 255u) + ((pixel >> 8) & 255u) + ((pixel >> 16) & 255u);
             tag = (tag ^ (pixel & 0xffffffu)) * 16777619u;
         }
     }
+    if (sum)
+        *sum = total;
     return tag;
+}
+
+static inline unsigned motion_tag(const void *data, int pitch, enum tag_layout layout) {
+    return motion_grid(data, pitch, layout, NULL);
 }

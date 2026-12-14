@@ -16,6 +16,19 @@ struct gl_channel {
     unsigned char batch[GL_BATCH];
 };
 
+/* Validate the GPU startup pattern at both ends of the swap mapping.
+ * GBM is BGRA in X scanline order. The GL bottom row is blue. */
+static inline int gl_swap_pattern(const unsigned char *data) {
+    for (int i = 0; i < GL_WIDTH * GL_HEIGHT; ++i) {
+        const unsigned char *p = data + i*4;
+        int bottom = i >= GL_WIDTH * (GL_HEIGHT-1);
+        if (p[0] != (bottom ? 255 : 0) || p[2] != (bottom ? 0 : 255) || p[3] != 255 ||
+            (bottom ? p[1] != 0 : p[1] != 127 && p[1] != 128))
+            return 0;
+    }
+    return 1;
+}
+
 /* Records are padded to 32-bit alignment. Variable data is always inline. */
 static inline unsigned gl_record_size(unsigned bytes) {
     return bytes > GL_BATCH - sizeof(struct gl_packet) ? 0 :

@@ -1,0 +1,301 @@
+/* X11 native pixmaps for the private EGL/GLES share group. An image
+ * handle and every texture sibling independently retain the backing.
+ * Xvfb tracks writes to its own window backing. All other pixmaps may
+ * have shared writers that do not issue X requests. Check their live
+ * bytes on first use in each frame, even without an XDamage event. */
+extern unsigned texture_image_create(unsigned, unsigned, unsigned);
+extern void texture_image_target(unsigned);
+extern void texture_image_destroy(unsigned);
+extern void native_pixels(const uint32_t *, unsigned, unsigned, int);
+
+struct native_image {
+    struct native_image *next;
+    Pixmap pixmap;
+    unsigned width, height, depth, gl_slot;
+    int handle, refs, window;
+};
+struct sibling {
+    struct sibling *next;
+    struct native_image *image;
+    XID damage;
+    unsigned char *pixels;
+    unsigned texture, checked;
+    int ready;
+};
+static struct native_image *images;
+static struct sibling *siblings;
+static unsigned bound[32], unit;
+static XID changes, named;
+
+/* Cache one name until EGL consumes it or Xlib releases it. A missed
+ * or interleaved name simply takes the unconditional read path. */
+static void named_pixmap(Pixmap id) {
+    __atomic_store_n(&named, id, __ATOMIC_RELAXED);
+}
+
+static int forget_pixmap(Pixmap id) {
+    return id && __atomic_compare_exchange_n(&named, &id, 0, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED);
+}
+
+static XID watch_window(Pixmap id) {
+    if (!changes) {
+        int major, minor;
+        if (!XDamageQueryVersion(display, &major, &minor) || major < 1 ||
+            !XFixesQueryVersion(display, &major, &minor) || major < 2 ||
+            !(changes = XFixesCreateRegion(display, NULL, 0)))
+            return None;
+    }
+    return XDamageCreate(display, id, 3 /* NonEmpty */);
+}
+
+static void image_put(struct native_image *image) {
+    if (--image->refs)
+        return;
+    struct native_image **p = &images;
+    while (*p != image)
+        p = &(*p)->next;
+    *p = image->next;
+    if (image->gl_slot)
+        texture_image_destroy(image->gl_slot);
+    free(image);
+}
+
+EGLImageKHR eglCreateImageKHR(EGLDisplay d, EGLContext ctx, EGLenum target,
+                              EGLClientBuffer buffer, const EGLint *attrs) {
+    int texture = target == EGL_GL_TEXTURE_2D_KHR;
+    if (!d || d != display || !buffer || (texture ? ctx != &group : ctx || target != EGL_NATIVE_PIXMAP_KHR)) {
+        error = EGL_BAD_PARAMETER;
+        return EGL_NO_IMAGE_KHR;
+    }
+    unsigned level = 0, preserve = 0;
+    for (; attrs && *attrs != EGL_NONE; attrs += 2) {
+        if (attrs[0] == EGL_IMAGE_PRESERVED_KHR && (attrs[1] == EGL_TRUE || attrs[1] == EGL_FALSE))
+            preserve = attrs[1];
+        else if (texture && attrs[0] == EGL_GL_TEXTURE_LEVEL_KHR && attrs[1] >= 0)
+            level = attrs[1];
+        else {
+            error = EGL_BAD_ATTRIBUTE;
+            return EGL_NO_IMAGE_KHR;
+        }
+    }
+    if (texture) {
+        struct native_image *image = calloc(1, sizeof *image);
+        if (!image) {
+            error = EGL_BAD_ALLOC;
+            return EGL_NO_IMAGE_KHR;
+        }
+        image->gl_slot = texture_image_create((unsigned)(uintptr_t)buffer, level, preserve);
+        if (!image->gl_slot) {
+            free(image);
+            error = EGL_BAD_PARAMETER;
+            return EGL_NO_IMAGE_KHR;
+        }
+        image->handle = image->refs = 1;
+        image->next = images;
+        images = image;
+        return (EGLImageKHR)image;
+    }
+    Pixmap pixmap = (Pixmap)(uintptr_t)buffer;
+    Window root;
+    int x, y;
+    unsigned w = 0, h = 0, border, depth = 0;
+    int found = XGetGeometry(display, pixmap, &root, &x, &y, &w, &h, &border, &depth);
+    /* The transfer has its own bound. A pixmap need not fit in the
+     * swap surface, for example while rotating an application. */
+    if (!found || !w || !h || w > 4096 || h > 4096 || !gl_record_size(w*h*4) ||
+        (depth != 24 && depth != 32)) {
+        fprintf(stderr, "EGL geometry=%d id=%lu size=%ux%u depth=%u\n", found, (unsigned long)pixmap, w, h, depth);
+        fprintf(stderr, "EGL invalid=201\n");
+        error = EGL_BAD_NATIVE_PIXMAP;
+        return EGL_NO_IMAGE_KHR;
+    }
+    struct native_image *image = calloc(1, sizeof *image);
+    if (!image) {
+        error = EGL_BAD_ALLOC;
+        return EGL_NO_IMAGE_KHR;
+    }
+    *image = (struct native_image){images, pixmap, w, h, depth, 0, 1, 1, forget_pixmap(pixmap)};
+    images = image;
+    return (EGLImageKHR)image;
+}
+
+static struct native_image *live_handle(void *handle) {
+    for (struct native_image *i = images; i; i = i->next)
+        if (i == handle && i->handle)
+            return i;
+    return NULL;
+}
+
+EGLBoolean eglDestroyImageKHR(EGLDisplay d, EGLImageKHR handle) {
+    struct native_image *i = live_handle(handle);
+    if (!d || d != display || !i) {
+        error = EGL_BAD_PARAMETER;
+        return EGL_FALSE;
+    }
+    i->handle = 0;
+    image_put(i);
+    return EGL_TRUE;
+}
+
+void pixmap_unit(unsigned slot) {
+    if (slot >= GL_TEXTURE0 && slot < GL_TEXTURE0 + 32)
+        unit = slot - GL_TEXTURE0;
+}
+
+void pixmap_bind(unsigned target, unsigned texture) {
+    if (target == GL_TEXTURE_2D)
+        bound[unit] = texture;
+}
+
+static void detach_image(unsigned texture) {
+    for (struct sibling **at = &siblings; *at; at = &(*at)->next) {
+        struct sibling *s = *at;
+        if (s->texture == texture) {
+            *at = s->next;
+            if (s->damage)
+                XDamageDestroy(display, s->damage);
+            free(s->pixels);
+            image_put(s->image);
+            free(s);
+            return;
+        }
+    }
+}
+
+void pixmap_replace(unsigned target) {
+    if (target == GL_TEXTURE_2D)
+        detach_image(bound[unit]);
+}
+
+void pixmap_deleted(unsigned n, const unsigned *names) {
+    for (unsigned i = 0; i < n; ++i) {
+        detach_image(names[i]);
+        for (unsigned j = 0; j < 32; ++j)
+            if (bound[j] == names[i])
+                bound[j] = 0;
+    }
+}
+
+/* Comparing 32-bit pixels does not need memcmp's byte ordering. Allow
+ * the driver compiler to reduce whole vectors, including the tail. */
+static int same_pixels(const uint32_t *a, const uint32_t *b, unsigned count) {
+    uint32_t changed = 0;
+    for (unsigned i = 0; i < count; ++i)
+        changed |= a[i] ^ b[i];
+    return !changed;
+}
+
+static void refresh_image(struct sibling *s, unsigned slot) {
+    struct native_image *i = s->image;
+    if (s->damage) {
+        /* Clear only our private region before sampling. A repaint
+         * during the upload will still be visible on the next draw. */
+        int n = -1;
+        XDamageSubtract(display, s->damage, None, changes);
+        XRectangle *rects = XFixesFetchRegion(display, changes, &n);
+        if (rects)
+            XFree(rects);
+        if (s->ready && !n) {
+            static int reported;
+            if (!reported) {
+                reported = 1;
+                fprintf(stderr, "EGL window_damage=1\n");
+            }
+            return;
+        }
+    }
+    Display *d;
+    XImage *buffer = egl_upload_buffer(&d), local, *pixels = NULL;
+    if (buffer && i->width*i->height <= GL_WIDTH*GL_HEIGHT) {
+        local = *buffer;
+        local.width = i->width;
+        local.height = i->height;
+        local.bytes_per_line = i->width * 4;
+        local.depth = i->depth;
+        if (XShmGetImage(d, i->pixmap, &local, 0, 0, AllPlanes))
+            pixels = &local;
+    }
+    if (!pixels)
+        pixels = XGetImage(display, i->pixmap, 0, 0, i->width, i->height, AllPlanes, ZPixmap);
+    if (!pixels || pixels->bits_per_pixel != 32 || pixels->byte_order != LSBFirst ||
+        pixels->bytes_per_line != (int)i->width*4) {
+        fprintf(stderr, "EGL invalid=202\n");
+        _exit(74);
+    }
+    size_t bytes = (size_t)i->width*i->height*4;
+    if (s->pixels && s->ready && same_pixels((uint32_t *)s->pixels, (uint32_t *)pixels->data, bytes / 4)) {
+        if (pixels != &local)
+            XDestroyImage(pixels);
+        return;
+    }
+    if (s->pixels)
+        memcpy(s->pixels, pixels->data, bytes);
+    unsigned saved = unit;
+    if (saved != slot)
+        glActiveTexture(GL_TEXTURE0 + slot);
+    native_pixels((const uint32_t *)pixels->data, i->width, i->height, i->depth == 24);
+    if (pixels != &local)
+        XDestroyImage(pixels);
+    if (saved != slot)
+        glActiveTexture(GL_TEXTURE0 + saved);
+    static int transfers[2], bar, refresh, live;
+    if (!live) {
+        live = 1;
+        fprintf(stderr, "EGL live_pixmap=1\n");
+    }
+    if (i->width == GL_WIDTH && i->height == GL_HEIGHT && !transfers[i->depth == 32]) {
+        transfers[i->depth == 32] = 1;
+        fprintf(stderr, "EGL transfer=%u\n", i->depth);
+    }
+    if (i->width == GL_WIDTH && i->height == 72) {
+        if (!bar) {
+            bar = 1;
+            fprintf(stderr, "EGL bar_width=854\n");
+        }
+        if (s->ready && !refresh) {
+            refresh = 1;
+            fprintf(stderr, "EGL status_refresh=1\n");
+        }
+    }
+    s->ready = 1;
+}
+
+void glEGLImageTargetTexture2DOES(GLenum target, void *handle) {
+    struct native_image *image = live_handle(handle);
+    unsigned texture = bound[unit];
+    if (target != GL_TEXTURE_2D || !texture || !image) {
+        fprintf(stderr, "EGL invalid=203\n");
+        _exit(74);
+    }
+    detach_image(texture);
+    if (image->gl_slot) {
+        texture_image_target(image->gl_slot);
+        return;
+    }
+    struct sibling *s = calloc(1, sizeof *s);
+    if (!s)
+        _exit(74);
+    if (image->window)
+        s->damage = watch_window(image->pixmap);
+    if (!s->damage && !(s->pixels = malloc((size_t)image->width*image->height*4)))
+        _exit(74);
+    ++image->refs;
+    s->texture = texture;
+    s->image = image;
+    s->next = siblings;
+    siblings = s;
+    refresh_image(s, unit);
+}
+
+void prepare_pixmaps(void) {
+    for (struct sibling *s = siblings; s; s = s->next) {
+        if (s->checked == serial+1)
+            continue;
+        for (unsigned slot = 0; slot < 32; ++slot)
+            if (bound[slot] == s->texture) {
+                refresh_image(s, slot);
+                s->checked = serial + 1;
+                break;
+            }
+    }
+}

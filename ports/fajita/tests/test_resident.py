@@ -49,7 +49,7 @@ class Resident(unittest.TestCase):
         self.assertEqual(re.findall(r'SNAP\(\d+, (\w+)\)', (SRC/'power_check.h').read_text()), power_replay.SHOTS)
         for chinese in (True, False):
             entry = resident.launcher(chinese)
-            self.assertIn(b'Exec=/usr/bin/invoker --type=m /usr/bin/fajita-power\n', entry)
+            self.assertIn(b'Exec=/usr/bin/fajita-power --show\n', entry)
             self.assertNotIn(b'reboot', entry)
         self.assertTrue(resident.icon().startswith(b'\x89PNG\r\n\x1a\n'))
 

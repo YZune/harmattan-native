@@ -1,0 +1,35 @@
+/* Fixed replay diagnostics only. Never forward a command line, path or
+ * free-form application output to the paired host. */
+static void launch_check(void) {
+    static long cursor;
+    static const char *const events[] = {
+        "BOOST invoker=# pid=#", "BOOST app=# pid=#", "BOOST denied=# pid=#",
+        "BOOST plugin-error=# pid=#", "BOOST credential-error=# pid=#",
+        "BOOST peer-error=# pid=#", "BOOST unresolved=# pid=#",
+        "BOOST owner=# pid=#", "BOOST tracker=# pid=#",
+        "BOOST identity=# pid=#"
+    };
+    static unsigned count;
+    int fd = open("/tmp/boost-check", O_RDONLY | O_CLOEXEC | O_NONBLOCK | O_NOFOLLOW);
+    if (fd < 0)
+        return;
+    FILE *f = fdopen(fd, "r");
+    if (!f) {
+        close(fd);
+        return;
+    }
+    char line[512];
+    if (!fseek(f, cursor, SEEK_SET))
+        for (unsigned i = 0; i < 128 && count < 96 && fgets(line, sizeof line, f); ++i) {
+            if (!strchr(line, '\n') && feof(f))
+                break;
+            cursor = ftell(f);
+            for (unsigned j = 0; j < sizeof events / sizeof *events; ++j)
+                if (gl_log_matches(line, events[j])) {
+                    say("%s", line);
+                    ++count;
+                    break;
+                }
+        }
+    fclose(f);
+}

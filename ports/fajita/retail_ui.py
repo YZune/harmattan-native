@@ -4,19 +4,21 @@ import time
 import re
 from pathlib import Path
 import desktop
+import launcher
+import retail_pixels as pixels
 from image import require, sha
 
 CHECK_SECONDS = 150
 DCP = 'usr/bin/duicontrolpanel.launch'
 LOCK = 'usr/lib/meegotouch/applicationextensions/libsysuid-screenlock-nokia.so'
 MAIN = 'usr/share/applications/duicontrolpanel.desktop'
-ORIGINAL_ENTRY = 'etc/duicontrolpanel.desktop'
 EXTENSION = 'usr/share/meegotouch/applicationextensions/sysuid-screenlock.desktop'
 PLUGIN = 'usr/lib/duicontrolpanel/applets/'
-CLOSE_ICON = 'usr/share/themes/blanco/meegotouch/icons/icon-m-framework-close-thumbnail.png'
 PINS = {
-    CLOSE_ICON: '2969b00432b89497fdd7e2736de08883a2a3267ee955e12f530b8f5303b6581e',
-    ORIGINAL_ENTRY: 'c412db68b90f6d53e41ecf2ae61c7c79f5d48ad103a7fbbf9245a618fb95805d',
+    **pixels.PINS,
+    'usr/share/themes/base/meegotouch/libmeegotouchcore/style/mdialoganimationstyle.css':
+        '8e713e93fa99d6717651575c533ec749d7a5268d3c26ffbc1906bf880cc5ea93',
+    MAIN: 'c412db68b90f6d53e41ecf2ae61c7c79f5d48ad103a7fbbf9245a618fb95805d',
     'usr/share/backgrounds/Blue lights.jpg': '6b37d344c0e9da96bf8a6b7d56b65a4ddcf1787cb9e4073d11b11eb086ad7908',
     DCP: '1db02048ea83075ebaf3802a8a7a10ced307a88b7bff03d08224feb33adb6dfc',
     LOCK: 'd87a14d19452def63f9187247f0c64c15330f5571a5d1bcaf367cb984fc229ae',
@@ -58,17 +60,9 @@ APPLETS = {
 CATEGORIES = ('phone', 'timendate', 'wallpaper', 'applications', 'sounds_n_vibra',
               'notificationsevents', 'notifications', 'eventsfeed', 'aboutmydevice')
 THUMBNAILS = ('Cache1', 'Manager1', 'Thumbnailer1')
-SERVICES = ('com.nokia.DuiControlPanel', 'com.nokia.systemui.ScreenLock', 'com.nokia.mce',
+SERVICES = ('com.nokia.DuiControlPanel', 'com.nokia.DcpAppletLauncher', 'com.nokia.systemui.ScreenLock', 'com.nokia.mce',
             'com.meego.inputmethodpluginmanager1', 'com.nokia.profiled', 'com.nokia.time') + tuple(
                 'org.freedesktop.thumbnails.'+name for name in THUMBNAILS)
-
-
-def launcher(original):
-    """Use the shipped Exec line on every tap. The D-Bus shortcut requests
-    mainPage even when a systemwide wallpaper editor is still open."""
-    shortcut = b'X-Maemo-Service=com.nokia.DuiControlPanel\n'
-    require(original.count(shortcut) == 1, 'unexpected Settings desktop entry')
-    return original.replace(shortcut, b'')
 
 
 def select(retail, chinese):
@@ -83,7 +77,7 @@ def select(retail, chinese):
     retail.include('/etc/xdg/thumbnails/flavors.conf')
     for name in THUMBNAILS:
         retail.include('/usr/share/dbus-1/services/org.xfce.Tumbler.'+name+'.service')
-    retail.include('/'+MAIN, ORIGINAL_ENTRY)
+    retail.include('/'+MAIN)
     for name in (EXTENSION, 'etc/duicontrolpanel.conf',
                  'usr/share/dbus-1/services/profiled.service',
                  'usr/share/dbus-1/services/com.nokia.duicontrolpanel.service'):
@@ -169,7 +163,7 @@ def mode(meta):
 def verify(tree, meta):
     enabled = mode(meta)
     desktop.verify(tree, meta)
-    for name in (DCP, LOCK, MAIN, ORIGINAL_ENTRY, EXTENSION, 'bin/screen-service', 'usr/lib/libfajita-dcp.so',
+    for name in (DCP, LOCK, MAIN, EXTENSION, 'bin/screen-service', 'usr/lib/libfajita-dcp.so',
                  'usr/lib/libfajita-profile.so'):
         require((name in tree.rows) == enabled, 'wrong retail UI contents '+name)
     init = tree.resolve('init')
@@ -214,11 +208,11 @@ def verify(tree, meta):
     require((b'STAGES %ld' in bridge) == ('threads' in meta and 'workload' in meta),
             'thread replay monitor mismatch')
     require((b'WORKLOAD %s %s ' in bridge) == ('workload' in meta), 'workload monitor mismatch')
-    invoker = tree.resolve('usr/bin/invoker')
+    adapter = tree.resolve('usr/lib/libfajita-session.so') if enabled else b''
     require((b'/bin/screen-service' in init) == enabled and
             (b'/usr/lib/libfajita-profile.so' in init) == enabled and
-            (b'/usr/bin/duicontrolpanel.launch' in invoker) == enabled and
-            (b'/usr/lib/libfajita-dcp.so' in invoker) == enabled and
+            (b'/usr/bin/duicontrolpanel.launch' in adapter) == enabled and
+            (b'/usr/lib/libfajita-dcp.so' in init) == enabled and
             (b'duicontrolpanel.launch' in bridge) == enabled, 'retail UI client mismatch')
     if not enabled:
         return
@@ -226,6 +220,7 @@ def verify(tree, meta):
             'missing original Settings or screen lock records')
     for name, digest in PINS.items():
         require(sha(tree.resolve(name)) == digest, 'changed original UI input '+name)
+    pixels.verify_player(tree)
     service = tree.resolve('bin/screen-service')
     replay = meta['mode'] == 'ui-check'
     sound_probe = replay and meta['hardware'].get('mcompositor', False) and not any(
@@ -238,8 +233,7 @@ def verify(tree, meta):
     require(all(x in service for x in (b'tklock_open', b'tklock_close', b'/run/fajita',
             b'/system/osso/dsm/display/display_brightness')) and
             b'Extension=libsysuid-screenlock-nokia.so' in tree.resolve(EXTENSION) and
-            meta['sources'][ORIGINAL_ENTRY]['source'] == '/'+MAIN and
-            tree.resolve(MAIN) == launcher(tree.resolve(ORIGINAL_ENTRY)),
+            meta['sources'][MAIN]['source'] == '/'+MAIN,
             'incomplete DCP or screen lock service')
     plugins = {PLUGIN+'lib'+k+'.so' for k in APPLETS}
     desktops = {'usr/lib/duicontrolpanel/'+k+'.desktop' for row in APPLETS.values() for k in row}
@@ -302,10 +296,14 @@ def client_owners(text, roles):
     for role, (program, module) in roles.items():
         lines = re.findall(rf'^PROCESS {role} (.*)$', text, re.M)
         gui = int(role not in ('ScreenService', 'Store', 'Freedreno'))
-        parsed = re.fullmatch(rf'/{re.escape(program)} pid=([1-9]\d*) QtGui={gui} '
+        executable = launcher.DAEMON if program in launcher.APPS else program
+        parsed = re.fullmatch(rf'/{re.escape(executable)} pid=([1-9]\d*) QtGui={gui} '
                               rf'{re.escape(module)}=1 emulation=0', lines[0]) if len(lines) == 1 else None
         require(parsed and int(parsed[1]) > 1 and re.findall(rf'^OWNER {role} (.*)$', text, re.M) ==
                 [f'pid={parsed[1]} uid=1000 gid=1000'], 'unverified ARM client '+role)
+        if program in launcher.APPS:
+            require(re.findall(rf'^BOOSTED {role} (.*)$', text, re.M) == [f'/{program} pid={parsed[1]}'],
+                    'missing application or M booster mapping '+role)
         owners[role] = parsed[1]
     programs = {program for program, _ in roles.values()}
     require(len({(roles[role][0], pid) for role, pid in owners.items()}) == len(programs) ==
@@ -505,6 +503,10 @@ def body_digest(label, rgb, text, launcher_shots):
     return sha(rgb[36*1440:])
 
 
+# The title above can already match while the options are still moving.
+TIMEOUT_DIALOG = '66413162ea80a21275701319092c67d3883f929f5c9d910db168b42fe34b856b'
+
+
 def check_render(label, rgb):
     require(len(rgb) == 480*854*3, 'wrong portrait size')
     if label == 'home':
@@ -529,6 +531,8 @@ def check_render(label, rgb):
             band = b''.join(band[y:y+471*3] + bytes(12) + band[y+475*3:y+1440]
                             for y in range(0, len(band), 1440))
         require(sha(band) == digest, 'wrong PR1.3 content '+label)
+        if label == 'timeout':
+            require(sha(rgb[249*1440:622*1440]) == TIMEOUT_DIALOG, 'incomplete timeout dialog')
     if label in ('home', 'settings', 'root', 'last_home'):
         require(bright_pixels(rgb, 373, 0, 107, 36) >= 40, 'missing status time '+label)
     if label in ('lock', 'cancel', 'over_dcp', 'woken', 'last_lock'):

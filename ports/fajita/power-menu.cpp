@@ -6,6 +6,7 @@
 #include <QPainter>
 #include <QWidget>
 #include <errno.h>
+#include <fcntl.h>
 #include <sys/socket.h>
 #include <unistd.h>
 #include "battery_gauge.h"
@@ -250,6 +251,10 @@ public:
 };
 
 int main(int argc, char **argv) {
+    if (argc == 2 && getuid() == 1000 && !strcmp(argv[1], "--show")) {
+        int fd = open(POWER_SHOW_FILE, O_WRONLY | O_CLOEXEC | O_NOFOLLOW | O_CREAT | O_EXCL, 0600);
+        return fd >= 0 ? close(fd) : (errno == EEXIST ? 0 : 1);
+    }
     if (argc != 1 || getuid() != 1000)
         return 64;
     QApplication app(argc, argv);

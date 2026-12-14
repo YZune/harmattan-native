@@ -385,6 +385,7 @@ static int render_frame(const char *refresh, int snapshot) {
 #endif
         if ((ready || (win[DESKTOP] && distinct > 3)) && changed) {
 #ifdef MOTION_CHECK
+            observe_direct(source);
             if (motion.name && !strcmp(motion.name, "home"))
                 pan_observe(&pan_watch, previous);
 #endif

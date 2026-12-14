@@ -24,8 +24,6 @@ static void *next(const char *name) {
     return p;
 }
 
-#include "window_upload.h"
-
 /* PR1.3 redirects the fullscreen client before expanding the two overlay
  * shapes. A software X server exposes the backing desktop in between.
  * Bracket just the return from direct rendering. The native manager still
@@ -130,46 +128,44 @@ int XUngrabServer(Display *display) {
     return ungrab(display);
 }
 
-/* On the N9 a bound EGLImage tracks the live sysuid pixmap. PR1.3's
- * updatePixmap uploads an X copy only when status-bar geometry is dirty.
- * For unchanged geometry defer the stock X upload to the next bind.
- * Read the texture object from the pinned ARM32 ABI (the same member
- * used by both accessors) and check both IDs before calling its method. */
-extern unsigned bar_uploads;
-static void *pending_bar;
+#ifdef MOTION_CHECK
+extern unsigned egl_last_swap(void);
 
-void _ZN17MStatusBarTexture12updatePixmapEv(void *bar) {
-    static void (*update)(void *);
-    if (!update)
-        update = next("_ZN17MStatusBarTexture12updatePixmapEv");
-    unsigned before = bar_uploads;
-    update(bar);
-    pending_bar = before == bar_uploads ? bar : NULL;
+/* Observe the stock splash constructor and actual app match independently
+ * of invoker and the M booster. Leave every argument and result unchanged. */
+void *_ZN13MSplashScreenC1EjRK7QStringS2_j(void *self, unsigned pid, const void *portrait,
+                                           const void *landscape, unsigned pixmap) {
+    void *(*original)(void *, unsigned, const void *, const void *, unsigned) =
+        next("_ZN13MSplashScreenC1EjRK7QStringS2_j");
+    void *result = original(self, pid, portrait, landscape, pixmap);
+    unsigned long (*window_pixmap)(const void *) = next("_ZNK13MSplashScreen12windowPixmapEv");
+    Display *(*display)(void) = next("_ZN8QX11Info7displayEv");
+    Pixmap source = window_pixmap(self);
+    Window root;
+    int x, y;
+    unsigned width = 0, height = 0, border, depth;
+    if (source && !XGetGeometry(display(), source, &root, &x, &y, &width, &height, &border, &depth))
+        width = height = 0;
+    fprintf(stderr, "EGL splash=%u source=%ux%u swap=%u\n", pid, width, height, egl_last_swap());
+    return result;
 }
 
-GLuint _ZNK17MStatusBarTexture7textureEv(void *bar) {
-    static GLuint (*texture)(void *);
-    if (!texture)
-        texture = next("_ZNK17MStatusBarTexture7textureEv");
-    GLuint id = texture(bar);
-    if (pending_bar == bar && id) {
-        pending_bar = NULL;
-        unsigned long (*pixmap)(void *) = next("_ZNK17MStatusBarTexture14pixmapDrawableEv");
-        unsigned long xid = pixmap(bar);
-        const void *member = (const char *)bar + 120;
-        void *owner;
-        memcpy(&owner, member, sizeof owner);
-        if (owner && xid) {
-            unsigned ids[2];
-            memcpy(ids, (const char *)owner + 4, sizeof ids);
-            if (ids[0] == xid && ids[1] == id) {
-                unsigned before = bar_uploads;
-                _ZN18MTextureFromPixmap6updateEv(owner);
-                static int logged;
-                if (bar_uploads != before && !logged++)
-                    fprintf(stderr, "EGL status_refresh=1\n");
-            }
-        }
-    }
-    return id;
+_Bool _ZNK13MSplashScreen7matchesEP20MWindowPropertyCache(void *self, void *properties) {
+    _Bool (*original)(void *, void *) = next("_ZNK13MSplashScreen7matchesEP20MWindowPropertyCache");
+    _Bool matched = original(self, properties);
+    fprintf(stderr, "EGL splash_match=%d swap=%u\n", (int)matched, egl_last_swap());
+    return matched;
 }
+
+/* On first damage the original crossFadeTo ends a running Swipe group
+ * at its duration, then fades in the application. Record the exact last
+ * swap before that call, never touch the group or its current time. */
+void _ZN25MCompositeWindowAnimation11crossFadeToEP16MCompositeWindow(void *self, void *app) {
+    void (*original)(void *, void *) = next("_ZN25MCompositeWindowAnimation11crossFadeToEP16MCompositeWindow");
+    unsigned long (*window)(const void *) = next("_ZNK16MCompositeWindow6windowEv");
+    void *(*group)(const void *) = next("_ZNK25MCompositeWindowAnimation14animationGroupEv");
+    int (*state)(const void *) = next("_ZNK18QAbstractAnimation5stateEv");
+    fprintf(stderr, "EGL splash_fade=%lu state=%d swap=%u\n", window(app), state(group(self)), egl_last_swap());
+    original(self, app);
+}
+#endif

@@ -116,11 +116,13 @@ static const struct test_step steps[] = {
     SWIPE(12500, 321, 167, -145, 0), SNAP(13900, light),
     PRESS(14400, 167, 251), SNAP(15900, phone),
     PRESS(16500, 168, 214), SNAP(18300, display),
-    PRESS(18800, 226, 146), SNAP(19600, timeout), PRESS(20200, 110, 341),
-    SNAP(21300, short_timeout), BACK(21900), PRESS(23200, 166, 136), SNAP(25400, battery),
+    /* MDialog waits 200 ms and runs its content animation for 550 ms
+     * after activation. Sample the settled sheet after a 100 ms tap. */
+    PRESS(18800, 226, 146), SNAP(20300, timeout), PRESS(20700, 110, 341),
+    SNAP(21800, short_timeout), BACK(22200), PRESS(23400, 166, 136), SNAP(25400, battery),
     BACK(26100), BACK(27300), PRESS(28500, 160, 510), SNAP(30200, language),
     PRESS(30900, 155, 136), SNAP(32900, clock),
-    PRESS(33500, 217, 305), SNAP(34400, hour_menu), PRESS(35000, 80, 437),
+    PRESS(33500, 217, 305), SNAP(35000, hour_menu), PRESS(35400, 80, 437),
     SNAP(36800, twelve), BACK(37500), PRESS(38700, 178, 215), SNAP(41000, region),
     BACK(41700), PRESS(43000, 172, 296), SNAP(46200, input),
     BACK(47000), BACK(48300), PRESS(49600, 157, 592), SNAP(51700, apps),
@@ -140,8 +142,10 @@ static const struct test_step steps[] = {
     PRESS(78200, 223, 430), SNAP(81000, wallpaper),
     PRESS(81500, 228, 186), SNAP(83200, preview),
     LEAVE(83800), SNAP(85200, editor_home),
-    SETTINGS(85800), SNAP(87400, reopened),
-    PRESS(88000, 90, 35), SNAP(89400, discarded),
+    /* The original Settings entry requests the root page over D-Bus.
+     * Restore the specific open sheet through Home's task card. */
+    SWIPE(85600, 391, 600, -324, 0), OPEN(86700, DCP_APP, 95, 225), SNAP(87600, reopened),
+    PRESS(88100, 90, 35), SNAP(89400, discarded),
     PRESS(90000, 228, 186), SNAP(91600, chosen),
     PRESS(92100, 390, 35), SNAP(94200, applied),
     BACK(94900), SNAP(96900, root),
@@ -149,8 +153,10 @@ static const struct test_step steps[] = {
     PRESS(128100, 206, 475), SNAP(129100, single),
     {129600, TWICE, NULL, 206, 475, 0, 0}, SNAP(131300, woken),
     SWIPE(131900, 477, 450, -390, 0), SNAP(133600, resumed),
-    LEAVE(134200), SNAP(135900, final_home),
-    {136600, KEY, NULL, 0, 0, 0, 0}, SNAP(138600, last_lock),
+    /* Returning from that card takes us to the switcher. Slide back
+     * to Applications before checking its full content and the lock. */
+    LEAVE(134200), SWIPE(135500, 60, 600, 324, 0), SNAP(137100, final_home),
+    {137600, KEY, NULL, 0, 0, 0, 0}, SNAP(139000, last_lock),
     SWIPE(139500, 220, 853, 0, -699), SNAP(141600, last_home),
     {142800, GLIDE, "home", 390, 690, -300, 0},
 #endif

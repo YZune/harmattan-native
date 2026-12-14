@@ -3,6 +3,7 @@ import re
 from itertools import pairwise
 
 import desktop_replay as shell
+import retail_pixels as pixels
 import retail_ui as ui
 from image import require, sha
 
@@ -28,41 +29,48 @@ CLIENTS = ui.SYSTEM_CLIENTS | {
 
 # Exact invariant areas in the PR1.3 Chinese rendering. The remaining
 # areas include a clock face, dates, saved times and a blinking caret.
-ENGLISH_KEYS = ((0, 548, 480, 854), '338ef77b8d731ed09834566c322a6daad830d8c83c9971834d5534f5efcad8fd')
+# EGL images retain premultiplied antialiased edges. The earlier Qt
+# round trip differed by one level on each checked keyboard and up to
+# four in the translucent candidate strip. Keep exact pins throughout.
+ENGLISH_KEYS = ((0, 548, 480, 854), 'd349853263a5657325801d26e96fa20b5af4cb909d504fe8c9e91940e4f0e580')
 REGIONS = {
     'zero': ((0, 0, 480, 854), '28f94ac7872a5cc27087314ac00430c0a8c1197d8b3ce1d838127e0594590c8d'),
     'five': ((0, 0, 480, 854), 'adf5c1219160a025944ff9a09def6084b50f3634284a4e9092cf7aeb8804ba45'),
-    'clock': ((0, 0, 480, 65), 'f98608b431635e1197b55da2b7309e21ad64b5a4458b06c9f24e9d2965dc66db'),
-    'quick': ((0, 694, 480, 854), '4f7b93c47219c0d27f6c74752b21217475bf6a02bf41133a79603c94b71b654d'),
-    'notes': ((0, 0, 480, 854), '83b15918702893c22dd37e2ea1dc22054007bc4e3313f4c8846e2ea5c67f3538'),
+    # PR1.3 Clock keeps its status bar. The same original title begins
+    # at y=36 with the unmodified application arguments.
+    'clock': ((0, 36, 480, 101), 'f98608b431635e1197b55da2b7309e21ad64b5a4458b06c9f24e9d2965dc66db'),
+    'quick': ((0, 694, 480, 854), 'dde2d7786ff2c0f578a71500265edf3eb93d8d2ad1e1b731b3aace56a92d9a85'),
+    # The status bar leaves 818 rows. The original empty label stays
+    # centred and the toolbar stays bottom-aligned.
+    'notes': ((0, 36, 480, 854), 'f6630a36657a1a1318c340384f6ab2521585eca5fec0124994aab7837b0adf36'),
     'note': ENGLISH_KEYS,
     'layout_en': ENGLISH_KEYS,
-    'layout_zh': ((0, 548, 480, 854), '4a290b700124614d1fde56e97e87c215e2e4d804dde2963b746ab6541f260ac1'),
-    'text': ((0, 134, 66, 180), 'aa5a2582c54d87eb41993fd7b158d969ef1e1f43c70c3809e48e2e3a13980864'),
-    'stored': ((0, 0, 480, 144), 'b37854b91b262fb69d2b8a3ec0960482edc693e7a1c2a3082166d25286e0aec4'),
-    'calendar': ((0, 557, 480, 854), 'cc8dc75ee4a04cc330eb71c10b76bf23b95914b2adf4c7aa8dcbb051a82ee00c'),
+    'layout_zh': ((0, 548, 480, 854), '876668f2022d7c5859e572366965e257544e5313151f1dfb461eadcdbc4d0655'),
+    'text': ((0, 170, 66, 216), '71728b08d79751439a0f3c8f67f3a170d8fd96aa432a384438f9f9b9fac38e47'),
+    'stored': ((0, 36, 480, 180), 'b37854b91b262fb69d2b8a3ec0960482edc693e7a1c2a3082166d25286e0aec4'),
+    'calendar': ((0, 557, 480, 854), '42ba528dab58ea2e4a7601a511c183704d731c759a8308250b243c03602edd5f'),
     # The stock Music app chooses a different album art colour on each run.
     'music': ((0, 180, 480, 854), '42f1b5da68fb820bfeeda9c2549d6f7556b23548ed50827f77168cdd2215e57f'),
     'songs': ((0, 0, 480, 659), 'f8557094a5526f94ba81e8241930586b7f586fcd3f8677acce91bfd56fd29fc6'),
-    'menu_paused': ((0, 388, 480, 482), 'a6b65836251bc0d4d1dc1cd35a547e259ae78fbf1133c5d4b81835f66375624a'),
-    'menu_playing': ((0, 388, 480, 482), 'db733b969ae667d1d3c56d7cc335568e40ddf0d37f8e9639ce66e4d96363f1ec'),
+    'menu_paused': ((0, 388, 480, 482), '8996e43b5cbc949a29f29ab7074723f4fe1cfc4072639a88555909d67e99c904'),
+    'menu_playing': ((0, 388, 480, 482), 'b6505d6163a19bb8661266b165457377a9b889b31bb888b93fde244e8eece32e'),
 }
 
 
 # Fixed regions reviewed in the original N9 270-degree orientation.
 # The same row in the clock is dimmed when the quick launch bar is up.
 COMPOSITED = {
-    'alarmsclock': 'cf3e825558c882c46f62c9bc8026b5bff9f28fb25efae3b29b233d161028a1e3',
-    'alarmsquick': 'b28dcbef037ea9b6f66c03b0dedc7afc07a15f7f8f7c3e94e306d1245c7c7ac3',
-    'candidates': 'f58b8ed3dacecf6401421dfc762f4f47df894f52fef74e98a8d849e42a1e8d4a',
-    'committed': '94b5793abdc0736faa6c2590e2622f1bf8b62798d5608c40398cbbd98fc3f1dc',
+    # Preserve the full 346-row check. Use rows [472,806) of the
+    # original view followed by its bottom corners [842,854).
+    'alarmsclock': '46788d7c9179da6b91e76f55e75d29bae2ff20619a7824e8d25c6910fa725cb7',
+    'alarmsquick': '140c7d9519e0cdcdfffb554b34e4dda71a83a4b09797706f1ef637981d9b3dd1',
+    'candidates': '064cf2e8944ec143ab35893928a4394304a40180482b7504df88d2588836e73c',
+    'committed': '080b6a93cf2c94451a3a93bf194b3cfc70dc0f5616d410e92741c329a619f65e',
     'saved_zh': '99a0498f505515375d9208d3bc41d4fb4568652b0dc4a82a1b56ffbfdec132b3',
     'month': '7b58c37f74f3233f1cc2c1a409b0bb2f443dfcfe79f049908957f9526d500251',
     'app_switcher': '1cae4a5f22bf80ec0a991b5dc29e4fff7c86d730e00fae0b24e60470751bb47a',
     'playing_name': 'ddfa81f2654f5cf9aa80c72dbdedc356e3e8c1bd7862e37811cb10fffa8019b8',
     'duration': 'e908036f312f0f639cd356f8eebdcc5140d487a69871c657324e0b27d1efdc37',
-    'playing': '624ada9e5aa3e4a128b325e88a41b5d33320649f9d39dd215f69d5f05ca4ace4',
-    'paused': '07db62bbae03705913d2cfdf0f5e2b83d6c98a989fe1c9c8ce5cdacb6dcb4de4',
 }
 
 
@@ -70,12 +78,15 @@ def check_ime(label, rgb):
     # No part of the old input view may cover the editor or remain
     # behind a dismissed candidate list. Check every column, including
     # those outside the candidate glyphs.
-    require(min(rgb[183*1440:467*1440]) == 255, 'stale keyboard pixels over Notes')
+    # Only the first 121 columns can contain the placeholder, typed text
+    # or caret through row 205. Check the entire width below that line.
+    require(min(rgb[206*1440:467*1440]) == min(shell.crop(rgb, 121, 183, 480, 206)) == 255,
+            'stale keyboard pixels over Notes')
     strip = rgb[477*1440:533*1440]
     if label == 'candidates':
         # The last key popup can still cover candidates to the right of
         # the selected phrase. Include the complete width, even for 你好.
-        require(sha(strip) == 'f551f31f08a6b8b062a29e64d368ef942bdc8ad54de91ee2fd66a7b0bfa34885',
+        require(sha(strip) == '8b915f7105c5a807980e17436d57969e1cef21783f50ac0b3485e9c8f28da5ef',
                 'stale key preview or incomplete Pinyin list')
     if label in ('layout_zh', 'committed'):
         require(20 < min(strip) < max(strip) < 48 and
@@ -94,7 +105,7 @@ def check_quick(clock, raised):
 
 def player_position(rgb, paused):
     name, duration = COMPOSITED['playing_name'], COMPOSITED['duration']
-    control = COMPOSITED['paused' if paused else 'playing']
+    control = pixels.PLAYER[pixels.PLAY if paused else pixels.PAUSE]
     require(sha(shell.crop(rgb, 0, 480, 480, 625)) == name and
             sha(shell.crop(rgb, 395, 740, 473, 779)) == duration and
             sha(shell.crop(rgb, 198, 627, 282, 689)) == control, 'wrong track, duration or play button')
@@ -132,6 +143,8 @@ def check_render(label, rgb):
         require(sha(shell.crop(rgb, *box)) == expected, 'wrong application content '+label)
     if label in GLYPHS:
         x, y, w, h, _ = GLYPHS[label]
+        if label in ('committed', 'saved_zh'):
+            y += 36
         expected = COMPOSITED[label]
         require(sha(shell.crop(rgb, x, y, x+w, y+h)) == expected, 'wrong Pinyin content '+label)
     elif label in ('home', 'lock', 'locked_again', 'events', 'controls'):
@@ -151,7 +164,7 @@ def check_render(label, rgb):
                 'missing alarm section')
     elif label == 'calendar':
         expected = COMPOSITED['month']
-        require(sha(rgb[59*1440:98*1440]) == expected,
+        require(sha(rgb[95*1440:134*1440]) == expected,
                 'missing month view')
     elif label == 'switcher':
         cards = [(30, 90), (268, 90), (30, 495), (268, 495)]

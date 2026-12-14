@@ -1,0 +1,148 @@
+"""PR1.3 app dispatch, including the shipped invoker, M booster and entry points."""
+import re
+from image import require, sha
+
+APPS = tuple('usr/bin/'+name for name in ('calc', 'notes', 'clock', 'organiser', 'duicontrolpanel.launch',
+                                         'contacts', 'gallery', 'music-suite', 'userguide'))
+
+THEME = 'usr/bin/mthemedaemon'
+DAEMON = 'usr/bin/applauncherd.bin'
+ADAPTER = 'usr/lib/libfajita-session.so'
+RUNTIME = {
+    THEME: 'c45f9fa270f6a289f872c701a7faf940249f5a364a49eaa9e96baf260f94e518',
+    'etc/meegotouch/themedaemonpriorities.conf': 'ac03d9187b1573bf81d26b508f339d11538dc3865d0f5a227ee7b8a84a2737ce',
+    'usr/bin/invoker': 'a2587793d60b8ff969562327646a7440f079a3bbc71394c0d0744ccbbe59bf69',
+    'usr/bin/applauncherd.bin': '127d648d237376f0f53de8f5bbc750d262d21fb35abeafac9fcd842e665d3a87',
+    'usr/bin/single-instance': '76315e6ada786b8a443263638641cd034272c3fe6c4c26a043cc2e59a0be32e6',
+    'usr/lib/applauncherd/libapplauncherd.so': '813ebc6a55223344644faf8312b2b560a53fc6ad55ac86be700274167bf03e34',
+    'usr/lib/applauncherd/libmbooster.so': 'd34e77a114edc90048da4eb56b5d5fb7871bc16d3e17d4cc03bd5403a0c489bd',
+}
+
+SPLASH = 'usr/share/themes/blanco/meegotouch/images/splash/meegotouch-'
+ENTRIES = {
+    SPLASH + 'calculator-splash.jpg': 'f977f66bc603d43f3e361b9ab58b0001e45dab4bebd1f74b1294b0bcab04cacb',
+    SPLASH + 'clock-splash.jpg': 'd98d00f58f6f39aaeaab42a98f9108eb2ebab72727cc29041dd2de7eaf3aa81d',
+    SPLASH + 'gallery-open-splash.jpg': 'f977f66bc603d43f3e361b9ab58b0001e45dab4bebd1f74b1294b0bcab04cacb',
+    SPLASH + 'gallery-splash-landscape.jpg': 'ba65010cba737329504f15ea42a5a1c885267735b6cff0146f9ffd4af226697f',
+    SPLASH + 'gallery-splash.jpg': '68ec90e2eb710140bb9097993d5201a730fefe80c6e8a05e2923d7c46aaecf20',
+    SPLASH + 'music-player-splash.jpg': '2d0808e446097aa07dc3d767fae5555cf625e3a5576e08650caa51f2898223a1',
+    SPLASH + 'music-splash.jpg': 'd2a0a7ecf27be3a25c7294bf5717b75d79f8a7dc27a94248c8479e476e53a829',
+    SPLASH + 'notes-splash-landscape.jpg': '7c786282b4b8b5ca331c03d95d4588a5e647c8bbde1a4e21dedee9e0d06210a5',
+    SPLASH + 'notes-splash.jpg': 'c41edec47be35e37d93cb9587c17988ad01879fc0dc3840eead278926415fd8e',
+    SPLASH + 'settings-splash.jpg': 'f977f66bc603d43f3e361b9ab58b0001e45dab4bebd1f74b1294b0bcab04cacb',
+    'usr/share/applications/calc.desktop': 'eb42d91e295f33e1044c7879fac4e08a197e798271921f889a8c6497e9ba39ba',
+    'usr/share/applications/notes.desktop': '33149de2b5bcd26c007491ebfef4f436006d36a6e84de02798e8695a34e68dde',
+    'usr/share/applications/contacts.desktop': '9ae2974ce211924d656b5f530df06179bd91452d7741bee062dbd06374a634bc',
+    'usr/share/applications/gallery.desktop': '8b52ec07dcb337907d36d9370f83df35e8f5f03b1c682a0a4fc7abdab15ff220',
+    'usr/share/applications/clock.desktop': '9eadc349a2bd617074e0199d553e3991ec0054b54475bd9e85d3cdc39fd26e1e',
+    'usr/share/applications/userguide.desktop': '3e9c9015e8a3ce202736b50bcbb80f5401cef31ab138c9cf08fbf6771798e3a9',
+    'usr/share/applications/duicontrolpanel.desktop': 'c412db68b90f6d53e41ecf2ae61c7c79f5d48ad103a7fbbf9245a618fb95805d',
+    'usr/share/applications/music-suite.desktop': 'fdc0c147edd2bdf35ee72d6c42400b51b37291e32c66f613c3edd41b5df6863f',
+    'usr/share/applications/calendar.desktop': '9c9038cfc1600e8562bc9619cbc11c598f773bc05bdaf73f54ddf96d6607172f',
+    'usr/share/dbus-1/services/com.nokia.calc.service': '8193bbc37f057dfc0fbe2f3faf32dcac79e417d81cf9528fc8e0b3598da12b3e',
+    'usr/share/dbus-1/services/com.nokia.notes.service': 'e7b8035ef552878af0496bc3d25e2f1cfae291558147d8b16cd578c6649f4046',
+    'usr/share/dbus-1/services/com.nokia.contacts.service': '6573a9548da453b0f67ce939218a52d3c2f3542faa68b8238aca17d3270e6b64',
+    'usr/share/dbus-1/services/com.nokia.gallery.service': '070a0701a136ff0c99e8e597e97cadbd944bcb9e63a30d72691ecf281d541903',
+    'usr/share/dbus-1/services/com.nokia.clock.service': 'be9b42cb95bd884ff6cb4032a197eb15d52ad0a21c702623e0e1685c39de5f6a',
+    'usr/share/dbus-1/services/com.nokia.userguide.service': 'a21c659eabc4786dd76461fc8483163d482318d94c5324515b81f0674b62d113',
+    'usr/share/dbus-1/services/com.nokia.dcpappletlauncher.service': '6841f1f1e7eaa7f566392e3676d015d5b791b62abfad7df22dd012b52007ed7e',
+    'usr/share/dbus-1/services/com.nokia.duicontrolpanel.service': 'ab9a5cf71975ddfd1c7ecbb32ce35a34dd53336cea829105179f75cac1cb2d1f',
+    'usr/share/dbus-1/services/com.nokia.musicsuite.service': 'c25336c25b8b41558ca94aa33785eb1f84aff0cfdcbfc000dae2c52077d4d043',
+    'usr/share/dbus-1/services/com.nokia.calendar.service': 'eb28fd57698bb5792ba2d50deb1003ac4725f0210582233785e4a6b94876e682',
+    'usr/share/dbus-1/services/com.nokia.musicsuitepublic.service': 'eac9c880479f5228b5141e764f3a98dce4ff80eae887a0a0d3bbb84b2ccd4906',
+    'usr/share/dbus-1/services/com.nokia.maemo.meegotouch.Contacts.service': 'ebaba3e1be06cb8ab1b372231d687fff99cddd4a52cd3cb48138b4c4b75140a6',
+    'usr/share/dbus-1/services/com.nokia.maemo.meegotouch.galleryinterface.service': '75da169743b3a7f2df6eb97922dbfde0b7a763ff875a4662e069eb6c89179153',
+}
+
+
+def select(retail):
+    for name in RUNTIME:
+        retail.include('/'+name, executable=not name.endswith('.conf'))
+    for name in ENTRIES:
+        if name.endswith('.service') and name not in retail.index:
+            retail.include('/'+name)
+
+
+def verify(tree, meta):
+    enabled = bool((meta.get('hardware') or {}).get('desktop'))
+    # The base image also includes the stock invoker and /etc/meegotouch.
+    common = {'usr/bin/invoker', 'etc/meegotouch/themedaemonpriorities.conf'}
+    require(all((name in tree.rows) == enabled for name in (set(RUNTIME)-common) | {ADAPTER}),
+            'unexpected launch service')
+    require(common <= tree.rows.keys() and all(sha(tree.resolve(name)) == RUNTIME[name] for name in common),
+            'wrong PR1.3 invoker or theme configuration')
+    if not enabled:
+        return
+    for name, digest in (RUNTIME | ENTRIES).items():
+        source = 'etc/calendar.desktop' if name.endswith('/calendar.desktop') else name
+        require(sha(tree.resolve(name)) == digest and meta['sources'].get(source) ==
+                dict(source='/'+name, sha256=digest), 'wrong PR1.3 launcher input '+name)
+    require(tree.rows['var/run/applauncherd.lock'].mode == 0o100600 and
+            not tree.resolve('var/run/applauncherd.lock') and
+            tree.rows['var/run/single-instance-locks'].mode == 0o040700 and
+            b'/var/run/single-instance-locks' in tree.resolve('init') and
+            b'/var/run/applauncherd.lock' in tree.resolve('init') and
+            b'/usr/bin/applauncherd.bin' in tree.resolve('init') and
+            b'/usr/bin/mthemedaemon' in tree.resolve('init') and
+            b'/var/run/m.mthemedaemon' in tree.resolve('init') and
+            b'-local-theme' not in tree.resolve('init') and
+            b'applauncherd-launcher::access' in tree.resolve(ADAPTER) and
+            b'/tmp/boostm' in tree.resolve('usr/bin/invoker') and
+            b'_MEEGO_SPLASH_SCREEN' in tree.resolve('usr/lib/applauncherd/libmbooster.so') and
+            b'_MEEGO_SPLASH_SCREEN' in tree.resolve('lib/libmcompositor.so.1') and
+            b'/tmp/raise.' not in tree.resolve('bin/xbridge') and
+            b'_NET_ACTIVE_WINDOW' not in tree.resolve('bin/xbridge'),
+            'missing PR1.3 dispatch or unexpected bridge activation')
+
+
+def check_runtime(text, meta):
+    import retail_ui
+    replay = meta['mode'] == 'ui-check'
+    started = re.findall(r'^LAUNCHER pid=([1-9]\d*) ready=1$', text, re.M)
+    require(len(started) == 1 and int(started[0]) > 1 and text.count('LAUNCHER pid=') == 1 and
+            'EXIT applauncherd=' not in text, 'missing PR1.3 launcher or service exit')
+    theme = re.findall(r'^THEME pid=([1-9]\d*) ready=1$', text, re.M)
+    require(len(theme) == 1 and int(theme[0]) > 1 and theme != started and text.count('THEME pid=') == 1 and
+            'EXIT mthemedaemon=' not in text, 'missing original theme service or service exit')
+    if not replay:
+        require(not re.search(r'^(?:BOOST(?:ED)? |LAUNCHER event=|EGL splash)', text, re.M),
+                'unexpected launcher diagnostics')
+        return dict(service=DAEMON)
+    retail_ui.client_owners(text, {'Launcher': (DAEMON, 'libapplauncherd.so'),
+                                  'Theme': (THEME, 'libQtSvg.so.4')})
+    require(f'OWNER Theme pid={theme[0]} uid=1000 gid=1000' in text.splitlines(),
+            'wrong theme process')
+    require(f'OWNER Launcher pid={started[0]} uid=1000 gid=1000' in text.splitlines(),
+            'wrong launcher process')
+    peers, apps, metadata = {}, {}, {}
+    for line in re.findall(r'^BOOST (.*)$', text, re.M):
+        record = re.fullmatch(r'(invoker|app|owner|tracker)=([1-9]\d*) pid=([1-9]\d*)', line)
+        require(record and int(record[3]) > 1 and record[3] not in (started[0], theme[0]), 'invalid booster request')
+        code, pid = int(record[2]), record[3]
+        if record[1] in ('owner', 'tracker'):
+            require(apps.get(pid) == 'usr/bin/contacts' and
+                    (code == 1 or (record[1] == 'tracker' and code == 2)), 'unverified session data owner')
+            metadata.setdefault(pid, set()).add((record[1], code))
+        elif record[1] == 'invoker':
+            require(code > 1 and str(code) not in (pid, started[0], theme[0]) and
+                    pid not in peers and code not in peers.values(), 'duplicate or invalid invoker')
+            peers[pid] = code
+        else:
+            require(pid in peers and pid not in apps and code <= len(APPS), 'unverified booster peer')
+            apps[pid] = APPS[code-1]
+    require(peers.keys() == apps.keys() and peers.keys().isdisjoint(map(str, peers.values())),
+            'incomplete or conflicting booster dispatch')
+    if meta.get('motion_check'):
+        require(tuple(apps.values()) == (APPS[0], APPS[2], APPS[5]),
+                'wrong cold launches or second launch on warm raise')
+    else:
+        require(not re.search(r'^(?:EGL splash|WM fade=)', text, re.M), 'unexpected splash diagnostics')
+    for pid, app in apps.items():
+        if app == 'usr/bin/contacts':
+            require(metadata.get(pid) == {('owner', 1), ('tracker', 1), ('tracker', 2)},
+                    'no verified PR1.3 Contacts store access')
+    for event in re.findall(r'^BOOSTED (.*)$', text, re.M):
+        row = re.fullmatch(r'(\w+) /(usr/bin/[-.\w]+) pid=(\d+)', event)
+        require(row and apps.get(row[3]) == row[2], 'missing PR1.3 dispatch for mapped app')
+    require(bool(apps) != bool(meta.get('power_check')), 'unexpected replay launch count')
+    return dict(service=DAEMON, requests=len(peers), launches=list(apps.values()))

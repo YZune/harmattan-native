@@ -7,6 +7,33 @@ static enum role motion_role;
 static int motion_edge, motion_sampled;
 static void save_motion(void);
 
+/* A fullscreen client can repaint in direct mode after the press but
+ * before Swipe requests redirection. This is an application frame, e.g.
+ * a clock hand tick. Compare every RGB pixel to an independent read of
+ * that mapped client. Verify ordering on the root reader's connection.
+ * This observer never substitutes or suppresses a frame. */
+static void observe_direct(long source) {
+    long elapsed = source - edge_probe.start;
+    if (!edge_probe.start || edge_probe.redirects || elapsed > EDGE_SPAN_US)
+        return;
+    static uint32_t client[HEIGHT*WIDTH];
+    XWindowAttributes a;
+    Window id = win[front];
+    int ok = can_leave() && XGetWindowAttributes(screen_reader(), id, &a) &&
+             a.map_state == IsViewable && !a.x && !a.y && a.width == CANVAS_W && a.height == CANVAS_H &&
+             shared_image(id) && overlay_ready();
+    if (ok) {
+        rotate_screen(client, (const uint32_t *)shared_surface->data);
+        const uint32_t *screen = (const uint32_t *)previous;
+        unsigned diff = 0;
+        for (unsigned i = 0; i < HEIGHT*WIDTH; ++i)
+            diff |= client[i] ^ screen[i];
+        ok = !(diff & 0xffffff);
+    }
+    printf("WM direct=%ld id=%lx tag=%u exact=%d\n", elapsed, id,
+           motion_tag(previous, WIDTH*4, TAG_UPRIGHT), ok);
+}
+
 static int sample_moving_image(const XImage *im) {
     if (!motion_label || locking())
         return 0;
@@ -29,7 +56,11 @@ static int sample_moving_image(const XImage *im) {
          * Confirm the actual foreground for this swap, even on a warm raise. */
         if (front != motion_role || !win[motion_role])
             inspect();
-        motion_sampled = front == motion_role && win[motion_role];
+        /* An M booster splash can occupy the visible plane before the
+         * first application window maps. Record the actual X owner. */
+        int splash = motion_role == CALC && !strcmp(motion_label, "opening_calc");
+        motion_sampled = (front == motion_role && win[motion_role]) ||
+                         (splash && front == DESKTOP && win[DESKTOP]);
         if (motion_sampled)
             printf("WM sample=%u x=%d front=%s\n", swap_serial, swap_x, name_of[front]);
     }

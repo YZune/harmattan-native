@@ -18,13 +18,27 @@ The [PR1.3 compositor](mcompositor.md) loads Nokia Swipe for every desktop sessi
 
 | Entry | Try this | Scope |
 |---|---|---|
-| Contacts | Tap plus, add a contact, save it, close and reopen | The original UI uses the Qt Mobility memory engine. A [Contacts-only adapter](contacts-memory.cpp) saves snapshots to this session's private tmpfs, up to 1,024 cards and 4 MiB. Calls, SIM access, group sync and cloud services are unavailable |
+| Contacts | Tap plus, add a contact, save it, close and reopen | The PR1.3 Qt Contacts Tracker plugin reads and writes the user’s Tracker database in this session’s private tmpfs. Closing Contacts keeps the data until reboot. Calls, SIM access, group sync and cloud services are unavailable |
 | Gallery | Browse 30 original wallpapers, tap to view full screen, swipe between pictures, tap to show the toolbar and select the star | [Tracker](desktop.py) indexes content prepared for the session. Choose a lock background in Settings → Wallpaper |
 | Music | Open Songs, choose Nokia tune, pause and resume | The original player and GStreamer use the same five PR1.3 ringtone files as 6T Controls. The local index groups them as Nokia N9. No streaming, downloads or media import |
 | User Guide | Open the quick guide, select a chapter and scroll through illustrated instructions | The manual describes the N9 hardware. Video files, web links and external tutorial services are unavailable |
 | Calculator, Clock, Calendar | Calculate a result, return to Home and reopen. Check the local clock. Tap plus in Calendar, enter a title and save the event | Uses host UTC and Shanghai time. Home selects the original icon for the date. Calendar skips online setup. Alarm wakeup is unverified |
 | Notes | Save and reopen text. Swipe quickly from the keyboard edge to switch between English and Simplified Chinese Pinyin | Start a side swipe above the keyboard to return to Home |
 | Settings, 6T Controls | Choose a wallpaper, adjust the display timeout, check the session countdown and preview tones | See [supported settings](retail-ui.md). This build has no modem, network, camera, persistent storage or suspend |
+
+## applauncherd
+
+The original `mthemedaemon` serves the shared theme. Its Unix socket and the single-instance locks live in RAM. Start the daemon before prewarming Qt. The input server must be ready when the M booster creates the input context.
+
+[The input list](launcher.py) pins the nine stock application entries, their service files, invoker, applauncherd, M booster and single-instance plugin to the original PR1.3 filesystem. The session starts the original daemon as the same unprivileged user as Home. X and language settings reach D-Bus activation and desktop launches alike. When an application requests a splash, the booster sends `_MEEGO_SPLASH_SCREEN` to [mcompositor](mcompositor.md). The display bridge has no application activation command.
+
+This kernel lacks Nokia Aegis. The [compatibility library](launcher-compat.c) checks the Unix peer, user, groups and the immutable invoker and application files in the verified RAM image. It can only launch the listed applications under the current user. It cannot reproduce the original security domains. Keep this session isolated.
+
+Only the verified Contacts process maps the Tracker plugin’s two read and write labels to its own user ID. The check requires a private, writable cache on the same filesystem as its session home. It grants no metadata group. The check reads the loaded Tracker module and observes both requests without recording contact fields.
+
+Clock, Calendar and Notes now use their stock launch arguments. Their status bar occupies 36 pixels. The clock title, month and saved note headings match the earlier references shifted by 36 rows. The empty note prompt moves down 18 rows and the bottom toolbar stays in place. Clock and Calendar retain the same bottom corners. The moving Quick Launch alarm list and the English and Chinese editing samples differ by at most one channel level at matched glyph edges. Pin the resulting RGB regions exactly. Keep the keyboard in screen coordinates and check the dimmed alarm list against all 346 corresponding rows in Clock. The live EGL path also preserves premultiplied alpha. In the full-width translucent Pinyin candidate strip the largest change from the Qt copy is four channel levels. The selected phrase differs by at most one. Compare both regions exactly.
+
+In PR1.3 Contacts, `main` calls `MApplication::setPrestartMode(3)`. The SDK’s `meegotouch/mnamespace.h` defines this as `LazyShutdownMultiWindow`. Compare an ordinary side swipe with a top-edge close. The former keeps the window mapped. The latter must unmap the window and return to Home. Reopening must map the same window in the original process, with the saved contact still present.
 
 ## Shortening the development cycle
 
@@ -38,7 +52,7 @@ The builder groups [read-only filesystem queries](retail.py) and [ELF inspection
 
 ## Home rendering
 
-The [launcher](session.h) starts Xvfb with GLX disabled. Both original ARM32 graphics plugins (`libqglgraphicssystem.so` and `libqmeegographicssystem.so`) link to `libGLESv2.so`. The PR1.3 EGL and GLES libraries target PowerVR SGX530. Changing the Qt startup flag alone cannot connect them to the 64-bit Turnip driver. Applications keep the Qt 4 `raster` engine.
+The [launcher](session.h) starts Xvfb with GLX disabled. Both original ARM32 graphics plugins (`libqglgraphicssystem.so` and `libqmeegographicssystem.so`) link to `libGLESv2.so`. The PR1.3 EGL and GLES libraries target PowerVR SGX530. Changing the Qt startup flag alone cannot connect them to the 64-bit Turnip driver. Applications keep the Qt 4 `raster` engine. In PR1.3, MWindow chooses FullViewportUpdate for a QGLWidget. The [raster adapter](raster.cpp) applies that same damage policy to MWindow on show if Qt selected MinimalViewportUpdate. If a decoded image reaches the active viewport with both rectangles null, the driver requests one queued repaint. It waits for a complete paint before rearming. This lets Qt finish its posted model update without waiting for a user tap. See the [independent thumbnail checks](mcompositor.md#pixel-references).
 
 The [original compositor](mcompositor.md) runs its own ES2 code on Adreno through an ARM32 adapter and an ARM64 Freedreno worker. It uses the original 854 × 480 X orientation, with 368 × 216 task textures before rotation. The quarter-turn path checks full-size and status-cropped previews in both rows independently.
 
@@ -59,7 +73,7 @@ Choose one build flag per replay. Follow the [isolated UI test](retail-ui.md) us
 | Build flag | Readbacks | Checks |
 |---|---:|---|
 | [`--ui-check`](ui_check.h) | 40 | Original Settings, main volume 1 → 2 → 1, wallpaper, standby, three lock and resume cycles |
-| [`--desktop-check`](desktop_check.h) | 40 | Status menu, saving a contact across a process restart, browsing and starring pictures, scrolling an illustrated guide, three task cards and Events |
+| [`--desktop-check`](desktop_check.h) | 40 | Status menu, saving a contact across closing and reopening its window, browsing and starring pictures, scrolling an illustrated guide, three task cards and Events |
 | [`--motion-check`](motion_check.h) | 40 | Requires [`--mcompositor PREFIX`](mcompositor.md). Side entry, raise and card restore, pan timing and row alignment, task button shadows and five menu dismissals |
 | [`--apps-check`](apps_check.h) | 40 | Calculator 2 + 3, bottom swipe and fast resume, quick launch from Clock to Notes, Pinyin input for 你好, month view, four task cards, both Events actions, muted Music playback, pause and resume through the menu |
 

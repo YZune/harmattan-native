@@ -30,8 +30,12 @@ QString qtTrId(const char *id, int n) {
     static Translate translate = reinterpret_cast<Translate>(dlsym(RTLD_NEXT, "_Z6qtTrIdPKci"));
     if (!translate)
         _exit(126);
-    if (id && !strcmp(id, "qtn_ener_condition_good"))
-        id = "qtn_comm_content_unknown";
+    if (id && !strcmp(id, "qtn_ener_condition_good")) {
+        typedef int (*Active)();
+        Active settings = reinterpret_cast<Active>(dlsym(RTLD_DEFAULT, "fajita_settings_client"));
+        if (settings && settings())
+            id = "qtn_comm_content_unknown";
+    }
     return translate(id, n);
 }
 

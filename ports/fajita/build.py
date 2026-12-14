@@ -12,6 +12,7 @@ import tempfile
 import image
 import hardware
 import compositor
+import launcher
 import retail_ui
 import resident
 import desktop
@@ -405,12 +406,14 @@ def create(args):
             desktop.select(retail, args.chinese)
         if gles:
             compositor.select(retail)
+            launcher.select(retail)
+            tree.file('var/run/applauncherd.lock', b'', 0o600)
+            tree.directory('var/run/single-instance-locks', 0o700)
             compositor.install(tree, gles, scratch)
         if args.wifi or args.usb_network:
             retail.include('/lib/libnss_dns.so.2', 'lib/libnss_dns.so.2', True)
         retail.install(tree, late=retail_ui.DESKTOP_FILES if retail_mode else ())
         if retail_mode:
-            tree.file(retail_ui.MAIN, retail_ui.launcher(tree.resolve(retail_ui.ORIGINAL_ENTRY)))
             desktop.install(tree, retail.origins)
             if resident_mode:
                 resident.install(tree, args.chinese)

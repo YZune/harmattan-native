@@ -22,8 +22,10 @@ static int thread_samples(char *row, int room, const int known[5]) {
     int pid[THREAD_ROLES], dir[THREAD_ROLES], n = 2, count = 0;
     row[0] = ' ';
     row[1] = '0';
+    app_processes(PERF_ROOT, thread_exe + TH_FIRST_APP, pid + TH_FIRST_APP, THREAD_ROLES - TH_FIRST_APP);
     for (int i = 0; i < THREAD_ROLES; i++) {
-        pid[i] = thread_pid(i, known);
+        if (i < TH_FIRST_APP)
+            pid[i] = thread_pid(i, known);
         dir[i] = thread_open(pid[i]);
         if (dir[i] < 0)
             continue;

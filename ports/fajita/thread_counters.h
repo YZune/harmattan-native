@@ -1,6 +1,7 @@
 /* A bounded list of local clients. Never emit comm, an executable path,
  * kernel symbols, input data, registers or command lines. */
 #include <sys/stat.h>
+#include "launch_process.h"
 
 enum thread_role { TH_HOME, TH_X, TH_BRIDGE, TH_UI, TH_PLAYER, TH_IME, TH_FIRST_APP };
 static const char *const thread_exe[] = {
@@ -12,30 +13,25 @@ static const char *const thread_exe[] = {
 };
 #define THREAD_ROLES ((int)(sizeof thread_exe / sizeof thread_exe[0]))
 
-/* A lock can outlive a client. Confirm its numeric PID against the fixed
- * executable before reading counters. Refuse symlinks and special files. */
+/* Only the input server has a PID file. Other processes are observed
+ * directly from the session or the booster's executable mappings. */
 static int thread_pid(int role, const int known[5]) {
     int pid = 0;
     char path[128], buf[128];
+    if (role >= TH_FIRST_APP) {
+        app_processes(PERF_ROOT, thread_exe + role, &pid, 1);
+        return pid;
+    }
     if (role < TH_IME)
         pid = known[role];
     else {
-        if (role == TH_IME)
-            snprintf(path, sizeof path, PERF_ROOT "/tmp/ime.pid");
-        else
-            snprintf(path, sizeof path, PERF_ROOT "/tmp/%s.lock", strrchr(thread_exe[role], '/') + 1);
-        int fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+        int fd = open(PERF_ROOT "/tmp/ime.pid", O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
         if (fd < 0)
             return 0;
         struct stat st;
         int n = !fstat(fd, &st) && S_ISREG(st.st_mode) && st.st_size < 24 ? read(fd, buf, 24) : -1;
         close(fd);
         if (n <= 0 || n != st.st_size || memchr(buf, 0, n))
-            return 0;
-        /* session.h writes the IME PID without the invoker lock's newline. */
-        if (buf[n-1] == '\n')
-            --n;
-        else if (role != TH_IME)
             return 0;
         buf[n] = 0;
         if (!number(buf, &pid))

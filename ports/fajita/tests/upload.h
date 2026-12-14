@@ -1,154 +1,242 @@
-/* Reproduce a final keycap paint between a real X pixmap read and the
- * original damage acknowledgment. Use the real X server for both the
- * software snapshot and the EGL staging image. Stub Qt and GLES calls. */
+/* Exercise the EGL image lifetime and pixel reader on real X11.
+ * Stub just the GL calls and EGL types to run without a host GPU. */
 #include "../gles_wire.h"
 #include "../texture_rows.h"
-static void *next(const char *);
-#include "../window_upload.h"
 
-XImage *egl_upload_buffer(Display **display) {
-    *display = d;
-    return shared_surface;
+typedef unsigned GLenum, EGLenum;
+typedef int EGLBoolean, EGLint;
+typedef Display *EGLDisplay;
+typedef void *EGLClientBuffer, *EGLImageKHR, *EGLContext;
+enum {
+    EGL_FALSE, EGL_TRUE, EGL_NONE, EGL_BAD_PARAMETER, EGL_BAD_ATTRIBUTE, EGL_BAD_NATIVE_PIXMAP,
+    EGL_BAD_ALLOC, EGL_BAD_ACCESS, EGL_GL_TEXTURE_2D_KHR, EGL_GL_TEXTURE_LEVEL_KHR,
+    EGL_NATIVE_PIXMAP_KHR, EGL_IMAGE_PRESERVED_KHR, GL_TEXTURE_2D, GL_TEXTURE0
+};
+#define EGL_NO_IMAGE_KHR NULL
+static int error;
+static char group;
+static unsigned serial;
+static Display *display;
+static XImage *egl_upload_buffer(Display **out) { *out = d; return shared_surface; }
+static void glActiveTexture(unsigned slot);
+#include "../egl_pixmap.h"
+
+static void glActiveTexture(unsigned slot) { pixmap_unit(slot); }
+static int gl_slot;
+unsigned texture_image_create(unsigned name, unsigned level, unsigned preserve) {
+    assert(name == 30 && !level && preserve && !gl_slot);
+    return gl_slot = 1;
+}
+void texture_image_target(unsigned id) { assert(gl_slot == 1 && id == 1); }
+void texture_image_destroy(unsigned id) { assert(id == 1); gl_slot = 0; }
+
+static Pixmap source_image;
+static GC source_gc;
+static unsigned copies, first_pixel, last_pixel;
+static int repaint;
+
+static void write_source(unsigned pixel) {
+    XSetForeground(client, source_gc, pixel);
+    XDrawPoint(client, source_image, source_gc, 0, 0);
+    XSync(client, False);
+}
+void native_pixels(const uint32_t *data, unsigned width, unsigned height, int opaque) {
+    assert(unit == 2 || unit == 3);
+    unsigned corners[] = {data[0], data[width*height-1]}, rgba[2];
+    texture_rows(rgba, corners, 2, 1, opaque);
+    first_pixel = rgba[0];
+    last_pixel = rgba[1];
+    ++copies;
+    /* Damage after the snapshot but before the transfer completes. */
+    if (repaint) {
+        repaint = 0;
+        write_source(0xffabcdef);
+    }
 }
 
-int upload_xrgb(unsigned id, const uint32_t *pixels, int opaque) {
-    assert(id == 12 && pixels == (const uint32_t *)shared_surface->data);
-    if (!opaque && !binary_alpha(pixels, GL_WIDTH*GL_HEIGHT))
-        return 0;
-    static uint32_t rgba[GL_WIDTH*GL_HEIGHT];
-    texture_rows(rgba, pixels, GL_WIDTH, GL_HEIGHT, opaque);
-    for (int i = 0; i < GL_WIDTH*GL_HEIGHT; ++i)
-        assert(rgba[i] == (i == GL_WIDTH-1 ? 0xffefcdab : i == GL_WIDTH*(GL_HEIGHT-1) && !opaque ?
-                           0 : 0xff563412));
-    return 1;
+static void check_one_image(int depth, unsigned w, unsigned h) {
+    int saved = shared_surface ? shared_surface->depth : 0;
+    source_image = XCreatePixmap(client, root, w, h, depth);
+    source_gc = XCreateGC(client, source_image, 0, NULL);
+    XSetForeground(client, source_gc, 0xffffffff);
+    XFillRectangle(client, source_image, source_gc, 0, 0, w, h);
+    XSync(client, False);
+    glActiveTexture(GL_TEXTURE0+2);
+    pixmap_bind(GL_TEXTURE_2D, 7);
+    void *image = eglCreateImageKHR(d, NULL, EGL_NATIVE_PIXMAP_KHR, (void *)source_image, NULL);
+    assert(image && !siblings);
+    copies = 0;
+    glEGLImageTargetTexture2DOES(GL_TEXTURE_2D, image);
+    assert(eglDestroyImageKHR(d, image) && !eglDestroyImageKHR(d, image));
+    assert(copies == 1 && first_pixel == 0xffffffff && last_pixel == 0xffffffff);
+    glActiveTexture(GL_TEXTURE0);
+    /* Like a splash handoff, the first real paint arrives after bind.
+     * No compositor upload or second bind occurs here. */
+    write_source(0x800d2040);
+    ++serial;
+    repaint = 1;
+    prepare_pixmaps();
+    assert(copies == 2 && last_pixel == 0xffffffff && !unit);
+    assert(first_pixel == (depth == 24 ? 0xff40200d : 0x8040200d));
+    ++serial;
+    prepare_pixmaps();
+    assert(copies == 3 && first_pixel == 0xffefcdab);
+    ++serial;
+    prepare_pixmaps();
+    assert(copies == 3 && (!shared_surface || saved == shared_surface->depth));
+    /* A second texture can keep the same source alive. Each binding
+     * must see the new pixels even after the other one was updated. */
+    glActiveTexture(GL_TEXTURE0+3);
+    pixmap_bind(GL_TEXTURE_2D, 8);
+    image = eglCreateImageKHR(d, NULL, EGL_NATIVE_PIXMAP_KHR, (void *)source_image, NULL);
+    assert(image);
+    glEGLImageTargetTexture2DOES(GL_TEXTURE_2D, image);
+    assert(eglDestroyImageKHR(d, image));
+    glActiveTexture(GL_TEXTURE0);
+    write_source(0xff112233);
+    ++serial;
+    prepare_pixmaps();
+    assert(copies == 6 && first_pixel == 0xff332211 && !unit);
+    pixmap_deleted(1, (unsigned[]){7});
+    assert(siblings && !bound[2] && bound[3] == 8);
+    glActiveTexture(GL_TEXTURE0+3);
+    pixmap_replace(GL_TEXTURE_2D);
+    assert(!images && !siblings);
+    pixmap_deleted(1, (unsigned[]){8});
+    glActiveTexture(GL_TEXTURE0);
+    XSync(d, False);
+    XFreeGC(client, source_gc);
+    XFreePixmap(client, source_image);
 }
 
-static void check_pixmaps(void) {
-    if (!attach_image(d, getuid())) {
-        puts("SKIP pixmap transfer without MIT-SHM");
+/* A named XComposite backing has server-side writes, even if the
+ * client paints via its Window instead of the name we imported. */
+static void check_window_source(void) {
+    int major, minor;
+    assert(XCompositeQueryVersion(d, &major, &minor));
+    source_image = XCreateSimpleWindow(client, root, 0, 0, GL_WIDTH, GL_HEIGHT, 0, 0, 0);
+    XMapWindow(client, source_image);
+    source_gc = XCreateGC(client, source_image, 0, NULL);
+    write_source(0xff112233);
+    XCompositeRedirectWindow(d, source_image, CompositeRedirectManual);
+    Pixmap pm = XCompositeNameWindowPixmap(d, source_image);
+    assert(pm && pm != source_image);
+    named_pixmap(pm);
+    assert(!forget_pixmap(pm+1));
+    glActiveTexture(GL_TEXTURE0+2);
+    pixmap_bind(GL_TEXTURE_2D, 7);
+    void *image = eglCreateImageKHR(d, NULL, EGL_NATIVE_PIXMAP_KHR, (void *)pm, NULL);
+    assert(image && !forget_pixmap(pm));
+    copies = 0;
+    glEGLImageTargetTexture2DOES(GL_TEXTURE_2D, image);
+    assert(siblings && siblings->damage && !siblings->pixels && copies == 1);
+    /* Two distinct damage regions on the same source. */
+    glActiveTexture(GL_TEXTURE0+3);
+    pixmap_bind(GL_TEXTURE_2D, 8);
+    glEGLImageTargetTexture2DOES(GL_TEXTURE_2D, image);
+    assert(eglDestroyImageKHR(d, image) && copies == 2);
+    assert(siblings->damage && siblings->damage != siblings->next->damage);
+    ++serial;
+    prepare_pixmaps();
+    assert(copies == 2);
+    write_source(0xff445566);
+    ++serial;
+    prepare_pixmaps();
+    assert(copies == 4 && first_pixel == 0xff665544);
+    pixmap_deleted(1, (unsigned[]){7});
+    write_source(0xff223344);
+    repaint = 1;
+    ++serial;
+    prepare_pixmaps();
+    assert(copies == 5 && first_pixel == 0xff443322);
+    ++serial;
+    prepare_pixmaps();
+    assert(copies == 6 && first_pixel == 0xffefcdab);
+    pixmap_deleted(1, (unsigned[]){8});
+    glActiveTexture(GL_TEXTURE0);
+    assert(!siblings && !images);
+    XFreePixmap(d, pm);
+    XCompositeUnredirectWindow(d, source_image, CompositeRedirectManual);
+    XSync(d, False);
+    XFreeGC(client, source_gc);
+    XDestroyWindow(client, source_image);
+    XSync(client, False);
+    puts("PASS redirected native EGL window, repaint during upload and independent bindings");
+}
+
+static void check_shared_source(void) {
+    int major, minor;
+    Bool supported;
+    if (!XShmQueryVersion(d, &major, &minor, &supported) || !supported)
         return;
-    }
-    int saved = shared_surface->depth;
-    for (int depth = 24; depth <= 32; depth += 8) {
-        Pixmap pixmap = XCreatePixmap(client, root, GL_WIDTH, GL_HEIGHT, depth);
-        GC gc = XCreateGC(client, pixmap, 0, NULL);
-        XSetForeground(client, gc, 0xff123456);
-        XFillRectangle(client, pixmap, gc, 0, 0, GL_WIDTH, GL_HEIGHT);
-        XSetForeground(client, gc, 0xffabcdef);
-        XDrawPoint(client, pixmap, gc, GL_WIDTH-1, GL_HEIGHT-1);
-        if (depth == 32) {
-            XSetForeground(client, gc, 0);
-            XDrawPoint(client, pixmap, gc, 0, 0);
-        }
-        XSync(client, False);
-        uint32_t texture[] = {0, pixmap, 12};
-        assert(upload_window(texture) && shared_surface->depth == saved);
-        if (depth == 32) {
-            XSetForeground(client, gc, 0x800d2040);
-            XDrawPoint(client, pixmap, gc, 445, 261);
-            XSync(client, False);
-            assert(!upload_window(texture));
-        }
-        XFreeGC(client, gc);
-        XFreePixmap(client, pixmap);
-    }
-    uint32_t small[] = {0, XCreatePixmap(client, root, GL_WIDTH, 72, 24), 12};
-    XSync(client, False);
-    assert(!upload_window(small));
-    XFreePixmap(client, small[1]);
-    detach_surface();
-    assert(!errors);
-    puts("PASS XShm window upload, 24/32 bit colour, pitch, alpha and Qt fallback");
-}
-
-static struct {
-    Display *reader;
-    Pixmap image;
-    GC gc;
-    Damage monitor;
-    unsigned char item[120], renderer[32];
-    int first, copies, acks;
-} upload;
-
-static void fill_image(unsigned long color) {
-    XSetForeground(client, upload.gc, color);
-    XFillRectangle(client, upload.image, upload.gc, 0, 0, 8, 8);
-    XSync(client, False);
-}
-
-static int is_dirty(void) {
-    XEvent event;
-    XSync(upload.reader, False);
-    return XCheckTypedEvent(upload.reader, upload.first + XDamageNotify, &event);
-}
-
-static void ack_image(void *cache) {
-    assert(cache == &upload);
-    ++upload.acks;
-    XDamageSubtract(upload.reader, upload.monitor, None, None);
-}
-
-static void copy_image(void *texture) {
-    assert(texture == upload.renderer + 12 && in_pixmap_copy == (unsigned)(upload.copies != 0));
-    XImage *pixels = XGetImage(upload.reader, upload.image, 0, 0, 8, 8, AllPlanes, ZPixmap);
-    assert(pixels && XGetPixel(pixels, 3, 4) == 0x123456);
-    XDestroyImage(pixels);
-    ++upload.copies;
-    fill_image(0xabcdef);
-}
-
-static void refresh_image(void *item, XRectangle *rects, int n, unsigned long when) {
-    assert(item == upload.item && !rects && n == 0);
-    if (when == 0)
-        return; /* Deferred by the animation timer. */
-    if (when == 1)
-        _ZN18MTextureFromPixmap6updateEv(upload.renderer + 12);
-    _ZN20MWindowPropertyCache14damageSubtractEv(&upload);
-}
-
-static void *next(const char *symbol) {
-    if (!strcmp(symbol, "_ZN18MTextureFromPixmap6updateEv"))
-        return copy_image;
-    if (!strcmp(symbol, "_ZN20MWindowPropertyCache14damageSubtractEv"))
-        return ack_image;
-    assert(!strcmp(symbol, "_ZN18MTexturePixmapItem18updateWindowPixmapEP10XRectangleim"));
-    return refresh_image;
+    /* Put the source at the end of the test segment. The driver reads
+     * it into the start, without overlap. A shared-memory write can
+     * change the time or the battery without issuing any X request. */
+    uint32_t *data = (uint32_t *)segment.shmaddr + (GL_HEIGHT-72)*GL_WIDTH;
+    memset(data, 0, 72*GL_WIDTH*4);
+    Pixmap id = XShmCreatePixmap(d, root, (char *)data, &segment, GL_WIDTH, 72, 24);
+    assert(id);
+    /* A released or interleaved XID cannot classify a shared pixmap
+     * as a window, even after Xlib reuses the number. */
+    named_pixmap(id);
+    assert(forget_pixmap(id));
+    named_pixmap(id);
+    named_pixmap(id+1);
+    glActiveTexture(GL_TEXTURE0+2);
+    pixmap_bind(GL_TEXTURE_2D, 9);
+    void *image = eglCreateImageKHR(d, NULL, EGL_NATIVE_PIXMAP_KHR, (void *)id, NULL);
+    assert(image);
+    copies = 0;
+    glEGLImageTargetTexture2DOES(GL_TEXTURE_2D, image);
+    assert(eglDestroyImageKHR(d, image));
+    assert(!siblings->damage && siblings->pixels && forget_pixmap(id+1));
+    assert(copies == 1 && first_pixel == 0xff000000 && last_pixel == 0xff000000);
+    ++serial;
+    prepare_pixmaps();
+    assert(copies == 1);
+    data[72*GL_WIDTH-1] = 0x00aa4400;
+    ++serial;
+    prepare_pixmaps();
+    assert(copies == 2 && first_pixel == 0xff000000 && last_pixel == 0xff0044aa);
+    pixmap_deleted(1, (unsigned[]){9});
+    glActiveTexture(GL_TEXTURE0);
+    XFreePixmap(d, id);
+    XSync(d, False);
+    puts("PASS live EGL pixmap changed without XDamage");
 }
 
 static void check_upload(void) {
-    check_pixmaps();
-    Display *reader = upload.reader = XOpenDisplay(DisplayString(d));
-    int error, major, minor;
-    assert(reader && XDamageQueryExtension(reader, &upload.first, &error) &&
-           XDamageQueryVersion(reader, &major, &minor));
-    upload.image = XCreatePixmap(client, root, 8, 8, 24);
-    upload.gc = XCreateGC(client, upload.image, 0, NULL);
-    XSync(client, False);
-    upload.monitor = XDamageCreate(reader, upload.image, XDamageReportNonEmpty);
-    XDamageSubtract(reader, upload.monitor, None, None);
-    XSync(reader, True);
-    void *cache = &upload, *renderer = upload.renderer;
-    memcpy(upload.item + 16, &cache, sizeof cache);
-    memcpy(upload.item + 104, &renderer, sizeof renderer);
-    /* Late subtraction drops the second change. */
-    fill_image(0x123456);
-    assert(is_dirty());
-    copy_image(upload.renderer + 12);
-    ack_image(cache);
-    assert(!is_dirty());
-    /* With the adapter the exact same paint schedules a second frame. */
-    fill_image(0x123456);
-    assert(is_dirty());
-    _ZN18MTexturePixmapItem18updateWindowPixmapEP10XRectangleim(upload.item, NULL, 0, 0);
-    assert(!active_upload && upload.acks == 1 && upload.copies == 1);
-    _ZN18MTexturePixmapItem18updateWindowPixmapEP10XRectangleim(upload.item, NULL, 0, 1);
-    assert(!in_pixmap_copy && !active_upload && upload.acks == 2 && upload.copies == 2 && is_dirty());
-    _ZN18MTexturePixmapItem18updateWindowPixmapEP10XRectangleim(upload.item, NULL, 0, 2);
-    assert(!active_upload && upload.acks == 3 && upload.copies == 2 && !is_dirty());
-    XDamageDestroy(reader, upload.monitor);
-    XCloseDisplay(reader);
-    XFreeGC(client, upload.gc);
-    XFreePixmap(client, upload.image);
+    display = d;
+    uint32_t current[37] = {0}, other[37] = {0};
+    for (unsigned words = 1; words <= 37; ++words) {
+        assert(same_pixels(current, other, words));
+        for (unsigned k = 0; k < words; ++k) {
+            other[k] = 1u << (k % 32);
+            assert(!same_pixels(current, other, words));
+            other[k] = 0;
+        }
+    }
+    check_one_image(24, 2, 1);
+    check_one_image(32, 7, 3);
+    if (attach_image(d, getuid())) {
+        check_one_image(24, GL_WIDTH, GL_HEIGHT);
+        check_one_image(32, GL_WIDTH, GL_HEIGHT);
+        check_one_image(32, GL_WIDTH, 72);
+        /* Fits the transfer, exceeds the size of the shared swap buffer. */
+        check_one_image(24, GL_WIDTH, GL_WIDTH);
+        check_window_source();
+        check_shared_source();
+        detach_surface();
+    }
+    EGLint attrs[] = {EGL_IMAGE_PRESERVED_KHR, EGL_TRUE, EGL_NONE};
+    pixmap_bind(GL_TEXTURE_2D, 4);
+    void *buf = (void *)(uintptr_t)30;
+    assert(!eglCreateImageKHR(d, NULL, EGL_GL_TEXTURE_2D_KHR, buf, attrs));
+    void *image = eglCreateImageKHR(d, &group, EGL_GL_TEXTURE_2D_KHR, buf, attrs);
+    assert(image);
+    glEGLImageTargetTexture2DOES(GL_TEXTURE_2D, image);
+    assert(eglDestroyImageKHR(d, image) && !gl_slot && !images);
+    XSync(d, False);
     assert(!errors);
-    puts("PASS XDamage final repaint during texture upload");
+    puts("PASS EGL live native pixmap, alpha and final repaint during EGL upload");
 }

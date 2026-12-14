@@ -1,6 +1,6 @@
 /* X11 side of the compositor-only EGL adapter. Qt 4.7 uses one ES2 share
- * group and one full-screen drawing surface. Do not advertise PowerVR pixmap
- * extensions. The stock compositor will upload its named X pixmaps. */
+ * group and one full-screen drawing surface. Native pixmap images stay
+ * linked to their X11 contents until their last texture is released. */
 #define _GNU_SOURCE
 #define USE_X11
 #include <EGL/egl.h>
@@ -11,12 +11,13 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 #include <sys/ipc.h>
 #include <sys/shm.h>
 #include "gles_wire.h"
 
 extern int gles_init(void);
-extern const unsigned char *gles_swap(long *, unsigned *);
+extern void gles_swap(long *, unsigned *);
 #ifdef MOTION_CHECK
 #include "motion_tag.h"
 #endif
@@ -24,6 +25,7 @@ static EGLint error = EGL_SUCCESS;
 static EGLSurface current, reading;
 static EGLContext context;
 static Display *display;
+static int swap_segment = -1;
 static Window swap_listener;
 static Atom swap_atom;
 static int handoff_pending;
@@ -50,7 +52,7 @@ EGLDisplay eglGetDisplay(EGLNativeDisplayType d) {
 }
 
 EGLBoolean eglInitialize(EGLDisplay d, EGLint *major, EGLint *minor) {
-    if (!d || !gles_init()) {
+    if (!d || (swap_segment = gles_init()) < 0) {
         error = EGL_NOT_INITIALIZED;
         return EGL_FALSE;
     }
@@ -84,7 +86,8 @@ const char *eglQueryString(EGLDisplay d, EGLint key) {
     case EGL_VERSION: return "1.4";
     case EGL_VENDOR: return "Harmattan Native";
     case EGL_CLIENT_APIS: return "OpenGL_ES";
-    case EGL_EXTENSIONS: return "";
+    case EGL_EXTENSIONS:
+        return "EGL_KHR_image EGL_KHR_image_base EGL_KHR_image_pixmap EGL_KHR_gl_texture_2D_image";
     default: error = EGL_BAD_PARAMETER; return NULL;
     }
 }
@@ -259,18 +262,26 @@ static int attach(struct surface *s) {
     if (!s->image || s->image->bits_per_pixel != 32 ||
         s->image->bytes_per_line != GL_WIDTH * 4 || s->image->byte_order != LSBFirst)
         return 0;
-    shm->shmid = shmget(IPC_PRIVATE, GL_BYTES, IPC_CREAT | 0600);
-    if (shm->shmid < 0)
+    shm->shmid = swap_segment;
+    struct shmid_ds info;
+    if (shm->shmid < 0 || shmctl(shm->shmid, IPC_STAT, &info) ||
+        info.shm_segsz != GL_BYTES || info.shm_perm.uid != getuid() ||
+        info.shm_perm.cuid != getuid() || (info.shm_perm.mode & 0777) != 0600)
         return 0;
     char *data = shmat(shm->shmid, NULL, 0);
     if (data != (char *)-1) {
+        if (!gl_swap_pattern((const unsigned char *)data)) {
+            shmdt(data);
+            return 0;
+        }
         /* Xvfb also fills this private segment with input pixmaps. */
         shm->readOnly = False;
         s->image->data = shm->shmaddr = data;
         s->attached = XShmAttach(display, shm);
         XSync(display, False);
     }
-    shmctl(shm->shmid, IPC_RMID, NULL);
+    if (s->attached)
+        fprintf(stderr, "EGL shared_swap=1\n");
     return s->attached;
 }
 
@@ -297,6 +308,45 @@ void egl_handoff(int entering) {
         XDeleteProperty(display, swap_listener, swap_atom);
 }
 
+static unsigned serial;
+/* The locked Harmattan SDK has Xlib but omits the Damage and
+ * Fixes declarations. Their shared libraries come from PR1.3. */
+#include <EGL/eglext.h>
+#include <GLES2/gl2.h>
+
+extern int XDamageQueryVersion(Display *, int *, int *);
+extern XID XDamageCreate(Display *, Drawable, int);
+extern void XDamageDestroy(Display *, XID);
+extern void XDamageSubtract(Display *, XID, XID, XID);
+extern int XFixesQueryVersion(Display *, int *, int *);
+extern XID XFixesCreateRegion(Display *, XRectangle *, int);
+extern XRectangle *XFixesFetchRegion(Display *, XID, int *);
+#include "egl_pixmap.h"
+
+/* Track only the provenance of the pixmap returned to this client.
+ * The X server and mcompositor still own redirection and its lifetime. */
+Pixmap XCompositeNameWindowPixmap(Display *d, Window w) {
+    Pixmap (*name)(Display *, Window) = dlsym(RTLD_NEXT, "XCompositeNameWindowPixmap");
+    if (!name)
+        _exit(74);
+    Pixmap id = name(d, w);
+    if (d == display)
+        named_pixmap(id);
+    return id;
+}
+
+int XFreePixmap(Display *d, Pixmap id) {
+    int (*release)(Display *, Pixmap) = dlsym(RTLD_NEXT, "XFreePixmap");
+    if (!release)
+        _exit(74);
+    if (d == display)
+        forget_pixmap(id);
+    return release(d, id);
+}
+#ifdef MOTION_CHECK
+unsigned egl_last_swap(void) { return serial; }
+#endif
+
 EGLBoolean eglSwapBuffers(EGLDisplay d, EGLSurface handle) {
     struct surface *s = handle;
     if (!s || !s->id || d != display || (!s->attached && (s->gc || !attach(s)))) {
@@ -305,15 +355,18 @@ EGLBoolean eglSwapBuffers(EGLDisplay d, EGLSurface handle) {
     }
     long dx;
     unsigned stamp;
-    memcpy(s->image->data, gles_swap(&dx, &stamp), GL_BYTES);
+    /* The reply transfers ownership of the worker's completed pixels.
+     * XSync below finishes the read before the next swap may write. */
+    gles_swap(&dx, &stamp);
     int ok = XShmPutImage(display, s->id, s->gc, s->image, 0, 0, 0, 0, GL_WIDTH, GL_HEIGHT, False);
     /* A redirected overlay update need not damage the X root. Send the
      * display reader a wakeup on this connection, after the actual put. */
-    static unsigned serial;
     if (!swap_atom)
         swap_atom = XInternAtom(display, "_FAJITA_SWAP", False);
     if (!swap_listener)
         swap_listener = XGetSelectionOwner(display, swap_atom);
+    if (ok)
+        ++serial;
     if (swap_listener && ok) {
         egl_handoff(0);
         XEvent e = {0};
@@ -321,11 +374,13 @@ EGLBoolean eglSwapBuffers(EGLDisplay d, EGLSurface handle) {
         e.xclient.window = swap_listener;
         e.xclient.message_type = swap_atom;
         e.xclient.format = 32;
-        e.xclient.data.l[0] = ++serial;
+        e.xclient.data.l[0] = serial;
 #ifdef MOTION_CHECK
         e.xclient.data.l[1] = dx;
         e.xclient.data.l[2] = stamp;
-        e.xclient.data.l[3] = motion_tag(s->image->data, s->image->bytes_per_line, TAG_X11);
+        unsigned sum;
+        e.xclient.data.l[3] = motion_grid(s->image->data, s->image->bytes_per_line, TAG_X11, &sum);
+        e.xclient.data.l[4] = sum;
 #endif
         XSendEvent(display, swap_listener, False, NoEventMask, &e);
     }

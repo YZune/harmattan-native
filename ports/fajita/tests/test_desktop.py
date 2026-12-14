@@ -11,14 +11,53 @@ sys.path.insert(0, str(SRC))
 import build
 import apps_replay as apps
 import desktop
+import launcher
 import desktop_replay as replay
 import frame_time
 import hardware
 import receiver
+import retail_pixels as pixels
 import retail_ui as ui
 
 
 class Desktop(unittest.TestCase):
+    def test_player_samples_fractional_origin_after_premultiplication(self):
+        pixel = bytes((255, 51, 5, 129))
+        rows = bytes(160)+pixel+bytes(40*38*4-4)+bytes(160)
+        expected = bytearray(84*62*3)
+        for y in (8, 9):
+            start = (84*y+22)*3
+            expected[start:start+3] = bytes((64, 13, 1))
+        self.assertEqual(pixels.player_control(rows, True), expected)
+        self.assertNotEqual(pixels.player_control(rows, False), expected)
+        with self.assertRaisesRegex(ValueError, 'bad player'):
+            pixels.player_control(rows[:-1], True)
+        with self.assertRaisesRegex(ValueError, 'PNG rows'):
+            pixels.unfilter(bytes(193*48), 40, 40, 4)
+
+    def test_guide_samples_from_native_origin_and_rejects_a_blank_tile(self):
+        rgb = bytes(v for y in range(240) for x in range(427) for v in (x//256, x%256, y))
+        for x, y, column in ((16, 112, 171), (256, 112, 170), (16, 250, 171)):
+            tile = pixels.thumbnail(rgb, x, y)
+            self.assertEqual(len(tile), 216*121*3)
+            self.assertEqual(tile[86*3:87*3], bytes((0, column, 0)))
+            self.assertEqual(tile[-3:], bytes((1, 170, 237)))
+        with self.assertRaisesRegex(ValueError, 'source size'):
+            pixels.thumbnail(rgb[1:], 16, 112)
+        blank = bytes(480*854*3)
+        # Even a mistaken full-page pin cannot legitimise missing art.
+        with patch.dict(replay.REGIONS, guide=((0, 0, 480, 854), ui.sha(blank))):
+            with self.assertRaisesRegex(ValueError, 'wrong guide tile'):
+                replay.check_render('guide', blank)
+
+    def test_decode_rgb_filters_and_reject_changes_before_parsing(self):
+        self.assertEqual(pixels.unfilter(bytes((1, 60, 0, 254, 2, 12, 5)), 2, 1, 3),
+                         bytes((60, 0, 254, 62, 12, 3)))
+        with self.assertRaisesRegex(ValueError, 'filter'):
+            pixels.unfilter(bytes((5, 0, 0, 0)), 1, 1, 3)
+        with self.assertRaisesRegex(ValueError, 'changed'):
+            pixels.decode(b'wrong', '0'*64, 427, 240, 3)
+
     def test_native_home_uses_original_launch_timeout(self):
         from types import SimpleNamespace
         base = desktop.HOME_STYLE
@@ -79,14 +118,13 @@ class Desktop(unittest.TestCase):
             with self.subTest(text=bad), self.assertRaises(ValueError):
                 ui.check_desktop_services(bad)
 
-    def test_original_shortcuts_keep_their_exec(self):
-        for app, name in desktop.APPS.items():
-            entry = ('[Desktop Entry]\nExec=/usr/bin/invoker --type=m /usr/bin/'+app+'\n').encode()
-            service = ('X-Maemo-Service='+name+'\n').encode()
-            self.assertEqual(desktop.launcher(entry+service, name), entry)
-            for altered in (entry, entry+service*2, entry+service.upper()):
-                with self.assertRaises(ValueError):
-                    desktop.launcher(altered, name)
+    def test_desktop_clients_must_have_pinned_service_and_desktop_entries(self):
+        services = {'music-suite': 'musicsuite'}
+        for app in desktop.APPS:
+            self.assertIn('usr/share/applications/'+app+'.desktop', launcher.ENTRIES)
+            service = 'usr/share/dbus-1/services/com.nokia.'+services.get(app, app)+'.service'
+            self.assertIn(service, launcher.ENTRIES)
+            self.assertIn('usr/bin/'+app, launcher.APPS)
 
     def test_quick_launch_targets_are_real_offline_apps(self):
         self.assertEqual(desktop.SHORTCUTS, {
@@ -273,6 +311,17 @@ class Desktop(unittest.TestCase):
             with self.subTest(label=label), self.assertRaises(ValueError):
                 replay.check_render(label, bytes(480*854*3))
 
+    def test_full_repaint_references_include_the_edges_of_the_photo_and_guide(self):
+        self.assertEqual(replay.REGIONS['guide'][0], (0, 38, 472, 451))
+        self.assertEqual(replay.REGIONS['next'][0], (0, 80, 480, 773))
+        for name in ('tools', 'favorite'):
+            self.assertEqual(replay.REGIONS[name][0], (0, 773, 480, 854))
+            pixels = bytes(480*854*3)
+            with patch.object(replay, 'check_region') as check:
+                replay.check_render(name, pixels)
+            self.assertEqual([c.args[0] for c in check.call_args_list], [name, 'next'])
+        self.assertNotEqual(replay.REGIONS['tools'][1], replay.REGIONS['favorite'][1])
+
     def test_switcher_checks_the_original_lower_row_sampling(self):
         pixels = bytearray(480*854*3)
         for top in (100, 500):
@@ -314,15 +363,17 @@ class Desktop(unittest.TestCase):
             with self.assertRaises(ValueError):
                 parse(text.replace(old, new))
 
-    def test_reopened_book_requires_new_process_and_actual_close(self):
-        text = ('PROCESS FirstBook /usr/bin/contacts pid=200 QtGui=1 libfajita-contacts.so=1 emulation=0\n'
+    def test_reopened_book_requires_prestarted_process_and_actual_close(self):
+        text = ('BOOSTED FirstBook /usr/bin/contacts pid=200\nPROCESS FirstBook /usr/bin/applauncherd.bin pid=200 QtGui=1 libqtcontacts_tracker.so=1 emulation=0\n'
                 'OWNER FirstBook pid=200 uid=1000 gid=1000\n label=contact_resume sample\n'
-                'WM down=c0000e dy=690\nWM destroyed=c0000e\n label=contact_reopened sample\n'
-                'OWNER AddressBook pid=203 uid=1000 gid=1000\n')
+                'WM down=c0000e dy=690\nFRONT home id=2000b\nWM leave=contacts id=c0000e mapped=0\n'
+                'WM book_unmap=c0000e\nFRONT contacts id=c0000e\nWM book_map=c0000e\n label=contact_reopened sample\n'
+                'OWNER AddressBook pid=200 uid=1000 gid=1000\n')
         replay.check_relaunch(text, 'c0000e')
-        for old, new in (('pid=203', 'pid=200'), ('FirstBook', 'AddressBook'),
-                         ('dy=690', 'dy=0'), ('libfajita-contacts.so=1', 'libfajita-contacts.so=0'),
-                         ('WM destroyed=', 'RAISE'), ('down=c0000e', 'down=2000b')):
+        for old, new in (('AddressBook pid=200', 'AddressBook pid=203'), ('FirstBook', 'AddressBook'),
+                         ('dy=690', 'dy=0'), ('libqtcontacts_tracker.so=1', 'libqtcontacts_tracker.so=0'),
+                         ('WM book_unmap=', 'WM destroyed='), ('WM book_map=', 'DUPLICATE'),
+                         ('mapped=0', 'mapped=1'), ('FRONT home', 'FRONT gallery'), ('down=c0000e', 'down=2000b')):
             with self.assertRaises(ValueError):
                 replay.check_relaunch(text.replace(old, new), 'c0000e')
 
@@ -332,12 +383,16 @@ class Desktop(unittest.TestCase):
         for name, (path, library) in replay.CLIENTS.items():
             pid = programs.setdefault(path, len(programs)+20)
             gui = int(path not in ('bin/screen-service', desktop.STORE))
+            if path in launcher.APPS:
+                text += f'BOOSTED {name} /{path} pid={pid}\n'
+                path = launcher.DAEMON
             text += (f'PROCESS {name} /{path} pid={pid} QtGui={gui} {library}=1 emulation=0\n'
                      f'OWNER {name} pid={pid} uid=1000 gid=1000\n')
         self.assertEqual(ui.client_owners(text, replay.CLIENTS), list(replay.CLIENTS))
-        for old, new in (('libfajita-contacts.so=1', 'libfajita-contacts.so=0'),
+        for old, new in (('libqtcontacts_tracker.so=1', 'libqtcontacts_tracker.so=0'),
                          ('libtracker-data.so', 'other.so'), ('uid=1000', 'uid=0'),
-                         ('emulation=0', 'emulation=1'), ('StatusVolume', 'Other')):
+                         ('emulation=0', 'emulation=1'), ('StatusVolume', 'Other'),
+                         ('BOOSTED Guide', 'UNKNOWN'), ('/usr/bin/applauncherd.bin', '/usr/bin/gallery')):
             with self.assertRaises(ValueError):
                 ui.client_owners(text.replace(old, new), replay.CLIENTS)
 

@@ -9,12 +9,67 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import build
 import hardware
 import image
+import launcher
 import paired_boot
 import receiver
 import retail_ui as ui
 
 
 class RetailUI(unittest.TestCase):
+    def test_base_image_keeps_common_files_without_a_launcher_daemon(self):
+        class Base:
+            rows = {name: name for name in ('usr/bin/invoker', 'etc/meegotouch/themedaemonpriorities.conf')}
+
+            def resolve(self, name):
+                return self.rows[name]
+
+        tree = Base()
+        with patch.object(launcher, 'sha', side_effect=launcher.RUNTIME.get):
+            launcher.verify(tree, {})
+            for name in tuple(tree.rows):
+                saved = tree.rows.pop(name)
+                with self.assertRaisesRegex(ValueError, 'wrong PR1.3'):
+                    launcher.verify(tree, {})
+                tree.rows[name] = saved
+            for name in (launcher.DAEMON, launcher.THEME, launcher.ADAPTER):
+                tree.rows[name] = name
+                with self.assertRaisesRegex(ValueError, 'unexpected launch service'):
+                    launcher.verify(tree, {})
+                del tree.rows[name]
+
+    def test_stock_booster(self):
+        startup = 'THEME pid=39 ready=1\nLAUNCHER pid=42 ready=1\n'
+        service = ('PROCESS Theme /usr/bin/mthemedaemon pid=39 QtGui=1 libQtSvg.so.4=1 emulation=0\n'
+                   'OWNER Theme pid=39 uid=1000 gid=1000\n'
+                   'PROCESS Launcher /usr/bin/applauncherd.bin pid=42 QtGui=1 libapplauncherd.so=1 emulation=0\n'
+                   'OWNER Launcher pid=42 uid=1000 gid=1000\n')
+        request = 'BOOST invoker=245 pid=43\n'
+        dispatch = 'BOOST app=1 pid=43\n'
+        mapped = 'BOOSTED MotionCalc /usr/bin/calc pid=43\n'
+        replay = dict(mode='ui-check')
+        self.assertEqual(launcher.check_runtime(startup, dict(mode='panel'))['service'], launcher.DAEMON)
+        self.assertEqual(launcher.check_runtime(startup+service, dict(replay, power_check=True))['requests'], 0)
+        good = startup+service+request+dispatch+mapped
+        self.assertEqual(launcher.check_runtime(good, replay)['launches'], ['usr/bin/calc'])
+        book = good.replace('app=1', 'app=6').replace('MotionCalc /usr/bin/calc', 'MotionContacts /usr/bin/contacts')
+        book += 'BOOST owner=1 pid=43\nBOOST tracker=1 pid=43\nBOOST tracker=2 pid=43\n'
+        self.assertEqual(launcher.check_runtime(book, replay)['launches'], ['usr/bin/contacts'])
+        for invalid in ('owner=1', 'tracker=1', 'tracker=2', 'app=6'):
+            with self.assertRaises(ValueError):
+                launcher.check_runtime(book.replace(invalid, 'app=0'), replay)
+        for before, after in ((startup, startup*2), (startup, startup+'EXIT applauncherd=0\n'),
+                              ('ready=1', 'ready=0'), ('uid=1000', 'uid=0'), ('pid=39 ready', 'pid=42 ready'),
+                              ('pid=42 ready', 'pid=41 ready'),
+                              ('invoker=245', 'invoker=39'), ('invoker=245', 'invoker=43'),
+                              (request, ''), (request, request*2), (dispatch, dispatch+
+                               'BOOST invoker=43 pid=47\nBOOST app=2 pid=47\n'),
+                              (dispatch, ''), (dispatch, dispatch*2), ('invoker=245', 'denied=1'),
+                              ('app=1', 'app=99'), ('app=1', 'app=2'), ('/calc pid=43', '/calc pid=45')):
+            with self.subTest(before=before, after=after), self.assertRaises(ValueError):
+                launcher.check_runtime(good.replace(before, after), replay)
+        with self.assertRaises(ValueError):
+            launcher.check_runtime(good, dict(mode='panel'))
+
     def test_home_cache_evidence(self):
         meta = dict(mode='ui-check', card_cache=True, desktop_check=True)
         owner = ('PROCESS HomePaint /usr/bin/meegotouchhome pid=23 QtGui=1 libfajita-paint.so=1 emulation=0\n'
@@ -156,14 +211,11 @@ class RetailUI(unittest.TestCase):
         self.assertTrue(all(n.startswith(('lib/', 'usr/share/backgrounds/')) for n in ui.LATE))
         self.assertIn('usr/share/backgrounds/Blue lights.jpg', ui.PINS)
 
-    def test_desktop_keeps_exec_and_uses_the_existing_window(self):
-        example = b'[Desktop Entry]\nName=Settings\nExec=/usr/bin/invoker test\n'
-        service = b'X-Maemo-Service=com.nokia.DuiControlPanel\n'
-        self.assertEqual(ui.launcher(example+service), example)
-        self.assertEqual(ui.launcher(service+example), example)
-        for invalid in (example, example+service*2, example+service.replace(b'nokia', b'test')):
-            with self.assertRaisesRegex(ValueError, 'desktop entry'):
-                ui.launcher(invalid)
+    def test_settings_requires_original_launcher(self):
+        self.assertEqual(launcher.ENTRIES[ui.MAIN], ui.PINS[ui.MAIN])
+        self.assertIn('usr/share/dbus-1/services/com.nokia.duicontrolpanel.service', launcher.ENTRIES)
+        self.assertIn('usr/bin/invoker', launcher.RUNTIME)
+        self.assertIn('usr/bin/single-instance', launcher.RUNTIME)
 
     def test_lock_records_require_complete_transitions(self):
         a = 'LOCK cause=initial delay=60\nLOCK request=1\nLOCK visible=1 opens=1 closes=0\n'
@@ -188,7 +240,11 @@ class RetailUI(unittest.TestCase):
 
     def test_match_clients_to_their_unprivileged_processes(self):
         def client(role, pid, exe, library):
-            return (f'PROCESS {role} /{exe} pid={pid} QtGui={int(exe != "bin/screen-service")} '
+            owner = ''
+            if exe in launcher.APPS:
+                owner = f'BOOSTED {role} /{exe} pid={pid}\n'
+                exe = launcher.DAEMON
+            return (owner + f'PROCESS {role} /{exe} pid={pid} QtGui={int(exe != "bin/screen-service")} '
                     f'{library}=1 emulation=0\nOWNER {role} pid={pid} uid=1000 gid=1000\n')
         lock = client('ScreenLock', 21, 'usr/bin/sysuid', 'libsysuid-screenlock-nokia.so')
         profile = client('Profile', 21, 'usr/bin/sysuid', 'libfajita-profile.so')
@@ -233,6 +289,17 @@ class RetailUI(unittest.TestCase):
                         report.replace('touch=0', 'touch=1'), report + end, report.removesuffix(end)):
             with self.subTest(report=invalid), self.assertRaises(ValueError):
                 ui.replay_images(invalid)
+
+    def test_timeout_choices_must_settle_even_when_the_title_already_matches(self):
+        frame = bytearray(480*854*3)
+        frame[440*1440+300] = 61
+        heading = (249, 306, ui.sha(frame[249*1440:306*1440]))
+        with (patch.dict(ui.BANDS, timeout=heading),
+              patch.object(ui, 'TIMEOUT_DIALOG', ui.sha(frame[249*1440:622*1440]))):
+            ui.check_render('timeout', frame)
+            frame[440*1440+300] -= 1
+            with self.assertRaisesRegex(ValueError, 'incomplete timeout dialog'):
+                ui.check_render('timeout', frame)
 
     def test_replay_and_verifier_agree_on_every_image(self):
         import re

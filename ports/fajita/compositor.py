@@ -1,8 +1,13 @@
 """Original PR1.3 compositor and private Adreno ES2 support for the desktop."""
 from pathlib import Path
 import re
+import stat
 from image import require, sha
 
+FORMATS = 'usr/lib/mcompositor/imageformats'
+PLUGINS = 'usr/lib/qt4/plugins/imageformats'
+JPEG = PLUGINS+'/libqjpeg.so'
+JPEG_HASH = 'ff4e2a9d9ffc60df2b434c7bff47c34395c632495005031458e9f25050ba08ec'
 PROGRAM = 'usr/bin/mcompositor'
 LIBRARY = 'lib/libmcompositor.so.1'
 SWIPE = 'usr/lib/mcompositor/libnokiaswipeextension.so'
@@ -35,12 +40,19 @@ HEADERS = {
 
 
 def select(retail):
+    # The original main() replaces the global Qt plugin search paths.
+    # Preserve the stock path to the JPEG decoder needed by MSplashScreen.
+    link = retail.lookup('/'+FORMATS)
+    require(link and stat.S_ISLNK(link[1]) and
+            'Fast link dest: "../qt4/plugins/imageformats"' in retail.read(f'stat <{link[0]}>'),
+            'unexpected mcompositor image plugin link')
     for name in (PROGRAM, SWIPE):
         retail.include('/'+name, executable=True)
 
 
 def install(tree, prefix, scratch):
     import gles_api
+    tree.link(FORMATS, '/'+PLUGINS)
     for name, (size, digest) in DRIVERS.items():
         file = Path(name).name
         path = prefix/'lib'/('gbm' if file == 'dri_gbm.so' else '')/file
@@ -65,10 +77,21 @@ def verify_observer(bridge, meta):
                  b'XCompositeNameWindowPixmap', b'XCompositeGetOverlayWindow',
                  b'XRaiseWindow', b'XLowerWindow', b'XRestackWindows',
                  b'XSetInputFocus', b'XMoveWindow', b'XMoveResizeWindow', b'XResizeWindow',
-                 b'XConfigureWindow', b'XReparentWindow', b'XIconifyWindow',
+                 b'_NET_ACTIVE_WINDOW', b'XConfigureWindow', b'XReparentWindow', b'XIconifyWindow',
                  b'_NET_SUPPORTING_WM_CHECK', b'_NET_CLIENT_LIST_STACKING')
     require('gpu_layers' not in meta and b'WM observer=1' in bridge and
             not any(marker in bridge for marker in forbidden), 'unexpected bridge window management')
+
+
+def verify_raster(driver):
+    required = (b'_ZN13QGraphicsView9showEventEP10QShowEvent',
+                b'_ZN13QGraphicsView21setViewportUpdateModeENS_18ViewportUpdateModeE', b'MWindow',
+                b'_ZN13QGraphicsView10paintEventEP11QPaintEvent', b'_fajitaDeferredDamage',
+                b'_ZN8QPainter9drawImageERK6QRectFRK6QImageS2_6QFlagsIN2Qt19ImageConversionFlagEE')
+    forbidden = (b'userguide', b'MImageWidget', b'video-thumbnail', b'QImage4load',
+                 b'/tmp/boost-check', b'guide_probe', b'QPropertyAnimation')
+    require(all(x in driver for x in required) and not any(x in driver for x in forbidden),
+            'missing GL viewport update policy or application-specific raster hook')
 
 
 def verify(tree, meta):
@@ -78,22 +101,32 @@ def verify(tree, meta):
     require(all((s in init) == enabled for s in (b'/usr/bin/mcompositor', b'/bin/gles-worker',
                                                  b'FAJITA_RENDER_FD', b'/usr/lib/fajita-gl')),
             'incomplete compositor startup')
-    for name in (*ORIGINALS, ADAPTER, EGL, WORKER):
+    for name in (*ORIGINALS, ADAPTER, EGL, WORKER, FORMATS):
         require((name in tree.rows) == enabled, 'unexpected compositor file '+name)
     raster = 'usr/lib/libfajita-raster.so'
-    require((raster in tree.rows) == enabled and
-            (raster.encode() in init) == (raster.encode() in tree.resolve('usr/bin/invoker')) == enabled,
+    require((raster in tree.rows) == enabled and (raster.encode() in init) == enabled,
             'incomplete native pixel alignment')
     if not enabled:
         return
+    verify_raster(tree.resolve(raster))
     require(info['mcompositor'] is True and meta.get('page_flip') and info.get('desktop')
             and not info['wifi'], 'invalid compositor profile')
+    require(stat.S_ISLNK(tree.rows[FORMATS].mode) and tree.rows[FORMATS].data == ('/'+PLUGINS).encode() and
+            stat.S_ISDIR(tree.rows[PLUGINS].mode) and sha(tree.resolve(JPEG)) == JPEG_HASH,
+            'missing mcompositor image plugins or wrong PR1.3 JPEG decoder')
     for name, digest in ORIGINALS.items():
         require(meta['sources'].get(name, {}).get('sha256') == digest and sha(tree.resolve(name)) == digest,
                 'wrong original compositor file '+name)
     require(tree.resolve(EGL) == tree.resolve(ADAPTER) and tree.resolve(ADAPTER).startswith(b'\x7fELF\x01')
-            and b'EGL damage_before_copy=1' in tree.resolve(ADAPTER)
-            and b'EGL shadow_rows=22' in tree.resolve(ADAPTER)
+            and b'EGL live_pixmap=1' in tree.resolve(ADAPTER)
+            and b'glEGLImageTargetTexture2DOES' in tree.resolve(ADAPTER)
+            and b'EGL_KHR_image_pixmap EGL_KHR_gl_texture_2D_image' in tree.resolve(ADAPTER)
+            and b'EGL shadow_rows=' not in tree.resolve(ADAPTER)
+            and b'XDamageSubtract' in tree.resolve(ADAPTER) and b'EGL window_damage=1' in tree.resolve(ADAPTER)
+            and b'MTextureFromPixmap6update' not in tree.resolve(ADAPTER)
+            and b'MStatusBarTexture12updatePixmap' not in tree.resolve(ADAPTER)
+            and b'EGL shared_swap=1' in tree.resolve(ADAPTER) and b'shmget' in tree.resolve(WORKER)
+            and b'GLES texture_image=1' in tree.resolve(WORKER)
             and b'EGL transfer=' in tree.resolve(ADAPTER)
             and tree.resolve(WORKER).startswith(b'\x7fELF\x02') and b'GLES renderer=FD630' in tree.resolve(WORKER),
             'wrong graphics ABI')
@@ -105,8 +138,9 @@ def check_runtime(text, replay):
     surfaces = [line for line in lines if line.startswith('EGL surface=')]
     require(lines.count('GLES renderer=FD630 size=854x480 pixel=ok') == 1 and
             lines.count('WM observer=1 composite=0.4') == 1 and
-            lines.count('GLES linear=1 bgra=1') == 1 and
-            lines.count('EGL swipe_core=1') == lines.count('EGL damage_before_copy=1') == 1 and
+            lines.count('GLES linear=1 bgra=1') == lines.count('GLES texture_image=1') == 1 and
+            'EGL shadow_rows=' not in text and
+            lines.count('EGL swipe_core=1') == lines.count('EGL live_pixmap=1') == 1 and
             set(surfaces) == {'EGL surface=854x480 depth=32'} and
             re.search(r'^EGL projection=854x480 location=\d+$', text, re.M) and
             not re.search(r'^(?:EGL (?:invalid|disconnected)|GLES (?:error|failed|fault|rejected)|'
@@ -117,7 +151,8 @@ def check_runtime(text, replay):
             set(transfers) <= {'EGL transfer=24', 'EGL transfer=32'} and (not replay or len(transfers) == 2),
             'missing or inconsistent full-size window transfers')
     if replay:
-        require({'EGL concurrent_scanout=1', 'EGL bar_width=854', 'EGL shadow_rows=22'} <= set(lines),
+        require(lines.count('EGL window_damage=1') == lines.count('EGL shared_swap=1') == 1 and
+                {'EGL concurrent_scanout=1', 'EGL bar_width=854'} <= set(lines),
                 'missing live presentation or incomplete portrait textures')
         retail_ui.client_owners(text, {
             'Compositor': (PROGRAM, 'libmcompositor.so.1'), 'Swipe': (PROGRAM, Path(SWIPE).name),

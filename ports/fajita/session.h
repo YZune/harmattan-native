@@ -6,6 +6,12 @@ static pid_t xpid, cpid, bridge;
 #include "render_cores.h"
 #ifdef WITH_MCOMPOSITOR
 #include "compositor_session.h"
+#if (defined(UI_CHECK) && !defined(POWER_CHECK)) || defined(WITH_THREADS)
+#include "launch_process.h"
+#else
+#define LAUNCHER "/usr/bin/applauncherd.bin"
+#endif
+static pid_t launcher_pid, theme_pid;
 #endif
 
 /* Restrict the rendering path to the fast cluster only on the expected
@@ -97,6 +103,9 @@ static pid_t launch(const char *name, char *const args[]) {
             as_user();
 #ifdef WITH_MCOMPOSITOR
         bind_gles(args[0]);
+        if (!strcmp(args[0], LAUNCHER) && (getuid() != 1000 ||
+            setenv("LD_PRELOAD", "/usr/lib/libfajita-session.so /usr/lib/libfajita-dcp.so" RASTER_EXTRA, 1)))
+            _exit(125);
         if (!strcmp(args[0], "/usr/bin/meego-im-uiserver") &&
             (getuid() != 1000 || setenv("LD_PRELOAD", RASTER_LIB, 1)))
             _exit(125);
@@ -154,11 +163,13 @@ static void process_report(int pid, const char *role, const char *library) {
     say("OWNER %s pid=%d uid=%d gid=%d\n", role, pid, (int)st.st_uid, (int)st.st_gid);
 }
 #ifndef POWER_CHECK
-static void mapped(const char *lock, const char *role, const char *library) {
-    char buf[40] = {0};
-    int pid = -1;
-    if (!get(lock, buf, sizeof buf) && number(buf, &pid))
+static void boosted(const char *app, const char *role, const char *library) {
+    int pid;
+    app_processes("", &app, &pid, 1);
+    if (pid > 1) {
+        say("BOOSTED %s %s pid=%d\n", role, app, pid);
         process_report(pid, role, library);
+    }
 }
 #endif
 #endif
@@ -166,10 +177,12 @@ static void mapped(const char *lock, const char *role, const char *library) {
 #ifdef WITH_RESIDENT
 #include "power_service.h"
 #endif
-static void start_view(void) {
-    mkdir("/dev/shm", 01777);
-    chmod("/dev/shm", 01777);
-    start_log();
+#ifdef UI_CHECK
+#include "launch_check.h"
+#endif
+/* The session bus inherits these variables for .service activation.
+ * The PR1.3 invoker hands its caller's environment to the M booster. */
+static void session_environment(void) {
     setenv("DISPLAY", ":0", 1);
     setenv("PATH", "/usr/bin:/bin", 1);
     setenv("QT_GRAPHICSSYSTEM", "raster", 1);
@@ -180,10 +193,17 @@ static void start_view(void) {
     setenv("XDG_DATA_HOME", "/home/user/.local/share", 1);
     setenv("QT_PLUGIN_PATH", "/usr/lib/qt4/plugins", 1);
     setenv("DBUS_SYSTEM_BUS_ADDRESS", "unix:path=/tmp/bus", 1);
-    setenv("M_FORCE_LOCAL_THEME", "1", 1);
     setenv("LANG", SESSION_LANG, 1);
     setenv("LC_ALL", SESSION_LANG, 1);
     setenv("M_OUTPUT_LEVEL", "warning", 1);
+}
+static void start_view(void) {
+    mkdir("/dev/shm", 01777);
+    chmod("/dev/shm", 01777);
+    start_log();
+#ifndef WITH_RETAIL_UI
+    session_environment();
+#endif
 #ifdef POWER_CONTEXT
     /* The unprivileged stock cache builder needs its RAM-only output directory. */
     if (chown("/usr/share/contextkit/providers", 1000, 1000))
@@ -296,6 +316,31 @@ static void start_view(void) {
     if (screen_service <= 0)
         return;
 #ifdef WITH_MCOMPOSITOR
+    /* The M component cache needs the real PR1.3 theme socket before
+     * prewarming. Limit write access to this RAM directory to startup. */
+    if (chown("/var/run", 0, 1000) || chmod("/var/run", 01770))
+        return;
+    theme_pid = launch("/tmp/theme.log", (char *[]){"/usr/bin/mthemedaemon", NULL});
+    struct stat service;
+    int ready = 0;
+    for (int i = 0; i < 60 && theme_pid > 0; ++i) {
+        usleep(50000);
+        child_status(&theme_pid, "mthemedaemon");
+        if (!lstat("/var/run/m.mthemedaemon", &service) && S_ISSOCK(service.st_mode) &&
+            service.st_uid == 1000) {
+            ready = 1;
+            break;
+        }
+    }
+    if (chmod("/var/run", 0755) || chown("/var/run", 0, 0))
+        return;
+    say("THEME pid=%d ready=%d\n", theme_pid, ready);
+    if (theme_pid <= 0 || !ready) {
+#ifdef UI_CHECK
+        launch_check();
+#endif
+        return;
+    }
     if (!start_compositor())
         return;
     usleep(500000);
@@ -308,7 +353,11 @@ static void start_view(void) {
     setenv("QT_IM_MODULE", "FajitaTouch", 1);
 #endif
     system_ui =
-        launch("/tmp/sysuid.log", (char *[]){"/usr/bin/sysuid", "-local-theme", "-graphicssystem",
+        launch("/tmp/sysuid.log", (char *[]){"/usr/bin/sysuid",
+#ifndef WITH_RETAIL_UI
+                                             "-local-theme",
+#endif
+                                             "-graphicssystem",
                                              "raster", "-target",
 #ifdef WITH_RETAIL_UI
                                              QT_TARGET, "-fixed-orientation", QT_ROTATION,
@@ -343,7 +392,7 @@ static void start_view(void) {
 #ifdef WITH_IME
     setenv("QT_IM_MODULE", "MInputContext", 1);
     pid_t ime =
-        launch("/tmp/ime.log", (char *[]){"/usr/bin/meego-im-uiserver", "-software", "-local-theme",
+        launch("/tmp/ime.log", (char *[]){"/usr/bin/meego-im-uiserver", "-software",
                                           "-graphicssystem", "raster", "-target", QT_TARGET,
                                           "-fixed-orientation", QT_ROTATION, 0});
     unsetenv("QT_IM_MODULE");
@@ -362,13 +411,34 @@ static void start_view(void) {
 #ifdef TOUCH_CONTEXT
     setenv("QT_IM_MODULE", "FajitaTouch", 1);
 #endif
+#ifdef WITH_MCOMPOSITOR
+    /* The M booster prewarms Qt before accepting any invoker request.
+     * The input server and X pointer adapter must already be available. */
+    /* The original shell script reserves 50 bytes in argv for the
+     * application name. Supply that padding directly in this initramfs. */
+    launcher_pid = launch("/tmp/launcher.log", (char *[]){LAUNCHER,
+                          "                                                  ", NULL});
+    for (int i = 0; i < 60 && launcher_pid > 0 && access("/tmp/boostm", F_OK); ++i) {
+        usleep(50000);
+        child_status(&launcher_pid, "applauncherd");
+    }
+    say("LAUNCHER pid=%d ready=%d\n", launcher_pid, !access("/tmp/boostm", F_OK));
+    if (launcher_pid <= 0 || access("/tmp/boostm", F_OK)) {
+#ifdef UI_CHECK
+        launch_check();
+#endif
+        return;
+    }
+#endif
     cpid = launch("/tmp/home.log",
-                  (char *[]){"/usr/bin/meegotouchhome", "-local-theme", "-graphicssystem", "raster",
+                  (char *[]){"/usr/bin/meegotouchhome", "-graphicssystem", "raster",
                              "-target", QT_TARGET, "-fullscreen", "-fixed-orientation", QT_ROTATION,
                              0});
 #if defined(WITH_MCOMPOSITOR) && defined(UI_CHECK)
     process_report(compositor_pid, "Compositor", "libmcompositor.so.1");
     process_report(compositor_pid, "Swipe", "libnokiaswipeextension.so");
+    process_report(theme_pid, "Theme", "libQtSvg.so.4");
+    process_report(launcher_pid, "Launcher", "libapplauncherd.so");
     process_report(compositor_pid, "Graphics", "libGLESv2.so");
     process_report(gles_pid, "Freedreno", "libgallium-25.2.7.so");
 #endif
@@ -384,6 +454,9 @@ static void start_view(void) {
 }
 static void check_view(void) {
     poll_display_exit();
+#ifdef UI_CHECK
+    launch_check();
+#endif
     if (exited)
         return;
     pump_log();
@@ -426,7 +499,7 @@ static void check_view(void) {
     static int original;
     if (!original && !access("/run/ui-first-book", F_OK)) {
         original = 1;
-        mapped("/tmp/contacts.lock", "FirstBook", "libfajita-contacts.so");
+        boosted("/usr/bin/contacts", "FirstBook", "libqtcontacts_tracker.so");
     }
 #endif
 #ifdef POWER_CHECK
@@ -455,26 +528,31 @@ static void check_view(void) {
         process_report(power_client, "PowerMenu", "libQtGui.so");
 #elif defined(MOTION_CHECK)
         process_report(system_ui, "MotionMenu", "libstatusindicatormenu-volume-nokia.so");
-        mapped("/tmp/calc.lock", "MotionCalc", "libmeegotouchcore");
-        mapped("/tmp/contacts.lock", "MotionContacts", "libfajita-contacts.so");
+        boosted("/usr/bin/clock", "MotionClock", "libclockwidgets");
+        boosted("/usr/bin/calc", "MotionCalc", "libmeegotouchcore");
+        boosted("/usr/bin/contacts", "MotionContacts", "libqtcontacts_tracker.so");
 #elif defined(DESKTOP_CHECK)
         process_report(system_ui, "StatusVolume", "libstatusindicatormenu-volume-nokia.so");
         process_report(store, "Store", "libtracker-data.so");
-        mapped("/tmp/contacts.lock", "AddressBook", "libfajita-contacts.so");
-        mapped("/tmp/gallery.lock", "Gallery", "libgallerycore.so");
-        mapped("/tmp/userguide.lock", "Guide", "libQtWebKit.so");
+        boosted("/usr/bin/contacts", "BookInput", "libminputcontext.so");
+        boosted("/usr/bin/contacts", "AddressBook", "libqtcontacts_tracker.so");
+        boosted("/usr/bin/gallery", "Gallery", "libgallerycore.so");
+        boosted("/usr/bin/userguide", "Guide", "libQtWebKit.so");
 #elif defined(APPS_CHECK)
-        mapped("/tmp/calc.lock", "Calculator", "libmeegotouchcore");
-        mapped("/tmp/music-suite.lock", "Music", "libqmafw");
+        boosted("/usr/bin/calc", "Calculator", "libmeegotouchcore");
+        boosted("/usr/bin/music-suite", "Music", "libqmafw");
         process_report(renderer, "Player", "libqmafw-gst-renderer-plugin.so");
-        mapped("/tmp/notes.lock", "DailyNotes", "libminputcontext");
-        mapped("/tmp/clock.lock", "Clock", "libclockwidgets");
-        mapped("/tmp/organiser.lock", "Calendar", "liborganiser");
-        mapped("/tmp/ime.pid", "Keyboard", "libmeego-keyboard");
+        boosted("/usr/bin/notes", "DailyNotes", "libminputcontext");
+        boosted("/usr/bin/clock", "Clock", "libclockwidgets");
+        boosted("/usr/bin/organiser", "Calendar", "liborganiser");
+        char ime_id[40];
+        int ime_task;
+        if (!get("/tmp/ime.pid", ime_id, sizeof ime_id) && number(ime_id, &ime_task))
+            process_report(ime_task, "Keyboard", "libmeego-keyboard");
 #else
-        mapped("/tmp/duicontrolpanel.launch.lock", "DCP", "libduicontrolpanel.so");
-        mapped("/tmp/duicontrolpanel.launch.lock", "Brightness", "libdisplayapplet.so");
-        mapped("/tmp/duicontrolpanel.launch.lock", "ControlPanelAdapter", "libfajita-dcp.so");
+        boosted("/usr/bin/duicontrolpanel.launch", "DCP", "libduicontrolpanel.so");
+        boosted("/usr/bin/duicontrolpanel.launch", "Brightness", "libdisplayapplet.so");
+        boosted("/usr/bin/duicontrolpanel.launch", "ControlPanelAdapter", "libfajita-dcp.so");
 #endif
     }
 #endif
@@ -487,7 +565,9 @@ static void check_view(void) {
     }
     int stopped = xpid <= 0 || cpid <= 0 || bridge <= 0;
 #ifdef WITH_MCOMPOSITOR
-    stopped |= compositor_pid <= 0 || gles_pid <= 0;
+    child_status(&launcher_pid, "applauncherd");
+    child_status(&theme_pid, "mthemedaemon");
+    stopped |= theme_pid <= 0 || compositor_pid <= 0 || gles_pid <= 0 || launcher_pid <= 0;
 #endif
 #ifdef WITH_RETAIL_UI
     stopped = stopped || system_ui <= 0 || screen_service <= 0;

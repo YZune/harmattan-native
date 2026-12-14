@@ -7,6 +7,12 @@
 #include "gles_ops.h"
 #include "texture_rows.h"
 
+extern void pixmap_unit(unsigned);
+extern void pixmap_bind(unsigned, unsigned);
+extern void pixmap_deleted(unsigned, const unsigned *);
+extern void pixmap_replace(unsigned);
+extern void prepare_pixmaps(void);
+
 static unsigned used, vertex_buffer, index_buffer, pack = 4, unpack = 4;
 static struct {
     unsigned enabled, buffer, size, type, normalized, stride;
@@ -40,6 +46,23 @@ static struct gl_packet *record(unsigned op, unsigned bytes) {
     *p = (struct gl_packet){.op = op, .bytes = bytes};
     used += size;
     return p;
+}
+
+/* Pass integer slots, never EGL handles, across the 32/64-bit boundary. */
+unsigned texture_image_create(unsigned texture, unsigned level, unsigned preserve) {
+    unsigned *args = record(OP_ImageCreate, 0)->arg;
+    args[0] = texture;
+    args[1] = level;
+    args[2] = preserve;
+    return submit();
+}
+
+void texture_image_destroy(unsigned slot) {
+    record(OP_ImageDestroy, 0)->arg[0] = slot;
+}
+
+void texture_image_target(unsigned slot) {
+    record(OP_ImageTarget, 0)->arg[0] = slot;
 }
 
 static struct gl_packet *send_data(unsigned op, unsigned bytes, const void *data) {
@@ -154,6 +177,7 @@ void glVertexAttribPointer(unsigned i, int size, unsigned type, GLboolean normal
 }
 
 static void vertices(unsigned count) {
+    prepare_pixmaps();
     for (unsigned i = 0; i < GL_ATTRS; ++i) {
         if (!attrib[i].enabled)
             continue;
@@ -283,18 +307,6 @@ int glGetUniformLocation(unsigned program, const char *name) {
     return shader_location(OP_GetUniformLocation, program, name);
 }
 
-/* Swipe generates black alpha strips in both X axes. Qt converts every
- * QImage to bottom-up GL rows. In the portrait X orientation the 22 px
- * left and right shadows run down the texture, but drawSource samples
- * them in X order. Keep the original gradient and geometry. Leave the
- * 22 x 480 top and bottom strips and all window pixmaps alone. */
-static int swipe_shadow(const void *caller) {
-    Dl_info info;
-    return dladdr(caller, &info) && info.dli_sname &&
-           !strcmp(info.dli_sname, "_ZN17MDropShadowEffect21genPrecomputedTexture"
-                                   "EN22MSwipeGestureExtension14SwipeDirectionE");
-}
-
 static struct gl_packet *texture_packet(unsigned target, int level, int internal, int w, int h,
                                          int border, unsigned format, unsigned type, unsigned bytes) {
     struct gl_packet *p = record(OP_TexImage2D, bytes);
@@ -304,46 +316,24 @@ static struct gl_packet *texture_packet(unsigned target, int level, int internal
     return p;
 }
 
-__attribute__((visibility("hidden")))
-int upload_xrgb(unsigned id, const uint32_t *pixels, int opaque) {
-    if ((!opaque && !binary_alpha(pixels, GL_WIDTH*GL_HEIGHT)) ||
-        gl_pitch_size(GL_WIDTH, GL_HEIGHT, GL_RGBA, GL_UNSIGNED_BYTE, unpack) != GL_BYTES)
-        return 0;
-    glBindTexture(GL_TEXTURE_2D, id);
-    struct gl_packet *p = texture_packet(GL_TEXTURE_2D, 0, GL_RGBA, GL_WIDTH, GL_HEIGHT, 0,
-                                         GL_RGBA, GL_UNSIGNED_BYTE, GL_BYTES);
-    texture_rows((uint32_t *)(p + 1), pixels, GL_WIDTH, GL_HEIGHT, opaque);
-    return 1;
+/* EGL native pixmaps have X scanline order and premultiplied colour.
+ * Preserve the original alpha and expand 24-bit XRGB to opaque RGBA. */
+void native_pixels(const uint32_t *pixels, unsigned w, unsigned h, int opaque) {
+    int size = gl_pitch_size(w, h, GL_RGBA, GL_UNSIGNED_BYTE, unpack);
+    if (size <= 0 || size != (int)(w*h*4))
+        invalid(OP_TexImage2D);
+    struct gl_packet *p = texture_packet(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0,
+                                         GL_RGBA, GL_UNSIGNED_BYTE, size);
+    texture_rows((uint32_t *)(p + 1), pixels, w, h, opaque);
 }
 
-extern unsigned in_pixmap_copy;
-unsigned bar_uploads;
 void glTexImage2D(unsigned target, int level, int internal, int w, int h, int border,
                   unsigned format, unsigned type, const void *data) {
+    pixmap_replace(target);
     int size = data ? gl_pitch_size(w, h, format, type, unpack) : 0;
     struct gl_packet *p = texture_packet(target, level, internal, w, h, border, format, type, size);
-    /* sysuid provides two rows of status graphics in X order. The stock
-     * fallback has inverted them via QGLWidget::convertToGLFormat while
-     * Swipe uses the same explicit UVs as its EGLImage implementation. */
-    int strip = data && w == GL_WIDTH && target == GL_TEXTURE_2D && !border && !level &&
-                format == GL_RGBA && type == GL_UNSIGNED_BYTE && size == w*h*4;
-    int status = strip && h == 72 && in_pixmap_copy;
-    int shadow = strip && h == 22 && internal == GL_RGBA && !in_pixmap_copy &&
-                 swipe_shadow(__builtin_return_address(0));
-    if (status || shadow) {
-        unsigned char *dst = (unsigned char *)(p + 1);
-        for (int y = 0; y < h; ++y) {
-            int source = h - 1 - y;
-            memcpy(dst + y*w*4, (const char *)data + source*w*4, w*4);
-        }
-        if (status && !bar_uploads++)
-            fprintf(stderr, "EGL bar_width=%d\n", w);
-        static int logged;
-        if (shadow && !logged++)
-            fprintf(stderr, "EGL shadow_rows=22\n");
-    } else if (size) {
+    if (size)
         memcpy(p + 1, data, size);
-    }
 }
 
 void glTexSubImage2D(unsigned target, int level, int x, int y, int w, int h,
@@ -356,6 +346,7 @@ void glTexSubImage2D(unsigned target, int level, int x, int y, int w, int h,
 
 void glCompressedTexImage2D(unsigned target, int level, unsigned internal, int w, int h,
                             int border, int n, const void *data) {
+    pixmap_replace(target);
     unsigned *a = send_data(OP_CompressedTexImage2D, n, data)->arg;
     a[0] = target; a[1] = level; a[2] = internal; a[3] = w;
     a[4] = h; a[5] = border; a[6] = n;
@@ -448,7 +439,7 @@ const GLubyte *glGetString(unsigned key) {
             /* Only expose extensions usable without extra entry points. */
             static const char *const supported[] = {"GL_OES_rgb8_rgba8", "GL_OES_packed_depth_stencil",
                 "GL_EXT_texture_format_BGRA8888", "GL_OES_texture_npot", "GL_OES_depth24"};
-            char allowed[256] = "";
+            char allowed[256] = "GL_OES_EGL_image ";
             for (unsigned j = 0; j < sizeof supported / sizeof *supported; ++j) {
                 if (strstr((char *)channel->reply, supported[j])) {
                     strcat(allowed, supported[j]);
@@ -463,15 +454,19 @@ const GLubyte *glGetString(unsigned key) {
 }
 
 int gles_init(void) {
+    static int segment = -1;
     if (channel)
-        return 1;
+        return segment;
     if (!channel_open())
-        return 0;
+        return -1;
     record(OP_Start, 0);
-    return submit() == 1;
+    unsigned value = submit();
+    if (value && value - 1 <= INT32_MAX)
+        segment = (int)(value - 1);
+    return segment;
 }
 
-const unsigned char *gles_swap(long *dx, unsigned *stamp) {
+void gles_swap(long *dx, unsigned *stamp) {
     record(OP_Swap, 0);
     submit();
     if (channel->length != GL_BYTES)
@@ -483,5 +478,4 @@ const unsigned char *gles_swap(long *dx, unsigned *stamp) {
 #else
     *dx = 0;
 #endif
-    return channel->reply;
 }

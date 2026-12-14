@@ -17,6 +17,7 @@ import desktop_replay as desktop
 import motion_replay as motion
 import motion_report
 import receiver
+import retail_pixels as pixels
 import retail_ui as ui
 import verify
 
@@ -59,11 +60,25 @@ class Motion(unittest.TestCase):
             with self.subTest(mode=mode), self.assertRaisesRegex(ValueError, '--mcompositor'):
                 build.create(SimpleNamespace(**(defaults | mode)))
 
+    def test_raster_updates_the_viewport_without_replacing_application_paint(self):
+        driver = (b'_ZN13QGraphicsView9showEventEP10QShowEvent\0'
+                  b'_ZN13QGraphicsView21setViewportUpdateModeENS_18ViewportUpdateModeE\0MWindow\0'
+                  b'_ZN13QGraphicsView10paintEventEP11QPaintEvent\0_fajitaDeferredDamage\0'
+                  b'_ZN8QPainter9drawImageERK6QRectFRK6QImageS2_6QFlagsIN2Qt19ImageConversionFlagEE')
+        compositor.verify_raster(driver)
+        for symbol in driver.split(b'\0'):
+            with self.subTest(required=symbol), self.assertRaises(ValueError):
+                compositor.verify_raster(driver.replace(symbol, b''))
+        for symbol in (b'userguide', b'MImageWidget', b'video-thumbnail', b'QImage4load',
+                       b'/tmp/boost-check', b'guide_probe', b'QPropertyAnimation'):
+            with self.subTest(forbidden=symbol), self.assertRaises(ValueError):
+                compositor.verify_raster(driver + b'\0' + symbol)
+
     def test_bridge_cannot_reintroduce_window_management(self):
-        observer = b'WM observer=1 composite=%d.%d\0XCompositeQueryVersion\0_NET_ACTIVE_WINDOW'
+        observer = b'WM observer=1 composite=%d.%d\0XCompositeQueryVersion\0WM_STATE'
         compositor.verify_observer(observer, {})
         for symbol in (b'XCompositeRedirectSubwindows', b'XCompositeRedirectWindow', b'XRaiseWindow',
-                       b'XSetInputFocus', b'XMoveResizeWindow', b'_NET_CLIENT_LIST_STACKING', b'GPU layers='):
+                       b'_NET_ACTIVE_WINDOW', b'XSetInputFocus', b'XMoveResizeWindow', b'_NET_CLIENT_LIST_STACKING', b'GPU layers='):
             with self.subTest(symbol=symbol), self.assertRaises(ValueError):
                 compositor.verify_observer(observer + b'\0' + symbol, {})
         for bridge, meta in ((b'', {}), (observer, {'gpu_layers': False})):
@@ -196,6 +211,73 @@ class Motion(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'easing'):
                 motion.trajectory(linear, direction, (14, direction*432))
 
+    def test_native_splash_targets_and_handoff(self):
+        log = ('BOOSTED MotionCalc /usr/bin/calc pid=40\nBOOSTED MotionClock /usr/bin/clock pid=50\n'
+               'EGL splash=40 source=1x1 swap=200\nEGL splash_match=1 swap=210\n'
+               'EGL splash_match=1 swap=210\nEGL splash_fade=31 state=2 swap=212\n'
+               'EGL splash=50 source=854x480 swap=301\nEGL splash_match=1 swap=320\n'
+               'EGL splash_match=1 swap=321\nEGL splash_fade=35 state=0 swap=323\n')
+        windows = dict(calc='1f', clock='23')
+        calc = motion.splash_handoffs(log, windows)['calc']
+        for bad in (log.replace('1x1', '480x854'), log.replace('=40 source', '=50 source'),
+                    log.replace('1 swap=210', '0 swap=210'), log.replace('fade=31', 'fade=35'),
+                    log.replace('swap=212', 'swap=209'), log+log, log.replace('state=2', 'state=1')):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                motion.splash_handoffs(bad, windows)
+        points = [(202+i, i*16000, int(480000*(1-i*16/300)**5)) for i in range(11)]
+        points.append((213, 170000, 0))
+        motion.trajectory(points, 1, handoff=calc)
+        for handoff in (None, dict(calc, state=0), dict(calc, swap=211), dict(calc, swap=213)):
+            with self.assertRaises(ValueError):
+                motion.trajectory(points, 1, handoff=handoff)
+        frame = bytearray(SIZE)
+        motion.black_splash(frame, 273091)
+        for y in (0, 38, 853):
+            frame[y*ROW+273*3] = 1
+            with self.assertRaises(ValueError):
+                motion.black_splash(frame, 273091)
+            frame[y*ROW+273*3] = 0
+
+    def test_native_splash_must_fade_into_the_application_on_active_pages(self):
+        lines = []
+        frames = {'zero': bytes([8])*SIZE, 'clock': bytes([227])*SIZE}
+        handoffs = {}
+        for name, app, kind, base, tag, initial, goal in (
+                ('opening_calc', 'calc', 'path', 100, 2228549333, 0, 8*3996),
+                ('clock', 'clock', 'flow', 200, 3411247788, 957723, 227*3996)):
+            handoffs[app] = dict(start=base-22, swap=base-1, state=2)
+            t = base*20000
+            lines.append(f'WM {kind}={name} swap={base-18} us={t-300000} milli=480000')
+            lines.append(f'WM {kind}={name} swap={base} us={t} milli=0')
+            for i in range(17):
+                key = tag if not i else base+i
+                stamp = t+i*15625
+                value = initial+(goal-initial)*i//16
+                lines.append(f'WM fade={name} swap={base+i} us={stamp} milli=0 tag={key} sum={value}')
+                if i:
+                    lines.append(f'WM fade_page={base+i} us={stamp+34000} tag={key} sum={value} ok=1')
+        log = '\n'.join(lines)
+        result = motion.fade_trace(log, handoffs, frames)
+        self.assertEqual(result['calc']['intermediates'], 15)
+        self.assertEqual(result['clock']['duration_us'], 250000)
+        for bad in (log.replace('tag=108 sum=15984', 'tag=108 sum=1018980'),
+                    log.replace('tag=108 sum=15984', 'tag=108 sum=9000'),
+                    log.replace('tag=3411247788', 'tag=2228549333'),
+                    log.replace('ok=1', 'ok=0', 1), log.replace('swap=211', 'swap=210'),
+                    log.replace('fade_page=207', 'fade_page=208'),
+                    log.replace('milli=0 tag=110', 'milli=1 tag=110'),
+                    log.replace('us=2159000 tag=108', 'us=2159000 tag=110'),
+                    log.replace('us=2125000', 'us=2200000'),
+                    log.replace('sum=31968', 'sum=16500'),
+                    '\n'.join(line for line in lines if not line.startswith('WM fade_page=2')),
+                    log+'\n'+lines[-1]):
+            with self.subTest(line=bad[:32]), self.assertRaises(ValueError):
+                motion.fade_trace(bad, handoffs, frames)
+        with self.assertRaises(ValueError):
+            motion.fade_trace(log, {**handoffs, 'calc': dict(start=110, swap=99)}, frames)
+        with self.assertRaises(ValueError):
+            motion.fade_trace(log, handoffs, dict(frames, zero=bytes([255])*SIZE))
+
     def test_distinguish_nearby_easing_curves_despite_render_jitter(self):
         # Each Qt tick is an integer millisecond. Rendering finishes later.
         # Matching the elapsed time alone cannot distinguish OutQuart from
@@ -258,6 +340,9 @@ class Motion(unittest.TestCase):
         self.assertEqual(good['contacts']['max_gap_us'], 32000)
         self.assertEqual(good['contacts']['max_lag_us'], 20000)
         self.assertEqual(motion.continuous_entries(render(set()))['contacts']['pages'], 19)
+        # The last two distinct matrix positions can round to identical RGB.
+        same = render(set()).replace('tag=518', 'tag=517')
+        self.assertEqual(motion.continuous_entries(same)['contacts']['pages'], 19)
         for bad in ('', log+log, render({10, 12}), render({18}), log.replace('ok=1', 'ok=0', 1),
                     log.replace('tag=508 ok', 'tag=507 ok'),
                     log.replace('tag=512 ok', 'tag=612 ok'),
@@ -498,7 +583,7 @@ class Motion(unittest.TestCase):
                 packed.extend(line[:4]+bytes(188))
             else:
                 packed.extend(bytes(v-v//2 for v in line[:4])+bytes(188))
-        icon = motion.unfilter_button(packed)
+        icon = pixels.unfilter(packed, 48, 48, 4)
         self.assertEqual(icon, line*48)
         with self.assertRaisesRegex(ValueError, 'Blanco'):
             motion.button_rgba(b'wrong.png')
@@ -561,8 +646,9 @@ class Motion(unittest.TestCase):
 
     def test_only_the_stock_swipe_process_can_supply_the_window_manager(self):
         report = ('GLES renderer=FD630 size=854x480 pixel=ok\nGLES linear=1 bgra=1\n'
-                  'WM observer=1 composite=0.4\nEGL swipe_core=1\nEGL damage_before_copy=1\n'
-                  'EGL surface=854x480 depth=32\nEGL shadow_rows=22\nEGL transfer=32\nEGL transfer=24\n'
+                  'WM observer=1 composite=0.4\nEGL swipe_core=1\nEGL live_pixmap=1\n'
+                  'EGL window_damage=1\nEGL shared_swap=1\n'
+                  'EGL surface=854x480 depth=32\nGLES texture_image=1\nEGL transfer=32\nEGL transfer=24\n'
                   'EGL projection=854x480 location=0\nEGL concurrent_scanout=1\n'
                   'EGL bar_width=854\nEGL status_refresh=1\nWM start=30 renderer=29\n'
                   'GLES swaps=100 draws=102 uploads=29 programs=6 errors=0\n')
@@ -577,13 +663,14 @@ class Motion(unittest.TestCase):
         self.assertEqual(runtime['renderer'], 'FD630')
         self.assertEqual(runtime['pixmap_depths'], [24, 32])
         for key in ('swipe_core=1', 'libnokiaswipeextension.so', 'errors=0', 'renderer=29',
-                    'WM observer=1', 'damage_before_copy=1', 'shadow_rows=22', 'pid=30 uid=1000',
+                    'WM observer=1', 'live_pixmap=1', 'window_damage=1', 'shared_swap=1',
+                    'texture_image=1', 'pid=30 uid=1000',
                     'emulation=0', 'linear=1', 'concurrent_scanout=1', 'bar_width=854',
                     'transfer=24', 'transfer=32'):
             with self.assertRaises(ValueError):
                 compositor.check_runtime(report.replace(key, 'wrong'), True)
-        for extra in ('GLES error=1282 swap=96', 'EGL surface=480x854 depth=32',
-                      'EGL transfer=24', 'EGL transfer=16',
+        for extra in ('EGL shadow_rows=22', 'GLES error=1282 swap=96', 'EGL surface=480x854 depth=32',
+                      'EGL transfer=24', 'EGL transfer=16', 'EGL window_damage=1', 'EGL shared_swap=1',
                       'GLES swaps=100 draws=103 uploads=30 programs=6 errors=0',
                       'GLES swaps=200 draws=92 uploads=30 programs=6 errors=0',
                       'GLES swaps=200 draws=120 uploads=30 programs=6 errors=1',
@@ -618,8 +705,9 @@ class Motion(unittest.TestCase):
                       scanout=dict(flips=700, synchronised=True))
         result = dict(paired_return=dict(slots_unchanged=True), private='never export',
                       hardware=dict(presentation=timing), retail_ui=dict(
+                          fades={k: dict(duration_us=249382, intermediates=15) for k in ('calc', 'clock')},
                           entrances={'opening_calc': dict(dx=273)}, pan_trace=dict(frames=185),
-                          edges=[dict(checked=1, pages=35) for _ in motion.EDGE_STROKES],
+                          edges=[dict(checked=1, pages=35, direct=0) for _ in motion.EDGE_STROKES],
                           menu_px=[65, 120, 168, 182, 70], pan_px=[-121, 120]))
         with tempfile.TemporaryDirectory() as root:
             out = Path(root)/'review'
@@ -634,6 +722,7 @@ class Motion(unittest.TestCase):
             self.assertIn('[0,480000,23345],[16000,364944,null]', page)
             self.assertIn('[65554,77555,996]', page)
             self.assertIn('"edgePages":210', page)
+            self.assertIn('"duration_us":249382', page)
             self.assertEqual(page.count('cGl4ZWw='), len(motion.SHOTS))
             self.assertNotIn('never export', page)
             self.assertNotIn('@@data@@', page)
@@ -689,6 +778,22 @@ class Motion(unittest.TestCase):
             motion.edge_traces(report.replace('us=89000', 'us=124001', 1), windows, frames)
         with self.assertRaisesRegex(ValueError, r'disappeared .*page 1, flip 101 .*879 per mille'):
             motion.edge_traces(report.replace('cover=999', 'cover=879', 1), windows, frames)
+        # Clock may tick in direct mode before redirection. Verify the
+        # first page against the mapped app, then the first composed page
+        # against the actual first swap without consuming it twice.
+        direct = report.replace('WM paint=400 ', 'WM direct=31000 id=3b tag=500 exact=1\n'
+                                'WM page=401 read=31000 us=45000 tag=500 cover=990 ok=1\nWM paint=400 ')
+        direct = re.sub(r'WM page=40([1-7]) read=([^ ]+) us=(?!45000)',
+                        lambda m: f'WM page={401+int(m[1])} read={m[2]} us=', direct)
+        direct = direct.replace('edge_end=438 pages=38 checked=7', 'edge_end=438 pages=38 checked=8')
+        self.assertEqual(motion.edge_traces(direct, windows, frames)[3]['direct'], 1)
+        for before, after in (('exact=1', 'exact=0'), ('id=3b tag=500', 'id=3c tag=500'),
+                              ('direct=31000', 'direct=32000'), ('tag=500 exact', 'tag=503 exact'),
+                              ('paint=400 us=73000 tag=500', 'paint=400 us=73000 tag=504'),
+                              ('paint=400 us=73000', 'paint=400 us=30000'),
+                              ('page=401 read=31000 us=45000 tag=500', 'page=401 read=31000 us=45000 tag=0')):
+            with self.assertRaises(ValueError):
+                motion.edge_traces(direct.replace(before, after), windows, frames)
         # A single exposed Home frame was enough for a visible flash. Even
         # a matching GLES swap cannot legitimise the wrong window contents.
         for old, new in (('tag=500 cover=', 'tag=33 cover='), ('cover=999', 'cover=879'),

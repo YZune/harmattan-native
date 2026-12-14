@@ -12,7 +12,6 @@
 #include <string.h>
 #include <unistd.h>
 #include "../touch.h"
-#define IPC_DIR "."
 #define WITH_ORGANISER
 #define WITH_HARDWARE
 #define WITH_RETAIL_UI

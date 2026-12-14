@@ -40,7 +40,8 @@ static int overlay_ready(void) {
 static struct edge_watch edge_probe;
 static int swap_x;
 static unsigned swap_serial, swap_tag, motion_points, unlock_origin;
-static const char *motion_path, *stream_app;
+static const char *motion_path, *stream_app, *fade;
+static unsigned fade_start;
 
 static void observe_swap(const XClientMessageEvent *event) {
     swap_serial = (unsigned)event->data.l[0];
@@ -55,6 +56,18 @@ static void observe_swap(const XClientMessageEvent *event) {
     if (unlock_origin && milli)
         printf("WM drag=%u us=%u milli=%d\n", swap_serial,
                (unsigned)event->data.l[2] - unlock_origin, milli);
+    /* Keep observing the two stock splash transitions after the
+     * translation reaches zero. Read the actual submitted RGB grid. */
+    unsigned stamp = (unsigned)event->data.l[2];
+    if (motion_path && motion_points && !milli) {
+        fade_start = stamp;
+        fade = stream_app ? stream_app : motion_path;
+        if (strcmp(fade, "opening_calc") && strcmp(fade, "clock"))
+            fade = NULL;
+    }
+    if (fade && stamp - fade_start <= 420000)
+        printf("WM fade=%s swap=%u us=%u milli=%d tag=%u sum=%u\n",
+               fade, swap_serial, stamp, milli, swap_tag, (unsigned)event->data.l[4]);
     if (!motion_path || (!motion_points && !milli))
         return;
     if (stream_app)

@@ -11,8 +11,10 @@ import tempfile
 import performance
 import workload
 import thread_metrics
+import launcher
 import frame_time
 import retail_ui
+import retail_pixels as pixels
 import resident
 
 from image import PAGE, check_dtb, require, sha, verified_tree
@@ -230,8 +232,11 @@ def _checked_image(folder, *, check_shader):
     import commission
     commission.verify_tool(tree, meta)
     retail_ui.verify(tree, meta)
+    if meta.get('desktop_check'):
+        pixels.verify_guide(tree, late)
     import compositor
     compositor.verify(tree, meta)
+    launcher.verify(tree, meta)
     resident.verify(tree, meta)
     if extra:
         from build import context_provider, session_bus
@@ -245,7 +250,7 @@ def _checked_image(folder, *, check_shader):
         require(tree.resolve('usr/share/applications/fajita-settings.desktop') ==
                 hardware.launcher(meta.get('chinese'), retail=ui, desktop=extra.get('desktop')) and
                 b'/run/fajita' in tree.resolve('usr/bin/fajita-settings') and
-                b'/usr/bin/fajita-settings' in tree.resolve('usr/bin/invoker') and
+                b'/usr/bin/fajita-settings' in tree.resolve('usr/share/applications/fajita-settings.desktop') and
                 b'/run/fajita' in tree.resolve('bin/hardware') and
                 b'libpulse-simple.so.0' in tree.resolve('bin/alert') and
                 b'libmpg123.so.0' in tree.resolve('bin/music'), 'missing hardware clients')
@@ -296,17 +301,9 @@ def _checked_image(folder, *, check_shader):
         require(meta['keyboard'], 'Qt input switcher without keyboard')
         required['usr/lib/qt4/plugins/inputmethods/libqimsw-multi.so'] = (
             'b7e1b0622b1669bb3e82e6fde9a6564271661acd8c324d11f5f14859db0fec86')
-    if embedded:
-        require(meta['keyboard'] and not meta['organiser'] and meta['compression'] == 'xz' and
-                'usr/bin/organiser' not in tree.rows and 'usr/share/applications/calendar.desktop' not in tree.rows
-                and 'usr/share/dbus-1/services/com.nokia.calendar.service' not in tree.rows and
-                'usr/share/applications/clock.desktop' in tree.rows and
-                'usr/share/dbus-1/services/com.nokia.clock.service' in tree.rows and
-                b'clock-splash.jpg' in tree.resolve('usr/bin/invoker'), 'wrong self-contained app set')
-        required['usr/bin/clock'] = ORGANISER['usr/bin/clock']
-    else:
-        require(all((name in tree.rows) == bool(meta.get('organiser')) for name in ORGANISER),
-                'organiser mode mismatch')
+    require(not embedded, 'retired desktop target')
+    require(all((name in tree.rows) == bool(meta.get('organiser')) for name in ORGANISER),
+            'organiser mode mismatch')
     if meta.get('organiser'):
         require(meta.get('system_ui'), 'clock without time sample support')
         required.update(ORGANISER)
@@ -316,7 +313,7 @@ def _checked_image(folder, *, check_shader):
             'Chinese mode mismatch')
     if zh:
         require(meta['keyboard'] and b'MHeiGB18030C-Medium' in tree.resolve('etc/fonts/fonts.conf')
-                and b'zh_CN' in tree.resolve('usr/bin/invoker'), 'incomplete Chinese locale')
+                and b'zh_CN' in init, 'incomplete Chinese locale')
         required.update(CHINESE)
     require(set(required) <= meta['sources'].keys(), 'missing factory source records')
     for name, digest in required.items():
@@ -326,7 +323,7 @@ def _checked_image(folder, *, check_shader):
                 'source mismatch '+name)
     references = ()
     if meta.get('motion_check'):
-        references = tree.resolve(compositor.SWIPE), tree.resolve(retail_ui.CLOSE_ICON)
+        references = tree.resolve(compositor.SWIPE), tree.resolve(pixels.CLOSE_ICON)
     return meta, references
 
 
@@ -1021,6 +1018,7 @@ def _panel(meta, session, *, expired_scan, samples=None, threads=None, motion=No
     if (meta.get('hardware') or {}).get('mcompositor'):
         import compositor
         result['retail_ui']['compositor'] = compositor.check_runtime(text, meta['mode'] == 'ui-check')
+        result['retail_ui']['launcher'] = launcher.check_runtime(text, meta)
     cards = retail_ui.card_counts(meta, text)
     if cards is not None:
         result['retail_ui']['cards'] = cards

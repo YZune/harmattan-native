@@ -2,10 +2,10 @@
 import math
 import re
 import struct
-import zlib
 
 import apps_replay as apps
 import desktop_replay as shell
+import retail_pixels as pixels
 import retail_ui as ui
 from image import require, sha
 
@@ -16,11 +16,12 @@ SHOTS = ('home lock unlocked menu menu_early first_return menu_again menu_middle
          'pan_left pan_right centred locked_again').split()
 ROLES = dict.fromkeys(SHOTS, 'home')
 ROLES.update(zero='calc', resumed_calc='calc', clock='clock', contacts='contacts', from_card='contacts')
-ROLES.update(opening_calc='calc', raising_calc='calc', opening_card='contacts')
+ROLES.update(raising_calc='calc', opening_card='contacts')
 CLIENTS = ui.SYSTEM_CLIENTS | {
     'MotionMenu': ('usr/bin/sysuid', 'libstatusindicatormenu-volume-nokia.so'),
+    'MotionClock': ('usr/bin/clock', 'libclockwidgets'),
     'MotionCalc': ('usr/bin/calc', 'libmeegotouchcore'),
-    'MotionContacts': ('usr/bin/contacts', 'libfajita-contacts.so'),
+    'MotionContacts': ('usr/bin/contacts', 'libqtcontacts_tracker.so'),
 }
 LAUNCHER = ('home', 'unlocked', 'first_return', 'second_return', 'third_return', 'closed', 'calc_home',
             'before_pan', 'after_pan', 'reverse', 'immediate_return', 'final_home', 'centred')
@@ -141,35 +142,8 @@ def pan_offset(home, moving, direction):
     return direction * offsets[0]
 
 
-def unfilter_button(packed):
-    """Reconstruct the 48 RGBA rows of the pinned Blanco icon."""
-    require(len(packed) == 48*193, 'bad button rows')
-    pixels = bytearray()
-    above = bytes(192)
-    for i in range(0, len(packed), 193):
-        kind = packed[i]
-        require(kind <= 4, 'bad button row filter')
-        row = bytearray(packed[i+1:i+193])
-        for j, v in enumerate(row):
-            left = row[j-4] if j >= 4 else 0
-            up = above[j]
-            if kind == 4:
-                corner = above[j-4] if j >= 4 else 0
-                target = left+up-corner
-                pred = min((left, up, corner), key=lambda a: abs(target-a))
-            else:
-                pred = (0, left, up, (left+up)//2)[kind]
-            row[j] = (v+pred) & 255
-        pixels.extend(row)
-        above = row
-    return bytes(pixels)
-
-
 def button_rgba(png):
-    # The exact input has one IDAT followed by IEND. Never use the
-    # diagnostic panel decoder for this filtered, straight-alpha PNG.
-    require(sha(png) == ui.PINS[ui.CLOSE_ICON], 'wrong Blanco button reference')
-    icon = unfilter_button(zlib.decompress(png[png.index(b'IDAT')+4:-16]))
+    icon = pixels.blanco_icon(png, pixels.CLOSE_ICON, 48)
     require(sha(icon) == 'ee97079a0c904e3ac142a2896ea675598fb18592561873f0e49197efc1436d58',
             'wrong decoded Blanco button')
     return icon
@@ -276,9 +250,12 @@ def steady_entry(gaps):
     return bool(gaps) and max(gaps) <= 42000 and sum(t > 25000 for t in gaps) <= 2
 
 
-def trajectory(points, direction, sample=None):
+def trajectory(points, direction, sample=None, *, handoff=None):
     """Times are in microseconds, signed window positions in thousandths of a pixel."""
-    require(16 <= len(points) <= 32 and points[0][2] == direction*480000 and not points[-1][2],
+    # Only the original crossFadeTo may fast-forward the current group.
+    # Match the last submitted translation exactly to that native call.
+    cut = handoff is not None and handoff['state'] == 2 and points and handoff['swap'] == points[-1][0]-1
+    require((10 if cut else 16) <= len(points) <= 32 and points[0][2] == direction*480000 and not points[-1][2],
             'incomplete Swipe trajectory')
     require(all(b[0] == a[0]+1 for a, b in zip(points, points[1:])),
             'missing compositor swaps')
@@ -287,25 +264,28 @@ def trajectory(points, direction, sample=None):
     visible = [(n, t, x*direction) for n, t, x in points[1:-1]]
     distances = [x for _, _, x in visible]
     positions = len(set(distances))
-    require(positions >= 14 and min(distances) > 0 and max(distances) <= 480000 and
-            distances == sorted(distances, reverse=True), 'sparse, wrong or reversing side entry')
     elapsed = [(t-points[0][1]) & 0xffffffff for _, t, _ in points]
-    require(elapsed == sorted(set(elapsed)) and abs(elapsed[-1]-300000) <= 35000 and
+    minimum = min(14, max(7, elapsed[-1]//16000 - 2)) if cut else 14
+    require(positions >= minimum and min(distances) > 0 and max(distances) <= 480000 and
+            distances == sorted(distances, reverse=True), 'sparse, wrong or reversing side entry')
+    require(elapsed == sorted(set(elapsed)) and (120000 if cut else 265000) <= elapsed[-1] <= 335000 and
             steady_entry([b-a for a, b in zip(elapsed, elapsed[1:])]),
             'stalled or instantaneous entry')
     # Qt evaluates the animation at integer milliseconds. Recover the
     # nearest tick from each position independently of rendering latency.
     # A time-only comparison also accepts OutQuart. Allow one thousandth
     # for the float matrix and one for truncation in motion_quad.h.
-    for _, t, x in visible:
+    for serial, t, x in visible:
         tick = round(300 * (1 - (x/480000)**0.2))
         expected = 480000 * (1-tick/300)**5
-        require(abs(x-expected) <= 2 and abs(((t-points[0][1]) & 0xffffffff)/1000 - tick) <= 35,
-                'entry disagrees with the stock easing curve')
+        observed = ((t-points[0][1]) & 0xffffffff)/1000
+        require(abs(x-expected) <= 2 and abs(observed-tick) <= 35,
+                f'entry disagrees with the stock easing curve at swap {serial} '
+                f'({x/1000:.3f} px, tick {tick} ms, swap {observed:.3f} ms)')
     return dict(positions=positions, to_subpixel_us=elapsed[-1])
 
 
-def continuous_entries(text, capture=None):
+def continuous_entries(text, capture=None, *, clock=None):
     """Link the unpaused Clock and Contacts swaps to completed KMS flips."""
     streams = {name: ([], []) for name in ('clock', 'contacts')}
     for line in text.splitlines():
@@ -321,7 +301,8 @@ def continuous_entries(text, capture=None):
     results = {}
     last_swap = last_flip = 0
     for name, (swaps, flips) in streams.items():
-        path = trajectory([point[:3] for point in swaps], 1)
+        handoff = clock if name == 'clock' else None
+        path = trajectory([point[:3] for point in swaps], 1, handoff=handoff)
         require(flips and swaps[0][0] > last_swap and flips[0][0] > last_flip and
                 all(0 <= point[1] < 2**32 and 0 <= point[-1] < 2**32 for point in swaps+flips) and
                 all(b[0] == a[0]+1 and 0 < ((b[1]-a[1]) & 0xffffffff) < 4000000
@@ -333,7 +314,8 @@ def continuous_entries(text, capture=None):
         matches = []
         for flip, end, tag in flips:
             candidates = [(i, (end-start) & 0xffffffff) for i, (_, start, _, src) in enumerate(swaps)
-                          if tag == src and 0 < ((end-start) & 0xffffffff) <= 50000]
+                          if (not matches or i > matches[-1][0]) and
+                          tag == src and 0 < ((end-start) & 0xffffffff) <= 50000]
             if candidates:
                 i, lag = candidates[0]
                 matches.append((i, flip, end, lag, tag))
@@ -495,7 +477,39 @@ class Capture:
         self.edges = []
 
 
-def entrances(text, frames, capture):
+def black_splash(moving, milli):
+    # The pinned Calculator JPEG has EXIF dimensions of 480x854, but
+    # its actual SOF is a single black pixel. Verify the entire visible
+    # quad. backdrop() checks every exposed Home pixel and the shadow.
+    edge = round(milli/1000)
+    require(60 <= edge <= 336 and len(moving) == 480*854*3 and
+            not any(shell.crop(moving, edge, 0, 480, 854)), 'wrong Calculator splash')
+
+
+def splash_handoffs(text, windows):
+    """Correlate each booster, decoded pixmap and native fade to the verified target window."""
+    events = re.findall(r'^EGL splash(.*)$', text, re.M)
+    require(len(events) == 8, 'missing or unexpected stock splash')
+    result = {}
+    previous = 0
+    for name, shape, role in (('calc', '1x1', 'MotionCalc'), ('clock', '854x480', 'MotionClock')):
+        pid = re.findall(rf'^BOOSTED {role} /usr/bin/{name} pid=([1-9]\d*)$', text, re.M)
+        source, *matches, fade = events[:4]
+        events = events[4:]
+        start = re.fullmatch(r'=(\d+) source=(\d+x\d+) swap=(\d+)', source)
+        end = re.fullmatch(r'_fade=(\d+) state=([02]) swap=(\d+)', fade)
+        require(start and end and pid == [start[1]] and start[2] == shape and
+                int(end[1]) == int(windows[name], 16), 'wrong splash source or target '+name)
+        ticks = [re.fullmatch(r'_match=1 swap=(\d+)', event) for event in matches]
+        first, last = int(start[3]), int(end[3])
+        require(all(ticks) and previous < first < last and
+                first <= int(ticks[0][1]) <= int(ticks[1][1]) <= last, 'unmatched splash '+name)
+        previous = last
+        result[name] = dict(start=first, state=int(end[2]), swap=last)
+    return result
+
+
+def entrances(text, frames, capture, handoffs):
     results = {}
     for name, target, direction in (('opening_calc', 'zero', 1), ('raising_calc', 'resumed_calc', -1),
                                     ('opening_card', 'from_card', 1)):
@@ -507,16 +521,23 @@ def entrances(text, frames, capture):
         require(dx * direction > 0, 'wrong side of entry '+name)
         path = re.findall(rf'^WM path={name} swap=(\d+) us=(\d+) milli=(-?\d+)$', text, re.M)
         points = [tuple(map(int, row)) for row in path]
-        results[name] = dict(dx=dx, **trajectory(points, direction, (serial, dx)))
+        cold = name == 'opening_calc'
+        handoff = handoffs['calc'] if cold else None
+        results[name] = dict(dx=dx, **trajectory(points, direction, (serial, dx), handoff=handoff))
         capture.paths[name] = [((t-points[0][1]) & 0xffffffff, x, n == serial) for n, t, x in points]
         milli = next(x for n, _, x in points if n == serial)
-        app_translation(frames[name], frames[target], milli)
+        if cold:
+            black_splash(frames[name], milli)
+        else:
+            app_translation(frames[name], frames[target], milli)
         if target != 'from_card':
             home = frames['closed' if direction > 0 else 'calc_home']
             results[name].update(backdrop(frames[name], home, milli, capture.style))
     require(sum(data.get('shadow_channels', 0) for data in results.values()) >= 300,
             'insufficient window shadow detail')
     charging = charging_observed(text)
+    status_bar(frames['clock'], frames['calc_home'], frames['contacts'],
+               battery=True, clock=True, charging=charging)
     status_bar(frames['opening_calc'], frames['closed'], frames['calc_home'],
                battery=True, clock=False, charging=charging)
     status_bar(frames['raising_calc'], frames['calc_home'], frames['contacts'], battery=False, clock=True)
@@ -549,6 +570,86 @@ EDGE_STROKES = (('calc', -385, 0), ('calc', 0, 178), ('calc', 385, 0),
                 ('clock', 385, 0), ('contacts', 385, 0), ('contacts', 0, -650))
 
 
+def fade_trace(text, handoffs, frames):
+    """Check the native crossFadeTo after each translation, up to direct scanout."""
+    streams = {'opening_calc': [], 'clock': []}
+    pages = []
+    for line in text.splitlines():
+        if line.startswith('WM fade_page='):
+            row = re.fullmatch(r'WM fade_page=(\d+) us=(\d+) tag=(\d+) sum=(\d+) ok=1', line)
+            require(row, 'unverified crossfade page')
+            pages.append(tuple(map(int, row.groups())))
+        elif line.startswith('WM fade'):
+            row = re.fullmatch(r'WM fade=(opening_calc|clock) swap=(\d+) us=(\d+) milli=0 tag=(\d+) sum=(\d+)', line)
+            require(row, 'malformed or displaced crossfade')
+            streams[row[1]].append(tuple(map(int, row.groups()[1:])))
+    results = {}
+    # Native grid of each pinned PR1.3 JPEG at rest. The Calculator
+    # splash decodes to a single black pixel, Clock to an 854 x 480 image.
+    previous = 0
+    for name, app, target, source in (('opening_calc', 'calc', 'zero', (2228549333, 0)),
+                                      ('clock', 'clock', 'clock', (3411247788, 957723))):
+        rows, handoff = streams[name], handoffs[app]
+        path = re.findall(rf'^WM (?:path|flow)={name} swap=(\d+) us=(\d+) milli=(-?\d+)(?: tag=\d+)?$', text, re.M)
+        require(rows and path and tuple(map(int, path[-1][:2])) == rows[0][:2] and
+                handoff['start'] < int(path[0][0]) <= handoff['swap'] and
+                all(b[0] == a[0]+1 and 0 < ((b[1]-a[1]) & 0xffffffff) <= 420000
+                    for a, b in zip(rows, rows[1:])), 'detached splash transition '+app)
+        start = handoff['swap']+1-rows[0][0]
+        require(0 <= start < len(rows) and all(r[2:] == source for r in rows[:start+1]),
+                'incorrect initial splash '+app)
+        swaps = rows[start:]
+        rgb = frames[target]
+        grid = b''.join(rgb[i:i+3] for y in range(42, 854, 23)
+                        for x in range(1, 480, 13) for i in ((y*480+x)*3,))
+        goal = sum(grid)
+        span = goal-source[1]
+        # One level per lit channel for the last GL blend. The moving
+        # clock hands can change the settled reference during the read.
+        tolerance = len(grid)-grid.count(0)
+        times = [(t-swaps[0][1]) & 0xffffffff for _, t, _, _ in swaps]
+        require(13 <= len(swaps) <= 24 and 215000 <= times[-1] <= 285000 and
+                steady_entry([b-a for a, b in zip(times, times[1:])]) and
+                abs(swaps[-1][3]-goal) <= tolerance and abs(span) >= 20000,
+                'incomplete or stalled crossfade '+app)
+        elapsed = [(v-source[1])*250000/span for _, _, _, v in swaps]
+        require(all(0 <= t < 2**32 and 0 <= tag < 2**32 for _, t, tag, _ in swaps) and
+                all(abs(u-t) <= 35000 for u, t in zip(elapsed, times, strict=True)) and
+                all(b >= a for a, b in zip(elapsed, elapsed[1:])) and
+                len({tag for _, _, tag, _ in swaps}) >= 13, 'wrong crossfade intensity '+app)
+        flips = [p for p in pages if 0 < ((p[1]-rows[0][1]) & 0xffffffff) < 510000]
+        # Clock may sit at zero displacement waiting for its first
+        # application damage. A static splash generates no new flips.
+        # Time the active fade from its first changing pixel onwards.
+        require(flips and flips[0][0] > previous and pages[:len(flips)] == flips and
+                all(b[0] == a[0]+1 and 0 < ((b[1]-a[1]) & 0xffffffff) <=
+                    (420000 if a[2:] == source and ((swaps[0][1]-a[1]) & 0xffffffff) <= 420000 else 42000)
+                    for a, b in zip(flips, flips[1:])), 'missing crossfade flip '+app)
+        previous = flips[-1][0]
+        del pages[:len(flips)]
+        matches = []
+        for i, (_, end, tag, value) in enumerate(flips):
+            if not matches and (tag, value) == source:
+                continue
+            # The final unredirected application can replace the very
+            # last GL page. Never accept it in the middle of the fade.
+            if i == len(flips)-1 and abs(value-goal) <= tolerance:
+                continue
+            match = next((j for j, (_, t, key, amount) in enumerate(swaps)
+                          if (not matches or matches[-1] < j) and (tag, value) == (key, amount)
+                          and 0 < ((end-t) & 0xffffffff) <= 85000), None)
+            require(match is not None, 'crossfade page without a matching swap '+app)
+            matches.append(match)
+        require(len(matches) >= max(11, len(swaps)-4) and matches[0] <= 2 and
+                matches[-1] >= len(swaps)-3 and
+                all(b-a <= 2 for a, b in zip(matches, matches[1:])),
+                'insufficient intermediate crossfade pages '+app)
+        results[app] = dict(swaps=len(swaps), intermediates=len(matches), duration_us=times[-1],
+                            last_flip=previous)
+    require(not pages, 'extra crossfade page')
+    return results
+
+
 def grid_tag(rgb):
     """The body grid from motion_tag.h in a verified upright RGB readback."""
     tag = 2166136261
@@ -562,7 +663,7 @@ def grid_tag(rgb):
 def edge_traces(text, windows, frames, capture=None):
     """Check every page from press, including exposures before the first moving swap."""
     records = iter(line for line in text.splitlines()
-                   if line.startswith(('WM edge', 'WM page=', 'WM paint=', 'WM leave=')))
+                   if line.startswith(('WM edge', 'WM page=', 'WM paint=', 'WM leave=', 'WM direct=')))
     results = []
     last_flip = last_swap = 0
     # Reuse the same body after retracting from the top. Only Clock has
@@ -580,9 +681,13 @@ def edge_traces(text, windows, frames, capture=None):
         require(int(start[3]) < 2**32 and (not reference or int(start[3]) == grid_tag(frames[reference])),
                 'application not restored before edge press '+app)
         before = int(start[1])
-        swaps, pages = [], []
+        swaps, pages, direct = [], [], []
         for line in records:
-            if line.startswith('WM paint='):
+            if line.startswith('WM direct='):
+                point = re.fullmatch(rf'WM direct=(\d+) id={window} tag=(\d+) exact=1', line)
+                require(point and not swaps, 'unverified direct client before edge '+app)
+                direct.append(tuple(map(int, point.groups())))
+            elif line.startswith('WM paint='):
                 point = re.fullmatch(r'WM paint=(\d+) us=(\d+) tag=(\d+)', line)
                 require(point, 'malformed edge swap')
                 swaps.append(tuple(map(int, point.groups())))
@@ -602,7 +707,10 @@ def edge_traces(text, windows, frames, capture=None):
                 all(b[0] == a[0]+1 and b[1] > a[1] for a, b in zip(swaps, swaps[1:])) and
                 all(tag < 2**32 for _, _, tag in swaps), 'invalid edge swap order '+app)
         # Read and swap wakeups can cross, and identical paints can coalesce.
-        # Every early flip must still have an earlier, distinct matching swap.
+        # Every composed flip needs a distinct earlier swap. Before the
+        # first swap the fullscreen client can still update directly. Its
+        # independently checked pixels must be the ones Swipe picks up.
+        require(len(direct) <= len(pages)-4, 'missing composed edge pages '+app)
         pairs = []
         previous = finished = 0
         for i, (flip, read, us, tag, coverage) in enumerate(pages, 1):
@@ -613,6 +721,13 @@ def edge_traces(text, windows, frames, capture=None):
             require(us-read <= 50000, f'late {where} ({us-read} us from read to flip, limit 50000 us)')
             require(960 <= coverage <= 1000,
                     f'application disappeared during {where} (sample match {coverage} per mille, minimum 960)')
+            if i <= len(direct):
+                require((read, tag) == direct[i-1] and read < swaps[0][1] and
+                        (not reference or tag == int(start[3])) and
+                        (i < len(direct) or tag == swaps[0][2]), 'wrong direct application page for '+where)
+                pairs.append((read, us, coverage))
+                previous, finished = read, us
+                continue
             match = next(((serial, t) for serial, t, rgb in swaps
                           if serial > last_swap and rgb == tag and 0 < us-t <= 50000), None)
             require(match, f'edge page without a matching compositor swap for {where} at {us} us')
@@ -628,7 +743,7 @@ def edge_traces(text, windows, frames, capture=None):
                     'wrong application after edge drag '+app)
         if capture is not None:
             capture.edges.append(pairs)
-        results.append(dict(app=app, dx=dx, dy=dy, pages=int(end[2]), checked=len(pairs),
+        results.append(dict(app=app, dx=dx, dy=dy, pages=int(end[2]), checked=len(pairs), direct=len(direct),
                             first_us=pairs[0][1], min_per_mille=min(v for _, _, v in pairs),
                             last_flip=last_flip))
     require(next(records, None) is None, 'unexpected edge trace')
@@ -676,10 +791,12 @@ def check_session(session, text, capture):
            pan_offset(frames['final_home'], frames['pan_right'], 1)]
     card_edit(capture.button, frames['switcher'], frames['editing_cards'], frames['editing_idle'],
               frames['done_editing'], frames['back_to_cards'])
+    handoffs = splash_handoffs(text, windows)
     return dict(**locks, clients=clients, frames=len(images), pan_px=pan, menu_px=offsets,
-                entrances=entrances(text, frames, capture), pan_trace=pan_trace(text),
+                entrances=entrances(text, frames, capture, handoffs), pan_trace=pan_trace(text),
+                fades=fade_trace(text, handoffs, frames),
                 edges=edge_traces(text, windows, frames, capture),
-                unlock_drag=unlock_drag(text, capture), continuous=continuous_entries(text, capture))
+                unlock_drag=unlock_drag(text, capture), continuous=continuous_entries(text, capture, clock=handoffs['clock']))
 
 
 def check_timing(timing, replay):

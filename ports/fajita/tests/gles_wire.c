@@ -28,14 +28,31 @@ int main(void) {
     packets();
     const uint32_t argb[] = {0x00, 0xffabcdef, 0xff770033, 0xff000055};
     uint32_t rgba[4];
-    assert(binary_alpha(argb, 4));
-    for (unsigned a = 1; a < 255; ++a)
-        assert(!binary_alpha((uint32_t[]){0xff000000, a<<24}, 2));
-    assert(!binary_alpha((uint32_t[]){0x010203}, 1));
     texture_rows(rgba, argb, 2, 2, 0);
-    assert(rgba[0] == 0xff330077 && rgba[1] == 0xff550000 && !rgba[2] && rgba[3] == 0xffefcdab);
+    assert(!rgba[0] && rgba[1] == 0xffefcdab && rgba[2] == 0xff330077 && rgba[3] == 0xff550000);
+    for (unsigned a = 1; a < 255; ++a) {
+        texture_rows(rgba, (uint32_t[]){a<<24 | a<<16 | 1u}, 1, 1, 0);
+        assert(rgba[0] == (a<<24 | 0x10000u | a));
+    }
     texture_rows(rgba, argb, 2, 2, 1);
-    assert(rgba[2] == 0xff000000);
+    assert(rgba[0] == 0xff000000);
+    static unsigned char test[GL_BYTES];
+    for (unsigned i = 0; i < GL_BYTES; i += 4) {
+        int blue = i >= GL_BYTES - GL_WIDTH*4;
+        test[i] = blue ? 255 : 0;
+        test[i+1] = blue ? 0 : 127 + (i/4)%2;
+        test[i+2] = blue ? 0 : 255;
+        test[i+3] = 255;
+    }
+    assert(gl_swap_pattern(test));
+    for (unsigned i = 0; i < 4; ++i) {
+        test[i] ^= 64;
+        assert(!gl_swap_pattern(test));
+        test[i] ^= 64;
+        test[GL_BYTES-4+i] ^= 64;
+        assert(!gl_swap_pattern(test));
+        test[GL_BYTES-4+i] ^= 64;
+    }
     _Static_assert(sizeof(struct gl_packet) == 48, "wire format drift");
     _Static_assert(sizeof(struct gl_channel) == 8 + GL_BYTES + GL_BATCH, "wire format drift");
     assert(gl_record_size(0) == 48 && gl_record_size(1) == 52 && gl_record_size(4) == 52);
@@ -78,11 +95,11 @@ int main(void) {
     assert(gl_diagnostic("GLES renderer=FD630 size=854x480 pixel=ok\n"));
     assert(gl_diagnostic("GLES swaps=3 draws=4 uploads=532 programs=8 errors=0\n"));
     assert(gl_diagnostic("EGL projection=854x480 location=-1\n"));
-    assert(gl_diagnostic("EGL shadow_rows=22\n"));
+    assert(gl_diagnostic("GLES texture_image=1\n"));
     assert(gl_diagnostic("EGL transfer=32\n"));
     assert(gl_diagnostic("EGL transfer=24\n"));
     assert(!gl_diagnostic("EGL transfer=48\n"));
-    assert(!gl_diagnostic("EGL shadow_rows=12\n"));
+    assert(!gl_diagnostic("EGL shadow_rows=22\n"));
     assert(!gl_diagnostic("EGL projection=854x480 location=\n"));
     assert(!gl_diagnostic("EGL surface=0x0 depth=12345678901\n"));
     assert(!gl_diagnostic("EGL swipe_core=1\nextra"));

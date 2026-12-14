@@ -158,7 +158,7 @@ class Retail:
         tree.link('usr/share/meegotouch/icu', '/usr/share/mlocale/icu')
 
     def programs(self, keyboard, system_ui=False, organiser=False, *, clock=False):
-        for path in ('/bin/busybox', '/usr/bin/qdbus', '/usr/bin/meegotouchhome',
+        for path in ('/bin/busybox', '/usr/bin/qdbus', '/usr/bin/meegotouchhome', '/usr/bin/invoker',
                      '/usr/bin/calc', '/usr/bin/notes', '/usr/bin/mservicemapper',
                      '/usr/lib/gconf2/gconfd-2',
                      '/usr/bin/gconftool-2', '/usr/lib/qt4/plugins/sqldrivers/libqsqlite.so',

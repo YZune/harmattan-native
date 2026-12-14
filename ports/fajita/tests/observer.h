@@ -161,15 +161,13 @@ static void check_observer(void) {
     inspect();
     assert(front == DESKTOP && returning == 1 && !errors);
     check_focus(app);
-    /* An activation request sent after inspecting the children must stay
-     * queued for the next stacking check. The original manager raises it. */
+    /* No second source of activation, even when a stale request exists. */
     FILE *request = fopen("raise.calc", "wx");
     assert(request && !fclose(request));
     inspect();
-    assert(front == DESKTOP && XPending(d));
     XEvent activation;
-    assert(XCheckTypedEvent(client, ClientMessage, &activation) &&
-           activation.xclient.window == app && activation.xclient.message_type == active_atom);
+    assert(front == DESKTOP && !XCheckTypedEvent(client, ClientMessage, &activation));
+    assert(!unlink("raise.calc"));
     XRaiseWindow(client, app);
     XSync(client, False);
     inspect();
