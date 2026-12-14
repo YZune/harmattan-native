@@ -368,6 +368,7 @@ class Desktop(unittest.TestCase):
         self.assertEqual(set(snaps), set(replay.ROLES))
         self.assertEqual(set(replay.ROLES.values()), {'contacts', 'gallery', 'userguide', 'home', 'call-history', 'messaging-ui'})
         self.assertEqual(steps.count('LEAVE_UP('), 1)
+        self.assertEqual(steps.count('PHONE_APP,'), 3)
         self.assertTrue({('grob' if app == 'browser' else app) for app in desktop.APPS}
                         <= set(replay.ROLES.values()) | set(apps.ROLES.values()))
         self.assertTrue(set(replay.REGIONS) | set(replay.MENU) <= set(snaps))
@@ -444,6 +445,31 @@ class Desktop(unittest.TestCase):
                          ('mapped=0', 'mapped=1'), ('FRONT home', 'FRONT gallery'), ('down=c0000e', 'down=2000b')):
             with self.assertRaises(ValueError):
                 replay.check_relaunch(text.replace(old, new), 'c0000e')
+
+    def test_phone_requires_cold_start_resume_and_reopen_without_replacement(self):
+        log = ('BOOST app=10 pid=338\nFRONT call-history id=1a\n'
+               'UI_TEST image=37 label=phone front=call-history window=1a\n'
+               'FRONT home id=12\nWM leave=call-history id=1a mapped=1\n'
+               'FRONT call-history id=1a\nWM down=1a dy=690\n'
+               'FRONT home id=12\nWM leave=call-history id=1a mapped=0\n'
+               'FRONT call-history id=1a\nFRONT home id=12\nWM leave=call-history id=1a mapped=1\n'
+               'FRONT messaging-ui id=24\nBOOSTED Phone /usr/bin/call-history pid=338\n'
+               'CPU phone=338 core=4 threads=15\n')
+        replay.check_phone(log, '1a', '12')
+        for before, after in (('mapped=0', 'mapped=1'), ('dy=690', 'dy=0'),
+                              ('FRONT messaging-ui id=24\n', ''),
+                              ('FRONT home id=12', 'FRONT home id=99'),
+                              ('FRONT call-history id=1a\nWM down', 'FRONT call-history id=2a\nWM down'),
+                              ('FRONT call-history id=1a\nFRONT home', 'FRONT home'),
+                              ('BOOST app=10 pid=338', 'BOOST app=10 pid=301\nBOOST app=10 pid=338'),
+                              ('call-history pid=338', 'call-history pid=301'),
+                              ('CPU phone=338', 'CPU phone=301'), ('core=4', 'core=8'),
+                              ('threads=15', 'threads=0'), ('CPU phone=', 'CPU missing='),
+                              ('CPU phone=', 'CPU phone=338 core=4 threads=15\nCPU phone='),
+                              ('FRONT messaging-ui id=24\nBOOSTED Phone /usr/bin/call-history pid=338',
+                               'BOOSTED Phone /usr/bin/call-history pid=338\nFRONT messaging-ui id=24')):
+            with self.subTest(before=before), self.assertRaises(ValueError):
+                replay.check_phone(log.replace(before, after), '1a', '12')
 
     def test_renderer_must_use_the_pr13_media_policy(self):
         players = {key: apps.CLIENTS[key] for key in ('Player', 'PlayerPolicy')}

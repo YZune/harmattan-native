@@ -54,6 +54,16 @@ Clock, Calendar and Notes now use their stock launch arguments. Their status bar
 
 In PR1.3 Contacts, `main` calls `MApplication::setPrestartMode(3)`. The SDK’s `meegotouch/mnamespace.h` defines this as `LazyShutdownMultiWindow`. Compare an ordinary side swipe with a top-edge close. The former keeps the window mapped. The latter must unmap the window and return to Home. Reopening must map the same window in the original process, with the saved contact still present.
 
+### Phone startup and window reuse
+
+The [desktop replay](desktop_replay.py) launches Phone with Contacts, Gallery and User Guide still running. It checks the cold-start image, raises the window after a side swipe, closes it from the top and reopens it. After Messaging appears, the original Phone process must still have the dialer module loaded. A replacement process or window fails the check.
+
+On the 6T, Phone aborted during cold start with workers on multiple CPUs. Constraining the booster and its children to one CPU per process allowed 28 cold starts across two diagnostic runs. The harness requested exit and sent SIGTERM between launches. Each run reached the 40-image limit after 12 Phone captures. These results cover startup and the captured pixels. They do not establish normal process shutdown or identify the exact failing memory operation.
+
+The PR1.3 Qt and GLib builds target a single-core system. Their synchronization on multiple CPUs is a possible cause. Before loading Phone, the [launcher adapter](launcher-compat.c) limits only the child selected for Phone to one CPU from its inherited mask. It prefers a high-capacity core and stops the launch if it cannot [verify every live thread](phone_threads.h). The launcher and other applications keep their usual scheduling. Phone still uses the original binary and direct Tracker backend.
+
+With this change, two offline RAM replays on the paired 6T each passed all 40 image checks and 10 swipes. In both runs, all 10 Phone threads were restricted to CPU 4 after Messaging took focus. In a separate diagnostic with scripted termination, 10 distinct Phone processes each matched the reference image and had all 11 threads restricted to CPU 4 at the time of inspection. These tests used scripted input and did not exercise calls or physical touch.
+
 ## Shortening the development cycle
 
 1. Reuse verified [hardware inputs](hardware.md), including the SDK headers, PR1.3 filesystem and package cache. If headers are missing or fail the current checks, extract them into a fresh directory with [sdk_headers.py](sdk_headers.py). Build into a new directory each time.
@@ -87,7 +97,7 @@ Choose one build flag per replay. Follow the [isolated UI test](retail-ui.md) us
 | Build flag | Readbacks | Checks |
 |---|---:|---|
 | [`--ui-check`](ui_check.h) | 40 | Original Settings, main volume 1 → 2 → 1, wallpaper, standby, four lock and resume cycles |
-| [`--desktop-check`](desktop_check.h) | 40 | Stock status menu and ringer, Contacts welcome and save across close and reopen, Gallery prompt and favourites, User Guide, three task cards, empty Events, Phone and Messaging |
+| [`--desktop-check`](desktop_check.h) | 40 | Stock status menu and ringer, Contacts welcome and save across close and reopen, Gallery prompt and favourites, User Guide, three task cards, empty Events, Phone startup, resume and reopen, Messaging |
 | [`--motion-check`](motion_check.h) | 40 | Requires [`--mcompositor PREFIX`](mcompositor.md). Side entry, raise and card restore, pan timing and row alignment, task button shadows and five menu dismissals |
 | [`--apps-check`](apps_check.h) | 40 | Calculator 2 + 3 and fast resume, Pinyin input for 你好, Calendar welcome and month, four task cards, empty Events, quick launch from Clock to Web, Camera prompt and muted playback in Music |
 

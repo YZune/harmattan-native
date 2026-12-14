@@ -32,6 +32,10 @@
     SWIPE(106900, 391, 600, -324, 0), SNAP(109100, events),
     SWIPE(110300, 391, 600, -324, 0), SNAP(112100, again),
     OPEN(113000, PHONE_APP, 69, 100), SNAP(116900, phone), LEAVE(117600),
-    OPEN(119500, MESSAGING_APP, 411, 100), SNAP(123200, messages),
-    {123800, MAPS, NULL, 0, 0, 0, 0}, LEAVE_UP(124200),
-    SHORT_KEY(126300), SHORT_KEY(128400), SNAP(129300, locked_again),
+    /* Raise the live window, close it with Nokia Swipe, then reopen it.
+     * Check the original process after Messaging has taken the foreground. */
+    OPEN(119500, PHONE_APP, 69, 100), {121400, MINIMIZE, NULL, 210, 1, 0, 690},
+    OPEN(123600, PHONE_APP, 69, 100), LEAVE(125500),
+    OPEN(127500, MESSAGING_APP, 411, 100), SNAP(131200, messages),
+    {131800, MAPS, NULL, 0, 0, 0, 0}, LEAVE_UP(132200),
+    SHORT_KEY(134300), SHORT_KEY(136400), SNAP(137300, locked_again),

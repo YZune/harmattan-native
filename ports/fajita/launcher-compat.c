@@ -7,13 +7,17 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 extern int prctl(int, ...);
+#include <dirent.h>
 #include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <sched.h>
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <unistd.h>
+#include "render_cores.h"
+#include "phone_threads.h"
 #include "screen.h"
 #include "launcher_policy.h"
 
@@ -125,6 +129,38 @@ creds_t creds_getpeer(int fd) {
     return session;
 }
 
+/* The 6T reproduces a startup crash in call-history on multiple CPUs.
+ * Bind the selected booster only after dispatch, before Phone loads.
+ * Later workers inherit this mask. Check any existing Qt threads too. */
+static int pin_phone(void) {
+    cpu_set_t inherited;
+    if (sched_getaffinity(0, sizeof inherited, &inherited))
+        return 0;
+    unsigned allowed = 0;
+    int capacity[8] = {0};
+    for (unsigned i = 0; i < 8; ++i) {
+        if (!CPU_ISSET(i, &inherited))
+            continue;
+        allowed |= 1u << i;
+        char path[80], value[24];
+        snprintf(path, sizeof path, "/sys/devices/system/cpu/cpu%u/cpu_capacity", i);
+        int fd = open(path, O_RDONLY | O_CLOEXEC);
+        if (fd < 0)
+            continue;
+        ssize_t n = read(fd, value, sizeof value - 1);
+        close(fd);
+        if (n <= 0)
+            continue;
+        value[n] = 0;
+        char *end;
+        long v = strtol(value, &end, 10);
+        if (end != value && (*end == 0 || (*end == '\n' && !end[1])) && v > 0 && v <= 1024)
+            capacity[i] = (int)v;
+    }
+    int cpu = phone_cpu(allowed, capacity);
+    return phone_threads(getpid(), cpu, 1) > 0 && phone_threads(getpid(), cpu, 0) > 0;
+}
+
 long creds_confine2(const char *path, int flags, const creds_t grant) {
     if (application) {
         long (*real)(const char *, int, const creds_t) = dlsym(RTLD_NEXT, "creds_confine2");
@@ -137,6 +173,11 @@ long creds_confine2(const char *path, int flags, const creds_t grant) {
         prctl(38 /* PR_SET_NO_NEW_PRIVS */, 1, 0, 0, 0)) {
         audit("denied", id);
         errno = EACCES;
+        return -1;
+    }
+    if (id == PHONE && !pin_phone()) {
+        audit("affinity-error", id);
+        errno = EAGAIN;
         return -1;
     }
     application = id;

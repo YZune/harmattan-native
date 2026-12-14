@@ -196,14 +196,26 @@ static void process_report(int pid, const char *role, const char *library) {
     say("OWNER %s pid=%d uid=%d gid=%d\n", role, pid, (int)st.st_uid, (int)st.st_gid);
 }
 #if defined(UI_CHECK) && !defined(POWER_CHECK)
-static void boosted(const char *app, const char *role, const char *library) {
+static int boosted(const char *app, const char *role, const char *library) {
     int pid;
     app_processes("", &app, &pid, 1);
     if (pid > 1) {
         say("BOOSTED %s %s pid=%d\n", role, app, pid);
         process_report(pid, role, library);
     }
+    return pid;
 }
+#ifdef DESKTOP_CHECK
+#include "phone_threads.h"
+static void report_phone(int pid) {
+    cpu_set_t cpus;
+    if (pid <= 1 || sched_getaffinity(pid, sizeof cpus, &cpus) || CPU_COUNT(&cpus) != 1)
+        return;
+    for (int i = 0; i < 8; ++i)
+        if (CPU_ISSET(i, &cpus))
+            say("CPU phone=%d core=%d threads=%d\n", pid, i, phone_threads(pid, i, 0));
+}
+#endif
 #endif
 #endif
 #include "session_exit.h"
@@ -613,7 +625,7 @@ static void check_view(void) {
         boosted("/usr/bin/contacts", "AddressBook", "libqtcontacts_tracker.so");
         boosted("/usr/bin/gallery", "Gallery", "libgallerycore.so");
         boosted("/usr/bin/userguide", "Guide", "libQtWebKit.so");
-        boosted("/usr/bin/call-history", "Phone", "libdialerui0.so");
+        report_phone(boosted("/usr/bin/call-history", "Phone", "libdialerui0.so"));
         boosted("/usr/bin/messaging-ui", "Messages", "libmessagingwidgets0.so");
 #elif defined(APPS_CHECK)
         boosted("/usr/bin/calc", "Calculator", "libmeegotouchcore");

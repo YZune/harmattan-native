@@ -1,10 +1,7 @@
-/* Optional affinity for the 6T's two CPU clusters. Use only CPUs in the
- * inherited mask. A missing capacity or an unexpected topology leaves
- * scheduling unchanged. The kernel still controls frequency and cooling. */
-static unsigned render_mask(unsigned allowed, const int capacity[8]) {
+/* Consider only CPUs in the inherited mask. */
+static unsigned fastest_mask(unsigned allowed, const int capacity[8]) {
     int maximum = 0;
     unsigned fast = 0;
-    int count = 0;
     for (unsigned i = 0; i < 8; ++i) {
         if (!(allowed & (1u << i)))
             continue;
@@ -14,9 +11,26 @@ static unsigned render_mask(unsigned allowed, const int capacity[8]) {
             maximum = capacity[i];
     }
     for (unsigned i = 0; i < 8; ++i)
-        if ((allowed & (1u << i)) && capacity[i] == maximum) {
+        if ((allowed & (1u << i)) && capacity[i] == maximum)
             fast |= 1u << i;
-            ++count;
-        }
+    return fast;
+}
+
+/* Keep the renderer's original scheduling on an unexpected topology. */
+static inline unsigned render_mask(unsigned allowed, const int capacity[8]) {
+    unsigned fast = fastest_mask(allowed, capacity);
+    int count = 0;
+    for (unsigned i = 0; i < 8; ++i)
+        count += (fast >> i) & 1u;
     return count == 4 && fast != allowed ? fast : 0;
+}
+
+/* Phone requires one allowed CPU even when capacity data is incomplete. */
+static inline int phone_cpu(unsigned allowed, const int capacity[8]) {
+    unsigned fast = fastest_mask(allowed, capacity);
+    unsigned pool = fast ? fast : allowed;
+    for (int i = 0; i < 8; ++i)
+        if (pool & (1u << i))
+            return i;
+    return -1;
 }

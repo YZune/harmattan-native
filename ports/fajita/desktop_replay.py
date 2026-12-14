@@ -3,6 +3,7 @@ import re
 
 import desktop
 from image import require, sha
+import launcher
 import retail_pixels as pixels
 import retail_ui as ui
 
@@ -175,6 +176,30 @@ def check_relaunch(text, old):
             'missing Contacts close and prestarted window return')
 
 
+def check_phone(text, window, home):
+    """A new booster after a crash must not count as a successful return."""
+    program = CLIENTS['Phone'][0]
+    code = launcher.APPS.index(program) + 1
+    before, _, after = text.partition(' label=phone ')
+    after, messaging, later = after.partition('\nFRONT messaging-ui ')
+    starts = re.findall(rf'^BOOST app={code} pid=([1-9]\d*)$', text, re.M)
+    require(len(starts) == 1 and f'BOOST app={code} pid={starts[0]}\n' in before and
+            re.findall(r'^BOOSTED Phone (.*)$', text, re.M) == [f'/{program} pid={starts[0]}'] and
+            f'\nBOOSTED Phone /{program} pid={starts[0]}\n' in later,
+            'Phone process missing or replaced')
+    samples = re.findall(r'^CPU phone=(.*)$', text, re.M)
+    require(len(samples) == 1 and f'\nCPU phone={samples[0]}\n' in later and
+            re.fullmatch(rf'{starts[0]} core=[0-7] threads=[1-9]\d*', samples[0]),
+            'unconfirmed Phone thread affinity')
+    events = re.findall(r'^(FRONT .*|WM down=.*|WM leave=call-history .*)$', after, re.M)
+    back, phone = f'FRONT home id={home}', f'FRONT call-history id={window}'
+    leave = f'WM leave=call-history id={window} mapped='
+    require(messaging and re.findall(r'^FRONT call-history .*$', before, re.M) == [phone] and
+            events == [back, leave+'1', phone, f'WM down={window} dy=690',
+                       back, leave+'0', phone, back, leave+'1'],
+            'wrong Phone minimize, close or reopen sequence')
+
+
 def check_keyboard_sources(text):
     """Check the clients below the two exact scanout crops independently."""
     edges = re.findall(r'^WM key_edge=(.*)$', text, re.M)
@@ -195,11 +220,11 @@ def check_session(session, text):
     locks = check_desktop(text)
     clients = ui.client_owners(text, CLIENTS)
     images = ui.replay_images(text, shots=SHOTS, roles=ROLES, locked_shots=('lock', 'locked_again'),
-                              swipes=8, cancelled=0)
+                              swipes=10, cancelled=0)
     require(re.findall(r'^MAIN_VOLUME (.*)$', text, re.M) == ['read=1', 'set=3', 'set=1'],
             'unconfirmed volume changes')
-    launcher = ('home', 'unlocked', 'closed', 'contact_home',
-                'gallery_home', 'guide_home', 'after_pan', 'again')
+    home_shots = ('home', 'unlocked', 'closed', 'contact_home',
+                  'gallery_home', 'guide_home', 'after_pan', 'again')
     windows, bodies, home = {}, {}, None
     for label, window, _, rgb in ui.verified_frames(session, images):
         role = ROLES[label]
@@ -211,9 +236,10 @@ def check_session(session, text):
             home = rgb
         elif label in RINGER:
             check_ringer(label, rgb, home)
-        bodies[label] = ui.body_digest(label, rgb, text, launcher)
-    require(len(set(windows.values())) == 6 and all(bodies[k] == bodies['home'] for k in launcher),
-        'failed to restore Home')
+        bodies[label] = ui.body_digest(label, rgb, text, home_shots)
+    require(len(set(windows.values())) == 6 and all(bodies[k] == bodies['home'] for k in home_shots),
+            'failed to restore Home')
+    check_phone(text, windows['call-history'], windows['home'])
     require(bodies['saved'] == bodies['contact_resume'] == bodies['contact_reopened'] == bodies['switch_to_contacts']
             and bodies['article'] != bodies['scrolled'], 'lost contact or failed to scroll article')
     return dict(**locks, clients=clients, frames=len(images), volume=[1, 3, 1], ringer_keys=True,

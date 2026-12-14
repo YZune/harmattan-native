@@ -7,7 +7,7 @@ static void launch_check(void) {
         "BOOST plugin-error=# pid=#", "BOOST credential-error=# pid=#",
         "BOOST peer-error=# pid=#", "BOOST unresolved=# pid=#",
         "BOOST owner=# pid=#", "BOOST tracker=# pid=#",
-        "BOOST identity=# pid=#"
+        "BOOST identity=# pid=#", "BOOST affinity-error=# pid=#"
     };
     static unsigned count;
     int fd = open("/tmp/boost-check", O_RDONLY | O_CLOEXEC | O_NONBLOCK | O_NOFOLLOW);
