@@ -599,6 +599,9 @@ static void start_view(void) {
 #ifdef HOT_TIME
 #include "hot_time.h"
 #endif
+#ifdef HOT_KERNEL
+#include "hot_modules.h"
+#endif
 static void check_view(void) {
     poll_display_exit();
 #ifdef UI_CHECK
@@ -618,6 +621,13 @@ static void check_view(void) {
     child_status(&heartbeat, "Heartbeat");
     child_status(&mce_pid, "mce");
     child_status(&timed_pid, "timed");
+#ifdef HOT_KERNEL
+    if (bridge > 0 && !module_trials()) {
+        say("Early return: RAM module trial failed\n");
+        exited = 1;
+        return;
+    }
+#endif
 #ifdef HOT_TIME
     if (timed_pid > 0 && bridge > 0 && !clock_trials()) {
         say("Early return: RAM clock trial failed\n");

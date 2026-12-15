@@ -195,6 +195,8 @@ def _checked_image(folder, *, check_shader, clock_libs=False):
         target = ('IDLE monitoring USB power target=%d\n' % meta['charge_to']).encode()
         require(target in init, 'charge target mismatch')
     lock = json.loads(Path(__file__).with_name('inputs.json').read_text())
+    import hot_modules
+    hot_modules.verify(tree, meta, lock)
     require(meta['retail_sha256'] == lock['retail_rootfs'], 'wrong PR1.3 source')
     state = meta.get('panel_state', False)
     require(type(state) is bool and (not state or panel), 'unexpected panel state module')
@@ -226,7 +228,7 @@ def _checked_image(folder, *, check_shader, clock_libs=False):
     embedded = bool(extra and extra.get('embedded'))
     packages.verify_payload(tree, lock, kernel[:-len(dtb)], dtb, meta.get('kernel_power'), state, ams,
                             extra is not None, bool(extra and extra.get('acoustic_check')), embedded=embedded,
-                            resident=with_charger, desktop=retail_ui.mode(meta))
+                            resident=with_charger, desktop=retail_ui.mode(meta), trials=meta.get('module_trials'))
     require(not standalone or (extra and meta['usb_id'] is None), 'incomplete standalone image')
     late = hardware.verify(tree, folder, extra, lock.get('hardware'), standalone=standalone) or {}
     copy = meta.get('rescue_copy')
@@ -337,7 +339,8 @@ def _checked_image(folder, *, check_shader, clock_libs=False):
         require(sha(late[name] if name in late else tree.resolve(name)) == info['sha256'],
                 'source mismatch '+name)
     if clock_libs:
-        require(meta.get('probe') and meta.get('trace_version') == 1 and 'hot_time' not in meta,
+        require(meta.get('probe') and meta.get('trace_version') == 1 and
+                'hot_time' not in meta and 'module_trials' not in meta,
                 'use an ordinary traced probe as the link base')
         return meta, {name: tree.resolve('lib/'+name) for name in hot_time.LIBS}
     references = ()
@@ -1063,11 +1066,17 @@ def _panel(meta, session, *, expired_scan, samples=None, threads=None, motion=No
         result['hot_time'] = hot_time.check(meta, text)
     else:
         require('\nHOT ' not in text, 'unexpected RAM clock trial')
+    events = [] if 'module_trials' in meta else None
     if 'trace_version' in meta:
         import replay_trace
-        result['ui_trace'] = replay_trace.check(session, text)
+        result['ui_trace'] = replay_trace.check(session, text, retain=events)
     else:
         require('UI_TRACE ' not in text and not (session/'trace.bin').exists(), 'unexpected UI trace')
+    if 'module_trials' in meta:
+        import hot_modules
+        result['module_trials'] = hot_modules.check(meta['module_trials'], text, events)
+    else:
+        require(not re.search(r'^KMOD ', text, re.M), 'unexpected RAM module trial')
     cards = retail_ui.card_counts(meta, text)
     if cards is not None:
         result['retail_ui']['cards'] = cards
@@ -1362,6 +1371,7 @@ def main():
     ap.add_argument('build', type=Path)
     ap.add_argument('--capture', type=Path)
     ap.add_argument('--hot-time', action='store_true', help='verify the pinned RAM clock trials')
+    ap.add_argument('--hot-kernel', action='store_true', help='verify the pinned RAM kernel trials')
     ap.add_argument('--probe', choices=retail_ui.PROBES,
                     help='expect this short diagnostic capture, never a standard replay')
     ap.add_argument('--motion-out', type=Path, metavar='NEW_DIR',
@@ -1409,6 +1419,8 @@ def main():
         ap.error('--require-hardware needs a captured hardware build')
     if args.hot_time != bool(args.capture and 'hot_time' in meta):
         ap.error('clock trial captures also require --hot-time')
+    if args.hot_kernel != bool(args.capture and 'module_trials' in meta):
+        ap.error('kernel trial captures also require --hot-kernel')
     if args.probe != (meta.get('probe') if args.capture else None) or (args.probe and not args.require_hardware):
         ap.error('diagnostic captures require the matching --probe and --require-hardware')
     if args.capture and meta['mode'] == 'standalone':

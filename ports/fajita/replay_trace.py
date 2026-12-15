@@ -52,7 +52,7 @@ def read(session):
         return stream.read(LIMIT+1)
 
 
-def check(session, text):
+def check(session, text, *, retain=None):
     raw = read(session)
     events = decode(raw)
     require(events and events[0]['seq'] == 1 and
@@ -75,6 +75,8 @@ def check(session, text):
     require([(e['index'], e['hash']) for e in events if e['kind'] == 'image'] ==
             [(int(i), int(digest, 16)) for i, _, _, _, digest in SHOTS.findall(text)],
             'trace image mismatch')
+    if retain is not None:
+        retain.extend(events)
     return dict(counts)
 
 

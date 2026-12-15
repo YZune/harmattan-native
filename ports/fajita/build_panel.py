@@ -107,22 +107,41 @@ def build(args):
                 *flags, goal)
 
         kbuild(obj, '/usr/bin/clang', 'modules_prepare')
-        kbuild(symbols, 'clang', 'modpost', 'KBUILD_MODULES=')
         exports = symbols/'vmlinux.symvers'
+        if args.exports:
+            shutil.copyfile(args.exports, exports)
+            require(file_sha(exports) == lock['ram_modules']['exports'], 'wrong built-in export table')
+        else:
+            kbuild(symbols, 'clang', 'modpost', 'KBUILD_MODULES=')
         shutil.copyfile(exports, obj/'Module.symvers')
         names = {x.split()[1] for x in exports.read_text().splitlines()}
-        kbuild(obj, '/usr/bin/clang', 'modules', f'M={modules}')
-        for name, field in [('fajita_ams641rw', 'sha256'), ('fajita_panel_state', 'state_sha256')]:
-            path = work/(name+'.ko')
+
+        def publish(directory, name, output, digest):
+            path = work/(output+'.ko')
             run(tools/'llvm-strip', '--strip-debug', '--remove-section=.note.gnu.build-id',
-                '-o', path, modules/path.name)
-            require(file_sha(path) == lock['ams641rw'][field], 'unexpected module '+name)
+                '-o', path, directory/(name+'.ko'))
+            require(file_sha(path) == digest, 'unexpected module '+output)
             refs = subprocess.check_output([tools/'llvm-nm', '-u', path], text=True, env=env)
             require(refs and all(k in names and k.encode()+b'\0' in actual
                                  for k in (line.split()[-1] for line in refs.splitlines())),
                     'unknown kernel reference in '+name)
             print(path.name, file_sha(path), flush=True)
-        for path in work.glob('fajita_*.ko'):
+
+        kbuild(obj, '/usr/bin/clang', 'modules', f'M={modules}')
+        for name, field in [('fajita_ams641rw', 'sha256'), ('fajita_panel_state', 'state_sha256')]:
+            publish(modules, name, name, lock['ams641rw'][field])
+        if args.trials:
+            import hot_modules
+            require(b'\nCONFIG_MODULE_UNLOAD=y\n' in base, 'the kernel must support normal removal')
+            for key, digest in lock['ram_modules']['kernel'].items():
+                folder = work/key
+                folder.mkdir()
+                hot_modules.prepare_kernel(key, folder, lock)
+                kbuild(obj, '/usr/bin/clang', 'modules', f'M={folder}')
+                publish(folder, 'fajita_trial', key, digest)
+            require(file_sha(exports) == lock['ram_modules']['exports'], 'unexpected trial export table')
+            shutil.copyfile(exports, out/'vmlinux.symvers')
+        for path in work.glob('*.ko'):
             path.rename(out/path.name)
 
 
@@ -135,4 +154,6 @@ if __name__ == '__main__':
     p.add_argument('--native', type=Path, required=True, help='native SDK with llvm and sysroot')
     p.add_argument('--out', type=Path, required=True, help='new directory on a local filesystem')
     p.add_argument('--jobs', type=int, default=6)
+    p.add_argument('--trials', action='store_true', help='also reproduce the pinned RAM trial modules')
+    p.add_argument('--exports', type=Path, help='reuse the pinned vmlinux.symvers instead of a kernel rebuild')
     build(p.parse_args())

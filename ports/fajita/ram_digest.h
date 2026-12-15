@@ -1,4 +1,4 @@
-/* Shared by the one-shot extension loader and the isolated time trials.
+/* Shared by the one-shot extension loader and isolated RAM trials.
  * The caller terminates its session immediately on authentication failure. */
 #include <linux/if_alg.h>
 #include <sys/socket.h>

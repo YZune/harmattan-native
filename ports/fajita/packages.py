@@ -49,13 +49,19 @@ def mic_clock(dtb, lock, *, undo=False):
 
 
 def verify_payload(tree, lock, kernel, dtb, kernel_power, panel_state=False, ams=False,
-                   hardware=False, acoustic=False, *, embedded=False, resident=False, desktop=False):
+                   hardware=False, acoustic=False, *, embedded=False, resident=False, desktop=False,
+                   trials=None):
     """Use the source lock independently of the output manifest."""
     require(sha(kernel) == lock['vmlinuz'], 'wrong kernel or DTB')
     if acoustic:
         require(hardware, 'microphone test requires hardware')
         dtb = mic_clock(dtb, lock, undo=True)
     modules = dict(lock['modules'])
+    if trials is not None:
+        import hot_modules
+        require(desktop and hardware and ams and panel_state and
+                not (resident or embedded or acoustic or kernel_power), 'unexpected module trial mode')
+        modules.update(hot_modules.pins(lock, trials))
     if desktop:
         modules['uinput.ko'] = lock['uinput.ko']
     require(not embedded or (hardware and not acoustic), 'unexpected embedded hardware mode')

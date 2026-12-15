@@ -208,6 +208,27 @@ python3.12 -B ports/fajita/verify.py "$BUILD" --rootfs "$ROOTFS" --check-shader 
 
 The boot image fixes each size and SHA-256 before the session. After the hardware extension receipt and readiness marker, the host sends the selected bytes once. PID 1 checks each digest, writes only fixed RAM paths and restarts only the UID 1000 clock service. The last cycle restores the original adapter. Check module mappings, the new D-Bus owner, read-only clock queries, screenshots, normal return and unchanged slots. Each cycle time includes a 600 ms settling interval. New unlisted code requires a fresh image. There is no command listener, clock-setting request, radio experiment or resident mode. A trial cannot replace a full replay.
 
+### Switching kernel modules in RAM
+
+The paired launch probe can load two builds of [fajita_trial](hot-kernel/fajita_trial.c) in one boot. The kernel, device tree, bound panel and MSM display controller stay in place. Use a new RAM boot for changes to built-in code. Keep these checks separate from clock trials, radio tests, profiling, resident images and full acceptance.
+
+Follow the [panel build instructions](README.md#offline-build), adding `--trials` to `build_panel.py` and using a fresh private output directory `$MODULES`. It reproduces the normal panel pair and checks the trial sources, symbols and stripped module bytes against [the input lock](inputs.json). For later builds add `--exports "$MODULES/vmlinux.symvers"` and select a new output directory. Only the pinned export table may replace the kernel symbol rebuild. A new implementation needs review, its own source and module pins, and a new image.
+
+Add the following options to the ordinary offline desktop build. Keep the same 150 second limit, independent image check, fresh private profile, phone preflight and one-use UI receipt.
+
+```sh
+--probe launch --hot-kernel "$MODULES/cpu.ko" "$MODULES/memory.ko"
+```
+
+The first module samples either side of unlock. The second samples either side of the Home pan. Reverse the arguments in another build to compare the same counter across interactions. CPU numbers are policy requests in kHz for CPUs 0 and 4. Memory counts total and free RAM pages. Each pair of samples must enclose real KMS flips on the replay clock. Inspect `module_trials` in the verification output.
+
+```sh
+python3.12 -B ports/fajita/verify.py "$BUILD" --rootfs "$ROOTFS" --check-shader \
+    --capture "$CAPTURE" --require-hardware --probe launch --hot-kernel
+```
+
+Both files are part of the paired RAM image. [PID 1](hot_modules.h) checks each digest on the same descriptor used for loading, requires a live module, checks for zero references, requests normal removal and verifies disappearance before the next load. The final state has no trial module. There is no forced removal or USB module loader. On a failure preserve the evidence and stop.
+
 ### Incremental builds
 
 On the paired offline desktop add `--parallel-xz --build-cache "$CACHE"` to the normal build. Choose a separate, user-owned private directory outside Git. Give each build and capture a new output directory. Only use a trusted local cache. It contains compressed private inputs and compiled code. Omit both options for an uncached default build.

@@ -12,7 +12,7 @@ SRC = Path(__file__).resolve().parent
 HELPERS = SRC.parents[1]/'common'/'armel'
 
 
-def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, *, cache=None):
+def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, *, cache=None, init_flags=()):
     compiler = os.environ.get('HARMATTAN_ARMEL_CLANG', 'clang')
     resource = Path(subprocess.check_output([compiler, '-print-resource-dir'], text=True).strip())
     musl = scratch/'musl'/'usr'
@@ -152,7 +152,8 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
                     *libraries('lib/libdbus-1.so.3', 'lib/libdbus-glib-1.so.2', 'lib/libgconf-2.so.4', 'lib/libglib-2.0.so.0',
                                'lib/libgobject-2.0.so.0', 'lib/libgcc_s.so.1', 'lib/libc.so.6'))
     for source, dest in native:
-        compile_one(dest, *arm64, *flags, '-static', '-Wl,--gc-sections,-s', start, init,
+        opts = init_flags if dest == 'init' else ()
+        compile_one(dest, *arm64, *flags, *opts, '-static', '-Wl,--gc-sections,-s', start, init,
                     SRC/source, musl/'lib'/'libc.a', builtins, fini)
     if '-DWITH_HARDWARE=1' in flags:
         kernels = ['scale']

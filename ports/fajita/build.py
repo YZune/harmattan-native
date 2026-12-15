@@ -174,6 +174,10 @@ def create(args):
     ui_check = getattr(args, 'ui_check', False) or desktop_check or apps_check or power_check or motion_check
     probe = getattr(args, 'probe', None)
     trials = getattr(args, 'hot_time', None)
+    modules = getattr(args, 'hot_kernel', None)
+    if modules is not None:
+        require(probe == 'launch' and args.panel_usb and not trials,
+                'use kernel modules only with the isolated launch probe')
     if trials is not None:
         require(probe == 'launch' and 1 <= len(trials) <= 3,
                 'use one to three clock trials with --probe launch')
@@ -384,6 +388,11 @@ def create(args):
         role = 'ui-check'
     print('Building', role, rid, flush=True)
     tree = Tree()
+    trial_plan = None
+    init_flags = ()
+    if modules is not None:
+        import hot_modules
+        trial_plan, init_flags = hot_modules.stage(tree, lock, 'kernel', modules)
     layout(tree, rid, args.chinese, bool(args.hardware), retail_mode)
     if install:
         tree.file('etc/install', commission.encode(install), 0o600)
@@ -454,7 +463,8 @@ def create(args):
             desktop.install(tree, retail.origins, fixtures=desktop_check or apps_check, music=apps_check)
             if resident_mode:
                 resident.install(tree, args.chinese)
-        build_tools(tree, scratch, flags, args.power_context, args.touch_context, cache=cache)
+        build_tools(tree, scratch, flags, args.power_context, args.touch_context,
+                    cache=cache, init_flags=init_flags)
         if trials:
             import hot_time
             plan = hot_time.stage(trials, tree, out)
@@ -477,7 +487,7 @@ def create(args):
             hardware.verify(tree, out, extra, lock['hardware'], standalone=standalone)
         packages.verify_payload(tree, lock, kernel, dtb, False, bool(args.panel_state),
                                 bool(args.ams641rw), bool(args.hardware), args.acoustic_check,
-                                resident=resident_mode, desktop=retail_mode)
+                                resident=resident_mode, desktop=retail_mode, trials=trial_plan)
         verify_mode(tree, rid, device, args.keyboard, panel, standalone=standalone, ui_check=ui_check)
         require(not any('qemu' in path.lower() for path in tree.rows), 'unexpected emulator file')
         codec = 'xz' if args.organiser or args.chinese else 'gzip'
@@ -520,6 +530,8 @@ def create(args):
         report['parallel_xz'] = True
     if trials:
         report['hot_time'] = plan
+    if trial_plan:
+        report['module_trials'] = trial_plan
     if trace:
         report['trace_version'] = 1
     if probe:
@@ -569,6 +581,8 @@ def main():
     replay = parser.add_mutually_exclusive_group()
     parser.add_argument('--hot-time', type=Path, action='append', metavar='TRIAL',
                         help='pin a RAM clock trial for the launch probe (up to three)')
+    parser.add_argument('--hot-kernel', type=Path, nargs=2, metavar='MODULE',
+                        help='try both pinned kernel counters during --probe launch')
     replay.add_argument('--probe', choices=retail_ui.PROBES,
                         help='short paired diagnostic only, never a complete UI replay')
     replay.add_argument('--ui-check', action='store_true',

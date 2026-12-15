@@ -974,6 +974,16 @@
     }
   },
   "vmlinuz": "c6ff3e49830aa21a79dd983ca4fcb06c36d4d399b65c54642d49b856e1608fd2",
+  "ram_modules": {
+    "exports": "dbec3ba6a4b86ceaaf0b83a7f3250b885cc1db429aac60e4aef85e5d6ec4b6f2",
+    "sources": {
+      "hot-kernel/fajita_trial.c": "13f404963bc57d356eaec306cd80201cfdbc7c3f75b6e5e8beb444461fe0f572"
+    },
+    "kernel": {
+      "cpu": "650a8bd971310519f603fbf97c802596eac743ae26ed026f581139964a277870",
+      "memory": "a4792101ba26cb7e426dab3987d6eb40a51ec3239f3cedabcd5d3913dd82d3b4"
+    }
+  },
   "dtb": "b0a8795ec0fab176c8527b567309b0f8b50e51abaf9b9a52b4dce66b566ec342",
   "ams641rw": {
     "upstream": "https://raw.githubusercontent.com/torvalds/linux/v6.19/drivers/gpu/drm/panel/panel-samsung-s6e3fc2x01.c",
