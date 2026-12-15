@@ -183,6 +183,10 @@ def create(args):
     if modules is not None:
         require(probe == 'launch' and args.panel_usb and not trials,
                 'use trial modules only with the isolated launch probe')
+    panel_driver = getattr(args, 'panel_driver', False)
+    if panel_driver:
+        require(args.panel_usb and (motion_check or probe == 'launch') and not
+                (live or modules or trials or resident_mode), 'use the dedicated offline panel replay')
     if live is not None:
         import live_session
         require(live in live_session.MODES and probe == 'launch' and args.panel_usb and
@@ -286,6 +290,8 @@ def create(args):
         flags.append('-DLIVE_SESSION=1')
         if live != 'link':
             flags.append('-DLIVE_MODULES=1')
+    if panel_driver:
+        flags.append('-DPANEL_DRIVER=1')
     if trace:
         flags.append('-DUI_TRACE=1')
     if probe:
@@ -507,7 +513,7 @@ def create(args):
         packages.verify_payload(tree, lock, kernel, dtb, False, bool(args.panel_state),
                                 bool(args.ams641rw), bool(args.hardware), args.acoustic_check,
                                 resident=resident_mode, desktop=retail_mode, trials=trial_plan,
-                                live_display=live == 'display')
+                                live_display=live == 'display', panel_driver=panel_driver)
         verify_mode(tree, rid, device, args.keyboard, panel, standalone=standalone, ui_check=ui_check)
         require(not any('qemu' in path.lower() for path in tree.rows), 'unexpected emulator file')
         codec = 'xz' if args.organiser or args.chinese else 'gzip'
@@ -550,6 +556,8 @@ def create(args):
         report['parallel_xz'] = True
     if trials:
         report['hot_time'] = plan
+    if panel_driver:
+        report['panel_driver'] = True
     if live:
         report['live_session'] = live_plan
     if trial_plan:
@@ -604,6 +612,7 @@ def main():
     parser.add_argument('--hot-time', type=Path, action='append', metavar='TRIAL',
                         help='pin a RAM clock trial for the launch probe (up to three)')
     import live_session
+    parser.add_argument('--panel-driver', action='store_true', help='use the pinned development panel owner')
     parser.add_argument('--live-session', choices=live_session.MODES,
                         help='one bounded USB session after the paired launch checks')
     parser.add_argument('--hot-kernel', type=Path, nargs=2, metavar='MODULE',

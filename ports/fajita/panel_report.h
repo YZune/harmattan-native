@@ -105,6 +105,13 @@ static void panel_snapshot(const char *phase) {
     if (strcmp(phase, "live"))
         display_messages();
 #ifdef PANEL_STATE
+#ifdef PANEL_DRIVER
+    if (!strcmp(phase, "end")) {
+        char values[1240];
+        if (!get("/sys/module/fajita_ams641rw/parameters/epochs", values, sizeof values))
+            say("PANEL_EPOCHS %s\n", values);
+    }
+#endif
     if (!strcmp(phase, "home") || !strcmp(phase, "end"))
         report_dcs(phase, say);
 #endif

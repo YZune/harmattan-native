@@ -304,6 +304,16 @@ The device nonce selects the order of four CPU sampling edits and four equivalen
 
 On the paired 6T on 16 December 2026, the first edit through the eighth acknowledgement took 14.471 s including the gaps between commands. The last command returned at 14.478 s. The single-round median was 1.593 s (range 1.456–2.536 s), with 1.559 s for CPU sampling and 1.966 s for backlight encoding. The build and exchange medians were 1.307 s and 0.194 s. The entire RAM boot through return took 74 s with 374 KMS flips and 18 page checks. The first attempt failed shared image accounting because forced refreshes skipped the XDamage read path. The numbers above come from a new boot after fixing the bridge with the original checks in place.
 
+### Test a bound panel driver
+
+Use a private Kbuild tree from `--trials --keep-kbuild`. Run the following once with a new output directory.
+
+```sh
+python3.12 -B ports/fajita/panel_dev.py --kit "$MODULES" --out "$OWNER"
+```
+
+For a separate paired, offline `--probe launch` or `--motion-check` image replace the AMS641RW path with `--ams641rw "$OWNER/checked.ko"` and add `--panel-driver`. Retain the normal panel state module, rootfs, shader, pairing, one-use replay and hardware checks. The [owner](panel_owner.h) keeps the DSI device and all six callback registrations. A mutex covers each synchronous call and version change. The active version holds a module reference even between calls. The verifier requires a successful baseline activation and normal system backlight traffic. This diagnostic stays in RAM. Do not use its module for installation.
+
 ### Incremental builds
 
 On the paired offline desktop add `--parallel-xz --build-cache "$CACHE"` to the normal build. Choose a separate, user-owned private directory outside Git. Give each build and capture a new output directory. Only use a trusted local cache. It contains compressed private inputs and compiled code. Omit both options for an uncached default build.

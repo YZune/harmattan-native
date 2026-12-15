@@ -50,14 +50,16 @@ def mic_clock(dtb, lock, *, undo=False):
 
 def verify_payload(tree, lock, kernel, dtb, kernel_power, panel_state=False, ams=False,
                    hardware=False, acoustic=False, *, embedded=False, resident=False, desktop=False,
-                   trials=None, live_display=False):
+                   trials=None, live_display=False, panel_driver=False):
     """Use the source lock independently of the output manifest."""
     require(sha(kernel) == lock['vmlinuz'], 'wrong kernel or DTB')
     if acoustic:
         require(hardware, 'microphone test requires hardware')
         dtb = mic_clock(dtb, lock, undo=True)
     modules = dict(lock['modules'])
-    if live_display:
+    if panel_driver:
+        require(not live_display and panel_driver is True, 'mixed display owner')
+    if live_display or panel_driver:
         require(trials is None and desktop and hardware and ams and panel_state and
                 not (resident or embedded or acoustic or kernel_power), 'unexpected live display mode')
     if trials is not None:
@@ -84,7 +86,9 @@ def verify_payload(tree, lock, kernel, dtb, kernel_power, panel_state=False, ams
         original = ams641rw.change_panel(dtb, ams641rw.PANEL, ams641rw.LEGACY)
         require(sha(original) == lock['dtb'], 'invalid DTB outside display binding')
         diagnostic = trials is not None and trials['kind'] == 'display'
-        if live_display:
+        if panel_driver:
+            panel = lock['panel_driver']['owner']
+        elif live_display:
             panel = lock['ram_modules']['live']['livepanel']
         elif diagnostic:
             panel = lock['ram_modules']['panel']

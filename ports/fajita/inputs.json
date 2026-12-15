@@ -974,6 +974,9 @@
     }
   },
   "vmlinuz": "c6ff3e49830aa21a79dd983ca4fcb06c36d4d399b65c54642d49b856e1608fd2",
+  "panel_driver": {
+    "owner": "7540f63ead120bde172f857f031b7abb170a8e332f56b370609d524a8379ba35"
+  },
   "ram_modules": {
     "exports": "dbec3ba6a4b86ceaaf0b83a7f3250b885cc1db429aac60e4aef85e5d6ec4b6f2",
     "sources": {

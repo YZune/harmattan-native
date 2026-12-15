@@ -199,6 +199,8 @@ def _checked_image(folder, *, check_shader, clock_libs=False):
     hot_modules.verify(tree, meta, lock)
     import live_session
     live_session.verify_image(tree, meta, folder)
+    import panel_dev
+    panel_dev.verify_image(tree, meta)
     require(meta['retail_sha256'] == lock['retail_rootfs'], 'wrong PR1.3 source')
     state = meta.get('panel_state', False)
     require(type(state) is bool and (not state or panel), 'unexpected panel state module')
@@ -231,7 +233,8 @@ def _checked_image(folder, *, check_shader, clock_libs=False):
     packages.verify_payload(tree, lock, kernel[:-len(dtb)], dtb, meta.get('kernel_power'), state, ams,
                             extra is not None, bool(extra and extra.get('acoustic_check')), embedded=embedded,
                             resident=with_charger, desktop=retail_ui.mode(meta), trials=meta.get('module_trials'),
-                            live_display=meta.get('live_session', {}).get('mode') == 'display')
+                            live_display=meta.get('live_session', {}).get('mode') == 'display',
+                            panel_driver=meta.get('panel_driver', False))
     require(not standalone or (extra and meta['usb_id'] is None), 'incomplete standalone image')
     late = hardware.verify(tree, folder, extra, lock.get('hardware'), standalone=standalone) or {}
     copy = meta.get('rescue_copy')
@@ -1076,6 +1079,11 @@ def _panel(meta, session, *, expired_scan, samples=None, threads=None, motion=No
         result['ui_trace'] = replay_trace.check(session, text, retain=events)
     else:
         require('UI_TRACE ' not in text and not (session/'trace.bin').exists(), 'unexpected UI trace')
+    if meta.get('panel_driver'):
+        import panel_dev
+        result['panel_driver'] = panel_dev.check(text)
+    else:
+        require(not re.search(r'^PANEL_EPOCHS ', text, re.M), 'unexpected panel history')
     if 'module_trials' in meta:
         import hot_modules
         result['module_trials'] = hot_modules.check(meta['module_trials'], text, events)
