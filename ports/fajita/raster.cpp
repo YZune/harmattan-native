@@ -113,27 +113,3 @@ void QPainter::drawPixmap(const QPointF &position, const QPixmap &pixmap) {
     if (snap)
         setRenderHint(SmoothPixmapTransform, true);
 }
-
-/* The PR1.3 input view repaints a background only when its host returns
- * a pixmap. The software surface keeps the previous overlay otherwise.
- * Clear just the damaged area before letting the stock method paint it. */
-extern "C" void _ZN12MPlainWindow14drawBackgroundEP8QPainterRK6QRectF(
-        void *window, QPainter *painter, const QRectF &region) {
-    typedef void (*Background)(void *, QPainter *, const QRectF &);
-    static Background background;
-    if (!background) {
-        void *module = dlopen("/usr/lib/meego-im-plugins/libmeego-keyboard.so", RTLD_LAZY | RTLD_NOLOAD);
-        if (module)
-            background = reinterpret_cast<Background>(dlsym(module,
-                "_ZN12MPlainWindow14drawBackgroundEP8QPainterRK6QRectF"));
-        if (!background || background == _ZN12MPlainWindow14drawBackgroundEP8QPainterRK6QRectF)
-            _exit(126);
-    }
-    if (painter && painter->isActive() && !region.isEmpty()) {
-        painter->save();
-        painter->setCompositionMode(QPainter::CompositionMode_Source);
-        painter->fillRect(region, Qt::transparent);
-        painter->restore();
-    }
-    background(window, painter, region);
-}

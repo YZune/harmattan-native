@@ -72,7 +72,8 @@ class Motion(unittest.TestCase):
         for symbol in driver.split(b'\0'):
             with self.subTest(required=symbol), self.assertRaises(ValueError):
                 compositor.verify_raster(driver.replace(symbol, b''))
-        for symbol in (b'userguide', b'MImageWidget', b'video-thumbnail', b'QImage4load',
+        for symbol in (b'_ZN12MPlainWindow14drawBackgroundEP8QPainterRK6QRectF', b'libmeego-keyboard.so',
+                       b'userguide', b'MImageWidget', b'video-thumbnail', b'QImage4load',
                        b'/tmp/boost-check', b'guide_probe', b'QPropertyAnimation'):
             with self.subTest(forbidden=symbol), self.assertRaises(ValueError):
                 compositor.verify_raster(driver + b'\0' + symbol)
@@ -489,11 +490,15 @@ class Motion(unittest.TestCase):
 
     def test_keyboard_source_includes_all_13_rows_in_landscape(self):
         labels = (('layout_en', 523), ('layout_zh', 458))
-        rows = ('WM key_shadow=layout_en top=523 crc=5483f9d1\n'
-                'WM key_shadow=layout_zh top=458 crc=5483f9d1\n')
+        rows = ('X_WINDOW abc meego-im-uiserver/Meego-im-uiserver xy=0,0 wh=854x480 depth=32 override=0 class=1\n'
+                'OWNER Keyboard pid=23 uid=1000 gid=1000\n'
+                'WM key_shadow=layout_en top=523 crc=5483f9d1 window=abc pid=23\n'
+                'WM key_shadow=layout_zh top=458 crc=5483f9d1 window=abc pid=23\n')
         pixels.check_shadow_sources(rows, labels)
         for bad in ('', rows+rows, rows.replace('458', '459'), rows.replace('5483f9d1', '5483f9d0'),
-                    rows.replace('layout_en', 'layout_zh')):
+                    rows.replace('layout_en', 'layout_zh'), rows.replace('window=abc', 'window=def', 1),
+                    rows.replace('pid=23', 'pid=24', 1), rows.replace('depth=32', 'depth=24'),
+                    rows.replace('uid=1000', 'uid=0'), rows.replace('Meego-im-uiserver', 'Other')):
             with self.assertRaisesRegex(ValueError, 'Maliit'):
                 pixels.check_shadow_sources(bad, labels)
 

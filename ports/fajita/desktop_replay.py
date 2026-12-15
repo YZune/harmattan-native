@@ -17,7 +17,7 @@ ROLES.update(dict.fromkeys(('book_intro', 'contacts', 'form', 'name', 'saved', '
 ROLES.update(dict.fromkeys(('faces', 'grid', 'picture', 'next', 'tools', 'favorite'), 'gallery'))
 ROLES.update(dict.fromkeys(('guide', 'chapter', 'article', 'scrolled'), 'userguide'))
 ROLES.update(phone='call-history', messages='messaging-ui')
-CLIENTS = ui.SYSTEM_CLIENTS | ui.sysuid.MENU_CLIENTS | {
+CLIENTS = ui.SYSTEM_CLIENTS | ui.KEYBOARD_CLIENTS | ui.sysuid.MENU_CLIENTS | {
     'Store': (desktop.STORE, 'libtracker-data.so'),
     'BookInput': (desktop.CONTACTS, 'libminputcontext.so'),
     'AddressBook': (desktop.CONTACTS, 'libqtcontacts_tracker.so'),

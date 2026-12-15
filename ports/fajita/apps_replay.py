@@ -17,14 +17,13 @@ ROLES.update(dict.fromkeys(('notes', 'note', 'text', 'stored', 'notes_again', 'l
                             'candidates', 'committed', 'saved_zh'), 'notes'))
 ROLES.update(clock='clock', quick='clock', calendar_intro='organiser', calendar='organiser', web='grob', camera='camera-ui')
 ROLES.update(dict.fromkeys(('music', 'songs', 'playing', 'advanced', 'paused', 'resumed', 'repaused'), 'music-suite'))
-CLIENTS = ui.SYSTEM_CLIENTS | {
+CLIENTS = ui.SYSTEM_CLIENTS | ui.KEYBOARD_CLIENTS | {
     'Calculator': ('usr/bin/calc', 'libmeegotouchcore'),
     'DailyNotes': ('usr/bin/notes', 'libminputcontext'),
     'Clock': ('usr/bin/clock', 'libclockwidgets'),
     'Calendar': ('usr/bin/organiser', 'liborganiser'),
     'Browser': ('usr/bin/grob', 'libQtWebKit2experimental.so'),
     'Camera': ('usr/bin/camera-ui', 'libqcamera.so'),
-    'Keyboard': ('usr/bin/meego-im-uiserver', 'libmeego-keyboard'),
     'Music': ('usr/bin/music-suite', 'libqmafw'),
     'Player': ('usr/bin/qmafw-dbus-wrapper', 'libqmafw-gst-renderer-plugin.so'),
     'PlayerPolicy': ('usr/bin/qmafw-dbus-wrapper', 'libqmafw-maemo-renderer-policy-plugin.so'),

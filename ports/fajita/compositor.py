@@ -89,7 +89,8 @@ def verify_raster(driver):
                 b'_ZN13QGraphicsView10paintEventEP11QPaintEvent', b'_fajitaDeferredDamage',
                 b'_ZN8QPainter18setCompositionModeENS_15CompositionModeE',
                 b'_ZN8QPainter9drawImageERK6QRectFRK6QImageS2_6QFlagsIN2Qt19ImageConversionFlagEE')
-    forbidden = (b'userguide', b'MImageWidget', b'video-thumbnail', b'QImage4load',
+    forbidden = (b'MPlainWindow', b'libmeego-keyboard.so',
+                 b'userguide', b'MImageWidget', b'video-thumbnail', b'QImage4load',
                  b'/tmp/boost-check', b'guide_probe', b'QPropertyAnimation')
     require(all(x in driver for x in required) and not any(x in driver for x in forbidden),
             'missing GL viewport update policy or application-specific raster hook')

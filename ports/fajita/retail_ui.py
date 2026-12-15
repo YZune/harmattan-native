@@ -369,6 +369,12 @@ def check_locks(text):
     return dict(opened=opens, unlocked=closes)
 
 
+KEYBOARD_CLIENTS = {
+    'Keyboard': ('usr/bin/meego-im-uiserver', 'libmeego-keyboard.so'),
+    'KeyboardRaster': ('usr/bin/meego-im-uiserver', 'libfajita-raster.so'),
+}
+
+
 SYSTEM_CLIENTS = {
     'BatteryPlugin': ('usr/bin/sysuid', 'battery-1.so'),
     'BatteryIPC': ('usr/bin/sysuid', 'libbmeipc.so.0'),

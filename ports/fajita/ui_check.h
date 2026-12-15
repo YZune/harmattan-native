@@ -62,6 +62,22 @@ static void ui_tap(int x, int y) {
     ui_point(0, 0, 0);
 }
 
+#if !defined(POWER_CHECK) && !defined(MOTION_CHECK)
+static unsigned long owner_pid(Window window) {
+    Atom key = XInternAtom(d, "_NET_WM_PID", True), type;
+    unsigned char *data = NULL;
+    unsigned long n, rest, pid = 0;
+    int format;
+    if (key && XGetWindowProperty(d, window, key, 0, 1, False, XA_CARDINAL,
+                                  &type, &format, &n, &rest, &data) == Success &&
+        type == XA_CARDINAL && format == 32 && n == 1 && !rest)
+        pid = *(unsigned long *)data;
+    if (data)
+        XFree(data);
+    return pid;
+}
+#endif
+
 #if defined(APPS_CHECK) || defined(DESKTOP_CHECK)
 /* Read the ARGB pixels of Maliit's own redirected window separately
  * from the RGB page. In X coordinates each portrait row is a column. */
@@ -84,7 +100,8 @@ static void observe_key_shadow(const char *label) {
     if (keys->depth == 32 && keys->bits_per_pixel == 32 && keys->bytes_per_line == 13*4 &&
         keys->byte_order == LSBFirst) {
         unsigned crc = crc32(0, (const unsigned char *)keys->data, WIDTH*13*4);
-        printf("WM key_shadow=%s top=%d crc=%08x\n", label, top, crc);
+        printf("WM key_shadow=%s top=%d crc=%08x window=%lx pid=%lu\n",
+               label, top, crc, keyboard, owner_pid(keyboard));
     }
     XDestroyImage(keys);
 }
@@ -332,16 +349,7 @@ static void inspect_keyboard(long elapsed) {
 /* Applets can run in a second DCP process. Ask init to inspect the exact
  * window owner while the original applet is on screen. */
 static void inspect_applet(const char *label, const char *path) {
-    Atom key = XInternAtom(d, "_NET_WM_PID", True), type;
-    unsigned char *data = NULL;
-    unsigned long n, rest, pid = 0;
-    int format;
-    if (key && XGetWindowProperty(d, win[front], key, 0, 1, False, XA_CARDINAL,
-                                   &type, &format, &n, &rest, &data) == Success &&
-        type == XA_CARDINAL && format == 32 && n == 1 && !rest)
-        pid = *(unsigned long *)data;
-    if (data)
-        XFree(data);
+    unsigned long pid = owner_pid(win[front]);
     printf("WM applet=%s window=%lx pid=%lu\n", label, win[front], pid);
     int fd = pid > 1 && pid <= INT_MAX ? open(path, O_WRONLY|O_CREAT|O_EXCL|O_CLOEXEC, 0600) : -1;
     if (fd < 0 || dprintf(fd, "%lu\n", pid) <= 0)

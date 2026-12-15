@@ -507,7 +507,10 @@ class Desktop(unittest.TestCase):
             text += (f'PROCESS {name} /{path} pid={pid} QtGui={gui} {library}=1 emulation=0\n'
                      f'OWNER {name} pid={pid} uid=1000 gid=1000\n')
         self.assertEqual(ui.client_owners(text, replay.CLIENTS), list(replay.CLIENTS))
+        self.assertTrue(ui.KEYBOARD_CLIENTS.keys() <= apps.CLIENTS.keys() & replay.CLIENTS.keys())
         for old, new in (('libqtcontacts_tracker.so=1', 'libqtcontacts_tracker.so=0'),
+                         ('libmeego-keyboard.so=1', 'libmeego-keyboard.so=0'),
+                         ('libfajita-raster.so=1', 'libfajita-raster.so=0'),
                          ('libtracker-data.so', 'other.so'), ('uid=1000', 'uid=0'),
                          ('emulation=0', 'emulation=1'), ('MenuMedia', 'Other'),
                          ('BOOSTED Guide', 'UNKNOWN'), ('/usr/bin/applauncherd.bin', '/usr/bin/gallery')):

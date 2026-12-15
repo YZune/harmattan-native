@@ -150,6 +150,16 @@ The [fixed replays](ui_check.h) read all 480 × 13 ARGB pixels directly from Mal
 
 In the three Pinyin frames, the final shadow row is uniformly `#404041` in Maliit. At (456, 470) the imported texel is also `#404041`, but GLES readback, Xorg and the panel page all contain `#414142`. Disabling dithering or increasing shader precision in separate RAM diagnostics left the difference intact. Changing only the keyboard sampler from linear to nearest eliminated it in the shadow but changed another 955 pixels in the populated keyboard. Keep the original linear sampling. The host requires that exact display result and the unchanged source, with no tolerance on adjacent pixels. None of the sampler or precision experiments ship.
 
+### Keyboard background
+
+Maliit uses the PR1.3 implementation of `MPlainWindow::drawBackground` in `libmeego-keyboard.so`. The [raster adapter](raster.cpp) used to intercept this method to clear old keyboard pixels. The shared translucent viewport code already clears damaged pixels before Qt repaints. Removing the second clear lets the original plugin handle its background. The [image check](compositor.py) rejects either the keyboard plugin name or a reference to `MPlainWindow` in the raster adapter.
+
+For each of the eight shadow reads, the Apps and Desktop replays record the X window and its `_NET_WM_PID`. Each window must belong to that session's unprivileged `meego-im-uiserver` process with both the original plugin and the raster adapter loaded. The ARGB window and the RGB display page still have to pass separate checks.
+
+On 15 December 2026, the Apps replay and the thread-monitored Desktop replay on the paired 6T returned 80 images, 88 full page readbacks and 2,756 flips. All six Notes input views and both Contacts input views matched the previous keyboard pixels exactly, including the Pinyin candidate list and its dismissal. Below the status bar the only changes were in the Notes date at rows 122–133. Both Contacts images matched in full below the status bar. Each shadow read had the original ARGB checksum. No keyboard reference changed.
+
+One motion replay failed on the first unlock. Three of 48 flip intervals exceeded 25 ms, at frames 2, 3 and 7. The 95th percentile reached 26 ms. An earlier run with the keyboard override had the same three late frames. A separate timing trace showed no horizontal movement at the swaps preceding the first two flips. The first moving swap came 106.5 ms after contact. That trace passed at 21 ms and did not establish the cause of the earlier failures. A fresh standard replay passed all 44 images with a first-unlock 95th percentile of 17 ms. The checks include the initial delay and keep the same timing limits.
+
 ### Home and Quick Launch
 
 PR1.3 Home reads `launcherbuttons.data` and its four shortcut links. [The input checks](launcher.py) pin the launcher data and stock entries. Compare the nine retained icons and labels in their new cells before updating the full Home reference. Each 114 × 144 crop matched. All four restored icons matched the original Blanco 80 × 80 PNGs over black. The daily Calendar image moved to (29, 208). Its 31 original references still apply. The resident [power replay](power_replay.py) verifies the one additional tile including its label at (126, 480), then requires the ordinary Home page everywhere else.

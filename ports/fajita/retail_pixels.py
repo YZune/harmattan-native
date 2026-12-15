@@ -145,9 +145,15 @@ def check_shadow_sources(text, labels):
     # The server exposes 480 scanlines of 13 BGRA texels in landscape.
     column = b''.join(bytes((0, 0, 0, a)) for a in EDIT_ALPHA) + bytes((65, 64, 64, 255))
     crc = zlib.crc32(column*480)
+    pids = re.findall(r'^OWNER Keyboard pid=([1-9]\d*) uid=1000 gid=1000$', text, re.M)
+    windows = set(re.findall(r'^X_WINDOW ([1-9a-f][0-9a-f]*) meego-im-uiserver/Meego-im-uiserver '
+                             r'xy=0,0 wh=854x480 depth=32 override=0 class=1$', text, re.M))
     rows = re.findall(r'^WM key_shadow=(.*)$', text, re.M)
-    require(rows == [f'{label} top={top} crc={crc:08x}' for label, top in labels],
-            'wrong original Maliit shadow')
+    require(len(pids) == 1 and int(pids[0]) > 1 and len(rows) == len(labels),
+            'missing Maliit owner or shadow')
+    for row, (label, top) in zip(rows, labels, strict=True):
+        source = re.fullmatch(rf'{label} top={top} crc={crc:08x} window=([0-9a-f]+) pid={pids[0]}', row)
+        require(source and source[1] in windows, 'wrong original Maliit shadow or window owner')
 
 
 def verify_keyboard(tree):

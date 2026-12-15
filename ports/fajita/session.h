@@ -662,6 +662,14 @@ static void check_view(void) {
         checked = 1;
         process_report(cpid, "HomePaint", "libfajita-paint.so");
         sysuid_check();
+#if defined(APPS_CHECK) || defined(DESKTOP_CHECK)
+        char ime_id[40];
+        int ime_task;
+        if (!get("/tmp/ime.pid", ime_id, sizeof ime_id) && number(ime_id, &ime_task) && ime_task > 1) {
+            process_report(ime_task, "Keyboard", "libmeego-keyboard.so");
+            process_report(ime_task, "KeyboardRaster", "libfajita-raster.so");
+        }
+#endif
 #ifdef POWER_CHECK
         process_report(power_client, "PowerMenu", "libQtGui.so");
 #elif defined(MOTION_CHECK)
@@ -688,10 +696,6 @@ static void check_view(void) {
         boosted("/usr/bin/organiser", "Calendar", "liborganiser");
         boosted("/usr/bin/grob", "Browser", "libQtWebKit2experimental.so");
         boosted("/usr/bin/camera-ui", "Camera", "libqcamera.so");
-        char ime_id[40];
-        int ime_task;
-        if (!get("/tmp/ime.pid", ime_id, sizeof ime_id) && number(ime_id, &ime_task))
-            process_report(ime_task, "Keyboard", "libmeego-keyboard");
 #else
         boosted("/usr/bin/duicontrolpanel.launch", "DCP", "libduicontrolpanel.so");
         boosted("/usr/bin/duicontrolpanel.launch", "Brightness", "libdisplayapplet.so");
