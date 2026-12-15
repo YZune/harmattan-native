@@ -1413,6 +1413,8 @@ def main():
     ap.add_argument('--capture', type=Path)
     import live_session
     ap.add_argument('--live-session', choices=live_session.MODES)
+    ap.add_argument('--driver-report', type=Path, metavar='NEW_DIR',
+                    help='export the eight retained driver edits after all device checks pass')
     ap.add_argument('--live-report', type=Path, metavar='NEW_DIR',
                     help='require all eight benchmark edits and export validated timings')
     ap.add_argument('--hot-time', action='store_true', help='verify the pinned RAM clock trials')
@@ -1463,6 +1465,9 @@ def main():
         ap.error('--require-connection needs a Wi-Fi or USB network capture')
     if args.require_hardware and not (args.capture and meta.get('hardware')):
         ap.error('--require-hardware needs a captured hardware build')
+    if args.driver_report and not (args.capture and args.require_hardware and args.live_session == 'driver'
+                                   and args.rootfs and args.check_shader):
+        ap.error('--driver-report requires the driver capture, hardware, rootfs and shader checks')
     if args.live_report and not (args.capture and args.require_hardware and args.live_session == 'display'
                                  and args.rootfs and args.check_shader):
         ap.error('--live-report requires the display capture, hardware, rootfs and shader checks')
@@ -1491,6 +1496,11 @@ def main():
         result = check_panel(meta, args.capture, samples=rows, threads=threads, motion=motion, live_key=key)
         if meta.get('hardware') or 'crash_review_utc' in meta:
             result['paired_return'] = check_paired_return(meta, args.build, args.capture)
+        if args.driver_report or (args.capture/'driver-run').exists():
+            import driver_benchmark
+            require(args.live_session == 'driver' and result['paired_return']['slots_unchanged'],
+                    'benchmark outside its paired driver return')
+            result['driver_benchmark'] = driver_benchmark.check(args.capture, result, meta.get('driver_cycle', False))
         if args.live_report or (args.capture/'benchmark').exists():
             import live_benchmark
             require(args.live_session == 'display' and result['paired_return']['slots_unchanged'],
@@ -1503,6 +1513,8 @@ def main():
                                     radio_idle=args.require_radio_idle)
             if meta.get('page_flip') or meta.get('card_filter'):
                 retail_ui.require_graphics(meta, result)
+            if args.driver_report:
+                driver_benchmark.export(args.driver_report, result)
             if args.live_report:
                 live_benchmark.export(args.live_report, result)
             if args.motion_out:

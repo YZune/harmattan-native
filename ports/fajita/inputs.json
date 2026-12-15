@@ -975,6 +975,7 @@
   },
   "vmlinuz": "c6ff3e49830aa21a79dd983ca4fcb06c36d4d399b65c54642d49b856e1608fd2",
   "panel_driver": {
+    "implementation": "9db452e197e85e28122a257da255e1d1b028e25f6d8f4fca0e25f64465eb0f06",
     "revision": "7db3aab3ec19d2dee95fdd0ec28d345728422fb35f1fa953febab6b75dbac15c",
     "version": "7c55e4b64f8e2947be677830d92e525065d33e04f0ecf9e595865a0e948d7ffd",
     "exports": "152c7d2c05d8b20352f1e2a2ee4be7275cc20ddc1b8731d797b6d6ed00606f05",

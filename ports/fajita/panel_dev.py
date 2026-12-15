@@ -119,6 +119,8 @@ def build(kit, out):
     with environment(kit) as (root, make, tools, lock):
         out.mkdir(mode=0o700, parents=True)
         owner(out, base_source(root, lock))
+        require(file_sha(out/'driver.c') == lock['panel_driver']['implementation'],
+                'driver source split has changed')
         ko = compile_module(root, make, tools, out, 'fajita_ams641rw')
         require(file_sha(ko) == lock['panel_driver']['split'], 'driver does not reproduce')
         print('Verified', ko)

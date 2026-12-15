@@ -337,6 +337,22 @@ For a dedicated offline paired RAM image use the same owner with `--panel-driver
 
 This separate desktop accepts physical input. It follows the actual brightness setting and records KMS readback times without screenshots or an input trace. Keep the screen showing content during transfers. With MCE standby and the matching locked sysuid window, validate the original clock on the full logical surface (at least 95% zero RGB bytes and 1300 bright pixels). Reject blank frames. The active-page pixel comparison is unchanged. Verify with `--live-session desk --capture "$CAPTURE" --require-hardware` and the normal rootfs and shader checks. Physical visibility and touch still need observation. The automated launch and motion replays remain separate and stop on real contact.
 
+### Measure eight retained versions
+
+Start a fresh paired `--probe launch --panel-driver --live-session driver` boot, optionally with `--driver-cycle`. Start the client once while the paired receiver is running. After the paired return, verify and export to a new directory.
+
+```sh
+python3.12 -B ports/fajita/driver_benchmark.py "$BUILD" --capture "$CAPTURE" --kit "$MODULES" --owner "$OWNER"
+python3.12 -B ports/fajita/verify.py "$BUILD" --rootfs "$ROOTFS" --check-shader \
+    --capture "$CAPTURE" --require-hardware --probe launch --live-session driver --driver-report "$REPORT"
+```
+
+Each edit is written and synced after the phone issues its challenge. The ordinary run changes DCS brightness encoding and transfer preconditions. The cycle run also changes shutdown, regulator error handling, preparation, enable and mode discovery. The per-build registration object contains the sequence number. The verifier checks distinct executable sections of the implementation object itself and requires those bytes in the corresponding transmitted module. Every version needs a real write, another after acknowledgement and a final one after the next module has been staged or finish requested. It also needs contiguous kernel ownership intervals and two independently checked pages. Closing explicitly restores and checks the baseline, for 27 active-page checks including the original ten.
+
+`timings.csv` gives microseconds per round. Edit, dispatch overhead, incremental Kbuild and exchange add up to edit through receipt. Exchange includes the USB write, authentication, previous version check, handoff, any panel restart, page comparison, DCS check and retirement. Phone timings overlap the host exchange. `summary.json` includes elapsed time to the last receipt, command return and close. Only the close total includes the final 800 ms sampling delay and explicit rollback. The initial RAM boot and final full replay verification are separate.
+
+On the paired OnePlus 6T on 16 December 2026 each run kept one kernel and one desktop for all eight edits. The ordinary group took 13.355 s from the first edit through the last receipt (13.369 s through command return, 14.617 s including close). Its per-edit median was 1.640 s, range 1.540–1.871 s. With a real panel restart on each revision the totals were 18.055 s, 18.072 s and 19.312 s respectively. Its median was 2.235 s, range 2.161–2.378 s, including a median 607 ms for the hardware cycle. Both runs passed 27 page checks. A separate 300 s interactive desktop held one version for 100.975 s across lock, wake and the next build. The operator confirmed visible output and swiping. The idle test checked six pages with the standby clock and brightness 128. Earlier attempts failed on premature interactive exit and sparse clock sampling. Preserve those failures separately from accepted runs.
+
 ### Incremental builds
 
 On the paired offline desktop add `--parallel-xz --build-cache "$CACHE"` to the normal build. Choose a separate, user-owned private directory outside Git. Give each build and capture a new output directory. Only use a trusted local cache. It contains compressed private inputs and compiled code. Omit both options for an uncached default build.
