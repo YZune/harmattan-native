@@ -710,7 +710,11 @@ int main(void) {
 #ifdef UI_CHECK
             send_preview();
 #endif
-#ifdef WITH_RADIO_GUARD
+#ifdef LIVE_SESSION
+            /* Send a new receipt on the next supervisor tick. Unchanged
+             * reports still use the normal five second keepalive. */
+            next = ms() + (strstr(report, "\nLIVE opened=") ? 25 : 480);
+#elif defined(WITH_RADIO_GUARD)
             next = ms() + (loader < 0 ? 50 : 480);
 #else
             next = ms() + 480;

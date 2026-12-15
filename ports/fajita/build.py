@@ -174,6 +174,7 @@ def create(args):
     ui_check = getattr(args, 'ui_check', False) or desktop_check or apps_check or power_check or motion_check
     probe = getattr(args, 'probe', None)
     trials = getattr(args, 'hot_time', None)
+    live = getattr(args, 'live_session', None)
     display_modules = getattr(args, 'hot_display', None)
     modules = getattr(args, 'hot_kernel', None)
     if display_modules is not None:
@@ -182,6 +183,10 @@ def create(args):
     if modules is not None:
         require(probe == 'launch' and args.panel_usb and not trials,
                 'use trial modules only with the isolated launch probe')
+    if live is not None:
+        import live_session
+        require(live in live_session.MODES and probe == 'launch' and args.panel_usb and
+                modules is None and trials is None, 'live sessions require a separate paired launch probe')
     if trials is not None:
         require(probe == 'launch' and 1 <= len(trials) <= 3,
                 'use one to three clock trials with --probe launch')
@@ -277,6 +282,8 @@ def create(args):
     trace = ui_check and gles and not (performance or resident_mode)
     if trials:
         flags.append('-DHOT_TIME=1')
+    if live:
+        flags.append('-DLIVE_SESSION=1')
     if trace:
         flags.append('-DUI_TRACE=1')
     if probe:
@@ -398,6 +405,9 @@ def create(args):
         import hot_modules
         kind = 'display' if display_modules is not None else 'kernel'
         trial_plan, init_flags = hot_modules.stage(tree, lock, kind, modules)
+    if live:
+        live_plan = live_session.stage(tree, out, live)
+        init_flags = [f'-DLIVE_MODE="{live}"']
     layout(tree, rid, args.chinese, bool(args.hardware), retail_mode)
     if install:
         tree.file('etc/install', commission.encode(install), 0o600)
@@ -535,6 +545,8 @@ def create(args):
         report['parallel_xz'] = True
     if trials:
         report['hot_time'] = plan
+    if live:
+        report['live_session'] = live_plan
     if trial_plan:
         report['module_trials'] = trial_plan
     if trace:
@@ -586,6 +598,9 @@ def main():
     replay = parser.add_mutually_exclusive_group()
     parser.add_argument('--hot-time', type=Path, action='append', metavar='TRIAL',
                         help='pin a RAM clock trial for the launch probe (up to three)')
+    import live_session
+    parser.add_argument('--live-session', choices=live_session.MODES,
+                        help='one bounded USB session after the paired launch checks')
     parser.add_argument('--hot-kernel', type=Path, nargs=2, metavar='MODULE',
                         help='try both pinned kernel counters during --probe launch')
     parser.add_argument('--hot-display', type=Path, nargs=2, metavar='MODULE',

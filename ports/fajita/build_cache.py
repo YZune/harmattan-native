@@ -19,7 +19,7 @@ from image import file_sha, require, sha, padded
 BLOCK = 24 * 1024**2
 # Split around the only records containing the phone/run identity. Never
 # persist those blocks or allow a size change there to shift every other hit.
-PRIVATE = ('init', 'var/lib/dbus/machine-id', 'etc/hot-time')
+PRIVATE = ('init', 'var/lib/dbus/machine-id', 'etc/hot-time', 'etc/live-auth')
 
 
 def checksum(data):

@@ -271,6 +271,9 @@ static void session_environment(void) {
 #if defined(HOT_KERNEL) || defined(HOT_DISPLAY)
 #include "hot_modules.h"
 #endif
+#ifdef LIVE_SESSION
+#include "live_session.h"
+#endif
 static void start_view(void) {
     mkdir("/dev/shm", 01777);
     chmod("/dev/shm", 01777);
@@ -632,6 +635,13 @@ static void check_view(void) {
 #if defined(HOT_KERNEL) || defined(HOT_DISPLAY)
     if (bridge > 0 && !module_trials()) {
         say("Early return: RAM module trial failed\n");
+        exited = 1;
+        return;
+    }
+#endif
+#ifdef LIVE_SESSION
+    if (bridge > 0 && !live_poll()) {
+        say("Early return: rejected live diagnostic\n");
         exited = 1;
         return;
     }

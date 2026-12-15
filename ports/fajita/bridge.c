@@ -726,7 +726,11 @@ int main(int argc, char **argv) {
         if (ready)
             ui_check(now);
 #ifdef PROBE_NAME
-        if (probe_drain && now >= probe_drain) {
+        if (probe_drain && now >= probe_drain
+#ifdef LIVE_SESSION
+            && !access("/run/live-done", F_OK)
+#endif
+        ) {
             printf("WM probe=" PROBE_NAME " ms=%ld\n", now - ready);
             break;
         }

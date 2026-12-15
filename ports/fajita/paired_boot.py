@@ -118,7 +118,8 @@ class PairedPhone:
 
     def boot_once(self, build, meta, accepted=None, *, panel_out=None, progress=None,
                   preflight=None, host_mode=None, wlfw=None, driver=None, expired_scan=None, scan=None,
-                  station_stop=None, connection=None):
+                  station_stop=None, connection=None, live=False):
+        require(live == ('live_session' in meta), 'use --live-once only for the paired live diagnostic')
         require(not self.sent, 'a boot was already attempted')
         require('maintenance' not in meta, 'maintenance images require commission.py and independent evidence')
         check_target(self.profile, meta, panel=panel_out is not None)
@@ -165,6 +166,10 @@ class PairedPhone:
         require(('maintenance' in meta) == (service is not None), 'wrong maintenance transport')
         wire = hardware.transfer_bytes(build, extra) if extra and not (copying or service) else None
         options = {}
+        if 'live_session' in meta:
+            import live_session
+            require(host_mode == 'ui-check' and wire is not None, 'unpaired live session')
+            options['live_key'] = live_session.session_key(build, meta)
         if 'hot_time' in meta:
             import hot_time
             require(host_mode == 'ui-check' and wire is not None, 'unpaired RAM clock trials')
@@ -584,6 +589,7 @@ def main():
     host = parser.add_mutually_exclusive_group()
     host.add_argument('--rescue-copy-once', action='store_const', const='rescue-copy', dest='host_mode',
                       help='make one private read-only boot_a and system_b backup on the paired host')
+    parser.add_argument('--live-once', action='store_true', help='accept this single live launch session')
     host.add_argument('--ui-check-once', action='store_const', const='ui-check', dest='host_mode',
                       help='one isolated offline UI replay with synthetic input and screenshots')
     host.add_argument('--host-power-once', action='store_const', const='host-power', dest='host_mode',
@@ -600,6 +606,8 @@ def main():
     os.umask(0o077)
     profile = json.loads(args.profile.read_bytes())
     meta = check_build(args.build)
+    if args.live_once and not (args.boot and args.host_mode == 'ui-check'):
+        parser.error('--live-once requires --boot --ui-check-once')
     if args.host_mode and not args.boot:
         parser.error('host test authorization requires --boot')
     if not args.boot:
@@ -630,7 +638,7 @@ def main():
         else:
             before, after, elapsed = phone.boot_once(args.build, meta,
                 lambda: print('Boot acknowledged, waiting for fastboot to return.', flush=True),
-                panel_out=args.panel_status, preflight=args.preflight, host_mode=args.host_mode,
+                panel_out=args.panel_status, preflight=args.preflight, host_mode=args.host_mode, live=args.live_once,
                 wlfw=args.wlfw_evidence, driver=args.driver_evidence, expired_scan=args.expired_scan,
                 scan=args.scan_evidence, station_stop=args.station_stop_evidence, connection=args.connection_evidence)
             print('Verified A/B return', elapsed, 'seconds, mV',

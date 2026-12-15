@@ -337,7 +337,14 @@ def hardware_ending(report, *, info=None):
 
 
 def listen(manifest, out, timeout=160, *, expected_utc=None, progress=None, wire=None, host_mode=None,
-           trials=None):
+           trials=None, live_key=None):
+    require((live_key is not None) == ('live_session' in manifest), 'missing or unexpected live key')
+    live = None
+    if live_key is not None:
+        import live_session
+        require(host_mode == 'ui-check' and trials is None and wire is not None and manifest.get('probe') == 'launch',
+                'unpaired live transport')
+        live = live_session.Exchange(manifest['live_session'], live_key, out)
     device = manifest['usb_id']
     require(re.fullmatch('HT6[0-9A-F]{10}', device) and device != manifest['run_id'], 'USB ID')
     sender = Sender(manifest, wire, expected_utc, host_mode=host_mode)
@@ -386,7 +393,10 @@ def listen(manifest, out, timeout=160, *, expected_utc=None, progress=None, wire
                     continue
             try:
                 transfer = hot if trials is not None and sender.sent == len(wire) else sender
-                read, write, _ = select.select([fd], [fd] if transfer.pending(reader.report) else [], [], 1)
+                if live and sender.sent == len(wire):
+                    transfer = live
+                read, write, _ = select.select([fd], [fd] if transfer.pending(reader.report) else [], [],
+                                               .025 if live and live.nonce and not live.closed else 1)
                 if write:
                     transfer.write(fd)
                 if not read:
@@ -420,6 +430,8 @@ def listen(manifest, out, timeout=160, *, expected_utc=None, progress=None, wire
     if wire is not None:
         require(sender.sent == len(wire) and b'\nPACK result=0\n' in reader.report,
                 'no verified RAM extension receipt')
+        if live:
+            require(live.closed, 'missing live close receipt')
         if trials is not None:
             require(hot.sent == len(trials) and b'\nHOT loaded=' in reader.report, 'missing RAM clock receipt')
         if manifest.get('mode') == 'ui-check' and (reader.begin in reader.buf or

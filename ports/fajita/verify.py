@@ -197,6 +197,8 @@ def _checked_image(folder, *, check_shader, clock_libs=False):
     lock = json.loads(Path(__file__).with_name('inputs.json').read_text())
     import hot_modules
     hot_modules.verify(tree, meta, lock)
+    import live_session
+    live_session.verify_image(tree, meta, folder)
     require(meta['retail_sha256'] == lock['retail_rootfs'], 'wrong PR1.3 source')
     state = meta.get('panel_state', False)
     require(type(state) is bool and (not state or panel), 'unexpected panel state module')
@@ -340,7 +342,7 @@ def _checked_image(folder, *, check_shader, clock_libs=False):
                 'source mismatch '+name)
     if clock_libs:
         require(meta.get('probe') and meta.get('trace_version') == 1 and
-                'hot_time' not in meta and 'module_trials' not in meta,
+                'hot_time' not in meta and 'module_trials' not in meta and 'live_session' not in meta,
                 'use an ordinary traced probe as the link base')
         return meta, {name: tree.resolve('lib/'+name) for name in hot_time.LIBS}
     references = ()
@@ -927,9 +929,9 @@ def check_expired_timeline(session, text):
     return len(times)
 
 
-def check_panel(meta, session, *, samples=None, threads=None, motion=None):
+def check_panel(meta, session, *, samples=None, threads=None, motion=None, live_key=None):
     """Validate the driver's sequence. Visibility still needs a person looking at the panel."""
-    return _panel(meta, session, expired_scan=False, samples=samples, threads=threads, motion=motion)
+    return _panel(meta, session, expired_scan=False, samples=samples, threads=threads, motion=motion, live_key=live_key)
 
 
 def check_expired_scan(meta, session):
@@ -941,7 +943,7 @@ def check_expired_scan(meta, session):
             'invalid expired scan report')
 
 
-def _panel(meta, session, *, expired_scan, samples=None, threads=None, motion=None):
+def _panel(meta, session, *, expired_scan, samples=None, threads=None, motion=None, live_key=None):
     ams = meta.get('ams641rw', False)
     require(meta['mode'] in ('panel', 'ui-check') and type(ams) is bool and
             meta.get('display_cycle') is (not ams) and (not ams or meta.get('panel_state') is True)
@@ -1066,7 +1068,7 @@ def _panel(meta, session, *, expired_scan, samples=None, threads=None, motion=No
         result['hot_time'] = hot_time.check(meta, text)
     else:
         require('\nHOT ' not in text, 'unexpected RAM clock trial')
-    events = [] if 'module_trials' in meta else None
+    events = [] if 'module_trials' in meta or 'live_session' in meta else None
     if 'trace_version' in meta:
         import replay_trace
         result['ui_trace'] = replay_trace.check(session, text, retain=events)
@@ -1077,6 +1079,11 @@ def _panel(meta, session, *, expired_scan, samples=None, threads=None, motion=No
         result['module_trials'] = hot_modules.check(meta['module_trials'], text, events)
     else:
         require(not re.search(r'^KMOD ', text, re.M), 'unexpected RAM module trial')
+    if 'live_session' in meta:
+        import live_session
+        result['live_session'] = live_session.check(meta['live_session'], live_key, session, text, events)
+    else:
+        require(not re.search(r'^LIVE ', text, re.M) and not (session/'window.json').exists(), 'unexpected live data')
     cards = retail_ui.card_counts(meta, text)
     if cards is not None:
         result['retail_ui']['cards'] = cards
@@ -1370,6 +1377,8 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument('build', type=Path)
     ap.add_argument('--capture', type=Path)
+    import live_session
+    ap.add_argument('--live-session', choices=live_session.MODES)
     ap.add_argument('--hot-time', action='store_true', help='verify the pinned RAM clock trials')
     ap.add_argument('--hot-kernel', action='store_true', help='verify the pinned RAM kernel trials')
     ap.add_argument('--hot-display', action='store_true', help='verify both AMS641RW transfers and restoration')
@@ -1418,6 +1427,8 @@ def main():
         ap.error('--require-connection needs a Wi-Fi or USB network capture')
     if args.require_hardware and not (args.capture and meta.get('hardware')):
         ap.error('--require-hardware needs a captured hardware build')
+    if args.live_session != (meta.get('live_session', {}).get('mode') if args.capture else None):
+        ap.error('live captures require the matching --live-session')
     if args.hot_time != bool(args.capture and 'hot_time' in meta):
         ap.error('clock trial captures also require --hot-time')
     kind = meta.get('module_trials', {}).get('kind') if args.capture else None
@@ -1437,7 +1448,8 @@ def main():
         if meta.get('motion_check'):
             import motion_replay
             motion = motion_replay.Capture(*references)
-        result = check_panel(meta, args.capture, samples=rows, threads=threads, motion=motion)
+        key = live_session.session_key(args.build, meta) if args.live_session else None
+        result = check_panel(meta, args.capture, samples=rows, threads=threads, motion=motion, live_key=key)
         if meta.get('hardware') or 'crash_review_utc' in meta:
             result['paired_return'] = check_paired_return(meta, args.build, args.capture)
         print(json.dumps(result, indent=2))

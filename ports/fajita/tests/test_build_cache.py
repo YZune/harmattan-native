@@ -45,12 +45,12 @@ class TestCache(unittest.TestCase):
     @unittest.skipUnless(shutil.which('xz'), 'xz required for optional parallel compression')
     def test_offsets_and_private_blocks(self):
         tree = image.Tree()
-        for path in ['bin/xbridge', 'init', 'lib/shared', 'var/lib/dbus/machine-id', 'var/other']:
+        for path in ['bin/xbridge', 'etc/live-auth', 'init', 'lib/shared', 'var/lib/dbus/machine-id', 'var/other']:
             tree.file(path, path.encode()*40)
         spans = []
         raw = tree.pack(exclude=spans)
         self.assertEqual(raw, tree.pack())
-        self.assertEqual(len(spans), 2)
+        self.assertEqual(len(spans), 3)
         for start, end in spans:
             self.assertIn(raw[start+110:].split(b'\0', 1)[0].decode(), build_cache.PRIVATE)
         with patch.object(build_cache, 'BLOCK', 768):

@@ -259,11 +259,22 @@ python3.12 -B ports/fajita/rebuild_module.py --kit "$MODULES" --target cpu --out
 
 Choose `cpu`, `memory`, `helper` or `packet`. Omit source options to reproduce the locked reference. To check an edit, add `--source "$EDIT" --sha256 "$REVIEWED_SHA256"` after reviewing the exact C file. The tool compares global symbols and module metadata to the pinned reference and records the source and module hashes in `revision.json`. A matching interface cannot establish code safety. The regular paired images still require the original module hashes.
 
+### Keeping the paired USB session open
+
+Use `--probe launch --live-session link` for a transport-only check with the usual 150 second watchdog. Keep the entire build, including `live.key`, and the capture private. Each new build uses a fresh 32-byte key shared with its RAM image. After independent verification and pairing, run the usual `--check-phone`. Only for this diagnostic, add `--live-once` to `--boot --ui-check-once`. The same serial receiver stays connected. It checks the hardware receipt and waits for the seventh screenshot and a fresh device nonce.
+
+The host generates three 8 KiB packets and a close record in sequence. Each frame carries an HMAC-SHA256 over the nonce, sequence number, type, length, source digest and payload. A partial transfer has three seconds. The entire window lasts at most 90 seconds within the existing watchdog. Keep every receipt. Stop on failure, including a lost connection. Never reuse an image, key or capture directory. The link test loads no code.
+
+```sh
+python3.12 -B ports/fajita/verify.py "$BUILD" --rootfs "$ROOTFS" --check-shader \
+    --capture "$CAPTURE" --require-hardware --probe launch --live-session link
+```
+
 ### Incremental builds
 
 On the paired offline desktop add `--parallel-xz --build-cache "$CACHE"` to the normal build. Choose a separate, user-owned private directory outside Git. Give each build and capture a new output directory. Only use a trusted local cache. It contains compressed private inputs and compiled code. Omit both options for an uncached default build.
 
-The build prints hit and miss counts. [The cache](build_cache.py) keys compiler outputs by tool binaries, arguments, preprocessed sources and linked files. It always rebuilds PID 1, the hardware service and extension loader. It reuses hardware compression only for identical raw bytes. The single XZ stream uses blocks up to 24 MiB, with separate uncached blocks for PID 1, the machine ID and any clock trial plan. The block boundaries can change image size and digest.
+The build prints hit and miss counts. [The cache](build_cache.py) keys compiler outputs by tool binaries, arguments, preprocessed sources and linked files. It always rebuilds PID 1, the hardware service and extension loader. It reuses hardware compression only for identical raw bytes. The single XZ stream uses blocks up to 24 MiB, with separate uncached blocks for PID 1, the machine ID and any clock trial plan or live session key. The block boundaries can change image size and digest.
 
 The original filesystem, package and ELF checks still run. The image must unpack to the exact new tree and the hardware payload must expand to its current bytes. A corrupt cache entry stops the build. Preserve it for inspection and choose a new cache directory. Check every new image and its original filesystem and shader, pin it independently and follow the same paired workflow. Profiles and receipts cannot be reused across builds.
 
