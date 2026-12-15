@@ -1,0 +1,104 @@
+"""Typed, short offline diagnostics. These never produce a full replay result."""
+import re
+
+import apps_replay as apps
+import desktop_replay as desk
+import retail_pixels as pixels
+import retail_ui as ui
+from image import require, sha
+
+# Final readback time, subsequent shots, expected swipe returns, boosted apps.
+CASES = {
+    'phone': (34600, 'phone messages final_home', 4, ('call-history', 'messaging-ui')),
+    'keyboard': (27000, 'notes note text stored', 0, ('notes',)),
+    'launch': (23800, 'zero calc_home raised', 1, ('calc',)),
+    'lock': (25200, 'zero locked_again resumed', 0, ('calc',)),
+    'wallpaper': (38500, 'settings light wallpaper preview editor_home reopened discarded chosen applied',
+                  1, ('duicontrolpanel.launch',)),
+}
+
+
+def completion(meta, text):
+    require(ui.mode(meta) and meta.get('probe') in CASES, 'not an isolated probe')
+    name = meta['probe']
+    rows = re.findall(r'^WM probe=(.*)$', text, re.M)
+    row = len(rows) == 1 and re.fullmatch(name+r' ms=([1-9]\d{3,5})', rows[0])
+    require(row and CASES[name][0]+2000 <= int(row[1]) < ui.CHECK_SECONDS*1000 and
+            re.findall(r'^PROBE (.*)$', text, re.M) == ['case='+name+' isolated=1'] and
+            0 < text.rfind('\nUI_TEST image=') < text.index('\nWM probe=') < text.index('\nEND status=0'),
+            'missing, early or mixed diagnostic completion')
+    return int(row[1])
+
+
+def check_session(session, text, meta):
+    from motion_replay import grid_tag
+
+    name = meta['probe']
+    elapsed = completion(meta, text)
+    _, extra, swipes, dispatch = CASES[name]
+    cancel = name in ('lock', 'wallpaper')
+    shots = ['home', 'lock'] + (['cancel'] if cancel else []) + ['unlocked', 'early'] + extra.split()
+    roles = dict.fromkeys(shots, 'home')
+    clients = ui.SYSTEM_CLIENTS.copy()
+    if name == 'wallpaper':
+        roles.update({k: ui.ROLES[k] for k in extra.split()})
+        applet = dict(Wallpaper=(ui.DCP, 'libwallpaperapplet2.so'), DCP=(ui.DCP, 'libduicontrolpanel.so'),
+                      ControlPanelAdapter=(ui.DCP, 'libfajita-dcp.so'))
+        ui.check_applet(text, 'wallpaper', applet)
+        clients.update(applet)
+    elif name == 'phone':
+        roles.update(phone='call-history', messages='messaging-ui')
+        clients.update({k: desk.CLIENTS[k] for k in ('Phone', 'Messages')})
+    elif name == 'keyboard':
+        roles.update(dict.fromkeys(extra.split(), 'notes'))
+        clients.update(ui.KEYBOARD_CLIENTS, ProbeNotes=apps.CLIENTS['DailyNotes'])
+        pixels.check_shadow_sources(text, (('note', 523), ('text', 523)))
+    else:
+        roles.update(dict.fromkeys((k for k in extra.split() if k != 'calc_home'), 'calc'))
+        clients.update(Calculator=apps.CLIENTS['Calculator'])
+    owners = ui.client_owners(text, clients)
+    launches = ui.launcher.check_runtime(text, meta)['launches']
+    if name == 'wallpaper':
+        # DCP may boost an additional settings page in a separate process.
+        require(launches and set(launches) == {ui.DCP}, 'unexpected Settings dispatch')
+    else:
+        require(launches == ['usr/bin/'+app for app in dispatch], 'unexpected diagnostic dispatch')
+    count = 2 if name == 'lock' else 1
+    locks = ui.check_locks(text)
+    require(locks == dict(opened=count, unlocked=count) and
+            re.findall(r'^LOCK mode=locked delay=(.*)$', text, re.M) == ['30']*count and
+            re.findall(r'^STANDBY visible=(.*)$', text, re.M) == ['1', '0']*count, 'wrong diagnostic lock sequence')
+    ui.device_mode.check_keys(text, ('short',)*(count*2))
+    images = ui.replay_images(text, shots=shots, roles=roles, locked_shots=('lock', 'cancel', 'locked_again'),
+                              swipes=swipes, cancelled=int(cancel))
+    frames, windows, tags = {}, {}, {}
+    home = [k for k in shots if roles[k] == 'home' and k not in ('lock', 'cancel')]
+    for key, window, lock, rgb in ui.verified_frames(session, images):
+        if roles[key] != 'duicontrolpanel.launch':
+            require(windows.setdefault(roles[key], window) == window, 'replaced diagnostic window '+key)
+        if key in ('home', 'lock', 'locked_again'):
+            desk.check_render(key, rgb)
+        elif name == 'wallpaper' or key == 'cancel':
+            ui.check_render(key, rgb)
+        elif key in ('phone', 'messages'):
+            desk.check_render(key, rgb)
+        elif key not in home:
+            apps.check_render('zero' if key in ('raised', 'resumed') else key, rgb)
+        if key in ('note', 'text'):
+            require(rgb[523*1440:536*1440] == pixels.keyboard_shadow((255, 255, 255)) and
+                    sha(rgb[536*1440:537*1440]) == pixels.NOTES_EDGE, 'wrong Notes shadow or edge')
+        if key in ('reopened', 'discarded', 'chosen', 'applied'):
+            tags[key] = grid_tag(rgb)
+        frames[key] = dict(window=window, lock=lock, body=ui.body_digest(key, rgb, text, home),
+                           tiles=sha(rgb[112*1440:268*1440]), background=sha(rgb[240*1440:780*1440]))
+    require(all(frames[k]['body'] == frames['home']['body'] for k in home) and
+            len(set(windows.values())) == len(windows), 'wrong Home return or shared window')
+    if cancel:
+        require(frames['cancel']['lock'] == frames['lock']['lock'] and
+                frames['cancel']['background'] == frames['lock']['background'], 'lock cancellation failed')
+    result = dict(diagnostic=name, elapsed_ms=elapsed, frames=len(frames), clients=owners, **locks)
+    if name == 'phone':
+        desk.check_phone(text, windows['call-history'], windows['home'])
+    if name == 'wallpaper':
+        result['sheets'] = ui.check_wallpaper(text, frames, tags)
+    return result

@@ -113,7 +113,10 @@ static void panel_snapshot(const char *phase) {
 static void monitor_panel(long start) {
     static long next, offset;
     static int stage;
-#ifdef WITH_HARDWARE
+#ifdef PROBE_NAME
+    /* Same five DPU observations, with the final one during USB drain. */
+    const int times[] = {14000, 19000, 24000, exited ? 0 : UI_SECONDS * 1000};
+#elif defined(WITH_HARDWARE)
     static const int times[] = {14000, 27000, 64000, UI_SECONDS * 1000 - 15000};
 #else
     static const int times[] = {14000, 27000, 64000, 105000};

@@ -210,6 +210,7 @@ static void boosted_module(int pid, const char *app, const char *role, const cha
     process_report(pid, role, library);
 }
 
+#ifndef PROBE_WALLPAPER
 static int boosted(const char *app, const char *role, const char *library) {
     int pid;
     app_processes("", &app, &pid, 1);
@@ -217,7 +218,8 @@ static int boosted(const char *app, const char *role, const char *library) {
         boosted_module(pid, app, role, library);
     return pid;
 }
-#ifdef DESKTOP_CHECK
+#endif
+#if defined(DESKTOP_CHECK) || defined(PROBE_PHONE)
 #include "phone_threads.h"
 static void report_phone(int pid) {
     cpu_set_t cpus;
@@ -642,9 +644,13 @@ static void check_view(void) {
         boosted("/usr/bin/contacts", "FirstBook", "libqtcontacts_tracker.so");
     }
 #endif
-#if !defined(POWER_CHECK) && !defined(MOTION_CHECK) && !defined(DESKTOP_CHECK) && !defined(APPS_CHECK)
+#ifdef SETTINGS_CHECK
     const char *dcp = "/usr/bin/duicontrolpanel.launch";
-    const char *requests[] = {"/run/ui-battery", "/run/ui-about", "/run/ui-clock", "/run/ui-twelve"};
+    const char *requests[] = {"/run/ui-battery", "/run/ui-about", "/run/ui-clock", "/run/ui-twelve",
+#ifdef PROBE_WALLPAPER
+                              "/run/ui-wallpaper",
+#endif
+    };
     for (size_t i = 0; i < sizeof requests / sizeof requests[0]; ++i) {
         char applet[32];
         int owner;
@@ -652,6 +658,13 @@ static void check_view(void) {
             continue;
         if (!number(applet, &owner) || owner < 2 || app_role("", owner, &dcp, 1) != 0)
             say("UI_TEST failed=applet-owner\n");
+#ifdef PROBE_WALLPAPER
+        else if (i == 4) {
+            boosted_module(owner, dcp, "Wallpaper", "libwallpaperapplet2.so");
+            boosted_module(owner, dcp, "DCP", "libduicontrolpanel.so");
+            boosted_module(owner, dcp, "ControlPanelAdapter", "libfajita-dcp.so");
+        }
+#endif
         else if (i == 0) {
             boosted_module(owner, dcp, "Battery", "libbatteryapplet.so");
             boosted_module(owner, dcp, "BatteryAPI", "libqmsystem2.so.1");
@@ -692,7 +705,7 @@ static void check_view(void) {
         checked = 1;
         process_report(cpid, "HomePaint", "libfajita-paint.so");
         sysuid_check();
-#if defined(APPS_CHECK) || defined(DESKTOP_CHECK)
+#if defined(APPS_CHECK) || defined(DESKTOP_CHECK) || defined(PROBE_KEYBOARD)
         char ime_id[40];
         int ime_task;
         if (!get("/tmp/ime.pid", ime_id, sizeof ime_id) && number(ime_id, &ime_task) && ime_task > 1) {
@@ -700,7 +713,17 @@ static void check_view(void) {
             process_report(ime_task, "KeyboardRaster", "libfajita-raster.so");
         }
 #endif
-#ifdef POWER_CHECK
+#ifdef PROBE_NAME
+        say("PROBE case=" PROBE_NAME " isolated=1\n");
+#endif
+#ifdef PROBE_PHONE
+        report_phone(boosted("/usr/bin/call-history", "Phone", "libdialerui0.so"));
+        boosted("/usr/bin/messaging-ui", "Messages", "libmessagingwidgets0.so");
+#elif defined(PROBE_KEYBOARD)
+        boosted("/usr/bin/notes", "ProbeNotes", "libminputcontext");
+#elif defined(PROBE_LAUNCH) || defined(PROBE_LOCK)
+        boosted("/usr/bin/calc", "Calculator", "libmeegotouchcore");
+#elif defined(POWER_CHECK)
         process_report(power_client, "PowerMenu", "libQtGui.so");
 #elif defined(MOTION_CHECK)
         process_report(cpid, "MotionSwitcher", "libmeegotouchhome.so.1");
@@ -726,7 +749,7 @@ static void check_view(void) {
         boosted("/usr/bin/organiser", "Calendar", "liborganiser");
         boosted("/usr/bin/grob", "Browser", "libQtWebKit2experimental.so");
         boosted("/usr/bin/camera-ui", "Camera", "libqcamera.so");
-#else
+#elif !defined(PROBE_WALLPAPER)
         boosted("/usr/bin/duicontrolpanel.launch", "DCP", "libduicontrolpanel.so");
         boosted("/usr/bin/duicontrolpanel.launch", "Brightness", "libdisplayapplet.so");
         boosted("/usr/bin/duicontrolpanel.launch", "ControlPanelAdapter", "libfajita-dcp.so");

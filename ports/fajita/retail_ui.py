@@ -12,6 +12,7 @@ import retail_pixels as pixels
 from image import require, sha
 
 CHECK_SECONDS = 150
+PROBES = ('wallpaper', 'phone', 'keyboard', 'launch', 'lock')
 DCP = 'usr/bin/duicontrolpanel.launch'
 LOCK = 'usr/lib/meegotouch/applicationextensions/libsysuid-screenlock-nokia.so'
 MAIN = 'usr/share/applications/duicontrolpanel.desktop'
@@ -139,6 +140,9 @@ def mode(meta):
             and ('power_check' not in meta or installed) and
             (not installed or not test or meta.get('power_check') is True), 'wrong resident mode')
     replays = {'desktop_check', 'apps_check', 'power_check', 'motion_check'} & meta.keys()
+    require('probe' not in meta or (meta['probe'] in PROBES and test and extended and
+            not installed and not replays and 'performance' not in meta),
+            'unexpected short diagnostic')
     require(not replays or (len(replays) == 1 and extended and test and meta[next(iter(replays))] is True),
             'unexpected desktop or application replay')
     require('workload' not in meta or (meta['workload'] is True and
@@ -268,7 +272,11 @@ def verify(tree, meta):
     pixels.verify_keyboard(tree)
     service = tree.resolve('bin/screen-service')
     replay = meta['mode'] == 'ui-check'
-    settings_probe = replay and meta['hardware'].get('mcompositor', False) and not any(
+    probe = meta.get('probe')
+    for data, key in ((init, b'PROBE case='), (bridge, b'WM probe=')):
+        require((key in data) == bool(probe) and (not probe or key + probe.encode() + b' ' in data),
+                'wrong diagnostic entry point')
+    settings_probe = probe in (None, 'wallpaper') and replay and meta['hardware'].get('mcompositor', False) and not any(
         meta.get(mode) for mode in ('power_check', 'motion_check', 'desktop_check', 'apps_check'))
     require(all((path in program) == settings_probe for program in (bridge, init)
                 for path in (b'/run/ui-battery', b'/run/ui-about', b'/run/ui-clock', b'/run/ui-twelve')),
@@ -935,6 +943,18 @@ def check_sheets(text, tags):
     return results
 
 
+def check_wallpaper(text, frames, tags):
+    gallery = frames['wallpaper']
+    sheets = check_sheets(text, tags)
+    require(gallery['window'] == frames['discarded']['window'] == frames['applied']['window']
+            and all(frames[k]['window'] != gallery['window'] for k in ('preview', 'chosen'))
+            and frames['preview']['window'] == frames['reopened']['window']
+            and frames['preview']['body'] == frames['reopened']['body'] == frames['chosen']['body']
+            and gallery['tiles'] == frames['discarded']['tiles'] != frames['applied']['tiles'],
+            'wallpaper editor preview, cancellation or save failed')
+    return sheets
+
+
 def check_session(session, text):
     from motion_replay import grid_tag
 
@@ -968,14 +988,7 @@ def check_session(session, text):
             and frames['root']['body'] == frames['light']['body'] == frames['resumed']['body']
             and frames['root']['window'] == frames['over_dcp']['window'] == frames['resumed']['window']
             and 'LIGHT target=256 status=0\n' in text, 'brightness or DCP resume failed')
-    gallery = frames['wallpaper']
-    sheets = check_sheets(text, sheet_tags)
-    require(gallery['window'] == frames['discarded']['window'] == frames['applied']['window']
-            and all(frames[k]['window'] != gallery['window'] for k in ('preview', 'chosen'))
-            and frames['preview']['window'] == frames['reopened']['window']
-            and frames['preview']['body'] == frames['reopened']['body'] == frames['chosen']['body']
-            and gallery['tiles'] == frames['discarded']['tiles'] != frames['applied']['tiles'],
-            'wallpaper editor preview, cancellation or save failed')
+    sheets = check_wallpaper(text, frames, sheet_tags)
     require(all(frames[k]['window'] == frames['phone']['window'] and
                 frames[k]['lock'] == frames['standby']['lock'] for k in ('standby', 'single', 'woken')),
             'standby changed the lock or underlying application')

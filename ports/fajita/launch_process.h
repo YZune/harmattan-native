@@ -39,7 +39,7 @@ static int app_role(const char *root, int pid, const char *const *apps, int coun
     return role;
 }
 
-static void app_processes(const char *root, const char *const *apps, int *pids, int count) {
+static inline void app_processes(const char *root, const char *const *apps, int *pids, int count) {
     char path[160];
     memset(pids, 0, count * sizeof *pids);
     snprintf(path, sizeof path, "%s/proc", root);

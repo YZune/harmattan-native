@@ -165,3 +165,16 @@ On 14 December 2026, an earlier replay reached the Device page but missed the ex
 On 13 December 2026, a paired 6T completed the 150-second Chinese replay. The 40 readbacks covered three lock and unlock cycles, cancellation of a short swipe, brightness, volume, the 15-second timeout, 12-hour time, wallpaper preview and saving, and the standby clock. The editor resumed after a trip through Home. A double tap returned to the full lock, and a right-edge swipe resumed Settings. The phone replay exercised the left, right and bottom edges. A separate host X11 test covered all four edges.
 
 The interactive build completed an unattended 1800-second session with no screenshots or contacts. The lock and standby transitions were acknowledged and the brightness dropped to 128. Both runs used the Adreno 630 for scaling without CPU fallback. Neither reported display underruns or timeouts. The A/B state was unchanged on return to fastboot. No one observed the physical display or operated the touchscreen or Power key during these checks.
+
+## Short diagnostics
+
+For a local failure, build with `--probe wallpaper`, `phone`, `keyboard`, `launch` or `lock` in place of `--ui-check`. Keep `--session-seconds 150` as the watchdog. These builds share the offline PR1.3 desktop and synthetic touch path. Use a fresh, independently pinned UI profile, run the same preflight and consume one `--ui-check-once` receipt. No resident, radio or profiling options are allowed. A real touch stops the replay.
+
+The last scheduled readback starts a two-second drain before normal shutdown. The five display observations fit inside the shorter session. A capture needs its matching name, for example
+
+```sh
+python3.12 -B "$P/verify.py" "$BUILD" --rootfs "$ROOTFS" --check-shader \
+    --capture "$CAPTURE" --require-hardware --probe wallpaper
+```
+
+The wallpaper case checks both dismissals, including intermediate pages. Phone checks the original process across minimize, close and reopen. Keyboard checks English input and the original Maliit shadow. Launch checks cold and warm Calculator windows. Lock checks a cancelled swipe, unlock and resume. A diagnostic has no standing as a full replay. Keep the standard runs for motion timing, longer observation windows and acceptance. Retain failures separately. Stop on unexpected device state.

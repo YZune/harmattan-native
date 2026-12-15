@@ -721,9 +721,13 @@ def check_paired_return(meta, build, session, *, expected_ab=None):
     text = (session/'report.txt').read_text(errors='replace')
     ab = check_paired_request(meta, build, request, text, expected_ab=expected_ab)
     duration = 120 if 'crash_review_utc' in meta else meta['hardware']['seconds']
+    minimum = duration
+    if 'probe' in meta:
+        import probes
+        minimum = probes.completion(meta, text) // 1000
     require(returned['image'] == meta['sha256'] and request['before'] == returned['before'] and
             type(returned['elapsed']) is int and
-            duration <= returned['elapsed'] <= duration + 75,
+            minimum <= returned['elapsed'] <= duration + 75,
             'unexpected boot duration or initial state')
     validate_phone({'ab': ab}, returned['after'])
     return dict(elapsed=returned['elapsed'], slots_unchanged=True,
@@ -1021,7 +1025,10 @@ def _panel(meta, session, *, expired_scan, samples=None, threads=None, motion=No
             retail_ui.check_desktop_services(text, fixtures=bool(meta.get('desktop_check') or meta.get('apps_check')))
             retail_ui.check_mode_services(text)
         if meta['mode'] == 'ui-check':
-            if meta.get('power_check'):
+            if 'probe' in meta:
+                import probes
+                result['retail_ui'] = probes.check_session(session, text, meta)
+            elif meta.get('power_check'):
                 import power_replay
                 result['retail_ui'] = power_replay.check_session(session, text)
             elif meta.get('motion_check'):
@@ -1338,6 +1345,8 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument('build', type=Path)
     ap.add_argument('--capture', type=Path)
+    ap.add_argument('--probe', choices=retail_ui.PROBES,
+                    help='expect this short diagnostic capture, never a standard replay')
     ap.add_argument('--motion-out', type=Path, metavar='NEW_DIR',
                     help='write a private offline comparison of verified motion frames and swap positions')
     ap.add_argument('--performance-out', type=Path, metavar='NEW_DIR',
@@ -1381,6 +1390,8 @@ def main():
         ap.error('--require-connection needs a Wi-Fi or USB network capture')
     if args.require_hardware and not (args.capture and meta.get('hardware')):
         ap.error('--require-hardware needs a captured hardware build')
+    if args.probe != (meta.get('probe') if args.capture else None) or (args.probe and not args.require_hardware):
+        ap.error('diagnostic captures require the matching --probe and --require-hardware')
     if args.capture and meta['mode'] == 'standalone':
         ap.error('standalone images have no USB capture')
     if args.motion_out and not (meta.get('motion_check') and args.capture and args.require_hardware):
@@ -1412,6 +1423,8 @@ def main():
                 print('Offline hardware counters verified. Physical gestures, key presses and sound need separate checks.')
             else:
                 print('Hardware counters verified. Check audibility and Internet access separately.')
+        if args.probe:
+            print('Diagnostic only:', args.probe, '(excluded from standard replay acceptance)')
         print('Checked driver startup and local rendering. Check physical visibility separately.')
     elif args.capture:
         report, frames = inspect_capture(meta, args.capture)

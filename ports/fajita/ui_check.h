@@ -62,7 +62,7 @@ static void ui_tap(int x, int y) {
     ui_point(0, 0, 0);
 }
 
-#if !defined(POWER_CHECK) && !defined(MOTION_CHECK)
+#if defined(SETTINGS_CHECK) || defined(APPS_CHECK) || defined(DESKTOP_CHECK) || defined(PROBE_KEYBOARD)
 static unsigned long owner_pid(Window window) {
     Atom key = XInternAtom(d, "_NET_WM_PID", True), type;
     unsigned char *data = NULL;
@@ -78,7 +78,7 @@ static unsigned long owner_pid(Window window) {
 }
 #endif
 
-#if defined(APPS_CHECK) || defined(DESKTOP_CHECK)
+#if defined(APPS_CHECK) || defined(DESKTOP_CHECK) || defined(PROBE_KEYBOARD)
 /* Read the ARGB pixels of Maliit's own redirected window separately
  * from the RGB page. In X coordinates each portrait row is a column. */
 static void observe_key_shadow(const char *label) {
@@ -144,7 +144,7 @@ static void ui_save(const char *label) {
     if (!strcmp(label, "home") || !strcmp(label, last))
         printf("WM clock=%s image=%d utc=%ld\n", label, index, (long)time(NULL));
 #endif
-#if defined(APPS_CHECK) || defined(DESKTOP_CHECK)
+#if defined(APPS_CHECK) || defined(DESKTOP_CHECK) || defined(PROBE_KEYBOARD)
     observe_key_shadow(label);
 #endif
     if (!capture(index)) {
@@ -224,6 +224,8 @@ static const struct test_step steps[] = {
 #include "desktop_check.h"
 #elif defined(APPS_CHECK)
 #include "apps_check.h"
+#elif defined(PROBE_NAME)
+#include "probe_steps.h"
 #else
     SWIPE(5250, 2, 390, 70, 0), SNAP(6250, cancel),
     {6650, GLIDE, "lock", 2, 390, 395, 0}, SNAP(8100, unlocked),
@@ -293,7 +295,7 @@ static const struct test_step steps[] = {
  * only, leaving gesture spans, app startup and the 15 s standby intact. */
 static int replay_time(unsigned step) {
     int at = steps[step].when;
-#if !defined(POWER_CHECK) && !defined(DESKTOP_CHECK) && !defined(MOTION_CHECK)
+#if !defined(POWER_CHECK) && !defined(DESKTOP_CHECK) && !defined(MOTION_CHECK) && !defined(PROBE_NAME)
     int shorten = 0;
     for (unsigned i = 0; i < step; ++i) {
         if (steps[i].action != IMAGE)
@@ -367,6 +369,9 @@ static void inspect_applet(const char *label, const char *path) {
 }
 #endif
 
+#ifdef PROBE_NAME
+static long probe_drain;
+#endif
 static void ui_check(long now) {
 #ifdef DESKTOP_CHECK
     inspect_keyboard(now - ready);
@@ -579,6 +584,10 @@ static void ui_check(long now) {
     }
     case IMAGE:
 #ifdef SETTINGS_CHECK
+#ifdef PROBE_WALLPAPER
+        if (!strcmp(op->label, "wallpaper"))
+            inspect_applet(op->label, "/run/ui-wallpaper");
+#endif
         if (!strcmp(op->label, "battery"))
             inspect_applet(op->label, "/run/ui-battery");
         if (!strcmp(op->label, "clock"))
@@ -615,6 +624,12 @@ static void ui_check(long now) {
         /* Audio is already running. Start after completing the PNG. */
         if (!strcmp(op->label, "playing"))
             workload_begin("advanced", 0);
+#endif
+#ifdef PROBE_NAME
+        /* Only the final scheduled readback arms the short return. Do
+         * not mistake the stop-on-failure step sentinel for completion. */
+        if (step == sizeof steps / sizeof steps[0])
+            probe_drain = msec() + 2000;
 #endif
         if (!strcmp(op->label, "preview"))
             editor = win[DCP_APP];

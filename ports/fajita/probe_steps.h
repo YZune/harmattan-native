@@ -1,0 +1,41 @@
+/* A fixed subset of the same touches as the full replays. No commands
+ * from the host. Keep the original dwell, gesture and transition spans. */
+#if defined(PROBE_WALLPAPER) || defined(PROBE_LOCK)
+    SWIPE(5250, 2, 390, 70, 0), SNAP(6250, cancel),
+    {6650, GLIDE, "lock", 2, 390, 395, 0}, SNAP(8100, unlocked),
+#else
+    {5100, GLIDE, "lock", 2, 390, 395, 0}, SNAP(6900, unlocked),
+#endif
+    /* Retain both standard timed drags, including the Home reversal. */
+    {8900, GLIDE, "home", 390, 690, -300, 0}, SNAP(12900, early),
+#ifdef PROBE_WALLPAPER
+    SETTINGS(13850), SNAP(16500, settings), {17200, MAPS, NULL, 0, 0, 0, 0},
+    SWIPE(17700, 321, 167, -145, 0), SNAP(19100, light),
+    PRESS(20200, 223, 430), SNAP(24000, wallpaper),
+    PRESS(24500, 228, 186), SNAP(26200, preview),
+    LEAVE(26800), SNAP(28200, editor_home),
+    SWIPE(28600, 391, 600, -324, 0), OPEN(29700, DCP_APP, 95, 225), SNAP(30600, reopened),
+    PRESS(31100, 90, 35), SNAP(33700, discarded),
+    PRESS(34300, 228, 186), SNAP(35900, chosen),
+    PRESS(36400, 390, 35), SNAP(38500, applied),
+#elif defined(PROBE_PHONE)
+    OPEN(13200, PHONE_APP, 69, 100), SNAP(17100, phone), LEAVE(17800),
+    OPEN(19700, PHONE_APP, 69, 100), {21600, MINIMIZE, NULL, 210, 1, 0, 690},
+    OPEN(23800, PHONE_APP, 69, 100), LEAVE(25700),
+    OPEN(27700, MESSAGING_APP, 411, 100), SNAP(31400, messages),
+    {32000, MAPS, NULL, 0, 0, 0, 0}, LEAVE_UP(32400), SNAP(34600, final_home),
+#elif defined(PROBE_KEYBOARD)
+    OPEN(13200, NOTES, 411, 396), SNAP(17100, notes), PRESS(17800, 240, 816),
+    SNAP(20200, note), PRESS(21000, 456, 580), PRESS(21600, 408, 580),
+    PRESS(22200, 168, 580), PRESS(22800, 216, 580), SNAP(24000, text),
+    {24700, MAPS, NULL, 0, 0, 0, 0}, PRESS(24900, 387, 55), SNAP(27000, stored),
+#elif defined(PROBE_LAUNCH)
+    OPEN(13200, CALC, 297, 396), SNAP(17200, zero), {17800, MAPS, NULL, 0, 0, 0, 0},
+    LEAVE(18600), SNAP(20200, calc_home), OPEN(21900, CALC, 297, 396), SNAP(23800, raised),
+#elif defined(PROBE_LOCK)
+    OPEN(14400, CALC, 297, 396), SNAP(18400, zero), {19000, MAPS, NULL, 0, 0, 0, 0},
+    SHORT_KEY(19700), SHORT_KEY(21800), SNAP(22700, locked_again),
+    SWIPE(23400, 477, 450, -390, 0), SNAP(25200, resumed),
+#else
+#error Missing probe schedule
+#endif

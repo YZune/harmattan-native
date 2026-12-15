@@ -172,6 +172,11 @@ def create(args):
     resident_mode = getattr(args, 'resident', False)
     boot_a = getattr(args, 'standalone_a', None)
     ui_check = getattr(args, 'ui_check', False) or desktop_check or apps_check or power_check or motion_check
+    probe = getattr(args, 'probe', None)
+    if probe is not None:
+        require(probe in retail_ui.PROBES and not (ui_check or performance or resident_mode),
+                'use one isolated offline probe')
+        ui_check = True
     require(not motion_check or (gles and not performance),
             'use the uninstrumented original compositor for motion timing')
     require(gles or wireless or modem_check or args.storage_survey or args.acoustic_check or
@@ -247,7 +252,9 @@ def create(args):
             flags.append('-DWITH_WORKLOAD=1')
     if ui_check:
         flags.append('-DUI_CHECK=1')
-    if getattr(args, 'ui_check', False):
+    if probe:
+        flags.extend([f'-DPROBE_NAME="{probe}"', f'-DPROBE_{probe.upper()}=1'])
+    if getattr(args, 'ui_check', False) or probe == 'wallpaper':
         flags.append('-DSETTINGS_CHECK=1')
     if desktop_check:
         flags.append('-DDESKTOP_CHECK=1')
@@ -484,6 +491,8 @@ def create(args):
         report['rescue_copy'] = sha(key)
     if parallel_xz:
         report['parallel_xz'] = True
+    if probe:
+        report['probe'] = probe
     if desktop_check:
         report['desktop_check'] = True
     if apps_check:
@@ -525,6 +534,8 @@ def main():
     parser.add_argument('--threads', action='store_true',
                         help='include process and thread CPU and scheduling counters (implies --performance)')
     replay = parser.add_mutually_exclusive_group()
+    replay.add_argument('--probe', choices=retail_ui.PROBES,
+                        help='short paired diagnostic only, never a complete UI replay')
     replay.add_argument('--ui-check', action='store_true',
                         help='separate paired synthetic Settings and lock check with private screenshots')
     replay.add_argument('--desktop-check', action='store_true',

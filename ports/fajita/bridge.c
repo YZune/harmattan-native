@@ -714,6 +714,12 @@ int main(int argc, char **argv) {
         }
         if (ready)
             ui_check(now);
+#ifdef PROBE_NAME
+        if (probe_drain && now >= probe_drain) {
+            printf("WM probe=" PROBE_NAME " ms=%ld\n", now - ready);
+            break;
+        }
+#endif
         now = msec();
 #endif
 #ifdef WITH_HARDWARE
