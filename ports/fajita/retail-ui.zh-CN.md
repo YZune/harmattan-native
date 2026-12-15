@@ -249,6 +249,16 @@ python3.12 -B ports/fajita/verify.py "$BUILD" --rootfs "$ROOTFS" --check-shader 
 
 每个模块必须恰好成功传输一次。PID 1 在切换前检查面板回读。验收器将写入与已完成的 KMS 刷新对应，确认卸载后常规路径写入 384，结束时面板回读也是 384。回读不能确认屏幕实际发光。正式验收仍须换回常规面板模块，单独跑完整[动效回放](mcompositor.zh-CN.md#通过条件)。修改已绑定的驱动本体、内核镜像、MSM、DPU、DSI 或设备树仍须重新 RAM 启动。
 
+### 单独重编一个模块
+
+第一次运行 `build_panel.py --trials` 时加上 `--keep-kbuild`，将生成的私有目录 `$MODULES` 保留在原处。整个源码树、Makefile、工具和生成的头文件都必须可信，改动后需重新准备。每个版本使用新输出目录。
+
+```sh
+python3.12 -B ports/fajita/rebuild_module.py --kit "$MODULES" --target cpu --out "$REVISION"
+```
+
+可选目标为 `cpu`、`memory`、`helper`、`packet`。省略源码参数可复现锁定的基准模块。检查改动时，先审查实际的 C 文件，再加 `--source "$EDIT" --sha256 "$REVIEWED_SHA256"`。工具对照锁定的原版核对全局符号和模块元数据，将源码与模块摘要记入 `revision.json`。接口一致不能证明代码安全。常规配对镜像仍要求使用原版模块摘要。
+
 ### 增量构建
 
 配对离线桌面可在常规构建参数后增加 `--parallel-xz --build-cache "$CACHE"`。选择独立、由当前用户独占、位于 Git 之外的私有目录。每次构建和采集仍使用新的输出目录。缓存包含压缩后的私有输入和编译产物，只能使用可信的本地目录。去掉两个选项即可恢复默认的无缓存构建。

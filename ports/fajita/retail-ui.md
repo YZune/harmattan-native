@@ -249,6 +249,16 @@ python3.12 -B ports/fajita/verify.py "$BUILD" --rootfs "$ROOTFS" --check-shader 
 
 Each module must handle exactly one successful transfer. PID 1 checks the panel reply before switching. Verification matches the write to the completed KMS refresh and checks that the normal path wrote 384 after unloading and that the panel returned 384 at the end. These readings cannot confirm visible light. Use the regular panel modules and a separate full [motion replay](mcompositor.md#what-qualifies-as-a-pass) for acceptance. Changes to the bound driver itself, the kernel image, MSM, DPU, DSI or the device tree still require a new RAM boot.
 
+### Rebuilding a single module
+
+Add `--keep-kbuild` to `build_panel.py --trials` once. Keep the resulting `$MODULES` directory private and in place. Treat the whole source tree, Makefiles, tools and generated headers as trusted build inputs. Recreate the kit after changing them. Use a fresh output directory for each revision.
+
+```sh
+python3.12 -B ports/fajita/rebuild_module.py --kit "$MODULES" --target cpu --out "$REVISION"
+```
+
+Choose `cpu`, `memory`, `helper` or `packet`. Omit source options to reproduce the locked reference. To check an edit, add `--source "$EDIT" --sha256 "$REVIEWED_SHA256"` after reviewing the exact C file. The tool compares global symbols and module metadata to the pinned reference and records the source and module hashes in `revision.json`. A matching interface cannot establish code safety. The regular paired images still require the original module hashes.
+
 ### Incremental builds
 
 On the paired offline desktop add `--parallel-xz --build-cache "$CACHE"` to the normal build. Choose a separate, user-owned private directory outside Git. Give each build and capture a new output directory. Only use a trusted local cache. It contains compressed private inputs and compiled code. Omit both options for an uncached default build.

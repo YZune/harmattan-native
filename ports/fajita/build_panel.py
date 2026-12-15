@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-only
 """Reproduce only the pinned arm64 panel modules on macOS. No USB or network."""
 import argparse
+from contextlib import nullcontext
 import gzip
 import hashlib
 import json
@@ -49,6 +50,20 @@ def host_headers(folder, elf):
         + '#define uuid_t linux_file2alias_uuid_t\n')
 
 
+def environment(tools, work):
+    return dict(PATH=f'{tools}:/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin',
+                KBUILD_BUILD_USER='local', KBUILD_BUILD_HOST='fajita', LC_ALL='C',
+                KBUILD_BUILD_TIMESTAMP='Sat Dec 12 08:00:00 UTC 2026',
+                TMPDIR=str(work), MAKE_TMPDIR=str(work))
+
+
+def kbuild_args(work, make, directory, compiler, jobs):
+    headers = work/'host-headers'
+    return [make, '-C', work/'linux', f'O={directory}', f'-j{jobs}', 'ARCH=arm64', 'LLVM=1',
+            f'CC={compiler}', 'HOSTCC=/usr/bin/clang', 'HOSTCXX=/usr/bin/clang++',
+            f'HOSTCFLAGS=-I{headers}', f'HOSTCFLAGS_file2alias.o=-include {headers}/darwin-uuid.h']
+
+
 def build(args):
     require((platform.system(), platform.machine()) == ('Darwin', 'arm64'), 'macOS arm64 only')
     os.umask(0o077)
@@ -75,15 +90,15 @@ def build(args):
     base, actual = config(kernel, lock)
     ams641rw.bind(dtb, lock)
     out.mkdir(mode=0o700, parents=True, exist_ok=False)
-    env = dict(PATH=f'{tools}:/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin',
-               KBUILD_BUILD_USER='local', KBUILD_BUILD_HOST='fajita', LC_ALL='C',
-               KBUILD_BUILD_TIMESTAMP='Sat Dec 12 08:00:00 UTC 2026')
+    if args.keep_kbuild:
+        require(args.trials, '--keep-kbuild requires --trials')
+        (out/'kbuild').mkdir()
     # Intermediate kernel objects supply only the built-in export list. Neither
     # this object tree nor a locally linked kernel goes in the phone image.
-    with tempfile.TemporaryDirectory(dir=out) as tmp, (out/'build.log').open('xb') as log:
+    scratch = nullcontext(out/'kbuild') if args.keep_kbuild else tempfile.TemporaryDirectory(dir=out)
+    with scratch as tmp, (out/'build.log').open('xb') as log:
         work = Path(tmp)
-        env['TMPDIR'] = str(work)
-        env['MAKE_TMPDIR'] = str(work)
+        env = environment(tools, work)
         linux, headers = work/'linux', work/'host-headers'
         symbols, obj, modules = work/'symbols', work/'objects', work/'modules'
         linux.mkdir()
@@ -101,10 +116,7 @@ def build(args):
 
         def kbuild(directory, compiler, goal, *flags):
             print('Kbuild', goal, flush=True)
-            run(make, '-C', linux, f'O={directory}', f'-j{args.jobs}', 'ARCH=arm64', 'LLVM=1',
-                f'CC={compiler}', 'HOSTCC=/usr/bin/clang', 'HOSTCXX=/usr/bin/clang++',
-                f'HOSTCFLAGS=-I{headers}', f'HOSTCFLAGS_file2alias.o=-include {headers}/darwin-uuid.h',
-                *flags, goal)
+            run(*kbuild_args(work, make, directory, compiler, args.jobs), *flags, goal)
 
         kbuild(obj, '/usr/bin/clang', 'modules_prepare')
         exports = symbols/'vmlinux.symvers'
@@ -150,6 +162,9 @@ def build(args):
             shutil.copyfile(exports, out/'vmlinux.symvers')
         for path in work.glob('*.ko'):
             path.rename(out/path.name)
+        if args.keep_kbuild:
+            import rebuild_module
+            rebuild_module.record(out, make, tools)
 
 
 if __name__ == '__main__':
@@ -162,5 +177,6 @@ if __name__ == '__main__':
     p.add_argument('--out', type=Path, required=True, help='new directory on a local filesystem')
     p.add_argument('--jobs', type=int, default=6)
     p.add_argument('--trials', action='store_true', help='also reproduce the pinned RAM trial modules')
+    p.add_argument('--keep-kbuild', action='store_true', help='retain a private Kbuild tree for rebuild_module.py')
     p.add_argument('--exports', type=Path, help='reuse the pinned vmlinux.symvers instead of a kernel rebuild')
     build(p.parse_args())
