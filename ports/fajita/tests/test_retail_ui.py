@@ -14,6 +14,7 @@ import launcher
 import paired_boot
 import receiver
 import retail_ui as ui
+import time_service
 
 
 class RetailUI(unittest.TestCase):
@@ -374,10 +375,52 @@ class RetailUI(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'glyph'):
                 ui.check_status_time(changed, 1704067200)
 
+    def test_timed_offline_profile_and_inputs(self):
+        data = (b'# device\nformat24 = "@format24@",\nuseNitz = "true",\nautoTime = "true",\n'
+                b'guessTz = "true",\ntz="Europe/Helsinki" .\n')
+        tree = image.Tree()
+        tree.file(time_service.ORIGINAL, data)
+        tree.file('usr/share/zoneinfo/Asia/Shanghai', b'zone')
+        tree.link('etc/localtime', '/usr/share/zoneinfo/Asia/Shanghai')
+        tree.file('init', b'/usr/bin/timed\0/usr/lib/libfajita-time-device.so')
+        tree.file('bin/screen-service', b'MCE')
+        tree.file(time_service.DEVICE, b'settimeofday\0/run/fajita')
+        pin = dict(sha256=image.sha(data), size=len(data))
+        sources = {time_service.ORIGINAL: dict(source='/'+time_service.PROFILE, sha256=image.sha(data))}
+        with patch.dict(time_service.PIN, {time_service.PROFILE: pin}, clear=True):
+            time_service.install(tree)
+            self.assertEqual(tree.resolve(time_service.PROFILE),
+                             b'# device\nformat24 = "true",\nuseNitz = "false",\nautoTime = "false",\n'
+                             b'guessTz = "false",\ntz="Asia/Shanghai" .\n')
+            time_service.verify(tree, dict(sources=sources))
+            with self.assertRaises(ValueError):
+                time_service.customize(data+b' ')
+            with self.assertRaises(ValueError):
+                time_service.verify(tree, dict(sources={}))
+            for name in ('usr/sbin/hwclock', 'var/cache/timed/aegis/events.data', 'var/cache/timed/DEBUG'):
+                tree.file(name, b'')
+                with self.assertRaises(ValueError):
+                    time_service.verify(tree, dict(sources=sources))
+                del tree.rows[name]
+            for method in (b'com.nokia.time', b'get_wall_clock_info', b'wall_clock_settings'):
+                del tree.rows['bin/screen-service']
+                tree.file('bin/screen-service', method)
+                with self.assertRaises(ValueError):
+                    time_service.verify(tree, dict(sources=sources))
+
+    def test_timed_bus_restricts_methods(self):
+        prefix = b'send_destination="com.nokia.time" send_type="method_call"'
+        rules = [line.strip() for line in build.session_bus(True, True).splitlines() if prefix in line]
+        self.assertEqual(rules, [b'<deny '+prefix+b'/>'] + [
+            b'<allow '+prefix+b' send_path="/com/nokia/time" send_interface="com.nokia.time"'
+            b' send_member="'+member+b'"/>' for member in (b'get_wall_clock_info', b'wall_clock_settings')])
+        self.assertNotIn(prefix, build.session_bus(True))
+
     def test_mode_owners_and_module_placement(self):
         rows = ['Heartbeat pid=42', 'MODE desktop=ready', 'System UI pid=44',
+                '[OK] PR1.3 timed owner rc=0', '45',
                 'MODE pulse=12 replies=12 span=151991 ok=1']
-        processes = {'sbin/dsme-server': 42, 'sbin/mce': 43, 'usr/bin/sysuid': 44}
+        processes = {'sbin/dsme-server': 42, 'sbin/mce': 43, 'usr/bin/sysuid': 44, 'usr/bin/timed': 45}
         for role, (name, module) in (device_mode.CLIENTS | ui.SYSTEM_CLIENTS).items():
             pid = processes.setdefault(name, 42+len(processes))
             gui = int(name == 'usr/bin/sysuid')
@@ -386,6 +429,13 @@ class RetailUI(unittest.TestCase):
         text = '\n'.join(rows)+'\n'
         ui.check_mode_services(text)
         for wrong in (text.replace('pid=43', 'pid=42'), text.replace('uid=1000', 'uid=0'),
+                      text.replace('timed owner rc=0', 'timed owner rc=1'),
+                      text.replace('[OK] PR1.3 timed', '[OK] PR1.3 timed owner rc=0\n[OK] PR1.3 timed'),
+                      text+'[FAIL] PR1.3 timed owner rc=1\n',
+                      text.replace('\n45\n', '\n44\n'), text+'EXIT timed=0\n',
+                      text.replace('libtimed.so.0=1', 'libtimed.so.0=0'),
+                      text.replace('TimeDevice pid=45', 'TimeDevice pid=44'),
+                      text.replace('pid=45', 'pid=43'),
                       text.replace('display.so=1', 'display.so=0'), text.replace('iphb.so', 'timer.so'),
                       text.replace('heartbeat.so=1', 'heartbeat.so=0'),
                       text.replace('replies=12', 'replies=13'), text.replace('replies=12', 'replies=10'),
@@ -512,13 +562,30 @@ class RetailUI(unittest.TestCase):
                  client('QtSystemInfo', 29, ui.DCP, 'libQtSystemInfo.so.1') +
                  'WM applet=about window=def pid=29\n'
                  'UI_TEST image=26 label=about front=duicontrolpanel.launch window=def lock=0 phase=0 hash=f\n')
-        report = lock + volume + policy + peer + control + light + adapter + battery + page + about
-        self.assertEqual(len(ui.check_clients(report)), 16)
+        clock = (client('DateTime', 30, ui.DCP, 'libdatetimeapplet.so') +
+                 client('TimeAPI', 30, ui.DCP, 'libqmsystem2.so.1') +
+                 client('TimeClient', 30, ui.DCP, 'libtimed.so.0') +
+                 'WM applet=clock window=fed pid=30\n'
+                 'UI_TEST image=15 label=clock front=duicontrolpanel.launch window=fed lock=0 phase=0 hash=f\n'
+                 '[OK] GConf clock format rc=0\n24\n'
+                 'WM applet=twelve window=fed pid=30\n'
+                 'UI_TEST image=17 label=twelve front=duicontrolpanel.launch window=fed lock=0 phase=0 hash=f\n'
+                 '[OK] GConf twelve format rc=0\n12\n')
+        report = lock + volume + policy + peer + control + light + adapter + battery + page + clock + about
+        self.assertEqual(len(ui.check_clients(report)), 19)
         # The X server can reuse the same ID for a later DCP process.
         same_id = about.replace('window=def', 'window=abc')
         for shared in (same_id, same_id.replace('pid=29', 'pid=28')):
-            self.assertEqual(len(ui.check_clients(report.replace(about, shared))), 16)
+            self.assertEqual(len(ui.check_clients(report.replace(about, shared))), 19)
         for bad in (report + light, report.replace('uid=1000', 'uid=0', 1), report.replace(peer, ''),
+                    report.replace('libtimed.so.0=1', 'libtimed.so.0=0'),
+                    report.replace('twelve window=fed pid=30', 'twelve window=fed pid=28'),
+                    report.replace('GConf twelve', 'GConf clock'),
+                    report.replace('GConf clock', 'GConf twelve'),
+                    report + '[OK] GConf twelve format rc=0\n12\n',
+                    report + '[OK] GConf clock format rc=0\n',
+                    report + '[FAIL] GConf twelve format rc=1\n',
+                    report.replace('\n12\n', '\n24\n'), report.replace('\n24\n', '\n12\n'),
                     report.replace(about, ''), report.replace('window=def pid=29', 'window=def pid=28'),
                     report.replace('libaboutapplet.so=1', 'libaboutapplet.so=0'),
                     report.replace('libQtSystemInfo.so.1=1', 'libQtSystemInfo.so.1=0'),

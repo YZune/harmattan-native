@@ -21,7 +21,7 @@ Keep the USB cable attached through the paired return. All changes live in RAM. 
 
 - The original volume slider under **Sounds and vibrations** shares six steps with the status menu. The [local service](main_volume.h) accepts up to three local client connections under the same user ID. Passing its temporary D-Bus server ID to Settings lets the original applet reuse the connection when reopened.
 - Brightness writes use the existing bounded 6T controls. The battery applet reads charge and charging status from the fuel gauge. Battery wear and remaining time are unknown. The About page reads the 6T model from the device tree. It does not populate wireless or cellular identifiers.
-- The session starts from a host UTC sample with the Shanghai time zone. The clock format is shared with the lock. The manual time path only permits a bounded session clock update when the RTC is absent. There is no network time service.
+- Paired sessions start from a host UTC sample in the Shanghai time zone. Settings and the lock share the clock format. Manual adjustments last only for this boot. There is no network time service.
 - The port provides no telephony, radio, account setup or device password service. No calibration, IMEI or stored user data is needed. The sound and notification pages do not establish that incoming calls, vibration or external services work.
 
 The original [MCE and DSME](device_mode.py) run as UID 1000. The [screen service](screen-service.c) sends the user runlevel, desktop and init notifications from the PR1.3 X session jobs. MCE talks directly to sysuid. The display bridge requires the MCE indication and the matching sysuid X window. The [Settings helper](dcp-compat.cpp) remains local to Settings. The executable and applet files are unchanged.
@@ -33,6 +33,14 @@ The [display driver](bridge.c) implements the original framebuffer blanking requ
 One input difference remains. PR1.3 MCE expects a double-tap event from the touchscreen controller. The 6T kernel's Synaptics F12 driver reports contacts without that gesture. The [existing touch adapter](lock_window.h) still approximates the tap pair and reports `MSC_GESTURE` value 4. MCE applies the user's wake setting. The timing and distance thresholds have not been verified against N9 hardware.
 
 Home reads the unmodified PR1.3 Settings entry, including its D-Bus service. Both desktop and service activation use the [original invoker and M booster](desktop.md#applauncherd). Settings keeps its shipped `-outprocess` argument. The original window manager owns focus and the transition. The original applet launcher can open a separate window. Tapping Settings again requests the root page. To return to the wallpaper editor, restore its task card.
+
+### Date and time
+
+The original PR1.3 `/usr/bin/timed` owns `com.nokia.time` on the private bus. The screen service no longer assembles clock replies or processes time changes. [Input checks](time_service.py) cover the original executable, libraries, configuration and time zone tables. The [offline profile](inputs.json) resolves the 24-hour default and selects Shanghai. It disables cellular time, automatic clock updates and automatic zone selection. The bus permits clients to read the clock and submit wall-clock settings. It exposes no alarm queue or backup operations.
+
+The daemon runs as UID 1000. It needs the N9 clock-setting interface but cannot set the kernel clock directly. Only this process loads the [clock adapter](time-device.c). It forwards whole seconds from `settimeofday` to the [board service](controls_server.h). The service accepts local years 2025 through 2037 only when the kernel exposes no RTC. It changes the running kernel clock in RAM. The image contains no hardware clock utility or saved events.
+
+Each desktop report checks the bus owner's PID against the process running `timed` with the original `libtimed` and the adapter. The Settings [replay](ui_check.h) also checks the window owner, `libdatetimeapplet`, `libqmsystem2` and `libtimed`. The applet writes the 12/24-hour preference directly to GConf. The [verifier](retail_ui.py) checks the two values and the displayed choices separately. Switching format alone does not test manual time changes.
 
 ### Status clock
 
@@ -117,6 +125,24 @@ In a separate eight-opening check, all eight samples at 800 or 810 ms passed the
 GStreamer writes its registry into a private RAM cache. It scans the pinned plugins in process with `GST_REGISTRY_FORK=no`. This avoids repeatedly launching the external scanner when the M booster opens the sound applet.
 
 ## On-device results
+
+### PR1.3 time service
+
+On 15 December 2026 a separate paired 6T diagnostic used the original round time picker. Selecting 19:55 and tapping **Cancel** left the clock at 19:47. The entire page below the status bar matched its earlier pixels. Selecting the same time and tapping **Done** advanced the session clock by 457.708 seconds after subtracting elapsed monotonic time. The board acknowledged the change. Settings, the status bar and the reopened picker all showed 19:55. Only 149 pixels in the minute digits changed below the status bar on the Settings page. This diagnostic returned 16 images, 20 full readbacks and 307 flips. It is separate from the standard replays.
+
+The following standard Settings session started with a new host sample at 19:50. A comparison with the preceding build at 480 × 854 found changes only in the minute digits below the status bar on all three time-format pages. The six views of the wallpaper list and editor matched pixel for pixel below the bar, including the restored editor, cancellation and save. Both dismissals again matched 19 distinct compositor frames to active display pages.
+
+The first Motion run with `timed` failed the [Calculator entry check](mcompositor.md#what-qualifies-as-a-pass). The original `crossFadeTo` took over after swap 256. The slide recorded nine consecutive swaps in 114.944 ms with six intermediate positions. All 15 intermediate fade frames matched. The run remains excluded. The same early transition has occurred on earlier builds. Its variability remains unexplained.
+
+Two independent replays with the same desktop binaries and hardware payload passed. The slides took 198.571 and 206.949 ms, each with 14 swaps and 11 intermediate positions. Each fade matched 16 intermediate frames. The launch and raise samples at +273.091 and −273.091 pixels matched the preceding build below the status bar in all three runs. Each passing run also matched all 19 swaps for Clock and all 19 for Contacts. No application delay or change to the animation or [acceptance limits](motion_replay.py) was used.
+
+The first thread-monitored Desktop run failed the [Phone window check](desktop_replay.py). The window still appeared mapped when Home came forward after the downward swipe. The original process survived, and the dial pad matched the previous build below the status bar. That run had no separate Phone mapping events, so it cannot establish whether the window closed later. In a separate diagnostic with the same gestures, Xorg reported an unmap 1,557 ms before the reopen request and a map of the same window 127 ms after it. Neither run is counted in the standard results.
+
+Two further Desktop runs passed the unchanged check without the extra logging. Both reused the original Phone process and window. All ten Phone threads were on CPU 4 after Messaging took focus. The Apps replay crossed the hour boundary. The Home status bar showed 19:59 at 19:59:12 and 20:00 at 20:00:49.
+
+Eight RAM sessions passed on the paired 6T. They covered Settings, Apps, two Motion runs, two Desktop runs with thread sampling, the power preview and a rehearsal of the resident desktop. Together they returned 275 images, 306 full page readbacks, 8,813 flips and 96 pulse replies. All eight confirmed that PR1.3 `timed` owned the time service and that the A/B state was unchanged on return. The offline installation candidate and the rehearsal matched across 7,766 common entries and used identical hardware and ROM payloads. No partitions were written. Panel visibility, finger input, physical keys and sound still need hands-on checks.
+
+### Earlier desktop checks
 
 On 15 December 2026 the paired 6T showed 15:44 at both 15:44:17 and 15:45:53 in an Apps diagnostic. DSME recorded a 124-second sleep for sysuid without a supervisor pulse. The new clock check rejected that second image. With the PR1.3 heartbeat module loaded, all 12 pulses received replies in a separate diagnostic. The two status readings 97 seconds apart were 15:48 and 15:50.
 

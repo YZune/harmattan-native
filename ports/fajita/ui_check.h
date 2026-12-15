@@ -581,6 +581,10 @@ static void ui_check(long now) {
 #ifdef SETTINGS_CHECK
         if (!strcmp(op->label, "battery"))
             inspect_applet(op->label, "/run/ui-battery");
+        if (!strcmp(op->label, "clock"))
+            inspect_applet(op->label, "/run/ui-clock");
+        if (!strcmp(op->label, "twelve"))
+            inspect_applet(op->label, "/run/ui-twelve");
         if (!strcmp(op->label, "about"))
             inspect_applet(op->label, "/run/ui-about");
 #endif

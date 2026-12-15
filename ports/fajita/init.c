@@ -320,6 +320,8 @@ int main(void) {
 #ifdef WITH_RETAIL_UI
                           "/var/run/applauncherd.lock",
                           "/var/run/single-instance-locks",
+                          "/var/cache/timed",
+                          "/var/cache/timed/aegis",
                           "/home/user/MyDocs",
                           "/home/user/MyDocs/.wallpapers",
                           "/home/user/.wallpapers",

@@ -4,15 +4,18 @@ from pathlib import Path
 import re
 import stat
 
+import time_service
 from image import require, sha
 
 PIN = json.loads(Path(__file__).with_name('inputs.json').read_bytes())['device_mode']
 CONFIG = 'etc/mce/mce.ini'
 ORIGINAL = 'etc/mce/mce.original'
-ADAPTERS = ('mode-peer', 'mode-input')
+ADAPTERS = ('mode-peer', 'mode-input', 'time-device')
 MODULES = b'Modules=filter-brightness-simple;display;inactivity;proximity'
-SERVICES = ('com.nokia.dsme',)
+SERVICES = ('com.nokia.dsme', 'com.nokia.time')
 CLIENTS = {
+    'TimeService': (time_service.PROGRAM, 'libtimed.so.0'),
+    'TimeDevice': (time_service.PROGRAM, 'libfajita-time-device.so'),
     'State': ('sbin/dsme-server', '/lib/dsme/state.so'),
     'Heartbeat': ('sbin/dsme-server', '/lib/dsme/heartbeat.so'),
     'Wakeups': ('sbin/dsme-server', '/lib/dsme/iphb.so'),
@@ -42,6 +45,14 @@ def restrict_bus(data):
         f'\n    <deny send_type="method_call" send_path="/com/nokia/{service}/request" send_member="{member}"/>'.encode()
         for service, member in (('mce', 'req_trigger_powerkey_event'), ('dsme', 'req_powerup'),
                                 ('dsme', 'req_shutdown'), ('dsme', 'req_reboot')))
+    # Only the two existing wall-clock operations are available to clients.
+    # The desktop has no cellular service, alarm queue API or backup interface.
+    rules += b'\n    <deny send_destination="com.nokia.time" send_type="method_call"/>'
+    for method in ('get_wall_clock_info', 'wall_clock_settings'):
+        rules += (f'\n    <allow send_destination="com.nokia.time" send_type="method_call"'
+                  f' send_path="/com/nokia/time" send_interface="com.nokia.time"'
+                  f' send_member="{method}"/>').encode()
+    rules += b'\n    <deny send_destination="com.nokia.csd.CSNet" send_type="method_call"/>'
     return data.replace(anchor, anchor+rules)
 
 
@@ -79,6 +90,7 @@ def check_keys(text, sequence):
 
 
 def select(retail):
+    time_service.select(retail)
     for path in PIN:
         if path == CONFIG:
             retail.include('/'+path, ORIGINAL)
@@ -87,10 +99,12 @@ def select(retail):
 
 
 def install(tree):
+    time_service.install(tree)
     tree.file(CONFIG, config(tree.resolve(ORIGINAL)))
 
 
 def verify(tree, meta):
+    time_service.verify(tree, meta)
     for name, pin in PIN.items():
         key = ORIGINAL if name == CONFIG else name
         data = tree.resolve(key)

@@ -1,4 +1,4 @@
-/* Board settings, time and volume. PR1.3 MCE owns lock policy and
+/* Board settings and volume. PR1.3 MCE owns lock policy and
  * talks directly to sysuid. Follow its indications on the private bus. */
 #define _GNU_SOURCE
 #include <dbus/dbus.h>
@@ -7,14 +7,12 @@
 #include <gconf/gconf-client.h>
 #include <errno.h>
 #include <fcntl.h>
-#include <poll.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/socket.h>
-#include <sys/un.h>
 #include <time.h>
 #include <unistd.h>
-#include "controls.h"
+#include "controls_client.h"
 #include "screen.h"
 
 #define DIM_TIME DISPLAY_DIR "/display_dim_timeout"
@@ -95,8 +93,6 @@ static void mode_signal(DBusMessage *msg) {
     }
 }
 
-static int control(const struct request *req, struct controls *reply);
-#include "screen_time.h"
 #include "main_volume.h"
 
 static void handle_message(DBusMessage *query) {
@@ -107,17 +103,15 @@ static void handle_message(DBusMessage *query) {
     if (dbus_message_get_type(query) != DBUS_MESSAGE_TYPE_METHOD_CALL)
         return;
     DBusMessage *response = NULL;
-    if (dbus_message_has_path(query, TIME_PATH) && dbus_message_has_interface(query, TIME_SERVICE))
-        response = clock_query(query);
     /* Tracker has no general file crawler here. Report completion only
      * after any replay fixture transaction has finished. */
-    else if (dbus_message_has_path(query, "/org/freedesktop/Tracker1/Miner/Files") &&
-             dbus_message_is_method_call(query, "org.freedesktop.Tracker1.Miner", "GetStatus") &&
-             dbus_message_has_signature(query, "")
+    if (dbus_message_has_path(query, "/org/freedesktop/Tracker1/Miner/Files") &&
+        dbus_message_is_method_call(query, "org.freedesktop.Tracker1.Miner", "GetStatus") &&
+        dbus_message_has_signature(query, "")
 #if defined(DESKTOP_CHECK) || defined(APPS_CHECK)
-             && !access("/run/index-ready", R_OK)
+        && !access("/run/index-ready", R_OK)
 #endif
-             ) {
+        ) {
         const char *status = "Idle";
         response = dbus_message_new_method_return(query);
         if (!response || !dbus_message_append_args(response, DBUS_TYPE_STRING, &status, DBUS_TYPE_INVALID))
@@ -130,22 +124,6 @@ static void handle_message(DBusMessage *query) {
     }
     emit(response ? response : dbus_message_new_error(query, DBUS_ERROR_UNKNOWN_METHOD,
                                                       "Unavailable in this RAM session"));
-}
-
-/* This private socket reports the 6T panel and audio driver state. */
-static int control(const struct request *req, struct controls *reply) {
-    struct sockaddr_un addr = {.sun_family = AF_UNIX, .sun_path = CONTROL_PATH};
-    int fd = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
-    if (fd < 0)
-        return 0;
-    struct pollfd wait = {fd, POLLIN, 0};
-    int ok = !connect(fd, (struct sockaddr *)&addr, sizeof addr) &&
-             send(fd, req, sizeof *req, MSG_NOSIGNAL) == sizeof *req &&
-             poll(&wait, 1, 100) == 1 &&
-             recv(fd, reply, sizeof *reply, MSG_TRUNC) == sizeof *reply &&
-             reply->version == CONTROL_VERSION;
-    close(fd);
-    return ok;
 }
 
 /* Run the original updater as the session user. Its application directory
@@ -214,8 +192,6 @@ int main(void) {
     g_type_init();
     bus = dbus_bus_get_private(DBUS_BUS_SESSION, NULL);
     if (!bus || dbus_bus_request_name(bus, "org.freedesktop.Tracker1.Miner.Files", DBUS_NAME_FLAG_DO_NOT_QUEUE, NULL) !=
-                DBUS_REQUEST_NAME_REPLY_PRIMARY_OWNER ||
-                dbus_bus_request_name(bus, TIME_SERVICE, DBUS_NAME_FLAG_DO_NOT_QUEUE, NULL) !=
                 DBUS_REQUEST_NAME_REPLY_PRIMARY_OWNER)
         return 2;
     dbus_bus_add_match(bus, "type='signal',sender='" MCE_SERVICE "',interface='" MCE_SIGNAL_IF "'", NULL);

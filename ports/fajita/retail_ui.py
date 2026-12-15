@@ -68,7 +68,7 @@ CATEGORIES = ('phone', 'timendate', 'wallpaper', 'applications', 'sounds_n_vibra
               'notificationsevents', 'notifications', 'eventsfeed', 'aboutmydevice')
 THUMBNAILS = ('Cache1', 'Manager1', 'Thumbnailer1')
 SERVICES = device_mode.SERVICES + sysuid.SERVICES + ('com.nokia.DuiControlPanel', 'com.nokia.DcpAppletLauncher', 'com.nokia.systemui.ScreenLock', 'com.nokia.mce',
-            'com.meego.inputmethodpluginmanager1', 'com.nokia.profiled', 'com.nokia.time') + tuple(
+            'com.meego.inputmethodpluginmanager1', 'com.nokia.profiled') + tuple(
                 'org.freedesktop.thumbnails.'+name for name in THUMBNAILS)
 
 
@@ -202,7 +202,7 @@ def verify(tree, meta):
     enabled = mode(meta)
     desktop.verify(tree, meta)
     for name in (DCP, LOCK, MAIN, EXTENSION, 'bin/screen-service', 'usr/lib/libfajita-dcp.so',
-                 'usr/sbin/qmkeyd2'):
+                 'usr/sbin/qmkeyd2', 'usr/bin/timed', 'usr/lib/libfajita-time-device.so'):
         require((name in tree.rows) == enabled, 'wrong retail UI contents '+name)
     init = tree.resolve('init')
     require(all((marker in init) == ('performance' in meta) for marker in
@@ -271,7 +271,7 @@ def verify(tree, meta):
     settings_probe = replay and meta['hardware'].get('mcompositor', False) and not any(
         meta.get(mode) for mode in ('power_check', 'motion_check', 'desktop_check', 'apps_check'))
     require(all((path in program) == settings_probe for program in (bridge, init)
-                for path in (b'/run/ui-battery', b'/run/ui-about')),
+                for path in (b'/run/ui-battery', b'/run/ui-about', b'/run/ui-clock', b'/run/ui-twelve')),
             'wrong Settings applet inspection mode')
     require((b'WM sound_slider=' in bridge) == (b'WM idle_ms=' in bridge) ==
             (b'WM sheet=' in bridge) == settings_probe,
@@ -328,9 +328,27 @@ def check_replay_progress(text):
     raise ValueError(f'UI replay {stop[1]} ({reason}){where}')
 
 
+def clock_probes(text, pattern):
+    # Count every invocation, including failed or incomplete reports. A
+    # pattern spanning two lines could skip the first of duplicate headers.
+    header = re.compile(rf'^\[\w+\] ({pattern})(?: |$)')
+    lines = text.splitlines()
+    readings = []
+    for i, line in enumerate(lines):
+        probe = header.match(line)
+        if probe:
+            require(line == f'[OK] {probe[1]} rc=0' and i+1 < len(lines), 'incomplete clock probe')
+            readings.append((probe[1], lines[i+1]))
+    return readings
+
+
 def check_mode_services(text):
     client_owners(text, device_mode.CLIENTS | SYSTEM_CLIENTS)
     device_mode.check_heartbeat(text)
+    timed = clock_probes(text, r'PR1\.3 timed owner')
+    require(len(timed) == 1 and not re.search(r'^EXIT timed=', text, re.M) and
+            f'OWNER TimeService pid={timed[0][1]} uid=1000 gid=1000' in text.splitlines(),
+            'unmatched time service owner')
     system_ui = re.findall(r'^System UI pid=(.*)$', text, re.M)
     require(len(system_ui) == 1 and
             f'OWNER ScreenLock pid={system_ui[0]} uid=1000 gid=1000' in text.splitlines(),
@@ -527,6 +545,13 @@ def check_clients(text):
         'BatteryAPI': (DCP, 'libqmsystem2.so.1'),
         'BatteryBackend': (DCP, 'libbmeipc.so.0'),
     })
+    time_roles = {'DateTime': (DCP, 'libdatetimeapplet.so'), 'TimeAPI': (DCP, 'libqmsystem2.so.1'),
+                  'TimeClient': (DCP, 'libtimed.so.0')}
+    clients += check_applet(text, 'clock', time_roles)
+    check_applet(text, 'twelve', time_roles)
+    require(clock_probes(text, r'GConf \w+ format') ==
+            [('GConf clock format', '24'), ('GConf twelve format', '12')],
+            'expected PR1.3 24 to 12 hour format change')
     return clients + check_applet(text, 'about', {
         'About': (DCP, 'libaboutapplet.so'),
         'QtSystemInfo': (DCP, 'libQtSystemInfo.so.1'),

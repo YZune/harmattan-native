@@ -69,7 +69,7 @@ static void pass_card_socket(int end) {
         close(fd);
 }
 
-static pid_t screen_service, store, renderer;
+static pid_t screen_service, timed_pid, store, renderer;
 #if defined(DESKTOP_CHECK) || defined(APPS_CHECK)
 static pid_t gallery_index;
 #endif
@@ -132,6 +132,9 @@ static pid_t launch(const char *name, char *const args[]) {
             as_user();
 #ifdef WITH_MCOMPOSITOR
         bind_gles(args[0]);
+        if (!strcmp(args[0], "/usr/bin/timed") &&
+            (getuid() != 1000 || setenv("LD_PRELOAD", "/usr/lib/libfajita-time-device.so", 1)))
+            _exit(125);
         if (!strcmp(args[0], DSME_PROGRAM) &&
             (getuid() != 1000 || dup2(pulse_pair[1], 0) < 0 || dup2(pulse_pair[1], 1) < 0 ||
              setenv("LD_PRELOAD", "/usr/lib/libfajita-mode-peer.so", 1) ||
@@ -392,6 +395,9 @@ static void start_view(void) {
     if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC | SOCK_NONBLOCK, 0, screen_pair))
         return;
     start_policy();
+    timed_pid = launch("/tmp/timed.log", (char *[]){"/usr/bin/timed", NULL});
+    if (timed_pid <= 0)
+        return;
     mce_pid = launch("/tmp/mce.log", (char *[]){MCE_PROGRAM, "--force-stderr", "--quiet", NULL});
     if (mce_pid <= 0)
         return;
@@ -554,6 +560,12 @@ static void start_view(void) {
      * extension subscribes. Inspect it only once sysuid is running. */
     child_status(&heartbeat, "Heartbeat");
     child_status(&mce_pid, "mce");
+    child_status(&timed_pid, "timed");
+    process_report(timed_pid, "TimeService", "libtimed.so.0");
+    process_report(timed_pid, "TimeDevice", "libfajita-time-device.so");
+    run("PR1.3 timed owner",
+        (char *[]){"/usr/bin/qdbus", "org.freedesktop.DBus", "/org/freedesktop/DBus",
+                   "org.freedesktop.DBus.GetConnectionUnixProcessID", "com.nokia.time", NULL}, NULL);
     process_report(heartbeat, "State", "/lib/dsme/state.so");
     process_report(heartbeat, "Heartbeat", "/lib/dsme/heartbeat.so");
     process_report(heartbeat, "Wakeups", "/lib/dsme/iphb.so");
@@ -591,6 +603,7 @@ static void check_view(void) {
 #ifdef WITH_RETAIL_UI
     child_status(&heartbeat, "Heartbeat");
     child_status(&mce_pid, "mce");
+    child_status(&timed_pid, "timed");
     poll_policy();
     child_status(&system_ui, "System UI");
     child_status(&store, "tracker-store");
@@ -631,8 +644,8 @@ static void check_view(void) {
 #endif
 #if !defined(POWER_CHECK) && !defined(MOTION_CHECK) && !defined(DESKTOP_CHECK) && !defined(APPS_CHECK)
     const char *dcp = "/usr/bin/duicontrolpanel.launch";
-    const char *requests[] = {"/run/ui-battery", "/run/ui-about"};
-    for (int i = 0; i < 2; ++i) {
+    const char *requests[] = {"/run/ui-battery", "/run/ui-about", "/run/ui-clock", "/run/ui-twelve"};
+    for (size_t i = 0; i < sizeof requests / sizeof requests[0]; ++i) {
         char applet[32];
         int owner;
         if (get(requests[i], applet, sizeof applet) || unlink(requests[i]))
@@ -643,9 +656,19 @@ static void check_view(void) {
             boosted_module(owner, dcp, "Battery", "libbatteryapplet.so");
             boosted_module(owner, dcp, "BatteryAPI", "libqmsystem2.so.1");
             boosted_module(owner, dcp, "BatteryBackend", "libbmeipc.so.0");
-        } else {
+        } else if (i == 1) {
             boosted_module(owner, dcp, "About", "libaboutapplet.so");
             boosted_module(owner, dcp, "QtSystemInfo", "libQtSystemInfo.so.1");
+        } else {
+            if (i == 2) {
+                boosted_module(owner, dcp, "DateTime", "libdatetimeapplet.so");
+                boosted_module(owner, dcp, "TimeAPI", "libqmsystem2.so.1");
+                boosted_module(owner, dcp, "TimeClient", "libtimed.so.0");
+            }
+            /* The applet writes this preference directly. Read it once
+             * per captured page, without sending a format request to timed. */
+            run(i == 2 ? "GConf clock format" : "GConf twelve format", (char *[]){"/usr/bin/gconftool-2", "-g",
+                "/meegotouch/i18n/lc_timeformat24h", NULL}, NULL);
         }
     }
 #endif
@@ -724,7 +747,7 @@ static void check_view(void) {
     stopped |= theme_pid <= 0 || compositor_pid <= 0 || gles_pid <= 0 || launcher_pid <= 0;
 #endif
 #ifdef WITH_RETAIL_UI
-    stopped |= system_ui <= 0 || screen_service <= 0 || mce_pid <= 0 || heartbeat <= 0;
+    stopped |= system_ui <= 0 || screen_service <= 0 || mce_pid <= 0 || heartbeat <= 0 || timed_pid <= 0;
     long now = ms();
     int alive = heartbeat > 0 && pulse_step(&pulses, pulse_pair[0], now, stopped);
     stopped |= !alive;

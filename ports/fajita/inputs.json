@@ -429,6 +429,64 @@
       "size": 45272
     }
   },
+  "time_service": {
+    "etc/timed.rc": {
+      "sha256": "c47418ea8d67c0ac4476b9a567cb0f77a346aad7b6546a207300bb66d8f9836f",
+      "size": 52
+    },
+    "lib/libiodata.so.0": {
+      "sha256": "78c8ba76edbbc49962303a9d1f0d07790762a1a26540e263e5eaf834c8616d89",
+      "size": 141388,
+      "source": "/usr/lib/libiodata.so.0.0.18"
+    },
+    "lib/libpcrecpp.so.0": {
+      "sha256": "ddcbc5adb8a3e2257c0c881440db71cc90930b0cc2bc056f6d913bb42fe36fb1",
+      "size": 29116,
+      "source": "/usr/lib/libpcrecpp.so.0.0.0"
+    },
+    "lib/libtimed-voland.so.0": {
+      "sha256": "71040df0b89e05a5a21741e00cc8a1bd1fc3d5ee5b199c1b575afd106b53d910",
+      "size": 38120,
+      "source": "/usr/lib/libtimed-voland.so.0.2.54"
+    },
+    "lib/libtimed.so.0": {
+      "sha256": "e9d64f9f4edcacc4bd8c4b031fa275dbb88373f9e9a8dd03b1060ae97a615529",
+      "size": 132784,
+      "source": "/usr/lib/libtimed.so.0.2.54"
+    },
+    "usr/bin/timed": {
+      "sha256": "b632f588f809458df51be27448820cf92fd38a3e93584aa57727bb236e4901eb",
+      "size": 631000
+    },
+    "usr/share/timed/customization.data": {
+      "sha256": "368fce53b526bdb038dc96bb47ca3e4e45bb61e920cdd1336b8a3e815ac85e0f",
+      "size": 127
+    },
+    "usr/share/tzdata-timed/country-by-mcc.data": {
+      "sha256": "b61ace79d049fb703974cab7e23598b4919044c6677beea87d840b3dc0c9bd43",
+      "size": 6575
+    },
+    "usr/share/tzdata-timed/distinct.data": {
+      "sha256": "55d01d3de048337a6ec61175ec77af884ae4ad74f47d31c744e32448c0497dcd",
+      "size": 3428
+    },
+    "usr/share/tzdata-timed/olson.data": {
+      "sha256": "d321fe64613923d87265f3720daccc27de25dee26bac273f886e68354eba95e4",
+      "size": 24378
+    },
+    "usr/share/tzdata-timed/single.data": {
+      "sha256": "1163526429df1918afa9be4129feb2a98165c4e77e768ff0cc0d54e33b94815e",
+      "size": 16532
+    },
+    "usr/share/tzdata-timed/zone.alias": {
+      "sha256": "9d84af7c5b32f3c915e59601baba71c6b12e722379b9254358e12f27e8d9dd26",
+      "size": 12663
+    },
+    "usr/share/tzdata-timed/zones-by-country.data": {
+      "sha256": "e4882ce9b6b5a0c58245b08e400b9e3a0812c281e9f54e1f337db081e3303a5c",
+      "size": 2512
+    }
+  },
   "sysuid": {
     "etc/ohm/modules.ini": {
       "sha256": "90e266c34d0f0a32b31b8191fea58c49c04f2a54fe46c0ee60ee319b3e5a94c7",

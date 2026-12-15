@@ -224,7 +224,7 @@ class SourceOnly(unittest.TestCase):
 
     def test_local_c(self):
         with tempfile.TemporaryDirectory() as tmp:
-            for unit in ('touch','contacts','mtev','invoker','battery','heartbeat','display','recovery',
+            for unit in ('touch','contacts','mtev','invoker','battery','heartbeat','time_device','display','recovery',
                          'ams641rw', 'presentation', 'page_flip', 'gles_wire', 'capture_stream', 'card_wire',
                          'frame_map', 'render_cores', 'phone_threads', 'diagnostic_log', 'session_exit'):
                 exe = Path(tmp)/unit
