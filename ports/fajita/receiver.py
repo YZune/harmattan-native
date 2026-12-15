@@ -14,6 +14,7 @@ import tty
 import zlib
 
 import performance
+import replay_trace
 from image import require, sha
 
 FRAME_COUNT_LIMIT = 40
@@ -116,7 +117,7 @@ def check_ui_report_space(report, limit):
 
 class Capture:
     def __init__(self, run_id, out, panel=False, expected_utc=None, progress=None, journal=None,
-                 performance_log=None, seconds=None, threads=False, workload=False, motion=False):
+                 performance_log=None, seconds=None, threads=False, workload=False, motion=False, trace=False):
         require(re.fullmatch('HT6[0-9A-F]{10}', run_id), 'bad report ID')
         self.out = out
         require(not workload or (not panel and performance_log is not None), 'unexpected workload stream')
@@ -136,6 +137,10 @@ class Capture:
         self.begin = ('---BEGIN '+run_id+'---\n').encode()
         self.end = ('---END '+run_id+'---\n').encode()
         self.png = re.compile(rb'---PNG '+run_id.encode()+rb' (\d{1,2}) (\d{2,7})---\n')
+        require(not trace or not (panel or performance_log), 'unexpected UI trace mode')
+        self.trace = trace
+        self.header = re.compile(rb'---TRACE ([A-Za-z0-9]+) (\d+)---\n')
+        self.run_id = run_id.encode()
         self.buf = bytearray()
         self.report = b''
         self.files = {}
@@ -147,6 +152,21 @@ class Capture:
             a = self.buf.find(self.begin)
             m = self.png.search(self.buf)
             p = self.buf.find(performance.MARK)
+            trace = self.header.search(self.buf)
+            if trace and (a < 0 or trace.start() < a) and (p < 0 or trace.start() < p) and (
+                    not m or trace.start() < m.start()):
+                require(self.trace and trace[1] == self.run_id and len(trace[2]) <= 6,
+                        'unexpected UI trace')
+                size = int(trace[2])
+                require(4 <= size <= replay_trace.LIMIT and (size-4) % 24 == 0, 'invalid UI trace length')
+                end = trace.end() + size
+                if len(self.buf) < end:
+                    return
+                with (self.out/'trace.bin').open('xb') as stream:
+                    stream.write(self.buf[trace.end():end])
+                self.trace = False
+                del self.buf[:end]
+                continue
             if p >= 0 and (a < 0 or p < a) and (not m or p < m.start()):
                 require(self.performance_log is not None, 'unexpected performance stream')
                 stop = self.buf.find(b'\n', p)
@@ -188,7 +208,8 @@ class Capture:
                 if b < 0:
                     return
                 rec = bytes(self.buf[a+len(self.begin):b])
-                require(self.begin not in rec and not self.png.search(rec), 'nested diagnostic record')
+                require(self.begin not in rec and not self.png.search(rec) and not self.header.search(rec),
+                        'nested diagnostic record')
                 del self.buf[:b+len(self.end)]
                 require(rec.startswith(self.head) and len(rec) < self.report_limit and b'\0' not in rec,
                         'invalid report')
@@ -328,6 +349,7 @@ def listen(manifest, out, timeout=160, *, expected_utc=None, progress=None, wire
         perf = files.enter_context((out/'performance.txt').open('xb')) if manifest.get('performance') else None
         reader = Capture(manifest['run_id'], out, panel=manifest.get('mode') == 'panel',
                          expected_utc=expected_utc, progress=progress, performance_log=perf,
+                         trace='trace_version' in manifest,
                          workload=manifest.get('workload'), motion=manifest.get('motion_check'),
                          seconds=(manifest.get('hardware') or {}).get('seconds'), threads=manifest.get('threads'))
         if wire is not None and expected_utc is not None and (
@@ -386,11 +408,14 @@ def listen(manifest, out, timeout=160, *, expected_utc=None, progress=None, wire
                     f.write(reader.report)
             with (out/'frames.json').open('x') as f:
                 f.write(json.dumps(reader.files, indent=2)+'\n')
+            if 'trace_version' in manifest:
+                replay_trace.save(out)
     require(reader.report, 'no report with matching ID')
     if wire is not None:
         require(sender.sent == len(wire) and b'\nPACK result=0\n' in reader.report,
                 'no verified RAM extension receipt')
-        if manifest.get('mode') == 'ui-check' and (reader.begin in reader.buf or reader.png.search(reader.buf)):
+        if manifest.get('mode') == 'ui-check' and (reader.begin in reader.buf or
+                reader.png.search(reader.buf) or reader.header.search(reader.buf)):
             raise CaptureError(ValueError('partial record'), reader)
         try:
             if manifest.get('mode') == 'ui-check':

@@ -151,6 +151,9 @@ static void ui_save(const char *label) {
         printf("UI_TEST failed=%s\n", label);
         return;
     }
+#ifdef UI_TRACE
+    trace_event(TRACE_IMAGE, trace_now(), index, updates, last_hash);
+#endif
     printf("UI_TEST image=%d label=%s front=%s window=%lx lock=%lx phase=%d hash=%08x\n",
            index++, label, name_of[front], win[front], guard.window, guard.phase, last_hash);
 }
@@ -390,6 +393,10 @@ static void ui_check(long now) {
         guard.switching || guard.phase == OPENING || guard.phase == CLOSING)
         return;
     const struct test_step *op = &steps[step++];
+#ifdef UI_TRACE
+    if (!started)
+        trace_event(TRACE_STEP, trace_now(), step, op->action, win[front]);
+#endif
 #ifdef SETTINGS_CHECK
     /* A missing idle transition must stop the test before an intended
      * unlock swipe can minimize Settings or a tap can change a setting. */

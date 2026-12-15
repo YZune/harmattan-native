@@ -178,3 +178,15 @@ python3.12 -B "$P/verify.py" "$BUILD" --rootfs "$ROOTFS" --check-shader \
 ```
 
 The wallpaper case checks both dismissals, including intermediate pages. Phone checks the original process across minimize, close and reopen. Keyboard checks English input and the original Maliit shadow. Launch checks cold and warm Calculator windows. Lock checks a cancelled swipe, unlock and resume. A diagnostic has no standing as a full replay. Keep the standard runs for motion timing, longer observation windows and acceptance. Retain failures separately. Stop on unexpected device state.
+
+### Inspecting a failed replay
+
+New paired offline replays and probes without profiling or resident mode record a bounded trace automatically. Keep the private capture directory. Open `trace.json` or run the following from the repository root.
+
+```sh
+python3.12 -B ports/fajita/replay_trace.py "$CAPTURE" --label phone
+```
+
+Omit the label for a summary. The label selects the interval since the preceding image. The index joins module and process reports, X11 window events and screenshot numbers. Times are monotonic microseconds since boot. A page row carries the X read time, sampled RGB grid from the logical image and completion time returned by the KMS writer. The motion and Settings runs reuse their existing samples. Zero means no sample. A matching swap grid is a correlation hint. Keep using the separate page readbacks and motion checks.
+
+Only the bridge writes the 16,384-row RAM ring. After it exits, PID 1 sends the committed rows once. A failed run can retain recent events even when the final screenshot is missing. Power loss or a lost USB connection can prevent delivery. The index can describe incomplete evidence and is never used for acceptance. The verifier reads `trace.bin` again and checks its receipt, sequence, timestamps, counts, image hashes and normal completion. Older images and captures keep their original checks.

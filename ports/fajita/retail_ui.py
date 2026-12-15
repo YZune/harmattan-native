@@ -140,6 +140,9 @@ def mode(meta):
             and ('power_check' not in meta or installed) and
             (not installed or not test or meta.get('power_check') is True), 'wrong resident mode')
     replays = {'desktop_check', 'apps_check', 'power_check', 'motion_check'} & meta.keys()
+    require('trace_version' not in meta or (type(meta['trace_version']) is int and
+            meta['trace_version'] == 1 and test and extended and not installed and 'performance' not in meta),
+            'unexpected UI trace mode')
     require('probe' not in meta or (meta['probe'] in PROBES and test and extended and
             not installed and not replays and 'performance' not in meta),
             'unexpected short diagnostic')
@@ -272,6 +275,8 @@ def verify(tree, meta):
     pixels.verify_keyboard(tree)
     service = tree.resolve('bin/screen-service')
     replay = meta['mode'] == 'ui-check'
+    require((b'UI_TRACE v=1 count=' in init) == (b'/run/ui-trace' in bridge) ==
+            ('trace_version' in meta), 'wrong UI trace entry point')
     probe = meta.get('probe')
     for data, key in ((init, b'PROBE case='), (bridge, b'WM probe=')):
         require((key in data) == bool(probe) and (not probe or key + probe.encode() + b' ' in data),

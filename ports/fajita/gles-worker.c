@@ -8,7 +8,7 @@
 #include "gles_channel.h"
 #include "gles_ops.h"
 
-#if defined(MOTION_CHECK) || defined(SETTINGS_CHECK)
+#if defined(MOTION_CHECK) || defined(SETTINGS_CHECK) || defined(UI_TRACE)
 #include <time.h>
 static unsigned clock_us(void) {
     struct timespec t;
@@ -286,7 +286,7 @@ static int dispatch(const struct gl_packet *p, const void *data) {
 #endif
         if (!copy_frame())
             return 0;
-#if defined(MOTION_CHECK) || defined(SETTINGS_CHECK)
+#if defined(MOTION_CHECK) || defined(SETTINGS_CHECK) || defined(UI_TRACE)
         unsigned now = clock_us();
         channel->result = now;
 #endif

@@ -163,6 +163,10 @@ static int need_frame(long now, int forced) {
             if (e.type == ClientMessage && e.xclient.window == swap_listener &&
                 e.xclient.message_type == swap_message && e.xclient.format == 32) {
                 dirty = 1;
+#ifdef UI_TRACE
+                trace_event(TRACE_SWAP, e.xclient.data.l[2], e.xclient.data.l[0],
+                            e.xclient.data.l[3], e.xclient.data.l[4]);
+#endif
 #ifdef MOTION_CHECK
                 observe_swap(&e.xclient);
 #elif defined(SETTINGS_CHECK)

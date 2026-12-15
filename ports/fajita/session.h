@@ -788,8 +788,15 @@ static void check_view(void) {
 #ifdef WITH_USB
 #if defined(UI_CHECK) && defined(WITH_MCOMPOSITOR)
 #include "capture_stream.h"
+#ifdef UI_TRACE
+#include "replay_trace.h"
+#endif
 #endif
 static void send_frame(void) {
+#ifdef UI_TRACE
+    if (exited && bridge <= 0)
+        send_trace();
+#endif
     char buf[sizeof report + 128];
     int len =
         snprintf(buf, sizeof buf, "\n---BEGIN %s---\n%s---END %s---\n", RUN_ID, report, RUN_ID);

@@ -18,7 +18,7 @@
 
 extern int gles_init(void);
 extern void gles_swap(long *, unsigned *);
-#if defined(MOTION_CHECK) || defined(SETTINGS_CHECK)
+#if defined(MOTION_CHECK) || defined(SETTINGS_CHECK) || defined(UI_TRACE)
 #include "motion_tag.h"
 #endif
 static EGLint error = EGL_SUCCESS;
@@ -371,7 +371,7 @@ EGLBoolean eglSwapBuffers(EGLDisplay d, EGLSurface handle) {
         e.xclient.message_type = swap_atom;
         e.xclient.format = 32;
         e.xclient.data.l[0] = serial;
-#if defined(MOTION_CHECK) || defined(SETTINGS_CHECK)
+#if defined(MOTION_CHECK) || defined(SETTINGS_CHECK) || defined(UI_TRACE)
         e.xclient.data.l[1] = dx;
         e.xclient.data.l[2] = stamp;
         unsigned sum;

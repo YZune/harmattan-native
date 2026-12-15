@@ -1052,6 +1052,11 @@ def _panel(meta, session, *, expired_scan, samples=None, threads=None, motion=No
         result['retail_ui']['launcher'] = launcher.check_runtime(text, meta)
         result['retail_ui']['battery'] = retail_ui.check_battery(text)
         result['retail_ui']['system_info'] = retail_ui.check_system_info(text)
+    if 'trace_version' in meta:
+        import replay_trace
+        result['ui_trace'] = replay_trace.check(session, text)
+    else:
+        require('UI_TRACE ' not in text and not (session/'trace.bin').exists(), 'unexpected UI trace')
     cards = retail_ui.card_counts(meta, text)
     if cards is not None:
         result['retail_ui']['cards'] = cards

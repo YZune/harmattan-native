@@ -38,6 +38,10 @@ static int activity_event(int gesture, int pressed) {
                                 mode_event(fd, EV_KEY, BTN_TOUCH, pressed));
 }
 #endif
+#ifdef UI_TRACE
+#define TRACE_BRIDGE
+#include "replay_trace.h"
+#endif
 #include "windows.h"
 #include "presentation.h"
 
@@ -353,6 +357,9 @@ static int render_frame(const char *refresh, int snapshot) {
 #endif
     long source = frame_us();
     XImage *im = desktop_image();
+#ifdef UI_TRACE
+    trace_read = frame_us();
+#endif
 #ifdef SETTINGS_CHECK
     if (sheet)
         sheet_read_us = (unsigned)frame_us();
@@ -586,6 +593,10 @@ static void report_cards(void) {
 #endif
 
 int main(int argc, char **argv) {
+#ifdef UI_TRACE
+    if (!trace_start())
+        return 1;
+#endif
 #ifdef UI_CHECK
     if (argc != 2 || strcmp(argv[1], "--ui-check"))
 #else
@@ -871,6 +882,9 @@ int main(int argc, char **argv) {
 #endif
     if (!ready || !updates || errors)
         status = 11;
+#ifdef UI_TRACE
+    trace_event(TRACE_FINISH, trace_now(), status, updates, errors);
+#endif
     printf("END status=%d updates=%d touch=%d swipes=%d cancelled=%d errors=%d\n", status, updates,
            real_events, returning, restored, errors);
 #ifdef WITH_HARDWARE

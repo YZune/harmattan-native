@@ -264,6 +264,9 @@ static void inspect(void) {
         }
         swipe_origin = None;
 #endif
+#ifdef UI_TRACE
+        trace_event(TRACE_FRONT, trace_now(), win[top], top, old[front]);
+#endif
         front = top;
     }
 #if defined(WITH_MCOMPOSITOR) && defined(DESKTOP_CHECK)
@@ -274,6 +277,16 @@ static void inspect(void) {
     while (notices-- > 0) {
         XEvent e;
         XNextEvent(d, &e);
+#ifdef UI_TRACE
+        if (!e.xany.send_event && e.xany.window == root) {
+            if (e.type == MapNotify)
+                trace_event(TRACE_MAP, trace_now(), e.xmap.window, 0, 0);
+            if (e.type == UnmapNotify)
+                trace_event(TRACE_UNMAP, trace_now(), e.xunmap.window, 0, 0);
+            if (e.type == DestroyNotify)
+                trace_event(TRACE_DESTROY, trace_now(), e.xdestroywindow.window, 0, 0);
+        }
+#endif
 #if defined(WITH_HARDWARE) && !defined(WITH_MCOMPOSITOR)
         if (keyboard && e.type == shape_event) {
             const XShapeEvent *shape = (const XShapeEvent *)&e;

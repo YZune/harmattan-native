@@ -3,8 +3,13 @@
  * be reading from its mapping. No new frame is needed to flush a lone job. */
 #include <pthread.h>
 
-#ifdef SETTINGS_CHECK
+#if defined(SETTINGS_CHECK) || (defined(UI_TRACE) && !defined(MOTION_CHECK))
 #include "motion_tag.h"
+#endif
+#ifdef UI_TRACE
+static unsigned trace_read;
+#endif
+#ifdef SETTINGS_CHECK
 static unsigned sheet_read_us;
 #endif
 
@@ -15,6 +20,9 @@ struct frame_job {
     long waited, writing, finished;
     VkResult result;
     int mismatch, written;
+#ifdef UI_TRACE
+    unsigned read_us, grid;
+#endif
 #ifdef MOTION_CHECK
     long flip_request;
     int coverage, pair;
@@ -123,6 +131,9 @@ static void completed_write(struct frame_job job) {
     totals.write_us += time - job.writing;
     totals.written += (job.rows.end - job.rows.begin) * stride;
     ++updates;
+#ifdef UI_TRACE
+    trace_event(TRACE_PAGE, time, updates, job.read_us, job.grid);
+#endif
     if (updates == 1 || (updates % 50 == 0 && updates <= 1000))
         printf("PRESENT updates=%d contacts=%d\n", updates, real_events);
     unverified = 1;
@@ -266,6 +277,12 @@ static int show(struct rows rows, int check, long source) {
     struct frame_job job = {.rows = rows, .check = check,
                             .partial = slots[index].groups.begin > 0, .started = source,
                             .scaling = scaling, .submitted = frame_us()};
+#ifdef UI_TRACE
+    job.read_us = trace_read;
+#if !defined(MOTION_CHECK) && !defined(SETTINGS_CHECK)
+    job.grid = motion_tag(previous, WIDTH*4, TAG_UPRIGHT);
+#endif
+#endif
 #ifdef SETTINGS_CHECK
     job.trace = sheet;
     job.acquired = sheet_read_us;
@@ -294,6 +311,11 @@ static int show(struct rows rows, int check, long source) {
         if (stream_app && !motion_path && job.tag == swap_tag)
             stream_app = NULL;
     }
+#endif
+#if defined(UI_TRACE) && (defined(MOTION_CHECK) || defined(SETTINGS_CHECK))
+    /* These timed runs already sample the scene. Never add or repeat a
+     * grid read on their presentation path. Zero elsewhere means untagged. */
+    job.grid = job.tag;
 #endif
     pthread_mutex_lock(&output.mutex);
     output.jobs[index] = job;

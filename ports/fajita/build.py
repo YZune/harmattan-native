@@ -252,6 +252,9 @@ def create(args):
             flags.append('-DWITH_WORKLOAD=1')
     if ui_check:
         flags.append('-DUI_CHECK=1')
+    trace = ui_check and gles and not (performance or resident_mode)
+    if trace:
+        flags.append('-DUI_TRACE=1')
     if probe:
         flags.extend([f'-DPROBE_NAME="{probe}"', f'-DPROBE_{probe.upper()}=1'])
     if getattr(args, 'ui_check', False) or probe == 'wallpaper':
@@ -491,6 +494,8 @@ def create(args):
         report['rescue_copy'] = sha(key)
     if parallel_xz:
         report['parallel_xz'] = True
+    if trace:
+        report['trace_version'] = 1
     if probe:
         report['probe'] = probe
     if desktop_check:
