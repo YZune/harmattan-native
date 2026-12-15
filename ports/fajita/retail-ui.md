@@ -229,6 +229,26 @@ python3.12 -B ports/fajita/verify.py "$BUILD" --rootfs "$ROOTFS" --check-shader 
 
 Both files are part of the paired RAM image. [PID 1](hot_modules.h) checks each digest on the same descriptor used for loading, requires a live module, checks for zero references, requests normal removal and verifies disappearance before the next load. The final state has no trial module. There is no forced removal or USB module loader. On a failure preserve the evidence and stop.
 
+### Switching backlight code in RAM
+
+Use the same `--trials` output and paired launch procedure as above. Only for this diagnostic, replace the usual `--ams641rw` and `--panel-state` arguments in the offline desktop build with the following pair, and select `--probe launch` with `--hot-display`. Keep the standard 150 second limit.
+
+```sh
+--ams641rw "$MODULES/panel.ko" --panel-state "$MODULES/fajita_panel_state.ko" \
+    --probe launch --hot-display "$MODULES/helper.ko" "$MODULES/packet.ko"
+```
+
+The [diagnostic driver](hot-display/route.h) holds a module reference for just one synchronous transfer. The first [implementation](hot-display/fajita_trial.c) handles the existing 480 request and the second handles 512. One calls the standard kernel helper and the other sends the same two big-endian bytes with DCS command `0x51`. Reverse the module arguments in a fresh build to test both at each level. There are no extra writes, panel resets, display mode changes or driver rebinds.
+
+After the independent image check, fresh pairing, preflight and one-use RAM boot, verify the capture.
+
+```sh
+python3.12 -B ports/fajita/verify.py "$BUILD" --rootfs "$ROOTFS" --check-shader \
+    --capture "$CAPTURE" --require-hardware --probe launch --hot-display
+```
+
+Each module must handle exactly one successful transfer. PID 1 checks the panel reply before switching. Verification matches the write to the completed KMS refresh and checks that the normal path wrote 384 after unloading and that the panel returned 384 at the end. These readings cannot confirm visible light. Use the regular panel modules and a separate full [motion replay](mcompositor.md#what-qualifies-as-a-pass) for acceptance. Changes to the bound driver itself, the kernel image, MSM, DPU, DSI or the device tree still require a new RAM boot.
+
 ### Incremental builds
 
 On the paired offline desktop add `--parallel-xz --build-cache "$CACHE"` to the normal build. Choose a separate, user-owned private directory outside Git. Give each build and capture a new output directory. Only use a trusted local cache. It contains compressed private inputs and compiled code. Omit both options for an uncached default build.
@@ -242,3 +262,5 @@ The original filesystem, package and ELF checks still run. The image must unpack
 On the paired 6T, time from RAM boot acknowledgement to fastboot return was 76 s for Wallpaper, 72 s for Phone, 64 s for Keyboard, 61 s for Launch and 63 s for Lock. The full Settings and Motion replays each took 180 s. The shorter schedules cover fewer actions and have separate verdicts. Phone still took 72 s with the trace enabled. The two trial builds and restoration took 724, 703 and 709 ms respectively from the restart request through the clock query on the last trial run. The whole launch probe still took 61 s.
 
 On the same build host, three alternating Phone builds per configuration gave median build times of 25.47 s with parallel XZ alone and 14.51 s with a warm cache. Including the separate original filesystem and shader checks, the medians were 30.73 and 19.79 s. Initial cache population took 27.35 s for the build alone. Changing from Phone to Settings rebuilt five of 23 cacheable compiler outputs and two of nine reusable XZ blocks. All builds used new output directories. These measurements exclude investigation time and human interaction.
+
+On the same 6T the final kernel counter check switched from CPU to memory in 33.3 ms. The backlight checks switched from helper to packet in 24.3 ms and in reverse in 36.7 ms. Each time runs from the start of normal removal through the next live module, including digest verification. Each launch probe still took 61 s. One boot covers two different requests. Comparing both implementations at the same level takes both orders. With all seven modules, rebuilding the export table took 231.55 s in total and reusing it took 33.73 s, one build each. All seven outputs and the export table matched byte for byte.

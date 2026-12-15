@@ -268,6 +268,9 @@ static void session_environment(void) {
     setenv("LC_ALL", SESSION_LANG, 1);
     setenv("M_OUTPUT_LEVEL", "warning", 1);
 }
+#if defined(HOT_KERNEL) || defined(HOT_DISPLAY)
+#include "hot_modules.h"
+#endif
 static void start_view(void) {
     mkdir("/dev/shm", 01777);
     chmod("/dev/shm", 01777);
@@ -483,6 +486,14 @@ static void start_view(void) {
 #endif
 #endif
 #ifdef UI_CHECK
+#ifdef HOT_DISPLAY
+    /* Install the first transfer provider before the bridge can request it. */
+    if (!module_trials()) {
+        say("Early return: RAM display trial setup failed\n");
+        exited = 1;
+        return;
+    }
+#endif
     bridge = launch("/tmp/graphics", (char *[]){"/bin/xbridge", "--ui-check", 0});
 #else
     bridge = launch("/tmp/graphics", (char *[]){"/bin/xbridge", "--interactive", 0});
@@ -599,9 +610,6 @@ static void start_view(void) {
 #ifdef HOT_TIME
 #include "hot_time.h"
 #endif
-#ifdef HOT_KERNEL
-#include "hot_modules.h"
-#endif
 static void check_view(void) {
     poll_display_exit();
 #ifdef UI_CHECK
@@ -621,7 +629,7 @@ static void check_view(void) {
     child_status(&heartbeat, "Heartbeat");
     child_status(&mce_pid, "mce");
     child_status(&timed_pid, "timed");
-#ifdef HOT_KERNEL
+#if defined(HOT_KERNEL) || defined(HOT_DISPLAY)
     if (bridge > 0 && !module_trials()) {
         say("Early return: RAM module trial failed\n");
         exited = 1;

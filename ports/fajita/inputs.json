@@ -977,11 +977,19 @@
   "ram_modules": {
     "exports": "dbec3ba6a4b86ceaaf0b83a7f3250b885cc1db429aac60e4aef85e5d6ec4b6f2",
     "sources": {
-      "hot-kernel/fajita_trial.c": "13f404963bc57d356eaec306cd80201cfdbc7c3f75b6e5e8beb444461fe0f572"
+      "hot-kernel/fajita_trial.c": "13f404963bc57d356eaec306cd80201cfdbc7c3f75b6e5e8beb444461fe0f572",
+      "hot-display/fajita_trial.c": "fff2e5ffe361d77b9b822123fd31963ececc44a5f80a9d689db924d4913cec90",
+      "hot-display/route.h": "21b6e05a2ee7f5e2ea90341bd9d3212a2a3a13f145c4599d7768b9e3eb11bb9c"
     },
     "kernel": {
       "cpu": "650a8bd971310519f603fbf97c802596eac743ae26ed026f581139964a277870",
       "memory": "a4792101ba26cb7e426dab3987d6eb40a51ec3239f3cedabcd5d3913dd82d3b4"
+    },
+    "panel_source": "a66d4104634f4b272503fc884fd22fc213658a1c87598c75d70c72038c8c597e",
+    "panel": "4e9b398b7f858706270811dd2d26f0329171642ea61129b65a80d09b792ca4c8",
+    "display": {
+      "helper": "a9ac599582867d40b316dcd4e4ae2a6a36769c949fbee9a50e12c5b0ba5e3ac9",
+      "packet": "f2cb305ad2facd2f9b5f4e0cc3d4fb41688db431e09e2a1d4c1dfb2665e7c2e2"
     }
   },
   "dtb": "b0a8795ec0fab176c8527b567309b0f8b50e51abaf9b9a52b4dce66b566ec342",

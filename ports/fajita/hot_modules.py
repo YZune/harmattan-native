@@ -7,7 +7,7 @@ from image import require, sha
 
 SRC = Path(__file__).resolve().parent
 PATHS = ('trial-1.ko', 'trial-2.ko')
-KINDS = ('kernel',)
+KINDS = ('kernel', 'display')
 
 
 def source(lock, name):
@@ -20,6 +20,45 @@ def prepare_kernel(key, folder, lock):
     require(key in ('cpu', 'memory'), 'unexpected kernel trial')
     (folder/'fajita_trial.c').write_bytes(source(lock, 'hot-kernel/fajita_trial.c'))
     (folder/'Kbuild').write_text('obj-m := fajita_trial.o\nccflags-y += -DFAJITA_'+key.upper()+'\n')
+
+
+def prepare_display(key, folder, normal, lock):
+    """Keep the pinned Linux adaptation unchanged except at one brightness call."""
+    if key == 'panel':
+        name = 'fajita_ams641rw'
+        raw = (normal/(name+'.c')).read_text()
+        marker = 'static int s6e3fc2x01_panel_bl_update_status('
+        call = 'err = mipi_dsi_dcs_set_display_brightness_large(dsi, brightness);'
+        require(sha(raw.encode()) == lock['ams641rw']['adapted_sha256'] and
+                raw.count(marker) == raw.count(call) == 1, 'unexpected base AMS641RW code')
+        raw = raw.replace(marker, '#include "route.h"\n\n'+marker)
+        raw = raw.replace(call, 'err = trial_brightness(dsi, brightness);')
+        require(sha(raw.encode()) == lock['ram_modules']['panel_source'], 'changed trial panel')
+        (folder/(name+'.c')).write_text(raw)
+        (folder/'route.h').write_bytes(source(lock, 'hot-display/route.h'))
+    else:
+        require(key in ('helper', 'packet'), 'unexpected display trial')
+        name = 'fajita_trial'
+        (folder/(name+'.c')).write_bytes(source(lock, 'hot-display/fajita_trial.c'))
+    (folder/'Kbuild').write_text('obj-m := '+name+'.o\nccflags-y += -DFAJITA_'+key.upper()+'\n')
+    return name
+
+
+def display_cycle(key, i, first, second, start, end, shots, pages, text):
+    level, phase = [(480, 'first'), (512, 'settled')][i-1]
+    before = re.fullmatch(rf'{key} seq=1 us=(\d+) calls=0 at=0 level=0 status=0', first)
+    after = re.fullmatch(rf'{key} seq=2 us=(\d+) calls=1 at=(\d+) level={level} status=0', second)
+    require(before and after, 'missing or repeated display transfer')
+    a, b, at = int(before[1]), int(after[1]), int(after[2])
+    require(start <= a < at < b <= end and (i == 1 or shots[0] < at) and at < shots[i-1],
+            'display trial outside the original wake requests')
+    flip = re.findall(rf'^REFRESH phase={phase} updates=(\d+) content=1$', text, re.M)
+    require(len(flip) == 1 and 1 <= int(flip[0]) <= len(pages) and
+            at <= pages[int(flip[0])-1] <= b, 'no matching active refresh page')
+    dcs = re.findall(rf'^DCS phase={phase} seq=\d+ mode=(\d+) control=(\d+) level={level}$', text, re.M)
+    require(len(dcs) == 1 and int(dcs[0][0]) & 0x7c == 0x1c and int(dcs[0][1]) & 0x20,
+            'display trial missing direct panel reply')
+    return dict(level=level, written_us=at, update=int(flip[0]), flip_delay_us=pages[int(flip[0])-1]-at)
 
 
 def pins(lock, plan):
@@ -70,6 +109,8 @@ def verify(tree, meta, lock):
                                         'apps_check', 'desktop_check')), 'unpaired or mixed RAM module trial')
     plan = meta['module_trials']
     expected = pins(lock, plan)
+    require((b'/sys/module/fajita_ams641rw/parameters/route' in init) == (plan['kind'] == 'display'),
+            'wrong display trial entry point')
     require(('KMOD plan='+label(plan)+'\n').encode() in init and
             all(digest.encode()+b'\0' in init and path in tree.rows and
                 tree.rows[path].mode == 0o100600 and sha(tree.rows[path].data) == digest
@@ -89,8 +130,9 @@ def kernel_sample(key, value, seq, start, end):
 def check(plan, text, events):
     """Match the two module lifetimes with the independent bridge clock."""
     rows = re.findall(r'^KMOD (.*)$', text, re.M)
-    require(len(rows) == 10 and rows[0] == 'plan='+label(plan) and rows[-1] == 'restored=1' and
-            'KMOD failed' not in text, 'missing RAM module lifecycle')
+    display = plan['kind'] == 'display'
+    require(len(rows) == 10 and rows[0] == 'plan='+label(plan) and
+            (display or rows[-1] == 'restored=1'), 'missing RAM module lifecycle')
     shots = [e['us'] for e in events if e['kind'] == 'image']
     pages = [e['us'] for e in events if e['kind'] == 'page']
     require(len(shots) == 7 and shots == sorted(shots), 'wrong trial replay')
@@ -106,12 +148,21 @@ def check(plan, text, events):
         require(0 < insert <= 1_000_000 and 0 < remove <= 1_000_000 and
                 last <= start-insert < start < finish-remove < finish < shots[4],
                 'overlapping or delayed module transition')
-        a, b = [kernel_sample(key, row, seq, start, finish-remove)
-                for seq, row in enumerate((first, second), 1)]
-        changes = sum(a['us'] < t < b['us'] for t in pages)
-        require(shots[i] <= start-insert and a['us'] < shots[i+1] <= b['us'] and changes and
-                (key != 'memory' or a['total'] == b['total']), 'trial did not span the planned interaction')
-        cycles.append(dict(module=key, load_us=insert, unload_us=remove,
-                           samples=[a, b], flips=changes))
+        if display:
+            result = display_cycle(key, i, first, second, start, finish-remove, shots, pages, text)
+        else:
+            a, b = [kernel_sample(key, row, seq, start, finish-remove)
+                    for seq, row in enumerate((first, second), 1)]
+            changes = sum(a['us'] < t < b['us'] for t in pages)
+            require(shots[i] <= start-insert and a['us'] < shots[i+1] <= b['us'] and changes and
+                    (key != 'memory' or a['total'] == b['total']), 'trial did not span the planned interaction')
+            result = dict(samples=[a, b], flips=changes)
+        cycles.append(dict(module=key, load_us=insert, unload_us=remove, **result))
         last = finish
+    if display:
+        restore = re.fullmatch(r'restored=1 trials=2 failed=0 normal_us=(\d+) level=384', rows[-1])
+        require(restore and last < int(restore[1]) < shots[3] and
+                re.search(r'^DCS phase=end seq=\d+ mode=\d+ control=\d+ level=384$', text, re.M),
+                'missing normal backlight transfer after unloading')
+        cycles[-1]['restored_us'] = int(restore[1])
     return cycles

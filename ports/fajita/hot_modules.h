@@ -50,30 +50,74 @@ static int trial_unload(int slot) {
     return 1;
 }
 
-static int trial_sample(void) {
+#ifdef HOT_DISPLAY
+#include "hot_display_check.h"
+#endif
+static int trial_sample(unsigned step, const char *reply) {
     char buf[128];
     if (get(TRIAL_SYS "/parameters/sample", buf, sizeof buf))
         return 0;
     say("KMOD %s\n", buf);
+#ifdef HOT_DISPLAY
+    return trial_transfer(buf, step, reply);
+#else
+    (void)step;
+    (void)reply;
     return 1;
+#endif
 }
 
-/* Run while the real PR1.3 desktop is active. Bracket unlock and Home pan
- * with two reads each. Never sleep in the event loop awaiting a sample. */
+/* Each display provider takes exactly one of the two existing wake writes.
+ * For counters the sampling windows bracket unlock and the Home pan. */
 static int module_trials(void) {
-    static int step;
+    static unsigned step;
+#ifdef HOT_DISPLAY
+    static const char *const trigger[] = {
+        "\nPACK result=0\n", "\nDCS phase=first ", "\nDCS phase=settled ",
+        "\nUI_TEST image=2 label=unlocked "
+    };
+#else
     static const char *const trigger[] = {
         "\nUI_TEST image=1 label=lock ", "\nUI_TEST image=2 label=unlocked ",
         "\nUI_TEST image=3 label=early "
     };
-    if (step == 3 || !strstr(report, trigger[step]))
+#endif
+    if (step >= sizeof trigger / sizeof *trigger)
         return 1;
+    const char *line = strstr(report, trigger[step]);
+    if (!line)
+        return 1;
+#ifdef HOT_DISPLAY
+    if (step == 3) {
+        char route[128];
+        if (!trial_absent() || !is_fajita_panel() || !display_active() ||
+            !field_is("/sys/module/fajita_ams641rw/parameters/prepared", "1") ||
+            !field_is("/sys/module/fajita_ams641rw/parameters/enabled", "1") ||
+            get("/sys/module/fajita_ams641rw/parameters/route", route, sizeof route) ||
+            !trial_restored(route))
+            return 0;
+        say("KMOD restored=1 %s\n", route);
+        step++;
+        return 1;
+    }
+#endif
     if (!step)
         say("KMOD plan=" TRIAL_ORDER "\n");
-    if (step && (!trial_sample() || !trial_unload(step)))
+    if (step) {
+        int ok = trial_sample(step, line + strlen(trigger[step]));
+        if (!trial_unload(step) || !ok)
+            return 0;
+    }
+    if (++step < 3) {
+        if (!trial_load(step))
+            return 0;
+        if (trial_sample(0, NULL))
+            return 1;
+        trial_unload(step);
         return 0;
-    if (++step < 3)
-        return trial_load(step) && trial_sample();
+    }
+#ifndef HOT_DISPLAY
     say("KMOD restored=1\n");
+#endif
     return 1;
 }

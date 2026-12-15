@@ -1,6 +1,7 @@
 """Paired RAM modules. All fixtures are local, without a device or kernel privilege."""
 import json
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -101,3 +102,78 @@ class ModuleTrials(unittest.TestCase):
                 hot.check(plan, text.replace(a, b), events)
         with self.assertRaises(ValueError):
             hot.check(plan, text, events[:-1])
+
+    def test_driver_dispatch_and_failure(self):
+        for name in ('linux/module.h', 'linux/of.h', 'linux/sysfs.h', 'linux/timekeeping.h',
+                     'drm/drm_mipi_dsi.h', 'video/mipi_display.h'):
+            (self.folder/name).parent.mkdir(exist_ok=True)
+            (self.folder/name).touch()
+        for method in ('HELPER', 'PACKET'):
+            output = self.folder/method
+            subprocess.run(['cc', '-std=gnu11', '-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter',
+                            '-DFAJITA_'+method, '-I', self.folder, SRC/'tests/hot-display.c',
+                            '-o', output], check=True)
+            subprocess.run([output], check=True)
+
+    def test_display_lifetime(self):
+        events = [dict(kind='image', us=(i+1)*1000000) for i in range(7)]
+        events += [dict(kind='page', us=x) for x in (150000, 1150000)]
+        plan = dict(kind='display', order=['helper', 'packet'])
+        text = ('KMOD plan=display:helper,packet\n'
+                'KMOD live=1 us=100000 load_us=5000\n'
+                'KMOD helper seq=1 us=110000 calls=0 at=0 level=0 status=0\n'
+                'REFRESH phase=first updates=1 content=1\n'
+                'DCS phase=first seq=3 mode=159 control=32 level=480\n'
+                'KMOD helper seq=2 us=180000 calls=1 at=120000 level=480 status=0\n'
+                'KMOD absent=1 us=210000 unload_us=24000\n'
+                'KMOD live=2 us=225000 load_us=6000\n'
+                'KMOD packet seq=1 us=230000 calls=0 at=0 level=0 status=0\n'
+                'REFRESH phase=settled updates=2 content=1\n'
+                'DCS phase=settled seq=4 mode=159 control=32 level=512\n'
+                'KMOD packet seq=2 us=1250000 calls=1 at=1120000 level=512 status=0\n'
+                'KMOD absent=2 us=1290000 unload_us=26000\n'
+                'KMOD restored=1 trials=2 failed=0 normal_us=1600000 level=384\n'
+                'DCS phase=end seq=5 mode=159 control=32 level=384\n')
+        self.assertEqual([r['level'] for r in hot.check(plan, text, events)], [480, 512])
+        for line in text.splitlines(keepends=True):
+            with self.assertRaises(ValueError):
+                hot.check(plan, text.replace(line, ''), events)
+        for a, b in [('at=120000', 'at=170000'), ('at=1120000', 'at=980000'),
+                     ('calls=1', 'calls=0'), ('normal_us=1600000', 'normal_us=1200000'),
+                     ('failed=0', 'failed=1'), ('level=384', 'level=128'),
+                     ('trials=2', 'trials=1'), ('status=0', 'status=-5'), ('updates=2', 'updates=1'),
+                     ('mode=159', 'mode=0'), ('control=32', 'control=0')]:
+            with self.assertRaises(ValueError):
+                hot.check(plan, text.replace(a, b), events)
+        with self.assertRaises(ValueError):
+            hot.check(dict(kind='display', order=plan['order'][::-1]), text, events)
+
+    def test_display_driver_cannot_enter_normal_images(self):
+        from test_display import fake_tree
+        import ams641rw
+        stock, trial = fake_tree(), fake_tree(ams641rw.PANEL)
+        lock = dict(vmlinuz=image.sha(b'kernel'), dtb=image.sha(stock), modules={},
+                    ams641rw=dict(dtb_sha256=image.sha(trial), sha256=image.sha(b'normal'),
+                                  state_sha256=image.sha(b'state')), panel_state={},
+                    hardware=dict(modules={'algif_hash.ko': image.sha(b'hash')}),
+                    ram_modules=dict(panel=image.sha(b'trial'),
+                                     display={k: image.sha(k.encode()) for k in ('packet', 'helper')}),
+                    **{'uinput.ko': image.sha(b'input')})
+        tree = image.Tree()
+        for name, data in [('uinput', b'input'), ('algif_hash', b'hash'), ('fajita_panel_state', b'state'),
+                           ('fajita_ams641rw', b'trial')]:
+            tree.file(name+'.ko', data, 0o600)
+        def verify(plan=None):
+            packages.verify_payload(tree, lock, b'kernel', trial, False, True, True,
+                                    True, desktop=True, trials=plan)
+        with self.assertRaisesRegex(ValueError, 'changed kernel module'):
+            verify()
+        for path, key in zip(self.paths, ('packet', 'helper')):
+            path.write_bytes(key.encode())
+        plan, _ = hot.stage(tree, lock, 'display', self.paths)
+        verify(plan)
+        with self.assertRaisesRegex(ValueError, 'unexpected modules'):
+            verify()
+        tree.rows['fajita_ams641rw.ko'] = image.Entry(0o100600, b'normal')
+        with self.assertRaisesRegex(ValueError, 'changed kernel module'):
+            verify(plan)

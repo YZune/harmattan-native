@@ -139,6 +139,13 @@ def build(args):
                 hot_modules.prepare_kernel(key, folder, lock)
                 kbuild(obj, '/usr/bin/clang', 'modules', f'M={folder}')
                 publish(folder, 'fajita_trial', key, digest)
+            display = {'panel': lock['ram_modules']['panel'], **lock['ram_modules']['display']}
+            for key, digest in display.items():
+                folder = work/key
+                folder.mkdir()
+                name = hot_modules.prepare_display(key, folder, modules, lock)
+                kbuild(obj, '/usr/bin/clang', 'modules', f'M={folder}')
+                publish(folder, name, key, digest)
             require(file_sha(exports) == lock['ram_modules']['exports'], 'unexpected trial export table')
             shutil.copyfile(exports, out/'vmlinux.symvers')
         for path in work.glob('*.ko'):

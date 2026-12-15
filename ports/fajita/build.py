@@ -174,10 +174,14 @@ def create(args):
     ui_check = getattr(args, 'ui_check', False) or desktop_check or apps_check or power_check or motion_check
     probe = getattr(args, 'probe', None)
     trials = getattr(args, 'hot_time', None)
+    display_modules = getattr(args, 'hot_display', None)
     modules = getattr(args, 'hot_kernel', None)
+    if display_modules is not None:
+        require(modules is None, 'use one pair of modules per boot')
+        modules = display_modules
     if modules is not None:
         require(probe == 'launch' and args.panel_usb and not trials,
-                'use kernel modules only with the isolated launch probe')
+                'use trial modules only with the isolated launch probe')
     if trials is not None:
         require(probe == 'launch' and 1 <= len(trials) <= 3,
                 'use one to three clock trials with --probe launch')
@@ -392,7 +396,8 @@ def create(args):
     init_flags = ()
     if modules is not None:
         import hot_modules
-        trial_plan, init_flags = hot_modules.stage(tree, lock, 'kernel', modules)
+        kind = 'display' if display_modules is not None else 'kernel'
+        trial_plan, init_flags = hot_modules.stage(tree, lock, kind, modules)
     layout(tree, rid, args.chinese, bool(args.hardware), retail_mode)
     if install:
         tree.file('etc/install', commission.encode(install), 0o600)
@@ -583,6 +588,8 @@ def main():
                         help='pin a RAM clock trial for the launch probe (up to three)')
     parser.add_argument('--hot-kernel', type=Path, nargs=2, metavar='MODULE',
                         help='try both pinned kernel counters during --probe launch')
+    parser.add_argument('--hot-display', type=Path, nargs=2, metavar='MODULE',
+                        help='switch both pinned brightness implementations with the trial AMS641RW driver')
     replay.add_argument('--probe', choices=retail_ui.PROBES,
                         help='short paired diagnostic only, never a complete UI replay')
     replay.add_argument('--ui-check', action='store_true',

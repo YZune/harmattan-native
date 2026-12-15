@@ -80,7 +80,9 @@ def verify_payload(tree, lock, kernel, dtb, kernel_power, panel_state=False, ams
                 'wrong display driver combination or DTB')
         original = ams641rw.change_panel(dtb, ams641rw.PANEL, ams641rw.LEGACY)
         require(sha(original) == lock['dtb'], 'invalid DTB outside display binding')
-        modules['fajita_ams641rw.ko'] = lock['ams641rw']['sha256']
+        diagnostic = trials is not None and trials['kind'] == 'display'
+        modules['fajita_ams641rw.ko'] = (lock['ram_modules']['panel'] if diagnostic else
+                                         lock['ams641rw']['sha256'])
     else:
         require(sha(dtb) == lock['dtb'], 'wrong kernel or DTB')
     require(not resident or (hardware and ams and panel_state and not acoustic and not kernel_power and

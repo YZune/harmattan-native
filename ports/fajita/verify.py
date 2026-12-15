@@ -1372,6 +1372,7 @@ def main():
     ap.add_argument('--capture', type=Path)
     ap.add_argument('--hot-time', action='store_true', help='verify the pinned RAM clock trials')
     ap.add_argument('--hot-kernel', action='store_true', help='verify the pinned RAM kernel trials')
+    ap.add_argument('--hot-display', action='store_true', help='verify both AMS641RW transfers and restoration')
     ap.add_argument('--probe', choices=retail_ui.PROBES,
                     help='expect this short diagnostic capture, never a standard replay')
     ap.add_argument('--motion-out', type=Path, metavar='NEW_DIR',
@@ -1419,8 +1420,9 @@ def main():
         ap.error('--require-hardware needs a captured hardware build')
     if args.hot_time != bool(args.capture and 'hot_time' in meta):
         ap.error('clock trial captures also require --hot-time')
-    if args.hot_kernel != bool(args.capture and 'module_trials' in meta):
-        ap.error('kernel trial captures also require --hot-kernel')
+    kind = meta.get('module_trials', {}).get('kind') if args.capture else None
+    if (args.hot_kernel, args.hot_display) != (kind == 'kernel', kind == 'display'):
+        ap.error('module captures require the matching --hot-kernel or --hot-display')
     if args.probe != (meta.get('probe') if args.capture else None) or (args.probe and not args.require_hardware):
         ap.error('diagnostic captures require the matching --probe and --require-hardware')
     if args.capture and meta['mode'] == 'standalone':
