@@ -108,7 +108,8 @@ class ModuleTrials(unittest.TestCase):
                      'drm/drm_mipi_dsi.h', 'video/mipi_display.h'):
             (self.folder/name).parent.mkdir(exist_ok=True)
             (self.folder/name).touch()
-        for method in ('HELPER', 'PACKET'):
+        (self.folder/'route.h').write_bytes(hot.live_route((SRC/'hot-display/route.h').read_bytes()))
+        for method in ('HELPER', 'PACKET', 'BACKLIGHT'):
             output = self.folder/method
             subprocess.run(['cc', '-std=gnu11', '-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter',
                             '-DFAJITA_'+method, '-I', self.folder, SRC/'tests/hot-display.c',

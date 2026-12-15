@@ -3,6 +3,9 @@
  * The trial is removed before the host can submit another revision. */
 #include <linux/memfd.h>
 #define LIVE_SYS "/sys/module/fajita_trial"
+#ifdef LIVE_DISPLAY
+#include "live_display.h"
+#endif
 
 static int live_absent(void) {
     struct stat st;
@@ -43,6 +46,10 @@ static int live_sample(unsigned seq, unsigned type, unsigned index) {
     if (get(LIVE_SYS "/parameters/sample", buf, sizeof buf))
         return 0;
     say("MODULE sample=%u %s\n", seq, buf);
+#ifdef LIVE_DISPLAY
+    if (type == 4)
+        return live_light_sample(buf, index);
+#endif
     unsigned read_no;
     unsigned long us, a, b;
     char end;
@@ -65,11 +72,20 @@ static int live_request_page(void) {
 static int live_trial(unsigned seq, unsigned type, const unsigned char *data, unsigned size) {
     static long started;
     if (!started) {
-        if ((type != 2 && type != 3) || !live_install(data, size))
+        int allowed = type == 2 || type == 3;
+#ifdef LIVE_DISPLAY
+        allowed |= type == 4 && live_lit();
+#endif
+        if (!allowed || !live_install(data, size))
             return -1;
         started = live_us();
         say("MODULE live=%u us=%ld\n", seq, started);
-        if (live_sample(seq, type, 1) && live_request_page())
+        int ok = live_sample(seq, type, 1);
+#ifdef LIVE_DISPLAY
+        if (ok && type == 4)
+            ok = live_write_level(seq, 0);
+#endif
+        if (ok && live_request_page())
             return 0;
         live_remove();
         return -1;
@@ -85,6 +101,10 @@ static int live_trial(unsigned seq, unsigned type, const unsigned char *data, un
     if (!live_remove() || !ok)
         return -1;
     say("MODULE absent=%u page=%d stop=%ld us=%ld\n", seq, update, stop, live_us());
+#ifdef LIVE_DISPLAY
+    if (type == 4 && !live_write_level(seq, 1))
+        return -1;
+#endif
     started = 0;
     return 1;
 }

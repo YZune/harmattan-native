@@ -22,9 +22,18 @@ def prepare_kernel(key, folder, lock):
     (folder/'Kbuild').write_text('obj-m := fajita_trial.o\nccflags-y += -DFAJITA_'+key.upper()+'\n')
 
 
+def live_route(original):
+    # No trial handles the two wake writes. Only PID 1 can repeat the
+    # already active level after the normal replay, at most eight times.
+    old = b'if ((!trials && level == 480) || (trials == 1 && level == 512))'
+    require(original.count(old) == 1, 'unexpected brightness dispatch')
+    return original.replace(old, b'if (current->pid == 1 && level == 384 && !failed && trials < 8)').replace(
+        b'Only the two existing wake requests', b'Only current-level requests by PID 1')
+
+
 def prepare_display(key, folder, normal, lock):
     """Keep the pinned Linux adaptation unchanged except at one brightness call."""
-    if key == 'panel':
+    if key in ('panel', 'livepanel'):
         name = 'fajita_ams641rw'
         raw = (normal/(name+'.c')).read_text()
         marker = 'static int s6e3fc2x01_panel_bl_update_status('
@@ -35,7 +44,14 @@ def prepare_display(key, folder, normal, lock):
         raw = raw.replace(call, 'err = trial_brightness(dsi, brightness);')
         require(sha(raw.encode()) == lock['ram_modules']['panel_source'], 'changed trial panel')
         (folder/(name+'.c')).write_text(raw)
-        (folder/'route.h').write_bytes(source(lock, 'hot-display/route.h'))
+        route = source(lock, 'hot-display/route.h')
+        if key == 'livepanel':
+            route = live_route(route)
+            require(sha(route) == lock['ram_modules']['live_route'], 'wrong live display route')
+        (folder/'route.h').write_bytes(route)
+    elif key == 'backlight':
+        name = 'fajita_trial'
+        (folder/(name+'.c')).write_bytes(source(lock, 'live-display/fajita_trial.c'))
     else:
         require(key in ('helper', 'packet'), 'unexpected display trial')
         name = 'fajita_trial'

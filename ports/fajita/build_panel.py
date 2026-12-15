@@ -152,6 +152,7 @@ def build(args):
                 kbuild(obj, '/usr/bin/clang', 'modules', f'M={folder}')
                 publish(folder, 'fajita_trial', key, digest)
             display = {'panel': lock['ram_modules']['panel'], **lock['ram_modules']['display']}
+            display.update(lock['ram_modules']['live'])
             for key, digest in display.items():
                 folder = work/key
                 folder.mkdir()

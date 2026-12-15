@@ -14,7 +14,8 @@ import build_panel
 from image import file_sha, require, sha
 
 SRC = Path(__file__).resolve().parent
-TARGETS = {'cpu': 'kernel', 'memory': 'kernel', 'helper': 'display', 'packet': 'display'}
+TARGETS = {'cpu': 'kernel', 'memory': 'kernel', 'helper': 'display', 'packet': 'display',
+           'backlight': 'live'}
 LIMIT = 32768
 
 
@@ -58,7 +59,7 @@ def rebuild(kit, target, out, source=None, digest=None):
     start = time.monotonic_ns()
     require(target in TARGETS and (source is None) == (digest is None), 'bad source or module target')
     kind = TARGETS[target]
-    path = 'hot-'+kind+'/fajita_trial.c'
+    path = 'live-display/fajita_trial.c' if kind == 'live' else 'hot-'+kind+'/fajita_trial.c'
     lock = json.loads((SRC/'inputs.json').read_bytes())['ram_modules']
     data = (source or SRC/path).read_bytes()
     digest = digest if source else lock['sources'][path]

@@ -36,6 +36,28 @@ class Update(unittest.TestCase):
             with self.assertRaises(ValueError):
                 try_frame(*args)
 
+    def test_display_scope(self):
+        source = (SRC/'live-display/fajita_trial.c').read_bytes()
+        update.review('backlight', source.replace(b'level >> 8', b'level / 256'))
+        for bad in (source.replace(b'!= 384', b'!= 512'), source.replace(b'out[0]', b'#define x'),
+                    source.replace(b'out[1]', b'}'), source.replace(b'calls++', b'calls--')):
+            with self.assertRaises(ValueError):
+                update.review('backlight', bad)
+
+    def test_display_must_restore_after_unload(self):
+        pair = ['trial=2 start=38 read=40 trials=1 failed=0 normal_us=20 level=384',
+                'restored=2 start=61 read=65 trials=1 failed=0 normal_us=64 level=384']
+        first = 'sample=2 backlight seq=1 us=36 calls=0 at=0 level=0 status=0'
+        second = 'sample=2 backlight seq=2 us=53 calls=1 at=39 level=384 status=0'
+        def check(lines, after):
+            return update.check_backlight(lines, 2, 1, first, after, dict(read_us=42, us=49),
+                                          32, 56, 59, 70)
+        self.assertEqual(check(pair, second)['restored_us'], 64)
+        for a, b in [('64', '58'), ('20', '33'), ('failed=0', 'failed=1'), ('trials=1', 'trials=2'),
+                     ('at=39', 'at=45'), ('calls=1', 'calls=0'), ('384', '480')]:
+            with self.assertRaises(ValueError):
+                check([s.replace(a, b) for s in pair], second.replace(a, b))
+
     def test_must_span_a_real_flip(self):
         text = ('MODULE live=1 us=30\n'
                 'MODULE sample=1 cpu seq=1 us=31 little=300000 big=900000\n'

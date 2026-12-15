@@ -10,8 +10,8 @@ import time
 
 from image import require, sha
 
-MODES = ('link', 'kernel')
-TYPES = {2: 'cpu', 3: 'memory'}
+MODES = ('link', 'kernel', 'display')
+TYPES = {2: 'cpu', 3: 'memory', 4: 'backlight'}
 HEADER = struct.Struct('<4s16sBBH32s')
 OPEN = re.compile(r'opened=(\w+) nonce=([0-9a-f]{32}) us=(\d+)')
 ACK = re.compile(r'ack=(\d+) type=(\d+) bytes=(\d+) first=(\d+) verified=(\d+) done=(\d+) tag=([0-9a-f]{64})')
@@ -45,6 +45,8 @@ def verify_image(tree, meta, build):
     modules = enabled and meta['live_session']['mode'] != 'link'
     require((b'/run/live-refresh' in bridge) == (b'/run/live-refresh' in init) ==
             (b'MODULE live=' in init) == modules, 'mixed live module loader')
+    require((b'BACKLIGHT %s=%u start=' in init) == (b'backlight seq=%u us=' in init) == (enabled and meta['live_session']['mode'] == 'display'),
+            'unexpected live panel dispatcher')
     if not enabled:
         return
     plan, hw = meta['live_session'], meta.get('hardware') or {}
@@ -80,7 +82,8 @@ def decode(mode, key, nonce, seq, raw):
     else:
         require(mode in MODES and
                 ((not kind and not n and seq > 1 and source == bytes(32)) or
-                 (seq <= 8 and kind in TYPES and n >= 1024 and source != bytes(32))),
+                 (seq <= 8 and kind in TYPES and n >= 1024 and source != bytes(32) and
+                  (kind != 4 or mode == 'display'))),
                 'invalid module type or close')
     return kind, raw[HEADER.size:-32], source
 
@@ -198,6 +201,8 @@ def check(plan, key, session, text, events):
         last, host = done, record['received']
     if plan['mode'] != 'link':
         import live_update
+        require(any(row['target'] == 'backlight' for row in rows) == (plan['mode'] == 'display'),
+                'missing or unexpected display revision')
         live_update.check_modules(session, text, events, rows)
     else:
         require(not re.search(r'^MODULE ', text, re.M), 'unexpected module on link check')

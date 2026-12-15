@@ -410,6 +410,8 @@ def create(args):
     if live:
         live_plan = live_session.stage(tree, out, live)
         init_flags = [f'-DLIVE_MODE="{live}"']
+        if live == 'display':
+            init_flags.append('-DLIVE_DISPLAY=1')
     layout(tree, rid, args.chinese, bool(args.hardware), retail_mode)
     if install:
         tree.file('etc/install', commission.encode(install), 0o600)
@@ -504,7 +506,8 @@ def create(args):
             hardware.verify(tree, out, extra, lock['hardware'], standalone=standalone)
         packages.verify_payload(tree, lock, kernel, dtb, False, bool(args.panel_state),
                                 bool(args.ams641rw), bool(args.hardware), args.acoustic_check,
-                                resident=resident_mode, desktop=retail_mode, trials=trial_plan)
+                                resident=resident_mode, desktop=retail_mode, trials=trial_plan,
+                                live_display=live == 'display')
         verify_mode(tree, rid, device, args.keyboard, panel, standalone=standalone, ui_check=ui_check)
         require(not any('qemu' in path.lower() for path in tree.rows), 'unexpected emulator file')
         codec = 'xz' if args.organiser or args.chinese else 'gzip'

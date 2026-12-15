@@ -26,6 +26,14 @@ def review(target, data):
     """
     kind = build.TARGETS[target]
     lock = read(build.SRC/'inputs.json')
+    if kind == 'live':
+        baseline = hot_modules.source(lock, 'live-display/fajita_trial.c')
+        prefix = baseline[:baseline.index(b'{')+1]
+        suffix = baseline[baseline.index(b'}'):]
+        body = data[len(prefix):-len(suffix)]
+        require(data.startswith(prefix) and data.endswith(suffix) and 0 < len(body) < 4096 and
+                not any(t in body for t in (b'#', b'{', b'}')), 'edit only the encode_level body')
+        return
     baseline = hot_modules.source(lock, 'hot-'+kind+'/fajita_trial.c')
     first, last = b'#ifdef FAJITA_CPU\n', b'#endif\n}'
     prefix, region = baseline.split(first, 1)
@@ -52,9 +60,28 @@ def validate(session, seq, target, data, source):
     return receipt
 
 
+def check_backlight(pair, i, count, first, second, page, ready, unload, finish, done):
+    matches = []
+    for label, value in zip(('trial', 'restored'), pair, strict=True):
+        r = re.fullmatch(rf'{label}={i} start=(\d+) read=(\d+) trials={count} failed=0 normal_us=(\d+) level=384',
+                         value)
+        require(r, 'missing successful bound backlight transfer')
+        matches.append(tuple(map(int, r.groups())))
+    (start, read_us, old), (restore, confirm, normal) = matches
+    a = re.fullmatch(rf'sample={i} backlight seq=1 us=(\d+) calls=0 at=0 level=0 status=0', first)
+    b = re.fullmatch(rf'sample={i} backlight seq=2 us=(\d+) calls=1 at=(\d+) level=384 status=0', second)
+    require(a and b and 0 < old < ready <= int(a[1]) <= start <= int(b[2]) <= read_us <=
+            page['read_us'] <= page['us'] <= int(b[1]) <= unload and
+            finish <= restore <= normal <= confirm <= done, 'incorrect backlight write or restore time')
+    return dict(written_us=int(b[2]), restored_us=normal, level=384)
+
+
 def check_modules(session, text, events, rows):
     records = re.findall(r'^MODULE (.*)$', text, re.M)
     pages = [e for e in events if e['kind'] == 'page']
+    writes = re.findall(r'^BACKLIGHT (.*)$', text, re.M)
+    count = 0
+    require(len(writes) == 2*sum(r['target'] == 'backlight' for r in rows), 'wrong backlight count')
     require(len(records) == 4*len(rows), 'missing or duplicate module records')
     for i, row in enumerate(rows, 1):
         target = row['target']
@@ -66,6 +93,12 @@ def check_modules(session, text, events, rows):
         page, unload, finish = map(int, absent.groups())
         require(row['verified'] <= ready < unload < finish <= row['done'] and
                 1 <= page <= len(pages), 'bad live module clock or page')
+        row.update(load_us=ready-row['verified'], unload_us=finish-unload, page=page, resident_us=unload-ready)
+        if target == 'backlight':
+            count += 1
+            row.update(check_backlight(writes[count*2-2:count*2], i, count, first, second,
+                                       pages[page-1], ready, unload, finish, row['done']))
+            continue
         samples = []
         for idx, value in enumerate((first, second), 1):
             prefix = f'sample={i} '
@@ -74,8 +107,7 @@ def check_modules(session, text, events, rows):
         a, b = samples
         require(a['us'] <= pages[page-1]['read_us'] <= pages[page-1]['us'] <= b['us'] and
                 (target != 'memory' or a['total'] == b['total']), 'missing live page or changed total')
-        row.update(load_us=ready-row['verified'], unload_us=finish-unload,
-                   samples=samples, page=page, resident_us=unload-ready)
+        row['samples'] = samples
 
 
 def active(build_dir, capture):

@@ -46,7 +46,7 @@ static int mipi_dsi_dcs_set_display_brightness_large(struct mipi_dsi_device *dsi
     last = level;
     return error;
 }
-#ifdef FAJITA_PACKET
+#if defined(FAJITA_PACKET) || defined(FAJITA_BACKLIGHT)
 static ssize_t mipi_dsi_dcs_write(struct mipi_dsi_device *dsi, int cmd, const void *p, size_t n) {
     const unsigned char *bytes = p;
     assert(cmd == 0x51 && n == 2 && refs == 1);
@@ -54,6 +54,33 @@ static ssize_t mipi_dsi_dcs_write(struct mipi_dsi_device *dsi, int cmd, const vo
     return rc ? rc : 3;
 }
 #endif
+#ifdef FAJITA_BACKLIGHT
+typedef unsigned char u8;
+#define noinline __attribute__((noinline))
+static struct task { int pid; } task, *current = &task;
+#include "../live-display/fajita_trial.c"
+#include "route.h"
+
+int main(void) {
+    struct mipi_dsi_device panel = {.attached=1, .lanes=4, .dev="ae94000.dsi.0"};
+    char buf[128];
+    assert(!trial_init());
+    present = 1;
+    assert(!trial_brightness(&panel, 384) && !calls && !refs);
+    task.pid = 1;
+    assert(!trial_brightness(&panel, 480) && !calls && !refs);
+    assert(fajita_trial_write(&panel, 512) == -EINVAL && writes == 2);
+    assert(ops.get(buf, NULL) > 0 && strstr(buf, "calls=0"));
+    assert(!trial_brightness(&panel, 384) && calls == 1 && last == 384 && !refs);
+    assert(ops.get(buf, NULL) > 0 && strstr(buf, "level=384 status=0"));
+    assert(ops.get(buf, NULL) == -EOVERFLOW);
+    assert(trial_brightness(&panel, 384) == -EBUSY && writes == 3 && !refs);
+    assert(route_ops.get(buf, NULL) > 0 && strstr(buf, "trials=2 failed=1"));
+    assert(!trial_brightness(&panel, 384) && writes == 4 && calls == 1);
+    trial_exit();
+    return 0;
+}
+#else
 #include "../hot-display/fajita_trial.c"
 #include "../hot-display/route.h"
 #include "../hot_display_check.h"
@@ -98,3 +125,4 @@ int main(void) {
     trial_exit();
     return 0;
 }
+#endif

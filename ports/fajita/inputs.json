@@ -979,7 +979,8 @@
     "sources": {
       "hot-kernel/fajita_trial.c": "13f404963bc57d356eaec306cd80201cfdbc7c3f75b6e5e8beb444461fe0f572",
       "hot-display/fajita_trial.c": "fff2e5ffe361d77b9b822123fd31963ececc44a5f80a9d689db924d4913cec90",
-      "hot-display/route.h": "21b6e05a2ee7f5e2ea90341bd9d3212a2a3a13f145c4599d7768b9e3eb11bb9c"
+      "hot-display/route.h": "21b6e05a2ee7f5e2ea90341bd9d3212a2a3a13f145c4599d7768b9e3eb11bb9c",
+      "live-display/fajita_trial.c": "befadcd97546db37fa504e9461f6d539d6b7f24345490a4e790058beb2609e60"
     },
     "kernel": {
       "cpu": "650a8bd971310519f603fbf97c802596eac743ae26ed026f581139964a277870",
@@ -990,6 +991,11 @@
     "display": {
       "helper": "a9ac599582867d40b316dcd4e4ae2a6a36769c949fbee9a50e12c5b0ba5e3ac9",
       "packet": "f2cb305ad2facd2f9b5f4e0cc3d4fb41688db431e09e2a1d4c1dfb2665e7c2e2"
+    },
+    "live_route": "e7f534702d8fd327485c0f7239a450a3c6558b4f79e5f79f6ea7cc042b10f060",
+    "live": {
+      "livepanel": "12429b2e35ffa35c2338b575a5480aec572f740e9d24f6552d76e311c1104404",
+      "backlight": "827a6ccc6c54b229303187b6377843f755639309649041ba53bfc089e7c89d5e"
     }
   },
   "dtb": "b0a8795ec0fab176c8527b567309b0f8b50e51abaf9b9a52b4dce66b566ec342",

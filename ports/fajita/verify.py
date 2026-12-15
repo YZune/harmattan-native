@@ -230,7 +230,8 @@ def _checked_image(folder, *, check_shader, clock_libs=False):
     embedded = bool(extra and extra.get('embedded'))
     packages.verify_payload(tree, lock, kernel[:-len(dtb)], dtb, meta.get('kernel_power'), state, ams,
                             extra is not None, bool(extra and extra.get('acoustic_check')), embedded=embedded,
-                            resident=with_charger, desktop=retail_ui.mode(meta), trials=meta.get('module_trials'))
+                            resident=with_charger, desktop=retail_ui.mode(meta), trials=meta.get('module_trials'),
+                            live_display=meta.get('live_session', {}).get('mode') == 'display')
     require(not standalone or (extra and meta['usb_id'] is None), 'incomplete standalone image')
     late = hardware.verify(tree, folder, extra, lock.get('hardware'), standalone=standalone) or {}
     copy = meta.get('rescue_copy')
@@ -642,7 +643,7 @@ def check_display_init(text):
         require(found, 'missing or out-of-order AMS641RW setup '+item.strip())
 
 
-def dcs_readings(text, manual, *, ams=False):
+def dcs_readings(text, manual, *, ams=False, revisions=0):
     """Decode panel responses separately from cached backlight class values."""
     module = 'module /fajita_panel_state.ko loaded\n'
     require(text.count(module) == 1 and text.count('module /fajita_panel_state.ko ') == 1,
@@ -665,7 +666,7 @@ def dcs_readings(text, manual, *, ams=False):
             phases[:len(initial)] == initial and
             [p for p in phases if p in ('home', 'end')] == ['home', 'end'] and
             [p for p in phases if p not in ('home', 'end')] ==
-            initial + ['first', 'settled'] + ['manual', 'restored'] * manual,
+            initial + ['first', 'settled'] + ['manual', 'restored'] * manual + ['revision', 'baseline'] * revisions,
             'missing, repeated or out-of-order DCS sample')
     if ams:
         require(text.index(module) < text.index('DCS phase=online ') < text.index('DEVICES_SAMPLED\n'),
@@ -679,7 +680,8 @@ def dcs_readings(text, manual, *, ams=False):
 
 def check_ams_readings(rows, levels=()):
     """Require unambiguous hardware responses. These do not measure emitted light."""
-    expected = {'first': 480, 'manual': 480, 'settled': 512, 'restored': 512, 'online': 512}
+    expected = {'first': 480, 'manual': 480, 'settled': 512, 'restored': 512, 'online': 512,
+                'revision': 384, 'baseline': 384}
     for row in rows:
         phase = row['phase']
         require(min(row['mode'], row['control'], row['level']) >= 0,
@@ -1083,7 +1085,7 @@ def _panel(meta, session, *, expired_scan, samples=None, threads=None, motion=No
         import live_session
         result['live_session'] = live_session.check(meta['live_session'], live_key, session, text, events)
     else:
-        require(not re.search(r'^(?:LIVE|MODULE) ', text, re.M) and not (session/'window.json').exists(), 'unexpected live data')
+        require(not re.search(r'^(?:LIVE|MODULE|BACKLIGHT) ', text, re.M) and not (session/'window.json').exists(), 'unexpected live data')
     cards = retail_ui.card_counts(meta, text)
     if cards is not None:
         result['retail_ui']['cards'] = cards
@@ -1102,7 +1104,11 @@ def _panel(meta, session, *, expired_scan, samples=None, threads=None, motion=No
         result['manual_wakes'] = check_recovery(text, updates, desktop=retail_ui.mode(meta),
                                                  recommit=meta.get('display_recommit', False))
     if meta.get('panel_state'):
-        result['dcs'] = dcs_readings(text, result['manual_wakes'], ams=ams)
+        count = sum(r.get('target') == 'backlight' for r in result.get('live_session', ()))
+        result['dcs'] = dcs_readings(text, result['manual_wakes'], ams=ams, revisions=count)
+        if count:
+            require(result['dcs'][-1]['phase'] == 'end' and result['dcs'][-1]['level'] == 384,
+                    'missing final baseline backlight reply')
         result['dpu_vsync'] = check_dpu(text)
         if ams:
             levels = []

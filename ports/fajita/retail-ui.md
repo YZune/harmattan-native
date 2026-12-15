@@ -282,6 +282,12 @@ python3.12 -B ports/fajita/live_update.py "$BUILD" --capture "$CAPTURE" --finish
 
 The paired Mac authorizes kernel code for this boot. Use only trusted, reviewed code. Transfer authentication and interface checks cannot isolate a faulty kernel module. Keep the build tree, key, image and capture under the developer's control. There is no shell or input for a precompiled module. Each of one to eight revisions uses a fresh compilation and a sealed anonymous RAM file. PID 1 checks two samples around a real active page readback, zero references and normal removal. A rejected transfer stops the session. Check the capture as above with `--live-session kernel`. Retain all source snapshots, binaries and receipts privately.
 
+### Updating the AMS641RW backlight during a boot
+
+Use a current `--trials --keep-kbuild` kit. In the offline launch build replace the normal `--ams641rw` argument with `--ams641rw "$MODULES/livepanel.ko"`. Keep the regular state module. Choose `--probe launch --live-session display` for both build and capture verification. Use the same live pairing, submission and finish commands. Set `--target backlight` and edit only the body of `encode_level` in a copy of [this C file](live-display/fajita_trial.c). CPU and memory revisions can share the same window. At least one backlight revision is required.
+
+The separate panel build limits dispatch to PID 1 repeating the current 384 level. Startup and all other callers retain the normal path. The transfer checks both encoded bytes before issuing the original DCS command. For each revision, require a successful single write, a normal panel reply, a KMS page readback, normal unloading and another write and reply through the bound driver. The session ends with a further independent reading. A different current level stops the test. No blanking, driver rebind or new screen mode is involved. Restore the normal panel for the full [motion replay](mcompositor.md#what-qualifies-as-a-pass).
+
 ### Incremental builds
 
 On the paired offline desktop add `--parallel-xz --build-cache "$CACHE"` to the normal build. Choose a separate, user-owned private directory outside Git. Give each build and capture a new output directory. Only use a trusted local cache. It contains compressed private inputs and compiled code. Omit both options for an uncached default build.
