@@ -23,15 +23,20 @@ static void observe_button(void) {
         WIDTH-BUTTON_X-BUTTON_W, BUTTON_H, BUTTON_W, AllPlanes, ZPixmap) : NULL;
     if (!tile)
         return;
-    int peak[3] = {0};
+    int peak[4] = {0};
     for (int y = 0; y < BUTTON_H; ++y) {
         for (int x = 0; x < BUTTON_W; ++x) {
             unsigned long pixel = XGetPixel(tile, y, BUTTON_W-1-x);
             for (int c = 0; c < 3; ++c) {
                 int actual = (pixel >> (8*c)) & 255;
                 int base = unpressed[y][4*x+c];
-                for (int i = 0; i < 3; ++i) {
-                    int delta = abs(actual - (base >> i));
+                /* Home paints the label as a separate child. During a
+                 * warm raise the icon may already be at full strength. */
+                int product = base * 191;
+                int caption = y < 92 ? base : ((product + (product >> 8) + 128) >> 8);
+                int values[4] = {base, base >> 1, base >> 2, caption};
+                for (int i = 0; i < 4; ++i) {
+                    int delta = abs(actual - values[i]);
                     if (delta > peak[i])
                         peak[i] = delta;
                 }
@@ -39,7 +44,8 @@ static void observe_button(void) {
         }
     }
     XDestroyImage(tile);
-    printf("WM button=%u full=%d half=%d quarter=%d\n", swap_serial, peak[0], peak[1], peak[2]);
+    printf("WM button=%u full=%d half=%d quarter=%d caption=%d\n",
+           swap_serial, peak[0], peak[1], peak[2], peak[3]);
 }
 
 /* A fullscreen client can repaint in direct mode after the press but

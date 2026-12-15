@@ -585,6 +585,26 @@ class Transport(unittest.TestCase):
                 verify.check_panel(meta, out)
             receiver.check_ui_report_space(report, receiver.report_limit(True))
 
+    def test_only_offline_motion_also_has_space_for_the_swap_trace(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            rid = 'HT6CC00114455'
+            reader = receiver.Capture(rid, out, motion=True)
+            report = reader.head.ljust(65534, b'x') + b'\n'
+            wire = reader.begin + report + reader.end
+            reader.add(wire)
+            self.assertEqual(reader.report, report)
+            self.assertEqual(reader.report_limit, 65536)
+            with self.assertRaisesRegex(ValueError, 'no room'):
+                receiver.check_ui_report_space(report, reader.report_limit)
+            with self.assertRaisesRegex(ValueError, 'invalid report'):
+                receiver.Capture(rid, out).add(wire)
+            with self.assertRaisesRegex(ValueError, 'invalid report'):
+                reader.add(reader.begin + report + b'\n' + reader.end)
+            for args in (dict(panel=True), dict(threads=True), dict(performance_log=object())):
+                with self.assertRaisesRegex(ValueError, 'motion stream'):
+                    receiver.Capture(rid, out, motion=True, **args)
+
     def test_ui_report_reserves_the_trailing_nul(self):
         marker = b'VIEWER_EXIT=finished\n'
         for workload in (False, True):

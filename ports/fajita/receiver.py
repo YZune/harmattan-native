@@ -99,9 +99,9 @@ class CaptureError(ValueError):
                          f'buffered={len(reader.buf)}')
 
 
-def report_limit(workload):
-    # Mirrors init.c. Per-action counters are exclusive to offline UI replays.
-    return 65536 if workload else 49152
+def report_limit(workload, *, motion=False):
+    # Match init.c. Only the two detailed offline replays need 64 KiB.
+    return 65536 if workload or motion else 49152
 
 
 def check_ui_report_space(report, limit):
@@ -115,11 +115,13 @@ def check_ui_report_space(report, limit):
 
 class Capture:
     def __init__(self, run_id, out, panel=False, expected_utc=None, progress=None, journal=None,
-                 performance_log=None, seconds=None, threads=False, workload=False):
+                 performance_log=None, seconds=None, threads=False, workload=False, motion=False):
         require(re.fullmatch('HT6[0-9A-F]{10}', run_id), 'bad report ID')
         self.out = out
         require(not workload or (not panel and performance_log is not None), 'unexpected workload stream')
-        self.report_limit = report_limit(workload)
+        require(not motion or (not panel and performance_log is None and not threads and not workload),
+                'unexpected motion stream')
+        self.report_limit = report_limit(workload, motion=motion)
         self.panel = panel
         self.expected_utc = expected_utc
         self.progress = progress
@@ -324,7 +326,7 @@ def listen(manifest, out, timeout=160, *, expected_utc=None, progress=None, wire
         perf = files.enter_context((out/'performance.txt').open('xb')) if manifest.get('performance') else None
         reader = Capture(manifest['run_id'], out, panel=manifest.get('mode') == 'panel',
                          expected_utc=expected_utc, progress=progress, performance_log=perf,
-                         workload=manifest.get('workload'),
+                         workload=manifest.get('workload'), motion=manifest.get('motion_check'),
                          seconds=(manifest.get('hardware') or {}).get('seconds'), threads=manifest.get('threads'))
         if wire is not None and expected_utc is not None and (
                 manifest['hardware'].get('modem_check') or manifest['hardware'].get('wifi_driver_only') or

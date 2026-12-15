@@ -463,16 +463,29 @@ def swipe_style(swipe):
     return zoom, dim, swipe[0x209a0:0x209a0+22]
 
 
+# The fourth state is a separate repaint of the caption below the icon.
+CAPTION_ONLY = 3
+
+
+def caption_channel(c):
+    # Qt 4's divide-by-255 approximation differs from nearest at c=253.
+    product = c * 191
+    return (product + (product >> 8) + 128) >> 8
+
+
 def button_feedback(text, serial):
     """Identify the pressed state from Home itself, never from the scanout under test."""
     rows = re.findall(r'^WM button=(.*)$', text, re.M)
-    sample = len(rows) == 1 and re.fullmatch(rf'{serial} full=(\d+) half=(\d+) quarter=(\d+)', rows[0])
+    sample = len(rows) == 1 and re.fullmatch(
+        rf'{serial} full=(\d+) half=(\d+) quarter=(\d+)(?: caption=(\d+))?', rows[0])
     require(sample, 'missing original launcher button for this swap')
-    # MButtonIconStyle:pressed applies half opacity. Home can also
-    # draw a cached pressed button at half opacity. Require an exact
-    # match for every channel of the unscaled icon and caption.
-    errors = [int(value) for value in sample.groups()]
-    require(errors.count(0) == 1 and max(errors) <= 255, 'inconsistent Home press feedback')
+    # Each value is the largest channel error over the entire unscaled
+    # button. The pinned icon and caption both include white pixels.
+    # Older records can prove only a uniform state.
+    errors = tuple(int(value) for value in sample.groups() if value is not None)
+    expected = ((0, 128, 192, 64), (128, 0, 64, 128), (192, 64, 0, 192), (64, 128, 192, 0))
+    require(0 in errors and errors == expected[errors.index(0)][:len(errors)],
+            'inconsistent Home press feedback')
     return errors.index(0)
 
 
@@ -485,12 +498,15 @@ def backdrop(moving, home, milli, style, pressed=0):
     light = 1 + (dim - 1)*progress
     edge = round(width)
     require(60 <= edge <= 336 and len(moving) == len(home) == 480*854*3, 'invalid exposed Home')
+    icon_level = 0 if pressed == CAPTION_ONLY else pressed
+    opacity = 1/(1 << icon_level)
     if pressed:
         # Third column, third row of the PR1.3 offline application grid.
         # Apply the observed opacity before bilinear filtering and shadow.
         home = bytearray(home)
-        shade_button = bytes(c >> pressed for c in range(256))
-        for y in range(352, 470):
+        caption = pressed == CAPTION_ONLY
+        shade_button = bytes(caption_channel(c) if caption else c >> pressed for c in range(256))
+        for y in range(444 if caption else 352, 470):
             begin = 3*(480*y+241)
             home[begin:begin+336] = home[begin:begin+336].translate(shade_button)
 
@@ -526,7 +542,8 @@ def backdrop(moving, home, milli, style, pressed=0):
                         'incorrect Home zoom, dimming or window shadow')
     require(detail > 1000, 'insufficient exposed Home detail')
     return dict(home_scale=round(scale, 4), home_light=round(light, 4),
-                button_opacity=1/(1 << pressed), shadow_channels=shaded)
+                button_opacity=opacity, caption_opacity=.75 if pressed == CAPTION_ONLY else opacity,
+                shadow_channels=shaded)
 
 
 class Capture:

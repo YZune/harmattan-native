@@ -169,16 +169,31 @@ class Motion(unittest.TestCase):
             motion.app_translation(bytes(SIZE), bytes(SIZE), 212000)
 
     def test_launcher_feedback_uses_the_same_swap_and_all_button_channels(self):
-        samples = ('full=0 half=128 quarter=192', 'full=128 half=0 quarter=64', 'full=192 half=64 quarter=0')
+        samples = ('full=0 half=128 quarter=192 caption=64', 'full=128 half=0 quarter=64 caption=128',
+                   'full=192 half=64 quarter=0 caption=192', 'full=64 half=128 quarter=192 caption=0')
         for state, peaks in enumerate(samples):
             record = f'WM button=31 {peaks}\n'
             self.assertEqual(motion.button_feedback(record, 31), state)
+            old = record.split(' caption=')[0]
+            if state == motion.CAPTION_ONLY:
+                with self.assertRaises(ValueError):
+                    motion.button_feedback(old, 31)
+            else:
+                self.assertEqual(motion.button_feedback(old, 31), state)
             for wrong in ('', record*2, record.replace('31', '32'), record+'WM button=bad\n',
+                          record.replace('=0', '=1'), record.replace('=64', '=63'),
                           'WM button=31 full=0 half=0 quarter=0',
                           'WM button=31 full=1 half=2 quarter=3', 'WM button=31 full=192 half=64 quarter=1',
-                          'WM button=31 full=0 half=256 quarter=192'):
+                          'WM button=31 full=0 half=256 quarter=192',
+                          'WM button=31 full=65 half=128 quarter=192 caption=0'):
                 with self.assertRaises(ValueError):
                     motion.button_feedback(wrong, 31)
+
+    def test_caption_matches_qt_premultiplication_at_the_rounding_boundary(self):
+        # The raw Home window reads 189 at 253. Nearest would yield 190.
+        values = (0, 1, 2, 3, 4, 127, 128, 129, 252, 253, 254, 255)
+        self.assertEqual([motion.caption_channel(c) for c in values],
+                         [0, 1, 1, 2, 3, 95, 96, 97, 189, 189, 190, 191])
 
     def test_pressed_button_and_the_row_above_stay_in_the_backdrop_check(self):
         # Remove shadow and zoom to exercise the exact button boundaries.
@@ -186,14 +201,16 @@ class Motion(unittest.TestCase):
         for y in range(36, 853):
             home[y*ROW:y*ROW+479*3] = bytes([200])*(479*3)
         style = (1, 1, b'')
-        for level in (0, 1, 2):
+        for level in (0, 1, 2, motion.CAPTION_ONLY):
+            caption = level == motion.CAPTION_ONLY
             moving = bytearray(home)
-            for y in range(352, 470):
+            for y in range(444 if caption else 352, 470):
                 start = y*ROW+241*3
-                moving[start:start+336] = bytes([200 >> level])*336
+                moving[start:start+336] = bytes([150 if caption else 200 >> level])*336
             result = motion.backdrop(moving, home, -300000, style, level)
-            self.assertEqual(result['button_opacity'], 1/(1 << level))
-            for x, y in ((297, 248), (297, 396), (241, 352), (352, 469), (353, 469)):
+            self.assertEqual(result['button_opacity'], 1 if caption else 1/(1 << level))
+            self.assertEqual(result['caption_opacity'], .75 if caption else 1/(1 << level))
+            for x, y in ((297, 248), (297, 396), (241, 352), (241, 443), (241, 444), (352, 469), (353, 469)):
                 damaged = moving.copy()
                 damaged[y*ROW+x*3] = 0
                 with self.assertRaises(ValueError):

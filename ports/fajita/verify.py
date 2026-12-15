@@ -933,7 +933,7 @@ def _panel(meta, session, *, expired_scan, samples=None, threads=None, motion=No
                                                   and meta.get('display_recommit') is (not retail_ui.mode(meta)))),
             'missing display fix')
     report = (session/'report.txt').read_bytes()
-    limit = report_limit(meta.get('workload'))
+    limit = report_limit(meta.get('workload'), motion=meta.get('motion_check') and meta['mode'] == 'ui-check')
     require(len(report) < limit and b'\0' not in report, 'invalid panel report')
     text = report.decode(errors='replace')
     require(text.startswith('HARMATTAN-RAM '+meta['run_id']+'\n'), 'wrong panel run')

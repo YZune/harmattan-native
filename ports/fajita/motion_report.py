@@ -284,7 +284,8 @@ function render(){
   if(entry.home_scale){
    row(t('桌面缩放','Home scale'),(entry.home_scale*100).toFixed(1)+'%')
    row(t('桌面亮度','Home brightness'),(entry.home_light*100).toFixed(1)+'%')
-   row(t('计算器按钮不透明度','Calculator button opacity'),(entry.button_opacity*100)+'%')
+   row(t('计算器图标不透明度','Calculator icon opacity'),(entry.button_opacity*100)+'%')
+   row(t('计算器文字不透明度','Calculator label opacity'),(entry.caption_opacity*100)+'%')
   }
  }else if(page===1){
   trio(['pan_left','centred','pan_right'],t(['左移','归位','右移'],['Left','Centred','Right']))
