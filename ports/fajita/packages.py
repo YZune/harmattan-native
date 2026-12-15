@@ -49,13 +49,15 @@ def mic_clock(dtb, lock, *, undo=False):
 
 
 def verify_payload(tree, lock, kernel, dtb, kernel_power, panel_state=False, ams=False,
-                   hardware=False, acoustic=False, *, embedded=False, resident=False):
+                   hardware=False, acoustic=False, *, embedded=False, resident=False, desktop=False):
     """Use the source lock independently of the output manifest."""
     require(sha(kernel) == lock['vmlinuz'], 'wrong kernel or DTB')
     if acoustic:
         require(hardware, 'microphone test requires hardware')
         dtb = mic_clock(dtb, lock, undo=True)
     modules = dict(lock['modules'])
+    if desktop:
+        modules['uinput.ko'] = lock['uinput.ko']
     require(not embedded or (hardware and not acoustic), 'unexpected embedded hardware mode')
     if hardware:
         require(ams, 'hardware extension requires AMS641RW')
@@ -88,8 +90,10 @@ def verify_payload(tree, lock, kernel, dtb, kernel_power, panel_state=False, ams
         require(sha(tree.resolve(name)) == digest, 'changed kernel module '+name)
 
 
-def prepare(cache, lock, dest, tree, kernel_power=False):
+def prepare(cache, lock, dest, tree, kernel_power=False, *, desktop=False):
     modules = ('gpi', 'rmi_core', 'rmi_i2c', 'bq27xxx_battery', 'bq27xxx_battery_i2c')
+    if desktop:
+        modules += ('uinput',)
     if kernel_power:
         modules += ('qcom-spmi-rradc', 'qcom_smbx')
     with payload(cache/'kernel.apk', lock['kernel.apk']) as archive:
@@ -112,7 +116,7 @@ def prepare(cache, lock, dest, tree, kernel_power=False):
                 archive.extract(item, path=dest/'musl', filter='data')
     links = {}
     for rel, meta in sorted(lock.items()):
-        if rel in ('kernel.apk', 'musl.apk'):
+        if rel in ('kernel.apk', 'musl.apk') or (desktop and rel == 'x11pkg/xvfb.apk'):
             continue
         if not rel.startswith('x11pkg/'):
             with payload(cache/rel, meta) as archive:

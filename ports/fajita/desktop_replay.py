@@ -95,13 +95,11 @@ COMPOSITED = {
 }
 
 
-# Pin both settled layouts, including the 6 x 92 indicator strip and
-# both corners. With EGLImage the former Qt conversion is gone. A
-# channel-by-channel comparison of the entire form and typed view
-# against the verified Qt path showed at most one level of rounding.
+# These 317 rows are unchanged from the previous verified captures.
+# The translucent top row is reconstructed separately from Blanco.
 COMPOSITED_KEYS = {
-    'form': 'ef7d3d0340a243086411b4269af3fcef69701a9d30d8f52d7d1090e692d49e28',
-    'name': '544cf5cd7105e973274e532f679d11b1ee44bc6667ffa831e08948f45747fe08',
+    'form': 'da620dd1bbcd4a55bc20571ba451609e0df8697046fac7b1f0222eb47fe02365',
+    'name': 'cece70cfa9d5850d6bd5e023bee5626cb222220fd7d55f29a81749a2365e5007',
 }
 
 
@@ -120,7 +118,8 @@ def check_render(label, rgb):
     elif label == 'home':
         ui.check_render(label, rgb)
     elif label in COMPOSITED_KEYS:
-        require(sha(rgb[536*1440:]) == COMPOSITED_KEYS[label], 'wrong keyboard or stale keycap '+label)
+        require(sha(rgb[536*1440:537*1440]) == pixels.CONTACT_EDGE and
+                sha(rgb[537*1440:]) == COMPOSITED_KEYS[label], 'wrong keyboard or stale keycap '+label)
     elif label in ('lock', 'locked_again'):
         ui.check_render('lock', rgb)
     elif label in MENU:

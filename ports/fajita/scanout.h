@@ -11,6 +11,7 @@ struct frame_job {
     VkResult result;
     int mismatch, written;
 #ifdef MOTION_CHECK
+    long flip_request;
     const char *trace;
     unsigned tag, sum;
     int matched, coverage;
@@ -55,6 +56,7 @@ static void *write_frames(void *unused) {
                 job->written = !job->mismatch && write_rows(pixels, job->rows);
                 job->finished = frame_us();
 #ifdef MOTION_CHECK
+                job->flip_request = flip_request_us;
                 /* Only the writer can flip. Inspect the active page before
                  * it can become a back buffer again, even with two jobs queued. */
                 if (job->written && job->trace)
@@ -113,6 +115,14 @@ static void completed_write(struct frame_job job) {
         printf("PRESENT updates=%d contacts=%d\n", updates, real_events);
     unverified = 1;
 #ifdef MOTION_CHECK
+    /* Keep bounded diagnostics for the first slow flips. The writer
+     * passes the timestamp with its own job, never the next page. */
+    if (motion.name && motion.count && time - motion.last > 25000 && motion.slow < 8 &&
+        age && job.flip_request >= job.writing && job.flip_request <= time)
+        printf("GPU late=%s frame=%d gap=%ld read=%ld submit=%ld ready=%ld fence=%ld copy=%ld flip=%ld\n",
+               motion.name, motion.count + 1, time - motion.last, job.scaling - job.started,
+               job.submitted - job.scaling, job.writing - job.submitted - job.waited, job.waited,
+               job.flip_request - job.writing, time - job.flip_request);
     if (job.trace) {
         if (!strcmp(job.trace, "home"))
             pan_pages += job.matched;

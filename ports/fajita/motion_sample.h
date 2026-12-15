@@ -7,6 +7,41 @@ static enum role motion_role;
 static int motion_edge, motion_sampled;
 static void save_motion(void);
 
+/* Compare the uncomposited launcher button with the pre-tap Home, before
+ * measuring the translated window. PR1.3 can still be painting the pressed
+ * icon and caption when MSGrabber freezes the other X clients. */
+enum { BUTTON_X = 241, BUTTON_Y = 352, BUTTON_W = 112, BUTTON_H = 118 };
+static unsigned char unpressed[BUTTON_H][BUTTON_W*4];
+
+static void remember_button(void) {
+    for (int y = 0; y < BUTTON_H; ++y)
+        memcpy(unpressed[y], previous + 4*((y+BUTTON_Y)*WIDTH + BUTTON_X), BUTTON_W*4);
+}
+
+static void observe_button(void) {
+    XImage *tile = win[DESKTOP] ? XGetImage(screen_reader(), win[DESKTOP], BUTTON_Y,
+        WIDTH-BUTTON_X-BUTTON_W, BUTTON_H, BUTTON_W, AllPlanes, ZPixmap) : NULL;
+    if (!tile)
+        return;
+    int peak[3] = {0};
+    for (int y = 0; y < BUTTON_H; ++y) {
+        for (int x = 0; x < BUTTON_W; ++x) {
+            unsigned long pixel = XGetPixel(tile, y, BUTTON_W-1-x);
+            for (int c = 0; c < 3; ++c) {
+                int actual = (pixel >> (8*c)) & 255;
+                int base = unpressed[y][4*x+c];
+                for (int i = 0; i < 3; ++i) {
+                    int delta = abs(actual - (base >> i));
+                    if (delta > peak[i])
+                        peak[i] = delta;
+                }
+            }
+        }
+    }
+    XDestroyImage(tile);
+    printf("WM button=%u full=%d half=%d quarter=%d\n", swap_serial, peak[0], peak[1], peak[2]);
+}
+
 /* A fullscreen client can repaint in direct mode after the press but
  * before Swipe requests redirection. This is an application frame, e.g.
  * a clock hand tick. Compare every RGB pixel to an independent read of
@@ -69,6 +104,8 @@ static int sample_moving_image(const XImage *im) {
         int splash = motion_role == CALC && !strcmp(motion_label, "opening_calc");
         motion_sampled = (front == motion_role && win[motion_role]) ||
                          (splash && front == DESKTOP && win[DESKTOP]);
+        if (motion_sampled && motion_role == CALC)
+            observe_button();
         if (motion_sampled)
             printf("WM sample=%u x=%d front=%s\n", swap_serial, swap_x, name_of[front]);
     }

@@ -325,7 +325,7 @@ function charts(){
  plot(t('CPU load','处理器负载'),'%',{cpu_pct:t('Overall','全部核心'),[core+'_pct']:name});
  plot(t('GPU busy time · display bridge','GPU 忙碌率 · 显示桥'),'%',{bridge_gpu_pct:'xbridge'});
  plot(t('Reported clocks','驱动报告频率'),'MHz',{[core+'_mhz']:name,gpu_mhz:'Adreno 630'});
- plot(t('Resident memory','进程常驻内存'),'MiB',{home_rss_mib:'Home',xvfb_rss_mib:'Xvfb',bridge_rss_mib:'xbridge',sysuid_rss_mib:'sysuid'});
+ plot(t('Resident memory','进程常驻内存'),'MiB',{home_rss_mib:'Home',xorg_rss_mib:'Xorg',bridge_rss_mib:'xbridge',sysuid_rss_mib:'sysuid'});
  plot(t('RAM used','整机内存占用'),'MiB',{used_mib:'MemTotal − MemAvailable'},false);
  plot(t('Battery temperature','电池温度'),'°C',{battery_c:'BQ27411'},false);
  plot(t('Net battery power','电池端净功率'),'mW',{battery_mw:'BQ27411'});

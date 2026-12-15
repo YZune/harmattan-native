@@ -1,0 +1,65 @@
+"""Keep the desktop on the original XInput path even across packaging changes."""
+from pathlib import Path
+import sys
+import unittest
+from unittest.mock import patch
+
+SRC = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(SRC))
+
+import build_dummy
+from image import Tree, sha
+import xserver as x
+
+
+class DesktopInput(unittest.TestCase):
+    def setUp(self):
+        self.tree = Tree()
+        self.late = {x.SERVER: b'PR1.3 Xorg'}
+        sources = {x.SERVER: dict(source='/'+x.SERVER, sha256=sha(self.late[x.SERVER]))}
+        modules = {}
+        for name in x.ORIGINALS:
+            self.tree.file(name, name.encode(), 0o755)
+            modules[name] = sha(self.tree.resolve(name))
+            sources[name] = dict(source='/'+name, sha256=modules[name])
+        self.meta = dict(sources=sources, single_pointer=False, touch_context=False)
+        self.tree.file('init', b'/usr/bin/Xorg /dev/input/pr13-touch /uinput.ko MInputContext')
+        self.tree.file('bin/xbridge', b'XORG release= XInputExtension XTestGrabControl')
+        self.tree.file('usr/lib/fajita-gl/libGLESv2.so', b'EGL')
+        self.tree.file(x.DRIVER, b'DDX', 0o755)
+        self.tree.file(x.CONFIG, (SRC/'xorg.conf').read_bytes())
+        self.enterContext(patch.object(x, 'ORIGINALS', modules))
+        self.enterContext(patch.object(x, 'LATE', {x.SERVER: sources[x.SERVER]}))
+        self.enterContext(patch.object(build_dummy, 'MODULE', sha(b'DDX')))
+
+    def test_originals_and_display(self):
+        x.verify(self.tree, self.meta, self.late)
+        for name in (x.CONFIG, x.DRIVER, *x.ORIGINALS):
+            before = self.tree.rows.pop(name)
+            self.tree.file(name, b'other', 0o755)
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                x.verify(self.tree, self.meta, self.late)
+            self.tree.rows[name] = before
+        for changes in (dict(touch_context=True), dict(single_pointer=True)):
+            with self.assertRaises(ValueError):
+                x.verify(self.tree, self.meta | changes, self.late)
+        with self.assertRaises(ValueError):
+            x.verify(self.tree, self.meta, {x.SERVER: b'wrong'})
+
+    def test_no_second_input_path(self):
+        for name, token in (('init', b'FajitaTouch'), ('init', b'/meegotouch/inputmethods/multitouch/enabled'),
+                            ('bin/xbridge', b'XTestFakeMotionEvent'), ('bin/xbridge', b'XTestFakeButtonEvent'),
+                            ('usr/lib/fajita-gl/libGLESv2.so', b'XISelectEvents'),
+                            ('usr/lib/fajita-gl/libGLESv2.so', b'XGrabServer'),
+                            ('usr/lib/fajita-gl/libGLESv2.so', b'XUngrabServer')):
+            before = self.tree.rows.pop(name)
+            self.tree.file(name, before.data+token)
+            with self.subTest(token=token), self.assertRaises(ValueError):
+                x.verify(self.tree, self.meta, self.late)
+            self.tree.rows[name] = before
+        for name in ('usr/bin/Xvfb', 'usr/lib/qt4/plugins/inputmethods/libfajitatouch.so',
+                     x.BASE+'input/other.so'):
+            self.tree.file(name, b'other')
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                x.verify(self.tree, self.meta, self.late)
+            del self.tree.rows[name]

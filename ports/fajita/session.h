@@ -5,6 +5,7 @@ static pid_t xpid, cpid, bridge;
 #include <sched.h>
 #include "render_cores.h"
 #include "mode_device.h"
+#include "panel_input.h"
 #ifdef WITH_MCOMPOSITOR
 #include "compositor_session.h"
 #if (defined(UI_CHECK) && !defined(POWER_CHECK)) || defined(WITH_THREADS)
@@ -116,8 +117,12 @@ static pid_t launch(const char *name, char *const args[]) {
              mount(NULL, "/", NULL, MS_PRIVATE | MS_REC, NULL) ||
              mount("/home/user/.local/share", "/usr/share/applications", NULL, MS_BIND, NULL)))
             _exit(125);
-        if (!strcmp(args[0], "/bin/xbridge") && dup2(screen_pair[1], 0) < 0)
+        if (!strcmp(args[0], "/bin/xbridge") &&
+            (dup2(screen_pair[1], 0) < 0 || dup2(panel_mt, PANEL_FD) < 0 || fcntl(PANEL_FD, F_SETFD, 0)))
             _exit(125);
+        /* Filesystem Unix sockets still reach clients. No external interfaces. */
+        if (!strcmp(args[0], "/usr/bin/Xorg") && unshare(CLONE_NEWNET))
+            _exit(124);
 #endif
 #ifdef WITH_RESIDENT
         if (!strcmp(args[0], POWER_PROGRAM) && dup2(menu_input, 0) < 0)
@@ -304,7 +309,7 @@ static void start_view(void) {
         NULL);
     run("GConf Pinyin", (char *[]){"/usr/bin/gconftool-2", "-g", layouts, 0}, "zh_cn_pinyin.xml");
 #endif
-#ifdef WITH_IME
+#if defined(WITH_IME) && !defined(WITH_RETAIL_UI)
     /* XTest and the panel bridge expose one pointer. With multitouch on,
      * PR1.3 MImAbstractKeyArea ignores the core mouse press. */
     char single_key[] = "/meegotouch/inputmethods/multitouch/enabled";
@@ -326,10 +331,23 @@ static void start_view(void) {
         (char *[]){"/usr/bin/qdbus", "org.freedesktop.DBus", "/org/freedesktop/DBus",
                    "org.freedesktop.DBus.ListNames", 0},
         "com.nokia.MServiceFw");
+#ifdef WITH_RETAIL_UI
+    if (mkdir("/var/log", 0700) || chown("/var/log", 1000, 1000) || !panel_input()) {
+        say("PANEL_INPUT setup=0 errno=%d\n", errno);
+        return;
+    }
+    say("PANEL_INPUT setup=1\n");
+    /* The retail binary has no TCP transport. Asking it to disable that
+     * transport is fatal. Keep it in the private network namespace above. */
+    xpid = launch("/tmp/xserver.log",
+                  (char *[]){"/usr/bin/Xorg", ":0", "-dpi", "254",
+                             "-noreset", "-nocursor", "-fp", "built-ins", 0});
+#else
     xpid = launch("/tmp/xserver.log",
                   (char *[]){"/usr/bin/Xvfb", ":0", "-screen", "0", X_SCREEN, "-dpi", "254",
                              "-nolisten", "tcp", "-noreset", "-nocursor", "-extension", "GLX",
                              "-fp", "built-ins", 0});
+#endif
     for (int i = 0; i < 55; i++) {
         if (!access("/tmp/.X11-unix/X0", F_OK))
             break;
@@ -412,7 +430,7 @@ static void start_view(void) {
     if (compositor_pid <= 0 || gles_pid <= 0)
         return;
 #endif
-    setenv("QT_IM_MODULE", "FajitaTouch", 1);
+    setenv("QT_IM_MODULE", "MInputContext", 1);
 #endif
     system_ui =
         launch("/tmp/sysuid.log", (char *[]){"/usr/bin/sysuid",
@@ -444,6 +462,8 @@ static void start_view(void) {
     bridge = launch("/tmp/graphics", (char *[]){"/bin/xbridge", "--interactive", 0});
 #endif
 #ifdef WITH_RETAIL_UI
+    close(panel_mt);
+    panel_mt = -1;
     close(screen_pair[1]);
     if (card_pair[1] >= 0)
         close(card_pair[1]);
@@ -470,12 +490,14 @@ static void start_view(void) {
     usleep(700000);
     child_status(&ime, "Maliit");
 #endif
-#ifdef TOUCH_CONTEXT
+#ifdef WITH_RETAIL_UI
+    setenv("QT_IM_MODULE", "MInputContext", 1);
+#elif defined(TOUCH_CONTEXT)
     setenv("QT_IM_MODULE", "FajitaTouch", 1);
 #endif
 #ifdef WITH_MCOMPOSITOR
     /* The M booster prewarms Qt before accepting any invoker request.
-     * The input server and X pointer adapter must already be available. */
+     * The input server and Nokia mtev driver must already be available. */
     /* The original shell script reserves 50 bytes in argv for the
      * application name. Supply that padding directly in this initramfs. */
     launcher_pid = launch("/tmp/launcher.log", (char *[]){LAUNCHER,
@@ -503,6 +525,11 @@ static void start_view(void) {
                              "-target", QT_TARGET, "-fullscreen", "-fixed-orientation", QT_ROTATION,
                              0});
 #ifdef WITH_MCOMPOSITOR
+    process_report(xpid, "XServer", "dummy_drv.so");
+    process_report(xpid, "XInput", "mtev.so");
+    process_report(xpid, "XScreen", "libfb.so");
+    process_report(xpid, "XRecord", "librecord.so");
+    process_report(xpid, "XExtensions", "libextmod.so");
     process_report(compositor_pid, "Compositor", "libmcompositor.so.1");
     process_report(compositor_pid, "Swipe", "libnokiaswipeextension.so");
     process_report(theme_pid, "Theme", "libQtSvg.so.4");
@@ -532,7 +559,7 @@ static void start_view(void) {
     say("POLICY input=%d manager=%d context=%d\n", key_reader_ready(), policy_pid > 0, context_pid > 0);
     render_affinity();
 #endif
-#ifdef TOUCH_CONTEXT
+#if defined(TOUCH_CONTEXT) || defined(WITH_RETAIL_UI)
     unsetenv("QT_IM_MODULE");
 #endif
 }

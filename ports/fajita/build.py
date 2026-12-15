@@ -12,6 +12,7 @@ import tempfile
 import image
 import hardware
 import compositor
+import xserver
 import launcher
 import retail_ui
 import device_mode
@@ -334,8 +335,9 @@ def create(args):
         require(args.system_ui, 'ContextKit power readings require System UI')
         flags.append('-DPOWER_CONTEXT=1')
     if args.touch_context:
-        require(args.keyboard, 'Qt touch translation delegates text input to Maliit')
-        flags.append('-DTOUCH_CONTEXT=1')
+        require(args.keyboard, 'the input context requires Maliit')
+        if not retail_mode:
+            flags.append('-DTOUCH_CONTEXT=1')
     for sysroot in set(filter(None, (args.power_context, args.touch_context))):
         inc = sysroot.resolve()/'usr'/'include'
         for name, digest in lock['context_sdk']['headers'].items():
@@ -373,7 +375,7 @@ def create(args):
     with tempfile.TemporaryDirectory(dir=out) as tmp:
         scratch = Path(tmp)
         kernel, dtb = packages.prepare(args.packages, lock['packages'], scratch, tree,
-                                       resident_mode)
+                                       resident_mode, desktop=retail_mode)
         if args.panel_state:
             tree.file('fajita_panel_state.ko', args.panel_state.read_bytes(), 0o600)
         if args.ams641rw:
@@ -407,6 +409,8 @@ def create(args):
             retail_ui.select(retail, args.chinese)
             desktop.select(retail, args.chinese)
         if gles:
+            xserver.install(tree, retail, args.xorg_inputs or args.packages/'xorg',
+                            args.packages, args.touch_context, scratch)
             compositor.select(retail)
             launcher.select(retail)
             tree.file('var/run/applauncherd.lock', b'', 0o600)
@@ -438,7 +442,7 @@ def create(args):
             hardware.verify(tree, out, extra, lock['hardware'], standalone=standalone)
         packages.verify_payload(tree, lock, kernel, dtb, False, bool(args.panel_state),
                                 bool(args.ams641rw), bool(args.hardware), args.acoustic_check,
-                                resident=resident_mode)
+                                resident=resident_mode, desktop=retail_mode)
         verify_mode(tree, rid, device, args.keyboard, panel, standalone=standalone, ui_check=ui_check)
         require(not any('qemu' in path.lower() for path in tree.rows), 'unexpected emulator file')
         codec = 'xz' if args.organiser or args.chinese else 'gzip'
@@ -453,9 +457,9 @@ def create(args):
                   panel_state=bool(args.panel_state),
                   system_ui=args.system_ui,
                   organiser=args.organiser, calendar_setup=args.organiser, chinese=args.chinese,
-                  single_pointer=args.keyboard, compression=codec, process_owners=True,
+                  single_pointer=args.keyboard and not retail_mode, compression=codec, process_owners=True,
                   power_context=bool(args.power_context),
-                  touch_context=bool(args.touch_context),
+                  touch_context=bool(args.touch_context) and not retail_mode,
                   heartbeat=args.system_ui,
                   qt_im_switcher=args.keyboard,
                   wait_on_usb=False, kernel_power=False,
@@ -507,6 +511,8 @@ def main():
     parser.add_argument('--out', type=Path, required=True, help='new private directory')
     parser.add_argument('--parallel-xz', action='store_true',
                         help='use the host xz command for a faster, slightly larger XZ image')
+    parser.add_argument('--xorg-inputs', type=Path, metavar='DIR',
+                        help='verified display driver sources and headers (default PACKAGES/xorg)')
     parser.add_argument('--mcompositor', type=Path, metavar='PREFIX',
                         help='build the PR1.3 desktop using the verified Freedreno ES2 prefix')
     parser.add_argument('--hardware', type=Path, metavar='CACHE',
@@ -574,7 +580,7 @@ def main():
     parser.add_argument('--power-context', type=Path, metavar='SDK_SYSROOT',
                         help='publish live 6T battery readings using PR1.3 ContextKit')
     parser.add_argument('--touch-context', type=Path, metavar='SDK_SYSROOT',
-                        help='also deliver single-contact touch events to the ARM Qt Home process')
+                        help='Harmattan SDK headers for the display driver and Qt clients')
     create(parser.parse_args())
 
 

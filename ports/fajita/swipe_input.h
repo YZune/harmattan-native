@@ -1,5 +1,5 @@
-/* The original InputOnly window owns the gesture. XTEST forwards a
- * single pointer, including the first actual point past a black margin. */
+/* Nokia Swipe owns the InputOnly window. The first actual point past
+ * the black margin is forwarded with the contact at the edge. */
 static void forward_contact(struct action a, struct touch *t) {
     static int pressed;
     if (a.kind != DOWN && a.kind != MOVE && a.kind != UP)
@@ -36,14 +36,13 @@ static void forward_contact(struct action a, struct touch *t) {
         return;
     if ((a.kind == DOWN || a.kind == UP) && !activity_event(0, a.kind == DOWN))
         ++errors;
-    XTestFakeMotionEvent(d, 0, ui_y(a.y), WIDTH - 1 - ui_x(a.x), 0);
+    if (!panel_contact(ui_y(a.y), WIDTH - 1 - ui_x(a.x), a.kind == DOWN, a.kind != UP))
+        ++errors;
     if (a.kind == DOWN) {
-        XTestFakeButtonEvent(d, 1, True, 0);
         pressed = 1;
-        if (a.y != t->y)
-            XTestFakeMotionEvent(d, 0, ui_y(t->y), WIDTH - 1 - ui_x(t->x), 0);
+        if (a.y != t->y && !panel_contact(ui_y(t->y), WIDTH - 1 - ui_x(t->x), 0, 1))
+            ++errors;
     } else if (a.kind == UP) {
-        XTestFakeButtonEvent(d, 1, False, 0);
         if (swipe_pressed && swipe_origin) {
             swipe_released = msec();
 #ifdef UI_CHECK

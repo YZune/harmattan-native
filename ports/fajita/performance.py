@@ -7,7 +7,7 @@ import zlib
 from image import require
 from thread_metrics import Threads
 
-ROLES = ('home', 'xvfb', 'bridge', 'sysuid')
+ROLES = ('home', 'xorg', 'bridge', 'sysuid')
 LIMIT = 4096
 MARK = b'---PERF '
 STATES = ('unlocked', 'locked', 'dim_clock')

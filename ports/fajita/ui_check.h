@@ -157,24 +157,27 @@ static const struct test_step steps[] = {
     SNAP(106300, tones),
     PRESS(106800, 110, 216), BACK(107500),
     PRESS(108600, 149, 750), SNAP(110200, about), BACK(110800),
-    PRESS(112000, 223, 430), SNAP(114800, wallpaper),
-    PRESS(115300, 228, 186), SNAP(117000, preview),
-    LEAVE(117600), SNAP(119000, editor_home),
+    /* Compare settled Gallery tiles on both visits. PR1.3 shows its
+     * 6 px position indicator for 1500 ms after the last layout, then
+     * fades it out. Only the first visit loads all the thumbnails. */
+    PRESS(112000, 223, 430), SNAP(115800, wallpaper),
+    PRESS(116300, 228, 186), SNAP(118000, preview),
+    LEAVE(118600), SNAP(120000, editor_home),
     /* The original Settings entry requests the root page over D-Bus.
      * Restore the specific open sheet through Home's task card. */
-    SWIPE(119400, 391, 600, -324, 0), OPEN(120500, DCP_APP, 95, 225), SNAP(121400, reopened),
-    PRESS(121900, 90, 35), SNAP(123200, discarded),
-    PRESS(123800, 228, 186), SNAP(125400, chosen),
-    PRESS(125900, 390, 35), SNAP(128000, applied),
-    BACK(128700), SNAP(130700, root),
-    SHORT_KEY(131400), SHORT_KEY(132700), SNAP(133800, over_dcp),
-    SWIPE(134400, 477, 450, -390, 0), SNAP(136100, resumed),
+    SWIPE(120400, 391, 600, -324, 0), OPEN(121500, DCP_APP, 95, 225), SNAP(122400, reopened),
+    PRESS(122900, 90, 35), SNAP(125500, discarded),
+    PRESS(126100, 228, 186), SNAP(127700, chosen),
+    PRESS(128200, 390, 35), SNAP(130300, applied),
+    BACK(131000), SNAP(133000, root),
+    SHORT_KEY(133700), SHORT_KEY(135000), SNAP(136100, over_dcp),
+    SWIPE(136700, 477, 450, -390, 0), SNAP(138400, resumed),
     /* Returning from that card takes us to the switcher. Slide back
      * to Applications before checking its full content and the lock. */
-    LEAVE(136700), SWIPE(138000, 60, 600, 324, 0), SNAP(139600, final_home),
-    SHORT_KEY(140100), SHORT_KEY(141050), SNAP(141900, last_lock),
-    SWIPE(142400, 220, 853, 0, -699), SNAP(144100, last_home),
-    {145300, GLIDE, "home", 390, 690, -300, 0},
+    LEAVE(139000), SWIPE(140300, 60, 600, 324, 0), SNAP(141900, final_home),
+    SHORT_KEY(142400), SHORT_KEY(143350), SNAP(144200, last_lock),
+    SWIPE(144700, 220, 853, 0, -699), SNAP(146400, last_home),
+    {147600, GLIDE, "home", 390, 690, -300, 0},
 #endif
 };
 
@@ -204,8 +207,6 @@ static int replay_time(unsigned step) {
 #else
         if (shorten && gap > 400)
             at -= gap - 400;
-        if (!strcmp(label, "reopened") && i + 1 < step)
-            at += 1300; /* Wait for the Gallery scrollbar to disappear after Cancel. */
         if (!strcmp(label, "applied"))
             shorten = 0;
         if (!strcmp(label, "last_home") && gap > 600)
@@ -336,6 +337,8 @@ static void ui_check(long now) {
             --step;
             return;
         }
+        if (motion_role == CALC)
+            remember_button();
         motion_path = op->label;
     }
 #endif

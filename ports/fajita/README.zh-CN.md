@@ -23,7 +23,7 @@
 
 [构建程序](build.py) 核对原始文件摘要，用 debugfs 只读提取程序、动态库、语言包、字体和主题，生成包含新 PID 1 的 initramfs。内核、设备树和驱动均来自锁定的 postmarketOS 软件包。Nokia ARM32 使用原版 glibc 和 Qt 4，AArch64 辅助程序使用 musl。桌面和应用以 UID 1000 运行。临时根目录和用户目录均在内存中，不挂载手机存储分区。
 
-本机 Xvfb 的画布为 854 × 480。XComposite、焦点和层级由原版窗口管理器负责。[显示桥](bridge.c)观察窗口变化、映射触摸坐标，将已合成的画面旋转并缩放至 1080 × 1922，居中显示在 1080 × 2340 面板上。显示输出使用双缓冲，并将活动显示页像素与独立的 CPU 参考逐一比对。
+本机 PR1.3 Xorg 的画布为 854 × 480。XComposite、焦点和层级由原版窗口管理器负责。[显示桥](bridge.c)观察窗口变化、映射触摸坐标，将已合成的画面旋转并缩放至 1080 × 1922，居中显示在 1080 × 2340 面板上。显示输出使用双缓冲，并将活动显示页像素与独立的 CPU 参考逐一比对。
 
 ## 实体屏幕
 
@@ -61,7 +61,7 @@ python3 -B "$P/build_panel.py" --kernel-apk "$D/packages/kernel.apk" \
   --native "$NATIVE_SDK" --out "$D/panel"
 ```
 
-先按[硬件指南](hardware.zh-CN.md)准备缓存和构建函数，再构建[锁定的 Mesa 驱动](mcompositor.zh-CN.md)。使用同一组私有输入构建桌面。
+先准备[硬件缓存](hardware.zh-CN.md)、[Mesa 和显示驱动的锁定输入](mcompositor.zh-CN.md)。将 `DUMMY_INPUTS` 指向显示驱动源码和头文件目录。所有桌面构建共用这些输入。
 
 ```sh
 fajita_hardware_build --mcompositor "$D/mesa/install/usr" --out "$D/interactive" \
@@ -103,4 +103,4 @@ python3 -B ports/fajita/tests/run_windows.py --sanitizers
 
 [隔离 UI 验收](retail-ui.zh-CN.md)和[动作回放](mcompositor.zh-CN.md)使用独立私有配置和一次性许可，检查同一套原版桌面。日常会话不包含自动输入、截图或备忘数据库提取。
 
-机上自动测试从触点槽状态机经 XTEST 到达原应用。它能验证实际 CPU、进程和帧缓冲，真人手指、面板观感、触控延迟和帧率仍需单独实测。
+机上回放把脚本触点送入与面板共用的[坐标转换](swipe_input.h)，由 [Linux 输入设备](panel_input.h)交给原版 Xorg 的诺基亚 mtev 驱动。它能验证实际 CPU、进程和帧缓冲。真人手指、面板观感和触控延迟仍需单独实测。

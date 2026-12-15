@@ -1,5 +1,36 @@
 {
   "retail_rootfs": "0376b8fc4a27b85007984842883be2f502a6fd72a6eaa70827dc05bc779e7805",
+  "xorg_pack": {
+    "lib/libXfont.so.1": {
+      "sha256": "b6d5dc678e84bc7dfde3d7a41cd0e481807b99d987a629701311eb507119faa1",
+      "size": 232504
+    },
+    "lib/libbz2.so.1.0": {
+      "sha256": "bca0155e6811e60db33754f344f54c9978f38d138b627b9cdd98696aec0aaaba",
+      "size": 80256
+    },
+    "lib/libfontenc.so.1": {
+      "sha256": "ec3d12f805e59436f2ad1c5969e7aeb1395b7549bef8c27a433685693a6572e1",
+      "size": 25756
+    },
+    "lib/libpciaccess.so.0": {
+      "sha256": "8cd6f876cea016820f6ddefdeb5127f518958db712195e19d14eea815a979305",
+      "size": 26464
+    },
+    "lib/libpixman-1.so.0": {
+      "sha256": "5ce78544847a649e2dcccfab3cc99485ad40229ad5fac1d72655723c64534468",
+      "size": 490268
+    },
+    "lib/libudev.so.0": {
+      "sha256": "f0ffe193d4d73824ddedab3d4d505d193e29aa5b261fb6d2597e0e385aacd504",
+      "size": 44684
+    },
+    "usr/bin/Xorg": {
+      "sha256": "449c393f8518c619cc4cf2285a370746048dddf514ae91a186cee913758b0094",
+      "size": 1821552
+    }
+  },
+  "uinput.ko": "567e1043a9c0605d9eb586b729c0e1fc81ec1c7d4de795d131200d40079c9236",
   "quick_launch_pack": {
     "lib/libAccountsLoginStorage.so.1": {
       "sha256": "bb77dadb69b08f6148e3679648c4b5b3e68f17eea7de220685815b4bf38c2129",

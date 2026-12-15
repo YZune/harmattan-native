@@ -5,7 +5,7 @@
 
 enum thread_role { TH_HOME, TH_X, TH_BRIDGE, TH_UI, TH_PLAYER, TH_IME, TH_FIRST_APP };
 static const char *const thread_exe[] = {
-    "/usr/bin/meegotouchhome", "/usr/bin/Xvfb", "/bin/xbridge", "/usr/bin/sysuid",
+    "/usr/bin/meegotouchhome", "/usr/bin/Xorg", "/bin/xbridge", "/usr/bin/sysuid",
     "/usr/bin/qmafw-dbus-wrapper", "/usr/bin/meego-im-uiserver",
     "/usr/bin/calc", "/usr/bin/notes", "/usr/bin/clock", "/usr/bin/organiser",
     "/usr/bin/duicontrolpanel.launch", "/usr/bin/contacts",

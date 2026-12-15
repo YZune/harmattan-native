@@ -3,7 +3,6 @@
  * from Harmattan QEMU's compositor-matrices-guest.c, with a portrait target. */
 #define _GNU_SOURCE
 #include <X11/Xlib.h>
-#include <X11/extensions/XInput2.h>
 #include <GLES2/gl2.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -81,51 +80,6 @@ GLuint _ZN21MTexturePixmapPrivate18installPixelShaderERK10QByteArray(const void 
         }
     }
     return program;
-}
-
-/* The Xvfb XTEST pointer supplies core buttons and motion, without the
- * Atmel multitouch valuators. Keep the plugin's own Button1Motion,
- * ButtonPress and ButtonRelease selection on its input-only window. */
-int XISelectEvents(Display *d, Window w, XIEventMask *masks, int count) {
-    int (*select_events)(Display *, Window, XIEventMask *, int) = next("XISelectEvents");
-    if (count == 1 && masks && masks->mask_len == 2 && masks->mask[0] == 0x72 && !masks->mask[1]) {
-        char *name = NULL;
-        int swipe = XFetchName(d, w, &name) && name && !strcmp(name, "MCompositor swipe");
-        if (name)
-            XFree(name);
-        if (swipe) {
-            fprintf(stderr, "EGL swipe_core=1\n");
-            return Success;
-        }
-    }
-    return select_events(d, w, masks, count);
-}
-
-/* N9 scanout is independent of the X server. Here the panel reader is an
- * X client. MSGrabber's full-animation grab would stop XShmGetImage until
- * the very last frame. Keep ordinary Qt and ICCCM critical sections intact. */
-static int presentation_grab(void *caller) {
-    Dl_info info;
-    return dladdr(caller, &info) && info.dli_sname &&
-           !strcmp(info.dli_sname, "_ZN9MSGrabber6commitEv");
-}
-
-int XGrabServer(Display *display) {
-    if (presentation_grab(__builtin_return_address(0))) {
-        static int logged;
-        if (!logged++)
-            fprintf(stderr, "EGL concurrent_scanout=1\n");
-        return 1;
-    }
-    int (*grab)(Display *) = next("XGrabServer");
-    return grab(display);
-}
-
-int XUngrabServer(Display *display) {
-    if (presentation_grab(__builtin_return_address(0)))
-        return 1;
-    int (*ungrab)(Display *) = next("XUngrabServer");
-    return ungrab(display);
 }
 
 #ifdef MOTION_CHECK

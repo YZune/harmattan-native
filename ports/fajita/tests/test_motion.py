@@ -126,10 +126,11 @@ class Motion(unittest.TestCase):
         report = (SRC/'panel_report.h').read_text()
         prefixes = tuple(s for s, n in re.findall(r'!strncmp\(buf, "([^"]+)", (\d+)\)', report)
                          if len(s) == int(n))
+        records = set(re.findall(r'!strcmp\(buf, "([^"\\]+)\\n"\)', report))
         for name in ('ui_check.h', 'damage.h', 'motion_sample.h', 'page_flip.h', 'scanout.h'):
             for marker in re.findall(r'\bprintf\("([^"\\]+)', (SRC/name).read_text()):
                 with self.subTest(source=name, marker=marker):
-                    self.assertTrue(marker.startswith(prefixes))
+                    self.assertTrue(marker in records or marker.startswith(prefixes))
 
     def test_script_and_readbacks_agree(self):
         source = script(SRC, 'motion_check.h')
@@ -166,6 +167,37 @@ class Motion(unittest.TestCase):
                 motion.app_translation(wrong, self.detail, dx*1000)
         with self.assertRaisesRegex(ValueError, 'detail'):
             motion.app_translation(bytes(SIZE), bytes(SIZE), 212000)
+
+    def test_launcher_feedback_uses_the_same_swap_and_all_button_channels(self):
+        samples = ('full=0 half=128 quarter=192', 'full=128 half=0 quarter=64', 'full=192 half=64 quarter=0')
+        for state, peaks in enumerate(samples):
+            record = f'WM button=31 {peaks}\n'
+            self.assertEqual(motion.button_feedback(record, 31), state)
+            for wrong in ('', record*2, record.replace('31', '32'), record+'WM button=bad\n',
+                          'WM button=31 full=0 half=0 quarter=0',
+                          'WM button=31 full=1 half=2 quarter=3', 'WM button=31 full=192 half=64 quarter=1',
+                          'WM button=31 full=0 half=256 quarter=192'):
+                with self.assertRaises(ValueError):
+                    motion.button_feedback(wrong, 31)
+
+    def test_pressed_button_and_the_row_above_stay_in_the_backdrop_check(self):
+        # Remove shadow and zoom to exercise the exact button boundaries.
+        home = bytearray(SIZE)
+        for y in range(36, 853):
+            home[y*ROW:y*ROW+479*3] = bytes([200])*(479*3)
+        style = (1, 1, b'')
+        for level in (0, 1, 2):
+            moving = bytearray(home)
+            for y in range(352, 470):
+                start = y*ROW+241*3
+                moving[start:start+336] = bytes([200 >> level])*336
+            result = motion.backdrop(moving, home, -300000, style, level)
+            self.assertEqual(result['button_opacity'], 1/(1 << level))
+            for x, y in ((297, 248), (297, 396), (241, 352), (352, 469), (353, 469)):
+                damaged = moving.copy()
+                damaged[y*ROW+x*3] = 0
+                with self.assertRaises(ValueError):
+                    motion.backdrop(damaged, home, -300000, style, level)
 
     def test_only_the_desktop_shrinks_and_both_shadows_fade_outward(self):
         # Halfway in space. A uniform source maps to a 90% rectangle at
@@ -416,10 +448,23 @@ class Motion(unittest.TestCase):
             with self.assertRaises(ValueError):
                 motion.status_bar(torn, partial, partial, charging=True, **args)
 
+    def test_keyboard_shadow_keeps_both_end_caps_and_blends_the_background(self):
+        row = pixels.keyboard_edge(bytes(range(256)), (255, 224, 0))
+        self.assertEqual(len(row), 1440)
+        self.assertEqual(row[0:3], bytes((255, 224, 0)))
+        self.assertEqual(row[14*3:18*3:3], bytes((241, 240, 240, 239)))
+        self.assertEqual(row[463*3:467*3:3], bytes((15, 15, 14, 13)))
+        self.assertEqual(row[-3:], bytes(3))
+        self.assertEqual(row[240*3:241*3], bytes((127, 112, 0)))
+        with self.assertRaises(ValueError):
+            pixels.keyboard_edge(bytes(255), (0, 0, 0))
+
     def test_contact_keyboard_checks_preview_after_typing_and_dark_edges(self):
-        keys = desktop.sha(self.detail[536*ROW:])
+        keys = desktop.sha(self.detail[537*ROW:])
+        edge = desktop.sha(self.detail[536*ROW:537*ROW])
         for label in ('form', 'name'):
-            with patch.object(desktop, 'check_region'), patch.dict(desktop.COMPOSITED_KEYS, {label: keys}):
+            with patch.object(desktop, 'check_region'), patch.object(pixels, 'CONTACT_EDGE', edge), \
+                    patch.dict(desktop.COMPOSITED_KEYS, {label: keys}):
                 desktop.check_render(label, self.detail)
                 for x, y in ((120, 536), (120, 552), (470, 536), (472, 553), (471, 611), (475, 627), (17, 829)):
                     bad = bytearray(self.detail)
@@ -629,17 +674,25 @@ class Motion(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'button'):
             motion.check_button(solid, before, bytes([57])+tile[1:])
 
+    @staticmethod
+    def dim_card():
+        editing = bytearray([54])*SIZE
+        for row, value in enumerate((54, 54, 54, 54, 54, 53, 52, 51, 49, 46, 42, 36), 770):
+            start = ROW*row+14*3
+            editing[start:start+216*3] = bytes([value])*216*3
+        return bytes(editing)
+
     def test_task_dimming_and_return(self):
         icon = bytes(48*48*4)
         normal = bytes([120])*SIZE
-        editing = bytes([54])*SIZE
+        editing = self.dim_card()
         with self.assertRaisesRegex(ValueError, 'button'):
             motion.card_edit(icon, normal, editing, editing, normal, normal)
         # Isolate the surrounding repaint tests from the firmware glyph.
         with patch.object(motion, 'sha') as digest:
             digest.return_value.__eq__.return_value = True
             motion.card_edit(icon, normal, editing, editing, normal, normal)
-            for x, y in ((238, 76), (178, 143), (180, 652), (479, 76)):
+            for x, y in ((238, 76), (178, 143), (180, 652), (479, 76), (14, 774), (229, 781)):
                 wrong = bytearray(editing)
                 wrong[ROW*y+x*3] = 57
                 with self.assertRaises(ValueError):
@@ -652,7 +705,7 @@ class Motion(unittest.TestCase):
 
     def test_clock_hands_do_not_hide_the_task_button_edge(self):
         icon = bytes(48*48*4)
-        normal, editing = bytes([120])*SIZE, bytes([54])*SIZE
+        normal, editing = bytes([120])*SIZE, self.dim_card()
 
         def altered(frame, x, y):
             result = bytearray(frame)
@@ -675,10 +728,10 @@ class Motion(unittest.TestCase):
 
     def test_only_the_stock_swipe_process_can_supply_the_window_manager(self):
         report = ('GLES renderer=FD630 size=854x480 pixel=ok\nGLES linear=1 bgra=1\n'
-                  'WM observer=1 composite=0.4\nEGL swipe_core=1\nEGL live_pixmap=1\n'
+                  'WM observer=1 composite=0.4\nEGL live_pixmap=1\n'
                   'EGL window_damage=1\nEGL shared_swap=1\n'
                   'EGL surface=854x480 depth=32\nGLES texture_image=1\nEGL transfer=32\nEGL transfer=24\n'
-                  'EGL projection=854x480 location=0\nEGL concurrent_scanout=1\n'
+                  'EGL projection=854x480 location=0\n'
                   'EGL bar_width=854\nEGL status_refresh=1\nWM start=30 renderer=29\n'
                   'GLES swaps=100 draws=102 uploads=29 programs=6 errors=0\n')
         for role, pid, module in (('Compositor', 30, 'libmcompositor.so.1'),
@@ -688,6 +741,12 @@ class Motion(unittest.TestCase):
             program = compositor.PROGRAM if pid == 30 else compositor.WORKER
             report += (f'PROCESS {role} /{program} pid={pid} QtGui={int(pid == 30)} {module}=1 emulation=0\n'
                        f'OWNER {role} pid={pid} uid=1000 gid=1000\n')
+        report += ('X pid=25 Home pid=31 bridge pid=28\nPANEL_INPUT setup=1\n'
+                   'XORG release=10905000 screen=854x480 depth=24 xi=1\nXORG concurrent_scanout=1\n')
+        for role, module in (('XServer', 'dummy_drv.so'), ('XInput', 'mtev.so'), ('XScreen', 'libfb.so'),
+                             ('XExtensions', 'libextmod.so'), ('XRecord', 'librecord.so')):
+            report += (f'PROCESS {role} /usr/bin/Xorg pid=25 QtGui=0 {module}=1 emulation=0\n'
+                       f'OWNER {role} pid=25 uid=1000 gid=1000\n')
         runtime = compositor.check_runtime(report, True)
         self.assertEqual(runtime['renderer'], 'FD630')
         self.assertEqual(runtime['pixmap_depths'], [24, 32])
@@ -696,18 +755,22 @@ class Motion(unittest.TestCase):
         for invalid in (panel.split('PROCESS ')[0], panel.replace('libnokiaswipeextension.so=1', 'missing=0'),
                         panel.replace('Swipe /'+compositor.PROGRAM+' pid=30', 'Swipe /'+compositor.PROGRAM+' pid=31')
                         .replace('OWNER Swipe pid=30', 'OWNER Swipe pid=31'),
+                        panel.replace('XInput /usr/bin/Xorg pid=25', 'XInput /usr/bin/Xorg pid=23')
+                        .replace('OWNER XInput pid=25', 'OWNER XInput pid=23'),
                         panel.replace('renderer=29', 'renderer=28'), panel+'WM start=bad\n',
                         panel.replace('WM start=30 renderer=29\n', ''), panel.replace('uid=1000', 'uid=0')):
             with self.assertRaises(ValueError):
                 compositor.check_runtime(invalid, False)
-        for key in ('swipe_core=1', 'libnokiaswipeextension.so', 'errors=0', 'renderer=29',
+        for key in ('mtev.so', 'dummy_drv.so', 'librecord.so', 'libextmod.so', 'libfb.so', 'X pid=25',
+                    'release=10905000', 'xi=1', 'PANEL_INPUT setup=1', 'libnokiaswipeextension.so', 'errors=0', 'renderer=29',
                     'WM observer=1', 'live_pixmap=1', 'window_damage=1', 'shared_swap=1',
                     'texture_image=1', 'pid=30 uid=1000',
                     'emulation=0', 'linear=1', 'concurrent_scanout=1', 'bar_width=854',
                     'transfer=24', 'transfer=32'):
             with self.assertRaises(ValueError):
                 compositor.check_runtime(report.replace(key, 'wrong'), True)
-        for extra in ('EGL shadow_rows=22', 'GLES error=1282 swap=96', 'EGL surface=480x854 depth=32',
+        for extra in ('EGL concurrent_scanout=1', 'XORG concurrent_scanout=1', 'EGL invalid=201',
+                      'EGL swipe_core=1', 'EXIT server=1', 'PANEL_INPUT setup=1', 'EGL shadow_rows=22', 'GLES error=1282 swap=96', 'EGL surface=480x854 depth=32',
                       'EGL transfer=24', 'EGL transfer=16', 'EGL window_damage=1', 'EGL shared_swap=1',
                       'GLES swaps=100 draws=103 uploads=30 programs=6 errors=0',
                       'GLES swaps=200 draws=92 uploads=30 programs=6 errors=0',

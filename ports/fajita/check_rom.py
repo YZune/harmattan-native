@@ -76,7 +76,7 @@ def compare(args):
     result = rom.feasibility(candidate, trial, survey['partitions'], sizes(args.sizes, diagnostic),
                              ab['current-slot'])
     require(all(candidate[k] == trial[k] for k in ('retail_sha256', 'sources', 'keyboard', 'system_ui',
-            'organiser', 'chinese', 'ams641rw', 'touch_context', 'power_context')),
+            'organiser', 'chinese', 'ams641rw', 'touch_context', 'single_pointer', 'power_context')),
             'different desktop or application set')
     result['matched_entries'] = compare_sessions(candidate, trial)
     result['transport_specific'] = ['init', 'bin/load-pack', 'var/lib/dbus/machine-id']

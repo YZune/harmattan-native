@@ -1,5 +1,5 @@
 /* Only the mcompositor process uses this adapter. Execute its own GLES2
- * programs on Freedreno. Xvfb supplies pixmaps and has no EGL window API. */
+ * programs on Freedreno. Xorg supplies pixmaps and has no EGL window API. */
 #define _GNU_SOURCE
 #include <EGL/egl.h>
 #include <EGL/eglext.h>

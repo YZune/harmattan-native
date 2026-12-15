@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Reproduce the tested Xorg display module offline, independently of the daily desktop."""
+"""Build the pinned Xorg memory display driver for the PR1.3 desktop offline."""
 import argparse
 import json
 import os

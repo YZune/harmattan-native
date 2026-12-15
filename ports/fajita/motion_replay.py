@@ -194,6 +194,12 @@ def button_rgba(png):
 DIMMED = bytes((max(0, p - 20)*128 + 117)//235 for p in range(256))
 
 
+# PR1.3 MNavigationBar paints a separate shadow over the dimmed tasks.
+# Its first rows are hard to detect against a black Calculator card.
+EDIT_ROWS = {y: bytes((p*(255-a)+127)//255 for p in DIMMED)
+             for y, a in enumerate(pixels.EDIT_ALPHA, pixels.EDIT_TOP-len(pixels.EDIT_ALPHA))}
+
+
 def check_button(icon, before, tile):
     require(len(icon) == 48*48*4 and len(before) == len(tile) == 48*48*3, 'missing button pixels')
     for i in range(48*48):
@@ -253,11 +259,11 @@ def card_edit(icon, normal, first, second, done, returned):
             require(normal[span] == done[span] == returned[span], 'card did not repaint on exit')
             require(first[span] == second[span], 'card shadow changed while idle')
     for x, y in ((14, 60), (250, 60), (14, 448)):
-        # The edit toolbar starts fading in at y=777.
-        for row in range(y, min(y+368, 777)):
+        for row in range(y, min(y+368, pixels.EDIT_TOP)):
+            dimmed = EDIT_ROWS.get(row, DIMMED)
             end = x + (171 if row < y+45 else 216)
             for span in fixed_card_spans(row, x, end):
-                require(all(abs(DIMMED[p] - q) <= 1 for p, q in zip(normal[span], first[span], strict=True)),
+                require(all(abs(dimmed[p] - q) <= 1 for p, q in zip(normal[span], first[span], strict=True)),
                         'undimmed rectangle around a task or its close button')
 
 
@@ -457,7 +463,20 @@ def swipe_style(swipe):
     return zoom, dim, swipe[0x209a0:0x209a0+22]
 
 
-def backdrop(moving, home, milli, style):
+def button_feedback(text, serial):
+    """Identify the pressed state from Home itself, never from the scanout under test."""
+    rows = re.findall(r'^WM button=(.*)$', text, re.M)
+    sample = len(rows) == 1 and re.fullmatch(rf'{serial} full=(\d+) half=(\d+) quarter=(\d+)', rows[0])
+    require(sample, 'missing original launcher button for this swap')
+    # MButtonIconStyle:pressed applies half opacity. Home can also
+    # draw a cached pressed button at half opacity. Require an exact
+    # match for every channel of the unscaled icon and caption.
+    errors = [int(value) for value in sample.groups()]
+    require(errors.count(0) == 1 and max(errors) <= 255, 'inconsistent Home press feedback')
+    return errors.index(0)
+
+
+def backdrop(moving, home, milli, style, pressed=0):
     """Check the exposed Home independently of the app's translation."""
     zoom, dim, alpha = style
     width = abs(milli)/1000
@@ -466,6 +485,14 @@ def backdrop(moving, home, milli, style):
     light = 1 + (dim - 1)*progress
     edge = round(width)
     require(60 <= edge <= 336 and len(moving) == len(home) == 480*854*3, 'invalid exposed Home')
+    if pressed:
+        # Third column, third row of the PR1.3 offline application grid.
+        # Apply the observed opacity before bilinear filtering and shadow.
+        home = bytearray(home)
+        shade_button = bytes(c >> pressed for c in range(256))
+        for y in range(352, 470):
+            begin = 3*(480*y+241)
+            home[begin:begin+336] = home[begin:begin+336].translate(shade_button)
 
     def inverse(pixel, centre):
         v = (pixel - centre)/scale + centre
@@ -486,9 +513,6 @@ def backdrop(moving, home, milli, style):
             if not (0 <= u < 479 and 36 <= v < 853):
                 require(not any(moving[dst:dst+3]), 'stale pixels outside scaled Home')
                 continue
-            # The tapped calculator button can still show press feedback.
-            if 236 <= u < 354 and 194 <= v < 342:
-                continue
             pos = (v*480+u)*3
             for c in range(3):
                 k = pos+c
@@ -501,7 +525,8 @@ def backdrop(moving, home, milli, style):
                 require(abs(moving[dst+c] - value*gain) <= 3,
                         'incorrect Home zoom, dimming or window shadow')
     require(detail > 1000, 'insufficient exposed Home detail')
-    return dict(home_scale=round(scale, 4), home_light=round(light, 4), shadow_channels=shaded)
+    return dict(home_scale=round(scale, 4), home_light=round(light, 4),
+                button_opacity=1/(1 << pressed), shadow_channels=shaded)
 
 
 class Capture:
@@ -552,6 +577,7 @@ def splash_handoffs(text, windows):
 
 def entrances(text, frames, capture, handoffs):
     results = {}
+    require(text.count('WM button=') == 2, 'incorrect number of launcher button observations')
     for name, target, direction in (('opening_calc', 'zero', 1), ('raising_calc', 'resumed_calc', -1),
                                     ('opening_card', 'from_card', 1)):
         before = text.split(' label='+name+' ', 1)[0].rsplit('UI_TEST image=', 2)
@@ -573,7 +599,8 @@ def entrances(text, frames, capture, handoffs):
             app_translation(frames[name], frames[target], milli)
         if target != 'from_card':
             home = frames['closed' if direction > 0 else 'calc_home']
-            results[name].update(backdrop(frames[name], home, milli, capture.style))
+            pressed = button_feedback(before[-2], serial)
+            results[name].update(backdrop(frames[name], home, milli, capture.style, pressed))
     require(sum(data.get('shadow_channels', 0) for data in results.values()) >= 300,
             'insufficient window shadow detail')
     charging = charging_observed(text)

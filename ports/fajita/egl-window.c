@@ -274,7 +274,7 @@ static int attach(struct surface *s) {
             shmdt(data);
             return 0;
         }
-        /* Xvfb also fills this private segment with input pixmaps. */
+        /* Xorg also fills this private segment with input pixmaps. */
         shm->readOnly = False;
         s->image->data = shm->shmaddr = data;
         s->attached = XShmAttach(display, shm);

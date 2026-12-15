@@ -23,7 +23,7 @@ The [PR1.3 compositor](mcompositor.md) and Nokia Swipe own these interactions in
 
 The [builder](build.py) checks the original media identities, uses debugfs to select binaries, shared objects, translations, fonts and themes read-only, and constructs an initramfs with a new PID 1. The kernel, device tree and modules come from the locked postmarketOS package. Nokia ARM32 programs use the original glibc and Qt 4. AArch64 helpers use musl. The desktop and applications run as UID 1000. Both the root and the user directory are RAM-backed. Init does not mount phone storage partitions.
 
-Xvfb runs locally at 854 × 480. The original window manager owns XComposite, focus and stacking. The [display bridge](bridge.c) observes window changes, maps touch coordinates, and rotates and scales the finished scene to 1080 × 1922 in the center of the 1080 × 2340 panel. Scanout uses two buffers and compares active display pixels with an independent CPU reference.
+PR1.3 Xorg runs locally at 854 × 480. The original window manager owns XComposite, focus and stacking. The [display bridge](bridge.c) observes window changes, maps touch coordinates, and rotates and scales the finished scene to 1080 × 1922 in the center of the 1080 × 2340 panel. Scanout uses two buffers and compares active display pixels with an independent CPU reference.
 
 ## Physical display
 
@@ -61,7 +61,7 @@ python3 -B "$P/build_panel.py" --kernel-apk "$D/packages/kernel.apk" \
   --native "$NATIVE_SDK" --out "$D/panel"
 ```
 
-Prepare the [hardware cache](hardware.md) and the [pinned Mesa prefix](mcompositor.md) first. Then build the desktop with the same private inputs.
+Prepare the [hardware cache](hardware.md) and [locked Mesa and display driver inputs](mcompositor.md). Set `DUMMY_INPUTS` to the display source and header directory. All desktop builds use these inputs.
 
 ```sh
 fajita_hardware_build --mcompositor "$D/mesa/install/usr" --out "$D/interactive" \
@@ -103,4 +103,4 @@ The second command also requires Xvfb, pkg-config and development files for X11,
 
 Use the [isolated UI checks](retail-ui.md) and [motion replay](mcompositor.md) with a separate private profile and one-use consent. They exercise the same original desktop. Ordinary sessions have no automated input, screenshots or Notes database extraction.
 
-The phone replay goes through contact slot handling and XTEST to the original apps. It exercises the actual CPU, processes and framebuffer. Physical fingers, perceived display quality, latency and frame rate require separate measurements.
+On the phone, replay contacts use the same [coordinate mapping](swipe_input.h) as the panel. A [Linux input device](panel_input.h) delivers them to the Nokia mtev driver in the original X server. This exercises the actual CPU, processes and framebuffer. Physical fingers, perceived display quality and touch latency require separate measurements.

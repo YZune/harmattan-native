@@ -37,6 +37,7 @@ fajita_hardware_build() {
   python3 -B "$P/build.py" --rootfs "$D/retail/retail-rootfs.ext4" \
     --ams641rw "$D/panel/fajita_ams641rw.ko" --panel-state "$D/panel/fajita_panel_state.ko" \
     --packages "$D/packages" --hardware "$D/hw-cache" --keyboard --system-ui \
+    --xorg-inputs "${DUMMY_INPUTS:-$D/packages/xorg}" \
     --power-context "$D/headers" --touch-context "$D/headers" --chinese "$@"
 }
 # Prepare the pinned Mesa prefix as described in mcompositor.md.

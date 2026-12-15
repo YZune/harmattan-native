@@ -65,13 +65,8 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None):
                     *libraries('lib/libcontextprovider.so.0', 'lib/libcontextsubscriber.so.0',
                                'lib/libQtDBus.so.4', 'lib/libQtCore.so.4', 'lib/libstdc++.so.6',
                                'lib/libgcc_s.so.1', 'lib/libc.so.6'))
-    if touch_sysroot:
-        opts = []
-        if '-DWITH_RETAIL_UI=1' in flags:
-            opts.append('-DWITH_RETAIL_UI=1')
-        if '-DWITH_MCOMPOSITOR=1' in flags:
-            opts.append('-DWITH_MCOMPOSITOR=1')
-        obj = qt_object(touch_sysroot, 'touch-context', '-fPIC', '-DQT_PLUGIN', '-DQT_SHARED', *opts)
+    if '-DTOUCH_CONTEXT=1' in flags:
+        obj = qt_object(touch_sysroot, 'touch-context', '-fPIC', '-DQT_PLUGIN', '-DQT_SHARED')
         compile_one('usr/lib/qt4/plugins/inputmethods/libfajitatouch.so', *arm32[:4],
                     '-shared', '-Wl,--hash-style=sysv,--allow-shlib-undefined,-z,defs',
                     '-Wl,-soname,libfajitatouch.so', obj,
@@ -273,6 +268,10 @@ def check_elf(tree, scratch):
                 'init', 'xl/lib/libvulkan_freedreno.so', 'xl/lib/dri_gbm.so'):
             continue
         todo, done = [name], set()
+        if name.startswith('usr/lib/xorg/modules/'):
+            todo.append('usr/bin/Xorg')
+            if name.endswith('/dummy_drv.so'):
+                todo.append('usr/lib/xorg/modules/libfb.so')
         if name.startswith('usr/lib/applauncherd/') or name == 'usr/bin/single-instance':
             # X11 calls are resolved from the real launcher host.
             todo.append('usr/bin/applauncherd.bin')

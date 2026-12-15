@@ -16,7 +16,28 @@ MENU = 'usr/share/themes/blanco/meegotouch/images/meegotouch-status-menu/meegoto
 DIMMER = MENU+'statusmenu-dimmer.png'
 SHADOW = MENU+'statusmenu-shadow-horizontal.png'
 ICONS = 'usr/share/themes/blanco/meegotouch/icons/'
+BASEMENT = 'usr/share/themes/blanco/meegotouch/images/theme/basement/'
+KEYBOARD = BASEMENT+'meegotouch-virtual-keyboard/meegotouch-keyboard-background.png'
+KEY_STYLE = 'usr/share/themes/base/meegotouch/libmeego-keyboard/style/libmeego-keyboard.css'
+# Row 536 over the two different original client backgrounds, rebuilt
+# from the packaged keyboard image during verification.
+CONTACT_EDGE = 'c11b8a7433c36a35a70d98f78272b883f71e36d53f101e6eacbce5beb44e7627'
+NOTES_EDGE = '8e22afb8e223fa9764e69aeb2c0ce2b66dbcc4adc0ea6916032fd83ca82bcfee'
+EDIT_SHADOW = BASEMENT+'meegotouch-actionmenu/meegotouch-menu-shadow-top.png'
+NAVIGATION = 'usr/share/themes/blanco/meegotouch/libmeegotouchviews/style/mnavigationbarstyle.css'
+# SwipeSwitcherEditModeToolbar docks at the bottom, leaving 782 rows
+# above the 72 px bar. Its shadow is black with uniform alpha across x.
+EDIT_TOP = 854-72
+EDIT_ALPHA = bytes((0, 0, 0, 1, 2, 5, 8, 15, 25, 38, 57, 83))
 PINS = {
+    'usr/share/themes/base/meegotouch/libmeegotouchviews/style/mbuttoniconstyle.css':
+        '807d19bc460b615cfa0dfeeb03ce91abda95cc4f53b9017a80889efd23323b93',
+    'usr/share/themes/base/meegotouch/meegotouchhome/style/meegotouchhome.css':
+        '3bdc0949df92e23848f557d033a40c433e7cd9289e26115758f0986a17c60cc8',
+    KEYBOARD: '1364859fb1e78bfc3bf924794de5c124a0b5cd3d4533bde8fc5fbc6edee7b13a',
+    KEY_STYLE: '7a22a103d62a24bbd759400fd9e5cef3f1b94b8a438d2b14159d0fe61493056d',
+    EDIT_SHADOW: 'e20f94bb7217c6e89acf300db1f37e589909efe7f528f0be9de2e37e0f72e3c4',
+    NAVIGATION: '8827ab35963a27a853011bd19f063c2c949797ed9d2238be9d1681b960bcfe48',
     ICONS+'icon-s-voicemail.png': '9837557d55bb10b944f2d0f926ae5667d5b77d0e9e4ea1f8bc0adf0d048ec661',
     ICONS+'icon-l-content-voicemail.png': '0c4fbbb045d0723cb7dfea865f69f05c2dac92886cd9d2938097d06d0a2d4959',
     ICONS+'icon-s-facebook-card-chat.png': '0d43d031c46b5ceea4727885381bee6d80d82a438e74952b9887d913af24d7c5',
@@ -87,6 +108,30 @@ def decode(png, digest, width, height, channels, name='PR1.3 picture'):
             stream.extend(png[i+8:i+8+n])
         i += n+12
     return unfilter(zlib.decompress(stream), width, height, channels)
+
+
+def keyboard_edge(alpha, background):
+    # libmeego-keyboard.css sets all four ROUNDED_CORNERS to 15 px.
+    # Preserve each end and sample the centres of the 450 middle pixels.
+    require(len(alpha) == 256 and len(background) == 3, 'wrong keyboard edge inputs')
+    samples = (alpha[15+(2*x+1)*226//900] for x in range(450))
+    row = alpha[:15]+bytes(samples)+alpha[-15:]
+    return bytes(((255-opacity)*c+127)//255 for opacity in row for c in background)
+
+
+def verify_keyboard(tree):
+    rgba = decode(tree.resolve(KEYBOARD), PINS[KEYBOARD], 256, 256, 4)
+    row = rgba[:256*4]
+    alpha = row[3::4]
+    require(not any(any(row[c::4]) for c in range(3)) and
+            sha(keyboard_edge(alpha, (224, 225, 226))) == CONTACT_EDGE and
+            sha(keyboard_edge(alpha, (255, 255, 255))) == NOTES_EDGE, 'wrong original keyboard gradient')
+
+
+def verify_edit_shadow(tree):
+    shadow = decode(tree.resolve(EDIT_SHADOW), PINS[EDIT_SHADOW], 32, 12, 4)
+    require(shadow == b''.join(bytes((0, 0, 0, a))*32 for a in EDIT_ALPHA),
+            'unexpected Blanco navigation bar shadow')
 
 
 def menu_masks(tree):

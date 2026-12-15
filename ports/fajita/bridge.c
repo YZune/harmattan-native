@@ -1,4 +1,4 @@
-/* Local X11 surface on msmdrmfb and legacy core pointer events for PR1.3. */
+/* Scan out the PR1.3 X server on msmdrmfb and translate panel coordinates. */
 #define _GNU_SOURCE
 #include <X11/Xlib.h>
 #include <X11/Xutil.h>
@@ -25,6 +25,8 @@
 #include "contacts.h"
 #ifdef WITH_RETAIL_UI
 #include "mode_evdev.h"
+#include "canvas.h"
+#include "mtev.h"
 
 /* MCE monitors touchscreen activity and the controller's MSC_GESTURE.
  * No contact IDs or positions enter the system service. */
@@ -608,6 +610,12 @@ int main(int argc, char **argv) {
     }
     XSetErrorHandler(xerror);
     root = DefaultRootWindow(d);
+#ifdef WITH_RETAIL_UI
+    int screen = DefaultScreen(d), op, event, error;
+    printf("XORG release=%d screen=%dx%d depth=%d xi=%d\n", VendorRelease(d), DisplayWidth(d, screen),
+           DisplayHeight(d, screen), DefaultDepth(d, screen),
+           XQueryExtension(d, "XInputExtension", &op, &event, &error));
+#endif
     if (!observer_init()) {
         printf("Window manager setup failed\n");
         return 13;

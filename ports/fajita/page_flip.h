@@ -126,6 +126,11 @@ static int flip_to(uint32_t id) {
     return 1;
 }
 
+#ifdef MOTION_CHECK
+static long frame_us(void);
+static long flip_request_us;
+#endif
+
 static int flip_rows(const unsigned char *pixels, struct rows rows) {
     if (pages.pending)
         return 0;
@@ -133,6 +138,9 @@ static int flip_rows(const unsigned char *pixels, struct rows rows) {
     int offset = rows.begin * stride;
     memcpy(pages.data[dest] + offset, pixels + offset, (rows.end - rows.begin) * stride);
     __atomic_thread_fence(__ATOMIC_SEQ_CST);
+#ifdef MOTION_CHECK
+    flip_request_us = frame_us();
+#endif
     if (!flip_to(pages.id[dest]))
         return 0;
     pages.front = dest;

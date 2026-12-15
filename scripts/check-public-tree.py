@@ -29,7 +29,7 @@ def allowed(name):
             (name.startswith('scripts/') and suffix == '.py') or
             (name.startswith('common/') and suffix in {'.c', '.h', '.S'}) or
             (name.startswith('ports/') and suffix in {'.c', '.h', '.cpp', '.S', '.py', '.md'}) or
-            name in {'ports/fajita/power.context', 'ports/fajita/session.conf'})
+            name in {'ports/fajita/power.context', 'ports/fajita/session.conf', 'ports/fajita/xorg.conf'})
 
 
 def selected(index):

@@ -41,7 +41,7 @@ def client(root, uid, name, workers=()):
 def wire(root, workers=(30,)):
     (root/'tmp').mkdir()
     client(root, 10, 'meegotouchhome', workers)
-    client(root, 11, 'Xvfb')
+    client(root, 11, 'Xorg')
     client(root, 12, 'xbridge')
     client(root, 13, 'meego-im-uiserver')
     (root/'tmp'/'ime.pid').write_text('13')
@@ -77,7 +77,7 @@ class ThreadMetrics(unittest.TestCase):
             (root/'performance.txt').write_bytes(raw)
             s = performance.checked(META, root, report)
             self.assertEqual(s.rows[-1]['thread_count'], 6)
-            self.assertEqual({r['role'] for r in s.threads.rows}, {'home','xvfb','bridge','music','ime'})
+            self.assertEqual({r['role'] for r in s.threads.rows}, {'home','xorg','bridge','music','ime'})
             home = next(r for r in s.threads.rows if r['tid'] == 10)
             self.assertEqual([home[k] for k in ('thread_cpu_pct','run_ms','queue_ms','other_ms','slices')],
                              [25, 250, 50, 700, 7])

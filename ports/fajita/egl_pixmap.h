@@ -1,6 +1,6 @@
 /* X11 native pixmaps for the private EGL/GLES share group. An image
  * handle and every texture sibling independently retain the backing.
- * Xvfb tracks writes to its own window backing. All other pixmaps may
+ * Xorg tracks writes to its own window backing. All other pixmaps may
  * have shared writers that do not issue X requests. Check their live
  * bytes on first use in each frame, even without an XDamage event. */
 extern unsigned texture_image_create(unsigned, unsigned, unsigned);

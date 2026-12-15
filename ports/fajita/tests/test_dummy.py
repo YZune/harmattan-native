@@ -1,4 +1,4 @@
-"""Source-only checks for the experimental PR1.3 display module."""
+"""Source-only checks for the PR1.3 display module."""
 from pathlib import Path
 import subprocess
 import sys

@@ -100,6 +100,15 @@ static int start_damage(void) {
         return 0;
     }
 #ifdef WITH_MCOMPOSITOR
+    /* PR1.3 MSGrabber owns the server during animations. Only the
+     * panel reader and its observer keep running. Never change how
+     * the compositor serializes ordinary clients or delivers input. */
+    if (!XTestGrabControl(d, True) || !XTestGrabControl(watch, True)) {
+        stop_damage();
+        return 0;
+    }
+    XSync(d, False);
+    printf("XORG concurrent_scanout=1\n");
     swap_message = XInternAtom(watch, "_FAJITA_SWAP", False);
     swap_listener = XCreateWindow(watch, root, 0, 0, 1, 1, 0, 0, InputOnly, CopyFromParent, 0, NULL);
     overlay_pending = 0;

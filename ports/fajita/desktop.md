@@ -74,9 +74,24 @@ Each image check decompresses the archive once. The verifier uses that same arch
 
 The builder groups [read-only filesystem queries](retail.py) and [ELF inspections](toolchain.py). It matches the output sections to the requested commands and paths in order. An unfamiliar output format triggers individual queries. Each executable and plugin still has its own dependency and symbol checks. No results carry over to the next build. To reproduce an image for a host-side comparison, supply its original `--run-id` and compression options in a fresh output directory. Keep that copy off the phone.
 
+## PR1.3 input on the 6T
+
+On 15 December 2026 the [Xorg and mtev port](mcompositor.md#pr13-xorg-and-mtev) passed the following RAM replays. Each used PR1.3 Xorg and the original compositor with Nokia Swipe. Applications used the original Maliit input context. All runs returned to fastboot with unchanged slots. Fixed inputs on the phone cannot establish panel visibility or confirm finger input.
+
+| Replay | Images | Flips | Thread samples |
+|---|---:|---:|---:|
+| Settings and lock | 40 | 1,877 | — |
+| Desktop | 40 | 1,391 | — |
+| Desktop with monitoring | 40 | 1,399 | 146 |
+| Applications | 40 | 1,372 | — |
+| Applications with monitoring | 40 | 1,339 | 146 |
+| Resident power preview | 27 | 563 | — |
+
+An earlier monitored replay stopped after Contacts reopened. Home returned and the booster received the Gallery request, but no Gallery window was recorded. The [validator](verify.py) now reports that foreground failure before checking incomplete workload counters. A separate diagnostic started 11 Gallery processes and recorded 10 normal exits from top swipes. An earlier browser launch also lost the foreground. Six diagnostic cold starts reached the browser and five deliberate closes exited normally. Neither original failure has a confirmed cause. The table excludes diagnostic runs.
+
 ## Home rendering
 
-The [launcher](session.h) starts Xvfb with GLX disabled. Both original ARM32 graphics plugins (`libqglgraphicssystem.so` and `libqmeegographicssystem.so`) link to `libGLESv2.so`. The PR1.3 EGL and GLES libraries target PowerVR SGX530. Changing the Qt startup flag alone cannot connect them to the 64-bit Turnip driver. Applications keep the Qt 4 `raster` engine. In PR1.3, MWindow chooses FullViewportUpdate for a QGLWidget. The [raster adapter](raster.cpp) applies that same damage policy to MWindow on show if Qt selected MinimalViewportUpdate. If a decoded image reaches the active viewport with both rectangles null, the driver requests one queued repaint. It waits for a complete paint before rearming. This lets Qt finish its posted model update without waiting for a user tap. See the [independent thumbnail checks](mcompositor.md#pixel-references).
+The [launcher](session.h) starts Xorg with GLX disabled. Both original ARM32 graphics plugins (`libqglgraphicssystem.so` and `libqmeegographicssystem.so`) link to `libGLESv2.so`. The PR1.3 EGL and GLES libraries target PowerVR SGX530. Changing the Qt startup flag alone cannot connect them to the 64-bit Turnip driver. Applications keep the Qt 4 `raster` engine. In PR1.3, MWindow chooses FullViewportUpdate for a QGLWidget. The [raster adapter](raster.cpp) applies that same damage policy to MWindow on show if Qt selected MinimalViewportUpdate. If a decoded image reaches the active viewport with both rectangles null, the driver requests one queued repaint. It waits for a complete paint before rearming. This lets Qt finish its posted model update without waiting for a user tap. See the [independent thumbnail checks](mcompositor.md#pixel-references).
 
 The [original compositor](mcompositor.md) runs its own ES2 code on Adreno through an ARM32 adapter and an ARM64 Freedreno worker. It uses the original 854 × 480 X orientation, with 368 × 216 task textures before rotation. The quarter-turn path checks full-size and status-cropped previews in both rows independently.
 
@@ -109,7 +124,7 @@ Each measurement runs from the first completed write of a changed frame through 
 
 [Timing counters](frame_time.h) cover X11 source reads, scaling, framebuffer writes and readbacks. Reading back the whole framebuffer on every frame dominated the old path. The updated bridge alternates 16 and 17 ms intervals during activity and waits on XDamage and input while idle. The [hardware guide](hardware.md) details the full comparisons. Native execution and fixed gestures cannot establish physical visibility, touch, key operation or audible playback.
 
-The [session launcher](session.h) checks the allowed CPU mask and the kernel's capacity data once for the three display tasks. The original compositor and GLES worker also take part. If the 6T's four higher-capacity cores are available, it assigns the Home, Xvfb and xbridge main threads to that cluster. Missing topology data or an unsupported affinity request leaves normal scheduling in place. There are no frequency, voltage or thermal overrides. In two interleaved runs with three background apps, the six samples per configuration averaged 56.83 submissions/s on the default scheduler and 59.93 with all three tasks on the faster cluster. These figures describe this handset and workload. Power consumption was not measured.
+The [session launcher](session.h) checks the allowed CPU mask and the kernel's capacity data once for the three display tasks. The original compositor and GLES worker also take part. If the 6T's four higher-capacity cores are available, it assigns the Home, Xorg and xbridge main threads to that cluster. Missing topology data or an unsupported affinity request leaves normal scheduling in place. There are no frequency, voltage or thermal overrides. In two interleaved runs with three background apps, the six samples per configuration averaged 56.83 submissions/s on the default scheduler and 59.93 with all three tasks on the faster cluster. These figures describe this handset and workload. Power consumption was not measured.
 
 ### Measurements on 13 December 2026
 
@@ -154,7 +169,7 @@ The [validator](performance.py) checks the run ID, session UTC, sequence, interv
 |---|---|
 | CPU | Per-core differences from `/proc/stat`. Idle and I/O wait are excluded from busy time. Guest time is counted once. Aggregate load uses total ticks across valid cores. Per-core clocks come from `scaling_cur_freq` |
 | GPU | The change in the MSM `drm-engine-gpu` counter for the same xbridge [DRM client](https://docs.kernel.org/6.16/gpu/drm-usage-stats.html) divided by elapsed time measures display bridge engine use. Whole-device GPU utilization and panel frame rate remain unknown. The `devfreq` snapshot may retain a pre-idle clock |
-| Memory | `MemTotal − MemAvailable` estimates system usage. The separate RSS measurements for Home, Xvfb, xbridge and sysuid may count shared pages repeatedly. Values are in MiB |
+| Memory | `MemTotal − MemAvailable` estimates system usage. The separate RSS measurements for Home, Xorg, xbridge and sysuid may count shared pages repeatedly. Values are in MiB |
 | Battery | Reuses guard readings roughly every 3.5 seconds. Voltage times signed current gives net battery power. USB power prevents inferring total consumption or battery life. Each gauge timestamp counts once in the summary |
 | Context | `read_ms` measures counter collection in milliseconds. The last acknowledged UI state in `screen` is −1 unknown, 0 unlocked, 1 locked or 2 dim clock. This does not establish physical visibility or suspend |
 

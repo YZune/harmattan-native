@@ -138,12 +138,14 @@ def verify(tree, meta):
 def check_runtime(text, replay):
     import retail_ui
     lines = text.splitlines()
+    retail_ui.xserver.check_runtime(text)
     surfaces = [line for line in lines if line.startswith('EGL surface=')]
     require(lines.count('GLES renderer=FD630 size=854x480 pixel=ok') == 1 and
             lines.count('WM observer=1 composite=0.4') == 1 and
             lines.count('GLES linear=1 bgra=1') == lines.count('GLES texture_image=1') == 1 and
             'EGL shadow_rows=' not in text and
-            lines.count('EGL swipe_core=1') == lines.count('EGL live_pixmap=1') == 1 and
+            'EGL swipe_core=' not in text and 'EGL concurrent_scanout=' not in text and
+            lines.count('EGL live_pixmap=1') == 1 and
             set(surfaces) == {'EGL surface=854x480 depth=32'} and
             re.search(r'^EGL projection=854x480 location=\d+$', text, re.M) and
             not re.search(r'^(?:EGL (?:invalid|disconnected)|GLES (?:error|failed|fault|rejected)|'
@@ -155,7 +157,7 @@ def check_runtime(text, replay):
             'missing or inconsistent full-size window transfers')
     if replay:
         require(lines.count('EGL window_damage=1') == lines.count('EGL shared_swap=1') == 1 and
-                {'EGL concurrent_scanout=1', 'EGL bar_width=854'} <= set(lines),
+                lines.count('EGL bar_width=854') == 1,
                 'missing live presentation or incomplete portrait textures')
     retail_ui.client_owners(text, {
         'Compositor': (PROGRAM, 'libmcompositor.so.1'), 'Swipe': (PROGRAM, Path(SWIPE).name),

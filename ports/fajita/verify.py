@@ -136,7 +136,7 @@ def _checked_image(folder, *, check_shader):
     require((b'DISPLAY_CYCLE down=' in init) == bool(meta.get('display_cycle')),
             'panel power sequence mismatch')
     if 'single_pointer' in meta:
-        require(meta['single_pointer'] == meta['keyboard'] ==
+        require(meta['single_pointer'] == (meta['keyboard'] and not retail_ui.mode(meta)) ==
                 (b'/meegotouch/inputmethods/multitouch/enabled' in init), 'wrong input mode')
     if 'calendar_setup' in meta:
         require(meta['calendar_setup'] == meta['organiser'] and
@@ -217,11 +217,11 @@ def _checked_image(folder, *, check_shader):
                      'etc/wpa.conf', 'bin/netbox', 'bin/web-read', 'boot'}.intersection(tree.rows) and
                 not set(hardware.paths(True)).intersection(tree.rows), 'unexpected crash review image')
     require(extra is None or (panel and ams and meta.get('system_ui') and meta.get('power_context')
-                               and touch), 'unexpected hardware extension')
+                               and (touch or retail_ui.mode(meta))), 'unexpected hardware extension')
     embedded = bool(extra and extra.get('embedded'))
     packages.verify_payload(tree, lock, kernel[:-len(dtb)], dtb, meta.get('kernel_power'), state, ams,
                             extra is not None, bool(extra and extra.get('acoustic_check')), embedded=embedded,
-                            resident=with_charger)
+                            resident=with_charger, desktop=retail_ui.mode(meta))
     require(not standalone or (extra and meta['usb_id'] is None), 'incomplete standalone image')
     late = hardware.verify(tree, folder, extra, lock.get('hardware'), standalone=standalone) or {}
     copy = meta.get('rescue_copy')
@@ -239,6 +239,8 @@ def _checked_image(folder, *, check_shader):
         pixels.verify_guide(tree, late)
     import compositor
     compositor.verify(tree, meta)
+    if retail_ui.mode(meta):
+        retail_ui.xserver.verify(tree, meta, late)
     launcher.verify(tree, meta)
     resident.verify(tree, meta)
     if extra:
@@ -992,6 +994,11 @@ def _panel(meta, session, *, expired_scan, samples=None, threads=None, motion=No
                 'inconsistent physical touch count')
     warnings = sorted(set(re.findall(r'^DISPLAY_KERNEL .*?(\*ERROR\* .+)$', text, re.M)))
     result = dict(updates=updates, contacts=touches, swipes=swipes, kernel_errors=warnings)
+    if meta['mode'] == 'ui-check':
+        require(not touches, 'unexpected input during UI check')
+        # A stopped replay can leave a monitored action without its end marker.
+        # Report the original failure before validating the incomplete workload.
+        retail_ui.check_replay_progress(text)
     stream = performance.checked(meta, session, text)
     if stream:
         result['performance'] = stream.summary()
@@ -1007,9 +1014,6 @@ def _panel(meta, session, *, expired_scan, samples=None, threads=None, motion=No
         result['performance']['workloads'] = windows
     if retail_ui.mode(meta):
         require(re.findall(r'^Power key available=(.*)$', text, re.M) == ['1'], 'missing power key device')
-        if meta['mode'] == 'ui-check':
-            require(not touches, 'unexpected input during UI check')
-            retail_ui.check_replay_progress(text)
         if meta['hardware'].get('desktop'):
             retail_ui.check_desktop_services(text, fixtures=bool(meta.get('desktop_check') or meta.get('apps_check')))
             retail_ui.check_mode_services(text)

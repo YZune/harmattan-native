@@ -98,6 +98,24 @@ static void check_handoff(void) {
             break;
         assert(need_frame(1330, 1));
         check_root(APP_BG, 1);
+        /* A server grab must not stop either connection on the panel
+         * path. The ordinary client holds the grab until the bridge has
+         * observed both a repaint and the restored surface. */
+        XGrabServer(client);
+        XSync(client, False);
+        XSetWindowBackground(client, app, OVERLAY_BG);
+        XClearWindow(client, app);
+        XSync(client, False);
+        XSync(d, False);
+        assert(need_frame(1331, 0));
+        check_root(OVERLAY_BG, 1);
+        XSetWindowBackground(client, app, APP_BG);
+        XClearWindow(client, app);
+        XSync(client, False);
+        assert(need_frame(1332, 0));
+        check_root(APP_BG, 1);
+        XUngrabServer(client);
+        XSync(client, False);
         mark_redirect();
         XCompositeRedirectWindow(client, app, CompositeRedirectManual);
         XSync(client, False);

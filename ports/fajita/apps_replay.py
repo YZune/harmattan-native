@@ -218,6 +218,8 @@ def check_session(session, text):
     for label, window, _, rgb in ui.verified_frames(session, images):
         role = ROLES[label]
         require(windows.setdefault(role, window) == window, 'replaced window '+label)
+        if label in ('note', 'text', 'layout_en', 'layout_zh', 'committed'):
+            require(sha(rgb[536*1440:537*1440]) == pixels.NOTES_EDGE, 'wrong Notes keyboard edge '+label)
         position = check_render(label, rgb)
         if label == 'home':
             home = rgb

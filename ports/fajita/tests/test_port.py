@@ -224,7 +224,7 @@ class SourceOnly(unittest.TestCase):
 
     def test_local_c(self):
         with tempfile.TemporaryDirectory() as tmp:
-            for unit in ('touch','contacts','invoker','battery','heartbeat','display','recovery',
+            for unit in ('touch','contacts','mtev','invoker','battery','heartbeat','display','recovery',
                          'ams641rw', 'presentation', 'page_flip', 'gles_wire', 'capture_stream', 'card_wire',
                          'frame_map', 'render_cores', 'phone_threads', 'diagnostic_log', 'session_exit'):
                 exe = Path(tmp)/unit
@@ -655,6 +655,12 @@ class Transport(unittest.TestCase):
                     log.write_text(record.replace(*bad))
                     with self.assertRaises(ValueError):
                         verify.check_panel(meta,out)
+            stopped = record.replace('CONTACT count=1 ready=1\n',
+                                     'UI_TEST image=18 label=contact_reopened front=contacts\n'
+                                     'UI_TEST failed=foreground\n').replace('touch=1', 'touch=0')
+            log.write_text(stopped)
+            with self.assertRaisesRegex(ValueError, r'failed \(foreground\) after frame 18 \(contact_reopened\)'):
+                verify.check_panel(dict(meta, mode='ui-check', workload=True), out)
             log.write_text(record)
             (out/'frame-00.png').touch()
             with self.assertRaisesRegex(ValueError,'screenshots'):

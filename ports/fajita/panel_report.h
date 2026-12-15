@@ -156,6 +156,7 @@ static void monitor_panel(long start) {
             if (
 #ifdef WITH_RETAIL_UI
                 !strcmp(buf, "PANEL controls=ready\n") || !strcmp(buf, "MODE desktop=ready\n") ||
+                !strncmp(buf, "XORG release=", 13) || !strcmp(buf, "XORG concurrent_scanout=1\n") ||
                 !strncmp(buf, "WM ", 3) || !strncmp(buf, "LOCK ", 5) || !strncmp(buf, "STANDBY ", 8) ||
 #endif
 #ifdef UI_CHECK

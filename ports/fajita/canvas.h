@@ -7,7 +7,7 @@
 #error The Harmattan desktop requires the PR1.3 compositor
 #endif
 #ifdef WITH_MCOMPOSITOR
-#define X_SCREEN "854x480x24"
+#define PANEL_FD 90
 #define RASTER_LIB "/usr/lib/libfajita-raster.so"
 #define RASTER_EXTRA " " RASTER_LIB
 #define QT_TARGET "Default"

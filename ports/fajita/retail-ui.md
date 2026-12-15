@@ -84,6 +84,8 @@ Keep Chinese enabled for the fixed coordinates. Add the boolean `ui_check` set t
 
 Fixed tests start with short Power presses to lock and wake. The tests use the same ARM32 evdev records as the driver and disable physical contact input. The verifier checks the original MCE and DSME module mappings and service owners, key timing, foreground windows, lock states, page titles, selected values and wallpaper. The lock and Home pans run through the live display loop. Interactive sessions transmit no screenshots. These automated checks cannot confirm panel visibility or a person’s touch or button press.
 
+The first Wallpaper capture on PR1.3 Xorg caught a fading position indicator. All 1,920 differing pixels after Cancel fell in columns 470–475. At 254 dpi the 0.6 mm indicator and 0.4 mm right margin in `mpositionindicatorstyle.css` give those six columns. The original hide timeout is 1,500 ms. The [Settings replay](ui_check.h) now allows 3.8 seconds after opening the gallery and 2.6 seconds after Cancel. It still compares the full tile rows, including the indicator area.
+
 The PR1.3 dialog stylesheet delays the title by 250 ms, then moves it for 400 ms. It delays the options by 200 ms and scales and fades them over 550 ms. The previous timeout check captured 800 ms after press, just 700 ms after release. On one boot its title was still a row too high.
 
 In a separate eight-opening check, all eight samples at 800 or 810 ms passed the title comparison while the list was still changing. All 20 samples from 1,330 to 3,800 ms agreed byte for byte. The replay now captures both selection dialogs 1,500 ms after press. It retains the title check and requires the complete width of rows 249–621 in the timeout dialog to match the settled reference.
