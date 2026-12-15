@@ -167,7 +167,9 @@ def _checked_image(folder, *, check_shader):
     diagnostic_timer = bool(meta.get('heartbeat')) and not native_timer
     require(('bin/heartbeat' in tree.rows) == diagnostic_timer and
             (b'/bin/heartbeat' in init) == diagnostic_timer and
-            (b'/lib/dsme/iphb.so' in init) == native_timer, 'wrong heartbeat mode')
+            (b'/lib/dsme/iphb.so' in init) == native_timer and
+            (b'/lib/dsme/heartbeat.so' in init) == native_timer and
+            (b'MODE pulse=' in init) == native_timer, 'wrong heartbeat mode')
     if meta.get('heartbeat'):
         timer = 'lib/dsme/iphb.so' if native_timer else 'bin/heartbeat'
         require(meta.get('system_ui') and b'/dev/shm/iphb' in tree.resolve(timer),

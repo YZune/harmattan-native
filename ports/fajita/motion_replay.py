@@ -867,7 +867,8 @@ def check_session(session, text, capture):
     images = ui.replay_images(text, shots=SHOTS, roles=ROLES, locked_shots=('lock', 'locked_again'),
                               swipes=5, cancelled=0)
     windows, frames, bodies = {}, {}, {}
-    for label, window, _, rgb in ui.verified_frames(session, images, originals=capture.pngs):
+    clocks = ui.clock_checks(text, images, 'final_home')
+    for label, window, _, rgb in ui.verified_frames(session, images, originals=capture.pngs, clocks=clocks):
         role = ROLES[label]
         require(windows.setdefault(role, window) == window, 'replaced window '+label)
         if label in MENUS:

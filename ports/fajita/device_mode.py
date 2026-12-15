@@ -14,12 +14,23 @@ MODULES = b'Modules=filter-brightness-simple;display;inactivity;proximity'
 SERVICES = ('com.nokia.dsme',)
 CLIENTS = {
     'State': ('sbin/dsme-server', '/lib/dsme/state.so'),
+    'Heartbeat': ('sbin/dsme-server', '/lib/dsme/heartbeat.so'),
     'Wakeups': ('sbin/dsme-server', '/lib/dsme/iphb.so'),
     'StateBus': ('sbin/dsme-server', '/lib/dsme/dbusproxy.so'),
     'Display': ('sbin/mce', '/usr/lib/mce/modules/libdisplay.so'),
     'Inactivity': ('sbin/mce', '/usr/lib/mce/modules/libinactivity.so'),
     'Proximity': ('sbin/mce', '/usr/lib/mce/modules/libproximity.so'),
 }
+
+
+def check_heartbeat(text):
+    records = re.findall(r'^MODE pulse=(.*)$', text, re.M)
+    row = len(records) == 1 and re.fullmatch(r'(\d+) replies=(\d+) span=(\d+) ok=1', records[0])
+    require(row, 'missing DSME heartbeat')
+    sent, replies, span = map(int, row.groups())
+    # DSME can still be processing the last byte when the display exits.
+    require(sent-1 <= replies <= sent and replies > 0 and
+            sent*12000 <= span <= (sent+1)*12500, 'unconfirmed DSME heartbeat')
 
 
 def restrict_bus(data):

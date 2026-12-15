@@ -4,11 +4,15 @@
 #define DSME_PROGRAM "/sbin/dsme-server"
 #define MCE_PROGRAM "/sbin/mce"
 #include "mode_evdev.h"
+#include "mode_heartbeat.h"
 #define MODE_LIGHT "/run/mode-light"
 #define MODE_PANEL MODE_LIGHT "/display0"
 static int mode_keys = -1, mode_touch = -1;
 static pid_t mce_pid;
 static int mode_status[2] = {-1, -1};
+static int pulse_pair[2] = {-1, -1};
+static struct pulse_source pulses;
+static long pulse_start;
 
 static int mode_property(const char *path, const char *value, int writable) {
     int f = open(path, O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW | O_CLOEXEC, 0644);

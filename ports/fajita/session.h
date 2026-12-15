@@ -133,7 +133,8 @@ static pid_t launch(const char *name, char *const args[]) {
 #ifdef WITH_MCOMPOSITOR
         bind_gles(args[0]);
         if (!strcmp(args[0], DSME_PROGRAM) &&
-            (getuid() != 1000 || setenv("LD_PRELOAD", "/usr/lib/libfajita-mode-peer.so", 1) ||
+            (getuid() != 1000 || dup2(pulse_pair[1], 0) < 0 || dup2(pulse_pair[1], 1) < 0 ||
+             setenv("LD_PRELOAD", "/usr/lib/libfajita-mode-peer.so", 1) ||
              setenv("BOOTSTATE", "USER", 1)))
             _exit(125);
         if (!strcmp(args[0], MCE_PROGRAM) &&
@@ -365,11 +366,15 @@ static void start_view(void) {
         return;
 #ifdef SYSTEM_UI
 #ifdef WITH_RETAIL_UI
-    if (!mode_devices())
+    if (!mode_devices() ||
+        socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0, pulse_pair))
         return;
+    pulse_start = pulses.last = ms();
     heartbeat = launch("/tmp/dsme.log", (char *[]){DSME_PROGRAM, "-l", "stderr", "-v", "3",
+        "-p", "/lib/dsme/heartbeat.so",
         "-p", "/lib/dsme/dbusproxy.so", "-p", "/lib/dsme/state.so",
         "-p", "/lib/dsme/iphb.so", "-p", "/lib/dsme/dbusautoconnector.so", NULL});
+    close(pulse_pair[1]);
 #else
     heartbeat = launch("/tmp/heartbeat.log", (char *[]){"/bin/heartbeat", 0});
 #endif
@@ -549,6 +554,7 @@ static void start_view(void) {
     child_status(&heartbeat, "Heartbeat");
     child_status(&mce_pid, "mce");
     process_report(heartbeat, "State", "/lib/dsme/state.so");
+    process_report(heartbeat, "Heartbeat", "/lib/dsme/heartbeat.so");
     process_report(heartbeat, "Wakeups", "/lib/dsme/iphb.so");
     process_report(heartbeat, "StateBus", "/lib/dsme/dbusproxy.so");
     process_report(mce_pid, "Display", "/usr/lib/mce/modules/libdisplay.so");
@@ -718,6 +724,12 @@ static void check_view(void) {
 #endif
 #ifdef WITH_RETAIL_UI
     stopped |= system_ui <= 0 || screen_service <= 0 || mce_pid <= 0 || heartbeat <= 0;
+    long now = ms();
+    int alive = heartbeat > 0 && pulse_step(&pulses, pulse_pair[0], now, stopped);
+    stopped |= !alive;
+    if (stopped)
+        say("MODE pulse=%u replies=%u span=%ld ok=%d\n", pulses.sent, pulses.replies,
+            now - pulse_start, alive);
 #endif
     if (stopped) {
 #ifdef WITH_MCOMPOSITOR

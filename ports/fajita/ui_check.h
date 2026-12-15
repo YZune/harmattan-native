@@ -135,6 +135,15 @@ static void observe_switcher(const char *label) {
 
 static void ui_save(const char *label) {
     static int index;
+#if defined(APPS_CHECK) || defined(DESKTOP_CHECK) || defined(MOTION_CHECK)
+#ifdef DESKTOP_CHECK
+    const char *last = "again";
+#else
+    const char *last = "final_home";
+#endif
+    if (!strcmp(label, "home") || !strcmp(label, last))
+        printf("WM clock=%s image=%d utc=%ld\n", label, index, (long)time(NULL));
+#endif
 #if defined(APPS_CHECK) || defined(DESKTOP_CHECK)
     observe_key_shadow(label);
 #endif

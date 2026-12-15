@@ -392,6 +392,10 @@
       "sha256": "c119c3e0e68ed2b6043ea77e16f7d893fa7fed335261b5f51dd843f2107e2b42",
       "size": 15948
     },
+    "lib/dsme/heartbeat.so": {
+      "sha256": "aff844438bd5766b39a8eea21e73b94706476919d3a58fc137f735fd226fbb3a",
+      "size": 4104
+    },
     "lib/dsme/iphb.so": {
       "sha256": "2c9ed509005656f483d2d1cbff06facad3bc6edfcd50e939eeab4d6783786ab6",
       "size": 12768

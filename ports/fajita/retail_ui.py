@@ -275,6 +275,8 @@ def verify(tree, meta):
             'wrong Settings applet inspection mode')
     require((b'WM sound_slider=' in bridge) == (b'WM idle_ms=' in bridge) == settings_probe,
             'unexpected Settings replay timing')
+    clock_probe = replay and any(meta.get(mode) for mode in ('apps_check', 'desktop_check', 'motion_check'))
+    require((b'WM clock=' in bridge) == clock_probe, 'wrong launcher clock inspection mode')
     require((b'UI_CHECK isolated=1' in init) == replay and
             (b'UI_TEST image=' in bridge) == replay and
             (b'/run/ui-key' in init) == (b'/run/ui-key' in bridge) == replay and
@@ -327,6 +329,7 @@ def check_replay_progress(text):
 
 def check_mode_services(text):
     client_owners(text, device_mode.CLIENTS | SYSTEM_CLIENTS)
+    device_mode.check_heartbeat(text)
     system_ui = re.findall(r'^System UI pid=(.*)$', text, re.M)
     require(len(system_ui) == 1 and
             f'OWNER ScreenLock pid={system_ui[0]} uid=1000 gid=1000' in text.splitlines(),
@@ -755,7 +758,34 @@ def replay_images(text, *, shots=None, roles=ROLES, locked_shots=LOCK_SHOTS, swi
     return images
 
 
-def verified_frames(session, images, *, originals=None):
+def clock_checks(text, images, last):
+    """Match both launcher pages to the running session's wall clock."""
+    rows = re.findall(r'^WM clock=(.*)$', text, re.M)
+    source = re.findall(r'^CLOCK source=host sample=[0-9]{10} realtime=([0-9]{10})$', text, re.M)
+    require(len(source) == 1 and len(rows) == 2, 'missing status clock samples')
+    start = int(source[0])
+    samples = {}
+    for label, row in zip(('home', last), rows, strict=True):
+        hit = re.fullmatch(rf'{label} image=(\d+) utc=(\d+)', row)
+        require(hit and int(hit[1]) < len(images) and images[int(hit[1])][0] == label,
+                'unmatched clock readback')
+        samples[label] = int(hit[2])
+    require(start <= samples['home'] <= start+60 and
+            samples['home']+90 <= samples[last] <= start+CHECK_SECONDS+60,
+            'invalid clock observation interval')
+    return samples
+
+
+def check_status_time(rgb, utc):
+    # The port uses Asia/Shanghai. sysuid asks QmHeartbeat for the next
+    # minute plus one to two seconds. Include the capture's partial second.
+    shown = pixels.status_time(rgb)
+    stamps = (time.gmtime(utc+8*3600-offset) for offset in (0, 3))
+    require(shown in {f'{v.tm_hour}:{v.tm_min:02d}' for v in stamps},
+            f'stale status clock {shown} at UTC {utc}')
+
+
+def verified_frames(session, images, *, originals=None, clocks=None):
     from verify import reverse_rgb, fnv32
 
     checksums = json.loads((session/'frames.json').read_bytes())
@@ -766,6 +796,8 @@ def verified_frames(session, images, *, originals=None):
         require(sha(data) == checksums[str(index)], 'wrong PNG '+label)
         rgb = reverse_rgb(data)
         require(fnv32(rgb) == digest, 'readback mismatch '+label)
+        if clocks and label in clocks:
+            check_status_time(rgb, clocks[label])
         if originals is not None:
             originals[label] = data
         yield label, window, lock, rgb

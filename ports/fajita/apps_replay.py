@@ -217,7 +217,8 @@ def check_session(session, text):
     launcher = ('home', 'unlocked', 'early', 'calc_home', 'clock_home', 'notes_home', 'fast_home', 'final_home')
     windows, bodies, positions = {}, {}, {}
     strip = alarms = playing = home = None
-    for label, window, _, rgb in ui.verified_frames(session, images):
+    clocks = ui.clock_checks(text, images, 'final_home')
+    for label, window, _, rgb in ui.verified_frames(session, images, clocks=clocks):
         role = ROLES[label]
         require(windows.setdefault(role, window) == window, 'replaced window '+label)
         if label in ('note', 'text', 'layout_en'):

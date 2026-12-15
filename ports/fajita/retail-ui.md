@@ -34,6 +34,14 @@ One input difference remains. PR1.3 MCE expects a double-tap event from the touc
 
 Home reads the unmodified PR1.3 Settings entry, including its D-Bus service. Both desktop and service activation use the [original invoker and M booster](desktop.md#applauncherd). Settings keeps its shipped `-outprocess` argument. The original window manager owns focus and the transition. The original applet launcher can open a separate window. Tapping Settings again requests the root page. To return to the wallpaper editor, restore its task card.
 
+### Status clock
+
+PR1.3 `sysuid` draws the clock. It asks `QmHeartbeat` to wake it one to two seconds after the next minute boundary. DSME's `iphb.so` arms a timer when a deadline is at most 11 seconds away. Longer waits rely on the regular input from the N9 device supervisor. Loading `iphb.so` alone could leave the status bar on its initial minute while the application clock advanced.
+
+The 6T does not run the Nokia hardware watchdog. A [private socket](mode_heartbeat.h) carries the original one-byte pulse every 12 seconds and its acknowledgement. DSME loads the [pinned](inputs.json) PR1.3 `heartbeat.so` on its standard input and output. That module sends the internal heartbeat. The original services schedule their own wakeups. The adapter has no clock text, minute calculation or repaint request.
+
+The Apps, Desktop and Motion replays sample the session clock on two launcher captures at least 90 seconds apart. [Verification](retail_ui.py) reads the [original digits](retail_pixels.py) back from the active page. On 90 earlier launcher captures, each digit and the colon had a single hash over all 36 rows of the black status bar. Each digit appeared in at least six runs. The check allows the original wake window and one partial second at rollover. It compares against the running RAM clock, which can lag the host by the transfer and boot time.
+
 ### Battery and charge indication
 
 The RX-71 battery daemon drives Nokia's gauge and charger, including GPIO writes. The 6T has different chips. A [read-only BME endpoint](bme-socket.h) reads the bq27411 gauge and the charger online flag when available. It uses PR1.3 `libbmeipc` for the status request and updates the original event counters on change. The low and full flags come from the gauge. This path never programs charging.
@@ -109,6 +117,10 @@ In a separate eight-opening check, all eight samples at 800 or 810 ms passed the
 GStreamer writes its registry into a private RAM cache. It scans the pinned plugins in process with `GST_REGISTRY_FORK=no`. This avoids repeatedly launching the external scanner when the M booster opens the sound applet.
 
 ## On-device results
+
+On 15 December 2026 the paired 6T showed 15:44 at both 15:44:17 and 15:45:53 in an Apps diagnostic. DSME recorded a 124-second sleep for sysuid without a supervisor pulse. The new clock check rejected that second image. With the PR1.3 heartbeat module loaded, all 12 pulses received replies in a separate diagnostic. The two status readings 97 seconds apart were 15:48 and 15:50.
+
+The subsequent Apps, Motion and thread-monitored Desktop runs read 15:54 → 15:55, 15:57 → 15:59 and 16:01 → 16:03 respectively. Settings, the power preview and the timed RAM rehearsal of the resident build also passed. Together these six sessions returned 191 images, 214 full page readbacks, 6,309 flips and 72 pulse replies. Each returned to fastboot with the same A/B state. These checks cover scripted input and the rendered pages. Physical touch, keys and panel visibility still need human confirmation.
 
 On 15 December 2026 the Settings replay with PR1.3 SystemInfo returned 40 images, 44 page readbacks and 1,870 flips. The Settings home, Battery and About pages ran in three different processes. Battery and About reused one X window ID. The recorded owner at the time of the About readback had both `libaboutapplet.so` and `libQtSystemInfo.so.1` loaded. Battery and About matched the preceding port pixel for pixel below row 35. The original image checks and reference hashes are unchanged.
 

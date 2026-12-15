@@ -1,4 +1,5 @@
 """Build independent reference crops from the pinned PR1.3 theme and manual."""
+from itertools import groupby
 import re
 import struct
 import zlib
@@ -113,6 +114,45 @@ def decode(png, digest, width, height, channels, name='PR1.3 picture'):
             stream.extend(png[i+8:i+8+n])
         i += n+12
     return unfilter(zlib.decompress(stream), width, height, channels)
+
+
+# PR1.3 sysuid on black. The ten digits in numerical order, then the colon.
+_STATUS_TIME = (
+    '953e2a268c7bffbf69d07f83779e7e260e8f76a481be7ed1b887c717bc3f13aa',
+    'c83241509884a1a2934d5fac460661dd3092bc58d5419f7f86793b43162c33ba',
+    '223929094ccb5c9c919dde133a8500c600d2a08ea558122bfc87fc5fd1401aef',
+    '4f82710fd5a1931226bc9993a805674dce8e40ce0a8ffc033da985ea941d5928',
+    '118a815022ba21b765620775f6d0190b5ed5bdf9dd0c22260ed7b3247e8572f6',
+    '545e0a5d621395280fb1b6f54aa73bdb06b2b121ea0ea375716e726a3d338bd3',
+    'a0db780395191bee3d74e1265a1a8d48de29c770adb9f6dbccf41981660e03a6',
+    'cf81f90d8243ff26d0633dc0cbf5421d985593a81fb41cdd5ab6456c15ba6033',
+    'bc1904446ab64bfa376f25b936920a19ffc561797e95a11745f097092326e36c',
+    '33189b6b0eda7a85cc3455a60b160c087ecf628f90cf6ae073e7927d4f7a5cf7',
+    'e1680f057ed5c9efc9e108a16a3f8e1fcbbeb93aaf413a7c0801833c13e7da04',
+)
+
+
+def status_time(rgb):
+    """Read sysuid's 24-hour clock on the black launcher status bar.
+
+    Hash each complete 36-row glyph. The stock font is proportional and
+    sysuid leaves off a leading zero in the hour.
+    """
+    text = ''
+
+    def ink(x):
+        return any(any(rgb[x*3+c:36*1440:1440]) for c in range(3))
+
+    for lit, run in groupby(range(395, 480), ink):
+        if not lit:
+            continue
+        columns = list(run)
+        glyph = b''.join(rgb[y*1440+columns[0]*3:y*1440+columns[-1]*3+3] for y in range(36))
+        digest = sha(glyph)
+        require(digest in _STATUS_TIME, 'unexpected status clock glyph')
+        text += '0123456789:'[_STATUS_TIME.index(digest)]
+    require(re.fullmatch(r'(?:[0-9]|1[0-9]|2[0-3]):[0-5][0-9]', text), 'invalid status clock')
+    return text
 
 
 def keyboard_edge(alpha, background):

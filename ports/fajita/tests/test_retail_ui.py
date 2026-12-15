@@ -308,8 +308,44 @@ class RetailUI(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, r'failed \(menu_early\) after frame 2 \(unlocked\)$'):
             ui.check_replay_progress(image + 'UI_TEST failed=menu_early\n')
 
+    def test_clock_requires_two_timed_launcher_readbacks(self):
+        shots = [('home',), ('lock',), ('again',)]
+        record = ('CLOCK source=host sample=1704067100 realtime=1704067100\n'
+                  'WM clock=home image=0 utc=1704067120\n'
+                  'WM clock=again image=2 utc=1704067232\n')
+        self.assertEqual(ui.clock_checks(record, shots, 'again'),
+                         dict(home=1704067120, again=1704067232))
+        for wrong in ('', record*2, record.replace('again', 'home'), record.replace('image=2', 'image=1'),
+                      record.replace('image=0', 'image=3'), record.replace('7232', '7145'),
+                      record.replace('7232', '7450'), record.replace('7120', '7099')):
+            with self.assertRaises(ValueError):
+                ui.clock_checks(wrong, shots, 'again')
+
+    def test_status_clock_reads_proportional_glyphs_and_rollover(self):
+        chars = '0123456789:'
+        strokes = {c: bytes([i+1])*3*(1+i%3) for i, c in enumerate(chars)}
+        pins = tuple(image.sha(strokes[c]*36) for c in chars)
+
+        def bar(text):
+            line = b''.join(strokes[c]+bytes(3) for c in text)
+            return (bytes(1440-len(line))+line)*36
+
+        with patch.object(ui.pixels, '_STATUS_TIME', pins):
+            ui.check_status_time(bar('8:00'), 1704067200)
+            ui.check_status_time(bar('7:59'), 1704067202)
+            ui.check_status_time(bar('23:59'), 1704124799)
+            ui.check_status_time(bar('0:00'), 1704124800)
+            for text in ('', '7:59', '8:01', '8:0', '8:60', '24:00', '8::00', '8000'):
+                with self.subTest(text=text), self.assertRaises(ValueError):
+                    ui.check_status_time(bar(text), 1704067204)
+            changed = bytearray(bar('8:00'))
+            changed[-6] ^= 1
+            with self.assertRaisesRegex(ValueError, 'glyph'):
+                ui.check_status_time(changed, 1704067200)
+
     def test_mode_owners_and_module_placement(self):
-        rows = ['Heartbeat pid=42', 'MODE desktop=ready', 'System UI pid=44']
+        rows = ['Heartbeat pid=42', 'MODE desktop=ready', 'System UI pid=44',
+                'MODE pulse=12 replies=12 span=151991 ok=1']
         processes = {'sbin/dsme-server': 42, 'sbin/mce': 43, 'usr/bin/sysuid': 44}
         for role, (name, module) in (device_mode.CLIENTS | ui.SYSTEM_CLIENTS).items():
             pid = processes.setdefault(name, 42+len(processes))
@@ -320,6 +356,10 @@ class RetailUI(unittest.TestCase):
         ui.check_mode_services(text)
         for wrong in (text.replace('pid=43', 'pid=42'), text.replace('uid=1000', 'uid=0'),
                       text.replace('display.so=1', 'display.so=0'), text.replace('iphb.so', 'timer.so'),
+                      text.replace('heartbeat.so=1', 'heartbeat.so=0'),
+                      text.replace('replies=12', 'replies=13'), text.replace('replies=12', 'replies=10'),
+                      text.replace('span=151991', 'span=130000'), text.replace('span=151991', 'span=200000'),
+                      text.replace('MODE pulse=', 'OTHER pulse='), text.replace('ok=1', 'ok=0'),
                       text.replace('libproximity.so', 'libmock.so'),
                       text.replace('System UI pid=44', 'System UI pid=49'), text.replace('pid=44', 'pid=43'),
                       text.replace('libsysuid-screenlock-nokia.so=1', 'libsysuid-screenlock-nokia.so=0'),

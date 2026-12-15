@@ -227,7 +227,8 @@ def check_session(session, text):
     home_shots = ('home', 'unlocked', 'closed', 'contact_home',
                   'gallery_home', 'guide_home', 'after_pan', 'again')
     windows, bodies, home = {}, {}, None
-    for label, window, _, rgb in ui.verified_frames(session, images):
+    clocks = ui.clock_checks(text, images, 'again')
+    for label, window, _, rgb in ui.verified_frames(session, images, clocks=clocks):
         role = ROLES[label]
         if label == 'contact_reopened':
             check_relaunch(text, windows['contacts'])
