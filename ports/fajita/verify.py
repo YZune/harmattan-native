@@ -1042,6 +1042,7 @@ def _panel(meta, session, *, expired_scan, samples=None, threads=None, motion=No
         result['retail_ui']['compositor'] = compositor.check_runtime(text, meta['mode'] == 'ui-check')
         result['retail_ui']['launcher'] = launcher.check_runtime(text, meta)
         result['retail_ui']['battery'] = retail_ui.check_battery(text)
+        result['retail_ui']['system_info'] = retail_ui.check_system_info(text)
     cards = retail_ui.card_counts(meta, text)
     if cards is not None:
         result['retail_ui']['cards'] = cards

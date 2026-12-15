@@ -18,6 +18,8 @@ MAIN = 'usr/share/applications/duicontrolpanel.desktop'
 EXTENSION = 'usr/share/meegotouch/applicationextensions/sysuid-screenlock.desktop'
 PLUGIN = 'usr/lib/duicontrolpanel/applets/'
 PINS = {
+    'lib/libQtSystemInfo.so.1': 'b57c66cbe4d00ffa0cb962f86185ee76497db8ad7c45bd2259bd8b634f88d1ca',
+    'lib/libsysinfo.so.0': 'b2f4ffb1a72fb94adc0fc70bd0bea88469d9142421ebff4cf5f437d6a01cdefd',
     'lib/libqmsystem2.so.1': '8eab00e349f35d9d8417ccb773c8d121fbbcf5beda4808607d8dd1f5fd411153',
     'lib/libbmeipc.so.0': '9d1163139a9f0650b62cf15bf19c578e9c849207cba823f974f36f8a89b43e09',
     **pixels.PINS,
@@ -177,6 +179,15 @@ def verify_home_cache(module):
             'Home image cache must not change the viewport')
 
 
+def verify_system_info(probe, adapter):
+    require(all(symbol in probe for symbol in (
+        b'com.nokia.SystemInfo', b'GetConfigValue', b'GetConfigKeys',
+        b'/component/product-name', b'SYSTEM_INFO /usr/bin/sysinfo_service')),
+        'missing SystemInfo service check')
+    require(b'QSystemDeviceInfo' not in adapter and b'/proc/device-tree' not in adapter,
+            'Settings must use the original QtSystemInfo methods')
+
+
 def verify_battery(power, adapter):
     require(all(symbol in power for symbol in (
         b'libbmeipc.so.0', b'libqmsystem2.so.1', b'/tmp/.bmesrv', b'/tmp/.bmeevt',
@@ -242,7 +253,10 @@ def verify(tree, meta):
             (b'duicontrolpanel.launch' in bridge) == enabled, 'retail UI client mismatch')
     if not enabled:
         return
-    verify_battery(tree.resolve('bin/power-context'), tree.resolve('usr/lib/libfajita-dcp.so'))
+    probe = tree.resolve('bin/power-context')
+    settings = tree.resolve('usr/lib/libfajita-dcp.so')
+    verify_battery(probe, settings)
+    verify_system_info(probe, settings)
     require(set(PINS) | set(LATE) | {EXTENSION} <= meta['sources'].keys(),
             'missing original Settings or screen lock records')
     for name, digest in PINS.items():
@@ -256,8 +270,9 @@ def verify(tree, meta):
     replay = meta['mode'] == 'ui-check'
     settings_probe = replay and meta['hardware'].get('mcompositor', False) and not any(
         meta.get(mode) for mode in ('power_check', 'motion_check', 'desktop_check', 'apps_check'))
-    require(all((b'/run/ui-battery' in program) == settings_probe for program in (bridge, init)),
-            'wrong battery applet inspection mode')
+    require(all((path in program) == settings_probe for program in (bridge, init)
+                for path in (b'/run/ui-battery', b'/run/ui-about')),
+            'wrong Settings applet inspection mode')
     require((b'WM sound_slider=' in bridge) == (b'WM idle_ms=' in bridge) == settings_probe,
             'unexpected Settings replay timing')
     require((b'UI_CHECK isolated=1' in init) == replay and
@@ -452,6 +467,14 @@ def require_graphics(meta, result):
             require(cards.get('gpu'), 'missing GPU card rendering')
 
 
+def check_system_info(text):
+    rows = re.findall(r'^SYSTEM_INFO (.*)$', text, re.M)
+    row = len(rows) == 1 and re.fullmatch(
+        r'/usr/bin/sysinfo_service pid=([1-9]\d*) uid=1000 keys=1 model_bytes=10', rows[0])
+    require(row and int(row[1]) > 1, 'unverified SystemInfo service')
+    return dict(pid=int(row[1]), keys=1, model_bytes=10)
+
+
 def check_battery(text):
     matches = re.findall(r'^BME (.*)$', text, re.M)
     row = len(matches) == 1 and re.fullmatch(
@@ -489,10 +512,14 @@ def check_clients(text):
         'Brightness': (DCP, 'libdisplayapplet.so'),
         'ControlPanelAdapter': (DCP, 'libfajita-dcp.so'),
     })
-    return clients + check_applet(text, 'battery', {
+    clients += check_applet(text, 'battery', {
         'Battery': (DCP, 'libbatteryapplet.so'),
         'BatteryAPI': (DCP, 'libqmsystem2.so.1'),
         'BatteryBackend': (DCP, 'libbmeipc.so.0'),
+    })
+    return clients + check_applet(text, 'about', {
+        'About': (DCP, 'libaboutapplet.so'),
+        'QtSystemInfo': (DCP, 'libQtSystemInfo.so.1'),
     })
 
 

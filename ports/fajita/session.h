@@ -623,16 +623,22 @@ static void check_view(void) {
     }
 #endif
 #if !defined(POWER_CHECK) && !defined(MOTION_CHECK) && !defined(DESKTOP_CHECK) && !defined(APPS_CHECK)
-    char applet[32];
-    int owner;
     const char *dcp = "/usr/bin/duicontrolpanel.launch";
-    if (!get("/run/ui-battery", applet, sizeof applet) && !unlink("/run/ui-battery")) {
+    const char *requests[] = {"/run/ui-battery", "/run/ui-about"};
+    for (int i = 0; i < 2; ++i) {
+        char applet[32];
+        int owner;
+        if (get(requests[i], applet, sizeof applet) || unlink(requests[i]))
+            continue;
         if (!number(applet, &owner) || owner < 2 || app_role("", owner, &dcp, 1) != 0)
-            say("UI_TEST failed=battery-owner\n");
-        else {
+            say("UI_TEST failed=applet-owner\n");
+        else if (i == 0) {
             boosted_module(owner, dcp, "Battery", "libbatteryapplet.so");
             boosted_module(owner, dcp, "BatteryAPI", "libqmsystem2.so.1");
             boosted_module(owner, dcp, "BatteryBackend", "libbmeipc.so.0");
+        } else {
+            boosted_module(owner, dcp, "About", "libaboutapplet.so");
+            boosted_module(owner, dcp, "QtSystemInfo", "libQtSystemInfo.so.1");
         }
     }
 #endif

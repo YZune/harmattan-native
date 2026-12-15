@@ -74,6 +74,18 @@ class Desktop(unittest.TestCase):
         with self.assertRaises(ValueError):
             desktop.check_home_style(tree)
 
+    def test_system_info_activation_drops_only_the_pinned_root_directive(self):
+        self.assertIn(desktop.SYSINFO, desktop.PINS)
+        self.assertIn(desktop.INFO_BUS, desktop.SERVICES)
+        self.assertEqual(desktop.MODEL_VALUE, b'/component/product-name=OnePlus 6T\n')
+        sample = b'[D-BUS Service]\nName=test\nExec=/test\nUser=root\n'
+        self.assertRaises(ValueError, desktop.info_service, sample)
+        with patch.object(desktop, 'INFO_DIGEST', desktop.sha(sample)):
+            self.assertEqual(desktop.info_service(sample), sample.removesuffix(b'User=root\n'))
+            self.assertRaises(ValueError, desktop.info_service, sample.replace(b'/test', b'/other'))
+        with patch.object(desktop, 'INFO_DIGEST', desktop.sha(b'User=other\n')):
+            self.assertRaises(ValueError, desktop.info_service, b'User=other\n')
+
     def test_separate_offline_replay(self):
         info = dict(bytes=123, seconds=150, wifi=False, retail_ui=True, mcompositor=True, desktop=True, sha256='2'*64)
         meta = dict(page_flip=True, card_cache=True, card_filter=True, card_worker=True,

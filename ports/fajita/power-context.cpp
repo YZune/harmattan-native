@@ -14,6 +14,8 @@
 #include <unistd.h>
 #ifdef WITH_MCOMPOSITOR
 #include <qmsystem2/qmbattery.h>
+#include <QDBusConnectionInterface>
+#include <QDBusReply>
 #include "bme-socket.h"
 #endif
 
@@ -133,6 +135,40 @@ class Power : public QObject {
 };
 
 #ifdef WITH_MCOMPOSITOR
+/* Only the one-shot subscriber runs this check. QtSystemInfo reads the
+ * same single public key from PR1.3 sysinfo_service on the private bus. */
+static bool check_board() {
+    const QString service = QLatin1String("com.nokia.SystemInfo");
+    const QString path = QLatin1String("/com/nokia/SystemInfo");
+    const QString product = QLatin1String("/component/product-name");
+    QDBusConnection bus = QDBusConnection::systemBus();
+    if (!bus.interface())
+        return false;
+    QDBusMessage request = QDBusMessage::createMethodCall(service, path, service,
+                                                         QLatin1String("GetConfigValue"));
+    request << product;
+    QDBusMessage response = bus.call(request, QDBus::Block, 1500);
+    QDBusReply<QByteArray> model = response;
+    QDBusMessage list = bus.call(QDBusMessage::createMethodCall(service, path, service,
+                                 QLatin1String("GetConfigKeys")), QDBus::Block, 1500);
+    QDBusReply<QStringList> keys = list;
+    QDBusReply<QString> owner = bus.interface()->serviceOwner(service);
+    if (!model.isValid() || model.value() != QByteArray("OnePlus 6T") ||
+        !keys.isValid() || keys.value() != (QStringList() << product) ||
+        !owner.isValid() || !owner.value().startsWith(QLatin1Char(':')) ||
+        response.service() != owner.value() || list.service() != owner.value())
+        return false;
+    QDBusReply<uint> pid = bus.interface()->servicePid(owner.value());
+    QDBusReply<uint> uid = bus.interface()->serviceUid(owner.value());
+    if (!pid.isValid() || pid.value() < 2 || !uid.isValid() || uid.value() != 1000 ||
+        QFile::symLinkTarget(QString::fromLatin1("/proc/%1/exe").arg(pid.value())) !=
+            QLatin1String("/usr/bin/sysinfo_service"))
+        return false;
+    printf("SYSTEM_INFO /usr/bin/sysinfo_service pid=%u uid=%u keys=1 model_bytes=%d\n",
+           pid.value(), uid.value(), model.value().size());
+    return true;
+}
+
 /* Verify the stock Settings API separately from the ContextKit plugin.
  * A successful return requires the live gauge and both PR1.3 readers. */
 static bool check_battery(const bme_status &raw) {
@@ -157,6 +193,10 @@ static bool check_battery(const bme_status &raw) {
 /* A separate process must recover the actual gauge values through the
  * unmodified subscriber library, without direct access to the provider. */
 static int check() {
+#ifdef WITH_MCOMPOSITOR
+    if (!check_board())
+        return 6;
+#endif
     ContextProperty percent(percentage), pair(bars), plugged(charging);
 #ifdef WITH_MCOMPOSITOR
     ContextProperty low("Battery.LowBattery");

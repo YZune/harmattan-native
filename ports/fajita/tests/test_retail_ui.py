@@ -364,6 +364,22 @@ class RetailUI(unittest.TestCase):
             with self.assertRaises(ValueError):
                 ui.check_idle(bad)
 
+    def test_original_system_info_and_public_model_are_required(self):
+        probe = (b'com.nokia.SystemInfo GetConfigValue GetConfigKeys /component/product-name '
+                 b'SYSTEM_INFO /usr/bin/sysinfo_service')
+        ui.verify_system_info(probe, b'')
+        for bad in (b'GetConfigKeys', b'/component/product-name', b'sysinfo_service'):
+            self.assertRaises(ValueError, ui.verify_system_info, probe.replace(bad, b''), b'')
+        for bad in (b'/proc/device-tree/model', b'_ZN10QtMobility17QSystemDeviceInfo5modelEv',
+                    b'_ZN10QtMobility17QSystemDeviceInfo12manufacturerEv'):
+            self.assertRaises(ValueError, ui.verify_system_info, probe, bad)
+        proof = 'SYSTEM_INFO /usr/bin/sysinfo_service pid=200 uid=1000 keys=1 model_bytes=10\n'
+        self.assertEqual(ui.check_system_info(proof), dict(pid=200, keys=1, model_bytes=10))
+        for bad in ('', proof*2, proof.replace('200', '1'), proof.replace('1000', '0'),
+                    proof.replace('keys=1', 'keys=2'), proof.replace('bytes=10', 'bytes=9'),
+                    proof.replace('sysinfo_service', 'sysinfod')):
+            self.assertRaises(ValueError, ui.check_system_info, bad)
+
     def test_original_battery_endpoint_and_properties(self):
         desktop = build.context_provider(False, True)
         self.assertNotIn(b'Battery.', desktop)
@@ -421,9 +437,21 @@ class RetailUI(unittest.TestCase):
         control = client('DCP', 27, ui.DCP, 'libduicontrolpanel.so')
         light = client('Brightness', 27, ui.DCP, 'libdisplayapplet.so')
         adapter = client('ControlPanelAdapter', 27, ui.DCP, 'libfajita-dcp.so')
-        report = lock + volume + policy + peer + control + light + adapter + battery + page
-        self.assertEqual(len(ui.check_clients(report)), 14)
+        about = (client('About', 29, ui.DCP, 'libaboutapplet.so') +
+                 client('QtSystemInfo', 29, ui.DCP, 'libQtSystemInfo.so.1') +
+                 'WM applet=about window=def pid=29\n'
+                 'UI_TEST image=26 label=about front=duicontrolpanel.launch window=def lock=0 phase=0 hash=f\n')
+        report = lock + volume + policy + peer + control + light + adapter + battery + page + about
+        self.assertEqual(len(ui.check_clients(report)), 16)
+        # The X server can reuse the same ID for a later DCP process.
+        same_id = about.replace('window=def', 'window=abc')
+        for shared in (same_id, same_id.replace('pid=29', 'pid=28')):
+            self.assertEqual(len(ui.check_clients(report.replace(about, shared))), 16)
         for bad in (report + light, report.replace('uid=1000', 'uid=0', 1), report.replace(peer, ''),
+                    report.replace(about, ''), report.replace('window=def pid=29', 'window=def pid=28'),
+                    report.replace('libaboutapplet.so=1', 'libaboutapplet.so=0'),
+                    report.replace('libQtSystemInfo.so.1=1', 'libQtSystemInfo.so.1=0'),
+                    report.replace(about, about.replace('pid=29', 'pid=21')),
                     report.replace('libbatteryapplet.so=1', 'libbatteryapplet.so=0'),
                     report.replace('libqmsystem2.so.1=1', 'libqmsystem2.so.1=0'),
                     report.replace('libbmeipc.so.0=1', 'libbmeipc.so.0=0', 1),

@@ -22,6 +22,12 @@ DAILY = 'home/user/.local/share/calendar.desktop'
 # libsysinfo reads this public field from sysinfod's unprivileged cache.
 MODEL = 'var/cache/sysinfod/values'
 MODEL_VALUE = b'/component/product-name=OnePlus 6T\n'
+SYSINFO = 'usr/bin/sysinfo_service'
+INFO_BUS = 'com.nokia.SystemInfo'
+INFO_SOURCE = '/usr/share/dbus-1/system-services/'+INFO_BUS+'.service'
+INFO_SERVICE = 'usr/share/dbus-1/services/'+INFO_BUS+'.service'
+INFO_ORIGINAL = 'etc/systeminfo.original'
+INFO_DIGEST = '354385ad5d3f6aae8de91c555178dd7daa7ce472ec62a4fca90099f56054cdee'
 SHORTCUTS = {
     f'etc/xdg/meegotouchhome-nokia/applications/quicklaunchbar{i}.desktop':
         '/usr/share/applications/'+name+'.desktop'
@@ -36,7 +42,7 @@ APPS = {'call-history': 'com.nokia.telephony.callhistory', 'messaging-ui': 'com.
 PLAYLIST_STEM = 'mafw'+'0'*11+'40008000'+'0'*16
 PLAYLISTS = tuple('com.nokia.mafw.playlist.'+PLAYLIST_STEM+format(n, 'x')
                   for n in range(16))
-SERVICES = (*APPS.values(), 'com.nokia.maemo.meegotouch.Contacts',
+SERVICES = (INFO_BUS, *APPS.values(), 'com.nokia.maemo.meegotouch.Contacts',
             'com.nokia.maemo.meegotouch.GalleryInterface', 'org.freedesktop.Tracker1',
             'org.freedesktop.Tracker1.Miner.Files', 'com.nokia.maemo.meegotouch.MusicSuiteService',
             'com.nokia.mafw.plugin.libqmafw_gst_renderer_plugin',
@@ -58,6 +64,7 @@ MUSIC_FILES = _inputs['music_pack']
 QUICK_FILES = _inputs['quick_launch_pack']
 LATE = _inputs['desktop_pack'] | MUSIC_FILES | QUICK_FILES
 PINS = {
+    SYSINFO: '301d798c88f62953325c7d13c6edd311a79c30bd8630c1a67c17237bbd03f43e',
     CONTACTS: 'b68b6686ad4d9b705224170ca8bb0979fe111497b4cb32c7d0840f1c27c4fc6f',
     GALLERY: 'c7ae6fe9613affd78408497990e55a7e42cb2bc07be081ef833fd08bce550135',
     GUIDE: '19687aef4f8b78b208c916915c713b90797f298a23bacd0b9f991ab599dd6db4',
@@ -82,6 +89,7 @@ def songs():
 
 
 def select(retail, chinese):
+    retail.include(INFO_SOURCE, INFO_ORIGINAL)
     for link, target in SHORTCUTS.items():
         require(retail.resolve('/'+link)[0] == target, 'unexpected quick launch target '+link)
     for name in QUICK_FILES:
@@ -156,8 +164,16 @@ def media_index(sources, *, music=False):
     return ('INSERT {\n'+'\n'.join(rows)+'\n}\n').encode()
 
 
+def info_service(original):
+    # Activate the stock reader on the private bus as the session user.
+    require(sha(original) == INFO_DIGEST and original.endswith(b'User=root\n'),
+            'unexpected SystemInfo service')
+    return original.removesuffix(b'User=root\n')
+
+
 def install(tree, sources, *, fixtures, music):
     tree.file(MODEL, MODEL_VALUE)
+    tree.file(INFO_SERVICE, info_service(tree.resolve(INFO_ORIGINAL)))
     # Home copies these four XDG defaults into its per-session launcher.
     for link, target in SHORTCUTS.items():
         tree.link(link, target)
@@ -180,13 +196,17 @@ def check_home_style(tree):
 
 def verify(tree, meta):
     enabled = (meta.get('hardware') or {}).get('desktop', False)
-    for_desktop = (*PINS, INDICATOR, PLAYBACK, MODEL, *SHORTCUTS)
+    for_desktop = (*PINS, INDICATOR, PLAYBACK, MODEL, INFO_ORIGINAL, INFO_SERVICE, *SHORTCUTS)
     require(all((name in tree.rows) == enabled for name in for_desktop),
             'unexpected desktop application set')
     if not enabled:
         return
     fixtures = meta.get('desktop_check') or meta.get('apps_check') or False
     require(tree.resolve(MODEL) == MODEL_VALUE, 'unexpected system information cache')
+    require(meta['sources'].get(INFO_ORIGINAL) == dict(source=INFO_SOURCE, sha256=INFO_DIGEST) and
+            tree.resolve(INFO_SERVICE) == info_service(tree.resolve(INFO_ORIGINAL)) and
+            INFO_SOURCE[1:] not in tree.rows and 'usr/sbin/sysinfod' not in tree.rows,
+            'unexpected SystemInfo activation')
     require(('etc/media.rq' in tree.rows) == fixtures and 'bin/events' not in tree.rows and
             (not fixtures or tree.resolve('etc/media.rq') == media_index(meta['sources'], music=meta.get('apps_check'))),
             'unexpected desktop content')

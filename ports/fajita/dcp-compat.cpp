@@ -1,25 +1,11 @@
-/* Keep Settings on the PR1.3 battery API and applet. */
-#include <QtSystemInfo/qsystemdeviceinfo.h>
+/* Restrict the wear label fallback to the original Settings process. */
+#include <QString>
 #include <unistd.h>
 #include <dlfcn.h>
 #include <stdlib.h>
 #include <string.h>
-#include <QFile>
 
 __attribute__((constructor)) static void local_only() { unsetenv("LD_PRELOAD"); }
-
-/* Nokia sysinfo does not describe this board. Only use the public model
- * already checked by init. Do not query or manufacture radio identifiers. */
-QString QtMobility::QSystemDeviceInfo::model() {
-    QFile file(QLatin1String("/proc/device-tree/model"));
-    if (file.open(QIODevice::ReadOnly) && file.read(64) == QByteArray("OnePlus 6T\0", 11))
-        return QLatin1String("OnePlus 6T");
-    return QString();
-}
-
-QString QtMobility::QSystemDeviceInfo::manufacturer() {
-    return model().isEmpty() ? QString() : QString::fromLatin1("OnePlus");
-}
 
 /* The applet has two descriptions for battery wear. Its default when
  * ConditionUnknown is returned is "good". Use PR1.3's own unknown label. */

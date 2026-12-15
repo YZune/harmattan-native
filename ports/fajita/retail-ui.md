@@ -42,6 +42,12 @@ Sysuid uses the original `battery-1.so` ContextKit subscriber. It handles the ch
 
 Settings uses the original battery applet and `QmBattery`. The applet displays “good” even when the API reports unknown wear. One [Settings-only translation fallback](dcp-compat.cpp) selects PR1.3's “unknown” string in its place. No wear or time estimate is supplied. The replay checks the applet, API and IPC library in the process that owns the captured X window. Settings can open that window in another process.
 
+### Product information
+
+The original About applet calls Qt Mobility's `QSystemDeviceInfo`. The port no longer replaces either the model or manufacturer getter. The [desktop](desktop.py) activates PR1.3 `sysinfo_service` on the private bus as the session user. The activation file omits the original request for root. The original file and service binary are pinned.
+
+Nokia's cache generator `sysinfod` reads CAL and BB5 data unavailable on the 6T. After init checks the device tree, the only field available in the RAM cache is `/component/product-name` with the value `OnePlus 6T`. The [startup check](power-context.cpp) verifies this exact value and the complete key list, with both replies from the same service process running as UID 1000. It never requests a device identifier.
+
 ## Building and checking
 
 Follow the [base build](README.md) and [hardware steps](hardware.md) with Python 3.12 or later. Reuse SDK headers that pass the current input checks. If needed, extract them into a new directory with [sdk_headers.py](sdk_headers.py). Use the hardware guide's `fajita_hardware_build` function and new private output directories.
@@ -103,6 +109,12 @@ In a separate eight-opening check, all eight samples at 800 or 810 ms passed the
 GStreamer writes its registry into a private RAM cache. It scans the pinned plugins in process with `GST_REGISTRY_FORK=no`. This avoids repeatedly launching the external scanner when the M booster opens the sound applet.
 
 ## On-device results
+
+On 15 December 2026 the Settings replay with PR1.3 SystemInfo returned 40 images, 44 page readbacks and 1,870 flips. The Settings home, Battery and About pages ran in three different processes. Battery and About reused one X window ID. The recorded owner at the time of the About readback had both `libaboutapplet.so` and `libQtSystemInfo.so.1` loaded. Battery and About matched the preceding port pixel for pixel below row 35. The original image checks and reference hashes are unchanged.
+
+The first motion replay with this service missed `menu_late` and failed with 43 images. A separate diagnostic matched four consecutive compositor swaps to the X reader during the third dismissal. The last solid Bluetooth icon row moved through 372, 367, 287 and 72. Only the last position met the sampling range of 60–274. That leaves little margin for a slow frame. The failed run had no per-swap menu trace, so its cause remains open. The diagnostic is excluded from acceptance.
+
+The standard motion replay then passed all 44 images, including five dismissals. The Settings, motion, monitored desktop, apps and power replays and a resident RAM rehearsal passed with 191 images, 214 full readbacks and 6,248 flips in total. Every run confirmed the same public model and unchanged A/B state. The resident candidate matched the rehearsal in 7,741 shared entries. No installation or hands-on testing took place.
 
 On 15 December 2026, two battery trials were excluded. Requiring a charger node absent on a normal RAM boot stopped the first provider. The second exposed a spurious “on battery” value and checked the Settings home process for an applet opened elsewhere. In an isolated test the original subscriber requested the same full gauge reading twice, once on subscription and again after a BME event file notification. The second request arrived before Settings opened.
 
