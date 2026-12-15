@@ -188,7 +188,9 @@ def create(args):
     require(not cycle or panel_driver and probe == 'launch', 'panel cycle requires the development launch replay')
     if panel_driver:
         require(args.panel_usb and (motion_check or probe == 'launch') and not
-                (live or modules or trials or resident_mode), 'use the dedicated offline panel replay')
+                (modules or trials or resident_mode), 'use the dedicated offline panel replay')
+    if live == 'driver' or (live and panel_driver):
+        require(live == 'driver' and panel_driver and not cycle, 'use a separate driver session')
     if live is not None:
         import live_session
         require(live in live_session.MODES and probe == 'launch' and args.panel_usb and
@@ -290,6 +292,8 @@ def create(args):
         flags.append('-DHOT_TIME=1')
     if live:
         flags.append('-DLIVE_SESSION=1')
+        if live == 'driver':
+            flags.append('-DLIVE_DRIVER=1')
         if live != 'link':
             flags.append('-DLIVE_MODULES=1')
     if panel_driver:

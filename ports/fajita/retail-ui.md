@@ -316,6 +316,19 @@ For a separate paired, offline `--probe launch` or `--motion-check` image replac
 
 The owner build also extracts `$OWNER/driver.c` and `panel_context.h` from the verified 6T adaptation. The binding and default implementation compile as separate objects. Keep the originals in the private owner directory. To exercise all six operations before starting the desktop, add `--panel-cycle` to a dedicated `--panel-driver --probe launch` build. Expect a brief blank. PID 1 checks the power transition and panel replies, then the unchanged desktop replay runs. The [cycle](panel_cycle.h) takes the DRM modeset locks, requires the previous commit to be complete and calls the DRM panel helpers without disabling the DPU. A prior fbdev blank failed the kernel error check on encoder restart. Ordinary standby only changes the displayed pixels.
 
+### Keep the edited driver active
+
+Use `--panel-driver --probe launch --live-session driver` with the split owner and the normal status module. Use a fresh one-use live receipt as above. In a second terminal, copy `$OWNER/driver.c` to a private working file once. Edit and review that file while the phone is running. For each revision set `DIGEST` to the reviewed file's SHA-256, wait for the live window and run
+
+```sh
+python3.12 -B ports/fajita/live_update.py "$BUILD" --capture "$CAPTURE" --kit "$MODULES" \
+    --owner "$OWNER" --target driver --source "$WORK/driver.c" --sha256 "$DIGEST"
+```
+
+The entire implementation, including helpers, compiles against the fixed device context. Preserve the two operation tables. Keep calls synchronous and do not retain resources past a callback. Only use trusted code. Review checks cannot isolate arbitrary kernel C. The active implementation stays pinned while the host edits, compiles and sends the next one. The receiver checks the old version again after loading the candidate, switches under the same lock and releases the old module after a successful write, KMS page and DCS reply. The bridge also requests a same-level write about 350 ms after acceptance. An immediate update may supersede that sample. Initialization changes take effect on the next panel initialization.
+
+After one to eight revisions within the 90 s window, run `live_update.py "$BUILD" --capture "$CAPTURE" --finish` with Python 3.12. This explicitly returns to the built-in implementation and checks it before leaving. Verify with `--probe launch --live-session driver` and the usual paired, hardware, original file and shader checks. Stop on any failure. Dispatch rollback cannot repair a failed hardware transaction.
+
 ### Incremental builds
 
 On the paired offline desktop add `--parallel-xz --build-cache "$CACHE"` to the normal build. Choose a separate, user-owned private directory outside Git. Give each build and capture a new output directory. Only use a trusted local cache. It contains compressed private inputs and compiled code. Omit both options for an uncached default build.

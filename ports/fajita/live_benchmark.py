@@ -78,7 +78,7 @@ def run(build, session, kit):
     subprocess.run([*client, '--finish'], check=True)
 
 
-def text_digest(module):
+def text_section(module):
     """Compare executable bytes independently of filenames and module metadata."""
     require(module.startswith(b'\x7fELF\x02\x01\x01') and len(module) >= 64, 'expected ELF64 LE')
     table, = struct.unpack_from('<Q', module, 40)
@@ -94,7 +94,11 @@ def text_digest(module):
     text = [data for name, kind, flags, data, size in map(section, range(count))
             if strings[name:name+6] == b'.text\0' and kind == 1 and flags & 4 and size == len(data)]
     require(len(text) == 1 and text[0], 'no unique executable .text')
-    return sha(text[0])
+    return text[0]
+
+
+def text_digest(module):
+    return sha(text_section(module))
 
 
 def timing(edit, host, ack, previous, build_us):

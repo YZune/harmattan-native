@@ -316,6 +316,19 @@ python3.12 -B ports/fajita/panel_dev.py --kit "$MODULES" --out "$OWNER"
 
 常驻层构建还会从核验过的 6T 适配源码提取 `$OWNER/driver.c` 和 `panel_context.h`，分别编译设备绑定与默认实现。将原件保留在私有目录。需要验证六个操作时，在独立的 `--panel-driver --probe launch` 构建中加入 `--panel-cycle`，屏幕会短暂熄灭。PID 1 在桌面启动前核对关屏、重新供电和面板回复，之后照常回放。[面板重启](panel_cycle.h)取得 DRM 模式设置锁，确认上一次提交完成，再通过 DRM 面板接口执行，保持 DPU 运行。此前通过 fbdev 整体关屏的尝试在编码器恢复时未通过内核错误检查。常规待机只改变显示内容。
 
+### 让修改后的驱动持续生效
+
+以拆分后的常驻模块和常规状态模块构建 `--panel-driver --probe launch --live-session driver`，沿用上面的一次性实时调试流程。在第二个终端将 `$OWNER/driver.c` 复制到私有工作目录一次。手机运行期间直接修改并审查工作副本。每次将 `DIGEST` 设为审查后的 SHA-256，等调试窗口打开后执行
+
+```sh
+python3.12 -B ports/fajita/live_update.py "$BUILD" --capture "$CAPTURE" --kit "$MODULES" \
+    --owner "$OWNER" --target driver --source "$WORK/driver.c" --sha256 "$DIGEST"
+```
+
+整个驱动实现及辅助函数按固定设备上下文编译，保留两张操作表。回调必须同步结束，不能留下待执行任务和外部引用。只接受可信代码，接口检查无法隔离任意内核 C 代码。修改、编译和传输下一版期间，当前版本始终持有模块引用。候选模块装入后，再次检查旧版，在同一把锁下切换，待新版本写入、KMS 活动页和 DCS 回复都通过后卸载旧模块。桥接进程在验收后约 350 毫秒再写一次相同亮度，立即换版时可能跳过这次额外取样。初始化代码在下次重新初始化面板时执行。
+
+在 90 秒的窗口内完成一到八轮，最后用 Python 3.12 执行 `live_update.py "$BUILD" --capture "$CAPTURE" --finish`，显式恢复内置实现并验收后退出。采集核验使用 `--probe launch --live-session driver`，保留配对、硬件、原始文件和着色器检查。遇到失败停止。切回旧实现无法保证修复失败的硬件操作。
+
 ### 增量构建
 
 配对离线桌面可在常规构建参数后增加 `--parallel-xz --build-cache "$CACHE"`。选择独立、由当前用户独占、位于 Git 之外的私有目录。每次构建和采集仍使用新的输出目录。缓存包含压缩后的私有输入和编译产物，只能使用可信的本地目录。去掉两个选项即可恢复默认的无缓存构建。

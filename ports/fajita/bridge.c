@@ -730,9 +730,28 @@ int main(int argc, char **argv) {
         if (ready)
             ui_check(now);
 #ifdef LIVE_MODULES
+#ifdef LIVE_DRIVER
+        static long sample_due;
+        if (probe_drain && !unlink("/run/live-sample"))
+            sample_due = now + 350;
+        if (sample_due && now >= sample_due) {
+            sample_due = 0;
+            if (!field_is(BACKLIGHT "/brightness", "384") || set_brightness("384")) {
+                status = 6;
+                break;
+            }
+        }
+#endif
         if (probe_drain && !unlink("/run/live-refresh")) {
             int before = updates;
             /* Drain XDamage and account for the forced root read just as for a UI snapshot. */
+#ifdef LIVE_DRIVER
+            sample_due = 0;
+            if (!field_is(BACKLIGHT "/brightness", "384") || set_brightness("384")) {
+                status = 6;
+                break;
+            }
+#endif
             if (!need_frame(msec(), 1) || !present_frame("live") ||
                 updates != before+1 || !frame_has_content()) {
                 printf("Frame readback failed\n");

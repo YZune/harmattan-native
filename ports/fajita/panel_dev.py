@@ -156,11 +156,13 @@ def verify_image(tree, meta):
                 meta.get('mode') == 'ui-check' and
                 (meta.get('probe') == 'launch' or meta.get('motion_check')) and
                 meta['hardware']['wifi'] is False and meta['hardware']['mcompositor'] and
-                not set(meta).intersection(('module_trials', 'hot_time', 'live_session')),
+                not set(meta).intersection(('module_trials', 'hot_time')) and
+                ('live_session' not in meta or (meta['live_session']['mode'] == 'driver' and
+                 meta['panel_driver'] == 'split' and 'panel_cycle' not in meta)),
                 'unexpected panel development image')
 
 
-def check(text, cycle=False):
+def check(text, cycle=False, live=False):
     records = re.findall(r'^PANEL_EPOCHS (.*)$', text, re.M)
     require(len(records) == 1, 'missing panel history')
     receipts = re.findall(r'^PANEL_CYCLE (.*)$', text, re.M)
@@ -172,7 +174,7 @@ def check(text, cycle=False):
                 text.index('DCS phase=warm ') < text.index('DEVICES_SAMPLED\n'),
                 'incomplete panel cycle')
     rows = history(records[0], cycle)
-    require(len(rows) == 1, 'unexpected version change')
+    require((3 <= len(rows) <= 10) if live else len(rows) == 1, 'unexpected version change')
     return rows
 
 

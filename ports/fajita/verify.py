@@ -646,7 +646,7 @@ def check_display_init(text):
         require(found, 'missing or out-of-order AMS641RW setup '+item.strip())
 
 
-def dcs_readings(text, manual, *, ams=False, revisions=0, warm=False):
+def dcs_readings(text, manual, *, ams=False, revisions=0, warm=False, driver=0):
     """Decode panel responses separately from cached backlight class values."""
     module = 'module /fajita_panel_state.ko loaded\n'
     require(text.count(module) == 1 and text.count('module /fajita_panel_state.ko ') == 1,
@@ -669,7 +669,8 @@ def dcs_readings(text, manual, *, ams=False, revisions=0, warm=False):
             phases[:len(initial)] == initial and
             [p for p in phases if p in ('home', 'end')] == ['home', 'end'] and
             [p for p in phases if p not in ('home', 'end')] ==
-            initial + ['first', 'settled'] + ['manual', 'restored'] * manual + ['revision', 'baseline'] * revisions,
+            initial + ['first', 'settled'] + ['manual', 'restored'] * manual + ['revision', 'baseline'] * revisions
+            + ['driver'] * driver,
             'missing, repeated or out-of-order DCS sample')
     if ams:
         require(text.index(module) < text.index('DCS phase=online ') < text.index('DEVICES_SAMPLED\n'),
@@ -684,7 +685,7 @@ def dcs_readings(text, manual, *, ams=False, revisions=0, warm=False):
 def check_ams_readings(rows, levels=()):
     """Require unambiguous hardware responses. These do not measure emitted light."""
     expected = {'first': 480, 'manual': 480, 'settled': 512, 'restored': 512, 'online': 512,
-                'revision': 384, 'baseline': 384, 'warm': 512}
+                'revision': 384, 'baseline': 384, 'warm': 512, 'driver': 384}
     for row in rows:
         phase = row['phase']
         require(min(row['mode'], row['control'], row['level']) >= 0,
@@ -1081,7 +1082,8 @@ def _panel(meta, session, *, expired_scan, samples=None, threads=None, motion=No
         require('UI_TRACE ' not in text and not (session/'trace.bin').exists(), 'unexpected UI trace')
     if meta.get('panel_driver'):
         import panel_dev
-        result['panel_driver'] = panel_dev.check(text, meta.get("panel_cycle", False))
+        result['panel_driver'] = panel_dev.check(text, meta.get('panel_cycle', False),
+                                                 'live_session' in meta)
     else:
         require(not re.search(r'^PANEL_EPOCHS ', text, re.M), 'unexpected panel history')
     if 'module_trials' in meta:
@@ -1089,6 +1091,8 @@ def _panel(meta, session, *, expired_scan, samples=None, threads=None, motion=No
         result['module_trials'] = hot_modules.check(meta['module_trials'], text, events)
     else:
         require(not re.search(r'^KMOD ', text, re.M), 'unexpected RAM module trial')
+    if meta.get('live_session', {}).get('mode') != 'driver':
+        require(not re.search(r'^DRIVER_REV ', text, re.M), 'unexpected driver change')
     if 'live_session' in meta:
         import live_session
         result['live_session'] = live_session.check(meta['live_session'], live_key, session, text, events)
@@ -1113,9 +1117,10 @@ def _panel(meta, session, *, expired_scan, samples=None, threads=None, motion=No
                                                  recommit=meta.get('display_recommit', False))
     if meta.get('panel_state'):
         count = sum(r.get('target') == 'backlight' for r in result.get('live_session', ()))
+        versions = sum(r.get('target') == 'driver' for r in result.get('live_session', ()))
         result['dcs'] = dcs_readings(text, result['manual_wakes'], ams=ams, revisions=count,
-                                     warm=meta.get('panel_cycle', False))
-        if count:
+                                     warm=meta.get('panel_cycle', False), driver=2*versions+1 if versions else 0)
+        if count or versions:
             require(result['dcs'][-1]['phase'] == 'end' and result['dcs'][-1]['level'] == 384,
                     'missing final baseline backlight reply')
         result['dpu_vsync'] = check_dpu(text)
@@ -1132,6 +1137,9 @@ def _panel(meta, session, *, expired_scan, samples=None, threads=None, motion=No
             from receiver import hardware_ending
             require(hardware_ending(text.encode()) == 'completed', 'unfinished hardware session')
             result['hardware'] = hardware.observations(text, meta['hardware'], updates, expired_scan=expired_scan)
+            if meta.get('live_session', {}).get('mode') == 'driver':
+                require(result['hardware']['presentation']['checks'] == 11 + 2*len(result['live_session']),
+                        'missing driver page checks')
             require(not re.search(r'^GPU layers', text, re.M),
                     'unexpected layer evidence')
             if meta.get('frame_slots'):

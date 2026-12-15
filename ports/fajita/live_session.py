@@ -10,8 +10,8 @@ import time
 
 from image import require, sha
 
-MODES = ('link', 'kernel', 'display')
-TYPES = {2: 'cpu', 3: 'memory', 4: 'backlight'}
+MODES = ('link', 'kernel', 'display', 'driver')
+TYPES = {2: 'cpu', 3: 'memory', 4: 'backlight', 5: 'driver'}
 HEADER = struct.Struct('<4s16sBBH32s')
 OPEN = re.compile(r'opened=(\w+) nonce=([0-9a-f]{32}) us=(\d+)')
 ACK = re.compile(r'ack=(\d+) type=(\d+) bytes=(\d+) first=(\d+) verified=(\d+) done=(\d+) tag=([0-9a-f]{64})')
@@ -43,8 +43,12 @@ def verify_image(tree, meta, build):
             (b'/run/live-done' in bridge) == ('etc/live-auth' in tree.rows) == enabled,
             'unexpected live session')
     modules = enabled and meta['live_session']['mode'] != 'link'
+    driver = enabled and meta['live_session']['mode'] == 'driver'
+    require((b'DRIVER_REV ' in init) == (b'/sys/module/fajita_ams641rw/parameters/select' in init) ==
+            driver and (not driver or meta.get('panel_driver') == 'split'), 'unpaired driver session')
     require((b'/run/live-refresh' in bridge) == (b'/run/live-refresh' in init) ==
-            (b'MODULE live=' in init) == modules, 'mixed live module loader')
+            modules and (b'MODULE live=' in init) == (modules and not driver) and
+            (b'/run/live-sample' in bridge) == (b'/run/live-sample' in init) == driver, 'mixed live module loader')
     require((b'BACKLIGHT %s=%u start=' in init) == (b'backlight seq=%u us=' in init) == (enabled and meta['live_session']['mode'] == 'display'),
             'unexpected live panel dispatcher')
     if not enabled:
@@ -83,7 +87,7 @@ def decode(mode, key, nonce, seq, raw):
         require(mode in MODES and
                 ((not kind and not n and seq > 1 and source == bytes(32)) or
                  (seq <= 8 and kind in TYPES and n >= 1024 and source != bytes(32) and
-                  (kind != 4 or mode == 'display'))),
+                  (kind != 4 or mode == 'display') and (kind == 5) == (mode == 'driver'))),
                 'invalid module type or close')
     return kind, raw[HEADER.size:-32], source
 
@@ -199,7 +203,12 @@ def check(plan, key, session, text, events):
                             build_us=revision['build_us'], verified=verified, done=done,
                             elapsed_us=record['received']-submission['start'])
         last, host = done, record['received']
-    if plan['mode'] != 'link':
+    if plan['mode'] == 'driver':
+        import driver_checks
+        import panel_dev
+        driver_checks.check(text, panel_dev.check(text, live=True), rows,
+                            dict(verified=verified, done=done), events)
+    elif plan['mode'] != 'link':
         import live_update
         require(any(row['target'] == 'backlight' for row in rows) == (plan['mode'] == 'display'),
                 'missing or unexpected display revision')

@@ -99,6 +99,12 @@ static int live_poll(void) {
     }
     char tag[65];
     live_hex(tag, buf+need-32, 32);
+#ifdef LIVE_DRIVER
+    int result = driver_step(seq, type, buf+LIVE_HEADER, size);
+    if (result <= 0)
+        return result == 0;
+    if (!type) {
+#else
     if (type) {
 #ifdef LIVE_MODULES
         int result = live_trial(seq, type, buf+LIVE_HEADER, size);
@@ -115,6 +121,7 @@ static int live_poll(void) {
 #else
         if (size || seq != 4)
             return 0;
+#endif
 #endif
         int end = open("/run/live-done", O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0400);
         if (end < 0)

@@ -49,6 +49,9 @@ def review(target, data):
 
 
 def validate(session, seq, target, data, source):
+    if target == 'driver':
+        import driver_update
+        return driver_update.validate(session, seq, data, source)
     folder = session/f'update-{seq}'/'build'
     src = (folder/'fajita_trial.c').read_bytes()
     review(target, src)
@@ -129,7 +132,7 @@ def active(build_dir, capture):
     return plan['mode'], live.session_key(build_dir, meta), bytes.fromhex(window['token'])
 
 
-def submit(build_dir, capture, kit=None, target=None, source=None, digest=None):
+def submit(build_dir, capture, kit=None, target=None, source=None, digest=None, owner=None):
     start = live.clock()
     mode, key, nonce = active(build_dir, capture)
     seq = 1
@@ -147,15 +150,21 @@ def submit(build_dir, capture, kit=None, target=None, source=None, digest=None):
             kind = next(k for k, v in live.TYPES.items() if v == target)
             data = source.read_bytes()
             build.approved(data, digest)
-            review(target, data)
-            copy = staging/'reviewed.c'
-            copy.write_bytes(data)
-            record = build.rebuild(kit, target, staging/'build', copy, digest)
-            module = (staging/'build'/(target+'.ko')).read_bytes()
+            require((target == 'driver') == (mode == 'driver') == bool(owner), 'wrong owner or mode')
+            if target == 'driver':
+                import driver_update
+                record = driver_update.rebuild(kit, owner.resolve(), staging/'build', seq, data, digest)
+                module = (staging/'build'/'checked.ko').read_bytes()
+            else:
+                review(target, data)
+                copy = staging/'reviewed.c'
+                copy.write_bytes(data)
+                record = build.rebuild(kit, target, staging/'build', copy, digest)
+                module = (staging/'build'/(target+'.ko')).read_bytes()
             require(record['module'] == sha(module), 'changed build')
             packet = live.encode(key, nonce, seq, kind, module, bytes.fromhex(digest))
         else:
-            require(seq > 1 and not any((kit, source, digest)), 'finish after one or more revisions')
+            require(seq > 1 and not any((kit, source, digest, owner)), 'finish after one or more revisions')
             packet = live.encode(key, nonce, seq, 0, b'')
         live.decode(mode, key, nonce, seq, packet)
         require((mode, key, nonce) == active(build_dir, capture), 'session changed while building')
@@ -181,10 +190,11 @@ def main():
     choice.add_argument('--target', choices=live.TYPES.values())
     choice.add_argument('--finish', action='store_true')
     p.add_argument('--kit', type=Path)
+    p.add_argument('--owner', type=Path, help='verified development panel build for driver revisions')
     p.add_argument('--source', type=Path)
     p.add_argument('--sha256')
     a = p.parse_args()
-    print(json.dumps(submit(a.build, a.capture, a.kit, a.target, a.source, a.sha256)))
+    print(json.dumps(submit(a.build, a.capture, a.kit, a.target, a.source, a.sha256, a.owner)))
 
 
 if __name__ == '__main__':

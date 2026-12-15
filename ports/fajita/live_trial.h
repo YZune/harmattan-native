@@ -1,23 +1,25 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 /* Entered only after the one-use MAC, nonce and sequence checks.
- * The trial is removed before the host can submit another revision. */
+ * The one-shot trials are independent of the retained driver path. */
 #include <linux/memfd.h>
 #define LIVE_SYS "/sys/module/fajita_trial"
 #ifdef LIVE_DISPLAY
 #include "live_display.h"
 #endif
 
+#ifndef LIVE_DRIVER
 static int live_absent(void) {
     struct stat st;
     return lstat(LIVE_SYS, &st) < 0 && errno == ENOENT;
 }
 
-static int live_install(const unsigned char *data, unsigned n) {
-    static const char name[] = "name=fajita_trial";
+#endif
+
+static int live_insert(const unsigned char *data, unsigned n, const char *name) {
     static const char version[] = "vermagic=6.16.7-sdm845 SMP preempt mod_unload aarch64";
-    if (!live_absent() || n < 1024 || memcmp(data, "\177ELF\2\1\1", 7) ||
+    if (n < 1024 || memcmp(data, "\177ELF\2\1\1", 7) ||
         data[16] != 1 || data[17] || data[18] != 183 || data[19] ||
-        !memmem(data, n, name, sizeof name) || !memmem(data, n, version, sizeof version))
+        !memmem(data, n, name, strlen(name)+1) || !memmem(data, n, version, sizeof version))
         return 0;
     /* Seal a new anonymous RAM file, then drop the writable descriptor. */
     int fd = syscall(SYS_memfd_create, "fajita_trial", MFD_CLOEXEC | MFD_ALLOW_SEALING);
@@ -33,9 +35,10 @@ static int live_install(const unsigned char *data, unsigned n) {
         return 0;
     ok = !syscall(SYS_finit_module, ro, "", 0);
     close(ro);
-    return ok && field_is(LIVE_SYS "/initstate", "live");
+    return ok;
 }
 
+#ifndef LIVE_DRIVER
 static int live_remove(void) {
     return field_is(LIVE_SYS "/initstate", "live") && field_is(LIVE_SYS "/refcnt", "0") &&
         !syscall(SYS_delete_module, "fajita_trial", O_NONBLOCK) && live_absent();
@@ -59,6 +62,8 @@ static int live_sample(unsigned seq, unsigned type, unsigned index) {
         us && a && b && a <= 4000000 && b <= 4000000 && (type == 2 || b <= a);
 }
 
+#endif
+
 static int live_request_page(void) {
     int fd = open("/run/live-refresh", O_CREAT | O_EXCL | O_CLOEXEC | O_WRONLY, 0400);
     if (fd < 0)
@@ -67,6 +72,9 @@ static int live_request_page(void) {
     return 1;
 }
 
+#ifdef LIVE_DRIVER
+#include "live_driver.h"
+#else
 /* Keep the supervisor polling between the two reads. Only the original
  * bridge can acknowledge an active page after the KMS completion. */
 static int live_trial(unsigned seq, unsigned type, const unsigned char *data, unsigned size) {
@@ -76,7 +84,8 @@ static int live_trial(unsigned seq, unsigned type, const unsigned char *data, un
 #ifdef LIVE_DISPLAY
         allowed |= type == 4 && live_lit();
 #endif
-        if (!allowed || !live_install(data, size))
+        if (!allowed || !live_absent() || !live_insert(data, size, "name=fajita_trial") ||
+            !field_is(LIVE_SYS "/initstate", "live"))
             return -1;
         started = live_us();
         say("MODULE live=%u us=%ld\n", seq, started);
@@ -108,3 +117,4 @@ static int live_trial(unsigned seq, unsigned type, const unsigned char *data, un
     started = 0;
     return 1;
 }
+#endif
