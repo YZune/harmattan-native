@@ -343,7 +343,7 @@ def continuous_entries(text, capture=None, *, clock=None):
             require(row, 'malformed entry trace')
             streams[row[1]][0].append(tuple(map(int, row.groups()[1:])))
         elif line.startswith('WM shown='):
-            row = re.fullmatch(r'WM shown=(clock|contacts) flip=(\d+) us=(\d+) tag=(\d+) ok=1', line)
+            row = re.fullmatch(r'WM shown=(clock|contacts) flip=(\d+) read=(\d+) us=(\d+) tag=(\d+) ok=1', line)
             require(row, 'unverified active page')
             streams[row[1]][1].append(tuple(map(int, row.groups()[1:])))
 
@@ -354,17 +354,23 @@ def continuous_entries(text, capture=None, *, clock=None):
         path = trajectory([point[:3] for point in swaps], 1, handoff=handoff)
         require(flips and swaps[0][0] > last_swap and flips[0][0] > last_flip and
                 all(0 <= point[1] < 2**32 and 0 <= point[-1] < 2**32 for point in swaps+flips) and
-                all(b[0] == a[0]+1 and 0 < ((b[1]-a[1]) & 0xffffffff) < 4000000
+                all(0 <= end < 2**32 and 0 < ((end-read) & 0xffffffff) < 4000000
+                    for _, read, end, _ in flips) and
+                all(b[0] == a[0]+1 and 0 < ((b[1]-a[1]) & 0xffffffff) < 4000000 and
+                    0 < ((b[2]-a[2]) & 0xffffffff) < 4000000
                     for a, b in zip(flips, flips[1:])), 'inconsistent entry sequence '+name)
         last_swap, last_flip = swaps[-1][0], flips[-1][0]
         # Allow icon feedback before the first full-screen transform.
         # A 16 ms Qt update can overtake the preceding one at 60 Hz.
         # Never count two flips for one swap or bridge a missing page.
         matches = []
-        for flip, end, tag in flips:
+        # Only a page acquired after the swap can contain its pixels.
+        # Apply the latency bound to the completed flip, including queue time.
+        for flip, read, end, tag in flips:
             candidates = [(i, (end-start) & 0xffffffff) for i, (_, start, _, src) in enumerate(swaps)
                           if (not matches or i > matches[-1][0]) and
-                          tag == src and 0 < ((end-start) & 0xffffffff) <= 50000]
+                          tag == src and
+                          0 < ((read-start) & 0xffffffff) < ((end-start) & 0xffffffff) <= 50000]
             if candidates:
                 i, lag = candidates[0]
                 matches.append((i, flip, end, lag, tag))

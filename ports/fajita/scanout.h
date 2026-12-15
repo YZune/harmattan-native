@@ -13,13 +13,13 @@ struct frame_job {
 #ifdef MOTION_CHECK
     long flip_request;
     const char *trace;
-    unsigned tag, sum;
+    unsigned tag, sum, acquired;
     int matched, coverage, pair;
 #endif
 };
 
 #ifdef MOTION_CHECK
-static unsigned pan_pages;
+static unsigned pan_pages, entry_read_us;
 static const char *pinch_name;
 static int pinch_pair;
 #endif
@@ -143,8 +143,8 @@ static void completed_write(struct frame_job job) {
             printf("WM fade_page=%d us=%u tag=%u sum=%u ok=%d\n",
                    updates, (unsigned)time, job.tag, job.sum, job.matched);
         else
-            printf("WM shown=%s flip=%d us=%u tag=%u ok=%d\n",
-                   job.trace, updates, (unsigned)time, job.tag, job.matched);
+            printf("WM shown=%s flip=%d read=%u us=%u tag=%u ok=%d\n",
+                   job.trace, updates, job.acquired, (unsigned)time, job.tag, job.matched);
     }
 #endif
 #ifdef UI_CHECK
@@ -252,6 +252,7 @@ static int show(struct rows rows, int check, long source) {
                             .partial = slots[index].groups.begin > 0, .started = source,
                             .scaling = scaling, .submitted = frame_us()};
 #ifdef MOTION_CHECK
+    job.acquired = entry_read_us;
     job.trace = motion.name && !strcmp(motion.name, "home") ? motion.name : stream_app;
     if (pinch_name) {
         job.trace = pinch_name;

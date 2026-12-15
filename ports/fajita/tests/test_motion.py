@@ -366,12 +366,14 @@ class Motion(unittest.TestCase):
     def test_uninterrupted_entries_must_reach_active_pages_in_order(self):
         # Two independent launch intervals. The clock wraps. At 60 Hz a
         # pair of 16 ms Qt updates can legitimately share one scanout.
-        def render(missed):
+        def render(missed, *, feedback=False, first_read=3000):
             lines = []
             for i, app in enumerate(('clock', 'contacts')):
                 base = 2**32-35000 + i*8000000
                 n = 100+i*45
-                lines.append(f'WM shown={app} flip={n} us={(base-41000) & 0xffffffff} tag=42 ok=1')
+                end, tag = (base+2217, 500) if feedback else (base-41000, 42)
+                lines.append(f'WM shown={app} flip={n} read={(base-45000) & 0xffffffff} '
+                             f'us={end & 0xffffffff} tag={tag} ok=1')
                 flip = n
                 for j, t in enumerate(range(0, 289, 16)):
                     stamp = base + t*1000
@@ -379,8 +381,9 @@ class Motion(unittest.TestCase):
                     lines.append(f'WM flow={app} swap={n+j} us={stamp & 0xffffffff} milli={x} tag={500+j}')
                     if j not in missed:
                         flip += 1
-                        lines.append(f'WM shown={app} flip={flip} us={(stamp+20000) & 0xffffffff} '
-                                     f'tag={500+j} ok=1')
+                        read = stamp + (first_read if not j else 3000)
+                        lines.append(f'WM shown={app} flip={flip} read={read & 0xffffffff} '
+                                     f'us={(stamp+20000) & 0xffffffff} tag={500+j} ok=1')
             return '\n'.join(lines)
 
         log = render({10})
@@ -392,10 +395,17 @@ class Motion(unittest.TestCase):
         self.assertEqual(good['contacts']['max_gap_us'], 32000)
         self.assertEqual(good['contacts']['max_lag_us'], 20000)
         self.assertEqual(motion.continuous_entries(render(set()))['contacts']['pages'], 19)
+        # Launcher feedback and the first translated page can have the same
+        # RGB grid. Flip 100 was read before the swap and completed after it.
+        early = render({10}, feedback=True)
+        self.assertEqual(motion.continuous_entries(early)['clock']['pages'], 18)
         # The last two distinct matrix positions can round to identical RGB.
         same = render(set()).replace('tag=518', 'tag=517')
         self.assertEqual(motion.continuous_entries(same)['contacts']['pages'], 19)
-        for bad in ('', log+log, render({10, 12}), render({18}), log.replace('ok=1', 'ok=0', 1),
+        for bad in ('', log+log, render({10}, feedback=True, first_read=-1),
+                    render({10}, first_read=0), render({10}, first_read=20000),
+                    log.replace('read=', 'read=99999999', 1), log.replace('read=', '', 1),
+                    render({10, 12}), render({18}), log.replace('ok=1', 'ok=0', 1),
                     log.replace('tag=508 ok', 'tag=507 ok'),
                     log.replace('tag=512 ok', 'tag=612 ok'),
                     log.replace('tag=515 ok', 'tag=514 ok'),

@@ -354,6 +354,10 @@ static int render_frame(const char *refresh, int snapshot) {
     long source = frame_us();
     XImage *im = desktop_image();
 #ifdef MOTION_CHECK
+    /* A queued icon update can finish its flip after the first swap
+     * even though X11 had already returned its pixels before that swap. */
+    if (stream_app)
+        entry_read_us = (unsigned)frame_us();
     /* Read the same X update, before waiting for the KMS flip. Home can
      * already have painted the next gesture position by flip completion. */
     if (im && snapshot_label)
