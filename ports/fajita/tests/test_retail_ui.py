@@ -76,6 +76,21 @@ class RetailUI(unittest.TestCase):
         with self.assertRaises(ValueError):
             launcher.check_runtime(good, dict(mode='panel'))
 
+    def test_home_cache_handles_pixmaps_without_changing_a_view(self):
+        symbols = (b'XDamageCreate', b'XDamageSubtract',
+                   b'_ZN8QPainter8fillPathERK12QPainterPathRK6QBrush',
+                   b'_ZN7QPixmap13fromX11PixmapEmNS_9ShareModeE')
+        driver = b'\0'.join(symbols)
+        ui.verify_home_cache(driver)
+        for symbol in symbols:
+            with self.subTest(required=symbol), self.assertRaises(ValueError):
+                ui.verify_home_cache(driver.replace(symbol, b''))
+        for extra in (b'_ZN12QApplication10allWidgetsEv',
+                      b'_ZN13QGraphicsView18setBackgroundBrushERK6QBrush',
+                      b'_ZN13QGraphicsView21setViewportUpdateModeENS_18ViewportUpdateModeE'):
+            with self.subTest(forbidden=extra), self.assertRaises(ValueError):
+                ui.verify_home_cache(driver+b'\0'+extra)
+
     def test_home_cache_evidence(self):
         meta = dict(mode='ui-check', card_cache=True, desktop_check=True)
         owner = ('PROCESS HomePaint /usr/bin/meegotouchhome pid=23 QtGui=1 libfajita-paint.so=1 emulation=0\n'

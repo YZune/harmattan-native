@@ -165,6 +165,16 @@ def mode(meta):
     return True
 
 
+def verify_home_cache(module):
+    required = (b'XDamageCreate', b'XDamageSubtract',
+                b'_ZN8QPainter8fillPathERK12QPainterPathRK6QBrush',
+                b'_ZN7QPixmap13fromX11PixmapEmNS_9ShareModeE')
+    require(all(symbol in module for symbol in required), 'incomplete Home image cache')
+    require(not any(symbol in module for symbol in
+                    (b'QApplication10allWidgets', b'setBackgroundBrush', b'setViewportUpdateMode')),
+            'Home image cache must not change the viewport')
+
+
 def verify(tree, meta):
     enabled = mode(meta)
     desktop.verify(tree, meta)
@@ -201,15 +211,14 @@ def verify(tree, meta):
             'unexpected card filter or offscreen test')
     if cache:
         module = tree.resolve(paint)
+        verify_home_cache(module)
         require((b'QThreadPool' in module) == worker and
                 (b'checked=%lu unavailable=%lu native=%lu' in bridge) == (worker and meta['mode'] == 'ui-check'),
                 'unexpected background card checks')
         require(all((b'FAJITA_CARD_FD' in program) == filtering for program in (module, init, bridge)),
                 'incomplete private card channel')
-        require(all(marker in module for marker in (b'XDamageCreate', b'XDamageSubtract',
-                b'_ZN8QPainter8fillPathERK12QPainterPathRK6QBrush', b'_ZN7QPixmap13fromX11PixmapEmNS_9ShareModeE'))
-                and all((b'_FAJITA_CARD_COUNTS' in program) == (meta['mode'] == 'ui-check')
-                        for program in (module, bridge)), 'incomplete Home image cache')
+        require(all((b'_FAJITA_CARD_COUNTS' in program) == (meta['mode'] == 'ui-check')
+                    for program in (module, bridge)), 'unexpected Home cache counters')
     require((b'STAGES %ld' in bridge) == ('threads' in meta and 'workload' in meta),
             'thread replay monitor mismatch')
     require((b'WORKLOAD %s %s ' in bridge) == ('workload' in meta), 'workload monitor mismatch')

@@ -7,8 +7,6 @@
 #include <poll.h>
 #include <string.h>
 #include <QBrush>
-#include <QApplication>
-#include <QGraphicsView>
 #include <QCoreApplication>
 #include <QElapsedTimer>
 #include <QImage>
@@ -49,22 +47,6 @@ __attribute__((constructor)) static void local_only() {
 }
 
 namespace {
-/* The original GL switcher assumes a clean viewport at each opacity
- * change. On the X11 raster path a small dirty rect can leave an old dimmed
- * thumbnail behind the shrinking close button. Set up the real portrait
- * scene when Home first names an application pixmap, after its own setup. */
-static void repaint_cards() {
-    foreach (QWidget *w, QApplication::allWidgets()) {
-        if (!w->isWindow() || w->size() != QSize(CANVAS_W, CANVAS_H))
-            continue;
-        QGraphicsView *view = qobject_cast<QGraphicsView *>(w);
-        if (view && view->viewportUpdateMode() != QGraphicsView::FullViewportUpdate) {
-            view->setViewportUpdateMode(QGraphicsView::FullViewportUpdate);
-            view->setBackgroundBrush(Qt::black);
-        }
-    }
-}
-
 /* Only the GUI issues requests. It either reads both replies or hands
  * them to the background layout check before issuing another request. */
 static uint32_t sequence;
@@ -400,7 +382,6 @@ QPixmap QPixmap::fromX11Pixmap(Qt::HANDLE id, ShareMode mode) {
     QPixmap pix = native(id, mode);
     if (mode == ExplicitlyShared && pix.width() == CANVAS_W && pix.height() == CANVAS_H &&
         !pix.hasAlphaChannel() && on_gui_thread()) {
-        repaint_cards();
         static unsigned next;
         Card *&slot = cards[next++ % (sizeof cards / sizeof *cards)];
         delete slot;
