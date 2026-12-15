@@ -7,17 +7,20 @@ import apps_replay as apps
 import desktop_replay as shell
 import retail_pixels as pixels
 import retail_ui as ui
+import switcher_replay
 from image import require, sha
 
 SHOTS = ('home lock unlocked menu menu_early first_return menu_again menu_middle second_return '
          'third_menu menu_late third_return last_menu menu_tail closed opening_calc zero calc_home raising_calc resumed_calc '
-         'clock contacts before_pan after_pan switcher editing_cards editing_idle done_editing '
+         'clock contacts before_pan after_pan switcher inward overview outward detail '
+         'editing_cards editing_idle done_editing '
          'opening_card from_card back_to_cards reverse repeat_menu repeat_middle immediate_return final_home '
          'pan_left pan_right centred locked_again').split()
 ROLES = dict.fromkeys(SHOTS, 'home')
 ROLES.update(zero='calc', resumed_calc='calc', clock='clock', contacts='contacts', from_card='contacts')
 ROLES.update(raising_calc='calc', opening_card='contacts')
 CLIENTS = ui.SYSTEM_CLIENTS | {
+    'MotionSwitcher': ('usr/bin/meegotouchhome', 'libmeegotouchhome.so.1'),
     'MotionMenu': ('usr/bin/sysuid', 'libstatusindicatormenu-volume-nokia.so'),
     'MotionClock': ('usr/bin/clock', 'libclockwidgets'),
     'MotionCalc': ('usr/bin/calc', 'libmeegotouchcore'),
@@ -852,6 +855,9 @@ def check_session(session, text, capture):
     locks = shell.check_desktop(text)
     require('EGL status_refresh=1' in text.splitlines(), 'no live status pixmap refresh')
     clients = ui.client_owners(text, CLIENTS)
+    home_pid = re.findall(r'^X pid=\d+ Home pid=(\d+) bridge pid=\d+$', text, re.M)
+    require(len(home_pid) == 1 and re.findall(r'^OWNER MotionSwitcher pid=(\d+) ', text, re.M) == home_pid,
+            'unverified original switcher process')
     images = ui.replay_images(text, shots=SHOTS, roles=ROLES, locked_shots=('lock', 'locked_again'),
                               swipes=5, cancelled=0)
     windows, frames, bodies = {}, {}, {}
@@ -877,8 +883,9 @@ def check_session(session, text, capture):
            pan_offset(frames['final_home'], frames['pan_right'], 1)]
     card_edit(capture.button, frames['switcher'], frames['editing_cards'], frames['editing_idle'],
               frames['done_editing'], frames['back_to_cards'])
+    pinch = switcher_replay.check(text, windows['home'], frames, grid_tag)
     handoffs = splash_handoffs(text, windows)
-    return dict(**locks, clients=clients, frames=len(images), pan_px=pan, menu_px=offsets,
+    return dict(**locks, clients=clients, frames=len(images), pan_px=pan, menu_px=offsets, pinch=pinch,
                 entrances=entrances(text, frames, capture, handoffs), pan_trace=pan_trace(text),
                 fades=fade_trace(text, handoffs, frames),
                 edges=edge_traces(text, windows, frames, capture),
@@ -886,6 +893,13 @@ def check_session(session, text, capture):
 
 
 def check_timing(timing, replay):
+    # Home is between minimising Contacts and restoring its task card.
+    inward, outward = (replay['pinch'][name] for name in ('inward', 'outward'))
+    leave, restore = replay['edges'][-2:]
+    require(leave['last_flip'] <= inward['last_flip']-inward['pages'] and
+            inward['last_flip'] < outward['last_flip']-outward['pages'] and
+            outward['last_flip'] < restore['last_flip']-restore['pages'],
+            'pinch pages outside the switcher visit')
     lock = timing['motion']['lock']
     require(lock['frames'] >= 32 and lock['p95_ms'] <= 25 and lock['over_25ms'] * 20 <= lock['frames'] - 1,
             f"uneven first lock drag ({lock['frames']} frames, P95 {lock['p95_ms']} ms, "

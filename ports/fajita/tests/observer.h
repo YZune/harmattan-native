@@ -127,6 +127,22 @@ static void check_observer(void) {
     lock_point(&input, 540, TOP+VIEW-108, 8);
     lock_point(&input, 540, TOP+VIEW-108, -1);
     assert(!swipe_pressed && !gestures && activity == previous);
+    /* A second finger, even within one report, must break a standby
+     * tap pair. The next clean pair must still reach MCE. */
+    contact_ms = 900;
+    lock_point(&input, 250, TOP+400, 21);
+    contact_ms += 40;
+    lock_point(&input, 250, TOP+400, -1);
+    assert(guard.taps.last && !gestures);
+    contact_ms += 80;
+    lock_point(&input, 250, TOP+400, 22);
+    assert(select_slot(&input, 1));
+    tracking_id(&input, 23);
+    tracking_id(&input, -1);
+    assert(select_slot(&input, 0));
+    contact_ms += 40;
+    lock_point(&input, 250, TOP+400, -1);
+    assert(!guard.taps.last && !guard.taps.down && !gestures && activity == previous);
     contact_ms = 1200;
     lock_point(&input, 250, TOP+400, 9);
     contact_ms += 40;

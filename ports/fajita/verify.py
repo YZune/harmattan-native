@@ -22,6 +22,7 @@ from receiver import check_ui_report_space, decode, report_limit
 
 RETAIL = {
     'usr/bin/meegotouchhome': 'ed36fd7097327d490ec8ea5ada334d37382573a2cbb1fb81907ee9e899cb0f76',
+    'lib/libmeegotouchhome.so.1': '36142e5e8ff5334ec05a1cd870e32241f97ddeddf341d4d45f054fe262b0bbd7',
     'usr/bin/calc': '042d1d712e0b87470e26565af3afdbb4cb11f0d81e7c793a171075c1499ccb41',
     'usr/bin/notes': '56ac095e846637e3bc4f0f974216496aed65b89dff1b42b07864d44eaf988e13',
     'lib/libQtCore.so.4': '0fc6e2823ec376813d3e1f23a430f05748c4ee6fa05629a6b5211ab18002a52a',

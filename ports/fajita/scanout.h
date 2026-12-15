@@ -14,12 +14,14 @@ struct frame_job {
     long flip_request;
     const char *trace;
     unsigned tag, sum;
-    int matched, coverage;
+    int matched, coverage, pair;
 #endif
 };
 
 #ifdef MOTION_CHECK
 static unsigned pan_pages;
+static const char *pinch_name;
+static int pinch_pair;
 #endif
 
 static struct {
@@ -126,6 +128,9 @@ static void completed_write(struct frame_job job) {
     if (job.trace) {
         if (!strcmp(job.trace, "home"))
             pan_pages += job.matched;
+        else if (job.pair)
+            printf("WM task_page=%s pair=%d flip=%d us=%u tag=%u ok=%d\n",
+                   job.trace, job.pair, updates, (unsigned)time, job.tag, job.matched);
         else if (!strcmp(job.trace, "edge")) {
             edge_probe.pages += job.matched;
             if (job.started - edge_probe.start <= EDGE_SPAN_US) {
@@ -248,6 +253,10 @@ static int show(struct rows rows, int check, long source) {
                             .scaling = scaling, .submitted = frame_us()};
 #ifdef MOTION_CHECK
     job.trace = motion.name && !strcmp(motion.name, "home") ? motion.name : stream_app;
+    if (pinch_name) {
+        job.trace = pinch_name;
+        job.pair = pinch_pair;
+    }
     if (!job.trace && fade && (unsigned)source - fade_start <= 420000)
         job.trace = "fade";
     if (edge_probe.start) {

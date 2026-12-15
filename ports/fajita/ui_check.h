@@ -15,20 +15,35 @@ static int check_scaling(void) {
     return 1;
 }
 
-static void ui_point(int x, int y, int down) {
-    static struct contacts input;
-    static int id;
-    if (!input.count)
-        init_contacts(&input, 4, 2);
-    struct point *p = &input.slot[input.current];
+/* Exercise slots above the mtev ID limit as well as IDs that cannot
+ * be forwarded unchanged. The actual panel and replay share input_report. */
+static struct contacts simulated;
+
+static void ui_slot(int slot, int x, int y, int down) {
+    static int id = 4096;
+    if (!simulated.count)
+        init_contacts(&simulated, 10, 8);
+    if (!select_slot(&simulated, slot)) {
+        ++errors;
+        return;
+    }
+    struct point *p = &simulated.slot[slot];
     if (down && p->id < 0)
-        tracking_id(&input, ++id);
+        tracking_id(&simulated, ++id);
     if (!down)
-        tracking_id(&input, -1);
+        tracking_id(&simulated, -1);
     p->x = x;
     p->y = y;
-    handle(route_contacts(&input, &finger, 1), &finger);
+}
+
+static void ui_report(void) {
+    input_report(&simulated, &finger, 1);
     XSync(d, False);
+}
+
+static void ui_point(int x, int y, int down) {
+    ui_slot(8, x, y, down);
+    ui_report();
 }
 
 static void ui_drag(int x, int y, int dx, int dy) {
@@ -75,6 +90,32 @@ static void observe_key_shadow(const char *label) {
 }
 #endif
 
+#ifdef MOTION_CHECK
+/* Independently read Home while its two contacts are still down and
+ * again at rest. Exclude the separate live status bar. The verifier
+ * compares the entire portrait body with the active display page. */
+static void observe_switcher(const char *label) {
+    if (front != DESKTOP || !win[DESKTOP] ||
+        (strcmp(label, "switcher") && strcmp(label, "inward") && strcmp(label, "overview") &&
+         strcmp(label, "outward") && strcmp(label, "detail")))
+        return;
+    XImage *home = XGetImage(screen_reader(), win[DESKTOP], 36, 0, HEIGHT-36, WIDTH, AllPlanes, ZPixmap);
+    if (!home)
+        return;
+    if (home->depth == 24 && home->bits_per_pixel == 32 && home->byte_order == LSBFirst &&
+        home->bytes_per_line == (HEIGHT-36)*4) {
+        const unsigned *pixels = (const unsigned *)home->data;
+        unsigned hash = 2166136261u;
+        for (int y = 0; y < HEIGHT-36; ++y)
+            for (int x = WIDTH-1; x >= 0; --x)
+                hash = (hash ^ (pixels[x*(HEIGHT-36)+y] & 0xffffff)) * 16777619u;
+        printf("WM switcher=%s window=%lx contacts=%d body=%08x\n",
+               label, win[DESKTOP], simulated.live, hash);
+    }
+    XDestroyImage(home);
+}
+#endif
+
 static void ui_save(const char *label) {
     static int index;
 #if defined(APPS_CHECK) || defined(DESKTOP_CHECK)
@@ -90,6 +131,9 @@ static void ui_save(const char *label) {
 
 static void ui_shot(const char *label) {
     long start = msec();
+#ifdef MOTION_CHECK
+    snapshot_label = label;
+#endif
     if (need_frame(start, 1) && render_frame(NULL, 1)) {
 #ifdef POWER_CHECK
         /* Init and xbridge use CLOCK_MONOTONIC. Serial delivery can
@@ -99,6 +143,9 @@ static void ui_shot(const char *label) {
         ui_save(label);
     } else
         printf("UI_TEST failed=%s\n", label);
+#ifdef MOTION_CHECK
+    snapshot_label = NULL;
+#endif
 }
 
 #ifdef MOTION_CHECK
@@ -116,7 +163,7 @@ enum test_action { IMAGE,
 #endif
                    TOUCH, TWICE, STROKE, MAPS, KEY, LAUNCH, MINIMIZE, GLIDE, HOLD, PAN,
 #ifdef MOTION_CHECK
-                   RETRACT,
+                   PINCH, RETRACT,
 #endif
 };
 struct test_step {
@@ -374,6 +421,49 @@ static void ui_check(long now) {
     }
 #endif
     switch (op->action) {
+#ifdef MOTION_CHECK
+    case PINCH: {
+        if (!retire_frames(0))
+            ++errors;
+        pinch_name = op->label;
+        int paired = 0;
+        long start = msec(), capture = 0;
+        for (int i = 0; i <= 20; ++i) {
+            pinch_pair = i + 1;
+            int x = op->x + op->dx * i / 20, y = op->y + op->dy * i / 20;
+            ui_slot(8, panel_x(x), panel_y(y), 1);
+            ui_slot(3, panel_x(WIDTH - x), panel_y(HEIGHT - y), 1);
+            ui_report();
+            if (front == DESKTOP && finger.state == FORWARD && simulated.live == 2 &&
+                simulated.active[0].slot == 3 && simulated.active[0].id == 0 &&
+                simulated.active[1].slot == 8 && simulated.active[1].id == 1)
+                ++paired;
+            usleep(25000);
+            if (i == 9) {
+                /* Hold this pair for the comparison. Keep servicing the
+                 * display while Home consumes the preceding positions. */
+                long before = msec();
+                for (int j = 0; j < 9; ++j) {
+                    if (!need_frame(msec(), 1) || !present_frame(NULL))
+                        ++errors;
+                    usleep(16667);
+                }
+                ui_shot(op->label);
+                capture = msec() - before;
+            } else if (!need_frame(msec(), 1) || !present_frame(NULL))
+                ++errors;
+        }
+        if (!retire_frames(0))
+            ++errors;
+        pinch_name = NULL;
+        ui_slot(3, 0, 0, 0);
+        ui_slot(8, 0, 0, 0);
+        ui_report();
+        printf("WM pinch=%s pairs=%d released=%d ms=%ld capture_ms=%ld\n", op->label, paired,
+               finger.state == IDLE && !simulated.live, msec() - start - capture, capture);
+        break;
+    }
+#endif
     case PAN:
         /* Sample both neighbours outside the timed glide. Backtrack before
          * lifting to check the entire restored launcher as well. */

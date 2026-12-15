@@ -339,6 +339,8 @@ static int body_painted(const XImage *im) {
 
 #ifdef MOTION_CHECK
 #include "motion_sample.h"
+static const char *snapshot_label;
+static void observe_switcher(const char *label);
 #endif
 
 static int render_frame(const char *refresh, int snapshot) {
@@ -351,6 +353,12 @@ static int render_frame(const char *refresh, int snapshot) {
 #endif
     long source = frame_us();
     XImage *im = desktop_image();
+#ifdef MOTION_CHECK
+    /* Read the same X update, before waiting for the KMS flip. Home can
+     * already have painted the next gesture position by flip completion. */
+    if (im && snapshot_label)
+        observe_switcher(snapshot_label);
+#endif
 #ifdef WITH_MCOMPOSITOR
     /* Do not let a transient root exposure reach either the CPU shadow
      * or the flip queue. A requested readback must never pass on old data. */
@@ -483,8 +491,7 @@ static int render_frame(const char *refresh, int snapshot) {
 
 static int present_frame(const char *refresh) { return render_frame(refresh, 0); }
 
-/* Ignore multi-touch sequences for this single-pointer UI rather than
- * releasing an application action on behalf of a second finger. */
+/* Retain type B slots until the controller completes a report. */
 static int physical(int input) {
     struct input_event ev[128];
     static int dropped;
@@ -540,7 +547,7 @@ static int physical(int input) {
 #ifdef WITH_RETAIL_UI
         enabled = enabled && !guard.first;
 #endif
-        handle(route_contacts(&panel, &finger, enabled), &finger);
+        input_report(&panel, &finger, enabled);
 #endif
     }
     return 1;

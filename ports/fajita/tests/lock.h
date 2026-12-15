@@ -6,7 +6,7 @@ static void lock_point(struct contacts *c, int x, int y, int id) {
     tracking_id(c, id);
     c->slot[c->current].x = x;
     c->slot[c->current].y = y;
-    handle(route_contacts(c, &t, 1), &t);
+    input_report(c, &t, 1);
     XSync(d, False);
 }
 

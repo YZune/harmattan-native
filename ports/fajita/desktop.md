@@ -9,6 +9,7 @@ The [PR1.3 compositor](mcompositor.md) loads Nokia Swipe for every desktop sessi
 ## Using Home
 
 - **Unlock and navigate** by swiping inward from an edge. Swipe sideways on Home to change pages. Tap a task card to return to its window.
+- **Resize task cards** on the open applications page. Pinch two fingers together to see three columns. Spread them apart to return to two columns.
 - **Quick launch** by swiping up from the bottom of an app and pausing. Lift and tap Phone, Messaging, Camera or Web. Nokia Swipe controls the hold. Home follows the four original PR1.3 shortcut links.
 - **Return or close** by swiping inward from either side or up from the bottom to return Home, or down from the top to request a close. The display bridge forwards edge contacts to the plugin.
 - **Open the status menu** by tapping the clock at the top right. Use the original profile and media controls. The offline Internet and Bluetooth indicators do not enable wireless services. Change brightness in Settings and control playback in Music.
@@ -87,6 +88,8 @@ On 15 December 2026 the [Xorg and mtev port](mcompositor.md#pr13-xorg-and-mtev) 
 | Applications with monitoring | 40 | 1,339 | 146 |
 | Resident power preview | 27 | 563 | — |
 
+After enabling multiple contacts, two [motion replays](mcompositor.md#pr13-xorg-and-mtev) passed with 44 images each. Settings, the monitored desktop, applications and the resident power preview passed another 147 images in total. They recorded 1,882, 1,385, 1,350 and 563 flips respectively. The desktop run collected 145 thread samples.
+
 An earlier monitored replay stopped after Contacts reopened. Home returned and the booster received the Gallery request, but no Gallery window was recorded. The [validator](verify.py) now reports that foreground failure before checking incomplete workload counters. A separate diagnostic started 11 Gallery processes and recorded 10 normal exits from top swipes. An earlier browser launch also lost the foreground. Six diagnostic cold starts reached the browser and five deliberate closes exited normally. Neither original failure has a confirmed cause. The table excludes diagnostic runs.
 
 ## Home rendering
@@ -113,7 +116,7 @@ Choose one build flag per replay. Follow the [isolated UI test](retail-ui.md) us
 |---|---:|---|
 | [`--ui-check`](ui_check.h) | 40 | Original Settings, main volume 1 → 2 → 1, wallpaper, standby, four lock and resume cycles |
 | [`--desktop-check`](desktop_check.h) | 40 | Stock status menu and ringer, Contacts welcome and save across close and reopen, Gallery prompt and favourites, User Guide, three task cards, empty Events, Phone startup, resume and reopen, Messaging |
-| [`--motion-check`](motion_check.h) | 40 | Requires [`--mcompositor PREFIX`](mcompositor.md). Side entry, raise and card restore, pan timing and row alignment, task button shadows and five menu dismissals |
+| [`--motion-check`](motion_check.h) | 44 | Requires [`--mcompositor PREFIX`](mcompositor.md). Side entry, raise and card restore, pan timing and row alignment, pinch between two and three columns, task button shadows and five menu dismissals |
 | [`--apps-check`](apps_check.h) | 40 | Calculator 2 + 3 and fast resume, Pinyin input for 你好, Calendar welcome and month, four task cards, empty Events, quick launch from Clock to Web, Camera prompt and muted playback in Music |
 
 The [media index](desktop.py) adds the 30 stock wallpapers only for the Gallery replay and five PR1.3 ringtones only for the Music replay. The local service answers the file miner’s status query only after that transaction succeeds. A [Music-only adapter](playlist.cpp) gives the active queue a name from a pool of 16 exact D-Bus entries. No file system scan or network access is needed.
@@ -187,7 +190,7 @@ Use `--threads` in place of `--performance` in the build above. It includes the 
 
 ### Measuring individual operations
 
-Combining `--performance` with `--desktop-check` or `--apps-check` adds [counter reads](workload.h) at selected action boundaries. The [validator](workload.py) matches each window to the next verified image and rejects missing or overlapping markers. The offline report can switch between the full window and the first second. It also exports `workloads.csv` and the `workloads` array in `summary.json`. The ordinary once-per-second charts include capture and startup work. Only these offline workload reports have a 64 KiB limit. The ordinary and radio diagnostic limits remain 48 KiB. An incomplete report fails even if all 40 images arrived.
+Combining `--performance` with `--desktop-check` or `--apps-check` adds [counter reads](workload.h) at selected action boundaries. The [validator](workload.py) matches each window to the next verified image and rejects missing or overlapping markers. The offline report can switch between the full window and the first second. It also exports `workloads.csv` and the `workloads` array in `summary.json`. The ordinary once-per-second charts include capture and startup work. These offline workload reports and motion replays have a 64 KiB limit. The ordinary and radio diagnostic limits remain 48 KiB. An incomplete report fails even if all 40 images arrived.
 
 - The lock drag and Home pan span the contact up to release. There are no intermediate reads from the bridge during timed motion. For write cadence use the separate changed-frame timings above.
 - Other windows begin immediately before the first input and end before rendering and encoding the next screenshot. They include animation and settling time. The playback-only window runs from completion of the playing screenshot to the start of the next one. USB transfers, sampling and background work can still contribute.

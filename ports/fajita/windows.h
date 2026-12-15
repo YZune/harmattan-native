@@ -303,23 +303,15 @@ static void inspect(void) {
 static int can_leave(void) { return !locking() && win[DESKTOP] && front >= CALC && win[front]; }
 #endif
 
-static struct action route_contacts(struct contacts *input, struct touch *t, int enabled) {
-#ifdef WITH_MCOMPOSITOR
-    return sync_contacts(input, t, enabled && (!locking() || lock_is_ready()),
-                         locking() || can_leave() ? WM_EDGES : PASSTHROUGH);
-#else
-    return sync_contacts(input, t, enabled, PASSTHROUGH);
-#endif
-}
-
 #ifdef WITH_MCOMPOSITOR
 #include "swipe_input.h"
 #endif
 
-static void handle(struct action a, struct touch *t) {
+static void handle(struct action a, struct touch *t, const struct contacts *input) {
 #ifdef WITH_MCOMPOSITOR
-    forward_contact(a, t);
+    forward_contact(a, t, input);
 #else
+    (void)input;
     /* Dedicated hardware probes have no WM or desktop gestures. */
     (void)t;
     if (a.kind == NONE)
@@ -331,4 +323,25 @@ static void handle(struct action a, struct touch *t) {
 #endif
 }
 
-static void cancel_input(struct touch *t) { handle(cancel_touch(t), t); }
+static void input_report(struct contacts *input, struct touch *t, int enabled) {
+#ifdef WITH_MCOMPOSITOR
+    enabled = enabled && (!locking() || lock_is_ready());
+    int edges = locking() || can_leave() ? WM_EDGES : PASSTHROUGH;
+    if (guard.standby && !input->live) {
+        if (input->ignore || input->multiple)
+            guard.taps = (struct taps){0};
+        handle(sync_contacts(input, t, enabled, edges), t, input);
+    } else {
+        handle(sync_panel(input, t, enabled, edges), t, input);
+    }
+#else
+    handle(sync_contacts(input, t, enabled, PASSTHROUGH), t, input);
+#endif
+}
+
+static void cancel_input(struct touch *t) {
+#ifdef WITH_MCOMPOSITOR
+    guard.taps = (struct taps){0};
+#endif
+    handle(cancel_touch(t), t, NULL);
+}

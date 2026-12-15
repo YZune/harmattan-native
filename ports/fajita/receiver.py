@@ -17,6 +17,7 @@ import performance
 from image import require, sha
 
 FRAME_COUNT_LIMIT = 40
+MOTION_FRAME_LIMIT = 44
 FRAME_BYTES_LIMIT = 1600000
 
 
@@ -122,6 +123,7 @@ class Capture:
         require(not motion or (not panel and performance_log is None and not threads and not workload),
                 'unexpected motion stream')
         self.report_limit = report_limit(workload, motion=motion)
+        self.frame_limit = MOTION_FRAME_LIMIT if motion else FRAME_COUNT_LIMIT
         self.panel = panel
         self.expected_utc = expected_utc
         self.progress = progress
@@ -168,7 +170,7 @@ class Capture:
             elif m and (a < 0 or m.start() < a):
                 require(not self.panel, 'image in panel status stream')
                 index, n = int(m[1]), int(m[2])
-                require(0 <= index < FRAME_COUNT_LIMIT and 57 < n <= FRAME_BYTES_LIMIT,
+                require(0 <= index < self.frame_limit and 57 < n <= FRAME_BYTES_LIMIT,
                         'unexpected image header')
                 if len(self.buf) < m.end()+n:
                     return

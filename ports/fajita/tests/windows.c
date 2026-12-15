@@ -26,12 +26,14 @@ static int activity_event(int gesture, int pressed) {
     return 1;
 }
 /* A host Xvfb has no evdev. Only this test client synthesizes pointer events. */
-static int panel_contact(int x, int y, int start, int active);
+#include "../contacts.h"
+static int panel_contact(const struct contacts *input, struct action a);
 #include "../windows.h"
 
-static int panel_contact(int x, int y, int start, int active) {
-    return XTestFakeMotionEvent(d, 0, x, y, 0) &&
-           ((!start && active) || XTestFakeButtonEvent(d, 1, active, 0));
+static int panel_contact(const struct contacts *input, struct action a) {
+    assert(a.kind == UP || (input && input->live == 1));
+    return XTestFakeMotionEvent(d, 0, ui_y(a.y), WIDTH - 1 - ui_x(a.x), 0) &&
+           (a.kind == MOVE || XTestFakeButtonEvent(d, 1, a.kind == DOWN, 0));
 }
 
 static Display *client;

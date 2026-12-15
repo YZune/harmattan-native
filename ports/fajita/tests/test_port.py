@@ -688,23 +688,24 @@ class Transport(unittest.TestCase):
 
     def test_extended_captures_cross_the_c_python_boundary(self):
         rid = 'HT6BEAF100010'
-        with tempfile.TemporaryDirectory() as tmp:
-            folder = Path(tmp)
-            exe = folder/'capture'
-            subprocess.run(['cc','-std=c11','-Wall','-Wextra','-Werror','-O2',
-                            SRC/'tests'/'capture.c','-lz','-o',exe], check=True)
-            limits = subprocess.check_output([exe], cwd=folder, text=True).split()
-            self.assertEqual(list(map(int,limits)),[receiver.FRAME_COUNT_LIMIT,
-                                                     receiver.FRAME_BYTES_LIMIT])
-            c = receiver.Capture(rid,folder)
-            def put(index, png):
-                c.add(f'---PNG {rid} {index} {len(png)}---\n'.encode()+png)
-            for index in (0,24,receiver.FRAME_COUNT_LIMIT-1):
-                put(index,(folder/f'screen{index}').read_bytes())
-                received = (folder/f'frame-{index:02}.png').read_bytes()
-                self.assertEqual(receiver.decode(received),self.raw)
-            with self.assertRaises(ValueError):
-                put(receiver.FRAME_COUNT_LIMIT,self.data)
+        for motion, limit in ((False, receiver.FRAME_COUNT_LIMIT), (True, receiver.MOTION_FRAME_LIMIT)):
+            with tempfile.TemporaryDirectory() as tmp:
+                folder = Path(tmp)
+                flags = ['-DMOTION_CHECK'] if motion else []
+                exe = folder/'capture'
+                subprocess.run(['cc',*flags,'-std=c11','-Wall','-Wextra','-Werror','-O2',
+                                SRC/'tests'/'capture.c','-lz','-o',exe], check=True)
+                limits = subprocess.check_output([exe], cwd=folder, text=True).split()
+                self.assertEqual(list(map(int,limits)), [limit, receiver.FRAME_BYTES_LIMIT])
+                c = receiver.Capture(rid,folder,motion=motion)
+                def put(index, png):
+                    c.add(f'---PNG {rid} {index} {len(png)}---\n'.encode()+png)
+                for index in (0,24,limit-1):
+                    put(index,(folder/f'screen{index}').read_bytes())
+                    received = (folder/f'frame-{index:02}.png').read_bytes()
+                    self.assertEqual(receiver.decode(received),self.raw)
+                with self.assertRaises(ValueError):
+                    put(limit,self.data)
 
     def test_interface_selection(self):
         body = ('+-o USB\n  "USB Product Name" = "Fajita Harmattan RAM"\n  '

@@ -2,6 +2,10 @@
  * exercises the last real PNG and the first invalid index end to end. */
 #ifndef FAJITA_CAPTURE_LIMITS_H
 #define FAJITA_CAPTURE_LIMITS_H
+#ifdef MOTION_CHECK
+#define FRAME_COUNT_LIMIT 44
+#else
 #define FRAME_COUNT_LIMIT 40
+#endif
 #define FRAME_BYTES_LIMIT 1600000
 #endif

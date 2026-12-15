@@ -642,6 +642,7 @@ static void check_view(void) {
 #ifdef POWER_CHECK
         process_report(power_client, "PowerMenu", "libQtGui.so");
 #elif defined(MOTION_CHECK)
+        process_report(cpid, "MotionSwitcher", "libmeegotouchhome.so.1");
         process_report(system_ui, "MotionMenu", "libstatusindicatormenu-volume-nokia.so");
         boosted("/usr/bin/clock", "MotionClock", "libclockwidgets");
         boosted("/usr/bin/calc", "MotionCalc", "libmeegotouchcore");

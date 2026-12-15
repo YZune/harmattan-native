@@ -17,6 +17,7 @@ import compositor
 import desktop_replay as desktop
 import motion_replay as motion
 import motion_report
+import switcher_replay as switcher
 import receiver
 import retail_pixels as pixels
 import retail_ui as ui
@@ -135,11 +136,11 @@ class Motion(unittest.TestCase):
     def test_script_and_readbacks_agree(self):
         source = script(SRC, 'motion_check.h')
         shots = [next(filter(None, match)) for match in re.findall(
-            r'SNAP\(\d+, (\w+)\)|CLOSE_MENU\(\d+, (\w+),|(?:LAUNCH|PAN), "(\w+)"', source)]
+            r'SNAP\(\d+, (\w+)\)|CLOSE_MENU\(\d+, (\w+),|(?:LAUNCH|PAN|PINCH), "(\w+)"', source)]
         self.assertEqual(shots, motion.SHOTS)
         self.assertEqual(len(shots), len(set(shots)))
         self.assertEqual(set(shots), set(motion.ROLES))
-        self.assertLessEqual(len(shots), receiver.FRAME_COUNT_LIMIT)
+        self.assertEqual(len(shots), receiver.MOTION_FRAME_LIMIT)
         self.assertIn(b'Screen.TopEdge', build.context_provider(False, True))
         self.assertNotIn(b'Screen.TopEdge', build.context_provider(False))
         self.assertNotIn(b'Internet.', build.context_provider(False, True))
@@ -711,6 +712,75 @@ class Motion(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'button'):
             motion.check_button(solid, before, bytes([57])+tile[1:])
 
+    def test_pinch_uses_live_pairs_and_the_same_home_window(self):
+        frames = {}
+        lines = ['SLOTS count=10 selected=8 held=0']
+        for i, name in enumerate(switcher.STEPS):
+            body = bytes([i, 20, 30])*7
+            frames[name] = bytes(36*ROW)+body
+            contacts = 2*(i % 2)
+            lines.append(f'WM switcher={name} window=32 contacts={contacts} body={verify.fnv32(body)}')
+            if contacts:
+                lines.append(f'WM pinch={name} pairs=21 released=1 ms=629 capture_ms=272')
+        text = '\n'.join(lines)
+        self.assertEqual(switcher.trace(text, '32', frames)['outward']['input_ms'], 629)
+        for old, new in (('window=32', 'window=33'), ('contacts=2', 'contacts=1'),
+                         ('pairs=21', 'pairs=20'), ('released=1', 'released=0'),
+                         ('ms=629', 'ms=120'), ('ms=629', 'ms=1800'), ('capture_ms=272', 'capture_ms=0'),
+                         ('held=0', 'held=1'), ('count=10', 'count=1'), (lines[0], lines[0]+'\n'+lines[0]),
+                         (lines[3], ''), (lines[-1], lines[-1]+'\n'+lines[-1]), ('inward', 'outward')):
+            with self.subTest(old=old), self.assertRaises(ValueError):
+                switcher.trace(text.replace(old, new, 1), '32', frames)
+        with self.assertRaisesRegex(ValueError, 'outward'):
+            switcher.trace(text, '32', dict(frames, outward=frames['inward']))
+
+    def test_pinch_commits_the_sampled_page_before_reversing(self):
+        tags = dict(inward=14, outward=114)
+        lines = []
+        for k, name in enumerate(tags):
+            for i, pair in enumerate((7, 8, 10, 10, 10, 11, 14, 16, 20)):
+                lines.append(f'WM task_page={name} pair={pair} flip={50+100*k+i} '
+                             f'us={1000000*k+25000*i} tag={10+100*k+i} ok=1')
+        text = '\n'.join(lines)
+        self.assertEqual(switcher.pages(text, tags)['outward']['pages'], 9)
+        for old, new in (('ok=1', 'ok=0'), ('tag=14 ', 'tag=15 '), (lines[1]+'\n', ''),
+                         ('pair=20 ', 'pair=24 '), ('pair=14 ', 'pair=7 '), ('us=25000', 'us=0'),
+                         ('flip=150', 'flip=58'), ('outward', 'inward'), (lines[0], lines[0]+' extra')):
+            with self.subTest(old=old), self.assertRaises(ValueError):
+                switcher.pages(text.replace(old, new, 1), tags)
+        with self.assertRaises(ValueError):
+            switcher.pages('\n'.join(lines[:9]), tags)
+        with self.assertRaisesRegex(ValueError, 'sample'):
+            switcher.pages(text.replace('pair=10 ', 'pair=9 '), tags)
+        with self.assertRaisesRegex(ValueError, 'movement'):
+            switcher.pages(text.replace('tag=18 ', 'tag=14 '), tags)
+
+    def test_overview_uses_the_actual_window_and_crops_the_status_bar(self):
+        source = b'\xff'*(36*ROW)+bytes(SIZE-36*ROW)
+        page = bytearray([20])*SIZE
+        switcher.preview(page, source, 14, 36)
+        with self.assertRaisesRegex(ValueError, 'overview card'):
+            switcher.preview(page, source, 14, 0)
+        for x, y in ((21, 60), (14, 67), (151, 287), (144, 294), (78, 176)):
+            i = y*ROW+x*3
+            page[i] += 1
+            with self.subTest(x=x, y=y), self.assertRaisesRegex(ValueError, 'overview card'):
+                switcher.preview(page, source, 14, 36)
+            page[i] -= 1
+
+    def test_pinch_only_masks_the_clock_hands_between_runs(self):
+        rgb = bytearray(self.detail)
+        def digest():
+            return switcher.fixed_body(rgb, 240, 132, 56)
+        ref = digest()
+        for x, y in ((184, 132), (240, 188), (240, 132), (420, 35)):
+            rgb[y*ROW+x*3] ^= 1
+            self.assertEqual(digest(), ref)
+        for x, y in ((183, 132), (240, 189), (200, 172), (420, 36), (479, 853)):
+            rgb[y*ROW+x*3] ^= 1
+            self.assertNotEqual(digest(), ref)
+            rgb[y*ROW+x*3] ^= 1
+
     @staticmethod
     def dim_card():
         editing = bytearray([54])*SIZE
@@ -844,6 +914,7 @@ class Motion(unittest.TestCase):
         result = dict(paired_return=dict(slots_unchanged=True), private='never export',
                       hardware=dict(presentation=timing), retail_ui=dict(
                           fades={k: dict(duration_us=249382, intermediates=15) for k in ('calc', 'clock')},
+                          pinch={k: dict(input_ms=625, capture_ms=272, pages=12) for k in ('inward', 'outward')},
                           entrances={'opening_calc': dict(dx=273)}, pan_trace=dict(frames=185),
                           edges=[dict(checked=1, pages=35, direct=0) for _ in motion.EDGE_STROKES],
                           menu_px=[65, 120, 168, 182, 70], pan_px=[-121, 120]))
@@ -867,6 +938,8 @@ class Motion(unittest.TestCase):
             with self.assertRaises(FileExistsError):
                 motion_report.export(out, capture, result)
             with patch.dict(capture.flips, clock=[]), self.assertRaises(ValueError):
+                motion_report.export(out, capture, result)
+            with patch.dict(result['retail_ui'], pinch={}), self.assertRaises(ValueError):
                 motion_report.export(out, capture, result)
             with patch.object(capture, 'edges', capture.edges[:-1]), self.assertRaises(ValueError):
                 motion_report.export(out, capture, result)
@@ -961,8 +1034,13 @@ class Motion(unittest.TestCase):
         timing = dict(scanout=dict(synchronised=True, flips=820), checks=44,
                       motion=dict(home=pan, lock=lock), queue=queues)
         sample = 'WM pan frames=183 positions=121 left=-290 right=0 jump=18 splits=0 pages=183\n'
-        replay = dict(frames=40, pan_trace=motion.pan_trace(sample), edges=[dict(last_flip=665)],
+        replay = dict(frames=len(motion.SHOTS), pan_trace=motion.pan_trace(sample),
+                      edges=[dict(last_flip=550), dict(last_flip=665, pages=36)],
+                      pinch=dict(inward=dict(last_flip=576, pages=12), outward=dict(last_flip=594, pages=13)),
                       continuous={'contacts': dict(last_flip=510)})
+        for name, flip in (('inward', 559), ('inward', 582), ('outward', 631)):
+            with patch.dict(replay['pinch'][name], last_flip=flip), self.assertRaisesRegex(ValueError, 'switcher'):
+                motion.check_timing(timing, replay)
         jitter = dict(frames=47, p95_ms=29, over_25ms=3)
         with self.assertRaisesRegex(ValueError, '47 frames, P95 29 ms, 3 intervals over 25 ms'):
             motion.check_timing(timing | dict(motion=dict(home=pan, lock=lock | jitter)), replay)
@@ -980,7 +1058,7 @@ class Motion(unittest.TestCase):
         for change in (dict(frames=27), dict(p95_ms=66), dict(over_25ms=3)):
             with self.assertRaisesRegex(ValueError, 'lock drag'):
                 motion.check_timing(timing | dict(motion=dict(home=pan, lock=lock | change)), replay)
-        for overrides in (dict(scanout=dict(synchronised=False)), dict(checks=39),
+        for overrides in (dict(scanout=dict(synchronised=False)), dict(checks=len(motion.SHOTS)-1),
                           dict(scanout=dict(synchronised=True, flips=509)),
                           dict(scanout=dict(synchronised=True, flips=664)),
                           dict(motion=dict(lock=lock, home=pan | dict(frames=182))),

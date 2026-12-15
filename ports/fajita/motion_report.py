@@ -19,6 +19,10 @@ CAPTIONS = {
     'before_pan': ('连续横滑前', 'Before sweep'),
     'after_pan': ('连续横滑后', 'After sweep'),
     'switcher': ('任务卡片', 'Task cards'),
+    'inward': ('双指捏合中', 'Pinching in'),
+    'overview': ('三列任务卡片', 'Three-column overview'),
+    'outward': ('双指张开中', 'Spreading out'),
+    'detail': ('恢复两列', 'Two columns restored'),
     'editing_cards': ('编辑卡片', 'Editing cards'),
     'editing_idle': ('编辑中静止', 'Editing at rest'),
     'done_editing': ('退出编辑', 'Editing ended'),
@@ -44,6 +48,7 @@ def export(out, capture, result):
     timing = result['hardware']['presentation']
     require(list(capture.pngs) == SHOTS and capture.drag and set(capture.paths) == set(ui['entrances']) and
             set(ui['fades']) == {'calc', 'clock'} and
+            set(ui['pinch']) == {'inward', 'outward'} and
             set(capture.flips) == {'clock', 'contacts'} and all(capture.flips.values()) and
             len(capture.edges) == len(ui['edges']) == len(EDGE_STROKES) and
             all(len(points) == item['checked'] > 0
@@ -51,7 +56,7 @@ def export(out, capture, result):
             result['paired_return']['slots_unchanged'] and timing['scanout']['synchronised'],
             'incomplete motion review')
     data = dict(captions=CAPTIONS, paths=capture.paths, entries=ui['entrances'], fades=ui['fades'],
-                dismissals=MENU_FRAMES, menu=ui['menu_px'], pan=ui['pan_px'],
+                dismissals=MENU_FRAMES, menu=ui['menu_px'], pan=ui['pan_px'], pinch=ui['pinch'],
                 drag=capture.drag, delivery=capture.flips, edges=capture.edges,
                 direct=[entry['direct'] for entry in ui['edges']],
                 edgePages=sum(entry['pages'] for entry in ui['edges']), lockP95=timing['motion']['lock']['p95_ms'],
@@ -248,7 +253,8 @@ function render(){
  })))
  const choices=[
   t(['首次打开计算器','再次唤起','从卡片恢复'],['Open Calculator','Raise Calculator','Restore card']),
-  [],[],data.menu.map((v,i)=>t('第 '+(i+1)+' 次','Pass '+(i+1))+' · '+v+' px'),[],[],[]][page]
+  [],t(['编辑卡片','双指捏合','双指张开'],['Edit cards','Pinch in','Spread out']),
+  data.menu.map((v,i)=>t('第 '+(i+1)+' 次','Pass '+(i+1))+' · '+v+' px'),[],[],[]][page]
  el('choices').replaceChildren(...choices.map((name,i)=>button(name,i===selected,()=>{selected=i;render()})))
  for(const id of ['meta','plot','frames','rims','legend','edges']) el(id).replaceChildren()
  el('hint').hidden=page===5
@@ -297,6 +303,17 @@ function render(){
   row(t('每秒提交','Submissions/s'),data.rate)
   row(t('帧间隔 P95','P95 interval'),data.p95+' ms')
   row(t('读取到翻页 P95','Read to flip P95'),data.ages.home+' ms')
+ }else if(page===2 && selected){
+  const [before,middle,after]=selected===1?['switcher','inward','overview']:['overview','outward','detail']
+  const frames=[before,middle,after], gesture=data.pinch[middle]
+  trio(frames,frames.map(name=>t(...data.captions[name])))
+  el('desc').textContent=t('在第 10 组双指坐标处截取中间帧。每张图都与原版 Home 窗口核对，三列缩略图另与各应用的原始画面对照。',
+   'The middle frame shows the tenth pair of contacts. Each frame matches the Home window. The three previews also match their full-size applications.')
+  row(t('双指坐标组数','Contact pairs'),21)
+  row(t('输入耗时','Input duration'),gesture.input_ms+' ms')
+  row(t('停留与截屏耗时','Hold and capture'),gesture.capture_ms+' ms')
+  row(t('已核对的翻页','Verified flips'),gesture.pages)
+  row(t('三列卡片尺寸','Overview card size'),'138 × 235 px')
  }else if(page===2){
   trio(['switcher','editing_cards','done_editing'],t(['正常','编辑中','退出编辑'],['Normal','Editing','Done']))
   rim(t('通讯录','Contacts'),214,76)
