@@ -270,6 +270,18 @@ python3.12 -B ports/fajita/verify.py "$BUILD" --rootfs "$ROOTFS" --check-shader 
     --capture "$CAPTURE" --require-hardware --probe launch --live-session link
 ```
 
+### 开机后更新内核计数模块
+
+按上文实时会话流程使用 `--probe launch --live-session kernel`。串口由配对接收器独占。在另一终端等待 `$CAPTURE/window.json` 出现，编辑[计数器源码](hot-kernel/fajita_trial.c)的私有副本，只改选定实现。每轮保存并审查后，用该版本的 SHA-256 执行第一条命令。可选 `cpu` 或 `memory`。等手机回执到达再开始下一次修改，最后只执行一次第二条命令。
+
+```sh
+python3.12 -B ports/fajita/live_update.py "$BUILD" --capture "$CAPTURE" \
+    --kit "$MODULES" --target cpu --source "$EDIT" --sha256 "$REVIEWED_SHA256"
+python3.12 -B ports/fajita/live_update.py "$BUILD" --capture "$CAPTURE" --finish
+```
+
+配对 Mac 在本轮启动内有权批准内核代码。只使用可信且已审查的代码。传输认证和接口核验都无法隔离内核模块本身的错误。构建目录、密钥、镜像与采集目录由开发者独占。没有命令行入口，也不接受现成模块文件。每次启动可更新一到八轮，每轮重新编译，使用新的匿名 RAM 文件并封存。PID 1 在一次实际活动页回读前后各采一次样，检查引用计数为零并正常卸载。接收失败即停。按上文核验采集，将参数改为 `--live-session kernel`，私下保留每轮源码、二进制和回执。
+
 ### 增量构建
 
 配对离线桌面可在常规构建参数后增加 `--parallel-xz --build-cache "$CACHE"`。选择独立、由当前用户独占、位于 Git 之外的私有目录。每次构建和采集仍使用新的输出目录。缓存包含压缩后的私有输入和编译产物，只能使用可信的本地目录。去掉两个选项即可恢复默认的无缓存构建。

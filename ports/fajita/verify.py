@@ -1083,7 +1083,7 @@ def _panel(meta, session, *, expired_scan, samples=None, threads=None, motion=No
         import live_session
         result['live_session'] = live_session.check(meta['live_session'], live_key, session, text, events)
     else:
-        require(not re.search(r'^LIVE ', text, re.M) and not (session/'window.json').exists(), 'unexpected live data')
+        require(not re.search(r'^(?:LIVE|MODULE) ', text, re.M) and not (session/'window.json').exists(), 'unexpected live data')
     cards = retail_ui.card_counts(meta, text)
     if cards is not None:
         result['retail_ui']['cards'] = cards

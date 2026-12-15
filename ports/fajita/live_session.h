@@ -48,12 +48,16 @@ static int live_auth(const unsigned char *frame, unsigned len) {
     return !diff;
 }
 
+#ifdef LIVE_MODULES
+#include "live_trial.h"
+#endif
+
 /* Poll from the existing supervision loop. Keep power and USB checks running
  * while waiting for the next independent host build. */
 static int live_poll(void) {
     static unsigned char buf[LIVE_HEADER+LIVE_LIMIT+32], nonce[16];
     static unsigned seq, pos, need = LIVE_HEADER;
-    static long opened, first;
+    static long opened, first, checked;
     if (seq == 10 || !strstr(report, "\nUI_TEST image=6 label=raised "))
         return 1;
     long now = live_us();
@@ -68,7 +72,7 @@ static int live_poll(void) {
         seq = 1;
         say("LIVE opened=" LIVE_MODE " nonce=%s us=%ld\n", token, now);
     }
-    if (now-opened > 90000000L || (pos && now-first > 3000000L))
+    if (now-opened > 90000000L || (pos && !checked && now-first > 3000000L))
         return 0;
     while (pos < need) {
         ssize_t n = read(port, buf+pos, need-pos);
@@ -88,17 +92,30 @@ static int live_poll(void) {
         }
     }
     unsigned type = buf[21], size = need-LIVE_HEADER-32;
-    if (!live_auth(buf, need-32) || (type && seq == 9))
-        return 0;
-    long checked = live_us();
+    if (!checked) {
+        if (!live_auth(buf, need-32) || (type && seq == 9))
+            return 0;
+        checked = live_us();
+    }
     char tag[65];
     live_hex(tag, buf+need-32, 32);
     if (type) {
+#ifdef LIVE_MODULES
+        int result = live_trial(seq, type, buf+LIVE_HEADER, size);
+        if (result <= 0)
+            return result == 0;
+#else
         if (type != 1 || seq > 3 || size != 8192)
             return 0;
+#endif
     } else {
+#ifdef LIVE_MODULES
+        if (size || seq < 2 || !live_absent())
+            return 0;
+#else
         if (size || seq != 4)
             return 0;
+#endif
         int end = open("/run/live-done", O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0400);
         if (end < 0)
             return 0;
@@ -108,6 +125,7 @@ static int live_poll(void) {
         seq, type, size, first, checked, live_us(), tag);
     seq = type ? seq+1 : 10;
     pos = 0;
+    checked = 0;
     need = LIVE_HEADER;
     return 1;
 }

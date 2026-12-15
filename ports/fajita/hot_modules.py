@@ -95,8 +95,9 @@ def stage(tree, lock, kind, paths):
 def verify(tree, meta, lock):
     init = tree.resolve('init')
     enabled = 'module_trials' in meta
-    require((b'KMOD plan=' in init) == (b'/sys/module/fajita_trial/' in init) ==
-            (b'/trial-1.ko' in init) == (b'/trial-2.ko' in init) == enabled,
+    online = meta.get('live_session', {}).get('mode') in ('kernel', 'display')
+    require((b'/sys/module/fajita_trial/' in init) == (enabled or online) and
+            (b'KMOD plan=' in init) == (b'/trial-1.ko' in init) == (b'/trial-2.ko' in init) == enabled,
             'unexpected RAM module loader')
     if not enabled:
         return

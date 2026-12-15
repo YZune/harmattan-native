@@ -270,6 +270,18 @@ python3.12 -B ports/fajita/verify.py "$BUILD" --rootfs "$ROOTFS" --check-shader 
     --capture "$CAPTURE" --require-hardware --probe launch --live-session link
 ```
 
+### Updating a kernel counter during a boot
+
+Use `--probe launch --live-session kernel` with the live procedure above. The receiver keeps the serial port. Wait for `$CAPTURE/window.json` in a second terminal. Work in a private copy of [the counter source](hot-kernel/fajita_trial.c). Edit only the selected implementation. After reviewing each saved revision, run the first command with its SHA-256. Choose `cpu` or `memory`. Wait for the acknowledgement before the next edit. Run the second command once at the end.
+
+```sh
+python3.12 -B ports/fajita/live_update.py "$BUILD" --capture "$CAPTURE" \
+    --kit "$MODULES" --target cpu --source "$EDIT" --sha256 "$REVIEWED_SHA256"
+python3.12 -B ports/fajita/live_update.py "$BUILD" --capture "$CAPTURE" --finish
+```
+
+The paired Mac authorizes kernel code for this boot. Use only trusted, reviewed code. Transfer authentication and interface checks cannot isolate a faulty kernel module. Keep the build tree, key, image and capture under the developer's control. There is no shell or input for a precompiled module. Each of one to eight revisions uses a fresh compilation and a sealed anonymous RAM file. PID 1 checks two samples around a real active page readback, zero references and normal removal. A rejected transfer stops the session. Check the capture as above with `--live-session kernel`. Retain all source snapshots, binaries and receipts privately.
+
 ### Incremental builds
 
 On the paired offline desktop add `--parallel-xz --build-cache "$CACHE"` to the normal build. Choose a separate, user-owned private directory outside Git. Give each build and capture a new output directory. Only use a trusted local cache. It contains compressed private inputs and compiled code. Omit both options for an uncached default build.

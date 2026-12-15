@@ -484,7 +484,11 @@ static int render_frame(const char *refresh, int snapshot) {
 #endif
                 if (!ready)
                     ready = msec();
+#ifdef LIVE_MODULES
+                if (refresh && strcmp(refresh, "live"))
+#else
                 if (refresh)
+#endif
                     printf("REFRESH phase=%s updates=%d content=%d\n", refresh, updates,
                            frame_has_content());
             } else
@@ -725,6 +729,24 @@ int main(int argc, char **argv) {
         }
         if (ready)
             ui_check(now);
+#ifdef LIVE_MODULES
+        if (probe_drain && !unlink("/run/live-refresh")) {
+            int before = updates;
+            if (!present_frame("live") || updates != before+1 || !frame_has_content()) {
+                printf("Frame readback failed\n");
+                status = 6;
+                break;
+            }
+            int fd = open("/run/live-page.tmp", O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, 0600);
+            int ok = fd >= 0 && dprintf(fd, "%d\n", updates) > 0;
+            if (fd >= 0)
+                close(fd);
+            if (!ok || rename("/run/live-page.tmp", "/run/live-page")) {
+                status = 6;
+                break;
+            }
+        }
+#endif
 #ifdef PROBE_NAME
         if (probe_drain && now >= probe_drain
 #ifdef LIVE_SESSION

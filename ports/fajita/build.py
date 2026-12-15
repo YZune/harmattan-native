@@ -284,6 +284,8 @@ def create(args):
         flags.append('-DHOT_TIME=1')
     if live:
         flags.append('-DLIVE_SESSION=1')
+        if live != 'link':
+            flags.append('-DLIVE_MODULES=1')
     if trace:
         flags.append('-DUI_TRACE=1')
     if probe:

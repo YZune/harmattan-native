@@ -10,7 +10,8 @@ import time
 
 from image import require, sha
 
-MODES = ('link',)
+MODES = ('link', 'kernel')
+TYPES = {2: 'cpu', 3: 'memory'}
 HEADER = struct.Struct('<4s16sBBH32s')
 OPEN = re.compile(r'opened=(\w+) nonce=([0-9a-f]{32}) us=(\d+)')
 ACK = re.compile(r'ack=(\d+) type=(\d+) bytes=(\d+) first=(\d+) verified=(\d+) done=(\d+) tag=([0-9a-f]{64})')
@@ -41,6 +42,9 @@ def verify_image(tree, meta, build):
     require((b'LIVE opened=' in init) == (b'/etc/live-auth' in init) ==
             (b'/run/live-done' in bridge) == ('etc/live-auth' in tree.rows) == enabled,
             'unexpected live session')
+    modules = enabled and meta['live_session']['mode'] != 'link'
+    require((b'/run/live-refresh' in bridge) == (b'/run/live-refresh' in init) ==
+            (b'MODULE live=' in init) == modules, 'mixed live module loader')
     if not enabled:
         return
     plan, hw = meta['live_session'], meta.get('hardware') or {}
@@ -69,15 +73,24 @@ def decode(mode, key, nonce, seq, raw):
     require(magic == b'L6T1' and token == nonce and index == seq and 1 <= seq <= 9 and
             len(raw) == HEADER.size+n+32 and hmac.compare_digest(raw[-32:], hmac.digest(key, raw[:-32], 'sha256')),
             'stale or changed live packet')
-    require(mode == 'link' and source == bytes(32) and
-            ((seq <= 3 and kind == 1 and n == 8192) or (seq == 4 and not kind and not n)),
-            'unexpected live packet type')
+    if mode == 'link':
+        require(source == bytes(32) and
+                ((seq <= 3 and kind == 1 and n == 8192) or (seq == 4 and not kind and not n)),
+                'unexpected live packet type')
+    else:
+        require(mode in MODES and
+                ((not kind and not n and seq > 1 and source == bytes(32)) or
+                 (seq <= 8 and kind in TYPES and n >= 1024 and source != bytes(32))),
+                'invalid module type or close')
     return kind, raw[HEADER.size:-32], source
 
 
 def write_json(path, obj):
-    with path.open('x') as stream:
+    tmp = path.with_suffix('.tmp')
+    with tmp.open('x') as stream:
         json.dump(obj, stream, indent=2)
+    os.link(tmp, path)
+    tmp.unlink()
 
 
 def clock():
@@ -119,9 +132,19 @@ class Exchange:
                 return False
             self.seq += 1
         if self.raw is None:
-            data = secrets.token_bytes(8192) if self.seq <= 3 else b''
-            self.raw = encode(self.key, self.nonce, self.seq, int(bool(data)), data)
-            self.kind, _, _ = decode(self.mode, self.key, self.nonce, self.seq, self.raw)
+            if self.mode == 'link':
+                data = secrets.token_bytes(8192) if self.seq <= 3 else b''
+                self.raw = encode(self.key, self.nonce, self.seq, int(bool(data)), data)
+            else:
+                request = self.out/f'update-{self.seq}'/'request.bin'
+                if not request.exists():
+                    return False
+                with request.open('rb') as f:
+                    self.raw = f.read(HEADER.size+32768+33)
+            self.kind, data, source = decode(self.mode, self.key, self.nonce, self.seq, self.raw)
+            if self.kind in TYPES:
+                import live_update
+                live_update.validate(self.out, self.seq, TYPES[self.kind], data, source)
             with (self.out/f'frame-{self.seq}.bin').open('xb') as f:
                 f.write(self.raw)
             self.pos = 0
@@ -162,5 +185,20 @@ def check(plan, key, session, text, events):
         if kind:
             rows.append(dict(seq=i, bytes=len(data), verify_us=verified-first,
                              exchange_us=record['received']-record['start']))
+        if kind in TYPES:
+            import live_update
+            target = TYPES[kind]
+            revision = live_update.validate(session, i, target, data, source)
+            submission = live_update.read(session/f'update-{i}'/'host.json')
+            require(host <= submission['start'] <= submission['queued'] <= record['start'] and
+                    revision['build_us'] <= submission['queued']-submission['start'], 'unmatched live build time')
+            rows[-1].update(target=target, source=source.hex(), module=sha(data),
+                            build_us=revision['build_us'], verified=verified, done=done,
+                            elapsed_us=record['received']-submission['start'])
         last, host = done, record['received']
+    if plan['mode'] != 'link':
+        import live_update
+        live_update.check_modules(session, text, events, rows)
+    else:
+        require(not re.search(r'^MODULE ', text, re.M), 'unexpected module on link check')
     return rows
