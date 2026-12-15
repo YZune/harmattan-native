@@ -328,6 +328,29 @@ static void inspect_keyboard(long elapsed) {
 }
 #endif
 
+#ifdef SETTINGS_CHECK
+/* Applets can run in a second DCP process. Ask init to inspect the exact
+ * window owner while the original applet is on screen. */
+static void inspect_applet(const char *label, const char *path) {
+    Atom key = XInternAtom(d, "_NET_WM_PID", True), type;
+    unsigned char *data = NULL;
+    unsigned long n, rest, pid = 0;
+    int format;
+    if (key && XGetWindowProperty(d, win[front], key, 0, 1, False, XA_CARDINAL,
+                                   &type, &format, &n, &rest, &data) == Success &&
+        type == XA_CARDINAL && format == 32 && n == 1 && !rest)
+        pid = *(unsigned long *)data;
+    if (data)
+        XFree(data);
+    printf("WM applet=%s window=%lx pid=%lu\n", label, win[front], pid);
+    int fd = pid > 1 && pid <= INT_MAX ? open(path, O_WRONLY|O_CREAT|O_EXCL|O_CLOEXEC, 0600) : -1;
+    if (fd < 0 || dprintf(fd, "%lu\n", pid) <= 0)
+        printf("UI_TEST failed=applet-owner\n");
+    if (fd >= 0)
+        close(fd);
+}
+#endif
+
 static void ui_check(long now) {
 #ifdef DESKTOP_CHECK
     inspect_keyboard(now - ready);
@@ -539,6 +562,10 @@ static void ui_check(long now) {
         break;
     }
     case IMAGE:
+#ifdef SETTINGS_CHECK
+        if (!strcmp(op->label, "battery"))
+            inspect_applet(op->label, "/run/ui-battery");
+#endif
 #ifdef WITH_WORKLOAD
         workload_end();
 #endif

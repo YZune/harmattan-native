@@ -60,9 +60,10 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None):
 
     if context_sysroot:
         opts = [x for x in flags if x in ('-DWITH_WIFI=1', '-DWITH_MCOMPOSITOR=1')]
+        power = ['lib/libbmeipc.so.0', 'lib/libqmsystem2.so.1'] if '-DWITH_MCOMPOSITOR=1' in opts else []
         obj = qt_object(context_sysroot, 'power-context', '-fno-pie', '-fno-use-cxa-atexit', *opts)
         compile_one('bin/power-context', *arm32, obj,
-                    *libraries('lib/libcontextprovider.so.0', 'lib/libcontextsubscriber.so.0',
+                    *libraries(*power, 'lib/libcontextprovider.so.0', 'lib/libcontextsubscriber.so.0',
                                'lib/libQtDBus.so.4', 'lib/libQtCore.so.4', 'lib/libstdc++.so.6',
                                'lib/libgcc_s.so.1', 'lib/libc.so.6'))
     if '-DTOUCH_CONTEXT=1' in flags:

@@ -201,13 +201,16 @@ static void process_report(int pid, const char *role, const char *library) {
     say("OWNER %s pid=%d uid=%d gid=%d\n", role, pid, (int)st.st_uid, (int)st.st_gid);
 }
 #if defined(UI_CHECK) && !defined(POWER_CHECK)
+static void boosted_module(int pid, const char *app, const char *role, const char *library) {
+    say("BOOSTED %s %s pid=%d\n", role, app, pid);
+    process_report(pid, role, library);
+}
+
 static int boosted(const char *app, const char *role, const char *library) {
     int pid;
     app_processes("", &app, &pid, 1);
-    if (pid > 1) {
-        say("BOOSTED %s %s pid=%d\n", role, app, pid);
-        process_report(pid, role, library);
-    }
+    if (pid > 1)
+        boosted_module(pid, app, role, library);
     return pid;
 }
 #ifdef DESKTOP_CHECK
@@ -617,6 +620,20 @@ static void check_view(void) {
     if (!original && !access("/run/ui-first-book", F_OK)) {
         original = 1;
         boosted("/usr/bin/contacts", "FirstBook", "libqtcontacts_tracker.so");
+    }
+#endif
+#if !defined(POWER_CHECK) && !defined(MOTION_CHECK) && !defined(DESKTOP_CHECK) && !defined(APPS_CHECK)
+    char applet[32];
+    int owner;
+    const char *dcp = "/usr/bin/duicontrolpanel.launch";
+    if (!get("/run/ui-battery", applet, sizeof applet) && !unlink("/run/ui-battery")) {
+        if (!number(applet, &owner) || owner < 2 || app_role("", owner, &dcp, 1) != 0)
+            say("UI_TEST failed=battery-owner\n");
+        else {
+            boosted_module(owner, dcp, "Battery", "libbatteryapplet.so");
+            boosted_module(owner, dcp, "BatteryAPI", "libqmsystem2.so.1");
+            boosted_module(owner, dcp, "BatteryBackend", "libbmeipc.so.0");
+        }
     }
 #endif
     if (release_at && ms() >= release_at) {

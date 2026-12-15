@@ -18,6 +18,8 @@ MAIN = 'usr/share/applications/duicontrolpanel.desktop'
 EXTENSION = 'usr/share/meegotouch/applicationextensions/sysuid-screenlock.desktop'
 PLUGIN = 'usr/lib/duicontrolpanel/applets/'
 PINS = {
+    'lib/libqmsystem2.so.1': '8eab00e349f35d9d8417ccb773c8d121fbbcf5beda4808607d8dd1f5fd411153',
+    'lib/libbmeipc.so.0': '9d1163139a9f0650b62cf15bf19c578e9c849207cba823f974f36f8a89b43e09',
     **pixels.PINS,
     'usr/share/themes/base/meegotouch/libmeegotouchcore/style/mdialoganimationstyle.css':
         '8e713e93fa99d6717651575c533ec749d7a5268d3c26ffbc1906bf880cc5ea93',
@@ -175,6 +177,16 @@ def verify_home_cache(module):
             'Home image cache must not change the viewport')
 
 
+def verify_battery(power, adapter):
+    require(all(symbol in power for symbol in (
+        b'libbmeipc.so.0', b'libqmsystem2.so.1', b'/tmp/.bmesrv', b'/tmp/.bmeevt',
+        b'bmeipc_getcookie', b'bmeipc_recv', b'bmeipc_reply', b'capacity_level',
+        b'BME verified capacity=', b'getRemainingCapacityPct', b'getBatteryCondition')),
+        'missing BME endpoint or original gauge reader')
+    require(b'QmBattery' not in adapter and b'bq27411' not in adapter,
+            'Settings must use the original QmBattery methods')
+
+
 def verify(tree, meta):
     enabled = mode(meta)
     desktop.verify(tree, meta)
@@ -230,6 +242,7 @@ def verify(tree, meta):
             (b'duicontrolpanel.launch' in bridge) == enabled, 'retail UI client mismatch')
     if not enabled:
         return
+    verify_battery(tree.resolve('bin/power-context'), tree.resolve('usr/lib/libfajita-dcp.so'))
     require(set(PINS) | set(LATE) | {EXTENSION} <= meta['sources'].keys(),
             'missing original Settings or screen lock records')
     for name, digest in PINS.items():
@@ -243,6 +256,8 @@ def verify(tree, meta):
     replay = meta['mode'] == 'ui-check'
     settings_probe = replay and meta['hardware'].get('mcompositor', False) and not any(
         meta.get(mode) for mode in ('power_check', 'motion_check', 'desktop_check', 'apps_check'))
+    require(all((b'/run/ui-battery' in program) == settings_probe for program in (bridge, init)),
+            'wrong battery applet inspection mode')
     require((b'WM sound_slider=' in bridge) == (b'WM idle_ms=' in bridge) == settings_probe,
             'unexpected Settings replay timing')
     require((b'UI_CHECK isolated=1' in init) == replay and
@@ -340,6 +355,8 @@ def check_locks(text):
 
 
 SYSTEM_CLIENTS = {
+    'BatteryPlugin': ('usr/bin/sysuid', 'battery-1.so'),
+    'BatteryIPC': ('usr/bin/sysuid', 'libbmeipc.so.0'),
     'ScreenLock': ('usr/bin/sysuid', 'libsysuid-screenlock-nokia.so'),
     **sysuid.CLIENTS,
     'ScreenService': ('bin/screen-service', 'libgconf-2.so'),
@@ -435,11 +452,47 @@ def require_graphics(meta, result):
             require(cards.get('gpu'), 'missing GPU card rendering')
 
 
+def check_battery(text):
+    matches = re.findall(r'^BME (.*)$', text, re.M)
+    row = len(matches) == 1 and re.fullmatch(
+        r'verified capacity=(0|[1-9]\d?|100) charging=([01]) state=([0-3]) wear=unknown estimates=unknown',
+        matches[0])
+    require(row and '[OK] ContextKit directory rc=0' in text and
+            '[OK] ContextKit subscriber rc=0' in text and 'EXIT Power context=' not in text,
+            'missing original battery readers')
+    level, charging, state = map(int, row.groups())
+    # The original subscriber suppresses the charging indicator at full.
+    indicator = charging if state != 3 else 0
+    require((level == 0) == (state == 0) and re.findall(r'^CONTEXT (.*)$', text, re.M) ==
+            [f'verified capacity={level} charging={indicator}'], 'inconsistent battery readings')
+    return dict(capacity=level, charging=charging, state=state)
+
+
+def check_applet(text, label, roles):
+    # One DCP launch can open another. Bind the modules to the window
+    # captured on this page, independently of the Settings home process.
+    client_owners(text, SYSTEM_CLIENTS | roles)
+    pid = re.search(rf'^OWNER {next(iter(roles))} pid=(\d+) ', text, re.M)[1]
+    owners = list(re.finditer(rf'^WM applet={label} (.*)$', text, re.M))
+    windows = list(re.finditer(rf'^UI_TEST image=\d+ label={label} front=duicontrolpanel\.launch '
+                               r'window=([1-9a-f][0-9a-f]*) lock=0 phase=0 ', text, re.M))
+    require(len(owners) == len(windows) == 1 and
+            owners[0][1] == f'window={windows[0][1]} pid={pid}' and
+            text.find('\nUI_TEST image=', owners[0].end()) == windows[0].start()-1,
+            'unverified Settings applet '+label)
+    return list(roles)
+
+
 def check_clients(text):
-    return client_owners(text, SYSTEM_CLIENTS | {
+    clients = client_owners(text, SYSTEM_CLIENTS | {
         'DCP': (DCP, 'libduicontrolpanel.so'),
         'Brightness': (DCP, 'libdisplayapplet.so'),
         'ControlPanelAdapter': (DCP, 'libfajita-dcp.so'),
+    })
+    return clients + check_applet(text, 'battery', {
+        'Battery': (DCP, 'libbatteryapplet.so'),
+        'BatteryAPI': (DCP, 'libqmsystem2.so.1'),
+        'BatteryBackend': (DCP, 'libbmeipc.so.0'),
     })
 
 

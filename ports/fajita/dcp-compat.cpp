@@ -1,12 +1,10 @@
-/* The PR1.3 QmBattery backend requires Nokia's battery management daemon.
- * Supply just the read methods used by the original battery applet in DCP.
- * Do not infer battery health, charger current or duration from percentage. */
+/* Keep Settings on the PR1.3 battery API and applet. */
 #include <QtSystemInfo/qsystemdeviceinfo.h>
 #include <unistd.h>
 #include <dlfcn.h>
 #include <stdlib.h>
 #include <string.h>
-#include "qm-gauge.h"
+#include <QFile>
 
 __attribute__((constructor)) static void local_only() { unsetenv("LD_PRELOAD"); }
 
@@ -38,8 +36,3 @@ QString qtTrId(const char *id, int n) {
     }
     return translate(id, n);
 }
-
-QmBattery::BatteryCondition QmBattery::getBatteryCondition() const { return ConditionUnknown; }
-int QmBattery::getRemainingChargingTime() const { return -1; }
-int QmBattery::getRemainingIdleTime(RemainingTimeMode) const { return -1; }
-int QmBattery::getRemainingTalkTime(RemainingTimeMode) const { return -1; }

@@ -11,6 +11,7 @@ SHUTDOWN_STYLE = 'usr/share/themes/base/meegotouch/sysuid/style/shutdownscreen.c
 SHUTDOWN_LOGO = 'usr/share/themes/blanco/meegotouch/icons/icon-l-startup-nokia-logo-portrait.png'
 SHUTDOWN_FRAME = '1ea1ecdf3d2e1bbe736e98a5314fe8a1f30ee3c9936ac58eb46d558b5ecf4c8f'
 PIN = json.loads(Path(__file__).with_name('inputs.json').read_bytes())['sysuid']
+BATTERY = 'usr/share/contextkit/providers/battery.context'
 LATE = {p: lock for p, lock in PIN.items() if p.startswith('lib/')}
 SERVICES = ('org.freedesktop.ohm', 'com.nokia.policy', 'org.maemo.resource.manager', 'com.nokia.policy.pcfd')
 PLUGINS = 'usr/lib/meegotouch/applicationextensions/'
@@ -42,9 +43,10 @@ MENU_CLIENTS = {'Menu'+k: ('usr/bin/sysuid', v) for k, v in MENU.items()}
 
 def select(retail, chinese):
     for path in PIN:
-        if path in LATE or path == DRES:
+        if path in LATE or path in (DRES, BATTERY):
             continue
         retail.include('/'+path, executable=path.startswith(('usr/sbin/', 'usr/lib/')))
+    retail.include('/'+BATTERY, 'etc/battery.original')
     retail.subtree('/usr/lib/swipl-5.6.50/library')
     # Load the original rules without the optional TCP debug port.
     retail.include('/'+DRES, 'etc/ohm/dres.original')
@@ -65,7 +67,16 @@ def rules(data):
     return b''.join(line for line in data.splitlines(True) if not line.startswith(b'console = '))
 
 
+def battery_keys(data):
+    # A negative charger status means "on battery" to battery-1. Do not
+    # advertise that key or time estimates the fuel gauge cannot supply.
+    require(sha(data) == PIN[BATTERY]['sha256'], 'unexpected battery descriptor')
+    return b''.join(line for line in data.splitlines(True) if not any(
+        b'name="Battery.'+name+b'"' in line for name in (b'OnBattery', b'TimeUntilLow', b'TimeUntilFull')))
+
+
 def install(tree):
+    tree.file(BATTERY, battery_keys(tree.resolve('etc/battery.original')))
     tree.file(DRES, rules(tree.resolve('etc/ohm/dres.original')))
     tree.link('etc/pcfd.conf', '/'+CONFIG)
     tree.link('usr/share/policy/rules/current', '/'+POLICY[:-1])
@@ -82,12 +93,15 @@ def verify(tree, meta):
         offset = (480*(414+y)+163)*3
         frame[offset:offset+154*3] = logo[y*154*3:(y+1)*154*3]
     require(sha(frame) == SHUTDOWN_FRAME, 'wrong shutdown reference')
+    references = {DRES: 'etc/ohm/dres.original', BATTERY: 'etc/battery.original'}
     for path, record in PIN.items():
-        key = 'etc/ohm/dres.original' if path == DRES else path
+        key = references.get(path, path)
         src = meta['sources'].get(key, {})
         require(src.get('sha256') == record['sha256'] and (path in LATE or
                 (src.get('source') == '/'+path and sha(tree.resolve(key)) == record['sha256'])),
                 'missing or changed system UI input '+path)
+    require(tree.resolve(BATTERY) == battery_keys(tree.resolve(references[BATTERY])),
+            'unexpected battery provider keys')
     configs = {p for p in PIN if p.startswith('etc/ohm/')} | {'etc/ohm/dres.original'}
     require({p for p in tree.rows if p.startswith('etc/ohm/') and not stat.S_ISDIR(tree.rows[p].mode)}
             == configs, 'unexpected OHM configuration')

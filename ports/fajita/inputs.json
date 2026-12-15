@@ -510,6 +510,10 @@
       "sha256": "e333847783280f3662773c7a266972e9095c86b016f787e2510d8c08e0292723",
       "size": 141544
     },
+    "usr/lib/contextkit/subscriber-plugins/battery-1.so": {
+      "sha256": "0c9dfc55d5c732dc9098eb092cc4d5ec6429bd792b1f400d6a9631cbc182a216",
+      "size": 62348
+    },
     "usr/lib/meegotouch/applicationextensions/libstatusindicatormenu-alarms.so": {
       "sha256": "dec1b642bd9f170f301a6961985f47313e2b427d4af43df0a6674fee98d6b51d",
       "size": 119256
@@ -593,6 +597,10 @@
     "usr/sbin/qmkeyd2": {
       "sha256": "7d086101329ef7ceb51fff94618850b83cdba3b5cb640649da316b40662b024c",
       "size": 45924
+    },
+    "usr/share/contextkit/providers/battery.context": {
+      "sha256": "7cd3c1c7943954425c52964a3ccccb09f1ac2b00546c4ac917cd98ae2c17eab8",
+      "size": 435
     },
     "usr/share/contextkit/providers/com.nokia.policy.pcfd.context": {
       "sha256": "bb350099daca0fa71b461b3070c0f687714fefbc10ad6d98d5cd27c9e3a4259e",

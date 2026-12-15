@@ -1,7 +1,43 @@
 #include <assert.h>
 #include <stdio.h>
 #include "../battery.h"
+#include "../bme-status.h"
+
+static void test_bme(void) {
+    struct bme_status a, b;
+    struct bme_events events = {0};
+    assert(sizeof a == 128 && sizeof events == 16);
+    assert(!bme_status_read(&a, 101, 0, 1, "Full"));
+    assert(!bme_status_read(&a, -1, 1, 0, "Critical"));
+    assert(!bme_status_read(&a, 50, -1, 0, "Normal"));
+    assert(!bme_status_read(&a, 50, 1, 2, "Normal"));
+    assert(!bme_status_read(&a, 50, 1, 1, "Unknown"));
+    assert(!bme_status_read(&a, 50, 1, 1, ""));
+    for (int i = 0; i <= 100; ++i) {
+        assert(bme_status_read(&a, i, 0, -1, "Normal"));
+        assert(a.value[1] == -1 && a.value[3] == 0 && a.value[6] == (i ? 2 : 0));
+        assert(a.value[8] == 100 && a.value[9] == i && a.value[16] == i);
+        for (int j = 0; j < 32; ++j)
+            if (j != 3 && j != 6 && j != 8 && j != 9 && j != 16)
+                assert(a.value[j] == -1);
+    }
+    assert(bme_status_read(&a, 16, 0, -1, "Normal"));
+    assert(!bme_changed(&events, &a, &a));
+    assert(bme_status_read(&b, 16, 0, -1, "Low") && b.value[6] == 1);
+    assert(bme_changed(&events, &a, &b) && events.battery == 1);
+    assert(bme_status_read(&a, 15, 0, -1, "Critical") && a.value[6] == 1);
+    assert(bme_changed(&events, &b, &a) && events.battery == 2);
+    assert(!events.charger && !events.charging);
+    assert(bme_status_read(&b, 15, 1, 1, "Low"));
+    assert(bme_changed(&events, &a, &b) && events.battery == 2);
+    assert(events.charger == 1 && events.charging == 1 && !events.reserved);
+    assert(bme_status_read(&a, 99, 1, 1, "High") && a.value[6] == 2);
+    assert(bme_status_read(&a, 100, 0, 1, "Full") && a.value[6] == 3);
+    assert(bme_status_read(&a, 0, 0, 0, "Critical") && a.value[6] == 0);
+}
+
 int main(void) {
+    test_bme();
     struct reading b = {6, 3702000, 15000, 277, 1};
     assert(input_ok(&b));
     b.current_ua = 1800001;

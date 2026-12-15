@@ -1,5 +1,6 @@
 /* ARM32 Qt 4 client and provider on the isolated RAM session bus.
- * Supply live gauge values and optionally the Wi-Fi link state for sysuid.
+ * PR1.3 reads the desktop gauge via BME. Driver probes without the
+ * desktop still expose the direct ContextKit properties.
  * On the fixed portrait X server, report the logical top edge to Swipe.
  * Do not extrapolate time, signal strength or other unavailable properties. */
 #include <QCoreApplication>
@@ -11,6 +12,10 @@
 #include <contextsubscriber/contextproperty.h>
 #include <stdio.h>
 #include <unistd.h>
+#ifdef WITH_MCOMPOSITOR
+#include <qmsystem2/qmbattery.h>
+#include "bme-socket.h"
+#endif
 
 static const char *const percentage = "Battery.ChargePercentage";
 static const char *const bars = "Battery.ChargeBars";
@@ -27,9 +32,14 @@ static const char *const wlan = "System.WlanEnabled";
 
 class Power : public QObject {
     ContextProvider::Service service;
-    ContextProvider::Property percent, pair, plugged;
 #ifdef WITH_MCOMPOSITOR
     ContextProvider::Property orientation;
+    bme_events events;
+    bme_status previous;
+#else
+    ContextProvider::Property percent, pair, plugged;
+    int previous;
+    bool last_state;
 #endif
 #ifdef WITH_WIFI
     ContextProvider::Property link, transport, adhoc, enabled;
@@ -53,10 +63,17 @@ class Power : public QObject {
         link.setValue(QString::fromLatin1(on ? value.constData() : "disconnected"));
     }
 #endif
-    int previous;
-    bool last_state;
-
     bool read_gauge() {
+#ifdef WITH_MCOMPOSITOR
+        bme_status current;
+        if (!battery_stat(current))
+            return false;
+        if (bme_changed(&events, &previous, &current)) {
+            if (!report_battery(events, false))
+                return false;
+            previous = current;
+        }
+#else
 #ifdef WITH_WIFI
         update_link();
 #endif
@@ -79,6 +96,7 @@ class Power : public QObject {
             printf("PROVIDER capacity=%d charging=%d\n", level, state ? 1 : 0);
             fflush(stdout);
         }
+#endif
         return true;
     }
     void timerEvent(QTimerEvent *) {
@@ -89,30 +107,60 @@ class Power : public QObject {
   public:
     Power()
         : service(QDBusConnection::SessionBus, "org.harmattan.Fajita.Power", false),
-          percent(service, percentage), pair(service, bars), plugged(service, charging),
 #ifdef WITH_MCOMPOSITOR
-          orientation(service, top),
-#endif
+          orientation(service, top), events(), previous() {}
+#else
+          percent(service, percentage), pair(service, bars), plugged(service, charging),
 #ifdef WITH_WIFI
           link(service, network_state), transport(service, network_type),
           adhoc(service, "Internet.NetworkWlanAdhoc"), enabled(service, wlan),
 #endif
           previous(-1), last_state(false) {}
+#endif
     bool begin() {
-        if (!service.start() || !read_gauge())
+        if (!service.start())
             return false;
 #ifdef WITH_MCOMPOSITOR
+        if (!battery_stat(previous) || !report_battery(events, true))
+            return false;
         orientation.setValue(QString::fromLatin1("left"));
+#else
+        if (!read_gauge())
+            return false;
 #endif
         return startTimer(1500) > 0;
     }
 };
+
+#ifdef WITH_MCOMPOSITOR
+/* Verify the stock Settings API separately from the ContextKit plugin.
+ * A successful return requires the live gauge and both PR1.3 readers. */
+static bool check_battery(const bme_status &raw) {
+    using MeeGo::QmBattery;
+    QmBattery battery;
+    int level = battery.getRemainingCapacityPct();
+    int state = battery.getBatteryState();
+    int charging = battery.getChargingState();
+    if (level != raw.value[BME_PERCENT] || state != raw.value[BME_STATE] ||
+        charging != raw.value[BME_CHARGING] || battery.getChargerType() != QmBattery::Unknown ||
+        battery.getBatteryCondition() != QmBattery::ConditionUnknown ||
+        battery.getRemainingChargingTime() >= 0 ||
+        battery.getRemainingIdleTime(QmBattery::NormalMode) >= 0 ||
+        battery.getRemainingTalkTime(QmBattery::NormalMode) >= 0)
+        return false;
+    printf("BME verified capacity=%d charging=%d state=%d wear=unknown estimates=unknown\n",
+           level, charging, state);
+    return true;
+}
+#endif
 
 /* A separate process must recover the actual gauge values through the
  * unmodified subscriber library, without direct access to the provider. */
 static int check() {
     ContextProperty percent(percentage), pair(bars), plugged(charging);
 #ifdef WITH_MCOMPOSITOR
+    ContextProperty low("Battery.LowBattery");
+    low.subscribe();
     ContextProperty orientation(top);
     orientation.subscribe();
 #endif
@@ -126,22 +174,41 @@ static int check() {
     plugged.subscribe();
     for (int i = 0; i < 65; ++i) {
         QCoreApplication::processEvents();
+        const QVariantList charge = pair.value().toList();
         int level;
         bool state;
-        const QVariantList charge = pair.value().toList();
+#ifdef WITH_MCOMPOSITOR
+        bme_status raw;
+        if (!battery_stat(raw))
+            return 4;
+        level = raw.value[BME_PERCENT];
+        state = raw.value[BME_CHARGING];
+        // battery-1 suppresses the charging animation at full capacity.
+        bool indicator = state && raw.value[BME_STATE] != BME_FULL;
+#else
+        if (!gauge(level, state)) {
+            usleep(50000);
+            continue;
+        }
+        bool indicator = state;
+#endif
         if (
 #ifdef WITH_WIFI
             radio.value().isValid() && !radio.value().toBool() &&
             link.value().toString() == "disconnected" &&
 #endif
 #ifdef WITH_MCOMPOSITOR
-            orientation.value().toString() == "left" &&
+            orientation.value().toString() == "left" && low.value().isValid() &&
+            low.value().toBool() == (raw.value[BME_STATE] == BME_LOW) &&
 #endif
             percent.value().isValid() && charge.size() == 2 && plugged.value().isValid() &&
-            gauge(level, state) && percent.value().toInt() == level &&
-            charge.at(0).toInt() == level && charge.at(1).toInt() == 100 &&
-            plugged.value().toBool() == state) {
-            printf("CONTEXT verified capacity=%d charging=%d\n", level, state ? 1 : 0);
+            percent.value().toInt() == level && charge.at(0).toInt() == level &&
+            charge.at(1).toInt() == 100 && plugged.value().toBool() == indicator) {
+#ifdef WITH_MCOMPOSITOR
+            if (!check_battery(raw))
+                return 5;
+#endif
+            printf("CONTEXT verified capacity=%d charging=%d\n", level, indicator ? 1 : 0);
             return 0;
         }
         usleep(50000);
@@ -156,6 +223,13 @@ int main(int argc, char **argv) {
         return check();
     if (app.arguments().size() != 1)
         return 1;
+#ifdef WITH_MCOMPOSITOR
+    signal(SIGPIPE, SIG_IGN);
+    int endpoint = BatterySocket::listen_local();
+    if (endpoint < 0)
+        return 8;
+    BatterySocket battery(endpoint);
+#endif
     Power power;
     return power.begin() ? app.exec() : 2;
 }

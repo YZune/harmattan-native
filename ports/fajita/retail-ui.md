@@ -34,6 +34,14 @@ One input difference remains. PR1.3 MCE expects a double-tap event from the touc
 
 Home reads the unmodified PR1.3 Settings entry, including its D-Bus service. Both desktop and service activation use the [original invoker and M booster](desktop.md#applauncherd). Settings keeps its shipped `-outprocess` argument. The original window manager owns focus and the transition. The original applet launcher can open a separate window. Tapping Settings again requests the root page. To return to the wallpaper editor, restore its task card.
 
+### Battery and charge indication
+
+The RX-71 battery daemon drives Nokia's gauge and charger, including GPIO writes. The 6T has different chips. A [read-only BME endpoint](bme-socket.h) reads the bq27411 gauge and the charger online flag when available. It uses PR1.3 `libbmeipc` for the status request and updates the original event counters on change. The low and full flags come from the gauge. This path never programs charging.
+
+Sysuid uses the original `battery-1.so` ContextKit subscriber. It handles the charge percentage, bars, low battery and charging indication, including suppression of the indicator at full. The [provider descriptor](sysuid.py) leaves out `OnBattery` because the original plugin interprets an unknown charger connection as unplugged. It also omits both unsupported time estimates. The port lacks a calibrated 6T model for the Nokia `usetime` service. Driver diagnostics without the desktop still use the direct ContextKit provider.
+
+Settings uses the original battery applet and `QmBattery`. The applet displays “good” even when the API reports unknown wear. One [Settings-only translation fallback](dcp-compat.cpp) selects PR1.3's “unknown” string in its place. No wear or time estimate is supplied. The replay checks the applet, API and IPC library in the process that owns the captured X window. Settings can open that window in another process.
+
 ## Building and checking
 
 Follow the [base build](README.md) and [hardware steps](hardware.md) with Python 3.12 or later. Reuse SDK headers that pass the current input checks. If needed, extract them into a new directory with [sdk_headers.py](sdk_headers.py). Use the hardware guide's `fajita_hardware_build` function and new private output directories.
@@ -95,6 +103,10 @@ In a separate eight-opening check, all eight samples at 800 or 810 ms passed the
 GStreamer writes its registry into a private RAM cache. It scans the pinned plugins in process with `GST_REGISTRY_FORK=no`. This avoids repeatedly launching the external scanner when the M booster opens the sound applet.
 
 ## On-device results
+
+On 15 December 2026, two battery trials were excluded. Requiring a charger node absent on a normal RAM boot stopped the first provider. The second exposed a spurious “on battery” value and checked the Settings home process for an applet opened elsewhere. In an isolated test the original subscriber requested the same full gauge reading twice, once on subscription and again after a BME event file notification. The second request arrived before Settings opened.
+
+The corrected Settings replay on the paired 6T returned 40 images and 1,857 flips. Sysuid loaded the original battery plugin. The battery window belonged to a different Settings process from the home page. Both readers reported 100%, full and no charging indication. All pixels below the status area on Battery and About matched the preceding port with the same reading. Also verified were 44 motion images, 40 multi-app images, 40 desktop images with thread sampling and a resident RAM rehearsal. Its hardware package, ROM and 7,738 shared entries matched the offline resident candidate. These tests did not cycle the battery, test unplugging or confirm the physical panel.
 
 The Settings replay measures idle time from the last release after selecting 15 seconds. That setting controls dimming. The standby clock can appear later. The replay must observe the lock indication and the same sysuid window before tapping the clock, then the full lock before swiping. A missed transition stops the replay so a test gesture cannot dismiss Settings.
 

@@ -68,6 +68,8 @@ static void start_policy(void) {
 }
 
 static void sysuid_check(void) {
+    process_report(system_ui, "BatteryPlugin", "battery-1.so");
+    process_report(system_ui, "BatteryIPC", "libbmeipc.so.0");
     process_report(system_ui, "ScreenLock", "libsysuid-screenlock-nokia.so");
     process_report(system_ui, "VolumeBar", "libsysuid-volume-nokia.so");
     process_report(key_pid, "KeyService", "libQtNetwork.so.4");

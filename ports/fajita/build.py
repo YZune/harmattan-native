@@ -45,7 +45,8 @@ def session_bus(sound, retail=False, *, extended=False):
 def context_provider(wifi, compositor=False):
     data = (SRC/'power.context').read_bytes()
     if compositor:
-        data = data.replace(b'</provider>', b'  <key name="Screen.TopEdge"/>\n</provider>')
+        # PR1.3 battery.context owns the battery keys on the desktop.
+        data = data[:data.index(b'  <key ')] + b'  <key name="Screen.TopEdge"/>\n</provider>\n'
     if wifi:
         extra = (b'  <key name="Internet.NetworkType"/>\n'
                  b'  <key name="Internet.NetworkState"/>\n'

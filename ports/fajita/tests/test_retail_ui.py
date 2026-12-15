@@ -364,6 +364,38 @@ class RetailUI(unittest.TestCase):
             with self.assertRaises(ValueError):
                 ui.check_idle(bad)
 
+    def test_original_battery_endpoint_and_properties(self):
+        desktop = build.context_provider(False, True)
+        self.assertNotIn(b'Battery.', desktop)
+        self.assertIn(b'Screen.TopEdge', desktop)
+        self.assertIn(b'Battery.ChargePercentage', build.context_provider(False))
+        self.assertRaises(ValueError, ui.sysuid.battery_keys, b'<provider/>')
+        power = (b'libbmeipc.so.0 libqmsystem2.so.1 /tmp/.bmesrv /tmp/.bmeevt bmeipc_getcookie '
+                 b'bmeipc_recv bmeipc_reply capacity_level BME verified capacity= '
+                 b'getRemainingCapacityPct getBatteryCondition')
+        ui.verify_battery(power, b'')
+        for bad in (b'libbmeipc.so.0', b'.bmeevt', b'bmeipc_recv', b'getBatteryCondition'):
+            self.assertRaises(ValueError, ui.verify_battery, power.replace(bad, b''), b'')
+        for bad in (b'bq27411', b'_ZNK5MeeGo9QmBattery16getChargingStateEv'):
+            self.assertRaises(ValueError, ui.verify_battery, power, bad)
+
+    def test_battery_readers_agree_and_leave_unmeasured_values_unknown(self):
+        def sample(level, charging, state, indicator):
+            return ('[OK] ContextKit directory rc=0\n[OK] ContextKit subscriber rc=0\n'
+                    f'BME verified capacity={level} charging={charging} state={state} '
+                    'wear=unknown estimates=unknown\n'
+                    f'CONTEXT verified capacity={level} charging={indicator}\n')
+
+        full = sample(100, 1, 3, 0)
+        self.assertEqual(ui.check_battery(full), dict(capacity=100, charging=1, state=3))
+        for good in (sample(0, 0, 0, 0), sample(16, 0, 1, 0), sample(15, 1, 2, 1)):
+            ui.check_battery(good)
+        for bad in ('', full + full, full + 'EXIT Power context=2\n', full.replace('wear=unknown', 'wear=good'),
+                    full.replace('estimates=unknown', 'estimates=0'), full.replace('capacity=100', 'capacity=99', 1),
+                    sample(101, 1, 3, 0), sample(45, 1, 2, 0), sample(0, 0, 1, 0), sample(35, 1, 0, 1),
+                    sample(100, 1, 3, 1), full.replace('[OK]', '[FAIL]')):
+            self.assertRaises(ValueError, ui.check_battery, bad)
+
     def test_match_clients_to_their_unprivileged_processes(self):
         def client(role, pid, exe, library):
             owner = ''
@@ -374,6 +406,13 @@ class RetailUI(unittest.TestCase):
             return (owner + f'PROCESS {role} /{exe} pid={pid} QtGui={gui} '
                     f'{library}=1 emulation=0\nOWNER {role} pid={pid} uid=1000 gid=1000\n')
         lock = client('ScreenLock', 21, 'usr/bin/sysuid', 'libsysuid-screenlock-nokia.so')
+        battery = (client('BatteryPlugin', 21, 'usr/bin/sysuid', 'battery-1.so') +
+                   client('BatteryIPC', 21, 'usr/bin/sysuid', 'libbmeipc.so.0') +
+                   client('Battery', 28, ui.DCP, 'libbatteryapplet.so') +
+                   client('BatteryAPI', 28, ui.DCP, 'libqmsystem2.so.1') +
+                   client('BatteryBackend', 28, ui.DCP, 'libbmeipc.so.0'))
+        page = ('WM applet=battery window=abc pid=28\n'
+                'UI_TEST image=13 label=battery front=duicontrolpanel.launch window=abc lock=0 phase=0 hash=f\n')
         volume = client('VolumeBar', 21, 'usr/bin/sysuid', 'libsysuid-volume-nokia.so')
         policy = (client('KeyService', 31, 'usr/sbin/qmkeyd2', 'libQtNetwork.so.4') +
                   client('Policy', 32, 'usr/sbin/ohmd', 'libohm_resource.so') +
@@ -382,9 +421,21 @@ class RetailUI(unittest.TestCase):
         control = client('DCP', 27, ui.DCP, 'libduicontrolpanel.so')
         light = client('Brightness', 27, ui.DCP, 'libdisplayapplet.so')
         adapter = client('ControlPanelAdapter', 27, ui.DCP, 'libfajita-dcp.so')
-        report = lock + volume + policy + peer + control + light + adapter
-        self.assertEqual(len(ui.check_clients(report)), 9)
+        report = lock + volume + policy + peer + control + light + adapter + battery + page
+        self.assertEqual(len(ui.check_clients(report)), 14)
         for bad in (report + light, report.replace('uid=1000', 'uid=0', 1), report.replace(peer, ''),
+                    report.replace('libbatteryapplet.so=1', 'libbatteryapplet.so=0'),
+                    report.replace('libqmsystem2.so.1=1', 'libqmsystem2.so.1=0'),
+                    report.replace('libbmeipc.so.0=1', 'libbmeipc.so.0=0', 1),
+                    report.replace('battery-1.so=1', 'battery-1.so=0'),
+                    report.replace(battery, battery.replace('pid=28', 'pid=31')),
+                    report.replace('window=abc pid=28', 'window=abc pid=27'),
+                    report.replace('window=abc lock', 'window=def lock'), report + page,
+                    report.replace(page, page.split('\n', 1)[1] + page.split('\n', 1)[0]),
+                    report.replace('UI_TEST image=13', 'UI_TEST image=12 label=woken\nUI_TEST image=13'),
+                    report.replace('UI_TEST image=13', 'WM applet=battery window=abc pid=28\nUI_TEST image=13'),
+                    report.replace('lock=0 phase=0', 'lock=3 phase=2'),
+                    report.replace(page, ''),
                     report.replace('emulation=0', 'emulation=1', 1),
                     report.replace(volume, volume.replace('pid=21', 'pid=27')), report.replace(policy, ''),
                     report.replace(adapter, adapter.replace('pid=27', 'pid=28')),
