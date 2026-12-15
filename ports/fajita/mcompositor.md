@@ -93,9 +93,25 @@ These checks cover synthetic input, composition, active framebuffer contents and
 
 The paired and resident desktops still use Xvfb. A separate OnePlus 6T RAM trial ran PR1.3 Xorg 1.9.5 with Nokia’s `mtev.so`, a software framebuffer driver and the original compositor and Swipe extension. A virtual touchscreen translated one scripted contact into type A events. Repeating the last point before a separate `BTN_TOUCH=0` report allowed sysuid to unlock. With axis maxima of 853 and 479, Xorg mapped (480, 291) to (481, 292). With 854 and 480 it reported the requested point exactly.
 
-In the standard replay, Calculator completed all three edge gestures. Clock then stayed in front after a left-edge swipe. In a diagnostic run with the launches reversed, Clock returned to Home over 41 page flips and Calculator stayed in front. Both applications had focus when tested. The failure followed the launch order in this comparison. Its cause remains open.
+Before the display driver fix, the second cold launch lost its edge gestures. Reversing Calculator and Clock moved the failure with it. The dummy driver deferred RandR 1.0 setup until the first client query. By then `mcompositor` was watching the root window. RandR sent a `ConfigureNotify` for the root itself and `MRestacker` included it among its children. The trace showed repeated `BadMatch` errors when restacking the root relative to the first minimized app. After the next splash closed, the failed restack left Nokia Swipe without a current application.
 
-Check [crossfades and edge gestures](motion_replay.py) separately. In one Clock fade the compositor hid its overlay and switched to direct display after swap 504. The darker grid from swap 505 matched none of the recorded scanout pages. Another run ended the fade at the expected brightness and still failed to leave Clock. These trials used scripted input. Physical touch, multitouch and panel visibility remain unverified on this path.
+The [driver callback](dummy_randr.h) runs `RRGetInfo(screen, TRUE)` once on the first pass through the Xorg event loop. The root exists at this point and the compositor has yet to subscribe. Calling it while creating the root was too early and aborted Xorg. The fix leaves the original compositor, Swipe, mtev and applications unchanged.
+
+| Paired RAM replay | Images | Edge gestures | Active pages during drags | Checked samples |
+|---|---:|---:|---:|---:|
+| Calculator first, standard replay | 40 | 6 | 235 | 56 |
+| Clock first, diagnostic order | 40 | 6 | 236 | 56 |
+
+Both orders completed five exits and one top-edge drag that retracted into Calculator. Each returned with unchanged A/B state. The standard trial passed the experimental image's full [motion checks](motion_replay.py) with 44 readbacks, 1,064 flips, no GLES errors and no CPU fallback. Calculator and Clock had 15 and 16 verified intermediate fade frames over 248 and 261 ms respectively. Clock and Contacts each matched 19 entrance swaps to active pages. The lock and Home drags had P95 frame intervals of 20 and 21 ms.
+
+The Clock-first control recorded 1,060 updates. The standard verifier expects Calculator first. A separate review in the recorded order confirmed both fades and all six edge gestures. After accounting for the swapped card positions, 648 pixels on rows 774–776 of the lower Clock card still missed the edit-mode dimming check. This control does not establish a full replay pass. Both runs used scripted input. Physical touch, multitouch and panel visibility remain unverified.
+
+To reproduce only the tested module, place `xorg-server-1.9.5.tar.bz2`, `xf86-video-dummy-0.3.4.tar.bz2`, `pciaccess.h` and the Pixman 0.46.4 headers `pixman.h` and `pixman-version.h` in `DUMMY_INPUTS`. Use the [prepared packages and SDK headers](README.md) and Clang 15 with LLD. The [offline builder](build_dummy.py) checks the inputs and the final module against the paired binary's SHA-256. It writes to a new directory and does not change the desktop.
+
+```sh
+HARMATTAN_ARMEL_CLANG="$LLVM/bin/clang" python3.12 -B "$P/build_dummy.py" \
+    --inputs "$DUMMY_INPUTS" --packages "$D/packages" --headers "$D/headers" --out "$D/dummy"
+```
 
 ### Home and Quick Launch
 
