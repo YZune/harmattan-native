@@ -26,3 +26,15 @@ class PanelDriver(unittest.TestCase):
         for bad in (BASE+',0', BASE[2:], BASE+'x', BASE+';'):
             with self.assertRaises(ValueError):
                 panel.history(bad)
+
+    def test_six_driver_operations(self):
+        row = '0,10,0,10,50,2,2,1,1,2,6,5,0,384'
+        text = ('DCS phase=online seq=1\nPANEL_CYCLE elapsed=780 prepared=2 enabled=2\n'
+                'DCS phase=warm seq=2\nDEVICES_SAMPLED\nPANEL_EPOCHS '+row+'\n')
+        self.assertEqual(panel.check(text, True)[0]['disable'], 1)
+        with self.assertRaises(ValueError):
+            panel.check(text)
+        for a, b in [('780', '340'), ('prepared=2', 'prepared=1'), ('warm', 'cold'), (row, BASE),
+                     (',1,1,2,', ',1,0,2,'), ('PANEL_CYCLE', 'NO_CYCLE')]:
+            with self.assertRaises(ValueError):
+                panel.check(text.replace(a, b), True)

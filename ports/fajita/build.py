@@ -183,7 +183,9 @@ def create(args):
     if modules is not None:
         require(probe == 'launch' and args.panel_usb and not trials,
                 'use trial modules only with the isolated launch probe')
-    panel_driver = getattr(args, 'panel_driver', False)
+    panel_driver = 'split' if getattr(args, 'panel_driver', False) else False
+    cycle = getattr(args, 'panel_cycle', False)
+    require(not cycle or panel_driver and probe == 'launch', 'panel cycle requires the development launch replay')
     if panel_driver:
         require(args.panel_usb and (motion_check or probe == 'launch') and not
                 (live or modules or trials or resident_mode), 'use the dedicated offline panel replay')
@@ -292,6 +294,8 @@ def create(args):
             flags.append('-DLIVE_MODULES=1')
     if panel_driver:
         flags.append('-DPANEL_DRIVER=1')
+        if cycle:
+            flags.append('-DPANEL_CYCLE=1')
     if trace:
         flags.append('-DUI_TRACE=1')
     if probe:
@@ -557,7 +561,9 @@ def create(args):
     if trials:
         report['hot_time'] = plan
     if panel_driver:
-        report['panel_driver'] = True
+        report['panel_driver'] = panel_driver
+        if cycle:
+            report['panel_cycle'] = True
     if live:
         report['live_session'] = live_plan
     if trial_plan:
@@ -612,6 +618,7 @@ def main():
     parser.add_argument('--hot-time', type=Path, action='append', metavar='TRIAL',
                         help='pin a RAM clock trial for the launch probe (up to three)')
     import live_session
+    parser.add_argument('--panel-cycle', action='store_true', help='exercise all six callbacks before X starts')
     parser.add_argument('--panel-driver', action='store_true', help='use the pinned development panel owner')
     parser.add_argument('--live-session', choices=live_session.MODES,
                         help='one bounded USB session after the paired launch checks')

@@ -3,6 +3,7 @@
  * to DRM or backlight core. All six entry points may sleep. */
 #include <linux/timekeeping.h>
 #include "panel_version.h"
+#include "panel_cycle.h"
 
 static const struct fajita_version original = {
 	.panel = &samsung_s6e3fc2x01_panel_funcs,
@@ -142,7 +143,14 @@ PANEL_CALL(unprepare, 3)
 
 static int dispatch_modes(struct drm_panel *p, struct drm_connector *c)
 {
-	return leave(4, enter()->panel->get_modes(p, c));
+	struct samsung_s6e3fc2x01 *ctx = container_of(p, struct samsung_s6e3fc2x01, panel);
+	const struct fajita_version *v = enter();
+
+	if (!ctx->display) {
+		drm_dev_get(c->dev);
+		smp_store_release(&ctx->display, c->dev);
+	}
+	return leave(4, ctx->display == c->dev ? v->panel->get_modes(p, c) : -EINVAL);
 }
 
 static int dispatch_light(struct backlight_device *bl)

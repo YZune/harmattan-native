@@ -58,17 +58,60 @@ def base_source(root, lock):
     return raw.decode()
 
 
+def split_source(raw):
+    """Extract real Linux driver operations, keeping device ownership fixed."""
+    def offset(token):
+        require(raw.count(token) == 1, 'unexpected panel source boundary')
+        return raw.index(token)
+
+    params = offset('static unsigned int prepared, enabled;')
+    context = offset('struct samsung_s6e3fc2x01 {')
+    methods = offset('static inline\nstruct samsung_s6e3fc2x01 *to_samsung')
+    mode = offset('static const struct drm_display_mode ams641rw_mode =')
+    get_modes = offset('static int s6e3fc2x01_get_modes(')
+    registration = offset('static struct backlight_device *\ns6e3fc2x01_create_backlight')
+    common = raw[:params] + raw[context:methods].replace(
+        'struct gpio_desc *reset_gpio;', 'struct gpio_desc *reset_gpio;\n\tstruct drm_device *display;\n\tunsigned int restarts;')
+    body = '#include "panel_context.h"\n\n' + raw[params:context] + raw[methods:registration]
+    binding = '#include "panel_context.h"\n\n' + raw[mode:get_modes]
+    binding += ('extern const struct drm_panel_funcs samsung_s6e3fc2x01_panel_funcs;\n'
+                'extern const struct backlight_ops s6e3fc2x01_panel_bl_ops;\n'
+                '#include "panel_owner.h"\n\n')
+    binding += raw[registration:].replace('&samsung_s6e3fc2x01_panel_funcs,', '&bound_ops,').replace(
+        '&s6e3fc2x01_panel_bl_ops,', '&bound_light,')
+    anchor = '\tdrm_panel_add(&ctx->panel);'
+    require(binding.count(anchor) == 1, 'missing panel registration')
+    binding = binding.replace(anchor, '\tret = devm_add_action_or_reset(dev, forget_display, ctx);\n'
+                              '\tif (ret)\n\t\treturn ret;\n'
+                              '\tret = devm_device_add_group(dev, &restart_group);\n'
+                              '\tif (ret)\n\t\treturn ret;\n\n'+anchor)
+    return common, body, binding
+
+
+TABLES = (b'struct drm_panel_funcs samsung_s6e3fc2x01_panel_funcs',
+          b'struct backlight_ops s6e3fc2x01_panel_bl_ops')
+
+
+def link_tables(body):
+    for field in TABLES:
+        table = 'const '+field.decode()
+        require(body.count('static '+table) == 1, 'unexpected panel operations')
+        body = body.replace('static '+table, table)
+    return body
+
+
 def owner(folder, raw):
-    marker = 'static struct backlight_device *\ns6e3fc2x01_create_backlight'
-    require(raw.count(marker) == 1 and raw.count('&samsung_s6e3fc2x01_panel_funcs,') == 1 and
-            raw.count('&s6e3fc2x01_panel_bl_ops,') == 1, 'unexpected registration')
-    for file in ('panel_version.h', 'panel_owner.h'):
-        (folder/file).write_bytes((SRC/file).read_bytes())
-    raw = raw.replace(marker, '#include "panel_owner.h"\n\n'+marker)
-    raw = raw.replace('&samsung_s6e3fc2x01_panel_funcs,', '&bound_ops,')
-    raw = raw.replace('&s6e3fc2x01_panel_bl_ops,', '&bound_light,')
-    (folder/'fajita_ams641rw.c').write_text(raw)
-    (folder/'Kbuild').write_text('obj-m := fajita_ams641rw.o\nccflags-y += -DFAJITA_AMS641RW\n')
+    common, body, binding = split_source(raw)
+    for name in ('panel_owner.h', 'panel_version.h', 'panel_cycle.h'):
+        (folder/name).write_bytes((SRC/name).read_bytes())
+    (folder/'panel_context.h').write_text(common)
+    (folder/'driver.c').write_text(body)
+    linked = link_tables(body)
+    (folder/'default.c').write_text(linked)
+    (folder/'binding.c').write_text(binding)
+    (folder/'Kbuild').write_text('obj-m := fajita_ams641rw.o\n'
+                                'fajita_ams641rw-y := binding.o default.o\n'
+                                'ccflags-y += -DFAJITA_AMS641RW\n')
 
 
 def build(kit, out):
@@ -77,11 +120,11 @@ def build(kit, out):
         out.mkdir(mode=0o700, parents=True)
         owner(out, base_source(root, lock))
         ko = compile_module(root, make, tools, out, 'fajita_ams641rw')
-        require(file_sha(ko) == lock['panel_driver']['owner'], 'driver does not reproduce')
+        require(file_sha(ko) == lock['panel_driver']['split'], 'driver does not reproduce')
         print('Verified', ko)
 
 
-def history(value):
+def history(value, cycle=False):
     rows = []
     for line in value.split(';'):
         fields = line.split(',')
@@ -94,26 +137,41 @@ def history(value):
                 'missing or failed panel callbacks')
         rows.append(r)
     base = rows[0]
-    require(not base['id'] and base['prepare'] == base['enable'] == 1 and base['modes'] and
-            not (base['disable'] or base['unprepare'] or rows[-1]['end']), 'bad initial or final panel state')
+    require(not base['id'] and base['prepare'] == base['enable'] == 1 + int(cycle) and
+            base['modes'] and base['disable'] == base['unprepare'] == int(cycle) and
+            not rows[-1]['end'], 'bad initial or final panel state')
     return rows
 
 
 def verify_image(tree, meta):
     enabled = 'panel_driver' in meta
     require((b'PANEL_EPOCHS ' in tree.resolve('init')) == enabled, 'wrong panel history mode')
+    require((b'PANEL_CYCLE elapsed=' in tree.resolve('init')) == ('panel_cycle' in meta),
+            'unexpected panel cycle')
+    if 'panel_cycle' in meta:
+        require(meta['panel_cycle'] is True and meta.get('panel_driver') == 'split' and
+                meta.get('probe') == 'launch', 'unexpected panel exercise')
     if enabled:
-        require(meta['panel_driver'] is True and meta.get('mode') == 'ui-check' and
+        require((meta['panel_driver'] is True or meta['panel_driver'] == 'split') and
+                meta.get('mode') == 'ui-check' and
                 (meta.get('probe') == 'launch' or meta.get('motion_check')) and
                 meta['hardware']['wifi'] is False and meta['hardware']['mcompositor'] and
                 not set(meta).intersection(('module_trials', 'hot_time', 'live_session')),
                 'unexpected panel development image')
 
 
-def check(text):
+def check(text, cycle=False):
     records = re.findall(r'^PANEL_EPOCHS (.*)$', text, re.M)
     require(len(records) == 1, 'missing panel history')
-    rows = history(records[0])
+    receipts = re.findall(r'^PANEL_CYCLE (.*)$', text, re.M)
+    require(len(receipts) == int(cycle), 'unexpected panel cycle')
+    if cycle:
+        m = re.fullmatch(r'elapsed=(\d+) prepared=2 enabled=2', receipts[0])
+        require(m and 460 <= int(m[1]) < 3000 and
+                text.index('DCS phase=online ') < text.index('PANEL_CYCLE ') <
+                text.index('DCS phase=warm ') < text.index('DEVICES_SAMPLED\n'),
+                'incomplete panel cycle')
+    rows = history(records[0], cycle)
     require(len(rows) == 1, 'unexpected version change')
     return rows
 

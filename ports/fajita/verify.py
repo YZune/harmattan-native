@@ -646,7 +646,7 @@ def check_display_init(text):
         require(found, 'missing or out-of-order AMS641RW setup '+item.strip())
 
 
-def dcs_readings(text, manual, *, ams=False, revisions=0):
+def dcs_readings(text, manual, *, ams=False, revisions=0, warm=False):
     """Decode panel responses separately from cached backlight class values."""
     module = 'module /fajita_panel_state.ko loaded\n'
     require(text.count(module) == 1 and text.count('module /fajita_panel_state.ko ') == 1,
@@ -664,7 +664,7 @@ def dcs_readings(text, manual, *, ams=False, revisions=0):
     # The bridge log and init snapshots can be delivered out of order.
     rows.sort(key=lambda x: x['seq'])
     phases = [x['phase'] for x in rows]
-    initial = ['online'] if ams else ['before', 'after']
+    initial = (['online', 'warm'] if warm else ['online']) if ams else ['before', 'after']
     require([x['seq'] for x in rows] == list(range(1, len(rows)+1)) and
             phases[:len(initial)] == initial and
             [p for p in phases if p in ('home', 'end')] == ['home', 'end'] and
@@ -684,7 +684,7 @@ def dcs_readings(text, manual, *, ams=False, revisions=0):
 def check_ams_readings(rows, levels=()):
     """Require unambiguous hardware responses. These do not measure emitted light."""
     expected = {'first': 480, 'manual': 480, 'settled': 512, 'restored': 512, 'online': 512,
-                'revision': 384, 'baseline': 384}
+                'revision': 384, 'baseline': 384, 'warm': 512}
     for row in rows:
         phase = row['phase']
         require(min(row['mode'], row['control'], row['level']) >= 0,
@@ -1081,7 +1081,7 @@ def _panel(meta, session, *, expired_scan, samples=None, threads=None, motion=No
         require('UI_TRACE ' not in text and not (session/'trace.bin').exists(), 'unexpected UI trace')
     if meta.get('panel_driver'):
         import panel_dev
-        result['panel_driver'] = panel_dev.check(text)
+        result['panel_driver'] = panel_dev.check(text, meta.get("panel_cycle", False))
     else:
         require(not re.search(r'^PANEL_EPOCHS ', text, re.M), 'unexpected panel history')
     if 'module_trials' in meta:
@@ -1113,7 +1113,8 @@ def _panel(meta, session, *, expired_scan, samples=None, threads=None, motion=No
                                                  recommit=meta.get('display_recommit', False))
     if meta.get('panel_state'):
         count = sum(r.get('target') == 'backlight' for r in result.get('live_session', ()))
-        result['dcs'] = dcs_readings(text, result['manual_wakes'], ams=ams, revisions=count)
+        result['dcs'] = dcs_readings(text, result['manual_wakes'], ams=ams, revisions=count,
+                                     warm=meta.get('panel_cycle', False))
         if count:
             require(result['dcs'][-1]['phase'] == 'end' and result['dcs'][-1]['level'] == 384,
                     'missing final baseline backlight reply')

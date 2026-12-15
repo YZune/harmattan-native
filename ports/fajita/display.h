@@ -23,6 +23,23 @@ static int panel_initialized(void) {
         bound, prepared, enabled, active);
     return bound && prepared && enabled && active;
 }
+#ifdef PANEL_CYCLE
+/* Before X starts, exercise the bound panel without disabling the DPU. */
+static int exercise_panel(void) {
+    if (!is_fajita_panel() || !display_active())
+        return 0;
+    long start = ms();
+    if (put("/sys/bus/mipi-dsi/devices/ae94000.dsi.0/panel_restart", "1"))
+        return 0;
+    usleep(200000);
+    int on = display_active() && is_fajita_panel();
+    if (!on || !field_is("/sys/module/fajita_ams641rw/parameters/prepared", "2") ||
+        !field_is("/sys/module/fajita_ams641rw/parameters/enabled", "2"))
+        return 0;
+    say("PANEL_CYCLE elapsed=%ld prepared=2 enabled=2\n", ms()-start);
+    return 1;
+}
+#endif
 #else
 static int cycle_display(void) {
     if (!is_fajita_panel()) {

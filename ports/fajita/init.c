@@ -554,6 +554,14 @@ int main(void) {
                 finish_at = ms() + 3200;
                 continue;
             }
+#ifdef PANEL_CYCLE
+            if (!exercise_panel()) {
+                say("Early return: panel cycle failed\n");
+                finish_at = ms() + 3200;
+                continue;
+            }
+            report_dcs("warm", say);
+#endif
 #else
 #ifdef PANEL_STATE
             if (is_fajita_panel() && display_active() && !module("/fajita_panel_state.ko"))

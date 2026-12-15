@@ -58,7 +58,7 @@ def verify_payload(tree, lock, kernel, dtb, kernel_power, panel_state=False, ams
         dtb = mic_clock(dtb, lock, undo=True)
     modules = dict(lock['modules'])
     if panel_driver:
-        require(not live_display and panel_driver is True, 'mixed display owner')
+        require(not live_display and (panel_driver is True or panel_driver == 'split'), 'mixed display owner')
     if live_display or panel_driver:
         require(trials is None and desktop and hardware and ams and panel_state and
                 not (resident or embedded or acoustic or kernel_power), 'unexpected live display mode')
@@ -87,7 +87,7 @@ def verify_payload(tree, lock, kernel, dtb, kernel_power, panel_state=False, ams
         require(sha(original) == lock['dtb'], 'invalid DTB outside display binding')
         diagnostic = trials is not None and trials['kind'] == 'display'
         if panel_driver:
-            panel = lock['panel_driver']['owner']
+            panel = lock['panel_driver']['owner' if panel_driver is True else 'split']
         elif live_display:
             panel = lock['ram_modules']['live']['livepanel']
         elif diagnostic:
