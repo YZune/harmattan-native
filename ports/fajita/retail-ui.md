@@ -353,6 +353,21 @@ Each edit is written and synced after the phone issues its challenge. The ordina
 
 On the paired OnePlus 6T on 16 December 2026 each run kept one kernel and one desktop for all eight edits. The ordinary group took 13.355 s from the first edit through the last receipt (13.369 s through command return, 14.617 s including close). Its per-edit median was 1.640 s, range 1.540–1.871 s. With a real panel restart on each revision the totals were 18.055 s, 18.072 s and 19.312 s respectively. Its median was 2.235 s, range 2.161–2.378 s, including a median 607 ms for the hardware cycle. Both runs passed 27 page checks. A separate 300 s interactive desktop held one version for 100.975 s across lock, wake and the next build. The operator confirmed visible output and swiping. The idle test checked six pages with the standby clock and brightness 128. Earlier attempts failed on premature interactive exit and sparse clock sampling. Preserve those failures separately from accepted runs.
 
+### Update a bound I²C read operation
+
+Use a separate private directory and the same pinned Kbuild kit. For the touch controller set `TARGET=touch`. Build the [transport owner](transport_dev.py) once. Keep the standard panel modules. Add `--probe launch --live-session "$TARGET" --transport-owner "$OWNER"` to the offline paired build. Verify the image and use the one-use live procedure above.
+
+```sh
+python3.12 -B ports/fajita/transport_dev.py --target "$TARGET" --kit "$MODULES" --out "$OWNER"
+# Edit and review a working copy of $OWNER/read.c. Submit once per revision.
+python3.12 -B ports/fajita/live_update.py "$BUILD" --capture "$CAPTURE" --kit "$MODULES" \
+    --owner "$OWNER" --target "$TARGET" --source "$WORK/read.c" --sha256 "$DIGEST"
+```
+
+Keep the synchronous signature, lifetime and bus locking intact. Only use trusted, reviewed code. After one to eight edits use the same explicit `--finish` and paired launch verification with `--live-session "$TARGET"`. The [owner](transport_owner.h) retains binding, writes and the module reference. Each handoff checks an actual read before and after a verified page, reads through the previous version again before switching and checks removal. Finish also checks the original operation. Any failure ends the run.
+
+The [RMI transport](transport_touch.h) dispatches the real block read, including the original page mutex. The hardware check reads a fixed page descriptor through the registered transport. It does not consume touch events. Three distinct implementations passed in one paired launch on the 6T. This replay does not establish physical touch on those revisions.
+
 ### Incremental builds
 
 On the paired offline desktop add `--parallel-xz --build-cache "$CACHE"` to the normal build. Choose a separate, user-owned private directory outside Git. Give each build and capture a new output directory. Only use a trusted local cache. It contains compressed private inputs and compiled code. Omit both options for an uncached default build.

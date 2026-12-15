@@ -974,6 +974,16 @@
     }
   },
   "vmlinuz": "c6ff3e49830aa21a79dd983ca4fcb06c36d4d399b65c54642d49b856e1608fd2",
+  "transport": {
+    "touch": {
+      "checked.ko": "33ceda6ebd8c4b6908b6633e4362182e9cfaf4b28d68822b97a25b7684ef9b94",
+      "read.c": "bbe7e4207307b5cea5f1e0f512d683220944f1f83f477e03e0adae2315d90aae",
+      "Module.symvers": "5e5bafd75bb3d3244114b27f0b6d161b17b010e16fad452c3f7961873dccc4d2",
+      "transport_context.h": "c952a598c8679bdec829f06d883f85195b78bc9d00990fa2c0f64277c0e89320",
+      "version": "ba47c67cb26c58075752eb7c29bc781ce453c6a0ca8451e60fc0888d7df9351b",
+      "registration": "4131f98e50656e3749b25f4e155750dc02ecc808396ae1dc1f95c17fdbc07ffa"
+    }
+  },
   "panel_driver": {
     "implementation": "9db452e197e85e28122a257da255e1d1b028e25f6d8f4fca0e25f64465eb0f06",
     "revision": "7db3aab3ec19d2dee95fdd0ec28d345728422fb35f1fa953febab6b75dbac15c",

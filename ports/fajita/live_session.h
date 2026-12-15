@@ -116,7 +116,7 @@ static int live_poll(void) {
     }
     char tag[65];
     live_hex(tag, buf+need-32, 32);
-#ifdef LIVE_DRIVER
+#if defined(LIVE_DRIVER) || defined(LIVE_TRANSPORT)
     int result = driver_step(seq, type, buf+LIVE_HEADER, size);
     if (result <= 0)
         return result == 0;

@@ -49,6 +49,8 @@ def review(target, data):
 
 
 def validate(session, seq, target, data, source):
+    if target in live.transport_dev.MODULES:
+        return live.transport_dev.validate(session, seq, target, data, source)
     if target == 'driver':
         import driver_update
         return driver_update.validate(session, seq, data, source)
@@ -149,11 +151,17 @@ def submit(build_dir, capture, kit=None, target=None, source=None, digest=None, 
         if target:
             require(seq <= 8 and target in live.TYPES.values() and kit and source and digest,
                     'choose a target and pin its source')
-            kind = next(k for k, v in live.TYPES.items() if v == target)
+            kind = live.kind(target)
             data = source.read_bytes()
             build.approved(data, digest)
-            require((target == 'driver') == (mode in live.DRIVERS) == bool(owner), 'wrong owner or mode')
-            if target == 'driver':
+            device = mode in live.transport_dev.MODULES
+            require((target == 'driver') == (mode in live.DRIVERS) and
+                    (target == mode if device else target not in live.transport_dev.MODULES) and
+                    bool(owner) == (device or mode in live.DRIVERS), 'wrong owner or mode')
+            if device:
+                record = live.transport_dev.rebuild(kit, owner.resolve(), target, staging/'build', seq, data, digest)
+                module = (staging/'build'/'checked.ko').read_bytes()
+            elif target == 'driver':
                 import driver_update
                 record = driver_update.rebuild(kit, owner.resolve(), staging/'build', seq, data, digest)
                 module = (staging/'build'/'checked.ko').read_bytes()
@@ -192,7 +200,7 @@ def main():
     choice.add_argument('--target', choices=live.TYPES.values())
     choice.add_argument('--finish', action='store_true')
     p.add_argument('--kit', type=Path)
-    p.add_argument('--owner', type=Path, help='verified development panel build for driver revisions')
+    p.add_argument('--owner', type=Path, help='verified development driver build for retained revisions')
     p.add_argument('--source', type=Path)
     p.add_argument('--sha256')
     a = p.parse_args()

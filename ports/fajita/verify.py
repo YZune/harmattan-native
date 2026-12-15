@@ -230,6 +230,8 @@ def _checked_image(folder, *, check_shader, clock_libs=False):
     require(extra is None or (panel and ams and meta.get('system_ui') and meta.get('power_context')
                                and (touch or retail_ui.mode(meta))), 'unexpected hardware extension')
     embedded = bool(extra and extra.get('embedded'))
+    import transport_dev
+    lock = transport_dev.with_driver(lock, meta.get('live_session', {}).get('mode'))
     packages.verify_payload(tree, lock, kernel[:-len(dtb)], dtb, meta.get('kernel_power'), state, ams,
                             extra is not None, bool(extra and extra.get('acoustic_check')), embedded=embedded,
                             resident=with_charger, desktop=retail_ui.mode(meta), trials=meta.get('module_trials'),
@@ -1096,6 +1098,9 @@ def _panel(meta, session, *, expired_scan, samples=None, threads=None, motion=No
     session_mode = meta.get('live_session', {}).get('mode')
     if session_mode not in ('desk', 'driver'):
         require(not re.search(r'^DRIVER_REV ', text, re.M), 'unexpected driver change')
+    import transport_dev
+    if session_mode not in transport_dev.MODULES:
+        require(not re.search(r'^TRANSPORT ', text, re.M), 'unexpected transport evidence')
     if session_mode != 'desk':
         require(not re.search(r'^DRIVER_(?:DESK|PAGE|END) ', text, re.M), 'unexpected driver desktop')
     if 'live_session' in meta:
@@ -1148,7 +1153,7 @@ def _panel(meta, session, *, expired_scan, samples=None, threads=None, motion=No
             if session_mode == 'desk':
                 require(result['hardware']['presentation']['checks'] >= 4 + 2*len(result['live_session']),
                         'missing interactive page checks')
-            if session_mode == 'driver':
+            if session_mode == 'driver' or session_mode in transport_dev.MODULES:
                 require(result['hardware']['presentation']['checks'] == 11 + 2*len(result['live_session']),
                         'missing driver page checks')
             require(not re.search(r'^GPU layers', text, re.M),

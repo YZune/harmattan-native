@@ -7,7 +7,7 @@
 #include "live_display.h"
 #endif
 
-#ifndef LIVE_DRIVER
+#if !defined(LIVE_DRIVER) && !defined(LIVE_TRANSPORT)
 static int live_absent(void) {
     struct stat st;
     return lstat(LIVE_SYS, &st) < 0 && errno == ENOENT;
@@ -38,7 +38,7 @@ static int live_insert(const unsigned char *data, unsigned n, const char *name) 
     return ok;
 }
 
-#ifndef LIVE_DRIVER
+#if !defined(LIVE_DRIVER) && !defined(LIVE_TRANSPORT)
 static int live_remove(void) {
     return field_is(LIVE_SYS "/initstate", "live") && field_is(LIVE_SYS "/refcnt", "0") &&
         !syscall(SYS_delete_module, "fajita_trial", O_NONBLOCK) && live_absent();
@@ -72,7 +72,7 @@ static int live_request_page(void) {
     return 1;
 }
 
-#ifdef LIVE_DRIVER
+#if defined(LIVE_DRIVER) || defined(LIVE_TRANSPORT)
 #include "live_driver.h"
 #else
 /* Keep the supervisor polling between the two reads. Only the original

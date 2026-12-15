@@ -186,6 +186,9 @@ def create(args):
     panel_driver = 'split' if getattr(args, 'panel_driver', False) else False
     cycle = getattr(args, 'panel_cycle', False)
     require(not cycle or panel_driver and probe == 'launch', 'panel cycle requires the development launch replay')
+    import transport_dev
+    transport = getattr(args, 'transport_owner', None)
+    require((live in transport_dev.MODULES) == bool(transport), 'choose the matching transport owner')
     desk = live == 'desk'
     require(not desk or (retail_mode and args.chinese and not (ui_check or probe or performance) and
                          150 <= args.session_seconds <= 1800), 'use a dedicated interactive driver desktop')
@@ -297,6 +300,10 @@ def create(args):
         flags.append('-DHOT_TIME=1')
     if live:
         flags.append('-DLIVE_SESSION=1')
+        if live in transport_dev.MODULES:
+            module = transport_dev.MODULES[live].replace('-', '_')
+            flags += ['-DLIVE_TRANSPORT=1', f'-DTRANSPORT_MODULE="/sys/module/{module}"',
+                      f'-DTRANSPORT_KIND={live_session.kind(live)}']
         if desk:
             flags.append('-DDRIVER_DESK=1')
         if desk or live == 'driver':
@@ -514,6 +521,7 @@ def create(args):
         if trials:
             for i in range(1, len(plan)+1):
                 del tree.rows[f'usr/lib/trial-{i}.so']
+        lock = transport_dev.with_driver(lock, live, tree, transport)
         if args.hardware:
             extra = hardware.pack(tree, out, wireless, args.session_seconds,
                                   rom_source=rom_source, seed=seed, usb_network=args.usb_network,
@@ -633,6 +641,7 @@ def main():
     parser.add_argument('--hot-time', type=Path, action='append', metavar='TRIAL',
                         help='pin a RAM clock trial for the launch probe (up to three)')
     import live_session
+    parser.add_argument('--transport-owner', type=Path, help='pinned development transport build')
     parser.add_argument('--driver-cycle', action='store_true',
                         help='reinitialize the panel after each driver activation')
     parser.add_argument('--panel-cycle', action='store_true', help='exercise all six callbacks before X starts')

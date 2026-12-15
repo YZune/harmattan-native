@@ -10,12 +10,18 @@ import time
 
 from image import require, sha
 
-MODES = ('link', 'kernel', 'display', 'driver', 'desk')
+import transport_dev
+
+MODES = ('link', 'kernel', 'display', 'driver', 'desk', *transport_dev.MODULES)
 DRIVERS = ('driver', 'desk')
-TYPES = {2: 'cpu', 3: 'memory', 4: 'backlight', 5: 'driver'}
+TYPES = {2: 'cpu', 3: 'memory', 4: 'backlight', 5: 'driver', 6: 'touch'}
 HEADER = struct.Struct('<4s16sBBH32s')
 OPEN = re.compile(r'opened=(\w+) nonce=([0-9a-f]{32}) us=(\d+)')
 ACK = re.compile(r'ack=(\d+) type=(\d+) bytes=(\d+) first=(\d+) verified=(\d+) done=(\d+) tag=([0-9a-f]{64})')
+
+
+def kind(target):
+    return next(k for k, v in TYPES.items() if v == target)
 
 
 def stage(tree, build, mode):
@@ -44,6 +50,13 @@ def verify_image(tree, meta, build):
             (b'/run/live-done' in bridge) == ('etc/live-auth' in tree.rows) == enabled,
             'unexpected live session')
     modules = enabled and meta['live_session']['mode'] != 'link'
+    mode = meta.get('live_session', {}).get('mode')
+    device = mode in transport_dev.MODULES
+    require((b'TRANSPORT ' in init) == device, 'unexpected transport receiver')
+    for target, name in transport_dev.MODULES.items():
+        path = ('/sys/module/'+name.replace('-', '_')+'/parameters/').encode()
+        require((path+b'sample' in init) == (path+b'select' in init) == (mode == target),
+                'wrong transport owner')
     driver = enabled and meta['live_session']['mode'] in DRIVERS
     desk = driver and meta['live_session']['mode'] == 'desk'
     require((b'DRIVER_DESK paired=1' in init) == (b'DRIVER_PAGE page=' in bridge) ==
@@ -55,7 +68,7 @@ def verify_image(tree, meta, build):
             (b'/run/live-modes' in bridge) == restart and
             (not restart or driver and not desk and meta['driver_cycle'] is True), 'mixed driver cycle')
     require((b'/run/live-refresh' in bridge) == (b'/run/live-refresh' in init) ==
-            modules and (b'MODULE live=' in init) == (modules and not driver) and
+            modules and (b'MODULE live=' in init) == (modules and not driver and not device) and
             (b'/run/live-sample' in bridge) == (b'/run/live-sample' in init) == driver, 'mixed live module loader')
     require((b'BACKLIGHT %s=%u start=' in init) == (b'backlight seq=%u us=' in init) == (enabled and meta['live_session']['mode'] == 'display'),
             'unexpected live panel dispatcher')
@@ -101,7 +114,9 @@ def decode(mode, key, nonce, seq, raw):
         require(mode in MODES and
                 ((not kind and not n and seq > 1 and source == bytes(32)) or
                  (seq <= 8 and kind in TYPES and n >= 1024 and source != bytes(32) and
-                  (kind != 4 or mode == 'display') and (kind == 5) == (mode in DRIVERS))),
+                  (kind != 4 or mode == 'display') and (kind == 5) == (mode in DRIVERS) and
+                  (TYPES[kind] == mode if mode in transport_dev.MODULES else
+                   TYPES[kind] not in transport_dev.MODULES))),
                 'invalid module type or close')
     return kind, raw[HEADER.size:-32], source
 
@@ -229,6 +244,9 @@ def check(plan, key, session, text, events, restart=False):
         import panel_dev
         driver_checks.check(text, panel_dev.check(text, live=True), rows,
                             dict(verified=verified, done=done), events, restart, desk)
+    elif plan['mode'] in transport_dev.MODULES:
+        import transport_checks
+        transport_checks.check(text, rows, dict(verified=verified, done=done), events, plan['mode'])
     elif plan['mode'] != 'link':
         import live_update
         require(any(row['target'] == 'backlight' for row in rows) == (plan['mode'] == 'display'),

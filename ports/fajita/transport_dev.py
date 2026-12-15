@@ -1,0 +1,152 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-only
+"""Split the synchronous read path from a locked 6T transport."""
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import time
+
+from image import file_sha, sha, require
+import panel_dev
+from rebuild_module import private, approved
+
+SRC = Path(__file__).resolve().parent
+MODULES = {'touch': 'rmi_i2c'}
+ENTRY = {'touch': 'static int rmi_i2c_read_block'}
+
+
+def with_driver(lock, target, tree=None, owner=None):
+    if target not in MODULES:
+        require(owner is None, 'unexpected transport owner')
+        return lock
+    name = MODULES[target]+'.ko'
+    expected = lock['transport'][target]['checked.ko']
+    if tree is not None:
+        require(owner is not None and pins(target, owner) == lock['transport'][target] and
+                sha(tree.resolve(name)) == lock['modules'][name], 'wrong driver or base')
+        del tree.rows[name]
+        tree.file(name, (owner/'checked.ko').read_bytes(), 0o600)
+    return dict(lock, modules={**lock['modules'], name: expected})
+
+
+def touch(src, out):
+    folder = src/'drivers/input/rmi4'
+    for part in (*folder.glob('*.c'), *folder.glob('*.h'), folder/'Makefile'):
+        shutil.copyfile(part, out/part.name)
+    path = out/'rmi_i2c.c'
+    raw = path.read_text()
+    # Keep page selection under the transport's page mutex. Use the same
+    # helper in the standalone implementation.
+    context = raw[:raw.index('static int rmi_i2c_write_block')]
+    return path, context, 'static const struct rmi_transport_ops rmi_i2c_ops', (
+        '\treturn 0;\n}\n\nstatic int rmi_i2c_suspend',
+        '\treturn remember_client(client);\n}\n\nstatic int rmi_i2c_suspend')
+
+
+def setup(target, src, out):
+    path, context, stop, (a, b) = touch(src, out)
+    raw = path.read_text()
+    entry = ENTRY[target]
+    require(all(raw.count(k) == 1 for k in (entry, stop, a)), 'unexpected transport source')
+    begin, end = raw.index(entry), raw.index(stop)
+    part = raw[begin:end]
+    signature = entry.split()[-1]
+    body = '#include "transport_context.h"\n\n'+part
+    link = part.replace(entry, entry.replace(signature, 'original_read'))
+    owner = raw[:begin]+link+'#include "transport_owner.h"\n\n'+raw[end:]
+    path.write_text(owner.replace(a, b))
+    (out/'read.c').write_text(body)
+    (out/'transport_context.h').write_text(context)
+    for f in ('transport_owner.h', 'transport_version.h'):
+        shutil.copyfile(SRC/f, path.parent/f)
+    shutil.copyfile(SRC/f'transport_{target}.h', path.parent/'transport_read.h')
+    return body
+
+
+def pins(target, out):
+    files = ['checked.ko', 'read.c', 'Module.symvers', 'transport_context.h']
+    return {**{k: file_sha(out/k) for k in files},
+            'version': file_sha(SRC/'transport_version.h'),
+            'registration': file_sha(SRC/'transport_revision.c')}
+
+
+def build(kit, target, out):
+    out = out.resolve()
+    require(re.fullmatch(r'[A-Za-z0-9_./-]+', str(out)), 'use a simple Kbuild path')
+    with panel_dev.environment(kit) as (root, make, tools, lock):
+        out.mkdir(mode=0o700)
+        setup(target, root/'linux', out)
+        panel_dev.compile_module(root, make, tools, out, MODULES[target])
+        require(pins(target, out) == lock['transport'][target], 'driver does not reproduce')
+
+
+def link(target, data):
+    text = data.decode()
+    entry = ENTRY[target]
+    require(text.startswith('#include "transport_context.h"\n') and
+            re.findall(r'(?m)^[ \t]*#[ \t]*include\b.*', text) == ['#include "transport_context.h"'] and
+            text.count(entry+'(') == 1 and not any(k in text for k in
+            ('module_init(', 'module_exit(', 'EXPORT_SYMBOL', 'i2c_add_driver', 'i2c_del_driver')),
+            'keep the signed-off synchronous read interface')
+    return text.replace(entry, entry.removeprefix('static ').rsplit(' ', 1)[0]+' driver_read')
+
+
+def rebuild(kit, owner, target, out, seq, data, digest):
+    from live_benchmark import text_section
+    start = time.monotonic_ns()
+    approved(data, digest)
+    private(owner)
+    out = out.resolve()
+    require(1 <= seq <= 8 and all(re.fullmatch(r'[A-Za-z0-9_./-]+', str(k)) for k in (owner, out)),
+            'use simple Kbuild paths and one live window')
+    module = 'fajita_rev'+str(seq)
+    with panel_dev.environment(kit) as (root, make, tools, lock):
+        require(pins(target, owner) == lock['transport'][target], 'changed bound transport or registration')
+        out.mkdir(mode=0o700)
+        (out/'read.c').write_bytes(data)
+        (out/'methods.c').write_text(link(target, data))
+        shutil.copyfile(owner/'transport_context.h', out/'transport_context.h')
+        for h in (root/'linux/drivers/input/rmi4').glob('rmi*.h'):
+            shutil.copyfile(h, out/h.name)
+        shutil.copyfile(SRC/'transport_version.h', out/'transport_version.h')
+        shutil.copyfile(SRC/'transport_revision.c', out/'registration.c')
+        (out/'Kbuild').write_text(f'obj-m := {module}.o\n{module}-y := methods.o registration.o\n'
+                                  f'CFLAGS_registration.o += -DDRIVER_REVISION={seq}\n')
+        ko = panel_dev.compile_module(root, make, tools, out, module, 'KBUILD_EXTRA_SYMBOLS='+str(owner/'Module.symvers'))
+        raw = ko.read_bytes()
+        code = text_section((out/'methods.o').read_bytes())
+        require(len(raw) <= 32768 and text_section(raw).startswith(code), 'bad transport module')
+        record = dict(target=target, seq=seq, source=digest, module=sha(raw), methods=sha(code),
+                      build_us=(time.monotonic_ns()-start)//1000)
+        (out/'revision.json').write_text(json.dumps(record, indent=2))
+        return record
+
+
+def validate(session, seq, target, data, source):
+    from live_benchmark import text_section
+    folder = session/f'update-{seq}'/'build'
+    original = (folder/'read.c').read_bytes()
+    code = text_section((folder/'methods.o').read_bytes())
+    r = json.loads((folder/'revision.json').read_bytes())
+    deps = re.findall(rb'\x00depends=([^\x00]*)\x00', data)
+    require(sha(original) == r['source'] == source.hex() and r['module'] == sha(data) and
+            r['target'] == target and r['seq'] == seq and r['build_us'] > 0 and
+            (folder/'checked.ko').read_bytes() == data and ('name=fajita_rev'+str(seq)+'\0').encode() in data and
+            len(deps) == 1 and MODULES[target].replace('-', '_').encode() in deps[0].split(b',') and
+            (folder/'methods.c').read_text() == link(target, original) and
+            r['methods'] == sha(code) and text_section(data).startswith(code),
+            'unpaired transport implementation')
+    return r
+
+
+if __name__ == '__main__':
+    os.umask(0o077)
+    cli = argparse.ArgumentParser(description=__doc__)
+    cli.add_argument('--target', choices=MODULES, required=True)
+    cli.add_argument('--kit', type=Path, required=True)
+    cli.add_argument('--out', type=Path, required=True)
+    a = cli.parse_args()
+    build(a.kit, a.target, a.out)
