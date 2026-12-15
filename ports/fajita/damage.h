@@ -11,6 +11,10 @@ static long resync;
 static Window swap_listener;
 static Atom swap_message;
 static int overlay_pending;
+#ifdef SETTINGS_CHECK
+static const char *sheet;
+static unsigned sheet_serial;
+#endif
 
 static Bool overlay_marker(Display *display, XEvent *e, XPointer data) {
     (void)display;
@@ -161,6 +165,12 @@ static int need_frame(long now, int forced) {
                 dirty = 1;
 #ifdef MOTION_CHECK
                 observe_swap(&e.xclient);
+#elif defined(SETTINGS_CHECK)
+                sheet_serial = (unsigned)e.xclient.data.l[0];
+                if (sheet)
+                    printf("WM sheet=%s swap=%u us=%u tag=%u sum=%u\n", sheet,
+                           sheet_serial, (unsigned)e.xclient.data.l[2],
+                           (unsigned)e.xclient.data.l[3], (unsigned)e.xclient.data.l[4]);
 #endif
                 continue;
             }

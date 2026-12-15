@@ -342,9 +342,10 @@ static void start_view(void) {
     }
     say("PANEL_INPUT setup=1\n");
     /* The retail binary has no TCP transport. Asking it to disable that
-     * transport is fatal. Keep it in the private network namespace above. */
+     * transport is fatal. Keep it in the private network namespace above.
+     * +bs permits per-window backing requests from the EGL driver. */
     xpid = launch("/tmp/xserver.log",
-                  (char *[]){"/usr/bin/Xorg", ":0", "-dpi", "254",
+                  (char *[]){"/usr/bin/Xorg", ":0", "-dpi", "254", "+bs",
                              "-noreset", "-nocursor", "-fp", "built-ins", 0});
 #else
     xpid = launch("/tmp/xserver.log",

@@ -62,7 +62,7 @@ def main():
         read_number, send_number = os.pipe()
         cmd = [str(Path(args.xvfb).resolve()), '-displayfd', str(send_number),
                '-screen', '0', size, '-nolisten', 'tcp', '-auth', str(auth),
-               '-noreset', '-nocursor', '-fp', 'built-ins']
+               '+bs', '-noreset', '-nocursor', '-fp', 'built-ins']
         if args.xkbdir:
             cmd.extend(['-xkbdir', str(args.xkbdir.resolve())])
         with subprocess.Popen(cmd, pass_fds=(send_number,), env=env, cwd=work) as p:

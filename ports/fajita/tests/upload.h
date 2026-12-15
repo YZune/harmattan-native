@@ -67,6 +67,7 @@ static void check_one_image(int depth, unsigned w, unsigned h) {
     assert(image && !siblings);
     copies = 0;
     glEGLImageTargetTexture2DOES(GL_TEXTURE_2D, image);
+    assert(!retain_window_image() && !defer_window_free(source_image));
     assert(eglDestroyImageKHR(d, image) && !eglDestroyImageKHR(d, image));
     assert(copies == 1 && first_pixel == 0xffffffff && last_pixel == 0xffffffff);
     glActiveTexture(GL_TEXTURE0);
@@ -109,6 +110,81 @@ static void check_one_image(int depth, unsigned w, unsigned h) {
     XFreePixmap(client, source_image);
 }
 
+/* Count the original X server errors. The adapter must not intercept them. */
+static int composite_opcode, name_mismatch, name_gone, missing_drawable;
+static int name_error(Display *connection, XErrorEvent *e) {
+    if (connection == d && e->request_code == composite_opcode && e->minor_code == 6 &&
+        e->resourceid == source_image && (e->error_code == BadMatch || e->error_code == BadWindow)) {
+        name_mismatch += e->error_code == BadMatch;
+        name_gone += e->error_code == BadWindow;
+        return 0;
+    }
+    if (connection == d && e->request_code == X_GetGeometry && e->error_code == BadDrawable) {
+        ++missing_drawable;
+        return 0;
+    }
+    return xerror(connection, e);
+}
+
+static Pixmap close_before_name(Display *connection, Window w) {
+    XUnmapWindow(client, w);
+    XSync(client, False);
+    return XCompositeNameWindowPixmap(connection, w);
+}
+
+static Pixmap close_after_name(Display *connection, Window w) {
+    Pixmap id = XCompositeNameWindowPixmap(connection, w);
+    XSync(connection, False);
+    XUnmapWindow(client, w);
+    XSync(client, False);
+    return id;
+}
+
+/* Direct paint must reach the next draw even if the original window
+ * has disappeared and both of the compositor's releases have arrived. */
+static void check_direct_paint(void) {
+    source_image = XCreateSimpleWindow(client, root, 0, 0, GL_WIDTH, GL_HEIGHT, 0, 0, 0);
+    XMapRaised(client, source_image);
+    source_gc = XCreateGC(client, source_image, 0, NULL);
+    write_source(0xff010203);
+    XCompositeRedirectWindow(d, source_image, CompositeRedirectManual);
+    Pixmap id = window_pixmap(d, source_image, XCompositeNameWindowPixmap);
+    assert(id && id != source_image);
+    void *a = eglCreateImageKHR(d, NULL, EGL_NATIVE_PIXMAP_KHR, (void *)id, NULL);
+    void *b = eglCreateImageKHR(d, NULL, EGL_NATIVE_PIXMAP_KHR, (void *)id, NULL);
+    assert(a && b && images->source == DIRECT_BACKING);
+    glActiveTexture(GL_TEXTURE0+2);
+    pixmap_bind(GL_TEXTURE_2D, 7);
+    glEGLImageTargetTexture2DOES(GL_TEXTURE_2D, a);
+    assert(eglDestroyImageKHR(d, a) && first_pixel == 0xff030201);
+    prepare_pixmaps();
+    assert(retain_window_image() && defer_window_free(id));
+    XCompositeUnredirectWindow(d, source_image, CompositeRedirectManual);
+    XSync(d, False);
+    write_source(0xff456789);
+    XFreeGC(client, source_gc);
+    XDestroyWindow(client, source_image);
+    XSync(client, False);
+    assert(defer_window_free(id) && eglDestroyImageKHR(d, b));
+    /* Drain damage before the draw. The GL swap number hasn't changed. */
+    XDamageSubtract(d, siblings->damage, None, None);
+    copies = 0;
+    prepare_pixmaps();
+    prepare_pixmaps();
+    assert(copies == 1 && first_pixel == 0xff896745 && !siblings->resample);
+    pixmap_replace(GL_TEXTURE_2D);
+    assert(!images && !siblings && !retain_window_image());
+    pixmap_deleted(1, (unsigned[]){7});
+    glActiveTexture(GL_TEXTURE0);
+    XErrorHandler prior = XSetErrorHandler(name_error);
+    Window parent;
+    int x, y, before = missing_drawable;
+    unsigned width, height, border, depth;
+    assert(!XGetGeometry(d, id, &parent, &x, &y, &width, &height, &border, &depth));
+    assert(missing_drawable == before+1 && XSetErrorHandler(prior) == name_error);
+    puts("PASS live direct paint, repeated release and final texture cleanup");
+}
+
 /* A named XComposite backing has server-side writes, even if the
  * client paints via its Window instead of the name we imported. */
 static void check_window_source(void) {
@@ -119,9 +195,8 @@ static void check_window_source(void) {
     source_gc = XCreateGC(client, source_image, 0, NULL);
     write_source(0xff112233);
     XCompositeRedirectWindow(d, source_image, CompositeRedirectManual);
-    Pixmap pm = XCompositeNameWindowPixmap(d, source_image);
+    Pixmap pm = window_pixmap(d, source_image, XCompositeNameWindowPixmap);
     assert(pm && pm != source_image);
-    named_pixmap(pm);
     assert(!forget_pixmap(pm+1));
     glActiveTexture(GL_TEXTURE0+2);
     pixmap_bind(GL_TEXTURE_2D, 7);
@@ -156,11 +231,52 @@ static void check_window_source(void) {
     glActiveTexture(GL_TEXTURE0);
     assert(!siblings && !images);
     XFreePixmap(d, pm);
+    int event, failure;
+    assert(XQueryExtension(d, "Composite", &composite_opcode, &event, &failure));
+    XErrorHandler prior = XSetErrorHandler(name_error);
+    assert(window_pixmap(d, source_image, close_before_name) == None);
+    assert(window_pixmap(d, source_image, XCompositeNameWindowPixmap) == None);
+    assert(name_mismatch == 2 && missing_drawable == 2 && !name_gone);
+    XMapWindow(client, source_image);
+    write_source(0xff112244);
+    pm = window_pixmap(d, source_image, close_after_name);
+    assert(pm);
+    image = eglCreateImageKHR(d, NULL, EGL_NATIVE_PIXMAP_KHR, (void *)pm, NULL);
+    assert(image);
+    glActiveTexture(GL_TEXTURE0+2);
+    pixmap_bind(GL_TEXTURE_2D, 7);
+    glEGLImageTargetTexture2DOES(GL_TEXTURE_2D, image);
+    assert(copies == 7 && first_pixel == 0xff442211 && siblings->damage && images->source == FINAL_BACKING);
+    assert(eglDestroyImageKHR(d, image));
+    /* Xorg named this backing before the unmap, but the attribute
+     * reply arrived after it. The closing draw still needs this image. */
+    assert(retain_window_image());
+    prepare_pixmaps();
+    assert(copies == 8 && first_pixel == 0xff442211);
+    pixmap_deleted(1, (unsigned[]){7});
+    glActiveTexture(GL_TEXTURE0);
+    assert(!siblings && !images);
+    XFreePixmap(d, pm);
+    XSetWindowAttributes off = {.backing_store = NotUseful};
+    XChangeWindowAttributes(d, source_image, CWBackingStore, &off);
     XCompositeUnredirectWindow(d, source_image, CompositeRedirectManual);
     XSync(d, False);
+    XMapWindow(client, source_image);
+    XSync(client, False);
+    /* Still viewable, but no longer redirected. This must stay an error. */
+    assert(window_pixmap(d, source_image, XCompositeNameWindowPixmap) == None);
+    assert(name_mismatch == 3 && missing_drawable == 3 && !name_gone);
     XFreeGC(client, source_gc);
     XDestroyWindow(client, source_image);
     XSync(client, False);
+    assert(window_pixmap(d, source_image, XCompositeNameWindowPixmap) == None);
+    assert(name_mismatch == 3 && missing_drawable == 4 && name_gone == 1);
+    assert(XSetErrorHandler(prior) == name_error);
+    pm = XCreatePixmap(d, root, 1, 1, 1);
+    assert(!eglCreateImageKHR(d, NULL, EGL_NATIVE_PIXMAP_KHR, (void *)pm, NULL));
+    assert(error == EGL_BAD_NATIVE_PIXMAP && !images && !siblings);
+    XFreePixmap(d, pm);
+    puts("PASS XComposite unmap, remap, destruction and invalid EGL depth");
     puts("PASS redirected native EGL window, repaint during upload and independent bindings");
 }
 
@@ -178,10 +294,10 @@ static void check_shared_source(void) {
     assert(id);
     /* A released or interleaved XID cannot classify a shared pixmap
      * as a window, even after Xlib reuses the number. */
-    named_pixmap(id);
-    assert(forget_pixmap(id));
-    named_pixmap(id);
-    named_pixmap(id+1);
+    named_pixmap(id, DIRECT_BACKING);
+    assert(!defer_window_free(id) && forget_pixmap(id) == ORDINARY);
+    named_pixmap(id, REDIRECTED);
+    named_pixmap(id+1, DIRECT_BACKING);
     glActiveTexture(GL_TEXTURE0+2);
     pixmap_bind(GL_TEXTURE_2D, 9);
     void *image = eglCreateImageKHR(d, NULL, EGL_NATIVE_PIXMAP_KHR, (void *)id, NULL);
@@ -189,7 +305,8 @@ static void check_shared_source(void) {
     copies = 0;
     glEGLImageTargetTexture2DOES(GL_TEXTURE_2D, image);
     assert(eglDestroyImageKHR(d, image));
-    assert(!siblings->damage && siblings->pixels && forget_pixmap(id+1));
+    assert(!siblings->damage && siblings->pixels && forget_pixmap(id+1) == DIRECT_BACKING);
+    assert(!retain_window_image());
     assert(copies == 1 && first_pixel == 0xff000000 && last_pixel == 0xff000000);
     ++serial;
     prepare_pixmaps();
@@ -225,6 +342,7 @@ static void check_upload(void) {
         /* Fits the transfer, exceeds the size of the shared swap buffer. */
         check_one_image(24, GL_WIDTH, GL_WIDTH);
         check_window_source();
+        check_direct_paint();
         check_shared_source();
         detach_surface();
     }

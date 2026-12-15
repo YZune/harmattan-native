@@ -147,6 +147,10 @@ def check_log(text, replay):
             not any(line.startswith('WM gl_log') for line in entries[:-1]) and
             (not skipped or (not replay and count == 96)),
             'inconsistent compositor diagnostic count')
+    for line in entries:
+        if line.startswith('EGL retired'):
+            retired = re.fullmatch(r'EGL retired=(?:unmapped|absent) window=([1-9]\d{0,9})', line)
+            require(retired and int(retired[1]) <= 0xffffffff, 'invalid closed X11 window')
 
 
 def check_runtime(text, replay):
@@ -172,6 +176,7 @@ def check_runtime(text, replay):
             'missing or inconsistent full-size window transfers')
     if replay:
         require(lines.count('EGL window_damage=1') == lines.count('EGL shared_swap=1') == 1 and
+                lines.count('EGL backed_window=1') == 1 and
                 lines.count('EGL bar_width=854') == 1,
                 'missing live presentation or incomplete portrait textures')
     retail_ui.client_owners(text, {

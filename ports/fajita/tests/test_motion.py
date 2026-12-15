@@ -866,7 +866,7 @@ class Motion(unittest.TestCase):
     def test_only_the_stock_swipe_process_can_supply_the_window_manager(self):
         report = ('GLES renderer=FD630 size=854x480 pixel=ok\nGLES linear=1 bgra=1\n'
                   'WM observer=1 composite=0.4\nEGL live_pixmap=1\n'
-                  'EGL window_damage=1\nEGL shared_swap=1\n'
+                  'EGL window_damage=1\nEGL shared_swap=1\nEGL backed_window=1\n'
                   'EGL surface=854x480 depth=32\nGLES texture_image=1\nEGL transfer=32\nEGL transfer=24\n'
                   'EGL projection=854x480 location=0\n'
                   'EGL bar_width=854\nEGL status_refresh=1\nWM start=30 renderer=29\n'
@@ -895,6 +895,12 @@ class Motion(unittest.TestCase):
         self.assertEqual(runtime['renderer'], 'FD630')
         self.assertEqual(runtime['pixmap_depths'], [24, 32])
         self.assertEqual(compositor.check_runtime(panel, False)['pixmap_depths'], [32])
+        closed = logged(report+'EGL retired=unmapped window=1234\nEGL retired=absent window=1234\n')
+        self.assertEqual(compositor.check_runtime(closed, True), runtime)
+        for bad in ('EGL invalid=201', 'EGL invalid=204', 'EGL retired=viewable window=1234', 'EGL retired=absent window=0',
+                    'EGL retired=absent window=4294967296', 'EGL retired=unmapped window=-1'):
+            with self.assertRaises(ValueError):
+                compositor.check_runtime(logged(closed+bad+'\n'), True)
         for invalid in (panel.split('PROCESS ')[0], panel.replace('libnokiaswipeextension.so=1', 'missing=0'),
                         panel.replace('Swipe /'+compositor.PROGRAM+' pid=30', 'Swipe /'+compositor.PROGRAM+' pid=31')
                         .replace('OWNER Swipe pid=30', 'OWNER Swipe pid=31'),
@@ -907,14 +913,14 @@ class Motion(unittest.TestCase):
         for key in ('mtev.so', 'dummy_drv.so', 'librecord.so', 'libextmod.so', 'libfb.so', 'X pid=25',
                     'release=10905000', 'xi=1', 'PANEL_INPUT setup=1', 'libnokiaswipeextension.so', 'errors=0', 'renderer=29',
                     'WM observer=1', 'live_pixmap=1', 'window_damage=1', 'shared_swap=1',
-                    'texture_image=1', 'pid=30 uid=1000',
+                    'texture_image=1', 'pid=30 uid=1000', 'backed_window=1',
                     'emulation=0', 'linear=1', 'concurrent_scanout=1', 'bar_width=854',
                     'transfer=24', 'transfer=32'):
             with self.assertRaises(ValueError):
                 compositor.check_runtime(report.replace(key, 'wrong'), True)
         for extra in ('EGL concurrent_scanout=1', 'XORG concurrent_scanout=1', 'EGL invalid=201',
                       'EGL swipe_core=1', 'EXIT server=1', 'PANEL_INPUT setup=1', 'EGL shadow_rows=22', 'GLES error=1282 swap=96', 'EGL surface=480x854 depth=32',
-                      'EGL transfer=24', 'EGL transfer=16', 'EGL window_damage=1', 'EGL shared_swap=1',
+                      'EGL transfer=24', 'EGL transfer=16', 'EGL window_damage=1', 'EGL shared_swap=1', 'EGL backed_window=1',
                       'GLES swaps=100 draws=103 uploads=30 programs=6 errors=0',
                       'GLES swaps=200 draws=92 uploads=30 programs=6 errors=0',
                       'GLES swaps=200 draws=120 uploads=30 programs=6 errors=1',

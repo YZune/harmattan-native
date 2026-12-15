@@ -3,6 +3,11 @@
  * be reading from its mapping. No new frame is needed to flush a lone job. */
 #include <pthread.h>
 
+#ifdef SETTINGS_CHECK
+#include "motion_tag.h"
+static unsigned sheet_read_us;
+#endif
+
 struct frame_job {
     struct rows rows;
     int check, partial;
@@ -12,9 +17,12 @@ struct frame_job {
     int mismatch, written;
 #ifdef MOTION_CHECK
     long flip_request;
+    int coverage, pair;
+#endif
+#if defined(MOTION_CHECK) || defined(SETTINGS_CHECK)
     const char *trace;
     unsigned tag, sum, acquired;
-    int matched, coverage, pair;
+    int matched;
 #endif
 };
 
@@ -59,6 +67,8 @@ static void *write_frames(void *unused) {
                 job->finished = frame_us();
 #ifdef MOTION_CHECK
                 job->flip_request = flip_request_us;
+#endif
+#if defined(MOTION_CHECK) || defined(SETTINGS_CHECK)
                 /* Only the writer can flip. Inspect the active page before
                  * it can become a back buffer again, even with two jobs queued. */
                 if (job->written && job->trace)
@@ -116,6 +126,11 @@ static void completed_write(struct frame_job job) {
     if (updates == 1 || (updates % 50 == 0 && updates <= 1000))
         printf("PRESENT updates=%d contacts=%d\n", updates, real_events);
     unverified = 1;
+#ifdef SETTINGS_CHECK
+    if (job.trace)
+        printf("WM sheet=%s page=%d read=%u us=%u tag=%u sum=%u ok=%d\n",
+               job.trace, updates, job.acquired, (unsigned)time, job.tag, job.sum, job.matched);
+#endif
 #ifdef MOTION_CHECK
     /* Keep bounded diagnostics for the first slow flips. The writer
      * passes the timestamp with its own job, never the next page. */
@@ -251,6 +266,12 @@ static int show(struct rows rows, int check, long source) {
     struct frame_job job = {.rows = rows, .check = check,
                             .partial = slots[index].groups.begin > 0, .started = source,
                             .scaling = scaling, .submitted = frame_us()};
+#ifdef SETTINGS_CHECK
+    job.trace = sheet;
+    job.acquired = sheet_read_us;
+    if (sheet)
+        job.tag = motion_grid(previous, WIDTH*4, TAG_UPRIGHT, &job.sum);
+#endif
 #ifdef MOTION_CHECK
     job.acquired = entry_read_us;
     job.trace = motion.name && !strcmp(motion.name, "home") ? motion.name : stream_app;

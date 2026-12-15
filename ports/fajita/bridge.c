@@ -353,6 +353,10 @@ static int render_frame(const char *refresh, int snapshot) {
 #endif
     long source = frame_us();
     XImage *im = desktop_image();
+#ifdef SETTINGS_CHECK
+    if (sheet)
+        sheet_read_us = (unsigned)frame_us();
+#endif
 #ifdef MOTION_CHECK
     /* A queued icon update can finish its flip after the first swap
      * even though X11 had already returned its pixels before that swap. */

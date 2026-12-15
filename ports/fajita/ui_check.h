@@ -198,8 +198,7 @@ struct test_step {
     const char *label;
     int x, y, dx, dy;
 };
-#if !defined(POWER_CHECK) && !defined(MOTION_CHECK) && !defined(APPS_CHECK) && !defined(DESKTOP_CHECK)
-#define SETTINGS_CHECK
+#ifdef SETTINGS_CHECK
 #include "sound_probe.h"
 static struct sound_probe slider;
 #endif
@@ -589,6 +588,17 @@ static void ui_check(long now) {
         workload_end();
 #endif
         ui_shot(op->label);
+#ifdef SETTINGS_CHECK
+        /* The checked readback has retired every submitted page. Bracket
+         * both original sheet dismissals independently of the button tap. */
+        if (!strcmp(op->label, "reopened") || !strcmp(op->label, "chosen")) {
+            sheet = !strcmp(op->label, "reopened") ? "cancel" : "done";
+            printf("WM sheet=%s begin=%d swap=%u\n", sheet, updates, sheet_serial);
+        } else if (sheet) {
+            printf("WM sheet=%s end=%d swap=%u\n", sheet, updates, sheet_serial);
+            sheet = NULL;
+        }
+#endif
         /* Home stays mapped behind sysuid. Keep the failed readback, but
          * never send the remaining application taps to the lock surface. */
         if (!strcmp(op->label, "unlocked") &&

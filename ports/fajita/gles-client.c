@@ -11,6 +11,8 @@ extern void pixmap_unit(unsigned);
 extern void pixmap_bind(unsigned, unsigned);
 extern void pixmap_deleted(unsigned, const unsigned *);
 extern void pixmap_replace(unsigned);
+extern int unbinding_pixmap(void);
+extern int retain_window_image(void);
 extern void prepare_pixmaps(void);
 
 static unsigned used, vertex_buffer, index_buffer, pack = 4, unpack = 4;
@@ -329,6 +331,10 @@ void native_pixels(const uint32_t *pixels, unsigned w, unsigned h, int opaque) {
 
 void glTexImage2D(unsigned target, int level, int internal, int w, int h, int border,
                   unsigned format, unsigned type, const void *data) {
+    if (target == GL_TEXTURE_2D && !level && internal == GL_RGBA && !w && !h && !border &&
+        format == GL_RGBA && type == GL_UNSIGNED_BYTE && !data &&
+        unbinding_pixmap() && retain_window_image())
+        return;
     pixmap_replace(target);
     int size = data ? gl_pitch_size(w, h, format, type, unpack) : 0;
     struct gl_packet *p = texture_packet(target, level, internal, w, h, border, format, type, size);

@@ -10,6 +10,11 @@
 #include "../motion_quad.h"
 
 static void compositor_diagnostics(void) {
+    assert(gl_diagnostic("EGL backed_window=1\n"));
+    assert(gl_diagnostic("EGL retired=unmapped window=25165930\n"));
+    assert(gl_diagnostic("EGL retired=absent window=25165930\n"));
+    assert(!gl_diagnostic("EGL retired=viewable window=25165930\n"));
+    assert(!gl_diagnostic("EGL retired=absent window=25165930 other\n"));
     const char *stat = "GLES swaps=100 draws=400 uploads=40 programs=6 errors=0\n";
     struct gl_output log = {0};
     for (int i = 0; i < 96; ++i)
@@ -19,7 +24,7 @@ static void compositor_diagnostics(void) {
     struct gl_output interactive = log;
     assert(!gl_log_line(&log, 1, stat) && log.incomplete && !log.skipped);
     assert(!gl_log_line(&interactive, 0, stat) && !interactive.incomplete && interactive.skipped == 1);
-    const char *failure[] = {"EGL invalid=201\n", "GLES error=1282 swap=101\n",
+    const char *failure[] = {"EGL invalid=201\n", "EGL invalid=204\n", "GLES error=1282 swap=101\n",
         "GLES swaps=200 draws=450 uploads=41 programs=6 errors=1\n", "symbol lookup error: client\n"};
     for (unsigned i = 0; i < sizeof failure / sizeof *failure; ++i) {
         for (int replay = 0; replay < 2; ++replay) {

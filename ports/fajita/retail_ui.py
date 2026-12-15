@@ -273,7 +273,8 @@ def verify(tree, meta):
     require(all((path in program) == settings_probe for program in (bridge, init)
                 for path in (b'/run/ui-battery', b'/run/ui-about')),
             'wrong Settings applet inspection mode')
-    require((b'WM sound_slider=' in bridge) == (b'WM idle_ms=' in bridge) == settings_probe,
+    require((b'WM sound_slider=' in bridge) == (b'WM idle_ms=' in bridge) ==
+            (b'WM sheet=' in bridge) == settings_probe,
             'unexpected Settings replay timing')
     clock_probe = replay and any(meta.get(mode) for mode in ('apps_check', 'desktop_check', 'motion_check'))
     require((b'WM clock=' in bridge) == clock_probe, 'wrong launcher clock inspection mode')
@@ -833,7 +834,85 @@ def check_idle(text):
     return int(times[1])
 
 
+# The first full-screen sheet draw still has the pressed button. These
+# 37 x 36 RGB grids matched before and after the X11 lifetime change.
+# Keeping a stale texture also avoids black pages but loses this feedback.
+SHEET_PRESS = {'cancel': (4006519871, 403572), 'done': (3688950174, 400649)}
+
+
+def sheet_motion(action, swaps, pages):
+    """Follow the original 350 ms position animation through the display queue."""
+    from motion_replay import steady_entry
+
+    require(swaps and swaps[0][2:] == SHEET_PRESS[action], 'wrong sheet press '+action)
+    # Allow the same 35 ms timing tolerance as entry. The group can also
+    # start with two stationary 60 Hz ticks before the first translation.
+    gaps = [b[1]-a[1] for a, b in zip(swaps, swaps[1:])]
+    require(315000 <= swaps[-1][1]-swaps[0][1] <= 420000 and steady_entry(gaps),
+            'wrong sheet swap timing '+action)
+    matches = []
+    next_swap = 0
+    for _, read, flip, tag, total in pages:
+        for i in range(next_swap, len(swaps)):
+            _, when, key, value = swaps[i]
+            if when < read < flip <= when+50000 and (key, value) == (tag, total):
+                matches.append((i, flip, tag))
+                next_swap = i+1
+                break
+    # Identical stationary swaps can coalesce. Require moving samples
+    # in order and both ends, independently of the later thumbnail reload.
+    distinct = len({tag for _, _, tag in matches})
+    require(distinct >= 14 and matches[0][2] == swaps[0][2] and matches[-1][2] == swaps[-1][2] and
+            steady_entry([b[1]-a[1] for a, b in zip(matches, matches[1:])]),
+            'missing sheet motion on active pages '+action)
+    return dict(swaps=len(swaps), pages=len(pages), distinct=distinct,
+                duration_us=swaps[-1][1]-swaps[0][1])
+
+
+def check_sheets(text, tags):
+    """A correct gallery at both endpoints can hide a black sheet during dismissal."""
+    rows = iter(line for line in text.splitlines() if line.startswith(('UI_TEST image=', 'WM sheet=')))
+    last_page = last_time = last_swap = last_draw = 0
+    results = {}
+    for action, first, last in (('cancel', 'reopened', 'discarded'), ('done', 'chosen', 'applied')):
+        prefix = 'WM sheet='+action
+        for line in rows:
+            require(line.startswith('UI_TEST image='), 'unexpected sheet sample')
+            if f' label={first} ' in line:
+                break
+        begin = re.fullmatch(prefix+r' begin=(\d+) swap=(\d+)', next(rows, ''))
+        require(begin and int(begin[1]) > last_page and int(begin[2]) >= last_swap, 'missing sheet start '+first)
+        last_page, last_swap = map(int, begin.groups())
+        swaps, pages = [], []
+        for line in rows:
+            if line.startswith('UI_TEST image='):
+                require(f' label={last} ' in line, 'wrong sheet endpoint '+last)
+                break
+            swap = re.fullmatch(prefix+r' swap=(\d+) us=(\d+) tag=(\d+) sum=(\d+)', line)
+            if swap:
+                number, when, tag, total = map(int, swap.groups())
+                require(number == last_swap+1 and last_draw < when < 2**32
+                        and tag < 2**32 and 0 < total < 37*36*3*255, 'missing or blank sheet swap '+action)
+                swaps.append((number, when, tag, total))
+                last_swap, last_draw = number, when
+                continue
+            sample = re.fullmatch(prefix+r' page=(\d+) read=(\d+) us=(\d+) tag=(\d+) sum=(\d+) ok=1', line)
+            require(sample, 'unverified sheet page '+action)
+            page, read, time_us, tag, total = map(int, sample.groups())
+            require(page == last_page+1 and 0 < read < time_us < 2**32 and time_us > last_time and tag < 2**32 and
+                    0 < total < 37*36*3*255, 'missing or blank sheet page '+action)
+            last_page, last_time = page, time_us
+            pages.append((page, read, time_us, tag, total))
+        require(next(rows, '') == f'{prefix} end={last_page} swap={last_swap}' and pages and pages[-1][3] == tags[last] and
+                len({p[3] for p in pages} - {tags[first], tags[last]}) >= 2, 'incomplete sheet transition '+action)
+        results[action] = sheet_motion(action, swaps, pages)
+    require(not any(line.startswith('WM sheet=') for line in rows), 'extra sheet samples')
+    return results
+
+
 def check_session(session, text):
+    from motion_replay import grid_tag
+
     locks = check_locks(text)
     require(locks == dict(opened=4, unlocked=4), 'incomplete lock replay')
     device_mode.check_keys(text, ('short',)*6)
@@ -845,9 +924,12 @@ def check_session(session, text):
     images = replay_images(text)
     tapped = check_sound_steps(text)
     frames = {}
+    sheet_tags = {}
     launcher = ('home', 'unlocked', 'editor_home', 'final_home', 'last_home')
     for label, window, lock, rgb in verified_frames(session, images):
         check_render(label, rgb)
+        if label in ('reopened', 'discarded', 'chosen', 'applied'):
+            sheet_tags[label] = grid_tag(rgb)
         frames[label] = dict(window=window, lock=lock, body=body_digest(label, rgb, text, launcher),
                              tiles=sha(rgb[112*1440:268*1440]),
                              background=sha(rgb[240*1440:780*1440]))
@@ -862,6 +944,7 @@ def check_session(session, text):
             and frames['root']['window'] == frames['over_dcp']['window'] == frames['resumed']['window']
             and 'LIGHT target=256 status=0\n' in text, 'brightness or DCP resume failed')
     gallery = frames['wallpaper']
+    sheets = check_sheets(text, sheet_tags)
     require(gallery['window'] == frames['discarded']['window'] == frames['applied']['window']
             and all(frames[k]['window'] != gallery['window'] for k in ('preview', 'chosen'))
             and frames['preview']['window'] == frames['reopened']['window']
@@ -876,4 +959,4 @@ def check_session(session, text):
             'wallpaper change not reflected in both locks')
     return dict(**locks, clients=clients, frames=len(frames), brightness=2, timeout=15, idle_ms=idle_ms,
                 clock_format=12, wallpaper_changed=True, standby_clock=True, double_tap=True,
-                sound_tap_ms=tapped)
+                sound_tap_ms=tapped, sheets=sheets)

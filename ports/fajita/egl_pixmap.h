@@ -8,11 +8,13 @@ extern void texture_image_target(unsigned);
 extern void texture_image_destroy(unsigned);
 extern void native_pixels(const uint32_t *, unsigned, unsigned, int);
 
+enum pixmap_source { ORDINARY, REDIRECTED, DIRECT_BACKING, FINAL_BACKING };
 struct native_image {
     struct native_image *next;
     Pixmap pixmap;
     unsigned width, height, depth, gl_slot;
-    int handle, refs, window;
+    int handle, refs, deferred;
+    enum pixmap_source source;
 };
 struct sibling {
     struct sibling *next;
@@ -20,21 +22,111 @@ struct sibling {
     XID damage;
     unsigned char *pixels;
     unsigned texture, checked;
-    int ready;
+    int ready, resample;
 };
 static struct native_image *images;
 static struct sibling *siblings;
 static unsigned bound[32], unit;
 static XID changes, named;
+static enum pixmap_source named_source;
 
 /* Cache one name until EGL consumes it or Xlib releases it. A missed
  * or interleaved name simply takes the unconditional read path. */
-static void named_pixmap(Pixmap id) {
-    __atomic_store_n(&named, id, __ATOMIC_RELAXED);
+static void named_pixmap(Pixmap id, enum pixmap_source source) {
+    XLockDisplay(display);
+    named = id;
+    named_source = source;
+    XUnlockDisplay(display);
 }
 
-static int forget_pixmap(Pixmap id) {
-    return id && __atomic_compare_exchange_n(&named, &id, 0, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED);
+static enum pixmap_source forget_pixmap(Pixmap id) {
+    XLockDisplay(display);
+    enum pixmap_source source = ORDINARY;
+    if (id && id == named) {
+        source = named_source;
+        named = None;
+    }
+    XUnlockDisplay(display);
+    return source;
+}
+
+/* The compositor can free the same name both on unredirect and on
+ * saveBackingStore. X11 cannot drop it while EGL still needs to read it.
+ * Only the GL thread adds/removes images. Serialise the Xlib release
+ * hook's list walk with those two operations, including texture imports. */
+static int defer_window_free(Pixmap id) {
+    int held = 0;
+    XLockDisplay(display);
+    if (id && id == named)
+        named = None;
+    for (struct native_image *i = images; i; i = i->next)
+        if (i->source != ORDINARY && i->pixmap == id) {
+            i->deferred = held = 1;
+            break;
+        }
+    XUnlockDisplay(display);
+    return held;
+}
+
+/* Only opaque fullscreen windows can switch to direct rendering.
+ * Xorg can keep their actual storage current across a manual unredirect.
+ * Never keep a snapshot from the last compositor swap in its place. */
+static enum pixmap_source fullscreen_backing(Display *d, Window w) {
+    XWindowAttributes a;
+    /* The server has already confirmed the pixmap. A window that closed
+     * since then has no more writers, and its name holds its final paint. */
+    if (!XGetWindowAttributes(d, w, &a) || a.map_state == IsUnmapped)
+        return FINAL_BACKING;
+    if (a.class != InputOutput || a.map_state != IsViewable || DoesBackingStore(a.screen) == NotUseful)
+        return REDIRECTED;
+    if (a.backing_store == NotUseful) {
+        XSetWindowAttributes request = {.backing_store = WhenMapped};
+        XChangeWindowAttributes(d, w, CWBackingStore, &request);
+        if (!XGetWindowAttributes(d, w, &a) || a.map_state == IsUnmapped)
+            return FINAL_BACKING;
+        if (a.backing_store == NotUseful)
+            return REDIRECTED;
+    }
+    static int reported;
+    if (!reported) {
+        reported = 1;
+        fprintf(stderr, "EGL backed_window=1\n");
+    }
+    return DIRECT_BACKING;
+}
+
+/* Xlib allocates the ID before Xorg checks the window. Check the actual
+ * name, since the window can close even after a successful attribute
+ * query. A valid name survives unmapping until the client releases it.
+ * Keep only recent window IDs, never their pixels or backing pixmaps. */
+static Pixmap window_pixmap(Display *d, Window w, Pixmap (*name)(Display *, Window)) {
+    enum { HISTORY = 16 };
+    static Window recent[HISTORY];
+    static unsigned cursor;
+    Pixmap id = name(d, w);
+    Window root;
+    int x, y;
+    unsigned width, height, border, depth;
+    if (id && XGetGeometry(d, id, &root, &x, &y, &width, &height, &border, &depth)) {
+        unsigned i = __atomic_fetch_add(&cursor, 1, __ATOMIC_RELAXED) % HISTORY;
+        __atomic_store_n(&recent[i], w, __ATOMIC_RELAXED);
+        int fullscreen = width == GL_WIDTH && height == GL_HEIGHT && depth == 24;
+        named_pixmap(id, fullscreen ? fullscreen_backing(d, w) : REDIRECTED);
+        return id;
+    }
+    /* Do not hide a failure on a live window or an unknown XID. Leave
+     * Xlib error delivery and EGL's independent import checks intact. */
+    XWindowAttributes a;
+    int found = XGetWindowAttributes(d, w, &a);
+    if (id && w && (!found || (a.class == InputOutput && a.map_state == IsUnmapped))) {
+        for (unsigned i = 0; i < HISTORY; ++i)
+            if (__atomic_load_n(&recent[i], __ATOMIC_RELAXED) == w) {
+                fprintf(stderr, "EGL retired=%s window=%lu\n", found ? "unmapped" : "absent", (unsigned long)w);
+                return None;
+            }
+    }
+    fprintf(stderr, "EGL invalid=204\n");
+    return None;
 }
 
 static XID watch_window(Pixmap id) {
@@ -48,13 +140,35 @@ static XID watch_window(Pixmap id) {
     return XDamageCreate(display, id, 3 /* NonEmpty */);
 }
 
+static EGLImageKHR image_add(struct native_image *image) {
+    XLockDisplay(display);
+    if (image->pixmap) {
+        image->source = forget_pixmap(image->pixmap);
+        /* Multiple EGL handles can import a single live name. */
+        for (struct native_image *i = images; i; i = i->next)
+            if (i->pixmap == image->pixmap) {
+                image->source = i->source;
+                break;
+            }
+    }
+    image->handle = image->refs = 1;
+    image->next = images;
+    images = image;
+    XUnlockDisplay(display);
+    return (EGLImageKHR)image;
+}
+
 static void image_put(struct native_image *image) {
     if (--image->refs)
         return;
+    XLockDisplay(display);
     struct native_image **p = &images;
     while (*p != image)
         p = &(*p)->next;
     *p = image->next;
+    if (image->deferred && !defer_window_free(image->pixmap))
+        XFreePixmap(display, image->pixmap);
+    XUnlockDisplay(display);
     if (image->gl_slot)
         texture_image_destroy(image->gl_slot);
     free(image);
@@ -90,10 +204,7 @@ EGLImageKHR eglCreateImageKHR(EGLDisplay d, EGLContext ctx, EGLenum target,
             error = EGL_BAD_PARAMETER;
             return EGL_NO_IMAGE_KHR;
         }
-        image->handle = image->refs = 1;
-        image->next = images;
-        images = image;
-        return (EGLImageKHR)image;
+        return image_add(image);
     }
     Pixmap pixmap = (Pixmap)(uintptr_t)buffer;
     Window root;
@@ -114,9 +225,11 @@ EGLImageKHR eglCreateImageKHR(EGLDisplay d, EGLContext ctx, EGLenum target,
         error = EGL_BAD_ALLOC;
         return EGL_NO_IMAGE_KHR;
     }
-    *image = (struct native_image){images, pixmap, w, h, depth, 0, 1, 1, forget_pixmap(pixmap)};
-    images = image;
-    return (EGLImageKHR)image;
+    image->pixmap = pixmap;
+    image->width = w;
+    image->height = h;
+    image->depth = depth;
+    return image_add(image);
 }
 
 static struct native_image *live_handle(void *handle) {
@@ -167,6 +280,21 @@ void pixmap_replace(unsigned target) {
         detach_image(bound[unit]);
 }
 
+/* Only the temporary PR1.3 unbind may still be followed by a draw of
+ * this window. The last direct paint can be newer than both the texture
+ * and its damage event. Read the actual backing again before that draw. */
+int retain_window_image(void) {
+    for (struct sibling *s = siblings; s; s = s->next) {
+        enum pixmap_source source = s->image->source;
+        if (s->texture == bound[unit] && s->ready && (source == DIRECT_BACKING || source == FINAL_BACKING)) {
+            s->resample = 1;
+            s->checked = 0;
+            return 1;
+        }
+    }
+    return 0;
+}
+
 void pixmap_deleted(unsigned n, const unsigned *names) {
     for (unsigned i = 0; i < n; ++i) {
         detach_image(names[i]);
@@ -195,7 +323,7 @@ static void refresh_image(struct sibling *s, unsigned slot) {
         XRectangle *rects = XFixesFetchRegion(display, changes, &n);
         if (rects)
             XFree(rects);
-        if (s->ready && !n) {
+        if (s->ready && !n && !s->resample) {
             static int reported;
             if (!reported) {
                 reported = 1;
@@ -204,6 +332,7 @@ static void refresh_image(struct sibling *s, unsigned slot) {
             return;
         }
     }
+    s->resample = 0;
     Display *d;
     XImage *buffer = egl_upload_buffer(&d), local, *pixels = NULL;
     if (buffer && i->width*i->height <= GL_WIDTH*GL_HEIGHT) {
@@ -275,7 +404,7 @@ void glEGLImageTargetTexture2DOES(GLenum target, void *handle) {
     struct sibling *s = calloc(1, sizeof *s);
     if (!s)
         _exit(74);
-    if (image->window)
+    if (image->source != ORDINARY)
         s->damage = watch_window(image->pixmap);
     if (!s->damage && !(s->pixels = malloc((size_t)image->width*image->height*4)))
         _exit(74);

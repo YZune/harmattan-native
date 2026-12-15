@@ -247,6 +247,8 @@ def create(args):
             flags.append('-DWITH_WORKLOAD=1')
     if ui_check:
         flags.append('-DUI_CHECK=1')
+    if getattr(args, 'ui_check', False):
+        flags.append('-DSETTINGS_CHECK=1')
     if desktop_check:
         flags.append('-DDESKTOP_CHECK=1')
     if apps_check:

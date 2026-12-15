@@ -23,6 +23,20 @@ static void *next(const char *name) {
     return p;
 }
 
+/* PR1.3 uses exactly the same zero-sized RGBA upload for a temporary
+ * unbind and for final texture pool cleanup. Identify only the former
+ * to the EGL driver. Like the binding table, this belongs to the single
+ * compositor GL thread. Always run the original method, including its bind. */
+static unsigned unbinding;
+int unbinding_pixmap(void) { return unbinding != 0; }
+
+void _ZN18MTextureFromPixmap6unbindEv(void *self) {
+    void (*original)(void *) = next("_ZN18MTextureFromPixmap6unbindEv");
+    ++unbinding;
+    original(self);
+    --unbinding;
+}
+
 /* PR1.3 redirects the fullscreen client before expanding the two overlay
  * shapes. A software X server exposes the backing desktop in between.
  * Bracket just the return from direct rendering. The native manager still

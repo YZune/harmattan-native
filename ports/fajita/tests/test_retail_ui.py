@@ -17,6 +17,37 @@ import retail_ui as ui
 
 
 class RetailUI(unittest.TestCase):
+    def test_sheet_closes_on_consecutive_verified_pages(self):
+        tags = dict(reopened=10, discarded=11, chosen=10, applied=12)
+        chunks = []
+        for action, first, last, start in (('cancel', 'reopened', 'discarded', 100),
+                                           ('done', 'chosen', 'applied', 200)):
+            prefix = 'WM sheet='+action
+            chunks += [f'UI_TEST image=9 label={first} front=dcp', f'{prefix} begin={start} swap={start}']
+            for offset in range(1, 23):
+                page = start+offset
+                tag = 70+offset if offset < 22 else tags[last]
+                tag, total = ui.SHEET_PRESS[action] if offset == 1 else (tag, 400651)
+                when = start*10000+(offset-1)*16667
+                chunks.append(f'{prefix} swap={page} us={when} tag={tag} sum={total}')
+                chunks.append(f'{prefix} page={page} read={when+1000} us={when+12000} tag={tag} sum={total} ok=1')
+            chunks += [f'UI_TEST image=10 label={last} front=dcp', f'{prefix} end={start+22} swap={start+22}']
+        text = '\n'.join(chunks)
+        self.assertEqual(ui.check_sheets(text, tags)['done']['distinct'], 22)
+        for key, change in [('sum=400651', 'sum=0'), ('sum=400651', 'sum=1018980'),
+                            ('sum=400651 ok=1', 'sum=0 ok=1'), ('ok=1', 'ok=0'), ('tag=12 ', 'tag=10 '),
+                            ('page=202', 'page=201'), ('end=122', 'end=121'), ('swap=102', 'swap=103'),
+                            ('begin=200', 'begin=122'), ('sheet=cancel', 'sheet=done'),
+                            ('read=1001000', 'read=999999'), ('read=1001000', 'read=1012000'),
+                            ('us=1000000', 'us=900000'), ('us=1012000', 'us=1000500'),
+                            ('tag=4006519871 sum=403572 ok', 'tag=72 sum=400651 ok'),
+                            ('tag=3688950174 sum=400649', 'tag=1124248204 sum=402878')]:
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, 'sheet'):
+                ui.check_sheets(text.replace(key, change), tags)
+        for index in range(len(chunks)):
+            with self.subTest(removed=index), self.assertRaisesRegex(ValueError, 'sheet'):
+                ui.check_sheets('\n'.join(chunks[:index]+chunks[index+1:]), tags)
+
     def test_base_image_keeps_common_files_without_a_launcher_daemon(self):
         class Base:
             rows = {name: name for name in ('usr/bin/invoker', 'etc/meegotouch/themedaemonpriorities.conf')}

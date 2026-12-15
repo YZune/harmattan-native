@@ -92,6 +92,30 @@ These checks cover synthetic input, composition, active framebuffer contents and
 
 ## Device results
 
+### Closing a redirected window
+
+Xlib allocates a pixmap ID before Xorg has checked the window. During wallpaper editing, two Settings replays failed with `EGL invalid=201`. The next standard replay passed 40 images and 44 page readbacks with 1,882 flips, but the error later recurred. A separate trace found 21 missing pixmaps on six closures. Xorg refused 19 requests after unmapping and two after destruction. Each geometry query then returned `BadDrawable`. Checking window attributes before the request still let five invalid IDs through in an eleven-closure test.
+
+The [X11 adapter](egl_pixmap.h) checks the result of the original `XCompositeNameWindowPixmap` before handing it to PR1.3. A successfully named backing survives unmapping. If the name failed, only a window from the last 16 successful requests that is now unmapped or gone can produce `EGL retired`. The adapter returns `None`, so the original `MTextureFromPixmap::bind` releases the previous binding. A missing name on a live or unknown window fails verification with `EGL invalid=204`. Invalid EGL imports still fail independently. The [two-client test](tests/upload.h) closes windows on both sides of the request and checks the original X errors and fresh pixels after remapping.
+
+In the paired 6T stress test on 15 December 2026, all 11 editors returned to the same wallpaper list. The driver recorded 23 requests after unmapping and one after destruction across seven of those windows, with no invalid imports. The run checked 31 images and 35 page readbacks in 1,144 flips. All editor captures matched the earlier trace. Three list captures differed below the status bar only in the fading scroll indicator at columns 470–475.
+
+### Wallpaper sheet motion
+
+Those endpoint checks missed a flash on Done. In a separate run the display showed four consecutive black grids for 133 ms with no EGL errors. A second trace found a completely black first frame (409,920 pixels) while the original Settings window still contained the gallery. A valid X11 name had arrived just before unmapping. By the time the driver checked the window attributes the window was already unmapped.
+
+PR1.3 `MSheetAnimation` still moves the sheet. The 6T EGL driver needs the named pixmap until the last texture releases it. The original compositor can free the same name when switching to direct display and again when saving the window. [Xorg](session.h) supports per-window backing storage with `+bs`. The driver requests it on opaque full-screen windows, so the original client can keep painting into that storage during direct display. A successful name also retains its final pixels if the window has already closed.
+
+The temporary `MTextureFromPixmap::unbind` and final texture pool cleanup both submit identical empty RGBA images. GL alone cannot distinguish them. A [process-local adapter](compositor-compat.c) marks the duration of the original unbind call. Only in that call can [GLES](gles-client.c) retain a bound full-screen window image for another draw. It reads the live backing again, even within the same swap. Replacement, deletion and the separate pool cleanup still discard it. A trial retaining only the previous upload had lost the button press.
+
+The [Settings replay](retail_ui.py) checks Cancel and Done separately. It brackets consecutive swaps and page flips, rejects empty grids, and checks the pressed state against the first composed grids recorded before the driver change. The position animation defaults to 350 ms. Allow 35 ms of scheduling variation and up to two stationary ticks at the start. Require at least 14 distinct ordered grid matches, including both ends. Each X11 read must finish after its swap and before the flip, with at most 50 ms from swap to flip. Apply the entry gap limits to swaps and matched pages. The final page must match the gallery readback.
+
+On 15 December 2026 a separate paired 6T trace covered three cancellations and two saves. All 238 active pages matched the submitted grids. The first press on each save and all 12 later dark samples during thumbnail reload matched the original Settings window at every RGB pixel. The later dimming starts over half a second after the press and remains intact.
+
+The full Settings replay confirmed all 19 distinct composed grids on the display for each action. It covered 25 swaps and 38 flips on Cancel, 24 swaps and 40 flips on Done. The first and last swaps were 368.4 and 372.1 ms apart respectively. All four endpoint images matched the earlier failing replay below the status bar. Removing a swap or page, injecting a blank grid, invalidating the read time, or substituting the old unpressed texture failed all 415 negative cases.
+
+The separate motion replay matched all 19 Clock and all 19 Contacts entry swaps. Six edge drags covered 235 pages, including 55 early checks. At 273.091 px the Calculator entry still matched the earlier launcher body pixel for pixel. On warm entry the original Home button can be quarter-bright or only its caption can change. Both earlier captures with the same quarter-bright button and displacement matched below the status bar.
+
 ### Compositor log completeness
 
 The old reader stopped after 96 entries. A host test using a 6T report showed that an `EGL invalid=201` error at position 95 or 96 failed verification, but position 97 passed. The new reader rejects all three cases. On 15 December 2026 a separate 6T Settings build logged the first 105 swaps individually to exercise the limit. It completed 1,877 flips and all 40 captures. The report contained 96 diagnostics, including 77 swap counters. Its `complete=0` marker caused verification to fail as intended. This run is excluded from the passing results.
@@ -117,8 +141,6 @@ The first comparison read Home after the flip. During a pinch that could pick up
 Two paired 6T runs on 15 December 2026 each passed 44 images and 48 page readbacks. They completed 1,087 and 1,085 flips respectively. Both runs matched all 10 inward and 11 outward pages. The hashes of the five full images below the status bar matched the Home window, including the moving Clock hands. The six edge drags covered 236 and 235 pages with 55 samples checked in each run. P95 intervals for Lock and Home were 18 and 21 ms in the first run, 21 and 22 ms in the second. Both runs used scripted contacts. Physical finger tracking still needs a hands-on check.
 
 Two earlier runs failed the Calculator entry check. The original compositor started its crossfade during the slide. Only nine swaps were recorded for the slide, spanning 113.6 and 119.1 ms. The minimum remains ten swaps and 120 ms. The two passing runs recorded 11 and 14 swaps for that entry.
-
-In Settings, two separate replays reported `EGL invalid=201` around wallpaper editing. A diagnostic traced 21 failed pixmap imports on six editor closures. Xorg rejected 19 requests to name a window pixmap after unmapping and two after destruction. Each was followed by `BadDrawable` on the geometry query for that ID. The [EGL adapter](egl_pixmap.h) still rejects the invalid pixmap and the test still fails on this error. A subsequent standard replay passed all 40 images and 44 page readbacks with 1,882 flips. The effect on the closing frames is unknown.
 
 Before adding the two-finger tests on 15 December 2026 the paired 6T ran the original X server, mtev, `mcompositor` and Nokia Swipe. The standard motion replay passed all 40 images and 44 page readbacks with 1,067 flips and no CPU fallback. It checked 57 samples across 236 pages of six edge drags. Lock and Home had 49 and 181 frames respectively. Both had an 18 ms P95 interval. P95 ages were 17 and 20 ms. The Calculator and Clock crossfades had 15 and 16 intermediate frames.
 

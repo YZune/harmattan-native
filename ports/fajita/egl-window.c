@@ -18,7 +18,7 @@
 
 extern int gles_init(void);
 extern void gles_swap(long *, unsigned *);
-#ifdef MOTION_CHECK
+#if defined(MOTION_CHECK) || defined(SETTINGS_CHECK)
 #include "motion_tag.h"
 #endif
 static EGLint error = EGL_SUCCESS;
@@ -323,24 +323,20 @@ extern XID XFixesCreateRegion(Display *, XRectangle *, int);
 extern XRectangle *XFixesFetchRegion(Display *, XID, int *);
 #include "egl_pixmap.h"
 
-/* Track only the provenance of the pixmap returned to this client.
- * The X server and mcompositor still own redirection and its lifetime. */
+/* The X server and mcompositor still own redirection and its lifetime. */
 Pixmap XCompositeNameWindowPixmap(Display *d, Window w) {
     Pixmap (*name)(Display *, Window) = dlsym(RTLD_NEXT, "XCompositeNameWindowPixmap");
     if (!name)
         _exit(74);
-    Pixmap id = name(d, w);
-    if (d == display)
-        named_pixmap(id);
-    return id;
+    return d == display ? window_pixmap(d, w, name) : name(d, w);
 }
 
 int XFreePixmap(Display *d, Pixmap id) {
     int (*release)(Display *, Pixmap) = dlsym(RTLD_NEXT, "XFreePixmap");
     if (!release)
         _exit(74);
-    if (d == display)
-        forget_pixmap(id);
+    if (d == display && defer_window_free(id))
+        return 1;
     return release(d, id);
 }
 #ifdef MOTION_CHECK
@@ -375,7 +371,7 @@ EGLBoolean eglSwapBuffers(EGLDisplay d, EGLSurface handle) {
         e.xclient.message_type = swap_atom;
         e.xclient.format = 32;
         e.xclient.data.l[0] = serial;
-#ifdef MOTION_CHECK
+#if defined(MOTION_CHECK) || defined(SETTINGS_CHECK)
         e.xclient.data.l[1] = dx;
         e.xclient.data.l[2] = stamp;
         unsigned sum;

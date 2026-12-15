@@ -76,7 +76,7 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None):
     if '-DWITH_MCOMPOSITOR=1' in flags:
         import compositor
         inc = ['-isystem', scratch/'gles']
-        test_gl = ['-DMOTION_CHECK=1'] if '-DMOTION_CHECK=1' in flags else []
+        test_gl = [x for x in flags if x in ('-DMOTION_CHECK=1', '-DSETTINGS_CHECK=1')]
         compile_one(compositor.ADAPTER, *test_gl, *arm32[:4], '--sysroot='+str(touch_sysroot.resolve()),
                     *inc, '-fPIC', '-shared', '-Wl,--hash-style=sysv,--allow-shlib-undefined,-z,defs',
                     '-Wl,-soname,libGLESv2.so', SRC/'gles-client.c', SRC/'egl-window.c',

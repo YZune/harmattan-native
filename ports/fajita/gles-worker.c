@@ -8,13 +8,15 @@
 #include "gles_channel.h"
 #include "gles_ops.h"
 
-#ifdef MOTION_CHECK
+#if defined(MOTION_CHECK) || defined(SETTINGS_CHECK)
 #include <time.h>
 static unsigned clock_us(void) {
     struct timespec t;
     clock_gettime(CLOCK_MONOTONIC, &t);
     return (unsigned)t.tv_sec * 1000000u + t.tv_nsec / 1000u;
 }
+#endif
+#ifdef MOTION_CHECK
 static unsigned finish_us, read_us;
 #endif
 static unsigned draws, swaps, uploads, programs, failures;
@@ -284,9 +286,11 @@ static int dispatch(const struct gl_packet *p, const void *data) {
 #endif
         if (!copy_frame())
             return 0;
-#ifdef MOTION_CHECK
+#if defined(MOTION_CHECK) || defined(SETTINGS_CHECK)
         unsigned now = clock_us();
         channel->result = now;
+#endif
+#ifdef MOTION_CHECK
         finish_us += flushed - before;
         read_us += now - flushed;
         if (swaps % 100 == 99) {
