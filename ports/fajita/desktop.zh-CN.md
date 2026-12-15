@@ -68,7 +68,7 @@ PR1.3 的 Qt 和 GLib 面向单核系统构建，跨核同步问题是可能的�
 ## 缩短开发循环
 
 1. 可复用已核验的[硬件输入](hardware.zh-CN.md)，包括 SDK 头文件、PR1.3 文件系统和包缓存。头文件缺失或未通过当前校验时，再用 [sdk_headers.py](sdk_headers.py) 提取到新目录。每次构建使用新输出目录。
-2. 按[设置和锁屏指南](retail-ui.zh-CN.md)构建、核对原始文件和着色器。可选参数 `--parallel-xz` 用主机的 `xz` 命令和最多八个工作线程生成单条多块 XZ 流，块大小为 24 MiB，沿用 ARM 过滤器、8 MiB 字典和 CRC32。[内核解码器](https://raw.githubusercontent.com/torvalds/linux/v6.16/lib/xz/xz_dec_stream.c)按块处理。此选项会改变镜像摘要，通常略微增加体积。没有合适的 xz、主机内存不足或超出 60,500,000 字节限制时，在新的目录去掉该选项重建。默认构建不依赖 xz 命令。
+2. 按[设置和锁屏指南](retail-ui.zh-CN.md)构建、核对原始文件和着色器。可选参数 `--parallel-xz` 用主机的 `xz` 命令和最多八个工作线程生成单条多块 XZ 流，块大小为 24 MiB，沿用 ARM 过滤器、8 MiB 字典和 CRC32。[内核解码器](https://raw.githubusercontent.com/torvalds/linux/v6.16/lib/xz/xz_dec_stream.c)按块处理。此选项会改变镜像摘要，通常略微增加体积。没有合适的 xz、主机内存不足或超出 60,500,000 字节限制时，在新的目录去掉该选项重建。默认构建不依赖 xz 命令。配对离线构建还可以使用私有[增量构建缓存](retail-ui.zh-CN.md#增量构建)。
 3. 已核验的离线交互版可直接使用配对启动命令。单独的 `--check-phone` 可用于只读核对。`--boot` 已包含机型、配对身份、镜像、供电和槽位检查。结束后仍用 `verify.py --rootfs … --check-shader --capture … --require-hardware` 核验整轮。设备状态异常时停止。
 
 每次镜像检查只解压一次。验证程序从经过校验的同一份归档核对文件清单、规范化重打包结果和独立 cpio 目录。启动前还会重新核对基础镜像，把带本次时钟的临时副本逐字节读回。主机测试和截图回放均为开发工具，正常交互启动无需先运行它们。

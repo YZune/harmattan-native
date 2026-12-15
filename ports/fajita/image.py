@@ -88,7 +88,9 @@ class Tree:
         return {name: dict(mode=oct(e.mode), size=len(e.data), sha256=sha(e.data))
                 for name, e in sorted(self.rows.items())}
 
-    def pack(self):
+    def pack(self, *, exclude=None):
+        if exclude is not None:
+            from build_cache import PRIVATE
         out = bytearray()
         entries = sorted(self.rows.items()) + [(TRAILER, Entry(0))]
         for ino, (name, e) in enumerate(entries, 1):
@@ -97,8 +99,11 @@ class Tree:
             attrs = (ino, e.mode, 0, 0, 2 if stat.S_ISDIR(e.mode) else 1, 0, len(e.data),
                      0, 0, e.major, e.minor, len(name) + 1, 0)
             header = b'070701' + b''.join(b'%08x' % x for x in attrs)
+            start = len(out)
             out += padded(header + name.encode('ascii') + b'\0', 4)
             out += padded(e.data, 4)
+            if exclude is not None and name in PRIVATE:
+                exclude.append((start, len(out)))
         return padded(bytes(out), 512)
 
 
@@ -217,17 +222,18 @@ def parallel_ramdisk(cpio):
                           check=True, timeout=240).stdout
 
 
-def build(tree, vmlinuz, dtb, codec='gzip', *, parallel_xz=False):
+def build(tree, vmlinuz, dtb, codec='gzip', *, parallel_xz=False, cache=None):
     check_dtb(dtb)
     require(gzip.decompress(vmlinuz)[56:60] == b'ARMd', 'missing ARM64 kernel')
     k = vmlinuz + dtb
     require(len(k) + 0x8000 < 0x1000000, 'kernel overlaps initramfs')
-    cpio = tree.pack()
+    private = [] if cache else None
+    cpio = tree.pack(exclude=private)
     require(len(cpio) < RAM_LIMIT, 'unexpected initramfs size')
     require(codec in ('gzip', 'xz'), 'unknown compression')
     require(not parallel_xz or codec == 'xz', '--parallel-xz requires an XZ image')
     if parallel_xz:
-        rd = parallel_ramdisk(cpio)
+        rd = cache.ramdisk(cpio, private) if cache else parallel_ramdisk(cpio)
     elif codec == 'xz':
         # The pinned kernel has RD_XZ and XZ_DEC_ARM. Use CRC32 and the
         # 8 MiB dictionary of preset 6. Almost all executable code is ARM32.

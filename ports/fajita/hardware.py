@@ -244,7 +244,7 @@ def descriptor(wire, records):
 
 def pack(tree, out, wifi, seconds, *, rom_source=None, seed=None, usb_network=False,
          modem_check=None, scan_only=False, driver_only=False, connection_only=False, retail=False,
-         resident=False, mcompositor=False):
+         resident=False, mcompositor=False, cache=None):
     require(bool(mcompositor) == bool(retail), 'invalid compositor pack')
     require(not resident or (retail and rom_source in ('partition', 'usb')), 'invalid resident pack')
     if retail:
@@ -267,7 +267,7 @@ def pack(tree, out, wifi, seconds, *, rom_source=None, seed=None, usb_network=Fa
         selected.extend(compositor.DRIVERS)
     records = [(name, tree.rows.pop(name).data) for name in selected]
     raw = b''.join(data for _, data in records)
-    wire = gzip.compress(raw, compresslevel=6, mtime=0)
+    wire = cache.hardware(raw, MAX_WIRE) if cache else gzip.compress(raw, compresslevel=6, mtime=0)
     require(0 < len(wire) <= MAX_WIRE and 0 < len(raw) <= MAX_RAW, 'hardware pack too large')
     tree.file(BOOT, descriptor(wire, records), 0o600)
     info = dict(sha256=sha(wire), bytes=len(wire), wifi=wifi, seconds=seconds)

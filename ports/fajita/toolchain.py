@@ -12,7 +12,7 @@ SRC = Path(__file__).resolve().parent
 HELPERS = SRC.parents[1]/'common'/'armel'
 
 
-def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None):
+def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, *, cache=None):
     compiler = os.environ.get('HARMATTAN_ARMEL_CLANG', 'clang')
     resource = Path(subprocess.check_output([compiler, '-print-resource-dir'], text=True).strip())
     musl = scratch/'musl'/'usr'
@@ -35,9 +35,15 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None):
             result.append(path)
         return result
 
+    def compile_file(out, command):
+        if cache and out.name not in ('init', 'load-pack', 'hardware'):
+            cache.compile(command, out, scratch)
+        else:
+            subprocess.run([*command, '-o', out], check=True)
+
     def compile_one(output, *args):
         out = scratch/Path(output).name
-        subprocess.run([*cflags, *args, '-o', out], check=True)
+        compile_file(out, [*cflags, *args])
         tree.file(output, out.read_bytes(), 0o755)
 
     for target, source in (('arm-linux-gnueabihf', 'armv7'), ('aarch64-linux-musl', 'arm64')):
@@ -50,12 +56,12 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None):
         includes = [cxx, cxx/'arm-linux-gnueabi', resource/'include', inc, qt, qt/'QtCore',
                     qt/'QtDBus', qt/'QtGui']
         obj = scratch/(name+'.o')
-        subprocess.run([compiler, *arm32[:4], '--sysroot='+str(sysroot.resolve()),
+        compile_file(obj, [compiler, *arm32[:4], '--sysroot='+str(sysroot.resolve()),
                         '-fno-stack-protector', '-fno-exceptions', '-fno-rtti',
                         *options, '-nostdinc', '-std=gnu++98',
                         *[arg for p in includes for arg in ('-isystem',p)],
                         '-DQT_NO_DEBUG', '-DQT_NO_EXCEPTIONS', '-O2', '-Wall', '-Wextra', '-Werror',
-                        '-c', SRC/(name+'.cpp'), '-o', obj], check=True)
+                        '-c', SRC/(name+'.cpp')])
         return obj
 
     if context_sysroot:

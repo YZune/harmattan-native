@@ -1,0 +1,189 @@
+"""Private, content-addressed build intermediates for the paired offline desktop."""
+from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
+import gzip
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import stat
+import struct
+import subprocess
+import tempfile
+import threading
+import zlib
+
+from image import file_sha, require, sha, padded
+
+BLOCK = 24 * 1024**2
+# Split around the only records containing the phone/run identity. Never
+# persist those blocks or allow a size change there to shift every other hit.
+PRIVATE = ('init', 'var/lib/dbus/machine-id', 'etc/hot-time')
+
+
+def checksum(data):
+    return struct.pack('<I', zlib.crc32(data))
+
+
+def join_blocks(streams):
+    """Join single-block XZ streams by rebuilding only the index and footer.
+
+    Linux consumes one stream. The entries are already encoded VLIs, and
+    both lengths are positive so their final bytes cannot be zero padding.
+    The usual image round trip checks every expanded byte before publication.
+    """
+    require(0 < len(streams) < 128, 'wrong number of cached XZ blocks')
+    header = streams[0][:12]
+    require(header[:8] == b'\xfd7zXZ\x00\x00\x01' and header[8:] == checksum(header[6:8]),
+            'invalid XZ header')
+    blocks = [header]
+    index = bytearray((0, len(streams)))
+    for data in streams:
+        size = 4*(1+struct.unpack_from('<I', data[-8:])[0])
+        require(data[:12] == header and data[-4:] == b'\x00\x01YZ' and
+                data[-12:-8] == checksum(data[-8:-2]) and 8 <= size <= 28 and len(data) > 24+size,
+                'invalid XZ block footer')
+        entry = data[-12-size:-12]
+        require(entry[:2] == b'\x00\x01' and entry[-4:] == checksum(entry[:-4]),
+                'expected a single XZ block')
+        index.extend(entry[2:-4].rstrip(b'\0'))
+        blocks.append(data[12:-12-size])
+    records = padded(bytes(index), 4)
+    footer = struct.pack('<I', len(records)//4)+header[6:8]
+    return b''.join([*blocks, records, checksum(records), checksum(footer), footer, b'YZ'])
+
+
+class Cache:
+    def __init__(self, directory):
+        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        info = directory.lstat()
+        require(stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid() and not info.st_mode & 0o077,
+                'build cache needs a private directory owned by this user')
+        self.root = directory.resolve()
+        self.stats = Counter()
+        self.lock = threading.Lock()
+        self.tools = None
+
+    def get(self, kind, key, limit, produce):
+        require(kind in ('compiler', 'hardware', 'xz'), 'unknown cache type')
+        code = sha(json.dumps(['fajita-cache-1', kind, key], sort_keys=True).encode())
+        path = self.root/(kind+'-'+code)
+        try:
+            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        except FileNotFoundError:
+            data = produce()
+            require(0 < len(data) <= limit, 'oversized '+kind+' cache entry')
+            # Publish an entire object or nothing. A concurrent builder may
+            # have published the same key while we ran the compiler.
+            with tempfile.NamedTemporaryFile(dir=self.root) as tmp:
+                tmp.write(hashlib.sha256(code.encode()+data).digest())
+                tmp.write(data)
+                tmp.flush()
+                try:
+                    os.link(tmp.name, path)
+                except FileExistsError:
+                    pass
+            outcome = 'miss'
+        else:
+            with os.fdopen(fd, 'rb') as f:
+                info = os.fstat(fd)
+                require(stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid() and
+                        not info.st_mode & 0o077 and 32 < info.st_size <= limit+32,
+                        'invalid '+kind+' cache entry')
+                digest = f.read(32)
+                data = f.read(limit+1)
+            require(len(data) == info.st_size-32 and hashlib.sha256(code.encode()+data).digest() == digest,
+                    'corrupt '+kind+' cache entry')
+            outcome = 'hit'
+        with self.lock:
+            self.stats[kind+'_'+outcome] += 1
+        return data
+
+    def hardware(self, raw, limit):
+        key = ['gzip-6', zlib.ZLIB_RUNTIME_VERSION, sha(raw)]
+        wire = self.get('hardware', key, limit, lambda: gzip.compress(raw, compresslevel=6, mtime=0))
+        stream = zlib.decompressobj(31)
+        require(stream.decompress(wire, len(raw)+1) == raw and stream.eof and not stream.unused_data,
+                'cached hardware extension changed')
+        return wire
+
+    def ramdisk(self, cpio, excluded):
+        xz = shutil.which('xz')
+        require(xz, '--parallel-xz needs the xz command')
+        program = file_sha(Path(xz))
+        args = ['--format=xz', '--threads=1', '--no-adjust', '--check=crc32', '--arm',
+                '--lzma2=preset=6', '--stdout']
+
+        def encode(task):
+            start, end, private = task
+            chunk = cpio[start:end]
+
+            def run():
+                return subprocess.run([xz, *args], input=chunk, stdout=subprocess.PIPE, env={},
+                                      check=True, timeout=240).stdout
+            if private:
+                return run()
+            return self.get('xz', [program, args, sha(chunk)], BLOCK+65536, run)
+
+        tasks = []
+        offset = 0
+        for start, end in [*excluded, (len(cpio), len(cpio))]:
+            require(offset <= start <= end <= len(cpio), 'invalid RAM cache boundaries')
+            tasks.extend((i, min(i+BLOCK, start), False) for i in range(offset, start, BLOCK))
+            if end > start:
+                tasks.append((start, end, True))
+            offset = end
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            return join_blocks(list(pool.map(encode, tasks)))
+
+    def compile(self, command, out, scratch):
+        """Cache only the local toolchain's explicit -nostdlib links and Qt objects.
+
+        Reprocess all includes on every invocation. The link recipe has no library
+        search paths. Every binary input, including CRT objects, is an explicit file.
+        """
+        args = [str(arg) for arg in command]
+        if self.tools is None:
+            linker = subprocess.check_output([args[0], '-print-prog-name=ld.lld'], text=True).strip()
+            paths = [shutil.which(tool) for tool in (args[0], linker)]
+            require(all(paths), 'build cache needs the Clang and LLD executables')
+            self.tools = [file_sha(Path(path)) for path in paths]
+        inputs = []
+        sources = []
+        preprocessing = []
+        recipe = []
+        for arg in args:
+            # The per-boot macros are passed to multiple programs but used
+            # only by init. Any expansion still changes the preprocessed text.
+            if not arg.startswith(('-DRUN_ID=', '-DDEVICE_ID=')):
+                recipe.append(arg.replace(str(scratch), '$scratch'))
+            if arg.startswith('-') or not Path(arg).is_file() or arg == args[0]:
+                preprocessing.append(arg)
+            elif Path(arg).suffix in ('.S', '.c', '.cpp'):
+                sources.append(arg)
+                preprocessing.append(arg)
+                inputs.append(file_sha(Path(arg)))
+            else:
+                inputs.append(file_sha(Path(arg)))
+        if sources:
+            expanded = subprocess.check_output([*preprocessing, '-E', '-P', '-Qunused-arguments'])
+            inputs.append(sha(expanded))
+        key = [self.tools, out.name, recipe, inputs]
+
+        def validate(data):
+            require(data.startswith(b'\x7fELF') and not any(
+                arg.split('=', 1)[1].strip('"').encode() in data
+                for arg in args if arg.startswith(('-DRUN_ID=', '-DDEVICE_ID='))),
+                'bad or session-specific compiler output')
+            return data
+
+        def run():
+            subprocess.run([*args, '-o', out], check=True)
+            return validate(out.read_bytes())
+
+        data = validate(self.get('compiler', key, 16*1024**2, run))
+        if not out.exists():
+            out.write_bytes(data)
+        else:
+            require(out.read_bytes() == data, 'inconsistent build output')

@@ -1,0 +1,119 @@
+"""Incremental builds must still expand to precisely the current inputs."""
+import gzip
+from pathlib import Path
+import shutil
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import build_cache
+import image
+
+
+class TestCache(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.cache = build_cache.Cache(self.root/'private')
+
+    def test_directory(self):
+        link = self.root/'link'
+        link.symlink_to(self.cache.root)
+        with self.assertRaises(ValueError):
+            build_cache.Cache(link)
+        self.cache.root.chmod(0o755)
+        with self.assertRaises(ValueError):
+            build_cache.Cache(self.cache.root)
+
+    def test_pack_receipt(self):
+        raw = b'hardware'*800
+        cold = self.cache.hardware(raw, 10000)
+        self.assertEqual(cold, gzip.compress(raw, compresslevel=6, mtime=0))
+        self.assertEqual(cold, self.cache.hardware(raw, 10000))
+        changed = self.cache.hardware(raw+b'!', 10000)
+        self.assertNotEqual(cold, changed)
+        self.assertEqual(self.cache.stats, dict(hardware_hit=1, hardware_miss=2))
+        files = list(self.cache.root.iterdir())
+        files[0].write_bytes(files[1].read_bytes())
+        with self.assertRaisesRegex(ValueError, 'corrupt'):
+            for data in (raw, raw+b'!'):
+                self.cache.hardware(data, 10000)
+
+    @unittest.skipUnless(shutil.which('xz'), 'xz required for optional parallel compression')
+    def test_offsets_and_private_blocks(self):
+        tree = image.Tree()
+        for path in ['bin/xbridge', 'init', 'lib/shared', 'var/lib/dbus/machine-id', 'var/other']:
+            tree.file(path, path.encode()*40)
+        spans = []
+        raw = tree.pack(exclude=spans)
+        self.assertEqual(raw, tree.pack())
+        self.assertEqual(len(spans), 2)
+        for start, end in spans:
+            self.assertIn(raw[start+110:].split(b'\0', 1)[0].decode(), build_cache.PRIVATE)
+        with patch.object(build_cache, 'BLOCK', 768):
+            first = self.cache.ramdisk(raw, spans)
+            self.assertEqual(raw, image.decompress_ramdisk(first, 'xz'))
+            count = self.cache.stats['xz_miss']
+            change = bytearray(raw)
+            change[spans[0][1]-1] ^= 1
+            fresh = self.cache.ramdisk(bytes(change), spans)
+            self.assertNotEqual(first, fresh)
+            self.assertEqual(image.decompress_ramdisk(fresh, 'xz'), change)
+            self.assertEqual(self.cache.stats, dict(xz_hit=count, xz_miss=count))
+            change[120] ^= 1
+            modified = self.cache.ramdisk(bytes(change), spans)
+            self.assertEqual(image.decompress_ramdisk(modified, 'xz'), change)
+            self.assertEqual(self.cache.stats['xz_miss'], count+1)
+        with self.assertRaises(ValueError):
+            build_cache.join_blocks([first])
+        with self.assertRaises(ValueError):
+            build_cache.join_blocks([first[:-1]])
+
+    @unittest.skipUnless(shutil.which('clang') and shutil.which('ld.lld'), 'requires Clang and LLD')
+    def test_recompile_changed_header_and_flags(self):
+        source = self.root/'example.c'
+        source.write_text('#include "value.h"\nint value(void) { return VALUE+OFFSET; }\n')
+        header = self.root/'value.h'
+        header.write_text('#define VALUE 1\n')
+
+        def run(n, offset=1):
+            scratch = self.root/str(n)
+            scratch.mkdir()
+            out = scratch/'test.o'
+            self.cache.compile(['clang', '--target=aarch64-linux-musl', '-c', source,
+                                f'-DOFFSET={offset}', f'-DRUN_ID="individual-{n}"'], out, scratch)
+            return out.read_bytes()
+        first = run(1)
+        self.assertEqual(first, run(2))
+        header.write_text('#define VALUE 2\n')
+        other = run(3)
+        self.assertNotEqual(other, first)
+        self.assertNotEqual(other, run(4, 2))
+        self.assertEqual(self.cache.stats, dict(compiler_hit=1, compiler_miss=3))
+
+    def test_reject_session_specific_output_before_publication(self):
+        self.cache.tools = ['compiler', 'linker']
+        out = self.root/'example.o'
+
+        def compile_id(*_, **kwargs):
+            out.write_bytes(b'\x7fELF-session-marker')
+
+        for macro in ('RUN_ID', 'DEVICE_ID'):
+            with patch.object(build_cache.subprocess, 'run', side_effect=compile_id):
+                with self.assertRaisesRegex(ValueError, 'session-specific'):
+                    self.cache.compile(['clang', f'-D{macro}="session-marker"'], out, self.root)
+        self.assertFalse(list(self.cache.root.iterdir()))
+
+    def test_same_size_changed_input_and_replaced_entry(self):
+        old, new = b'first', b'other'
+        self.cache.hardware(old, 1000)
+        path, = self.cache.root.iterdir()
+        other = self.root/'substitution'
+        path.rename(other)
+        path.symlink_to(other)
+        with self.assertRaises(OSError):
+            self.cache.hardware(old, 1000)
+        self.assertEqual(gzip.decompress(self.cache.hardware(new, 1000)), new)

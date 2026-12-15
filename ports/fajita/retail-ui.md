@@ -207,3 +207,17 @@ python3.12 -B ports/fajita/verify.py "$BUILD" --rootfs "$ROOTFS" --check-shader 
 ```
 
 The boot image fixes each size and SHA-256 before the session. After the hardware extension receipt and readiness marker, the host sends the selected bytes once. PID 1 checks each digest, writes only fixed RAM paths and restarts only the UID 1000 clock service. The last cycle restores the original adapter. Check module mappings, the new D-Bus owner, read-only clock queries, screenshots, normal return and unchanged slots. Each cycle time includes a 600 ms settling interval. New unlisted code requires a fresh image. There is no command listener, clock-setting request, radio experiment or resident mode. A trial cannot replace a full replay.
+
+### Incremental builds
+
+On the paired offline desktop add `--parallel-xz --build-cache "$CACHE"` to the normal build. Choose a separate, user-owned private directory outside Git. Give each build and capture a new output directory. Only use a trusted local cache. It contains compressed private inputs and compiled code. Omit both options for an uncached default build.
+
+The build prints hit and miss counts. [The cache](build_cache.py) keys compiler outputs by tool binaries, arguments, preprocessed sources and linked files. It always rebuilds PID 1, the hardware service and extension loader. It reuses hardware compression only for identical raw bytes. The single XZ stream uses blocks up to 24 MiB, with separate uncached blocks for PID 1, the machine ID and any clock trial plan. The block boundaries can change image size and digest.
+
+The original filesystem, package and ELF checks still run. The image must unpack to the exact new tree and the hardware payload must expand to its current bytes. A corrupt cache entry stops the build. Preserve it for inspection and choose a new cache directory. Check every new image and its original filesystem and shader, pin it independently and follow the same paired workflow. Profiles and receipts cannot be reused across builds.
+
+### Local measurements on 15 December 2026
+
+On the paired 6T, time from RAM boot acknowledgement to fastboot return was 76 s for Wallpaper, 72 s for Phone, 64 s for Keyboard, 61 s for Launch and 63 s for Lock. The full Settings and Motion replays each took 180 s. The shorter schedules cover fewer actions and have separate verdicts. Phone still took 72 s with the trace enabled. The two trial builds and restoration took 724, 703 and 709 ms respectively from the restart request through the clock query on the last trial run. The whole launch probe still took 61 s.
+
+On the same build host, three alternating Phone builds per configuration gave median build times of 25.47 s with parallel XZ alone and 14.51 s with a warm cache. Including the separate original filesystem and shader checks, the medians were 30.73 and 19.79 s. Initial cache population took 27.35 s for the build alone. Changing from Phone to Settings rebuilt five of 23 cacheable compiler outputs and two of nine reusable XZ blocks. All builds used new output directories. These measurements exclude investigation time and human interaction.

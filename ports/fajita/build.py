@@ -231,6 +231,16 @@ def create(args):
                 'USB networking needs a dedicated radio-free panel build without tests or ROM mode')
     require(args.panel_usb or boot_a is not None, 'missing panel pairing or resident target')
     require(not args.rehearse_rom or resident_mode, 'only the resident desktop uses a rehearsal')
+    cache = None
+    cache_dir = getattr(args, 'build_cache', None)
+    if cache_dir is not None:
+        import build_cache
+        require(parallel_xz and args.panel_usb and retail_mode and not resident_mode and
+                not args.rehearse_rom and not wireless and not modem_check and
+                not cache_dir.resolve().is_relative_to(args.out.resolve()) and
+                not args.out.resolve().is_relative_to(cache_dir.resolve()),
+                'build cache requires a separate directory and a paired offline --parallel-xz desktop')
+        cache = build_cache.Cache(cache_dir)
     out = args.out.resolve()
     out.mkdir(parents=True, exist_ok=False)
     rid = args.run_id or 'HT6'+secrets.token_hex(5).upper()
@@ -444,7 +454,7 @@ def create(args):
             desktop.install(tree, retail.origins, fixtures=desktop_check or apps_check, music=apps_check)
             if resident_mode:
                 resident.install(tree, args.chinese)
-        build_tools(tree, scratch, flags, args.power_context, args.touch_context)
+        build_tools(tree, scratch, flags, args.power_context, args.touch_context, cache=cache)
         if trials:
             import hot_time
             plan = hot_time.stage(trials, tree, out)
@@ -457,7 +467,7 @@ def create(args):
                                   rom_source=rom_source, seed=seed, usb_network=args.usb_network,
                                   modem_check=modem_check, scan_only=scan_only, driver_only=driver_only,
                                   connection_only=connection_only, retail=retail_mode, resident=resident_mode,
-                                  mcompositor=bool(gles))
+                                  mcompositor=bool(gles), cache=cache)
             if args.acoustic_check:
                 extra['acoustic_check'] = True
             if args.storage_survey:
@@ -471,7 +481,9 @@ def create(args):
         verify_mode(tree, rid, device, args.keyboard, panel, standalone=standalone, ui_check=ui_check)
         require(not any('qemu' in path.lower() for path in tree.rows), 'unexpected emulator file')
         codec = 'xz' if args.organiser or args.chinese else 'gzip'
-        data = image.build(tree, kernel, dtb, codec, parallel_xz=parallel_xz)
+        data = image.build(tree, kernel, dtb, codec, parallel_xz=parallel_xz, cache=cache)
+        if cache:
+            print('Build cache', json.dumps(cache.stats, sort_keys=True), flush=True)
         require(len(data) <= image.LIMIT, 'exceeds the RAM boot size limit')
         image.verify(data, kernel+dtb, tree)
     report = dict(run_id=rid, usb_id=device, mode=role, keyboard=args.keyboard, service_mapper=True,
@@ -540,6 +552,8 @@ def main():
     parser.add_argument('--rootfs', type=Path, required=True, help='original PR1.3 ext4')
     parser.add_argument('--packages', type=Path, required=True, help='directory matching inputs.json')
     parser.add_argument('--out', type=Path, required=True, help='new private directory')
+    parser.add_argument('--build-cache', type=Path, metavar='DIR',
+                        help='private incremental cache for paired offline --parallel-xz builds')
     parser.add_argument('--parallel-xz', action='store_true',
                         help='use the host xz command for a faster, slightly larger XZ image')
     parser.add_argument('--xorg-inputs', type=Path, metavar='DIR',
