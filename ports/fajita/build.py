@@ -300,6 +300,8 @@ def create(args):
         flags.append('-DHOT_TIME=1')
     if live:
         flags.append('-DLIVE_SESSION=1')
+        if live == 'speaker':
+            flags.append('-DLIVE_AMP_STATUS=1')
         if live in transport_dev.MODULES:
             module = transport_dev.MODULES[live].replace('-', '_')
             flags += ['-DLIVE_TRANSPORT=1', f'-DTRANSPORT_MODULE="/sys/module/{module}"',

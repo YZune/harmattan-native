@@ -14,8 +14,18 @@ import panel_dev
 from rebuild_module import private, approved
 
 SRC = Path(__file__).resolve().parent
-MODULES = {'touch': 'rmi_i2c'}
-ENTRY = {'touch': 'static int rmi_i2c_read_block'}
+MODULES = {'touch': 'rmi_i2c', 'speaker': 'fajita_amp'}
+ENTRY = {'touch': 'static int rmi_i2c_read_block',
+         'speaker': 'static int tfa9894_revision'}
+TYPES = {
+    'touch': 'struct rmi_transport_dev;\ntypedef int live_read_fn(struct rmi_transport_dev *, u16, void *, size_t);',
+    'speaker': 'struct regmap;\ntypedef int live_read_fn(struct regmap *, unsigned int *);',
+}
+
+
+def version(target):
+    return (SRC/'transport_version.h').read_text().replace(
+        "/* Insert the target's live_read_fn type here. */", TYPES[target]).encode()
 
 
 def with_driver(lock, target, tree=None, owner=None):
@@ -25,9 +35,12 @@ def with_driver(lock, target, tree=None, owner=None):
     name = MODULES[target]+'.ko'
     expected = lock['transport'][target]['checked.ko']
     if tree is not None:
-        require(owner is not None and pins(target, owner) == lock['transport'][target] and
-                sha(tree.resolve(name)) == lock['modules'][name], 'wrong driver or base')
-        del tree.rows[name]
+        require(owner is not None and pins(target, owner) == lock['transport'][target], 'wrong driver')
+        if target == 'speaker':
+            require(name not in tree.rows and name not in lock['modules'], 'duplicate status driver')
+        else:
+            require(sha(tree.resolve(name)) == lock['modules'][name], 'wrong driver base')
+            del tree.rows[name]
         tree.file(name, (owner/'checked.ko').read_bytes(), 0o600)
     return dict(lock, modules={**lock['modules'], name: expected})
 
@@ -46,22 +59,35 @@ def touch(src, out):
         '\treturn remember_client(client);\n}\n\nstatic int rmi_i2c_suspend')
 
 
+def speaker(src, out):
+    path = out/'fajita_amp.c'
+    shutil.copyfile(SRC/'transport_amp.c', path)
+    (out/'Kbuild').write_text('obj-m := fajita_amp.o\n')
+    raw = path.read_text()
+    context = raw[:raw.index(ENTRY['speaker'])]
+    return path, context, 'static int match_amp', None
+
+
 def setup(target, src, out):
-    path, context, stop, (a, b) = touch(src, out)
+    prepare = {'touch': touch, 'speaker': speaker}
+    path, context, stop, probe = prepare[target](src, out)
     raw = path.read_text()
     entry = ENTRY[target]
-    require(all(raw.count(k) == 1 for k in (entry, stop, a)), 'unexpected transport source')
+    require(all(raw.count(k) == 1 for k in (entry, stop)), 'unexpected transport source')
     begin, end = raw.index(entry), raw.index(stop)
     part = raw[begin:end]
-    signature = entry.split()[-1]
     body = '#include "transport_context.h"\n\n'+part
-    link = part.replace(entry, entry.replace(signature, 'original_read'))
+    link = part.replace(entry, entry.replace(entry.split()[-1], 'original_read'))
     owner = raw[:begin]+link+'#include "transport_owner.h"\n\n'+raw[end:]
-    path.write_text(owner.replace(a, b))
+    if probe:
+        a, b = probe
+        require(owner.count(a) == 1, 'unexpected probe')
+        owner = owner.replace(a, b)
+    path.write_text(owner)
     (out/'read.c').write_text(body)
     (out/'transport_context.h').write_text(context)
-    for f in ('transport_owner.h', 'transport_version.h'):
-        shutil.copyfile(SRC/f, path.parent/f)
+    shutil.copyfile(SRC/'transport_owner.h', path.parent/'transport_owner.h')
+    (path.parent/'transport_version.h').write_bytes(version(target))
     shutil.copyfile(SRC/f'transport_{target}.h', path.parent/'transport_read.h')
     return body
 
@@ -69,7 +95,7 @@ def setup(target, src, out):
 def pins(target, out):
     files = ['checked.ko', 'read.c', 'Module.symvers', 'transport_context.h']
     return {**{k: file_sha(out/k) for k in files},
-            'version': file_sha(SRC/'transport_version.h'),
+            'version': sha(version(target)),
             'registration': file_sha(SRC/'transport_revision.c')}
 
 
@@ -109,9 +135,10 @@ def rebuild(kit, owner, target, out, seq, data, digest):
         (out/'read.c').write_bytes(data)
         (out/'methods.c').write_text(link(target, data))
         shutil.copyfile(owner/'transport_context.h', out/'transport_context.h')
-        for h in (root/'linux/drivers/input/rmi4').glob('rmi*.h'):
-            shutil.copyfile(h, out/h.name)
-        shutil.copyfile(SRC/'transport_version.h', out/'transport_version.h')
+        if target == 'touch':
+            for h in (root/'linux/drivers/input/rmi4').glob('rmi*.h'):
+                shutil.copyfile(h, out/h.name)
+        (out/'transport_version.h').write_bytes(version(target))
         shutil.copyfile(SRC/'transport_revision.c', out/'registration.c')
         (out/'Kbuild').write_text(f'obj-m := {module}.o\n{module}-y := methods.o registration.o\n'
                                   f'CFLAGS_registration.o += -DDRIVER_REVISION={seq}\n')
@@ -135,7 +162,7 @@ def validate(session, seq, target, data, source):
     require(sha(original) == r['source'] == source.hex() and r['module'] == sha(data) and
             r['target'] == target and r['seq'] == seq and r['build_us'] > 0 and
             (folder/'checked.ko').read_bytes() == data and ('name=fajita_rev'+str(seq)+'\0').encode() in data and
-            len(deps) == 1 and MODULES[target].replace('-', '_').encode() in deps[0].split(b',') and
+            len(deps) == 1 and MODULES[target].encode() in deps[0].split(b',') and
             (folder/'methods.c').read_text() == link(target, original) and
             r['methods'] == sha(code) and text_section(data).startswith(code),
             'unpaired transport implementation')

@@ -81,6 +81,10 @@ static int live_poll(void) {
         if (!strstr(report, "\nLIGHT target=") || !strstr(report, "\nPROCESS Swipe "))
             return 1;
 #endif
+#ifdef LIVE_AMP_STATUS
+        if (module("/fajita_amp.ko"))
+            return 0;
+#endif
         char token[33];
         if (syscall(SYS_getrandom, nonce, sizeof nonce, 0) != sizeof nonce)
             return 0;

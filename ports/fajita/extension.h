@@ -116,6 +116,12 @@ static void monitor_hardware(void) {
             loader = -1;
             int rc = WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
             say("PACK result=%d\n", rc);
+#ifdef LIVE_TRANSPORT
+            /* Preserve the verified load boundary even if probing the
+             * replacement transport or starting the desktop stalls. */
+            if (port >= 0)
+                send_frame();
+#endif
             if (!rc)
                 start_loaded_hardware(&hardware_service);
         }

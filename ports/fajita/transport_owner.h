@@ -50,6 +50,7 @@ static void reader_done(int failed)
 
 #include "transport_read.h"
 
+#ifndef FAJITA_STATUS_CLIENT
 static void forget_client(void *data)
 {
 	mutex_lock(&reader_lock);
@@ -72,6 +73,8 @@ static int remember_client(struct i2c_client *client)
 		return rc;
 	return devm_add_action_or_reset(&client->dev, forget_client, client);
 }
+
+#endif
 
 static int select_reader(const char *value, const struct kernel_param *kp)
 {

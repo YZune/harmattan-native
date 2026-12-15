@@ -6,6 +6,11 @@ from image import require
 
 
 def check(text, rows, finish, events, target):
+    loads = re.findall(r'^module /fajita_amp\.ko (.*)$', text, re.M)
+    require(loads == (['loaded'] if target == 'speaker' else []), 'wrong speaker status driver')
+    if target == 'speaker':
+        require(text.index('UI_TEST image=6 label=raised ') < text.index('module /fajita_amp.ko ') <
+                text.index('LIVE opened=speaker '), 'wrong speaker status startup order')
     pages = [e for e in events if e['kind'] == 'page']
     lines = iter(re.findall(r'^TRANSPORT (.*)$', text, re.M))
     require(rows and not re.search(r'^(?:MODULE|BACKLIGHT|DRIVER_REV) ', text, re.M), 'mixed revision types')

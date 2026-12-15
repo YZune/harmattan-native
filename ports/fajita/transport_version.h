@@ -1,8 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 #include <linux/module.h>
 
-struct rmi_transport_dev;
-typedef int live_read_fn(struct rmi_transport_dev *, u16, void *, size_t);
+/* Insert the target's live_read_fn type here. */
 
 struct fajita_reader {
 	struct module *owner;

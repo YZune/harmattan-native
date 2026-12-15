@@ -982,6 +982,14 @@
       "transport_context.h": "c952a598c8679bdec829f06d883f85195b78bc9d00990fa2c0f64277c0e89320",
       "version": "ba47c67cb26c58075752eb7c29bc781ce453c6a0ca8451e60fc0888d7df9351b",
       "registration": "4131f98e50656e3749b25f4e155750dc02ecc808396ae1dc1f95c17fdbc07ffa"
+    },
+    "speaker": {
+      "checked.ko": "708598c289451e2f2eda7c0cae9aa122031e3f1b352f8755b4c2220dd0305ffe",
+      "read.c": "467ed5a45ccad9251216b8e5084d79eb48a7c8cf4b6784bd006e9a69578815ad",
+      "Module.symvers": "eec39b848252939e70304af5e000c4915b4074a701c36991b400211783b06005",
+      "transport_context.h": "b1afbd81f62a06ad37e898fc2ecc1cfef7dcab3d2f01e295823ac63a21dff851",
+      "version": "1a3029d3e04c8dafe21a6abcc7bec5614361f4025d17d43d704c1fea06a578da",
+      "registration": "4131f98e50656e3749b25f4e155750dc02ecc808396ae1dc1f95c17fdbc07ffa"
     }
   },
   "panel_driver": {

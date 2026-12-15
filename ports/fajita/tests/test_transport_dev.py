@@ -46,6 +46,23 @@ class TransportTest(unittest.TestCase):
             with self.subTest(a=a, b=b), self.assertRaises(ValueError):
                 self.check(REPORT.replace(a, b))
 
+    def test_speaker_starts_after_launch(self):
+        start = 'UI_TEST image=6 label=raised test\n'
+        load = 'module /fajita_amp.ko loaded\n'
+        window = 'LIVE opened=speaker test\n'
+        events = [dict(kind='page', read_us=t, us=t+2) for t in (50, 109, 130)]
+
+        def check(prefix):
+            rows = [dict(target='speaker', seq=1, verified=30, done=60)]
+            transport_checks.check(prefix+REPORT, rows, dict(verified=100, done=140), events, 'speaker')
+
+        check(start+load+window)
+        for prefix in (start+window, start+load*2+window, load+start+window, start+window+load):
+            with self.assertRaises(ValueError):
+                check(prefix)
+        with self.assertRaises(ValueError):
+            self.check(load+REPORT)
+
     def test_selection(self):
         key, nonce = bytes(32), bytes(16)
         lock = json.loads((dev.SRC/'inputs.json').read_bytes())
@@ -61,8 +78,12 @@ class TransportTest(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     live.decode(target, key, nonce, 1, live.encode(key, nonce, 1, other, bytes(1024), b'z'*32))
             pinned = dev.with_driver(lock, target)
-            self.assertEqual(pinned['modules'][name+'.ko'], lock['transport'][target]['checked.ko'])
+            selected = lock['transport'][target]
+            self.assertIs(pinned['hardware'], lock['hardware'])
+            self.assertEqual(pinned['modules'], {**lock['modules'], name+'.ko': selected['checked.ko']})
             self.assertNotEqual(pinned['modules'], lock['modules'])
+            self.assertEqual(target == 'speaker', name+'.ko' not in lock['modules'])
+            self.assertEqual(dev.sha(dev.version(target)), selected['version'])
         self.assertIs(dev.with_driver(lock, 'driver'), lock)
         with self.assertRaises(ValueError):
             dev.with_driver(lock, 'driver', owner=Path('.'))

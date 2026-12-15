@@ -368,6 +368,10 @@ Keep the synchronous signature, lifetime and bus locking intact. Only use truste
 
 The [RMI transport](transport_touch.h) dispatches the real block read, including the original page mutex. The hardware check reads a fixed page descriptor through the registered transport. It does not consume touch events. Three distinct implementations passed in one paired launch on the 6T. This replay does not establish physical touch on those revisions.
 
+For the speaker use `TARGET=speaker` with its own owner and session. Keep the original codec module and the whole hardware pack unchanged. Two early full codec rebuilds stalled before the live window. A separate pack receipt confirmed successful transfer on the second boot. The precise startup fault is unresolved. Do not use those builds.
+
+After the seventh launch image PID 1 loads a [read-only status module](transport_amp.c). It locates the bound TFA9894 and uses its public regmap under the device lock. Each [check](transport_speaker.h) requires the chip revision read to succeed. Three different implementations passed together on the paired 6T, including the regular audio, firmware and PCM checks. This covers speaker status only. The codec, playback, DSP, gain and calibration paths stay unchanged. The checks do not establish audibility.
+
 ### Incremental builds
 
 On the paired offline desktop add `--parallel-xz --build-cache "$CACHE"` to the normal build. Choose a separate, user-owned private directory outside Git. Give each build and capture a new output directory. Only use a trusted local cache. It contains compressed private inputs and compiled code. Omit both options for an uncached default build.
