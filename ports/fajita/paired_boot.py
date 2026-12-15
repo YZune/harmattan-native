@@ -164,6 +164,11 @@ class PairedPhone:
         copying = host_mode == 'rescue-copy'
         require(('maintenance' in meta) == (service is not None), 'wrong maintenance transport')
         wire = hardware.transfer_bytes(build, extra) if extra and not (copying or service) else None
+        options = {}
+        if 'hot_time' in meta:
+            import hot_time
+            require(host_mode == 'ui-check' and wire is not None, 'unpaired RAM clock trials')
+            options['trials'] = hot_time.payload(build, meta)
         duration = 360 if service else 1800 if copying else extra['seconds'] if extra else 120
         serial, before = self.check()
         print('Matched A/B state, mV', before['battery-voltage'], flush=True)
@@ -201,7 +206,7 @@ class PairedPhone:
                             rescue.listen(build, meta, panel_out, utc)
                         else:
                             receiver.listen(meta, panel_out, timeout=duration + 38,
-                                            expected_utc=utc, progress=progress, wire=wire, host_mode=host_mode)
+                                            expected_utc=utc, progress=progress, wire=wire, host_mode=host_mode, **options)
                     except (OSError, ValueError, subprocess.SubprocessError) as error:
                         self.panel_error = error
                         detail = str(error) if isinstance(error, hardware.ModemCheckError) else 'Panel report interrupted'

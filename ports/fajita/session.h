@@ -92,6 +92,9 @@ static int forward_power(int pressed) {
 static pid_t system_ui, heartbeat;
 #endif
 static int exited;
+#ifdef HOT_TIME
+static const char *time_adapter = "/usr/lib/libfajita-time-device.so";
+#endif
 #ifdef WITH_RESIDENT
 #include "power_menu.h"
 static int menu_input = -1;
@@ -132,9 +135,15 @@ static pid_t launch(const char *name, char *const args[]) {
             as_user();
 #ifdef WITH_MCOMPOSITOR
         bind_gles(args[0]);
+#ifdef HOT_TIME
+        if (!strcmp(args[0], "/usr/bin/timed") &&
+            (getuid() != 1000 || setenv("LD_PRELOAD", time_adapter, 1)))
+            _exit(125);
+#else
         if (!strcmp(args[0], "/usr/bin/timed") &&
             (getuid() != 1000 || setenv("LD_PRELOAD", "/usr/lib/libfajita-time-device.so", 1)))
             _exit(125);
+#endif
         if (!strcmp(args[0], DSME_PROGRAM) &&
             (getuid() != 1000 || dup2(pulse_pair[1], 0) < 0 || dup2(pulse_pair[1], 1) < 0 ||
              setenv("LD_PRELOAD", "/usr/lib/libfajita-mode-peer.so", 1) ||
@@ -587,6 +596,9 @@ static void start_view(void) {
     unsetenv("QT_IM_MODULE");
 #endif
 }
+#ifdef HOT_TIME
+#include "hot_time.h"
+#endif
 static void check_view(void) {
     poll_display_exit();
 #ifdef UI_CHECK
@@ -606,6 +618,13 @@ static void check_view(void) {
     child_status(&heartbeat, "Heartbeat");
     child_status(&mce_pid, "mce");
     child_status(&timed_pid, "timed");
+#ifdef HOT_TIME
+    if (timed_pid > 0 && bridge > 0 && !clock_trials()) {
+        say("Early return: RAM clock trial failed\n");
+        exited = 1;
+        return;
+    }
+#endif
     poll_policy();
     child_status(&system_ui, "System UI");
     child_status(&store, "tracker-store");

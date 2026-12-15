@@ -190,3 +190,20 @@ python3.12 -B ports/fajita/replay_trace.py "$CAPTURE" --label phone
 Omit the label for a summary. The label selects the interval since the preceding image. The index joins module and process reports, X11 window events and screenshot numbers. Times are monotonic microseconds since boot. A page row carries the X read time, sampled RGB grid from the logical image and completion time returned by the KMS writer. The motion and Settings runs reuse their existing samples. Zero means no sample. A matching swap grid is a correlation hint. Keep using the separate page readbacks and motion checks.
 
 Only the bridge writes the 16,384-row RAM ring. After it exits, PID 1 sends the committed rows once. A failed run can retain recent events even when the final screenshot is missing. Power loss or a lost USB connection can prevent delivery. The index can describe incomplete evidence and is never used for acceptance. The verifier reads `trace.bin` again and checks its receipt, sequence, timestamps, counts, image hashes and normal completion. Older images and captures keep their original checks.
+
+### Trying a clock adapter in RAM
+
+This paired diagnostic can restart the original `timed` with up to three ARM32 builds of [its adapter](time-device.c) during one launch probe. Use a verified, non-trial probe as the source of the three PR1.3 link libraries. With the usual compiler and SDK environment, build each local candidate in a private, fresh directory. For example, the following uses size optimization. The regular adapter uses `-O2`.
+
+```sh
+python3.12 -B ports/fajita/hot_time.py --base "$BASE" --touch-context "$SDK" --opt s --out "$TRIAL"
+```
+
+Keep the source revision for each candidate. Build the reference checkout with `--probe launch --hot-time "$TRIAL"`. Repeat `--hot-time` for more candidates. Review each digest and the image, keep the trial files next to the new image and obtain the ordinary one-use pairing receipt. Run the standard preflight and RAM boot. Verify with the original filesystem, hardware checks and both diagnostic switches.
+
+```sh
+python3.12 -B ports/fajita/verify.py "$BUILD" --rootfs "$ROOTFS" --check-shader \
+    --capture "$CAPTURE" --require-hardware --probe launch --hot-time
+```
+
+The boot image fixes each size and SHA-256 before the session. After the hardware extension receipt and readiness marker, the host sends the selected bytes once. PID 1 checks each digest, writes only fixed RAM paths and restarts only the UID 1000 clock service. The last cycle restores the original adapter. Check module mappings, the new D-Bus owner, read-only clock queries, screenshots, normal return and unchanged slots. Each cycle time includes a 600 ms settling interval. New unlisted code requires a fresh image. There is no command listener, clock-setting request, radio experiment or resident mode. A trial cannot replace a full replay.

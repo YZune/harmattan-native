@@ -336,10 +336,15 @@ def hardware_ending(report, *, info=None):
     return 'completed'
 
 
-def listen(manifest, out, timeout=160, *, expected_utc=None, progress=None, wire=None, host_mode=None):
+def listen(manifest, out, timeout=160, *, expected_utc=None, progress=None, wire=None, host_mode=None,
+           trials=None):
     device = manifest['usb_id']
     require(re.fullmatch('HT6[0-9A-F]{10}', device) and device != manifest['run_id'], 'USB ID')
     sender = Sender(manifest, wire, expected_utc, host_mode=host_mode)
+    require((trials is not None) == ('hot_time' in manifest), 'missing or unexpected RAM clock trials')
+    if trials is not None:
+        import hot_time
+        hot = hot_time.Trials(manifest, trials)
     fd = None
     reader = None
     files = ExitStack()
@@ -380,9 +385,10 @@ def listen(manifest, out, timeout=160, *, expected_utc=None, progress=None, wire
                     time.sleep(.35)
                     continue
             try:
-                read, write, _ = select.select([fd], [fd] if sender.pending(reader.report) else [], [], 1)
+                transfer = hot if trials is not None and sender.sent == len(wire) else sender
+                read, write, _ = select.select([fd], [fd] if transfer.pending(reader.report) else [], [], 1)
                 if write:
-                    sender.write(fd)
+                    transfer.write(fd)
                 if not read:
                     continue
                 data = os.read(fd, 16384)
@@ -414,6 +420,8 @@ def listen(manifest, out, timeout=160, *, expected_utc=None, progress=None, wire
     if wire is not None:
         require(sender.sent == len(wire) and b'\nPACK result=0\n' in reader.report,
                 'no verified RAM extension receipt')
+        if trials is not None:
+            require(hot.sent == len(trials) and b'\nHOT loaded=' in reader.report, 'missing RAM clock receipt')
         if manifest.get('mode') == 'ui-check' and (reader.begin in reader.buf or
                 reader.png.search(reader.buf) or reader.header.search(reader.buf)):
             raise CaptureError(ValueError('partial record'), reader)

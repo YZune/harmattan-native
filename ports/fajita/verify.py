@@ -95,8 +95,8 @@ def check_build(folder, *, check_shader=False):
     return meta
 
 
-def _checked_image(folder, *, check_shader):
-    """Keep the pinned Swipe and button inputs for motion verification only."""
+def _checked_image(folder, *, check_shader, clock_libs=False):
+    """Retain only the requested inputs from the independently checked tree."""
     from build import power_flags, verify_mode
     meta = json.loads((folder/'manifest.json').read_bytes())
     data = (folder/'boot.img').read_bytes()
@@ -134,6 +134,8 @@ def _checked_image(folder, *, check_shader):
     power_flags(None if panel else meta['usb_id'], meta.get('wait_on_usb'), meta.get('kernel_power'),
                 meta.get('charge_to', 9))
     init = tree.resolve('init')
+    import hot_time
+    hot_time.verify(tree, meta, folder)
     require((b'DISPLAY_CYCLE down=' in init) == bool(meta.get('display_cycle')),
             'panel power sequence mismatch')
     if 'single_pointer' in meta:
@@ -334,6 +336,10 @@ def _checked_image(folder, *, check_shader):
     for name, info in meta['sources'].items():
         require(sha(late[name] if name in late else tree.resolve(name)) == info['sha256'],
                 'source mismatch '+name)
+    if clock_libs:
+        require(meta.get('probe') and meta.get('trace_version') == 1 and 'hot_time' not in meta,
+                'use an ordinary traced probe as the link base')
+        return meta, {name: tree.resolve('lib/'+name) for name in hot_time.LIBS}
     references = ()
     if meta.get('motion_check'):
         references = tree.resolve(compositor.SWIPE), tree.resolve(pixels.CLOSE_ICON), pixels.menu_masks(tree)
@@ -1052,6 +1058,11 @@ def _panel(meta, session, *, expired_scan, samples=None, threads=None, motion=No
         result['retail_ui']['launcher'] = launcher.check_runtime(text, meta)
         result['retail_ui']['battery'] = retail_ui.check_battery(text)
         result['retail_ui']['system_info'] = retail_ui.check_system_info(text)
+    if 'hot_time' in meta:
+        import hot_time
+        result['hot_time'] = hot_time.check(meta, text)
+    else:
+        require('\nHOT ' not in text, 'unexpected RAM clock trial')
     if 'trace_version' in meta:
         import replay_trace
         result['ui_trace'] = replay_trace.check(session, text)
@@ -1350,6 +1361,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument('build', type=Path)
     ap.add_argument('--capture', type=Path)
+    ap.add_argument('--hot-time', action='store_true', help='verify the pinned RAM clock trials')
     ap.add_argument('--probe', choices=retail_ui.PROBES,
                     help='expect this short diagnostic capture, never a standard replay')
     ap.add_argument('--motion-out', type=Path, metavar='NEW_DIR',
@@ -1395,6 +1407,8 @@ def main():
         ap.error('--require-connection needs a Wi-Fi or USB network capture')
     if args.require_hardware and not (args.capture and meta.get('hardware')):
         ap.error('--require-hardware needs a captured hardware build')
+    if args.hot_time != bool(args.capture and 'hot_time' in meta):
+        ap.error('clock trial captures also require --hot-time')
     if args.probe != (meta.get('probe') if args.capture else None) or (args.probe and not args.require_hardware):
         ap.error('diagnostic captures require the matching --probe and --require-hardware')
     if args.capture and meta['mode'] == 'standalone':

@@ -173,6 +173,10 @@ def create(args):
     boot_a = getattr(args, 'standalone_a', None)
     ui_check = getattr(args, 'ui_check', False) or desktop_check or apps_check or power_check or motion_check
     probe = getattr(args, 'probe', None)
+    trials = getattr(args, 'hot_time', None)
+    if trials is not None:
+        require(probe == 'launch' and 1 <= len(trials) <= 3,
+                'use one to three clock trials with --probe launch')
     if probe is not None:
         require(probe in retail_ui.PROBES and not (ui_check or performance or resident_mode),
                 'use one isolated offline probe')
@@ -253,6 +257,8 @@ def create(args):
     if ui_check:
         flags.append('-DUI_CHECK=1')
     trace = ui_check and gles and not (performance or resident_mode)
+    if trials:
+        flags.append('-DHOT_TIME=1')
     if trace:
         flags.append('-DUI_TRACE=1')
     if probe:
@@ -439,7 +445,13 @@ def create(args):
             if resident_mode:
                 resident.install(tree, args.chinese)
         build_tools(tree, scratch, flags, args.power_context, args.touch_context)
+        if trials:
+            import hot_time
+            plan = hot_time.stage(trials, tree, out)
         symbols = check_elf(tree, scratch)
+        if trials:
+            for i in range(1, len(plan)+1):
+                del tree.rows[f'usr/lib/trial-{i}.so']
         if args.hardware:
             extra = hardware.pack(tree, out, wireless, args.session_seconds,
                                   rom_source=rom_source, seed=seed, usb_network=args.usb_network,
@@ -494,6 +506,8 @@ def create(args):
         report['rescue_copy'] = sha(key)
     if parallel_xz:
         report['parallel_xz'] = True
+    if trials:
+        report['hot_time'] = plan
     if trace:
         report['trace_version'] = 1
     if probe:
@@ -539,6 +553,8 @@ def main():
     parser.add_argument('--threads', action='store_true',
                         help='include process and thread CPU and scheduling counters (implies --performance)')
     replay = parser.add_mutually_exclusive_group()
+    parser.add_argument('--hot-time', type=Path, action='append', metavar='TRIAL',
+                        help='pin a RAM clock trial for the launch probe (up to three)')
     replay.add_argument('--probe', choices=retail_ui.PROBES,
                         help='short paired diagnostic only, never a complete UI replay')
     replay.add_argument('--ui-check', action='store_true',
