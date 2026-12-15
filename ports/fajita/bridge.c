@@ -732,7 +732,9 @@ int main(int argc, char **argv) {
 #ifdef LIVE_MODULES
         if (probe_drain && !unlink("/run/live-refresh")) {
             int before = updates;
-            if (!present_frame("live") || updates != before+1 || !frame_has_content()) {
+            /* Drain XDamage and account for the forced root read just as for a UI snapshot. */
+            if (!need_frame(msec(), 1) || !present_frame("live") ||
+                updates != before+1 || !frame_has_content()) {
                 printf("Frame readback failed\n");
                 status = 6;
                 break;

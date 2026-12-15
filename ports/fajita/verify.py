@@ -1385,6 +1385,8 @@ def main():
     ap.add_argument('--capture', type=Path)
     import live_session
     ap.add_argument('--live-session', choices=live_session.MODES)
+    ap.add_argument('--live-report', type=Path, metavar='NEW_DIR',
+                    help='require all eight benchmark edits and export validated timings')
     ap.add_argument('--hot-time', action='store_true', help='verify the pinned RAM clock trials')
     ap.add_argument('--hot-kernel', action='store_true', help='verify the pinned RAM kernel trials')
     ap.add_argument('--hot-display', action='store_true', help='verify both AMS641RW transfers and restoration')
@@ -1433,6 +1435,9 @@ def main():
         ap.error('--require-connection needs a Wi-Fi or USB network capture')
     if args.require_hardware and not (args.capture and meta.get('hardware')):
         ap.error('--require-hardware needs a captured hardware build')
+    if args.live_report and not (args.capture and args.require_hardware and args.live_session == 'display'
+                                 and args.rootfs and args.check_shader):
+        ap.error('--live-report requires the display capture, hardware, rootfs and shader checks')
     if args.live_session != (meta.get('live_session', {}).get('mode') if args.capture else None):
         ap.error('live captures require the matching --live-session')
     if args.hot_time != bool(args.capture and 'hot_time' in meta):
@@ -1458,6 +1463,11 @@ def main():
         result = check_panel(meta, args.capture, samples=rows, threads=threads, motion=motion, live_key=key)
         if meta.get('hardware') or 'crash_review_utc' in meta:
             result['paired_return'] = check_paired_return(meta, args.build, args.capture)
+        if args.live_report or (args.capture/'benchmark').exists():
+            import live_benchmark
+            require(args.live_session == 'display' and result['paired_return']['slots_unchanged'],
+                    'benchmark outside its paired display return')
+            result['live_benchmark'] = live_benchmark.check(args.capture, result)
         print(json.dumps(result, indent=2))
         if args.require_hardware or args.require_connection or args.require_radio_idle:
             require(not result['kernel_errors'], 'display errors in kernel report')
@@ -1465,6 +1475,8 @@ def main():
                                     radio_idle=args.require_radio_idle)
             if meta.get('page_flip') or meta.get('card_filter'):
                 retail_ui.require_graphics(meta, result)
+            if args.live_report:
+                live_benchmark.export(args.live_report, result)
             if args.motion_out:
                 import motion_report
                 motion_report.export(args.motion_out, motion, result)

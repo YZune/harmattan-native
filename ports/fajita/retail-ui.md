@@ -288,6 +288,22 @@ Use a current `--trials --keep-kbuild` kit. In the offline launch build replace 
 
 The separate panel build limits dispatch to PID 1 repeating the current 384 level. Startup and all other callers retain the normal path. The transfer checks both encoded bytes before issuing the original DCS command. For each revision, require a successful single write, a normal panel reply, a KMS page readback, normal unloading and another write and reply through the bound driver. The session ends with a further independent reading. A different current level stops the test. No blanking, driver rebind or new screen mode is involved. Restore the normal panel for the full [motion replay](mcompositor.md#what-qualifies-as-a-pass).
 
+### Timing eight edits on the same boot
+
+Use a new live display session as above. Start the paired boot in one terminal. In a second terminal run the benchmark instead of making manual submissions. It waits for the window and finishes it itself. Use the same new capture path in both terminals. Once the phone has returned and the paired launcher has exited, verify and export to a new private directory.
+
+```sh
+python3.12 -B ports/fajita/live_benchmark.py "$BUILD" --capture "$CAPTURE" --kit "$MODULES"
+python3.12 -B ports/fajita/verify.py "$BUILD" --rootfs "$ROOTFS" --check-shader \
+    --capture "$CAPTURE" --require-hardware --probe launch --live-session display --live-report "$REPORT"
+```
+
+The device nonce selects the order of four CPU sampling edits and four equivalent backlight encodings. The benchmark alternates targets, saves and syncs the C files and invokes the normal update command separately for each revision. It waits for each acknowledgement before the next edit. The verifier reconstructs the edits, checks eight distinct executable sections and requires a separate active page readback per update in addition to all ordinary launch checks.
+
+`summary.json` and `timings.csv` report microseconds. On the Mac, edit, dispatch overhead, build and exchange add up to edit-to-acknowledgement time. Exchange includes the USB write, device verification, load, sampling or backlight transfer, page readback, unload, restoration and receipt. Device intervals use the phone clock and overlap that exchange. Save-to-acknowledgement and edit-to-command-return are separate totals. No figure includes thinking time, the initial boot, closing the session or full acceptance. Use a fresh boot for further batches.
+
+On the paired 6T on 16 December 2026, the first edit through the eighth acknowledgement took 14.471 s including the gaps between commands. The last command returned at 14.478 s. The single-round median was 1.593 s (range 1.456–2.536 s), with 1.559 s for CPU sampling and 1.966 s for backlight encoding. The build and exchange medians were 1.307 s and 0.194 s. The entire RAM boot through return took 74 s with 374 KMS flips and 18 page checks. The first attempt failed shared image accounting because forced refreshes skipped the XDamage read path. The numbers above come from a new boot after fixing the bridge with the original checks in place.
+
 ### Incremental builds
 
 On the paired offline desktop add `--parallel-xz --build-cache "$CACHE"` to the normal build. Choose a separate, user-owned private directory outside Git. Give each build and capture a new output directory. Only use a trusted local cache. It contains compressed private inputs and compiled code. Omit both options for an uncached default build.
