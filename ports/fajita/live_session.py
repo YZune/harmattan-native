@@ -14,7 +14,7 @@ import transport_dev
 
 MODES = ('link', 'kernel', 'display', 'driver', 'desk', *transport_dev.MODULES)
 DRIVERS = ('driver', 'desk')
-TYPES = {2: 'cpu', 3: 'memory', 4: 'backlight', 5: 'driver', 6: 'touch', 7: 'speaker'}
+TYPES = {2: 'cpu', 3: 'memory', 4: 'backlight', 5: 'driver', 6: 'touch', 7: 'speaker', 8: 'gauge'}
 HEADER = struct.Struct('<4s16sBBH32s')
 OPEN = re.compile(r'opened=(\w+) nonce=([0-9a-f]{32}) us=(\d+)')
 ACK = re.compile(r'ack=(\d+) type=(\d+) bytes=(\d+) first=(\d+) verified=(\d+) done=(\d+) tag=([0-9a-f]{64})')

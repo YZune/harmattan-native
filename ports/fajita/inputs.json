@@ -990,6 +990,14 @@
       "transport_context.h": "b1afbd81f62a06ad37e898fc2ecc1cfef7dcab3d2f01e295823ac63a21dff851",
       "version": "1a3029d3e04c8dafe21a6abcc7bec5614361f4025d17d43d704c1fea06a578da",
       "registration": "4131f98e50656e3749b25f4e155750dc02ecc808396ae1dc1f95c17fdbc07ffa"
+    },
+    "gauge": {
+      "checked.ko": "3103bc383caa9f9b12816bf23487af1e0345dc8e0f8e7863bff1b0de242722e3",
+      "read.c": "d87844a83ae9782e754294f35ab1e8d5b218470b75fe4cee7f04e41443641141",
+      "Module.symvers": "4761add83f7dd27eab9e3041278059b18f5cbbe516483c4833b633355c626449",
+      "transport_context.h": "65332a76fd030124008bcb94e6d83785fe162c0f00d9c6a243a2fbfaa2db0a70",
+      "version": "53c31da06e87b6e383db6c33f0a84c1f83c58a09e6a5fcbee9b45e1b73249220",
+      "registration": "4131f98e50656e3749b25f4e155750dc02ecc808396ae1dc1f95c17fdbc07ffa"
     }
   },
   "panel_driver": {

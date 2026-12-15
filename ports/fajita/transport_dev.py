@@ -14,11 +14,14 @@ import panel_dev
 from rebuild_module import private, approved
 
 SRC = Path(__file__).resolve().parent
-MODULES = {'touch': 'rmi_i2c', 'speaker': 'fajita_amp'}
+MODULES = {'touch': 'rmi_i2c', 'speaker': 'fajita_amp', 'gauge': 'bq27xxx_battery_i2c'}
 ENTRY = {'touch': 'static int rmi_i2c_read_block',
-         'speaker': 'static int tfa9894_revision'}
+         'speaker': 'static int tfa9894_revision',
+         'gauge': 'static int bq27xxx_battery_i2c_read'}
 TYPES = {
     'touch': 'struct rmi_transport_dev;\ntypedef int live_read_fn(struct rmi_transport_dev *, u16, void *, size_t);',
+    'gauge': ('struct bq27xxx_device_info;\n'
+              'typedef int live_read_fn(struct bq27xxx_device_info *, u8, bool);'),
     'speaker': 'struct regmap;\ntypedef int live_read_fn(struct regmap *, unsigned int *);',
 }
 
@@ -68,8 +71,21 @@ def speaker(src, out):
     return path, context, 'static int match_amp', None
 
 
+def gauge(src, out):
+    folder = src/'drivers/power/supply'
+    for name in ('bq27xxx_battery.c', 'bq27xxx_battery_i2c.c'):
+        shutil.copyfile(folder/name, out/name)
+    (out/'Kbuild').write_text('obj-m := bq27xxx_battery.o bq27xxx_battery_i2c.o\n')
+    path = out/'bq27xxx_battery_i2c.c'
+    raw = path.read_text()
+    context = raw[:raw.index('static DEFINE_IDA(battery_id);')]
+    probe = '\tret = bq27xxx_battery_setup(di);\n'
+    return path, context, 'static int bq27xxx_battery_i2c_write(', (
+        probe, '\tret = remember_client(client);\n\tif (ret)\n\t\treturn ret;\n'+probe)
+
+
 def setup(target, src, out):
-    prepare = {'touch': touch, 'speaker': speaker}
+    prepare = {'touch': touch, 'speaker': speaker, 'gauge': gauge}
     path, context, stop, probe = prepare[target](src, out)
     raw = path.read_text()
     entry = ENTRY[target]

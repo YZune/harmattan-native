@@ -372,6 +372,8 @@ For the speaker use `TARGET=speaker` with its own owner and session. Keep the or
 
 After the seventh launch image PID 1 loads a [read-only status module](transport_amp.c). It locates the bound TFA9894 and uses its public regmap under the device lock. Each [check](transport_speaker.h) requires the chip revision read to succeed. Three different implementations passed together on the paired 6T, including the regular audio, firmware and PCM checks. This covers speaker status only. The codec, playback, DSP, gain and calibration paths stay unchanged. The checks do not establish audibility.
 
+For the BQ27411 fuel gauge use `TARGET=gauge` in another dedicated session. The [bound transport](transport_gauge.h) dispatches only two-byte full charge capacity reads (register `0x0e`). This comes from the BQ27421 register table used by BQ27411. The original driver retains all writes, charge control, voltage, current, temperature, percentage and status readings. The supervisor still applies the same battery checks. Three consecutive revisions passed on the 6T. The edits added checks for short transfers, the register and the chip type. No short transfer was induced and the run does not verify charging behavior.
+
 ### Incremental builds
 
 On the paired offline desktop add `--parallel-xz --build-cache "$CACHE"` to the normal build. Choose a separate, user-owned private directory outside Git. Give each build and capture a new output directory. Only use a trusted local cache. It contains compressed private inputs and compiled code. Omit both options for an uncached default build.

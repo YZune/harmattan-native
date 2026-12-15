@@ -1,8 +1,11 @@
 # SPDX-License-Identifier: GPL-2.0-only
 """Fixed device selection, tracked I/O and handoff to the original operation."""
 import json
+import os
 from pathlib import Path
+import subprocess
 import sys
+import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -62,6 +65,14 @@ class TransportTest(unittest.TestCase):
                 check(prefix)
         with self.assertRaises(ValueError):
             self.check(load+REPORT)
+
+    def test_only_full_charge_capacity_is_replaceable(self):
+        source = Path(__file__).with_name('transport_gauge.c')
+        with tempfile.TemporaryDirectory() as tmp:
+            exe = Path(tmp)/'dispatch'
+            subprocess.run([os.getenv('CC', 'cc'), '-std=c11', '-Wall', '-Wextra', '-Werror',
+                            source, '-o', exe], check=True)
+            subprocess.run([exe], check=True)
 
     def test_selection(self):
         key, nonce = bytes(32), bytes(16)
