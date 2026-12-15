@@ -62,6 +62,8 @@ The optional [offline review](motion_report.py) writes `index.html` to a new pri
 
 Use separate builds and profiles for `--desktop-check`, `--apps-check` and `--ui-check`. For hands-on use omit all replay flags and the profile's `ui_check` field, choose 120–1800 seconds, use `--boot` alone and a fresh status path. The interactive image omits replay and screenshot capture. Press Power briefly to lock or wake. To end the session early, unlock and hold Power for 1.5 seconds. Keep USB connected through the shutdown preview and the return to fastboot. All data stays in RAM.
 
+The [log reader](compositor_session.h) shares a limit of 96 [fixed diagnostics](compositor_log.h) between the compositor and renderer. It continues reading both files at the limit. An extra diagnostic during a replay, an unfinished line at exit or unread data fails verification. Outside replays, only subsequent periodic `GLES swaps` counters with zero errors may be omitted. The final `WM gl_log` record counts both reported and omitted entries. [Verification](compositor.py) checks the reported count and requires a complete record. General application output stays on the phone.
+
 ## What qualifies as a pass
 
 Every paired desktop report, including a timed resident rehearsal or a monitored session, must identify the processes and libraries used at runtime. [Verification](compositor.py) matches the reported window manager PID to the PR1.3 compositor, Nokia Swipe and the GLES client. The separate renderer must load Freedreno. It also checks the original theme and launch services, sysuid lock and volume extensions, key and policy services, MCE and DSME. These checks use fixed module names and process owners. They require no screenshots or user actions. A normal startup alone cannot establish gesture or animation fidelity.
@@ -89,6 +91,12 @@ The [negative tests](tests/test_motion.py) deliberately introduce a wrong curve,
 These checks cover synthetic input, composition, active framebuffer contents and completed page flips. Verify physical visibility, tearing on the panel, touch, Power and audio separately. The compatibility layer targets this firmware and its single display. It does not provide general EGL support for other applications.
 
 ## Device results
+
+### Compositor log completeness
+
+The old reader stopped after 96 entries. A host test using a 6T report showed that an `EGL invalid=201` error at position 95 or 96 failed verification, but position 97 passed. The new reader rejects all three cases. On 15 December 2026 a separate 6T Settings build logged the first 105 swaps individually to exercise the limit. It completed 1,877 flips and all 40 captures. The report contained 96 diagnostics, including 77 swap counters. Its `complete=0` marker caused verification to fail as intended. This run is excluded from the passing results.
+
+With normal logging, Settings, Motion, the thread-monitored Desktop, Apps, the power preview and a timed RAM rehearsal of the resident desktop returned 46, 46, 32, 34, 27, and 23 diagnostics respectively. All six counts matched the complete reports. None skipped a counter. Together they recorded 191 images, 214 full readbacks and 6,311 flips. This checks the integrity of the diagnostic record. The status clock could still stop updating between launcher captures.
 
 ### Distinguishing the first launch frame
 

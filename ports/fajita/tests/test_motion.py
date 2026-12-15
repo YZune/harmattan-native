@@ -848,6 +848,21 @@ class Motion(unittest.TestCase):
                     with self.subTest(pixel=(x, y), index=index), self.assertRaises(ValueError):
                         motion.card_edit(icon, *args)
 
+    def test_incomplete_renderer_diagnostics_must_fail_even_with_valid_startup(self):
+        line = 'EGL status_refresh=1\n'
+        summary = 'WM gl_log lines=96 skipped=0 complete=1\n'
+        full = line*96 + summary
+        compositor.check_log(full, True)
+        long_session = full.replace('skipped=0', 'skipped=50')
+        compositor.check_log(long_session, False)
+        self.assertRaises(ValueError, compositor.check_log, long_session, True)
+        for bad in (line*96, full+line, full+summary, summary+line*96, line*95+summary*2,
+                    full.replace('complete=1', 'complete=0'),
+                    full.replace('lines=96', 'lines=97') + line, full.replace(line, '', 1),
+                    (line*95 + summary.replace('lines=96', 'lines=95')).replace('skipped=0', 'skipped=1')):
+            for replay in (True, False):
+                self.assertRaises(ValueError, compositor.check_log, bad, replay)
+
     def test_only_the_stock_swipe_process_can_supply_the_window_manager(self):
         report = ('GLES renderer=FD630 size=854x480 pixel=ok\nGLES linear=1 bgra=1\n'
                   'WM observer=1 composite=0.4\nEGL live_pixmap=1\n'
@@ -869,10 +884,16 @@ class Motion(unittest.TestCase):
                              ('XExtensions', 'libextmod.so'), ('XRecord', 'librecord.so')):
             report += (f'PROCESS {role} /usr/bin/Xorg pid=25 QtGui=0 {module}=1 emulation=0\n'
                        f'OWNER {role} pid=25 uid=1000 gid=1000\n')
+        def logged(text):
+            text = re.sub(r'^WM gl_log .*\n', '', text, flags=re.M)
+            count = sum(s.startswith(('GLES ', 'EGL ')) for s in text.splitlines())
+            return text + f'WM gl_log lines={count} skipped=0 complete=1\n'
+
+        panel = logged(report.replace('EGL transfer=24\n', '').replace('EGL window_damage=1\n', ''))
+        report = logged(report)
         runtime = compositor.check_runtime(report, True)
         self.assertEqual(runtime['renderer'], 'FD630')
         self.assertEqual(runtime['pixmap_depths'], [24, 32])
-        panel = report.replace('EGL transfer=24\n', '').replace('EGL window_damage=1\n', '')
         self.assertEqual(compositor.check_runtime(panel, False)['pixmap_depths'], [32])
         for invalid in (panel.split('PROCESS ')[0], panel.replace('libnokiaswipeextension.so=1', 'missing=0'),
                         panel.replace('Swipe /'+compositor.PROGRAM+' pid=30', 'Swipe /'+compositor.PROGRAM+' pid=31')
@@ -900,7 +921,7 @@ class Motion(unittest.TestCase):
                       'EXIT gles-worker=1', 'EGL disconnected=64', 'COMPOSITE frame=1',
                       'WM observer=1 composite=0.4'):
             with self.subTest(extra=extra), self.assertRaises(ValueError):
-                compositor.check_runtime(report+extra+'\n', True)
+                compositor.check_runtime(logged(report+extra+'\n'), True)
 
     def test_motion_review_labels_every_captured_frame(self):
         self.assertEqual(set(motion_report.CAPTIONS), set(motion.SHOTS))

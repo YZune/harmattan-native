@@ -1,3 +1,5 @@
+#include <string.h>
+
 /* Copy only the fixed diagnostics emitted by the GL adapter and worker.
  * A number consumes at most ten digits. Never copy general client output. */
 static int gl_log_matches(const char *s, const char *format) {
@@ -38,4 +40,38 @@ static int gl_diagnostic(const char *s) {
         if (gl_log_matches(s, formats[i]))
             return 1;
     return 0;
+}
+
+enum { GL_DIAGNOSTICS = 96 };
+struct gl_output {
+    unsigned lines, skipped;
+    int incomplete;
+};
+
+static int gl_loader_failure(const char *line) {
+    return strstr(line, "symbol lookup error") || strstr(line, "undefined symbol") ||
+           strstr(line, "not found") || strstr(line, "Error loading shared library");
+}
+
+/* Renderer and WM share one text budget. Filling it must never turn a
+ * later error into a pass. A long interactive session may omit subsequent
+ * error-free periodic counters. Replays require the full series. */
+static const char *gl_log_line(struct gl_output *out, int replay, const char *line) {
+    if (out->incomplete)
+        return NULL;
+    if (!gl_diagnostic(line)) {
+        if (!gl_loader_failure(line))
+            return NULL;
+        line = "WM loader-error=1\n";
+    }
+    if (out->lines == GL_DIAGNOSTICS) {
+        if (!replay && !strchr(line, '-') &&
+            gl_log_matches(line, "GLES swaps=# draws=# uploads=# programs=# errors=0"))
+            ++out->skipped;
+        else
+            out->incomplete = 1;
+        return NULL;
+    }
+    ++out->lines;
+    return line;
 }

@@ -9,6 +9,28 @@
 #include <stdlib.h>
 #include "../motion_quad.h"
 
+static void compositor_diagnostics(void) {
+    const char *stat = "GLES swaps=100 draws=400 uploads=40 programs=6 errors=0\n";
+    struct gl_output log = {0};
+    for (int i = 0; i < 96; ++i)
+        assert(gl_log_line(&log, 1, stat) == stat);
+    assert(log.lines == 96 && !log.incomplete);
+    assert(!gl_log_line(&log, 1, "ordinary client message\n") && !log.incomplete);
+    struct gl_output interactive = log;
+    assert(!gl_log_line(&log, 1, stat) && log.incomplete && !log.skipped);
+    assert(!gl_log_line(&interactive, 0, stat) && !interactive.incomplete && interactive.skipped == 1);
+    const char *failure[] = {"EGL invalid=201\n", "GLES error=1282 swap=101\n",
+        "GLES swaps=200 draws=450 uploads=41 programs=6 errors=1\n", "symbol lookup error: client\n"};
+    for (unsigned i = 0; i < sizeof failure / sizeof *failure; ++i) {
+        for (int replay = 0; replay < 2; ++replay) {
+            struct gl_output full = interactive;
+            assert(!gl_log_line(&full, replay, failure[i]) && full.incomplete);
+        }
+    }
+    struct gl_output loader = {0};
+    assert(!strcmp(gl_log_line(&loader, 1, "client: undefined symbol: name\n"), "WM loader-error=1\n"));
+}
+
 static void packets(void) {
     int pair[2];
     unsigned words[] = {gl_record_size(4), 0}, reply = 0;
@@ -25,6 +47,7 @@ static void packets(void) {
 }
 
 int main(void) {
+    compositor_diagnostics();
     packets();
     const uint32_t argb[] = {0x00, 0xffabcdef, 0xff770033, 0xff000055};
     uint32_t rgba[4];

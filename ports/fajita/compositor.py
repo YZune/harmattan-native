@@ -101,7 +101,8 @@ def verify(tree, meta):
     enabled = 'mcompositor' in info
     init = tree.resolve('init')
     require(all((s in init) == enabled for s in (b'/usr/bin/mcompositor', b'/bin/gles-worker',
-                                                 b'FAJITA_RENDER_FD', b'/usr/lib/fajita-gl')),
+                                                 b'FAJITA_RENDER_FD', b'/usr/lib/fajita-gl',
+                                                 b'WM gl_log lines=')),
             'incomplete compositor startup')
     for name in (*ORIGINALS, ADAPTER, EGL, WORKER, FORMATS):
         require((name in tree.rows) == enabled, 'unexpected compositor file '+name)
@@ -136,9 +137,22 @@ def verify(tree, meta):
             'wrong graphics ABI')
 
 
+def check_log(text, replay):
+    entries = [line for line in text.splitlines() if line.startswith(
+        ('EGL ', 'GLES ', 'WM loader-error=', 'WM gl_log'))]
+    fields = entries and re.fullmatch(r'WM gl_log lines=(\d+) skipped=(\d+) complete=1', entries[-1])
+    require(fields, 'missing or incomplete compositor diagnostics')
+    count, skipped = map(int, fields.groups())
+    require(0 < count == len(entries)-1 <= 96 and
+            not any(line.startswith('WM gl_log') for line in entries[:-1]) and
+            (not skipped or (not replay and count == 96)),
+            'inconsistent compositor diagnostic count')
+
+
 def check_runtime(text, replay):
     import retail_ui
     lines = text.splitlines()
+    check_log(text, replay)
     retail_ui.xserver.check_runtime(text)
     surfaces = [line for line in lines if line.startswith('EGL surface=')]
     require(lines.count('GLES renderer=FD630 size=854x480 pixel=ok') == 1 and

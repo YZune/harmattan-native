@@ -58,37 +58,63 @@ static int start_compositor(void) {
 /* Only the fixed diagnostic fields from these two components are eligible
  * for the panel report. Do not send application messages or shader text. */
 #include "compositor_log.h"
-static void compositor_log(const char *name, long *offset) {
-    int fd = open(name, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
-    if (fd < 0)
+static struct gl_output gl_report;
+struct gl_input {
+    long offset;
+    int continuation;
+};
+
+static void compositor_log(const char *name, struct gl_input *input, int final) {
+    if (gl_report.incomplete)
         return;
+    int fd = open(name, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+    if (fd < 0) {
+        gl_report.incomplete = final;
+        return;
+    }
     FILE *f = fdopen(fd, "r");
     if (!f) {
         close(fd);
+        gl_report.incomplete = final;
         return;
     }
-    static int count;
+#ifdef UI_CHECK
+    const int replay = 1;
+#else
+    const int replay = 0;
+#endif
     char line[512];
-    if (!fseek(f, *offset, SEEK_SET)) {
-        for (int i = 0; i < 32 && count < 96 && fgets(line, sizeof line, f); ++i) {
-            if (!strchr(line, '\n') && feof(f))
-                break;
-            *offset = ftell(f);
-            if (gl_diagnostic(line)) {
-                say("%s", line);
-                ++count;
-            } else if (strstr(line, "symbol lookup error") || strstr(line, "undefined symbol") ||
-                       strstr(line, "not found") || strstr(line, "Error loading shared library")) {
-                say("WM loader-error=1\n");
-                ++count;
-            }
+    if (fseek(f, input->offset, SEEK_SET))
+        gl_report.incomplete = 1;
+    for (int i = 0; i < (final ? 256 : 32) && !gl_report.incomplete; ++i) {
+        if (!fgets(line, sizeof line, f))
+            break;
+        int complete = strchr(line, '\n') != NULL;
+        if (!complete && feof(f))
+            break; /* Reread an in-progress write on the next poll. */
+        input->offset = ftell(f);
+        if (input->offset < 0) {
+            gl_report.incomplete = 1;
+            break;
         }
+        if ((complete && !input->continuation) || gl_loader_failure(line)) {
+            const char *entry = gl_log_line(&gl_report, replay, line);
+            if (entry)
+                say("%s", entry);
+        }
+        input->continuation = !complete;
     }
+    struct stat st;
+    if (ferror(f) || (final && (input->continuation || fstat(fd, &st) || st.st_size != input->offset)))
+        gl_report.incomplete = 1;
     fclose(f);
 }
 
-static void poll_compositor(void) {
-    static long wm, gl;
-    compositor_log("/tmp/renderer.log", &gl);
-    compositor_log("/tmp/wm.log", &wm);
+static void poll_compositor(int final) {
+    static struct gl_input wm, gl;
+    compositor_log("/tmp/renderer.log", &gl, final);
+    compositor_log("/tmp/wm.log", &wm, final);
+    if (final)
+        say("WM gl_log lines=%u skipped=%u complete=%d\n", gl_report.lines, gl_report.skipped,
+            !gl_report.incomplete);
 }

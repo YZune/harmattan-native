@@ -427,7 +427,7 @@ static void start_view(void) {
     if (!start_compositor())
         return;
     usleep(500000);
-    poll_compositor();
+    poll_compositor(0);
     child_status(&compositor_pid, "mcompositor");
     child_status(&gles_pid, "gles-worker");
     if (compositor_pid <= 0 || gles_pid <= 0)
@@ -577,7 +577,7 @@ static void check_view(void) {
     child_status(&xpid, "server");
     child_status(&cpid, "Home");
 #ifdef WITH_MCOMPOSITOR
-    poll_compositor();
+    poll_compositor(0);
     child_status(&compositor_pid, "mcompositor");
     child_status(&gles_pid, "gles-worker");
 #endif
@@ -719,8 +719,12 @@ static void check_view(void) {
 #ifdef WITH_RETAIL_UI
     stopped |= system_ui <= 0 || screen_service <= 0 || mce_pid <= 0 || heartbeat <= 0;
 #endif
-    if (stopped)
+    if (stopped) {
+#ifdef WITH_MCOMPOSITOR
+        poll_compositor(1);
+#endif
         exited = 1;
+    }
 }
 #ifdef WITH_USB
 #if defined(UI_CHECK) && defined(WITH_MCOMPOSITOR)
