@@ -87,17 +87,18 @@ def check_ime(label, rgb):
     # those outside the candidate glyphs.
     # Only the first 121 columns can contain the placeholder, typed text
     # or caret through row 205. Check the entire width below that line.
-    require(min(rgb[206*1440:467*1440]) == min(shell.crop(rgb, 121, 183, 480, 206)) == 255,
+    require(min(rgb[206*1440:458*1440]) == min(shell.crop(rgb, 121, 183, 480, 206)) == 255,
             'stale keyboard pixels over Notes')
-    strip = rgb[477*1440:533*1440]
+    require(rgb[458*1440:471*1440] == pixels.pinyin_shadow(), 'stale or clipped Pinyin shadow')
+    # WordRibbonStyle.Portrait spans all 65 rows, including its padding.
+    strip = rgb[471*1440:536*1440]
     if label == 'candidates':
         # The last key popup can still cover candidates to the right of
         # the selected phrase. Include the complete width, even for 你好.
-        require(sha(strip) == '8b915f7105c5a807980e17436d57969e1cef21783f50ac0b3485e9c8f28da5ef',
+        require(sha(strip) == 'd9aecc464082ed695dafb82aeaa11a51df8e082f6ba24b44e0d4f08291e6b168',
                 'stale key preview or incomplete Pinyin list')
     if label in ('layout_zh', 'committed'):
-        require(20 < min(strip) < max(strip) < 48 and
-                all(strip[y:y+1440] == strip[y:y+3]*480 for y in range(0, len(strip), 1440)),
+        require(sha(strip) == '7cccc561960455f69af027c56a51c9289610a9e92753dcd41bce6f174d246841',
                 'stale Pinyin candidate or missing background')
         return strip
 
@@ -208,6 +209,8 @@ def check_render(label, rgb):
 
 
 def check_session(session, text):
+    pixels.check_shadow_sources(text, (('note', 523), ('text', 523), ('layout_en', 523),
+                                      ('layout_zh', 458), ('candidates', 458), ('committed', 458)))
     locks = shell.check_desktop(text)
     clients = ui.client_owners(text, CLIENTS)
     images = ui.replay_images(text, shots=SHOTS, roles=ROLES, locked_shots=('lock', 'locked_again'),
@@ -218,6 +221,9 @@ def check_session(session, text):
     for label, window, _, rgb in ui.verified_frames(session, images):
         role = ROLES[label]
         require(windows.setdefault(role, window) == window, 'replaced window '+label)
+        if label in ('note', 'text', 'layout_en'):
+            require(rgb[523*1440:536*1440] == pixels.keyboard_shadow((255, 255, 255)),
+                    'wrong English keyboard shadow '+label)
         if label in ('note', 'text', 'layout_en', 'layout_zh', 'committed'):
             require(sha(rgb[536*1440:537*1440]) == pixels.NOTES_EDGE, 'wrong Notes keyboard edge '+label)
         position = check_render(label, rgb)

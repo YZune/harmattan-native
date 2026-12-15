@@ -1,4 +1,5 @@
 """Build independent reference crops from the pinned PR1.3 theme and manual."""
+import re
 import struct
 import zlib
 
@@ -18,6 +19,8 @@ SHADOW = MENU+'statusmenu-shadow-horizontal.png'
 ICONS = 'usr/share/themes/blanco/meegotouch/icons/'
 BASEMENT = 'usr/share/themes/blanco/meegotouch/images/theme/basement/'
 KEYBOARD = BASEMENT+'meegotouch-virtual-keyboard/meegotouch-keyboard-background.png'
+KEY_SHADOW = BASEMENT+'meegotouch-virtual-keyboard/meegotouch-keyboard-border-top.png'
+KEY_RIBBON = BASEMENT+'meegotouch-virtual-keyboard/meegotouch-keyboard-word-ribbon.png'
 KEY_STYLE = 'usr/share/themes/base/meegotouch/libmeego-keyboard/style/libmeego-keyboard.css'
 # Row 536 over the two different original client backgrounds, rebuilt
 # from the packaged keyboard image during verification.
@@ -35,6 +38,8 @@ PINS = {
     'usr/share/themes/base/meegotouch/meegotouchhome/style/meegotouchhome.css':
         '3bdc0949df92e23848f557d033a40c433e7cd9289e26115758f0986a17c60cc8',
     KEYBOARD: '1364859fb1e78bfc3bf924794de5c124a0b5cd3d4533bde8fc5fbc6edee7b13a',
+    KEY_SHADOW: '597c2f5dab8da524731233958f23853aa2a3a76f34a828b31a9694fb8e1801ee',
+    KEY_RIBBON: 'bdabaea0e96065737288ca339d4fac637c1fcd6db096c094d4912ec8041a595b',
     KEY_STYLE: '7a22a103d62a24bbd759400fd9e5cef3f1b94b8a438d2b14159d0fe61493056d',
     EDIT_SHADOW: 'e20f94bb7217c6e89acf300db1f37e589909efe7f528f0be9de2e37e0f72e3c4',
     NAVIGATION: '8827ab35963a27a853011bd19f063c2c949797ed9d2238be9d1681b960bcfe48',
@@ -119,7 +124,36 @@ def keyboard_edge(alpha, background):
     return bytes(((255-opacity)*c+127)//255 for opacity in row for c in background)
 
 
+def keyboard_shadow(background):
+    # KeyboardShadowStyle fills 100% of the width and is 13 px high.
+    # The first 12 rows match Blanco's menu gradient. The last is opaque.
+    return b''.join(bytes(((255-a)*c+127)//255 for c in background)*480
+                    for a in EDIT_ALPHA) + bytes((64, 64, 65))*480
+
+
+def pinyin_shadow():
+    # With the ribbon present, the original GL_LINEAR sample at (456,470)
+    # reads back one level higher on Adreno 630. Pin the exact result, not
+    # a tolerance. check_shadow_sources still requires the original ARGB.
+    reference = bytearray(keyboard_shadow((255, 255, 255)))
+    offset = 3*(12*480+456)
+    reference[offset:offset+3] = bytes((65, 65, 66))
+    return bytes(reference)
+
+
+def check_shadow_sources(text, labels):
+    # The server exposes 480 scanlines of 13 BGRA texels in landscape.
+    column = b''.join(bytes((0, 0, 0, a)) for a in EDIT_ALPHA) + bytes((65, 64, 64, 255))
+    crc = zlib.crc32(column*480)
+    rows = re.findall(r'^WM key_shadow=(.*)$', text, re.M)
+    require(rows == [f'{label} top={top} crc={crc:08x}' for label, top in labels],
+            'wrong original Maliit shadow')
+
+
 def verify_keyboard(tree):
+    shadow = decode(tree.resolve(KEY_SHADOW), PINS[KEY_SHADOW], 13, 13, 4)
+    require(shadow == b''.join(bytes((0, 0, 0, a))*13 for a in EDIT_ALPHA)
+            + bytes((64, 64, 65, 255))*13, 'wrong original keyboard shadow')
     rgba = decode(tree.resolve(KEYBOARD), PINS[KEYBOARD], 256, 256, 4)
     row = rgba[:256*4]
     alpha = row[3::4]

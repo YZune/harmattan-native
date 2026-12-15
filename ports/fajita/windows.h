@@ -60,7 +60,9 @@ static Window dcp_parent;
 #ifdef WITH_HARDWARE
 #include "damage.h"
 #include "surface.h"
+#ifndef WITH_MCOMPOSITOR
 static int shape_event;
+#endif
 #endif
 
 static int observer_init(void) {
@@ -68,7 +70,7 @@ static int observer_init(void) {
     if (!XCompositeQueryExtension(d, &event, &error) ||
         !XCompositeQueryVersion(d, &major, &minor) || (major == 0 && minor < 2))
         return 0;
-#ifdef WITH_HARDWARE
+#if defined(WITH_HARDWARE) && !defined(WITH_MCOMPOSITOR)
     int shape_major, shape_minor;
     if (!XShapeQueryExtension(d, &shape_event, &error) ||
         !XShapeQueryVersion(d, &shape_major, &shape_minor) ||
@@ -135,7 +137,7 @@ static enum role classify(XClassHint h) {
     return EMPTY;
 }
 
-#ifdef WITH_HARDWARE
+#if defined(WITH_HARDWARE) && !defined(WITH_MCOMPOSITOR)
 /* Xvfb does not alpha-blend a compositor client's transparent area onto
  * the root. Use the keyboard's own dynamic hit region for its visible shape.
  * Leave the original keyboard geometry and input shape untouched. */
@@ -166,7 +168,7 @@ static void inspect(void) {
     dcp_parent = None;
 #endif
 #endif
-#ifdef WITH_HARDWARE
+#if defined(WITH_HARDWARE) && !defined(WITH_MCOMPOSITOR)
     Window prior_keyboard = keyboard;
 #endif
     keyboard = 0;
@@ -213,7 +215,7 @@ static void inspect(void) {
             win[which] = child[i];
         }
     }
-#ifdef WITH_HARDWARE
+#if defined(WITH_HARDWARE) && !defined(WITH_MCOMPOSITOR)
     if (keyboard && keyboard != prior_keyboard) {
         XShapeSelectInput(d, keyboard, ShapeNotifyMask);
         keyboard_shape(keyboard);
@@ -272,7 +274,7 @@ static void inspect(void) {
     while (notices-- > 0) {
         XEvent e;
         XNextEvent(d, &e);
-#ifdef WITH_HARDWARE
+#if defined(WITH_HARDWARE) && !defined(WITH_MCOMPOSITOR)
         if (keyboard && e.type == shape_event) {
             const XShapeEvent *shape = (const XShapeEvent *)&e;
             if (shape->window == keyboard && shape->kind == ShapeInput) {

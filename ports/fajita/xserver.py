@@ -57,6 +57,7 @@ def verify(tree, meta, late):
             b'/meegotouch/inputmethods/multitouch/enabled' not in init and
             'usr/lib/qt4/plugins/inputmethods/libfajitatouch.so' not in tree.rows and
             b'XTestGrabControl' in bridge and b'XTestFake' not in bridge and
+            b'XShape' not in bridge and
             not any(k in adapter for k in (b'XISelectEvents', b'XGrabServer', b'XUngrabServer')),
             'unexpected desktop input or X server override')
 

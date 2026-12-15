@@ -459,32 +459,52 @@ class Motion(unittest.TestCase):
         with self.assertRaises(ValueError):
             pixels.keyboard_edge(bytes(255), (0, 0, 0))
 
+    def test_keyboard_source_includes_all_13_rows_in_landscape(self):
+        labels = (('layout_en', 523), ('layout_zh', 458))
+        rows = ('WM key_shadow=layout_en top=523 crc=5483f9d1\n'
+                'WM key_shadow=layout_zh top=458 crc=5483f9d1\n')
+        pixels.check_shadow_sources(rows, labels)
+        for bad in ('', rows+rows, rows.replace('458', '459'), rows.replace('5483f9d1', '5483f9d0'),
+                    rows.replace('layout_en', 'layout_zh')):
+            with self.assertRaisesRegex(ValueError, 'Maliit'):
+                pixels.check_shadow_sources(bad, labels)
+
     def test_contact_keyboard_checks_preview_after_typing_and_dark_edges(self):
+        detail = bytearray(self.detail)
+        detail[523*ROW:536*ROW] = pixels.keyboard_shadow((224, 225, 226))
         keys = desktop.sha(self.detail[537*ROW:])
         edge = desktop.sha(self.detail[536*ROW:537*ROW])
         for label in ('form', 'name'):
             with patch.object(desktop, 'check_region'), patch.object(pixels, 'CONTACT_EDGE', edge), \
                     patch.dict(desktop.COMPOSITED_KEYS, {label: keys}):
-                desktop.check_render(label, self.detail)
-                for x, y in ((120, 536), (120, 552), (470, 536), (472, 553), (471, 611), (475, 627), (17, 829)):
-                    bad = bytearray(self.detail)
+                desktop.check_render(label, detail)
+                for x, y in ((0, 523), (479, 535), (120, 536), (120, 552), (470, 536),
+                             (472, 553), (471, 611), (475, 627), (17, 829)):
+                    bad = detail.copy()
                     bad[y*ROW+x*3] ^= 1
                     with self.assertRaisesRegex(ValueError, 'keycap'):
                         desktop.check_render(label, bad)
 
     def test_stale_ime_pixels_even_outside_the_glyph_crop(self):
         clean = bytearray(SIZE)
-        clean[183*ROW:467*ROW] = bytes([255])*284*ROW
-        for y in range(477, 533):
-            clean[y*ROW:(y+1)*ROW] = bytes([41-(y-477)//4])*ROW
+        clean[183*ROW:458*ROW] = bytes([255])*275*ROW
+        clean[458*ROW:471*ROW] = pixels.pinyin_shadow()
+        # Grayscale rows of the settled 65 px ribbon before the shape fix.
+        shades = [41]*14 + [40]*11 + [39]*6 + [38]*5 + [37]*6 + [
+            36, 35, 36, 35, 34, 34, 34, 33, 32, 32, 32, 32, 31, 30, 30, 29, 28, 27, 27, 28, 26, 26, 25]
+        clean[471*ROW:536*ROW] = b''.join(bytes([v])*ROW for v in shades)
         self.assertEqual(apps.check_ime('layout_zh', clean), apps.check_ime('committed', clean))
         with self.assertRaisesRegex(ValueError, 'key preview'):
             apps.check_ime('candidates', clean)
-        for x, y in ((401, 196), (0, 466), (479, 506)):
+        for x, y in ((401, 196), (479, 457), (120, 458), (0, 466), (456, 470), (457, 470),
+                     (479, 471), (479, 506), (479, 535)):
             stale = clean.copy()
-            stale[ROW*y+3*x] = 13
+            stale[ROW*y+3*x] ^= 1
             with self.assertRaisesRegex(ValueError, 'stale'):
                 apps.check_ime('committed', stale)
+        clean[458*ROW:471*ROW] = bytes([255])*13*ROW
+        with self.assertRaisesRegex(ValueError, 'clipped'):
+            apps.check_ime('layout_zh', clean)
 
     def test_quick_launch_retains_the_dimmed_clock(self):
         clock = bytes([50, 145, 240])*(346*480)

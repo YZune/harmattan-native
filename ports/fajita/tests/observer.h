@@ -50,9 +50,12 @@ static void check_observer(void) {
     inspect();
     assert(front == CALC);
     check_focus(app);
-    /* A shape update may change the visible keyboard contour only. */
+    /* The observer must never turn a changing input region into a
+     * visible clip. Give the keyboard a distinct, asymmetric outline. */
     Window im = make_window("meego-im-uiserver", CANVAS_W, CANVAS_H, 0x555555);
     assert(im == keyboard);
+    XRectangle visible = {535, 1, 315, 475};
+    XShapeCombineRectangles(client, im, ShapeBounding, 0, 0, &visible, 1, ShapeSet, Unsorted);
 #ifdef KEYBOARD_STRESS
     int layouts = 2048;
 #else
@@ -67,7 +70,10 @@ static void check_observer(void) {
         XSync(d, False);
         int n, order;
         XRectangle *shape = XShapeGetRectangles(client, im, ShapeBounding, &n, &order);
-        assert(n == i%2 && (!n || !memcmp(&layout, shape, sizeof layout)));
+        assert(n == 1 && shape && !memcmp(&visible, shape, sizeof visible));
+        XFree(shape);
+        shape = XShapeGetRectangles(client, im, ShapeInput, &n, &order);
+        assert(n == i%2 && (!n || (shape && !memcmp(&layout, shape, sizeof layout))));
         if (shape)
             XFree(shape);
         check_focus(app);

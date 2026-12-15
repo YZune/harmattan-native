@@ -47,8 +47,39 @@ static void ui_tap(int x, int y) {
     ui_point(0, 0, 0);
 }
 
+#if defined(APPS_CHECK) || defined(DESKTOP_CHECK)
+/* Read the ARGB pixels of Maliit's own redirected window separately
+ * from the RGB page. In X coordinates each portrait row is a column. */
+static void observe_key_shadow(const char *label) {
+#ifdef DESKTOP_CHECK
+    if (strcmp(label, "form") && strcmp(label, "name"))
+        return;
+    int top = 523;
+#else
+    int pinyin = !strcmp(label, "layout_zh") || !strcmp(label, "candidates") || !strcmp(label, "committed");
+    if (!pinyin && strcmp(label, "note") && strcmp(label, "text") && strcmp(label, "layout_en"))
+        return;
+    int top = pinyin ? 458 : 523;
+#endif
+    if (!keyboard)
+        return;
+    XImage *keys = XGetImage(d, keyboard, top, 0, 13, WIDTH, AllPlanes, ZPixmap);
+    if (!keys)
+        return;
+    if (keys->depth == 32 && keys->bits_per_pixel == 32 && keys->bytes_per_line == 13*4 &&
+        keys->byte_order == LSBFirst) {
+        unsigned crc = crc32(0, (const unsigned char *)keys->data, WIDTH*13*4);
+        printf("WM key_shadow=%s top=%d crc=%08x\n", label, top, crc);
+    }
+    XDestroyImage(keys);
+}
+#endif
+
 static void ui_save(const char *label) {
     static int index;
+#if defined(APPS_CHECK) || defined(DESKTOP_CHECK)
+    observe_key_shadow(label);
+#endif
     if (!capture(index)) {
         printf("UI_TEST failed=%s\n", label);
         return;

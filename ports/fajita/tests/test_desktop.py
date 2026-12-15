@@ -191,13 +191,14 @@ class Desktop(unittest.TestCase):
 
     def test_contact_form_requires_both_header_and_keyboard(self):
         canvas = bytearray(480*854*3)
+        canvas[523*1440:536*1440] = replay.pixels.keyboard_shadow((224, 225, 226))
         header = ui.sha(replay.crop(canvas, 0, 36, 460, 204))
         keys = ui.sha(canvas[537*1440:])
         with patch.dict(replay.REGIONS, form=((0, 36, 460, 204), header)), \
                 patch.object(replay.pixels, 'CONTACT_EDGE', ui.sha(canvas[536*1440:537*1440])), \
                 patch.dict(replay.COMPOSITED_KEYS, form=keys):
             replay.check_render('form', canvas)
-            for row in (50, 536, 537, 596):
+            for row in (50, 523, 526, 535, 536, 537, 596):
                 changed = canvas.copy()
                 changed[row*1440] = 1
                 with self.assertRaises(ValueError):

@@ -118,7 +118,8 @@ def check_render(label, rgb):
     elif label == 'home':
         ui.check_render(label, rgb)
     elif label in COMPOSITED_KEYS:
-        require(sha(rgb[536*1440:537*1440]) == pixels.CONTACT_EDGE and
+        require(rgb[523*1440:536*1440] == pixels.keyboard_shadow((224, 225, 226)) and
+                sha(rgb[536*1440:537*1440]) == pixels.CONTACT_EDGE and
                 sha(rgb[537*1440:]) == COMPOSITED_KEYS[label], 'wrong keyboard or stale keycap '+label)
     elif label in ('lock', 'locked_again'):
         ui.check_render('lock', rgb)
@@ -215,6 +216,7 @@ def check_keyboard_sources(text):
 
 
 def check_session(session, text):
+    pixels.check_shadow_sources(text, (('form', 523), ('name', 523)))
     check_keyboard_sources(text)
     locks = check_desktop(text)
     clients = ui.client_owners(text, CLIENTS)

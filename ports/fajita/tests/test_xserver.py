@@ -48,6 +48,7 @@ class DesktopInput(unittest.TestCase):
 
     def test_no_second_input_path(self):
         for name, token in (('init', b'FajitaTouch'), ('init', b'/meegotouch/inputmethods/multitouch/enabled'),
+                            ('bin/xbridge', b'XShapeCombineShape'), ('bin/xbridge', b'XShapeSelectInput'),
                             ('bin/xbridge', b'XTestFakeMotionEvent'), ('bin/xbridge', b'XTestFakeButtonEvent'),
                             ('usr/lib/fajita-gl/libGLESv2.so', b'XISelectEvents'),
                             ('usr/lib/fajita-gl/libGLESv2.so', b'XGrabServer'),

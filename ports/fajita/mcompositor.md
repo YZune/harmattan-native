@@ -119,6 +119,16 @@ HARMATTAN_ARMEL_CLANG="$LLVM/bin/clang" python3.12 -B "$P/build_dummy.py" \
     --inputs "$DUMMY_INPUTS" --packages "$D/packages" --headers "$D/headers" --out "$D/dummy"
 ```
 
+### Maliit window shape
+
+The old Xvfb workaround copied the keyboard's input region into its bounding shape. This cut off pixels that belong to the keyboard but do not accept input. The [desktop observer](windows.h) now leaves both regions to Maliit and the original compositor. Only isolated Xvfb hardware probes still need the workaround. A [host test](tests/observer.h) changes the input region 2,048 times and verifies the independent outline and application focus after every change.
+
+PR1.3 `KeyboardShadowStyle` in `libmeego-keyboard.css` specifies a full-width, 13 px high `meegotouch-keyboard-border-top.png`. Each row of the 13 × 13 original is uniform. The first three rows are transparent and the last is opaque. On the paired 6T the two Contacts captures each recovered 4,800 pixels at rows 526–535. Every other pixel below the status bar was unchanged. The [checker](retail_pixels.py) uses the original gradient on `#e0e1e2` for Contacts and white for Notes. With Pinyin it moves up 65 pixels above the candidate strip.
+
+The [fixed replays](ui_check.h) read all 480 × 13 ARGB pixels directly from Maliit before saving each of the eight corresponding display frames. Check the source against the original asset and the displayed RGB separately. The two earlier paired runs with and without monitoring agree on all 65 rows of the Pinyin ribbon, both empty and populated. [Notes](apps_replay.py) now checks those entire rows, including the top six and bottom three outside the earlier comparison.
+
+In the three Pinyin frames, the final shadow row is uniformly `#404041` in Maliit. At (456, 470) the imported texel is also `#404041`, but GLES readback, Xorg and the panel page all contain `#414142`. Disabling dithering or increasing shader precision in separate RAM diagnostics left the difference intact. Changing only the keyboard sampler from linear to nearest eliminated it in the shadow but changed another 955 pixels in the populated keyboard. Keep the original linear sampling. The host requires that exact display result and the unchanged source, with no tolerance on adjacent pixels. None of the sampler or precision experiments ship.
+
 ### Home and Quick Launch
 
 PR1.3 Home reads `launcherbuttons.data` and its four shortcut links. [The input checks](launcher.py) pin the launcher data and stock entries. Compare the nine retained icons and labels in their new cells before updating the full Home reference. Each 114 × 144 crop matched. All four restored icons matched the original Blanco 80 × 80 PNGs over black. The daily Calendar image moved to (29, 208). Its 31 original references still apply. The resident [power replay](power_replay.py) verifies the one additional tile including its label at (126, 480), then requires the ordinary Home page everywhere else.
