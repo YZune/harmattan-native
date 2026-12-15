@@ -121,6 +121,19 @@ static int driver_step(unsigned seq, unsigned type, const unsigned char *data, u
     if (!driver_choose(next) || (active && !driver_state(active, "0")))
         goto failed;
     say("DRIVER_REV selected=%u us=%ld\n", next, live_us());
+#ifdef DRIVER_CYCLE
+    if (next) {
+        long start = live_us();
+        if (put("/sys/bus/mipi-dsi/devices/ae94000.dsi.0/panel_restart", "1") ||
+            !is_fajita_panel() || !display_active())
+            goto failed;
+        int fd = open("/run/live-modes", O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, 0400);
+        if (fd < 0)
+            goto failed;
+        close(fd);
+        say("DRIVER_REV cycle=%u start=%ld end=%ld\n", next, start, live_us());
+    }
+#endif
     if (!live_request_page())
         goto failed;
     requested = live_us();

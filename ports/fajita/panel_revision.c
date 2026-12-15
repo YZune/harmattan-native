@@ -8,7 +8,7 @@ extern const struct backlight_ops s6e3fc2x01_panel_bl_ops;
 #include <linux/timekeeping.h>
 
 static DEFINE_MUTEX(evidence_lock);
-static u64 first_us, last_us, middle_us;
+static u64 first_us, last_us, client_us, middle_us;
 static unsigned int writes, errors, from_client, last_level;
 
 static int measured_light(struct backlight_device *bl)
@@ -19,9 +19,12 @@ static int measured_light(struct backlight_device *bl)
 	last_us = ktime_get_ns() / 1000;
 	if (!writes++)
 		first_us = last_us;
-	if (current->pid != 1 && !middle_us && last_us - first_us >= 250000)
-		middle_us = last_us;
-	from_client += current->pid != 1;
+	if (current->pid != 1) {
+		if (!from_client++)
+			client_us = last_us;
+		else if (!middle_us && last_us - client_us >= 250000)
+			middle_us = last_us;
+	}
 	errors += ret != 0;
 	last_level = backlight_get_brightness(bl);
 	mutex_unlock(&evidence_lock);

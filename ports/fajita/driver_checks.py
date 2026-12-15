@@ -5,7 +5,7 @@ import re
 from image import require
 
 
-def check(text, history, rows, finish, events):
+def check(text, history, rows, finish, events, restart=False):
     lines = iter(re.findall(r'^DRIVER_REV (.*)$', text, re.M))
     pages = [e for e in events if e['kind'] == 'page']
     require(history and [r['id'] for r in history] == [0, *range(1, len(rows)+1), 0],
@@ -57,7 +57,16 @@ def check(text, history, rows, finish, events):
             proof('held', i-1, loaded, old['end'])
         selected, = take(rf'selected={n} us=(\d+)')
         require(new['start'] <= selected <= row['done'], 'bad panel selection time')
-        accepted = proof('accepted', n, selected, row['done'])
+        ready = selected
+        cycle = int(restart and bool(n))
+        require(all(new[op] == cycle for op in ('prepare', 'enable', 'disable', 'unprepare', 'modes')),
+                'unexpected panel lifecycle')
+        if cycle:
+            start, ready = take(rf'cycle={n} start=(\d+) end=(\d+)')
+            require(selected <= start <= new['first'] < ready <= row['done'] and
+                    260000 <= ready-start <= 3000000, 'invalid driver restart')
+            row.update(cycle_us=ready-start)
+        accepted = proof('accepted', n, ready, row['done'])
         retired, = take(rf'retired={i-1} current={n} us=(\d+)')
         require(accepted <= retired <= row['done'], 'unconfirmed panel retirement')
         if n:

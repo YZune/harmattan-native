@@ -747,6 +747,12 @@ int main(int argc, char **argv) {
             /* Drain XDamage and account for the forced root read just as for a UI snapshot. */
 #ifdef LIVE_DRIVER
             sample_due = 0;
+#ifdef DRIVER_CYCLE
+            if (!unlink("/run/live-modes") && !driver_modes()) {
+                status = 6;
+                break;
+            }
+#endif
             if (!field_is(BACKLIGHT "/brightness", "384") || set_brightness("384")) {
                 status = 6;
                 break;

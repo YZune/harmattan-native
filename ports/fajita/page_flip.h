@@ -53,6 +53,28 @@ static int active_page(uint32_t *id) {
     return 1;
 }
 
+#ifdef DRIVER_CYCLE
+/* The DRM master can request a fresh list with count_modes == 0.
+ * Do not set a mode or change the active framebuffer. */
+static int driver_modes(void) {
+    struct kms_connector output = {0};
+    struct kms_mode mode = {0};
+    char text[32], tail;
+    uint32_t fb;
+    if (pages.pending || pages.front < 0 || get(DSI "/connector_id", text, sizeof text) ||
+        sscanf(text, "%u%c", &output.id, &tail) != 1 || !output.id ||
+        ioctl(pages.fd, KMS_CONNECTOR, &output) || output.mode_count != 1 ||
+        output.type != 16 || output.index != 1 || output.connection != 1 || !output.encoder)
+        return 0;
+    output = (struct kms_connector){.id = output.id, .mode_count = 1, .modes = (uintptr_t)&mode};
+    return !ioctl(pages.fd, KMS_CONNECTOR, &output) && output.mode_count == 1 &&
+        mode.width == W && mode.height == H && mode.refresh == 60 &&
+        mode.horizontal[0] == 1152 && mode.horizontal[1] == 1168 && mode.horizontal[2] == 1204 &&
+        mode.vertical[0] == 2372 && mode.vertical[1] == 2376 && mode.vertical[2] == 2394 &&
+        mode.clock == 1204 * 2394 * 60 / 1000 && active_page(&fb) && fb == pages.id[pages.front];
+}
+#endif
+
 static void close_pages(void) {
     for (int i = 0; i < 2; ++i)
         if (pages.data[i] && pages.data[i] != MAP_FAILED)

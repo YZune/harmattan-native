@@ -24,11 +24,11 @@ DRIVER_REV retired=1 current=0 us=400059
 
 
 class DriverSession(unittest.TestCase):
-    def check(self, text):
+    def check(self, text, restart=False):
         rows = [dict(verified=45, done=65, seq=1, target='driver')]
         events = [dict(kind='page', read_us=t, us=t+2) for t in (57, 400033, 400052)]
         driver_checks.check(text, panel_dev.check(text, live=True), rows,
-                            dict(verified=400020, done=400060), events)
+                            dict(verified=400020, done=400060), events, restart)
         return rows[0]
 
     def test_activation(self):
@@ -40,6 +40,15 @@ class DriverSession(unittest.TestCase):
                      ('selected=1', 'selected=0'), ('page=3', 'page=4'), ('0,384,0', '1,384,0')]:
             with self.subTest(a=a), self.assertRaises(ValueError):
                 self.check(REPORT.replace(a, b))
+
+    def test_all_six_operations(self):
+        with self.assertRaises(ValueError):
+            self.check(REPORT, True)
+        switched = REPORT.replace('0,0,0,0,0,3,3', '1,1,1,1,1,3,3')
+        with self.assertRaises(ValueError):
+            self.check(switched)
+        with self.assertRaises(ValueError):
+            self.check(switched.replace('selected=1 us=52', 'selected=1 us=52\nDRIVER_REV cycle=1 start=52 end=53'), True)
 
     def test_separate_receiver(self):
         key, nonce = bytes(32), bytes(16)

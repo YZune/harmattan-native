@@ -1095,7 +1095,8 @@ def _panel(meta, session, *, expired_scan, samples=None, threads=None, motion=No
         require(not re.search(r'^DRIVER_REV ', text, re.M), 'unexpected driver change')
     if 'live_session' in meta:
         import live_session
-        result['live_session'] = live_session.check(meta['live_session'], live_key, session, text, events)
+        result['live_session'] = live_session.check(meta['live_session'], live_key, session, text, events,
+                                                    meta.get('driver_cycle', False))
     else:
         require(not re.search(r'^(?:LIVE|MODULE|BACKLIGHT) ', text, re.M) and not (session/'window.json').exists(), 'unexpected live data')
     cards = retail_ui.card_counts(meta, text)

@@ -329,6 +329,8 @@ The entire implementation, including helpers, compiles against the fixed device 
 
 After one to eight revisions within the 90 s window, run `live_update.py "$BUILD" --capture "$CAPTURE" --finish` with Python 3.12. This explicitly returns to the built-in implementation and checks it before leaving. Verify with `--probe launch --live-session driver` and the usual paired, hardware, original file and shader checks. Stop on any failure. Dispatch rollback cannot repair a failed hardware transaction.
 
+To exercise initialization changes immediately, add `--driver-cycle` to the live driver build. Each new version briefly blanks the panel, runs disable, unprepare, prepare and enable, and services a fresh connector query from the existing DRM master. Check the single 1080 × 2340 mode, its 60 Hz timings and the active framebuffer before the brightness and page checks. The six operations must all run on the same revision. Keep the panel mode, resource ownership and hardware limits fixed. This is a separate diagnostic from the one-time startup `--panel-cycle`.
+
 ### Incremental builds
 
 On the paired offline desktop add `--parallel-xz --build-cache "$CACHE"` to the normal build. Choose a separate, user-owned private directory outside Git. Give each build and capture a new output directory. Only use a trusted local cache. It contains compressed private inputs and compiled code. Omit both options for an uncached default build.

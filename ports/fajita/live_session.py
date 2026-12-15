@@ -46,6 +46,10 @@ def verify_image(tree, meta, build):
     driver = enabled and meta['live_session']['mode'] == 'driver'
     require((b'DRIVER_REV ' in init) == (b'/sys/module/fajita_ams641rw/parameters/select' in init) ==
             driver and (not driver or meta.get('panel_driver') == 'split'), 'unpaired driver session')
+    restart = 'driver_cycle' in meta
+    require((b'DRIVER_REV cycle=' in init) == (b'/run/live-modes' in init) ==
+            (b'/run/live-modes' in bridge) == restart and
+            (not restart or driver and meta['driver_cycle'] is True), 'mixed driver cycle')
     require((b'/run/live-refresh' in bridge) == (b'/run/live-refresh' in init) ==
             modules and (b'MODULE live=' in init) == (modules and not driver) and
             (b'/run/live-sample' in bridge) == (b'/run/live-sample' in init) == driver, 'mixed live module loader')
@@ -167,7 +171,7 @@ class Exchange:
             self.sent = clock()
 
 
-def check(plan, key, session, text, events):
+def check(plan, key, session, text, events, restart=False):
     lines = re.findall(r'^LIVE (.*)$', text, re.M)
     opened = lines and OPEN.fullmatch(lines[0])
     require(key and sha(key) == plan['key'] and opened and opened[1] == plan['mode'] and
@@ -207,7 +211,7 @@ def check(plan, key, session, text, events):
         import driver_checks
         import panel_dev
         driver_checks.check(text, panel_dev.check(text, live=True), rows,
-                            dict(verified=verified, done=done), events)
+                            dict(verified=verified, done=done), events, restart)
     elif plan['mode'] != 'link':
         import live_update
         require(any(row['target'] == 'backlight' for row in rows) == (plan['mode'] == 'display'),
