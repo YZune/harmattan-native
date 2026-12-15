@@ -682,10 +682,12 @@ def dcs_readings(text, manual, *, ams=False, revisions=0, warm=False, driver=0):
     return rows
 
 
-def check_ams_readings(rows, levels=()):
+def check_ams_readings(rows, levels=(), *, desk=False):
     """Require unambiguous hardware responses. These do not measure emitted light."""
     expected = {'first': 480, 'manual': 480, 'settled': 512, 'restored': 512, 'online': 512,
                 'revision': 384, 'baseline': 384, 'warm': 512, 'driver': 384}
+    if desk:
+        del expected['driver']
     for row in rows:
         phase = row['phase']
         require(min(row['mode'], row['control'], row['level']) >= 0,
@@ -1091,8 +1093,11 @@ def _panel(meta, session, *, expired_scan, samples=None, threads=None, motion=No
         result['module_trials'] = hot_modules.check(meta['module_trials'], text, events)
     else:
         require(not re.search(r'^KMOD ', text, re.M), 'unexpected RAM module trial')
-    if meta.get('live_session', {}).get('mode') != 'driver':
+    session_mode = meta.get('live_session', {}).get('mode')
+    if session_mode not in ('desk', 'driver'):
         require(not re.search(r'^DRIVER_REV ', text, re.M), 'unexpected driver change')
+    if session_mode != 'desk':
+        require(not re.search(r'^DRIVER_(?:DESK|PAGE|END) ', text, re.M), 'unexpected driver desktop')
     if 'live_session' in meta:
         import live_session
         result['live_session'] = live_session.check(meta['live_session'], live_key, session, text, events,
@@ -1122,7 +1127,9 @@ def _panel(meta, session, *, expired_scan, samples=None, threads=None, motion=No
         result['dcs'] = dcs_readings(text, result['manual_wakes'], ams=ams, revisions=count,
                                      warm=meta.get('panel_cycle', False), driver=2*versions+1 if versions else 0)
         if count or versions:
-            require(result['dcs'][-1]['phase'] == 'end' and result['dcs'][-1]['level'] == 384,
+            require(result['dcs'][-1]['phase'] == 'end' and
+                    (result['dcs'][-1]['level'] == 384 or session_mode == 'desk' and
+                     result['dcs'][-1]['level'] == result['panel_driver'][-1]['level']),
                     'missing final baseline backlight reply')
         result['dpu_vsync'] = check_dpu(text)
         if ams:
@@ -1133,12 +1140,15 @@ def _panel(meta, session, *, expired_scan, samples=None, threads=None, motion=No
                     require(target, 'unexpected brightness change')
                     levels.append(int(target[1]))
                 result['brightness_targets'] = levels
-            check_ams_readings(result['dcs'], levels)
+            check_ams_readings(result['dcs'], levels, desk=session_mode == 'desk')
         if meta.get('hardware'):
             from receiver import hardware_ending
             require(hardware_ending(text.encode()) == 'completed', 'unfinished hardware session')
             result['hardware'] = hardware.observations(text, meta['hardware'], updates, expired_scan=expired_scan)
-            if meta.get('live_session', {}).get('mode') == 'driver':
+            if session_mode == 'desk':
+                require(result['hardware']['presentation']['checks'] >= 4 + 2*len(result['live_session']),
+                        'missing interactive page checks')
+            if session_mode == 'driver':
                 require(result['hardware']['presentation']['checks'] == 11 + 2*len(result['live_session']),
                         'missing driver page checks')
             require(not re.search(r'^GPU layers', text, re.M),

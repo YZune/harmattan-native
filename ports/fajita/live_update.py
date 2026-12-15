@@ -118,10 +118,12 @@ def active(build_dir, capture):
     request = read(capture/'request.json')
     window = read(capture/'window.json')
     plan = meta['live_session']
-    require(meta['probe'] == 'launch' and plan['mode'] in live.MODES[1:] and
+    desk = plan['mode'] == 'desk'
+    seconds = meta['hardware']['seconds']-65 if desk else 90
+    require(meta.get('probe') == (None if desk else 'launch') and plan['mode'] in live.MODES[1:] and
             request['run_id'] == meta['run_id'] and request['sha256'] == meta['sha256'] and
             window['mode'] == plan['mode'] and not (capture/'return.json').exists() and
-            0 <= live.clock()-window['opened'] < 89_000_000, 'not an active paired module session')
+            0 <= live.clock()-window['opened'] < (seconds-1)*1_000_000, 'not an active paired module session')
     with (build_dir/'boot.img').open('rb') as fp:
         try:
             fcntl.flock(fp.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -150,7 +152,7 @@ def submit(build_dir, capture, kit=None, target=None, source=None, digest=None, 
             kind = next(k for k, v in live.TYPES.items() if v == target)
             data = source.read_bytes()
             build.approved(data, digest)
-            require((target == 'driver') == (mode == 'driver') == bool(owner), 'wrong owner or mode')
+            require((target == 'driver') == (mode in live.DRIVERS) == bool(owner), 'wrong owner or mode')
             if target == 'driver':
                 import driver_update
                 record = driver_update.rebuild(kit, owner.resolve(), staging/'build', seq, data, digest)

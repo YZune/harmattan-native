@@ -186,16 +186,19 @@ def create(args):
     panel_driver = 'split' if getattr(args, 'panel_driver', False) else False
     cycle = getattr(args, 'panel_cycle', False)
     require(not cycle or panel_driver and probe == 'launch', 'panel cycle requires the development launch replay')
+    desk = live == 'desk'
+    require(not desk or (retail_mode and args.chinese and not (ui_check or probe or performance) and
+                         150 <= args.session_seconds <= 1800), 'use a dedicated interactive driver desktop')
     if panel_driver:
-        require(args.panel_usb and (motion_check or probe == 'launch') and not
+        require(args.panel_usb and (desk or motion_check or probe == 'launch') and not
                 (modules or trials or resident_mode), 'use the dedicated offline panel replay')
     restart = getattr(args, 'driver_cycle', False)
     require(not restart or live == 'driver', 'use driver cycles with the live driver only')
-    if live == 'driver' or (live and panel_driver):
-        require(live == 'driver' and panel_driver and not cycle, 'use a separate driver session')
+    if desk or live == 'driver' or (live and panel_driver):
+        require((desk or live == 'driver') and panel_driver and not cycle, 'use a separate driver session')
     if live is not None:
         import live_session
-        require(live in live_session.MODES and probe == 'launch' and args.panel_usb and
+        require(live in live_session.MODES and (desk or probe == 'launch') and args.panel_usb and
                 modules is None and trials is None, 'live sessions require a separate paired launch probe')
     if trials is not None:
         require(probe == 'launch' and 1 <= len(trials) <= 3,
@@ -294,7 +297,9 @@ def create(args):
         flags.append('-DHOT_TIME=1')
     if live:
         flags.append('-DLIVE_SESSION=1')
-        if live == 'driver':
+        if desk:
+            flags.append('-DDRIVER_DESK=1')
+        if desk or live == 'driver':
             flags.append('-DLIVE_DRIVER=1')
             if restart:
                 flags.append('-DDRIVER_CYCLE=1')

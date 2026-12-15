@@ -120,7 +120,9 @@ static void panel_snapshot(const char *phase) {
 static void monitor_panel(long start) {
     static long next, offset;
     static int stage;
-#ifdef PROBE_NAME
+#ifdef DRIVER_DESK
+    const int times[] = {14000, 27000, 64000, exited ? 0 : (UI_SECONDS + 40) * 1000};
+#elif defined(PROBE_NAME)
     /* Same five DPU observations, with the final one during USB drain. */
     const int times[] = {14000, 19000, 24000, exited ? 0 : UI_SECONDS * 1000};
 #elif defined(WITH_HARDWARE)
@@ -164,6 +166,9 @@ static void monitor_panel(long start) {
             }
 #endif
             if (
+#ifdef DRIVER_DESK
+                !strncmp(buf, "DRIVER_PAGE ", 12) || !strncmp(buf, "DRIVER_END ", 11) ||
+#endif
 #ifdef WITH_RETAIL_UI
                 !strcmp(buf, "PANEL controls=ready\n") || !strcmp(buf, "MODE desktop=ready\n") ||
                 !strncmp(buf, "XORG release=", 13) || !strcmp(buf, "XORG concurrent_scanout=1\n") ||

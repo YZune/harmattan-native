@@ -389,6 +389,11 @@ def launch_mode(meta):
         require(info.get('boot_audit') is True and info.get('storage_survey') is True and
                 not info.get('wifi') and not info.get('modem_check'), 'not a rescue image')
         return 'rescue-copy'
+    if meta.get('live_session', {}).get('mode') == 'desk':
+        require(retail_ui.mode(meta) and meta['mode'] == 'panel' and meta.get('panel_driver') == 'split' and
+                info.get('wifi') is False and not set(info).intersection(('modem_check', 'rom', 'resident',
+                'usb_network', 'embedded')) and not radio_hold(meta), 'unpaired panel desktop')
+        return 'driver-desk'
     if retail_ui.mode(meta) and meta['mode'] == 'ui-check':
         return 'ui-check'
     if driver_mode(info) or guarded_scan(info) or guarded_connection(info):

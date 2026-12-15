@@ -10,7 +10,8 @@ import time
 
 from image import require, sha
 
-MODES = ('link', 'kernel', 'display', 'driver')
+MODES = ('link', 'kernel', 'display', 'driver', 'desk')
+DRIVERS = ('driver', 'desk')
 TYPES = {2: 'cpu', 3: 'memory', 4: 'backlight', 5: 'driver'}
 HEADER = struct.Struct('<4s16sBBH32s')
 OPEN = re.compile(r'opened=(\w+) nonce=([0-9a-f]{32}) us=(\d+)')
@@ -43,13 +44,16 @@ def verify_image(tree, meta, build):
             (b'/run/live-done' in bridge) == ('etc/live-auth' in tree.rows) == enabled,
             'unexpected live session')
     modules = enabled and meta['live_session']['mode'] != 'link'
-    driver = enabled and meta['live_session']['mode'] == 'driver'
+    driver = enabled and meta['live_session']['mode'] in DRIVERS
+    desk = driver and meta['live_session']['mode'] == 'desk'
+    require((b'DRIVER_DESK paired=1' in init) == (b'DRIVER_PAGE page=' in bridge) ==
+            (b'DRIVER_END us=' in bridge) == desk, 'unexpected interactive driver code')
     require((b'DRIVER_REV ' in init) == (b'/sys/module/fajita_ams641rw/parameters/select' in init) ==
             driver and (not driver or meta.get('panel_driver') == 'split'), 'unpaired driver session')
     restart = 'driver_cycle' in meta
     require((b'DRIVER_REV cycle=' in init) == (b'/run/live-modes' in init) ==
             (b'/run/live-modes' in bridge) == restart and
-            (not restart or driver and meta['driver_cycle'] is True), 'mixed driver cycle')
+            (not restart or driver and not desk and meta['driver_cycle'] is True), 'mixed driver cycle')
     require((b'/run/live-refresh' in bridge) == (b'/run/live-refresh' in init) ==
             modules and (b'MODULE live=' in init) == (modules and not driver) and
             (b'/run/live-sample' in bridge) == (b'/run/live-sample' in init) == driver, 'mixed live module loader')
@@ -58,10 +62,16 @@ def verify_image(tree, meta, build):
     if not enabled:
         return
     plan, hw = meta['live_session'], meta.get('hardware') or {}
+    if desk:
+        require(meta['mode'] == 'panel' and 150 <= hw['seconds'] <= 1800 and
+                'trace_version' not in meta and 'probe' not in meta and meta.get('chinese') is True,
+                'use an isolated driver desktop')
+    else:
+        require(meta.get('mode') == 'ui-check' and meta.get('probe') == 'launch' and
+                meta.get('trace_version') == 1, 'missing live replay')
     require(set(plan) == {'mode', 'key'} and plan['mode'] in MODES and
             ('LIVE opened='+plan['mode']+' ').encode() in init and
-            meta.get('mode') == 'ui-check' and meta.get('probe') == 'launch' and
-            meta.get('trace_version') == 1 and meta.get('ams641rw') is True and
+            meta.get('ams641rw') is True and
             hw.get('mcompositor') is True and hw.get('wifi') is False and
             not set(hw).intersection(('resident', 'rom', 'embedded', 'usb_network', 'modem_check')) and
             not set(meta).intersection(('module_trials', 'hot_time', 'performance', 'threads',
@@ -91,7 +101,7 @@ def decode(mode, key, nonce, seq, raw):
         require(mode in MODES and
                 ((not kind and not n and seq > 1 and source == bytes(32)) or
                  (seq <= 8 and kind in TYPES and n >= 1024 and source != bytes(32) and
-                  (kind != 4 or mode == 'display') and (kind == 5) == (mode == 'driver'))),
+                  (kind != 4 or mode == 'display') and (kind == 5) == (mode in DRIVERS))),
                 'invalid module type or close')
     return kind, raw[HEADER.size:-32], source
 
@@ -124,8 +134,9 @@ class Exchange:
         if not lines:
             return False
         opened = OPEN.fullmatch(lines[0].decode())
+        started = (b'\nDCS phase=settled ' if self.mode == 'desk' else b'\nUI_TEST image=6 label=raised ')
         require(opened and opened[1] == self.mode and b'\nPACK result=0\n' in report and
-                b'\nUI_TEST image=6 label=raised ' in report, 'unexpected live window')
+                started in report, 'unexpected live window')
         token = bytes.fromhex(opened[2])
         if not self.nonce:
             self.nonce = token
@@ -179,8 +190,14 @@ def check(plan, key, session, text, events, restart=False):
     window = json.loads((session/'window.json').read_bytes())
     require(window['token'] == opened[2] and window['mode'] == opened[1], 'wrong live window')
     last, host = int(opened[3]), window['opened']
-    images = [e['us'] for e in events if e['kind'] == 'image']
-    require(len(images) == 7 and images[-1] <= last, 'premature live window')
+    desk = plan['mode'] == 'desk'
+    if desk:
+        import driver_checks
+        events, end = driver_checks.desktop(text, last, len(lines)-2)
+    else:
+        images = [e['us'] for e in events if e['kind'] == 'image']
+        require(len(images) == 7 and images[-1] <= last, 'premature live window')
+        end = events[-1]['us']
     rows = []
     for i, line in enumerate(lines[1:], 1):
         ack = ACK.fullmatch(line)
@@ -190,7 +207,7 @@ def check(plan, key, session, text, events, restart=False):
                 ack[7] == raw[-32:].hex() and (kind == 0) == (i == len(lines)-1), 'wrong live receipt')
         first, verified, done = map(int, ack.groups()[3:6])
         record = json.loads((session/f'ack-{i}.json').read_bytes())
-        require(last < first <= verified <= done < events[-1]['us'] and
+        require(last < first <= verified <= done < end and
                 host <= record['start'] <= record['sent'] < record['received'] and
                 record['receipt'] == line, 'wrong live times or receipt')
         if kind:
@@ -207,11 +224,11 @@ def check(plan, key, session, text, events, restart=False):
                             build_us=revision['build_us'], verified=verified, done=done,
                             elapsed_us=record['received']-submission['start'])
         last, host = done, record['received']
-    if plan['mode'] == 'driver':
+    if plan['mode'] in DRIVERS:
         import driver_checks
         import panel_dev
         driver_checks.check(text, panel_dev.check(text, live=True), rows,
-                            dict(verified=verified, done=done), events, restart)
+                            dict(verified=verified, done=done), events, restart, desk)
     elif plan['mode'] != 'link':
         import live_update
         require(any(row['target'] == 'backlight' for row in rows) == (plan['mode'] == 'display'),

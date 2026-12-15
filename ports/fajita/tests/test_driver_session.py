@@ -53,7 +53,8 @@ class DriverSession(unittest.TestCase):
     def test_separate_receiver(self):
         key, nonce = bytes(32), bytes(16)
         packet = live_session.encode(key, nonce, 1, 5, bytes(1024), b'X'*32)
-        self.assertEqual(live_session.decode('driver', key, nonce, 1, packet)[0], 5)
+        for mode in live_session.DRIVERS:
+            self.assertEqual(live_session.decode(mode, key, nonce, 1, packet)[0], 5)
         for mode in ('display', 'kernel', 'link'):
             with self.assertRaises(ValueError):
                 live_session.decode(mode, key, nonce, 1, packet)
@@ -61,6 +62,26 @@ class DriverSession(unittest.TestCase):
             with self.assertRaises(ValueError):
                 live_session.decode('driver', key, nonce, 1,
                                     live_session.encode(key, nonce, 1, kind, bytes(1024), b'X'*32))
+
+    def test_interactive_pages(self):
+        text = """DRIVER_DESK paired=1
+DCS phase=settled seq=4
+LIVE opened=desk nonce=x
+DRIVER_PAGE page=101 read=57 done=59 clock=0
+DRIVER_PAGE page=102 read=400033 done=400035 clock=0
+DRIVER_PAGE page=104 read=400052 done=400054 clock=0
+DRIVER_END us=400100
+END status=0 updates=105 errors=0
+"""
+        pages, end = driver_checks.desktop(text, 46, 1)
+        locked = text.replace('DRIVER_PAGE page=102', 'STANDBY visible=1\nDRIVER_PAGE page=102')
+        locked = locked.replace('400035 clock=0', '400035 clock=1').replace('400054 clock=0', '400054 clock=1')
+        self.assertTrue(driver_checks.desktop(locked, 46, 1)[0][102]['standby'])
+        self.assertEqual((list(pages), end), ([101, 102, 104], 400100))
+        for a, b in [('104', '106'), ('102', '101'), ('400100', '400053'), ('57', '20'),
+                     ('clock=0', 'clock=1'), ('DRIVER_PAGE', 'DRIVER'), ('DRIVER_DESK', 'UI_CHECK')]:
+            with self.assertRaises(ValueError):
+                driver_checks.desktop(text.replace(a, b), 46, 1)
 
     def test_source_boundary(self):
         body = b'#include "panel_context.h"\n'+b''.join(b'static const '+k+b';\n' for k in panel_dev.TABLES)

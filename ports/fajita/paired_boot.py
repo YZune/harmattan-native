@@ -124,7 +124,7 @@ class PairedPhone:
         require('maintenance' not in meta, 'maintenance images require commission.py and independent evidence')
         check_target(self.profile, meta, panel=panel_out is not None)
         require(host_mode == hardware.launch_mode(meta),
-                'need the matching build and --ui-check-once, --host-power-once, --host-wlfw-once, '
+                'need the matching build and --driver-desk-once, --ui-check-once, --host-power-once, --host-wlfw-once, '
                 '--wlan-driver-once, '
                 '--passive-scan-once or --wifi-connection-once')
         receipt = check_preflight(self.profile, meta, preflight)
@@ -140,9 +140,9 @@ class PairedPhone:
             rescue.preflight(build, meta, self.profile, panel_out)
             receipt = build/'rescue-requested'
             require(not receipt.exists(), 'this rescue copy has already been requested')
-        if host_mode == 'ui-check':
-            receipt = build/'ui-check-requested'
-            require(not receipt.exists(), 'this UI check has already been requested')
+        if host_mode in ('ui-check', 'driver-desk'):
+            receipt = build/(host_mode+'-requested')
+            require(not receipt.exists(), 'this one-use image has already been requested')
         # Finder can open a second terminal while a run is in flight. Keep
         # an advisory lock on the pinned base, including the USB return wait.
         with (build/'boot.img').open('rb') as base:
@@ -168,7 +168,7 @@ class PairedPhone:
         options = {}
         if 'live_session' in meta:
             import live_session
-            require(host_mode == 'ui-check' and wire is not None, 'unpaired live session')
+            require(host_mode in ('ui-check', 'driver-desk') and wire is not None, 'unpaired live session')
             options['live_key'] = live_session.session_key(build, meta)
         if 'hot_time' in meta:
             import hot_time
@@ -590,6 +590,8 @@ def main():
     host.add_argument('--rescue-copy-once', action='store_const', const='rescue-copy', dest='host_mode',
                       help='make one private read-only boot_a and system_b backup on the paired host')
     parser.add_argument('--live-once', action='store_true', help='accept this single live launch session')
+    host.add_argument('--driver-desk-once', action='store_const', const='driver-desk', dest='host_mode',
+                      help='one interactive offline driver session without automated input or screenshots')
     host.add_argument('--ui-check-once', action='store_const', const='ui-check', dest='host_mode',
                       help='one isolated offline UI replay with synthetic input and screenshots')
     host.add_argument('--host-power-once', action='store_const', const='host-power', dest='host_mode',
@@ -606,8 +608,8 @@ def main():
     os.umask(0o077)
     profile = json.loads(args.profile.read_bytes())
     meta = check_build(args.build)
-    if args.live_once and not (args.boot and args.host_mode == 'ui-check'):
-        parser.error('--live-once requires --boot --ui-check-once')
+    if args.live_once and not (args.boot and args.host_mode in ('ui-check', 'driver-desk')):
+        parser.error('--live-once needs --boot and either --ui-check-once or --driver-desk-once')
     if args.host_mode and not args.boot:
         parser.error('host test authorization requires --boot')
     if not args.boot:

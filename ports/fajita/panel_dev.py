@@ -152,12 +152,13 @@ def verify_image(tree, meta):
         require(meta['panel_cycle'] is True and meta.get('panel_driver') == 'split' and
                 meta.get('probe') == 'launch', 'unexpected panel exercise')
     if enabled:
+        desk = meta.get('live_session', {}).get('mode') == 'desk'
         require((meta['panel_driver'] is True or meta['panel_driver'] == 'split') and
-                meta.get('mode') == 'ui-check' and
-                (meta.get('probe') == 'launch' or meta.get('motion_check')) and
+                meta.get('mode') == ('panel' if desk else 'ui-check') and
+                (desk or meta.get('probe') == 'launch' or meta.get('motion_check')) and
                 meta['hardware']['wifi'] is False and meta['hardware']['mcompositor'] and
                 not set(meta).intersection(('module_trials', 'hot_time')) and
-                ('live_session' not in meta or (meta['live_session']['mode'] == 'driver' and
+                ('live_session' not in meta or (meta['live_session']['mode'] in ('driver', 'desk') and
                  meta['panel_driver'] == 'split' and 'panel_cycle' not in meta)),
                 'unexpected panel development image')
 

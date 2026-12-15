@@ -73,6 +73,8 @@ static void monitor_hardware(void) {
             say("PACK ready\n");
 #ifdef UI_CHECK
             say("UI_CHECK isolated=1\n");
+#elif defined(DRIVER_DESK)
+            say("DRIVER_DESK paired=1\n");
 #endif
 #ifdef WITH_MODEM_PREFLIGHT
             say("MODEM_TEST mode=preflight\n");

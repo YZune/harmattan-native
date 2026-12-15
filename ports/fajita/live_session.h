@@ -1,6 +1,19 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 /* One paired, temporary launch diagnostic. No user-selected device paths. */
-#if !defined(PROBE_LAUNCH) || !defined(UI_TRACE) || !defined(WITH_USB) || \
+#ifdef DRIVER_DESK
+#if !defined(LIVE_DRIVER) || defined(UI_TRACE) || defined(UI_CHECK) || !defined(WITH_RETAIL_UI)
+#error "Use only the interactive paired panel"
+#endif
+#define LIVE_MARKER "\nDCS phase=settled "
+#define LIVE_WINDOW ((UI_SECONDS-65)*1000000L)
+#else
+#if !defined(PROBE_LAUNCH) || !defined(UI_TRACE)
+#error "Live replay requires the traced launch"
+#endif
+#define LIVE_MARKER "\nUI_TEST image=6 label=raised "
+#define LIVE_WINDOW 90000000L
+#endif
+#if !defined(WITH_USB) || \
     !defined(FAJITA_AMS641RW) || defined(WITH_RESIDENT) || defined(HOT_TIME) || \
     defined(HOT_KERNEL) || defined(HOT_DISPLAY)
 #error "Live diagnostics require an isolated, paired boot"
@@ -58,12 +71,16 @@ static int live_poll(void) {
     static unsigned char buf[LIVE_HEADER+LIVE_LIMIT+32], nonce[16];
     static unsigned seq, pos, need = LIVE_HEADER;
     static long opened, first, checked;
-    if (seq == 10 || !strstr(report, "\nUI_TEST image=6 label=raised "))
+    if (seq == 10 || !strstr(report, LIVE_MARKER))
         return 1;
     long now = live_us();
     if (port < 0 || !is_fajita_panel() || !display_active())
         return 0;
     if (!seq) {
+#ifdef DRIVER_DESK
+        if (!strstr(report, "\nLIGHT target=") || !strstr(report, "\nPROCESS Swipe "))
+            return 1;
+#endif
         char token[33];
         if (syscall(SYS_getrandom, nonce, sizeof nonce, 0) != sizeof nonce)
             return 0;
@@ -72,7 +89,7 @@ static int live_poll(void) {
         seq = 1;
         say("LIVE opened=" LIVE_MODE " nonce=%s us=%ld\n", token, now);
     }
-    if (now-opened > 90000000L || (pos && !checked && now-first > 3000000L))
+    if (now-opened > LIVE_WINDOW || (pos && !checked && now-first > 3000000L))
         return 0;
     while (pos < need) {
         ssize_t n = read(port, buf+pos, need-pos);

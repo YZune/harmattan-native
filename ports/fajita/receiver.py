@@ -258,6 +258,8 @@ class Sender:
                           '\nPACK ready\n').encode('ascii')
             if host_mode == 'ui-check':
                 self.ready += b'UI_CHECK isolated=1\n'
+            if host_mode == 'driver-desk':
+                self.ready += b'DRIVER_DESK paired=1\n'
             check = hardware.modem_mode(extra)
             if check:
                 self.ready += ('MODEM_TEST mode='+check+'\n').encode('ascii')
@@ -282,6 +284,7 @@ class Sender:
     def pending(self, record):
         return (self.wire is not None and self.sent < len(self.wire) and
                 record.count(self.ready) == 1 and
+                record.count(b'\nDRIVER_DESK ') == int(b'DRIVER_DESK paired=1' in self.ready) and
                 record.count(b'\nUI_CHECK ') == int(b'UI_CHECK isolated=1' in self.ready) and
                 record.count(b'\nMODEM_TEST ') == int(b'MODEM_TEST mode=' in self.ready) and
                 record.count(b'\nWLAN_TEST ') == int(b'WLAN_TEST driver=1' in self.ready) and
@@ -342,7 +345,9 @@ def listen(manifest, out, timeout=160, *, expected_utc=None, progress=None, wire
     live = None
     if live_key is not None:
         import live_session
-        require(host_mode == 'ui-check' and trials is None and wire is not None and manifest.get('probe') == 'launch',
+        desk = manifest['live_session']['mode'] == 'desk'
+        require(host_mode == ('driver-desk' if desk else 'ui-check') and trials is None and
+                wire is not None and manifest.get('probe') == (None if desk else 'launch'),
                 'unpaired live transport')
         live = live_session.Exchange(manifest['live_session'], live_key, out)
     device = manifest['usb_id']

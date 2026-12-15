@@ -177,6 +177,18 @@ static void adjust_light(struct light *l, long now, long left, int active, int r
 }
 #endif
 
+#ifdef LIVE_DRIVER
+static int driver_light(void) {
+#ifdef DRIVER_DESK
+    char level[16];
+    return !get(BACKLIGHT "/brightness", level, sizeof level) && known_level(level) &&
+        !set_brightness(level);
+#else
+    return field_is(BACKLIGHT "/brightness", "384") && !set_brightness("384");
+#endif
+}
+#endif
+
 static int find_touch(void) {
     for (int i = 0; i < 24; i++) {
         char path[128], name[128] = {0};
@@ -324,6 +336,27 @@ static int frame_has_content(void) {
     }
     return 0;
 }
+
+#ifdef DRIVER_DESK
+/* Keep the normal readback and pixel comparison. The small PR1.3 clock on
+ * black needs the exact logical-pixel test from retail_ui.check_render.
+ * A 16-pixel sampling grid can miss almost every digit. */
+static int driver_content(void) {
+    if (!guard.standby)
+        return frame_has_content();
+    if (blanked || guard.phase != LOCKED || !guard.window || guard.switching)
+        return 0;
+    int black = 0, bright = 0;
+    for (int i = 0; i < SURFACE_BYTES; i += 4) {
+        const unsigned char *p = previous + i;
+        black += !p[0] + !p[1] + !p[2];
+        bright += p[0] >= 218 && p[1] >= 218 && p[2] >= 218;
+    }
+    return black * 100 >= WIDTH * HEIGHT * 3 * 95 && bright >= 1300;
+}
+#else
+#define driver_content frame_has_content
+#endif
 
 #ifdef WITH_MCOMPOSITOR
 /* A banner can map over an unpainted compositor surface while Home is
@@ -729,20 +762,32 @@ int main(int argc, char **argv) {
         }
         if (ready)
             ui_check(now);
+#endif
 #ifdef LIVE_MODULES
+#ifdef DRIVER_DESK
+        int live_ready = ready && !guard.first;
+#else
+        int live_ready = probe_drain != 0;
+#endif
 #ifdef LIVE_DRIVER
         static long sample_due;
-        if (probe_drain && !unlink("/run/live-sample"))
+        if (live_ready && !unlink("/run/live-sample"))
             sample_due = now + 350;
         if (sample_due && now >= sample_due) {
             sample_due = 0;
-            if (!field_is(BACKLIGHT "/brightness", "384") || set_brightness("384")) {
+            if (!driver_light()) {
                 status = 6;
                 break;
             }
         }
 #endif
-        if (probe_drain && !unlink("/run/live-refresh")) {
+        if (live_ready && !unlink("/run/live-refresh")) {
+#ifdef DRIVER_DESK
+            if (!retire_frames(0)) {
+                status = 6;
+                break;
+            }
+#endif
             int before = updates;
             /* Drain XDamage and account for the forced root read just as for a UI snapshot. */
 #ifdef LIVE_DRIVER
@@ -753,17 +798,24 @@ int main(int argc, char **argv) {
                 break;
             }
 #endif
-            if (!field_is(BACKLIGHT "/brightness", "384") || set_brightness("384")) {
+            if (!driver_light()) {
                 status = 6;
                 break;
             }
 #endif
+#ifdef DRIVER_DESK
+            long read_us = frame_us();
+#endif
             if (!need_frame(msec(), 1) || !present_frame("live") ||
-                updates != before+1 || !frame_has_content()) {
+                updates != before+1 || !driver_content()) {
                 printf("Frame readback failed\n");
                 status = 6;
                 break;
             }
+#ifdef DRIVER_DESK
+            printf("DRIVER_PAGE page=%d read=%ld done=%ld clock=%d\n",
+                   updates, read_us, frame_us(), guard.standby);
+#endif
             int fd = open("/run/live-page.tmp", O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, 0600);
             int ok = fd >= 0 && dprintf(fd, "%d\n", updates) > 0;
             if (fd >= 0)
@@ -774,6 +826,16 @@ int main(int argc, char **argv) {
             }
         }
 #endif
+#ifdef DRIVER_DESK
+        /* The normal interactive desktop must run its full allotted time.
+         * Finishing only closes the exchange and restores the bound driver. */
+        static int desk_closed;
+        if (!desk_closed && !access("/run/live-done", F_OK)) {
+            desk_closed = 1;
+            printf("DRIVER_END us=%ld\n", frame_us());
+        }
+        now = msec();
+#elif defined(UI_CHECK)
 #ifdef PROBE_NAME
         if (probe_drain && now >= probe_drain
 #ifdef LIVE_SESSION

@@ -34,7 +34,7 @@ static int driver_choose(unsigned id) {
 }
 
 static int driver_evidence(unsigned id, const char *label, int page) {
-    char status[128], path[96], extra;
+    char status[128], path[96], extra, value[16];
     unsigned seq, mode, control, level;
     static unsigned reads;
     if (!is_fajita_panel() || !display_active() ||
@@ -42,8 +42,17 @@ static int driver_evidence(unsigned id, const char *label, int page) {
         get(PANEL_STATUS, status, sizeof status) ||
         sscanf(status, "seq=%u mode=%u control=%u level=%u%c", &seq, &mode, &control, &level, &extra) != 4 ||
         seq != 5+reads || mode > 255 || (mode & 0x7c) != 0x1c || control > 255 ||
-        !(control & 0x20) || level != 384 || !field_is(DRIVER_BL "brightness", "384") ||
-        !field_is(DRIVER_BL "actual_brightness", "384"))
+        !(control & 0x20))
+        return 0;
+#ifdef DRIVER_DESK
+    if (level < 128 || level > 640 || level % 128)
+        return 0;
+#else
+    if (level != 384)
+        return 0;
+#endif
+    snprintf(value, sizeof value, "%u", level);
+    if (!field_is(DRIVER_BL "brightness", value) || !field_is(DRIVER_BL "actual_brightness", value))
         return 0;
     ++reads;
     say("DCS phase=driver %s\n", status);
