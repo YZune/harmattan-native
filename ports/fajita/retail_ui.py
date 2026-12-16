@@ -6,6 +6,7 @@ from pathlib import Path
 import desktop
 import device_mode
 import launcher
+import sensors
 import sysuid
 import xserver
 import retail_pixels as pixels
@@ -51,7 +52,7 @@ PINS = {
 # the authenticated RAM extension. The initial Blue lights wallpaper remains
 # local so the lock is usable even before the UI receives the extension.
 LATE = json.loads(Path(__file__).with_name('inputs.json').read_bytes())['retail_ui_pack']
-DESKTOP_FILES = LATE | desktop.LATE | sysuid.LATE | xserver.LATE
+DESKTOP_FILES = LATE | desktop.LATE | sysuid.LATE | xserver.LATE | sensors.LATE
 APPLETS = {
     'displayapplet': ('brightness', 'display'),
     'batteryapplet': ('battery',),
@@ -423,7 +424,8 @@ def client_owners(text, roles):
     owners = {}
     for role, (program, module) in roles.items():
         lines = re.findall(rf'^PROCESS {role} (.*)$', text, re.M)
-        gui = int(program != xserver.SERVER and role not in device_mode.CLIENTS and role not in
+        gui = int(program != xserver.SERVER and role not in device_mode.CLIENTS and
+                  role not in sensors.CLIENTS and role not in
                   ('ScreenService', 'Store', 'Freedreno', 'Policy', 'KeyService', 'PolicyContext'))
         executable = launcher.DAEMON if program in launcher.APPS else program
         parsed = re.fullmatch(rf'/{re.escape(executable)} pid=([1-9]\d*) QtGui={gui} '

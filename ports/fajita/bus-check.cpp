@@ -53,7 +53,7 @@ int main(int argc, char **argv) {
     const char *const services[] = {
         "org.gnome.GConf", "com.nokia.dsme", "com.nokia.mce", "com.nokia.time",
         "com.nokia.system_ui", "org.freedesktop.ohm", "org.maemo.resource.manager",
-        "com.nokia.policy.pcfd", NULL
+        "com.nokia.policy.pcfd", "com.nokia.SensorService", NULL
     };
     const char *const clients[] = {
         "com.nokia.MServiceFw", "org.freedesktop.Tracker1", "org.freedesktop.Tracker1.Miner.Files",

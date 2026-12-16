@@ -9,6 +9,7 @@ import frame_time
 import layout
 import retail_ui
 import rom
+import sensors
 from image import PAGE, require, sha
 from packages import payload
 
@@ -169,9 +170,13 @@ WEB_HEADERS = ('curl-dev', 'libxml2-dev')
 
 
 def prepare(tree, cache, kernel, lock, scratch, wifi, *, embedded=False, usb_network=False,
-            modem_check=None, scan_only=False, connection_only=False):
+            modem_check=None, scan_only=False, connection_only=False, desktop=False):
     pins = lock['hardware']
     selections = files(wifi, usb_network, modem_check, scan_only=scan_only, connection_only=connection_only)
+    if desktop:
+        sensors.prepare(tree, cache, pins, scratch)
+        for pkg, items in sensors.files().items():
+            selections.setdefault(pkg, {}).update(items)
     tree.file('etc/pulse/fajita.pa', PULSE)
     tree.file('etc/pulse/daemon.conf', DAEMON)
     tree.file('etc/pulse/client.conf', CLIENT)
@@ -198,6 +203,13 @@ def prepare(tree, cache, kernel, lock, scratch, wifi, *, embedded=False, usb_net
     loaded = set()
     with payload(kernel, lock['packages']['kernel.apk']) as archive:
         names = archive.getnames()
+        if desktop:
+            key, = [k for k in names if k.endswith('/fastrpc.ko.zst')]
+            data = subprocess.check_output(['zstd', '-dc'], input=archive.extractfile(key).read())
+            require(sha(data) == pins['sensors'][sensors.MODULE]['sha256'] and b'depends=\0' in data and
+                    b'vermagic=6.16.7-sdm845 ' in data, 'wrong FastRPC ABI')
+            tree.file(sensors.MODULE, data, 0o600)
+            tree.file('etc/modules.sensors', sensors.MODULES, 0o600)
         early = {} if embedded else {'boot': ['algif_hash']}
         for group, modules in (early | groups(wifi, modem_check)).items():
             paths = []
@@ -261,6 +273,7 @@ def pack(tree, out, wifi, seconds, *, rom_source=None, seed=None, usb_network=Fa
     selected = paths(wifi, usb_network, modem_check, scan_only=scan_only or driver_only,
                      connection_only=connection_only)
     if retail:
+        selected.extend(sensors.PACK)
         selected.extend(retail_ui.DESKTOP_FILES)
     if mcompositor:
         import compositor
@@ -613,6 +626,17 @@ def verify(tree, folder, info, pins, *, standalone=False):
                     'wrong packed file '+name)
             offset += length
             records.append((name, data))
+    if info.get('desktop'):
+        require(not embedded and sensors.registry(tree) == pins['registry'] and
+                tree.resolve('etc/modules.sensors') == sensors.MODULES and
+                set(sensors.PACK) == set(pins['sensors']) | {sensors.APDS}, 'incomplete sensor transport')
+        for name in sensors.PACK:
+            pin = pins['apds'] if name == sensors.APDS else pins['sensors'][name]
+            data = raw[offset:offset+pin['size']]
+            require(len(data) == pin['size'] and sha(data) == pin['sha256'] and name not in tree.rows,
+                    'changed sensor input '+name)
+            records.append((name, data))
+            offset += len(data)
     late = {}
     if info.get('retail_ui'):
         require(not (embedded or wifi or check or usb_network) and

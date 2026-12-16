@@ -1,6 +1,7 @@
 /* The original DSME and MCE run without root. No OMAP, radio, runlevel
- * or watchdog module is present. The only input to MCE consists of a
- * power key and anonymous activity, in Linux ARM32 evdev format. */
+ * or watchdog module is present. MCE reads light and proximity from
+ * the board driver separately from the two private evdev streams. */
+#include "apds_sample.h"
 #define DSME_PROGRAM "/sbin/dsme-server"
 #define MCE_PROGRAM "/sbin/mce"
 #include "mode_evdev.h"
@@ -30,6 +31,25 @@ static int mode_stream(const char *path) {
     return open(path, O_RDWR | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
 }
 
+/* Both the MCE ALS filter and sensorfw read during module initialization.
+ * Leave PID 1's power, USB and hardware checks live while the DSP starts. */
+static int sensors_ready(void) {
+    static int fd = -1;
+    static long start;
+    if (!start)
+        start = ms();
+    if (fd < 0)
+        fd = open(APDS_NODE, O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW);
+    struct apds_sample first;
+    int ready = fd >= 0 && read(fd, &first, sizeof first) == sizeof first && first.status == APDS_BOTH;
+    if (!ready && ms() - start < SENSOR_START_SECONDS * 1000L)
+        return 0;
+    if (fd >= 0)
+        close(fd);
+    say("SENSOR ready=%d wait=%ld\n", ready, ms() - start);
+    return 1;
+}
+
 static int mode_devices(void) {
     if (pipe2(mode_status, O_NONBLOCK | O_CLOEXEC) || mkdir(MODE_INPUT, 0755) ||
         mkdir(MODE_LIGHT, 0755) || mkdir(MODE_PANEL, 0755) ||
@@ -42,9 +62,7 @@ static int mode_devices(void) {
         return 0;
     mode_keys = mode_stream(MODE_INPUT "/event0");
     mode_touch = mode_stream(MODE_INPUT "/event1");
-    /* Keep the read-only proximity stream open. No sensor changes are
-     * available on this port. Refuse a pre-existing device node. */
-    return mode_keys >= 0 && mode_touch >= 0 && mode_stream("/dev/apds990x0") >= 0 &&
+    return mode_keys >= 0 && mode_touch >= 0 &&
            mode_property(MODE_LIGHT "/blank", "0\n", 1) &&
            mode_property(MODE_PANEL "/max_brightness", "100\n", 0) &&
            mode_property(MODE_PANEL "/brightness", "60\n", 1) &&

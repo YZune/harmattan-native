@@ -16,6 +16,7 @@ import xserver
 import launcher
 import retail_ui
 import message_bus
+import sensors
 import resident
 import desktop
 import rom
@@ -281,7 +282,7 @@ def create(args):
     require(rid != device, 'report and device IDs must be separate')
     flags = ['-DRUN_ID="'+rid+'"']
     if gles:
-        flags.append('-DWITH_MCOMPOSITOR=1')
+        flags.extend(['-DWITH_MCOMPOSITOR=1', f'-DSENSOR_START_SECONDS={sensors.START_SECONDS}'])
     if retail_mode:
         flags.append('-DWITH_RETAIL_UI=1')
     if resident_mode:
@@ -476,7 +477,7 @@ def create(args):
             tree.file('fajita_ams641rw.ko', args.ams641rw.read_bytes(), 0o600)
         if args.hardware:
             hardware.prepare(tree, args.hardware, args.packages/'kernel.apk', lock, scratch, wireless,
-                             usb_network=args.usb_network, modem_check=modem_check,
+                             desktop=retail_mode, usb_network=args.usb_network, modem_check=modem_check,
                              scan_only=scan_only or driver_only, connection_only=connection_only)
         retail = Retail(args.rootfs, scratch/'pr13', lock['retail_rootfs'])
         retail.programs(args.keyboard, args.system_ui, args.organiser)
@@ -496,6 +497,7 @@ def create(args):
             if not retail_mode:
                 tree.file('usr/share/applications/fajita-settings.desktop', hardware.launcher(args.chinese))
         if retail_mode:
+            sensors.select(retail, tree, args.ams641rw, lock['hardware']['apds'])
             message_bus.select(retail)
             retail_ui.select(retail, args.chinese)
             desktop.select(retail, args.chinese)
@@ -513,6 +515,7 @@ def create(args):
             retail.include('/lib/libnss_dns.so.2', 'lib/libnss_dns.so.2', True)
         retail.install(tree, late=retail_ui.DESKTOP_FILES if retail_mode else ())
         if retail_mode:
+            sensors.install(tree)
             message_bus.install(tree)
             retail_ui.sysuid.install(tree)
             retail_ui.device_mode.install(tree)

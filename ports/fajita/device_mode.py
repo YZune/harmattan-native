@@ -7,11 +7,13 @@ import stat
 import time_service
 from image import require, sha
 
-PIN = json.loads(Path(__file__).with_name('inputs.json').read_bytes())['device_mode']
+PIN = json.loads(Path(__file__).with_name('inputs.json').read_bytes())['device_mode'].copy()
+# Keep the old simple filter's lock for earlier images only.
+del PIN['usr/lib/mce/modules/libfilter-brightness-simple.so']
 CONFIG = 'etc/mce/mce.ini'
 ORIGINAL = 'etc/mce/mce.original'
 ADAPTERS = ('mode-peer', 'mode-input', 'time-device')
-MODULES = b'Modules=filter-brightness-simple;display;inactivity;proximity'
+MODULES = b'Modules=filter-brightness-als;display;inactivity;proximity'
 SERVICES = ('com.nokia.dsme', 'com.nokia.mce', 'com.nokia.time')
 CLIENTS = {
     'TimeService': (time_service.PROGRAM, 'libtimed.so.0'),
@@ -22,6 +24,7 @@ CLIENTS = {
     'StateBus': ('sbin/dsme-server', '/lib/dsme/dbusproxy.so'),
     'Display': ('sbin/mce', '/usr/lib/mce/modules/libdisplay.so'),
     'Inactivity': ('sbin/mce', '/usr/lib/mce/modules/libinactivity.so'),
+    'Ambient': ('sbin/mce', '/usr/lib/mce/modules/libfilter-brightness-als.so'),
     'Proximity': ('sbin/mce', '/usr/lib/mce/modules/libproximity.so'),
 }
 

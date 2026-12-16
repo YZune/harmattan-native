@@ -20,6 +20,7 @@ import hardware
 import layout
 import receiver
 import retail_ui
+import sensors
 from image import require, sha
 
 
@@ -210,7 +211,10 @@ class PairedPhone:
                             import rescue
                             rescue.listen(build, meta, panel_out, utc)
                         else:
-                            receiver.listen(meta, panel_out, timeout=duration + 38,
+                            # Keep the same fastboot return deadline. Only the
+                            # desktop loads the sensor DSP before starting the UI.
+                            warmup = sensors.START_SECONDS if extra and extra.get('desktop') else 0
+                            receiver.listen(meta, panel_out, timeout=duration + 38 + warmup,
                                             expected_utc=utc, progress=progress, wire=wire, host_mode=host_mode, **options)
                     except (OSError, ValueError, subprocess.SubprocessError) as error:
                         self.panel_error = error

@@ -30,6 +30,8 @@
 
 在仓库根目录按[基础版](README.zh-CN.md)准备 `P`、`D`、`PANEL_USB_ID`、原版 ext4、软件包、当前 `sdk_headers.py` 导出的头文件和面板模块。旧头文件目录可能缺少 Qt 类。另需带 `-V` 和 `--vn` 的 `glslangValidator`，可用 `GLSLANG_VALIDATOR` 指定路径。`HW_SOURCE` 是与 [inputs.json](inputs.json) 中独立的 `hardware.packages` 清单完全一致的本地目录。工具只核对和复制输入，不联网。每次构建使用新目录。
 
+构建桌面时，请在新目录补齐旧缓存缺少的 Qt Mobility 传感器头文件、libssc、HexagonRPC 和依赖。配对与常驻构建使用同一套离线桌面和[传感器服务](services.zh-CN.md)。固件方面仅在原有离线硬件选择中增加传感器 DSP 固件和板级配置。
+
 ```sh
 python3 -B "$P/collect_packages.py" --hardware
 python3 -B "$P/collect_packages.py" --hardware --source "$HW_SOURCE" --out "$D/hw-cache"

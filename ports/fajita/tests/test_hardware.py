@@ -43,7 +43,10 @@ class Hardware(unittest.TestCase):
         self.assertEqual(set(hw.paths(True)) | set(hw.BASE_FILES),
                          set(lock['files']) | set(lock['lengths']))
         self.assertEqual(set(lock['modules']), {Path(k).name for k in lock['lengths']} | {'algif_hash.ko'})
-        self.assertEqual(set(lock['packages']), {k+'.apk' for k in hw.files(True)} |
+        import sensors
+        self.assertEqual(set(sensors.PACK), set(lock['sensors']) | {sensors.APDS})
+        self.assertEqual(set(lock['packages']), {k+'.apk' for k in hw.files(True) | sensors.files()} |
+                         {name+'.apk' for name in sensors.HEADERS} |
                          {name+'.apk' for name in hw.HEADERS + hw.WEB_HEADERS})
         plain = set(hw.paths(False))
         for name in ('bin/rmtfs', 'bin/wpa_supplicant', 'bin/netbox', 'modules/qcom_q6v5_mss.ko',

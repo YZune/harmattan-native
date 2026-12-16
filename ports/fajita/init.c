@@ -590,8 +590,10 @@ int main(void) {
         static int started;
         if (sampled && !finish_at && !started) {
             if (hardware_service > 0) {
-                started = 1;
-                start_view();
+                if (sensors_ready()) {
+                    started = 1;
+                    start_view();
+                }
             } else if (loader < 0 || ms() - start > 15000) {
                 say("Early return: compositor extension unavailable\n");
                 finish_at = ms() + 2600;
@@ -704,7 +706,11 @@ int main(void) {
         if (finish_at)
             revoke_host_power();
 #endif
-        if (sampled)
+        if (sampled
+#ifdef WITH_MCOMPOSITOR
+            && started
+#endif
+            )
             monitor_panel(start);
 #endif
 #ifdef WITH_USB

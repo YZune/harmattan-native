@@ -146,6 +146,12 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
             compile_one('usr/bin/fajita-power', *arm32, obj,
                         *libraries('lib/libQtGui.so.4', 'lib/libQtCore.so.4', 'lib/libstdc++.so.6',
                                    'lib/libgcc_s.so.1', 'lib/libc.so.6'))
+        obj = qt_object(touch_sysroot, 'sensor-check', '-fno-pie', '-fno-use-cxa-atexit',
+                        '-isystem', touch_sysroot.resolve()/'usr/include/qt4/QtMobility')
+        compile_one('bin/sensor-check', *arm32, obj,
+                    *libraries('lib/libQtSensors.so.1', 'lib/libcontextsubscriber.so.0',
+                               'lib/libQtDBus.so.4', 'lib/libQtCore.so.4', 'lib/libstdc++.so.6',
+                               'lib/libgcc_s.so.1', 'lib/libc.so.6'))
         obj = qt_object(touch_sysroot, 'bus-check', '-fno-pie', '-fno-use-cxa-atexit')
         compile_one('bin/bus-check', *arm32, obj,
                     *libraries('lib/libQtDBus.so.4', 'lib/libQtCore.so.4', 'lib/libstdc++.so.6',
@@ -193,6 +199,14 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
                         '-Wl,-no-pie,--allow-shlib-undefined', '-Wl,--dynamic-linker=/lib/ld-musl-aarch64.so.1',
                         start, init, SRC/'web-read.c', *libraries('xl/lib/libcurl.so.4', 'xl/lib/libxml2.so.2',
                                                                  'lib/ld-musl-aarch64.so.1'), builtins, fini)
+        if '-DWITH_RETAIL_UI=1' in flags:
+            includes = scratch/'ssc/usr'
+            compile_one('bin/ssc-reader', *arm64, '-isystem', includes/'include/glib-2.0',
+                        '-isystem', includes/'lib/glib-2.0/include', '-isystem', includes/'include/libssc',
+                        '-Wl,-no-pie,--allow-shlib-undefined', '-Wl,--dynamic-linker=/lib/ld-musl-aarch64.so.1',
+                        start, init, SRC/'ssc-reader.c', *libraries('xl/lib/libssc.so.1', 'xl/lib/libgio-2.0.so.0',
+                            'xl/lib/libglib-2.0.so.0', 'xl/lib/libgobject-2.0.so.0',
+                            'lib/ld-musl-aarch64.so.1'), builtins, fini)
         tools = [('hardware', hwlibs)]
         if '-DWITH_EMBEDDED=1' not in flags:
             tools.insert(0, ('load-pack', ['xl/lib/libz.so.1']))
@@ -288,6 +302,8 @@ def check_elf(tree, scratch):
             # X11 calls are resolved from the real launcher host.
             todo.append('usr/bin/applauncherd.bin')
         # Device-mode plugins resolve the PR1.3 host API from their executable.
+        if name.startswith('usr/lib/sensord/'):
+            todo.append('usr/sbin/sensord')
         if name.startswith('usr/lib/mce/modules/'):
             todo.append('sbin/mce')
         if name.startswith('lib/dsme/'):

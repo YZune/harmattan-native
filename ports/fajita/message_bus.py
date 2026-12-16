@@ -5,6 +5,7 @@ from xml.etree import ElementTree as ET
 
 import desktop
 import device_mode
+import sensors
 import sysuid
 from image import require, sha
 
@@ -20,7 +21,7 @@ PIN = {
     'usr/lib/gconf2/gconfd-2': ('/usr/lib/gconf2/gconfd-2',
                                '347041a8535d369d9025eb2f3fcbae8b81cc0ffbfd8568e3c0445b7017d685c6'),
 }
-SYSTEM_NAMES = ('org.gnome.GConf', 'com.nokia.system_ui', desktop.INFO_BUS) + device_mode.SERVICES + sysuid.SERVICES
+SYSTEM_NAMES = ('org.gnome.GConf', 'com.nokia.system_ui', desktop.INFO_BUS, sensors.SERVICE) + device_mode.SERVICES + sysuid.SERVICES
 
 
 def select(retail):
@@ -80,6 +81,7 @@ def verify(tree, meta):
 ROUTES = {
     'system': {
         'org.gnome.GConf': 'GConf', 'com.nokia.dsme': 'StateBus', 'com.nokia.mce': 'Display',
+        sensors.SERVICE: 'SensorService',
         'com.nokia.time': 'TimeService', 'com.nokia.system_ui': 'ScreenLock',
         'org.freedesktop.ohm': 'Policy', 'org.maemo.resource.manager': 'Policy',
         'com.nokia.policy.pcfd': 'PolicyContext',
@@ -94,6 +96,7 @@ ROUTES = {
     },
 }
 PROCESSES = {
+    'SensorService': sensors.CLIENTS['SensorService'],
     'SystemBus': ('bin/dbus-daemon', 'libexpat.so'),
     'SessionBus': ('bin/dbus-daemon', 'libexpat.so'),
     'GConf': ('usr/lib/gconf2/gconfd-2', 'libgconf-2.so'),
@@ -111,7 +114,7 @@ def check_runtime(text):
         require(re.findall(r'^\[\w+\] '+re.escape(label)+r'.*$', text, re.M) == ['[OK] '+label+' rc=0'],
                 'missing bus check '+label)
     require(re.findall(r'^BUSES (.*)$', text, re.M) == ['distinct=1'] and
-            not re.search(r'^EXIT (?:SystemBus|SessionBus|gconf|mapper|tracker-store|tracker-miner-fs)=', text, re.M),
+            not re.search(r'^EXIT (?:SystemBus|SessionBus|gconf|mapper|sensord|tracker-store|tracker-miner-fs)=', text, re.M),
             'missing or stopped message bus service')
     roles = set(PROCESSES).union(*(rows.values() for rows in ROUTES.values()))
     pids = {}

@@ -70,7 +70,16 @@ static void pass_card_socket(int end) {
 }
 
 static pid_t screen_service, timed_pid, store, renderer, miner;
-static pid_t system_bus_pid, session_bus_pid, config_pid;
+static pid_t system_bus_pid, session_bus_pid, config_pid, sensor_pid;
+#if defined(PROBE_LOCK)
+#define SENSOR_WINDOW "--lock"
+#elif !defined(UI_CHECK) && !defined(WITH_STANDALONE) && !defined(WITH_PERFORMANCE) && !defined(LIVE_SESSION)
+#define SENSOR_WINDOW "--watch"
+#else
+#define SENSOR_WINDOW NULL
+#endif
+static pid_t sensor_observer;
+#define SENSOR_LOG "/tmp/sensor-check.log"
 #ifdef APPS_CHECK
 static pid_t music_index;
 #endif
@@ -472,6 +481,9 @@ static void start_view(void) {
     mce_pid = launch("/tmp/mce.log", (char *[]){MCE_PROGRAM, "--force-stderr", "--quiet", NULL});
     if (mce_pid <= 0)
         return;
+    sensor_pid = launch("/tmp/sensord.log", (char *[]){"/usr/sbin/sensord", NULL});
+    if (sensor_pid <= 0)
+        return;
     screen_service = launch("/tmp/lock-peer.log", (char *[]){"/bin/screen-service", 0});
     close(mode_status[1]);
     mode_status[1] = -1;
@@ -651,7 +663,11 @@ static void start_view(void) {
     process_report(heartbeat, "StateBus", "/lib/dsme/dbusproxy.so");
     process_report(mce_pid, "Display", "/usr/lib/mce/modules/libdisplay.so");
     process_report(mce_pid, "Inactivity", "/usr/lib/mce/modules/libinactivity.so");
+    process_report(mce_pid, "Ambient", "/usr/lib/mce/modules/libfilter-brightness-als.so");
     process_report(mce_pid, "Proximity", "/usr/lib/mce/modules/libproximity.so");
+    child_status(&sensor_pid, "sensord");
+    process_report(sensor_pid, "SensorService", "libsensorfw.so.1");
+    sensor_observer = launch(SENSOR_LOG, (char *[]){"/bin/sensor-check", SENSOR_WINDOW, NULL});
     process_report(store, "TrackerStore", "libtracker-data.so");
     process_report(miner, "FileMiner", "libtracker-miner-0.10.so");
     run("PR1.3 bus owners", (char *[]){"/bin/bus-check", NULL}, "BUSES distinct=1");
@@ -688,6 +704,26 @@ static void check_view(void) {
 #ifdef WITH_RETAIL_UI
     child_status(&system_bus_pid, "SystemBus");
     child_status(&session_bus_pid, "SessionBus");
+    child_status(&sensor_pid, "sensord");
+    if (child_status(&sensor_observer, "sensor-check")) {
+        /* Forward only the two numeric records, never Qt diagnostic output. */
+        FILE *input = fopen(SENSOR_LOG, "re");
+        char line[128];
+        unsigned lux, near, dark, bright, changes, edges;
+        while (input && fgets(line, sizeof line, input)) {
+            if (sscanf(line, "SENSOR client=meego lux=%u near=%u dark=%u bright=%u",
+                       &lux, &near, &dark, &bright) == 4)
+                say("SENSOR client=meego lux=%u near=%u dark=%u bright=%u\n", lux, near, dark, bright);
+            if (sscanf(line, "SENSOR observed changes=%u edges=%u", &changes, &edges) == 2)
+                say("SENSOR observed changes=%u edges=%u\n", changes, edges);
+        }
+        if (input)
+            fclose(input);
+        process_report(sensor_pid, "SensorALS", "/usr/lib/sensord/libalssensor.so");
+        process_report(sensor_pid, "SensorLightDevice", "/usr/lib/sensord/libalsadaptor.so");
+        process_report(sensor_pid, "SensorPS", "/usr/lib/sensord/libproximitysensor.so");
+        process_report(sensor_pid, "SensorProxDevice", "/usr/lib/sensord/libproximityadaptor.so");
+    }
     child_status(&config_pid, "gconf");
     child_status(&mapper, "mapper");
     child_status(&heartbeat, "Heartbeat");
@@ -886,7 +922,7 @@ static void check_view(void) {
 #endif
 #ifdef WITH_RETAIL_UI
     stopped |= system_ui <= 0 || screen_service <= 0 || mce_pid <= 0 || heartbeat <= 0 || timed_pid <= 0;
-    stopped |= system_bus_pid <= 0 || session_bus_pid <= 0 || config_pid <= 0;
+    stopped |= sensor_pid <= 0 || system_bus_pid <= 0 || session_bus_pid <= 0 || config_pid <= 0;
     long now = ms();
     int alive = heartbeat > 0 && pulse_step(&pulses, pulse_pair[0], now, stopped);
     stopped |= !alive;

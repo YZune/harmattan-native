@@ -12,29 +12,6 @@
 
 __attribute__((constructor)) static void local_only(void) { unsetenv("LD_PRELOAD"); }
 
-/* libproximity opens an event monitor and reads an initial APDS990x
- * sample synchronously. This kernel exposes no proximity events. Report
- * uncovered (valid proximity, no reflection) on that initial read only.
- * The FIFO stays idle. MCE handles all resulting display transitions. */
-ssize_t read(int fd, void *buffer, size_t length) {
-    struct stat file, node;
-    if (length == 14 && !fstat(fd, &file) && S_ISFIFO(file.st_mode) &&
-        !file.st_uid && file.st_gid == 1000 && !lstat("/dev/apds990x0", &node) &&
-        node.st_dev == file.st_dev && node.st_ino == file.st_ino) {
-        const uint8_t sample[14] = {[12] = 8};
-        memcpy(buffer, sample, sizeof sample);
-        return sizeof sample;
-    }
-    static ssize_t (*original)(int, void *, size_t);
-    if (!original)
-        original = dlsym(RTLD_NEXT, "read");
-    if (!original) {
-        errno = ENOSYS;
-        return -1;
-    }
-    return original(fd, buffer, length);
-}
-
 int ioctl(int fd, unsigned long request, ...) {
     va_list args;
     va_start(args, request);

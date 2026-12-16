@@ -67,9 +67,11 @@ class MessageBus(unittest.TestCase):
             for name, role in routes.items():
                 lines.append(f'BUS {side} {name} pid={pids[role]} other=0')
         text = '\n'.join(lines)+'\n'
-        self.assertEqual(bus.check_runtime(text), {'system': 8, 'session': 7})
+        self.assertEqual(bus.check_runtime(text), {'system': 9, 'session': 7})
         for bad in (text.replace('distinct=1', 'distinct=0'), text.replace('other=0', 'other=1', 1),
                     text.replace('BUS system com.nokia.mce', 'BUS session com.nokia.mce'),
+                    text.replace('BUS system com.nokia.SensorService', 'BUS session com.nokia.SensorService'),
+                    text.replace('SensorService pid=', 'SensorService pid=9', 1), text+'EXIT sensord=0\n',
                     text.replace('bin/dbus-daemon', 'bin/other', 1),
                     text.replace('uid=1000', 'uid=0', 1),
                     text.replace('libtracker-miner-0.10.so=1', 'libtracker-miner-0.10.so=0'),

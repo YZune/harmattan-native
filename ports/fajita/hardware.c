@@ -79,6 +79,9 @@ static int remote_is(const char *name, const char *state) {
     return 0;
 }
 #define FW "qcom/sdm845/oneplus6/"
+#ifdef WITH_RETAIL_UI
+#include "sensor_dsp.h"
+#endif
 
 #if defined(WITH_WEB) || defined(WITH_WIFI_JOIN)
 #include "dhcp.h"
@@ -235,6 +238,9 @@ int main(int argc, char **argv) {
     dprintf(1, "DSP pd=%d tftp=%d\n", running(pd), running(tftp));
     if (audio)
         start_audio();
+#ifdef WITH_RETAIL_UI
+    start_sensors();
+#endif
     int keys = -1;
 #ifndef WITH_RETAIL_UI
     keys = audio ? key_device("Volume keys") : -1;
@@ -297,6 +303,10 @@ int main(int argc, char **argv) {
                     remote_is(FW "adsp.mbn", "running"), card, !access("/dev/snd/controlC0", F_OK),
                     running(pd), running(tftp));
             driver_status();
+#ifdef WITH_RETAIL_UI
+            dprintf(1, "DSP slpi=%d rpc=%d reader=%d\n", remote_is(FW "slpi.mbn", "running"),
+                    sensor_alive(&sensor_rpc), sensor_alive(&sensor_reader));
+#endif
             next = now + (now - begin < 15000 ? 5000 : 60000);
         }
         poll_controls(listener);

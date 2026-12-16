@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only
-"""Reproduce only the pinned arm64 panel modules on macOS. No USB or network."""
+"""Reproduce the pinned arm64 panel and sensor modules on macOS. No USB or network."""
 import argparse
 from contextlib import nullcontext
 import gzip
@@ -142,6 +142,15 @@ def build(args):
         kbuild(obj, '/usr/bin/clang', 'modules', f'M={modules}')
         for name, field in [('fajita_ams641rw', 'sha256'), ('fajita_panel_state', 'state_sha256')]:
             publish(modules, name, name, lock['ams641rw'][field])
+        apds = work/'apds'
+        apds.mkdir()
+        for name, digest in lock['hardware']['apds']['source'].items():
+            source = Path(__file__).resolve().parent/name
+            require(file_sha(source) == digest, 'changed sensor driver '+name)
+            shutil.copyfile(source, apds/name)
+        (apds/'Kbuild').write_text('obj-m := fajita_apds.o\n')
+        kbuild(obj, '/usr/bin/clang', 'modules', f'M={apds}')
+        publish(apds, 'fajita_apds', 'fajita_apds', lock['hardware']['apds']['sha256'])
         if args.trials:
             import hot_modules
             require(b'\nCONFIG_MODULE_UNLOAD=y\n' in base, 'the kernel must support normal removal')

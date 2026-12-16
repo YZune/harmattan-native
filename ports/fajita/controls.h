@@ -7,9 +7,9 @@
 #define CONTROL_PATH "/run/fajita"
 #define NETWORK_LIMIT 24
 #ifdef WITH_MCOMPOSITOR
-/* The paired driver pack, display and WM start before the UI timer.
- * Keep the local sound children alive for that same bounded session. */
-#define COMPOSITOR_LIFETIME (UI_SECONDS + 22)
+/* The driver pack, initial sensor reads, display and WM precede the UI
+ * timer. Keep the sound children alive for that same bounded session. */
+#define COMPOSITOR_LIFETIME (UI_SECONDS + 22 + SENSOR_START_SECONDS)
 #endif
 #ifdef WITH_WIFI_JOIN
 #define CONTROL_VERSION 5

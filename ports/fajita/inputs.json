@@ -379,7 +379,83 @@
       "size": 319812
     }
   },
+  "sensor_service": {
+    "etc/sensorfw/sensord.conf": {
+      "source": "/etc/sensorfw/sensord.conf",
+      "sha256": "a1c3c99ff8af66104307cd7683aeafd2f7451ccc9de378ded40e8f2846ebcb08",
+      "size": 169
+    },
+    "etc/sensorfw/sensord.conf.d/90-sensord-default.conf": {
+      "source": "/etc/sensorfw/sensord.conf.d/90-sensord-default.conf",
+      "sha256": "813fad6cb04286d15f4222397ea0c01916abb150cade9232cc0497b281cc6566",
+      "size": 2694
+    },
+    "etc/xdg/Nokia/Sensors.conf": {
+      "source": "/etc/xdg/Nokia/Sensors.conf",
+      "sha256": "242ccdc61907b4cf2b1c08485e702e775739b884cb3bc4459d46ab95ae721c2c",
+      "size": 351
+    },
+    "lib/libsensorclient.so.1": {
+      "source": "/usr/lib/libsensorclient.so.1.0.0",
+      "sha256": "de25b1c449baa117367de3db9784581d9cfb7eb2fac9c86003b0fbe23984fecd",
+      "size": 225460
+    },
+    "lib/libsensordatatypes.so.1": {
+      "source": "/usr/lib/libsensordatatypes.so.1.0.0",
+      "sha256": "e74339be75afa7a0a03a91d44822ca9d1738506c70cad361980cdf66e83edb32",
+      "size": 46804
+    },
+    "lib/libsensorfw.so.1": {
+      "source": "/usr/lib/libsensorfw.so.1.0.0",
+      "sha256": "7b2bd617b4a2cf69b802f9f94ed25678a093b53ca84efaf63b401331147a76a8",
+      "size": 334840
+    },
+    "usr/lib/qt4/plugins/sensors/libqtsensors_meego.so": {
+      "source": "/usr/lib/qt4/plugins/sensors/libqtsensors_meego.so",
+      "sha256": "9c4ca282288be1d9e4836d8a48b72fa61d0257367c6fcf9054f44d41e9f8f920",
+      "size": 115584
+    },
+    "usr/lib/sensord/libalsadaptor.so": {
+      "source": "/usr/lib/sensord/libalsadaptor.so",
+      "sha256": "f1d64cea8d7064c6b2151b738712fb6cfb7ff121cca34b2b355a98ac257ec59e",
+      "size": 43900
+    },
+    "usr/lib/sensord/libalssensor.so": {
+      "source": "/usr/lib/sensord/libalssensor.so",
+      "sha256": "905ccc8a0bf506fd4c47794bed3898f97ba32dbd4adcc96e1afa30192629433f",
+      "size": 57660
+    },
+    "usr/lib/sensord/libcontextsensor.so": {
+      "source": "/usr/lib/sensord/libcontextsensor.so",
+      "sha256": "acdd8556bd97fca5523907c1395d9a32e2a9890ce74d8ed6aeb248b611080e2e",
+      "size": 161348
+    },
+    "usr/lib/sensord/libproximityadaptor.so": {
+      "source": "/usr/lib/sensord/libproximityadaptor.so",
+      "sha256": "a1702c7da922447ad9a3a3643059f1f42c8c86fffe1b5a3716d15cca97ac21c0",
+      "size": 49596
+    },
+    "usr/lib/sensord/libproximitysensor.so": {
+      "source": "/usr/lib/sensord/libproximitysensor.so",
+      "sha256": "14913664688896c20939331935cc75affb6577b2e0fbe95b2de809cf97ebb139",
+      "size": 56376
+    },
+    "usr/sbin/sensord": {
+      "source": "/usr/sbin/sensord",
+      "sha256": "a4a437653871715e010784b88d26f1c130e1882cae25d0f9942c59b8a858a65a",
+      "size": 67208
+    },
+    "usr/share/contextkit/providers/com.nokia.SensorService.context": {
+      "source": "/usr/share/contextkit/providers/com.nokia.SensorService.context",
+      "sha256": "0fb39c79796388ed80f2a669fdef6db5e6f65ea9775e64f7e308eba725b759f0",
+      "size": 427
+    }
+  },
   "device_mode": {
+    "usr/lib/mce/modules/libfilter-brightness-als.so": {
+      "sha256": "e8b47a761f8cf28eb1c7160c48352ca6ee32439afdb5f67823d8f4f12b424a77",
+      "size": 64832
+    },
     "etc/mce/mce.ini": {
       "sha256": "482ab27e5702aded5b73a4c556b44504f0365af4f3f6dcc6950be4da8524751d",
       "size": 26011
@@ -1082,6 +1158,9 @@
       "c++/4.4.1/arm-linux-gnueabi/bits/c++config.h": "4c2ce0209bd01951d2a32034f40a5fc775ba9775eec6d8bf86fc869b069facd0"
     },
     "retail_ui_headers": {
+      "qt4/QtSensors/qlightsensor.h": "091788864d460dd62df4620c7c6c19bc7350dcb4682b6700c7269ae4518a0ce7",
+      "qt4/QtSensors/qproximitysensor.h": "961d758a5f9bea002d8275590753b5bca188249b76e5a5b6c10f0dbaddfd86ed",
+      "qt4/QtSensors/qsensor.h": "af588b235ec5cea4e3c8f01e8f91dc0cdf23a85d9c214d2862eadaa1a7fdd208",
       "meegotouch/MAction": "507ff4217558533b6da4d6b6679f8a7ab0949e1c4f4f186f5d418ee573250b3c",
       "meegotouch/MExport": "9c4ba69143ebf4ef2cf17dae1f7ad54de9335f4773f42c1ce83b602626ffd357",
       "meegotouch/MRemoteAction": "247b718a4c679b63824e2fd252e53eec0ab129d4ad67f1a3d1e133ef89e01c03",
@@ -1327,7 +1406,146 @@
   },
   "hardware": {
     "test_dtb_sha256": "5c0a4124e2cd14cba5326183719512becfda058b8f15949302e71d03b0776acb",
+    "apds": {
+      "source": {
+        "fajita_apds.c": "28b1e24321d4d6614e06060ca4ede437fd69e414190ef7b2b19de28ea8af1ef3",
+        "apds_sample.h": "1941b4b36ccfa7d76ce3b224e85c059dbec89a7182ae1966d7e429e1cf06824d"
+      },
+      "sha256": "83ff5f326a28d46a6d863e127ac37b4fdae90e47a259cb20e0c91e75156bd58d",
+      "size": 13152
+    },
+    "registry": "9f734d61a451d7f14310fb50c3111d8603decb5ad3f71809d377b3bb86ad26ff",
+    "sensors": {
+      "bin/hexagonrpcd": {
+        "size": 67560,
+        "sha256": "36e31cedd5ade3e7736a33b9e45020587684645c52fe0736fbcb7d79b899800c"
+      },
+      "lib/firmware/qcom/sdm845/oneplus6/slpi.mbn": {
+        "size": 6881468,
+        "sha256": "8eaad6f726ad8f561bf7f57eae5cfa9f8ce4eaa21c5dc2ddbd876e1bb983243e"
+      },
+      "lib/firmware/qcom/sdm845/oneplus6/slpir.jsn": {
+        "size": 403,
+        "sha256": "5343b1141c19ab1e1d22583941e05984834f7c8060de92212b3cc330b370a65b"
+      },
+      "lib/firmware/qcom/sdm845/oneplus6/slpius.jsn": {
+        "size": 405,
+        "sha256": "68e78c2cca89c18931ca1b241abf277bda1b75d939d8a8573bfabc43f049ed26"
+      },
+      "modules/fastrpc.ko": {
+        "size": 48776,
+        "sha256": "336aa64a0456180a7964afe9de9a70ecff505e541d2515b4b28fcb2e58236db3"
+      },
+      "xl/lib/libblkid.so.1": {
+        "size": 199504,
+        "sha256": "4f44c30b775cba971d867289c57689cdb198ff688b78d70aa14d211cc2dfebb8"
+      },
+      "xl/lib/libeconf.so.0": {
+        "size": 67472,
+        "sha256": "b43f1a5bc93ac72f47303efb11332f1f1d41cf9bcd748b29952f4771184cfe77"
+      },
+      "xl/lib/libgio-2.0.so.0": {
+        "size": 2035168,
+        "sha256": "5a5ed395e3f701bef8aa1da1675beae83455a869631103282396e099e9d65bc6"
+      },
+      "xl/lib/libglib-2.0.so.0": {
+        "size": 1445168,
+        "sha256": "5708c608ecf9ecad77c467cd9b8316bf385e7186cb0358f14f2d4e601e92799a"
+      },
+      "xl/lib/libgmodule-2.0.so.0": {
+        "size": 67328,
+        "sha256": "38b5023e087ba186c64e593ee5499e438fe40dce3c97036cd7f063cee36c2528"
+      },
+      "xl/lib/libgobject-2.0.so.0": {
+        "size": 397072,
+        "sha256": "ccdca86394add631dc55bcbc799bdce123e6500f466dde7ef1b28d182e4f8aae"
+      },
+      "xl/lib/libhexagonrpc.so.0.4": {
+        "size": 67240,
+        "sha256": "c42781b34fcde6bbfe8984f9c031fccf738fee52f79081af3393379822e18842"
+      },
+      "xl/lib/libmbim-glib.so.4": {
+        "size": 788240,
+        "sha256": "be171c3f74e91200c495bf7423f40995d3fde4ab671443ed9e442f43ea203ffc"
+      },
+      "xl/lib/libmount.so.1": {
+        "size": 330304,
+        "sha256": "032f3e92d3af64c703f8bb41a5a3c3245be7ad7658170ad98f81bc93d009e9a3"
+      },
+      "xl/lib/libpcre2-8.so.0": {
+        "size": 788464,
+        "sha256": "070987f1cfe8cd02a5f188913e4562906dffc9dae12461c996ef2d422901c3b3"
+      },
+      "xl/lib/libprotobuf-c.so.1": {
+        "size": 67424,
+        "sha256": "7a5a8698f89977492378e606a36e11ea02b2e46e33b2f9bf76a75f901efc0891"
+      },
+      "xl/lib/libqmi-glib.so.5": {
+        "size": 4065016,
+        "sha256": "2b52d65d96486d484fc887e6fa9f7136328ce3411a3b09fd790b31d99268120e"
+      },
+      "xl/lib/libqrtr-glib.so.0": {
+        "size": 67240,
+        "sha256": "50a7e54be9f94536dd0d530782bf2cdf1afa2ea348e50912c2ae0d42a363f99f"
+      },
+      "xl/lib/libssc.so.1": {
+        "size": 133016,
+        "sha256": "92935d233bba524a1d7de4fe317e6e7e524eddd7247cc9c9e12a600f7e756bbe"
+      }
+    },
     "packages": {
+      "glib-dev.apk": {
+        "source": "alpine/v3.23/main/aarch64/glib-dev-2.86.5-r0.apk",
+        "sha256": "898a566960ea7e02771f89f6b4c399e0dc2b78a33ef7fc82ea33b2d4ff9b940a"
+      },
+      "glib.apk": {
+        "source": "alpine/v3.23/main/aarch64/glib-2.86.5-r0.apk",
+        "sha256": "39bfc3bf9da7c0030238f0bc6201d36903ea7dda55ec6be9465115e200bd9074"
+      },
+      "hexagonrpcd.apk": {
+        "source": "alpine/v3.23/community/aarch64/hexagonrpcd-0.4.0-r2.apk",
+        "sha256": "bd2cb6047707df71ad329ef0d46b6507fb99c199c48c9b3ee7a888668040b66c"
+      },
+      "libblkid.apk": {
+        "source": "alpine/v3.23/main/aarch64/libblkid-2.41.6-r1.apk",
+        "sha256": "0372923ddcaa28ec8f97992d2a03338ab6dde89686727c6ee54c210725e84724"
+      },
+      "libeconf.apk": {
+        "source": "alpine/v3.23/main/aarch64/libeconf-0.8.3-r0.apk",
+        "sha256": "d450d85a7ee3b9940639c0f6ea2f8b7feea821bbc3828256ec784437082aefde"
+      },
+      "libmbim.apk": {
+        "source": "alpine/v3.23/community/aarch64/libmbim-1.32.0-r1.apk",
+        "sha256": "5b6fb88a1b56bccbd75fb119da0d92821343ebfb9a9d8fab6754e76682ae461a"
+      },
+      "libmount.apk": {
+        "source": "alpine/v3.23/main/aarch64/libmount-2.41.6-r1.apk",
+        "sha256": "81aa5a35ec63c681f2b4d585f66d8fc5f9c531711f2c3daadb9d7a8c58d086c8"
+      },
+      "libqmi.apk": {
+        "source": "alpine/v3.23/community/aarch64/libqmi-1.36.0-r1.apk",
+        "sha256": "100f4a6b38f2ae2afad8532567995d0858147908f09216663aa7888bf41d16ad"
+      },
+      "libqrtr-glib.apk": {
+        "source": "alpine/v3.23/community/aarch64/libqrtr-glib-1.2.2-r0.apk",
+        "sha256": "a89c80421edd04b65aba0a5ee2f4ec5c8f53fabac77215b436f14e60e7a8e1bf"
+      },
+      "libssc-dev.apk": {
+        "source": "alpine/v3.23/community/aarch64/libssc-dev-0.3.0-r0.apk",
+        "sha256": "7b4e18b9145587549778b3c38a52688e1abd47bc852098f231fb5bd8bbcc0f63"
+      },
+      "libssc.apk": {
+        "source": "alpine/v3.23/community/aarch64/libssc-0.3.0-r0.apk",
+        "sha256": "a8a5bff5a47902fa827bb9184e17e83288a94d9d624c2b9fbaa8d92417c01de9"
+      },
+      "pcre2.apk": {
+        "source": "alpine/v3.23/main/aarch64/pcre2-10.49-r0.apk",
+        "sha256": "a0af38fe98cb22c358aca1e1e504141c6673efef7635c539a914b83fb5c13b58"
+      },
+      "protobuf-c.apk": {
+        "source": "alpine/v3.23/main/aarch64/protobuf-c-1.5.2-r2.apk",
+        "sha256": "8cf40a2d7c415628a8a75abf8139c4c96abfeba7aaf69bda8b2af47726cc15c7"
+      },
       "busybox.apk": {
         "source": "alpine/v3.23/main/aarch64/busybox-1.37.0-r31.apk",
         "sha256": "9bb7137e44588e72c42c8e2d013b940b0a6148fad06f17d1b22c5069ec689db4"
