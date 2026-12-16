@@ -57,11 +57,23 @@ Two original providers serve different consumers.
 
 The [read-only observer](accel_check.h) requires the original MeeGo accelerometer and orientation backends. It compares all three Qt values with evdev across at least two increasing acceleration timestamps, checks a timestamped pose and reads both sets of context properties. On the paired phone a user-confirmed face-up position initially gave about −0.98 g on Z. Reversing the gravity convention at the board interface gave +0.98 g and `FaceUp`. A separate failure showed a sideways lock screen. With the input state reset between readers, the lock replay matched the original references. The subsequent 40-frame desktop replay passed without fixed angles, with both compositor angles at 270° at the observation.
 
-The 90-second interactive check on 16 December 2026 matched 117 readings with no pose or edge change. The two stability properties did not both supply valid readings. Only the Z-axis sign was checked against a confirmed physical position.
+The 90-second interactive check on 16 December 2026 matched 117 readings with no pose or edge change. The two stability properties did not both supply valid readings. At that point only the Z-axis sign had been checked against a confirmed physical position.
 
 The first 44-frame motion replay missed the unlock timing limit with three of 48 intervals over 25 ms and a P95 of 26 ms. An independent replay with the same original files, hardware pack and limits passed all 44 frame checks, intermediate motion and timing checks. P95 was 18 ms for the unlock drag and 23 ms for the Home pan. Both runs confirmed that the same PR1.3 mcompositor process owned the session provider and loaded Nokia Swipe.
 
 For an independent hands-on test use a plain paired interactive desktop. Keep USB connected, hold the phone upright with the earpiece at the top, rotate the top to the left, then return upright. Hold each position for several seconds during the 90-second observation. Add `--require-orientation-events` to `verify.py --capture … --require-hardware`. It requires matching gravity axes, a Qt `TopUp → RightUp → TopUp` sequence and `Screen.TopEdge` changing from left to top and back in native display coordinates. The stationary capture failed this additional check as expected.
+
+For a check of both directions, give the cable enough slack and start upright. Face the screen and move the earpiece left, up, right and up again. Hold each position for five seconds with the screen vertical. Use `--require-both-turns` with `--capture` and `--require-hardware`. This includes the left-turn check and also requires the first five held readings in the specified order. A mirrored sequence would still contain a left turn. Confirm the physical order separately.
+
+The first hands-on run delivered 107 light changes and two proximity transitions to Qt. On the return to portrait, the accelerometer reported 805 mg along Y while the context still had the previous edge. Y was 610 mg when the edge caught up. The observer used to log only pose or edge transitions. A second run lost the USB report before the 90-second summary. A separate read-only check after reconnecting confirmed the same A/B state.
+
+The observer now forwards complete numeric records while running. It keeps the transition and can add [one later sample](pose_evidence.h) for the same pose and edge, at least 250 ms later. The host checks that sample independently against the original 800 mg minimum on the expected axis and 1,250 mg maximum magnitude. Only the original services decide orientation. A partial log or a missing observer exit still fails verification.
+
+With slack in the cable, the next interactive run matched 118 readings and returned to fastboot with unchanged A/B state. The listener confirmed the earpiece was on the left. This puts the right edge up, yet Qt reported `LeftUp` with X at −997 mg. The strict turn check failed. Upright Y and face-up Z were positive as expected. The [6T axis conversion](ssc_accel.h) now keeps the sign of SSC X when converting to milli-g and reverses gravity for Y and Z as before. The kernel input driver and PR1.3 transforms are unchanged.
+
+After the correction, the user confirmed the order of the turns and heard the startup melody again. Over 90 seconds, 120 accelerometer readings matched. The held positions followed `TopUp → RightUp → TopUp → LeftUp → TopUp`. The corresponding edges were `left → top → left → bottom → left`. X reached +987 mg with the earpiece on the left and −1,014 mg on the right. Y reached +1,009 and +1,016 mg on return. The phone was then placed face up. The pair of stability properties still lacked a complete reading.
+
+The interactive run passed both turn checks and full hardware verification. A subsequent 40-frame desktop replay on the same corrected reader passed with the phone face up, 119 matching samples and no spurious turns. Both temporary boots returned to fastboot with unchanged A/B state.
 
 ## Battery status and power saving
 
@@ -79,6 +91,14 @@ The [locked PR1.3 server](pulse_service.py) runs `/usr/bin/pulseaudio --system` 
 * PR1.3 clients send audio over the native Unix socket. The original `module-match` and `module-null-sink` provide stream matching and a clocked 48 kHz stereo mix. This firmware lacks a pipe sink. An [unprivileged ARM32 client](pulse-output.c) reads only `fajita.monitor` and writes the mix to a RAM pipe. The [PCM worker](sound.h) owns the physical route through ADSP, WCD934x and TFA9894. The desktop has no secondary server or direct playback fallback. Separate hardware diagnostics keep their existing server.
 * The original `module-meego-parameters` follows a relative link from the active mode to the speaker parameters. `module-meego-mainvolume` owns `com.Nokia.MainVolume1` on the local PulseAudio D-Bus connection. Settings and sysuid use this same service. The [board client](main_volume.h) checks the peer, sets the initial step once and listens for `StepsUpdated`. The profile retains six bounded media levels from mute through 5/16 of full scale. The worker applies this gain once after mixing. The Nokia speaker curve and call routing are inactive.
 * The host matches the system bus owner, socket peer, module mappings and all four UID and GID fields in `/proc/PID/status` to the server started by the driver. The [desktop replays](desktop.md) separately check the controls, hardware gain and muted music data. PCM counters cannot establish audible output or sound quality.
+
+### Startup audio
+
+The listener missed both earlier startup alerts. Those builds played `Chat alert.wav` before Home started. At the initial speaker level, its first and last nonzero samples were only 132 ms apart. PR1.3 starts `mpi-animation` between sysuid and Home. Its owner, `MProgressIndicator`, expects an OMAP video sink that the 6T lacks. The video portion remains unavailable.
+
+For the desktop, the [builder](startup_audio.py) reads the original OpenGL theme's `MainAnimation_LowNoise.mp4`. This file contains a RIFF AVI stream. The builder checks the full movie and copies its 175 MP3 packets without re-encoding. The [ARM32 playback client](startup-audio.c) runs once when the display observer is ready. It uses the original GStreamer parser, Nokia MP3 decoder and PulseAudio sink. Standalone hardware diagnostics keep their chat alert. Verification checks the track digest, player completion, first PCM drain and continuity. Listen during startup to check the speaker separately.
+
+A new 40-frame desktop replay passed full hardware verification. Both that replay and the first interactive test produced 167,936 frames in active PCM blocks with no recorded starvation or mid-track drain. A listener heard the melody on the internal speaker at level 1. The interactive USB report stopped after the first drain. macOS reported repeated zero-byte USB transaction errors. The log contains the initial face-up pose but no record of the turn. After the user confirmed fastboot and reconnected the cable, a separate read-only check confirmed unchanged A/B state.
 
 ### Paired 6T checks on 16 December 2026
 
@@ -167,7 +187,7 @@ The ten observed desktop jobs are `dbus`, `timed`, `mthemedaemon`, `policy-cfd`,
 
 Continue in dependency order using the PR1.3 jobs under `/etc/init`.
 
-1. **Sensors** — Check physical turns, occlusion, illumination and stability separately. Trace the magnetometer and calibration inputs before enabling heading.
-2. **Battery and audio** — Check charger connection changes, low battery and power-saving transitions. Trace the remaining route policy, device-specific tuning and feedback services. Verify audible output separately.
+1. **Sensors** — Check inverted poses and the two stability properties separately. Trace the magnetometer and calibration inputs before enabling heading.
+2. **Battery and audio** — Check charger connection changes, low battery and power-saving transitions. Trace the remaining route policy, device-specific tuning and feedback services. Check other sounds and output routes separately.
 3. **Feedback** — Investigate the earlier interrupted session and verify both [haptic paths](#haptic-feedback) on the phone. Check physical feel, strength settings and silence before enabling them in the regular desktop.
 4. **Session services** — Extend [local history](#communication-history) to contact name changes and read state across clients. Keep transport and account activation separate. Check equal-date Gallery ordering and the first keyboard sample across cold starts.

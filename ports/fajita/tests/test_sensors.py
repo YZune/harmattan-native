@@ -38,6 +38,13 @@ class Sensors(unittest.TestCase):
         tree.file(sensors.ROOT+'tool', b'1', 0o755)
         self.assertRaises(ValueError, sensors.registry, tree)
 
+    def test_held_sample_selection(self):
+        with tempfile.TemporaryDirectory() as work:
+            exe = Path(work)/'evidence'
+            subprocess.run(['c++', '-std=c++98', '-Wall', '-Wextra', '-Werror',
+                            Path(__file__).with_name('pose_evidence.cpp'), '-o', exe], check=True)
+            subprocess.run([exe], check=True)
+
     def test_context_keys(self):
         keys = ['Screen.TopEdge', 'Screen.IsCovered', 'Position.IsFlat', 'Position.Stable',
                 'Position.Shaky', 'Environment.IsDark', 'Environment.IsBright']
@@ -117,6 +124,44 @@ class Sensors(unittest.TestCase):
                     text.replace('mg=11,982', 'mg=11,-982', 1)):
             self.assertRaises(ValueError, sensors.require_orientation_events, sensors.check_runtime(bad))
         self.assertRaises(ValueError, sensors.check_runtime, text.replace(horizontal, ''))
+
+    def test_return_to_portrait_after_context_catches_up(self):
+        # The first manual run saw 805 mg before the edge switched, then
+        # only 610 mg on the first sample with the new edge.
+        raw = self.report().replace('turns=0 sides=0', 'turns=3 sides=2') + (
+            'SENSOR pose=1 side=1 flat=0 covered=0 mg=-58,904,446\n'
+            'SENSOR pose=4 side=4 flat=0 covered=0 mg=1016,-11,78\n'
+            'SENSOR pose=1 side=4 flat=0 covered=0 mg=-200,805,693\n'
+            'SENSOR pose=1 side=1 flat=0 covered=0 mg=-117,610,787\n')
+        end = 'SENSOR observed changes=0 edges=0\n'
+        self.assertRaises(ValueError, sensors.require_orientation_events, sensors.check_runtime(raw+end))
+        held = 'SENSOR held=1 side=1 age=717 mg=4,977,42\n'
+        result = sensors.check_runtime(raw+held+end)
+        sensors.require_orientation_events(result)
+        history = result['orientation']['history']
+        self.assertEqual((len(history), history[-1]['mg'][1], history[-1]['held_mg'][1]), (5, 610, 977))
+        for bad in (held+raw, raw+held+held, raw+held.replace('age=717', 'age=249'),
+                    raw+held.replace('side=1', 'side=4'), raw+held.replace('held=1', 'held=4'),
+                    raw+held.replace(',977,', ',799,'), raw+held.replace(',977,', ',-977,'),
+                    raw+held.replace('4,977', '960,977'), raw.replace('accel=10', 'accel=5')+held,
+                    raw.replace('EXIT sensor-check=0', '')+held):
+            self.assertRaises(ValueError, sensors.check_runtime, bad+end)
+
+    def test_both_turns_in_physical_order(self):
+        def exercise(order, missing=None):
+            text = self.report().replace('turns=0 sides=0', 'turns=5 sides=4').replace('accel=10', 'accel=20')
+            for i, pose in enumerate(order):
+                axes = {1: '0,1019,0', 4: '987,93,-114', 3: '-1014,16,104'}[pose]
+                text += f'SENSOR pose={pose} side={pose} flat=0 covered=0 mg={axes}\n'
+                if i != missing:
+                    text += f'SENSOR held={pose} side={pose} age=800 mg={axes}\n'
+            return sensors.check_runtime(text+'SENSOR observed changes=0 edges=0\n')
+
+        correct = (1, 4, 1, 3, 1)
+        sensors.require_orientation_events(exercise(correct), both_turns=True)
+        for bad in (exercise((1, 3, 1, 4, 1)), exercise((1, 4, 1, 4, 1)), exercise(correct, missing=3)):
+            sensors.require_orientation_events(bad)
+            self.assertRaises(ValueError, sensors.require_orientation_events, bad, both_turns=True)
 
     def test_context_thresholds(self):
         for lux, dark, bright in ((9, 1, 0), (10, 0, 0), (290, 0, 0), (291, 0, 1)):

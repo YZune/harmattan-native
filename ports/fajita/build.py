@@ -19,6 +19,7 @@ import retail_ui
 import message_bus
 import sensors
 import pulse_service
+import startup_audio
 import feedback
 import resident
 import desktop
@@ -496,7 +497,10 @@ def create(args):
             if provider is not None:
                 tree.file('usr/share/contextkit/providers/fajita.context', provider)
         if args.hardware:
-            retail.include('/usr/share/sounds/ring-tones/Chat alert.wav', 'etc/chime.wav')
+            if retail_mode:
+                startup_audio.install(tree, retail)
+            else:
+                retail.include('/usr/share/sounds/ring-tones/Chat alert.wav', 'etc/chime.wav')
             retail.include('/usr/lib/libpulse-simple.so.0', 'lib/libpulse-simple.so.0', True)
             for index, tone in enumerate(hardware.TONES, 1):
                 retail.include('/usr/share/sounds/ring-tones/'+tone, f'etc/tone{index}.mp3')

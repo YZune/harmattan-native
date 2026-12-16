@@ -7,7 +7,7 @@
 #include <stdio.h>
 #include <unistd.h>
 #include "apds_sample.h"
-#include "accel_sample.h"
+#include "ssc_accel.h"
 
 enum { ACCEL = 1 };
 static unsigned lights, proximities, changes, edges, vectors;
@@ -32,7 +32,7 @@ static void acceleration(SSCSensorAccelerometer *source, gfloat x, gfloat y, gfl
     (void)source;
     (void)context;
     struct accel_sample sample;
-    if (!accel_mg(x, &sample.x) || !accel_mg(y, &sample.y) || !accel_mg(z, &sample.z))
+    if (!ssc_acceleration(x, y, z, &sample))
         _exit(22);
     if (write(4, &sample, sizeof sample) != sizeof sample)
         _exit(23);

@@ -1077,6 +1077,11 @@
       "size": 427
     }
   },
+  "startup_audio": {
+    "source": "/usr/share/MProgressIndicator/themes/opengl/MainAnimation_LowNoise.mp4",
+    "sha256": "19e311e44e102c84d75fe921f6af3af212173a86cbb549714ee1118b8d4ea40a",
+    "mp3_sha256": "bf7d73d3cdda93f424b800925c22749ef2dcfddfd9f4c951da07c39ddd3efc48"
+  },
   "pulse_service": {
     "etc/pulse/client.conf": {
       "source": "/etc/pulse/client.conf",

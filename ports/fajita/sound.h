@@ -327,7 +327,13 @@ static void audio_tick(long now, int card) {
         dprintf(1, "AUDIO fifo=0 errno=%d\n", meter->error);
     }
     if (!startup_tone && card && now - sound_since > 3000 &&
+#ifdef WITH_RETAIL_UI
+        /* group-desktop starts mpi-animation between sysuid and Home.
+         * Avoid playing during the sensor DSP wait with a blank panel. */
+        state.pulse && !access("/tmp/observer-ready", F_OK)) {
+#else
         (state.pulse || pulse <= 0 || now - sound_since > 6000)) {
+#endif
         startup_tone = 1;
 #ifdef WITH_ACOUSTIC
         acoustic_check();

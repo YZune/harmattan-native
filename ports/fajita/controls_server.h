@@ -115,6 +115,7 @@ static void control_command(const struct request *request) {
                 stop_tone();
         }
         break;
+#ifndef WITH_RETAIL_UI
     case CHIME:
         if (state.volume && state.audio && state.link != RADIO_STARTING)
             play_tone(request->level);
@@ -122,6 +123,7 @@ static void control_command(const struct request *request) {
     case STOP_TONE:
         stop_tone();
         break;
+#endif
     case SET_BRIGHTNESS:
         if (request->level >= 1 && request->level <= 5) {
             int out = open("/run/brightness", O_CREAT | O_WRONLY | O_CLOEXEC | O_NOFOLLOW, 0600);

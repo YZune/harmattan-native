@@ -211,11 +211,15 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
                         *libraries('lib/libQtGui.so.4', 'lib/libQtCore.so.4', 'lib/libstdc++.so.6',
                                    'lib/libgcc_s.so.1', 'lib/libc.so.6'))
         pulse = ['-isystem', scratch/'pulse'/'usr'/'include']
-        compile_one('bin/alert', *arm32, '--sysroot='+str(touch_sysroot.resolve()), *pulse,
-                    SRC/'alert.c', *libraries('lib/libpulse-simple.so.0', 'lib/libc.so.6'))
         if '-DWITH_RETAIL_UI=1' in flags:
+            compile_one('bin/alert', *arm32, '--sysroot='+str(touch_sysroot.resolve()),
+                        SRC/'startup-audio.c', *libraries('lib/libgstreamer-0.10.so.0',
+                                                        'lib/libgobject-2.0.so.0', 'lib/libc.so.6'))
             compile_one('bin/pulse-output', *arm32, '--sysroot='+str(touch_sysroot.resolve()), *pulse,
                         SRC/'pulse-output.c', *libraries('lib/libpulse-simple.so.0', 'lib/libc.so.6'))
+        else:
+            compile_one('bin/alert', *arm32, '--sysroot='+str(touch_sysroot.resolve()), *pulse,
+                        SRC/'alert.c', *libraries('lib/libpulse-simple.so.0', 'lib/libc.so.6'))
         test = ['-DWITH_ACOUSTIC=1'] if '-DWITH_ACOUSTIC=1' in flags else []
         compile_one('bin/music', *arm64, *pulse, *test, '-Wl,-no-pie,--allow-shlib-undefined',
                     '-Wl,--dynamic-linker=/lib/ld-musl-aarch64.so.1', start, init, SRC/'music.c',

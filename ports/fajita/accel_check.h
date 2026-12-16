@@ -4,6 +4,7 @@
 #include <QtSensors/qaccelerometer.h>
 #include <QtSensors/qorientationsensor.h>
 #include "accel_sample.h"
+#include "pose_evidence.h"
 
 QTM_USE_NAMESPACE
 
@@ -15,6 +16,7 @@ class AccelCheck {
     quint64 timestamp, poseTime;
     int lastPose, lastEdge;
     unsigned matches, turns, edges;
+    PoseEvidence evidence;
 
     static int edge(const QString &value) {
         if (value == "left") return 1;
@@ -56,7 +58,7 @@ class AccelCheck {
                pose.identifier() == "meego.orientationsensor";
     }
 
-    bool sample() {
+    bool sample(int elapsed) {
         QAccelerometerReading *a = accel.reading();
         QOrientationReading *p = pose.reading();
         if (!a || !p || a->timestamp() <= timestamp || !p->timestamp())
@@ -74,15 +76,21 @@ class AccelCheck {
             !desktop.value().isValid() || !window.value().isValid())
             return true;
         // The two Qt channels and the context notifications arrive independently.
-        // Only count settled samples and fresh orientation changes.
+        // Only count matched samples and fresh orientation changes.
         if (flat.value().toBool() != (current >= QOrientationReading::FaceUp) ||
             (lastPose && current != lastPose && p->timestamp() <= poseTime))
             return true;
         if (!matches)
             printf("SENSOR desktop=%d window=%d\n", desktop.value().toInt(), window.value().toInt());
-        if ((!matches || lastPose != current || lastEdge != side) && turns + edges < 32)
+        bool change = !matches || lastPose != current || lastEdge != side;
+        if (change && turns + edges < 32) {
+            evidence.begin(elapsed);
             printf("SENSOR pose=%d side=%d flat=%d covered=%d mg=%d,%d,%d\n", current, side,
                    flat.value().toBool(), covered.value().toBool(), axes[0], axes[1], axes[2]);
+        } else if (!change && turns + edges < 32 && evidence.held(elapsed, current, side, axes)) {
+            printf("SENSOR held=%d side=%d age=%d mg=%d,%d,%d\n", current, side,
+                   elapsed - evidence.since, axes[0], axes[1], axes[2]);
+        }
         ++matches;
         timestamp = a->timestamp();
         if (lastPose && current != lastPose)

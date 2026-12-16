@@ -22,6 +22,7 @@ int main(int argc, char **argv) {
                 argc == 2 && !strcmp(argv[1], "--lock") ? 20000 : 0;
     if ((argc != 1 && !watch) || getuid() != 1000)
         return 1;
+    setvbuf(stdout, NULL, _IOLBF, 0);
     // The MeeGo plugin queries proximity before requesting updates. A
     // steady far state emits no edge. Subscribe while the channel samples
     // so the next client can read a timestamped value even in that case.
@@ -57,7 +58,7 @@ int main(int argc, char **argv) {
     timer.start();
     do {
         QCoreApplication::processEvents();
-        if (!motion.sample())
+        if (!motion.sample(timer.elapsed()))
             return 9;
         apds_sample next;
         ssize_t got = read(fd, &next, sizeof next);

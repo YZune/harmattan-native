@@ -128,6 +128,7 @@ def verify(tree, meta, late):
     transport = tree.resolve('bin/hardware')
     reader = tree.resolve('bin/ssc-reader')
     client = tree.resolve('bin/sensor-check')
+    init = tree.resolve('init')
     require(all(x in transport for x in (b'/dev/apds990x0', b'/dev/fastrpc-sdsp', b'/bin/hexagonrpcd',
                                          b'/bin/ssc-reader', b'/lib/firmware/ssc', b'/dev/fajita-accel',
                                          b'/sys/class/input/input%d/poll')) and
@@ -135,7 +136,8 @@ def verify(tree, meta, late):
                                        b'ssc_sensor_light_open_sync', b'ssc_sensor_proximity_open_sync')) and
             b'Screen.TopEdge' not in tree.resolve('bin/power-context') and
             b'/dev/apds990x0' not in tree.resolve('usr/lib/libfajita-mode-input.so') and
-            b'/usr/sbin/sensord' in tree.resolve('init') and b'-fixed-orientation' not in tree.resolve('init') and
+            b'/usr/sbin/sensord' in init and b'-fixed-orientation' not in init and
+            b'SENSOR held=' in init and b'SENSOR held=' in client and
             all(x in client for x in (b'libQtSensors.so.1', b'meego.accelerometer', b'meego.orientationsensor',
                                        b'/dev/input/fajita-accel', b'Screen.TopEdge', b'Position.IsFlat',
                                        b'Screen.IsCovered', b'/Screen/Desktop/OrientationAngle',
@@ -180,8 +182,21 @@ def orientation(text):
     require(pair, 'missing compositor orientation')
     history = []
     aligned = False
-    changed = rotated = 0
-    for line in re.findall(r'^SENSOR pose=(.*)$', text, re.M):
+    changed = rotated = held = 0
+    for kind, line in re.findall(r'^SENSOR (pose|held)=(.*)$', text, re.M):
+        if kind == 'held':
+            row = re.fullmatch(r'([1-4]) side=([1-4]) age=(\d+) mg=(-?\d+),(-?\d+),(-?\d+)', line)
+            require(row and history and 'held_mg' not in history[-1] and changed + rotated < 32,
+                    'missing or duplicate held pose')
+            pose, side, age, x, y, z = map(int, row.groups())
+            prior = history[-1]
+            require(250 <= age <= 90000 and prior['pose'] == POSES[pose] and prior['edge'] == EDGES[side]
+                    and pose == side and (y, -y, -x, x)[pose-1] >= 800 and x*x + y*y + z*z <= 1250**2,
+                    'unmatched held acceleration or orientation')
+            prior.update(held_mg=[x, y, z], held_ms=age)
+            held += 1
+            aligned = True
+            continue
         row = re.fullmatch(r'([1-6]) side=([1-4]) flat=([01]) covered=([01]) mg=(-?\d+),(-?\d+),(-?\d+)', line)
         require(row and changed + rotated < 32, 'invalid orientation sample')
         pose, side, flat, covered, x, y, z = map(int, row.groups())
@@ -204,21 +219,28 @@ def orientation(text):
                             covered=bool(covered), mg=[x, y, z]))
     # The observer bounds its log even when the user keeps turning the phone.
     require(aligned, 'no aligned acceleration, orientation and screen context')
-    require(len(history) <= matches and changed <= turns and rotated <= sides and
+    require(len(history) + held <= matches and changed <= turns and rotated <= sides and
             (changed + rotated >= 32 or (changed, rotated) == (turns, sides)),
             'missing orientation transitions')
     return dict(samples=samples, matches=matches, turns=turns, sides=sides, stability=bool(stability),
                 desktop=int(pair[1]), window=int(pair[2]), history=history)
 
 
-def require_orientation_events(result):
+def require_orientation_events(result, *, both_turns=False):
     # Check the physical exercise independently of a normal stationary boot.
     # TopUp is the native X server's left edge with PR1.3 orientation_offset=3.
     steps = [('TopUp', 'left', 1), ('RightUp', 'top', 0), ('TopUp', 'left', 1)]
     motion = result['orientation']
+    if both_turns:
+        # orientation() checked each held sample's signed axis and magnitude.
+        # A mirrored sequence also contains a left turn, so check the order.
+        held = [(s['pose'], s['edge']) for s in motion['history'] if 'held_mg' in s]
+        expected = [(p, e) for p, e, _ in steps] + [('LeftUp', 'bottom'), ('TopUp', 'left')]
+        require(held[:len(expected)] == expected and motion['turns'] >= 4 and motion['sides'] >= 4,
+                'need held upright, left, upright, right and upright in that order')
     for sample in motion['history']:
         pose, edge, axis = steps[0]
-        vector = sample['mg']
+        vector = sample.get('held_mg', sample['mg'])
         if (sample['pose'] == pose and sample['edge'] == edge and vector[axis] >= 800
                 and sum(v*v for v in vector) <= 1250**2):
             steps.pop(0)

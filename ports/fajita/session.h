@@ -87,6 +87,7 @@ static pid_t system_bus_pid, session_bus_pid, config_pid, sensor_pid;
 #define SENSOR_WINDOW NULL
 #endif
 static pid_t sensor_observer;
+static FILE *sensor_output;
 #define SENSOR_LOG "/tmp/sensor-check.log"
 static struct power_hold power_hold;
 static long shutdown_since;
@@ -790,6 +791,8 @@ static void start_view(void) {
     child_status(&sensor_pid, "sensord");
     process_report(sensor_pid, "SensorService", "libsensorfw.so.1");
     sensor_observer = launch(SENSOR_LOG, (char *[]){"/bin/sensor-check", SENSOR_WINDOW, NULL});
+    if (sensor_observer > 0)
+        sensor_output = fopen(SENSOR_LOG, "re");
     process_report(store, "TrackerStore", "libtracker-data.so");
     run("PR1.3 bus owners", (char *[]){"/bin/bus-check", NULL}, "BUSES distinct=1");
     report_session_jobs();
@@ -834,16 +837,20 @@ static void check_view(void) {
 #endif
     child_status(&sensor_pid, "sensord");
     int sensor_ok = child_status(&sensor_observer, "sensor-check");
-    if (sensor_observer < 0) {
-        sensor_observer = 0;
-        /* Forward only numeric records, never Qt diagnostic output. */
-        FILE *input = fopen(SENSOR_LOG, "re");
+    if (sensor_output) {
+        /* Report complete numeric records during the observation window.
+         * A partial USB capture still lacks the final exit and totals. */
+        clearerr(sensor_output);
         char line[128];
         unsigned lux, near, dark, bright, changes, edges;
-        while (input && fgets(line, sizeof line, input)) {
+        while (fgets(line, sizeof line, sensor_output)) {
+            if (!strchr(line, '\n') && feof(sensor_output)) {
+                fseek(sensor_output, -(long)strlen(line), SEEK_CUR);
+                break;
+            }
             int pose, side, flat, covered, x, y, z;
-            unsigned count, turns, sides, stability;
-            if (!sensor_ok) {
+            unsigned count, turns, sides, stability, age;
+            if (!strncmp(line, "SENSOR mismatch ", 16)) {
                 int node, als, ps, dim, light;
                 if (sscanf(line, "SENSOR mismatch device=%u,%d qt=%d,%d context=%d,%d",
                            &lux, &node, &als, &ps, &dim, &light) == 6)
@@ -857,6 +864,9 @@ static void check_view(void) {
                        &pose, &side, &flat, &covered, &x, &y, &z) == 7)
                 say("SENSOR pose=%d side=%d flat=%d covered=%d mg=%d,%d,%d\n",
                     pose, side, flat, covered, x, y, z);
+            if (sscanf(line, "SENSOR held=%d side=%d age=%u mg=%d,%d,%d",
+                       &pose, &side, &age, &x, &y, &z) == 6)
+                say("SENSOR held=%d side=%d age=%u mg=%d,%d,%d\n", pose, side, age, x, y, z);
             if (sscanf(line, "SENSOR accel=%u turns=%u sides=%u stability=%u",
                        &count, &turns, &sides, &stability) == 4)
                 say("SENSOR accel=%u turns=%u sides=%u stability=%u\n", count, turns, sides, stability);
@@ -866,8 +876,10 @@ static void check_view(void) {
             if (sscanf(line, "SENSOR observed changes=%u edges=%u", &changes, &edges) == 2)
                 say("SENSOR observed changes=%u edges=%u\n", changes, edges);
         }
-        if (input)
-            fclose(input);
+        if (sensor_observer < 0) {
+            fclose(sensor_output);
+            sensor_output = NULL;
+        }
     }
     if (sensor_ok) {
         process_report(sensor_pid, "SensorALS", "/usr/lib/sensord/libalssensor.so");

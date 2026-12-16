@@ -233,7 +233,7 @@ class Capture:
                                                             'LOCK ', 'STANDBY ',
                                                             'LIGHT ', 'CONTROLS ', 'STORAGE ', 'PSTORE ',
                                                             'WIFI ', 'WIFI_TEST ', 'WLAN ', 'WLAN_TEST ',
-                                                            'USB_NET ', 'DSP ',
+                                                            'USB_NET ', 'DSP ', 'SENSOR ',
                                                             'MODEM ', 'MODEM_TEST ', 'RADIO_LOG ', 'RADIO_WINDOW ', 'DRIVER ',
                                                             'WAKE_REQUEST ', 'DCS phase='))):
                             print(line, flush=True)

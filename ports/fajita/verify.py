@@ -15,6 +15,7 @@ import launcher
 import frame_time
 import retail_ui
 import sensors
+import startup_audio
 import retail_pixels as pixels
 import resident
 
@@ -291,8 +292,10 @@ def _checked_image(folder, *, check_shader, clock_libs=False):
                 (ui or (tree.resolve(entry) == hardware.launcher(meta.get('chinese')) and
                         b'/run/fajita' in tree.resolve(diagnostic))),
                 'diagnostic UI in desktop or missing diagnostic client')
+        if ui:
+            startup_audio.verify(tree)
         require(b'/run/fajita' in tree.resolve('bin/hardware') and
-                b'libpulse-simple.so.0' in tree.resolve('bin/alert') and
+                (ui or b'libpulse-simple.so.0' in tree.resolve('bin/alert')) and
                 b'libmpg123.so.0' in tree.resolve('bin/music'), 'missing hardware clients')
     verify_mode(tree, meta['run_id'], meta['usb_id'], meta['keyboard'], panel,
                 standalone=standalone, ui_check=ui_check)
@@ -400,6 +403,12 @@ def compare_retail(meta, rootfs):
     late = {}
     if retail_ui.mode(meta):
         late = retail_ui.DESKTOP_FILES if meta['hardware'].get('desktop') else retail_ui.LATE
+        if meta['hardware'].get('desktop'):
+            movie = subprocess.check_output([os.environ.get('HARMATTAN_DEBUGFS', 'debugfs'), '-R',
+                                             'cat '+startup_audio.PIN['source'], rootfs],
+                                            stderr=subprocess.PIPE, timeout=30)
+            require(sha(startup_audio.extract(movie)) == meta['entries'][startup_audio.TRACK]['sha256'],
+                    'factory startup track mismatch')
     entries = meta['entries'] | late
     commands = []
     for i, (name, info) in enumerate(rows):
@@ -1106,6 +1115,7 @@ def _panel(meta, session, *, expired_scan, samples=None, threads=None, motion=No
         result['retail_ui']['launcher'] = launcher.check_runtime(text, meta)
         result['retail_ui']['battery'] = retail_ui.check_battery(text)
         result['retail_ui']['audio'] = retail_ui.pulse_service.check_runtime(text)
+        result['retail_ui']['audio']['startup_frames'] = startup_audio.check_playback(text)
         result['retail_ui']['system_info'] = retail_ui.check_system_info(text)
         haptics = meta.get('probe') == 'feedback'
         result['retail_ui']['buses'] = message_bus.check_runtime(text, haptics=haptics)
@@ -1473,6 +1483,8 @@ def main():
                     help='require a light change and both proximity transitions at the MeeGo client')
     ap.add_argument('--require-orientation-events', action='store_true',
                     help='require upright, left turn and return through Qt Mobility and Screen.TopEdge')
+    ap.add_argument('--require-both-turns', action='store_true',
+                    help='require held readings in the order upright, left, upright, right and upright')
     ap.add_argument('--probe', choices=retail_ui.PROBES,
                     help='expect this short diagnostic capture, never a standard replay')
     ap.add_argument('--motion-out', type=Path, metavar='NEW_DIR',
@@ -1516,7 +1528,7 @@ def main():
     if args.require_connection and not (args.capture and any(
             meta.get('hardware', {}).get(k) for k in ('wifi', 'usb_network'))):
         ap.error('--require-connection needs a Wi-Fi or USB network capture')
-    if (args.require_sensor_events or args.require_orientation_events) and not (
+    if (args.require_sensor_events or args.require_orientation_events or args.require_both_turns) and not (
             args.capture and args.require_hardware and retail_ui.mode(meta) and meta['mode'] == 'panel'):
         ap.error('sensor events need an interactive desktop capture and --require-hardware')
     if args.require_hardware and not (args.capture and meta.get('hardware')):
@@ -1566,8 +1578,8 @@ def main():
         if args.require_hardware or args.require_connection or args.require_radio_idle:
             if args.require_sensor_events:
                 sensors.require_events(result['retail_ui']['sensors'])
-            if args.require_orientation_events:
-                sensors.require_orientation_events(result['retail_ui']['sensors'])
+            if args.require_orientation_events or args.require_both_turns:
+                sensors.require_orientation_events(result['retail_ui']['sensors'], both_turns=args.require_both_turns)
             require(not result['kernel_errors'], 'display errors in kernel report')
             hardware.require_active(result['hardware'], connected=args.require_connection,
                                     radio_idle=args.require_radio_idle)
