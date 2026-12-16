@@ -11,11 +11,29 @@ from image import require, sha
 CASES = {
     'phone': (34600, 'phone messages final_home', 4, ('call-history', 'messaging-ui')),
     'keyboard': (27000, 'notes note text stored', 0, ('notes',)),
+    'clock': (25500, 'clock add_pressed alarm save_pressed save_released cancelled', 0, ('clock',)),
     'launch': (23800, 'zero calc_home raised', 1, ('calc',)),
     'lock': (25200, 'zero locked_again resumed', 0, ('calc',)),
     'wallpaper': (38500, 'settings light wallpaper preview editor_home reopened discarded chosen applied',
                   1, ('duicontrolpanel.launch',)),
 }
+
+
+# Include the full alarm list around the 42 x 43 Add button, or the full
+# sheet header around Save. The clock hands and status time can move.
+ADD_PRESSED = 'c85546ab286838dd108c6cbdcdd0e2e543bdb48b44d500cf85abb396983778d9'
+SAVE_NORMAL = '51a850e07ec22dbef488a7412e9c1db45d736b99543a6ff3b0ea94256d7dc88c'
+SAVE_PRESSED = '42526a9927523fa1f9670916018a3f9589ea5dd2fe46edcc054d2f336166b274'
+
+
+def check_clock(key, rgb):
+    if key in ('clock', 'cancelled'):
+        apps.check_render('clock', rgb)
+    elif key == 'add_pressed':
+        require(sha(rgb[508*1440:]) == ADD_PRESSED, 'wrong Clock Add press')
+    else:
+        expected = SAVE_PRESSED if key == 'save_pressed' else SAVE_NORMAL
+        require(sha(rgb[36*1440:108*1440]) == expected, 'wrong Clock sheet header '+key)
 
 
 def completion(meta, text):
@@ -49,6 +67,9 @@ def check_session(session, text, meta):
     elif name == 'phone':
         roles.update(phone='call-history', messages='messaging-ui')
         clients.update({k: desk.CLIENTS[k] for k in ('Phone', 'Messages')})
+    elif name == 'clock':
+        roles.update(dict.fromkeys(extra.split(), 'clock'))
+        clients.update(Clock=apps.CLIENTS['Clock'], ClockViews=('usr/bin/clock', 'libmeegotouchviews.so.0'))
     elif name == 'keyboard':
         roles.update(dict.fromkeys(extra.split(), 'notes'))
         clients.update(ui.KEYBOARD_CLIENTS, ProbeNotes=apps.CLIENTS['DailyNotes'])
@@ -82,6 +103,8 @@ def check_session(session, text, meta):
             ui.check_render(key, rgb)
         elif key in ('phone', 'messages'):
             desk.check_render(key, rgb)
+        elif roles[key] == 'clock':
+            check_clock(key, rgb)
         elif key not in home:
             apps.check_render('zero' if key in ('raised', 'resumed') else key, rgb)
         if key in ('note', 'text'):
@@ -99,6 +122,9 @@ def check_session(session, text, meta):
     result = dict(diagnostic=name, elapsed_ms=elapsed, frames=len(frames), clients=owners, **locks)
     if name == 'phone':
         desk.check_phone(text, windows['call-history'], windows['home'])
+    if name == 'clock':
+        require(frames['alarm']['body'] == frames['save_released']['body'],
+                'alarm sheet changed after moving off Save')
     if name == 'wallpaper':
         result['sheets'] = ui.check_wallpaper(text, frames, tags)
     return result

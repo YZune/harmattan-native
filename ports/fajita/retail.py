@@ -11,6 +11,26 @@ from image import file_sha, require, valid_name, sha
 from toolchain import elf_reports
 
 
+# PR1.3 clock.css explicitly names these Blanco images, independently of
+# the desktop accent. Keep the original directory used by images.cache.
+CLOCK_ACCENT = 'usr/share/themes/blanco/meegotouch/images/theme/color16/color16-meegotouch-'
+CLOCK_IMAGES = {
+    CLOCK_ACCENT+'button-background-pressed.png': '799e645526ec450d48b155bc1b374f116a385a6170137f03a37f70c4807fd9ee',
+    CLOCK_ACCENT+'button-background-selected.png': '8eda61e8c3928e04643770e639b2563e5869e6211aa00fb91337c3d99e455ac3',
+    CLOCK_ACCENT+'button-inverted-background-pressed.png':
+        '144c5d2bba90f3800dfdfa2b5fece053c4b6b256e7f1b4ab00c85fe7a215a9e4',
+    CLOCK_ACCENT+'sheet-button-accent-background.png':
+        'f9b16b801058b4f7517ac424dbf9c59ba51c9f5373fab84b0f64bca5b31bd948',
+    CLOCK_ACCENT+'sheet-button-accent-background-pressed.png':
+        'ad3703e7d6b9785d7f3450f980852c21951ecf9a449955d41984e7c5b20dc243',
+    CLOCK_ACCENT+'sheet-button-accent-background-disabled.png':
+        '5eaa1caec3e7bc81c35e69ac0779be8dd6e81c9b48e563048877fc2d8c2f1030',
+    CLOCK_ACCENT+'switch-on-inverted.png': '68a6862a68dae83c347893f8a5234d07060ff6e757b882a8298a51a0e9a80296',
+    CLOCK_ACCENT+'textedit-background-selected.png':
+        '6049664e34a81f823870068c18f19d07ffce654c2817b3d5859cf97512def0cf',
+}
+
+
 class Retail:
     def __init__(self, fs, files, expected):
         self.fs = fs.resolve()
@@ -217,6 +237,8 @@ class Retail:
         if clock or organiser:
             modules.update(('clock', 'libclockwidgets', 'libclockalarm'))
             self.include('/usr/share/gconf/schemas/clock.schemas')
+            for path in CLOCK_IMAGES:
+                self.include('/'+path)
         if organiser:
             modules.update(('liblocationpicker', 'libcalendarsettings', 'synchronization'))
             self.subtree('/usr/share/themes/blanco/meegotouch/images/accounts-ui',

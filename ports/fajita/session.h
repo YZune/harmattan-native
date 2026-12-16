@@ -768,6 +768,9 @@ static void check_view(void) {
         boosted("/usr/bin/messaging-ui", "Messages", "libmessagingwidgets0.so");
 #elif defined(PROBE_KEYBOARD)
         boosted("/usr/bin/notes", "ProbeNotes", "libminputcontext");
+#elif defined(PROBE_CLOCK)
+        boosted("/usr/bin/clock", "Clock", "libclockwidgets");
+        boosted("/usr/bin/clock", "ClockViews", "libmeegotouchviews.so.0");
 #elif defined(PROBE_LAUNCH) || defined(PROBE_LOCK)
         boosted("/usr/bin/calc", "Calculator", "libmeegotouchcore");
 #elif defined(POWER_CHECK)

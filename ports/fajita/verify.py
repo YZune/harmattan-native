@@ -19,6 +19,7 @@ import resident
 
 from image import PAGE, check_dtb, require, sha, verified_tree
 from receiver import check_ui_report_space, decode, report_limit
+from retail import CLOCK_IMAGES
 
 RETAIL = {
     'usr/bin/meegotouchhome': 'ed36fd7097327d490ec8ea5ada334d37382573a2cbb1fb81907ee9e899cb0f76',
@@ -37,6 +38,9 @@ IME = {
 }
 ORGANISER = {
     'usr/bin/clock': '6dfba92f9e6bc92df62202191c9145bd3dd90cf68509ef837da4d892c9b6d6f1',
+    'usr/share/themes/base/meegotouch/clock/style/clock.css':
+        '074802bd704084c85f868a2e0d333c0a1320f76c7b078ee249a82eb2f542f1f2',
+    **CLOCK_IMAGES,
     'usr/bin/organiser': '3ace0645929ce85afa0151485a196f71f2cec8dae77ac995dd1aff595cea00df',
 }
 CHINESE = {

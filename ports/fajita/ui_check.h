@@ -191,6 +191,9 @@ enum test_action { IMAGE,
                    VOLUME_KEY,
 #endif
                    TOUCH, TWICE, STROKE, MAPS, KEY, LAUNCH, MINIMIZE, GLIDE, HOLD, PAN,
+#ifdef PROBE_CLOCK
+                   CONTACT,
+#endif
 #ifdef MOTION_CHECK
                    PINCH, RETRACT,
 #endif
@@ -689,6 +692,15 @@ static void ui_check(long now) {
     case MINIMIZE:
         expected = DESKTOP;
         ui_drag(op->x, op->y, op->dx, op->dy);
+        break;
+#endif
+#ifdef PROBE_CLOCK
+    case CONTACT:
+        /* Keep dispatching frames between down, readback and release. */
+        if (op->dx)
+            ui_point(panel_x(op->x), panel_y(op->y), 1);
+        else
+            ui_point(0, 0, 0);
         break;
 #endif
     case TOUCH:

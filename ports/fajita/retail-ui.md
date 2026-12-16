@@ -168,7 +168,7 @@ The interactive build completed an unattended 1800-second session with no screen
 
 ## Short diagnostics
 
-For a local failure, build with `--probe wallpaper`, `phone`, `keyboard`, `launch` or `lock` in place of `--ui-check`. Keep `--session-seconds 150` as the watchdog. These builds share the offline PR1.3 desktop and synthetic touch path. Use a fresh, independently pinned UI profile, run the same preflight and consume one `--ui-check-once` receipt. No resident, radio or profiling options are allowed. A real touch stops the replay.
+For a local failure, build with `--probe wallpaper`, `phone`, `keyboard`, `launch`, `lock` or `clock` in place of `--ui-check`. Keep `--session-seconds 150` as the watchdog. These builds share the offline PR1.3 desktop and synthetic touch path. Use a fresh, independently pinned UI profile, run the same preflight and consume one `--ui-check-once` receipt. No resident, radio or profiling options are allowed. A real touch stops the replay.
 
 The last scheduled readback starts a two-second drain before normal shutdown. The five display observations fit inside the shorter session. A capture needs its matching name, for example
 
@@ -178,6 +178,14 @@ python3.12 -B "$P/verify.py" "$BUILD" --rootfs "$ROOTFS" --check-shader \
 ```
 
 The wallpaper case checks both dismissals, including intermediate pages. Phone checks the original process across minimize, close and reopen. Keyboard checks English input and the original Maliit shadow. Launch checks cold and warm Calculator windows. Lock checks a cancelled swipe, unlock and resume. A diagnostic has no standing as a full replay. Keep the standard runs for motion timing, longer observation windows and acceptance. Retain failures separately. Stop on unexpected device state.
+
+### Clock alarm buttons
+
+PR1.3 `clock.css` names eight Blanco `color16` images. The earlier image selection omitted them. On the paired 6T, pressing **+** and opening the alarm sheet showed flat red rectangles behind **+** and **Save**. [The builder](retail.py) now includes those eight original PNGs at their firmware paths. The Clock binary, stylesheet, shared theme service and graphics drivers are unchanged.
+
+The [Clock diagnostic](probe_steps.h) checks one Clock window with `libclockwidgets` and `libmeegotouchviews`. It samples the pressed **+** in the full alarm list and the entire sheet header before, during and after pressing **Save**. It moves off **Save** before release, checks that the sheet returns to its original pixels below the status bar, then cancels and checks the empty list. This does not test saving or alarm wakeup.
+
+On 16 December 2026 a separate RAM test restored the eight files after reproducing both red backgrounds. Reopening Clock alone left the same pixels. In a second test, sending `SIGHUP` to the original `mthemedaemon` after restoring the files refreshed the same Clock window without restarting either process. The pressed alarm list and both sheet header states matched the ten-image `--probe clock` run exactly. Ordinary images include the files from startup and send no reload signal.
 
 ### Inspecting a failed replay
 

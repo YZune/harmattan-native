@@ -28,6 +28,23 @@ import verify
 
 
 class SourceOnly(unittest.TestCase):
+    def test_clock_packages_original_blanco_states(self):
+        from unittest.mock import Mock
+
+        images = {retail.CLOCK_ACCENT+name+'.png' for name in (
+            'button-background-pressed', 'button-background-selected', 'button-inverted-background-pressed',
+            'sheet-button-accent-background', 'sheet-button-accent-background-pressed',
+            'sheet-button-accent-background-disabled', 'switch-on-inverted', 'textedit-background-selected')}
+        self.assertEqual(images, set(retail.CLOCK_IMAGES))
+        self.assertTrue(images <= verify.ORGANISER.keys())
+        for options in ({}, {'clock': True}, {'organiser': True}):
+            with self.subTest(options=options):
+                source = Mock(spec=retail.Retail)
+                retail.Retail.resources(source, keyboard=False, **options)
+                selected = {call.args[0][1:] for call in source.include.call_args_list
+                            if '/images/theme/color16/' in call.args[0]}
+                self.assertEqual(selected, images if options else set())
+
     def test_read_only_directory_and_link_batches(self):
         from unittest.mock import patch
         with tempfile.TemporaryDirectory() as tmp:

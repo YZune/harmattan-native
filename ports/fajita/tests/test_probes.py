@@ -19,6 +19,30 @@ def manifest(probe):
 
 
 class ProbeTests(unittest.TestCase):
+    def test_clock_requires_distinct_pressed_and_restored_pixels(self):
+        from unittest.mock import patch
+
+        def page(x, y, width, height, color):
+            rgb = bytearray(854*1440)
+            for row in range(y, y+height):
+                start = row*1440+x*3
+                rgb[start:start+width*3] = color*width
+            return rgb
+
+        add = page(422, 569, 42, 43, b'add')
+        normal = page(304, 51, 160, 42, b'one')
+        pressed = page(304, 51, 160, 42, b'two')
+        missing = page(304, 51, 160, 42, bytes.fromhex('ff4040'))
+        with patch.multiple(probes, ADD_PRESSED=probes.sha(add[508*1440:]),
+                            SAVE_NORMAL=probes.sha(normal[36*1440:108*1440]),
+                            SAVE_PRESSED=probes.sha(pressed[36*1440:108*1440])):
+            for key, expected, wrong in (('add_pressed', add, normal), ('alarm', normal, missing),
+                                         ('save_pressed', pressed, normal), ('save_released', normal, pressed)):
+                with self.subTest(key=key):
+                    probes.check_clock(key, expected)
+                    with self.assertRaises(ValueError):
+                        probes.check_clock(key, wrong)
+
     def test_schedules(self):
         self.assertEqual(set(probes.CASES), set(retail_ui.PROBES))
         for name, (last, shots, _, _) in probes.CASES.items():

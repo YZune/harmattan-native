@@ -29,6 +29,15 @@
     SNAP(20200, note), PRESS(21000, 456, 580), PRESS(21600, 408, 580),
     PRESS(22200, 168, 580), PRESS(22800, 216, 580), SNAP(24000, text),
     {24700, MAPS, NULL, 0, 0, 0, 0}, PRESS(24900, 387, 55), SNAP(27000, stored),
+#elif defined(PROBE_CLOCK)
+    OPEN(13200, CLOCK_APP, 183, 248), SNAP(17200, clock),
+    {17700, CONTACT, NULL, 443, 590, 1, 0}, SNAP(18000, add_pressed),
+    {18500, CONTACT, NULL, 0, 0, 0, 0}, SNAP(20100, alarm),
+    {20600, MAPS, NULL, 0, 0, 0, 0},
+    /* Move off Save before releasing. Cancel must restore the empty list. */
+    {21100, CONTACT, NULL, 384, 72, 1, 0}, SNAP(21400, save_pressed),
+    {21900, CONTACT, NULL, 384, 192, 1, 0}, {22100, CONTACT, NULL, 0, 0, 0, 0},
+    SNAP(23100, save_released), PRESS(23600, 96, 72), SNAP(25500, cancelled),
 #elif defined(PROBE_LAUNCH)
     OPEN(13200, CALC, 297, 396), SNAP(17200, zero), {17800, MAPS, NULL, 0, 0, 0, 0},
     LEAVE(18600), SNAP(20200, calc_home), OPEN(21900, CALC, 297, 396), SNAP(23800, raised),
