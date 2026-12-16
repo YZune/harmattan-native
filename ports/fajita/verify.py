@@ -19,7 +19,7 @@ import resident
 
 from image import PAGE, check_dtb, require, sha, verified_tree
 from receiver import check_ui_report_space, decode, report_limit
-from retail import CLOCK_IMAGES
+from retail import CLOCK_IMAGES, accent_images
 
 RETAIL = {
     'usr/bin/meegotouchhome': 'ed36fd7097327d490ec8ea5ada334d37382573a2cbb1fb81907ee9e899cb0f76',
@@ -254,6 +254,8 @@ def _checked_image(folder, *, check_shader, clock_libs=False):
     import commission
     commission.verify_tool(tree, meta)
     retail_ui.verify(tree, meta)
+    if extra and extra.get('desktop'):
+        verify_accents(tree, late, meta['sources'])
     if meta.get('desktop_check'):
         pixels.verify_guide(tree, late)
     import compositor
@@ -359,6 +361,20 @@ def _checked_image(folder, *, check_shader, clock_libs=False):
     if meta.get('motion_check'):
         references = tree.resolve(compositor.SWIPE), tree.resolve(pixels.CLOSE_ICON), pixels.menu_masks(tree)
     return meta, references
+
+
+def verify_accents(tree, late, sources):
+    # Pin the sorted paths and contents of all 70 explicit PR1.3 overrides.
+    # A missing stylesheet must not silently shrink the required image set.
+    def read(name):
+        return late[name] if name in late else tree.resolve(name)
+
+    images = accent_images(sources, read)
+    for name in images:
+        require(name in sources and sources[name]['source'] == '/'+name, 'missing original accent '+name)
+    records = ''.join(name+' '+sha(read(name))+'\n' for name in sorted(images))
+    require(sha(records.encode('ascii')) == 'ea2c3a39afa17284dbc40e04339ab5796098f44b042ac2c8000cc3f9e41061c8',
+            'changed PR1.3 app colour references or artwork')
 
 
 def compare_retail(meta, rootfs):

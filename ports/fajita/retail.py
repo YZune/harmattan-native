@@ -31,6 +31,19 @@ CLOCK_IMAGES = {
 }
 
 
+def accent_images(names, read):
+    """Resolve explicit PR1.3 colour IDs independently of the active theme."""
+    paths = set()
+    root = 'usr/share/themes/blanco/meegotouch/images/theme/'
+    for name in names:
+        # Gallery also requests two button backgrounds directly from C++.
+        if name == 'lib/libgallerycore.so.1' or (name.startswith('usr/share/themes/') and name.endswith('.css')):
+            for image in re.findall(rb'\bcolor[0-9]+-meegotouch-[a-z0-9-]+', read(name)):
+                stem = image.decode('ascii')
+                paths.add(root+stem.partition('-')[0]+'/'+stem+'.png')
+    return paths
+
+
 class Retail:
     def __init__(self, fs, files, expected):
         self.fs = fs.resolve()
@@ -160,6 +173,16 @@ class Retail:
     def install(self, tree, *, late=()):
         self.link_dependencies()
         self.dump()
+        # Keep the firmware caches intact. Some app-specific IDs are absent
+        # from images.cache and the selected desktop colour directories.
+        def read(name):
+            return (self.files/str(self.index[name][1])).read_bytes()
+
+        missing = accent_images(self.index, read) - self.index.keys()
+        if missing:
+            for path in sorted(missing):
+                self.include('/'+path)
+            self.dump()
         aliases = {}
         for name, (source, inode, size, ex) in sorted(self.index.items()):
             data = (self.files/str(inode)).read_bytes()
@@ -231,6 +254,11 @@ class Retail:
         if system_ui:
             modules.add('sysuid')
             self.subtree('/usr/share/meegotouch/notifications/eventtypes')
+            self.include('/usr/share/themes/base/meegotouch/icons/icon-m-content-push-notification.svg')
+            for name in ('notification-low-memory', 'notification-temperature', 'service-facebook-event',
+                         'service-facebook-message', 'service-facebook-notification', 'service-facebook-request',
+                         'service-twitter-mention', 'service-twitter-message'):
+                self.include('/usr/share/themes/blanco/meegotouch/icons/icon-m-'+name+'.png')
             self.subtree('/usr/share/themes/blanco/meegotouch/images/meegotouch-status-menu')
             self.subtree('/usr/share/l10n/meegotouch', lambda n: re.fullmatch(
                 r'(notification|clock|volume|status)(_en(_US)?)?\.qm', n))
@@ -240,7 +268,7 @@ class Retail:
             for path in CLOCK_IMAGES:
                 self.include('/'+path)
         if organiser:
-            modules.update(('liblocationpicker', 'libcalendarsettings', 'synchronization'))
+            modules.update(('liblocationpicker', 'libcalendarsettings', 'libCalendarReminder', 'synchronization'))
             self.subtree('/usr/share/themes/blanco/meegotouch/images/accounts-ui',
                          lambda s: s.startswith('meegotouch-accounts-') and 'background' in s)
             self.subtree('/usr/share/themes/blanco/meegotouch/images/synchronization-ui')
@@ -264,6 +292,9 @@ class Retail:
             self.subtree(root+'/meegotouch', lambda n: n.startswith('libmeegotouch') or n in modules)
         self.subtree('/usr/share/themes/base/meegotouch/images')
         blanco = '/usr/share/themes/blanco/meegotouch/'
+        for name in ('default-application', 'downloading', 'error', 'folder', 'folder-empty',
+                     'installing', 'meegotouchtheme-blanco'):
+            self.include(blanco+'icons/icon-l-'+name+'.png')
         self.subtree(blanco+'images', lambda s: s in ('calc', 'backgrounds', 'notes', 'meegotouch-home',
                                                      'empty-state-background', 'datepicker'))
         accents = {'basement', 'color2', 'color19'}

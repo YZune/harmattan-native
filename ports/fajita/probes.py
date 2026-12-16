@@ -9,7 +9,7 @@ from image import require, sha
 
 # Final readback time, subsequent shots, expected swipe returns, boosted apps.
 CASES = {
-    'phone': (34600, 'phone messages final_home', 4, ('call-history', 'messaging-ui')),
+    'phone': (42000, 'phone messages compose inbox final_home', 4, ('call-history', 'messaging-ui')),
     'keyboard': (27000, 'notes note text stored', 0, ('notes',)),
     'clock': (25500, 'clock add_pressed alarm save_pressed save_released cancelled', 0, ('clock',)),
     'launch': (23800, 'zero calc_home raised', 1, ('calc',)),
@@ -24,6 +24,14 @@ CASES = {
 ADD_PRESSED = 'c85546ab286838dd108c6cbdcdd0e2e543bdb48b44d500cf85abb396983778d9'
 SAVE_NORMAL = '51a850e07ec22dbef488a7412e9c1db45d736b99543a6ff3b0ea94256d7dc88c'
 SAVE_PRESSED = '42526a9927523fa1f9670916018a3f9589ea5dd2fe46edcc054d2f336166b274'
+RECIPIENTS = 'dd7bce00d9c544c23ca5e974f69cf1fce131a5752345c029d3accc5462c119eb'
+
+
+def check_recipients(rgb):
+    # Check the whole sheet header and both labels. Only the blinking
+    # caret and its antialiased edge at x=135..137 are time dependent.
+    labels = desk.crop(rgb, 0, 108, 135, 180) + desk.crop(rgb, 138, 108, 480, 180)
+    require(sha(rgb[36*1440:108*1440]+labels) == RECIPIENTS, 'wrong Messaging recipient labels or sheet header')
 
 
 def check_clock(key, rgb):
@@ -65,8 +73,9 @@ def check_session(session, text, meta):
         ui.check_applet(text, 'wallpaper', applet)
         clients.update(applet)
     elif name == 'phone':
-        roles.update(phone='call-history', messages='messaging-ui')
+        roles.update(phone='call-history', messages='messaging-ui', compose='messaging-ui', inbox='messaging-ui')
         clients.update({k: desk.CLIENTS[k] for k in ('Phone', 'Messages')})
+        clients['Recipients'] = ('usr/bin/messaging-ui', 'librecipients-editor2.so.1')
     elif name == 'clock':
         roles.update(dict.fromkeys(extra.split(), 'clock'))
         clients.update(Clock=apps.CLIENTS['Clock'], ClockViews=('usr/bin/clock', 'libmeegotouchviews.so.0'))
@@ -101,8 +110,10 @@ def check_session(session, text, meta):
             desk.check_render(key, rgb)
         elif name == 'wallpaper' or key == 'cancel':
             ui.check_render(key, rgb)
-        elif key in ('phone', 'messages'):
-            desk.check_render(key, rgb)
+        elif key in ('phone', 'messages', 'inbox'):
+            desk.check_render('messages' if key == 'inbox' else key, rgb)
+        elif key == 'compose':
+            check_recipients(rgb)
         elif roles[key] == 'clock':
             check_clock(key, rgb)
         elif key not in home:

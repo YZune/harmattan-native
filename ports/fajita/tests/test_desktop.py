@@ -109,6 +109,9 @@ class Desktop(unittest.TestCase):
             self.assertNotIn(rule, build.session_bus(True, True))
             self.assertEqual(build.session_bus(True, True, extended=True).count(rule), 1)
         self.assertFalse(set(ui.LATE) & set(desktop.LATE))
+        calendar = 'usr/share/themes/blanco/meegotouch/images/calendar/meegotouch-calendar-'
+        backgrounds = {calendar+prefix+'monthgrid-background-portrait.png' for prefix in ('', 'datepicker-')}
+        self.assertTrue(backgrounds <= desktop.LATE.keys())
         for path, record in desktop.LATE.items():
             if path in desktop.QUICK_FILES:
                 self.assertTrue(path.startswith(('lib/', 'usr/lib/gstreamer-0.10/', 'usr/lib/qt4/imports/Qt/labs/')) or path in {
@@ -120,7 +123,7 @@ class Desktop(unittest.TestCase):
                     'usr/lib/qmafw-plugin/libqmafw-gst-renderer-plugin.so',
                     'usr/share/qmafw/mafw-gst-renderer-plugin.conf'})
             else:
-                self.assertTrue(path.startswith(('lib/', 'usr/share/userguide/contents/images/')))
+                self.assertTrue(path.startswith(('lib/', 'usr/share/userguide/contents/images/')) or path in backgrounds)
             self.assertRegex(record['sha256'], r'^[0-9a-f]{64}$')
             self.assertGreater(record['size'], 0)
 
@@ -349,6 +352,24 @@ class Desktop(unittest.TestCase):
                             (playing, advanced[:500*1440]+b'\x04'+advanced[500*1440+1:])):
             with self.assertRaises(ValueError):
                 apps.media_key(left, right)
+
+    def test_music_checks_both_blanco_edges_and_rejects_the_missing_image(self):
+        frame = bytearray(480*854*3)
+        top = 724*1440+30*3
+        bottom = 731*1440+30*3
+        frame[top:top+90] = bytes.fromhex('a32e97')*30
+        edge = bytes.fromhex('ac0d9d')
+        frame[bottom:bottom+90] = edge+bytes.fromhex('c30ab2')*28+edge
+        self.assertEqual(apps.progress(frame), 36)
+        for y in (top, bottom):
+            broken = frame.copy()
+            broken[y+15:y+18] = b'\0'*3
+            with self.assertRaisesRegex(ValueError, 'playback progress'):
+                apps.progress(broken)
+        for y in (top, bottom):
+            frame[y-9:y+99] = bytes.fromhex('ff4040')*36
+        with self.assertRaisesRegex(ValueError, 'playback progress'):
+            apps.progress(frame)
 
     def test_music_requires_muted_nonzero_audio_and_visible_progress(self):
         report = ('MAIN_VOLUME read=1\nMAIN_VOLUME set=0\n'

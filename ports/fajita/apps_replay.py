@@ -142,15 +142,19 @@ def media_key(playing, advanced):
 
 
 def progress(rgb):
-    red = bytes.fromhex('ff4040')
-    # The moving white handle occludes four or five red pixels in
-    # the middle. Measure both unobstructed edges of the same bar.
-    top = shell.crop(rgb, 27, 724, 453, 725)
-    bottom = shell.crop(rgb, 27, 731, 453, 732)
-    n = top.count(red)
-    require(top.startswith(red*n) and bottom.startswith(red*n) and bottom.count(red) == n,
-            'split playback progress')
-    return n
+    # Skip the rounded corners of the original color12 texture. The white
+    # handle covers the middle rows, leaving both opaque edges visible.
+    top = shell.crop(rgb, 30, 724, 450, 725)
+    bottom = shell.crop(rgb, 30, 731, 450, 732)
+    n = top.count(pixels.TRACK_TOP)
+    gradient = bottom[:3*n]
+    require(n > 0 and top.startswith(pixels.TRACK_TOP*n) and
+            gradient.startswith(pixels.TRACK_END) and gradient.endswith(pixels.TRACK_END) and
+            gradient[3*(n//2):3*(n//2+1)] == pixels.TRACK_CENTRE and
+            all(172 <= r <= 195 and 10 <= g <= 13 and 157 <= b <= 178
+                for r, g, b in zip(gradient[::3], gradient[1::3], gradient[2::3], strict=True)),
+            'wrong or split playback progress')
+    return n+6
 
 
 def check_playback(text, positions):

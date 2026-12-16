@@ -19,6 +19,20 @@ def manifest(probe):
 
 
 class ProbeTests(unittest.TestCase):
+    def test_message_labels_exclude_only_the_caret_from_the_two_rows(self):
+        from unittest.mock import patch
+
+        frame = bytearray(854*1440)
+        expected = probes.sha(bytes(1440*144 - 3*3*72))
+        with patch.object(probes, 'RECIPIENTS', expected):
+            frame[(143*480+136)*3] = 1
+            probes.check_recipients(frame)
+            for x, y in ((136, 80), (134, 143), (138, 143), (443, 143)):
+                wrong = frame.copy()
+                wrong[(y*480+x)*3] = 1
+                with self.assertRaisesRegex(ValueError, 'recipient labels'):
+                    probes.check_recipients(wrong)
+
     def test_clock_requires_distinct_pressed_and_restored_pixels(self):
         from unittest.mock import patch
 

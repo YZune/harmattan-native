@@ -9,6 +9,11 @@ from image import require, sha
 CLOSE_ICON = 'usr/share/themes/blanco/meegotouch/icons/icon-m-framework-close-thumbnail.png'
 PLAY = 'usr/share/themes/blanco/meegotouch/icons/icon-m-toolbar-mediacontrol-play-white.png'
 PAUSE = 'usr/share/themes/blanco/meegotouch/icons/icon-m-toolbar-mediacontrol-pause-white.png'
+ELAPSED = ('usr/share/themes/blanco/meegotouch/images/theme/color12/'
+           'color12-meegotouch-slider-elapsed-inverted-background-horizontal.png')
+TRACK_TOP = bytes.fromhex('a32e97')
+TRACK_END = bytes.fromhex('ac0d9d')
+TRACK_CENTRE = bytes.fromhex('c30ab2')
 PLAYER = {
     PLAY: '818e32bd400fecd2806d741269dd6c8d57ef0d896b4afefce6b56ba7d1281137',
     PAUSE: '624ada9e5aa3e4a128b325e88a41b5d33320649f9d39dd215f69d5f05ca4ace4',
@@ -59,6 +64,7 @@ PINS = {
     MENU+'mediavolume.png': 'd805c868bebcfab1a7c03633e1c81caa041d577fb103f36a5d58f06e97ad6298',
     PLAY: '1bb390e4c27c9cc65a45c61ca95136c9eead30b32cba666ac2d1b6da195e8ea7',
     PAUSE: '9beb7e9aad6f400e8debda3a7adf613e7b31d563d0d4cdda4a8bd72a12af6492',
+    ELAPSED: '08fd95b189cdad45336fc263b749f031a6a8e4b2f1a2499b5dcda36864116a00',
     CLOSE_ICON: '2969b00432b89497fdd7e2736de08883a2a3267ee955e12f530b8f5303b6581e',
 }
 
@@ -277,6 +283,15 @@ def muted_track(rgba):
 
 
 def verify_player(tree):
+    # The 24 × 10 elapsed texture has transparent corners. Rows 1 and 8
+    # span the opaque track except for three pixels at either end.
+    rgba = decode(tree.resolve(ELAPSED), PINS[ELAPSED], 24, 10, 4)
+    stride = 24*4
+    top = rgba[stride+3*4:2*stride-3*4]
+    bottom = rgba[8*stride+3*4:9*stride-3*4]
+    require(top == (TRACK_TOP+b'\xff')*18 and
+            bottom[:4] == bottom[-4:] == TRACK_END+b'\xff' and
+            bottom[9*4:10*4] == TRACK_CENTRE+b'\xff', 'changed Music slider samples')
     path = MENU+'volume-background.png'
     require(sha(muted_track(blanco_icon(tree.resolve(path), path, 20))) == MUTED,
             'changed media volume track')

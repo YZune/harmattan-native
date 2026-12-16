@@ -237,7 +237,7 @@ def card_edit(icon, normal, first, second, done, returned):
     # includes 250 partially transparent pixels above a different backing
     # on each card. Check both the source glyph and the final composite.
     core = 'e6676a60fb64533a2b505ea872d7db2e3ffcd827b7aafbd411c3e349761b46b1'
-    buttons = ((214, 76, 'd36a05a58385eeed6897038f1d4f3073d9cd8dda176f334a0b3ae7fd5456361a'),
+    buttons = ((214, 76, '9d46382c310305eeba38f12b0c6dc4d9d1658e754ea8ca9331e00990c77d8938'),
                (450, 76, '4448b8b2d40a4ccf51f7a915a8a412d979b20381b5fb2dcf3fb38ce2fd988a07'),
                (214, 464, '6e2b82679c01374a9617110b181f05bbb5cd9bd6614575de9275b74907f4d972'))
     for x, y, digest in buttons:

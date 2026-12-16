@@ -35,7 +35,7 @@ REGIONS = {
     'phone': ((0, 36, 480, 854), '6e0b2ea7943cf41b12025619eb4d33c264bc3154e4fd5af5a9c82b4d82c764e7'),
     'messages': ((0, 36, 480, 854), 'ae67a68e9a65be99365119ccc9ce9cfbf29ddcf7be081b6cc7a83ce4cfad209a'),
     'faces': ((0, 36, 480, 854), '6ec7da6602bf4c6be03ec717aee4f2d2ef799fb9981b1f304f585502261c8d88'),
-    'contacts': ((0, 36, 459, 165), 'cddc9b8c52a53a1cf4d61dd04f79ec3207c2612faa2b14c7a7784e404294fcf5'),
+    'contacts': ((0, 36, 459, 165), 'c5774f86dea110d08d6b0a51deb851763e278c97075a4c77e67f209931c7be15'),
     'form': ((0, 36, 460, 204), 'f1c823f3f96e39d6328639a7a3e7da49107427274944330c9c59687e6d0b96f2'),
     'name': ((12, 216, 112, 257), '2280c29a13a36df68c94482cac8908829a2525a3a462fa717aa0fe71a04b37d5'),
     'saved': ((10, 189, 355, 317), '027089fad01346f7fce53074560247318983cffeefc1e2e0a9dcc0181018e25f'),
@@ -91,7 +91,7 @@ def check_ringer(label, rgb, home):
 # Qt layout, text coverage and composited Maliit separately. Home and
 # full-size photos must still match the portrait references exactly.
 COMPOSITED = {
-    'desktop_switcher': 'b475de066f634021ffbf484ec64031bcc309258ea34ba367a1bf029e205f36da',
+    'desktop_switcher': '3d824edf05c3d923fe5c18285d2c1d6ca85fe1ab102d1e5a19431660721ab01a',
 }
 
 

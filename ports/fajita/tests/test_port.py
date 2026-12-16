@@ -28,6 +28,35 @@ import verify
 
 
 class SourceOnly(unittest.TestCase):
+    def test_accent_images_follow_selected_styles_and_gallery_code(self):
+        root = 'usr/share/themes/blanco/meegotouch/images/theme/'
+        inputs = {
+            'usr/share/themes/base/meegotouch/contacts/style/contacts.css':
+                b'background-image: color7-meegotouch-view-header-fixed $CORNER_MARGINS;',
+            'usr/share/themes/base/meegotouch/music-suite/style/playerview.css':
+                b'background-elapsed-image: "color12-meegotouch-slider-elapsed-inverted-background-horizontal";',
+            'lib/libgallerycore.so.1': b'\0color10-meegotouch-button-accent-background\0'*2,
+        }
+        names = [*inputs, 'usr/share/themes/blanco/meegotouch/images.cache', 'lib/libQtCore.so.4']
+        self.assertEqual(retail.accent_images(names, inputs.__getitem__), {
+            root+'color7/color7-meegotouch-view-header-fixed.png',
+            root+'color10/color10-meegotouch-button-accent-background.png',
+            root+'color12/color12-meegotouch-slider-elapsed-inverted-background-horizontal.png',
+        })
+
+    def test_accent_verification_rejects_omissions_and_redirects_across_archives(self):
+        style = 'usr/share/themes/base/meegotouch/messaging-ui/style/messaging-ui.css'
+        late = {style: b'background-image: color6-meegotouch-view-header-fixed;'}
+        image_path = 'usr/share/themes/blanco/meegotouch/images/theme/color6/color6-meegotouch-view-header-fixed.png'
+        sources = {style: dict(source='/'+style)}
+        tree = image.Tree()
+        tree.file(image_path, b'test')
+        for records in (sources, sources | {image_path: dict(source='/other.png')}):
+            with self.assertRaisesRegex(ValueError, 'missing original accent'):
+                verify.verify_accents(tree, late, records)
+        with self.assertRaisesRegex(ValueError, 'changed PR1.3 app colour'):
+            verify.verify_accents(tree, late, sources | {image_path: dict(source='/'+image_path)})
+
     def test_clock_packages_original_blanco_states(self):
         from unittest.mock import Mock
 

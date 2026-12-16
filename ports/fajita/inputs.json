@@ -766,6 +766,14 @@
       "sha256": "3990737bd671f3003a6a0a17ba79d2c1377ca63bf0de4bbf08374e2119e09e9a",
       "size": 25940
     },
+    "usr/share/themes/blanco/meegotouch/images/calendar/meegotouch-calendar-datepicker-monthgrid-background-portrait.png": {
+      "sha256": "7d26e8a9188ac4396c530b38b95f7e505697eaf3970d5fca4fcee72654136720",
+      "size": 264938
+    },
+    "usr/share/themes/blanco/meegotouch/images/calendar/meegotouch-calendar-monthgrid-background-portrait.png": {
+      "sha256": "bf16316412d6e9898cf250647116842b503f2051d5b51c2a8c65def0d78e09a0",
+      "size": 279568
+    },
     "usr/share/userguide/contents/images/backup-files.png": {
       "sha256": "6e05ee4af4f3e071f23b8efd06278e82701dc02db3edb4b8306936c55950e2ad",
       "size": 69984

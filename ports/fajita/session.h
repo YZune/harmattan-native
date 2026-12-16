@@ -766,6 +766,7 @@ static void check_view(void) {
 #ifdef PROBE_PHONE
         report_phone(boosted("/usr/bin/call-history", "Phone", "libdialerui0.so"));
         boosted("/usr/bin/messaging-ui", "Messages", "libmessagingwidgets0.so");
+        boosted("/usr/bin/messaging-ui", "Recipients", "librecipients-editor2.so.1");
 #elif defined(PROBE_KEYBOARD)
         boosted("/usr/bin/notes", "ProbeNotes", "libminputcontext");
 #elif defined(PROBE_CLOCK)

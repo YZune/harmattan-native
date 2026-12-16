@@ -130,12 +130,17 @@ def select(retail, chinese):
     for theme in ('base', 'blanco'):
         retail.subtree('/usr/share/themes/'+theme+'/meegotouch',
                        lambda n: n in APPS or n in ('libcontactswidgets', 'libgallerycore', 'libmediasuite',
-                                                     'grob', 'libdialerui0', 'libmessagingwidgets0'))
+                                                     'grob', 'libdialerui0', 'libmessagingwidgets0',
+                                                     'libcontentmanager', 'libmcontentwidgets', 'librecipients-editor2',
+                                                     'libvideo-widget-meegotouch', 'libemoticontransform0',
+                                                     'libAccountPlugin', 'libSignOnUI'))
     base = '/usr/share/themes/blanco/meegotouch/'
-    for name in ('icon-s-voicemail', 'icon-l-content-voicemail', 'icon-s-facebook-card-chat'):
+    retail.include('/usr/share/themes/base/meegotouch/icons/icon-m-web-search-generic.png')
+    for name in ('icon-s-voicemail', 'icon-l-content-voicemail', 'icon-s-facebook-card-chat',
+                 'icon-l-documents', 'icon-l-maps', 'icon-l-ovi-music'):
         retail.include(base+'icons/'+name+'.png')
     retail.include(base+'images/video/meegotouch-video-background.png')
-    retail.subtree(base+'images', lambda n: n in APPS or n in ('music', 'callui', 'empty-state-background'))
+    retail.subtree(base+'images', lambda n: n in APPS or n in ('music', 'callui', 'empty-state-background', 'search'))
     retail.subtree(base+'images/splash',
                    lambda n: n.startswith(('meegotouch-gallery-', 'meegotouch-user-guide-', 'meegotouch-music-')))
     retail.subtree(base+'icons', lambda n: re.match(
@@ -145,8 +150,10 @@ def select(retail, chinese):
         r'content-avatar|content-photoalbum|telephony-contact|common-video-playback|viewfinder-camera|'
         r'common-search|common-add|common-favorite|call|chat|email|sms|invitation|telephony-add)', n))
     langs = 'en(_US)?|zh' if chinese else 'en(_US)?'
+    catalogs = ('contacts|gallery|volume|status|music|telephony|messaging|camera|grob|'
+                'recipientedit|content-item|search|tagging|locationfw|accountssso|saveas')
     retail.subtree('/usr/share/l10n/meegotouch',
-                   lambda n: re.fullmatch(rf'(contacts|gallery|volume|status|music|telephony|messaging|camera|grob)(_({langs}))?\.qm', n))
+                   lambda n: re.fullmatch(rf'({catalogs})(_({langs}))?\.qm', n))
 
 
 def media_index(sources, *, music=False):
@@ -224,6 +231,11 @@ def verify(tree, meta):
             'incomplete Calendar launcher')
     for name, digest in PINS.items():
         require(sha(tree.resolve(name)) == digest, 'changed original program '+name)
+    if meta['chinese']:
+        recipients = 'usr/share/l10n/meegotouch/recipientedit_zh.qm'
+        require(recipients in meta['sources'] and sha(tree.resolve(recipients)) ==
+                'be2db8cd130397730dc3641ca2bfc591231a438e9e0e6016aa66e8a693c64902',
+                'missing original Chinese recipient labels')
     for name, pin in (MUSIC_FILES | QUICK_FILES).items():
         origin = meta['sources'][name]
         require(origin['sha256'] == pin['sha256'] and

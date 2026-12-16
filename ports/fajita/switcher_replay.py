@@ -105,9 +105,9 @@ def check(text, window, frames, grid_tag):
     # and at rest. See mcompositor.md for why a read after the flip races
     # Home. Include shadows, overlapping cards, gutters and the empty area.
     for name, rect, digest in (
-            ('inward', (298, 297, 79), '9e8795a9fd2c5d894690afa69207cc09d01af9487eba7763263cc4cc8a40ba85'),
-            ('overview', (240, 132, 56), 'fe932e96fd9831bf02273712a0c0bc717144911be3bd88d9d07fcca5e66b2d57'),
-            ('outward', (231, 275, 62), '761ef8d43894c764069f75bfc5fc4fce44d7ca9bb43bf00e7237c1974788cff5')):
+            ('inward', (298, 297, 79), 'fdbc9c10a1e9920013325df28de3df0c7dbe67507acc150a070ac75e14488976'),
+            ('overview', (240, 132, 56), '6f827f5276f03afd209a481904982894e4495d48972aaeff54ea51291e704b14'),
+            ('outward', (231, 275, 62), '21755168093e77e52dcf72602157c669417475a84b21955e969524d2cf527b1f')):
         require(fixed_body(frames[name], *rect) == digest, 'wrong Home pinch frame '+name)
     for app, x, cut in (('contacts', 14, 36), ('clock', 171, 36), ('resumed_calc', 328, 0)):
         preview(frames['overview'], frames[app], x, cut)

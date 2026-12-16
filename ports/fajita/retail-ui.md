@@ -187,6 +187,20 @@ The [Clock diagnostic](probe_steps.h) checks one Clock window with `libclockwidg
 
 On 16 December 2026 a separate RAM test restored the eight files after reproducing both red backgrounds. Reopening Clock alone left the same pixels. In a second test, sending `SIGHUP` to the original `mthemedaemon` after restoring the files refreshed the same Clock window without restarting either process. The pressed alarm list and both sheet header states matched the ten-image `--probe clock` run exactly. Ordinary images include the files from startup and send no reload signal.
 
+### App-specific Blanco artwork
+
+The PR1.3 apps can override the desktop colour. The old selection left the Contacts header and the elapsed part of the Music slider solid red (`#ff4040`). The old Contacts and task preview samples included that fallback, and the playback test counted its pixels. [Packaging](retail.py) now follows the explicit colour IDs in the selected styles and in `libgallerycore`. The additional 43 images cover the location picker (3), Messaging (6), Contacts (7), Gallery and Camera (10), and Music (12). Camera imports the Gallery style.
+
+The [desktop](desktop.py) also includes the original search, recipient, emoticon, account, video and content widget resources. Home, notifications and search use their stock icons. Two unmodified portrait Calendar backgrounds travel in the checked RAM extension to leave space in the boot image. Their installed paths are unchanged. No additional network service runs.
+
+In a separate paired RAM diagnostic, restoring those 43 images and reloading the original theme service replaced all 33,243 red Contacts background pixels with the corresponding pixels of the 480 × 72 Blanco image. Everything below the header stayed identical. In the paused Music window only the 10-pixel-high slider changed below the status bar. The [desktop](desktop_replay.py) and [Music](apps_replay.py) checks cover the corrected header, task preview and slider. The colour overrides do not affect every screen. The Gallery introduction and empty Messaging view stayed identical in this comparison.
+
+The Contacts task also changes the background under its 48 × 48 close button. In both edit samples, exactly 148 pixels changed where the icon lets the background through. Recomputing the blend from the original icon and the dimmed card matched both samples. The opaque centre and the other two button tiles were unchanged. Only the reference for the complete Contacts tile changed in the [motion check](motion_replay.py).
+
+The [pinch samples](switcher_replay.py) also include that header. Outside the moving clock hands, every changed pixel in the inward, overview and outward samples fell within the Contacts header. Independently resampling all three full-size windows reproduced the overview previews. The same gesture timing, masks and per-page checks still apply.
+
+The empty Messaging list hid a second omission. The new message sheet displayed `qtn_re_to` and `qtn_re_text_edit_prompt_to` because the recipient editor's translation catalog was missing. The desktop includes the stock catalogs for the recipient editor, content items, search, tagging, location, account and Save As widgets. The Phone diagnostic now opens an empty message, checks both Chinese labels outside the blinking caret and cancels back to the same empty list. It never supplies an address or sends a message.
+
 ### Inspecting a failed replay
 
 New paired offline replays and probes without profiling or resident mode record a bounded trace automatically. Keep the private capture directory. Open `trace.json` or run the following from the repository root.
