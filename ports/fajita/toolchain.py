@@ -212,6 +212,8 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
                                    'lib/libgcc_s.so.1', 'lib/libc.so.6'))
         pulse = ['-isystem', scratch/'pulse'/'usr'/'include']
         if '-DWITH_RETAIL_UI=1' in flags:
+            compile_one('bin/startup-logo', *arm32, '--sysroot='+str(touch_sysroot.resolve()),
+                        SRC/'startup-logo.c', *libraries('lib/libjpeg.so.62', 'lib/libc.so.6'))
             compile_one('usr/lib/libfajita-mpi.so', *arm32[:4], '--sysroot='+str(touch_sysroot.resolve()),
                         '-isystem', scratch/'gles',
                         '-fPIC', '-shared', '-Wl,--hash-style=sysv,--allow-shlib-undefined,-z,defs',

@@ -1,0 +1,100 @@
+#define _POSIX_C_SOURCE 200809L
+#include <assert.h>
+#include <stdio.h>
+#include "../startup_pixels.h"
+#include "../startup_signal.h"
+
+struct fb_var_screeninfo {
+    unsigned xres, yres, bits_per_pixel, xoffset, yoffset;
+    struct { unsigned offset; } red, green, blue;
+};
+struct fb_fix_screeninfo { unsigned line_length, smem_len; };
+enum { FBIOGET_VSCREENINFO, FBIOGET_FSCREENINFO };
+static struct fb_var_screeninfo var = {W,H,32,0,0,{16},{8},{0}};
+static struct fb_fix_screeninfo fix;
+static int ioctl(int fd, int request, void *buf) {
+    if (fd != 3)
+        return -1;
+    if (request == FBIOGET_VSCREENINFO)
+        memcpy(buf, &var, sizeof var);
+    else {
+        assert(request == FBIOGET_FSCREENINFO);
+        memcpy(buf, &fix, sizeof fix);
+    }
+    return 0;
+}
+#include "../fb_layout.h"
+
+static unsigned char rgb[WIDTH * HEIGHT * 3];
+static uint32_t page[STRIDE_MAX * H / 4];
+static volatile sig_atomic_t wave, movie, busy, nested;
+static void indicator(int number) {
+    if (number == MPI_WAVE) {
+        nested = busy;
+        wave = 1;
+    } else if (number == SIGUSR2)
+        movie = 1;
+}
+
+static void signals(void) {
+    struct sigaction action = {0};
+    action.sa_handler = indicator;
+    assert(!sigemptyset(&action.sa_mask));
+    assert(!sigaction(MPI_WAVE, &action, NULL) && !sigaction(SIGUSR2, &action, NULL));
+    assert(wave_mask(SIG_BLOCK));
+    assert(!wave_at_frame_boundary());
+    for (int i = 0; i < 256; ++i) {
+        busy = 1;
+        wave = movie = 0;
+        assert(!raise(MPI_WAVE) && !wave);
+        assert(!raise(SIGUSR2) && movie);
+        busy = 0;
+        assert(wave_at_frame_boundary() && wave && !nested);
+        assert(!wave_at_frame_boundary());
+    }
+}
+
+int main(void) {
+    signals();
+    for (int y = 0; y < WIDTH; ++y)
+        for (int x = 0; x < HEIGHT; ++x) {
+            unsigned char *p = rgb + (y * HEIGHT + x)*3;
+            p[0] = x >> 2;
+            p[1] = y >> 1;
+            p[2] = (x & 3)*2 + (y & 1);
+        }
+    for (int stride = W*4; stride <= STRIDE_MAX; stride += STRIDE_MAX-W*4) {
+        fix.line_length = stride;
+        fix.smem_len = stride*H;
+        assert(fb_stride(3) == stride);
+        memset(page, 0xab, sizeof page);
+        logo_pixels((unsigned char *)page, stride, rgb);
+        for (int y = 0; y < H; ++y)
+            for (int x = 0; x < stride/4; ++x) {
+                uint32_t value = page[y*stride/4+x];
+                if (y < 209 || y >= 2131 || x >= 1080) {
+                    assert(!value);
+                    continue;
+                }
+                int sx = ((2*x+1)*480)/2160, sy = ((2*(y-209)+1)*854)/3844;
+                assert((value >> 24) == 255 && (value & 255) < 8);
+                assert(((int)(value >> 16 & 255)*4 + (int)(value & 255)/2) == sy);
+                assert(((int)(value >> 8 & 255)*2 + (int)(value & 1)) == 479-sx);
+            }
+    }
+    assert(!fb_stride(-1) && !fb_stride(4));
+    --fix.smem_len;
+    assert(!fb_stride(3));
+    fix.smem_len += 1 + H*4;
+    fix.line_length += 4;
+    assert(!fb_stride(3));
+    fix.line_length = W*4+1;
+    assert(!fb_stride(3));
+    fix.line_length = W*4;
+    var.red.offset = 0;
+    assert(!fb_stride(3));
+    var.red.offset = 16;
+    var.yoffset = 1;
+    assert(!fb_stride(3));
+    puts("PASS MPI still, rotation, scale, padding and 6T framebuffer bounds");
+}

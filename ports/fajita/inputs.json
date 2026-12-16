@@ -2081,6 +2081,14 @@
       "c++/4.4.1/arm-linux-gnueabi/bits/c++config.h": "4c2ce0209bd01951d2a32034f40a5fc775ba9775eec6d8bf86fc869b069facd0"
     },
     "retail_ui_headers": {
+      "signal.h": "9a6d266cfdb4251f56dc17a06f7f87048cea662c241858ec6d8fb4bccfe35eae",
+      "bits/sigset.h": "22509b7e7f7a2d8cbe60544f91dd6598e7b983d6cb6db01a086eaf7d3102320c",
+      "bits/signum.h": "888e890fc8b4c9d89c7042fa57618697bf4299bb3137c515fb28e53bcf93b205",
+      "bits/sigaction.h": "f017f876a2a29294a331b2d7db6e6b95815cca38a58fbea1f08c537b5a273a7f",
+      "bits/sigthread.h": "144667e5e4a87e020783dbc148e0833226f128c8823eedfb1c07154e1db7da91",
+      "jconfig.h": "9bc924f4e2a7292f9609b740bb689a4b5ef1dcbf74b8c4a2778ec4f33e065f12",
+      "jmorecfg.h": "ddce7cf814f4d0b9c80fd05b1d5218a3cfbea241c5eac643b0ae48b1b30b256b",
+      "jpeglib.h": "5ec4098d0ed2b437f8bab2ae04374b76dafce623e23b7ec490313732ae074380",
       "asm/bitsperlong.h": "07cfe8e5f1188e41649907f107c4ed411a61102c2a53ca50a5b954b5644befb6",
       "asm/ioctl.h": "9c6ca9e365296a6b66747cbebdcf76972b8cce7aab91e55bf4ab1f3581df9c2a",
       "asm/ioctls.h": "f5a4dfd827a77da66ebe1ccd8200faf094810ec4d5fbcf93239e058bca0141bf",

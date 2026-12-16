@@ -45,7 +45,7 @@ static int activity_event(int gesture, int pressed) {
 #include "windows.h"
 #include "presentation.h"
 
-#define STRIDE_MAX 4608
+#include "fb_layout.h"
 _Alignas(16) static unsigned char back[STRIDE_MAX * H], frame[STRIDE_MAX * H];
 static int stride, fb, vt, updates, real_events;
 #if !defined(WITH_HARDWARE) || defined(UI_CHECK)
@@ -217,15 +217,8 @@ static int find_touch(void) {
 static int open_panel(void) {
     fb = open("/dev/fb0", O_RDWR | O_CLOEXEC);
     vt = open("/dev/tty1", O_RDWR | O_NOCTTY | O_CLOEXEC);
-    struct fb_var_screeninfo v = {0};
-    struct fb_fix_screeninfo f = {0};
-    if (fb < 0 || vt < 0 || ioctl(fb, FBIOGET_VSCREENINFO, &v) ||
-        ioctl(fb, FBIOGET_FSCREENINFO, &f))
-        return 0;
-    stride = f.line_length;
-    return v.xres == W && v.yres == H && v.bits_per_pixel == 32 && !v.xoffset && !v.yoffset &&
-           v.red.offset == 16 && v.green.offset == 8 && !v.blue.offset && stride >= W * 4 &&
-           stride <= STRIDE_MAX && !(stride % 4) && f.smem_len >= (unsigned)(H * stride);
+    stride = fb_stride(fb);
+    return vt >= 0 && stride > 0;
 }
 
 static unsigned rgbhash(const XImage *im, int *different) {

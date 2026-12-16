@@ -222,6 +222,9 @@ static void devices(void) {
 #include <linux/fb.h>
 #include <sys/ioctl.h>
 #include "display.h"
+#ifdef WITH_MCOMPOSITOR
+#include "startup_fb.h"
+#endif
 #ifdef PANEL_STATE
 #include "panel_read.h"
 #endif
@@ -356,13 +359,11 @@ int main(void) {
         if (null > 2)
             close(null);
     }
+#ifndef WITH_MCOMPOSITOR
     vt = open("/dev/tty1", O_WRONLY | O_NOCTTY | O_NONBLOCK | O_CLOEXEC);
     if (vt < 0)
         vt = open("/dev/console", O_WRONLY | O_NOCTTY | O_NONBLOCK | O_CLOEXEC);
     if (vt >= 0)
-#ifdef INSTALLED_DESKTOP
-        dprintf(vt, "\033[2J\033[H\033[1;36mHARMATTAN / ONEPLUS 6T\033[0m\n\n");
-#else
         dprintf(vt, "\033[2J\033[H\033[1;36mHARMATTAN / ONEPLUS 6T / RAM ONLY\033[0m\n\n");
 #endif
     struct utsname u = {0};
@@ -379,6 +380,10 @@ int main(void) {
     if (strcmp(model, "OnePlus 6T") || strcmp(u.machine, "aarch64") ||
         sysconf(_SC_PAGESIZE) != 4096)
         reboot_loader();
+#ifdef WITH_MCOMPOSITOR
+    /* Keep the text report in RAM and on the paired USB link. */
+    say("BOOT_LOGO graphics=%d\n", startup_graphics());
+#endif
     clearenv();
     setenv("USER", "user", 1);
     setenv("LOGNAME", "user", 1);
@@ -550,6 +555,10 @@ int main(void) {
             }
             check_after = ms() + 3500;
         }
+#ifdef WITH_MCOMPOSITOR
+        if (!finish_at && !sampled)
+            show_startup_logo(start);
+#endif
         if (!finish_at && !sampled && ms() > start + 4500) {
             devices();
 #ifdef PANEL_REPORT

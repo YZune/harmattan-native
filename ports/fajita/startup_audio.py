@@ -59,9 +59,15 @@ def verify(tree, late):
         data = late[name] if name in late else tree.resolve(name)
         require(len(data) == pin['size'] and sha(data) == pin['sha256'], 'wrong startup component '+name)
     extract(late[PIN['source'][1:]])
+    init = tree.resolve('init')
+    still = tree.resolve('bin/startup-logo')
+    require(b'/bin/startup-logo' in init and b'BOOT_LOGO readback=' in init and
+            b'HARMATTAN / ONEPLUS 6T' not in init and b'/dev/console' not in init and
+            b'/usr/share/MProgressIndicator/themes/custom/nokia-logo.jpg' in still and
+            b'libjpeg.so.62' in still and b'jpeg_read_scanlines' in still, 'wrong early MPI still')
     adapter = tree.resolve('usr/lib/libfajita-mpi.so')
     require(not {'bin/alert', 'etc/startup.mp3', 'etc/chime.wav'}.intersection(tree.rows) and
-            b'/usr/bin/MProgressIndicator' in tree.resolve('init') and
+            b'/usr/bin/MProgressIndicator' in init and
             b'ximagesink' in adapter and b'_MEEGO_STACKING_LAYER' in adapter, 'wrong startup path')
 
 
@@ -93,6 +99,12 @@ def check_animation(text):
         require(result, 'missing or invalid startup report '+prefix)
         return tuple(map(int, result.groups()))
 
+    once('BOOT_LOGO graphics=', '1')
+    stride, elapsed = once('BOOT_LOGO readback=', r'1 stride=(\d+) ms=(\d+)')
+    require(4320 <= stride <= 4608 and stride % 4 == 0 and elapsed > 0 and
+            0 <= text.find('BOOT_LOGO graphics=') < text.find('[OK] PR1.3 logo rc=0\n') <
+            text.find('BOOT_LOGO readback=') < text.find('DEVICES_SAMPLED\n') < text.find('MPI start='),
+            'missing or late early MPI still')
     player, worker = once('MPI start=', r'(\d+) renderer=(\d+)')
     require(min(player, worker) > 1 and player != worker, 'invalid startup processes')
     for role, module in (('Startup', 'libGLESv2.so'), ('StartupRenderer', 'libgallium-25.2.7.so'),
@@ -106,6 +118,7 @@ def check_animation(text):
     delay, = once('MPI welcome=', r'1 ms=(\d+)')
     require(6000 <= delay < 8000, 'wrong group-desktop startup order')
     once('MPI layer=', '6')
+    boundary, = once('MPI wave_frame=', r'(\d+)')
     once('MPI surface=', '854 depth=24')
     once('MPI decoder=', '1')
     once('MPI sink=', '1')
@@ -137,7 +150,8 @@ def check_animation(text):
         phases.append(dict(sent=sent, matched=matched, changes=changes, span_ms=duration, scans=scans))
     wave, movie = phases
     require(wave['scans'] == movie['scans'] and wave['matched']+movie['matched'] <= movie['scans'] and
-            wave['changes'] >= 10 and movie['sent'] == frames and movie['span_ms'] == span,
+            0 < boundary < wave['sent'] and wave['changes'] >= 10 and
+            movie['sent'] == frames and movie['span_ms'] == span,
             'missing original startup phases')
     samples = re.findall(r'^MPI frame=(.*)$', text, re.M)
     require(len(samples) == len(MOVIE_GRID), 'missing startup sample')
@@ -147,4 +161,5 @@ def check_animation(text):
         require(sample and abs(int(sample[1])-expected) <= 125,
                 'wrong startup frame or presentation time '+str(number))
     require(movie['changes'] >= 95, 'incomplete startup display')
-    return dict(player=player, renderer=worker, wave=wave, movie=movie, max_gap_ms=gap)
+    return dict(player=player, renderer=worker, logo_ms=elapsed, wave_frame=boundary,
+                wave=wave, movie=movie, max_gap_ms=gap)

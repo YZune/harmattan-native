@@ -30,7 +30,9 @@ class StartupAudio(unittest.TestCase):
 
     def test_player_and_movie_belong_together(self):
         tree = image.Tree()
-        tree.file('init', b'/usr/bin/MProgressIndicator', 0o755)
+        tree.file('init', b'/usr/bin/MProgressIndicator\0/bin/startup-logo\0BOOT_LOGO readback=', 0o755)
+        tree.file('bin/startup-logo', b'/usr/share/MProgressIndicator/themes/custom/nokia-logo.jpg\0'
+                  b'libjpeg.so.62\0jpeg_read_scanlines', 0o755)
         tree.file('usr/lib/libfajita-mpi.so', b'ximagesink\0_MEEGO_STACKING_LAYER', 0o755)
         movie = chunk(b'RIFF', b'AVI '+chunk(b'LIST', b'movi'+chunk(b'01wb', b'one')))
         name = startup.PIN['source'][1:]
@@ -42,7 +44,8 @@ class StartupAudio(unittest.TestCase):
             startup.verify(tree, late)
             for key in late:
                 self.assertRaises(ValueError, startup.verify, tree, late | {key: b'wrong'})
-            for key in ('bin/alert', 'etc/chime.wav', 'etc/startup.mp3', 'init', 'usr/lib/libfajita-mpi.so'):
+            for key in ('bin/alert', 'etc/chime.wav', 'etc/startup.mp3', 'init', 'bin/startup-logo',
+                        'usr/lib/libfajita-mpi.so'):
                 with patch.dict(tree.rows, {key: image.Entry(0o100644, b'other')}):
                     self.assertRaises(ValueError, startup.verify, tree, late)
 
@@ -59,8 +62,10 @@ class StartupAudio(unittest.TestCase):
 
     @staticmethod
     def report():
-        lines = ['MPI start=120 renderer=119', 'MPI animation=1', 'MPI welcome=1 ms=6020',
-                 'MPI layer=6', 'MPI surface=854 depth=24', 'MPI decoder=1', 'MPI sink=1', 'MPI audio=1',
+        lines = ['BOOT_LOGO graphics=1', '[OK] PR1.3 logo rc=0', 'BOOT_LOGO readback=1 stride=4352 ms=815',
+                 'DEVICES_SAMPLED', 'MPI start=120 renderer=119', 'MPI animation=1', 'MPI welcome=1 ms=6020',
+                 'MPI layer=6', 'MPI wave_frame=36', 'MPI surface=854 depth=24',
+                 'MPI decoder=1', 'MPI sink=1', 'MPI audio=1',
                  'MPI state=3 result=2', 'MPI state=4 result=1', 'MPI state=3 result=1',
                  'MPI state=1 result=1', 'MPI watch=1', 'MPI end=1 ms=14200', 'MPI eos=1 errors=0',
                  'EXIT MProgressIndicator=0', 'EXIT startup-renderer=0',
@@ -80,10 +85,22 @@ class StartupAudio(unittest.TestCase):
             lines.append(f'MPI frame={frame} ms={timestamp} hash={digest} shown=1')
         return '\n'.join(lines)+'\n'
 
+    def test_logo_precedes_the_hardware_pack(self):
+        text = self.report()
+        self.assertEqual(startup.check_animation(text)['logo_ms'], 815)
+        for bad in ('graphics=0', 'readback=0', 'stride=4321', 'stride=4224', 'ms=0', 'rc=1'):
+            key = bad.split('=')[0]
+            field = next(item for item in text.split() if item.startswith(key+'='))
+            self.assertRaises(ValueError, startup.check_animation, text.replace(field, bad, 1))
+        late = text.replace('DEVICES_SAMPLED\n', '') + 'DEVICES_SAMPLED\n'
+        self.assertRaises(ValueError, startup.check_animation, late)
+
     def test_error_is_not_end_of_stream(self):
         text = self.report()
         self.assertEqual(startup.check_animation(text)['movie']['matched'], 100)
-        for before, after in (('layer=6', 'layer=0'), ('eos=1', 'eos=0'), ('errors=0', 'errors=1'), ('ms=6020', 'ms=80'),
+        for before, after in (('wave_frame=36', 'wave_frame=0'), ('wave_frame=36', 'wave_frame=401'),
+                              ('MProgressIndicator=0', 'MProgressIndicator=72'), ('layer=6', 'layer=0'),
+                              ('eos=1', 'eos=0'), ('errors=0', 'errors=1'), ('ms=6020', 'ms=80'),
                               ('state=4 result=1', 'state=4 result=0'), ('ms=14200', 'ms=17500'),
                               ('movie=101', 'movie=99'), ('gap=48', 'gap=501'), ('span=4128', 'span=400'),
                               ('changes=51', 'changes=0'), ('uid=1000', 'uid=0'), ('renderer=119', 'renderer=120'),
@@ -93,5 +110,5 @@ class StartupAudio(unittest.TestCase):
                               ('frame=50 ms=', 'frame=50 ms=5'), ('changes=96', 'changes=40')):
             with self.subTest(before=before):
                 self.assertRaises(ValueError, startup.check_animation, text.replace(before, after))
-        for extra in ('MPI layer=6\n', 'MPI eos=1 errors=0\n', 'MPI rejected=4 bytes=0\n'):
+        for extra in ('MPI wave_frame=36\n', 'MPI layer=6\n', 'MPI eos=1 errors=0\n', 'MPI rejected=4 bytes=0\n'):
             self.assertRaises(ValueError, startup.check_animation, text+extra)

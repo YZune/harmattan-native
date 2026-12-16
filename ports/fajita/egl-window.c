@@ -15,6 +15,7 @@
 #include <sys/ipc.h>
 #include <sys/shm.h>
 #include "gles_wire.h"
+#include "startup_signal.h"
 
 extern int gles_init(void);
 extern void gles_swap(long *, unsigned *);
@@ -363,6 +364,8 @@ EGLBoolean eglSwapBuffers(EGLDisplay d, EGLSurface handle) {
         XSync(display, False);
         if (ok && ++serial == 1)
             fprintf(stderr, "MPI surface=%u depth=%u\n", s->width, s->depth);
+        if (ok && wave_at_frame_boundary())
+            fprintf(stderr, "MPI wave_frame=%u\n", serial);
         return ok;
     }
     /* A redirected overlay update need not damage the X root. Send the

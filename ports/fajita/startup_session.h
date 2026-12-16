@@ -31,7 +31,7 @@ static int indicator_signal(int number) {
 
 static void start_animation(void) {
     mpi_start = ms();
-    int sent = indicator_signal(16);
+    int sent = indicator_signal(MPI_WAVE);
     say("MPI animation=%d\n", sent);
     process_report(mpi_pid, "Startup", "libGLESv2.so");
     process_report(mpi_worker, "StartupRenderer", "libgallium-25.2.7.so");
@@ -69,7 +69,7 @@ static void indicator_log(int renderer) {
             ++mpi_eos;
         else if (!strcmp(line, "MPI error=1\n"))
             ++mpi_error;
-        else if (gl_log_matches(line, "MPI layer=#") ||
+        else if (gl_log_matches(line, "MPI layer=#") || gl_log_matches(line, "MPI wave_frame=#") ||
                  gl_log_matches(line, "MPI watch=#") || gl_log_matches(line, "MPI decoder=#") ||
                  gl_log_matches(line, "MPI sink=#") || gl_log_matches(line, "MPI audio=#") ||
                  gl_log_matches(line, "MPI surface=# depth=#") ||
