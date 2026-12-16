@@ -21,23 +21,33 @@ HASHES = ('table', 'old_boot', 'old_system', 'old_prefix', 'new_boot', 'new_syst
 
 
 def encode(plan):
-    require(set(plan) == {*HASHES, 'length', 'flags', 'action'} and plan['action'] in ACTIONS,
+    fields = {*HASHES, 'length', 'flags', 'action'}
+    upgrade = 'bank' in plan
+    if upgrade:
+        fields.add('bank')
+        require(type(plan['bank']) is int and plan['bank'] in (0, 1) and
+                plan['flags'] == 127 and plan['action'] != 'accept-a', 'unexpected upgrade state')
+    require(set(plan) == fields and plan['action'] in ACTIONS,
             'unexpected maintenance operation')
-    require(type(plan['length']) is int and 4096 <= plan['length'] <= 64 << 20 and
+    require(type(plan['length']) is int and 4096 <= plan['length'] <= rom.BANK_SIZE and
             not plan['length'] % 4096, 'unexpected system payload length')
     flags = plan['flags']
     require(type(flags) is int and 0 <= flags <= 127 and flags & 7 == 7 and flags & 56 and
-            (plan['action'].startswith('restore-') or
+            (upgrade or plan['action'].startswith('restore-') or
              (not flags & 64 if plan['action'] == 'accept-a' else flags == 63)), 'unexpected A flags')
     hashes = [plan[k] for k in HASHES]
     require(all(isinstance(h, str) and re.fullmatch('[0-9a-f]{64}', h) for h in hashes)
             and len(set(hashes)) == len(hashes), 'missing or duplicate operation fingerprints')
-    return struct.pack('<I', plan['length']) + b''.join(h.encode()+b'\0' for h in hashes) + bytes([flags])
+    data = struct.pack('<I', plan['length']) + b''.join(h.encode()+b'\0' for h in hashes) + bytes([flags])
+    return data + struct.pack('<I', plan['bank']) if upgrade else data
 
 
 def compile_flags(plan):
-    return ['-DINSTALL_STAGE='+str(ACTIONS.index(plan['action'])+1),
-            '-DPLAN_HASH="'+sha(encode(plan))+'"', '-DSTAGE_NAME="'+plan['action']+'"']
+    flags = ['-DINSTALL_STAGE='+str(ACTIONS.index(plan['action'])+1),
+             '-DPLAN_HASH="'+sha(encode(plan))+'"', '-DSTAGE_NAME="'+plan['action']+'"']
+    if 'bank' in plan:
+        flags.append('-DUPGRADE_BANK='+str(plan['bank']))
+    return flags
 
 
 def verify_tool(tree, meta):
@@ -81,30 +91,79 @@ def expected_ab(plan, *, after=False):
                              'slot-successful:a': 'yes' if marked else 'no'}
 
 
-def hash_with_prefix(path, prefix):
-    """Derive the exact resulting partition digest, including the untouched tail."""
-    digest = hashlib.sha256(prefix)
+def hash_with_prefix(path, prefix, bank=0):
+    """Hash the complete partition with one fixed bank's new prefix."""
+    require(type(bank) is int and bank in (0, 1) and 0 < len(prefix) <= rom.BANK_SIZE, 'wrong system bank')
+    digest = hashlib.sha256()
     with path.open('rb') as f:
-        f.seek(len(prefix))
+        for _ in range(bank * rom.BANK_SIZE // (1 << 20)):
+            chunk = f.read(1 << 20)
+            require(len(chunk) == 1 << 20, 'short system backup')
+            digest.update(chunk)
+        digest.update(prefix)
+        f.seek(len(prefix), os.SEEK_CUR)
         for data in iter(lambda: f.read(1 << 20), b''):
             digest.update(data)
     return digest.hexdigest()
 
 
-def derive(candidate, backup, verified, *, action, flags):
+def verify_installed(backup, previous, verified):
+    """Check the previous boot plan against the accepted device and its actual loader."""
+    from image import PAGE, verified_tree
+    encode(previous)
+    require(previous['action'] == 'boot' and
+            verified['boot_a.img'] == previous['new_boot'] and verified['system_b.img'] == previous['new_system'],
+            'backup differs from installed pair')
+    table = verified['boot.gpt'] if 'bank' in previous else rescue.original_table_digest(
+        (backup/'boot.gpt').read_bytes())
+    require(table == previous['table'], 'boot partition table changed since installation')
+    data = (backup/'boot_a.img').read_bytes()
+    kernel, _, ramdisk = struct.unpack_from('<III', data, 8)
+    end = PAGE + sum(n + (-n % PAGE) for n in (kernel, ramdisk))
+    require(end <= rom.LIMIT and not any(data[end:]), 'invalid installed boot padding')
+    tree = verified_tree(data[:end], data[PAGE:PAGE+kernel], 'xz')
+    loader = tree.resolve('bin/load-pack')
+    bank = previous.get('bank', 0)
+    require(b'HARMATTAN-6T/1' in loader and b'androidboot.slot_suffix=' in loader and
+            (b'ROM bank=1' in loader) == bool(bank) and b'CLOCK source=seed' in tree.resolve('init'),
+            'installed loader differs from the previous plan')
+    digest, size, _ = tree.resolve('etc/hardware.list').splitlines()[0].split()
+    length = int(size)
+    require(0 < length <= rom.MAX_WIRE and previous['length'] == PAGE + length + (-length % PAGE),
+            'wrong installed system length')
+    with (backup/'system_b.img').open('rb') as f:
+        f.seek(bank * rom.BANK_SIZE)
+        old = f.read(previous['length'])
+    require(sha(old) == previous['new_prefix'] and
+            rom.wrap(old[PAGE:PAGE+length], dict(bytes=length, sha256=digest.decode('ascii'))) == old,
+            'installed system does not match its boot image')
+
+
+def derive(candidate, backup, verified, *, action, flags, previous=None, bank=0):
     """Use original and candidate bytes. Never copy addresses from a request."""
     system = (candidate/rom.NAME).read_bytes()
     boot = (candidate/'boot.img').read_bytes()
     require(0 < len(boot) <= rom.LIMIT and len(boot) % 4096 == 0 and boot.startswith(b'ANDROID!')
             and system.startswith(b'HARMATTAN-6T/1 system_b 2998927360 '), 'unexpected payloads')
     boot = boot.ljust(rom.BOOT_CAPACITY, b'\0')
+    require(type(bank) is int and bank in (0, 1), 'wrong system bank')
+    if previous is not None:
+        require(flags == 127 and action != 'accept-a' and bank == 1 - previous.get('bank', 0),
+                'upgrade requires the installed pair and the opposite system bank')
+        verify_installed(backup, previous, verified)
+    else:
+        require(bank == 0, 'first install requires bank zero')
     with (backup/'system_b.img').open('rb') as f:
+        f.seek(bank * rom.BANK_SIZE)
         old = f.read(len(system))
-    require(len(old) == len(system) and old[1080:1082] == b'\x53\xef', 'incorrect system_b backup')
+    require(len(old) == len(system) and (previous is not None or old[1080:1082] == b'\x53\xef'),
+            'incorrect system_b backup')
     plan = dict(action=action, length=len(system), flags=flags,
                 table=verified['boot.gpt'], old_boot=verified['boot_a.img'], old_system=verified['system_b.img'],
-                old_prefix=sha(old), new_boot=sha(boot), new_system=hash_with_prefix(backup/'system_b.img', system),
+                old_prefix=sha(old), new_boot=sha(boot), new_system=hash_with_prefix(backup/'system_b.img', system, bank),
                 new_prefix=sha(system))
+    if previous is not None:
+        plan['bank'] = bank
     encode(plan)
     return plan
 
@@ -118,6 +177,7 @@ def data_for(plan, candidate, backup):
         yield (candidate/rom.NAME).read_bytes(), plan['new_prefix']
     if action in ('rehearse', 'restore-system'):
         with (backup/'system_b.img').open('rb') as f:
+            f.seek(plan.get('bank', 0) * rom.BANK_SIZE)
             yield f.read(plan['length']), plan['old_prefix']
     if action in ('rehearse', 'boot'):
         yield (candidate/'boot.img').read_bytes().ljust(rom.BOOT_CAPACITY, b'\0'), plan['new_boot']
@@ -143,8 +203,11 @@ def checked_context(path, action, flags):
             'wrong resident candidate')
     diagnostic, audit, ab = check_rom.evidence(paths.survey, paths.survey_capture)
     data = audit['boot_audit']
-    require(ab == rescue.INITIAL and data['slot'] == 'a' and data['suffixes'] == 1 and data['aliases'] == 0
-            and data['gpt_error'] == 0 and data['attributes'] == {'a': 63, 'b': 58}
+    upgrade = hasattr(paths, 'previous')
+    expected = rescue.RESIDENT if upgrade else rescue.INITIAL
+    require(ab == expected and data['slot'] == 'a' and data['suffixes'] == 1 and data['aliases'] == 0
+            and audit['partitions']['system_b']['type'] == ('harmattan' if upgrade else 'ext')
+            and data['gpt_error'] == 0 and data['attributes'] == {'a': rescue.backup_attribute(expected), 'b': 58}
             and data['entries'] == 96 and data['page'] == 4096 and data['a']['version'] == 0
             and data['a']['page'] == 4096 and all(v in ('same', 'different') for v in data['firmware'].values()),
             'unsupported boot-chain inventory')
@@ -153,18 +216,22 @@ def checked_context(path, action, flags):
             and menu['entries']['usr/bin/fajita-power'] == candidate['entries']['usr/bin/fajita-power'],
             'power rehearsal did not exercise the candidate client')
     report = verify.check_panel(menu, paths.menu_capture)
-    verify.check_paired_return(menu, paths.menu, paths.menu_capture, expected_ab=rescue.INITIAL)
+    verify.check_paired_return(menu, paths.menu, paths.menu_capture, expected_ab=expected)
     require(not report['kernel_errors'] and report['retail_ui']['previews'] == ['off', 'restart', 'fastboot'],
             'power UI did not pass')
     hardware.require_active(report['hardware'])
     profile = read_json(paths.copy/'profile.json')
+    require(profile['ab'] == expected, 'backup does not match the audited slot')
     verified = rescue.verify_backup(paths.copy, paths.backup)
     for folder, meta in ((paths.survey, diagnostic), (paths.rehearsal, rehearsal), (paths.menu, menu)):
         peer = read_json(folder/'profile.json')
         paired_boot.check_target(peer, meta, panel=True)
-        require(all(peer[k] == profile[k] for k in ('model', 'ab', 'serial_sha256', 'panel_usb_id')),
+        require(peer['ab'] == expected and all(peer[k] == profile[k]
+                for k in ('model', 'ab', 'serial_sha256', 'panel_usb_id')),
                 'evidence belongs to different phones')
-    plan = derive(paths.candidate, paths.backup, verified, action=action, flags=flags)
+    plan = derive(paths.candidate, paths.backup, verified, action=action, flags=flags,
+                  previous=read_json(paths.previous) if upgrade else None,
+                  bank=candidate['hardware']['rom'].get('bank', 0))
     require(sha((paths.candidate/'boot.img').read_bytes()) == candidate['sha256'] and
             plan['new_prefix'] == proposal['system_sha256'], 'image changed during checks')
     return paths, profile, plan
@@ -186,6 +253,7 @@ def check_step(folder, action, plan, source_profile):
     paired_boot.check_target(peer, meta, panel=True)
     require(all(peer[k] == source_profile[k] for k in ('model', 'serial_sha256', 'panel_usb_id'))
             and peer['ab'] == expected_ab(old) and old['action'] == action and
+            old.get('bank') == plan.get('bank') and
             all(old[k] == plan[k] for k in (*HASHES, 'length')) and
             req['before'] == back['before'] and req['sha256'] == meta['sha256'] == back['image'] and
             req['boot_sha256'] == sha(clock_image.stamp((build/'boot.img').read_bytes(), req['host_utc'])) and
@@ -316,7 +384,7 @@ def main():
     ap.add_argument('--context', type=Path, required=True, help='private evidence paths')
     ap.add_argument('--history', type=Path, required=True, help='private directory of stage receipts')
     ap.add_argument('--action', required=True, choices=ACTIONS)
-    ap.add_argument('--flags', type=int, default=63, help='expected observed A attribute byte')
+    ap.add_argument('--flags', type=int, help='expected observed A attribute byte, defaults to the audited state')
     ap.add_argument('--trial-observed', action='store_true',
                     help='confirm visible trial, touch and live return through the power menu')
     ap.add_argument('--desktop-observed', action='store_true',
@@ -328,7 +396,8 @@ def main():
     args = ap.parse_args()
     check_intent(args.action, bool(args.execute_once), args.trial_observed, args.desktop_observed)
     require(not args.execute_once or args.fastboot, 'missing paired fastboot tool')
-    paths, profile, plan = checked_context(args.context, args.action, args.flags)
+    flags = args.flags if args.flags is not None else (127 if 'previous' in read_json(args.context) else 63)
+    paths, profile, plan = checked_context(args.context, args.action, flags)
     if args.execute_once or args.action == 'accept-a':
         check_history(args.history, plan, profile, paths.candidate)
     if args.prepare:

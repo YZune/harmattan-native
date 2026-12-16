@@ -18,6 +18,14 @@ static inline const char *probe_format(int fd, const char *label) {
         return NULL;
     if (!strcmp(label, "misc") || !strcmp(label, "super"))
         return "unprobed";
+    if (!strcmp(label, "system_b")) {
+        static const char tag[] = "HARMATTAN-6T/1 system_b 2998927360 ";
+        char header[sizeof tag-1];
+        if (pread(fd, header, sizeof header, 0) != sizeof header)
+            return NULL;
+        if (!memcmp(header, tag, sizeof header))
+            return "harmattan";
+    }
     if (!strncmp(label, "boot_", 5) || !strcmp(label, "recovery")) {
         if (pread(fd, magic, 8, 0) != 8)
             return NULL;

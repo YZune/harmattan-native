@@ -4,6 +4,7 @@
 #ifndef FAJITA_SLOT_PLAN_H
 #define FAJITA_SLOT_PLAN_H
 #include "boot_gpt.h"
+#include "pack_limits.h"
 
 #define REHEARSE 1
 #define SYSTEM_PAYLOAD 2
@@ -12,13 +13,16 @@
 #define RESTORE_BOOT 5
 #define RESTORE_SYSTEM 6
 
-enum { BOOT_BYTES = 67108864, MAX_PAYLOAD = 67108864 };
+enum { BOOT_BYTES = 67108864, MAX_PAYLOAD = SYSTEM_BANK_BYTES };
 #define SYSTEM_BYTES 2998927360ULL
 struct install_plan {
     uint32_t length;
     char table[65], old_boot[65], old_system[65], old_prefix[65];
     char new_boot[65], new_system[65], new_prefix[65];
     unsigned char flags;
+#ifdef UPGRADE_BANK
+    uint32_t bank;
+#endif
 };
 
 static inline int slot_attempts(int flags) {
@@ -56,23 +60,25 @@ static inline int accept_a(struct boot_gpt *g, int retries) {
 
 /* A rehearsal passes only descriptors for anonymous in-memory files.
  * The header is the final page. On failure the caller must stop. */
-static inline int write_extent(int fd, const unsigned char *data, unsigned size) {
-    if (!data || size < GPT_PAGE || size > MAX_PAYLOAD || size % GPT_PAGE)
+static inline int write_extent(int fd, const unsigned char *data, unsigned size, unsigned base) {
+    if ((base && base != SYSTEM_BANK_BYTES) || !data || size < GPT_PAGE || size > MAX_PAYLOAD || size % GPT_PAGE)
         return 0;
     for (unsigned offset = GPT_PAGE; offset < size;) {
         size_t n = size-offset > 1048576 ? 1048576 : size-offset;
-        if (pwrite(fd, data+offset, n, offset) != (ssize_t)n)
+        if (pwrite(fd, data+offset, n, base+offset) != (ssize_t)n)
             return 0;
         offset += n;
     }
-    return !fsync(fd) && pwrite(fd, data, GPT_PAGE, 0) == GPT_PAGE && !fsync(fd);
+    return !fsync(fd) && pwrite(fd, data, GPT_PAGE, base) == GPT_PAGE && !fsync(fd);
 }
 
-static inline int equal_extent(int fd, const unsigned char *data, unsigned size) {
+static inline int equal_extent(int fd, const unsigned char *data, unsigned size, unsigned base) {
+    if ((base && base != SYSTEM_BANK_BYTES) || !data || size < GPT_PAGE || size > MAX_PAYLOAD || size % GPT_PAGE)
+        return 0;
     unsigned char readback[65536];
     for (unsigned offset = 0; offset < size;) {
         size_t n = size-offset > sizeof readback ? sizeof readback : size-offset;
-        if (pread(fd, readback, n, offset) != (ssize_t)n || memcmp(data+offset, readback, n))
+        if (pread(fd, readback, n, base+offset) != (ssize_t)n || memcmp(data+offset, readback, n))
             return 0;
         offset += n;
     }

@@ -234,7 +234,7 @@ def create(args):
     if retail_mode:
         require(args.hardware and (args.panel_usb or resident_mode) and args.ams641rw and args.organiser and
                 args.keyboard and args.system_ui and not wireless and not modem_check and
-                not args.storage_survey and not args.acoustic_check and not args.usb_network and
+                not args.acoustic_check and not args.usb_network and
                 (not args.rehearse_rom or resident_mode),
                 'retail UI needs its own paired offline hardware build with Calendar and keyboard')
     if connection_only:
@@ -353,6 +353,10 @@ def create(args):
     if driver_only:
         flags.append('-DWITH_WLAN_DRIVER=1')
     rom_source = 'partition' if standalone else 'usb' if args.rehearse_rom else None
+    bank = getattr(args, 'system_bank', 0)
+    if bank:
+        require(standalone and resident_mode and bank == 1, 'second system bank requires a resident A candidate')
+        flags.append('-DSECOND_SYSTEM_BANK=1')
     if rom_source:
         require(args.hardware and not args.storage_survey and not args.acoustic_check and
                 (not args.rehearse_rom or args.panel_usb), 'ROM mode needs a separate hardware build')
@@ -364,6 +368,10 @@ def create(args):
     require(120 <= args.session_seconds <= 1800 and (args.hardware or args.session_seconds == 120),
             'extended session requires --hardware and must be 120..1800 seconds')
     if args.storage_survey:
+        if retail_mode:
+            require(getattr(args, 'boot_audit', False) and
+                    not (ui_check or live or performance or resident_mode or getattr(args, 'rescue_copy', False)),
+                    'use a dedicated interactive desktop for a read-only boot audit')
         require(args.hardware and not args.wifi and not args.acoustic_check and args.session_seconds == 120,
                 'storage survey requires a separate 120 second radio-free hardware build')
         flags.append('-DWITH_STORAGE_SURVEY=1')
@@ -551,18 +559,22 @@ def create(args):
                 del tree.rows[f'usr/lib/trial-{i}.so']
         lock = transport_dev.with_driver(lock, live, tree, transport)
         if args.hardware:
+            resources = hardware.desktop_resources(tree, retail.origins) if retail_mode else None
             extra = hardware.pack(tree, out, wireless, args.session_seconds,
                                   rom_source=rom_source, seed=seed, usb_network=args.usb_network,
                                   modem_check=modem_check, scan_only=scan_only, driver_only=driver_only,
                                   connection_only=connection_only, retail=retail_mode, resident=resident_mode,
-                                  mcompositor=bool(gles), cache=cache)
+                                  mcompositor=bool(gles), cache=cache, resources=resources)
+            if bank:
+                extra['rom']['bank'] = bank
             if args.acoustic_check:
                 extra['acoustic_check'] = True
             if args.storage_survey:
                 extra['storage_survey'] = True
                 if getattr(args, 'boot_audit', False):
                     extra['boot_audit'] = True
-            hardware.verify(tree, out, extra, lock['hardware'], standalone=standalone)
+            hardware.verify(tree, out, extra, lock['hardware'], standalone=standalone,
+                            resources=resources, sources=retail.origins)
         packages.verify_payload(tree, lock, kernel, dtb, False, bool(args.panel_state),
                                 bool(args.ams641rw), bool(args.hardware), args.acoustic_check,
                                 resident=resident_mode, desktop=retail_mode, trials=trial_plan,
@@ -598,6 +610,7 @@ def create(args):
         report['hardware'] = extra
         report['frame_slots'] = 2
         if retail_mode:
+            report['system_files'] = resources
             report['page_flip'] = True
             report['card_cache'] = True
             report['card_filter'] = True
@@ -697,6 +710,8 @@ def main():
                         help='paired organiser and Events replay with fixed touches and private screenshots')
     parser.add_argument('--crash-review', type=Path, metavar='REQUEST',
                         help='paired base image only, count previous ramoops categories using prior request.json')
+    parser.add_argument('--system-bank', type=int, choices=(0, 1), default=0,
+                        help='select the fixed system_b location for a standalone A image')
     parser.add_argument('--storage-survey', action='store_true',
                         help='test only, read fixed partition sizes and filesystem signatures')
     parser.add_argument('--boot-audit', action='store_true',

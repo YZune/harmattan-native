@@ -4,15 +4,17 @@ import os
 import subprocess
 import sys
 import tempfile
+import struct
 import unittest
 from unittest import mock
 
 SRC = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(SRC), str(SRC/'tests')]
 import commission
-from image import sha
+from image import Tree, sha
 import paired_boot
 import rescue
+import rom
 from test_boot_gpt import disk
 
 
@@ -36,11 +38,82 @@ class Commission(unittest.TestCase):
                     commission.encode(plan | dict(flags=55))
         for bad in (dict(flags=127, action='accept-a'), dict(flags=191), dict(flags=7), dict(flags=58),
                     dict(action='unlock'), dict(target='userdata'), dict(new_boot=self.base['old_boot']),
-                    dict(new_system='A'*64), dict(length=8191), dict(length=128 << 20)):
+                    dict(new_system='A'*64), dict(length=8191), dict(length=rom.BANK_SIZE+4096)):
             with self.assertRaises(ValueError):
                 commission.encode(self.base | bad)
         self.assertEqual(commission.compile_flags(self.base)[0], '-DINSTALL_STAGE=1')
         self.assertEqual(commission.compile_flags(self.base | dict(action='accept-a'))[0], '-DINSTALL_STAGE=4')
+
+    def test_upgrade_plan_binds_one_bank_without_slot_changes(self):
+        for bank in (0, 1):
+            plan = self.base | dict(bank=bank, flags=127, length=rom.BANK_SIZE)
+            for action in commission.ACTIONS:
+                if action == 'accept-a':
+                    with self.assertRaises(ValueError):
+                        commission.encode(plan | dict(action=action))
+                    continue
+                step = plan | dict(action=action)
+                blob = commission.encode(step)
+                self.assertEqual(len(blob), 464)
+                self.assertEqual(blob[-5:], bytes([127, bank, 0, 0, 0]))
+                self.assertIn('-DUPGRADE_BANK='+str(bank), commission.compile_flags(step))
+                self.assertEqual(commission.expected_ab(step), rescue.RESIDENT)
+                self.assertEqual(commission.expected_ab(step, after=True), rescue.RESIDENT)
+            for bad in (dict(flags=63), dict(flags=119), dict(bank=2), dict(bank=True), dict(bank=-1)):
+                with self.assertRaises(ValueError):
+                    commission.encode(plan | bad)
+        with self.assertRaises(ValueError):
+            commission.encode(self.base | dict(flags=127))
+
+    def test_upgrade_preserves_the_live_bank_and_tail(self):
+        size = 1 << 20
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(rom, 'BANK_SIZE', size), \
+                mock.patch.object(rom, 'BOOT_CAPACITY', 8192):
+            root = Path(tmp)
+            backup = root/'backup'
+            backup.mkdir()
+            old = b'old payload'
+            envelope = rom.wrap(old, dict(bytes=len(old), sha256=sha(old)))
+            system = rom.wrap(b'new', dict(bytes=3, sha256=sha(b'new')))
+            (root/'boot.img').write_bytes(b'ANDROID!'.ljust(4096, b'b'))
+            (root/rom.NAME).write_bytes(system)
+            (backup/'boot_a.img').write_bytes(b'ANDROID!'+struct.pack('<III', 4, 32768, 4))
+            tree = Tree()
+            tree.file('init', b'CLOCK source=seed')
+            tree.file('etc/hardware.list', f'{sha(old)} {len(old)} {len(old)}\n'.encode())
+            for bank in (0, 1):
+                base = bank * size
+                previous = self.base | dict(action='boot', length=len(envelope), new_prefix=sha(envelope),
+                                            flags=127, bank=1-bank)
+                original = bytearray(b'a' * size + b'b' * size + b'after both banks')
+                original[size-base:size-base+len(envelope)] = envelope
+                (backup/rom.NAME).write_bytes(original)
+                previous['new_system'] = sha(original)
+                verified = {'boot.gpt':previous['table'], 'boot_a.img':previous['new_boot'],
+                            rom.NAME:previous['new_system']}
+                tree.rows.pop('bin/load-pack', None)
+                tree.file('bin/load-pack', b'HARMATTAN-6T/1 androidboot.slot_suffix=' +
+                          (b'ROM bank=1' if not bank else b''))
+                with mock.patch('image.verified_tree', return_value=tree):
+                    args = dict(action='rehearse', flags=127, previous=previous, bank=bank)
+                    plan = commission.derive(root, backup, verified, **args)
+                    expected = original[:base]+system+original[base+len(system):]
+                    self.assertEqual(plan['new_system'], sha(expected))
+                    payload = list(commission.data_for(plan, root, backup))
+                    self.assertEqual(payload[1][0], original[base:base+len(system)])
+                    self.assertEqual([sha(data) for data, _ in payload[:2]], [pin for _, pin in payload[:2]])
+                    for bad in (dict(bank=1-bank), dict(flags=63), dict(action='accept-a'),
+                                dict(previous=previous | dict(new_boot=sha(b'other'))),
+                                dict(previous=previous | dict(new_system=sha(b'changed'))),
+                                dict(previous=previous | dict(table=sha(b'other gpt'))),
+                                dict(previous=previous | dict(new_prefix=sha(b'wrong bank')))):
+                        with self.assertRaises(ValueError):
+                            commission.derive(root, backup, verified, **(args | bad))
+                    tree.rows.pop('bin/load-pack')
+                    tree.file('bin/load-pack', b'HARMATTAN-6T/1 androidboot.slot_suffix=' +
+                              (b'ROM bank=1' if bank else b''))
+                    with self.assertRaisesRegex(ValueError, 'loader'):
+                        commission.derive(root, backup, verified, **args)
 
     def test_prepare_is_distinct_from_execution_and_acceptance(self):
         for action in commission.ACTIONS:
@@ -105,6 +178,12 @@ class Commission(unittest.TestCase):
                 self.assertEqual(after[2*4096:5*4096], after[6*4096:9*4096])
                 receipt = after[4096:8192]+after[10*4096:]+after[2*4096:5*4096]
                 self.assertEqual(rescue.boot_table(receipt, expected_a=attr | 64)['boot_a'], 10)
+                if tries == 7:
+                    first = before[4096:8192]+before[10*4096:]+before[2*4096:5*4096]
+                    self.assertEqual(rescue.original_table_digest(receipt), sha(first))
+                else:
+                    with self.assertRaises(ValueError):
+                        rescue.original_table_digest(receipt)
                 with self.assertRaises(ValueError):
                     rescue.boot_table(receipt)
 

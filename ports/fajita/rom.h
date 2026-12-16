@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <stdint.h>
 #include <string.h>
+#include "pack_limits.h"
 
 #define ROM_SYSTEM "system_b"
 #define ROM_SIZE 2998927360ULL
@@ -13,7 +14,7 @@ enum { ROM_PAGE = 4096 };
 
 static inline int rom_header(const unsigned char *header, unsigned length, const char *digest) {
     unsigned char expected[ROM_PAGE] = {0};
-    if (!length || length > 64u << 20 || strlen(digest) != 64 ||
+    if (!length || length > DESKTOP_WIRE || strlen(digest) != 64 ||
         strspn(digest, "0123456789abcdef") != 64)
         return 0;
     int n = snprintf((char *)expected, sizeof expected, "HARMATTAN-6T/1 %s %llu %u %s\n",
@@ -64,6 +65,16 @@ static int open_system(void) {
         close(fd);
         return -1;
     }
+#ifdef SECOND_SYSTEM_BANK
+#ifndef WITH_RESIDENT
+#error A second bank requires the original resident A desktop
+#endif
+    if (fd >= 0 && lseek(fd, SYSTEM_BANK_BYTES, SEEK_SET) != SYSTEM_BANK_BYTES) {
+        close(fd);
+        return -1;
+    }
+    dprintf(1, "ROM bank=1\n");
+#endif
     return fd;
 }
 #endif

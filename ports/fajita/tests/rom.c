@@ -46,6 +46,16 @@ static int open_partition(const char *name, uint64_t *size) {
 }
 
 #define WITH_STANDALONE 1
+#ifdef SECOND_SYSTEM_BANK
+#define WITH_RESIDENT 1
+static int seeks, fail_seek;
+static off_t seek_test(int fd, off_t offset, int whence) {
+    assert(fd == 32 && whence == SEEK_SET && offset == (128 << 20));
+    seeks++;
+    return fail_seek ? 0 : offset;
+}
+#define lseek seek_test
+#endif
 #define open open_line
 #define read read_line
 #define close close_test
@@ -56,7 +66,11 @@ static int open_partition(const char *name, uint64_t *size) {
 
 static void test_standalone(void) {
     assert(open_system() < 0);
+#ifdef SECOND_SYSTEM_BANK
+    cmdline = "quiet androidboot.slot_suffix=_b\n";
+#else
     cmdline = "quiet androidboot.slot_suffix=_a\n";
+#endif
     assert(open_system() < 0);
     cmdline = "androidboot.slot_suffix=_b androidboot.slot_suffix=_a\n";
     assert(open_system() < 0);
@@ -66,7 +80,11 @@ static void test_standalone(void) {
     long_line[sizeof long_line-1] = 0;
     cmdline = long_line;
     assert(open_system() < 0 && !probes);
+#ifdef SECOND_SYSTEM_BANK
+    cmdline = "quiet androidboot.slot_suffix=_a ro\n";
+#else
     cmdline = "quiet androidboot.slot_suffix=_b ro\n";
+#endif
     assert(open_system() < 0 && !opens);
     match = -1; /* ambiguous */
     assert(open_system() < 0 && !opens);
@@ -78,16 +96,26 @@ static void test_standalone(void) {
     assert(open_system() < 0 && closes == 2);
     bytes = ROM_SIZE;
     assert(open_system() == 32 && closes == 2);
+#ifdef SECOND_SYSTEM_BANK
+    assert(seeks == 1);
+    fail_seek = 1;
+    assert(open_system() < 0 && closes == 3 && seeks == 2);
+#endif
     cmdline = NULL;
 }
 
 int main(void) {
     test_standalone();
+#ifdef SECOND_SYSTEM_BANK
+    assert(rom_slot("androidboot.slot_suffix=_a"));
+    assert(!rom_slot("androidboot.slot_suffix=_b"));
+#else
     assert(rom_slot("androidboot.slot_suffix=_b"));
     assert(rom_slot("foo=before \tandroidboot.slot_suffix=_b bar=after  "));
     assert(!rom_slot("foo=androidboot.slot_suffix=_b"));
     assert(!rom_slot("androidboot.slot_suffix=_bb"));
     assert(!rom_slot("androidboot.slot_suffix=_a"));
+#endif
     assert(!rom_slot("androidboot.slot_suffix=b"));
     assert(!rom_slot("androidboot.slot_suffix=_b androidboot.slot_suffix=_a"));
     assert(!rom_slot("androidboot.slot_suffix=_b androidboot.slot_suffix=_b"));
@@ -100,6 +128,11 @@ int main(void) {
     assert(rom_header(header, 4000, digest));
     assert(!rom_header(header, 4001, digest));
     assert(!rom_header(header, 4000, ""));
+    unsigned char large[ROM_PAGE] = {0};
+    snprintf((char *)large, sizeof large, "HARMATTAN-6T/1 system_b 2998927360 %u %s\n", DESKTOP_WIRE, digest);
+    assert(rom_header(large, DESKTOP_WIRE, digest));
+    snprintf((char *)large, sizeof large, "HARMATTAN-6T/1 system_b 2998927360 %u %s\n", DESKTOP_WIRE+1, digest);
+    assert(!rom_header(large, DESKTOP_WIRE+1, digest));
     for (unsigned i = 0; i < ROM_PAGE; ++i) {
         header[i] ^= 1;
         assert(!rom_header(header, 4000, digest));

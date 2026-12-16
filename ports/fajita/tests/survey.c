@@ -24,6 +24,10 @@ int main(void) {
     assert(!strcmp(probe_format(fd, "dtbo_b"), "dtbo"));
     assert(pwrite(fd, "\x53\xef", 2, 1080) == 2);
     assert(!strcmp(probe_format(fd, "system_a"), "ext"));
+    const char id[] = "HARMATTAN-6T/1 system_b 2998927360 ";
+    assert(pwrite(fd, id, sizeof id, 0) == sizeof id);
+    assert(!strcmp(probe_format(fd, "system_b"), "harmattan"));
+    assert(!strcmp(probe_format(fd, "system_a"), "ext"));
     assert(pwrite(fd, "\xe2\xe1\xf5\xe0", 4, 1024) == 4);
     assert(!strcmp(probe_format(fd, "vendor_a"), "erofs"));
     assert(pwrite(fd, "\x10\x20\xf5\xf2", 4, 1024) == 4);

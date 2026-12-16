@@ -25,6 +25,19 @@ class Candidate(unittest.TestCase):
                         seed=rom.MIN_SEED if standalone else None)
         return self.info | dict(rom=desc)
 
+    def test_alternate_location_is_pinned_only_in_resident_boot(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            info = self.make(folder, True) | dict(resident=True, wifi=False)
+            info['rom']['bank'] = 1
+            self.assertEqual(rom.read(folder, info), (folder/rom.NAME).read_bytes())
+            with self.assertRaises(ValueError):
+                rom.read(folder, info | dict(resident=False))
+            for bad in (dict(bank=True), dict(bank=2), dict(bank=0), dict(source='usb')):
+                with self.assertRaises(ValueError):
+                    rom.read(folder, info | dict(rom=info['rom'] | bad))
+            self.assertEqual(rom.MAX_WIRE+image.PAGE, rom.BANK_SIZE)
+
     def test_envelope_round_trip_and_mixed_inputs(self):
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp)

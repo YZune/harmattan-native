@@ -209,7 +209,7 @@ class PairedPhone:
                             service.exchange(build, meta, panel_out, utc)
                         elif copying:
                             import rescue
-                            rescue.listen(build, meta, panel_out, utc)
+                            rescue.listen(build, meta, panel_out, utc, self.profile['ab'])
                         else:
                             # Keep the same fastboot return deadline. Only the
                             # desktop loads the sensor DSP before starting the UI.

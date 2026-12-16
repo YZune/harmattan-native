@@ -47,6 +47,14 @@ class DesktopTrial(TestCase):
             with self.assertRaises(ValueError):
                 db.returned_ab('exercise', result, expected=expected)
 
+    def test_upgrade_cannot_consume_attempts_or_lose_success(self):
+        after = self.before | rescue.RESIDENT
+        for phase in ('trial', 'first'):
+            self.assertEqual(db.returned_ab(phase, after, expected=rescue.RESIDENT), rescue.RESIDENT)
+            for bad in (self.before, after | {'slot-retry-count:a': '6'}, after | {'current-slot': 'b'}):
+                with self.assertRaises(ValueError):
+                    db.returned_ab(phase, bad, expected=rescue.RESIDENT)
+
     def test_accepted_exercise_receipt(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)

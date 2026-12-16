@@ -21,7 +21,9 @@ import rom
 def returned_ab(phase, values, *, expected=None):
     """An ordinary first boot may consume one A attempt. Never forgive a slot change."""
     ab = rescue.INITIAL.copy()
-    if phase == 'exercise':
+    if phase in ('first', 'trial') and expected == rescue.RESIDENT:
+        ab = rescue.RESIDENT
+    elif phase == 'exercise':
         require(isinstance(expected, dict) and expected.get('slot-successful:a') == 'yes' and
                 expected.get('slot-retry-count:a') in ('6', '7') and
                 expected == ab | {'slot-successful:a': 'yes',
@@ -59,8 +61,9 @@ def check_return(history, phase, profile, plan, meta, *, expected=None):
             and request == bound | dict(before=request['before']) and back['request'] == request
             and back['disconnect'] is True and type(back['elapsed']) is int and 1 <= back['elapsed'] <= 1800,
             'unmatched desktop return')
-    after = returned_ab(phase, back['after'], expected=expected)
-    paired_boot.validate_phone({'ab': after if phase == 'exercise' else rescue.INITIAL}, request['before'])
+    initial = rescue.RESIDENT if 'bank' in plan else rescue.INITIAL
+    after = returned_ab(phase, back['after'], expected=expected if phase == 'exercise' else initial)
+    paired_boot.validate_phone({'ab': after if phase == 'exercise' else initial}, request['before'])
     return after
 
 
@@ -69,6 +72,7 @@ def check_payload(candidate, plan, meta):
     data = (candidate/'boot.img').read_bytes()
     require(meta['mode'] == 'standalone' and meta.get('usb_id') is None and not hw['wifi']
             and hw.get('resident') is True and hw['rom']['source'] == 'partition'
+            and hw['rom'].get('bank', 0) == plan.get('bank', 0)
             and hw['retail_ui'] and meta['ams641rw'] and meta['display_recovery']
             and hw['rom']['sha256'] == file_sha(candidate/rom.NAME) == plan['new_prefix']
             and 0 < len(data) == meta['bytes'] <= rom.LIMIT and sha(data) == meta['sha256']
@@ -144,7 +148,7 @@ def watch_launch(phone, folder, start, seconds):
 
 def previous(history, phase, profile, plan, meta):
     """A reboot requires the matching boot write. Final launch requires successful A."""
-    ab = rescue.INITIAL
+    ab = rescue.RESIDENT if 'bank' in plan else rescue.INITIAL
     for step in ('rehearse', 'system'):
         commission.check_step(history/step, step, plan, profile)
     if phase == 'trial':
@@ -203,7 +207,8 @@ def main():
     ap.add_argument('--fastboot', type=Path, required=True)
     ap.add_argument('--once', choices=('trial', 'first', 'exercise', 'launch'), required=True)
     args = ap.parse_args()
-    paths, source, plan = commission.checked_context(args.context, 'boot', 63)
+    paths, source, plan = commission.checked_context(args.context, 'boot',
+                                                      127 if 'previous' in read_json(args.context) else 63)
     run(paths, source, plan, args.history, args.once, args.fastboot)
 
 

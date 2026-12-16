@@ -27,6 +27,12 @@ GPT = PAGE*2 + ENTRIES*128
 SIZES = {'boot_a': BOOT_CAPACITY, 'system_b': CAPACITY}
 INITIAL = {'current-slot': 'a'} | {k+':'+slot: value for slot in 'ab' for k, value in (
     ('slot-retry-count', '7'), ('slot-successful', 'no'), ('slot-unbootable', 'no'))}
+RESIDENT = INITIAL | {'slot-successful:a': 'yes'}
+
+
+def backup_attribute(ab):
+    require(ab in (INITIAL, RESIDENT), 'unexpected backup slot state')
+    return 127 if ab == RESIDENT else 63
 
 
 def private_file(path, length):
@@ -36,7 +42,8 @@ def private_file(path, length):
 
 
 def preflight(build, meta, profile, out):
-    require(profile['ab'] == INITIAL and profile.get('rescue_copy') == meta['rescue_copy'] and
+    backup_attribute(profile['ab'])
+    require(profile.get('rescue_copy') == meta['rescue_copy'] and
             file_sha(private_file(build/'one-use.key', 32)) == meta['rescue_copy'],
             'unexpected rescue profile or key')
     require(out and not out.exists() and not out.is_symlink() and out.parent.is_dir() and
@@ -79,6 +86,21 @@ def boot_table(data, *, expected_a=63):
                 slots[name] = i
     require(set(slots) == {'boot_a', 'boot_b'}, 'missing boot pair')
     return slots
+
+
+def original_table_digest(data):
+    """Compare an accepted A snapshot to its initial installation, in memory only."""
+    slots = boot_table(data, expected_a=127)
+    require(slots == {'boot_a': 10, 'boot_b': 38}, 'unexpected boot partition positions')
+    original = bytearray(data)
+    original[2*PAGE + slots['boot_a']*128 + 54] = 63
+    checksum = zlib.crc32(original[2*PAGE:])
+    for base in (0, PAGE):
+        struct.pack_into('<I', original, base+88, checksum)
+        struct.pack_into('<I', original, base+16, 0)
+        struct.pack_into('<I', original, base+16, zlib.crc32(original[base:base+92]))
+    boot_table(original)
+    return sha(original)
 
 
 @contextmanager
@@ -185,7 +207,7 @@ def copy_image(port, path, size):
     return digest.hexdigest()
 
 
-def listen(build, meta, out, utc):
+def listen(build, meta, out, utc, ab):
     key = private_file(build/'one-use.key', 32).read_bytes()
     require(sha(key) == meta['rescue_copy'], 'incorrect private rescue key')
     with connect(meta) as fd:
@@ -195,7 +217,7 @@ def listen(build, meta, out, utc):
         require(banner and utc <= int(banner[1]) <= utc+60, 'incorrect rescue run or timestamp')
         table = read_payload(port, 2*PAGE)+read_payload(port, GPT-2*PAGE)
         require(sha(table) == banner[2], 'changed GPT stream')
-        boot_table(table)
+        boot_table(table, expected_a=backup_attribute(ab))
         with (out/'boot.gpt').open('xb') as f:
             f.write(table)
             f.flush()
@@ -223,7 +245,8 @@ def verify_backup(build, out):
     request = json.loads((out/'request.json').read_bytes())
     back = json.loads((out/'return.json').read_bytes())
     receipt = json.loads((out/'digests.json').read_bytes())
-    require(profile['ab'] == INITIAL and meta.get('rescue_copy') and
+    attr = backup_attribute(profile['ab'])
+    require(meta.get('rescue_copy') and
             (build/'rescue-requested').read_text() == meta['sha256']+'\n' and
             meta['run_id'] == receipt['run_id'] == request['run_id'] and receipt['utc'] == request['host_utc'] and
             request['sha256'] == meta['sha256'] == back['image'] and request['before'] == back['before'] and
@@ -235,11 +258,12 @@ def verify_backup(build, out):
     paths = {'boot.gpt': GPT} | {name+'.img': size for name, size in SIZES.items()}
     require(receipt['sha256'] == {name: file_sha(private_file(out/name, size)) for name, size in paths.items()},
             'rescue files changed')
-    boot_table((out/'boot.gpt').read_bytes())
+    boot_table((out/'boot.gpt').read_bytes(), expected_a=attr)
     with (out/'boot_a.img').open('rb') as f:
         h = f.read(PAGE)
     with (out/'system_b.img').open('rb') as f:
         sig = f.read(PAGE)
     require(h[:8] == b'ANDROID!' and struct.unpack_from('<II', h, 36) == (PAGE, 0)
-            and sig[1080:1082] == b'\x53\xef', 'wrong original boot or filesystem signature')
+            and (sig.startswith(b'HARMATTAN-6T/1 system_b 2998927360 ') if attr == 127 else
+                 sig[1080:1082] == b'\x53\xef'), 'wrong original boot or filesystem signature')
     return receipt['sha256']

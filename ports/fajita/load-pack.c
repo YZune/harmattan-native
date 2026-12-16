@@ -15,6 +15,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #include <zlib.h>
+#include "pack_limits.h"
 
 #ifdef WITH_ROM
 #include "rom.h"
@@ -52,6 +53,15 @@ static int retail_file(const char *path) {
             return 1;
     return 0;
 }
+
+static int resource_file(const char *path) {
+    static const char *const dirs[] = {"/usr/share/fonts/", "/usr/share/l10n/", "/usr/share/mlocale/",
+                                       "/usr/share/themes/", "/usr/share/userguide/"};
+    for (unsigned i = 0; i < sizeof dirs / sizeof dirs[0]; ++i)
+        if (!strncmp(path, dirs[i], strlen(dirs[i])))
+            return 1;
+    return 0;
+}
 #endif
 
 int main(void) {
@@ -60,8 +70,13 @@ int main(void) {
     FILE *plan = fopen("/etc/hardware.list", "re");
     char digest[65];
     unsigned compressed, total;
+#ifdef WITH_RETAIL_UI
+    const unsigned max_wire = DESKTOP_WIRE, max_raw = DESKTOP_RAW;
+#else
+    const unsigned max_wire = 64u << 20, max_raw = 160u << 20;
+#endif
     if (!plan || fscanf(plan, "%64[0-9a-f] %u %u\n", digest, &compressed, &total) != 3 ||
-        strlen(digest) != 64 || !compressed || compressed > 64u<<20 || !total || total > 160u<<20)
+        strlen(digest) != 64 || !compressed || compressed > max_wire || !total || total > max_raw)
         return 2;
     unsigned char *wire = malloc(compressed), *raw = malloc(total);
     if (!wire || !raw)
@@ -96,13 +111,14 @@ int main(void) {
     umask(0);
     char path[256];
     unsigned mode, length, offset = 0;
-    while (fscanf(plan, "%o %u %255s\n", &mode, &length, path) == 3) {
+    /* Nokia Pure uses spaces. The boot-owned descriptor has one path per line. */
+    while (fscanf(plan, "%o %u %255[^\n]\n", &mode, &length, path) == 3) {
         if (!length || length > total - offset || strstr(path, "..") ||
             (mode != 0600 && mode != 0644 && mode != 0755) ||
             (strncmp(path, "/lib/firmware/", 14) && strncmp(path, "/xl/lib/", 8) &&
              strncmp(path, "/bin/", 5) && strncmp(path, "/modules/", 9)
 #ifdef WITH_RETAIL_UI
-             && !retail_file(path)
+             && !(mode == 0644 && resource_file(path)) && !retail_file(path)
 #endif
              ))
             return 7;

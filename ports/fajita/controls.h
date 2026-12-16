@@ -24,7 +24,9 @@
     defined(WITH_WIFI) || defined(WITH_WIFI_SCAN) || defined(WITH_WIFI_JOIN) || defined(WITH_WLAN_DRIVER) || \
     defined(WITH_WEB) || defined(WITH_USB_NET) || \
     (!defined(WITH_RESIDENT) && (defined(WITH_ROM) || defined(WITH_STANDALONE))) || \
-    defined(WITH_STORAGE_SURVEY) || defined(WITH_ACOUSTIC) || defined(DIAGNOSTIC))
+    (defined(WITH_STORAGE_SURVEY) && (!defined(WITH_BOOT_AUDIT) || defined(WITH_RESCUE_COPY) || \
+    defined(WITH_RESIDENT) || defined(WITH_PERFORMANCE) || defined(UI_CHECK) || UI_SECONDS != 120)) || \
+    defined(WITH_ACOUSTIC) || defined(DIAGNOSTIC))
 #error The PR1.3 UI requires a dedicated offline panel build
 #endif
 #if defined(WITH_RESIDENT) && (!defined(WITH_RETAIL_UI) || !defined(WITH_ROM) || defined(WITH_EMBEDDED) || \

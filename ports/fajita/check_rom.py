@@ -75,7 +75,8 @@ def compare(args):
     hardware.require_active(hw, radio_idle=hw.get('radio_idle', False))
     result = rom.feasibility(candidate, trial, survey['partitions'], sizes(args.sizes, diagnostic),
                              ab['current-slot'])
-    require(all(candidate[k] == trial[k] for k in ('retail_sha256', 'sources', 'keyboard', 'system_ui',
+    require(candidate.get('system_files') == trial.get('system_files') and
+            all(candidate[k] == trial[k] for k in ('retail_sha256', 'sources', 'keyboard', 'system_ui',
             'organiser', 'chinese', 'ams641rw', 'touch_context', 'single_pointer', 'power_context')),
             'different desktop or application set')
     result['matched_entries'] = compare_sessions(candidate, trial)
@@ -83,7 +84,10 @@ def compare(args):
     if args.rootfs:
         result['original_files'] = verify.compare_retail(candidate, args.rootfs)
     if candidate['hardware'].get('resident'):
-        result.update(boot_target='boot_a', system_target='system_b', slot_success='separate acceptance',
+        bank = candidate['hardware']['rom'].get('bank', 0)
+        result.update(boot_target='boot_a', system_target='system_b', bank=bank, bank_offset=bank*rom.BANK_SIZE,
+                      bank_spare=rom.BANK_SIZE-candidate['hardware']['rom']['bytes'],
+                      slot_success='preserve' if ab['slot-successful:a'] == 'yes' else 'separate acceptance',
                       installation='separate paired tool required', automatic_timeout=False)
     result.update(current_slot=ab['current-slot'], successful=[s for s in ('a', 'b')
                   if ab['slot-successful:'+s] == 'yes'], boot_bytes=candidate['bytes'],

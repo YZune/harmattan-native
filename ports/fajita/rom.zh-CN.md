@@ -13,16 +13,16 @@
 先按[增强版指南](hardware.zh-CN.md)准备构建函数和目录。以下构建步骤离线执行。每次构建、演练和容量记录均使用新路径。
 
 ```sh
-fajita_hardware_build --organiser --out "$D/survey" --panel-usb "$PANEL_USB_ID" --storage-survey
-python3 -B "$P/verify.py" "$D/survey" --rootfs "$D/retail/retail-rootfs.ext4"
+fajita_hardware_build --mcompositor "$D/mesa/install/usr" --out "$D/survey" --panel-usb "$PANEL_USB_ID" --storage-survey --boot-audit
+python3 -B "$P/verify.py" "$D/survey" --check-shader --rootfs "$D/retail/retail-rootfs.ext4"
 ```
 
-按增强版流程使用专用配对文件 `SURVEY_PROFILE` 在已配对手机上进行一次 120 秒的 `survey` 临时启动，状态目录用 `$D/survey-status`。在离线版字段上加 `storage_survey` 为 `true`。禁用无线和麦克风。手机只返回[限定标签](survey.h)、容量和格式名称，按类型只检查固定签名字节。不会列出文件、复制分区、回传原始字节、磁盘编号或用户内容。
+按增强版流程使用专用配对文件 `SURVEY_PROFILE` 在已配对手机上进行一次 120 秒的 `survey` 临时启动，状态目录用 `$D/survey-status`。在离线版字段上将 `storage_survey` 和 `boot_audit` 均设为 `true`。滑动桌面并打开应用，供原版合成器验收。禁用无线和麦克风。分区勘测只返回[限定标签](survey.h)、容量和格式名称。引导检查另报告槽位、分区表校验结果和固件对比结果。不会列出文件、复制分区、回传原始字节、磁盘编号或用户内容。
 
 下列第二条命令通过 fastboot 只读查询已配对手机的分区容量。它复核同一次诊断和前后 A/B 状态，仅核对 boot、system、vendor 各自 A/B 和 userdata 共七项容量。失败立即停止。
 
 ```sh
-python3 -B "$P/verify.py" "$D/survey" --rootfs "$D/retail/retail-rootfs.ext4" \
+python3 -B "$P/verify.py" "$D/survey" --check-shader --rootfs "$D/retail/retail-rootfs.ext4" \
   --capture "$D/survey-status" --require-hardware
 python3 -B "$P/paired_boot.py" "$D/survey" --profile "$SURVEY_PROFILE" \
   --panel-status "$D/survey-status" --fastboot "$FASTBOOT" --check-layout > "$D/checked-sizes.log"
@@ -30,14 +30,14 @@ python3 -B "$P/paired_boot.py" "$D/survey" --profile "$SURVEY_PROFILE" \
 
 ## 候选版与演练版
 
-两个构建使用相同时限和功能。由于[无线故障](hardware.zh-CN.md)，当前锁定内核不允许构建含 Wi-Fi 的独立候选版，配对和 ROM 核对也会拒绝联网包。记录 `SEED` 和各自的运行编号，便于在新目录复现。
+下例用于首次安装。[升级](resident.zh-CN.md#系统资源与升级)时，仅在独立候选版命令上加 `--system-bank` 并指定另一处。两个构建使用相同时限和功能。由于[无线故障](hardware.zh-CN.md)，当前锁定内核不允许构建含 Wi-Fi 的独立候选版，配对和 ROM 核对也会拒绝联网包。记录 `SEED` 和各自的运行编号，便于在新目录复现。
 
 ```sh
 SEED="$(date -u +%s)"
 fajita_hardware_build --mcompositor "$D/mesa/install/usr" --resident --out "$D/candidate" --standalone-a "$SEED" --session-seconds 180
 fajita_hardware_build --mcompositor "$D/mesa/install/usr" --resident --out "$D/rehearsal" --panel-usb "$PANEL_USB_ID" --rehearse-rom --session-seconds 180
-python3 -B "$P/verify.py" "$D/candidate" --rootfs "$D/retail/retail-rootfs.ext4" &&
-python3 -B "$P/verify.py" "$D/rehearsal" --rootfs "$D/retail/retail-rootfs.ext4" &&
+python3 -B "$P/verify.py" "$D/candidate" --check-shader --rootfs "$D/retail/retail-rootfs.ext4" &&
+python3 -B "$P/verify.py" "$D/rehearsal" --check-shader --rootfs "$D/retail/retail-rootfs.ext4" &&
 cmp "$D/candidate/system_b.img" "$D/rehearsal/system_b.img"
 ```
 

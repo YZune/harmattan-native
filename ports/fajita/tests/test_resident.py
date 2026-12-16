@@ -24,6 +24,14 @@ from test_boot_gpt import disk
 
 
 class Resident(unittest.TestCase):
+    def test_accepted_a_backup_requires_both_full_retry_counts(self):
+        self.assertEqual(rescue.backup_attribute(rescue.INITIAL), 63)
+        self.assertEqual(rescue.backup_attribute(rescue.RESIDENT), 127)
+        for key, value in [('current-slot', 'b'), ('slot-successful:b', 'yes'),
+                           ('slot-retry-count:a', '6'), ('slot-retry-count:b', '6')]:
+            with self.assertRaises(ValueError):
+                rescue.backup_attribute(rescue.RESIDENT | {key: value})
+
     def test_confirmation_timing_and_power_key(self):
         with tempfile.TemporaryDirectory() as tmp:
             binary = Path(tmp)/'menu'

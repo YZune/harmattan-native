@@ -169,6 +169,12 @@ def mode(meta):
             'the offline desktop requires the original compositor and scanout pipeline')
     if installed:
         fields.update(('resident', 'rom'))
+    if 'boot_audit' in info:
+        require(info['boot_audit'] is True and info.get('storage_survey') is True and
+                info['seconds'] == 120 and meta.get('mode') == 'panel' and not installed and
+                not {'performance', 'live_session', 'rescue_copy', 'maintenance'}.intersection(meta),
+                'invalid read-only desktop audit')
+        fields.update(('boot_audit', 'storage_survey'))
     require(info['retail_ui'] is True and set(info) == fields
             and info['wifi'] is False and (meta.get('mode') in ('panel', 'ui-check')
                                             or (installed and meta.get('mode') == 'standalone'))

@@ -18,6 +18,30 @@ import rom
 
 
 class Hardware(unittest.TestCase):
+    def test_system_assets_are_original_data_under_existing_directories(self):
+        name = 'usr/share/fonts/nokia/Nokia Pure/test.ttf'
+        tree = image.Tree()
+        tree.file(name, b'font')
+        tree.file('usr/share/themes/empty.css', b'')
+        tree.file('usr/share/MProgressIndicator/themes/custom/nokia-logo.jpg', b'early')
+        sources = {k: dict(sha256=image.sha(v.data), source='/'+k)
+                   for k, v in tree.rows.items() if v.data or k.endswith('.css')}
+        resources = hw.desktop_resources(tree, sources)
+        self.assertEqual(resources, {name: dict(size=4, sha256=image.sha(b'font'))})
+        self.assertEqual(hw.permissions(name), 0o644)
+        self.assertTrue(hw.descriptor(b'wire', [(name, b'font')]).endswith(('644 4 /'+name+'\n').encode()))
+        with self.assertRaises(ValueError):
+            hw.check_resources(tree, resources, sources)
+        tree.rows.pop(name)
+        hw.check_resources(tree, resources, sources)
+        for wrong in ('etc/passwd', 'usr/share/fonts/../test', 'usr/share/fonts/absent/file',
+                      'usr/share/fonts/'+300*'a', 'usr/share/fonts/\nfile'):
+            with self.assertRaises(ValueError):
+                hw.check_resources(tree, {wrong: resources[name]}, {wrong: sources[name] | dict(source='/'+wrong)})
+        for wrong in (dict(size=0), dict(size=True), dict(sha256='0'*64)):
+            with self.assertRaises(ValueError):
+                hw.check_resources(tree, {name: resources[name] | wrong}, sources)
+
     def test_hardware_bridge_and_independent_shader(self):
         import verify
         prefix = (b'/xl/lib/libvulkan_freedreno.so\0GPU device=630 backend=turnip compare=exact\0'
@@ -490,6 +514,10 @@ class Hardware(unittest.TestCase):
                 hw.verify(tree, folder, info, pins)
         good = 'STORAGE name=boot_a bytes=4096 type=android\nSTORAGE count=1\n'
         self.assertEqual(layout.survey(good, True), {'boot_a': dict(bytes=4096, type='android')})
+        resident = good.replace('boot_a', 'system_b').replace('android', 'harmattan')
+        self.assertEqual(layout.survey(resident, True)['system_b']['type'], 'harmattan')
+        with self.assertRaises(ValueError):
+            layout.survey(resident.replace('system_b', 'system_a'), True)
         self.assertEqual(layout.survey('GPU reads=1\n', False), {})
         with self.assertRaisesRegex(ValueError, 'unexpected'):
             layout.survey(good, False)
@@ -504,6 +532,7 @@ class Hardware(unittest.TestCase):
 
     def test_rom_slot_and_header(self):
         self.run_native('rom')
+        self.run_native('rom', '-DSECOND_SYSTEM_BANK=1')
 
     def test_hardware_event_fragments(self):
         self.run_native('events')

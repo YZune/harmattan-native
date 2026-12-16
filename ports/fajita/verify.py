@@ -244,7 +244,15 @@ def _checked_image(folder, *, check_shader, clock_libs=False):
                             live_display=meta.get('live_session', {}).get('mode') == 'display',
                             panel_driver=meta.get('panel_driver', False), haptics=meta.get('probe') == 'feedback')
     require(not standalone or (extra and meta['usb_id'] is None), 'incomplete standalone image')
-    late = hardware.verify(tree, folder, extra, lock.get('hardware'), standalone=standalone) or {}
+    resources = meta.get('system_files')
+    late = hardware.verify(tree, folder, extra, lock.get('hardware'), standalone=standalone,
+                           resources=resources, sources=meta['sources']) or {}
+    if resources is not None:
+        # Existing application checks inspect the filesystem seen by Home.
+        # Reconstruct it only after checking the boot tree and entire pack.
+        for name in resources:
+            tree.file(name, late[name])
+        require(resources == hardware.desktop_resources(tree, meta['sources']), 'incomplete system resources')
     copy = meta.get('rescue_copy')
     require(('etc/rescue' in tree.rows) == ('rescue_copy' in meta or 'maintenance' in meta)
             and (b'RESCUE/4 ' in init) == ('rescue_copy' in meta)
@@ -403,7 +411,7 @@ def compare_retail(meta, rootfs):
     late = {}
     if retail_ui.mode(meta):
         late = retail_ui.DESKTOP_FILES if meta['hardware'].get('desktop') else retail_ui.LATE
-    entries = meta['entries'] | late
+    entries = meta['entries'] | late | meta.get('system_files', {})
     commands = []
     for i, (name, info) in enumerate(rows):
         origin = info['source']

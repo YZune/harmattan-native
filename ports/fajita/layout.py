@@ -22,7 +22,7 @@ def formats(name):
         return ('avb', 'unknown')
     if name.startswith('dtbo_'):
         return ('dtbo', 'unknown')
-    return ('erofs', 'ext', 'f2fs', 'unknown')
+    return ('erofs', 'ext', 'f2fs', 'unknown') + (('harmattan',) if name == 'system_b' else ())
 
 
 def survey(text, enabled):

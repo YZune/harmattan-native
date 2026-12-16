@@ -13,16 +13,16 @@ The only resident target is a verified `boot_a` candidate with a fixed, read-onl
 For the two-file plan, prepare the function and directories from the [hardware instructions](hardware.md). The builds below run offline. Use fresh paths for every build, rehearsal and capacity record.
 
 ```sh
-fajita_hardware_build --organiser --out "$D/survey" --panel-usb "$PANEL_USB_ID" --storage-survey
-python3 -B "$P/verify.py" "$D/survey" --rootfs "$D/retail/retail-rootfs.ext4"
+fajita_hardware_build --mcompositor "$D/mesa/install/usr" --out "$D/survey" --panel-usb "$PANEL_USB_ID" --storage-survey --boot-audit
+python3 -B "$P/verify.py" "$D/survey" --check-shader --rootfs "$D/retail/retail-rootfs.ext4"
 ```
 
-Use a dedicated `SURVEY_PROFILE` for one 120-second `survey` RAM boot per the hardware guide, with `$D/survey-status` for the report. Add `storage_survey` set to `true` to the radio-free fields. The microphone and radio are disabled. The survey returns only [allowlisted labels](survey.h), sizes and format names. It tests a few fixed signature bytes according to type. It never lists files, copies partitions or sends raw bytes, disk identifiers or user content.
+Use a dedicated `SURVEY_PROFILE` for one 120-second `survey` RAM boot per the hardware guide, with `$D/survey-status` for the report. Add `storage_survey` and `boot_audit` set to `true` to the radio-free fields. Swipe on Home and open an application for the compositor check. The microphone and radio are disabled. The survey returns only [allowlisted labels](survey.h), sizes and format names. The boot audit also reports slot attributes, table checks and firmware comparisons. It never lists files, copies partitions or sends raw bytes, disk identifiers or user content.
 
 The second command below reads partition sizes from the paired phone via fastboot. It verifies the same completed survey, matches the before/after A/B states and compares seven capacities covering both boot, system and vendor pairs plus userdata. Stop on any failure.
 
 ```sh
-python3 -B "$P/verify.py" "$D/survey" --rootfs "$D/retail/retail-rootfs.ext4" \
+python3 -B "$P/verify.py" "$D/survey" --check-shader --rootfs "$D/retail/retail-rootfs.ext4" \
   --capture "$D/survey-status" --require-hardware
 python3 -B "$P/paired_boot.py" "$D/survey" --profile "$SURVEY_PROFILE" \
   --panel-status "$D/survey-status" --fastboot "$FASTBOOT" --check-layout > "$D/checked-sizes.log"
@@ -30,14 +30,14 @@ python3 -B "$P/paired_boot.py" "$D/survey" --profile "$SURVEY_PROFILE" \
 
 ## Candidate and rehearsal
 
-Use the same duration and features for both builds. The [radio hold](hardware.md) blocks Wi-Fi candidates, pairing and ROM comparison with the pinned kernel. Keep `SEED` and both run IDs locally for reproduction in fresh directories.
+The example below targets a first installation. For an [upgrade](resident.md#system-resources-and-upgrades) select the other location with `--system-bank` on the standalone candidate only. Use the same duration and features for both builds. The [radio hold](hardware.md) blocks Wi-Fi candidates, pairing and ROM comparison with the pinned kernel. Keep `SEED` and both run IDs locally for reproduction in fresh directories.
 
 ```sh
 SEED="$(date -u +%s)"
 fajita_hardware_build --mcompositor "$D/mesa/install/usr" --resident --out "$D/candidate" --standalone-a "$SEED" --session-seconds 180
 fajita_hardware_build --mcompositor "$D/mesa/install/usr" --resident --out "$D/rehearsal" --panel-usb "$PANEL_USB_ID" --rehearse-rom --session-seconds 180
-python3 -B "$P/verify.py" "$D/candidate" --rootfs "$D/retail/retail-rootfs.ext4" &&
-python3 -B "$P/verify.py" "$D/rehearsal" --rootfs "$D/retail/retail-rootfs.ext4" &&
+python3 -B "$P/verify.py" "$D/candidate" --check-shader --rootfs "$D/retail/retail-rootfs.ext4" &&
+python3 -B "$P/verify.py" "$D/rehearsal" --check-shader --rootfs "$D/retail/retail-rootfs.ext4" &&
 cmp "$D/candidate/system_b.img" "$D/rehearsal/system_b.img"
 ```
 

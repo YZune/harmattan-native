@@ -200,6 +200,13 @@ class RetailUI(unittest.TestCase):
         ordinary = self.meta | dict(mode='panel', chinese=False, hardware=self.info | dict(seconds=1800))
         self.assertTrue(ui.mode(ordinary))
         self.assertFalse(hardware.launch_mode(ordinary))
+        audit = ordinary | dict(hardware=self.info | dict(seconds=120, storage_survey=True, boot_audit=True))
+        self.assertTrue(ui.mode(audit))
+        for extra in (dict(performance=True), dict(rescue_copy='x'), dict(mode='ui-check'),
+                      dict(hardware=audit['hardware'] | dict(seconds=150)),
+                      dict(hardware=audit['hardware'] | dict(storage_survey=False))):
+            with self.assertRaises(ValueError):
+                ui.mode(audit | extra)
         for seconds in (True, '120', 120.0, 119, 1801):
             with self.subTest(seconds=seconds), self.assertRaises(ValueError):
                 ui.mode(ordinary | dict(hardware=self.info | dict(seconds=seconds)))

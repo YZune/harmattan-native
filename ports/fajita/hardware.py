@@ -11,11 +11,13 @@ import retail_ui
 import rom
 import sensors
 import startup_audio
-from image import PAGE, require, sha
+from image import PAGE, require, sha, valid_name
 from packages import payload
 
 MAX_WIRE = 64 * 1024**2
 MAX_RAW = 160 * 1024**2
+DESKTOP_RAW = 320 << 20
+RESOURCE_DIRS = tuple('usr/share/'+d+'/' for d in ('themes', 'fonts', 'l10n', 'mlocale', 'userguide'))
 SCAN_SECONDS = 300
 DRIVER_SECONDS = 300
 CONNECTION_SECONDS = 600
@@ -236,6 +238,8 @@ def prepare(tree, cache, kernel, lock, scratch, wifi, *, embedded=False, usb_net
 
 
 def permissions(name):
+    if name.startswith(RESOURCE_DIRS):
+        return 0o644
     if name.endswith('.ko'):
         return 0o600
     if name == 'usr/share/qmafw/mafw-gst-renderer-plugin.conf':
@@ -260,8 +264,34 @@ def descriptor(wire, records):
     return data.encode('ascii')
 
 
+def desktop_resources(tree, sources):
+    """Move only original regular data files. Keep the pre-loader MPI logo local."""
+    result = {}
+    for name in sorted(sources):
+        if name.startswith(RESOURCE_DIRS) and name not in retail_ui.DESKTOP_FILES:
+            item = tree.rows[name]
+            require(item.mode == stat.S_IFREG | 0o644 and sha(item.data) == sources[name]['sha256'],
+                    'not an original desktop resource '+name)
+            if item.data:
+                result[name] = dict(size=len(item.data), sha256=sources[name]['sha256'])
+    return result
+
+
+def check_resources(tree, resources, sources):
+    """Only the initramfs supplies paths. The payload is a flat stream of file contents."""
+    require(isinstance(resources, dict) and resources, 'empty resource list')
+    for name, pin in resources.items():
+        parent = name.rpartition('/')[0]
+        require(name.startswith(RESOURCE_DIRS) and valid_name(name) and len(name) <= 254 and
+                '..' not in name and name not in tree.rows and name not in retail_ui.DESKTOP_FILES and
+                parent in tree.rows and stat.S_ISDIR(tree.rows[parent].mode) and
+                set(pin) == {'size', 'sha256'} and type(pin['size']) is int and 0 < pin['size'] <= DESKTOP_RAW and
+                sources.get(name) == dict(source='/'+name, sha256=pin['sha256']),
+                'wrong desktop resource '+name)
+
+
 def desktop_gzip(raw, limit):
-    """Fit the unmodified PR1.3 textures under the existing 64 MiB wire limit."""
+    """Compress the original PR1.3 resources within the desktop memory budget."""
     import ctypes as c
     import ctypes.util
     import os
@@ -289,7 +319,7 @@ def desktop_gzip(raw, limit):
 
 def pack(tree, out, wifi, seconds, *, rom_source=None, seed=None, usb_network=False,
          modem_check=None, scan_only=False, driver_only=False, connection_only=False, retail=False,
-         resident=False, mcompositor=False, cache=None):
+         resident=False, mcompositor=False, cache=None, resources=None):
     require(bool(mcompositor) == bool(retail), 'invalid compositor pack')
     require(not resident or (retail and rom_source in ('partition', 'usb')), 'invalid resident pack')
     if retail:
@@ -312,13 +342,16 @@ def pack(tree, out, wifi, seconds, *, rom_source=None, seed=None, usb_network=Fa
     if mcompositor:
         import compositor
         selected.extend(compositor.DRIVERS)
+        selected.extend(sorted(resources or {}))
     records = [(name, tree.rows.pop(name).data) for name in selected]
     raw = b''.join(data for _, data in records)
+    limit = rom.MAX_WIRE if retail else MAX_WIRE
+    require(0 < len(raw) <= (DESKTOP_RAW if retail else MAX_RAW), 'hardware pack too large')
     if retail:
-        wire = (cache.hardware(raw, MAX_WIRE, desktop_gzip) if cache else desktop_gzip(raw, MAX_WIRE))
+        wire = (cache.hardware(raw, limit, desktop_gzip) if cache else desktop_gzip(raw, limit))
     else:
         wire = cache.hardware(raw, MAX_WIRE) if cache else gzip.compress(raw, compresslevel=6, mtime=0)
-    require(0 < len(wire) <= MAX_WIRE and 0 < len(raw) <= MAX_RAW, 'hardware pack too large')
+    require(0 < len(wire) <= limit, 'hardware pack too large')
     tree.file(BOOT, descriptor(wire, records), 0o600)
     info = dict(sha256=sha(wire), bytes=len(wire), wifi=wifi, seconds=seconds)
     if retail:
@@ -365,7 +398,8 @@ def wire_bytes(folder, info):
     if 'rom' in info:
         return rom.read(folder, info)[PAGE:PAGE+info['bytes']]
     path = folder/NAME
-    require(type(info['bytes']) is int and 0 < info['bytes'] <= MAX_WIRE and
+    limit = rom.MAX_WIRE if info.get('desktop') else MAX_WIRE
+    require(type(info['bytes']) is int and 0 < info['bytes'] <= limit and
             not path.is_symlink() and path.is_file() and path.stat().st_size == info['bytes'],
             'unexpected RAM extension length')
     wire = path.read_bytes()
@@ -456,7 +490,10 @@ def launch_mode(meta):
     return host_check(meta, launch=True)
 
 
-def verify(tree, folder, info, pins, *, standalone=False):
+def verify(tree, folder, info, pins, *, standalone=False, resources=None, sources=None):
+    if resources is not None:
+        require(info and info.get('mcompositor') and sources, 'resources require the original desktop')
+        check_resources(tree, resources, sources)
     init = tree.resolve('init')
     if info is None:
         require(BOOT not in tree.rows and b'/bin/load-pack' not in init and
@@ -646,8 +683,9 @@ def verify(tree, folder, info, pins, *, standalone=False):
     if not embedded:
         wire = wire_bytes(folder, info)
         stream = zlib.decompressobj(31)
-        raw = stream.decompress(wire, MAX_RAW + 1)
-        require(stream.eof and not stream.unused_data and 0 < len(raw) <= MAX_RAW, 'bad hardware stream')
+        limit = DESKTOP_RAW if info.get('desktop') else MAX_RAW
+        raw = stream.decompress(wire, limit + 1)
+        require(stream.eof and not stream.unused_data and 0 < len(raw) <= limit, 'bad hardware stream')
     records, offset = [], 0
     for name in paths(wifi, usb_network, check, scan_only=scan or driver, connection_only=connection,
                       desktop=info.get('desktop', False)):
@@ -702,6 +740,13 @@ def verify(tree, folder, info, pins, *, standalone=False):
                     'wrong Adreno library in pack '+name)
             records.append((name, data))
             offset += length
+    if resources:
+        for name, pin in sorted(resources.items()):
+            data = raw[offset:offset+pin['size']]
+            require(len(data) == pin['size'] and sha(data) == pin['sha256'], 'changed system resource '+name)
+            records.append((name, data))
+            late[name] = data
+            offset += len(data)
     if not embedded:
         require(offset == len(raw) and tree.resolve(BOOT) == descriptor(wire, records) and
                 tree.rows[BOOT].mode == stat.S_IFREG | 0o600, 'wrong RAM extension plan')

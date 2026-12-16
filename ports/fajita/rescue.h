@@ -117,7 +117,10 @@ static int rescue_partitions(char devices[][8], struct boot_gpt *g) {
     if (!find_partitions(names, 3, devices) || boot_parent(devices, g) ||
         g->page != GPT_PAGE || g->count != 96 || !partition_name(devices[2]))
         return 0;
-    return gpt_entry(g, g->boot[0])[GPT_ATTR] == 63 && gpt_entry(g, g->boot[1])[GPT_ATTR] == 58;
+    /* The host checks the exact paired state before acknowledging the
+     * table. Only a first installation or an accepted A can be backed up. */
+    unsigned a = gpt_entry(g, g->boot[0])[GPT_ATTR];
+    return (a == 63 || a == 127) && gpt_entry(g, g->boot[1])[GPT_ATTR] == 58;
 }
 
 /* A whole 32 KiB write can overflow an ACM receiver before it is

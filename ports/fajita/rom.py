@@ -5,6 +5,10 @@ NAME = 'system_b.img'
 TARGET = 'system_b'
 CAPACITY = 2_998_927_360
 BOOT_CAPACITY = 67_108_864
+# Two independently authenticated locations inside system_b. The transfer
+# limit includes the header and page padding, unlike the compressed size.
+BANK_SIZE = 128 << 20
+MAX_WIRE = BANK_SIZE - PAGE
 MIN_SEED = 1_735_689_600     # 2025-01-01 UTC
 MAX_SEED = 2_145_830_399     # before 2038, including time for one complete session
 
@@ -19,7 +23,7 @@ def header(info):
 
 
 def wrap(wire, info):
-    require(0 < len(wire) == info['bytes'] <= 64 * 1024**2 and sha(wire) == info['sha256'],
+    require(0 < len(wire) == info['bytes'] <= MAX_WIRE and sha(wire) == info['sha256'],
             'unexpected hardware payload')
     return header(info) + padded(wire, PAGE)
 
@@ -39,10 +43,15 @@ def read(folder, info):
     desc = info['rom']
     path = folder/NAME
     length = info['bytes']
-    require(type(length) is int and 0 < length <= 64 * 1024**2, 'wrong ROM payload length')
+    require(type(length) is int and 0 < length <= MAX_WIRE, 'wrong ROM payload length')
     end = PAGE + length
     size = end + (-end % PAGE)
-    require(set(desc) == {'target', 'capacity', 'source', 'seed', 'bytes', 'sha256'} and
+    fields = {'target', 'capacity', 'source', 'seed', 'bytes', 'sha256'}
+    if 'bank' in desc:
+        require(desc['source'] == 'partition' and info.get('resident') is True and
+                type(desc['bank']) is int and desc['bank'] == 1, 'invalid second system bank')
+        fields.add('bank')
+    require(set(desc) == fields and
             desc['target'] == TARGET and desc['capacity'] == CAPACITY and
             type(desc['bytes']) is int and size == desc['bytes'] <= CAPACITY and
             not path.is_symlink() and path.is_file() and path.stat().st_size == size,
@@ -58,7 +67,8 @@ def verify(tree, info, standalone):
     init = tree.resolve('init')
     loader = tree.resolve('bin/load-pack')
     desc = info.get('rom')
-    require((b'HARMATTAN-6T/1' in loader) == bool(desc) and
+    require((b'ROM bank=1' in loader) == bool(desc and desc.get('bank')) and
+            (b'HARMATTAN-6T/1' in loader) == bool(desc) and
             (b'androidboot.slot_suffix=' in loader) == standalone and
             (b'/sys/class/block' in loader) == standalone and
             (b'CLOCK source=seed' in init) == standalone and
@@ -89,7 +99,9 @@ def feasibility(standalone, rehearsal, survey, fastboot, current):
     boot = 'boot_a' if standalone['hardware'].get('resident') else 'boot_b'
     require(current == 'a' and fastboot[boot] == BOOT_CAPACITY and
             fastboot[TARGET] == CAPACITY and survey[boot]['type'] == 'android' and
-            survey[TARGET]['type'] == 'ext' and 'super' not in survey, 'unsupported candidate layout')
+            (survey[TARGET]['type'] == 'ext' or
+             (boot == 'boot_a' and survey[TARGET]['type'] == 'harmattan')) and
+            'super' not in survey, 'unsupported candidate layout')
     s, r = standalone['hardware'], rehearsal['hardware']
     require(standalone['mode'] == 'standalone' and rehearsal['mode'] == 'panel' and
             s['rom']['source'] == 'partition' and r['rom']['source'] == 'usb' and
