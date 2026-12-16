@@ -1,6 +1,9 @@
 /* Offline subset of group-load-launcher, after the Home launch.
  * Keep PR1.3 job order and the session user's environment. */
 static pid_t miner, session_agent, contactsd, history, clipboard;
+#ifdef PROBE_HISTORY
+static pid_t history_check;
+#endif
 #ifdef DESKTOP_CHECK
 static pid_t clipboard_put, clipboard_get, birthday_check;
 #endif
@@ -34,6 +37,9 @@ static void report_session_jobs(void) {
     process_report(history, "History", "libcommhistory.so.0");
     process_report(history, "HistoryObserver", "libtelepathy-qt4.so.1");
     process_report(clipboard, "Clipboard", "libQtGui.so.4");
+#ifdef PROBE_HISTORY
+    history_check = launch("/dev/null", (char *[]){"/bin/history-check", NULL});
+#endif
 #ifdef DESKTOP_CHECK
     clipboard_put = launch("/dev/null", (char *[]){"/bin/session-check", "--put", NULL});
 #endif
@@ -45,6 +51,9 @@ static void poll_session_jobs(void) {
     child_status(&contactsd, "contactsd");
     child_status(&history, "commhistoryd");
     child_status(&clipboard, "clipboard");
+#ifdef PROBE_HISTORY
+    child_status(&history_check, "history-check");
+#endif
 #ifdef DESKTOP_CHECK
     /* The source client must have exited before a second Qt client
      * asks for its selection. Only exit codes leave this RAM session. */

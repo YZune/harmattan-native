@@ -16,7 +16,7 @@ import retail_pixels as pixels
 from image import require, sha
 
 CHECK_SECONDS = 150
-PROBES = ('wallpaper', 'phone', 'keyboard', 'feedback', 'launch', 'lock', 'clock')
+PROBES = ('wallpaper', 'phone', 'history', 'keyboard', 'feedback', 'launch', 'lock', 'clock')
 DCP = 'usr/bin/duicontrolpanel.launch'
 LOCK = 'usr/lib/meegotouch/applicationextensions/libsysuid-screenlock-nokia.so'
 MAIN = 'usr/share/applications/duicontrolpanel.desktop'

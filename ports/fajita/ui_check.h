@@ -62,7 +62,8 @@ static void ui_tap(int x, int y) {
     ui_point(0, 0, 0);
 }
 
-#if defined(SETTINGS_CHECK) || defined(APPS_CHECK) || defined(DESKTOP_CHECK) || defined(PROBE_KEYBOARD) || defined(PROBE_FEEDBACK)
+#if defined(SETTINGS_CHECK) || defined(APPS_CHECK) || defined(DESKTOP_CHECK) || \
+    defined(PROBE_KEYBOARD) || defined(PROBE_FEEDBACK) || defined(PROBE_HISTORY)
 static unsigned long owner_pid(Window window) {
     Atom key = XInternAtom(d, "_NET_WM_PID", True), type;
     unsigned char *data = NULL;
@@ -201,6 +202,21 @@ static void ui_save(const char *label) {
 #endif
     printf("UI_TEST image=%d label=%s front=%s window=%lx lock=%lx phase=%d hash=%08x\n",
            index++, label, name_of[front], win[front], guard.window, guard.phase, last_hash);
+#ifdef PROBE_HISTORY
+    if (front == PHONE_APP || front == MESSAGING_APP) {
+        printf("WM history=%s pid=%lu\n", label, owner_pid(win[front]));
+        if (!strcmp(label, "recent") || !strcmp(label, "call") || !strcmp(label, "messages") ||
+            !strcmp(label, "thread") || !strcmp(label, "conversation") || !strcmp(label, "received")) {
+            char path[64];
+            snprintf(path, sizeof path, "/run/history-%s", label);
+            int fd = open(path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+            if (fd < 0)
+                printf("UI_TEST failed=history-marker\n");
+            else
+                close(fd);
+        }
+    }
+#endif
 }
 
 static void ui_shot(const char *label) {

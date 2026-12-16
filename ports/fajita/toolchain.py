@@ -168,6 +168,12 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
             compile_one(xsession.CHECK, *arm32, obj,
                         *libraries('lib/libsqlite3.so.0', 'lib/libQtGui.so.4', 'lib/libQtCore.so.4',
                                    'lib/libstdc++.so.6', 'lib/libgcc_s.so.1', 'lib/libc.so.6'))
+        if '-DPROBE_HISTORY=1' in flags:
+            obj = qt_object(touch_sysroot, 'history-check', '-fno-pie', '-fno-use-cxa-atexit',
+                            '-isystem', inc/'dbus-1.0')
+            compile_one(xsession.HISTORY_CHECK, *arm32, obj,
+                        *libraries('lib/libcommhistory.so.0', 'lib/libdbus-1.so.3', 'lib/libQtDBus.so.4',
+                                   'lib/libQtCore.so.4', 'lib/libstdc++.so.6', 'lib/libgcc_s.so.1', 'lib/libc.so.6'))
         if feedback_flags:
             compile_one('bin/ngf-check', *arm32, '--sysroot='+str(touch_sysroot.resolve()),
                         '-isystem', inc/'dbus-1.0', SRC/'ngf-check.c',

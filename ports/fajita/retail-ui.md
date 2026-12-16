@@ -170,7 +170,7 @@ The interactive build completed an unattended 1800-second session with no screen
 
 ## Short diagnostics
 
-For a local failure, build with `--probe wallpaper`, `phone`, `keyboard`, `feedback`, `launch`, `lock` or `clock` in place of `--ui-check`. Keep `--session-seconds 150` as the watchdog. These builds share the offline PR1.3 desktop and synthetic touch path. Use a fresh, independently pinned UI profile, run the same preflight and consume one `--ui-check-once` receipt. No resident, radio or profiling options are allowed. A real touch stops the replay.
+For a local failure, build with `--probe wallpaper`, `phone`, `history`, `keyboard`, `feedback`, `launch`, `lock` or `clock` in place of `--ui-check`. Keep `--session-seconds 150` as the watchdog. These builds share the offline PR1.3 desktop and synthetic touch path. Use a fresh, independently pinned UI profile, run the same preflight and consume one `--ui-check-once` receipt. No resident, radio or profiling options are allowed. A real touch stops the replay.
 
 The last scheduled readback starts a two-second drain before normal shutdown. The five display observations fit inside the shorter session. A capture needs its matching name, for example
 
@@ -179,7 +179,7 @@ python3.12 -B "$P/verify.py" "$BUILD" --rootfs "$ROOTFS" --check-shader \
     --capture "$CAPTURE" --require-hardware --probe wallpaper
 ```
 
-The wallpaper case checks both dismissals, including intermediate pages. Phone checks the original process across minimize, close and reopen. Keyboard checks English input and the original Maliit shadow. Launch checks cold and warm Calculator windows. Lock checks a cancelled swipe, unlock and resume. A diagnostic has no standing as a full replay. Keep the standard runs for motion timing, longer observation windows and acceptance. Retain failures separately. Stop on unexpected device state.
+The wallpaper case checks both dismissals, including intermediate pages. Phone checks the original process across minimize, close and reopen. [History](services.md#communication-history) follows synthetic local records through CommHistory and Tracker into the running Phone and Messaging windows. Keyboard checks English input and the original Maliit shadow. Launch checks cold and warm Calculator windows. Lock checks a cancelled swipe, unlock and resume. A diagnostic has no standing as a full replay. Keep the standard runs for motion timing, longer observation windows and acceptance. Retain failures separately. Stop on unexpected device state.
 
 The experimental [feedback diagnostic](services.md#haptic-feedback) reuses the keyboard sequence. It adds the original PR1.3 feedback services, the PMI8998 driver and a single libngf notification after unlock. It requires separate register readbacks for the notification and keyboard intervals. The first RAM candidate lost its USB report. Keep this diagnostic on hold pending review of the handset and its paired return.
 

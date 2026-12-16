@@ -266,7 +266,7 @@ static int boosted(const char *app, const char *role, const char *library) {
     return pid;
 }
 #endif
-#if defined(DESKTOP_CHECK) || defined(PROBE_PHONE)
+#if defined(DESKTOP_CHECK) || defined(PROBE_PHONE) || defined(PROBE_HISTORY)
 #include "phone_threads.h"
 static void report_phone(int pid) {
     cpu_set_t cpus;
@@ -285,6 +285,12 @@ static void report_history_clients(void) {
     int messages = boosted("/usr/bin/messaging-ui", "Messages", "libmessagingwidgets0.so");
     if (messages > 1)
         boosted_module(messages, "/usr/bin/messaging-ui", "MessageHistory", "libcommhistory.so.0");
+#ifdef PROBE_HISTORY
+    if (phone > 1)
+        boosted_module(phone, "/usr/bin/call-history", "CallStore", "libqsparqltrackerdirect.so");
+    if (messages > 1)
+        boosted_module(messages, "/usr/bin/messaging-ui", "MessageStore", "libqsparqltrackerdirect.so");
+#endif
 }
 #endif
 #endif
@@ -1016,9 +1022,14 @@ static void check_view(void) {
 #ifdef PROBE_NAME
         say("PROBE case=" PROBE_NAME " isolated=1\n");
 #endif
-#ifdef PROBE_PHONE
+#if defined(PROBE_PHONE) || defined(PROBE_HISTORY)
         report_history_clients();
+#ifdef PROBE_PHONE
         boosted("/usr/bin/messaging-ui", "Recipients", "librecipients-editor2.so.1");
+#else
+        process_report(history_check, "HistoryWriter", "libcommhistory.so.0");
+        process_report(history_check, "HistoryStore", "libqsparqltrackerdirect.so");
+#endif
 #elif defined(PROBE_KEYBOARD) || defined(PROBE_FEEDBACK)
         boosted("/usr/bin/notes", "ProbeNotes", "libminputcontext");
 #elif defined(PROBE_CLOCK)

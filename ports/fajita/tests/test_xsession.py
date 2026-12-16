@@ -40,6 +40,19 @@ class Session(unittest.TestCase):
             failed = replay.replace(step, step.replace('=0', '=6'))
             self.assertRaises(ValueError, session.check_runtime, failed, replay=True)
 
+    def test_history_must_finish_in_its_own_probe(self):
+        evidence = ('PROCESS HistoryWriter /bin/history-check pid=42 QtGui=1 libcommhistory.so.0=1 emulation=0\n'
+                    'WM history=phone pid=45\nEXIT history-check=0\n')
+        session.check_runtime(self.proof+evidence, replay=False, history=True)
+        for row in evidence.splitlines(True):
+            self.assertRaises(ValueError, session.check_runtime, self.proof+row, replay=False)
+            self.assertRaises(ValueError, session.check_runtime, self.proof+evidence.replace(row, ''),
+                              replay=False, history=True)
+        for bad in (evidence+evidence, evidence.replace('check=0', 'check=10')):
+            self.assertRaises(ValueError, session.check_runtime, self.proof+bad, replay=False, history=True)
+        self.assertRaises(ValueError, session.check_runtime, self.proof+''.join(self.steps)+evidence,
+                          replay=True, history=True)
+
     def test_pinned_jobs_and_isolation(self):
         tree = image.Tree()
         pins, sources, late = {}, {}, {}

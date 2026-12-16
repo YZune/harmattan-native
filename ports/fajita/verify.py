@@ -272,6 +272,7 @@ def _checked_image(folder, *, check_shader, clock_libs=False):
         if ui:
             message_bus.verify(tree, meta)
             retail_ui.xsession.verify(tree, meta, late)
+            retail_ui.xsession.verify_history(tree, meta, late)
             sensors.verify(tree, meta, late)
             retail_ui.pulse_service.verify(tree, meta, late)
             retail_ui.feedback.verify(tree, meta)
@@ -1109,7 +1110,7 @@ def _panel(meta, session, *, expired_scan, samples=None, threads=None, motion=No
         haptics = meta.get('probe') == 'feedback'
         result['retail_ui']['buses'] = message_bus.check_runtime(text, haptics=haptics)
         result['retail_ui']['xsession'] = retail_ui.xsession.check_runtime(
-            text, replay=bool(meta.get('desktop_check')))
+            text, replay=bool(meta.get('desktop_check')), history=meta.get('probe') == 'history')
         if haptics:
             result['retail_ui']['feedback'] = retail_ui.feedback.check_runtime(text)
         result['retail_ui']['sensors'] = sensors.check_runtime(text, lock_probe=meta.get('probe') == 'lock')

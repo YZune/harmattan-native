@@ -106,6 +106,10 @@ PINS = {
         'c97edca0f03371d4574d1a8359ea5500f0061d0791cd6591ac6396fc3d654743',
     STORE: 'fa51d39ca10302af9998d548062674565fd8155b254a4ef3caab2b46cb0000cb',
     QUERY: 'b17696495d400f32e0d1e48ebd3774144ce34770e2b224037141b8408872f633',
+    'usr/lib/qt4/plugins/sparqldrivers/libqsparqltracker.so':
+        '1d461f8c88074a008ed2685d53753ec1efc38dd349156d0c2bc81271cb29e804',
+    'usr/lib/qt4/plugins/sparqldrivers/libqsparqltrackerdirect.so':
+        'b2476e1b3fdca0215fdde26f533f68fbdc3ed93d98a5958d34dcdcdd737c8435',
     CONTACT_ENGINE: 'bbc06dcb64a47d1b8c437cfcb9c0595b2935d763091daef85ec4fc21ff52fca4',
     VOLUME: '8d21e0157f82e9b5332547d179d60d473e908d1723339fdf99e2c90a76392f91',
 }
@@ -147,8 +151,7 @@ def select(retail, chinese):
     retail.include('/usr/share/dbus-1/services/com.nokia.mafw.plugin.libqmafw_gst_renderer_plugin.service')
     for name in PINS:
         retail.include('/'+name, executable=True)
-    for plugin in ('sparqldrivers/libqsparqltracker', 'sparqldrivers/libqsparqltrackerdirect',
-                   'contacts/libqtcontacts_aggregated', 'imageformats/libqgif'):
+    for plugin in ('contacts/libqtcontacts_aggregated', 'imageformats/libqgif'):
         retail.include('/usr/lib/qt4/plugins/'+plugin+'.so', executable=True)
     for name in APPS:
         retail.include('/usr/share/applications/'+name+'.desktop')

@@ -18,6 +18,18 @@
     PRESS(31100, 90, 35), SNAP(33700, discarded),
     PRESS(34300, 228, 186), SNAP(35900, chosen),
     PRESS(36400, 390, 35), SNAP(38500, applied),
+#elif defined(PROBE_HISTORY)
+    OPEN(13200, PHONE_APP, 69, 100), SNAP(17100, phone),
+    PRESS(17800, 80, 818), SNAP(20000, recent), SNAP(23200, call), SNAP(26300, cleared),
+    PRESS(27000, 240, 818), LEAVE(28700),
+    OPEN(30600, PHONE_APP, 69, 100), {32500, MINIMIZE, NULL, 210, 1, 0, 690},
+    OPEN(34700, PHONE_APP, 69, 100), LEAVE(36600),
+    OPEN(38600, MESSAGING_APP, 411, 100), SNAP(42300, messages),
+    SNAP(45500, thread), {46200, MAPS, NULL, 0, 0, 0, 0}, SNAP(48500, updated),
+    /* Open the stored thread only after both events have arrived. */
+    PRESS(49200, 140, 190), SNAP(52500, conversation), SNAP(55700, received),
+    SNAP(58900, empty_thread), PRESS(59600, 54, 70), SNAP(62000, inbox),
+    LEAVE_UP(62600), SNAP(64800, final_home),
 #elif defined(PROBE_PHONE)
     OPEN(13200, PHONE_APP, 69, 100), SNAP(17100, phone), LEAVE(17800),
     OPEN(19700, PHONE_APP, 69, 100), {21600, MINIMIZE, NULL, 210, 1, 0, 690},
