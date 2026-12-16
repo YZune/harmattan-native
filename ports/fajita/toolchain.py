@@ -152,10 +152,16 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
                     *libraries('lib/libQtSensors.so.1', 'lib/libcontextsubscriber.so.0',
                                'lib/libQtDBus.so.4', 'lib/libQtCore.so.4', 'lib/libstdc++.so.6',
                                'lib/libgcc_s.so.1', 'lib/libc.so.6'))
-        obj = qt_object(touch_sysroot, 'bus-check', '-fno-pie', '-fno-use-cxa-atexit')
+        feedback_flags = [x for x in flags if x == '-DPROBE_FEEDBACK=1']
+        obj = qt_object(touch_sysroot, 'bus-check', '-fno-pie', '-fno-use-cxa-atexit', *feedback_flags)
         compile_one('bin/bus-check', *arm32, obj,
                     *libraries('lib/libQtDBus.so.4', 'lib/libQtCore.so.4', 'lib/libstdc++.so.6',
                                'lib/libgcc_s.so.1', 'lib/libc.so.6'))
+        if feedback_flags:
+            compile_one('bin/ngf-check', *arm32, '--sysroot='+str(touch_sysroot.resolve()),
+                        '-isystem', inc/'dbus-1.0', SRC/'ngf-check.c',
+                        *libraries('lib/libngf0-0.1.so.0', 'lib/libdbus-1.so.3', 'lib/libgcc_s.so.1',
+                                   'lib/libc.so.6'))
         compile_one('bin/battery-hal', *arm32, '--sysroot='+str(touch_sysroot.resolve()),
                     '-isystem', inc/'dbus-1.0', '-isystem', inc/'glib-2.0', SRC/'battery-hal.c',
                     *libraries('lib/libdbus-1.so.3', 'lib/libdbus-glib-1.so.2', 'lib/libglib-2.0.so.0',
@@ -309,6 +315,10 @@ def check_elf(tree, scratch):
             # X11 calls are resolved from the real launcher host.
             todo.append('usr/bin/applauncherd.bin')
         # Device-mode plugins resolve the PR1.3 host API from their executable.
+        if name.startswith('usr/lib/ngf/'):
+            todo.append('usr/bin/ngfd')
+        if name.startswith('usr/lib/meegofeedbackd/'):
+            todo.append('usr/bin/meegofeedbackd')
         if name.startswith('usr/lib/sensord/'):
             todo.append('usr/sbin/sensord')
         if name.startswith('usr/lib/mce/modules/'):

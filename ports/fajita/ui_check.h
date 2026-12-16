@@ -62,7 +62,7 @@ static void ui_tap(int x, int y) {
     ui_point(0, 0, 0);
 }
 
-#if defined(SETTINGS_CHECK) || defined(APPS_CHECK) || defined(DESKTOP_CHECK) || defined(PROBE_KEYBOARD)
+#if defined(SETTINGS_CHECK) || defined(APPS_CHECK) || defined(DESKTOP_CHECK) || defined(PROBE_KEYBOARD) || defined(PROBE_FEEDBACK)
 static unsigned long owner_pid(Window window) {
     Atom key = XInternAtom(d, "_NET_WM_PID", True), type;
     unsigned char *data = NULL;
@@ -78,7 +78,7 @@ static unsigned long owner_pid(Window window) {
 }
 #endif
 
-#if defined(APPS_CHECK) || defined(DESKTOP_CHECK) || defined(PROBE_KEYBOARD)
+#if defined(APPS_CHECK) || defined(DESKTOP_CHECK) || defined(PROBE_KEYBOARD) || defined(PROBE_FEEDBACK)
 /* Read the ARGB pixels of Maliit's own redirected window separately
  * from the RGB page. In X coordinates each portrait row is a column. */
 static void observe_key_shadow(const char *label) {
@@ -165,6 +165,18 @@ static void observe_switcher(const char *label) {
 
 static void ui_save(const char *label) {
     static int index;
+#ifdef PROBE_FEEDBACK
+    /* Mark quiet intervals without changing the replay or forcing an effect. */
+    if (!strcmp(label, "unlocked") || !strcmp(label, "note") || !strcmp(label, "text")) {
+        char path[64];
+        snprintf(path, sizeof path, "/run/ui-vibra-%s", label);
+        int fd = open(path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+        if (fd < 0)
+            printf("UI_TEST failed=vibra-marker\n");
+        else
+            close(fd);
+    }
+#endif
 #if defined(APPS_CHECK) || defined(DESKTOP_CHECK) || defined(MOTION_CHECK)
 #ifdef DESKTOP_CHECK
     const char *last = "again";
@@ -174,7 +186,7 @@ static void ui_save(const char *label) {
     if (!strcmp(label, "home") || !strcmp(label, last))
         printf("WM clock=%s image=%d utc=%ld\n", label, index, (long)time(NULL));
 #endif
-#if defined(APPS_CHECK) || defined(DESKTOP_CHECK) || defined(PROBE_KEYBOARD)
+#if defined(APPS_CHECK) || defined(DESKTOP_CHECK) || defined(PROBE_KEYBOARD) || defined(PROBE_FEEDBACK)
     observe_key_shadow(label);
 #endif
 #ifdef APPS_CHECK

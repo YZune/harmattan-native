@@ -18,6 +18,7 @@ import retail_ui
 import message_bus
 import sensors
 import pulse_service
+import feedback
 import resident
 import desktop
 import rom
@@ -505,6 +506,8 @@ def create(args):
             sensors.select(retail, tree, args.ams641rw, lock['hardware'])
             message_bus.select(retail)
             pulse_service.select(retail)
+            if probe == 'feedback':
+                feedback.select(retail, tree, args.ams641rw, lock['hardware'])
             retail_ui.select(retail, args.chinese)
             desktop.select(retail, args.chinese)
         else:
@@ -522,8 +525,10 @@ def create(args):
         retail.install(tree, late=retail_ui.DESKTOP_FILES if retail_mode else ())
         if retail_mode:
             sensors.install(tree)
-            message_bus.install(tree)
+            message_bus.install(tree, haptics=probe == 'feedback')
             pulse_service.install(tree)
+            if probe == 'feedback':
+                feedback.install(tree)
             retail_ui.sysuid.install(tree)
             retail_ui.device_mode.install(tree)
             desktop.install(tree, music=apps_check)
@@ -555,7 +560,8 @@ def create(args):
         packages.verify_payload(tree, lock, kernel, dtb, False, bool(args.panel_state),
                                 bool(args.ams641rw), bool(args.hardware), args.acoustic_check,
                                 resident=resident_mode, desktop=retail_mode, trials=trial_plan,
-                                live_display=live == 'display', panel_driver=panel_driver)
+                                live_display=live == 'display', panel_driver=panel_driver,
+                                haptics=probe == 'feedback')
         verify_mode(tree, rid, device, args.keyboard, panel, standalone=standalone, ui_check=ui_check)
         require(not any('qemu' in path.lower() for path in tree.rows), 'unexpected emulator file')
         codec = 'xz' if args.organiser or args.chinese else 'gzip'

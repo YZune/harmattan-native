@@ -85,6 +85,21 @@ PID 1 依据 `/etc/init/group-mce.conf` 和 `sensord.conf` 的顺序启动 MCE �
 
 三次临时启动均返回 fastboot，A/B 状态不变。五分钟交互版和常驻候选版通过离线核验，使用相同的 6596 个 PR1.3 原始输入和同一份硬件包，均未安装。本轮未人工验收画面、触控和听感，也未测试充电控制、低电量或省电模式切换。
 
+## 触觉反馈
+
+目前只有离线[触觉专项](retail-ui.zh-CN.md#专项短诊断)包含这项适配。日常桌面、常规键盘回放和常驻镜像沿用原来的服务与驱动。下方启动任务统计仍以已验收的桌面为准。
+
+PR1.3 的 `/etc/init/xsession/group-desktop.conf` 在 Home 之后启动 `immvibed`、`ngfd` 和 `mfeedbackd`。[PID 1](feedback.h) 以会话用户身份启动原版程序。两条路径共用原版 TouchSense 守护进程。
+
+* **触控**　原版 `meegofeedbackd` 读取播放套接字、反应映射和 GConf 优先级。反应映射插件通过 `/dev/input/ts` 读取 Xorg 使用的同一份转换后触摸输入。振动后端通过 `libimmvibe` 与 `/var/run/immvibed` 下的请求和应答管道通信。主题效果、6,500 微秒延迟上限和 1,000 毫秒时长上限均来自原始文件系统。
+* **通知**　[一次性客户端](ngf-check.c)通过 libngf 请求原版 `warning_tacticon` 事件。OHM 在系统总线上持有 `com.nokia.NonGraphicFeedback1`，通过通知和振动策略管理请求。原版 `ngfd` 在同一总线上持有带 `.Backend` 后缀的名称。[离线配置](feedback.py)保留原版总线、转换、资源、情景模式、ImmVibe 插件及事件文件。专项不启用声音播放、通话和背光控制。
+
+锁定的 SDM845 驱动接受普通振动效果。RM-696 守护进程向 `/dev/input/vibra` 上传 32 个自定义周期效果，每个包含 306 个 16 位字，周期和时长均为 6 毫秒。[输入驱动](vibra_ff.h)实现原版接口，保留 Linux 的 SPMI 寄存器访问和故障处理，按板级配置使用 PMI8998 的 4,255 微秒载波周期。按[脉冲密度](vibra_wave.h)换算幅度，平衡和制动波形停止驱动。暂定上限为 18 档，每档 116 毫伏。马达响应和力度仍需上手对比。
+
+主机核对原始输入、驱动构建和 32 个波形。[回传验收](feedback.py)还要求原版进程与模块、两个系统总线名称的属主、两个套接字和两条管道齐全，32 个效果槽均归 `immvibed`。通知需要收到 NGF 成功回执，通知与四次按键分别取样。使能、播放和电压寄存器的回读必须与驱动状态一致，启停次数必须配对。实际手感需单独确认。
+
+2026 年 12 月 16 日，首个配对 RAM 候选版沿用键盘回放。USB 报告在传感器首批采样之后中断，未收到桌面帧或触觉结果，215 秒内也未确认配对手机返回 fastboot。原因未明，已停止且未重试。保留私有记录，继续真机工作前遵守[设备注意事项](README.zh-CN.md#真机边界)。独立的 `--probe feedback` 镜像仅通过离线检查。
+
 ## 原版文件索引
 
 原版 `/etc/init/xsession/group-load-launcher.conf` 启动 `tracker-miner` 任务。其 `tracker-miner.conf` 指定了这里使用的 `tracker-miner-fs`。原版 `tracker-store`、按需启动的 `tracker-extract`、MIME 缓存和 JPEG、MP3 提取插件由[构建清单](desktop.py)锁定。索引范围只包含临时系统可见的内容。桌面不挂载手机的个人数据分区。
@@ -108,5 +123,5 @@ PID 1 依据 `/etc/init/group-mce.conf` 和 `sensord.conf` 的顺序启动 MCE �
 
 1. **传感器**　分别验证实际转动、遮挡、照度变化和稳定性。启用航向前先追踪磁力计和校准数据。
 2. **电池与音频**　继续验证充电器插拔、低电量和省电模式切换。追踪其余路由策略、设备调校和反馈服务，单独验收扬声器听感。
-3. **触觉反馈**　镜像已有 libngf 客户端库，仍缺 `immvibed`、`ngfd` 和 `mfeedbackd` 任务的原版程序。先查本机振动器和原版通知、反馈服务，再验收触觉反馈。
+3. **触觉反馈**　先排查会话中断并核对配对返回状态，在手机上验收[两条触觉路径](#触觉反馈)。确认实际手感、力度设置和静默状态后再接入常规桌面。
 4. **会话服务**　`xsession/group-load-launcher.conf` 还启动 `ohm-session-agent`、`clipboard`、`contactsd` 和 `commhistoryd`。逐项核对启动任务、服务所有权、数据变化和原版客户端订阅。离线联系人和拨号界面不能证明通话、短信或同步可用。

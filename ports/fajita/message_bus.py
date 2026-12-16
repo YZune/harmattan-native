@@ -5,6 +5,7 @@ from xml.etree import ElementTree as ET
 
 import desktop
 import device_mode
+import feedback
 import sensors
 import sysuid
 from image import require, sha
@@ -34,7 +35,7 @@ def select(retail):
         retail.include(PIN[name][0], name)
 
 
-def system_bus(original):
+def system_bus(original, *, haptics=False):
     """Keep the original system transport, limits and default-deny policy.
     No Aegis, privileged service helper or unrelated system.d services here."""
     require(sha(original) == PIN[ORIGINAL][1], 'changed system bus configuration')
@@ -51,7 +52,7 @@ def system_bus(original):
     ET.SubElement(pulse, 'allow', own=PULSE)
     ET.SubElement(pulse, 'deny', send_type='method_call')
     ET.SubElement(pulse, 'allow', send_destination='org.freedesktop.DBus')
-    for name in SYSTEM_NAMES:
+    for name in SYSTEM_NAMES + (tuple(feedback.ROUTES) if haptics else ()):
         ET.SubElement(policy, 'allow', own=name)
         if name != 'com.nokia.time':
             ET.SubElement(policy, 'allow', send_destination=name)
@@ -59,21 +60,25 @@ def system_bus(original):
     for interface in ('org.gnome.GConf.Client', 'org.gnome.GConf.Server', 'org.gnome.GConf.Database',
                       'org.maemo.resource.client', 'org.maemo.contextkit.Property'):
         ET.SubElement(policy, 'allow', send_interface=interface)
+    if haptics:
+        ET.SubElement(policy, 'allow', send_interface=feedback.SERVICE, send_member='Status',
+                      send_path='/com/nokia/NonGraphicFeedback1')
     device_mode.restrict_bus(policy)
     ET.indent(bus, space='  ')
     return ET.tostring(bus) + b'\n'
 
 
-def install(tree):
-    tree.file(SYSTEM, system_bus(tree.resolve(ORIGINAL)))
+def install(tree, *, haptics=False):
+    tree.file(SYSTEM, system_bus(tree.resolve(ORIGINAL), haptics=haptics))
     tree.directory('var/run/dbus')
 
 
 def verify(tree, meta):
+    haptics = meta.get('probe') == 'feedback'
     for name, (path, digest) in PIN.items():
         require(meta['sources'].get(name) == dict(source=path, sha256=digest) and
                 sha(tree.resolve(name)) == digest, 'changed PR1.3 bus input '+name)
-    require(tree.resolve(SYSTEM) == system_bus(tree.resolve(ORIGINAL)) and
+    require(tree.resolve(SYSTEM) == system_bus(tree.resolve(ORIGINAL), haptics=haptics) and
             'etc/bus.conf' not in tree.rows and 'usr/share/dbus-1/services/gconf.service' not in tree.rows and
             {p for p in tree.rows if p.startswith('usr/share/dbus-1/system-services/')} ==
             {GCONF, desktop.INFO_SERVICE}, 'unexpected system bus or activation policy')
@@ -82,7 +87,8 @@ def verify(tree, meta):
     require(observer and stat.S_ISREG(observer.mode) and observer.mode & 0o111 and
             all(token in init for token in (b'/bin/bus-check', b'/var/run/dbus/system_bus_socket',
                                              b'--system', b'--session', b'--nofork')) and
-            all(name.encode() in observer.data for services in ROUTES.values() for name in services),
+            all(name.encode() in observer.data for services in ROUTES.values() for name in services) and
+            all((name.encode() in observer.data) == haptics for name in feedback.ROUTES),
             'missing dual bus startup or observer')
 
 
@@ -119,7 +125,7 @@ PROCESSES = {
 }
 
 
-def check_runtime(text):
+def check_runtime(text, *, haptics=False):
     """Also require negative lookups on the opposite bus. An aliased
     connection or service started on both sides cannot satisfy this."""
     for label in ('PR1.3 system bus', 'PR1.3 qdbus ListNames', 'PR1.3 services',
@@ -129,7 +135,8 @@ def check_runtime(text):
     require(re.findall(r'^BUSES (.*)$', text, re.M) == ['distinct=1'] and
             not re.search(r'^EXIT (?:SystemBus|SessionBus|gconf|mapper|sensord|battery-hal|hald-addon-bme|tracker-store|tracker-miner-fs)=', text, re.M),
             'missing or stopped message bus service')
-    roles = set(PROCESSES).union(*(rows.values() for rows in ROUTES.values()))
+    expected_routes = ROUTES | {'system': ROUTES['system'] | feedback.ROUTES} if haptics else ROUTES
+    roles = set(PROCESSES).union(*(rows.values() for rows in expected_routes.values()))
     pids = {}
     for role in roles:
         owners = re.findall(r'^OWNER '+role+r' (.*)$', text, re.M)
@@ -142,7 +149,7 @@ def check_runtime(text):
             expected = f'/{path} pid={m[1]} QtGui={int(role == "FileMiner")} {module}=1 emulation=0'
             require(re.findall(r'^PROCESS '+role+r' (.*)$', text, re.M) == [expected],
                     'missing original process '+role)
-    expected = [f'{side} {service} pid={pids[role]} other=0' for side, routes in ROUTES.items()
+    expected = [f'{side} {service} pid={pids[role]} other=0' for side, routes in expected_routes.items()
                 for service, role in routes.items()]
     require(sorted(re.findall(r'^BUS (.*)$', text, re.M)) == sorted(expected), 'wrong D-Bus service placement')
-    return {side: len(routes) for side, routes in ROUTES.items()}
+    return {side: len(routes) for side, routes in expected_routes.items()}

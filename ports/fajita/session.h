@@ -278,6 +278,9 @@ static void report_phone(int pid) {
 #include "session_exit.h"
 #ifdef WITH_RETAIL_UI
 #include "sysuid.h"
+#ifdef PROBE_FEEDBACK
+#include "feedback.h"
+#endif
 
 /* Like group-dbus and xsession/dbus, keep both original daemons in the
  * foreground. The system daemon and GConf start before a session exists. */
@@ -540,6 +543,9 @@ static void start_view(void) {
     music_index = launch("/tmp/music-index.log", (char *[]){"/usr/bin/tracker-sparql",
                          "--update", "--file", "/etc/media.rq", NULL});
 #endif
+#ifdef PROBE_FEEDBACK
+    prepare_feedback();
+#endif
     start_policy();
     timed_pid = launch("/tmp/timed.log", (char *[]){"/usr/bin/timed", NULL});
     if (timed_pid <= 0)
@@ -705,6 +711,9 @@ static void start_view(void) {
 #endif
                              0});
 #ifdef WITH_MCOMPOSITOR
+#ifdef PROBE_FEEDBACK
+    start_feedback();
+#endif
     process_report(xpid, "XServer", "dummy_drv.so");
     process_report(xpid, "XInput", "mtev.so");
     process_report(xpid, "XScreen", "libfb.so");
@@ -796,6 +805,9 @@ static void check_view(void) {
     child_status(&battery_addon, "hald-addon-bme");
     child_status(&system_bus_pid, "SystemBus");
     child_status(&session_bus_pid, "SessionBus");
+#ifdef PROBE_FEEDBACK
+    poll_feedback();
+#endif
     child_status(&sensor_pid, "sensord");
     int sensor_ok = child_status(&sensor_observer, "sensor-check");
     if (sensor_observer < 0) {
@@ -975,12 +987,15 @@ static void check_view(void) {
             "nfo:width 480 ; nfo:height 854 ; nie:contentCreated ?date } ORDER BY DESC(?date) DESC(?name)",
             NULL}, NULL);
 #endif
-#if defined(APPS_CHECK) || defined(DESKTOP_CHECK) || defined(PROBE_KEYBOARD)
+#if defined(APPS_CHECK) || defined(DESKTOP_CHECK) || defined(PROBE_KEYBOARD) || defined(PROBE_FEEDBACK)
         char ime_id[40];
         int ime_task;
         if (!get("/tmp/ime.pid", ime_id, sizeof ime_id) && number(ime_id, &ime_task) && ime_task > 1) {
             process_report(ime_task, "Keyboard", "libmeego-keyboard.so");
             process_report(ime_task, "KeyboardRaster", "libfajita-raster.so");
+#ifdef PROBE_FEEDBACK
+            process_report(ime_task, "KeyboardFeedback", "libmeegofeedback.so.0");
+#endif
         }
 #endif
 #ifdef PROBE_NAME
@@ -990,7 +1005,7 @@ static void check_view(void) {
         report_phone(boosted("/usr/bin/call-history", "Phone", "libdialerui0.so"));
         boosted("/usr/bin/messaging-ui", "Messages", "libmessagingwidgets0.so");
         boosted("/usr/bin/messaging-ui", "Recipients", "librecipients-editor2.so.1");
-#elif defined(PROBE_KEYBOARD)
+#elif defined(PROBE_KEYBOARD) || defined(PROBE_FEEDBACK)
         boosted("/usr/bin/notes", "ProbeNotes", "libminputcontext");
 #elif defined(PROBE_CLOCK)
         boosted("/usr/bin/clock", "Clock", "libclockwidgets");
@@ -1050,9 +1065,13 @@ static void check_view(void) {
     long now = ms();
     int alive = heartbeat > 0 && pulse_step(&pulses, pulse_pair[0], now, stopped);
     stopped |= !alive;
-    if (stopped)
+    if (stopped) {
+#ifdef PROBE_FEEDBACK
+        report_feedback();
+#endif
         say("MODE pulse=%u replies=%u span=%ld ok=%d\n", pulses.sent, pulses.replies,
             now - pulse_start, alive);
+    }
 #endif
     if (stopped) {
 #ifdef WITH_MCOMPOSITOR

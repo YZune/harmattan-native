@@ -379,6 +379,510 @@
       "size": 319812
     }
   },
+  "feedback_service": {
+    "etc/immvibed/pparam_Maemo_RM-696.so": {
+      "source": "/etc/immvibed/pparam_Maemo_RM-696.so",
+      "sha256": "87e314146fcc85f65085d322e6092140feb6633f3125b1523256e54a71f67ad5",
+      "size": 3264
+    },
+    "etc/init/xsession/immvibed.conf": {
+      "source": "/etc/init/xsession/immvibed.conf",
+      "sha256": "765c1357df55690642390f50dd58e77fa35009c8d3f6ae7360840c9005f4480e",
+      "size": 592
+    },
+    "etc/init/xsession/mfeedbackd.conf": {
+      "source": "/etc/init/xsession/mfeedbackd.conf",
+      "sha256": "a1422d67ba0521af558d0e9e55da61a723f7247a32fce7743ea83dadcdbefcfc",
+      "size": 295
+    },
+    "etc/init/xsession/ngfd.conf": {
+      "source": "/etc/init/xsession/ngfd.conf",
+      "sha256": "25cec0d3bd054914ab5ed5b3f9c1910ddd74535d53aed413b2f21313d6fc9685",
+      "size": 338
+    },
+    "etc/meegofeedbackd/daemon.conf": {
+      "source": "/etc/meegofeedbackd/daemon.conf",
+      "sha256": "9e611694f1d6ee73aa13ee9583393b92db120ff0b972f7fe0955c73109e7e95d",
+      "size": 151
+    },
+    "etc/meegofeedbackd/reactionmaps.conf": {
+      "source": "/etc/meegofeedbackd/reactionmaps.conf",
+      "sha256": "dbfb2f22cc0b15a06d2dfbf7018ff28a97d03de06721abc665fc06f6ba3a9f1d",
+      "size": 57
+    },
+    "etc/ohm/plugins.d/notification.ini": {
+      "source": "/etc/ohm/plugins.d/notification.ini",
+      "sha256": "6951b85d33ff95108f29736e3c08122cf176ea1d97cb7946252cf9cb7c569e94",
+      "size": 110
+    },
+    "etc/ohm/plugins.d/vibra.ini": {
+      "source": "/etc/ohm/plugins.d/vibra.ini",
+      "sha256": "32529f655259f5734d9ff3f74b6acf9c9628f8b8909a53e590fbdc90f225db54",
+      "size": 589
+    },
+    "lib/libimmvibe.so.0": {
+      "source": "/usr/lib/libimmvibe.so.0.0.0",
+      "sha256": "e8ba5c74839a38f6b52bb595e4f55f87e5f9ffcc0ff80cd1d477c64c788d6c74",
+      "size": 39440
+    },
+    "usr/bin/meegofeedbackd": {
+      "source": "/usr/bin/meegofeedbackd",
+      "sha256": "66e6c053033152bf488ce190e7cd24d35536112b6bcec2212cddf218c7293805",
+      "size": 98496
+    },
+    "usr/bin/ngfd": {
+      "source": "/usr/bin/ngfd",
+      "sha256": "e739cb9e0560a7d511f5c38fafd5c1285d6734a30a139a95b7ca9a0e37257535",
+      "size": 48420
+    },
+    "usr/lib/meegofeedbackd/libmeegofeedback-reactionmap.so": {
+      "source": "/usr/lib/meegofeedbackd/libmeegofeedback-reactionmap.so",
+      "sha256": "7b6b992d17588f5010f63152717bba6a3a1389d1098be74098abc19ce9f277b3",
+      "size": 143456
+    },
+    "usr/lib/meegofeedbackd/libmeegofeedback-vibra.so": {
+      "source": "/usr/lib/meegofeedbackd/libmeegofeedback-vibra.so",
+      "sha256": "7cb56c6ca9191b8568fb79f6d1f7226a785dabafab16f2db32b9dc7205875eeb",
+      "size": 26964
+    },
+    "usr/lib/ngf/libngfd_dbus.so": {
+      "source": "/usr/lib/ngf/libngfd_dbus.so",
+      "sha256": "972c79e790b4fd6198f372a90da464bbc75131b1db309ee0932d9b7d7f30d0b9",
+      "size": 10604
+    },
+    "usr/lib/ngf/libngfd_immvibe.so": {
+      "source": "/usr/lib/ngf/libngfd_immvibe.so",
+      "sha256": "b46ea064e6a5cbf5a314ab3fc725e0aab9d0e7fbb73e4558a00eacc3ede558a3",
+      "size": 12164
+    },
+    "usr/lib/ngf/libngfd_profile.so": {
+      "source": "/usr/lib/ngf/libngfd_profile.so",
+      "sha256": "9c890d439cba18a1147ce371d02bf869af3fd8087dc39e1d1ba37e2bcdf590ec",
+      "size": 17524
+    },
+    "usr/lib/ngf/libngfd_resource.so": {
+      "source": "/usr/lib/ngf/libngfd_resource.so",
+      "sha256": "0ad58dbb64fc2c2e4f70bbd207cf4072426d4ccf0dca24fed1fbd489f13a0c9d",
+      "size": 5904
+    },
+    "usr/lib/ngf/libngfd_transform.so": {
+      "source": "/usr/lib/ngf/libngfd_transform.so",
+      "sha256": "b8beee65366d3e89f2c7b3b732b191734e0cef15a462cfb26cc870c423cca89b",
+      "size": 8260
+    },
+    "usr/lib/ohm/libohm_notification.so": {
+      "source": "/usr/lib/ohm/libohm_notification.so",
+      "sha256": "b03de61a88c3a9997718da52c5f706d5a9d9d6f21fec4f175df74162f106eda0",
+      "size": 43984
+    },
+    "usr/lib/ohm/libohm_vibra.so": {
+      "source": "/usr/lib/ohm/libohm_vibra.so",
+      "sha256": "5e18f9a792ffbc7b469305f3ab2252d7465556a2391476f0793d0925c20102e4",
+      "size": 10816
+    },
+    "usr/sbin/immvibed": {
+      "source": "/usr/sbin/immvibed",
+      "sha256": "703ddcc4578ea54c67547e3ab818d7af9d25754f1e032fd70c113cd27b7518bd",
+      "size": 98312
+    },
+    "usr/share/ngfd/events.d/accessory_connected.ini": {
+      "source": "/usr/share/ngfd/events.d/accessory_connected.ini",
+      "sha256": "ca4ec43e9c16a7073b7068d405a365d415fb6528c1b58bdc29f4d0f02fd443dc",
+      "size": 932
+    },
+    "usr/share/ngfd/events.d/accessory_disconnected.ini": {
+      "source": "/usr/share/ngfd/events.d/accessory_disconnected.ini",
+      "sha256": "e9998ba226e42a60ef846c8ea7a140fe055b665cfc6fe0b06dacc05fed15fd14",
+      "size": 956
+    },
+    "usr/share/ngfd/events.d/battery_low.ini": {
+      "source": "/usr/share/ngfd/events.d/battery_low.ini",
+      "sha256": "fe892db1b543cc2c5c9d6fa18f59e49de7c5f69ef35981bb62f1c3e7812227c9",
+      "size": 1439
+    },
+    "usr/share/ngfd/events.d/calendar.ini": {
+      "source": "/usr/share/ngfd/events.d/calendar.ini",
+      "sha256": "8990587116751a89a11af660ee9729f9eeb9587db1a0cbb396ef5e24442dc396",
+      "size": 2252
+    },
+    "usr/share/ngfd/events.d/charging_started.ini": {
+      "source": "/usr/share/ngfd/events.d/charging_started.ini",
+      "sha256": "5f2084abb71eda2fcb3db128819e7be7b08e469bc2b437421a578a1ca605422a",
+      "size": 127
+    },
+    "usr/share/ngfd/events.d/chat.ini": {
+      "source": "/usr/share/ngfd/events.d/chat.ini",
+      "sha256": "43eb88960a9c2038dbca57de6c55c3f95a1e0961e36783c1fd9f0917122e633d",
+      "size": 2532
+    },
+    "usr/share/ngfd/events.d/chat_fg.ini": {
+      "source": "/usr/share/ngfd/events.d/chat_fg.ini",
+      "sha256": "0be75d3b9d8b7620a3e00326e6c92b927b770c46badbea34b83f9411848af7fc",
+      "size": 656
+    },
+    "usr/share/ngfd/events.d/clock.ini": {
+      "source": "/usr/share/ngfd/events.d/clock.ini",
+      "sha256": "ccbe6f5b87a07e6c54ab51ebe48d1850733ff2ff7eb8823080a146f2ee2c1763",
+      "size": 799
+    },
+    "usr/share/ngfd/events.d/default.ini": {
+      "source": "/usr/share/ngfd/events.d/default.ini",
+      "sha256": "9c83f2631a7295e2484f0804f6a29f2d1fb0d09baf492b92459b7ccacd3c85b7",
+      "size": 1016
+    },
+    "usr/share/ngfd/events.d/email.ini": {
+      "source": "/usr/share/ngfd/events.d/email.ini",
+      "sha256": "4273aa59fc9d7cb73ab3c694c12ccb8f95a8d8b67fe3abc38b787ee930f0d1d3",
+      "size": 2560
+    },
+    "usr/share/ngfd/events.d/information_snd.ini": {
+      "source": "/usr/share/ngfd/events.d/information_snd.ini",
+      "sha256": "11dc6686bd3b8fe66cd7061bdabcf00fc37fbb36e3582a4d6b091c3057424e03",
+      "size": 884
+    },
+    "usr/share/ngfd/events.d/pin_query.ini": {
+      "source": "/usr/share/ngfd/events.d/pin_query.ini",
+      "sha256": "0c9674730e79f517c56c1fd9a630ab8f9d123430d195d617f99d63d5c1177f9d",
+      "size": 73
+    },
+    "usr/share/ngfd/events.d/profile_switch.ini": {
+      "source": "/usr/share/ngfd/events.d/profile_switch.ini",
+      "sha256": "bd1ed4ee5397158af3507777e3d2f3645ce1eeecf5ae0d2893377276bab73518",
+      "size": 1309
+    },
+    "usr/share/ngfd/events.d/query.ini": {
+      "source": "/usr/share/ngfd/events.d/query.ini",
+      "sha256": "88d0da0805967ce63308a9447f7d563b953df9fa369e34bc514930af0dd5b246",
+      "size": 1303
+    },
+    "usr/share/ngfd/events.d/query_strong.ini": {
+      "source": "/usr/share/ngfd/events.d/query_strong.ini",
+      "sha256": "91f40c199405d6986f3c7494179a7afab9a5a416d2fcdbc29a71ba398cd3f356",
+      "size": 2482
+    },
+    "usr/share/ngfd/events.d/recharge_battery.ini": {
+      "source": "/usr/share/ngfd/events.d/recharge_battery.ini",
+      "sha256": "633a51a0fb81597b5d0c8484469037f36fbddee5c59a4593947cc4fa87acc729",
+      "size": 1509
+    },
+    "usr/share/ngfd/events.d/ringtone.ini": {
+      "source": "/usr/share/ngfd/events.d/ringtone.ini",
+      "sha256": "dab91a09bc4ab2f1e87e276cd6a771e4e30ed177e081da3ff99e1592a81e85f8",
+      "size": 1956
+    },
+    "usr/share/ngfd/events.d/sms.ini": {
+      "source": "/usr/share/ngfd/events.d/sms.ini",
+      "sha256": "14acc09c257d442c110794e25940ce2a70cb23d6a1ea46852f3f74dc4f6742e6",
+      "size": 2550
+    },
+    "usr/share/ngfd/events.d/sms_fg.ini": {
+      "source": "/usr/share/ngfd/events.d/sms_fg.ini",
+      "sha256": "38aeb76c24fa2447ca17947e92e24e626d6e0df479ff4c2c8a20ce4c469beb32",
+      "size": 663
+    },
+    "usr/share/ngfd/events.d/voip_ringtone.ini": {
+      "source": "/usr/share/ngfd/events.d/voip_ringtone.ini",
+      "sha256": "5026919da00f54ed37152fa205960e893bf3bde838b54c60e76386646f1f51a2",
+      "size": 1976
+    },
+    "usr/share/ngfd/events.d/volume_max.ini": {
+      "source": "/usr/share/ngfd/events.d/volume_max.ini",
+      "sha256": "54015cb8ddf8ed51cdf1439bca322d44ae7a370acdb09925d977c1689941d07a",
+      "size": 401
+    },
+    "usr/share/ngfd/events.d/volume_min.ini": {
+      "source": "/usr/share/ngfd/events.d/volume_min.ini",
+      "sha256": "693bff47ad71b914684a401d7fc4610b0c95e88341ebc622f5ef5794bf142815",
+      "size": 418
+    },
+    "usr/share/ngfd/events.d/warning_snd.ini": {
+      "source": "/usr/share/ngfd/events.d/warning_snd.ini",
+      "sha256": "89bff5290d6455ded748012093f3461e4c681ed10a1109c9ed6b6468af491cea",
+      "size": 852
+    },
+    "usr/share/ngfd/events.d/warning_strong.ini": {
+      "source": "/usr/share/ngfd/events.d/warning_strong.ini",
+      "sha256": "d69113b9a899ef7ca75b80e3ec47b3e5bf96c6dc14a741c4c8146d186d32d6aa",
+      "size": 1631
+    },
+    "usr/share/ngfd/events.d/warning_tacticon.ini": {
+      "source": "/usr/share/ngfd/events.d/warning_tacticon.ini",
+      "sha256": "a2cd24ef0f6774363757c3b0066edad968ea131d5bc2a58867753765c02ba78d",
+      "size": 515
+    },
+    "usr/share/ngfd/events.d/wrong_charger.ini": {
+      "source": "/usr/share/ngfd/events.d/wrong_charger.ini",
+      "sha256": "9796f139e5e02fb7315d36005dadab407aeb12ccedacd24a6874b4427be8af44",
+      "size": 982
+    },
+    "usr/share/ngfd/ngfd.ini": {
+      "source": "/usr/share/ngfd/ngfd.ini",
+      "sha256": "8734241a207a58c981c0044c964c091003147be984fe9c21ea6bb90ac289f6c6",
+      "size": 443
+    },
+    "usr/share/ngfd/plugins.d/immvibe.ini": {
+      "source": "/usr/share/ngfd/plugins.d/immvibe.ini",
+      "sha256": "18843f8d99fac8b757d3dba4cee1ba0fc5a29b2be65f42967e63f408c766aad8",
+      "size": 57
+    },
+    "usr/share/ngfd/plugins.d/profile.ini": {
+      "source": "/usr/share/ngfd/plugins.d/profile.ini",
+      "sha256": "56a160b23457c58724ba047e570734fbc3a43ec31f334bc11285c0de9dd7f794",
+      "size": 76
+    },
+    "usr/share/ngfd/plugins.d/resource.ini": {
+      "source": "/usr/share/ngfd/plugins.d/resource.ini",
+      "sha256": "e97fdadb3b8bad0d0d6fec8c8b5557f21274632e09418ce8dfc5fcebe7f670ec",
+      "size": 91
+    },
+    "usr/share/ngfd/plugins.d/transform.ini": {
+      "source": "/usr/share/ngfd/plugins.d/transform.ini",
+      "sha256": "322227243bd7562305f2578d890c971fe4d2d29bb8f0074da787d5333b76738a",
+      "size": 367
+    },
+    "usr/share/sounds/vibra/tct_battery_low.ivt": {
+      "source": "/usr/share/sounds/vibra/tct_battery_low.ivt",
+      "sha256": "acdf8d2ddfadaa9c1d912531940532a142606bfee6dd8da62c7021485e5bf918",
+      "size": 102
+    },
+    "usr/share/sounds/vibra/tct_calendar.ivt": {
+      "source": "/usr/share/sounds/vibra/tct_calendar.ivt",
+      "sha256": "a3b3fa4de3ed925128b9377d8cb4ee91792cf8826402e069b9a7e6bc9ca68e8f",
+      "size": 182
+    },
+    "usr/share/sounds/vibra/tct_charging_started.ivt": {
+      "source": "/usr/share/sounds/vibra/tct_charging_started.ivt",
+      "sha256": "9814900952cb7e12a138d2d30d402950e1dd3601f0dd6299cd9ed5649c4f8c06",
+      "size": 154
+    },
+    "usr/share/sounds/vibra/tct_chat.ivt": {
+      "source": "/usr/share/sounds/vibra/tct_chat.ivt",
+      "sha256": "4779fd08bcdf1daaaee45c7653cea8da2c0cb39de9f3150735de125268843adc",
+      "size": 174
+    },
+    "usr/share/sounds/vibra/tct_clock_alarm.ivt": {
+      "source": "/usr/share/sounds/vibra/tct_clock_alarm.ivt",
+      "sha256": "dbeb5202a251bb3f1fb20c1b9a2712e36e077881696ec7eae1a849fa0ddce6d9",
+      "size": 354
+    },
+    "usr/share/sounds/vibra/tct_email.ivt": {
+      "source": "/usr/share/sounds/vibra/tct_email.ivt",
+      "sha256": "7c30caa89699458d1ff0660a0521f74d76af541a0ed3bb62940df40b4789a0be",
+      "size": 76
+    },
+    "usr/share/sounds/vibra/tct_message.ivt": {
+      "source": "/usr/share/sounds/vibra/tct_message.ivt",
+      "sha256": "b476edd92356331e3b7d87af784dcf3a9c1d340c9b32673b2f01b06067707f99",
+      "size": 120
+    },
+    "usr/share/sounds/vibra/tct_pin_query.ivt": {
+      "source": "/usr/share/sounds/vibra/tct_pin_query.ivt",
+      "sha256": "9b3a02e140b32c6b968538a7e7209771849ad02fad1ca35eac39a7d0da885d58",
+      "size": 140
+    },
+    "usr/share/sounds/vibra/tct_profile_silent.ivt": {
+      "source": "/usr/share/sounds/vibra/tct_profile_silent.ivt",
+      "sha256": "938cbdd8b855a86a3255431cef9682322d54828cbdee849bccbd320a67e0abac",
+      "size": 46
+    },
+    "usr/share/sounds/vibra/tct_query_strong.ivt": {
+      "source": "/usr/share/sounds/vibra/tct_query_strong.ivt",
+      "sha256": "df8d22884ff2ef673b9354fd07de81cf3427675c7406c4d3715a29f65935cbb0",
+      "size": 110
+    },
+    "usr/share/sounds/vibra/tct_recharge_battery.ivt": {
+      "source": "/usr/share/sounds/vibra/tct_recharge_battery.ivt",
+      "sha256": "8c6217b3f275d257bf77383d06d66a6f2ed11a5ce751a53dd998d2727755ab79",
+      "size": 146
+    },
+    "usr/share/sounds/vibra/tct_ringtone.ivt": {
+      "source": "/usr/share/sounds/vibra/tct_ringtone.ivt",
+      "sha256": "aeb90175d64077ea96f06d96f977ab1df78fb368e39b6c74b09e24b158597ea1",
+      "size": 148
+    },
+    "usr/share/sounds/vibra/tct_small_alert.ivt": {
+      "source": "/usr/share/sounds/vibra/tct_small_alert.ivt",
+      "sha256": "8505db3cbdcea4ec3b34cb6fcc4cbf3e0aecdc570f0196c5aff74ffa1332ef76",
+      "size": 46
+    },
+    "usr/share/sounds/vibra/tct_warning.ivt": {
+      "source": "/usr/share/sounds/vibra/tct_warning.ivt",
+      "sha256": "72cecf3423eaa2a401043d5dd70a682a35f30e03a01bf65107577c4cd3d3648d",
+      "size": 196
+    },
+    "usr/share/sounds/vibra/tct_warning_strong.ivt": {
+      "source": "/usr/share/sounds/vibra/tct_warning_strong.ivt",
+      "sha256": "6014af9db2350527e37e184666fdf628c51bdb5e29e0a1527cb28d7da6971c65",
+      "size": 156
+    },
+    "usr/share/themes/base/meegotouch/feedbacks/priority1_nfc_touch/vibra.ivt": {
+      "source": "/usr/share/themes/base/meegotouch/feedbacks/priority1_nfc_touch/vibra.ivt",
+      "sha256": "6b56e980445b29a7c0ed69a7ae734c3f8bceac7c5c31c936b6af53c5bbcc9c57",
+      "size": 178
+    },
+    "usr/share/themes/base/meegotouch/feedbacks/priority1_power_on/vibra.ivt": {
+      "source": "/usr/share/themes/base/meegotouch/feedbacks/priority1_power_on/vibra.ivt",
+      "sha256": "b5ea4b0bc42e7349aae63e43f629a2d21faaa396a75b1067561359a7de9b30f2",
+      "size": 104
+    },
+    "usr/share/themes/base/meegotouch/feedbacks/priority2_callbutton_press/vibra.ivt": {
+      "source": "/usr/share/themes/base/meegotouch/feedbacks/priority2_callbutton_press/vibra.ivt",
+      "sha256": "816bc0dc78c25321679b99c712b1ce29432a9d72cacdb20609c843b42cff7842",
+      "size": 138
+    },
+    "usr/share/themes/base/meegotouch/feedbacks/priority2_callbutton_release/vibra.ivt": {
+      "source": "/usr/share/themes/base/meegotouch/feedbacks/priority2_callbutton_release/vibra.ivt",
+      "sha256": "2c3b578c70083213785a0269a4e80ba2f653d44200324bc04cd8ebc058537fcc",
+      "size": 210
+    },
+    "usr/share/themes/base/meegotouch/feedbacks/priority2_close/vibra.ivt": {
+      "source": "/usr/share/themes/base/meegotouch/feedbacks/priority2_close/vibra.ivt",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "size": 0
+    },
+    "usr/share/themes/base/meegotouch/feedbacks/priority2_close_multiple/vibra.ivt": {
+      "source": "/usr/share/themes/base/meegotouch/feedbacks/priority2_close_multiple/vibra.ivt",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "size": 0
+    },
+    "usr/share/themes/base/meegotouch/feedbacks/priority2_dialer_press/vibra.ivt": {
+      "source": "/usr/share/themes/base/meegotouch/feedbacks/priority2_dialer_press/vibra.ivt",
+      "sha256": "ed6fc3aa14870eab5364cc6b8a10d652e8d04d7431811c259076199db1087459",
+      "size": 190
+    },
+    "usr/share/themes/base/meegotouch/feedbacks/priority2_dialer_release/vibra.ivt": {
+      "source": "/usr/share/themes/base/meegotouch/feedbacks/priority2_dialer_release/vibra.ivt",
+      "sha256": "ad4a47fce5be2235123f418e16db77c17887c55e25cbf07ee8866e5cf2323635",
+      "size": 216
+    },
+    "usr/share/themes/base/meegotouch/feedbacks/priority2_drop/vibra.ivt": {
+      "source": "/usr/share/themes/base/meegotouch/feedbacks/priority2_drop/vibra.ivt",
+      "sha256": "732e78d1874858d6b882238bf6c3143832e0806ac3197d8bf671dfd1eb8f5c24",
+      "size": 156
+    },
+    "usr/share/themes/base/meegotouch/feedbacks/priority2_grab/vibra.ivt": {
+      "source": "/usr/share/themes/base/meegotouch/feedbacks/priority2_grab/vibra.ivt",
+      "sha256": "5c9c5690b52759e8d82da40d31d27111c72299afec37215a43f8ba4dfeda9618",
+      "size": 154
+    },
+    "usr/share/themes/base/meegotouch/feedbacks/priority2_move/vibra.ivt": {
+      "source": "/usr/share/themes/base/meegotouch/feedbacks/priority2_move/vibra.ivt",
+      "sha256": "2b0769d4ea50b2c66358612efef02ba03b890060e3c4fa4b739e5d8d630e3f1f",
+      "size": 156
+    },
+    "usr/share/themes/base/meegotouch/feedbacks/priority2_pannable_press/vibra.ivt": {
+      "source": "/usr/share/themes/base/meegotouch/feedbacks/priority2_pannable_press/vibra.ivt",
+      "sha256": "b99d0b09f663daac4f79a762ac695ac4d5b9c90ed9676d0d572c4bbc872f379b",
+      "size": 154
+    },
+    "usr/share/themes/base/meegotouch/feedbacks/priority2_pannable_release/vibra.ivt": {
+      "source": "/usr/share/themes/base/meegotouch/feedbacks/priority2_pannable_release/vibra.ivt",
+      "sha256": "ad4a47fce5be2235123f418e16db77c17887c55e25cbf07ee8866e5cf2323635",
+      "size": 216
+    },
+    "usr/share/themes/base/meegotouch/feedbacks/priority2_popup/vibra.ivt": {
+      "source": "/usr/share/themes/base/meegotouch/feedbacks/priority2_popup/vibra.ivt",
+      "sha256": "0d11663025452452430440c6d438fa2d44fad04aaa0925fa19ef3c11e5b36c28",
+      "size": 166
+    },
+    "usr/share/themes/base/meegotouch/feedbacks/priority2_static_press/vibra.ivt": {
+      "source": "/usr/share/themes/base/meegotouch/feedbacks/priority2_static_press/vibra.ivt",
+      "sha256": "ed6fc3aa14870eab5364cc6b8a10d652e8d04d7431811c259076199db1087459",
+      "size": 190
+    },
+    "usr/share/themes/base/meegotouch/feedbacks/priority2_static_release/vibra.ivt": {
+      "source": "/usr/share/themes/base/meegotouch/feedbacks/priority2_static_release/vibra.ivt",
+      "sha256": "ad4a47fce5be2235123f418e16db77c17887c55e25cbf07ee8866e5cf2323635",
+      "size": 216
+    }
+  },
+  "feedback_clients": {
+    "etc/gconf/gconf.xml.defaults/meegotouch/input_feedback/%gconf.xml": {
+      "source": "/etc/gconf/gconf.xml.defaults/meegotouch/input_feedback/%gconf.xml",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "size": 0
+    },
+    "etc/gconf/gconf.xml.defaults/meegotouch/input_feedback/volume/%gconf.xml": {
+      "source": "/etc/gconf/gconf.xml.defaults/meegotouch/input_feedback/volume/%gconf.xml",
+      "sha256": "049c6d3078f1c0b9e4a58abb89b8259ccbf75449266341faff569dd58795b1df",
+      "size": 237
+    },
+    "etc/gconf/gconf.xml.defaults/meegotouch/input_feedback/volume/priority1/%gconf.xml": {
+      "source": "/etc/gconf/gconf.xml.defaults/meegotouch/input_feedback/volume/priority1/%gconf.xml",
+      "sha256": "2dd39c2e32632c433ceb5a0ecc679458de26dd933d8855b9b7f99d1669f1fcb5",
+      "size": 257
+    },
+    "etc/gconf/gconf.xml.defaults/meegotouch/input_feedback/volume/priority2/%gconf.xml": {
+      "source": "/etc/gconf/gconf.xml.defaults/meegotouch/input_feedback/volume/priority2/%gconf.xml",
+      "sha256": "097c09400dda63352e1efb8f4ab372edd9ecdff85a9868b33a41eeb155b83838",
+      "size": 257
+    },
+    "etc/gconf/gconf.xml.defaults/schemas/meegotouch/input_feedback/%gconf.xml": {
+      "source": "/etc/gconf/gconf.xml.defaults/schemas/meegotouch/input_feedback/%gconf.xml",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "size": 0
+    },
+    "etc/gconf/gconf.xml.defaults/schemas/meegotouch/input_feedback/volume/%gconf.xml": {
+      "source": "/etc/gconf/gconf.xml.defaults/schemas/meegotouch/input_feedback/volume/%gconf.xml",
+      "sha256": "9da8d9bb409b5eb4b5f037de4b7f8c6db9be09eadceb6a360afc8f43e7ab739f",
+      "size": 957
+    },
+    "etc/gconf/gconf.xml.defaults/schemas/meegotouch/input_feedback/volume/priority1/%gconf.xml": {
+      "source": "/etc/gconf/gconf.xml.defaults/schemas/meegotouch/input_feedback/volume/priority1/%gconf.xml",
+      "sha256": "b534961755601751c5d9e89d4c36d5ff3444902cadbb8d793f7e50848c2274c9",
+      "size": 954
+    },
+    "etc/gconf/gconf.xml.defaults/schemas/meegotouch/input_feedback/volume/priority2/%gconf.xml": {
+      "source": "/etc/gconf/gconf.xml.defaults/schemas/meegotouch/input_feedback/volume/priority2/%gconf.xml",
+      "sha256": "a2fa85824f24e65a3880aa699a6f86f246280c266e07d01d9b14d3fc034edc40",
+      "size": 983
+    },
+    "etc/profiled/93.nokia.ini": {
+      "source": "/etc/profiled/93.nokia.ini",
+      "sha256": "ce7d9f4ed544641c9f52bfe26024c9162026a5c3e9da1993bc8bece622c4dad7",
+      "size": 3107
+    },
+    "etc/profiled/97.custom.ini": {
+      "source": "/etc/profiled/97.custom.ini",
+      "sha256": "3688945958804a211ad845078bcb0e482228dba8cf1fc115bdeb0824fbd667dc",
+      "size": 714
+    },
+    "lib/libmeegofeedback.so.0": {
+      "source": "/usr/lib/libmeegofeedback.so.0.9.0",
+      "sha256": "cfe9b18ed98507b13858399498145bdff7fc16fec663be043751027e97b2b5ec",
+      "size": 191756
+    },
+    "lib/libmeegoreactionmap.so.0": {
+      "source": "/usr/lib/libmeegoreactionmap.so.0.13.0",
+      "sha256": "5a5ea1df59ae2b27e8f8e88e761752e72420c0f88b62c2643634bd4acec9355e",
+      "size": 68420
+    },
+    "lib/libmngfclient.so.0": {
+      "source": "/usr/lib/libmngfclient.so.0.19.9",
+      "sha256": "6ed8ca8bc0474935cfecc3d250036e023b01ef045fcee0e80f9a76274521441a",
+      "size": 30420
+    },
+    "lib/libngf0-0.1.so.0": {
+      "source": "/usr/lib/libngf0-0.1.so.0.1.1",
+      "sha256": "1c3ac83272bdf2509fca6563dc1abd78dc97e70794d98a5a8fc9d2c209068fec",
+      "size": 12916
+    },
+    "usr/share/themes/base/meegotouch/meego-im-uiserver/feedbacks/priority2_vkb_popup_press/vibra.ivt": {
+      "source": "/usr/share/themes/base/meegotouch/meego-im-uiserver/feedbacks/priority2_vkb_popup_press/vibra.ivt",
+      "sha256": "560f277e91bd871be206f8ab02809ef03889c5fb9d7c691fbe47c96a18367fb8",
+      "size": 290
+    },
+    "usr/share/themes/base/meegotouch/meego-im-uiserver/feedbacks/priority2_vkb_sliding_press/vibra.ivt": {
+      "source": "/usr/share/themes/base/meegotouch/meego-im-uiserver/feedbacks/priority2_vkb_sliding_press/vibra.ivt",
+      "sha256": "f6c597bf954368c79c4d75bfcd9936c6c9b2c9bcb005b4bc99bf446879e4ccf3",
+      "size": 212
+    },
+    "usr/share/themes/base/meegotouch/sysuid/feedbacks/priority1_power_off/vibra.ivt": {
+      "source": "/usr/share/themes/base/meegotouch/sysuid/feedbacks/priority1_power_off/vibra.ivt",
+      "sha256": "e70a9a1accf7bdc069fafe9c0acd63a2c594d1cfcff9e1908409b7bf3a3dd2ac",
+      "size": 38
+    }
+  },
   "sensor_service": {
     "etc/sensorfw/sensord.conf": {
       "source": "/etc/sensorfw/sensord.conf",
@@ -1658,6 +2162,16 @@
     }
   },
   "hardware": {
+    "vibra": {
+      "source": {
+        "vibra_ff.h": "7f2221a7a2c61f93ef4c9ea75a4f32287869987f382e5c9594bb751fc6637332",
+        "vibra_wave.h": "bcc3fc17c46722ab6647dce7e87f13a6334c9d1b3fc87485dca3bc49bcd90617"
+      },
+      "upstream": "cbd5b09d40936204a669459e144e2f0b46635f590edb43dbbd5c069eb7fc0f49",
+      "adapted": "02203eb326532f413fa256b081a79a1fa5181a3b6d2a690622dd839c5513bfe4",
+      "sha256": "ae2bd09ae3d0e361b02785ef493eda8c19aac35e6d8d9df6b9fdbaf4f6008500",
+      "size": 34520
+    },
     "test_dtb_sha256": "5c0a4124e2cd14cba5326183719512becfda058b8f15949302e71d03b0776acb",
     "apds": {
       "source": {

@@ -45,7 +45,7 @@
 
 复现已验证配置时，为这台手机设置固定的私有 `PANEL_USB_ID`，格式为 `HT6` 后接十个大写十六进制字符，与构建编号分开。交互会话的[屏幕状态回传](panel_report.h)通过单向 USB 串口发送启动过程、电量、显示驱动状态、筛选后的内核信息和触摸计数。此版本接受真人操作，不包含自动点击、截图或备忘数据库提取。
 
-构建 AMS641RW 版本时，按[输入锁](inputs.json)指定的地址和摘要，准备 SDM845 源码归档和 v6.19 面板驱动单文件，将本地路径分别设为 `SDM_SOURCE`、`PANEL_SOURCE`。`GNUMAKE` 指向 GNU Make 4.4.1 可执行文件，`NATIVE_SDK` 指向包含 `llvm/bin` 和 `sysroot` 的 SDK 目录。[build_panel.py](build_panel.py) 面向 macOS arm64，使用 Apple Clang 21.0.0 与 OpenHarmony 原生 LLVM 15.0.4 工具链。它从锁定的内核读出 IKCONFIG 配置，由 SDK Clang 生成内置符号导出表，Apple Clang 准备并编译外部模块。常规 RAM 镜像使用两个通过摘要比对的面板模块。桌面构建还需要同一命令生成的[环境光、接近和加速度计驱动](services.zh-CN.md)。请将 `fajita_apds.ko`、`fajita_accel.ko` 与 `fajita_ams641rw.ko` 放在同一目录。只有[配对启动专项](retail-ui.zh-CN.md#在-ram-中切换内核模块)可增加一对锁定的试验模块，或改用[专用 AMS641RW 诊断驱动](retail-ui.zh-CN.md#在-ram-中切换背光代码)。Kbuild 需要数 GiB 本地临时空间。更换工具链可能导致摘要变化。
+构建 AMS641RW 版本时，按[输入锁](inputs.json)指定的地址和摘要，准备 SDM845 源码归档和 v6.19 面板驱动单文件，将本地路径分别设为 `SDM_SOURCE`、`PANEL_SOURCE`。`GNUMAKE` 指向 GNU Make 4.4.1 可执行文件，`NATIVE_SDK` 指向包含 `llvm/bin` 和 `sysroot` 的 SDK 目录。[build_panel.py](build_panel.py) 面向 macOS arm64，使用 Apple Clang 21.0.0 与 OpenHarmony 原生 LLVM 15.0.4 工具链。它从锁定的内核读出 IKCONFIG 配置，由 SDK Clang 生成内置符号导出表，Apple Clang 准备并编译外部模块。常规 RAM 镜像使用两个通过摘要比对的面板模块。桌面构建还需要同一命令生成的[环境光、接近和加速度计驱动](services.zh-CN.md)。请将 `fajita_apds.ko`、`fajita_accel.ko` 与 `fajita_ams641rw.ko` 放在同一目录。同一命令还会生成 `fajita_vibra.ko`，该模块仅打包进[触觉专项](services.zh-CN.md#触觉反馈)。只有[配对启动专项](retail-ui.zh-CN.md#在-ram-中切换内核模块)可增加一对锁定的试验模块，或改用[专用 AMS641RW 诊断驱动](retail-ui.zh-CN.md#在-ram-中切换背光代码)。Kbuild 需要数 GiB 本地临时空间。更换工具链可能导致摘要变化。
 
 ```sh
 umask 077

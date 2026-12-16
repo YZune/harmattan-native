@@ -241,7 +241,7 @@ def _checked_image(folder, *, check_shader, clock_libs=False):
                             extra is not None, bool(extra and extra.get('acoustic_check')), embedded=embedded,
                             resident=with_charger, desktop=retail_ui.mode(meta), trials=meta.get('module_trials'),
                             live_display=meta.get('live_session', {}).get('mode') == 'display',
-                            panel_driver=meta.get('panel_driver', False))
+                            panel_driver=meta.get('panel_driver', False), haptics=meta.get('probe') == 'feedback')
     require(not standalone or (extra and meta['usb_id'] is None), 'incomplete standalone image')
     late = hardware.verify(tree, folder, extra, lock.get('hardware'), standalone=standalone) or {}
     copy = meta.get('rescue_copy')
@@ -273,6 +273,7 @@ def _checked_image(folder, *, check_shader, clock_libs=False):
             message_bus.verify(tree, meta)
             sensors.verify(tree, meta, late)
             retail_ui.pulse_service.verify(tree, meta, late)
+            retail_ui.feedback.verify(tree, meta)
         provider = 'usr/share/contextkit/providers/fajita.context'
         require(tree.resolve(message_bus.SESSION if ui else 'etc/bus.conf') ==
                 session_bus(True, ui, extended=extra.get('desktop')) and
@@ -1104,7 +1105,10 @@ def _panel(meta, session, *, expired_scan, samples=None, threads=None, motion=No
         result['retail_ui']['battery'] = retail_ui.check_battery(text)
         result['retail_ui']['audio'] = retail_ui.pulse_service.check_runtime(text)
         result['retail_ui']['system_info'] = retail_ui.check_system_info(text)
-        result['retail_ui']['buses'] = message_bus.check_runtime(text)
+        haptics = meta.get('probe') == 'feedback'
+        result['retail_ui']['buses'] = message_bus.check_runtime(text, haptics=haptics)
+        if haptics:
+            result['retail_ui']['feedback'] = retail_ui.feedback.check_runtime(text)
         result['retail_ui']['sensors'] = sensors.check_runtime(text, lock_probe=meta.get('probe') == 'lock')
         photos = desktop.check_index(text, meta)
         if photos is not None:

@@ -8,13 +8,14 @@ import device_mode
 import launcher
 import sensors
 import pulse_service
+import feedback
 import sysuid
 import xserver
 import retail_pixels as pixels
 from image import require, sha
 
 CHECK_SECONDS = 150
-PROBES = ('wallpaper', 'phone', 'keyboard', 'launch', 'lock', 'clock')
+PROBES = ('wallpaper', 'phone', 'keyboard', 'feedback', 'launch', 'lock', 'clock')
 DCP = 'usr/bin/duicontrolpanel.launch'
 LOCK = 'usr/lib/meegotouch/applicationextensions/libsysuid-screenlock-nokia.so'
 MAIN = 'usr/share/applications/duicontrolpanel.desktop'
@@ -426,7 +427,7 @@ def client_owners(text, roles):
     for role, (program, module) in roles.items():
         lines = re.findall(rf'^PROCESS {role} (.*)$', text, re.M)
         gui = int(program != xserver.SERVER and role not in device_mode.CLIENTS and
-                  role not in sensors.CLIENTS and role not in
+                  role not in sensors.CLIENTS and role not in feedback.CLIENTS and role not in
                   ('ScreenService', 'Store', 'Freedreno', 'Policy', 'KeyService', 'PolicyContext'))
         executable = launcher.DAEMON if program in launcher.APPS else program
         parsed = re.fullmatch(rf'/{re.escape(executable)} pid=([1-9]\d*) QtGui={gui} '

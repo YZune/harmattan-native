@@ -64,7 +64,11 @@ int main(int argc, char **argv) {
         "org.gnome.GConf", "com.nokia.dsme", "com.nokia.mce", "com.nokia.time",
         "com.nokia.system_ui", "org.freedesktop.ohm", "org.maemo.resource.manager",
         "com.nokia.policy.pcfd", "com.nokia.SensorService", "com.nokia.bme",
-        "org.pulseaudio.Server", NULL
+        "org.pulseaudio.Server",
+#ifdef PROBE_FEEDBACK
+        "com.nokia.NonGraphicFeedback1", "com.nokia.NonGraphicFeedback1.Backend",
+#endif
+        NULL
     };
     const char *const clients[] = {
         "com.nokia.MServiceFw", "org.freedesktop.Tracker1", "org.freedesktop.Tracker1.Miner.Files",

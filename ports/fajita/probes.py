@@ -17,6 +17,7 @@ CASES = {
     'wallpaper': (38500, 'settings light wallpaper preview editor_home reopened discarded chosen applied',
                   1, ('duicontrolpanel.launch',)),
 }
+CASES['feedback'] = CASES['keyboard']
 
 
 # Include the full alarm list around the 42 x 43 Add button, or the full
@@ -79,7 +80,7 @@ def check_session(session, text, meta):
     elif name == 'clock':
         roles.update(dict.fromkeys(extra.split(), 'clock'))
         clients.update(Clock=apps.CLIENTS['Clock'], ClockViews=('usr/bin/clock', 'libmeegotouchviews.so.0'))
-    elif name == 'keyboard':
+    elif name in ('keyboard', 'feedback'):
         roles.update(dict.fromkeys(extra.split(), 'notes'))
         clients.update(ui.KEYBOARD_CLIENTS, ProbeNotes=apps.CLIENTS['DailyNotes'])
         pixels.check_shadow_sources(text, (('note', 523), ('text', 523)))

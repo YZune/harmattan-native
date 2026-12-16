@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only
-"""Reproduce the pinned arm64 panel and sensor modules on macOS. No USB or network."""
+"""Reproduce the pinned arm64 panel, sensor and haptics modules on macOS. No USB or network."""
 import argparse
 from contextlib import nullcontext
 import gzip
@@ -17,6 +17,7 @@ import tempfile
 import ams641rw
 from image import file_sha, require, sha
 import packages
+import vibra
 
 SRC = Path(__file__).resolve().parent
 
@@ -142,14 +143,18 @@ def build(args):
         kbuild(obj, '/usr/bin/clang', 'modules', f'M={modules}')
         for name, field in [('fajita_ams641rw', 'sha256'), ('fajita_panel_state', 'state_sha256')]:
             publish(modules, name, name, lock['ams641rw'][field])
-        for key in ('apds', 'accel'):
+        for key in ('apds', 'accel', 'vibra'):
             folder = work/key
             folder.mkdir()
             pin = lock['hardware'][key]
             for name, digest in pin['source'].items():
-                require(file_sha(SRC/name) == digest, 'changed sensor driver '+name)
+                require(file_sha(SRC/name) == digest, 'changed board driver '+name)
                 shutil.copyfile(SRC/name, folder/name)
             module = 'fajita_'+key
+            if key == 'vibra':
+                driver = vibra.adapt((linux/vibra.UPSTREAM).read_bytes(), pin)
+                require(sha(driver) == pin['adapted'], 'unexpected SPMI haptics adaptation')
+                (folder/(module+'.c')).write_bytes(driver)
             (folder/'Kbuild').write_text(f'obj-m := {module}.o\n')
             kbuild(obj, '/usr/bin/clang', 'modules', f'M={folder}')
             publish(folder, module, module, pin['sha256'])

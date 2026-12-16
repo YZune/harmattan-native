@@ -85,6 +85,21 @@ The separate Settings replay passed its 40 frame checks, including the battery a
 
 The three temporary boots returned to fastboot with unchanged A/B state. The five-minute interactive and resident candidates passed offline verification with the same 6,596 PR1.3 inputs and identical hardware pack. They were not installed. These checks did not cover manual visibility, touch, audible playback, charger control, low battery or switching power saving.
 
+## Haptic feedback
+
+Only the offline [feedback diagnostic](retail-ui.md#short-diagnostics) includes this work. The interactive desktop, ordinary keyboard replay and resident images keep their previous services and device drivers. The startup counts below still describe the verified desktop.
+
+The PR1.3 job group `/etc/init/xsession/group-desktop.conf` starts `immvibed`, `ngfd` and `mfeedbackd` after Home. [PID 1](feedback.h) launches the original programs as the session user. The diagnostic keeps two paths to the same TouchSense daemon.
+
+* **Touch** — The original `meegofeedbackd` reads the player socket, reaction maps and GConf priorities. Its reaction-map source sees Xorg's translated touch device at `/dev/input/ts`. Its vibration backend uses `libimmvibe` and the request and reply FIFOs in `/var/run/immvibed`. The theme effects and the 6,500 µs latency and 1,000 ms duration limits come from the original filesystem.
+* **Notifications** — A [one-shot client](ngf-check.c) requests the original `warning_tacticon` event through libngf. OHM owns `com.nokia.NonGraphicFeedback1` on the system bus. Its notification and vibration policies mediate access to `ngfd`, which owns the `.Backend` name on that bus. The [offline configuration](feedback.py) retains the original D-Bus, transform, resource, profile and ImmVibe plugins and event files. Sound playback, calls and backlight control stay outside this diagnostic.
+
+The locked SDM845 driver accepts rumble effects. The RM-696 daemon uploads 32 custom periodic effects to `/dev/input/vibra`, each with 306 words and a 6 ms period and duration. The [input driver](vibra_ff.h) accepts that ABI, keeps the original Linux SPMI register and fault handling and uses the PMI8998 carrier at the board's 4,255 µs period. [Pulse density](vibra_wave.h) sets the amplitude. Balanced and braking cycles stop drive. The provisional ceiling is 18 steps of 116 mV. The motor response and strength still need physical comparison.
+
+The host checks the original inputs, the driver build and the 32 waveforms. [Capture verification](feedback.py) additionally requires the original processes and modules, both system bus owners, both sockets and FIFOs, and all 32 slots owned by `immvibed`. It checks a successful NGF reply and separate readbacks during the notification and the four-key interval. Enable, play and voltage registers must agree with the driver. Every observed start must have a matching stop. These checks cannot establish how the vibration feels.
+
+On 16 December 2026 the first paired RAM candidate used the keyboard replay. Its USB report stopped after the initial sensor samples, before any desktop frame or haptics result. No paired fastboot return was verified within 215 seconds. The cause is unknown. The run stopped without a retry. Keep the evidence private and follow the [device precautions](README.md#physical-device-precautions) before any further device work. The separate `--probe feedback` image has only passed offline checks.
+
 ## Original file indexing
 
 The original `/etc/init/xsession/group-load-launcher.conf` starts the `tracker-miner` job. Its `tracker-miner.conf` selects the same `tracker-miner-fs` used here. The [build inputs](desktop.py) pin the original `tracker-store`, on-demand `tracker-extract`, MIME cache and JPEG and MP3 extraction plugins. The index covers only files visible in the temporary system. The desktop does not mount personal data partitions.
@@ -108,5 +123,5 @@ Continue in dependency order using the PR1.3 jobs under `/etc/init`.
 
 1. **Sensors** — Check physical turns, occlusion, illumination and stability separately. Trace the magnetometer and calibration inputs before enabling heading.
 2. **Battery and audio** — Check charger connection changes, low battery and power-saving transitions. Trace the remaining route policy, device-specific tuning and feedback services. Verify audible output separately.
-3. **Feedback** — The image includes the libngf client library. The `immvibed`, `ngfd` and `mfeedbackd` jobs lack their original programs. Trace the board actuator and the original notification and feedback services before testing touch feedback.
+3. **Feedback** — Resolve the interrupted session, check the paired return and verify both [haptic paths](#haptic-feedback) on the phone. Check physical feel, strength settings and silence before enabling them in the regular desktop.
 4. **Session services** — `xsession/group-load-launcher.conf` also starts `ohm-session-agent`, `clipboard`, `contactsd` and `commhistoryd`. Check their individual jobs, ownership, data changes and client subscriptions. Offline Contacts and the dialer do not establish calls, SMS or sync.

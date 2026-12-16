@@ -4,6 +4,7 @@ from pathlib import Path
 import re
 import stat
 
+import feedback
 from image import require, sha
 from retail_pixels import decode
 
@@ -103,6 +104,10 @@ def verify(tree, meta):
     require(tree.resolve(BATTERY) == battery_keys(tree.resolve(references[BATTERY])),
             'unexpected battery provider keys')
     configs = {p for p in PIN if p.startswith('etc/ohm/')} | {'etc/ohm/dres.original'}
+    modules = MODULES
+    if meta.get('probe') == 'feedback':
+        configs.update(p for p in feedback.PINS if p.startswith('etc/ohm/'))
+        modules += ('notification', 'vibra')
     require({p for p in tree.rows if p.startswith('etc/ohm/') and not stat.S_ISDIR(tree.rows[p].mode)}
             == configs, 'unexpected OHM configuration')
     require(tree.resolve(DRES) == rules(tree.resolve('etc/ohm/dres.original')) and
@@ -113,7 +118,7 @@ def verify(tree, meta):
                                        'libsysuid-screenlock-nokia.so', 'libsysuid-volume-nokia.so'}
     for folder, expected in ((PLUGINS, {PLUGINS+p for p in extensions}),
                              (DESCRIPTORS, {p for p in PIN if p.startswith(DESCRIPTORS)}),
-                             (OHM, {OHM+'libohm_'+n+'.so' for n in MODULES})):
+                             (OHM, {OHM+'libohm_'+n+'.so' for n in modules})):
         require({p for p in tree.rows if p.startswith(folder)} == expected, 'unexpected files in '+folder)
     require(b'[StatusIndicatorMenu]\ndefault = StatusIndicatorMenuVerticalView' in tree.resolve(
                 'usr/share/themes/blanco/meegotouch/sysuid/sysuid.conf') and

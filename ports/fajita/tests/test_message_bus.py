@@ -7,6 +7,7 @@ from xml.etree import ElementTree as ET
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import build
+import feedback
 import image
 import message_bus as bus
 
@@ -23,7 +24,14 @@ class MessageBus(unittest.TestCase):
         </busconfig>'''
         with patch.dict(bus.PIN, {bus.ORIGINAL: ('/reference', image.sha(original))}):
             system = ET.fromstring(bus.system_bus(original))
+            enabled = ET.fromstring(bus.system_bus(original, haptics=True)).find('policy')
             self.assertRaises(ValueError, bus.system_bus, original+b' ')
+        self.assertEqual({a.get('own') for a in enabled.findall('allow[@own]')},
+                         set(bus.SYSTEM_NAMES) | feedback.ROUTES.keys())
+        callback = enabled.find(f'allow[@send_interface="{feedback.SERVICE}"]')
+        self.assertEqual(callback.get('send_member'), 'Status')
+        self.assertEqual(callback.get('send_path'), '/com/nokia/NonGraphicFeedback1')
+        self.assertNotIn(feedback.SERVICE.encode(), ET.tostring(system))
         session = ET.fromstring(build.session_bus(True, True, extended=True))
         for root, kind, address, directory in (
                 (system, 'system', '/var/run/dbus/system_bus_socket', 'system-services'),
@@ -77,6 +85,14 @@ class MessageBus(unittest.TestCase):
                 lines.append(f'BUS {side} {name} pid={pids[role]} other=0')
         text = '\n'.join(lines)+'\n'
         self.assertEqual(bus.check_runtime(text), {'system': 11, 'session': 8})
+        extra = (f'OWNER Notification pid=700 uid=1000 gid=1000\n'
+                 f'BUS system {feedback.SERVICE} pid={pids["Policy"]} other=0\n'
+                 f'BUS system {feedback.BACKEND} pid=700 other=0\n')
+        self.assertEqual(bus.check_runtime(text+extra, haptics=True), {'system': 13, 'session': 8})
+        self.assertRaises(ValueError, bus.check_runtime, text+extra)
+        for wrong in ('', extra.replace('BUS system', 'BUS session'),
+                      extra.replace(f'pid={pids["Policy"]}', 'pid=700'), extra.replace('other=0', 'other=1')):
+            self.assertRaises(ValueError, bus.check_runtime, text+wrong, haptics=True)
         for bad in (text.replace('distinct=1', 'distinct=0'), text.replace('other=0', 'other=1', 1),
                     text.replace('BUS system com.nokia.mce', 'BUS session com.nokia.mce'),
                     text.replace('BUS system com.nokia.SensorService', 'BUS session com.nokia.SensorService'),
