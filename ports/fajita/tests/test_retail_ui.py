@@ -358,8 +358,8 @@ class RetailUI(unittest.TestCase):
         strokes = {c: bytes([i+1])*3*(1+i%3) for i, c in enumerate(chars)}
         pins = tuple(image.sha(strokes[c]*36) for c in chars)
 
-        def bar(text):
-            line = b''.join(strokes[c]+bytes(3) for c in text)
+        def bar(text, *, joined=False):
+            line = b''.join(strokes[c]+(b'' if joined and c == '4' else bytes(3)) for c in text)
             return (bytes(1440-len(line))+line)*36
 
         with patch.object(ui.pixels, '_STATUS_TIME', pins):
@@ -367,6 +367,14 @@ class RetailUI(unittest.TestCase):
             ui.check_status_time(bar('7:59'), 1704067202)
             ui.check_status_time(bar('23:59'), 1704124799)
             ui.check_status_time(bar('0:00'), 1704124800)
+            adjacent = bar('9:41', joined=True)
+            ui.check_status_time(adjacent, 1704067200+101*60)
+            with self.assertRaisesRegex(ValueError, 'stale'):
+                ui.check_status_time(adjacent, 1704067200+102*60+4)
+            damaged = bytearray(adjacent)
+            damaged[-3-len(strokes['1'])] ^= 1
+            with self.assertRaisesRegex(ValueError, 'glyph'):
+                ui.check_status_time(damaged, 1704067200+101*60)
             for text in ('', '7:59', '8:01', '8:0', '8:60', '24:00', '8::00', '8000'):
                 with self.subTest(text=text), self.assertRaises(ValueError):
                     ui.check_status_time(bar(text), 1704067204)

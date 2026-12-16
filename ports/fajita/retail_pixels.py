@@ -153,10 +153,19 @@ def status_time(rgb):
         if not lit:
             continue
         columns = list(run)
-        glyph = b''.join(rgb[y*1440+columns[0]*3:y*1440+columns[-1]*3+3] for y in range(36))
-        digest = sha(glyph)
-        require(digest in _STATUS_TIME, 'unexpected status clock glyph')
-        text += '0123456789:'[_STATUS_TIME.index(digest)]
+        start, stop = columns[0], columns[-1]+1
+        # Consecutive digits such as 41 can touch. Consume only complete
+        # pinned glyphs, with no skipped columns even inside a joined run.
+        while start < stop:
+            for end in range(stop, start, -1):
+                glyph = b''.join(rgb[y*1440+start*3:y*1440+end*3] for y in range(36))
+                digest = sha(glyph)
+                if digest in _STATUS_TIME:
+                    text += '0123456789:'[_STATUS_TIME.index(digest)]
+                    start = end
+                    break
+            else:
+                raise ValueError('unexpected status clock glyph')
     require(re.fullmatch(r'(?:[0-9]|1[0-9]|2[0-3]):[0-5][0-9]', text), 'invalid status clock')
     return text
 

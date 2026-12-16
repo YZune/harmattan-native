@@ -50,6 +50,8 @@ The 6T does not run the Nokia hardware watchdog. A [private socket](mode_heartbe
 
 The Apps, Desktop and Motion replays sample the session clock on two launcher captures at least 90 seconds apart. [Verification](retail_ui.py) reads the [original digits](retail_pixels.py) back from the active page. On 90 earlier launcher captures, each digit and the colon had a single hash over all 36 rows of the black status bar. Each digit appeared in at least six runs. The check allows the original wake window and one partial second at rollover. It compares against the running RAM clock, which can lag the host by the transfer and boot time.
 
+In a 6T capture at `9:41`, columns 458–466 matched the original 4 and 467–472 matched the original 1. No black column separated them. The host checks a continuous run of lit columns against whole glyphs and requires an exact match for every column. The digit hashes, timing limits and on-device rendering are unchanged.
+
 ### Battery and charge indication
 
 The RX-71 battery daemon drives Nokia's gauge and charger, including GPIO writes. The 6T has different chips. A [read-only BME endpoint](bme-socket.h) reads the bq27411 gauge and the charger online flag when available. It uses PR1.3 `libbmeipc` for the status request and updates the original event counters on change. The low and full flags come from the gauge. This path never programs charging.
