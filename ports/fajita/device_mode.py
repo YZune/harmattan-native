@@ -115,7 +115,8 @@ def verify(tree, meta):
     require(tree.resolve(CONFIG) == config(tree.resolve(ORIGINAL)), 'changed PR1.3 key or lock policy')
     peer = tree.resolve('bin/battery-hal')
     require(all(t in peer for t in (b'AddonIsReady', b'SetMultipleProperties', b'battery_state_changed',
-                                     b'battery.charge_level.percentage', b'battery.voltage.current')) and
+                                     b'battery.charge_level.percentage', b'battery.charge_level.current',
+                                     b'battery.charge_level.design', b'battery.voltage.current')) and
             b'com.nokia.bme.signal' not in tree.resolve('bin/power-context') and
             all(t in tree.resolve('init') for t in (b'HALD_DIRECT_ADDR', b'/bin/battery-hal',
                                                      b'/usr/lib/hal/hald-addon-bme')) and

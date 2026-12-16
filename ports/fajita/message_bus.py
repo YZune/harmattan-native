@@ -8,6 +8,7 @@ import device_mode
 import feedback
 import sensors
 import sysuid
+import xsession
 from image import require, sha
 
 SYSTEM = 'etc/dbus-1/system.conf'
@@ -110,6 +111,7 @@ ROUTES = {
         'org.freedesktop.Tracker1.Miner.Userguides': 'FileMiner',
         'com.nokia.systemui.ScreenLock': 'ScreenLock',
         'org.maemo.mcompositor.context': 'Compositor',
+        **xsession.ROUTES,
     },
 }
 PROCESSES = {
@@ -122,6 +124,7 @@ PROCESSES = {
     'Mapper': ('usr/bin/mservicemapper', 'libQtDBus.so'),
     'TrackerStore': (desktop.STORE, 'libtracker-data.so'),
     'FileMiner': (desktop.MINER, 'libtracker-miner-0.10.so'),
+    **xsession.PROCESSES,
 }
 
 
@@ -146,9 +149,16 @@ def check_runtime(text, *, haptics=False):
         pids[role] = m[1]
         if role in PROCESSES:
             path, module = PROCESSES[role]
-            expected = f'/{path} pid={m[1]} QtGui={int(role == "FileMiner")} {module}=1 emulation=0'
+            gui = int(role in ('FileMiner', 'ContactsDaemon', 'History', 'Clipboard'))
+            expected = f'/{path} pid={m[1]} QtGui={gui} {module}=1 emulation=0'
             require(re.findall(r'^PROCESS '+role+r' (.*)$', text, re.M) == [expected],
                     'missing original process '+role)
+    for label, (role, module) in xsession.MODULES.items():
+        path = (PROCESSES | sysuid.CLIENTS)[role][0]
+        expected = f'/{path} pid={pids[role]} QtGui={int(role != "Policy")} {module}=1 emulation=0'
+        require(re.findall(r'^PROCESS '+label+r' (.*)$', text, re.M) == [expected] and
+                re.findall(r'^OWNER '+label+r' (.*)$', text, re.M) == [f'pid={pids[role]} uid=1000 gid=1000'],
+                'wrong session module owner '+label)
     expected = [f'{side} {service} pid={pids[role]} other=0' for side, routes in expected_routes.items()
                 for service, role in routes.items()]
     require(sorted(re.findall(r'^BUS (.*)$', text, re.M)) == sorted(expected), 'wrong D-Bus service placement')

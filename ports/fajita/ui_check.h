@@ -423,9 +423,32 @@ static void inspect_applet(const char *label, const char *path) {
 #ifdef PROBE_NAME
 static long probe_drain;
 #endif
+/* A real sysuid charging banner can still cover the first icon row.
+ * Compare one line of Home with the current scene before starting the
+ * script. Leave all drawing, input intervals and capture checks intact. */
+static int home_obscured(void) {
+    const int row = 80;
+    XImage *home = XGetImage(screen_reader(), win[DESKTOP], row, 0, 1, WIDTH, AllPlanes, ZPixmap);
+    if (!home)
+        return 0;
+    int covered = 0;
+    for (int x = 0; x < WIDTH; ++x) {
+        unsigned shown;
+        memcpy(&shown, previous + 4 * (row * WIDTH + x), sizeof shown);
+        if ((shown ^ XGetPixel(home, 0, WIDTH - 1 - x)) & 0xffffff) {
+            covered = 1;
+            break;
+        }
+    }
+    XDestroyImage(home);
+    return covered;
+}
+
 static void ui_check(long now) {
+    static long offset;
+    long elapsed = now - ready - offset;
 #ifdef DESKTOP_CHECK
-    inspect_keyboard(now - ready);
+    inspect_keyboard(elapsed);
 #endif
     static unsigned step;
     static enum role expected = DESKTOP;
@@ -437,9 +460,19 @@ static void ui_check(long now) {
         workload_tick = 0;
     }
 #endif
-    if (step >= sizeof steps / sizeof steps[0] || now - ready < replay_time(step) ||
+    if (step >= sizeof steps / sizeof steps[0] || elapsed < replay_time(step) ||
         guard.switching || guard.phase == OPENING || guard.phase == CLOSING)
         return;
+    if (!step && front == DESKTOP && win[DESKTOP]) {
+        /* The original MBanner timeout is 5 s. Cap the first capture at
+         * 6 s from ready even if the overlay never leaves. */
+        if (offset < 4500 && home_obscured()) {
+            offset += 100;
+            return;
+        }
+        if (offset)
+            printf("WM startup_overlay_ms=%ld\n", offset);
+    }
     const struct test_step *op = &steps[step++];
 #ifdef UI_TRACE
     if (!started)
@@ -771,7 +804,7 @@ static void ui_check(long now) {
             }
             printf("WM sound_slider=%d stable_ms=%ld tap_ms=%ld\n", slider.inset, slider.stable, elapsed);
             /* Keep the full 900 ms before readback and all later intervals. */
-            slider.delay = now - ready + 900 - replay_time(step);
+            slider.delay = now - ready - offset + 900 - replay_time(step);
         }
 #endif
         ui_tap(op->x, op->y);

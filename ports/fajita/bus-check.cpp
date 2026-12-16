@@ -5,6 +5,9 @@
 #include <QDBusReply>
 #include <stdio.h>
 #include <unistd.h>
+#include "session_bus.h"
+
+static SessionState state = {-1, -1, -1, 0, 0};
 
 static bool owners(QDBusConnection connection, QDBusConnectionInterface *other,
                    const char *side, const char *const *names) {
@@ -18,6 +21,17 @@ static bool owners(QDBusConnection connection, QDBusConnectionInterface *other,
         if (owner.isValid() && owner.value().startsWith(QLatin1Char(':'))) {
             QDBusReply<uint> id = bus->servicePid(owner.value());
             QDBusReply<uint> uid = bus->serviceUid(owner.value());
+            if (name == QLatin1String(playback))
+                state.mute = playback_mute(connection, owner.value());
+            if (name == QLatin1String(contacts)) {
+                QDBusMessage query = QDBusMessage::createMethodCall(owner.value(), QLatin1String("/"),
+                    QLatin1String("com.nokia.contacts.importprogress"), QLatin1String("hasActiveImports"));
+                QDBusReply<QStringList> reply = connection.call(query, QDBus::Block, 800);
+                if (reply.isValid())
+                    state.imports = reply.value().size();
+            }
+            if (name == QLatin1String(observer))
+                good &= channel_filters(connection, owner.value(), state);
             if (name == QLatin1String("com.nokia.mce")) {
                 QDBusMessage query = QDBusMessage::createMethodCall(owner.value(),
                     QLatin1String("/com/nokia/mce/request"), QLatin1String("com.nokia.mce.request"),
@@ -74,9 +88,13 @@ int main(int argc, char **argv) {
         "com.nokia.MServiceFw", "org.freedesktop.Tracker1", "org.freedesktop.Tracker1.Miner.Files",
         "org.freedesktop.Tracker1.Miner.Files.Index", "org.freedesktop.Tracker1.Miner.Applications",
         "org.freedesktop.Tracker1.Miner.Userguides", "com.nokia.systemui.ScreenLock",
-        "org.maemo.mcompositor.context", NULL
+        "org.maemo.mcompositor.context", "org.freedesktop.ohm_session_agent", playback, contacts,
+        "com.nokia.CommHistory", observer, NULL
     };
     bool ok = owners(system, session.interface(), "system", services);
+    bool ready = session_ready(session.interface());
     ok &= owners(session, system.interface(), "session", clients);
-    return ok ? 0 : 4;
+    printf("XSESSION ready=%d mute=%d imports=%d recover=%d text=%u media=%u\n",
+           int(ready), state.mute, state.imports, state.recover, state.text, state.media);
+    return ok && ready && state.mute >= 0 && state.imports == 0 ? 0 : 4;
 }

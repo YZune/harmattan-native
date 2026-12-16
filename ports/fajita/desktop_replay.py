@@ -17,14 +17,19 @@ ROLES.update(dict.fromkeys(('book_intro', 'contacts', 'form', 'name', 'saved', '
 ROLES.update(dict.fromkeys(('faces', 'grid', 'picture', 'next', 'tools', 'favorite'), 'gallery'))
 ROLES.update(dict.fromkeys(('guide', 'chapter', 'article', 'scrolled'), 'userguide'))
 ROLES.update(phone='call-history', messages='messaging-ui')
+HISTORY_CLIENTS = {
+    'Phone': ('usr/bin/call-history', 'libdialerui0.so'),
+    'CallHistory': ('usr/bin/call-history', 'libcommhistory.so.0'),
+    'Messages': ('usr/bin/messaging-ui', 'libmessagingwidgets0.so'),
+    'MessageHistory': ('usr/bin/messaging-ui', 'libcommhistory.so.0'),
+}
 CLIENTS = ui.SYSTEM_CLIENTS | ui.KEYBOARD_CLIENTS | ui.sysuid.MENU_CLIENTS | {
     'Store': (desktop.STORE, 'libtracker-data.so'),
     'BookInput': (desktop.CONTACTS, 'libminputcontext.so'),
     'AddressBook': (desktop.CONTACTS, 'libqtcontacts_tracker.so'),
     'Gallery': (desktop.GALLERY, 'libgallerycore.so'),
     'Guide': (desktop.GUIDE, 'libQtWebKit.so'),
-    'Phone': ('usr/bin/call-history', 'libdialerui0.so'),
-    'Messages': ('usr/bin/messaging-ui', 'libmessagingwidgets0.so'),
+    **HISTORY_CLIENTS,
 }
 
 # Stable PR1.3 regions in logical coordinates. Keep time, blinking caret,

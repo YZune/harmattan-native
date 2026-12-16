@@ -13,6 +13,7 @@ import image
 import hardware
 import compositor
 import xserver
+import xsession
 import launcher
 import retail_ui
 import message_bus
@@ -39,7 +40,7 @@ def session_bus(sound, retail=False, *, extended=False):
         data = data.replace(b'    <allow own="org.harmattan.Fajita.Power"/>\n', b'')
         anchor = b'    <allow own="com.nokia.sysuid"/>'
         require(data.count(anchor) == 1, 'unexpected D-Bus policy')
-        names = retail_ui.SERVICES + (desktop.SERVICES if extended else ())
+        names = retail_ui.SERVICES + (desktop.SERVICES + tuple(xsession.ROUTES) if extended else ())
         data = data.replace(anchor, anchor + b''.join(
             f'\n    <allow own="{name}"/>'.encode() for name in names))
         for name in message_bus.SYSTEM_NAMES:
@@ -505,6 +506,7 @@ def create(args):
         if retail_mode:
             sensors.select(retail, tree, args.ams641rw, lock['hardware'])
             message_bus.select(retail)
+            xsession.select(retail)
             pulse_service.select(retail)
             if probe == 'feedback':
                 feedback.select(retail, tree, args.ams641rw, lock['hardware'])

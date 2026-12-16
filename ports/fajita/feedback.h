@@ -37,12 +37,9 @@ static int vibra_node(void) {
 static void prepare_feedback(void) {
     say("VIBRA preparing\n");
     feedback_checkpoint();
-    /* The profile plug-in also reads xsession/dbus's address file.
-     * Reaction maps share Xorg's translated panel, never the raw RMI. */
+    /* Reaction maps share Xorg's translated panel, never the raw RMI. */
     vibra_ready = !module("/fajita_vibra.ko") && vibra_node() &&
                   !symlink("/dev/input/pr13-touch", "/dev/input/ts") &&
-                  mode_property("/tmp/session_bus_address.user",
-                                "export DBUS_SESSION_BUS_ADDRESS=unix:path=/tmp/bus\n", 0) &&
                   !mkdir(IMM_RUN, 0755) && !chown(IMM_RUN, 0, 1000) && !chmod(IMM_RUN, 0770);
     say("VIBRA device=%d\n", vibra_ready);
     feedback_checkpoint();

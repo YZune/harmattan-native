@@ -1,0 +1,60 @@
+/* Offline subset of group-load-launcher, after the Home launch.
+ * Keep PR1.3 job order and the session user's environment. */
+static pid_t miner, session_agent, contactsd, history, clipboard;
+#ifdef DESKTOP_CHECK
+static pid_t clipboard_put, clipboard_get, birthday_check;
+#endif
+#ifdef APPS_CHECK
+static pid_t music_index;
+#endif
+
+static void start_session_jobs(void) {
+    /* The original miner owns the Files service on the session bus.
+     * MyDocs is on the session tmpfs. Only the Gallery replay seeds it. */
+    miner = launch("/tmp/miner.log", (char *[]){"/usr/lib/tracker/tracker-miner-fs", NULL});
+#ifdef APPS_CHECK
+    music_index = launch("/tmp/music-index.log", (char *[]){"/usr/bin/tracker-sparql",
+                         "--update", "--file", "/etc/media.rq", NULL});
+#endif
+    session_agent = launch("/tmp/session-agent.log", (char *[]){"/usr/bin/ohm-session-agent", NULL});
+    contactsd = launch("/tmp/contactsd.log", (char *[]){"/usr/bin/contactsd", NULL});
+    history = launch("/tmp/commhistoryd.log", (char *[]){"/usr/bin/commhistoryd", NULL});
+    clipboard = launch("/tmp/clipboard.log", (char *[]){"/usr/bin/clipboard", NULL});
+}
+
+static void report_session_jobs(void) {
+    process_report(miner, "FileMiner", "libtracker-miner-0.10.so");
+    process_report(session_agent, "SessionAgent", "libdbus-1.so.3");
+    process_report(policy_pid, "PlaybackPolicy", "libohm_media.so");
+    process_report(contactsd, "ContactsDaemon", "libbirthdayplugin.so");
+    process_report(contactsd, "ContactsEngine", "libqtcontacts_tracker.so");
+    process_report(contactsd, "ContactsOwner", "libfajita-contactsd.so");
+    process_report(contactsd, "ContactsCleanup", "libgarbagecollectorplugin.so");
+    process_report(contactsd, "ContactsFixes", "libcontactshotfixesplugin.so");
+    process_report(history, "History", "libcommhistory.so.0");
+    process_report(history, "HistoryObserver", "libtelepathy-qt4.so.1");
+    process_report(clipboard, "Clipboard", "libQtGui.so.4");
+#ifdef DESKTOP_CHECK
+    clipboard_put = launch("/dev/null", (char *[]){"/bin/session-check", "--put", NULL});
+#endif
+}
+
+static void poll_session_jobs(void) {
+    child_status(&miner, "tracker-miner-fs");
+    child_status(&session_agent, "ohm-session-agent");
+    child_status(&contactsd, "contactsd");
+    child_status(&history, "commhistoryd");
+    child_status(&clipboard, "clipboard");
+#ifdef DESKTOP_CHECK
+    /* The source client must have exited before a second Qt client
+     * asks for its selection. Only exit codes leave this RAM session. */
+    if (child_status(&clipboard_put, "clipboard-put"))
+        clipboard_get = launch("/dev/null", (char *[]){"/bin/session-check", "--get", NULL});
+    if (child_status(&clipboard_get, "clipboard-get"))
+        birthday_check = launch("/dev/null", (char *[]){"/bin/session-check", "--birthday", NULL});
+    child_status(&birthday_check, "birthday-check");
+#endif
+#ifdef APPS_CHECK
+    child_status(&music_index, "music-index");
+#endif
+}

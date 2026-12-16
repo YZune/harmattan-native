@@ -1,3 +1,5 @@
+#include "session_user.h"
+
 /* Only PR1.3 entry points present in this image are launchable. */
 enum client_id { UNKNOWN, CALC, NOTES, CLOCK, CALENDAR, SETTINGS, BOOK, GALLERY, MUSIC, GUIDE, PHONE, MESSAGING, CAMERA, BROWSER };
 static int launch_target(const char *name) {
@@ -12,20 +14,10 @@ static int launch_target(const char *name) {
     return UNKNOWN;
 }
 
-static int trusted_file(const struct stat *s) {
-    return S_ISREG(s->st_mode) && !s->st_uid && !s->st_gid && (s->st_mode & 07777) == 0755;
-}
-
 static int launch_label(const char *name) {
     /* Connection checks this access label. The AID and SRC labels are
      * removed from inherited metadata by the booster. They grant nothing. */
     return name && !strcmp(name, "applauncherd-launcher::access");
-}
-
-/* Only the private tmpfs store belongs to this session. Direct metadata
- * group membership and all device services remain outside this mapping. */
-static int tracker_label(const char *name) {
-    return name && (!strcmp(name, "TrackerReadAccess") || !strcmp(name, "TrackerWriteAccess"));
 }
 
 /* A shared connection needs the server GUID when DCP recreates its

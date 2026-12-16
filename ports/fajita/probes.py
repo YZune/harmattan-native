@@ -75,7 +75,7 @@ def check_session(session, text, meta):
         clients.update(applet)
     elif name == 'phone':
         roles.update(phone='call-history', messages='messaging-ui', compose='messaging-ui', inbox='messaging-ui')
-        clients.update({k: desk.CLIENTS[k] for k in ('Phone', 'Messages')})
+        clients.update(desk.HISTORY_CLIENTS)
         clients['Recipients'] = ('usr/bin/messaging-ui', 'librecipients-editor2.so.1')
     elif name == 'clock':
         roles.update(dict.fromkeys(extra.split(), 'clock'))

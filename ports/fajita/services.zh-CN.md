@@ -10,6 +10,7 @@
 |---|---|---|
 | 设备 | DSME、MCE、qmkeyd2、timed、sensord | [输入](mode_device.h)、[时钟](time-device.c)、[环境光和接近驱动](fajita_apds.c)、[加速度计驱动](fajita_accel.c)接入本机设备。检查原版状态模块、心跳、按键路径、亮度、时钟和传感器读数 |
 | 系统服务 | dbus-daemon、GConf、OHM、pcfd、sysuid、hald-addon-bme、PulseAudio | 检查总线名称、属主进程和加载模块。只启用[离线策略模块](sysuid.py)。缺少 Aegis 时，[DSME 适配](mode-peer.c)只认本次启动的 MCE |
+| 会话服务 | ohm-session-agent、contactsd、commhistoryd、clipboard | 核对[原版任务](#会话服务)、播放信号、联系人变化、Telepathy 观察者和 X11 选区 |
 | 框架和数据 | ContextKit、libbmeipc、Tracker、MServiceFw、QMAFW | [电池接口](bme-socket.h)提供本板只读状态。诺基亚 MainVolume 控制[板级增益](main_volume.h)。检查订阅值、查询结果、播放资源和 PCM 计数 |
 | 客户端 | applauncherd、M booster、Home、应用、mcompositor 和 Nokia Swipe | 复用同一桌面。服务通过后，再核对进程、实际交互、[中间帧和时序](mcompositor.zh-CN.md) |
 
@@ -20,11 +21,11 @@
 | 总线 | 套接字 | 启动时核对的名称 |
 |---|---|---|
 | 系统 | `/var/run/dbus/system_bus_socket` | GConf、DSME、MCE、timed、sysuid 的 `com.nokia.system_ui`、OHM、资源管理器、pcfd、`com.nokia.SensorService`、`com.nokia.bme`、`org.pulseaudio.Server` |
-| 会话 | `/tmp/bus` | MServiceFw、Tracker 存储、Files、Files.Index、Applications、Userguides、sysuid 的 ScreenLock、`org.maemo.mcompositor.context` |
+| 会话 | `/tmp/bus` | MServiceFw、Tracker 存储、Files、Files.Index、Applications、Userguides、sysuid 的 ScreenLock、`org.maemo.mcompositor.context`、OHM 会话代理、播放管理、contactsd 和两个 CommHistory 名称 |
 
 两条总线都以 UID 1000 运行。系统总线还接受 PulseAudio 专用账号，它只能持有 `org.pulseaudio.Server`。6T 的 RAM 环境没有完整的 Upstart、Aegis 和特权激活助手。[系统配置](message_bus.py)保留原版监听地址、EXTERNAL 认证、限制和默认拒绝规则，只开放已移植的名称和回调。系统服务目录只有 GConf 和按需激活的 SystemInfo，两者均不提权。应用仍从[会话目录](build.py)激活。按键注入、系统电源请求和蜂窝授时仍受限。
 
-[只读检查程序](bus-check.cpp)核对两个总线实例的 ID 不同，逐项查询唯一连接、UID、PID，并检查另一条总线上没有同名服务。它直接向文件索引器的唯一连接请求状态。主机将 19 个名称与 PID 1 从进程和模块取得的记录交叉核对。sysuid 跨两条总线，四个索引名称属于同一个进程。名称数量不代表进程数量。
+[只读检查程序](bus-check.cpp)核对两个总线实例的 ID 不同，逐项查询唯一连接、UID、PID，并检查另一条总线上没有同名服务。它直接向文件索引器的唯一连接请求状态。主机现将系统总线的 11 个名称、会话总线的 13 个名称与 PID 1 从进程和模块取得的记录交叉核对。sysuid 和 ohmd 各自跨两条总线，四个索引名称属于同一个进程。独立的触觉专项额外检查两个系统总线名称。
 
 ## 环境光与接近传感器
 
@@ -69,6 +70,8 @@ PID 1 依据 `/etc/init/group-mce.conf` 和 `sensord.conf` 的顺序启动 MCE �
 * 原版 `hald-addon-bme` 读取上述数据，持有 `com.nokia.bme`，广播 `battery_state_changed`。桌面缺少完整的 HAL 设备管理器。[私有接口](battery-hal.c)只接受原版插件对单个电池对象的连接，处理 libhal 直连所需的 `AddonIsReady` 和 `SetMultipleProperties`。它不枚举硬件，也不代发 BME 信号。
 * MCE 加载原版 `libbattery.so` 和 `libpowersavemode.so`。[检查程序](bus-check.cpp)向 MCE 的唯一连接查询 `get_psm_state`。验收将插件 PID、HAL 属性和信号与原版 [ContextKit 和 QmBattery 客户端](retail-ui.zh-CN.md#电池与充电指示)的读数交叉核对。低电量和充满标志由电量计提供，损耗和时间估计保持未知。
 
+原版插件通过 `battery.charge_level.design` 上报电量格数的满刻度。使用 93% 充电样本时，它上报 93/100，发出的信号为 93、100、93，而 `last_full` 为零。把这个历史字段当作满刻度，导致首次会话回放缺少 HAL 观测记录。修正后，原版插件在隔离 ARM32 环境下通过了 93% 充电和 100% 已充满两组样本核对。
+
 ## 系统音频与扬声器
 
 [锁定的 PR1.3 服务](pulse_service.py)沿用 `pulseaudio.conf` 的 `/usr/bin/pulseaudio --system`，在提供本地套接字前降权到 UID 和 GID 1002。原版启动前脚本会配置 OMAP 音频 FIFO，`system.pa` 依赖诺基亚 ALSA 声卡、通话、无线和麦克风路径。保留原版配置供核对，只加载明确列出的 6T 配置。原版程序的 ELF 依赖包含部分未启用的模块，映射这些库不会启动相应设备。
@@ -87,7 +90,7 @@ PID 1 依据 `/etc/init/group-mce.conf` 和 `sensord.conf` 的顺序启动 MCE �
 
 ## 触觉反馈
 
-目前只有离线[触觉专项](retail-ui.zh-CN.md#专项短诊断)包含这项适配。日常桌面、常规键盘回放和常驻镜像沿用原来的服务与驱动。下方启动任务统计仍以已验收的桌面为准。
+目前只有离线[触觉专项](retail-ui.zh-CN.md#专项短诊断)包含这项适配。日常桌面、常规键盘回放和常驻镜像沿用原来的服务与驱动。下方启动任务统计不含该专项。
 
 PR1.3 的 `/etc/init/xsession/group-desktop.conf` 在 Home 之后启动 `immvibed`、`ngfd` 和 `mfeedbackd`。[PID 1](feedback.h) 以会话用户身份启动原版程序。两条路径共用原版 TouchSense 守护进程。
 
@@ -100,6 +103,27 @@ PR1.3 的 `/etc/init/xsession/group-desktop.conf` 在 Home 之后启动 `immvibe
 
 2026 年 12 月 16 日，首个配对 RAM 候选版沿用键盘回放。USB 报告在传感器首批采样之后中断，未收到桌面帧或触觉结果，215 秒内也未确认配对手机返回 fastboot。原因未明，已停止且未重试。保留私有记录，继续真机工作前遵守[设备注意事项](README.zh-CN.md#真机边界)。独立的 `--probe feedback` 镜像仅通过离线检查。
 
+## 会话服务
+
+[输入清单](xsession.py)锁定 PR1.3 的 `/etc/init/xsession` 任务、原版程序、本地联系人插件和 CommHistory 激活文件。PID 1 导出会话总线的 PID 和地址，写入 `/tmp/session_bus_address.user`。启动 Home 后，以 UID 1000 按 `group-load-launcher` 的顺序启动[离线任务](xsession.h)。索引器、OHM 代理和 contactsd 保留原版 nice 值 5。PID 1 直接监测进程退出，RAM 环境暂未恢复 Upstart 按负载间隔启动、自动重启进程和重启系统的策略。
+
+* **播放管理**　文件索引器启动后，`ohm-session-agent` 在会话总线上持有 `org.freedesktop.ohm_session_agent`，通过系统总线向 OHM 通知新会话。同一个 `ohmd` 加载 `libohm_media.so`，在会话总线上提供 `org.maemo.Playback.Manager`。[检查程序](session_bus.h)先订阅再调用 `GetMute`，核对该属主单独发出的布尔信号 `Mute`。
+* **联系人**　`com.nokia.contactsd` 提供导入状态，本地运行原版生日、垃圾回收和修复插件。Qt Contacts 的 Tracker 引擎读取生日列表也需要 N9 的 Aegis 接口。[守护进程适配](contactsd-compat.c)核对运行中的程序文件，与通讯录共用[私有主目录属主检查](tracker_owner.h)，不授予元数据用户组权限。启动检查要求生日插件生成标记、回收插件写入查询文件，且活动导入列表为空。
+* **通信历史**　两份原版 D-Bus 激活文件均指向 `commhistoryd`。同一 PID 必须持有 `com.nokia.CommHistory` 和 `org.freedesktop.Telepathy.Client.CommHistory`。原版 `CommHistory.client` 声明五条过滤规则。运行中的观察者返回 `Recover=true` 和四条规则，其中 Text 的句柄类型为 0、1、2，StreamedMedia 为 1，对应位掩码 7 和 2。桌面和电话回放均要求电话与信息两个进程加载 `libcommhistory.so.0`。
+* **剪贴板**　原版 `clipboard` 通过 Qt 使用 X11 选区，没有独立的总线名称。[桌面回放客户端](session-check.cpp)写入测试选区，等管理器接管后退出，由第二个 Qt 进程读取并清空。
+
+索引器取得全部 30 张测试照片的日期和尺寸后，回放经 Tracker 新增临时联系人，在 mKCal 中核对生日事件，再删除联系人，按 Tracker ID 核对同一事件的删除标记。检查程序只读打开日历。只有 `--desktop-check` 包含该客户端，报告只记录退出码，不含剪贴板或联系人内容。
+
+2026 年 12 月 16 日，在隔离的 ARM32 QEMU 环境中，从候选镜像取出原版服务，配合 Xorg、Tracker、两条总线和临时主目录运行。已核对新增的五个名称、播放信号、观察者属性、剪贴板交接和生日增删。单独通过 D-Bus 激活 Telepathy 入口也能取得两个 CommHistory 名称。去掉会话代理后，播放管理名称消失。去掉剪贴板管理器后，交接失败。去掉属主映射后，contactsd 仍能注册，但没有生成事件。隔离环境未启动完整桌面和板级服务，整机总线检查如期未通过。离线会话不含 SIM、账号同步、通话或短信。
+
+### 2026 年 12 月 16 日配对真机会话检查
+
+测试前确认配对 6T 已回到 fastboot，A/B 状态与配对记录一致。临时 RAM 启动未启用触觉和无线功能。前两次桌面回放都核对了 24 个总线名称、四个新增进程、OHM 静音信号、空导入列表和四条观察者过滤规则。两次均通过剪贴板交接和生日增删检查。原版电话和信息各自加载了通信历史库。
+
+前两轮均未通过全部验收。首轮拍到[充电横幅](desktop.zh-CN.md)，两张同日期缩略图顺序不同，且缺少 HAL 报告。下一轮 40 张画面和 93% 电量读数均匹配。Maliit 共八次采样，第 30,808 毫秒的首次采样在原版键盘窗口中出现差异。其余七次匹配，最终两张键盘裁剪也与先前基准完全一致。两次均在 190 秒后回到 fastboot，A/B 状态不变。自动回放不能确认实际触控和面板可见性。
+
+独立构建复测保留相同程序、资源、回放时序和验收标准，通过了完整桌面和硬件核验。第 30,810 毫秒的第一次键盘采样匹配，八次源窗口采样、40 帧画面、30 张照片、系统总线 11 个名称和会话总线 13 个名称均通过。同一个 mcompositor 进程加载了 Nokia Swipe。电池插件上报 93/100 和 4,286 mV，与原版客户端一致。手机在 190 秒后返回 fastboot，A/B 状态不变。此前键盘采样差异的原因仍未确定。交互版和常驻候选版使用同一组 6,613 个原版输入和完全相同的硬件包，通过了离线核验，均未安装。
+
 ## 原版文件索引
 
 原版 `/etc/init/xsession/group-load-launcher.conf` 启动 `tracker-miner` 任务。其 `tracker-miner.conf` 指定了这里使用的 `tracker-miner-fs`。原版 `tracker-store`、按需启动的 `tracker-extract`、MIME 缓存和 JPEG、MP3 提取插件由[构建清单](desktop.py)锁定。索引范围只包含临时系统可见的内容。桌面不挂载手机的个人数据分区。
@@ -110,12 +134,12 @@ PR1.3 的 `/etc/init/xsession/group-desktop.conf` 在 Home 之后启动 `immvibe
 
 2026 年 12 月 16 日，逐项对照 PR1.3 的 `/etc/init/xsession` 两组启动任务、桌面镜像的原件路径、打包程序和配对 6T 上的进程映射。任务可能有前置条件、多条命令或不同启动器。以下仅统计各项选取的目标，不按数量推算功能完成度。
 
-| 任务组 | 原版进程已运行 | 目标程序未打包 | 其他任务 |
+| 常规桌面任务组 | 6T 已观察到的原版进程 | 目标程序未打包 | 其他任务 |
 |---|---:|---:|---|
 | `group-desktop`（26 项） | 10 | 12 | Upstart 管道、板级模块、开机动画和单点登录激活 |
-| `group-load-launcher`（22 项） | 1 | 20 | 按条件执行的 `tracker-reindex` |
+| `group-load-launcher`（22 项） | 5 | 16 | 按条件执行的 `tracker-reindex` |
 
-第一组已观察到 `dbus`、`timed`、`mthemedaemon`、`policy-cfd`、`applauncherd`、`mcompositor`、`sysuid`、`qmkeyd`、`meego-im-uiserver` 和 `mthome` 对应的原版进程。第二组为 `tracker-miner`。启动任务归属与总线地址要分开核对，例如 `timed` 随图形会话启动，在系统总线上提供服务。
+第一组已观察到 `dbus`、`timed`、`mthemedaemon`、`policy-cfd`、`applauncherd`、`mcompositor`、`sysuid`、`qmkeyd`、`meego-im-uiserver` 和 `mthome` 对应的原版进程。第二组为 `tracker-miner`、`ohm-session-agent`、`contactsd`、`commhistoryd` 和 `clipboard`。启动任务归属与总线地址要分开核对，例如 `timed` 随图形会话启动，在系统总线上提供服务。
 
 ## 尚需补齐
 
@@ -123,5 +147,5 @@ PR1.3 的 `/etc/init/xsession/group-desktop.conf` 在 Home 之后启动 `immvibe
 
 1. **传感器**　分别验证实际转动、遮挡、照度变化和稳定性。启用航向前先追踪磁力计和校准数据。
 2. **电池与音频**　继续验证充电器插拔、低电量和省电模式切换。追踪其余路由策略、设备调校和反馈服务，单独验收扬声器听感。
-3. **触觉反馈**　先排查会话中断并核对配对返回状态，在手机上验收[两条触觉路径](#触觉反馈)。确认实际手感、力度设置和静默状态后再接入常规桌面。
-4. **会话服务**　`xsession/group-load-launcher.conf` 还启动 `ohm-session-agent`、`clipboard`、`contactsd` 和 `commhistoryd`。逐项核对启动任务、服务所有权、数据变化和原版客户端订阅。离线联系人和拨号界面不能证明通话、短信或同步可用。
+3. **触觉反馈**　排查此前的会话中断，在手机上验收[两条触觉路径](#触觉反馈)。确认实际手感、力度设置和静默状态后再接入常规桌面。
+4. **会话服务**　沿[通信历史观察者](#会话服务)继续追踪本地历史记录更新和原版客户端订阅。这条路径的离线回放目前只核对模块映射和观察者属性。后续冷启动时继续核对图库同日期照片的顺序和键盘首次采样。

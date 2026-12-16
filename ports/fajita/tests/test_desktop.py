@@ -606,6 +606,8 @@ class Desktop(unittest.TestCase):
         for old, new in (('libqtcontacts_tracker.so=1', 'libqtcontacts_tracker.so=0'),
                          ('libmeego-keyboard.so=1', 'libmeego-keyboard.so=0'),
                          ('libfajita-raster.so=1', 'libfajita-raster.so=0'),
+                         ('libcommhistory.so.0=1', 'libcommhistory.so.0=0'),
+                         ('BOOSTED MessageHistory', 'BOOSTED CallHistory'),
                          ('libtracker-data.so', 'other.so'), ('uid=1000', 'uid=0'),
                          ('emulation=0', 'emulation=1'), ('MenuMedia', 'Other'),
                          ('BOOSTED Guide', 'UNKNOWN'), ('/usr/bin/applauncherd.bin', '/usr/bin/gallery')):

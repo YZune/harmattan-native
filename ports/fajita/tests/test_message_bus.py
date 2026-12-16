@@ -67,6 +67,10 @@ class MessageBus(unittest.TestCase):
                 self.assertFalse(set(bus.SYSTEM_NAMES) & set(owned))
                 self.assertIn('com.nokia.calc', owned)
         self.assertIn(b'own="org.gnome.GConf"', build.session_bus(True))
+        for name in bus.xsession.ROUTES:
+            self.assertNotIn(name.encode(), build.session_bus(True))
+            self.assertNotIn(name.encode(), build.session_bus(True, True))
+            self.assertNotIn(name.encode(), ET.tostring(system))
 
     def test_owner_proof_uses_distinct_daemons_and_matches_loaded_modules(self):
         roles = set(bus.PROCESSES).union(*(v.values() for v in bus.ROUTES.values()))
@@ -75,8 +79,14 @@ class MessageBus(unittest.TestCase):
                  ('system bus', 'qdbus ListNames', 'services', 'service mapper', 'bus owners')]
         lines.append('BUSES distinct=1')
         for role, (path, module) in bus.PROCESSES.items():
-            lines.append(f'PROCESS {role} /{path} pid={pids[role]} QtGui={int(role == "FileMiner")} '
+            gui = role in ('FileMiner', 'ContactsDaemon', 'History', 'Clipboard')
+            lines.append(f'PROCESS {role} /{path} pid={pids[role]} QtGui={int(gui)} '
                          f'{module}=1 emulation=0')
+        for label, (role, module) in bus.xsession.MODULES.items():
+            path = (bus.PROCESSES | bus.sysuid.CLIENTS)[role][0]
+            lines.append(f'PROCESS {label} /{path} pid={pids[role]} QtGui={int(role != "Policy")} '
+                         f'{module}=1 emulation=0')
+            lines.append(f'OWNER {label} pid={pids[role]} uid=1000 gid=1000')
         for role, pid in pids.items():
             uid = 1002 if role == 'SoundServer' else 1000
             lines.append(f'OWNER {role} pid={pid} uid={uid} gid={uid}')
@@ -84,11 +94,11 @@ class MessageBus(unittest.TestCase):
             for name, role in routes.items():
                 lines.append(f'BUS {side} {name} pid={pids[role]} other=0')
         text = '\n'.join(lines)+'\n'
-        self.assertEqual(bus.check_runtime(text), {'system': 11, 'session': 8})
+        self.assertEqual(bus.check_runtime(text), {'system': 11, 'session': 13})
         extra = (f'OWNER Notification pid=700 uid=1000 gid=1000\n'
                  f'BUS system {feedback.SERVICE} pid={pids["Policy"]} other=0\n'
                  f'BUS system {feedback.BACKEND} pid=700 other=0\n')
-        self.assertEqual(bus.check_runtime(text+extra, haptics=True), {'system': 13, 'session': 8})
+        self.assertEqual(bus.check_runtime(text+extra, haptics=True), {'system': 13, 'session': 13})
         self.assertRaises(ValueError, bus.check_runtime, text+extra)
         for wrong in ('', extra.replace('BUS system', 'BUS session'),
                       extra.replace(f'pid={pids["Policy"]}', 'pid=700'), extra.replace('other=0', 'other=1')):
@@ -96,6 +106,14 @@ class MessageBus(unittest.TestCase):
         for bad in (text.replace('distinct=1', 'distinct=0'), text.replace('other=0', 'other=1', 1),
                     text.replace('BUS system com.nokia.mce', 'BUS session com.nokia.mce'),
                     text.replace('BUS system com.nokia.SensorService', 'BUS session com.nokia.SensorService'),
+                    text.replace('BUS session org.freedesktop.ohm_session_agent', 'BUS system org.freedesktop.ohm_session_agent'),
+                    text.replace(f'Playback.Manager pid={pids["Policy"]}', f'Playback.Manager pid={pids["SessionAgent"]}'),
+                    text.replace('Telepathy.Client.CommHistory pid=', 'Telepathy.Client.CommHistory pid=9'),
+                    text.replace('OWNER ContactsOwner pid=', 'OWNER ContactsOwner pid=9'),
+                    text.replace('libohm_media.so=1', 'libohm_media.so=0'),
+                    text.replace('libbirthdayplugin.so=1', 'libbirthdayplugin.so=0'),
+                    text.replace('libtelepathy-qt4.so.1=1', 'libtelepathy-qt4.so.1=0'),
+                    text.replace('/usr/bin/clipboard', '/usr/bin/other'),
                     text.replace('BatteryAddon pid=', 'BatteryAddon pid=9', 1),
                     text.replace('uid=1002', 'uid=1000'),
                     text.replace('org.pulseaudio.Server pid=', 'org.pulseaudio.Server pid=9'),

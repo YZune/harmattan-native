@@ -10,6 +10,7 @@ For each feature, identify the startup job, service description, plugins and act
 |---|---|---|
 | Devices | DSME, MCE, qmkeyd2, timed, sensord | The [input](mode_device.h), [clock](time-device.c), [light and proximity](fajita_apds.c) and [accelerometer](fajita_accel.c) paths connect to the board. Check the original state modules, heartbeat, key paths, brightness, clock and sensor readings |
 | System services | dbus-daemon, GConf, OHM, pcfd, sysuid, hald-addon-bme, PulseAudio | Check names, owning processes and loaded modules. Only the [offline policy modules](sysuid.py) are enabled. In the absence of Aegis the [DSME adapter](mode-peer.c) recognizes only the MCE started in this boot |
+| Session services | ohm-session-agent, contactsd, commhistoryd, clipboard | Check the [original jobs](#session-services), playback signal, contact changes, Telepathy observer and X11 selection |
 | Frameworks and data | ContextKit, libbmeipc, Tracker, MServiceFw, QMAFW | The [battery interface](bme-socket.h) provides read-only board status. Nokia MainVolume controls the [board gain](main_volume.h). Check subscriptions, query results, playback resources and PCM counters |
 | Clients | applauncherd, M booster, Home, applications, mcompositor and Nokia Swipe | Use the same desktop throughout. After checking services, verify processes, interactions, [intermediate frames and timing](mcompositor.md) |
 
@@ -20,11 +21,11 @@ The original `/etc/init/group-dbus.conf`, `/etc/init/dbus.conf` and `/etc/init/x
 | Bus | Socket | Names checked at startup |
 |---|---|---|
 | System | `/var/run/dbus/system_bus_socket` | GConf, DSME, MCE, timed, sysuid's `com.nokia.system_ui`, OHM, resource manager, pcfd, `com.nokia.SensorService`, `com.nokia.bme` and `org.pulseaudio.Server` |
-| Session | `/tmp/bus` | MServiceFw, Tracker store, Files, Files.Index, Applications, Userguides, sysuid's ScreenLock and `org.maemo.mcompositor.context` |
+| Session | `/tmp/bus` | MServiceFw, Tracker store, Files, Files.Index, Applications, Userguides, sysuid's ScreenLock, `org.maemo.mcompositor.context`, OHM session agent, Playback Manager, contactsd and both CommHistory names |
 
 Both buses run as UID 1000. The system bus also accepts the dedicated PulseAudio account, which may own only `org.pulseaudio.Server`. The RAM system lacks full Upstart, Aegis and the privileged activation helper. The [system configuration](message_bus.py) keeps the original address, EXTERNAL authentication, limits and default denials. It allows the ported names and callbacks. The system activation directory contains only GConf and the on-demand SystemInfo service, both unprivileged. Applications still use the [session directory](build.py). Key injection, system power requests and cellular time remain restricted.
 
-The [read-only observer](bus-check.cpp) checks that the bus IDs differ, queries each unique connection, UID and PID and checks that the same name is absent from the other bus. It requests status directly from the file miner's unique connection. The host cross-checks all 19 names against PID 1's process and module observations. One sysuid spans both buses. Four miner names belong to one process. The number of names is not a process count.
+The [read-only observer](bus-check.cpp) checks that the bus IDs differ, queries each unique connection, UID and PID and checks that the same name is absent from the other bus. It requests status directly from the file miner's unique connection. The host now checks 11 system and 13 session names against PID 1's process and module observations. Both sysuid and ohmd span the two buses. Four miner names belong to one process. The separate feedback probe adds two system names.
 
 ## Ambient light and proximity
 
@@ -69,6 +70,8 @@ The original `/etc/init/bme.conf` selects `bme_RX-71` with `rx71.so` on the Noki
 * The original `hald-addon-bme` reads these files, owns `com.nokia.bme` and broadcasts `battery_state_changed`. The desktop lacks the full HAL device manager. A [private peer](battery-hal.c) accepts only the original add-on for one battery object and handles the two direct libhal operations `AddonIsReady` and `SetMultipleProperties`. It neither enumerates hardware nor publishes BME signals.
 * MCE loads the original `libbattery.so` and `libpowersavemode.so`. The [observer](bus-check.cpp) queries `get_psm_state` on the MCE owner's connection. Verification matches the add-on PID, HAL properties and signal to the readings from the original [ContextKit and QmBattery clients](retail-ui.md#battery-and-charge-indication). The gauge supplies the full and low flags. Wear and time estimates stay unknown.
 
+The add-on publishes the denominator of its bar count in `battery.charge_level.design`. With a 93% charging sample it reported 93 of 100 and signalled 93, 100, 93, while `last_full` was zero. Reading that history field as a denominator prevented the first session replay from reporting the HAL observation. With the corrected peer, isolated ARM32 checks of the original add-on matched both 93% charging and 100% full samples.
+
 ## System sound and speaker
 
 The [locked PR1.3 server](pulse_service.py) runs `/usr/bin/pulseaudio --system` as in `pulseaudio.conf`. It drops privileges to UID and GID 1002 before serving the local socket. The original pre-start script configures OMAP audio FIFOs. The stock `system.pa` expects Nokia ALSA cards, calls, radio and microphone paths. Keep it as a reference and load only the explicit 6T profile. Some inactive modules are required by the executable's ELF dependencies. Loading their libraries does not start those devices.
@@ -87,7 +90,7 @@ The three temporary boots returned to fastboot with unchanged A/B state. The fiv
 
 ## Haptic feedback
 
-Only the offline [feedback diagnostic](retail-ui.md#short-diagnostics) includes this work. The interactive desktop, ordinary keyboard replay and resident images keep their previous services and device drivers. The startup counts below still describe the verified desktop.
+Only the offline [feedback diagnostic](retail-ui.md#short-diagnostics) includes this work. The interactive desktop, ordinary keyboard replay and resident images keep their previous services and device drivers. The startup table excludes this diagnostic.
 
 The PR1.3 job group `/etc/init/xsession/group-desktop.conf` starts `immvibed`, `ngfd` and `mfeedbackd` after Home. [PID 1](feedback.h) launches the original programs as the session user. The diagnostic keeps two paths to the same TouchSense daemon.
 
@@ -100,6 +103,27 @@ The host checks the original inputs, the driver build and the 32 waveforms. [Cap
 
 On 16 December 2026 the first paired RAM candidate used the keyboard replay. Its USB report stopped after the initial sensor samples, before any desktop frame or haptics result. No paired fastboot return was verified within 215 seconds. The cause is unknown. The run stopped without a retry. Keep the evidence private and follow the [device precautions](README.md#physical-device-precautions) before any further device work. The separate `--probe feedback` image has only passed offline checks.
 
+## Session services
+
+The [input list](xsession.py) pins the PR1.3 jobs under `/etc/init/xsession`, their original binaries, the local contacts plugins and the CommHistory activation files. PID 1 exports the session bus PID and address and writes `/tmp/session_bus_address.user`. After launching Home it starts the [offline subset](xsession.h) of `group-load-launcher` in job order as UID 1000. The miner, OHM agent and contactsd retain nice level 5. PID 1 monitors exits directly. The RAM system omits Upstart's load-based spacing, respawn and reboot policies.
+
+* **Playback** — After the file miner, `ohm-session-agent` owns `org.freedesktop.ohm_session_agent` on the session bus and announces the session to OHM on the system bus. The same `ohmd` loads `libohm_media.so` and provides `org.maemo.Playback.Manager` on the session bus. The [observer](session_bus.h) subscribes before calling `GetMute` and checks the separate Boolean `Mute` signal from that owner.
+* **Contacts** — `com.nokia.contactsd` serves the import status. The original birthday, garbage collector and hotfix plugins run locally. The Qt Contacts Tracker engine needs the N9 Aegis interface even to read the birthday list. A [daemon adapter](contactsd-compat.c) verifies the running executable and shares the [private home owner check](tracker_owner.h) with Contacts. It grants no metadata group. The startup check requires the birthday stamp, collector queries and an empty list of active imports.
+* **Communication history** — Both original D-Bus entries launch `commhistoryd`. The same PID must own `com.nokia.CommHistory` and `org.freedesktop.Telepathy.Client.CommHistory`. The original `CommHistory.client` advertises five filters. The running observer reports `Recover=true` and four filters, with handle types 0, 1 and 2 for Text and 1 for StreamedMedia. These give bit masks 7 and 2. The desktop and Phone replays require `libcommhistory.so.0` in both Phone and Messaging.
+* **Clipboard** — The original `clipboard` uses Qt's X11 selection. It has no dedicated bus name. The [desktop replay client](session-check.cpp) writes a test selection and exits after the manager takes ownership. A second Qt process reads and clears it.
+
+Once the miner has indexed the 30 test pictures with dates and dimensions, the replay inserts a temporary contact via Tracker, checks the birthday event in mKCal and deletes the contact. It checks the deletion marker on the same event by Tracker ID and opens the calendar only for reading. Only `--desktop-check` includes this client. The report contains exit codes and no clipboard or contact content.
+
+On 16 December 2026 an isolated ARM32 QEMU run used the candidate's original services with Xorg, Tracker, two buses and a temporary home. It confirmed the five new names, playback signal, observer properties, clipboard transfer and birthday creation and deletion. D-Bus activation of the Telepathy entry also started both CommHistory names. Without the agent the playback name disappeared. Without the clipboard manager the transfer failed. Without the owner mapping contactsd still registered but produced no event. This setup omitted the full desktop and board services, so the whole-system bus check failed as expected. SIM, account sync, calls and SMS remain outside the offline session.
+
+### Paired session checks on 16 December 2026
+
+The paired 6T returned to fastboot with matching A/B state before the tests. These temporary RAM boots omitted haptics and radios. Both initial desktop replays confirmed all 24 names, the four new processes, the OHM mute signal, the empty import list and the four observer filters. Both checked clipboard transfer and birthday insertion and deletion. The original Phone and Messaging each loaded the communication history library.
+
+Neither initial replay passed every check. The first captured the [charging banner](desktop.md) and a different order for two equal-date thumbnails. It also lacked the HAL report. The next replay matched all 40 images and the 93% battery readings. The first of eight Maliit samples at 30,808 ms differed in the original keyboard window. The other seven matched, and the two final keyboard crops matched the earlier reference. Both runs returned to fastboot after 190 seconds with unchanged A/B state. Neither confirms physical touch or panel visibility.
+
+An independent build with unchanged programs, assets, replay schedule and checks passed the complete desktop and hardware verifier. The first keyboard sample matched at 30,810 ms. All eight source readings, 40 frames, 30 photos, 11 system names and 13 session names passed. The same mcompositor process loaded Nokia Swipe. The add-on reported 93 of 100 and 4,286 mV, consistent with the original clients. The phone returned to fastboot after 190 seconds with unchanged A/B state. The earlier keyboard discrepancy remains unexplained. The interactive and resident images passed offline checks against the same 6,613 original inputs and identical hardware payload. Neither was installed.
+
 ## Original file indexing
 
 The original `/etc/init/xsession/group-load-launcher.conf` starts the `tracker-miner` job. Its `tracker-miner.conf` selects the same `tracker-miner-fs` used here. The [build inputs](desktop.py) pin the original `tracker-store`, on-demand `tracker-extract`, MIME cache and JPEG and MP3 extraction plugins. The index covers only files visible in the temporary system. The desktop does not mount personal data partitions.
@@ -110,12 +134,12 @@ The original `/etc/init/xsession/group-load-launcher.conf` starts the `tracker-m
 
 The 16 December 2026 check compared the two PR1.3 session job groups under `/etc/init/xsession` with the desktop's original input paths, packaged executables and process mappings on the paired 6T. A job can have conditions, several commands or a different launcher. These counts describe the selected targets of those jobs. They do not measure feature completeness.
 
-| Group | Original process observed | Target program absent | Other tasks |
+| Ordinary desktop | Original process seen on 6T | Target program absent | Other tasks |
 |---|---:|---:|---|
 | `group-desktop` (26) | 10 | 12 | Upstart FIFO, board modules, startup animation and single sign-on activation |
-| `group-load-launcher` (22) | 1 | 20 | Conditional `tracker-reindex` |
+| `group-load-launcher` (22) | 5 | 16 | Conditional `tracker-reindex` |
 
-The ten observed desktop jobs are `dbus`, `timed`, `mthemedaemon`, `policy-cfd`, `applauncherd`, `mcompositor`, `sysuid`, `qmkeyd`, `meego-im-uiserver` and `mthome`. The second group contributes `tracker-miner`. Job group and bus address are independent. For example, `timed` starts with the graphical session and serves the system bus.
+The ten observed desktop jobs are `dbus`, `timed`, `mthemedaemon`, `policy-cfd`, `applauncherd`, `mcompositor`, `sysuid`, `qmkeyd`, `meego-im-uiserver` and `mthome`. The second group contributed `tracker-miner`, `ohm-session-agent`, `contactsd`, `commhistoryd` and `clipboard`. Job group and bus address are independent. For example, `timed` starts with the graphical session and serves the system bus.
 
 ## Remaining work
 
@@ -123,5 +147,5 @@ Continue in dependency order using the PR1.3 jobs under `/etc/init`.
 
 1. **Sensors** — Check physical turns, occlusion, illumination and stability separately. Trace the magnetometer and calibration inputs before enabling heading.
 2. **Battery and audio** — Check charger connection changes, low battery and power-saving transitions. Trace the remaining route policy, device-specific tuning and feedback services. Verify audible output separately.
-3. **Feedback** — Resolve the interrupted session, check the paired return and verify both [haptic paths](#haptic-feedback) on the phone. Check physical feel, strength settings and silence before enabling them in the regular desktop.
-4. **Session services** — `xsession/group-load-launcher.conf` also starts `ohm-session-agent`, `clipboard`, `contactsd` and `commhistoryd`. Check their individual jobs, ownership, data changes and client subscriptions. Offline Contacts and the dialer do not establish calls, SMS or sync.
+3. **Feedback** — Investigate the earlier interrupted session and verify both [haptic paths](#haptic-feedback) on the phone. Check physical feel, strength settings and silence before enabling them in the regular desktop.
+4. **Session services** — Follow the [CommHistory observer](#session-services) through local history updates and original client subscriptions. The offline replay checks library mappings and observer properties only. Check equal-date Gallery ordering and the first keyboard sample across cold starts.

@@ -3,6 +3,7 @@
 static pid_t xpid, cpid, bridge, mapper;
 #ifdef WITH_RETAIL_UI
 #include <sched.h>
+#include <sys/resource.h>
 #include "render_cores.h"
 #include "mode_device.h"
 #include "battery-hal.h"
@@ -72,7 +73,7 @@ static void pass_card_socket(int end) {
         close(fd);
 }
 
-static pid_t screen_service, timed_pid, store, renderer, miner;
+static pid_t screen_service, timed_pid, store, renderer;
 static pid_t system_bus_pid, session_bus_pid, config_pid, sensor_pid;
 #if defined(PROBE_LOCK)
 #define SENSOR_WINDOW "--lock"
@@ -87,9 +88,6 @@ static pid_t system_bus_pid, session_bus_pid, config_pid, sensor_pid;
 #endif
 static pid_t sensor_observer;
 #define SENSOR_LOG "/tmp/sensor-check.log"
-#ifdef APPS_CHECK
-static pid_t music_index;
-#endif
 static struct power_hold power_hold;
 static long shutdown_since;
 static int forward_power(int pressed) {
@@ -181,6 +179,12 @@ static pid_t launch(const char *name, char *const args[]) {
             _exit(125);
 #endif
 #ifdef WITH_RETAIL_UI
+        if ((!strcmp(args[0], "/usr/bin/ohm-session-agent") || !strcmp(args[0], "/usr/bin/contactsd") ||
+             !strcmp(args[0], "/usr/lib/tracker/tracker-miner-fs")) && setpriority(PRIO_PROCESS, 0, 5))
+            _exit(125);
+        if (!strcmp(args[0], "/usr/bin/contactsd") &&
+            (getuid() != 1000 || setenv("LD_PRELOAD", "/usr/lib/libfajita-contactsd.so", 1)))
+            _exit(125);
 #ifdef DESKTOP_CHECK
         if (!strcmp(args[0], "/usr/lib/tracker/tracker-miner-fs") && !seed_pictures())
             _exit(124);
@@ -272,12 +276,23 @@ static void report_phone(int pid) {
         if (CPU_ISSET(i, &cpus))
             say("CPU phone=%d core=%d threads=%d\n", pid, i, phone_threads(pid, i, 0));
 }
+
+static void report_history_clients(void) {
+    int phone = boosted("/usr/bin/call-history", "Phone", "libdialerui0.so");
+    report_phone(phone);
+    if (phone > 1)
+        boosted_module(phone, "/usr/bin/call-history", "CallHistory", "libcommhistory.so.0");
+    int messages = boosted("/usr/bin/messaging-ui", "Messages", "libmessagingwidgets0.so");
+    if (messages > 1)
+        boosted_module(messages, "/usr/bin/messaging-ui", "MessageHistory", "libcommhistory.so.0");
+}
 #endif
 #endif
 #endif
 #include "session_exit.h"
 #ifdef WITH_RETAIL_UI
 #include "sysuid.h"
+#include "xsession.h"
 #ifdef PROBE_FEEDBACK
 #include "feedback.h"
 #endif
@@ -341,7 +356,11 @@ static int start_buses(void) {
     if (config_pid <= 1 || setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path=/tmp/bus", 1))
         return 0;
     session_bus_pid = launch("/tmp/session-bus.log", (char *[]){"/bin/dbus-daemon", "--session", "--nofork", NULL});
+    char pid[24];
+    snprintf(pid, sizeof pid, "%d", session_bus_pid);
     return bus_ready(&session_bus_pid, "SessionBus", "/tmp/bus") &&
+        !setenv("DBUS_SESSION_BUS_PID", pid, 1) &&
+        mode_property("/tmp/session_bus_address.user", "export DBUS_SESSION_BUS_ADDRESS=unix:path=/tmp/bus\n", 0) &&
         run("PR1.3 qdbus ListNames", (char *[]){"/usr/bin/qdbus", "org.freedesktop.DBus",
             "/org/freedesktop/DBus", "org.freedesktop.DBus.ListNames", NULL}, "org.freedesktop.DBus");
 }
@@ -536,13 +555,6 @@ static void start_view(void) {
         card_pair[0] = card_pair[1] = -1;
     if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC | SOCK_NONBLOCK, 0, screen_pair))
         return;
-    /* The original miner owns the Files service on the session bus.
-     * MyDocs is on the session tmpfs. Only the Gallery replay seeds it. */
-    miner = launch("/tmp/miner.log", (char *[]){"/usr/lib/tracker/tracker-miner-fs", NULL});
-#ifdef APPS_CHECK
-    music_index = launch("/tmp/music-index.log", (char *[]){"/usr/bin/tracker-sparql",
-                         "--update", "--file", "/etc/media.rq", NULL});
-#endif
 #ifdef PROBE_FEEDBACK
     prepare_feedback();
 #endif
@@ -710,10 +722,16 @@ static void start_view(void) {
                              "-fixed-orientation", QT_ROTATION,
 #endif
                              0});
-#ifdef WITH_MCOMPOSITOR
+#ifdef WITH_RETAIL_UI
+    if (cpid <= 1)
+        return;
 #ifdef PROBE_FEEDBACK
     start_feedback();
 #endif
+    unsetenv("QT_IM_MODULE");
+    start_session_jobs();
+#endif
+#ifdef WITH_MCOMPOSITOR
     process_report(xpid, "XServer", "dummy_drv.so");
     process_report(xpid, "XInput", "mtev.so");
     process_report(xpid, "XScreen", "libfb.so");
@@ -767,8 +785,8 @@ static void start_view(void) {
     process_report(sensor_pid, "SensorService", "libsensorfw.so.1");
     sensor_observer = launch(SENSOR_LOG, (char *[]){"/bin/sensor-check", SENSOR_WINDOW, NULL});
     process_report(store, "TrackerStore", "libtracker-data.so");
-    process_report(miner, "FileMiner", "libtracker-miner-0.10.so");
     run("PR1.3 bus owners", (char *[]){"/bin/bus-check", NULL}, "BUSES distinct=1");
+    report_session_jobs();
     poll_policy();
 #ifndef UI_CHECK
     /* Replays inspect these same services after the scripted interaction. */
@@ -777,7 +795,7 @@ static void start_view(void) {
     say("POLICY input=%d manager=%d context=%d\n", key_reader_ready(), policy_pid > 0, context_pid > 0);
     render_affinity();
 #endif
-#if defined(TOUCH_CONTEXT) || defined(WITH_RETAIL_UI)
+#ifdef TOUCH_CONTEXT
     unsetenv("QT_IM_MODULE");
 #endif
 }
@@ -888,10 +906,7 @@ static void check_view(void) {
     poll_policy();
     child_status(&system_ui, "System UI");
     child_status(&store, "tracker-store");
-    child_status(&miner, "tracker-miner-fs");
-#ifdef APPS_CHECK
-    child_status(&music_index, "music-index");
-#endif
+    poll_session_jobs();
     if (!renderer && !access("/run/loaded", R_OK)) {
         renderer = launch("/dev/null", (char *[]){"/usr/bin/qmafw-dbus-wrapper",
                           "/usr/lib/qmafw-plugin/libqmafw-gst-renderer-plugin.so", 0});
@@ -1002,8 +1017,7 @@ static void check_view(void) {
         say("PROBE case=" PROBE_NAME " isolated=1\n");
 #endif
 #ifdef PROBE_PHONE
-        report_phone(boosted("/usr/bin/call-history", "Phone", "libdialerui0.so"));
-        boosted("/usr/bin/messaging-ui", "Messages", "libmessagingwidgets0.so");
+        report_history_clients();
         boosted("/usr/bin/messaging-ui", "Recipients", "librecipients-editor2.so.1");
 #elif defined(PROBE_KEYBOARD) || defined(PROBE_FEEDBACK)
         boosted("/usr/bin/notes", "ProbeNotes", "libminputcontext");
@@ -1026,8 +1040,7 @@ static void check_view(void) {
         boosted("/usr/bin/contacts", "AddressBook", "libqtcontacts_tracker.so");
         boosted("/usr/bin/gallery", "Gallery", "libgallerycore.so");
         boosted("/usr/bin/userguide", "Guide", "libQtWebKit.so");
-        report_phone(boosted("/usr/bin/call-history", "Phone", "libdialerui0.so"));
-        boosted("/usr/bin/messaging-ui", "Messages", "libmessagingwidgets0.so");
+        report_history_clients();
 #elif defined(APPS_CHECK)
         boosted("/usr/bin/calc", "Calculator", "libmeegotouchcore");
         boosted("/usr/bin/music-suite", "Music", "libqmafw");

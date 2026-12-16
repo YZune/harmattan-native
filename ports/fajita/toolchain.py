@@ -103,6 +103,11 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
                     '-fPIC', '-shared', '-Wl,--hash-style=sysv,--allow-shlib-undefined,-z,defs',
                     '-Wl,-soname,libfajita-session.so', *flags, SRC/'launcher-compat.c',
                     *libraries('lib/libcreds.so.2', 'lib/libdl.so.2', 'lib/libgcc_s.so.1', 'lib/libc.so.6'))
+        import xsession
+        compile_one(xsession.ADAPTER, *arm32[:4], '--sysroot='+str(touch_sysroot.resolve()),
+                    '-fPIC', '-shared', '-Wl,--hash-style=sysv,--allow-shlib-undefined,-z,defs',
+                    '-Wl,-soname,libfajita-contactsd.so', SRC/'contactsd-compat.c',
+                    *libraries('lib/libcreds.so.2', 'lib/libdl.so.2', 'lib/libgcc_s.so.1', 'lib/libc.so.6'))
         from device_mode import ADAPTERS
         for name in ADAPTERS:
             soname = 'libfajita-'+name+'.so'
@@ -153,10 +158,16 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
                                'lib/libQtDBus.so.4', 'lib/libQtCore.so.4', 'lib/libstdc++.so.6',
                                'lib/libgcc_s.so.1', 'lib/libc.so.6'))
         feedback_flags = [x for x in flags if x == '-DPROBE_FEEDBACK=1']
-        obj = qt_object(touch_sysroot, 'bus-check', '-fno-pie', '-fno-use-cxa-atexit', *feedback_flags)
+        obj = qt_object(touch_sysroot, 'bus-check', '-fno-pie', '-fno-use-cxa-atexit',
+                        '-isystem', inc/'dbus-1.0', *feedback_flags)
         compile_one('bin/bus-check', *arm32, obj,
-                    *libraries('lib/libQtDBus.so.4', 'lib/libQtCore.so.4', 'lib/libstdc++.so.6',
-                               'lib/libgcc_s.so.1', 'lib/libc.so.6'))
+                    *libraries('lib/libdbus-1.so.3', 'lib/libQtDBus.so.4', 'lib/libQtCore.so.4',
+                               'lib/libstdc++.so.6', 'lib/libgcc_s.so.1', 'lib/libc.so.6'))
+        if '-DDESKTOP_CHECK=1' in flags:
+            obj = qt_object(touch_sysroot, 'session-check', '-fno-pie', '-fno-use-cxa-atexit')
+            compile_one(xsession.CHECK, *arm32, obj,
+                        *libraries('lib/libsqlite3.so.0', 'lib/libQtGui.so.4', 'lib/libQtCore.so.4',
+                                   'lib/libstdc++.so.6', 'lib/libgcc_s.so.1', 'lib/libc.so.6'))
         if feedback_flags:
             compile_one('bin/ngf-check', *arm32, '--sysroot='+str(touch_sysroot.resolve()),
                         '-isystem', inc/'dbus-1.0', SRC/'ngf-check.c',
@@ -315,6 +326,8 @@ def check_elf(tree, scratch):
             # X11 calls are resolved from the real launcher host.
             todo.append('usr/bin/applauncherd.bin')
         # Device-mode plugins resolve the PR1.3 host API from their executable.
+        if name.startswith('usr/lib/contactsd-1.0/plugins/'):
+            todo.append('usr/bin/contactsd')
         if name.startswith('usr/lib/ngf/'):
             todo.append('usr/bin/ngfd')
         if name.startswith('usr/lib/meegofeedbackd/'):

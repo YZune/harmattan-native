@@ -379,6 +379,93 @@
       "size": 319812
     }
   },
+  "xsession": {
+    "etc/init/xsession/clipboard.conf": {
+      "source": "/etc/init/xsession/clipboard.conf",
+      "sha256": "48de51ee7cef782d3b581ac095cae4cd30bdb5c10ad763fa655451b10244ffe3",
+      "size": 169
+    },
+    "etc/init/xsession/commhistoryd.conf": {
+      "source": "/etc/init/xsession/commhistoryd.conf",
+      "sha256": "d15793dee2fb75303fc10cd994e1fb34afa9a28981c59933f51440fc4755ffc3",
+      "size": 186
+    },
+    "etc/init/xsession/contactsd.conf": {
+      "source": "/etc/init/xsession/contactsd.conf",
+      "sha256": "75bdfebed9a2542722f4939acf9d416c67509cf2fdb7f217729677f7d8e00025",
+      "size": 254
+    },
+    "etc/init/xsession/dbus.conf": {
+      "source": "/etc/init/xsession/dbus.conf",
+      "sha256": "0a0e860e312bea78477764f10308708ae322680ee13ff8b514b3eba49c28b373",
+      "size": 2385
+    },
+    "etc/init/xsession/group-load-launcher.conf": {
+      "source": "/etc/init/xsession/group-load-launcher.conf",
+      "sha256": "2880029921f79090f393e9e93dedb320e6d418411a114855bdc5f62f14595803",
+      "size": 1025
+    },
+    "etc/init/xsession/ohm-session-agent.conf": {
+      "source": "/etc/init/xsession/ohm-session-agent.conf",
+      "sha256": "ac61271b148a6345f68cd0e3a71cd747ced7c02bef2630577c532ccffc2bfbd3",
+      "size": 287
+    },
+    "etc/init/xsession/tracker-miner.conf": {
+      "source": "/etc/init/xsession/tracker-miner.conf",
+      "sha256": "a130e68e3dfb8b35705a970ca3293da40c1ac42405e3dcd7bfa760c94528137e",
+      "size": 203
+    },
+    "usr/bin/clipboard": {
+      "source": "/usr/bin/clipboard",
+      "sha256": "1e54f9010090f22297582e4710647455f4d274a9b1c1c90d527dffa23b0ea534",
+      "size": 57664
+    },
+    "usr/bin/commhistoryd": {
+      "source": "/usr/bin/commhistoryd",
+      "sha256": "20831bad6e3a637d141df3f8695ebe7a8f99daa22a996dad4af5a296a177582f",
+      "size": 866884
+    },
+    "usr/bin/contactsd": {
+      "source": "/usr/bin/contactsd",
+      "sha256": "dbe02cb57c12757ab3291ba9490397c35486929658e297fa93116a0e5020a0ad",
+      "size": 230560
+    },
+    "usr/bin/ohm-session-agent": {
+      "source": "/usr/bin/ohm-session-agent",
+      "sha256": "4647908ddd77c61c3f095e64fd72cd0001076f0c70002272f4bef250fc360dd5",
+      "size": 19712
+    },
+    "usr/lib/contactsd-1.0/plugins/libbirthdayplugin.so": {
+      "source": "/usr/lib/contactsd-1.0/plugins/libbirthdayplugin.so",
+      "sha256": "f5af4b2296a09f2cd65c830c386275413099e9814b2f9641fabdbe7320463933",
+      "size": 414108
+    },
+    "usr/lib/contactsd-1.0/plugins/libcontactshotfixesplugin.so": {
+      "source": "/usr/lib/contactsd-1.0/plugins/libcontactshotfixesplugin.so",
+      "sha256": "accaa089b3c785da86c17e701c1e19e3aa46407ef8a7e5794595f58b4e34f967",
+      "size": 37084
+    },
+    "usr/lib/contactsd-1.0/plugins/libgarbagecollectorplugin.so": {
+      "source": "/usr/lib/contactsd-1.0/plugins/libgarbagecollectorplugin.so",
+      "sha256": "1cf245d78a869446009e2f663578eb0824991b30d250a701fef6e7e1bf2542fe",
+      "size": 51980
+    },
+    "usr/share/dbus-1/services/com.nokia.CommHistory.service": {
+      "source": "/usr/share/dbus-1/services/com.nokia.CommHistory.service",
+      "sha256": "775413ac6b80b3a4fa326e1a4905f818469c74767997e594754fd9a08a6740dd",
+      "size": 70
+    },
+    "usr/share/dbus-1/services/org.freedesktop.Telepathy.Client.CommHistory.service": {
+      "source": "/usr/share/dbus-1/services/org.freedesktop.Telepathy.Client.CommHistory.service",
+      "sha256": "0faf57f68246acc5149f61c691159b629ce12da96cc1592967586374334da95d",
+      "size": 93
+    },
+    "usr/share/telepathy/clients/CommHistory.client": {
+      "source": "/usr/share/telepathy/clients/CommHistory.client",
+      "sha256": "9bd9ebaaa2c5064fe90b99464f4b8dcbaa685e10e457ce4801050b339946a6be",
+      "size": 1245
+    }
+  },
   "feedback_service": {
     "etc/immvibed/pparam_Maemo_RM-696.so": {
       "source": "/etc/immvibed/pparam_Maemo_RM-696.so",
@@ -1937,6 +2024,8 @@
       "meegotouch/mnamespace.h": "cc6da859b63433676350239fe5cff364615209ad920933ea2adfb597918fb2a0",
       "qmsystem2/qmbattery.h": "ebe9981b56634f7a0de79b54840e1af8287b289d1ec697934fc26140c4be1e54",
       "qmsystem2/system_global.h": "5bbe13619ce85af6719b65387e1905c9938694aa6575a7d996886213e4b7c40a",
+      "qt4/QtGui/qclipboard.h": "16635e6dcd7c69c23e3feee9ef505fc9c1cbc21ead8875ece20cfc0a3dfda6df",
+      "sqlite3.h": "df5fe6eff21364a26862c099075d8aa63f6b70b72f10268ed128c6fb3f00a333",
       "qt4/QtContacts/qcontact.h": "ec5c3c3512d4159d40fb14f84759c6c4104fc29ce1228cf9d98f8e3172c94294",
       "qt4/QtContacts/qcontactdetail.h": "f321a9840a472821c29bca28104204bb671e81c39f3badc0c24f27422b55b4b2",
       "qt4/QtContacts/qcontactdetaildefinition.h": "b235abfdc29895410bee7b76e7a81e7eee076a533ca5dc53bea871c72bd8fc71",

@@ -543,6 +543,11 @@ class RetailUI(unittest.TestCase):
 
         full = sample(100, 1, 3, 0)
         self.assertEqual(ui.check_battery(full), dict(capacity=100, charging=1, state=3, mv=4274, power_saving=False))
+        charging = sample(93, 1, 2, 1)
+        self.assertEqual(ui.check_battery(charging)['capacity'], 93)
+        for bad in ('93/0', '93/93', '100/93'):
+            self.assertRaises(ValueError, ui.check_battery, charging.replace('93/100', bad))
+        self.assertRaises(ValueError, ui.check_battery, charging.replace('signal=93', 'signal=100'))
         for good in (sample(0, 0, 0, 0), sample(16, 0, 1, 0), sample(15, 1, 2, 1)):
             ui.check_battery(good)
         self.assertTrue(ui.check_battery(full.replace('psm=0', 'psm=1'))['power_saving'])

@@ -66,7 +66,9 @@ static int commit(DBusMessage *msg) {
                 percentage = number;
             else if (!strcmp(key, "battery.charge_level.current"))
                 bars = number;
-            else if (!strcmp(key, "battery.charge_level.last_full"))
+            /* PR1.3 publishes the bar scale as design. The last_full
+             * history field can still be zero when the charger is on. */
+            else if (!strcmp(key, "battery.charge_level.design"))
                 maximum = number;
             else if (!strcmp(key, "battery.voltage.current"))
                 voltage = number;
