@@ -13,7 +13,7 @@ del PIN['usr/lib/mce/modules/libfilter-brightness-simple.so']
 CONFIG = 'etc/mce/mce.ini'
 ORIGINAL = 'etc/mce/mce.original'
 ADAPTERS = ('mode-peer', 'mode-input', 'time-device')
-MODULES = b'Modules=filter-brightness-als;display;inactivity;proximity'
+MODULES = b'Modules=filter-brightness-als;display;battery;inactivity;proximity;powersavemode'
 SERVICES = ('com.nokia.dsme', 'com.nokia.mce', 'com.nokia.time')
 CLIENTS = {
     'TimeService': (time_service.PROGRAM, 'libtimed.so.0'),
@@ -23,6 +23,8 @@ CLIENTS = {
     'Wakeups': ('sbin/dsme-server', '/lib/dsme/iphb.so'),
     'StateBus': ('sbin/dsme-server', '/lib/dsme/dbusproxy.so'),
     'Display': ('sbin/mce', '/usr/lib/mce/modules/libdisplay.so'),
+    'BatteryMode': ('sbin/mce', '/usr/lib/mce/modules/libbattery.so'),
+    'PowerSaving': ('sbin/mce', '/usr/lib/mce/modules/libpowersavemode.so'),
     'Inactivity': ('sbin/mce', '/usr/lib/mce/modules/libinactivity.so'),
     'Ambient': ('sbin/mce', '/usr/lib/mce/modules/libfilter-brightness-als.so'),
     'Proximity': ('sbin/mce', '/usr/lib/mce/modules/libproximity.so'),
@@ -95,7 +97,7 @@ def select(retail):
         if path == CONFIG:
             retail.include('/'+path, ORIGINAL)
         else:
-            retail.include('/'+path, executable=True)
+            retail.include(PIN[path].get('source', '/'+path), path, executable=True)
 
 
 def install(tree):
@@ -108,9 +110,17 @@ def verify(tree, meta):
     for name, pin in PIN.items():
         key = ORIGINAL if name == CONFIG else name
         data = tree.resolve(key)
-        require(meta['sources'].get(key) == dict(source='/'+name, sha256=pin['sha256']) and
+        require(meta['sources'].get(key) == dict(source=pin.get('source', '/'+name), sha256=pin['sha256']) and
                 len(data) == pin['size'] and sha(data) == pin['sha256'], 'unexpected mode input '+name)
     require(tree.resolve(CONFIG) == config(tree.resolve(ORIGINAL)), 'changed PR1.3 key or lock policy')
+    peer = tree.resolve('bin/battery-hal')
+    require(all(t in peer for t in (b'AddonIsReady', b'SetMultipleProperties', b'battery_state_changed',
+                                     b'battery.charge_level.percentage', b'battery.voltage.current')) and
+            b'com.nokia.bme.signal' not in tree.resolve('bin/power-context') and
+            all(t in tree.resolve('init') for t in (b'HALD_DIRECT_ADDR', b'/bin/battery-hal',
+                                                     b'/usr/lib/hal/hald-addon-bme')) and
+            not {'usr/sbin/bme_RX-71', 'usr/lib/hwi/hw/rx71.so', 'usr/sbin/hald'} & tree.rows.keys(),
+            'missing battery add-on or unexpected board control')
     for directory in ('lib/dsme/', 'usr/lib/mce/modules/'):
         require({p for p in tree.rows if p.startswith(directory) and not stat.S_ISDIR(tree.rows[p].mode)}
                 == {p for p in PIN if p.startswith(directory)}, 'wrong modules under '+directory)

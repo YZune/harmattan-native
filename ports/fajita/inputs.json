@@ -486,7 +486,211 @@
       "size": 427
     }
   },
+  "pulse_service": {
+    "etc/pulse/client.conf": {
+      "source": "/etc/pulse/client.conf",
+      "sha256": "3d194dafb222a33222824c0a87209317402782d0fe069e6887467fdb4f06ffe9",
+      "size": 753
+    },
+    "etc/pulse/daemon.conf": {
+      "source": "/etc/pulse/daemon.conf",
+      "sha256": "6e09e4be19a7901338f27d2087e2d76ace4f10c5a26c4049a81c67e14dd35666",
+      "size": 593
+    },
+    "etc/pulse/system.pa": {
+      "source": "/etc/pulse/system.pa",
+      "sha256": "cea64aa21a00eb13b2334800e43e1ebf5aff4238a7e9c454fb164707928ca9ce",
+      "size": 7567
+    },
+    "etc/pulse/x-maemo-match.table": {
+      "source": "/etc/pulse/x-maemo-match.table",
+      "sha256": "ed2ebf05354ac802ea52d1cf5fd46b8af37bea0d6adaf3561b664d2565fefe2b",
+      "size": 227
+    },
+    "lib/libalsa-util.so": {
+      "source": "/usr/lib/pulse-0.9.19/modules/libalsa-util.so",
+      "sha256": "9b47a987bdbf435cb8212dc14ed7bd8701a44bea938e0a6c612e3f7ba0c0c52e",
+      "size": 276820
+    },
+    "lib/libasound.so.2": {
+      "source": "/usr/lib/libasound.so.2.0.0",
+      "sha256": "1baa2dc2834abee6b75ad36c45d28892fde070cd38d8ff4b8082053d623b8bed",
+      "size": 870596
+    },
+    "lib/libbluetooth-ipc.so": {
+      "source": "/usr/lib/pulse-0.9.19/modules/libbluetooth-ipc.so",
+      "sha256": "7b7355e6b20a693e6dcc56be3a3dd0a521501963f3e5292f7bffdd4b339bf1b0",
+      "size": 7796
+    },
+    "lib/libbluetooth-sbc.so": {
+      "source": "/usr/lib/pulse-0.9.19/modules/libbluetooth-sbc.so",
+      "sha256": "f4a6ee6a7a914a14d9ab45e398d619a0b6cf5e60cc71470e2f2f81a7f8071e56",
+      "size": 63412
+    },
+    "lib/libbluetooth-util.so": {
+      "source": "/usr/lib/pulse-0.9.19/modules/libbluetooth-util.so",
+      "sha256": "918bc0b91cd5f83dadf7d935fbae5e04ffdd358d36f402bd803c04420e3d2f59",
+      "size": 50044
+    },
+    "lib/libmeego-common.so": {
+      "source": "/usr/lib/pulse-0.9.19/modules/libmeego-common.so",
+      "sha256": "e651c7d99621ddbf12f49e7078f92955a8396f11b6f8ff406d3bc43e09360f06",
+      "size": 55248
+    },
+    "lib/libprotocol-native.so": {
+      "source": "/usr/lib/pulse-0.9.19/modules/libprotocol-native.so",
+      "sha256": "45de1859c23b148cbd602108441427fc1bd597f0832f16a0da1cdb005416d1ec",
+      "size": 121592
+    },
+    "lib/libprotocol-simple.so": {
+      "source": "/usr/lib/pulse-0.9.19/modules/libprotocol-simple.so",
+      "sha256": "54fb6af5afb7a51d87957b384a4102e61bac2718d568ccd76132569e86a074f7",
+      "size": 32712
+    },
+    "lib/libpulsecore-0.9.19.so": {
+      "source": "/usr/lib/libpulsecore-0.9.19.so",
+      "sha256": "3b815ea5b924c5514686bcb0be7730a991bca96f84590ec7a54769149bb0367d",
+      "size": 633304
+    },
+    "lib/libspeexdsp.so.1": {
+      "source": "/usr/lib/libspeexdsp.so.1.5.0",
+      "sha256": "9aaffb71b58e635f51980c949e496ac3531c4b3f40f5668fbcc446d5f3be6194",
+      "size": 160676
+    },
+    "lib/module-alsa-sink-old.so": {
+      "source": "/usr/lib/pulse-0.9.19/modules/module-alsa-sink-old.so",
+      "sha256": "9992820e6756776aecb23b65d29983f8b653ad5f567c583cd791afd43e8134b5",
+      "size": 12760
+    },
+    "lib/module-alsa-sink.so": {
+      "source": "/usr/lib/pulse-0.9.19/modules/module-alsa-sink.so",
+      "sha256": "8e7213e8ff3da267d5dd202bee1f3bf194c8862bec545a1b81ea97519762e9c9",
+      "size": 9152
+    },
+    "lib/module-alsa-source-old.so": {
+      "source": "/usr/lib/pulse-0.9.19/modules/module-alsa-source-old.so",
+      "sha256": "5fe26ffa507935f2be1ac7b9b201c00d4ea436a1eb2b92b1a8313d92a705da8d",
+      "size": 12308
+    },
+    "lib/module-alsa-source.so": {
+      "source": "/usr/lib/pulse-0.9.19/modules/module-alsa-source.so",
+      "sha256": "e53e272792e3998947450fc7f847c25126b8c5cc2c65f4f61199d28bbe728aa9",
+      "size": 8900
+    },
+    "lib/module-always-sink.so": {
+      "source": "/usr/lib/pulse-0.9.19/modules/module-always-sink.so",
+      "sha256": "79a14ddf346bb4b81c11f1ece47c280d313bfb1aef3ed6fba68d55b24a325001",
+      "size": 10168
+    },
+    "lib/module-bluetooth-device.so": {
+      "source": "/usr/lib/pulse-0.9.19/modules/module-bluetooth-device.so",
+      "sha256": "55492248cefb618ca8c8d0b20b2dce3dd6c0fc6e5cc13349807b0007a2de319d",
+      "size": 67180
+    },
+    "lib/module-bluetooth-discover.so": {
+      "source": "/usr/lib/pulse-0.9.19/modules/module-bluetooth-discover.so",
+      "sha256": "5fa0501b71b14ecbf9db0da8bc8f60043aea16de7fe3252e612723a5439aba69",
+      "size": 10568
+    },
+    "lib/module-dbus-protocol.so": {
+      "source": "/usr/lib/pulse-0.9.19/modules/module-dbus-protocol.so",
+      "sha256": "2b9446bba9379a8f19f4c962389819548dc29406d627e06422bfcde0a1e58d23",
+      "size": 203868
+    },
+    "lib/module-device-restore.so": {
+      "source": "/usr/lib/pulse-0.9.19/modules/module-device-restore.so",
+      "sha256": "1ccb3d8d5ae09a02fe19a1aec6c7c557cd0c0a8f8175352df495a1caf9296868",
+      "size": 18500
+    },
+    "lib/module-match.so": {
+      "source": "/usr/lib/pulse-0.9.19/modules/module-match.so",
+      "sha256": "6dd1f05dc07daab8fe217a55fc065c459b81b4a85a96d7d8c73017d576a9c686",
+      "size": 10052
+    },
+    "lib/module-meego-mainvolume.so": {
+      "source": "/usr/lib/pulse-0.9.19/modules/module-meego-mainvolume.so",
+      "sha256": "07247f8b4476c4707c00957ab1670b326bf8e79e376739e607e86c093c832503",
+      "size": 22592
+    },
+    "lib/module-meego-parameters.so": {
+      "source": "/usr/lib/pulse-0.9.19/modules/module-meego-parameters.so",
+      "sha256": "3cf23eda09d063d1eabb3d79c316db619b093dfee35997a83087c79bca266aa4",
+      "size": 33304
+    },
+    "lib/module-native-protocol-unix.so": {
+      "source": "/usr/lib/pulse-0.9.19/modules/module-native-protocol-unix.so",
+      "sha256": "c00715b348d51a0b60b2f6bd2f7d404f7e447d8378e5ded56bac70e81b546f9e",
+      "size": 10116
+    },
+    "lib/module-null-sink.so": {
+      "source": "/usr/lib/pulse-0.9.19/modules/module-null-sink.so",
+      "sha256": "3423ca08090d349c35e9adf7017726cd6236fd9564719d9ac4fbf188da9244cc",
+      "size": 14716
+    },
+    "lib/module-null-source.so": {
+      "source": "/usr/lib/pulse-0.9.19/modules/module-null-source.so",
+      "sha256": "c28be1ddfdd291cfb94f305d0d011cb0c4b8f788e15c0203c150091ede73884b",
+      "size": 13272
+    },
+    "lib/module-position-event-sounds.so": {
+      "source": "/usr/lib/pulse-0.9.19/modules/module-position-event-sounds.so",
+      "sha256": "699bb4a572e82ae62aacddadf9b3e1403d1af8cf6b05f52c3da7544d3c0e3ba8",
+      "size": 9680
+    },
+    "lib/module-remap-sink.so": {
+      "source": "/usr/lib/pulse-0.9.19/modules/module-remap-sink.so",
+      "sha256": "ed41243dd687b14ba2d54c412afa22115d878a02a3779f517ce5c6a0c860d79c",
+      "size": 24396
+    },
+    "lib/module-rescue-streams.so": {
+      "source": "/usr/lib/pulse-0.9.19/modules/module-rescue-streams.so",
+      "sha256": "559f40db0b34cfdf1c07f8a352b5192619cccaf99a35f4c0789a6651d82fd75b",
+      "size": 12408
+    },
+    "lib/module-simple-protocol-unix.so": {
+      "source": "/usr/lib/pulse-0.9.19/modules/module-simple-protocol-unix.so",
+      "sha256": "7a7bee884ec9c250c4895d481cba03baa519c9a85838ddeecb979a72c9539f65",
+      "size": 9736
+    },
+    "lib/module-stream-restore.so": {
+      "source": "/usr/lib/pulse-0.9.19/modules/module-stream-restore.so",
+      "sha256": "ab1cae71aa398523155d385fb2c9e41d16773cfceb7b3cd657c6b21b2859c8e9",
+      "size": 79400
+    },
+    "lib/module-suspend-on-idle.so": {
+      "source": "/usr/lib/pulse-0.9.19/modules/module-suspend-on-idle.so",
+      "sha256": "7345c3fdf8382c13b08483e4505d8dd42dc4b71edb2b3cbdecc8fcee3c28e895",
+      "size": 22688
+    },
+    "usr/bin/pulseaudio": {
+      "source": "/usr/bin/pulseaudio",
+      "sha256": "56ad7050a96ec477f8f648ebe0473006cf7f11b031f7a50bacc35c4ffadf8d5a",
+      "size": 109368
+    },
+    "var/lib/pulse-nokia/algs/mainvolume/ihf": {
+      "source": "/var/lib/pulse-nokia/algs/mainvolume/ihf",
+      "sha256": "c6fef62c0347727c5b9fead79304ae9938c39aaf6da89a6fb5aa3b14aed7976d",
+      "size": 309
+    }
+  },
   "device_mode": {
+    "usr/lib/mce/modules/libbattery.so": {
+      "sha256": "d849cfec60f432600ca5df6c0db1b077e97ad24e8be27b6dada97e2fe5c7fd61",
+      "size": 43960
+    },
+    "usr/lib/mce/modules/libpowersavemode.so": {
+      "sha256": "b621496089bb98e6ad5f09e8ea80c10e62e33c85bdf5e32ed6a9be2fe5c44eb2",
+      "size": 43236
+    },
+    "usr/lib/hal/hald-addon-bme": {
+      "sha256": "876da41c11f32b05ae098e53f4f69ea3f1fdeecc22998c391515ec924d8812cd",
+      "size": 45104
+    },
+    "lib/libhal.so.1": {
+      "sha256": "461b9ba9b868204a4b64267718baf5c46450097917020e7ee186d45984460a33",
+      "size": 65688,
+      "source": "/usr/lib/libhal.so.1.0.0"
+    },
     "usr/lib/mce/modules/libfilter-brightness-als.so": {
       "sha256": "e8b47a761f8cf28eb1c7160c48352ca6ee32439afdb5f67823d8f4f12b424a77",
       "size": 64832

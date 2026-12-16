@@ -7,6 +7,7 @@ import desktop
 import device_mode
 import launcher
 import sensors
+import pulse_service
 import sysuid
 import xserver
 import retail_pixels as pixels
@@ -52,7 +53,7 @@ PINS = {
 # the authenticated RAM extension. The initial Blue lights wallpaper remains
 # local so the lock is usable even before the UI receives the extension.
 LATE = json.loads(Path(__file__).with_name('inputs.json').read_bytes())['retail_ui_pack']
-DESKTOP_FILES = LATE | desktop.LATE | sysuid.LATE | xserver.LATE | sensors.LATE
+DESKTOP_FILES = LATE | desktop.LATE | sysuid.LATE | xserver.LATE | sensors.LATE | pulse_service.LATE
 APPLETS = {
     'displayapplet': ('brightness', 'display'),
     'batteryapplet': ('battery',),
@@ -531,7 +532,15 @@ def check_battery(text):
     indicator = charging if state != 3 else 0
     require((level == 0) == (state == 0) and re.findall(r'^CONTEXT (.*)$', text, re.M) ==
             [f'verified capacity={level} charging={indicator}'], 'inconsistent battery readings')
-    return dict(capacity=level, charging=charging, state=state)
+    hal = re.findall(r'^BATTERY_HAL (.*)$', text, re.M)
+    data = len(hal) == 1 and re.fullmatch(
+        rf'pid=([1-9]\d*) capacity={level} bars={level}/100 mv=(\d{{4}}) signal={level}', hal[0])
+    saving = re.findall(r'^MCE psm=(.*)$', text, re.M)
+    require(data and int(data[1]) > 1 and 3500 <= int(data[2]) <= 4500 and
+            re.findall(r'^BUS system com\.nokia\.bme (.*)$', text, re.M) == [f'pid={data[1]} other=0'] and
+            saving in (['0'], ['1']) and not re.search(r'^EXIT (?:battery-hal|hald-addon-bme)=', text, re.M),
+            'unconfirmed original BME signals or power saving state')
+    return dict(capacity=level, charging=charging, state=state, mv=int(data[2]), power_saving=saving == ['1'])
 
 
 def check_applet(text, label, roles):

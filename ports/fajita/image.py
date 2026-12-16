@@ -3,6 +3,7 @@ from dataclasses import dataclass
 import gzip
 import hashlib
 import lzma
+import posixpath
 import re
 import shutil
 import stat
@@ -71,16 +72,32 @@ class Tree:
     def file(self, name, data, mode=0o644):
         self.insert(name, Entry(stat.S_IFREG | mode, data))
 
-    def link(self, name, target):
+    def link(self, name, target, *, relative=False):
         require(target.startswith('/') and valid_name(target[1:]), 'bad link ' + target)
+        if relative:
+            require(valid_name(name), 'bad link name '+name)
+            target = posixpath.relpath(target[1:], posixpath.dirname(name) or '.')
         self.insert(name, Entry(stat.S_IFLNK | 0o777, target.encode('ascii')))
+
+    def target(self, name):
+        # Resolve inside this archive only. A relative target must be
+        # the canonical path between two valid entries in the tree.
+        raw = self.rows[name].data.decode('ascii')
+        if raw.startswith('/'):
+            path = raw[1:]
+        else:
+            parent = posixpath.dirname(name) or '.'
+            path = posixpath.normpath(posixpath.join(parent, raw))
+            require(valid_name(path) and posixpath.relpath(path, parent) == raw, 'bad relative link '+name)
+        require(valid_name(path), 'bad link '+name)
+        return path
 
     def resolve(self, name):
         visited = set()
         while name in self.rows and stat.S_ISLNK(self.rows[name].mode):
             require(name not in visited, 'link cycle ' + name)
             visited.add(name)
-            name = self.rows[name].data.decode('ascii')[1:]
+            name = self.target(name)
         require(name in self.rows, 'unknown target ' + name)
         return self.rows[name].data
 

@@ -25,8 +25,13 @@ static bool battery_stat(bme_status &out) {
     if (!gauge(level, charging))
         return false;
     QByteArray online = supply.open(QIODevice::ReadOnly) ? supply.read(8).trimmed() : QByteArray();
-    return bme_status_read(&out, level, charging, online == "1" ? 1 : online == "0" ? 0 : -1,
-                           read_value("capacity_level").constData());
+    bool valid = false;
+    int uv = read_value("voltage_now").toInt(&valid);
+    if (!valid || uv <= 0 || !bme_status_read(&out, level, charging,
+            online == "1" ? 1 : online == "0" ? 0 : -1, read_value("capacity_level").constData()))
+        return false;
+    out.value[BME_VOLTAGE_MV] = uv / 1000;
+    return true;
 }
 
 /* The original plugin watches the event file by inode. Publish a single

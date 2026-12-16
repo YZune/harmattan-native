@@ -1,5 +1,6 @@
-/* The local sound server, ARM32 notification client and MP3 decoder all run
- * as UID 1000. Only the small PCM worker can change the 6T mixer route. */
+/* PR1.3 system mode drops to the pulse account before loading its
+ * profile. Playback clients run as UID 1000. Only the PCM worker can
+ * change the 6T mixer route. */
 #include <grp.h>
 #include <sys/mman.h>
 
@@ -13,18 +14,37 @@ static pid_t pulse, sink, player;
 static long sound_since;
 static int startup_tone, client_tested;
 
-static pid_t desktop_process(char *const args[]) {
+#ifdef WITH_RETAIL_UI
+#define SOUND_SERVER "/usr/bin/pulseaudio"
+static pid_t monitor;
+#else
+#define SOUND_SERVER "/bin/pulseaudio"
+#endif
+
+static pid_t sound_process(char *const args[], int output) {
     pid_t pid = fork();
     if (!pid) {
-        if (!strcmp(args[0], "/bin/pulseaudio")) {
+        int server = !strcmp(args[0], SOUND_SERVER);
+        if (server) {
             int log = open("/run/pulse-start", O_CREAT | O_EXCL | O_CLOEXEC | O_WRONLY, 0600);
             if (log >= 0) {
                 dup2(log, 2);
                 close(log);
             }
         }
-        if (dup2(2, 1) < 0 || setgroups(0, NULL) || setgid(1000) || setuid(1000) ||
-            getuid() != 1000)
+        if (dup2(output, 1) < 0 || setgroups(0, NULL))
+            _exit(126);
+#ifdef WITH_RETAIL_UI
+        if (server) {
+            /* System mode does its own initgroups/setresgid/setresuid.
+             * Only the pinned program and script can use this path. */
+            unsetenv("PULSE_RUNTIME_PATH");
+            unsetenv("PULSE_STATE_PATH");
+            unsetenv("PULSE_COOKIE");
+            unsetenv("DBUS_SESSION_BUS_ADDRESS");
+        } else
+#endif
+        if (setgid(1000) || setuid(1000) || getuid() != 1000)
             _exit(126);
 #ifdef WITH_RESIDENT
         if (access("/run/resident", F_OK))
@@ -38,6 +58,10 @@ static pid_t desktop_process(char *const args[]) {
         _exit(127);
     }
     return pid;
+}
+
+static pid_t desktop_process(char *const args[]) {
+    return sound_process(args, 2);
 }
 
 /* Read complete stereo frames even when a PulseAudio FIFO write is split.
@@ -90,7 +114,9 @@ static int pump_pcm(int fd) {
         for (int i = 0; i < SAMPLES && volume; ++i)
             active |= buf[i] * volume / 16;
         if (!active && !s.pcm) {
+#ifndef WITH_RETAIL_UI
             usleep(1000000 * FRAMES / 48000);
+#endif
             continue;
         }
         if (!s.pcm) {
@@ -117,6 +143,20 @@ static int pump_pcm(int fd) {
     }
 }
 
+#ifdef WITH_RETAIL_UI
+static pid_t start_sink(void) {
+    int pair[2];
+    if (pipe2(pair, O_CLOEXEC))
+        return -1;
+    int fd = pair[0];
+    pid_t pid = -1;
+    if (!fcntl(fd, F_SETFL, O_NONBLOCK)) {
+        monitor = sound_process((char *[]){"/bin/pulse-output", NULL}, pair[1]);
+        if (monitor > 0)
+            pid = fork();
+    }
+    close(pair[1]);
+#else
 static pid_t start_sink(int direct) {
     if (direct && (mkfifo("/run/music", 0600) || chown("/run/music", 1000, 1000)))
         return -1;
@@ -128,6 +168,7 @@ static pid_t start_sink(int direct) {
     pid_t pid = -1;
     if (!fstat(fd, &st) && S_ISFIFO(st.st_mode) && st.st_uid == 1000)
         pid = fork();
+#endif
     if (!pid) {
 #ifdef WITH_RESIDENT
         if (access("/run/resident", F_OK))
@@ -152,9 +193,17 @@ static void start_audio(void) {
         return;
     }
     meter->volume = state.volume;
+    sound_since = now_ms();
+#ifdef WITH_RETAIL_UI
+    if (symlink("/var/run/pulse", "/run/pulse"))
+        return;
+    unsetenv("PULSE_SERVER");
+    pulse = desktop_process((char *[]){SOUND_SERVER, "--system", "-n", "-F", "/etc/pulse/fajita.pa",
+        "-p", "/lib", "--daemonize=no", "--use-pid-file=no", "--high-priority=no", "--realtime=no",
+        "--disallow-module-loading=yes", "--disallow-exit=yes", "--log-target=stderr", NULL});
+#else
     if (mkdir("/run/pulse", 0700) || chown("/run/pulse", 1000, 1000))
         return;
-    sound_since = now_ms();
     setenv("OMP_NUM_THREADS", "1", 1);
     setenv("PULSE_CONFIG", "/etc/pulse/daemon.conf", 1);
     setenv("PULSE_CLIENTCONFIG", "/etc/pulse/client.conf", 1);
@@ -164,6 +213,7 @@ static void start_audio(void) {
         "-p", "/xl/lib", "--daemonize=no", "--exit-idle-time=-1", "--disable-shm=yes",
         "--use-pid-file=no", "--high-priority=no", "--realtime=no", "--disallow-module-loading=yes",
         "--disallow-exit=yes", "--log-target=stderr", NULL});
+#endif
     setenv("PULSE_SERVER", "unix:/run/pulse/native", 1);
 }
 
@@ -190,10 +240,12 @@ static void play_tone(unsigned track) {
             state.track = track + 1;
             meter->playing = 1;
         }
+#ifndef WITH_RETAIL_UI
     } else if (!track) {
         int rc = play_chime(state.volume);
         state.audio = rc ? 2 : 1;
         dprintf(1, "AUDIO card=0 pcm=2 rate=48000 chime=%d\n", rc);
+#endif
     }
 }
 
@@ -243,15 +295,29 @@ static void audio_tick(long now, int card) {
                 !!strcasestr(log, "cookie"), !!strstr(log, "autospawn"));
     }
     if (pulse > 0 && !sink && !access("/run/pulse/native", F_OK)) {
+#ifdef WITH_RETAIL_UI
+        sink = start_sink();
+        dprintf(1, "AUDIO pr13=%d monitor=%d worker=%d\n", pulse, monitor, sink);
+#else
         sink = start_sink(0);
+#endif
         state.pulse = sink > 0;
         dprintf(1, "AUDIO server=1 fifo=%d\n", state.pulse);
     }
+#ifdef WITH_RETAIL_UI
+    if (monitor > 0 && waitpid(monitor, &pulse_status, WNOHANG) == monitor) {
+        dprintf(1, "AUDIO monitor_exit=%d\n", WIFEXITED(pulse_status) ? WEXITSTATUS(pulse_status) :
+                128 + WTERMSIG(pulse_status));
+        monitor = -1;
+        state.pulse = 0;
+    }
+#else
     if (pulse < 0 && !sink && meter) {
         sink = start_sink(1);
         state.direct = sink > 0;
         dprintf(1, "AUDIO direct=%d\n", state.direct);
     }
+#endif
     if (sink > 0 && !running(sink)) {
         meter->active = 0;
         sink = -1;

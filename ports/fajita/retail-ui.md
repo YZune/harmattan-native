@@ -19,7 +19,7 @@ Keep the USB cable attached through the paired return. All changes live in RAM. 
 
 [The selection](retail_ui.py) includes the original display and brightness controls, battery, wallpaper, input preferences, regional formats, date and time, Calendar preferences, event feed, notification privacy, sound profiles and product information. Some controls are specific to Nokia services. Changing a preference cannot add missing hardware support.
 
-- The original volume slider under **Sounds and vibrations** shares six steps with the status menu. The [local service](main_volume.h) accepts up to three local client connections under the same user ID. Passing its temporary D-Bus server ID to Settings lets the original applet reuse the connection when reopened.
+- The original volume slider under **Sounds and vibrations** and the status menu use the PR1.3 [MainVolume module](services.md#system-sound-and-speaker). Both see the same six media levels. The [board client](main_volume.h) records the server ID for the current boot so Settings can reuse its connection when the applet reopens.
 - Brightness writes use the existing bounded 6T controls. The battery applet reads charge and charging status from the fuel gauge. Battery wear and remaining time are unknown. The About page reads the 6T model from the device tree. It does not populate wireless or cellular identifiers.
 - Paired sessions start from a host UTC sample in the Shanghai time zone. Settings and the lock share the clock format. Manual adjustments last only for this boot. There is no network time service.
 - The port provides no telephony, radio, account setup or device password service. No calibration, IMEI or stored user data is needed. The sound and notification pages do not establish that incoming calls, vibration or external services work.
@@ -54,7 +54,7 @@ In a 6T capture at `9:41`, columns 458–466 matched the original 4 and 467–47
 
 ### Battery and charge indication
 
-The RX-71 battery daemon drives Nokia's gauge and charger, including GPIO writes. The 6T has different chips. A [read-only BME endpoint](bme-socket.h) reads the bq27411 gauge and the charger online flag when available. It uses PR1.3 `libbmeipc` for the status request and updates the original event counters on change. The low and full flags come from the gauge. This path never programs charging.
+The RX-71 battery daemon drives Nokia's gauge and charger, including GPIO writes. The 6T has different chips. A [read-only BME endpoint](bme-socket.h) reads the bq27411 gauge and the charger online flag when available. It uses PR1.3 `libbmeipc` for the status request and updates the original event counters on change. The low and full flags come from the gauge. This path never programs charging. The [original HAL add-on](services.md#battery-status-and-power-saving) uses the same IPC endpoint and sends the battery signals to MCE on the system bus.
 
 Sysuid uses the original `battery-1.so` ContextKit subscriber. It handles the charge percentage, bars, low battery and charging indication, including suppression of the indicator at full. The [provider descriptor](sysuid.py) leaves out `OnBattery` because the original plugin interprets an unknown charger connection as unplugged. It also omits both unsupported time estimates. The port lacks a calibrated 6T model for the Nokia `usetime` service. Driver diagnostics without the desktop still use the direct ContextKit provider.
 

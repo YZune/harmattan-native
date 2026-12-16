@@ -9,8 +9,8 @@
 | 层次 | 已接入的原版组件 | 6T 边界和检查 |
 |---|---|---|
 | 设备 | DSME、MCE、qmkeyd2、timed、sensord | [输入](mode_device.h)、[时钟](time-device.c)、[环境光和接近驱动](fajita_apds.c)、[加速度计驱动](fajita_accel.c)接入本机设备。检查原版状态模块、心跳、按键路径、亮度、时钟和传感器读数 |
-| 系统服务 | dbus-daemon、GConf、OHM、pcfd、sysuid | 检查总线名称、属主进程和加载模块。只启用[离线策略模块](sysuid.py)。缺少 Aegis 时，[DSME 适配](mode-peer.c)只认本次启动的 MCE |
-| 框架和数据 | ContextKit、libbmeipc、Tracker、MServiceFw、QMAFW | [电池接口](bme-socket.h)提供本板只读状态。[媒体音量](main_volume.h)适配板上音频设备。检查订阅值、查询结果、播放资源和 PCM 计数 |
+| 系统服务 | dbus-daemon、GConf、OHM、pcfd、sysuid、hald-addon-bme、PulseAudio | 检查总线名称、属主进程和加载模块。只启用[离线策略模块](sysuid.py)。缺少 Aegis 时，[DSME 适配](mode-peer.c)只认本次启动的 MCE |
+| 框架和数据 | ContextKit、libbmeipc、Tracker、MServiceFw、QMAFW | [电池接口](bme-socket.h)提供本板只读状态。诺基亚 MainVolume 控制[板级增益](main_volume.h)。检查订阅值、查询结果、播放资源和 PCM 计数 |
 | 客户端 | applauncherd、M booster、Home、应用、mcompositor 和 Nokia Swipe | 复用同一桌面。服务通过后，再核对进程、实际交互、[中间帧和时序](mcompositor.zh-CN.md) |
 
 ## 两条总线
@@ -19,12 +19,12 @@
 
 | 总线 | 套接字 | 启动时核对的名称 |
 |---|---|---|
-| 系统 | `/var/run/dbus/system_bus_socket` | GConf、DSME、MCE、timed、sysuid 的 `com.nokia.system_ui`、OHM、资源管理器、pcfd、`com.nokia.SensorService` |
+| 系统 | `/var/run/dbus/system_bus_socket` | GConf、DSME、MCE、timed、sysuid 的 `com.nokia.system_ui`、OHM、资源管理器、pcfd、`com.nokia.SensorService`、`com.nokia.bme`、`org.pulseaudio.Server` |
 | 会话 | `/tmp/bus` | MServiceFw、Tracker 存储、Files、Files.Index、Applications、Userguides、sysuid 的 ScreenLock、`org.maemo.mcompositor.context` |
 
-两条总线都以 UID 1000 运行。6T 的 RAM 环境没有完整的 Upstart、Aegis 和特权激活助手。[系统配置](message_bus.py)保留原版监听地址、EXTERNAL 认证、限制和默认拒绝规则，只开放已移植的名称和回调。系统服务目录只有 GConf 和按需激活的 SystemInfo，两者均不提权。应用仍从[会话目录](build.py)激活。按键注入、系统电源请求和蜂窝授时仍受限。
+两条总线都以 UID 1000 运行。系统总线还接受 PulseAudio 专用账号，它只能持有 `org.pulseaudio.Server`。6T 的 RAM 环境没有完整的 Upstart、Aegis 和特权激活助手。[系统配置](message_bus.py)保留原版监听地址、EXTERNAL 认证、限制和默认拒绝规则，只开放已移植的名称和回调。系统服务目录只有 GConf 和按需激活的 SystemInfo，两者均不提权。应用仍从[会话目录](build.py)激活。按键注入、系统电源请求和蜂窝授时仍受限。
 
-[只读检查程序](bus-check.cpp)核对两个总线实例的 ID 不同，逐项查询唯一连接、UID、PID，并检查另一条总线上没有同名服务。它直接向文件索引器的唯一连接请求状态。主机将 17 个名称与 PID 1 从进程和模块取得的记录交叉核对。sysuid 跨两条总线，四个索引名称属于同一个进程。名称数量不代表进程数量。
+[只读检查程序](bus-check.cpp)核对两个总线实例的 ID 不同，逐项查询唯一连接、UID、PID，并检查另一条总线上没有同名服务。它直接向文件索引器的唯一连接请求状态。主机将 19 个名称与 PID 1 从进程和模块取得的记录交叉核对。sysuid 跨两条总线，四个索引名称属于同一个进程。名称数量不代表进程数量。
 
 ## 环境光与接近传感器
 
@@ -37,7 +37,7 @@ PID 1 依据 `/etc/init/group-mce.conf` 和 `sensord.conf` 的顺序启动 MCE �
 * MCE 加载原版环境光亮度过滤器和接近模块。面板仍由设置中的五档亮度控制。面板自动调光和放入口袋时的行为尚未验证。
 * sensorfw 加载原版环境光和接近适配器及传感器通道。Qt Mobility 通过 MeeGo 插件、libsensorclient、系统总线和 `/tmp/sensord.sock` 接收数据。此服务向 ContextKit 提供 `Environment.IsDark` 和 `Environment.IsBright`。
 
-[验收程序](sensors.py)检查服务属主、模块映射、DSP 计数和以 UID 1000 运行的 [Qt 客户端](sensor-check.cpp)。第一次接近订阅开启通道，第二次订阅读取带时间戳的当前值，覆盖设备始终无遮挡、没有状态跳变的情况。客户端要求两路时间戳都有效，逐项对照独立读取的设备值，并检查原版明暗阈值。环境稳定时，普通验收允许读数不变。
+[验收程序](sensors.py)检查服务属主、模块映射、DSP 计数和以 UID 1000 运行的 [Qt 客户端](sensor-check.cpp)。第一次接近订阅开启通道，第二次订阅读取带时间戳的当前值，覆盖设备始终无遮挡、没有状态跳变的情况。客户端要求两路时间戳都有效，逐项对照独立读取的设备值，并检查原版明暗阈值。两路都收到样本后，普通验收允许读数不变。原版环境光通道将缓存照度初始化为零，只转发变化。持续黑暗时，即使设备与 ContextKit 一致，新接入的 Qt 光线客户端也可能收不到时间戳。报告会区分样本不一致与插件缺失，验收仍要求两路时间戳有效。完整的设置、桌面和应用回放都并行使用交互会话已有的 90 秒观察窗口，以接收启动后实际发生的照度变化。
 
 2026 年 12 月 16 日，配对 6T 在锁屏专项中等待 9.736 秒后取得两路首样本。Qt 客户端读到 1 lux 和无遮挡，ContextKit 报告暗环境。20 秒内两路读数均未变化。另一次冷启动中，libssc 首次发现结束时 DSP 注册表尚未就绪。同一个读取进程继续等待注册，在 11.174 秒时取得两路样本。读取进程对发现和首样本合计限时 15 秒，已建立的数据流中断后不会自动重启。
 
@@ -62,6 +62,29 @@ PID 1 依据 `/etc/init/group-mce.conf` 和 `sensord.conf` 的顺序启动 MCE �
 
 独立手测使用普通配对交互桌面。保持 USB 连接，在 90 秒观察期内将手机竖直拿起，听筒朝上，再将顶端向左转到横屏，最后恢复竖持。每个姿势保持数秒。在 `verify.py --capture … --require-hardware` 后增加 `--require-orientation-events`。验收同时检查重力轴、Qt 的 `TopUp → RightUp → TopUp` 序列和原生显示坐标系下 `Screen.TopEdge` 从左到上再回到左的变化。用上述静置记录执行这项附加验收，按预期未通过。
 
+## 电池状态与省电模式
+
+原版 `/etc/init/bme.conf` 在诺基亚设备上选择 `bme_RX-71` 和 `rx71.so`，直接控制该板的 GPIO、充电芯片和电量计。6T 的[只读接口](bme-socket.h)读取 bq27411，并在充电器在线标志可用时一并读取。它通过 `/tmp/.bmesrv` 应答 PR1.3 `libbmeipc` 的 `0x8003` 状态查询，状态变化时递增 `/tmp/.bmeevt` 的相应计数器。128 字节状态中包含实测电压，单位为 mV。此接口不写充电控制。
+
+* 原版 `hald-addon-bme` 读取上述数据，持有 `com.nokia.bme`，广播 `battery_state_changed`。桌面缺少完整的 HAL 设备管理器。[私有接口](battery-hal.c)只接受原版插件对单个电池对象的连接，处理 libhal 直连所需的 `AddonIsReady` 和 `SetMultipleProperties`。它不枚举硬件，也不代发 BME 信号。
+* MCE 加载原版 `libbattery.so` 和 `libpowersavemode.so`。[检查程序](bus-check.cpp)向 MCE 的唯一连接查询 `get_psm_state`。验收将插件 PID、HAL 属性和信号与原版 [ContextKit 和 QmBattery 客户端](retail-ui.zh-CN.md#电池与充电指示)的读数交叉核对。低电量和充满标志由电量计提供，损耗和时间估计保持未知。
+
+## 系统音频与扬声器
+
+[锁定的 PR1.3 服务](pulse_service.py)沿用 `pulseaudio.conf` 的 `/usr/bin/pulseaudio --system`，在提供本地套接字前降权到 UID 和 GID 1002。原版启动前脚本会配置 OMAP 音频 FIFO，`system.pa` 依赖诺基亚 ALSA 声卡、通话、无线和麦克风路径。保留原版配置供核对，只加载明确列出的 6T 配置。原版程序的 ELF 依赖包含部分未启用的模块，映射这些库不会启动相应设备。
+
+* PR1.3 客户端通过本地 Unix 套接字提交音频。原版 `module-match` 和 `module-null-sink` 负责音频流匹配和按时钟输出的 48 kHz 立体声混音。该固件没有管道输出模块。[非特权 ARM32 客户端](pulse-output.c)只读取 `fajita.monitor`，通过内存管道把混音交给 [PCM 进程](sound.h)。后者控制 ADSP、WCD934x 和 TFA9894 物理通路。桌面不再保留第二套服务器或直放回退。独立硬件诊断沿用原有服务。
+* 原版 `module-meego-parameters` 按当前模式的相对链接找到扬声器参数。`module-meego-mainvolume` 在 PulseAudio 本地 D-Bus 连接上提供 `com.Nokia.MainVolume1`，设置和 sysuid 共用它。[板级客户端](main_volume.h)核验对端，一次性设置初始档位，随后监听 `StepsUpdated`。沿用 6T 的六档受限媒体音量，从静音到满幅的 5/16。PCM 进程在混音后只施加一次增益。诺基亚扬声器曲线和通话路由未启用。
+* 主机核对系统总线属主、套接字对端、模块映射和 `/proc/PID/status` 中四组 UID、GID，确认均来自驱动启动的同一个服务进程。[桌面回放](desktop.zh-CN.md)分别检查控件、硬件增益和静音播放数据。PCM 计数不能证明外放可听或音质。
+
+### 2026 年 12 月 16 日配对 6T 验收
+
+离线桌面回放通过完整真机校验，覆盖 40 张画面、11 个系统总线名称和 8 个会话总线名称。电量计、原版插件、ContextKit 和 QmBattery 均报告 100%。插件报告 4271 mV，MCE 返回省电模式关闭。原版状态菜单和板级音量都按 1 → 3 → 1 变化。ARM32 提示音到达 PCM，记录到 6144 个有效帧，硬件指针前进，排空一次，未记录供数中断。Qt 光线客户端在观察期间记录到 7 次照度变化。
+
+独立设置回放的 40 张画面通过检查，覆盖电池小程序、媒体音量 1 → 2 → 1 和四轮锁屏与解锁。应用回放的 40 张画面也通过检查，覆盖原版音乐播放器、静音、暂停和恢复。衰减前记录到 455680 个非静音 PCM 帧。两轮整体验收均未通过，原因是照度为 0 lux 时原版 Qt 光线客户端未收到时间戳。应用回放中 DSP 的 53 次光线采样没有出现整数照度变化。
+
+三次临时启动均返回 fastboot，A/B 状态不变。五分钟交互版和常驻候选版通过离线核验，使用相同的 6596 个 PR1.3 原始输入和同一份硬件包，均未安装。本轮未人工验收画面、触控和听感，也未测试充电控制、低电量或省电模式切换。
+
 ## 原版文件索引
 
 原版 `/etc/init/xsession/group-load-launcher.conf` 启动 `tracker-miner` 任务。其 `tracker-miner.conf` 指定了这里使用的 `tracker-miner-fs`。原版 `tracker-store`、按需启动的 `tracker-extract`、MIME 缓存和 JPEG、MP3 提取插件由[构建清单](desktop.py)锁定。索引范围只包含临时系统可见的内容。桌面不挂载手机的个人数据分区。
@@ -84,6 +107,6 @@ PID 1 依据 `/etc/init/group-mce.conf` 和 `sensord.conf` 的顺序启动 MCE �
 继续对照 PR1.3 的 `/etc/init`，按依赖顺序推进。
 
 1. **传感器**　分别验证实际转动、遮挡、照度变化和稳定性。启用航向前先追踪磁力计和校准数据。
-2. **电池与音频**　`bme.conf` 会选择板级实现，其中包括配合 `rx71.so` 的 `bme_RX-71`。`pulseaudio.conf` 启动系统级 PulseAudio。先核实这些服务的底层设备接口。只读电量、音量控制和静音播放未覆盖充电控制、全套路由或扬声器听感。
+2. **电池与音频**　继续验证充电器插拔、低电量和省电模式切换。追踪其余路由策略、设备调校和反馈服务，单独验收扬声器听感。
 3. **触觉反馈**　镜像已有 libngf 客户端库，仍缺 `immvibed`、`ngfd` 和 `mfeedbackd` 任务的原版程序。先查本机振动器和原版通知、反馈服务，再验收触觉反馈。
 4. **会话服务**　`xsession/group-load-launcher.conf` 还启动 `ohm-session-agent`、`clipboard`、`contactsd` 和 `commhistoryd`。逐项核对启动任务、服务所有权、数据变化和原版客户端订阅。离线联系人和拨号界面不能证明通话、短信或同步可用。

@@ -140,7 +140,6 @@ static void settings(void) {
         notify(SCREEN_CONTROLS);
         checked = 1;
     }
-    volume_update(state.volume);
     int level = state.brightness;
     if (valid_brightness(level) && (level == value ||
                   (value == common && gconf_client_set_int(config, BRIGHTNESS, level, NULL)))) {
@@ -165,8 +164,11 @@ int main(void) {
     dbus_bus_add_match(bus, "type='signal',sender='" MCE_SERVICE "',interface='" MCE_SIGNAL_IF "'", NULL);
     dbus_bus_add_match(bus, "type='signal',sender='com.nokia.dsme',interface='com.nokia.dsme.signal'", NULL);
     config = gconf_client_get_default();
-    if (!config || !volume_start())
+    if (!config)
         return 2;
+    int volume = volume_start();
+    if (volume)
+        return volume;
     gconf_client_add_dir(config, DISPLAY_DIR, GCONF_CLIENT_PRELOAD_ONELEVEL, NULL);
     if (!calendar_icon())
         return 5;

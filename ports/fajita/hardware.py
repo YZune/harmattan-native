@@ -83,7 +83,7 @@ def groups(wifi, modem_check=None):
     return result
 
 
-def files(wifi, usb_network=False, modem_check=None, *, scan_only=False, connection_only=False):
+def files(wifi, usb_network=False, modem_check=None, *, scan_only=False, connection_only=False, desktop=False):
     """Only regular files. Install AArch64 libraries by SONAME, separate from PR1.3."""
     require(not scan_only or (wifi and not usb_network and not modem_check), 'mixed scan mode')
     require(not connection_only or (wifi and not usb_network and not modem_check and not scan_only),
@@ -119,12 +119,14 @@ def files(wifi, usb_network=False, modem_check=None, *, scan_only=False, connect
                      'libpsl': 'libpsl.so.5.3.5'})
     result = {pkg: {'usr/lib/'+name: 'xl/lib/'+re.sub(r'(\.so\.\d+)\..*', r'\1', name)
                     for name in names.split()} for pkg, names in libs.items()}
-    for name in ('libpulsecommon-17.0.so', 'libpulsecore-17.0.so'):
-        result['libpulse']['usr/lib/pulseaudio/'+name] = 'xl/lib/'+name
-    result['pulseaudio'] = {'usr/bin/pulseaudio': 'bin/pulseaudio'}
-    for name in ('libprotocol-native', 'module-native-protocol-unix', 'module-pipe-sink',
-                 'module-suspend-on-idle'):
-        result['pulseaudio']['usr/lib/pulseaudio/modules/'+name+'.so'] = 'xl/lib/'+name+'.so'
+    # The AArch64 MP3 diagnostic client still uses libpulse 17.
+    result['libpulse']['usr/lib/pulseaudio/libpulsecommon-17.0.so'] = 'xl/lib/libpulsecommon-17.0.so'
+    if not desktop:
+        result['libpulse']['usr/lib/pulseaudio/libpulsecore-17.0.so'] = 'xl/lib/libpulsecore-17.0.so'
+        result['pulseaudio'] = {'usr/bin/pulseaudio': 'bin/pulseaudio'}
+        for name in ('libprotocol-native', 'module-native-protocol-unix', 'module-pipe-sink',
+                     'module-suspend-on-idle'):
+            result['pulseaudio']['usr/lib/pulseaudio/modules/'+name+'.so'] = 'xl/lib/'+name+'.so'
     firmware = ['a630_zap.mbn', 'adsp.mbn', 'adspr.jsn', 'adspua.jsn']
     if wifi or modem_check:
         firmware.append('ipa_fws.mbn')
@@ -172,14 +174,16 @@ WEB_HEADERS = ('curl-dev', 'libxml2-dev')
 def prepare(tree, cache, kernel, lock, scratch, wifi, *, embedded=False, usb_network=False,
             modem_check=None, scan_only=False, connection_only=False, desktop=False):
     pins = lock['hardware']
-    selections = files(wifi, usb_network, modem_check, scan_only=scan_only, connection_only=connection_only)
+    selections = files(wifi, usb_network, modem_check, scan_only=scan_only, connection_only=connection_only,
+                       desktop=desktop)
     if desktop:
         sensors.prepare(tree, cache, pins, scratch)
         for pkg, items in sensors.files().items():
             selections.setdefault(pkg, {}).update(items)
-    tree.file('etc/pulse/fajita.pa', PULSE)
-    tree.file('etc/pulse/daemon.conf', DAEMON)
-    tree.file('etc/pulse/client.conf', CLIENT)
+    else:
+        tree.file('etc/pulse/fajita.pa', PULSE)
+        tree.file('etc/pulse/daemon.conf', DAEMON)
+        tree.file('etc/pulse/client.conf', CLIENT)
     for name in HEADERS + (WEB_HEADERS if (wifi and not scan_only and not connection_only) or usb_network else ()):
         with payload(cache/(name+'.apk'), pins['packages'][name+'.apk']) as archive:
             for member in archive:
@@ -238,8 +242,9 @@ def permissions(name):
     return 0o644 if name.startswith('lib/firmware/') or name.endswith(('.crt', '.jpg', '.png')) else 0o755
 
 
-def paths(wifi, usb_network=False, modem_check=None, *, scan_only=False, connection_only=False):
-    selected = files(wifi, usb_network, modem_check, scan_only=scan_only, connection_only=connection_only)
+def paths(wifi, usb_network=False, modem_check=None, *, scan_only=False, connection_only=False, desktop=False):
+    selected = files(wifi, usb_network, modem_check, scan_only=scan_only, connection_only=connection_only,
+                     desktop=desktop)
     names = {dest for values in selected.values() for dest in values.values()}
     names.update('modules/'+m+'.ko' for group in groups(wifi, modem_check).values() for m in group)
     return sorted(names.difference(BASE_FILES))
@@ -271,7 +276,7 @@ def pack(tree, out, wifi, seconds, *, rom_source=None, seed=None, usb_network=Fa
     require(modem_check is None or (not wifi and not rom_source and not usb_network and
             modem_duration(modem_check, seconds)), 'mixed or invalid modem check')
     selected = paths(wifi, usb_network, modem_check, scan_only=scan_only or driver_only,
-                     connection_only=connection_only)
+                     connection_only=connection_only, desktop=retail)
     if retail:
         selected.extend(sensors.PACK)
         selected.extend(retail_ui.DESKTOP_FILES)
@@ -445,10 +450,11 @@ def verify(tree, folder, info, pins, *, standalone=False):
     require((b'/bin/load-pack' in init) == (not embedded) and
             (f'HARDWARE session={info["seconds"]} wifi={int(wifi)}\n').encode() in init,
             'wrong hardware mode')
-    require(tree.resolve('etc/pulse/fajita.pa') == PULSE and
-            tree.resolve('etc/pulse/daemon.conf') == DAEMON and
-            tree.resolve('etc/pulse/client.conf') == CLIENT,
-            'wrong local sound service configuration')
+    if not info.get('desktop'):
+        require(tree.resolve('etc/pulse/fajita.pa') == PULSE and
+                tree.resolve('etc/pulse/daemon.conf') == DAEMON and
+                tree.resolve('etc/pulse/client.conf') == CLIENT,
+                'wrong local sound service configuration')
     service = tree.resolve('bin/hardware')
     check = modem_mode(info)
     scan = scan_mode(info)
@@ -611,7 +617,8 @@ def verify(tree, folder, info, pins, *, standalone=False):
         raw = stream.decompress(wire, MAX_RAW + 1)
         require(stream.eof and not stream.unused_data and 0 < len(raw) <= MAX_RAW, 'bad hardware stream')
     records, offset = [], 0
-    for name in paths(wifi, usb_network, check, scan_only=scan or driver, connection_only=connection):
+    for name in paths(wifi, usb_network, check, scan_only=scan or driver, connection_only=connection,
+                      desktop=info.get('desktop', False)):
         if not ipa and name in IPA_FILES:
             continue
         expected = pins['modules'][name.split('/')[-1]] if name.endswith('.ko') else pins['files'][name]['sha256']

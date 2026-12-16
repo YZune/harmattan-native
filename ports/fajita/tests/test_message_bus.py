@@ -35,13 +35,21 @@ class MessageBus(unittest.TestCase):
             self.assertFalse({n.tag for n in root} & {'servicehelper', 'user', 'pidfile', 'include',
                                                      'includedir', 'standard_system_servicedirs'})
             policy = root.find('policy')
-            self.assertEqual([n.get('user') for n in policy.findall('allow[@user]')], ['user'])
+            self.assertEqual([n.get('user') for n in policy.findall('allow[@user]')],
+                             ['user', 'pulse'] if kind == 'system' else ['user'])
             owned = [n.get('own') for n in policy.findall('allow[@own]')]
             self.assertNotIn('*', owned)
             self.assertEqual(len(owned), len(set(owned)))
-            self.assertLessEqual(bus.ROUTES[kind].keys(), set(owned))
+            self.assertLessEqual(bus.ROUTES[kind].keys() - {bus.PULSE}, set(owned))
+            self.assertNotIn(bus.PULSE, owned)
             if kind == 'system':
                 self.assertEqual(set(owned), set(bus.SYSTEM_NAMES))
+                pulse = system.find('policy[@user="pulse"]')
+                self.assertIsNotNone(pulse.find('deny[@own="*"]'))
+                self.assertEqual([n.get('own') for n in pulse.findall('allow[@own]')], ['org.pulseaudio.Server'])
+                self.assertIsNotNone(pulse.find('deny[@send_type="method_call"]'))
+                self.assertEqual([n.get('send_destination') for n in pulse.findall('allow[@send_destination]')],
+                                 ['org.freedesktop.DBus'])
                 self.assertIsNotNone(policy.find('deny[@own="*"]'))
                 self.assertIsNotNone(policy.find('deny[@send_type="method_call"]'))
                 self.assertIsNone(policy.find('allow[@send_destination="*"]'))
@@ -62,15 +70,20 @@ class MessageBus(unittest.TestCase):
             lines.append(f'PROCESS {role} /{path} pid={pids[role]} QtGui={int(role == "FileMiner")} '
                          f'{module}=1 emulation=0')
         for role, pid in pids.items():
-            lines.append(f'OWNER {role} pid={pid} uid=1000 gid=1000')
+            uid = 1002 if role == 'SoundServer' else 1000
+            lines.append(f'OWNER {role} pid={pid} uid={uid} gid={uid}')
         for side, routes in bus.ROUTES.items():
             for name, role in routes.items():
                 lines.append(f'BUS {side} {name} pid={pids[role]} other=0')
         text = '\n'.join(lines)+'\n'
-        self.assertEqual(bus.check_runtime(text), {'system': 9, 'session': 8})
+        self.assertEqual(bus.check_runtime(text), {'system': 11, 'session': 8})
         for bad in (text.replace('distinct=1', 'distinct=0'), text.replace('other=0', 'other=1', 1),
                     text.replace('BUS system com.nokia.mce', 'BUS session com.nokia.mce'),
                     text.replace('BUS system com.nokia.SensorService', 'BUS session com.nokia.SensorService'),
+                    text.replace('BatteryAddon pid=', 'BatteryAddon pid=9', 1),
+                    text.replace('uid=1002', 'uid=1000'),
+                    text.replace('org.pulseaudio.Server pid=', 'org.pulseaudio.Server pid=9'),
+                    text+'EXIT hald-addon-bme=1\n', text+'EXIT battery-hal=0\n',
                     text.replace('SensorService pid=', 'SensorService pid=9', 1), text+'EXIT sensord=0\n',
                     text.replace('bin/dbus-daemon', 'bin/other', 1),
                     text.replace('uid=1000', 'uid=0', 1),

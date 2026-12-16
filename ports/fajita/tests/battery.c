@@ -23,6 +23,11 @@ static void test_bme(void) {
     }
     assert(bme_status_read(&a, 16, 0, -1, "Normal"));
     assert(!bme_changed(&events, &a, &a));
+    /* A different instantaneous voltage must not signal a change
+     * in percentage, charging state or supply presence. */
+    b = a;
+    b.value[BME_VOLTAGE_MV] = 4097;
+    assert(b.value[15] == 4097 && b.value[16] == 16 && !bme_changed(&events, &a, &b));
     assert(bme_status_read(&b, 16, 0, -1, "Low") && b.value[6] == 1);
     assert(bme_changed(&events, &a, &b) && events.battery == 1);
     assert(bme_status_read(&a, 15, 0, -1, "Critical") && a.value[6] == 1);

@@ -84,8 +84,15 @@ int main(int argc, char **argv) {
             break;
         usleep(40000);
     } while (timer.elapsed() < (watch ? watch : 5000));
-    if (!last.status)
+    if (!last.status) {
+        printf("SENSOR mismatch device=%u,%d qt=%d,%d context=%d,%d\n",
+               sample.lux, !!sample.proximity,
+               als.reading() && als.reading()->timestamp() ? int(als.reading()->lux()) : -1,
+               ps.reading() && ps.reading()->timestamp() ? int(ps.reading()->close()) : -1,
+               dark.value().isValid() ? int(dark.value().toBool()) : -1,
+               bright.value().isValid() ? int(bright.value().toBool()) : -1);
         return 7;
+    }
     motion.report();
     if (!motion.ready())
         return 10;

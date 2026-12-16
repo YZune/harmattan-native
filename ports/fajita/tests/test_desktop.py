@@ -402,25 +402,48 @@ class Desktop(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'playback progress'):
             apps.progress(frame)
 
-    def test_four_second_slider_requires_both_source_edges_and_full_readout(self):
+    def test_interpolated_slider_requires_both_source_edges_and_full_readout(self):
         rgba = bytearray(24*10*4)
         for y, colour in ((1, pixels.TRACK_TOP), (7, bytes.fromhex('cc09ba')), (8, pixels.TRACK_CENTRE)):
             rgba[y*96:(y+1)*96] = (colour+b'\xff')*24
-        edges = pixels.player_edges(rgba, 96)
-        self.assertEqual(edges[:288], pixels.TRACK_TOP+bytes.fromhex('9a2d8f')*94+pixels.TRACK_TOP)
-        self.assertEqual(edges[288:], pixels.TRACK_CENTRE+bytes.fromhex('c309b2')*94+pixels.TRACK_CENTRE)
         self.assertEqual(pixels.player_edges(rgba, 120), pixels.TRACK_TOP*120+pixels.TRACK_CENTRE*120)
+        for n, pin in ((96, 'FOUR_SECONDS'), (143, 'SIX_SECONDS')):
+            edges = pixels.player_edges(rgba, n)
+            self.assertEqual(edges[:3*n], pixels.TRACK_TOP+bytes.fromhex('9a2d8f')*(n-2)+pixels.TRACK_TOP)
+            self.assertEqual(edges[3*n:], pixels.TRACK_CENTRE+bytes.fromhex('c309b2')*(n-2)+pixels.TRACK_CENTRE)
+            frame = bytearray(480*854*3)
+            top, bottom = (y*1440+30*3 for y in (724, 731))
+            frame[top:top+3*n], frame[bottom:bottom+3*n] = edges[:3*n], edges[3*n:]
+            with patch.object(apps, pin, pixels.sha(frame[694*1440:784*1440])):
+                self.assertRaises(ValueError, apps.progress, frame)
+                with patch.dict(pixels.TRACK_EDGES, {n: pixels.sha(edges)}):
+                    self.assertEqual(apps.progress(frame), n+6)
+                    for point in (top+5, bottom+15, 728*1440+124*3, 752*1440+40*3, 752*1440+438*3):
+                        broken = frame.copy()
+                        broken[point] ^= 1
+                        self.assertRaises(ValueError, apps.progress, broken)
+
+    def test_redirected_slider_requires_both_original_window_and_exact_overlay_strip(self):
+        proof = 'WM player=playing id=2a00011 strip=862af57e top=3289aa23 bottom=6a70211b\n'
+        apps.check_redirected_track(proof, '2a00011')
+        for bad in ('', proof*2, proof.replace('2a00011', '2b00011'), proof.replace('862a', '062a'),
+                    proof.replace('3289', '3280'), proof.replace('6a70', '6a71')):
+            self.assertRaises(ValueError, apps.check_redirected_track, bad, '2a00011')
         frame = bytearray(480*854*3)
         top, bottom = (y*1440+30*3 for y in (724, 731))
-        frame[top:top+288], frame[bottom:bottom+288] = edges[:288], edges[288:]
-        with patch.object(apps, 'FOUR_SECONDS', pixels.sha(frame[694*1440:784*1440])):
-            self.assertRaises(ValueError, apps.progress, frame)
-            with patch.dict(pixels.TRACK_EDGES, {96: pixels.sha(edges)}):
-                self.assertEqual(apps.progress(frame), 102)
-                for point in (top+5, bottom+15, 728*1440+124*3, 752*1440+40*3):
+        frame[top:top+150] = pixels.TRACK_TOP*50
+        for offset in (45, 47, 49):
+            frame[top+offset*3:top+offset*3+3] = bytes.fromhex('a22e96')
+        frame[bottom:bottom+150] = pixels.TRACK_END*50
+        with patch.object(apps, 'TWO_SECONDS', pixels.sha(frame[694*1440:784*1440])):
+            self.assertRaises(ValueError, apps.progress, frame, redirected=True)
+            with patch.dict(pixels.TRACK_EDGES, {50: pixels.sha(pixels.TRACK_TOP*50 + pixels.TRACK_END*50)}):
+                self.assertEqual(apps.progress(frame, redirected=True), 56)
+                self.assertRaises(ValueError, apps.progress, frame)
+                for point in (top+135, bottom+57, 728*1440+80*3, 752*1440+40*3, 752*1440+438*3):
                     broken = frame.copy()
                     broken[point] ^= 1
-                    self.assertRaises(ValueError, apps.progress, broken)
+                    self.assertRaises(ValueError, apps.progress, broken, redirected=True)
 
     def test_music_requires_muted_nonzero_audio_and_visible_progress(self):
         report = ('MAIN_VOLUME read=1\nMAIN_VOLUME set=0\n'

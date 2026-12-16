@@ -455,6 +455,8 @@ class RetailUI(unittest.TestCase):
                       text.replace('replies=12', 'replies=13'), text.replace('replies=12', 'replies=10'),
                       text.replace('span=151991', 'span=130000'), text.replace('span=151991', 'span=200000'),
                       text.replace('MODE pulse=', 'OTHER pulse='), text.replace('ok=1', 'ok=0'),
+                      text.replace('libbattery.so', 'libmock.so'),
+                      text.replace('libpowersavemode.so', 'libmock.so'),
                       text.replace('libproximity.so', 'libmock.so'),
                       text.replace('System UI pid=44', 'System UI pid=49'), text.replace('pid=44', 'pid=43'),
                       text.replace('libsysuid-screenlock-nokia.so=1', 'libsysuid-screenlock-nokia.so=0'),
@@ -535,13 +537,22 @@ class RetailUI(unittest.TestCase):
             return ('[OK] ContextKit directory rc=0\n[OK] ContextKit subscriber rc=0\n'
                     f'BME verified capacity={level} charging={charging} state={state} '
                     'wear=unknown estimates=unknown\n'
-                    f'CONTEXT verified capacity={level} charging={indicator}\n')
+                    f'CONTEXT verified capacity={level} charging={indicator}\n'
+                    f'BATTERY_HAL pid=23 capacity={level} bars={level}/100 mv=4274 signal={level}\n'
+                    'MCE psm=0\nBUS system com.nokia.bme pid=23 other=0\n')
 
         full = sample(100, 1, 3, 0)
-        self.assertEqual(ui.check_battery(full), dict(capacity=100, charging=1, state=3))
+        self.assertEqual(ui.check_battery(full), dict(capacity=100, charging=1, state=3, mv=4274, power_saving=False))
         for good in (sample(0, 0, 0, 0), sample(16, 0, 1, 0), sample(15, 1, 2, 1)):
             ui.check_battery(good)
-        for bad in ('', full + full, full + 'EXIT Power context=2\n', full.replace('wear=unknown', 'wear=good'),
+        self.assertTrue(ui.check_battery(full.replace('psm=0', 'psm=1'))['power_saving'])
+        for bad in (full.replace('bars=100', 'bars=99'), full.replace('signal=100', 'signal=0'),
+                    full.replace('mv=4274', 'mv=0'), full.replace('pid=23', 'pid=24', 1),
+                    full.replace('mv=4274', 'mv=3499'), full.replace('mv=4274', 'mv=4501'),
+                    full.replace('other=0', 'other=1'), full.replace('BUS system', 'BUS session'),
+                    full.replace('psm=0', 'psm=2'), full+'MCE psm=0\n', full+'EXIT battery-hal=0\n',
+                    full+'EXIT hald-addon-bme=0\n', '', full + full, full + 'EXIT Power context=2\n',
+                    full.replace('wear=unknown', 'wear=good'),
                     full.replace('estimates=unknown', 'estimates=0'), full.replace('capacity=100', 'capacity=99', 1),
                     sample(101, 1, 3, 0), sample(45, 1, 2, 0), sample(0, 0, 1, 0), sample(35, 1, 0, 1),
                     sample(100, 1, 3, 1), full.replace('[OK]', '[FAIL]')):

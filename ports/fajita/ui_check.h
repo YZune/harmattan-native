@@ -107,6 +107,36 @@ static void observe_key_shadow(const char *label) {
 }
 #endif
 
+#ifdef APPS_CHECK
+/* Read the player's own X window underneath the redirected volume
+ * overlay. Collect only checksums of the progress strip and edges. */
+static void player_strip(const char *label) {
+    if (front != MUSIC_APP || !win[MUSIC_APP] || strcmp(label, "playing"))
+        return;
+    XImage *raw = XGetImage(screen_reader(), win[MUSIC_APP], 694, 0, 90, WIDTH, AllPlanes, ZPixmap);
+    if (!raw)
+        return;
+    if (raw->depth == 24 && raw->bits_per_pixel == 32 && raw->byte_order == LSBFirst &&
+        raw->bytes_per_line == 90*4) {
+        const unsigned *pixels = (const unsigned *)raw->data;
+        unsigned hash = 2166136261u, top = 2166136261u, bottom = 2166136261u;
+        for (int y = 0; y < 90; ++y)
+            for (int x = 0; x < WIDTH; ++x) {
+                unsigned color = pixels[(WIDTH-1-x)*90+y] & 0xffffff;
+                hash = (hash ^ color) * 16777619u;
+                /* Both 50 px straight edges at 0:02. */
+                if (x >= 30 && x < 80 && y == 30)
+                    top = (top ^ color) * 16777619u;
+                if (x >= 30 && x < 80 && y == 37)
+                    bottom = (bottom ^ color) * 16777619u;
+            }
+        printf("WM player=%s id=%lx strip=%08x top=%08x bottom=%08x\n",
+               label, win[MUSIC_APP], hash, top, bottom);
+    }
+    XDestroyImage(raw);
+}
+#endif
+
 #ifdef MOTION_CHECK
 /* Independently read Home while its two contacts are still down and
  * again at rest. Exclude the separate live status bar. The verifier
@@ -146,6 +176,9 @@ static void ui_save(const char *label) {
 #endif
 #if defined(APPS_CHECK) || defined(DESKTOP_CHECK) || defined(PROBE_KEYBOARD)
     observe_key_shadow(label);
+#endif
+#ifdef APPS_CHECK
+    player_strip(label);
 #endif
     if (!capture(index)) {
         printf("UI_TEST failed=%s\n", label);

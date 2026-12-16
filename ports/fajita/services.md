@@ -9,8 +9,8 @@ For each feature, identify the startup job, service description, plugins and act
 | Layer | Original components in use | Board boundary and checks |
 |---|---|---|
 | Devices | DSME, MCE, qmkeyd2, timed, sensord | The [input](mode_device.h), [clock](time-device.c), [light and proximity](fajita_apds.c) and [accelerometer](fajita_accel.c) paths connect to the board. Check the original state modules, heartbeat, key paths, brightness, clock and sensor readings |
-| System services | dbus-daemon, GConf, OHM, pcfd, sysuid | Check names, owning processes and loaded modules. Only the [offline policy modules](sysuid.py) are enabled. In the absence of Aegis the [DSME adapter](mode-peer.c) recognizes only the MCE started in this boot |
-| Frameworks and data | ContextKit, libbmeipc, Tracker, MServiceFw, QMAFW | The [battery interface](bme-socket.h) provides read-only board status. [Media volume](main_volume.h) adapts the local audio device. Check subscriptions, query results, playback resources and PCM counters |
+| System services | dbus-daemon, GConf, OHM, pcfd, sysuid, hald-addon-bme, PulseAudio | Check names, owning processes and loaded modules. Only the [offline policy modules](sysuid.py) are enabled. In the absence of Aegis the [DSME adapter](mode-peer.c) recognizes only the MCE started in this boot |
+| Frameworks and data | ContextKit, libbmeipc, Tracker, MServiceFw, QMAFW | The [battery interface](bme-socket.h) provides read-only board status. Nokia MainVolume controls the [board gain](main_volume.h). Check subscriptions, query results, playback resources and PCM counters |
 | Clients | applauncherd, M booster, Home, applications, mcompositor and Nokia Swipe | Use the same desktop throughout. After checking services, verify processes, interactions, [intermediate frames and timing](mcompositor.md) |
 
 ## Two buses
@@ -19,12 +19,12 @@ The original `/etc/init/group-dbus.conf`, `/etc/init/dbus.conf` and `/etc/init/x
 
 | Bus | Socket | Names checked at startup |
 |---|---|---|
-| System | `/var/run/dbus/system_bus_socket` | GConf, DSME, MCE, timed, sysuid's `com.nokia.system_ui`, OHM, resource manager, pcfd and `com.nokia.SensorService` |
+| System | `/var/run/dbus/system_bus_socket` | GConf, DSME, MCE, timed, sysuid's `com.nokia.system_ui`, OHM, resource manager, pcfd, `com.nokia.SensorService`, `com.nokia.bme` and `org.pulseaudio.Server` |
 | Session | `/tmp/bus` | MServiceFw, Tracker store, Files, Files.Index, Applications, Userguides, sysuid's ScreenLock and `org.maemo.mcompositor.context` |
 
-Both buses run as UID 1000. The RAM system lacks full Upstart, Aegis and the privileged activation helper. The [system configuration](message_bus.py) keeps the original address, EXTERNAL authentication, limits and default denials. It allows the ported names and callbacks. The system activation directory contains only GConf and the on-demand SystemInfo service, both unprivileged. Applications still use the [session directory](build.py). Key injection, system power requests and cellular time remain restricted.
+Both buses run as UID 1000. The system bus also accepts the dedicated PulseAudio account, which may own only `org.pulseaudio.Server`. The RAM system lacks full Upstart, Aegis and the privileged activation helper. The [system configuration](message_bus.py) keeps the original address, EXTERNAL authentication, limits and default denials. It allows the ported names and callbacks. The system activation directory contains only GConf and the on-demand SystemInfo service, both unprivileged. Applications still use the [session directory](build.py). Key injection, system power requests and cellular time remain restricted.
 
-The [read-only observer](bus-check.cpp) checks that the bus IDs differ, queries each unique connection, UID and PID and checks that the same name is absent from the other bus. It requests status directly from the file miner's unique connection. The host cross-checks all 17 names against PID 1's process and module observations. One sysuid spans both buses. Four miner names belong to one process. The number of names is not a process count.
+The [read-only observer](bus-check.cpp) checks that the bus IDs differ, queries each unique connection, UID and PID and checks that the same name is absent from the other bus. It requests status directly from the file miner's unique connection. The host cross-checks all 19 names against PID 1's process and module observations. One sysuid spans both buses. Four miner names belong to one process. The number of names is not a process count.
 
 ## Ambient light and proximity
 
@@ -37,7 +37,7 @@ Following `/etc/init/group-mce.conf` and `sensord.conf`, PID 1 launches MCE and 
 * MCE loads the original ALS brightness filter and proximity module. The panel still uses the five bounded Settings levels. Automatic panel brightness and pocket behavior remain unverified.
 * Sensorfw loads the original ALS and proximity adaptors and sensor channels. Qt Mobility uses the MeeGo plugin, libsensorclient, the system bus and `/tmp/sensord.sock`. This service supplies `Environment.IsDark` and `Environment.IsBright` to ContextKit.
 
-[Verification](sensors.py) checks the service owner and module mappings, DSP counters and a [Qt client](sensor-check.cpp) running as UID 1000. The first proximity subscription opens the channel. A second subscription reads the current timestamped value even when a steady far state produces no edge. The client requires two valid timestamps, compares the values with a separate device read and checks the original dark and bright thresholds. Normal captures can pass with steady readings.
+[Verification](sensors.py) checks the service owner and module mappings, DSP counters and a [Qt client](sensor-check.cpp) running as UID 1000. The first proximity subscription opens the channel. A second subscription reads the current timestamped value even when a steady far state produces no edge. The client requires two valid timestamps, compares the values with a separate device read and checks the original dark and bright thresholds. Steady readings can pass once both channels have delivered a sample. The original ALS channel initializes its cached lux to zero and forwards changes only. In continuous darkness a new Qt light reader can lack a timestamp even when the device and ContextKit agree. The report distinguishes this mismatch from a missing plugin. Verification still requires both timestamps. The three full Settings, desktop and app replays use the interactive observer’s 90-second window in parallel with the replay, so a real light change after startup can reach the reader.
 
 On 16 December 2026 the paired 6T delivered both samples after 9.736 seconds in the lock probe. The Qt client read 1 lux and far, and ContextKit reported dark. Neither value changed during the 20-second observation. In a separate cold start the DSP registry was still pending when libssc finished its first discovery attempt. Waiting for registration in the same reader delivered both samples after 11.174 seconds. The reader limits discovery and first measurements to 15 seconds and does not restart a failed stream.
 
@@ -62,6 +62,29 @@ The first 44-frame motion replay missed the unlock timing limit with three of 48
 
 For an independent hands-on test use a plain paired interactive desktop. Keep USB connected, hold the phone upright with the earpiece at the top, rotate the top to the left, then return upright. Hold each position for several seconds during the 90-second observation. Add `--require-orientation-events` to `verify.py --capture … --require-hardware`. It requires matching gravity axes, a Qt `TopUp → RightUp → TopUp` sequence and `Screen.TopEdge` changing from left to top and back in native display coordinates. The stationary capture failed this additional check as expected.
 
+## Battery status and power saving
+
+The original `/etc/init/bme.conf` selects `bme_RX-71` with `rx71.so` on the Nokia board. It controls Nokia GPIOs, a different charger and a different fuel gauge. On the 6T the [read-only endpoint](bme-socket.h) reads the bq27411 and the charger online flag when available. It serves the PR1.3 `libbmeipc` status request (`0x8003`) on `/tmp/.bmesrv` and advances the corresponding counters in `/tmp/.bmeevt` on changes. The 128-byte status includes the measured voltage in mV. This interface never programs the charger.
+
+* The original `hald-addon-bme` reads these files, owns `com.nokia.bme` and broadcasts `battery_state_changed`. The desktop lacks the full HAL device manager. A [private peer](battery-hal.c) accepts only the original add-on for one battery object and handles the two direct libhal operations `AddonIsReady` and `SetMultipleProperties`. It neither enumerates hardware nor publishes BME signals.
+* MCE loads the original `libbattery.so` and `libpowersavemode.so`. The [observer](bus-check.cpp) queries `get_psm_state` on the MCE owner's connection. Verification matches the add-on PID, HAL properties and signal to the readings from the original [ContextKit and QmBattery clients](retail-ui.md#battery-and-charge-indication). The gauge supplies the full and low flags. Wear and time estimates stay unknown.
+
+## System sound and speaker
+
+The [locked PR1.3 server](pulse_service.py) runs `/usr/bin/pulseaudio --system` as in `pulseaudio.conf`. It drops privileges to UID and GID 1002 before serving the local socket. The original pre-start script configures OMAP audio FIFOs. The stock `system.pa` expects Nokia ALSA cards, calls, radio and microphone paths. Keep it as a reference and load only the explicit 6T profile. Some inactive modules are required by the executable's ELF dependencies. Loading their libraries does not start those devices.
+
+* PR1.3 clients send audio over the native Unix socket. The original `module-match` and `module-null-sink` provide stream matching and a clocked 48 kHz stereo mix. This firmware lacks a pipe sink. An [unprivileged ARM32 client](pulse-output.c) reads only `fajita.monitor` and writes the mix to a RAM pipe. The [PCM worker](sound.h) owns the physical route through ADSP, WCD934x and TFA9894. The desktop has no secondary server or direct playback fallback. Separate hardware diagnostics keep their existing server.
+* The original `module-meego-parameters` follows a relative link from the active mode to the speaker parameters. `module-meego-mainvolume` owns `com.Nokia.MainVolume1` on the local PulseAudio D-Bus connection. Settings and sysuid use this same service. The [board client](main_volume.h) checks the peer, sets the initial step once and listens for `StepsUpdated`. The profile retains six bounded media levels from mute through 5/16 of full scale. The worker applies this gain once after mixing. The Nokia speaker curve and call routing are inactive.
+* The host matches the system bus owner, socket peer, module mappings and all four UID and GID fields in `/proc/PID/status` to the server started by the driver. The [desktop replays](desktop.md) separately check the controls, hardware gain and muted music data. PCM counters cannot establish audible output or sound quality.
+
+### Paired 6T checks on 16 December 2026
+
+The offline desktop replay passed the full device verifier with 40 frames, 11 system names and 8 session names. The gauge, original add-on, ContextKit and QmBattery all reported 100%. The add-on reported 4,271 mV and MCE returned power saving off. The original status menu and board agreed on media levels 1 → 3 → 1. The ARM32 alert reached PCM, with 6,144 active frames, a moving hardware pointer, one drain and no recorded starvation. The Qt light reader recorded seven changes during the observation.
+
+The separate Settings replay passed its 40 frame checks, including the battery applet, media levels 1 → 2 → 1 and four lock and unlock cycles. The app replay verified 40 frames, including the original Music player, mute, pause and resume, and counted 455,680 non-silent PCM frames before attenuation. Neither run passed the full device verifier. Both lacked a Qt light timestamp at 0 lux. During the app replay the DSP reported 53 light samples without an integer change.
+
+The three temporary boots returned to fastboot with unchanged A/B state. The five-minute interactive and resident candidates passed offline verification with the same 6,596 PR1.3 inputs and identical hardware pack. They were not installed. These checks did not cover manual visibility, touch, audible playback, charger control, low battery or switching power saving.
+
 ## Original file indexing
 
 The original `/etc/init/xsession/group-load-launcher.conf` starts the `tracker-miner` job. Its `tracker-miner.conf` selects the same `tracker-miner-fs` used here. The [build inputs](desktop.py) pin the original `tracker-store`, on-demand `tracker-extract`, MIME cache and JPEG and MP3 extraction plugins. The index covers only files visible in the temporary system. The desktop does not mount personal data partitions.
@@ -84,6 +107,6 @@ The ten observed desktop jobs are `dbus`, `timed`, `mthemedaemon`, `policy-cfd`,
 Continue in dependency order using the PR1.3 jobs under `/etc/init`.
 
 1. **Sensors** — Check physical turns, occlusion, illumination and stability separately. Trace the magnetometer and calibration inputs before enabling heading.
-2. **Battery and audio** — `bme.conf` selects board-specific hardware, including `bme_RX-71` with `rx71.so`. `pulseaudio.conf` starts system PulseAudio. Identify the board interfaces below these services first. Read-only power, volume control and muted playback leave charging control, full audio routing and speaker quality open.
+2. **Battery and audio** — Check charger connection changes, low battery and power-saving transitions. Trace the remaining route policy, device-specific tuning and feedback services. Verify audible output separately.
 3. **Feedback** — The image includes the libngf client library. The `immvibed`, `ngfd` and `mfeedbackd` jobs lack their original programs. Trace the board actuator and the original notification and feedback services before testing touch feedback.
 4. **Session services** — `xsession/group-load-launcher.conf` also starts `ohm-session-agent`, `clipboard`, `contactsd` and `commhistoryd`. Check their individual jobs, ownership, data changes and client subscriptions. Offline Contacts and the dialer do not establish calls, SMS or sync.

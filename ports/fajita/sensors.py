@@ -230,6 +230,9 @@ def require_orientation_events(result):
 
 def check_runtime(text, *, lock_probe=False):
     from retail_ui import client_owners
+    # A steady 0 lux may yield no timestamped event on the original
+    # ALS channel. Keep the failure distinct from an unloaded plugin.
+    require(not re.search(r'^SENSOR mismatch ', text, re.M), 'device, Qt sensor or ContextKit sample mismatch')
     client_owners(text, CLIENTS)
     require(re.findall(r'^DRIVER group=sensors(.*)$', text, re.M) == [' count=3 errno=0'] and
             set(re.findall(r'^DSP slpi(.*)$', text, re.M)) == {'=1 rpc=1 reader=1'} and

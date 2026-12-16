@@ -114,6 +114,7 @@ static int speaker_open(struct speaker *s) {
     return silence(s, 8) ? speaker_close(s, 8) : 0;
 }
 
+#ifndef WITH_RETAIL_UI
 /* Local fallback if the application sound server cannot start. */
 static int play_chime(int volume) {
     if (volume < 1 || volume > 5)
@@ -139,3 +140,4 @@ static int play_chime(int volume) {
     }
     return speaker_close(&s, rc);
 }
+#endif

@@ -57,7 +57,7 @@ static long ms(void) {
 static void say(const char *fmt, ...) {
     va_list ap;
     va_start(ap, fmt);
-    char tmp[1280];
+    char tmp[2304];
     vsnprintf(tmp, sizeof tmp, fmt, ap);
     va_end(ap);
     size_t n = strlen(tmp);
@@ -187,11 +187,15 @@ static int run(const char *tag, char *const argv[], const char *expected) {
         }
         usleep(20000);
     }
-    char output[1024] = {0};
-    ssize_t n = pread(f, output, sizeof output - 1, 0);
+    /* The full owner list spans more than a KiB. Only the fixed
+     * bus observer gets the extra space in the public report. */
+    char output[2048] = {0};
+    int owners = !strcmp(argv[0], "/bin/bus-check");
+    ssize_t n = pread(f, output, owners ? sizeof output - 1 : 1023, 0);
     close(f);
     int code = WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
-    int ok = !code && (!expected || (n > 0 && strstr(output, expected) != NULL));
+    int ok = !code && (!owners || n < (ssize_t)sizeof output - 1) &&
+             (!expected || (n > 0 && strstr(output, expected) != NULL));
     say("[%s] %s rc=%d\n%s\n", ok ? "OK" : "FAIL", tag, code, output);
     return ok;
 }

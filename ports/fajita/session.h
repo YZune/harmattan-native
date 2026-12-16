@@ -5,6 +5,9 @@ static pid_t xpid, cpid, bridge, mapper;
 #include <sched.h>
 #include "render_cores.h"
 #include "mode_device.h"
+#include "battery-hal.h"
+static pid_t battery_hal, battery_addon, power_provider;
+#define BATTERY_LOG "/tmp/battery-hal.log"
 #include "panel_input.h"
 #ifdef WITH_MCOMPOSITOR
 #include "compositor_session.h"
@@ -73,7 +76,11 @@ static pid_t screen_service, timed_pid, store, renderer, miner;
 static pid_t system_bus_pid, session_bus_pid, config_pid, sensor_pid;
 #if defined(PROBE_LOCK)
 #define SENSOR_WINDOW "--lock"
-#elif !defined(UI_CHECK) && !defined(WITH_STANDALONE) && !defined(WITH_PERFORMANCE) && !defined(LIVE_SESSION)
+/* The ALS channel can stay at its initial zero through startup.
+ * Observe the three full desktop replays for the same 90 seconds as
+ * interactive sessions without delaying any input or extending a boot. */
+#elif defined(APPS_CHECK) || defined(DESKTOP_CHECK) || (defined(SETTINGS_CHECK) && !defined(PROBE_NAME)) || \
+    (!defined(UI_CHECK) && !defined(WITH_STANDALONE) && !defined(WITH_PERFORMANCE) && !defined(LIVE_SESSION))
 #define SENSOR_WINDOW "--watch"
 #else
 #define SENSOR_WINDOW NULL
@@ -154,6 +161,10 @@ static pid_t launch(const char *name, char *const args[]) {
             (getuid() != 1000 || setenv("LD_PRELOAD", "/usr/lib/libfajita-time-device.so", 1)))
             _exit(125);
 #endif
+        if (!strcmp(args[0], BATTERY_ADDON) &&
+            (getuid() != 1000 || setenv("HALD_DIRECT_ADDR", BATTERY_ADDRESS, 1) ||
+             setenv("UDI", BATTERY_UDI, 1)))
+            _exit(125);
         if (!strcmp(args[0], DSME_PROGRAM) &&
             (getuid() != 1000 || dup2(pulse_pair[1], 0) < 0 || dup2(pulse_pair[1], 1) < 0 ||
              setenv("LD_PRELOAD", "/usr/lib/libfajita-mode-peer.so", 1) ||
@@ -204,15 +215,28 @@ static void process_report(int pid, const char *role, const char *library) {
     snprintf(buf, sizeof buf, "/proc/%d/exe", pid);
     if (readlink(buf, exe, sizeof exe - 1) < 0)
         return;
-    struct stat st;
-    if (lstat(buf, &st))
-        return;
-    snprintf(buf, sizeof buf, "/proc/%d/maps", pid);
+    /* /proc/PID/exe is root-owned for a non-dumpable daemon even
+     * after it dropped privileges. Check all four credential fields. */
+    snprintf(buf, sizeof buf, "/proc/%d/status", pid);
     FILE *f = fopen(buf, "r");
     if (!f)
         return;
-    int qt = 0, specific = 0, cpu = 0;
     char line[512];
+    int uid = -1, gid = -1, real, effective, saved, fs;
+    while (fgets(line, sizeof line, f)) {
+        if (sscanf(line, "Uid: %d %d %d %d", &real, &effective, &saved, &fs) == 4 &&
+            real == effective && real == saved && real == fs)
+            uid = real;
+        if (sscanf(line, "Gid: %d %d %d %d", &real, &effective, &saved, &fs) == 4 &&
+            real == effective && real == saved && real == fs)
+            gid = real;
+    }
+    fclose(f);
+    snprintf(buf, sizeof buf, "/proc/%d/maps", pid);
+    f = fopen(buf, "r");
+    if (!f)
+        return;
+    int qt = 0, specific = 0, cpu = 0;
     while (fgets(line, sizeof line, f)) {
         qt |= strstr(line, "libQtGui.so") != NULL;
         specific |= strstr(line, library) != NULL;
@@ -221,7 +245,7 @@ static void process_report(int pid, const char *role, const char *library) {
     fclose(f);
     say("PROCESS %s %s pid=%d QtGui=%d %s=%d emulation=%d\n", role, exe, pid, qt, library, specific,
         cpu);
-    say("OWNER %s pid=%d uid=%d gid=%d\n", role, pid, (int)st.st_uid, (int)st.st_gid);
+    say("OWNER %s pid=%d uid=%d gid=%d\n", role, pid, uid, gid);
 }
 #if defined(UI_CHECK) && !defined(POWER_CHECK)
 static void boosted_module(int pid, const char *app, const char *role, const char *library) {
@@ -257,17 +281,49 @@ static void report_phone(int pid) {
 
 /* Like group-dbus and xsession/dbus, keep both original daemons in the
  * foreground. The system daemon and GConf start before a session exists. */
-static int bus_ready(pid_t *pid, const char *role, const char *path) {
+static int socket_ready(pid_t *pid, const char *role, const char *path) {
     struct stat st;
     for (int i = 0; i < 100 && *pid > 1; ++i) {
         child_status(pid, role);
         if (*pid > 1 && !lstat(path, &st) && S_ISSOCK(st.st_mode) && st.st_uid == 1000) {
-            process_report(*pid, role, "libexpat.so");
             return 1;
         }
         usleep(20000);
     }
     return 0;
+}
+
+static int bus_ready(pid_t *pid, const char *role, const char *path) {
+    if (!socket_ready(pid, role, path))
+        return 0;
+    process_report(*pid, role, "libexpat.so");
+    return 1;
+}
+
+static void report_sound(void) {
+    FILE *peer_log = fopen("/tmp/lock-peer.log", "re");
+    if (peer_log) {
+        char line[128];
+        int server, count, level;
+        while (fgets(line, sizeof line, peer_log)) {
+            if (sscanf(line, "PULSE count=%d", &count) == 1)
+                say("PULSE count=%d\n", count);
+            if (sscanf(line, "PULSE protocol=%d", &count) == 1)
+                say("PULSE protocol=%d\n", count);
+            if (sscanf(line, "PULSE peer=%d steps=%d current=%d", &server, &count, &level) == 3 && server > 1) {
+                say("PULSE peer=%d steps=%d current=%d\n", server, count, level);
+                process_report(server, "SoundServer", "libpulsecore-0.9.19.so");
+                process_report(server, "MainVolume", "module-meego-mainvolume.so");
+                process_report(server, "SoundProfile", "module-meego-parameters.so");
+                process_report(server, "SoundBus", "module-dbus-protocol.so");
+                process_report(server, "SoundSink", "module-null-sink.so");
+                process_report(server, "SoundNative", "module-native-protocol-unix.so");
+                process_report(server, "SoundMatch", "module-match.so");
+                break;
+            }
+        }
+        fclose(peer_log);
+    }
 }
 
 static int start_buses(void) {
@@ -334,9 +390,19 @@ static void start_view(void) {
     if (chown("/usr/share/contextkit/providers", 0, 0))
         reboot_loader();
     if (cache_ok) {
+#ifdef WITH_RETAIL_UI
+        power_provider = launch("/tmp/power.log", (char *[]){"/bin/power-context", 0});
+        if (!socket_ready(&power_provider, "Power context", "/tmp/.bmesrv"))
+            return;
+        battery_hal = launch(BATTERY_LOG, (char *[]){"/bin/battery-hal", NULL});
+        if (!socket_ready(&battery_hal, "battery-hal", BATTERY_SOCKET))
+            return;
+        battery_addon = launch("/tmp/hald-addon-bme.log", (char *[]){BATTERY_ADDON, NULL});
+#else
         pid_t provider = launch("/tmp/power.log", (char *[]){"/bin/power-context", 0});
         usleep(380000);
         child_status(&provider, "Power context");
+#endif
         run("ContextKit subscriber", (char *[]){"/bin/power-context", "--check", 0},
             "CONTEXT verified capacity=");
     }
@@ -491,8 +557,10 @@ static void start_view(void) {
         return;
     usleep(200000);
     child_status(&screen_service, "screen-service");
-    if (screen_service <= 0)
+    if (screen_service <= 0) {
+        report_sound();
         return;
+    }
 #ifdef WITH_MCOMPOSITOR
     /* The M component cache needs the real PR1.3 theme socket before
      * prewarming. Limit write access to this RAM directory to startup. */
@@ -668,6 +736,21 @@ static void start_view(void) {
     process_report(heartbeat, "Wakeups", "/lib/dsme/iphb.so");
     process_report(heartbeat, "StateBus", "/lib/dsme/dbusproxy.so");
     process_report(mce_pid, "Display", "/usr/lib/mce/modules/libdisplay.so");
+    process_report(mce_pid, "BatteryMode", "/usr/lib/mce/modules/libbattery.so");
+    process_report(mce_pid, "PowerSaving", "/usr/lib/mce/modules/libpowersavemode.so");
+    report_sound();
+    process_report(battery_addon, "BatteryAddon", "libhal.so.1");
+    FILE *battery = fopen(BATTERY_LOG, "re");
+    if (battery) {
+        char line[160];
+        int pid, level, bars, maximum, mv, signal_level;
+        while (fgets(line, sizeof line, battery))
+            if (sscanf(line, "BATTERY_HAL pid=%d capacity=%d bars=%d/%d mv=%d signal=%d",
+                       &pid, &level, &bars, &maximum, &mv, &signal_level) == 6)
+                say("BATTERY_HAL pid=%d capacity=%d bars=%d/%d mv=%d signal=%d\n",
+                    pid, level, bars, maximum, mv, signal_level);
+        fclose(battery);
+    }
     process_report(mce_pid, "Inactivity", "/usr/lib/mce/modules/libinactivity.so");
     process_report(mce_pid, "Ambient", "/usr/lib/mce/modules/libfilter-brightness-als.so");
     process_report(mce_pid, "Proximity", "/usr/lib/mce/modules/libproximity.so");
@@ -708,10 +791,15 @@ static void check_view(void) {
     child_status(&gles_pid, "gles-worker");
 #endif
 #ifdef WITH_RETAIL_UI
+    child_status(&power_provider, "Power context");
+    child_status(&battery_hal, "battery-hal");
+    child_status(&battery_addon, "hald-addon-bme");
     child_status(&system_bus_pid, "SystemBus");
     child_status(&session_bus_pid, "SessionBus");
     child_status(&sensor_pid, "sensord");
-    if (child_status(&sensor_observer, "sensor-check")) {
+    int sensor_ok = child_status(&sensor_observer, "sensor-check");
+    if (sensor_observer < 0) {
+        sensor_observer = 0;
         /* Forward only numeric records, never Qt diagnostic output. */
         FILE *input = fopen(SENSOR_LOG, "re");
         char line[128];
@@ -719,6 +807,14 @@ static void check_view(void) {
         while (input && fgets(line, sizeof line, input)) {
             int pose, side, flat, covered, x, y, z;
             unsigned count, turns, sides, stability;
+            if (!sensor_ok) {
+                int node, als, ps, dim, light;
+                if (sscanf(line, "SENSOR mismatch device=%u,%d qt=%d,%d context=%d,%d",
+                           &lux, &node, &als, &ps, &dim, &light) == 6)
+                    say("SENSOR mismatch device=%u,%d qt=%d,%d context=%d,%d\n",
+                        lux, node, als, ps, dim, light);
+                continue;
+            }
             if (sscanf(line, "SENSOR desktop=%d window=%d", &x, &y) == 2)
                 say("SENSOR desktop=%d window=%d\n", x, y);
             if (sscanf(line, "SENSOR pose=%d side=%d flat=%d covered=%d mg=%d,%d,%d",
@@ -736,6 +832,8 @@ static void check_view(void) {
         }
         if (input)
             fclose(input);
+    }
+    if (sensor_ok) {
         process_report(sensor_pid, "SensorALS", "/usr/lib/sensord/libalssensor.so");
         process_report(sensor_pid, "SensorLightDevice", "/usr/lib/sensord/libalsadaptor.so");
         process_report(sensor_pid, "SensorPS", "/usr/lib/sensord/libproximitysensor.so");
@@ -947,6 +1045,7 @@ static void check_view(void) {
 #endif
 #ifdef WITH_RETAIL_UI
     stopped |= system_ui <= 0 || screen_service <= 0 || mce_pid <= 0 || heartbeat <= 0 || timed_pid <= 0;
+    stopped |= power_provider <= 0 || battery_hal <= 0 || battery_addon <= 0;
     stopped |= sensor_pid <= 0 || system_bus_pid <= 0 || session_bus_pid <= 0 || config_pid <= 0;
     long now = ms();
     int alive = heartbeat > 0 && pulse_step(&pulses, pulse_pair[0], now, stopped);

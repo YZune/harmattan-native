@@ -18,6 +18,15 @@ static bool owners(QDBusConnection connection, QDBusConnectionInterface *other,
         if (owner.isValid() && owner.value().startsWith(QLatin1Char(':'))) {
             QDBusReply<uint> id = bus->servicePid(owner.value());
             QDBusReply<uint> uid = bus->serviceUid(owner.value());
+            if (name == QLatin1String("com.nokia.mce")) {
+                QDBusMessage query = QDBusMessage::createMethodCall(owner.value(),
+                    QLatin1String("/com/nokia/mce/request"), QLatin1String("com.nokia.mce.request"),
+                    QLatin1String("get_psm_state"));
+                QDBusReply<bool> reply = connection.call(query, QDBus::Block, 1500);
+                good &= reply.isValid();
+                if (reply.isValid())
+                    printf("MCE psm=%d\n", int(reply.value()));
+            }
             if (name == QLatin1String("org.freedesktop.Tracker1.Miner.Files")) {
                 QDBusMessage query = QDBusMessage::createMethodCall(owner.value(),
                     QLatin1String("/org/freedesktop/Tracker1/Miner/Files"),
@@ -25,7 +34,8 @@ static bool owners(QDBusConnection connection, QDBusConnectionInterface *other,
                 QDBusReply<QString> reply = connection.call(query, QDBus::Block, 2000);
                 good &= reply.isValid() && !reply.value().isEmpty();
             }
-            if (id.isValid() && uid.isValid() && uid.value() == 1000 &&
+            uint expected = name == QLatin1String("org.pulseaudio.Server") ? 1002 : 1000;
+            if (id.isValid() && uid.isValid() && uid.value() == expected &&
                 bus->serviceOwner(name).value() == owner.value())
                 pid = id.value();
         }
@@ -53,7 +63,8 @@ int main(int argc, char **argv) {
     const char *const services[] = {
         "org.gnome.GConf", "com.nokia.dsme", "com.nokia.mce", "com.nokia.time",
         "com.nokia.system_ui", "org.freedesktop.ohm", "org.maemo.resource.manager",
-        "com.nokia.policy.pcfd", "com.nokia.SensorService", NULL
+        "com.nokia.policy.pcfd", "com.nokia.SensorService", "com.nokia.bme",
+        "org.pulseaudio.Server", NULL
     };
     const char *const clients[] = {
         "com.nokia.MServiceFw", "org.freedesktop.Tracker1", "org.freedesktop.Tracker1.Miner.Files",

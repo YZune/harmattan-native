@@ -5,7 +5,7 @@
 /* Only the observer holds the write end. Its children do not inherit it. */
 #define MODE_STATUS_FD 3
 #define VOLUME_ID "/home/user/.cache/fajita-volume.id"
-#define VOLUME_ADDRESS "unix:path=/home/user/.cache/fajita-volume"
+#define VOLUME_ADDRESS "unix:path=/var/run/pulse/dbus-socket"
 
 #define DISPLAY_DIR "/system/osso/dsm/display"
 #define BRIGHTNESS DISPLAY_DIR "/display_brightness"

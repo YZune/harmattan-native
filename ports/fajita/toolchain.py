@@ -156,6 +156,10 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
         compile_one('bin/bus-check', *arm32, obj,
                     *libraries('lib/libQtDBus.so.4', 'lib/libQtCore.so.4', 'lib/libstdc++.so.6',
                                'lib/libgcc_s.so.1', 'lib/libc.so.6'))
+        compile_one('bin/battery-hal', *arm32, '--sysroot='+str(touch_sysroot.resolve()),
+                    '-isystem', inc/'dbus-1.0', '-isystem', inc/'glib-2.0', SRC/'battery-hal.c',
+                    *libraries('lib/libdbus-1.so.3', 'lib/libdbus-glib-1.so.2', 'lib/libglib-2.0.so.0',
+                               'lib/libgcc_s.so.1', 'lib/libc.so.6'))
         compile_one('bin/screen-service', *arm32, '--sysroot='+str(touch_sysroot.resolve()),
                     '-isystem', inc/'dbus-1.0', '-isystem', inc/'gconf/2', '-isystem', inc/'glib-2.0',
                     *flags, SRC/'screen-service.c',
@@ -186,6 +190,9 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
         pulse = ['-isystem', scratch/'pulse'/'usr'/'include']
         compile_one('bin/alert', *arm32, '--sysroot='+str(touch_sysroot.resolve()), *pulse,
                     SRC/'alert.c', *libraries('lib/libpulse-simple.so.0', 'lib/libc.so.6'))
+        if '-DWITH_RETAIL_UI=1' in flags:
+            compile_one('bin/pulse-output', *arm32, '--sysroot='+str(touch_sysroot.resolve()), *pulse,
+                        SRC/'pulse-output.c', *libraries('lib/libpulse-simple.so.0', 'lib/libc.so.6'))
         test = ['-DWITH_ACOUSTIC=1'] if '-DWITH_ACOUSTIC=1' in flags else []
         compile_one('bin/music', *arm64, *pulse, *test, '-Wl,-no-pie,--allow-shlib-undefined',
                     '-Wl,--dynamic-linker=/lib/ld-musl-aarch64.so.1', start, init, SRC/'music.c',
@@ -273,7 +280,7 @@ def check_elf(tree, scratch):
             dep = prefix+soname
             require(tree.resolve(dep)[4] == arch, 'ABI mismatch for '+name)
             while stat.S_ISLNK(tree.rows[dep].mode):
-                dep = tree.rows[dep].data.decode('ascii')[1:]
+                dep = tree.target(dep)
             needed.add(dep)
         imports, exports = set(), set()
         for line in text.splitlines():
@@ -290,7 +297,7 @@ def check_elf(tree, scratch):
                     exports.add(symbol.split('@')[0])
         defs[name] = arch, needed, imports, exports
     for name, (arch, _, _, _) in defs.items():
-        if not name.startswith(('bin/', 'sbin/', 'lib/dsme/', 'usr/bin/', 'usr/sbin/', 'usr/lib/', 'xl/lib/module-')) and name not in (
+        if not name.startswith(('bin/', 'sbin/', 'lib/dsme/', 'usr/bin/', 'usr/sbin/', 'usr/lib/', 'lib/module-', 'xl/lib/module-')) and name not in (
                 'init', 'xl/lib/libvulkan_freedreno.so', 'xl/lib/dri_gbm.so'):
             continue
         todo, done = [name], set()
@@ -337,7 +344,7 @@ def check_elf(tree, scratch):
             require(driver in defs and defs[driver][0] == 1, 'missing ARM32 GLES adapter')
             for soname in ('lib/libEGL.so', 'lib/libGLESv2.so'):
                 while stat.S_ISLNK(tree.rows[soname].mode):
-                    soname = tree.rows[soname].data.decode('ascii')[1:]
+                    soname = tree.target(soname)
                 done.discard(soname)
             done.add(driver)
         imports = set().union(*(defs[n][2] for n in done))

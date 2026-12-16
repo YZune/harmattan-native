@@ -1,0 +1,112 @@
+"""PR1.3 sound service, board profile and native owner evidence."""
+from pathlib import Path
+import stat
+import sys
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import hardware
+import image
+import pulse_service as pulse
+
+
+class AudioService(unittest.TestCase):
+    def test_desktop_excludes_second_server(self):
+        diagnostic = set(hardware.paths(False))
+        desktop = set(hardware.paths(False, desktop=True))
+        self.assertNotIn('bin/pulseaudio', desktop)
+        self.assertLessEqual({'bin/pulseaudio', 'xl/lib/module-pipe-sink.so', 'xl/lib/libpulsecore-17.0.so'},
+                             diagnostic - desktop)
+        self.assertIn('xl/lib/libpulsecommon-17.0.so', desktop)
+        self.assertIn(pulse.SERVER, pulse.LATE)
+        self.assertEqual(pulse.PINS[pulse.SERVER]['source'], '/usr/bin/pulseaudio')
+        for module in pulse.MODULES.values():
+            self.assertIn('lib/'+module, pulse.LATE)
+        profile = pulse.SCRIPT.decode().splitlines()
+        self.assertEqual([line.split()[1] for line in profile if line.startswith('load-module ')],
+                         ['module-null-sink', 'module-dbus-protocol', 'module-meego-parameters',
+                          'module-meego-mainvolume.so', 'module-match', 'module-native-protocol-unix'])
+        self.assertIn('auth-anonymous=no', profile[-1])
+        self.assertIn('auth-group=pulse-access', profile[-1])
+        self.assertIn('access=local', profile[3])
+
+    def test_parameters_resolve_relative_to_mode_directory(self):
+        tree = image.Tree()
+        first = b'x-maemo.mainvolume.call = "0:-3500,1:0"\n'
+        reference = first + b'x-maemo.mainvolume.media = "0:-30000,1:0"\n'
+        tree.file(pulse.REFERENCE, reference)
+        with patch.dict(pulse.PINS, {pulse.REFERENCE: dict(sha256=image.sha(reference))}):
+            pulse.install(tree)
+            self.assertRaises(ValueError, pulse.steps, reference+b' ')
+        self.assertEqual(tree.rows[pulse.ROUTE].data, b'../../algs/mainvolume/speaker')
+        self.assertEqual(tree.target(pulse.ROUTE), pulse.SPEAKER)
+        restored = image.Tree()
+        restored.rows = image.unpack(tree.pack())
+        self.assertEqual(restored.resolve(pulse.ROUTE),
+                         first+b'x-maemo.mainvolume.media = "0:-30000,1:-2408,2:-1806,3:-1454,4:-1204,5:-1010"\n')
+        self.assertEqual(restored.resolve(pulse.REFERENCE), reference)
+
+    def test_relative_link_validation(self):
+        for target in (b'../../../etc/file', b'.././file', b'/../file', b'x/../z', b'../missing', b'../b/y'):
+            tree = image.Tree()
+            tree.file('a/file', b'1')
+            tree.file('etc/file', b'2')
+            tree.file('a/b/z', b'3')
+            tree.insert('a/b/y', image.Entry(stat.S_IFLNK | 0o777, target))
+            self.assertRaises(ValueError, tree.pack)
+        tree = image.Tree()
+        self.assertRaises(ValueError, tree.link, 'a/b', '/../foo', relative=True)
+        tree.link('a/b', '/a/c', relative=True)
+        tree.link('a/c', '/a/b', relative=True)
+        self.assertRaises(ValueError, tree.pack)
+
+    def test_only_the_locked_local_profile_and_original_server(self):
+        tree = image.Tree()
+        reference = b'call profile\noriginal media profile\n'
+        tree.file(pulse.REFERENCE, reference)
+        tree.file('etc/passwd', pulse.ACCOUNT)
+        tree.file('etc/group', pulse.GROUP)
+        tree.file('bin/hardware', b'/usr/bin/pulseaudio\0--system\0--disallow-exit=yes\0'
+                  b'--disallow-module-loading=yes\0/bin/pulse-output\0/etc/pulse/fajita.pa\0')
+        tree.file('bin/pulse-output', b'fajita.monitor\0pa_simple_read\0')
+        tree.file('bin/screen-service', b'StepsUpdated\0ListenForSignal\0/var/run/pulse/dbus-socket\0')
+        late = {pulse.SERVER: b'test audio server'}
+        pins = {name: dict(source='/'+name, size=len(data), sha256=image.sha(data))
+                for name, data in {**late, pulse.REFERENCE: reference}.items()}
+        meta = dict(sources={name: dict(source=pin['source'], sha256=pin['sha256']) for name, pin in pins.items()})
+        with patch.object(pulse, 'PINS', pins):
+            pulse.install(tree)
+            pulse.verify(tree, meta, late)
+            self.assertRaises(ValueError, pulse.verify, tree, meta, {pulse.SERVER: b'another server'})
+            for name, extra in (('etc/passwd', b'pulse:x:0:0:root:/:/bin/false\n'),
+                                ('etc/group', b'pulse-access:x:1003:root\n'), (pulse.PROFILE, b'load-module other\n'),
+                                ('bin/screen-service', b'dbus_server_listen\0'), ('bin/hardware', b'/run/music\0'),
+                                ('etc/pulse/default.pa', b'load-module other\n'), ('bin/pulseaudio', b'another')):
+                original = tree.rows.get(name, image.Entry(stat.S_IFREG))
+                row = image.Entry(original.mode, original.data+extra)
+                with patch.dict(tree.rows, {name: row}):
+                    self.assertRaises(ValueError, pulse.verify, tree, meta, late)
+            with patch.dict(tree.rows, {pulse.ROUTE: image.Entry(stat.S_IFLNK, ('/'+pulse.SPEAKER).encode())}):
+                self.assertRaises(ValueError, pulse.verify, tree, meta, late)
+
+    def test_server_and_volume_evidence(self):
+        text = ('AUDIO pr13=110 monitor=112 worker=113\nAUDIO server=1 fifo=1\n'
+                'AUDIO arm32=0\nPULSE peer=110 steps=6 current=1\n'
+                'BUS system org.pulseaudio.Server pid=110 other=0\n')
+        for role, module in pulse.MODULES.items():
+            text += f'PROCESS {role} /usr/bin/pulseaudio pid=110 QtGui=0 {module}=1 emulation=0\n'
+            text += f'OWNER {role} pid=110 uid=1002 gid=1002\n'
+        self.assertEqual(pulse.check_runtime(text+'EXIT screen-service=0\n'), dict(pid=110, steps=6, initial=1))
+        for bad in (text.replace('peer=110', 'peer=111'), text.replace('steps=6', 'steps=20'),
+                    text.replace('current=1', 'current=0'), text.replace('other=0', 'other=1'),
+                    text.replace('worker=113', 'worker=112'), text.replace('monitor=112', 'monitor=1'),
+                    text.replace('arm32=0', 'arm32=1'), text.replace('fifo=1', 'fifo=0'),
+                    text.replace('uid=1002', 'uid=0', 1), text.replace('gid=1002', 'gid=1000'),
+                    text.replace('/usr/bin/pulseaudio', '/bin/pulseaudio'),
+                    text.replace('module-meego-mainvolume.so=1', 'module-meego-mainvolume.so=0'),
+                    text.replace('MainVolume pid=110', 'MainVolume pid=115'),
+                    text.replace('Server pid=110 other', 'Server pid=114 other'),
+                    text+'AUDIO direct=1\n', text+'AUDIO monitor_exit=0\n', text+'EXIT screen-service=33\n',
+                    text+'PULSE peer=110 steps=6 current=1\n', text+'AUDIO fifo=0 errno=1\n'):
+            self.assertRaises(ValueError, pulse.check_runtime, bad)

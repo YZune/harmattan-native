@@ -136,6 +136,7 @@ class Sensors(unittest.TestCase):
             text.replace('observed changes=1 edges=2', 'observed changes=1 edges=1')))
         for bad in [text.replace('observed changes=1', 'observed changes=3'),
                     text.replace('light=4', 'light=2'), text.replace('sensor-check=0', 'sensor-check=1'),
+                    text+'SENSOR mismatch device=0,0 qt=-1,0 context=1,0\n',
                     text+'DSP ssc light=4 changes=3 proximity=5 edges=2\n',
                     text+'DSP ssc light=5 changes=2 proximity=4 edges=2\n',
                     text+'SENSOR observed changes=1 edges=2\n']:

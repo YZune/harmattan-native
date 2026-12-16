@@ -141,20 +141,38 @@ def media_key(playing, advanced):
                     shell.crop(advanced, *box), strict=True)), 'media key changed the player')
 
 
+TWO_SECONDS = '9d893376682391c14f5bc248a7ff2462b7406a2c2a31266f2fa793407e53f707'
 FOUR_SECONDS = 'c1490d3f48cd37cb992fa8bce8f478c08e47d462501229ac97452d13657038b6'
+SIX_SECONDS = '2a405fffb366a5aeaf8f2ea85dea46885f6a248c9d7b72474a83f34da5892b7d'
 
 
-def progress(rgb):
+def check_redirected_track(text, window):
+    # The entire uncomposited strip and both source edges are sampled
+    # independently of the active page while the volume overlay is up.
+    require(re.findall(r'^WM player=playing (.*)$', text, re.M) ==
+            [f'id={window} strip=862af57e top=3289aa23 bottom=6a70211b'],
+            'wrong original player strip behind the media overlay')
+
+
+def progress(rgb, *, redirected=False):
     # Skip the rounded corners of the original color12 texture. The white
     # handle covers the middle rows, leaving both opaque edges visible.
     top = shell.crop(rgb, 30, 724, 450, 725)
     bottom = shell.crop(rgb, 30, 731, 450, 732)
     n = top.count(pixels.TRACK_TOP)
-    # At 0:04 the stretched top blends with the groove. Require the whole
-    # strip, including the time labels and handle, as well as both edges.
-    if n == 2 and sha(shell.crop(rgb, 0, 694, 480, 784)) == FOUR_SECONDS:
-        n = 96
-        require(sha(top[:3*n]+bottom[:3*n]) == pixels.TRACK_EDGES[n], 'wrong four-second playback progress')
+    # At 0:02 redirection rounds three top pixels down by one in R
+    # and B. Pin the entire composited strip and require the original
+    # X window too. No tolerance on any pixel, including the time labels.
+    if redirected and n == 47 and sha(shell.crop(rgb, 0, 694, 480, 784)) == TWO_SECONDS:
+        require(sha(pixels.TRACK_TOP*50+bottom[:150]) == pixels.TRACK_EDGES[50],
+                'wrong two-second playback progress')
+        return 56
+    # At 0:04 and 0:06 the stretched top blends with the groove.
+    # Require the full readout and both independently derived edges.
+    if n == 2:
+        strip = sha(shell.crop(rgb, 0, 694, 480, 784))
+        n = {FOUR_SECONDS: 96, SIX_SECONDS: 143}.get(strip)
+        require(n and sha(top[:3*n]+bottom[:3*n]) == pixels.TRACK_EDGES[n], 'wrong playback progress strip')
         return n+6
     gradient = bottom[:3*n]
     require(n > 0 and top.startswith(pixels.TRACK_TOP*n) and
@@ -202,7 +220,7 @@ def check_render(label, rgb):
         shell.check_menu('muted', rgb)
     elif label == 'playing':
         require(sha(rgb[:36*1440]) == pixels.MUTED, 'missing muted media volume bar')
-        return progress(rgb)
+        return progress(rgb, redirected=True)
     elif label in ('advanced', 'paused', 'resumed', 'repaused'):
         return player_position(rgb, label in ('paused', 'repaused'))
     elif label in ('clock', 'quick'):
@@ -245,6 +263,8 @@ def check_session(session, text):
         if label == 'home':
             home = rgb
         elif label == 'playing':
+            if position == 56:
+                check_redirected_track(text, window)
             playing = rgb
         elif label == 'advanced':
             media_key(playing, rgb)

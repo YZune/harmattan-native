@@ -18,8 +18,10 @@ TRACK_CENTRE = bytes.fromhex('c30ab2')
 # verify_player rebuilds each pair from the locked Blanco texture.
 TRACK_EDGES = {
     27: '7244d02bb577a183a1281e6a457a5854195268dd945b2760e3380ff9cc4bfd8c',
+    50: 'd75e0562abdd2b2dbc5ad97c958c977018fa1f2e76153e95f0a3220e644d6fa7',
     96: '0a492e409113ec4f18f3be51ce2560446dcec209455c2a333051f3e9838ce554',
     120: '3ed87d1c608d4629ef9c0eabf0d12a928966fc988c884321314d98e81764aaac',
+    143: '7dbff32d57475c6b455a14250c5b8b6a0b20b7470332e5afa73752b5a07190db',
     189: 'a2fe7966ae174e97eb648ff4ad6b861edf90b9926b3200694087dd0fe6ea8cd0',
     212: '687f2df68bc925d2257eefad1620213f7d3abf5e07504badf2dd52c0c1d0273f',
 }
@@ -304,10 +306,10 @@ def player_edges(rgba, width):
     """Qt 4 smooth sampling of the two visible edges of the elapsed track."""
     require(len(rgba) == 24*10*4 and width > 2, 'bad Music slider dimensions')
     # One opaque column from each fixed 4 px border remains after the crop.
-    # The 94 px stretch samples 1/16 row above the centre. In particular,
-    # the transparent row above the top edge exposes the underlying groove.
+    # At 4 and 6 seconds Qt samples 1/16 row above the centre.
+    # The transparent row above the top edge exposes the underlying groove.
     stretch = width-2
-    dy = 1 if stretch == 94 else 0
+    dy = int(stretch in (94, 141))
     stride = 24*4
 
     def sample(i, dx):
@@ -322,7 +324,9 @@ def player_edges(rgba, width):
         out.extend(rgba[start+12:start+15])
         for x in range(stretch):
             # Map destination pixel centres to the inner 16 source columns.
-            u = max(0, min(15*16, (2*x+1)*128//stretch-8))
+            # At 2 seconds the scale is exactly 1/3. Qt's truncated
+            # fixed-point increment lands just below each integer boundary.
+            u = max(0, min(15*16, ((2*x+1)*128 - int(stretch == 48))//stretch-8))
             col, dx = divmod(u, 16)
             pos = start+(4+col)*4
             r, g, b, a = (sample(i, dx) for i in range(pos, pos+4))

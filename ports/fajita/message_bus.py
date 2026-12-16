@@ -23,7 +23,9 @@ PIN = {
     'usr/lib/gconf2/gconfd-2': ('/usr/lib/gconf2/gconfd-2',
                                '347041a8535d369d9025eb2f3fcbae8b81cc0ffbfd8568e3c0445b7017d685c6'),
 }
-SYSTEM_NAMES = ('org.gnome.GConf', 'com.nokia.system_ui', desktop.INFO_BUS, sensors.SERVICE) + device_mode.SERVICES + sysuid.SERVICES
+PULSE = 'org.pulseaudio.Server'
+SYSTEM_NAMES = (('org.gnome.GConf', 'com.nokia.system_ui', desktop.INFO_BUS, sensors.SERVICE, 'com.nokia.bme')
+                + device_mode.SERVICES + sysuid.SERVICES)
 
 
 def select(retail):
@@ -43,6 +45,12 @@ def system_bus(original):
     ET.SubElement(bus, 'servicedir').text = '/usr/share/dbus-1/system-services'
     policy = bus.find('policy')
     policy.find('allow[@user="*"]').set('user', 'user')
+    ET.SubElement(policy, 'allow', user='pulse')
+    pulse = ET.SubElement(bus, 'policy', user='pulse')
+    ET.SubElement(pulse, 'deny', own='*')
+    ET.SubElement(pulse, 'allow', own=PULSE)
+    ET.SubElement(pulse, 'deny', send_type='method_call')
+    ET.SubElement(pulse, 'allow', send_destination='org.freedesktop.DBus')
     for name in SYSTEM_NAMES:
         ET.SubElement(policy, 'allow', own=name)
         if name != 'com.nokia.time':
@@ -83,7 +91,7 @@ def verify(tree, meta):
 ROUTES = {
     'system': {
         'org.gnome.GConf': 'GConf', 'com.nokia.dsme': 'StateBus', 'com.nokia.mce': 'Display',
-        sensors.SERVICE: 'SensorService',
+        sensors.SERVICE: 'SensorService', 'com.nokia.bme': 'BatteryAddon', PULSE: 'SoundServer',
         'com.nokia.time': 'TimeService', 'com.nokia.system_ui': 'ScreenLock',
         'org.freedesktop.ohm': 'Policy', 'org.maemo.resource.manager': 'Policy',
         'com.nokia.policy.pcfd': 'PolicyContext',
@@ -99,6 +107,8 @@ ROUTES = {
     },
 }
 PROCESSES = {
+    'BatteryAddon': ('usr/lib/hal/hald-addon-bme', 'libhal.so.1'),
+    'SoundServer': ('usr/bin/pulseaudio', 'libpulsecore-0.9.19.so'),
     'SensorService': sensors.CLIENTS['SensorService'],
     'SystemBus': ('bin/dbus-daemon', 'libexpat.so'),
     'SessionBus': ('bin/dbus-daemon', 'libexpat.so'),
@@ -117,13 +127,14 @@ def check_runtime(text):
         require(re.findall(r'^\[\w+\] '+re.escape(label)+r'.*$', text, re.M) == ['[OK] '+label+' rc=0'],
                 'missing bus check '+label)
     require(re.findall(r'^BUSES (.*)$', text, re.M) == ['distinct=1'] and
-            not re.search(r'^EXIT (?:SystemBus|SessionBus|gconf|mapper|sensord|tracker-store|tracker-miner-fs)=', text, re.M),
+            not re.search(r'^EXIT (?:SystemBus|SessionBus|gconf|mapper|sensord|battery-hal|hald-addon-bme|tracker-store|tracker-miner-fs)=', text, re.M),
             'missing or stopped message bus service')
     roles = set(PROCESSES).union(*(rows.values() for rows in ROUTES.values()))
     pids = {}
     for role in roles:
         owners = re.findall(r'^OWNER '+role+r' (.*)$', text, re.M)
-        m = len(owners) == 1 and re.fullmatch(r'pid=([1-9]\d*) uid=1000 gid=1000', owners[0])
+        uid = 1002 if role == 'SoundServer' else 1000
+        m = len(owners) == 1 and re.fullmatch(rf'pid=([1-9]\d*) uid={uid} gid={uid}', owners[0])
         require(m and int(m[1]) > 1 and m[1] not in pids.values(), 'wrong service owner '+role)
         pids[role] = m[1]
         if role in PROCESSES:

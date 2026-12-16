@@ -17,6 +17,7 @@ import launcher
 import retail_ui
 import message_bus
 import sensors
+import pulse_service
 import resident
 import desktop
 import rom
@@ -28,7 +29,7 @@ from toolchain import build_tools, check_elf, SRC
 
 def session_bus(sound, retail=False, *, extended=False):
     data = (SRC/'session.conf').read_bytes()
-    if sound:
+    if sound and not retail:
         anchor = b'    <allow own="org.harmattan.Fajita.Power"/>'
         require(data.count(anchor) == 1, 'unexpected D-Bus policy')
         data = data.replace(anchor, anchor + b'\n    <allow own="org.PulseAudio1"/>'
@@ -72,8 +73,9 @@ def layout(tree, run_id, chinese=False, sound=False, retail=False):
         tree.directory(name, 0o1777)
     tree.insert('dev/console', Entry(stat.S_IFCHR | 0o600, major=5, minor=1))
     tree.insert('dev/null', Entry(stat.S_IFCHR | 0o666, major=1, minor=3))
-    tree.file('etc/passwd', b'root:x:0:0:root:/:/bin/false\nuser:x:1000:1000:user:/home/user:/bin/sh\n')
-    tree.file('etc/group', b'root:x:0:\nuser:x:1000:\n')
+    tree.file('etc/passwd', b'root:x:0:0:root:/:/bin/false\nuser:x:1000:1000:user:/home/user:/bin/sh\n' +
+              (pulse_service.ACCOUNT if retail else b''))
+    tree.file('etc/group', b'root:x:0:\nuser:x:1000:\n' + (pulse_service.GROUP if retail else b''))
     tree.file('etc/nsswitch.conf', b'passwd: files\ngroup: files\nhosts: files\n')
     tree.file('etc/hosts', b'127.0.0.1 localhost\n')
     tree.file('var/lib/dbus/machine-id', (sha(run_id.encode())[:32]+'\n').encode())
@@ -502,6 +504,7 @@ def create(args):
         if retail_mode:
             sensors.select(retail, tree, args.ams641rw, lock['hardware'])
             message_bus.select(retail)
+            pulse_service.select(retail)
             retail_ui.select(retail, args.chinese)
             desktop.select(retail, args.chinese)
         else:
@@ -520,6 +523,7 @@ def create(args):
         if retail_mode:
             sensors.install(tree)
             message_bus.install(tree)
+            pulse_service.install(tree)
             retail_ui.sysuid.install(tree)
             retail_ui.device_mode.install(tree)
             desktop.install(tree, music=apps_check)

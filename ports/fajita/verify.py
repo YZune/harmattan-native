@@ -272,6 +272,7 @@ def _checked_image(folder, *, check_shader, clock_libs=False):
         if ui:
             message_bus.verify(tree, meta)
             sensors.verify(tree, meta, late)
+            retail_ui.pulse_service.verify(tree, meta, late)
         provider = 'usr/share/contextkit/providers/fajita.context'
         require(tree.resolve(message_bus.SESSION if ui else 'etc/bus.conf') ==
                 session_bus(True, ui, extended=extra.get('desktop')) and
@@ -1101,6 +1102,7 @@ def _panel(meta, session, *, expired_scan, samples=None, threads=None, motion=No
         result['retail_ui']['compositor'] = compositor.check_runtime(text, meta['mode'] == 'ui-check')
         result['retail_ui']['launcher'] = launcher.check_runtime(text, meta)
         result['retail_ui']['battery'] = retail_ui.check_battery(text)
+        result['retail_ui']['audio'] = retail_ui.pulse_service.check_runtime(text)
         result['retail_ui']['system_info'] = retail_ui.check_system_info(text)
         result['retail_ui']['buses'] = message_bus.check_runtime(text)
         result['retail_ui']['sensors'] = sensors.check_runtime(text, lock_probe=meta.get('probe') == 'lock')

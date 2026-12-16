@@ -5,7 +5,7 @@
 
 enum bme_field {
     BME_ONLINE = 1, BME_CHARGING = 3, BME_STATE = 6,
-    BME_MAX_BARS = 8, BME_BARS = 9, BME_PERCENT = 16
+    BME_MAX_BARS = 8, BME_BARS = 9, BME_VOLTAGE_MV = 15, BME_PERCENT = 16
 };
 enum bme_state { BME_EMPTY, BME_LOW, BME_OK, BME_FULL };
 
