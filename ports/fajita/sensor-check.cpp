@@ -12,6 +12,7 @@
 #include <string.h>
 #include <unistd.h>
 #include "apds_sample.h"
+#include "accel_check.h"
 
 QTM_USE_NAMESPACE
 
@@ -47,12 +48,17 @@ int main(int argc, char **argv) {
     apds_sample sample = {}, last = {};
     if (fd < 0 || read(fd, &sample, sizeof sample) != sizeof sample || sample.status != APDS_BOTH)
         return 5;
+    AccelCheck motion;
+    if (!motion.start())
+        return 8;
     unsigned changes = 0, edges = 0;
     quint64 lightTime = 0, proxTime = 0;
     QElapsedTimer timer;
     timer.start();
     do {
         QCoreApplication::processEvents();
+        if (!motion.sample())
+            return 9;
         apds_sample next;
         ssize_t got = read(fd, &next, sizeof next);
         if (got == sizeof next)
@@ -66,8 +72,6 @@ int main(int argc, char **argv) {
             if (!last.status) {
                 printf("SENSOR client=meego lux=%u near=%d dark=%d bright=%d\n", sample.lux,
                        !!sample.proximity, dark.value().toBool(), bright.value().toBool());
-                if (!watch)
-                    return 0;
             } else {
                 changes += last.lux != sample.lux && als.reading()->timestamp() > lightTime;
                 edges += last.proximity != sample.proximity && ps.reading()->timestamp() > proxTime;
@@ -76,10 +80,16 @@ int main(int argc, char **argv) {
             lightTime = als.reading()->timestamp();
             proxTime = ps.reading()->timestamp();
         }
+        if (!watch && last.status && motion.ready())
+            break;
         usleep(40000);
-    } while (timer.elapsed() < (watch ? watch : 2500));
+    } while (timer.elapsed() < (watch ? watch : 5000));
     if (!last.status)
         return 7;
-    printf("SENSOR observed changes=%u edges=%u\n", changes, edges);
+    motion.report();
+    if (!motion.ready())
+        return 10;
+    if (watch)
+        printf("SENSOR observed changes=%u edges=%u\n", changes, edges);
     return 0;
 }

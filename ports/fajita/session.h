@@ -538,7 +538,7 @@ static void start_view(void) {
                                              "-graphicssystem",
                                              "raster", "-target",
 #ifdef WITH_RETAIL_UI
-                                             QT_TARGET, "-fixed-orientation", QT_ROTATION,
+                                             QT_TARGET,
 #else
                                              "Default",
 #endif
@@ -582,7 +582,10 @@ static void start_view(void) {
     pid_t ime =
         launch("/tmp/ime.log", (char *[]){"/usr/bin/meego-im-uiserver", "-software",
                                           "-graphicssystem", "raster", "-target", QT_TARGET,
-                                          "-fixed-orientation", QT_ROTATION, 0});
+#ifndef WITH_RETAIL_UI
+                                          "-fixed-orientation", QT_ROTATION,
+#endif
+                                          0});
     unsetenv("QT_IM_MODULE");
     if (ime > 0) {
         char pid[40];
@@ -628,7 +631,10 @@ static void start_view(void) {
 #endif
     cpid = launch("/tmp/home.log",
                   (char *[]){"/usr/bin/meegotouchhome", "-graphicssystem", "raster",
-                             "-target", QT_TARGET, "-fullscreen", "-fixed-orientation", QT_ROTATION,
+                             "-target", QT_TARGET, "-fullscreen",
+#ifndef WITH_RETAIL_UI
+                             "-fixed-orientation", QT_ROTATION,
+#endif
                              0});
 #ifdef WITH_MCOMPOSITOR
     process_report(xpid, "XServer", "dummy_drv.so");
@@ -706,11 +712,22 @@ static void check_view(void) {
     child_status(&session_bus_pid, "SessionBus");
     child_status(&sensor_pid, "sensord");
     if (child_status(&sensor_observer, "sensor-check")) {
-        /* Forward only the two numeric records, never Qt diagnostic output. */
+        /* Forward only numeric records, never Qt diagnostic output. */
         FILE *input = fopen(SENSOR_LOG, "re");
         char line[128];
         unsigned lux, near, dark, bright, changes, edges;
         while (input && fgets(line, sizeof line, input)) {
+            int pose, side, flat, covered, x, y, z;
+            unsigned count, turns, sides, stability;
+            if (sscanf(line, "SENSOR desktop=%d window=%d", &x, &y) == 2)
+                say("SENSOR desktop=%d window=%d\n", x, y);
+            if (sscanf(line, "SENSOR pose=%d side=%d flat=%d covered=%d mg=%d,%d,%d",
+                       &pose, &side, &flat, &covered, &x, &y, &z) == 7)
+                say("SENSOR pose=%d side=%d flat=%d covered=%d mg=%d,%d,%d\n",
+                    pose, side, flat, covered, x, y, z);
+            if (sscanf(line, "SENSOR accel=%u turns=%u sides=%u stability=%u",
+                       &count, &turns, &sides, &stability) == 4)
+                say("SENSOR accel=%u turns=%u sides=%u stability=%u\n", count, turns, sides, stability);
             if (sscanf(line, "SENSOR client=meego lux=%u near=%u dark=%u bright=%u",
                        &lux, &near, &dark, &bright) == 4)
                 say("SENSOR client=meego lux=%u near=%u dark=%u bright=%u\n", lux, near, dark, bright);
@@ -723,6 +740,14 @@ static void check_view(void) {
         process_report(sensor_pid, "SensorLightDevice", "/usr/lib/sensord/libalsadaptor.so");
         process_report(sensor_pid, "SensorPS", "/usr/lib/sensord/libproximitysensor.so");
         process_report(sensor_pid, "SensorProxDevice", "/usr/lib/sensord/libproximityadaptor.so");
+        process_report(sensor_pid, "SensorAccelDevice", "/usr/lib/sensord/libaccelerometeradaptor.so");
+        process_report(sensor_pid, "SensorAlign", "/usr/lib/sensord/libcoordinatealignfilter.so");
+        process_report(sensor_pid, "SensorAccelChain", "/usr/lib/sensord/libaccelerometerchain.so");
+        process_report(sensor_pid, "SensorAccel", "/usr/lib/sensord/libaccelerometersensor.so");
+        process_report(sensor_pid, "SensorInterpreter", "/usr/lib/sensord/liborientationinterpreter.so");
+        process_report(sensor_pid, "SensorPoseChain", "/usr/lib/sensord/liborientationchain.so");
+        process_report(sensor_pid, "SensorPose", "/usr/lib/sensord/liborientationsensor.so");
+        process_report(sensor_pid, "SensorContext", "/usr/lib/sensord/libcontextsensor.so");
     }
     child_status(&config_pid, "gconf");
     child_status(&mapper, "mapper");

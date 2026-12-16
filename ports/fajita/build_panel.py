@@ -142,15 +142,17 @@ def build(args):
         kbuild(obj, '/usr/bin/clang', 'modules', f'M={modules}')
         for name, field in [('fajita_ams641rw', 'sha256'), ('fajita_panel_state', 'state_sha256')]:
             publish(modules, name, name, lock['ams641rw'][field])
-        apds = work/'apds'
-        apds.mkdir()
-        for name, digest in lock['hardware']['apds']['source'].items():
-            source = Path(__file__).resolve().parent/name
-            require(file_sha(source) == digest, 'changed sensor driver '+name)
-            shutil.copyfile(source, apds/name)
-        (apds/'Kbuild').write_text('obj-m := fajita_apds.o\n')
-        kbuild(obj, '/usr/bin/clang', 'modules', f'M={apds}')
-        publish(apds, 'fajita_apds', 'fajita_apds', lock['hardware']['apds']['sha256'])
+        for key in ('apds', 'accel'):
+            folder = work/key
+            folder.mkdir()
+            pin = lock['hardware'][key]
+            for name, digest in pin['source'].items():
+                require(file_sha(SRC/name) == digest, 'changed sensor driver '+name)
+                shutil.copyfile(SRC/name, folder/name)
+            module = 'fajita_'+key
+            (folder/'Kbuild').write_text(f'obj-m := {module}.o\n')
+            kbuild(obj, '/usr/bin/clang', 'modules', f'M={folder}')
+            publish(folder, module, module, pin['sha256'])
         if args.trials:
             import hot_modules
             require(b'\nCONFIG_MODULE_UNLOAD=y\n' in base, 'the kernel must support normal removal')

@@ -11,7 +11,6 @@
 #define RASTER_LIB "/usr/lib/libfajita-raster.so"
 #define RASTER_EXTRA " " RASTER_LIB
 #define QT_TARGET "Default"
-#define QT_ROTATION "270"
 enum { CANVAS_W = 854, CANVAS_H = 480 };
 #else
 #define X_SCREEN "480x854x24"

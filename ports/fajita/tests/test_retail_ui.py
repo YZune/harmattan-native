@@ -516,9 +516,9 @@ class RetailUI(unittest.TestCase):
             self.assertRaises(ValueError, ui.check_system_info, bad)
 
     def test_original_battery_endpoint_and_properties(self):
-        desktop = build.context_provider(False, True)
-        self.assertNotIn(b'Battery.', desktop)
-        self.assertIn(b'Screen.TopEdge', desktop)
+        self.assertIsNone(build.context_provider(False, True))
+        self.assertNotIn(b'org.harmattan.Fajita.Power', build.session_bus(True, True))
+        self.assertIn(b'org.harmattan.Fajita.Power', build.session_bus(True))
         self.assertIn(b'Battery.ChargePercentage', build.context_provider(False))
         self.assertRaises(ValueError, ui.sysuid.battery_keys, b'<provider/>')
         power = (b'libbmeipc.so.0 libqmsystem2.so.1 /tmp/.bmesrv /tmp/.bmeevt bmeipc_getcookie '

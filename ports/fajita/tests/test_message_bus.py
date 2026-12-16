@@ -67,7 +67,7 @@ class MessageBus(unittest.TestCase):
             for name, role in routes.items():
                 lines.append(f'BUS {side} {name} pid={pids[role]} other=0')
         text = '\n'.join(lines)+'\n'
-        self.assertEqual(bus.check_runtime(text), {'system': 9, 'session': 7})
+        self.assertEqual(bus.check_runtime(text), {'system': 9, 'session': 8})
         for bad in (text.replace('distinct=1', 'distinct=0'), text.replace('other=0', 'other=1', 1),
                     text.replace('BUS system com.nokia.mce', 'BUS session com.nokia.mce'),
                     text.replace('BUS system com.nokia.SensorService', 'BUS session com.nokia.SensorService'),

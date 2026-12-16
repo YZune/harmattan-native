@@ -2,6 +2,8 @@
  * or watchdog module is present. MCE reads light and proximity from
  * the board driver separately from the two private evdev streams. */
 #include "apds_sample.h"
+#include "accel_sample.h"
+#include <poll.h>
 #define DSME_PROGRAM "/sbin/dsme-server"
 #define MCE_PROGRAM "/sbin/mce"
 #include "mode_evdev.h"
@@ -34,18 +36,24 @@ static int mode_stream(const char *path) {
 /* Both the MCE ALS filter and sensorfw read during module initialization.
  * Leave PID 1's power, USB and hardware checks live while the DSP starts. */
 static int sensors_ready(void) {
-    static int fd = -1;
+    static int fd = -1, accel = -1;
     static long start;
     if (!start)
         start = ms();
     if (fd < 0)
         fd = open(APDS_NODE, O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW);
+    if (accel < 0)
+        accel = open(ACCEL_DEVICE, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+    struct pollfd input = {.fd = accel, .events = POLLIN};
     struct apds_sample first;
-    int ready = fd >= 0 && read(fd, &first, sizeof first) == sizeof first && first.status == APDS_BOTH;
+    int ready = fd >= 0 && poll(&input, 1, 0) == 1 && input.revents == POLLIN &&
+                read(fd, &first, sizeof first) == sizeof first && first.status == APDS_BOTH;
     if (!ready && ms() - start < SENSOR_START_SECONDS * 1000L)
         return 0;
     if (fd >= 0)
         close(fd);
+    if (accel >= 0)
+        close(accel);
     say("SENSOR ready=%d wait=%ld\n", ready, ms() - start);
     return 1;
 }

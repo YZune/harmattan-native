@@ -44,7 +44,7 @@ class Hardware(unittest.TestCase):
                          set(lock['files']) | set(lock['lengths']))
         self.assertEqual(set(lock['modules']), {Path(k).name for k in lock['lengths']} | {'algif_hash.ko'})
         import sensors
-        self.assertEqual(set(sensors.PACK), set(lock['sensors']) | {sensors.APDS})
+        self.assertEqual(set(sensors.PACK), set(lock['sensors']) | set(sensors.DRIVERS))
         self.assertEqual(set(lock['packages']), {k+'.apk' for k in hw.files(True) | sensors.files()} |
                          {name+'.apk' for name in sensors.HEADERS} |
                          {name+'.apk' for name in hw.HEADERS + hw.WEB_HEADERS})

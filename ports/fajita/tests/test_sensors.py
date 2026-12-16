@@ -14,17 +14,19 @@ import sensors
 
 
 class Sensors(unittest.TestCase):
-    def test_initial_and_changed_channels_per_open(self):
+    def test_input_units_and_apds_channels_per_open(self):
         with tempfile.TemporaryDirectory() as work:
-            exe = Path(work)/'apds'
-            subprocess.run(['cc', '-std=c11', '-Wall', '-Wextra', '-Werror',
-                            Path(__file__).with_name('apds.c'), '-o', exe], check=True)
-            subprocess.run([exe], check=True)
+            for name in ('apds', 'accel'):
+                exe = Path(work)/name
+                subprocess.run(['cc', '-std=c11', '-Wall', '-Wextra', '-Werror',
+                                Path(__file__).with_name(name+'.c'), '-o', exe], check=True)
+                subprocess.run([exe], check=True)
 
     def test_board_files(self):
         locked = json.loads((SRC/'inputs.json').read_bytes())['hardware']
-        self.assertEqual(locked['apds']['source'], {k: image.file_sha(SRC/k)
-                         for k in ('apds_sample.h', 'fajita_apds.c')})
+        for name in ('apds', 'accel'):
+            self.assertEqual(locked[name]['source'], {k: image.file_sha(SRC/k)
+                             for k in (name+'_sample.h', 'fajita_'+name+'.c')})
         self.assertEqual({p for p in sensors.PACK if p.startswith('lib/firmware/')},
                          {sensors.FW+k for k in ('slpi.mbn', 'slpir.jsn', 'slpius.jsn')})
         trees = []
@@ -37,14 +39,19 @@ class Sensors(unittest.TestCase):
         self.assertRaises(ValueError, sensors.registry, tree)
 
     def test_context_keys(self):
-        source = b'<provider>\n<key name="Screen.TopEdge"/>\n<key name="Screen.IsCovered"/>\n' \
-                 b'<key name="Environment.IsDark"/>\n<key name="Environment.IsBright"/>\n</provider>'
+        keys = ['Screen.TopEdge', 'Screen.IsCovered', 'Position.IsFlat', 'Position.Stable',
+                'Position.Shaky', 'Environment.IsDark', 'Environment.IsBright']
+        source = ('<provider>\n' + ''.join(f'<key name="{name}"/>\n'
+                  for name in keys + ['Location.Heading']) + '</provider>').encode()
         result = ET.fromstring(sensors.provider(source))
-        self.assertEqual([key.get('name') for key in result], ['Environment.IsDark', 'Environment.IsBright'])
+        self.assertEqual([key.get('name') for key in result], keys)
 
     def report(self):
-        rows = ['DRIVER group=sensors count=2 errno=0', 'DSP slpi=1 rpc=1 reader=1',
+        rows = ['DRIVER group=sensors count=3 errno=0', 'DSP slpi=1 rpc=1 reader=1',
                 'DSP ssc light=1 changes=0 proximity=1 edges=0', 'SENSOR ready=1 wait=8123',
+                'DSP accel samples=60', 'SENSOR desktop=270 window=270',
+                'SENSOR pose=5 side=1 flat=1 covered=0 mg=-4,27,980',
+                'SENSOR accel=10 turns=0 sides=0 stability=0',
                 'EXIT sensor-check=0', 'SENSOR client=meego lux=0 near=0 dark=1 bright=0']
         for role, (path, module) in sensors.CLIENTS.items():
             rows.append(f'OWNER {role} pid=87 uid=1000 gid=1000')
@@ -56,6 +63,8 @@ class Sensors(unittest.TestCase):
         snapshot = sensors.check_runtime(text)
         self.assertFalse(snapshot['near'])
         self.assertTrue(snapshot['dark'])
+        self.assertEqual(snapshot['orientation']['history'][0]['pose'], 'FaceUp')
+        self.assertRaises(ValueError, sensors.require_orientation_events, snapshot)
         self.assertRaises(ValueError, sensors.require_events, snapshot)
         self.assertRaises(ValueError, sensors.check_runtime, text, lock_probe=True)
         for bad in [text.replace('ready=1', 'ready=0'), text.replace('sensor-check=0', 'sensor-check=7'),
@@ -67,6 +76,47 @@ class Sensors(unittest.TestCase):
                     text.replace('pid=87', 'pid=88', 2), text.replace('alsadaptor.so=1', 'alsadaptor.so=0'),
                     text+'EXIT sensord=1\n', text+'DSP slpi=1 rpc=0 reader=1\n', text+text]:
             self.assertRaises(ValueError, sensors.check_runtime, bad)
+
+    def test_orientation_path(self):
+        text = self.report()
+        for bad in (text.replace('count=3', 'count=2'), text.replace('samples=60', 'samples=0'),
+                    text+'DSP accel samples=60\n', text+'DSP accel samples=50\n',
+                    text.replace('accel=10', 'accel=1'), text.replace('turns=0', 'turns=2'),
+                    text.replace('side=1', 'side=0'), text.replace('flat=1', 'flat=0'),
+                    text.replace('covered=0', 'covered=1'), text.replace('pose=5', 'pose=0'),
+                    text.replace('-4,27,980', '0,0,0'), text.replace('27,980', '27,-980'),
+                    text.replace('mg=-4', 'mg=-16001'), text.replace('desktop=270', 'desktop=-1'),
+                    text.replace('window=270', 'window=360'), text+'SENSOR desktop=0 window=0\n',
+                    text.replace('liborientationinterpreter.so=1', 'liborientationinterpreter.so=0'),
+                    text.replace('libaccelerometerchain.so=1', 'libaccelerometerchain.so=0'),
+                    text.replace('libcontextsensor.so=1', 'libcontextsensor.so=0')):
+            self.assertRaises(ValueError, sensors.check_runtime, bad)
+
+    def test_pose_axes_and_top_edges(self):
+        base = 'pose=5 side=1 flat=1 covered=0 mg=-4,27,980'
+        for pose, side, axes in ((1, 1, '0,1000,0'), (2, 2, '0,-1000,0'),
+                                 (3, 3, '-1000,0,0'), (4, 4, '1000,0,0'),
+                                 (5, 4, '0,0,1000'), (6, 2, '0,0,-1000')):
+            with self.subTest(pose=pose):
+                row = f'pose={pose} side={side} flat={int(pose >= 5)} covered={int(pose == 6)} mg={axes}'
+                text = self.report().replace(base, row)
+                sensors.check_runtime(text)
+                if pose <= 4:
+                    self.assertRaises(ValueError, sensors.check_runtime,
+                                      text.replace(f'side={side}', f'side={side%4+1}'))
+
+    def test_hands_on_orientation_proof(self):
+        upright = 'SENSOR pose=1 side=1 flat=0 covered=0 mg=11,982,-5\n'
+        horizontal = 'SENSOR pose=4 side=4 flat=0 covered=0 mg=971,-40,-9\n'
+        text = self.report().replace('turns=0 sides=0', 'turns=3 sides=2') + upright + horizontal + upright
+        self.assertRaises(ValueError, sensors.require_orientation_events, sensors.check_runtime(text))
+        text += 'SENSOR observed changes=0 edges=0\n'
+        sensors.require_orientation_events(sensors.check_runtime(text))
+        for bad in (text.replace('mg=971', 'mg=-971'), text.replace('mg=971', 'mg=200'),
+                    text.replace('side=4', 'side=2'), text.replace('pose=4', 'pose=3'),
+                    text.replace('mg=11,982', 'mg=11,-982', 1)):
+            self.assertRaises(ValueError, sensors.require_orientation_events, sensors.check_runtime(bad))
+        self.assertRaises(ValueError, sensors.check_runtime, text.replace(horizontal, ''))
 
     def test_context_thresholds(self):
         for lux, dark, bright in ((9, 1, 0), (10, 0, 0), (290, 0, 0), (291, 0, 1)):

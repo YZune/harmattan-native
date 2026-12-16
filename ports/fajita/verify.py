@@ -272,9 +272,10 @@ def _checked_image(folder, *, check_shader, clock_libs=False):
         if ui:
             message_bus.verify(tree, meta)
             sensors.verify(tree, meta, late)
+        provider = 'usr/share/contextkit/providers/fajita.context'
         require(tree.resolve(message_bus.SESSION if ui else 'etc/bus.conf') ==
                 session_bus(True, ui, extended=extra.get('desktop')) and
-                tree.resolve('usr/share/contextkit/providers/fajita.context') ==
+                (tree.resolve(provider) if provider in tree.rows else None) ==
                 context_provider(extra['wifi'] and not (hardware.scan_mode(extra) or hardware.driver_mode(extra)
                                                         or hardware.connection_mode(extra)),
                                  bool(extra.get('mcompositor'))),
@@ -1460,6 +1461,8 @@ def main():
     ap.add_argument('--hot-display', action='store_true', help='verify both AMS641RW transfers and restoration')
     ap.add_argument('--require-sensor-events', action='store_true',
                     help='require a light change and both proximity transitions at the MeeGo client')
+    ap.add_argument('--require-orientation-events', action='store_true',
+                    help='require upright, left turn and return through Qt Mobility and Screen.TopEdge')
     ap.add_argument('--probe', choices=retail_ui.PROBES,
                     help='expect this short diagnostic capture, never a standard replay')
     ap.add_argument('--motion-out', type=Path, metavar='NEW_DIR',
@@ -1503,9 +1506,9 @@ def main():
     if args.require_connection and not (args.capture and any(
             meta.get('hardware', {}).get(k) for k in ('wifi', 'usb_network'))):
         ap.error('--require-connection needs a Wi-Fi or USB network capture')
-    if args.require_sensor_events and not (args.capture and args.require_hardware and
-                                           retail_ui.mode(meta) and meta['mode'] == 'panel'):
-        ap.error('--require-sensor-events needs an interactive desktop capture and --require-hardware')
+    if (args.require_sensor_events or args.require_orientation_events) and not (
+            args.capture and args.require_hardware and retail_ui.mode(meta) and meta['mode'] == 'panel'):
+        ap.error('sensor events need an interactive desktop capture and --require-hardware')
     if args.require_hardware and not (args.capture and meta.get('hardware')):
         ap.error('--require-hardware needs a captured hardware build')
     if args.driver_report and not (args.capture and args.require_hardware and args.live_session == 'driver'
@@ -1553,6 +1556,8 @@ def main():
         if args.require_hardware or args.require_connection or args.require_radio_idle:
             if args.require_sensor_events:
                 sensors.require_events(result['retail_ui']['sensors'])
+            if args.require_orientation_events:
+                sensors.require_orientation_events(result['retail_ui']['sensors'])
             require(not result['kernel_errors'], 'display errors in kernel report')
             hardware.require_active(result['hardware'], connected=args.require_connection,
                                     radio_idle=args.require_radio_idle)

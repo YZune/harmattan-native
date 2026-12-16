@@ -34,6 +34,7 @@ def session_bus(sound, retail=False, *, extended=False):
         data = data.replace(anchor, anchor + b'\n    <allow own="org.PulseAudio1"/>'
                                             b'\n    <allow own="org.pulseaudio.Server"/>')
     if retail:
+        data = data.replace(b'    <allow own="org.harmattan.Fajita.Power"/>\n', b'')
         anchor = b'    <allow own="com.nokia.sysuid"/>'
         require(data.count(anchor) == 1, 'unexpected D-Bus policy')
         names = retail_ui.SERVICES + (desktop.SERVICES if extended else ())
@@ -45,10 +46,10 @@ def session_bus(sound, retail=False, *, extended=False):
 
 
 def context_provider(wifi, compositor=False):
-    data = (SRC/'power.context').read_bytes()
     if compositor:
-        # PR1.3 battery.context owns the battery keys on the desktop.
-        data = data[:data.index(b'  <key ')] + b'  <key name="Screen.TopEdge"/>\n</provider>\n'
+        # The desktop uses PR1.3 battery.context and com.nokia.SensorService.
+        return None
+    data = (SRC/'power.context').read_bytes()
     if wifi:
         extra = (b'  <key name="Internet.NetworkType"/>\n'
                  b'  <key name="Internet.NetworkState"/>\n'
@@ -487,7 +488,9 @@ def create(args):
             retail.chinese()
         if args.power_context:
             retail.power_context()
-            tree.file('usr/share/contextkit/providers/fajita.context', context_provider(args.wifi, bool(gles)))
+            provider = context_provider(args.wifi, bool(gles))
+            if provider is not None:
+                tree.file('usr/share/contextkit/providers/fajita.context', provider)
         if args.hardware:
             retail.include('/usr/share/sounds/ring-tones/Chat alert.wav', 'etc/chime.wav')
             retail.include('/usr/lib/libpulse-simple.so.0', 'lib/libpulse-simple.so.0', True)
@@ -497,7 +500,7 @@ def create(args):
             if not retail_mode:
                 tree.file('usr/share/applications/fajita-settings.desktop', hardware.launcher(args.chinese))
         if retail_mode:
-            sensors.select(retail, tree, args.ams641rw, lock['hardware']['apds'])
+            sensors.select(retail, tree, args.ams641rw, lock['hardware'])
             message_bus.select(retail)
             retail_ui.select(retail, args.chinese)
             desktop.select(retail, args.chinese)

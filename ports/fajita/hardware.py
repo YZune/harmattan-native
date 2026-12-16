@@ -629,9 +629,9 @@ def verify(tree, folder, info, pins, *, standalone=False):
     if info.get('desktop'):
         require(not embedded and sensors.registry(tree) == pins['registry'] and
                 tree.resolve('etc/modules.sensors') == sensors.MODULES and
-                set(sensors.PACK) == set(pins['sensors']) | {sensors.APDS}, 'incomplete sensor transport')
+                set(sensors.PACK) == set(pins['sensors']) | set(sensors.DRIVERS), 'incomplete sensor transport')
         for name in sensors.PACK:
-            pin = pins['apds'] if name == sensors.APDS else pins['sensors'][name]
+            pin = pins[sensors.DRIVERS[name]] if name in sensors.DRIVERS else pins['sensors'][name]
             data = raw[offset:offset+pin['size']]
             require(len(data) == pin['size'] and sha(data) == pin['sha256'] and name not in tree.rows,
                     'changed sensor input '+name)

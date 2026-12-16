@@ -4,7 +4,7 @@ Copyright holders retain ownership of their respective work.
 Project additions without a more specific notice: Copyright (C) 2026 YZune
 and contributors, GPL-2.0-or-later. LICENSE contains the GNU GPL version 2
 text. File-specific terms take precedence. The panel adaptation scripts
-and the panel-state and fajita_apds kernel modules are GPL-2.0-only.
+and the panel-state, fajita_apds and fajita_accel kernel modules are GPL-2.0-only.
 
 Desktop builds use separate HexagonRPC 0.4.0 and libssc 0.3.0 inputs.
 Keep the Sensor Shell contributors' GPL-3.0-or-later notices for
@@ -41,7 +41,7 @@ Nokia and OnePlus names and trademarks belong to their respective owners.
 
 中文说明
 各权利人保留各自作品的权利。无更具体声明的新增内容采用 GPL-2.0-or-later。
-面板适配脚本、panel-state 和 fajita_apds 内核模块采用 GPL-2.0-only。上游文件保留原许可。
+面板适配脚本、panel-state、fajita_apds 和 fajita_accel 内核模块采用 GPL-2.0-only。上游文件保留原许可。
 桌面使用外部 HexagonRPC 0.4.0 和 libssc 0.3.0。保留 hexagonrpcd 的 GPL-3.0-or-later
 及 libssc 的 AGPL-3.0-or-later 上游声明。仓库不含这些库的源码或传感器固件。
 Xorg 内存显示驱动使用外部源码构建。驱动、X 服务器和编译所用头文件保留上游声明。

@@ -58,7 +58,8 @@ int main(int argc, char **argv) {
     const char *const clients[] = {
         "com.nokia.MServiceFw", "org.freedesktop.Tracker1", "org.freedesktop.Tracker1.Miner.Files",
         "org.freedesktop.Tracker1.Miner.Files.Index", "org.freedesktop.Tracker1.Miner.Applications",
-        "org.freedesktop.Tracker1.Miner.Userguides", "com.nokia.systemui.ScreenLock", NULL
+        "org.freedesktop.Tracker1.Miner.Userguides", "com.nokia.systemui.ScreenLock",
+        "org.maemo.mcompositor.context", NULL
     };
     bool ok = owners(system, session.interface(), "system", services);
     ok &= owners(session, system.interface(), "session", clients);

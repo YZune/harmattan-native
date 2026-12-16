@@ -142,9 +142,8 @@ class Motion(unittest.TestCase):
         self.assertEqual(len(shots), len(set(shots)))
         self.assertEqual(set(shots), set(motion.ROLES))
         self.assertEqual(len(shots), receiver.MOTION_FRAME_LIMIT)
-        self.assertIn(b'Screen.TopEdge', build.context_provider(False, True))
+        self.assertIsNone(build.context_provider(False, True))
         self.assertNotIn(b'Screen.TopEdge', build.context_provider(False))
-        self.assertNotIn(b'Internet.', build.context_provider(False, True))
 
     def test_both_directions_require_an_unscaled_full_height_application(self):
         for dx in (-212, 273):

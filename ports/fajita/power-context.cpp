@@ -1,7 +1,6 @@
 /* ARM32 Qt 4 client and provider on the isolated RAM session bus.
  * PR1.3 reads the desktop gauge via BME. Driver probes without the
  * desktop still expose the direct ContextKit properties.
- * On the fixed portrait X server, report the logical top edge to Swipe.
  * Do not extrapolate time, signal strength or other unavailable properties. */
 #include <QCoreApplication>
 #include "battery_gauge.h"
@@ -22,9 +21,6 @@
 static const char *const percentage = "Battery.ChargePercentage";
 static const char *const bars = "Battery.ChargeBars";
 static const char *const charging = "Battery.IsCharging";
-#ifdef WITH_MCOMPOSITOR
-static const char *const top = "Screen.TopEdge";
-#endif
 
 #ifdef WITH_WIFI
 static const char *const network_state = "Internet.NetworkState";
@@ -33,12 +29,11 @@ static const char *const wlan = "System.WlanEnabled";
 #endif
 
 class Power : public QObject {
-    ContextProvider::Service service;
 #ifdef WITH_MCOMPOSITOR
-    ContextProvider::Property orientation;
     bme_events events;
     bme_status previous;
 #else
+    ContextProvider::Service service;
     ContextProvider::Property percent, pair, plugged;
     int previous;
     bool last_state;
@@ -108,10 +103,10 @@ class Power : public QObject {
 
   public:
     Power()
-        : service(QDBusConnection::SessionBus, "org.harmattan.Fajita.Power", false),
 #ifdef WITH_MCOMPOSITOR
-          orientation(service, top), events(), previous() {}
+        : events(), previous() {}
 #else
+        : service(QDBusConnection::SessionBus, "org.harmattan.Fajita.Power", false),
           percent(service, percentage), pair(service, bars), plugged(service, charging),
 #ifdef WITH_WIFI
           link(service, network_state), transport(service, network_type),
@@ -120,14 +115,11 @@ class Power : public QObject {
           previous(-1), last_state(false) {}
 #endif
     bool begin() {
-        if (!service.start())
-            return false;
 #ifdef WITH_MCOMPOSITOR
         if (!battery_stat(previous) || !report_battery(events, true))
             return false;
-        orientation.setValue(QString::fromLatin1("left"));
 #else
-        if (!read_gauge())
+        if (!service.start() || !read_gauge())
             return false;
 #endif
         return startTimer(1500) > 0;
@@ -201,8 +193,6 @@ static int check() {
 #ifdef WITH_MCOMPOSITOR
     ContextProperty low("Battery.LowBattery");
     low.subscribe();
-    ContextProperty orientation(top);
-    orientation.subscribe();
 #endif
 #ifdef WITH_WIFI
     ContextProperty radio(wlan), link(network_state);
@@ -238,8 +228,7 @@ static int check() {
             link.value().toString() == "disconnected" &&
 #endif
 #ifdef WITH_MCOMPOSITOR
-            orientation.value().toString() == "left" && low.value().isValid() &&
-            low.value().toBool() == (raw.value[BME_STATE] == BME_LOW) &&
+            low.value().isValid() && low.value().toBool() == (raw.value[BME_STATE] == BME_LOW) &&
 #endif
             percent.value().isValid() && charge.size() == 2 && plugged.value().isValid() &&
             percent.value().toInt() == level && charge.at(0).toInt() == level &&

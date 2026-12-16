@@ -13,7 +13,9 @@ SYSTEM = 'etc/dbus-1/system.conf'
 SESSION = 'etc/dbus-1/session.conf'
 ORIGINAL = 'etc/dbus-1/system.original'
 GCONF = 'usr/share/dbus-1/system-services/org.gnome.GConf.service'
+ANGLES = 'usr/share/contextkit/providers/org.maemo.mcompositor.context'
 PIN = {
+    ANGLES: ('/'+ANGLES, 'd0041292285875c8b214c40af75c05f01861f3dac06cfd82f73f8d62a0256531'),
     ORIGINAL: ('/'+SYSTEM, 'e461c3ac17a3e979fe8545cd22d8080f2cc206cb881802f192ee94ba43bfd202'),
     GCONF: ('/usr/share/dbus-1/services/gconf.service',
             '04c9ae6fb512ce793eba3ec47e317584aff137ffd8566f35c75e3768dcf6acaa'),
@@ -26,7 +28,7 @@ SYSTEM_NAMES = ('org.gnome.GConf', 'com.nokia.system_ui', desktop.INFO_BUS, sens
 
 def select(retail):
     # The firmware also ships the same GConf entry without User=root.
-    for name in (ORIGINAL, GCONF):
+    for name in (ORIGINAL, GCONF, ANGLES):
         retail.include(PIN[name][0], name)
 
 
@@ -93,6 +95,7 @@ ROUTES = {
         'org.freedesktop.Tracker1.Miner.Applications': 'FileMiner',
         'org.freedesktop.Tracker1.Miner.Userguides': 'FileMiner',
         'com.nokia.systemui.ScreenLock': 'ScreenLock',
+        'org.maemo.mcompositor.context': 'Compositor',
     },
 }
 PROCESSES = {

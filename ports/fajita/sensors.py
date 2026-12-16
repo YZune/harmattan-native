@@ -1,4 +1,4 @@
-"""Fajita's sensor DSP and the PR1.3 RM-696 light and proximity interface."""
+"""Fajita's sensor DSP and PR1.3 RM-696 input and APDS interfaces."""
 import hashlib
 import json
 from pathlib import Path
@@ -14,8 +14,8 @@ ROOT = 'lib/firmware/ssc/'
 SOURCE = 'usr/share/qcom/sdm845/OnePlus/oneplus6/'
 HEADERS = ('glib-dev', 'libssc-dev')
 MODULE = 'modules/fastrpc.ko'
-APDS = 'modules/fajita_apds.ko'
-MODULES = ('/'+MODULE+'\n/'+APDS+'\n').encode()
+DRIVERS = {f'modules/fajita_{key}.ko': key for key in ('apds', 'accel')}
+MODULES = ''.join(f'/{name}\n' for name in (MODULE, *DRIVERS)).encode()
 PROGRAM = 'usr/sbin/sensord'
 SERVICE = 'com.nokia.SensorService'
 CLIENTS = {
@@ -24,6 +24,14 @@ CLIENTS = {
     'SensorLightDevice': (PROGRAM, '/usr/lib/sensord/libalsadaptor.so'),
     'SensorPS': (PROGRAM, '/usr/lib/sensord/libproximitysensor.so'),
     'SensorProxDevice': (PROGRAM, '/usr/lib/sensord/libproximityadaptor.so'),
+    'SensorAccelDevice': (PROGRAM, '/usr/lib/sensord/libaccelerometeradaptor.so'),
+    'SensorAlign': (PROGRAM, '/usr/lib/sensord/libcoordinatealignfilter.so'),
+    'SensorAccelChain': (PROGRAM, '/usr/lib/sensord/libaccelerometerchain.so'),
+    'SensorAccel': (PROGRAM, '/usr/lib/sensord/libaccelerometersensor.so'),
+    'SensorInterpreter': (PROGRAM, '/usr/lib/sensord/liborientationinterpreter.so'),
+    'SensorPoseChain': (PROGRAM, '/usr/lib/sensord/liborientationchain.so'),
+    'SensorPose': (PROGRAM, '/usr/lib/sensord/liborientationsensor.so'),
+    'SensorContext': (PROGRAM, '/usr/lib/sensord/libcontextsensor.so'),
 }
 PROVIDER = 'usr/share/contextkit/providers/'+SERVICE+'.context'
 PINS = json.loads(Path(__file__).with_name('inputs.json').read_bytes())['sensor_service']
@@ -80,25 +88,25 @@ def prepare(tree, cache, pins, scratch):
     require(registry(tree) == pins['registry'], 'wrong SLPI board configuration')
 
 
-PACK = sorted({MODULE, APDS} | {dest for mappings in files().values() for dest in mappings.values()})
+PACK = sorted({MODULE, *DRIVERS} | {dest for mappings in files().values() for dest in mappings.values()})
 
 
-def select(retail, tree, panel, driver):
-    path = panel.with_name('fajita_apds.ko')
-    require(path.is_file(), 'missing fajita_apds.ko next to the panel driver, run build_panel.py')
-    data = path.read_bytes()
-    require(sha(data) == driver['sha256'], 'rebuild the RM-696 driver with build_panel.py')
-    tree.file(APDS, data, 0o600)
+def select(retail, tree, panel, hardware):
+    for name, key in DRIVERS.items():
+        path = panel.with_name(Path(name).name)
+        require(path.is_file(), 'missing '+path.name+' next to the panel driver, run build_panel.py')
+        data = path.read_bytes()
+        require(sha(data) == hardware[key]['sha256'], 'rebuild '+key+' with build_panel.py')
+        tree.file(name, data, 0o600)
     for name, pin in PINS.items():
         retail.include(pin['source'], name+'.original' if name == PROVIDER else name,
                        executable=not name.startswith(('etc/', 'usr/share/')))
 
 
 def provider(data):
-    # The orientation, stability and heading inputs have no board driver yet.
-    # Leave Screen.TopEdge with the fixed portrait desktop until that changes.
+    # The heading bin needs a magnetometer. All other bins use APDS or acceleration.
     return b''.join(line for line in data.splitlines(keepends=True)
-                    if b'<key name=' not in line or b'name="Environment.' in line)
+                    if b'name="Location.Heading"' not in line)
 
 
 def install(tree):
@@ -118,12 +126,21 @@ def verify(tree, meta, late):
         require(names | {p for p in late if p.startswith(directory)} ==
                 {p for p in PINS if p.startswith(directory)}, 'unexpected sensor inputs under '+directory)
     transport = tree.resolve('bin/hardware')
+    reader = tree.resolve('bin/ssc-reader')
+    client = tree.resolve('bin/sensor-check')
     require(all(x in transport for x in (b'/dev/apds990x0', b'/dev/fastrpc-sdsp', b'/bin/hexagonrpcd',
-                                         b'/bin/ssc-reader', b'/lib/firmware/ssc')) and
-            b'libssc.so.1' in tree.resolve('bin/ssc-reader') and
+                                         b'/bin/ssc-reader', b'/lib/firmware/ssc', b'/dev/fajita-accel',
+                                         b'/sys/class/input/input%d/poll')) and
+            all(x in reader for x in (b'libssc.so.1', b'ssc_sensor_accelerometer_open_sync',
+                                       b'ssc_sensor_light_open_sync', b'ssc_sensor_proximity_open_sync')) and
+            b'Screen.TopEdge' not in tree.resolve('bin/power-context') and
             b'/dev/apds990x0' not in tree.resolve('usr/lib/libfajita-mode-input.so') and
-            b'/usr/sbin/sensord' in tree.resolve('init') and
-            b'libQtSensors.so.1' in tree.resolve('bin/sensor-check'), 'missing sensor path')
+            b'/usr/sbin/sensord' in tree.resolve('init') and b'-fixed-orientation' not in tree.resolve('init') and
+            all(x in client for x in (b'libQtSensors.so.1', b'meego.accelerometer', b'meego.orientationsensor',
+                                       b'/dev/input/fajita-accel', b'Screen.TopEdge', b'Position.IsFlat',
+                                       b'Screen.IsCovered', b'/Screen/Desktop/OrientationAngle',
+                                       b'/Screen/CurrentWindow/OrientationAngle')),
+            'missing sensor path')
 
 
 def measurements(text):
@@ -143,10 +160,78 @@ def measurements(text):
     return dict(light=light, changes=changes, proximity=prox, edges=edges)
 
 
+POSES = ('', 'TopUp', 'TopDown', 'LeftUp', 'RightUp', 'FaceUp', 'FaceDown')
+EDGES = ('', 'left', 'right', 'bottom', 'top')
+
+
+def orientation(text):
+    samples = 0
+    for line in re.findall(r'^DSP accel (.*)$', text, re.M):
+        count = re.fullmatch(r'samples=(\d+)', line)
+        require(count and samples < int(count[1]), 'invalid SSC acceleration counter')
+        samples = int(count[1])
+    totals = re.findall(r'^SENSOR accel=(.*)$', text, re.M)
+    proof = len(totals) == 1 and re.fullmatch(r'(\d+) turns=(\d+) sides=(\d+) stability=([01])', totals[0])
+    require(samples >= 2 and proof, 'missing accelerometer observation')
+    matches, turns, sides, stability = map(int, proof.groups())
+    require(matches >= 2 and max(turns, sides) < matches, 'inconsistent accelerometer observations')
+    angles = re.findall(r'^SENSOR desktop=(.*)$', text, re.M)
+    pair = len(angles) == 1 and re.fullmatch(r'(0|90|180|270) window=(0|90|180|270)', angles[0])
+    require(pair, 'missing compositor orientation')
+    history = []
+    aligned = False
+    changed = rotated = 0
+    for line in re.findall(r'^SENSOR pose=(.*)$', text, re.M):
+        row = re.fullmatch(r'([1-6]) side=([1-4]) flat=([01]) covered=([01]) mg=(-?\d+),(-?\d+),(-?\d+)', line)
+        require(row and changed + rotated < 32, 'invalid orientation sample')
+        pose, side, flat, covered, x, y, z = map(int, row.groups())
+        require(max(abs(x), abs(y), abs(z)) <= 16000 and flat == (pose >= 5) and
+                (not flat or covered == (pose == 6)), 'inconsistent screen context')
+        # Context and the two Qt channels are asynchronous. Require at
+        # least one physically consistent observation within PR1.3's range.
+        # A flat phone retains its previous edge.
+        upward = (y, -y, -x, x, z, -z)[pose-1]
+        if 800**2 <= x*x + y*y + z*z <= 1250**2 and upward > 0 and (flat or side == pose):
+            aligned = True
+        if history:
+            previous = history[-1]
+            turn = previous['pose'] != POSES[pose]
+            edge = previous['edge'] != EDGES[side]
+            require(turn or edge, 'duplicate orientation transition')
+            changed += turn
+            rotated += edge
+        history.append(dict(pose=POSES[pose], edge=EDGES[side], flat=bool(flat),
+                            covered=bool(covered), mg=[x, y, z]))
+    # The observer bounds its log even when the user keeps turning the phone.
+    require(aligned, 'no aligned acceleration, orientation and screen context')
+    require(len(history) <= matches and changed <= turns and rotated <= sides and
+            (changed + rotated >= 32 or (changed, rotated) == (turns, sides)),
+            'missing orientation transitions')
+    return dict(samples=samples, matches=matches, turns=turns, sides=sides, stability=bool(stability),
+                desktop=int(pair[1]), window=int(pair[2]), history=history)
+
+
+def require_orientation_events(result):
+    # Check the physical exercise independently of a normal stationary boot.
+    # TopUp is the native X server's left edge with PR1.3 orientation_offset=3.
+    steps = [('TopUp', 'left', 1), ('RightUp', 'top', 0), ('TopUp', 'left', 1)]
+    motion = result['orientation']
+    for sample in motion['history']:
+        pose, edge, axis = steps[0]
+        vector = sample['mg']
+        if (sample['pose'] == pose and sample['edge'] == edge and vector[axis] >= 800
+                and sum(v*v for v in vector) <= 1250**2):
+            steps.pop(0)
+            if not steps:
+                break
+    require('observed' in result and motion['turns'] >= 2 and motion['sides'] >= 2 and not steps,
+            'need upright, left turn and return in both Qt Mobility and ContextKit')
+
+
 def check_runtime(text, *, lock_probe=False):
     from retail_ui import client_owners
     client_owners(text, CLIENTS)
-    require(re.findall(r'^DRIVER group=sensors(.*)$', text, re.M) == [' count=2 errno=0'] and
+    require(re.findall(r'^DRIVER group=sensors(.*)$', text, re.M) == [' count=3 errno=0'] and
             set(re.findall(r'^DSP slpi(.*)$', text, re.M)) == {'=1 rpc=1 reader=1'} and
             not re.search(r'^EXIT sensord=', text, re.M), 'sensor driver or service unavailable')
     counts = measurements(text)
@@ -159,7 +244,7 @@ def check_runtime(text, *, lock_probe=False):
     require(row, 'missing Qt sensor client')
     lux, near, dark, bright = map(int, row.groups())
     require(lux <= 1000000 and dark == (lux < 10) and bright == (lux > 290), 'unexpected ALS context')
-    result = dict(ssc=counts, wait_ms=int(warmup[1]), lux=lux, near=bool(near),
+    result = dict(ssc=counts, orientation=orientation(text), wait_ms=int(warmup[1]), lux=lux, near=bool(near),
                   dark=bool(dark), bright=bool(bright))
     observed = re.findall(r'^SENSOR observed (.*)$', text, re.M)
     if observed or lock_probe:

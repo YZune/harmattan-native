@@ -415,6 +415,21 @@
       "sha256": "9c4ca282288be1d9e4836d8a48b72fa61d0257367c6fcf9054f44d41e9f8f920",
       "size": 115584
     },
+    "usr/lib/sensord/libaccelerometeradaptor.so": {
+      "source": "/usr/lib/sensord/libaccelerometeradaptor.so",
+      "sha256": "f040aa5da45961ee9520eccfd27ac92645a1bc060e8349bf1308618f9a74aa43",
+      "size": 39516
+    },
+    "usr/lib/sensord/libaccelerometerchain.so": {
+      "source": "/usr/lib/sensord/libaccelerometerchain.so",
+      "sha256": "f8ba81aecf935510321ee7c914266429fb705aa447ba60d508b01982216e8f57",
+      "size": 52008
+    },
+    "usr/lib/sensord/libaccelerometersensor.so": {
+      "source": "/usr/lib/sensord/libaccelerometersensor.so",
+      "sha256": "b9904e82c7b8b224dcfe6835447795dff84ac9da3d3f4811fef782055b81ce79",
+      "size": 57208
+    },
     "usr/lib/sensord/libalsadaptor.so": {
       "source": "/usr/lib/sensord/libalsadaptor.so",
       "sha256": "f1d64cea8d7064c6b2151b738712fb6cfb7ff121cca34b2b355a98ac257ec59e",
@@ -429,6 +444,26 @@
       "source": "/usr/lib/sensord/libcontextsensor.so",
       "sha256": "acdd8556bd97fca5523907c1395d9a32e2a9890ce74d8ed6aeb248b611080e2e",
       "size": 161348
+    },
+    "usr/lib/sensord/libcoordinatealignfilter.so": {
+      "source": "/usr/lib/sensord/libcoordinatealignfilter.so",
+      "sha256": "ba0826c93dc75485e5bc2dd82d48521ad75c74a05fa8f79a02f970a040e00acf",
+      "size": 28284
+    },
+    "usr/lib/sensord/liborientationchain.so": {
+      "source": "/usr/lib/sensord/liborientationchain.so",
+      "sha256": "d7a7e0ed5c07e0eb23c65219d01759fa53e5de61a4bcbc5498b5fb9bb802ee04",
+      "size": 52048
+    },
+    "usr/lib/sensord/liborientationinterpreter.so": {
+      "source": "/usr/lib/sensord/liborientationinterpreter.so",
+      "sha256": "edf898735a42567b7cc26d61a848b43dda243ba0dfea2a0d929e860328c98d52",
+      "size": 44076
+    },
+    "usr/lib/sensord/liborientationsensor.so": {
+      "source": "/usr/lib/sensord/liborientationsensor.so",
+      "sha256": "37e11b9f94a7271ee3a4e766187d7caa0e16bc593f979443544871c6caa47a09",
+      "size": 56628
     },
     "usr/lib/sensord/libproximityadaptor.so": {
       "source": "/usr/lib/sensord/libproximityadaptor.so",
@@ -1158,6 +1193,20 @@
       "c++/4.4.1/arm-linux-gnueabi/bits/c++config.h": "4c2ce0209bd01951d2a32034f40a5fc775ba9775eec6d8bf86fc869b069facd0"
     },
     "retail_ui_headers": {
+      "asm/bitsperlong.h": "07cfe8e5f1188e41649907f107c4ed411a61102c2a53ca50a5b954b5644befb6",
+      "asm/ioctl.h": "9c6ca9e365296a6b66747cbebdcf76972b8cce7aab91e55bf4ab1f3581df9c2a",
+      "asm/ioctls.h": "f5a4dfd827a77da66ebe1ccd8200faf094810ec4d5fbcf93239e058bca0141bf",
+      "asm/posix_types.h": "d71124dfccc87f140fb8f9747372d45c99b97dc71ea33c78fefac3a30ac5bfcb",
+      "asm/types.h": "4cf9c0cd72384ea48c2530b376b75bb86a08447eaead3c3b7f3f4730c0d4fe72",
+      "asm-generic/bitsperlong.h": "a919986ddd8dc76a33ee227fba05d17875e1b9ed03adc981d044281d4665380c",
+      "asm-generic/int-ll64.h": "e582d2c58cd9b16ceb33b476d32e1f6c410fdc97613d5088a106f9d1778e41e9",
+      "asm-generic/ioctl.h": "157917ad2c3bb515498abe4d1f1ed843135d5780676643dadc5b7a00f175400a",
+      "linux/input.h": "815a34d28ca9cc4b1e2dad1567761dac8996060e5ecbbb276c8e2231a43bf030",
+      "linux/posix_types.h": "9326c92003d36dd8a819168c646434f8a73016ecd675b68aa70c5732b092e313",
+      "linux/stddef.h": "9ae913ae7bb4baab7aed893b88866dae3eb785bf24663079790129b17bdbbbc2",
+      "linux/types.h": "5914e85e811b03c0d294a4f311599e1cbc77cbd0c99d9ce4fa7104cda7a75c16",
+      "qt4/QtSensors/qaccelerometer.h": "265a8fa29d748324ace10e9909fb8b4f60f9508282de5e00ff9fa347bb688956",
+      "qt4/QtSensors/qorientationsensor.h": "56eba87b224fe70bffe945614d1a9ccdbad898bc37b4f829dc931520943253bb",
       "qt4/QtSensors/qlightsensor.h": "091788864d460dd62df4620c7c6c19bc7350dcb4682b6700c7269ae4518a0ce7",
       "qt4/QtSensors/qproximitysensor.h": "961d758a5f9bea002d8275590753b5bca188249b76e5a5b6c10f0dbaddfd86ed",
       "qt4/QtSensors/qsensor.h": "af588b235ec5cea4e3c8f01e8f91dc0cdf23a85d9c214d2862eadaa1a7fdd208",
@@ -1413,6 +1462,14 @@
       },
       "sha256": "83ff5f326a28d46a6d863e127ac37b4fdae90e47a259cb20e0c91e75156bd58d",
       "size": 13152
+    },
+    "accel": {
+      "source": {
+        "fajita_accel.c": "8885d6b562364cf9ddc1045e3025abbd33688d15c4f35b3e212480feab2a81ec",
+        "accel_sample.h": "2b9068359114bfb4888b440a3320b21bf35414f464f718e8ce3996928d9c101c"
+      },
+      "sha256": "05a4beab8c3a3e365349b4ea38ecfaa1b29af1d85c51ed0b2ad8dc31b91e3d7a",
+      "size": 12064
     },
     "registry": "9f734d61a451d7f14310fb50c3111d8603decb5ad3f71809d377b3bb86ad26ff",
     "sensors": {

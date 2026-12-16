@@ -70,7 +70,7 @@ CATEGORIES = ('phone', 'timendate', 'wallpaper', 'applications', 'sounds_n_vibra
               'notificationsevents', 'notifications', 'eventsfeed', 'aboutmydevice')
 THUMBNAILS = ('Cache1', 'Manager1', 'Thumbnailer1')
 SERVICES = ('com.nokia.DuiControlPanel', 'com.nokia.DcpAppletLauncher', 'com.nokia.systemui.ScreenLock',
-            'com.meego.inputmethodpluginmanager1', 'com.nokia.profiled') + tuple(
+            'com.meego.inputmethodpluginmanager1', 'com.nokia.profiled', 'org.maemo.mcompositor.context') + tuple(
                 'org.freedesktop.thumbnails.'+name for name in THUMBNAILS)
 
 
