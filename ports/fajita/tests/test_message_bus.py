@@ -1,0 +1,82 @@
+"""The two original PR1.3 buses and their unprivileged service owners."""
+from pathlib import Path
+import sys
+import unittest
+from unittest.mock import patch
+from xml.etree import ElementTree as ET
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import build
+import image
+import message_bus as bus
+
+
+class MessageBus(unittest.TestCase):
+    def test_retail_system_transport_and_policy(self):
+        original = b'''<busconfig>
+          <type>system</type><user>messagebus</user><servicehelper>/example/helper</servicehelper>
+          <pidfile>/var/run/dbus/pid</pidfile><standard_system_servicedirs/>
+          <auth>EXTERNAL</auth><listen>unix:path=/var/run/dbus/system_bus_socket</listen>
+          <policy context="default"><allow user="*"/><deny own="*"/><deny send_type="method_call"/>
+          <allow send_destination="org.freedesktop.DBus"/></policy>
+          <includedir>system.d</includedir><include>system-local.conf</include>
+        </busconfig>'''
+        with patch.dict(bus.PIN, {bus.ORIGINAL: ('/reference', image.sha(original))}):
+            system = ET.fromstring(bus.system_bus(original))
+            self.assertRaises(ValueError, bus.system_bus, original+b' ')
+        session = ET.fromstring(build.session_bus(True, True, extended=True))
+        for root, kind, address, directory in (
+                (system, 'system', '/var/run/dbus/system_bus_socket', 'system-services'),
+                (session, 'session', '/tmp/bus', 'services')):
+            self.assertEqual([n.text for n in root.findall('type')], [kind])
+            self.assertEqual([n.text for n in root.findall('auth')], ['EXTERNAL'])
+            self.assertEqual([n.text for n in root.findall('listen')], ['unix:path='+address])
+            self.assertEqual([n.text for n in root.findall('servicedir')], ['/usr/share/dbus-1/'+directory])
+            self.assertFalse({n.tag for n in root} & {'servicehelper', 'user', 'pidfile', 'include',
+                                                     'includedir', 'standard_system_servicedirs'})
+            policy = root.find('policy')
+            self.assertEqual([n.get('user') for n in policy.findall('allow[@user]')], ['user'])
+            owned = [n.get('own') for n in policy.findall('allow[@own]')]
+            self.assertNotIn('*', owned)
+            self.assertEqual(len(owned), len(set(owned)))
+            self.assertLessEqual(bus.ROUTES[kind].keys(), set(owned))
+            if kind == 'system':
+                self.assertEqual(set(owned), set(bus.SYSTEM_NAMES))
+                self.assertIsNotNone(policy.find('deny[@own="*"]'))
+                self.assertIsNotNone(policy.find('deny[@send_type="method_call"]'))
+                self.assertIsNone(policy.find('allow[@send_destination="*"]'))
+                self.assertIsNotNone(policy.find('deny[@send_member="req_shutdown"]'))
+                self.assertIsNotNone(policy.find('deny[@send_destination="com.nokia.csd.CSNet"]'))
+            else:
+                self.assertFalse(set(bus.SYSTEM_NAMES) & set(owned))
+                self.assertIn('com.nokia.calc', owned)
+        self.assertIn(b'own="org.gnome.GConf"', build.session_bus(True))
+
+    def test_owner_proof_uses_distinct_daemons_and_matches_loaded_modules(self):
+        roles = set(bus.PROCESSES).union(*(v.values() for v in bus.ROUTES.values()))
+        pids = {role: pid for pid, role in enumerate(sorted(roles), 120)}
+        lines = ['[OK] PR1.3 '+label+' rc=0' for label in
+                 ('system bus', 'qdbus ListNames', 'services', 'service mapper', 'bus owners')]
+        lines.append('BUSES distinct=1')
+        for role, (path, module) in bus.PROCESSES.items():
+            lines.append(f'PROCESS {role} /{path} pid={pids[role]} QtGui={int(role == "FileMiner")} '
+                         f'{module}=1 emulation=0')
+        for role, pid in pids.items():
+            lines.append(f'OWNER {role} pid={pid} uid=1000 gid=1000')
+        for side, routes in bus.ROUTES.items():
+            for name, role in routes.items():
+                lines.append(f'BUS {side} {name} pid={pids[role]} other=0')
+        text = '\n'.join(lines)+'\n'
+        self.assertEqual(bus.check_runtime(text), {'system': 8, 'session': 7})
+        for bad in (text.replace('distinct=1', 'distinct=0'), text.replace('other=0', 'other=1', 1),
+                    text.replace('BUS system com.nokia.mce', 'BUS session com.nokia.mce'),
+                    text.replace('bin/dbus-daemon', 'bin/other', 1),
+                    text.replace('uid=1000', 'uid=0', 1),
+                    text.replace('libtracker-miner-0.10.so=1', 'libtracker-miner-0.10.so=0'),
+                    text.replace('Miner.Files pid=', 'Miner.Files pid=9'),
+                    text.replace(f"pid={pids['SystemBus']}", f"pid={pids['SessionBus']}"),
+                    text+'EXIT SessionBus=0\n', text+'EXIT tracker-miner-fs=1\n',
+                    text+lines[-1]+'\n', text+'[FAIL] PR1.3 bus owners rc=4\n',
+                    text.replace(lines[-1], '')):
+            with self.assertRaises(ValueError):
+                bus.check_runtime(bad)

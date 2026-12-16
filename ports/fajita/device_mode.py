@@ -12,7 +12,7 @@ CONFIG = 'etc/mce/mce.ini'
 ORIGINAL = 'etc/mce/mce.original'
 ADAPTERS = ('mode-peer', 'mode-input', 'time-device')
 MODULES = b'Modules=filter-brightness-simple;display;inactivity;proximity'
-SERVICES = ('com.nokia.dsme', 'com.nokia.time')
+SERVICES = ('com.nokia.dsme', 'com.nokia.mce', 'com.nokia.time')
 CLIENTS = {
     'TimeService': (time_service.PROGRAM, 'libtimed.so.0'),
     'TimeDevice': (time_service.PROGRAM, 'libfajita-time-device.so'),
@@ -36,24 +36,21 @@ def check_heartbeat(text):
             sent*12000 <= span <= (sent+1)*12500, 'unconfirmed DSME heartbeat')
 
 
-def restrict_bus(data):
-    """MCE receives the private key stream. No application can generate it
-    over D-Bus or request a system power transition on the shared test bus."""
-    anchor = b'    <allow send_destination="*"/>'
-    require(data.count(anchor) == 1, 'unexpected mode bus policy')
-    rules = b''.join(
-        f'\n    <deny send_type="method_call" send_path="/com/nokia/{service}/request" send_member="{member}"/>'.encode()
-        for service, member in (('mce', 'req_trigger_powerkey_event'), ('dsme', 'req_powerup'),
-                                ('dsme', 'req_shutdown'), ('dsme', 'req_reboot')))
+def restrict_bus(policy):
+    """Keep key injection and system power requests off the application bus."""
+    from xml.etree.ElementTree import SubElement
+    for service, member in (('mce', 'req_trigger_powerkey_event'), ('dsme', 'req_powerup'),
+                            ('dsme', 'req_shutdown'), ('dsme', 'req_reboot')):
+        SubElement(policy, 'deny', send_type='method_call', send_path=f'/com/nokia/{service}/request',
+                   send_member=member)
     # Only the two existing wall-clock operations are available to clients.
     # The desktop has no cellular service, alarm queue API or backup interface.
-    rules += b'\n    <deny send_destination="com.nokia.time" send_type="method_call"/>'
+    clock = dict(send_destination='com.nokia.time', send_type='method_call')
+    SubElement(policy, 'deny', **clock)
     for method in ('get_wall_clock_info', 'wall_clock_settings'):
-        rules += (f'\n    <allow send_destination="com.nokia.time" send_type="method_call"'
-                  f' send_path="/com/nokia/time" send_interface="com.nokia.time"'
-                  f' send_member="{method}"/>').encode()
-    rules += b'\n    <deny send_destination="com.nokia.csd.CSNet" send_type="method_call"/>'
-    return data.replace(anchor, anchor+rules)
+        SubElement(policy, 'allow', **clock, send_path='/com/nokia/time', send_interface='com.nokia.time',
+                   send_member=method)
+    SubElement(policy, 'deny', send_destination='com.nokia.csd.CSNet', send_type='method_call')
 
 
 def config(data):

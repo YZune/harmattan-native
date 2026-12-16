@@ -318,6 +318,7 @@ int main(void) {
                           "/home/user/.local/share",
                           "/home/user/.local/share/applications",
 #ifdef WITH_RETAIL_UI
+                          "/var/run/dbus",
                           "/var/run/applauncherd.lock",
                           "/var/run/single-instance-locks",
                           "/var/cache/timed",
@@ -394,8 +395,10 @@ int main(void) {
     setenv("TMPDIR", "/tmp", 1);
     setenv("PATH", "/bin", 1);
     setenv("LC_ALL", "C", 1);
+#ifndef WITH_RETAIL_UI
     setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path=/tmp/bus", 1);
     setenv("DBUS_SYSTEM_BUS_ADDRESS", "unix:path=/tmp/unused-system", 1);
+#endif
 #ifdef WITH_USB
     if (gadget())
         say("configfs error %s\n", strerror(errno));
@@ -477,7 +480,8 @@ int main(void) {
     say("CORE=%s\n", ok ? "PASS" : "FAIL");
 #ifdef WITH_RETAIL_UI
     session_environment();
-#endif
+    int bus = start_buses();
+#else
     int bus = run("PR1.3 dbus-daemon",
                   (char *[]){"/bin/dbus-daemon", "--config-file=/etc/bus.conf", "--fork",
                              "--print-address=1", 0},
@@ -487,6 +491,7 @@ int main(void) {
                   (char *[]){"/usr/bin/qdbus", "org.freedesktop.DBus", "/org/freedesktop/DBus",
                              "org.freedesktop.DBus.ListNames", 0},
                   "org.freedesktop.DBus");
+#endif
     say("SESSION_BUS=%s\n", bus ? "PASS" : "FAIL");
 
     int sampled = 0, button = -1;

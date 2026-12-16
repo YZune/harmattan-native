@@ -68,7 +68,7 @@ APPLETS = {
 CATEGORIES = ('phone', 'timendate', 'wallpaper', 'applications', 'sounds_n_vibra',
               'notificationsevents', 'notifications', 'eventsfeed', 'aboutmydevice')
 THUMBNAILS = ('Cache1', 'Manager1', 'Thumbnailer1')
-SERVICES = device_mode.SERVICES + sysuid.SERVICES + ('com.nokia.DuiControlPanel', 'com.nokia.DcpAppletLauncher', 'com.nokia.systemui.ScreenLock', 'com.nokia.mce',
+SERVICES = ('com.nokia.DuiControlPanel', 'com.nokia.DcpAppletLauncher', 'com.nokia.systemui.ScreenLock',
             'com.meego.inputmethodpluginmanager1', 'com.nokia.profiled') + tuple(
                 'org.freedesktop.thumbnails.'+name for name in THUMBNAILS)
 
@@ -314,12 +314,12 @@ def check_desktop_services(text, *, fixtures):
             not re.search(r'^EXIT (?:qmkeyd2|pcfd|ohmd)=', text, re.M), 'incomplete original key or policy service')
     require(not re.search(r'^(?:GPU volume_frames|CONTROLS volume_(?:steps|keys))=', text, re.M),
             'extra key handler or volume overlay')
-    jobs = re.findall(r'^EXIT (gallery-index|events)=(.*)$', text, re.M)
-    require(jobs == ([('gallery-index', '0')] if fixtures else []),
+    jobs = re.findall(r'^EXIT (music-index|gallery-index|events)=(.*)$', text, re.M)
+    require(jobs == ([('music-index', '0')] if fixtures else []),
             'unexpected desktop content or failed replay index')
     # The renderer can exit normally on closing Music. The original D-Bus
     # service activates it again when the player is reopened.
-    require(not re.search(r'^EXIT (?:tracker-store|media-service)=(?!0$)', text, re.M),
+    require(not re.search(r'^EXIT (?:tracker-store|tracker-miner-fs)=|^EXIT media-service=(?!0$)', text, re.M),
             'media service failure')
 
 

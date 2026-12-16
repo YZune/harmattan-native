@@ -36,7 +36,7 @@ Home reads the unmodified PR1.3 Settings entry, including its D-Bus service. Bot
 
 ### Date and time
 
-The original PR1.3 `/usr/bin/timed` owns `com.nokia.time` on the private bus. The screen service no longer assembles clock replies or processes time changes. [Input checks](time_service.py) cover the original executable, libraries, configuration and time zone tables. The [offline profile](inputs.json) resolves the 24-hour default and selects Shanghai. It disables cellular time, automatic clock updates and automatic zone selection. The bus permits clients to read the clock and submit wall-clock settings. It exposes no alarm queue or backup operations.
+The original PR1.3 `/usr/bin/timed` owns `com.nokia.time` on the system bus. The screen service no longer assembles clock replies or processes time changes. [Input checks](time_service.py) cover the original executable, libraries, configuration and time zone tables. The [offline profile](inputs.json) resolves the 24-hour default and selects Shanghai. It disables cellular time, automatic clock updates and automatic zone selection. The bus permits clients to read the clock and submit wall-clock settings. It exposes no alarm queue or backup operations.
 
 The daemon runs as UID 1000. It needs the N9 clock-setting interface but cannot set the kernel clock directly. Only this process loads the [clock adapter](time-device.c). It forwards whole seconds from `settimeofday` to the [board service](controls_server.h). The service accepts local years 2025 through 2037 only when the kernel exposes no RTC. It changes the running kernel clock in RAM. The image contains no hardware clock utility or saved events.
 
@@ -62,7 +62,7 @@ Settings uses the original battery applet and `QmBattery`. The applet displays â
 
 ### Product information
 
-The original About applet calls Qt Mobility's `QSystemDeviceInfo`. The port no longer replaces either the model or manufacturer getter. The [desktop](desktop.py) activates PR1.3 `sysinfo_service` on the private bus as the session user. The activation file omits the original request for root. The original file and service binary are pinned.
+The original About applet calls Qt Mobility's `QSystemDeviceInfo`. The port no longer replaces either the model or manufacturer getter. The [desktop](desktop.py) activates PR1.3 `sysinfo_service` on the system bus as the session user. The activation file omits the original request for root. The original file and service binary are pinned.
 
 Nokia's cache generator `sysinfod` reads CAL and BB5 data unavailable on the 6T. After init checks the device tree, the only field available in the RAM cache is `/component/product-name` with the value `OnePlus 6T`. The [startup check](power-context.cpp) verifies this exact value and the complete key list, with both replies from the same service process running as UID 1000. It never requests a device identifier.
 

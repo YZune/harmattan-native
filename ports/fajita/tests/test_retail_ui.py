@@ -3,6 +3,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from xml.etree import ElementTree as ET
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -282,10 +283,13 @@ class RetailUI(unittest.TestCase):
             for wrong in (data.replace(b'1500', b'1000'), data.replace(b'poweroff', b'menu')):
                 with self.assertRaises(ValueError):
                     device_mode.config(wrong)
+        policy = ET.Element('policy')
+        device_mode.restrict_bus(policy)
         for name in ('req_trigger_powerkey_event', 'req_powerup', 'req_shutdown', 'req_reboot'):
-            rule = f'send_member="{name}"'.encode()
-            self.assertEqual(build.session_bus(True, True).count(rule), 1)
-            self.assertNotIn(rule, build.session_bus(True))
+            path = '/com/nokia/' + ('mce' if name.startswith('req_trigger') else 'dsme') + '/request'
+            self.assertEqual([rule.attrib for rule in policy if rule.get('send_member') == name],
+                             [dict(send_type='method_call', send_path=path, send_member=name)])
+            self.assertIsNotNone(policy.find(f'deny[@send_member="{name}"]'))
 
     def test_hold_announced_by_the_native_daemon_before_release(self):
         data = ('Heartbeat pid=34\nPOWER_EDGE down=1 ms=1000\nPOWER_EDGE down=0 ms=1200\n'
@@ -417,12 +421,14 @@ class RetailUI(unittest.TestCase):
                     time_service.verify(tree, dict(sources=sources))
 
     def test_timed_bus_restricts_methods(self):
-        prefix = b'send_destination="com.nokia.time" send_type="method_call"'
-        rules = [line.strip() for line in build.session_bus(True, True).splitlines() if prefix in line]
-        self.assertEqual(rules, [b'<deny '+prefix+b'/>'] + [
-            b'<allow '+prefix+b' send_path="/com/nokia/time" send_interface="com.nokia.time"'
-            b' send_member="'+member+b'"/>' for member in (b'get_wall_clock_info', b'wall_clock_settings')])
-        self.assertNotIn(prefix, build.session_bus(True))
+        policy = ET.Element('policy')
+        device_mode.restrict_bus(policy)
+        clock = dict(send_destination='com.nokia.time', send_type='method_call')
+        rules = [(node.tag, node.attrib) for node in policy if node.get('send_destination') == 'com.nokia.time']
+        self.assertEqual(rules, [('deny', clock)] + [
+            ('allow', dict(clock, send_path='/com/nokia/time', send_interface='com.nokia.time',
+                           send_member=member)) for member in ('get_wall_clock_info', 'wall_clock_settings')])
+        self.assertNotIn(b'com.nokia.time', build.session_bus(True, True, extended=True))
 
     def test_mode_owners_and_module_placement(self):
         rows = ['Heartbeat pid=42', 'MODE desktop=ready', 'System UI pid=44',

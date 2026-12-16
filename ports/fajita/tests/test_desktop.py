@@ -13,6 +13,7 @@ import build
 import apps_replay as apps
 import desktop
 import launcher
+import message_bus
 import desktop_replay as replay
 import frame_time
 import hardware
@@ -76,7 +77,9 @@ class Desktop(unittest.TestCase):
 
     def test_system_info_activation_drops_only_the_pinned_root_directive(self):
         self.assertIn(desktop.SYSINFO, desktop.PINS)
-        self.assertIn(desktop.INFO_BUS, desktop.SERVICES)
+        self.assertIn(desktop.INFO_BUS, message_bus.SYSTEM_NAMES)
+        self.assertNotIn(desktop.INFO_BUS, desktop.SERVICES)
+        self.assertEqual('/'+desktop.INFO_SERVICE, desktop.INFO_SOURCE)
         self.assertEqual(desktop.MODEL_VALUE, b'/component/product-name=OnePlus 6T\n')
         sample = b'[D-BUS Service]\nName=test\nExec=/test\nUser=root\n'
         self.assertRaises(ValueError, desktop.info_service, sample)
@@ -128,7 +131,7 @@ class Desktop(unittest.TestCase):
             self.assertGreater(record['size'], 0)
 
     def test_desktop_services_in_finished_capture(self):
-        index = 'EXIT gallery-index=0\n'
+        index = 'EXIT music-index=0\n'
         feed = 'EXIT events=0\n'
         policy = 'POLICY input=1 manager=1 context=1\n'
         done = policy + index
@@ -142,6 +145,7 @@ class Desktop(unittest.TestCase):
                     done + 'GPU volume_frames=0\n', done + 'CONTROLS volume_steps=1\n',
                     done + 'CONTROLS volume_keys=1\n',
                     done.replace('manager=1', 'manager=0'), done + 'EXIT qmkeyd2=0\n', done.replace('index=0', 'index=1'),
+                    done + 'EXIT gallery-index=0\n', done + 'EXIT tracker-miner-fs=0\n',
                     done + 'EXIT media-service=1\n', done + 'EXIT tracker-store=139\n'):
             with self.subTest(text=bad), self.assertRaises(ValueError):
                 ui.check_desktop_services(bad, fixtures=True)
@@ -287,18 +291,45 @@ class Desktop(unittest.TestCase):
             with self.assertRaises(ValueError):
                 ui.body_digest('again', later, clock, names)
 
-    def test_gallery_index_is_local_and_exact(self):
-        rows = {n for n in set(ui.LATE) | set(ui.PINS) if n.startswith('usr/share/backgrounds/')}
-        data = desktop.media_index(rows)
-        self.assertEqual(data.count(b'nmm:Photo'), 30)
-        self.assertEqual(data.count(b'file:///home/user/MyDocs/Pictures/'), 60)
-        self.assertIn(b'Blue%20lights.jpg', data)
+    def test_replay_catalogue_is_limited_to_the_test_album(self):
+        data = desktop.music_index()
+        self.assertEqual(data.count(b'nmm:MusicPiece'), 5)
+        self.assertNotIn(b'nmm:Photo', data)
+        self.assertNotIn(b'MyDocs', data)
         self.assertNotIn(b'http:', data)
-        short = rows - {'usr/share/backgrounds/Blue lights.jpg'}
-        for bad in (short, rows | {'usr/share/backgrounds/extra.jpg'},
-                    short | {'usr/share/backgrounds/a".jpg'}, short | {'usr/share/backgrounds/a.png'}):
-            with self.assertRaises(ValueError):
-                desktop.media_index(bad)
+        self.assertIn(desktop.MINER, desktop.PINS)
+        self.assertIn(desktop.EXTRACT, desktop.PINS)
+        for service in ('Miner.Files', 'Extract'):
+            name = 'org.freedesktop.Tracker1.'+service
+            self.assertIn(name, desktop.SERVICES)
+            self.assertIn('usr/share/dbus-1/services/'+name+'.service', desktop.TRACKER_DATA)
+
+    def test_gallery_requires_real_files_and_extracted_metadata_in_date_order(self):
+        names = ['Blue lights.jpg']+[f'Frame-{n}.jpg' for n in range(1, 30)]
+        paths = ['usr/share/backgrounds/'+name for name in names]
+        self.assertEqual(desktop.gallery_files(paths), set(names))
+        for bad in (paths[1:], paths+['usr/share/backgrounds/extra.jpg'],
+                    paths[1:]+['usr/share/backgrounds/../other.jpg']):
+            self.assertRaises(ValueError, desktop.gallery_files, bad)
+        boot = dict(mode='panel', sources=paths)
+        replay = boot | dict(mode='ui-check')
+        gallery = replay | dict(desktop_check=True)
+        state = '[OK] PR1.3 Files rc=0\nIdle\n\n'
+        count = '[OK] PR1.3 pictures rc=0\nResults:\n  30\n\n\n'
+        photos = '[OK] PR1.3 photo metadata rc=0\nResults:\n'+''.join('  '+n+'\n' for n in names)+'\n\n'
+        text = state+count+photos
+        desktop.check_index('', boot)
+        desktop.check_index(state.replace('Idle', 'Crawling'), replay)
+        self.assertRaises(ValueError, desktop.check_index, state, boot)
+        self.assertRaises(ValueError, desktop.check_index, text, replay)
+        with patch.object(desktop, 'PHOTO_ORDER', desktop.sha(('\n'.join(names)+'\n').encode())):
+            self.assertEqual(desktop.check_index(text, gallery), 30)
+            for bad in (state, state+count, text+count, text+state, text+photos,
+                        text.replace('Idle', 'Crawling'), text.replace('  30', '  29'),
+                        text.replace('OK', 'FAIL'), text.replace('Frame-3.jpg', 'Frame-4.jpg'),
+                        text.replace('  Frame-3.jpg\n', ''),
+                        text.replace('  Frame-3.jpg\n  Frame-4.jpg', '  Frame-4.jpg\n  Frame-3.jpg')):
+                self.assertRaises(ValueError, desktop.check_index, bad, gallery)
 
     def test_sound_slider_requires_board_confirmation_and_restore(self):
         report = ('MAIN_VOLUME read=1\nMAIN_VOLUME set=2\n'
@@ -370,6 +401,26 @@ class Desktop(unittest.TestCase):
             frame[y-9:y+99] = bytes.fromhex('ff4040')*36
         with self.assertRaisesRegex(ValueError, 'playback progress'):
             apps.progress(frame)
+
+    def test_four_second_slider_requires_both_source_edges_and_full_readout(self):
+        rgba = bytearray(24*10*4)
+        for y, colour in ((1, pixels.TRACK_TOP), (7, bytes.fromhex('cc09ba')), (8, pixels.TRACK_CENTRE)):
+            rgba[y*96:(y+1)*96] = (colour+b'\xff')*24
+        edges = pixels.player_edges(rgba, 96)
+        self.assertEqual(edges[:288], pixels.TRACK_TOP+bytes.fromhex('9a2d8f')*94+pixels.TRACK_TOP)
+        self.assertEqual(edges[288:], pixels.TRACK_CENTRE+bytes.fromhex('c309b2')*94+pixels.TRACK_CENTRE)
+        self.assertEqual(pixels.player_edges(rgba, 120), pixels.TRACK_TOP*120+pixels.TRACK_CENTRE*120)
+        frame = bytearray(480*854*3)
+        top, bottom = (y*1440+30*3 for y in (724, 731))
+        frame[top:top+288], frame[bottom:bottom+288] = edges[:288], edges[288:]
+        with patch.object(apps, 'FOUR_SECONDS', pixels.sha(frame[694*1440:784*1440])):
+            self.assertRaises(ValueError, apps.progress, frame)
+            with patch.dict(pixels.TRACK_EDGES, {96: pixels.sha(edges)}):
+                self.assertEqual(apps.progress(frame), 102)
+                for point in (top+5, bottom+15, 728*1440+124*3, 752*1440+40*3):
+                    broken = frame.copy()
+                    broken[point] ^= 1
+                    self.assertRaises(ValueError, apps.progress, broken)
 
     def test_music_requires_muted_nonzero_audio_and_visible_progress(self):
         report = ('MAIN_VOLUME read=1\nMAIN_VOLUME set=0\n'

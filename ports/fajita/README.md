@@ -21,6 +21,8 @@ The [PR1.3 compositor](mcompositor.md) and Nokia Swipe own these interactions in
 
 ## Architecture
 
+Follow the [original services and board interfaces](services.md) in startup order, from device interfaces through the system bus and session services to retail clients. The guide lists remaining gaps and how to check them.
+
 The [builder](build.py) checks the original media identities, uses debugfs to select binaries, shared objects, translations, fonts and themes read-only, and constructs an initramfs with a new PID 1. The kernel, device tree and modules come from the locked postmarketOS package. Nokia ARM32 programs use the original glibc and Qt 4. AArch64 helpers use musl. The desktop and applications run as UID 1000. Both the root and the user directory are RAM-backed. Init does not mount phone storage partitions.
 
 PR1.3 Xorg runs locally at 854 × 480. The original window manager owns XComposite, focus and stacking. The [display bridge](bridge.c) observes window changes, maps touch coordinates, and rotates and scales the finished scene to 1080 × 1922 in the center of the 1080 × 2340 panel. Scanout uses two buffers and compares active display pixels with an independent CPU reference.

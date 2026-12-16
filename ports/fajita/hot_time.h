@@ -107,10 +107,10 @@ static int clock_trials(void) {
     snprintf(role, sizeof role, "TrialAdapter%u", slot);
     process_report(timed_pid, role, time_adapter);
     snprintf(pid, sizeof pid, "%d\n", timed_pid);
-    if (!run("Trial owner", (char *[]){"/usr/bin/qdbus", "org.freedesktop.DBus",
+    if (!run("Trial owner", (char *[]){"/usr/bin/qdbus", "--system", "org.freedesktop.DBus",
              "/org/freedesktop/DBus", "org.freedesktop.DBus.GetConnectionUnixProcessID",
              "com.nokia.time", NULL}, pid) ||
-        !run("Trial read", (char *[]){"/usr/bin/qdbus", "--literal", "com.nokia.time",
+        !run("Trial read", (char *[]){"/usr/bin/qdbus", "--system", "--literal", "com.nokia.time",
              "/com/nokia/time", "com.nokia.time.get_wall_clock_info", NULL}, "Asia/Shanghai"))
         return 0;
     say("HOT slot=%u old=%d stopped=%d pid=%d ms=%ld\n", slot, old, stopped, timed_pid, ms()-start);

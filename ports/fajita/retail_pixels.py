@@ -14,6 +14,15 @@ ELAPSED = ('usr/share/themes/blanco/meegotouch/images/theme/color12/'
 TRACK_TOP = bytes.fromhex('a32e97')
 TRACK_END = bytes.fromhex('ac0d9d')
 TRACK_CENTRE = bytes.fromhex('c30ab2')
+# SHA-256 of the two complete straight edges, excluding the rounded corners.
+# verify_player rebuilds each pair from the locked Blanco texture.
+TRACK_EDGES = {
+    27: '7244d02bb577a183a1281e6a457a5854195268dd945b2760e3380ff9cc4bfd8c',
+    96: '0a492e409113ec4f18f3be51ce2560446dcec209455c2a333051f3e9838ce554',
+    120: '3ed87d1c608d4629ef9c0eabf0d12a928966fc988c884321314d98e81764aaac',
+    189: 'a2fe7966ae174e97eb648ff4ad6b861edf90b9926b3200694087dd0fe6ea8cd0',
+    212: '687f2df68bc925d2257eefad1620213f7d3abf5e07504badf2dd52c0c1d0273f',
+}
 PLAYER = {
     PLAY: '818e32bd400fecd2806d741269dd6c8d57ef0d896b4afefce6b56ba7d1281137',
     PAUSE: '624ada9e5aa3e4a128b325e88a41b5d33320649f9d39dd215f69d5f05ca4ace4',
@@ -291,6 +300,37 @@ def muted_track(rgba):
     return bytes(out)
 
 
+def player_edges(rgba, width):
+    """Qt 4 smooth sampling of the two visible edges of the elapsed track."""
+    require(len(rgba) == 24*10*4 and width > 2, 'bad Music slider dimensions')
+    # One opaque column from each fixed 4 px border remains after the crop.
+    # The 94 px stretch samples 1/16 row above the centre. In particular,
+    # the transparent row above the top edge exposes the underlying groove.
+    stretch = width-2
+    dy = 1 if stretch == 94 else 0
+    stride = 24*4
+
+    def sample(i, dx):
+        # Keep both interpolation weights until the final division.
+        current = (16-dx)*rgba[i]+dx*rgba[i+4]
+        above = (16-dx)*rgba[i-stride]+dx*rgba[i-stride+4]
+        return (dy*above+(16-dy)*current)//256
+
+    out = bytearray()
+    for y, background in ((1, (31, 30, 30)), (8, (43, 43, 43))):
+        start = y*stride
+        out.extend(rgba[start+12:start+15])
+        for x in range(stretch):
+            # Map destination pixel centres to the inner 16 source columns.
+            u = max(0, min(15*16, (2*x+1)*128//stretch-8))
+            col, dx = divmod(u, 16)
+            pos = start+(4+col)*4
+            r, g, b, a = (sample(i, dx) for i in range(pos, pos+4))
+            out.extend(v+(bg*(255-a)+127)//255 for v, bg in zip((r, g, b), background, strict=True))
+        out.extend(rgba[start+80:start+83])
+    return bytes(out)
+
+
 def verify_player(tree):
     # The 24 × 10 elapsed texture has transparent corners. Rows 1 and 8
     # span the opaque track except for three pixels at either end.
@@ -301,6 +341,8 @@ def verify_player(tree):
     require(top == (TRACK_TOP+b'\xff')*18 and
             bottom[:4] == bottom[-4:] == TRACK_END+b'\xff' and
             bottom[9*4:10*4] == TRACK_CENTRE+b'\xff', 'changed Music slider samples')
+    for width, digest in TRACK_EDGES.items():
+        require(sha(player_edges(rgba, width)) == digest, 'changed Music slider edges')
     path = MENU+'volume-background.png'
     require(sha(muted_track(blanco_icon(tree.resolve(path), path, 20))) == MUTED,
             'changed media volume track')

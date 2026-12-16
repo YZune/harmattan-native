@@ -15,7 +15,7 @@ import compositor
 import xserver
 import launcher
 import retail_ui
-import device_mode
+import message_bus
 import resident
 import desktop
 import rom
@@ -38,7 +38,8 @@ def session_bus(sound, retail=False, *, extended=False):
         names = retail_ui.SERVICES + (desktop.SERVICES if extended else ())
         data = data.replace(anchor, anchor + b''.join(
             f'\n    <allow own="{name}"/>'.encode() for name in names))
-        data = device_mode.restrict_bus(data)
+        for name in message_bus.SYSTEM_NAMES:
+            data = data.replace(f'    <allow own="{name}"/>\n'.encode(), b'')
     return data
 
 
@@ -80,7 +81,7 @@ def layout(tree, run_id, chinese=False, sound=False, retail=False):
               b'<cachedir>/tmp</cachedir><alias><family>sans-serif</family>'
               b'<prefer><family>Nokia Pure Text</family>'+fallback+
               b'</prefer></alias></fontconfig>\n')
-    tree.file('etc/bus.conf', session_bus(sound, retail, extended=retail))
+    tree.file(message_bus.SESSION if retail else 'etc/bus.conf', session_bus(sound, retail, extended=retail))
     tree.link('bin/sh', '/bin/busybox')
     tree.link('etc/localtime', '/usr/share/zoneinfo/Asia/Shanghai')
 
@@ -495,8 +496,11 @@ def create(args):
             if not retail_mode:
                 tree.file('usr/share/applications/fajita-settings.desktop', hardware.launcher(args.chinese))
         if retail_mode:
+            message_bus.select(retail)
             retail_ui.select(retail, args.chinese)
             desktop.select(retail, args.chinese)
+        else:
+            retail.include('/usr/share/dbus-1/services/gconf.service')
         if gles:
             xserver.install(tree, retail, args.xorg_inputs or args.packages/'xorg',
                             args.packages, args.touch_context, scratch)
@@ -509,9 +513,10 @@ def create(args):
             retail.include('/lib/libnss_dns.so.2', 'lib/libnss_dns.so.2', True)
         retail.install(tree, late=retail_ui.DESKTOP_FILES if retail_mode else ())
         if retail_mode:
+            message_bus.install(tree)
             retail_ui.sysuid.install(tree)
             retail_ui.device_mode.install(tree)
-            desktop.install(tree, retail.origins, fixtures=desktop_check or apps_check, music=apps_check)
+            desktop.install(tree, music=apps_check)
             if resident_mode:
                 resident.install(tree, args.chinese)
         build_tools(tree, scratch, flags, args.power_context, args.touch_context,

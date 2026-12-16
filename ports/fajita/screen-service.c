@@ -95,37 +95,6 @@ static void mode_signal(DBusMessage *msg) {
 
 #include "main_volume.h"
 
-static void handle_message(DBusMessage *query) {
-    if (dbus_message_get_type(query) == DBUS_MESSAGE_TYPE_SIGNAL) {
-        mode_signal(query);
-        return;
-    }
-    if (dbus_message_get_type(query) != DBUS_MESSAGE_TYPE_METHOD_CALL)
-        return;
-    DBusMessage *response = NULL;
-    /* Tracker has no general file crawler here. Report completion only
-     * after any replay fixture transaction has finished. */
-    if (dbus_message_has_path(query, "/org/freedesktop/Tracker1/Miner/Files") &&
-        dbus_message_is_method_call(query, "org.freedesktop.Tracker1.Miner", "GetStatus") &&
-        dbus_message_has_signature(query, "")
-#if defined(DESKTOP_CHECK) || defined(APPS_CHECK)
-        && !access("/run/index-ready", R_OK)
-#endif
-        ) {
-        const char *status = "Idle";
-        response = dbus_message_new_method_return(query);
-        if (!response || !dbus_message_append_args(response, DBUS_TYPE_STRING, &status, DBUS_TYPE_INVALID))
-            _exit(4);
-    }
-    if (dbus_message_get_no_reply(query)) {
-        if (response)
-            dbus_message_unref(response);
-        return;
-    }
-    emit(response ? response : dbus_message_new_error(query, DBUS_ERROR_UNKNOWN_METHOD,
-                                                      "Unavailable in this RAM session"));
-}
-
 /* Run the original updater as the session user. Its application directory
  * is a private mount of session RAM. Do not block input at midnight. */
 static int calendar_icon(void) {
@@ -190,9 +159,8 @@ int main(void) {
         return 1;
     setvbuf(stdout, NULL, _IONBF, 0);
     g_type_init();
-    bus = dbus_bus_get_private(DBUS_BUS_SESSION, NULL);
-    if (!bus || dbus_bus_request_name(bus, "org.freedesktop.Tracker1.Miner.Files", DBUS_NAME_FLAG_DO_NOT_QUEUE, NULL) !=
-                DBUS_REQUEST_NAME_REPLY_PRIMARY_OWNER)
+    bus = dbus_bus_get_private(DBUS_BUS_SYSTEM, NULL);
+    if (!bus)
         return 2;
     dbus_bus_add_match(bus, "type='signal',sender='" MCE_SERVICE "',interface='" MCE_SIGNAL_IF "'", NULL);
     dbus_bus_add_match(bus, "type='signal',sender='com.nokia.dsme',interface='com.nokia.dsme.signal'", NULL);
@@ -209,7 +177,8 @@ int main(void) {
     while (dbus_connection_read_write(bus, 40)) {
         DBusMessage *msg;
         while ((msg = dbus_connection_pop_message(bus))) {
-            handle_message(msg);
+            if (dbus_message_get_type(msg) == DBUS_MESSAGE_TYPE_SIGNAL)
+                mode_signal(msg);
             dbus_message_unref(msg);
         }
         while (g_main_context_iteration(NULL, FALSE))

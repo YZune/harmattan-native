@@ -1,6 +1,6 @@
 #include "locale_mode.h"
 #include "canvas.h"
-static pid_t xpid, cpid, bridge;
+static pid_t xpid, cpid, bridge, mapper;
 #ifdef WITH_RETAIL_UI
 #include <sched.h>
 #include "render_cores.h"
@@ -69,9 +69,10 @@ static void pass_card_socket(int end) {
         close(fd);
 }
 
-static pid_t screen_service, timed_pid, store, renderer;
-#if defined(DESKTOP_CHECK) || defined(APPS_CHECK)
-static pid_t gallery_index;
+static pid_t screen_service, timed_pid, store, renderer, miner;
+static pid_t system_bus_pid, session_bus_pid, config_pid;
+#ifdef APPS_CHECK
+static pid_t music_index;
 #endif
 static struct power_hold power_hold;
 static long shutdown_since;
@@ -161,7 +162,7 @@ static pid_t launch(const char *name, char *const args[]) {
 #endif
 #ifdef WITH_RETAIL_UI
 #ifdef DESKTOP_CHECK
-        if (!strcmp(args[0], "/usr/bin/tracker-sparql") && !seed_pictures())
+        if (!strcmp(args[0], "/usr/lib/tracker/tracker-miner-fs") && !seed_pictures())
             _exit(124);
 #endif
         if (!strcmp(args[0], "/usr/bin/meegotouchhome")) {
@@ -244,6 +245,38 @@ static void report_phone(int pid) {
 #include "session_exit.h"
 #ifdef WITH_RETAIL_UI
 #include "sysuid.h"
+
+/* Like group-dbus and xsession/dbus, keep both original daemons in the
+ * foreground. The system daemon and GConf start before a session exists. */
+static int bus_ready(pid_t *pid, const char *role, const char *path) {
+    struct stat st;
+    for (int i = 0; i < 100 && *pid > 1; ++i) {
+        child_status(pid, role);
+        if (*pid > 1 && !lstat(path, &st) && S_ISSOCK(st.st_mode) && st.st_uid == 1000) {
+            process_report(*pid, role, "libexpat.so");
+            return 1;
+        }
+        usleep(20000);
+    }
+    return 0;
+}
+
+static int start_buses(void) {
+    if (setenv("DBUS_SYSTEM_BUS_ADDRESS", "unix:path=/var/run/dbus/system_bus_socket", 1))
+        return 0;
+    system_bus_pid = launch("/tmp/system-bus.log", (char *[]){"/bin/dbus-daemon", "--system", "--nofork", NULL});
+    if (!bus_ready(&system_bus_pid, "SystemBus", "/var/run/dbus/system_bus_socket") ||
+        !run("PR1.3 system bus", (char *[]){"/usr/bin/qdbus", "--system", "org.freedesktop.DBus",
+             "/org/freedesktop/DBus", "org.freedesktop.DBus.ListNames", NULL}, "org.freedesktop.DBus"))
+        return 0;
+    config_pid = launch("/tmp/gconf.log", (char *[]){"/usr/lib/gconf2/gconfd-2", NULL});
+    if (config_pid <= 1 || setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path=/tmp/bus", 1))
+        return 0;
+    session_bus_pid = launch("/tmp/session-bus.log", (char *[]){"/bin/dbus-daemon", "--session", "--nofork", NULL});
+    return bus_ready(&session_bus_pid, "SessionBus", "/tmp/bus") &&
+        run("PR1.3 qdbus ListNames", (char *[]){"/usr/bin/qdbus", "org.freedesktop.DBus",
+            "/org/freedesktop/DBus", "org.freedesktop.DBus.ListNames", NULL}, "org.freedesktop.DBus");
+}
 #endif
 #ifdef WITH_RESIDENT
 #include "power_service.h"
@@ -263,7 +296,9 @@ static void session_environment(void) {
     setenv("XDG_CACHE_HOME", "/home/user/.cache", 1);
     setenv("XDG_DATA_HOME", "/home/user/.local/share", 1);
     setenv("QT_PLUGIN_PATH", "/usr/lib/qt4/plugins", 1);
+#ifndef WITH_RETAIL_UI
     setenv("DBUS_SYSTEM_BUS_ADDRESS", "unix:path=/tmp/bus", 1);
+#endif
     setenv("LANG", SESSION_LANG, 1);
     setenv("LC_ALL", SESSION_LANG, 1);
     setenv("M_OUTPUT_LEVEL", "warning", 1);
@@ -297,9 +332,14 @@ static void start_view(void) {
             "CONTEXT verified capacity=");
     }
 #endif
+#ifdef WITH_RETAIL_UI
+    child_status(&config_pid, "gconf");
+    process_report(config_pid, "GConf", "libgconf-2.so");
+#else
     pid_t config = launch("/tmp/gconf.log", (char *[]){"/usr/lib/gconf2/gconfd-2", 0});
     usleep(450000);
     child_status(&config, "gconf");
+#endif
     run("GConf theme", (char *[]){"/usr/bin/gconftool-2", "-g", "/meegotouch/theme/name", 0},
         "blanco");
 #ifdef WITH_CHINESE
@@ -342,15 +382,22 @@ static void start_view(void) {
     run("GConf multitouch", (char *[]){"/usr/bin/gconftool-2", "-g", single_key, 0}, "false");
 #endif
     run("PR1.3 services",
-        (char *[]){"/usr/bin/qdbus", "org.freedesktop.DBus", "/org/freedesktop/DBus",
+        (char *[]){"/usr/bin/qdbus",
+#ifdef WITH_RETAIL_UI
+                   "--system",
+#endif
+                   "org.freedesktop.DBus", "/org/freedesktop/DBus",
                    "org.freedesktop.DBus.ListNames", 0},
         "org.gnome.GConf");
-    pid_t mapper = launch("/tmp/mapper.log", (char *[]){"/usr/bin/mservicemapper", 0});
+    mapper = launch("/tmp/mapper.log", (char *[]){"/usr/bin/mservicemapper", 0});
 #ifdef WITH_RETAIL_UI
     store = launch("/tmp/store.log", (char *[]){"/usr/lib/tracker/tracker-store", 0});
 #endif
     usleep(300000);
     child_status(&mapper, "mapper");
+#ifdef WITH_RETAIL_UI
+    process_report(mapper, "Mapper", "libQtDBus.so");
+#endif
     run("PR1.3 service mapper",
         (char *[]){"/usr/bin/qdbus", "org.freedesktop.DBus", "/org/freedesktop/DBus",
                    "org.freedesktop.DBus.ListNames", 0},
@@ -411,6 +458,13 @@ static void start_view(void) {
         card_pair[0] = card_pair[1] = -1;
     if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC | SOCK_NONBLOCK, 0, screen_pair))
         return;
+    /* The original miner owns the Files service on the session bus.
+     * MyDocs is on the session tmpfs. Only the Gallery replay seeds it. */
+    miner = launch("/tmp/miner.log", (char *[]){"/usr/lib/tracker/tracker-miner-fs", NULL});
+#ifdef APPS_CHECK
+    music_index = launch("/tmp/music-index.log", (char *[]){"/usr/bin/tracker-sparql",
+                         "--update", "--file", "/etc/media.rq", NULL});
+#endif
     start_policy();
     timed_pid = launch("/tmp/timed.log", (char *[]){"/usr/bin/timed", NULL});
     if (timed_pid <= 0)
@@ -589,7 +643,7 @@ static void start_view(void) {
     process_report(timed_pid, "TimeService", "libtimed.so.0");
     process_report(timed_pid, "TimeDevice", "libfajita-time-device.so");
     run("PR1.3 timed owner",
-        (char *[]){"/usr/bin/qdbus", "org.freedesktop.DBus", "/org/freedesktop/DBus",
+        (char *[]){"/usr/bin/qdbus", "--system", "org.freedesktop.DBus", "/org/freedesktop/DBus",
                    "org.freedesktop.DBus.GetConnectionUnixProcessID", "com.nokia.time", NULL}, NULL);
     process_report(heartbeat, "State", "/lib/dsme/state.so");
     process_report(heartbeat, "Heartbeat", "/lib/dsme/heartbeat.so");
@@ -598,6 +652,9 @@ static void start_view(void) {
     process_report(mce_pid, "Display", "/usr/lib/mce/modules/libdisplay.so");
     process_report(mce_pid, "Inactivity", "/usr/lib/mce/modules/libinactivity.so");
     process_report(mce_pid, "Proximity", "/usr/lib/mce/modules/libproximity.so");
+    process_report(store, "TrackerStore", "libtracker-data.so");
+    process_report(miner, "FileMiner", "libtracker-miner-0.10.so");
+    run("PR1.3 bus owners", (char *[]){"/bin/bus-check", NULL}, "BUSES distinct=1");
     poll_policy();
 #ifndef UI_CHECK
     /* Replays inspect these same services after the scripted interaction. */
@@ -629,6 +686,10 @@ static void check_view(void) {
     child_status(&gles_pid, "gles-worker");
 #endif
 #ifdef WITH_RETAIL_UI
+    child_status(&system_bus_pid, "SystemBus");
+    child_status(&session_bus_pid, "SessionBus");
+    child_status(&config_pid, "gconf");
+    child_status(&mapper, "mapper");
     child_status(&heartbeat, "Heartbeat");
     child_status(&mce_pid, "mce");
     child_status(&timed_pid, "timed");
@@ -656,10 +717,9 @@ static void check_view(void) {
     poll_policy();
     child_status(&system_ui, "System UI");
     child_status(&store, "tracker-store");
-#if defined(DESKTOP_CHECK) || defined(APPS_CHECK)
-    if (!gallery_index && !access("/run/loaded", R_OK))
-        gallery_index = launch("/tmp/media-index.log", (char *[]){"/usr/bin/tracker-sparql",
-                               "--update", "--file", "/etc/media.rq", 0});
+    child_status(&miner, "tracker-miner-fs");
+#ifdef APPS_CHECK
+    child_status(&music_index, "music-index");
 #endif
     if (!renderer && !access("/run/loaded", R_OK)) {
         renderer = launch("/dev/null", (char *[]){"/usr/bin/qmafw-dbus-wrapper",
@@ -673,13 +733,6 @@ static void check_view(void) {
 #endif
     }
     child_status(&renderer, "media-service");
-#if defined(DESKTOP_CHECK) || defined(APPS_CHECK)
-    if (child_status(&gallery_index, "gallery-index")) {
-        int fd = open("/run/index-ready", O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0444);
-        if (fd >= 0)
-            close(fd);
-    }
-#endif
 #endif
 #ifdef UI_CHECK
     static int checked;
@@ -752,6 +805,17 @@ static void check_view(void) {
         checked = 1;
         process_report(cpid, "HomePaint", "libfajita-paint.so");
         sysuid_check();
+        if (miner > 1)
+            run("PR1.3 Files", (char *[]){"/usr/bin/qdbus", "org.freedesktop.Tracker1.Miner.Files",
+                 "/org/freedesktop/Tracker1/Miner/Files", "org.freedesktop.Tracker1.Miner.GetStatus", NULL}, NULL);
+#ifdef DESKTOP_CHECK
+        run("PR1.3 pictures", (char *[]){"/usr/bin/tracker-sparql", "--query",
+            "SELECT COUNT(?photo) WHERE { ?photo a nmm:Photo ; tracker:available true }", NULL}, NULL);
+        run("PR1.3 photo metadata", (char *[]){"/usr/bin/tracker-sparql", "--query",
+            "SELECT ?name WHERE { ?photo a nmm:Photo ; tracker:available true ; nfo:fileName ?name ; "
+            "nfo:width 480 ; nfo:height 854 ; nie:contentCreated ?date } ORDER BY DESC(?date) DESC(?name)",
+            NULL}, NULL);
+#endif
 #if defined(APPS_CHECK) || defined(DESKTOP_CHECK) || defined(PROBE_KEYBOARD)
         char ime_id[40];
         int ime_task;
@@ -822,6 +886,7 @@ static void check_view(void) {
 #endif
 #ifdef WITH_RETAIL_UI
     stopped |= system_ui <= 0 || screen_service <= 0 || mce_pid <= 0 || heartbeat <= 0 || timed_pid <= 0;
+    stopped |= system_bus_pid <= 0 || session_bus_pid <= 0 || config_pid <= 0;
     long now = ms();
     int alive = heartbeat > 0 && pulse_step(&pulses, pulse_pair[0], now, stopped);
     stopped |= !alive;

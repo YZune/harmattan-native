@@ -1,4 +1,4 @@
-"""Original PR1.3 wall clock on the offline session bus."""
+"""Original PR1.3 wall clock on the offline system bus."""
 import json
 from pathlib import Path
 import re

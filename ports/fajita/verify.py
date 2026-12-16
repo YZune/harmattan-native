@@ -266,8 +266,12 @@ def _checked_image(folder, *, check_shader, clock_libs=False):
     resident.verify(tree, meta)
     if extra:
         from build import context_provider, session_bus
+        import message_bus
         ui = retail_ui.mode(meta)
-        require(tree.resolve('etc/bus.conf') == session_bus(True, ui, extended=extra.get('desktop')) and
+        if ui:
+            message_bus.verify(tree, meta)
+        require(tree.resolve(message_bus.SESSION if ui else 'etc/bus.conf') ==
+                session_bus(True, ui, extended=extra.get('desktop')) and
                 tree.resolve('usr/share/contextkit/providers/fajita.context') ==
                 context_provider(extra['wifi'] and not (hardware.scan_mode(extra) or hardware.driver_mode(extra)
                                                         or hardware.connection_mode(extra)),
@@ -1063,7 +1067,7 @@ def _panel(meta, session, *, expired_scan, samples=None, threads=None, motion=No
     if retail_ui.mode(meta):
         require(re.findall(r'^Power key available=(.*)$', text, re.M) == ['1'], 'missing power key device')
         if meta['hardware'].get('desktop'):
-            retail_ui.check_desktop_services(text, fixtures=bool(meta.get('desktop_check') or meta.get('apps_check')))
+            retail_ui.check_desktop_services(text, fixtures=bool(meta.get('apps_check')))
             retail_ui.check_mode_services(text)
         if meta['mode'] == 'ui-check':
             if 'probe' in meta:
@@ -1089,10 +1093,16 @@ def _panel(meta, session, *, expired_scan, samples=None, threads=None, motion=No
             result['retail_ui'] = retail_ui.check_locks(text)
     if (meta.get('hardware') or {}).get('mcompositor'):
         import compositor
+        import desktop
+        import message_bus
         result['retail_ui']['compositor'] = compositor.check_runtime(text, meta['mode'] == 'ui-check')
         result['retail_ui']['launcher'] = launcher.check_runtime(text, meta)
         result['retail_ui']['battery'] = retail_ui.check_battery(text)
         result['retail_ui']['system_info'] = retail_ui.check_system_info(text)
+        result['retail_ui']['buses'] = message_bus.check_runtime(text)
+        photos = desktop.check_index(text, meta)
+        if photos is not None:
+            result['retail_ui']['indexed_photos'] = photos
     if 'hot_time' in meta:
         import hot_time
         result['hot_time'] = hot_time.check(meta, text)

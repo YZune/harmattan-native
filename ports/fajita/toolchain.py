@@ -146,6 +146,10 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
             compile_one('usr/bin/fajita-power', *arm32, obj,
                         *libraries('lib/libQtGui.so.4', 'lib/libQtCore.so.4', 'lib/libstdc++.so.6',
                                    'lib/libgcc_s.so.1', 'lib/libc.so.6'))
+        obj = qt_object(touch_sysroot, 'bus-check', '-fno-pie', '-fno-use-cxa-atexit')
+        compile_one('bin/bus-check', *arm32, obj,
+                    *libraries('lib/libQtDBus.so.4', 'lib/libQtCore.so.4', 'lib/libstdc++.so.6',
+                               'lib/libgcc_s.so.1', 'lib/libc.so.6'))
         compile_one('bin/screen-service', *arm32, '--sysroot='+str(touch_sysroot.resolve()),
                     '-isystem', inc/'dbus-1.0', '-isystem', inc/'gconf/2', '-isystem', inc/'glib-2.0',
                     *flags, SRC/'screen-service.c',
@@ -291,6 +295,11 @@ def check_elf(tree, scratch):
         # The policy daemon exports the OHM API to its modules.
         if name.startswith('usr/lib/ohm/') or name == 'usr/lib/prolog/extensions/fact.so':
             todo.append('usr/sbin/ohmd')
+        # The original host exports the JPEG configuration accessors
+        # and the MP3 module's tracker_albumart_process.
+        if name in ('usr/lib/tracker-0.10/extract-modules/libextract-jpeg.so',
+                    'usr/lib/tracker-0.10/extract-modules/libextract-mp3.so'):
+            todo.append('usr/lib/tracker/tracker-extract')
         # These two PR1.3 plugins import the Tumbler API from their host's
         # DT_NEEDED closure. Include that actual host in the symbol check.
         if name in ('usr/lib/tumbler-1/plugins/cache/tumbler-cache-plugin.so',

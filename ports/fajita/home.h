@@ -60,7 +60,9 @@ static int seed_pictures(void) {
         while ((n = read(from, data, sizeof data)) > 0)
             if (write(to, data, n) != n)
                 return 0;
-        if (n || close(from) || close(to))
+        /* Factory mtime in the PR1.3 filesystem, also used for ordering. */
+        const struct timespec stamp[2] = {{0x4eba8b19, 0}, {0x4eba8b19, 0}};
+        if (n || futimens(to, stamp) || close(from) || close(to))
             return 0;
         ++count;
     }

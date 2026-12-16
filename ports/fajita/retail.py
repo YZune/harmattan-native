@@ -333,7 +333,6 @@ class Retail:
             self.include('/usr/lib/gconv/'+name)
         for path in ('/usr/lib/locale/locale-archive', '/etc/gconf/2/path',
                      '/etc/xdg/meegotouchhome-nokia/launcherbuttons.data',
-                     '/usr/share/dbus-1/services/gconf.service',
                      '/usr/share/dbus-1/services/com.nokia.mservicefw.service',
                      '/usr/share/zoneinfo/UTC',
                      '/usr/share/zoneinfo/Asia/Shanghai', '/usr/share/zoneinfo/zone.tab'):

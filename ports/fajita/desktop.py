@@ -3,7 +3,6 @@ from pathlib import Path
 import json
 import re
 import stat
-from urllib.parse import quote
 
 from image import require, sha
 
@@ -11,7 +10,35 @@ CONTACTS = 'usr/bin/contacts'
 GALLERY = 'usr/bin/gallery'
 GUIDE = 'usr/bin/userguide'
 STORE = 'usr/lib/tracker/tracker-store'
+MINER = 'usr/lib/tracker/tracker-miner-fs'
+EXTRACT = 'usr/lib/tracker/tracker-extract'
+TRACKER_DATA = {
+    'usr/share/tracker/miners/tracker-miner-applications.desktop':
+        'deb86bd9fabd418b6625cfa073d28063479307ffd2c0aee8edcfd877c2c982c4',
+    'usr/share/tracker/miners/tracker-miner-userguides.desktop':
+        'acc836472b6e74d8170603e3a3646c9e5202d0cc2cc8efc4467341215c5db617',
+    'usr/share/dbus-1/services/org.freedesktop.Tracker1.Miner.Applications.service':
+        'a54edf35a99df7e2be81168bc7489200fa3564b398e76fbedc8a6759dd67364c',
+    'usr/share/dbus-1/services/org.freedesktop.Tracker1.Miner.Userguides.service':
+        '9d453c86906930cc3cb2c46b212be7cc99d8c16b3f866d0ad4fc2a2eb5ea6a58',
+    'usr/share/mime/mime.cache': '2cea76add3db804e799b810b25c2c21b1138b541db7f65f41bf53d2fb82e7e3b',
+    'usr/share/tracker/miners/tracker-miner-files.desktop':
+        '589ba64fa4d02579313788eab94b5a952d7481736cb2c2f9fbdd352ddf6b7aa9',
+    'usr/share/dbus-1/services/org.freedesktop.Tracker1.Extract.service':
+        '852aa3a66b631d81b370e5b6d219ffb497331da5a3d13e3d667f9c7bd8a051c1',
+    'usr/share/dbus-1/services/org.freedesktop.Tracker1.Miner.Files.service':
+        '098fe39a468e84cc144e47711614952647510bfe600e31ef3fae80866b2edd27',
+    'usr/share/dbus-1/services/org.freedesktop.Tracker1.service':
+        '4191c603b3815bfb461478ac9ba9155b5908cfa7d46941a84719b99b0f70f799',
+}
+TRACKER_LIBS = {
+    'lib/libtracker-miner-0.10.so.0': 'a6088d7ab84a4effeee1f76139d1f0d008d48ea2973ced412b72525d1efe81f3',
+    'lib/libtracker-extract-0.10.so.0': '091d5756b2ef1987d1d45a911f4244b2a788dc8a7e6af2497a50b68aa56530ce',
+}
 QUERY = 'usr/bin/tracker-sparql'
+# Factory names, one per line, sorted by descending EXIF creation time
+# (file mtime for seven untagged JPEGs), then descending filename.
+PHOTO_ORDER = 'd65a0d3bc0b150f35b470751a1d9acbd8d26908b2c548857aa187fbe8ded4b7e'
 CONTACT_ENGINE = 'usr/lib/qt4/plugins/contacts/libqtcontacts_tracker.so'
 VOLUME = 'usr/lib/meegotouch/applicationextensions/libstatusindicatormenu-volume-nokia.so'
 INDICATOR = 'usr/share/meegotouch/applicationextensions/statusindicatormenu-volume.desktop'
@@ -25,7 +52,7 @@ MODEL_VALUE = b'/component/product-name=OnePlus 6T\n'
 SYSINFO = 'usr/bin/sysinfo_service'
 INFO_BUS = 'com.nokia.SystemInfo'
 INFO_SOURCE = '/usr/share/dbus-1/system-services/'+INFO_BUS+'.service'
-INFO_SERVICE = 'usr/share/dbus-1/services/'+INFO_BUS+'.service'
+INFO_SERVICE = INFO_SOURCE[1:]
 INFO_ORIGINAL = 'etc/systeminfo.original'
 INFO_DIGEST = '354385ad5d3f6aae8de91c555178dd7daa7ce472ec62a4fca90099f56054cdee'
 SHORTCUTS = {
@@ -42,15 +69,18 @@ APPS = {'call-history': 'com.nokia.telephony.callhistory', 'messaging-ui': 'com.
 PLAYLIST_STEM = 'mafw'+'0'*11+'40008000'+'0'*16
 PLAYLISTS = tuple('com.nokia.mafw.playlist.'+PLAYLIST_STEM+format(n, 'x')
                   for n in range(16))
-SERVICES = (INFO_BUS, *APPS.values(), 'com.nokia.maemo.meegotouch.Contacts',
+SERVICES = (*APPS.values(), 'com.nokia.maemo.meegotouch.Contacts',
             'com.nokia.maemo.meegotouch.GalleryInterface', 'org.freedesktop.Tracker1',
-            'org.freedesktop.Tracker1.Miner.Files', 'com.nokia.maemo.meegotouch.MusicSuiteService',
+            'org.freedesktop.Tracker1.Miner.Files', 'org.freedesktop.Tracker1.Miner.Files.Index',
+            'org.freedesktop.Tracker1.Miner.Applications', 'org.freedesktop.Tracker1.Miner.Userguides',
+            'org.freedesktop.Tracker1.Extract',
+            'com.nokia.maemo.meegotouch.MusicSuiteService',
             'com.nokia.mafw.plugin.libqmafw_gst_renderer_plugin',
             'com.nokia.mafw.context_provider.libqmafw_gst_renderer',
             'com.nokia.mafw.renderer.MafwGstRendererPlugin.mafw_gst_renderer',
             'com.nokia.mafw.renderer.MafwGstRendererPlugin.mafw_gst_internal_video_renderer',
             *PLAYLISTS)
-# Only the seeded gallery and music replays use a media catalogue.
+# Only the Music replay inserts a fixed album.
 # Durations are rounded to whole seconds. Dates are factory file mtimes.
 TRACKS = (
     ('Nokia tune', 18, '2011-05-03T07:23:05Z'),
@@ -68,6 +98,12 @@ PINS = {
     CONTACTS: 'b68b6686ad4d9b705224170ca8bb0979fe111497b4cb32c7d0840f1c27c4fc6f',
     GALLERY: 'c7ae6fe9613affd78408497990e55a7e42cb2bc07be081ef833fd08bce550135',
     GUIDE: '19687aef4f8b78b208c916915c713b90797f298a23bacd0b9f991ab599dd6db4',
+    MINER: 'c9375f893975c767b0b00d85e9609df4d42dcd6858c937d2a94678d196679bb6',
+    EXTRACT: 'bba5492df008afc56f9d5af2fbb218998a94ccd878c54ace14750d6056ccfffd',
+    'usr/lib/tracker-0.10/extract-modules/libextract-jpeg.so':
+        '61512e6f4a620cce1a0fa5fd571302e4f0c0b85aa27a23b48fa53243ba096afb',
+    'usr/lib/tracker-0.10/extract-modules/libextract-mp3.so':
+        'c97edca0f03371d4574d1a8359ea5500f0061d0791cd6591ac6396fc3d654743',
     STORE: 'fa51d39ca10302af9998d548062674565fd8155b254a4ef3caab2b46cb0000cb',
     QUERY: 'b17696495d400f32e0d1e48ebd3774144ce34770e2b224037141b8408872f633',
     CONTACT_ENGINE: 'bbc06dcb64a47d1b8c437cfcb9c0595b2935d763091daef85ec4fc21ff52fca4',
@@ -117,7 +153,7 @@ def select(retail, chinese):
     for name in APPS:
         retail.include('/usr/share/applications/'+name+'.desktop')
     for name in (INDICATOR, 'etc/xdg/Nokia/Contacts.ini', 'etc/xdg/Nokia/gallery.conf',
-                 'usr/share/dbus-1/services/org.freedesktop.Tracker1.service'):
+                 *TRACKER_DATA):
         retail.include('/'+name)
     retail.subtree('/usr/share/tracker/ontologies')
     retail.subtree('/usr/share/tracker/languages')
@@ -156,29 +192,53 @@ def select(retail, chinese):
                    lambda n: re.fullmatch(rf'({catalogs})(_({langs}))?\.qm', n))
 
 
-def media_index(sources, *, music=False):
-    names = sorted(name for name in sources if name.startswith('usr/share/backgrounds/'))
-    require(len(names) == 30, 'incomplete original wallpaper set')
-    rows = songs() if music else []
-    # All 30 wallpapers have the same mtime on the locked PR1.3 volume.
-    for name in ([] if music else names):
-        filename = name.split('/')[-1]
-        require(re.fullmatch(r'[A-Za-z0-9_ -]+\.jpg', filename), 'unexpected wallpaper name')
-        url = 'file:///home/user/MyDocs/Pictures/'+quote(filename)
-        rows.append(f'  <{url}> a nfo:FileDataObject, nmm:Photo ; nie:url "{url}" ; '
-                    f'nie:contentCreated "2011-11-09T14:15:53Z" ; '
-                    f'nfo:fileName "{filename}" ; nie:mimeType "image/jpeg" ; tracker:available true .')
-    return ('INSERT {\n'+'\n'.join(rows)+'\n}\n').encode()
+def gallery_files(sources):
+    prefix = 'usr/share/backgrounds/'
+    files = {name[len(prefix):] for name in sources if name.startswith(prefix)}
+    require(len(files) == 30 and all(re.fullmatch(r'[A-Za-z0-9_ -]+\.jpg', name) for name in files),
+            'unexpected PR1.3 wallpaper set')
+    return files
+
+
+def check_index(text, meta):
+    """Read the original miner state and check the Gallery-only store query."""
+    gallery = meta.get('desktop_check', False)
+    replay = meta['mode'] == 'ui-check'
+    labels = ['Files'] if replay else []
+    if gallery:
+        labels.extend(('pictures', 'photo metadata'))
+    require(re.findall(r'^\[\w+\] PR1.3 (Files|pictures|photo metadata) .*$', text, re.M) == labels,
+            'unexpected Tracker queries')
+    if not replay:
+        return
+    state = re.search(r'^\[OK\] PR1.3 Files rc=0\n([^\n]+)\n\n', text, re.M)
+    require(state, 'missing Tracker file miner reply')
+    if not gallery:
+        return
+    require(state[1] == 'Idle' and '[OK] PR1.3 pictures rc=0\nResults:\n  30\n\n' in text,
+            'incomplete original Gallery index')
+    rows = re.search(r'^\[OK\] PR1.3 photo metadata rc=0\nResults:\n((?:  [^\n]+\n)+)\n', text, re.M)
+    require(rows, 'missing Gallery metadata')
+    names = [line[2:] for line in rows[1].splitlines()]
+    require(set(names) == gallery_files(meta['sources']) and
+            sha(('\n'.join(names)+'\n').encode()) == PHOTO_ORDER, 'wrong Gallery files or date order')
+    return len(names)
+
+
+def music_index():
+    # The Music replay uses a fixed test album. Gallery uses the stock
+    # file miner and extractor against actual, writable PR1.3 JPEGs.
+    return ('INSERT {\n'+'\n'.join(songs())+'\n}\n').encode()
 
 
 def info_service(original):
-    # Activate the stock reader on the private bus as the session user.
+    # The system bus itself runs as the session user, without a privileged helper.
     require(sha(original) == INFO_DIGEST and original.endswith(b'User=root\n'),
             'unexpected SystemInfo service')
     return original.removesuffix(b'User=root\n')
 
 
-def install(tree, sources, *, fixtures, music):
+def install(tree, *, music):
     tree.file(MODEL, MODEL_VALUE)
     tree.file(INFO_SERVICE, info_service(tree.resolve(INFO_ORIGINAL)))
     # Home copies these four XDG defaults into its per-session launcher.
@@ -190,8 +250,8 @@ def install(tree, sources, *, fixtures, music):
     tree.link(CALENDAR, '/'+DAILY)
     for name in ('date', 'sleep', 'mv'):
         tree.link('bin/'+name, '/bin/busybox')
-    if fixtures:
-        tree.file('etc/media.rq', media_index(sources, music=music))
+    if music:
+        tree.file('etc/media.rq', music_index())
 
 
 def check_home_style(tree):
@@ -208,14 +268,15 @@ def verify(tree, meta):
             'unexpected desktop application set')
     if not enabled:
         return
-    fixtures = meta.get('desktop_check') or meta.get('apps_check') or False
+    music = bool(meta.get('apps_check'))
     require(tree.resolve(MODEL) == MODEL_VALUE, 'unexpected system information cache')
     require(meta['sources'].get(INFO_ORIGINAL) == dict(source=INFO_SOURCE, sha256=INFO_DIGEST) and
             tree.resolve(INFO_SERVICE) == info_service(tree.resolve(INFO_ORIGINAL)) and
-            INFO_SOURCE[1:] not in tree.rows and 'usr/sbin/sysinfod' not in tree.rows,
+            'usr/share/dbus-1/services/'+INFO_BUS+'.service' not in tree.rows and
+            'usr/sbin/sysinfod' not in tree.rows,
             'unexpected SystemInfo activation')
-    require(('etc/media.rq' in tree.rows) == fixtures and 'bin/events' not in tree.rows and
-            (not fixtures or tree.resolve('etc/media.rq') == media_index(meta['sources'], music=meta.get('apps_check'))),
+    require(('etc/media.rq' in tree.rows) == music and 'bin/events' not in tree.rows and
+            (not music or tree.resolve('etc/media.rq') == music_index()),
             'unexpected desktop content')
     require(set(PINS) | set(LATE) | {INDICATOR} <= meta['sources'].keys(), 'missing desktop sources')
     require(all(stat.S_ISLNK(tree.rows[link].mode) and tree.rows[link].data == target.encode()
@@ -229,8 +290,15 @@ def verify(tree, meta):
             tree.resolve(CALENDAR).count(b'\nIcon=icon-l-calendar\n') == 1 and
             all(icons+f'{day:02}.png' in meta['sources'] for day in range(1, 32)),
             'incomplete Calendar launcher')
-    for name, digest in PINS.items():
-        require(sha(tree.resolve(name)) == digest, 'changed original program '+name)
+    gallery_files(meta['sources'])
+    for name, digest in (PINS | TRACKER_DATA | TRACKER_LIBS).items():
+        origin = '/usr/'+name+'.1037.0' if name in TRACKER_LIBS else '/'+name
+        require(meta['sources'].get(name) == dict(source=origin, sha256=digest) and
+                sha(tree.resolve(name)) == digest, 'changed original desktop input '+name)
+    for prefix in ('usr/share/dbus-1/services/org.freedesktop.Tracker1',
+                   'usr/lib/tracker-0.10/extract-modules/', 'usr/share/tracker/miners/'):
+        require({n for n in tree.rows if n.startswith(prefix)} ==
+                {n for n in PINS | TRACKER_DATA if n.startswith(prefix)}, 'unexpected Tracker component')
     if meta['chinese']:
         recipients = 'usr/share/l10n/meegotouch/recipientedit_zh.qm'
         require(recipients in meta['sources'] and sha(tree.resolve(recipients)) ==
@@ -259,8 +327,8 @@ def verify(tree, meta):
         require((shot in bridge) == (module in init) == meta.get(key, False), 'wrong replay entry points')
     require((b'UI_TEST failed=mute' in bridge) == meta.get('apps_check', False),
             'wrong Music replay mode')
-    require(b'/usr/bin/qmafw-dbus-wrapper' in init and (b'/run/index-ready' in init) == fixtures and
-            b'org.freedesktop.Tracker1.Miner.Files' in service and
+    require(b'/usr/bin/qmafw-dbus-wrapper' in init and b'/run/index-ready' not in init and
+            b'org.freedesktop.Tracker1' not in service and ('/'+MINER).encode() in init and
             ('/'+PLAYBACK).encode() in adapter and
             PLAYLIST_STEM.encode() in tree.resolve(PLAYBACK) and
             b'_ZN12MafwPlaylist16getNewPlaylistIdEv' in tree.resolve(PLAYBACK), 'missing music integration')
@@ -269,9 +337,10 @@ def verify(tree, meta):
             b'/usr/bin/calendar_update_icon.sh' in service and b'icon-l-calendar-' not in service and
             not any(token in service for token in (b'firstTimeLaunch', b'first_run=', b'faceRecognition',
                                                     b'org.harmattan.Fajita.Desktop', b'fajita-settings')) and
-            b'/bin/events' not in init and (b'/etc/media.rq' in init) == fixtures and
+            b'/bin/events' not in init and (b'/etc/media.rq' in init) == music and
             (b'/home/user/MyDocs/Pictures' in init) == bool(meta.get('desktop_check')) and
-            (b'/usr/bin/tracker-sparql' in init) == fixtures and
+            (b'nfo:width 480 ; nfo:height 854 ; nie:contentCreated ?date' in init) == bool(meta.get('desktop_check')) and
+            (b'/usr/bin/tracker-sparql' in init) == bool(music or meta.get('desktop_check')) and
             b'TrackerReadAccess' in adapter and b'TrackerWriteAccess' in adapter and
             'usr/lib/libfajita-contacts.so' not in tree.rows and
             'home/user/.local/share/contacts.ram' not in tree.rows and

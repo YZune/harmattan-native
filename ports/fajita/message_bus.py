@@ -1,0 +1,131 @@
+"""PR1.3 system bus, separate from desktop application activation."""
+import re
+import stat
+from xml.etree import ElementTree as ET
+
+import desktop
+import device_mode
+import sysuid
+from image import require, sha
+
+SYSTEM = 'etc/dbus-1/system.conf'
+SESSION = 'etc/dbus-1/session.conf'
+ORIGINAL = 'etc/dbus-1/system.original'
+GCONF = 'usr/share/dbus-1/system-services/org.gnome.GConf.service'
+PIN = {
+    ORIGINAL: ('/'+SYSTEM, 'e461c3ac17a3e979fe8545cd22d8080f2cc206cb881802f192ee94ba43bfd202'),
+    GCONF: ('/usr/share/dbus-1/services/gconf.service',
+            '04c9ae6fb512ce793eba3ec47e317584aff137ffd8566f35c75e3768dcf6acaa'),
+    'bin/dbus-daemon': ('/usr/bin/dbus-daemon', 'c91d27f5e2ec397719afb8aae1ee746c9a82b472be42cd6f81334d1678abf782'),
+    'usr/lib/gconf2/gconfd-2': ('/usr/lib/gconf2/gconfd-2',
+                               '347041a8535d369d9025eb2f3fcbae8b81cc0ffbfd8568e3c0445b7017d685c6'),
+}
+SYSTEM_NAMES = ('org.gnome.GConf', 'com.nokia.system_ui', desktop.INFO_BUS) + device_mode.SERVICES + sysuid.SERVICES
+
+
+def select(retail):
+    # The firmware also ships the same GConf entry without User=root.
+    for name in (ORIGINAL, GCONF):
+        retail.include(PIN[name][0], name)
+
+
+def system_bus(original):
+    """Keep the original system transport, limits and default-deny policy.
+    No Aegis, privileged service helper or unrelated system.d services here."""
+    require(sha(original) == PIN[ORIGINAL][1], 'changed system bus configuration')
+    bus = ET.fromstring(original)
+    for child in list(bus):
+        if child.tag not in ('type', 'listen', 'auth', 'limit', 'policy'):
+            bus.remove(child)
+    ET.SubElement(bus, 'servicedir').text = '/usr/share/dbus-1/system-services'
+    policy = bus.find('policy')
+    policy.find('allow[@user="*"]').set('user', 'user')
+    for name in SYSTEM_NAMES:
+        ET.SubElement(policy, 'allow', own=name)
+        if name != 'com.nokia.time':
+            ET.SubElement(policy, 'allow', send_destination=name)
+    # Directed callbacks address the client's unique connection name.
+    for interface in ('org.gnome.GConf.Client', 'org.gnome.GConf.Server', 'org.gnome.GConf.Database',
+                      'org.maemo.resource.client', 'org.maemo.contextkit.Property'):
+        ET.SubElement(policy, 'allow', send_interface=interface)
+    device_mode.restrict_bus(policy)
+    ET.indent(bus, space='  ')
+    return ET.tostring(bus) + b'\n'
+
+
+def install(tree):
+    tree.file(SYSTEM, system_bus(tree.resolve(ORIGINAL)))
+    tree.directory('var/run/dbus')
+
+
+def verify(tree, meta):
+    for name, (path, digest) in PIN.items():
+        require(meta['sources'].get(name) == dict(source=path, sha256=digest) and
+                sha(tree.resolve(name)) == digest, 'changed PR1.3 bus input '+name)
+    require(tree.resolve(SYSTEM) == system_bus(tree.resolve(ORIGINAL)) and
+            'etc/bus.conf' not in tree.rows and 'usr/share/dbus-1/services/gconf.service' not in tree.rows and
+            {p for p in tree.rows if p.startswith('usr/share/dbus-1/system-services/')} ==
+            {GCONF, desktop.INFO_SERVICE}, 'unexpected system bus or activation policy')
+    observer = tree.rows.get('bin/bus-check')
+    init = tree.resolve('init')
+    require(observer and stat.S_ISREG(observer.mode) and observer.mode & 0o111 and
+            all(token in init for token in (b'/bin/bus-check', b'/var/run/dbus/system_bus_socket',
+                                             b'--system', b'--session', b'--nofork')) and
+            all(name.encode() in observer.data for services in ROUTES.values() for name in services),
+            'missing dual bus startup or observer')
+
+
+# Compare the owner reported by each bus to the process and module
+# independently observed by PID 1. One sysuid participates in both buses.
+ROUTES = {
+    'system': {
+        'org.gnome.GConf': 'GConf', 'com.nokia.dsme': 'StateBus', 'com.nokia.mce': 'Display',
+        'com.nokia.time': 'TimeService', 'com.nokia.system_ui': 'ScreenLock',
+        'org.freedesktop.ohm': 'Policy', 'org.maemo.resource.manager': 'Policy',
+        'com.nokia.policy.pcfd': 'PolicyContext',
+    },
+    'session': {
+        'com.nokia.MServiceFw': 'Mapper', 'org.freedesktop.Tracker1': 'TrackerStore',
+        'org.freedesktop.Tracker1.Miner.Files': 'FileMiner',
+        'org.freedesktop.Tracker1.Miner.Files.Index': 'FileMiner',
+        'org.freedesktop.Tracker1.Miner.Applications': 'FileMiner',
+        'org.freedesktop.Tracker1.Miner.Userguides': 'FileMiner',
+        'com.nokia.systemui.ScreenLock': 'ScreenLock',
+    },
+}
+PROCESSES = {
+    'SystemBus': ('bin/dbus-daemon', 'libexpat.so'),
+    'SessionBus': ('bin/dbus-daemon', 'libexpat.so'),
+    'GConf': ('usr/lib/gconf2/gconfd-2', 'libgconf-2.so'),
+    'Mapper': ('usr/bin/mservicemapper', 'libQtDBus.so'),
+    'TrackerStore': (desktop.STORE, 'libtracker-data.so'),
+    'FileMiner': (desktop.MINER, 'libtracker-miner-0.10.so'),
+}
+
+
+def check_runtime(text):
+    """Also require negative lookups on the opposite bus. An aliased
+    connection or service started on both sides cannot satisfy this."""
+    for label in ('PR1.3 system bus', 'PR1.3 qdbus ListNames', 'PR1.3 services',
+                  'PR1.3 service mapper', 'PR1.3 bus owners'):
+        require(re.findall(r'^\[\w+\] '+re.escape(label)+r'.*$', text, re.M) == ['[OK] '+label+' rc=0'],
+                'missing bus check '+label)
+    require(re.findall(r'^BUSES (.*)$', text, re.M) == ['distinct=1'] and
+            not re.search(r'^EXIT (?:SystemBus|SessionBus|gconf|mapper|tracker-store|tracker-miner-fs)=', text, re.M),
+            'missing or stopped message bus service')
+    roles = set(PROCESSES).union(*(rows.values() for rows in ROUTES.values()))
+    pids = {}
+    for role in roles:
+        owners = re.findall(r'^OWNER '+role+r' (.*)$', text, re.M)
+        m = len(owners) == 1 and re.fullmatch(r'pid=([1-9]\d*) uid=1000 gid=1000', owners[0])
+        require(m and int(m[1]) > 1 and m[1] not in pids.values(), 'wrong service owner '+role)
+        pids[role] = m[1]
+        if role in PROCESSES:
+            path, module = PROCESSES[role]
+            expected = f'/{path} pid={m[1]} QtGui={int(role == "FileMiner")} {module}=1 emulation=0'
+            require(re.findall(r'^PROCESS '+role+r' (.*)$', text, re.M) == [expected],
+                    'missing original process '+role)
+    expected = [f'{side} {service} pid={pids[role]} other=0' for side, routes in ROUTES.items()
+                for service, role in routes.items()]
+    require(sorted(re.findall(r'^BUS (.*)$', text, re.M)) == sorted(expected), 'wrong D-Bus service placement')
+    return {side: len(routes) for side, routes in ROUTES.items()}

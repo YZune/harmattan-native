@@ -141,12 +141,21 @@ def media_key(playing, advanced):
                     shell.crop(advanced, *box), strict=True)), 'media key changed the player')
 
 
+FOUR_SECONDS = 'c1490d3f48cd37cb992fa8bce8f478c08e47d462501229ac97452d13657038b6'
+
+
 def progress(rgb):
     # Skip the rounded corners of the original color12 texture. The white
     # handle covers the middle rows, leaving both opaque edges visible.
     top = shell.crop(rgb, 30, 724, 450, 725)
     bottom = shell.crop(rgb, 30, 731, 450, 732)
     n = top.count(pixels.TRACK_TOP)
+    # At 0:04 the stretched top blends with the groove. Require the whole
+    # strip, including the time labels and handle, as well as both edges.
+    if n == 2 and sha(shell.crop(rgb, 0, 694, 480, 784)) == FOUR_SECONDS:
+        n = 96
+        require(sha(top[:3*n]+bottom[:3*n]) == pixels.TRACK_EDGES[n], 'wrong four-second playback progress')
+        return n+6
     gradient = bottom[:3*n]
     require(n > 0 and top.startswith(pixels.TRACK_TOP*n) and
             gradient.startswith(pixels.TRACK_END) and gradient.endswith(pixels.TRACK_END) and
@@ -154,6 +163,8 @@ def progress(rgb):
             all(172 <= r <= 195 and 10 <= g <= 13 and 157 <= b <= 178
                 for r, g, b in zip(gradient[::3], gradient[1::3], gradient[2::3], strict=True)),
             'wrong or split playback progress')
+    if n in pixels.TRACK_EDGES:
+        require(sha(top[:3*n]+gradient) == pixels.TRACK_EDGES[n], 'wrong Music playback progress gradient')
     return n+6
 
 
