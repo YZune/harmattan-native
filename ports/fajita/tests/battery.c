@@ -41,8 +41,55 @@ static void test_bme(void) {
     assert(bme_status_read(&a, 0, 0, 0, "Critical") && a.value[6] == 0);
 }
 
+static void test_charge_direction(void) {
+    struct bme_filter filter = {0};
+    struct bme_status next;
+    struct bme_events events = {0};
+    assert(bme_status_read(&filter.status, 94, 1, -1, "Normal"));
+    /* A short discharge while the CPU and GPU are busy, followed by a
+     * return to positive current, must not announce a charger connection. */
+    const int ua[] = {0, 0, -158000, -21000, -6000, -7000, 3000, 3000, 3000, 3000};
+    for (unsigned i = 0; i < sizeof ua / sizeof ua[0]; ++i) {
+        assert(bme_status_read(&next, 94, ua[i] > 0, -1, "Normal"));
+        bme_sample(&filter, &next);
+        assert(!bme_changed(&events, &filter.status, &next) && next.value[BME_CHARGING]);
+        filter.status = next;
+    }
+    assert(!filter.pending);
+    for (int i = 0; i < 8; ++i) {
+        assert(bme_status_read(&next, 93, 0, -1, "Normal"));
+        bme_sample(&filter, &next);
+        assert(bme_changed(&events, &filter.status, &next) == (i == 0 || i == 7));
+        assert(events.battery == 1 && events.charging == (unsigned)(i == 7));
+        filter.status = next;
+    }
+    assert(!filter.status.value[BME_CHARGING] && !filter.pending);
+    for (int i = 0; i < 3; ++i) {
+        assert(bme_status_read(&next, 93, 1, -1, "Normal"));
+        bme_sample(&filter, &next);
+        assert(bme_changed(&events, &filter.status, &next) == (i == 2));
+        filter.status = next;
+    }
+    assert(filter.status.value[BME_CHARGING] && !filter.pending);
+    assert(bme_status_read(&next, 93, 0, 0, "Normal"));
+    bme_sample(&filter, &next);
+    assert(!next.value[BME_CHARGING] && !filter.pending);
+    filter.status = next;
+    assert(bme_status_read(&next, 93, 1, 1, "Normal"));
+    bme_sample(&filter, &next);
+    assert(next.value[BME_CHARGING] && !filter.pending);
+    filter.status = next;
+    for (int i = 0; i < 4; ++i) {
+        const char *state = i == 0 ? "Low" : i == 1 ? "Critical" : i == 2 ? "Full" : "Normal";
+        assert(bme_status_read(&next, i == 3 ? 0 : 93, 0, 1, state));
+        bme_sample(&filter, &next);
+        assert(!next.value[BME_CHARGING] && !filter.pending);
+    }
+}
+
 int main(void) {
     test_bme();
+    test_charge_direction();
     struct reading b = {6, 3702000, 15000, 277, 1};
     assert(input_ok(&b));
     b.current_ua = 1800001;

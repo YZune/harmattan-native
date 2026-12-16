@@ -297,6 +297,9 @@ static void report_history_clients(void) {
 #endif
 #endif
 #include "session_exit.h"
+#ifdef WITH_MCOMPOSITOR
+#include "startup_session.h"
+#endif
 #ifdef WITH_RETAIL_UI
 #include "sysuid.h"
 #include "xsession.h"
@@ -612,7 +615,8 @@ static void start_view(void) {
 #endif
         return;
     }
-    if (!start_compositor())
+    start_indicator();
+    if (!start_renderer(0))
         return;
     usleep(500000);
     poll_compositor(0);
@@ -670,6 +674,9 @@ static void start_view(void) {
     /* Start clients once the display observer is listening for their maps. */
     for (int i = 0; i < 40 && access("/tmp/observer-ready", F_OK); i++)
         usleep(25000);
+#ifdef WITH_MCOMPOSITOR
+    start_animation();
+#endif
 #ifdef WITH_IME
     setenv("QT_IM_MODULE", "MInputContext", 1);
     pid_t ime =
@@ -732,6 +739,9 @@ static void start_view(void) {
 #ifdef WITH_RETAIL_UI
     if (cpid <= 1)
         return;
+#ifdef WITH_MCOMPOSITOR
+    mpi_home = ms();
+#endif
 #ifdef PROBE_FEEDBACK
     start_feedback();
 #endif
@@ -823,6 +833,8 @@ static void check_view(void) {
     child_status(&cpid, "Home");
 #ifdef WITH_MCOMPOSITOR
     poll_compositor(0);
+    poll_indicator();
+    child_status(&mpi_worker, "startup-renderer");
     child_status(&compositor_pid, "mcompositor");
     child_status(&gles_pid, "gles-worker");
 #endif

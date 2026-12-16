@@ -293,7 +293,7 @@ def _checked_image(folder, *, check_shader, clock_libs=False):
                         b'/run/fajita' in tree.resolve(diagnostic))),
                 'diagnostic UI in desktop or missing diagnostic client')
         if ui:
-            startup_audio.verify(tree)
+            startup_audio.verify(tree, late)
         require(b'/run/fajita' in tree.resolve('bin/hardware') and
                 (ui or b'libpulse-simple.so.0' in tree.resolve('bin/alert')) and
                 b'libmpg123.so.0' in tree.resolve('bin/music'), 'missing hardware clients')
@@ -403,12 +403,6 @@ def compare_retail(meta, rootfs):
     late = {}
     if retail_ui.mode(meta):
         late = retail_ui.DESKTOP_FILES if meta['hardware'].get('desktop') else retail_ui.LATE
-        if meta['hardware'].get('desktop'):
-            movie = subprocess.check_output([os.environ.get('HARMATTAN_DEBUGFS', 'debugfs'), '-R',
-                                             'cat '+startup_audio.PIN['source'], rootfs],
-                                            stderr=subprocess.PIPE, timeout=30)
-            require(sha(startup_audio.extract(movie)) == meta['entries'][startup_audio.TRACK]['sha256'],
-                    'factory startup track mismatch')
     entries = meta['entries'] | late
     commands = []
     for i, (name, info) in enumerate(rows):
@@ -1116,6 +1110,7 @@ def _panel(meta, session, *, expired_scan, samples=None, threads=None, motion=No
         result['retail_ui']['battery'] = retail_ui.check_battery(text)
         result['retail_ui']['audio'] = retail_ui.pulse_service.check_runtime(text)
         result['retail_ui']['audio']['startup_frames'] = startup_audio.check_playback(text)
+        result['retail_ui']['startup_animation'] = startup_audio.check_animation(text)
         result['retail_ui']['system_info'] = retail_ui.check_system_info(text)
         haptics = meta.get('probe') == 'feedback'
         result['retail_ui']['buses'] = message_bus.check_runtime(text, haptics=haptics)

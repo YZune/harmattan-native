@@ -56,6 +56,10 @@ In a 6T capture at `9:41`, columns 458–466 matched the original 4 and 467–47
 
 The RX-71 battery daemon drives Nokia's gauge and charger, including GPIO writes. The 6T has different chips. A [read-only BME endpoint](bme-socket.h) reads the bq27411 gauge and the charger online flag when available. It uses PR1.3 `libbmeipc` for the status request and updates the original event counters on change. The low and full flags come from the gauge. This path never programs charging. The [original HAL add-on](services.md#battery-status-and-power-saving) uses the same IPC endpoint and sends the battery signals to MCE on the system bus.
 
+All BME readers now get the same 1.5-second sample. The bq27411 driver reports charging according to the sign of the battery current. During a paired boot at 94% the gauge reported six consecutive zero or negative readings and then recovered to +3 mA. No charger node was available in that RAM session. Treating this as a stop and restart caused repeated charging banners over the movie and lock screen.
+
+The [BME adapter](bme-status.h) confirms a stop after eight consecutive samples and a start after three, only at normal battery levels with an unchanged online or unknown supply. This can delay an indication by up to about 12 or 4.5 seconds respectively. A change in the charger connection when available, the charge percentage and low, empty or full flags reach clients on the next poll. The [power guard](battery.h) keeps using raw readings. Sysuid still controls the banner.
+
 Sysuid uses the original `battery-1.so` ContextKit subscriber. It handles the charge percentage, bars, low battery and charging indication, including suppression of the indicator at full. The [provider descriptor](sysuid.py) leaves out `OnBattery` because the original plugin interprets an unknown charger connection as unplugged. It also omits both unsupported time estimates. The port lacks a calibrated 6T model for the Nokia `usetime` service. Driver diagnostics without the desktop still use the direct ContextKit provider.
 
 Settings uses the original battery applet and `QmBattery`. The applet displays “good” even when the API reports unknown wear. One [Settings-only translation fallback](dcp-compat.cpp) selects PR1.3's “unknown” string in its place. No wear or time estimate is supplied. The replay checks the applet, API and IPC library in the process that owns the captured X window. Settings can open that window in another process.
@@ -69,6 +73,8 @@ Nokia's cache generator `sysinfod` reads CAL and BB5 data unavailable on the 6T.
 ## Building and checking
 
 Follow the [base build](README.md) and [hardware steps](hardware.md) with Python 3.12 or later. Reuse SDK headers that pass the current input checks. If needed, extract them into a new directory with [sdk_headers.py](sdk_headers.py). Use the hardware guide's `fajita_hardware_build` function and new private output directories.
+
+The [startup animation](services.md#original-startup-animation) also needs host `ar`, libdeflate and two Debian armel packages. Save [gstreamer0.10-plugins-bad](https://archive.debian.org/debian/pool/main/g/gst-plugins-bad0.10/gstreamer0.10-plugins-bad_0.10.23-7.1+deb7u2_armel.deb) and [libxvidcore4](https://archive.debian.org/debian/pool/main/x/xvidcore/libxvidcore4_1.3.2-9_armel.deb) under their original names in the private `$D/hw-cache`. Keep the upstream copyright and license notices. The builder checks both packages and their selected libraries against the SHA-256 pins in [inputs.json](inputs.json). It reads only the Xvid decoder plugin and runtime from those packages. If the host cannot find libdeflate, point `HARMATTAN_LIBDEFLATE` at the shared library. The extension retains its gzip format and its limits of 64 MiB in transit and 160 MiB unpacked.
 
 ```sh
 fajita_hardware_build --mcompositor "$D/mesa/install/usr" --panel-usb "$PANEL_USB_ID" \

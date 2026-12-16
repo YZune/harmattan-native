@@ -56,6 +56,10 @@ PR1.3 的 `sysuid` 绘制时钟，并通过 `QmHeartbeat` 请求在下一分钟�
 
 RX-71 的电池守护进程直接控制诺基亚的电量计和充电芯片，还会写 GPIO。6T 使用不同的芯片。[只读 BME 接口](bme-socket.h)读取 bq27411 电量计，在充电器在线标志可用时一并读取。它通过 PR1.3 的 `libbmeipc` 应答状态查询，数值发生变化时更新原版事件计数器。低电量和已充满标志来自电量计。该接口不控制充电。[原版 HAL 插件](services.zh-CN.md#电池状态与省电模式)使用同一 IPC 接口，通过系统总线向 MCE 发送电池信号。
 
+BME 的所有读取方共用同一份采样，每 1.5 秒更新。bq27411 驱动按电池电流的正负判断充电状态。一次配对启动中，电量保持在 94%，电流连续六次为零或负值，随后恢复到 +3 mA。该 RAM 会话没有充电器节点。把这段波动当作停充再恢复，会让充电横幅反复遮挡短片和锁屏。
+
+[只读 BME 适配层](bme-status.h)仅在电池状态正常、供电标志持续在线或持续未知时，连续八次采样才确认停充，连续三次才确认开始充电。两种指示最多分别延迟约 12 秒和 4.5 秒。可用的插拔信号、电量百分比、低电量、电量耗尽和满电标志仍在下一次轮询时更新。[电源保护](battery.h)仍读取原始值。横幅仍由原版 Sysuid 控制。
+
 Sysuid 使用原版 ContextKit 订阅插件 `battery-1.so`，由它处理电量百分比、格数、低电量和充电指示，包括充满时停止显示充电指示。原版插件会把未知的充电器连接状态解释为已拔线，因此[提供方描述文件](sysuid.py)不声明 `OnBattery`，也不声明两项缺乏数据的时间预估。诺基亚的 `usetime` 服务缺少为 6T 校准的模型。无桌面的驱动诊断仍直接提供 ContextKit 属性。
 
 设置使用原版电池小程序和 `QmBattery`。即使接口返回损耗未知，原版小程序也会显示「良好」。保留一处[仅对设置生效的翻译适配](dcp-compat.cpp)，在这里使用 PR1.3 的「未知」文案。系统不提供损耗或剩余时间估值。设置可能另起进程打开页面，因此回放按截图对应的 X 窗口查找所属进程，检查其中的电池小程序、系统接口和 IPC 库。
@@ -69,6 +73,8 @@ Sysuid 使用原版 ContextKit 订阅插件 `battery-1.so`，由它处理电量�
 ## 构建和检查
 
 使用 Python 3.12 或更新版本，按照[基础构建](README.zh-CN.md)和[增强版指南](hardware.zh-CN.md)准备输入。可复用通过当前输入校验的 SDK 头文件。需要重新提取时，用 [sdk_headers.py](sdk_headers.py) 输出到新目录。使用增强版指南中的 `fajita_hardware_build` 函数，每次构建指定新的私有输出目录。
+
+[原版开机动画](services.zh-CN.md#原版开机动画)还需要主机上的 `ar`、libdeflate 和两个 Debian armel 包。将 [gstreamer0.10-plugins-bad](https://archive.debian.org/debian/pool/main/g/gst-plugins-bad0.10/gstreamer0.10-plugins-bad_0.10.23-7.1+deb7u2_armel.deb) 和 [libxvidcore4](https://archive.debian.org/debian/pool/main/x/xvidcore/libxvidcore4_1.3.2-9_armel.deb) 按原文件名保存在私有的 `$D/hw-cache` 中，保留上游版权和许可说明。构建程序按 [inputs.json](inputs.json) 核对两个包及所选库的 SHA-256，只从包里读取 Xvid 解码插件和运行库。若主机无法自动找到 libdeflate，可设置 `HARMATTAN_LIBDEFLATE` 指向其动态库。增强包仍使用 gzip，传输上限 64 MiB，解压后上限 160 MiB。
 
 ```sh
 fajita_hardware_build --mcompositor "$D/mesa/install/usr" --panel-usb "$PANEL_USB_ID" \

@@ -94,11 +94,29 @@ PID 1 依据 `/etc/init/group-mce.conf` 和 `sensord.conf` 的顺序启动 MCE �
 
 ### 启动音
 
-前两轮现场均未听到提示音。当时在 Home 启动前播放的是 `Chat alert.wav`，初始音量下首尾非零采样只相隔 132 毫秒。PR1.3 在 sysuid 和 Home 之间启动 `mpi-animation`。负责播放的 `MProgressIndicator` 依赖 6T 缺少的 OMAP 视频输出，视频部分暂未恢复。
+前两轮现场均未听到提示音。当时在 Home 启动前播放的是 `Chat alert.wav`，初始音量下首尾非零采样只相隔 132 毫秒。PR1.3 在 sysuid 和 Home 之间启动 `mpi-animation`。
 
-桌面[构建程序](startup_audio.py)读取原版 OpenGL 主题的 `MainAnimation_LowNoise.mp4`。文件实际采用 RIFF AVI 容器。核对整份影片后，逐字节复制其中的 175 个 MP3 包，不重新编码。显示观察程序就绪时，[ARM32 播放客户端](startup-audio.c)通过原版 GStreamer 解析器、诺基亚 MP3 解码器和 PulseAudio 输出插件播放一次。独立硬件诊断保留聊天提示音。验收核对音轨摘要、播放完成、首次 PCM 排空和连续性。实际外放需在启动时听音确认。
+最初修复启动音时，6T 尚不支持 OMAP 视频输出。为单独验证扬声器路径，当时把原片中的 175 个 MP3 包交给独立音频客户端播放。单独的硬件诊断仍沿用聊天提示音。
 
 更新后的 40 帧桌面回放通过了完整硬件核验。回放和首次交互测试的非静音 PCM 块均累计 167,936 帧，未记录供数中断或播放中途排空。现场确认通过内置扬声器第 1 档听到了启动旋律。交互测试在首次排空后丢失 USB 报告，macOS 连续报告传输错误，每次收到 0 字节。日志只保留了最初平放的姿态，缺少转动记录。现场确认 fastboot 并重新接线后，单独只读核对了 A/B 状态，确认未变。
+
+### 原版开机动画
+
+[桌面构建](retail-ui.zh-CN.md#构建和检查)现已接入原版 ARM32 `/usr/bin/MProgressIndicator` 和 OpenGL 主题。按[锁定的固件](inputs.json)核对主题选择文件、`custom` 下的两张标志图、六张 PVR 纹理和 `MainAnimation_LowNoise.mp4`。即便选择 OpenGL，播放器也会读这两张 JPEG。缺失时，6T 上的原程序以 255 退出。影片实际采用 RIFF AVI 容器，含 100 帧 MPEG-4 Visual 视频和 175 个 MP3 包，帧率为 24000/1001。[验证程序](startup_audio.py)同时检查整份影片和内嵌音轨。已移除独立启动音客户端。
+
+* **会话**　RAM 系统缺少完整的 Upstart 和蜂窝会话。[PID 1](startup_session.h) 在 `mcompositor` 之前启动原版播放器，等 sysuid 启动后发送信号 16。Home 启动后按 `group-desktop.conf` 的常规流程累计等待 6 秒，再向同一个进程发送 `SIGUSR2`。离线会话保持调制解调器关闭，跳过 PIN 码等待图标。启动时沿用桌面的 X11 和 KMS 显示路径，交接给 Home 后再开放输入和回放。自动回放从现有监督程序时限中为启动任务预留 6 秒。
+* **图形**　两个 GL 客户端各用独立的 Freedreno 进程。[纹理上传层](pvrtc.h)把原始 PVRTC1 四位纹理解码为 Adreno 可用的 RGBA。[GLES 客户端](gles-client.c)消除着色器中 `wave` 函数与同名 uniform 的命名冲突。波纹计算和时序仍由原程序控制。只有合成器能报告覆盖层交换。
+* **窗口层级**　6T 的两段画面共用一个重定向的 24 位 X 窗口。即使没有充电状态切换，sysuid 的通知预览仍可能遮挡波纹。[播放器适配层](mpi-compat.c)在 MPI 映射自己的窗口前，将该窗口的 `_MEEGO_STACKING_LAYER` 设为 6。PR1.3 原版合成器把普通通知放在 5.5 层。这个 6T 专用设置随窗口退出而消失，其他窗口、前台应用和通知偏好均保持原样。反复弹出横幅的电流波动由[电量接口](retail-ui.zh-CN.md#电池与充电指示)单独处理。
+* **播放**　[播放器适配层](mpi-compat.c)把 OMAP 专用视频输出映射到固件自带的 GStreamer XImage 输出，沿用同一 XOverlay 窗口。优先选择本地 ARM32 Xvid 插件，用旧版 GStreamer 已有接口补齐插件所需的一个 pad 模板函数。原版 `playbin2` 统一控制音视频，诺基亚 MP3 解码结果由 PR1.3 PulseAudio 服务输出。专用插件目录与注册表仅供启动播放器使用。
+* **核验**　原版程序发生错误时也会写入 `VIDEO_END`。必须同时确认 GStreamer 正常到达流末尾、进程正常退出、PCM 连续播放并排空。[观察程序](startup_sample.h)按 8 像素间距比对合成、旋转前后的 RGB 采样。取样位置是缩放前的送显输入。两段画面是否肉眼可见、旋律是否能听见，需在配对 RAM 启动时现场验收。
+
+12 月 16 日首次现场验收确认标志、波纹、短片、旋律和切入桌面正常，但多次弹出充电横幅。短片末尾的画面采样未通过。单独过滤电量事件后，一轮回放的 100 帧短片全部匹配，波纹却只匹配 5 帧。同一轮切到桌面后才观察到通讯录窗口取消映射。更早一轮桌面回放的首个 Maliit 采样未通过，首次手势回放只测到 9 个计算器入场位置。以上均未计为通过。
+
+调整播放器窗口层级后，现场确认两段画面和旋律正常，直到切入桌面都没有看到充电横幅。原版合成器加载了 Nokia Swipe。回放匹配 43 个不同的波纹采样和全部 100 帧短片。短片跨度 4,125 毫秒，最大帧间隔 45 毫秒。活跃 PCM 块共 167,936 帧，排空一次，无供数间断。虽未见横幅，仍记录到一次充电状态变化。44 张手势回放的像素和轨迹检查通过，桌面时序未达标。横滑的 182 帧均与对应活动页匹配，翻页间隔 P95 为 18 毫秒，读取到翻页的耗时 P95 为 36 毫秒，超过 34 毫秒上限。
+
+独立桌面回放通过完整硬件核验，覆盖 40 张画面、1,585 次翻页、45 次回读，包括 Maliit 首次输入、通讯录关闭与复用和锁屏解锁。匹配 49 个不同的波纹采样和全部 100 帧短片，活跃 PCM 块共 167,936 帧。开机期间未上报充电状态变化。
+
+用相同桌面源码、硬件包和验收标准独立复测手势，通过完整核验。共 44 张画面、1,245 次翻页和 49 次回读。读取到翻页的耗时 P95 为锁屏 14 毫秒、桌面 29 毫秒。横滑的 182 帧均与活动页匹配，短片再次匹配全部 100 帧。两轮手势回放的时序有波动。两轮手势和一轮桌面检查均返回 fastboot，A/B 状态未变。常驻构建仅做离线核验。
 
 ### 2026 年 12 月 16 日配对 6T 验收
 
@@ -178,10 +196,10 @@ PR1.3 的 `commhistoryd` 通过 Telepathy 观察者接收事件，使用 `libcom
 
 | 常规桌面任务组 | 6T 已观察到的原版进程 | 目标程序未打包 | 其他任务 |
 |---|---:|---:|---|
-| `group-desktop`（26 项） | 10 | 12 | Upstart 管道、板级模块、开机动画和单点登录激活 |
+| `group-desktop`（26 项） | 11 | 11 | Upstart 管道、板级模块、动画启动信号和单点登录激活 |
 | `group-load-launcher`（22 项） | 5 | 16 | 按条件执行的 `tracker-reindex` |
 
-第一组已观察到 `dbus`、`timed`、`mthemedaemon`、`policy-cfd`、`applauncherd`、`mcompositor`、`sysuid`、`qmkeyd`、`meego-im-uiserver` 和 `mthome` 对应的原版进程。第二组为 `tracker-miner`、`ohm-session-agent`、`contactsd`、`commhistoryd` 和 `clipboard`。启动任务归属与总线地址要分开核对，例如 `timed` 随图形会话启动，在系统总线上提供服务。
+第一组已观察到 `mprogressindicator`、`dbus`、`timed`、`mthemedaemon`、`policy-cfd`、`applauncherd`、`mcompositor`、`sysuid`、`qmkeyd`、`meego-im-uiserver` 和 `mthome` 对应的原版进程。第二组为 `tracker-miner`、`ohm-session-agent`、`contactsd`、`commhistoryd` 和 `clipboard`。启动任务归属与总线地址要分开核对，例如 `timed` 随图形会话启动，在系统总线上提供服务。
 
 ## 尚需补齐
 

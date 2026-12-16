@@ -228,6 +228,7 @@ static void stop_tone(void) {
         meter->playing = 0;
 }
 
+#ifndef WITH_RETAIL_UI
 static void play_tone(unsigned track) {
     if (track > 5 || !state.volume)
         return;
@@ -240,14 +241,13 @@ static void play_tone(unsigned track) {
             state.track = track + 1;
             meter->playing = 1;
         }
-#ifndef WITH_RETAIL_UI
     } else if (!track) {
         int rc = play_chime(state.volume);
         state.audio = rc ? 2 : 1;
         dprintf(1, "AUDIO card=0 pcm=2 rate=48000 chime=%d\n", rc);
-#endif
     }
 }
+#endif
 
 #ifdef WITH_ACOUSTIC
 #include "route.h"
@@ -328,9 +328,7 @@ static void audio_tick(long now, int card) {
     }
     if (!startup_tone && card && now - sound_since > 3000 &&
 #ifdef WITH_RETAIL_UI
-        /* group-desktop starts mpi-animation between sysuid and Home.
-         * Avoid playing during the sensor DSP wait with a blank panel. */
-        state.pulse && !access("/tmp/observer-ready", F_OK)) {
+        state.pulse) {
 #else
         (state.pulse || pulse <= 0 || now - sound_since > 6000)) {
 #endif
@@ -339,8 +337,21 @@ static void audio_tick(long now, int card) {
         acoustic_check();
 #endif
         state.audio = 1;
+#ifndef WITH_RETAIL_UI
         play_tone(0);
+#endif
     }
+#ifdef WITH_RETAIL_UI
+    /* The original movie owns its audio stream. Keep the gap monitor
+     * armed until the player completes, including the quiet tail. */
+    if (meter && !player && !client_tested) {
+        meter->playing = !access("/tmp/mpi-playing", F_OK);
+        if (!access("/tmp/mpi-done", F_OK)) {
+            meter->playing = 0;
+            client_tested = 1;
+        }
+    }
+#endif
     int status;
     if (player > 0 && waitpid(player, &status, WNOHANG) == player) {
         int rc = WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);

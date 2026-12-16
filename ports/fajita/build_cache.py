@@ -100,9 +100,10 @@ class Cache:
             self.stats[kind+'_'+outcome] += 1
         return data
 
-    def hardware(self, raw, limit):
-        key = ['gzip-6', zlib.ZLIB_RUNTIME_VERSION, sha(raw)]
-        wire = self.get('hardware', key, limit, lambda: gzip.compress(raw, compresslevel=6, mtime=0))
+    def hardware(self, raw, limit, compressor=None):
+        key = ['libdeflate-11', sha(raw)] if compressor else ['gzip-6', zlib.ZLIB_RUNTIME_VERSION, sha(raw)]
+        wire = self.get('hardware', key, limit, lambda: compressor(raw, limit) if compressor else
+                        gzip.compress(raw, compresslevel=6, mtime=0))
         stream = zlib.decompressobj(31)
         require(stream.decompress(wire, len(raw)+1) == raw and stream.eof and not stream.unused_data,
                 'cached hardware extension changed')

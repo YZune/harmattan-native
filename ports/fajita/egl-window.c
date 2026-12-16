@@ -1,4 +1,4 @@
-/* X11 side of the compositor-only EGL adapter. Qt 4.7 uses one ES2 share
+/* X11 side of the PR1.3 EGL adapter. Qt 4.7 uses one ES2 share
  * group and one full-screen drawing surface. Native pixmap images stay
  * linked to their X11 contents until their last texture is released. */
 #define _GNU_SOURCE
@@ -43,6 +43,8 @@ struct surface {
 EGLDisplay eglGetDisplay(EGLNativeDisplayType d) {
     if (!display)
         display = d;
+    if (!display && getenv("FAJITA_MPI"))
+        display = XOpenDisplay(NULL);
     if (!display) {
         Display *(*qt_display)(void) = dlsym(RTLD_DEFAULT, "_ZN8QX11Info7displayEv");
         if (qt_display)
@@ -161,7 +163,8 @@ EGLSurface eglCreateWindowSurface(EGLDisplay d, EGLConfig cfg, EGLNativeWindowTy
     unsigned border;
     if (!d || !s || cfg != &config || !window ||
         !XGetGeometry(d, window, &root, &x, &y, &s->width, &s->height, &border, &s->depth) ||
-        s->width != GL_WIDTH || s->height != GL_HEIGHT || s->depth != 32) {
+        s->width != GL_WIDTH || s->height != GL_HEIGHT ||
+        (s->depth != 32 && !(s->depth == 24 && getenv("FAJITA_MPI")))) {
         free(s);
         error = EGL_BAD_NATIVE_WINDOW;
         return EGL_NO_SURFACE;
@@ -355,6 +358,13 @@ EGLBoolean eglSwapBuffers(EGLDisplay d, EGLSurface handle) {
      * XSync below finishes the read before the next swap may write. */
     gles_swap(&dx, &stamp);
     int ok = XShmPutImage(display, s->id, s->gc, s->image, 0, 0, 0, 0, GL_WIDTH, GL_HEIGHT, False);
+    /* A normal redirected window reaches mcompositor through XDamage. */
+    if (getenv("FAJITA_MPI")) {
+        XSync(display, False);
+        if (ok && ++serial == 1)
+            fprintf(stderr, "MPI surface=%u depth=%u\n", s->width, s->depth);
+        return ok;
+    }
     /* A redirected overlay update need not damage the X root. Send the
      * display reader a wakeup on this connection, after the actual put. */
     if (!swap_atom)

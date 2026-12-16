@@ -1077,6 +1077,94 @@
       "size": 427
     }
   },
+  "startup_player": {
+    "usr/bin/MProgressIndicator": {
+      "size": 64040,
+      "sha256": "df536b0925c10161878eaa79c0f1276d93267f4e0b71825f6d89868b7d67a4c3"
+    },
+    "usr/share/MProgressIndicator/themes/mprogressindicator.conf": {
+      "size": 7,
+      "sha256": "f23e50c9b74c2e27558a4e01a05e4e1e71826fb0657de4fa3c2f9548066576ad"
+    },
+    "usr/share/MProgressIndicator/themes/nokiabg.jpg": {
+      "size": 9838,
+      "sha256": "de39c7997e8debdc0cace37517aa2e4e7e520529a1df2b2a8654091d90b0ccda"
+    },
+    "usr/share/MProgressIndicator/themes/opengl/MainAnimation_LowNoise.mp4": {
+      "size": 449012,
+      "sha256": "19e311e44e102c84d75fe921f6af3af212173a86cbb549714ee1118b8d4ea40a"
+    },
+    "usr/share/MProgressIndicator/themes/opengl/circle.pvr": {
+      "size": 2097204,
+      "sha256": "1a2ba61035cac092b56220d08249eb254e6225e99d3f48ed91efb99f8ec83224"
+    },
+    "usr/share/MProgressIndicator/themes/opengl/spinner-bg-mask.pvr": {
+      "size": 2097204,
+      "sha256": "81ed479ad9d9dac08abe335ff64a00b0d9de23f4d3dfa0c134237e46c8f6af75"
+    },
+    "usr/share/MProgressIndicator/themes/opengl/spinner-bg.pvr": {
+      "size": 524340,
+      "sha256": "67e515d6d63b83817ad2a24f20dbbe938ca2a3dd44663d12bc76b28398de3f32"
+    },
+    "usr/share/MProgressIndicator/themes/opengl/spinner-mask.pvr": {
+      "size": 32820,
+      "sha256": "9b2ab75bfce24a69b8d9e830d546b74578776630207e8a4f582b5587055b5ebd"
+    },
+    "usr/share/MProgressIndicator/themes/opengl/themes_opengl_nokiabg_gray.pvr": {
+      "size": 2097204,
+      "sha256": "7b58aaf51da53be6a885d5b7804452d3752c847499f94ab64e7f09bd5abc60fc"
+    },
+    "usr/share/MProgressIndicator/themes/opengl/themes_opengl_nokiabg_white.pvr": {
+      "size": 2097204,
+      "sha256": "6a51bdd3140e6ebbb9326c10000ea01e2663ed38dfd0d825cf15ed071c405566"
+    },
+    "usr/lib/gstreamer-0.10/libgstavi.so": {
+      "size": 85176,
+      "sha256": "64d4766655f59eff40a5290863d41ada3f13c998c0229c769928a0d4bca4d640"
+    },
+    "usr/lib/gstreamer-0.10/libgstximagesink.so": {
+      "size": 32072,
+      "sha256": "6cd0c28a9b2f071d3eaf281cc73af39da27fc774007e1119598fabc2e9fc8a82"
+    },
+    "etc/init/xsession/mprogressindicator.conf": {
+      "size": 282,
+      "sha256": "ddd3d82d5bda3847c206b37561d5502a88d6e7afe8367188acb1eab6461ca3cd"
+    },
+    "etc/init/xsession/mpi-animation.conf": {
+      "size": 676,
+      "sha256": "7bd0794bc267bbed8fbc6ab39550b6ad294a4a3689b26b7ba0b8519c01cd1d00"
+    },
+    "etc/init/xsession/mwelcome.conf": {
+      "size": 908,
+      "sha256": "88c9bc82e9c6b45d182fbb77891fd788eb9303b63c5dff3e57606ac1b6952f67"
+    },
+    "usr/share/MProgressIndicator/themes/custom/nokia-logo.jpg": {
+      "size": 164417,
+      "sha256": "6767304734d90f9e5e9055a099da895f414478718f55003a482508d88fc2609b"
+    },
+    "usr/share/MProgressIndicator/themes/custom/nokia-logo-end.jpg": {
+      "size": 5259,
+      "sha256": "2904ea107cb83bdc7cfde78a84db80ba1806bded90722b6f78dd12b119d723b7"
+    }
+  },
+  "startup_decoder": {
+    "usr/lib/fajita-mpi/libgstxvid.so": {
+      "package": "gstreamer0.10-plugins-bad_0.10.23-7.1+deb7u2_armel.deb",
+      "archive_sha256": "c860714ffa61fce2474c20af5dee188b35850a7886202df384827eef4c721b22",
+      "archive": "data.tar.xz",
+      "member": "./usr/lib/arm-linux-gnueabi/gstreamer-0.10/libgstxvid.so",
+      "size": 51460,
+      "sha256": "c453cd94e78a44cccddc2cbc9c492051706170fd773688d8067484442121bb86"
+    },
+    "lib/libxvidcore.so.4": {
+      "package": "libxvidcore4_1.3.2-9_armel.deb",
+      "archive_sha256": "3323cdfa4cdce1c2912940b6b71fc235dd6af33b701d5b180bef3aba8745bdeb",
+      "archive": "data.tar.gz",
+      "member": "./usr/lib/arm-linux-gnueabi/libxvidcore.so.4.3",
+      "size": 662572,
+      "sha256": "367e201c32fa47b790fa6d3ddbb16037a59121cb045b3af054f7a4b5e0449c9a"
+    }
+  },
   "startup_audio": {
     "source": "/usr/share/MProgressIndicator/themes/opengl/MainAnimation_LowNoise.mp4",
     "sha256": "19e311e44e102c84d75fe921f6af3af212173a86cbb549714ee1118b8d4ea40a",

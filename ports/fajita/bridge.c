@@ -52,6 +52,7 @@ static int stride, fb, vt, updates, real_events;
 static unsigned last_hash;
 #endif
 static long ready;
+static int panel_started;
 static struct touch finger;
 static struct contacts panel;
 #ifdef WITH_RETAIL_UI
@@ -359,6 +360,26 @@ static int driver_content(void) {
 #endif
 
 #ifdef WITH_MCOMPOSITOR
+#include "startup_sample.h"
+static void startup_scan(const XImage *im) {
+    static int fd = -1;
+    if (!im) {
+        if (fd >= 0)
+            close(fd);
+        fd = -1;
+        return;
+    }
+    if (fd < 0)
+        fd = open("/tmp/mpi-scan", O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+    if (fd >= 0) {
+        unsigned pair[] = {(unsigned)msec(), startup_grid(im, 1)};
+        if (write(fd, pair, sizeof pair) != sizeof pair) {
+            close(fd);
+            fd = -1;
+        }
+    }
+}
+
 /* A banner can map over an unpainted compositor surface while Home is
  * starting. Wait for content in the body before revealing the panel. */
 static int body_painted(const XImage *im) {
@@ -429,9 +450,12 @@ static int render_frame(const char *refresh, int snapshot) {
         return 0;
 #endif
     if (valid) {
-        int distinct = 0;
+        int distinct = 0, startup = 0;
+#ifdef WITH_MCOMPOSITOR
+        startup = !ready && access("/tmp/mpi-done", F_OK);
+#endif
 #ifdef WITH_HARDWARE
-        int repaint = !ready || refresh;
+        int repaint = !panel_started || (!ready && !startup) || refresh;
         int check = repaint || snapshot;
         if (!ready) {
             rgbhash(im, &distinct);
@@ -481,7 +505,7 @@ static int render_frame(const char *refresh, int snapshot) {
         unsigned hash = rgbhash(im, &distinct);
         int changed = refresh || hash != last_hash;
 #endif
-        if ((ready || (win[DESKTOP] && distinct > 3)) && changed) {
+        if ((ready || ((startup || win[DESKTOP]) && distinct > 3)) && changed) {
 #ifdef MOTION_CHECK
             observe_direct(source);
             if (motion.name && !strcmp(motion.name, "home"))
@@ -490,10 +514,10 @@ static int render_frame(const char *refresh, int snapshot) {
 #ifdef WITH_HARDWARE
             totals.source_us += frame_us() - source;
 #endif
-            if (!ready && ioctl(vt, KDSETMODE, KD_GRAPHICS))
+            if (!panel_started && ioctl(vt, KDSETMODE, KD_GRAPHICS))
                 valid = 0;
 #ifdef WITH_RETAIL_UI
-            if (valid && !ready) {
+            if (valid && !panel_started) {
                 int step = open_pages();
                 if (step) {
                     printf("KMS unavailable=%d errno=%d\n", step, errno);
@@ -515,7 +539,12 @@ static int render_frame(const char *refresh, int snapshot) {
                 if (updates == 1 || updates % 50 == 0)
                     printf("PRESENT updates=%d contacts=%d\n", updates, real_events);
 #endif
+#ifdef WITH_MCOMPOSITOR
                 if (!ready)
+                    startup_scan(startup ? im : NULL);
+#endif
+                panel_started = 1;
+                if (!ready && !startup)
                     ready = msec();
 #ifdef LIVE_MODULES
                 if (refresh && strcmp(refresh, "live"))
@@ -644,6 +673,10 @@ int main(int argc, char **argv) {
 #ifdef WITH_RESIDENT
     int installed = !access("/run/resident", F_OK);
     const long limit = installed ? LONG_MAX / 2 : UI_SECONDS * 1000L;
+#elif defined(WITH_MCOMPOSITOR) && defined(UI_CHECK)
+    /* Keep the existing replay schedule relative to the revealed Home.
+     * Account for the original desktop job delays inside PID 1's budget. */
+    const long limit = (UI_SECONDS + 6) * 1000L;
 #else
     const long limit = UI_SECONDS * 1000L;
 #endif
@@ -952,7 +985,12 @@ int main(int argc, char **argv) {
         if (refresh)
             report_dcs(refresh, report_to_init);
 #endif
-        if (!ready && now - start > 12500) {
+#ifdef WITH_MCOMPOSITOR
+        const int home_timeout = 20000;
+#else
+        const int home_timeout = 12500;
+#endif
+        if (!ready && now - start > home_timeout) {
             printf("Home timeout\n");
             status = 7;
             break;

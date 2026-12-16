@@ -268,6 +268,11 @@ void glShaderSource(unsigned shader, int n, const char *const *strings, const in
         size += len;
     }
     source[size] = 0;
+    /* The PVR compiler accepted a function and uniform both called
+     * wave. Keep the uniform ABI and rename just the two function tokens. */
+    if (getenv("FAJITA_MPI") && strstr(source, "void wave(void)") && strstr(source, "waveHeigth"))
+        for (char *p = source; (p = strstr(p, "wave(")); p += 5)
+            *p = 'W';
     send_data(OP_ShaderSource, size + 1, source)->arg[0] = shader;
 }
 

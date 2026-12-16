@@ -40,6 +40,32 @@ static int bme_status_read(struct bme_status *out, int level, int charging, int 
     return 1;
 }
 
+/* bq27411 derives Charging from the sign of an instantaneous current
+ * sample. At startup on USB we measured six consecutive non-positive
+ * samples 1.5 s apart before the current recovered. Allow for one more
+ * interval at the sampling boundary. Confirm charging sooner. Supply changes
+ * and full/low/empty states are delivered on their first observation.
+ * This is only the PR1.3 desktop event stream, never PID 1's power guard. */
+enum { BME_STOP_READS = 8, BME_START_READS = 3 };
+struct bme_filter {
+    struct bme_status status;
+    unsigned pending;
+};
+
+static void bme_sample(struct bme_filter *filter, struct bme_status *sample) {
+    const int32_t *last = filter->status.value;
+    int32_t *now = sample->value;
+    if (now[BME_CHARGING] != last[BME_CHARGING] && now[BME_ONLINE] == last[BME_ONLINE] &&
+        now[BME_ONLINE] != 0 && now[BME_STATE] == BME_OK && last[BME_STATE] == BME_OK) {
+        unsigned required = now[BME_CHARGING] ? BME_START_READS : BME_STOP_READS;
+        if (++filter->pending < required) {
+            now[BME_CHARGING] = last[BME_CHARGING];
+            return;
+        }
+    }
+    filter->pending = 0;
+}
+
 /* bmeipc_eread compares four sequence counters after IN_CLOSE_WRITE.
  * Their event bits are 32, 64, 128 and 16. Only the first three apply. */
 struct bme_events {

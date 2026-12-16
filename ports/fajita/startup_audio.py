@@ -1,14 +1,20 @@
-"""The original PR1.3 MProgressIndicator audio stream, without the OMAP video path."""
+"""Original PR1.3 MProgressIndicator, OpenGL theme and interleaved startup movie."""
+import io
 import json
 from pathlib import Path
 import re
 import struct
 import subprocess
+import tarfile
 
 from image import require, sha
 
-PIN = json.loads(Path(__file__).with_name('inputs.json').read_bytes())['startup_audio']
-TRACK = 'etc/startup.mp3'
+INPUTS = json.loads(Path(__file__).with_name('inputs.json').read_bytes())
+PIN = INPUTS['startup_audio']
+PLAYER = INPUTS['startup_player']
+DECODER = INPUTS['startup_decoder']
+LATE = {name: pin for name, pin in PLAYER.items()
+        if name.endswith(('.pvr', '.mp4', '.so')) or name == 'usr/bin/MProgressIndicator'}
 
 
 def chunks(data):
@@ -34,20 +40,29 @@ def extract(movie):
     return audio
 
 
-def install(tree, retail):
-    _, inode, _ = retail.resolve(PIN['source'])
-    movie = subprocess.check_output([retail.debugfs, '-R', f'cat <{inode}>', retail.fs],
-                                    stderr=subprocess.PIPE)
-    tree.file(TRACK, extract(movie))
+def install(tree, retail, cache):
+    for name in PLAYER:
+        retail.include('/'+name, executable=name.startswith(('usr/bin/', 'usr/lib/')))
+    for name, pin in DECODER.items():
+        package = cache/pin['package']
+        require(package.is_file() and sha(package.read_bytes()) == pin['archive_sha256'],
+                'missing or changed startup decoder package '+str(package))
+        archive = subprocess.check_output(['ar', 'p', package, pin['archive']])
+        with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
+            data = tar.extractfile(pin['member']).read()
+        require(len(data) == pin['size'] and sha(data) == pin['sha256'], 'wrong startup decoder '+name)
+        tree.file(name, data, 0o755)
 
 
-def verify(tree):
-    program = tree.resolve('bin/alert')
-    require(sha(tree.resolve(TRACK)) == PIN['mp3_sha256'] and
-            all(word in program for word in (b'libgstreamer-0.10.so.0', b'/etc/startup.mp3',
-                                              b'mpegaudioparse', b'nokiamp3dec', b'pulsesink')) and
-            'etc/chime.wav' not in tree.rows and b'/tmp/observer-ready' in tree.resolve('bin/hardware'),
-            'wrong PR1.3 startup player or audio')
+def verify(tree, late):
+    for name, pin in (PLAYER | DECODER).items():
+        data = late[name] if name in late else tree.resolve(name)
+        require(len(data) == pin['size'] and sha(data) == pin['sha256'], 'wrong startup component '+name)
+    extract(late[PIN['source'][1:]])
+    adapter = tree.resolve('usr/lib/libfajita-mpi.so')
+    require(not {'bin/alert', 'etc/startup.mp3', 'etc/chime.wav'}.intersection(tree.rows) and
+            b'/usr/bin/MProgressIndicator' in tree.resolve('init') and
+            b'ximagesink' in adapter and b'_MEEGO_STACKING_LAYER' in adapter, 'wrong startup path')
 
 
 def check_playback(text):
@@ -62,3 +77,74 @@ def check_playback(text):
             len(rows) >= 2 and rows[1] == 'gaps=0 interrupted=0',
             'missing or interrupted startup audio')
     return int(first[1])
+
+
+# RGB samples from the locked film, including the first XImage preroll.
+# The sink shows the first buffer twice. Movie time starts at buffer 2.
+MOVIE_GRID = {1: 2334345223, 25: 3160302899, 50: 81182521, 75: 3258408886,
+              100: 4008004959, 101: 3176614020}
+
+
+def check_animation(text):
+    """Require a real MPI window, decoder, end of stream and matching scanout inputs."""
+    def once(prefix, pattern):
+        rows = re.findall('^'+re.escape(prefix)+'(.*)$', text, re.M)
+        result = len(rows) == 1 and re.fullmatch(pattern, rows[0])
+        require(result, 'missing or invalid startup report '+prefix)
+        return tuple(map(int, result.groups()))
+
+    player, worker = once('MPI start=', r'(\d+) renderer=(\d+)')
+    require(min(player, worker) > 1 and player != worker, 'invalid startup processes')
+    for role, module in (('Startup', 'libGLESv2.so'), ('StartupRenderer', 'libgallium-25.2.7.so'),
+                         ('StartupSink', 'libgstximagesink.so'), ('StartupDecoder', 'libgstxvid.so'),
+                         ('StartupMP3', 'libgstnokiamp3dec.so'), ('StartupSound', 'libgstpulse.so')):
+        pid, program = ((worker, '/bin/gles-worker') if role == 'StartupRenderer'
+                        else (player, '/usr/bin/MProgressIndicator'))
+        once('PROCESS '+role+' ', re.escape(f'{program} pid={pid} QtGui=0 {module}=1 emulation=0'))
+        once('OWNER '+role+' ', f'pid={pid} uid=1000 gid=1000')
+    once('MPI animation=', '1')
+    delay, = once('MPI welcome=', r'1 ms=(\d+)')
+    require(6000 <= delay < 8000, 'wrong group-desktop startup order')
+    once('MPI layer=', '6')
+    once('MPI surface=', '854 depth=24')
+    once('MPI decoder=', '1')
+    once('MPI sink=', '1')
+    once('MPI audio=', '1')
+    once('MPI watch=', '1')
+    end, = once('MPI end=', r'1 ms=(\d+)')
+    require(delay+4000 < end < 17500 and
+            re.findall(r'^MPI state=(.*)$', text, re.M) in (
+                ['3 result=2', '4 result=1', '3 result=1', '1 result=1'],
+                ['3 result=2', '4 result=2', '3 result=1', '1 result=1']),
+            'incomplete startup pipeline or timeout')
+    once('MPI eos=', '1 errors=0')
+    once('EXIT MProgressIndicator=', '0')
+    once('EXIT startup-renderer=', '0')
+    once('MPI log=1 ', r'textures=3 swaps=[1-9]\d* errors=0')
+    once('MPI log=0 ', 'textures=0 swaps=0 errors=0')
+    require(not re.search(r'^MPI (?:error|invalid|rejected)=', text, re.M), 'startup renderer or decoder error')
+    frames, span, gap = once('MPI movie=', r'(\d+) span=(\d+) gap=(\d+)')
+    # The source has 100 frames at 24000/1001 fps. The first image is
+    # presented at preroll and again at the start of the pipeline clock.
+    require(frames == 101 and abs(span-4129) <= 125 and 0 < gap <= 125,
+            'incomplete or stalled startup movie')
+    phases = []
+    for phase in (0, 1):
+        sent, matched, changes, duration, scans = once(
+            f'MPI video={phase} ', r'sent=(\d+) matched=(\d+) changes=(\d+) span=(\d+) scans=(\d+)')
+        require(sent >= matched >= changes > 0 and scans >= matched and duration > 0,
+                'invalid startup frame observations')
+        phases.append(dict(sent=sent, matched=matched, changes=changes, span_ms=duration, scans=scans))
+    wave, movie = phases
+    require(wave['scans'] == movie['scans'] and wave['matched']+movie['matched'] <= movie['scans'] and
+            wave['changes'] >= 10 and movie['sent'] == frames and movie['span_ms'] == span,
+            'missing original startup phases')
+    samples = re.findall(r'^MPI frame=(.*)$', text, re.M)
+    require(len(samples) == len(MOVIE_GRID), 'missing startup sample')
+    for row, (number, digest) in zip(samples, MOVIE_GRID.items(), strict=True):
+        sample = re.fullmatch(rf'{number} ms=(\d+) hash={digest} shown=1', row)
+        expected = max(0, number-2)*1001/24
+        require(sample and abs(int(sample[1])-expected) <= 125,
+                'wrong startup frame or presentation time '+str(number))
+    require(movie['changes'] >= 95, 'incomplete startup display')
+    return dict(player=player, renderer=worker, wave=wave, movie=movie, max_gap_ms=gap)

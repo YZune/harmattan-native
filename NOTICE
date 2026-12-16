@@ -13,6 +13,11 @@ Keep the Sensor Shell contributors' GPL-3.0-or-later notices for
 hexagonrpcd and Dylan Van Assche's AGPL-3.0-or-later notices for libssc.
 Neither library sources nor sensor firmware are included here.
 
+The startup player and theme come from the original PR1.3 filesystem.
+The desktop uses the Xvid plugin from gst-plugins-bad 0.10 and Xvid
+Core from separate Debian armel packages. Keep their upstream copyright
+and license notices. No player, decoder binaries or media are included.
+
 The OnePlus 6T sources started as a local experiment in ports/fajita.
 The following shared material was imported from Harmattan QEMU
 https://github.com/YZune/harmattan-qemu/tree/b9a2aa33c665e4fc5faecea94f6943a8e4a61769
@@ -47,6 +52,9 @@ Nokia and OnePlus names and trademarks belong to their respective owners.
 上游文件保留原许可。构建 fajita_vibra 时保留 qcom-spmi-haptics.c 中 Caleb Connolly 的 2021 年版权声明。
 桌面使用外部 HexagonRPC 0.4.0 和 libssc 0.3.0。保留 hexagonrpcd 的 GPL-3.0-or-later
 及 libssc 的 AGPL-3.0-or-later 上游声明。仓库不含这些库的源码或传感器固件。
+启动播放器和主题取自 PR1.3 原始文件系统。桌面从单独的 Debian armel 包读取
+gst-plugins-bad 0.10 的 Xvid 插件和 Xvid Core。请保留其上游版权和许可声明。
+仓库不含播放器、解码器二进制文件或媒体资源。
 Xorg 内存显示驱动使用外部源码构建。驱动、X 服务器和编译所用头文件保留上游声明。
 原始固件、SDK、系统镜像、字体、应用包、个人数据和设备凭据均不纳入源码仓库。
 项目许可不授予这些材料的再分发权。

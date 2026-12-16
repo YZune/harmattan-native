@@ -28,18 +28,23 @@ class StartupAudio(unittest.TestCase):
                 with patch.dict(startup.PIN, sha256=image.sha(changed)):
                     self.assertRaises(ValueError, startup.extract, changed)
 
-    def test_player_and_track_belong_together(self):
+    def test_player_and_movie_belong_together(self):
         tree = image.Tree()
-        player = b'libgstreamer-0.10.so.0 /etc/startup.mp3 mpegaudioparse nokiamp3dec pulsesink'
-        tree.file('bin/alert', player, 0o755)
-        tree.file('bin/hardware', b'/tmp/observer-ready', 0o755)
-        tree.file(startup.TRACK, b'fixed')
-        with patch.dict(startup.PIN, mp3_sha256=image.sha(b'fixed')):
-            startup.verify(tree)
-            for name, data in (('bin/alert', player.replace(b'nokiamp3dec', b'other')),
-                               (startup.TRACK, b'changed'), ('etc/chime.wav', b'chat')):
-                with patch.dict(tree.rows, {name: image.Entry(0o100644, data)}):
-                    self.assertRaises(ValueError, startup.verify, tree)
+        tree.file('init', b'/usr/bin/MProgressIndicator', 0o755)
+        tree.file('usr/lib/libfajita-mpi.so', b'ximagesink\0_MEEGO_STACKING_LAYER', 0o755)
+        movie = chunk(b'RIFF', b'AVI '+chunk(b'LIST', b'movi'+chunk(b'01wb', b'one')))
+        name = startup.PIN['source'][1:]
+        late = {name: movie, 'usr/bin/MProgressIndicator': b'player', 'lib/decoder': b'codec'}
+        pins = {key: dict(size=len(data), sha256=image.sha(data)) for key, data in late.items()}
+        with patch.dict(startup.PIN, sha256=image.sha(movie), mp3_sha256=image.sha(b'one')), \
+                patch.dict(startup.PLAYER, pins, clear=True), \
+                patch.dict(startup.DECODER, {'lib/decoder': pins['lib/decoder']}, clear=True):
+            startup.verify(tree, late)
+            for key in late:
+                self.assertRaises(ValueError, startup.verify, tree, late | {key: b'wrong'})
+            for key in ('bin/alert', 'etc/chime.wav', 'etc/startup.mp3', 'init', 'usr/lib/libfajita-mpi.so'):
+                with patch.dict(tree.rows, {key: image.Entry(0o100644, b'other')}):
+                    self.assertRaises(ValueError, startup.verify, tree, late)
 
     def test_later_music_cannot_cover_missing_startup(self):
         first = 'AUDIO pcm=2 rate=48000 frames=145408 drained=1\nAUDIO gaps=0 interrupted=0\n'
@@ -51,3 +56,42 @@ class StartupAudio(unittest.TestCase):
                     first.replace('drained=1', 'drained=2'), first.replace('gaps=0', 'gaps=1'),
                     first.replace('interrupted=0', 'interrupted=1'), first.replace('145408', '145409')):
             self.assertRaises(ValueError, startup.check_playback, bad+later)
+
+    @staticmethod
+    def report():
+        lines = ['MPI start=120 renderer=119', 'MPI animation=1', 'MPI welcome=1 ms=6020',
+                 'MPI layer=6', 'MPI surface=854 depth=24', 'MPI decoder=1', 'MPI sink=1', 'MPI audio=1',
+                 'MPI state=3 result=2', 'MPI state=4 result=1', 'MPI state=3 result=1',
+                 'MPI state=1 result=1', 'MPI watch=1', 'MPI end=1 ms=14200', 'MPI eos=1 errors=0',
+                 'EXIT MProgressIndicator=0', 'EXIT startup-renderer=0',
+                 'MPI log=1 textures=3 swaps=400 errors=0', 'MPI log=0 textures=0 swaps=0 errors=0',
+                 'MPI movie=101 span=4128 gap=48',
+                 'MPI video=0 sent=401 matched=70 changes=51 span=9900 scans=190',
+                 'MPI video=1 sent=101 matched=100 changes=96 span=4128 scans=190']
+        for role, module in (('Startup', 'libGLESv2.so'), ('StartupRenderer', 'libgallium-25.2.7.so'),
+                             ('StartupSink', 'libgstximagesink.so'), ('StartupDecoder', 'libgstxvid.so'),
+                             ('StartupMP3', 'libgstnokiamp3dec.so'), ('StartupSound', 'libgstpulse.so')):
+            pid, program = ((119, '/bin/gles-worker') if role == 'StartupRenderer'
+                            else (120, '/usr/bin/MProgressIndicator'))
+            lines += [f'PROCESS {role} {program} pid={pid} QtGui=0 {module}=1 emulation=0',
+                      f'OWNER {role} pid={pid} uid=1000 gid=1000']
+        for frame, digest in startup.MOVIE_GRID.items():
+            timestamp = max(0, frame-2)*1001//24
+            lines.append(f'MPI frame={frame} ms={timestamp} hash={digest} shown=1')
+        return '\n'.join(lines)+'\n'
+
+    def test_error_is_not_end_of_stream(self):
+        text = self.report()
+        self.assertEqual(startup.check_animation(text)['movie']['matched'], 100)
+        for before, after in (('layer=6', 'layer=0'), ('eos=1', 'eos=0'), ('errors=0', 'errors=1'), ('ms=6020', 'ms=80'),
+                              ('state=4 result=1', 'state=4 result=0'), ('ms=14200', 'ms=17500'),
+                              ('movie=101', 'movie=99'), ('gap=48', 'gap=501'), ('span=4128', 'span=400'),
+                              ('changes=51', 'changes=0'), ('uid=1000', 'uid=0'), ('renderer=119', 'renderer=120'),
+                              ('libgstxvid.so=1', 'libgstxvid.so=0'), ('textures=3', 'textures=0'),
+                              ('MPI end=1', 'MPI end=0'), ('matched=100', 'matched=102'),
+                              ('shown=1', 'shown=0'), ('frame=25', 'frame=24'), ('hash=', 'hash=9'),
+                              ('frame=50 ms=', 'frame=50 ms=5'), ('changes=96', 'changes=40')):
+            with self.subTest(before=before):
+                self.assertRaises(ValueError, startup.check_animation, text.replace(before, after))
+        for extra in ('MPI layer=6\n', 'MPI eos=1 errors=0\n', 'MPI rejected=4 bytes=0\n'):
+            self.assertRaises(ValueError, startup.check_animation, text+extra)

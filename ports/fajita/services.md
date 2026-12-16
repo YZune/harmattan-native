@@ -94,11 +94,29 @@ The [locked PR1.3 server](pulse_service.py) runs `/usr/bin/pulseaudio --system` 
 
 ### Startup audio
 
-The listener missed both earlier startup alerts. Those builds played `Chat alert.wav` before Home started. At the initial speaker level, its first and last nonzero samples were only 132 ms apart. PR1.3 starts `mpi-animation` between sysuid and Home. Its owner, `MProgressIndicator`, expects an OMAP video sink that the 6T lacks. The video portion remains unavailable.
+The listener missed both earlier startup alerts. Those builds played `Chat alert.wav` before Home started. At the initial speaker level, its first and last nonzero samples were only 132 ms apart. PR1.3 starts `mpi-animation` between sysuid and Home.
 
-For the desktop, the [builder](startup_audio.py) reads the original OpenGL theme's `MainAnimation_LowNoise.mp4`. This file contains a RIFF AVI stream. The builder checks the full movie and copies its 175 MP3 packets without re-encoding. The [ARM32 playback client](startup-audio.c) runs once when the display observer is ready. It uses the original GStreamer parser, Nokia MP3 decoder and PulseAudio sink. Standalone hardware diagnostics keep their chat alert. Verification checks the track digest, player completion, first PCM drain and continuity. Listen during startup to check the speaker separately.
+The first repair copied the 175 MP3 packets from the original startup movie into a separate audio client. This isolated the speaker path while the OMAP video output was unavailable. Standalone hardware diagnostics keep their chat alert.
 
 A new 40-frame desktop replay passed full hardware verification. Both that replay and the first interactive test produced 167,936 frames in active PCM blocks with no recorded starvation or mid-track drain. A listener heard the melody on the internal speaker at level 1. The interactive USB report stopped after the first drain. macOS reported repeated zero-byte USB transaction errors. The log contains the initial face-up pose but no record of the turn. After the user confirmed fastboot and reconnected the cable, a separate read-only check confirmed unchanged A/B state.
+
+### Original startup animation
+
+The [desktop build](retail-ui.md#building-and-checking) now loads the original ARM32 `/usr/bin/MProgressIndicator` and its OpenGL theme. It checks the theme selector, both `custom` logo images, the six PVR textures and `MainAnimation_LowNoise.mp4` against the [locked firmware](inputs.json). The player reads the two JPEGs even in OpenGL mode. Omitting them led to exit 255 on the 6T. The movie is a RIFF AVI with 100 MPEG-4 Visual frames at 24000/1001 fps and 175 MP3 packets. [Verification](startup_audio.py) checks the complete container and the embedded audio stream. The separate startup client is gone.
+
+* **Session.** The RAM system lacks the full Upstart and cellular sessions. [PID 1](startup_session.h) starts the original player before `mcompositor`, signals it with 16 after sysuid, then sends `SIGUSR2` to the same process after Home and the ordinary six seconds of `group-desktop.conf` waits. The offline session keeps the modem off and omits the PIN spinner. The display bridge uses its normal X11 and KMS path during startup. Input and replays wait for the handoff to Home. Automated replays reserve six seconds for those job delays within the existing supervisor deadline.
+* **Graphics.** Each GL client uses a separate Freedreno worker. [Texture upload](pvrtc.h) expands the original PVRTC1 4 bpp pixels to RGBA for the Adreno. The [GLES client](gles-client.c) disambiguates the shader function named `wave` from the uniform of the same name. The original code still supplies the wave calculations and timing. Only the compositor can signal an overlay swap.
+* **Window order.** On the 6T both stages use one redirected 24-bit X window. A sysuid preview could cover the wave even with no battery events. The [player adapter](mpi-compat.c) sets `_MEEGO_STACKING_LAYER` to 6 on MPI's own window before it maps. The original PR1.3 compositor places an ordinary notification at 5.5. This 6T setting ends with the window. It leaves the active application, other windows and notification preferences alone. The [battery endpoint](retail-ui.md#battery-and-charge-indication) separately filters the current reversals that caused repeated banners.
+* **Playback.** The [player adapter](mpi-compat.c) maps the OMAP-specific video sink to the original GStreamer XImage sink with the same XOverlay window. It gives the local ARM32 Xvid plugin priority over the N9 DSP decoder and implements the one missing pad-template helper using the older GStreamer API. The original `playbin2` controls both tracks and sends Nokia MP3 output to the PR1.3 PulseAudio server. The private registry and plugin path are confined to the player.
+* **Checks.** MPI writes `VIDEO_END` on errors too. Require a real GStreamer end of stream, a normal exit and a continuous PCM drain. Compare RGB samples on an eight-pixel grid before and after composition and rotation. The [observer](startup_sample.h) checks the scanout input before scaling. It cannot establish panel visibility. Check the two stages and sound by watching and listening during a paired RAM boot.
+
+On 16 December the first on-device review confirmed the logo, wave, movie, melody and transfer to Home, but charging banners appeared more than once. The last part of the film failed the sample check. Filtering battery events alone recovered all 100 film frames but only five wave frames matched on one run. That run also observed Home before the Contacts window unmapped. An earlier desktop replay missed the first Maliit sample and the first motion replay had only nine Calculator entry positions. These runs failed acceptance.
+
+With the window layer in place, the listener saw both stages, heard the melody and saw no charging banner through the transition to Home. The original compositor loaded Nokia Swipe. The replay matched 43 distinct wave samples and all 100 movie frames. The movie spanned 4,125 ms with a maximum 45 ms interval. Active PCM blocks accounted for 167,936 frames with one drain and no gap. One charge-state change was recorded despite no visible banner. The 44-image motion replay passed the pixel and trajectory checks but missed the Home timing target. All 182 pan images matched their active pages, with a P95 flip interval of 18 ms and a P95 read-to-flip time of 36 ms against a 34 ms limit.
+
+The separate desktop replay passed full hardware verification with 40 images, 1,585 flips and 45 readbacks. It covered the first Maliit input, Contacts close and reuse, and lock and unlock. It matched 49 distinct wave samples, all 100 movie frames and 167,936 active PCM frames. No charging change was reported during startup.
+
+An independent motion replay with the same desktop sources, hardware pack and limits passed full verification. It returned 44 images, 1,245 flips and 49 readbacks. The P95 read-to-flip times were 14 ms on the lock screen and 29 ms on Home. All 182 Home pan frames matched the active page. The movie matched all 100 frames again. Timing varied between runs. Both replays and the desktop check returned to fastboot with unchanged A/B state. The standalone build was verified offline only.
 
 ### Paired 6T checks on 16 December 2026
 
@@ -178,10 +196,10 @@ The 16 December 2026 check compared the two PR1.3 session job groups under `/etc
 
 | Ordinary desktop | Original process seen on 6T | Target program absent | Other tasks |
 |---|---:|---:|---|
-| `group-desktop` (26) | 10 | 12 | Upstart FIFO, board modules, startup animation and single sign-on activation |
+| `group-desktop` (26) | 11 | 11 | Upstart FIFO, board modules, animation signal and single sign-on activation |
 | `group-load-launcher` (22) | 5 | 16 | Conditional `tracker-reindex` |
 
-The ten observed desktop jobs are `dbus`, `timed`, `mthemedaemon`, `policy-cfd`, `applauncherd`, `mcompositor`, `sysuid`, `qmkeyd`, `meego-im-uiserver` and `mthome`. The second group contributed `tracker-miner`, `ohm-session-agent`, `contactsd`, `commhistoryd` and `clipboard`. Job group and bus address are independent. For example, `timed` starts with the graphical session and serves the system bus.
+The eleven observed desktop jobs are `mprogressindicator`, `dbus`, `timed`, `mthemedaemon`, `policy-cfd`, `applauncherd`, `mcompositor`, `sysuid`, `qmkeyd`, `meego-im-uiserver` and `mthome`. The second group contributed `tracker-miner`, `ohm-session-agent`, `contactsd`, `commhistoryd` and `clipboard`. Job group and bus address are independent. For example, `timed` starts with the graphical session and serves the system bus.
 
 ## Remaining work
 

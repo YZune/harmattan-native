@@ -32,9 +32,12 @@ From the repository root, follow the [base guide](README.md) to prepare `P`, `D`
 
 For the desktop, refresh older caches in a new directory. The current locks include Qt Mobility light, proximity, acceleration and orientation headers, libssc, HexagonRPC and their dependencies. The [sensor service](services.md) uses the same offline desktop for paired and resident builds. Only the sensor DSP firmware and board configuration are added to the existing offline hardware selection.
 
+For any desktop build, prepare the [startup decoder packages and host tools](retail-ui.md#building-and-checking). The collector handles APKs. After creating the fresh hardware cache, put the two locked armel packages in its top level before invoking `fajita_hardware_build`.
+
 ```sh
 python3 -B "$P/collect_packages.py" --hardware
 python3 -B "$P/collect_packages.py" --hardware --source "$HW_SOURCE" --out "$D/hw-cache"
+# For the desktop, add the two original .deb files to "$D/hw-cache" now.
 fajita_hardware_build() {
   python3 -B "$P/build.py" --rootfs "$D/retail/retail-rootfs.ext4" \
     --ams641rw "$D/panel/fajita_ams641rw.ko" --panel-state "$D/panel/fajita_panel_state.ko" \

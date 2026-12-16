@@ -1,4 +1,4 @@
-/* Only the mcompositor process uses this adapter. Execute its own GLES2
+/* Each PR1.3 GL client has a separate worker. Execute its own GLES2
  * programs on Freedreno. Xorg supplies pixmaps and has no EGL window API. */
 #define _GNU_SOURCE
 #include <EGL/egl.h>
@@ -7,6 +7,7 @@
 #include <gbm.h>
 #include "gles_channel.h"
 #include "gles_ops.h"
+#include "pvrtc.h"
 
 #if defined(MOTION_CHECK) || defined(SETTINGS_CHECK) || defined(UI_TRACE)
 #include <time.h>
@@ -401,6 +402,22 @@ static int dispatch(const struct gl_packet *p, const void *data) {
     case OP_CompressedTexImage2D:
         if (bytes != a[6])
             return 0;
+        /* Freedreno lacks the PVR texture format of the N9 OpenGL theme.
+         * Accept only square base levels of the two 4bpp PVRTC1 formats. */
+        if (a[2] == 0x8c00 || a[2] == 0x8c02) {
+            if (a[0] != GL_TEXTURE_2D || a[1] || a[5] || a[3] != a[4] || a[3] > 2048)
+                return 0;
+            uint8_t *rgba = malloc(a[3]*a[4]*4);
+            if (!pv_decode(rgba, data, a[3], bytes, a[2] == 0x8c02)) {
+                free(rgba);
+                return 0;
+            }
+            glTexImage2D(a[0], 0, GL_RGBA, a[3], a[4], 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+            free(rgba);
+            fprintf(stderr, "MPI texture=%u bytes=%u\n", a[3], bytes);
+            ++uploads;
+            return 1;
+        }
         glCompressedTexImage2D(a[0], a[1], a[2], a[3], a[4], a[5], a[6], data);
         return 1;
     case OP_ReadPixels: {

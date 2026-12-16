@@ -498,7 +498,7 @@ def create(args):
                 tree.file('usr/share/contextkit/providers/fajita.context', provider)
         if args.hardware:
             if retail_mode:
-                startup_audio.install(tree, retail)
+                startup_audio.install(tree, retail, args.hardware)
             else:
                 retail.include('/usr/share/sounds/ring-tones/Chat alert.wav', 'etc/chime.wav')
             retail.include('/usr/lib/libpulse-simple.so.0', 'lib/libpulse-simple.so.0', True)

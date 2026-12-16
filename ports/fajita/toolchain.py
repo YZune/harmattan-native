@@ -212,9 +212,13 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
                                    'lib/libgcc_s.so.1', 'lib/libc.so.6'))
         pulse = ['-isystem', scratch/'pulse'/'usr'/'include']
         if '-DWITH_RETAIL_UI=1' in flags:
-            compile_one('bin/alert', *arm32, '--sysroot='+str(touch_sysroot.resolve()),
-                        SRC/'startup-audio.c', *libraries('lib/libgstreamer-0.10.so.0',
-                                                        'lib/libgobject-2.0.so.0', 'lib/libc.so.6'))
+            compile_one('usr/lib/libfajita-mpi.so', *arm32[:4], '--sysroot='+str(touch_sysroot.resolve()),
+                        '-isystem', scratch/'gles',
+                        '-fPIC', '-shared', '-Wl,--hash-style=sysv,--allow-shlib-undefined,-z,defs',
+                        SRC/'mpi-compat.c', *libraries('lib/libgstreamer-0.10.so.0', 'lib/libdl.so.2',
+                                                      'lib/libX11.so.6',
+                                                      'lib/librt.so.1', 'lib/libgobject-2.0.so.0',
+                                                      'lib/libc.so.6'))
             compile_one('bin/pulse-output', *arm32, '--sysroot='+str(touch_sysroot.resolve()), *pulse,
                         SRC/'pulse-output.c', *libraries('lib/libpulse-simple.so.0', 'lib/libc.so.6'))
         else:
@@ -248,8 +252,10 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
             opts = []
             if source == 'load-pack' and '-DWITH_RETAIL_UI=1' in flags:
                 from retail_ui import DESKTOP_FILES
-                require(all(re.fullmatch(r'[a-zA-Z0-9_./-]+', n) for n in DESKTOP_FILES), 'unexpected pack path')
-                opts.append('-DRETAIL_FILES='+','.join(f'"/{name}"' for name in DESKTOP_FILES))
+                from startup_audio import DECODER
+                paths = DESKTOP_FILES | DECODER
+                require(all(re.fullmatch(r'[a-zA-Z0-9_./-]+', n) for n in paths), 'unexpected pack path')
+                opts.append('-DRETAIL_FILES='+','.join(f'"/{name}"' for name in paths))
             compile_one('bin/'+source, *arm64, *flags, *opts, '-Wl,-no-pie,--allow-shlib-undefined',
                         '-Wl,--dynamic-linker=/lib/ld-musl-aarch64.so.1', start, init, SRC/(source+'.c'),
                         *libraries(*libs, 'lib/ld-musl-aarch64.so.1'), builtins, fini)
@@ -328,6 +334,8 @@ def check_elf(tree, scratch):
                 'init', 'xl/lib/libvulkan_freedreno.so', 'xl/lib/dri_gbm.so'):
             continue
         todo, done = [name], set()
+        if name == 'usr/lib/fajita-mpi/libgstxvid.so':
+            todo.append('usr/lib/libfajita-mpi.so')
         if name.startswith('usr/lib/xorg/modules/'):
             todo.append('usr/bin/Xorg')
             if name.endswith('/dummy_drv.so'):
@@ -363,14 +371,10 @@ def check_elf(tree, scratch):
             host = 'usr/lib/tumbler-1/tumblerd'
             require(host in defs and defs[host][0] == arch, 'missing thumbnail host')
             todo.append(host)
-        while todo:
-            member = todo.pop()
-            if member in done:
-                continue
-            done.add(member)
-            todo.extend(defs[member][1])
-        if name in ('usr/bin/mcompositor', 'usr/lib/mcompositor/libnokiaswipeextension.so'):
-            # The compositor's private loader path replaces the PR1.3 PowerVR
+        replaced = set()
+        if name in ('usr/bin/mcompositor', 'usr/bin/MProgressIndicator',
+                    'usr/lib/mcompositor/libnokiaswipeextension.so'):
+            # Each process's private loader path replaces the PR1.3 PowerVR
             # pair. They cannot satisfy any imports of this process.
             import compositor
             driver = compositor.ADAPTER
@@ -378,8 +382,16 @@ def check_elf(tree, scratch):
             for soname in ('lib/libEGL.so', 'lib/libGLESv2.so'):
                 while stat.S_ISLNK(tree.rows[soname].mode):
                     soname = tree.target(soname)
-                done.discard(soname)
-            done.add(driver)
+                replaced.add(soname)
+            todo.append(driver)
+            if name == 'usr/bin/MProgressIndicator':
+                todo.append('usr/lib/libfajita-mpi.so')
+        while todo:
+            member = todo.pop()
+            if member in done or member in replaced:
+                continue
+            done.add(member)
+            todo.extend(defs[member][1])
         imports = set().union(*(defs[n][2] for n in done))
         exports = set().union(*(defs[n][3] for n in done))
         missing = sorted(imports-exports)

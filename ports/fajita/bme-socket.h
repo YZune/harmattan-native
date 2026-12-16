@@ -46,6 +46,7 @@ static bool report_battery(const bme_events &events, bool create) {
 }
 
 class BatterySocket : public QSocketNotifier {
+    const bme_status &published;
     bool ready;
 
     bool receive() {
@@ -68,9 +69,9 @@ class BatterySocket : public QSocketNotifier {
         if (length <= 0)
             return false;
         if (length == 4 && request[0] == 0x8003) {
-            bme_status reply;
-            if (battery_stat(reply))
-                return bmeipc_reply(fd, 0, &reply, sizeof reply) == sizeof reply;
+            /* Serve one sample to all clients, including subscribers
+             * awakened by the sequence file for this exact reading. */
+            return bmeipc_reply(fd, 0, &published, sizeof published) == sizeof published;
         }
         return bmeipc_reply(fd, -ENOTSUP, 0, 0) >= 0;
     }
@@ -85,7 +86,7 @@ class BatterySocket : public QSocketNotifier {
                     close(client);
                     return true;
                 }
-                new BatterySocket(client, this);
+                new BatterySocket(client, published, this);
             }
         } else if (!receive()) {
             setEnabled(false);
@@ -94,8 +95,8 @@ class BatterySocket : public QSocketNotifier {
         return true;
     }
 public:
-    BatterySocket(int fd, QObject *owner = 0)
-        : QSocketNotifier(fd, QSocketNotifier::Read, owner), ready(false) {}
+    BatterySocket(int fd, const bme_status &status, QObject *owner = 0)
+        : QSocketNotifier(fd, QSocketNotifier::Read, owner), published(status), ready(false) {}
     ~BatterySocket() {
         setEnabled(false);
         close(socket());

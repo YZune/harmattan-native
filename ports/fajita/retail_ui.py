@@ -7,6 +7,7 @@ import desktop
 import device_mode
 import launcher
 import sensors
+import startup_audio
 import pulse_service
 import feedback
 import sysuid
@@ -55,7 +56,8 @@ PINS = {
 # the authenticated RAM extension. The initial Blue lights wallpaper remains
 # local so the lock is usable even before the UI receives the extension.
 LATE = json.loads(Path(__file__).with_name('inputs.json').read_bytes())['retail_ui_pack']
-DESKTOP_FILES = LATE | desktop.LATE | sysuid.LATE | xserver.LATE | sensors.LATE | pulse_service.LATE | xsession.LATE
+DESKTOP_FILES = (LATE | desktop.LATE | sysuid.LATE | xserver.LATE | sensors.LATE |
+                 pulse_service.LATE | xsession.LATE | startup_audio.LATE)
 APPLETS = {
     'displayapplet': ('brightness', 'display'),
     'batteryapplet': ('battery',),

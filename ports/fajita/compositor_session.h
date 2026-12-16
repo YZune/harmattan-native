@@ -3,7 +3,8 @@
 #include <sys/mman.h>
 #include "gles_wire.h"
 
-static pid_t compositor_pid, gles_pid;
+#define MPI_PROGRAM "/usr/bin/MProgressIndicator"
+static pid_t compositor_pid, gles_pid, mpi_pid, mpi_worker;
 static int channel_pair[2], gl_ram, render_node;
 
 static void pass_gles_fd(int fd, const char *key) {
@@ -16,7 +17,8 @@ static void pass_gles_fd(int fd, const char *key) {
 
 static void bind_gles(const char *program) {
     int worker = !strcmp(program, "/bin/gles-worker");
-    if (!worker && strcmp(program, "/usr/bin/mcompositor"))
+    int mpi = !strcmp(program, MPI_PROGRAM);
+    if (!worker && !mpi && strcmp(program, "/usr/bin/mcompositor"))
         return;
     if (getuid() != 1000 || dup2(channel_pair[worker], 0) < 0 || fcntl(0, F_SETFD, 0))
         _exit(125);
@@ -26,13 +28,17 @@ static void bind_gles(const char *program) {
         if (setenv("GBM_BACKENDS_PATH", "/xl/lib", 1) || setenv("GBM_BACKEND", "dri", 1))
             _exit(125);
     } else if (setenv("LD_LIBRARY_PATH", "/usr/lib/fajita-gl", 1) ||
-               setenv("LD_PRELOAD", "/usr/lib/fajita-gl/libGLESv2.so", 1))
+               setenv("LD_PRELOAD", mpi ? "/usr/lib/fajita-gl/libGLESv2.so:/usr/lib/libfajita-mpi.so" :
+                                           "/usr/lib/fajita-gl/libGLESv2.so", 1) ||
+               (mpi && (setenv("FAJITA_MPI", "1", 1) ||
+                        setenv("GST_REGISTRY", "/tmp/mpi-registry", 1) ||
+                        setenv("GST_PLUGIN_PATH", "/usr/lib/fajita-mpi", 1))))
         _exit(125);
 }
 
 static pid_t launch(const char *, char *const []);
 
-static int start_compositor(void) {
+static int start_renderer(int startup) {
     gl_ram = memfd_create("fajita-gles", MFD_CLOEXEC | MFD_ALLOW_SEALING);
     render_node = open("/dev/dri/renderD128", O_RDWR | O_CLOEXEC | O_NOFOLLOW);
     struct stat st;
@@ -44,13 +50,23 @@ static int start_compositor(void) {
         say("WM setup errno=%d\n", errno);
         return 0;
     }
-    gles_pid = launch("/tmp/renderer.log", (char *[]){"/bin/gles-worker", NULL});
-    if (gles_pid > 0)
-        compositor_pid = launch("/tmp/wm.log", (char *[]){"/usr/bin/mcompositor", "-nohung", NULL});
+    pid_t worker = launch(startup ? "/tmp/mpi-render.log" : "/tmp/renderer.log",
+                          (char *[]){"/bin/gles-worker", NULL});
+    if (startup) {
+        mpi_worker = worker;
+        if (worker > 0)
+            mpi_pid = launch("/tmp/mpi.log", (char *[]){MPI_PROGRAM, NULL});
+    } else {
+        gles_pid = worker;
+        if (worker > 0)
+            compositor_pid = launch("/tmp/wm.log", (char *[]){"/usr/bin/mcompositor", "-nohung", NULL});
+    }
     close(channel_pair[0]);
     close(channel_pair[1]);
     close(gl_ram);
     close(render_node);
+    if (startup)
+        return mpi_pid > 0 && mpi_worker > 0;
     say("WM start=%d renderer=%d\n", compositor_pid, gles_pid);
     return compositor_pid > 0 && gles_pid > 0;
 }

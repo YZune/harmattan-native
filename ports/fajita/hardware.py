@@ -10,6 +10,7 @@ import layout
 import retail_ui
 import rom
 import sensors
+import startup_audio
 from image import PAGE, require, sha
 from packages import payload
 
@@ -239,7 +240,7 @@ def permissions(name):
         return 0o600
     if name == 'usr/share/qmafw/mafw-gst-renderer-plugin.conf':
         return 0o644
-    return 0o644 if name.startswith('lib/firmware/') or name.endswith(('.crt', '.jpg', '.png')) else 0o755
+    return 0o644 if name.startswith('lib/firmware/') or name.endswith(('.crt', '.jpg', '.png', '.pvr', '.mp4')) else 0o755
 
 
 def paths(wifi, usb_network=False, modem_check=None, *, scan_only=False, connection_only=False, desktop=False):
@@ -257,6 +258,33 @@ def descriptor(wire, records):
     for name, content in records:
         data += f'{permissions(name):o} {len(content)} /{name}\n'
     return data.encode('ascii')
+
+
+def desktop_gzip(raw, limit):
+    """Fit the unmodified PR1.3 textures under the existing 64 MiB wire limit."""
+    import ctypes as c
+    import ctypes.util
+    import os
+
+    path = os.environ.get('HARMATTAN_LIBDEFLATE') or ctypes.util.find_library('deflate')
+    require(path, 'install libdeflate or set HARMATTAN_LIBDEFLATE for desktop images')
+    lib = c.CDLL(path)
+    lib.libdeflate_alloc_compressor.argtypes = [c.c_int]
+    lib.libdeflate_alloc_compressor.restype = c.c_void_p
+    lib.libdeflate_free_compressor.argtypes = [c.c_void_p]
+    lib.libdeflate_free_compressor.restype = None
+    encode = lib.libdeflate_gzip_compress
+    encode.argtypes = [c.c_void_p, c.c_char_p, c.c_size_t, c.c_void_p, c.c_size_t]
+    encode.restype = c.c_size_t
+    buf = c.create_string_buffer(limit)
+    compressor = lib.libdeflate_alloc_compressor(11)
+    require(compressor, 'could not allocate desktop compressor')
+    try:
+        size = encode(compressor, raw, len(raw), buf, limit)
+        require(0 < size <= limit, 'compressed desktop exceeds hardware limit')
+        return buf[:size]
+    finally:
+        lib.libdeflate_free_compressor(compressor)
 
 
 def pack(tree, out, wifi, seconds, *, rom_source=None, seed=None, usb_network=False,
@@ -280,12 +308,16 @@ def pack(tree, out, wifi, seconds, *, rom_source=None, seed=None, usb_network=Fa
     if retail:
         selected.extend(sensors.PACK)
         selected.extend(retail_ui.DESKTOP_FILES)
+        selected.extend(startup_audio.DECODER)
     if mcompositor:
         import compositor
         selected.extend(compositor.DRIVERS)
     records = [(name, tree.rows.pop(name).data) for name in selected]
     raw = b''.join(data for _, data in records)
-    wire = cache.hardware(raw, MAX_WIRE) if cache else gzip.compress(raw, compresslevel=6, mtime=0)
+    if retail:
+        wire = (cache.hardware(raw, MAX_WIRE, desktop_gzip) if cache else desktop_gzip(raw, MAX_WIRE))
+    else:
+        wire = cache.hardware(raw, MAX_WIRE) if cache else gzip.compress(raw, compresslevel=6, mtime=0)
     require(0 < len(wire) <= MAX_WIRE and 0 < len(raw) <= MAX_RAW, 'hardware pack too large')
     tree.file(BOOT, descriptor(wire, records), 0o600)
     info = dict(sha256=sha(wire), bytes=len(wire), wifi=wifi, seconds=seconds)
@@ -650,6 +682,8 @@ def verify(tree, folder, info, pins, *, standalone=False):
                 ('rom' in info) == info.get('resident', False) and (not standalone or 'rom' in info),
                 'mixed retail UI extension')
         files = retail_ui.DESKTOP_FILES if info.get('desktop') else retail_ui.LATE
+        if info.get('desktop'):
+            files = files | startup_audio.DECODER
         for name, pin in files.items():
             data = raw[offset:offset+pin['size']]
             require(len(data) == pin['size'] and sha(data) == pin['sha256'] and name not in tree.rows

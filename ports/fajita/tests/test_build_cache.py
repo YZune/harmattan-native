@@ -42,6 +42,16 @@ class TestCache(unittest.TestCase):
             for data in (raw, raw+b'!'):
                 self.cache.hardware(data, 10000)
 
+    def test_desktop_pack_cache_is_separate_and_checked(self):
+        raw = b'animation'*500
+        self.cache.hardware(raw, 10000)
+        encoded = gzip.compress(raw, compresslevel=9, mtime=0)
+        self.assertEqual(self.cache.hardware(raw, 10000, lambda data, limit: encoded), encoded)
+        self.assertEqual(self.cache.hardware(raw, 10000, lambda *args: self.fail()), encoded)
+        self.assertEqual(self.cache.stats, dict(hardware_hit=1, hardware_miss=2))
+        with self.assertRaisesRegex(ValueError, 'cached hardware extension changed'):
+            self.cache.hardware(raw+b'!', 10000, lambda data, limit: encoded)
+
     @unittest.skipUnless(shutil.which('xz'), 'xz required for optional parallel compression')
     def test_offsets_and_private_blocks(self):
         tree = image.Tree()

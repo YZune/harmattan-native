@@ -31,7 +31,7 @@ static const char *const wlan = "System.WlanEnabled";
 class Power : public QObject {
 #ifdef WITH_MCOMPOSITOR
     bme_events events;
-    bme_status previous;
+    bme_filter filter;
 #else
     ContextProvider::Service service;
     ContextProvider::Property percent, pair, plugged;
@@ -65,11 +65,11 @@ class Power : public QObject {
         bme_status current;
         if (!battery_stat(current))
             return false;
-        if (bme_changed(&events, &previous, &current)) {
-            if (!report_battery(events, false))
-                return false;
-            previous = current;
-        }
+        bme_sample(&filter, &current);
+        bool changed = bme_changed(&events, &filter.status, &current);
+        filter.status = current;
+        if (changed && !report_battery(events, false))
+            return false;
 #else
 #ifdef WITH_WIFI
         update_link();
@@ -104,7 +104,8 @@ class Power : public QObject {
   public:
     Power()
 #ifdef WITH_MCOMPOSITOR
-        : events(), previous() {}
+        : events(), filter() {}
+    const bme_status &published() const { return filter.status; }
 #else
         : service(QDBusConnection::SessionBus, "org.harmattan.Fajita.Power", false),
           percent(service, percentage), pair(service, bars), plugged(service, charging),
@@ -116,7 +117,7 @@ class Power : public QObject {
 #endif
     bool begin() {
 #ifdef WITH_MCOMPOSITOR
-        if (!battery_stat(previous) || !report_battery(events, true))
+        if (!battery_stat(filter.status) || !report_battery(events, true))
             return false;
 #else
         if (!service.start() || !read_gauge())
@@ -257,8 +258,12 @@ int main(int argc, char **argv) {
     int endpoint = BatterySocket::listen_local();
     if (endpoint < 0)
         return 8;
-    BatterySocket battery(endpoint);
 #endif
     Power power;
-    return power.begin() ? app.exec() : 2;
+    if (!power.begin())
+        return 2;
+#ifdef WITH_MCOMPOSITOR
+    BatterySocket battery(endpoint, power.published());
+#endif
+    return app.exec();
 }
