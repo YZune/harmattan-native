@@ -37,6 +37,7 @@ int main(void) {
     assert(launch_target("/usr/bin/video-suite") == VIDEO);
     assert(launch_target("/usr/bin/accounts-ui") == ACCOUNTS);
     assert(launch_target("/usr/bin/fenix") == FENIX);
+    assert(launch_target("/usr/bin/sync-ui") == SYNC_UI);
     assert(launch_target("/usr/lib/AccountSetup/bin/emailplugin") == ACCOUNT_EMAIL);
     assert(launch_target("/usr/lib/AccountSetup/bin/googleplugin") == ACCOUNT_GOOGLE);
     assert(!launch_target("/usr/lib/AccountSetup/bin/picasaplugin"));

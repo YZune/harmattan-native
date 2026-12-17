@@ -77,7 +77,7 @@ static pid_t screen_service, timed_pid, store, renderer;
 static pid_t system_bus_pid, session_bus_pid, config_pid, sensor_pid;
 #if defined(PROBE_LOCK)
 #define SENSOR_WINDOW "--lock"
-#elif defined(PROBE_OFFICE) || defined(PROBE_FEEDS) || defined(PROBE_VIDEO) || defined(PROBE_ACCOUNTS) || defined(PROBE_MAIL) || defined(PROBE_DENSITY) || defined(MOTION_CHECK) || defined(POWER_CHECK)
+#elif defined(PROBE_OFFICE) || defined(PROBE_FEEDS) || defined(PROBE_VIDEO) || defined(PROBE_ACCOUNTS) || defined(PROBE_MAIL) || defined(PROBE_SYNC) || defined(PROBE_DENSITY) || defined(MOTION_CHECK) || defined(POWER_CHECK)
 /* Include the bright application pages after the dark launcher. */
 #define SENSOR_WINDOW "--display"
 /* The ALS channel can stay at its initial zero through startup.
@@ -1083,6 +1083,15 @@ static void check_view(void) {
     if (checked && !unlink("/run/feeds-read"))
         run("PR1.3 feed read", (char *[]){"/bin/feeds-check", "read", NULL}, "FEEDS stage=read");
 #endif
+#ifdef PROBE_SYNC
+    if (checked && !unlink("/run/sync-viewed")) {
+        int spid = boosted("/usr/bin/sync-ui", "Sync", "libsyncwidget.so.0");
+        if (spid > 1)
+            boosted_module(spid, "/usr/bin/sync-ui", "SyncTransfer", "libsynctransferui.so.0");
+        run("PR1.3 SyncUI owner", (char *[]){"/usr/bin/qdbus", "org.freedesktop.DBus", "/org/freedesktop/DBus",
+            "org.freedesktop.DBus.GetConnectionUnixProcessID", "com.nokia.syncui", NULL}, NULL);
+    }
+#endif
 #ifdef PROBE_MAIL
     if (checked && !unlink("/run/mail-viewed")) {
         int mpid = boosted("/usr/bin/fenix", "Mail", "libfenix.so.0");
@@ -1156,6 +1165,9 @@ static void check_view(void) {
 #endif
 #ifdef PROBE_NAME
         say("PROBE case=" PROBE_NAME " isolated=1\n");
+#endif
+#ifdef PROBE_SYNC
+        launch("/tmp/sync.log", (char *[]){"/usr/bin/invoker", "--type=m", "/usr/bin/sync-ui", NULL});
 #endif
 #if defined(PROBE_PHONE) || defined(PROBE_HISTORY)
         report_history_clients();

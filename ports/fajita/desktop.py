@@ -8,6 +8,7 @@ from image import require, sha
 import video
 import accounts
 import mail
+import sync
 
 CONTACTS = 'usr/bin/contacts'
 GALLERY = 'usr/bin/gallery'
@@ -96,7 +97,7 @@ PLAYLISTS = tuple('com.nokia.mafw.playlist.'+PLAYLIST_STEM+format(n, 'x')
 # The front page dispatches each document to a separate M booster.
 # These literal names (including 110) come from liboffice-tools-common.
 OFFICE_VIEWERS = tuple('com.nokia.office-tools'+str(n) for n in (*range(1, 10), 110))
-SERVICES = (*APPS.values(), 'com.nokia.accounts-ui', *accounts.PROVIDER_SERVICES, *OFFICE_VIEWERS, 'com.nokia.FeedEventUpdater', 'com.nokia.maemo.meegotouch.Contacts',
+SERVICES = (*APPS.values(), 'com.nokia.accounts-ui', 'com.nokia.syncui', *accounts.PROVIDER_SERVICES, *OFFICE_VIEWERS, 'com.nokia.FeedEventUpdater', 'com.nokia.maemo.meegotouch.Contacts',
             'com.nokia.maemo.meegotouch.VideoSuiteService', 'com.nokia.video.Thumbnailer1',
             'com.nokia.maemo.meegotouch.GalleryInterface', 'org.freedesktop.Tracker1',
             'org.freedesktop.Tracker1.Miner.Files', 'org.freedesktop.Tracker1.Miner.Files.Index',
@@ -122,7 +123,7 @@ MUSIC_FILES = _inputs['music_pack']
 QUICK_FILES = _inputs['quick_launch_pack']
 OFFICE_FILES = _inputs['office_pack']
 OFFICE_LATE = {name: dict(size=pin['size'], sha256=pin['sha256']) for name, pin in OFFICE_FILES.items()}
-LATE = _inputs['desktop_pack'] | MUSIC_FILES | QUICK_FILES | OFFICE_LATE | video.LATE | accounts.LATE | mail.LATE
+LATE = _inputs['desktop_pack'] | MUSIC_FILES | QUICK_FILES | OFFICE_LATE | video.LATE | accounts.LATE | mail.LATE | sync.LATE
 OFFICE_DATA = {
     'usr/share/kde4/':
         'dbe485ce8872431271cf53602f0acc1d18e23a42188b8a78f2ae32b63018bf78',
@@ -192,6 +193,9 @@ def select(retail, chinese):
     video.select(retail, chinese)
     accounts.select(retail, chinese)
     mail.select(retail, chinese)
+    sync.select(retail, chinese)
+    for name in ('usr/share/applications/sync-ui.desktop', 'usr/share/dbus-1/services/com.nokia.syncui.service'):
+        retail.include('/'+name)
     for link, target in SHORTCUTS.items():
         require(retail.resolve('/'+link)[0] == target, 'unexpected quick launch target '+link)
     for name in OFFICE_FILES:
@@ -242,7 +246,7 @@ def select(retail, chinese):
                                                      'libcontentmanager', 'libmcontentwidgets', 'librecipients-editor2',
                                                      'libvideo-widget-meegotouch', 'libvsvideowidget',
                                                      'libvideosuitesettings', 'video', 'libemoticontransform0',
-                                                     'libAccountPlugin', 'libNAccountPlugin', 'libSignOnUI', 'mail', 'emailplugin'))
+                                                     'libAccountPlugin', 'libNAccountPlugin', 'libSignOnUI', 'mail', 'emailplugin', 'synchronization'))
     base = '/usr/share/themes/blanco/meegotouch/'
     retail.include('/usr/share/themes/base/meegotouch/icons/icon-m-web-search-generic.png')
     retail.include(base+'images/splash/meegotouch-search-splash.jpg')
@@ -266,7 +270,7 @@ def select(retail, chinese):
                  'icon-l-documents', 'icon-l-maps', 'icon-l-ovi-music'):
         retail.include(base+'icons/'+name+'.png')
     retail.include(base+'images/video/meegotouch-video-background.png')
-    retail.subtree(base+'images', lambda n: n in APPS or n in ('music', 'callui', 'empty-state-background', 'search', 'feeds-ui', 'accounts-ui'))
+    retail.subtree(base+'images', lambda n: n in APPS or n in ('music', 'callui', 'empty-state-background', 'search', 'feeds-ui', 'accounts-ui', 'synchronization-ui'))
     retail.subtree(base+'images/splash',
                    lambda n: n.startswith(('meegotouch-gallery-', 'meegotouch-user-guide-',
                                            'meegotouch-office-tools-', 'meegotouch-music-', 'meegotouch-accounts-', 'meegotouch-email-')))
@@ -280,7 +284,7 @@ def select(retail, chinese):
     catalogs = ('contacts|gallery|volume|status|music|telephony|messaging|camera|grob|'
                 'recipientedit|content-item|officetools|feeds|search|tagging|locationfw|accountssso|saveas|'
                 'video|videosuitesettings|mail|google|ovi|twitter|facebook|activesync|calendar|flickr|picasa|'
-                'youtube|dropbox|skype|transfer')
+                'youtube|dropbox|skype|transfer|synchronization')
     retail.subtree('/usr/share/l10n/meegotouch',
                    lambda n: re.fullmatch(rf'({catalogs})(_({langs}))?\.qm', n))
 

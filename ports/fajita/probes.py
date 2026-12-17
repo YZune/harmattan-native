@@ -7,6 +7,7 @@ import office
 import video
 import accounts
 import mail
+import sync
 import retail_pixels as pixels
 import retail_ui as ui
 from image import require, sha
@@ -15,6 +16,7 @@ from image import require, sha
 CASES = {
     'video': (54000, 'videos playing_a playing_b final_home', 1, ('video-suite',)),
     'mail': (47000, 'mail mail_accounts final_home', 1, ('fenix', 'accounts-ui')),
+    'sync': (39000, 'sync final_home', 1, ('sync-ui',)),
     'accounts': (68500, 'accounts providers providers_more email_setup email_return final_home', 1,
                  ('accounts-ui', 'usr/lib/AccountSetup/bin/emailplugin')),
     'office': (71700, 'documents first_doc pdf_home first_list second_doc office_home office_return final_home',
@@ -43,6 +45,7 @@ CASES['feedback'] = CASES['keyboard']
 ACCOUNTS_ROLES = {**dict.fromkeys(('accounts', 'providers', 'providers_more', 'email_return'), 'accounts-ui'),
                   'email_setup': 'emailplugin'}
 MAIL_ROLES = {'mail': 'mail', 'mail_accounts': 'accounts-ui'}
+SYNC_ROLES = dict.fromkeys(sync.SYNC_SHOTS, 'sync-ui')
 VIDEO_ROLES = dict.fromkeys(video.VIDEO_SHOTS, 'video-suite')
 OFFICE_ROLES = dict.fromkeys('documents first_doc first_list second_doc office_return'.split(), 'office-tools')
 OFFICE_CLIENTS = {
@@ -393,6 +396,9 @@ def check_session(session, text, meta):
     elif name == 'mail':
         roles.update(MAIL_ROLES)
         clients.update(mail.CLIENTS)
+    elif name == 'sync':
+        roles.update(SYNC_ROLES)
+        clients.update(sync.CLIENTS)
     elif name == 'office':
         roles.update(OFFICE_ROLES)
         clients.update(OFFICE_CLIENTS)
@@ -482,6 +488,8 @@ def check_session(session, text, meta):
             accounts.check_frame(key, rgb)
         elif name == 'mail' and key in mail.MAIL_SHOTS:
             mail.check_frame(key, rgb)
+        elif name == 'sync' and key in sync.SYNC_SHOTS:
+            sync.check_frame(key, rgb)
         elif name == 'office' and key in OFFICE_ROLES:
             office.check_page(key, rgb)
         elif name == 'feeds' and key in FEED_ROLES:
@@ -529,6 +537,8 @@ def check_session(session, text, meta):
         result['accounts'] = accounts.check_flow(text)
     if name == 'mail':
         result['mail'] = mail.check_flow(text)
+    if name == 'sync':
+        result['sync'] = sync.check_flow(text)
     if name == 'office':
         result['office'] = office.check_flow(text)
     if name == 'feeds':

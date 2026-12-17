@@ -4300,5 +4300,17 @@
       "size": 164496,
       "source": "/usr/lib/qmf/messageservices/libsmtp.so"
     }
+  },
+  "sync_pack": {
+    "usr/bin/sync-ui": {
+      "sha256": "96efc82246ff17fd55590b116c5026e202e35d70074eefd5a6ad1d2d996da494",
+      "size": 303284,
+      "source": "/usr/bin/sync-ui"
+    },
+    "usr/share/synchronization/themes/synchronization.conf": {
+      "sha256": "01ba4719c80b6fe911b091a7c05124b64eeece964e09c058ef8f9805daca546b",
+      "size": 1,
+      "source": "/usr/share/synchronization/themes/synchronization.conf"
+    }
   }
 }

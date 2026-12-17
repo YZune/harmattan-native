@@ -311,6 +311,16 @@ Home 通过原版 [mail.desktop](launcher.py) 在「信息」和「日历」之�
 
 2026 年 12 月 18 日，两轮干净的配对 RAM 回放通过了邮件专项和 `verify.py --capture --require-hardware --probe mail`。每轮收到 7 张截图，103 秒后返回 fastboot，仍使用 A 槽且 A/B 状态未变。原版 Fenix 进程拥有 `com.nokia.fenix` 并加载了 `libfenix.so.0` 与 `libfenixmeegotouch.so`；账户交接进程拥有 `com.nokia.AccountsUI` 并加载了 `libNAccountsUI.so.1`。40 帧桌面回放也通过了新的主屏幕、日历图标位置和全部五张状态菜单遮罩参考，其余已保存区域均一致。未创建邮箱、未启动 `messageserver.sh`，未验证消息传输、Exchange 同步、在线登录、屏幕可见性或手指触控。
 
+## 同步
+
+原版 `sync-ui.desktop` 入口不在 MeeGo 主屏显示（`NotShowIn=X-MeeGo`）；设置里的同步项使用同一 invoker 命令，会话服务 `com.nokia.syncui` 也会启动 `/usr/bin/sync-ui`。会话策略开放 `com.nokia.syncui`，启动白名单包含 `/usr/bin/sync-ui`。[输入锁](inputs.json)锁定 `sync-ui` 及原版主题标记 `synchronization.conf`；同时选取同步主题、`synchronization-ui` 图片和 `synchronization` 语言包，依赖库由已校验的原版根文件系统解析。
+
+[隔离回放](sync.py)无法点按主屏上的隐藏入口，因此通过会话的受限启动器执行与 `sync-ui.desktop` 相同的原版 invoker 命令，等待原版窗口并截取空的同步页面（「无设备」及「增加设备」）。检查绑定 `sync-ui/Sync-ui` 窗口、`com.nokia.syncui` D-Bus 所有者、界面进程以及已加载的 `libsyncwidget.so.0`、`libsynctransferui.so.0` 模块，随后最小化返回 Home。未启动同步守护进程 `msyncd` 和设置中的「同步与备份」分类；当前没有配置或设备，未验证设备配对、蓝牙、账户同步、备份和在线服务。
+
+该隐藏应用不占用主屏位置，因此主屏幕参考、日历图标位置和常驻「电源管理」位置与邮件布局一致。
+
+2026 年 12 月 18 日，两轮干净的配对 RAM 回放通过了同步专项和 `verify.py --capture --require-hardware --probe sync`。每轮收到 6 张截图，分别在 97 和 95 秒后返回 fastboot，仍使用 A 槽且 A/B 状态未变。原版 `sync-ui` 进程拥有 `com.nokia.syncui` 并加载了 `libsyncwidget.so.0` 与 `libsynctransferui.so.0`；截图显示带「增加设备」按钮的空状态页面，最后一次滑动返回 Home。专项使用脚本启动和触控以及显示缓冲区回读，未验证配置、设备配对、守护进程同步、蓝牙、备份或在线服务。
+
 ## 订阅源
 
 [原版启动入口](launcher.py)指定了 `com.nokia.FeedReader`。Home 通过会话 D-Bus 激活应用。固件服务文件经 M booster 启动 `/usr/bin/feedreader -service`，使用原版两张启动图。桌面文件中占位的 `Exec` 保持原样。接入订阅源时，Home 把它排在计算器和备忘录之间。原有 14 个应用的图标和文字均与原先像素一致，包括位置移动的两个应用。拉下状态菜单后，遮罩深浅随位置变化。新参考值覆盖下半屏，包括三个发生变化的位置。

@@ -51,7 +51,7 @@ Home 按 PR1.3 顺序显示镜像中的 19 个应用。[常驻桌面](resident.z
 
 原版 `mthemedaemon` 提供共享主题。它的本地套接字和单实例锁都位于内存中。启动顺序保证主题服务先于 Qt 预加载，M booster 创建输入上下文时输入法服务已经就绪。
 
-[输入锁](launcher.py)逐项核对 PR1.3 文件系统中的 19 个原版应用入口、原版 AccountSetup 供应商包装脚本与设置程序、Fenix 的 QMF 组件、对应的 D-Bus 服务文件、invoker、applauncherd、M booster 和单实例插件。原版守护进程和 Home 以同一个普通用户身份运行。桌面和 D-Bus 激活使用相同的显示与语言环境。应用请求启动画面时，booster 通过 `_MEEGO_SPLASH_SCREEN` 交给 [mcompositor](mcompositor.zh-CN.md)。显示桥没有激活应用的命令。
+[输入锁](launcher.py)逐项核对 PR1.3 文件系统中的 19 个主屏应用入口、隐藏的同步界面、原版 AccountSetup 供应商包装脚本与设置程序、Fenix 的 QMF 组件、对应的 D-Bus 服务文件、invoker、applauncherd、M booster 和单实例插件。原版守护进程和 Home 以同一个普通用户身份运行。桌面和 D-Bus 激活使用相同的显示与语言环境。应用请求启动画面时，booster 通过 `_MEEGO_SPLASH_SCREEN` 交给 [mcompositor](mcompositor.zh-CN.md)。显示桥没有激活应用的命令。
 
 6T 内核缺少诺基亚的 Aegis。[兼容库](launcher-compat.c)核对本地套接字对端、用户和组信息，以及已验证的内存镜像中用户无权改写的 invoker 和应用文件。适配范围限于以当前用户运行清单内的应用。这里无法复现原版的安全域，应保持会话隔离。
 

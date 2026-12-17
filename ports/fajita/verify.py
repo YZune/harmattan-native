@@ -16,6 +16,7 @@ import office
 import video
 import accounts
 import mail
+import sync
 import frame_time
 import retail_ui
 import sensors
@@ -296,6 +297,7 @@ def _checked_image(folder, *, check_shader, clock_libs=False):
             video.verify(tree, meta, late)
             accounts.verify(tree, meta, late)
             mail.verify(tree, meta, late)
+            sync.verify(tree, meta, late)
             sensors.verify(tree, meta, late)
             retail_ui.pulse_service.verify(tree, meta, late)
             retail_ui.feedback.verify(tree, meta)
