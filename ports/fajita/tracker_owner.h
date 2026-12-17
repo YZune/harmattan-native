@@ -1,5 +1,5 @@
-/* Both PR1.3 callers use the same Qt Contacts engine. Each supplies
- * its own executable check before consulting the private RAM home. */
+/* The booster and standalone clients each check the executable before
+ * consulting the private RAM home used by the Qt Contacts engine. */
 static long translate(const char *name, creds_value_t *value) {
     long (*lookup)(const char *, creds_value_t *) = dlsym(RTLD_NEXT, "creds_str2creds");
     return lookup ? lookup(name, value) : CREDS_BAD;

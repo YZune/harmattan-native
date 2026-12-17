@@ -204,17 +204,19 @@ static void ui_save(const char *label) {
            index++, label, name_of[front], win[front], guard.window, guard.phase, last_hash);
 #ifdef PROBE_HISTORY
     if (front == PHONE_APP || front == MESSAGING_APP) {
-        printf("WM history=%s pid=%lu\n", label, owner_pid(win[front]));
-        if (!strcmp(label, "recent") || !strcmp(label, "call") || !strcmp(label, "messages") ||
-            !strcmp(label, "thread") || !strcmp(label, "conversation") || !strcmp(label, "received")) {
-            char path[64];
+        unsigned long pid = owner_pid(win[front]);
+        printf("WM history=%s pid=%lu\n", label, pid);
+        char path[64];
+        /* Bind the read acknowledgement to the foreground process. */
+        if (!strcmp(label, "unread"))
+            snprintf(path, sizeof path, "/run/history-unread-%lu", pid);
+        else
             snprintf(path, sizeof path, "/run/history-%s", label);
-            int fd = open(path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
-            if (fd < 0)
-                printf("UI_TEST failed=history-marker\n");
-            else
-                close(fd);
-        }
+        int fd = open(path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+        if (fd < 0)
+            printf("UI_TEST failed=history-marker\n");
+        else
+            close(fd);
     }
 #endif
 }

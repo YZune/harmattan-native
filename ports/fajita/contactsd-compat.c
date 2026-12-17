@@ -1,5 +1,4 @@
-/* Only the PR1.3 contactsd process needs the Tracker owner mapping
- * outside the M booster. Do not export the booster's dispatch hooks. */
+/* Standalone Qt Contacts callers. Do not export booster dispatch hooks. */
 #define _GNU_SOURCE
 #include <sys/creds.h>
 #include <sys/stat.h>
@@ -8,10 +7,18 @@
 #include <unistd.h>
 #include "session_user.h"
 
-static int tracker_client(void) {
+static int running(const char *path) {
     struct stat actual, original;
-    return !stat("/proc/self/exe", &actual) && !lstat("/usr/bin/contactsd", &original) &&
+    return !stat("/proc/self/exe", &actual) && !lstat(path, &original) &&
            trusted_file(&original) && actual.st_dev == original.st_dev && actual.st_ino == original.st_ino;
+}
+
+static int tracker_client(void) {
+#ifdef PROBE_HISTORY
+    if (running("/bin/history-check"))
+        return 1;
+#endif
+    return running("/usr/bin/contactsd");
 }
 
 #define audit(event, code) ((void)0)

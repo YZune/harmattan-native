@@ -106,7 +106,8 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
         import xsession
         compile_one(xsession.ADAPTER, *arm32[:4], '--sysroot='+str(touch_sysroot.resolve()),
                     '-fPIC', '-shared', '-Wl,--hash-style=sysv,--allow-shlib-undefined,-z,defs',
-                    '-Wl,-soname,libfajita-contactsd.so', SRC/'contactsd-compat.c',
+                    '-Wl,-soname,libfajita-contactsd.so', *[f for f in flags if f == '-DPROBE_HISTORY=1'],
+                    SRC/'contactsd-compat.c',
                     *libraries('lib/libcreds.so.2', 'lib/libdl.so.2', 'lib/libgcc_s.so.1', 'lib/libc.so.6'))
         from device_mode import ADAPTERS
         for name in ADAPTERS:
@@ -169,10 +170,12 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
                         *libraries('lib/libsqlite3.so.0', 'lib/libQtGui.so.4', 'lib/libQtCore.so.4',
                                    'lib/libstdc++.so.6', 'lib/libgcc_s.so.1', 'lib/libc.so.6'))
         if '-DPROBE_HISTORY=1' in flags:
-            obj = qt_object(touch_sysroot, 'history-check', '-fno-pie', '-fno-use-cxa-atexit',
-                            '-isystem', inc/'dbus-1.0')
+            obj = qt_object(touch_sysroot, 'history-check', '-fno-pie', '-fno-use-cxa-atexit', '-D_GNU_SOURCE',
+                            '-isystem', inc/'dbus-1.0', '-isystem', inc/'qt4/QtMobility',
+                            '-isystem', inc/'qt4/QtContacts')
             compile_one(xsession.HISTORY_CHECK, *arm32, obj,
-                        *libraries('lib/libcommhistory.so.0', 'lib/libdbus-1.so.3', 'lib/libQtDBus.so.4',
+                        *libraries('lib/libcommhistory.so.0', 'lib/libQtContacts.so.1',
+                                   'lib/libdbus-1.so.3', 'lib/libQtDBus.so.4',
                                    'lib/libQtCore.so.4', 'lib/libstdc++.so.6', 'lib/libgcc_s.so.1', 'lib/libc.so.6'))
         if '-DPROBE_FEEDBACK=1' in flags:
             compile_one('bin/ngf-check', *arm32, '--sysroot='+str(touch_sysroot.resolve()),

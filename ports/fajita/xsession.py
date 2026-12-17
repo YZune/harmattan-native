@@ -47,21 +47,30 @@ def verify_history(tree, meta, late):
     init = tree.resolve('init')
     bridge = tree.resolve('bin/xbridge')
     require(HISTORY_CHECK not in late and (HISTORY_CHECK in tree.rows) == (b'/bin/history-check' in init)
+            == (b'/bin/history-check' in tree.resolve(ADAPTER))
             == (b'/run/history-' in bridge) == (b'WM history=' in bridge) == enabled,
             'missing history replay or writer outside its diagnostic')
     require(meta['sources'].get(HISTORY_LIB) ==
             dict(source='/usr/lib/libcommhistory.so.0.0.1', sha256=HISTORY_SHA) and
             sha(tree.resolve(HISTORY_LIB)) == HISTORY_SHA, 'wrong PR1.3 CommHistory ABI')
     if enabled:
-        require(tree.rows[HISTORY_CHECK].mode == 0o100755, 'wrong history writer mode')
+        require(tree.rows[HISTORY_CHECK].mode == 0o100755 and b'/run/history-unread-%lu' in bridge,
+                'wrong history writer mode or missing window owner marker')
         writer = tree.resolve(HISTORY_CHECK)
         require(all(word in writer for word in (b'libcommhistory.so.0', b'EventModel8addEvent', b'GroupModel8addGroup',
                 b'EventModel11deleteEvent', b'GroupModel12deleteGroups', b'/usr/bin/tracker-sparql',
                 b'com.nokia.commhistory', b'/CommHistoryModel', b'eventsAdded', b'eventDeleted',
                 b'groupsAdded', b'groupsDeleted', b'commhistory:call-channels', b'commhistory:message-channels',
+                b'libQtContacts.so.1', b'QContactManager11saveContact', b'QContactManager13removeContact',
+                b'nco:PersonContact', b'nco:nameGiven', b'nco:phoneNumber', b'tracker:id',
+                b'GroupModel9getGroups', b'GroupModel5group', b'Group14unreadMessages', b'Group11lastEventId',
+                b'com.nokia.messaging-ui', b'12serviceOwner', b'10servicePid', b'groupsUpdatedFull', b'nmo:isRead',
                 b'/run/history-recent', b'/run/history-call', b'/run/history-messages', b'/run/history-thread',
+                b'/run/history-caller', b'/run/history-renamed_call', b'/run/history-sender',
+                b'/run/history-renamed_sender', b'/run/history-unread-', b'/run/history-opened',
                 b'/run/history-conversation', b'/run/history-received')) and not any(word in writer for word in
-                (b'--update', b'libtelepathy', b'dbus_connection_send', b'libsqlite3')),
+                (b'--update', b'libtelepathy', b'dbus_connection_send', b'libsqlite3', b'markAsRead',
+                 b'modifyEvent', b'modifyGroup')),
                 'wrong history data path')
 
 
@@ -111,7 +120,7 @@ def check_runtime(text, *, replay, history=False):
     require(not (replay and history) and
             re.findall(r'^EXIT history-check=(.*)$', text, re.M) == (['0'] if history else []) and
             bool(re.search(r'^WM history=', text, re.M)) == history and
-            bool(re.search(r'^(?:PROCESS|OWNER) History(?:Writer|Store) ', text, re.M)) == history,
+            bool(re.search(r'^(?:PROCESS|OWNER) History(?:Writer|Store|Contacts|Owner) ', text, re.M)) == history,
             'incomplete history replay or unexpected history writer')
     return dict(mute=bool(int(proof[1])), active_imports=0, observer_filters=4,
                 clipboard_replay=replay, birthday_replay=replay)

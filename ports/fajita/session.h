@@ -183,7 +183,11 @@ static pid_t launch(const char *name, char *const args[]) {
         if ((!strcmp(args[0], "/usr/bin/ohm-session-agent") || !strcmp(args[0], "/usr/bin/contactsd") ||
              !strcmp(args[0], "/usr/lib/tracker/tracker-miner-fs")) && setpriority(PRIO_PROCESS, 0, 5))
             _exit(125);
-        if (!strcmp(args[0], "/usr/bin/contactsd") &&
+        if ((!strcmp(args[0], "/usr/bin/contactsd")
+#ifdef PROBE_HISTORY
+             || !strcmp(args[0], "/bin/history-check")
+#endif
+            ) &&
             (getuid() != 1000 || setenv("LD_PRELOAD", "/usr/lib/libfajita-contactsd.so", 1)))
             _exit(125);
 #ifdef DESKTOP_CHECK
@@ -287,10 +291,14 @@ static void report_history_clients(void) {
     if (messages > 1)
         boosted_module(messages, "/usr/bin/messaging-ui", "MessageHistory", "libcommhistory.so.0");
 #ifdef PROBE_HISTORY
-    if (phone > 1)
+    if (phone > 1) {
         boosted_module(phone, "/usr/bin/call-history", "CallStore", "libqsparqltrackerdirect.so");
-    if (messages > 1)
+        boosted_module(phone, "/usr/bin/call-history", "CallContacts", "libqtcontacts_tracker.so");
+    }
+    if (messages > 1) {
         boosted_module(messages, "/usr/bin/messaging-ui", "MessageStore", "libqsparqltrackerdirect.so");
+        boosted_module(messages, "/usr/bin/messaging-ui", "MessageContacts", "libqtcontacts_tracker.so");
+    }
 #endif
 }
 #endif
@@ -1053,6 +1061,8 @@ static void check_view(void) {
 #else
         process_report(history_check, "HistoryWriter", "libcommhistory.so.0");
         process_report(history_check, "HistoryStore", "libqsparqltrackerdirect.so");
+        process_report(history_check, "HistoryContacts", "libqtcontacts_tracker.so");
+        process_report(history_check, "HistoryOwner", "libfajita-contactsd.so");
 #endif
 #elif defined(PROBE_KEYBOARD) || defined(PROBE_FEEDBACK)
         boosted("/usr/bin/notes", "ProbeNotes", "libminputcontext");

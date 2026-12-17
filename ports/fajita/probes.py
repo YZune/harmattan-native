@@ -10,7 +10,8 @@ from image import require, sha
 # Final readback time, subsequent shots, expected swipe returns, boosted apps.
 CASES = {
     'phone': (42000, 'phone messages compose inbox final_home', 4, ('call-history', 'messaging-ui')),
-    'history': (64800, 'phone recent call cleared messages thread updated conversation received empty_thread inbox final_home',
+    'history': (104500, 'phone recent call caller renamed_call cleared messages sender renamed_sender thread '
+                       'unread opened updated conversation received empty_thread inbox final_home',
                 4, ('call-history', 'messaging-ui')),
     'keyboard': (27000, 'notes note text stored', 0, ('notes',)),
     'clock': (25500, 'clock add_pressed alarm save_pressed save_released cancelled', 0, ('clock',)),
@@ -32,13 +33,17 @@ RECIPIENTS = 'dd7bce00d9c544c23ca5e974f69cf1fce131a5752345c029d3accc5462c119eb'
 # Whole 480 x 818 bodies below the live status bar. Deletion clears the
 # thread in place. Back then shows the original empty list.
 HISTORY_ROLES = {
-    'Phone': 'phone recent call cleared',
-    'Messages': 'messages thread updated conversation received empty_thread inbox',
+    'Phone': 'phone recent call caller renamed_call cleared',
+    'Messages': 'messages sender renamed_sender thread unread opened updated conversation received empty_thread inbox',
 }
 HISTORY_CLIENTS = {
     **desk.HISTORY_CLIENTS,
     'CallStore': ('usr/bin/call-history', 'libqsparqltrackerdirect.so'),
     'MessageStore': ('usr/bin/messaging-ui', 'libqsparqltrackerdirect.so'),
+    'CallContacts': ('usr/bin/call-history', 'libqtcontacts_tracker.so'),
+    'MessageContacts': ('usr/bin/messaging-ui', 'libqtcontacts_tracker.so'),
+    'HistoryContacts': (ui.xsession.HISTORY_CHECK, 'libqtcontacts_tracker.so'),
+    'HistoryOwner': (ui.xsession.HISTORY_CHECK, 'libfajita-contactsd.so'),
     'HistoryWriter': (ui.xsession.HISTORY_CHECK, 'libcommhistory.so.0'),
     'HistoryStore': (ui.xsession.HISTORY_CHECK, 'libqsparqltrackerdirect.so'),
     'History': ui.xsession.PROCESSES['History'],
@@ -46,6 +51,11 @@ HISTORY_CLIENTS = {
 HISTORY = {
     'recent': '2714a45b968582ae165f62e77b26233113f7bb27f822eba12cd37fb8b42a8788',
     'call': '05378ec6a17efaeaa9b134e5505f2322fedb514a796ebd43daab036b8dfa057d',
+    'caller': 'd617267783159d4ef2cbcaf591b57cbd44e92df3a86ab8a2634b09a3b41fea13',
+    'renamed_call': '70b7d6fe389909b708610d5a9dcf430741ebb909f3f1ec49333a4b7e51c888c5',
+    'sender': 'ea7171eb581a2fb46de609f4952f94fa826d4a470c3c681a87249dc91cd26d9f',
+    'renamed_sender': '03a23206c037ab8f93c1e4d9ae672b426f236d0eb05db02cc86d455a8dfa064e',
+    'unread': 'd5fd3ae4d288779c33a6702d6af03a6284d00233dca74a8ba86b95266b451626',
     'thread': 'd43f7d9ba8b4a281bcc5c15fbf6c57275c5e23577fdfa1c3bfedce445287cc1c',
     'updated': '58ae603c21e1ccaff1b9199e7feeef566789895139b718e8dc4dda0515daf258',
     'conversation': 'd362b26aae4c28630ec81c0090725d3e0804ff4d1185a8ee49ef51f08e5147c9',
@@ -56,8 +66,8 @@ HISTORY = {
 
 
 def check_history_frame(key, rgb):
-    reference = 'recent' if key == 'cleared' else key
-    require(sha(rgb[36*1440:]) == HISTORY[reference], 'wrong PR1.3 history view '+key)
+    reference = {'cleared': 'recent', 'opened': 'conversation'}.get(key, key)
+    require(reference in HISTORY and sha(rgb[36*1440:]) == HISTORY[reference], 'wrong PR1.3 history view '+key)
 
 
 def check_history(text):
@@ -69,7 +79,7 @@ def check_history(text):
     require(re.findall(r'^WM history=(.*)$', text, re.M) == expected and
             len(re.findall(r'^FRONT messaging-ui ', text, re.M)) == 1,
             'wrong history window owner or repeated Messaging activation')
-    return dict(calls=1, groups=1, messages=3, cleared=True)
+    return dict(calls=1, groups=1, messages=3, renames=2, unread=[1, 0], cleared=True)
 
 
 def check_recipients(rgb):

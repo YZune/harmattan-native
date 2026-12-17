@@ -50,6 +50,9 @@ class Session(unittest.TestCase):
                               replay=False, history=True)
         for bad in (evidence+evidence, evidence.replace('check=0', 'check=10')):
             self.assertRaises(ValueError, session.check_runtime, self.proof+bad, replay=False, history=True)
+        for role in ('HistoryContacts', 'HistoryOwner'):
+            self.assertRaises(ValueError, session.check_runtime, self.proof+f'OWNER {role} pid=42 uid=1000 gid=1000\n',
+                              replay=False)
         self.assertRaises(ValueError, session.check_runtime, self.proof+''.join(self.steps)+evidence,
                           replay=True, history=True)
 

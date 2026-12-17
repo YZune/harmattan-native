@@ -67,7 +67,7 @@ class ProbeTests(unittest.TestCase):
                 prelude = ['cancel', 'unlocked'] if name in ('lock', 'wallpaper') else ['unlocked']
                 self.assertEqual([key for _, key in images], prelude+['early']+shots.split())
                 self.assertTrue(script.rstrip().endswith(f'SNAP({last}, {shots.split()[-1]}),'))
-                times = [int(s) for s in re.findall(r'[(\{](\d{4,5})[,)]', script)]
+                times = [int(s) for s in re.findall(r'[(\{](\d{4,6})[,)]', script)]
                 self.assertEqual(times, sorted(set(times)))
                 self.assertEqual(script.count('MAPS,'), 1)
                 self.assertEqual(re.findall(r'GLIDE, "(\w+)"', script), ['lock', 'home'])

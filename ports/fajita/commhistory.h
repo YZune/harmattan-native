@@ -3,6 +3,7 @@
  * one shared-data pointer per value. commhistoryd allocates 12 bytes per
  * Qt model (two base words and a private pointer). Never inspect either
  * layout or copy these objects. All methods are in libcommhistory.so.0. */
+#include <QAbstractItemModel>
 #include <QDateTime>
 #include <QStringList>
 
@@ -32,6 +33,9 @@ struct Group {
     Group();
     ~Group();
     int id() const;
+    int totalMessages() const;
+    int unreadMessages() const;
+    int lastEventId() const;
     void setLocalUid(const QString &);
     void setRemoteUids(const QStringList &);
     void *opaque;
@@ -53,6 +57,10 @@ struct GroupModel {
     explicit GroupModel(QObject *);
     ~GroupModel();
     void enableContactChanges(bool);
+    bool getGroups(const QString &, const QString &);
+    bool isReady() const;
+    int rowCount(const QModelIndex &) const;
+    Group group(const QModelIndex &) const;
     bool addGroup(Group &);
     bool deleteGroups(const QList<int> &, bool);
     void *opaque[3];

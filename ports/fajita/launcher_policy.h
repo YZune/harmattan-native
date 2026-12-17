@@ -2,6 +2,12 @@
 
 /* Only PR1.3 entry points present in this image are launchable. */
 enum client_id { UNKNOWN, CALC, NOTES, CLOCK, CALENDAR, SETTINGS, BOOK, GALLERY, MUSIC, GUIDE, PHONE, MESSAGING, CAMERA, BROWSER };
+/* libcommhistory's ContactListener uses the same Qt Contacts engine as
+ * the address book, including both mandatory Tracker labels on reads. */
+static int uses_contacts(int app) {
+    return app == BOOK || app == PHONE || app == MESSAGING;
+}
+
 static int launch_target(const char *name) {
     static const char *const apps[] = {NULL, "/usr/bin/calc", "/usr/bin/notes", "/usr/bin/clock",
         "/usr/bin/organiser", "/usr/bin/duicontrolpanel.launch", "/usr/bin/contacts",

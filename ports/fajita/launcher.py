@@ -5,6 +5,8 @@ from image import require, sha
 APPS = tuple('usr/bin/'+name for name in ('calc', 'notes', 'clock', 'organiser', 'duicontrolpanel.launch',
                                          'contacts', 'gallery', 'music-suite', 'userguide',
                                          'call-history', 'messaging-ui', 'camera-ui', 'grob'))
+HISTORY_APPS = ('usr/bin/call-history', 'usr/bin/messaging-ui')
+CONTACT_CLIENTS = ('usr/bin/contacts', *HISTORY_APPS)
 
 THEME = 'usr/bin/mthemedaemon'
 DAEMON = 'usr/bin/applauncherd.bin'
@@ -132,7 +134,7 @@ def check_runtime(text, meta):
         require(record and int(record[3]) > 1 and record[3] not in (started[0], theme[0]), 'invalid booster request')
         code, pid = int(record[2]), record[3]
         if record[1] in ('owner', 'tracker'):
-            require(apps.get(pid) == 'usr/bin/contacts' and
+            require(apps.get(pid) in CONTACT_CLIENTS and
                     (code == 1 or (record[1] == 'tracker' and code == 2)), 'unverified session data owner')
             metadata.setdefault(pid, set()).add((record[1], code))
         elif record[1] == 'invoker':
@@ -150,9 +152,10 @@ def check_runtime(text, meta):
     else:
         require(not re.search(r'^(?:EGL splash|WM fade=)', text, re.M), 'unexpected splash diagnostics')
     for pid, app in apps.items():
-        if app == 'usr/bin/contacts':
+        lookup = meta.get('probe') == 'history' and app in HISTORY_APPS
+        if app == 'usr/bin/contacts' or lookup or pid in metadata:
             require(metadata.get(pid) == {('owner', 1), ('tracker', 1), ('tracker', 2)},
-                    'no verified PR1.3 Contacts store access')
+                    'no verified PR1.3 Contacts store access for '+app)
     for event in re.findall(r'^BOOSTED (.*)$', text, re.M):
         row = re.fullmatch(r'(\w+) /(usr/bin/[-.\w]+) pid=(\d+)', event)
         require(row and apps.get(row[3]) == row[2], 'missing PR1.3 dispatch for mapped app')

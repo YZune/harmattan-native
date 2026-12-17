@@ -44,7 +44,7 @@ static void audit(const char *event, int code) {
 #define audit(event, code) ((void)0)
 #endif
 
-static int tracker_client(void) { return application == BOOK; }
+static int tracker_client(void) { return uses_contacts(application); }
 #include "tracker_owner.h"
 
 /* In this isolated session the right to invoke maps to the user credential

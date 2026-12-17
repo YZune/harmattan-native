@@ -1,16 +1,20 @@
-/* Only in --probe history. The original library writes synthetic, already
- * read history in the session tmpfs. No channel, account or send request. */
+/* Only in --probe history. Original Qt Contacts and CommHistory models
+ * in the session tmpfs. No channel, account or send request. */
 #include <QCoreApplication>
 #include <QDBusConnection>
+#include <QDBusConnectionInterface>
 #include <QElapsedTimer>
 #include <QProcess>
 #include <dbus/dbus.h>
+#include <qcontactmanager.h>
+#include <stdlib.h>
 #include <sys/vfs.h>
 #include <string.h>
 #include <unistd.h>
 #include "commhistory.h"
 
 using namespace CommHistory;
+using namespace QtMobility;
 
 /* The retail model uses this string as the local UID of a phone record. */
 static const char localUid[] = "/org/freedesktop/Telepathy/Account/ring/tel/ring";
@@ -54,7 +58,10 @@ static bool payload(DBusMessage *message, int id, int type) {
     return !dbus_message_iter_next(&array) && !dbus_message_iter_next(&arg);
 }
 
-static bool notified(DBusConnection *listener, const char *member, int id, int type = 0) {
+static bool notified(DBusConnection *listener, const char *member, int id, int type = 0,
+                     QByteArray sender = QDBusConnection::sessionBus().baseService().toLatin1()) {
+    if (!sender.startsWith(':'))
+        return false;
     QElapsedTimer timer;
     timer.start();
     while (timer.elapsed() < 2000) {
@@ -65,7 +72,7 @@ static bool notified(DBusConnection *listener, const char *member, int id, int t
         while ((message = dbus_connection_pop_message(listener))) {
             bool match = dbus_message_is_signal(message, interface, member) &&
                          dbus_message_has_path(message, path) &&
-                         dbus_message_has_sender(message, QDBusConnection::sessionBus().baseService().toLatin1());
+                         dbus_message_has_sender(message, sender.constData());
             bool valid = match && payload(message, id, type);
             dbus_message_unref(message);
             if (match)
@@ -95,7 +102,7 @@ static bool empty() {
 
 /* xbridge publishes each marker once, after a successful readback. Keep
  * processing Qt events while the unmodified application redraws. */
-static bool captured(const char *marker, int timeout = 5000) {
+static bool captured(const char *marker, int timeout = 12000) {
     QElapsedTimer timer;
     timer.start();
     while (access(marker, F_OK)) {
@@ -108,7 +115,7 @@ static bool captured(const char *marker, int timeout = 5000) {
 }
 
 static bool append(DBusConnection *listener, EventModel &model, Event &event,
-                   int group = 0, const char *body = NULL, unsigned offset = 0) {
+                   int group = 0, const char *body = NULL, unsigned offset = 0, bool read = true) {
     const Event::EventType type = group ? Event::SMS : Event::Call;
     const QDateTime stamp = QDateTime::fromTime_t(1357041600 + offset).toUTC();
     event.setType(type);
@@ -117,7 +124,7 @@ static bool append(DBusConnection *listener, EventModel &model, Event &event,
     event.setRemoteUid(number);
     event.setStartTime(stamp);
     event.setEndTime(stamp);
-    event.setIsRead(true);
+    event.setIsRead(read);
     if (group) {
         event.setGroupId(group);
         event.setFreeText(body);
@@ -126,7 +133,8 @@ static bool append(DBusConnection *listener, EventModel &model, Event &event,
     }
     if (!model.addEvent(event, false) || !notified(listener, "eventsAdded", event.id(), type))
         return false;
-    QString query = "?m nmo:isRead true ; nmo:isSent false ; nmo:communicationChannel ?c . ";
+    QString query = QString("?m nmo:isRead %1 ; nmo:isSent false ; nmo:communicationChannel ?c . ")
+                    .arg(read ? "true" : "false");
     if (group)
         query += QString("?m a nmo:SMSMessage ; nie:plainTextContent \"%1\" . "
                          "GRAPH <commhistory:message-channels> { ?c a nmo:CommunicationChannel } "
@@ -137,21 +145,74 @@ static bool append(DBusConnection *listener, EventModel &model, Event &event,
     return count(query + QString("FILTER (?m = <message:%1>)").arg(event.id()), 1);
 }
 
+static QString contactNumber() {
+    return QString("?m a nco:PersonContact ; nco:hasAffiliation [ nco:hasPhoneNumber "
+                   "[ nco:phoneNumber \"%1\" ] ] . ").arg(number);
+}
+
+/* Use the original engine to save the same detail on the same card.
+ * saveContact alone can return success with ID zero on an unusable store. */
+static bool save(QContactManager &book, QContact &card, const char *name) {
+    QContactLocalId id = card.localId();
+    QContactDetail given = id ? card.detail("Name") : QContactDetail("Name");
+    if (!id) {
+        QContactDetail phone("PhoneNumber");
+        if (!phone.setValue("PhoneNumber", number) || !card.saveDetail(&phone))
+            return false;
+    }
+    if (!given.setValue("FirstName", name) || !card.saveDetail(&given) || !book.saveContact(&card) ||
+        !card.localId() || (id && card.localId() != id))
+        return false;
+    return count(contactNumber(), 1) &&
+           count(contactNumber() + QString("?m nco:nameGiven \"%1\" . FILTER (tracker:id(?m) = %2)")
+                 .arg(name).arg(card.localId()), 1);
+}
+
+/* Subscribe once, before the first group. Keep this model alive across
+ * Messaging's mark-as-read operation. No refresh or second getGroups. */
+static bool summary(GroupModel &groups, int group, int last, int total, int unread) {
+    QElapsedTimer timer;
+    timer.start();
+    while (timer.elapsed() < 1500) {
+        QCoreApplication::processEvents();
+        if (groups.isReady() && groups.rowCount(QModelIndex()) == (group ? 1 : 0)) {
+            if (!group)
+                return true;
+            const QModelIndex row = reinterpret_cast<QAbstractItemModel *>(&groups)->index(0, 0);
+            const Group &item = groups.group(row);
+            if (row.isValid() && item.id() == group && item.lastEventId() == last &&
+                item.totalMessages() == total && item.unreadMessages() == unread)
+                return true;
+        }
+        usleep(10000);
+    }
+    return false;
+}
+
 static int replay(DBusConnection *listener) {
-    if (!captured("/run/history-recent", 35000) || !empty())
+    if (!captured("/run/history-recent", 35000) || !empty() || !count(contactNumber(), 0))
         return 3;
     EventModel events(NULL);
     Event call;
     if (!append(listener, events, call))
         return 4;
-    if (!captured("/run/history-call") || !events.deleteEvent(call.id()) ||
+    QContactManager book("tracker");
+    QContact card;
+    if (!captured("/run/history-call") || book.managerName() != "tracker" ||
+        !save(book, card, "Mira"))
+        return 12;
+    if (!captured("/run/history-caller") || !save(book, card, "Nova"))
+        return 13;
+    if (!captured("/run/history-renamed_call") || !events.deleteEvent(call.id()) ||
         !notified(listener, "eventDeleted", call.id()) || !empty())
         return 5;
     if (!captured("/run/history-messages", 22000))
         return 6;
     GroupModel groups(NULL);
-    /* This process only writes. Leave address book lookups to the clients. */
+    /* Observe counts independently of the clients' address book lookups. */
     groups.enableContactChanges(false);
+    if (!groups.getGroups(QString(), QString()) || !summary(groups, 0, 0, 0, 0))
+        return 14;
     Group group;
     group.setLocalUid(localUid);
     group.setRemoteUids(QStringList() << number);
@@ -160,17 +221,41 @@ static int replay(DBusConnection *listener) {
     Event first, next, last;
     if (!append(listener, events, first, group.id(), "Harmattan PR1.3"))
         return 8;
+    if (!captured("/run/history-sender") || !save(book, card, "Iris"))
+        return 15;
+    if (!captured("/run/history-renamed_sender") || !book.removeContact(card.localId()) ||
+        !count(contactNumber(), 0) || !count(QString("?m a nco:PersonContact . FILTER (tracker:id(?m) = %1)")
+                                            .arg(card.localId()), 0))
+        return 16;
     if (!captured("/run/history-thread") ||
-        !append(listener, events, next, group.id(), "Tracker", 60) || next.id() == first.id() ||
-        !count(QString("?m a nmo:SMSMessage ; nmo:communicationChannel <conversation:%1>").arg(group.id()), 2))
+        !append(listener, events, next, group.id(), "Tracker", 60, false) || next.id() == first.id() ||
+        !summary(groups, group.id(), next.id(), 2, 1))
         return 9;
-    if (!captured("/run/history-conversation", 9500) ||
+    const QString channel = QString("?m a nmo:SMSMessage ; nmo:communicationChannel <conversation:%1> . ")
+                            .arg(group.id());
+    QDBusConnectionInterface *bus = QDBusConnection::sessionBus().interface();
+    if (!bus)
+        return 17;
+    const QString reader = bus->serviceOwner("com.nokia.messaging-ui").value();
+    const uint pid = bus->servicePid(reader).value();
+    if (pid < 2 || reader.isEmpty() || reader == QDBusConnection::sessionBus().baseService() ||
+        !captured(QByteArray("/run/history-unread-") + QByteArray::number(pid)) || !count(channel, 2) ||
+        !count(channel + QString("?m nmo:isRead false . FILTER (?m = <message:%1>)").arg(next.id()), 1))
+        return 17;
+    if (!captured("/run/history-opened") ||
+        !notified(listener, "groupsUpdatedFull", group.id(), 0, reader.toLatin1()))
+        return 18;
+    if (!summary(groups, group.id(), next.id(), 2, 0) || !count(channel, 2) ||
+        !count(channel + QString("?m nmo:isRead true . FILTER (?m = <message:%1> || ?m = <message:%2>)")
+               .arg(first.id()).arg(next.id()), 2))
+        return 19;
+    if (!captured("/run/history-conversation", 11000) ||
         !append(listener, events, last, group.id(), "CommHistory", 120) ||
         last.id() == first.id() || last.id() == next.id() ||
-        !count(QString("?m a nmo:SMSMessage ; nmo:communicationChannel <conversation:%1>").arg(group.id()), 3))
+        !count(channel, 3) || !summary(groups, group.id(), last.id(), 3, 0))
         return 10;
     if (!captured("/run/history-received") || !groups.deleteGroups(QList<int>() << group.id(), true) ||
-        !notified(listener, "groupsDeleted", group.id()) || !empty())
+        !notified(listener, "groupsDeleted", group.id()) || !empty() || !summary(groups, 0, 0, 0, 0))
         return 11;
     return 0;
 }
@@ -181,7 +266,9 @@ int main(int argc, char **argv) {
     if (argc != 1 || getuid() != 1000 || geteuid() != getuid() || getgid() != 1000 || getegid() != getgid() ||
         getgroups(0, NULL) || statfs("/home/user", &home) || home.f_type != tmpfsMagic)
         return 1;
-    alarm(75);
+    if (unsetenv("LD_PRELOAD"))
+        return 1;
+    alarm(125);
     QCoreApplication app(argc, argv);
     DBusConnection *listener = dbus_bus_get_private(DBUS_BUS_SESSION, NULL);
     if (!listener)

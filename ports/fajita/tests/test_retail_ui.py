@@ -93,6 +93,17 @@ class RetailUI(unittest.TestCase):
         book = good.replace('app=1', 'app=6').replace('MotionCalc /usr/bin/calc', 'MotionContacts /usr/bin/contacts')
         book += 'BOOST owner=1 pid=43\nBOOST tracker=1 pid=43\nBOOST tracker=2 pid=43\n'
         self.assertEqual(launcher.check_runtime(book, replay)['launches'], ['usr/bin/contacts'])
+        for code, app in enumerate(launcher.APPS, 1):
+            client = book.replace('app=6', f'app={code}').replace('usr/bin/contacts', app)
+            if app in ('usr/bin/contacts', 'usr/bin/call-history', 'usr/bin/messaging-ui'):
+                self.assertEqual(launcher.check_runtime(client, replay)['launches'], [app])
+                missing = client.partition('BOOST owner=')[0]
+                self.assertRaises(ValueError, launcher.check_runtime, missing, dict(replay, probe='history'))
+                for line in ('owner=1', 'tracker=1', 'tracker=2'):
+                    incomplete = client.replace(f'BOOST {line} pid=43\n', '')
+                    self.assertRaises(ValueError, launcher.check_runtime, incomplete, replay)
+            else:
+                self.assertRaises(ValueError, launcher.check_runtime, client, replay)
         for invalid in ('owner=1', 'tracker=1', 'tracker=2', 'app=6'):
             with self.assertRaises(ValueError):
                 launcher.check_runtime(book.replace(invalid, 'app=0'), replay)
