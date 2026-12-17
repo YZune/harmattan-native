@@ -48,6 +48,12 @@ static inline struct rows page_rows(struct rows *missed, struct rows change) {
     return change;
 }
 
+/* Merge nonempty 1x damage and a visible Qt glyph band in panel rows. */
+static inline struct rows include_ink(struct rows damage, struct rows ink) {
+    return (struct rows){damage.begin < ink.begin ? damage.begin : ink.begin,
+                         damage.end > ink.end ? damage.end : ink.end};
+}
+
 /* scale.comp has eight output rows per workgroup. An empty range must
  * remain empty, even when its first row is not a multiple of eight. */
 static inline struct rows row_groups(struct rows range) {

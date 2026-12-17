@@ -317,7 +317,11 @@ static int gpu_submit(struct gpu_slot *slot, const unsigned char *shadow, struct
 #if defined(PROBE_DENSITY) || defined(WITH_RETINA)
     if (density_active) {
         size.origin = 2;
-        if (rows.begin || rows.end != H || !record_groups(slot, groups, size))
+#ifdef PROBE_DENSITY
+        if (rows.begin || rows.end != H)
+            return 0;
+#endif
+        if (!record_groups(slot, groups, size))
             return 0;
 #ifdef WITH_RETINA
         memcpy(slot->input.data, qt_scanout, qt_words * sizeof *qt_scanout);

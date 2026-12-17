@@ -3,6 +3,7 @@
 #define FAJITA_RETINA_H
 #include <stdint.h>
 enum { RX = 854, RY = 480, MAX_RUNS = 64, MAX_PIXELS = 480*440 };
+enum { RETINA_RESTORED = 16, RETINA_RESTORE_FAILED = 32 };
 struct retina_run { uint32_t x, y, w, h, valid; };
 struct retina_page {
     uint32_t serial, owner, calls, type, count, width, height, flags;

@@ -2,15 +2,33 @@
 #include <sys/stat.h>
 #include <sys/mman.h>
 
-static const struct retina_page *qt_page;
+#ifdef PROBE_RASTER
+/* The producer may already be painting into the same page by the time
+ * a readback finishes. Keep its metadata under the same serial check. */
+static struct qt_render_info {
+    unsigned owner, serial, calls, type, width, height, flags, count;
+} qt_render;
+#endif
 static struct retina_buffer *qt_buffer;
 static Window qt_window;
+static struct rows qt_ink;
 static unsigned qt_frames, qt_diff, qt_misses, qt_runs;
 static int qt_match(const struct retina_page *p) {
     unsigned seq = __atomic_load_n(&p->serial, __ATOMIC_ACQUIRE);
     unsigned count = p->count;
-    if (!seq || (seq & 1) || !count || count > MAX_RUNS)
+    if (!seq || (seq & 1) || count > MAX_RUNS)
         return 0;
+#ifdef PROBE_RASTER
+    struct qt_render_info info = {p->owner, seq, p->calls, p->type, p->width, p->height, p->flags, count};
+#endif
+    if (!count) {
+#ifdef PROBE_RASTER
+        __atomic_thread_fence(__ATOMIC_ACQUIRE);
+        if (__atomic_load_n(&p->serial, __ATOMIC_RELAXED) == seq)
+            qt_render = info;
+#endif
+        return 0;
+    }
     const uint32_t *x = (const uint32_t *)shared_surface->data;
     unsigned diff = 0;
     for (int i=0; i<RX*RY; ++i)
@@ -26,6 +44,7 @@ static int qt_match(const struct retina_page *p) {
     }
     qt_words = WIDTH*HEIGHT;
     unsigned offset = 0, valid = 0;
+    unsigned first_row = RX, last_row = 0;
     for (unsigned i=0; i<count; ++i) {
         struct retina_run r = p->runs[i];
         if (!r.w || r.w > RX || r.x > RX-r.w || !r.h || r.h > RY ||
@@ -36,6 +55,10 @@ static int qt_match(const struct retina_page *p) {
             continue;
         }
         ++valid;
+        if (r.x < first_row)
+            first_row = r.x;
+        if (r.x + r.w > last_row)
+            last_row = r.x + r.w;
         /* Rotate the four samples together with their parent pixel. */
         for (unsigned y = 0; y < r.h; ++y) {
             const uint32_t *src = p->pixels + 4*(offset+y*r.w);
@@ -57,7 +80,12 @@ static int qt_match(const struct retina_page *p) {
     }
     if (!valid)
         return 0;
-    qt_page = p;
+#ifdef PROBE_RASTER
+    if (info.flags & RETINA_RESTORE_FAILED)
+        ++errors;
+    qt_render = info;
+#endif
+    qt_ink = (struct rows){row_boundary(first_row), row_boundary(last_row)};
     qt_runs += valid;
     ++qt_frames;
     return 1;
@@ -69,7 +97,9 @@ static int qt_scan(void) {
         if (qt_buffer)
             munmap(qt_buffer, sizeof *qt_buffer);
         qt_buffer = NULL;
-        qt_page = NULL;
+#ifdef PROBE_RASTER
+        qt_render = (struct qt_render_info){0};
+#endif
         qt_window = window;
     }
     if (!window || !shared_surface || blanked || locking() || guard.window || keyboard || gpu_off)
@@ -91,6 +121,5 @@ static int qt_scan(void) {
     if (!qt_buffer)
         return 0;
     unsigned latest = __atomic_load_n(&qt_buffer->published, __ATOMIC_ACQUIRE);
-    qt_page = &qt_buffer->pages[latest & 1];
-    return qt_match(qt_page) || qt_match(&qt_buffer->pages[(latest-1) & 1]);
+    return qt_match(&qt_buffer->pages[latest & 1]) || qt_match(&qt_buffer->pages[(latest-1) & 1]);
 }

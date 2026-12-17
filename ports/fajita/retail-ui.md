@@ -199,7 +199,20 @@ The driver receives pixels after Qt 4 has rasterized the text. To retain outline
 
 Build two separate `--probe raster` images with and without `--retina` and verify both captures with `--require-hardware --probe raster`. The [short replay](probe_steps.h) checks unlock, Home, Calculator 0 and 2 + 3 = 5, Settings, a moving list, its return and both swipes Home. The 3.2 s scroll measurement excludes the separate mid-drag readback. The [verifier](probes.py) ties the Qt output to the window owner and checks the full Calculator results and Settings body separately from the original pins.
 
-In one paired 6T comparison, Chinese Settings labels and Calculator keys gained detail. Home labels and artwork were already bitmaps. Qt 4 omitted the large result digits at 2×, so the [pixel check](retina_quality.h) kept their exact original appearance. Settings recorded 131 changed frames at 41.8 fps with a 36 ms P95 interval in the control and 85 at 27.4 fps with a 56 ms P95 interval with enhancement. All 85 used Qt patches. Unlock and Home each measured 18 ms P95 in both runs. These are completed writes during scripted input. Keep the original [motion checks](mcompositor.md) and check visibility and touch separately.
+In the first 2× trial on the paired 6T, Chinese Settings labels and Calculator keys gained detail. Home labels and artwork were already bitmaps. Qt 4 omitted the large result digits at 2×, so the [pixel check](retina_quality.h) kept their exact original appearance. Settings recorded 131 changed frames at 41.8 fps with a 36 ms P95 interval in the control and 85 at 27.4 fps with a 56 ms P95 interval with enhancement. All 85 used Qt patches. Unlock and Home each measured 18 ms P95 in both runs.
+
+#### Scrolling with 2× text
+
+After the normal Qt draw, the adapter trims blank margins from the extra draw, keeping two logical pixels around the ink. NEON checks eight pixels at a time with the same rounding and rejection threshold. Only during this extra work, the [current thread](retina_cores.h) can use the four fastest cores if all eight were available. It then restores and checks its original CPU affinity. Restricted threads keep their existing masks. Display updates cover the changed rows, both old and new text positions and any update missed by the other framebuffer page.
+
+For a separate comparison, a temporary instrumented image alternated the previous (A) and updated (B) 2× paths in one Settings process on the paired 6T. The eight identical 3.2 s scrolls ran in ABBA BAAB order. A ninth scroll and a separate mid-drag capture were excluded. Mean text area fell from 115,206 to 29,704 logical pixels per frame. Rates use the total number of intervals divided by their combined duration. P95 uses the pooled intervals.
+
+| 2× path | Changed frames with 2× text | Frames/s | P95 interval | Intervals over 25 ms |
+| --- | ---: | ---: | ---: | ---: |
+| Previous | 261/261 | 20.7 | 73 ms | 96.9% |
+| Updated | 588/588 | 46.6 | 35 ms | 30.1% |
+
+Individual updated runs ranged from 32.1 to 53.4 fps. A separate boot without the comparison switch passed the raster diagnostic at 36.9 fps and 35 ms P95, with 2× text in all 115 changed frames. Calculator and Settings retained their original 2× reference checks. These are completed display writes during scripted input. Keep the original [motion checks](mcompositor.md) and check visibility and touch separately.
 
 ### Double-resolution stills
 

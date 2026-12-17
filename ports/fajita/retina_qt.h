@@ -1,5 +1,6 @@
 #include "retina.h"
 #include "retina_quality.h"
+#include "retina_cores.h"
 #include <QStaticText>
 #include <QPaintEngine>
 #include <fcntl.h>
@@ -97,20 +98,37 @@ public:
         scratch.setTextOption(text.textOption());
         scratch.setTextWidth(text.textWidth());
         scratch.prepare(matrix * QTransform::fromScale(2, 2), p->font());
-        const QRect r = matrix.mapRect(QRectF(origin, scratch.size())).toAlignedRect()
+        QRect r = matrix.mapRect(QRectF(origin, scratch.size())).toAlignedRect()
             .adjusted(-2, -2, 2, 2).intersected(surface->rect());
         if (r.isEmpty() || r.width() * r.height() > int(MAX_PIXELS-used))
             return false;
         page->flags |= 2;
-        // Write directly into the unpublished page. The 1x background
-        // is private until the corresponding draw has been validated.
+        // Preserve the original background before Qt paints exactly once.
+        // After this point even an unavailable 2x target is a handled draw.
         uint32_t *base = page->base + r.y()*RX + r.x();
+        const int stride = RX*4;
+        const int bytes = r.width()*4;
+        const uchar *before = surface->constScanLine(r.y()) + 4*r.x();
+        for (int y = 0; y < r.height(); ++y)
+            memcpy(base+y*RX, before+y*stride, bytes);
+        native(p, origin, text);
+        page->flags |= 4;
+
+        RasterCores cores(page->flags);
+        // Qt's text width often spans a whole row. In X orientation the
+        // unpainted left/right margins are contiguous runs of scanlines.
+        const uchar *after = surface->constScanLine(r.y()) + 4*r.x();
+        int first, end;
+        if (!ink_rows(reinterpret_cast<const uchar *>(base), after, bytes, r.height(), stride, first, end))
+            return true;
+        r = QRect(r.x(), r.y()+first, r.width(), end-first);
+        base += first*RX;
+        after += first*stride;
         uint32_t *pixels = page->pixels + 4*used;
         QImage high(reinterpret_cast<uchar *>(pixels), r.width()*2, r.height()*2, surface->format());
         if (high.isNull())
-            return false;
+            return true;
         for (int y = 0; y < r.height(); ++y) {
-            memcpy(base+y*RX, surface->constScanLine(r.y()+y)+4*r.x(), r.width()*4);
             uint32_t *dst = pixels + y*4*r.width();
             for (int x = 0; x < r.width(); ++x)
                 dst[2*x] = dst[2*x+1] = base[y*RX+x];
@@ -118,7 +136,7 @@ public:
         }
         QPainter target(&high);
         if (!target.isActive())
-            return false;
+            return true;
         target.setRenderHints(p->renderHints());
         target.setFont(p->font());
         target.setPen(p->pen());
@@ -129,11 +147,8 @@ public:
             target.setClipRegion(p->clipRegion());
         native(&target, origin, scratch);
         target.end();
-        native(p, origin, text);
-        page->flags |= 4;
-        if (!matches_ink(reinterpret_cast<uchar *>(base),
-                         surface->constScanLine(r.y()) + r.x()*4,
-                         high.constBits(), r.width(), r.height(), RX*4))
+        if (!matches_ink(reinterpret_cast<const uchar *>(base), after, high.constBits(),
+                         r.width(), r.height(), stride))
             return true;
         retina_run &run = page->runs[page->count++];
         run.x = r.x();
@@ -142,8 +157,8 @@ public:
         run.h = r.height();
         run.valid = 1;
         used += r.width()*r.height();
-        for (int y=0; y<r.height(); ++y)
-            memcpy(page->base+(y+r.y())*RX+r.x(), surface->constScanLine(r.y()+y)+r.x()*4, r.width()*4);
+        for (int y = 0; y < r.height(); ++y)
+            memcpy(base+y*RX, after+y*stride, bytes);
         return true;
     }
 

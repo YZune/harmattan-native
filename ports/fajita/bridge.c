@@ -500,10 +500,14 @@ static int render_frame(const char *refresh, int snapshot) {
 #endif
 #ifdef WITH_RETINA
         if (rows.end > rows.begin) {
-            int was = density_active;
+            // A glyph can gain or lose detail without a change to its
+            // 1x bounding rows. Cover both footprints before page_rows()
+            // accounts for the inactive page's missed display update.
+            if (density_active)
+                rows = include_ink(rows, qt_ink);
             density_active = qt_scan();
-            if (was || density_active)
-                rows = (struct rows){0, H};
+            if (density_active)
+                rows = include_ink(rows, qt_ink);
         }
 #endif
         int changed = rows.end > rows.begin;

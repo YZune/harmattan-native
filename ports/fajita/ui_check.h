@@ -193,11 +193,11 @@ static void ui_save(const char *label) {
 #ifdef APPS_CHECK
     player_strip(label);
 #endif
-#ifdef WITH_RETINA
-    if (qt_page)
+#if defined(WITH_RETINA) && defined(PROBE_RASTER)
+    if (qt_render.serial)
         printf("WM render=%s active=%d id=%lx pid=%u seq=%u n=%u dev=%u size=%ux%u flags=%u runs=%u\n",
-               label, density_active, qt_window, qt_page->owner, qt_page->serial, qt_page->calls,
-               qt_page->type, qt_page->width, qt_page->height, qt_page->flags, qt_page->count);
+               label, density_active, qt_window, qt_render.owner, qt_render.serial, qt_render.calls,
+               qt_render.type, qt_render.width, qt_render.height, qt_render.flags, qt_render.count);
 #endif
     if (!capture(index)) {
         printf("UI_TEST failed=%s\n", label);

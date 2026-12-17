@@ -71,6 +71,27 @@ static void alternating_pages(void) {
     assert(pair.begin == 320 && pair.end == 321);
 }
 
+static void moving_ink(void) {
+    // A tiny 1x change may coincide with a larger change in refinement.
+    // Cover both positions, including when a page reverts to stock.
+    struct rows previous = {row_boundary(60), row_boundary(132)};
+    struct rows next = {row_boundary(500), row_boundary(591)};
+    struct rows delta = {row_boundary(230), row_boundary(236)};
+    struct rows change = include_ink(include_ink(delta, previous), next);
+    assert(change.begin == previous.begin && change.end == next.end);
+    struct rows missed = {0, 0};
+    struct rows painted = page_rows(&missed, change);
+    assert(painted.begin == previous.begin && painted.end == next.end);
+    painted = page_rows(&missed, include_ink(delta, next));
+    assert(painted.begin == previous.begin && painted.end == next.end);
+    painted = page_rows(&missed, delta);
+    assert(painted.begin == delta.begin && painted.end == next.end);
+    painted = page_rows(&missed, delta);
+    assert(painted.begin == delta.begin && painted.end == delta.end);
+    struct rows full = include_ink((struct rows){0, H}, next);
+    assert(!full.begin && full.end == H);
+}
+
 static void rigid_pan(void) {
     static struct pan_watch pan;
     for (unsigned i = 0; i < SURFACE_BYTES; ++i)
@@ -156,6 +177,7 @@ int main(void) {
     edge_content();
     rigid_pan();
     alternating_pages();
+    moving_ink();
     for (int y = 0; y <= H; ++y)
         assert(row_groups((struct rows){y, y}).end == 0);
     compare_rows(WIDTH * 4);

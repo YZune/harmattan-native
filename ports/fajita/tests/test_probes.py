@@ -3,6 +3,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import tempfile
 import unittest
 
 SRC = Path(__file__).resolve().parents[1]
@@ -131,8 +132,15 @@ class ProbeTests(unittest.TestCase):
                 probes.scroll_offset(image, image, scale)
             self.assertEqual(probes.scroll_offset(image, image[61*stride:]+bytes(61*stride), scale), 61)
 
+    def test_raster_affinity_preserves_masks_and_detects_restore_errors(self):
+        with tempfile.TemporaryDirectory() as work:
+            binary = Path(work)/'cores'
+            subprocess.run(['c++', '-std=c++98', '-Wall', '-Wextra', '-Werror',
+                            SRC/'tests'/'retina_cores.cpp', '-o', binary], check=True)
+            subprocess.run([binary], check=True)
+            subprocess.run([binary, 'missing'], check=True)
+
     def test_raster_rejects_missing_glyph_and_untouched_background(self):
-        import tempfile
         with tempfile.TemporaryDirectory() as work:
             binary = Path(work)/'check'
             subprocess.run(['c++', '-std=c++11', '-Wall', '-Werror', '-I', SRC, '-x', 'c++', '-',
@@ -148,6 +156,34 @@ int main() {
     assert(!matches_ink(bg, bg, high, 1, 2, 8));
     high[0] = high[4] = 240;
     assert(!matches_ink(bg, native, high, 1, 2, 8));
+
+    unsigned char before[120] = {}, after[120] = {};
+    int first, end;
+    after[11] = 1; // outside the eight visible bytes
+    assert(!ink_rows(before, after, 8, 10, 12, first, end));
+    after[4*12+7] = 1;
+    assert(ink_rows(before, after, 8, 10, 12, first, end) && first == 2 && end == 7);
+    after[0] = after[9*12] = 1;
+    assert(ink_rows(before, after, 8, 10, 12, first, end) && first == 0 && end == 10);
+    assert(ink_rows(before, after, 8, 1, 12, first, end) && first == 0 && end == 1);
+
+    // Straddle eight-pixel groups with a padded pitch. The strict
+    // cutoff rejects error/ink == 3/4. A single extra sample crosses
+    // the rounding boundary. Vary its channel and position in the row.
+    for (int w = 1; w <= 33; ++w) {
+        const int pitch = 144;
+        unsigned char blank[pitch*2] = {}, low[pitch*2] = {}, doubled[33*32] = {};
+        for (int x = 0; x < w; ++x) {
+            int c = x % 3, pos = pitch + 4*x + c, top = 16*w + 8*x + c;
+            low[pos] = 100;
+            doubled[top] = 101;
+            doubled[top-c+3] = 255; // unused alpha
+            assert(!matches_ink(blank, low, doubled, w, 2, pitch));
+            doubled[top+8*w+4] = 1;
+            assert(matches_ink(blank, low, doubled, w, 2, pitch));
+            low[pos] = doubled[top] = doubled[top+8*w+4] = 0;
+        }
+    }
 }
 """, text=True, check=True)
             subprocess.run([binary], check=True)
