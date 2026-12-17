@@ -186,6 +186,11 @@ def create(args):
     haptics = manual_feedback or probe == 'feedback'
     trials = getattr(args, 'hot_time', None)
     live = getattr(args, 'live_session', None)
+    companion = getattr(args, 'companion', False)
+    require(not companion or (retail_mode and args.chinese and args.panel_usb and not
+            (ui_check or probe or live or resident_mode or performance or args.storage_survey or
+             manual_feedback or wireless or modem_check or args.usb_network or args.acoustic_check)),
+            '--companion needs a separate paired Chinese offline desktop')
     retina = getattr(args, 'retina', False)
     require(not retina or (args.panel_usb and retail_mode and args.chinese and not
             (wireless or resident_mode or performance or ui_check or args.storage_survey or manual_feedback or live) and
@@ -464,6 +469,10 @@ def create(args):
         role = 'ui-check'
     print('Building', role, rid, flush=True)
     tree = Tree()
+    if companion:
+        import companion_link
+        companion_digest = companion_link.stage(tree, out)
+        flags.append('-DWITH_COMPANION=1')
     trial_plan = None
     init_flags = ()
     if modules is not None:
@@ -651,6 +660,8 @@ def create(args):
         report['live_session'] = live_plan
         if restart:
             report['driver_cycle'] = True
+    if companion:
+        report['companion'] = companion_digest
     if trial_plan:
         report['module_trials'] = trial_plan
     if trace:
@@ -768,7 +779,8 @@ def main():
                      help='resident candidate for boot_a with a fixed read-only system_b payload')
     parser.add_argument('--rehearse-rom', action='store_true',
                         help='rehearse the ROM payload through paired RAM, without storage access to system_b')
-    usb.add_argument('--panel-usb', type=checked_id, help='interactive display status, no screenshots, paired payload delivery with --hardware')
+    usb.add_argument('--panel-usb', type=checked_id, help='interactive display status and paired payload delivery with --hardware')
+    parser.add_argument('--companion', action='store_true', help='enable a separate authenticated MyDocs and screen channel')
     parser.add_argument('--panel-state', type=Path, metavar='KO',
                         help='include the pinned, read-only 6T DCS status module in a panel or standalone build')
     parser.add_argument('--ams641rw', type=Path, metavar='KO',

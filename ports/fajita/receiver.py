@@ -341,7 +341,8 @@ def hardware_ending(report, *, info=None):
 
 
 def listen(manifest, out, timeout=160, *, expected_utc=None, progress=None, wire=None, host_mode=None,
-           trials=None, live_key=None):
+           trials=None, live_key=None, companion=None):
+    require((companion is not None) == ('companion' in manifest), 'unexpected companion receiver')
     require((live_key is not None) == ('live_session' in manifest), 'missing or unexpected live key')
     live = None
     if live_key is not None:
@@ -378,10 +379,13 @@ def listen(manifest, out, timeout=160, *, expected_utc=None, progress=None, wire
             if fd is None:
                 if time.monotonic() - start > 65:
                     break
-                tree = subprocess.check_output(['/usr/sbin/ioreg', '-p', 'IOService', '-r',
-                     '-c', 'IOUSBHostDevice', '-l', '-w0', '-d', '12'],
-                     text=True, errors='replace', timeout=5)
-                candidates = set(ports(tree, device))
+                if companion is not None:
+                    candidates = companion.find_status(device)
+                else:
+                    tree = subprocess.check_output(['/usr/sbin/ioreg', '-p', 'IOService', '-r',
+                         '-c', 'IOUSBHostDevice', '-l', '-w0', '-d', '12'],
+                         text=True, errors='replace', timeout=5)
+                    candidates = set(ports(tree, device))
                 require(len(candidates) <= 1, 'ambiguous USB status interface')
                 if not candidates:
                     time.sleep(.35)
@@ -416,6 +420,8 @@ def listen(manifest, out, timeout=160, *, expected_utc=None, progress=None, wire
                 break
             try:
                 reader.add(data)
+                if companion is not None and sender.sent == len(wire):
+                    companion.observe(reader.report)
             except (ValueError, OSError, zlib.error) as error:
                 if manifest.get('mode') == 'ui-check':
                     raise CaptureError(error, reader) from error

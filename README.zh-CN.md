@@ -6,6 +6,8 @@
 
 项目只维护一套[离线桌面](ports/fajita/desktop.zh-CN.md)，使用原版 Home、应用、[设置和锁屏](ports/fajita/retail-ui.zh-CN.md)，支持中英文输入。已解锁、已配对的一加 6T 可临时启动到 RAM，每轮 2 至 30 分钟。[硬件指南](ports/fajita/hardware.zh-CN.md)介绍 Adreno 630 显示路径、扬声器和设备检查。
 
+[Mac 助手](ports/fajita/mac/README.zh-CN.md)通过 USB 管理 MyDocs、导入照片和音乐、投屏并保存原分辨率 PNG 截屏。需使用带 `--companion` 的配对 RAM 镜像。请在会话结束前将需要保留的文件存回 Mac。
+
 桌面构建必须提供 [`--mcompositor PREFIX`](ports/fajita/mcompositor.zh-CN.md)。PR1.3 原版合成器和诺基亚 Swipe 扩展负责窗口过渡与边缘手势。显示桥读取已合成画面。缺少经校验的驱动或合成器时，桌面无法启动。动作回放从活动显示缓冲核对应用入场、桌面横滑、任务编辑和菜单收起。
 
 同一桌面可[常驻启动](ports/fajita/resident.zh-CN.md)，沿用 A 引导链，从 `boot_a` 启动并只读加载 `system_b` 中经校验的扩展包。「电源管理」提供关机、重启和进入 fastboot。安装将覆盖原系统的部分内容，须经明确授权、备份校验、恢复演练和人工验收。安装后没有会话时限，用户数据仍只在内存中保留。

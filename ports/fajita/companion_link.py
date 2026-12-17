@@ -1,0 +1,227 @@
+# SPDX-License-Identifier: GPL-2.0-only
+"""Private second ACM channel for opt-in, interactive paired desktops."""
+import hmac
+import os
+import plistlib
+import re
+import secrets
+import select
+import struct
+import subprocess
+import termios
+import threading
+import tty
+import zlib
+
+try:
+    from compression import zstd
+except ImportError:  # Python 3.12 / 3.13 or built without libzstd
+    zstd = None
+
+from image import require, sha
+
+
+def stage(tree, out):
+    key = secrets.token_bytes(32)
+    with (out/'companion.key').open('xb') as stream:
+        os.fchmod(stream.fileno(), 0o600)
+        stream.write(key)
+    tree.file('etc/companion-auth', key, 0o400)
+    return sha(key)
+
+
+def read_key(build, meta):
+    path = build/'companion.key'
+    info = path.lstat()
+    require(path.is_file() and not path.is_symlink() and info.st_uid == os.getuid() and
+            info.st_mode & 0o777 == 0o600, 'private companion key required')
+    key = path.read_bytes()
+    require(len(key) == 32 and sha(key) == meta['companion'], 'wrong companion key')
+    return key
+
+
+def verify_image(tree, meta, folder):
+    enabled = 'companion' in meta
+    init, bridge = tree.resolve('init'), tree.resolve('bin/xbridge')
+    require((b'/functions/acm.usb1' in init) == (b'/dev/ttyGS1' in bridge) ==
+            (b'/etc/companion-auth' in bridge) == ('etc/companion-auth' in tree.rows) == enabled,
+            'unexpected companion channel')
+    if enabled:
+        hw = meta.get('hardware') or {}
+        require(meta.get('mode') == 'panel' and meta.get('chinese') is True and
+                meta.get('ams641rw') is True and hw.get('mcompositor') is True and hw.get('wifi') is False and
+                not set(hw).intersection(('resident', 'rom', 'embedded', 'usb_network', 'modem_check',
+                                          'acoustic_check', 'storage_survey')) and
+                not set(meta).intersection(('probe', 'live_session', 'trace_version', 'feedback_test',
+                                            'performance', 'threads', 'maintenance', 'rescue_copy')) and
+                tree.rows['etc/companion-auth'].mode == 0o100400 and
+                tree.resolve('etc/companion-auth') == read_key(folder, meta), 'unpaired companion image')
+
+
+def channels(nodes, device):
+    """Identify both functions by USB interface, never by tty enumeration order."""
+    matches = [d for d in nodes if d.get('idVendor') == 7531 and d.get('idProduct') == 260 and
+               d.get('USB Product Name') == 'Fajita Harmattan RAM' and
+               d.get('USB Serial Number', d.get('kUSBSerialNumberString')) == device]
+    if not matches:
+        return None
+    require(len(matches) == 1, 'ambiguous companion device')
+    found = {}
+
+    def visit(node, interface=None):
+        if node.get('IOObjectClass') == 'IOUSBHostInterface':
+            interface = node.get('bInterfaceNumber')
+        if 'IOCalloutDevice' in node:
+            path = node['IOCalloutDevice']
+            require(interface in (0, 1, 2, 3) and interface//2 not in found and
+                    re.fullmatch(r'/dev/cu\.usbmodem[a-zA-Z0-9_.-]+', path) and path not in found.values(),
+                    'unexpected companion interface')
+            found[interface//2] = path
+        for child in node.get('IORegistryEntryChildren', ()):
+            visit(child, interface)
+
+    visit(matches[0])
+    return (found[0], found[1]) if len(found) == 2 else None
+
+
+HEADER = struct.Struct('<4s16sIIII')
+ENTRY = struct.Struct('<BBQ')
+LIMIT = 48 << 20
+OPS = ('list', 'get', 'put', 'mkdir', 'rename', 'delete', 'preview', 'screen', 'photos', 'tracks')
+
+
+class FileError(Exception):
+    """Linux errno from a complete, authenticated response."""
+
+
+def entries(data):
+    result = []
+    while data:
+        require(len(data) >= ENTRY.size, 'short directory entry')
+        folder, size, length = ENTRY.unpack_from(data)
+        end = ENTRY.size + size
+        require(folder in (0, 1) and size and end <= len(data), 'invalid directory entry')
+        name = bytes(data[ENTRY.size:end]).decode()
+        require(not name.startswith('.') and not set(name).intersection('/\\') and
+                all(ord(c) >= 32 and ord(c) != 127 for c in name), 'invalid name')
+        result.append(dict(name=name, folder=bool(folder), size=length))
+        data = data[end:]
+    return result
+
+
+def pixels(data, op, codec=0):
+    size = 1080 * 2340 * 4 // (9 if op == 'preview' else 1)
+    require(codec == 0 or (codec == 1 and zstd is not None and op == 'preview'), 'unexpected screen codec')
+    decoder = zstd.ZstdDecompressor() if codec else zlib.decompressobj()
+    frame = decoder.decompress(data, size+1)
+    require(decoder.eof and not decoder.unused_data and len(frame) == size, 'invalid frame')
+    return frame
+
+
+class Link:
+    """Exactly one outstanding request. Never retry a mutation or a bad tag."""
+    def __init__(self, key, serve, failure):
+        self.key = key
+        self.serve, self.failure = serve, failure
+        self.started = False
+        self.seq = 0
+        self.preview = None
+
+    def find_status(self, device):
+        tree = subprocess.check_output(['/usr/sbin/ioreg', '-p', 'IOService', '-r',
+             '-c', 'IOUSBHostDevice', '-l', '-a', '-d', '12'], timeout=5)
+        # ioreg emits zero bytes between fastboot disconnect and ACM enumeration.
+        pair = channels(plistlib.loads(tree), device) if tree else None
+        if not pair:
+            return set()
+        status, self.path = pair
+        return {status}
+
+    def observe(self, report):
+        if self.started or b'\nEarly return:' in report or b'\nVIEWER_EXIT=' in report:
+            return
+        if all(row in report for row in (b'\nPACK result=0\n', b'\nMODE desktop=ready\n',
+                                         b'\nPROCESS Swipe /usr/bin/mcompositor ', b' libnokiaswipeextension.so=1 ',
+                                         b'\nPROCESS FileMiner ', b'\nDCS phase=settled ')):
+            self.started = True
+            threading.Thread(target=self.run, daemon=True).start()
+
+    def run(self):
+        try:
+            self.fd = os.open(self.path, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
+            try:
+                tty.setraw(self.fd, termios.TCSANOW)
+                self.write(b'HC01')
+                self.nonce = self.read(16)
+                self.request('list')  # Authenticate the peer before accepting any user data.
+                self.serve(self)
+            finally:
+                os.close(self.fd)
+        except Exception as error:
+            self.failure(error)
+
+    def write(self, data):
+        view = memoryview(data)
+        while view:
+            require(select.select([], [self.fd], [], 10)[1], 'USB write timeout')
+            try:
+                sent = os.write(self.fd, view[:65536])
+            except BlockingIOError:
+                continue
+            require(sent > 0, 'USB write stalled')
+            view = view[sent:]
+
+    def read(self, n):
+        value = bytearray()
+        while len(value) < n:
+            require(select.select([self.fd], [], [], 12)[0], 'USB read timeout')
+            try:
+                data = os.read(self.fd, min(65536, n-len(value)))
+            except BlockingIOError:
+                continue
+            require(data, 'USB closed')
+            value.extend(data)
+        return value
+
+    def request(self, op, path='', extra=b''):
+        name = path.encode()
+        if len(name) > 1024 or len(extra) > LIMIT:
+            raise FileError(27)
+        follow = op == 'next'
+        arg = len(name)
+        if follow or op == 'preview':
+            require(not name and not extra and (not follow or self.preview is not None), 'invalid preview request')
+            op = 'preview'
+            arg = int(zstd is not None) | (2 if follow else 0)
+        self.seq += 1
+        head = HEADER.pack(b'HC01', self.nonce, self.seq, OPS.index(op)+1, arg, len(name)+len(extra))
+        mac = hmac.new(self.key, head+name, 'sha256')
+        mac.update(extra)
+        self.write(head+name)
+        self.write(extra)
+        self.write(mac.digest())
+        head = self.read(HEADER.size)
+        magic, nonce, seq, status, arg, size = HEADER.unpack(head)
+        require(magic == b'HR01' and nonce == self.nonce and seq == self.seq and size <= LIMIT,
+                'unexpected response')
+        data = self.read(size)
+        mac = hmac.new(self.key, head, 'sha256')
+        mac.update(data)
+        require(hmac.compare_digest(mac.digest(), self.read(32)), 'bad companion tag')
+        if status:
+            raise FileError(status)
+        if op == 'list':
+            return dict(items=entries(memoryview(data)), free=arg), b''
+        if op in ('preview', 'screen'):
+            if follow and not size:
+                require(not arg, 'unexpected preview heartbeat')
+                return {}, b''
+            frame = pixels(data, op, arg)
+            if op == 'preview':
+                if follow and frame == self.preview:
+                    return {}, b''
+                self.preview = frame
+            return {}, frame
+        if op in ('tracks', 'photos'):
+            return dict(count=arg), b''
+        return dict(free=arg), data

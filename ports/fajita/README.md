@@ -8,6 +8,8 @@ The [hardware guide](hardware.md) covers separate 6T diagnostics, Adreno scaling
 
 The [resident desktop](resident.md) uses the current A boot chain. Open the power menu from the **Power** icon. Holding the physical key does not open this menu. The device-specific installer is separate from the RAM launcher. Testing this code in RAM leaves any earlier installation unchanged.
 
+The [Mac companion](mac/README.md) adds a second USB interface only with `--companion`. Use its app to start that paired RAM build for MyDocs, media import, mirroring and screenshots.
+
 ## What to try
 
 - Swipe sideways on Home to switch between applications, tasks and Events. Tap an icon to launch an app or a task to return to its window.
@@ -43,7 +45,7 @@ Run commands from the repository root. Provide Python 3.12 or newer, Clang and l
 
 Prepare the firmware and Qt SDK installer listed in [original media](../../docs/guest-inputs.md). Here the installer is only an archive. Set `LZO_LIBRARY` to the local LZO shared library and `APK_SOURCE` to a local package directory. With no options, `collect_packages.py` prints the filenames and SHA-256 digests. It accepts a mirror hierarchy, flat original APK filenames or the cache names in the input lock. Use the locked Alpine and postmarketOS versions. Stop if an exact input is unavailable. Each output directory must be new.
 
-For the tested configuration, set `PANEL_USB_ID` to a private, stable identifier for this handset, using `HT6` followed by ten uppercase hexadecimal digits. Keep it separate from the build ID. [Panel status](panel_report.h) in the desktop uses a single outbound USB serial report for startup, power, display driver state, filtered kernel messages and touch counts. The panel build accepts real input and excludes automated replay, screenshots and Notes extraction.
+For the tested configuration, set `PANEL_USB_ID` to a private, stable identifier for this handset, using `HT6` followed by ten uppercase hexadecimal digits. Keep it separate from the build ID. [Panel status](panel_report.h) in the desktop uses a single outbound USB serial report for startup, power, display driver state, filtered kernel messages and touch counts. The default panel build accepts real input and excludes automated replay, screenshots and Notes extraction.
 
 For the AMS641RW build, set `SDM_SOURCE` and `PANEL_SOURCE` to local copies of the SDM845 archive and the v6.19 panel source file identified by [inputs.json](inputs.json). Set `GNUMAKE` to GNU Make 4.4.1 and `NATIVE_SDK` to the SDK directory with `llvm/bin` and `sysroot`. [build_panel.py](build_panel.py) targets macOS arm64 with Apple Clang 21.0.0 and the OpenHarmony native LLVM 15.0.4 toolchain. It reads IKCONFIG from the locked kernel, builds the built-in export table with SDK Clang and prepares the external modules with Apple Clang. The normal RAM image uses both byte-verified panel modules. Desktop builds also require the [light, proximity and accelerometer drivers](services.md) produced by the same command. Keep `fajita_apds.ko` and `fajita_accel.ko` next to `fajita_ams641rw.ko`. The same command produces `fajita_vibra.ko`. Only the two [haptics diagnostics](services.md#haptic-feedback) include that module. Only the [paired launch diagnostics](retail-ui.md#switching-kernel-modules-in-ram) can add a locked trial pair or substitute the dedicated [AMS641RW diagnostic driver](retail-ui.md#switching-backlight-code-in-ram). Kbuild needs several GiB of local scratch space. A different toolchain may produce a different digest.
 

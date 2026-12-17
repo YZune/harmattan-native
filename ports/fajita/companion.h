@@ -1,0 +1,268 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
+/* Separate, authenticated ACM channel on an opt-in paired RAM desktop.
+ * The worker owns USB, encoding and files. No host input reaches X or PID 1. */
+#if !defined(WITH_MCOMPOSITOR) || defined(WITH_RESIDENT) || defined(UI_CHECK) || defined(WITH_WEB)
+#error "Use an isolated interactive desktop for the Mac companion"
+#endif
+#include <dlfcn.h>
+#include <grp.h>
+#include <linux/futex.h>
+#include <linux/if_alg.h>
+#include <sys/prctl.h>
+#include <sys/socket.h>
+#include <sys/wait.h>
+#include <termios.h>
+#include "companion_files.h"
+#include "companion_preview.h"
+
+struct share_packet {
+    char magic[4];
+    unsigned char nonce[16];
+    uint32_t seq, op, arg, size;
+};
+_Static_assert(sizeof(struct share_packet) == 36, "wire header");
+
+static struct {
+    int request;
+    long until;
+    struct preview preview;
+    unsigned char pixels[W*H*4];
+} *mirror;
+
+static void share_wake(int *word) {
+    syscall(SYS_futex, word, FUTEX_WAKE, 1, NULL, NULL, 0);
+}
+
+static int share_wait(int *word, int expected, long end) {
+    long left = end - msec();
+    if (left <= 0)
+        return 0;
+    struct timespec timeout = {left / 1000, left % 1000 * 1000000};
+    syscall(SYS_futex, word, FUTEX_WAIT, expected, &timeout, NULL, 0);
+    return 1;
+}
+
+/* Called by the writer after a successful flip, or with an empty queue
+ * for a screenshot / first frame. Never sample a pending or inactive page. */
+static void share_page(const unsigned char *pixels, struct rows rows) {
+    static int writer = 2, last = -1;
+    static unsigned flip;
+    int request = __atomic_load_n(&mirror->request, __ATOMIC_ACQUIRE);
+    if (!request && (!pixels || msec() >= __atomic_load_n(&mirror->until, __ATOMIC_ACQUIRE)))
+        return;
+    if (!front_active())
+        return;
+    const unsigned char *front = pages.data[pages.front];
+    if (request == 1) {
+        for (int y = 0; y < H; ++y)
+            memcpy(mirror->pixels + y*W*4, front + y*stride, W*4);
+    } else {
+        /* Rebuild once from the active page after a gap. During motion
+         * the exact rows just copied to scanout are still CPU accessible. */
+        if (!pixels || last < 0 || flip + 1 != pages.flips) {
+            pixels = front;
+            rows = (struct rows){0, H};
+        }
+        preview_publish(&mirror->preview, &writer, &last, pixels, stride, rows);
+        flip = pages.flips;
+        share_wake(&mirror->preview.mailbox);
+    }
+    if (request) {
+        __atomic_store_n(&mirror->request, 0, __ATOMIC_RELEASE);
+        share_wake(&mirror->request);
+    }
+}
+
+extern int compress2(unsigned char *, unsigned long *, const unsigned char *, unsigned long, int);
+static size_t (*share_zstd)(void *, size_t, const void *, size_t, int);
+
+/* PREVIEW bit 0 accepts Zstandard, bit 1 already has an image. Long poll
+ * only on follow-up requests, returning an authenticated empty heartbeat. */
+static int share_capture(unsigned step, unsigned flags, unsigned char *out, unsigned *size, unsigned *codec) {
+    static int reader = 1;
+    long now = msec();
+    int follow = step == 3 && (flags & 2) &&
+                 now < __atomic_load_n(&mirror->until, __ATOMIC_ACQUIRE);
+    /* Keep publishing while a large response is still in transit. A
+     * screenshot can consume a flip, so invalidate the preview there. */
+    __atomic_store_n(&mirror->until, step == 3 ? now + 2500 : 0, __ATOMIC_RELEASE);
+    if (!follow) {
+        __atomic_store_n(&mirror->request, step, __ATOMIC_RELEASE);
+        while (__atomic_load_n(&mirror->request, __ATOMIC_ACQUIRE))
+            if (!share_wait(&mirror->request, step, now + 2500))
+                return ETIMEDOUT;
+    }
+    const unsigned char *data = mirror->pixels;
+    unsigned length = sizeof mirror->pixels;
+    if (step == 3) {
+        while (!preview_take(&mirror->preview, &reader)) {
+            int pending = __atomic_load_n(&mirror->preview.mailbox, __ATOMIC_ACQUIRE);
+            if (!(pending & PREVIEW_NEW) && !share_wait(&mirror->preview.mailbox, pending, now + 100))
+                return follow ? 0 : EIO;
+        }
+        data = mirror->preview.frame[reader];
+        length = PREVIEW_BYTES;
+        if ((flags & 1) && share_zstd) {
+            size_t n = share_zstd(out, SHARE_LIMIT, data, length, 1);
+            if (n && n <= SHARE_LIMIT) {
+                *codec = 1;
+                *size = n;
+                return 0;
+            }
+        }
+    }
+    unsigned long n = SHARE_LIMIT;
+    if (compress2(out, &n, data, length, 1))
+        return EIO;
+    *size = n;
+    return 0;
+}
+
+/* Only aggregate, read-only PR1.3 media counts. No host-supplied query. */
+static int share_count(unsigned op, unsigned *count) {
+    const char *query = op == SHARE_PHOTOS ?
+        "SELECT COUNT(?u) WHERE { ?u a nmm:Photo ; tracker:available true }" :
+        "SELECT COUNT(?u) WHERE { ?u a nmm:MusicPiece ; tracker:available true }";
+    int p[2], status;
+    if (pipe2(p, O_CLOEXEC))
+        return EIO;
+    pid_t child = fork();
+    if (!child) {
+        alarm(4);
+        if (dup2(p[1], 1) >= 0)
+            execl("/usr/bin/tracker-sparql", "tracker-sparql", "--query", query, (char *)NULL);
+        _exit(1);
+    }
+    close(p[1]);
+    char buf[256] = {0};
+    int ok = child > 0 && waitpid(child, &status, 0) == child && !status &&
+             read(p[0], buf, sizeof buf - 1) > 0 && sscanf(buf, "Results: %u", count) == 1;
+    close(p[0]);
+    return ok ? 0 : EIO;
+}
+
+static int share_io(int fd, void *data, unsigned n, int sending) {
+    unsigned char *p = data;
+    while (n) {
+        struct pollfd tty = {fd, sending ? POLLOUT : POLLIN, 0};
+        if (poll(&tty, 1, 10000) != 1 || !(tty.revents & tty.events))
+            return 0;
+        ssize_t result = sending ? write(fd, p, n) : read(fd, p, n);
+        if (result < 0 && (errno == EAGAIN || errno == EINTR))
+            continue;
+        if (result <= 0)
+            return 0;
+        n -= result;
+        p += result;
+    }
+    return 1;
+}
+
+static int share_mac(int hash, const struct share_packet *head, const unsigned char *data,
+                     unsigned char tag[32]) {
+    int fd = accept(hash, NULL, NULL);
+    if (fd < 0)
+        return 0;
+    unsigned n = head->size;
+    int ok = send(fd, head, sizeof *head, n ? MSG_MORE : 0) == sizeof *head;
+    while (ok && n) {
+        unsigned part = n > 32768 ? 32768 : n;
+        ok = send(fd, data, part, n > part ? MSG_MORE : 0) == part;
+        data += part;
+        n -= part;
+    }
+    ok = ok && read(fd, tag, 32) == 32;
+    close(fd);
+    return ok;
+}
+
+static void share_serve(int tty, int hash, int root) {
+    unsigned char *body = malloc(SHARE_LIMIT + SHARE_PATH), tag[32], expected[32], nonce[16];
+    char hello[4];
+    struct pollfd poller = {tty, POLLIN, 0};
+    if (!body || poll(&poller, 1, 60000) <= 0 || !share_io(tty, hello, 4, 0) ||
+        memcmp(hello, "HC01", 4) || syscall(SYS_getrandom, nonce, 16, 0) != 16 ||
+        !share_io(tty, nonce, 16, 1))
+        return;
+    for (unsigned seq = 1; seq; ++seq) {
+        struct share_packet h;
+        if (poll(&poller, 1, -1) <= 0 || !share_io(tty, &h, sizeof h, 0) ||
+            memcmp(h.magic, "HC01", 4) || memcmp(nonce, h.nonce, 16) || h.seq != seq ||
+            h.size > SHARE_LIMIT + SHARE_PATH || !share_io(tty, body, h.size, 0) ||
+            !share_io(tty, tag, 32, 0) || !share_mac(hash, &h, body, expected))
+            return;
+        unsigned diff = 0;
+        for (unsigned i = 0; i < 32; i++)
+            diff |= tag[i] ^ expected[i];
+        if (diff)
+            return;
+        unsigned n = 0, arg = 0;
+        int error = EINVAL;
+        int preview = h.op == SHARE_PREVIEW && !h.size && h.arg <= 3;
+        if (preview) {
+            error = share_capture(3, h.arg, body, &n, &arg);
+        } else if (h.op >= SHARE_LS && h.op <= SHARE_DELETE) {
+            error = share_files(root, h.op, body, h.arg, h.size, body, &n);
+            arg = share_space(root);
+        } else if (!h.size && !h.arg) {
+            if (h.op == SHARE_SCREEN)
+                error = share_capture(1, 0, body, &n, &arg);
+            else if (h.op == SHARE_PHOTOS || h.op == SHARE_TRACKS)
+                error = share_count(h.op, &arg);
+        }
+        memcpy(h.magic, "HR01", 4);
+        h.op = error;
+        h.arg = arg;
+        h.size = error ? 0 : n;
+        /* After a timeout the producer may still own the pixel buffer. */
+        if (!share_mac(hash, &h, body, tag) || !share_io(tty, &h, sizeof h, 1) ||
+            !share_io(tty, body, h.size, 1) || !share_io(tty, tag, 32, 1) || error == ETIMEDOUT)
+            return;
+        if (preview) {
+            /* Count inactivity from the completed reply. Never revive an
+             * expired buffer after a stalled host or cable. */
+            long idle = msec() + 250;
+            if (idle < __atomic_load_n(&mirror->until, __ATOMIC_ACQUIRE))
+                __atomic_store_n(&mirror->until, idle, __ATOMIC_RELEASE);
+        }
+    }
+}
+
+static int share_start(void) {
+    mirror = mmap(NULL, sizeof *mirror, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+    if (mirror == MAP_FAILED)
+        return 0;
+    pid_t parent = getpid(), pid = fork();
+    if (pid)
+        return pid > 0;
+    /* Fork before opening X, DRM and input devices. Drop inherited descriptors
+     * including the card endpoint, then keep stdio out of all IPC channels. */
+    if (syscall(SYS_close_range, 0, ~0U, 0) || open("/dev/null", O_RDWR) != 0 ||
+        dup(0) != 1 || dup(0) != 2)
+        _exit(1);
+    int tty = open("/dev/ttyGS1", O_RDWR | O_NONBLOCK | O_NOCTTY | O_CLOEXEC);
+    int key = open("/etc/companion-auth", O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    struct termios raw;
+    unsigned char secret[33];
+    if (tty < 0 || tcgetattr(tty, &raw) || key < 0 || read(key, secret, sizeof secret) != 32)
+        _exit(1);
+    close(key);
+    cfmakeraw(&raw);
+    if (tcsetattr(tty, TCSANOW, &raw) || setgroups(0, NULL) || setgid(1000) || setuid(1000) ||
+        getuid() != 1000 || prctl(PR_SET_DUMPABLE, 0) || prctl(PR_SET_PDEATHSIG, SIGKILL) ||
+        getppid() != parent)
+        _exit(1);
+    int root = share_dir(AT_FDCWD, "/home/user/MyDocs");
+    struct sockaddr_alg sa = {.salg_family = AF_ALG, .salg_type = "hash", .salg_name = "hmac(sha256)"};
+    int hash = socket(AF_ALG, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
+    if (root < 0 || mkdirat(root, "Pictures", 0700) || mkdirat(root, "Music", 0700) ||
+        hash < 0 || bind(hash, (struct sockaddr *)&sa, sizeof sa) ||
+        setsockopt(hash, SOL_ALG, ALG_SET_KEY, secret, 32))
+        _exit(1);
+    explicit_bzero(secret, sizeof secret);
+    void *lib = dlopen("/xl/lib/libzstd.so.1", RTLD_NOW | RTLD_LOCAL);
+    if (lib)
+        share_zstd = dlsym(lib, "ZSTD_compress");
+    share_serve(tty, hash, root);
+    _exit(0);
+}

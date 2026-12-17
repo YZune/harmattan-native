@@ -208,6 +208,8 @@ def _checked_image(folder, *, check_shader, clock_libs=False):
     hot_modules.verify(tree, meta, lock)
     import live_session
     live_session.verify_image(tree, meta, folder)
+    import companion_link
+    companion_link.verify_image(tree, meta, folder)
     import panel_dev
     panel_dev.verify_image(tree, meta)
     require(meta['retail_sha256'] == lock['retail_rootfs'], 'wrong PR1.3 source')

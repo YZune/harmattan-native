@@ -8,6 +8,8 @@
 
 [常驻桌面](resident.zh-CN.md)使用当前的 A 启动链。电源菜单只能从桌面的「电源管理」图标打开。长按实体键不会调出这个菜单。设备专用安装器和 RAM 启动器分开，临时验证不改变已安装的旧版本。
 
+仅使用 `--companion` 构建的[Mac 助手版](mac/README.zh-CN.md)增加第二个 USB 接口。用助手启动该配对 RAM 版，可管理 MyDocs、导入媒体、投屏和截屏。
+
 ## 使用范围
 
 - 在 Home 左右滑动切换应用、任务和事件。点图标启动应用，点任务卡恢复窗口。
@@ -43,7 +45,7 @@
 
 按[原始介质说明](../../docs/guest-inputs.zh-CN.md)准备固件和 Qt SDK 安装包。这里只将安装包当作压缩文件读取。设置 `LZO_LIBRARY` 和 `APK_SOURCE`，分别指向本机 LZO 动态库和本地软件包目录。`collect_packages.py` 不带参数时列出文件名与 SHA-256，支持按镜像目录结构、原始 APK 文件名或输入锁中的缓存名收集文件。使用锁定的 Alpine 和 postmarketOS 版本，缺少精确输入时停止。所有输出目录都应为新目录。
 
-复现已验证配置时，为这台手机设置固定的私有 `PANEL_USB_ID`，格式为 `HT6` 后接十个大写十六进制字符，与构建编号分开。交互会话的[屏幕状态回传](panel_report.h)通过单向 USB 串口发送启动过程、电量、显示驱动状态、筛选后的内核信息和触摸计数。此版本接受真人操作，不包含自动点击、截图或备忘数据库提取。
+复现已验证配置时，为这台手机设置固定的私有 `PANEL_USB_ID`，格式为 `HT6` 后接十个大写十六进制字符，与构建编号分开。交互会话的[屏幕状态回传](panel_report.h)通过单向 USB 串口发送启动过程、电量、显示驱动状态、筛选后的内核信息和触摸计数。默认版本接受真人操作，不包含自动点击、截图或备忘数据库提取。
 
 构建 AMS641RW 版本时，按[输入锁](inputs.json)指定的地址和摘要，准备 SDM845 源码归档和 v6.19 面板驱动单文件，将本地路径分别设为 `SDM_SOURCE`、`PANEL_SOURCE`。`GNUMAKE` 指向 GNU Make 4.4.1 可执行文件，`NATIVE_SDK` 指向包含 `llvm/bin` 和 `sysroot` 的 SDK 目录。[build_panel.py](build_panel.py) 面向 macOS arm64，使用 Apple Clang 21.0.0 与 OpenHarmony 原生 LLVM 15.0.4 工具链。它从锁定的内核读出 IKCONFIG 配置，由 SDK Clang 生成内置符号导出表，Apple Clang 准备并编译外部模块。常规 RAM 镜像使用两个通过摘要比对的面板模块。桌面构建还需要同一命令生成的[环境光、接近和加速度计驱动](services.zh-CN.md)。请将 `fajita_apds.ko`、`fajita_accel.ko` 与 `fajita_ams641rw.ko` 放在同一目录。同一命令还会生成 `fajita_vibra.ko`，该模块仅打包进两种[触觉专项](services.zh-CN.md#触觉反馈)。只有[配对启动专项](retail-ui.zh-CN.md#在-ram-中切换内核模块)可增加一对锁定的试验模块，或改用[专用 AMS641RW 诊断驱动](retail-ui.zh-CN.md#在-ram-中切换背光代码)。Kbuild 需要数 GiB 本地临时空间。更换工具链可能导致摘要变化。
 

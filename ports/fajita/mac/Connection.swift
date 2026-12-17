@@ -1,0 +1,237 @@
+// SPDX-License-Identifier: GPL-2.0-only
+import AppKit
+import Observation
+
+struct Configuration: Decodable {
+    let python, sessions: String
+    let seconds: Int
+    let lame: String?
+
+    static func load() throws -> Self {
+        let url = Bundle.main.resourceURL!.appending(path: "desktop.json")
+        return try JSONDecoder().decode(Self.self, from: Data(contentsOf: url))
+    }
+}
+
+struct Item: Decodable, Identifiable, Hashable {
+    let name: String
+    let size: Int64
+    let folder: Bool
+    var id: String { name }
+}
+
+struct Reply: Decodable {
+    let event: String
+    let length: Int
+    var items: [Item]?
+    var message: String?
+    var error, count, free: Int?
+}
+
+struct Failure: LocalizedError {
+    let errorDescription: String?
+    init(_ message: String) { errorDescription = message }
+    init(code: Int) {
+        self.init([2: "文件夹或文件已不存在，请刷新。", 13: "无法访问该项目。",
+                   17: "已有同名项目，请先重命名。", 20: "无法打开这个文件夹。",
+                   22: "名称无效，请避免隐藏名称、路径分隔符和控制字符。",
+                   27: "单个文件最多 48 MiB，路径最多 1024 字节。",
+                   28: "本轮会话可用空间不足，请先导出并清理文件。",
+                   39: "文件夹里还有内容，请先移出或删除其中的文件。",
+                   110: "未能及时读取屏幕。"][code] ?? "手机未完成操作（错误 \(code)）。")
+    }
+}
+
+private struct Query: Encodable {
+    let op, path: String
+    let length: Int
+}
+
+// One newline-terminated header followed by exactly length bytes. Binary file
+// contents and pixel buffers never pass through a shell, JSON string or log.
+private struct Reader {
+    let pipe: FileHandle
+    var buffer = Data()
+
+    mutating func next() throws -> (Reply, Data)? {
+        while !buffer.contains(10) {
+            guard buffer.count < 8 << 20 else { throw Failure("响应头过长。") }
+            let chunk = pipe.availableData
+            if chunk.isEmpty { return nil }
+            buffer.append(chunk)
+        }
+        let end = buffer.firstIndex(of: 10)!
+        let reply = try JSONDecoder().decode(Reply.self, from: buffer[..<end])
+        guard (0...(48 << 20)).contains(reply.length) else { throw Failure("响应长度无效。") }
+        buffer.removeSubrange(...end)
+        while buffer.count < reply.length {
+            let chunk = pipe.availableData
+            guard !chunk.isEmpty else { throw Failure("数据传输中断。") }
+            buffer.append(chunk)
+        }
+        let payload = Data(buffer.prefix(reply.length))
+        buffer.removeFirst(reply.length)
+        return (reply, payload)
+    }
+}
+
+@MainActor @Observable
+final class Connection {
+    let config = try? Configuration.load()
+    var status = "请用 USB 连接已配对的一加 6T，进入 fastboot 模式。"
+    var ready = false
+    var active = false
+    var remainingUntil: Date?
+    var error: String?
+    var free: Int?
+    var activity = ""
+    var screenshot: URL?
+    var receiving = false
+    private var input: FileHandle?
+    private var process: Process?
+    private var waiting: CheckedContinuation<(Reply, Data), Error>?
+    private var power: NSObjectProtocol?
+    private var terminal = false
+
+    var busy: Bool { !activity.isEmpty || receiving }
+
+    func start() {
+        guard !active, let config, let folder = Bundle.main.resourceURL else { return }
+        let proc = Process(), outgoing = Pipe(), incoming = Pipe()
+        let log = URL(filePath: config.sessions).appending(path: "\(UUID().uuidString).log")
+        guard FileManager.default.createFile(atPath: log.path, contents: nil, attributes: [.posixPermissions: 0o600]),
+              let errors = try? FileHandle(forWritingTo: log) else {
+            error = "无法创建本次会话记录。"
+            return
+        }
+        proc.executableURL = URL(filePath: config.python)
+        proc.arguments = ["-I", "-B", "-u", folder.appending(path: "ports/fajita/mac/session.py").path,
+                          folder.appending(path: "desktop.json").path, "boot"]
+        proc.standardInput = outgoing
+        proc.standardOutput = incoming
+        proc.standardError = errors
+        do { try proc.run() } catch {
+            self.error = "无法启动配对工具。请检查本机 Python 3.12 和助手安装位置。"
+            return
+        }
+        process = proc
+        input = outgoing.fileHandleForWriting
+        active = true
+        terminal = false
+        status = "正在核验镜像、增强包和私有配对文件…"
+        power = ProcessInfo.processInfo.beginActivity(options: .idleSystemSleepDisabled, reason: "Harmattan USB")
+        let handle = incoming.fileHandleForReading
+        Task.detached {
+            var reader = Reader(pipe: handle)
+            do {
+                while let (reply, data) = try reader.next() {
+                    await self.receive(reply, data)
+                }
+            } catch {
+                try? handle.close()
+            }
+            proc.waitUntilExit()
+            await self.ended()
+        }
+    }
+
+    private func ended() {
+        if !terminal { status = "会话工具意外退出，请检查手机状态和本次记录。" }
+        disconnect()
+        active = false
+        input = nil
+        process = nil
+        if let power { ProcessInfo.processInfo.endActivity(power) }
+        power = nil
+    }
+
+    private func disconnect() {
+        ready = false
+        remainingUntil = nil
+        free = nil
+        waiting?.resume(throwing: Failure("会话已断开，请检查手机和本次记录。"))
+        waiting = nil
+        receiving = false
+    }
+
+    private func receive(_ reply: Reply, _ data: Data) {
+        switch reply.event {
+        case "checking": status = "正在核对配对设备、电压与 A/B 槽位…"
+        case "booted": status = "手机已应答，正在通过 USB 载入桌面资源…"
+        case "desktop": status = "正在启动 PR1.3 桌面和媒体索引服务…"
+        case "timer":
+            remainingUntil = Date().addingTimeInterval(Double(config?.seconds ?? 0))
+        case "ready": ready = true
+        case "reply":
+            guard ready else { return }
+            if let free = reply.free { self.free = free }
+            let continuation = waiting
+            waiting = nil
+            receiving = false
+            if let code = reply.error { continuation?.resume(throwing: Failure(code: code)) }
+            else { continuation?.resume(returning: (reply, data)) }
+        case "lost", "ending", "returned", "finished", "failed":
+            disconnect()
+            switch reply.event {
+            case "lost": status = "数据连接中断，请保持 USB 连接，等待手机返回。"
+            case "ending": status = "正在等待手机返回 fastboot，请保持 USB 连接。"
+            case "returned": status = "已核对返回设备和 A/B 槽位，正在检查桌面报告…"
+            case "finished":
+                terminal = true
+                status = "本轮已结束，手机已返回 fastboot，A/B 槽位状态未变。"
+            default:
+                terminal = true
+                status = reply.message ?? "未完成配对检查。"
+            }
+        default: break
+        }
+    }
+
+    func request(_ op: String, path: String = "", bytes: Data = Data()) async throws -> (Reply, Data) {
+        guard ready, let input, waiting == nil else { throw Failure("设备未连接或正在处理其他请求。") }
+        guard bytes.count <= 48 << 20 else { throw Failure(code: 27) }
+        let header = try JSONEncoder().encode(Query(op: op, path: path, length: bytes.count)) + Data([10])
+        receiving = true
+        return try await withCheckedThrowingContinuation { continuation in
+            waiting = continuation
+            Task.detached {
+                do {
+                    try input.write(contentsOf: header)
+                    if !bytes.isEmpty { try input.write(contentsOf: bytes) }
+                } catch {
+                    await self.writeFailed(input)
+                }
+            }
+        }
+    }
+
+    private func writeFailed(_ handle: FileHandle) {
+        guard input === handle else { return }
+        disconnect()
+        status = "数据写入失败，请保持 USB 连接，等待手机返回。"
+    }
+
+    func saveScreen(copy: Bool = false) async {
+        guard activity.isEmpty else { return }
+        activity = "正在截屏…"
+        defer { activity = "" }
+        do {
+            while receiving { try await Task.sleep(for: .milliseconds(20)) }
+            try Task.checkCancellation()
+            let (_, pixels) = try await request("screen")
+            let png = try Media.png(pixels)
+            if copy {
+                NSPasteboard.general.clearContents()
+                guard NSPasteboard.general.setData(png, forType: .png) else { throw Failure("无法写入剪贴板。") }
+            } else {
+                let panel = NSSavePanel()
+                panel.allowedContentTypes = [.png]
+                let stamp = Date.now.ISO8601Format().replacingOccurrences(of: ":", with: "-")
+                panel.nameFieldStringValue = "Harmattan \(stamp).png"
+                guard panel.runModal() == .OK, let url = panel.url else { return }
+                try png.write(to: url, options: .atomic)
+                screenshot = url
+            }
+        } catch { self.error = error.localizedDescription }
+    }
+}

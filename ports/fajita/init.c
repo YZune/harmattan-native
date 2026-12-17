@@ -1,4 +1,4 @@
-/* Single-use Linux initramfs for a 6T. No disk mounts or USB command channel. */
+/* Single-use Linux initramfs for a 6T. No disk mounts. */
 #define _GNU_SOURCE
 #include <unistd.h>
 #include <sys/mount.h>
@@ -109,6 +109,11 @@ static int gadget(void) {
         mkdir(G "/functions/acm.usb0", 0700) ||
         symlink(G "/functions/acm.usb0", G "/configs/c.1/acm.usb0"))
         return -1;
+#ifdef WITH_COMPANION
+    if (mkdir(G "/functions/acm.usb1", 0700) ||
+        symlink(G "/functions/acm.usb1", G "/configs/c.1/acm.usb1"))
+        return -1;
+#endif
 #ifdef WITH_USB_NET
     /* Preserve the serial interface and configure the optional ECM function
      * before the one UDC bind. Never disconnect ACM to change USB roles. */

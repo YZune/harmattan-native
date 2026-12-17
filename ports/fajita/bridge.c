@@ -95,6 +95,9 @@ static long msec(void) {
 #include "panel.h"
 #ifdef WITH_RETAIL_UI
 #include "page_flip.h"
+#ifdef WITH_COMPANION
+#include "companion.h"
+#endif
 #endif
 #include "recovery.h"
 #ifdef PANEL_STATE
@@ -321,8 +324,14 @@ static int readback(const unsigned char *pixels) {
 
 static int write_rows(const unsigned char *pixels, struct rows rows) {
 #ifdef WITH_RETAIL_UI
-    if (pages.fd >= 0)
-        return flip_rows(pixels, rows);
+    if (pages.fd >= 0) {
+        int ok = flip_rows(pixels, rows);
+#ifdef WITH_COMPANION
+        if (ok)
+            share_page(pixels, rows);
+#endif
+        return ok;
+    }
 #endif
     int offset = rows.begin * stride, n = (rows.end - rows.begin) * stride;
     return lseek(fb, offset, SEEK_SET) == offset && write(fb, pixels + offset, n) == n;
@@ -724,6 +733,10 @@ int main(int argc, char **argv) {
     const long limit = 120000;
 #endif
     setvbuf(stdout, NULL, _IONBF, 0);
+#ifdef WITH_COMPANION
+    if (!share_start())
+        return 14;
+#endif
 #ifdef WITH_RESIDENT
     if (!installed)
 #endif
@@ -802,6 +815,14 @@ int main(int argc, char **argv) {
             status = 6;
             break;
         }
+#ifdef WITH_COMPANION
+        if (ready && __atomic_load_n(&mirror->request, __ATOMIC_ACQUIRE)) {
+            pthread_mutex_lock(&output.mutex);
+            if (output.completed == output.produced)
+                share_page(NULL, (struct rows){0, H});
+            pthread_mutex_unlock(&output.mutex);
+        }
+#endif
 #endif
 #ifdef WITH_RETAIL_UI
         if (gpu_frames && !gpu_off && !card_server.started)

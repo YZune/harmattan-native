@@ -119,7 +119,8 @@ class PairedPhone:
 
     def boot_once(self, build, meta, accepted=None, *, panel_out=None, progress=None,
                   preflight=None, host_mode=None, wlfw=None, driver=None, expired_scan=None, scan=None,
-                  station_stop=None, connection=None, live=False):
+                  station_stop=None, connection=None, live=False, companion=None):
+        require((companion is not None) == ('companion' in meta), 'use the paired Mac companion launcher')
         require(live == ('live_session' in meta), 'use --live-once only for the paired live diagnostic')
         require(not self.sent, 'a boot was already attempted')
         require('maintenance' not in meta, 'maintenance images require commission.py and independent evidence')
@@ -162,14 +163,16 @@ class PairedPhone:
                 # One attempt even if the transfer or return check fails.
                 with ticket.open('x') as record:
                     record.write(meta['sha256']+'\n')
-            return self._transfer(build, meta, accepted, panel_out, progress, host_mode)
+            return self._transfer(build, meta, accepted, panel_out, progress, host_mode, companion=companion)
 
-    def _transfer(self, build, meta, accepted, panel_out, progress, host_mode, *, service=None):
+    def _transfer(self, build, meta, accepted, panel_out, progress, host_mode, *, service=None, companion=None):
         extra = meta.get('hardware')
         copying = host_mode == 'rescue-copy'
         require(('maintenance' in meta) == (service is not None), 'wrong maintenance transport')
         wire = hardware.transfer_bytes(build, extra) if extra and not (copying or service) else None
         options = {}
+        if companion is not None:
+            options['companion'] = companion
         if 'live_session' in meta:
             import live_session
             require(host_mode in ('ui-check', 'driver-desk') and wire is not None, 'unpaired live session')
@@ -456,6 +459,10 @@ def check_expired_scan(profile, meta, folder, preflight):
 def check_target(profile, meta, *, panel=False):
     validate_profile(profile)
     desktop = retail_ui.mode(meta)
+    require(('companion' in profile) == ('companion' in meta) and
+            ('companion' not in meta or (desktop and panel and meta['mode'] == 'panel' and
+             re.fullmatch('[0-9a-f]{64}', meta['companion']) and profile['companion'] == meta['companion'])),
+            'unpaired companion desktop')
     ui_check = meta.get('mode') == 'ui-check'
     require(('feedback_test' in profile) == ('feedback_test' in meta) and
             ('feedback_test' not in meta or (panel and desktop and profile['feedback_test'] is True)),

@@ -1,0 +1,83 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-only
+"""Build a local Mac app for one verified companion image. No phone access."""
+import argparse
+import json
+import os
+from pathlib import Path
+import platform
+import plistlib
+import shutil
+import subprocess
+import sys
+import tempfile
+
+MAC = Path(__file__).resolve().parent
+PORT = MAC.parent
+sys.path.insert(0, str(PORT))
+import paired_boot
+import verify
+from image import file_sha, require
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('build', type=Path)
+    parser.add_argument('--fastboot', type=Path, required=True)
+    parser.add_argument('--out', type=Path, required=True, help='fresh private directory')
+    parser.add_argument('--rootfs', type=Path)
+    args = parser.parse_args()
+    os.umask(0o077)
+    require(platform.system() == 'Darwin' and sys.version_info >= (3, 12), 'use macOS and Python 3.12+')
+    build = args.build.resolve(strict=True)
+    meta = verify.check_build(build, check_shader=True)
+    require('companion' in meta, 'build with --companion')
+    if args.rootfs:
+        print('Checked PR1.3 originals', verify.compare_retail(meta, args.rootfs))
+    paired_boot.check_target(json.loads((build/'profile.json').read_bytes()), meta, panel=True)
+    fastboot = args.fastboot.resolve(strict=True)
+    out = args.out.resolve()
+    out.mkdir(mode=0o700)
+    sessions = out/'sessions'
+    sessions.mkdir()
+    app = out/'Harmattan 助手.app'
+    resources, binaries = app/'Contents/Resources', app/'Contents/MacOS'
+    binaries.mkdir(parents=True)
+    snapshot = resources/'ports/fajita'
+    (snapshot/'mac').mkdir(parents=True)
+    for path in [*PORT.glob('*.py'), PORT/'inputs.json', PORT/'xorg.conf', PORT/'session.conf',
+                 PORT/'power.context', MAC/'session.py']:
+        shutil.copyfile(path, snapshot/path.relative_to(PORT))
+    for name in ('LICENSE', 'NOTICE'):
+        shutil.copyfile(PORT.parents[1]/name, resources/name)
+    config = dict(build=str(build), sessions=str(sessions), seconds=meta['hardware']['seconds'],
+                  python=sys.executable, fastboot=str(fastboot), fastbootHash=file_sha(fastboot),
+                  lame=shutil.which('lame'), pins={name: file_sha(build/name) for name in
+                      ('boot.img', 'manifest.json', 'hardware.gz', 'companion.key', 'profile.json')})
+    settings = resources/'desktop.json'
+    settings.write_text(json.dumps(config, indent=2))
+    info = dict(CFBundleIdentifier='org.harmattan.fajita.companion', CFBundleName='Harmattan 助手',
+                CFBundleDisplayName='Harmattan 助手', CFBundlePackageType='APPL', CFBundleExecutable='Companion',
+                CFBundleVersion='2', CFBundleShortVersionString='1.1', LSMinimumSystemVersion='14.0',
+                NSHighResolutionCapable=True, CFBundleIconFile='Companion.icns',
+                CFBundleDevelopmentRegion='zh_CN', CFBundleLocalizations=['zh_CN'])
+    (app/'Contents/Info.plist').write_bytes(plistlib.dumps(info))
+    env = os.environ.copy()
+    if Path('/Applications/Xcode.app').exists():
+        env.setdefault('DEVELOPER_DIR', '/Applications/Xcode.app/Contents/Developer')
+    sources = sorted(p for p in MAC.glob('*.swift') if p.name != 'Icon.swift')
+    subprocess.run(['xcrun', 'swiftc', '-swift-version', '6', '-O', '-target',
+                    platform.machine()+'-apple-macos14', *sources, '-o', binaries/'Companion'], env=env, check=True)
+    with tempfile.TemporaryDirectory(dir=out) as temp:
+        icons = Path(temp)/'Companion.iconset'
+        icons.mkdir()
+        subprocess.run(['xcrun', 'swift', MAC/'Icon.swift', icons], env=env, check=True)
+        subprocess.run(['iconutil', '-c', 'icns', icons, '-o', resources/'Companion.icns'], check=True)
+    subprocess.run([sys.executable, '-I', '-B', snapshot/'mac/session.py', settings, 'check'], check=True)
+    subprocess.run(['codesign', '--sign', '-', app], check=True)
+    subprocess.run(['codesign', '--verify', '--strict', app], check=True)
+    print(app)
+
+
+if __name__ == '__main__':
+    main()
