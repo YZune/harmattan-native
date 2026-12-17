@@ -149,6 +149,11 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
                                         'lib/libgconf-2.so.4', 'lib/libgobject-2.0.so.0',
                                         'lib/libQtCore.so.4', 'lib/libstdc++.so.6', 'lib/libdl.so.2',
                                         'lib/libgcc_s.so.1', 'lib/libc.so.6'))
+        obj = qt_object(touch_sysroot, 'video-query', '-fPIC', '-DQT_SHARED', '-D_GNU_SOURCE')
+        compile_one('usr/lib/libfajita-query.so', *arm32[:4], '-shared',
+                    '-Wl,--hash-style=sysv,--allow-shlib-undefined,-z,defs,-soname,libfajita-query.so',
+                    obj, *libraries('lib/libQtCore.so.4', 'lib/libstdc++.so.6', 'lib/libdl.so.2',
+                                    'lib/libgcc_s.so.1', 'lib/libc.so.6'))
         language = ['-DWITH_CHINESE=1'] if '-DWITH_CHINESE=1' in flags else []
         if '-DWITH_RESIDENT=1' in flags:
             language.append('-DWITH_RESIDENT=1')
@@ -238,6 +243,9 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
                                                       'lib/libX11.so.6',
                                                       'lib/librt.so.1', 'lib/libgobject-2.0.so.0',
                                                       'lib/libc.so.6'))
+            compile_one('usr/lib/libfajita-media.so', *arm32[:4], '--sysroot='+str(touch_sysroot.resolve()),
+                        '-fPIC', '-shared', '-Wl,--hash-style=sysv,--allow-shlib-undefined,-z,defs',
+                        SRC/'media-compat.c', *libraries('lib/libdl.so.2', 'lib/libgcc_s.so.1', 'lib/libc.so.6'))
             compile_one('bin/pulse-output', *arm32, '--sysroot='+str(touch_sysroot.resolve()), *pulse,
                         SRC/'pulse-output.c', *libraries('lib/libpulse-simple.so.0', 'lib/libc.so.6'))
         else:

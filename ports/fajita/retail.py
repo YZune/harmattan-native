@@ -31,6 +31,14 @@ CLOCK_IMAGES = {
 }
 
 
+# PR1.3 video.css names this selected sheet-button state, but the image
+# is absent from the original theme. The original MTheme falls back.
+THEME_ABSENT = {
+    'usr/share/themes/blanco/meegotouch/images/theme/color11/'
+    'color11-meegotouch-sheet-button-accent-inverted-background-selected.png',
+}
+
+
 def accent_images(names, read):
     """Resolve explicit PR1.3 colour IDs independently of the active theme."""
     paths = set()
@@ -41,7 +49,7 @@ def accent_images(names, read):
             for image in re.findall(rb'\bcolor[0-9]+-meegotouch-[a-z0-9-]+', read(name)):
                 stem = image.decode('ascii')
                 paths.add(root+stem.partition('-')[0]+'/'+stem+'.png')
-    return paths
+    return paths - THEME_ABSENT
 
 
 class Retail:

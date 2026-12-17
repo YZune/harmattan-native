@@ -6,7 +6,7 @@ from image import require, sha
 APPS = tuple('usr/bin/'+name for name in ('calc', 'notes', 'clock', 'organiser', 'duicontrolpanel.launch',
                                          'contacts', 'gallery', 'music-suite', 'userguide',
                                          'call-history', 'messaging-ui', 'camera-ui', 'grob', 'search',
-                                         'feedreader', 'office-tools'))
+                                         'feedreader', 'office-tools', 'video-suite'))
 HISTORY_APPS = ('usr/bin/call-history', 'usr/bin/messaging-ui')
 CONTACT_CLIENTS = ('usr/bin/contacts', *HISTORY_APPS)
 
@@ -25,6 +25,18 @@ RUNTIME = {
 
 SPLASH = 'usr/share/themes/blanco/meegotouch/images/splash/meegotouch-'
 ENTRIES = {
+    'usr/share/applications/video-suite.desktop':
+        'e0d7a2b73127f220fe4afcf40132cc86c9907cc48aadc9e84affc2ff8d2ba645',
+    'usr/share/dbus-1/services/com.nokia.videosuite.service':
+        '3f7ad6c45d1e8cc0bca5c4f370c7edff0d8d62c00931dc50503f09576e18c5eb',
+    'usr/share/dbus-1/services/com.nokia.maemo.meegotouch.VideoSuiteService.service':
+        'bd194d8dda0486483f5768bdd228826b4a7d6cc9e2325265f7bc5fdaee07a709',
+    'usr/share/themes/blanco/meegotouch/icons/icon-l-videos-tv.png':
+        '91d7ca05dd5e492497d2e366cfda327f4e8049ee7a351433111f6840b612e9aa',
+    'usr/share/themes/blanco/meegotouch/icons/icon-l-videos-tv-main-view.png':
+        'dc2412248f66f3e6d0b1058d4e1c7b5e9a030f0801ef595121957b09a2ce7eef',
+    'usr/share/themes/blanco/meegotouch/images/splash/meegotouch-videos-splash.jpg':
+        'f977f66bc603d43f3e361b9ab58b0001e45dab4bebd1f74b1294b0bcab04cacb',
     'usr/share/applications/office-tools-frontpage.desktop':
         'e49f27a0209c6dfd75c2c77bcdc7c920f1a7955fdefdd7ec257d32d723941000',
     'usr/share/applications/office-tools-quickviewer.desktop':

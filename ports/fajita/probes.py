@@ -4,12 +4,14 @@ import re
 import apps_replay as apps
 import desktop_replay as desk
 import office
+import video
 import retail_pixels as pixels
 import retail_ui as ui
 from image import require, sha
 
 # Final readback time, subsequent shots, expected swipe returns, boosted apps.
 CASES = {
+    'video': (54000, 'videos playing_a playing_b final_home', 1, ('video-suite',)),
     'office': (71700, 'documents first_doc pdf_home first_list second_doc office_home office_return final_home',
                3, ('office-tools',)*3),
     'feeds': (56200, 'channels incoming articles post updated feed_home feed_return final_home', 2, ('feedreader',)),
@@ -33,6 +35,7 @@ CASES = {
 CASES['feedback'] = CASES['keyboard']
 
 
+VIDEO_ROLES = dict.fromkeys(video.VIDEO_SHOTS, 'video-suite')
 OFFICE_ROLES = dict.fromkeys('documents first_doc first_list second_doc office_return'.split(), 'office-tools')
 OFFICE_CLIENTS = {
     'Office': ('usr/bin/office-tools', 'liboffice-tools-common.so.1'),
@@ -373,6 +376,9 @@ def check_session(session, text, meta):
         ui.check_applet(text, 'dense_settings' if name == 'density' else 'settings', settings)
         clients.update(HomeRaster=('usr/bin/meegotouchhome', adapter), Calculator=apps.CLIENTS['Calculator'],
                        CalcRaster=('usr/bin/calc', adapter), **settings)
+    elif name == 'video':
+        roles.update(VIDEO_ROLES)
+        clients.update(video.CLIENTS)
     elif name == 'office':
         roles.update(OFFICE_ROLES)
         clients.update(OFFICE_CLIENTS)
@@ -455,6 +461,8 @@ def check_session(session, text, meta):
             ui.check_render(key, rgb)
         elif key in ('phone', 'messages') or (name == 'phone' and key == 'inbox'):
             desk.check_render('messages' if key == 'inbox' else key, rgb)
+        elif name == 'video' and key in video.VIDEO_SHOTS:
+            video.check_frame(key, rgb)
         elif name == 'office' and key in OFFICE_ROLES:
             office.check_page(key, rgb)
         elif name == 'feeds' and key in FEED_ROLES:
@@ -496,6 +504,8 @@ def check_session(session, text, meta):
             require(frames[key]['body'] == expected, 'wrong double-resolution content '+key)
     if name in ('phone', 'history'):
         desk.check_phone(text, windows['call-history'], windows['home'])
+    if name == 'video':
+        result['video'] = video.check_flow(text)
     if name == 'office':
         result['office'] = office.check_flow(text)
     if name == 'feeds':

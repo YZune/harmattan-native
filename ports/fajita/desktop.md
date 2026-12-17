@@ -25,6 +25,7 @@ The [PR1.3 compositor](mcompositor.md) loads Nokia Swipe for every desktop sessi
 | Feeds | Open the stock subscriptions and read local posts | [FeedEngine and Tracker](services.md#feeds) run in this session. The ordinary desktop has no preloaded posts. Downloads are unavailable offline |
 | Gallery | Choose how to handle the original face recognition prompt | An ordinary session starts with no personal photos. The 30 stock wallpapers remain available in Settings → Wallpaper |
 | Music | Open the library | The initial library is empty. No streaming, downloads or media import |
+| Video | Open the video list and play the local sample clip | [Video & TV and Tracker](services.md#video) use the session's MyDocs. Only the dedicated replay supplies a silent Motion JPEG sample |
 | User Guide | Open the quick guide, select a chapter and scroll through illustrated instructions | The manual describes the N9 hardware. Video files, web links and external tutorial services are unavailable |
 | Calculator, Clock, Calendar | Calculate a result and reopen. Check local time. Skip Calendar setup and save an event | Uses Shanghai time. The original `calendar_update_icon.sh` updates the day icon in a private RAM mount. Alarm wakeup is unverified |
 | Notes | Save and reopen text. Swipe quickly from the keyboard edge to switch between English and Simplified Chinese Pinyin | Start a side swipe above the keyboard to return to Home |
@@ -32,7 +33,7 @@ The [PR1.3 compositor](mcompositor.md) loads Nokia Swipe for every desktop sessi
 | Camera | Check the original location prompt and camera error | The N9 camera driver is unavailable. Capture, positioning and geotagging are unsupported |
 | Settings | Choose a wallpaper or change the display timeout | See [supported settings](retail-ui.md). No persistent storage or suspend |
 
-Home lists the 16 included applications in PR1.3 order. The only extra icon on the [resident desktop](resident.md) is Power. Events starts empty. The hardware diagnostic runs separately. The original Contacts welcome page may still name the N9. The board publishes its actual model through the product-name cache. The PR1.3 translations are unchanged.
+Home lists the 17 included applications in PR1.3 order. The only extra icon on the [resident desktop](resident.md) is Power. Events starts empty. The hardware diagnostic runs separately. The original Contacts welcome page may still name the N9. The board publishes its actual model through the product-name cache. The PR1.3 translations are unchanged.
 
 ## System UI and volume keys
 
@@ -48,7 +49,7 @@ On 14 December 2026 a paired 6T loaded the seven menu modules, screen lock and v
 
 The original `mthemedaemon` serves the shared theme. Its Unix socket and the single-instance locks live in RAM. Start the daemon before prewarming Qt. The input server must be ready when the M booster creates the input context.
 
-[The input list](launcher.py) pins the 16 stock application launchers, their service files, invoker, applauncherd, M booster and single-instance plugin to the original PR1.3 filesystem. The session starts the original daemon as the same unprivileged user as Home. X and language settings reach D-Bus activation and desktop launches alike. When an application requests a splash, the booster sends `_MEEGO_SPLASH_SCREEN` to [mcompositor](mcompositor.md). The display bridge has no application activation command.
+[The input list](launcher.py) pins the 17 stock application launchers, their service files, invoker, applauncherd, M booster and single-instance plugin to the original PR1.3 filesystem. The session starts the original daemon as the same unprivileged user as Home. X and language settings reach D-Bus activation and desktop launches alike. When an application requests a splash, the booster sends `_MEEGO_SPLASH_SCREEN` to [mcompositor](mcompositor.md). The display bridge has no application activation command.
 
 This kernel lacks Nokia Aegis. The [compatibility library](launcher-compat.c) checks the Unix peer, user, groups and the immutable invoker and application files in the verified RAM image. It can only launch the listed applications under the current user. It cannot reproduce the original security domains. Keep this session isolated.
 

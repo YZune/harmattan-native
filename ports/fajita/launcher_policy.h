@@ -1,7 +1,7 @@
 #include "session_user.h"
 
 /* Only PR1.3 entry points present in this image are launchable. */
-enum client_id { UNKNOWN, CALC, NOTES, CLOCK, CALENDAR, SETTINGS, BOOK, GALLERY, MUSIC, GUIDE, PHONE, MESSAGING, CAMERA, BROWSER, SEARCH, FEEDS, OFFICE };
+enum client_id { UNKNOWN, CALC, NOTES, CLOCK, CALENDAR, SETTINGS, BOOK, GALLERY, MUSIC, GUIDE, PHONE, MESSAGING, CAMERA, BROWSER, SEARCH, FEEDS, OFFICE, VIDEO };
 /* libcommhistory's ContactListener uses the same Qt Contacts engine as
  * the address book, including both mandatory Tracker labels on reads. */
 static int uses_contacts(int app) {
@@ -13,7 +13,7 @@ static int launch_target(const char *name) {
         "/usr/bin/organiser", "/usr/bin/duicontrolpanel.launch", "/usr/bin/contacts",
         "/usr/bin/gallery", "/usr/bin/music-suite", "/usr/bin/userguide", "/usr/bin/call-history",
         "/usr/bin/messaging-ui", "/usr/bin/camera-ui", "/usr/bin/grob", "/usr/bin/search", "/usr/bin/feedreader",
-        "/usr/bin/office-tools"};
+        "/usr/bin/office-tools", "/usr/bin/video-suite"};
     if (name)
         for (unsigned i = 1; i < sizeof apps / sizeof *apps; ++i)
             if (!strcmp(name, apps[i]))

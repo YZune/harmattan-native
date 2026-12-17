@@ -18,6 +18,12 @@
     PRESS(31100, 90, 35), SNAP(33700, discarded),
     PRESS(34300, 228, 186), SNAP(35900, chosen),
     PRESS(36400, 390, 35), SNAP(38500, applied),
+#elif defined(PROBE_VIDEO)
+    OPEN_TILE(13200, VIDEO_APP), SNAP(27000, videos),
+    {28500, MAPS, NULL, 0, 0, 0, 0},
+    PRESS(30000, 240, 240), SNAP(32000, playing_a),
+    SNAP(35000, playing_b),
+    LEAVE(50000), SNAP(54000, final_home),
 #elif defined(PROBE_OFFICE)
     OPEN_TILE(13200, OFFICE_APP), SNAP(19700, documents),
     {20500, MAPS, NULL, 0, 0, 0, 0},

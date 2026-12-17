@@ -29,13 +29,21 @@ static int make_home(void) {
                           "/home/user/.cache",       "/home/user/.local",
                           "/home/user/.local/share", "/home/user/.local/share/applications",
 #ifdef WITH_RETAIL_UI
-                          "/home/user/MyDocs",       "/home/user/MyDocs/.wallpapers",
+                          "/home/user/MyDocs",
                           "/home/user/.wallpapers",
 #endif
                           "/home/user/.calendar",    NULL};
     for (int i = 0; dirs[i]; ++i)
         if (mkdir(dirs[i], 0700))
             return 0;
+#ifdef WITH_RETAIL_UI
+    /* On PR1.3 MyDocs is its own filesystem. GIO-based clients, notably
+     * the MAFW renderer's MafwMmcMonitor, reject local playback unless the
+     * volume monitor reports file:///home/user/MyDocs as a mount root. */
+    if (mount("ramfs", "/home/user/MyDocs", "ramfs", MS_NOSUID | MS_NODEV | MS_NOEXEC, NULL) ||
+        mkdir("/home/user/MyDocs/.wallpapers", 0700))
+        return 0;
+#endif
     int to = open(name, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600);
     if (to < 0)
         return 0;
@@ -49,6 +57,29 @@ static int make_home(void) {
     }
     return count == st.st_size && !close(from) && !close(to);
 }
+
+#ifdef PROBE_VIDEO
+/* Leave discovery and metadata extraction to PR1.3. The silent local
+ * sample is copied into the session movie directory before the miner. */
+static int seed_videos(void) {
+    if (getuid() != 1000 || mkdir("/home/user/MyDocs/Movies", 0700))
+        return 0;
+    int from = open("/etc/Sample.avi", O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+    int to = open("/home/user/MyDocs/Movies/Sample.avi", O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600);
+    if (from < 0 || to < 0)
+        return 0;
+    char data[16384];
+    ssize_t n;
+    int ok = 1;
+    while (ok && (n = read(from, data, sizeof data)) > 0)
+        ok = write(to, data, n) == n;
+    if (n < 0 || (n == 0 && ok))
+        ok = n == 0;
+    if (close(from) || close(to))
+        ok = 0;
+    return ok;
+}
+#endif
 
 #ifdef PROBE_OFFICE
 /* Leave indexing and access times to PR1.3. The miner runs as the

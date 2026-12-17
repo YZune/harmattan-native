@@ -271,6 +271,22 @@ Home 从 [office-tools-frontpage.desktop](launcher.py) 启动「文档」，图�
 
 「文档」位于第四行第一列，原有 15 个应用的图标和文字均保持原样。订阅源、备忘和用户指南各顺移一位，状态菜单遮罩下的画面只在该行有变化。常驻桌面预演中「电源管理」移到第五行第一列，图标和文字像素不变。40 帧标准桌面和 27 帧电源预演均通过界面检查，通讯录关闭和重开流程也已通过。整机验收仍因持续 0 lux 时 Qt 缺少有效环境光时间戳而失败。各轮均从 RAM 启动并正常返回 fastboot，A/B 状态未变。脚本输入和显示缓冲区读回不能确认屏幕可见性和手指触控。
 
+## 视频
+
+Home 通过原版 [video-suite.desktop](launcher.py) 启动「视频」，位于音乐和设置之间。会话策略提供原版 `com.nokia.VideoSuite`、`com.nokia.maemo.meegotouch.VideoSuiteService` 和 `com.nokia.video.Thumbnailer1` 名称。原版列表、播放器、控件、译文、图标、启动图和 `video.css` 均来自[输入锁](inputs.json)。
+
+原版 `QmCallState` 通过 MCE 查询通话状态。[设备模式](device_mode.py)恢复 MCE 模块列表中的原厂 `libcallstate.so` 后，未修改的播放器不再误判手机处于通话中。RAM 会话将 `MyDocs` 挂载为独立的 `ramfs` 卷，对应原机独立的 MyDocs 文件系统，使 MAFW 卷监视器把 `file:///home/user/MyDocs` 识别为挂载点。启用 [MyDocs 持久化](resident.zh-CN.md#mydocs-持久化)的版本会在同一路径上叠加经校验的绑定挂载。
+
+输入锁包含 Video & TV 程序、缩略图服务、Tracker 的 GStreamer 提取模块和 TagReader 插件、MAFW GStreamer 渲染器，以及 AVI、MJPEG、PNG 帧和 X11 输出所需的原版 GStreamer 插件。本地 [`libfajita-media.so`](media-compat.c) 把不存在的 `omapxvsink` 映射为同一 XOverlay 窗口中的原版 `ximagesink`，把本地 ARM32 `xviddec` 的优先级排在缺失的 DSP 解码器之上，补齐该插件用到的一个 pad 模板函数，并清除 playbin2 的 `NATIVE_VIDEO` 标志，使只声明 RGB 的原版 `ximagesink` 能完成 MJPEG 输出协商。私有插件目录和注册表只传给渲染器进程。本地 [`libfajita-query.so`](video-query.cpp) 只规范化 6T 产品名生成的 `urn:equipment:` SPARQL IRI，保留设置里的产品名。
+
+[专项回放](video.py)在文件索引器启动前把一段确定性的静音 8 秒 320 × 176 Motion JPEG AVI（5 帧/秒，每 2 秒换一种颜色）写入 `MyDocs/Movies`。原版索引器和缩略图服务登记它的 MIME 类型、尺寸和时长，原版 Video & TV 播放器通过 MAFW 渲染器全屏播放。专项程序核对原版应用、索引器与渲染器的属主，VideoSuite 的 D-Bus 名称，加载的通话状态模块，Tracker 元数据，列表页和两帧播放画面（依次为红、蓝），然后正常返回 Home。
+
+「视频」位于第三行第三列，处于音乐和设置之间。设置、计算器、文档、订阅源、备忘和用户指南各顺移一位，用户指南移到第五行。[常驻电源回放](power_replay.py)改为在第五行第二列核对原有的 114 × 144「电源管理」图标。
+
+2026 年 12 月 18 日，两轮干净的配对 RAM 回放通过了视频专项和 `verify.py --capture --require-hardware --probe video`。每轮收到 8 张截图，核对了原版应用、索引器与渲染器的属主，VideoSuite 的 D-Bus 名称，通话状态模块，索引元数据，列表页和两帧播放画面。Tracker 记录为 `Sample.avi`、`video/x-msvideo`、8 秒、320 × 176。全程没有出现格式错误提示，播放结束后回到详情页，最后一次侧滑返回 Home。配对返回后仍使用 A 槽，A/B 状态未变。原版 `video-suite` 加载了 `libfajita-query.so` 和 Tracker 扩展，独立的 MAFW 渲染器加载了 `libfajita-media.so`、`libgstximagesink.so` 和 `libgstjpeg.so`。MCE 加载了 `libcallstate.so`，查询结果为 `none` / `normal`。
+
+同日 40 帧桌面回放通过，覆盖新的主屏幕参考值和五张状态菜单画面及更新后的下方遮罩。此前一次干净视频回放虽返回 fastboot 且 A/B 状态未变，但未通过检查：第 4 张截图起捕获失败，媒体渲染器以信号 7 退出。该轮单独保留，不计入通过。前后各诊断构建均未再出现这两种失败，其中两轮带有捕获和渲染器插桩。测试只覆盖静音 Motion JPEG 样本，未验证 Xvid 播放、音频输出和启用 MyDocs 持久化时的视频播放。脚本触控和显示缓冲区回读不能确认屏幕可见性和手指操作。
+
 ## 订阅源
 
 [原版启动入口](launcher.py)指定了 `com.nokia.FeedReader`。Home 通过会话 D-Bus 激活应用。固件服务文件经 M booster 启动 `/usr/bin/feedreader -service`，使用原版两张启动图。桌面文件中占位的 `Exec` 保持原样。接入订阅源时，Home 把它排在计算器和备忘录之间。原有 14 个应用的图标和文字均与原先像素一致，包括位置移动的两个应用。拉下状态菜单后，遮罩深浅随位置变化。新参考值覆盖下半屏，包括三个发生变化的位置。
@@ -322,7 +338,7 @@ PR1.3 的 `commhistoryd` 通过 Telepathy 观察者接收事件，使用 `libcom
 
 ## 原版文件索引
 
-原版 `/etc/init/xsession/group-load-launcher.conf` 启动 `tracker-miner` 任务。其 `tracker-miner.conf` 指定了这里使用的 `tracker-miner-fs`。原版 `tracker-store`、按需启动的 `tracker-extract`、MIME 缓存和 JPEG、MP3 提取插件由[构建清单](desktop.py)锁定。Tracker 在内存中重建索引。启用 [MyDocs 持久化](resident.zh-CN.md#mydocs-持久化)后，原版索引器在重启后仍能看到相同的媒体路径。桌面挂载的目录不包含 Android 其他目录。
+视频专项中，本地 AVI 样本的元数据由原版 TagReader 提取插件提供。原版 `/etc/init/xsession/group-load-launcher.conf` 启动 `tracker-miner` 任务。其 `tracker-miner.conf` 指定了这里使用的 `tracker-miner-fs`。原版 `tracker-store`、按需启动的 `tracker-extract`、MIME 缓存和 JPEG、MP3 提取插件由[构建清单](desktop.py)锁定。Tracker 在内存中重建索引。启用 [MyDocs 持久化](resident.zh-CN.md#mydocs-持久化)后，原版索引器在重启后仍能看到相同的媒体路径。桌面挂载的目录不包含 Android 其他目录。
 
 `--desktop-check` 要求原版索引器最终返回 `Idle`，数据库中恰好有 30 张可用照片。另一次查询只选取有创建日期且尺寸为 480 × 854 的照片，核对全部文件名及按创建日期、文件名降序排列的结果。见[图库像素变化和音乐测试范围](desktop.zh-CN.md)。这不能证明所有媒体格式、长期数据库升级或用户媒体导入可用。
 

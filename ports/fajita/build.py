@@ -16,6 +16,7 @@ import xserver
 import xsession
 import launcher
 import office
+import video
 import retail_ui
 import message_bus
 import sensors
@@ -567,6 +568,9 @@ def create(args):
             xsession.select(retail)
             if probe == 'office':
                 for name, data in office.samples().items():
+                    tree.file(name, data)
+            if probe == 'video':
+                for name, data in video.samples().items():
                     tree.file(name, data)
             if probe == 'feeds':
                 retail.include('/'+xsession.FEED_UTILITY, executable=True)

@@ -5,6 +5,7 @@ import re
 import stat
 
 from image import require, sha
+import video
 
 CONTACTS = 'usr/bin/contacts'
 GALLERY = 'usr/bin/gallery'
@@ -81,6 +82,7 @@ SHORTCUTS = {
 HOME_STYLE = 'usr/share/themes/base/meegotouch/libmeegotouchhome/style/'
 HOME_HEADING = 'a26ba74529f2c7445bd17f43ec31864fa634420f44777fe6236d0688a2464540'
 APPS = {'office-tools': 'com.nokia.OfficeToolsService',
+        'video-suite': 'com.nokia.VideoSuite',
         'feedreader': 'com.nokia.FeedReader', 'search': 'com.nokia.maemo.meegotouch.ContentSearch',
         'call-history': 'com.nokia.telephony.callhistory', 'messaging-ui': 'com.nokia.messaging-ui',
         'camera-ui': 'com.nokia.maemo.CameraService', 'browser': 'com.nokia.browser',
@@ -93,6 +95,7 @@ PLAYLISTS = tuple('com.nokia.mafw.playlist.'+PLAYLIST_STEM+format(n, 'x')
 # These literal names (including 110) come from liboffice-tools-common.
 OFFICE_VIEWERS = tuple('com.nokia.office-tools'+str(n) for n in (*range(1, 10), 110))
 SERVICES = (*APPS.values(), *OFFICE_VIEWERS, 'com.nokia.FeedEventUpdater', 'com.nokia.maemo.meegotouch.Contacts',
+            'com.nokia.maemo.meegotouch.VideoSuiteService', 'com.nokia.video.Thumbnailer1',
             'com.nokia.maemo.meegotouch.GalleryInterface', 'org.freedesktop.Tracker1',
             'org.freedesktop.Tracker1.Miner.Files', 'org.freedesktop.Tracker1.Miner.Files.Index',
             'org.freedesktop.Tracker1.Miner.Applications', 'org.freedesktop.Tracker1.Miner.Userguides',
@@ -117,7 +120,7 @@ MUSIC_FILES = _inputs['music_pack']
 QUICK_FILES = _inputs['quick_launch_pack']
 OFFICE_FILES = _inputs['office_pack']
 OFFICE_LATE = {name: dict(size=pin['size'], sha256=pin['sha256']) for name, pin in OFFICE_FILES.items()}
-LATE = _inputs['desktop_pack'] | MUSIC_FILES | QUICK_FILES | OFFICE_LATE
+LATE = _inputs['desktop_pack'] | MUSIC_FILES | QUICK_FILES | OFFICE_LATE | video.LATE
 OFFICE_DATA = {
     'usr/share/kde4/':
         'dbe485ce8872431271cf53602f0acc1d18e23a42188b8a78f2ae32b63018bf78',
@@ -125,6 +128,8 @@ OFFICE_DATA = {
         '68326d128c48b485c62cd6c434c2359b27c373d0b47b6e85ad45034869f6e85d',
 }
 PINS = {
+    'usr/lib/tracker-0.10/extract-modules/libextract-gstreamer.so':
+        '9b425f4b32586a1c77410c576cccc9ff3d90eae8a3f20041c145a6e108594f62',
     'usr/bin/office-tools':
         '271e97ef17b6f3f80d7689af27079404b70abf6fd2437b9adc2c9f26a5a8d9de',
     'usr/lib/maemo-meegotouch-services/libcom.nokia.OfficeToolsService.so':
@@ -182,6 +187,7 @@ def songs():
 
 def select(retail, chinese):
     retail.include(INFO_SOURCE, INFO_ORIGINAL)
+    video.select(retail, chinese)
     for link, target in SHORTCUTS.items():
         require(retail.resolve('/'+link)[0] == target, 'unexpected quick launch target '+link)
     for name in OFFICE_FILES:
@@ -230,7 +236,8 @@ def select(retail, chinese):
                        lambda n: n in APPS or n in ('libcontactswidgets', 'libgallerycore', 'libmediasuite',
                                                      'grob', 'libdialerui0', 'libmessagingwidgets0',
                                                      'libcontentmanager', 'libmcontentwidgets', 'librecipients-editor2',
-                                                     'libvideo-widget-meegotouch', 'libemoticontransform0',
+                                                     'libvideo-widget-meegotouch', 'libvsvideowidget',
+                                                     'libvideosuitesettings', 'video', 'libemoticontransform0',
                                                      'libAccountPlugin', 'libSignOnUI'))
     base = '/usr/share/themes/blanco/meegotouch/'
     retail.include('/usr/share/themes/base/meegotouch/icons/icon-m-web-search-generic.png')
@@ -250,10 +257,11 @@ def select(retail, chinese):
         r'telephony|browser|grob|conversation|messaging|camera|content-call|content-chat|'
         r'music|media|play|pause|shuffle|repeat|add-|album|artist|song|'
         r'content-avatar|content-photoalbum|telephony-contact|common-video-playback|viewfinder-camera|'
-        r'common-search|common-add|common-favorite|call|chat|email|sms|invitation|telephony-add)', n))
+        r'common-search|common-add|common-favorite|call|chat|email|sms|invitation|telephony-add|videos-tv)', n))
     langs = 'en(_US)?|zh' if chinese else 'en(_US)?'
     catalogs = ('contacts|gallery|volume|status|music|telephony|messaging|camera|grob|'
-                'recipientedit|content-item|officetools|feeds|search|tagging|locationfw|accountssso|saveas')
+                'recipientedit|content-item|officetools|feeds|search|tagging|locationfw|accountssso|saveas|'
+                'video|videosuitesettings')
     retail.subtree('/usr/share/l10n/meegotouch',
                    lambda n: re.fullmatch(rf'({catalogs})(_({langs}))?\.qm', n))
 
@@ -437,7 +445,7 @@ def verify(tree, meta):
             ('/'+PLAYBACK).encode() in adapter and
             PLAYLIST_STEM.encode() in tree.resolve(PLAYBACK) and
             b'_ZN12MafwPlaylist16getNewPlaylistIdEv' in tree.resolve(PLAYBACK), 'missing music integration')
-    query = music or meta.get('desktop_check') or meta.get('probe') == 'office'
+    query = music or meta.get('desktop_check') or meta.get('probe') in ('office', 'video')
     require(all(tree.resolve('bin/'+command) == tree.resolve('bin/busybox')
                 for command in ('date', 'sleep', 'mv', 'rm')) and
             b'/usr/bin/calendar_update_icon.sh' in service and b'icon-l-calendar-' not in service and

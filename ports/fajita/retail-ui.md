@@ -176,7 +176,7 @@ The interactive build completed an unattended 1800-second session with no screen
 
 ## Short diagnostics
 
-For a local failure, build with `--probe wallpaper`, `phone`, `history`, `search`, `feeds`, `office`, `keyboard`, `feedback`, `launch`, `lock`, `clock`, `density` or `raster` in place of `--ui-check`. Keep `--session-seconds 150` as the watchdog. These builds share the offline PR1.3 desktop and synthetic touch path. Use a fresh, independently pinned UI profile, run the same preflight and consume one `--ui-check-once` receipt. No resident, radio or profiling options are allowed. A real touch stops the replay.
+For a local failure, build with `--probe wallpaper`, `phone`, `history`, `search`, `feeds`, `office`, `video`, `keyboard`, `feedback`, `launch`, `lock`, `clock`, `density` or `raster` in place of `--ui-check`. Keep `--session-seconds 150` as the watchdog. These builds share the offline PR1.3 desktop and synthetic touch path. Use a fresh, independently pinned UI profile, run the same preflight and consume one `--ui-check-once` receipt. No resident, radio or profiling options are allowed. A real touch stops the replay.
 
 The last scheduled readback starts a two-second drain before normal shutdown. The five display observations fit inside the shorter session. A capture needs its matching name, for example
 
@@ -188,6 +188,8 @@ python3.12 -B "$P/verify.py" "$BUILD" --rootfs "$ROOTFS" --check-shader \
 The [Search replay](services.md#local-search) uses `--probe search` to create a temporary contact in Contacts and check the original index for both an application alias and the new contact.
 
 Build and verify the [Office replay](services.md#office) with `--probe office`. It creates two files in the RAM session, opens them from the Documents list and reads Tracker after each open. The ordinary desktop contains no test documents.
+
+Build and verify the [Video replay](services.md#video) with `--probe video`. It supplies one silent Motion JPEG AVI in the RAM session, opens the original Video & TV list and checks indexed metadata, window ownership, the call-state module and two full-screen playback frames. The ordinary desktop contains no video sample.
 
 Use `--probe feeds` when building and verifying the [Feeds replay](services.md#feeds). Only this diagnostic uses the original utility to add a temporary article. It checks the factory channels, unread indicator, article body and read flag in Tracker.
 
@@ -243,6 +245,8 @@ On 16 December 2026 a separate RAM test restored the eight files after reproduci
 The PR1.3 apps can override the desktop colour. The old selection left the Contacts header and the elapsed part of the Music slider solid red (`#ff4040`). The old Contacts and task preview samples included that fallback, and the playback test counted its pixels. [Packaging](retail.py) now follows the explicit colour IDs in the selected styles and in `libgallerycore`. The additional 43 images cover the location picker (3), Messaging (6), Contacts (7), Gallery and Camera (10), and Music (12). Camera imports the Gallery style.
 
 The [desktop](desktop.py) also includes the original search, recipient, emoticon, account, video and content widget resources. Home, notifications and search use their stock icons. Two unmodified portrait Calendar backgrounds travel in the checked RAM extension to leave space in the boot image. Their installed paths are unchanged. No additional network service runs.
+
+The factory PR1.3 `video.css` names one selected sheet-button background that is absent from the original theme. [Packaging](retail.py) records this fallback and leaves that path out of the colour check instead of fabricating the image.
 
 In a separate paired RAM diagnostic, restoring those 43 images and reloading the original theme service replaced all 33,243 red Contacts background pixels with the corresponding pixels of the 480 × 72 Blanco image. Everything below the header stayed identical. In the paused Music window only the 10-pixel-high slider changed below the status bar. The [desktop](desktop_replay.py) and [Music](apps_replay.py) checks cover the corrected header, task preview and slider. The colour overrides do not affect every screen. The Gallery introduction and empty Messaging view stayed identical in this comparison.
 

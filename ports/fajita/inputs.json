@@ -1884,6 +1884,10 @@
       "sha256": "d849cfec60f432600ca5df6c0db1b077e97ad24e8be27b6dada97e2fe5c7fd61",
       "size": 43960
     },
+    "usr/lib/mce/modules/libcallstate.so": {
+      "sha256": "b973ceab4ddd88e1cdd998f31da288530a504811a0db0c9746e9744ef6fd0016",
+      "size": 43272
+    },
     "usr/lib/mce/modules/libpowersavemode.so": {
       "sha256": "b621496089bb98e6ad5f09e8ea80c10e62e33c85bdf5e32ed6a9be2fe5c44eb2",
       "size": 43236
@@ -3673,6 +3677,223 @@
         "size": 67344,
         "sha256": "56172142eee524195b552358c508baf93ac9fa0cc7a1bcabb6a035be15cbd63e"
       }
+    }
+  },
+  "video_pack": {
+    "lib/libgupnp-dlna-1.0.so.2": {
+      "sha256": "7303db5a5729d2934a955692ce3aa1fabab11503f5c6a208d8b1fa91a06b1662",
+      "size": 37700,
+      "source": "/usr/lib/libgupnp-dlna-1.0.so.2.0.0"
+    },
+    "lib/libvideosuitesettings.so": {
+      "sha256": "6a023528041c31ddec25056eb63561d96387c28d4621207d7d2b4307b7958e56",
+      "size": 96208,
+      "source": "/usr/lib/duicontrolpanel/applets/libvideosuitesettings.so"
+    },
+    "lib/libvsvideowidget.so.1": {
+      "sha256": "6f0aac50e46732c6bdee6e696618c17cb32247d47233c1e186ca83c68f790d97",
+      "size": 139992,
+      "source": "/usr/lib/libvsvideowidget.so.1.0.0"
+    },
+    "usr/bin/video-suite": {
+      "sha256": "9aa607a41f99d219a5e6e234b620a251ad2461900b9f089d7f80d45e55cd669c",
+      "size": 542568,
+      "source": "/usr/bin/video-suite"
+    },
+    "usr/lib/gstreamer-0.10/libgsttagreading.so": {
+      "sha256": "52170a99fc427f25bfa980807c04b5fb3d4b1369f236cdac86f4646b5b45ba84",
+      "size": 26988,
+      "source": "/usr/lib/gstreamer-0.10/libgsttagreading.so"
+    },
+    "usr/lib/gstreamer-0.10/libgstpng.so": {
+      "sha256": "0f4f48aabc4553a664e5eba1790415e9395424fba789680f5a00c83d0d6f26da",
+      "size": 22960,
+      "source": "/usr/lib/gstreamer-0.10/libgstpng.so"
+    },
+    "usr/lib/maemo-meegotouch-services/com.nokia.maemo.meegotouch.VideoSuiteService.xml": {
+      "sha256": "c139237e9e0105e592017fbc11e8354146d91a04cd63f65976f2d805c53664d6",
+      "size": 610,
+      "source": "/usr/lib/maemo-meegotouch-services/com.nokia.maemo.meegotouch.VideoSuiteService.xml"
+    },
+    "usr/lib/maemo-meegotouch-services/libcom.nokia.maemo.meegotouch.VideoSuiteService.so": {
+      "sha256": "62a97924f14ae4bc06e4952918cf8d9dc9a1cf6c1c975085c919c0155ee314f2",
+      "size": 29124,
+      "source": "/usr/lib/maemo-meegotouch-services/libcom.nokia.maemo.meegotouch.VideoSuiteService.so"
+    },
+    "usr/lib/maemo-video-thumbnailer/gst-video-thumbnailerd": {
+      "sha256": "1aab7c04cf6f60be3bd4b9dfc712ba259a790e219784c3c462cad54a2f2cb68f",
+      "size": 52744,
+      "source": "/usr/lib/maemo-video-thumbnailer/gst-video-thumbnailerd"
+    },
+    "usr/lib/tracker-0.10/extract-modules/libextract-gstreamer.so": {
+      "sha256": "9b425f4b32586a1c77410c576cccc9ff3d90eae8a3f20041c145a6e108594f62",
+      "size": 23844,
+      "source": "/usr/lib/tracker-0.10/extract-modules/libextract-gstreamer.so"
+    },
+    "usr/share/applications/video-suite.desktop": {
+      "sha256": "e0d7a2b73127f220fe4afcf40132cc86c9907cc48aadc9e84affc2ff8d2ba645",
+      "size": 323,
+      "source": "/usr/share/applications/video-suite.desktop"
+    },
+    "usr/share/applications/videosuiteinterface.desktop": {
+      "sha256": "de957dc71426b1cb21fe62397ad4bef662abbb6ac21757b845f7c1659eb55cf2",
+      "size": 181,
+      "source": "/usr/share/applications/videosuiteinterface.desktop"
+    },
+    "usr/share/contentaction/rtsphighlight.xml": {
+      "sha256": "9077702acaa7db1c9e1767d7ad35f8f6e488c2f043f48204f07327990a5b5269",
+      "size": 312,
+      "source": "/usr/share/contentaction/rtsphighlight.xml"
+    },
+    "usr/share/dbus-1/services/com.nokia.maemo.meegotouch.VideoSuiteService.service": {
+      "sha256": "bd194d8dda0486483f5768bdd228826b4a7d6cc9e2325265f7bc5fdaee07a709",
+      "size": 295,
+      "source": "/usr/share/dbus-1/services/com.nokia.maemo.meegotouch.VideoSuiteService.service"
+    },
+    "usr/share/dbus-1/services/com.nokia.video.Thumbnailer1.service": {
+      "sha256": "618a4aa15418198f3792cd161e41282c8148f1aa10998901f3674b0ac6dad2e0",
+      "size": 111,
+      "source": "/usr/share/dbus-1/services/com.nokia.video.Thumbnailer1.service"
+    },
+    "usr/share/dbus-1/services/com.nokia.videosuite.service": {
+      "sha256": "3f7ad6c45d1e8cc0bca5c4f370c7edff0d8d62c00931dc50503f09576e18c5eb",
+      "size": 213,
+      "source": "/usr/share/dbus-1/services/com.nokia.videosuite.service"
+    },
+    "usr/share/gupnp-dlna/dlna-profiles/aac.xml": {
+      "sha256": "12e906cffbe9f70936bc24e23f44cebb6cf9fecbb810ef8152f72179ee8c76c7",
+      "size": 1693,
+      "source": "/usr/share/gupnp-dlna/dlna-profiles/aac.xml"
+    },
+    "usr/share/gupnp-dlna/dlna-profiles/ac3.xml": {
+      "sha256": "e18f79c9f11c68feb22614f58cda5d519a04175d3283368d2c738546ed2b07da",
+      "size": 1084,
+      "source": "/usr/share/gupnp-dlna/dlna-profiles/ac3.xml"
+    },
+    "usr/share/gupnp-dlna/dlna-profiles/avc.xml": {
+      "sha256": "45482213a37d354538fb61e9b24e4b87ad2357950d916fae31144a69612b992c",
+      "size": 16777,
+      "source": "/usr/share/gupnp-dlna/dlna-profiles/avc.xml"
+    },
+    "usr/share/gupnp-dlna/dlna-profiles/common.xml": {
+      "sha256": "94b8d983ff40b8db16ef43ee183d4d82b6924accfbb84251b372c0660e5efeb9",
+      "size": 10024,
+      "source": "/usr/share/gupnp-dlna/dlna-profiles/common.xml"
+    },
+    "usr/share/gupnp-dlna/dlna-profiles/dlna-profiles.rng": {
+      "sha256": "e9dddca3875b0b3fdbef5e7b107e9f653f1aedb74ef1562bf869e290dbe16d92",
+      "size": 7969,
+      "source": "/usr/share/gupnp-dlna/dlna-profiles/dlna-profiles.rng"
+    },
+    "usr/share/gupnp-dlna/dlna-profiles/jpeg.xml": {
+      "sha256": "11dfc76ccecf702aa397e902ca3b3120691ac60ea257f084f24075666c428e1e",
+      "size": 1557,
+      "source": "/usr/share/gupnp-dlna/dlna-profiles/jpeg.xml"
+    },
+    "usr/share/gupnp-dlna/dlna-profiles/mp3.xml": {
+      "sha256": "fb6e3b3816911ae7f27e99ef52e823ef1c5c7c8c00a69259b7a639656e50d659",
+      "size": 1550,
+      "source": "/usr/share/gupnp-dlna/dlna-profiles/mp3.xml"
+    },
+    "usr/share/gupnp-dlna/dlna-profiles/mpeg4.xml": {
+      "sha256": "bd5f57772d5974750da7869816032dcde984bd291efe38616bb797230a5508dc",
+      "size": 19885,
+      "source": "/usr/share/gupnp-dlna/dlna-profiles/mpeg4.xml"
+    },
+    "usr/share/l10n/meegotouch/video.qm": {
+      "sha256": "2917be0fb5ea4741ea8901dfe31e6940e2a036c7bfb97ed3e427a3751930387d",
+      "size": 3945,
+      "source": "/usr/share/l10n/meegotouch/video.qm"
+    },
+    "usr/share/l10n/meegotouch/video_en.qm": {
+      "sha256": "9baf5d61681b472dd349f810b4609042a5fc18891b1eb323882fea0e2cd75434",
+      "size": 3756,
+      "source": "/usr/share/l10n/meegotouch/video_en.qm"
+    },
+    "usr/share/l10n/meegotouch/video_en_US.qm": {
+      "sha256": "9baf5d61681b472dd349f810b4609042a5fc18891b1eb323882fea0e2cd75434",
+      "size": 3756,
+      "source": "/usr/share/l10n/meegotouch/video_en_US.qm"
+    },
+    "usr/share/l10n/meegotouch/video_zh.qm": {
+      "sha256": "e854fe352372f45b82dae3bf981492393f56c46280b7d99b3f7cca3e112946a8",
+      "size": 2556,
+      "source": "/usr/share/l10n/meegotouch/video_zh.qm"
+    },
+    "usr/share/l10n/meegotouch/videosuitesettings.qm": {
+      "sha256": "d161faa425cb224577c071f144533c460cf064ebd56561509e741f745d361f93",
+      "size": 1143,
+      "source": "/usr/share/l10n/meegotouch/videosuitesettings.qm"
+    },
+    "usr/share/themes/base/meegotouch/libvideosuitesettings/style/libvideosuitesettings.css": {
+      "sha256": "dda02cbc7951342101c9705fd2e9ccc74534fb5667b8a160c9977b9d42e734d1",
+      "size": 80,
+      "source": "/usr/share/themes/base/meegotouch/libvideosuitesettings/style/libvideosuitesettings.css"
+    },
+    "usr/share/themes/base/meegotouch/libvsvideowidget/style/libvsvideowidget.css": {
+      "sha256": "bbddd4675ac506efca4288df2b02ac606a4af0ec2aea04deec0f801bd6d67d27",
+      "size": 1164,
+      "source": "/usr/share/themes/base/meegotouch/libvsvideowidget/style/libvsvideowidget.css"
+    },
+    "usr/share/themes/base/meegotouch/video/images/YouTube_60x60.png": {
+      "sha256": "f4ff30b69557dc59d93eaa18bbfa29299b41a5c0db4181281d27df68163a453e",
+      "size": 1746,
+      "source": "/usr/share/themes/base/meegotouch/video/images/YouTube_60x60.png"
+    },
+    "usr/share/themes/base/meegotouch/video/images/list-item-div-bg-selected.png": {
+      "sha256": "7ceaf6a3ea3ef8a9b93d5ee8f6819b57f86dd21b609f8078c53e7d75ad807a52",
+      "size": 1213,
+      "source": "/usr/share/themes/base/meegotouch/video/images/list-item-div-bg-selected.png"
+    },
+    "usr/share/themes/base/meegotouch/video/images/list-item-div-bg.png": {
+      "sha256": "af18ea9a7ee7c856fa82092af45dabf78b58269cb2d9d386547b654cf55e1510",
+      "size": 503,
+      "source": "/usr/share/themes/base/meegotouch/video/images/list-item-div-bg.png"
+    },
+    "usr/share/themes/base/meegotouch/video/style/video.css": {
+      "sha256": "f7a03da97d42706ef5ac9e78b0f3fc49ebd09b5b9ed9bcfa589bfc1cfa9bbf29",
+      "size": 10336,
+      "source": "/usr/share/themes/base/meegotouch/video/style/video.css"
+    },
+    "usr/share/themes/base/meegotouch/video/svg/YouTube.svg": {
+      "sha256": "42b55dbc39b668b3f899a26f00968d8e3f46463b100bcd29a6546ec23c56d660",
+      "size": 15769,
+      "source": "/usr/share/themes/base/meegotouch/video/svg/YouTube.svg"
+    },
+    "usr/share/themes/base/meegotouch/video/svg/media_server_placeholder_graphics.svg": {
+      "sha256": "321a3607fd962df1b0c0ee4c7bec07181b5c87b28b8d6d63a23f4087c537a3c9",
+      "size": 107615,
+      "source": "/usr/share/themes/base/meegotouch/video/svg/media_server_placeholder_graphics.svg"
+    },
+    "usr/share/themes/base/meegotouch/video/svg/video_now_playing_placeholder.svg": {
+      "sha256": "bc96ced4d7e82cf9864a7c80a5a5cab173c02ea2a89bdcdfcdba43e17559a47b",
+      "size": 21672,
+      "source": "/usr/share/themes/base/meegotouch/video/svg/video_now_playing_placeholder.svg"
+    },
+    "usr/share/themes/blanco/meegotouch/icons/icon-l-videos-tv-main-view.png": {
+      "sha256": "dc2412248f66f3e6d0b1058d4e1c7b5e9a030f0801ef595121957b09a2ce7eef",
+      "size": 1658,
+      "source": "/usr/share/themes/blanco/meegotouch/icons/icon-l-videos-tv-main-view.png"
+    },
+    "usr/share/themes/blanco/meegotouch/icons/icon-l-videos-tv.png": {
+      "sha256": "91d7ca05dd5e492497d2e366cfda327f4e8049ee7a351433111f6840b612e9aa",
+      "size": 3749,
+      "source": "/usr/share/themes/blanco/meegotouch/icons/icon-l-videos-tv.png"
+    },
+    "usr/share/themes/blanco/meegotouch/images/splash/meegotouch-videos-splash.jpg": {
+      "sha256": "f977f66bc603d43f3e361b9ab58b0001e45dab4bebd1f74b1294b0bcab04cacb",
+      "size": 12256,
+      "source": "/usr/share/themes/blanco/meegotouch/images/splash/meegotouch-videos-splash.jpg"
+    },
+    "usr/share/themes/blanco/meegotouch/video/style/video.css": {
+      "sha256": "26d67880fbd1806916c971c8bf23edacf1551bdc04c31b87b16dfdaf10cec38a",
+      "size": 2000,
+      "source": "/usr/share/themes/blanco/meegotouch/video/style/video.css"
+    },
+    "usr/share/thumbnailers/com.nokia.video.Thumbnailer1.service": {
+      "sha256": "06f055db138feb1e285ed7f93efd565df4701af6d0173aed7d2e2f160ee1811b",
+      "size": 318,
+      "source": "/usr/share/thumbnailers/com.nokia.video.Thumbnailer1.service"
     }
   }
 }

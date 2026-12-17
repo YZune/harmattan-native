@@ -13,7 +13,7 @@ del PIN['usr/lib/mce/modules/libfilter-brightness-simple.so']
 CONFIG = 'etc/mce/mce.ini'
 ORIGINAL = 'etc/mce/mce.original'
 ADAPTERS = ('mode-peer', 'mode-input', 'time-device')
-MODULES = b'Modules=filter-brightness-als;display;battery;inactivity;proximity;powersavemode'
+MODULES = b'Modules=callstate;filter-brightness-als;display;battery;inactivity;proximity;powersavemode'
 SERVICES = ('com.nokia.dsme', 'com.nokia.mce', 'com.nokia.time')
 CLIENTS = {
     'TimeService': (time_service.PROGRAM, 'libtimed.so.0'),

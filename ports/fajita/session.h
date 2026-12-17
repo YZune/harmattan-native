@@ -77,7 +77,7 @@ static pid_t screen_service, timed_pid, store, renderer;
 static pid_t system_bus_pid, session_bus_pid, config_pid, sensor_pid;
 #if defined(PROBE_LOCK)
 #define SENSOR_WINDOW "--lock"
-#elif defined(PROBE_OFFICE) || defined(PROBE_FEEDS) || defined(PROBE_DENSITY) || defined(MOTION_CHECK) || defined(POWER_CHECK)
+#elif defined(PROBE_OFFICE) || defined(PROBE_FEEDS) || defined(PROBE_VIDEO) || defined(PROBE_DENSITY) || defined(MOTION_CHECK) || defined(POWER_CHECK)
 /* Include the bright application pages after the dark launcher. */
 #define SENSOR_WINDOW "--display"
 /* The ALS channel can stay at its initial zero through startup.
@@ -177,7 +177,12 @@ static pid_t launch(const char *name, char *const args[]) {
             (getuid() != 1000 || setenv("LD_PRELOAD", "/usr/lib/libfajita-mode-input.so", 1)))
             _exit(125);
         if (!strcmp(args[0], LAUNCHER) && (getuid() != 1000 ||
-            setenv("LD_PRELOAD", "/usr/lib/libfajita-session.so /usr/lib/libfajita-dcp.so" RASTER_EXTRA, 1)))
+            setenv("LD_PRELOAD", "/usr/lib/libfajita-session.so /usr/lib/libfajita-dcp.so /usr/lib/libfajita-query.so" RASTER_EXTRA, 1)))
+            _exit(125);
+        if (!strcmp(args[0], "/usr/bin/qmafw-dbus-wrapper") &&
+            (getuid() != 1000 || setenv("LD_PRELOAD", "/usr/lib/libfajita-media.so", 1) ||
+             setenv("GST_PLUGIN_PATH", "/usr/lib/fajita-mpi", 1) ||
+             setenv("GST_REGISTRY", "/tmp/video-registry", 1)))
             _exit(125);
         if (!strcmp(args[0], "/usr/bin/meego-im-uiserver") &&
             (getuid() != 1000 || setenv("LD_PRELOAD", RASTER_LIB, 1)))
@@ -207,6 +212,10 @@ static pid_t launch(const char *name, char *const args[]) {
             _exit(125);
 #ifdef PROBE_OFFICE
         if (!strcmp(args[0], "/usr/lib/tracker/tracker-miner-fs") && !seed_documents())
+            _exit(124);
+#endif
+#ifdef PROBE_VIDEO
+        if (!strcmp(args[0], "/usr/lib/tracker/tracker-miner-fs") && !seed_videos())
             _exit(124);
 #endif
 #ifdef DESKTOP_CHECK
@@ -1074,6 +1083,24 @@ static void check_view(void) {
     if (checked && !unlink("/run/feeds-read"))
         run("PR1.3 feed read", (char *[]){"/bin/feeds-check", "read", NULL}, "FEEDS stage=read");
 #endif
+#ifdef PROBE_VIDEO
+    char *const videos[] = {"/usr/bin/tracker-sparql", "--query",
+        "SELECT tracker:id(?v) nfo:fileName(?v) nie:mimeType(?v) nfo:duration(?v) nfo:width(?v) "
+        "nfo:height(?v) nie:url(?v) WHERE { ?v a nmm:Video ; tracker:available true ; "
+        "nfo:fileName ?n ; nie:mimeType ?m ; nfo:duration ?d ; nfo:width ?w ; nfo:height ?h ; "
+        "nie:url ?u . FILTER (?n = \"Sample.avi\") }", NULL};
+    if (checked && !unlink("/run/video-played")) {
+        process_report(mce_pid, "CallState", "libcallstate.so");
+        run("PR1.3 call state", (char *[]){"/usr/bin/qdbus", "--system", "com.nokia.mce",
+            "/com/nokia/mce/request", "com.nokia.mce.request.get_call_state", NULL}, NULL);
+        process_report(renderer, "VideoSink", "libgstximagesink.so");
+        process_report(renderer, "VideoDecoder", "libgstjpeg.so");
+        process_report(renderer, "VideoCompat", "libfajita-media.so");
+        run("PR1.3 VideoSuite owner", (char *[]){"/usr/bin/qdbus", "org.freedesktop.DBus", "/org/freedesktop/DBus",
+            "org.freedesktop.DBus.GetConnectionUnixProcessID", "com.nokia.VideoSuite", NULL}, NULL);
+        run("PR1.3 video index", videos, "Results:");
+    }
+#endif
     if (!checked && !access("/run/ui-inspect", F_OK)) {
         checked = 1;
         process_report(cpid, "HomePaint", "libfajita-paint.so");
@@ -1121,6 +1148,11 @@ static void check_view(void) {
         run("PR1.3 Office owner", (char *[]){"/usr/bin/qdbus", "org.freedesktop.DBus", "/org/freedesktop/DBus",
             "org.freedesktop.DBus.GetConnectionUnixProcessID", "com.nokia.OfficeToolsService", NULL}, NULL);
         run("PR1.3 Office index", documents, "Results:");
+#elif defined(PROBE_VIDEO)
+        { int vpid = boosted("/usr/bin/video-suite", "Video", "libvsvideowidget.so.1");
+          if (vpid > 1)
+              process_report(vpid, "VideoQuery", "libfajita-query.so"); }
+        boosted("/usr/bin/video-suite", "VideoTracker", "libqtsparqltrackerextensions.so.0");
 #elif defined(PROBE_FEEDS)
         boosted("/usr/bin/feedreader", "FeedReader", "libFeedsCore.so.1");
         boosted("/usr/bin/feedreader", "FeedService", "libFeedServices.so.1");

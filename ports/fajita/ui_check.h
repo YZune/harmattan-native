@@ -64,7 +64,7 @@ static void ui_tap(int x, int y) {
 
 #if defined(SETTINGS_CHECK) || defined(APPS_CHECK) || defined(DESKTOP_CHECK) || \
     defined(PROBE_KEYBOARD) || defined(PROBE_FEEDBACK) || defined(PROBE_SEARCH) || \
-    defined(PROBE_OFFICE) || defined(PROBE_FEEDS) || defined(PROBE_HISTORY) || defined(PROBE_DENSITY) || defined(PROBE_RASTER)
+    defined(PROBE_OFFICE) || defined(PROBE_VIDEO) || defined(PROBE_FEEDS) || defined(PROBE_HISTORY) || defined(PROBE_DENSITY) || defined(PROBE_RASTER)
 static unsigned long owner_pid(Window window) {
     Atom key = XInternAtom(d, "_NET_WM_PID", True), type;
     unsigned char *data = NULL;
@@ -217,6 +217,18 @@ static void ui_save(const char *label) {
             if (fd < 0 || dprintf(fd, "%lu", owner_pid(win[front])) <= 0 || close(fd) ||
                 rename("/run/office-pid", "/run/office-view"))
                 printf("UI_TEST failed=office-marker\n");
+        }
+    }
+#endif
+#ifdef PROBE_VIDEO
+    if (front == VIDEO_APP) {
+        printf("WM video=%s pid=%lu\n", label, owner_pid(win[front]));
+        if (!strcmp(label, "playing_b")) {
+            int fd = open("/run/video-played", O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+            if (fd < 0)
+                printf("UI_TEST failed=video-marker\n");
+            else
+                close(fd);
         }
     }
 #endif
