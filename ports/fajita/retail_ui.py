@@ -17,7 +17,7 @@ import retail_pixels as pixels
 from image import require, sha
 
 CHECK_SECONDS = 150
-PROBES = ('wallpaper', 'phone', 'history', 'search', 'feeds', 'office', 'video', 'keyboard', 'feedback', 'launch', 'lock', 'clock', 'density', 'raster')
+PROBES = ('wallpaper', 'phone', 'history', 'search', 'feeds', 'office', 'video', 'accounts', 'keyboard', 'feedback', 'launch', 'lock', 'clock', 'density', 'raster')
 DCP = 'usr/bin/duicontrolpanel.launch'
 LOCK = 'usr/lib/meegotouch/applicationextensions/libsysuid-screenlock-nokia.so'
 MAIN = 'usr/share/applications/duicontrolpanel.desktop'
@@ -467,12 +467,13 @@ def client_owners(text, roles):
         gui = int(program != xserver.SERVER and role not in device_mode.CLIENTS and
                   role not in sensors.CLIENTS and role not in feedback.CLIENTS and role not in
                   ('ScreenService', 'Store', 'Freedreno', 'Policy', 'KeyService', 'PolicyContext'))
-        executable = launcher.DAEMON if program in launcher.APPS else program
+        boosted_app = program in launcher.ALL_APPS
+        executable = launcher.DAEMON if boosted_app else program
         parsed = re.fullmatch(rf'/{re.escape(executable)} pid=([1-9]\d*) QtGui={gui} '
                               rf'{re.escape(module)}=1 emulation=0', lines[0]) if len(lines) == 1 else None
         require(parsed and int(parsed[1]) > 1 and re.findall(rf'^OWNER {role} (.*)$', text, re.M) ==
                 [f'pid={parsed[1]} uid=1000 gid=1000'], 'unverified ARM client '+role)
-        if program in launcher.APPS:
+        if boosted_app:
             require(re.findall(rf'^BOOSTED {role} (.*)$', text, re.M) == [f'/{program} pid={parsed[1]}'],
                     'missing application or M booster mapping '+role)
         owners[role] = parsed[1]
@@ -790,6 +791,8 @@ CLASSES = {'home': 'meegotouchhome/Meegotouchhome',
            'camera-ui': 'camera-ui/Camera-ui', 'grob': 'browser/Grob', 'search': 'search/Search',
            'feedreader': 'feedreader/Feedreader', 'office-tools': 'office-tools/Office-tools',
            'video-suite': 'video-suite/Video-suite',
+           'accounts-ui': 'accounts-ui/Accounts-ui',
+           'emailplugin': 'emailplugin/Emailplugin',
            'fajita-power': 'fajita-power/Fajita-power',
            'duicontrolpanel.launch': 'duicontrolpanel.launch/Duicontrolpanel.launch',
            'contacts': 'contacts/Contacts', 'gallery': 'gallery/Gallery', 'userguide': 'userguide/Userguide',

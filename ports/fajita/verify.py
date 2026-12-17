@@ -14,6 +14,7 @@ import thread_metrics
 import launcher
 import office
 import video
+import accounts
 import frame_time
 import retail_ui
 import sensors
@@ -292,6 +293,7 @@ def _checked_image(folder, *, check_shader, clock_libs=False):
             retail_ui.xsession.verify_feeds(tree, meta, late)
             office.verify(tree, meta, late)
             video.verify(tree, meta, late)
+            accounts.verify(tree, meta, late)
             sensors.verify(tree, meta, late)
             retail_ui.pulse_service.verify(tree, meta, late)
             retail_ui.feedback.verify(tree, meta)

@@ -377,6 +377,10 @@ def check_elf(tree, scratch):
             todo.append('usr/lib/feedreader/utils/feedeventupdater')
         if name.startswith('usr/lib/contactsd-1.0/plugins/'):
             todo.append('usr/bin/contactsd')
+        # Accounts UI provider plugins resolve the setup API from the
+        # plugin library linked into the original accounts-ui process.
+        if name.startswith('usr/lib/AccountsUI/'):
+            todo.append('lib/libAccountPlugin.so.1')
         if name.startswith('usr/lib/ngf/'):
             todo.append('usr/bin/ngfd')
         if name.startswith('usr/lib/meegofeedbackd/'):

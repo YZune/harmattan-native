@@ -5,6 +5,7 @@ import apps_replay as apps
 import desktop_replay as desk
 import office
 import video
+import accounts
 import retail_pixels as pixels
 import retail_ui as ui
 from image import require, sha
@@ -12,6 +13,8 @@ from image import require, sha
 # Final readback time, subsequent shots, expected swipe returns, boosted apps.
 CASES = {
     'video': (54000, 'videos playing_a playing_b final_home', 1, ('video-suite',)),
+    'accounts': (68500, 'accounts providers providers_more email_setup email_return final_home', 1,
+                 ('accounts-ui', 'usr/lib/AccountSetup/bin/emailplugin')),
     'office': (71700, 'documents first_doc pdf_home first_list second_doc office_home office_return final_home',
                3, ('office-tools',)*3),
     'feeds': (56200, 'channels incoming articles post updated feed_home feed_return final_home', 2, ('feedreader',)),
@@ -35,6 +38,8 @@ CASES = {
 CASES['feedback'] = CASES['keyboard']
 
 
+ACCOUNTS_ROLES = {**dict.fromkeys(('accounts', 'providers', 'providers_more', 'email_return'), 'accounts-ui'),
+                  'email_setup': 'emailplugin'}
 VIDEO_ROLES = dict.fromkeys(video.VIDEO_SHOTS, 'video-suite')
 OFFICE_ROLES = dict.fromkeys('documents first_doc first_list second_doc office_return'.split(), 'office-tools')
 OFFICE_CLIENTS = {
@@ -379,6 +384,9 @@ def check_session(session, text, meta):
     elif name == 'video':
         roles.update(VIDEO_ROLES)
         clients.update(video.CLIENTS)
+    elif name == 'accounts':
+        roles.update(ACCOUNTS_ROLES)
+        clients.update(accounts.CLIENTS)
     elif name == 'office':
         roles.update(OFFICE_ROLES)
         clients.update(OFFICE_CLIENTS)
@@ -422,7 +430,8 @@ def check_session(session, text, meta):
         expected = ['usr/bin/'+app for app in dispatch]
         require(launches in (expected, expected+[ui.DCP]), 'unexpected density dispatch')
     else:
-        require(launches == ['usr/bin/'+app for app in dispatch], 'unexpected diagnostic dispatch')
+        require(launches == [app if '/' in app else 'usr/bin/'+app for app in dispatch],
+                'unexpected diagnostic dispatch')
     count = 2 if name in ('lock', 'search') else 1
     locks = ui.check_locks(text)
     require(locks == dict(opened=count, unlocked=count) and
@@ -463,6 +472,8 @@ def check_session(session, text, meta):
             desk.check_render('messages' if key == 'inbox' else key, rgb)
         elif name == 'video' and key in video.VIDEO_SHOTS:
             video.check_frame(key, rgb)
+        elif name == 'accounts' and key in accounts.ACCOUNTS_SHOTS:
+            accounts.check_frame(key, rgb)
         elif name == 'office' and key in OFFICE_ROLES:
             office.check_page(key, rgb)
         elif name == 'feeds' and key in FEED_ROLES:
@@ -506,6 +517,8 @@ def check_session(session, text, meta):
         desk.check_phone(text, windows['call-history'], windows['home'])
     if name == 'video':
         result['video'] = video.check_flow(text)
+    if name == 'accounts':
+        result['accounts'] = accounts.check_flow(text)
     if name == 'office':
         result['office'] = office.check_flow(text)
     if name == 'feeds':

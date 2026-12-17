@@ -18,6 +18,13 @@
     PRESS(31100, 90, 35), SNAP(33700, discarded),
     PRESS(34300, 228, 186), SNAP(35900, chosen),
     PRESS(36400, 390, 35), SNAP(38500, applied),
+#elif defined(PROBE_ACCOUNTS)
+    OPEN_TILE(13200, ACCOUNTS_APP), SNAP(25000, accounts),
+    PRESS(27000, 240, 680), SNAP(33000, providers),
+    SWIPE(35000, 240, 650, 0, -400), SNAP(41000, providers_more),
+    PRESS(43000, 180, 622), SNAP(52000, email_setup),
+    {53500, MAPS, NULL, 0, 0, 0, 0}, PRESS(56500, 38, 818), SNAP(62500, email_return),
+    LEAVE(64500), SNAP(68500, final_home),
 #elif defined(PROBE_VIDEO)
     OPEN_TILE(13200, VIDEO_APP), SNAP(27000, videos),
     {28500, MAPS, NULL, 0, 0, 0, 0},

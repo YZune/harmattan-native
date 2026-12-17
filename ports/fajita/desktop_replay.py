@@ -35,7 +35,7 @@ CLIENTS = ui.SYSTEM_CLIENTS | ui.KEYBOARD_CLIENTS | ui.sysuid.MENU_CLIENTS | {
 # Stable PR1.3 regions in logical coordinates. Keep time, blinking caret,
 # status indicators and scroll position outside the exact comparisons.
 REGIONS = {
-    'home': ((0, 36, 480, 854), '6f01878c5b8edd0a9298a59b29b2b578b7fe49cb1c979388d3949050f844d0f7'),
+    'home': ((0, 36, 480, 854), 'cdeb9051735e1e661b1618848222d3840bd54dad1f26a8552ef1a731dd763960'),
     'book_intro': ((0, 36, 480, 854), '4103987c172c9922b6df9ef1451c401f56a2573ec3f9b2b2a56c7bc9e4ed86a7'),
     'phone': ((0, 36, 480, 854), '6e0b2ea7943cf41b12025619eb4d33c264bc3154e4fd5af5a9c82b4d82c764e7'),
     'messages': ((0, 36, 480, 854), 'ae67a68e9a65be99365119ccc9ce9cfbf29ddcf7be081b6cc7a83ce4cfad209a'),
@@ -71,7 +71,7 @@ SLIDERS = {
     'muted': '5c2fb5279e25584ed6bd1110c3eaba60c61355b0ce08576f168109b308001fc2',
 }
 CONNECTIONS = 'e8c1e66f4ef92c6f283f8e3f90245ea661fff7e60186daa6338f74bb0753239d'
-SHADED_HOME = '8ea5bf16b963a56a157b102019ad084f06b660786b811ff12113848005b814c5'
+SHADED_HOME = '9aa743e98b403be1903b6f8815012eb8b3679bd756c128c615010fb896a82740'
 RINGER = {
     'key_down': '1406fdeec9681b192343f16c60cbd1c5a824a7b5f579804760880ff75ed55e7d',
     'key_up': '9252f3a8cb3087140850bdf92f33080388ad4801f7b847c599df84a3d114c7e5',

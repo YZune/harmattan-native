@@ -155,9 +155,10 @@ class Desktop(unittest.TestCase):
 
     def test_desktop_clients_must_have_pinned_service_and_desktop_entries(self):
         services = {'office-tools': 'officetools', 'feedreader': 'FeedReader', 'search': 'maemo.meegotouch.ContentSearch', 'music-suite': 'musicsuite', 'camera-ui': 'maemo.CameraService',
-                    'call-history': 'telephony.callhistory', 'video-suite': 'videosuite'}
+                    'call-history': 'telephony.callhistory', 'video-suite': 'videosuite', 'accounts-ui': 'AccountsUI'}
         for app in desktop.APPS:
-            self.assertIn('usr/share/applications/'+app+'.desktop', launcher.ENTRIES)
+            desktop_name = 'accountsui' if app == 'accounts-ui' else app
+            self.assertIn('usr/share/applications/'+desktop_name+'.desktop', launcher.ENTRIES)
             service = 'usr/share/dbus-1/services/com.nokia.'+services.get(app, app)+'.service'
             self.assertIn(service, launcher.ENTRIES)
             self.assertIn('usr/bin/'+('grob' if app == 'browser' else app), launcher.APPS)
@@ -484,7 +485,8 @@ class Desktop(unittest.TestCase):
         self.assertTrue({('grob' if app == 'browser' else app) for app in desktop.APPS}
                         <= set(replay.ROLES.values()) | set(apps.ROLES.values())
                         | set(probes.SEARCH_ROLES.values()) | set(probes.FEED_ROLES.values())
-                        | set(probes.OFFICE_ROLES.values()) | set(probes.VIDEO_ROLES.values()))
+                        | set(probes.OFFICE_ROLES.values()) | set(probes.VIDEO_ROLES.values())
+                        | set(probes.ACCOUNTS_ROLES.values()))
         self.assertTrue(set(replay.REGIONS) | set(replay.MENU) <= set(snaps))
         for box, digest in replay.REGIONS.values():
             self.assertRegex(digest, r'^[0-9a-f]{64}$')

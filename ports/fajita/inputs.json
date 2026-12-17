@@ -3896,4 +3896,357 @@
       "source": "/usr/share/thumbnailers/com.nokia.video.Thumbnailer1.service"
     }
   }
+,
+  "accounts_pack": {
+    "usr/bin/accounts-ui": {
+      "sha256": "f8514a193c6a99b615a99bd686794bc9ad91b830d07ce8b3c3cd3ef6399cf408",
+      "size": 167408,
+      "source": "/usr/bin/accounts-ui"
+    },
+    "usr/lib/AccountSetup/bin/caldavplugin": {
+      "sha256": "4a41f3babe89173a8a9a0549af02b3b545d3622a75806d3f7002bad83497ea12",
+      "size": 226016,
+      "source": "/usr/lib/AccountSetup/bin/caldavplugin"
+    },
+    "usr/lib/AccountSetup/bin/emailplugin": {
+      "sha256": "f2b12bfc0e569969b40f9c0ba56077e73a55c2a3b86d92ecccee9d2863b1d686",
+      "size": 352480,
+      "source": "/usr/lib/AccountSetup/bin/emailplugin"
+    },
+    "usr/lib/AccountSetup/bin/facebookplugin": {
+      "sha256": "5bfc706b4bef24ce1a766adea0ce41888ec8c29808fe04ef7f942a1367a0b735",
+      "size": 62584,
+      "source": "/usr/lib/AccountSetup/bin/facebookplugin"
+    },
+    "usr/lib/AccountSetup/bin/flickrplugin": {
+      "sha256": "3ca70fdc810571ad478695fc6c455df8d478a0cfc0bdbb102ec309bf5c9d69e7",
+      "size": 16396,
+      "source": "/usr/lib/AccountSetup/bin/flickrplugin"
+    },
+    "usr/lib/AccountSetup/bin/genericplugin": {
+      "sha256": "7d08fc808be6e5125d2ed60eb95fe121a2cc4e9deb168d8b30a848f9eb69caac",
+      "size": 7232,
+      "source": "/usr/lib/AccountSetup/bin/genericplugin"
+    },
+    "usr/lib/AccountSetup/bin/googleplugin": {
+      "sha256": "209d5d4f668f42ca6a97aea2e55f6dad7d0daf41eb7a1632b939e7fc73897edf",
+      "size": 218000,
+      "source": "/usr/lib/AccountSetup/bin/googleplugin"
+    },
+    "usr/lib/AccountSetup/bin/mfeplugin": {
+      "sha256": "7da08e5e779356393f50728c75effc362b0dbde13eeecf1a06e4e4167ebc52d3",
+      "size": 705784,
+      "source": "/usr/lib/AccountSetup/bin/mfeplugin"
+    },
+    "usr/lib/AccountSetup/bin/oviplugin": {
+      "sha256": "36f1df7e209c509457c5fdda0b2ecd85dd3f52d87e8e4d6474bf64f8348672ee",
+      "size": 186064,
+      "source": "/usr/lib/AccountSetup/bin/oviplugin"
+    },
+    "usr/lib/AccountSetup/bin/sipplugin": {
+      "sha256": "a6e6d883c9dfdb0eaabb2321f910ccb7e194c18ba3ebc35450ad6df92b0b963e",
+      "size": 183888,
+      "source": "/usr/lib/AccountSetup/bin/sipplugin"
+    },
+    "usr/lib/AccountSetup/bin/skypeplugin": {
+      "sha256": "9b92be77db6c17fe996c282acb8133d8ac75982ce3f5d0f1417f44d9806715db",
+      "size": 518396,
+      "source": "/usr/lib/AccountSetup/bin/skypeplugin"
+    },
+    "usr/lib/AccountSetup/bin/twitterplugin": {
+      "sha256": "932f97ce3f2c69394ab5f95ea9075a4295488fbdfc5c04473b1cb604c2efb083",
+      "size": 35976,
+      "source": "/usr/lib/AccountSetup/bin/twitterplugin"
+    },
+    "usr/lib/AccountSetup/bin/youtubeplugin": {
+      "sha256": "a2b8c415e0d06d815f29838182b32deeb0408ac71f056ed764dc11962f72163d",
+      "size": 7452,
+      "source": "/usr/lib/AccountSetup/bin/youtubeplugin"
+    },
+    "usr/lib/AccountSetup/caldavplugin": {
+      "sha256": "f5898984ae108290fd9678646994069d2b16f4e0236010d293e1a5debe8cbe23",
+      "size": 100,
+      "source": "/usr/lib/AccountSetup/caldavplugin"
+    },
+    "usr/lib/AccountSetup/emailplugin": {
+      "sha256": "7ebd1fe4b420554700afe213ab3ae1a1f5a2951b2e938b20827fa092d0d388e7",
+      "size": 99,
+      "source": "/usr/lib/AccountSetup/emailplugin"
+    },
+    "usr/lib/AccountSetup/facebookplugin": {
+      "sha256": "0d462ad35e774793e2dd0d7c8628f60423a5eb00325750c8743eceee97f9e033",
+      "size": 102,
+      "source": "/usr/lib/AccountSetup/facebookplugin"
+    },
+    "usr/lib/AccountSetup/flickrplugin": {
+      "sha256": "1d47f9059d5a2f85652c78d44c9052bff56c68cd29d223c8c2e3111a9adc29b3",
+      "size": 101,
+      "source": "/usr/lib/AccountSetup/flickrplugin"
+    },
+    "usr/lib/AccountSetup/genericplugin": {
+      "sha256": "b75d724d2b1c2234d1cbea5380ec7d16b24bc65a99209aefe511bec5d8e03452",
+      "size": 90,
+      "source": "/usr/lib/AccountSetup/genericplugin"
+    },
+    "usr/lib/AccountSetup/googleplugin": {
+      "sha256": "6dbaa8b4785901b209bb3d62fde56cecd8a57c5d6cd3a42fa65992bb48cd63ff",
+      "size": 101,
+      "source": "/usr/lib/AccountSetup/googleplugin"
+    },
+    "usr/lib/AccountSetup/mfeplugin": {
+      "sha256": "d01b04c8fd380fac8ccacd26afcab051e6827abbce11b1c74cc64f4591eef64c",
+      "size": 97,
+      "source": "/usr/lib/AccountSetup/mfeplugin"
+    },
+    "usr/lib/AccountSetup/noasso/libqmlplugin-noa.so": {
+      "sha256": "222b36ab2169252270bc8002fff28280df4d133a1c0cddafbcc34bc830245774",
+      "size": 150420,
+      "source": "/usr/lib/AccountSetup/noasso/libqmlplugin-noa.so"
+    },
+    "usr/lib/AccountSetup/noasso/qmldir": {
+      "sha256": "ee726caf659fe604939f0ae0813ad8a1c5c5e029ad7fa58b16af3fb73ca08ef4",
+      "size": 21,
+      "source": "/usr/lib/AccountSetup/noasso/qmldir"
+    },
+    "usr/lib/AccountSetup/oviplugin": {
+      "sha256": "11fba92c582806576b58f51370d2844d96a9b2a71b7ab3e2fd34262bfda8f883",
+      "size": 90,
+      "source": "/usr/lib/AccountSetup/oviplugin"
+    },
+    "usr/lib/AccountSetup/sipplugin": {
+      "sha256": "7876ef945d3609e78b25c01e319074ee11e57e0a798f3a53750d26e6fee26fb3",
+      "size": 97,
+      "source": "/usr/lib/AccountSetup/sipplugin"
+    },
+    "usr/lib/AccountSetup/skypeplugin": {
+      "sha256": "441bac438473737042ac736c6fb2207f84bdd3b88222f14f29f3a1ef33606e65",
+      "size": 99,
+      "source": "/usr/lib/AccountSetup/skypeplugin"
+    },
+    "usr/lib/AccountSetup/twitterplugin": {
+      "sha256": "82b60a2e9add24c553caf1bd4b3f47a24ee8dc35e27380c9998e8562273e0647",
+      "size": 102,
+      "source": "/usr/lib/AccountSetup/twitterplugin"
+    },
+    "usr/lib/AccountSetup/youtubeplugin": {
+      "sha256": "4b6b9e31f9528a8d24d17be853ce5ba2e9d1fd0f19bf4f897161ff75206865a8",
+      "size": 102,
+      "source": "/usr/lib/AccountSetup/youtubeplugin"
+    },
+    "usr/lib/AccountsUI/libgenericemailplugin.so": {
+      "sha256": "7fdc0030202bbe2a6bd3c6eda78affbbfb0fdbfbbebd03dd49cff7372ff0503b",
+      "size": 384560,
+      "source": "/usr/lib/AccountsUI/libgenericemailplugin.so"
+    },
+    "usr/lib/AccountsUI/libgmailplugin.so": {
+      "sha256": "179c1c4be5ec4cf262a909bc9a0d303b6d6ff56a67942d74f30d6c6aedffba60",
+      "size": 56772,
+      "source": "/usr/lib/AccountsUI/libgmailplugin.so"
+    },
+    "usr/lib/AccountsUI/libgoogle-talkplugin.so": {
+      "sha256": "0076f96455863dabfb5d4117e1ca4829be8beb8eb359365aff279510fa15d571",
+      "size": 8708,
+      "source": "/usr/lib/AccountsUI/libgoogle-talkplugin.so"
+    },
+    "usr/lib/AccountsUI/libovi-syncplugin.so": {
+      "sha256": "b425ac447855223a89f9cf1c189deb519b20a9a087e863b2f82ab6c8a6c72d44",
+      "size": 15016,
+      "source": "/usr/lib/AccountsUI/libovi-syncplugin.so"
+    },
+    "usr/share/accounts/providers/GenericProvider.provider": {
+      "sha256": "052d59edd510c0e8a9a94cc8dba0e3adf1e7cd73cf88ecefa1843d335180426d",
+      "size": 156,
+      "source": "/usr/share/accounts/providers/GenericProvider.provider"
+    },
+    "usr/share/accounts/providers/caldav.provider": {
+      "sha256": "e3759705ea20fab2afe843cf1d5192a6ac48c22a68f34d03a0057193e1eccdb2",
+      "size": 536,
+      "source": "/usr/share/accounts/providers/caldav.provider"
+    },
+    "usr/share/accounts/providers/dropbox.provider": {
+      "sha256": "1c26278913097387d0f4824d7c9d09c0f18f3cf1eaa3ce6158b4883786a6ca27",
+      "size": 721,
+      "source": "/usr/share/accounts/providers/dropbox.provider"
+    },
+    "usr/share/accounts/providers/email.provider": {
+      "sha256": "f240cd600e193aa9af2696d5743c82f545ecb23629e36b8dbd5b0c5820c336b3",
+      "size": 599,
+      "source": "/usr/share/accounts/providers/email.provider"
+    },
+    "usr/share/accounts/providers/facebook.provider": {
+      "sha256": "763d1c8c731271517935d8a32c893c1ca74a80737ad1233569e989705655a265",
+      "size": 1329,
+      "source": "/usr/share/accounts/providers/facebook.provider"
+    },
+    "usr/share/accounts/providers/flickr.provider": {
+      "sha256": "ef66465b079b4602d8e6428a0d4d5804a60c57c1919d9999e0b12de262636115",
+      "size": 990,
+      "source": "/usr/share/accounts/providers/flickr.provider"
+    },
+    "usr/share/accounts/providers/google.provider": {
+      "sha256": "dead59745a1694652573dd4e771084a9afe00321f01aea2cd2be0d775e575d0d",
+      "size": 2198,
+      "source": "/usr/share/accounts/providers/google.provider"
+    },
+    "usr/share/accounts/providers/mfe.provider": {
+      "sha256": "32fd53804cdeb0e14bff2a9566a73a322507aa9ee23ee9e8c68f99b879806a40",
+      "size": 699,
+      "source": "/usr/share/accounts/providers/mfe.provider"
+    },
+    "usr/share/accounts/providers/ovi.provider": {
+      "sha256": "c003a314c7125816fdfb584dc29951c88fc82d24a8b0016dab2f2780d83eee97",
+      "size": 1210,
+      "source": "/usr/share/accounts/providers/ovi.provider"
+    },
+    "usr/share/accounts/providers/picasa.provider": {
+      "sha256": "9bbaaf6fc35c0284555b0faec3a166010f967ecbdd5d1454d84f1ea66b4ac4df",
+      "size": 878,
+      "source": "/usr/share/accounts/providers/picasa.provider"
+    },
+    "usr/share/accounts/providers/sip.provider": {
+      "sha256": "0d6c29e45b156a70cca2ff9586dc484acce625002c7b3f760e8d98ba27f5cf4e",
+      "size": 418,
+      "source": "/usr/share/accounts/providers/sip.provider"
+    },
+    "usr/share/accounts/providers/skype.provider": {
+      "sha256": "d633af67690d0418269e7138f53b474cd359f5e7eba28bccf4ad18495426cbee",
+      "size": 515,
+      "source": "/usr/share/accounts/providers/skype.provider"
+    },
+    "usr/share/accounts/providers/twitter.provider": {
+      "sha256": "697a956ac0dd7f45d56e5d24e4056c47c5598863eb1449596c6f90289db699d9",
+      "size": 1089,
+      "source": "/usr/share/accounts/providers/twitter.provider"
+    },
+    "usr/share/accounts/providers/youtube.provider": {
+      "sha256": "e6d30bd5072ed7fe7efb571746bdaf2ead25b0fefe551741d97cb67b7c4ea8fb",
+      "size": 1344,
+      "source": "/usr/share/accounts/providers/youtube.provider"
+    },
+    "usr/share/accounts/service-types/IM.service-type": {
+      "sha256": "71ae23c4325ee2b193bc719b72b19c906ed82f1c73f963a0a3ca18969041ac10",
+      "size": 178,
+      "source": "/usr/share/accounts/service-types/IM.service-type"
+    },
+    "usr/share/accounts/service-types/calendar.service-type": {
+      "sha256": "831bc8c129ef674eb93080634ebd2299d7a9e08d4f3e0351126f1bd597c24ad5",
+      "size": 189,
+      "source": "/usr/share/accounts/service-types/calendar.service-type"
+    },
+    "usr/share/accounts/service-types/e-mail.service-type": {
+      "sha256": "8887ce4034829dc2e7aa4b34bc37a4e56a1454cec194c61175f87bee247656ed",
+      "size": 181,
+      "source": "/usr/share/accounts/service-types/e-mail.service-type"
+    },
+    "usr/share/accounts/service-types/ovinotifications.service-type": {
+      "sha256": "9c9eb67ef53767303f605b288c4e0362e327a0d025d77f900d82dab112ae9256",
+      "size": 175,
+      "source": "/usr/share/accounts/service-types/ovinotifications.service-type"
+    },
+    "usr/share/accounts/service-types/sharing.service-type": {
+      "sha256": "741432bc0d61a75b4730c0396f8199e760ba54d7a22da60488be7070d830ec72",
+      "size": 186,
+      "source": "/usr/share/accounts/service-types/sharing.service-type"
+    },
+    "usr/share/accounts/service-types/social.service-type": {
+      "sha256": "2e6b868b145063c2370aba88453912599717dce65699cd703002910a1d52651d",
+      "size": 183,
+      "source": "/usr/share/accounts/service-types/social.service-type"
+    },
+    "usr/share/accounts/services/GenericEmail.service": {
+      "sha256": "fd32b3c17511d966a3ef8f502cebff0aeae4f34835cb9e7c1838e47b20ff7c81",
+      "size": 2512,
+      "source": "/usr/share/accounts/services/GenericEmail.service"
+    },
+    "usr/share/accounts/services/caldav.service": {
+      "sha256": "a9f6673a35def05fe6ffe0e27267b886f82aec4d7e775b4a6444bb0df413910d",
+      "size": 693,
+      "source": "/usr/share/accounts/services/caldav.service"
+    },
+    "usr/share/accounts/services/dropbox-share.service": {
+      "sha256": "65a32092a88400ae16cec76202e4d059974c6b549aec5e3f6e8905387d11bb33",
+      "size": 2026,
+      "source": "/usr/share/accounts/services/dropbox-share.service"
+    },
+    "usr/share/accounts/services/facebook-chat.service": {
+      "sha256": "44135686a561edadfdfa5539bce8f6248ace70c1ebcc955283fe53823444b741",
+      "size": 2145,
+      "source": "/usr/share/accounts/services/facebook-chat.service"
+    },
+    "usr/share/accounts/services/facebook-share.service": {
+      "sha256": "70eb7d5818d1a8460e357649da7f2ac074f3bf8ad11cb821c0306949df94a609",
+      "size": 3952,
+      "source": "/usr/share/accounts/services/facebook-share.service"
+    },
+    "usr/share/accounts/services/flickr-share.service": {
+      "sha256": "9ee03ec5310f6ce156ff8c3df17f853125a543572c73694e2a4d07338b683517",
+      "size": 2258,
+      "source": "/usr/share/accounts/services/flickr-share.service"
+    },
+    "usr/share/accounts/services/genericemail.service": {
+      "sha256": "ba8e5bdaacd1b2d328e55c3bcbfdec7a3a6f3a0b9ab81e2eab14041a7adb010a",
+      "size": 2929,
+      "source": "/usr/share/accounts/services/genericemail.service"
+    },
+    "usr/share/accounts/services/gmail.service": {
+      "sha256": "6c517fd845b599aa48ecc97a386517524932853fffbb2d596c529789af9c470f",
+      "size": 2572,
+      "source": "/usr/share/accounts/services/gmail.service"
+    },
+    "usr/share/accounts/services/google-talk.service": {
+      "sha256": "f6083826cf5a675a8251dd82dff404b744b30a7b1b580b795ca8aa1ef5fe74f4",
+      "size": 3048,
+      "source": "/usr/share/accounts/services/google-talk.service"
+    },
+    "usr/share/accounts/services/mfecalendar.service": {
+      "sha256": "1b61adeb31ae39e7f106ab38b1dd9d342599106bb70ce7fdc9555894f1d6ddf6",
+      "size": 212,
+      "source": "/usr/share/accounts/services/mfecalendar.service"
+    },
+    "usr/share/accounts/services/mfemail.service": {
+      "sha256": "97ec6a7994af4fd3178611f95213ce20689a9d0b1e26c9c1714a0910ec1e585b",
+      "size": 6024,
+      "source": "/usr/share/accounts/services/mfemail.service"
+    },
+    "usr/share/accounts/services/ovi.com.service": {
+      "sha256": "e25f201b1df5d26698c5fc9509d373f667ed46387e9a2df3bdde4728d0a532ad",
+      "size": 446,
+      "source": "/usr/share/accounts/services/ovi.com.service"
+    },
+    "usr/share/accounts/services/ovinotifications.service": {
+      "sha256": "7b7ab943707db91e43ea7c857e77c01f196a0f0ca33a5e4cda45a95d0f722782",
+      "size": 623,
+      "source": "/usr/share/accounts/services/ovinotifications.service"
+    },
+    "usr/share/accounts/services/picasa-share.service": {
+      "sha256": "4f2526df0535a0f8b8c8681115007efeab9ecbc98e74ee5c06eb90f0f99219d4",
+      "size": 2248,
+      "source": "/usr/share/accounts/services/picasa-share.service"
+    },
+    "usr/share/accounts/services/sip.service": {
+      "sha256": "4ff15ea7b60d62c0839477826fee8e626ccd9eb5e563fb6a50c04a5a3232231e",
+      "size": 1245,
+      "source": "/usr/share/accounts/services/sip.service"
+    },
+    "usr/share/accounts/services/skype.service": {
+      "sha256": "f1c30f143875bd47d33fcc4fdee3d4edb35aafbe615439adb094af58efc4ed2d",
+      "size": 2367,
+      "source": "/usr/share/accounts/services/skype.service"
+    },
+    "usr/share/accounts/services/twitter-share.service": {
+      "sha256": "cc773cd904dd3c6c1cae2e946c254decb1563ac1195309cccef72518934bfbfb",
+      "size": 862,
+      "source": "/usr/share/accounts/services/twitter-share.service"
+    },
+    "usr/share/accounts/services/twitter.service": {
+      "sha256": "0336e684480df60a7ba13d4b20f247a3ac9ecb3df59f1a7ed290803cebce88e0",
+      "size": 590,
+      "source": "/usr/share/accounts/services/twitter.service"
+    },
+    "usr/share/accounts/services/youtube-share.service": {
+      "sha256": "bdef9934b2ae49de02c6bf209279a98f7e1d2406a37a07b4be9132b297943ccb",
+      "size": 1729,
+      "source": "/usr/share/accounts/services/youtube-share.service"
+    }
+  }
 }

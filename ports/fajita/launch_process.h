@@ -26,7 +26,7 @@ static int app_role(const char *root, int pid, const char *const *apps, int coun
                 continue;
             file[strcspn(file, "\n")] = 0;
             booster |= !strcmp(file, "/usr/lib/applauncherd/libmbooster.so");
-            if (strncmp(file, "/usr/bin/", 9))
+            if (strncmp(file, "/usr/", 5))
                 continue;
             for (int i = 0; i < count; i++)
                 if (!strcmp(file, apps[i]))

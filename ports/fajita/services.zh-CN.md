@@ -287,6 +287,18 @@ Home 通过原版 [video-suite.desktop](launcher.py) 启动「视频」，位于
 
 同日 40 帧桌面回放通过，覆盖新的主屏幕参考值和五张状态菜单画面及更新后的下方遮罩。此前一次干净视频回放虽返回 fastboot 且 A/B 状态未变，但未通过检查：第 4 张截图起捕获失败，媒体渲染器以信号 7 退出。该轮单独保留，不计入通过。前后各诊断构建均未再出现这两种失败，其中两轮带有捕获和渲染器插桩。测试只覆盖静音 Motion JPEG 样本，未验证 Xvid 播放、音频输出和启用 MyDocs 持久化时的视频播放。脚本触控和显示缓冲区回读不能确认屏幕可见性和手指操作。
 
+## 账户
+
+Home 通过原版 [accountsui.desktop](launcher.py) 在「视频」和「设置」之间启动「账户」。会话策略开放 `com.nokia.AccountsUI`、`com.nokia.accounts-ui` 以及原版供应商设置进程使用的 14 个 `com.nokia.AccountPlugin.<provider>` 名称。原版界面、四个 Qt 服务插件、供应商与服务描述、译文、图标、启动图和 AccountSetup 主题样式均来自[输入锁](inputs.json)，完整的 `/usr/lib/AccountSetup` 目录也逐项锁定，包括 12 个 shell 包装脚本、12 个设置程序和原版 QML 插件。
+
+供应商设置在独立的 booster 进程中运行。[启动策略](launcher_policy.h)允许这 12 个确定的 `/usr/lib/AccountSetup/bin/*plugin` 路径，[retail.py](retail.py) 保留原版 `#!/bin/sh` 包装脚本的可执行位，但不把它们当作 ELF 分析。专项程序观察到供应商窗口 `emailplugin/Emailplugin`。账户继续使用原版中英文资源。中文语言包在汉字之间包含 U+FEFF；现在同时打包原版 `DejaVuSans.ttf` 并加入 fontconfig 目录，排在 Nokia Pure 和 MHei 之后，其中 U+FEFF 的步进宽度为零。未修改语言包或原版二进制。
+
+[隔离回放](accounts.py)打开账户页，截取空状态页面，点「增加帐户」，截取滚动前后的供应商列表，打开「其他邮件帐户」并在独立供应商窗口中截取原版邮件设置页，再用供应商的返回按钮回到列表，最后收起应用返回 Home。检查内容包括两个进程和窗口属主、`com.nokia.AccountsUI` 与 `com.nokia.AccountPlugin.email` 的 D-Bus 属主、已加载的 `NAccountsUI`、`AccountPlugin`、`NAccountPlugin` 和服务模块，以及 `/home/user/.accounts/accounts.db` 是否存在；五张页面主体都做精确比对。未验证创建账户、保存凭据、登录、联网以及其他供应商的设置流程。
+
+「账户」位于第三行第四列，处于「视频」和「设置」之间。设置、计算器、文档、订阅源、备忘和用户指南各顺移一位，用户指南位于第五行。[常驻电源回放](power_replay.py)改为在第五行第三列核对原有的 114 × 144「电源管理」图标。其余桌面区域与旧参考逐像素一致；主屏幕主体和状态菜单遮罩参考已按配对回读更新。
+
+2026 年 12 月 18 日，两轮干净的配对 RAM 回放通过了账户专项和 `verify.py --capture --require-hardware --probe accounts`。每轮收到 10 张截图，126 秒后返回 fastboot，仍使用 A 槽且 A/B 状态未变。原版 `accounts-ui` 和 `emailplugin` 进程分别拥有各自的窗口，会话总线的 `com.nokia.AccountsUI` 与 `com.nokia.AccountPlugin.email` 属主与进程一致。界面加载了 `libNAccountsUI.so.1` 和 `libAccountPlugin.so.1`，供应商进程加载了 `libNAccountPlugin.so.1`，本地账户数据库存在。40 帧桌面回放也通过了新的主屏幕参考和全部五张状态菜单遮罩参考，其余已保存区域均一致。本次采用脚本触控和显示缓冲区回读，未确认屏幕可见性或手指触控，也未创建账户、保存凭据、登录、访问网络或打开其他供应商的设置页。
+
 ## 订阅源
 
 [原版启动入口](launcher.py)指定了 `com.nokia.FeedReader`。Home 通过会话 D-Bus 激活应用。固件服务文件经 M booster 启动 `/usr/bin/feedreader -service`，使用原版两张启动图。桌面文件中占位的 `Exec` 保持原样。接入订阅源时，Home 把它排在计算器和备忘录之间。原有 14 个应用的图标和文字均与原先像素一致，包括位置移动的两个应用。拉下状态菜单后，遮罩深浅随位置变化。新参考值覆盖下半屏，包括三个发生变化的位置。

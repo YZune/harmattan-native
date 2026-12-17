@@ -6,6 +6,7 @@ import stat
 
 from image import require, sha
 import video
+import accounts
 
 CONTACTS = 'usr/bin/contacts'
 GALLERY = 'usr/bin/gallery'
@@ -81,7 +82,7 @@ SHORTCUTS = {
 }
 HOME_STYLE = 'usr/share/themes/base/meegotouch/libmeegotouchhome/style/'
 HOME_HEADING = 'a26ba74529f2c7445bd17f43ec31864fa634420f44777fe6236d0688a2464540'
-APPS = {'office-tools': 'com.nokia.OfficeToolsService',
+APPS = {'accounts-ui': 'com.nokia.AccountsUI', 'office-tools': 'com.nokia.OfficeToolsService',
         'video-suite': 'com.nokia.VideoSuite',
         'feedreader': 'com.nokia.FeedReader', 'search': 'com.nokia.maemo.meegotouch.ContentSearch',
         'call-history': 'com.nokia.telephony.callhistory', 'messaging-ui': 'com.nokia.messaging-ui',
@@ -94,7 +95,7 @@ PLAYLISTS = tuple('com.nokia.mafw.playlist.'+PLAYLIST_STEM+format(n, 'x')
 # The front page dispatches each document to a separate M booster.
 # These literal names (including 110) come from liboffice-tools-common.
 OFFICE_VIEWERS = tuple('com.nokia.office-tools'+str(n) for n in (*range(1, 10), 110))
-SERVICES = (*APPS.values(), *OFFICE_VIEWERS, 'com.nokia.FeedEventUpdater', 'com.nokia.maemo.meegotouch.Contacts',
+SERVICES = (*APPS.values(), 'com.nokia.accounts-ui', *accounts.PROVIDER_SERVICES, *OFFICE_VIEWERS, 'com.nokia.FeedEventUpdater', 'com.nokia.maemo.meegotouch.Contacts',
             'com.nokia.maemo.meegotouch.VideoSuiteService', 'com.nokia.video.Thumbnailer1',
             'com.nokia.maemo.meegotouch.GalleryInterface', 'org.freedesktop.Tracker1',
             'org.freedesktop.Tracker1.Miner.Files', 'org.freedesktop.Tracker1.Miner.Files.Index',
@@ -120,7 +121,7 @@ MUSIC_FILES = _inputs['music_pack']
 QUICK_FILES = _inputs['quick_launch_pack']
 OFFICE_FILES = _inputs['office_pack']
 OFFICE_LATE = {name: dict(size=pin['size'], sha256=pin['sha256']) for name, pin in OFFICE_FILES.items()}
-LATE = _inputs['desktop_pack'] | MUSIC_FILES | QUICK_FILES | OFFICE_LATE | video.LATE
+LATE = _inputs['desktop_pack'] | MUSIC_FILES | QUICK_FILES | OFFICE_LATE | video.LATE | accounts.LATE
 OFFICE_DATA = {
     'usr/share/kde4/':
         'dbe485ce8872431271cf53602f0acc1d18e23a42188b8a78f2ae32b63018bf78',
@@ -188,6 +189,7 @@ def songs():
 def select(retail, chinese):
     retail.include(INFO_SOURCE, INFO_ORIGINAL)
     video.select(retail, chinese)
+    accounts.select(retail, chinese)
     for link, target in SHORTCUTS.items():
         require(retail.resolve('/'+link)[0] == target, 'unexpected quick launch target '+link)
     for name in OFFICE_FILES:
@@ -219,7 +221,7 @@ def select(retail, chinese):
     for plugin in ('contacts/libqtcontacts_aggregated', 'imageformats/libqgif'):
         retail.include('/usr/lib/qt4/plugins/'+plugin+'.so', executable=True)
     for name in APPS:
-        retail.include('/usr/share/applications/'+name+'.desktop')
+        retail.include('/usr/share/applications/'+('accountsui' if name == 'accounts-ui' else name)+'.desktop')
     for name in (INDICATOR, 'etc/xdg/Nokia/Contacts.ini', 'etc/xdg/Nokia/gallery.conf',
                  *ACTION_DATA, *TRACKER_DATA):
         retail.include('/'+name)
@@ -238,20 +240,33 @@ def select(retail, chinese):
                                                      'libcontentmanager', 'libmcontentwidgets', 'librecipients-editor2',
                                                      'libvideo-widget-meegotouch', 'libvsvideowidget',
                                                      'libvideosuitesettings', 'video', 'libemoticontransform0',
-                                                     'libAccountPlugin', 'libSignOnUI'))
+                                                     'libAccountPlugin', 'libNAccountPlugin', 'libSignOnUI'))
     base = '/usr/share/themes/blanco/meegotouch/'
     retail.include('/usr/share/themes/base/meegotouch/icons/icon-m-web-search-generic.png')
     retail.include(base+'images/splash/meegotouch-search-splash.jpg')
-    for name in ('icon-l-documents-main-view', 'icon-l-rss', 'icon-l-rss-main-view',
+    for name in ('icon-l-accounts', 'icon-l-accounts-main-view', 'icon-l-email', 'icon-l-email-main-view',
+                 'icon-m-service-google', 'icon-m-service-google-calendar', 'icon-m-service-nokia-account',
+                 'icon-m-service-twitter', 'icon-m-service-twitter-mention', 'icon-m-service-twitter-message',
+                 'icon-m-service-facebook', 'icon-m-service-facebook-event', 'icon-m-service-facebook-message',
+                 'icon-m-service-facebook-notification', 'icon-m-service-facebook-request',
+                 'icon-m-email-mailbox', 'icon-m-service-mail-for-exchange', 'icon-m-service-caldav',
+                 'icon-m-service-flickr', 'icon-m-service-picasa', 'icon-m-service-youtube',
+                 'icon-m-service-dropbox', 'icon-m-service-sip', 'icon-m-service-skype',
+                 'icon-m-common-drilldown-arrow', 'icon-m-common-drilldown-arrow-inverse',
+                 'icon-m-common-drilldown-arrow-disabled', 'icon-m-common-drilldown-arrow-inverse-disabled',
+                 'icon-m-common-presence-online', 'icon-m-common-presence-offline',
+                 'icon-m-common-presence-busy', 'icon-m-common-presence-away',
+                 'icon-m-common-presence-unknown',
+                 'icon-l-documents-main-view', 'icon-l-rss', 'icon-l-rss-main-view',
                  'icon-m-content-feed', 'icon-m-content-feed-inverse',
                  'icon-l-search', 'icon-l-search-main-view', 'icon-s-voicemail', 'icon-l-content-voicemail', 'icon-s-facebook-card-chat',
                  'icon-l-documents', 'icon-l-maps', 'icon-l-ovi-music'):
         retail.include(base+'icons/'+name+'.png')
     retail.include(base+'images/video/meegotouch-video-background.png')
-    retail.subtree(base+'images', lambda n: n in APPS or n in ('music', 'callui', 'empty-state-background', 'search', 'feeds-ui'))
+    retail.subtree(base+'images', lambda n: n in APPS or n in ('music', 'callui', 'empty-state-background', 'search', 'feeds-ui', 'accounts-ui'))
     retail.subtree(base+'images/splash',
                    lambda n: n.startswith(('meegotouch-gallery-', 'meegotouch-user-guide-',
-                                           'meegotouch-office-tools-', 'meegotouch-music-')))
+                                           'meegotouch-office-tools-', 'meegotouch-music-', 'meegotouch-accounts-')))
     retail.subtree(base+'icons', lambda n: re.match(
         r'icon-[lsm]-(contact|gallery|photo|image|user-guide|favorite|favourite|volume|alarm|'
         r'telephony|browser|grob|conversation|messaging|camera|content-call|content-chat|'
@@ -261,7 +276,8 @@ def select(retail, chinese):
     langs = 'en(_US)?|zh' if chinese else 'en(_US)?'
     catalogs = ('contacts|gallery|volume|status|music|telephony|messaging|camera|grob|'
                 'recipientedit|content-item|officetools|feeds|search|tagging|locationfw|accountssso|saveas|'
-                'video|videosuitesettings')
+                'video|videosuitesettings|mail|google|ovi|twitter|facebook|activesync|calendar|flickr|picasa|'
+                'youtube|dropbox|skype')
     retail.subtree('/usr/share/l10n/meegotouch',
                    lambda n: re.fullmatch(rf'({catalogs})(_({langs}))?\.qm', n))
 

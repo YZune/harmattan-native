@@ -35,9 +35,14 @@ int main(void) {
     assert(launch_target("/usr/bin/search") == SEARCH);
     assert(launch_target("/usr/bin/office-tools") == OFFICE);
     assert(launch_target("/usr/bin/video-suite") == VIDEO);
+    assert(launch_target("/usr/bin/accounts-ui") == ACCOUNTS);
+    assert(launch_target("/usr/lib/AccountSetup/bin/emailplugin") == ACCOUNT_EMAIL);
+    assert(launch_target("/usr/lib/AccountSetup/bin/googleplugin") == ACCOUNT_GOOGLE);
+    assert(!launch_target("/usr/lib/AccountSetup/bin/picasaplugin"));
+    assert(!launch_target("/usr/lib/AccountSetup/bin/../bin/emailplugin"));
     assert(launch_target("/usr/bin/feedreader") == FEEDS);
     assert(launch_target("/usr/bin/messaging-ui") == MESSAGING);
-    for (int app = UNKNOWN; app <= VIDEO; ++app)
+    for (int app = UNKNOWN; app <= ACCOUNT_YOUTUBE; ++app)
         assert(uses_contacts(app) == (app == BOOK || app == PHONE || app == MESSAGING));
     assert(!launch_target("/usr/bin/QtWebProcess"));
     assert(launch_target("/usr/bin/duicontrolpanel.launch") == SETTINGS);

@@ -77,7 +77,7 @@ static pid_t screen_service, timed_pid, store, renderer;
 static pid_t system_bus_pid, session_bus_pid, config_pid, sensor_pid;
 #if defined(PROBE_LOCK)
 #define SENSOR_WINDOW "--lock"
-#elif defined(PROBE_OFFICE) || defined(PROBE_FEEDS) || defined(PROBE_VIDEO) || defined(PROBE_DENSITY) || defined(MOTION_CHECK) || defined(POWER_CHECK)
+#elif defined(PROBE_OFFICE) || defined(PROBE_FEEDS) || defined(PROBE_VIDEO) || defined(PROBE_ACCOUNTS) || defined(PROBE_DENSITY) || defined(MOTION_CHECK) || defined(POWER_CHECK)
 /* Include the bright application pages after the dark launcher. */
 #define SENSOR_WINDOW "--display"
 /* The ALS channel can stay at its initial zero through startup.
@@ -1082,6 +1082,21 @@ static void check_view(void) {
 #ifdef PROBE_FEEDS
     if (checked && !unlink("/run/feeds-read"))
         run("PR1.3 feed read", (char *[]){"/bin/feeds-check", "read", NULL}, "FEEDS stage=read");
+#endif
+#ifdef PROBE_ACCOUNTS
+    if (checked && !unlink("/run/accounts-viewed")) {
+        int apid = boosted("/usr/bin/accounts-ui", "Accounts", "libNAccountsUI.so.1");
+        if (apid > 1)
+            boosted_module(apid, "/usr/bin/accounts-ui", "AccountsPlugin", "libAccountPlugin.so.1");
+        boosted("/usr/lib/AccountSetup/bin/emailplugin", "AccountsProvider", "libNAccountPlugin.so.1");
+        run("PR1.3 AccountsUI owner", (char *[]){"/usr/bin/qdbus", "org.freedesktop.DBus", "/org/freedesktop/DBus",
+            "org.freedesktop.DBus.GetConnectionUnixProcessID", "com.nokia.AccountsUI", NULL}, NULL);
+        run("PR1.3 AccountPlugin email", (char *[]){"/usr/bin/qdbus", "org.freedesktop.DBus", "/org/freedesktop/DBus",
+            "org.freedesktop.DBus.GetConnectionUnixProcessID", "com.nokia.AccountPlugin.email", NULL}, NULL);
+        struct stat db;
+        if (!stat("/home/user/.accounts/accounts.db", &db) && S_ISREG(db.st_mode) && db.st_size > 0)
+            say("ACCOUNTS db=%ld\n", (long)db.st_size);
+    }
 #endif
 #ifdef PROBE_VIDEO
     char *const videos[] = {"/usr/bin/tracker-sparql", "--query",

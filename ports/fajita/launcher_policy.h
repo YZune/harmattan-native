@@ -1,7 +1,9 @@
 #include "session_user.h"
 
 /* Only PR1.3 entry points present in this image are launchable. */
-enum client_id { UNKNOWN, CALC, NOTES, CLOCK, CALENDAR, SETTINGS, BOOK, GALLERY, MUSIC, GUIDE, PHONE, MESSAGING, CAMERA, BROWSER, SEARCH, FEEDS, OFFICE, VIDEO };
+enum client_id { UNKNOWN, CALC, NOTES, CLOCK, CALENDAR, SETTINGS, BOOK, GALLERY, MUSIC, GUIDE, PHONE, MESSAGING, CAMERA, BROWSER, SEARCH, FEEDS, OFFICE, VIDEO, ACCOUNTS,
+    ACCOUNT_CALDAV, ACCOUNT_EMAIL, ACCOUNT_FACEBOOK, ACCOUNT_FLICKR, ACCOUNT_GENERIC, ACCOUNT_GOOGLE,
+    ACCOUNT_MFE, ACCOUNT_OVI, ACCOUNT_SIP, ACCOUNT_SKYPE, ACCOUNT_TWITTER, ACCOUNT_YOUTUBE };
 /* libcommhistory's ContactListener uses the same Qt Contacts engine as
  * the address book, including both mandatory Tracker labels on reads. */
 static int uses_contacts(int app) {
@@ -13,11 +15,22 @@ static int launch_target(const char *name) {
         "/usr/bin/organiser", "/usr/bin/duicontrolpanel.launch", "/usr/bin/contacts",
         "/usr/bin/gallery", "/usr/bin/music-suite", "/usr/bin/userguide", "/usr/bin/call-history",
         "/usr/bin/messaging-ui", "/usr/bin/camera-ui", "/usr/bin/grob", "/usr/bin/search", "/usr/bin/feedreader",
-        "/usr/bin/office-tools", "/usr/bin/video-suite"};
-    if (name)
+        "/usr/bin/office-tools", "/usr/bin/video-suite", "/usr/bin/accounts-ui"};
+    static const char *const setup[] = {
+        "/usr/lib/AccountSetup/bin/caldavplugin", "/usr/lib/AccountSetup/bin/emailplugin",
+        "/usr/lib/AccountSetup/bin/facebookplugin", "/usr/lib/AccountSetup/bin/flickrplugin",
+        "/usr/lib/AccountSetup/bin/genericplugin", "/usr/lib/AccountSetup/bin/googleplugin",
+        "/usr/lib/AccountSetup/bin/mfeplugin", "/usr/lib/AccountSetup/bin/oviplugin",
+        "/usr/lib/AccountSetup/bin/sipplugin", "/usr/lib/AccountSetup/bin/skypeplugin",
+        "/usr/lib/AccountSetup/bin/twitterplugin", "/usr/lib/AccountSetup/bin/youtubeplugin"};
+    if (name) {
         for (unsigned i = 1; i < sizeof apps / sizeof *apps; ++i)
             if (!strcmp(name, apps[i]))
                 return i;
+        for (unsigned i = 0; i < sizeof setup / sizeof *setup; ++i)
+            if (!strcmp(name, setup[i]))
+                return ACCOUNT_CALDAV + i;
+    }
     return UNKNOWN;
 }
 

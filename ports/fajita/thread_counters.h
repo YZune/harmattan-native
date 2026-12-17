@@ -11,7 +11,8 @@ static const char *const thread_exe[] = {
     "/usr/bin/duicontrolpanel.launch", "/usr/bin/contacts",
     "/usr/bin/gallery", "/usr/bin/userguide", "/usr/bin/music-suite",
     "/usr/bin/call-history", "/usr/bin/messaging-ui", "/usr/bin/camera-ui", "/usr/bin/grob",
-    "/usr/bin/search", "/usr/bin/feedreader", "/usr/bin/office-tools", "/usr/bin/video-suite"
+    "/usr/bin/search", "/usr/bin/feedreader", "/usr/bin/office-tools", "/usr/bin/video-suite",
+    "/usr/bin/accounts-ui"
 };
 #define THREAD_ROLES ((int)(sizeof thread_exe / sizeof thread_exe[0]))
 

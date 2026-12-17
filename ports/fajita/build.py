@@ -17,6 +17,7 @@ import xsession
 import launcher
 import office
 import video
+import accounts
 import retail_ui
 import message_bus
 import sensors
@@ -86,7 +87,7 @@ def layout(tree, run_id, chinese=False, sound=False, retail=False):
     tree.file('var/lib/dbus/machine-id', (sha(run_id.encode())[:32]+'\n').encode())
     fallback = b'<family>MHeiGB18030C-Medium</family>' if chinese else b''
     tree.file('etc/fonts/fonts.conf',
-              b'<fontconfig><dir>/usr/share/fonts/nokia</dir>'
+              b'<fontconfig><dir>/usr/share/fonts/nokia</dir><dir>/usr/share/fonts/dejavu</dir>'
               b'<cachedir>/tmp</cachedir><alias><family>sans-serif</family>'
               b'<prefer><family>Nokia Pure Text</family>'+fallback+
               b'</prefer></alias></fontconfig>\n')

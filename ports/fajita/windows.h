@@ -10,7 +10,8 @@ enum role { EMPTY, DESKTOP, CALC, NOTES, CLOCK_APP, CALENDAR_APP,
 #endif
 #ifdef WITH_RETAIL_UI
             DCP_APP, CONTACTS_APP, GALLERY_APP, GUIDE_APP, MUSIC_APP,
-            PHONE_APP, MESSAGING_APP, CAMERA_APP, BROWSER_APP, SEARCH_APP, FEEDS_APP, OFFICE_APP, VIDEO_APP,
+            PHONE_APP, MESSAGING_APP, CAMERA_APP, BROWSER_APP, SEARCH_APP, FEEDS_APP, OFFICE_APP, VIDEO_APP, ACCOUNTS_APP,
+            EMAIL_SETUP_APP,
 #endif
 #ifdef WITH_RESIDENT
             POWER_APP,
@@ -22,7 +23,8 @@ static const char *name_of[] = {"none", "home", "calc", "notes", "clock", "organ
 #endif
 #ifdef WITH_RETAIL_UI
                                 "duicontrolpanel.launch", "contacts", "gallery", "userguide", "music-suite",
-                                "call-history", "messaging-ui", "camera-ui", "grob", "search", "feedreader", "office-tools", "video-suite",
+                                "call-history", "messaging-ui", "camera-ui", "grob", "search", "feedreader", "office-tools", "video-suite", "accounts-ui",
+                                "emailplugin",
 #endif
 #ifdef WITH_RESIDENT
                                 "fajita-power",

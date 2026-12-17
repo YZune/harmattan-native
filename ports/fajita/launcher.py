@@ -6,7 +6,11 @@ from image import require, sha
 APPS = tuple('usr/bin/'+name for name in ('calc', 'notes', 'clock', 'organiser', 'duicontrolpanel.launch',
                                          'contacts', 'gallery', 'music-suite', 'userguide',
                                          'call-history', 'messaging-ui', 'camera-ui', 'grob', 'search',
-                                         'feedreader', 'office-tools', 'video-suite'))
+                                         'feedreader', 'office-tools', 'video-suite', 'accounts-ui'))
+SETUP_APPS = tuple('usr/lib/AccountSetup/bin/'+name for name in (
+    'caldavplugin', 'emailplugin', 'facebookplugin', 'flickrplugin', 'genericplugin', 'googleplugin',
+    'mfeplugin', 'oviplugin', 'sipplugin', 'skypeplugin', 'twitterplugin', 'youtubeplugin'))
+ALL_APPS = APPS + SETUP_APPS
 HISTORY_APPS = ('usr/bin/call-history', 'usr/bin/messaging-ui')
 CONTACT_CLIENTS = ('usr/bin/contacts', *HISTORY_APPS)
 
@@ -25,6 +29,16 @@ RUNTIME = {
 
 SPLASH = 'usr/share/themes/blanco/meegotouch/images/splash/meegotouch-'
 ENTRIES = {
+    'usr/share/applications/accountsui.desktop':
+        '7c6c6e77cbd821dc5ba7e51d32d01d4c5e9d6a3ac985938b30c6d6377005d3b7',
+    'usr/share/dbus-1/services/com.nokia.AccountsUI.service':
+        '9ec91f05a7911987cdbac95a6a61d3f871f5feab61e46a4e90dfc9847e819320',
+    'usr/share/themes/blanco/meegotouch/icons/icon-l-accounts.png':
+        '1c946870599784d08ccdea95c0237244680442334cc0c53ab4da43875c121c70',
+    'usr/share/themes/blanco/meegotouch/icons/icon-l-accounts-main-view.png':
+        '77b2d663bcb6aa575429a3e6b1f778a62a56cf79e60ef5b3ad2cb4d38d31dda3',
+    'usr/share/themes/blanco/meegotouch/images/splash/meegotouch-accounts-splash.jpg':
+        'f977f66bc603d43f3e361b9ab58b0001e45dab4bebd1f74b1294b0bcab04cacb',
     'usr/share/applications/video-suite.desktop':
         'e0d7a2b73127f220fe4afcf40132cc86c9907cc48aadc9e84affc2ff8d2ba645',
     'usr/share/dbus-1/services/com.nokia.videosuite.service':
@@ -203,8 +217,8 @@ def check_runtime(text, meta):
             if code not in raises:
                 peers[pid] = code
         else:
-            require(pid in peers and pid not in apps and code <= len(APPS), 'unverified booster peer')
-            apps[pid] = APPS[code-1]
+            require(pid in peers and pid not in apps and code <= len(ALL_APPS), 'unverified booster peer')
+            apps[pid] = ALL_APPS[code-1]
     require(peers.keys() == apps.keys() and raises <= invokers and
             recipients.isdisjoint(map(str, invokers)),
             'incomplete or conflicting booster dispatch')
@@ -219,7 +233,7 @@ def check_runtime(text, meta):
             require(metadata.get(pid) == {('owner', 1), ('tracker', 1), ('tracker', 2)},
                     'no verified PR1.3 Contacts store access for '+app)
     for event in re.findall(r'^BOOSTED (.*)$', text, re.M):
-        row = re.fullmatch(r'(\w+) /(usr/bin/[-.\w]+) pid=(\d+)', event)
+        row = re.fullmatch(r'(\w+) /(usr/bin/[-.\w]+|usr/lib/AccountSetup/bin/[-.\w]+) pid=(\d+)', event)
         require(row and apps.get(row[3]) == row[2], 'missing PR1.3 dispatch for mapped app')
     require(bool(apps) != bool(meta.get('power_check')), 'unexpected replay launch count')
     return dict(service=DAEMON, requests=len(invokers), launches=list(apps.values()))

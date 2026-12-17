@@ -154,6 +154,10 @@ class Retail:
                 file = self.files/str(ino)
                 done.add(path)
                 data = file.read_bytes()
+                if data.startswith(b'#!'):
+                    # Original shell wrappers keep their execute bit without
+                    # ELF dependency or architecture checks.
+                    continue
                 require(data[:6] == b'\x7fELF\x01\x01' and data[18:20] == b'\x28\0', src)
                 self.executables[path] = file
                 files[path] = file
@@ -337,6 +341,7 @@ class Retail:
             self.include('/etc/gconf/gconf.xml.defaults/schemas/apps/%gconf.xml')
             self.subtree('/etc/gconf/gconf.xml.defaults/schemas/apps/clock')
         self.subtree('/usr/share/fonts/nokia/Nokia Pure/Proportional', lambda s: s.endswith('.ttf'))
+        self.include('/usr/share/fonts/dejavu/DejaVuSans.ttf')
         for name in ('UTF-16.so', 'gconv-modules', 'gconv-modules.cache'):
             self.include('/usr/lib/gconv/'+name)
         for path in ('/usr/lib/locale/locale-archive', '/etc/gconf/2/path',
