@@ -34,7 +34,10 @@ class CrashReview(unittest.TestCase):
                                       b'Modules linked in: ath10k PRIVATE\n'
                                       b'ath10k_snoc: failed to download board data file PRIVATE\x00'
                                       b'4080000.remoteproc: fatal error received PRIVATE\n'),
-                'dmesg-ramoops-0': b'Kernel panic PRIVATE\narm-smmu: Unhandled context fault\n',
+                'dmesg-ramoops-0': (b'Kernel panic PRIVATE\narm-smmu: Unhandled context fault\n'
+                                     b'PID: 1 Comm: init PRIVATE\nspmi_haptics_probe+0x80\n'
+                                     b'pmic_arb_read_cmd PRIVATE\nvibra_stop+0x18 [fajita_vibra]\n'
+                                     b'input_ff_flush+0x88\nevdev_release+0x14 PRIVATE\n'),
                 'dmesg-ramoops-1': b'Kernel command line: HARMATTAN_UTC=17000000001\nmodem crash PRIVATE\n',
                 'dmesg-ramoops-2': b'x'*(260*1024 + 1),
                 'pmsg-ramoops-0': b'PRIVATE Kernel panic\n',
@@ -51,7 +54,9 @@ class CrashReview(unittest.TestCase):
             self.assertEqual(records['console-0']['categories']['wifi'], dict(lines=1, error_lines=1))
             self.assertEqual(set(records['console-0']['categories']), {'wifi', 'board', 'modem', 'remote'})
             self.assertEqual(records['dmesg-0']['clock'], 'unknown')
-            self.assertEqual(set(records['dmesg-0']['categories']), {'panic', 'smmu'})
+            self.assertEqual(set(records['dmesg-0']['categories']),
+                             {'panic', 'smmu', 'pidone', 'haptics', 'spmi', 'vibraprobe',
+                              'vibrastop', 'forcefeedback', 'evdev'})
             self.assertEqual(records['dmesg-1']['clock'], 'different')
             self.assertFalse(records['dmesg-1']['categories'])
             self.assertEqual(logs, {name: (root/name).read_bytes() for name in logs})

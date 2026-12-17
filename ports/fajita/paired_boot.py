@@ -133,6 +133,9 @@ class PairedPhone:
         scan_receipt = check_driver(self.profile, meta, driver, expired_scan=expired_scan, preflight=preflight)
         connection_receipt = check_connection_source(self.profile, meta, scan, preflight=preflight,
                                                      station_stop=station_stop, connection=connection)
+        if meta.get('feedback_test'):
+            receipt = build/'feedback-requested'
+            require(not receipt.exists(), 'this manual haptics test has already been requested')
         if 'crash_review_utc' in meta:
             receipt = build/'review-requested'
             require(not receipt.exists(), 'this crash review has already been requested')
@@ -454,6 +457,9 @@ def check_target(profile, meta, *, panel=False):
     validate_profile(profile)
     desktop = retail_ui.mode(meta)
     ui_check = meta.get('mode') == 'ui-check'
+    require(('feedback_test' in profile) == ('feedback_test' in meta) and
+            ('feedback_test' not in meta or (panel and desktop and profile['feedback_test'] is True)),
+            'unpaired manual haptics test')
     require(('ui_check' in profile) == ui_check and (not ui_check or profile['ui_check'] is True),
             'unpaired UI check')
     require(meta.get('mode') != 'standalone' and 'embedded' not in (meta.get('hardware') or {}),

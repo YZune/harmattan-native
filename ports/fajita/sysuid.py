@@ -105,7 +105,7 @@ def verify(tree, meta):
             'unexpected battery provider keys')
     configs = {p for p in PIN if p.startswith('etc/ohm/')} | {'etc/ohm/dres.original'}
     modules = MODULES
-    if meta.get('probe') == 'feedback':
+    if feedback.enabled(meta):
         configs.update(p for p in feedback.PINS if p.startswith('etc/ohm/'))
         modules += ('notification', 'vibra')
     require({p for p in tree.rows if p.startswith('etc/ohm/') and not stat.S_ISDIR(tree.rows[p].mode)}

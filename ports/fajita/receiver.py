@@ -225,7 +225,8 @@ class Capture:
                             self.progress(line)
                             continue
                         if line.startswith(('POWER ', 'SUPPLY ', 'CORE=', 'SESSION_BUS=', 'Early return:',
-                                            'IDLE ', 'END ', 'REPLAY failure ', 'VIEWER_EXIT=', 'EXIT ')) or (
+                                            'IDLE ', 'END ', 'REPLAY failure ', 'VIEWER_EXIT=', 'EXIT ',
+                                            'VIBRA ', 'FEEDBACK ')) or (
                             self.panel and line.startswith(('PANEL_REPORT ', 'DISPLAY_', 'DRM', 'PRESENT ',
                                                             'CONTACT ', 'KMS ', 'DISPLAY ', 'INPUT ',
                                                             'BRIGHTNESS ', 'REFRESH ', 'WAKE_KEY ',

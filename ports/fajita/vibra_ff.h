@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /* Input side of qcom-spmi-haptics for the RM-696 TouchSense daemon.
  * Included after the pinned driver's PMIC and fault handling functions. */
+#include <linux/delay.h>
 #include <linux/hrtimer.h>
 #include <linux/uaccess.h>
 #include "vibra_wave.h"
@@ -12,9 +13,10 @@ struct vibra_state {
 	ktime_t end;
 	unsigned int level[VIBRA_SLOTS];
 	u32 uploaded;
-	unsigned int target, playing, peak, requests, starts, stops, errors;
+	unsigned int target, playing, peak, requests, starts, stops, play_clear, errors;
 	int slot, owner;
 	bool blocked;
+	struct vibra_fault fault;
 };
 
 static int vibra_upload(struct input_dev *dev, struct ff_effect *effect,
@@ -35,7 +37,8 @@ static int vibra_upload(struct input_dev *dev, struct ff_effect *effect,
 	 * or samples are needed once the envelope has been decoded. */
 	p->custom_data = NULL;
 	guard(spinlock_irqsave)(&v->lock);
-	if (v->blocked || (v->owner && v->owner != current->tgid))
+	if (v->blocked || atomic_read(&hw->sc_fault) ||
+	    (v->owner && v->owner != current->tgid))
 		return -EBUSY;
 	v->owner = current->tgid;
 	v->level[effect->id] = vibra_steps(wave);
@@ -62,8 +65,8 @@ static int vibra_play(struct input_dev *dev, int slot, int value)
 
 	/* Called under input's event lock. Never sleep or touch SPMI here. */
 	guard(spinlock_irqsave)(&v->lock);
-	if (v->blocked || (value && (value != 1 || current->tgid != v->owner ||
-				       !(v->uploaded & BIT(slot)))))
+	if (v->blocked || atomic_read(&hw->sc_fault) ||
+	    (value && (value != 1 || current->tgid != v->owner || !(v->uploaded & BIT(slot)))))
 		return -EINVAL;
 	if (!value && slot != v->slot)
 		return 0;
@@ -91,15 +94,80 @@ static enum hrtimer_restart vibra_timeout(struct hrtimer *timer)
 	return HRTIMER_NORESTART;
 }
 
-static bool vibra_readback(struct spmi_haptics *hw, unsigned int level)
+static int vibra_readback(struct spmi_haptics *hw, unsigned int level,
+			  struct vibra_fault *fault)
 {
-	u8 enable, play, vmax;
+	struct vibra_state *v = hw->vibra;
+	int ret, i;
 
-	return !spmi_haptics_read(hw, hw->base + HAP_EN_CTL_REG, &enable, 1) &&
-	       !spmi_haptics_read(hw, hw->base + HAP_PLAY_REG, &play, 1) &&
-	       !!(enable & HAP_EN_BIT) == !!level && !!(play & HAP_PLAY_BIT) == !!level &&
-	       (!level || (!spmi_haptics_read(hw, hw->base + HAP_VMAX_CFG_REG, &vmax, 1) &&
-			   FIELD_GET(HAP_VMAX_MASK, vmax) == level));
+	ret = vibra_expect(hw, fault, "read-enable", HAP_EN_CTL_REG, HAP_EN_BIT, !!level);
+	if (!ret && level)
+		ret = vibra_expect(hw, fault, "read-vmax", HAP_VMAX_CFG_REG, HAP_VMAX_MASK, level);
+	if (ret)
+		return ret;
+
+	/* Bounded observations only. Never repeat PLAY, accept a stale BUSY
+	 * signal or extend the sample to make a late edge pass. */
+	for (i = 0; ; i++) {
+		if (level) {
+			ret = vibra_irq_fault(hw, fault);
+			if (ret)
+				return ret;
+		}
+		ret = vibra_output(hw, fault, !!level);
+		if (!ret || fault->observed < 0 || (fault->status & ~HAP_BUSY_BIT))
+			return ret;
+		if (i == 3 || (level && v->playing))
+			return ret;
+		if (level) {
+			guard(spinlock_irqsave)(&v->lock);
+			if (v->blocked || v->target != level ||
+			    ktime_us_delta(v->end, ktime_get()) < 200)
+				return -ETIMEDOUT;
+		}
+		usleep_range(100, 150);
+		if (level) {
+			guard(spinlock_irqsave)(&v->lock);
+			if (v->blocked || v->target != level || !ktime_before(ktime_get(), v->end))
+				return -ETIMEDOUT;
+		}
+	}
+}
+
+static int vibra_apply(struct spmi_haptics *hw, struct vibra_fault *fault,
+		       unsigned int *level)
+{
+	struct vibra_state *v = hw->vibra;
+	int ret;
+	bool live;
+
+	if (*level) {
+		hw->vmax = *level * HAP_VMAX_MIN_MV;
+		fault->step = "write-vmax";
+		ret = spmi_haptics_write_vmax(hw);
+		if (ret || v->playing)
+			return ret;
+		ret = vibra_prepare(hw, fault);
+		if (ret)
+			return ret;
+
+		/* Arming takes several SPMI transactions. A newer sample or the
+		 * timer may have superseded this one while we were asleep. */
+		scoped_guard(spinlock_irqsave, &v->lock) {
+			live = !v->blocked && v->target == *level && ktime_before(ktime_get(), v->end);
+		}
+		if (live) {
+			ret = vibra_irq_fault(hw, fault);
+			if (ret)
+				return ret;
+			fault->step = "play";
+			fault->observed = -1;
+			return spmi_haptics_write_play_control(hw, HAP_PLAY);
+		}
+		*level = 0;
+	}
+	fault->step = "disable";
+	return vibra_disable(hw);
 }
 
 static void vibra_work(struct work_struct *work)
@@ -107,33 +175,47 @@ static void vibra_work(struct work_struct *work)
 	struct spmi_haptics *hw = container_of(work, struct spmi_haptics, work);
 	struct vibra_state *v = hw->vibra;
 	unsigned int level;
-	bool ok;
+	struct vibra_fault fault = { .observed = -1, .status = -1 };
+	int ret;
 
 	scoped_guard(spinlock_irqsave, &v->lock) {
 		level = !v->blocked && ktime_before(ktime_get(), v->end) ? v->target : 0;
-		if (level == v->playing && !v->errors)
+		if (level == v->playing && !v->errors && !atomic_read(&hw->sc_fault))
 			return;
 	}
-	if (level) {
-		hw->vmax = level * HAP_VMAX_MIN_MV;
-		ok = !spmi_haptics_write_vmax(hw) &&
-		     (v->playing || !spmi_haptics_enable(hw)) && vibra_readback(hw, level);
-	} else {
-		ok = !spmi_haptics_disable(hw) && vibra_readback(hw, 0);
+	guard(mutex)(&hw->play_lock);
+	fault.requested = level;
+	ret = vibra_irq_fault(hw, &fault);
+	if (!ret)
+		ret = vibra_apply(hw, &fault, &level);
+	if (!ret)
+		ret = vibra_readback(hw, level, &fault);
+	if (!ret)
+		ret = vibra_irq_fault(hw, &fault);
+	if (ret) {
+		struct vibra_fault idle = {};
+
+		fault.rc = ret;
+		fault.shutdown = vibra_disable(hw);
+		if (!fault.shutdown)
+			fault.shutdown = vibra_readback(hw, 0, &idle);
 	}
-	if (!ok)
-		spmi_haptics_disable(hw);
 
 	guard(spinlock_irqsave)(&v->lock);
-	if (!ok) {
+	if (ret) {
+		if (!v->errors)
+			v->fault = fault;
 		v->errors++;
 		v->blocked = true;
 		v->target = 0;
 		v->playing = 0;
 		return;
 	}
-	if (level && !v->playing)
+	if (level && !v->playing) {
 		v->starts++;
+		if (fault.play_clear)
+			v->play_clear++;
+	}
 	if (!level && v->playing)
 		v->stops++;
 	v->playing = level;
@@ -181,9 +263,18 @@ static ssize_t feedback_show(struct device *dev, struct device_attribute *attr, 
 	struct vibra_state *v = hw->vibra;
 
 	guard(spinlock_irqsave)(&v->lock);
-	return sysfs_emit(buf, "pid=%d slots=%u requests=%u starts=%u stops=%u peak=%u active=%u errors=%u\n",
-			  v->owner, hweight32(v->uploaded), v->requests, v->starts, v->stops,
-			  v->peak, v->playing, v->errors);
+	const struct vibra_fault *f = &v->fault;
+	/* An IRQ outside a sample must never yield a clean capture. */
+	if (!v->errors && atomic_read(&hw->sc_fault))
+		return -EIO;
+	int n = sysfs_emit(buf, "pid=%d slots=%u requests=%u starts=%u stops=%u "
+			   "play_clear=%u peak=%u active=%u errors=%u",
+			   v->owner, hweight32(v->uploaded), v->requests, v->starts, v->stops,
+			   v->play_clear, v->peak, v->playing, v->errors);
+	if (f->step)
+		n += sysfs_emit_at(buf, n, " failed=%s rc=%d target=%u observed=%d status=%d shutdown=%d",
+				   f->step, f->rc, f->requested, f->observed, f->status, f->shutdown);
+	return n + sysfs_emit_at(buf, n, "\n");
 }
 static DEVICE_ATTR_RO(feedback);
 static struct attribute *vibra_attrs[] = { &dev_attr_feedback.attr, NULL };

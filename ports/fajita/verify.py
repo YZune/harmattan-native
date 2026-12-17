@@ -242,7 +242,7 @@ def _checked_image(folder, *, check_shader, clock_libs=False):
                             extra is not None, bool(extra and extra.get('acoustic_check')), embedded=embedded,
                             resident=with_charger, desktop=retail_ui.mode(meta), trials=meta.get('module_trials'),
                             live_display=meta.get('live_session', {}).get('mode') == 'display',
-                            panel_driver=meta.get('panel_driver', False), haptics=meta.get('probe') == 'feedback')
+                            panel_driver=meta.get('panel_driver', False), haptics=retail_ui.feedback.enabled(meta))
     require(not standalone or (extra and meta['usb_id'] is None), 'incomplete standalone image')
     resources = meta.get('system_files')
     late = hardware.verify(tree, folder, extra, lock.get('hardware'), standalone=standalone,
@@ -800,7 +800,8 @@ def check_paired_return(meta, build, session, *, expected_ab=None):
 def check_crash_review(text):
     """Validate fixed counters. A successful check can still find no retained record."""
     labels = set(('kernel panic oops abort watchdog memory smmu scm remote modem rmtfs ipa qrtr wifi '
-                  'msa board firmware gpu fence regulator ecc').split())
+                  'msa board firmware gpu fence regulator ecc haptics spmi vibraprobe vibrastop '
+                  'forcefeedback evdev pidone').split())
     rows = [row for row in text.splitlines() if row.startswith('PSTORE ')]
     require(rows and not re.search(r'^(?:HARDWARE |PACK |MODEM[_ ]|WIFI[_ ]|WLAN[_ ]|USB_NET |STORAGE )', text, re.M),
             'missing or mixed crash review')
@@ -1120,12 +1121,13 @@ def _panel(meta, session, *, expired_scan, samples=None, threads=None, motion=No
         result['retail_ui']['audio']['startup_frames'] = startup_audio.check_playback(text)
         result['retail_ui']['startup_animation'] = startup_audio.check_animation(text)
         result['retail_ui']['system_info'] = retail_ui.check_system_info(text)
-        haptics = meta.get('probe') == 'feedback'
+        haptics = retail_ui.feedback.enabled(meta)
         result['retail_ui']['buses'] = message_bus.check_runtime(text, haptics=haptics)
         result['retail_ui']['xsession'] = retail_ui.xsession.check_runtime(
             text, replay=bool(meta.get('desktop_check')), history=meta.get('probe') == 'history')
         if haptics:
-            result['retail_ui']['feedback'] = retail_ui.feedback.check_runtime(text)
+            result['retail_ui']['feedback'] = retail_ui.feedback.check_runtime(
+                text, manual=meta.get('feedback_test', False))
         result['retail_ui']['sensors'] = sensors.check_runtime(text, lock_probe=meta.get('probe') == 'lock')
         photos = desktop.check_index(text, meta)
         if photos is not None:

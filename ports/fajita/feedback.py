@@ -74,20 +74,27 @@ def verify_waves(bank):
             'unexpected TouchSense amplitude or brake')
 
 
+def enabled(meta):
+    return meta.get('probe') == 'feedback' or meta.get('feedback_test') is True
+
+
 def verify(tree, meta):
-    enabled = meta.get('probe') == 'feedback'
+    active = enabled(meta)
+    replay = meta.get('probe') == 'feedback'
     init, bridge = tree.resolve('init'), tree.resolve('bin/xbridge')
-    paths = (MODULE, 'bin/ngf-check', CONFIG+'.original', *LINKS, *PINS)
-    require(all((name in tree.rows) == enabled for name in paths) and
-            (b'/bin/ngf-check' in init) == enabled and (b'/run/ui-vibra-' in bridge) == enabled,
+    paths = (MODULE, CONFIG+'.original', *LINKS, *PINS)
+    require(all((name in tree.rows) == active for name in paths) and
+            ('bin/ngf-check' in tree.rows) == replay and (b'VIBRA manual ' in init) == (active and not replay) and
+            (b'/bin/ngf-check' in init) == replay and (b'/run/ui-vibra-' in bridge) == replay,
             'feedback components outside the isolated probe or incomplete')
-    if not enabled:
+    if not active:
         return
-    observer = tree.resolve('bin/ngf-check')
-    require(all(token in observer for token in (b'ngf_client_play_event', b'libngf0-0.1.so.0',
-                                                 b'warning_tacticon', b'ngf_client_set_callback')) and
-            b'/dev/input' not in observer and BACKEND.encode() not in observer,
-            'missing public notification client')
+    if replay:
+        observer = tree.resolve('bin/ngf-check')
+        require(all(token in observer for token in (b'ngf_client_play_event', b'libngf0-0.1.so.0',
+                                                     b'warning_tacticon', b'ngf_client_set_callback')) and
+                b'/dev/input' not in observer and BACKEND.encode() not in observer,
+                'missing public notification client')
     for name, pin in (PINS | SHARED).items():
         key = name+'.original' if name == CONFIG else name
         data = tree.resolve(key)
@@ -108,35 +115,54 @@ def verify(tree, meta):
             'incomplete PR1.3 feedback path')
 
 
-def check_runtime(text):
+def check_runtime(text, *, manual=False):
     from retail_ui import client_owners, KEYBOARD_CLIENTS
     import sysuid
 
-    client_owners(text, CLIENTS | {'Policy': sysuid.CLIENTS['Policy'],
-                                   'Keyboard': KEYBOARD_CLIENTS['Keyboard'],
-                                   'KeyboardFeedback': ('usr/bin/meego-im-uiserver', 'libmeegofeedback.so.0')})
+    roles = CLIENTS | {'Policy': sysuid.CLIENTS['Policy']}
+    if not manual:
+        roles.update(Keyboard=KEYBOARD_CLIENTS['Keyboard'],
+                     KeyboardFeedback=('usr/bin/meego-im-uiserver', 'libmeegofeedback.so.0'))
+    client_owners(text, roles)
     require(re.findall(r'^module /fajita_vibra\.ko (.*)$', text, re.M) == ['loaded'] and
             re.findall(r'^FEEDBACK (.*)$', text, re.M) == ['request=1 reply=1 player=1 maps=1'] and
             not re.search(r'^EXIT (?:immvibed|ngfd|meegofeedbackd|ohmd)=', text, re.M) and
-            re.findall(r'^EXIT ngf-check=(.*)$', text, re.M) == ['0'],
+            re.findall(r'^EXIT ngf-check=(.*)$', text, re.M) == ([] if manual else ['0']),
             'missing feedback driver, daemon, endpoint or NGF acknowledgement')
     pid = re.search(r'^OWNER TouchSense pid=(\d+) ', text, re.M)[1]
     rows = re.findall(r'^VIBRA (.*)$', text, re.M)
+    require(rows[:3] == ['preparing', 'evdev=1', 'device=1'] and
+            text.index('VIBRA preparing') < text.index('module /fajita_vibra.ko loaded') <
+            text.index('VIBRA evdev=1'), 'incomplete haptics setup')
+    rows = rows[3:]
     phases = ('initial', 'unlocked', 'notification', 'note', 'text', 'final')
-    require(rows[:2] == ['preparing', 'device=1'] and len(rows) == 2+len(phases),
-            'incomplete haptics probe')
+    if manual:
+        require(3 <= len(rows) <= 14, 'missing or excessive manual feedback reports')
+        phases = ('initial',) + ('manual',) * (len(rows)-2) + ('final',)
+    require(len(rows) == len(phases), 'incomplete haptics probe')
     counts = {}
-    requests = starts = peak = 0
-    for phase, row in zip(phases, rows[2:]):
+    requests = starts = play_clear = peak = 0
+    for phase, row in zip(phases, rows):
+        fault = re.search(r' errors=[1-9]\d* (failed=(?:write-vmax|enable|play|disable|read-mode|read-enable|read-play|'
+                          r'pre-status|pre-enable|pre-play|armed-status|idle-status|irq-status|read-debounce|read-limit|'
+                          r'read-status|read-vmax) rc=-?\d+ target=\d+ observed=-?\d+ '
+                          r'(?:status=-?\d+ )?shutdown=-?\d+)$', row)
+        if fault:
+            raise ValueError('haptics driver fault at '+phase+' '+fault[1])
         match = re.fullmatch(rf'{phase} pid={pid} slots=32 requests=(\d+) starts=(\d+) stops=(\d+) '
-                             r'peak=(\d+) active=0 errors=0', row)
+                             r'play_clear=(\d+) peak=(\d+) active=0 errors=0', row)
         require(match, 'wrong driver owner, wave bank or motor state at '+phase)
-        nr, on, off, level = map(int, match.groups())
+        nr, on, off, clear, level = map(int, match.groups())
         require(on == off and on >= starts and nr-requests >= on-starts and
+                0 <= clear-play_clear <= on-starts and
                 peak <= level <= 18 and bool(on) == bool(level), 'invalid haptics counters at '+phase)
-        requests, starts, peak = nr, on, level
+        requests, starts, play_clear, peak = nr, on, clear, level
         counts[phase] = on
+    if manual:
+        require(counts['manual'] > counts['initial'], 'no actuator readback during manual use')
+        return dict(requests=requests, starts=starts, play_clear=play_clear, peak=peak)
     notification = counts['notification']-counts['unlocked']
     keyboard = counts['text']-counts['note']
     require(notification >= 1 and keyboard >= 4, 'missing notification or keyboard motor readback')
-    return dict(requests=requests, starts=starts, notification=notification, keyboard=keyboard, peak=peak)
+    return dict(requests=requests, starts=starts, play_clear=play_clear,
+                notification=notification, keyboard=keyboard, peak=peak)

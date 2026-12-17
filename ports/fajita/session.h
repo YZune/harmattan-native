@@ -303,7 +303,7 @@ static void report_history_clients(void) {
 #ifdef WITH_RETAIL_UI
 #include "sysuid.h"
 #include "xsession.h"
-#ifdef PROBE_FEEDBACK
+#ifdef WITH_FEEDBACK
 #include "feedback.h"
 #endif
 
@@ -565,7 +565,7 @@ static void start_view(void) {
         card_pair[0] = card_pair[1] = -1;
     if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC | SOCK_NONBLOCK, 0, screen_pair))
         return;
-#ifdef PROBE_FEEDBACK
+#ifdef WITH_FEEDBACK
     prepare_feedback();
 #endif
     start_policy();
@@ -742,7 +742,7 @@ static void start_view(void) {
 #ifdef WITH_MCOMPOSITOR
     mpi_home = ms();
 #endif
-#ifdef PROBE_FEEDBACK
+#ifdef WITH_FEEDBACK
     start_feedback();
 #endif
     unsetenv("QT_IM_MODULE");
@@ -844,7 +844,7 @@ static void check_view(void) {
     child_status(&battery_addon, "hald-addon-bme");
     child_status(&system_bus_pid, "SystemBus");
     child_status(&session_bus_pid, "SessionBus");
-#ifdef PROBE_FEEDBACK
+#ifdef WITH_FEEDBACK
     poll_feedback();
 #endif
     child_status(&sensor_pid, "sensord");
@@ -1114,7 +1114,7 @@ static void check_view(void) {
     int alive = heartbeat > 0 && pulse_step(&pulses, pulse_pair[0], now, stopped);
     stopped |= !alive;
     if (stopped) {
-#ifdef PROBE_FEEDBACK
+#ifdef WITH_FEEDBACK
         report_feedback();
 #endif
         say("MODE pulse=%u replies=%u span=%ld ok=%d\n", pulses.sent, pulses.replies,

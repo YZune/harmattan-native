@@ -2354,13 +2354,14 @@
   "hardware": {
     "vibra": {
       "source": {
-        "vibra_ff.h": "7f2221a7a2c61f93ef4c9ea75a4f32287869987f382e5c9594bb751fc6637332",
+        "vibra_ff.h": "49e92d90a10b3d1397790a62e9dbcd212fabf923bec4de8bd718e1f1a71c2c6a",
+        "vibra_pmic.h": "503e47ecc4ebdaf2387cab7b79ed0f271da7a31f2c7b09b2133b057282886259",
         "vibra_wave.h": "bcc3fc17c46722ab6647dce7e87f13a6334c9d1b3fc87485dca3bc49bcd90617"
       },
       "upstream": "cbd5b09d40936204a669459e144e2f0b46635f590edb43dbbd5c069eb7fc0f49",
-      "adapted": "02203eb326532f413fa256b081a79a1fa5181a3b6d2a690622dd839c5513bfe4",
-      "sha256": "ae2bd09ae3d0e361b02785ef493eda8c19aac35e6d8d9df6b9fdbaf4f6008500",
-      "size": 34520
+      "adapted": "ad7bdce0247ec215936b3cdd3db4b3b9a51afdf621ee7e4736e0f6b3ea8d7527",
+      "sha256": "e2323951b6f496e58456102159f37efab2b40676f42b3e2d3b7ea3d87c472703",
+      "size": 40272
     },
     "test_dtb_sha256": "5c0a4124e2cd14cba5326183719512becfda058b8f15949302e71d03b0776acb",
     "apds": {

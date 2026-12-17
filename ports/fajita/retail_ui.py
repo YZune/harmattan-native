@@ -145,6 +145,10 @@ def mode(meta):
             ('partition' if meta.get('mode') == 'standalone' else 'usb')))
             and ('power_check' not in meta or installed) and
             (not installed or not test or meta.get('power_check') is True), 'wrong resident mode')
+    if 'feedback_test' in meta:
+        require(meta['feedback_test'] is True and meta.get('mode') == 'panel' and extended and
+                not installed and not {'probe', 'performance', 'live_session', 'boot_audit'}.intersection(meta) and
+                'storage_survey' not in info, 'invalid manual haptics test')
     replays = {'desktop_check', 'apps_check', 'power_check', 'motion_check'} & meta.keys()
     require('trace_version' not in meta or (type(meta['trace_version']) is int and
             meta['trace_version'] == 1 and test and extended and not installed and 'performance' not in meta),

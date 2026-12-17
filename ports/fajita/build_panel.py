@@ -131,8 +131,16 @@ def build(args):
 
         def publish(directory, name, output, digest):
             path = work/(output+'.ko')
-            run(tools/'llvm-strip', '--strip-debug', '--remove-section=.note.gnu.build-id',
-                '-o', path, directory/(name+'.ko'))
+            source = directory/(name+'.ko')
+            strip = ('--strip-debug', '--remove-section=.note.gnu.build-id')
+            if name == 'fajita_vibra':
+                # Apple Clang gives the outlined short-circuit handler only
+                # 4-byte alignment. Preserve its code and ftrace entries.
+                run(tools/'llvm-objcopy', *strip, '--set-section-alignment=.text.unlikely.=8', source, path)
+                vibra.check_ftrace(subprocess.check_output([tools/'llvm-readelf', '-SWr', path],
+                                                          text=True, env=env))
+            else:
+                run(tools/'llvm-strip', *strip, '-o', path, source)
             require(file_sha(path) == digest, 'unexpected module '+output)
             refs = subprocess.check_output([tools/'llvm-nm', '-u', path], text=True, env=env)
             require(refs and all(k in names and k.encode()+b'\0' in actual

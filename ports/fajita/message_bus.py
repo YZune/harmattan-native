@@ -75,7 +75,7 @@ def install(tree, *, haptics=False):
 
 
 def verify(tree, meta):
-    haptics = meta.get('probe') == 'feedback'
+    haptics = feedback.enabled(meta)
     for name, (path, digest) in PIN.items():
         require(meta['sources'].get(name) == dict(source=path, sha256=digest) and
                 sha(tree.resolve(name)) == digest, 'changed PR1.3 bus input '+name)

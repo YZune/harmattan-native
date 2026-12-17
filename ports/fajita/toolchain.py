@@ -157,7 +157,7 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
                     *libraries('lib/libQtSensors.so.1', 'lib/libcontextsubscriber.so.0',
                                'lib/libQtDBus.so.4', 'lib/libQtCore.so.4', 'lib/libstdc++.so.6',
                                'lib/libgcc_s.so.1', 'lib/libc.so.6'))
-        feedback_flags = [x for x in flags if x == '-DPROBE_FEEDBACK=1']
+        feedback_flags = [x for x in flags if x == '-DWITH_FEEDBACK=1']
         obj = qt_object(touch_sysroot, 'bus-check', '-fno-pie', '-fno-use-cxa-atexit',
                         '-isystem', inc/'dbus-1.0', *feedback_flags)
         compile_one('bin/bus-check', *arm32, obj,
@@ -174,7 +174,7 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
             compile_one(xsession.HISTORY_CHECK, *arm32, obj,
                         *libraries('lib/libcommhistory.so.0', 'lib/libdbus-1.so.3', 'lib/libQtDBus.so.4',
                                    'lib/libQtCore.so.4', 'lib/libstdc++.so.6', 'lib/libgcc_s.so.1', 'lib/libc.so.6'))
-        if feedback_flags:
+        if '-DPROBE_FEEDBACK=1' in flags:
             compile_one('bin/ngf-check', *arm32, '--sysroot='+str(touch_sysroot.resolve()),
                         '-isystem', inc/'dbus-1.0', SRC/'ngf-check.c',
                         *libraries('lib/libngf0-0.1.so.0', 'lib/libdbus-1.so.3', 'lib/libgcc_s.so.1',

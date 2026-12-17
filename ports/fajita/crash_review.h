@@ -39,6 +39,13 @@ static const struct marker {
     {"gpu", {"adreno", "a630", "msm_gpu", "msm_gem", "gpu fault", "gmu fault"}},
     {"fence", {"fence timeout", "fence wait", "gpu hang", "hangcheck", "ring timeout"}},
     {"regulator", {"under-voltage", "brownout", "over-current", "regulator failure", "thermal shutdown"}},
+    {"haptics", {"spmi_haptics_", "fajita_vibra", "spmi-haptics"}},
+    {"spmi", {"pmic_arb_", "pmic_arbiter_", "regmap_spmi", "spmi_ext_register"}},
+    {"vibraprobe", {"vibra_register", "spmi_haptics_probe", "spmi_haptics_init"}},
+    {"vibrastop", {"vibra_close", "vibra_stop", "vibra_work"}},
+    {"forcefeedback", {"input_ff_", "vibra_upload", "vibra_play", "vibra_erase"}},
+    {"evdev", {"evdev_", "input_register_device", "input_set_capability"}},
+    {"pidone", {"Attempted to kill init", "PID: 1 Comm: init"}},
     {"ecc", {"unrecoverable blocks", "ecc: bad", "corrected bytes"}},
 };
 

@@ -13,40 +13,105 @@ static void feedback_checkpoint(void) {
         send_frame();
 }
 
+/* Keep finit_module and the first evdev open/close out of PID 1. Report
+ * each result before entering the next step. Never repeat a failed step. */
+static int vibra_step(const char *step, int (*run)(void)) {
+    pid_t pid = fork();
+    if (!pid)
+        _exit(run());
+    int status = 0;
+    long until = ms() + 4000;
+    while (pid > 0) {
+        pid_t done = waitpid(pid, &status, WNOHANG);
+        if (done == pid) {
+            if (WIFEXITED(status) && !WEXITSTATUS(status))
+                return 1;
+            say("VIBRA failed=%s status=%d\n", step, status);
+            return 0;
+        }
+        if (done < 0 && errno != EINTR)
+            break;
+        if (ms() >= until) {
+            kill(pid, SIGKILL);
+            say("VIBRA timeout=%s\n", step);
+            return 0;
+        }
+        usleep(10000);
+    }
+    say("VIBRA failed=%s errno=%d\n", step, errno);
+    return 0;
+}
+
+static int vibra_load(void) {
+    int fd = open("/fajita_vibra.ko", O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+    if (fd < 0 || syscall(SYS_finit_module, fd, "", 0))
+        return errno;
+    return 0;
+}
+
 static int vibra_node(void) {
     struct stat st;
     int slots = 0;
     unsigned char effects[(FF_MAX + 8) / 8] = {0};
-    int fd = key_device("spmi_haptics");
+    char path[96], name[96] = {0};
+    int fd = -1;
+    for (int i = 0; i < 24; ++i) {
+        snprintf(path, sizeof path, "/sys/class/input/event%d/device/name", i);
+        if (get(path, name, sizeof name) || strcmp(name, "spmi_haptics"))
+            continue;
+        snprintf(path, sizeof path, "/dev/input/event%d", i);
+        fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW);
+        break;
+    }
     if (fd < 0)
-        return 0;
-    int ok = !fstat(fd, &st) && S_ISCHR(st.st_mode) &&
+        return ENODEV;
+    int ok = ioctl(fd, EVIOCGNAME(sizeof name - 1), name) > 0 && !strcmp(name, "spmi_haptics") &&
+             !fstat(fd, &st) && S_ISCHR(st.st_mode) &&
              ioctl(fd, EVIOCGEFFECTS, &slots) == 0 && slots == 32 &&
              ioctl(fd, EVIOCGBIT(EV_FF, sizeof effects), effects) > 0 &&
              (effects[FF_CUSTOM / 8] & (1u << (FF_CUSTOM % 8))) &&
              (effects[FF_PERIODIC / 8] & (1u << (FF_PERIODIC % 8)));
-    close(fd);
-    if (!ok)
+    if (close(fd) || !ok)
+        return EIO;
+    return mknod(VIBRA_NODE, S_IFCHR | 0600, st.st_rdev) ? errno : 0;
+}
+
+static int vibra_idle(void) {
+    struct stat st;
+    char buf[256];
+    if (lstat(VIBRA_NODE, &st) || !S_ISCHR(st.st_mode))
         return 0;
     snprintf(vibra_stats, sizeof vibra_stats, "/sys/dev/char/%u:%u/device/device/feedback",
              major(st.st_rdev), minor(st.st_rdev));
-    return !access(vibra_stats, R_OK) && !mknod(VIBRA_NODE, S_IFCHR | 0600, st.st_rdev) &&
+    return !get(vibra_stats, buf, sizeof buf) &&
+           !strcmp(buf, "pid=0 slots=0 requests=0 starts=0 stops=0 play_clear=0 peak=0 active=0 errors=0") &&
            !chown(VIBRA_NODE, 0, 1000) && !chmod(VIBRA_NODE, 0660);
 }
 
 static void prepare_feedback(void) {
     say("VIBRA preparing\n");
     feedback_checkpoint();
+    if (!vibra_step("module", vibra_load))
+        goto done;
+    say("module /fajita_vibra.ko loaded\n");
+    feedback_checkpoint();
+    if (!vibra_step("evdev", vibra_node))
+        goto done;
+    say("VIBRA evdev=1\n");
+    feedback_checkpoint();
     /* Reaction maps share Xorg's translated panel, never the raw RMI. */
-    vibra_ready = !module("/fajita_vibra.ko") && vibra_node() &&
+    vibra_ready = vibra_idle() &&
                   !symlink("/dev/input/pr13-touch", "/dev/input/ts") &&
                   !mkdir(IMM_RUN, 0755) && !chown(IMM_RUN, 0, 1000) && !chmod(IMM_RUN, 0770);
+done:
     say("VIBRA device=%d\n", vibra_ready);
     feedback_checkpoint();
+    if (!vibra_ready)
+        reboot_loader();
 }
 
 static void feedback_counts(const char *phase) {
-    char buf[192];
+    char buf[256];
     say("VIBRA %s %s\n", phase, !get(vibra_stats, buf, sizeof buf) ? buf : "unavailable");
 }
 
@@ -59,26 +124,40 @@ static void start_feedback(void) {
     if (!vibra_ready || cpid <= 1)
         return;
     imm_pid = launch("/tmp/imm.log", (char *[]){"/usr/sbin/immvibed", "--no-fork", NULL});
-    char buf[192], expected[48];
+    /* TouchSense creates the FIFOs at startup but uploads the wave bank
+     * only when an ImmVibe client opens the device. */
+    for (int i = 0; i < 100 && imm_pid > 1; ++i) {
+        child_status(&imm_pid, "immvibed");
+        if (feedback_file(IMM_RUN "/tspreq", S_IFIFO) && feedback_file(IMM_RUN "/tsprsp", S_IFIFO))
+            break;
+        usleep(10000);
+    }
+    if (imm_pid <= 1 || !feedback_file(IMM_RUN "/tspreq", S_IFIFO) ||
+        !feedback_file(IMM_RUN "/tsprsp", S_IFIFO)) {
+        say("VIBRA failed=fifos\n");
+        feedback_checkpoint();
+        return;
+    }
+    ngf_pid = launch("/tmp/ngf.log", (char *[]){"/usr/bin/ngfd", NULL});
+    feedback_pid = launch("/tmp/mfd.log",
+                          (char *[]){"/usr/bin/meegofeedbackd", "--log", "--syslog", NULL});
+    char buf[256], expected[48];
     snprintf(expected, sizeof expected, "pid=%d slots=32 ", imm_pid);
     for (int i = 0; i < 100 && imm_pid > 1; ++i) {
         child_status(&imm_pid, "immvibed");
-        if (feedback_file(IMM_RUN "/tspreq", S_IFIFO) && feedback_file(IMM_RUN "/tsprsp", S_IFIFO) &&
-            !get(vibra_stats, buf, sizeof buf) && !strncmp(buf, expected, strlen(expected)))
+        if (!get(vibra_stats, buf, sizeof buf) && !strncmp(buf, expected, strlen(expected)))
             break;
         usleep(10000);
     }
     feedback_counts("initial");
     feedback_checkpoint();
-    ngf_pid = launch("/tmp/ngf.log", (char *[]){"/usr/bin/ngfd", NULL});
-    feedback_pid = launch("/tmp/mfd.log",
-                          (char *[]){"/usr/bin/meegofeedbackd", "--log", "--syslog", NULL});
 }
 
 static void poll_feedback(void) {
     child_status(&imm_pid, "immvibed");
     child_status(&ngf_pid, "ngfd");
     child_status(&feedback_pid, "meegofeedbackd");
+#ifdef PROBE_FEEDBACK
     static pid_t probe;
     if (!probe && !unlink("/run/ui-vibra-unlocked")) {
         feedback_counts("unlocked");
@@ -90,6 +169,21 @@ static void poll_feedback(void) {
         feedback_counts("note");
     if (!unlink("/run/ui-vibra-text"))
         feedback_counts("text");
+#else
+    /* Bounded aggregate readbacks. No per-key traces on the manual desktop. */
+    static long next;
+    static unsigned emitted;
+    static char previous[256];
+    if (vibra_ready && emitted < 12 && ms() >= next) {
+        char buf[256];
+        next = ms() + 3000;
+        if (!get(vibra_stats, buf, sizeof buf) && strstr(buf, " active=0 ") && strcmp(previous, buf)) {
+            strcpy(previous, buf);
+            say("VIBRA manual %s\n", buf);
+            ++emitted;
+        }
+    }
+#endif
 }
 
 static void report_feedback(void) {

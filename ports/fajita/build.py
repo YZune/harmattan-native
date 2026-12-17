@@ -181,6 +181,8 @@ def create(args):
     boot_a = getattr(args, 'standalone_a', None)
     ui_check = getattr(args, 'ui_check', False) or desktop_check or apps_check or power_check or motion_check
     probe = getattr(args, 'probe', None)
+    manual_feedback = getattr(args, 'feedback_test', False)
+    haptics = manual_feedback or probe == 'feedback'
     trials = getattr(args, 'hot_time', None)
     live = getattr(args, 'live_session', None)
     display_modules = getattr(args, 'hot_display', None)
@@ -214,6 +216,10 @@ def create(args):
     if trials is not None:
         require(probe == 'launch' and 1 <= len(trials) <= 3,
                 'use one to three clock trials with --probe launch')
+    if manual_feedback:
+        require(retail_mode and args.panel_usb and args.chinese and not
+                (ui_check or probe or performance or resident_mode or live or args.storage_survey),
+                'use a separate paired offline desktop for manual feedback')
     if probe is not None:
         require(probe in retail_ui.PROBES and not (ui_check or performance or resident_mode),
                 'use one isolated offline probe')
@@ -328,6 +334,8 @@ def create(args):
             flags.append('-DPANEL_CYCLE=1')
     if trace:
         flags.append('-DUI_TRACE=1')
+    if haptics:
+        flags.append('-DWITH_FEEDBACK=1')
     if probe:
         flags.extend([f'-DPROBE_NAME="{probe}"', f'-DPROBE_{probe.upper()}=1'])
     if getattr(args, 'ui_check', False) or probe == 'wallpaper':
@@ -520,7 +528,7 @@ def create(args):
             message_bus.select(retail)
             xsession.select(retail)
             pulse_service.select(retail)
-            if probe == 'feedback':
+            if haptics:
                 feedback.select(retail, tree, args.ams641rw, lock['hardware'])
             retail_ui.select(retail, args.chinese)
             desktop.select(retail, args.chinese)
@@ -539,9 +547,9 @@ def create(args):
         retail.install(tree, late=retail_ui.DESKTOP_FILES if retail_mode else ())
         if retail_mode:
             sensors.install(tree)
-            message_bus.install(tree, haptics=probe == 'feedback')
+            message_bus.install(tree, haptics=haptics)
             pulse_service.install(tree)
-            if probe == 'feedback':
+            if haptics:
                 feedback.install(tree)
             retail_ui.sysuid.install(tree)
             retail_ui.device_mode.install(tree)
@@ -579,7 +587,7 @@ def create(args):
                                 bool(args.ams641rw), bool(args.hardware), args.acoustic_check,
                                 resident=resident_mode, desktop=retail_mode, trials=trial_plan,
                                 live_display=live == 'display', panel_driver=panel_driver,
-                                haptics=probe == 'feedback')
+                                haptics=haptics)
         verify_mode(tree, rid, device, args.keyboard, panel, standalone=standalone, ui_check=ui_check)
         require(not any('qemu' in path.lower() for path in tree.rows), 'unexpected emulator file')
         codec = 'xz' if args.organiser or args.chinese else 'gzip'
@@ -635,6 +643,8 @@ def create(args):
         report['module_trials'] = trial_plan
     if trace:
         report['trace_version'] = 1
+    if manual_feedback:
+        report['feedback_test'] = True
     if probe:
         report['probe'] = probe
     if desktop_check:
@@ -694,6 +704,8 @@ def main():
                         help='try both pinned kernel counters during --probe launch')
     parser.add_argument('--hot-display', type=Path, nargs=2, metavar='MODULE',
                         help='switch both pinned brightness implementations with the trial AMS641RW driver')
+    replay.add_argument('--feedback-test', action='store_true',
+                        help='paired manual haptics test with real touches and no automated events')
     replay.add_argument('--probe', choices=retail_ui.PROBES,
                         help='short paired diagnostic only, never a complete UI replay')
     replay.add_argument('--ui-check', action='store_true',
