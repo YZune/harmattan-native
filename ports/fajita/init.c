@@ -39,6 +39,9 @@ static char report[49152];
 #if defined(PANEL_REPORT) && !defined(WITH_STANDALONE)
 #define WITH_USB 1
 static int port = -1;
+#endif
+#if defined(WITH_USB) || defined(WITH_COMPANION)
+#define USB_GADGET 1
 static char controller[256];
 #endif
 #ifdef WITH_MCOMPOSITOR
@@ -68,7 +71,7 @@ static void say(const char *fmt, ...) {
     if (vt >= 0)
         write(vt, tmp, n);
 }
-#ifdef WITH_USB
+#ifdef USB_GADGET
 static int put(const char *path, const char *s) {
     int fd = open(path, O_WRONLY | O_CLOEXEC);
     if (fd < 0)
@@ -93,8 +96,15 @@ static int module(const char *path) {
         close(fd);
     return rc;
 }
-#ifdef WITH_USB
+#ifdef USB_GADGET
 #define G "/config/usb_gadget/h"
+#ifdef INSTALLED_DESKTOP
+#define USB_PRODUCT "Fajita Harmattan Companion"
+#define USB_CONFIGURATION "Companion"
+#else
+#define USB_PRODUCT "Fajita Harmattan RAM"
+#define USB_CONFIGURATION "Diagnostics"
+#endif
 static int gadget(void) {
     if (mount("configfs", "/config", "configfs", 0, 0))
         return -1;
@@ -103,12 +113,15 @@ static int gadget(void) {
         put(G "/bDeviceProtocol", "0x01") || mkdir(G "/strings/0x409", 0700) ||
         put(G "/strings/0x409/serialnumber", DEVICE_ID) ||
         put(G "/strings/0x409/manufacturer", "Linux") ||
-        put(G "/strings/0x409/product", "Fajita Harmattan RAM") || mkdir(G "/configs/c.1", 0700) ||
+        put(G "/strings/0x409/product", USB_PRODUCT) || mkdir(G "/configs/c.1", 0700) ||
         mkdir(G "/configs/c.1/strings/0x409", 0700) ||
-        put(G "/configs/c.1/strings/0x409/configuration", "Diagnostics") ||
-        mkdir(G "/functions/acm.usb0", 0700) ||
+        put(G "/configs/c.1/strings/0x409/configuration", USB_CONFIGURATION))
+        return -1;
+#ifdef WITH_USB
+    if (mkdir(G "/functions/acm.usb0", 0700) ||
         symlink(G "/functions/acm.usb0", G "/configs/c.1/acm.usb0"))
         return -1;
+#endif
 #ifdef WITH_COMPANION
     if (mkdir(G "/functions/acm.usb1", 0700) ||
         symlink(G "/functions/acm.usb1", G "/configs/c.1/acm.usb1") ||
@@ -127,6 +140,12 @@ static int gadget(void) {
 }
 static void bind_usb(void) {
     if (!controller[0]) {
+#ifdef INSTALLED_DESKTOP
+        /* The installed desktop never waits for a cable. Advertise only
+         * once both ports are raw and the original desktop is ready. */
+        if (access("/run/companion-ready", F_OK))
+            return;
+#endif
         DIR *dir = opendir("/sys/class/udc");
         if (!dir)
             return;
@@ -142,6 +161,7 @@ static void bind_usb(void) {
         }
         closedir(dir);
     }
+#ifdef WITH_USB
     if (controller[0] && port < 0) {
         port = open("/dev/ttyGS0", O_RDWR | O_NOCTTY | O_NONBLOCK | O_CLOEXEC);
         if (port < 0)
@@ -152,6 +172,7 @@ static void bind_usb(void) {
             tcsetattr(port, TCSANOW, &t);
         }
     }
+#endif
 }
 #endif
 static void as_user(void) {
@@ -415,7 +436,7 @@ int main(void) {
     setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path=/tmp/bus", 1);
     setenv("DBUS_SYSTEM_BUS_ADDRESS", "unix:path=/tmp/unused-system", 1);
 #endif
-#ifdef WITH_USB
+#ifdef USB_GADGET
     if (gadget())
         say("configfs error %s\n", strerror(errno));
     bind_usb();
@@ -520,7 +541,7 @@ int main(void) {
 #else
     while (ms() < start + LIFETIME * 1000L) {
 #endif
-#ifdef WITH_USB
+#ifdef USB_GADGET
         bind_usb();
 #endif
         if (!finish_at && ms() >= check_after) {

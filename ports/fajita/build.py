@@ -111,7 +111,7 @@ def power_flags(device, wait, driver, target):
     return flags
 
 
-def verify_mode(tree, rid, device, keyboard, panel=False, *, standalone=False, ui_check=False):
+def verify_mode(tree, rid, device, keyboard, panel=False, *, standalone=False, ui_check=False, companion_id=None):
     init = tree.resolve('init')
     bridge = tree.resolve('bin/xbridge')
     require(rid.encode() in init, 'run ID mismatch')
@@ -134,7 +134,8 @@ def verify_mode(tree, rid, device, keyboard, panel=False, *, standalone=False, u
     elif device:
         raise ValueError('retired unpaired replay')
     else:
-        require(all(s not in init for s in (b'usb_gadget', b'--automatic', b'/dev/ttyGS0'))
+        require((b'usb_gadget' in init) == bool(standalone and companion_id)
+                and all(s not in init for s in (b'--automatic', b'/dev/ttyGS0', b'/functions/acm.usb0'))
                 and b'--interactive' in init, 'unexpected USB or automation')
         require(b'REPLAY' not in bridge and b'/tmp/screen' not in bridge and
                 'bin/notes-read' not in tree.rows, 'unexpected diagnostic payload')
@@ -187,8 +188,11 @@ def create(args):
     trials = getattr(args, 'hot_time', None)
     live = getattr(args, 'live_session', None)
     companion = getattr(args, 'companion', False)
-    require(not companion or (retail_mode and args.chinese and args.panel_usb and not
-            (ui_check or probe or live or resident_mode or performance or args.storage_survey or
+    pair = getattr(args, 'companion_pair', None)
+    require((pair is not None) == (companion and boot_a is not None),
+            'standalone --companion requires --companion-pair REHEARSAL')
+    require(not companion or (retail_mode and args.chinese and (args.panel_usb or pair) and not
+            (ui_check or probe or live or performance or args.storage_survey or
              manual_feedback or wireless or modem_check or args.usb_network or args.acoustic_check)),
             '--companion needs a separate paired Chinese offline desktop')
     retina = getattr(args, 'retina', False)
@@ -469,9 +473,14 @@ def create(args):
         role = 'ui-check'
     print('Building', role, rid, flush=True)
     tree = Tree()
+    companion_id = None
     if companion:
         import companion_link
-        companion_digest = companion_link.stage(tree, out)
+        key = None
+        if pair:
+            companion_id, key = companion_link.rehearsal_pair(pair, args.session_seconds)
+            flags.append('-DDEVICE_ID="'+companion_id+'"')
+        companion_digest = companion_link.stage(tree, out, key)
         flags.append('-DWITH_COMPANION=1')
     trial_plan = None
     init_flags = ()
@@ -609,7 +618,8 @@ def create(args):
                                 resident=resident_mode, desktop=retail_mode, trials=trial_plan,
                                 live_display=live == 'display', panel_driver=panel_driver,
                                 haptics=haptics)
-        verify_mode(tree, rid, device, args.keyboard, panel, standalone=standalone, ui_check=ui_check)
+        verify_mode(tree, rid, device, args.keyboard, panel, standalone=standalone, ui_check=ui_check,
+                    companion_id=companion_id)
         require(not any('qemu' in path.lower() for path in tree.rows), 'unexpected emulator file')
         codec = 'xz' if args.organiser or args.chinese else 'gzip'
         data = image.build(tree, kernel, dtb, codec, parallel_xz=parallel_xz, cache=cache)
@@ -663,6 +673,8 @@ def create(args):
     if companion:
         report['companion'] = companion_digest
         report['companion_touch'] = True
+        if companion_id:
+            report['companion_id'] = companion_id
     if trial_plan:
         report['module_trials'] = trial_plan
     if trace:
@@ -782,6 +794,7 @@ def main():
                         help='rehearse the ROM payload through paired RAM, without storage access to system_b')
     usb.add_argument('--panel-usb', type=checked_id, help='interactive display status and paired payload delivery with --hardware')
     parser.add_argument('--companion', action='store_true', help='enable authenticated MyDocs, screen and touch channels')
+    parser.add_argument('--companion-pair', type=Path, help='pin a standalone companion to its paired RAM rehearsal')
     parser.add_argument('--panel-state', type=Path, metavar='KO',
                         help='include the pinned, read-only 6T DCS status module in a panel or standalone build')
     parser.add_argument('--ams641rw', type=Path, metavar='KO',

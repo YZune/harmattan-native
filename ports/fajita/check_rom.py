@@ -44,6 +44,9 @@ def compare_sessions(candidate, trial):
     """
     require(candidate['hardware']['seconds'] == trial['hardware']['seconds'],
             'need a rehearsal with the same time limit')
+    if 'companion' in candidate or 'companion' in trial:
+        require(candidate.get('companion_id') == trial.get('usb_id') and candidate.get('companion_id')
+                and candidate.get('companion') == trial.get('companion'), 'different companion pairing')
     entries = candidate['entries']
     other = trial['entries']
     transport = {'init', 'bin/load-pack'}

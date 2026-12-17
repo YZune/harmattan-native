@@ -9,6 +9,8 @@ struct HarmattanCompanion: App {
         Window("Harmattan 助手", id: "main") {
             Workspace(device: device)
                 .frame(minWidth: 740, minHeight: 530)
+                .task { await device.monitor() }
+                .onDisappear { device.detach() }
         }
         .defaultSize(width: 910, height: 640)
         .commands {
@@ -35,7 +37,7 @@ private struct Workspace: View {
                             Image(systemName: "iphone").font(.title)
                             VStack(alignment: .leading, spacing: 4) {
                                 Text("OnePlus 6T").font(.headline)
-                                Label("USB 已连接", systemImage: "circle.fill")
+                                Label(device.resident ? "常驻桌面已连接" : "临时桌面已连接", systemImage: "circle.fill")
                                     .font(.caption).foregroundStyle(.green)
                             }
                         }.padding(18)
@@ -54,7 +56,13 @@ private struct Workspace: View {
                                     Text(String(format: "约剩 %02d:%02d", n/60, n%60)).monospacedDigit()
                                 }
                             }
-                            Text("结束后手机文件将清空").fixedSize(horizontal: false, vertical: true)
+                            Text(device.resident ? "重启手机后文件将清空" : "结束后手机文件将清空")
+                                .fixedSize(horizontal: false, vertical: true)
+                            if device.resident {
+                                Button("断开连接", systemImage: "eject") { device.detach() }
+                                    .disabled(!device.activity.isEmpty)
+                                    .help("断开助手，保留当前手机桌面和文件")
+                            }
                         }
                         .font(.caption).foregroundStyle(.secondary).padding(18)
                     }
@@ -92,6 +100,13 @@ private struct Workspace: View {
 private struct Welcome: View {
     let device: Connection
 
+    private var message: String {
+        guard let config = device.config else { return "缺少配对配置，请重新构建助手。" }
+        if !device.status.isEmpty { return device.status }
+        return config.resident == nil ? "请用 USB 连接已配对的一加 6T，进入 fastboot 模式。" :
+            "支持助手的常驻版开机后，接入 USB 即可自动连接。\n旧版系统请进入 fastboot，启动临时桌面。"
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             Spacer()
@@ -121,21 +136,24 @@ private struct Welcome: View {
             Text("Harmattan 助手").font(.system(size: 31, weight: .semibold)).padding(.top, 6)
             Text("文件管理   ·   照片与音乐导入   ·   投屏与截屏")
                 .foregroundStyle(.secondary).padding(.top, 9)
-            Text(device.config == nil ? "缺少配对配置，请重新构建助手。" : device.status)
+            Text(message)
                 .multilineTextAlignment(.center).frame(maxWidth: 530, minHeight: 38).padding(.top, 16)
             if device.active {
                 ProgressView().controlSize(.regular).frame(height: 42)
             } else {
-                Button { device.start() } label: {
-                    Label("启动临时桌面", systemImage: "play.fill").padding(.horizontal, 18)
-                }
-                .buttonStyle(.borderedProminent).controlSize(.large).frame(height: 42)
-                .disabled(device.config == nil)
+                HStack(spacing: 12) {
+                    if device.config?.resident != nil {
+                        Button("连接常驻桌面", systemImage: "cable.connector") { device.start(attach: true) }
+                            .buttonStyle(.borderedProminent)
+                    }
+                    Button("启动临时桌面", systemImage: "play.fill") { device.start() }
+                }.controlSize(.large).frame(height: 42)
+                    .disabled(device.config == nil || device.busy)
             }
             Spacer()
             if let config = device.config {
                 HStack {
-                    Label("OnePlus 6T   ·   \(config.seconds / 60) 分钟   ·   请保持 USB 连接，结束后手机文件将清空",
+                    Label("OnePlus 6T   ·   临时桌面 \(config.seconds / 60) 分钟   ·   重启手机后文件将清空",
                           systemImage: "info.circle")
                     Spacer()
                     Button("会话记录") { NSWorkspace.shared.open(URL(filePath: config.sessions)) }

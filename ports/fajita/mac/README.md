@@ -2,20 +2,22 @@
 
 [简体中文](README.zh-CN.md) · [Pairing and device precautions](../README.md#physical-device-precautions) · [Tracker](../services.md)
 
-Harmattan 助手 is a Chinese-language SwiftUI app for a paired OnePlus 6T. It uses USB and a separate offline RAM build. The resident and ordinary interactive builds lack this data interface. The phone never mounts `userdata`. **Files on the phone disappear at the end of the session.** Export anything you want to keep to your Mac.
+Harmattan 助手 is a Chinese-language SwiftUI app for a paired OnePlus 6T. It connects to a resident desktop or starts a temporary one over USB. Both need a phone image built with `--companion`. Updating the Mac app alone cannot connect an older installation. The phone never mounts `userdata`. **Restarting the phone clears its files.** Export anything you want to keep to your Mac.
 
 ## Using the app
 
-1. Enter fastboot from the phone's Power menu. Keep USB connected, open Harmattan 助手.app and choose 启动临时桌面. Opening the app alone does not boot the phone. The launcher checks the paired device, boot image, hardware pack, battery and both slots.
+For a **resident desktop**, boot normally, open the paired app and connect USB. The app connects automatically or you can choose 连接常驻桌面. There is no countdown. Choose 断开连接 in the sidebar to leave the desktop running, then 连接常驻桌面 to reconnect. Reconnecting the cable starts a fresh authentication. Control starts off. Check your files after any interruption. The app never replays a file operation automatically.
+
+1. For a **temporary desktop**, enter fastboot from the phone's Power menu. Keep USB connected, open Harmattan 助手.app and choose 启动临时桌面. Opening the app alone does not boot the phone. The launcher checks the paired device, boot image, hardware pack, battery and both slots.
 2. 我的文件 shows this session's `/home/user/MyDocs`. Drop or select multiple regular files. Double-click to open a folder or save a file to the Mac. Create folders, rename items or confirm deletion. Only empty directories can be removed. The top-level Pictures and Music directories are reserved. Uploads stop on a duplicate and preserve the existing file. Each file is limited to 48 MiB. The shared 96 MiB home reserves 24 MiB for system use.
 3. 照片 imports into Pictures. JPEGs transfer unchanged. Other readable images become oriented JPEGs from the first frame, up to 4096 pixels on the long edge. 音乐 imports into Music. MP3s transfer unchanged. When LAME is available at packaging time, try local conversion of unprotected M4A, AAC, WAV, AIFF and FLAC files supported by the system decoder. Conversion can discard metadata. Stock Tracker indexes media asynchronously. Refresh to see library-wide counts. Indexing alone does not establish playback.
 4. 屏幕 starts a silent 360 × 780 preview. The rate counts changed frames received on the Mac. A still screen shows 画面静止. Pause and resume as needed. Screenshots always read the current 1080 × 2340 display page. Copy or save a PNG. The file view also offers a camera button and ⇧⌘S.
 5. Turn on 允许操控 to control the phone from the preview. It starts off. Click, hold, drag or swipe in from the edge of the phone image. Double-click the standby clock to wake the phone. Use the mouse wheel or two-finger scrolling to pan, and pinch to zoom in supported views. Pausing, leaving the screen view, deactivating the app or taking a screenshot turns control off. Touching the phone takes priority. If interrupted, lift your fingers and enable control again.
-6. Wait for the session to finish and check the fastboot return. Closing the Mac window does not end the handset session early. If the connection breaks, leave USB attached and check 会话记录. Avoid automatic retries. Paired return and full desktop verification are reported separately. An idle desktop may produce too few compositor swaps. Check panel visibility, touch and motion by hand separately.
+6. For a temporary desktop only, wait for the session to finish and check the fastboot return. Closing the Mac window does not end the handset session early. If the connection breaks, leave USB attached and check 会话记录. Avoid automatic retries. Paired return and full desktop verification are reported separately. An idle desktop may produce too few compositor swaps. Check panel visibility, touch and motion by hand separately.
 
 ## Building locally
 
-From the repository root, prepare original inputs, panel modules, tools and the hardware pack per the [build instructions](../README.md#offline-build). Use macOS 14 or newer, Xcode with Swift 6, Python 3.12+ and a verified fastboot executable. Use the [hardware build function](../hardware.md) and fresh private directories. This mode requires the paired Chinese offline interactive desktop. Keep it separate from replays, resident images, radio, storage diagnostics and live updates.
+From the repository root, prepare original inputs, panel modules, tools and the hardware pack per the [build instructions](../README.md#offline-build). Use macOS 14 or newer, Xcode with Swift 6, Python 3.12+ and a verified fastboot executable. Use the [hardware build function](../hardware.md) and fresh private directories. This mode requires the paired Chinese offline interactive desktop. Keep it separate from replays, radio, storage diagnostics and live updates. Build the temporary desktop first.
 
 ```sh
 umask 077
@@ -36,9 +38,36 @@ open "$D/mac/Harmattan 助手.app"
 
 The ad hoc signed app contains a snapshot of the pairing tools and local paths. Keep the build, Python, fastboot and the sessions directory beside the app available. Keep the app, images, keys, pairing data, logs and screenshots private. Reverify and repackage after changing inputs.
 
+### Adding a resident desktop
+
+Prepare a separate [RAM rehearsal and candidate](../rom.md). Start with the rehearsal so the candidate can use the same pairing key.
+
+```sh
+TRIAL="$D/companion-rehearsal"
+CANDIDATE="$D/companion-candidate"
+fajita_hardware_build --mcompositor "$D/mesa/install/usr" --out "$TRIAL" \
+  --resident --rehearse-rom --panel-usb "$PANEL_USB_ID" --session-seconds 150 --companion
+python3.12 -B "$P/verify.py" "$TRIAL" --rootfs "$D/retail/retail-rootfs.ext4" --check-shader
+```
+
+Pin a new private `$TRIAL/profile.json` as above, including `companion` and the verified `rom_sha256` of the complete system package. For a timed RAM test, package the app with `"$TRIAL"` in place of `"$B"` and a new output directory. Check the paired phone and choose 启动临时桌面 in that app. The generic `--boot` command rejects companion images.
+
+Use the same duration for the candidate. Only the rehearsal has a timeout. The example uses the first system bank. For an upgrade, follow the [bank selection and recovery procedure](../resident.md#system-resources-and-upgrades) and select the opposite bank on the candidate only. Record the UTC seed locally.
+
+```sh
+SEED="$(date +%s)"
+fajita_hardware_build --mcompositor "$D/mesa/install/usr" --out "$CANDIDATE" \
+  --resident --standalone-a "$SEED" --session-seconds 150 --companion --companion-pair "$TRIAL"
+python3.12 -B "$P/verify.py" "$CANDIDATE" --rootfs "$D/retail/retail-rootfs.ext4" --check-shader
+python3.14 -B "$P/mac/make_app.py" "$B" --resident "$CANDIDATE" --fastboot "$FASTBOOT" \
+  --rootfs "$D/retail/retail-rootfs.ext4" --out "$D/mac-direct"
+```
+
+Keep the private `companion.key` in each build directory. Packaging performs no phone operations. Direct connections need the matching installed image and use neither fastboot nor the temporary boot image. Installation requires separate authorization and all [resident checks](../resident.md), including an independent power-menu rehearsal without `--companion`.
+
 ## Data channel and tests
 
-The first ACM function handles status and pack delivery. Companion builds add a second for files and frames and a third for touch. Rebuild older two-function images before packaging. The host matches each by pairing ID and USB interface number, checks the current report and looks for the original compositor's Swipe module and the file miner. Each build gets a separate key. Each session uses a random nonce and increasing sequence numbers. Requests and replies use HMAC-SHA256. Payloads are unencrypted. Use a trusted Mac and a direct USB connection.
+Temporary desktops and RAM rehearsals use the first ACM function for status and pack delivery, the second for files and frames and the third for touch. The host checks the RAM report for the original compositor's Swipe module and the file miner. The installed desktop exposes only the data and touch functions once the desktop is ready. It provides no debug interface, boot commands or partition access. The host matches the pairing ID and USB interface numbers. Each candidate shares a key with its rehearsal. Other builds get independent keys. Each connection uses a fresh nonce and increasing sequence numbers. Direct connections also verify a random Mac challenge and check the link every two seconds while idle. Requests and replies use HMAC-SHA256. Payloads are unencrypted. Use a trusted Mac and a direct USB connection.
 
 [AppKit events](ControlSurface.swift) become one or two contacts in panel coordinates. The Mac coalesces unsent motion and ignores trackpad momentum so the original apps handle inertia. Touch travels independently of preview requests. The display thread [accepts reports](../companion_touch.h) during active mirroring and feeds the same input path as the physical panel. PR1.3 mtev and Nokia Swipe retain gesture handling. Missing updates for 450 ms release a held contact. These reports do not count as physical touches.
 

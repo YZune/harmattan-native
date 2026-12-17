@@ -1,16 +1,44 @@
 // SPDX-License-Identifier: GPL-2.0-only
 import AppKit
+import IOKit
 import Observation
 
 struct Configuration: Decodable {
+    struct Resident: Decodable { let device: String }
     let python, sessions: String
     let seconds: Int
     let lame: String?
+    let resident: Resident?
 
     static func load() throws -> Self {
         let url = Bundle.main.resourceURL!.appending(path: "desktop.json")
         return try JSONDecoder().decode(Self.self, from: Data(contentsOf: url))
     }
+}
+
+// Watch the paired USB device, never a tty path left over from a prior cable.
+// The helper checks both interface numbers and authenticates before exposing files.
+private func attachedDevice(_ serial: String) -> UInt64? {
+    var iterator: io_iterator_t = 0
+    guard IOServiceGetMatchingServices(kIOMainPortDefault, IOServiceMatching("IOUSBHostDevice"),
+                                      &iterator) == KERN_SUCCESS else { return nil }
+    defer { IOObjectRelease(iterator) }
+    var match: UInt64?
+    while true {
+        let node = IOIteratorNext(iterator)
+        guard node != 0 else { break }
+        defer { IOObjectRelease(node) }
+        func property(_ key: String) -> Any? {
+            IORegistryEntryCreateCFProperty(node, key as CFString, nil, 0)?.takeRetainedValue()
+        }
+        guard property("idVendor") as? Int == 7531, property("idProduct") as? Int == 260,
+              property("USB Product Name") as? String == "Fajita Harmattan Companion",
+              (property("USB Serial Number") ?? property("kUSBSerialNumberString")) as? String == serial else { continue }
+        var id: UInt64 = 0
+        guard match == nil, IORegistryEntryGetRegistryEntryID(node, &id) == KERN_SUCCESS else { return nil }
+        match = id
+    }
+    return match
 }
 
 struct Item: Decodable, Identifiable, Hashable {
@@ -114,7 +142,9 @@ private struct Reader {
 @MainActor @Observable
 final class Connection {
     let config = try? Configuration.load()
-    var status = "请用 USB 连接已配对的一加 6T，进入 fastboot 模式。"
+    var status = ""
+    private(set) var resident = false
+    @ObservationIgnored private var handled: UInt64?
     var ready = false
     var active = false
     var remainingUntil: Date?
@@ -135,8 +165,28 @@ final class Connection {
 
     var busy: Bool { !activity.isEmpty || receiving }
 
-    func start() {
-        guard !active, let config, let folder = Bundle.main.resourceURL else { return }
+    func monitor() async {
+        guard let serial = config?.resident?.device else { return }
+        while !Task.isCancelled {
+            if !active && !busy && error == nil {
+                let id = await Task.detached(priority: .utility) { attachedDevice(serial) }.value
+                if !Task.isCancelled, !active, let id, id != handled {
+                    start(attach: true, detected: id)
+                }
+            }
+            do { try await Task.sleep(for: .seconds(1)) } catch { return }
+        }
+    }
+
+    func start(attach: Bool = false, detected: UInt64? = nil) {
+        guard !active, !busy, let config, let folder = Bundle.main.resourceURL else { return }
+        if attach {
+            guard let serial = config.resident?.device, let id = detected ?? attachedDevice(serial) else {
+                status = "未发现支持助手的常驻桌面。请检查 USB 连接及手机系统版本。"
+                return
+            }
+            handled = id
+        }
         let proc = Process(), outgoing = Pipe(), incoming = Pipe()
         let log = URL(filePath: config.sessions).appending(path: "\(UUID().uuidString).log")
         guard FileManager.default.createFile(atPath: log.path, contents: nil, attributes: [.posixPermissions: 0o600]),
@@ -146,7 +196,7 @@ final class Connection {
         }
         proc.executableURL = URL(filePath: config.python)
         proc.arguments = ["-I", "-B", "-u", folder.appending(path: "ports/fajita/mac/session.py").path,
-                          folder.appending(path: "desktop.json").path, "boot"]
+                          folder.appending(path: "desktop.json").path, attach ? "attach" : "boot"]
         proc.standardInput = outgoing
         proc.standardOutput = incoming
         proc.standardError = errors
@@ -155,11 +205,14 @@ final class Connection {
             return
         }
         process = proc
+        resident = attach
         input = outgoing.fileHandleForWriting
         active = true
         terminal = false
-        status = "正在核验镜像、增强包和私有配对文件…"
-        power = ProcessInfo.processInfo.beginActivity(options: .idleSystemSleepDisabled, reason: "Harmattan USB")
+        status = attach ? "正在验证常驻桌面的 USB 连接…" : "正在核验镜像、增强包和私有配对文件…"
+        if !attach {
+            power = ProcessInfo.processInfo.beginActivity(options: .idleSystemSleepDisabled, reason: "Harmattan USB")
+        }
         let handle = incoming.fileHandleForReading
         Task.detached {
             var reader = Reader(pipe: handle)
@@ -169,6 +222,7 @@ final class Connection {
                 }
             } catch {
                 try? handle.close()
+                if attach { try? outgoing.fileHandleForWriting.close() }
             }
             proc.waitUntilExit()
             await self.ended()
@@ -179,13 +233,26 @@ final class Connection {
         if !terminal { status = "会话工具意外退出，请检查手机状态和本次记录。" }
         disconnect()
         active = false
+        resident = false
         input = nil
         process = nil
         if let power { ProcessInfo.processInfo.endActivity(power) }
         power = nil
     }
 
+    func detach() {
+        guard resident, active else { return }
+        allowControl(false)
+        terminal = true
+        status = "已断开常驻桌面，手机仍在运行。"
+        disconnect()
+    }
+
     private func disconnect() {
+        if resident, let handle = input {
+            input = nil
+            writer.async { try? handle.close() }
+        }
         controlling = false
         touches = TouchQueue()
         touchPending = false
@@ -204,7 +271,8 @@ final class Connection {
         case "desktop": status = "正在启动 PR1.3 桌面和媒体索引服务…"
         case "timer":
             remainingUntil = Date().addingTimeInterval(Double(config?.seconds ?? 0))
-        case "ready": ready = true
+        case "ready":
+            if !terminal { ready = true }
         case "touch":
             guard ready else { return }
             touchPending = false
@@ -226,7 +294,10 @@ final class Connection {
         case "lost", "ending", "returned", "finished", "failed":
             disconnect()
             switch reply.event {
-            case "lost": status = "数据连接中断，请保持 USB 连接，等待手机返回。"
+            case "lost":
+                terminal = resident
+                status = resident ? "常驻连接中断。请检查 USB 连接，重新接入后会自动连接。" :
+                    "数据连接中断，请保持 USB 连接，等待手机返回。"
             case "ending": status = "正在等待手机返回 fastboot，请保持 USB 连接。"
             case "returned": status = "已核对返回设备和 A/B 槽位，正在检查桌面报告…"
             case "finished":
@@ -295,7 +366,8 @@ final class Connection {
     private func writeFailed(_ handle: FileHandle) {
         guard input === handle else { return }
         disconnect()
-        status = "数据写入失败，请保持 USB 连接，等待手机返回。"
+        terminal = resident
+        status = resident ? "常驻连接中断，请核对手机上最后一次操作。" : "数据写入失败，请保持 USB 连接，等待手机返回。"
     }
 
     func saveScreen(copy: Bool = false) async {

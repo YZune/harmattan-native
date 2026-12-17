@@ -21,9 +21,9 @@
 
 ## 安装后的开发调试
 
-1. 日常使用直接开机。调试改动时，在新目录构建，走[配对 RAM 流程](README.zh-CN.md#真机边界)。常驻版没有 USB 调试通道。要演练电源菜单，可在离线增强版上加 `--mcompositor PREFIX --resident --rehearse-rom --panel-usb ID`，扩展包传到内存，电源命令只预览。
+1. 日常使用直接开机。调试改动时，在新目录构建，走[配对 RAM 流程](README.zh-CN.md#真机边界)。常驻版没有 USB 调试通道。只有构建时明确配对[Mac 助手](mac/README.zh-CN.md)的版本才提供文件、画面与触控服务。断开连接保留当前桌面，手机重启后数据清空。要演练电源菜单，可在离线增强版上加 `--mcompositor PREFIX --resident --rehearse-rom --panel-usb ID`，扩展包传到内存，电源命令只预览。
 2. 为同一部手机**新建**私有配置，固定已验证的 RAM 镜像及对应的增强包或 ROM 摘要。保留序列号摘要和面板标识，使用安装后验收的 A/B 记录。这台手机只有 `slot-successful:a` 从 `no` 变为 `yes`。检查失败时不可照抄现场值来更新基准。旧配置与一次性回执随原构建保留。
-3. 手机上点**电源管理 → 进入 fastboot** 并确认。连接 USB，指定本次构建、配对配置和新采集路径，先运行 `paired_boot.py --check-phone`，匹配后用 `--boot` 临时启动一次。[无线限制与预检](hardware.zh-CN.md)仍然有效。
+3. 手机上点**电源管理 → 进入 fastboot** 并确认。连接 USB，指定本次构建、配对配置和新采集路径，先运行 `paired_boot.py --check-phone`，匹配后用 `--boot` 临时启动一次。带 `--companion` 的演练改用[配对的 Mac 助手](mac/README.zh-CN.md#增加常驻桌面)启动。[无线限制与预检](hardware.zh-CN.md)仍然有效。
 4. 等临时会话返回 fastboot，核对配对返回、两槽状态和采集结果，再选 **Start** 正常启动常驻桌面。遇到异常就停止并保留日志。日常测试不重跑安装程序、不切槽、不重复标记 A 成功。永久升级需要另行授权并重新准备恢复方案。
 
 ## 系统资源与升级

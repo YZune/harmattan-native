@@ -8,7 +8,7 @@ The [hardware guide](hardware.md) covers separate 6T diagnostics, Adreno scaling
 
 The [resident desktop](resident.md) uses the current A boot chain. Open the power menu from the **Power** icon. Holding the physical key does not open this menu. The device-specific installer is separate from the RAM launcher. Testing this code in RAM leaves any earlier installation unchanged.
 
-The [Mac companion](mac/README.md) adds separate USB data and touch interfaces only with `--companion`. Use its app to start that paired RAM build for MyDocs, media import, mirroring, optional mouse and trackpad control and screenshots.
+The [Mac companion](mac/README.md) adds separate USB data and touch interfaces only with `--companion`. Connect to the paired resident desktop or start a temporary RAM desktop to manage MyDocs, import media, mirror and control the screen and save screenshots.
 
 ## What to try
 

@@ -143,7 +143,7 @@ struct Library: View {
               set: { if !$0 { deleting = nil } }), presenting: deleting) { item in
             Button("删除", role: .destructive) { mutate("delete", item.name) }
             Button("取消", role: .cancel) {}
-        } message: { item in Text("“\(item.name)”将从本轮会话中删除，此操作无法撤销。") }
+        } message: { item in Text("“\(item.name)”将从手机中删除，此操作无法撤销。") }
     }
 
     private var table: some View {

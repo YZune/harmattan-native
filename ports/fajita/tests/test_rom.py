@@ -112,6 +112,12 @@ class Candidate(unittest.TestCase):
 
         target, tested = build('candidate'), build('trial')
         self.assertEqual(check_rom.compare_sessions(target, tested), 2)
+        paired = target | dict(companion_id='paired', companion='1'*64)
+        trial = tested | dict(usb_id='paired', companion='1'*64)
+        self.assertEqual(check_rom.compare_sessions(paired, trial), 2)
+        for other in [tested, trial | dict(usb_id='other'), trial | dict(companion='2'*64)]:
+            with self.assertRaisesRegex(ValueError, 'companion pairing'):
+                check_rom.compare_sessions(paired, other)
         with self.assertRaisesRegex(ValueError, 'time limit'):
             check_rom.compare_sessions(target, tested | dict(hardware=self.info | dict(seconds=180)))
         with self.assertRaisesRegex(ValueError, 'file set'):

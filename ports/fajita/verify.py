@@ -314,7 +314,7 @@ def _checked_image(folder, *, check_shader, clock_libs=False):
                 (ui or b'libpulse-simple.so.0' in tree.resolve('bin/alert')) and
                 b'libmpg123.so.0' in tree.resolve('bin/music'), 'missing hardware clients')
     verify_mode(tree, meta['run_id'], meta['usb_id'], meta['keyboard'], panel,
-                standalone=standalone, ui_check=ui_check)
+                standalone=standalone, ui_check=ui_check, companion_id=meta.get('companion_id'))
     bridge = tree.resolve('bin/xbridge')
     require(not check_shader or extra, 'shader comparison needs a hardware build')
     require(('frame_slots' not in meta or (extra and type(meta['frame_slots']) is int and

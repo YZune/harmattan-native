@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only
-"""Build a local Mac app for one verified companion image. No phone access."""
+"""Pair the Mac app with a verified RAM desktop and optional resident candidate."""
 import argparse
 import json
 import os
@@ -16,6 +16,7 @@ MAC = Path(__file__).resolve().parent
 PORT = MAC.parent
 sys.path.insert(0, str(PORT))
 import paired_boot
+import rom
 import verify
 from image import file_sha, require
 
@@ -25,6 +26,7 @@ def main():
     parser.add_argument('build', type=Path)
     parser.add_argument('--fastboot', type=Path, required=True)
     parser.add_argument('--out', type=Path, required=True, help='fresh private directory')
+    parser.add_argument('--resident', type=Path, help='verified standalone companion candidate for the same 6T')
     parser.add_argument('--rootfs', type=Path)
     args = parser.parse_args()
     os.umask(0o077)
@@ -34,7 +36,18 @@ def main():
     require(meta.get('companion_touch'), 'rebuild with --companion for the input channel')
     if args.rootfs:
         print('Checked PR1.3 originals', verify.compare_retail(meta, args.rootfs))
-    paired_boot.check_target(json.loads((build/'profile.json').read_bytes()), meta, panel=True)
+    profile = json.loads((build/'profile.json').read_bytes())
+    paired_boot.check_target(profile, meta, panel=True)
+    resident = None
+    if args.resident:
+        folder = args.resident.resolve(strict=True)
+        candidate = verify.check_build(folder, check_shader=True)
+        require(candidate.get('companion_id') == profile['panel_usb_id'] and candidate['mode'] == 'standalone'
+                and candidate.get('companion_touch') and candidate['hardware'].get('resident'),
+                'resident companion not paired with this phone')
+        if args.rootfs:
+            print('Checked resident PR1.3 originals', verify.compare_retail(candidate, args.rootfs))
+        resident = dict(build=str(folder), device=candidate['companion_id'], companion=candidate['companion'])
     fastboot = args.fastboot.resolve(strict=True)
     out = args.out.resolve()
     out.mkdir(mode=0o700)
@@ -50,15 +63,18 @@ def main():
         shutil.copyfile(path, snapshot/path.relative_to(PORT))
     for name in ('LICENSE', 'NOTICE'):
         shutil.copyfile(PORT.parents[1]/name, resources/name)
+    pack = rom.NAME if 'rom' in meta['hardware'] else 'hardware.gz'
     config = dict(build=str(build), sessions=str(sessions), seconds=meta['hardware']['seconds'],
                   python=sys.executable, fastboot=str(fastboot), fastbootHash=file_sha(fastboot),
                   lame=shutil.which('lame'), pins={name: file_sha(build/name) for name in
-                      ('boot.img', 'manifest.json', 'hardware.gz', 'companion.key', 'profile.json')})
+                      ('boot.img', 'manifest.json', pack, 'companion.key', 'profile.json')})
+    if resident:
+        config['resident'] = resident
     settings = resources/'desktop.json'
     settings.write_text(json.dumps(config, indent=2))
     info = dict(CFBundleIdentifier='org.harmattan.fajita.companion', CFBundleName='Harmattan 助手',
                 CFBundleDisplayName='Harmattan 助手', CFBundlePackageType='APPL', CFBundleExecutable='Companion',
-                CFBundleVersion='3', CFBundleShortVersionString='1.2', LSMinimumSystemVersion='14.0',
+                CFBundleVersion='4', CFBundleShortVersionString='1.3', LSMinimumSystemVersion='14.0',
                 NSHighResolutionCapable=True, CFBundleIconFile='Companion.icns',
                 CFBundleDevelopmentRegion='zh_CN', CFBundleLocalizations=['zh_CN'])
     (app/'Contents/Info.plist').write_bytes(plistlib.dumps(info))
