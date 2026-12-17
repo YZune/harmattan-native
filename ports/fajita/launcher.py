@@ -1,10 +1,12 @@
 """PR1.3 app dispatch, including the shipped invoker, M booster and entry points."""
 import re
+import office
 from image import require, sha
 
 APPS = tuple('usr/bin/'+name for name in ('calc', 'notes', 'clock', 'organiser', 'duicontrolpanel.launch',
                                          'contacts', 'gallery', 'music-suite', 'userguide',
-                                         'call-history', 'messaging-ui', 'camera-ui', 'grob', 'search', 'feedreader'))
+                                         'call-history', 'messaging-ui', 'camera-ui', 'grob', 'search',
+                                         'feedreader', 'office-tools'))
 HISTORY_APPS = ('usr/bin/call-history', 'usr/bin/messaging-ui')
 CONTACT_CLIENTS = ('usr/bin/contacts', *HISTORY_APPS)
 
@@ -23,6 +25,22 @@ RUNTIME = {
 
 SPLASH = 'usr/share/themes/blanco/meegotouch/images/splash/meegotouch-'
 ENTRIES = {
+    'usr/share/applications/office-tools-frontpage.desktop':
+        'e49f27a0209c6dfd75c2c77bcdc7c920f1a7955fdefdd7ec257d32d723941000',
+    'usr/share/applications/office-tools-quickviewer.desktop':
+        '0bf258ee7c4f965d9fe7deaa7599ef6070276dc21d9dcc38043f8083d599e033',
+    'usr/share/applications/office-tools.desktop':
+        '79035db0d996fabe278361f67be93b155a2458103c0505a676a056fae3d89971',
+    'usr/share/dbus-1/services/com.nokia.officetools.service':
+        'd7fb8ad96634619ef4b15400b00ecc1fbf5037838dbc90475cb2c39e8aefbafb',
+    'usr/share/themes/blanco/meegotouch/icons/icon-l-documents-main-view.png':
+        '2a9a0bbbc804f43ffe433c02de9b975bcccf6a3d5f819df94a0e0b46c3a6fd55',
+    'usr/share/themes/blanco/meegotouch/icons/icon-l-documents.png':
+        '0a8fdfa6498a743505c5d86eddb4d5074a5efc542d50fa849b816b4a70592514',
+    'usr/share/themes/blanco/meegotouch/images/splash/meegotouch-office-tools-splash-landscape.jpg':
+        'd62b35cae29fdb5f8747d3562fc4e8b7fd86cb1a6880637c0ddd944123fdbb77',
+    'usr/share/themes/blanco/meegotouch/images/splash/meegotouch-office-tools-splash.jpg':
+        'e026d3e8be24b716ead45b2e40293c8d984c8b0aa198bbe6938c3bdad4e0bd03',
     'usr/share/applications/feedreader.desktop':
         '18ee233d752116c631fff974bbdca822662d56744bbfb957e3094a5faae2838c',
     'usr/share/dbus-1/services/com.nokia.FeedReader.service':
@@ -154,6 +172,8 @@ def check_runtime(text, meta):
         require(not re.search(r'^(?:BOOST(?:ED)? |LAUNCHER event=|EGL splash)', text, re.M),
                 'unexpected launcher diagnostics')
         return dict(service=DAEMON)
+    raises = office.warm_raises(text) if meta.get('probe') == 'office' else set()
+    invokers, recipients = set(), set()
     peers, apps, metadata = {}, {}, {}
     for line in re.findall(r'^BOOST (.*)$', text, re.M):
         record = re.fullmatch(r'(invoker|app|owner|tracker)=([1-9]\d*) pid=([1-9]\d*)', line)
@@ -165,12 +185,16 @@ def check_runtime(text, meta):
             metadata.setdefault(pid, set()).add((record[1], code))
         elif record[1] == 'invoker':
             require(code > 1 and str(code) not in (pid, started[0], theme[0]) and
-                    pid not in peers and code not in peers.values(), 'duplicate or invalid invoker')
-            peers[pid] = code
+                    pid not in peers and code not in invokers, 'duplicate or invalid invoker')
+            invokers.add(code)
+            recipients.add(pid)
+            if code not in raises:
+                peers[pid] = code
         else:
             require(pid in peers and pid not in apps and code <= len(APPS), 'unverified booster peer')
             apps[pid] = APPS[code-1]
-    require(peers.keys() == apps.keys() and peers.keys().isdisjoint(map(str, peers.values())),
+    require(peers.keys() == apps.keys() and raises <= invokers and
+            recipients.isdisjoint(map(str, invokers)),
             'incomplete or conflicting booster dispatch')
     if meta.get('motion_check'):
         require(tuple(apps.values()) == (APPS[0], APPS[2], APPS[5]),
@@ -186,4 +210,4 @@ def check_runtime(text, meta):
         row = re.fullmatch(r'(\w+) /(usr/bin/[-.\w]+) pid=(\d+)', event)
         require(row and apps.get(row[3]) == row[2], 'missing PR1.3 dispatch for mapped app')
     require(bool(apps) != bool(meta.get('power_check')), 'unexpected replay launch count')
-    return dict(service=DAEMON, requests=len(peers), launches=list(apps.values()))
+    return dict(service=DAEMON, requests=len(invokers), launches=list(apps.values()))

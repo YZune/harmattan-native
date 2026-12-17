@@ -15,6 +15,7 @@ import compositor
 import xserver
 import xsession
 import launcher
+import office
 import retail_ui
 import message_bus
 import sensors
@@ -533,6 +534,9 @@ def create(args):
             sensors.select(retail, tree, args.ams641rw, lock['hardware'])
             message_bus.select(retail)
             xsession.select(retail)
+            if probe == 'office':
+                for name, data in office.samples().items():
+                    tree.file(name, data)
             if probe == 'feeds':
                 retail.include('/'+xsession.FEED_UTILITY, executable=True)
             pulse_service.select(retail)

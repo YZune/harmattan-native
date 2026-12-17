@@ -64,7 +64,7 @@ static void ui_tap(int x, int y) {
 
 #if defined(SETTINGS_CHECK) || defined(APPS_CHECK) || defined(DESKTOP_CHECK) || \
     defined(PROBE_KEYBOARD) || defined(PROBE_FEEDBACK) || defined(PROBE_SEARCH) || \
-    defined(PROBE_FEEDS) || defined(PROBE_HISTORY) || defined(PROBE_DENSITY) || defined(PROBE_RASTER)
+    defined(PROBE_OFFICE) || defined(PROBE_FEEDS) || defined(PROBE_HISTORY) || defined(PROBE_DENSITY) || defined(PROBE_RASTER)
 static unsigned long owner_pid(Window window) {
     Atom key = XInternAtom(d, "_NET_WM_PID", True), type;
     unsigned char *data = NULL;
@@ -209,6 +209,17 @@ static void ui_save(const char *label) {
 #endif
     printf("UI_TEST image=%d label=%s front=%s window=%lx lock=%lx phase=%d hash=%08x\n",
            index++, label, name_of[front], win[front], guard.window, guard.phase, last_hash);
+#ifdef PROBE_OFFICE
+    if (front == OFFICE_APP) {
+        printf("WM office=%s pid=%lu\n", label, owner_pid(win[front]));
+        if (!strcmp(label, "first_doc") || !strcmp(label, "second_doc")) {
+            int fd = open("/run/office-pid", O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+            if (fd < 0 || dprintf(fd, "%lu", owner_pid(win[front])) <= 0 || close(fd) ||
+                rename("/run/office-pid", "/run/office-view"))
+                printf("UI_TEST failed=office-marker\n");
+        }
+    }
+#endif
 #ifdef PROBE_FEEDS
     if (front == FEEDS_APP) {
         printf("WM feeds=%s pid=%lu\n", label, owner_pid(win[front]));

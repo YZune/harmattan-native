@@ -18,6 +18,16 @@
     PRESS(31100, 90, 35), SNAP(33700, discarded),
     PRESS(34300, 228, 186), SNAP(35900, chosen),
     PRESS(36400, 390, 35), SNAP(38500, applied),
+#elif defined(PROBE_OFFICE)
+    OPEN_TILE(13200, OFFICE_APP), SNAP(19700, documents),
+    {20500, MAPS, NULL, 0, 0, 0, 0},
+    PRESS(24000, 146, 152), SNAP(31400, first_doc),
+    LEAVE(34300), SNAP(37500, pdf_home),
+    OPEN_TILE(38900, OFFICE_APP), SNAP(43300, first_list),
+    PRESS(44700, 159, 229), SNAP(53600, second_doc),
+    LEAVE(56600), SNAP(59800, office_home),
+    OPEN_TILE(61100, OFFICE_APP), SNAP(66300, office_return),
+    LEAVE(68400), SNAP(71700, final_home),
 #elif defined(PROBE_FEEDS)
     OPEN_TILE(13200, FEEDS_APP), SNAP(19300, channels),
     {20200, MAPS, NULL, 0, 0, 0, 0}, SNAP(26000, incoming),

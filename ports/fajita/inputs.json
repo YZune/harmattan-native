@@ -1,5 +1,347 @@
 {
   "retail_rootfs": "0376b8fc4a27b85007984842883be2f502a6fd72a6eaa70827dc05bc779e7805",
+  "office_pack": {
+    "lib/libcairo.so.2": {
+      "sha256": "3d4896efcf2631cefeb0e2b1f33b5980a9fda546dd7a7f4d33c92ec0359a4578",
+      "size": 635624,
+      "source": "/usr/lib/libcairo.so.2.11000.0"
+    },
+    "lib/libcalligrastageprivate.so.9": {
+      "sha256": "00dcea6d57fb11e65876c407b82083fa251a4c2a0450801d258895afb4589e85",
+      "size": 737888,
+      "source": "/usr/lib/libcalligrastageprivate.so.9.0.0"
+    },
+    "lib/libcalligratablescommon.so.9": {
+      "sha256": "d3ff325912a605d73c2e9f47851c74d1bb78b0a5a3a1745da96b22fdfc25f4a3",
+      "size": 2164024,
+      "source": "/usr/lib/libcalligratablescommon.so.9.0.0"
+    },
+    "lib/libcalligratablesodf.so.9": {
+      "sha256": "7f986e52458ef72a574229d11e4ec11d4c1f86fd443a5c5e82597e4a6ca6c8f6",
+      "size": 2395484,
+      "source": "/usr/lib/libcalligratablesodf.so.9.0.0"
+    },
+    "lib/libchartshapelib.so.9": {
+      "sha256": "55f81948d9bd9f02adf154781988ba49f7db16e6294b3e6c40558aadb726f977",
+      "size": 567612,
+      "source": "/usr/lib/libchartshapelib.so.9.0.0"
+    },
+    "lib/libflake.so.9": {
+      "sha256": "216e3d28572d285eb3b2a2a8537b89f2d94a1efb5a1ba62d06a25f2729b23de2",
+      "size": 1623148,
+      "source": "/usr/lib/libflake.so.9.0.0"
+    },
+    "lib/libkdchart.so.9": {
+      "sha256": "0cecba17a0ca661953cc30925c5ebe126195c8b6e594310e30396ed4893d58e2",
+      "size": 1216848,
+      "source": "/usr/lib/libkdchart.so.9.0.0"
+    },
+    "lib/libkok.so": {
+      "sha256": "ec898910fea745d8fcdabef06e49c77907d315a49ed04f619fdbeb0a29c08cbd",
+      "size": 4811796,
+      "source": "/usr/lib/libkok.so"
+    },
+    "lib/libkomain.so.9": {
+      "sha256": "f453a75bc595a22200353b506bbaf7eff303f5b8bcde0f10f68f072549628027",
+      "size": 1139004,
+      "source": "/usr/lib/libkomain.so.9.0.0"
+    },
+    "lib/libkoodf.so.9": {
+      "sha256": "1c3453fde9207ea6720d64b8918883b2a108df50aa483226ccd6a2711a378cff",
+      "size": 692144,
+      "source": "/usr/lib/libkoodf.so.9.0.0"
+    },
+    "lib/libkopageapp.so.9": {
+      "sha256": "4e7c50262abc405b1bde5cdd230386f82dd925fbf95afbd8d9a1313b37f8f901",
+      "size": 426280,
+      "source": "/usr/lib/libkopageapp.so.9.0.0"
+    },
+    "lib/libkoplugin.so.9": {
+      "sha256": "9e3eb191c76e9e79868ee080a86b94725b1bf8897d54f150cf9bf78e4665e11a",
+      "size": 26660,
+      "source": "/usr/lib/libkoplugin.so.9.0.0"
+    },
+    "lib/libkotext.so.9": {
+      "sha256": "a18db403ea4782b652ab411f7e568b085730a547eac4ba550f798dda6b10d0a7",
+      "size": 1426308,
+      "source": "/usr/lib/libkotext.so.9.0.0"
+    },
+    "lib/libkowidgets.so.9": {
+      "sha256": "5f37f6a65a6e3455b54bc9fb99a460293bd8082a38e1aa8f84d6ac21c6e8317c",
+      "size": 587488,
+      "source": "/usr/lib/libkowidgets.so.9.0.0"
+    },
+    "lib/libkowv2.so.9": {
+      "sha256": "ebfe8cb0d7ee7bd8b9dc98dfc84817f7e2b2c8160d09bd1f435c085b4971ee10",
+      "size": 817512,
+      "source": "/usr/lib/libkowv2.so.9.0.0"
+    },
+    "lib/libkundo2.so.9": {
+      "sha256": "7579a4fe7328908c62cdbcadc1dc012b932cd0fa8cf0394b2ba7b9ff114c13a5",
+      "size": 61068,
+      "source": "/usr/lib/libkundo2.so.9.0.0"
+    },
+    "lib/liblibwmf.so.9": {
+      "sha256": "182ef0e8ca88c8af3b4b74b9e8ec36a3c08001972e84888507f7d5b4fe51bcdf",
+      "size": 82116,
+      "source": "/usr/lib/liblibwmf.so.9.0.0"
+    },
+    "lib/libmsooxml.so.9": {
+      "sha256": "3c2da048aea614e32513dd64f149eb6a1224a6655b13fce851dc7a1d62c2157b",
+      "size": 2392204,
+      "source": "/usr/lib/libmsooxml.so.9.0.0"
+    },
+    "lib/liboffice-tools-common.so.1": {
+      "sha256": "0c3b50275093c9604d03e609bca60b59e294b01ba30dd336041e63e2f23cf1d6",
+      "size": 743564,
+      "source": "/usr/lib/liboffice-tools-common.so.1.0.0"
+    },
+    "lib/libphonon.so.4": {
+      "sha256": "aa525b71edbd279f4b10fb3c851bc8cf2ca22da349f9275c0089a58acd960d20",
+      "size": 335144,
+      "source": "/usr/lib/libphonon.so.4.4.0"
+    },
+    "lib/libpigmentcms.so.9": {
+      "sha256": "98fb39e7fd56d013bc5ae16eda6dcc8c12c6605218400ef090a38e2bbef5d9eb",
+      "size": 1300788,
+      "source": "/usr/lib/libpigmentcms.so.9.0.0"
+    },
+    "lib/libpoppler-glib.so.6": {
+      "sha256": "a210d109566854253c14fa4e03d8e0435676fad5b7e274c6903d7e4e0b97d00b",
+      "size": 197012,
+      "source": "/usr/lib/libpoppler-glib.so.6.0.0"
+    },
+    "lib/libpoppler-qt4.so.3": {
+      "sha256": "3ec4e58dd2fcd836f3b3f5a5f025be696bf891191d25240dbae3f505d2ecd0a8",
+      "size": 384404,
+      "source": "/usr/lib/libpoppler-qt4.so.3.4.0"
+    },
+    "lib/libpoppler.so.13": {
+      "sha256": "89205c21f35bad915f5e475926ebbb844a06a52f4ffdc7b949e7e08496d37d2c",
+      "size": 1880320,
+      "source": "/usr/lib/libpoppler.so.13.0.0"
+    },
+    "lib/libtextlayout.so.9": {
+      "sha256": "12a7eaf9bd7e09c00f8b55ae0e6323a1b85a36a72f54c1aa749a430b99c4221a",
+      "size": 311152,
+      "source": "/usr/lib/libtextlayout.so.9.0.0"
+    },
+    "lib/libwordsprivate.so.9": {
+      "sha256": "694515ccba2360aa01ddb80dcd97a89ef0a4c9d5dcd99955b93416d9a914fc5e",
+      "size": 782992,
+      "source": "/usr/lib/libwordsprivate.so.9.0.0"
+    },
+    "usr/lib/kde4/asciiimport.so": {
+      "sha256": "9a8de2951c22c9ff3c73b9bac6d68471fa2559d858ed37bea82a1c32bddfc947",
+      "size": 60892,
+      "source": "/usr/lib/kde4/asciiimport.so"
+    },
+    "usr/lib/kde4/calligrastagepart.so": {
+      "sha256": "96db83caa552ce09715be7f49f4c180fa12f9451ce3ca55305174a9ccec184b8",
+      "size": 4104,
+      "source": "/usr/lib/kde4/calligrastagepart.so"
+    },
+    "usr/lib/kde4/calligratablespart.so": {
+      "sha256": "b808b6bccc44326be9a1fe1162a1c9307d96b1ea7ffde8091f312e1181b61232",
+      "size": 4104,
+      "source": "/usr/lib/kde4/calligratablespart.so"
+    },
+    "usr/lib/kde4/chartshape.so": {
+      "sha256": "b2743a4f8b239db3c492b9c026949b84716d14a9b1247889bbedaf71af5a9cd9",
+      "size": 31096,
+      "source": "/usr/lib/kde4/chartshape.so"
+    },
+    "usr/lib/kde4/defaulttools.so": {
+      "sha256": "ceffc1b7e3423522a0c9a451865e6d8bc2e7c7c059b6116f2136acea6251bd36",
+      "size": 245120,
+      "source": "/usr/lib/kde4/defaulttools.so"
+    },
+    "usr/lib/kde4/docximport.so": {
+      "sha256": "af3bd86eac56e18d31c739bbfd047049912be102559b34c9c1983af8a9913ab7",
+      "size": 1311468,
+      "source": "/usr/lib/kde4/docximport.so"
+    },
+    "usr/lib/kde4/excelimporttodoc.so": {
+      "sha256": "3a8d1cecd2c8ae12701c8350c8d95ab5bfc421833c41828bec0497765d230646",
+      "size": 2917256,
+      "source": "/usr/lib/kde4/excelimporttodoc.so"
+    },
+    "usr/lib/kde4/kpr_pageeffect_barwipe.so": {
+      "sha256": "70251576f39d65aacb77a4362ee30212e88aae31a3a51e0b20fae26d3add922c",
+      "size": 22952,
+      "source": "/usr/lib/kde4/kpr_pageeffect_barwipe.so"
+    },
+    "usr/lib/kde4/kpr_pageeffect_clockwipe.so": {
+      "sha256": "f42e05893d50a2b505e9bf909801de3237dc07ff2698a1b5572ced06576d565a",
+      "size": 52448,
+      "source": "/usr/lib/kde4/kpr_pageeffect_clockwipe.so"
+    },
+    "usr/lib/kde4/kpr_pageeffect_edgewipe.so": {
+      "sha256": "d6ab555a087e3158445db0c23b380cd02780810cc337559ec2ff099e36af6327",
+      "size": 60948,
+      "source": "/usr/lib/kde4/kpr_pageeffect_edgewipe.so"
+    },
+    "usr/lib/kde4/kpr_pageeffect_iriswipe.so": {
+      "sha256": "a44fc95e5189eca7b60b30b2f4e6219295843f3e912964cd5a7914c2a16c3400",
+      "size": 49176,
+      "source": "/usr/lib/kde4/kpr_pageeffect_iriswipe.so"
+    },
+    "usr/lib/kde4/kpr_pageeffect_matrixwipe.so": {
+      "sha256": "39aca4c6c7837f3248a188a9b61b96b57db66741abf6a3978f04cae7b90b9c79",
+      "size": 54504,
+      "source": "/usr/lib/kde4/kpr_pageeffect_matrixwipe.so"
+    },
+    "usr/lib/kde4/kpr_pageeffect_slidewipe.so": {
+      "sha256": "f63ecaad7108eba8c7ec9553ed0cefbb70e6ff8520f2c2e8e13d90eccc4518cd",
+      "size": 27288,
+      "source": "/usr/lib/kde4/kpr_pageeffect_slidewipe.so"
+    },
+    "usr/lib/kde4/kprvariables.so": {
+      "sha256": "db9408355935af9be23ba5c944b6a7008ef76339c3c6d8962f90c09a54870032",
+      "size": 27740,
+      "source": "/usr/lib/kde4/kprvariables.so"
+    },
+    "usr/lib/kde4/kspread_plugin_tool_calendar.so": {
+      "sha256": "564d03628973a71e2923d682effc03d86317aa48b767ba579a13666cb0893407",
+      "size": 44368,
+      "source": "/usr/lib/kde4/kspread_plugin_tool_calendar.so"
+    },
+    "usr/lib/kde4/kspreadbitopsmodule.so": {
+      "sha256": "9db3ab505418e93080e9536509723a27c529c2577152cf807330bf23dff8818c",
+      "size": 15280,
+      "source": "/usr/lib/kde4/kspreadbitopsmodule.so"
+    },
+    "usr/lib/kde4/kspreadconversionmodule.so": {
+      "sha256": "c7b8fb8ebc30454803b8d0e5565ce53cfbd6a9b963ed2c61534d108716499385",
+      "size": 26820,
+      "source": "/usr/lib/kde4/kspreadconversionmodule.so"
+    },
+    "usr/lib/kde4/kspreaddatabasemodule.so": {
+      "sha256": "d78b388c2a33b7745f01325473e3f6f447de45b4bc63e8f0b94eee5b7eb7bc5b",
+      "size": 35284,
+      "source": "/usr/lib/kde4/kspreaddatabasemodule.so"
+    },
+    "usr/lib/kde4/kspreaddatetimemodule.so": {
+      "sha256": "476d2b289d63f2e0d529df0e61e233161184cf8c32f88271552b1ba4886f7df9",
+      "size": 49528,
+      "source": "/usr/lib/kde4/kspreaddatetimemodule.so"
+    },
+    "usr/lib/kde4/kspreadengineeringmodule.so": {
+      "sha256": "4e72ce4739221fa7e829f32afc2f8adebbec3abedd999ca4eb5c9db261e72aeb",
+      "size": 103436,
+      "source": "/usr/lib/kde4/kspreadengineeringmodule.so"
+    },
+    "usr/lib/kde4/kspreadfinancialmodule.so": {
+      "sha256": "726fad33385488c3d34dcde429675705143cf4f855170be572232d1f2858869c",
+      "size": 94824,
+      "source": "/usr/lib/kde4/kspreadfinancialmodule.so"
+    },
+    "usr/lib/kde4/kspreadinformationmodule.so": {
+      "sha256": "47adb65e77637a61ec2c3b8ead1bf05103e51bd33ef52be4f78b8fab5ab8f8c7",
+      "size": 30996,
+      "source": "/usr/lib/kde4/kspreadinformationmodule.so"
+    },
+    "usr/lib/kde4/kspreadlogicmodule.so": {
+      "sha256": "d5a2cb68d788a0571427e43f4a41af812833a26314db701c1e2a986f413ada9a",
+      "size": 20876,
+      "source": "/usr/lib/kde4/kspreadlogicmodule.so"
+    },
+    "usr/lib/kde4/kspreadmathmodule.so": {
+      "sha256": "a46a869445ccebef6119b8746ecab4e64ffc5e77777348f93e6ba54e908a5d77",
+      "size": 84456,
+      "source": "/usr/lib/kde4/kspreadmathmodule.so"
+    },
+    "usr/lib/kde4/kspreadreferencemodule.so": {
+      "sha256": "13c6a9b23d4e4afd5336af453c35923f82ae07f1b20d55cc8b6752e879e45adf",
+      "size": 35128,
+      "source": "/usr/lib/kde4/kspreadreferencemodule.so"
+    },
+    "usr/lib/kde4/kspreadstatisticalmodule.so": {
+      "sha256": "615c515777e1a67a3c15e238091fdf44567884c90c03ad9bc243290f58554169",
+      "size": 137920,
+      "source": "/usr/lib/kde4/kspreadstatisticalmodule.so"
+    },
+    "usr/lib/kde4/kspreadtextmodule.so": {
+      "sha256": "bec0ca310ad6eaaf575d6706ab576621f85d8d033385262f831f98c7d5dee1eb",
+      "size": 49216,
+      "source": "/usr/lib/kde4/kspreadtextmodule.so"
+    },
+    "usr/lib/kde4/kspreadtrigonometrymodule.so": {
+      "sha256": "64edead2dd581a4434d0585ba8ddcdc39de4f3e7ea5d9ac1e1a32ae0038a3f69",
+      "size": 24448,
+      "source": "/usr/lib/kde4/kspreadtrigonometrymodule.so"
+    },
+    "usr/lib/kde4/mswordodf_import.so": {
+      "sha256": "2032c92c1cd6a42cb6e6f53a63548083f7bfe730253e59796b42d18ed6dad148",
+      "size": 2178740,
+      "source": "/usr/lib/kde4/mswordodf_import.so"
+    },
+    "usr/lib/kde4/pathshapes.so": {
+      "sha256": "6b5ca6ac4d81d8c77487b4a4f388a20cdb5c4b6e4ef9f450f6e3f6f644f22e1d",
+      "size": 301860,
+      "source": "/usr/lib/kde4/pathshapes.so"
+    },
+    "usr/lib/kde4/pictureshape.so": {
+      "sha256": "d2aa3e328b41e9efe875dcfe2ee0f08235af0462e9e42c77f80701bcf93837cd",
+      "size": 90824,
+      "source": "/usr/lib/kde4/pictureshape.so"
+    },
+    "usr/lib/kde4/pluginshape.so": {
+      "sha256": "1d54e7594c022866fe95b1adcb10f61e6d424bd865de96ae3e161b9214438a8f",
+      "size": 32292,
+      "source": "/usr/lib/kde4/pluginshape.so"
+    },
+    "usr/lib/kde4/powerpointimport.so": {
+      "sha256": "8890c898bb65dba25ca9b0e15603f566e45a76a880b79d0c2639bbe355148df5",
+      "size": 1948548,
+      "source": "/usr/lib/kde4/powerpointimport.so"
+    },
+    "usr/lib/kde4/pptximport.so": {
+      "sha256": "44f4a3f52a45cf017ec6d86119d8f26d3e3258b096f437444bcbd42e844e8bf1",
+      "size": 1180588,
+      "source": "/usr/lib/kde4/pptximport.so"
+    },
+    "usr/lib/kde4/spreadsheetshape.so": {
+      "sha256": "092c39d9af4d3e38e529d9793affadd609fcc4ecb988576da2ab14818cbae501",
+      "size": 20484,
+      "source": "/usr/lib/kde4/spreadsheetshape.so"
+    },
+    "usr/lib/kde4/textshape.so": {
+      "sha256": "a0372ef4e178e8bcdb6b2d1d127b22a2aca60c58b62b2a258ba07d070b8b234c",
+      "size": 791840,
+      "source": "/usr/lib/kde4/textshape.so"
+    },
+    "usr/lib/kde4/textvariables.so": {
+      "sha256": "9285ffb62a06309ae327ffe9850d990123c7f7765109f4afb6b9b40b013ad79b",
+      "size": 131688,
+      "source": "/usr/lib/kde4/textvariables.so"
+    },
+    "usr/lib/kde4/vectorshape.so": {
+      "sha256": "40ae0e60fea28d8a5b0a8221019bcc0b6d2b91da43e678abdc60d93aa04b974d",
+      "size": 207716,
+      "source": "/usr/lib/kde4/vectorshape.so"
+    },
+    "usr/lib/kde4/videoshape.so": {
+      "sha256": "a178cc77efe91da2027d2ca70839e11d685affc6d9beb7bf978b1ec1de7dac2b",
+      "size": 70124,
+      "source": "/usr/lib/kde4/videoshape.so"
+    },
+    "usr/lib/kde4/wordspart.so": {
+      "sha256": "18759fd3651455fbd85ed9a1f96f0c17bb5834afd54e856b98e12e69349e15f8",
+      "size": 4068,
+      "source": "/usr/lib/kde4/wordspart.so"
+    },
+    "usr/lib/kde4/xlsximport.so": {
+      "sha256": "76acf105e5cceca88e436a02ec9bf205cd7b09bf966203499b61705d8fdeede5",
+      "size": 1281860,
+      "source": "/usr/lib/kde4/xlsximport.so"
+    },
+    "usr/lib/office-tools/viewer/liboffice-tools-viewer.so": {
+      "sha256": "71cba7443b0fb5280f5a548ccf3c57ec0ea7949ce071ad6927c459648c32823e",
+      "size": 815620,
+      "source": "/usr/lib/office-tools/viewer/liboffice-tools-viewer.so"
+    }
+  },
   "xorg_pack": {
     "lib/libXfont.so.1": {
       "sha256": "b6d5dc678e84bc7dfde3d7a41cd0e481807b99d987a629701311eb507119faa1",

@@ -50,6 +50,27 @@ static int make_home(void) {
     return count == st.st_size && !close(from) && !close(to);
 }
 
+#ifdef PROBE_OFFICE
+/* Leave indexing and access times to PR1.3. The miner runs as the
+ * desktop user and sees the two files before its initial discovery. */
+static int seed_documents(void) {
+    if (getuid() != 1000 || mkdir("/home/user/MyDocs/Documents", 0700))
+        return 0;
+    const char *src[] = {"/etc/Alpha.odt", "/etc/Beta.pdf"};
+    const char *dst[] = {"/home/user/MyDocs/Documents/Alpha.odt", "/home/user/MyDocs/Documents/Beta.pdf"};
+    for (int i = 0; i < 2; ++i) {
+        int from = open(src[i], O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+        int to = open(dst[i], O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600);
+        char data[4096];
+        ssize_t n;
+        if (from < 0 || to < 0 || (n = read(from, data, sizeof data)) <= 0 || n == sizeof data ||
+            write(to, data, n) != n || close(from) || close(to))
+            return 0;
+    }
+    return 1;
+}
+#endif
+
 #ifdef DESKTOP_CHECK
 /* The Gallery may edit and delete its pictures. Copy the stock JPEGs into
  * the session tmpfs as the desktop user, keeping the lock assets intact. */

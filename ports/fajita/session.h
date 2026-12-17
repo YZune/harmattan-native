@@ -77,7 +77,7 @@ static pid_t screen_service, timed_pid, store, renderer;
 static pid_t system_bus_pid, session_bus_pid, config_pid, sensor_pid;
 #if defined(PROBE_LOCK)
 #define SENSOR_WINDOW "--lock"
-#elif defined(PROBE_FEEDS) || defined(PROBE_DENSITY) || defined(MOTION_CHECK) || defined(POWER_CHECK)
+#elif defined(PROBE_OFFICE) || defined(PROBE_FEEDS) || defined(PROBE_DENSITY) || defined(MOTION_CHECK) || defined(POWER_CHECK)
 /* Include the bright application pages after the dark launcher. */
 #define SENSOR_WINDOW "--display"
 /* The ALS channel can stay at its initial zero through startup.
@@ -205,6 +205,10 @@ static pid_t launch(const char *name, char *const args[]) {
             ) &&
             (getuid() != 1000 || setenv("LD_PRELOAD", "/usr/lib/libfajita-contactsd.so", 1)))
             _exit(125);
+#ifdef PROBE_OFFICE
+        if (!strcmp(args[0], "/usr/lib/tracker/tracker-miner-fs") && !seed_documents())
+            _exit(124);
+#endif
 #ifdef DESKTOP_CHECK
         if (!strcmp(args[0], "/usr/lib/tracker/tracker-miner-fs") && !seed_pictures())
             _exit(124);
@@ -1044,6 +1048,28 @@ static void check_view(void) {
         else
             release_at = power_hold.down + press_ms;
     }
+#ifdef PROBE_OFFICE
+    char *const documents[] = {"/usr/bin/tracker-sparql", "--query",
+        "SELECT tracker:id(?u) nfo:fileName(?u) nie:mimeType(?u) nfo:fileLastAccessed(?u) "
+        "{ ?u a nfo:Document ; nfo:fileName ?n ; tracker:available true . "
+        "FILTER (!EXISTS { ?u a nfo:HelpDocument } && !EXISTS { ?u a nfo:Attachment }) } ORDER BY ?n", NULL};
+    char office_id[32];
+    if (checked && !get("/run/office-view", office_id, sizeof office_id) && !unlink("/run/office-view")) {
+        static int views;
+        const char *app = "/usr/bin/office-tools";
+        int pid;
+        int first = ++views == 1;
+        if (number(office_id, &pid) && pid > 1 && app_role("", pid, &app, 1) == 0) {
+            boosted_module(pid, app, first ? "PdfViewer" : "WordsViewer", "liboffice-tools-viewer.so");
+            boosted_module(pid, app, first ? "OfficePdf" : "OfficeWords",
+                           first ? "libpoppler-qt4.so.3" : "libwordsprivate.so.9");
+        }
+        run("PR1.3 viewer owner", (char *[]){"/usr/bin/qdbus", "org.freedesktop.DBus", "/org/freedesktop/DBus",
+            "org.freedesktop.DBus.GetConnectionUnixProcessID",
+            first ? "com.nokia.office-tools1" : "com.nokia.office-tools2", NULL}, NULL);
+        run("PR1.3 Office view", documents, "Results:");
+    }
+#endif
 #ifdef PROBE_FEEDS
     if (checked && !unlink("/run/feeds-read"))
         run("PR1.3 feed read", (char *[]){"/bin/feeds-check", "read", NULL}, "FEEDS stage=read");
@@ -1089,6 +1115,12 @@ static void check_view(void) {
 #endif
 #elif defined(PROBE_KEYBOARD) || defined(PROBE_FEEDBACK)
         boosted("/usr/bin/notes", "ProbeNotes", "libminputcontext");
+#elif defined(PROBE_OFFICE)
+        boosted("/usr/bin/office-tools", "Office", "liboffice-tools-common.so.1");
+        boosted("/usr/bin/office-tools", "OfficeTracker", "libqtsparqltrackerlive.so.0");
+        run("PR1.3 Office owner", (char *[]){"/usr/bin/qdbus", "org.freedesktop.DBus", "/org/freedesktop/DBus",
+            "org.freedesktop.DBus.GetConnectionUnixProcessID", "com.nokia.OfficeToolsService", NULL}, NULL);
+        run("PR1.3 Office index", documents, "Results:");
 #elif defined(PROBE_FEEDS)
         boosted("/usr/bin/feedreader", "FeedReader", "libFeedsCore.so.1");
         boosted("/usr/bin/feedreader", "FeedService", "libFeedServices.so.1");

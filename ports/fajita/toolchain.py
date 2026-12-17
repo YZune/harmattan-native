@@ -382,10 +382,9 @@ def check_elf(tree, scratch):
         # The policy daemon exports the OHM API to its modules.
         if name.startswith('usr/lib/ohm/') or name == 'usr/lib/prolog/extensions/fact.so':
             todo.append('usr/sbin/ohmd')
-        # The original host exports the JPEG configuration accessors
-        # and the MP3 module's tracker_albumart_process.
-        if name in ('usr/lib/tracker-0.10/extract-modules/libextract-jpeg.so',
-                    'usr/lib/tracker-0.10/extract-modules/libextract-mp3.so'):
+        # tracker-extract supplies configuration accessors, archive parsing
+        # and album art to its original image, music and document plugins.
+        if name.startswith('usr/lib/tracker-0.10/extract-modules/'):
             todo.append('usr/lib/tracker/tracker-extract')
         # These two PR1.3 plugins import the Tumbler API from their host's
         # DT_NEEDED closure. Include that actual host in the symbol check.

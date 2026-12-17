@@ -20,6 +20,115 @@ def manifest(probe):
 
 
 class ProbeTests(unittest.TestCase):
+    def test_office_warm_launch_requires_a_verified_return_to_the_same_window(self):
+        import office
+
+        def page(key):
+            return f'UI_TEST image=4 label={key} front=office-tools window=a02 lock=0\nWM office={key} pid=31\n'
+
+        def raised(start, key, pid):
+            return (f'UI_TEST image=6 label={start} front=home window=a01 lock=0\n'
+                    f'BOOST invoker={pid} pid=47\nFRONT office-tools id=a02\n' + page(key))
+        good = page('documents') + raised('pdf_home', 'first_list', 45) + raised('office_home', 'office_return', 48)
+        self.assertEqual(office.warm_raises(good), {45, 48})
+        for old, new in (('pid=31', 'pid=33'), ('id=a02', 'id=a03'), ('window=a02', 'window=a01'),
+                         ('invoker=48', 'invoker=45'), ('BOOST invoker=45', 'BOOST app=16'),
+                         ('FRONT office', 'BOOST app=16 pid=47\nFRONT office'), ('office_home', 'pdf_home')):
+            with self.subTest(change=old), self.assertRaises(ValueError):
+                office.warm_raises(good.replace(old, new, 1))
+
+        from launcher import APPS, check_runtime
+        entry = 'usr/bin/office-tools'
+        code = APPS.index(entry)+1
+        start = ('THEME pid=39 ready=1\nLAUNCHER pid=42 ready=1\n'
+                 'PROCESS Theme /usr/bin/mthemedaemon pid=39 QtGui=1 libQtSvg.so.4=1 emulation=0\n'
+                 'OWNER Theme pid=39 uid=1000 gid=1000\n'
+                 'PROCESS Launcher /usr/bin/applauncherd.bin pid=42 QtGui=1 libapplauncherd.so=1 emulation=0\n'
+                 'OWNER Launcher pid=42 uid=1000 gid=1000\n')
+        front = f'BOOST invoker=40 pid=31\nBOOST app={code} pid=31\n'
+        viewer = f'BOOST invoker=46 pid=47\nBOOST app={code} pid=47\n'
+        first = f'BOOST invoker=41 pid=32\nBOOST app={code} pid=32\n'
+        text = (start + front + page('documents') + first + raised('pdf_home', 'first_list', 45) +
+                viewer + raised('office_home', 'office_return', 48).replace('pid=47', 'pid=49'))
+        meta = manifest('office')
+        result = check_runtime(text, meta)
+        self.assertEqual(result['requests'], 5)
+        self.assertEqual(result['launches'], [entry]*3)
+        self.assertRaises(ValueError, check_runtime, text, manifest('feeds'))
+        for bad in (text.replace('invoker=46', 'invoker=45'), text.replace('invoker=48', 'invoker=47'),
+                    text.replace(viewer, 'BOOST invoker=46 pid=47\n'), text+'BOOST invoker=55 pid=50\n'):
+            self.assertRaises(ValueError, check_runtime, bad, meta)
+
+    def test_office_requires_two_different_full_pages_and_a_reordered_list(self):
+        import office
+        self.assertEqual(set(office.PAGES), set(probes.OFFICE_ROLES))
+        self.assertEqual(office.PAGES['documents'], office.PAGES['first_list'])
+        self.assertEqual(len(set(office.PAGES.values())), 4)
+        for key in office.PAGES:
+            self.assertRaises(ValueError, office.check_page, key, bytes(854*1440))
+
+    def test_office_keeps_the_index_and_two_separate_viewers(self):
+        import office
+        def query(phase, odt, pdf):
+            return (f'[OK] PR1.3 Office {phase} rc=0\nResults:\n'
+                    f'  51, Alpha.odt, application/vnd.oasis.opendocument.text, 2026-12-17T09:32:{odt}Z\n'
+                    f'  52, Beta.pdf, application/pdf, 2026-12-17T09:32:{pdf}Z\n\n')
+        def service(role, pid):
+            return f'[OK] PR1.3 {role} owner rc=0\n{pid}\n\n'
+        good = ''.join(f'OWNER {role} pid={pid} uid=1000 gid=1000\n'
+                       for role, pid in zip(('Office', 'OfficeTracker', 'PdfViewer', 'OfficePdf',
+                                             'WordsViewer', 'OfficeWords'), (21, 21, 22, 22, 23, 23)))
+        good += ('WM office=documents pid=21\n' + service('Office', 21) + query('index', 10, 10) +
+                 service('viewer', 22) + query('view', 10, 23) +
+                 'WM office=first_doc pid=22\nWM office=first_list pid=21\n' +
+                 service('viewer', 23) + query('view', 45, 23) +
+                 'WM office=second_doc pid=23\nWM office=office_return pid=21\n')
+        self.assertEqual(office.check_flow(good)['recent'], ['Alpha.odt', 'Beta.pdf'])
+        for old, new in (('Office index', 'Office view'), ('OfficePdf pid=22', 'OfficePdf pid=23'),
+                         ('\n22\n', '\n21\n'), ('  52,', '  51,'), ('application/pdf', 'text/plain'),
+                         ('first_list pid=21', 'first_list pid=22'), ('second_doc pid=23', 'second_doc pid=21'),
+                         ('rc=0', 'rc=2'), (':45Z', ':10Z'), (':23Z', ':10Z'),
+                         ('  51, Alpha', '  49, Alpha'), ('\n\n', '\n  extra\n\n')):
+            with self.subTest(change=old), self.assertRaises(ValueError):
+                office.check_flow(good.replace(old, new, 1))
+
+    def test_office_samples_exist_only_in_the_office_replay(self):
+        from types import SimpleNamespace
+        from zipfile import ZipFile
+        from io import BytesIO
+        import office
+        samples = office.samples()
+        self.assertEqual(samples, office.samples())
+        self.assertTrue(all(0 < len(data) < 4096 for data in samples.values()))
+        with ZipFile(BytesIO(samples['etc/Alpha.odt'])) as doc:
+            self.assertEqual(doc.read('mimetype'), b'application/vnd.oasis.opendocument.text')
+            self.assertIn(b'Reading a document', doc.read('content.xml'))
+        pdf = samples['etc/Beta.pdf']
+        start = int(pdf.split(b'startxref\n')[1].splitlines()[0])
+        self.assertEqual(pdf[start:start+4], b'xref')
+        for i, line in enumerate(pdf[start:].splitlines()[3:8], 1):
+            self.assertTrue(pdf[int(line[:10]):].startswith(f'{i} 0 obj'.encode()))
+        for enabled in (False, True):
+            files = {'init': b'', 'bin/xbridge': b''}
+            if enabled:
+                files.update(samples)
+                files.update({'init': b'/etc/Alpha.odt /etc/Beta.pdf PR1.3 Office index '
+                                      b'/home/user/MyDocs/Documents /run/office-view',
+                              'bin/xbridge': b'WM office= /run/office-view'})
+            tree = SimpleNamespace(rows=files, resolve=files.__getitem__)
+            meta = dict(sources={}, probe='office' if enabled else 'search')
+            office.verify(tree, meta, {})
+            with self.assertRaises(ValueError):
+                office.verify(tree, meta, samples)
+            for name in samples:
+                with self.subTest(name=name, enabled=enabled), self.assertRaises(ValueError):
+                    files[name] = b'wrong'
+                    office.verify(tree, meta, {})
+                if enabled:
+                    files[name] = samples[name]
+                else:
+                    del files[name]
+
     def test_feeds_excludes_only_clock_and_local_publication_times(self):
         self.assertEqual(set(probes.FEED_PAGES), set(probes.FEED_ROLES))
         self.assertEqual(probes.FEED_PAGES['channels'], probes.FEED_PAGES['feed_return'])

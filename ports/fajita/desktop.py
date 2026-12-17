@@ -13,6 +13,10 @@ STORE = 'usr/lib/tracker/tracker-store'
 MINER = 'usr/lib/tracker/tracker-miner-fs'
 EXTRACT = 'usr/lib/tracker/tracker-extract'
 ACTION_DATA = {
+    'usr/lib/maemo-meegotouch-services/com.nokia.OfficeToolsService.xml':
+        '730f4369e9eb35a04db02186e8b8884e8dab934712b7965a6ce8365cd2039125',
+    'usr/share/office-tools/data/link.pdf':
+        'ffae9b69bd8dacdb8168f032356291a1734c8ba7aced23d26bf0fec474f34cf7',
     'usr/lib/maemo-meegotouch-services/com.nokia.maemo.meegotouch.Contacts.xml':
         '0bb426bf446d1b367c16118f6e788c2005e159b2950c965be036d22375366aa0',
     'usr/lib/maemo-meegotouch-services/com.nokia.maemo.meegotouch.ContentSearch.xml':
@@ -76,7 +80,8 @@ SHORTCUTS = {
 }
 HOME_STYLE = 'usr/share/themes/base/meegotouch/libmeegotouchhome/style/'
 HOME_HEADING = 'a26ba74529f2c7445bd17f43ec31864fa634420f44777fe6236d0688a2464540'
-APPS = {'feedreader': 'com.nokia.FeedReader', 'search': 'com.nokia.maemo.meegotouch.ContentSearch',
+APPS = {'office-tools': 'com.nokia.OfficeToolsService',
+        'feedreader': 'com.nokia.FeedReader', 'search': 'com.nokia.maemo.meegotouch.ContentSearch',
         'call-history': 'com.nokia.telephony.callhistory', 'messaging-ui': 'com.nokia.messaging-ui',
         'camera-ui': 'com.nokia.maemo.CameraService', 'browser': 'com.nokia.browser',
         'contacts': 'com.nokia.contacts', 'gallery': 'com.nokia.Gallery',
@@ -84,7 +89,10 @@ APPS = {'feedreader': 'com.nokia.FeedReader', 'search': 'com.nokia.maemo.meegoto
 PLAYLIST_STEM = 'mafw'+'0'*11+'40008000'+'0'*16
 PLAYLISTS = tuple('com.nokia.mafw.playlist.'+PLAYLIST_STEM+format(n, 'x')
                   for n in range(16))
-SERVICES = (*APPS.values(), 'com.nokia.FeedEventUpdater', 'com.nokia.maemo.meegotouch.Contacts',
+# The front page dispatches each document to a separate M booster.
+# These literal names (including 110) come from liboffice-tools-common.
+OFFICE_VIEWERS = tuple('com.nokia.office-tools'+str(n) for n in (*range(1, 10), 110))
+SERVICES = (*APPS.values(), *OFFICE_VIEWERS, 'com.nokia.FeedEventUpdater', 'com.nokia.maemo.meegotouch.Contacts',
             'com.nokia.maemo.meegotouch.GalleryInterface', 'org.freedesktop.Tracker1',
             'org.freedesktop.Tracker1.Miner.Files', 'org.freedesktop.Tracker1.Miner.Files.Index',
             'org.freedesktop.Tracker1.Miner.Applications', 'org.freedesktop.Tracker1.Miner.Userguides',
@@ -107,8 +115,30 @@ TRACKS = (
 _inputs = json.loads(Path(__file__).with_name('inputs.json').read_bytes())
 MUSIC_FILES = _inputs['music_pack']
 QUICK_FILES = _inputs['quick_launch_pack']
-LATE = _inputs['desktop_pack'] | MUSIC_FILES | QUICK_FILES
+OFFICE_FILES = _inputs['office_pack']
+OFFICE_LATE = {name: dict(size=pin['size'], sha256=pin['sha256']) for name, pin in OFFICE_FILES.items()}
+LATE = _inputs['desktop_pack'] | MUSIC_FILES | QUICK_FILES | OFFICE_LATE
+OFFICE_DATA = {
+    'usr/share/kde4/':
+        'dbe485ce8872431271cf53602f0acc1d18e23a42188b8a78f2ae32b63018bf78',
+    'usr/share/themes/base/meegotouch/office-tools/':
+        '68326d128c48b485c62cd6c434c2359b27c373d0b47b6e85ad45034869f6e85d',
+}
 PINS = {
+    'usr/bin/office-tools':
+        '271e97ef17b6f3f80d7689af27079404b70abf6fd2437b9adc2c9f26a5a8d9de',
+    'usr/lib/maemo-meegotouch-services/libcom.nokia.OfficeToolsService.so':
+        '79a78205970c54a84c1c0829b639ef9ec1def3998dd0b9ad40b9ecb2e5b3632a',
+    'usr/lib/tracker-0.10/extract-modules/libextract-msoffice-xml.so':
+        '6ff97dee40f2e648ad2905f806fc31d82bbc9fe93da104a2211448cca5142d6e',
+    'usr/lib/tracker-0.10/extract-modules/libextract-msoffice.so':
+        'a9f3d1cd3b92cee3de8298e23e7e820bdcfcc1b4e03856f61c9527640b7ac4d3',
+    'usr/lib/tracker-0.10/extract-modules/libextract-oasis.so':
+        'ea8d2cf6562a746c9202d138be9f3a5dc086927633f3d1c31747487901c01e3d',
+    'usr/lib/tracker-0.10/extract-modules/libextract-pdf.so':
+        '22182e52cd70b1f7ecd8851808e049b9bc1fda65556404d213b6d82877f22c07',
+    'usr/lib/tracker-0.10/extract-modules/libextract-text.so':
+        '3492caa33c6d82ea14dfb90b2c2dbcd3357a6574c8d62a416247a78e783ee8d9',
     'usr/bin/feedreader':
         '565e19f73fa9f45f082d2832e5cd4aef8bf4127ee8276b9922ba0695417fac0d',
     'usr/lib/maemo-meegotouch-services/libcom.nokia.maemo.meegotouch.Contacts.so':
@@ -154,6 +184,13 @@ def select(retail, chinese):
     retail.include(INFO_SOURCE, INFO_ORIGINAL)
     for link, target in SHORTCUTS.items():
         require(retail.resolve('/'+link)[0] == target, 'unexpected quick launch target '+link)
+    for name in OFFICE_FILES:
+        if name.startswith('usr/lib/'):
+            retail.include('/'+name, executable=True)
+    # The original KDE service cache names the Calligra parts and filters.
+    retail.subtree('/usr/share/kde4')
+    for entry in ('office-tools-frontpage', 'office-tools-quickviewer'):
+        retail.include('/usr/share/applications/'+entry+'.desktop')
     for name in QUICK_FILES:
         if name.startswith(('usr/bin/', 'usr/lib/')):
             retail.include('/'+name, executable=True)
@@ -198,14 +235,16 @@ def select(retail, chinese):
     base = '/usr/share/themes/blanco/meegotouch/'
     retail.include('/usr/share/themes/base/meegotouch/icons/icon-m-web-search-generic.png')
     retail.include(base+'images/splash/meegotouch-search-splash.jpg')
-    for name in ('icon-l-rss', 'icon-l-rss-main-view', 'icon-m-content-feed', 'icon-m-content-feed-inverse',
+    for name in ('icon-l-documents-main-view', 'icon-l-rss', 'icon-l-rss-main-view',
+                 'icon-m-content-feed', 'icon-m-content-feed-inverse',
                  'icon-l-search', 'icon-l-search-main-view', 'icon-s-voicemail', 'icon-l-content-voicemail', 'icon-s-facebook-card-chat',
                  'icon-l-documents', 'icon-l-maps', 'icon-l-ovi-music'):
         retail.include(base+'icons/'+name+'.png')
     retail.include(base+'images/video/meegotouch-video-background.png')
     retail.subtree(base+'images', lambda n: n in APPS or n in ('music', 'callui', 'empty-state-background', 'search', 'feeds-ui'))
     retail.subtree(base+'images/splash',
-                   lambda n: n.startswith(('meegotouch-gallery-', 'meegotouch-user-guide-', 'meegotouch-music-')))
+                   lambda n: n.startswith(('meegotouch-gallery-', 'meegotouch-user-guide-',
+                                           'meegotouch-office-tools-', 'meegotouch-music-')))
     retail.subtree(base+'icons', lambda n: re.match(
         r'icon-[lsm]-(contact|gallery|photo|image|user-guide|favorite|favourite|volume|alarm|'
         r'telephony|browser|grob|conversation|messaging|camera|content-call|content-chat|'
@@ -214,7 +253,7 @@ def select(retail, chinese):
         r'common-search|common-add|common-favorite|call|chat|email|sms|invitation|telephony-add)', n))
     langs = 'en(_US)?|zh' if chinese else 'en(_US)?'
     catalogs = ('contacts|gallery|volume|status|music|telephony|messaging|camera|grob|'
-                'recipientedit|content-item|feeds|search|tagging|locationfw|accountssso|saveas')
+                'recipientedit|content-item|officetools|feeds|search|tagging|locationfw|accountssso|saveas')
     retail.subtree('/usr/share/l10n/meegotouch',
                    lambda n: re.fullmatch(rf'({catalogs})(_({langs}))?\.qm', n))
 
@@ -355,6 +394,14 @@ def verify(tree, meta):
         require(recipients in meta['sources'] and sha(tree.resolve(recipients)) ==
                 'be2db8cd130397730dc3641ca2bfc591231a438e9e0e6016aa66e8a693c64902',
                 'missing original Chinese recipient labels')
+    for name, pin in OFFICE_FILES.items():
+        require(meta['sources'].get(name) == dict(source=pin['source'], sha256=pin['sha256']),
+                'changed Office library '+name)
+    for prefix, expected in OFFICE_DATA.items():
+        files = sorted(n for n in meta['sources'] if n.startswith(prefix))
+        listing = ''.join(n+' '+meta['sources'][n]['sha256']+'\n' for n in files)
+        require(sha(listing.encode()) == expected and all(meta['sources'][n]['source'] == '/'+n for n in files),
+                'changed Office resources '+prefix)
     for name, pin in (MUSIC_FILES | QUICK_FILES).items():
         origin = meta['sources'][name]
         require(origin['sha256'] == pin['sha256'] and
@@ -390,6 +437,7 @@ def verify(tree, meta):
             ('/'+PLAYBACK).encode() in adapter and
             PLAYLIST_STEM.encode() in tree.resolve(PLAYBACK) and
             b'_ZN12MafwPlaylist16getNewPlaylistIdEv' in tree.resolve(PLAYBACK), 'missing music integration')
+    query = music or meta.get('desktop_check') or meta.get('probe') == 'office'
     require(all(tree.resolve('bin/'+command) == tree.resolve('bin/busybox')
                 for command in ('date', 'sleep', 'mv', 'rm')) and
             b'/usr/bin/calendar_update_icon.sh' in service and b'icon-l-calendar-' not in service and
@@ -398,7 +446,7 @@ def verify(tree, meta):
             b'/bin/events' not in init and (b'/etc/media.rq' in init) == music and
             (b'/home/user/MyDocs/Pictures' in init) == bool(meta.get('desktop_check')) and
             (b'nfo:width 480 ; nfo:height 854 ; nie:contentCreated ?date' in init) == bool(meta.get('desktop_check')) and
-            (b'/usr/bin/tracker-sparql' in init) == bool(music or meta.get('desktop_check')) and
+            (b'/usr/bin/tracker-sparql' in init) == bool(query) and
             b'TrackerReadAccess' in adapter and b'TrackerWriteAccess' in adapter and
             'usr/lib/libfajita-contacts.so' not in tree.rows and
             'home/user/.local/share/contacts.ram' not in tree.rows and

@@ -20,13 +20,13 @@ POWER_TILE = 'f983dcb54163a17023ef0daa4366554b96720658066a1e21cf55983571ed90f2'
 
 def check_launcher(rgb, text, *, first):
     # The permitted extra is exactly the existing 114 x 144 Power tile
-    # at row four, column four. The rest must match the ordinary desktop.
+    # at row five, column one. The rest must match the ordinary desktop.
     ui.check_calendar(rgb, text, first=first)
-    require(sha(shell.crop(rgb, 354, 480, 468, 624)) == POWER_TILE,
+    require(sha(shell.crop(rgb, 12, 628, 126, 772)) == POWER_TILE,
             'missing resident Power icon or changed label')
     home = bytearray(rgb)
-    for y in range(480, 624):
-        offset = (480*y+354)*3
+    for y in range(628, 772):
+        offset = (480*y+12)*3
         home[offset:offset+114*3] = bytes(114*3)
     shell.check_render('home', bytes(home))
 

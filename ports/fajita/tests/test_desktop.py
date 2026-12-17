@@ -117,7 +117,9 @@ class Desktop(unittest.TestCase):
         backgrounds = {calendar+prefix+'monthgrid-background-portrait.png' for prefix in ('', 'datepicker-')}
         self.assertTrue(backgrounds <= desktop.LATE.keys())
         for path, record in desktop.LATE.items():
-            if path in desktop.QUICK_FILES:
+            if path in desktop.OFFICE_FILES:
+                self.assertTrue(path.startswith(('lib/', 'usr/lib/kde4/', 'usr/lib/office-tools/viewer/')))
+            elif path in desktop.QUICK_FILES:
                 self.assertTrue(path.startswith(('lib/', 'usr/lib/gstreamer-0.10/', 'usr/lib/qt4/imports/Qt/labs/')) or path in {
                     'usr/bin/call-history', 'usr/bin/messaging-ui', 'usr/bin/camera-ui',
                     'usr/bin/grob', 'usr/bin/QtWebProcess'})
@@ -152,7 +154,7 @@ class Desktop(unittest.TestCase):
                 ui.check_desktop_services(bad, fixtures=True)
 
     def test_desktop_clients_must_have_pinned_service_and_desktop_entries(self):
-        services = {'feedreader': 'FeedReader', 'search': 'maemo.meegotouch.ContentSearch', 'music-suite': 'musicsuite', 'camera-ui': 'maemo.CameraService',
+        services = {'office-tools': 'officetools', 'feedreader': 'FeedReader', 'search': 'maemo.meegotouch.ContentSearch', 'music-suite': 'musicsuite', 'camera-ui': 'maemo.CameraService',
                     'call-history': 'telephony.callhistory'}
         for app in desktop.APPS:
             self.assertIn('usr/share/applications/'+app+'.desktop', launcher.ENTRIES)
@@ -481,7 +483,8 @@ class Desktop(unittest.TestCase):
         self.assertEqual(steps.count('PHONE_APP)'), 3)
         self.assertTrue({('grob' if app == 'browser' else app) for app in desktop.APPS}
                         <= set(replay.ROLES.values()) | set(apps.ROLES.values())
-                        | set(probes.SEARCH_ROLES.values()) | set(probes.FEED_ROLES.values()))
+                        | set(probes.SEARCH_ROLES.values()) | set(probes.FEED_ROLES.values())
+                        | set(probes.OFFICE_ROLES.values()))
         self.assertTrue(set(replay.REGIONS) | set(replay.MENU) <= set(snaps))
         for box, digest in replay.REGIONS.values():
             self.assertRegex(digest, r'^[0-9a-f]{64}$')

@@ -3,12 +3,15 @@ import re
 
 import apps_replay as apps
 import desktop_replay as desk
+import office
 import retail_pixels as pixels
 import retail_ui as ui
 from image import require, sha
 
 # Final readback time, subsequent shots, expected swipe returns, boosted apps.
 CASES = {
+    'office': (71700, 'documents first_doc pdf_home first_list second_doc office_home office_return final_home',
+               3, ('office-tools',)*3),
     'feeds': (56200, 'channels incoming articles post updated feed_home feed_return final_home', 2, ('feedreader',)),
     'search': (134500, 'book_intro contacts form name saved contact_home locked_again awake search matches zero five calc_home '
                       'resumed person card final_home', 3, ('contacts', 'search', 'calc')),
@@ -30,6 +33,14 @@ CASES = {
 CASES['feedback'] = CASES['keyboard']
 
 
+OFFICE_ROLES = dict.fromkeys('documents first_doc first_list second_doc office_return'.split(), 'office-tools')
+OFFICE_CLIENTS = {
+    'Office': ('usr/bin/office-tools', 'liboffice-tools-common.so.1'),
+    'OfficeTracker': ('usr/bin/office-tools', 'libqtsparqltrackerlive.so.0'),
+}
+VIEWER_CLIENTS = {
+    'PdfViewer': 'libpoppler-qt4.so.3', 'WordsViewer': 'libwordsprivate.so.9',
+}
 FEED_ROLES = dict.fromkeys('channels incoming articles post updated feed_return'.split(), 'feedreader')
 FEED_CLIENTS = {
     'FeedReader': ('usr/bin/feedreader', 'libFeedsCore.so.1'),
@@ -362,6 +373,9 @@ def check_session(session, text, meta):
         ui.check_applet(text, 'dense_settings' if name == 'density' else 'settings', settings)
         clients.update(HomeRaster=('usr/bin/meegotouchhome', adapter), Calculator=apps.CLIENTS['Calculator'],
                        CalcRaster=('usr/bin/calc', adapter), **settings)
+    elif name == 'office':
+        roles.update(OFFICE_ROLES)
+        clients.update(OFFICE_CLIENTS)
     elif name == 'feeds':
         roles.update(FEED_ROLES)
         clients.update(FEED_CLIENTS)
@@ -387,6 +401,13 @@ def check_session(session, text, meta):
         roles.update(dict.fromkeys((k for k in extra.split() if k != 'calc_home'), 'calc'))
         clients.update(Calculator=apps.CLIENTS['Calculator'])
     owners = ui.client_owners(text, clients)
+    if name == 'office':
+        # Two separate viewer processes run the same program as the list.
+        for title, library in VIEWER_CLIENTS.items():
+            owners.extend(ui.client_owners(text, {
+                title: ('usr/bin/office-tools', 'liboffice-tools-viewer.so'),
+                'Office'+title.removesuffix('Viewer'): ('usr/bin/office-tools', library),
+            }))
     launches = ui.launcher.check_runtime(text, meta)['launches']
     if name == 'wallpaper':
         # DCP may boost an additional settings page in a separate process.
@@ -416,6 +437,8 @@ def check_session(session, text, meta):
         if roles[key] != 'duicontrolpanel.launch' or name in ('density', 'raster'):
             # openContactCard creates a separate sheet in the same Contacts process.
             surface = 'card' if name == 'search' and key == 'card' else roles[key]
+            if name == 'office' and key in ('first_doc', 'second_doc'):
+                surface = key
             require(windows.setdefault(surface, window) == window, 'replaced diagnostic window '+key)
         if name == 'raster' and key == 'settings':
             initial = rgb
@@ -432,6 +455,8 @@ def check_session(session, text, meta):
             ui.check_render(key, rgb)
         elif key in ('phone', 'messages') or (name == 'phone' and key == 'inbox'):
             desk.check_render('messages' if key == 'inbox' else key, rgb)
+        elif name == 'office' and key in OFFICE_ROLES:
+            office.check_page(key, rgb)
         elif name == 'feeds' and key in FEED_ROLES:
             require(feed_body(key, rgb) == FEED_PAGES[key], 'wrong feed page '+key)
         elif name == 'search' and roles[key] == 'contacts' and key != 'card':
@@ -471,6 +496,8 @@ def check_session(session, text, meta):
             require(frames[key]['body'] == expected, 'wrong double-resolution content '+key)
     if name in ('phone', 'history'):
         desk.check_phone(text, windows['call-history'], windows['home'])
+    if name == 'office':
+        result['office'] = office.check_flow(text)
     if name == 'feeds':
         result['feeds'] = check_feeds(text)
     if name == 'search':
