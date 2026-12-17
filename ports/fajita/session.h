@@ -1069,6 +1069,20 @@ static void check_view(void) {
 #elif defined(PROBE_CLOCK)
         boosted("/usr/bin/clock", "Clock", "libclockwidgets");
         boosted("/usr/bin/clock", "ClockViews", "libmeegotouchviews.so.0");
+#elif defined(PROBE_DENSITY) || defined(PROBE_RASTER)
+        process_report(cpid, "HomeRaster", "libfajita-raster.so");
+        boosted("/usr/bin/calc", "Calculator", "libmeegotouchcore");
+        boosted("/usr/bin/calc", "CalcRaster", "libfajita-raster.so");
+        const char *dcp = "/usr/bin/duicontrolpanel.launch";
+        char applet[32];
+        int owner;
+        if (get("/run/ui-density", applet, sizeof applet) || !number(applet, &owner) ||
+            owner < 2 || app_role("", owner, &dcp, 1) != 0)
+            say("UI_TEST failed=applet-owner\n");
+        else {
+            boosted_module(owner, dcp, "DCP", "libduicontrolpanel.so");
+            boosted_module(owner, dcp, "SettingsRaster", "libfajita-raster.so");
+        }
 #elif defined(PROBE_LAUNCH) || defined(PROBE_LOCK)
         boosted("/usr/bin/calc", "Calculator", "libmeegotouchcore");
 #elif defined(POWER_CHECK)

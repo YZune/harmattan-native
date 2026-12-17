@@ -87,12 +87,14 @@ def check_scaler(bridge, module=None, card=None):
                     bridge.count(code) == 1, 'embedded compute shader differs from '+name+'.comp')
 
 
-def compile_scaler(name='scale'):
+def compile_scaler(name='scale', *, density=False, retina=False):
     source = Path(__file__).with_name(name+'.comp')
     with tempfile.TemporaryDirectory() as folder:
         binary = Path(folder)/'scale.spv'
         subprocess.run([os.environ.get('GLSLANG_VALIDATOR', 'glslangValidator'), '-V',
-                        '-o', binary, source], check=True, stdout=subprocess.PIPE, timeout=30)
+                        *(['-DPROBE_DENSITY=1'] if density else []),
+                        *(['-DWITH_RETINA=1'] if retina else []), '-o', binary, source],
+                       check=True, stdout=subprocess.PIPE, timeout=30)
         return binary.read_bytes()
 
 
@@ -314,7 +316,8 @@ def _checked_image(folder, *, check_shader, clock_libs=False):
             'unexpected display queue')
     compositor.verify_observer(bridge, meta)
     if extra:
-        check_scaler(bridge, compile_scaler() if check_shader else None,
+        check_scaler(bridge, compile_scaler(density=meta.get('probe') == 'density',
+                                            retina=meta.get('retina', False)) if check_shader else None,
                      compile_scaler('card') if check_shader and meta.get('card_filter') else None)
     state_path = b'/sys/module/fajita_panel_state/parameters/status'
     require((b'/fajita_panel_state.ko' in init) == state and
@@ -431,17 +434,18 @@ def compare_retail(meta, rootfs):
     return len(rows)
 
 
-def reverse_rgb(data):
+def reverse_rgb(data, *, double=False):
     """Invert the panel mapping and check every horizontal and vertical repeat."""
     raw = decode(data)
     stride = 3241
     require(not any(raw[:209*stride]) and not any(raw[2131*stride:]), 'pixels outside viewport')
-    xmap = tuple((2*x+1)*480//2160 for x in range(1080))
-    source_x = tuple(3*((2*x+1)*1080//960) for x in range(480))
+    width, height = (960, 1708) if double else (480, 854)
+    xmap = tuple((2*x+1)*width//2160 for x in range(1080))
+    source_x = tuple(3*((2*x+1)*1080//(2*width)) for x in range(width))
     result = bytearray()
     prior_y, previous = -1, None
     for row in range(1922):
-        y = (2*row+1)*854//3844
+        y = (2*row+1)*height//3844
         start = (row+209)*stride+1
         line = raw[start:start+3240]
         if y == prior_y:
@@ -452,7 +456,7 @@ def reverse_rgb(data):
         require(line == b''.join(rgb[x*3:x*3+3] for x in xmap), 'unmatched panel pixel')
         result.extend(rgb)
         previous, prior_y = line, y
-    require(len(result) == 480*854*3, 'incomplete logical image')
+    require(len(result) == width*height*3, 'incomplete logical image')
     return bytes(result)
 
 

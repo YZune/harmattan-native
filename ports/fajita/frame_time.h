@@ -25,6 +25,9 @@ static struct {
     long first, last, when;
     int pulses;
     int count, slow;
+#ifdef PROBE_RASTER
+    int doubled;
+#endif
     int histogram[101];
     int age[101];
 } motion;
@@ -71,7 +74,12 @@ static void sample_motion(long now, long age) {
 
 static void end_motion(void) {
     int pulses = dpu_pulses();
-    if (motion.pulses >= 0 && pulses >= motion.pulses)
+#ifdef PROBE_RASTER
+    int raster = !strcmp(motion.name, "settings");
+#else
+    int raster = 0;
+#endif
+    if (!raster && motion.pulses >= 0 && pulses >= motion.pulses)
         printf("GPU encoder=%s vsync=%d window_us=%ld\n", motion.name, pulses - motion.pulses,
                frame_us() - motion.when);
     int n = 0, p95 = 0;
@@ -80,6 +88,14 @@ static void end_motion(void) {
         if (100 * n >= 95 * (motion.count - 1))
             break;
     }
+#ifdef PROBE_RASTER
+    if (raster) {
+        printf("WM raster_scroll frames=%d doubled=%d span_us=%ld p95_ms=%d over_25ms=%d\n",
+               motion.count, motion.doubled, motion.last-motion.first, p95, motion.slow);
+        motion.name = NULL;
+        return;
+    }
+#endif
     printf("GPU motion=%s frames=%d span_us=%ld p95_ms=%d over_25ms=%d"
            " source_us=%ld scale_us=%ld write_us=%ld check_us=%ld\n",
            motion.name, motion.count, motion.last - motion.first, p95, motion.slow,

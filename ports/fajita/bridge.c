@@ -266,13 +266,30 @@ static long x_read_us;
 #include "adreno.h"
 _Alignas(16) static unsigned char previous[SURFACE_BYTES];
 static int unverified;
+#ifdef PROBE_DENSITY
+static long density_start;
+#endif
 static unsigned requested;
+#ifdef WITH_RETINA
+#include "retina_scan.h"
+#endif
 
 static XImage logical_reference(void) {
     return (XImage){.data = (char *)previous, .bytes_per_line = WIDTH * 4};
 }
 
 static void scale_reference(void) {
+#if defined(PROBE_DENSITY) || defined(WITH_RETINA)
+    if (density_active) {
+        for (int y = TOP; y < TOP+VIEW; ++y) {
+            unsigned *line = (unsigned *)(frame + stride*y);
+            for (int x = 0; x < W; ++x)
+                line[x] = 0xff000000 | density_texel(map_pixel(x, W, WIDTH*2),
+                                                     map_pixel(y-TOP, VIEW, HEIGHT*2));
+        }
+        return;
+    }
+#endif
     XImage shadow = logical_reference();
     scale_cpu(&shadow);
 }
@@ -472,11 +489,37 @@ static int render_frame(const char *refresh, int snapshot) {
         }
 #endif
         struct rows rows = update_rows(previous, pixels, pitch, repaint);
+#ifdef PROBE_DENSITY
+        /* Return to the stock scanout on the first actual X change or
+         * explicit read. page_rows also invalidates the other HD page. */
+        if (density_start && (snapshot || rows.end > rows.begin)) {
+            printf("WM density_hold_us=%ld\n", frame_us() - density_start);
+            density_start = 0;
+            rows = (struct rows){0, H};
+        }
+#endif
+#ifdef WITH_RETINA
+        if (rows.end > rows.begin) {
+            int was = density_active;
+            density_active = qt_scan();
+            if (was || density_active)
+                rows = (struct rows){0, H};
+        }
+#endif
         int changed = rows.end > rows.begin;
 #ifdef UI_CHECK
         if (snapshot) {
             XImage logical = logical_reference();
             last_hash = rgbhash(&logical, &distinct);
+#ifdef WITH_RETINA
+            if (density_active) {
+                unsigned hash = 2166136261u;
+                for (int y = 0; y < HEIGHT*2; ++y)
+                    for (int x = 0; x < WIDTH*2; ++x)
+                        hash = (hash ^ (density_texel(x, y) & 0xffffff)) * 16777619u;
+                last_hash = hash;
+            }
+#endif
         }
         /* Check the actual composite left by partial updates. A full repaint
          * just before reading fb0 would conceal stale rows in the live path. */
@@ -1007,6 +1050,9 @@ int main(int argc, char **argv) {
     if (!retire_frames(0))
         status = 6;
     stop_writer();
+#ifdef WITH_RETINA
+    printf("WM retina frames=%u runs=%u diff=%u missed=%u\n", qt_frames, qt_runs, qt_diff, qt_misses);
+#endif
 #ifdef WITH_RETAIL_UI
     stop_cards();
     printf("GPU cards=%u declined=%u\n", card_server.completed, card_server.refused);

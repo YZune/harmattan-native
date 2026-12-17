@@ -63,7 +63,7 @@ static void ui_tap(int x, int y) {
 }
 
 #if defined(SETTINGS_CHECK) || defined(APPS_CHECK) || defined(DESKTOP_CHECK) || \
-    defined(PROBE_KEYBOARD) || defined(PROBE_FEEDBACK) || defined(PROBE_HISTORY)
+    defined(PROBE_KEYBOARD) || defined(PROBE_FEEDBACK) || defined(PROBE_HISTORY) || defined(PROBE_DENSITY) || defined(PROBE_RASTER)
 static unsigned long owner_pid(Window window) {
     Atom key = XInternAtom(d, "_NET_WM_PID", True), type;
     unsigned char *data = NULL;
@@ -193,6 +193,12 @@ static void ui_save(const char *label) {
 #ifdef APPS_CHECK
     player_strip(label);
 #endif
+#ifdef WITH_RETINA
+    if (qt_page)
+        printf("WM render=%s active=%d id=%lx pid=%u seq=%u n=%u dev=%u size=%ux%u flags=%u runs=%u\n",
+               label, density_active, qt_window, qt_page->owner, qt_page->serial, qt_page->calls,
+               qt_page->type, qt_page->width, qt_page->height, qt_page->flags, qt_page->count);
+#endif
     if (!capture(index)) {
         printf("UI_TEST failed=%s\n", label);
         return;
@@ -221,6 +227,9 @@ static void ui_save(const char *label) {
 #endif
 }
 
+#ifdef PROBE_DENSITY
+#include "density_scan.h"
+#endif
 static void ui_shot(const char *label) {
     long start = msec();
 #ifdef MOTION_CHECK
@@ -231,6 +240,12 @@ static void ui_shot(const char *label) {
         /* Init and xbridge use CLOCK_MONOTONIC. Serial delivery can
          * reorder their logs, especially during compression of a PNG. */
         printf("WM power_frame=%s start=%ld end=%ld\n", label, start, msec());
+#endif
+#ifdef PROBE_DENSITY
+        if (!strncmp(label, "dense_", 6)) {
+            density_shot(label);
+            return;
+        }
 #endif
         ui_save(label);
     } else
@@ -424,7 +439,7 @@ static void inspect_keyboard(long elapsed) {
 }
 #endif
 
-#ifdef SETTINGS_CHECK
+#if defined(SETTINGS_CHECK) || defined(PROBE_DENSITY) || defined(PROBE_RASTER)
 /* Applets can run in a second DCP process. Ask init to inspect the exact
  * window owner while the original applet is on screen. */
 static void inspect_applet(const char *label, const char *path) {
@@ -619,7 +634,7 @@ static void ui_check(long now) {
          * lifting to check the entire restored launcher as well. */
         for (int i = 0; i <= 36; ++i) {
             int phase = i < 16 ? i : i < 32 ? 32 - i : 0;
-            ui_point(panel_x(op->x + op->dx * phase / 16), panel_y(op->y), 1);
+            ui_point(panel_x(op->x + op->dx * phase / 16), panel_y(op->y + op->dy * phase / 16), 1);
             usleep(21000);
             if (i == 16)
                 ui_shot(op->label);
@@ -645,19 +660,22 @@ static void ui_check(long now) {
     case GLIDE: {
         /* Wall-clock motion through the normal frame loop. Keep holding
          * while reversing the Home pan. Never count a screenshot pause. */
-        int home = !strcmp(op->label, "home");
-        int duration = home ? 3200 : 900;
+        int pan = !strcmp(op->label, "home");
+#ifdef PROBE_RASTER
+        pan |= !strcmp(op->label, "settings");
+#endif
+        int duration = pan ? 3200 : 900;
         if (!started) {
             started = now;
             if (!retire_frames(0))
                 ++errors;
 #ifdef MOTION_CHECK
-            if (home)
+            if (pan)
                 memcpy(pan_watch.home, previous, SURFACE_BYTES);
 #endif
             begin_motion(op->label);
 #ifdef MOTION_CHECK
-            if (!home)
+            if (!pan)
                 unlock_origin = (unsigned)motion.when;
 #endif
         }
@@ -668,7 +686,7 @@ static void ui_check(long now) {
             end_motion();
 #ifdef MOTION_CHECK
             unlock_origin = 0;
-            if (home)
+            if (pan)
                 printf("WM pan frames=%u positions=%u left=%d right=%d jump=%d splits=%u pages=%u\n",
                        pan_watch.frames, pan_watch.positions, pan_watch.left, pan_watch.right,
                        pan_watch.jump, pan_watch.splits, pan_pages);
@@ -679,16 +697,25 @@ static void ui_check(long now) {
             ui_point(0, 0, 0);
             started = 0;
         } else {
-            int phase = home ? (int)(elapsed % 1600) : (int)elapsed;
-            if (home && phase > 800)
+            int phase = pan ? (int)(elapsed % 1600) : (int)elapsed;
+            if (pan && phase > 800)
                 phase = 1600 - phase;
-            int x = op->x + op->dx * phase / (home ? 800 : duration);
-            ui_point(panel_x(x), panel_y(op->y), 1);
+            int x = op->x + op->dx * phase / (pan ? 800 : duration);
+            int y = op->y + op->dy * phase / (pan ? 800 : duration);
+            ui_point(panel_x(x), panel_y(y), 1);
             --step;
         }
         break;
     }
     case IMAGE:
+#if defined(PROBE_DENSITY) || defined(PROBE_RASTER)
+#ifdef PROBE_RASTER
+        if (!strcmp(op->label, "settings"))
+#else
+        if (!strcmp(op->label, "dense_settings"))
+#endif
+            inspect_applet(op->label, "/run/ui-density");
+#endif
 #ifdef SETTINGS_CHECK
 #ifdef PROBE_WALLPAPER
         if (!strcmp(op->label, "wallpaper"))

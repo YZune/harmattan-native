@@ -10,6 +10,9 @@
 #include <dlfcn.h>
 #include <stdlib.h>
 #include <unistd.h>
+#ifdef PROBE_DENSITY
+#include "density_view.h"
+#endif
 
 __attribute__((constructor)) static void local_only() { unsetenv("LD_PRELOAD"); }
 
@@ -26,6 +29,12 @@ void QGraphicsView::showEvent(QShowEvent *event) {
     if (viewportUpdateMode() == MinimalViewportUpdate && inherits("MWindow"))
         setViewportUpdateMode(FullViewportUpdate);
     show(this, event);
+#ifdef PROBE_DENSITY
+    if (!property("_densityView").isValid()) {
+        setProperty("_densityView", true);
+        new DensityView(this);
+    }
+#endif
 }
 
 /* A posted model update can follow the first paint of a decoded
@@ -38,6 +47,9 @@ struct ViewportPaint {
     bool incomplete;
 };
 static ViewportPaint *active;
+#ifdef WITH_RETINA
+#include "retina_qt.h"
+#endif
 
 void QGraphicsView::paintEvent(QPaintEvent *event) {
     typedef void (*Paint)(QGraphicsView *, QPaintEvent *);
@@ -57,7 +69,21 @@ void QGraphicsView::paintEvent(QPaintEvent *event) {
     ViewportPaint current = {viewport(), false};
     ViewportPaint *previous = active;
     active = &current;
+#ifdef WITH_RETINA
+    RetinaSurface *outer = painting;
+    painting = 0;
+    if (!outer && viewport()->size() == QSize(RX, RY) && window()->internalWinId()) {
+        RetinaSurface *surface = RetinaSurface::forView(this);
+        if (surface->start(window()->internalWinId()))
+            painting = surface;
+    }
+#endif
     paint(this, event);
+#ifdef WITH_RETINA
+    if (painting)
+        painting->finish();
+    painting = outer;
+#endif
     active = previous;
     if (viewportUpdateMode() != FullViewportUpdate || viewport() != current.surface)
         return;

@@ -176,7 +176,7 @@ The interactive build completed an unattended 1800-second session with no screen
 
 ## Short diagnostics
 
-For a local failure, build with `--probe wallpaper`, `phone`, `history`, `keyboard`, `feedback`, `launch`, `lock` or `clock` in place of `--ui-check`. Keep `--session-seconds 150` as the watchdog. These builds share the offline PR1.3 desktop and synthetic touch path. Use a fresh, independently pinned UI profile, run the same preflight and consume one `--ui-check-once` receipt. No resident, radio or profiling options are allowed. A real touch stops the replay.
+For a local failure, build with `--probe wallpaper`, `phone`, `history`, `keyboard`, `feedback`, `launch`, `lock`, `clock`, `density` or `raster` in place of `--ui-check`. Keep `--session-seconds 150` as the watchdog. These builds share the offline PR1.3 desktop and synthetic touch path. Use a fresh, independently pinned UI profile, run the same preflight and consume one `--ui-check-once` receipt. No resident, radio or profiling options are allowed. A real touch stops the replay.
 
 The last scheduled readback starts a two-second drain before normal shutdown. The five display observations fit inside the shorter session. A capture needs its matching name, for example
 
@@ -190,6 +190,26 @@ The wallpaper case checks both dismissals, including intermediate pages. Phone c
 The experimental [feedback diagnostic](services.md#haptic-feedback) reuses the keyboard sequence. It adds the original PR1.3 feedback services, the PMI8998 driver and a single libngf notification after unlock. It requires separate register readbacks for the notification and keyboard intervals. Keep the [interrupted sessions and driver checks](services.md#haptic-feedback) separate from replay results.
 
 For a hands-on test, add `--feedback-test` to the paired Chinese offline desktop build with `--session-seconds 300`. Set `feedback_test` to `true` in its independently pinned private panel profile. Use the normal paired panel checks and keep the one-use `feedback-requested` receipt even after a failed transfer. This image has no replay, scripted notification or resident mode. Wait for `VIBRA device=1` and an initial report with 32 slots. Unlock, open Notes and try the original keyboard. Confirm sensation by hand and check the complete report and paired return separately. Stop on an interrupted report or unexpected phone state.
+
+### Optional 2× Qt text
+
+Add `--retina` to a paired Chinese offline RAM desktop build for interactive use. Leave it out for stock rendering. Use a separately pinned image and the usual paired panel preflight. This option is off by default and unavailable on resident images.
+
+The driver receives pixels after Qt 4 has rasterized the text. To retain outlines, the [Qt adapter](retina_qt.h) draws eligible `QStaticText` calls into a private 2× image during the normal viewport paint. Qt still draws the original once with the caller’s own text and transform. The adapter leaves the application's cache policy, 480 × 854 layout, input and animation clocks alone. It never requests an extra scene paint. The [display path](retina_scan.h) accepts only completed patches whose original backing pixels match the full X image. It maps their four samples per pixel onto the existing 1080 × 1922 viewport. A changed window, lock or keyboard falls back to normal display.
+
+Build two separate `--probe raster` images with and without `--retina` and verify both captures with `--require-hardware --probe raster`. The [short replay](probe_steps.h) checks unlock, Home, Calculator 0 and 2 + 3 = 5, Settings, a moving list, its return and both swipes Home. The 3.2 s scroll measurement excludes the separate mid-drag readback. The [verifier](probes.py) ties the Qt output to the window owner and checks the full Calculator results and Settings body separately from the original pins.
+
+In one paired 6T comparison, Chinese Settings labels and Calculator keys gained detail. Home labels and artwork were already bitmaps. Qt 4 omitted the large result digits at 2×, so the [pixel check](retina_quality.h) kept their exact original appearance. Settings recorded 131 changed frames at 41.8 fps with a 36 ms P95 interval in the control and 85 at 27.4 fps with a 56 ms P95 interval with enhancement. All 85 used Qt patches. Unlock and Home each measured 18 ms P95 in both runs. These are completed writes during scripted input. Keep the original [motion checks](mcompositor.md) and check visibility and touch separately.
+
+### Double-resolution stills
+
+Use `--probe density` for both build and capture verification. Qt 4 on this desktop normally paints one pixel per logical unit. Once that image has reached the panel driver, the driver cannot recover glyph outlines. In this diagnostic only, the [raster adapter](density_view.h) asks the original Qt view to paint a 1× control and a 960 × 1708 portrait image on its own GUI thread. X, layout, theme inputs, hit targets and Swipe coordinates remain unchanged.
+
+[Scanout](density_scan.h) requires the same unlocked full-screen window and an exact match between the control and **both** surrounding desktop reads. Turnip maps the result into the existing 1080 × 1922 viewport at y = 209. The first X change returns both buffers to normal updates. The replay opens Calculator, enters 2 + 3, checks 5, returns Home, opens Settings and swipes back.
+
+On the paired 6T, scaling the view directly lost the large zero in Calculator. Recording the original commands in Qt’s `QPicture` first and replaying them at 2× restored the zero. The [host checks](probes.py) cover the entire result area. Settings text and Calculator digits gained detail. Home’s application names and icons still repeated pixels in 2 × 2 blocks. The diagnostic request took 165–232 ms per page in the reference run, including polling, both renders and transfer. This is unsuitable for continuous motion.
+
+In this diagnostic only these three stills use 2×. Transitions, the lock screen and ordinary boots retain their original resolution. A cached bitmap gains no detail. A successful diagnostic covers the active page and scripted input. Use the separate [motion replay](mcompositor.md) for animation timing and inspect visibility and actual touch on the phone separately.
 
 ### Clock alarm buttons
 

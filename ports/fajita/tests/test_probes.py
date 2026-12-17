@@ -57,20 +57,116 @@ class ProbeTests(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         probes.check_clock(key, wrong)
 
+    def test_density_keeps_the_result_and_excludes_only_live_regions(self):
+        image = bytearray(960*1708*3)
+        body = probes.density_body
+        home = body('dense_home', image)
+        settings = body('dense_settings', image)
+        calc = body('dense_calc', image)
+        with self.assertRaisesRegex(ValueError, 'resolution'):
+            body('dense_home', image[:480*854*3])
+        image[(32*960+810)*3] = 1
+        self.assertEqual(body('dense_home', image), home)
+        self.assertEqual(body('dense_settings', image), settings)
+        self.assertNotEqual(body('dense_calc', image), calc)
+        for key in ('zero', 'five'):
+            self.assertNotEqual(body(key, image), calc)
+        image[(32*960+810)*3] = 0
+        image[(460*960+120)*3] = 1
+        self.assertEqual(body('dense_home', image), home)
+        self.assertNotEqual(body('dense_settings', image), settings)
+        image[(460*960+120)*3] = 0
+        image[(182*960+588)*3] = 1
+        for name, expected in zip(probes.DENSITY, (home, calc, settings), strict=True):
+            self.assertNotEqual(body(name, image), expected)
+
+    def test_density_requires_the_same_view_and_both_controls(self):
+        frames = {}
+        text = ''
+        for i, (label, (role, control)) in enumerate(probes.DENSITY.items(), 10):
+            frames[label] = frames[control] = dict(window=str(i))
+            text += (f'OWNER {role} pid={i+100} uid=1000 gid=1000\n'
+                     f'WM density={label} window={i} pid={i+100} us=15000 matched=2\n'
+                     'WM density_hold_us=900000\n')
+        self.assertEqual(set(probes.check_density_events(text, frames)), set(probes.DENSITY))
+        for bad in (text*2, text.replace('matched=2', 'matched=1'), text.replace('window=10', 'window=11'),
+                    text.replace('pid=110 us=', 'pid=111 us='), text.replace('hold_us=900000', 'hold_us=0')):
+            with self.assertRaisesRegex(ValueError, 'density'):
+                probes.check_density_events(bad, frames)
+
+    def test_retina_is_opt_in_and_excludes_still_replay(self):
+        meta = manifest('raster') | dict(retina=True)
+        self.assertTrue(retail_ui.mode(meta))
+        panel = {**meta, 'mode': 'panel'}
+        del panel['probe']
+        self.assertTrue(retail_ui.mode(panel))
+        for changes in (dict(probe='density'), dict(probe='launch'), dict(chinese=False),
+                        dict(retina=1), dict(retina=False), dict(performance=True)):
+            with self.assertRaises(ValueError):
+                retail_ui.mode(meta | changes)
+        with self.assertRaises(ValueError):
+            retail_ui.mode(panel | dict(feedback_test=True))
+
+    def test_raster_binds_window_owner_and_completed_flips(self):
+        images = [('zero', '1a', None, None)]
+        line = 'WM raster_scroll frames=91 doubled=91 span_us=3000000 p95_ms=40 over_25ms=30\n'
+        log = ('OWNER CalcRaster pid=55 uid=1000 gid=1000\n'
+               'WM render=zero active=1 id=1a pid=55 seq=2 n=19 dev=3 size=854x480 flags=15 runs=16\n'
+               'WM retina frames=100 runs=500 diff=0 missed=0\n'+line)
+        self.assertEqual(probes.check_raster(log, images, True)['fps'], 30.0)
+        self.assertEqual(probes.check_raster(line.replace('doubled=91', 'doubled=0'), images, False)['doubled'], 0)
+        for old, new in [('doubled=91', 'doubled=0'), ('doubled=91', 'doubled=92'), ('seq=2', 'seq=1'),
+                         ('id=1a', 'id=1b'), ('active=1', 'active=0'), ('pid=55 seq', 'pid=54 seq'),
+                         ('runs=16', 'runs=0'), ('span_us=3000000', 'span_us=10'), ('dev=3', 'dev=0')]:
+            with self.assertRaises(ValueError):
+                probes.check_raster(log.replace(old, new), images, True)
+        with self.assertRaises(ValueError):
+            probes.check_raster(log.replace('doubled=91', 'doubled=0'), images, False)
+
+    def test_raster_requires_real_scroll_on_both_grids(self):
+        for scale in (1, 2):
+            stride = 1440*scale*scale
+            image = b''.join(bytes([i % 251])*stride for i in range(854))
+            with self.assertRaises(ValueError):
+                probes.scroll_offset(image, image, scale)
+            self.assertEqual(probes.scroll_offset(image, image[61*stride:]+bytes(61*stride), scale), 61)
+
+    def test_raster_rejects_missing_glyph_and_untouched_background(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as work:
+            binary = Path(work)/'check'
+            subprocess.run(['c++', '-std=c++11', '-Wall', '-Werror', '-I', SRC, '-x', 'c++', '-',
+                            '-o', binary], input=r"""
+#include "retina_quality.h"
+#include <cassert>
+int main() {
+    unsigned char bg[16] = {}, native[16] = {}, high[32] = {};
+    native[8] = 120;
+    assert(!matches_ink(bg, native, high, 1, 2, 8));
+    high[16] = high[20] = 240;
+    assert(matches_ink(bg, native, high, 1, 2, 8));
+    assert(!matches_ink(bg, bg, high, 1, 2, 8));
+    high[0] = high[4] = 240;
+    assert(!matches_ink(bg, native, high, 1, 2, 8));
+}
+""", text=True, check=True)
+            subprocess.run([binary], check=True)
+
     def test_schedules(self):
         self.assertEqual(set(probes.CASES), set(retail_ui.PROBES))
         for name, (last, shots, _, _) in probes.CASES.items():
             with self.subTest(name=name):
                 script = subprocess.check_output(['cc', '-E', '-P', '-x', 'c', '-DPROBE_'+name.upper(),
                                                   SRC/'probe_steps.h'], text=True)
-                images = re.findall(r'SNAP\((\d+), (\w+)\)', script)
+                images = re.findall(r'SNAP\(\d+, (\w+)\)|PAN, "(\w+)"', script)
                 prelude = ['cancel', 'unlocked'] if name in ('lock', 'wallpaper') else ['unlocked']
-                self.assertEqual([key for _, key in images], prelude+['early']+shots.split())
+                self.assertEqual([shot or pan for shot, pan in images], prelude+['early']+shots.split())
                 self.assertTrue(script.rstrip().endswith(f'SNAP({last}, {shots.split()[-1]}),'))
                 times = [int(s) for s in re.findall(r'[(\{](\d{4,6})[,)]', script)]
                 self.assertEqual(times, sorted(set(times)))
                 self.assertEqual(script.count('MAPS,'), 1)
-                self.assertEqual(re.findall(r'GLIDE, "(\w+)"', script), ['lock', 'home'])
+                glides = ['lock', 'home'] + (['settings'] if name == 'raster' else [])
+                self.assertEqual(re.findall(r'GLIDE, "(\w+)"', script), glides)
 
     def test_no_cross_mode_or_early_completion(self):
         for name, (last, *_) in probes.CASES.items():

@@ -17,7 +17,7 @@ import retail_pixels as pixels
 from image import require, sha
 
 CHECK_SECONDS = 150
-PROBES = ('wallpaper', 'phone', 'history', 'keyboard', 'feedback', 'launch', 'lock', 'clock')
+PROBES = ('wallpaper', 'phone', 'history', 'keyboard', 'feedback', 'launch', 'lock', 'clock', 'density', 'raster')
 DCP = 'usr/bin/duicontrolpanel.launch'
 LOCK = 'usr/lib/meegotouch/applicationextensions/libsysuid-screenlock-nokia.so'
 MAIN = 'usr/share/applications/duicontrolpanel.desktop'
@@ -145,6 +145,12 @@ def mode(meta):
             ('partition' if meta.get('mode') == 'standalone' else 'usb')))
             and ('power_check' not in meta or installed) and
             (not installed or not test or meta.get('power_check') is True), 'wrong resident mode')
+    if 'retina' in meta:
+        require(meta['retina'] is True and extended and not installed and meta.get('chinese') is True and
+                (meta.get('mode') == 'panel' or test and meta.get('probe') == 'raster') and
+                not {'performance', 'feedback_test', 'live_session', 'maintenance', 'rescue_copy'}.intersection(meta)
+                and not info.get('wifi') and 'storage_survey' not in info,
+                'invalid Qt raster mode')
     if 'feedback_test' in meta:
         require(meta['feedback_test'] is True and meta.get('mode') == 'panel' and extended and
                 not installed and not {'probe', 'performance', 'live_session', 'boot_audit'}.intersection(meta) and
@@ -297,6 +303,19 @@ def verify(tree, meta):
     for data, key in ((init, b'PROBE case='), (bridge, b'WM probe=')):
         require((key in data) == bool(probe) and (not probe or key + probe.encode() + b' ' in data),
                 'wrong diagnostic entry point')
+    raster = tree.resolve('usr/lib/libfajita-raster.so')
+    require((b'/tmp/qt-raster-' in raster) == (b'/tmp/qt-raster-' in bridge) ==
+            (b'_ZN8QPainter14drawStaticTextERK7QPointFRK11QStaticText' in raster) ==
+            meta.get('retina', False), 'wrong Qt raster mode')
+    if meta.get('retina'):
+        require(not any(symbol in raster for symbol in
+                        (b'QPicture', b'QGraphicsView6render', b'setCacheMode', b'invalidateScene')),
+                'live Qt raster mode must preserve stock painting and caches')
+    require((b'/run/density-' in raster) == (b'/run/density-' in bridge) ==
+            (b'_ZN8QPicture4playEP8QPainter' in raster) == (probe == 'density'),
+            'wrong density diagnostic mode')
+    require((b'/run/ui-density' in init) == (b'/run/ui-density' in bridge) ==
+            (probe in ('density', 'raster')), 'wrong density check for Settings')
     settings_probe = probe in (None, 'wallpaper') and replay and meta['hardware'].get('mcompositor', False) and not any(
         meta.get(mode) for mode in ('power_check', 'motion_check', 'desktop_check', 'apps_check'))
     require(all((path in program) == settings_probe for program in (bridge, init)
@@ -849,7 +868,7 @@ def check_status_time(rgb, utc):
             f'stale status clock {shown} at UTC {utc}')
 
 
-def verified_frames(session, images, *, originals=None, clocks=None):
+def verified_frames(session, images, *, originals=None, clocks=None, doubled=()):
     from verify import reverse_rgb, fnv32
 
     checksums = json.loads((session/'frames.json').read_bytes())
@@ -858,7 +877,7 @@ def verified_frames(session, images, *, originals=None, clocks=None):
     for index, (label, window, lock, digest) in enumerate(images):
         data = (session/f'frame-{index:02}.png').read_bytes()
         require(sha(data) == checksums[str(index)], 'wrong PNG '+label)
-        rgb = reverse_rgb(data)
+        rgb = reverse_rgb(data, double=True) if label in doubled else reverse_rgb(data)
         require(fnv32(rgb) == digest, 'readback mismatch '+label)
         if clocks and label in clocks:
             check_status_time(rgb, clocks[label])

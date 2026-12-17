@@ -44,6 +44,30 @@ struct gpu_slot {
     struct dimensions size;
 };
 static struct gpu_slot slots[FRAME_SLOTS];
+#if defined(PROBE_DENSITY) || defined(WITH_RETINA)
+static int density_active;
+#ifdef WITH_RETINA
+#include "retina.h"
+/* Each logical pixel contains either opaque XRGB or the word offset of
+ * four Qt samples. No upscaled copy of the whole screen crosses the bus. */
+static uint32_t qt_scanout[WIDTH*HEIGHT + 4*MAX_PIXELS];
+static unsigned qt_words;
+static unsigned density_texel(int x, int y) {
+    unsigned value = qt_scanout[(y/2)*WIDTH + x/2];
+    return value & 0xff000000 ? value : qt_scanout[value + 2*(y&1) + (x&1)];
+}
+enum { SCAN_BYTES = sizeof qt_scanout };
+#else
+/* One 1x X control followed by the same view at 2x in panel orientation. */
+static uint32_t density_image[WIDTH * HEIGHT * 5];
+static unsigned density_texel(int x, int y) {
+    return density_image[WIDTH*HEIGHT + y*2*WIDTH + x];
+}
+enum { SCAN_BYTES = 4 * SURFACE_BYTES };
+#endif
+#else
+enum { SCAN_BYTES = SURFACE_BYTES };
+#endif
 #ifdef WITH_RETAIL_UI
 /* A thumbnail never consumes a presentation slot. All fixed commands are
  * recorded before either thread runs. Only the queue is shared. */
@@ -233,7 +257,7 @@ static int create_scaler(VkPhysicalDevice gpu, int use_base) {
                                       .commandPool = cmd_pool, .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY,
                                       .commandBufferCount = 1};
     for (int i = 0; i < FRAME_SLOTS; ++i)
-        if (!create_slot(&slots[i], SURFACE_BYTES, stride * H, &ai, &set_info))
+        if (!create_slot(&slots[i], SCAN_BYTES, stride * H, &ai, &set_info))
             return 0;
 #ifdef WITH_RETAIL_UI
     VkPipeline card;
@@ -290,6 +314,20 @@ static int gpu_submit(struct gpu_slot *slot, const unsigned char *shadow, struct
         rows = (struct rows){0, H};
     struct rows groups = row_groups(rows);
     struct dimensions size = {.pitch = stride / 4};
+#if defined(PROBE_DENSITY) || defined(WITH_RETINA)
+    if (density_active) {
+        size.origin = 2;
+        if (rows.begin || rows.end != H || !record_groups(slot, groups, size))
+            return 0;
+#ifdef WITH_RETINA
+        memcpy(slot->input.data, qt_scanout, qt_words * sizeof *qt_scanout);
+#else
+        memcpy(slot->input.data, density_image + WIDTH*HEIGHT, SCAN_BYTES);
+#endif
+        GPU_CHECK(enqueue_gpu(slot, slot->commands));
+        return 1;
+    }
+#endif
     if (!record_groups(slot, groups, size))
         return 0;
     int first = groups.begin * 8 <= TOP ? 0 : ui_y(groups.begin * 8);

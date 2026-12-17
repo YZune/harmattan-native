@@ -15,6 +15,10 @@ CASES = {
                 4, ('call-history', 'messaging-ui')),
     'keyboard': (27000, 'notes note text stored', 0, ('notes',)),
     'clock': (25500, 'clock add_pressed alarm save_pressed save_released cancelled', 0, ('clock',)),
+    'raster': (43500, 'zero five calc_home settings middle settled final_home',
+               2, ('calc', 'duicontrolpanel.launch')),
+    'density': (40000, 'dense_home zero dense_calc five calc_home settings dense_settings final_home',
+                2, ('calc', 'duicontrolpanel.launch')),
     'launch': (23800, 'zero calc_home raised', 1, ('calc',)),
     'lock': (25200, 'zero locked_again resumed', 0, ('calc',)),
     'wallpaper': (38500, 'settings light wallpaper preview editor_home reopened discarded chosen applied',
@@ -111,6 +115,108 @@ def completion(meta, text):
     return int(row[1])
 
 
+# Verify the high-resolution frames separately. The 1x controls still
+# pass all original PR1.3 checks. Only the live clock and date can vary.
+DENSITY = {
+    'dense_home': ('HomeRaster', 'early'),
+    'dense_calc': ('CalcRaster', 'zero'),
+    'dense_settings': ('SettingsRaster', 'settings'),
+}
+
+
+# Invariant regions of the two-pass Qt diagnostic, independent of the
+# original 480 x 854 reference pins. Include the full Calculator display.
+DENSITY_BODIES = {
+    'dense_home': '6f5203a1097ede9460d782ac7186b63e0014b59ea37dab1ca2cf5bc10374cdab',
+    'dense_calc': '67f0d43a2a6853341170b64891a333d63b1193c8e9bc48e1445e455d53bf4e59',
+    'dense_settings': 'f700ff9560ff718da8b004c703d3a921b8bf95e16fef6a983889b9143936263f',
+}
+
+
+def density_body(name, rgb):
+    require(len(rgb) == 960*1708*3, 'wrong density resolution')
+    if name == 'dense_home':
+        # PR1.3's 80px calendar icon can affect one extra pixel on each
+        # edge when Qt filters it. The control checks the original date.
+        rgb = bytearray(rgb)
+        for row in range(414, 578):
+            start = (row*960 + 56)*3
+            rgb[start:start+164*3] = bytes(164*3)
+    # Calculator hides the status bar. Include its entire result area.
+    first = 0 if name in ('dense_calc', 'zero', 'five') else 72*2880
+    return sha(rgb[first:])
+
+
+def check_density_events(text, frames):
+    events = re.findall(r'^WM density(.*)$', text, re.M)
+    require(len(events) == 2*len(DENSITY), 'missing density event')
+    timing = {}
+    for i, (name, (role, control)) in enumerate(DENSITY.items()):
+        window = frames[control]['window']
+        pid = re.findall(rf'^OWNER {role} pid=(\d+) ', text, re.M)
+        require(len(pid) == 1 and window == frames[name]['window'], 'wrong density window '+name)
+        shot = re.fullmatch(rf'={name} window={window} pid={pid[0]} us=([1-9]\d*) matched=2', events[2*i])
+        held = re.fullmatch(r'_hold_us=([1-9]\d*)', events[2*i+1])
+        require(shot and held, 'wrong density comparison '+name)
+        timing[name] = dict(request_us=int(shot[1]), hold_us=int(held[1]))
+    return timing
+
+
+# Separate pins for the live Qt path. Compare every Calculator pixel,
+# including the large result that Qt 4 sometimes drops at 2x. The first
+# 36 logical rows in Settings are the live status bar.
+RASTER_BODIES = {
+    'zero': 'e717a05e5f816f311bfcc012807aabd2af6aa27e08cf7a6056c80ad6b4bbfb76',
+    'five': '1997c1bdcb3c9011aaacb453d2ecccbcfe03812c1f306cb2c471893865f9e330',
+    'settings': '079bee95e66c7061a1e6ae76677e6887bb965bf30f7b808f8004739b8c57f265',
+}
+RASTER_SHOTS = (*RASTER_BODIES, 'middle', 'settled')
+
+
+def check_raster(text, images, enhanced):
+    rows = re.findall(r'^WM raster_scroll (.*)$', text, re.M)
+    row = len(rows) == 1 and re.fullmatch(
+        r'frames=(\d+) doubled=(\d+) span_us=(\d+) p95_ms=(\d+) over_25ms=(\d+)', rows[0])
+    require(row, 'missing raster scroll')
+    count, doubled, span, p95, slow = map(int, row.groups())
+    require(2 <= count and 2500000 <= span <= 3400000 and 0 <= doubled <= count and
+            bool(doubled) == enhanced and 1 <= p95 <= 100 and 0 <= slow < count, 'invalid raster scroll')
+    result = dict(frames=count, doubled=doubled, fps=round((count-1)*1e6/span, 2),
+                  span_us=span, p95_ms=p95, over_25ms=slow)
+    logs = re.findall(r'^WM render=(.*)$', text, re.M)
+    totals = re.findall(r'^WM retina (.*)$', text, re.M)
+    require(not re.search(r'^WM density', text, re.M), 'mixed density and raster probes')
+    if not enhanced:
+        require(not logs and not totals, 'unexpected raster output')
+        return result
+    end = len(totals) == 1 and re.fullmatch(r'frames=(\d+) runs=(\d+) diff=\d+ missed=\d+', totals[0])
+    require(end and int(end[2]) >= int(end[1]) >= doubled and len(logs) == len(images), 'missing raster output')
+    for log, (key, window, _, _) in zip(logs, images, strict=True):
+        active = key in RASTER_SHOTS
+        role = ('Calc' if key in ('zero', 'five') else 'Settings' if active else 'Home')+'Raster'
+        owner = re.findall(rf'^OWNER {role} pid=([1-9]\d*) ', text, re.M)
+        event = len(owner) == 1 and re.fullmatch(
+            rf'{key} active={int(active)} id={window} pid={owner[0]} seq=(\d+) n=(\d+) '
+            r'dev=(\d+) size=(\d+x\d+) flags=(\d+) runs=(\d+)', log)
+        require(event and int(event[1]) > 0 and not int(event[1]) % 2 and
+                (not active or (event[3] == '3' and event[4] == '854x480' and
+                 int(event[5]) & 7 == 7 and 0 < int(event[6]) <= min(64, int(event[2])))),
+                'wrong raster source '+key)
+    return result
+
+
+def scroll_offset(start, middle, scale):
+    # The original list can lag the scripted finger. Match actual pixels
+    # of the moving list, excluding the fixed status and bottom bars.
+    stride = 1440*scale*scale
+    region = middle[150*stride:590*stride]
+    require(region and region != start[150*stride:590*stride], 'stationary Settings list')
+    for dy in range(1, 161):
+        if start.startswith(region, (150+dy)*stride):
+            return dy
+    raise ValueError('no matching Settings scroll position')
+
+
 def check_session(session, text, meta):
     from motion_replay import grid_tag
 
@@ -127,6 +233,16 @@ def check_session(session, text, meta):
                       ControlPanelAdapter=(ui.DCP, 'libfajita-dcp.so'))
         ui.check_applet(text, 'wallpaper', applet)
         clients.update(applet)
+    elif name in ('density', 'raster'):
+        roles.update(zero='calc', five='calc', dense_calc='calc',
+                     settings='duicontrolpanel.launch', dense_settings='duicontrolpanel.launch')
+        adapter = 'libfajita-raster.so'
+        settings = dict(SettingsRaster=(ui.DCP, adapter), DCP=(ui.DCP, 'libduicontrolpanel.so'))
+        if name == 'raster':
+            roles.update(middle='duicontrolpanel.launch', settled='duicontrolpanel.launch')
+        ui.check_applet(text, 'dense_settings' if name == 'density' else 'settings', settings)
+        clients.update(HomeRaster=('usr/bin/meegotouchhome', adapter), Calculator=apps.CLIENTS['Calculator'],
+                       CalcRaster=('usr/bin/calc', adapter), **settings)
     elif name == 'phone':
         roles.update(phone='call-history', messages='messaging-ui', compose='messaging-ui', inbox='messaging-ui')
         clients.update(desk.HISTORY_CLIENTS)
@@ -150,6 +266,9 @@ def check_session(session, text, meta):
     if name == 'wallpaper':
         # DCP may boost an additional settings page in a separate process.
         require(launches and set(launches) == {ui.DCP}, 'unexpected Settings dispatch')
+    elif name in ('density', 'raster'):
+        expected = ['usr/bin/'+app for app in dispatch]
+        require(launches in (expected, expected+[ui.DCP]), 'unexpected density dispatch')
     else:
         require(launches == ['usr/bin/'+app for app in dispatch], 'unexpected diagnostic dispatch')
     count = 2 if name == 'lock' else 1
@@ -161,13 +280,27 @@ def check_session(session, text, meta):
     images = ui.replay_images(text, shots=shots, roles=roles, locked_shots=('lock', 'cancel', 'locked_again'),
                               swipes=swipes, cancelled=int(cancel))
     frames, windows, tags = {}, {}, {}
-    home = [k for k in shots if roles[k] == 'home' and k not in ('lock', 'cancel')]
-    for key, window, lock, rgb in ui.verified_frames(session, images):
-        if roles[key] != 'duicontrolpanel.launch':
+    doubled = tuple(DENSITY) if name == 'density' else ()
+    if name == 'raster':
+        raster = check_raster(text, images, meta.get('retina', False))
+        if meta.get('retina'):
+            doubled = RASTER_SHOTS
+    home = [k for k in shots if roles[k] == 'home' and k not in ('lock', 'cancel', *doubled)]
+    for key, window, lock, rgb in ui.verified_frames(session, images, doubled=doubled):
+        if roles[key] != 'duicontrolpanel.launch' or name in ('density', 'raster'):
             require(windows.setdefault(roles[key], window) == window, 'replaced diagnostic window '+key)
+        if name == 'raster' and key == 'settings':
+            initial = rgb
+        if name == 'raster' and key == 'middle':
+            raster['offset'] = scroll_offset(initial, rgb, 2 if doubled else 1)
+        if key in doubled:
+            frames[key] = dict(window=window, body=density_body(key, rgb))
+            continue
         if key in ('home', 'lock', 'locked_again'):
             desk.check_render(key, rgb)
-        elif name == 'wallpaper' or key == 'cancel':
+        elif name == 'raster' and key in ('settings', 'settled'):
+            ui.check_render('settings', rgb)
+        elif name == 'wallpaper' or key == 'cancel' or (name == 'density' and key == 'settings'):
             ui.check_render(key, rgb)
         elif key in ('phone', 'messages') or (name == 'phone' and key == 'inbox'):
             desk.check_render('messages' if key == 'inbox' else key, rgb)
@@ -192,6 +325,16 @@ def check_session(session, text, meta):
         require(frames['cancel']['lock'] == frames['lock']['lock'] and
                 frames['cancel']['background'] == frames['lock']['background'], 'lock cancellation failed')
     result = dict(diagnostic=name, elapsed_ms=elapsed, frames=len(frames), clients=owners, **locks)
+    if name == 'raster':
+        result['raster'] = raster
+        if doubled:
+            for key, expected in RASTER_BODIES.items():
+                require(frames[key]['body'] == expected, 'wrong live Qt rendering '+key)
+        require(frames['settings']['body'] == frames['settled']['body'], 'Settings scroll did not return')
+    if name == 'density':
+        result['density'] = check_density_events(text, frames)
+        for key, expected in DENSITY_BODIES.items():
+            require(frames[key]['body'] == expected, 'wrong double-resolution content '+key)
     if name in ('phone', 'history'):
         desk.check_phone(text, windows['call-history'], windows['home'])
     if name == 'history':

@@ -581,6 +581,25 @@ class Transport(unittest.TestCase):
             with self.assertRaises(ValueError):
                 verify.reverse_rgb(packet(b))
 
+    def test_density_mapping_requires_explicit_mode_and_checks_repeats(self):
+        # A 1x read would merge each of these pairs. At 2x the extra
+        # horizontal sample falls on column 4, the vertical one on row 3.
+        raw = bytearray(self.raw)
+        for x, y in ((0, 0), (4, 3), (5, 3), (4, 4), (5, 4), (1079, 1921)):
+            raw[(209+y)*3241+1+3*x] = 13
+        data = packet(raw)
+        logical = bytearray(b'\x29\x55\xb3'*960*1708)
+        for x, y in ((0, 0), (4, 3), (959, 1707)):
+            logical[(960*y+x)*3] = 13
+        self.assertEqual(verify.reverse_rgb(data, double=True), logical)
+        with self.assertRaises(ValueError):
+            verify.reverse_rgb(data)
+        for x, y in ((4, 3), (5, 4), (0, -1)):
+            bad = raw.copy()
+            bad[(209+y)*3241+1+3*x] ^= 1
+            with self.assertRaises(ValueError):
+                verify.reverse_rgb(packet(bad), double=True)
+
     def test_segmented_and_stale(self):
         rid='HT6CC00114455'
         with tempfile.TemporaryDirectory() as tmp:

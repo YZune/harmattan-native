@@ -56,6 +56,21 @@
     {21100, CONTACT, NULL, 384, 72, 1, 0}, SNAP(21400, save_pressed),
     {21900, CONTACT, NULL, 384, 192, 1, 0}, {22100, CONTACT, NULL, 0, 0, 0, 0},
     SNAP(23100, save_released), PRESS(23600, 96, 72), SNAP(25500, cancelled),
+#elif defined(PROBE_RASTER)
+    OPEN(14500, CALC, 297, 396), SNAP(18500, zero),
+    PRESS(19700, 240, 680), PRESS(20200, 380, 330), PRESS(20700, 380, 680),
+    PRESS(21200, 380, 790), SNAP(22300, five), LEAVE(23100), SNAP(25000, calc_home),
+    SETTINGS(26000), SNAP(30300, settings), {31200, MAPS, NULL, 0, 0, 0, 0},
+    {32600, GLIDE, "settings", 361, 585, 0, -246},
+    {37500, PAN, "middle", 361, 585, 0, -160}, SNAP(40100, settled),
+    LEAVE(41200), SNAP(43500, final_home),
+#elif defined(PROBE_DENSITY)
+    SNAP(13600, dense_home), OPEN(16400, CALC, 297, 396),
+    SNAP(20400, zero), SNAP(21400, dense_calc),
+    PRESS(23800, 240, 680), PRESS(24300, 380, 330), PRESS(24800, 380, 680),
+    PRESS(25300, 380, 790), SNAP(26400, five), LEAVE(27200), SNAP(29100, calc_home),
+    SETTINGS(30000), SNAP(33800, settings), SNAP(34800, dense_settings),
+    {35800, MAPS, NULL, 0, 0, 0, 0}, LEAVE(37700), SNAP(40000, final_home),
 #elif defined(PROBE_LAUNCH)
     OPEN(13200, CALC, 297, 396), SNAP(17200, zero), {17800, MAPS, NULL, 0, 0, 0, 0},
     LEAVE(18600), SNAP(20200, calc_home), OPEN(21900, CALC, 297, 396), SNAP(23800, raised),

@@ -185,6 +185,10 @@ def create(args):
     haptics = manual_feedback or probe == 'feedback'
     trials = getattr(args, 'hot_time', None)
     live = getattr(args, 'live_session', None)
+    retina = getattr(args, 'retina', False)
+    require(not retina or (args.panel_usb and retail_mode and args.chinese and not
+            (wireless or resident_mode or performance or ui_check or args.storage_survey or manual_feedback or live) and
+            probe in (None, 'raster')), '--retina needs the paired Chinese offline desktop or --probe raster')
     display_modules = getattr(args, 'hot_display', None)
     modules = getattr(args, 'hot_kernel', None)
     if display_modules is not None:
@@ -336,6 +340,8 @@ def create(args):
         flags.append('-DUI_TRACE=1')
     if haptics:
         flags.append('-DWITH_FEEDBACK=1')
+    if retina:
+        flags.append('-DWITH_RETINA=1')
     if probe:
         flags.extend([f'-DPROBE_NAME="{probe}"', f'-DPROBE_{probe.upper()}=1'])
     if getattr(args, 'ui_check', False) or probe == 'wallpaper':
@@ -645,6 +651,8 @@ def create(args):
         report['trace_version'] = 1
     if manual_feedback:
         report['feedback_test'] = True
+    if retina:
+        report['retina'] = True
     if probe:
         report['probe'] = probe
     if desktop_check:
@@ -706,6 +714,8 @@ def main():
                         help='switch both pinned brightness implementations with the trial AMS641RW driver')
     replay.add_argument('--feedback-test', action='store_true',
                         help='paired manual haptics test with real touches and no automated events')
+    parser.add_argument('--retina', action='store_true',
+                    help='use 2x Qt text rasterization on the paired offline desktop')
     replay.add_argument('--probe', choices=retail_ui.PROBES,
                         help='short paired diagnostic only, never a complete UI replay')
     replay.add_argument('--ui-check', action='store_true',

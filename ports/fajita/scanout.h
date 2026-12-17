@@ -14,6 +14,9 @@ static unsigned sheet_read_us;
 #endif
 
 struct frame_job {
+#if defined(PROBE_RASTER) && defined(WITH_RETINA)
+    int doubled;
+#endif
     struct rows rows;
     int check, partial;
     long started, scaling, submitted;
@@ -174,6 +177,10 @@ static void completed_write(struct frame_job job) {
     }
 #endif
 #ifdef UI_CHECK
+#if defined(PROBE_RASTER) && defined(WITH_RETINA)
+    if (motion.name)
+        motion.doubled += job.doubled;
+#endif
     sample_motion(time, age);
 #endif
 }
@@ -277,6 +284,9 @@ static int show(struct rows rows, int check, long source) {
     struct frame_job job = {.rows = rows, .check = check,
                             .partial = slots[index].groups.begin > 0, .started = source,
                             .scaling = scaling, .submitted = frame_us()};
+#if defined(PROBE_RASTER) && defined(WITH_RETINA)
+    job.doubled = density_active;
+#endif
 #ifdef UI_TRACE
     job.read_us = trace_read;
 #if !defined(MOTION_CHECK) && !defined(SETTINGS_CHECK)
