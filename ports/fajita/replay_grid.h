@@ -1,0 +1,15 @@
+/* Touch targets only. Home places the installed entries in PR1.3
+ * launcherbuttons.data order, then the optional resident power tile.
+ * Task cards and the quick launch bar have their own coordinates. */
+#ifndef FAJITA_REPLAY_GRID_H
+#define FAJITA_REPLAY_GRID_H
+enum {
+    TILE_PHONE_APP, TILE_CONTACTS_APP, TILE_SEARCH_APP, TILE_BROWSER_APP,
+    TILE_MESSAGING_APP, TILE_CALENDAR_APP, TILE_CLOCK_APP, TILE_CAMERA_APP,
+    TILE_GALLERY_APP, TILE_MUSIC_APP, TILE_DCP_APP, TILE_CALC,
+    TILE_NOTES, TILE_GUIDE_APP, TILE_POWER_APP
+};
+#define TILE_X(role) (69 + 114 * (TILE_##role % 4))
+#define TILE_Y(role) (100 + 148 * (TILE_##role / 4))
+#define OPEN_TILE(at, role) OPEN(at, role, TILE_X(role), TILE_Y(role))
+#endif

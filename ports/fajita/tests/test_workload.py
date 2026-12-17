@@ -58,7 +58,7 @@ class Workload(unittest.TestCase):
             planned = re.findall(r'\{(\d+), "(\w+)"\}', common + source)
             self.assertEqual([label for _, label in planned], [s for s in labels if s != 'advanced'])
             for key, label in planned:
-                action = re.search(r'(?:PRESS\(|SWIPE\(|PLAY_PAUSE\(|OPEN\(|\{)' + key + '[,)]', steps)
+                action = re.search(r'(?:PRESS\(|SWIPE\(|PLAY_PAUSE\(|OPEN_TILE\(|OPEN\(|\{)' + key + '[,)]', steps)
                 self.assertIsNotNone(action, key)
                 after = steps[action.end():]
                 self.assertEqual(re.search(r'SNAP\(\d+, (\w+)\)', after)[1], label)

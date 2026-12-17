@@ -4,7 +4,7 @@ from image import require, sha
 
 APPS = tuple('usr/bin/'+name for name in ('calc', 'notes', 'clock', 'organiser', 'duicontrolpanel.launch',
                                          'contacts', 'gallery', 'music-suite', 'userguide',
-                                         'call-history', 'messaging-ui', 'camera-ui', 'grob'))
+                                         'call-history', 'messaging-ui', 'camera-ui', 'grob', 'search'))
 HISTORY_APPS = ('usr/bin/call-history', 'usr/bin/messaging-ui')
 CONTACT_CLIENTS = ('usr/bin/contacts', *HISTORY_APPS)
 
@@ -23,6 +23,16 @@ RUNTIME = {
 
 SPLASH = 'usr/share/themes/blanco/meegotouch/images/splash/meegotouch-'
 ENTRIES = {
+    'usr/share/applications/search.desktop':
+        '3d2412005850999fd45c272287b22f570703a9c638bfc747401f746022176138',
+    'usr/share/dbus-1/services/com.nokia.maemo.meegotouch.ContentSearch.service':
+        '8a944e07d72391a09a00a94bd58e52c7c86a81907077b8a02e2252d3889a91de',
+    'usr/share/themes/blanco/meegotouch/icons/icon-l-search.png':
+        '3e6a94619a5479e0e3fc32c127bfeaa198f6277a3c7b3db54eacc8b23a465cae',
+    'usr/share/themes/blanco/meegotouch/icons/icon-l-search-main-view.png':
+        'f43ede2514ed8b1f86e5eda05cedb8178a1175790ed56398f5161fab30a5a63d',
+    'usr/share/themes/blanco/meegotouch/images/splash/meegotouch-search-splash.jpg':
+        '707617c06b8ee116611379dc1861ae4ce1ae8850a541fd4647f5d73b5e7c2df9',
     'usr/share/applications/browser.desktop': '9a156983db860dbf940506ca826737674a8818b2a9aaf81efdd61854e9352d8c',
     'usr/share/applications/call-history.desktop': 'b3047c5990b8da21a44c1ed6a0089b3a7fdc18ba687bbe49575447b930477fe3',
     'usr/share/applications/camera-ui.desktop': 'dee8fdcd4f58bdeab3fcc2245ce02d42c3288de56f5b53e339a0da9ac80a550e',

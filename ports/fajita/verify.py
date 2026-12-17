@@ -157,7 +157,7 @@ def _checked_image(folder, *, check_shader, clock_libs=False):
     require((b'CYCLE original pid=' in tree.resolve('bin/xbridge')) == bool(meta.get('app_cycle'))
             and (not meta.get('app_cycle') or meta['mode'] == 'diagnostic'),
             'application lifetime check mode mismatch')
-    if b'mode=0700,size=96m' in init:
+    if b'mode=0755,size=96m' in init or b'mode=0700,size=96m' in init:
         require(len(tree.resolve('home/user/.calendar/db')) == 2315264, 'missing calendar seed')
     touch_lib = 'usr/lib/qt4/plugins/inputmethods/libfajitatouch.so'
     touch = bool(meta.get('touch_context'))
@@ -284,6 +284,7 @@ def _checked_image(folder, *, check_shader, clock_libs=False):
             message_bus.verify(tree, meta)
             retail_ui.xsession.verify(tree, meta, late)
             retail_ui.xsession.verify_history(tree, meta, late)
+            retail_ui.xsession.verify_search(tree, meta, late)
             sensors.verify(tree, meta, late)
             retail_ui.pulse_service.verify(tree, meta, late)
             retail_ui.feedback.verify(tree, meta)
@@ -1127,6 +1128,7 @@ def _panel(meta, session, *, expired_scan, samples=None, threads=None, motion=No
         result['retail_ui']['system_info'] = retail_ui.check_system_info(text)
         haptics = retail_ui.feedback.enabled(meta)
         result['retail_ui']['buses'] = message_bus.check_runtime(text, haptics=haptics)
+        retail_ui.xsession.check_search_peer(text, query=meta.get('probe') == 'search')
         result['retail_ui']['xsession'] = retail_ui.xsession.check_runtime(
             text, replay=bool(meta.get('desktop_check')), history=meta.get('probe') == 'history')
         if haptics:

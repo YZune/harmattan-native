@@ -17,7 +17,7 @@ import retail_pixels as pixels
 from image import require, sha
 
 CHECK_SECONDS = 150
-PROBES = ('wallpaper', 'phone', 'history', 'keyboard', 'feedback', 'launch', 'lock', 'clock', 'density', 'raster')
+PROBES = ('wallpaper', 'phone', 'history', 'search', 'keyboard', 'feedback', 'launch', 'lock', 'clock', 'density', 'raster')
 DCP = 'usr/bin/duicontrolpanel.launch'
 LOCK = 'usr/lib/meegotouch/applicationextensions/libsysuid-screenlock-nokia.so'
 MAIN = 'usr/share/applications/duicontrolpanel.desktop'
@@ -709,7 +709,7 @@ CALENDAR_DATES = (
 def without_calendar(rgb):
     blank = bytearray(rgb)
     for row in range(208, 288):
-        start = (row*480 + 29)*3
+        start = (row*480 + 143)*3
         blank[start:start+240] = bytes(240)
     return bytes(blank)
 
@@ -720,7 +720,7 @@ def check_calendar(rgb, text, *, first=True):
     local = int(samples[0]) + 8*3600
     # Allow a Shanghai midnight during startup or the 150 s replay.
     days = {time.gmtime(local + seconds).tm_mday for seconds in (0, 60 if first else 210)}
-    icon = b''.join(rgb[row*1440+29*3:row*1440+109*3] for row in range(208, 288))
+    icon = b''.join(rgb[row*1440+143*3:row*1440+223*3] for row in range(208, 288))
     require(sha(icon) in {CALENDAR_DATES[day-1] for day in days}, 'wrong Calendar icon or day')
 
 
@@ -781,7 +781,7 @@ CLASSES = {'home': 'meegotouchhome/Meegotouchhome',
            'calc': 'calc/Calc', 'notes': 'notes/Notes', 'clock': 'clock/Clock',
            'organiser': 'organiser/Organiser',
            'call-history': 'call-history/Call-history', 'messaging-ui': 'messaging-ui/Messaging-ui',
-           'camera-ui': 'camera-ui/Camera-ui', 'grob': 'browser/Grob',
+           'camera-ui': 'camera-ui/Camera-ui', 'grob': 'browser/Grob', 'search': 'search/Search',
            'fajita-power': 'fajita-power/Fajita-power',
            'duicontrolpanel.launch': 'duicontrolpanel.launch/Duicontrolpanel.launch',
            'contacts': 'contacts/Contacts', 'gallery': 'gallery/Gallery', 'userguide': 'userguide/Userguide',

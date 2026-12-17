@@ -63,7 +63,8 @@ static void ui_tap(int x, int y) {
 }
 
 #if defined(SETTINGS_CHECK) || defined(APPS_CHECK) || defined(DESKTOP_CHECK) || \
-    defined(PROBE_KEYBOARD) || defined(PROBE_FEEDBACK) || defined(PROBE_HISTORY) || defined(PROBE_DENSITY) || defined(PROBE_RASTER)
+    defined(PROBE_KEYBOARD) || defined(PROBE_FEEDBACK) || defined(PROBE_SEARCH) || \
+    defined(PROBE_HISTORY) || defined(PROBE_DENSITY) || defined(PROBE_RASTER)
 static unsigned long owner_pid(Window window) {
     Atom key = XInternAtom(d, "_NET_WM_PID", True), type;
     unsigned char *data = NULL;
@@ -208,6 +209,10 @@ static void ui_save(const char *label) {
 #endif
     printf("UI_TEST image=%d label=%s front=%s window=%lx lock=%lx phase=%d hash=%08x\n",
            index++, label, name_of[front], win[front], guard.window, guard.phase, last_hash);
+#ifdef PROBE_SEARCH
+    if (front == SEARCH_APP || front == CALC || front == CONTACTS_APP)
+        printf("WM search=%s pid=%lu\n", label, owner_pid(win[front]));
+#endif
 #ifdef PROBE_HISTORY
     if (front == PHONE_APP || front == MESSAGING_APP) {
         unsigned long pid = owner_pid(win[front]);
@@ -289,7 +294,8 @@ static struct sound_probe slider;
 
 #define SNAP(at, name) {at, IMAGE, #name, 0, 0, 0, 0}
 #define OPEN(at, role, x, y) {at, LAUNCH, NULL, x, y, role, 0}
-#define SETTINGS(at) OPEN(at, DCP_APP, 183, 396)
+#include "replay_grid.h"
+#define SETTINGS(at) OPEN_TILE(at, DCP_APP)
 #define LEAVE(at) {at, MINIMIZE, NULL, 2, 420, 385, 0}
 #define LEAVE_UP(at) {at, MINIMIZE, NULL, 220, 853, 0, -650}
 #define QUICK(at) {at, HOLD, NULL, 220, 853, 0, -160}
@@ -537,6 +543,15 @@ static void ui_check(long now) {
     if (((op->action == TOUCH && (front == MUSIC_APP || op->label)) || op->action == VOLUME_KEY)
         && observed_volume != 0) {
         printf("UI_TEST failed=mute\n");
+        step = sizeof steps / sizeof steps[0];
+        return;
+    }
+#endif
+#ifdef PROBE_SEARCH
+    /* With no local contact the first row offers a web search. */
+    if (front == SEARCH_APP && op->action == LAUNCH && op->dx == CONTACTS_APP &&
+        access("/run/search-indexed", F_OK)) {
+        printf("UI_TEST failed=search-index\n");
         step = sizeof steps / sizeof steps[0];
         return;
     }

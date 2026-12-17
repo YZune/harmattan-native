@@ -20,6 +20,50 @@ def manifest(probe):
 
 
 class ProbeTests(unittest.TestCase):
+    def test_search_links_windows_and_index_to_the_saved_contact_and_application(self):
+        ids = {'contacts': 55, 'search': 65, 'calc': 75}
+        owners = ('OWNER Search pid=65 uid=1000 gid=1000\nOWNER AddressBook pid=55 uid=1000 gid=1000\n'
+                  'OWNER Calculator pid=75 uid=1000 gid=1000\n')
+        db = '[OK] PR1.3 search index rc=0\nINDEX source=10002 indexed=10002 saved=10039 contact=10039\n'
+        wm = ''.join(f'WM search={key} pid={ids[role]}\n' for key, role in probes.SEARCH_ROLES.items())
+        text = db+owners+wm
+        self.assertTrue(probes.check_search(text)['contact'])
+        for bad in (text+db, text+owners, text+wm, owners+wm, db+wm, db+owners,
+                    text.replace('indexed=10002', 'indexed=1'), text.replace('contact=10039', 'contact=1'),
+                    text.replace('10039', '10002'), text.replace('rc=0', 'rc=1'),
+                    text.replace('matches pid=65', 'matches pid=55'), text.replace('five pid=75', 'five pid=65'),
+                    text.replace('card pid=55', 'card pid=65')):
+            self.assertRaises(ValueError, probes.check_search, bad)
+
+    def test_search_covers_both_result_actions_and_all_search_views(self):
+        _, shots, swipes, apps = probes.CASES['search']
+        self.assertEqual(apps, ('contacts', 'search', 'calc'))
+        self.assertEqual(swipes, 3)
+        self.assertEqual(set(probes.SEARCH_PAGES),
+                         {key for key, client in probes.SEARCH_ROLES.items() if client == 'search'} | {'card'})
+        self.assertEqual([key for key in shots.split() if key in probes.SEARCH_ROLES], list(probes.SEARCH_ROLES))
+        self.assertIn('saved contact_home locked_again awake search', shots)
+        self.assertIn('matches zero five calc_home resumed person card final_home', shots)
+
+    def test_search_pixels_keep_text_icons_and_selection(self):
+        blank = bytes(854*1440)
+        def changed(x, y):
+            body = bytearray(blank)
+            body[(y*480+x)*3] = 1
+            return body
+        self.assertEqual(probes.search_body('card', blank), probes.sha(blank))
+        for x, y in ((2, 0), (32, 74), (52, 140), (479, 853)):
+            self.assertNotEqual(probes.search_body('card', changed(x, y)), probes.sha(blank))
+        for key in ('search', 'matches', 'resumed', 'person'):
+            expected = probes.search_body(key, blank)
+            x = probes.SEARCH_PAGES[key][0]
+            for col in (x, x+1):
+                self.assertEqual(probes.search_body(key, changed(col, 74)), expected)
+            for col, row in ((x-1, 74), (x+2, 74), (x, 94), (42, 128), (198, 144), (70, 661)):
+                self.assertNotEqual(probes.search_body(key, changed(col, row)), expected)
+            self.assertEqual(probes.search_body(key, changed(45, 327)) == expected, key in ('search', 'resumed'))
+            self.assertRaises(ValueError, probes.check_search_frame, key, blank)
+
     def test_message_labels_exclude_only_the_caret_from_the_two_rows(self):
         from unittest.mock import patch
 
@@ -73,10 +117,10 @@ class ProbeTests(unittest.TestCase):
         for key in ('zero', 'five'):
             self.assertNotEqual(body(key, image), calc)
         image[(32*960+810)*3] = 0
-        image[(460*960+120)*3] = 1
+        image[(460*960+348)*3] = 1
         self.assertEqual(body('dense_home', image), home)
         self.assertNotEqual(body('dense_settings', image), settings)
-        image[(460*960+120)*3] = 0
+        image[(460*960+348)*3] = 0
         image[(182*960+588)*3] = 1
         for name, expected in zip(probes.DENSITY, (home, calc, settings), strict=True):
             self.assertNotEqual(body(name, image), expected)

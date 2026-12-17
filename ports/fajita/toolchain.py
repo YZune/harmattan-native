@@ -173,6 +173,9 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
             compile_one(xsession.CHECK, *arm32, obj,
                         *libraries('lib/libsqlite3.so.0', 'lib/libQtGui.so.4', 'lib/libQtCore.so.4',
                                    'lib/libstdc++.so.6', 'lib/libgcc_s.so.1', 'lib/libc.so.6'))
+        if '-DPROBE_SEARCH=1' in flags:
+            compile_one(xsession.SEARCH_CHECK, *arm32, '--sysroot='+str(touch_sysroot.resolve()),
+                        SRC/'search-check.c', *libraries('lib/libsqlite3.so.0', 'lib/libgcc_s.so.1', 'lib/libc.so.6'))
         if '-DPROBE_HISTORY=1' in flags:
             obj = qt_object(touch_sysroot, 'history-check', '-fno-pie', '-fno-use-cxa-atexit', '-D_GNU_SOURCE',
                             '-isystem', inc/'dbus-1.0', '-isystem', inc/'qt4/QtMobility',

@@ -206,12 +206,12 @@ class Motion(unittest.TestCase):
             caption = level == motion.CAPTION_ONLY
             moving = bytearray(home)
             for y in range(444 if caption else 352, 470):
-                start = y*ROW+241*3
+                start = y*ROW+355*3
                 moving[start:start+336] = bytes([150 if caption else 200 >> level])*336
             result = motion.backdrop(moving, home, -300000, style, level)
             self.assertEqual(result['button_opacity'], 1 if caption else 1/(1 << level))
             self.assertEqual(result['caption_opacity'], .75 if caption else 1/(1 << level))
-            for x, y in ((297, 248), (297, 396), (241, 352), (241, 443), (241, 444), (352, 469), (353, 469)):
+            for x, y in ((411, 248), (411, 396), (355, 352), (355, 443), (355, 444), (466, 469), (467, 469)):
                 damaged = moving.copy()
                 damaged[y*ROW+x*3] = 0
                 with self.assertRaises(ValueError):

@@ -77,10 +77,14 @@ static pid_t screen_service, timed_pid, store, renderer;
 static pid_t system_bus_pid, session_bus_pid, config_pid, sensor_pid;
 #if defined(PROBE_LOCK)
 #define SENSOR_WINDOW "--lock"
+#elif defined(PROBE_DENSITY) || defined(MOTION_CHECK) || defined(POWER_CHECK)
+/* Include the bright application pages after the dark launcher. */
+#define SENSOR_WINDOW "--display"
 /* The ALS channel can stay at its initial zero through startup.
- * Observe the three full desktop replays for the same 90 seconds as
+ * Observe the longer replays for the same 90 seconds as
  * interactive sessions without delaying any input or extending a boot. */
-#elif defined(APPS_CHECK) || defined(DESKTOP_CHECK) || (defined(SETTINGS_CHECK) && !defined(PROBE_NAME)) || \
+#elif defined(APPS_CHECK) || defined(DESKTOP_CHECK) || defined(PROBE_SEARCH) || \
+    (defined(SETTINGS_CHECK) && !defined(PROBE_NAME)) || \
     (!defined(UI_CHECK) && !defined(WITH_STANDALONE) && !defined(WITH_PERFORMANCE) && !defined(LIVE_SESSION))
 #define SENSOR_WINDOW "--watch"
 #else
@@ -181,8 +185,19 @@ static pid_t launch(const char *name, char *const args[]) {
 #endif
 #ifdef WITH_RETAIL_UI
         if ((!strcmp(args[0], "/usr/bin/ohm-session-agent") || !strcmp(args[0], "/usr/bin/contactsd") ||
+             !strcmp(args[0], "/usr/bin/smartsearch") ||
              !strcmp(args[0], "/usr/lib/tracker/tracker-miner-fs")) && setpriority(PRIO_PROCESS, 0, 5))
             _exit(125);
+        if (!strcmp(args[0], "/usr/bin/smartsearch")) {
+            /* load-launcher spaces out the stock jobs. Wait in this
+             * child for the original miner's first pass on a fresh home. */
+            for (int i = 0; i < 250; ++i) {
+                if (!access("/home/user/.cache/tracker/first-index.txt", R_OK) &&
+                    !access("/home/user/.cache/tracker/miner-applications-locale.txt", R_OK))
+                    break;
+                usleep(20000);
+            }
+        }
         if ((!strcmp(args[0], "/usr/bin/contactsd")
 #ifdef PROBE_HISTORY
              || !strcmp(args[0], "/bin/history-check")
@@ -311,6 +326,7 @@ static void report_history_clients(void) {
 #ifdef WITH_RETAIL_UI
 #include "sysuid.h"
 #include "xsession.h"
+#include "search_peer.h"
 #ifdef WITH_FEEDBACK
 #include "feedback.h"
 #endif
@@ -813,7 +829,10 @@ static void start_view(void) {
         sensor_output = fopen(SENSOR_LOG, "re");
     process_report(store, "TrackerStore", "libtracker-data.so");
     run("PR1.3 bus owners", (char *[]){"/bin/bus-check", NULL}, "BUSES distinct=1");
+    for (int i = 0; i < 250 && smartsearch > 1 && !search_index_ready(); ++i)
+        usleep(20000);
     report_session_jobs();
+    report_search_peer(smartsearch, "startup");
     poll_policy();
 #ifndef UI_CHECK
     /* Replays inspect these same services after the scripted interaction. */
@@ -1040,7 +1059,7 @@ static void check_view(void) {
             "nfo:width 480 ; nfo:height 854 ; nie:contentCreated ?date } ORDER BY DESC(?date) DESC(?name)",
             NULL}, NULL);
 #endif
-#if defined(APPS_CHECK) || defined(DESKTOP_CHECK) || defined(PROBE_KEYBOARD) || defined(PROBE_FEEDBACK)
+#if defined(APPS_CHECK) || defined(DESKTOP_CHECK) || defined(PROBE_KEYBOARD) || defined(PROBE_FEEDBACK) || defined(PROBE_SEARCH)
         char ime_id[40];
         int ime_task;
         if (!get("/tmp/ime.pid", ime_id, sizeof ime_id) && number(ime_id, &ime_task) && ime_task > 1) {
@@ -1066,6 +1085,18 @@ static void check_view(void) {
 #endif
 #elif defined(PROBE_KEYBOARD) || defined(PROBE_FEEDBACK)
         boosted("/usr/bin/notes", "ProbeNotes", "libminputcontext");
+#elif defined(PROBE_SEARCH)
+        report_search_peer(smartsearch, "query");
+        if (run("PR1.3 search index", (char *[]){"/bin/search-check", NULL}, "INDEX source=")) {
+            int ready = open("/run/search-indexed", O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, 0600);
+            if (ready >= 0)
+                close(ready);
+        }
+        boosted("/usr/bin/contacts", "AddressBook", "libqtcontacts_tracker.so");
+        boosted("/usr/bin/contacts", "BookInput", "libminputcontext.so");
+        boosted("/usr/bin/search", "Search", "libcontentmanager.so.0");
+        boosted("/usr/bin/search", "SearchIndex", "libsmartsearch.so");
+        boosted("/usr/bin/calc", "Calculator", "libmeegotouchcore");
 #elif defined(PROBE_CLOCK)
         boosted("/usr/bin/clock", "Clock", "libclockwidgets");
         boosted("/usr/bin/clock", "ClockViews", "libmeegotouchviews.so.0");

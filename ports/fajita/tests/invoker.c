@@ -32,8 +32,9 @@ int main(void) {
     assert(launch_target("/usr/bin/call-history") == PHONE);
     assert(launch_target("/usr/bin/camera-ui") == CAMERA);
     assert(launch_target("/usr/bin/grob") == BROWSER);
+    assert(launch_target("/usr/bin/search") == SEARCH);
     assert(launch_target("/usr/bin/messaging-ui") == MESSAGING);
-    for (int app = UNKNOWN; app <= BROWSER; ++app)
+    for (int app = UNKNOWN; app <= SEARCH; ++app)
         assert(uses_contacts(app) == (app == BOOK || app == PHONE || app == MESSAGING));
     assert(!launch_target("/usr/bin/QtWebProcess"));
     assert(launch_target("/usr/bin/duicontrolpanel.launch") == SETTINGS);

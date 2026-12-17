@@ -10,7 +10,7 @@
 |---|---|---|
 | 设备 | DSME、MCE、qmkeyd2、timed、sensord | [输入](mode_device.h)、[时钟](time-device.c)、[环境光和接近驱动](fajita_apds.c)、[加速度计驱动](fajita_accel.c)接入本机设备。检查原版状态模块、心跳、按键路径、亮度、时钟和传感器读数 |
 | 系统服务 | dbus-daemon、GConf、OHM、pcfd、sysuid、hald-addon-bme、PulseAudio | 检查总线名称、属主进程和加载模块。只启用[离线策略模块](sysuid.py)。缺少 Aegis 时，[DSME 适配](mode-peer.c)只认本次启动的 MCE |
-| 会话服务 | ohm-session-agent、contactsd、commhistoryd、clipboard | 核对[原版任务](#会话服务)、播放信号、联系人变化、Telepathy 观察者和 X11 选区 |
+| 会话服务 | ohm-session-agent、contactsd、commhistoryd、clipboard、smartsearch | 核对[原版任务](#会话服务)、播放信号、联系人变化、Telepathy 观察者和 X11 选区 |
 | 框架和数据 | ContextKit、libbmeipc、Tracker、MServiceFw、QMAFW | [电池接口](bme-socket.h)提供本板只读状态。诺基亚 MainVolume 控制[板级增益](main_volume.h)。检查订阅值、查询结果、播放资源和 PCM 计数 |
 | 客户端 | applauncherd、M booster、Home、应用、mcompositor 和 Nokia Swipe | 复用同一桌面。服务通过后，再核对进程、实际交互、[中间帧和时序](mcompositor.zh-CN.md) |
 
@@ -38,7 +38,7 @@ PID 1 依据 `/etc/init/group-mce.conf` 和 `sensord.conf` 的顺序启动 MCE �
 * MCE 加载原版环境光亮度过滤器和接近模块。面板仍由设置中的五档亮度控制。面板自动调光和放入口袋时的行为尚未验证。
 * sensorfw 加载原版环境光和接近适配器及传感器通道。Qt Mobility 通过 MeeGo 插件、libsensorclient、系统总线和 `/tmp/sensord.sock` 接收数据。此服务向 ContextKit 提供 `Environment.IsDark` 和 `Environment.IsBright`。
 
-[验收程序](sensors.py)检查服务属主、模块映射、DSP 计数和以 UID 1000 运行的 [Qt 客户端](sensor-check.cpp)。第一次接近订阅开启通道，第二次订阅读取带时间戳的当前值，覆盖设备始终无遮挡、没有状态跳变的情况。客户端要求两路时间戳都有效，逐项对照独立读取的设备值，并检查原版明暗阈值。两路都收到样本后，普通验收允许读数不变。原版环境光通道将缓存照度初始化为零，只转发变化。持续黑暗时，即使设备与 ContextKit 一致，新接入的 Qt 光线客户端也可能收不到时间戳。报告会区分样本不一致与插件缺失，验收仍要求两路时间戳有效。完整的设置、桌面和应用回放都并行使用交互会话已有的 90 秒观察窗口，以接收启动后实际发生的照度变化。
+[验收程序](sensors.py)检查服务属主、模块映射、DSP 计数和以 UID 1000 运行的 [Qt 客户端](sensor-check.cpp)。第一次接近订阅开启通道，第二次订阅读取带时间戳的当前值，覆盖设备始终无遮挡、没有状态跳变的情况。客户端要求两路时间戳都有效，逐项对照独立读取的设备值，并检查原版明暗阈值。两路都收到样本后，普通验收允许读数不变。原版环境光通道将缓存照度初始化为零，只转发变化。持续黑暗时，即使设备与 ContextKit 一致，新接入的 Qt 光线客户端也可能收不到时间戳。报告会区分样本不一致与插件缺失，验收仍要求两路时间戳有效。双倍分辨率、动效和电源回放从启动阶段起观察 40 秒。搜索专项和完整的设置、桌面及应用回放都并行使用交互会话已有的 90 秒观察窗口，以接收启动后实际发生的照度变化。
 
 2026 年 12 月 16 日，配对 6T 在锁屏专项中等待 9.736 秒后取得两路首样本。Qt 客户端读到 1 lux 和无遮挡，ContextKit 报告暗环境。20 秒内两路读数均未变化。另一次冷启动中，libssc 首次发现结束时 DSP 注册表尚未就绪。同一个读取进程继续等待注册，在 11.174 秒时取得两路样本。读取进程对发现和首样本合计限时 15 秒，已建立的数据流中断后不会自动重启。
 
@@ -179,7 +179,7 @@ PR1.3 的 `/etc/init/xsession/group-desktop.conf` 在 Home 之后启动 `immvibe
 
 ## 会话服务
 
-[输入清单](xsession.py)锁定 PR1.3 的 `/etc/init/xsession` 任务、原版程序、本地联系人插件和 CommHistory 激活文件。PID 1 导出会话总线的 PID 和地址，写入 `/tmp/session_bus_address.user`。启动 Home 后，以 UID 1000 按 `group-load-launcher` 的顺序启动[离线任务](xsession.h)。索引器、OHM 代理和 contactsd 保留原版 nice 值 5。PID 1 直接监测进程退出，RAM 环境暂未恢复 Upstart 按负载间隔启动、自动重启进程和重启系统的策略。
+[输入清单](xsession.py)锁定 PR1.3 的 `/etc/init/xsession` 任务、原版程序、本地联系人插件和 CommHistory 激活文件。PID 1 导出会话总线的 PID 和地址，写入 `/tmp/session_bus_address.user`。启动 Home 后，以 UID 1000 按 `group-load-launcher` 的顺序启动[离线任务](xsession.h)。索引器、OHM 代理、contactsd 和 smartsearch 保留原版 nice 值 5。PID 1 直接监测进程退出，RAM 环境暂未恢复 Upstart 按负载间隔启动、自动重启进程和重启系统的策略。
 
 * **播放管理**　文件索引器启动后，`ohm-session-agent` 在会话总线上持有 `org.freedesktop.ohm_session_agent`，通过系统总线向 OHM 通知新会话。同一个 `ohmd` 加载 `libohm_media.so`，在会话总线上提供 `org.maemo.Playback.Manager`。[检查程序](session_bus.h)先订阅再调用 `GetMute`，核对该属主单独发出的布尔信号 `Mute`。
 * **联系人**　`com.nokia.contactsd` 提供导入状态，本地运行原版生日、垃圾回收和修复插件。Qt Contacts 的 Tracker 引擎读取生日列表也需要 N9 的 Aegis 接口。[守护进程适配](contactsd-compat.c)核对运行中的程序文件，与通讯录、电话和信息共用[私有主目录属主检查](tracker_owner.h)，不授予元数据用户组权限。启动检查要求生日插件生成标记、回收插件写入查询文件，且活动导入列表为空。
@@ -197,6 +197,24 @@ PR1.3 的 `/etc/init/xsession/group-desktop.conf` 在 Home 之后启动 `immvibe
 前两轮均未通过全部验收。首轮拍到[充电横幅](desktop.zh-CN.md)，两张同日期缩略图顺序不同，且缺少 HAL 报告。下一轮 40 张画面和 93% 电量读数均匹配。Maliit 共八次采样，第 30,808 毫秒的首次采样在原版键盘窗口中出现差异。其余七次匹配，最终两张键盘裁剪也与先前基准完全一致。两次均在 190 秒后回到 fastboot，A/B 状态不变。自动回放不能确认实际触控和面板可见性。
 
 独立构建复测保留相同程序、资源、回放时序和验收标准，通过了完整桌面和硬件核验。第 30,810 毫秒的第一次键盘采样匹配，八次源窗口采样、40 帧画面、30 张照片、系统总线 11 个名称和会话总线 13 个名称均通过。同一个 mcompositor 进程加载了 Nokia Swipe。电池插件上报 93/100 和 4,286 mV，与原版客户端一致。手机在 190 秒后返回 fastboot，A/B 状态不变。此前键盘采样差异的原因仍未确定。交互版和常驻候选版使用同一组 6,613 个原版输入和完全相同的硬件包，通过了离线核验，均未安装。
+
+## 本地搜索
+
+Home 按原版 `launcherbuttons.data` 排序，把搜索放在通讯录后面。原版 `search.desktop` 通过 invoker 和 M booster 启动 `/usr/bin/search`。对应的会话服务为 `com.nokia.maemo.meegotouch.ContentSearch`。前端通过 `libcontentmanager` 和 `libsmartsearch` 查询本地索引。固件保留了 `com.veveo.smartsearch` 服务文件，这个版本的查询实际走抽象 Unix 套接字 `/tmp/smartsearch-p2p` 上的点对点 D-Bus。[检查程序](search_peer.h)把监听套接字的 inode 与原版服务进程的文件描述符核对，不读取查询内容。
+
+在全新的内存目录中，SmartSearch 会先检查 `/home` 的可用空间，再用 `rm` 清理自己的旧索引。原有 96 MiB tmpfs 现挂在 `/home`，由 root 管理，保留 nosuid、nodev 和 noexec。`/home/user` 仍为用户私有的 0700 目录。桌面提供已有 BusyBox 的 `rm` 入口。剪贴板启动后，仅搜索子进程等候原版 Tracker 首轮扫描和应用目录的语言标记。若同时启动，SmartSearch 可能在应用入库前创建空索引。新增联系人由原版服务异步分批处理。
+
+原版 M 服务描述和插件提供 Contacts 和 ContentSearch 接口。[关联表](desktop.py)和 Tracker 条件供 libcontentaction 选择联系人的打开方式。为保持构建可复现，initramfs 将文件修改时间统一置零。在隔离的 ARM32 环境中，修改时间为零时，有效的联系人 URI 也找不到打开方式。恢复 `mimeinfo.cache` 和 `defaults.list` 在 PR1.3 中的原始修改时间后，同一个 URI 就能匹配 `opencontactcard.desktop`。[启动时](home.h)只在内存中恢复这两个时间戳，文件内容保持原样。
+
+[搜索回放](probe_steps.h)从原版通讯录保存临时联系人，经 Maliit 输入 `Maths`，选择原版 `app.conf` 中的计算器别名，核对计算结果后返回搜索。只有此镜像带有[只读检查程序](search-check.c)，用 Tracker 和 SmartSearch 的记录 ID 核对应用和联系人。用户目录和索引随 RAM 会话结束而丢弃。
+
+保存后持续亮屏约 95 秒，Tracker 已有该联系人，SmartSearch 仍只提供网页搜索。回放现在通过 MCE 待机 31 秒，再正常解锁。原版服务会监听屏幕状态变化。待机后，两份数据库都能查到同一个联系人 ID。若记录缺失或 ID 不一致，回放会在点击首条结果前停止。
+
+2026 年 12 月 17 日，配对的 6T 通过了 21 帧搜索回放。从 `Maths` 结果行打开原版计算器，输入 2 + 3 后显示 5。返回同一搜索进程后，计算器排在首位，接着查到新增的 `Aie`。点按结果后，原版通讯录进程打开了独立的名片窗口。验收核对了两组数据库 ID、SmartSearch 的监听和已连接套接字、客户端模块、窗口属主、结果页及完整名片。三次滑动均返回主屏幕，A/B 状态未变。此次采用脚本输入和显示缓冲区回读，未确认人手触控、肉眼可见的屏幕、在线搜索或跨重启保存。
+
+另有未通过的记录。双倍分辨率回放中，移动后的图标逐一匹配，但 Qt 光线时间戳无效，MProgressIndicator 也未正常退出。两个后续实验版本均再次打开名片，整机检查仍在这两项失败。设备报告 0 lux，Qt 通道没有时间戳。播放器报告流结束，但在原有退出时限前没有报告 GStreamer 最终的 NULL 状态。实验性的信号处理改动已撤回。双倍分辨率回放尚未整轮通过。
+
+启动器排序会改变主屏幕、状态菜单下方的暗色主屏幕和双倍分辨率参考图。2026 年 12 月 17 日，配对的 6T 完成了 40 帧桌面回放。按新位置对照，原有 13 个 114 × 148 的图标及文字区域逐像素一致。日历右移一列，仍显示设备当天的日期。五张状态菜单回读图下方的暗色网格均一致。[回放点按坐标](replay_grid.h)按已安装应用排序，快捷启动和任务卡片保留各自的位置。
 
 ## 通信历史
 

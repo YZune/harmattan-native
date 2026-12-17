@@ -510,13 +510,13 @@ def backdrop(moving, home, milli, style, pressed=0):
     icon_level = 0 if pressed == CAPTION_ONLY else pressed
     opacity = 1/(1 << icon_level)
     if pressed:
-        # Third column, third row of the PR1.3 offline application grid.
+        # Fourth column, third row of the PR1.3 offline application grid.
         # Apply the observed opacity before bilinear filtering and shadow.
         home = bytearray(home)
         caption = pressed == CAPTION_ONLY
         shade_button = bytes(caption_channel(c) if caption else c >> pressed for c in range(256))
         for y in range(444 if caption else 352, 470):
-            begin = 3*(480*y+241)
+            begin = 3*(480*y+355)
             home[begin:begin+336] = home[begin:begin+336].translate(shade_button)
 
     def inverse(pixel, centre):

@@ -12,6 +12,20 @@ GUIDE = 'usr/bin/userguide'
 STORE = 'usr/lib/tracker/tracker-store'
 MINER = 'usr/lib/tracker/tracker-miner-fs'
 EXTRACT = 'usr/lib/tracker/tracker-extract'
+ACTION_DATA = {
+    'usr/lib/maemo-meegotouch-services/com.nokia.maemo.meegotouch.Contacts.xml':
+        '0bb426bf446d1b367c16118f6e788c2005e159b2950c965be036d22375366aa0',
+    'usr/lib/maemo-meegotouch-services/com.nokia.maemo.meegotouch.ContentSearch.xml':
+        '70e89d60f56a2f06f9155cdc7586afd8c56fdd099fd678dd60df468ca29255a4',
+    'usr/share/contentaction/tracker1.xml':
+        'b9acfa4e7cd8505d35b6bf548e74e89fa41cfec53e91ebafb4c3c704d8062bd2',
+    'usr/share/applications/defaults.list':
+        '526a6e5d257574ab0e3b580df995d56a1fd63fb92b481552d1b3a9f6ee5d3e7d',
+    'usr/share/applications/mimeinfo.cache':
+        'a9b0197e04da54f96c997f42040d19c17dfc60dca4b6e328fa7900b50005aa09',
+    'usr/share/applications/opencontactcard.desktop':
+        'db1070d2487052a0beb18495a0b168222fd1ef930956935ca76b083be7d6d599',
+}
 TRACKER_DATA = {
     'usr/share/tracker/miners/tracker-miner-applications.desktop':
         'deb86bd9fabd418b6625cfa073d28063479307ffd2c0aee8edcfd877c2c982c4',
@@ -61,8 +75,9 @@ SHORTCUTS = {
     for i, name in enumerate(('call-history', 'messaging-ui', 'camera-ui', 'browser'))
 }
 HOME_STYLE = 'usr/share/themes/base/meegotouch/libmeegotouchhome/style/'
-HOME_HEADING = '65b552330307c96554ef785429b387dbb374d72e309e8a6fab2be5ace215643c'
-APPS = {'call-history': 'com.nokia.telephony.callhistory', 'messaging-ui': 'com.nokia.messaging-ui',
+HOME_HEADING = 'a26ba74529f2c7445bd17f43ec31864fa634420f44777fe6236d0688a2464540'
+APPS = {'search': 'com.nokia.maemo.meegotouch.ContentSearch',
+        'call-history': 'com.nokia.telephony.callhistory', 'messaging-ui': 'com.nokia.messaging-ui',
         'camera-ui': 'com.nokia.maemo.CameraService', 'browser': 'com.nokia.browser',
         'contacts': 'com.nokia.contacts', 'gallery': 'com.nokia.Gallery',
         'userguide': 'com.nokia.userguide', 'music-suite': 'com.nokia.music-suite'}
@@ -73,7 +88,7 @@ SERVICES = (*APPS.values(), 'com.nokia.maemo.meegotouch.Contacts',
             'com.nokia.maemo.meegotouch.GalleryInterface', 'org.freedesktop.Tracker1',
             'org.freedesktop.Tracker1.Miner.Files', 'org.freedesktop.Tracker1.Miner.Files.Index',
             'org.freedesktop.Tracker1.Miner.Applications', 'org.freedesktop.Tracker1.Miner.Userguides',
-            'org.freedesktop.Tracker1.Extract',
+            'org.freedesktop.Tracker1.Extract', 'com.veveo.smartsearch',
             'com.nokia.maemo.meegotouch.MusicSuiteService',
             'com.nokia.mafw.plugin.libqmafw_gst_renderer_plugin',
             'com.nokia.mafw.context_provider.libqmafw_gst_renderer',
@@ -94,6 +109,11 @@ MUSIC_FILES = _inputs['music_pack']
 QUICK_FILES = _inputs['quick_launch_pack']
 LATE = _inputs['desktop_pack'] | MUSIC_FILES | QUICK_FILES
 PINS = {
+    'usr/lib/maemo-meegotouch-services/libcom.nokia.maemo.meegotouch.Contacts.so':
+        'd507b881fd24a35f6490eadf2b7941c0479cfe6abab43fd5d9b11d7d35e5fcb2',
+    'usr/lib/maemo-meegotouch-services/libcom.nokia.maemo.meegotouch.ContentSearch.so':
+        '2d05fb3ce708ca7b2f1d5ab73af114acc9ce4d0522d43d45c6c78e57aa61e035',
+    'usr/bin/search': '54984465c7991bdeb638e14fd4cd64d9528daf02519eb6b5088b58c60353cebb',
     SYSINFO: '301d798c88f62953325c7d13c6edd311a79c30bd8630c1a67c17237bbd03f43e',
     CONTACTS: 'b68b6686ad4d9b705224170ca8bb0979fe111497b4cb32c7d0840f1c27c4fc6f',
     GALLERY: 'c7ae6fe9613affd78408497990e55a7e42cb2bc07be081ef833fd08bce550135',
@@ -156,7 +176,7 @@ def select(retail, chinese):
     for name in APPS:
         retail.include('/usr/share/applications/'+name+'.desktop')
     for name in (INDICATOR, 'etc/xdg/Nokia/Contacts.ini', 'etc/xdg/Nokia/gallery.conf',
-                 *TRACKER_DATA):
+                 *ACTION_DATA, *TRACKER_DATA):
         retail.include('/'+name)
     retail.subtree('/usr/share/tracker/ontologies')
     retail.subtree('/usr/share/tracker/languages')
@@ -175,7 +195,8 @@ def select(retail, chinese):
                                                      'libAccountPlugin', 'libSignOnUI'))
     base = '/usr/share/themes/blanco/meegotouch/'
     retail.include('/usr/share/themes/base/meegotouch/icons/icon-m-web-search-generic.png')
-    for name in ('icon-s-voicemail', 'icon-l-content-voicemail', 'icon-s-facebook-card-chat',
+    retail.include(base+'images/splash/meegotouch-search-splash.jpg')
+    for name in ('icon-l-search', 'icon-l-search-main-view', 'icon-s-voicemail', 'icon-l-content-voicemail', 'icon-s-facebook-card-chat',
                  'icon-l-documents', 'icon-l-maps', 'icon-l-ovi-music'):
         retail.include(base+'icons/'+name+'.png')
     retail.include(base+'images/video/meegotouch-video-background.png')
@@ -251,7 +272,8 @@ def install(tree, *, music):
     # to the factory bytes until make_home overlays the session tmpfs.
     tree.link(DAILY, '/etc/calendar.desktop')
     tree.link(CALENDAR, '/'+DAILY)
-    for name in ('date', 'sleep', 'mv'):
+    # SmartSearch clears its own per-user index on first start using rm.
+    for name in ('date', 'sleep', 'mv', 'rm'):
         tree.link('bin/'+name, '/bin/busybox')
     if music:
         tree.file('etc/media.rq', music_index())
@@ -262,6 +284,14 @@ def check_home_style(tree):
     require(b'@import "custom.css";' in tree.resolve(HOME_STYLE+'libmeegotouchhome.css') and
             b'launch-timeout: 5000;' in tree.resolve(HOME_STYLE+'libmeegotouchhome-default.css') and
             custom not in tree.rows, 'wrong Home launch timeout')
+
+
+SEARCH_LIBS = {
+    'lib/libcontentmanager.so.0': ('/usr/lib/libcontentmanager.so.0.4.0',
+                                  'b592533cf6787508d7815198034392deb8b1af2d028fc993c7358c3264adea68'),
+    'lib/libsmartsearch.so': ('/usr/lib/libsmartsearch.so.0.4.0',
+                              'ee537f5b1973eabf4562f2fb664b0063d65685183326e1bfd7735a39186e7bda'),
+}
 
 
 def verify(tree, meta):
@@ -294,7 +324,10 @@ def verify(tree, meta):
             all(icons+f'{day:02}.png' in meta['sources'] for day in range(1, 32)),
             'incomplete Calendar launcher')
     gallery_files(meta['sources'])
-    for name, digest in (PINS | TRACKER_DATA | TRACKER_LIBS).items():
+    for name, (origin, digest) in SEARCH_LIBS.items():
+        require(meta['sources'].get(name) == dict(source=origin, sha256=digest) and
+                sha(tree.resolve(name)) == digest, 'changed PR1.3 search client '+name)
+    for name, digest in (PINS | ACTION_DATA | TRACKER_DATA | TRACKER_LIBS).items():
         origin = '/usr/'+name+'.1037.0' if name in TRACKER_LIBS else '/'+name
         require(meta['sources'].get(name) == dict(source=origin, sha256=digest) and
                 sha(tree.resolve(name)) == digest, 'changed original desktop input '+name)
@@ -315,6 +348,13 @@ def verify(tree, meta):
         require(meta['sources'][f'etc/tone{i}.mp3']['source'] == '/usr/share/sounds/ring-tones/'+title+'.mp3',
                 'wrong decoder test input')
     init = tree.resolve('init')
+    require(all(item in init for item in (b'/home\0', b'mode=0755,size=96m', b'@/tmp/smartsearch-p2p',
+                                          b'/home/user/.smartsearch/search_basic.ln', b'/proc/net/unix',
+                                          b'/home/user/.cache/tracker/first-index.txt',
+                                          b'/home/user/.cache/tracker/miner-applications-locale.txt',
+                                          b'/usr/share/applications/defaults.list',
+                                          b'/usr/share/applications/mimeinfo.cache')),
+            'missing session home or SmartSearch startup checks')
     require(b'GST_REGISTRY_FORK' in init and b'/home/user/.cache/registry.arm.bin' in init,
             'missing local GStreamer registry')
     bridge = tree.resolve('bin/xbridge')
@@ -336,7 +376,7 @@ def verify(tree, meta):
             PLAYLIST_STEM.encode() in tree.resolve(PLAYBACK) and
             b'_ZN12MafwPlaylist16getNewPlaylistIdEv' in tree.resolve(PLAYBACK), 'missing music integration')
     require(all(tree.resolve('bin/'+command) == tree.resolve('bin/busybox')
-                for command in ('date', 'sleep', 'mv')) and
+                for command in ('date', 'sleep', 'mv', 'rm')) and
             b'/usr/bin/calendar_update_icon.sh' in service and b'icon-l-calendar-' not in service and
             not any(token in service for token in (b'firstTimeLaunch', b'first_run=', b'faceRecognition',
                                                     b'org.harmattan.Fajita.Desktop', b'fajita-settings')) and

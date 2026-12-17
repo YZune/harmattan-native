@@ -12,6 +12,7 @@ LATE = {p: dict(size=v['size'], sha256=v['sha256']) for p, v in PINS.items()
 ADAPTER = 'usr/lib/libfajita-contactsd.so'
 CHECK = 'bin/session-check'
 HISTORY_CHECK = 'bin/history-check'
+SEARCH_CHECK = 'bin/search-check'
 HISTORY_LIB = 'lib/libcommhistory.so.0'
 HISTORY_SHA = '7e36dc5de9abb80e789304ec5c36c436dc80cd2d578d6581ae8b98eed5e671f0'
 ROUTES = {
@@ -22,6 +23,7 @@ ROUTES = {
     'org.freedesktop.Telepathy.Client.CommHistory': 'History',
 }
 PROCESSES = {
+    'SmartSearch': ('usr/bin/smartsearch', 'libtracker-sparql-0.10.so'),
     'SessionAgent': ('usr/bin/ohm-session-agent', 'libdbus-1.so.3'),
     'ContactsDaemon': ('usr/bin/contactsd', 'libbirthdayplugin.so'),
     'History': ('usr/bin/commhistoryd', 'libcommhistory.so.0'),
@@ -40,6 +42,23 @@ MODULES = {
 def select(retail):
     for name, pin in PINS.items():
         retail.include(pin['source'], executable=name in LATE)
+
+
+def verify_search(tree, meta, late):
+    enabled = meta.get('probe') == 'search'
+    init, bridge = tree.resolve('init'), tree.resolve('bin/xbridge')
+    marker = b'/run/search-indexed'
+    require(SEARCH_CHECK not in late and (SEARCH_CHECK in tree.rows) == (b'/bin/search-check' in init)
+            == (b'WM search=' in bridge) == (marker in init) == (marker in bridge) == enabled,
+            'misplaced search diagnostic or missing local result guard')
+    if enabled:
+        reader = tree.resolve(SEARCH_CHECK)
+        require(tree.rows[SEARCH_CHECK].mode == 0o100755 and
+                all(k in reader for k in (b'sqlite3_open_v2', b'sqlite3_prepare_v2', b'/home/user/.cache/tracker/meta.db',
+                                           b'/home/user/.smartsearch/vtvmc.db', b'nfo:SoftwareApplication',
+                                           b'calc.desktop', b'KEYWORDS', b'nco:PersonContact', b'FIRST_NAME')) and
+                not any(k in reader for k in (b'INSERT ', b'UPDATE ', b'DELETE ', b'sqlite3_exec', b'tracker-sparql')),
+                'wrong search index reader')
 
 
 def verify_history(tree, meta, late):
@@ -84,7 +103,7 @@ def verify(tree, meta, late):
                 data and len(data) == pin['size'] and sha(data) == pin['sha256'],
                 'wrong PR1.3 session input '+name)
     files = {p for p, entry in tree.rows.items() if not stat.S_ISDIR(entry.mode)} | late.keys()
-    for prefix in ('usr/lib/contactsd-1.0/', 'usr/share/telepathy/clients/',
+    for prefix in ('usr/share/smartsearch/', 'usr/lib/contactsd-1.0/', 'usr/share/telepathy/clients/',
                    'usr/share/dbus-1/services/org.freedesktop.Telepathy.'):
         require({n for n in files if n.startswith(prefix)} == {n for n in PINS if n.startswith(prefix)},
                 'unexpected session component in '+prefix)
@@ -109,10 +128,22 @@ def verify(tree, meta, late):
                 'wrong replay session client')
 
 
+def check_search_peer(text, *, query):
+    owners = re.findall(r'^OWNER SmartSearch pid=([1-9]\d*) uid=1000 gid=1000$', text, re.M)
+    require(len(owners) == 1 and int(owners[0]) > 1, 'missing SmartSearch owner')
+    pid = owners[0]
+    expected = [f'phase=startup pid={pid} listener=1 peers=0 tracker=1 indexed=1']
+    if query:
+        expected.append(f'phase=query pid={pid} listener=1 peers=1 tracker=1 indexed=1')
+    require(re.findall(r'^SEARCH (.*)$', text, re.M) == expected and
+            bool(re.search(r'^WM search=', text, re.M)) == query,
+            'wrong SmartSearch listener, index or client connection')
+
+
 def check_runtime(text, *, replay, history=False):
     records = re.findall(r'^XSESSION (.*)$', text, re.M)
     proof = len(records) == 1 and re.fullmatch(r'ready=1 mute=([01]) imports=0 recover=1 text=7 media=2', records[0])
-    require(proof and not re.search(r'^EXIT (?:ohm-session-agent|contactsd|commhistoryd|clipboard)=', text, re.M),
+    require(proof and not re.search(r'^EXIT (?:ohm-session-agent|contactsd|commhistoryd|clipboard|smartsearch)=', text, re.M),
             'incomplete session interfaces or stopped job')
     exits = re.findall(r'^EXIT (clipboard-put|clipboard-get|birthday-check)=(.*)$', text, re.M)
     require(exits == ([('clipboard-put', '0'), ('clipboard-get', '0'), ('birthday-check', '0')] if replay else []),

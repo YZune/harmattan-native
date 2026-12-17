@@ -13,6 +13,7 @@ import build
 import apps_replay as apps
 import desktop
 import launcher
+import probes
 import message_bus
 import desktop_replay as replay
 import frame_time
@@ -151,7 +152,7 @@ class Desktop(unittest.TestCase):
                 ui.check_desktop_services(bad, fixtures=True)
 
     def test_desktop_clients_must_have_pinned_service_and_desktop_entries(self):
-        services = {'music-suite': 'musicsuite', 'camera-ui': 'maemo.CameraService',
+        services = {'search': 'maemo.meegotouch.ContentSearch', 'music-suite': 'musicsuite', 'camera-ui': 'maemo.CameraService',
                     'call-history': 'telephony.callhistory'}
         for app in desktop.APPS:
             self.assertIn('usr/share/applications/'+app+'.desktop', launcher.ENTRIES)
@@ -268,26 +269,26 @@ class Desktop(unittest.TestCase):
         stable = ui.without_calendar(canvas)
         self.assertEqual(len(stable), len(canvas))
         self.assertEqual(stable.count(0), 80*80*3)
-        self.assertFalse(any(replay.crop(stable, 29, 208, 109, 288)))
+        self.assertFalse(any(replay.crop(stable, 143, 208, 223, 288)))
 
     def test_only_a_valid_calendar_can_change_across_launcher_shots(self):
         first = bytes(480*854*3)
         later = bytearray(first)
-        later[(208*480+29)*3] = 1
+        later[(208*480+143)*3] = 1
         clock = 'CLOCK source=host sample=1735660700 realtime=1735660700'
         names = ('home', 'again')
         days = list(ui.CALENDAR_DATES)
         for index, data in ((30, first), (0, later)):
-            days[index] = ui.sha(replay.crop(data, 29, 208, 109, 288))
+            days[index] = ui.sha(replay.crop(data, 143, 208, 223, 288))
         with patch.object(ui, 'CALENDAR_DATES', days):
             expected = ui.body_digest('home', first, clock, names)
             self.assertEqual(ui.body_digest('again', later, clock, names), expected)
             self.assertNotEqual(ui.body_digest('app', later, '', names), expected)
             with self.assertRaises(ValueError):
                 ui.body_digest('home', later, clock, names)
-            later[(287*480+109)*3] = 2
+            later[(287*480+223)*3] = 2
             self.assertNotEqual(ui.body_digest('again', later, clock, names), expected)
-            later[(287*480+108)*3] = 3
+            later[(287*480+222)*3] = 3
             with self.assertRaises(ValueError):
                 ui.body_digest('again', later, clock, names)
 
@@ -477,9 +478,9 @@ class Desktop(unittest.TestCase):
         self.assertEqual(set(snaps), set(replay.ROLES))
         self.assertEqual(set(replay.ROLES.values()), {'contacts', 'gallery', 'userguide', 'home', 'call-history', 'messaging-ui'})
         self.assertEqual(steps.count('LEAVE_UP('), 1)
-        self.assertEqual(steps.count('PHONE_APP,'), 3)
+        self.assertEqual(steps.count('PHONE_APP)'), 3)
         self.assertTrue({('grob' if app == 'browser' else app) for app in desktop.APPS}
-                        <= set(replay.ROLES.values()) | set(apps.ROLES.values()))
+                        <= set(replay.ROLES.values()) | set(apps.ROLES.values()) | set(probes.SEARCH_ROLES.values()))
         self.assertTrue(set(replay.REGIONS) | set(replay.MENU) <= set(snaps))
         for box, digest in replay.REGIONS.values():
             self.assertRegex(digest, r'^[0-9a-f]{64}$')

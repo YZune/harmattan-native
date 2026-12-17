@@ -1,13 +1,29 @@
-/* ramfs can report no available space to Home's event store. Give just this
- * session a bounded, writable tmpfs and seed the factory-empty calendar. */
+#ifdef WITH_RETAIL_UI
+/* The deterministic archive stores zero timestamps. libcontentaction
+ * skips an association table whose mtime is still zero. Restore the two
+ * factory mtimes on the RAM copies before any PR1.3 client starts. */
+static int association_time(const char *path, time_t mtime) {
+    const struct timespec stamp[2] = {{0, UTIME_OMIT}, {mtime, 0}};
+    return !utimensat(AT_FDCWD, path, stamp, AT_SYMLINK_NOFOLLOW);
+}
+#endif
+
+/* SmartSearch checks statvfs("/home") before opening its index. Mount
+ * the session filesystem there so that it sees the same free space as
+ * Tracker and Home. Keep /home root-owned and /home/user private. */
 static int make_home(void) {
+#ifdef WITH_RETAIL_UI
+    if (!association_time("/usr/share/applications/defaults.list", 0x4f7082b2) ||
+        !association_time("/usr/share/applications/mimeinfo.cache", 0x4fc11740))
+        return 0;
+#endif
     const char *name = "/home/user/.calendar/db";
     int from = open(name, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
     struct stat st;
     if (from < 0 || fstat(from, &st) || !S_ISREG(st.st_mode) || st.st_size != 2315264)
         return 0;
-    if (mount("tmpfs", "/home/user", "tmpfs", MS_NOSUID | MS_NODEV | MS_NOEXEC,
-              "mode=0700,size=96m"))
+    if (mount("tmpfs", "/home", "tmpfs", MS_NOSUID | MS_NODEV | MS_NOEXEC,
+              "mode=0755,size=96m") || mkdir("/home/user", 0700))
         return 0;
     const char *dirs[] = {"/home/user/.config",      "/home/user/.gconf",
                           "/home/user/.cache",       "/home/user/.local",

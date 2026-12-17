@@ -19,6 +19,7 @@ QTM_USE_NAMESPACE
 int main(int argc, char **argv) {
     QCoreApplication app(argc, argv);
     int watch = argc == 2 && !strcmp(argv[1], "--watch") ? 90000 :
+                argc == 2 && !strcmp(argv[1], "--display") ? 40000 :
                 argc == 2 && !strcmp(argv[1], "--lock") ? 20000 : 0;
     if ((argc != 1 && !watch) || getuid() != 1000)
         return 1;

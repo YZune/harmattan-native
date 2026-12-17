@@ -410,6 +410,11 @@
       "sha256": "ac61271b148a6345f68cd0e3a71cd747ced7c02bef2630577c532ccffc2bfbd3",
       "size": 287
     },
+    "etc/init/xsession/smartsearch.conf": {
+      "source": "/etc/init/xsession/smartsearch.conf",
+      "sha256": "c447826faff308cdef3cc64adaf6af38f00edaa61ec10210de5fdaae4db10902",
+      "size": 179
+    },
     "etc/init/xsession/tracker-miner.conf": {
       "source": "/etc/init/xsession/tracker-miner.conf",
       "sha256": "a130e68e3dfb8b35705a970ca3293da40c1ac42405e3dcd7bfa760c94528137e",
@@ -435,6 +440,11 @@
       "sha256": "4647908ddd77c61c3f095e64fd72cd0001076f0c70002272f4bef250fc360dd5",
       "size": 19712
     },
+    "usr/bin/smartsearch": {
+      "source": "/usr/bin/smartsearch",
+      "sha256": "b6d29c0a8b5a9b11bf04b2a94b68c735cd9d1b0f8a4f37dd3a8d19e5dfed3080",
+      "size": 902012
+    },
     "usr/lib/contactsd-1.0/plugins/libbirthdayplugin.so": {
       "source": "/usr/lib/contactsd-1.0/plugins/libbirthdayplugin.so",
       "sha256": "f5af4b2296a09f2cd65c830c386275413099e9814b2f9641fabdbe7320463933",
@@ -455,10 +465,70 @@
       "sha256": "775413ac6b80b3a4fa326e1a4905f818469c74767997e594754fd9a08a6740dd",
       "size": 70
     },
+    "usr/share/dbus-1/services/com.veveo.smartsearch.service": {
+      "source": "/usr/share/dbus-1/services/com.veveo.smartsearch.service",
+      "sha256": "03ea11a3374f3fe22587aef704ef1f6fecc49031ac562b04ba3afc9d26649ae2",
+      "size": 69
+    },
     "usr/share/dbus-1/services/org.freedesktop.Telepathy.Client.CommHistory.service": {
       "source": "/usr/share/dbus-1/services/org.freedesktop.Telepathy.Client.CommHistory.service",
       "sha256": "0faf57f68246acc5149f61c691159b629ce12da96cc1592967586374334da95d",
       "size": 93
+    },
+    "usr/share/smartsearch/.config/aka.cfg": {
+      "source": "/usr/share/smartsearch/.config/aka.cfg",
+      "sha256": "bd57aacb8d8d8bc0012ddafe739d50c394941a8f2d6cbe102d9cc649440ad51b",
+      "size": 10924
+    },
+    "usr/share/smartsearch/.config/analytics.cfg": {
+      "source": "/usr/share/smartsearch/.config/analytics.cfg",
+      "sha256": "df4d63f3f9f2f02e5773993302593ae153804a8704bc6e3a73031336a9898015",
+      "size": 610
+    },
+    "usr/share/smartsearch/.config/app.conf": {
+      "source": "/usr/share/smartsearch/.config/app.conf",
+      "sha256": "366d1ea0b418e7283e05494bd0d3f59df51010ea9d3de946beacdf620904b52d",
+      "size": 61083
+    },
+    "usr/share/smartsearch/.config/common.trie.cfg": {
+      "source": "/usr/share/smartsearch/.config/common.trie.cfg",
+      "sha256": "0a1be61c48e5a000de8bc049da71cdc93bfc42443a583bd630f81bf1d78f55ce",
+      "size": 1374
+    },
+    "usr/share/smartsearch/.config/contact.conf": {
+      "source": "/usr/share/smartsearch/.config/contact.conf",
+      "sha256": "5d752a3f7e9e0051e5ead9cdffc21d5318352706139d1bc7ef835ea0f76d4a25",
+      "size": 131
+    },
+    "usr/share/smartsearch/.config/control.conf": {
+      "source": "/usr/share/smartsearch/.config/control.conf",
+      "sha256": "bf324f0b9df144107ff2fd1684e191aa9a3539daecf4a8bbb2d05999cbc39c97",
+      "size": 66098
+    },
+    "usr/share/smartsearch/.config/country_code.cfg": {
+      "source": "/usr/share/smartsearch/.config/country_code.cfg",
+      "sha256": "67e5d74d28f6a540df1415908aed510548fffa8f09a74b4730c5da2812db9bb5",
+      "size": 3341
+    },
+    "usr/share/smartsearch/.config/device.trie.cfg": {
+      "source": "/usr/share/smartsearch/.config/device.trie.cfg",
+      "sha256": "15538686b8f4454b4babbedaa850ea0e4da41bd3cc3f12cdc6f6222a2737d930",
+      "size": 12785
+    },
+    "usr/share/smartsearch/.config/lang_map.cfg": {
+      "source": "/usr/share/smartsearch/.config/lang_map.cfg",
+      "sha256": "7ce0b34e0809ee10e269a2964e8966e9985cf908797dcad41949c5a892e2301d",
+      "size": 1754
+    },
+    "usr/share/smartsearch/.config/month_day.conf": {
+      "source": "/usr/share/smartsearch/.config/month_day.conf",
+      "sha256": "7233043656db19d47e9547739b3e702c3554396dd8842402e81493e1873309e2",
+      "size": 11131
+    },
+    "usr/share/smartsearch/.config/vtv.cfg": {
+      "source": "/usr/share/smartsearch/.config/vtv.cfg",
+      "sha256": "339ffde87eb4e6c5af275738ebded605fc23b1656785eb83db631b3223d2b194",
+      "size": 3438
     },
     "usr/share/telepathy/clients/CommHistory.client": {
       "source": "/usr/share/telepathy/clients/CommHistory.client",

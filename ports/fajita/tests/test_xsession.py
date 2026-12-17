@@ -23,7 +23,7 @@ class Session(unittest.TestCase):
             key = field.split('=')[0]
             old = next(x for x in self.proof.split() if x.startswith(key+'='))
             self.assertRaises(ValueError, session.check_runtime, self.proof.replace(old, field), replay=False)
-        for job in ('contactsd', 'clipboard', 'commhistoryd', 'ohm-session-agent'):
+        for job in ('contactsd', 'clipboard', 'smartsearch', 'commhistoryd', 'ohm-session-agent'):
             self.assertRaises(ValueError, session.check_runtime, self.proof+f'EXIT {job}=0\n', replay=False)
         for text in ('', self.proof*2, self.proof.rstrip()+' extra\n'):
             self.assertRaises(ValueError, session.check_runtime, text, replay=False)
@@ -39,6 +39,43 @@ class Session(unittest.TestCase):
             self.assertRaises(ValueError, session.check_runtime, self.proof+step, replay=False)
             failed = replay.replace(step, step.replace('=0', '=6'))
             self.assertRaises(ValueError, session.check_runtime, failed, replay=True)
+
+    def test_search_peer_belongs_to_the_original_indexer(self):
+        base = ('OWNER SmartSearch pid=37 uid=1000 gid=1000\n'
+                'SEARCH phase=startup pid=37 listener=1 peers=0 tracker=1 indexed=1\n')
+        query = 'WM search=matches pid=49\nSEARCH phase=query pid=37 listener=1 peers=1 tracker=1 indexed=1\n'
+        session.check_search_peer(base, query=False)
+        session.check_search_peer(base+query, query=True)
+        self.assertRaises(ValueError, session.check_search_peer, base+query, query=False)
+        for bad in ('', query, base, base+query*2, query+base, base+query.replace('37', '49')):
+            self.assertRaises(ValueError, session.check_search_peer, bad, query=True)
+        for key in ('listener', 'tracker', 'indexed', 'peers'):
+            bad = query.replace(key+'=1', key+'=0')
+            self.assertRaises(ValueError, session.check_search_peer, base+bad, query=True)
+
+    def test_search_reader_is_private_to_the_probe(self):
+        tree = image.Tree()
+        tree.file('init', b'desktop', 0o755)
+        tree.file('bin/xbridge', b'desktop', 0o755)
+        probe = dict(probe='search')
+        session.verify_search(tree, {}, {})
+        self.assertRaises(ValueError, session.verify_search, tree, probe, {})
+        reader = (b'sqlite3_open_v2 sqlite3_prepare_v2 /home/user/.cache/tracker/meta.db '
+                  b'/home/user/.smartsearch/vtvmc.db nfo:SoftwareApplication calc.desktop KEYWORDS '
+                  b'nco:PersonContact FIRST_NAME')
+        tree.file(session.SEARCH_CHECK, reader, 0o755)
+        self.assertRaises(ValueError, session.verify_search, tree, {}, {})
+        self.assertRaises(ValueError, session.verify_search, tree, probe, {})
+        tree.rows['init'] = image.Entry(0o100755, b'/bin/search-check /run/search-indexed')
+        tree.rows['bin/xbridge'] = image.Entry(0o100755, b'WM search=')
+        self.assertRaises(ValueError, session.verify_search, tree, probe, {})
+        tree.rows['bin/xbridge'] = image.Entry(0o100755, b'WM search= /run/search-indexed')
+        session.verify_search(tree, probe, {})
+        self.assertRaises(ValueError, session.verify_search, tree, {}, {})
+        self.assertRaises(ValueError, session.verify_search, tree, probe, {session.SEARCH_CHECK: reader})
+        for bad in (reader.replace(b'KEYWORDS', b'bad'), reader+b'INSERT ', reader+b'tracker-sparql'):
+            with patch.dict(tree.rows, {session.SEARCH_CHECK: image.Entry(0o100755, bad)}):
+                self.assertRaises(ValueError, session.verify_search, tree, probe, {})
 
     def test_history_must_finish_in_its_own_probe(self):
         evidence = ('PROCESS HistoryWriter /bin/history-check pid=42 QtGui=1 libcommhistory.so.0=1 emulation=0\n'
@@ -69,7 +106,7 @@ class Session(unittest.TestCase):
             else:
                 tree.file(path, data)
         meta = dict(sources=sources)
-        init = (b'/usr/bin/ohm-session-agent /usr/bin/contactsd /usr/bin/commhistoryd /usr/bin/clipboard '
+        init = (b'/usr/bin/ohm-session-agent /usr/bin/contactsd /usr/bin/commhistoryd /usr/bin/clipboard /usr/bin/smartsearch '
                 b'DBUS_SESSION_BUS_PID /tmp/session_bus_address.user /usr/lib/libfajita-contactsd.so')
         tree.file('init', init, 0o755)
         tree.file('bin/bus-check', b'GetMute hasActiveImports ObserverChannelFilter Recover '
@@ -80,10 +117,13 @@ class Session(unittest.TestCase):
             session.verify(tree, meta, late)
             for path in late:
                 self.assertRaises(ValueError, session.verify, tree, meta, late | {path: b'wrong'})
-            for path in ('usr/lib/contactsd-1.0/plugins/libsim.so', 'usr/share/telepathy/clients/Extra.client',
+            for path in ('usr/share/smartsearch/.config/extra.cfg', 'usr/lib/contactsd-1.0/plugins/libsim.so',
+                         'usr/share/telepathy/clients/Extra.client',
                          'usr/share/dbus-1/services/org.freedesktop.Telepathy.Client.Extra.service'):
                 self.assertRaises(ValueError, session.verify, tree, meta, late | {path: b'extra'})
-            for path in ('usr/share/dbus-1/services/com.nokia.CommHistory.service',
+            for path in ('usr/share/smartsearch/.config/app.conf', 'etc/init/xsession/smartsearch.conf',
+                         'usr/share/dbus-1/services/com.veveo.smartsearch.service',
+                         'usr/share/dbus-1/services/com.nokia.CommHistory.service',
                          'usr/share/telepathy/clients/CommHistory.client', session.ADAPTER):
                 entry = tree.rows[path]
                 with patch.dict(tree.rows, {path: image.Entry(entry.mode, entry.data+b'creds_getpeer')}):

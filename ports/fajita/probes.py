@@ -9,6 +9,8 @@ from image import require, sha
 
 # Final readback time, subsequent shots, expected swipe returns, boosted apps.
 CASES = {
+    'search': (134500, 'book_intro contacts form name saved contact_home locked_again awake search matches zero five calc_home '
+                      'resumed person card final_home', 3, ('contacts', 'search', 'calc')),
     'phone': (42000, 'phone messages compose inbox final_home', 4, ('call-history', 'messaging-ui')),
     'history': (104500, 'phone recent call caller renamed_call cleared messages sender renamed_sender thread '
                        'unread opened updated conversation received empty_thread inbox final_home',
@@ -25,6 +27,68 @@ CASES = {
                   1, ('duicontrolpanel.launch',)),
 }
 CASES['feedback'] = CASES['keyboard']
+
+
+SEARCH_ROLES = {
+    'book_intro': 'contacts', 'contacts': 'contacts', 'form': 'contacts', 'name': 'contacts', 'saved': 'contacts',
+    'search': 'search', 'matches': 'search', 'zero': 'calc', 'five': 'calc', 'resumed': 'search', 'person': 'search',
+    'card': 'contacts',
+}
+SEARCH_CLIENTS = {
+    'Search': ('usr/bin/search', 'libcontentmanager.so.0'),
+    'SearchIndex': ('usr/bin/search', 'libsmartsearch.so'),
+    'Calculator': apps.CLIENTS['Calculator'],
+    'AddressBook': desk.CLIENTS['AddressBook'],
+    'BookInput': desk.CLIENTS['BookInput'],
+    **ui.KEYBOARD_CLIENTS,
+}
+
+
+# Match all search body pixels except the two-pixel caret and the
+# variable date in the third Calendar result. Home checks the day itself.
+SEARCH_PAGES = {
+    'search': (32, '20463a11a3a61d3879a74ec8eb48a645c05540edd9b7a2bf98eea87912662091'),
+    'matches': (95, 'cd16b179f44c1895259dcb18fffb51a21bb1ed2ce65eeefa0845d6eb3c765bc7'),
+    'card': (None, '2d69092c6a78a2d5aaa31d347e33cea7a60be8a477a1a4d44a471d719948fc42'),
+    'person': (65, '3316b9a65790f38683fd302634bde0e43140137f5c90183ba6d2064304522fc0'),
+    'resumed': (32, '3a10a849efac67a96a44b41045cb877212266916355bae7fc059d679e462301c'),
+}
+
+
+def search_body(key, rgb):
+    require(len(rgb) == 854*1440 and key in SEARCH_PAGES, 'unknown search view or wrong resolution')
+    body = bytearray(rgb)
+    caret, _ = SEARCH_PAGES[key]
+    if caret is not None:
+        for y in range(60, 94):
+            start = (480*y+caret)*3
+            body[start:start+6] = bytes(6)
+    if key in ('search', 'resumed'):
+        for y in range(301, 337):
+            start = (480*y+23)*3
+            body[start:start+150] = bytes(150)
+    # The contact sheet fills the screen, including the status area.
+    return sha(body if key == 'card' else body[36*1440:])
+
+
+def check_search_frame(key, rgb):
+    require(search_body(key, rgb) == SEARCH_PAGES[key][1], 'wrong PR1.3 search view '+key)
+
+
+def check_search(text):
+    require(re.findall(r'^\[\w+\] PR1.3 search index (.*)$', text, re.M) == ['rc=0'],
+            'missing successful search database check')
+    rows = re.findall(r'^INDEX (.*)$', text, re.M)
+    row = len(rows) == 1 and re.fullmatch(r'source=([1-9]\d*) indexed=\1 saved=([1-9]\d*) contact=\2', rows[0])
+    require(row and row[1] != row[2], 'wrong application or contact index')
+    pids = {}
+    for key, label in (('search', 'Search'), ('calc', 'Calculator'), ('contacts', 'AddressBook')):
+        found = re.findall(rf'^OWNER {label} pid=([1-9]\d*) uid=1000 gid=1000$', text, re.M)
+        require(len(found) == 1 and int(found[0]) > 1 and found[0] not in pids.values(), 'wrong Search owner '+key)
+        pids[key] = found[0]
+    require(re.findall(r'^WM search=(.*)$', text, re.M) ==
+            [f'{shot} pid={pids[role]}' for shot, role in SEARCH_ROLES.items()], 'wrong search result owner')
+    return dict(application='calc', contact=True)
 
 
 # Include the full alarm list around the 42 x 43 Add button, or the full
@@ -127,7 +191,7 @@ DENSITY = {
 # Invariant regions of the two-pass Qt diagnostic, independent of the
 # original 480 x 854 reference pins. Include the full Calculator display.
 DENSITY_BODIES = {
-    'dense_home': '6f5203a1097ede9460d782ac7186b63e0014b59ea37dab1ca2cf5bc10374cdab',
+    'dense_home': '8aaa82a8634eaaadf3fdb4279dcb79ea8837354b04b1348e03c620e270fee7c9',
     'dense_calc': '67f0d43a2a6853341170b64891a333d63b1193c8e9bc48e1445e455d53bf4e59',
     'dense_settings': 'f700ff9560ff718da8b004c703d3a921b8bf95e16fef6a983889b9143936263f',
 }
@@ -140,7 +204,7 @@ def density_body(name, rgb):
         # edge when Qt filters it. The control checks the original date.
         rgb = bytearray(rgb)
         for row in range(414, 578):
-            start = (row*960 + 56)*3
+            start = (row*960 + 284)*3
             rgb[start:start+164*3] = bytes(164*3)
     # Calculator hides the status bar. Include its entire result area.
     first = 0 if name in ('dense_calc', 'zero', 'five') else 72*2880
@@ -243,6 +307,9 @@ def check_session(session, text, meta):
         ui.check_applet(text, 'dense_settings' if name == 'density' else 'settings', settings)
         clients.update(HomeRaster=('usr/bin/meegotouchhome', adapter), Calculator=apps.CLIENTS['Calculator'],
                        CalcRaster=('usr/bin/calc', adapter), **settings)
+    elif name == 'search':
+        roles.update(SEARCH_ROLES)
+        clients.update(SEARCH_CLIENTS)
     elif name == 'phone':
         roles.update(phone='call-history', messages='messaging-ui', compose='messaging-ui', inbox='messaging-ui')
         clients.update(desk.HISTORY_CLIENTS)
@@ -271,13 +338,14 @@ def check_session(session, text, meta):
         require(launches in (expected, expected+[ui.DCP]), 'unexpected density dispatch')
     else:
         require(launches == ['usr/bin/'+app for app in dispatch], 'unexpected diagnostic dispatch')
-    count = 2 if name == 'lock' else 1
+    count = 2 if name in ('lock', 'search') else 1
     locks = ui.check_locks(text)
     require(locks == dict(opened=count, unlocked=count) and
             re.findall(r'^LOCK mode=locked delay=(.*)$', text, re.M) == ['30']*count and
             re.findall(r'^STANDBY visible=(.*)$', text, re.M) == ['1', '0']*count, 'wrong diagnostic lock sequence')
     ui.device_mode.check_keys(text, ('short',)*(count*2))
-    images = ui.replay_images(text, shots=shots, roles=roles, locked_shots=('lock', 'cancel', 'locked_again'),
+    locked = ('lock', 'cancel', 'locked_again')
+    images = ui.replay_images(text, shots=shots, roles=roles, locked_shots=locked,
                               swipes=swipes, cancelled=int(cancel))
     frames, windows, tags = {}, {}, {}
     doubled = tuple(DENSITY) if name == 'density' else ()
@@ -285,10 +353,12 @@ def check_session(session, text, meta):
         raster = check_raster(text, images, meta.get('retina', False))
         if meta.get('retina'):
             doubled = RASTER_SHOTS
-    home = [k for k in shots if roles[k] == 'home' and k not in ('lock', 'cancel', *doubled)]
+    home = [k for k in shots if roles[k] == 'home' and k not in (*locked, *doubled)]
     for key, window, lock, rgb in ui.verified_frames(session, images, doubled=doubled):
         if roles[key] != 'duicontrolpanel.launch' or name in ('density', 'raster'):
-            require(windows.setdefault(roles[key], window) == window, 'replaced diagnostic window '+key)
+            # openContactCard creates a separate sheet in the same Contacts process.
+            surface = 'card' if name == 'search' and key == 'card' else roles[key]
+            require(windows.setdefault(surface, window) == window, 'replaced diagnostic window '+key)
         if name == 'raster' and key == 'settings':
             initial = rgb
         if name == 'raster' and key == 'middle':
@@ -304,6 +374,10 @@ def check_session(session, text, meta):
             ui.check_render(key, rgb)
         elif key in ('phone', 'messages') or (name == 'phone' and key == 'inbox'):
             desk.check_render('messages' if key == 'inbox' else key, rgb)
+        elif name == 'search' and roles[key] == 'contacts' and key != 'card':
+            desk.check_render(key, rgb)
+        elif name == 'search' and (roles[key] == 'search' or key == 'card'):
+            check_search_frame(key, rgb)
         elif key == 'compose':
             check_recipients(rgb)
         elif name == 'history' and key not in home:
@@ -337,6 +411,8 @@ def check_session(session, text, meta):
             require(frames[key]['body'] == expected, 'wrong double-resolution content '+key)
     if name in ('phone', 'history'):
         desk.check_phone(text, windows['call-history'], windows['home'])
+    if name == 'search':
+        result['search'] = check_search(text)
     if name == 'history':
         result['history'] = check_history(text)
     if name == 'clock':

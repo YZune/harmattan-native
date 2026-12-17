@@ -10,7 +10,8 @@ static const char *const thread_exe[] = {
     "/usr/bin/calc", "/usr/bin/notes", "/usr/bin/clock", "/usr/bin/organiser",
     "/usr/bin/duicontrolpanel.launch", "/usr/bin/contacts",
     "/usr/bin/gallery", "/usr/bin/userguide", "/usr/bin/music-suite",
-    "/usr/bin/call-history", "/usr/bin/messaging-ui", "/usr/bin/camera-ui", "/usr/bin/grob"
+    "/usr/bin/call-history", "/usr/bin/messaging-ui", "/usr/bin/camera-ui", "/usr/bin/grob",
+    "/usr/bin/search"
 };
 #define THREAD_ROLES ((int)(sizeof thread_exe / sizeof thread_exe[0]))
 

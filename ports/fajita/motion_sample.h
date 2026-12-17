@@ -10,7 +10,8 @@ static void save_motion(void);
 /* Compare the uncomposited launcher button with the pre-tap Home, before
  * measuring the translated window. PR1.3 can still be painting the pressed
  * icon and caption when MSGrabber freezes the other X clients. */
-enum { BUTTON_X = 241, BUTTON_Y = 352, BUTTON_W = 112, BUTTON_H = 118 };
+#include "replay_grid.h"
+enum { BUTTON_X = TILE_X(CALC) - 56, BUTTON_Y = TILE_Y(CALC) - 44, BUTTON_W = 112, BUTTON_H = 118 };
 static unsigned char unpressed[BUTTON_H][BUTTON_W*4];
 
 static void remember_button(void) {
