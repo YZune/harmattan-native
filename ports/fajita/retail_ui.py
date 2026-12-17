@@ -17,7 +17,7 @@ import retail_pixels as pixels
 from image import require, sha
 
 CHECK_SECONDS = 150
-PROBES = ('wallpaper', 'phone', 'history', 'search', 'feeds', 'office', 'video', 'accounts', 'keyboard', 'feedback', 'launch', 'lock', 'clock', 'density', 'raster')
+PROBES = ('wallpaper', 'phone', 'history', 'search', 'feeds', 'office', 'video', 'accounts', 'mail', 'keyboard', 'feedback', 'launch', 'lock', 'clock', 'density', 'raster')
 DCP = 'usr/bin/duicontrolpanel.launch'
 LOCK = 'usr/lib/meegotouch/applicationextensions/libsysuid-screenlock-nokia.so'
 MAIN = 'usr/share/applications/duicontrolpanel.desktop'
@@ -716,7 +716,7 @@ CALENDAR_DATES = (
 def without_calendar(rgb):
     blank = bytearray(rgb)
     for row in range(208, 288):
-        start = (row*480 + 143)*3
+        start = (row*480 + 257)*3
         blank[start:start+240] = bytes(240)
     return bytes(blank)
 
@@ -727,7 +727,7 @@ def check_calendar(rgb, text, *, first=True):
     local = int(samples[0]) + 8*3600
     # Allow a Shanghai midnight during startup or the 150 s replay.
     days = {time.gmtime(local + seconds).tm_mday for seconds in (0, 60 if first else 210)}
-    icon = b''.join(rgb[row*1440+143*3:row*1440+223*3] for row in range(208, 288))
+    icon = b''.join(rgb[row*1440+257*3:row*1440+337*3] for row in range(208, 288))
     require(sha(icon) in {CALENDAR_DATES[day-1] for day in days}, 'wrong Calendar icon or day')
 
 
@@ -793,6 +793,7 @@ CLASSES = {'home': 'meegotouchhome/Meegotouchhome',
            'video-suite': 'video-suite/Video-suite',
            'accounts-ui': 'accounts-ui/Accounts-ui',
            'emailplugin': 'emailplugin/Emailplugin',
+           'mail': 'mail/Mail',
            'fajita-power': 'fajita-power/Fajita-power',
            'duicontrolpanel.launch': 'duicontrolpanel.launch/Duicontrolpanel.launch',
            'contacts': 'contacts/Contacts', 'gallery': 'gallery/Gallery', 'userguide': 'userguide/Userguide',

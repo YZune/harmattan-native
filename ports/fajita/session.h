@@ -77,7 +77,7 @@ static pid_t screen_service, timed_pid, store, renderer;
 static pid_t system_bus_pid, session_bus_pid, config_pid, sensor_pid;
 #if defined(PROBE_LOCK)
 #define SENSOR_WINDOW "--lock"
-#elif defined(PROBE_OFFICE) || defined(PROBE_FEEDS) || defined(PROBE_VIDEO) || defined(PROBE_ACCOUNTS) || defined(PROBE_DENSITY) || defined(MOTION_CHECK) || defined(POWER_CHECK)
+#elif defined(PROBE_OFFICE) || defined(PROBE_FEEDS) || defined(PROBE_VIDEO) || defined(PROBE_ACCOUNTS) || defined(PROBE_MAIL) || defined(PROBE_DENSITY) || defined(MOTION_CHECK) || defined(POWER_CHECK)
 /* Include the bright application pages after the dark launcher. */
 #define SENSOR_WINDOW "--display"
 /* The ALS channel can stay at its initial zero through startup.
@@ -1082,6 +1082,18 @@ static void check_view(void) {
 #ifdef PROBE_FEEDS
     if (checked && !unlink("/run/feeds-read"))
         run("PR1.3 feed read", (char *[]){"/bin/feeds-check", "read", NULL}, "FEEDS stage=read");
+#endif
+#ifdef PROBE_MAIL
+    if (checked && !unlink("/run/mail-viewed")) {
+        int mpid = boosted("/usr/bin/fenix", "Mail", "libfenix.so.0");
+        if (mpid > 1)
+            boosted_module(mpid, "/usr/bin/fenix", "MailPlugin", "libfenixmeegotouch.so");
+        run("PR1.3 Mail owner", (char *[]){"/usr/bin/qdbus", "org.freedesktop.DBus", "/org/freedesktop/DBus",
+            "org.freedesktop.DBus.GetConnectionUnixProcessID", "com.nokia.fenix", NULL}, NULL);
+        boosted("/usr/bin/accounts-ui", "MailAccounts", "libNAccountsUI.so.1");
+        run("PR1.3 AccountsUI owner", (char *[]){"/usr/bin/qdbus", "org.freedesktop.DBus", "/org/freedesktop/DBus",
+            "org.freedesktop.DBus.GetConnectionUnixProcessID", "com.nokia.AccountsUI", NULL}, NULL);
+    }
 #endif
 #ifdef PROBE_ACCOUNTS
     if (checked && !unlink("/run/accounts-viewed")) {

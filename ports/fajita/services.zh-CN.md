@@ -299,6 +299,18 @@ Home 通过原版 [accountsui.desktop](launcher.py) 在「视频」和「设置�
 
 2026 年 12 月 18 日，两轮干净的配对 RAM 回放通过了账户专项和 `verify.py --capture --require-hardware --probe accounts`。每轮收到 10 张截图，126 秒后返回 fastboot，仍使用 A 槽且 A/B 状态未变。原版 `accounts-ui` 和 `emailplugin` 进程分别拥有各自的窗口，会话总线的 `com.nokia.AccountsUI` 与 `com.nokia.AccountPlugin.email` 属主与进程一致。界面加载了 `libNAccountsUI.so.1` 和 `libAccountPlugin.so.1`，供应商进程加载了 `libNAccountPlugin.so.1`，本地账户数据库存在。40 帧桌面回放也通过了新的主屏幕参考和全部五张状态菜单遮罩参考，其余已保存区域均一致。本次采用脚本触控和显示缓冲区回读，未确认屏幕可见性或手指触控，也未创建账户、保存凭据、登录、访问网络或打开其他供应商的设置页。
 
+## 邮件
+
+Home 通过原版 [mail.desktop](launcher.py) 在「信息」和「日历」之间启动 Fenix Mail。原版 `Exec` 行使用 invoker、`--global-syms --wait-term --type=m` 和 `/usr/bin/fenix %U`；原版服务文件提供 `com.nokia.fenix`。会话策略开放该名称，启动白名单也包含 `/usr/bin/fenix` 与 AccountSetup 供应商程序。[输入锁](inputs.json)锁定 Fenix 主程序、运行时界面插件 `libfenixmeegotouch.so`、QMF 消息服务、存储管理器以及 IMAP、POP、SMTP 和设置服务插件，同时包含 `qmftool` 和原版 `messageserver.sh`。原版邮件主题（`mail.conf`、`mail.css`、SVG 资源、基础主题中的 38 张图片和 Blanco 覆盖样式）、邮件图标以及 `accountssso`、`activesync`、`common`、`mail`、`transfer` 语言包均已选取。邮件样式表增加了原版 color8 配色图片，使固定的主题配色集合更新为 106 张图片。
+
+原版 QMF Exchange 服务插件 `libmfemail.so` 未包含在镜像中：原版二进制引用了 `_ZN9MfeSource18cancelExternalSyncEv`，而 PR1.3 根文件系统中没有其他文件定义该符号，因此离线 ELF 符号检查会拒绝未修改的插件，除非新增替身实现。因此 Exchange 邮件同步不可用；其余 QMF 服务插件保持锁定。
+
+[隔离回放](mail.py)打开邮件，截取首次设置页，点按原版按钮，并确认 Fenix 通过 D-Bus 账户设置接口以邮件服务过滤条件启动原版 `accounts-ui`。第二张截图是原版供应商列表，包含 Exchange、Google 和其他邮件帐户。检查绑定 Fenix 窗口 `mail/Mail` 与 `com.nokia.fenix` 属主，以及加载的 `libfenix.so.0`、`libfenixmeegotouch.so` 模块；同时绑定独立的 `accounts-ui/Accounts-ui` 窗口、`com.nokia.AccountsUI` 属主和 `libNAccountsUI.so.1` 模块。未启动 `messageserver.sh` 或创建邮箱，未同步、编写或发送邮件，也未尝试在线登录。脚本触控和显示缓冲区回读不能确认屏幕可见性或手指触控。
+
+「邮件」位于第二行第二列，处于「信息」和「日历」之间。日历、时钟、相机、多媒体资料、音乐、视频、账户、设置、计算器、文档、订阅源、备忘和用户指南各顺移一位，相机从第三行开始，用户指南位于第五行第三列。[常驻电源回放](power_replay.py)改为在第五行第四列核对原有的 114 × 144「电源管理」图标。其余桌面区域与旧参考逐像素一致；主屏幕主体、日历图标位置和状态菜单遮罩参考已按配对回读更新。
+
+2026 年 12 月 18 日，两轮干净的配对 RAM 回放通过了邮件专项和 `verify.py --capture --require-hardware --probe mail`。每轮收到 7 张截图，103 秒后返回 fastboot，仍使用 A 槽且 A/B 状态未变。原版 Fenix 进程拥有 `com.nokia.fenix` 并加载了 `libfenix.so.0` 与 `libfenixmeegotouch.so`；账户交接进程拥有 `com.nokia.AccountsUI` 并加载了 `libNAccountsUI.so.1`。40 帧桌面回放也通过了新的主屏幕、日历图标位置和全部五张状态菜单遮罩参考，其余已保存区域均一致。未创建邮箱、未启动 `messageserver.sh`，未验证消息传输、Exchange 同步、在线登录、屏幕可见性或手指触控。
+
 ## 订阅源
 
 [原版启动入口](launcher.py)指定了 `com.nokia.FeedReader`。Home 通过会话 D-Bus 激活应用。固件服务文件经 M booster 启动 `/usr/bin/feedreader -service`，使用原版两张启动图。桌面文件中占位的 `Exec` 保持原样。接入订阅源时，Home 把它排在计算器和备忘录之间。原有 14 个应用的图标和文字均与原先像素一致，包括位置移动的两个应用。拉下状态菜单后，遮罩深浅随位置变化。新参考值覆盖下半屏，包括三个发生变化的位置。

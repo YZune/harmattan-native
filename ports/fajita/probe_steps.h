@@ -18,6 +18,10 @@
     PRESS(31100, 90, 35), SNAP(33700, discarded),
     PRESS(34300, 228, 186), SNAP(35900, chosen),
     PRESS(36400, 390, 35), SNAP(38500, applied),
+#elif defined(PROBE_MAIL)
+    OPEN_TILE(13200, MAIL_APP), SNAP(28000, mail),
+    PRESS(30000, 240, 758), SNAP(38000, mail_accounts),
+    {40500, MAPS, NULL, 0, 0, 0, 0}, LEAVE(43000), SNAP(47000, final_home),
 #elif defined(PROBE_ACCOUNTS)
     OPEN_TILE(13200, ACCOUNTS_APP), SNAP(25000, accounts),
     PRESS(27000, 240, 680), SNAP(33000, providers),

@@ -4248,5 +4248,57 @@
       "size": 1729,
       "source": "/usr/share/accounts/services/youtube-share.service"
     }
+  },
+  "mail_pack": {
+    "usr/bin/fenix": {
+      "sha256": "daf9ae13b4b0937ee84ab5c47ffc57819a79901a344ed9aac1121ffcf9198ce2",
+      "size": 1085340,
+      "source": "/usr/bin/fenix"
+    },
+    "usr/bin/messageserver": {
+      "sha256": "e87f16f60eb906d6068bde4dd4eecae4bc786b7039b931a5cb86ac182cd6c212",
+      "size": 497608,
+      "source": "/usr/bin/messageserver"
+    },
+    "usr/bin/messageserver.sh": {
+      "sha256": "4ea0517c1f4270ea3ca8cec23b1a3eaac3aa47977162562fa20fd9c0dc3f3f95",
+      "size": 229,
+      "source": "/usr/bin/messageserver.sh"
+    },
+    "usr/bin/qmftool": {
+      "sha256": "e94885ac356c7acebdc353d9fe7126cd11e0f7f63c4b8ba203fea9d35c5379ba",
+      "size": 34540,
+      "source": "/usr/bin/qmftool"
+    },
+    "usr/lib/fenixplugin/libfenixmeegotouch.so": {
+      "sha256": "6d7a4a0fc189787009835bd6ef07b92579c79698b236146adc942087fb4005e1",
+      "size": 1282588,
+      "source": "/usr/lib/fenixplugin/libfenixmeegotouch.so"
+    },
+    "usr/lib/qmf/contentmanagers/libqmfstoragemanager.so": {
+      "sha256": "6192e3d0ccab09f285ce7c36c509d30a7b4769f79e3c99fe8cbcf82824d7e9a8",
+      "size": 65948,
+      "source": "/usr/lib/qmf/contentmanagers/libqmfstoragemanager.so"
+    },
+    "usr/lib/qmf/messageservices/libimap.so": {
+      "sha256": "8f343079dd62d81405fb752cb647e2c4b561c751ca352c1cc58b4488a7fd85a8",
+      "size": 1098804,
+      "source": "/usr/lib/qmf/messageservices/libimap.so"
+    },
+    "usr/lib/qmf/messageservices/libpop.so": {
+      "sha256": "7f5348e6e8534814a7b845d749f6005153d32496153958defb496f730e7a1429",
+      "size": 172840,
+      "source": "/usr/lib/qmf/messageservices/libpop.so"
+    },
+    "usr/lib/qmf/messageservices/libqmfsettings.so": {
+      "sha256": "1e644e3bae6ff9b0c637eb4fd939199dd9667d168c39cf7fcfd57cc35c7e77a7",
+      "size": 27948,
+      "source": "/usr/lib/qmf/messageservices/libqmfsettings.so"
+    },
+    "usr/lib/qmf/messageservices/libsmtp.so": {
+      "sha256": "89fdff416607a3b3e95f79df4a32e893d8404ef331883baa9ca452ea7b78c6c9",
+      "size": 164496,
+      "source": "/usr/lib/qmf/messageservices/libsmtp.so"
+    }
   }
 }

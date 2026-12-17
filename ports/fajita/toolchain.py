@@ -381,6 +381,10 @@ def check_elf(tree, scratch):
         # plugin library linked into the original accounts-ui process.
         if name.startswith('usr/lib/AccountsUI/'):
             todo.append('lib/libAccountPlugin.so.1')
+        if name.startswith('usr/lib/fenixplugin/'):
+            todo.append('usr/bin/fenix')
+        if name.startswith('usr/lib/qmf/'):
+            todo.append('usr/bin/messageserver')
         if name.startswith('usr/lib/ngf/'):
             todo.append('usr/bin/ngfd')
         if name.startswith('usr/lib/meegofeedbackd/'):

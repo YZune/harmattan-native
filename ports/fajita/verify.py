@@ -15,6 +15,7 @@ import launcher
 import office
 import video
 import accounts
+import mail
 import frame_time
 import retail_ui
 import sensors
@@ -294,6 +295,7 @@ def _checked_image(folder, *, check_shader, clock_libs=False):
             office.verify(tree, meta, late)
             video.verify(tree, meta, late)
             accounts.verify(tree, meta, late)
+            mail.verify(tree, meta, late)
             sensors.verify(tree, meta, late)
             retail_ui.pulse_service.verify(tree, meta, late)
             retail_ui.feedback.verify(tree, meta)
@@ -399,7 +401,7 @@ def _checked_image(folder, *, check_shader, clock_libs=False):
 
 
 def verify_accents(tree, late, sources):
-    # Pin the sorted paths and contents of all 101 explicit PR1.3 overrides.
+    # Pin the sorted paths and contents of all 106 explicit PR1.3 overrides.
     # A missing stylesheet must not silently shrink the required image set.
     def read(name):
         return late[name] if name in late else tree.resolve(name)
@@ -408,7 +410,7 @@ def verify_accents(tree, late, sources):
     for name in images:
         require(name in sources and sources[name]['source'] == '/'+name, 'missing original accent '+name)
     records = ''.join(name+' '+sha(read(name))+'\n' for name in sorted(images))
-    require(sha(records.encode('ascii')) == '92b98073ec1efe6eda109cc26b9671eca79b33def7bc797a8bc6364c0688054e',
+    require(sha(records.encode('ascii')) == '51e8dd73816cf0b4c57a6348319587f0ffc3c8be612be5d19c914b183603c052',
             'changed PR1.3 app colour references or artwork')
 
 

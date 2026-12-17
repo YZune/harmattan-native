@@ -64,7 +64,7 @@ static void ui_tap(int x, int y) {
 
 #if defined(SETTINGS_CHECK) || defined(APPS_CHECK) || defined(DESKTOP_CHECK) || \
     defined(PROBE_KEYBOARD) || defined(PROBE_FEEDBACK) || defined(PROBE_SEARCH) || \
-    defined(PROBE_OFFICE) || defined(PROBE_VIDEO) || defined(PROBE_ACCOUNTS) || defined(PROBE_FEEDS) || defined(PROBE_HISTORY) || defined(PROBE_DENSITY) || defined(PROBE_RASTER)
+    defined(PROBE_OFFICE) || defined(PROBE_VIDEO) || defined(PROBE_ACCOUNTS) || defined(PROBE_MAIL) || defined(PROBE_FEEDS) || defined(PROBE_HISTORY) || defined(PROBE_DENSITY) || defined(PROBE_RASTER)
 static unsigned long owner_pid(Window window) {
     Atom key = XInternAtom(d, "_NET_WM_PID", True), type;
     unsigned char *data = NULL;
@@ -227,6 +227,18 @@ static void ui_save(const char *label) {
             int fd = open("/run/video-played", O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
             if (fd < 0)
                 printf("UI_TEST failed=video-marker\n");
+            else
+                close(fd);
+        }
+    }
+#endif
+#ifdef PROBE_MAIL
+    if (front == MAIL_APP) {
+        printf("WM mail=%s pid=%lu\n", label, owner_pid(win[front]));
+        if (!strcmp(label, "mail")) {
+            int fd = open("/run/mail-viewed", O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+            if (fd < 0)
+                printf("UI_TEST failed=mail-marker\n");
             else
                 close(fd);
         }
@@ -622,6 +634,11 @@ static void ui_check(long now) {
         expected = EMAIL_SETUP_APP;
     else if (front == ACCOUNTS_APP && expected == EMAIL_SETUP_APP && op->label &&
              !strcmp(op->label, "email_return"))
+        expected = ACCOUNTS_APP;
+#endif
+#ifdef PROBE_MAIL
+    if (front == ACCOUNTS_APP && expected == MAIL_APP && op->label &&
+        !strcmp(op->label, "mail_accounts"))
         expected = ACCOUNTS_APP;
 #endif
     if (front != expected) {
