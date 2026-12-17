@@ -632,6 +632,12 @@ static int physical(int input) {
         return 0;
     for (int i = 0; i < (int)(n / sizeof ev[0]); i++) {
         struct input_event e = ev[i];
+#ifdef WITH_COMPANION
+        /* A real finger always wins. Never combine contacts from two sources. */
+        if ((e.type == EV_SYN && e.code == SYN_DROPPED) ||
+            (e.type == EV_ABS && e.code == ABS_MT_TRACKING_ID && e.value >= 0))
+            pointer_stop(&pointer_state, &finger);
+#endif
         if (e.type == EV_SYN && e.code == SYN_DROPPED) {
             if (ready)
                 cancel_input(&finger);
@@ -673,6 +679,10 @@ static int physical(int input) {
         if (real_events)
             return 1;
 #else
+#ifdef WITH_COMPANION
+        if (pointer_state.count)
+            continue;
+#endif
         int enabled = ready != 0;
 #ifdef WITH_RETAIL_UI
         enabled = enabled && !guard.first;
@@ -848,6 +858,14 @@ int main(int argc, char **argv) {
             status = 5;
             break;
         }
+#ifdef WITH_COMPANION
+        if (pointer_service()) {
+            if (idle_poll)
+                next = msec();
+            responsive = msec() + 1800;
+            light.activity = msec();
+        }
+#endif
 #ifdef UI_CHECK
         if (real_events) {
             printf("UI_TEST stopped=contact\n");
@@ -1068,6 +1086,9 @@ int main(int argc, char **argv) {
 #ifndef WITH_RETAIL_UI
     if (wake.fd >= 0)
         close(wake.fd);
+#endif
+#ifdef WITH_COMPANION
+    pointer_stop(&pointer_state, &finger);
 #endif
     XSync(d, False);
     usleep(60000);

@@ -171,6 +171,11 @@ private struct Screen: View {
                 if let frame {
                     Image(decorative: frame, scale: 1).resizable().aspectRatio(contentMode: .fit)
                         .accessibilityLabel("手机实时画面")
+                        .overlay {
+                            if device.controlling && playing && phase == .active && device.activity.isEmpty {
+                                ControlSurface(send: device.sendTouch)
+                            }
+                        }
                 } else if playing {
                     ProgressView().colorScheme(.dark)
                 }
@@ -180,7 +185,7 @@ private struct Screen: View {
                             .foregroundStyle(playing ? .mint : .white)
                         Spacer()
                         Text(rate).monospacedDigit().foregroundStyle(.white.opacity(0.72))
-                    }.font(.caption).padding(16)
+                    }.font(.caption).padding(16).allowsHitTesting(false)
                     Spacer()
                 }
             }
@@ -188,7 +193,10 @@ private struct Screen: View {
                 Button { playing.toggle() } label: {
                     Label(playing ? "暂停" : "继续", systemImage: playing ? "pause.fill" : "play.fill")
                 }.keyboardShortcut(.space, modifiers: [])
-                Text("360 × 780").foregroundStyle(.secondary)
+                Toggle("允许操控", isOn: Binding(get: { device.controlling }, set: device.allowControl))
+                    .toggleStyle(.switch)
+                    .disabled(!playing || frame == nil || phase != .active)
+                    .help("单击、长按、拖动或从边缘滑入。滚轮和双指滚动可滑动画面，双指捏合可缩放。")
                 Spacer()
                 if let url = device.screenshot {
                     Button("在访达中显示") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
@@ -201,13 +209,17 @@ private struct Screen: View {
                         try? await Task.sleep(for: .seconds(2))
                         copied = false
                     }
-                }
+                }.help("复制手机当前的 1080 × 2340 画面")
                 Button { Task { await device.saveScreen() } } label: {
                     Label("保存截屏…", systemImage: "camera")
                 }.buttonStyle(.borderedProminent)
+                    .help("将手机当前的 1080 × 2340 画面保存为 PNG")
             }
             .padding(16).disabled(!device.activity.isEmpty)
-            .help("截屏始终读取当前手机画面，保存为 1080 × 2340 PNG")
+        }
+        .onDisappear { device.allowControl(false) }
+        .onChange(of: playing && phase == .active && device.activity.isEmpty) { _, enabled in
+            if !enabled { device.allowControl(false) }
         }
         .task(id: playing && phase != .background) {
             guard playing && phase != .background else { rate = ""; return }

@@ -662,6 +662,7 @@ def create(args):
             report['driver_cycle'] = True
     if companion:
         report['companion'] = companion_digest
+        report['companion_touch'] = True
     if trial_plan:
         report['module_trials'] = trial_plan
     if trace:
@@ -780,7 +781,7 @@ def main():
     parser.add_argument('--rehearse-rom', action='store_true',
                         help='rehearse the ROM payload through paired RAM, without storage access to system_b')
     usb.add_argument('--panel-usb', type=checked_id, help='interactive display status and paired payload delivery with --hardware')
-    parser.add_argument('--companion', action='store_true', help='enable a separate authenticated MyDocs and screen channel')
+    parser.add_argument('--companion', action='store_true', help='enable authenticated MyDocs, screen and touch channels')
     parser.add_argument('--panel-state', type=Path, metavar='KO',
                         help='include the pinned, read-only 6T DCS status module in a panel or standalone build')
     parser.add_argument('--ams641rw', type=Path, metavar='KO',

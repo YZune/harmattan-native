@@ -3,6 +3,7 @@
 import contextlib
 import json
 import os
+import queue
 from pathlib import Path
 import sys
 import tempfile
@@ -41,27 +42,54 @@ def checked(config):
     require(file_sha(fastboot) == config['fastbootHash'], 'changed fastboot')
     profile = json.loads((build/'profile.json').read_bytes())
     meta = verify.check_build(build)
-    require('companion' in meta and meta['hardware']['seconds'] == config['seconds'], 'wrong desktop')
+    require(meta.get('companion_touch') and meta['hardware']['seconds'] == config['seconds'], 'wrong desktop')
     paired_boot.check_target(profile, meta, panel=True)
     return build, profile, meta, paired_boot.PairedPhone(profile, fastboot)
 
 
 def serve(channel):
-    emit('ready')
-    # Don't own the interpreter's buffered stdin lock during shutdown.
-    source = open(os.dup(sys.stdin.fileno()), 'rb')
-    while line := source.readline(16384):
-        query = json.loads(line)
-        op, length = query['op'], query['length']
-        require((op in link.OPS or op == 'next') and 0 <= length <= link.LIMIT and
-                (not length or op in ('put', 'rename')), 'invalid client request')
-        extra = source.read(length)
-        require(len(extra) == length, 'incomplete request')
+    # Preview can wait for a flip and Tracker can take seconds. Read pointer
+    # reports independently, without racing two readers on the same stream.
+    jobs = queue.Queue(maxsize=1)
+    failed = threading.Event()
+
+    def ordinary():
         try:
-            fields, payload = channel.request(op, query['path'], extra)
-            emit('reply', payload, **fields)
-        except link.FileError as error:
-            emit('reply', error=error.args[0])
+            while job := jobs.get():
+                try:
+                    fields, payload = channel.request(*job)
+                    emit('reply', payload, **fields)
+                except link.FileError as error:
+                    emit('reply', error=error.args[0])
+        except Exception as error:
+            failed.set()
+            channel.failure(error)
+
+    worker = threading.Thread(target=ordinary, daemon=True)
+    worker.start()
+    emit('ready')
+    with open(os.dup(sys.stdin.fileno()), 'rb') as source:
+        while line := source.readline(16384):
+            if failed.is_set():
+                return
+            query = json.loads(line)
+            op, length = query['op'], query['length']
+            if op == 'touch':
+                require(length == 0, 'unexpected pointer payload')
+                try:
+                    channel.touch.send(query['phase'], query['points'])
+                    emit('touch')
+                except link.FileError as error:
+                    emit('touch', error=error.args[0])
+                continue
+            require((op in link.OPS or op == 'next') and 0 <= length <= link.LIMIT and
+                    (not length or op in ('put', 'rename')), 'invalid client request')
+            extra = source.read(length)
+            require(len(extra) == length, 'incomplete request')
+            jobs.put_nowait((op, query['path'], extra))
+    if not failed.is_set():
+        jobs.put(None)
+    worker.join()
 
 
 def run(config, check_only):

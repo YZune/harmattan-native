@@ -111,7 +111,9 @@ static int gadget(void) {
         return -1;
 #ifdef WITH_COMPANION
     if (mkdir(G "/functions/acm.usb1", 0700) ||
-        symlink(G "/functions/acm.usb1", G "/configs/c.1/acm.usb1"))
+        symlink(G "/functions/acm.usb1", G "/configs/c.1/acm.usb1") ||
+        mkdir(G "/functions/acm.usb2", 0700) ||
+        symlink(G "/functions/acm.usb2", G "/configs/c.1/acm.usb2"))
         return -1;
 #endif
 #ifdef WITH_USB_NET

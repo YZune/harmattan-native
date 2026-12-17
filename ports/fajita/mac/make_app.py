@@ -31,7 +31,7 @@ def main():
     require(platform.system() == 'Darwin' and sys.version_info >= (3, 12), 'use macOS and Python 3.12+')
     build = args.build.resolve(strict=True)
     meta = verify.check_build(build, check_shader=True)
-    require('companion' in meta, 'build with --companion')
+    require(meta.get('companion_touch'), 'rebuild with --companion for the input channel')
     if args.rootfs:
         print('Checked PR1.3 originals', verify.compare_retail(meta, args.rootfs))
     paired_boot.check_target(json.loads((build/'profile.json').read_bytes()), meta, panel=True)
@@ -58,7 +58,7 @@ def main():
     settings.write_text(json.dumps(config, indent=2))
     info = dict(CFBundleIdentifier='org.harmattan.fajita.companion', CFBundleName='Harmattan 助手',
                 CFBundleDisplayName='Harmattan 助手', CFBundlePackageType='APPL', CFBundleExecutable='Companion',
-                CFBundleVersion='2', CFBundleShortVersionString='1.1', LSMinimumSystemVersion='14.0',
+                CFBundleVersion='3', CFBundleShortVersionString='1.2', LSMinimumSystemVersion='14.0',
                 NSHighResolutionCapable=True, CFBundleIconFile='Companion.icns',
                 CFBundleDevelopmentRegion='zh_CN', CFBundleLocalizations=['zh_CN'])
     (app/'Contents/Info.plist').write_bytes(plistlib.dumps(info))

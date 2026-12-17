@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-2.0-only
-"""Private second ACM channel for opt-in, interactive paired desktops."""
+"""Private data and touch ACM channels for opt-in, interactive paired desktops."""
 import hmac
 import os
 import plistlib
@@ -46,6 +46,9 @@ def verify_image(tree, meta, folder):
     require((b'/functions/acm.usb1' in init) == (b'/dev/ttyGS1' in bridge) ==
             (b'/etc/companion-auth' in bridge) == ('etc/companion-auth' in tree.rows) == enabled,
             'unexpected companion channel')
+    touch = 'companion_touch' in meta
+    require((b'/functions/acm.usb2' in init) == (b'/dev/ttyGS2' in bridge) == touch and
+            (not touch or enabled and meta['companion_touch'] is True), 'unexpected input channel')
     if enabled:
         hw = meta.get('hardware') or {}
         require(meta.get('mode') == 'panel' and meta.get('chinese') is True and
@@ -59,7 +62,7 @@ def verify_image(tree, meta, folder):
 
 
 def channels(nodes, device):
-    """Identify both functions by USB interface, never by tty enumeration order."""
+    """Identify each function by USB interface, never by tty enumeration order."""
     matches = [d for d in nodes if d.get('idVendor') == 7531 and d.get('idProduct') == 260 and
                d.get('USB Product Name') == 'Fajita Harmattan RAM' and
                d.get('USB Serial Number', d.get('kUSBSerialNumberString')) == device]
@@ -73,7 +76,7 @@ def channels(nodes, device):
             interface = node.get('bInterfaceNumber')
         if 'IOCalloutDevice' in node:
             path = node['IOCalloutDevice']
-            require(interface in (0, 1, 2, 3) and interface//2 not in found and
+            require(interface in (0, 1, 2, 3, 4, 5) and interface//2 not in found and
                     re.fullmatch(r'/dev/cu\.usbmodem[a-zA-Z0-9_.-]+', path) and path not in found.values(),
                     'unexpected companion interface')
             found[interface//2] = path
@@ -81,7 +84,7 @@ def channels(nodes, device):
             visit(child, interface)
 
     visit(matches[0])
-    return (found[0], found[1]) if len(found) == 2 else None
+    return (found[0], found[1], found[2]) if len(found) == 3 else None
 
 
 HEADER = struct.Struct('<4s16sIIII')
@@ -118,48 +121,7 @@ def pixels(data, op, codec=0):
     return frame
 
 
-class Link:
-    """Exactly one outstanding request. Never retry a mutation or a bad tag."""
-    def __init__(self, key, serve, failure):
-        self.key = key
-        self.serve, self.failure = serve, failure
-        self.started = False
-        self.seq = 0
-        self.preview = None
-
-    def find_status(self, device):
-        tree = subprocess.check_output(['/usr/sbin/ioreg', '-p', 'IOService', '-r',
-             '-c', 'IOUSBHostDevice', '-l', '-a', '-d', '12'], timeout=5)
-        # ioreg emits zero bytes between fastboot disconnect and ACM enumeration.
-        pair = channels(plistlib.loads(tree), device) if tree else None
-        if not pair:
-            return set()
-        status, self.path = pair
-        return {status}
-
-    def observe(self, report):
-        if self.started or b'\nEarly return:' in report or b'\nVIEWER_EXIT=' in report:
-            return
-        if all(row in report for row in (b'\nPACK result=0\n', b'\nMODE desktop=ready\n',
-                                         b'\nPROCESS Swipe /usr/bin/mcompositor ', b' libnokiaswipeextension.so=1 ',
-                                         b'\nPROCESS FileMiner ', b'\nDCS phase=settled ')):
-            self.started = True
-            threading.Thread(target=self.run, daemon=True).start()
-
-    def run(self):
-        try:
-            self.fd = os.open(self.path, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
-            try:
-                tty.setraw(self.fd, termios.TCSANOW)
-                self.write(b'HC01')
-                self.nonce = self.read(16)
-                self.request('list')  # Authenticate the peer before accepting any user data.
-                self.serve(self)
-            finally:
-                os.close(self.fd)
-        except Exception as error:
-            self.failure(error)
-
+class Serial:
     def write(self, data):
         view = memoryview(data)
         while view:
@@ -182,6 +144,83 @@ class Link:
             require(data, 'USB closed')
             value.extend(data)
         return value
+
+
+class TouchChannel(Serial):
+    """One in-flight report, signed separately from media and preview."""
+    phases = ('off', 'on', 'down', 'move', 'up', 'hold')
+
+    def __init__(self, fd, key, nonce):
+        self.fd, self.key, self.nonce = fd, key, nonce
+        self.seq = 0
+
+    def send(self, phase, points=()):
+        require(phase in self.phases and
+                (len(points) in (2, 4) if phase in ('down', 'move') else not points) and
+                all(type(v) is int and 0 <= v < (1080, 2340)[i%2] for i, v in enumerate(points)),
+                'invalid pointer report')
+        self.seq += 1
+        body = struct.pack('<'+'H'*len(points), *points)
+        head = HEADER.pack(b'HT01', self.nonce, self.seq, self.phases.index(phase), len(points)//2, len(body))
+        self.write(head+body+hmac.digest(self.key, head+body, 'sha256'))
+        packet = self.read(HEADER.size+32)
+        head = packet[:HEADER.size]
+        require(hmac.compare_digest(packet[HEADER.size:], hmac.digest(self.key, head, 'sha256')),
+                'bad pointer tag')
+        magic, nonce, seq, status, arg, size = HEADER.unpack(head)
+        require(magic == b'HA01' and nonce == self.nonce and seq == self.seq and not size and not arg,
+                'unexpected pointer acknowledgement')
+        if status:
+            raise FileError(status)
+
+
+class Link(Serial):
+    """Exactly one outstanding request. Never retry a mutation or a bad tag."""
+    def __init__(self, key, serve, failure):
+        self.key = key
+        self.serve, self.failure = serve, failure
+        self.started = False
+        self.seq = 0
+        self.preview = None
+
+    def find_status(self, device):
+        tree = subprocess.check_output(['/usr/sbin/ioreg', '-p', 'IOService', '-r',
+             '-c', 'IOUSBHostDevice', '-l', '-a', '-d', '12'], timeout=5)
+        # ioreg emits zero bytes between fastboot disconnect and ACM enumeration.
+        pair = channels(plistlib.loads(tree), device) if tree else None
+        if not pair:
+            return set()
+        status, self.path, self.input_path = pair
+        return {status}
+
+    def observe(self, report):
+        if self.started or b'\nEarly return:' in report or b'\nVIEWER_EXIT=' in report:
+            return
+        if all(row in report for row in (b'\nPACK result=0\n', b'\nMODE desktop=ready\n',
+                                         b'\nPROCESS Swipe /usr/bin/mcompositor ', b' libnokiaswipeextension.so=1 ',
+                                         b'\nPROCESS FileMiner ', b'\nDCS phase=settled ')):
+            self.started = True
+            threading.Thread(target=self.run, daemon=True).start()
+
+    def run(self):
+        try:
+            self.fd = os.open(self.path, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
+            try:
+                tty.setraw(self.fd, termios.TCSANOW)
+                self.write(b'HC01')
+                self.nonce = self.read(16)
+                self.request('list')  # Authenticate the peer before accepting any user data.
+                control = os.open(self.input_path, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
+                try:
+                    tty.setraw(control, termios.TCSANOW)
+                    self.touch = TouchChannel(control, self.key, self.nonce)
+                    self.serve(self)
+                finally:
+                    os.close(control)
+            finally:
+                os.close(self.fd)
+        except Exception as error:
+            self.failure(error)
 
     def request(self, op, path='', extra=b''):
         name = path.encode()

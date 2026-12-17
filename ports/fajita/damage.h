@@ -129,6 +129,10 @@ static int start_damage(void) {
     return damage != None;
 }
 
+#ifdef WITH_COMPANION
+static int pointer_fd = -1;
+#endif
+
 /* Xlib may already have read a swap off the socket. Do not consume it
  * here. need_frame drains both the notification and ordinary XDamage.
  * Input also wakes this poll when there is no paint to wait for. */
@@ -138,8 +142,13 @@ static inline int poll_redraw(int input, long budget, int listen) {
     listen = listen && damage;
     if (listen && XPending(watch))
         return 1;
-    struct pollfd fds[] = {{input, POLLIN, 0}, {listen ? ConnectionNumber(watch) : -1, POLLIN, 0}};
-    return poll(fds, 2, budget) > 0 && !fds[0].revents && (fds[1].revents & POLLIN);
+    struct pollfd fds[] = {{input, POLLIN, 0}, {listen ? ConnectionNumber(watch) : -1, POLLIN, 0},
+#ifdef WITH_COMPANION
+                           {pointer_fd, POLLIN, 0},
+#endif
+    };
+    return poll(fds, sizeof fds / sizeof fds[0], budget) > 0 && !fds[0].revents &&
+           (fds[1].revents & POLLIN);
 }
 
 static int need_frame(long now, int forced) {

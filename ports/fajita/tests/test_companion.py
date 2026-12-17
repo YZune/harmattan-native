@@ -4,6 +4,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from unittest.mock import patch
 import zlib
@@ -16,6 +17,66 @@ import paired_boot
 
 
 class Companion(unittest.TestCase):
+    def test_touch_during_pending_preview(self):
+        from mac import session
+        waiting, received = threading.Event(), threading.Event()
+        channel = unittest.mock.Mock()
+
+        def preview(*args):
+            waiting.set()
+            if not received.wait(2):
+                raise TimeoutError('touch blocked behind preview')
+            return {}, b''
+
+        def touch(*args):
+            self.assertTrue(waiting.wait(2))
+            received.set()
+
+        channel.request.side_effect = preview
+        channel.touch.send.side_effect = touch
+        with tempfile.TemporaryFile() as source, patch.object(sys, 'stdin', source), patch.object(session, 'emit'):
+            source.write(b'{"op":"next","length":0,"path":""}\n'
+                         b'{"op":"touch","phase":"down","points":[2,300],"length":0}\n')
+            source.seek(0)
+            session.serve(channel)
+        channel.failure.assert_not_called()
+        channel.touch.send.assert_called_once_with('down', [2, 300])
+
+    def test_contact_reports(self):
+        with tempfile.TemporaryDirectory() as folder:
+            exe = Path(folder)/'contacts'
+            subprocess.run(['cc', '-Wall', '-Wextra', '-Werror', PORT/'tests/companion_touch.c',
+                            '-o', exe], check=True)
+            subprocess.run([exe], check=True, timeout=5)
+
+    def test_pointer_wire(self):
+        key, nonce = bytes(range(32)), bytes(range(16))
+        client = link.TouchChannel(None, key, nonce)
+        sent = bytearray()
+        client.write = sent.extend
+
+        def reply(seq, status=0, magic=b'HA01', corrupt=False):
+            head = link.HEADER.pack(magic, nonce, seq, status, 0, 0)
+            tag = hmac.digest(key, head, 'sha256')
+            client.read = unittest.mock.Mock(return_value=head + (bytes(32) if corrupt else tag))
+
+        for phase, points in (('down', []), ('down', [1080, 1]), ('move', [0, -1]), ('up', [1, 2]),
+                              ('move', [2, 1, 0, 2340]), ('hold', [1]), ('shell', [])):
+            with self.assertRaises(ValueError):
+                client.send(phase, points)
+        self.assertFalse(sent)
+        reply(1)
+        client.send('down', [1, 2, 1079, 2339])
+        self.assertEqual(link.HEADER.unpack_from(sent), (b'HT01', nonce, 1, 2, 2, 8))
+        self.assertEqual(sent[-32:], hmac.digest(key, sent[:-32], 'sha256'))
+        reply(2, status=16)
+        with self.assertRaises(link.FileError):
+            client.send('up')
+        for seq, options in [(3, dict(corrupt=True)), (4, dict(magic=b'HR01')), (4, {})]:
+            reply(seq, **options)
+            with self.assertRaises(ValueError):
+                client.send('hold')
+
     def test_preview_publication(self):
         with tempfile.TemporaryDirectory() as folder:
             exe = Path(folder)/'preview'
@@ -78,13 +139,16 @@ class Companion(unittest.TestCase):
                             '-o', exe], check=True)
             subprocess.run([exe], cwd=folder, check=True, timeout=5)
 
-    def test_usb_pair_and_empty_registry(self):
+    def test_usb_channels_and_empty_registry(self):
         def interface(n):
             return dict(IOObjectClass='IOUSBHostInterface', bInterfaceNumber=n,
                         IORegistryEntryChildren=[dict(IOCalloutDevice='/dev/cu.usbmodem'+str(n))])
         device = {'USB Product Name': 'Fajita Harmattan RAM', 'idVendor': 7531, 'idProduct': 260,
-                  'USB Serial Number': 'demo', 'IORegistryEntryChildren': [interface(3), interface(1)]}
-        self.assertEqual(link.channels([device], 'demo'), ('/dev/cu.usbmodem1', '/dev/cu.usbmodem3'))
+                  'USB Serial Number': 'demo', 'IORegistryEntryChildren': [interface(5), interface(3), interface(1)]}
+        self.assertEqual(link.channels([device], 'demo'),
+                         ('/dev/cu.usbmodem1', '/dev/cu.usbmodem3', '/dev/cu.usbmodem5'))
+        self.assertIsNone(link.channels([dict(device, IORegistryEntryChildren=[interface(1), interface(3)])],
+                                        'demo'))
         self.assertIsNone(link.channels([device], 'other'))
         with patch('subprocess.check_output', return_value=b''):
             self.assertFalse(link.Link(None, None, None).find_status('demo'))
@@ -103,7 +167,7 @@ class Companion(unittest.TestCase):
             meta = dict(mode='panel', chinese=True, ams641rw=True, companion=digest,
                         hardware=dict(mcompositor=True, wifi=False))
             link.verify_image(tree, meta, folder)
-            for change in [dict(mode='ui-check'), dict(live_session={}), dict(performance=True),
+            for change in [dict(companion_touch=True), dict(mode='ui-check'), dict(live_session={}), dict(performance=True),
                            dict(hardware=dict(mcompositor=True, wifi=False, resident=True)), dict(probe='launch')]:
                 with self.assertRaises(ValueError):
                     link.verify_image(tree, meta | change, folder)

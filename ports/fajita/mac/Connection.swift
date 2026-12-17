@@ -42,6 +42,42 @@ struct Failure: LocalizedError {
     }
 }
 
+struct TouchReport: Encodable, Equatable, Sendable {
+    enum Phase: String, Encodable, Sendable { case off, on, down, move, up, hold }
+    let op = "touch"
+    let length = 0
+    let phase: Phase
+    let points: [Int]
+
+    init(_ phase: Phase, _ points: [Int] = []) {
+        self.phase = phase
+        self.points = points
+    }
+}
+
+// Keep the first motion after pressing an edge, then only the newest
+// position. Never merge across contact boundaries.
+struct TouchQueue {
+    private(set) var pending: [TouchReport] = []
+    private var moves = 0
+
+    mutating func append(_ report: TouchReport) {
+        if report.phase == .off { pending.removeAll() }
+        if report.phase == .hold && !pending.isEmpty { return }
+        if report.phase == .down { moves = 0 }
+        if report.phase == .move { moves += 1 }
+        if report.phase == .move && moves > 2 && pending.last?.phase == .move {
+            pending[pending.count-1] = report
+        } else {
+            pending.append(report)
+        }
+    }
+
+    mutating func take() -> TouchReport? {
+        pending.isEmpty ? nil : pending.removeFirst()
+    }
+}
+
 private struct Query: Encodable {
     let op, path: String
     let length: Int
@@ -87,6 +123,10 @@ final class Connection {
     var activity = ""
     var screenshot: URL?
     var receiving = false
+    private(set) var controlling = false
+    private let writer = DispatchQueue(label: "org.harmattan.companion.write", qos: .userInteractive)
+    @ObservationIgnored private var touches = TouchQueue()
+    @ObservationIgnored private var touchPending = false
     private var input: FileHandle?
     private var process: Process?
     private var waiting: CheckedContinuation<(Reply, Data), Error>?
@@ -146,6 +186,9 @@ final class Connection {
     }
 
     private func disconnect() {
+        controlling = false
+        touches = TouchQueue()
+        touchPending = false
         ready = false
         remainingUntil = nil
         free = nil
@@ -162,6 +205,16 @@ final class Connection {
         case "timer":
             remainingUntil = Date().addingTimeInterval(Double(config?.seconds ?? 0))
         case "ready": ready = true
+        case "touch":
+            guard ready else { return }
+            touchPending = false
+            if reply.error != nil {
+                touches = TouchQueue()
+                controlling = false
+                error = "触控已中断，请在手机空闲、画面恢复后重新开启操控。"
+            } else {
+                flushTouch()
+            }
         case "reply":
             guard ready else { return }
             if let free = reply.free { self.free = free }
@@ -194,14 +247,48 @@ final class Connection {
         receiving = true
         return try await withCheckedThrowingContinuation { continuation in
             waiting = continuation
-            Task.detached {
-                do {
-                    try input.write(contentsOf: header)
-                    if !bytes.isEmpty { try input.write(contentsOf: bytes) }
-                } catch {
-                    await self.writeFailed(input)
-                }
+            write(header, bytes, to: input)
+        }
+    }
+
+    // Input and data use separate USB functions, but share one pipe into
+    // the supervisor. Serialize each entire request, including file bytes.
+    private func write(_ header: Data, _ bytes: Data, to input: FileHandle) {
+        writer.async {
+            do {
+                try input.write(contentsOf: header)
+                if !bytes.isEmpty { try input.write(contentsOf: bytes) }
+            } catch {
+                Task { @MainActor in self.writeFailed(input) }
             }
+        }
+    }
+
+    func allowControl(_ enabled: Bool) {
+        guard enabled != controlling, ready else { return }
+        controlling = enabled
+        sendTouch(TouchReport(enabled ? .on : .off))
+    }
+
+    func sendTouch(_ report: TouchReport) {
+        guard ready && (controlling || report.phase == .off) else { return }
+        touches.append(report)
+        if touches.pending.count > 12 {
+            allowControl(false)
+            error = "输入响应过慢，已停止操控。"
+            return
+        }
+        flushTouch()
+    }
+
+    private func flushTouch() {
+        guard !touchPending, let input, let report = touches.take() else { return }
+        do {
+            let header = try JSONEncoder().encode(report) + Data([10])
+            touchPending = true
+            write(header, Data(), to: input)
+        } catch {
+            writeFailed(input)
         }
     }
 
@@ -213,6 +300,7 @@ final class Connection {
 
     func saveScreen(copy: Bool = false) async {
         guard activity.isEmpty else { return }
+        allowControl(false)
         activity = "正在截屏…"
         defer { activity = "" }
         do {

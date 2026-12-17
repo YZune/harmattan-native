@@ -9,8 +9,9 @@ Harmattan 助手 is a Chinese-language SwiftUI app for a paired OnePlus 6T. It u
 1. Enter fastboot from the phone's Power menu. Keep USB connected, open Harmattan 助手.app and choose 启动临时桌面. Opening the app alone does not boot the phone. The launcher checks the paired device, boot image, hardware pack, battery and both slots.
 2. 我的文件 shows this session's `/home/user/MyDocs`. Drop or select multiple regular files. Double-click to open a folder or save a file to the Mac. Create folders, rename items or confirm deletion. Only empty directories can be removed. The top-level Pictures and Music directories are reserved. Uploads stop on a duplicate and preserve the existing file. Each file is limited to 48 MiB. The shared 96 MiB home reserves 24 MiB for system use.
 3. 照片 imports into Pictures. JPEGs transfer unchanged. Other readable images become oriented JPEGs from the first frame, up to 4096 pixels on the long edge. 音乐 imports into Music. MP3s transfer unchanged. When LAME is available at packaging time, try local conversion of unprotected M4A, AAC, WAV, AIFF and FLAC files supported by the system decoder. Conversion can discard metadata. Stock Tracker indexes media asynchronously. Refresh to see library-wide counts. Indexing alone does not establish playback.
-4. 屏幕 starts a read-only 360 × 780 preview. The rate counts changed frames received on the Mac. A still screen shows 画面静止. Pause and resume as needed. Screenshots always read the current 1080 × 2340 display page. Copy or save a PNG. The file view also offers a camera button and ⇧⌘S. Mirroring carries no audio or remote touch input.
-5. Wait for the session to finish and check the fastboot return. Closing the Mac window does not end the handset session early. If the connection breaks, leave USB attached and check 会话记录. Avoid automatic retries. Paired return and full desktop verification are reported separately. An idle desktop may produce too few compositor swaps. Check panel visibility, touch and motion by hand separately.
+4. 屏幕 starts a silent 360 × 780 preview. The rate counts changed frames received on the Mac. A still screen shows 画面静止. Pause and resume as needed. Screenshots always read the current 1080 × 2340 display page. Copy or save a PNG. The file view also offers a camera button and ⇧⌘S.
+5. Turn on 允许操控 to control the phone from the preview. It starts off. Click, hold, drag or swipe in from the edge of the phone image. Double-click the standby clock to wake the phone. Use the mouse wheel or two-finger scrolling to pan, and pinch to zoom in supported views. Pausing, leaving the screen view, deactivating the app or taking a screenshot turns control off. Touching the phone takes priority. If interrupted, lift your fingers and enable control again.
+6. Wait for the session to finish and check the fastboot return. Closing the Mac window does not end the handset session early. If the connection breaks, leave USB attached and check 会话记录. Avoid automatic retries. Paired return and full desktop verification are reported separately. An idle desktop may produce too few compositor swaps. Check panel visibility, touch and motion by hand separately.
 
 ## Building locally
 
@@ -37,17 +38,22 @@ The ad hoc signed app contains a snapshot of the pairing tools and local paths. 
 
 ## Data channel and tests
 
-The first ACM interface still handles status and pack delivery. Only the companion build adds a second interface. The host identifies it by pairing ID and USB interface number, checks the current report and looks for the original compositor's Swipe module and the file miner. Each build gets a separate key. Each session uses a random nonce and increasing sequence numbers. Requests and replies use HMAC-SHA256. Payloads are unencrypted. Use a trusted Mac and a direct USB connection.
+The first ACM function handles status and pack delivery. Companion builds add a second for files and frames and a third for touch. Rebuild older two-function images before packaging. The host matches each by pairing ID and USB interface number, checks the current report and looks for the original compositor's Swipe module and the file miner. Each build gets a separate key. Each session uses a random nonce and increasing sequence numbers. Requests and replies use HMAC-SHA256. Payloads are unencrypted. Use a trusted Mac and a direct USB connection.
+
+[AppKit events](ControlSurface.swift) become one or two contacts in panel coordinates. The Mac coalesces unsent motion and ignores trackpad momentum so the original apps handle inertia. Touch travels independently of preview requests. The display thread [accepts reports](../companion_touch.h) during active mirroring and feeds the same input path as the physical panel. PR1.3 mtev and Nokia Swipe retain gesture handling. Missing updates for 450 ms release a held contact. These reports do not count as physical touches.
 
 The [phone worker](../companion.h) forks before graphics and input devices open, closes inherited descriptors and drops to UID 1000 before serving requests. Screenshots read the complete active page. A first or resumed preview can sample that page. On subsequent successful flips, [preview buffers](../companion_preview.h) sample the rows just written and retain other rows from the previous frame. The writer and reader each own a buffer and exchange the latest frame through a third. USB and compression run outside the display thread. The phone waits up to 100 ms for a change and wakes immediately on publication. Sampling stops if the next preview request has not arrived 250 ms after a reply finishes.
 
 [File operations](../companion_files.h) open one directory at a time, reject hidden entries, links and special files, and publish uploads by atomic no-replace rename in the same directory. Only two fixed read-only Tracker counts are available. There is no remote command execution interface.
 
-Run the [offline tests](../../../README.md#check-the-source-offline). Check image handling with the commands below. To test audio conversion, append paths to a WAV file and the LAME executable when running the test program.
+Run the [offline tests](../../../README.md#check-the-source-offline). Check input mapping and image handling with the commands below. To test audio conversion, append paths to a WAV file and the LAME executable when running the media test.
 
 ```sh
 export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
 T="$(mktemp -d)"
+xcrun swiftc -swift-version 6 "$P/mac/Connection.swift" "$P/mac/Media.swift" \
+  "$P/mac/ControlSurface.swift" "$P/mac/tests/ControlTest.swift" -o "$T/control"
+"$T/control"
 xcrun swiftc -swift-version 6 "$P/mac/Connection.swift" "$P/mac/Media.swift" \
   "$P/mac/tests/MediaTest.swift" -o "$T/media"
 "$T/media"

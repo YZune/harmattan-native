@@ -1,11 +1,12 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 /* Separate, authenticated ACM channel on an opt-in paired RAM desktop.
- * The worker owns USB, encoding and files. No host input reaches X or PID 1. */
+ * The worker owns USB, encoding and files. Only authenticated contact reports can reach the panel path. */
 #if !defined(WITH_MCOMPOSITOR) || defined(WITH_RESIDENT) || defined(UI_CHECK) || defined(WITH_WEB)
 #error "Use an isolated interactive desktop for the Mac companion"
 #endif
 #include <dlfcn.h>
 #include <grp.h>
+#include <pthread.h>
 #include <linux/futex.h>
 #include <linux/if_alg.h>
 #include <sys/prctl.h>
@@ -14,6 +15,7 @@
 #include <termios.h>
 #include "companion_files.h"
 #include "companion_preview.h"
+#include "companion_touch.h"
 
 struct share_packet {
     char magic[4];
@@ -28,6 +30,39 @@ static struct {
     struct preview preview;
     unsigned char pixels[W*H*4];
 } *mirror;
+
+static struct pointer_state pointer_state;
+
+/* No privileged descriptors are handed to the USB worker. The local
+ * socket carries a fixed contact report and an acknowledgement from
+ * the display thread after delivery to the normal panel path. */
+static int pointer_service(void) {
+    if (pointer_fd < 0)
+        return 0;
+    long now = msec();
+    int available = ready && !guard.first && !panel.ignore && panel.primary < 0 &&
+                    now < __atomic_load_n(&mirror->until, __ATOMIC_ACQUIRE);
+    for (int i = 0; i < panel.count; ++i)
+        if (panel.slot[i].id >= 0)
+            available = 0;
+    if (pointer_state.enabled && (!available || (pointer_state.count && now >= pointer_state.deadline)))
+        pointer_stop(&pointer_state, &finger);
+    struct pointer_message msg;
+    ssize_t n = recv(pointer_fd, &msg, sizeof msg, MSG_DONTWAIT);
+    if (n < 0 && (errno == EAGAIN || errno == EINTR))
+        return 0;
+    if (n == sizeof msg) {
+        int status = pointer_apply(&pointer_state, &finger, &msg, now, available);
+        if (status)
+            pointer_stop(&pointer_state, &finger);
+        if (send(pointer_fd, &status, sizeof status, MSG_DONTWAIT | MSG_NOSIGNAL) == sizeof status)
+            return !status && msg.phase >= POINTER_DOWN && msg.phase <= POINTER_UP;
+    }
+    pointer_stop(&pointer_state, &finger);
+    close(pointer_fd);
+    pointer_fd = -1;
+    return 0;
+}
 
 static void share_wake(int *word) {
     syscall(SYS_futex, word, FUTEX_WAKE, 1, NULL, NULL, 0);
@@ -160,7 +195,7 @@ static int share_io(int fd, void *data, unsigned n, int sending) {
 
 static int share_mac(int hash, const struct share_packet *head, const unsigned char *data,
                      unsigned char tag[32]) {
-    int fd = accept(hash, NULL, NULL);
+    int fd = accept4(hash, NULL, NULL, SOCK_CLOEXEC);
     if (fd < 0)
         return 0;
     unsigned n = head->size;
@@ -176,6 +211,51 @@ static int share_mac(int hash, const struct share_packet *head, const unsigned c
     return ok;
 }
 
+/* The third ACM function is independent of large preview and file
+ * transfers. Bind every contact to this data session and direction. */
+enum { POINTER_RELAY = 3 };
+static struct {
+    int tty, hash;
+    unsigned char nonce[16];
+} pointer_usb;
+
+static void *pointer_worker(void *unused) {
+    (void)unused;
+    int tty = pointer_usb.tty;
+    for (unsigned seq = 1; seq; ++seq) {
+        struct pollfd wait = {tty, POLLIN, 0};
+        struct share_packet h;
+        struct pointer_message msg = {0};
+        unsigned char tag[32], expected[32], *data = (unsigned char *)msg.xy;
+        if (poll(&wait, 1, -1) <= 0 || !share_io(tty, &h, sizeof h, 0) ||
+            memcmp(h.magic, "HT01", 4) || memcmp(h.nonce, pointer_usb.nonce, 16) ||
+            h.seq != seq || h.arg > 2 || h.size != h.arg*4 ||
+            !share_io(tty, data, h.size, 0) || !share_io(tty, tag, sizeof tag, 0) ||
+            !share_mac(pointer_usb.hash, &h, data, expected))
+            break;
+        unsigned diff = 0;
+        for (unsigned i = 0; i < sizeof tag; ++i)
+            diff |= tag[i] ^ expected[i];
+        if (diff)
+            break;
+        msg.phase = h.op;
+        msg.count = h.arg;
+        int status;
+        if (send(POINTER_RELAY, &msg, sizeof msg, MSG_NOSIGNAL) != sizeof msg ||
+            recv(POINTER_RELAY, &status, sizeof status, 0) != sizeof status)
+            break;
+        memcpy(h.magic, "HA01", 4);
+        h.op = status;
+        h.arg = h.size = 0;
+        if (!share_mac(pointer_usb.hash, &h, data, tag) ||
+            !share_io(tty, &h, sizeof h, 1) || !share_io(tty, tag, sizeof tag, 1))
+            break;
+    }
+    close(POINTER_RELAY);
+    close(tty);
+    return NULL;
+}
+
 static void share_serve(int tty, int hash, int root) {
     unsigned char *body = malloc(SHARE_LIMIT + SHARE_PATH), tag[32], expected[32], nonce[16];
     char hello[4];
@@ -183,6 +263,11 @@ static void share_serve(int tty, int hash, int root) {
     if (!body || poll(&poller, 1, 60000) <= 0 || !share_io(tty, hello, 4, 0) ||
         memcmp(hello, "HC01", 4) || syscall(SYS_getrandom, nonce, 16, 0) != 16 ||
         !share_io(tty, nonce, 16, 1))
+        return;
+    pthread_t controls;
+    pointer_usb.hash = hash;
+    memcpy(pointer_usb.nonce, nonce, 16);
+    if (pthread_create(&controls, NULL, pointer_worker, NULL))
         return;
     for (unsigned seq = 1; seq; ++seq) {
         struct share_packet h;
@@ -232,23 +317,35 @@ static int share_start(void) {
     mirror = mmap(NULL, sizeof *mirror, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
     if (mirror == MAP_FAILED)
         return 0;
+    int pair[2];
+    if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, pair))
+        return 0;
     pid_t parent = getpid(), pid = fork();
-    if (pid)
+    if (pid) {
+        close(pair[1]);
+        pointer_fd = pair[0];
         return pid > 0;
+    }
+    /* Retain only the private panel relay. */
+    if (pair[1] != POINTER_RELAY && dup3(pair[1], POINTER_RELAY, O_CLOEXEC) < 0)
+        _exit(1);
     /* Fork before opening X, DRM and input devices. Drop inherited descriptors
      * including the card endpoint, then keep stdio out of all IPC channels. */
-    if (syscall(SYS_close_range, 0, ~0U, 0) || open("/dev/null", O_RDWR) != 0 ||
-        dup(0) != 1 || dup(0) != 2)
+    if (syscall(SYS_close_range, 0, POINTER_RELAY-1, 0) || syscall(SYS_close_range, POINTER_RELAY+1, ~0U, 0) ||
+        open("/dev/null", O_RDWR) != 0 || dup(0) != 1 || dup(0) != 2)
         _exit(1);
     int tty = open("/dev/ttyGS1", O_RDWR | O_NONBLOCK | O_NOCTTY | O_CLOEXEC);
+    pointer_usb.tty = open("/dev/ttyGS2", O_RDWR | O_NONBLOCK | O_NOCTTY | O_CLOEXEC);
     int key = open("/etc/companion-auth", O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
     struct termios raw;
     unsigned char secret[33];
-    if (tty < 0 || tcgetattr(tty, &raw) || key < 0 || read(key, secret, sizeof secret) != 32)
+    if (tty < 0 || pointer_usb.tty < 0 || tcgetattr(tty, &raw) || key < 0 ||
+        read(key, secret, sizeof secret) != 32)
         _exit(1);
     close(key);
     cfmakeraw(&raw);
-    if (tcsetattr(tty, TCSANOW, &raw) || setgroups(0, NULL) || setgid(1000) || setuid(1000) ||
+    if (tcsetattr(tty, TCSANOW, &raw) || tcsetattr(pointer_usb.tty, TCSANOW, &raw) ||
+        setgroups(0, NULL) || setgid(1000) || setuid(1000) ||
         getuid() != 1000 || prctl(PR_SET_DUMPABLE, 0) || prctl(PR_SET_PDEATHSIG, SIGKILL) ||
         getppid() != parent)
         _exit(1);

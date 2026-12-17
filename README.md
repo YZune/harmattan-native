@@ -6,7 +6,7 @@ Run selected Nokia N9 PR1.3 applications on the **OnePlus 6T (fajita)**. An SDM8
 
 The port has one [offline desktop](ports/fajita/desktop.md). It runs the original Home, applications, [Settings and lock screen](ports/fajita/retail-ui.md) with English and Chinese input. A paired, unlocked OnePlus 6T can run a 2–30 minute RAM session. The [hardware guide](ports/fajita/hardware.md) covers the Adreno 630 display path, internal speaker and device checks.
 
-The [Mac companion](ports/fajita/mac/README.md) manages MyDocs, imports photos and music, mirrors the screen and saves full-resolution PNGs over USB. It requires a paired RAM build with `--companion`. Copy files back to the Mac before the session ends.
+The [Mac companion](ports/fajita/mac/README.md) manages MyDocs, imports photos and music, mirrors the screen with optional mouse and trackpad control and saves full-resolution PNGs over USB. It requires a paired RAM build with `--companion`. Copy files back to the Mac before the session ends.
 
 Every desktop build requires [`--mcompositor PREFIX`](ports/fajita/mcompositor.md). PR1.3 mcompositor and Nokia Swipe own window transitions and edge gestures. The display bridge reads their output. Without the verified driver or compositor the desktop cannot start. The motion replay checks live scanout during launch, Home pans, task editing and menu dismissal.
 
