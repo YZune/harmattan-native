@@ -15,6 +15,7 @@
 - 在 Home 左右滑动切换应用、任务和事件。点图标启动应用，点任务卡恢复窗口。
 - [离线桌面](desktop.zh-CN.md)沿用原版启动器的 5 秒等待时间。通讯录和日历首次打开时显示原版设置向导。
 - 在应用左右边缘内滑或从底部上滑可返回桌面。从顶部下滑可请求关闭。诺基亚 Swipe 负责距离、速度和取消判定，应用自行处理未保存的数据。
+- 可以在记事本中试用原版键盘。交互版默认启用[触控与通知反馈](services.zh-CN.md#触觉反馈)，无需添加测试参数或使用一次性测试配置。
 - RAM 会话时长可设为 120 至 1800 秒。设置、备忘、日历和输入历史只在本轮有效。
 - 桌面上短按电源键锁定，再按一次唤醒。双击待机时钟也能显示完整[锁屏](retail-ui.zh-CN.md)。从边缘向内滑动解锁，锁屏不提供身份验证。解锁后按住电源键 1.5 秒，原版服务会触发关机流程。临时启动会显示原版画面并返回 fastboot。请保持 USB 连接。
 - 时间取自发送镜像前的一次主机 UTC 采样，使用上海时区，含传输和启动延迟。内核电量计通过 ContextKit 提供实时读数。状态栏使用原版 sysuid 和 DSME 心跳服务。未移植通话、相机、系统休眠或完整的后台服务。没有验证闹钟唤醒、同步及其余应用。
@@ -47,7 +48,7 @@
 
 复现已验证配置时，为这台手机设置固定的私有 `PANEL_USB_ID`，格式为 `HT6` 后接十个大写十六进制字符，与构建编号分开。交互会话的[屏幕状态回传](panel_report.h)通过单向 USB 串口发送启动过程、电量、显示驱动状态、筛选后的内核信息和触摸计数。默认版本接受真人操作，不包含自动点击、截图或备忘数据库提取。
 
-构建 AMS641RW 版本时，按[输入锁](inputs.json)指定的地址和摘要，准备 SDM845 源码归档和 v6.19 面板驱动单文件，将本地路径分别设为 `SDM_SOURCE`、`PANEL_SOURCE`。`GNUMAKE` 指向 GNU Make 4.4.1 可执行文件，`NATIVE_SDK` 指向包含 `llvm/bin` 和 `sysroot` 的 SDK 目录。[build_panel.py](build_panel.py) 面向 macOS arm64，使用 Apple Clang 21.0.0 与 OpenHarmony 原生 LLVM 15.0.4 工具链。它从锁定的内核读出 IKCONFIG 配置，由 SDK Clang 生成内置符号导出表，Apple Clang 准备并编译外部模块。常规 RAM 镜像使用两个通过摘要比对的面板模块。桌面构建还需要同一命令生成的[环境光、接近和加速度计驱动](services.zh-CN.md)。请将 `fajita_apds.ko`、`fajita_accel.ko` 与 `fajita_ams641rw.ko` 放在同一目录。同一命令还会生成 `fajita_vibra.ko`，该模块仅打包进两种[触觉专项](services.zh-CN.md#触觉反馈)。只有[配对启动专项](retail-ui.zh-CN.md#在-ram-中切换内核模块)可增加一对锁定的试验模块，或改用[专用 AMS641RW 诊断驱动](retail-ui.zh-CN.md#在-ram-中切换背光代码)。Kbuild 需要数 GiB 本地临时空间。更换工具链可能导致摘要变化。
+构建 AMS641RW 版本时，按[输入锁](inputs.json)指定的地址和摘要，准备 SDM845 源码归档和 v6.19 面板驱动单文件，将本地路径分别设为 `SDM_SOURCE`、`PANEL_SOURCE`。`GNUMAKE` 指向 GNU Make 4.4.1 可执行文件，`NATIVE_SDK` 指向包含 `llvm/bin` 和 `sysroot` 的 SDK 目录。[build_panel.py](build_panel.py) 面向 macOS arm64，使用 Apple Clang 21.0.0 与 OpenHarmony 原生 LLVM 15.0.4 工具链。它从锁定的内核读出 IKCONFIG 配置，由 SDK Clang 生成内置符号导出表，Apple Clang 准备并编译外部模块。常规 RAM 镜像使用两个通过摘要比对的面板模块。桌面构建还需要同一命令生成的[环境光、接近和加速度计驱动](services.zh-CN.md)。请将 `fajita_apds.ko`、`fajita_accel.ko`、`fajita_vibra.ko` 与 `fajita_ams641rw.ko` 放在同一目录。振动模块缺失或摘要不符时，重新运行面板构建命令。只有[配对启动专项](retail-ui.zh-CN.md#在-ram-中切换内核模块)可增加一对锁定的试验模块，或改用[专用 AMS641RW 诊断驱动](retail-ui.zh-CN.md#在-ram-中切换背光代码)。Kbuild 需要数 GiB 本地临时空间。更换工具链可能导致摘要变化。
 
 ```sh
 umask 077

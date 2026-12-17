@@ -184,7 +184,6 @@ def create(args):
     ui_check = getattr(args, 'ui_check', False) or desktop_check or apps_check or power_check or motion_check
     probe = getattr(args, 'probe', None)
     manual_feedback = getattr(args, 'feedback_test', False)
-    haptics = manual_feedback or probe == 'feedback'
     trials = getattr(args, 'hot_time', None)
     live = getattr(args, 'live_session', None)
     companion = getattr(args, 'companion', False)
@@ -238,6 +237,9 @@ def create(args):
         require(probe in retail_ui.PROBES and not (ui_check or performance or resident_mode),
                 'use one isolated offline probe')
         ui_check = True
+    # Keep scripted input, profiling, storage audits and driver trials isolated.
+    desktop_feedback = retail_mode and not (ui_check or performance or live or args.storage_survey)
+    haptics = desktop_feedback or probe == 'feedback'
     require(not motion_check or (gles and not performance),
             'use the uninstrumented original compositor for motion timing')
     require(gles or wireless or modem_check or args.storage_survey or args.acoustic_check or
@@ -350,6 +352,8 @@ def create(args):
         flags.append('-DUI_TRACE=1')
     if haptics:
         flags.append('-DWITH_FEEDBACK=1')
+    if manual_feedback:
+        flags.append('-DFEEDBACK_TEST=1')
     if retina:
         flags.append('-DWITH_RETINA=1')
     if probe:
@@ -694,6 +698,8 @@ def create(args):
         report['trace_version'] = 1
     if manual_feedback:
         report['feedback_test'] = True
+    elif desktop_feedback:
+        report['feedback'] = True
     if retina:
         report['retina'] = True
     if probe:
@@ -733,7 +739,7 @@ def main():
     parser.add_argument('--xorg-inputs', type=Path, metavar='DIR',
                         help='verified display driver sources and headers (default PACKAGES/xorg)')
     parser.add_argument('--mcompositor', type=Path, metavar='PREFIX',
-                        help='build the PR1.3 desktop using the verified Freedreno ES2 prefix')
+                        help='build the PR1.3 desktop using the verified Freedreno ES2 prefix (interactive haptics on by default)')
     parser.add_argument('--hardware', type=Path, metavar='CACHE',
                         help='build a digest-pinned RAM extension with Adreno and speaker support')
     parser.add_argument('--performance', action='store_true',
@@ -756,7 +762,7 @@ def main():
     parser.add_argument('--hot-display', type=Path, nargs=2, metavar='MODULE',
                         help='switch both pinned brightness implementations with the trial AMS641RW driver')
     replay.add_argument('--feedback-test', action='store_true',
-                        help='paired manual haptics test with real touches and no automated events')
+                        help='require motor activity and collect aggregate samples in a one-use paired test')
     parser.add_argument('--retina', action='store_true',
                     help='use 2x Qt text rasterization on the paired offline desktop')
     replay.add_argument('--probe', choices=retail_ui.PROBES,

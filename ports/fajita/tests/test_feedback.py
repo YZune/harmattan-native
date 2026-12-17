@@ -1,4 +1,4 @@
-"""The paired haptics probe must prove both PR1.3 routes all the way to the driver."""
+"""Check ordinary desktop haptics and the two stricter PR1.3 diagnostics."""
 import json
 from pathlib import Path
 import re
@@ -35,7 +35,8 @@ def capture():
         if phase == 'notification':
             rows.append('EXIT ngf-check=0')
         rows.append(f'VIBRA {phase} pid={pid} slots=32 requests={nr} starts={on} stops={on} '
-                    f'play_clear={on} peak={12 if on else 0} active=0 errors=0')
+                    f'full=0 expired={on} drive_us={on*5000} step_us={on*60000} '
+                    f'busy_stop={on} drained={on//2} play_clear={on} peak={12 if on else 0} active=0 errors=0')
     return '\n'.join(rows+['FEEDBACK request=1 reply=1 player=1 maps=1'])+'\n'
 
 
@@ -66,9 +67,18 @@ Relocation section '.rela__patchable_function_entries' at offset 0x50c0 contains
         meta['mode'] = 'panel'
         profile.update(hardware_sha256=meta['hardware']['sha256'])
         self.assertRaises(ValueError, paired_boot.check_target, profile, meta, panel=True)
-        profile['feedback_test'] = True
-        regular = dict(meta)
+        regular = dict(meta, feedback=True)
         del regular['feedback_test']
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root/'boot.img').write_bytes(b'test')
+            with patch.object(paired_boot.PairedPhone, '_transfer') as transfer:
+                for name in ('first', 'second'):
+                    phone = paired_boot.PairedPhone(profile, Path(sys.executable))
+                    phone.boot_once(root, regular, panel_out=root/name)
+                self.assertEqual(transfer.call_count, 2)
+                self.assertFalse((root/'feedback-requested').exists())
+        profile['feedback_test'] = True
         self.assertRaises(ValueError, paired_boot.check_target, profile, regular, panel=True)
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -94,15 +104,53 @@ Relocation section '.rela__patchable_function_entries' at offset 0x50c0 contains
                        dict(mode='standalone'), dict(hardware=meta['hardware'] | {'wifi': True})):
             self.assertRaises(ValueError, retail_ui.mode, meta | change)
 
+    def test_desktop_feedback_is_separate_from_diagnostics(self):
+        from test_probes import manifest
+        meta = manifest('feedback')
+        self.assertRaises(ValueError, retail_ui.mode, meta | dict(feedback=True))
+        del meta['probe']
+        meta.update(mode='panel', feedback=True)
+        self.assertTrue(retail_ui.mode(meta) and feedback.enabled(meta))
+        for change in (dict(feedback=False), dict(feedback_test=True), dict(mode='ui-check'),
+                       dict(performance=True), dict(live_session={}),
+                       dict(hardware=meta['hardware'] | dict(storage_survey=True, boot_audit=True, seconds=120))):
+            self.assertRaises(ValueError, retail_ui.mode, meta | change)
+        for mode, source in [('panel', 'usb'), ('standalone', 'partition')]:
+            info = meta['hardware'] | dict(resident=True, rom=dict(source=source))
+            resident = meta | dict(mode=mode, hardware=info)
+            self.assertTrue(retail_ui.mode(resident) and feedback.enabled(resident))
+        del meta['feedback']
+        self.assertTrue(retail_ui.mode(meta))
+        self.assertFalse(feedback.enabled(meta))
+
+    def test_desktop_allows_idle_but_requires_original_services_and_clean_shutdown(self):
+        text = re.sub(r'^.*(?:Keyboard|ngf-check|VIBRA (?:unlocked|notification|note|text)).*\n',
+                      '', capture(), flags=re.M)
+        self.assertEqual(feedback.check_runtime(text, desktop=True)['starts'], 9)
+        initial = re.search(r'^VIBRA initial (.*)$', text, re.M)[1]
+        idle = re.sub(r'^VIBRA final .*$', 'VIBRA final '+initial, text, flags=re.M)
+        self.assertEqual(feedback.check_runtime(idle, desktop=True)['starts'], 0)
+        self.assertRaises(ValueError, feedback.check_runtime, idle, manual=True)
+        self.assertRaises(ValueError, feedback.check_runtime, idle)
+        for bad in (capture(), text+'EXIT ngf-check=0\n', text+'VIBRA manual '+initial+'\n',
+                    text.replace('VIBRA final', 'missing'), text.replace('slots=32', 'slots=31'),
+                    text.replace('active=0', 'active=1'), text.replace('errors=0', 'errors=1'),
+                    text.replace('stops=9', 'stops=8'), text.replace('maps=1', 'maps=0'),
+                    text.replace('libohm_vibra.so=1', 'libohm_vibra.so=0')):
+            self.assertRaises(ValueError, feedback.check_runtime, bad, desktop=True)
+
     def test_manual_readbacks_are_not_a_notification_or_keyboard_replay(self):
         text = re.sub(r'^.*(?:Keyboard|ngf-check).*\n', '', capture(), flags=re.M)
         text = re.sub(r'VIBRA (unlocked|notification|note|text) ', 'VIBRA manual ', text)
-        self.assertEqual(feedback.check_runtime(text, manual=True), dict(requests=36, starts=9, play_clear=9, peak=12))
+        self.assertEqual(feedback.check_runtime(text, manual=True),
+                         dict(requests=36, starts=9, play_clear=9, peak=12, full=0, expired=9,
+                              drive_us=45000, step_us=540000, busy_stop=9, drained=4))
         self.assertRaises(ValueError, feedback.check_runtime, text)
         self.assertRaises(ValueError, feedback.check_runtime, capture(), manual=True)
         self.assertRaises(ValueError, feedback.check_runtime, text+'EXIT ngf-check=0\n', manual=True)
         silent = re.sub(r'VIBRA manual (.*?) requests=.*? peak=12 ',
-                        r'VIBRA manual \1 requests=0 starts=0 stops=0 play_clear=0 peak=0 ', text)
+                        r'VIBRA manual \1 requests=0 starts=0 stops=0 full=0 expired=0 '
+                        r'drive_us=0 step_us=0 busy_stop=0 drained=0 play_clear=0 peak=0 ', text)
         self.assertRaisesRegex(ValueError, 'no actuator', feedback.check_runtime, silent, manual=True)
         for fault in ('failed=read-enable rc=-110 target=18 observed=-1 shutdown=0',
                       'failed=read-mode rc=-5 target=18 observed=1 status=-1 shutdown=0',
@@ -124,8 +172,8 @@ Relocation section '.rela__patchable_function_entries' at offset 0x50c0 contains
 
     def test_pmic_arming_faults_and_irq_latch(self):
         self.compile_and_run('vibra_pmic')
-        for stage in ('pre-status', 'armed-status', 'read-status', 'idle-status', 'irq-status',
-                      'pre-enable', 'pre-play', 'read-debounce', 'read-limit'):
+        for stage in ('pre-status', 'armed-status', 'brake-status', 'read-status', 'idle-status', 'irq-status',
+                      'pre-enable', 'pre-play', 'read-debounce', 'read-limit', 'read-brake'):
             fault = f'failed={stage} rc=-5 target=18 observed=0 status=8 shutdown=0'
             text = capture().replace('peak=12 active=0 errors=0', 'peak=12 active=0 errors=1 '+fault, 1)
             with self.subTest(stage=stage), self.assertRaisesRegex(ValueError, 'driver fault at unlocked '+fault):
@@ -185,7 +233,12 @@ Relocation section '.rela__patchable_function_entries' at offset 0x50c0 contains
         tree.file(feedback.MODULE, b'driver', 0o600)
         check(haptics=True)
         self.assertRaisesRegex(ValueError, 'unexpected modules', check)
-        self.assertRaisesRegex(ValueError, 'haptics driver mode', check, haptics=True, resident=True)
+        self.assertRaisesRegex(ValueError, 'haptics driver mode', check, haptics=True, embedded=True)
+        self.assertRaisesRegex(ValueError, 'unexpected modules', check, haptics=True, resident=True)
+        with patch.dict(packages.POWER_MODULES, {'charger': (image.sha(b'power'), b'')}, clear=True):
+            tree.file('charger.ko', b'power', 0o600)
+            check(haptics=True, resident=True)
+            del tree.rows['charger.ko']
         tree.rows[feedback.MODULE] = image.Entry(0o100600, b'changed')
         self.assertRaisesRegex(ValueError, 'changed kernel module', check, haptics=True)
 
@@ -204,9 +257,19 @@ Relocation section '.rela__patchable_function_entries' at offset 0x50c0 contains
     def test_original_owners_and_two_disjoint_readbacks(self):
         text = capture()
         self.assertEqual(feedback.check_runtime(text),
-                         dict(requests=36, starts=9, play_clear=9, notification=2, keyboard=4, peak=12))
+                         dict(requests=36, starts=9, play_clear=9, notification=2, keyboard=4, peak=12,
+                              full=0, expired=9, drive_us=45000, step_us=540000, busy_stop=9, drained=4,
+                              notification_drive=dict(requests=6, full=0, expired=2, drive_us=10000, step_us=120000,
+                                                      busy_stop=2, drained=1),
+                              keyboard_drive=dict(requests=24, full=0, expired=4, drive_us=20000, step_us=240000,
+                                                  busy_stop=4, drained=2)))
         for old, new in [('ngf-check=0', 'ngf-check=4'), ('slots=32', 'slots=31'),
                          ('evdev=1', 'timeout=evdev'), ('device=1', 'device=0'),
+                         ('busy_stop=8', 'busy_stop=9'), ('drained=4', 'drained=5'),
+                         ('drained=2', 'drained=0'), ('busy_stop=4', 'busy_stop=3'),
+                         ('full=0', 'full=1'), ('expired=8', 'expired=3'), ('expired=9', 'expired=12'),
+                         ('drive_us=40000', 'drive_us=19999'), ('step_us=480000', 'step_us=480001'),
+                         ('drive_us=5000', 'drive_us=0'), ('step_us=60000', 'step_us=4999'),
                          ('active=0', 'active=3'), ('errors=0', 'errors=2'), ('peak=12', 'peak=19'),
                          ('starts=8 stops=8', 'starts=7 stops=7'), ('starts=3 stops=3', 'starts=1 stops=1'),
                          ('stops=9', 'stops=8'), ('notification pid=', 'notification pid=9'),
@@ -217,3 +280,21 @@ Relocation section '.rela__patchable_function_entries' at offset 0x50c0 contains
                          ('VIBRA text', 'VIBRA note'), ('VIBRA preparing', 'EXIT immvibed=0\nVIBRA preparing')]:
             with self.subTest(old=old), self.assertRaises(ValueError):
                 feedback.check_runtime(text.replace(old, new, 1))
+
+    def test_early_activity_cannot_supply_the_warning_or_keyboard_intervals(self):
+        text = capture()
+        expected = feedback.check_runtime(text)
+
+        def add_early(match):
+            field, count = match.groups()
+            extra = dict(requests=88, starts=3, stops=3, expired=3, drive_us=440000,
+                         step_us=1320000, play_clear=3)
+            return f'{field}={int(count)+extra[field]}'
+
+        first = text.index('VIBRA unlocked')
+        early = text[:first] + re.sub(r'\b(requests|starts|stops|expired|drive_us|step_us|play_clear)=(\d+)',
+                                     add_early, text[first:])
+        result = feedback.check_runtime(early)
+        self.assertEqual(result['requests'], expected['requests']+88)
+        for key in ('notification', 'keyboard', 'notification_drive', 'keyboard_drive'):
+            self.assertEqual(result[key], expected[key])

@@ -7,7 +7,7 @@
 #define VIBRA_MS 6
 #define VIBRA_MAX_STEPS 18
 
-static inline int vibra_steps(const unsigned char *wave)
+static inline int vibra_steps(const unsigned char *wave, bool *brake)
 {
 	int i, delta = 0;
 
@@ -17,6 +17,7 @@ static inline int vibra_steps(const unsigned char *wave)
 	/* The largest forward cycle in the PR1.3 bank differs by 1558
 	 * set bits. Negative cycles request braking, never reverse drive.
 	 * Cap even malformed data at 18 steps of 116 mV. */
+	*brake = delta < 0;
 	if (delta <= 0)
 		return 0;
 	if (delta >= 1558)

@@ -75,7 +75,7 @@ def verify_waves(bank):
 
 
 def enabled(meta):
-    return meta.get('probe') == 'feedback' or meta.get('feedback_test') is True
+    return meta.get('feedback') is True or meta.get('probe') == 'feedback' or meta.get('feedback_test') is True
 
 
 def verify(tree, meta):
@@ -84,9 +84,9 @@ def verify(tree, meta):
     init, bridge = tree.resolve('init'), tree.resolve('bin/xbridge')
     paths = (MODULE, CONFIG+'.original', *LINKS, *PINS)
     require(all((name in tree.rows) == active for name in paths) and
-            ('bin/ngf-check' in tree.rows) == replay and (b'VIBRA manual ' in init) == (active and not replay) and
+            ('bin/ngf-check' in tree.rows) == replay and (b'VIBRA manual ' in init) == ('feedback_test' in meta) and
             (b'/bin/ngf-check' in init) == replay and (b'/run/ui-vibra-' in bridge) == replay,
-            'feedback components outside the isolated probe or incomplete')
+            'feedback components do not match the desktop or diagnostic mode')
     if not active:
         return
     if replay:
@@ -115,19 +115,21 @@ def verify(tree, meta):
             'incomplete PR1.3 feedback path')
 
 
-def check_runtime(text, *, manual=False):
+def check_runtime(text, *, manual=False, desktop=False):
     from retail_ui import client_owners, KEYBOARD_CLIENTS
     import sysuid
 
+    require(not (manual and desktop), 'ambiguous haptics mode')
+    replay = not (manual or desktop)
     roles = CLIENTS | {'Policy': sysuid.CLIENTS['Policy']}
-    if not manual:
+    if replay:
         roles.update(Keyboard=KEYBOARD_CLIENTS['Keyboard'],
                      KeyboardFeedback=('usr/bin/meego-im-uiserver', 'libmeegofeedback.so.0'))
     client_owners(text, roles)
     require(re.findall(r'^module /fajita_vibra\.ko (.*)$', text, re.M) == ['loaded'] and
             re.findall(r'^FEEDBACK (.*)$', text, re.M) == ['request=1 reply=1 player=1 maps=1'] and
             not re.search(r'^EXIT (?:immvibed|ngfd|meegofeedbackd|ohmd)=', text, re.M) and
-            re.findall(r'^EXIT ngf-check=(.*)$', text, re.M) == ([] if manual else ['0']),
+            re.findall(r'^EXIT ngf-check=(.*)$', text, re.M) == (['0'] if replay else []),
             'missing feedback driver, daemon, endpoint or NGF acknowledgement')
     pid = re.search(r'^OWNER TouchSense pid=(\d+) ', text, re.M)[1]
     rows = re.findall(r'^VIBRA (.*)$', text, re.M)
@@ -136,33 +138,48 @@ def check_runtime(text, *, manual=False):
             text.index('VIBRA evdev=1'), 'incomplete haptics setup')
     rows = rows[3:]
     phases = ('initial', 'unlocked', 'notification', 'note', 'text', 'final')
-    if manual:
+    if desktop:
+        phases = ('initial', 'final')
+    elif manual:
         require(3 <= len(rows) <= 14, 'missing or excessive manual feedback reports')
         phases = ('initial',) + ('manual',) * (len(rows)-2) + ('final',)
     require(len(rows) == len(phases), 'incomplete haptics probe')
     counts = {}
-    requests = starts = play_clear = peak = 0
+    previous = dict(requests=0, starts=0, full=0, expired=0, drive_us=0, step_us=0, busy_stop=0, drained=0)
+    play_clear = peak = 0
     for phase, row in zip(phases, rows):
         fault = re.search(r' errors=[1-9]\d* (failed=(?:write-vmax|enable|play|disable|read-mode|read-enable|read-play|'
-                          r'pre-status|pre-enable|pre-play|armed-status|idle-status|irq-status|read-debounce|read-limit|'
+                          r'pre-status|pre-enable|pre-play|armed-status|brake-status|idle-status|irq-status|'
+                          r'read-debounce|read-limit|read-brake|'
                           r'read-status|read-vmax) rc=-?\d+ target=\d+ observed=-?\d+ '
                           r'(?:status=-?\d+ )?shutdown=-?\d+)$', row)
         if fault:
             raise ValueError('haptics driver fault at '+phase+' '+fault[1])
         match = re.fullmatch(rf'{phase} pid={pid} slots=32 requests=(\d+) starts=(\d+) stops=(\d+) '
-                             r'play_clear=(\d+) peak=(\d+) active=0 errors=0', row)
+                             r'full=(\d+) expired=(\d+) drive_us=(\d+) step_us=(\d+) '
+                             r'busy_stop=(\d+) drained=(\d+) play_clear=(\d+) peak=(\d+) active=0 errors=0', row)
         require(match, 'wrong driver owner, wave bank or motor state at '+phase)
-        nr, on, off, clear, level = map(int, match.groups())
-        require(on == off and on >= starts and nr-requests >= on-starts and
-                0 <= clear-play_clear <= on-starts and
+        nr, on, off, full, expired, drive, steps, busy, drained, clear, level = map(int, match.groups())
+        current = dict(requests=nr, starts=on, full=full, expired=expired, drive_us=drive, step_us=steps,
+                       busy_stop=busy, drained=drained)
+        delta = {k: current[k]-previous[k] for k in previous}
+        require(on == off and 0 <= clear-play_clear <= delta['starts'] <= delta['requests'] and
                 peak <= level <= 18 and bool(on) == bool(level), 'invalid haptics counters at '+phase)
-        requests, starts, play_clear, peak = nr, on, clear, level
-        counts[phase] = on
+        require(0 <= delta['full'] <= delta['requests'] and 0 <= delta['expired'] <= delta['requests'] and
+                0 <= delta['drained'] <= delta['busy_stop'] <= delta['starts'] and
+                0 <= delta['drive_us'] <= delta['step_us'] <= level*delta['drive_us'] and
+                bool(delta['drive_us']) == bool(delta['starts']), 'invalid haptics intervals at '+phase)
+        previous, play_clear, peak = current, clear, level
+        counts[phase] = current
+    result = dict(previous, play_clear=play_clear, peak=peak)
+    if desktop:
+        return result
     if manual:
-        require(counts['manual'] > counts['initial'], 'no actuator readback during manual use')
-        return dict(requests=requests, starts=starts, play_clear=play_clear, peak=peak)
-    notification = counts['notification']-counts['unlocked']
-    keyboard = counts['text']-counts['note']
-    require(notification >= 1 and keyboard >= 4, 'missing notification or keyboard motor readback')
-    return dict(requests=requests, starts=starts, play_clear=play_clear,
-                notification=notification, keyboard=keyboard, peak=peak)
+        require(counts['manual']['starts'] > counts['initial']['starts'], 'no actuator readback during manual use')
+        return result
+    for name, start, end in [('notification', 'unlocked', 'notification'), ('keyboard', 'note', 'text')]:
+        interval = {k: counts[end][k]-counts[start][k] for k in previous}
+        result[name] = interval.pop('starts')
+        result[name+'_drive'] = interval
+    require(result['notification'] >= 1 and result['keyboard'] >= 4, 'missing notification or keyboard motor readback')
+    return result

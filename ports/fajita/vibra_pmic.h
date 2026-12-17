@@ -9,7 +9,7 @@ struct vibra_fault {
 	const char *step;
 	int rc, shutdown, observed, status;
 	unsigned int requested;
-	bool play_clear;
+	bool play_clear, busy_stop, drained;
 };
 
 static int vibra_read_field(struct spmi_haptics *hw, struct vibra_fault *fault,

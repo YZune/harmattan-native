@@ -7,11 +7,15 @@ static pid_t imm_pid, ngf_pid, feedback_pid;
 static char vibra_stats[112];
 static int vibra_ready;
 
+#ifdef WITH_USB
 static void send_frame(void);
 static void feedback_checkpoint(void) {
     if (port >= 0)
         send_frame();
 }
+#else
+static void feedback_checkpoint(void) {}
+#endif
 
 /* Keep finit_module and the first evdev open/close out of PID 1. Report
  * each result before entering the next step. Never repeat a failed step. */
@@ -78,13 +82,14 @@ static int vibra_node(void) {
 
 static int vibra_idle(void) {
     struct stat st;
-    char buf[256];
+    char buf[384];
     if (lstat(VIBRA_NODE, &st) || !S_ISCHR(st.st_mode))
         return 0;
     snprintf(vibra_stats, sizeof vibra_stats, "/sys/dev/char/%u:%u/device/device/feedback",
              major(st.st_rdev), minor(st.st_rdev));
     return !get(vibra_stats, buf, sizeof buf) &&
-           !strcmp(buf, "pid=0 slots=0 requests=0 starts=0 stops=0 play_clear=0 peak=0 active=0 errors=0") &&
+           !strcmp(buf, "pid=0 slots=0 requests=0 starts=0 stops=0 full=0 expired=0 "
+                        "drive_us=0 step_us=0 busy_stop=0 drained=0 play_clear=0 peak=0 active=0 errors=0") &&
            !chown(VIBRA_NODE, 0, 1000) && !chmod(VIBRA_NODE, 0660);
 }
 
@@ -111,7 +116,7 @@ done:
 }
 
 static void feedback_counts(const char *phase) {
-    char buf[256];
+    char buf[384];
     say("VIBRA %s %s\n", phase, !get(vibra_stats, buf, sizeof buf) ? buf : "unavailable");
 }
 
@@ -141,7 +146,7 @@ static void start_feedback(void) {
     ngf_pid = launch("/tmp/ngf.log", (char *[]){"/usr/bin/ngfd", NULL});
     feedback_pid = launch("/tmp/mfd.log",
                           (char *[]){"/usr/bin/meegofeedbackd", "--log", "--syslog", NULL});
-    char buf[256], expected[48];
+    char buf[384], expected[48];
     snprintf(expected, sizeof expected, "pid=%d slots=32 ", imm_pid);
     for (int i = 0; i < 100 && imm_pid > 1; ++i) {
         child_status(&imm_pid, "immvibed");
@@ -169,13 +174,13 @@ static void poll_feedback(void) {
         feedback_counts("note");
     if (!unlink("/run/ui-vibra-text"))
         feedback_counts("text");
-#else
+#elif defined(FEEDBACK_TEST)
     /* Bounded aggregate readbacks. No per-key traces on the manual desktop. */
     static long next;
     static unsigned emitted;
-    static char previous[256];
+    static char previous[384];
     if (vibra_ready && emitted < 12 && ms() >= next) {
-        char buf[256];
+        char buf[384];
         next = ms() + 3000;
         if (!get(vibra_stats, buf, sizeof buf) && strstr(buf, " active=0 ") && strcmp(previous, buf)) {
             strcpy(previous, buf);

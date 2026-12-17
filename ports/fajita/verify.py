@@ -1138,7 +1138,7 @@ def _panel(meta, session, *, expired_scan, samples=None, threads=None, motion=No
             text, replay=bool(meta.get('desktop_check')), history=meta.get('probe') == 'history')
         if haptics:
             result['retail_ui']['feedback'] = retail_ui.feedback.check_runtime(
-                text, manual=meta.get('feedback_test', False))
+                text, manual=meta.get('feedback_test', False), desktop=meta.get('feedback', False))
         result['retail_ui']['sensors'] = sensors.check_runtime(text, lock_probe=meta.get('probe') == 'lock')
         photos = desktop.check_index(text, meta)
         if photos is not None:

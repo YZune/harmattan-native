@@ -71,7 +71,7 @@ def verify_payload(tree, lock, kernel, dtb, kernel_power, panel_state=False, ams
         modules['uinput.ko'] = lock['uinput.ko']
     if haptics:
         require(desktop and hardware and ams and panel_state and trials is None and
-                not (resident or embedded or acoustic or live_display or panel_driver or kernel_power),
+                not (embedded or acoustic or live_display or panel_driver or kernel_power),
                 'unexpected haptics driver mode')
         modules['fajita_vibra.ko'] = lock['hardware']['vibra']['sha256']
     require(not embedded or (hardware and not acoustic), 'unexpected embedded hardware mode')
