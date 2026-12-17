@@ -79,7 +79,7 @@ class MessageBus(unittest.TestCase):
                  ('system bus', 'qdbus ListNames', 'services', 'service mapper', 'bus owners')]
         lines.append('BUSES distinct=1')
         for role, (path, module) in bus.PROCESSES.items():
-            gui = role in ('FileMiner', 'ContactsDaemon', 'History', 'Clipboard')
+            gui = role in ('FileMiner', 'ContactsDaemon', 'History', 'Clipboard', 'FeedEngine')
             lines.append(f'PROCESS {role} /{path} pid={pids[role]} QtGui={int(gui)} '
                          f'{module}=1 emulation=0')
         for label, (role, module) in bus.xsession.MODULES.items():
@@ -94,11 +94,11 @@ class MessageBus(unittest.TestCase):
             for name, role in routes.items():
                 lines.append(f'BUS {side} {name} pid={pids[role]} other=0')
         text = '\n'.join(lines)+'\n'
-        self.assertEqual(bus.check_runtime(text), {'system': 11, 'session': 13})
+        self.assertEqual(bus.check_runtime(text), {'system': 11, 'session': 14})
         extra = (f'OWNER Notification pid=700 uid=1000 gid=1000\n'
                  f'BUS system {feedback.SERVICE} pid={pids["Policy"]} other=0\n'
                  f'BUS system {feedback.BACKEND} pid=700 other=0\n')
-        self.assertEqual(bus.check_runtime(text+extra, haptics=True), {'system': 13, 'session': 13})
+        self.assertEqual(bus.check_runtime(text+extra, haptics=True), {'system': 13, 'session': 14})
         self.assertRaises(ValueError, bus.check_runtime, text+extra)
         for wrong in ('', extra.replace('BUS system', 'BUS session'),
                       extra.replace(f'pid={pids["Policy"]}', 'pid=700'), extra.replace('other=0', 'other=1')):
@@ -113,6 +113,8 @@ class MessageBus(unittest.TestCase):
                     text.replace('libohm_media.so=1', 'libohm_media.so=0'),
                     text.replace('libbirthdayplugin.so=1', 'libbirthdayplugin.so=0'),
                     text.replace('libtelepathy-qt4.so.1=1', 'libtelepathy-qt4.so.1=0'),
+                    text.replace('BUS session com.nokia.FeedEngine', 'BUS system com.nokia.FeedEngine'),
+                    text.replace('libFeedsCore.so.1=1', 'libFeedsCore.so.1=0'),
                     text.replace('/usr/bin/clipboard', '/usr/bin/other'),
                     text.replace('BatteryAddon pid=', 'BatteryAddon pid=9', 1),
                     text.replace('uid=1002', 'uid=1000'),

@@ -1,6 +1,6 @@
 /* Offline subset of group-load-launcher, after the Home launch.
  * Keep PR1.3 job order and the session user's environment. */
-static pid_t miner, session_agent, contactsd, history, clipboard, smartsearch;
+static pid_t miner, session_agent, contactsd, history, clipboard, smartsearch, feedengine;
 #ifdef PROBE_HISTORY
 static pid_t history_check;
 #endif
@@ -24,6 +24,8 @@ static void start_session_jobs(void) {
     history = launch("/tmp/commhistoryd.log", (char *[]){"/usr/bin/commhistoryd", NULL});
     clipboard = launch("/tmp/clipboard.log", (char *[]){"/usr/bin/clipboard", NULL});
     smartsearch = launch("/tmp/smartsearch.log", (char *[]){"/usr/bin/smartsearch", NULL});
+    /* Offline member of group-nw-apps. Do not start the radio jobs. */
+    feedengine = launch("/tmp/feedengine.log", (char *[]){"/usr/bin/feedengine", NULL});
 }
 
 static void report_session_jobs(void) {
@@ -38,6 +40,7 @@ static void report_session_jobs(void) {
     process_report(history, "History", "libcommhistory.so.0");
     process_report(history, "HistoryObserver", "libtelepathy-qt4.so.1");
     process_report(smartsearch, "SmartSearch", "libtracker-sparql-0.10.so");
+    process_report(feedengine, "FeedEngine", "libFeedsCore.so.1");
     process_report(clipboard, "Clipboard", "libQtGui.so.4");
 #ifdef PROBE_HISTORY
     history_check = launch("/dev/null", (char *[]){"/bin/history-check", NULL});
@@ -54,6 +57,7 @@ static void poll_session_jobs(void) {
     child_status(&history, "commhistoryd");
     child_status(&clipboard, "clipboard");
     child_status(&smartsearch, "smartsearch");
+    child_status(&feedengine, "feedengine");
 #ifdef PROBE_HISTORY
     child_status(&history_check, "history-check");
 #endif

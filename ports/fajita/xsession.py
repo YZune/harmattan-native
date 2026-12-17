@@ -12,10 +12,14 @@ LATE = {p: dict(size=v['size'], sha256=v['sha256']) for p, v in PINS.items()
 ADAPTER = 'usr/lib/libfajita-contactsd.so'
 CHECK = 'bin/session-check'
 HISTORY_CHECK = 'bin/history-check'
+FEEDS_CHECK = 'bin/feeds-check'
+FEED_UTILITY = 'usr/bin/feed-utility'
+FEED_UTILITY_SHA = '5402c8c70e8bae96d4ddb90352736e4063f80b48907fefb68d8d5e74143ee049'
 SEARCH_CHECK = 'bin/search-check'
 HISTORY_LIB = 'lib/libcommhistory.so.0'
 HISTORY_SHA = '7e36dc5de9abb80e789304ec5c36c436dc80cd2d578d6581ae8b98eed5e671f0'
 ROUTES = {
+    'com.nokia.FeedEngine': 'FeedEngine',
     'org.freedesktop.ohm_session_agent': 'SessionAgent',
     'org.maemo.Playback.Manager': 'Policy',
     'com.nokia.contactsd': 'ContactsDaemon',
@@ -23,6 +27,7 @@ ROUTES = {
     'org.freedesktop.Telepathy.Client.CommHistory': 'History',
 }
 PROCESSES = {
+    'FeedEngine': ('usr/bin/feedengine', 'libFeedsCore.so.1'),
     'SmartSearch': ('usr/bin/smartsearch', 'libtracker-sparql-0.10.so'),
     'SessionAgent': ('usr/bin/ohm-session-agent', 'libdbus-1.so.3'),
     'ContactsDaemon': ('usr/bin/contactsd', 'libbirthdayplugin.so'),
@@ -42,6 +47,28 @@ MODULES = {
 def select(retail):
     for name, pin in PINS.items():
         retail.include(pin['source'], executable=name in LATE)
+
+
+def verify_feeds(tree, meta, late):
+    enabled = meta.get('probe') == 'feeds'
+    init, bridge = tree.resolve('init'), tree.resolve('bin/xbridge')
+    require((FEED_UTILITY in meta['sources']) == (b'/bin/feeds-check' in init)
+            == (b'WM feeds=' in bridge) == (b'/run/feeds-read' in bridge)
+            == (b'/run/feeds-read' in init) == enabled, 'wrong feed replay')
+    for name in (FEED_UTILITY, FEEDS_CHECK):
+        require(name not in late and (name in tree.rows) == enabled and
+                (not enabled or tree.rows[name].mode == 0o100755), 'misplaced feed probe '+name)
+    if enabled:
+        require(meta['sources'][FEED_UTILITY] == dict(source='/'+FEED_UTILITY, sha256=FEED_UTILITY_SHA)
+                and sha(tree.resolve(FEED_UTILITY)) == FEED_UTILITY_SHA, 'wrong PR1.3 feed utility')
+        check = tree.resolve(FEEDS_CHECK)
+        require(all(k in check for k in (b'/usr/bin/feed-utility', b'/usr/bin/tracker-sparql',
+                                          b'com.nokia.FeedReader', b'com.nokia.FeedEngine',
+                                          b'nie:isLogicalPartOf', b'nmo:isRead', b'https://example.invalid/one',
+                                          b'/tmp/feeds-XXXXXX.xml', b'rssatom', b'unsubscribe',
+                                          b'FEEDS subscriptions=2,3,2'))
+                and not any(k in check for k in (b'--update', b'INSERT ', b'DELETE ', b'sqlite3_')),
+                'wrong feed data path')
 
 
 def verify_search(tree, meta, late):
@@ -103,7 +130,9 @@ def verify(tree, meta, late):
                 data and len(data) == pin['size'] and sha(data) == pin['sha256'],
                 'wrong PR1.3 session input '+name)
     files = {p for p, entry in tree.rows.items() if not stat.S_ISDIR(entry.mode)} | late.keys()
-    for prefix in ('usr/share/smartsearch/', 'usr/lib/contactsd-1.0/', 'usr/share/telepathy/clients/',
+    for prefix in ('usr/share/feedengine/', 'usr/lib/feedengine/', 'usr/lib/feedreader/',
+                   'etc/xdg/feedreader/', 'etc/xdg/feedengine/', 'usr/share/smartsearch/',
+                   'usr/lib/contactsd-1.0/', 'usr/share/telepathy/clients/',
                    'usr/share/dbus-1/services/org.freedesktop.Telepathy.'):
         require({n for n in files if n.startswith(prefix)} == {n for n in PINS if n.startswith(prefix)},
                 'unexpected session component in '+prefix)
@@ -143,7 +172,7 @@ def check_search_peer(text, *, query):
 def check_runtime(text, *, replay, history=False):
     records = re.findall(r'^XSESSION (.*)$', text, re.M)
     proof = len(records) == 1 and re.fullmatch(r'ready=1 mute=([01]) imports=0 recover=1 text=7 media=2', records[0])
-    require(proof and not re.search(r'^EXIT (?:ohm-session-agent|contactsd|commhistoryd|clipboard|smartsearch)=', text, re.M),
+    require(proof and not re.search(r'^EXIT (?:ohm-session-agent|contactsd|commhistoryd|clipboard|smartsearch|feedengine)=', text, re.M),
             'incomplete session interfaces or stopped job')
     exits = re.findall(r'^EXIT (clipboard-put|clipboard-get|birthday-check)=(.*)$', text, re.M)
     require(exits == ([('clipboard-put', '0'), ('clipboard-get', '0'), ('birthday-check', '0')] if replay else []),

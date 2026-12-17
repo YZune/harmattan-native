@@ -4,7 +4,7 @@ from image import require, sha
 
 APPS = tuple('usr/bin/'+name for name in ('calc', 'notes', 'clock', 'organiser', 'duicontrolpanel.launch',
                                          'contacts', 'gallery', 'music-suite', 'userguide',
-                                         'call-history', 'messaging-ui', 'camera-ui', 'grob', 'search'))
+                                         'call-history', 'messaging-ui', 'camera-ui', 'grob', 'search', 'feedreader'))
 HISTORY_APPS = ('usr/bin/call-history', 'usr/bin/messaging-ui')
 CONTACT_CLIENTS = ('usr/bin/contacts', *HISTORY_APPS)
 
@@ -23,6 +23,22 @@ RUNTIME = {
 
 SPLASH = 'usr/share/themes/blanco/meegotouch/images/splash/meegotouch-'
 ENTRIES = {
+    'usr/share/applications/feedreader.desktop':
+        '18ee233d752116c631fff974bbdca822662d56744bbfb957e3094a5faae2838c',
+    'usr/share/dbus-1/services/com.nokia.FeedReader.service':
+        '1a5725228bfcdb6fa89f941b64561992659f20be6c6edc63070be9701208c8a3',
+    'usr/share/themes/blanco/meegotouch/icons/icon-l-rss-main-view.png':
+        'e8c03dc00294764b5772784941778b91cddc62b5cb3ab98e1a3aee39d999625c',
+    'usr/share/themes/blanco/meegotouch/icons/icon-l-rss.png':
+        '8cb04ddc25f40b20f10b15ad88b5f527a0b207db78d5cabe5da04ab893b74bdd',
+    'usr/share/themes/blanco/meegotouch/images/feeds-ui/meegotouch-empty-feeds-white-landscape.jpg':
+        'd3a3c33bef25c80d482f25ef06efb02aac6c3aa0780d1502c4c0e67f9267df2b',
+    'usr/share/themes/blanco/meegotouch/images/feeds-ui/meegotouch-empty-feeds-white-portrait.jpg':
+        '4edeeb99ad6681bd15fec552b130233afc2e41fd90252926044c13401ff94622',
+    'usr/share/themes/blanco/meegotouch/images/feeds-ui/meegotouch-feeds-header.png':
+        '558b09d22bec2dbc949d4b35ec18d3407e9180cb4ad7c78d8c813bc3e902395f',
+    'usr/share/themes/blanco/meegotouch/images/feeds-ui/meegotouch-feeds-splash-main.jpg':
+        '726c93dcaf324d42845d3d02695740353baf592e8c6f22d189df108bfcc0c3e5',
     'usr/share/applications/search.desktop':
         '3d2412005850999fd45c272287b22f570703a9c638bfc747401f746022176138',
     'usr/share/dbus-1/services/com.nokia.maemo.meegotouch.ContentSearch.service':

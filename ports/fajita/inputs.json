@@ -400,10 +400,20 @@
       "sha256": "0a0e860e312bea78477764f10308708ae322680ee13ff8b514b3eba49c28b373",
       "size": 2385
     },
+    "etc/init/xsession/feedengine.conf": {
+      "source": "/etc/init/xsession/feedengine.conf",
+      "sha256": "266ab8ae7c92b450ffc299665fa17ab44c670e6929612b5c4625a6721298bd66",
+      "size": 265
+    },
     "etc/init/xsession/group-load-launcher.conf": {
       "source": "/etc/init/xsession/group-load-launcher.conf",
       "sha256": "2880029921f79090f393e9e93dedb320e6d418411a114855bdc5f62f14595803",
       "size": 1025
+    },
+    "etc/init/xsession/group-nw-apps.conf": {
+      "source": "/etc/init/xsession/group-nw-apps.conf",
+      "sha256": "b4ff87c355cd72dc4974f6f720abdfc837ec6dcef34fa28e4c6e6290c0412a66",
+      "size": 1167
     },
     "etc/init/xsession/ohm-session-agent.conf": {
       "source": "/etc/init/xsession/ohm-session-agent.conf",
@@ -420,6 +430,36 @@
       "sha256": "a130e68e3dfb8b35705a970ca3293da40c1ac42405e3dcd7bfa760c94528137e",
       "size": 203
     },
+    "etc/xdg/feedengine/launch.conf": {
+      "source": "/etc/xdg/feedengine/launch.conf",
+      "sha256": "bcfee8e69b65b7b71da3e7658f445a6cf24a2e0d13369b97f09b7353117ddd30",
+      "size": 121
+    },
+    "etc/xdg/feedengine/logger.conf": {
+      "source": "/etc/xdg/feedengine/logger.conf",
+      "sha256": "c4eadf7eab305f60417b63bf1f4f6a8b50b2584f70ae53fb2b7a3f8c4db4ed21",
+      "size": 1797
+    },
+    "etc/xdg/feedengine/settings.conf": {
+      "source": "/etc/xdg/feedengine/settings.conf",
+      "sha256": "08ff44a622c9833b1d3da1326a43360e2eb1a022ace1806af10a75d37df5491b",
+      "size": 178
+    },
+    "etc/xdg/feedreader/feedeventssettings.conf": {
+      "source": "/etc/xdg/feedreader/feedeventssettings.conf",
+      "sha256": "3d78135ef9543919a3e5a4810c475d512f73e3bc6f00b8878647548b4ae56daa",
+      "size": 56
+    },
+    "etc/xdg/feedreader/feeds-default-feeds.opml": {
+      "source": "/etc/xdg/feedreader/feeds-default-feeds.opml",
+      "sha256": "95265cf638c913af06c94dd8f27631c827d9213e5c69b9c3b5ed12a970841990",
+      "size": 361
+    },
+    "etc/xdg/feedreader/settings.conf": {
+      "source": "/etc/xdg/feedreader/settings.conf",
+      "sha256": "79130ac2f68aadbb29b2c16068508c0aefb6459be5b09e868855ae980e16ffc9",
+      "size": 148
+    },
     "usr/bin/clipboard": {
       "source": "/usr/bin/clipboard",
       "sha256": "1e54f9010090f22297582e4710647455f4d274a9b1c1c90d527dffa23b0ea534",
@@ -434,6 +474,11 @@
       "source": "/usr/bin/contactsd",
       "sha256": "dbe02cb57c12757ab3291ba9490397c35486929658e297fa93116a0e5020a0ad",
       "size": 230560
+    },
+    "usr/bin/feedengine": {
+      "source": "/usr/bin/feedengine",
+      "sha256": "d5737de78e5d0f38197167d161538b10716712964290c679eac06b1e282573d7",
+      "size": 1180572
     },
     "usr/bin/ohm-session-agent": {
       "source": "/usr/bin/ohm-session-agent",
@@ -460,10 +505,60 @@
       "sha256": "1cf245d78a869446009e2f663578eb0824991b30d250a701fef6e7e1bf2542fe",
       "size": 51980
     },
+    "usr/lib/feedengine/namespaceplugins/libfeedburner.so": {
+      "source": "/usr/lib/feedengine/namespaceplugins/libfeedburner.so",
+      "sha256": "db4c855636b2ae131d6a54ff58fd5734ff41bca7d7bb5e9c2ba7bf9a2bc8ad34",
+      "size": 28988
+    },
+    "usr/lib/feedengine/namespaceplugins/libmediarss.so": {
+      "source": "/usr/lib/feedengine/namespaceplugins/libmediarss.so",
+      "sha256": "6cad932ea23b1d9115890f28c9a951ae9b1b0f57f06e0044d6c9cc87a91e6d5e",
+      "size": 58308
+    },
+    "usr/lib/feedengine/namespaceplugins/librssmodules.so": {
+      "source": "/usr/lib/feedengine/namespaceplugins/librssmodules.so",
+      "sha256": "97cde939bffe856ecd6c00472d0ee8b7a1745aedd4648cbc241f16c6d512f391",
+      "size": 39600
+    },
+    "usr/lib/feedengine/plugins/rssatom": {
+      "source": "/usr/lib/feedengine/plugins/rssatom",
+      "sha256": "a24c7d54c0309f287c97a3df0ca54825dbaaa91e74666afe9e1735659f44cd82",
+      "size": 142644
+    },
+    "usr/lib/feedreader/utils/feedeventupdater": {
+      "source": "/usr/lib/feedreader/utils/feedeventupdater",
+      "sha256": "34a6d4588677ba943e5b7bdff1b9e922e0dcc3ac8fb661559305c807afc1d867",
+      "size": 70976
+    },
+    "usr/lib/feedreader/utils/plugins/libfeedseventprovider.so": {
+      "source": "/usr/lib/feedreader/utils/plugins/libfeedseventprovider.so",
+      "sha256": "f1f40136fbc00e49adf29942e475e45e56ed66db196d014d27f0900d3f654e1f",
+      "size": 44548
+    },
+    "usr/share/applications/feedreader-openpost-service.desktop": {
+      "source": "/usr/share/applications/feedreader-openpost-service.desktop",
+      "sha256": "304da5f1e4dc2d8146cdf2b3f5ae1c4749511394957983bd127ddb6c8faf3b50",
+      "size": 191
+    },
+    "usr/share/applications/feedreader-subscribefeed-service.desktop": {
+      "source": "/usr/share/applications/feedreader-subscribefeed-service.desktop",
+      "sha256": "bcceb8db6f52a43872561f1be95c97f2896fe7ac347c45cf04533faff37b2e32",
+      "size": 208
+    },
     "usr/share/dbus-1/services/com.nokia.CommHistory.service": {
       "source": "/usr/share/dbus-1/services/com.nokia.CommHistory.service",
       "sha256": "775413ac6b80b3a4fa326e1a4905f818469c74767997e594754fd9a08a6740dd",
       "size": 70
+    },
+    "usr/share/dbus-1/services/com.nokia.FeedEngine.service": {
+      "source": "/usr/share/dbus-1/services/com.nokia.FeedEngine.service",
+      "sha256": "0157d4b5fe6cafae6035b68f61aab597b7596596db1531403d605248caf8dee7",
+      "size": 67
+    },
+    "usr/share/dbus-1/services/com.nokia.FeedEventUpdater.service": {
+      "source": "/usr/share/dbus-1/services/com.nokia.FeedEventUpdater.service",
+      "sha256": "6ade3edf1db6e9d7fccfde267917eb4a63cbca6eca4c7127a7b895a38fc7a45f",
+      "size": 134
     },
     "usr/share/dbus-1/services/com.veveo.smartsearch.service": {
       "source": "/usr/share/dbus-1/services/com.veveo.smartsearch.service",
@@ -474,6 +569,21 @@
       "source": "/usr/share/dbus-1/services/org.freedesktop.Telepathy.Client.CommHistory.service",
       "sha256": "0faf57f68246acc5149f61c691159b629ce12da96cc1592967586374334da95d",
       "size": 93
+    },
+    "usr/share/feedengine/plugins/rssatom/atom.xql": {
+      "source": "/usr/share/feedengine/plugins/rssatom/atom.xql",
+      "sha256": "30c29d9916d162616fe0182ee59e78d60f2cdc0d3b6f179720fdee9b1e8b993a",
+      "size": 5672
+    },
+    "usr/share/feedengine/plugins/rssatom/rss.xql": {
+      "source": "/usr/share/feedengine/plugins/rssatom/rss.xql",
+      "sha256": "08cd9ff03d9bc8d81e0fe386bb3b728a9fd457bdc866a38b3cd0401a7ac32f6a",
+      "size": 2404
+    },
+    "usr/share/feedengine/plugins/rssatom/rss1_0.xql": {
+      "source": "/usr/share/feedengine/plugins/rssatom/rss1_0.xql",
+      "sha256": "cdeaf738d35c4bc451b448ab174e46d5df28e69778dd84eddc9ff09004c9800e",
+      "size": 2242
     },
     "usr/share/smartsearch/.config/aka.cfg": {
       "source": "/usr/share/smartsearch/.config/aka.cfg",

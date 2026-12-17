@@ -77,7 +77,7 @@ static pid_t screen_service, timed_pid, store, renderer;
 static pid_t system_bus_pid, session_bus_pid, config_pid, sensor_pid;
 #if defined(PROBE_LOCK)
 #define SENSOR_WINDOW "--lock"
-#elif defined(PROBE_DENSITY) || defined(MOTION_CHECK) || defined(POWER_CHECK)
+#elif defined(PROBE_FEEDS) || defined(PROBE_DENSITY) || defined(MOTION_CHECK) || defined(POWER_CHECK)
 /* Include the bright application pages after the dark launcher. */
 #define SENSOR_WINDOW "--display"
 /* The ALS channel can stay at its initial zero through startup.
@@ -185,7 +185,7 @@ static pid_t launch(const char *name, char *const args[]) {
 #endif
 #ifdef WITH_RETAIL_UI
         if ((!strcmp(args[0], "/usr/bin/ohm-session-agent") || !strcmp(args[0], "/usr/bin/contactsd") ||
-             !strcmp(args[0], "/usr/bin/smartsearch") ||
+             !strcmp(args[0], "/usr/bin/smartsearch") || !strcmp(args[0], "/usr/bin/feedengine") ||
              !strcmp(args[0], "/usr/lib/tracker/tracker-miner-fs")) && setpriority(PRIO_PROCESS, 0, 5))
             _exit(125);
         if (!strcmp(args[0], "/usr/bin/smartsearch")) {
@@ -1044,6 +1044,10 @@ static void check_view(void) {
         else
             release_at = power_hold.down + press_ms;
     }
+#ifdef PROBE_FEEDS
+    if (checked && !unlink("/run/feeds-read"))
+        run("PR1.3 feed read", (char *[]){"/bin/feeds-check", "read", NULL}, "FEEDS stage=read");
+#endif
     if (!checked && !access("/run/ui-inspect", F_OK)) {
         checked = 1;
         process_report(cpid, "HomePaint", "libfajita-paint.so");
@@ -1085,6 +1089,11 @@ static void check_view(void) {
 #endif
 #elif defined(PROBE_KEYBOARD) || defined(PROBE_FEEDBACK)
         boosted("/usr/bin/notes", "ProbeNotes", "libminputcontext");
+#elif defined(PROBE_FEEDS)
+        boosted("/usr/bin/feedreader", "FeedReader", "libFeedsCore.so.1");
+        boosted("/usr/bin/feedreader", "FeedService", "libFeedServices.so.1");
+        boosted("/usr/bin/feedreader", "FeedTracker", "libqtsparqltrackerlive.so.0");
+        run("PR1.3 feed prepare", (char *[]){"/bin/feeds-check", "prepare", NULL}, "FEEDS stage=prepare");
 #elif defined(PROBE_SEARCH)
         report_search_peer(smartsearch, "query");
         if (run("PR1.3 search index", (char *[]){"/bin/search-check", NULL}, "INDEX source=")) {

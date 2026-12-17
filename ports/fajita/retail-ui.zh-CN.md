@@ -176,7 +176,7 @@ PR1.3 的对话框样式让标题延迟 250 毫秒后移动 400 毫秒，选项�
 
 ## 专项短诊断
 
-定位局部问题时，将构建参数 `--ui-check` 换为 `--probe wallpaper`、`phone`、`history`、`search`、`keyboard`、`feedback`、`launch`、`lock`、`clock`、`density` 或 `raster`。保留 `--session-seconds 150` 作为最长时限。专项诊断沿用同一套离线 PR1.3 桌面和脚本触摸路径。每次使用独立核对的新 UI 配对配置，照常预检并消耗一次 `--ui-check-once` 回执。不能组合常驻、无线或性能采样选项。检测到真实触点即停止回放。
+定位局部问题时，将构建参数 `--ui-check` 换为 `--probe wallpaper`、`phone`、`history`、`search`、`feeds`、`keyboard`、`feedback`、`launch`、`lock`、`clock`、`density` 或 `raster`。保留 `--session-seconds 150` 作为最长时限。专项诊断沿用同一套离线 PR1.3 桌面和脚本触摸路径。每次使用独立核对的新 UI 配对配置，照常预检并消耗一次 `--ui-check-once` 回执。不能组合常驻、无线或性能采样选项。检测到真实触点即停止回放。
 
 最后一次计划回读后预留两秒发送数据，再正常结束会话。短会话内仍要完成五次显示控制器检查。验收采集时必须明确指定对应的专项名称，例如
 
@@ -186,6 +186,8 @@ python3.12 -B "$P/verify.py" "$BUILD" --rootfs "$ROOTFS" --check-shader \
 ```
 
 [搜索专项](services.zh-CN.md#本地搜索)使用 `--probe search`，通过原版通讯录写入临时联系人，检查应用别名和新增联系人的索引。
+
+使用 `--probe feeds` 构建并核验[订阅源专项](services.zh-CN.md#订阅源)。只有专项镜像会用原版工具写入一篇临时文章。核验时检查原版频道、未读提示、正文和 Tracker 中的已读标记。
 
 壁纸检查取消和保存两次关闭的中间显示页。电话核对最小化、关闭、重开和原进程存活。[通信历史](services.zh-CN.md#通信历史)核对电话与信息窗口随联系人改名而更新，再从信息的已读操作追到独立的 CommHistory 模型和 Tracker，全程只使用合成本地记录。键盘核对英文输入和原版 Maliit 阴影。启动检查计算器冷启动及再次唤起的窗口。锁屏检查短划回弹、解锁和恢复应用。专项诊断不计入完整回放，动效时序、长时间观察和正式验收仍使用原标准。失败记录单独保留，设备状态异常时停止。
 

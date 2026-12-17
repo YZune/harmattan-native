@@ -42,7 +42,7 @@ class Resident(unittest.TestCase):
     def test_only_the_power_tile_can_differ_from_home(self):
         page = bytearray(480*854*3)
         for row in range(480, 624):
-            start = (480*row+240)*3
+            start = (480*row+354)*3
             page[start:start+114*3] = b'x'*(114*3)
         with patch.object(power_replay, 'POWER_TILE', sha(b'x'*(114*144*3))), \
                 patch.object(retail_ui, 'check_calendar') as date, \
@@ -50,10 +50,10 @@ class Resident(unittest.TestCase):
             power_replay.check_launcher(page, 'clock', first=True)
             date.assert_called_once_with(page, 'clock', first=True)
             render.assert_called_once_with('home', bytes(len(page)))
-            page[(480*624+240)*3] = 1
+            page[(480*624+354)*3] = 1
             power_replay.check_launcher(page, 'clock', first=False)
             self.assertEqual(sum(render.call_args.args[1]), 1)
-            page[(480*623+353)*3] = 1
+            page[(480*623+467)*3] = 1
             with self.assertRaises(ValueError):
                 power_replay.check_launcher(page, 'clock', first=False)
 

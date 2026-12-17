@@ -20,6 +20,44 @@ def manifest(probe):
 
 
 class ProbeTests(unittest.TestCase):
+    def test_feeds_excludes_only_clock_and_local_publication_times(self):
+        self.assertEqual(set(probes.FEED_PAGES), set(probes.FEED_ROLES))
+        self.assertEqual(probes.FEED_PAGES['channels'], probes.FEED_PAGES['feed_return'])
+        self.assertEqual(len(set(probes.FEED_PAGES.values())), 5)
+        page = bytearray(854*1440)
+        for key in probes.FEED_PAGES:
+            self.assertRegex(probes.FEED_PAGES[key], r'^[a-f0-9]{64}$')
+            base = probes.feed_body(key, page)
+            for x, y, ignore in ((251, 10, True), (26, 192, False), (46, 137, key == 'post'),
+                                 (8, 224, False), (30, 222, key in ('articles', 'updated')),
+                                 (450, 80, False), (453, 814, False)):
+                index = (y*480+x)*3
+                page[index] = 1
+                self.assertEqual(probes.feed_body(key, page) == base, ignore)
+                page[index] = 0
+        self.assertRaises(ValueError, probes.feed_body, 'post', page[1:])
+        self.assertRaises(ValueError, probes.feed_body, 'unknown', page)
+
+    def test_feeds_requires_one_article_read_by_the_original_window(self):
+        services = ('OWNER FeedReader pid=52 uid=1000 gid=1000\n'
+                    'OWNER FeedEngine pid=19 uid=1000 gid=1000\n'
+                    'OWNER TrackerStore pid=21 uid=1000 gid=1000\n')
+        steps = dict(channels='[OK] PR1.3 feed prepare rc=0\nFEEDS stage=prepare reader=52 engine=19 '
+                              'store=21 defaults=2 item=701 read=0\n',
+                     updated='[OK] PR1.3 feed read rc=0\nFEEDS subscriptions=2,3,2 engine=19\nFEEDS stage=read reader=52 engine=19 '
+                             'store=21 defaults=2 item=701 read=1\n')
+        good = services + ''.join(f'WM feeds={shot} pid=52\n'+steps.get(shot, '') for shot in probes.FEED_ROLES)
+        self.assertEqual(probes.check_feeds(good), dict(defaults=2, read=True, subscriptions=[2, 3, 2]))
+        for old, new in [('read=0', 'read=1'), ('read=1', 'read=0'), ('engine=19', 'engine=3'),
+                         ('subscriptions=2,3,2', 'subscriptions=2,3,3'),
+                         ('reader=52', 'reader=3'), ('store=21', 'store=19'), ('defaults=2', 'defaults=3'),
+                         ('[OK]', '[FAIL]'), ('read rc=0', 'read rc=9'), ('item=701', 'item=107'), ('post pid=52', 'post pid=35'),
+                         ('feed_return pid=52', 'feed_return pid=53'), ('uid=1000', 'uid=0')]:
+            self.assertRaises(ValueError, probes.check_feeds, good.replace(old, new, 1))
+        for bad in ('', good*2, good+steps['updated'], steps['updated']+good.replace(steps['updated'], ''),
+                    good.replace(steps['channels'], '')+steps['channels']):
+            self.assertRaises(ValueError, probes.check_feeds, bad)
+
     def test_search_links_windows_and_index_to_the_saved_contact_and_application(self):
         ids = {'contacts': 55, 'search': 65, 'calc': 75}
         owners = ('OWNER Search pid=65 uid=1000 gid=1000\nOWNER AddressBook pid=55 uid=1000 gid=1000\n'

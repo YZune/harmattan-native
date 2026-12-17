@@ -18,6 +18,15 @@
     PRESS(31100, 90, 35), SNAP(33700, discarded),
     PRESS(34300, 228, 186), SNAP(35900, chosen),
     PRESS(36400, 390, 35), SNAP(38500, applied),
+#elif defined(PROBE_FEEDS)
+    OPEN_TILE(13200, FEEDS_APP), SNAP(19300, channels),
+    {20200, MAPS, NULL, 0, 0, 0, 0}, SNAP(26000, incoming),
+    PRESS(27000, 175, 174), SNAP(30300, articles),
+    PRESS(31300, 175, 166), SNAP(35500, post),
+    PRESS(38100, 44, 818), SNAP(41000, updated),
+    LEAVE(45000), SNAP(47800, feed_home),
+    OPEN_TILE(49000, FEEDS_APP), SNAP(52400, feed_return),
+    LEAVE(53200), SNAP(56200, final_home),
 #elif defined(PROBE_SEARCH)
     OPEN_TILE(13200, CONTACTS_APP), SNAP(16700, book_intro),
     PRESS(17300, 240, 750), SNAP(18800, contacts), PRESS(19300, 49, 816),

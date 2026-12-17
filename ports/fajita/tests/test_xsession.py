@@ -23,7 +23,7 @@ class Session(unittest.TestCase):
             key = field.split('=')[0]
             old = next(x for x in self.proof.split() if x.startswith(key+'='))
             self.assertRaises(ValueError, session.check_runtime, self.proof.replace(old, field), replay=False)
-        for job in ('contactsd', 'clipboard', 'smartsearch', 'commhistoryd', 'ohm-session-agent'):
+        for job in ('contactsd', 'clipboard', 'smartsearch', 'feedengine', 'commhistoryd', 'ohm-session-agent'):
             self.assertRaises(ValueError, session.check_runtime, self.proof+f'EXIT {job}=0\n', replay=False)
         for text in ('', self.proof*2, self.proof.rstrip()+' extra\n'):
             self.assertRaises(ValueError, session.check_runtime, text, replay=False)
@@ -52,6 +52,33 @@ class Session(unittest.TestCase):
         for key in ('listener', 'tracker', 'indexed', 'peers'):
             bad = query.replace(key+'=1', key+'=0')
             self.assertRaises(ValueError, session.check_search_peer, base+bad, query=True)
+
+    def test_feed_writer_is_isolated_and_requires_the_factory_command(self):
+        tree = image.Tree()
+        tree.file('init', b'desktop', 0o755)
+        tree.file('bin/xbridge', b'desktop', 0o755)
+        session.verify_feeds(tree, dict(sources={}), {})
+        self.assertRaises(ValueError, session.verify_feeds, tree, dict(sources={}), {session.FEED_UTILITY: b'leak'})
+        tree.rows['init'] = image.Entry(0o100755, b'/bin/feeds-check /run/feeds-read')
+        tree.rows['bin/xbridge'] = image.Entry(0o100755, b'WM feeds= /run/feeds-read')
+        client = (b'/usr/bin/feed-utility /usr/bin/tracker-sparql com.nokia.FeedReader com.nokia.FeedEngine '
+                  b'nie:isLogicalPartOf nmo:isRead https://example.invalid/one '
+                  b'/tmp/feeds-XXXXXX.xml rssatom unsubscribe FEEDS subscriptions=2,3,2')
+        tree.file(session.FEEDS_CHECK, client, 0o755)
+        tree.file(session.FEED_UTILITY, b'utility', 0o755)
+        pin = image.sha(b'utility')
+        meta = dict(probe='feeds', sources={session.FEED_UTILITY: dict(source='/usr/bin/feed-utility', sha256=pin)})
+        with patch.object(session, 'FEED_UTILITY_SHA', pin):
+            session.verify_feeds(tree, meta, {})
+            for probe in (None, 'history', 'search'):
+                self.assertRaises(ValueError, session.verify_feeds, tree, meta | dict(probe=probe), {})
+            for bad in (client+b'--update', client+b'sqlite3_open', client.replace(b'nmo:isRead', b''),
+                        client.replace(b'unsubscribe', b'')):
+                tree.rows[session.FEEDS_CHECK] = image.Entry(0o100755, bad)
+                self.assertRaises(ValueError, session.verify_feeds, tree, meta, {})
+            tree.rows[session.FEEDS_CHECK] = image.Entry(0o100755, client)
+            tree.rows[session.FEED_UTILITY] = image.Entry(0o100755, b'modified')
+            self.assertRaises(ValueError, session.verify_feeds, tree, meta, {})
 
     def test_search_reader_is_private_to_the_probe(self):
         tree = image.Tree()
@@ -106,7 +133,7 @@ class Session(unittest.TestCase):
             else:
                 tree.file(path, data)
         meta = dict(sources=sources)
-        init = (b'/usr/bin/ohm-session-agent /usr/bin/contactsd /usr/bin/commhistoryd /usr/bin/clipboard /usr/bin/smartsearch '
+        init = (b'/usr/bin/ohm-session-agent /usr/bin/contactsd /usr/bin/commhistoryd /usr/bin/clipboard /usr/bin/smartsearch /usr/bin/feedengine '
                 b'DBUS_SESSION_BUS_PID /tmp/session_bus_address.user /usr/lib/libfajita-contactsd.so')
         tree.file('init', init, 0o755)
         tree.file('bin/bus-check', b'GetMute hasActiveImports ObserverChannelFilter Recover '
@@ -117,7 +144,8 @@ class Session(unittest.TestCase):
             session.verify(tree, meta, late)
             for path in late:
                 self.assertRaises(ValueError, session.verify, tree, meta, late | {path: b'wrong'})
-            for path in ('usr/share/smartsearch/.config/extra.cfg', 'usr/lib/contactsd-1.0/plugins/libsim.so',
+            for path in ('usr/lib/feedengine/plugins/extra', 'usr/share/feedengine/plugins/extra',
+                         'usr/share/smartsearch/.config/extra.cfg', 'usr/lib/contactsd-1.0/plugins/libsim.so',
                          'usr/share/telepathy/clients/Extra.client',
                          'usr/share/dbus-1/services/org.freedesktop.Telepathy.Client.Extra.service'):
                 self.assertRaises(ValueError, session.verify, tree, meta, late | {path: b'extra'})

@@ -9,6 +9,7 @@ from image import require, sha
 
 # Final readback time, subsequent shots, expected swipe returns, boosted apps.
 CASES = {
+    'feeds': (56200, 'channels incoming articles post updated feed_home feed_return final_home', 2, ('feedreader',)),
     'search': (134500, 'book_intro contacts form name saved contact_home locked_again awake search matches zero five calc_home '
                       'resumed person card final_home', 3, ('contacts', 'search', 'calc')),
     'phone': (42000, 'phone messages compose inbox final_home', 4, ('call-history', 'messaging-ui')),
@@ -27,6 +28,14 @@ CASES = {
                   1, ('duicontrolpanel.launch',)),
 }
 CASES['feedback'] = CASES['keyboard']
+
+
+FEED_ROLES = dict.fromkeys('channels incoming articles post updated feed_return'.split(), 'feedreader')
+FEED_CLIENTS = {
+    'FeedReader': ('usr/bin/feedreader', 'libFeedsCore.so.1'),
+    'FeedService': ('usr/bin/feedreader', 'libFeedServices.so.1'),
+    'FeedTracker': ('usr/bin/feedreader', 'libqtsparqltrackerlive.so.0'),
+}
 
 
 SEARCH_ROLES = {
@@ -53,6 +62,52 @@ SEARCH_PAGES = {
     'person': (65, '3316b9a65790f38683fd302634bde0e43140137f5c90183ba6d2064304522fc0'),
     'resumed': (32, '3a10a849efac67a96a44b41045cb877212266916355bae7fc059d679e462301c'),
 }
+
+
+# Full PR1.3 page below the status area except the local publication time.
+FEED_PAGES = {
+    'channels': 'cd94d16c0e1fc500637d16d62e4340ae935fda0c5c8b1ce7b1f2386a9ddc5ff8',
+    'incoming': '6fe9f1a3654ec2ea7bac52f2d4270e2b51f6619abb95845e37617db190b3cb16',
+    'articles': '61b748c824cb558ffd0dbf15438d24d4e6e008c200c2b45c7bb1003a36c3673c',
+    'post': '67564b37a20ae23a8129a380fe57af84c552475c2b74b080a7655d285a0b3078',
+    'updated': '33bdca78de835851a817d5291aeed306c9cdba80cf219937a7aba8e4c8bb01a2',
+}
+FEED_PAGES['feed_return'] = FEED_PAGES['channels']
+
+
+def feed_body(key, rgb):
+    require(key in FEED_ROLES and len(rgb) == 854*1440, 'unknown feed page or wrong resolution')
+    body = bytearray(rgb[36*1440:])
+    if key in ('articles', 'updated', 'post'):
+        x, y, w, h = (16, 131, 154, 21) if key == 'post' else (28, 211, 76, 18)
+        for row in range(y, y+h):
+            start = (row-36)*1440 + 3*x
+            body[start:start+w*3] = bytes(w*3)
+    return sha(body)
+
+
+def check_feeds(text):
+    pids = []
+    for role in ('FeedReader', 'FeedEngine', 'TrackerStore'):
+        ids = re.findall(rf'^OWNER {role} pid=([1-9]\d*) uid=1000 gid=1000$', text, re.M)
+        require(len(ids) == 1 and int(ids[0]) > 1 and ids[0] not in pids, 'wrong feed service owner '+role)
+        pids.append(ids[0])
+    reader = pids[0]
+    require(re.findall(r'^WM feeds=(.*)$', text, re.M) ==
+            [f'{shot} pid={reader}' for shot in FEED_ROLES], 'wrong FeedReader window owner')
+    require(re.findall(r'^\[(\w+)\] PR1\.3 feed (.*)$', text, re.M) ==
+            [('OK', 'prepare rc=0'), ('OK', 'read rc=0')], 'feed data check failed')
+    reports = re.findall(r'^FEEDS (.*)$', text, re.M)
+    fields = f'reader={reader} engine={pids[1]} store={pids[2]} defaults=2'
+    first = len(reports) == 3 and re.fullmatch(rf'stage=prepare {fields} item=([1-9]\d*) read=0', reports[0])
+    require(first and reports[1] == f'subscriptions=2,3,2 engine={pids[1]}' and
+            reports[2] == f'stage=read {fields} item={first[1]} read=1',
+            'missing feed item, changed subscription or missing read acknowledgement')
+    require(text.index('WM feeds=channels ') < text.index('FEEDS stage=prepare ') < text.index('WM feeds=incoming ')
+            < text.index('WM feeds=post ') < text.index('FEEDS subscriptions=')
+            < text.index('FEEDS stage=read ') < text.index('WM feeds=feed_return '),
+            'feed check outside the interaction')
+    return dict(defaults=2, read=True, subscriptions=[2, 3, 2])
 
 
 def search_body(key, rgb):
@@ -307,6 +362,9 @@ def check_session(session, text, meta):
         ui.check_applet(text, 'dense_settings' if name == 'density' else 'settings', settings)
         clients.update(HomeRaster=('usr/bin/meegotouchhome', adapter), Calculator=apps.CLIENTS['Calculator'],
                        CalcRaster=('usr/bin/calc', adapter), **settings)
+    elif name == 'feeds':
+        roles.update(FEED_ROLES)
+        clients.update(FEED_CLIENTS)
     elif name == 'search':
         roles.update(SEARCH_ROLES)
         clients.update(SEARCH_CLIENTS)
@@ -374,6 +432,8 @@ def check_session(session, text, meta):
             ui.check_render(key, rgb)
         elif key in ('phone', 'messages') or (name == 'phone' and key == 'inbox'):
             desk.check_render('messages' if key == 'inbox' else key, rgb)
+        elif name == 'feeds' and key in FEED_ROLES:
+            require(feed_body(key, rgb) == FEED_PAGES[key], 'wrong feed page '+key)
         elif name == 'search' and roles[key] == 'contacts' and key != 'card':
             desk.check_render(key, rgb)
         elif name == 'search' and (roles[key] == 'search' or key == 'card'):
@@ -411,6 +471,8 @@ def check_session(session, text, meta):
             require(frames[key]['body'] == expected, 'wrong double-resolution content '+key)
     if name in ('phone', 'history'):
         desk.check_phone(text, windows['call-history'], windows['home'])
+    if name == 'feeds':
+        result['feeds'] = check_feeds(text)
     if name == 'search':
         result['search'] = check_search(text)
     if name == 'history':

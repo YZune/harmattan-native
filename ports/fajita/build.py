@@ -533,6 +533,8 @@ def create(args):
             sensors.select(retail, tree, args.ams641rw, lock['hardware'])
             message_bus.select(retail)
             xsession.select(retail)
+            if probe == 'feeds':
+                retail.include('/'+xsession.FEED_UTILITY, executable=True)
             pulse_service.select(retail)
             if haptics:
                 feedback.select(retail, tree, args.ams641rw, lock['hardware'])

@@ -149,7 +149,7 @@ def check_runtime(text, *, haptics=False):
         pids[role] = m[1]
         if role in PROCESSES:
             path, module = PROCESSES[role]
-            gui = int(role in ('FileMiner', 'ContactsDaemon', 'History', 'Clipboard'))
+            gui = int(role in ('FileMiner', 'ContactsDaemon', 'History', 'Clipboard', 'FeedEngine'))
             expected = f'/{path} pid={m[1]} QtGui={gui} {module}=1 emulation=0'
             require(re.findall(r'^PROCESS '+role+r' (.*)$', text, re.M) == [expected],
                     'missing original process '+role)

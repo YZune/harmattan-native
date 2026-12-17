@@ -176,7 +176,7 @@ The interactive build completed an unattended 1800-second session with no screen
 
 ## Short diagnostics
 
-For a local failure, build with `--probe wallpaper`, `phone`, `history`, `search`, `keyboard`, `feedback`, `launch`, `lock`, `clock`, `density` or `raster` in place of `--ui-check`. Keep `--session-seconds 150` as the watchdog. These builds share the offline PR1.3 desktop and synthetic touch path. Use a fresh, independently pinned UI profile, run the same preflight and consume one `--ui-check-once` receipt. No resident, radio or profiling options are allowed. A real touch stops the replay.
+For a local failure, build with `--probe wallpaper`, `phone`, `history`, `search`, `feeds`, `keyboard`, `feedback`, `launch`, `lock`, `clock`, `density` or `raster` in place of `--ui-check`. Keep `--session-seconds 150` as the watchdog. These builds share the offline PR1.3 desktop and synthetic touch path. Use a fresh, independently pinned UI profile, run the same preflight and consume one `--ui-check-once` receipt. No resident, radio or profiling options are allowed. A real touch stops the replay.
 
 The last scheduled readback starts a two-second drain before normal shutdown. The five display observations fit inside the shorter session. A capture needs its matching name, for example
 
@@ -186,6 +186,8 @@ python3.12 -B "$P/verify.py" "$BUILD" --rootfs "$ROOTFS" --check-shader \
 ```
 
 The [Search replay](services.md#local-search) uses `--probe search` to create a temporary contact in Contacts and check the original index for both an application alias and the new contact.
+
+Use `--probe feeds` when building and verifying the [Feeds replay](services.md#feeds). Only this diagnostic uses the original utility to add a temporary article. It checks the factory channels, unread indicator, article body and read flag in Tracker.
 
 The wallpaper case checks both dismissals, including intermediate pages. Phone checks the original process across minimize, close and reopen. [History](services.md#communication-history) checks live contact renames in Phone and Messaging, then follows Messaging’s read acknowledgement back to a separate CommHistory model and Tracker. It uses only synthetic local records. Keyboard checks English input and the original Maliit shadow. Launch checks cold and warm Calculator windows. Lock checks a cancelled swipe, unlock and resume. A diagnostic has no standing as a full replay. Keep the standard runs for motion timing, longer observation windows and acceptance. Retain failures separately. Stop on unexpected device state.
 

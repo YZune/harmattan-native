@@ -76,7 +76,7 @@ SHORTCUTS = {
 }
 HOME_STYLE = 'usr/share/themes/base/meegotouch/libmeegotouchhome/style/'
 HOME_HEADING = 'a26ba74529f2c7445bd17f43ec31864fa634420f44777fe6236d0688a2464540'
-APPS = {'search': 'com.nokia.maemo.meegotouch.ContentSearch',
+APPS = {'feedreader': 'com.nokia.FeedReader', 'search': 'com.nokia.maemo.meegotouch.ContentSearch',
         'call-history': 'com.nokia.telephony.callhistory', 'messaging-ui': 'com.nokia.messaging-ui',
         'camera-ui': 'com.nokia.maemo.CameraService', 'browser': 'com.nokia.browser',
         'contacts': 'com.nokia.contacts', 'gallery': 'com.nokia.Gallery',
@@ -84,7 +84,7 @@ APPS = {'search': 'com.nokia.maemo.meegotouch.ContentSearch',
 PLAYLIST_STEM = 'mafw'+'0'*11+'40008000'+'0'*16
 PLAYLISTS = tuple('com.nokia.mafw.playlist.'+PLAYLIST_STEM+format(n, 'x')
                   for n in range(16))
-SERVICES = (*APPS.values(), 'com.nokia.maemo.meegotouch.Contacts',
+SERVICES = (*APPS.values(), 'com.nokia.FeedEventUpdater', 'com.nokia.maemo.meegotouch.Contacts',
             'com.nokia.maemo.meegotouch.GalleryInterface', 'org.freedesktop.Tracker1',
             'org.freedesktop.Tracker1.Miner.Files', 'org.freedesktop.Tracker1.Miner.Files.Index',
             'org.freedesktop.Tracker1.Miner.Applications', 'org.freedesktop.Tracker1.Miner.Userguides',
@@ -109,6 +109,8 @@ MUSIC_FILES = _inputs['music_pack']
 QUICK_FILES = _inputs['quick_launch_pack']
 LATE = _inputs['desktop_pack'] | MUSIC_FILES | QUICK_FILES
 PINS = {
+    'usr/bin/feedreader':
+        '565e19f73fa9f45f082d2832e5cd4aef8bf4127ee8276b9922ba0695417fac0d',
     'usr/lib/maemo-meegotouch-services/libcom.nokia.maemo.meegotouch.Contacts.so':
         'd507b881fd24a35f6490eadf2b7941c0479cfe6abab43fd5d9b11d7d35e5fcb2',
     'usr/lib/maemo-meegotouch-services/libcom.nokia.maemo.meegotouch.ContentSearch.so':
@@ -196,11 +198,12 @@ def select(retail, chinese):
     base = '/usr/share/themes/blanco/meegotouch/'
     retail.include('/usr/share/themes/base/meegotouch/icons/icon-m-web-search-generic.png')
     retail.include(base+'images/splash/meegotouch-search-splash.jpg')
-    for name in ('icon-l-search', 'icon-l-search-main-view', 'icon-s-voicemail', 'icon-l-content-voicemail', 'icon-s-facebook-card-chat',
+    for name in ('icon-l-rss', 'icon-l-rss-main-view', 'icon-m-content-feed', 'icon-m-content-feed-inverse',
+                 'icon-l-search', 'icon-l-search-main-view', 'icon-s-voicemail', 'icon-l-content-voicemail', 'icon-s-facebook-card-chat',
                  'icon-l-documents', 'icon-l-maps', 'icon-l-ovi-music'):
         retail.include(base+'icons/'+name+'.png')
     retail.include(base+'images/video/meegotouch-video-background.png')
-    retail.subtree(base+'images', lambda n: n in APPS or n in ('music', 'callui', 'empty-state-background', 'search'))
+    retail.subtree(base+'images', lambda n: n in APPS or n in ('music', 'callui', 'empty-state-background', 'search', 'feeds-ui'))
     retail.subtree(base+'images/splash',
                    lambda n: n.startswith(('meegotouch-gallery-', 'meegotouch-user-guide-', 'meegotouch-music-')))
     retail.subtree(base+'icons', lambda n: re.match(
@@ -211,7 +214,7 @@ def select(retail, chinese):
         r'common-search|common-add|common-favorite|call|chat|email|sms|invitation|telephony-add)', n))
     langs = 'en(_US)?|zh' if chinese else 'en(_US)?'
     catalogs = ('contacts|gallery|volume|status|music|telephony|messaging|camera|grob|'
-                'recipientedit|content-item|search|tagging|locationfw|accountssso|saveas')
+                'recipientedit|content-item|feeds|search|tagging|locationfw|accountssso|saveas')
     retail.subtree('/usr/share/l10n/meegotouch',
                    lambda n: re.fullmatch(rf'({catalogs})(_({langs}))?\.qm', n))
 
@@ -286,6 +289,18 @@ def check_home_style(tree):
             custom not in tree.rows, 'wrong Home launch timeout')
 
 
+FEED_LIBS = {
+    'lib/libFeedServices.so.1': ('/usr/lib/libFeedServices.so.1.0.0',
+                                 'da193f9c359b284567fa3146ceaa0aa20a7e808c6ab016fcbff059131d05bca8'),
+    'lib/libFeedTransferManager.so.1': ('/usr/lib/libFeedTransferManager.so.1.0.0',
+                                        'a47e275c996ddce68f26c713f566f8222f0efe5b5d5b28fdfb3ff4172d63c5f9'),
+    'lib/libFeedsCore.so.1': ('/usr/lib/libFeedsCore.so.1.0.0',
+                              'cebed064134664a8ecae738a51e27dba68f8e31e3d6ba6be69c5319e71b2bb5c'),
+    'lib/libFeedsPlugin.so.1': ('/usr/lib/libFeedsPlugin.so.1.0.0',
+                                '7c85c3d33ddd45a06bb7c2444f0bf41d79ac0b01a5d2e59065220454e6ee4f1b'),
+    'lib/libfeedtransferdialog.so.1': ('/usr/lib/libfeedtransferdialog.so.1.0.0',
+                                       '885cca643091add61c57e3eeaa61d04f86c3ac5685c42c8c5bb343e24fa421bb'),
+}
 SEARCH_LIBS = {
     'lib/libcontentmanager.so.0': ('/usr/lib/libcontentmanager.so.0.4.0',
                                   'b592533cf6787508d7815198034392deb8b1af2d028fc993c7358c3264adea68'),
@@ -324,9 +339,9 @@ def verify(tree, meta):
             all(icons+f'{day:02}.png' in meta['sources'] for day in range(1, 32)),
             'incomplete Calendar launcher')
     gallery_files(meta['sources'])
-    for name, (origin, digest) in SEARCH_LIBS.items():
+    for name, (origin, digest) in (SEARCH_LIBS | FEED_LIBS).items():
         require(meta['sources'].get(name) == dict(source=origin, sha256=digest) and
-                sha(tree.resolve(name)) == digest, 'changed PR1.3 search client '+name)
+                sha(tree.resolve(name)) == digest, 'changed PR1.3 client library '+name)
     for name, digest in (PINS | ACTION_DATA | TRACKER_DATA | TRACKER_LIBS).items():
         origin = '/usr/'+name+'.1037.0' if name in TRACKER_LIBS else '/'+name
         require(meta['sources'].get(name) == dict(source=origin, sha256=digest) and

@@ -10,7 +10,7 @@
 |---|---|---|
 | 设备 | DSME、MCE、qmkeyd2、timed、sensord | [输入](mode_device.h)、[时钟](time-device.c)、[环境光和接近驱动](fajita_apds.c)、[加速度计驱动](fajita_accel.c)接入本机设备。检查原版状态模块、心跳、按键路径、亮度、时钟和传感器读数 |
 | 系统服务 | dbus-daemon、GConf、OHM、pcfd、sysuid、hald-addon-bme、PulseAudio | 检查总线名称、属主进程和加载模块。只启用[离线策略模块](sysuid.py)。缺少 Aegis 时，[DSME 适配](mode-peer.c)只认本次启动的 MCE |
-| 会话服务 | ohm-session-agent、contactsd、commhistoryd、clipboard、smartsearch | 核对[原版任务](#会话服务)、播放信号、联系人变化、Telepathy 观察者和 X11 选区 |
+| 会话服务 | ohm-session-agent、contactsd、commhistoryd、clipboard、smartsearch、feedengine | 核对[原版任务](#会话服务)、播放信号、联系人变化、Telepathy 观察者和 X11 选区 |
 | 框架和数据 | ContextKit、libbmeipc、Tracker、MServiceFw、QMAFW | [电池接口](bme-socket.h)提供本板只读状态。诺基亚 MainVolume 控制[板级增益](main_volume.h)。检查订阅值、查询结果、播放资源和 PCM 计数 |
 | 客户端 | applauncherd、M booster、Home、应用、mcompositor 和 Nokia Swipe | 复用同一桌面。服务通过后，再核对进程、实际交互、[中间帧和时序](mcompositor.zh-CN.md) |
 
@@ -21,7 +21,7 @@
 | 总线 | 套接字 | 启动时核对的名称 |
 |---|---|---|
 | 系统 | `/var/run/dbus/system_bus_socket` | GConf、DSME、MCE、timed、sysuid 的 `com.nokia.system_ui`、OHM、资源管理器、pcfd、`com.nokia.SensorService`、`com.nokia.bme`、`org.pulseaudio.Server` |
-| 会话 | `/tmp/bus` | MServiceFw、Tracker 存储、Files、Files.Index、Applications、Userguides、sysuid 的 ScreenLock、`org.maemo.mcompositor.context`、OHM 会话代理、播放管理、contactsd 和两个 CommHistory 名称 |
+| 会话 | `/tmp/bus` | MServiceFw、Tracker 存储、Files、Files.Index、Applications、Userguides、sysuid 的 ScreenLock、`org.maemo.mcompositor.context`、OHM 会话代理、播放管理、`com.nokia.FeedEngine`、contactsd 和两个 CommHistory 名称 |
 
 两条总线都以 UID 1000 运行。系统总线还接受 PulseAudio 专用账号，它只能持有 `org.pulseaudio.Server`。6T 的 RAM 环境没有完整的 Upstart、Aegis 和特权激活助手。[系统配置](message_bus.py)保留原版监听地址、EXTERNAL 认证、限制和默认拒绝规则，只开放已移植的名称和回调。系统服务目录只有 GConf 和按需激活的 SystemInfo，两者均不提权。应用仍从[会话目录](build.py)激活。按键注入、系统电源请求和蜂窝授时仍受限。
 
@@ -38,7 +38,7 @@ PID 1 依据 `/etc/init/group-mce.conf` 和 `sensord.conf` 的顺序启动 MCE �
 * MCE 加载原版环境光亮度过滤器和接近模块。面板仍由设置中的五档亮度控制。面板自动调光和放入口袋时的行为尚未验证。
 * sensorfw 加载原版环境光和接近适配器及传感器通道。Qt Mobility 通过 MeeGo 插件、libsensorclient、系统总线和 `/tmp/sensord.sock` 接收数据。此服务向 ContextKit 提供 `Environment.IsDark` 和 `Environment.IsBright`。
 
-[验收程序](sensors.py)检查服务属主、模块映射、DSP 计数和以 UID 1000 运行的 [Qt 客户端](sensor-check.cpp)。第一次接近订阅开启通道，第二次订阅读取带时间戳的当前值，覆盖设备始终无遮挡、没有状态跳变的情况。客户端要求两路时间戳都有效，逐项对照独立读取的设备值，并检查原版明暗阈值。两路都收到样本后，普通验收允许读数不变。原版环境光通道将缓存照度初始化为零，只转发变化。持续黑暗时，即使设备与 ContextKit 一致，新接入的 Qt 光线客户端也可能收不到时间戳。报告会区分样本不一致与插件缺失，验收仍要求两路时间戳有效。双倍分辨率、动效和电源回放从启动阶段起观察 40 秒。搜索专项和完整的设置、桌面及应用回放都并行使用交互会话已有的 90 秒观察窗口，以接收启动后实际发生的照度变化。
+[验收程序](sensors.py)检查服务属主、模块映射、DSP 计数和以 UID 1000 运行的 [Qt 客户端](sensor-check.cpp)。第一次接近订阅开启通道，第二次订阅读取带时间戳的当前值，覆盖设备始终无遮挡、没有状态跳变的情况。客户端要求两路时间戳都有效，逐项对照独立读取的设备值，并检查原版明暗阈值。两路都收到样本后，普通验收允许读数不变。原版环境光通道将缓存照度初始化为零，只转发变化。持续黑暗时，即使设备与 ContextKit 一致，新接入的 Qt 光线客户端也可能收不到时间戳。报告会区分样本不一致与插件缺失，验收仍要求两路时间戳有效。订阅源、双倍分辨率、动效和电源回放从启动阶段起观察 40 秒。搜索专项和完整的设置、桌面及应用回放都并行使用交互会话已有的 90 秒观察窗口，以接收启动后实际发生的照度变化。
 
 2026 年 12 月 16 日，配对 6T 在锁屏专项中等待 9.736 秒后取得两路首样本。Qt 客户端读到 1 lux 和无遮挡，ContextKit 报告暗环境。20 秒内两路读数均未变化。另一次冷启动中，libssc 首次发现结束时 DSP 注册表尚未就绪。同一个读取进程继续等待注册，在 11.174 秒时取得两路样本。读取进程对发现和首样本合计限时 15 秒，已建立的数据流中断后不会自动重启。
 
@@ -215,6 +215,18 @@ Home 按原版 `launcherbuttons.data` 排序，把搜索放在通讯录后面。
 另有未通过的记录。双倍分辨率回放中，移动后的图标逐一匹配，但 Qt 光线时间戳无效，MProgressIndicator 也未正常退出。两个后续实验版本均再次打开名片，整机检查仍在这两项失败。设备报告 0 lux，Qt 通道没有时间戳。播放器报告流结束，但在原有退出时限前没有报告 GStreamer 最终的 NULL 状态。实验性的信号处理改动已撤回。双倍分辨率回放尚未整轮通过。
 
 启动器排序会改变主屏幕、状态菜单下方的暗色主屏幕和双倍分辨率参考图。2026 年 12 月 17 日，配对的 6T 完成了 40 帧桌面回放。按新位置对照，原有 13 个 114 × 148 的图标及文字区域逐像素一致。日历右移一列，仍显示设备当天的日期。五张状态菜单回读图下方的暗色网格均一致。[回放点按坐标](replay_grid.h)按已安装应用排序，快捷启动和任务卡片保留各自的位置。
+
+## 订阅源
+
+[原版启动入口](launcher.py)指定了 `com.nokia.FeedReader`。Home 通过会话 D-Bus 激活应用。固件服务文件经 M booster 启动 `/usr/bin/feedreader -service`，使用原版两张启动图。桌面文件中占位的 `Exec` 保持原样。Home 把订阅源排在计算器和备忘录之间。原有 14 个应用的图标和文字均与原先像素一致，包括位置移动的两个应用。拉下状态菜单后，遮罩深浅随位置变化。新参考值覆盖下半屏，包括三个发生变化的位置。
+
+原版 `group-nw-apps.conf` 在 `MSTARTUP_DONE` 之后启动 `xsession/feedengine`。[离线会话](xsession.h)在启动 Home 后以 UID 1000、nice 5 启动该任务，保持无线设备和其余联网任务关闭。[总线检查](message_bus.py)核对 `com.nokia.FeedEngine` 的属主进程及其加载的 `libFeedsCore`。[输入锁](inputs.json)包含默认 OPML、配置、RSS/Atom 插件、命名空间插件、XQuery 文件和事件更新程序。事件插件通过原版更新程序的依赖加载 QtSparql。订阅源样式表在原先核对的 70 张配色图片基础上增加了 16 张原版 color17 图片。
+
+首次启动会导入 Nokia Conversations 和 Reuters Top News。[订阅源回放](probe_steps.h)先核对 Tracker 中两条订阅的标题和链接，再用 PR1.3 的 `feed-utility` 加入一篇离线文章。原版工具把本地时间加上 UTC 后缀，[专项程序](feeds-check.cpp)仅为这个子进程设置 UTC。阅读后核对同一篇文章的 ID、所属频道、标题、正文、链接及 `nmo:isRead` 的变化。随后请求 FeedEngine 订阅临时本地文件，用新生成的 Tracker URI 取消订阅，并核对两条原厂订阅都还在。普通镜像不含该工具或专项程序。全程不访问在线订阅源，未验证远程文章的下载、解析、后台更新和通知。
+
+2026 年 12 月 17 日，配对 6T 的 12 帧订阅源回放通过了应用和数据检查。首次回放在返回和查询已读状态时失败。回放脚本已修正返回按钮坐标，为返回步骤单独命名，并在离开文章后查询。最后一轮在同一阅读器窗口打开正文，返回后未读提示消失。Tracker 中同一篇文章的已读属性从未设置变为真，频道数从 2 变成 3 再回到 2。PR1.3 的 `mcompositor` 加载了 Nokia Swipe，两次侧滑均返回 Home。输入由脚本产生，画面来自显示缓冲区，未人工确认屏幕显示和手指触控。
+
+整机验收尚未通过。设备持续报告 0 lux，Qt 环境光通道没有有效时间戳。40 帧标准桌面回放还在关闭通讯录时先观察到 `mapped=1`，随后才收到同一窗口的取消映射和重新映射事件。两项检查均保留原标准。各轮均从 RAM 启动并正常返回 fastboot，A/B 状态未变。
 
 ## 通信历史
 

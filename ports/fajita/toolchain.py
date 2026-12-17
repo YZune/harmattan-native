@@ -173,6 +173,11 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
             compile_one(xsession.CHECK, *arm32, obj,
                         *libraries('lib/libsqlite3.so.0', 'lib/libQtGui.so.4', 'lib/libQtCore.so.4',
                                    'lib/libstdc++.so.6', 'lib/libgcc_s.so.1', 'lib/libc.so.6'))
+        if '-DPROBE_FEEDS=1' in flags:
+            obj = qt_object(touch_sysroot, 'feeds-check', '-fno-pie', '-fno-use-cxa-atexit')
+            compile_one(xsession.FEEDS_CHECK, *arm32, obj,
+                        *libraries('lib/libQtDBus.so.4', 'lib/libQtCore.so.4', 'lib/libstdc++.so.6',
+                                   'lib/libgcc_s.so.1', 'lib/libc.so.6'))
         if '-DPROBE_SEARCH=1' in flags:
             compile_one(xsession.SEARCH_CHECK, *arm32, '--sysroot='+str(touch_sysroot.resolve()),
                         SRC/'search-check.c', *libraries('lib/libsqlite3.so.0', 'lib/libgcc_s.so.1', 'lib/libc.so.6'))
@@ -358,6 +363,10 @@ def check_elf(tree, scratch):
             # X11 calls are resolved from the real launcher host.
             todo.append('usr/bin/applauncherd.bin')
         # Device-mode plugins resolve the PR1.3 host API from their executable.
+        # FeedEventUpdater loads this provider with Qt. Its linked
+        # libFeedsCore supplies the plugin's QtSparql dependency.
+        if name == 'usr/lib/feedreader/utils/plugins/libfeedseventprovider.so':
+            todo.append('usr/lib/feedreader/utils/feedeventupdater')
         if name.startswith('usr/lib/contactsd-1.0/plugins/'):
             todo.append('usr/bin/contactsd')
         if name.startswith('usr/lib/ngf/'):

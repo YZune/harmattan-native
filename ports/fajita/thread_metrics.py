@@ -5,7 +5,8 @@ import re
 from image import require
 
 ROLES = ('home', 'xorg', 'bridge', 'sysuid', 'player', 'ime', 'calc', 'notes', 'clock',
-         'calendar', 'dcp', 'contacts', 'gallery', 'guide', 'music', 'phone', 'messaging', 'camera', 'browser', 'search')
+         'calendar', 'dcp', 'contacts', 'gallery', 'guide', 'music', 'phone', 'messaging', 'camera', 'browser', 'search',
+         'feeds')
 HINTS = ('none', 'sleep', 'futex', 'poll', 'socket_pipe', 'fence')
 STAGES = ('x_read_us', 'gpu_wait_us', 'scale_us', 'write_us')
 

@@ -89,7 +89,7 @@ int main(int argc, char **argv) {
         "org.freedesktop.Tracker1.Miner.Files.Index", "org.freedesktop.Tracker1.Miner.Applications",
         "org.freedesktop.Tracker1.Miner.Userguides", "com.nokia.systemui.ScreenLock",
         "org.maemo.mcompositor.context", "org.freedesktop.ohm_session_agent", playback, contacts,
-        "com.nokia.CommHistory", observer, NULL
+        "com.nokia.CommHistory", observer, "com.nokia.FeedEngine", NULL
     };
     bool ok = owners(system, session.interface(), "system", services);
     bool ready = session_ready(session.interface());
