@@ -6,15 +6,15 @@
 
 项目只维护一套[离线桌面](ports/fajita/desktop.zh-CN.md)，使用原版 Home、应用、[设置和锁屏](ports/fajita/retail-ui.zh-CN.md)，支持中英文输入。已解锁、已配对的一加 6T 可临时启动到 RAM，每轮 2 至 30 分钟。[硬件指南](ports/fajita/hardware.zh-CN.md)介绍 Adreno 630 显示路径、扬声器和设备检查。
 
-[Mac 助手](ports/fajita/mac/README.zh-CN.md)通过 USB 管理 MyDocs、导入照片和音乐、投屏并保存原分辨率 PNG 截屏。投屏时可开启鼠标和触控板操控。临时桌面和常驻版都需要配对并在构建时开启 `--companion`。请在手机重启前将需要保留的文件存回 Mac。
+[Mac 助手](ports/fajita/mac/README.zh-CN.md)通过 USB 管理 MyDocs、导入照片和音乐、投屏并保存原分辨率 PNG 截屏。投屏时可开启鼠标和触控板操控。临时桌面和常驻版都需要配对并在构建时开启 `--companion`。侧栏会提示重启后是否保留 MyDocs。重要文件请在 Mac 上备份。
 
 桌面构建必须提供 [`--mcompositor PREFIX`](ports/fajita/mcompositor.zh-CN.md)。PR1.3 原版合成器和诺基亚 Swipe 扩展负责窗口过渡与边缘手势。显示桥读取已合成画面。缺少经校验的驱动或合成器时，桌面无法启动。动作回放从活动显示缓冲核对应用入场、桌面横滑、任务编辑和菜单收起。
 
-同一桌面可[常驻启动](ports/fajita/resident.zh-CN.md)，沿用 A 引导链，从 `boot_a` 启动并只读加载 `system_b` 中经校验的扩展包。「电源管理」提供关机、重启和进入 fastboot。安装将覆盖原系统的部分内容，须经明确授权、备份校验、恢复演练和人工验收。安装后没有会话时限，用户数据仍只在内存中保留。
+同一桌面可[常驻启动](ports/fajita/resident.zh-CN.md)，沿用 A 引导链，从 `boot_a` 启动并只读加载 `system_b` 中经校验的扩展包。「电源管理」提供关机、重启和进入 fastboot。安装将覆盖原系统的部分内容，须经明确授权、备份校验、恢复演练和人工验收。安装后没有会话时限。可选用 [MyDocs 持久化](ports/fajita/resident.zh-CN.md#mydocs-持久化)保留导入文件。
 
 离线桌面可选用 `--performance` 开启[硬件性能监测](ports/fajita/desktop.zh-CN.md#硬件性能监测)，记录各核 CPU 负载、显示桥 GPU 时间、内存和电池读数。改用 `--threads` 还会记录进程和线程 CPU 占用及调度等待。验收后可导出离线交互图表、CSV 和 JSON。
 
-数据只保留在内存中。通话、相机、持久存储和系统休眠尚未适配。临时启动仍有失败或影响引导元数据的风险，使用真机前请阅读[真机边界](ports/fajita/README.zh-CN.md)。**常规 Wi-Fi 版和旧扫描版仍禁止真机启动。** [驱动测试](ports/fajita/hardware.zh-CN.md#手动加载-wlan-驱动)保持接口关闭。独立的[单次被动扫描](ports/fajita/hardware.zh-CN.md#单次被动扫描)需先通过驱动验收并在手机端确认。[手动连接热点](ports/fajita/hardware.zh-CN.md#手动连接热点)首次需通过扫描验收，同版复测可使用上次成功连接的记录。每轮可能启动基带的测试都要重新预检。此前三次 RAM 会话在基带启动后进入 Qualcomm CrashDump Mode。[第三次](ports/fajita/hardware.zh-CN.md#被动扫描测试失败)发生在 WLAN 模块加载后。默认使用纯离线版。独立的 USB 以太网实验版不需要基带，目前只做过主机测试。
+设置和应用数据库只保留在内存中。通话、相机和系统休眠尚未适配。临时启动仍有失败或影响引导元数据的风险，使用真机前请阅读[真机边界](ports/fajita/README.zh-CN.md)。**常规 Wi-Fi 版和旧扫描版仍禁止真机启动。** [驱动测试](ports/fajita/hardware.zh-CN.md#手动加载-wlan-驱动)保持接口关闭。独立的[单次被动扫描](ports/fajita/hardware.zh-CN.md#单次被动扫描)需先通过驱动验收并在手机端确认。[手动连接热点](ports/fajita/hardware.zh-CN.md#手动连接热点)首次需通过扫描验收，同版复测可使用上次成功连接的记录。每轮可能启动基带的测试都要重新预检。此前三次 RAM 会话在基带启动后进入 Qualcomm CrashDump Mode。[第三次](ports/fajita/hardware.zh-CN.md#被动扫描测试失败)发生在 WLAN 模块加载后。默认使用纯离线版。独立的 USB 以太网实验版不需要基带，目前只做过主机测试。
 
 ## 离线检查源码
 

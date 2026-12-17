@@ -38,6 +38,14 @@ class PowerMenu : public QWidget {
         default: return words("Open the bootloader menu", "打开引导程序菜单");
         }
     }
+    static QString warning(bool confirm) {
+        if (!access("/run/mydocs-persistent", F_OK))
+            return words("MyDocs is kept. Notes and settings will be cleared.",
+                         "保留 MyDocs 文件，备忘和设置将清除。");
+        return confirm ? words("All session data, including notes and settings, will be cleared.",
+                               "本次会话的备忘、设置等数据都将清除。") :
+                         words("Session data is lost when you leave.", "关机或重启后，本次会话数据将清除。");
+    }
     void packet(int code) {
         unsigned char byte = code;
         if (send(0, &byte, 1, MSG_NOSIGNAL) != 1)
@@ -215,7 +223,7 @@ class PowerMenu : public QWidget {
             }
             p.fillRect(28,First+Row*3,424,1,QColor(46,51,58));
             writeText(p, QRect(28,615,424,94), mode == P_LIVE ?
-                      words("Session data is lost when you leave.", "关机或重启后，本次会话数据将清除。") :
+                      warning(false) :
                       words("RAM preview. No power action will run.", "RAM 演练模式，所有操作仅作预览。"), 22, muted);
         } else {
             bool off = selection == P_OFF;
@@ -223,8 +231,7 @@ class PowerMenu : public QWidget {
             writeText(p, QRect(10,306,460,80), title(selection) + words("?", "？"), 34, white, Qt::AlignCenter);
             writeText(p, QRect(38,385,404,122), mode == P_TRIAL ?
                       words("This rehearsal will keep running.", "演练会继续运行，不会执行实际操作。") :
-                      words("All session data, including notes and settings, will be cleared.",
-                            "本次会话的备忘、设置等数据都将清除。"), 23, muted, Qt::AlignCenter);
+                      warning(true), 23, muted, Qt::AlignCenter);
             if (ready || failed || sent)
                 writeText(p, QRect(12,520,456,105), failed ? words("Action failed", "操作失败") :
                           ready ? words("Preview complete", "演练完成") : words("Please wait…", "请稍候…"),

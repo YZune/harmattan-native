@@ -285,7 +285,7 @@ PR1.3 的 `commhistoryd` 通过 Telepathy 观察者接收事件，使用 `libcom
 
 ## 原版文件索引
 
-原版 `/etc/init/xsession/group-load-launcher.conf` 启动 `tracker-miner` 任务。其 `tracker-miner.conf` 指定了这里使用的 `tracker-miner-fs`。原版 `tracker-store`、按需启动的 `tracker-extract`、MIME 缓存和 JPEG、MP3 提取插件由[构建清单](desktop.py)锁定。索引范围只包含临时系统可见的内容。桌面不挂载手机的个人数据分区。
+原版 `/etc/init/xsession/group-load-launcher.conf` 启动 `tracker-miner` 任务。其 `tracker-miner.conf` 指定了这里使用的 `tracker-miner-fs`。原版 `tracker-store`、按需启动的 `tracker-extract`、MIME 缓存和 JPEG、MP3 提取插件由[构建清单](desktop.py)锁定。Tracker 在内存中重建索引。启用 [MyDocs 持久化](resident.zh-CN.md#mydocs-持久化)后，原版索引器在重启后仍能看到相同的媒体路径。桌面挂载的目录不包含 Android 其他目录。
 
 `--desktop-check` 要求原版索引器最终返回 `Idle`，数据库中恰好有 30 张可用照片。另一次查询只选取有创建日期且尺寸为 480 × 854 的照片，核对全部文件名及按创建日期、文件名降序排列的结果。见[图库像素变化和音乐测试范围](desktop.zh-CN.md)。这不能证明所有媒体格式、长期数据库升级或用户媒体导入可用。
 

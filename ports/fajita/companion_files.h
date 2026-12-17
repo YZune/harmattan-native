@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 /* MyDocs only. All operations run as the desktop account and resolve one
- * component at a time from an already open directory on the session tmpfs. */
+ * component at a time from an already open MyDocs directory. */
 #include <dirent.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
@@ -34,12 +34,20 @@ static int share_rename(int dir, const char *from, const char *to) {
 #endif
 }
 
-static unsigned share_space(int dir) {
+static uint64_t share_space(int dir) {
     struct statvfs fs;
     if (fstatvfs(dir, &fs))
         return 0;
     uint64_t free = fs.f_bavail * (uint64_t)fs.f_frsize;
     return free > SHARE_RESERVE ? free - SHARE_RESERVE : 0;
+}
+
+/* Existing clients read bytes from a 32-bit field. New clients explicitly
+ * negotiate KiB on persistent volumes, keeping even large disks in range. */
+static unsigned share_capacity(uint64_t available, int kib) {
+    if (kib)
+        available >>= 10;
+    return available > UINT32_MAX ? UINT32_MAX : (unsigned)available;
 }
 
 /* Each record is kind, name length, size in little endian, then the name.
@@ -83,17 +91,44 @@ static int share_list(int dir, unsigned char *out, unsigned *length) {
 static int share_put(int dir, const char *name, const unsigned char *bytes, unsigned n) {
     if (n > SHARE_LIMIT || n > share_space(dir))
         return ENOSPC;
+    /* An interrupted upload must not leave a name blocking the next
+     * transfer after a reboot. Publish the synced inode without replacing
+     * an existing file. Both pinned Linux filesystems support O_TMPFILE. */
+#ifdef __linux__
+    int fd = openat(dir, ".", O_TMPFILE | O_WRONLY | O_CLOEXEC, 0600);
+#else
     const char *pending = ".fajita-incoming";
     int fd = openat(dir, pending, O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW | O_CLOEXEC, 0600);
+#endif
     if (fd < 0)
         return errno;
-    int result = write(fd, bytes, n) == (ssize_t)n ? 0 : EIO;
+    int result = 0;
+    for (unsigned done = 0; done < n;) {
+        ssize_t count = write(fd, bytes + done, n - done);
+        if (count < 0 && errno == EINTR)
+            continue;
+        if (count <= 0) {
+            result = count < 0 ? errno : EIO;
+            break;
+        }
+        done += count;
+    }
+    if (!result && fsync(fd))
+        result = errno;
+#ifdef __linux__
+    char path[48];
+    snprintf(path, sizeof path, "/proc/self/fd/%d", fd);
+    if (!result && (linkat(AT_FDCWD, path, dir, name, AT_SYMLINK_FOLLOW) || fsync(fd)))
+        result = errno;
+#endif
     if (close(fd))
         result = EIO;
+#ifndef __linux__
     if (!result && share_rename(dir, pending, name))
         result = errno;
     if (result)
         unlinkat(dir, pending, 0);
+#endif
     return result;
 }
 
@@ -165,6 +200,8 @@ static int share_files(int root, unsigned op, const unsigned char *data, unsigne
         }
         if (!cursor && op != SHARE_LS) {
             int result = share_item(dir, op, part, data + path_size, n - path_size, out, length);
+            if (!result && op != SHARE_GET && fsync(dir))
+                result = errno;
             close(dir);
             return result;
         }

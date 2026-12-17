@@ -17,7 +17,7 @@ The [Mac companion](mac/README.md) adds separate USB data and touch interfaces o
 - Swipe inward from the side or up from the bottom of an app to return to Home. Drag down from the top to request a close. Nokia Swipe handles distance, velocity and cancellation. Apps handle unsaved data.
 - Set a RAM session length of 120 to 1800 seconds. Settings, notes, calendar data and input history last only for that session.
 - On Home, press Power briefly to lock and press again to wake. Double-tapping the standby clock also shows the full [lock screen](retail-ui.md). Swipe inward from the edge to unlock. The lock has no authentication. On the unlocked desktop, holding Power triggers PR1.3 shutdown after 1.5 seconds. A temporary boot shows the original sequence and returns to fastboot. Keep USB connected.
-- The system takes one host UTC sample before transfer and uses the Shanghai time zone. Transfer and startup introduce a small delay. A ContextKit provider publishes live gauge readings. The original sysuid uses the PR1.3 DSME heartbeat service. Calls, camera, persistent storage, suspend and full background services remain outside this port. Alarm wakeup, sync and other applications are unverified.
+- The system takes one host UTC sample before transfer and uses the Shanghai time zone. Transfer and startup introduce a small delay. A ContextKit provider publishes live gauge readings. The original sysuid uses the PR1.3 DSME heartbeat service. Calls, camera, suspend and full background services remain outside this port. Alarm wakeup, sync and other applications are unverified.
 
 The [PR1.3 compositor](mcompositor.md) and Nokia Swipe own these interactions in every desktop session.
 
@@ -25,7 +25,7 @@ The [PR1.3 compositor](mcompositor.md) and Nokia Swipe own these interactions in
 
 Follow the [original services and board interfaces](services.md) in startup order, from device interfaces through the system bus and session services to retail clients. The guide lists remaining gaps and how to check them.
 
-The [builder](build.py) checks the original media identities, uses debugfs to select binaries, shared objects, translations, fonts and themes read-only, and constructs an initramfs with a new PID 1. The kernel, device tree and modules come from the locked postmarketOS package. Nokia ARM32 programs use the original glibc and Qt 4. AArch64 helpers use musl. The desktop and applications run as UID 1000. Both the root and the user directory are RAM-backed. Init does not mount phone storage partitions.
+The [builder](build.py) checks the original media identities, uses debugfs to select binaries, shared objects, translations, fonts and themes read-only, and constructs an initramfs with a new PID 1. The kernel, device tree and modules come from the locked postmarketOS package. Nokia ARM32 programs use the original glibc and Qt 4. AArch64 helpers use musl. The desktop and applications run as UID 1000. The root and home filesystems live in RAM. A [paired installation](resident.md#persistent-mydocs) can mount MyDocs separately.
 
 PR1.3 Xorg runs locally at 854 × 480. The original window manager owns XComposite, focus and stacking. The [display bridge](bridge.c) observes window changes, maps touch coordinates, and rotates and scales the finished scene to 1080 × 1922 in the center of the 1080 × 2340 panel. Scanout uses two buffers and compares active display pixels with an independent CPU reference.
 

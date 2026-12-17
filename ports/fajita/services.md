@@ -285,7 +285,7 @@ An independent desktop build passed the full verifier with the same programs and
 
 ## Original file indexing
 
-The original `/etc/init/xsession/group-load-launcher.conf` starts the `tracker-miner` job. Its `tracker-miner.conf` selects the same `tracker-miner-fs` used here. The [build inputs](desktop.py) pin the original `tracker-store`, on-demand `tracker-extract`, MIME cache and JPEG and MP3 extraction plugins. The index covers only files visible in the temporary system. The desktop does not mount personal data partitions.
+The original `/etc/init/xsession/group-load-launcher.conf` starts the `tracker-miner` job. Its `tracker-miner.conf` selects the same `tracker-miner-fs` used here. The [build inputs](desktop.py) pin the original `tracker-store`, on-demand `tracker-extract`, MIME cache and JPEG and MP3 extraction plugins. Tracker rebuilds the index in RAM. With [persistent MyDocs](resident.md#persistent-mydocs), the original file miner sees the same media paths after a restart. Other Android directories are outside the mount exposed to the desktop.
 
 `--desktop-check` requires the original miner to reach `Idle` and the database to contain exactly 30 available photos. A second query selects only photos with creation dates and dimensions of 480 × 854. It checks every filename and the descending order by creation date and filename. See the [Gallery pixel changes and Music test scope](desktop.md). This leaves other formats, persistent database migration and personal media import unverified.
 

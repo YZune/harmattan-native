@@ -17,6 +17,59 @@ import paired_boot
 
 
 class Companion(unittest.TestCase):
+    def test_media_published_with_original_name_and_no_overwrite(self):
+        client = link.Link(None, None, None, resident=True)
+        with patch.object(client, '_exchange') as send:
+            for path in ('Pictures/照片.JPG', 'Music/音频.mp3', 'a.jpeg'):
+                send.reset_mock()
+                send.side_effect = [({}, b''), ({'free': 17}, b'')]
+                self.assertEqual(client.request('put', path, b'media'), ({'free': 17}, b''))
+                upload, publish = send.call_args_list
+                pending = upload.args[1]
+                self.assertEqual(pending.rpartition('/')[:2], path.rpartition('/')[:2])
+                self.assertTrue(pending.endswith('.part'))
+                self.assertEqual(upload.args, ('put', pending, b'media'))
+                self.assertEqual(publish.args, ('rename', pending, path.split('/')[-1].encode()))
+            for failure, steps in (([link.FileError(17)], ['put']),
+                                   ([None, link.FileError(17), None], ['put', 'rename', 'delete']),
+                                   ([None, link.FileError(5)], ['put', 'rename']),
+                                   ([None, TimeoutError()], ['put', 'rename'])):
+                send.reset_mock()
+                send.side_effect = failure
+                with self.assertRaises((link.FileError, TimeoutError)):
+                    client.request('put', 'Music/原件.mp3', b'media')
+                self.assertEqual([c.args[0] for c in send.call_args_list], steps)
+                self.assertEqual(len({c.args[1] for c in send.call_args_list}), 1)
+            send.reset_mock()
+            for path in ('Pictures/.jpeg', 'Music/a\\b.mp3', 'a\0.jpg', '中'*85+'.jpg'):
+                with self.assertRaises(link.FileError):
+                    client.request('put', path, b'media')
+            send.assert_not_called()
+
+    def test_negotiated_disk_capacity_and_legacy_units(self):
+        key, nonce = bytes(range(32)), bytes(range(16))
+        client = link.Link(key, None, None, resident=True)
+        client.nonce = nonce
+        client.write = lambda b: None
+
+        def response(op, arg, status=0):
+            head = link.HEADER.pack(b'HR01', nonce, client.seq+1, status, arg, 0)
+            client.read = unittest.mock.Mock(side_effect=[head, b'', hmac.digest(key, head, 'sha256')])
+            return client.request(op)[0]
+
+        response('storage', 1)
+        self.assertTrue(client.persistent)
+        for op in ('list', 'put', 'get', 'delete', 'rename', 'mkdir'):
+            self.assertEqual(response(op, 110 << 20)['free'], 110 << 30)
+        self.assertEqual(response('tracks', 7)['count'], 7)
+        for status in (0, 22):
+            response('storage', 0, status)
+            self.assertFalse(client.persistent)
+            self.assertEqual(response('list', 123456)['free'], 123456)
+        for status, arg in ((0, 2), (22, 1), (5, 0)):
+            with self.assertRaisesRegex(ValueError, 'storage mode'):
+                response('storage', arg, status)
+
     def test_touch_during_pending_preview(self):
         from mac import session
         waiting, received = threading.Event(), threading.Event()

@@ -491,6 +491,9 @@ def check_target(profile, meta, *, panel=False):
             and (not audit or (extra.get('storage_survey') is True and not extra.get('wifi')
                                and not extra.get('modem_check') and 'rom' not in extra)),
             'unpaired boot audit')
+    data_check = (extra or {}).get('userdata_check', False)
+    require(type(data_check) is bool and data_check is profile.get('userdata_check', False)
+            and (not data_check or audit and desktop and 'rescue_copy' not in meta), 'unpaired userdata check')
     review = meta.get('crash_review_utc')
     require(('crash_review_utc' in meta) == ('crash_review_utc' in profile) and
             ('crash_review_utc' not in meta or

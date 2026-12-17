@@ -99,6 +99,11 @@ class Resident(unittest.TestCase):
             start = samples.get(label, i*1000)
             frames += f'WM power_frame={label} start={start} end={start+30}\n'
         self.assertEqual(power_replay.check_power_timing(mode+frames), 1575)
+        # USB delivery used to stall the key dispatcher. Reject a delayed
+        # press even if the release was delayed by exactly as much.
+        for down, up in ((20700, 23100), (20000, 23052)):
+            with self.assertRaises(ValueError):
+                power_replay.check_power_timing(mode.replace(key(20000, 2400), key(down, up-down))+frames)
         for changed in (frames+frames, frames.replace('locked_held', 'wrong'),
                         frames.replace('start=22000', 'start=21499'), frames.replace('end=22030', 'end=22401'),
                         frames.replace('end=29030', 'end=29576'), frames.replace('start=30100', 'start=29574'),

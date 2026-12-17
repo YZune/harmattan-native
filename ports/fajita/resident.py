@@ -1,10 +1,11 @@
 """OnePlus 6T desktop launcher and build invariants. No device I/O."""
 import functools
 import math
+import re
 import struct
 import zlib
 
-from image import require
+from image import mydocs_tag, require
 
 PROGRAM = 'usr/bin/fajita-power'
 ENTRY = 'usr/share/applications/fajita-power.desktop'
@@ -58,12 +59,43 @@ def install(tree, chinese):
     tree.file(ICON, icon())
 
 
+def storage_policy(survey):
+    data = survey.get('userdata_check')
+    require(data and survey['partitions'].get('userdata') == dict(type='f2fs', bytes=118112366592)
+            and not data['encrypted'] and not data['superblock'] and data['checkpoint']
+            and not data['checkpoint'] & ~0x5c5 and data['free_mib'] > 24
+            and re.fullmatch('[0-9a-f]{64}', data['pin']), 'unexpected F2FS state for MyDocs')
+    return dict(pin=data['pin'], create=not data['exists'])
+
+
+def mydocs_evidence(build, capture, device):
+    import check_rom
+    import hardware
+    import rescue
+    meta, survey, ab = check_rom.evidence(build, capture)
+    require(meta['usb_id'] == device and ab == rescue.RESIDENT and
+            meta['hardware'].get('userdata_check') is True, 'wrong MyDocs survey')
+    hardware.require_active(survey)
+    return storage_policy(survey)
+
+
 def verify(tree, meta):
     info = meta.get('hardware') or {}
     active = info.get('resident', False)
     require(type(active) is bool and all((path in tree.rows) == active for path in (PROGRAM, ENTRY, ICON)),
             'unexpected power application')
     init, bridge = tree.resolve('init'), tree.resolve('bin/xbridge')
+    persistent = 'mydocs' in meta
+    require(bool(mydocs_tag(init)) == (b'/run/mydocs-persistent' in init) ==
+            (b'disable_roll_forward' in init) == persistent, 'unexpected MyDocs mount')
+    if persistent:
+        data = meta['mydocs']
+        require(active and meta['mode'] == 'standalone' and meta.get('companion_id')
+                and isinstance(data, dict) and set(data) == {'pin', 'create'}
+                and re.fullmatch('[0-9a-f]{64}', data['pin']) and data['pin'].encode() in init
+                and type(data['create']) is bool and f"MYDOCS create={int(data['create'])}\n".encode() in init
+                and mydocs_tag(init) == meta['run_id'].encode() and b'/run/mydocs-persistent' in bridge,
+                'invalid MyDocs binding')
     require((b'/tmp/fajita-show-power' in init) == (b'/run/power-active' in bridge) == active
             and (not active or b'/tmp/fajita-show-power' in tree.resolve(PROGRAM)),
             'unexpected power channel')

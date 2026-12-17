@@ -71,9 +71,9 @@ static void poll_power_menu(void) {
     }
 #ifdef WITH_STANDALONE
     power_reply(P_BUSY);
-    sync();
     if (action == P_FASTBOOT)
         reboot_loader();
+    flush_storage();
     reboot(action == P_OFF ? RB_POWER_OFF : RB_AUTOBOOT);
     power_reply(P_FAILED);
 #else

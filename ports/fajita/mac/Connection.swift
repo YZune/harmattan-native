@@ -54,6 +54,7 @@ struct Reply: Decodable {
     var items: [Item]?
     var message: String?
     var error, count, free: Int?
+    var persistent: Bool?
 }
 
 struct Failure: LocalizedError {
@@ -64,7 +65,9 @@ struct Failure: LocalizedError {
                    17: "已有同名项目，请先重命名。", 20: "无法打开这个文件夹。",
                    22: "名称无效，请避免隐藏名称、路径分隔符和控制字符。",
                    27: "单个文件最多 48 MiB，路径最多 1024 字节。",
-                   28: "本轮会话可用空间不足，请先导出并清理文件。",
+                   28: "手机可用空间不足，请先导出并清理文件。",
+                   5: "读写未确认，请刷新并核对手机上的文件。",
+                   30: "手机存储为只读，无法更改文件。",
                    39: "文件夹里还有内容，请先移出或删除其中的文件。",
                    110: "未能及时读取屏幕。"][code] ?? "手机未完成操作（错误 \(code)）。")
     }
@@ -144,6 +147,7 @@ final class Connection {
     let config = try? Configuration.load()
     var status = ""
     private(set) var resident = false
+    private(set) var persistent = false
     @ObservationIgnored private var handled: UInt64?
     var ready = false
     var active = false
@@ -259,6 +263,7 @@ final class Connection {
         ready = false
         remainingUntil = nil
         free = nil
+        persistent = false
         waiting?.resume(throwing: Failure("会话已断开，请检查手机和本次记录。"))
         waiting = nil
         receiving = false
@@ -272,7 +277,10 @@ final class Connection {
         case "timer":
             remainingUntil = Date().addingTimeInterval(Double(config?.seconds ?? 0))
         case "ready":
-            if !terminal { ready = true }
+            if !terminal {
+                persistent = resident && reply.persistent == true
+                ready = true
+            }
         case "touch":
             guard ready else { return }
             touchPending = false

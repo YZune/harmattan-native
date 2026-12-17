@@ -74,7 +74,7 @@ def main():
     settings.write_text(json.dumps(config, indent=2))
     info = dict(CFBundleIdentifier='org.harmattan.fajita.companion', CFBundleName='Harmattan 助手',
                 CFBundleDisplayName='Harmattan 助手', CFBundlePackageType='APPL', CFBundleExecutable='Companion',
-                CFBundleVersion='4', CFBundleShortVersionString='1.3', LSMinimumSystemVersion='14.0',
+                CFBundleVersion='5', CFBundleShortVersionString='1.4', LSMinimumSystemVersion='14.0',
                 NSHighResolutionCapable=True, CFBundleIconFile='Companion.icns',
                 CFBundleDevelopmentRegion='zh_CN', CFBundleLocalizations=['zh_CN'])
     (app/'Contents/Info.plist').write_bytes(plistlib.dumps(info))

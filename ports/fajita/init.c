@@ -1,4 +1,4 @@
-/* Single-use Linux initramfs for a 6T. No disk mounts. */
+/* Linux initramfs for a paired 6T. */
 #define _GNU_SOURCE
 #include <unistd.h>
 #include <sys/mount.h>
@@ -82,7 +82,29 @@ static int put(const char *path, const char *s) {
 }
 #endif
 #include "sysread.h"
+#ifdef INSTALLED_DESKTOP
+static void flush_storage(void) {
+#ifdef MYDOCS_PIN
+    /* Also reached by the independent watchdog. Stop new mutations and
+     * detach the sole published subtree before leaving this session. */
+    if (!access("/run/mydocs-persistent", F_OK)) {
+        mount(NULL, "/home/user/MyDocs", NULL, MS_BIND | MS_REMOUNT | MS_RDONLY |
+              MS_NOSUID | MS_NOEXEC | MS_NODEV | MS_NOATIME, NULL);
+        int fd = open("/home/user/MyDocs", O_RDONLY | O_NOFOLLOW | O_DIRECTORY | O_CLOEXEC);
+        if (fd >= 0) {
+            syncfs(fd);
+            close(fd);
+        }
+        umount2("/home/user/MyDocs", MNT_DETACH);
+    }
+#endif
+    sync();
+}
+#endif
 static void reboot_loader(void) {
+#ifdef INSTALLED_DESKTOP
+    flush_storage();
+#endif
     syscall(SYS_reboot, 0xfee1deadU, 672274793U, 0xa1b2c3d4U, "bootloader");
     reboot(RB_AUTOBOOT);
     for (;;)
@@ -256,6 +278,9 @@ static void devices(void) {
 #ifdef PANEL_STATE
 #include "panel_read.h"
 #endif
+#if defined(MYDOCS_CHECK) || defined(MYDOCS_PIN)
+#include "userdata.h"
+#endif
 #include "session.h"
 #ifdef WITH_RADIO_GUARD
 #include "host_power.h"
@@ -400,7 +425,11 @@ int main(void) {
     get("/proc/device-tree/model", model, sizeof model);
     say("HARMATTAN-RAM %s\n%s | Linux %s %s | page=%ld\n", RUN_ID, model, u.release, u.machine,
         sysconf(_SC_PAGESIZE));
-#ifdef INSTALLED_DESKTOP
+#ifdef MYDOCS_CHECK
+    say("Read-only userdata check. Automatic return to bootloader.\n");
+#elif defined(MYDOCS_PIN)
+    say("Paired MyDocs. Use the Power application for maintenance.\n");
+#elif defined(INSTALLED_DESKTOP)
     say("No disk mounts. Use the Power application for maintenance.\n");
 #else
     say("No disk mounts. Automatic return to bootloader.\n");
@@ -573,7 +602,7 @@ int main(void) {
 #endif
 #ifdef INSTALLED_DESKTOP
             if (stop) {
-                sync();
+                flush_storage();
                 reboot(RB_POWER_OFF);
             }
 #endif
@@ -687,7 +716,7 @@ int main(void) {
 #ifndef UI_CHECK
         if (!finish_at && shutdown_since && ms() - shutdown_since >= 5000) {
 #ifdef INSTALLED_DESKTOP
-            sync();
+            flush_storage();
             reboot(RB_POWER_OFF);
 #else
             say("Early return: power key\n");

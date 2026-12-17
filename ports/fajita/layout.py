@@ -1,4 +1,4 @@
-"""Only sizes and known format names. No generic partition reader or device writes."""
+"""Fixed layout and opt-in, read-only F2FS observations. No generic disk access."""
 import re
 
 from image import require
@@ -41,6 +41,18 @@ def survey(text, enabled):
         last = LABELS.index(row[1])
         result[row[1]] = dict(bytes=int(row[2]), type=row[3])
     return result
+
+
+def userdata_check(text, enabled):
+    lines = [line for line in text.splitlines() if line.startswith('MYDOCS')]
+    require(len(lines) == int(enabled), 'missing or unexpected userdata check')
+    if enabled:
+        row = re.fullmatch(r'MYDOCS ro=1 cp=(\d+) sb=(\d+) encrypted=([01]) exists=([01]) '
+                           r'free_mib=(\d+) pin=([0-9a-f]{64})', lines[0])
+        require(row and int(row[1]) < 2**32 and int(row[2]) < 2**32 and
+                int(row[5]) <= 118112366592 >> 20, 'failed read-only userdata check')
+        return dict(checkpoint=int(row[1]), superblock=int(row[2]), encrypted=row[3] == '1',
+                    exists=row[4] == '1', free_mib=int(row[5]), pin=row[6])
 
 
 def fastboot_size(value):

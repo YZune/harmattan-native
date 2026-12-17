@@ -259,6 +259,15 @@ static void ui_save(const char *label) {
 #include "density_scan.h"
 #endif
 static void ui_shot(const char *label) {
+#ifdef POWER_CHECK
+    /* Keep both long presses on the original clock. A large lock-screen
+     * PNG can otherwise block PID 1 in USB delivery past a key edge. */
+    if (!strcmp(label, "locked_again")) {
+        int fd = open("/run/ui-power-timing", O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+        if (fd < 0 || close(fd))
+            printf("UI_TEST failed=power-timing-start\n");
+    }
+#endif
     long start = msec();
 #ifdef MOTION_CHECK
     snapshot_label = label;
@@ -278,6 +287,10 @@ static void ui_shot(const char *label) {
         ui_save(label);
     } else
         printf("UI_TEST failed=%s\n", label);
+#ifdef POWER_CHECK
+    if (!strcmp(label, "logo") && unlink("/run/ui-power-timing"))
+        printf("UI_TEST failed=power-timing-end\n");
+#endif
 #ifdef MOTION_CHECK
     snapshot_label = NULL;
 #endif

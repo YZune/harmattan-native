@@ -117,7 +117,7 @@ static inline int gpt_load(int fd, uint64_t size, unsigned page, struct boot_gpt
 }
 
 #ifdef __linux__
-#if defined(WITH_BOOT_AUDIT) || defined(INSTALL_STAGE)
+#if defined(WITH_BOOT_AUDIT) || defined(INSTALL_STAGE) || defined(MYDOCS_PIN)
 #include "partitions.h"
 /* Match both boot partitions, their parent device and the kernel's
  * partition numbers to these exact GPT entries. */

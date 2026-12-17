@@ -658,6 +658,12 @@ def verify(tree, folder, info, pins, *, standalone=False, resources=None, source
             and (b'EFI PART' in service) == (b'SURVEY read-only boot audit' in init) == audit
             and (b'BOOT_AUDIT gpt=' in service) == (b'BOOT_AUDIT pair=' in service) == audit,
             'wrong boot audit policy')
+    data_check = info.get('userdata_check', False)
+    require(type(data_check) is bool and (not data_check or audit and info.get('mcompositor')
+            and 'etc/rescue' not in tree.rows) and (b'MYDOCS ro=' in init) == data_check
+            and (b'nodiscard,background_gc=off' in init) == (data_check or
+                 (standalone and b'MYDOCS-A/' in init)),
+            'wrong userdata check policy')
     if station:
         require(tree.resolve('etc/wpa.conf') == WPA, 'unexpected station configuration')
     usb_network = info.get('usb_network', False)
@@ -851,6 +857,9 @@ def observations(text, info, updates, *, expired_scan=False):
     audit = layout.boot_audit(text, info.get('boot_audit', False))
     if audit:
         result['boot_audit'] = audit
+    data = layout.userdata_check(text, info.get('userdata_check', False))
+    if data:
+        result['userdata_check'] = data
     if '\nGPU shm=' in text or '\nGPU shared_reads=' in text:
         shared = re.findall(r'^GPU shm=([01])$', text, re.M)
         shared_reads = re.findall(r'^GPU shared_reads=(\d+)$', text, re.M)

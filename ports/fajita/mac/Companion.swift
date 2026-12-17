@@ -56,7 +56,8 @@ private struct Workspace: View {
                                     Text(String(format: "约剩 %02d:%02d", n/60, n%60)).monospacedDigit()
                                 }
                             }
-                            Text(device.resident ? "重启手机后文件将清空" : "结束后手机文件将清空")
+                            Text(device.persistent ? "MyDocs 文件重启后保留" :
+                                 device.resident ? "重启手机后文件将清空" : "结束后手机文件将清空")
                                 .fixedSize(horizontal: false, vertical: true)
                             if device.resident {
                                 Button("断开连接", systemImage: "eject") { device.detach() }
@@ -153,7 +154,7 @@ private struct Welcome: View {
             Spacer()
             if let config = device.config {
                 HStack {
-                    Label("OnePlus 6T   ·   临时桌面 \(config.seconds / 60) 分钟   ·   重启手机后文件将清空",
+                    Label("OnePlus 6T   ·   临时桌面 \(config.seconds / 60) 分钟   ·   临时桌面文件重启后清空",
                           systemImage: "info.circle")
                     Spacer()
                     Button("会话记录") { NSWorkspace.shared.open(URL(filePath: config.sessions)) }

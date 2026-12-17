@@ -55,5 +55,5 @@ python3 -B "$P/check_rom.py" "$D/candidate" --rootfs "$D/retail/retail-rootfs.ex
 
 1. 先确认现有系统和设备专用恢复材料能恢复原启动链。首次勘测时两个槽均没有标记为启动成功。按 [Android A/B 启动规则](https://source.android.com/docs/core/architecture/bootloader/updating)，未成功的槽可能耗尽重试次数。[postmarketOS 针对 SDM845 的处理](https://gitlab.com/postmarketOS/pmaports/-/merge_requests/3190)说明了系统侧确认的必要性。本文的两种方案均不标记启动成功。首次勘测没有验证可用的后备系统。
 2. 单独验证引导程序对槽位参数、[AVB](https://source.android.com/docs/security/features/verifiedboot/avb)、设备树与回退的实际处理。保留可独立核对的原版恢复方案。RAM 演练无法覆盖这些行为，也无法排除[此前无线测试](hardware.zh-CN.md#被动扫描测试失败)中出现的整机崩溃。
-3. 首个持久化版本应另设专用数据区，范围限于用户同意的备忘和日历，不保存无线密码、校准内容、输入历史或录音。当前版本始终使用 RAM。[主机演练](tests/run_calendar.py)通过 SQLite 备份生成两个交替记录，最后写入提交标记。可用支持 SQLite 序列化的 Python 执行 `python3 -B "$P/tests/run_calendar.py" --rootfs "$D/retail/retail-rootfs.ext4"`。它只复制摘要匹配的原厂空库，使用合成条目在内存中测试更新中断、损坏、删除和容量不足。尚未实测介质掉电恢复、加密和原版应用重新打开。
+3. [MyDocs 持久化](resident.zh-CN.md#mydocs-持久化)仅覆盖文件。保存备忘和日历需要另设数据区并获得明确授权。不保存无线密码、校准内容、输入历史或录音。这些数据库仍使用 RAM。[主机演练](tests/run_calendar.py)通过 SQLite 备份生成两个交替记录，最后写入提交标记。可用支持 SQLite 序列化的 Python 执行 `python3 -B "$P/tests/run_calendar.py" --rootfs "$D/retail/retail-rootfs.ext4"`。它只复制摘要匹配的原厂空库，使用合成条目在内存中测试更新中断、损坏、删除和容量不足。尚未实测介质掉电恢复、加密和原版应用重新打开。
 4. 实际安装、选择槽位、标记成功、写入数据区均须在用户明确要求的范围内。当前方案没有为这些操作发出命令。

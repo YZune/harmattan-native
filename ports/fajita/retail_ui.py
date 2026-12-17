@@ -185,6 +185,8 @@ def mode(meta):
                 not {'performance', 'live_session', 'rescue_copy', 'maintenance'}.intersection(meta),
                 'invalid read-only desktop audit')
         fields.update(('boot_audit', 'storage_survey'))
+        if info.get('userdata_check') is True:
+            fields.add('userdata_check')
     require(info['retail_ui'] is True and set(info) == fields
             and info['wifi'] is False and (meta.get('mode') in ('panel', 'ui-check')
                                             or (installed and meta.get('mode') == 'standalone'))

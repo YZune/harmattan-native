@@ -13,7 +13,7 @@ static pid_t music_index;
 
 static void start_session_jobs(void) {
     /* The original miner owns the Files service on the session bus.
-     * MyDocs is on the session tmpfs. Only the Gallery and Office replays seed it. */
+     * MyDocs is ready before discovery. Only Gallery and Office replays seed it. */
     miner = launch("/tmp/miner.log", (char *[]){"/usr/lib/tracker/tracker-miner-fs", NULL});
 #ifdef APPS_CHECK
     music_index = launch("/tmp/music-index.log", (char *[]){"/usr/bin/tracker-sparql",

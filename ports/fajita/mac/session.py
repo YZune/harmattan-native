@@ -74,7 +74,7 @@ def serve(channel):
 
     worker = threading.Thread(target=ordinary, daemon=True)
     worker.start()
-    emit('ready')
+    emit('ready', persistent=channel.persistent)
     with open(os.dup(sys.stdin.fileno()), 'rb') as source:
         while line := source.readline(16384):
             if failed.is_set():

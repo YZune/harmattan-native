@@ -78,6 +78,12 @@ def compare(args):
     hardware.require_active(hw, radio_idle=hw.get('radio_idle', False))
     result = rom.feasibility(candidate, trial, survey['partitions'], sizes(args.sizes, diagnostic),
                              ab['current-slot'])
+    if 'mydocs' in candidate:
+        import resident
+        import rescue
+        require(ab == rescue.RESIDENT and candidate['mydocs'] == resident.storage_policy(survey),
+                'candidate differs from the paired userdata survey')
+        result['storage'] = 'userdata/MyDocs'
     require(candidate.get('system_files') == trial.get('system_files') and
             all(candidate[k] == trial[k] for k in ('retail_sha256', 'sources', 'keyboard', 'system_ui',
             'organiser', 'chinese', 'ams641rw', 'touch_context', 'single_pointer', 'power_context')),

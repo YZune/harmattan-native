@@ -1266,6 +1266,12 @@ static void send_preview(void) {
     static int screen;
     if (port < 0 || screen >= FRAME_COUNT_LIMIT)
         return;
+#ifdef POWER_CHECK
+    /* The bridge still captures each numbered frame at the scripted
+     * time. Drain them in order after the two timed holds. */
+    if (!access("/run/ui-power-timing", F_OK))
+        return;
+#endif
     char path[40], header[80];
     snprintf(path, sizeof path, "/tmp/screen%d", screen);
     int fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);

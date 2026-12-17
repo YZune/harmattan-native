@@ -404,6 +404,12 @@ def create(args):
                 'boot audit needs a dedicated paired storage survey')
         flags.append('-DWITH_BOOT_AUDIT=1')
     rescue = getattr(args, 'rescue_copy', False)
+    data_check = getattr(args, 'userdata_check', False)
+    require(not data_check or (retail_mode and getattr(args, 'boot_audit', False) and not rescue and not ui_check),
+            '--userdata-check needs its own read-only boot audit')
+    data_source = getattr(args, 'mydocs_from', None)
+    require(not data_source or (standalone and resident_mode and companion and pair and not wireless),
+            '--mydocs-from requires a paired standalone A companion')
     install_path = getattr(args, 'install_plan', None)
     install = None
     if install_path:
@@ -483,7 +489,10 @@ def create(args):
         companion_digest = companion_link.stage(tree, out, key)
         flags.append('-DWITH_COMPANION=1')
     trial_plan = None
-    init_flags = ()
+    init_flags = ('-DMYDOCS_CHECK=1',) if data_check else ()
+    if data_source:
+        storage = resident.mydocs_evidence(*data_source, companion_id)
+        init_flags = ('-DMYDOCS_PIN="' + storage['pin'] + '"', '-DMYDOCS_CREATE=' + str(int(storage['create'])))
     if modules is not None:
         import hot_modules
         kind = 'display' if display_modules is not None else 'kernel'
@@ -611,6 +620,8 @@ def create(args):
                 extra['storage_survey'] = True
                 if getattr(args, 'boot_audit', False):
                     extra['boot_audit'] = True
+                if data_check:
+                    extra['userdata_check'] = True
             hardware.verify(tree, out, extra, lock['hardware'], standalone=standalone,
                             resources=resources, sources=retail.origins)
         packages.verify_payload(tree, lock, kernel, dtb, False, bool(args.panel_state),
@@ -656,6 +667,8 @@ def create(args):
             report['card_worker'] = True
     if install:
         report['maintenance'] = dict(plan=install, key=sha(key))
+    if data_source:
+        report['mydocs'] = storage
     if rescue:
         report['rescue_copy'] = sha(key)
     if parallel_xz:
@@ -768,6 +781,10 @@ def main():
                         help='test only, read fixed partition sizes and filesystem signatures')
     parser.add_argument('--boot-audit', action='store_true',
                         help='also check GPT redundancy, slot attributes and paired firmware equality, read only')
+    parser.add_argument('--userdata-check', action='store_true',
+                        help='separate paired boot audit with block-protected read-only F2FS check')
+    parser.add_argument('--mydocs-from', type=Path, nargs=2, metavar=('SURVEY', 'CAPTURE'),
+                        help='opt into persistent MyDocs on the exact F2FS volume verified by the paired survey')
     parser.add_argument('--install-plan', type=Path, metavar='PRIVATE_PLAN',
                         help='build a separate, one-stage RAM tool for commission.py, no device access')
     parser.add_argument('--rescue-copy', action='store_true',

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Paired trials of one verified resident candidate. No partition writes.
+"""Paired trials of one verified resident candidate. No host-side writes to partitions.
 The RAM trial uses the real system_b payload. Each return to fastboot is
 a separate check from the operator's observation of the screen and touch.
 """

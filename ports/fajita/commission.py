@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Prepare, verify or request one specific operation on the paired 6T.
-The normal RAM launcher, survey, replay and resident images cannot write.
+The normal RAM launcher, survey and replays cannot write partitions.
+An installed, opted-in desktop can use its own MyDocs directory.
 This module never issues fastboot flash, erase, set_active or lock.
 """
 import argparse
@@ -147,6 +148,13 @@ def derive(candidate, backup, verified, *, action, flags, previous=None, bank=0)
             and system.startswith(b'HARMATTAN-6T/1 system_b 2998927360 '), 'unexpected payloads')
     boot = boot.ljust(rom.BOOT_CAPACITY, b'\0')
     require(type(bank) is int and bank in (0, 1), 'wrong system bank')
+    # The unmodified RAM trial uses this field to distinguish its loader
+    # from the one on disk. A reused tag would expose MyDocs too early.
+    if any(boot[48:64]):
+        with (backup/'boot_a.img').open('rb') as f:
+            installed = f.read(64)
+        require(previous is not None and len(installed) == 64 and installed[48:64] != boot[48:64],
+                'MyDocs requires an upgrade with a fresh boot tag')
     if previous is not None:
         require(flags == 127 and action != 'accept-a' and bank == 1 - previous.get('bank', 0),
                 'upgrade requires the installed pair and the opposite system bank')

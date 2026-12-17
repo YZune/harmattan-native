@@ -27,11 +27,20 @@ static pid_t start_hardware_child(const char *path, int input) {
 }
 
 static void start_loaded_hardware(pid_t *service) {
+#ifdef MYDOCS_CHECK
+    int check = check_userdata();
+    if (check)
+        say("MYDOCS failed=%d errno=%d\n", check, errno);
+#endif
 #ifdef WITH_RESIDENT
     if (!resident_charger()) {
         say("SUPPLY unavailable\n");
         return;
     }
+#ifdef MYDOCS_PIN
+    if (check_userdata())
+        reboot_loader();
+#endif
 #endif
     int fd = open("/run/loaded", O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, 0644);
     if (fd >= 0) {

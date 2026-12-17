@@ -77,7 +77,8 @@ class Commission(unittest.TestCase):
             system = rom.wrap(b'new', dict(bytes=3, sha256=sha(b'new')))
             (root/'boot.img').write_bytes(b'ANDROID!'.ljust(4096, b'b'))
             (root/rom.NAME).write_bytes(system)
-            (backup/'boot_a.img').write_bytes(b'ANDROID!'+struct.pack('<III', 4, 32768, 4))
+            header = (b'ANDROID!'+struct.pack('<III', 4, 32768, 4)).ljust(48, b'\0')
+            (backup/'boot_a.img').write_bytes(header + bytes(16))
             tree = Tree()
             tree.file('init', b'CLOCK source=seed')
             tree.file('etc/hardware.list', f'{sha(old)} {len(old)} {len(old)}\n'.encode())
@@ -96,6 +97,10 @@ class Commission(unittest.TestCase):
                           (b'ROM bank=1' if not bank else b''))
                 with mock.patch('image.verified_tree', return_value=tree):
                     args = dict(action='rehearse', flags=127, previous=previous, bank=bank)
+                    (backup/'boot_a.img').write_bytes(header + b'b'*16)
+                    with self.assertRaisesRegex(ValueError, 'fresh boot tag'):
+                        commission.derive(root, backup, verified, **args)
+                    (backup/'boot_a.img').write_bytes(header + bytes(16))
                     plan = commission.derive(root, backup, verified, **args)
                     expected = original[:base]+system+original[base+len(system):]
                     self.assertEqual(plan['new_system'], sha(expected))

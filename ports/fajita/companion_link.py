@@ -123,7 +123,8 @@ def channels(nodes, device, *, installed=False):
 HEADER = struct.Struct('<4s16sIIII')
 ENTRY = struct.Struct('<BBQ')
 LIMIT = 48 << 20
-OPS = ('list', 'get', 'put', 'mkdir', 'rename', 'delete', 'preview', 'screen', 'photos', 'tracks', 'ping')
+OPS = ('list', 'get', 'put', 'mkdir', 'rename', 'delete', 'preview', 'screen', 'photos', 'tracks',
+       'ping', 'storage')
 
 
 class FileError(Exception):
@@ -212,6 +213,7 @@ class Link(Serial):
     def __init__(self, key, serve, failure, *, resident=False):
         self.key = key
         self.resident = resident
+        self.persistent = False
         self.serve, self.failure = serve, failure
         self.started = False
         self.seq = 0
@@ -261,6 +263,8 @@ class Link(Serial):
                 self.nonce = self.read(16)
                 # Require a signed reply to a fresh host challenge on each attach.
                 self.request('ping' if self.resident else 'list')
+                if self.resident:
+                    self.request('storage')
                 control = os.open(self.input_path, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
                 try:
                     tty.setraw(control, termios.TCSANOW)
@@ -274,6 +278,29 @@ class Link(Serial):
             self.failure(error)
 
     def request(self, op, path='', extra=b''):
+        if op == 'put' and path.lower().endswith(('.jpg', '.jpeg', '.mp3')):
+            # On the paired F2FS mount PR1.3's miner misses the link of an
+            # anonymous inode. Publish imports with the move event it uses
+            # for discovery, keeping both operations in the same directory.
+            parent, slash, name = path.rpartition('/')
+            if name.startswith('.') or '\\' in name or any(ord(c) < 32 or ord(c) == 127 for c in name):
+                raise FileError(22)
+            if len(path.encode()) > 1024 or len(name.encode()) > 255:
+                raise FileError(27)
+            pending = parent + slash + 'Harmattan-' + secrets.token_hex(12) + '.part'
+            self._exchange('put', pending, extra)
+            try:
+                return self._exchange('rename', pending, name.encode())
+            except FileError as error:
+                # Only a signed EEXIST confirms that the original is intact
+                # and this session still owns the staged name. Do not replay
+                # or delete anything after a transport or durability failure.
+                if error.args == (17,):
+                    self._exchange('delete', pending, b'')
+                raise
+        return self._exchange(op, path, extra)
+
+    def _exchange(self, op, path, extra):
         if op == 'ping':
             require(self.resident and not path and not extra, 'invalid heartbeat')
             extra = secrets.token_bytes(16)
@@ -301,13 +328,20 @@ class Link(Serial):
         mac = hmac.new(self.key, head, 'sha256')
         mac.update(data)
         require(hmac.compare_digest(mac.digest(), self.read(32)), 'bad companion tag')
+        if op == 'storage':
+            # 1.3 replies EINVAL to unknown commands. Only a confirmed
+            # persistent mount changes the units of subsequent file replies.
+            require(not size and ((status == 22 and not arg) or (not status and arg in (0, 1))),
+                    'invalid storage mode')
+            self.persistent = bool(arg)
+            return {}, b''
         if status:
             raise FileError(status)
         if op == 'ping':
             require(not arg and data == extra, 'wrong companion challenge')
             return {}, b''
         if op == 'list':
-            return dict(items=entries(memoryview(data)), free=arg), b''
+            return dict(items=entries(memoryview(data)), free=arg << (10 if self.persistent else 0)), b''
         if op in ('preview', 'screen'):
             if follow and not size:
                 require(not arg, 'unexpected preview heartbeat')
@@ -320,4 +354,4 @@ class Link(Serial):
             return {}, frame
         if op in ('tracks', 'photos'):
             return dict(count=arg), b''
-        return dict(free=arg), data
+        return dict(free=arg << (10 if self.persistent else 0)), data

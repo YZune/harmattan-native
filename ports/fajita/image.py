@@ -239,6 +239,16 @@ def parallel_ramdisk(cpio):
                           check=True, timeout=240).stdout
 
 
+def mydocs_tag(init):
+    """An installed image can identify its own header during the unmodified RAM trial."""
+    marker = b'MYDOCS-A/'
+    if marker not in init:
+        return b''
+    tags = re.findall(rb'MYDOCS-A/(HT6[A-F0-9]{10})\x00', init)
+    require(len(tags) == init.count(marker) == 1, 'invalid MyDocs image tag')
+    return tags[0]
+
+
 def build(tree, vmlinuz, dtb, codec='gzip', *, parallel_xz=False, cache=None):
     check_dtb(dtb)
     require(gzip.decompress(vmlinuz)[56:60] == b'ARMd', 'missing ARM64 kernel')
@@ -262,7 +272,7 @@ def build(tree, vmlinuz, dtb, codec='gzip', *, parallel_xz=False, cache=None):
     require(PAGE + len(padded(k, PAGE)) + len(padded(rd, PAGE)) <= LIMIT,
             f'image exceeds experiment size limit ({len(k)} kernel, {len(rd)} ramdisk)')
     header = struct.pack('<8s10I16s512s32s1024s', MAGIC, len(k), 0x8000, len(rd), 0x1000000,
-                         0, 0, 0x100, PAGE, 0, 0, b'', CMDLINE, boot_id(k, rd), b'')
+                         0, 0, 0x100, PAGE, 0, 0, mydocs_tag(tree.resolve('init')), CMDLINE, boot_id(k, rd), b'')
     return b''.join(padded(b, PAGE) for b in (header, k, rd))
 
 
@@ -272,7 +282,7 @@ def verified_tree(data, kernel, codec=None):
     ks, ka, rs, ra, ss, sa, ta, pg, ver, osver = struct.unpack_from('<10I', data, 8)
     require((data[:8], ka, ra, ss, sa, ta, pg, ver, osver) ==
             (MAGIC, 32768, 0x1000000, 0, 0, 256, PAGE, 0, 0), 'incorrect boot header')
-    require(data[64:576].rstrip(b'\0') == CMDLINE and not any(data[48:64])
+    require(data[64:576].rstrip(b'\0') == CMDLINE
             and not any(data[596:pg]), 'unexpected header fields')
     start = pg + ((ks+pg-1)//pg)*pg
     rd = data[start:start+rs]
@@ -282,6 +292,7 @@ def verified_tree(data, kernel, codec=None):
     cpio = decompress_ramdisk(rd, codec)
     tree = Tree()
     tree.rows = unpack(cpio)
+    require(data[48:64] == mydocs_tag(tree.resolve('init')).ljust(16, b'\0'), 'unexpected board field')
     require(tree.pack() == cpio, 'non-canonical initramfs')
     listing = subprocess.run(['cpio', '-it'], input=cpio, capture_output=True, check=True)
     require(set(listing.stdout.decode().splitlines()) == set(tree.rows), 'cpio listing differs')

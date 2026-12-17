@@ -22,6 +22,9 @@ static int request(unsigned op, const char *name, const char *extra) {
 }
 
 int main(void) {
+    assert(share_capacity(110ULL << 30, 0) == UINT32_MAX);
+    assert(share_capacity((110ULL << 30) + 1023, 1) == (110U << 20));
+    assert(share_capacity(33011, 0) == 33011);
     assert(!mkdir("MyDocs", 0700));
     root = share_dir(AT_FDCWD, "MyDocs");
     assert(root >= 0);
@@ -32,6 +35,10 @@ int main(void) {
     assert(!request(SHARE_MKDIR, "a", ""));
     assert(!request(SHARE_PUT, "a/一", "bytes"));
     assert(request(SHARE_PUT, "a/一", "overwrite") == EEXIST);
+    close(root);
+    root = share_dir(AT_FDCWD, "MyDocs");
+    assert(root >= 0 && !request(SHARE_GET, "a/一", ""));
+    assert(length == 5 && !memcmp(data, "bytes", 5));
     assert(!request(SHARE_PUT, "a/b", ""));
     assert(request(SHARE_RENAME, "a/一", "b") == EEXIST);
     assert(request(SHARE_RENAME, "a/一", "../escape") == EINVAL);

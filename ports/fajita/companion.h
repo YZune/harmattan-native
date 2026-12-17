@@ -263,7 +263,7 @@ static void *pointer_worker(void *unused) {
     return NULL;
 }
 
-enum { SHARE_RECONNECT = 42, SHARE_PING = SHARE_TRACKS + 1 };
+enum { SHARE_RECONNECT = 42, SHARE_PING = SHARE_TRACKS + 1, SHARE_STORAGE };
 
 static void share_serve(int tty, int hash, int root, int reconnect) {
     unsigned char *body = malloc(SHARE_LIMIT + SHARE_PATH), tag[32], expected[32], nonce[16];
@@ -283,6 +283,7 @@ static void share_serve(int tty, int hash, int root, int reconnect) {
     memcpy(pointer_usb.nonce, nonce, 16);
     if (pthread_create(&controls, NULL, pointer_worker, NULL))
         return;
+    int kib = 0;
     for (unsigned seq = 1; seq; ++seq) {
         struct share_packet h;
         if (poll(&poller, 1, -1) <= 0 || !share_io(tty, h.magic, 4, 0))
@@ -309,11 +310,15 @@ static void share_serve(int tty, int hash, int root, int reconnect) {
         if (h.op == SHARE_PING && !h.arg && h.size == 16) {
             n = h.size;
             error = 0;
+        } else if (h.op == SHARE_STORAGE && !h.arg && !h.size) {
+            kib = !access("/run/mydocs-persistent", F_OK);
+            arg = kib;
+            error = 0;
         } else if (preview) {
             error = share_capture(3, h.arg, body, &n, &arg);
         } else if (h.op >= SHARE_LS && h.op <= SHARE_DELETE) {
             error = share_files(root, h.op, body, h.arg, h.size, body, &n);
-            arg = share_space(root);
+            arg = share_capacity(share_space(root), kib);
         } else if (!h.size && !h.arg) {
             if (h.op == SHARE_SCREEN)
                 error = share_capture(1, 0, body, &n, &arg);
