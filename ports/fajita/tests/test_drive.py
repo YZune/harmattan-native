@@ -46,7 +46,9 @@ class DriveTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             drive.check_account(bytes(480*854*3))
         text = (
+            'DRIVE dispatch_markers=1\n'
             'DRIVE clean=absent\n'
+            'BOOST invoker=91 pid=61\nBOOST app=30 pid=61\n'
             'DRIVE stage=account pid=41 window=40000d ovi_pid=61 ovi_window=1400011\n'
             'PROCESS Drive /usr/bin/drive-qml pid=41 QtGui=1 libQtDeclarative.so.4=1 emulation=0\n'
             'OWNER Drive pid=41 uid=1000 gid=1000\n'
@@ -56,6 +58,7 @@ class DriveTests(unittest.TestCase):
             'PROCESS DriveOviPlugin /usr/bin/applauncherd.bin pid=61 QtGui=1 oviplugin=1 emulation=0\n'
             'OWNER DriveOviPlugin pid=61 uid=1000 gid=1000\n'
             '[OK] PR1.3 Drive service rc=0\n41\n\n'
+            'BOOST invoker=93 pid=62\nBOOST app=30 pid=62\n'
             'DRIVE stage=resume pid=41 window=40000d ovi_pid=61 ovi_window=1400011\n'
             'PROCESS Drive /usr/bin/drive-qml pid=41 QtGui=1 libQtDeclarative.so.4=1 emulation=0\n'
             'OWNER Drive pid=41 uid=1000 gid=1000\n'
@@ -65,6 +68,8 @@ class DriveTests(unittest.TestCase):
             'PROCESS DriveOviPlugin /usr/bin/applauncherd.bin pid=61 QtGui=1 oviplugin=1 emulation=0\n'
             'OWNER DriveOviPlugin pid=61 uid=1000 gid=1000\n'
             '[OK] PR1.3 Drive service rc=0\n41\n\n'
+            'DRIVE temp_dispatch pid=62 gone=1\n'
+            'BOOST invoker=92 pid=72\nBOOST app=30 pid=72\n'
             'DRIVE stage=reopen pid=52 window=40000e ovi_pid=72 ovi_window=1c00011\n'
             'PROCESS Drive /usr/bin/drive-qml pid=52 QtGui=1 libQtDeclarative.so.4=1 emulation=0\n'
             'OWNER Drive pid=52 uid=1000 gid=1000\n'
@@ -74,8 +79,6 @@ class DriveTests(unittest.TestCase):
             'PROCESS DriveOviPlugin /usr/bin/applauncherd.bin pid=72 QtGui=1 oviplugin=1 emulation=0\n'
             'OWNER DriveOviPlugin pid=72 uid=1000 gid=1000\n'
             '[OK] PR1.3 Drive service rc=0\n52\n\n'
-            'BOOST invoker=91 pid=61\nBOOST app=30 pid=61\n'
-            'BOOST invoker=92 pid=72\nBOOST app=30 pid=72\n'
             'WM drive=drive_account pid=41\nWM drive=drive_resume pid=41\n'
             'WM drive=drive_reopen pid=52\n'
             'WM drive_owner=drive_account window=40000d pid=41 ovi_window=1400011 ovi_pid=61\n'
@@ -90,6 +93,11 @@ class DriveTests(unittest.TestCase):
             'DRIVE exit label=drive_exit_home2 pid=52 gone=1 ovi_pid=72 ovi_gone=1 ovi_window=0\n'
             'WM drive_exit=drive_exit_home2 ovi_window=0 ovi_pid=0\n')
         self.assertEqual(drive.check_clean_flow(text), dict(drive=41, reopened=52, account=True))
+        # Historical reports generated before dispatch-marker tracking remain
+        # verifiable under the same stage and booster identity rules.
+        legacy = text.replace('DRIVE dispatch_markers=1\n', '').replace(
+            'DRIVE temp_dispatch pid=62 gone=1\n', '')
+        self.assertEqual(drive.check_clean_flow(legacy), dict(drive=41, reopened=52, account=True))
         for old, new in (
                 ('DRIVE clean=absent\n', 'DRIVE clean=present\n'),
                 ('DRIVE stage=reopen pid=52', 'DRIVE stage=reopen pid=2'),
@@ -122,6 +130,42 @@ class DriveTests(unittest.TestCase):
                  '')):
             with self.subTest(change=old), self.assertRaises(ValueError):
                 drive.check_clean_flow(text.replace(old, new, 1))
+        temp = 'BOOST invoker=93 pid=62\nBOOST app=30 pid=62\n'
+        resume = 'DRIVE stage=resume pid=41 window=40000d ovi_pid=61 ovi_window=1400011\n'
+        extra_bad = (
+            text.replace(temp, ''),
+            text.replace('BOOST invoker=93 pid=62\n', ''),
+            text.replace('BOOST app=30 pid=62\n', ''),
+            text.replace(temp, temp + 'BOOST invoker=94 pid=63\nBOOST app=30 pid=63\n'),
+            text.replace(temp, temp + 'BOOST app=31 pid=63\n'),
+            text.replace(temp, 'BOOST invoker=93 pid=61\nBOOST app=30 pid=61\n'),
+            text.replace(temp, 'BOOST invoker=93 pid=41\nBOOST app=30 pid=41\n'),
+            text.replace('BOOST invoker=93 pid=62\n', 'BOOST invoker=91 pid=62\n'),
+            text.replace('BOOST invoker=92 pid=72\nBOOST app=30 pid=72\n',
+                         'BOOST invoker=92 pid=73\nBOOST app=30 pid=73\n'),
+            text.replace('BOOST invoker=93 pid=62\nBOOST app=30 pid=62\n', '')
+                .replace(resume, resume + temp),
+            text.replace('DRIVE dispatch_markers=1\n', ''),
+            text.replace('DRIVE temp_dispatch pid=62 gone=1\n', ''),
+            text.replace('DRIVE temp_dispatch pid=62 gone=1\n',
+                         'DRIVE temp_dispatch pid=62 gone=0\n'),
+            text.replace('DRIVE temp_dispatch pid=62 gone=1\n',
+                         'DRIVE temp_dispatch pid=63 gone=1\n'),
+            text.replace('DRIVE temp_dispatch pid=62 gone=1\n',
+                         'DRIVE temp_dispatch pid=62 gone=1\n'
+                         'DRIVE temp_dispatch pid=62 gone=1\n'),
+            text.replace('DRIVE temp_dispatch pid=62 gone=1\n', '')
+                .replace('DRIVE stage=account pid=41 window=40000d ovi_pid=61 ovi_window=1400011\n',
+                         'DRIVE stage=account pid=41 window=40000d ovi_pid=61 ovi_window=1400011\n'
+                         'DRIVE temp_dispatch pid=62 gone=1\n'),
+            text.replace('DRIVE temp_dispatch pid=62 gone=1\n', '')
+                .replace('DRIVE exit label=drive_exit_home pid=41',
+                         'DRIVE temp_dispatch pid=62 gone=1\n'
+                         'DRIVE exit label=drive_exit_home pid=41'),
+        )
+        for bad in extra_bad:
+            with self.subTest(bad_boost=bad[:120]), self.assertRaises(ValueError):
+                drive.check_clean_flow(bad)
         self.assertEqual(probes.CASES['drive_clean'][3],
                          ('usr/lib/AccountSetup/bin/oviplugin',) * 3)
 

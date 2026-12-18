@@ -182,6 +182,15 @@ long creds_confine2(const char *path, int flags, const creds_t grant) {
     application = id;
     session = NULL;
     audit("app", id);
+#ifdef PROBE_DRIVE_CLEAN
+    if (id == 30) {
+        char marker[64];
+        snprintf(marker, sizeof marker, "/tmp/drive_dispatch_%d", (int)getpid());
+        int fd = open(marker, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+        if (fd >= 0)
+            close(fd);
+    }
+#endif
     const char *plugin = NULL;
     if (id == MUSIC)
         plugin = "/usr/lib/libfajita-playlist.so";

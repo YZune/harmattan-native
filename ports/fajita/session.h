@@ -1150,6 +1150,11 @@ static void check_view(void) {
     }
 #endif
 #ifdef PROBE_DRIVE_CLEAN
+    static int dispatch_markers_reported;
+    if (checked && !dispatch_markers_reported) {
+        dispatch_markers_reported = 1;
+        say("DRIVE dispatch_markers=1\n");
+    }
     if (checked && !get("/run/drive_clean", drive_id, sizeof drive_id) && !unlink("/run/drive_clean"))
         say("DRIVE clean=%s\n", drive_id);
     if (checked) {
@@ -1176,6 +1181,23 @@ static void check_view(void) {
             run("PR1.3 Drive service", (char *[]){"/usr/bin/qdbus", "org.freedesktop.DBus",
                 "/org/freedesktop/DBus", "org.freedesktop.DBus.GetConnectionUnixProcessID",
                 "com.nokia.Drive", NULL}, NULL);
+            if (i == 1) {
+                DIR *dir = opendir("/tmp");
+                struct dirent *item;
+                while (dir && (item = readdir(dir))) {
+                    unsigned dpid = 0;
+                    if (sscanf(item->d_name, "drive_dispatch_%u", &dpid) == 1 && dpid > 1 &&
+                        dpid != opid) {
+                        say("DRIVE temp_dispatch pid=%u gone=%d\n", dpid,
+                            process_gone((int)dpid));
+                        char path[320];
+                        snprintf(path, sizeof path, "/tmp/%s", item->d_name);
+                        unlink(path);
+                    }
+                }
+                if (dir)
+                    closedir(dir);
+            }
         }
         static const char *const exits[] = {"drive_exit_home", "drive_exit_home2"};
         for (unsigned i = 0; i < sizeof exits / sizeof *exits; ++i) {
@@ -1203,16 +1225,26 @@ static void check_view(void) {
         FILE *af = fopen("/tmp/appgl-test.log", "re");
         if (af) {
             char row[300];
-            for (int i = 0; i < 128 && fgets(row, sizeof row, af); ++i)
+            int lines = 0;
+            while (lines < 128 && fgets(row, sizeof row, af)) {
                 say("APPGLAPP %s", row);
+                ++lines;
+            }
+            if (fgets(row, sizeof row, af))
+                say("APPGLAPP TRUNCATED\n");
             fclose(af);
         }
         FILE *hf = fopen("/tmp/app-gles-hub.log", "re");
         if (hf) {
             char row[300];
-            for (int i = 0; i < 384 && fgets(row, sizeof row, hf); ++i)
+            int lines = 0;
+            while (lines < 384 && fgets(row, sizeof row, hf)) {
                 if (strstr(row, "GLES ") || strstr(row, "APPGLES "))
                     say("APPGLHUB %s", row);
+                ++lines;
+            }
+            if (fgets(row, sizeof row, hf))
+                say("APPGLHUB TRUNCATED\n");
             fclose(hf);
         }
     }

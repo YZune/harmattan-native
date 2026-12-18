@@ -105,45 +105,116 @@ def check_account(rgb):
 def check_clean_flow(text):
     require(re.findall(r'^DRIVE clean=absent$', text, re.M) == ['DRIVE clean=absent'],
             'clean Drive environment was not empty')
-    owners = re.findall(r'^OWNER Drive pid=([1-9]\d*) uid=1000 gid=1000$', text, re.M)
-    require(owners and len(set(owners)) == 2, 'missing PR1.3 Drive process owners')
-    first = owners[0]
+    markers = re.findall(r'^DRIVE dispatch_markers=(\d+)$', text, re.M)
+    require(markers in ([], ['1']), 'wrong Drive dispatch marker tracking record')
+    tracked = markers == ['1']
+    stage_matches = list(re.finditer(
+        r'^DRIVE stage=(\w+) pid=([1-9]\d*) window=([0-9a-f]+) '
+        r'ovi_pid=([1-9]\d*) ovi_window=([0-9a-f]+)$', text, re.M))
+    require([m[1] for m in stage_matches] == ['account', 'resume', 'reopen'],
+            'missing, duplicated or reordered Drive lifecycle stage')
     stages = []
-    for index, label in enumerate(('account', 'resume', 'reopen')):
-        row = re.findall(r'^DRIVE stage='+label+r' pid=([1-9]\d*) window=([0-9a-f]+) '
-                         r'ovi_pid=([1-9]\d*) ovi_window=([0-9a-f]+)$', text, re.M)
-        require(len(row) == 1, 'missing Drive lifecycle stage '+label)
-        stages.append((int(row[0][0]), row[0][1], int(row[0][2]), row[0][3]))
+    temp_rows = None
+    for index, match in enumerate(stage_matches):
+        pid, window, opid, owin = int(match[2]), match[3], int(match[4]), match[5]
+        require(pid > 1 and opid > 1 and window != '0' and owin != '0',
+                'invalid Drive lifecycle stage identities')
+        start = match.end()
+        end = stage_matches[index + 1].start() if index + 1 < len(stage_matches) else len(text)
+        if index + 1 == len(stage_matches):
+            exit_at = text.find('\nDRIVE exit label=', start)
+            if exit_at >= 0:
+                end = min(end, exit_at)
+        segment = text[start:end]
+        owners = re.findall(r'^OWNER Drive pid=([1-9]\d*) uid=1000 gid=1000$', segment, re.M)
+        require(owners == [str(pid)], 'Drive owner not bound to stage ' + match[1])
+        process = re.findall(r'^PROCESS Drive /usr/bin/drive-qml pid=([1-9]\d*) QtGui=1 '
+                             r'libQtDeclarative\.so\.4=1 emulation=0$', segment, re.M)
+        require(process == [str(pid)], 'Drive process not bound to stage ' + match[1])
+        ovi_owners = re.findall(r'^OWNER DriveOvi pid=([1-9]\d*) uid=1000 gid=1000$',
+                                segment, re.M)
+        require(ovi_owners == [str(opid)], 'Drive Ovi owner not bound to stage ' + match[1])
+        ovi_process = re.findall(r'^PROCESS DriveOvi /usr/bin/applauncherd\.bin pid=([1-9]\d*) '
+                                 r'QtGui=1 libQtDeclarative\.so\.4=1 emulation=0$', segment, re.M)
+        require(ovi_process == [str(opid)], 'Drive Ovi process not bound to stage ' + match[1])
+        ovi_plugin = re.findall(r'^PROCESS DriveOviPlugin /usr/bin/applauncherd\.bin pid=([1-9]\d*) '
+                                r'QtGui=1 oviplugin=1 emulation=0$', segment, re.M)
+        require(ovi_plugin == [str(opid)], 'Drive Ovi plugin not bound to stage ' + match[1])
+        ovi_plugin_owners = re.findall(r'^OWNER DriveOviPlugin pid=([1-9]\d*) uid=1000 gid=1000$',
+                                       segment, re.M)
+        require(ovi_plugin_owners == [str(opid)], 'Drive Ovi plugin owner not bound to stage ' + match[1])
+        service = re.findall(r'^\[OK\] PR1\.3 Drive service rc=0\n([1-9]\d*)\n\n', segment, re.M)
+        require(service == [str(pid)], 'Drive service owner not bound to stage ' + match[1])
+        rows = re.findall(r'^DRIVE temp_dispatch pid=([1-9]\d*) gone=([01])$', segment, re.M)
+        if index == 1:
+            temp_rows = rows
+        else:
+            require(not rows, 'Drive temporary dispatch record outside resume stage')
+        stages.append((pid, window, opid, owin))
+    # No second copies of any stage identity may appear outside the blocks.
+    for role, pattern in (
+            ('Drive', r'^OWNER Drive pid=[1-9]\d* uid=1000 gid=1000$'),
+            ('Drive', r'^PROCESS Drive /usr/bin/drive-qml pid=[1-9]\d* '
+                      r'QtGui=1 libQtDeclarative\.so\.4=1 emulation=0$'),
+            ('DriveOvi', r'^OWNER DriveOvi pid=[1-9]\d* uid=1000 gid=1000$'),
+            ('DriveOvi', r'^PROCESS DriveOvi /usr/bin/applauncherd\.bin pid=[1-9]\d* '
+                        r'QtGui=1 libQtDeclarative\.so\.4=1 emulation=0$'),
+            ('DriveOviPlugin', r'^PROCESS DriveOviPlugin /usr/bin/applauncherd\.bin pid=[1-9]\d* '
+                              r'QtGui=1 oviplugin=1 emulation=0$'),
+            ('DriveOviPlugin', r'^OWNER DriveOviPlugin pid=[1-9]\d* uid=1000 gid=1000$')):
+        require(len(re.findall(pattern, text, re.M)) == 3,
+                'duplicated or misplaced Drive identity for ' + role)
+    require(len(re.findall(r'^\[OK\] PR1\.3 Drive service rc=0\n[1-9]\d*\n\n', text, re.M)) == 3,
+            'duplicated or misplaced Drive D-Bus owner')
     pid = stages[0][0]
     require(stages[1] == stages[0], 'minimized Drive process or window was replaced')
     require(stages[2][0] > 1 and stages[2][0] != pid, 'restarted Drive process was not new')
-    require(stages[0][2] > 1 and stages[2][2] > 1, 'missing original Ovi account process')
-    for index, label, stage in zip(range(3), ('drive_account', 'drive_resume', 'drive_reopen'), stages):
-        require(stage[0] == (pid if index < 2 else stages[2][0]),
-                'wrong Drive stage owner')
-    process_rows = re.findall(r'^PROCESS Drive /usr/bin/drive-qml pid=([1-9]\d*) QtGui=1 '
-                              r'libQtDeclarative\.so\.4=1 emulation=0$', text, re.M)
-    require(process_rows.count(str(pid)) >= 2 and
-            process_rows.count(str(stages[2][0])) >= 1 and
-            set(process_rows) == {str(pid), str(stages[2][0])},
-            'wrong PR1.3 Drive process')
-    ovi_owners = re.findall(r'^OWNER DriveOvi pid=([1-9]\d*) uid=1000 gid=1000$', text, re.M)
-    ovi_process = re.findall(r'^PROCESS DriveOvi /usr/bin/applauncherd\.bin pid=([1-9]\d*) '
-                             r'QtGui=1 libQtDeclarative\.so\.4=1 emulation=0$', text, re.M)
-    ovi_plugin = re.findall(r'^PROCESS DriveOviPlugin /usr/bin/applauncherd\.bin pid=([1-9]\d*) '
-                            r'QtGui=1 oviplugin=1 emulation=0$', text, re.M)
-    ovi_plugin_owners = re.findall(r'^OWNER DriveOviPlugin pid=([1-9]\d*) uid=1000 gid=1000$',
-                                   text, re.M)
-    expected_ovi = [str(stage[2]) for stage in stages]
-    require(ovi_owners == expected_ovi and ovi_process == expected_ovi and
-            ovi_plugin == expected_ovi and ovi_plugin_owners == expected_ovi,
-            'wrong original Ovi account process identity')
+    require(stages[0][2] > 1 and stages[2][2] > 1 and stages[2][2] != stages[0][2],
+            'missing or reused original Ovi account process')
     boost_code = launcher.ALL_APPS.index('usr/lib/AccountSetup/bin/oviplugin') + 1
-    boosted = re.findall(rf'^BOOST app={boost_code} pid=([1-9]\d*)$', text, re.M)
-    invokers = re.findall(r'^BOOST invoker=[1-9]\d* pid=([1-9]\d*)$', text, re.M)
-    for opid in set(expected_ovi):
-        require(boosted.count(opid) == 1 and invokers.count(opid) == 1,
-                'Ovi account process was not the original boosted oviplugin')
+    # Drive asks AccountSetup to raise the account page while resuming. The
+    # original single-instance oviplugin booster (a separate applauncherd
+    # child) forwards activation to the existing instance and exits; it must
+    # never replace the window owner or the process reported by the stage.
+    boost_rows = list(re.finditer(r'^BOOST ([^\n]*)$', text, re.M))
+    require(len(boost_rows) == 6, 'wrong Drive booster dispatch count')
+    pairs = []
+    for pair in range(3):
+        req, app_row = boost_rows[pair*2:pair*2+2]
+        one = re.fullmatch(r'invoker=([1-9]\d*) pid=([1-9]\d*)', req[1])
+        two = re.fullmatch(rf'app={boost_code} pid=([1-9]\d*)', app_row[1])
+        require(one and two and one[2] == two[1],
+                'invalid Drive booster dispatch record')
+        pairs.append((int(one[1]), int(one[2]), req.start(), app_row.end()))
+    stage0, stage1, stage2 = stage_matches
+    require(pairs[0][3] < stage0.start() and
+            stage0.end() < pairs[1][2] and pairs[1][3] < stage1.start() and
+            stage1.end() < pairs[2][2] and pairs[2][3] < stage2.start(),
+            'Drive booster dispatch out of stage order')
+    invoker_pids = [pair[0] for pair in pairs]
+    dispatch_pids = [pair[1] for pair in pairs]
+    require(len(set(invoker_pids)) == 3 and len(set(dispatch_pids)) == 3 and
+            set(invoker_pids).isdisjoint(dispatch_pids) and
+            set(invoker_pids).isdisjoint((stages[0][0], stages[0][2],
+                                          stages[2][0], stages[2][2])),
+            'reused Drive invoker or booster process identity')
+    require(dispatch_pids[0] == stages[0][2],
+            'Drive account booster did not own the Ovi window')
+    temp_pid = dispatch_pids[1]
+    require(temp_pid not in (stages[0][0], stages[0][2], stages[2][0], stages[2][2]),
+            'resume booster reused a Drive process identity')
+    require(dispatch_pids[2] == stages[2][2],
+            'Drive reopen booster did not own the new Ovi window')
+    require(len(re.findall(r'^DRIVE temp_dispatch pid=[1-9]\d* gone=[01]$', text, re.M)) ==
+            len(temp_rows), 'misplaced Drive temporary dispatch record')
+    if tracked:
+        require(temp_rows is not None and len(temp_rows) == 1,
+                'missing or duplicated Drive temporary dispatch exit record')
+        require(int(temp_rows[0][0]) == temp_pid,
+                'Drive temporary dispatch pid mismatch')
+        require(temp_rows[0][1] == '1', 'Drive temporary dispatch booster did not exit')
+    else:
+        require(not temp_rows, 'Drive temporary dispatch record without tracking marker')
     rows = re.findall(r'^WM drive=(\S+) pid=([1-9]\d*)$', text, re.M)
     require(rows == [('drive_account', str(stages[0][0])),
                      ('drive_resume', str(stages[1][0])),

@@ -8,6 +8,30 @@ PAGES = {
 }
 CLIENTS = ('AppGLTest',)
 
+# Deterministic workload of the AppGL diagnostic, derived from the GLES
+# phases in tests/appgl.c, not from the report being checked:
+# (swaps, draws, uploads, programs) at each checkpoint and at disconnect.
+APPGL_MAIN_CHECKPOINTS = ((1, 2, 2, 1), (2, 23, 2, 8),
+                          (3, 25, 2, 8), (10, 29, 2, 8))
+APPGL_MAIN_FINAL = (16, 32, 3, 9)
+APPGL_CLIENT_CHECKPOINTS = ((1, 0, 0, 0),)
+APPGL_CLIENT_FINAL = (1, 0, 0, 0)
+APPGL_REINIT_CHECKPOINTS = ()
+APPGL_REINIT_FINAL = (0, 0, 0, 1)
+APPGL_RESTORE_CHECKPOINTS = ((1, 2, 2, 1),)
+APPGL_RESTORE_FINAL = (1, 2, 2, 1)
+
+
+def _counter_tuple(counter):
+    return (counter['swaps'], counter['draws'], counter['uploads'], counter['programs'])
+
+
+def _check_workload(counters, checkpoints, final, role):
+    require([_counter_tuple(c) for c in counters[:-1]] == list(checkpoints),
+            'application GL '+role+' swap checkpoints do not match the required workload')
+    require(counters[-1]['final'] and _counter_tuple(counters[-1]) == final,
+            'application GL '+role+' final counters do not match the required workload')
+
 
 def verify(tree, meta, late):
     probe = meta.get('probe') == 'appgl'
@@ -42,6 +66,7 @@ def check_flow(text):
     locations = 'APPGLTEST uniform_locations scalar=0 vec=1 ivec=2 arr=3 varr=6 m2=8 marr=9 flag=11'
     seen_locations = 0
     for line in app_lines:
+        require(line != 'TRUNCATED', 'truncated application GL API log')
         if line in ('EGL surface=854x480 depth=24', 'EGL shared_swap=1'):
             continue
         if line == locations:
@@ -81,6 +106,7 @@ def check_flow(text):
     workers = {}
     order = []
     for index, line in enumerate(hub):
+        require(line != 'TRUNCATED', 'truncated application GL hub log')
         match = re.fullmatch(r'APPGLES worker=(\d+) app=(\d+)', line)
         if match:
             worker, app = int(match[1]), int(match[2])
@@ -168,33 +194,24 @@ def check_flow(text):
                         'duplicate application GL swap checkpoint')
                 seen_swaps.append(counter['swaps'])
             last = counter
-        final_swaps = counters[-1]['swaps']
         require(seen_swaps == sorted(seen_swaps),
                 'out-of-order application GL swap checkpoints')
-        expected_swaps = [step for step in range(1, final_swaps + 1)
-                          if step <= 3 or step == 10 or step % 100 == 0]
-        require(seen_swaps == expected_swaps,
-                'missing or extra application GL swap checkpoint')
 
     # Creation order: parent main worker, two hub clients, two reinit rounds,
     # then the final appgl page restore worker.
     parent_workers = [w for w in order if workers[w]['app'] == pid]
     require(len(parent_workers) == 4, 'incomplete parent application GL workers')
-    main = workers[parent_workers[0]]['counters'][-1]
-    require(main['swaps'] >= 4 and main['draws'] >= 8 and main['uploads'] >= 2 and
-            main['programs'] >= 2, 'application GL primary worker counts missing')
+    _check_workload(workers[parent_workers[0]]['counters'],
+                    APPGL_MAIN_CHECKPOINTS, APPGL_MAIN_FINAL, 'primary worker')
     for worker in parent_workers[1:3]:
-        last = workers[worker]['counters'][-1]
-        require(last['programs'] >= 1 and last['uploads'] == 0 and last['swaps'] == 0,
-                'unexpected reinit worker activity')
-        require(last['draws'] == 0, 'unexpected reinit worker draw')
-    last = workers[parent_workers[3]]['counters'][-1]
-    require(last['swaps'] >= 1 and last['draws'] >= 1 and last['uploads'] >= 2 and
-            last['programs'] >= 1, 'final restore worker missing rendering')
+        _check_workload(workers[worker]['counters'],
+                        APPGL_REINIT_CHECKPOINTS, APPGL_REINIT_FINAL, 'reinit worker')
+    _check_workload(workers[parent_workers[3]]['counters'],
+                    APPGL_RESTORE_CHECKPOINTS, APPGL_RESTORE_FINAL, 'restore worker')
     for child in clients:
         worker = next(w for w in workers if workers[w]['app'] == child)
-        last = workers[worker]['counters'][-1]
-        require(last['swaps'] >= 1, 'hub client worker did not render')
+        _check_workload(workers[worker]['counters'],
+                        APPGL_CLIENT_CHECKPOINTS, APPGL_CLIENT_FINAL, 'hub client worker')
         require(workers[worker]['events']['exit'] <
                 workers[parent_workers[1]]['events']['worker'],
                 'hub did not reap disconnecting worker before next client')

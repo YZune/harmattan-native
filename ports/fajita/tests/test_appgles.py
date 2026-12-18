@@ -50,8 +50,8 @@ class AppGLTests(unittest.TestCase):
                 f'APPGLHUB APPGLES exit worker={pid} app={app} status=0',
             ]
             return rows
-        lines += worker(50, 41, [(1, 2, 2, 1), (2, 12, 2, 2), (3, 14, 2, 2),
-                                 (10, 50, 2, 4)], swaps=16, draws=80, uploads=2, programs=4)
+        lines += worker(50, 41, [(1, 2, 2, 1), (2, 23, 2, 8), (3, 25, 2, 8),
+                                 (10, 29, 2, 8)], swaps=16, draws=32, uploads=3, programs=9)
         lines += worker(51, 61, [(1, 0, 0, 0)], swaps=1)
         lines += worker(52, 62, [(1, 0, 0, 0)], swaps=1)
         lines += worker(53, 41, [], swaps=0, programs=1)
@@ -76,9 +76,9 @@ class AppGLTests(unittest.TestCase):
             'APPGLAPP APPGLTEST result=ok width=854 height=480 alpha=8 depth=24\n'
             'APPGLAPP APPGLTEST result=ok width=854 height=480 alpha=8 depth=24\n')
         bad_second_swap = text.replace(
-            'APPGLHUB GLES worker=50 swaps=2 draws=12 uploads=2 programs=2 errors=0\n', '')
+            'APPGLHUB GLES worker=50 swaps=2 draws=23 uploads=2 programs=8 errors=0\n', '')
         bad_third_swap = text.replace(
-            'APPGLHUB GLES worker=50 swaps=3 draws=14 uploads=2 programs=2 errors=0\n', '')
+            'APPGLHUB GLES worker=50 swaps=3 draws=25 uploads=2 programs=8 errors=0\n', '')
         bad_zero_uploads = '\n'.join(
             line.replace('uploads=2 ', 'uploads=0 ').replace('uploads=2\n', 'uploads=0\n')
             if line.startswith('APPGLHUB GLES worker=50') else line
@@ -105,9 +105,12 @@ class AppGLTests(unittest.TestCase):
             text.replace('APPGLHUB GLES worker=54 texture_image=1\n', ''),
             text.replace('APPGLHUB GLES worker=50 swaps=1 draws=2 uploads=2 programs=1 errors=0\n',
                          'APPGLHUB GLES worker=50 swaps=5 draws=2 uploads=2 programs=1 errors=0\n'),
-            text.replace('APPGLHUB GLES worker=50 swaps=10 draws=50 uploads=2 programs=4 errors=0\n',
-                         'APPGLHUB GLES worker=50 swaps=10 draws=50 uploads=2 programs=4 errors=0\n'
-                         'APPGLHUB GLES worker=50 swaps=11 draws=50 uploads=2 programs=4 errors=0\n'),
+            text.replace('APPGLHUB GLES worker=50 swaps=10 draws=29 uploads=2 programs=8 errors=0\n',
+                         'APPGLHUB GLES worker=50 swaps=10 draws=29 uploads=2 programs=8 errors=0\n'
+                         'APPGLHUB GLES worker=50 swaps=11 draws=29 uploads=2 programs=8 errors=0\n'),
+            text.replace('APPGLHUB GLES worker=50 swaps=10 draws=29 uploads=2 programs=8 errors=0\n', '')
+                .replace('APPGLHUB GLES worker=50 swaps=16 draws=32 uploads=3 programs=9 errors=0 final=1\n',
+                         'APPGLHUB GLES worker=50 swaps=4 draws=21 uploads=2 programs=7 errors=0 final=1\n'),
             text.replace('APPGLHUB GLES worker=55 swaps=1 draws=2 uploads=2 programs=1 errors=0 final=1\n',
                          'APPGLHUB GLES worker=55 swaps=1 draws=2 uploads=2 programs=1 errors=0 final=1\n'
                          'APPGLHUB GLES worker=55 swaps=1 draws=0 uploads=0 programs=0 errors=0 final=1\n'),
@@ -128,6 +131,8 @@ class AppGLTests(unittest.TestCase):
                          'APPGLAPP APPGLTEST uniform_locations scalar=0 vec=1 ivec=2 arr=3 varr=6 m2=8 marr=9 flag=11\n'),
             text.replace('scalar=0 vec=1 ivec=2 arr=3 varr=6 m2=8 marr=9 flag=11',
                          'scalar=0 vec=1 ivec=2 arr=3 varr=6 m2=8 marr=9 flag=12'),
+            text + 'APPGLAPP TRUNCATED\n',
+            text + 'APPGLHUB TRUNCATED\n',
         )
         for index, bad in enumerate(cases):
             with self.subTest(case=index), self.assertRaises(ValueError):
