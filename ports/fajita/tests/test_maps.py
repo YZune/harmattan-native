@@ -154,6 +154,42 @@ class MapsTests(unittest.TestCase):
         with patch.dict(maps.PAGES, {'maps': day_page}), self.assertRaises(ValueError):
             maps.check_frame('maps', day, when - 6 * 3600)
 
+    def test_local_maps_lighting_regions_rejected(self):
+        when = 1797582705
+        locked_when = 1797582869
+        day, day_page = self._synthetic(when, 1.0)
+        locked, locked_page = self._synthetic(locked_when, 0.5)
+        x0, y0, x1, y1 = maps.MAPS_GLOBE
+        cx, cy = (x1 - x0) // 2, (y1 - y0) // 2
+        mask = globe.reference_mask()
+        def region(frame, size, scale):
+            result = bytearray(frame)
+            for yy in range(cy - size // 2, cy + size // 2):
+                for xx in range(cx - size // 2, cx + size // 2):
+                    if not mask[yy][xx]:
+                        continue
+                    offset = ((y0 + yy) * 480 + x0 + xx) * 3
+                    for channel in range(3):
+                        result[offset + channel] = max(
+                            0, min(255, round(result[offset + channel] * scale)))
+            return bytes(result)
+        for size in (32, 48, 64):
+            half = region(day, size, 0.5)
+            with self.subTest(kind='half', size=size), \
+                    patch.dict(maps.PAGES, {'maps': day_page}), \
+                    self.assertRaisesRegex(ValueError, 'localized PR1.3 Maps globe lighting anomaly'):
+                maps.check_frame('maps', half, when)
+            bright = region(locked, size, 2.0)
+            with self.subTest(kind='bright', size=size), \
+                    patch.object(maps, 'LOCKED_PAGE', locked_page), \
+                    self.assertRaisesRegex(ValueError, 'localized PR1.3 Maps globe lighting anomaly'):
+                maps.check_locked(bright, locked_when)
+        # Whole-page substitutions and the original failure modes stay rejected.
+        with patch.dict(maps.PAGES, {'maps': day_page}), self.assertRaises(ValueError):
+            maps.check_frame('maps', region(day, 290, 0.5), when)
+        with patch.object(maps, 'LOCKED_PAGE', locked_page), self.assertRaises(ValueError):
+            maps.check_locked(region(locked, 290, 2.0), locked_when)
+
     def test_maps_inputs_and_boosted_launch(self):
         for name in ('usr/bin/maps', 'usr/lib/nokia-maps/resource.db',
                      'usr/lib/nokia-maps/initial.cdt', 'usr/lib/nokia-maps/mwconfig',

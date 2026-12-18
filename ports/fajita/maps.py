@@ -100,6 +100,14 @@ ACCOUNT_BODY = 'bc5489bfb65a7d986ceaaa330bc82e3c385d0f0d6d0fa12fdb6b259254ad49b1
 LOCKED_PAGE = 'bbc5f2a51325d787069ccdf3f94217ef52b4d6151d44f124cb1d5dfe2a3874da'
 CLEAN_SHOTS = ('maps_account', 'maps_cancelled', 'maps_resume', 'maps_relaunch')
 
+# Local consistency bounds derived from every verified PR1.3 Maps capture:
+# normalized cell residuals stay in [0.796, 1.535] and adjacent-cell median
+# deviations stay below 0.132 over the full UTC range. Real saturated pixels
+# and sparse limb cells remain governed by the existing mask/chroma checks.
+CELL_RESIDUAL_MIN = 0.76
+CELL_RESIDUAL_MAX = 1.60
+NEIGHBOR_DEVIATION_MAX = 0.22
+
 
 def check_flow(text):
     require(re.findall(r'^\[OK\] PR1\.3 maps sso rc=0$', text, re.M) == ['[OK] PR1.3 maps sso rc=0'],
@@ -113,6 +121,57 @@ def check_flow(text):
     require(re.findall(r'^WM maps=(\S+) pid=([1-9]\d*)$', text, re.M) == [('maps', pid)],
             'wrong Maps window owner')
     return dict(maps=int(pid))
+
+
+def _check_local_lighting(cells, locked):
+    factor = 0.5 if locked else 1.0
+    normalized = {index: (ratio / factor, count) for index, ratio, count in cells}
+    anomalies = set()
+    for index, (value, count) in normalized.items():
+        if not (CELL_RESIDUAL_MIN <= value <= CELL_RESIDUAL_MAX):
+            anomalies.add(index)
+            continue
+        if count < 32:
+            continue
+        col = index % globe.GRID_COLS
+        row = index // globe.GRID_COLS
+        neighbors = []
+        for dr in (-1, 0, 1):
+            for dc in (-1, 0, 1):
+                if not dr and not dc:
+                    continue
+                other = (row + dr) * globe.GRID_COLS + col + dc
+                if other in normalized and normalized[other][1] >= 32:
+                    neighbors.append(normalized[other][0])
+        if len(neighbors) >= 3:
+            median = statistics.median(neighbors)
+            if median <= 0 or abs(value - median) / median > NEIGHBOR_DEVIATION_MAX:
+                anomalies.add(index)
+    # Any connected anomalous region is rejected; its grid area is reported.
+    seen = set()
+    max_area = 0
+    for index in anomalies:
+        if index in seen:
+            continue
+        stack = [index]
+        seen.add(index)
+        area = 0
+        while stack:
+            item = stack.pop()
+            col = item % globe.GRID_COLS
+            row = item // globe.GRID_COLS
+            bx = col * globe.GRID
+            by = row * globe.GRID
+            if bx < globe.GLOBE_WIDTH and by < globe.GLOBE_HEIGHT:
+                area += min(globe.GRID, globe.GLOBE_WIDTH - bx) * min(globe.GRID, globe.GLOBE_HEIGHT - by)
+            for dr in (-1, 0, 1):
+                for dc in (-1, 0, 1):
+                    other = (row + dr) * globe.GRID_COLS + col + dc
+                    if other in anomalies and other not in seen:
+                        seen.add(other)
+                        stack.append(other)
+        max_area = max(max_area, area)
+    require(not anomalies, f'localized PR1.3 Maps globe lighting anomaly area={max_area}')
 
 
 def _globe(rgb, page, label, when, locked):
@@ -172,6 +231,7 @@ def _globe(rgb, page, label, when, locked):
     # UTC and distinguish the original 50% SSO overlay from normal pages.
     sun = globe.sun_at(when)
     ratios = []
+    cells = []
     for index, baseline in enumerate(globe.LUMA_REF):
         if not baseline:
             continue
@@ -196,8 +256,11 @@ def _globe(rgb, page, label, when, locked):
             continue
         expected = baseline * sum(lights) / len(lights)
         if expected > 1:
-            ratios.append((sum(observed) / len(observed)) / expected)
+            ratio = (sum(observed) / len(observed)) / expected
+            ratios.append(ratio)
+            cells.append((index, ratio, len(observed)))
     require(len(ratios) >= 180, 'incomplete PR1.3 Maps globe lighting')
+    _check_local_lighting(cells, locked)
     ratios.sort()
     median = statistics.median(ratios)
     low = ratios[len(ratios)//10]
