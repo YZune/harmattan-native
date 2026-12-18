@@ -21,6 +21,9 @@
 #elif defined(PROBE_SHARE)
     {13200, MAPS, NULL, 0, 0, 0, 0}, SNAP(30000, share),
     LEAVE(35000), SNAP(39000, final_home),
+#elif defined(PROBE_TRANSFER)
+    {13200, MAPS, NULL, 0, 0, 0, 0}, SNAP(30000, transfer),
+    LEAVE(35000), SNAP(39000, final_home),
 #elif defined(PROBE_SYNC)
     {13200, MAPS, NULL, 0, 0, 0, 0}, SNAP(30000, sync),
     LEAVE(35000), SNAP(39000, final_home),

@@ -17,7 +17,7 @@ import retail_pixels as pixels
 from image import require, sha
 
 CHECK_SECONDS = 150
-PROBES = ('wallpaper', 'phone', 'history', 'search', 'feeds', 'office', 'video', 'accounts', 'mail', 'sync', 'share', 'keyboard', 'feedback', 'launch', 'lock', 'clock', 'density', 'raster')
+PROBES = ('wallpaper', 'phone', 'history', 'search', 'feeds', 'office', 'video', 'accounts', 'mail', 'sync', 'share', 'transfer', 'keyboard', 'feedback', 'launch', 'lock', 'clock', 'density', 'raster')
 DCP = 'usr/bin/duicontrolpanel.launch'
 LOCK = 'usr/lib/meegotouch/applicationextensions/libsysuid-screenlock-nokia.so'
 MAIN = 'usr/share/applications/duicontrolpanel.desktop'
@@ -796,6 +796,7 @@ CLASSES = {'home': 'meegotouchhome/Meegotouchhome',
            'mail': 'mail/Mail',
            'sync-ui': 'sync-ui/Sync-ui',
            'share-ui': 'share-ui/Share-ui',
+           'transfer-ui': 'transfer-ui/Transfer-ui',
            'fajita-power': 'fajita-power/Fajita-power',
            'duicontrolpanel.launch': 'duicontrolpanel.launch/Duicontrolpanel.launch',
            'contacts': 'contacts/Contacts', 'gallery': 'gallery/Gallery', 'userguide': 'userguide/Userguide',

@@ -29,6 +29,10 @@ RUNTIME = {
 
 SPLASH = 'usr/share/themes/blanco/meegotouch/images/splash/meegotouch-'
 ENTRIES = {
+    'usr/share/applications/transfer-ui.desktop':
+        '32791e7b9a87ddda226fe83ba1d26024fa26402394f9ef9419d7556c6b363a54',
+    'usr/share/dbus-1/services/com.meego.transferui.service':
+        '62a26ff0b1aa43baf6cc4381f622165d3326245faadd463a716c5ac1fcc89a40',
     'usr/share/applications/share-ui.desktop':
         '8964a811994f2f83cef5fb19f76a010e325b400eac6cf355492625dde94281a9',
     'usr/share/dbus-1/services/com.nokia.ShareUi.service':
@@ -247,5 +251,9 @@ def check_runtime(text, meta):
     for event in re.findall(r'^BOOSTED (.*)$', text, re.M):
         row = re.fullmatch(r'(\w+) /(usr/bin/[-.\w]+|usr/lib/AccountSetup/bin/[-.\w]+) pid=(\d+)', event)
         require(row and apps.get(row[3]) == row[2], 'missing PR1.3 dispatch for mapped app')
-    require(bool(apps) != bool(meta.get('power_check')), 'unexpected replay launch count')
+    if meta.get('probe') == 'transfer':
+        require(not invokers and not apps and not re.search(r'^BOOSTED ', text, re.M),
+                'unexpected Transfer invoker dispatch')
+    else:
+        require(bool(apps) != bool(meta.get('power_check')), 'unexpected replay launch count')
     return dict(service=DAEMON, requests=len(invokers), launches=list(apps.values()))

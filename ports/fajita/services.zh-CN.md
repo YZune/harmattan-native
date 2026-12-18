@@ -329,6 +329,14 @@ Home 通过原版 [mail.desktop](launcher.py) 在「信息」和「日历」之�
 
 2026 年 12 月 18 日，两轮干净的配对 RAM 回放通过了分享专项和 `verify.py --capture --require-hardware --probe share`。每轮收到 6 张截图，分别在 98 和 99 秒后到达 fastboot，仍使用 A 槽且 A/B 状态未变。原版 boost 后的 share-ui 进程加载了 `libshare-widgets.so.0` 和 `libshare-ui-common.so.0`，拥有 `com.nokia.share-ui`，并生成相同的分享页面哈希；最后一次触控返回 Home。脚本启动、触控和显示缓冲区回读不能确认实际屏幕可见性或手指触控。
 
+## 传输
+
+原版 `transfer-ui.desktop` 入口不在 MeeGo 主屏显示（`NotShowIn=X-MeeGo`），直接执行 `/usr/bin/transfer-ui --showUI`；固件服务 `com.meego.transferui.service` 也直接启动 `/usr/bin/transfer-ui`，不经过 invoker 或 M booster。会话策略开放 `com.meego.transferui` 和 `com.meego.transfer-ui.interface`，[启动入口清单](launcher.py)锁定这两个原版文件。[输入锁](inputs.json)锁定 `/usr/bin/transfer-ui`、`/usr/lib/transfer-ui/implementations/libdefault.so`（内容为原版 `libnokia-transfer-ui.so` 符号链接目标）、设置文件 `tuisettings`，以及 `com.nokia.FeedTransfer`、`com.nokia.as-info-ui` 客户端定义。同时选取基础主题 `libnokia-transfer-widgets` 和 `libtransfereventextension` 样式、传输与未知内容图标以及 `transfer` 语言包；依赖库由已校验的原版根文件系统解析。
+
+[隔离回放](transfer.py)通过会话的受限启动器直接执行桌面命令，等待原版 `transfer-ui/Transfer-ui` 窗口并截取带「完成」按钮的空传输页（「无传送」）。它把窗口进程及已加载的 `libnokia-transfer-widgets.so.1`、`libdefault.so` 模块与窗口读取到的 `com.meego.transferui` D-Bus 所有者绑定，随后最小化返回 Home。未启动传输客户端或数据模型服务，未执行上传、下载、暂停、继续、取消、重试或进度状态。该隐藏应用不改变 Home 和已有参考值。
+
+2026 年 12 月 18 日，两轮干净的配对 RAM 回放通过了传输专项和 `verify.py --capture --require-hardware --probe transfer`。每轮收到 6 张截图，分别在 95 和 99 秒后到达 fastboot，仍使用 A 槽且 A/B 状态未变。原版 transfer-ui 进程拥有 `com.meego.transferui`，加载了 `libnokia-transfer-widgets.so.1` 和 `libdefault.so`，并生成相同的空传输页哈希；最后一次触控返回 Home。脚本启动、触控和显示缓冲区回读不能确认实际屏幕可见性或手指触控。
+
 ## 订阅源
 
 [原版启动入口](launcher.py)指定了 `com.nokia.FeedReader`。Home 通过会话 D-Bus 激活应用。固件服务文件经 M booster 启动 `/usr/bin/feedreader -service`，使用原版两张启动图。桌面文件中占位的 `Exec` 保持原样。接入订阅源时，Home 把它排在计算器和备忘录之间。原有 14 个应用的图标和文字均与原先像素一致，包括位置移动的两个应用。拉下状态菜单后，遮罩深浅随位置变化。新参考值覆盖下半屏，包括三个发生变化的位置。

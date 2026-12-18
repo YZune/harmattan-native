@@ -4339,5 +4339,32 @@
       "size": 81076,
       "source": "/usr/lib/share-ui/plugins/libnokia.so"
     }
+  },
+  "transfer_pack": {
+    "usr/bin/transfer-ui": {
+      "sha256": "4e2eacb73adbea5f2501cf57f68b035f55d4cb35b82f84f2047b7e61f7565dda",
+      "size": 414436,
+      "source": "/usr/bin/transfer-ui"
+    },
+    "usr/lib/transfer-ui/implementations/libdefault.so": {
+      "sha256": "98ad4944bac6d822f595f1a661b8262d2d431b743fb88bda9f26bb852a297ced",
+      "size": 228144,
+      "source": "/usr/lib/transfer-ui/implementations/libnokia-transfer-ui.so"
+    },
+    "usr/share/transfer-ui/settings/tuisettings": {
+      "sha256": "41ba5e1a2e70dc82878fed752b9f2ed4cc352f238d48d41a589bdf096f5eb481",
+      "size": 30,
+      "source": "/usr/share/transfer-ui/settings/tuisettings"
+    },
+    "usr/share/transfer-ui/clients/com.nokia.FeedTransfer": {
+      "sha256": "d4f6dd524eb56396321ae83dd1fe7cedfbb7e42a455a29e6fd393fcdfcb7a567",
+      "size": 53,
+      "source": "/usr/share/transfer-ui/clients/com.nokia.FeedTransfer"
+    },
+    "usr/share/transfer-ui/clients/com.nokia.as-info-ui": {
+      "sha256": "f210ff8c2b8b4f70f7a093ffb4be5702ac667f5f883b471e58412aa3a7cf0d26",
+      "size": 44,
+      "source": "/usr/share/transfer-ui/clients/com.nokia.as-info-ui"
+    }
   }
 }

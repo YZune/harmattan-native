@@ -77,7 +77,7 @@ static pid_t screen_service, timed_pid, store, renderer;
 static pid_t system_bus_pid, session_bus_pid, config_pid, sensor_pid;
 #if defined(PROBE_LOCK)
 #define SENSOR_WINDOW "--lock"
-#elif defined(PROBE_OFFICE) || defined(PROBE_FEEDS) || defined(PROBE_VIDEO) || defined(PROBE_ACCOUNTS) || defined(PROBE_MAIL) || defined(PROBE_SYNC) || defined(PROBE_SHARE) || defined(PROBE_DENSITY) || defined(MOTION_CHECK) || defined(POWER_CHECK)
+#elif defined(PROBE_OFFICE) || defined(PROBE_FEEDS) || defined(PROBE_VIDEO) || defined(PROBE_ACCOUNTS) || defined(PROBE_MAIL) || defined(PROBE_SYNC) || defined(PROBE_SHARE) || defined(PROBE_TRANSFER) || defined(PROBE_DENSITY) || defined(MOTION_CHECK) || defined(POWER_CHECK)
 /* Include the bright application pages after the dark launcher. */
 #define SENSOR_WINDOW "--display"
 /* The ALS channel can stay at its initial zero through startup.
@@ -1083,6 +1083,18 @@ static void check_view(void) {
     if (checked && !unlink("/run/feeds-read"))
         run("PR1.3 feed read", (char *[]){"/bin/feeds-check", "read", NULL}, "FEEDS stage=read");
 #endif
+#ifdef PROBE_TRANSFER
+    char transfer_id[32];
+    if (checked && !get("/run/transfer-viewed", transfer_id, sizeof transfer_id) && !unlink("/run/transfer-viewed")) {
+        int tpid = 0;
+        if (number(transfer_id, &tpid) && tpid > 1) {
+            process_report(tpid, "Transfer", "libnokia-transfer-widgets.so.1");
+            process_report(tpid, "TransferUI", "libdefault.so");
+        }
+        run("PR1.3 Transfer service", (char *[]){"/usr/bin/qdbus", "org.freedesktop.DBus", "/org/freedesktop/DBus",
+            "org.freedesktop.DBus.GetConnectionUnixProcessID", "com.meego.transferui", NULL}, NULL);
+    }
+#endif
 #ifdef PROBE_SHARE
     if (checked && !unlink("/run/share-viewed")) {
         int shpid = boosted("/usr/bin/share-ui", "Share", "libshare-widgets.so.0");
@@ -1177,6 +1189,9 @@ static void check_view(void) {
 #endif
 #ifdef PROBE_SHARE
         launch("/tmp/share.log", (char *[]){"/usr/bin/invoker", "--type=m", "/usr/bin/share-ui", "file:///home/user/MyDocs/Pictures/Jeremy_Dower.jpg", NULL});
+#endif
+#ifdef PROBE_TRANSFER
+        launch("/tmp/transfer.log", (char *[]){"/usr/bin/transfer-ui", "--showUI", NULL});
 #endif
 #ifdef PROBE_SYNC
         launch("/tmp/sync.log", (char *[]){"/usr/bin/invoker", "--type=m", "/usr/bin/sync-ui", NULL});

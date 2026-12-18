@@ -10,6 +10,7 @@ import accounts
 import mail
 import sync
 import share
+import transfer
 
 CONTACTS = 'usr/bin/contacts'
 GALLERY = 'usr/bin/gallery'
@@ -98,7 +99,7 @@ PLAYLISTS = tuple('com.nokia.mafw.playlist.'+PLAYLIST_STEM+format(n, 'x')
 # The front page dispatches each document to a separate M booster.
 # These literal names (including 110) come from liboffice-tools-common.
 OFFICE_VIEWERS = tuple('com.nokia.office-tools'+str(n) for n in (*range(1, 10), 110))
-SERVICES = (*APPS.values(), 'com.nokia.accounts-ui', 'com.nokia.syncui', 'com.nokia.ShareUi', 'com.nokia.share-ui', *accounts.PROVIDER_SERVICES, *OFFICE_VIEWERS, 'com.nokia.FeedEventUpdater', 'com.nokia.maemo.meegotouch.Contacts',
+SERVICES = (*APPS.values(), 'com.nokia.accounts-ui', 'com.nokia.syncui', 'com.nokia.ShareUi', 'com.nokia.share-ui', 'com.meego.transferui', 'com.meego.transfer-ui.interface', *accounts.PROVIDER_SERVICES, *OFFICE_VIEWERS, 'com.nokia.FeedEventUpdater', 'com.nokia.maemo.meegotouch.Contacts',
             'com.nokia.maemo.meegotouch.VideoSuiteService', 'com.nokia.video.Thumbnailer1',
             'com.nokia.maemo.meegotouch.GalleryInterface', 'org.freedesktop.Tracker1',
             'org.freedesktop.Tracker1.Miner.Files', 'org.freedesktop.Tracker1.Miner.Files.Index',
@@ -124,7 +125,7 @@ MUSIC_FILES = _inputs['music_pack']
 QUICK_FILES = _inputs['quick_launch_pack']
 OFFICE_FILES = _inputs['office_pack']
 OFFICE_LATE = {name: dict(size=pin['size'], sha256=pin['sha256']) for name, pin in OFFICE_FILES.items()}
-LATE = _inputs['desktop_pack'] | MUSIC_FILES | QUICK_FILES | OFFICE_LATE | video.LATE | accounts.LATE | mail.LATE | sync.LATE | share.LATE
+LATE = _inputs['desktop_pack'] | MUSIC_FILES | QUICK_FILES | OFFICE_LATE | video.LATE | accounts.LATE | mail.LATE | sync.LATE | share.LATE | transfer.LATE
 OFFICE_DATA = {
     'usr/share/kde4/':
         'dbe485ce8872431271cf53602f0acc1d18e23a42188b8a78f2ae32b63018bf78',
@@ -196,8 +197,10 @@ def select(retail, chinese):
     mail.select(retail, chinese)
     sync.select(retail, chinese)
     share.select(retail, chinese)
+    transfer.select(retail, chinese)
     for name in ('usr/share/applications/sync-ui.desktop', 'usr/share/dbus-1/services/com.nokia.syncui.service',
-                 'usr/share/applications/share-ui.desktop', 'usr/share/dbus-1/services/com.nokia.ShareUi.service'):
+                 'usr/share/applications/share-ui.desktop', 'usr/share/dbus-1/services/com.nokia.ShareUi.service',
+                 'usr/share/applications/transfer-ui.desktop', 'usr/share/dbus-1/services/com.meego.transferui.service'):
         retail.include('/'+name)
     for link, target in SHORTCUTS.items():
         require(retail.resolve('/'+link)[0] == target, 'unexpected quick launch target '+link)
@@ -281,7 +284,7 @@ def select(retail, chinese):
         r'icon-[lsm]-(contact|gallery|photo|image|user-guide|favorite|favourite|volume|alarm|'
         r'telephony|browser|grob|conversation|messaging|camera|content-call|content-chat|'
         r'music|media|play|pause|shuffle|repeat|add-|album|artist|song|'
-        r'content-avatar|content-photoalbum|telephony-contact|common-video-playback|viewfinder-camera|'
+        r'content-avatar|content-photoalbum|content-file-unknown|telephony-contact|common-video-playback|viewfinder-camera|'
         r'common-search|common-add|common-favorite|call|chat|email|mail|fenix|voicemail|sms|invitation|telephony-add|videos-tv|sharing|share|transfer|notification-transfer)', n))
     langs = 'en(_US)?|zh' if chinese else 'en(_US)?'
     catalogs = ('contacts|gallery|volume|status|music|telephony|messaging|camera|grob|'
