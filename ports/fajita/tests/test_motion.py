@@ -566,6 +566,30 @@ class Motion(unittest.TestCase):
             with self.assertRaises(ValueError):
                 apps.check_quick(clock, frame)
 
+    def test_launcher_scrollbar_mask_excludes_only_confirmed_columns(self):
+        row = 480
+        home = bytearray(200 for _ in range(480 * 854 * 3))
+        moving = bytearray(len(home))
+        edge = 100
+        for y in range(36, 853):
+            for x in range(row - edge, 479):
+                offset = (y * 480 + x) * 3
+                moving[offset:offset + 3] = b'\xc8\xc8\xc8'
+        style = (1.0, 1.0, b'')
+        motion.backdrop(moving, home, -100000, style)
+        for x, value in ((470, 0), (475, 255), (478, 37)):
+            changed = bytearray(moving)
+            offset = (100 * 480 + x) * 3
+            changed[offset:offset + 3] = bytes([value, value, value])
+            # Scrollbar appears, disappears or changes opacity inside 470..479.
+            motion.backdrop(bytes(changed), home, -100000, style)
+        for x in (469, 468, 450):
+            changed = bytearray(moving)
+            offset = (100 * 480 + x) * 3
+            changed[offset:offset + 3] = b'\x00\x00\x00'
+            with self.subTest(x=x), self.assertRaises(ValueError):
+                motion.backdrop(bytes(changed), home, -100000, style)
+
     def test_desktop_split_across_scanlines(self):
         for dx in (-123, 83):
             moving = translate(self.detail, dx)

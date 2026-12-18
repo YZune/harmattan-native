@@ -205,13 +205,30 @@ class Desktop(unittest.TestCase):
         self.assertEqual(apps.ROLES['quick'], 'clock')
 
     def test_keyboard_checks_the_original_clients_independently(self):
-        report = ''.join(f'WM key_edge={i} ms={i * 150} keys=fe474747,fd0f0f0f,fa000000 '
-                         'book=e0e1e2,e0e1e2,e0e1e2 display=484848,111111,040404\n' for i in range(1, 9))
+        offsets = (0, 500, 700, 900, 1100, 1300, 1600, 4300)
+        map_ms = 30090
+        rows = ''.join(f'WM key_edge={i} ms={map_ms + 1400 + offsets[i-1] + i} '
+                       'keys=fe474747,fd0f0f0f,fa000000 '
+                       'book=e0e1e2,e0e1e2,e0e1e2 display=484848,111111,040404\n'
+                       for i in range(1, 9))
+        report = f'WM key_map window=1000002 ms={map_ms}\n' + rows
         replay.check_keyboard_sources(report)
-        for bad in ('', report + report, report.replace('ms=600', 'ms=301'),
+        shifted = ''.join(
+            f'WM key_edge={i} ms={map_ms + 1400 + offsets[i-1] + 650} '
+            'keys=fe474747,fd0f0f0f,fa000000 '
+            'book=e0e1e2,e0e1e2,e0e1e2 display=484848,111111,040404\n'
+            for i in range(1, 9))
+        for bad in ('', report + report, report.replace('ms=31491', 'ms=31481', 1),
                     report.replace('fe474747', 'fe474748'), report.replace('e0e1e2', 'e0e1e1'),
-                    report.replace('111111', '101010')):
-            with self.assertRaises(ValueError):
+                    report.replace('111111', '101010'),
+                    f'WM key_map window=1000002 ms={map_ms}\n' + shifted,
+                    rows,
+                    f'WM key_map window=1000002 ms=30090\nWM key_map window=1000002 ms=30091\n' + rows,
+                    report.replace('WM key_map window=1000002 ms=30090\n',
+                                   'WM key_map window=1000002 ms=31090\n'),
+                    report.replace('keys=fe474747,fd0f0f0f,fa000000',
+                                   'keys=fb000000,ff1c1c1c,00000000', 1)):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
                 replay.check_keyboard_sources(bad)
 
     def test_contact_form_requires_both_header_and_keyboard(self):

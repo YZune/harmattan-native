@@ -112,6 +112,49 @@ static void rigid_pan(void) {
     assert(pan.left == -350 && pan.right == 350 && pan.jump == 350);
 }
 
+static void scrollbar_mask(void) {
+    static unsigned char home[WIDTH * 4], moving[WIDTH * 4];
+    for (unsigned i = 0; i < sizeof home; ++i) {
+        home[i] = (unsigned char)(i*31u + 7u);
+        moving[i] = home[i];
+    }
+    /* All non-mask content matches for each translation direction. */
+    assert(pan_row(home, moving, 380, 100, 0));
+    assert(pan_row(home, moving, 430, 0, 50));
+    /* Appearing, disappearing and semi-transparent scrollbar pixels are
+     * ignored only inside the verified ten-column range. */
+    for (int offset = 0; offset < 10; ++offset) {
+        int start = 470 - 100 + offset;
+        unsigned char old = moving[start*4];
+        moving[start*4] = 0;
+        moving[start*4+3] = 0x80;
+        assert(pan_row(home, moving, 380, 100, 0));
+        moving[start*4] = (unsigned char)(old ^ 0xff);
+        assert(pan_row(home, moving, 380, 100, 0));
+        moving[start*4] = old;
+        moving[start*4+3] = home[start*4+3];
+        assert(pan_row(home, moving, 380, 100, 0));
+    }
+    /* Adjacent static columns on both sides remain strict. */
+    int start = 470 - 100;
+    moving[(start - 1)*4] ^= 1;
+    assert(!pan_row(home, moving, 380, 100, 0));
+    moving[(start - 1)*4] ^= 1;
+    /* Right-shift mask uses the moving-page columns. */
+    int rstart = 470 - 50;
+    moving[rstart*4] ^= 1;
+    assert(pan_row(home, moving, 430, 0, 50));
+    moving[rstart*4] ^= 1;
+    moving[(rstart - 1)*4] ^= 1;
+    assert(!pan_row(home, moving, 430, 0, 50));
+    moving[(rstart - 1)*4] ^= 1;
+    /* Clamping when the compared region ends before the mask. */
+    assert(pan_row(home, moving, 200, 0, 0));
+    moving[199*4] ^= 1;
+    assert(!pan_row(home, moving, 200, 0, 0));
+    moving[199*4] ^= 1;
+}
+
 static void edge_content(void) {
     const int axes[][2] = {{-1, 0}, {1, 0}, {0, -1}, {0, 1}};
     for (int y = 0; y < HEIGHT; ++y)
@@ -175,6 +218,7 @@ static void sound_slider(void) {
 int main(void) {
     sound_slider();
     edge_content();
+    scrollbar_mask();
     rigid_pan();
     alternating_pages();
     moving_ink();

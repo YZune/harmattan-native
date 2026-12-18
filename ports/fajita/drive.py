@@ -5,6 +5,7 @@ import re
 import stat
 
 from image import require, sha
+import launcher
 import maps
 
 _LOCK = json.loads(Path(__file__).with_name('inputs.json').read_bytes())
@@ -102,21 +103,79 @@ def check_account(rgb):
 
 
 def check_clean_flow(text):
+    require(re.findall(r'^DRIVE clean=absent$', text, re.M) == ['DRIVE clean=absent'],
+            'clean Drive environment was not empty')
     owners = re.findall(r'^OWNER Drive pid=([1-9]\d*) uid=1000 gid=1000$', text, re.M)
-    require(len(owners) == 1 and int(owners[0]) > 1, 'missing PR1.3 Drive owner')
-    pid = owners[0]
-    require(re.findall(r'^PROCESS Drive /usr/bin/drive-qml pid='+pid+r' QtGui=1 '
-                       r'libQtDeclarative\.so\.4=1 emulation=0$', text, re.M) ==
-            [f'PROCESS Drive /usr/bin/drive-qml pid={pid} QtGui=1 libQtDeclarative.so.4=1 emulation=0'],
+    require(owners and len(set(owners)) == 2, 'missing PR1.3 Drive process owners')
+    first = owners[0]
+    stages = []
+    for index, label in enumerate(('account', 'resume', 'reopen')):
+        row = re.findall(r'^DRIVE stage='+label+r' pid=([1-9]\d*) window=([0-9a-f]+) '
+                         r'ovi_pid=([1-9]\d*) ovi_window=([0-9a-f]+)$', text, re.M)
+        require(len(row) == 1, 'missing Drive lifecycle stage '+label)
+        stages.append((int(row[0][0]), row[0][1], int(row[0][2]), row[0][3]))
+    pid = stages[0][0]
+    require(stages[1] == stages[0], 'minimized Drive process or window was replaced')
+    require(stages[2][0] > 1 and stages[2][0] != pid, 'restarted Drive process was not new')
+    require(stages[0][2] > 1 and stages[2][2] > 1, 'missing original Ovi account process')
+    for index, label, stage in zip(range(3), ('drive_account', 'drive_resume', 'drive_reopen'), stages):
+        require(stage[0] == (pid if index < 2 else stages[2][0]),
+                'wrong Drive stage owner')
+    process_rows = re.findall(r'^PROCESS Drive /usr/bin/drive-qml pid=([1-9]\d*) QtGui=1 '
+                              r'libQtDeclarative\.so\.4=1 emulation=0$', text, re.M)
+    require(process_rows.count(str(pid)) >= 2 and
+            process_rows.count(str(stages[2][0])) >= 1 and
+            set(process_rows) == {str(pid), str(stages[2][0])},
             'wrong PR1.3 Drive process')
+    ovi_owners = re.findall(r'^OWNER DriveOvi pid=([1-9]\d*) uid=1000 gid=1000$', text, re.M)
+    ovi_process = re.findall(r'^PROCESS DriveOvi /usr/bin/applauncherd\.bin pid=([1-9]\d*) '
+                             r'QtGui=1 libQtDeclarative\.so\.4=1 emulation=0$', text, re.M)
+    ovi_plugin = re.findall(r'^PROCESS DriveOviPlugin /usr/bin/applauncherd\.bin pid=([1-9]\d*) '
+                            r'QtGui=1 oviplugin=1 emulation=0$', text, re.M)
+    ovi_plugin_owners = re.findall(r'^OWNER DriveOviPlugin pid=([1-9]\d*) uid=1000 gid=1000$',
+                                   text, re.M)
+    expected_ovi = [str(stage[2]) for stage in stages]
+    require(ovi_owners == expected_ovi and ovi_process == expected_ovi and
+            ovi_plugin == expected_ovi and ovi_plugin_owners == expected_ovi,
+            'wrong original Ovi account process identity')
+    boost_code = launcher.ALL_APPS.index('usr/lib/AccountSetup/bin/oviplugin') + 1
+    boosted = re.findall(rf'^BOOST app={boost_code} pid=([1-9]\d*)$', text, re.M)
+    invokers = re.findall(r'^BOOST invoker=[1-9]\d* pid=([1-9]\d*)$', text, re.M)
+    for opid in set(expected_ovi):
+        require(boosted.count(opid) == 1 and invokers.count(opid) == 1,
+                'Ovi account process was not the original boosted oviplugin')
     rows = re.findall(r'^WM drive=(\S+) pid=([1-9]\d*)$', text, re.M)
-    require(len(rows) == 3 and [key for key, _ in rows] == list(CLEAN_SHOTS) and
-            rows[0][1] == pid and rows[1][1] == pid and int(rows[2][1]) > 1 and rows[2][1] != pid,
+    require(rows == [('drive_account', str(stages[0][0])),
+                     ('drive_resume', str(stages[1][0])),
+                     ('drive_reopen', str(stages[2][0]))],
             'wrong clean Drive window or process lifecycle')
-    service = re.findall(r'^\[OK\] PR1\.3 Drive service rc=0\n([1-9]\d*)\n\n', text, re.M)
-    require(service == [pid], 'wrong Drive D-Bus owner')
-    windows = re.findall(r'^X_WINDOW [0-9a-f]+ (nokia-drive-qml/Drive-qml|oviplugin/Oviplugin) xy=0,0 '
-                         r'wh=854x480 depth=[0-9]+ override=0 class=1$', text, re.M)
-    require(windows.count('nokia-drive-qml/Drive-qml') >= 1 and windows.count('oviplugin/Oviplugin') >= 2,
+    owner_rows = re.findall(r'^WM drive_owner=(\S+) window=([0-9a-f]+) pid=([1-9]\d*) '
+                            r'ovi_window=([0-9a-f]+) ovi_pid=([0-9]+)$', text, re.M)
+    expected_owner = [
+        ('drive_account', stages[0][1], str(stages[0][0]), stages[0][3], str(stages[0][2])),
+        ('drive_resume', stages[1][1], str(stages[1][0]), stages[1][3], str(stages[1][2])),
+        ('drive_reopen', stages[2][1], str(stages[2][0]), stages[2][3], str(stages[2][2])),
+    ]
+    require(owner_rows == expected_owner, 'wrong Drive or Ovi window owner')
+    windows = re.findall(r'^X_WINDOW ([0-9a-f]+) (nokia-drive-qml/Drive-qml|oviplugin/Oviplugin) '
+                         r'xy=0,0 wh=854x480 depth=[0-9]+ override=0 class=1$', text, re.M)
+    drive_windows = {wid for wid, cls in windows if cls == 'nokia-drive-qml/Drive-qml'}
+    ovi_windows = {wid for wid, cls in windows if cls == 'oviplugin/Oviplugin'}
+    require(all(stage[1] in drive_windows for stage in stages) and
+            all(stage[3] in ovi_windows for stage in stages) and drive_windows and ovi_windows,
             'missing original Drive or Ovi account window')
-    return dict(drive=int(pid), reopened=int(rows[2][1]), account=True)
+    service = re.findall(r'^\[OK\] PR1\.3 Drive service rc=0\n([1-9]\d*)\n\n', text, re.M)
+    require(service == [str(stage[0]) for stage in stages], 'wrong Drive D-Bus owner')
+    exit_rows = re.findall(r'^DRIVE exit label=(drive_exit_home|drive_exit_home2) pid=([1-9]\d*) '
+                           r'gone=([01]) ovi_pid=([1-9]\d*) ovi_gone=([01]) ovi_window=([0-9a-f]+)$',
+                           text, re.M)
+    require(exit_rows == [
+        ('drive_exit_home', str(stages[0][0]), '1', str(stages[0][2]), '1', '0'),
+        ('drive_exit_home2', str(stages[2][0]), '1', str(stages[2][2]), '1', '0'),
+    ], 'Drive or Ovi account did not exit on cancel')
+    exit_window = re.findall(r'^WM drive_exit=(drive_exit_home|drive_exit_home2) '
+                             r'ovi_window=([0-9a-f]+) ovi_pid=([0-9]+)$', text, re.M)
+    require(exit_window == [('drive_exit_home', '0', '0'),
+                            ('drive_exit_home2', '0', '0')],
+            'Ovi account window survived cancel')
+    return dict(drive=int(pid), reopened=int(stages[2][0]), account=True)

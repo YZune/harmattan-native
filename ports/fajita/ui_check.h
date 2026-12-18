@@ -256,10 +256,30 @@ static void ui_save(const char *label) {
     }
 #endif
 #if defined(PROBE_DRIVE) || defined(PROBE_DRIVE_CLEAN)
+#if defined(PROBE_DRIVE_CLEAN)
+    static unsigned long last_drive_pid, last_ovi_pid;
+#endif
     if (front == DRIVE_APP) {
         unsigned long dpid = owner_pid(win[front]);
         printf("WM drive=%s pid=%lu\n", label, dpid);
 #if defined(PROBE_DRIVE_CLEAN)
+        unsigned long owid = ovi_window;
+        unsigned long opid = owid ? owner_pid(owid) : 0;
+        last_drive_pid = dpid;
+        last_ovi_pid = opid;
+        printf("WM drive_owner=%s window=%lx pid=%lu ovi_window=%lx ovi_pid=%lu\n",
+               label, win[front], dpid, owid, opid);
+        if (!strcmp(label, "drive_account") || !strcmp(label, "drive_resume") ||
+            !strcmp(label, "drive_reopen")) {
+            char path[40];
+            snprintf(path, sizeof path, "/run/drive_%s",
+                     !strcmp(label, "drive_account") ? "account" :
+                     !strcmp(label, "drive_resume") ? "resume" : "reopen");
+            int fd = open(path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+            if (fd < 0 || dprintf(fd, "%lu %lx %lu %lx\n", dpid, win[front], opid, owid) <= 0 ||
+                close(fd))
+                printf("UI_TEST failed=drive-stage\n");
+        }
         if (!strcmp(label, "drive_account")) {
 #else
         if (!strcmp(label, "drive")) {
@@ -269,15 +289,42 @@ static void ui_save(const char *label) {
                 printf("UI_TEST failed=drive-marker\n");
         }
     }
+#if defined(PROBE_DRIVE_CLEAN)
+    if (front == DESKTOP && label &&
+        (!strcmp(label, "drive_exit_home") || !strcmp(label, "drive_exit_home2"))) {
+        unsigned long owid = ovi_window;
+        unsigned long opid = owid ? owner_pid(owid) : 0;
+        printf("WM drive_exit=%s ovi_window=%lx ovi_pid=%lu\n", label, owid, opid);
+        char path[48];
+        snprintf(path, sizeof path, "/run/%s", label);
+        int fd = open(path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+        if (fd < 0 || dprintf(fd, "%lu %lu %lx\n", last_drive_pid, last_ovi_pid, owid) <= 0 ||
+            close(fd))
+            printf("UI_TEST failed=drive-exit-marker\n");
+    }
+#endif
 #endif
 #ifdef PROBE_APPGL
+    static int appgl_marked;
     if (front == APPGL_APP) {
         unsigned long apid = owner_pid(win[front]);
         printf("WM appgl=%s pid=%lu\n", label, apid);
-        if (!strcmp(label, "appgl")) {
+        if (!appgl_marked && !strcmp(label, "appgl")) {
             int fd = open("/run/appgl-viewed", O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
             if (fd < 0 || dprintf(fd, "%lu", apid) <= 0 || close(fd))
                 printf("UI_TEST failed=appgl-marker\n");
+            else
+                appgl_marked = 1;
+        }
+    }
+    if (!appgl_marked && label &&
+        (!strcmp(label, "appgl") || !strcmp(label, "final_home"))) {
+        int fd = open("/run/appgl-viewed", O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+        if (fd >= 0) {
+            if (dprintf(fd, "0") <= 0)
+                printf("UI_TEST failed=appgl-marker\n");
+            close(fd);
+            appgl_marked = 1;
         }
     }
 #endif
@@ -561,18 +608,6 @@ static int replay_time(unsigned step) {
 }
 
 #ifdef DESKTOP_CHECK
-/* Read the three Maliit edge pixels used by the keyboard source check. */
-static int keyboard_edge(Window target, unsigned long value[3]) {
-    XImage *image = XGetImage(d, target, 536, 5, 92, 5, AllPlanes, ZPixmap);
-    if (!image)
-        return 0;
-    value[0] = XGetPixel(image, 17, 2);
-    value[1] = XGetPixel(image, 75, 3);
-    value[2] = XGetPixel(image, 0, 4);
-    XDestroyImage(image);
-    return 1;
-}
-
 /* Observe the two original X clients and the finished scene during
  * Contacts' indicator fade. Neither the driver nor the capture schedule
  * depends on the readings. The original keyboard slides its scene in over
@@ -581,33 +616,21 @@ static int keyboard_edge(Window target, unsigned long value[3]) {
 static void inspect_keyboard(long elapsed) {
     static unsigned sample;
     static Window window;
-    static int ready, matches;
     static long anchor;
     static const int offsets[] = {0, 500, 700, 900, 1100, 1300, 1600, 4300};
-    /* The three edge pixels pinned by the desktop verifier. Maliit maps
-     * its window before its own scene finishes painting; the compositor's
-     * slide-in can also pause between frames. Wait for the input server's
-     * final painted edge before starting the unchanged relative samples. */
-    static const unsigned long settled[3] = {0xfe474747, 0xfd0f0f0f, 0xfa000000};
-    if (sample >= sizeof offsets / sizeof *offsets || front != CONTACTS_APP || !keyboard)
-        return;
-    if (keyboard != window) {
+    /* Anchor the unchanged relative schedule to the keyboard's own
+     * lifecycle event (its window becoming viewable), never to the edge
+     * pixels under test. The first presentation delay is verified by the
+     * replay checker together with each sample interval and final bound. */
+    enum { FIRST_DELAY = 1400 };
+    if (keyboard && keyboard != window) {
         window = keyboard;
-        ready = matches = anchor = 0;
         sample = 0;
+        anchor = elapsed + FIRST_DELAY;
+        printf("WM key_map window=%lx ms=%ld\n", keyboard, elapsed);
     }
-    if (!ready) {
-        if (elapsed > 42000)
-            return;
-        unsigned long pixels[3];
-        if (!keyboard_edge(window, pixels))
-            return;
-        matches = !memcmp(pixels, settled, sizeof pixels) ? matches + 1 : 0;
-        if (matches < 2)
-            return;
-        ready = 1;
-        anchor = elapsed > 30800 ? elapsed : 30800;
-    }
+    if (sample >= sizeof offsets / sizeof *offsets || front != CONTACTS_APP || !window || !anchor)
+        return;
     if (elapsed < anchor + offsets[sample])
         return;
     ++sample;

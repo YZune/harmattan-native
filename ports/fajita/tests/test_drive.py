@@ -45,25 +45,81 @@ class DriveTests(unittest.TestCase):
     def test_clean_desktop_lifecycle_and_account(self):
         with self.assertRaises(ValueError):
             drive.check_account(bytes(480*854*3))
-        text = ('OWNER Drive pid=41 uid=1000 gid=1000\n'
-                'PROCESS Drive /usr/bin/drive-qml pid=41 QtGui=1 libQtDeclarative.so.4=1 emulation=0\n'
-                'WM drive=drive_account pid=41\nWM drive=drive_resume pid=41\nWM drive=drive_reopen pid=52\n'
-                '[OK] PR1.3 Drive service rc=0\n41\n\n'
-                'X_WINDOW 40000d nokia-drive-qml/Drive-qml xy=0,0 wh=854x480 depth=24 override=0 class=1\n'
-                'X_WINDOW 1400011 oviplugin/Oviplugin xy=0,0 wh=854x480 depth=24 override=0 class=1\n'
-                'X_WINDOW 1c00011 oviplugin/Oviplugin xy=0,0 wh=854x480 depth=24 override=0 class=1\n')
+        text = (
+            'DRIVE clean=absent\n'
+            'DRIVE stage=account pid=41 window=40000d ovi_pid=61 ovi_window=1400011\n'
+            'PROCESS Drive /usr/bin/drive-qml pid=41 QtGui=1 libQtDeclarative.so.4=1 emulation=0\n'
+            'OWNER Drive pid=41 uid=1000 gid=1000\n'
+            'PROCESS DriveOvi /usr/bin/applauncherd.bin pid=61 QtGui=1 '
+            'libQtDeclarative.so.4=1 emulation=0\n'
+            'OWNER DriveOvi pid=61 uid=1000 gid=1000\n'
+            'PROCESS DriveOviPlugin /usr/bin/applauncherd.bin pid=61 QtGui=1 oviplugin=1 emulation=0\n'
+            'OWNER DriveOviPlugin pid=61 uid=1000 gid=1000\n'
+            '[OK] PR1.3 Drive service rc=0\n41\n\n'
+            'DRIVE stage=resume pid=41 window=40000d ovi_pid=61 ovi_window=1400011\n'
+            'PROCESS Drive /usr/bin/drive-qml pid=41 QtGui=1 libQtDeclarative.so.4=1 emulation=0\n'
+            'OWNER Drive pid=41 uid=1000 gid=1000\n'
+            'PROCESS DriveOvi /usr/bin/applauncherd.bin pid=61 QtGui=1 '
+            'libQtDeclarative.so.4=1 emulation=0\n'
+            'OWNER DriveOvi pid=61 uid=1000 gid=1000\n'
+            'PROCESS DriveOviPlugin /usr/bin/applauncherd.bin pid=61 QtGui=1 oviplugin=1 emulation=0\n'
+            'OWNER DriveOviPlugin pid=61 uid=1000 gid=1000\n'
+            '[OK] PR1.3 Drive service rc=0\n41\n\n'
+            'DRIVE stage=reopen pid=52 window=40000e ovi_pid=72 ovi_window=1c00011\n'
+            'PROCESS Drive /usr/bin/drive-qml pid=52 QtGui=1 libQtDeclarative.so.4=1 emulation=0\n'
+            'OWNER Drive pid=52 uid=1000 gid=1000\n'
+            'PROCESS DriveOvi /usr/bin/applauncherd.bin pid=72 QtGui=1 '
+            'libQtDeclarative.so.4=1 emulation=0\n'
+            'OWNER DriveOvi pid=72 uid=1000 gid=1000\n'
+            'PROCESS DriveOviPlugin /usr/bin/applauncherd.bin pid=72 QtGui=1 oviplugin=1 emulation=0\n'
+            'OWNER DriveOviPlugin pid=72 uid=1000 gid=1000\n'
+            '[OK] PR1.3 Drive service rc=0\n52\n\n'
+            'BOOST invoker=91 pid=61\nBOOST app=30 pid=61\n'
+            'BOOST invoker=92 pid=72\nBOOST app=30 pid=72\n'
+            'WM drive=drive_account pid=41\nWM drive=drive_resume pid=41\n'
+            'WM drive=drive_reopen pid=52\n'
+            'WM drive_owner=drive_account window=40000d pid=41 ovi_window=1400011 ovi_pid=61\n'
+            'WM drive_owner=drive_resume window=40000d pid=41 ovi_window=1400011 ovi_pid=61\n'
+            'WM drive_owner=drive_reopen window=40000e pid=52 ovi_window=1c00011 ovi_pid=72\n'
+            'X_WINDOW 40000d nokia-drive-qml/Drive-qml xy=0,0 wh=854x480 depth=24 override=0 class=1\n'
+            'X_WINDOW 40000e nokia-drive-qml/Drive-qml xy=0,0 wh=854x480 depth=24 override=0 class=1\n'
+            'X_WINDOW 1400011 oviplugin/Oviplugin xy=0,0 wh=854x480 depth=24 override=0 class=1\n'
+            'X_WINDOW 1c00011 oviplugin/Oviplugin xy=0,0 wh=854x480 depth=24 override=0 class=1\n'
+            'DRIVE exit label=drive_exit_home pid=41 gone=1 ovi_pid=61 ovi_gone=1 ovi_window=0\n'
+            'WM drive_exit=drive_exit_home ovi_window=0 ovi_pid=0\n'
+            'DRIVE exit label=drive_exit_home2 pid=52 gone=1 ovi_pid=72 ovi_gone=1 ovi_window=0\n'
+            'WM drive_exit=drive_exit_home2 ovi_window=0 ovi_pid=0\n')
         self.assertEqual(drive.check_clean_flow(text), dict(drive=41, reopened=52, account=True))
-        for old, new in (('OWNER Drive pid=41 uid=1000 gid=1000\n', ''),
-                         ('PROCESS Drive /usr/bin/drive-qml pid=41',
-                          'PROCESS Drive /usr/bin/applauncherd.bin pid=41'),
-                         ('WM drive=drive_resume pid=41', 'WM drive=drive_resume pid=52'),
-                         ('WM drive=drive_reopen pid=52', 'WM drive=drive_reopen pid=41'),
-                         ('WM drive=drive_reopen pid=52\n', ''),
-                         ('[OK] PR1.3 Drive service rc=0\n41', '[OK] PR1.3 Drive service rc=0\n52'),
-                         ('X_WINDOW 1c00011 oviplugin/Oviplugin',
-                          'X_WINDOW 1c00011 other/Other'),
-                         ('X_WINDOW 40000d nokia-drive-qml/Drive-qml',
-                          'X_WINDOW 40000d other/Other')):
+        for old, new in (
+                ('DRIVE clean=absent\n', 'DRIVE clean=present\n'),
+                ('DRIVE stage=reopen pid=52', 'DRIVE stage=reopen pid=2'),
+                ('DRIVE stage=resume pid=41 window=40000d', 'DRIVE stage=resume pid=52 window=40000d'),
+                ('DRIVE stage=resume pid=41 window=40000d ovi_pid=61',
+                 'DRIVE stage=resume pid=41 window=4000ff ovi_pid=61'),
+                ('PROCESS DriveOvi /usr/bin/applauncherd.bin pid=72',
+                 'PROCESS DriveOvi /usr/bin/other pid=72'),
+                ('PROCESS DriveOviPlugin /usr/bin/applauncherd.bin pid=72 QtGui=1 oviplugin=1',
+                 'PROCESS DriveOviPlugin /usr/bin/applauncherd.bin pid=72 QtGui=1 oviplugin=0'),
+                ('BOOST app=30 pid=72\n', 'BOOST app=30 pid=73\n'),
+                ('BOOST invoker=92 pid=72\n', ''),
+                ('OWNER DriveOvi pid=72 uid=1000', 'OWNER DriveOvi pid=72 uid=0'),
+                ('PROCESS Drive /usr/bin/drive-qml pid=52', 'PROCESS Drive /usr/bin/drive-qml pid=53'),
+                ('WM drive=drive_reopen pid=52', 'WM drive=drive_reopen pid=2'),
+                ('WM drive_owner=drive_reopen window=40000e pid=52',
+                 'WM drive_owner=drive_reopen window=40000e pid=2'),
+                ('WM drive_owner=drive_reopen window=40000e pid=52 ovi_window=1c00011 ovi_pid=72',
+                 'WM drive_owner=drive_reopen window=40000e pid=52 ovi_window=1c00011 ovi_pid=2'),
+                ('X_WINDOW 40000e nokia-drive-qml/Drive-qml', 'X_WINDOW 40000e other/Other'),
+                ('X_WINDOW 1c00011 oviplugin/Oviplugin', 'X_WINDOW 1c00011 other/Other'),
+                ('[OK] PR1.3 Drive service rc=0\n52', '[OK] PR1.3 Drive service rc=0\n41'),
+                ('DRIVE exit label=drive_exit_home pid=41 gone=1',
+                 'DRIVE exit label=drive_exit_home pid=41 gone=0'),
+                ('DRIVE exit label=drive_exit_home2 pid=52 gone=1 ovi_pid=72 ovi_gone=1',
+                 'DRIVE exit label=drive_exit_home2 pid=52 gone=1 ovi_pid=72 ovi_gone=0'),
+                ('WM drive_exit=drive_exit_home2 ovi_window=0',
+                 'WM drive_exit=drive_exit_home2 ovi_window=1c00011'),
+                ('DRIVE exit label=drive_exit_home2 pid=52 gone=1 ovi_pid=72 ovi_gone=1 ovi_window=0\n',
+                 '')):
             with self.subTest(change=old), self.assertRaises(ValueError):
                 drive.check_clean_flow(text.replace(old, new, 1))
         self.assertEqual(probes.CASES['drive_clean'][3],

@@ -32,7 +32,7 @@ static const char *name_of[] = {"none", "home", "calc", "notes", "clock", "organ
 };
 #include "canvas.h"
 static Display *d;
-static Window root, win[ROLE_COUNT], keyboard;
+static Window root, win[ROLE_COUNT], keyboard, ovi_window;
 static Atom state_atom;
 static enum role front;
 static int errors, returning, restored;
@@ -174,6 +174,7 @@ static void inspect(void) {
     Window prior_keyboard = keyboard;
 #endif
     keyboard = 0;
+    ovi_window = 0;
     static Window recorded[32];
     static char recorded_class[32][64];
     static int recorded_count;
@@ -193,6 +194,10 @@ static void inspect(void) {
         if (h.res_name && !strcasecmp(h.res_name, "meego-im-uiserver") && a.width == CANVAS_W &&
             a.height == CANVAS_H) {
             keyboard = child[i];
+        }
+        if (h.res_name && !strcasecmp(h.res_name, "oviplugin") && a.width == CANVAS_W &&
+            a.height == CANVAS_H) {
+            ovi_window = child[i];
         }
         char identity[64];
         snprintf(identity, sizeof identity, "%s/%s", h.res_name ? h.res_name : "-",

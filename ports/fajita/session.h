@@ -250,6 +250,26 @@ static pid_t launch(const char *name, char *const args[]) {
     return pid;
 }
 #if defined(UI_CHECK) || defined(WITH_RETAIL_UI)
+#ifdef PROBE_DRIVE_CLEAN
+static int process_gone(int pid) {
+    if (pid <= 1)
+        return 1;
+    char path[64], line[512];
+    snprintf(path, sizeof path, "/proc/%d/stat", pid);
+    FILE *f = fopen(path, "r");
+    if (!f)
+        return 1;
+    int gone = 1;
+    if (fgets(line, sizeof line, f)) {
+        char *end = strrchr(line, ')');
+        if (end && end[1] == ' ')
+            gone = end[2] == 'Z' || end[2] == 'X' || end[2] == 'x';
+    }
+    fclose(f);
+    return gone;
+}
+#endif
+
 static void process_report(int pid, const char *role, const char *library) {
     char buf[140], exe[160] = {0};
     if (pid <= 1)
@@ -1119,12 +1139,59 @@ static void check_view(void) {
 #if defined(PROBE_DRIVE) || defined(PROBE_DRIVE_CLEAN)
     char drive_id[32];
     if (checked && !get("/run/drive-viewed", drive_id, sizeof drive_id) && !unlink("/run/drive-viewed")) {
+#ifdef PROBE_DRIVE
         int pid = 0;
         if (number(drive_id, &pid) && pid > 1)
             process_report(pid, "Drive", "libQtDeclarative.so.4");
         run("PR1.3 Drive service", (char *[]){"/usr/bin/qdbus", "org.freedesktop.DBus",
             "/org/freedesktop/DBus", "org.freedesktop.DBus.GetConnectionUnixProcessID",
             "com.nokia.Drive", NULL}, NULL);
+#endif
+    }
+#endif
+#ifdef PROBE_DRIVE_CLEAN
+    if (checked && !get("/run/drive_clean", drive_id, sizeof drive_id) && !unlink("/run/drive_clean"))
+        say("DRIVE clean=%s\n", drive_id);
+    if (checked) {
+        static const char *const stages[] = {"account", "resume", "reopen"};
+        for (unsigned i = 0; i < sizeof stages / sizeof *stages; ++i) {
+            char path[48];
+            snprintf(path, sizeof path, "/run/drive_%s", stages[i]);
+            char stage[160];
+            if (get(path, stage, sizeof stage) || unlink(path))
+                continue;
+            unsigned pid = 0, opid = 0, win = 0, owin = 0;
+            if (sscanf(stage, "%u %x %u %x", &pid, &win, &opid, &owin) != 4 || pid <= 1 || !win) {
+                say("UI_TEST failed=drive-stage\n");
+                continue;
+            }
+            say("DRIVE stage=%s pid=%u window=%x ovi_pid=%u ovi_window=%x\n",
+                stages[i], pid, win, opid, owin);
+            process_report((int)pid, "Drive", "libQtDeclarative.so.4");
+            if (opid > 1 && owin) {
+                process_report((int)opid, "DriveOvi", "libQtDeclarative.so.4");
+                process_report((int)opid, "DriveOviPlugin", "oviplugin");
+            } else
+                say("UI_TEST failed=drive-ovi\n");
+            run("PR1.3 Drive service", (char *[]){"/usr/bin/qdbus", "org.freedesktop.DBus",
+                "/org/freedesktop/DBus", "org.freedesktop.DBus.GetConnectionUnixProcessID",
+                "com.nokia.Drive", NULL}, NULL);
+        }
+        static const char *const exits[] = {"drive_exit_home", "drive_exit_home2"};
+        for (unsigned i = 0; i < sizeof exits / sizeof *exits; ++i) {
+            char path[48];
+            snprintf(path, sizeof path, "/run/%s", exits[i]);
+            char stage[160];
+            if (get(path, stage, sizeof stage) || unlink(path))
+                continue;
+            unsigned pid = 0, opid = 0, owin = 0;
+            if (sscanf(stage, "%u %u %x", &pid, &opid, &owin) != 3 || pid <= 1) {
+                say("UI_TEST failed=drive-exit\n");
+                continue;
+            }
+            say("DRIVE exit label=%s pid=%u gone=%d ovi_pid=%u ovi_gone=%d ovi_window=%x\n",
+                exits[i], pid, process_gone((int)pid), opid, opid ? process_gone((int)opid) : 1, owin);
+        }
     }
 #endif
 #ifdef PROBE_APPGL
@@ -1136,14 +1203,14 @@ static void check_view(void) {
         FILE *af = fopen("/tmp/appgl-test.log", "re");
         if (af) {
             char row[300];
-            for (int i = 0; i < 64 && fgets(row, sizeof row, af); ++i)
+            for (int i = 0; i < 128 && fgets(row, sizeof row, af); ++i)
                 say("APPGLAPP %s", row);
             fclose(af);
         }
         FILE *hf = fopen("/tmp/app-gles-hub.log", "re");
         if (hf) {
             char row[300];
-            for (int i = 0; i < 192 && fgets(row, sizeof row, hf); ++i)
+            for (int i = 0; i < 384 && fgets(row, sizeof row, hf); ++i)
                 if (strstr(row, "GLES ") || strstr(row, "APPGLES "))
                     say("APPGLHUB %s", row);
             fclose(hf);
@@ -1227,6 +1294,19 @@ static void check_view(void) {
 #endif
     if (!checked && !access("/run/ui-inspect", F_OK)) {
         checked = 1;
+#ifdef PROBE_DRIVE_CLEAN
+        {
+            int clean = access("/home/user/.config/Nokia/Drive.ini", F_OK) != 0;
+            int fd = open("/run/drive_clean", O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+            if (fd >= 0) {
+                if (dprintf(fd, "%s", clean ? "absent" : "present") <= 0)
+                    clean = 0;
+                close(fd);
+            }
+            if (!clean)
+                say("UI_TEST failed=drive-clean\n");
+        }
+#endif
         process_report(cpid, "HomePaint", "libfajita-paint.so");
         sysuid_check();
         if (miner > 1)

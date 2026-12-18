@@ -547,7 +547,10 @@ def backdrop(moving, home, milli, style, pressed=0):
             if not (0 <= u < 479 and 36 <= v < 853):
                 require(not any(moving[dst:dst+3]), 'stale pixels outside scaled Home')
                 continue
-            if u >= 469:
+            # The scrollbar occupies source columns 470..479. Skip only
+            # pixels that actually sample those columns (including the
+            # fractional interpolation boundary), not column 469 itself.
+            if u >= 470 or (u == 469 and fx > 0):
                 continue
             pos = (v*480+u)*3
             for c in range(3):

@@ -219,18 +219,33 @@ def check_phone(text, window, home):
 
 def check_keyboard_sources(text):
     """Check the clients below the two exact scanout crops independently."""
+    maps = re.findall(r'^WM key_map window=([0-9a-f]+) ms=(\d+)$', text, re.M)
+    require(len(maps) == 1, 'missing Maliit keyboard lifecycle event')
+    map_ms = int(maps[0][1])
+    require(29500 <= map_ms <= 30500, 'delayed Maliit keyboard presentation')
     edges = re.findall(r'^WM key_edge=(.*)$', text, re.M)
     require(len(edges) == 8, 'missing keyboard samples')
+    first_delay = 1400
+    max_lag = 200
+    offsets = (0, 500, 700, 900, 1100, 1300, 1600, 4300)
     last = 0
+    previous = 0
     for i, edge in enumerate(edges, 1):
         row = re.fullmatch(rf'{i} ms=(\d+) keys=fe474747,fd0f0f0f,fa000000 '
                            r'book=([0-9a-f,]+) display=([0-9a-f,]+)', edge)
         require(row and int(row[1]) > last, 'wrong Maliit keyboard source')
-        last = int(row[1])
+        ms = int(row[1])
+        expected = map_ms + first_delay + offsets[i-1]
+        require(expected <= ms <= expected + max_lag,
+                'unexpected Maliit keyboard sample timing')
+        if i > 1:
+            nominal = offsets[i-1] - offsets[i-2]
+            require(nominal - max_lag <= ms - previous <= nominal + max_lag,
+                    'wrong Maliit keyboard sample interval')
+        previous = last = ms
         if i in (7, 8):
             require(row.groups()[1:] == ('e0e1e2,e0e1e2,e0e1e2', '484848,111111,040404'),
                     'unsettled Contacts or keyboard edge')
-
 
 def check_session(session, text):
     pixels.check_shadow_sources(text, (('form', 523), ('name', 523)))

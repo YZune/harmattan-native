@@ -18,15 +18,25 @@ struct pan_watch {
  * in columns 470..479. Its timeout is independent of a horizontal pan. */
 static int pan_row(const unsigned char *home, const unsigned char *moving,
                    int columns, int home_col, int moving_col) {
+    /* The original launcher scrollbar covers exactly columns 470..479 of
+     * its page. Exclude only that ten-column segment and keep checking the
+     * static pixels on both sides and both boundaries. */
     int skip_from = 470 - (home_col > moving_col ? home_col : moving_col);
+    int skip_to = skip_from + 10;
     if (skip_from < 0)
         skip_from = 0;
+    if (skip_to < 0)
+        skip_to = 0;
     if (skip_from > columns)
         skip_from = columns;
+    if (skip_to > columns)
+        skip_to = columns;
+    if (skip_from > skip_to)
+        skip_from = skip_to;
     if (skip_from && !same_pixels(home, moving, skip_from*4))
         return 0;
-    if (skip_from < columns &&
-        !same_pixels(home + skip_from*4, moving + skip_from*4, (columns-skip_from)*4))
+    if (skip_to < columns &&
+        !same_pixels(home + skip_to*4, moving + skip_to*4, (columns-skip_to)*4))
         return 0;
     return 1;
 }
