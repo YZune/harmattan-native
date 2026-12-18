@@ -217,35 +217,221 @@ def check_phone(text, window, home):
             'wrong Phone minimize, close or reopen sequence')
 
 
+KEY_SETTLED = 'fe474747,fd0f0f0f,fa000000'
+KEY_TRANSPARENT = '00000000,00000000,00000000'
+KEY_BLACK = 'ff000000,ff000000,ff000000'
+BOOK_OLD = ((0xb0, 0xb1, 0xb1), (0xb0, 0xb1, 0xb1), (0xf3, 0xf3, 0xf3))
+BOOK_SETTLED = 'e0e1e2,e0e1e2,e0e1e2'
+DISPLAY_EARLY = {'030303,1c1c1c,f3f3f3', '030303,1c1c1c,f0f0f0'}
+DISPLAY_MID = '474747,101010,050505'
+DISPLAY_FINAL = '484848,111111,040404'
+KEYBOARD_TIMES = (30800, 31300, 31500, 31700, 31900, 32100, 32400, 35100)
+KEYBOARD_MAX_LAG = 200
+KEY_PAINT_MAX_LATENCY = 600
+KEY_SETTLE_MIN_LATENCY = 300
+KEY_SETTLE_MAX_LATENCY = 1000
+
+
+def _rgb3(text):
+    parts = text.split(',')
+    require(len(parts) == 3 and all(re.fullmatch(r'[0-9a-f]{6}', p) for p in parts),
+            'wrong keyboard colour triple')
+    return tuple(tuple(int(p[i:i+2], 16) for i in (0, 2, 4)) for p in parts)
+
+
+def _display_rank(value):
+    if value in DISPLAY_EARLY:
+        return 0
+    if value == DISPLAY_MID:
+        return 1
+    if value == DISPLAY_FINAL:
+        return 2
+    return None
+
+
+def _display_rgb(value):
+    parts = value.split(',')
+    require(len(parts) == 3 and all(re.fullmatch(r'[0-9a-f]{6}', p) for p in parts),
+            'wrong composited keyboard colour')
+    return tuple(tuple(int(p[i:i+2], 16) for i in (0, 2, 4)) for p in parts)
+
+
+def _display_between(rgb, low, high):
+    return all(min(low[i][j], high[i][j]) <= rgb[i][j] <= max(low[i][j], high[i][j])
+               for i in range(3) for j in range(3))
+
+
 def check_keyboard_sources(text):
-    """Check the clients below the two exact scanout crops independently."""
+    """Check the original Maliit and Contacts source windows independently,
+    with fixed early samples plus the original slide-animation lifecycle."""
     maps = re.findall(r'^WM key_map window=([0-9a-f]+) ms=(\d+)$', text, re.M)
-    require(len(maps) == 1, 'missing Maliit keyboard lifecycle event')
+    require(len(maps) == 1 and int(maps[0][0], 16) > 0, 'missing Maliit keyboard lifecycle event')
     map_ms = int(maps[0][1])
     require(29500 <= map_ms <= 30500, 'delayed Maliit keyboard presentation')
+
+    frames = re.findall(r'^WM key_frame=(\d+) ms=(\d+) keys=([0-9a-f,]{26})$', text, re.M)
+    require(len(frames) >= 3 and [int(f[0]) for f in frames] == list(range(len(frames))),
+            'missing or disordered Maliit animation frames')
+    key_frames = [(int(ms), keys) for _, ms, keys in frames]
+    require(all(ms >= map_ms for ms, _ in key_frames) and
+            all(key_frames[i][0] <= key_frames[i + 1][0] for i in range(len(key_frames) - 1)),
+            'invalid Maliit animation frame timing')
+    paints = re.findall(r'^WM key_paint ms=(\d+) keys=([0-9a-f,]{26})$', text, re.M)
+    require(len(paints) == 1, 'missing Maliit first paint event')
+    paint_ms, paint_keys = int(paints[0][0]), paints[0][1]
+    require((paint_ms, paint_keys) in key_frames and paint_keys not in (KEY_TRANSPARENT, KEY_BLACK),
+            'unmatched Maliit first paint')
+    settled = re.findall(r'^WM key_settled ms=(\d+) keys=([0-9a-f,]{26})$', text, re.M)
+    require(len(settled) == 1 and settled[0][1] == KEY_SETTLED,
+            'missing Maliit settled presentation')
+    settle_ms = int(settled[0][0])
+    require((settle_ms, KEY_SETTLED) in key_frames and paint_ms <= settle_ms and
+            paint_ms - map_ms <= KEY_PAINT_MAX_LATENCY and
+            KEY_SETTLE_MIN_LATENCY <= settle_ms - map_ms <= KEY_SETTLE_MAX_LATENCY,
+            'unexpected Maliit keyboard presentation latency')
+    require(any(paint_ms <= ms < settle_ms and keys not in
+                (KEY_TRANSPARENT, KEY_BLACK, KEY_SETTLED) for ms, keys in key_frames),
+            'missing Maliit slide animation intermediate frame')
+    settled_at = next(i for i, (ms, _) in enumerate(key_frames) if ms == settle_ms)
+    require(all(keys == KEY_SETTLED for _, keys in key_frames[settled_at:]),
+            'Maliit keyboard left settled state during Contacts form')
+
+    books = re.findall(r'^WM book_frame=(\d+) ms=(\d+) book=([0-9a-f,]{20})$', text, re.M)
+    require(len(books) >= 2 and [int(b[0]) for b in books] == list(range(len(books))),
+            'missing or disordered Contacts background frames')
+    book_frames = [(int(ms), book) for _, ms, book in books]
+    require(all(ms >= map_ms for ms, _ in book_frames) and
+            all(book_frames[i][0] <= book_frames[i + 1][0] for i in range(len(book_frames) - 1)),
+            'invalid Contacts background frame timing')
+    settled_book = _rgb3(BOOK_SETTLED)
+    for _, book in book_frames:
+        rgb = _rgb3(book)
+        require(all(min(old, new) <= value <= max(old, new)
+                    for pixel, old_pixel, new_pixel in zip(rgb, BOOK_OLD, settled_book)
+                    for value, old, new in zip(pixel, old_pixel, new_pixel)),
+                'invalid Contacts background transition colour')
+    book_done = re.findall(r'^WM book_settled ms=(\d+) book=([0-9a-f,]{20})$', text, re.M)
+    require(len(book_done) == 1 and book_done[0][1] == BOOK_SETTLED,
+            'missing Contacts background completion')
+    book_settle_ms = int(book_done[0][0])
+    require((book_settle_ms, BOOK_SETTLED) in book_frames,
+            'unmatched Contacts background completion')
+    require(book_frames[-1][1] == BOOK_SETTLED, 'Contacts background did not settle')
+
+    displays = re.findall(r'^WM display_frame=(\d+) ms=(\d+) display=([0-9a-f]{6},[0-9a-f]{6},[0-9a-f]{6})$',
+                          text, re.M)
+    require(displays and [int(d[0]) for d in displays] == list(range(len(displays))),
+            'missing or disordered composited keyboard frames')
+    display_frames = [(int(ms), display) for _, ms, display in displays]
+    require(all(ms >= map_ms for ms, _ in display_frames) and
+            all(display_frames[i][0] <= display_frames[i + 1][0]
+                for i in range(len(display_frames) - 1)),
+            'invalid composited frame timing')
+    # The composited edge is sampled on every change. Maliit's slide and the
+    # Contacts indicator fade pass through original intermediate frames
+    # before the recorded early, mid and final keyboard states.
+    require(display_frames[0][1] == BOOK_SETTLED and
+            display_frames[0][0] <= map_ms + KEYBOARD_MAX_LAG,
+            'composited keyboard did not start from the settled Contacts background')
+    early_states = [i for i, (_, value) in enumerate(display_frames)
+                    if value in DISPLAY_EARLY]
+    mid_states = [i for i, (_, value) in enumerate(display_frames)
+                  if value == DISPLAY_MID]
+    final_states = [i for i, (_, value) in enumerate(display_frames)
+                    if value == DISPLAY_FINAL]
+    require(early_states and mid_states and final_states,
+            'missing original composited keyboard state')
+    early_index, mid_index, final_index = early_states[0], mid_states[0], final_states[0]
+    require(1 < early_index < mid_index < final_index,
+            'unexpected composited keyboard transition order')
+    settled_rgb = _rgb3(BOOK_SETTLED)
+    early_rgb = _rgb3(display_frames[early_index][1])
+    mid_rgb = _rgb3(DISPLAY_MID)
+    final_rgb = _rgb3(DISPLAY_FINAL)
+    require(display_frames[0][1] == BOOK_SETTLED, 'wrong initial composited frame')
+    for index in range(early_index):
+        rgb = _display_rgb(display_frames[index][1])
+        require(all(0 <= channel <= 0xf3 for pixel in rgb for channel in pixel) and
+                all(max(pixel) - min(pixel) <= 4 for pixel in rgb),
+                'unexpected composited keyboard slide-in colour')
+    for index in range(early_index + 1, mid_index):
+        require(_display_between(_display_rgb(display_frames[index][1]),
+                                 early_rgb, mid_rgb),
+                'unexpected composited keyboard early-to-mid colour')
+    previous = mid_rgb
+    for index in range(mid_index + 1, final_index + 1):
+        current = _display_rgb(display_frames[index][1])
+        require(_display_between(current, mid_rgb, final_rgb),
+                'unexpected composited keyboard fade colour')
+        for pixel in range(3):
+            for channel in range(3):
+                start, end = mid_rgb[pixel][channel], final_rgb[pixel][channel]
+                if end >= start:
+                    require(previous[pixel][channel] <= current[pixel][channel] <= end,
+                            'composited keyboard fade regressed')
+                else:
+                    require(end <= current[pixel][channel] <= previous[pixel][channel],
+                            'composited keyboard fade regressed')
+        previous = current
+    require(all(value == DISPLAY_FINAL for _, value in display_frames[final_index:]),
+            'composited keyboard left its settled state')
+
     edges = re.findall(r'^WM key_edge=(.*)$', text, re.M)
     require(len(edges) == 8, 'missing keyboard samples')
-    first_delay = 1400
-    max_lag = 200
-    offsets = (0, 500, 700, 900, 1100, 1300, 1600, 4300)
-    last = 0
+    samples = []
     previous = 0
     for i, edge in enumerate(edges, 1):
-        row = re.fullmatch(rf'{i} ms=(\d+) keys=fe474747,fd0f0f0f,fa000000 '
-                           r'book=([0-9a-f,]+) display=([0-9a-f,]+)', edge)
-        require(row and int(row[1]) > last, 'wrong Maliit keyboard source')
+        row = re.fullmatch(rf'{i} ms=(\d+) keys=([0-9a-f,]{{26}}) '
+                           r'book=([0-9a-f,]{20}) display=([0-9a-f,]{20})', edge)
+        require(row is not None, 'wrong Maliit keyboard source')
         ms = int(row[1])
-        expected = map_ms + first_delay + offsets[i-1]
-        require(expected <= ms <= expected + max_lag,
+        keys, book, display = row[2], row[3], row[4]
+        nominal = KEYBOARD_TIMES[i - 1]
+        require(nominal <= ms <= nominal + KEYBOARD_MAX_LAG,
                 'unexpected Maliit keyboard sample timing')
         if i > 1:
-            nominal = offsets[i-1] - offsets[i-2]
-            require(nominal - max_lag <= ms - previous <= nominal + max_lag,
+            interval = nominal - KEYBOARD_TIMES[i - 2]
+            require(interval - KEYBOARD_MAX_LAG <= ms - previous <= interval + KEYBOARD_MAX_LAG,
                     'wrong Maliit keyboard sample interval')
-        previous = last = ms
+        previous = ms
+        last_keys = [value for stamp, value in key_frames if stamp <= ms]
+        require(last_keys and last_keys[-1] == keys, 'unmatched Maliit keyboard sample')
+        if i == 1:
+            if keys != KEY_SETTLED:
+                require(ms < settle_ms, 'unsettled first sample after completion')
+                require(any(paint_ms <= stamp < settle_ms and value == keys
+                            for stamp, value in key_frames),
+                        'first sample is not a recorded animation frame')
+        else:
+            require(keys == KEY_SETTLED, 'Maliit keyboard not settled at fixed sample')
+        last_book = [value for stamp, value in book_frames if stamp <= ms]
+        require(last_book and last_book[-1] == book, 'unmatched Contacts background sample')
+        if ms >= book_settle_ms:
+            require(book == BOOK_SETTLED, 'Contacts background not settled at fixed sample')
+        matching = [index for index, (stamp, value) in enumerate(display_frames)
+                    if stamp <= ms and value == display]
+        require(matching and matching[-1] == max(
+            index for index, (stamp, _) in enumerate(display_frames) if stamp <= ms),
+            'unmatched composited keyboard sample')
+        display_index = matching[-1]
+        if i == 1:
+            require(display_index >= early_index,
+                    'composited keyboard early state missing at first sample')
+        elif i >= 2:
+            require(display_index >= mid_index,
+                    'composited keyboard mid state missing at fixed sample')
         if i in (7, 8):
-            require(row.groups()[1:] == ('e0e1e2,e0e1e2,e0e1e2', '484848,111111,040404'),
+            require(book == BOOK_SETTLED and display == DISPLAY_FINAL,
                     'unsettled Contacts or keyboard edge')
+        if book != BOOK_SETTLED:
+            require(display_index < final_index,
+                    'composited edge settled before Contacts background')
+        samples.append((ms, keys, book, display, display_index))
+    require([sample[4] for sample in samples] ==
+            sorted(sample[4] for sample in samples),
+            'composited keyboard sample order regressed')
+    require(samples[1][0] >= settle_ms and samples[-1][0] >= book_settle_ms,
+            'completion events after fixed samples')
 
 def check_session(session, text):
     pixels.check_shadow_sources(text, (('form', 523), ('name', 523)))

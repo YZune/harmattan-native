@@ -313,8 +313,12 @@ static void ui_save(const char *label) {
             int fd = open("/run/appgl-viewed", O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
             if (fd < 0 || dprintf(fd, "%lu", apid) <= 0 || close(fd))
                 printf("UI_TEST failed=appgl-marker\n");
-            else
+            else {
+                int done = open("/run/appgl-captured", O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+                if (done < 0 || dprintf(done, "%lu", apid) <= 0 || close(done))
+                    printf("UI_TEST failed=appgl-captured\n");
                 appgl_marked = 1;
+            }
         }
     }
     if (!appgl_marked && label &&
@@ -608,48 +612,95 @@ static int replay_time(unsigned step) {
 }
 
 #ifdef DESKTOP_CHECK
+static int read_key_edges(Window target, unsigned long out[3]) {
+    XImage *image = XGetImage(d, target, 536, 5, 92, 5, AllPlanes, ZPixmap);
+    if (!image)
+        return 0;
+    out[0] = XGetPixel(image, 17, 2);
+    out[1] = XGetPixel(image, 75, 3);
+    out[2] = XGetPixel(image, 0, 4);
+    XDestroyImage(image);
+    return 1;
+}
+
 /* Observe the two original X clients and the finished scene during
- * Contacts' indicator fade. Neither the driver nor the capture schedule
- * depends on the readings. The original keyboard slides its scene in over
- * a variable number of frames after its window maps; wait until its own
- * edge pixels have settled before starting the unchanged relative times. */
+ * Contacts' indicator fade. Fixed samples keep the original 30.8 s
+ * schedule; lifecycle frames record Maliit's map, original 350 ms
+ * slide animation, Contacts background transition and composited edges. */
 static void inspect_keyboard(long elapsed) {
-    static unsigned sample;
+    static unsigned sample, frame, book_frame, display_frame;
     static Window window;
-    static long anchor;
-    static const int offsets[] = {0, 500, 700, 900, 1100, 1300, 1600, 4300};
-    /* Anchor the unchanged relative schedule to the keyboard's own
-     * lifecycle event (its window becoming viewable), never to the edge
-     * pixels under test. The first presentation delay is verified by the
-     * replay checker together with each sample interval and final bound. */
-    enum { FIRST_DELAY = 1400 };
+    static int have_keys, have_book, have_display, painted, settled, book_dirty, book_settled;
+    static unsigned long last_keys[3], last_book[3], last_display[3];
+    static const int times[] = {30800, 31300, 31500, 31700, 31900, 32100, 32400, 35100};
+    static const unsigned long settled_keys[3] = {0xfe474747, 0xfd0f0f0f, 0xfa000000};
+    static const unsigned long settled_book[3] = {0xe0e1e2, 0xe0e1e2, 0xe0e1e2};
     if (keyboard && keyboard != window) {
         window = keyboard;
-        sample = 0;
-        anchor = elapsed + FIRST_DELAY;
+        sample = frame = book_frame = display_frame = 0;
+        have_keys = have_book = have_display = 0;
+        painted = settled = book_dirty = book_settled = 0;
         printf("WM key_map window=%lx ms=%ld\n", keyboard, elapsed);
     }
-    if (sample >= sizeof offsets / sizeof *offsets || front != CONTACTS_APP || !window || !anchor)
+    if (!window || front != CONTACTS_APP || elapsed > 35500)
         return;
-    if (elapsed < anchor + offsets[sample])
+    unsigned long keys[3] = {0, 0, 0}, book[3] = {0, 0, 0}, display[3] = {0, 0, 0};
+    int has_keys = read_key_edges(window, keys);
+    int has_book = read_key_edges(win[front], book);
+    memcpy(&display[0], previous + 4 * (553 * WIDTH + 472), sizeof(unsigned));
+    memcpy(&display[1], previous + 4 * (611 * WIDTH + 471), sizeof(unsigned));
+    memcpy(&display[2], previous + 4 * (536 * WIDTH + 470), sizeof(unsigned));
+    for (int i = 0; i < 3; ++i)
+        display[i] &= 0xffffff;
+    if (elapsed <= 35500) {
+        if (has_keys && (!have_keys || memcmp(keys, last_keys, sizeof keys))) {
+            memcpy(last_keys, keys, sizeof keys);
+            have_keys = 1;
+            printf("WM key_frame=%u ms=%ld keys=%08lx,%08lx,%08lx\n",
+                   frame++, elapsed, keys[0], keys[1], keys[2]);
+            if (!painted && (keys[0] || keys[1] || keys[2]) &&
+                !(keys[0] == 0xff000000 && keys[1] == 0xff000000 && keys[2] == 0xff000000)) {
+                painted = 1;
+                printf("WM key_paint ms=%ld keys=%08lx,%08lx,%08lx\n",
+                       elapsed, keys[0], keys[1], keys[2]);
+            }
+            if (!settled && !memcmp(keys, settled_keys, sizeof keys)) {
+                settled = 1;
+                printf("WM key_settled ms=%ld keys=%08lx,%08lx,%08lx\n",
+                       elapsed, keys[0], keys[1], keys[2]);
+            }
+        }
+        if (has_book && (!have_book || memcmp(book, last_book, sizeof book))) {
+            memcpy(last_book, book, sizeof book);
+            have_book = 1;
+            unsigned long masked[3] = {book[0] & 0xffffff, book[1] & 0xffffff,
+                                       book[2] & 0xffffff};
+            printf("WM book_frame=%u ms=%ld book=%06lx,%06lx,%06lx\n",
+                   book_frame++, elapsed, masked[0], masked[1], masked[2]);
+            if (memcmp(masked, settled_book, sizeof masked))
+                book_dirty = 1;
+            else if (book_dirty && !book_settled) {
+                book_settled = 1;
+                printf("WM book_settled ms=%ld book=%06lx,%06lx,%06lx\n",
+                       elapsed, masked[0], masked[1], masked[2]);
+            }
+        }
+        if (!have_display || memcmp(display, last_display, sizeof display)) {
+            memcpy(last_display, display, sizeof display);
+            have_display = 1;
+            printf("WM display_frame=%u ms=%ld display=%06lx,%06lx,%06lx\n",
+                   display_frame++, elapsed, display[0], display[1], display[2]);
+        }
+    }
+    if (sample >= sizeof times / sizeof *times || elapsed < times[sample])
+        return;
+    if (!has_keys || !has_book)
         return;
     ++sample;
-    XImage *keys = XGetImage(d, keyboard, 536, 5, 92, 5, AllPlanes, ZPixmap);
-    XImage *book = XGetImage(d, win[front], 536, 5, 92, 5, AllPlanes, ZPixmap);
-    if (keys && book) {
-        unsigned a, b, c;
-        memcpy(&a, previous + 4 * (553 * WIDTH + 472), sizeof a);
-        memcpy(&b, previous + 4 * (611 * WIDTH + 471), sizeof b);
-        memcpy(&c, previous + 4 * (536 * WIDTH + 470), sizeof c);
-        printf("WM key_edge=%u ms=%ld keys=%08lx,%08lx,%08lx book=%06lx,%06lx,%06lx display=%06x,%06x,%06x\n",
-               sample, elapsed, XGetPixel(keys, 17, 2), XGetPixel(keys, 75, 3), XGetPixel(keys, 0, 4),
-               XGetPixel(book, 17, 2), XGetPixel(book, 75, 3), XGetPixel(book, 0, 4),
-               a & 0xffffff, b & 0xffffff, c & 0xffffff);
-    }
-    if (keys)
-        XDestroyImage(keys);
-    if (book)
-        XDestroyImage(book);
+    printf("WM key_edge=%u ms=%ld keys=%08lx,%08lx,%08lx book=%06lx,%06lx,%06lx display=%06lx,%06lx,%06lx\n",
+           sample, elapsed, keys[0], keys[1], keys[2],
+           book[0] & 0xffffff, book[1] & 0xffffff, book[2] & 0xffffff,
+           display[0], display[1], display[2]);
 }
 #endif
 

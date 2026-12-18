@@ -205,30 +205,165 @@ class Desktop(unittest.TestCase):
         self.assertEqual(apps.ROLES['quick'], 'clock')
 
     def test_keyboard_checks_the_original_clients_independently(self):
-        offsets = (0, 500, 700, 900, 1100, 1300, 1600, 4300)
-        map_ms = 30090
-        rows = ''.join(f'WM key_edge={i} ms={map_ms + 1400 + offsets[i-1] + i} '
-                       'keys=fe474747,fd0f0f0f,fa000000 '
-                       'book=e0e1e2,e0e1e2,e0e1e2 display=484848,111111,040404\n'
-                       for i in range(1, 9))
-        report = f'WM key_map window=1000002 ms={map_ms}\n' + rows
-        replay.check_keyboard_sources(report)
-        shifted = ''.join(
-            f'WM key_edge={i} ms={map_ms + 1400 + offsets[i-1] + 650} '
-            'keys=fe474747,fd0f0f0f,fa000000 '
-            'book=e0e1e2,e0e1e2,e0e1e2 display=484848,111111,040404\n'
-            for i in range(1, 9))
-        for bad in ('', report + report, report.replace('ms=31491', 'ms=31481', 1),
-                    report.replace('fe474747', 'fe474748'), report.replace('e0e1e2', 'e0e1e1'),
-                    report.replace('111111', '101010'),
-                    f'WM key_map window=1000002 ms={map_ms}\n' + shifted,
-                    rows,
-                    f'WM key_map window=1000002 ms=30090\nWM key_map window=1000002 ms=30091\n' + rows,
-                    report.replace('WM key_map window=1000002 ms=30090\n',
-                                   'WM key_map window=1000002 ms=31090\n'),
-                    report.replace('keys=fe474747,fd0f0f0f,fa000000',
-                                   'keys=fb000000,ff1c1c1c,00000000', 1)):
-            with self.subTest(bad=bad), self.assertRaises(ValueError):
+        settled = 'fe474747,fd0f0f0f,fa000000'
+        old = 'b0b1b1,b0b1b1,f3f3f3'
+        middle = 'b8b8b9,b8b8b9,f0f0f1'
+        done = 'e0e1e2,e0e1e2,e0e1e2'
+        early = '030303,1c1c1c,f3f3f3'
+        mid = '474747,101010,050505'
+        final = '484848,111111,040404'
+        map_ms = 30220
+        key_frames = [
+            (map_ms, 'ff000000,ff000000,ff000000'),
+            (map_ms + 70, '00000000,00000000,00000000'),
+            (map_ms + 210, '00000000,ff2f2f2f,00000000'),
+            (map_ms + 230, '00000000,ff1c1c1c,00000000'),
+            (map_ms + 250, 'fa000000,ff1c1c1c,00000000'),
+            (map_ms + 620, settled),
+        ]
+        book_frames = [
+            (map_ms, done),
+            (map_ms + 40, old),
+            (map_ms + 1600, middle),
+            (map_ms + 1800, done),
+        ]
+        display_frames = [
+            (map_ms, done),
+            (map_ms + 40, 'dcddde,dcddde,e2e3e3'),
+            (map_ms + 160, 'cccdce,cccdce,e8e9e9'),
+            (map_ms + 230, 'c1c2c2,040404,ececed'),
+            (map_ms + 300, '404041,1c1c1c,f0f0f1'),
+            (map_ms + 320, early),
+            (map_ms + 650, mid),
+            (map_ms + 1700, '484848,101010,050505'),
+            (map_ms + 1740, '484848,111111,050505'),
+            (map_ms + 1780, '484848,111111,040505'),
+            (map_ms + 1800, final),
+        ]
+        sample_data = [
+            (30844, settled, old, early),
+            (31311, settled, old, mid),
+            (31532, settled, old, mid),
+            (31752, settled, old, mid),
+            (31902, settled, middle, mid),
+            (32109, settled, done, final),
+            (32419, settled, done, final),
+            (35159, settled, done, final),
+        ]
+        def report(keys=key_frames, books=book_frames, displays=display_frames,
+                   samples=sample_data, map_at=map_ms):
+            lines = [f'WM key_map window=1000002 ms={map_at}']
+            lines += [f'WM key_frame={i} ms={ms} keys={value}'
+                      for i, (ms, value) in enumerate(keys)]
+            lines += [f'WM key_paint ms={keys[2][0]} keys={keys[2][1]}']
+            lines += [f'WM key_settled ms={keys[-1][0]} keys={keys[-1][1]}']
+            lines += [f'WM book_frame={i} ms={ms} book={value}'
+                      for i, (ms, value) in enumerate(books)]
+            lines += [f'WM book_settled ms={books[-1][0]} book={books[-1][1]}']
+            lines += [f'WM display_frame={i} ms={ms} display={value}'
+                      for i, (ms, value) in enumerate(displays)]
+            lines += [f'WM key_edge={i} ms={ms} keys={k} book={b} display={d}'
+                      for i, (ms, k, b, d) in enumerate(samples, 1)]
+            return '\n'.join(lines) + '\n'
+        base = report()
+        replay.check_keyboard_sources(base)
+        # The historical fixed 30.8 s sample may land on an original slide
+        # frame. It is accepted only when that exact frame is also recorded
+        # by the lifecycle observation and later reaches the settled edge.
+        slide_key = 'fb000000,ff1c1c1c,0e000000'
+        slide_keys = key_frames[:-1] + [(map_ms + 590, slide_key), (map_ms + 650, settled)]
+        slide_book = list(book_frames)
+        slide_samples = list(sample_data)
+        slide_samples[0] = (30817, slide_key, old, early)
+        slide = report(keys=slide_keys, samples=slide_samples)
+        replay.check_keyboard_sources(slide)
+        # A real slide frame can persist across the 30.8 s sample when the
+        # next presentation arrives later; it stays bound to that recorded
+        # frame, the painted interval and the later settled edge.
+        dwell_keys = key_frames[:-1] + [(map_ms + 321, slide_key),
+                                        (map_ms + 620, settled)]
+        dwell_samples = list(sample_data)
+        dwell_samples[0] = (30800, slide_key, old, early)
+        replay.check_keyboard_sources(report(keys=dwell_keys, samples=dwell_samples))
+        # The 31.9 s fixed sample can land on the original recorded fade
+        # frame between the mid and final composited edges.
+        fade_samples = list(sample_data)
+        fade_samples[4] = (31930, settled, middle, '484848,101010,050505')
+        replay.check_keyboard_sources(report(samples=fade_samples))
+        shifted = [(ms + 650, k, b, d) for ms, k, b, d in sample_data]
+        bad_frames = [
+            '',
+            base + base,
+            report(samples=[(ms, ('fe474748,fd0f0f0f,fa000000' if k == settled else k), b, d)
+                            for ms, k, b, d in sample_data]),
+            report(samples=[(ms, k, ('e0e1e1,e0e1e2,e0e1e2' if b == done else b), d)
+                            for ms, k, b, d in sample_data]),
+            report(samples=[(ms, k, b, ('484848,101010,040404' if d == final else d))
+                            for ms, k, b, d in sample_data]),
+            report(samples=shifted),
+            report(samples=sample_data[:-1]),
+            report(samples=sample_data + [sample_data[-1]]),
+            base.replace(f'WM key_map window=1000002 ms={map_ms}\n', ''),
+            base.replace(f'WM key_map window=1000002 ms={map_ms}\n',
+                         f'WM key_map window=1000002 ms={map_ms}\n'
+                         f'WM key_map window=1000002 ms={map_ms + 1}\n'),
+            base.replace(f'ms={map_ms}\n', 'ms=31090\n', 1),
+            base.replace(f'WM key_frame=2 ms={map_ms + 210} keys=00000000,ff2f2f2f,00000000\n', ''),
+            base.replace(f'WM key_paint ms={map_ms + 210} keys=00000000,ff2f2f2f,00000000\n', ''),
+            base.replace(f'WM key_settled ms={map_ms + 620} keys={settled}\n', ''),
+            base.replace(f'WM book_settled ms={map_ms + 1800} book={done}\n', ''),
+            base.replace(f'WM key_settled ms={map_ms + 620}', f'WM key_settled ms={map_ms + 100}'),
+            base.replace(f'WM key_settled ms={map_ms + 620}', f'WM key_settled ms={map_ms + 1200}'),
+            # An unsettled first sample without matching animation evidence.
+            report(samples=[(30817, 'fb000000,ff1c1c1c,0e000000', old, early)] + sample_data[1:]),
+            report(keys=slide_keys, samples=[(31000, slide_key, old, early)] + sample_data[1:]),
+            # Fixed samples may only use states captured in this run at or
+            # after the recorded transition phase.
+            report(samples=[(30844, settled, old, done)] + sample_data[1:]),
+            report(samples=sample_data[:1] + [(31311, settled, old, early)] + sample_data[2:]),
+            report(samples=fade_samples[:4] + [(32109, settled, done, '484848,101010,050505')] +
+                   fade_samples[6:]),
+            # Composited edge regressions and wrong transitions.
+            report(displays=[(map_ms, done), (map_ms + 40, 'dcddde,dcddde,e2e3e3'),
+                             (map_ms + 320, early), (map_ms + 650, final),
+                             (map_ms + 1800, mid)]),
+            report(displays=[(map_ms, done), (map_ms + 40, 'dcddde,dcddde,e2e3e3'),
+                             (map_ms + 320, early), (map_ms + 1800, final)]),
+            report(displays=[(map_ms, done), (map_ms + 40, 'dcddde,dcddde,e2e3e3'),
+                             (map_ms + 320, early), (map_ms + 650, mid),
+                             (map_ms + 1700, '484848,101010,050505'),
+                             (map_ms + 1740, '484848,0f0f0f,050505'),
+                             (map_ms + 1800, final)]),
+            report(displays=[(map_ms, done), (map_ms + 40, 'ff0000,1c1c1c,f3f3f3'),
+                             (map_ms + 320, early), (map_ms + 650, mid),
+                             (map_ms + 1700, '484848,101010,050505'),
+                             (map_ms + 1740, '484848,111111,050505'),
+                             (map_ms + 1780, '484848,111111,040505'),
+                             (map_ms + 1800, final)]),
+            report(displays=[(map_ms, done), (map_ms + 40, 'dcddde,dcddde,e2e3e3'),
+                             (map_ms + 320, early), (map_ms + 460, '999999,1c1c1c,808080'),
+                             (map_ms + 650, mid), (map_ms + 1700, '484848,101010,050505'),
+                             (map_ms + 1740, '484848,111111,050505'),
+                             (map_ms + 1780, '484848,111111,040505'),
+                             (map_ms + 1800, final)]),
+            report(displays=[(map_ms, done), (map_ms + 320, early),
+                             (map_ms + 650, mid), (map_ms + 1700, '484848,101010,050505'),
+                             (map_ms + 1740, '484848,111111,050505'),
+                             (map_ms + 1780, '484848,111111,040505'),
+                             (map_ms + 1800, final)]),
+            report(displays=[(map_ms, done), (map_ms + 40, 'dcddde,dcddde,e2e3e3'),
+                             (map_ms + 320, early), (map_ms + 650, mid),
+                             (map_ms + 1700, '484848,101010,050505'),
+                             (map_ms + 1740, '484848,111111,050505'),
+                             (map_ms + 1780, '484848,111111,040505'),
+                             (map_ms + 1800, final), (map_ms + 1900, mid)]),
+            # Contacts background outside its original transition range.
+            report(books=[book_frames[0], (map_ms + 40, old),
+                          (map_ms + 1600, 'ffff00,ffff00,ffff00'),
+                          (map_ms + 1800, done)]),
+        ]
+        for index, bad in enumerate(bad_frames):
+            with self.subTest(case=index), self.assertRaises(ValueError):
                 replay.check_keyboard_sources(bad)
 
     def test_contact_form_requires_both_header_and_keyboard(self):
