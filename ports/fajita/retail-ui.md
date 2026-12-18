@@ -176,7 +176,7 @@ The interactive build completed an unattended 1800-second session with no screen
 
 ## Short diagnostics
 
-For a local failure, build with `--probe wallpaper`, `phone`, `history`, `search`, `feeds`, `office`, `video`, `keyboard`, `feedback`, `launch`, `lock`, `clock`, `density` or `raster` in place of `--ui-check`. Keep `--session-seconds 150` as the watchdog. These builds share the offline PR1.3 desktop and synthetic touch path. Use a fresh, independently pinned UI profile, run the same preflight and consume one `--ui-check-once` receipt. No resident, radio or profiling options are allowed. A real touch stops the replay.
+For a local failure, build with `--probe wallpaper`, `phone`, `history`, `search`, `feeds`, `office`, `video`, `accounts`, `appgl`, `maps`, `drive`, `maps_clean`, `drive_clean`, `keyboard`, `feedback`, `launch`, `lock`, `clock`, `density` or `raster` in place of `--ui-check`. The `maps_clean`/`drive_clean` probes exercise the clean ordinary desktop Home-icon path without the isolated GConf/`Drive.ini` presets; they verify the original Nokia Account prompt and cancel/lifecycle behavior and document the offline account limitation. Keep `--session-seconds 150` as the watchdog. These builds share the offline PR1.3 desktop and synthetic touch path. Use a fresh, independently pinned UI profile, run the same preflight and consume one `--ui-check-once` receipt. No resident, radio or profiling options are allowed. A real touch stops the replay.
 
 The last scheduled readback starts a two-second drain before normal shutdown. The five display observations fit inside the shorter session. A capture needs its matching name, for example
 

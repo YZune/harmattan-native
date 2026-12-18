@@ -289,6 +289,8 @@ Home 通过原版 [video-suite.desktop](launcher.py) 启动「视频」，位于
 
 2026 年 12 月 18 日，两轮干净的配对 RAM 回放通过了视频专项和 `verify.py --capture --require-hardware --probe video`。每轮收到 8 张截图，核对了原版应用、索引器与渲染器的属主，VideoSuite 的 D-Bus 名称，通话状态模块，索引元数据，列表页和两帧播放画面。Tracker 记录为 `Sample.avi`、`video/x-msvideo`、8 秒、320 × 176。全程没有出现格式错误提示，播放结束后回到详情页，最后一次侧滑返回 Home。配对返回后仍使用 A 槽，A/B 状态未变。原版 `video-suite` 加载了 `libfajita-query.so` 和 Tracker 扩展，独立的 MAFW 渲染器加载了 `libfajita-media.so`、`libgstximagesink.so` 和 `libgstjpeg.so`。MCE 加载了 `libcallstate.so`，查询结果为 `none` / `normal`。
 
+Review 后收紧了 SPARQL 兼容路径。原厂 `applauncherd.bin` 通过预链接的 SignOn/账户依赖继承了 `libQtSparql`，因此后置 `dlopen` 无法抢占 `QSparqlQuery`。现在由已预加载的 [`libfajita-session.so`](launcher-compat.c) 提供构造入口：仅当被限制的应用为 `VIDEO` 时才调用 `libfajita-query.so` 的 `fajita_query_forward`，其他 booster 的原始 `QString` 和类型原样交给原版构造函数。`libfajita-query.so` 只在 Video booster 加载，其转发实现只改写 `urn:equipment:` IRI 内的非法字符。原始构造函数或 Video 辅助函数缺失时会打印诊断并中止，不再返回未构造对象。2026 年 12 月 18 日 `v164 --probe video` 再次通过列表、两帧播放、Tracker 元数据、渲染器模块以及 `PROCESS VideoQuery ... libfajita-query.so=1` 与 Video booster PID 的显式关联检查；此前 `v157` 的空列表失败已定位为旧的延迟加载路径并保留为证据。
+
 同日 40 帧桌面回放通过，覆盖新的主屏幕参考值和五张状态菜单画面及更新后的下方遮罩。此前一次干净视频回放虽返回 fastboot 且 A/B 状态未变，但未通过检查：第 4 张截图起捕获失败，媒体渲染器以信号 7 退出。该轮单独保留，不计入通过。前后各诊断构建均未再出现这两种失败，其中两轮带有捕获和渲染器插桩。测试只覆盖静音 Motion JPEG 样本，未验证 Xvid 播放、音频输出和启用 MyDocs 持久化时的视频播放。脚本触控和显示缓冲区回读不能确认屏幕可见性和手指操作。
 
 ## 账户
@@ -357,11 +359,15 @@ Home 通过原版 [mail.desktop](launcher.py) 在「信息」和「日历」之�
 
 原版 [maps.desktop](launcher.py) 入口显示在 Home 中，位于视频与账户之间；其 `Exec` 行为 `/usr/bin/invoker --type=e /usr/bin/maps -u %U`，因此启动器除 M booster 外也纳入原版 E booster `libebooster.so`，并将 `/usr/bin/maps` 加入允许清单。固件 `com.nokia.maps.service` 同样通过 invoker 启动并带原版地图启动画面。会话策略通过应用列表开放 `com.nokia.maps`，并开放原版变体服务器使用的 `com.ovi.maps`；5 MB 的 `variantserv.exe` 及其激活服务未打包。[输入锁](inputs.json)锁定 `/usr/bin/maps`、离线资源 `/usr/lib/nokia-maps/resource.db`、`initial.cdt`、`mwconfig` 和 `NokiaMapsThai.ttf`；构建选取 `/usr/share/maps`、`/usr/share/geoengine`、`/usr/share/geoengine-mapwidget`、`/usr/share/ovi/connector`，以及 `MapsPlugin`、`com.nokia.meego`、`com.nokia.extras`、`com.nokia.odml`、`odml`、`noasso`、`ovi.connector`、`QtComponents`、`QtMobility/location`、`syncshareplugin` QML 模块、Maps 的 GConf schema 和默认值、`mapsAppName` 语言包和地图图标。
 
-[隔离回放](maps.py)把原版 GConf 布尔键 `/apps/maps/SsoAuthRequired` 写为 `false`（原版 schema 将其描述为 Maps 和 Drive 的 Embarco/诺基亚账户对话框标志），使离线会话跳过诺基亚账户登录页。原版应用随后显示中文首次启动「条款与隐私保护」对话框；专项触点「接受」，原版 QML 保存 `isEmbarcoCustomDisclaimerAccepted`，随后显示带搜索栏、Nokia 标志和五个底部标签的原版三维地球页面。回放绑定 `maps/Maps` 窗口、`/usr/bin/maps`、`libQtDeclarative.so.4`、进程号和 E booster 的 `BOOST app=22` 派发，然后返回 Home。截取画面逐像素锁定三维地球周围 238 × 286 区域以外的全部像素，用二值掩码锁定地球轮廓，并以四级容差核对地球平均颜色；原版地球在两次启动间的明暗变化最多 8 级。已验证首次提示和地球渲染；未尝试地图瓦片下载、搜索、路线规划、定位或诺基亚账户登录。
+[隔离回放](maps.py)把原版 GConf 布尔键 `/apps/maps/SsoAuthRequired` 写为 `false`（原版 schema 将其描述为 Maps 和 Drive 的 Embarco/诺基亚账户对话框标志），使离线会话跳过诺基亚账户登录页。原版应用随后显示中文首次启动「条款与隐私保护」对话框；专项触点「接受」，原版 QML 保存 `isEmbarcoCustomDisclaimerAccepted`，随后显示带搜索栏、Nokia 标志和五个底部标签的原版三维地球页面。回放绑定 `maps/Maps` 窗口、`/usr/bin/maps`、`libQtDeclarative.so.4`、进程号和 E booster 的 `BOOST app=22` 派发，然后返回 Home。截取画面以完整地球边界 `(95, 305, 385, 595)` 屏蔽地球区域，逐像素锁定其外全部画面，并用二值掩码锁定完整地球轮廓。原版地球照明随主机 UTC 昼夜变化：固定为 01:51 UTC 的捕获逐值复现了此前的暗色地球，而 07:45 UTC 捕获更亮，且变化只在地球球体内。因此球体内部改为要求非退化的纹理颜色多样性、通道均值和亮度方差，不再使用固定亮度均值。已验证首次提示和地球渲染；未尝试地图瓦片下载、搜索、路线规划、定位或诺基亚账户登录。
 
 地图填入第四行第一列；账户、设置、计算器、文档、订阅源、备忘和用户指南各后移一位，当时 Home 有 20 个应用，用户指南结束第五行，日历仍在第二行。Home 主体参考值按配对捕获更新，带遮罩的状态菜单参考值由 40 帧桌面回放重新采样；40 张画面、更新后的 Home 与遮罩画面以及此前应用页面均匹配。三次桌面回放各自碰到此前记录过的间歇时序检查（首次 Maliit 键盘采样两次、通讯录关闭序列一次）；这些检查和其时序均未修改。该轮未更新常驻「电源管理」图标的参考值。
 
 2026 年 12 月 18 日，两轮干净的配对 RAM 回放通过了地图专项和 `verify.py --capture --require-hardware --probe maps`。每轮收到 6 张截图，均在 96 秒后到达 fastboot，仍使用 A 槽且 A/B 状态未变。原版 invoker 和 E booster 启动了 `/usr/bin/maps`，进程拥有 `maps/Maps` 窗口并加载 `libQtDeclarative.so.4`，截取画面匹配固定的地图参考值。脚本启动、触控和显示缓冲区回读不能确认实际屏幕可见性或手指触控。
+
+第一轮 Review 中 `v198` 在 07:45 UTC 未通过旧页面基准：原版地球按当前 UTC 绘制昼夜照明，亮度与 01:51 UTC 的参考不同。固定回 01:51 UTC 的诊断构建 `v225` 逐值复现了旧均值，而分别撤销 P2-7、P2-6 和 EGL 窗口改动的诊断构建仍保持较亮的白天画面。验收现在屏蔽完整地球边界，逐像素固定其外全部画面与完整轮廓，并要求两种照明状态都具备非退化地球纹理。2026 年 12 月 18 日 `v226 --probe maps` 通过完整 6 帧回放，`v211 --probe maps_clean` 以刷新后的完整轮廓锁定参考通过干净账户页与锁定生命周期。
+
+另行验证的干净普通桌面探针（`--probe maps_clean`）保持原厂 GConf（`SsoAuthRequired=true`）、不传额外启动参数，并通过原版 Home 图标与 desktop 入口启动。首次启动在 `maps/Maps` 上方显示原版 `oviplugin/Oviplugin` 中文诺基亚账户窗口（`BOOST app=30`），未输入或伪造任何凭据。点击原版返回箭头 (40, 820) 关闭账户窗口后，未修改的 Maps QML 仍在三维地球页面上保留 `appState.ssoEnabled` 的 50% 锁定遮罩（用原版地球遮罩页面、完整轮廓与非退化纹理检查核对）。最小化回 Home 后再点 Home 图标会复用同一单实例 Maps 窗口/PID 和锁定状态；重复操作仍复用同一窗口。由此确认了诺基亚账户提示、取消流程、后台恢复和重复单实例启动，未伪造登录状态，也未修改 QML。隐私条款页面和可用的地球主页面仍只在隔离专项的 `SsoAuthRequired=false` 预置下验证（或需历史上在线诺基亚账户登录成功，离线不可用），该限制与隔离诊断分别说明。2026 年 12 月 18 日 `v155 --probe maps_clean` 通过账户页、锁定地球页、进程/窗口属主和完整生命周期检查。
 
 ## 驾驶
 
@@ -374,6 +380,8 @@ Home 通过原版 [mail.desktop](launcher.py) 在「信息」和「日历」之�
 驾驶填入第四行第二列，位于地图之后；账户、设置、计算器、文档、订阅源、备忘和用户指南各后移一位。Home 现在有 21 个应用，启动器可纵向滚动，并在第 471–474 列显示临时滚动条；Home 主体和区域参考值与临时日历图标一同屏蔽该区域，日历仍在第二行。Home 主体和带遮罩的状态菜单参考值均按配对回放重新采样，此前应用页面均匹配。两次 40 帧桌面回放各自碰到此前记录过的间歇时序检查（首次 Maliit 键盘采样一次、通讯录关闭序列一次）；仅跳过该已知检查时，40 张画面、更新后的 Home、屏蔽滚动条的铃声与遮罩画面以及此前应用页面均匹配，这些检查和时序也均未修改。常驻「电源管理」图标现为第一屏之外的第 22 项，其既有参考值尚未更新。
 
 2026 年 12 月 18 日，两轮干净的配对 RAM 回放通过了驾驶专项和 `verify.py --capture --require-hardware --probe drive`。每轮收到 7 张截图，分别在 103 和 105 秒后到达 fastboot，仍使用 A 槽且 A/B 状态未变。原版 Home 启动、首次条款对话框、「继续」触点、导航页面和 `com.nokia.Drive` 所有者均匹配；脚本触控和显示回读不能确认实际屏幕可见性或手指触控。
+
+另行验证的干净普通桌面探针（`--probe drive_clean`，不创建 `Drive.ini`）通过原版 Home 图标启动，首次同样在 `nokia-drive-qml/Drive-qml` 上方显示原版中文诺基亚账户窗口（`oviplugin/Oviplugin`，`BOOST app=30`）。最小化回 Home 后再打开保持同一 Drive PID 和账户页面；点击返回箭头 (40, 820) 关闭账户窗口并使 Drive 退出到 Home；再次从 Home 打开得到新的 Drive PID 和新的账户窗口，第二次取消再返回 Home。干净桌面路径未伪造 `ssoDone` 或登录状态。条款/隐私对话框和导航页面仍只在隔离专项的 `ssoDone=true` 预置或历史上在线账户登录成功后可用，离线不可用。2026 年 12 月 18 日 `v156 --probe drive_clean` 通过账户页画面、首次/新进程、D-Bus 所有者与返回 Home 检查。Review 整改后，最终源码以 `v212 --probe drive_clean` 通过相同检查。
 
 ## 订阅源
 

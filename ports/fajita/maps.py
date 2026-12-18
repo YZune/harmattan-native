@@ -76,22 +76,27 @@ def verify(tree, meta, late):
                     sha(tree.resolve(name)) == digest, 'changed PR1.3 Maps asset '+name)
     if not enabled:
         return
-    probe = meta.get('probe') == 'maps'
+    probe = meta.get('probe') in ('maps', 'maps_clean')
     require((b'WM maps=' in tree.resolve('bin/xbridge')) ==
             (b'/run/maps-viewed' in tree.resolve('init')) == probe, 'wrong Maps inspection')
 
 
 MAPS_SHOTS = ('maps',)
-# The PR1.3 3D globe slowly changes its shading by at most 8 levels between
-# boots; its silhouette and every surrounding pixel stay identical. Pin the
-# masked page exactly, the globe silhouette by a binary mask and the globe
-# brightness mean within four levels.
-MAPS_GLOBE = (145, 308, 383, 594)
+# The original PR1.3 globe lighting follows the host UTC day/night cycle
+# (a pinned 01:51 UTC run reproduced v113 exactly, while 07:45 UTC was
+# brighter); its silhouette and every surrounding pixel stay identical.
+# Mask the complete globe bounds for the exact page pin, pin the full
+# silhouette mask and require non-degenerate globe texture.
+MAPS_GLOBE = (95, 305, 385, 595)
 PAGES = {
-    'maps': '93756b588431c1c01f0639ae2360c43b47ef3f0a4090304892066745aa6a06e9',
+    'maps': '663c0e3e6cfc69743c17048c45b7445afdf97ba45839b4d2e928843e748e439a',
 }
-GLOBE_MASK = '1a7ae8e10655130d6c124485222e9258ab812671d0111e1dd52dfd423e0eb7c5'
-GLOBE_MEAN = (61, 66, 66)
+GLOBE_MASK = 'f27e79b2d88e84ef69fec52b013564e1dc7a8d1995e3bb45ec54c6eb77ba7177'
+# Clean ordinary desktop first launch shows the original Ovi account page.
+# Cancelling leaves the original 50% SSO overlay over the Home globe view.
+ACCOUNT_BODY = 'bc5489bfb65a7d986ceaaa330bc82e3c385d0f0d6d0fa12fdb6b259254ad49b1'
+LOCKED_PAGE = 'bbc5f2a51325d787069ccdf3f94217ef52b4d6151d44f124cb1d5dfe2a3874da'
+CLEAN_SHOTS = ('maps_account', 'maps_cancelled', 'maps_resume', 'maps_relaunch')
 
 
 def check_flow(text):
@@ -108,25 +113,67 @@ def check_flow(text):
     return dict(maps=int(pid))
 
 
-def check_frame(key, rgb):
-    require(len(rgb) == 480*854*3 and key in MAPS_SHOTS, 'unknown Maps view or wrong resolution')
-    require(key in PAGES, 'unknown PR1.3 Maps view '+key)
+def _globe(rgb, page, label):
     x0, y0, x1, y1 = MAPS_GLOBE
     masked = bytearray(rgb[36*1440:])
     for y in range(y0, y1):
         offset = (y-36)*1440 + x0*3
         masked[offset:offset+(x1-x0)*3] = bytes((x1-x0)*3)
-    require(sha(bytes(masked)) == PAGES[key], 'wrong PR1.3 Maps view '+key)
+    require(sha(bytes(masked)) == page, 'wrong PR1.3 Maps view '+label)
     mask = bytearray()
     totals = [0, 0, 0]
-    count = (x1-x0)*(y1-y0)
+    luma = luma2 = 0.0
+    colors = set()
+    count = 0
     for y in range(y0, y1):
         for x in range(x0, x1):
             offset = (y*480+x)*3
             pixel = rgb[offset:offset+3]
-            mask.append(1 if max(pixel) > 16 else 0)
-            for channel in range(3):
-                totals[channel] += pixel[channel]
+            lit = max(pixel) > 16
+            mask.append(1 if lit else 0)
+            if lit:
+                colors.add(pixel)
+                grey = 0.299*pixel[0] + 0.587*pixel[1] + 0.114*pixel[2]
+                luma += grey
+                luma2 += grey*grey
+                count += 1
+                for channel in range(3):
+                    totals[channel] += pixel[channel]
     require(sha(bytes(mask)) == GLOBE_MASK, 'wrong PR1.3 Maps globe silhouette')
-    require(all(abs(total/count - mean) <= 4 for total, mean in zip(totals, GLOBE_MEAN)),
-            'wrong PR1.3 Maps globe shading')
+    require(count and len(colors) >= 1024 and
+            all(20 <= total/count <= 220 for total in totals) and
+            luma2/count - (luma/count)**2 >= 100,
+            'wrong PR1.3 Maps globe texture')
+
+
+def check_frame(key, rgb):
+    require(len(rgb) == 480*854*3 and key in MAPS_SHOTS, 'unknown Maps view or wrong resolution')
+    require(key in PAGES, 'unknown PR1.3 Maps view '+key)
+    _globe(rgb, PAGES[key], key)
+
+
+def check_account(rgb):
+    require(len(rgb) == 480*854*3, 'wrong Nokia account page size')
+    require(sha(rgb[36*1440:]) == ACCOUNT_BODY, 'wrong original Nokia account page')
+
+
+def check_locked(rgb):
+    require(len(rgb) == 480*854*3, 'wrong locked Maps page size')
+    _globe(rgb, LOCKED_PAGE, 'account-locked')
+
+
+def check_clean_flow(text):
+    owners = re.findall(r'^OWNER Maps pid=([1-9]\d*) uid=1000 gid=1000$', text, re.M)
+    require(len(owners) == 1 and int(owners[0]) > 1, 'missing PR1.3 Maps owner')
+    pid = owners[0]
+    require(re.findall(r'^PROCESS Maps /usr/bin/maps pid='+pid+r' QtGui=1 '
+                       r'libQtDeclarative\.so\.4=1 emulation=0$', text, re.M) ==
+            [f'PROCESS Maps /usr/bin/maps pid={pid} QtGui=1 libQtDeclarative.so.4=1 emulation=0'],
+            'wrong PR1.3 Maps process')
+    rows = re.findall(r'^WM maps=(\S+) pid=([1-9]\d*)$', text, re.M)
+    require(rows == [(key, pid) for key in CLEAN_SHOTS], 'wrong clean Maps window owner')
+    windows = re.findall(r'^X_WINDOW [0-9a-f]+ (maps/Maps|oviplugin/Oviplugin) xy=0,0 '
+                         r'wh=854x480 depth=[0-9]+ override=0 class=1$', text, re.M)
+    require(windows.count('maps/Maps') >= 1 and windows.count('oviplugin/Oviplugin') >= 1,
+            'missing original Maps or Ovi account window')
+    return dict(maps=int(pid), account=True)

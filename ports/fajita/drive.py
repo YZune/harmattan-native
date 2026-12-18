@@ -5,6 +5,7 @@ import re
 import stat
 
 from image import require, sha
+import maps
 
 _LOCK = json.loads(Path(__file__).with_name('inputs.json').read_bytes())
 FILES = _LOCK['drive_pack']
@@ -62,7 +63,7 @@ def verify(tree, meta, late):
                     sha(tree.resolve(name)) == digest, 'changed PR1.3 Drive asset '+name)
     if not enabled:
         return
-    probe = meta.get('probe') == 'drive'
+    probe = meta.get('probe') in ('drive', 'drive_clean')
     require((b'WM drive=' in tree.resolve('bin/xbridge')) ==
             (b'/run/drive-viewed' in tree.resolve('init')) == probe, 'wrong Drive inspection')
 
@@ -91,3 +92,31 @@ def check_flow(text):
 def check_frame(key, rgb):
     require(len(rgb) == 480*854*3 and key in DRIVE_SHOTS, 'unknown Drive view or wrong resolution')
     require(key in PAGES and sha(rgb[36*1440:]) == PAGES[key], 'wrong PR1.3 Drive view '+key)
+
+
+CLEAN_SHOTS = ('drive_account', 'drive_resume', 'drive_reopen')
+
+
+def check_account(rgb):
+    maps.check_account(rgb)
+
+
+def check_clean_flow(text):
+    owners = re.findall(r'^OWNER Drive pid=([1-9]\d*) uid=1000 gid=1000$', text, re.M)
+    require(len(owners) == 1 and int(owners[0]) > 1, 'missing PR1.3 Drive owner')
+    pid = owners[0]
+    require(re.findall(r'^PROCESS Drive /usr/bin/drive-qml pid='+pid+r' QtGui=1 '
+                       r'libQtDeclarative\.so\.4=1 emulation=0$', text, re.M) ==
+            [f'PROCESS Drive /usr/bin/drive-qml pid={pid} QtGui=1 libQtDeclarative.so.4=1 emulation=0'],
+            'wrong PR1.3 Drive process')
+    rows = re.findall(r'^WM drive=(\S+) pid=([1-9]\d*)$', text, re.M)
+    require(len(rows) == 3 and [key for key, _ in rows] == list(CLEAN_SHOTS) and
+            rows[0][1] == pid and rows[1][1] == pid and int(rows[2][1]) > 1 and rows[2][1] != pid,
+            'wrong clean Drive window or process lifecycle')
+    service = re.findall(r'^\[OK\] PR1\.3 Drive service rc=0\n([1-9]\d*)\n\n', text, re.M)
+    require(service == [pid], 'wrong Drive D-Bus owner')
+    windows = re.findall(r'^X_WINDOW [0-9a-f]+ (nokia-drive-qml/Drive-qml|oviplugin/Oviplugin) xy=0,0 '
+                         r'wh=854x480 depth=[0-9]+ override=0 class=1$', text, re.M)
+    require(windows.count('nokia-drive-qml/Drive-qml') >= 1 and windows.count('oviplugin/Oviplugin') >= 2,
+            'missing original Drive or Ovi account window')
+    return dict(drive=int(pid), reopened=int(rows[2][1]), account=True)

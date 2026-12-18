@@ -207,6 +207,13 @@ def check_flow(text):
             'incomplete Video service or index check')
     service = re.findall(r'^\[OK\] PR1\.3 VideoSuite owner rc=0\n([1-9]\d*)\n\n', text, re.M)
     require(service == [pid], 'wrong Video suite D-Bus owner')
+    require(re.findall(r'^BOOSTED Video /usr/bin/video-suite pid='+pid+r'$', text, re.M) ==
+            [f'BOOSTED Video /usr/bin/video-suite pid={pid}'], 'wrong Video booster application')
+    query = re.findall(r'^PROCESS VideoQuery /usr/bin/applauncherd\.bin pid=(\d+) QtGui=1 '
+                       r'libfajita-query\.so=1 emulation=0$', text, re.M)
+    require(query == [pid], 'missing PR1.3 Video SPARQL query module in video process')
+    require(len(re.findall(r'^OWNER VideoQuery pid='+pid+r' uid=1000 gid=1000$', text, re.M)) == 1,
+            'wrong PR1.3 Video SPARQL query owner')
     require(len(re.findall(r'^PROCESS CallState /sbin/mce pid=\d+ QtGui=0 libcallstate\.so=1 emulation=0$',
                            text, re.M)) == 1, 'missing PR1.3 call state module')
     require(len(re.findall(r'^\[OK\] PR1\.3 call state rc=0\nnone\nnormal\n', text, re.M)) == 1,

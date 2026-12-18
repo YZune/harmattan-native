@@ -77,7 +77,7 @@ static pid_t screen_service, timed_pid, store, renderer;
 static pid_t system_bus_pid, session_bus_pid, config_pid, sensor_pid;
 #if defined(PROBE_LOCK)
 #define SENSOR_WINDOW "--lock"
-#elif defined(PROBE_OFFICE) || defined(PROBE_FEEDS) || defined(PROBE_VIDEO) || defined(PROBE_ACCOUNTS) || defined(PROBE_MAIL) || defined(PROBE_SYNC) || defined(PROBE_SHARE) || defined(PROBE_TRANSFER) || defined(PROBE_APPGL) || defined(PROBE_MAPS) || defined(PROBE_DRIVE) || defined(PROBE_HISTORY) || defined(PROBE_PHONE) || defined(PROBE_DENSITY) || defined(MOTION_CHECK) || defined(POWER_CHECK)
+#elif defined(PROBE_OFFICE) || defined(PROBE_FEEDS) || defined(PROBE_VIDEO) || defined(PROBE_ACCOUNTS) || defined(PROBE_MAIL) || defined(PROBE_SYNC) || defined(PROBE_SHARE) || defined(PROBE_TRANSFER) || defined(PROBE_APPGL) || defined(PROBE_MAPS) || defined(PROBE_DRIVE) || defined(PROBE_MAPS_CLEAN) || defined(PROBE_DRIVE_CLEAN) || defined(PROBE_HISTORY) || defined(PROBE_PHONE) || defined(PROBE_DENSITY) || defined(MOTION_CHECK) || defined(POWER_CHECK)
 /* Include the bright application pages after the dark launcher. */
 #define SENSOR_WINDOW "--display"
 /* The ALS channel can stay at its initial zero through startup.
@@ -177,7 +177,7 @@ static pid_t launch(const char *name, char *const args[]) {
             (getuid() != 1000 || setenv("LD_PRELOAD", "/usr/lib/libfajita-mode-input.so", 1)))
             _exit(125);
         if (!strcmp(args[0], LAUNCHER) && (getuid() != 1000 ||
-            setenv("LD_PRELOAD", "/usr/lib/libfajita-session.so /usr/lib/libfajita-dcp.so /usr/lib/libfajita-query.so" RASTER_EXTRA, 1)))
+            setenv("LD_PRELOAD", "/usr/lib/libfajita-session.so /usr/lib/libfajita-dcp.so" RASTER_EXTRA, 1)))
             _exit(125);
         if (!strcmp(args[0], "/usr/bin/qmafw-dbus-wrapper") &&
             (getuid() != 1000 || setenv("LD_PRELOAD", "/usr/lib/libfajita-media.so", 1) ||
@@ -1108,7 +1108,7 @@ static void check_view(void) {
     if (checked && !unlink("/run/feeds-read"))
         run("PR1.3 feed read", (char *[]){"/bin/feeds-check", "read", NULL}, "FEEDS stage=read");
 #endif
-#ifdef PROBE_MAPS
+#if defined(PROBE_MAPS) || defined(PROBE_MAPS_CLEAN)
     char maps_id[32];
     if (checked && !get("/run/maps-viewed", maps_id, sizeof maps_id) && !unlink("/run/maps-viewed")) {
         int pid = 0;
@@ -1116,7 +1116,7 @@ static void check_view(void) {
             process_report(pid, "Maps", "libQtDeclarative.so.4");
     }
 #endif
-#ifdef PROBE_DRIVE
+#if defined(PROBE_DRIVE) || defined(PROBE_DRIVE_CLEAN)
     char drive_id[32];
     if (checked && !get("/run/drive-viewed", drive_id, sizeof drive_id) && !unlink("/run/drive-viewed")) {
         int pid = 0;

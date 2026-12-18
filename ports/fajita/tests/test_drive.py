@@ -42,6 +42,33 @@ class DriveTests(unittest.TestCase):
             with self.subTest(change=old), self.assertRaises(ValueError):
                 drive.check_flow(text.replace(old, new, 1))
 
+    def test_clean_desktop_lifecycle_and_account(self):
+        with self.assertRaises(ValueError):
+            drive.check_account(bytes(480*854*3))
+        text = ('OWNER Drive pid=41 uid=1000 gid=1000\n'
+                'PROCESS Drive /usr/bin/drive-qml pid=41 QtGui=1 libQtDeclarative.so.4=1 emulation=0\n'
+                'WM drive=drive_account pid=41\nWM drive=drive_resume pid=41\nWM drive=drive_reopen pid=52\n'
+                '[OK] PR1.3 Drive service rc=0\n41\n\n'
+                'X_WINDOW 40000d nokia-drive-qml/Drive-qml xy=0,0 wh=854x480 depth=24 override=0 class=1\n'
+                'X_WINDOW 1400011 oviplugin/Oviplugin xy=0,0 wh=854x480 depth=24 override=0 class=1\n'
+                'X_WINDOW 1c00011 oviplugin/Oviplugin xy=0,0 wh=854x480 depth=24 override=0 class=1\n')
+        self.assertEqual(drive.check_clean_flow(text), dict(drive=41, reopened=52, account=True))
+        for old, new in (('OWNER Drive pid=41 uid=1000 gid=1000\n', ''),
+                         ('PROCESS Drive /usr/bin/drive-qml pid=41',
+                          'PROCESS Drive /usr/bin/applauncherd.bin pid=41'),
+                         ('WM drive=drive_resume pid=41', 'WM drive=drive_resume pid=52'),
+                         ('WM drive=drive_reopen pid=52', 'WM drive=drive_reopen pid=41'),
+                         ('WM drive=drive_reopen pid=52\n', ''),
+                         ('[OK] PR1.3 Drive service rc=0\n41', '[OK] PR1.3 Drive service rc=0\n52'),
+                         ('X_WINDOW 1c00011 oviplugin/Oviplugin',
+                          'X_WINDOW 1c00011 other/Other'),
+                         ('X_WINDOW 40000d nokia-drive-qml/Drive-qml',
+                          'X_WINDOW 40000d other/Other')):
+            with self.subTest(change=old), self.assertRaises(ValueError):
+                drive.check_clean_flow(text.replace(old, new, 1))
+        self.assertEqual(probes.CASES['drive_clean'][3],
+                         ('usr/lib/AccountSetup/bin/oviplugin',) * 3)
+
     def test_drive_inputs_and_launch_entry(self):
         self.assertIn('usr/bin/drive-qml', drive.FILES)
         for name in ('usr/lib/drive-qml/views/splash.qml',

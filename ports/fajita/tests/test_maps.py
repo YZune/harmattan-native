@@ -34,6 +34,30 @@ class MapsTests(unittest.TestCase):
             with self.subTest(change=old), self.assertRaises(ValueError):
                 maps.check_flow(text.replace(old, new, 1))
 
+    def test_clean_desktop_account_and_locked_flow(self):
+        page = bytes(480*854*3)
+        for check in (maps.check_account, maps.check_locked):
+            with self.assertRaises(ValueError):
+                check(page)
+        text = ('OWNER Maps pid=41 uid=1000 gid=1000\n'
+                'PROCESS Maps /usr/bin/maps pid=41 QtGui=1 libQtDeclarative.so.4=1 emulation=0\n'
+                'WM maps=maps_account pid=41\nWM maps=maps_cancelled pid=41\n'
+                'WM maps=maps_resume pid=41\nWM maps=maps_relaunch pid=41\n'
+                'X_WINDOW 400032 maps/Maps xy=0,0 wh=854x480 depth=24 override=0 class=1\n'
+                'X_WINDOW 1400011 oviplugin/Oviplugin xy=0,0 wh=854x480 depth=24 override=0 class=1\n')
+        self.assertEqual(maps.check_clean_flow(text), dict(maps=41, account=True))
+        for old, new in (('OWNER Maps pid=41 uid=1000 gid=1000\n', ''),
+                         ('PROCESS Maps /usr/bin/maps pid=41',
+                          'PROCESS Maps /usr/bin/applauncherd.bin pid=41'),
+                         ('WM maps=maps_resume pid=41', 'WM maps=maps_resume pid=42'),
+                         ('WM maps=maps_relaunch pid=41\n', ''),
+                         ('X_WINDOW 1400011 oviplugin/Oviplugin', 'X_WINDOW 1400011 other/Other'),
+                         ('X_WINDOW 400032 maps/Maps', 'X_WINDOW 400032 other/Other')):
+            with self.subTest(change=old), self.assertRaises(ValueError):
+                maps.check_clean_flow(text.replace(old, new, 1))
+        self.assertEqual(probes.CASES['maps_clean'][3],
+                         ('usr/bin/maps', 'usr/lib/AccountSetup/bin/oviplugin', 'usr/bin/maps', 'usr/bin/maps'))
+
     def test_maps_inputs_and_boosted_launch(self):
         for name in ('usr/bin/maps', 'usr/lib/nokia-maps/resource.db',
                      'usr/lib/nokia-maps/initial.cdt', 'usr/lib/nokia-maps/mwconfig',

@@ -30,6 +30,22 @@
 #elif defined(PROBE_MAPS)
     {13200, MAPS, NULL, 0, 0, 0, 0}, PRESS(21000, 240, 716), SNAP(28000, maps),
     LEAVE(35000), SNAP(39000, final_home),
+#elif defined(PROBE_MAPS_CLEAN)
+    {13200, MAPS, NULL, 0, 0, 0, 0}, OPEN_TILE(13500, MAPS_APP), SNAP(19500, maps_account),
+    PRESS(21500, 40, 820), SNAP(25500, maps_cancelled),
+    LEAVE(27500), SNAP(31500, maps_home),
+    OPEN_TILE(33500, MAPS_APP), SNAP(41500, maps_resume),
+    LEAVE(43500), SNAP(47500, maps_home2),
+    OPEN_TILE(49500, MAPS_APP), SNAP(57500, maps_relaunch),
+    LEAVE(59500), SNAP(63500, final_home),
+#elif defined(PROBE_DRIVE_CLEAN)
+    {13200, MAPS, NULL, 0, 0, 0, 0}, OPEN_TILE(13500, DRIVE_APP), SNAP(19500, drive_account),
+    LEAVE(21500), SNAP(25500, drive_home),
+    OPEN_TILE(27500, DRIVE_APP), SNAP(34500, drive_resume),
+    PRESS(36500, 40, 820), SNAP(40500, drive_exit_home),
+    OPEN_TILE(42500, DRIVE_APP), SNAP(49500, drive_reopen),
+    PRESS(51500, 40, 820), SNAP(55500, drive_exit_home2),
+    SNAP(59500, final_home),
 #elif defined(PROBE_DRIVE)
     {13200, MAPS, NULL, 0, 0, 0, 0}, OPEN_TILE(13500, DRIVE_APP), SNAP(24000, drive_terms),
     PRESS(26000, 354, 781), SNAP(34000, drive), LEAVE(40000), SNAP(46000, final_home),

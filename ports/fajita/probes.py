@@ -27,6 +27,11 @@ CASES = {
     'appgl': (39000, 'appgl final_home', 0, ()),
     'maps': (39000, 'maps final_home', 1, ('maps',)),
     'drive': (46000, 'drive_terms drive final_home', 1, ()),
+    'maps_clean': (63500, 'maps_account maps_cancelled maps_home maps_resume maps_home2 maps_relaunch final_home', 3,
+                   ('usr/bin/maps', 'usr/lib/AccountSetup/bin/oviplugin', 'usr/bin/maps', 'usr/bin/maps')),
+    'drive_clean': (59500, 'drive_account drive_home drive_resume drive_exit_home drive_reopen '
+                           'drive_exit_home2 final_home', 1,
+                    ('usr/lib/AccountSetup/bin/oviplugin',) * 3),
     'accounts': (68500, 'accounts providers providers_more email_setup email_return final_home', 1,
                  ('accounts-ui', 'usr/lib/AccountSetup/bin/emailplugin')),
     'office': (71700, 'documents first_doc pdf_home first_list second_doc office_home office_return final_home',
@@ -430,6 +435,11 @@ def check_session(session, text, meta):
         roles.update(MAPS_ROLES)
     elif name == 'drive':
         roles.update(DRIVE_ROLES)
+    elif name == 'maps_clean':
+        roles.update(dict.fromkeys(('maps_account', 'maps_cancelled', 'maps_resume', 'maps_relaunch'), 'maps'))
+    elif name == 'drive_clean':
+        roles.update(dict.fromkeys(drive.CLEAN_SHOTS, 'drive-qml'))
+        clients.update(Drive=('usr/bin/drive-qml', 'libQtDeclarative.so.4'))
     elif name == 'office':
         roles.update(OFFICE_ROLES)
         clients.update(OFFICE_CLIENTS)
@@ -497,7 +507,10 @@ def check_session(session, text, meta):
             surface = 'card' if name == 'search' and key == 'card' else roles[key]
             if name == 'office' and key in ('first_doc', 'second_doc'):
                 surface = key
-            require(windows.setdefault(surface, window) == window, 'replaced diagnostic window '+key)
+            if name != 'drive_clean':
+                require(windows.setdefault(surface, window) == window, 'replaced diagnostic window '+key)
+            else:
+                windows.setdefault(surface, window)
         if name == 'raster' and key == 'settings':
             initial = rgb
         if name == 'raster' and key == 'middle':
@@ -529,8 +542,14 @@ def check_session(session, text, meta):
             appgles.check_frame(key, rgb)
         elif name == 'maps' and key in maps.MAPS_SHOTS:
             maps.check_frame(key, rgb)
+        elif name == 'maps_clean' and key == 'maps_account':
+            maps.check_account(rgb)
+        elif name == 'maps_clean' and key in maps.CLEAN_SHOTS[1:]:
+            maps.check_locked(rgb)
         elif name == 'drive' and key in drive.DRIVE_SHOTS:
             drive.check_frame(key, rgb)
+        elif name == 'drive_clean' and key in drive.CLEAN_SHOTS:
+            drive.check_account(rgb)
         elif name == 'office' and key in OFFICE_ROLES:
             office.check_page(key, rgb)
         elif name == 'feeds' and key in FEED_ROLES:
@@ -588,8 +607,12 @@ def check_session(session, text, meta):
         result['appgl'] = appgles.check_flow(text)
     if name == 'maps':
         result['maps'] = maps.check_flow(text)
+    if name == 'maps_clean':
+        result['maps'] = maps.check_clean_flow(text)
     if name == 'drive':
         result['drive'] = drive.check_flow(text)
+    if name == 'drive_clean':
+        result['drive'] = drive.check_clean_flow(text)
     if name == 'office':
         result['office'] = office.check_flow(text)
     if name == 'feeds':

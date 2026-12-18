@@ -25,6 +25,42 @@ static creds_t session;
 static pid_t recipient;
 static int application;
 
+/* PR1.3 applauncherd inherits libQtSparql from its own prelinked Qt
+ * dependencies, so a late dlopen cannot interpose QSparqlQuery. Keep the
+ * symbol in the already preloaded session adapter, forward every other
+ * application's constructor unchanged, and delegate only the Video & TV
+ * process to the query helper loaded for that booster. */
+static const char QUERY_CTOR[] =
+    "_ZN12QSparqlQueryC1ERK7QStringNS_13StatementTypeE";
+extern void fajita_query_ctor_stub(void *self, const void *query, int type)
+    __asm__("_ZN12QSparqlQueryC1ERK7QStringNS_13StatementTypeE");
+void fajita_query_ctor_stub(void *self, const void *query, int type) {
+    void (*real)(void *, const void *, int) =
+        (void (*)(void *, const void *, int))dlsym(RTLD_NEXT, QUERY_CTOR);
+    if (!real) {
+        void *lib = dlopen("libQtSparql.so.0", RTLD_LAZY | RTLD_NOLOAD);
+        if (!lib)
+            lib = dlopen("libQtSparql.so.0", RTLD_LAZY);
+        if (lib)
+            real = (void (*)(void *, const void *, int))dlsym(lib, QUERY_CTOR);
+    }
+    if (!real) {
+        fprintf(stderr, "FAJITA query: original QSparqlQuery constructor not found\n");
+        abort();
+    }
+    if (application == VIDEO) {
+        void (*forward)(void *, const void *, int, void *) =
+            (void (*)(void *, const void *, int, void *))dlsym(RTLD_DEFAULT, "fajita_query_forward");
+        if (!forward) {
+            fprintf(stderr, "FAJITA query: Video query helper not loaded\n");
+            abort();
+        }
+        forward(self, query, type, (void *)real);
+        return;
+    }
+    real(self, query, type);
+}
+
 /* Qt and QmSystem can already be linked by the shared booster. Keep
  * DCP-specific lookups restricted to the verified Settings children. */
 int fajita_settings_client(void) { return application == SETTINGS; }
@@ -149,6 +185,8 @@ long creds_confine2(const char *path, int flags, const creds_t grant) {
     const char *plugin = NULL;
     if (id == MUSIC)
         plugin = "/usr/lib/libfajita-playlist.so";
+    else if (id == VIDEO)
+        plugin = "/usr/lib/libfajita-query.so";
     else if (id == SETTINGS && volume_env(VOLUME_ID))
         return -1;
     if (plugin && !dlopen(plugin, RTLD_LAZY | RTLD_GLOBAL)) {
