@@ -41,21 +41,76 @@ class Resident(unittest.TestCase):
 
     def test_only_the_power_tile_can_differ_from_home(self):
         page = bytearray(480*854*3)
-        for row in range(628, 772):
-            start = (480*row+354)*3
-            page[start:start+114*3] = b'x'*(114*3)
-        with patch.object(power_replay, 'POWER_TILE', sha(b'x'*(114*144*3))), \
+        x, y, width, _ = power_replay.POWER_CELL
+        rows = power_replay.POWER_TOP_ROWS
+        for row in range(y, y + rows):
+            start = (480*row+x)*3
+            page[start:start+width*3] = b'x'*(width*3)
+        masked = bytearray(page)
+        for row in range(y, y + rows):
+            start = (480*row+x)*3
+            masked[start:start+width*3] = bytes(width*3)
+        top = sha(power_replay.shell.crop(page, x, y, x+width, y+rows))
+        with patch.object(power_replay, 'POWER_TOP', top), \
                 patch.object(retail_ui, 'check_calendar') as date, \
                 patch.object(power_replay.shell, 'check_render') as render:
             power_replay.check_launcher(page, 'clock', first=True)
             date.assert_called_once_with(page, 'clock', first=True)
-            render.assert_called_once_with('home', bytes(len(page)))
-            page[(480*772+354)*3] = 1
+            render.assert_called_once_with('home', bytes(masked))
+            page[(480*100+10)*3] = 1
             power_replay.check_launcher(page, 'clock', first=False)
             self.assertEqual(sum(render.call_args.args[1]), 1)
-            page[(480*771+467)*3] = 1
+            page[(480*y+x)*3] = 1
             with self.assertRaises(ValueError):
                 power_replay.check_launcher(page, 'clock', first=False)
+
+    def test_scrolled_launcher_checks_shifted_home_and_power_cell(self):
+        import hashlib
+        x, y, width, height = power_replay.POWER_CELL
+        offset = 20
+        top = y - offset
+        visible = 854 - top
+        home = bytearray(480*854*3)
+        for row in range(36, 854):
+            line = hashlib.sha256(str(row).encode()).digest()
+            home[row*1440:(row+1)*1440] = (line * 45)[:1440]
+        scrolled = bytearray(480*854*3)
+        for row in range(36, 854 - offset):
+            scrolled[row*1440:(row+1)*1440] = home[(row+offset)*1440:(row+offset+1)*1440]
+        for i, factor in enumerate(power_replay.TOP_SHADE):
+            row = 36 + i
+            scrolled[row*1440:(row+1)*1440] = bytes(
+                (p*factor + 127)//255 for p in scrolled[row*1440:(row+1)*1440])
+        for row in range(854 - offset, 854):
+            line = hashlib.sha256(('strip'+str(row)).encode()).digest()
+            scrolled[row*1440:(row+1)*1440] = (line * 45)[:1440]
+        for row in range(top, 854):
+            start = (row*480+x)*3
+            scrolled[start:start+width*3] = bytes(((row + c) % 251 for c in range(width*3)))
+        tile = power_replay.shell.crop(scrolled, x, top, x+width, 854)
+        top_crop = power_replay.shell.crop(scrolled, x, top, x+width, top+power_replay.POWER_TOP_ROWS)
+        actual = power_replay.blank_calendar(power_replay.clean_scroll(
+            power_replay.mask_power(scrolled, top, visible)), offset)
+        strip = actual[(854-offset)*1440:]
+        with patch.multiple(power_replay, SCROLL_OFFSET=offset, POWER_TILE=sha(tile),
+                            POWER_TOP=sha(top_crop), SCROLLED_STRIP=sha(strip)):
+            power_replay.check_scrolled(bytes(scrolled), '', bytes(home))
+            changed = bytearray(scrolled)
+            changed[(480*100+10)*3] ^= 1
+            with self.assertRaises(ValueError):
+                power_replay.check_scrolled(bytes(changed), '', bytes(home))
+            changed = bytearray(scrolled)
+            changed[36*1440+10*3] ^= 1
+            with self.assertRaises(ValueError):
+                power_replay.check_scrolled(bytes(changed), '', bytes(home))
+            changed = bytearray(scrolled)
+            changed[(480*800+150)*3] ^= 1
+            with self.assertRaises(ValueError):
+                power_replay.check_scrolled(bytes(changed), '', bytes(home))
+            changed_home = bytearray(home)
+            changed_home[200*1440+10*3] ^= 1
+            with self.assertRaises(ValueError):
+                power_replay.check_scrolled(bytes(scrolled), '', bytes(changed_home))
 
     def test_ui_build_pairs(self):
         info = dict(bytes=20, sha256='b'*64, seconds=150, wifi=False, retail_ui=True, mcompositor=True,
@@ -76,7 +131,7 @@ class Resident(unittest.TestCase):
                 retail_ui.mode(item)
         steps = script(SRC, 'power_check.h')
         self.assertEqual(re.findall(r'SNAP\(\d+, (\w+)\)', steps), power_replay.SHOTS)
-        self.assertEqual(re.findall(r'GLIDE, "(\w+)"', steps), ['lock', 'home'])
+        self.assertEqual(re.findall(r'GLIDE, "(\w+)"', steps), ['lock', 'scroll', 'scroll_back', 'home'])
         for chinese in (True, False):
             entry = resident.launcher(chinese)
             self.assertIn(b'Exec=/usr/bin/fajita-power --show\n', entry)

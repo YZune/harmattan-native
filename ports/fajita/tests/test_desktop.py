@@ -11,6 +11,7 @@ sys.path.insert(0, str(SRC))
 
 import build
 import apps_replay as apps
+import launcher_grid
 import desktop
 import launcher
 import probes
@@ -179,12 +180,13 @@ class Desktop(unittest.TestCase):
     def test_shortcut_order_and_translucent_edge_rounding(self):
         home = bytearray(480*854*3)
         bar = bytearray(len(home))
-        for index, (x, y) in enumerate(((29, 60), (371, 60), (257, 208), (257, 60))):
-            for row in range(80):
+        for index, role in enumerate(launcher_grid.SHORTCUT_ROLES):
+            x, y, width, height = launcher_grid.icon_box(role)
+            for row in range(height):
                 source = ((y+row)*480+x)*3
                 dest = ((734+row)*480+20+120*index)*3
-                home[source:source+240] = bytes([40+20*index])*240
-                bar[dest:dest+240] = bytes([41+20*index])*240
+                home[source:source+width*3] = bytes([40+20*index])*width*3
+                bar[dest:dest+width*3] = bytes([41+20*index])*width*3
         apps.check_shortcuts(home, bar)
         for x in (20, 140, 260, 380):
             changed = bar.copy()
@@ -551,17 +553,25 @@ class Desktop(unittest.TestCase):
 
     def test_reopened_book_requires_prestarted_process_and_actual_close(self):
         text = ('BOOSTED FirstBook /usr/bin/contacts pid=200\nPROCESS FirstBook /usr/bin/applauncherd.bin pid=200 QtGui=1 libqtcontacts_tracker.so=1 emulation=0\n'
-                'OWNER FirstBook pid=200 uid=1000 gid=1000\n label=contact_resume sample\n'
+                'OWNER FirstBook pid=200 uid=1000 gid=1000\n label=saved sample\n'
+                'WM leave=contacts id=c0000e mapped=1\n label=contact_home sample\n label=contact_resume sample\n'
                 'WM down=c0000e dy=690\nFRONT home id=2000b\nWM leave=contacts id=c0000e mapped=0\n'
                 'WM book_unmap=c0000e\nFRONT contacts id=c0000e\nWM book_map=c0000e\n label=contact_reopened sample\n'
                 'OWNER AddressBook pid=200 uid=1000 gid=1000\n')
         replay.check_relaunch(text, 'c0000e')
+        # The compositor can raise Home before the closing window unmaps.
+        replay.check_relaunch(text.replace('WM leave=contacts id=c0000e mapped=0',
+                                           'WM leave=contacts id=c0000e mapped=1'), 'c0000e')
         for old, new in (('AddressBook pid=200', 'AddressBook pid=203'), ('FirstBook', 'AddressBook'),
                          ('dy=690', 'dy=0'), ('libqtcontacts_tracker.so=1', 'libqtcontacts_tracker.so=0'),
                          ('WM book_unmap=', 'WM destroyed='), ('WM book_map=', 'DUPLICATE'),
-                         ('mapped=0', 'mapped=1'), ('FRONT home', 'FRONT gallery'), ('down=c0000e', 'down=2000b')):
+                         ('mapped=0', 'mapped=2'), ('mapped=1\n label=contact_home', 'mapped=0\n label=contact_home'),
+                         ('FRONT home', 'FRONT gallery'), ('down=c0000e', 'down=2000b')):
             with self.assertRaises(ValueError):
                 replay.check_relaunch(text.replace(old, new), 'c0000e')
+        missing_unmap = text.replace('WM book_unmap=c0000e\n', '')
+        with self.assertRaises(ValueError):
+            replay.check_relaunch(missing_unmap, 'c0000e')
 
     def test_phone_requires_cold_start_resume_and_reopen_without_replacement(self):
         log = ('BOOST app=10 pid=338\nFRONT call-history id=1a\n'
@@ -642,6 +652,33 @@ class FrameTime(unittest.TestCase):
         self.assertEqual(timing['motion']['lock']['submissions_per_second'], 60)
         self.assertEqual(timing['motion']['lock']['encoder']['vsync'], 22)
         self.assertNotIn('encoder', timing['motion']['home'])
+
+    def test_power_scroll_motions_are_ordered_and_strict(self):
+        rows = ('GPU encoder=lock vsync=22 window_us=400000\n'
+                'GPU motion=lock frames=21 span_us=333333 p95_ms=17 over_25ms=1 '
+                'source_us=30 scale_us=50 write_us=40 check_us=0\n'
+                'GPU encoder=scroll vsync=19 window_us=380000\n'
+                'GPU motion=scroll frames=19 span_us=316666 p95_ms=17 over_25ms=0 '
+                'source_us=30 scale_us=50 write_us=40 check_us=0\n'
+                'GPU encoder=scroll_back vsync=18 window_us=360000\n'
+                'GPU motion=scroll_back frames=18 span_us=300000 p95_ms=17 over_25ms=0 '
+                'source_us=30 scale_us=50 write_us=40 check_us=0\n'
+                'GPU encoder=home vsync=25 window_us=400000\n'
+                'GPU motion=home frames=25 span_us=400000 p95_ms=17 over_25ms=0 '
+                'source_us=30 scale_us=50 write_us=40 check_us=0\n')
+        report = '\nUI_CHECK isolated=1\n' + rows + 'GPU partial_frames=83\n' + self.total
+        timing = frame_time.observations(report, 100, 95)
+        self.assertEqual(list(timing['motion']), ['lock', 'scroll', 'scroll_back', 'home'])
+        for old, new in (('motion=scroll_back', 'motion=scroll'),
+                         ('scroll_back vsync=18 window_us=360000', 'scroll_back vsync=18 window_us=299999'),
+                         ('GPU motion=scroll frames=19 span_us=316666 p95_ms=17 over_25ms=0',
+                          'GPU motion=scroll frames=19 span_us=316666 p95_ms=26 over_25ms=0')):
+            with self.subTest(change=old), self.assertRaises(ValueError):
+                frame_time.observations(report.replace(old, new, 1), 100, 95)
+        missing = report.replace('GPU motion=scroll_back frames=18 span_us=300000 p95_ms=17 over_25ms=0 '
+                                 'source_us=30 scale_us=50 write_us=40 check_us=0\n', '')
+        with self.assertRaises(ValueError):
+            frame_time.observations(missing, 100, 95)
 
     def test_completed_queue(self):
         timing = frame_time.observations(self.report, 69, 65)

@@ -15,6 +15,7 @@ import apps_replay as apps
 import build
 import compositor
 import desktop_replay as desktop
+import launcher_grid
 import motion_replay as motion
 import motion_report
 import switcher_replay as switcher
@@ -198,6 +199,8 @@ class Motion(unittest.TestCase):
 
     def test_pressed_button_and_the_row_above_stay_in_the_backdrop_check(self):
         # Remove shadow and zoom to exercise the exact button boundaries.
+        left, top, width, height = launcher_grid.button_box('CALC')
+        self.assertEqual((left, top, width, height), (13, 648, 112, 118))
         home = bytearray(SIZE)
         for y in range(36, 853):
             home[y*ROW:y*ROW+479*3] = bytes([200])*(479*3)
@@ -205,17 +208,34 @@ class Motion(unittest.TestCase):
         for level in (0, 1, 2, motion.CAPTION_ONLY):
             caption = level == motion.CAPTION_ONLY
             moving = bytearray(home)
-            for y in range(444 if caption else 352, 470):
-                start = y*ROW+355*3
-                moving[start:start+336] = bytes([150 if caption else 200 >> level])*336
-            result = motion.backdrop(moving, home, -300000, style, level)
+            start = launcher_grid.caption_top('CALC') if caption else top
+            for y in range(start, top + height):
+                begin = y*ROW+left*3
+                moving[begin:begin+width*3] = bytes([150 if caption else 200 >> level])*(width*3)
+            result = motion.backdrop(moving, home, 300000, style, level)
             self.assertEqual(result['button_opacity'], 1 if caption else 1/(1 << level))
             self.assertEqual(result['caption_opacity'], .75 if caption else 1/(1 << level))
-            for x, y in ((411, 248), (411, 396), (355, 352), (355, 443), (355, 444), (466, 469), (467, 469)):
+            points = ((left+width//2, top-100), (left+width//2, top+44),
+                      (left, top), (left, launcher_grid.caption_top('CALC')-1),
+                      (left, launcher_grid.caption_top('CALC')),
+                      (left+width-1, top+height-1), (left+width, top+height-1))
+            for x, y in points:
                 damaged = moving.copy()
                 damaged[y*ROW+x*3] = 0
                 with self.assertRaises(ValueError):
-                    motion.backdrop(damaged, home, -300000, style, level)
+                    motion.backdrop(damaged, home, 300000, style, level)
+        # Old Maps/early-row coordinates must now be rejected.
+        stale = bytearray(home)
+        for y in range(352, 470):
+            stale[y*ROW+355*3:y*ROW+467*3] = bytes([100])*336
+        with self.assertRaises(ValueError):
+            motion.backdrop(stale, home, -300000, style, 1)
+
+    def test_replay_grid_header_matches_shared_layout(self):
+        self.assertEqual((SRC/'replay_grid.h').read_text(), launcher_grid.header())
+        self.assertEqual(launcher_grid.tile('CALC'), (69, 692))
+        self.assertEqual(launcher_grid.tile('MAPS_APP'), (69, 544))
+        self.assertEqual(launcher_grid.tile('POWER_APP'), (183, 840))
 
     def test_only_the_desktop_shrinks_and_both_shadows_fade_outward(self):
         # Halfway in space. A uniform source maps to a 90% rectangle at
@@ -873,9 +893,12 @@ class Motion(unittest.TestCase):
         for role, pid, module in (('Compositor', 30, 'libmcompositor.so.1'),
                                   ('Swipe', 30, 'libnokiaswipeextension.so'),
                                   ('Graphics', 30, 'libGLESv2.so'),
-                                  ('Freedreno', 29, 'libgallium-25.2.7.so')):
-            program = compositor.PROGRAM if pid == 30 else compositor.WORKER
-            report += (f'PROCESS {role} /{program} pid={pid} QtGui={int(pid == 30)} {module}=1 emulation=0\n'
+                                  ('Freedreno', 29, 'libgallium-25.2.7.so'),
+                                  ('AppGLHub', 31, 'ld-musl-aarch64.so.1')):
+            program = (compositor.PROGRAM if role in ('Compositor', 'Swipe', 'Graphics') else
+                       compositor.WORKER if role == 'Freedreno' else compositor.HUB)
+            gui = int(role in ('Compositor', 'Swipe', 'Graphics'))
+            report += (f'PROCESS {role} /{program} pid={pid} QtGui={gui} {module}=1 emulation=0\n'
                        f'OWNER {role} pid={pid} uid=1000 gid=1000\n')
         report += ('X pid=25 Home pid=31 bridge pid=28\nPANEL_INPUT setup=1\n'
                    'XORG release=10905000 screen=854x480 depth=24 xi=1\nXORG concurrent_scanout=1\n')
@@ -923,7 +946,9 @@ class Motion(unittest.TestCase):
                       'GLES swaps=100 draws=103 uploads=30 programs=6 errors=0',
                       'GLES swaps=200 draws=92 uploads=30 programs=6 errors=0',
                       'GLES swaps=200 draws=120 uploads=30 programs=6 errors=1',
-                      'EXIT gles-worker=1', 'EGL disconnected=64', 'COMPOSITE frame=1',
+                      'EXIT gles-worker=1', 'EXIT app-gles-hub=0', 'APPGLES reject peer errno=1',
+                      'APPGLES listen errno=98', 'APPGLES render fd missing errno=2',
+                      'EGL disconnected=64', 'COMPOSITE frame=1',
                       'WM observer=1 composite=0.4'):
             with self.subTest(extra=extra), self.assertRaises(ValueError):
                 compositor.check_runtime(logged(report+extra+'\n'), True)

@@ -33,10 +33,10 @@ def observations(text, updates, gpu_frames, *, required=False):
         elif match := re.fullmatch(r'partial_frames=(\d+)', row):
             require(partial is None and int(match[1]) <= gpu_frames, 'wrong partial GPU count')
             partial = int(match[1])
-        elif match := re.fullmatch(r'encoder=(lock|home) vsync=(\d+) window_us=([1-9]\d*)', row):
+        elif match := re.fullmatch(r'encoder=(lock|home|scroll|scroll_back) vsync=(\d+) window_us=([1-9]\d*)', row):
             require(match[1] not in counters, 'duplicate encoder counter')
             counters[match[1]] = dict(vsync=int(match[2]), window_us=int(match[3]))
-        elif match := re.fullmatch(r'motion=(lock|home) frames=(\d+) span_us=(\d+) p95_ms=(\d+) '
+        elif match := re.fullmatch(r'motion=(lock|home|scroll|scroll_back) frames=(\d+) span_us=(\d+) p95_ms=(\d+) '
                                    r'over_25ms=(\d+) '+COSTS, row):
             label = match[1]
             count, span, p95, slow, *times = map(int, match.groups()[1:])
@@ -52,7 +52,9 @@ def observations(text, updates, gpu_frames, *, required=False):
             4320 * updates <= totals['written'] <= 4608 * 2340 * updates,
             'inconsistent framebuffer counters')
     replay = 'UI_CHECK isolated=1' in text.splitlines()
-    require(list(motion) == (['lock', 'home'] if replay else []) and
+    sequence = list(motion)
+    require((sequence in (['lock', 'home'], ['lock', 'scroll', 'scroll_back', 'home']) if replay else
+             not sequence) and
             sum(m['frames'] for m in motion.values()) <= updates and
             all(sum(m[key] for m in motion.values()) <= totals[key] for key in STAGES),
             'wrong replay timing sequence')

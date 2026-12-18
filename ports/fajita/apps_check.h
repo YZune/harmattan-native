@@ -1,5 +1,5 @@
     {5100, GLIDE, "lock", 2, 390, 395, 0}, SNAP(6900, unlocked),
-    {8100, GLIDE, "home", 390, 690, -300, 0}, SNAP(12500, early),
+    {8100, GLIDE, "home", HOME_PAN_X, HOME_PAN_Y, -300, 0}, SNAP(12500, early),
     OPEN_TILE(13400, CALC), SNAP(16900, zero),
     PRESS(17600, 240, 680), PRESS(18100, 380, 330), PRESS(18600, 380, 680),
     PRESS(19100, 380, 790), SNAP(20200, five), LEAVE_UP(21000), SNAP(22600, calc_home),

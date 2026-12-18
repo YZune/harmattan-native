@@ -128,7 +128,9 @@ def warm_raises(text):
 # rendered text. The front page keeps the live clock above its title.
 PAGES = {
     'documents': '6a0e937514ac9921788dda236bd8f181c4816ebcffacbe3d0d25967252216903',
-    'first_doc': 'fe05bd833b95317e675447c903082b6392d0a3e112752e5120e1c27146947218',
+    # The original DejaVuSans.ttf restored for the Accounts catalog also
+    # changed fontconfig fallback for this PDF's non-embedded Helvetica.
+    'first_doc': '2feff4fb725df50a064d121057b6ec9d94da4d5841a26c3982b9330d7aab02f8',
     'first_list': '6a0e937514ac9921788dda236bd8f181c4816ebcffacbe3d0d25967252216903',
     'second_doc': '6565e33583b6c8a18f72ee9ad94fe3ff49a189695301e637e5249461c679c45f',
     'office_return': '7f4795e78ee48f34e6e2c40bf3b43c253fefabf13bdafcd2bc09580f48298260',

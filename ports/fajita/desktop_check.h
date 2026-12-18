@@ -25,7 +25,7 @@
     SNAP(78700, chapter), PRESS(79700, 172, 145), SNAP(82100, article),
     SWIPE(83300, 204, 671, 0, -426), SNAP(85400, scrolled),
     LEAVE(88000), SNAP(90000, guide_home),
-    {91700, GLIDE, "home", 390, 690, -300, 0}, SNAP(96700, after_pan),
+    {91700, GLIDE, "home", HOME_PAN_X, HOME_PAN_Y, -300, 0}, SNAP(96700, after_pan),
     SWIPE(98000, 391, 600, -324, 0), SNAP(100400, switcher),
     OPEN(101200, CONTACTS_APP, 93, 613), SNAP(103100, switch_to_contacts), LEAVE(104000),
     SNAP(105500, after_switch),

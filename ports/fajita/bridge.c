@@ -414,10 +414,15 @@ static int body_painted(const XImage *im) {
 }
 #endif
 
+#if defined(MOTION_CHECK) || defined(APPS_CHECK)
+static const char *snapshot_label;
+#endif
 #ifdef MOTION_CHECK
 #include "motion_sample.h"
-static const char *snapshot_label;
 static void observe_switcher(const char *label);
+#endif
+#ifdef APPS_CHECK
+static void player_strip(const char *label);
 #endif
 
 static int render_frame(const char *refresh, int snapshot) {
@@ -430,6 +435,13 @@ static int render_frame(const char *refresh, int snapshot) {
 #endif
     long source = frame_us();
     XImage *im = desktop_image();
+#ifdef APPS_CHECK
+    /* Sample the player's own X window in the same instant as the root
+     * read, before frame processing and readback can cross a 1 Hz
+     * playback tick. */
+    if (im && snapshot && snapshot_label)
+        player_strip(snapshot_label);
+#endif
 #ifdef UI_TRACE
     trace_read = frame_us();
 #endif

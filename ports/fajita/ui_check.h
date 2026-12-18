@@ -191,9 +191,6 @@ static void ui_save(const char *label) {
 #if defined(APPS_CHECK) || defined(DESKTOP_CHECK) || defined(PROBE_KEYBOARD) || defined(PROBE_FEEDBACK)
     observe_key_shadow(label);
 #endif
-#ifdef APPS_CHECK
-    player_strip(label);
-#endif
 #if defined(WITH_RETINA) && defined(PROBE_RASTER)
     if (qt_render.serial)
         printf("WM render=%s active=%d id=%lx pid=%u seq=%u n=%u dev=%u size=%ux%u flags=%u runs=%u\n",
@@ -373,7 +370,7 @@ static void ui_shot(const char *label) {
     }
 #endif
     long start = msec();
-#ifdef MOTION_CHECK
+#if defined(MOTION_CHECK) || defined(APPS_CHECK)
     snapshot_label = label;
 #endif
     if (need_frame(start, 1) && render_frame(NULL, 1)) {
@@ -395,7 +392,7 @@ static void ui_shot(const char *label) {
     if (!strcmp(label, "logo") && unlink("/run/ui-power-timing"))
         printf("UI_TEST failed=power-timing-end\n");
 #endif
-#ifdef MOTION_CHECK
+#if defined(MOTION_CHECK) || defined(APPS_CHECK)
     snapshot_label = NULL;
 #endif
 }
@@ -512,7 +509,7 @@ static const struct test_step steps[] = {
     LEAVE(139000), SWIPE(140300, 60, 600, 324, 0), SNAP(141900, final_home),
     SHORT_KEY(142400), SHORT_KEY(143350), SNAP(144200, last_lock),
     SWIPE(144700, 220, 853, 0, -699), SNAP(146400, last_home),
-    {147600, GLIDE, "home", 390, 690, -300, 0},
+    {147600, GLIDE, "home", HOME_PAN_X, HOME_PAN_Y, -300, 0},
 #endif
 };
 
@@ -556,14 +553,54 @@ static int replay_time(unsigned step) {
 }
 
 #ifdef DESKTOP_CHECK
+/* Read the three Maliit edge pixels used by the keyboard source check. */
+static int keyboard_edge(Window target, unsigned long value[3]) {
+    XImage *image = XGetImage(d, target, 536, 5, 92, 5, AllPlanes, ZPixmap);
+    if (!image)
+        return 0;
+    value[0] = XGetPixel(image, 17, 2);
+    value[1] = XGetPixel(image, 75, 3);
+    value[2] = XGetPixel(image, 0, 4);
+    XDestroyImage(image);
+    return 1;
+}
+
 /* Observe the two original X clients and the finished scene during
  * Contacts' indicator fade. Neither the driver nor the capture schedule
- * depends on the readings. */
+ * depends on the readings. The original keyboard slides its scene in over
+ * a variable number of frames after its window maps; wait until its own
+ * edge pixels have settled before starting the unchanged relative times. */
 static void inspect_keyboard(long elapsed) {
     static unsigned sample;
-    const int times[] = {30800, 31300, 31500, 31700, 31900, 32100, 32400, 35100};
-    if (sample >= sizeof times / sizeof *times || elapsed < times[sample] ||
-        front != CONTACTS_APP || !keyboard)
+    static Window window;
+    static int ready, matches;
+    static long anchor;
+    static const int offsets[] = {0, 500, 700, 900, 1100, 1300, 1600, 4300};
+    /* The three edge pixels pinned by the desktop verifier. Maliit maps
+     * its window before its own scene finishes painting; the compositor's
+     * slide-in can also pause between frames. Wait for the input server's
+     * final painted edge before starting the unchanged relative samples. */
+    static const unsigned long settled[3] = {0xfe474747, 0xfd0f0f0f, 0xfa000000};
+    if (sample >= sizeof offsets / sizeof *offsets || front != CONTACTS_APP || !keyboard)
+        return;
+    if (keyboard != window) {
+        window = keyboard;
+        ready = matches = anchor = 0;
+        sample = 0;
+    }
+    if (!ready) {
+        if (elapsed > 42000)
+            return;
+        unsigned long pixels[3];
+        if (!keyboard_edge(window, pixels))
+            return;
+        matches = !memcmp(pixels, settled, sizeof pixels) ? matches + 1 : 0;
+        if (matches < 2)
+            return;
+        ready = 1;
+        anchor = elapsed > 30800 ? elapsed : 30800;
+    }
+    if (elapsed < anchor + offsets[sample])
         return;
     ++sample;
     XImage *keys = XGetImage(d, keyboard, 536, 5, 92, 5, AllPlanes, ZPixmap);

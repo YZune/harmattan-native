@@ -3,32 +3,94 @@ import re
 import desktop_replay as shell
 import device_mode
 import sysuid
+import launcher_grid
 import retail_ui as ui
 from image import require, sha
 
-SHOTS = ('home lock unlocked power off cancelled off_done restart restart_done fastboot fastboot_done '
+SHOTS = ('home lock unlocked power_scrolled power off cancelled off_done restart restart_done fastboot fastboot_done '
          'waiting expired power_home raised final_home locked_again locked_pressed locked_held standby '
          'after_key back_home holding shutdown logo blank end').split()
 SHUTDOWN = ('shutdown', 'logo', 'blank', 'end')
 LOCKED = ('lock', 'locked_again', 'locked_pressed', 'locked_held', 'standby', 'after_key')
 HOME = ('home', 'unlocked', 'power_home', 'final_home', 'back_home', 'holding') + LOCKED + SHUTDOWN
-ROLES = {label: ('home' if label in HOME else 'fajita-power') for label in SHOTS}
+SCROLLED = 'power_scrolled'
+ROLES = {label: ('home' if label in HOME or label == SCROLLED else 'fajita-power') for label in SHOTS}
 
 
-POWER_TILE = 'f983dcb54163a17023ef0daa4366554b96720658066a1e21cf55983571ed90f2'
+POWER_TILE = '05ad857938670759e24ab783be016b088afb45f39295af4db5bff523fb71d053'
+POWER_TOP = '9f5b86a0f820173e4ef16e3afede0c1a4e6c7570463c7e5c805f4d4cbabc5ff0'
+POWER_CELL = launcher_grid.cell_box('POWER_APP')
+POWER_TOP_ROWS = min(POWER_CELL[3], 854 - POWER_CELL[1])
+SCROLL_OFFSET = 64
+SCROLLED_STRIP = 'ed1d2b2b471c78eca671d0baff5c0f4dc0f2abe44d5ff2222ec6412b7d3c3d13'
+# Fixed status-bar shade blending content rows 36..45 after a launcher scroll.
+TOP_SHADE = (157, 166, 177, 188, 198, 208, 218, 229, 239, 249)
+
+
+def mask_power(rgb, top, rows):
+    x, _, width, _ = POWER_CELL
+    masked = bytearray(rgb)
+    for row in range(top, top + rows):
+        offset = (480*row+x)*3
+        masked[offset:offset+width*3] = bytes(width*3)
+    return masked
 
 
 def check_launcher(rgb, text, *, first):
-    # The permitted extra is exactly the existing 114 x 144 Power tile
-    # at row five, column four. The rest must match the ordinary desktop.
+    # The visible top of the resident Power cell is part of the overflowed
+    # sixth row. Check its icon pixels independently, then mask only that
+    # cell and match the rest of the original desktop.
     ui.check_calendar(rgb, text, first=first)
-    require(sha(shell.crop(rgb, 354, 628, 468, 772)) == POWER_TILE,
+    x, y, width, _ = POWER_CELL
+    require(sha(shell.crop(rgb, x, y, x+width, y+POWER_TOP_ROWS)) == POWER_TOP,
             'missing resident Power icon or changed label')
-    home = bytearray(rgb)
-    for y in range(628, 772):
-        offset = (480*y+354)*3
-        home[offset:offset+114*3] = bytes(114*3)
-    shell.check_render('home', bytes(home))
+    home = mask_power(rgb, y, POWER_TOP_ROWS)
+    shell.check_render('home', home)
+
+
+def clean_scroll(rgb):
+    blank = bytearray(rgb)
+    for row in range(36, 854):
+        start = (row*480+470)*3
+        blank[start:start+30] = bytes(30)
+    return bytes(blank)
+
+
+def blank_calendar(rgb, offset):
+    blank = bytearray(rgb)
+    for row in range(208-offset, 288-offset):
+        start = (row*480+257)*3
+        blank[start:start+240] = bytes(240)
+    return bytes(blank)
+
+
+def check_scrolled(rgb, text, home):
+    # The launcher is scrolled to its bottom clamp so the full resident Power
+    # cell is visible. Check the cell independently and verify the rest is the
+    # original Home grid shifted by the pinned offset.
+    x, y, width, height = POWER_CELL
+    top = y - SCROLL_OFFSET
+    visible = 854 - top
+    require(36 <= top < y and visible == min(height, 854 - top), 'unexpected launcher scroll offset')
+    require(sha(shell.crop(rgb, x, top, x+width, top+POWER_TOP_ROWS)) == POWER_TOP,
+            'missing resident Power icon or changed label')
+    require(sha(shell.crop(rgb, x, top, x+width, 854)) == POWER_TILE,
+            'missing resident Power icon or changed label')
+    actual = blank_calendar(clean_scroll(mask_power(rgb, top, visible)), SCROLL_OFFSET)
+    reference = blank_calendar(clean_scroll(
+        mask_power(home, y, min(height, 854 - y))), 0)
+    for row in range(36, 854 - SCROLL_OFFSET):
+        src = row + SCROLL_OFFSET
+        expected = reference[src*1440:(src+1)*1440]
+        if row < 36 + len(TOP_SHADE):
+            factor = TOP_SHADE[row - 36]
+            expected = bytes((value*factor + 127)//255 for value in expected)
+        require(actual[row*1440:(row+1)*1440] == expected,
+                'scrolled launcher does not match original Home')
+    # The revealed strip below the old viewport must be the pinned original
+    # content outside the Power tile.
+    require(sha(actual[(854-SCROLL_OFFSET)*1440:]) == SCROLLED_STRIP,
+            'wrong newly exposed launcher strip')
 
 
 def check_power_timing(text):
@@ -66,7 +128,7 @@ def check_session(session, text):
             'locked hold replaced the original sysuid window')
     require(re.findall(r'^POWER_MENU (.*)$', text, re.M) ==
             ['preview=1', 'preview=2', 'preview=3'], 'missing, extra or real power action')
-    windows, bodies = {}, {}
+    windows, bodies, homes = {}, {}, {}
     for label, window, lock, rgb in ui.verified_frames(session, images):
         role = ROLES[label]
         require(windows.setdefault(role, window) == window, 'window changed '+label)
@@ -77,7 +139,11 @@ def check_session(session, text):
             ui.check_render(label, rgb)
         elif label in LOCKED:
             shell.check_render('lock', rgb)
+        elif label == SCROLLED:
+            check_scrolled(rgb, text, homes['home'])
         elif label in HOME and not int(lock, 16):
+            if label == 'home':
+                homes['home'] = rgb
             check_launcher(rgb, text, first=label == 'home')
         elif label not in HOME:
             require(ui.bright_pixels(rgb, 20, 35, 330, 127) > 250, 'missing power title '+label)

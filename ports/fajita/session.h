@@ -77,7 +77,7 @@ static pid_t screen_service, timed_pid, store, renderer;
 static pid_t system_bus_pid, session_bus_pid, config_pid, sensor_pid;
 #if defined(PROBE_LOCK)
 #define SENSOR_WINDOW "--lock"
-#elif defined(PROBE_OFFICE) || defined(PROBE_FEEDS) || defined(PROBE_VIDEO) || defined(PROBE_ACCOUNTS) || defined(PROBE_MAIL) || defined(PROBE_SYNC) || defined(PROBE_SHARE) || defined(PROBE_TRANSFER) || defined(PROBE_APPGL) || defined(PROBE_MAPS) || defined(PROBE_DRIVE) || defined(PROBE_DENSITY) || defined(MOTION_CHECK) || defined(POWER_CHECK)
+#elif defined(PROBE_OFFICE) || defined(PROBE_FEEDS) || defined(PROBE_VIDEO) || defined(PROBE_ACCOUNTS) || defined(PROBE_MAIL) || defined(PROBE_SYNC) || defined(PROBE_SHARE) || defined(PROBE_TRANSFER) || defined(PROBE_APPGL) || defined(PROBE_MAPS) || defined(PROBE_DRIVE) || defined(PROBE_HISTORY) || defined(PROBE_PHONE) || defined(PROBE_DENSITY) || defined(MOTION_CHECK) || defined(POWER_CHECK)
 /* Include the bright application pages after the dark launcher. */
 #define SENSOR_WINDOW "--display"
 /* The ALS channel can stay at its initial zero through startup.
@@ -684,6 +684,7 @@ static void start_view(void) {
     child_status(&app_hub_pid, "app-gles-hub");
     if (compositor_pid <= 0 || gles_pid <= 0 || app_hub_pid <= 0)
         return;
+    process_report(app_hub_pid, "AppGLHub", "ld-musl-aarch64.so.1");
 #endif
     setenv("QT_IM_MODULE", "MInputContext", 1);
 #endif
@@ -1142,7 +1143,7 @@ static void check_view(void) {
         FILE *hf = fopen("/tmp/app-gles-hub.log", "re");
         if (hf) {
             char row[300];
-            for (int i = 0; i < 64 && fgets(row, sizeof row, hf); ++i)
+            for (int i = 0; i < 192 && fgets(row, sizeof row, hf); ++i)
                 if (strstr(row, "GLES ") || strstr(row, "APPGLES "))
                     say("APPGLHUB %s", row);
             fclose(hf);
@@ -1373,7 +1374,7 @@ static void check_view(void) {
 #ifdef WITH_MCOMPOSITOR
     child_status(&launcher_pid, "applauncherd");
     child_status(&theme_pid, "mthemedaemon");
-    stopped |= theme_pid <= 0 || compositor_pid <= 0 || gles_pid <= 0 || launcher_pid <= 0;
+    stopped |= theme_pid <= 0 || compositor_pid <= 0 || gles_pid <= 0 || app_hub_pid <= 0 || launcher_pid <= 0;
 #endif
 #ifdef WITH_RETAIL_UI
     stopped |= system_ui <= 0 || screen_service <= 0 || mce_pid <= 0 || heartbeat <= 0 || timed_pid <= 0;

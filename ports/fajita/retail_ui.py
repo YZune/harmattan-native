@@ -466,7 +466,7 @@ def client_owners(text, roles):
         lines = re.findall(rf'^PROCESS {role} (.*)$', text, re.M)
         gui = int(program != xserver.SERVER and role not in device_mode.CLIENTS and
                   role not in sensors.CLIENTS and role not in feedback.CLIENTS and role not in
-                  ('ScreenService', 'Store', 'Freedreno', 'Policy', 'KeyService', 'PolicyContext'))
+                  ('ScreenService', 'Store', 'Freedreno', 'AppGLHub', 'Policy', 'KeyService', 'PolicyContext'))
         boosted_app = program in launcher.ALL_APPS
         executable = launcher.DAEMON if boosted_app else program
         parsed = re.fullmatch(rf'/{re.escape(executable)} pid=([1-9]\d*) QtGui={gui} '

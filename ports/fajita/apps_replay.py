@@ -3,6 +3,7 @@ import re
 from itertools import pairwise
 
 import desktop_replay as shell
+import launcher_grid
 import retail_pixels as pixels
 import retail_ui as ui
 from image import require, sha
@@ -46,7 +47,9 @@ REGIONS = {
     'web': ((0, 36, 480, 854), 'af636c55b37dae6f916ad80b4ae93e85170a02f7f9494fee8726c9caca97f6da'),
     # No camera device or location service. Stock camera-ui shows
     # its location consent dialog and the hardware failure banner.
-    'camera': ((0, 0, 480, 854), 'fbf0ad0f906724c880753657b37613c93eb6939e38579fa6eb3df373b12aa163'),
+    # The pinned page was recaptured after 9bde79a restored the original
+    # locationfw catalog, which localized the consent dialog correctly.
+    'camera': ((0, 0, 480, 854), '10f0a2189a8d7312e524cd31ab0f0156af0b5519726cab22740276504db22eee'),
     # The status bar leaves 818 rows. The original empty label stays
     # centred and the toolbar stays bottom-aligned.
     'notes': ((0, 36, 480, 854), 'f6630a36657a1a1318c340384f6ab2521585eca5fec0124994aab7837b0adf36'),
@@ -105,11 +108,12 @@ def check_ime(label, rgb):
 def check_shortcuts(home, bar):
     # Qt and the composited bar round premultiplied edges differently.
     # Keep the exact full bar pin as well as comparing all four icons.
-    for index, (x, y) in enumerate(((29, 60), (371, 60), (257, 208), (257, 60))):
+    for index, role in enumerate(launcher_grid.SHORTCUT_ROLES):
+        x, y, width, height = launcher_grid.icon_box(role)
         left = 20+120*index
-        tile = shell.crop(home, x, y, x+80, y+80)
-        icon = shell.crop(bar, left, 734, left+80, 814)
-        require(len(icon) == len(tile) == 80*80*3 and
+        tile = shell.crop(home, x, y, x+width, y+height)
+        icon = shell.crop(bar, left, 734, left+width, 734+height)
+        require(len(icon) == len(tile) == width*height*3 and
                 all(abs(a-b) <= 1 for a, b in zip(tile, icon, strict=True)), 'wrong shortcut icon or order')
 
 

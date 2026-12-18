@@ -177,7 +177,9 @@ def check_runtime(text, replay):
             set(surfaces) == {'EGL surface=854x480 depth=32'} and
             re.search(r'^EGL projection=854x480 location=\d+$', text, re.M) and
             not re.search(r'^(?:EGL (?:invalid|disconnected)|GLES (?:error|failed|fault|rejected)|'
-                          r'WM (?:loader-error|setup)|EXIT (?:mcompositor|gles-worker)=|COMPOSITE )', text, re.M),
+                          r'APPGLES (?:reject|listen|render fd missing)|'
+                          r'WM (?:loader-error|setup)|EXIT (?:mcompositor|gles-worker|app-gles-hub)=|COMPOSITE )',
+                          text, re.M),
             'incomplete original compositor or GLES failure')
     transfers = [line for line in lines if line.startswith('EGL transfer=')]
     require(transfers and len(transfers) == len(set(transfers)) and
@@ -191,11 +193,12 @@ def check_runtime(text, replay):
     retail_ui.client_owners(text, {
         'Compositor': (PROGRAM, 'libmcompositor.so.1'), 'Swipe': (PROGRAM, Path(SWIPE).name),
         'Graphics': (PROGRAM, Path(ADAPTER).name), 'Freedreno': (WORKER, 'libgallium-25.2.7.so'),
+        'AppGLHub': (HUB, 'ld-musl-aarch64.so.1'),
     })
     started = re.findall(r'^WM start=(\d+) renderer=(\d+) hub=(\d+)$', text, re.M)
     require(len(started) == 1 and text.count('WM start=') == 1 and
             all(f'OWNER {name} pid={pid} uid=1000 gid=1000' in lines
-                for name, pid in zip(('Compositor', 'Freedreno'), started[0][:2], strict=True)) and
+                for name, pid in zip(('Compositor', 'Freedreno', 'AppGLHub'), started[0], strict=True)) and
             int(started[0][2]) > 1 and len(set(started[0])) == 3,
             'unmatched compositor processes')
     last = (0, 0, 0, 0)

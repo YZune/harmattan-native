@@ -7,7 +7,7 @@
     {5100, GLIDE, "lock", 2, 390, 395, 0}, SNAP(6900, unlocked),
 #endif
     /* Retain both standard timed drags, including the Home reversal. */
-    {8900, GLIDE, "home", 390, 690, -300, 0}, SNAP(12900, early),
+    {8900, GLIDE, "home", HOME_PAN_X, HOME_PAN_Y, -300, 0}, SNAP(12900, early),
 #ifdef PROBE_WALLPAPER
     SETTINGS(13850), SNAP(16500, settings), {17200, MAPS, NULL, 0, 0, 0, 0},
     SWIPE(17700, 321, 167, -145, 0), SNAP(19100, light),

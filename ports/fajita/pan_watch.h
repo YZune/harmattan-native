@@ -14,17 +14,35 @@ struct pan_watch {
     unsigned char home[SURFACE_BYTES];
 };
 
+/* The overflowing Applications page owns a transient vertical scrollbar
+ * in columns 470..479. Its timeout is independent of a horizontal pan. */
+static int pan_row(const unsigned char *home, const unsigned char *moving,
+                   int columns, int home_col, int moving_col) {
+    int skip_from = 470 - (home_col > moving_col ? home_col : moving_col);
+    if (skip_from < 0)
+        skip_from = 0;
+    if (skip_from > columns)
+        skip_from = columns;
+    if (skip_from && !same_pixels(home, moving, skip_from*4))
+        return 0;
+    if (skip_from < columns &&
+        !same_pixels(home + skip_from*4, moving + skip_from*4, (columns-skip_from)*4))
+        return 0;
+    return 1;
+}
+
 static int pan_aligned(const unsigned char *home, const unsigned char *moving, int dx) {
-    int bytes = (WIDTH - abs(dx))*4;
-    home += dx < 0 ? -dx*4 : 0;
-    moving += dx > 0 ? dx*4 : 0;
+    int columns = WIDTH - abs(dx);
+    int home_col = dx < 0 ? -dx : 0;
+    int moving_col = dx > 0 ? dx : 0;
+    home += home_col*4;
+    moving += moving_col*4;
     /* First reject wrong offsets using a single high-detail scanline. */
-    int row = 226*WIDTH*4;
-    if (memcmp(home+row, moving+row, bytes))
+    if (!pan_row(home + 226*WIDTH*4, moving + 226*WIDTH*4, columns, home_col, moving_col))
         return 0;
     for (int y = PAN_TOP; y < HEIGHT; y++) {
-        row = y*WIDTH*4;
-        if (!same_pixels(home+row, moving+row, bytes))
+        int row = y*WIDTH*4;
+        if (!pan_row(home+row, moving+row, columns, home_col, moving_col))
             return 0;
     }
     return 1;

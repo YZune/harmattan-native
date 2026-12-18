@@ -5,6 +5,7 @@ import struct
 
 import apps_replay as apps
 import desktop_replay as shell
+import launcher_grid
 import retail_pixels as pixels
 import retail_ui as ui
 import switcher_replay
@@ -509,15 +510,23 @@ def backdrop(moving, home, milli, style, pressed=0):
     require(60 <= edge <= 336 and len(moving) == len(home) == 480*854*3, 'invalid exposed Home')
     icon_level = 0 if pressed == CAPTION_ONLY else pressed
     opacity = 1/(1 << icon_level)
+    home = bytearray(home)
+    # The overflowing launcher shows a transient vertical scrollbar in the
+    # rightmost ten columns. Its timeout is independent of the entry.
+    for y in range(36, 854):
+        begin = 3*(480*y + 470)
+        home[begin:begin+30] = bytes(30)
     if pressed:
-        # Fourth column, third row of the PR1.3 offline application grid.
-        # Apply the observed opacity before bilinear filtering and shadow.
-        home = bytearray(home)
+        # Apply the observed opacity inside Calculator's tile using the same
+        # PR1.3 grid geometry as the C sampler and replay steps.
+        left, top, width, height = launcher_grid.button_box('CALC')
         caption = pressed == CAPTION_ONLY
         shade_button = bytes(caption_channel(c) if caption else c >> pressed for c in range(256))
-        for y in range(444 if caption else 352, 470):
-            begin = 3*(480*y+355)
-            home[begin:begin+336] = home[begin:begin+336].translate(shade_button)
+        start = top + launcher_grid.BUTTON_CAPTION_Y if caption else top
+        for y in range(start, top + height):
+            begin = 3*(480*y + left)
+            home[begin:begin+3*width] = home[begin:begin+3*width].translate(shade_button)
+    home = bytes(home)
 
     def inverse(pixel, centre):
         v = (pixel - centre)/scale + centre
@@ -537,6 +546,8 @@ def backdrop(moving, home, milli, style, pressed=0):
             dst = (y*480+x)*3
             if not (0 <= u < 479 and 36 <= v < 853):
                 require(not any(moving[dst:dst+3]), 'stale pixels outside scaled Home')
+                continue
+            if u >= 469:
                 continue
             pos = (v*480+u)*3
             for c in range(3):

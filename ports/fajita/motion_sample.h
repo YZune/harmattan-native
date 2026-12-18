@@ -11,17 +11,18 @@ static void save_motion(void);
  * measuring the translated window. PR1.3 can still be painting the pressed
  * icon and caption when MSGrabber freezes the other X clients. */
 #include "replay_grid.h"
-enum { BUTTON_X = TILE_X(CALC) - 56, BUTTON_Y = TILE_Y(CALC) - 44, BUTTON_W = 112, BUTTON_H = 118 };
 static unsigned char unpressed[BUTTON_H][BUTTON_W*4];
 
 static void remember_button(void) {
+    int left = BUTTON_X(CALC), top = BUTTON_Y(CALC);
     for (int y = 0; y < BUTTON_H; ++y)
-        memcpy(unpressed[y], previous + 4*((y+BUTTON_Y)*WIDTH + BUTTON_X), BUTTON_W*4);
+        memcpy(unpressed[y], previous + 4*((y+top)*WIDTH + left), BUTTON_W*4);
 }
 
 static void observe_button(void) {
-    XImage *tile = win[DESKTOP] ? XGetImage(screen_reader(), win[DESKTOP], BUTTON_Y,
-        WIDTH-BUTTON_X-BUTTON_W, BUTTON_H, BUTTON_W, AllPlanes, ZPixmap) : NULL;
+    int left = BUTTON_X(CALC), top = BUTTON_Y(CALC);
+    XImage *tile = win[DESKTOP] ? XGetImage(screen_reader(), win[DESKTOP], top,
+        WIDTH-left-BUTTON_W, BUTTON_H, BUTTON_W, AllPlanes, ZPixmap) : NULL;
     if (!tile)
         return;
     int peak[4] = {0};
@@ -34,7 +35,7 @@ static void observe_button(void) {
                 /* Home paints the label as a separate child. During a
                  * warm raise the icon may already be at full strength. */
                 int product = base * 191;
-                int caption = y < 92 ? base : ((product + (product >> 8) + 128) >> 8);
+                int caption = y < BUTTON_CAPTION_Y ? base : ((product + (product >> 8) + 128) >> 8);
                 int values[4] = {base, base >> 1, base >> 2, caption};
                 for (int i = 0; i < 4; ++i) {
                     int delta = abs(actual - values[i]);

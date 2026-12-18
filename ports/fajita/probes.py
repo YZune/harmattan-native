@@ -94,13 +94,16 @@ SEARCH_CLIENTS = {
 
 
 # Match all search body pixels except the two-pixel caret and the
-# variable date in the third Calendar result. Home checks the day itself.
+# variable date in the Calendar result. Restored Accounts UI adds its
+# original desktop entry ahead of Browser, so Calendar is now the fourth
+# visible application. Home checks the day itself.
+SEARCH_DATE = (381, 417, 23, 73)
 SEARCH_PAGES = {
-    'search': (32, '20463a11a3a61d3879a74ec8eb48a645c05540edd9b7a2bf98eea87912662091'),
+    'search': (32, '8eef9ad11d84f93836a07d7d594734e71104173ba9782cedfbdef532a5a9e5a5'),
     'matches': (95, 'cd16b179f44c1895259dcb18fffb51a21bb1ed2ce65eeefa0845d6eb3c765bc7'),
     'card': (None, '2d69092c6a78a2d5aaa31d347e33cea7a60be8a477a1a4d44a471d719948fc42'),
     'person': (65, '3316b9a65790f38683fd302634bde0e43140137f5c90183ba6d2064304522fc0'),
-    'resumed': (32, '3a10a849efac67a96a44b41045cb877212266916355bae7fc059d679e462301c'),
+    'resumed': (32, '0702c4b7d9bc0be91a017b8b718649983b74c64c098eb66b1d89a33d22688f48'),
 }
 
 
@@ -159,9 +162,10 @@ def search_body(key, rgb):
             start = (480*y+caret)*3
             body[start:start+6] = bytes(6)
     if key in ('search', 'resumed'):
-        for y in range(301, 337):
-            start = (480*y+23)*3
-            body[start:start+150] = bytes(150)
+        top, bottom, left, right = SEARCH_DATE
+        for y in range(top, bottom):
+            start = (480*y+left)*3
+            body[start:start+(right-left)*3] = bytes((right-left)*3)
     # The contact sheet fills the screen, including the status area.
     return sha(body if key == 'card' else body[36*1440:])
 

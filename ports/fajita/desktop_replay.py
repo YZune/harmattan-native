@@ -172,11 +172,22 @@ def check_relaunch(text, old):
     ui.client_owners(text, {'FirstBook': CLIENTS['AddressBook']})
     first, second = (re.findall(rf'^OWNER {role} pid=(\d+) ', text, re.M)
                      for role in ('FirstBook', 'AddressBook'))
+    # A side swipe keeps the window mapped and produces no unmap event.
+    home = text.partition(' label=saved ')[2].partition(' label=contact_home ')[0]
+    require(f'WM leave=contacts id={old} mapped=1' in home.splitlines() and
+            'WM book_unmap=' not in home and 'WM down=' not in home,
+            'minimized Contacts window was unmapped')
     between = text.partition(' label=contact_resume ')[2].partition(' label=contact_reopened ')[0]
     actions = re.findall(r'^WM (down=.+|destroyed=.+|book_(?:unmap|map)=.+)$', between, re.M)
+    # The compositor can raise Home just before it unmaps the closing
+    # window, so the snapshot in WM leave may still report mapped=1.
+    # The definitive close is the unmap event before the next map.
+    leaves = re.findall(r'^WM leave=contacts id=([0-9a-f]+) mapped=([01])$', between, re.M)
+    unmap_at = between.find(f'WM book_unmap={old}')
     require(first == second and len(first) == 1 and
             actions == [f'down={old} dy=690', f'book_unmap={old}', f'book_map={old}'] and
-            f'WM leave=contacts id={old} mapped=0' in between.splitlines() and
+            len(leaves) == 1 and leaves[0][0] == old and unmap_at > 0 and
+            (leaves[0][1] == '0' or between.find(f'WM leave=contacts id={old} mapped=1') < unmap_at) and
             re.findall(r'^FRONT (.*)$', between, re.M)[-1:] == [f'contacts id={old}'] and
             re.search(r'^FRONT home id=[0-9a-f]+$', between, re.M),
             'missing Contacts close and prestarted window return')

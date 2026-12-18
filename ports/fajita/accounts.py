@@ -76,7 +76,9 @@ PAGES = {
     'accounts': '8509e01559360e9388f2d09f676419b32f19623c07d9a2016c32809ded6a073a',
     'providers': '73547c8364fa6776c88a6a2443221c2564ecdd74d36f08a12216ba57ed563b67',
     'providers_more': '32c7e00fcdb3a4514e345eb1f8b127927943ad5a4bba22eb276b845b2c277f96',
-    'email_setup': '9523bb0a6ff98a0c5dc8850eca4d67d213ba012613f6a8cf03fa1adc8b137fe6',
+    # Restoring the original emailplugin style with Mail changes only the
+    # provider window's stock bottom navigation bar drawing.
+    'email_setup': '645a6063ae8e705291b54ec96429318061ca17281d1293983dcae148588ff527',
     'email_return': '32c7e00fcdb3a4514e345eb1f8b127927943ad5a4bba22eb276b845b2c277f96',
 }
 

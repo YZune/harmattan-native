@@ -208,7 +208,8 @@ class ProbeTests(unittest.TestCase):
                 self.assertEqual(probes.search_body(key, changed(col, 74)), expected)
             for col, row in ((x-1, 74), (x+2, 74), (x, 94), (42, 128), (198, 144), (70, 661)):
                 self.assertNotEqual(probes.search_body(key, changed(col, row)), expected)
-            self.assertEqual(probes.search_body(key, changed(45, 327)) == expected, key in ('search', 'resumed'))
+            self.assertEqual(probes.search_body(key, changed(45, 407)) == expected, key in ('search', 'resumed'))
+            self.assertNotEqual(probes.search_body(key, changed(45, 327)), expected)
             self.assertRaises(ValueError, probes.check_search_frame, key, blank)
 
     def test_message_labels_exclude_only_the_caret_from_the_two_rows(self):

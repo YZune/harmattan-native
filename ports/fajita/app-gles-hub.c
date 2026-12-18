@@ -19,6 +19,41 @@
 
 #define SOCKET_PATH "/tmp/fajita-app-gles.sock"
 #define WORKER "/bin/gles-worker"
+#define WORKERS 64
+
+struct worker {
+    pid_t pid, app;
+};
+static struct worker workers[WORKERS];
+static unsigned worker_count;
+static volatile sig_atomic_t child_signal;
+
+static void child_handler(int signal) {
+    (void)signal;
+    child_signal = 1;
+}
+
+static void reap_children(void) {
+    if (!child_signal)
+        return;
+    child_signal = 0;
+    for (;;) {
+        int status = 0;
+        pid_t pid = waitpid(-1, &status, WNOHANG);
+        if (pid <= 0)
+            return;
+        pid_t app = 0;
+        for (unsigned i = 0; i < worker_count; ++i) {
+            if (workers[i].pid == pid) {
+                app = workers[i].app;
+                workers[i] = workers[--worker_count];
+                break;
+            }
+        }
+        int code = WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
+        fprintf(stderr, "APPGLES exit worker=%d app=%d status=%d\n", (int)pid, (int)app, code);
+    }
+}
 
 static int pass_fd(int sock, int fd) {
     char byte = 1;
@@ -39,10 +74,22 @@ static int pass_fd(int sock, int fd) {
 }
 
 static void serve(int client, int render) {
+    struct ucred peer;
+    socklen_t peer_size = sizeof peer;
+    if (getsockopt(client, SOL_SOCKET, SO_PEERCRED, &peer, &peer_size) ||
+        peer_size != sizeof peer || peer.uid != getuid() || peer.pid < 2) {
+        fprintf(stderr, "APPGLES reject peer errno=%d\n", errno);
+        return;
+    }
+    if (worker_count >= WORKERS) {
+        fprintf(stderr, "APPGLES reject busy=%u\n", worker_count);
+        return;
+    }
     int ram = memfd_create("fajita-app-gles", MFD_CLOEXEC | MFD_ALLOW_SEALING);
     if (ram < 0 || ftruncate(ram, sizeof(struct gl_channel)) ||
         fcntl(ram, F_ADD_SEALS, F_SEAL_GROW | F_SEAL_SHRINK | F_SEAL_SEAL) ||
         !pass_fd(client, ram)) {
+        fprintf(stderr, "APPGLES reject channel errno=%d\n", errno);
         if (ram >= 0)
             close(ram);
         return;
@@ -54,9 +101,10 @@ static void serve(int client, int render) {
         if (client != 0)
             close(client);
         int channel = fcntl(ram, F_DUPFD, 3);
-        char value[16];
+        char value[16], app[16];
         if (channel < 0 || snprintf(value, sizeof value, "%d", channel) <= 0 ||
-            setenv("FAJITA_GLES_RAM", value, 1) ||
+            snprintf(app, sizeof app, "%d", (int)peer.pid) <= 0 ||
+            setenv("FAJITA_GLES_RAM", value, 1) || setenv("FAJITA_APP_PID", app, 1) ||
             setenv("GBM_BACKENDS_PATH", "/xl/lib", 1) ||
             setenv("GBM_BACKEND", "dri", 1) ||
             fcntl(render, F_SETFD, 0))
@@ -65,6 +113,12 @@ static void serve(int client, int render) {
         _exit(127);
     }
     close(ram);
+    if (pid < 0) {
+        fprintf(stderr, "APPGLES reject fork errno=%d\n", errno);
+        return;
+    }
+    workers[worker_count++] = (struct worker){pid, peer.pid};
+    fprintf(stderr, "APPGLES worker=%d app=%d\n", (int)pid, (int)peer.pid);
 }
 
 int main(void) {
@@ -74,7 +128,11 @@ int main(void) {
         fprintf(stderr, "APPGLES render fd missing errno=%d\n", errno);
         return 2;
     }
-    signal(SIGCHLD, SIG_IGN);
+    struct sigaction action = {0};
+    action.sa_handler = child_handler;
+    sigemptyset(&action.sa_mask);
+    if (sigaction(SIGCHLD, &action, NULL))
+        return 2;
     unlink(SOCKET_PATH);
     int listener = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
     struct sockaddr_un addr;
@@ -90,13 +148,17 @@ int main(void) {
     }
     fprintf(stderr, "APPGLES hub=1\n");
     for (;;) {
+        reap_children();
         int client = accept4(listener, NULL, NULL, SOCK_CLOEXEC);
         if (client < 0) {
-            if (errno == EINTR)
+            if (errno == EINTR) {
+                reap_children();
                 continue;
+            }
             return 5;
         }
         serve(client, render);
         close(client);
+        reap_children();
     }
 }
