@@ -355,17 +355,29 @@ Home 通过原版 [mail.desktop](launcher.py) 在「信息」和「日历」之�
 
 完成第一轮 Review 整改后，应用适配层只声明实际实现的扩展：`eglQueryString(EGL_EXTENSIONS)` 返回空串，拒绝 EGLImage/KHR 入口，离线校验检查编译产物的声明、导出符号以及 APP_ADAPTER/APP_EGL 一致性。uniform 查询按驱动返回的每个活动数组元素位置解析，只复制该标量/向量/矩阵/布尔元素的分量数，非法位置保留 `GL_INVALID_OPERATION` 且不改写调用者缓冲区。删除缓冲区同时清除客户端与 worker 的 `ARRAY_BUFFER`/`ELEMENT_ARRAY_BUFFER` 绑定和顶点属性引用，客户端数组可继续绘制。EGL 窗口表面、上下文、pbuffer、`eglMakeCurrent`、`eglReleaseThread` 与 `eglTerminate` 使用带存活标记的池化句柄，支持同进程表面重建与重复交换，拒绝陈旧句柄和 pbuffer 交换，并把启动共享通道图案校验与后续表面分离。hub 校验 `SO_PEERCRED`，把 worker 绑定到应用 PID，回收子进程并记录 `worker`、`start`、`disconnect`、`exit status=0`；appgl 专项要求唯一 hub、完整有序的 worker 生命周期、单调的 swap/draw/upload/program 计数且无 GL 或 hub 错误，主机负向测试拒绝先成功后失败。2026 年 12 月 18 日 `v139 --probe appgl` 通过扩展后的真机专项，uniform、buffers、lifecycle 全部通过，最终 worker 被回收，截图匹配固定 appgl 页面。脚本输入和回读仍不能证明屏幕可见性。
 
+第二轮 Review 后，应用 worker 使用真实 EGL 上下文及原有共享组，并为每个 EGL 窗口表面创建独立的原生 GBM/EGL 窗口表面，使窗口继续走原版 GBM 默认帧缓冲与交换路径；pbuffer 表面仍按共享组使用独立离屏帧缓冲。draw/read 表面、`glBindFramebuffer(0)` 和应用自建 FBO 保持 GLES2 语义，worker 内部对象不会出现在应用可见绑定中。 Mesa GBM/DRM EGL 后端没有 PbufferSurface 能力，因此 pbuffer 在每个共享组使用独立离屏帧缓冲仿真，窗口保持原生表面。扩展后的 appgl 专项覆盖长名称和结构体 uniform、标量/向量/矩阵/布尔/采样器查询、数组首/中/末元素及调用者保护范围、EBO 与客户端数组及 VBO 属性混用、缓冲区删除与名称复用后的精确像素回读、独立与共享上下文、不同尺寸 pbuffer、多窗口表面的交替绘制/交换/内容保持、窗口与 pbuffer 交叉 draw/read、上下文与表面的反复创建/切换/销毁/重建、`eglTerminate` 多轮重初始化，以及包含快速、并发和异常断开客户端后再空闲回收窗口的 hub 测试。验收要求唯一有序的最终成功记录、全部 API 阶段、固定的 `uniform_locations` 诊断行、唯一单调的 swap/draw/upload/program 计数和完整有序的 worker 生命周期；hub 必须在下一次 worker 启动前回收已断开的 worker。主机负向测试拒绝追加或重复成功记录、缺失/重复阶段、缺失检查点或 uploads 为零的检查点、截断日志、滞后失败、错误 worker 归属和延迟回收。
+
+2026 年 12 月 18 日 `v375 --probe appgl` 通过硬件与镜像核验：唯一有序成功记录、全部 9 个 API 阶段、固定 uniform 位置、6 个 worker 生命周期（含正常、并发与异常断开 hub 客户端及空闲回收）以及固定最终画面均通过。
+
+最终源码再次通过 `v385 --probe appgl` 相同核验。第二轮回归矩阵还通过了 `v367` 驾驶、`v369` 干净驾驶、`v370` 视频、`v376` 账户、`v377` 邮件、`v378` 同步、`v379` 分享、`v380` 传输、`v381` Office、`v382` 订阅源和 `v383` 搜索专项，随后通过 `v384` 地图与 `v385` AppGL 专项。
+
 ## 地图
 
 原版 [maps.desktop](launcher.py) 入口显示在 Home 中，位于视频与账户之间；其 `Exec` 行为 `/usr/bin/invoker --type=e /usr/bin/maps -u %U`，因此启动器除 M booster 外也纳入原版 E booster `libebooster.so`，并将 `/usr/bin/maps` 加入允许清单。固件 `com.nokia.maps.service` 同样通过 invoker 启动并带原版地图启动画面。会话策略通过应用列表开放 `com.nokia.maps`，并开放原版变体服务器使用的 `com.ovi.maps`；5 MB 的 `variantserv.exe` 及其激活服务未打包。[输入锁](inputs.json)锁定 `/usr/bin/maps`、离线资源 `/usr/lib/nokia-maps/resource.db`、`initial.cdt`、`mwconfig` 和 `NokiaMapsThai.ttf`；构建选取 `/usr/share/maps`、`/usr/share/geoengine`、`/usr/share/geoengine-mapwidget`、`/usr/share/ovi/connector`，以及 `MapsPlugin`、`com.nokia.meego`、`com.nokia.extras`、`com.nokia.odml`、`odml`、`noasso`、`ovi.connector`、`QtComponents`、`QtMobility/location`、`syncshareplugin` QML 模块、Maps 的 GConf schema 和默认值、`mapsAppName` 语言包和地图图标。
 
-[隔离回放](maps.py)把原版 GConf 布尔键 `/apps/maps/SsoAuthRequired` 写为 `false`（原版 schema 将其描述为 Maps 和 Drive 的 Embarco/诺基亚账户对话框标志），使离线会话跳过诺基亚账户登录页。原版应用随后显示中文首次启动「条款与隐私保护」对话框；专项触点「接受」，原版 QML 保存 `isEmbarcoCustomDisclaimerAccepted`，随后显示带搜索栏、Nokia 标志和五个底部标签的原版三维地球页面。回放绑定 `maps/Maps` 窗口、`/usr/bin/maps`、`libQtDeclarative.so.4`、进程号和 E booster 的 `BOOST app=22` 派发，然后返回 Home。截取画面以完整地球边界 `(95, 305, 385, 595)` 屏蔽地球区域，逐像素锁定其外全部画面，并用二值掩码锁定完整地球轮廓。原版地球照明随主机 UTC 昼夜变化：固定为 01:51 UTC 的捕获逐值复现了此前的暗色地球，而 07:45 UTC 捕获更亮，且变化只在地球球体内。因此球体内部改为要求非退化的纹理颜色多样性、通道均值和亮度方差，不再使用固定亮度均值。已验证首次提示和地球渲染；未尝试地图瓦片下载、搜索、路线规划、定位或诺基亚账户登录。
+[隔离回放](maps.py)把原版 GConf 布尔键 `/apps/maps/SsoAuthRequired` 写为 `false`（原版 schema 将其描述为 Maps 和 Drive 的 Embarco/诺基亚账户对话框标志），使离线会话跳过诺基亚账户登录页。原版应用随后显示中文首次启动「条款与隐私保护」对话框；专项触点「接受」，原版 QML 保存 `isEmbarcoCustomDisclaimerAccepted`，随后显示带搜索栏、Nokia 标志和五个底部标签的原版三维地球页面。回放绑定 `maps/Maps` 窗口、`/usr/bin/maps`、`libQtDeclarative.so.4`、进程号和 E booster 的 `BOOST app=22` 派发，然后返回 Home。截取画面以完整地球边界 `(95, 305, 385, 595)` 屏蔽地球区域，逐像素锁定其外全部画面，并用二值掩码锁定完整地球轮廓。原版地球照明随主机 UTC 昼夜变化：固定为 01:51 UTC 的捕获逐值复现了此前的暗色地球，而 07:45 UTC 捕获更亮，且变化只在地球球体内。第一轮曾改为要求非退化的纹理颜色多样性、通道均值和亮度方差，不再使用固定亮度均值；第二轮 Review 随后改为下文所述的严格动态模型。已验证首次提示和地球渲染；未尝试地图瓦片下载、搜索、路线规划、定位或诺基亚账户登录。
 
 地图填入第四行第一列；账户、设置、计算器、文档、订阅源、备忘和用户指南各后移一位，当时 Home 有 20 个应用，用户指南结束第五行，日历仍在第二行。Home 主体参考值按配对捕获更新，带遮罩的状态菜单参考值由 40 帧桌面回放重新采样；40 张画面、更新后的 Home 与遮罩画面以及此前应用页面均匹配。三次桌面回放各自碰到此前记录过的间歇时序检查（首次 Maliit 键盘采样两次、通讯录关闭序列一次）；这些检查和其时序均未修改。该轮未更新常驻「电源管理」图标的参考值。
 
 2026 年 12 月 18 日，两轮干净的配对 RAM 回放通过了地图专项和 `verify.py --capture --require-hardware --probe maps`。每轮收到 6 张截图，均在 96 秒后到达 fastboot，仍使用 A 槽且 A/B 状态未变。原版 invoker 和 E booster 启动了 `/usr/bin/maps`，进程拥有 `maps/Maps` 窗口并加载 `libQtDeclarative.so.4`，截取画面匹配固定的地图参考值。脚本启动、触控和显示缓冲区回读不能确认实际屏幕可见性或手指触控。
 
-第一轮 Review 中 `v198` 在 07:45 UTC 未通过旧页面基准：原版地球按当前 UTC 绘制昼夜照明，亮度与 01:51 UTC 的参考不同。固定回 01:51 UTC 的诊断构建 `v225` 逐值复现了旧均值，而分别撤销 P2-7、P2-6 和 EGL 窗口改动的诊断构建仍保持较亮的白天画面。验收现在屏蔽完整地球边界，逐像素固定其外全部画面与完整轮廓，并要求两种照明状态都具备非退化地球纹理。2026 年 12 月 18 日 `v226 --probe maps` 通过完整 6 帧回放，`v211 --probe maps_clean` 以刷新后的完整轮廓锁定参考通过干净账户页与锁定生命周期。
+第一轮 Review 中 `v198` 在 07:45 UTC 未通过旧页面基准：原版地球按当前 UTC 绘制昼夜照明，亮度与 01:51 UTC 的参考不同。固定回 01:51 UTC 的诊断构建 `v225` 逐值复现了旧均值，而分别撤销 P2-7、P2-6 和 EGL 窗口改动的诊断构建仍保持较亮的白天画面。第一轮验收屏蔽完整地球边界，逐像素固定其外全部画面与完整轮廓，并要求两种照明状态都具备非退化地球纹理；第二轮 Review 进一步收紧了球体内部检查（见下文）。2026 年 12 月 18 日 `v226 --probe maps` 通过完整 6 帧回放，`v211 --probe maps_clean` 以刷新后的完整轮廓锁定参考通过干净账户页与锁定生命周期。
+
+第二轮 Review 后，粗粒度的球体内部检查改为严格动态模型。验收仍逐像素固定球体外全部画面、完整轮廓与 50% 锁定遮罩；球体内部比对 2×2 网格的空间色度图（拒绝反色、通道交换、纹理错位或错误纹理），并按捕获 UTC 用原版固定管线的饱和照明模型 `min(1, AMBIENT + max(0, N·S))` 缩放固定亮度网格，环境光、赤纬、倾斜和相位参数由已验证捕获拟合。主机负向测试覆盖反色、通道交换、错位、错误纹理、锁定/未锁定亮度替换以及错误 UTC；锁定帧使用各自的页面固定值与 50% 遮罩照明范围。
+
+2026 年 12 月 18 日 `v361 --probe maps` 与 `v366 --probe maps_clean` 通过完整硬件和镜像核验：页面精确固定、严格色度/亮度网格、完整轮廓、50% 锁定遮罩、干净账户提示及取消/恢复/重开生命周期均通过。
+
+最终源码再次通过 `v384 --probe maps` 相同检查。
 
 另行验证的干净普通桌面探针（`--probe maps_clean`）保持原厂 GConf（`SsoAuthRequired=true`）、不传额外启动参数，并通过原版 Home 图标与 desktop 入口启动。首次启动在 `maps/Maps` 上方显示原版 `oviplugin/Oviplugin` 中文诺基亚账户窗口（`BOOST app=30`），未输入或伪造任何凭据。点击原版返回箭头 (40, 820) 关闭账户窗口后，未修改的 Maps QML 仍在三维地球页面上保留 `appState.ssoEnabled` 的 50% 锁定遮罩（用原版地球遮罩页面、完整轮廓与非退化纹理检查核对）。最小化回 Home 后再点 Home 图标会复用同一单实例 Maps 窗口/PID 和锁定状态；重复操作仍复用同一窗口。由此确认了诺基亚账户提示、取消流程、后台恢复和重复单实例启动，未伪造登录状态，也未修改 QML。隐私条款页面和可用的地球主页面仍只在隔离专项的 `SsoAuthRequired=false` 预置下验证（或需历史上在线诺基亚账户登录成功，离线不可用），该限制与隔离诊断分别说明。2026 年 12 月 18 日 `v155 --probe maps_clean` 通过账户页、锁定地球页、进程/窗口属主和完整生命周期检查。
 
@@ -377,7 +389,11 @@ Home 通过原版 [mail.desktop](launcher.py) 在「信息」和「日历」之�
 
 未修改的 `/usr/bin/drive-qml` 带有优先于 `LD_LIBRARY_PATH` 的 `DT_RPATH=/usr/lib`，会加载原版 PowerVR EGL 库。应用级 GLES 适配层现通过 `FAJITA_APP_GL_PRELOAD` 在既有 paint/raster 构造函数清除 `LD_PRELOAD` 后保留在 Home 的子进程环境中（见[应用级 GLES](services.zh-CN.md#应用级-gles)）；驾驶的 QtOpenGL/QGLWidget 路径随后经应用 worker broker 创建 854 × 480 EGL 表面。
 
-驾驶填入第四行第二列，位于地图之后；账户、设置、计算器、文档、订阅源、备忘和用户指南各后移一位。Home 现在有 21 个应用，启动器可纵向滚动，并在第 471–474 列显示临时滚动条；Home 主体和区域参考值与临时日历图标一同屏蔽该区域，日历仍在第二行。Home 主体和带遮罩的状态菜单参考值均按配对回放重新采样，此前应用页面均匹配。两次 40 帧桌面回放各自碰到此前记录过的间歇时序检查（首次 Maliit 键盘采样一次、通讯录关闭序列一次）；仅跳过该已知检查时，40 张画面、更新后的 Home、屏蔽滚动条的铃声与遮罩画面以及此前应用页面均匹配，这些检查和时序也均未修改。常驻「电源管理」图标现为第一屏之外的第 22 项，其既有参考值尚未更新。
+第二轮 Review 后，干净首启专项核验首次账户、最小化恢复、取消退出与重开生命周期：分别记录 account、resume、reopen 的 Drive/Ovi 窗口归属，要求 resume 复用同一 Drive 进程与窗口，reopen 使用新的 Drive PID 且仍为原版 `/usr/bin/drive-qml` 与 `libQtDeclarative.so.4`，每个阶段的 `com.nokia.Drive` D-Bus 所有者匹配该阶段进程，并核验原版 `oviplugin/Oviplugin` 窗口及其由 `/usr/lib/AccountSetup/bin/oviplugin` 映射加载 `libQtDeclarative.so.4` 的 applauncherd 进程；两次取消后 Drive 和 Ovi 账户进程都必须退出（`gone=1`、`ovi_gone=1`、无 Ovi 窗口）。仅在伴随新进程与 D-Bus 归属核验时允许 X11 窗口 ID 被系统合法复用。
+
+2026 年 12 月 18 日 `v367 --probe drive` 与 `v369 --probe drive_clean` 通过硬件与镜像核验，包括重开后的进程、窗口、Ovi 账户与 D-Bus 身份及两次取消退出检查。
+
+驾驶填入第四行第二列，位于地图之后；账户、设置、计算器、文档、订阅源、备忘和用户指南各后移一位。Home 现在有 21 个应用，启动器可纵向滚动，并在第 471–474 列显示临时滚动条；Home 主体和区域参考值与临时日历图标一同屏蔽该区域，日历仍在第二行。Home 主体和带遮罩的状态菜单参考值均按配对回放重新采样，此前应用页面均匹配。两次 40 帧桌面回放各自碰到此前记录过的间歇时序检查（首次 Maliit 键盘采样一次、通讯录关闭序列一次）；仅跳过该已知检查时，40 张画面、更新后的 Home、屏蔽滚动条的铃声与遮罩画面以及此前应用页面均匹配，这些检查和时序也均未修改。常驻「电源管理」图标现为第一屏之外的第 22 项，其既有参考值尚未更新。第一轮 Review 整改后改按统一 launcher_grid.py 网格在第六行第二列（中心坐标 (183, 840)）核验。
 
 2026 年 12 月 18 日，两轮干净的配对 RAM 回放通过了驾驶专项和 `verify.py --capture --require-hardware --probe drive`。每轮收到 7 张截图，分别在 103 和 105 秒后到达 fastboot，仍使用 A 槽且 A/B 状态未变。原版 Home 启动、首次条款对话框、「继续」触点、导航页面和 `com.nokia.Drive` 所有者均匹配；脚本触控和显示回读不能确认实际屏幕可见性或手指触控。
 
@@ -433,6 +449,12 @@ PR1.3 的 `commhistoryd` 通过 Telepathy 观察者接收事件，使用 `libcom
 使用相同程序和硬件包的另一份独立桌面构建通过完整验收。首次键盘采样在 30801 毫秒时吻合。8 次采样、40 张画面、通讯录关闭与复用、剪贴板传递、生日创建与删除均通过。两次桌面回放返回时 A/B 状态均未变化。间歇性时序差异仍待定位。交互和常驻候选镜像均对照相同的 6630 个原版输入通过离线验收，均未安装。
 
 Review 后把键盘竞态定位为：Maliit 最终绘制的边缘像素在 30.78–30.86 秒间到达，而首采样固定为 30.8 秒；此前 200 毫秒静默门控会被动画帧之间的停顿误导。回放现在等待键盘自身三个边缘像素连续两次达到已绘制稳定值，保留 30.8 秒下界、全部八次相对偏移和精确检查；若边缘始终不出现则超时失败。通讯录关闭仍以原版 Unmap 事件为准，并保留已记录的瞬时 mapped=1 竞态处理。连续三个完整标准桌面构建 `v145`、`v146`、`v147` 通过了 40 张画面、全部八次键盘采样、通讯录关闭/重开、30 张照片索引、环境光、总线/属主和硬件返回检查，A/B 未变。此前 RSS、Office 的环境光时间戳失败发生在持续 0 lux 时：原版 ALS 通道初始缓存为 0 且只转发变化；正常环境光下的运行均收到两个时间戳。验收仍要求两个时间戳，未放宽；持续黑暗仍是原版服务的环境相关限制。
+
+第二轮 Review 后，键盘采样不再等待目标像素匹配后才开始：`inspect_keyboard` 以首次键盘窗口生命周期事件（`WM key_map`）为锚点，在映射后 1400 毫秒加原有用例偏移 {0, 500, 700, 900, 1100, 1300, 1600, 4300} 毫秒采样。回放要求 29.5–30.5 秒唯一映射事件、各间隔误差在 ±200 毫秒内、键盘/通讯录/显示边缘精确值，以及第 7、8 次采样的通讯录与键盘边缘稳定检查。
+
+2026 年 12 月 18 日 `v365` 完整桌面验收通过，唯一键盘映射事件、全部 8 次定时采样和 40 张画面均匹配。
+
+最终清理前 `v365` 也通过完整桌面验收。最终源码随后连续三个完整桌面构建 `v386`、`v387`、`v388` 全部通过：40 张画面、唯一键盘映射事件与 8 次采样、通讯录关闭/重开、30 张照片索引、环境光、总线/属主和硬件返回检查均通过，A/B 未变。
 
 ## 原版文件索引
 
