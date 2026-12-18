@@ -321,6 +321,14 @@ Home 通过原版 [mail.desktop](launcher.py) 在「信息」和「日历」之�
 
 2026 年 12 月 18 日，两轮干净的配对 RAM 回放通过了同步专项和 `verify.py --capture --require-hardware --probe sync`。每轮收到 6 张截图，分别在 97 和 95 秒后返回 fastboot，仍使用 A 槽且 A/B 状态未变。原版 `sync-ui` 进程拥有 `com.nokia.syncui` 并加载了 `libsyncwidget.so.0` 与 `libsynctransferui.so.0`；截图显示带「增加设备」按钮的空状态页面，最后一次滑动返回 Home。专项使用脚本启动和触控以及显示缓冲区回读，未验证配置、设备配对、守护进程同步、蓝牙、备份或在线服务。
 
+## 分享
+
+原版 `share-ui.desktop` 入口不在 MeeGo 主屏显示（`NotShowIn=X-MeeGo`）；固件服务文件 `com.nokia.ShareUi.service` 通过 M booster 携带分享启动图执行 `/usr/bin/share-ui --service`。会话策略开放 `com.nokia.ShareUi` 以及原版 `MApplicationService` 用于单实例派发的 `com.nokia.share-ui` 名称，启动白名单包含 `/usr/bin/share-ui`。[输入锁](inputs.json)锁定 `/usr/bin/share-ui`、`/etc/share-ui.conf`、`/usr/lib/share-ui/implementations/libdefault.so`（内容为原版 `libnokia-share-ui.so` 符号链接目标）以及 `libnokia.so`、`libmms-share-plugin.so` 插件。原版 `libwebupload.so` 引用了未定义的 `_ZN15WebUploadMethod12pageFinishedEv` 符号，因此未纳入，在线发布功能不可用。同时选取基础主题 `libnokia-share-widgets`、`images/sharing` 缩略图背景、`icon-l-sharing-*` 图标、分享启动图和 `common` 语言包。
+
+[隔离回放](share.py)无法点按隐藏的启动入口，因此与桌面回放一样先向会话的 `MyDocs/Pictures` 种入原版 JPEG 供 Tracker 索引，再用 `file://` 项目执行原版 invoker 命令。截取的分享页显示原版预览和文件信息、「取消」、彩信与蓝牙两行以及「新帐户」按钮。检查绑定 `share-ui/Share-ui` 窗口、boost 进程及已加载的 `libshare-widgets.so.0` 和 `libshare-ui-common.so.0` 模块，以及 `com.nokia.share-ui` 的 D-Bus 所有者，随后最小化返回 Home。未调用 D-Bus `share()` 接口，未执行分享、彩信或蓝牙传输、新建账户或在线发布，也未验证其他插件项。该隐藏应用不改变主屏布局和已有参考值。
+
+2026 年 12 月 18 日，两轮干净的配对 RAM 回放通过了分享专项和 `verify.py --capture --require-hardware --probe share`。每轮收到 6 张截图，分别在 98 和 99 秒后到达 fastboot，仍使用 A 槽且 A/B 状态未变。原版 boost 后的 share-ui 进程加载了 `libshare-widgets.so.0` 和 `libshare-ui-common.so.0`，拥有 `com.nokia.share-ui`，并生成相同的分享页面哈希；最后一次触控返回 Home。脚本启动、触控和显示缓冲区回读不能确认实际屏幕可见性或手指触控。
+
 ## 订阅源
 
 [原版启动入口](launcher.py)指定了 `com.nokia.FeedReader`。Home 通过会话 D-Bus 激活应用。固件服务文件经 M booster 启动 `/usr/bin/feedreader -service`，使用原版两张启动图。桌面文件中占位的 `Exec` 保持原样。接入订阅源时，Home 把它排在计算器和备忘录之间。原有 14 个应用的图标和文字均与原先像素一致，包括位置移动的两个应用。拉下状态菜单后，遮罩深浅随位置变化。新参考值覆盖下半屏，包括三个发生变化的位置。

@@ -6,7 +6,7 @@ from image import require, sha
 APPS = tuple('usr/bin/'+name for name in ('calc', 'notes', 'clock', 'organiser', 'duicontrolpanel.launch',
                                          'contacts', 'gallery', 'music-suite', 'userguide',
                                          'call-history', 'messaging-ui', 'camera-ui', 'grob', 'search',
-                                         'feedreader', 'office-tools', 'video-suite', 'accounts-ui', 'fenix', 'sync-ui'))
+                                         'feedreader', 'office-tools', 'video-suite', 'accounts-ui', 'fenix', 'sync-ui', 'share-ui'))
 SETUP_APPS = tuple('usr/lib/AccountSetup/bin/'+name for name in (
     'caldavplugin', 'emailplugin', 'facebookplugin', 'flickrplugin', 'genericplugin', 'googleplugin',
     'mfeplugin', 'oviplugin', 'sipplugin', 'skypeplugin', 'twitterplugin', 'youtubeplugin'))
@@ -29,6 +29,10 @@ RUNTIME = {
 
 SPLASH = 'usr/share/themes/blanco/meegotouch/images/splash/meegotouch-'
 ENTRIES = {
+    'usr/share/applications/share-ui.desktop':
+        '8964a811994f2f83cef5fb19f76a010e325b400eac6cf355492625dde94281a9',
+    'usr/share/dbus-1/services/com.nokia.ShareUi.service':
+        '9df2647ab3edf8f5c56e4f2ed64db99dd6126281a9179867eea0130c5f8d5576',
     'usr/share/applications/sync-ui.desktop':
         'e3535cfa76d222540e57cb7f13a51d650490fe04804b3f8208cd684e9b27cefe',
     'usr/share/dbus-1/services/com.nokia.syncui.service':

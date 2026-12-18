@@ -385,6 +385,10 @@ def check_elf(tree, scratch):
             todo.append('usr/bin/fenix')
         if name.startswith('usr/lib/qmf/'):
             todo.append('usr/bin/messageserver')
+        if name.startswith('usr/lib/share-ui/'):
+            todo.extend(('usr/bin/share-ui', 'lib/libshare-widgets.so.0'))
+        if name.startswith('usr/lib/transfer-ui/'):
+            todo.append('usr/bin/transfer-ui')
         if name.startswith('usr/lib/ngf/'):
             todo.append('usr/bin/ngfd')
         if name.startswith('usr/lib/meegofeedbackd/'):

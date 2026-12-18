@@ -9,6 +9,7 @@ import video
 import accounts
 import mail
 import sync
+import share
 
 CONTACTS = 'usr/bin/contacts'
 GALLERY = 'usr/bin/gallery'
@@ -97,7 +98,7 @@ PLAYLISTS = tuple('com.nokia.mafw.playlist.'+PLAYLIST_STEM+format(n, 'x')
 # The front page dispatches each document to a separate M booster.
 # These literal names (including 110) come from liboffice-tools-common.
 OFFICE_VIEWERS = tuple('com.nokia.office-tools'+str(n) for n in (*range(1, 10), 110))
-SERVICES = (*APPS.values(), 'com.nokia.accounts-ui', 'com.nokia.syncui', *accounts.PROVIDER_SERVICES, *OFFICE_VIEWERS, 'com.nokia.FeedEventUpdater', 'com.nokia.maemo.meegotouch.Contacts',
+SERVICES = (*APPS.values(), 'com.nokia.accounts-ui', 'com.nokia.syncui', 'com.nokia.ShareUi', 'com.nokia.share-ui', *accounts.PROVIDER_SERVICES, *OFFICE_VIEWERS, 'com.nokia.FeedEventUpdater', 'com.nokia.maemo.meegotouch.Contacts',
             'com.nokia.maemo.meegotouch.VideoSuiteService', 'com.nokia.video.Thumbnailer1',
             'com.nokia.maemo.meegotouch.GalleryInterface', 'org.freedesktop.Tracker1',
             'org.freedesktop.Tracker1.Miner.Files', 'org.freedesktop.Tracker1.Miner.Files.Index',
@@ -123,7 +124,7 @@ MUSIC_FILES = _inputs['music_pack']
 QUICK_FILES = _inputs['quick_launch_pack']
 OFFICE_FILES = _inputs['office_pack']
 OFFICE_LATE = {name: dict(size=pin['size'], sha256=pin['sha256']) for name, pin in OFFICE_FILES.items()}
-LATE = _inputs['desktop_pack'] | MUSIC_FILES | QUICK_FILES | OFFICE_LATE | video.LATE | accounts.LATE | mail.LATE | sync.LATE
+LATE = _inputs['desktop_pack'] | MUSIC_FILES | QUICK_FILES | OFFICE_LATE | video.LATE | accounts.LATE | mail.LATE | sync.LATE | share.LATE
 OFFICE_DATA = {
     'usr/share/kde4/':
         'dbe485ce8872431271cf53602f0acc1d18e23a42188b8a78f2ae32b63018bf78',
@@ -194,7 +195,9 @@ def select(retail, chinese):
     accounts.select(retail, chinese)
     mail.select(retail, chinese)
     sync.select(retail, chinese)
-    for name in ('usr/share/applications/sync-ui.desktop', 'usr/share/dbus-1/services/com.nokia.syncui.service'):
+    share.select(retail, chinese)
+    for name in ('usr/share/applications/sync-ui.desktop', 'usr/share/dbus-1/services/com.nokia.syncui.service',
+                 'usr/share/applications/share-ui.desktop', 'usr/share/dbus-1/services/com.nokia.ShareUi.service'):
         retail.include('/'+name)
     for link, target in SHORTCUTS.items():
         require(retail.resolve('/'+link)[0] == target, 'unexpected quick launch target '+link)
@@ -246,7 +249,7 @@ def select(retail, chinese):
                                                      'libcontentmanager', 'libmcontentwidgets', 'librecipients-editor2',
                                                      'libvideo-widget-meegotouch', 'libvsvideowidget',
                                                      'libvideosuitesettings', 'video', 'libemoticontransform0',
-                                                     'libAccountPlugin', 'libNAccountPlugin', 'libSignOnUI', 'mail', 'emailplugin', 'synchronization'))
+                                                     'libAccountPlugin', 'libNAccountPlugin', 'libSignOnUI', 'mail', 'emailplugin', 'synchronization', 'libnokia-share-widgets', 'libnokia-transfer-widgets', 'libtransfereventextension'))
     base = '/usr/share/themes/blanco/meegotouch/'
     retail.include('/usr/share/themes/base/meegotouch/icons/icon-m-web-search-generic.png')
     retail.include(base+'images/splash/meegotouch-search-splash.jpg')
@@ -270,21 +273,21 @@ def select(retail, chinese):
                  'icon-l-documents', 'icon-l-maps', 'icon-l-ovi-music'):
         retail.include(base+'icons/'+name+'.png')
     retail.include(base+'images/video/meegotouch-video-background.png')
-    retail.subtree(base+'images', lambda n: n in APPS or n in ('music', 'callui', 'empty-state-background', 'search', 'feeds-ui', 'accounts-ui', 'synchronization-ui'))
+    retail.subtree(base+'images', lambda n: n in APPS or n in ('music', 'callui', 'empty-state-background', 'search', 'feeds-ui', 'accounts-ui', 'synchronization-ui', 'sharing'))
     retail.subtree(base+'images/splash',
                    lambda n: n.startswith(('meegotouch-gallery-', 'meegotouch-user-guide-',
-                                           'meegotouch-office-tools-', 'meegotouch-music-', 'meegotouch-accounts-', 'meegotouch-email-')))
+                                           'meegotouch-office-tools-', 'meegotouch-music-', 'meegotouch-accounts-', 'meegotouch-email-', 'meegotouch-sharing-')))
     retail.subtree(base+'icons', lambda n: re.match(
         r'icon-[lsm]-(contact|gallery|photo|image|user-guide|favorite|favourite|volume|alarm|'
         r'telephony|browser|grob|conversation|messaging|camera|content-call|content-chat|'
         r'music|media|play|pause|shuffle|repeat|add-|album|artist|song|'
         r'content-avatar|content-photoalbum|telephony-contact|common-video-playback|viewfinder-camera|'
-        r'common-search|common-add|common-favorite|call|chat|email|mail|fenix|voicemail|sms|invitation|telephony-add|videos-tv)', n))
+        r'common-search|common-add|common-favorite|call|chat|email|mail|fenix|voicemail|sms|invitation|telephony-add|videos-tv|sharing|share|transfer|notification-transfer)', n))
     langs = 'en(_US)?|zh' if chinese else 'en(_US)?'
     catalogs = ('contacts|gallery|volume|status|music|telephony|messaging|camera|grob|'
                 'recipientedit|content-item|officetools|feeds|search|tagging|locationfw|accountssso|saveas|'
                 'video|videosuitesettings|mail|google|ovi|twitter|facebook|activesync|calendar|flickr|picasa|'
-                'youtube|dropbox|skype|transfer|synchronization')
+                'youtube|dropbox|skype|transfer|synchronization|common')
     retail.subtree('/usr/share/l10n/meegotouch',
                    lambda n: re.fullmatch(rf'({catalogs})(_({langs}))?\.qm', n))
 
@@ -475,7 +478,7 @@ def verify(tree, meta):
             not any(token in service for token in (b'firstTimeLaunch', b'first_run=', b'faceRecognition',
                                                     b'org.harmattan.Fajita.Desktop', b'fajita-settings')) and
             b'/bin/events' not in init and (b'/etc/media.rq' in init) == music and
-            (b'/home/user/MyDocs/Pictures' in init) == bool(meta.get('desktop_check')) and
+            (b'/home/user/MyDocs/Pictures' in init) == (bool(meta.get('desktop_check')) or meta.get('probe') == 'share') and
             (b'nfo:width 480 ; nfo:height 854 ; nie:contentCreated ?date' in init) == bool(meta.get('desktop_check')) and
             (b'/usr/bin/tracker-sparql' in init) == bool(query) and
             b'TrackerReadAccess' in adapter and b'TrackerWriteAccess' in adapter and

@@ -4312,5 +4312,32 @@
       "size": 1,
       "source": "/usr/share/synchronization/themes/synchronization.conf"
     }
+  },
+  "share_pack": {
+    "etc/share-ui.conf": {
+      "sha256": "f8a0db3ce8dd34db93bc8252a26fed85428ac91654be7d2e77e1fd5acf51a36f",
+      "size": 161,
+      "source": "/etc/share-ui.conf"
+    },
+    "usr/bin/share-ui": {
+      "sha256": "b5ba9a3d4e8d38e9e3b7d496037eaa0642a2aa1caee7d535c99712135aa8fa2e",
+      "size": 47632,
+      "source": "/usr/bin/share-ui"
+    },
+    "usr/lib/share-ui/implementations/libdefault.so": {
+      "sha256": "b251357d2d12ea4022a959047142d2ce40198f9f67be534d61001b535daf8b08",
+      "size": 32076,
+      "source": "/usr/lib/share-ui/implementations/libnokia-share-ui.so"
+    },
+    "usr/lib/share-ui/plugins/libmms-share-plugin.so": {
+      "sha256": "f8621f6a7eb2d0591f1715a8efc3e2300538f9818fc21dd55b30e1a0f9444532",
+      "size": 39336,
+      "source": "/usr/lib/share-ui/plugins/libmms-share-plugin.so"
+    },
+    "usr/lib/share-ui/plugins/libnokia.so": {
+      "sha256": "fdb7b9b3ebebe548408ddf07e9022d0f5a0e78ed74f6078577126c5e24c6b975",
+      "size": 81076,
+      "source": "/usr/lib/share-ui/plugins/libnokia.so"
+    }
   }
 }

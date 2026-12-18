@@ -102,7 +102,7 @@ static int seed_documents(void) {
 }
 #endif
 
-#ifdef DESKTOP_CHECK
+#if defined(DESKTOP_CHECK) || defined(PROBE_SHARE)
 /* The Gallery may edit and delete its pictures. Copy the stock JPEGs into
  * the session tmpfs as the desktop user, keeping the lock assets intact. */
 static int seed_pictures(void) {

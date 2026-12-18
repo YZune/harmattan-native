@@ -64,7 +64,7 @@ static void ui_tap(int x, int y) {
 
 #if defined(SETTINGS_CHECK) || defined(APPS_CHECK) || defined(DESKTOP_CHECK) || \
     defined(PROBE_KEYBOARD) || defined(PROBE_FEEDBACK) || defined(PROBE_SEARCH) || \
-    defined(PROBE_OFFICE) || defined(PROBE_VIDEO) || defined(PROBE_ACCOUNTS) || defined(PROBE_MAIL) || defined(PROBE_SYNC) || defined(PROBE_FEEDS) || defined(PROBE_HISTORY) || defined(PROBE_DENSITY) || defined(PROBE_RASTER)
+    defined(PROBE_OFFICE) || defined(PROBE_VIDEO) || defined(PROBE_ACCOUNTS) || defined(PROBE_MAIL) || defined(PROBE_SYNC) || defined(PROBE_SHARE) || defined(PROBE_FEEDS) || defined(PROBE_HISTORY) || defined(PROBE_DENSITY) || defined(PROBE_RASTER)
 static unsigned long owner_pid(Window window) {
     Atom key = XInternAtom(d, "_NET_WM_PID", True), type;
     unsigned char *data = NULL;
@@ -227,6 +227,18 @@ static void ui_save(const char *label) {
             int fd = open("/run/video-played", O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
             if (fd < 0)
                 printf("UI_TEST failed=video-marker\n");
+            else
+                close(fd);
+        }
+    }
+#endif
+#ifdef PROBE_SHARE
+    if (front == SHARE_UI_APP) {
+        printf("WM share=%s pid=%lu\n", label, owner_pid(win[front]));
+        if (!strcmp(label, "share")) {
+            int fd = open("/run/share-viewed", O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+            if (fd < 0)
+                printf("UI_TEST failed=share-marker\n");
             else
                 close(fd);
         }
@@ -656,6 +668,10 @@ static void ui_check(long now) {
 #ifdef PROBE_SYNC
     if (front == SYNC_UI_APP && expected == DESKTOP && op->label && !strcmp(op->label, "sync"))
         expected = SYNC_UI_APP;
+#endif
+#ifdef PROBE_SHARE
+    if (front == SHARE_UI_APP && expected == DESKTOP && op->label && !strcmp(op->label, "share"))
+        expected = SHARE_UI_APP;
 #endif
     if (front != expected) {
         printf("UI_TEST failed=foreground\n");

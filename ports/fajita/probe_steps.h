@@ -18,6 +18,9 @@
     PRESS(31100, 90, 35), SNAP(33700, discarded),
     PRESS(34300, 228, 186), SNAP(35900, chosen),
     PRESS(36400, 390, 35), SNAP(38500, applied),
+#elif defined(PROBE_SHARE)
+    {13200, MAPS, NULL, 0, 0, 0, 0}, SNAP(30000, share),
+    LEAVE(35000), SNAP(39000, final_home),
 #elif defined(PROBE_SYNC)
     {13200, MAPS, NULL, 0, 0, 0, 0}, SNAP(30000, sync),
     LEAVE(35000), SNAP(39000, final_home),

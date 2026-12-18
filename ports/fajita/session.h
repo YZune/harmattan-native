@@ -77,7 +77,7 @@ static pid_t screen_service, timed_pid, store, renderer;
 static pid_t system_bus_pid, session_bus_pid, config_pid, sensor_pid;
 #if defined(PROBE_LOCK)
 #define SENSOR_WINDOW "--lock"
-#elif defined(PROBE_OFFICE) || defined(PROBE_FEEDS) || defined(PROBE_VIDEO) || defined(PROBE_ACCOUNTS) || defined(PROBE_MAIL) || defined(PROBE_SYNC) || defined(PROBE_DENSITY) || defined(MOTION_CHECK) || defined(POWER_CHECK)
+#elif defined(PROBE_OFFICE) || defined(PROBE_FEEDS) || defined(PROBE_VIDEO) || defined(PROBE_ACCOUNTS) || defined(PROBE_MAIL) || defined(PROBE_SYNC) || defined(PROBE_SHARE) || defined(PROBE_DENSITY) || defined(MOTION_CHECK) || defined(POWER_CHECK)
 /* Include the bright application pages after the dark launcher. */
 #define SENSOR_WINDOW "--display"
 /* The ALS channel can stay at its initial zero through startup.
@@ -218,7 +218,7 @@ static pid_t launch(const char *name, char *const args[]) {
         if (!strcmp(args[0], "/usr/lib/tracker/tracker-miner-fs") && !seed_videos())
             _exit(124);
 #endif
-#ifdef DESKTOP_CHECK
+#if defined(DESKTOP_CHECK) || defined(PROBE_SHARE)
         if (!strcmp(args[0], "/usr/lib/tracker/tracker-miner-fs") && !seed_pictures())
             _exit(124);
 #endif
@@ -1083,6 +1083,15 @@ static void check_view(void) {
     if (checked && !unlink("/run/feeds-read"))
         run("PR1.3 feed read", (char *[]){"/bin/feeds-check", "read", NULL}, "FEEDS stage=read");
 #endif
+#ifdef PROBE_SHARE
+    if (checked && !unlink("/run/share-viewed")) {
+        int shpid = boosted("/usr/bin/share-ui", "Share", "libshare-widgets.so.0");
+        if (shpid > 1)
+            boosted_module(shpid, "/usr/bin/share-ui", "ShareCommon", "libshare-ui-common.so.0");
+        run("PR1.3 Share service", (char *[]){"/usr/bin/qdbus", "org.freedesktop.DBus", "/org/freedesktop/DBus",
+            "org.freedesktop.DBus.GetConnectionUnixProcessID", "com.nokia.share-ui", NULL}, NULL);
+    }
+#endif
 #ifdef PROBE_SYNC
     if (checked && !unlink("/run/sync-viewed")) {
         int spid = boosted("/usr/bin/sync-ui", "Sync", "libsyncwidget.so.0");
@@ -1165,6 +1174,9 @@ static void check_view(void) {
 #endif
 #ifdef PROBE_NAME
         say("PROBE case=" PROBE_NAME " isolated=1\n");
+#endif
+#ifdef PROBE_SHARE
+        launch("/tmp/share.log", (char *[]){"/usr/bin/invoker", "--type=m", "/usr/bin/share-ui", "file:///home/user/MyDocs/Pictures/Jeremy_Dower.jpg", NULL});
 #endif
 #ifdef PROBE_SYNC
         launch("/tmp/sync.log", (char *[]){"/usr/bin/invoker", "--type=m", "/usr/bin/sync-ui", NULL});
