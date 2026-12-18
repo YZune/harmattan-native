@@ -12,6 +12,7 @@ import sync
 import share
 import transfer
 import maps
+import drive
 
 CONTACTS = 'usr/bin/contacts'
 GALLERY = 'usr/bin/gallery'
@@ -100,7 +101,7 @@ PLAYLISTS = tuple('com.nokia.mafw.playlist.'+PLAYLIST_STEM+format(n, 'x')
 # The front page dispatches each document to a separate M booster.
 # These literal names (including 110) come from liboffice-tools-common.
 OFFICE_VIEWERS = tuple('com.nokia.office-tools'+str(n) for n in (*range(1, 10), 110))
-SERVICES = (*APPS.values(), 'com.nokia.accounts-ui', 'com.nokia.syncui', 'com.nokia.ShareUi', 'com.nokia.share-ui', 'com.meego.transferui', 'com.meego.transfer-ui.interface', 'com.ovi.maps', *accounts.PROVIDER_SERVICES, *OFFICE_VIEWERS, 'com.nokia.FeedEventUpdater', 'com.nokia.maemo.meegotouch.Contacts',
+SERVICES = (*APPS.values(), 'com.nokia.accounts-ui', 'com.nokia.syncui', 'com.nokia.ShareUi', 'com.nokia.share-ui', 'com.meego.transferui', 'com.meego.transfer-ui.interface', 'com.ovi.maps', 'com.nokia.Drive', *accounts.PROVIDER_SERVICES, *OFFICE_VIEWERS, 'com.nokia.FeedEventUpdater', 'com.nokia.maemo.meegotouch.Contacts',
             'com.nokia.maemo.meegotouch.VideoSuiteService', 'com.nokia.video.Thumbnailer1',
             'com.nokia.maemo.meegotouch.GalleryInterface', 'org.freedesktop.Tracker1',
             'org.freedesktop.Tracker1.Miner.Files', 'org.freedesktop.Tracker1.Miner.Files.Index',
@@ -126,7 +127,7 @@ MUSIC_FILES = _inputs['music_pack']
 QUICK_FILES = _inputs['quick_launch_pack']
 OFFICE_FILES = _inputs['office_pack']
 OFFICE_LATE = {name: dict(size=pin['size'], sha256=pin['sha256']) for name, pin in OFFICE_FILES.items()}
-LATE = _inputs['desktop_pack'] | MUSIC_FILES | QUICK_FILES | OFFICE_LATE | video.LATE | accounts.LATE | mail.LATE | sync.LATE | share.LATE | transfer.LATE | maps.LATE
+LATE = _inputs['desktop_pack'] | MUSIC_FILES | QUICK_FILES | OFFICE_LATE | video.LATE | accounts.LATE | mail.LATE | sync.LATE | share.LATE | transfer.LATE | maps.LATE | drive.LATE
 OFFICE_DATA = {
     'usr/share/kde4/':
         'dbe485ce8872431271cf53602f0acc1d18e23a42188b8a78f2ae32b63018bf78',
@@ -200,9 +201,11 @@ def select(retail, chinese):
     share.select(retail, chinese)
     transfer.select(retail, chinese)
     maps.select(retail, chinese)
+    drive.select(retail, chinese)
     for name in ('usr/share/applications/sync-ui.desktop', 'usr/share/dbus-1/services/com.nokia.syncui.service',
                  'usr/share/applications/share-ui.desktop', 'usr/share/dbus-1/services/com.nokia.ShareUi.service',
-                 'usr/share/applications/transfer-ui.desktop', 'usr/share/dbus-1/services/com.meego.transferui.service'):
+                 'usr/share/applications/transfer-ui.desktop', 'usr/share/dbus-1/services/com.meego.transferui.service',
+                 'usr/share/applications/nokia-drive-qml.desktop'):
         retail.include('/'+name)
     for link, target in SHORTCUTS.items():
         require(retail.resolve('/'+link)[0] == target, 'unexpected quick launch target '+link)
@@ -276,6 +279,7 @@ def select(retail, chinese):
                  'icon-m-content-feed', 'icon-m-content-feed-inverse',
                  'icon-l-search', 'icon-l-search-main-view', 'icon-s-voicemail', 'icon-l-content-voicemail', 'icon-s-facebook-card-chat',
                  'icon-l-documents', 'icon-l-maps', 'icon-l-maps-main-view', 'icon-m-ovi-service-maps',
+                 'icon-l-drive', 'icon-l-drive-main-view', 'icon-s-common-drive', 'icon-s-common-drive-inverse',
                  'icon-l-ovi-music'):
         retail.include(base+'icons/'+name+'.png')
     retail.include(base+'images/video/meegotouch-video-background.png')
@@ -293,7 +297,7 @@ def select(retail, chinese):
     catalogs = ('contacts|gallery|volume|status|music|telephony|messaging|camera|grob|'
                 'recipientedit|content-item|officetools|feeds|search|tagging|locationfw|accountssso|saveas|'
                 'video|videosuitesettings|mail|google|ovi|twitter|facebook|activesync|calendar|flickr|picasa|'
-                'youtube|dropbox|skype|transfer|synchronization|mapsAppName|common')
+                'youtube|dropbox|skype|transfer|synchronization|mapsAppName|drive|common')
     retail.subtree('/usr/share/l10n/meegotouch',
                    lambda n: re.fullmatch(rf'({catalogs})(_({langs}))?\.qm', n))
 

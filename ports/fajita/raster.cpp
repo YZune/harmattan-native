@@ -14,7 +14,12 @@
 #include "density_view.h"
 #endif
 
-__attribute__((constructor)) static void local_only() { unsetenv("LD_PRELOAD"); }
+__attribute__((constructor)) static void local_only() {
+    if (getenv("FAJITA_APP_GL_PRELOAD"))
+        setenv("LD_PRELOAD", "/usr/lib/fajita-app-gl/libGLESv2.so", 1);
+    else
+        unsetenv("LD_PRELOAD");
+}
 
 /* PR1.3 MWindow sets FullViewportUpdate when it installs its QGLWidget.
  * A Qt 4 raster viewport defaults to partial updates. An image can be

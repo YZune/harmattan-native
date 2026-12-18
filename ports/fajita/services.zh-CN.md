@@ -339,7 +339,7 @@ Home 通过原版 [mail.desktop](launcher.py) 在「信息」和「日历」之�
 
 ## 应用级 GLES
 
-合成器使用的 [ARM32 GLES 客户端与 EGL 窗口](egl-window.c)也通过独立 broker 为应用服务。PID 1 携带 Adreno 渲染节点启动 `/bin/app-gles-hub`，在 `/tmp/fajita-app-gles.sock`（权限 0600，UID 1000）监听。客户端连接后收到一个封口的共享通道，hub 为其派生独立的 `/bin/gles-worker` 并传入 GBM 后端和渲染描述符。会话环境通过 `/usr/lib/fajita-app-gl` 解析 `libGLESv2.so` 与 `libEGL.so`；适配层随 Qt 和 GL 应用加载，但只在初始化 EGL 时连接 broker。它导出 PR1.3 的完整 GLES2 符号集合以及 EGL 窗口、pbuffer、上下文、配置和查询子集；EGL pixmap 表面、客户端缓冲 pbuffer、copy-buffers 和 bind-tex-image 操作返回拒绝。原版合成器继续使用自己的私有适配层和工作进程，不受影响。
+合成器使用的 [ARM32 GLES 客户端与 EGL 窗口](egl-window.c)也通过独立 broker 为应用服务。PID 1 携带 Adreno 渲染节点启动 `/bin/app-gles-hub`，在 `/tmp/fajita-app-gles.sock`（权限 0600，UID 1000）监听。客户端连接后收到一个封口的共享通道，hub 为其派生独立的 `/bin/gles-worker` 并传入 GBM 后端和渲染描述符。会话环境通过 `/usr/lib/fajita-app-gl` 解析 `libGLESv2.so` 与 `libEGL.so`；适配层随 Qt 和 GL 应用加载，但只在初始化 EGL 时连接 broker。它导出 PR1.3 的完整 GLES2 符号集合以及 EGL 窗口、pbuffer、上下文、配置和查询子集；EGL pixmap 表面、客户端缓冲 pbuffer、copy-buffers 和 bind-tex-image 操作返回拒绝。原版合成器继续使用自己的私有适配层和工作进程，不受影响。适配层在 Qt 尚未提供显示连接时会为 `eglGetDisplay(EGL_DEFAULT_DISPLAY)` 打开配置的 X 显示。由于 PR1.3 可执行文件可带优先于 `LD_LIBRARY_PATH` 的 `DT_RPATH=/usr/lib`，Home 会在既有 paint/raster 构造函数清除 `LD_PRELOAD` 后通过 `FAJITA_APP_GL_PRELOAD` 为子进程保留应用适配层；Drive 依赖这一路径。
 
 隔离的 `appgl` 专项只为该探针编译一个 ARM32 EGL/GLES2 诊断客户端。它创建 854 × 480 全屏 X 窗口，编译链接着色器，查询活动 uniform 和 attribute，调用新增标量与查询接口，上传纹理与 VBO，渲染 FBO，绘制全屏棋盘纹理和 FBO 方块后退出，再进行最终 Home 截图。验收绑定 `appgl-test/Appgl-test` 窗口的客户端进程、已加载的 `libGLESv2.so`、`APPGLAPP APPGLTEST result=ok` 行以及工作进程的 `GLES renderer=FD630` 启动与交换计数。未测试屏幕实际可见性或触控。
 
@@ -351,9 +351,21 @@ Home 通过原版 [mail.desktop](launcher.py) 在「信息」和「日历」之�
 
 [隔离回放](maps.py)把原版 GConf 布尔键 `/apps/maps/SsoAuthRequired` 写为 `false`（原版 schema 将其描述为 Maps 和 Drive 的 Embarco/诺基亚账户对话框标志），使离线会话跳过诺基亚账户登录页。原版应用随后显示中文首次启动「条款与隐私保护」对话框；专项触点「接受」，原版 QML 保存 `isEmbarcoCustomDisclaimerAccepted`，随后显示带搜索栏、Nokia 标志和五个底部标签的原版三维地球页面。回放绑定 `maps/Maps` 窗口、`/usr/bin/maps`、`libQtDeclarative.so.4`、进程号和 E booster 的 `BOOST app=22` 派发，然后返回 Home。截取画面逐像素锁定三维地球周围 238 × 286 区域以外的全部像素，用二值掩码锁定地球轮廓，并以四级容差核对地球平均颜色；原版地球在两次启动间的明暗变化最多 8 级。已验证首次提示和地球渲染；未尝试地图瓦片下载、搜索、路线规划、定位或诺基亚账户登录。
 
-地图填入第四行第一列；账户、设置、计算器、文档、订阅源、备忘和用户指南各后移一位，因此 Home 现在有 20 个应用，用户指南结束第五行，日历仍在第二行。Home 主体参考值按配对捕获更新，带遮罩的状态菜单参考值由 40 帧桌面回放重新采样；40 张画面、更新后的 Home 与遮罩画面以及此前应用页面均匹配。三次桌面回放各自碰到此前记录过的间歇时序检查（首次 Maliit 键盘采样两次、通讯录关闭序列一次）；这些检查和其时序均未修改。常驻「电源管理」图标第 21 位的既有参考值尚未更新。
+地图填入第四行第一列；账户、设置、计算器、文档、订阅源、备忘和用户指南各后移一位，当时 Home 有 20 个应用，用户指南结束第五行，日历仍在第二行。Home 主体参考值按配对捕获更新，带遮罩的状态菜单参考值由 40 帧桌面回放重新采样；40 张画面、更新后的 Home 与遮罩画面以及此前应用页面均匹配。三次桌面回放各自碰到此前记录过的间歇时序检查（首次 Maliit 键盘采样两次、通讯录关闭序列一次）；这些检查和其时序均未修改。该轮未更新常驻「电源管理」图标的参考值。
 
 2026 年 12 月 18 日，两轮干净的配对 RAM 回放通过了地图专项和 `verify.py --capture --require-hardware --probe maps`。每轮收到 6 张截图，均在 96 秒后到达 fastboot，仍使用 A 槽且 A/B 状态未变。原版 invoker 和 E booster 启动了 `/usr/bin/maps`，进程拥有 `maps/Maps` 窗口并加载 `libQtDeclarative.so.4`，截取画面匹配固定的地图参考值。脚本启动、触控和显示缓冲区回读不能确认实际屏幕可见性或手指触控。
+
+## 驾驶
+
+原版 [nokia-drive-qml.desktop](launcher.py) 入口显示在 Home 中，位于地图和账户之间，直接执行 `/usr/bin/drive-qml`；被注释的 invoker 行未启用。会话策略开放原版 `MApplicationService` 注册的 `com.nokia.Drive` 名称，启动允许清单和 booster 不变。[输入锁](inputs.json)锁定 `/usr/bin/drive-qml`；构建选取完整的 549 个文件 `/usr/lib/drive-qml` QML、模型、组件和资源树、`drive` 语言包和驾驶图标。`MapsPlugin 1.0`、`noasso 1.0`、`syncshareplugin.imports 1.0`、`QtQuick 1.1` 和 `com.nokia.meego 1.1` 导入由 Maps 模块解析；原厂根文件系统没有 `/usr/share/themes/.../Drive/style/Drive.css`，因此保留原版样式表缺失警告。
+
+原版应用从 `/home/user/.config/Nokia/Drive.ini`（`QSettings::IniFormat`）读取 `GeneralSettings/ssoDone`。隔离回放以用户属主创建该文件并写入 `ssoDone=true`（完成诺基亚账户登录后的持久状态），使离线会话进入原版首次启动「条款与隐私保护」对话框而不是诺基亚账户对话框。触点「继续」后，原版 QML 保存 `serviceAgreedOn`，显示离线空白地图区域、缩放按钮、指南针和仪表板，并报告「正在搜索 GPS」。回放通过点击 Home 图标打开驾驶，并绑定 `nokia-drive-qml/Drive-qml` 窗口、`/usr/bin/drive-qml`、`libQtDeclarative.so.4`、进程号、两行 `WM drive` 和 `com.nokia.Drive` D-Bus 所有者，随后返回 Home。未测试诺基亚账户登录、GPS 定位、地图数据、搜索、路线计算或引导。
+
+未修改的 `/usr/bin/drive-qml` 带有优先于 `LD_LIBRARY_PATH` 的 `DT_RPATH=/usr/lib`，会加载原版 PowerVR EGL 库。应用级 GLES 适配层现通过 `FAJITA_APP_GL_PRELOAD` 在既有 paint/raster 构造函数清除 `LD_PRELOAD` 后保留在 Home 的子进程环境中（见[应用级 GLES](services.zh-CN.md#应用级-gles)）；驾驶的 QtOpenGL/QGLWidget 路径随后经应用 worker broker 创建 854 × 480 EGL 表面。
+
+驾驶填入第四行第二列，位于地图之后；账户、设置、计算器、文档、订阅源、备忘和用户指南各后移一位。Home 现在有 21 个应用，启动器可纵向滚动，并在第 471–474 列显示临时滚动条；Home 主体和区域参考值与临时日历图标一同屏蔽该区域，日历仍在第二行。Home 主体和带遮罩的状态菜单参考值均按配对回放重新采样，此前应用页面均匹配。两次 40 帧桌面回放各自碰到此前记录过的间歇时序检查（首次 Maliit 键盘采样一次、通讯录关闭序列一次）；仅跳过该已知检查时，40 张画面、更新后的 Home、屏蔽滚动条的铃声与遮罩画面以及此前应用页面均匹配，这些检查和时序也均未修改。常驻「电源管理」图标现为第一屏之外的第 22 项，其既有参考值尚未更新。
+
+2026 年 12 月 18 日，两轮干净的配对 RAM 回放通过了驾驶专项和 `verify.py --capture --require-hardware --probe drive`。每轮收到 7 张截图，分别在 103 和 105 秒后到达 fastboot，仍使用 A 槽且 A/B 状态未变。原版 Home 启动、首次条款对话框、「继续」触点、导航页面和 `com.nokia.Drive` 所有者均匹配；脚本触控和显示回读不能确认实际屏幕可见性或手指触控。
 
 ## 订阅源
 

@@ -64,7 +64,7 @@ static void ui_tap(int x, int y) {
 
 #if defined(SETTINGS_CHECK) || defined(APPS_CHECK) || defined(DESKTOP_CHECK) || \
     defined(PROBE_KEYBOARD) || defined(PROBE_FEEDBACK) || defined(PROBE_SEARCH) || \
-    defined(PROBE_OFFICE) || defined(PROBE_VIDEO) || defined(PROBE_ACCOUNTS) || defined(PROBE_MAIL) || defined(PROBE_SYNC) || defined(PROBE_SHARE) || defined(PROBE_TRANSFER) || defined(PROBE_APPGL) || defined(PROBE_MAPS) || defined(PROBE_FEEDS) || defined(PROBE_HISTORY) || defined(PROBE_DENSITY) || defined(PROBE_RASTER)
+    defined(PROBE_OFFICE) || defined(PROBE_VIDEO) || defined(PROBE_ACCOUNTS) || defined(PROBE_MAIL) || defined(PROBE_SYNC) || defined(PROBE_SHARE) || defined(PROBE_TRANSFER) || defined(PROBE_APPGL) || defined(PROBE_MAPS) || defined(PROBE_DRIVE) || defined(PROBE_FEEDS) || defined(PROBE_HISTORY) || defined(PROBE_DENSITY) || defined(PROBE_RASTER)
 static unsigned long owner_pid(Window window) {
     Atom key = XInternAtom(d, "_NET_WM_PID", True), type;
     unsigned char *data = NULL;
@@ -251,6 +251,17 @@ static void ui_save(const char *label) {
             int fd = open("/run/maps-viewed", O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
             if (fd < 0 || dprintf(fd, "%lu", mpid) <= 0 || close(fd))
                 printf("UI_TEST failed=maps-marker\n");
+        }
+    }
+#endif
+#ifdef PROBE_DRIVE
+    if (front == DRIVE_APP) {
+        unsigned long dpid = owner_pid(win[front]);
+        printf("WM drive=%s pid=%lu\n", label, dpid);
+        if (!strcmp(label, "drive")) {
+            int fd = open("/run/drive-viewed", O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+            if (fd < 0 || dprintf(fd, "%lu", dpid) <= 0 || close(fd))
+                printf("UI_TEST failed=drive-marker\n");
         }
     }
 #endif
@@ -720,6 +731,12 @@ static void ui_check(long now) {
     if (front == MAPS_APP && expected == DESKTOP)
         expected = MAPS_APP;
     else if (front == DESKTOP && expected == MAPS_APP && op->label && !strcmp(op->label, "final_home"))
+        expected = DESKTOP;
+#endif
+#ifdef PROBE_DRIVE
+    if (front == DRIVE_APP && expected == DESKTOP)
+        expected = DRIVE_APP;
+    else if (front == DESKTOP && expected == DRIVE_APP && op->label && !strcmp(op->label, "final_home"))
         expected = DESKTOP;
 #endif
     if (front != expected) {

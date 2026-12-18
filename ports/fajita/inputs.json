@@ -4393,5 +4393,12 @@
       "size": 20532,
       "source": "/usr/lib/nokia-maps/NokiaMapsThai.ttf"
     }
+  },
+  "drive_pack": {
+    "usr/bin/drive-qml": {
+      "sha256": "3f9d8d495a3723910e7b098c05a6aed27f8f25558db01c1ab478093f31c468d4",
+      "size": 248044,
+      "source": "/usr/bin/drive-qml"
+    }
   }
 }

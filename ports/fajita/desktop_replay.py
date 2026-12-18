@@ -35,7 +35,7 @@ CLIENTS = ui.SYSTEM_CLIENTS | ui.KEYBOARD_CLIENTS | ui.sysuid.MENU_CLIENTS | {
 # Stable PR1.3 regions in logical coordinates. Keep time, blinking caret,
 # status indicators and scroll position outside the exact comparisons.
 REGIONS = {
-    'home': ((0, 36, 480, 854), '23ff1e245f5cedbbe964b25a7f86882497e604d624fe67fd4b54553d80778421'),
+    'home': ((0, 36, 480, 854), '94c55c2c138bab58eb7c7e10c7d84eb2d6a578235dfe9590762569cffd4490f1'),
     'book_intro': ((0, 36, 480, 854), '4103987c172c9922b6df9ef1451c401f56a2573ec3f9b2b2a56c7bc9e4ed86a7'),
     'phone': ((0, 36, 480, 854), '6e0b2ea7943cf41b12025619eb4d33c264bc3154e4fd5af5a9c82b4d82c764e7'),
     'messages': ((0, 36, 480, 854), 'ae67a68e9a65be99365119ccc9ce9cfbf29ddcf7be081b6cc7a83ce4cfad209a'),
@@ -71,7 +71,7 @@ SLIDERS = {
     'muted': '5c2fb5279e25584ed6bd1110c3eaba60c61355b0ce08576f168109b308001fc2',
 }
 CONNECTIONS = 'e8c1e66f4ef92c6f283f8e3f90245ea661fff7e60186daa6338f74bb0753239d'
-SHADED_HOME = '0002c67e53c23b2d5427a92dc5abde2337b298a093bed4c4d2f908467bc1318b'
+SHADED_HOME = '4fa9d57c734880bde5e4ab25391eec0fb4a28c1ad64db07c244beca2f6b19e67'
 RINGER = {
     'key_down': '1406fdeec9681b192343f16c60cbd1c5a824a7b5f579804760880ff75ed55e7d',
     'key_up': '9252f3a8cb3087140850bdf92f33080388ad4801f7b847c599df84a3d114c7e5',
@@ -88,7 +88,8 @@ def check_ringer(label, rgb, home):
     require(sha(rgb[:36*1440]) == RINGER[label], 'wrong original ringer overlay '+label)
     # The overlay temporarily redirects Home through mcompositor. Compare
     # all underlying RGB channels against direct scanout.
-    require(all(abs(a-b) <= 2 for a, b in zip(rgb[36*1440:], home[36*1440:], strict=True)),
+    require(all(abs(a-b) <= 2 for a, b in zip(ui.home_clean(rgb)[36*1440:],
+                                                 ui.home_clean(home)[36*1440:], strict=True)),
             'ringer changed the launcher')
 
 
@@ -116,7 +117,7 @@ def check_region(label, rgb):
 def check_render(label, rgb):
     require(len(rgb) == 480*854*3, 'wrong portrait size')
     if label in REGIONS:
-        check_region(label, ui.without_calendar(rgb) if label == 'home' else rgb)
+        check_region(label, ui.home_clean(rgb) if label == 'home' else rgb)
     if label == 'guide':
         for name, (x, y, _, expected) in pixels.GUIDE.items():
             require(sha(crop(rgb, x, y, x+216, y+121)) == expected, 'wrong guide tile '+name)

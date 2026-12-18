@@ -42,7 +42,10 @@ int XChangeProperty(Display *, unsigned long, unsigned long, unsigned long,
 
 static int channel = -1;
 __attribute__((constructor)) static void local_only() {
-    unsetenv("LD_PRELOAD");
+    if (getenv("FAJITA_APP_GL_PRELOAD"))
+        setenv("LD_PRELOAD", "/usr/lib/fajita-app-gl/libGLESv2.so", 1);
+    else
+        unsetenv("LD_PRELOAD");
     channel = card_endpoint();
 }
 

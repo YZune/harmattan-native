@@ -12,6 +12,7 @@ import share
 import transfer
 import appgles
 import maps
+import drive
 import retail_pixels as pixels
 import retail_ui as ui
 from image import require, sha
@@ -25,6 +26,7 @@ CASES = {
     'transfer': (39000, 'transfer final_home', 1, ()),
     'appgl': (39000, 'appgl final_home', 0, ()),
     'maps': (39000, 'maps final_home', 1, ('maps',)),
+    'drive': (46000, 'drive_terms drive final_home', 1, ()),
     'accounts': (68500, 'accounts providers providers_more email_setup email_return final_home', 1,
                  ('accounts-ui', 'usr/lib/AccountSetup/bin/emailplugin')),
     'office': (71700, 'documents first_doc pdf_home first_list second_doc office_home office_return final_home',
@@ -58,6 +60,7 @@ SHARE_ROLES = dict.fromkeys(share.SHARE_SHOTS, 'share-ui')
 TRANSFER_ROLES = dict.fromkeys(transfer.TRANSFER_SHOTS, 'transfer-ui')
 APPGL_ROLES = dict.fromkeys(appgles.APPGL_SHOTS, 'appgl-test')
 MAPS_ROLES = dict.fromkeys(maps.MAPS_SHOTS, 'maps')
+DRIVE_ROLES = dict.fromkeys(drive.DRIVE_SHOTS, 'drive-qml')
 VIDEO_ROLES = dict.fromkeys(video.VIDEO_SHOTS, 'video-suite')
 OFFICE_ROLES = dict.fromkeys('documents first_doc first_list second_doc office_return'.split(), 'office-tools')
 OFFICE_CLIENTS = {
@@ -421,6 +424,8 @@ def check_session(session, text, meta):
         roles.update(APPGL_ROLES)
     elif name == 'maps':
         roles.update(MAPS_ROLES)
+    elif name == 'drive':
+        roles.update(DRIVE_ROLES)
     elif name == 'office':
         roles.update(OFFICE_ROLES)
         clients.update(OFFICE_CLIENTS)
@@ -520,6 +525,8 @@ def check_session(session, text, meta):
             appgles.check_frame(key, rgb)
         elif name == 'maps' and key in maps.MAPS_SHOTS:
             maps.check_frame(key, rgb)
+        elif name == 'drive' and key in drive.DRIVE_SHOTS:
+            drive.check_frame(key, rgb)
         elif name == 'office' and key in OFFICE_ROLES:
             office.check_page(key, rgb)
         elif name == 'feeds' and key in FEED_ROLES:
@@ -577,6 +584,8 @@ def check_session(session, text, meta):
         result['appgl'] = appgles.check_flow(text)
     if name == 'maps':
         result['maps'] = maps.check_flow(text)
+    if name == 'drive':
+        result['drive'] = drive.check_flow(text)
     if name == 'office':
         result['office'] = office.check_flow(text)
     if name == 'feeds':

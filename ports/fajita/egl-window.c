@@ -53,6 +53,8 @@ EGLDisplay eglGetDisplay(EGLNativeDisplayType d) {
         if (qt_display)
             display = qt_display();
     }
+    if (!display)
+        display = XOpenDisplay(NULL);
     return display;
 }
 

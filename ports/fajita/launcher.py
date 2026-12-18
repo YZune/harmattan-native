@@ -30,6 +30,8 @@ RUNTIME = {
 
 SPLASH = 'usr/share/themes/blanco/meegotouch/images/splash/meegotouch-'
 ENTRIES = {
+    'usr/share/applications/nokia-drive-qml.desktop':
+        '8bd6dcb186919edca60711b0b2c121612b1f815bb4d5c5e4be36120a9d922d60',
     'usr/share/applications/maps.desktop':
         '755e6047566129765300dc9e8a68e883da00271e7359abb2731105513590e110',
     'usr/share/dbus-1/services/com.nokia.maps.service':
@@ -258,7 +260,7 @@ def check_runtime(text, meta):
     for event in re.findall(r'^BOOSTED (.*)$', text, re.M):
         row = re.fullmatch(r'(\w+) /(usr/bin/[-.\w]+|usr/lib/AccountSetup/bin/[-.\w]+) pid=(\d+)', event)
         require(row and apps.get(row[3]) == row[2], 'missing PR1.3 dispatch for mapped app')
-    if meta.get('probe') in ('transfer', 'appgl'):
+    if meta.get('probe') in ('transfer', 'appgl', 'drive'):
         require(not invokers and not apps and not re.search(r'^BOOSTED ', text, re.M),
                 'unexpected direct-launch invoker dispatch')
     else:

@@ -30,6 +30,9 @@
 #elif defined(PROBE_MAPS)
     {13200, MAPS, NULL, 0, 0, 0, 0}, PRESS(21000, 240, 716), SNAP(28000, maps),
     LEAVE(35000), SNAP(39000, final_home),
+#elif defined(PROBE_DRIVE)
+    {13200, MAPS, NULL, 0, 0, 0, 0}, OPEN_TILE(13500, DRIVE_APP), SNAP(24000, drive_terms),
+    PRESS(26000, 354, 781), SNAP(34000, drive), LEAVE(40000), SNAP(46000, final_home),
 #elif defined(PROBE_SYNC)
     {13200, MAPS, NULL, 0, 0, 0, 0}, SNAP(30000, sync),
     LEAVE(35000), SNAP(39000, final_home),

@@ -17,7 +17,7 @@ import retail_pixels as pixels
 from image import require, sha
 
 CHECK_SECONDS = 150
-PROBES = ('wallpaper', 'phone', 'history', 'search', 'feeds', 'office', 'video', 'accounts', 'mail', 'sync', 'share', 'transfer', 'appgl', 'maps', 'keyboard', 'feedback', 'launch', 'lock', 'clock', 'density', 'raster')
+PROBES = ('wallpaper', 'phone', 'history', 'search', 'feeds', 'office', 'video', 'accounts', 'mail', 'sync', 'share', 'transfer', 'appgl', 'maps', 'drive', 'keyboard', 'feedback', 'launch', 'lock', 'clock', 'density', 'raster')
 DCP = 'usr/bin/duicontrolpanel.launch'
 LOCK = 'usr/lib/meegotouch/applicationextensions/libsysuid-screenlock-nokia.so'
 MAIN = 'usr/share/applications/duicontrolpanel.desktop'
@@ -721,6 +721,14 @@ def without_calendar(rgb):
     return bytes(blank)
 
 
+def home_clean(rgb):
+    blank = bytearray(without_calendar(rgb))
+    for row in range(36, 854):
+        start = (row*480 + 470)*3
+        blank[start:start+30] = bytes(30)
+    return bytes(blank)
+
+
 def check_calendar(rgb, text, *, first=True):
     samples = re.findall(r'^CLOCK source=host sample=([0-9]{10}) realtime=[0-9]{10}$', text, re.M)
     require(len(samples) == 1, 'missing session time')
@@ -734,7 +742,7 @@ def check_calendar(rgb, text, *, first=True):
 def body_digest(label, rgb, text, launcher_shots):
     if label in launcher_shots:
         check_calendar(rgb, text, first=label == 'home')
-        rgb = without_calendar(rgb)
+        rgb = home_clean(rgb)
     return sha(rgb[36*1440:])
 
 
@@ -799,6 +807,7 @@ CLASSES = {'home': 'meegotouchhome/Meegotouchhome',
            'transfer-ui': 'transfer-ui/Transfer-ui',
            'appgl-test': 'appgl-test/Appgl-test',
            'maps': 'maps/Maps',
+           'drive-qml': 'nokia-drive-qml/Drive-qml',
            'fajita-power': 'fajita-power/Fajita-power',
            'duicontrolpanel.launch': 'duicontrolpanel.launch/Duicontrolpanel.launch',
            'contacts': 'contacts/Contacts', 'gallery': 'gallery/Gallery', 'userguide': 'userguide/Userguide',

@@ -77,7 +77,7 @@ static pid_t screen_service, timed_pid, store, renderer;
 static pid_t system_bus_pid, session_bus_pid, config_pid, sensor_pid;
 #if defined(PROBE_LOCK)
 #define SENSOR_WINDOW "--lock"
-#elif defined(PROBE_OFFICE) || defined(PROBE_FEEDS) || defined(PROBE_VIDEO) || defined(PROBE_ACCOUNTS) || defined(PROBE_MAIL) || defined(PROBE_SYNC) || defined(PROBE_SHARE) || defined(PROBE_TRANSFER) || defined(PROBE_APPGL) || defined(PROBE_MAPS) || defined(PROBE_DENSITY) || defined(MOTION_CHECK) || defined(POWER_CHECK)
+#elif defined(PROBE_OFFICE) || defined(PROBE_FEEDS) || defined(PROBE_VIDEO) || defined(PROBE_ACCOUNTS) || defined(PROBE_MAIL) || defined(PROBE_SYNC) || defined(PROBE_SHARE) || defined(PROBE_TRANSFER) || defined(PROBE_APPGL) || defined(PROBE_MAPS) || defined(PROBE_DRIVE) || defined(PROBE_DENSITY) || defined(MOTION_CHECK) || defined(POWER_CHECK)
 /* Include the bright application pages after the dark launcher. */
 #define SENSOR_WINDOW "--display"
 /* The ALS channel can stay at its initial zero through startup.
@@ -223,9 +223,14 @@ static pid_t launch(const char *name, char *const args[]) {
             _exit(124);
 #endif
         if (!strcmp(args[0], "/usr/bin/meegotouchhome")) {
-            if (getuid() != 1000 || setenv("LD_PRELOAD", "/usr/lib/libfajita-paint.so" RASTER_EXTRA, 1))
+            if (getuid() != 1000 || setenv("LD_PRELOAD", "/usr/lib/libfajita-paint.so" RASTER_EXTRA
+                                           " /usr/lib/fajita-app-gl/libGLESv2.so", 1) ||
+                setenv("FAJITA_APP_GL_PRELOAD", "1", 1))
                 _exit(125);
             pass_card_socket(card_pair[0]);
+        } else if (!strcmp(args[0], "/usr/bin/drive-qml")) {
+            if (getuid() != 1000 || setenv("LD_PRELOAD", "/usr/lib/fajita-app-gl/libGLESv2.so", 1))
+                _exit(125);
         } else if (!strcmp(args[0], "/bin/xbridge")) {
             pass_card_socket(card_pair[1]);
         }
@@ -439,6 +444,20 @@ static void session_environment(void) {
     setenv("LANG", SESSION_LANG, 1);
     setenv("LC_ALL", SESSION_LANG, 1);
     setenv("M_OUTPUT_LEVEL", "warning", 1);
+#ifdef PROBE_DRIVE
+    mkdir("/home/user/.config/Nokia", 0700);
+    chown("/home/user/.config/Nokia", 1000, 1000);
+    int dfd = open("/home/user/.config/Nokia/Drive.ini", O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+    if (dfd >= 0) {
+        static const char seed[] = "[GeneralSettings]\nssoDone=true\n";
+        if (write(dfd, seed, sizeof seed - 1) != (ssize_t)(sizeof seed - 1) ||
+            fchown(dfd, 1000, 1000))
+            say("UI_TEST failed=drive-config\n");
+        close(dfd);
+    } else {
+        say("UI_TEST failed=drive-config-open\n");
+    }
+#endif
 }
 #if defined(HOT_KERNEL) || defined(HOT_DISPLAY)
 #include "hot_modules.h"
@@ -1094,6 +1113,17 @@ static void check_view(void) {
         int pid = 0;
         if (number(maps_id, &pid) && pid > 1)
             process_report(pid, "Maps", "libQtDeclarative.so.4");
+    }
+#endif
+#ifdef PROBE_DRIVE
+    char drive_id[32];
+    if (checked && !get("/run/drive-viewed", drive_id, sizeof drive_id) && !unlink("/run/drive-viewed")) {
+        int pid = 0;
+        if (number(drive_id, &pid) && pid > 1)
+            process_report(pid, "Drive", "libQtDeclarative.so.4");
+        run("PR1.3 Drive service", (char *[]){"/usr/bin/qdbus", "org.freedesktop.DBus",
+            "/org/freedesktop/DBus", "org.freedesktop.DBus.GetConnectionUnixProcessID",
+            "com.nokia.Drive", NULL}, NULL);
     }
 #endif
 #ifdef PROBE_APPGL
