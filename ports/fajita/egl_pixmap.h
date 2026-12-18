@@ -3,6 +3,9 @@
  * Xorg tracks writes to its own window backing. All other pixmaps may
  * have shared writers that do not issue X requests. Check their live
  * bytes on first use in each frame, even without an XDamage event. */
+#ifndef FAJITA_EGL_VALID_CONTEXT
+#define FAJITA_EGL_VALID_CONTEXT(ctx) ((ctx) == &group)
+#endif
 extern unsigned texture_image_create(unsigned, unsigned, unsigned);
 extern void texture_image_target(unsigned);
 extern void texture_image_destroy(unsigned);
@@ -177,7 +180,7 @@ static void image_put(struct native_image *image) {
 EGLImageKHR eglCreateImageKHR(EGLDisplay d, EGLContext ctx, EGLenum target,
                               EGLClientBuffer buffer, const EGLint *attrs) {
     int texture = target == EGL_GL_TEXTURE_2D_KHR;
-    if (!d || d != display || !buffer || (texture ? ctx != &group : ctx || target != EGL_NATIVE_PIXMAP_KHR)) {
+    if (!d || d != display || !buffer || (texture ? !FAJITA_EGL_VALID_CONTEXT(ctx) : ctx || target != EGL_NATIVE_PIXMAP_KHR)) {
         error = EGL_BAD_PARAMETER;
         return EGL_NO_IMAGE_KHR;
     }

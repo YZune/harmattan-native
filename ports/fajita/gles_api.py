@@ -149,7 +149,9 @@ def generate(folder):
         dest = 'channel->result = ' if result != 'v' else ''
         server.append(f'case OP_{name}: {dest}gl{name}({get}); return 1;\n')
     for kind in OBJECTS:
-        forget = ' pixmap_deleted(n, v);' if kind == 'Textures' else ''
+        forget = (' pixmap_deleted(n, v);' if kind == 'Textures' else
+                  ' deleted_buffers(n, v);' if kind == 'Buffers' else '')
+        after = ' forget_buffers(a[0], (const unsigned *)data);' if kind == 'Buffers' else ''
         client.append(f'void glGen{kind}(int n, unsigned *v) {{ receive_ids(OP_Gen{kind}, n, v); }}\n'
                       f'void glDelete{kind}(int n, const unsigned *v) {{ send_ids(OP_Delete{kind}, n, v);{forget} }}\n')
         server.append(f'case OP_Gen{kind}:\n'
@@ -158,7 +160,7 @@ def generate(folder):
                       '    channel->length = a[0]*4; return 1;\n'
                       f'case OP_Delete{kind}:\n'
                       '    if (a[0] > GL_VECTOR || bytes != 4*a[0]) return 0;\n'
-                      f'    glDelete{kind}(a[0], data); return 1;\n')
+                      f'    glDelete{kind}(a[0], data);{after} return 1;\n')
     for name, (ctype, count) in VECTORS.items():
         vertex, matrix = name.startswith('Vertex'), name.startswith('UniformMatrix')
         pos = 'unsigned loc' if vertex else 'int loc, int n'

@@ -35,11 +35,67 @@ def check_flow(text):
     require(rows == [('appgl', pid)], 'wrong application GL window owner')
     require(re.search(r'^APPGLAPP APPGLTEST result=ok width=854 height=480 alpha=8 depth=24$', text, re.M),
             'application GL API check failed')
-    require(re.search(r'^APPGLHUB GLES renderer=FD630 size=854x480 pixel=ok$', text, re.M) and
-            re.search(r'^APPGLHUB GLES swaps=[1-9]\d* draws=[1-9]\d* uploads=[1-9]\d* programs=1 errors=0$',
-                      text, re.M), 'application GL worker did not render')
+    for line in ('APPGLTEST extensions=ok egl=0 gles=0 image=0 core=1',
+                 'APPGLTEST uniform=ok', 'APPGLTEST buffers=ok', 'APPGLTEST lifecycle=ok'):
+        require(re.findall(r'^APPGLAPP '+re.escape(line)+r'$', text, re.M) == ['APPGLAPP '+line],
+                'missing application GL check '+line)
+    require(not re.search(r'^EXIT app-gles-hub=', text, re.M), 'application GL hub exited')
+    hub = [line[len('APPGLHUB '):] for line in text.splitlines() if line.startswith('APPGLHUB ')]
+    require(hub and hub[0] == 'APPGLES hub=1' and hub.count('APPGLES hub=1') == 1,
+            'missing or duplicate application GL hub startup')
+    bad = re.compile(r'^(?:APPGLES (?:reject|listen|render fd missing)|'
+                     r'GLES (?:error|failed|fault|rejected))')
+    require(not any(bad.match(line) for line in hub), 'application GL worker or hub failure')
+    joined = '\n'.join(hub)
+    workers = [(int(w), int(a)) for w, a in re.findall(r'^APPGLES worker=(\d+) app=(\d+)$', joined, re.M)]
+    starts = [(int(w), int(a)) for w, a in re.findall(r'^APPGLES start worker=(\d+) app=(\d+)$', joined, re.M)]
+    disconnects = [(int(w), int(a)) for w, a in
+                   re.findall(r'^APPGLES disconnect worker=(\d+) app=(\d+)$', joined, re.M)]
+    exits = [(int(w), int(a)) for w, a, code in
+             re.findall(r'^APPGLES exit worker=(\d+) app=(\d+) status=(\d+)$', joined, re.M) if code == '0']
+    require(workers and len(workers) == len(set(workers)) == len(starts) == len(disconnects) == len(exits) and
+            set(workers) == set(starts) == set(disconnects) == set(exits) and
+            all(w > 1 and a == int(pid) for w, a in workers),
+            'incomplete application GL worker lifecycle')
+    order = {}
+    counters = []
+    for index, line in enumerate(hub):
+        match = re.fullmatch(r'APPGLES worker=(\d+) app=(\d+)', line)
+        if match:
+            key, worker = 'worker', int(match[1])
+        else:
+            match = re.fullmatch(r'APPGLES (start|disconnect) worker=(\d+) app=(\d+)', line)
+            if match:
+                key, worker = match[1], int(match[2])
+            else:
+                match = re.fullmatch(r'APPGLES exit worker=(\d+) app=(\d+) status=0', line)
+                if match:
+                    key, worker = 'exit', int(match[1])
+                else:
+                    key = None
+        if key:
+            order.setdefault(worker, {})[key] = index
+        elif line.startswith('GLES swaps='):
+            row = re.fullmatch(r'GLES swaps=(\d+) draws=(\d+) uploads=(\d+) programs=(\d+) errors=0', line)
+            require(row, 'invalid application GL counters or errors')
+            counters.append(tuple(map(int, row.groups())))
+        elif line not in ('APPGLES hub=1', 'GLES texture_image=1', 'GLES linear=1 bgra=1',
+                          'GLES renderer=FD630 size=854x480 pixel=ok'):
+            require(False, 'unexpected application GL diagnostic '+line)
+    for worker, _ in workers:
+        positions = order.get(worker, {})
+        require(positions.get('worker', 99) < positions.get('start', -1) <
+                positions.get('disconnect', -1) < positions.get('exit', -1),
+                'out-of-order application GL lifecycle')
+    n = len(workers)
+    require(hub.count('GLES renderer=FD630 size=854x480 pixel=ok') == n and
+            hub.count('GLES texture_image=1') == n and hub.count('GLES linear=1 bgra=1') == n,
+            'application GL worker did not render')
+    require(counters and all(a[0] >= 1 and a[1] >= 1 and a[3] >= 1 for a in counters) and
+            all(a[0] <= b[0] and a[1] <= b[1] and a[2] <= b[2] and a[3] <= b[3]
+                for a, b in zip(counters, counters[1:])),
+            'application GL worker did not render')
     return dict(appgl=int(pid))
-
 
 def check_frame(key, rgb):
     require(len(rgb) == 480*854*3 and key in APPGL_SHOTS, 'unknown application GL view or resolution')

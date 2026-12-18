@@ -126,6 +126,21 @@ static void remember_buffer(unsigned target, unsigned id) {
         index_buffer = id;
 }
 
+static void deleted_buffers(int count, const unsigned *ids) {
+    for (int i = 0; i < count; ++i) {
+        unsigned id = ids[i];
+        if (!id)
+            continue;
+        if (vertex_buffer == id)
+            vertex_buffer = 0;
+        if (index_buffer == id)
+            index_buffer = 0;
+        for (unsigned j = 0; j < sizeof attrib / sizeof *attrib; ++j)
+            if (attrib[j].buffer == id)
+                attrib[j].buffer = 0;
+    }
+}
+
 static void enable_array(unsigned index, int enabled) {
     if (index >= GL_ATTRS)
         invalid(OP_EnableVertexAttribArray);
@@ -694,7 +709,11 @@ const GLubyte *glGetString(unsigned key) {
             /* Only expose extensions usable without extra entry points. */
             static const char *const supported[] = {"GL_OES_rgb8_rgba8", "GL_OES_packed_depth_stencil",
                 "GL_EXT_texture_format_BGRA8888", "GL_OES_texture_npot", "GL_OES_depth24"};
+#ifdef FAJITA_APP_GL
+            char allowed[256] = "";
+#else
             char allowed[256] = "GL_OES_EGL_image ";
+#endif
             for (unsigned j = 0; j < sizeof supported / sizeof *supported; ++j) {
                 if (strstr((char *)channel->reply, supported[j])) {
                     strcat(allowed, supported[j]);
@@ -757,10 +776,11 @@ static int app_channel_open(void) {
 }
 #endif
 
+static int gles_segment = -1;
+
 int gles_init(void) {
-    static int segment = -1;
     if (channel)
-        return segment;
+        return gles_segment;
 #ifdef FAJITA_APP_GL
     if (!app_channel_open())
         return -1;
@@ -771,9 +791,22 @@ int gles_init(void) {
     record(OP_Start, 0);
     unsigned value = submit();
     if (value && value - 1 <= INT32_MAX)
-        segment = (int)(value - 1);
-    return segment;
+        gles_segment = (int)(value - 1);
+    return gles_segment;
 }
+
+#ifdef FAJITA_APP_GL
+void gles_close(void) {
+    if (gl_xfer_fd >= 3)
+        close(gl_xfer_fd);
+    gl_xfer_fd = -1;
+    if (channel)
+        munmap(channel, sizeof *channel);
+    channel = NULL;
+    gles_segment = -1;
+    used = 0;
+}
+#endif
 
 void gles_swap(long *dx, unsigned *stamp) {
     record(OP_Swap, 0);

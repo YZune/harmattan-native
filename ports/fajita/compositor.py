@@ -99,6 +99,20 @@ def verify_raster(driver):
             'missing GL viewport update policy or application-specific raster hook')
 
 
+def verify_app_adapter(data, exports):
+    require(data.startswith(b'\x7fELF\x01') and b'fajita-app-gles.sock' in data and
+            b'EGL_KHR_image' not in data and b'GL_OES_EGL_image' not in data,
+            'application GLES adapter declares unsupported EGLImage extensions')
+    forbidden = {'eglCreateImageKHR', 'eglDestroyImageKHR', 'eglCreateImage', 'eglDestroyImage',
+                 'glEGLImageTargetTexture2DOES', 'glEGLImageTargetRenderbufferStorageOES'}
+    require(not (exports & forbidden), 'application GLES adapter exports undeclared EGLImage entry points')
+    lifecycle = {'eglQueryString', 'eglGetProcAddress', 'eglCreateWindowSurface', 'eglCreatePbufferSurface',
+                 'eglDestroySurface', 'eglMakeCurrent', 'eglCreateContext', 'eglDestroyContext',
+                 'eglTerminate', 'eglGetCurrentContext', 'eglGetCurrentSurface', 'eglReleaseThread',
+                 'eglSwapBuffers'}
+    require(lifecycle <= exports, 'application GLES adapter misses EGL lifecycle entry points')
+
+
 def verify(tree, meta):
     info = meta.get('hardware') or {}
     enabled = 'mcompositor' in info
@@ -139,8 +153,6 @@ def verify(tree, meta):
             and b'EGL transfer=' in tree.resolve(ADAPTER)
             and tree.resolve(WORKER).startswith(b'\x7fELF\x02') and b'GLES renderer=FD630' in tree.resolve(WORKER)
             and tree.resolve(APP_ADAPTER) == tree.resolve(APP_EGL)
-            and tree.resolve(APP_ADAPTER).startswith(b'\x7fELF\x01')
-            and b'fajita-app-gles.sock' in tree.resolve(APP_ADAPTER)
             and tree.resolve(HUB).startswith(b'\x7fELF\x02')
             and b'fajita-app-gles.sock' in tree.resolve(HUB),
             'wrong graphics ABI')

@@ -8,6 +8,7 @@
 #include "gles_channel.h"
 #include "gles_ops.h"
 #include "pvrtc.h"
+#include "uniform_query.h"
 
 #if defined(MOTION_CHECK) || defined(SETTINGS_CHECK) || defined(UI_TRACE)
 #include <time.h>
@@ -216,6 +217,21 @@ static struct {
 } attrib[GL_ATTRS];
 static unsigned vertex_buffer, index_buffer;
 
+static void forget_buffers(unsigned count, const unsigned *ids) {
+    for (unsigned i = 0; i < count; ++i) {
+        unsigned id = ids[i];
+        if (!id)
+            continue;
+        if (vertex_buffer == id)
+            vertex_buffer = 0;
+        if (index_buffer == id)
+            index_buffer = 0;
+        for (unsigned j = 0; j < GL_ATTRS; ++j)
+            if (attrib[j].buffer == id)
+                attrib[j].buffer = 0;
+    }
+}
+
 static int vertices(unsigned count) {
     for (int i = 0; i < GL_ATTRS; ++i) {
         if (!attrib[i].enabled || attrib[i].buffer || !count)
@@ -233,18 +249,8 @@ static int texture_size(unsigned width, unsigned height, unsigned format, unsign
     return size >= 0 && (unsigned)size == bytes;
 }
 
-static unsigned uniform_components(unsigned type) {
-    switch (type) {
-    case GL_FLOAT: case GL_INT: case GL_BOOL:
-    case GL_SAMPLER_2D: case GL_SAMPLER_CUBE: return 1;
-    case GL_FLOAT_VEC2: case GL_INT_VEC2: case GL_BOOL_VEC2: return 2;
-    case GL_FLOAT_VEC3: case GL_INT_VEC3: case GL_BOOL_VEC3: return 3;
-    case GL_FLOAT_VEC4: case GL_INT_VEC4: case GL_BOOL_VEC4: return 4;
-    case GL_FLOAT_MAT2: return 4;
-    case GL_FLOAT_MAT3: return 9;
-    case GL_FLOAT_MAT4: return 16;
-    default: return 0;
-    }
+static int resolve_uniform(void *context, const char *name) {
+    return glGetUniformLocation(*(const GLuint *)context, name);
 }
 
 static unsigned uniform_words(unsigned program, int location) {
@@ -260,12 +266,13 @@ static unsigned uniform_words(unsigned program, int location) {
         GLint size = 0;
         GLenum type = 0;
         glGetActiveUniform(program, (GLuint)i, sizeof name, &length, &size, &type, name);
-        if (glGetUniformLocation(program, name) != location)
+        if (length < 0 || length >= (GLsizei)sizeof name)
             continue;
-        unsigned comp = uniform_components(type);
-        if (!comp || size < 0 || (unsigned)size > GL_VECTOR / comp)
-            return 0;
-        return (unsigned)size * comp;
+        name[length] = 0;
+        GLuint target = program;
+        unsigned words = uniform_element(name, size, type, location, resolve_uniform, &target);
+        if (words)
+            return words;
     }
     return 0;
 }
@@ -527,7 +534,7 @@ static int dispatch(const struct gl_packet *p, const void *data) {
         if (bytes)
             return 0;
         unsigned words = uniform_words(a[0], (int)a[1]);
-        if (words > GL_VECTOR)
+        if (words > 16)
             return 0;
         if (words) {
             if (p->op == OP_GetUniformfv)
@@ -535,8 +542,16 @@ static int dispatch(const struct gl_packet *p, const void *data) {
             else
                 glGetUniformiv(a[0], (int)a[1], (GLint *)channel->reply);
             channel->length = words * 4;
-        } else
+        } else {
+            /* Keep the GL_INVALID_OPERATION from the original driver, but
+             * never expose or rely on a write for an invalid location. */
+            GLfloat scratch[4] = {0};
+            if (p->op == OP_GetUniformfv)
+                glGetUniformfv(a[0], (int)a[1], scratch);
+            else
+                glGetUniformiv(a[0], (int)a[1], (GLint *)scratch);
             channel->length = 0;
+        }
         return 1;
     }
     case OP_GetVertexAttribfv:
@@ -643,8 +658,12 @@ static int dispatch(const struct gl_packet *p, const void *data) {
 }
 
 int main(void) {
+    const char *app = getenv("FAJITA_APP_PID");
+    if (!app)
+        app = "0";
     if (!channel_open())
         return 2;
+    fprintf(stderr, "APPGLES start worker=%d app=%s\n", (int)getpid(), app);
     int stage = start_gl();
     if (stage) {
         fprintf(stderr, "GLES failed=%d egl=%d errno=%d\n", stage, eglGetError(), errno);
@@ -671,5 +690,6 @@ int main(void) {
         if (!channel_write(used))
             return 7;
     }
+    fprintf(stderr, "APPGLES disconnect worker=%d app=%s\n", (int)getpid(), app);
     return 0;
 }

@@ -373,6 +373,12 @@ def check_elf(tree, scratch):
                 if '@@' in cols[7]:
                     exports.add(symbol.split('@')[0])
         defs[name] = arch, needed, imports, exports
+    import compositor
+    if compositor.APP_ADAPTER in defs:
+        _, _, _, app_exports = defs[compositor.APP_ADAPTER]
+        require(tree.resolve(compositor.APP_ADAPTER) == tree.resolve(compositor.APP_EGL),
+                'application EGL alias changed')
+        compositor.verify_app_adapter(tree.resolve(compositor.APP_ADAPTER), app_exports)
     for name, (arch, _, _, _) in defs.items():
         if not name.startswith(('bin/', 'sbin/', 'lib/dsme/', 'usr/bin/', 'usr/sbin/', 'usr/lib/', 'lib/module-', 'xl/lib/module-')) and name not in (
                 'init', 'xl/lib/libvulkan_freedreno.so', 'xl/lib/dri_gbm.so'):
