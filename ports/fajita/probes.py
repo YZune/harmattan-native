@@ -390,6 +390,8 @@ def check_session(session, text, meta):
 
     name = meta['probe']
     elapsed = completion(meta, text)
+    clock = re.search(r'^CLOCK source=host sample=(\d+) realtime=(\d+)$', text, re.M)
+    when = int(clock[1]) if clock else None
     _, extra, swipes, dispatch = CASES[name]
     cancel = name in ('lock', 'wallpaper')
     shots = ['home', 'lock'] + (['cancel'] if cancel else []) + ['unlocked', 'early'] + extra.split()
@@ -439,7 +441,6 @@ def check_session(session, text, meta):
         roles.update(dict.fromkeys(('maps_account', 'maps_cancelled', 'maps_resume', 'maps_relaunch'), 'maps'))
     elif name == 'drive_clean':
         roles.update(dict.fromkeys(drive.CLEAN_SHOTS, 'drive-qml'))
-        clients.update(Drive=('usr/bin/drive-qml', 'libQtDeclarative.so.4'))
     elif name == 'office':
         roles.update(OFFICE_ROLES)
         clients.update(OFFICE_CLIENTS)
@@ -541,11 +542,11 @@ def check_session(session, text, meta):
         elif name == 'appgl' and key in appgles.APPGL_SHOTS:
             appgles.check_frame(key, rgb)
         elif name == 'maps' and key in maps.MAPS_SHOTS:
-            maps.check_frame(key, rgb)
+            maps.check_frame(key, rgb, when)
         elif name == 'maps_clean' and key == 'maps_account':
             maps.check_account(rgb)
         elif name == 'maps_clean' and key in maps.CLEAN_SHOTS[1:]:
-            maps.check_locked(rgb)
+            maps.check_locked(rgb, when)
         elif name == 'drive' and key in drive.DRIVE_SHOTS:
             drive.check_frame(key, rgb)
         elif name == 'drive_clean' and key in drive.CLEAN_SHOTS:

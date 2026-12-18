@@ -3,8 +3,10 @@ import json
 from pathlib import Path
 import re
 import stat
+import statistics
 
 from image import require, sha
+import maps_globe as globe
 
 _LOCK = json.loads(Path(__file__).with_name('inputs.json').read_bytes())
 FILES = _LOCK['maps_pack']
@@ -82,11 +84,11 @@ def verify(tree, meta, late):
 
 
 MAPS_SHOTS = ('maps',)
-# The original PR1.3 globe lighting follows the host UTC day/night cycle
-# (a pinned 01:51 UTC run reproduced v113 exactly, while 07:45 UTC was
-# brighter); its silhouette and every surrounding pixel stay identical.
-# Mask the complete globe bounds for the exact page pin, pin the full
-# silhouette mask and require non-degenerate globe texture.
+# The original PR1.3 globe uses the same geography and chroma under its
+# UTC-dependent lighting (a pinned 01:51 UTC run reproduced v113 exactly).
+# The surrounding page stays byte-identical; the globe is checked with the
+# pinned silhouette, spatial chroma reference, dynamic illumination model
+# and the original 50% locked-account overlay.
 MAPS_GLOBE = (95, 305, 385, 595)
 PAGES = {
     'maps': '663c0e3e6cfc69743c17048c45b7445afdf97ba45839b4d2e928843e748e439a',
@@ -113,43 +115,105 @@ def check_flow(text):
     return dict(maps=int(pid))
 
 
-def _globe(rgb, page, label):
+def _globe(rgb, page, label, when, locked):
+    require(type(when) is int and 1325376000 <= when <= 2147480000,
+            'missing PR1.3 Maps capture time')
     x0, y0, x1, y1 = MAPS_GLOBE
+    width, height = x1 - x0, y1 - y0
     masked = bytearray(rgb[36*1440:])
     for y in range(y0, y1):
         offset = (y-36)*1440 + x0*3
         masked[offset:offset+(x1-x0)*3] = bytes((x1-x0)*3)
     require(sha(bytes(masked)) == page, 'wrong PR1.3 Maps view '+label)
     mask = bytearray()
-    totals = [0, 0, 0]
-    luma = luma2 = 0.0
-    colors = set()
-    count = 0
     for y in range(y0, y1):
         for x in range(x0, x1):
             offset = (y*480+x)*3
             pixel = rgb[offset:offset+3]
-            lit = max(pixel) > 16
-            mask.append(1 if lit else 0)
-            if lit:
-                colors.add(pixel)
-                grey = 0.299*pixel[0] + 0.587*pixel[1] + 0.114*pixel[2]
-                luma += grey
-                luma2 += grey*grey
-                count += 1
-                for channel in range(3):
-                    totals[channel] += pixel[channel]
+            mask.append(1 if max(pixel) > 16 else 0)
     require(sha(bytes(mask)) == GLOBE_MASK, 'wrong PR1.3 Maps globe silhouette')
-    require(count and len(colors) >= 1024 and
-            all(20 <= total/count <= 220 for total in totals) and
-            luma2/count - (luma/count)**2 >= 100,
-            'wrong PR1.3 Maps globe texture')
+
+    # Invariant spatial chroma map (2x2 cells) rejects inverted/wrong/
+    # displaced textures and channel errors without depending on lighting.
+    current = bytearray()
+    for by in range(0, height, 2):
+        for bx in range(0, width, 2):
+            sums = [0, 0, 0]
+            count = 0
+            for yy in range(by, min(height, by+2)):
+                for xx in range(bx, min(width, bx+2)):
+                    if not mask[yy*width+xx]:
+                        continue
+                    offset = ((y0+yy)*480 + x0+xx)*3
+                    sums[0] += rgb[offset]
+                    sums[1] += rgb[offset+1]
+                    sums[2] += rgb[offset+2]
+                    count += 1
+            if not count:
+                current += bytes((255, 255))
+            else:
+                total = sums[0] + sums[1] + sums[2]
+                current += bytes((min(63, round(63*sums[0]/total)),
+                                  min(63, round(63*sums[1]/total)))) if total else bytes((0, 0))
+    reference = globe.CHROMA_REF
+    require(len(current) == len(reference), 'wrong PR1.3 Maps chroma grid')
+    differences = []
+    for i in range(0, len(reference), 2):
+        if reference[i] == 255:
+            require(current[i] == 255, 'unexpected PR1.3 Maps globe texture')
+            continue
+        require(current[i] != 255, 'missing PR1.3 Maps globe texture')
+        differences.append(abs(reference[i]-current[i]) +
+                           abs(reference[i+1]-current[i+1]))
+    require(differences and statistics.mean(differences) <= 0.5 and
+            max(differences) <= 4, 'wrong PR1.3 Maps globe texture')
+
+    # Validate the multiplicative day/night illumination at the captured
+    # UTC and distinguish the original 50% SSO overlay from normal pages.
+    sun = globe.sun_at(when)
+    ratios = []
+    for index, baseline in enumerate(globe.LUMA_REF):
+        if not baseline:
+            continue
+        bx = (index % globe.GRID_COLS) * globe.GRID
+        by = (index // globe.GRID_COLS) * globe.GRID
+        observed = []
+        lights = []
+        for yy in range(by, min(height, by+globe.GRID)):
+            for xx in range(bx, min(width, bx+globe.GRID)):
+                if not mask[yy*width+xx]:
+                    continue
+                light = globe.lighting(xx, yy, sun)
+                if light is None:
+                    continue
+                offset = ((y0+yy)*480 + x0+xx)*3
+                pixel = rgb[offset:offset+3]
+                if max(pixel) >= 250:
+                    continue
+                observed.append((pixel[0] + pixel[1] + pixel[2]) / 3)
+                lights.append(light)
+        if not observed or not lights:
+            continue
+        expected = baseline * sum(lights) / len(lights)
+        if expected > 1:
+            ratios.append((sum(observed) / len(observed)) / expected)
+    require(len(ratios) >= 180, 'incomplete PR1.3 Maps globe lighting')
+    ratios.sort()
+    median = statistics.median(ratios)
+    low = ratios[len(ratios)//10]
+    high = ratios[len(ratios)*9//10]
+    if locked:
+        require(0.44 <= median <= 0.56 and low >= 0.36 and high <= 0.66,
+                'wrong PR1.3 Maps locked overlay')
+    else:
+        require(0.88 <= median <= 1.12 and low >= 0.78 and high <= 1.28,
+                'wrong PR1.3 Maps globe illumination')
 
 
-def check_frame(key, rgb):
+def check_frame(key, rgb, when):
     require(len(rgb) == 480*854*3 and key in MAPS_SHOTS, 'unknown Maps view or wrong resolution')
     require(key in PAGES, 'unknown PR1.3 Maps view '+key)
-    _globe(rgb, PAGES[key], key)
+    _globe(rgb, PAGES[key], key, when, False)
 
 
 def check_account(rgb):
@@ -157,9 +221,9 @@ def check_account(rgb):
     require(sha(rgb[36*1440:]) == ACCOUNT_BODY, 'wrong original Nokia account page')
 
 
-def check_locked(rgb):
+def check_locked(rgb, when):
     require(len(rgb) == 480*854*3, 'wrong locked Maps page size')
-    _globe(rgb, LOCKED_PAGE, 'account-locked')
+    _globe(rgb, LOCKED_PAGE, 'account-locked', when, True)
 
 
 def check_clean_flow(text):
