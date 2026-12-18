@@ -96,6 +96,23 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
                     '-Wl,--dynamic-linker=/lib/ld-musl-aarch64.so.1', start, init, SRC/'gles-worker.c',
                     *libraries('xl/lib/libEGL.so.1', 'xl/lib/libGLESv2.so.2',
                                'xl/lib/libgbm.so.1', 'lib/ld-musl-aarch64.so.1'), builtins, fini)
+        compile_one(compositor.APP_ADAPTER, *arm32[:4], '--sysroot='+str(touch_sysroot.resolve()),
+                    *inc, '-DFAJITA_APP_GL=1', '-fPIC', '-shared',
+                    '-Wl,--hash-style=sysv,--allow-shlib-undefined,-z,defs',
+                    '-Wl,-soname,libGLESv2.so', SRC/'gles-client.c', SRC/'egl-window.c',
+                    SRC/'app-gles-stubs.c',
+                    *libraries('lib/libX11.so.6', 'lib/libXext.so.6', 'lib/libdl.so.2',
+                               'lib/libgcc_s.so.1', 'lib/libc.so.6'))
+        tree.link(compositor.APP_EGL, '/'+compositor.APP_ADAPTER)
+        compile_one(compositor.HUB, *arm64, '-isystem', resource/'include',
+                    '-Wl,-no-pie,--allow-shlib-undefined',
+                    '-Wl,--dynamic-linker=/lib/ld-musl-aarch64.so.1', start, init, SRC/'app-gles-hub.c',
+                    *libraries('lib/ld-musl-aarch64.so.1'), builtins, fini)
+        if '-DPROBE_APPGL=1' in flags:
+            compile_one('bin/appgl-test', *arm32, '--sysroot='+str(touch_sysroot.resolve()),
+                        *inc, SRC/'tests'/'appgl.c', scratch/'libGLESv2.so',
+                        *libraries('lib/libX11.so.6', 'lib/libdl.so.2', 'lib/libgcc_s.so.1',
+                                   'lib/libc.so.6'))
     native = [('init.c', 'init')]
     if '-DWITH_RETAIL_UI=1' in flags:
         import launcher
@@ -414,6 +431,7 @@ def check_elf(tree, scratch):
             require(host in defs and defs[host][0] == arch, 'missing thumbnail host')
             todo.append(host)
         replaced = set()
+        appdriver = None
         if name in ('usr/bin/mcompositor', 'usr/bin/MProgressIndicator',
                     'usr/lib/mcompositor/libnokiaswipeextension.so'):
             # Each process's private loader path replaces the PR1.3 PowerVR
@@ -428,9 +446,24 @@ def check_elf(tree, scratch):
             todo.append(driver)
             if name == 'usr/bin/MProgressIndicator':
                 todo.append('usr/lib/libfajita-mpi.so')
+        elif name != 'usr/lib/fajita-app-gl/libGLESv2.so' and 'usr/lib/fajita-app-gl/libGLESv2.so' in defs:
+            # Other ARM32 clients resolve the PR1.3 PowerVR pair through
+            # the application adapter in /usr/lib/fajita-app-gl.
+            import compositor
+            appdriver = compositor.APP_ADAPTER
+            require(defs[appdriver][0] == 1, 'missing application GLES adapter')
+            for soname in ('lib/libEGL.so', 'lib/libGLESv2.so'):
+                while stat.S_ISLNK(tree.rows[soname].mode):
+                    soname = tree.target(soname)
+                replaced.add(soname)
         while todo:
             member = todo.pop()
-            if member in done or member in replaced:
+            if member in done:
+                continue
+            if member in replaced:
+                if appdriver and appdriver not in done:
+                    done.add(appdriver)
+                    todo.extend(defs[appdriver][1])
                 continue
             done.add(member)
             todo.extend(defs[member][1])

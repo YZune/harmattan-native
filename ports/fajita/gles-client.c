@@ -3,6 +3,9 @@
 #define _GNU_SOURCE
 #include <GLES2/gl2.h>
 #include <dlfcn.h>
+#ifdef FAJITA_APP_GL
+#include <sys/un.h>
+#endif
 #include "gles_channel.h"
 #include "gles_ops.h"
 #include "texture_rows.h"
@@ -29,7 +32,7 @@ static void invalid(unsigned op) {
 
 static unsigned submit(void) {
     unsigned received;
-    if (!channel_write(used) || !channel_read(0, &received, 5000) || received != used ||
+    if (!channel_write(used) || !channel_read(gl_xfer_fd, &received, 5000) || received != used ||
         channel->length > GL_BYTES) {
         fprintf(stderr, "EGL disconnected=%u\n", used);
         _exit(72);
@@ -164,6 +167,255 @@ static void forget_locations(unsigned program) {
 }
 
 #include "gles_client.h"
+
+
+static int pname_int_count(unsigned key) {
+    int count = 1;
+    switch (key) {
+    case GL_VIEWPORT: case GL_SCISSOR_BOX: case GL_COLOR_WRITEMASK:
+    case GL_COLOR_CLEAR_VALUE: case GL_BLEND_COLOR: count = 4; break;
+    case GL_MAX_VIEWPORT_DIMS: case GL_ALIASED_POINT_SIZE_RANGE:
+    case GL_ALIASED_LINE_WIDTH_RANGE: case GL_DEPTH_RANGE: count = 2; break;
+    case GL_COMPRESSED_TEXTURE_FORMATS: {
+        int n = 0;
+        glGetIntegerv(GL_NUM_COMPRESSED_TEXTURE_FORMATS, &n);
+        return n >= 0 && n <= GL_VECTOR ? n : 1;
+    }
+    case GL_SHADER_BINARY_FORMATS: {
+        int n = 0;
+        glGetIntegerv(GL_NUM_SHADER_BINARY_FORMATS, &n);
+        return n >= 0 && n <= GL_VECTOR ? n : 1;
+    }
+    }
+    return count;
+}
+
+static unsigned get_reply_blob(unsigned op, void *out, unsigned max) {
+    submit();
+    if (channel->length > max)
+        invalid(op);
+    if (channel->length && out)
+        memcpy(out, channel->reply, channel->length);
+    return channel->length;
+}
+
+void glGetBooleanv(unsigned key, GLboolean *v) {
+    if (!v)
+        invalid(OP_GetBooleanv);
+    unsigned count = pname_int_count(key);
+    unsigned *a = record(OP_GetBooleanv, 0)->arg;
+    a[0] = key;
+    a[1] = count;
+    get_reply(OP_GetBooleanv, v, count);
+}
+
+void glGetFloatv(unsigned key, GLfloat *v) {
+    if (!v)
+        invalid(OP_GetFloatv);
+    unsigned count = pname_int_count(key);
+    unsigned *a = record(OP_GetFloatv, 0)->arg;
+    a[0] = key;
+    a[1] = count;
+    get_reply(OP_GetFloatv, v, count * 4);
+}
+
+void glGetUniformfv(unsigned program, int location, GLfloat *v) {
+    if (!v)
+        invalid(OP_GetUniformfv);
+    unsigned *a = record(OP_GetUniformfv, 0)->arg;
+    a[0] = program;
+    a[1] = location;
+    get_reply_blob(OP_GetUniformfv, v, GL_VECTOR * 4);
+}
+
+void glGetUniformiv(unsigned program, int location, GLint *v) {
+    if (!v)
+        invalid(OP_GetUniformiv);
+    unsigned *a = record(OP_GetUniformiv, 0)->arg;
+    a[0] = program;
+    a[1] = location;
+    get_reply_blob(OP_GetUniformiv, v, GL_VECTOR * 4);
+}
+
+void glGetVertexAttribfv(unsigned index, unsigned pname, GLfloat *v) {
+    if (!v)
+        invalid(OP_GetVertexAttribfv);
+    unsigned count = pname == GL_CURRENT_VERTEX_ATTRIB ? 4 : 1;
+    unsigned *a = record(OP_GetVertexAttribfv, 0)->arg;
+    a[0] = index;
+    a[1] = pname;
+    a[2] = count;
+    get_reply(OP_GetVertexAttribfv, v, count * 4);
+}
+
+void glGetVertexAttribiv(unsigned index, unsigned pname, GLint *v) {
+    if (!v)
+        invalid(OP_GetVertexAttribiv);
+    unsigned count = pname == GL_CURRENT_VERTEX_ATTRIB ? 4 : 1;
+    unsigned *a = record(OP_GetVertexAttribiv, 0)->arg;
+    a[0] = index;
+    a[1] = pname;
+    a[2] = count;
+    get_reply(OP_GetVertexAttribiv, v, count * 4);
+}
+
+void glGetVertexAttribPointerv(unsigned index, unsigned pname, void **pointer) {
+    if (index >= GL_ATTRS || pname != GL_VERTEX_ATTRIB_ARRAY_POINTER || !pointer)
+        invalid(OP_VertexAttribPointer);
+    *pointer = (void *)attrib[index].pointer;
+}
+
+void glGetTexParameterfv(unsigned target, unsigned pname, GLfloat *params) {
+    if (!params)
+        invalid(OP_GetTexParameterfv);
+    unsigned *a = record(OP_GetTexParameterfv, 0)->arg;
+    a[0] = target;
+    a[1] = pname;
+    get_reply(OP_GetTexParameterfv, params, 4);
+}
+
+void glGetTexParameteriv(unsigned target, unsigned pname, GLint *params) {
+    if (!params)
+        invalid(OP_GetTexParameteriv);
+    unsigned *a = record(OP_GetTexParameteriv, 0)->arg;
+    a[0] = target;
+    a[1] = pname;
+    get_reply(OP_GetTexParameteriv, params, 4);
+}
+
+void glGetFramebufferAttachmentParameteriv(unsigned target, unsigned attachment, unsigned pname,
+                                           GLint *params) {
+    if (!params)
+        invalid(OP_GetFramebufferAttachmentParameteriv);
+    unsigned *a = record(OP_GetFramebufferAttachmentParameteriv, 0)->arg;
+    a[0] = target;
+    a[1] = attachment;
+    a[2] = pname;
+    get_reply(OP_GetFramebufferAttachmentParameteriv, params, 4);
+}
+
+void glTexParameterfv(unsigned target, unsigned pname, const GLfloat *params) {
+    if (!params)
+        invalid(OP_TexParameterfv);
+    unsigned *a = record(OP_TexParameterfv, 0)->arg;
+    a[0] = target;
+    a[1] = pname;
+    a[2] = gl_word(params[0]);
+}
+
+void glTexParameteriv(unsigned target, unsigned pname, const GLint *params) {
+    if (!params)
+        invalid(OP_TexParameteriv);
+    unsigned *a = record(OP_TexParameteriv, 0)->arg;
+    a[0] = target;
+    a[1] = pname;
+    a[2] = (unsigned)params[0];
+}
+
+static void active_info(unsigned op, unsigned program, unsigned index, int bufsize,
+                        int *length, int *size, unsigned *type, char *name) {
+    if (bufsize < 0 || bufsize > 4096 || (bufsize && !name))
+        invalid(op);
+    unsigned *a = record(op, 0)->arg;
+    a[0] = program;
+    a[1] = index;
+    a[2] = (unsigned)bufsize;
+    submit();
+    if (channel->length < 13 || channel->length > 12 + 4096)
+        invalid(op);
+    int len = 0, sz = 0;
+    unsigned ty = 0;
+    memcpy(&len, channel->reply, 4);
+    memcpy(&sz, channel->reply + 4, 4);
+    memcpy(&ty, channel->reply + 8, 4);
+    if (len < 0 || len >= 4096 || channel->length != (unsigned)(12 + len + 1))
+        invalid(op);
+    if (length)
+        *length = len;
+    if (size)
+        *size = sz;
+    if (type)
+        *type = ty;
+    if (bufsize) {
+        unsigned take = (unsigned)len < (unsigned)(bufsize - 1) ? (unsigned)len : (unsigned)(bufsize - 1);
+        memcpy(name, channel->reply + 12, take);
+        name[take] = 0;
+    }
+}
+
+void glGetActiveUniform(unsigned program, unsigned index, int bufsize, int *length,
+                        int *size, unsigned *type, char *name) {
+    active_info(OP_GetActiveUniform, program, index, bufsize, length, size, type, name);
+}
+
+void glGetActiveAttrib(unsigned program, unsigned index, int bufsize, int *length,
+                       int *size, unsigned *type, char *name) {
+    active_info(OP_GetActiveAttrib, program, index, bufsize, length, size, type, name);
+}
+
+void glGetAttachedShaders(unsigned program, int maxcount, int *count, unsigned *shaders) {
+    if (maxcount < 0 || maxcount > GL_VECTOR || (maxcount && !shaders))
+        invalid(OP_GetAttachedShaders);
+    unsigned *a = record(OP_GetAttachedShaders, 0)->arg;
+    a[0] = program;
+    a[1] = (unsigned)maxcount;
+    submit();
+    if (channel->length > (unsigned)maxcount * 4 || channel->length % 4)
+        invalid(OP_GetAttachedShaders);
+    if (count)
+        *count = (int)(channel->length / 4);
+    if (channel->length)
+        memcpy(shaders, channel->reply, channel->length);
+}
+
+void glGetShaderPrecisionFormat(unsigned shadertype, unsigned precisiontype,
+                                GLint *range, GLint *precision) {
+    unsigned *a = record(OP_GetShaderPrecisionFormat, 0)->arg;
+    a[0] = shadertype;
+    a[1] = precisiontype;
+    submit();
+    if (channel->length != 12)
+        invalid(OP_GetShaderPrecisionFormat);
+    int values[3];
+    memcpy(values, channel->reply, sizeof values);
+    if (range) {
+        range[0] = values[0];
+        range[1] = values[1];
+    }
+    if (precision)
+        *precision = values[2];
+}
+
+void glCompressedTexSubImage2D(unsigned target, int level, int xoffset, int yoffset,
+                               int width, int height, unsigned format, int imageSize,
+                               const void *data) {
+    if (imageSize < 0 || (imageSize && !data))
+        invalid(OP_CompressedTexSubImage2D);
+    unsigned *a = send_data(OP_CompressedTexSubImage2D, (unsigned)imageSize, data)->arg;
+    a[0] = target;
+    a[1] = level;
+    a[2] = xoffset;
+    a[3] = yoffset;
+    a[4] = width;
+    a[5] = height;
+    a[6] = format;
+    a[7] = (unsigned)imageSize;
+}
+
+void glShaderBinary(int n, const unsigned *shaders, unsigned binaryformat,
+                    const void *binary, int length) {
+    if (n < 0 || n > GL_VECTOR || length < 0 || !binary || (n && !shaders))
+        invalid(OP_ShaderBinary);
+    unsigned bytes = (unsigned)n * 4 + (unsigned)length;
+    struct gl_packet *p = record(OP_ShaderBinary, bytes);
+    if (bytes > GL_BATCH - sizeof *p)
+        invalid(OP_ShaderBinary);
+    p->arg[0] = n;
+    p->arg[1] = binaryformat;
+    p->arg[2] = length;
+    memcpy(p + 1, shaders, n * 4);
+    memcpy((char *)(p + 1) + n * 4, binary, length);
+}
 
 void glVertexAttribPointer(unsigned i, int size, unsigned type, GLboolean normalized,
                            int stride, const void *pointer) {
@@ -424,15 +676,7 @@ void glGetProgramiv(unsigned program, unsigned key, int *v) {
 }
 
 void glGetIntegerv(unsigned key, int *v) {
-    int count = 1;
-    switch (key) {
-    case GL_VIEWPORT: case GL_SCISSOR_BOX: case GL_COLOR_WRITEMASK:
-    case GL_COLOR_CLEAR_VALUE: case GL_BLEND_COLOR: count = 4; break;
-    case GL_MAX_VIEWPORT_DIMS: case GL_ALIASED_POINT_SIZE_RANGE:
-    case GL_ALIASED_LINE_WIDTH_RANGE: case GL_DEPTH_RANGE: count = 2; break;
-    case GL_COMPRESSED_TEXTURE_FORMATS: glGetIntegerv(GL_NUM_COMPRESSED_TEXTURE_FORMATS, &count); break;
-    case GL_SHADER_BINARY_FORMATS: glGetIntegerv(GL_NUM_SHADER_BINARY_FORMATS, &count); break;
-    }
+    int count = pname_int_count(key);
     integers(OP_GetIntegerv, key, 0, v, count);
 }
 
@@ -464,12 +708,66 @@ const GLubyte *glGetString(unsigned key) {
     return cache[i];
 }
 
+#ifdef FAJITA_APP_GL
+static int app_channel_open(void) {
+    int s = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
+    if (s < 0)
+        return 0;
+    struct sockaddr_un addr;
+    memset(&addr, 0, sizeof addr);
+    addr.sun_family = AF_UNIX;
+    const char *path = "/tmp/fajita-app-gles.sock";
+    if (strlen(path) >= sizeof addr.sun_path)
+        return 0;
+    strcpy(addr.sun_path, path);
+    if (connect(s, (struct sockaddr *)&addr, sizeof addr))
+        return 0;
+    struct ucred peer;
+    socklen_t peerlen = sizeof peer;
+    if (getsockopt(s, SOL_SOCKET, SO_PEERCRED, &peer, &peerlen) || peerlen != sizeof peer ||
+        peer.uid != getuid() || peer.pid < 2)
+        return 0;
+    char byte = 0;
+    struct iovec iov = { .iov_base = &byte, .iov_len = 1 };
+    char cmsg[CMSG_SPACE(sizeof(int))];
+    memset(cmsg, 0, sizeof cmsg);
+    struct msghdr msg = { .msg_iov = &iov, .msg_iovlen = 1,
+                          .msg_control = cmsg, .msg_controllen = sizeof cmsg };
+    if (recvmsg(s, &msg, 0) != 1 || byte != 1 || (msg.msg_flags & MSG_CTRUNC))
+        return 0;
+    struct cmsghdr *head = CMSG_FIRSTHDR(&msg);
+    if (!head || head->cmsg_level != SOL_SOCKET || head->cmsg_type != SCM_RIGHTS ||
+        head->cmsg_len < CMSG_LEN(sizeof(int)))
+        return 0;
+    int fd = -1;
+    memcpy(&fd, CMSG_DATA(head), sizeof fd);
+    struct stat st;
+    if (fd < 3 || fstat(fd, &st) || !S_ISREG(st.st_mode) || st.st_size != (off_t)sizeof(*channel)) {
+        if (fd >= 0)
+            close(fd);
+        return 0;
+    }
+    void *p = mmap(NULL, sizeof(*channel), PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    close(fd);
+    if (p == MAP_FAILED)
+        return 0;
+    channel = p;
+    gl_xfer_fd = s;
+    return 1;
+}
+#endif
+
 int gles_init(void) {
     static int segment = -1;
     if (channel)
         return segment;
+#ifdef FAJITA_APP_GL
+    if (!app_channel_open())
+        return -1;
+#else
     if (!channel_open())
         return -1;
+#endif
     record(OP_Start, 0);
     unsigned value = submit();
     if (value && value - 1 <= INT32_MAX)

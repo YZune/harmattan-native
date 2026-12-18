@@ -27,9 +27,11 @@ static EGLSurface current, reading;
 static EGLContext context;
 static Display *display;
 static int swap_segment = -1;
+#ifndef FAJITA_APP_GL
 static Window swap_listener;
 static Atom swap_atom;
 static int handoff_pending;
+#endif
 static char config, group;
 
 struct surface {
@@ -165,7 +167,11 @@ EGLSurface eglCreateWindowSurface(EGLDisplay d, EGLConfig cfg, EGLNativeWindowTy
     if (!d || !s || cfg != &config || !window ||
         !XGetGeometry(d, window, &root, &x, &y, &s->width, &s->height, &border, &s->depth) ||
         s->width != GL_WIDTH || s->height != GL_HEIGHT ||
+#ifdef FAJITA_APP_GL
+        (s->depth != 32 && s->depth != 24)) {
+#else
         (s->depth != 32 && !(s->depth == 24 && getenv("FAJITA_MPI")))) {
+#endif
         free(s);
         error = EGL_BAD_NATIVE_WINDOW;
         return EGL_NO_SURFACE;
@@ -255,6 +261,34 @@ EGLContext eglGetCurrentContext(void) { return context; }
 EGLDisplay eglGetCurrentDisplay(void) { return context ? display : EGL_NO_DISPLAY; }
 EGLSurface eglGetCurrentSurface(EGLint kind) { return kind == EGL_DRAW ? current : reading; }
 EGLBoolean eglSwapInterval(EGLDisplay d, EGLint n) { return d == display && n >= 0; }
+EGLBoolean eglReleaseThread(void) { return EGL_TRUE; }
+EGLBoolean eglCopyBuffers(EGLDisplay d, EGLSurface s, EGLNativePixmapType target) {
+    (void)d; (void)s; (void)target;
+    error = EGL_BAD_NATIVE_PIXMAP;
+    return EGL_FALSE;
+}
+EGLSurface eglCreatePbufferFromClientBuffer(EGLDisplay d, EGLenum type, EGLClientBuffer buffer,
+                                            EGLConfig cfg, const EGLint *attrs) {
+    (void)d; (void)type; (void)buffer; (void)cfg; (void)attrs;
+    error = EGL_BAD_PARAMETER;
+    return EGL_NO_SURFACE;
+}
+EGLBoolean eglQueryContext(EGLDisplay d, EGLContext ctx, EGLint key, EGLint *value) {
+    if (!d || ctx != &group || !value)
+        return EGL_FALSE;
+    switch (key) {
+    case EGL_CONFIG_ID: *value = 1; break;
+    case EGL_CONTEXT_CLIENT_VERSION: *value = 2; break;
+    default: *value = 0; break;
+    }
+    return EGL_TRUE;
+}
+EGLBoolean eglSurfaceAttrib(EGLDisplay d, EGLSurface s, EGLint key, EGLint value) {
+    if (!d || !s || value < 0)
+        return EGL_FALSE;
+    (void)key;
+    return EGL_TRUE;
+}
 
 static int attach(struct surface *s) {
     s->gc = XCreateGC(display, s->id, 0, NULL);
@@ -264,17 +298,33 @@ static int attach(struct surface *s) {
     s->image = XShmCreateImage(display, DefaultVisual(display, DefaultScreen(display)), s->depth,
                                ZPixmap, NULL, shm, GL_WIDTH, GL_HEIGHT);
     if (!s->image || s->image->bits_per_pixel != 32 ||
-        s->image->bytes_per_line != GL_WIDTH * 4 || s->image->byte_order != LSBFirst)
+        s->image->bytes_per_line != GL_WIDTH * 4 || s->image->byte_order != LSBFirst) {
+#ifdef FAJITA_APP_GL
+        fprintf(stderr, "EGL attach_image bpp=%d line=%d order=%d depth=%u\n",
+                s->image ? s->image->bits_per_pixel : -1,
+                s->image ? s->image->bytes_per_line : -1,
+                s->image ? s->image->byte_order : -1, s->depth);
+#endif
         return 0;
+    }
     shm->shmid = swap_segment;
     struct shmid_ds info;
     if (shm->shmid < 0 || shmctl(shm->shmid, IPC_STAT, &info) ||
         info.shm_segsz != GL_BYTES || info.shm_perm.uid != getuid() ||
-        info.shm_perm.cuid != getuid() || (info.shm_perm.mode & 0777) != 0600)
+        info.shm_perm.cuid != getuid() || (info.shm_perm.mode & 0777) != 0600) {
+#ifdef FAJITA_APP_GL
+        fprintf(stderr, "EGL attach_shm id=%d size=%zu uid=%u cuid=%u mode=%o\n",
+                shm->shmid, (size_t)info.shm_segsz, (unsigned)info.shm_perm.uid,
+                (unsigned)info.shm_perm.cuid, (unsigned)info.shm_perm.mode);
+#endif
         return 0;
+    }
     char *data = shmat(shm->shmid, NULL, 0);
     if (data != (char *)-1) {
         if (!gl_swap_pattern((const unsigned char *)data)) {
+#ifdef FAJITA_APP_GL
+            fprintf(stderr, "EGL attach_pattern=0\n");
+#endif
             shmdt(data);
             return 0;
         }
@@ -286,6 +336,10 @@ static int attach(struct surface *s) {
     }
     if (s->attached)
         fprintf(stderr, "EGL shared_swap=1\n");
+#ifdef FAJITA_APP_GL
+    else
+        fprintf(stderr, "EGL attach_xshm=0 shmid=%d\n", shm->shmid);
+#endif
     return s->attached;
 }
 
@@ -298,6 +352,7 @@ XImage *egl_upload_buffer(Display **d) {
     return s && s->attached ? s->image : NULL;
 }
 
+#ifndef FAJITA_APP_GL
 /* Use the same connection as Qt's redirect requests and the fullscreen
  * put. An empty property on the bridge's private input-only window marks
  * the interval in which the contents of the X root are not a frame. */
@@ -311,8 +366,10 @@ void egl_handoff(int entering) {
     else
         XDeleteProperty(display, swap_listener, swap_atom);
 }
+#endif
 
 static unsigned serial;
+#ifndef FAJITA_APP_GL
 /* The locked Harmattan SDK has Xlib but omits the Damage and
  * Fixes declarations. Their shared libraries come from PR1.3. */
 #include <EGL/eglext.h>
@@ -343,6 +400,7 @@ int XFreePixmap(Display *d, Pixmap id) {
         return 1;
     return release(d, id);
 }
+#endif
 #ifdef MOTION_CHECK
 unsigned egl_last_swap(void) { return serial; }
 #endif
@@ -359,6 +417,14 @@ EGLBoolean eglSwapBuffers(EGLDisplay d, EGLSurface handle) {
      * XSync below finishes the read before the next swap may write. */
     gles_swap(&dx, &stamp);
     int ok = XShmPutImage(display, s->id, s->gc, s->image, 0, 0, 0, 0, GL_WIDTH, GL_HEIGHT, False);
+#ifdef FAJITA_APP_GL
+    (void)dx;
+    (void)stamp;
+    if (ok)
+        ++serial;
+    XSync(display, False);
+    return ok;
+#else
     /* A normal redirected window reaches mcompositor through XDamage. */
     if (getenv("FAJITA_MPI")) {
         XSync(display, False);
@@ -395,6 +461,7 @@ EGLBoolean eglSwapBuffers(EGLDisplay d, EGLSurface handle) {
     }
     XSync(display, False);
     return ok;
+#endif
 }
 
 EGLBoolean eglBindTexImage(EGLDisplay d, EGLSurface s, EGLint b) {

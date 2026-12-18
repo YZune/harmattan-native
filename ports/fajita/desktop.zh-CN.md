@@ -100,7 +100,7 @@ PR1.3 的 Qt 和 GLib 面向单核系统构建，跨核同步问题是可能的�
 
 ## 桌面绘制
 
-[启动器](session.h)运行 Xorg 时关闭了 GLX。原版 ARM32 绘图插件 `libqglgraphicssystem.so` 和 `libqmeegographicssystem.so` 都链接到 `libGLESv2.so`。PR1.3 自带的 EGL 和 GLES 库面向 PowerVR SGX530，单改 Qt 启动参数无法让它们调用 64 位 Turnip 驱动。应用保留 Qt 4 的 `raster` 引擎。PR1.3 的 MWindow 为 QGLWidget 选择 FullViewportUpdate。[光栅适配](raster.cpp)在 MWindow 显示时将 Qt 默认的 MinimalViewportUpdate 对齐到原版 GL 的整视口更新方式。在活动视口中，若已解码的图像源矩形和目标矩形都为空，驱动会请求一次异步重绘。完成一次无此问题的绘制后才可再次触发。这样 Qt 就能完成排队中的模型更新，用户无需点击屏幕。详见[缩略图独立校验](mcompositor.zh-CN.md#像素基准)。
+[启动器](session.h)运行 Xorg 时关闭了 GLX。原版 ARM32 绘图插件 `libqglgraphicssystem.so` 和 `libqmeegographicssystem.so` 都链接到 `libGLESv2.so`。PR1.3 自带的 EGL 和 GLES 库面向 PowerVR SGX530，单改 Qt 启动参数无法让它们调用 64 位 Turnip 驱动。不请求 OpenGL 的应用保留 Qt 4 的 `raster` 引擎；QtOpenGL 和 EGL 客户端改用[应用级 GLES 适配层](services.zh-CN.md#应用级-gles)及独立的 Freedreno 工作进程。PR1.3 的 MWindow 为 QGLWidget 选择 FullViewportUpdate。[光栅适配](raster.cpp)在 MWindow 显示时将 Qt 默认的 MinimalViewportUpdate 对齐到原版 GL 的整视口更新方式。在活动视口中，若已解码的图像源矩形和目标矩形都为空，驱动会请求一次异步重绘。完成一次无此问题的绘制后才可再次触发。这样 Qt 就能完成排队中的模型更新，用户无需点击屏幕。详见[缩略图独立校验](mcompositor.zh-CN.md#像素基准)。
 
 [原版合成器](mcompositor.zh-CN.md)通过 ARM32 适配库和 ARM64 Freedreno 工作进程，在 Adreno 上执行自己的 ES2 绘制代码。X 画面保持原机的 854 × 480 方向，旋转前的任务纹理为 368 × 216。旋转路径也分别核对上下两排的完整预览和裁去状态栏的预览。
 

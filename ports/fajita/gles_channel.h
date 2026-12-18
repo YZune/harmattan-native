@@ -14,6 +14,9 @@
 #include <sys/uio.h>
 
 static struct gl_channel *channel;
+/* The compositor and worker keep the original fd 0 convention. App
+ * adapters set this to the accepted broker socket. */
+static int gl_xfer_fd;
 
 static int channel_fd(const char *name) {
     const char *p = getenv(name);
@@ -54,5 +57,5 @@ static int channel_read(int fd, unsigned *value, int timeout) {
 }
 
 static inline int channel_write(unsigned value) {
-    return send(0, &value, sizeof(value), MSG_NOSIGNAL | MSG_DONTWAIT) == (ssize_t)sizeof(value);
+    return send(gl_xfer_fd, &value, sizeof(value), MSG_NOSIGNAL | MSG_DONTWAIT) == (ssize_t)sizeof(value);
 }

@@ -64,7 +64,7 @@ static void ui_tap(int x, int y) {
 
 #if defined(SETTINGS_CHECK) || defined(APPS_CHECK) || defined(DESKTOP_CHECK) || \
     defined(PROBE_KEYBOARD) || defined(PROBE_FEEDBACK) || defined(PROBE_SEARCH) || \
-    defined(PROBE_OFFICE) || defined(PROBE_VIDEO) || defined(PROBE_ACCOUNTS) || defined(PROBE_MAIL) || defined(PROBE_SYNC) || defined(PROBE_SHARE) || defined(PROBE_TRANSFER) || defined(PROBE_FEEDS) || defined(PROBE_HISTORY) || defined(PROBE_DENSITY) || defined(PROBE_RASTER)
+    defined(PROBE_OFFICE) || defined(PROBE_VIDEO) || defined(PROBE_ACCOUNTS) || defined(PROBE_MAIL) || defined(PROBE_SYNC) || defined(PROBE_SHARE) || defined(PROBE_TRANSFER) || defined(PROBE_APPGL) || defined(PROBE_FEEDS) || defined(PROBE_HISTORY) || defined(PROBE_DENSITY) || defined(PROBE_RASTER)
 static unsigned long owner_pid(Window window) {
     Atom key = XInternAtom(d, "_NET_WM_PID", True), type;
     unsigned char *data = NULL;
@@ -240,6 +240,17 @@ static void ui_save(const char *label) {
             int fd = open("/run/transfer-viewed", O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
             if (fd < 0 || dprintf(fd, "%lu", tpid) <= 0 || close(fd))
                 printf("UI_TEST failed=transfer-marker\n");
+        }
+    }
+#endif
+#ifdef PROBE_APPGL
+    if (front == APPGL_APP) {
+        unsigned long apid = owner_pid(win[front]);
+        printf("WM appgl=%s pid=%lu\n", label, apid);
+        if (!strcmp(label, "appgl")) {
+            int fd = open("/run/appgl-viewed", O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+            if (fd < 0 || dprintf(fd, "%lu", apid) <= 0 || close(fd))
+                printf("UI_TEST failed=appgl-marker\n");
         }
     }
 #endif
@@ -687,6 +698,12 @@ static void ui_check(long now) {
 #ifdef PROBE_TRANSFER
     if (front == TRANSFER_UI_APP && expected == DESKTOP && op->label && !strcmp(op->label, "transfer"))
         expected = TRANSFER_UI_APP;
+#endif
+#ifdef PROBE_APPGL
+    if (front == APPGL_APP && expected == DESKTOP && op->label && !strcmp(op->label, "appgl"))
+        expected = APPGL_APP;
+    else if (front == DESKTOP && expected == APPGL_APP && op->label && !strcmp(op->label, "final_home"))
+        expected = DESKTOP;
 #endif
     if (front != expected) {
         printf("UI_TEST failed=foreground\n");

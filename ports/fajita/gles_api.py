@@ -63,19 +63,48 @@ Uniform3f ifff
 Uniform4f iffff
 UseProgram u
 Viewport iiii
+CullFace u
+FrontFace u
+DepthRangef ff
+LineWidth f
+PolygonOffset ff
+SampleCoverage fb
+StencilFuncSeparate uuiu
+StencilMaskSeparate uu
+ValidateProgram u
+ReleaseShaderCompiler -
+Uniform2i iii
+Uniform3i iiii
+Uniform4i iiiii
+VertexAttrib1f uf
+VertexAttrib2f uff
+VertexAttrib3f ufff
+VertexAttrib4f uffff
+IsBuffer u b
+IsFramebuffer u b
+IsProgram u b
+IsRenderbuffer u b
+IsShader u b
 """
 
 # Non-scalar operations have independent validation in the renderer.
 SPECIAL = """
-BindAttribLocation BufferData BufferSubData CompressedTexImage2D DrawArrays DrawElements
-GetAttribLocation GetBufferParameteriv GetIntegerv GetProgramInfoLog GetProgramiv
-GetRenderbufferParameteriv GetShaderInfoLog GetShaderSource GetShaderiv GetString
-GetUniformLocation ReadPixels ShaderSource TexImage2D TexSubImage2D VertexAttribPointer
+BindAttribLocation BufferData BufferSubData CompressedTexImage2D CompressedTexSubImage2D
+DrawArrays DrawElements GetActiveAttrib GetActiveUniform GetAttachedShaders
+GetAttribLocation GetBooleanv GetBufferParameteriv GetFloatv
+GetFramebufferAttachmentParameteriv GetIntegerv GetProgramInfoLog GetProgramiv
+GetRenderbufferParameteriv GetShaderInfoLog GetShaderPrecisionFormat GetShaderSource
+GetShaderiv GetString GetTexParameterfv GetTexParameteriv GetUniformLocation
+GetUniformfv GetUniformiv GetVertexAttribfv GetVertexAttribiv GetVertexAttribPointerv
+ReadPixels ShaderBinary ShaderSource TexImage2D TexParameterfv TexParameteriv
+TexSubImage2D VertexAttribPointer
 """
 OBJECTS = ('Textures', 'Framebuffers', 'Renderbuffers', 'Buffers')
 VECTORS = {f'Uniform{i}fv': ('float', i) for i in range(1, 5)}
 VECTORS.update({f'VertexAttrib{i}fv': ('float', i) for i in range(1, 5)})
 VECTORS.update({f'UniformMatrix{i}fv': ('float', i*i) for i in range(2, 5)})
+for i in (2, 3, 4):
+    VECTORS[f'Uniform{i}iv'] = ('int', i)
 VECTORS['Uniform1iv'] = ('int', 1)
 TYPES = {'u': 'unsigned', 'i': 'int', 'b': 'unsigned char', 'f': 'float', 'v': 'void'}
 STATE = {'ActiveTexture': 'pixmap_unit(v0)', 'BindTexture': 'pixmap_bind(v0, v1)',

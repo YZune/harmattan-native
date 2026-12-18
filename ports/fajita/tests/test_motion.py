@@ -868,7 +868,7 @@ class Motion(unittest.TestCase):
                   'EGL window_damage=1\nEGL shared_swap=1\nEGL backed_window=1\n'
                   'EGL surface=854x480 depth=32\nGLES texture_image=1\nEGL transfer=32\nEGL transfer=24\n'
                   'EGL projection=854x480 location=0\n'
-                  'EGL bar_width=854\nEGL status_refresh=1\nWM start=30 renderer=29\n'
+                  'EGL bar_width=854\nEGL status_refresh=1\nWM start=30 renderer=29 hub=31\n'
                   'GLES swaps=100 draws=102 uploads=29 programs=6 errors=0\n')
         for role, pid, module in (('Compositor', 30, 'libmcompositor.so.1'),
                                   ('Swipe', 30, 'libnokiaswipeextension.so'),
@@ -905,8 +905,8 @@ class Motion(unittest.TestCase):
                         .replace('OWNER Swipe pid=30', 'OWNER Swipe pid=31'),
                         panel.replace('XInput /usr/bin/Xorg pid=25', 'XInput /usr/bin/Xorg pid=23')
                         .replace('OWNER XInput pid=25', 'OWNER XInput pid=23'),
-                        panel.replace('renderer=29', 'renderer=28'), panel+'WM start=bad\n',
-                        panel.replace('WM start=30 renderer=29\n', ''), panel.replace('uid=1000', 'uid=0')):
+                        panel.replace('renderer=29', 'renderer=28'), panel.replace('hub=31', 'hub=30'), panel+'WM start=bad\n',
+                        panel.replace('WM start=30 renderer=29 hub=31\n', ''), panel.replace('uid=1000', 'uid=0')):
             with self.assertRaises(ValueError):
                 compositor.check_runtime(invalid, False)
         for key in ('mtev.so', 'dummy_drv.so', 'librecord.so', 'libextmod.so', 'libfb.so', 'X pid=25',

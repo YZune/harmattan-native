@@ -10,6 +10,7 @@ import mail
 import sync
 import share
 import transfer
+import appgles
 import retail_pixels as pixels
 import retail_ui as ui
 from image import require, sha
@@ -21,6 +22,7 @@ CASES = {
     'sync': (39000, 'sync final_home', 1, ('sync-ui',)),
     'share': (39000, 'share final_home', 1, ('share-ui',)),
     'transfer': (39000, 'transfer final_home', 1, ()),
+    'appgl': (39000, 'appgl final_home', 0, ()),
     'accounts': (68500, 'accounts providers providers_more email_setup email_return final_home', 1,
                  ('accounts-ui', 'usr/lib/AccountSetup/bin/emailplugin')),
     'office': (71700, 'documents first_doc pdf_home first_list second_doc office_home office_return final_home',
@@ -52,6 +54,7 @@ MAIL_ROLES = {'mail': 'mail', 'mail_accounts': 'accounts-ui'}
 SYNC_ROLES = dict.fromkeys(sync.SYNC_SHOTS, 'sync-ui')
 SHARE_ROLES = dict.fromkeys(share.SHARE_SHOTS, 'share-ui')
 TRANSFER_ROLES = dict.fromkeys(transfer.TRANSFER_SHOTS, 'transfer-ui')
+APPGL_ROLES = dict.fromkeys(appgles.APPGL_SHOTS, 'appgl-test')
 VIDEO_ROLES = dict.fromkeys(video.VIDEO_SHOTS, 'video-suite')
 OFFICE_ROLES = dict.fromkeys('documents first_doc first_list second_doc office_return'.split(), 'office-tools')
 OFFICE_CLIENTS = {
@@ -411,6 +414,8 @@ def check_session(session, text, meta):
     elif name == 'transfer':
         roles.update(TRANSFER_ROLES)
         clients.update(transfer.CLIENTS)
+    elif name == 'appgl':
+        roles.update(APPGL_ROLES)
     elif name == 'office':
         roles.update(OFFICE_ROLES)
         clients.update(OFFICE_CLIENTS)
@@ -506,6 +511,8 @@ def check_session(session, text, meta):
             share.check_frame(key, rgb)
         elif name == 'transfer' and key in transfer.TRANSFER_SHOTS:
             transfer.check_frame(key, rgb)
+        elif name == 'appgl' and key in appgles.APPGL_SHOTS:
+            appgles.check_frame(key, rgb)
         elif name == 'office' and key in OFFICE_ROLES:
             office.check_page(key, rgb)
         elif name == 'feeds' and key in FEED_ROLES:
@@ -559,6 +566,8 @@ def check_session(session, text, meta):
         result['share'] = share.check_flow(text)
     if name == 'transfer':
         result['transfer'] = transfer.check_flow(text)
+    if name == 'appgl':
+        result['appgl'] = appgles.check_flow(text)
     if name == 'office':
         result['office'] = office.check_flow(text)
     if name == 'feeds':

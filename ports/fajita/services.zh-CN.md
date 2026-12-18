@@ -337,6 +337,14 @@ Home 通过原版 [mail.desktop](launcher.py) 在「信息」和「日历」之�
 
 2026 年 12 月 18 日，两轮干净的配对 RAM 回放通过了传输专项和 `verify.py --capture --require-hardware --probe transfer`。每轮收到 6 张截图，分别在 95 和 99 秒后到达 fastboot，仍使用 A 槽且 A/B 状态未变。原版 transfer-ui 进程拥有 `com.meego.transferui`，加载了 `libnokia-transfer-widgets.so.1` 和 `libdefault.so`，并生成相同的空传输页哈希；最后一次触控返回 Home。脚本启动、触控和显示缓冲区回读不能确认实际屏幕可见性或手指触控。
 
+## 应用级 GLES
+
+合成器使用的 [ARM32 GLES 客户端与 EGL 窗口](egl-window.c)也通过独立 broker 为应用服务。PID 1 携带 Adreno 渲染节点启动 `/bin/app-gles-hub`，在 `/tmp/fajita-app-gles.sock`（权限 0600，UID 1000）监听。客户端连接后收到一个封口的共享通道，hub 为其派生独立的 `/bin/gles-worker` 并传入 GBM 后端和渲染描述符。会话环境通过 `/usr/lib/fajita-app-gl` 解析 `libGLESv2.so` 与 `libEGL.so`；适配层随 Qt 和 GL 应用加载，但只在初始化 EGL 时连接 broker。它导出 PR1.3 的完整 GLES2 符号集合以及 EGL 窗口、pbuffer、上下文、配置和查询子集；EGL pixmap 表面、客户端缓冲 pbuffer、copy-buffers 和 bind-tex-image 操作返回拒绝。原版合成器继续使用自己的私有适配层和工作进程，不受影响。
+
+隔离的 `appgl` 专项只为该探针编译一个 ARM32 EGL/GLES2 诊断客户端。它创建 854 × 480 全屏 X 窗口，编译链接着色器，查询活动 uniform 和 attribute，调用新增标量与查询接口，上传纹理与 VBO，渲染 FBO，绘制全屏棋盘纹理和 FBO 方块后退出，再进行最终 Home 截图。验收绑定 `appgl-test/Appgl-test` 窗口的客户端进程、已加载的 `libGLESv2.so`、`APPGLAPP APPGLTEST result=ok` 行以及工作进程的 `GLES renderer=FD630` 启动与交换计数。未测试屏幕实际可见性或触控。
+
+2026 年 12 月 18 日，两轮干净的配对 RAM 回放通过了应用级 GLES 专项和 `verify.py --capture --require-hardware --probe appgl`。每轮收到 6 张截图，分别在 96 和 95 秒后到达 fastboot，仍使用 A 槽且 A/B 状态未变；截取的页面匹配同一固定哈希。脚本启动和显示回读不能确认实际屏幕可见性、触控或长期应用兼容性。
+
 ## 订阅源
 
 [原版启动入口](launcher.py)指定了 `com.nokia.FeedReader`。Home 通过会话 D-Bus 激活应用。固件服务文件经 M booster 启动 `/usr/bin/feedreader -service`，使用原版两张启动图。桌面文件中占位的 `Exec` 保持原样。接入订阅源时，Home 把它排在计算器和备忘录之间。原有 14 个应用的图标和文字均与原先像素一致，包括位置移动的两个应用。拉下状态菜单后，遮罩深浅随位置变化。新参考值覆盖下半屏，包括三个发生变化的位置。

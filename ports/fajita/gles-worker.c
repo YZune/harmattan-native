@@ -233,6 +233,43 @@ static int texture_size(unsigned width, unsigned height, unsigned format, unsign
     return size >= 0 && (unsigned)size == bytes;
 }
 
+static unsigned uniform_components(unsigned type) {
+    switch (type) {
+    case GL_FLOAT: case GL_INT: case GL_BOOL:
+    case GL_SAMPLER_2D: case GL_SAMPLER_CUBE: return 1;
+    case GL_FLOAT_VEC2: case GL_INT_VEC2: case GL_BOOL_VEC2: return 2;
+    case GL_FLOAT_VEC3: case GL_INT_VEC3: case GL_BOOL_VEC3: return 3;
+    case GL_FLOAT_VEC4: case GL_INT_VEC4: case GL_BOOL_VEC4: return 4;
+    case GL_FLOAT_MAT2: return 4;
+    case GL_FLOAT_MAT3: return 9;
+    case GL_FLOAT_MAT4: return 16;
+    default: return 0;
+    }
+}
+
+static unsigned uniform_words(unsigned program, int location) {
+    if (location < 0)
+        return 0;
+    GLint count = 0;
+    glGetProgramiv(program, GL_ACTIVE_UNIFORMS, &count);
+    if (count < 0 || count > 1024)
+        return 0;
+    for (int i = 0; i < count; ++i) {
+        char name[128];
+        GLsizei length = 0;
+        GLint size = 0;
+        GLenum type = 0;
+        glGetActiveUniform(program, (GLuint)i, sizeof name, &length, &size, &type, name);
+        if (glGetUniformLocation(program, name) != location)
+            continue;
+        unsigned comp = uniform_components(type);
+        if (!comp || size < 0 || (unsigned)size > GL_VECTOR / comp)
+            return 0;
+        return (unsigned)size * comp;
+    }
+    return 0;
+}
+
 static int dispatch(const struct gl_packet *p, const void *data) {
     unsigned bytes = p->bytes;
     const uint32_t *a = p->arg;
@@ -473,6 +510,134 @@ static int dispatch(const struct gl_packet *p, const void *data) {
         }
         return 1;
     }
+    case OP_GetBooleanv:
+        if (bytes || !a[1] || a[1] > GL_VECTOR)
+            return 0;
+        glGetBooleanv(a[0], (GLboolean *)channel->reply);
+        channel->length = a[1];
+        return 1;
+    case OP_GetFloatv:
+        if (bytes || !a[1] || a[1] > GL_VECTOR)
+            return 0;
+        glGetFloatv(a[0], (GLfloat *)channel->reply);
+        channel->length = a[1] * 4;
+        return 1;
+    case OP_GetUniformfv:
+    case OP_GetUniformiv: {
+        if (bytes)
+            return 0;
+        unsigned words = uniform_words(a[0], (int)a[1]);
+        if (words > GL_VECTOR)
+            return 0;
+        if (words) {
+            if (p->op == OP_GetUniformfv)
+                glGetUniformfv(a[0], (int)a[1], (GLfloat *)channel->reply);
+            else
+                glGetUniformiv(a[0], (int)a[1], (GLint *)channel->reply);
+            channel->length = words * 4;
+        } else
+            channel->length = 0;
+        return 1;
+    }
+    case OP_GetVertexAttribfv:
+    case OP_GetVertexAttribiv:
+        if (bytes || a[2] < 1 || a[2] > 4)
+            return 0;
+        if (p->op == OP_GetVertexAttribfv)
+            glGetVertexAttribfv(a[0], a[1], (GLfloat *)channel->reply);
+        else
+            glGetVertexAttribiv(a[0], a[1], (GLint *)channel->reply);
+        channel->length = a[2] * 4;
+        return 1;
+    case OP_GetTexParameterfv:
+        if (bytes)
+            return 0;
+        glGetTexParameterfv(a[0], a[1], (GLfloat *)channel->reply);
+        channel->length = 4;
+        return 1;
+    case OP_GetTexParameteriv:
+        if (bytes)
+            return 0;
+        glGetTexParameteriv(a[0], a[1], (GLint *)channel->reply);
+        channel->length = 4;
+        return 1;
+    case OP_GetFramebufferAttachmentParameteriv:
+        if (bytes)
+            return 0;
+        glGetFramebufferAttachmentParameteriv(a[0], a[1], a[2], (GLint *)channel->reply);
+        channel->length = 4;
+        return 1;
+    case OP_TexParameterfv: {
+        if (bytes)
+            return 0;
+        float value = gl_real(a[2]);
+        glTexParameterfv(a[0], a[1], &value);
+        return 1;
+    }
+    case OP_TexParameteriv: {
+        if (bytes)
+            return 0;
+        GLint value = (GLint)a[2];
+        glTexParameteriv(a[0], a[1], &value);
+        return 1;
+    }
+    case OP_GetActiveUniform:
+    case OP_GetActiveAttrib: {
+        if (bytes || a[2] > 4096)
+            return 0;
+        char name[4096];
+        GLsizei length = 0;
+        GLint size = 0;
+        GLenum type = 0;
+        if (p->op == OP_GetActiveUniform)
+            glGetActiveUniform(a[0], a[1], (GLsizei)a[2], &length, &size, &type, name);
+        else
+            glGetActiveAttrib(a[0], a[1], (GLsizei)a[2], &length, &size, &type, name);
+        if (length < 0 || length >= (int)sizeof name)
+            return 0;
+        memcpy(channel->reply, &length, 4);
+        memcpy(channel->reply + 4, &size, 4);
+        memcpy(channel->reply + 8, &type, 4);
+        if (length)
+            memcpy(channel->reply + 12, name, length);
+        channel->reply[12 + length] = 0;
+        channel->length = 12 + length + 1;
+        return 1;
+    }
+    case OP_GetAttachedShaders: {
+        if (bytes || a[1] > GL_VECTOR)
+            return 0;
+        GLsizei count = 0;
+        glGetAttachedShaders(a[0], (GLsizei)a[1], &count, (GLuint *)channel->reply);
+        if (count < 0 || (unsigned)count > a[1])
+            return 0;
+        channel->length = (unsigned)count * 4;
+        return 1;
+    }
+    case OP_GetShaderPrecisionFormat: {
+        if (bytes)
+            return 0;
+        GLint range[2] = {0, 0}, precision = 0;
+        glGetShaderPrecisionFormat(a[0], a[1], range, &precision);
+        memcpy(channel->reply, range, 8);
+        memcpy(channel->reply + 8, &precision, 4);
+        channel->length = 12;
+        return 1;
+    }
+    case OP_CompressedTexSubImage2D:
+        if (bytes != a[7])
+            return 0;
+        glCompressedTexSubImage2D(a[0], (GLint)a[1], (GLint)a[2], (GLint)a[3],
+                                  (GLsizei)a[4], (GLsizei)a[5], a[6],
+                                  (GLsizei)a[7], data);
+        ++uploads;
+        return 1;
+    case OP_ShaderBinary:
+        if (a[0] > GL_VECTOR || a[2] > GL_BATCH || bytes != a[0] * 4 + a[2])
+            return 0;
+        glShaderBinary((GLsizei)a[0], (const GLuint *)data, a[1],
+                       (const char *)data + a[0] * 4, (GLsizei)a[2]);
+        return 1;
     }
     return 0;
 }

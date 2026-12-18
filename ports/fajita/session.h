@@ -77,7 +77,7 @@ static pid_t screen_service, timed_pid, store, renderer;
 static pid_t system_bus_pid, session_bus_pid, config_pid, sensor_pid;
 #if defined(PROBE_LOCK)
 #define SENSOR_WINDOW "--lock"
-#elif defined(PROBE_OFFICE) || defined(PROBE_FEEDS) || defined(PROBE_VIDEO) || defined(PROBE_ACCOUNTS) || defined(PROBE_MAIL) || defined(PROBE_SYNC) || defined(PROBE_SHARE) || defined(PROBE_TRANSFER) || defined(PROBE_DENSITY) || defined(MOTION_CHECK) || defined(POWER_CHECK)
+#elif defined(PROBE_OFFICE) || defined(PROBE_FEEDS) || defined(PROBE_VIDEO) || defined(PROBE_ACCOUNTS) || defined(PROBE_MAIL) || defined(PROBE_SYNC) || defined(PROBE_SHARE) || defined(PROBE_TRANSFER) || defined(PROBE_APPGL) || defined(PROBE_DENSITY) || defined(MOTION_CHECK) || defined(POWER_CHECK)
 /* Include the bright application pages after the dark launcher. */
 #define SENSOR_WINDOW "--display"
 /* The ALS channel can stay at its initial zero through startup.
@@ -430,6 +430,9 @@ static void session_environment(void) {
     setenv("XDG_CACHE_HOME", "/home/user/.cache", 1);
     setenv("XDG_DATA_HOME", "/home/user/.local/share", 1);
     setenv("QT_PLUGIN_PATH", "/usr/lib/qt4/plugins", 1);
+#ifdef WITH_MCOMPOSITOR
+    setenv("LD_LIBRARY_PATH", "/usr/lib/fajita-app-gl", 1);
+#endif
 #ifndef WITH_RETAIL_UI
     setenv("DBUS_SYSTEM_BUS_ADDRESS", "unix:path=/tmp/bus", 1);
 #endif
@@ -659,7 +662,8 @@ static void start_view(void) {
     poll_compositor(0);
     child_status(&compositor_pid, "mcompositor");
     child_status(&gles_pid, "gles-worker");
-    if (compositor_pid <= 0 || gles_pid <= 0)
+    child_status(&app_hub_pid, "app-gles-hub");
+    if (compositor_pid <= 0 || gles_pid <= 0 || app_hub_pid <= 0)
         return;
 #endif
     setenv("QT_IM_MODULE", "MInputContext", 1);
@@ -877,6 +881,7 @@ static void check_view(void) {
     child_status(&mpi_worker, "startup-renderer");
     child_status(&compositor_pid, "mcompositor");
     child_status(&gles_pid, "gles-worker");
+    child_status(&app_hub_pid, "app-gles-hub");
 #endif
 #ifdef WITH_RETAIL_UI
     child_status(&power_provider, "Power context");
@@ -1083,6 +1088,29 @@ static void check_view(void) {
     if (checked && !unlink("/run/feeds-read"))
         run("PR1.3 feed read", (char *[]){"/bin/feeds-check", "read", NULL}, "FEEDS stage=read");
 #endif
+#ifdef PROBE_APPGL
+    char appgl_id[32];
+    if (checked && !get("/run/appgl-viewed", appgl_id, sizeof appgl_id) && !unlink("/run/appgl-viewed")) {
+        int apid = 0;
+        if (number(appgl_id, &apid) && apid > 1)
+            process_report(apid, "AppGLTest", "libGLESv2.so");
+        FILE *af = fopen("/tmp/appgl-test.log", "re");
+        if (af) {
+            char row[300];
+            for (int i = 0; i < 64 && fgets(row, sizeof row, af); ++i)
+                say("APPGLAPP %s", row);
+            fclose(af);
+        }
+        FILE *hf = fopen("/tmp/app-gles-hub.log", "re");
+        if (hf) {
+            char row[300];
+            for (int i = 0; i < 64 && fgets(row, sizeof row, hf); ++i)
+                if (strstr(row, "GLES ") || strstr(row, "APPGLES "))
+                    say("APPGLHUB %s", row);
+            fclose(hf);
+        }
+    }
+#endif
 #ifdef PROBE_TRANSFER
     char transfer_id[32];
     if (checked && !get("/run/transfer-viewed", transfer_id, sizeof transfer_id) && !unlink("/run/transfer-viewed")) {
@@ -1192,6 +1220,9 @@ static void check_view(void) {
 #endif
 #ifdef PROBE_TRANSFER
         launch("/tmp/transfer.log", (char *[]){"/usr/bin/transfer-ui", "--showUI", NULL});
+#endif
+#ifdef PROBE_APPGL
+        launch("/tmp/appgl-test.log", (char *[]){"/bin/appgl-test", NULL});
 #endif
 #ifdef PROBE_SYNC
         launch("/tmp/sync.log", (char *[]){"/usr/bin/invoker", "--type=m", "/usr/bin/sync-ui", NULL});

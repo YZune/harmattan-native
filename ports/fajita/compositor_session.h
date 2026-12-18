@@ -5,8 +5,8 @@
 #include "startup_signal.h"
 
 #define MPI_PROGRAM "/usr/bin/MProgressIndicator"
-static pid_t compositor_pid, gles_pid, mpi_pid, mpi_worker;
-static int channel_pair[2], gl_ram, render_node;
+static pid_t compositor_pid, gles_pid, mpi_pid, mpi_worker, app_hub_pid;
+static int channel_pair[2], gl_ram, render_node, hub_render_node = -1;
 
 static void pass_gles_fd(int fd, const char *key) {
     int number = fcntl(fd, F_DUPFD, 3);
@@ -19,9 +19,16 @@ static void pass_gles_fd(int fd, const char *key) {
 static void bind_gles(const char *program) {
     int worker = !strcmp(program, "/bin/gles-worker");
     int mpi = !strcmp(program, MPI_PROGRAM);
-    if (!worker && !mpi && strcmp(program, "/usr/bin/mcompositor"))
+    int hub = !strcmp(program, "/bin/app-gles-hub");
+    if (!worker && !mpi && !hub && strcmp(program, "/usr/bin/mcompositor"))
         return;
-    if (getuid() != 1000 || dup2(channel_pair[worker], 0) < 0 || fcntl(0, F_SETFD, 0))
+    if (getuid() != 1000)
+        _exit(125);
+    if (hub) {
+        pass_gles_fd(hub_render_node, "FAJITA_RENDER_FD");
+        return;
+    }
+    if (dup2(channel_pair[worker], 0) < 0 || fcntl(0, F_SETFD, 0))
         _exit(125);
     pass_gles_fd(gl_ram, "FAJITA_GLES_RAM");
     if (worker) {
@@ -66,10 +73,20 @@ static int start_renderer(int startup) {
     close(channel_pair[1]);
     close(gl_ram);
     close(render_node);
+    if (!startup && app_hub_pid <= 0) {
+        hub_render_node = open("/dev/dri/renderD128", O_RDWR | O_CLOEXEC | O_NOFOLLOW);
+        if (hub_render_node >= 0 && !fstat(hub_render_node, &st) && S_ISCHR(st.st_mode) &&
+            major(st.st_rdev) == 226 && minor(st.st_rdev) == 128) {
+            app_hub_pid = launch("/tmp/app-gles-hub.log", (char *[]){"/bin/app-gles-hub", NULL});
+        }
+        if (hub_render_node >= 0)
+            close(hub_render_node);
+        hub_render_node = -1;
+    }
     if (startup)
         return mpi_pid > 0 && mpi_worker > 0;
-    say("WM start=%d renderer=%d\n", compositor_pid, gles_pid);
-    return compositor_pid > 0 && gles_pid > 0;
+    say("WM start=%d renderer=%d hub=%d\n", compositor_pid, gles_pid, app_hub_pid);
+    return compositor_pid > 0 && gles_pid > 0 && app_hub_pid > 0;
 }
 
 /* Only the fixed diagnostic fields from these two components are eligible

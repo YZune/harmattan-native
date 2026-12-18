@@ -11,7 +11,7 @@ enum role { EMPTY, DESKTOP, CALC, NOTES, CLOCK_APP, CALENDAR_APP,
 #ifdef WITH_RETAIL_UI
             DCP_APP, CONTACTS_APP, GALLERY_APP, GUIDE_APP, MUSIC_APP,
             PHONE_APP, MESSAGING_APP, CAMERA_APP, BROWSER_APP, SEARCH_APP, FEEDS_APP, OFFICE_APP, VIDEO_APP, ACCOUNTS_APP,
-            EMAIL_SETUP_APP, MAIL_APP, SYNC_UI_APP, SHARE_UI_APP, TRANSFER_UI_APP,
+            EMAIL_SETUP_APP, MAIL_APP, SYNC_UI_APP, SHARE_UI_APP, TRANSFER_UI_APP, APPGL_APP,
 #endif
 #ifdef WITH_RESIDENT
             POWER_APP,
@@ -24,7 +24,7 @@ static const char *name_of[] = {"none", "home", "calc", "notes", "clock", "organ
 #ifdef WITH_RETAIL_UI
                                 "duicontrolpanel.launch", "contacts", "gallery", "userguide", "music-suite",
                                 "call-history", "messaging-ui", "camera-ui", "grob", "search", "feedreader", "office-tools", "video-suite", "accounts-ui",
-                                "emailplugin", "mail", "sync-ui", "share-ui", "transfer-ui",
+                                "emailplugin", "mail", "sync-ui", "share-ui", "transfer-ui", "appgl-test",
 #endif
 #ifdef WITH_RESIDENT
                                 "fajita-power",
@@ -175,6 +175,7 @@ static void inspect(void) {
 #endif
     keyboard = 0;
     static Window recorded[32];
+    static char recorded_class[32][64];
     static int recorded_count;
     for (unsigned i = 0; i < count; i++) {
         XWindowAttributes a;
@@ -193,15 +194,23 @@ static void inspect(void) {
             a.height == CANVAS_H) {
             keyboard = child[i];
         }
-        int known = 0;
+        char identity[64];
+        snprintf(identity, sizeof identity, "%s/%s", h.res_name ? h.res_name : "-",
+                 h.res_class ? h.res_class : "-");
+        int known = -1;
         for (int j = 0; j < recorded_count; j++)
-            if (recorded[j] == child[i])
-                known = 1;
-        if (!known && recorded_count < 32) {
-            recorded[recorded_count++] = child[i];
-            printf("X_WINDOW %lx %s/%s xy=%d,%d wh=%dx%d depth=%d override=%d class=%d\n", child[i],
-                   h.res_name ? h.res_name : "-", h.res_class ? h.res_class : "-", a.x, a.y,
-                   a.width, a.height, a.depth, a.override_redirect, a.class);
+            if (recorded[j] == child[i]) {
+                known = j;
+                break;
+            }
+        int changed = known >= 0 && strcmp(recorded_class[known], identity) != 0;
+        if ((known < 0 && recorded_count < 32) || changed) {
+            if (known < 0)
+                known = recorded_count++;
+            recorded[known] = child[i];
+            snprintf(recorded_class[known], sizeof recorded_class[known], "%s", identity);
+            printf("X_WINDOW %lx %s xy=%d,%d wh=%dx%d depth=%d override=%d class=%d\n", child[i],
+                   identity, a.x, a.y, a.width, a.height, a.depth, a.override_redirect, a.class);
         }
         if (h.res_name)
             XFree(h.res_name);

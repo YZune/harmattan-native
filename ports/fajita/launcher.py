@@ -251,9 +251,9 @@ def check_runtime(text, meta):
     for event in re.findall(r'^BOOSTED (.*)$', text, re.M):
         row = re.fullmatch(r'(\w+) /(usr/bin/[-.\w]+|usr/lib/AccountSetup/bin/[-.\w]+) pid=(\d+)', event)
         require(row and apps.get(row[3]) == row[2], 'missing PR1.3 dispatch for mapped app')
-    if meta.get('probe') == 'transfer':
+    if meta.get('probe') in ('transfer', 'appgl'):
         require(not invokers and not apps and not re.search(r'^BOOSTED ', text, re.M),
-                'unexpected Transfer invoker dispatch')
+                'unexpected direct-launch invoker dispatch')
     else:
         require(bool(apps) != bool(meta.get('power_check')), 'unexpected replay launch count')
     return dict(service=DAEMON, requests=len(invokers), launches=list(apps.values()))

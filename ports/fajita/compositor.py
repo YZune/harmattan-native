@@ -14,6 +14,9 @@ SWIPE = 'usr/lib/mcompositor/libnokiaswipeextension.so'
 ADAPTER = 'usr/lib/fajita-gl/libGLESv2.so'
 EGL = 'usr/lib/fajita-gl/libEGL.so'
 WORKER = 'bin/gles-worker'
+HUB = 'bin/app-gles-hub'
+APP_ADAPTER = 'usr/lib/fajita-app-gl/libGLESv2.so'
+APP_EGL = 'usr/lib/fajita-app-gl/libEGL.so'
 ORIGINALS = {
     PROGRAM: '66aa76a42b5f4e176054ec2c3edecbc8663d4a535e0fbc3b8ca96d220a35eb7c',
     LIBRARY: 'e9fcdb50530076abce62aaae65f5116a71badc283c89111a0d5e38f13b4a8c1b',
@@ -101,10 +104,11 @@ def verify(tree, meta):
     enabled = 'mcompositor' in info
     init = tree.resolve('init')
     require(all((s in init) == enabled for s in (b'/usr/bin/mcompositor', b'/bin/gles-worker',
-                                                 b'FAJITA_RENDER_FD', b'/usr/lib/fajita-gl',
+                                                 b'/bin/app-gles-hub', b'FAJITA_RENDER_FD',
+                                                 b'/usr/lib/fajita-gl', b'/usr/lib/fajita-app-gl',
                                                  b'WM gl_log lines=')),
             'incomplete compositor startup')
-    for name in (*ORIGINALS, ADAPTER, EGL, WORKER, FORMATS):
+    for name in (*ORIGINALS, ADAPTER, EGL, WORKER, FORMATS, HUB, APP_ADAPTER, APP_EGL):
         require((name in tree.rows) == enabled, 'unexpected compositor file '+name)
     raster = 'usr/lib/libfajita-raster.so'
     require((raster in tree.rows) == enabled and (raster.encode() in init) == enabled,
@@ -133,7 +137,12 @@ def verify(tree, meta):
             and b'gbm_bo_set_user_data' in tree.resolve(WORKER)
             and b'GLES texture_image=1' in tree.resolve(WORKER)
             and b'EGL transfer=' in tree.resolve(ADAPTER)
-            and tree.resolve(WORKER).startswith(b'\x7fELF\x02') and b'GLES renderer=FD630' in tree.resolve(WORKER),
+            and tree.resolve(WORKER).startswith(b'\x7fELF\x02') and b'GLES renderer=FD630' in tree.resolve(WORKER)
+            and tree.resolve(APP_ADAPTER) == tree.resolve(APP_EGL)
+            and tree.resolve(APP_ADAPTER).startswith(b'\x7fELF\x01')
+            and b'fajita-app-gles.sock' in tree.resolve(APP_ADAPTER)
+            and tree.resolve(HUB).startswith(b'\x7fELF\x02')
+            and b'fajita-app-gles.sock' in tree.resolve(HUB),
             'wrong graphics ABI')
 
 
@@ -183,10 +192,11 @@ def check_runtime(text, replay):
         'Compositor': (PROGRAM, 'libmcompositor.so.1'), 'Swipe': (PROGRAM, Path(SWIPE).name),
         'Graphics': (PROGRAM, Path(ADAPTER).name), 'Freedreno': (WORKER, 'libgallium-25.2.7.so'),
     })
-    started = re.findall(r'^WM start=(\d+) renderer=(\d+)$', text, re.M)
+    started = re.findall(r'^WM start=(\d+) renderer=(\d+) hub=(\d+)$', text, re.M)
     require(len(started) == 1 and text.count('WM start=') == 1 and
             all(f'OWNER {name} pid={pid} uid=1000 gid=1000' in lines
-                for name, pid in zip(('Compositor', 'Freedreno'), started[0], strict=True)),
+                for name, pid in zip(('Compositor', 'Freedreno'), started[0][:2], strict=True)) and
+            int(started[0][2]) > 1 and len(set(started[0])) == 3,
             'unmatched compositor processes')
     last = (0, 0, 0, 0)
     for line in lines:
