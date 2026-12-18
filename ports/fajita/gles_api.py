@@ -134,7 +134,7 @@ def generate(folder):
         put = ''.join(f'    p->arg[{i}] = '+(f'gl_word(v{i})' if t == 'f' else f'v{i}')+';\n'
                       for i, t in enumerate(args))
         get = ', '.join(f'gl_real(a[{i}])' if t == 'f' else f'a[{i}]' for i, t in enumerate(args))
-        client.append(f'{TYPES[result]} gl{name}({params}) {{\n')
+        client.append(f'{TYPES[result]} gl{name}({params}) {{\n    GL_GUARD;\n')
         if name == 'Enable':
             client.append('    if (v0 == GL_TEXTURE_2D) return;\n')
         if name == 'BindFramebuffer':
@@ -154,8 +154,8 @@ def generate(folder):
         forget = (' pixmap_deleted(n, v);' if kind == 'Textures' else
                   ' deleted_buffers(n, v);' if kind == 'Buffers' else '')
         after = ' forget_buffers(a[0], (const unsigned *)data);' if kind == 'Buffers' else ''
-        client.append(f'void glGen{kind}(int n, unsigned *v) {{ receive_ids(OP_Gen{kind}, n, v); }}\n'
-                      f'void glDelete{kind}(int n, const unsigned *v) {{ send_ids(OP_Delete{kind}, n, v);{forget} }}\n')
+        client.append(f'void glGen{kind}(int n, unsigned *v) {{\n    GL_GUARD;\n    receive_ids(OP_Gen{kind}, n, v);\n}}\n'
+                      f'void glDelete{kind}(int n, const unsigned *v) {{\n    GL_GUARD;\n    send_ids(OP_Delete{kind}, n, v);{forget}\n}}\n')
         server.append(f'case OP_Gen{kind}:\n'
                       '    if (a[0] > GL_VECTOR) return 0;\n'
                       f'    glGen{kind}(a[0], (unsigned *)channel->reply);\n'
@@ -168,6 +168,7 @@ def generate(folder):
         pos = 'unsigned loc' if vertex else 'int loc, int n'
         flag = ', unsigned char transpose' if matrix else ''
         client.append(f'void gl{name}({pos}{flag}, const {ctype} *v) {{\n'
+                      f'    GL_GUARD;\n'
                       f'    send_vector(OP_{name}, loc, {"1" if vertex else "n"}, {count}, '
                       f'{"transpose" if matrix else "0"}, v);\n}}\n')
         params = 'a[0]' if vertex else 'a[0], a[1]'

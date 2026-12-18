@@ -179,9 +179,10 @@ static void image_put(struct native_image *image) {
 
 EGLImageKHR eglCreateImageKHR(EGLDisplay d, EGLContext ctx, EGLenum target,
                               EGLClientBuffer buffer, const EGLint *attrs) {
+    GL_GUARD;
     int texture = target == EGL_GL_TEXTURE_2D_KHR;
     if (!d || d != display || !buffer || (texture ? !FAJITA_EGL_VALID_CONTEXT(ctx) : ctx || target != EGL_NATIVE_PIXMAP_KHR)) {
-        error = EGL_BAD_PARAMETER;
+        egl_error(EGL_BAD_PARAMETER);
         return EGL_NO_IMAGE_KHR;
     }
     unsigned level = 0, preserve = 0;
@@ -191,20 +192,20 @@ EGLImageKHR eglCreateImageKHR(EGLDisplay d, EGLContext ctx, EGLenum target,
         else if (texture && attrs[0] == EGL_GL_TEXTURE_LEVEL_KHR && attrs[1] >= 0)
             level = attrs[1];
         else {
-            error = EGL_BAD_ATTRIBUTE;
+            egl_error(EGL_BAD_ATTRIBUTE);
             return EGL_NO_IMAGE_KHR;
         }
     }
     if (texture) {
         struct native_image *image = calloc(1, sizeof *image);
         if (!image) {
-            error = EGL_BAD_ALLOC;
+            egl_error(EGL_BAD_ALLOC);
             return EGL_NO_IMAGE_KHR;
         }
         image->gl_slot = texture_image_create((unsigned)(uintptr_t)buffer, level, preserve);
         if (!image->gl_slot) {
             free(image);
-            error = EGL_BAD_PARAMETER;
+            egl_error(EGL_BAD_PARAMETER);
             return EGL_NO_IMAGE_KHR;
         }
         return image_add(image);
@@ -220,12 +221,12 @@ EGLImageKHR eglCreateImageKHR(EGLDisplay d, EGLContext ctx, EGLenum target,
         (depth != 24 && depth != 32)) {
         fprintf(stderr, "EGL geometry=%d id=%lu size=%ux%u depth=%u\n", found, (unsigned long)pixmap, w, h, depth);
         fprintf(stderr, "EGL invalid=201\n");
-        error = EGL_BAD_NATIVE_PIXMAP;
+        egl_error(EGL_BAD_NATIVE_PIXMAP);
         return EGL_NO_IMAGE_KHR;
     }
     struct native_image *image = calloc(1, sizeof *image);
     if (!image) {
-        error = EGL_BAD_ALLOC;
+        egl_error(EGL_BAD_ALLOC);
         return EGL_NO_IMAGE_KHR;
     }
     image->pixmap = pixmap;
@@ -243,9 +244,10 @@ static struct native_image *live_handle(void *handle) {
 }
 
 EGLBoolean eglDestroyImageKHR(EGLDisplay d, EGLImageKHR handle) {
+    GL_GUARD;
     struct native_image *i = live_handle(handle);
     if (!d || d != display || !i) {
-        error = EGL_BAD_PARAMETER;
+        egl_error(EGL_BAD_PARAMETER);
         return EGL_FALSE;
     }
     i->handle = 0;

@@ -182,6 +182,7 @@ struct w_fbo {
 };
 struct w_attrib {
     unsigned buffer, stride, element, length, enabled;
+    unsigned size, type, normalized, offset;
     uint32_t words[GL_VECTOR];
 };
 struct w_context {
@@ -190,25 +191,46 @@ struct w_context {
     EGLContext egl;
     unsigned draw_surface, read_surface, vertex_buffer, index_buffer;
     unsigned pack, unpack, user_fbo, actual_fbo;
+    int viewport_initialized;
     struct w_attrib attrib[GL_ATTRS];
     struct w_fbo fbos[GL_SURFACES];
     unsigned nfbos;
 };
-struct w_buffer_shadow {
-    unsigned id, size;
+/* Application-visible buffer instances. A deleted object may stay bound
+ * in other contexts while its name is immediately reusable. Internal
+ * Mesa names are allocated separately so a stale binding can always be
+ * restored without being confused with a newer object of the same name. */
+struct w_buffer {
+    unsigned id, name, size;
+    int named;
+    GLuint real;
     unsigned char *data;
 };
 struct w_group {
     int live, users;
     unsigned id;
-    struct w_buffer_shadow *buffers;
-    unsigned nbuf;
+    struct w_buffer *buffers;
+    unsigned nbuf, next_name;
 };
 static struct w_context wcontexts[GL_CONTEXTS];
 static struct w_surface wsurfaces[GL_SURFACES];
 static struct w_group wgroups[GL_GROUPS];
 static struct w_context *current_ctx;
-static unsigned next_context = 1, next_surface = 1, next_group = 1;
+static unsigned next_context = 1, next_surface = 1, next_group = 1, next_buffer = 1;
+static unsigned next_internal_name = 1;
+/* Reserved names are outside the sequential namespace returned by
+ * Mesa's glGen* calls, so application object names stay dense while the
+ * adapter's FBO, texture and depth/stencil objects cannot be observed. */
+enum { INTERNAL_TAG_FBO = 1, INTERNAL_TAG_RB = 2, INTERNAL_TAG_TEX = 3 };
+static GLuint internal_name(unsigned tag) {
+    unsigned n = next_internal_name++;
+    if (next_internal_name >= 0x003fffffu)
+        next_internal_name = 1;
+    return 0x7f000000u | (tag << 22) | n;
+}
+static int internal_object(GLuint name) {
+    return (name & 0xff000000u) == 0x7f000000u;
+}
 
 static struct w_context *find_context(unsigned token) {
     for (unsigned i = 0; i < GL_CONTEXTS; ++i)
@@ -238,7 +260,7 @@ static struct w_group *alloc_group(void) {
         }
     return NULL;
 }
-static struct w_buffer_shadow *worker_buffer(struct w_group *g, unsigned id) {
+static struct w_buffer *worker_buffer_id(struct w_group *g, unsigned id) {
     if (!g || !id)
         return NULL;
     for (unsigned i = 0; i < g->nbuf; ++i)
@@ -246,19 +268,30 @@ static struct w_buffer_shadow *worker_buffer(struct w_group *g, unsigned id) {
             return &g->buffers[i];
     return NULL;
 }
-static int worker_buffer_store(struct w_group *g, unsigned id, unsigned size, const void *data) {
-    if (!g || !id)
+static struct w_buffer *worker_buffer_name(struct w_group *g, unsigned name, int create) {
+    if (!g || !name)
+        return NULL;
+    for (unsigned i = 0; i < g->nbuf; ++i)
+        if (g->buffers[i].named && g->buffers[i].name == name)
+            return &g->buffers[i];
+    if (!create)
+        return NULL;
+    struct w_buffer *next = realloc(g->buffers, (g->nbuf + 1) * sizeof *next);
+    if (!next)
+        return NULL;
+    g->buffers = next;
+    struct w_buffer *b = &g->buffers[g->nbuf++];
+    memset(b, 0, sizeof *b);
+    b->id = next_buffer++;
+    if (!b->id)
+        b->id = next_buffer++;
+    b->name = name;
+    b->named = 1;
+    return b;
+}
+static int worker_buffer_store(struct w_buffer *b, unsigned size, const void *data) {
+    if (!b)
         return 1;
-    struct w_buffer_shadow *b = worker_buffer(g, id);
-    if (!b) {
-        struct w_buffer_shadow *next = realloc(g->buffers, (g->nbuf + 1) * sizeof *next);
-        if (!next)
-            return 0;
-        g->buffers = next;
-        b = &g->buffers[g->nbuf++];
-        memset(b, 0, sizeof *b);
-        b->id = id;
-    }
     unsigned char *copy = NULL;
     if (size) {
         copy = malloc(size);
@@ -274,16 +307,48 @@ static int worker_buffer_store(struct w_group *g, unsigned id, unsigned size, co
     b->size = size;
     return 1;
 }
-static void worker_buffer_forget(struct w_group *g, unsigned id) {
-    if (!g || !id)
-        return;
-    for (unsigned i = 0; i < g->nbuf; ++i)
-        if (g->buffers[i].id == id) {
-            free(g->buffers[i].data);
-            g->buffers[i] = g->buffers[--g->nbuf];
-            return;
-        }
+static int worker_buffer_refs(unsigned group, unsigned id) {
+    if (!id)
+        return 0;
+    int refs = 0;
+    for (unsigned i = 0; i < GL_CONTEXTS; ++i) {
+        struct w_context *c = &wcontexts[i];
+        if (!c->live || c->group != group)
+            continue;
+        refs += c->vertex_buffer == id;
+        refs += c->index_buffer == id;
+        for (unsigned k = 0; k < GL_ATTRS; ++k)
+            refs += c->attrib[k].buffer == id;
+    }
+    return refs;
 }
+static void worker_buffer_drop(struct w_group *g, unsigned index, int destroy_real) {
+    struct w_buffer *b = &g->buffers[index];
+    if (destroy_real && b->real) {
+        GLuint real = b->real;
+        glDeleteBuffers(1, &real);
+    }
+    free(b->data);
+    g->buffers[index] = g->buffers[--g->nbuf];
+}
+static void worker_buffer_gc(struct w_group *g, int destroy_real) {
+    if (!g)
+        return;
+    for (unsigned i = 0; i < g->nbuf;) {
+        struct w_buffer *b = &g->buffers[i];
+        if (!b->named && !worker_buffer_refs(g->id, b->id))
+            worker_buffer_drop(g, i, destroy_real);
+        else
+            ++i;
+    }
+}
+static void restore_raw_array_binding(struct w_context *ctx) {
+    struct w_group *g = find_group(ctx->group);
+    struct w_buffer *b = worker_buffer_id(g, ctx->vertex_buffer);
+    glBindBuffer(GL_ARRAY_BUFFER, b ? b->real : 0);
+}
+static int forget_buffers(unsigned count, const unsigned *ids);
+static int worker_gen_buffers(unsigned count, unsigned *names);
 
 static EGLSurface context_egl_surface(struct w_context *ctx, int read) {
     if (ctx) {
@@ -320,24 +385,26 @@ static void upload_surface_shadow(struct w_surface *s, GLuint tex) {
     s->shadow_valid = 0;
 }
 
-static struct w_backing *surface_backing(struct w_surface *s, unsigned group, int create) {
+static struct w_backing *surface_backing_get(struct w_surface *s, unsigned group) {
     for (unsigned i = 0; i < s->nbackings; ++i)
-        if (s->backings[i].group == group) {
-            upload_surface_shadow(s, s->backings[i].tex);
+        if (s->backings[i].group == group)
             return &s->backings[i];
-        }
+    return NULL;
+}
+
+static struct w_backing *surface_backing(struct w_surface *s, unsigned group, int create) {
+    struct w_backing *found = surface_backing_get(s, group);
+    if (found) {
+        upload_surface_shadow(s, found->tex);
+        return found;
+    }
     if (!create || s->nbackings >= GL_GROUPS)
         return NULL;
     GLint active = 0, tex = 0;
     glGetIntegerv(GL_ACTIVE_TEXTURE, &active);
     glActiveTexture(GL_TEXTURE0);
     glGetIntegerv(GL_TEXTURE_BINDING_2D, &tex);
-    GLuint name = 0;
-    glGenTextures(1, &name);
-    if (!name) {
-        glActiveTexture(active);
-        return NULL;
-    }
+    GLuint name = internal_name(INTERNAL_TAG_TEX);
     glBindTexture(GL_TEXTURE_2D, name);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
@@ -354,28 +421,22 @@ static struct w_backing *surface_backing(struct w_surface *s, unsigned group, in
     return b;
 }
 
-static GLuint context_surface_fbo(struct w_context *ctx, unsigned sid, int create) {
-    struct w_surface *s = find_surface(sid);
-    if (!s || s->window)
-        return 0;
+static GLuint context_surface_fbo_raw(struct w_context *ctx, struct w_surface *s, int create) {
     for (unsigned i = 0; i < ctx->nfbos; ++i)
-        if (ctx->fbos[i].surface == sid) {
-            s->active_group = ctx->group;
+        if (ctx->fbos[i].surface == s->token)
             return ctx->fbos[i].fbo;
-        }
     if (!create || ctx->nfbos >= GL_SURFACES)
         return 0;
-    struct w_backing *b = surface_backing(s, ctx->group, 1);
+    struct w_backing *b = surface_backing_get(s, ctx->group);
     if (!b)
         return 0;
     GLint prev_fbo = 0, prev_rb = 0;
     glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prev_fbo);
     glGetIntegerv(GL_RENDERBUFFER_BINDING, &prev_rb);
-    GLuint fbo = 0, depth = 0;
-    glGenFramebuffers(1, &fbo);
+    GLuint fbo = internal_name(INTERNAL_TAG_FBO);
+    GLuint depth = internal_name(INTERNAL_TAG_RB);
     glBindFramebuffer(GL_FRAMEBUFFER, fbo);
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, b->tex, 0);
-    glGenRenderbuffers(1, &depth);
     glBindRenderbuffer(GL_RENDERBUFFER, depth);
     if (config_stencil > 0 && packed_depth_stencil)
         glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH24_STENCIL8_OES,
@@ -391,8 +452,7 @@ static GLuint context_surface_fbo(struct w_context *ctx, unsigned sid, int creat
     glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)prev_fbo);
     ctx->actual_fbo = (unsigned)prev_fbo;
     if (status != GL_FRAMEBUFFER_COMPLETE || !fbo || !depth) {
-        if (fbo)
-            glDeleteFramebuffers(1, &fbo);
+        glDeleteFramebuffers(1, &fbo);
         if (depth) {
             GLint rb = 0;
             glGetIntegerv(GL_RENDERBUFFER_BINDING, &rb);
@@ -403,11 +463,82 @@ static GLuint context_surface_fbo(struct w_context *ctx, unsigned sid, int creat
         return 0;
     }
     struct w_fbo *slot = &ctx->fbos[ctx->nfbos++];
-    slot->surface = sid;
+    slot->surface = s->token;
     slot->fbo = fbo;
     slot->depth = depth;
-    s->active_group = ctx->group;
     return fbo;
+}
+
+/* Capture the pixels currently living in one share group's backing into
+ * CPU shadow memory. An existing context of that group has to be current
+ * while glReadPixels runs; the previous worker context is restored. */
+static int capture_surface_group(struct w_surface *s, unsigned group) {
+    if (!s || s->window || !s->active_group || s->active_group != group)
+        return 1;
+    struct w_context *owner = NULL;
+    for (unsigned i = 0; i < GL_CONTEXTS; ++i)
+        if (wcontexts[i].live && wcontexts[i].group == group) {
+            owner = &wcontexts[i];
+            break;
+        }
+    if (!owner || !surface_backing_get(s, group))
+        return 0;
+    struct w_context *saved = current_ctx;
+    if (owner != saved && !egl_activate(owner))
+        return 0;
+    GLuint fbo = context_surface_fbo_raw(owner, s, 1);
+    if (!fbo) {
+        if (saved && owner != saved)
+            egl_activate(saved);
+        return 0;
+    }
+    if (!s->shadow) {
+        s->shadow = malloc((size_t)s->width * s->height * 4);
+        if (!s->shadow) {
+            if (saved && owner != saved)
+                egl_activate(saved);
+            return 0;
+        }
+    }
+    GLint prev = 0, align = 4;
+    glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prev);
+    glGetIntegerv(GL_PACK_ALIGNMENT, &align);
+    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+    glPixelStorei(GL_PACK_ALIGNMENT, 4);
+    glReadPixels(0, 0, (GLsizei)s->width, (GLsizei)s->height, GL_RGBA, GL_UNSIGNED_BYTE, s->shadow);
+    glPixelStorei(GL_PACK_ALIGNMENT, align);
+    glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)prev);
+    owner->actual_fbo = (unsigned)prev;
+    s->shadow_valid = 1;
+    s->active_group = 0;
+    if (saved && owner != saved && !egl_activate(saved))
+        return 0;
+    return 1;
+}
+
+static GLuint context_surface_fbo(struct w_context *ctx, unsigned sid, int create) {
+    struct w_surface *s = find_surface(sid);
+    if (!s || s->window)
+        return 0;
+    if (s->active_group && s->active_group != ctx->group &&
+        !capture_surface_group(s, s->active_group))
+        return 0;
+    if (s->active_group != ctx->group) {
+        if (!create) {
+            if (!ctx->nfbos)
+                return 0;
+            int found = 0;
+            for (unsigned i = 0; i < ctx->nfbos; ++i)
+                found |= ctx->fbos[i].surface == sid;
+            if (!found)
+                return 0;
+        }
+        struct w_backing *b = surface_backing(s, ctx->group, create);
+        if (!b)
+            return 0;
+        s->active_group = ctx->group;
+    }
+    return context_surface_fbo_raw(ctx, s, create);
 }
 
 static int prepare_target(struct w_context *ctx, int read) {
@@ -427,58 +558,29 @@ static int prepare_target(struct w_context *ctx, int read) {
         glBindFramebuffer(GL_FRAMEBUFFER, target);
         ctx->actual_fbo = target;
     }
+    /* Mesa derives the initial ES viewport and scissor box from the real
+     * EGL drawable, which is the shared worker window while pbuffers are
+     * emulated as per-group FBOs. Both start at the logical surface size. */
+    if (!ctx->viewport_initialized) {
+        struct w_surface *ds = find_surface(ctx->draw_surface);
+        if (ds && ds->width && ds->height) {
+            glViewport(0, 0, (GLsizei)ds->width, (GLsizei)ds->height);
+            glScissor(0, 0, (GLsizei)ds->width, (GLsizei)ds->height);
+            ctx->viewport_initialized = 1;
+        }
+    }
     return 1;
 }
 
 /* Preserve surface pixels when the same surface is next used from a
- * different share group. Capture into CPU memory while a context of the
- * old group is current. */
+ * different share group. */
 static int retire_surface(unsigned sid, unsigned new_group) {
     struct w_surface *s = find_surface(sid);
     if (!s)
         return 0;
     if (s->window || !s->active_group || s->active_group == new_group)
         return 1;
-    struct w_context *owner = NULL;
-    for (unsigned i = 0; i < GL_CONTEXTS; ++i)
-        if (wcontexts[i].live && wcontexts[i].group == s->active_group) {
-            owner = &wcontexts[i];
-            break;
-        }
-    if (!owner)
-        return 1;
-    struct w_context *saved = current_ctx;
-    if (owner != saved && !egl_activate(owner))
-        return 0;
-    GLuint fbo = context_surface_fbo(owner, sid, 1);
-    if (!fbo) {
-        if (saved && owner != saved)
-            egl_activate(saved);
-        return 0;
-    }
-    if (!s->shadow) {
-        s->shadow = malloc((size_t)s->width * s->height * 4);
-        if (!s->shadow) {
-            if (saved && owner != saved)
-                egl_activate(saved);
-            return 0;
-        }
-    }
-    GLint prev = 0;
-    glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prev);
-    GLint align = 4;
-    glGetIntegerv(GL_PACK_ALIGNMENT, &align);
-    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
-    glPixelStorei(GL_PACK_ALIGNMENT, 4);
-    glReadPixels(0, 0, (GLsizei)s->width, (GLsizei)s->height, GL_RGBA, GL_UNSIGNED_BYTE, s->shadow);
-    glPixelStorei(GL_PACK_ALIGNMENT, align);
-    glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)prev);
-    owner->actual_fbo = (unsigned)prev;
-    s->shadow_valid = 1;
-    s->active_group = 0;
-    if (saved && owner != saved && !egl_activate(saved))
-        return 0;
-    return 1;
+    return capture_surface_group(s, s->active_group);
 }
 
 static void delete_context_fbos(struct w_context *ctx) {
@@ -503,36 +605,45 @@ static void destroy_context_internal(struct w_context *ctx) {
     struct w_context *saved = current_ctx;
     if (!egl_activate(ctx))
         return;
-    delete_context_fbos(ctx);
+    current_ctx = ctx;
     unsigned group = ctx->group;
+    for (unsigned i = 0; i < GL_SURFACES; ++i) {
+        struct w_surface *s = &wsurfaces[i];
+        if (s->live && !s->window && s->active_group == group)
+            capture_surface_group(s, group);
+    }
+    delete_context_fbos(ctx);
     ctx->live = 0;
     if (current_ctx == ctx)
         current_ctx = NULL;
     if (saved == ctx)
         saved = NULL;
+    struct w_group *g = find_group(group);
+    if (g) {
+        worker_buffer_gc(g, 1);
+        if (--g->users == 0) {
+            for (unsigned i = 0; i < g->nbuf; ++i)
+                free(g->buffers[i].data);
+            free(g->buffers);
+            memset(g, 0, sizeof *g);
+            /* The share group is gone; drop its surface backings. */
+            for (unsigned i = 0; i < GL_SURFACES; ++i)
+                if (wsurfaces[i].live) {
+                    struct w_surface *s = &wsurfaces[i];
+                    for (unsigned j = 0; j < s->nbackings;) {
+                        if (s->backings[j].group == group)
+                            s->backings[j] = s->backings[--s->nbackings];
+                        else
+                            ++j;
+                    }
+                    if (s->active_group == group)
+                        s->active_group = 0;
+                }
+        }
+    }
     eglMakeCurrent(dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
     eglDestroyContext(dpy, ctx->egl);
     ctx->egl = EGL_NO_CONTEXT;
-    struct w_group *g = find_group(group);
-    if (g && --g->users == 0) {
-        for (unsigned i = 0; i < g->nbuf; ++i)
-            free(g->buffers[i].data);
-        free(g->buffers);
-        memset(g, 0, sizeof *g);
-        /* The share group is gone; drop its surface backings. */
-        for (unsigned i = 0; i < GL_SURFACES; ++i)
-            if (wsurfaces[i].live) {
-                struct w_surface *s = &wsurfaces[i];
-                for (unsigned j = 0; j < s->nbackings;) {
-                    if (s->backings[j].group == group)
-                        s->backings[j] = s->backings[--s->nbackings];
-                    else
-                        ++j;
-                }
-                if (s->active_group == group)
-                    s->active_group = 0;
-            }
-    }
     if (saved && saved->live && !egl_activate(saved))
         current_ctx = NULL;
     else
@@ -710,27 +821,198 @@ static int uniform_words(unsigned program, int location) {
     return result;
 }
 
-static void forget_buffers(unsigned count, const unsigned *ids) {
+static int worker_gen_buffers(unsigned count, unsigned *names) {
     struct w_group *g = current_ctx ? find_group(current_ctx->group) : NULL;
-    unsigned gid = current_ctx ? current_ctx->group : 0;
+    if (!g || !names)
+        return 0;
     for (unsigned i = 0; i < count; ++i) {
-        unsigned id = ids[i];
-        if (!id)
-            continue;
-        for (unsigned j = 0; j < GL_CONTEXTS; ++j) {
-            struct w_context *c = &wcontexts[j];
-            if (!c->live || c->group != gid)
-                continue;
-            if (c->vertex_buffer == id)
-                c->vertex_buffer = 0;
-            if (c->index_buffer == id)
-                c->index_buffer = 0;
-            for (unsigned k = 0; k < GL_ATTRS; ++k)
-                if (c->attrib[k].buffer == id)
-                    c->attrib[k].buffer = 0;
-        }
-        worker_buffer_forget(g, id);
+        unsigned name;
+        do {
+            name = g->next_name++;
+            if (!name) {
+                g->next_name = 2;
+                name = 1;
+            }
+        } while (internal_object(name) || worker_buffer_name(g, name, 0));
+        names[i] = name;
     }
+    return 1;
+}
+
+static int forget_buffers(unsigned count, const unsigned *ids) {
+    struct w_context *ctx = current_ctx;
+    struct w_group *g = ctx ? find_group(ctx->group) : NULL;
+    if (!ctx || !g)
+        return 0;
+    for (unsigned i = 0; i < count; ++i) {
+        unsigned name = ids[i];
+        if (!name)
+            continue;
+        struct w_buffer *b = worker_buffer_name(g, name, 0);
+        if (!b)
+            continue;
+        unsigned id = b->id;
+        b->named = 0;
+        if (ctx->vertex_buffer == id) {
+            ctx->vertex_buffer = 0;
+            glBindBuffer(GL_ARRAY_BUFFER, 0);
+        }
+        if (ctx->index_buffer == id) {
+            ctx->index_buffer = 0;
+            glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
+        }
+        for (unsigned k = 0; k < GL_ATTRS; ++k) {
+            struct w_attrib *at = &ctx->attrib[k];
+            if (at->buffer != id)
+                continue;
+            at->buffer = 0;
+            at->length = 0;
+            glBindBuffer(GL_ARRAY_BUFFER, 0);
+            glVertexAttribPointer(k, at->size ? (GLint)at->size : 4,
+                                  at->type ? (GLenum)at->type : GL_FLOAT,
+                                  (GLboolean)at->normalized, (GLsizei)at->stride,
+                                  (const void *)(uintptr_t)at->offset);
+            restore_raw_array_binding(ctx);
+        }
+    }
+    worker_buffer_gc(g, 1);
+    return 1;
+}
+
+static int worker_bind_buffer(struct w_context *ctx, unsigned target, unsigned name) {
+    if (!ctx)
+        return 0;
+    if (target != GL_ARRAY_BUFFER && target != GL_ELEMENT_ARRAY_BUFFER) {
+        glBindBuffer(target, name);
+        return 1;
+    }
+    if (!name) {
+        if (target == GL_ARRAY_BUFFER)
+            ctx->vertex_buffer = 0;
+        else
+            ctx->index_buffer = 0;
+        glBindBuffer(target, 0);
+        return 1;
+    }
+    struct w_group *g = find_group(ctx->group);
+    if (!g)
+        return 0;
+    struct w_buffer *b = worker_buffer_name(g, name, 1);
+    if (!b)
+        return 0;
+    if (!b->real) {
+        glGenBuffers(1, &b->real);
+        if (!b->real)
+            return 0;
+    }
+    glBindBuffer(target, b->real);
+    if (target == GL_ARRAY_BUFFER)
+        ctx->vertex_buffer = b->id;
+    else
+        ctx->index_buffer = b->id;
+    return 1;
+}
+
+static int worker_is_buffer(unsigned name) {
+    struct w_group *g = current_ctx ? find_group(current_ctx->group) : NULL;
+    if (!g || !name || internal_object(name))
+        return 0;
+    return worker_buffer_name(g, name, 0) != NULL;
+}
+
+static unsigned worker_buffer_name_of(unsigned id) {
+    struct w_group *g = current_ctx ? find_group(current_ctx->group) : NULL;
+    struct w_buffer *b = worker_buffer_id(g, id);
+    return b ? b->name : 0;
+}
+
+static void restore_actual_fbo(struct w_context *ctx) {
+    ctx->actual_fbo = 0;
+    if (!prepare_target(ctx, 0))
+        ctx->actual_fbo = ~0u;
+}
+
+/* Mesa keeps the ES2 entry points but can expose ES3 version state in
+ * the underlying context. The adapter promises GLES2 semantics, so
+ * operations whose error code changed in ES3 record the ES2 error via a
+ * side-effect-free call. State and bindings stay untouched. */
+static void worker_force_error(GLenum error) {
+    if (error == GL_INVALID_OPERATION) {
+        GLint rb = 0;
+        glGetIntegerv(GL_RENDERBUFFER_BINDING, &rb);
+        glBindRenderbuffer(GL_RENDERBUFFER, 0);
+        glRenderbufferStorage(GL_RENDERBUFFER, GL_RGBA4, 1, 1);
+        glBindRenderbuffer(GL_RENDERBUFFER, (GLuint)rb);
+    } else if (error == GL_INVALID_ENUM) {
+        glBindRenderbuffer((GLenum)0x7fffffff, 0);
+    }
+}
+
+static int delete_filtered(int kind, unsigned count, const unsigned *names) {
+    if (!current_ctx || count > GL_VECTOR)
+        return 0;
+    for (unsigned i = 0; i < count; ++i) {
+        unsigned name = names[i];
+        if (!name || internal_object(name))
+            continue;
+        if (kind == 0)
+            glDeleteTextures(1, &name);
+        else if (kind == 1)
+            glDeleteRenderbuffers(1, &name);
+        else
+            glDeleteFramebuffers(1, &name);
+    }
+    if (kind == 2) {
+        for (unsigned i = 0; i < count; ++i)
+            if (names[i] && names[i] == current_ctx->user_fbo)
+                current_ctx->user_fbo = 0;
+        current_ctx->actual_fbo = 0;
+    }
+    return 1;
+}
+
+static int worker_framebuffer_texture2d(struct w_context *ctx, unsigned target,
+                                        unsigned attachment, unsigned textarget,
+                                        unsigned texture, int level) {
+    if (!ctx)
+        return 0;
+    if (ctx->user_fbo) {
+        glFramebufferTexture2D(target, attachment, textarget, texture, level);
+        return 1;
+    }
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    ctx->actual_fbo = 0;
+    glFramebufferTexture2D(target, attachment, textarget, texture, level);
+    restore_actual_fbo(ctx);
+    return 1;
+}
+
+static int worker_framebuffer_renderbuffer(struct w_context *ctx, unsigned target,
+                                           unsigned attachment, unsigned rbtarget,
+                                           unsigned renderbuffer) {
+    if (!ctx)
+        return 0;
+    if (ctx->user_fbo) {
+        glFramebufferRenderbuffer(target, attachment, rbtarget, renderbuffer);
+        return 1;
+    }
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    ctx->actual_fbo = 0;
+    glFramebufferRenderbuffer(target, attachment, rbtarget, renderbuffer);
+    restore_actual_fbo(ctx);
+    return 1;
+}
+
+static unsigned worker_check_framebuffer_status(struct w_context *ctx, unsigned target) {
+    if (!ctx)
+        return 0;
+    if (ctx->user_fbo)
+        return glCheckFramebufferStatus(target);
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    ctx->actual_fbo = 0;
+    unsigned status = glCheckFramebufferStatus(target);
+    restore_actual_fbo(ctx);
+    return status;
 }
 
 static int dispatch(const struct gl_packet *p, const void *data) {
@@ -1013,8 +1295,9 @@ static int dispatch(const struct gl_packet *p, const void *data) {
     case OP_BindFramebuffer:
         if (!current_ctx) return 0;
         if (a[0] == GL_FRAMEBUFFER) {
-            current_ctx->user_fbo = a[1];
-            GLuint target = a[1];
+            unsigned app = internal_object(a[1]) ? 0 : a[1];
+            current_ctx->user_fbo = app;
+            GLuint target = app;
             if (!target) {
                 struct w_surface *s = find_surface(current_ctx->draw_surface);
                 if (s && !s->window) {
@@ -1029,15 +1312,68 @@ static int dispatch(const struct gl_packet *p, const void *data) {
         }
         glBindFramebuffer(a[0], a[1]);
         return 1;
-    case OP_DeleteFramebuffers: {
-        if (!current_ctx || a[0] > GL_VECTOR || bytes != 4 * a[0])
+    case OP_DeleteFramebuffers:
+        if (bytes != 4 * a[0])
             return 0;
-        const unsigned *ids = data;
-        for (unsigned i = 0; i < a[0]; ++i)
-            if (ids[i] && ids[i] == current_ctx->user_fbo)
-                current_ctx->user_fbo = 0;
-        glDeleteFramebuffers((GLsizei)a[0], ids);
-        current_ctx->actual_fbo = 0;
+        return delete_filtered(2, a[0], data);
+    case OP_DeleteTextures:
+        if (bytes != 4 * a[0])
+            return 0;
+        return delete_filtered(0, a[0], data);
+    case OP_DeleteRenderbuffers:
+        if (bytes != 4 * a[0])
+            return 0;
+        return delete_filtered(1, a[0], data);
+    case OP_GenBuffers:
+        if (a[0] > GL_VECTOR || bytes)
+            return 0;
+        if (!worker_gen_buffers(a[0], (unsigned *)channel->reply))
+            return 0;
+        channel->length = a[0] * 4;
+        return 1;
+    case OP_DeleteBuffers:
+        if (a[0] > GL_VECTOR || bytes != 4 * a[0])
+            return 0;
+        if (!forget_buffers(a[0], data))
+            return 0;
+        return 1;
+    case OP_BindBuffer: {
+        if (bytes || !current_ctx)
+            return 0;
+        if (!worker_bind_buffer(current_ctx, a[0], a[1]))
+            return 0;
+        return 1;
+    }
+    case OP_IsBuffer:
+        channel->result = worker_is_buffer(a[0]);
+        return 1;
+    case OP_IsFramebuffer:
+        channel->result = internal_object(a[0]) ? 0 : glIsFramebuffer(a[0]);
+        return 1;
+    case OP_IsRenderbuffer:
+        channel->result = internal_object(a[0]) ? 0 : glIsRenderbuffer(a[0]);
+        return 1;
+    case OP_IsTexture:
+        channel->result = internal_object(a[0]) ? 0 : glIsTexture(a[0]);
+        return 1;
+    case OP_CheckFramebufferStatus: {
+        if (bytes || !current_ctx || !prepare_target(current_ctx, 0))
+            return 0;
+        channel->result = worker_check_framebuffer_status(current_ctx, a[0]);
+        return 1;
+    }
+    case OP_FramebufferTexture2D: {
+        if (bytes || !current_ctx || !prepare_target(current_ctx, 0))
+            return 0;
+        if (!worker_framebuffer_texture2d(current_ctx, a[0], a[1], a[2], a[3], (int)a[4]))
+            return 0;
+        return 1;
+    }
+    case OP_FramebufferRenderbuffer: {
+        if (bytes || !current_ctx || !prepare_target(current_ctx, 0))
+            return 0;
+        if (!worker_framebuffer_renderbuffer(current_ctx, a[0], a[1], a[2], a[3]))
+            return 0;
         return 1;
     }
     default:
@@ -1135,23 +1471,41 @@ static int dispatch(const struct gl_packet *p, const void *data) {
         return 1;
     }
     case OP_VertexAttribPointer: {
-        unsigned i = a[0], elem = a[1] * gl_component(a[2]);
-        if (i >= GL_ATTRS || a[1] < 1 || a[1] > 4 || !elem || a[4] > GL_VECTOR ||
-            bytes > sizeof ctx->attrib[i].words || (bytes && a[5]) || (!bytes && !a[5]))
+        unsigned i = a[0], size = a[1], type = a[2], stride = a[4], mode = a[5];
+        unsigned elem = size * gl_component(type);
+        if (i >= GL_ATTRS || size < 1 || size > 4 || !elem || stride > GL_VECTOR ||
+            (mode != GL_ATTRIB_DATA && bytes))
+            return 0;
+        if (mode == GL_ATTRIB_DATA && bytes > sizeof ctx->attrib[i].words)
             return 0;
         struct w_attrib *at = &ctx->attrib[i];
-        at->buffer = a[5];
-        at->stride = a[4] ? a[4] : elem;
+        at->size = size;
+        at->type = type;
+        at->normalized = a[3];
+        at->stride = stride ? stride : elem;
         at->element = elem;
-        at->length = bytes;
-        if (bytes)
+        at->offset = 0;
+        if (mode == GL_ATTRIB_VBO) {
+            struct w_group *g = find_group(ctx->group);
+            struct w_buffer *b = worker_buffer_id(g, ctx->vertex_buffer);
+            if (!b)
+                return 0;
+            at->buffer = b->id;
+            at->length = 0;
+            at->offset = a[6];
+            glBindBuffer(GL_ARRAY_BUFFER, b->real);
+            glVertexAttribPointer(i, (GLint)size, type, (GLboolean)a[3],
+                                  (GLsizei)stride, (const void *)(uintptr_t)a[6]);
+            return 1;
+        }
+        at->buffer = 0;
+        at->length = mode == GL_ATTRIB_DATA ? bytes : 0;
+        if (mode == GL_ATTRIB_DATA && bytes)
             memcpy(at->words, data, bytes);
-        if (a[5] != ctx->vertex_buffer)
-            glBindBuffer(GL_ARRAY_BUFFER, a[5]);
-        glVertexAttribPointer(i, a[1], a[2], a[3], a[4],
-                              a[5] ? (void *)(uintptr_t)a[6] : at->words);
-        if (a[5] != ctx->vertex_buffer)
-            glBindBuffer(GL_ARRAY_BUFFER, ctx->vertex_buffer);
+        glBindBuffer(GL_ARRAY_BUFFER, 0);
+        glVertexAttribPointer(i, (GLint)size, type, (GLboolean)a[3], (GLsizei)stride,
+                              mode == GL_ATTRIB_DATA ? (const void *)at->words : NULL);
+        restore_raw_array_binding(ctx);
         return 1;
     }
     case OP_DrawArrays:
@@ -1183,8 +1537,8 @@ static int dispatch(const struct gl_packet *p, const void *data) {
             if (bytes || !comp)
                 return 0;
             struct w_group *g = find_group(ctx->group);
-            struct w_buffer_shadow *b = worker_buffer(g, ctx->index_buffer);
-            if (!b || a[3] > b->size || (uint64_t)a[1] * comp > b->size - a[3])
+            struct w_buffer *b = worker_buffer_id(g, ctx->index_buffer);
+            if (!b || !b->data || a[3] > b->size || (uint64_t)a[1] * comp > b->size - a[3])
                 return 0;
             const unsigned char *indices = b->data + a[3];
             for (unsigned i = 0; i < a[1]; ++i) {
@@ -1208,7 +1562,8 @@ static int dispatch(const struct gl_packet *p, const void *data) {
         glBufferData(a[0], a[1], bytes ? data : NULL, a[2]);
         unsigned id = a[0] == GL_ARRAY_BUFFER ? ctx->vertex_buffer :
                       a[0] == GL_ELEMENT_ARRAY_BUFFER ? ctx->index_buffer : 0;
-        if (id && !worker_buffer_store(find_group(ctx->group), id, a[1], bytes ? data : NULL))
+        struct w_buffer *b = worker_buffer_id(find_group(ctx->group), id);
+        if (id && b && !worker_buffer_store(b, a[1], bytes ? data : NULL))
             return 0;
         return 1;
     }
@@ -1218,8 +1573,8 @@ static int dispatch(const struct gl_packet *p, const void *data) {
         glBufferSubData(a[0], a[1], a[2], data);
         unsigned id = a[0] == GL_ARRAY_BUFFER ? ctx->vertex_buffer :
                       a[0] == GL_ELEMENT_ARRAY_BUFFER ? ctx->index_buffer : 0;
-        struct w_buffer_shadow *b = worker_buffer(find_group(ctx->group), id);
-        if (b && (uint64_t)a[1] + a[2] <= b->size && a[2])
+        struct w_buffer *b = worker_buffer_id(find_group(ctx->group), id);
+        if (b && b->data && (uint64_t)a[1] + a[2] <= b->size && a[2])
             memcpy(b->data + a[1], data, a[2]);
         return 1;
     }
@@ -1328,20 +1683,38 @@ static int dispatch(const struct gl_packet *p, const void *data) {
         case OP_GetRenderbufferParameteriv: glGetRenderbufferParameteriv(a[0], a[1], result); break;
         case OP_GetBufferParameteriv: glGetBufferParameteriv(a[0], a[1], result); break;
         }
-        if (p->op == OP_GetIntegerv && a[0] == GL_FRAMEBUFFER_BINDING)
-            result[0] = (int)ctx->user_fbo;
+        if (p->op == OP_GetIntegerv) {
+            if (a[0] == GL_FRAMEBUFFER_BINDING)
+                result[0] = (int)ctx->user_fbo;
+            else if (a[0] == GL_ARRAY_BUFFER_BINDING)
+                result[0] = (int)worker_buffer_name_of(ctx->vertex_buffer);
+            else if (a[0] == GL_ELEMENT_ARRAY_BUFFER_BINDING)
+                result[0] = (int)worker_buffer_name_of(ctx->index_buffer);
+        }
         return 1;
     }
     case OP_GetBooleanv:
         if (bytes || !a[1] || a[1] > GL_VECTOR)
             return 0;
         glGetBooleanv(a[0], (GLboolean *)channel->reply);
+        if (a[0] == GL_FRAMEBUFFER_BINDING)
+            ((GLboolean *)channel->reply)[0] = ctx->user_fbo != 0;
+        else if (a[0] == GL_ARRAY_BUFFER_BINDING)
+            ((GLboolean *)channel->reply)[0] = worker_buffer_name_of(ctx->vertex_buffer) != 0;
+        else if (a[0] == GL_ELEMENT_ARRAY_BUFFER_BINDING)
+            ((GLboolean *)channel->reply)[0] = worker_buffer_name_of(ctx->index_buffer) != 0;
         channel->length = a[1];
         return 1;
     case OP_GetFloatv:
         if (bytes || !a[1] || a[1] > GL_VECTOR)
             return 0;
         glGetFloatv(a[0], (GLfloat *)channel->reply);
+        if (a[0] == GL_FRAMEBUFFER_BINDING)
+            ((GLfloat *)channel->reply)[0] = (GLfloat)ctx->user_fbo;
+        else if (a[0] == GL_ARRAY_BUFFER_BINDING)
+            ((GLfloat *)channel->reply)[0] = (GLfloat)worker_buffer_name_of(ctx->vertex_buffer);
+        else if (a[0] == GL_ELEMENT_ARRAY_BUFFER_BINDING)
+            ((GLfloat *)channel->reply)[0] = (GLfloat)worker_buffer_name_of(ctx->index_buffer);
         channel->length = a[1] * 4;
         return 1;
     case OP_GetUniformfv:
@@ -1377,6 +1750,13 @@ static int dispatch(const struct gl_packet *p, const void *data) {
             glGetVertexAttribfv(a[0], a[1], (GLfloat *)channel->reply);
         else
             glGetVertexAttribiv(a[0], a[1], (GLint *)channel->reply);
+        if (a[1] == GL_VERTEX_ATTRIB_ARRAY_BUFFER_BINDING && a[0] < GL_ATTRS) {
+            unsigned name = worker_buffer_name_of(ctx->attrib[a[0]].buffer);
+            if (p->op == OP_GetVertexAttribfv)
+                ((GLfloat *)channel->reply)[0] = (GLfloat)name;
+            else
+                ((GLint *)channel->reply)[0] = (GLint)name;
+        }
         channel->length = a[2] * 4;
         return 1;
     case OP_GetTexParameterfv:
@@ -1394,6 +1774,16 @@ static int dispatch(const struct gl_packet *p, const void *data) {
     case OP_GetFramebufferAttachmentParameteriv:
         if (bytes)
             return 0;
+        if (a[0] != GL_FRAMEBUFFER) {
+            worker_force_error(GL_INVALID_ENUM);
+            channel->length = 0;
+            return 1;
+        }
+        if (!ctx->user_fbo) {
+            worker_force_error(GL_INVALID_OPERATION);
+            channel->length = 0;
+            return 1;
+        }
         glGetFramebufferAttachmentParameteriv(a[0], a[1], a[2], (GLint *)channel->reply);
         channel->length = 4;
         return 1;
@@ -1472,6 +1862,30 @@ static int dispatch(const struct gl_packet *p, const void *data) {
     return 0;
 }
 
+static int select_batch_context(unsigned token, unsigned draw, unsigned read) {
+    if (!token) {
+        if (current_ctx || eglGetCurrentContext() != EGL_NO_CONTEXT)
+            eglMakeCurrent(dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+        current_ctx = NULL;
+        return 1;
+    }
+    struct w_context *c = find_context(token);
+    struct w_surface *d = find_surface(draw);
+    struct w_surface *r = find_surface(read);
+    if (!c || !d || !r)
+        return 0;
+    c->draw_surface = draw;
+    c->read_surface = read;
+    if (current_ctx != c || eglGetCurrentContext() != c->egl ||
+        eglGetCurrentSurface(EGL_DRAW) != context_egl_surface(c, 0) ||
+        eglGetCurrentSurface(EGL_READ) != context_egl_surface(c, 1)) {
+        if (!egl_activate(c))
+            return 0;
+        current_ctx = c;
+    }
+    return 1;
+}
+
 int main(void) {
     const char *app = getenv("FAJITA_APP_PID");
     if (!app)
@@ -1489,6 +1903,10 @@ int main(void) {
     while (channel_read(0, &used, -1)) {
         if (used > GL_BATCH || !used)
             return 4;
+        if (!select_batch_context(channel->context, channel->draw, channel->read)) {
+            gles_log("rejected=context bytes=0");
+            return 6;
+        }
         channel->result = channel->length = 0;
         unsigned offset = 0;
         while (offset < used) {

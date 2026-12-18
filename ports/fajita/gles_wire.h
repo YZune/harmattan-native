@@ -7,12 +7,14 @@
 
 enum { GL_WIDTH = 854, GL_HEIGHT = 480, GL_BYTES = GL_WIDTH * GL_HEIGHT * 4,
        GL_BATCH = 8 * 1024 * 1024, GL_ATTRS = 16, GL_VECTOR = 65536,
-       GL_CONTEXTS = 32, GL_SURFACES = 32, GL_GROUPS = 32 };
+       GL_CONTEXTS = 32, GL_SURFACES = 32, GL_GROUPS = 32,
+       GL_ATTRIB_DATA = 0, GL_ATTRIB_VBO = 1, GL_ATTRIB_CLIENT_META = 2 };
 struct gl_packet {
     uint32_t op, bytes, arg[10];
 };
 struct gl_channel {
     uint32_t result, length;
+    uint32_t context, draw, read;
     unsigned char reply[GL_BYTES];
     unsigned char batch[GL_BATCH];
 };

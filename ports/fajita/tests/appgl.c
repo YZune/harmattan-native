@@ -11,6 +11,7 @@
 #include <unistd.h>
 #include <fcntl.h>
 #include <sys/wait.h>
+#include <pthread.h>
 
 #define W 854
 #define H 480
@@ -503,9 +504,8 @@ static int read_rgba(int x, int y, unsigned char out[4]) {
     return out[0] || out[1] || out[2] || out[3];
 }
 
-static int pixel_near(const unsigned char p[4], int r, int g, int b, int a) {
-    return abs((int)p[0]-r) <= 2 && abs((int)p[1]-g) <= 2 &&
-           abs((int)p[2]-b) <= 2 && abs((int)p[3]-a) <= 2;
+static int pixel_eq(const unsigned char p[4], int r, int g, int b, int a) {
+    return p[0] == r && p[1] == g && p[2] == b && p[3] == a;
 }
 
 static GLuint make_color_program(GLint *loc) {
@@ -797,15 +797,15 @@ static int test_buffers_more(void) {
                           (const void *)((const char *)verts + 8));
     glClear(GL_COLOR_BUFFER_BIT);
     glDrawElements(GL_TRIANGLE_STRIP, 4, GL_UNSIGNED_BYTE, (const void *)0);
-    ok = ok && read_rgba(16, 32, px) && pixel_near(px, 255, 0, 0, 255);
-    ok = ok && read_rgba(48, 32, px) && pixel_near(px, 0, 0, 0, 255);
+    ok = ok && read_rgba(16, 32, px) && pixel_eq(px, 255, 0, 0, 255);
+    ok = ok && read_rgba(48, 32, px) && pixel_eq(px, 0, 0, 0, 255);
     ok = ok && glGetError() == GL_NO_ERROR;
     static const GLubyte right_offset[8] = {0, 0, 0, 0, 12, 13, 14, 15};
     glBufferData(GL_ELEMENT_ARRAY_BUFFER, 8, right_offset, GL_STATIC_DRAW);
     glClear(GL_COLOR_BUFFER_BIT);
     glDrawElements(GL_TRIANGLE_STRIP, 4, GL_UNSIGNED_BYTE, (const void *)4);
-    ok = ok && read_rgba(48, 32, px) && pixel_near(px, 0, 255, 0, 255);
-    ok = ok && read_rgba(16, 32, px) && pixel_near(px, 0, 0, 0, 255);
+    ok = ok && read_rgba(48, 32, px) && pixel_eq(px, 0, 255, 0, 255);
+    ok = ok && read_rgba(16, 32, px) && pixel_eq(px, 0, 0, 0, 255);
     ok = ok && glGetError() == GL_NO_ERROR;
     GLuint vbo = 0;
     glGenBuffers(1, &vbo);
@@ -816,8 +816,8 @@ static int test_buffers_more(void) {
     glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, 12, col);
     glClear(GL_COLOR_BUFFER_BIT);
     glDrawElements(GL_TRIANGLE_STRIP, 4, GL_UNSIGNED_BYTE, (const void *)4);
-    ok = ok && read_rgba(48, 32, px) && pixel_near(px, 0, 255, 0, 255);
-    ok = ok && read_rgba(16, 32, px) && pixel_near(px, 0, 0, 0, 255);
+    ok = ok && read_rgba(48, 32, px) && pixel_eq(px, 0, 255, 0, 255);
+    ok = ok && read_rgba(16, 32, px) && pixel_eq(px, 0, 0, 0, 255);
     ok = ok && glGetError() == GL_NO_ERROR;
     unsigned char short_buf[12] = {0};
     static const GLushort left_order[4] = {3, 2, 1, 0};
@@ -830,8 +830,8 @@ static int test_buffers_more(void) {
     glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, 12, col);
     glClear(GL_COLOR_BUFFER_BIT);
     glDrawElements(GL_TRIANGLE_STRIP, 4, GL_UNSIGNED_SHORT, (const void *)4);
-    ok = ok && read_rgba(16, 32, px) && pixel_near(px, 255, 0, 0, 255);
-    ok = ok && read_rgba(48, 32, px) && pixel_near(px, 0, 0, 0, 255);
+    ok = ok && read_rgba(16, 32, px) && pixel_eq(px, 255, 0, 0, 255);
+    ok = ok && read_rgba(48, 32, px) && pixel_eq(px, 0, 0, 0, 255);
     ok = ok && glGetError() == GL_NO_ERROR;
     /* Delete bound objects and continue with client index arrays. */
     glBindBuffer(GL_ARRAY_BUFFER, vbo);
@@ -848,8 +848,8 @@ static int test_buffers_more(void) {
                           (const void *)((const char *)verts + 8));
     glClear(GL_COLOR_BUFFER_BIT);
     glDrawElements(GL_TRIANGLE_STRIP, 4, GL_UNSIGNED_BYTE, left_idx);
-    ok = ok && read_rgba(16, 32, px) && pixel_near(px, 255, 0, 0, 255);
-    ok = ok && read_rgba(48, 32, px) && pixel_near(px, 0, 0, 0, 255);
+    ok = ok && read_rgba(16, 32, px) && pixel_eq(px, 255, 0, 0, 255);
+    ok = ok && read_rgba(48, 32, px) && pixel_eq(px, 0, 0, 0, 255);
     ok = ok && glGetError() == GL_NO_ERROR;
     /* Recreate names, upload new EBO contents and update them dynamically. */
     GLuint vbo2 = 0, ebo2 = 0;
@@ -865,12 +865,12 @@ static int test_buffers_more(void) {
     glBufferData(GL_ELEMENT_ARRAY_BUFFER, 8, right_offset, GL_STATIC_DRAW);
     glClear(GL_COLOR_BUFFER_BIT);
     glDrawElements(GL_TRIANGLE_STRIP, 4, GL_UNSIGNED_BYTE, (const void *)4);
-    ok = ok && read_rgba(48, 32, px) && pixel_near(px, 0, 255, 0, 255);
+    ok = ok && read_rgba(48, 32, px) && pixel_eq(px, 0, 255, 0, 255);
     glBufferSubData(GL_ELEMENT_ARRAY_BUFFER, 4, 4, left_idx);
     glClear(GL_COLOR_BUFFER_BIT);
     glDrawElements(GL_TRIANGLE_STRIP, 4, GL_UNSIGNED_BYTE, (const void *)4);
-    ok = ok && read_rgba(16, 32, px) && pixel_near(px, 255, 0, 0, 255);
-    ok = ok && read_rgba(48, 32, px) && pixel_near(px, 0, 0, 0, 255);
+    ok = ok && read_rgba(16, 32, px) && pixel_eq(px, 255, 0, 0, 255);
+    ok = ok && read_rgba(48, 32, px) && pixel_eq(px, 0, 0, 0, 255);
     ok = ok && glGetError() == GL_NO_ERROR;
     glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
     glBindBuffer(GL_ARRAY_BUFFER, 0);
@@ -921,7 +921,7 @@ static int test_contexts_advanced(EGLDisplay d, EGLConfig config) {
     glClearColor(1.0f, 0.0f, 0.0f, 1.0f);
     glClear(GL_COLOR_BUFFER_BIT);
     unsigned char px[4];
-    ok = ok && read_rgba(16, 16, px) && pixel_near(px, 255, 0, 0, 255);
+    ok = ok && read_rgba(16, 16, px) && pixel_eq(px, 255, 0, 0, 255);
     /* Shared context sees the same objects but starts with fresh state. */
     ok = ok && eglMakeCurrent(d, pc, pc, c);
     ok = ok && glIsProgram(prog) && glIsBuffer(vbo) && glIsTexture(tex);
@@ -938,7 +938,7 @@ static int test_contexts_advanced(EGLDisplay d, EGLConfig config) {
     glViewport(0, 0, 32, 32);
     glClearColor(0.0f, 1.0f, 0.0f, 1.0f);
     glClear(GL_COLOR_BUFFER_BIT);
-    ok = ok && read_rgba(16, 16, px) && pixel_near(px, 0, 255, 0, 255);
+    ok = ok && read_rgba(16, 16, px) && pixel_eq(px, 0, 255, 0, 255);
     glBindBuffer(GL_ARRAY_BUFFER, vbo);
     glUseProgram(prog);
     glUniform4f(color_loc, 0.0f, 0.0f, 1.0f, 1.0f);
@@ -948,7 +948,7 @@ static int test_contexts_advanced(EGLDisplay d, EGLConfig config) {
     glDisableVertexAttribArray(0);
     glBindBuffer(GL_ARRAY_BUFFER, 0);
     glUseProgram(0);
-    ok = ok && read_rgba(16, 16, px) && pixel_near(px, 0, 0, 255, 255);
+    ok = ok && read_rgba(16, 16, px) && pixel_eq(px, 0, 0, 255, 255);
     ok = ok && glGetError() == GL_NO_ERROR;
     /* A binding in the shared context did not alter A's state. */
     ok = ok && eglMakeCurrent(d, pa, pa, a);
@@ -956,15 +956,15 @@ static int test_contexts_advanced(EGLDisplay d, EGLConfig config) {
     ok = ok && nearf(cc[0], 1.0f) && nearf(cc[1], 0.0f);
     glGetIntegerv(GL_CURRENT_PROGRAM, &iv);
     ok = ok && iv == 0;
-    ok = ok && read_rgba(16, 16, px) && pixel_near(px, 255, 0, 0, 255);
+    ok = ok && read_rgba(16, 16, px) && pixel_eq(px, 255, 0, 0, 255);
     /* Independent context cannot see A's objects and keeps its own state. */
     ok = ok && eglMakeCurrent(d, pb, pb, b);
     ok = ok && !glIsProgram(prog) && !glIsBuffer(vbo) && !glIsTexture(tex);
     glClearColor(0.0f, 0.0f, 1.0f, 1.0f);
     glClear(GL_COLOR_BUFFER_BIT);
-    ok = ok && read_rgba(16, 16, px) && pixel_near(px, 0, 0, 255, 255);
+    ok = ok && read_rgba(16, 16, px) && pixel_eq(px, 0, 0, 255, 255);
     ok = ok && eglMakeCurrent(d, pa, pa, a);
-    ok = ok && read_rgba(16, 16, px) && pixel_near(px, 255, 0, 0, 255);
+    ok = ok && read_rgba(16, 16, px) && pixel_eq(px, 255, 0, 0, 255);
     glGetFloatv(GL_COLOR_CLEAR_VALUE, cc);
     ok = ok && nearf(cc[0], 1.0f) && nearf(cc[2], 0.0f);
     /* Destroying the shared context leaves A's shared resources alive. */
@@ -975,7 +975,7 @@ static int test_contexts_advanced(EGLDisplay d, EGLConfig config) {
     ok = ok && glIsProgram(prog) && glIsBuffer(vbo) && glIsTexture(tex);
     glClearColor(1.0f, 0.0f, 0.0f, 1.0f);
     glClear(GL_COLOR_BUFFER_BIT);
-    ok = ok && read_rgba(16, 16, px) && pixel_near(px, 255, 0, 0, 255);
+    ok = ok && read_rgba(16, 16, px) && pixel_eq(px, 255, 0, 0, 255);
     ok = ok && glGetError() == GL_NO_ERROR;
     eglMakeCurrent(d, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
     ok = ok && eglDestroySurface(d, pa) && eglDestroySurface(d, pb) &&
@@ -1002,8 +1002,8 @@ static int test_surfaces_advanced(Display *dpy, Window root, EGLDisplay d, EGLCo
     glViewport(0, 0, 64, 64);
     glClearColor(1.0f, 0.0f, 0.0f, 1.0f);
     glClear(GL_COLOR_BUFFER_BIT);
-    ok = ok && read_rgba(63, 63, px) && pixel_near(px, 255, 0, 0, 255);
-    ok = ok && read_rgba(0, 0, px) && pixel_near(px, 255, 0, 0, 255);
+    ok = ok && read_rgba(63, 63, px) && pixel_eq(px, 255, 0, 0, 255);
+    ok = ok && read_rgba(0, 0, px) && pixel_eq(px, 255, 0, 0, 255);
     ok = ok && eglMakeCurrent(d, p2, p2, ctx);
     glViewport(0, 0, 128, 128);
     glClearColor(0.0f, 1.0f, 0.0f, 1.0f);
@@ -1013,20 +1013,20 @@ static int test_surfaces_advanced(Display *dpy, Window root, EGLDisplay d, EGLCo
     glReadPixels(0, 0, 37, 23, GL_RGBA, GL_UNSIGNED_BYTE, whole);
     int all_green = 1;
     for (int i = 0; i < 37*23; ++i)
-        all_green = all_green && pixel_near(whole + i*4, 0, 255, 0, 255);
+        all_green = all_green && pixel_eq(whole + i*4, 0, 255, 0, 255);
     ok = ok && all_green;
-    ok = ok && read_rgba(36, 22, px) && pixel_near(px, 0, 255, 0, 255);
+    ok = ok && read_rgba(36, 22, px) && pixel_eq(px, 0, 255, 0, 255);
     /* Separate draw and read surfaces select their own framebuffers. */
     ok = ok && eglMakeCurrent(d, p1, p2, ctx);
-    ok = ok && read_rgba(10, 10, px) && pixel_near(px, 0, 255, 0, 255);
+    ok = ok && read_rgba(10, 10, px) && pixel_eq(px, 0, 255, 0, 255);
     ok = ok && eglMakeCurrent(d, p2, p1, ctx);
-    ok = ok && read_rgba(50, 50, px) && pixel_near(px, 255, 0, 0, 255);
+    ok = ok && read_rgba(50, 50, px) && pixel_eq(px, 255, 0, 0, 255);
     /* Alternating window surfaces retain their own content across swaps. */
     ok = ok && eglMakeCurrent(d, sa, sa, ctx);
     glViewport(0, 0, W, H);
     glClearColor(0.0f, 0.0f, 1.0f, 1.0f);
     glClear(GL_COLOR_BUFFER_BIT);
-    ok = ok && read_rgba(400, 200, px) && pixel_near(px, 0, 0, 255, 255);
+    ok = ok && read_rgba(400, 200, px) && pixel_eq(px, 0, 0, 255, 255);
     ok = ok && eglSwapBuffers(d, sa);
     ok = ok && eglMakeCurrent(d, sb, sb, ctx);
     glViewport(0, 0, W, H);
@@ -1034,17 +1034,17 @@ static int test_surfaces_advanced(Display *dpy, Window root, EGLDisplay d, EGLCo
     glClear(GL_COLOR_BUFFER_BIT);
     ok = ok && eglSwapBuffers(d, sb);
     ok = ok && eglMakeCurrent(d, sa, sa, ctx);
-    ok = ok && read_rgba(400, 200, px) && pixel_near(px, 0, 0, 255, 255);
+    ok = ok && read_rgba(400, 200, px) && pixel_eq(px, 0, 0, 255, 255);
     glClearColor(1.0f, 0.0f, 0.0f, 1.0f);
     glClear(GL_COLOR_BUFFER_BIT);
     ok = ok && eglSwapBuffers(d, sa);
     ok = ok && eglMakeCurrent(d, sb, sb, ctx);
-    ok = ok && read_rgba(400, 200, px) && pixel_near(px, 0, 255, 0, 255);
+    ok = ok && read_rgba(400, 200, px) && pixel_eq(px, 0, 255, 0, 255);
     /* Window and pbuffer draw/read surfaces stay independent. */
     ok = ok && eglMakeCurrent(d, sa, p2, ctx);
-    ok = ok && read_rgba(10, 10, px) && pixel_near(px, 0, 255, 0, 255);
+    ok = ok && read_rgba(10, 10, px) && pixel_eq(px, 0, 255, 0, 255);
     ok = ok && eglMakeCurrent(d, p2, sa, ctx);
-    ok = ok && read_rgba(400, 200, px) && pixel_near(px, 255, 0, 0, 255);
+    ok = ok && read_rgba(400, 200, px) && pixel_eq(px, 255, 0, 0, 255);
     /* Check the presented X window pixels themselves. */
     XImage *image = XGetImage(dpy, wb, 427, 240, 1, 1, AllPlanes, ZPixmap);
     if (image) {
@@ -1082,7 +1082,7 @@ static int test_lifecycle_advanced(EGLDisplay d, EGLConfig config, EGLContext ba
         glClearColor(r, g, 0.0f, 1.0f);
         glClear(GL_COLOR_BUFFER_BIT);
         ok = ok && read_rgba(8, 8, px) &&
-             pixel_near(px, (round & 1) ? 255 : 0, (round & 1) ? 0 : 255, 0, 255);
+             pixel_eq(px, (round & 1) ? 255 : 0, (round & 1) ? 0 : 255, 0, 255);
         ok = ok && glGetError() == GL_NO_ERROR;
         ok = ok && eglMakeCurrent(d, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
         ok = ok && eglDestroySurface(d, pb) && eglDestroyContext(d, c);
@@ -1102,45 +1102,978 @@ static int test_lifecycle_advanced(EGLDisplay d, EGLConfig config, EGLContext ba
         ok = ok && eglDestroySurface(d, temp) && !eglSwapBuffers(d, temp);
         (void)eglGetError();
     }
-    /* Destroying the current surface releases the current context binding. */
+    /* Destroying a current surface invalidates its handle immediately
+     * but keeps the current binding and context state until it is unbound. */
     EGLSurface current_pb = make_pbuffer(d, config, 16, 16);
     ok = ok && current_pb != EGL_NO_SURFACE &&
          eglMakeCurrent(d, current_pb, current_pb, base_ctx);
     ok = ok && eglDestroySurface(d, current_pb);
-    ok = ok && eglGetCurrentContext() == EGL_NO_CONTEXT &&
-         eglGetCurrentSurface(EGL_DRAW) == EGL_NO_SURFACE;
-    ok = ok && !eglMakeCurrent(d, current_pb, current_pb, base_ctx);
-    (void)eglGetError();
+    ok = ok && eglGetCurrentContext() == base_ctx &&
+         eglGetCurrentSurface(EGL_DRAW) == current_pb &&
+         eglGetCurrentSurface(EGL_READ) == current_pb;
+    EGLint qv = 0;
+    ok = ok && !eglQuerySurface(d, current_pb, EGL_WIDTH, &qv) &&
+         eglGetError() == EGL_BAD_SURFACE;
+    ok = ok && !eglMakeCurrent(d, current_pb, current_pb, base_ctx) &&
+         eglGetError() == EGL_BAD_SURFACE &&
+         eglGetCurrentContext() == base_ctx;
+    GLfloat cv[4] = {-1, -1, -1, -1};
+    glClearColor(0.25f, 0.5f, 0.75f, 1.0f);
+    glGetFloatv(GL_COLOR_CLEAR_VALUE, cv);
+    ok = ok && nearf(cv[0], 0.25f) && nearf(cv[1], 0.5f) &&
+         nearf(cv[2], 0.75f) && nearf(cv[3], 1.0f) && glGetError() == GL_NO_ERROR;
     /* The original surface and context remain usable after all of this. */
     ok = ok && eglMakeCurrent(d, base_surf, base_surf, base_ctx);
     glViewport(0, 0, W, H);
     glClearColor(0.1f, 0.2f, 0.3f, 1.0f);
     glClear(GL_COLOR_BUFFER_BIT);
     ok = ok && read_rgba(10, 10, px) &&
-         pixel_near(px, 26, 51, 77, 255) && glGetError() == GL_NO_ERROR;
+         pixel_eq(px, 26, 51, 77, 255) && glGetError() == GL_NO_ERROR;
+    return ok;
+}
+
+static int test_pbuffer_groups_advanced(EGLDisplay d, EGLConfig config) {
+    int ok = 1;
+    unsigned char px[4];
+    EGLContext a1 = make_context(d, config, EGL_NO_CONTEXT);
+    EGLContext a2 = a1 != EGL_NO_CONTEXT ? make_context(d, config, a1) : EGL_NO_CONTEXT;
+    EGLContext b = make_context(d, config, EGL_NO_CONTEXT);
+    EGLContext c = make_context(d, config, EGL_NO_CONTEXT);
+    EGLSurface s = make_pbuffer(d, config, 64, 64);
+    EGLSurface s2 = make_pbuffer(d, config, 37, 23);
+    EGLSurface s3 = make_pbuffer(d, config, 32, 32);
+    if (a1 == EGL_NO_CONTEXT || a2 == EGL_NO_CONTEXT || b == EGL_NO_CONTEXT ||
+        c == EGL_NO_CONTEXT || s == EGL_NO_SURFACE || s2 == EGL_NO_SURFACE ||
+        s3 == EGL_NO_SURFACE)
+        return 0;
+    static const unsigned char colors[][4] = {
+        {255, 0, 0, 255}, {0, 255, 0, 255}, {0, 0, 255, 255}, {255, 255, 0, 255},
+        {255, 0, 255, 255}, {0, 255, 255, 255}, {255, 255, 255, 255}, {0, 0, 0, 255},
+    };
+    ok = ok && eglMakeCurrent(d, s, s, a1);
+    glViewport(0, 0, 64, 64);
+    glClearColor(1.0f, 0.0f, 0.0f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+    ok = ok && read_rgba(32, 32, px) && pixel_eq(px, 255, 0, 0, 255);
+    /* A different share group must see A's latest pixels and its own
+     * subsequent drawing must overwrite the backing in A as well. */
+    ok = ok && eglMakeCurrent(d, s, s, b);
+    ok = ok && read_rgba(32, 32, px) && pixel_eq(px, 255, 0, 0, 255);
+    glClearColor(0.0f, 1.0f, 0.0f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+    ok = ok && read_rgba(32, 32, px) && pixel_eq(px, 0, 255, 0, 255);
+    ok = ok && eglMakeCurrent(d, s, s, a1);
+    ok = ok && read_rgba(32, 32, px) && pixel_eq(px, 0, 255, 0, 255);
+    glClearColor(0.0f, 0.0f, 1.0f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+    ok = ok && read_rgba(32, 32, px) && pixel_eq(px, 0, 0, 255, 255);
+    ok = ok && eglMakeCurrent(d, s, s, c);
+    ok = ok && read_rgba(32, 32, px) && pixel_eq(px, 0, 0, 255, 255);
+    glClearColor(1.0f, 1.0f, 0.0f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+    ok = ok && read_rgba(32, 32, px) && pixel_eq(px, 255, 255, 0, 255);
+    EGLContext groups[3] = {a1, b, c};
+    int current = 3;
+    for (int i = 0; i < 12; ++i) {
+        int next = (current + 1) % 8;
+        const unsigned char *expected = colors[current];
+        ok = ok && eglMakeCurrent(d, s, s, groups[i % 3]);
+        ok = ok && read_rgba(16, 16, px) &&
+             pixel_eq(px, expected[0], expected[1], expected[2], expected[3]);
+        const unsigned char *want = colors[next];
+        glClearColor(want[0] / 255.0f, want[1] / 255.0f, want[2] / 255.0f, 1.0f);
+        glClear(GL_COLOR_BUFFER_BIT);
+        ok = ok && read_rgba(48, 48, px) &&
+             pixel_eq(px, want[0], want[1], want[2], want[3]);
+        current = next;
+    }
+    /* Two contexts of one share group observe the same backing. */
+    const unsigned char *last = colors[current];
+    ok = ok && eglMakeCurrent(d, s, s, a1);
+    ok = ok && read_rgba(4, 4, px) && pixel_eq(px, last[0], last[1], last[2], last[3]);
+    glClearColor(1.0f, 0.0f, 0.0f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+    ok = ok && eglMakeCurrent(d, s, s, a2);
+    ok = ok && read_rgba(4, 4, px) && pixel_eq(px, 255, 0, 0, 255);
+    glClearColor(0.0f, 1.0f, 0.0f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+    ok = ok && eglMakeCurrent(d, s, s, a1);
+    ok = ok && read_rgba(4, 4, px) && pixel_eq(px, 0, 255, 0, 255);
+    /* Different sized surfaces keep separate extents across groups. */
+    ok = ok && eglMakeCurrent(d, s2, s2, b);
+    glViewport(0, 0, 37, 23);
+    glClearColor(1.0f, 0.0f, 1.0f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+    ok = ok && read_rgba(36, 22, px) && pixel_eq(px, 255, 0, 255, 255);
+    ok = ok && eglMakeCurrent(d, s, s, a1);
+    glViewport(0, 0, 64, 64);
+    ok = ok && read_rgba(63, 63, px) && pixel_eq(px, 0, 255, 0, 255);
+    ok = ok && eglMakeCurrent(d, s2, s2, c);
+    ok = ok && read_rgba(36, 22, px) && pixel_eq(px, 255, 0, 255, 255);
+    /* Separate draw and read surfaces keep independent contents. */
+    ok = ok && eglMakeCurrent(d, s, s2, a1);
+    glViewport(0, 0, 64, 64);
+    glClearColor(0.0f, 1.0f, 0.0f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+    ok = ok && read_rgba(20, 10, px) && pixel_eq(px, 255, 0, 255, 255);
+    ok = ok && eglMakeCurrent(d, s2, s, a1);
+    glViewport(0, 0, 37, 23);
+    glClearColor(0.0f, 0.0f, 1.0f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+    ok = ok && read_rgba(20, 10, px) && pixel_eq(px, 0, 255, 0, 255);
+    ok = ok && eglMakeCurrent(d, s, s, a1);
+    glViewport(0, 0, 64, 64);
+    ok = ok && read_rgba(20, 10, px) && pixel_eq(px, 0, 255, 0, 255);
+    /* Destroying the last context of a group preserves live surfaces. */
+    EGLContext d1 = make_context(d, config, EGL_NO_CONTEXT);
+    EGLContext e1 = make_context(d, config, EGL_NO_CONTEXT);
+    ok = ok && d1 != EGL_NO_CONTEXT && e1 != EGL_NO_CONTEXT &&
+         eglMakeCurrent(d, s3, s3, d1);
+    glViewport(0, 0, 32, 32);
+    glClearColor(1.0f, 1.0f, 0.0f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+    ok = ok && read_rgba(16, 16, px) && pixel_eq(px, 255, 255, 0, 255);
+    ok = ok && eglMakeCurrent(d, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT) &&
+         eglDestroyContext(d, d1);
+    ok = ok && eglMakeCurrent(d, s3, s3, e1);
+    ok = ok && read_rgba(16, 16, px) && pixel_eq(px, 255, 255, 0, 255);
+    /* Partial updates survive a handover between groups. */
+    glClearColor(1.0f, 0.0f, 0.0f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glEnable(GL_SCISSOR_TEST);
+    glScissor(0, 0, 8, 8);
+    glClearColor(0.0f, 1.0f, 0.0f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glDisable(GL_SCISSOR_TEST);
+    ok = ok && read_rgba(2, 2, px) && pixel_eq(px, 0, 255, 0, 255);
+    ok = ok && read_rgba(20, 20, px) && pixel_eq(px, 255, 0, 0, 255);
+    ok = ok && eglMakeCurrent(d, s3, s3, b);
+    glViewport(0, 0, 32, 32);
+    ok = ok && read_rgba(2, 2, px) && pixel_eq(px, 0, 255, 0, 255);
+    ok = ok && read_rgba(20, 20, px) && pixel_eq(px, 255, 0, 0, 255);
+    /* An application FBO binding survives internal group synchronisation. */
+    GLuint atex = 0, afbo = 0;
+    glGenTextures(1, &atex);
+    glBindTexture(GL_TEXTURE_2D, atex);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 8, 8, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+    glGenFramebuffers(1, &afbo);
+    glBindFramebuffer(GL_FRAMEBUFFER, afbo);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, atex, 0);
+    ok = ok && glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+    glViewport(0, 0, 8, 8);
+    glClearColor(0.0f, 0.0f, 1.0f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+    ok = ok && read_rgba(4, 4, px) && pixel_eq(px, 0, 0, 255, 255);
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    GLint binding = -1;
+    glGetIntegerv(GL_FRAMEBUFFER_BINDING, &binding);
+    ok = ok && binding == 0;
+    glViewport(0, 0, 32, 32);
+    ok = ok && read_rgba(20, 20, px) && pixel_eq(px, 255, 0, 0, 255);
+    ok = ok && eglMakeCurrent(d, s3, s3, e1);
+    ok = ok && read_rgba(2, 2, px) && pixel_eq(px, 0, 255, 0, 255);
+    glGetIntegerv(GL_FRAMEBUFFER_BINDING, &binding);
+    ok = ok && binding == 0;
+    ok = ok && eglMakeCurrent(d, s3, s3, b);
+    glBindFramebuffer(GL_FRAMEBUFFER, afbo);
+    glGetIntegerv(GL_FRAMEBUFFER_BINDING, &binding);
+    ok = ok && binding == (GLint)afbo;
+    ok = ok && read_rgba(4, 4, px) && pixel_eq(px, 0, 0, 255, 255);
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    glDeleteFramebuffers(1, &afbo);
+    glDeleteTextures(1, &atex);
+    ok = ok && glGetError() == GL_NO_ERROR;
+    ok = ok && eglMakeCurrent(d, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+    ok = ok && eglDestroySurface(d, s) && eglDestroySurface(d, s2) &&
+         eglDestroySurface(d, s3) && eglDestroyContext(d, a1) &&
+         eglDestroyContext(d, a2) && eglDestroyContext(d, b) &&
+         eglDestroyContext(d, c) && eglDestroyContext(d, e1);
+    (void)eglGetError();
+    return ok;
+}
+
+static int test_shared_buffers_advanced(EGLDisplay d, EGLConfig config) {
+    int ok = 1;
+    unsigned char px[4];
+    EGLContext a = make_context(d, config, EGL_NO_CONTEXT);
+    EGLContext shared = a != EGL_NO_CONTEXT ? make_context(d, config, a) : EGL_NO_CONTEXT;
+    EGLContext b = make_context(d, config, EGL_NO_CONTEXT);
+    EGLSurface pa = make_pbuffer(d, config, 32, 32);
+    EGLSurface ps = make_pbuffer(d, config, 32, 32);
+    EGLSurface pb = make_pbuffer(d, config, 32, 32);
+    if (a == EGL_NO_CONTEXT || shared == EGL_NO_CONTEXT || b == EGL_NO_CONTEXT ||
+        pa == EGL_NO_SURFACE || ps == EGL_NO_SURFACE || pb == EGL_NO_SURFACE)
+        return 0;
+    ok = ok && eglMakeCurrent(d, pa, pa, a);
+    GLint cloc = -1;
+    GLuint prog = make_color_program(&cloc);
+    ok = ok && prog && cloc >= 0;
+    static const GLfloat full[] = {-1, -1, 1, -1, -1, 1, 1, 1};
+    GLuint vbo = 0, ebo = 0;
+    glGenBuffers(1, &vbo);
+    glGenBuffers(1, &ebo);
+    ok = ok && vbo && ebo && !glGetError();
+    glBindBuffer(GL_ARRAY_BUFFER, vbo);
+    ok = ok && glIsBuffer(vbo);
+    glBufferData(GL_ARRAY_BUFFER, sizeof full, full, GL_STATIC_DRAW);
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, ebo);
+    static const GLubyte indices[4] = {0, 1, 2, 3};
+    glBufferData(GL_ELEMENT_ARRAY_BUFFER, 4, indices, GL_STATIC_DRAW);
+    glEnableVertexAttribArray(0);
+    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 8, (const void *)0);
+    glUseProgram(prog);
+    glViewport(0, 0, 32, 32);
+    glUniform4f(cloc, 1.0f, 0.0f, 0.0f, 1.0f);
+    glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glDrawElements(GL_TRIANGLE_STRIP, 4, GL_UNSIGNED_BYTE, (const void *)0);
+    ok = ok && read_rgba(16, 16, px) && pixel_eq(px, 255, 0, 0, 255);
+    ok = ok && glGetError() == GL_NO_ERROR;
+    /* A shared context sees the objects but starts with fresh bindings. */
+    ok = ok && eglMakeCurrent(d, ps, ps, shared);
+    GLint iv = -1;
+    glGetIntegerv(GL_ARRAY_BUFFER_BINDING, &iv);
+    ok = ok && iv == 0;
+    glGetIntegerv(GL_ELEMENT_ARRAY_BUFFER_BINDING, &iv);
+    ok = ok && iv == 0;
+    glGetVertexAttribiv(0, GL_VERTEX_ATTRIB_ARRAY_BUFFER_BINDING, &iv);
+    ok = ok && iv == 0;
+    ok = ok && glIsBuffer(vbo) && glIsBuffer(ebo);
+    glBindBuffer(GL_ARRAY_BUFFER, vbo);
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, ebo);
+    glEnableVertexAttribArray(0);
+    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 8, (const void *)0);
+    glUseProgram(prog);
+    glUniform4f(cloc, 0.0f, 1.0f, 0.0f, 1.0f);
+    glViewport(0, 0, 32, 32);
+    glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glDrawElements(GL_TRIANGLE_STRIP, 4, GL_UNSIGNED_BYTE, (const void *)0);
+    ok = ok && read_rgba(16, 16, px) && pixel_eq(px, 0, 255, 0, 255);
+    ok = ok && glGetError() == GL_NO_ERROR;
+    /* Delete both bound buffers in A. Its bindings clear, C's stay. */
+    ok = ok && eglMakeCurrent(d, pa, pa, a);
+    glBindBuffer(GL_ARRAY_BUFFER, vbo);
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, ebo);
+    GLuint dead[2] = {vbo, ebo};
+    glDeleteBuffers(2, dead);
+    glGetIntegerv(GL_ARRAY_BUFFER_BINDING, &iv);
+    ok = ok && iv == 0;
+    glGetIntegerv(GL_ELEMENT_ARRAY_BUFFER_BINDING, &iv);
+    ok = ok && iv == 0;
+    glGetVertexAttribiv(0, GL_VERTEX_ATTRIB_ARRAY_BUFFER_BINDING, &iv);
+    ok = ok && iv == 0;
+    ok = ok && !glIsBuffer(vbo) && !glIsBuffer(ebo) && glGetError() == GL_NO_ERROR;
+    ok = ok && eglMakeCurrent(d, ps, ps, shared);
+    glGetIntegerv(GL_ARRAY_BUFFER_BINDING, &iv);
+    ok = ok && iv == (GLint)vbo;
+    glGetIntegerv(GL_ELEMENT_ARRAY_BUFFER_BINDING, &iv);
+    ok = ok && iv == (GLint)ebo;
+    glGetVertexAttribiv(0, GL_VERTEX_ATTRIB_ARRAY_BUFFER_BINDING, &iv);
+    ok = ok && iv == (GLint)vbo;
+    ok = ok && !glIsBuffer(vbo) && !glIsBuffer(ebo);
+    GLint old_size = 0;
+    glGetBufferParameteriv(GL_ARRAY_BUFFER, GL_BUFFER_SIZE, &old_size);
+    ok = ok && old_size == (GLint)sizeof full;
+    /* Reusing the old name creates a new object in A. */
+    ok = ok && eglMakeCurrent(d, pa, pa, a);
+    glBindBuffer(GL_ARRAY_BUFFER, vbo);
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, ebo);
+    ok = ok && glIsBuffer(vbo) && glIsBuffer(ebo);
+    glBufferData(GL_ARRAY_BUFFER, 64, NULL, GL_STATIC_DRAW);
+    static const GLfloat right[] = {0, -1, 1, -1, 0, 1, 1, 1};
+    glBufferSubData(GL_ARRAY_BUFFER, 0, sizeof right, right);
+    glBufferData(GL_ELEMENT_ARRAY_BUFFER, 4, indices, GL_STATIC_DRAW);
+    GLint new_size = 0;
+    glGetBufferParameteriv(GL_ARRAY_BUFFER, GL_BUFFER_SIZE, &new_size);
+    ok = ok && new_size == 64 && new_size != old_size;
+    /* C's old binding still observes the original storage size. */
+    ok = ok && eglMakeCurrent(d, ps, ps, shared);
+    glGetBufferParameteriv(GL_ARRAY_BUFFER, GL_BUFFER_SIZE, &iv);
+    ok = ok && iv == old_size;
+    /* Using the stale binding must not terminate the process. */
+    glClear(GL_COLOR_BUFFER_BIT);
+    glDrawElements(GL_TRIANGLE_STRIP, 4, GL_UNSIGNED_BYTE, (const void *)0);
+    (void)glGetError();
+    /* Re-binding the same name in C resolves the new object. */
+    glBindBuffer(GL_ARRAY_BUFFER, vbo);
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, ebo);
+    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 8, (const void *)0);
+    glUseProgram(prog);
+    glUniform4f(cloc, 0.0f, 1.0f, 0.0f, 1.0f);
+    glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glDrawElements(GL_TRIANGLE_STRIP, 4, GL_UNSIGNED_BYTE, (const void *)0);
+    ok = ok && read_rgba(8, 16, px) && pixel_eq(px, 0, 0, 0, 255);
+    ok = ok && read_rgba(24, 16, px) && pixel_eq(px, 0, 255, 0, 255);
+    ok = ok && glGetError() == GL_NO_ERROR;
+    /* Independent context cannot see the group's names. */
+    ok = ok && eglMakeCurrent(d, pb, pb, b);
+    ok = ok && !glIsBuffer(vbo) && !glIsBuffer(ebo);
+    glGetIntegerv(GL_ARRAY_BUFFER_BINDING, &iv);
+    ok = ok && iv == 0;
+    ok = ok && eglMakeCurrent(d, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+    ok = ok && eglDestroySurface(d, pa) && eglDestroySurface(d, ps) &&
+         eglDestroySurface(d, pb) && eglDestroyContext(d, a) &&
+         eglDestroyContext(d, shared) && eglDestroyContext(d, b);
+    (void)eglGetError();
+    return ok;
+}
+
+static int test_default_framebuffer(EGLDisplay d, EGLConfig config, Window win) {
+    int ok = 1;
+    unsigned char px[4];
+    EGLContext ctx = make_context(d, config, EGL_NO_CONTEXT);
+    EGLContext ctx2 = ctx != EGL_NO_CONTEXT ? make_context(d, config, ctx) : EGL_NO_CONTEXT;
+    EGLSurface pb = make_pbuffer(d, config, 64, 64);
+    EGLSurface ws = eglCreateWindowSurface(d, config, (EGLNativeWindowType)win, NULL);
+    if (ctx == EGL_NO_CONTEXT || ctx2 == EGL_NO_CONTEXT ||
+        pb == EGL_NO_SURFACE || ws == EGL_NO_SURFACE)
+        return 0;
+    ok = ok && eglMakeCurrent(d, pb, pb, ctx);
+    GLint iv = 7;
+    GLboolean bv = GL_TRUE;
+    GLfloat fv = 1.0f;
+    glGetIntegerv(GL_FRAMEBUFFER_BINDING, &iv);
+    ok = ok && iv == 0;
+    glGetBooleanv(GL_FRAMEBUFFER_BINDING, &bv);
+    ok = ok && bv == GL_FALSE;
+    glGetFloatv(GL_FRAMEBUFFER_BINDING, &fv);
+    ok = ok && fv == 0.0f;
+    glGetIntegerv(GL_RENDERBUFFER_BINDING, &iv);
+    ok = ok && iv == 0;
+    GLint vpi[6] = {-9, -9, -9, -9, 0x13579, -0x2468};
+    GLfloat vpf[6] = {-9, -9, -9, -9, 77.5f, -33.25f};
+    GLboolean vpb[6] = {1, 1, 1, 1, 1, 0};
+    glGetIntegerv(GL_VIEWPORT, vpi);
+    glGetFloatv(GL_VIEWPORT, vpf);
+    glGetBooleanv(GL_VIEWPORT, vpb);
+    ok = ok && vpi[0] == 0 && vpi[1] == 0 && vpi[2] == 64 && vpi[3] == 64 &&
+         vpi[4] == 0x13579 && vpi[5] == -0x2468;
+    ok = ok && vpf[0] == 0.0f && vpf[1] == 0.0f && vpf[2] == 64.0f && vpf[3] == 64.0f &&
+         vpf[4] == 77.5f && vpf[5] == -33.25f;
+    ok = ok && !vpb[0] && !vpb[1] && vpb[2] && vpb[3] && vpb[4] && !vpb[5];
+    GLint sci[6] = {-9, -9, -9, -9, 0x2468, -0x1357};
+    GLfloat scf[6] = {-9, -9, -9, -9, 61.5f, -17.25f};
+    GLboolean scb[6] = {0, 0, 0, 0, 0, 1};
+    glGetIntegerv(GL_SCISSOR_BOX, sci);
+    glGetFloatv(GL_SCISSOR_BOX, scf);
+    glGetBooleanv(GL_SCISSOR_BOX, scb);
+    ok = ok && sci[0] == 0 && sci[1] == 0 && sci[2] == 64 && sci[3] == 64 &&
+         sci[4] == 0x2468 && sci[5] == -0x1357;
+    ok = ok && scf[0] == 0.0f && scf[1] == 0.0f && scf[2] == 64.0f && scf[3] == 64.0f &&
+         scf[4] == 61.5f && scf[5] == -17.25f;
+    ok = ok && !scb[0] && !scb[1] && scb[2] && scb[3] && !scb[4] && scb[5];
+    GLfloat ccf[6] = {-9, -9, -9, -9, 12.5f, -8.5f};
+    glClearColor(0.25f, 0.5f, 0.75f, 1.0f);
+    glGetFloatv(GL_COLOR_CLEAR_VALUE, ccf);
+    ok = ok && nearf(ccf[0], 0.25f) && nearf(ccf[1], 0.5f) && nearf(ccf[2], 0.75f) &&
+         nearf(ccf[3], 1.0f) && ccf[4] == 12.5f && ccf[5] == -8.5f;
+    GLboolean cmask[6] = {0, 0, 0, 0, 1, 0};
+    glGetBooleanv(GL_COLOR_WRITEMASK, cmask);
+    ok = ok && cmask[0] && cmask[1] && cmask[2] && cmask[3] &&
+         cmask[4] && !cmask[5];
+    ok = ok && glGetError() == GL_NO_ERROR;
+    ok = ok && !glIsFramebuffer(0) && glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+    for (GLuint name = 1; name <= 128; ++name)
+        ok = ok && !glIsFramebuffer(name) && !glIsRenderbuffer(name) && !glIsTexture(name);
+    GLint attach = -1;
+    glGetFramebufferAttachmentParameteriv(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
+                                          GL_FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE, &attach);
+    int attach_err = (int)glGetError();
+    ok = ok && attach_err == GL_INVALID_OPERATION && attach == -1;
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, 0, 0);
+    attach_err = (int)glGetError();
+    ok = ok && attach_err == GL_INVALID_OPERATION;
+    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, 0);
+    attach_err = (int)glGetError();
+    ok = ok && attach_err == GL_INVALID_OPERATION;
+    glViewport(0, 0, 64, 64);
+    glClearColor(1.0f, 0.0f, 0.0f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+    ok = ok && read_rgba(8, 8, px) && pixel_eq(px, 255, 0, 0, 255) &&
+         glGetError() == GL_NO_ERROR;
+    GLuint tex = 0, rb = 0, fbo = 0;
+    glGenTextures(1, &tex);
+    glBindTexture(GL_TEXTURE_2D, tex);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 16, 16, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+    glGenRenderbuffers(1, &rb);
+    glBindRenderbuffer(GL_RENDERBUFFER, rb);
+    glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT16, 16, 16);
+    glGenFramebuffers(1, &fbo);
+    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+    glGetIntegerv(GL_FRAMEBUFFER_BINDING, &iv);
+    ok = ok && iv == (GLint)fbo;
+    glGetBooleanv(GL_FRAMEBUFFER_BINDING, &bv);
+    ok = ok && bv == GL_TRUE;
+    glGetFloatv(GL_FRAMEBUFFER_BINDING, &fv);
+    ok = ok && fv == (GLfloat)fbo;
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex, 0);
+    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, rb);
+    ok = ok && glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+    GLint type = 0, name = 0;
+    glGetFramebufferAttachmentParameteriv(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
+                                          GL_FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE, &type);
+    glGetFramebufferAttachmentParameteriv(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
+                                          GL_FRAMEBUFFER_ATTACHMENT_OBJECT_NAME, &name);
+    ok = ok && type == GL_TEXTURE && name == (GLint)tex;
+    glGetFramebufferAttachmentParameteriv(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT,
+                                          GL_FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE, &type);
+    glGetFramebufferAttachmentParameteriv(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT,
+                                          GL_FRAMEBUFFER_ATTACHMENT_OBJECT_NAME, &name);
+    ok = ok && type == GL_RENDERBUFFER && name == (GLint)rb;
+    glViewport(0, 0, 16, 16);
+    glClearColor(0.0f, 0.0f, 1.0f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+    ok = ok && read_rgba(4, 4, px) && pixel_eq(px, 0, 0, 255, 255) &&
+         glGetError() == GL_NO_ERROR;
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    glGetIntegerv(GL_FRAMEBUFFER_BINDING, &iv);
+    ok = ok && iv == 0;
+    glGetBooleanv(GL_FRAMEBUFFER_BINDING, &bv);
+    ok = ok && bv == GL_FALSE;
+    glGetFloatv(GL_FRAMEBUFFER_BINDING, &fv);
+    ok = ok && fv == 0.0f;
+    glViewport(0, 0, 64, 64);
+    ok = ok && read_rgba(8, 8, px) && pixel_eq(px, 255, 0, 0, 255);
+    name = -77;
+    glGetFramebufferAttachmentParameteriv(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
+                                          GL_FRAMEBUFFER_ATTACHMENT_OBJECT_NAME, &name);
+    ok = ok && glGetError() == GL_INVALID_OPERATION && name == -77;
+    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+    glDeleteFramebuffers(1, &fbo);
+    glGetIntegerv(GL_FRAMEBUFFER_BINDING, &iv);
+    ok = ok && iv == 0 && !glIsFramebuffer(fbo);
+    ok = ok && read_rgba(8, 8, px) && pixel_eq(px, 255, 0, 0, 255);
+    glDeleteRenderbuffers(1, &rb);
+    glDeleteTextures(1, &tex);
+    ok = ok && glGetError() == GL_NO_ERROR;
+    /* Shared context has its own framebuffer binding. */
+    glGenFramebuffers(1, &fbo);
+    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+    ok = ok && eglMakeCurrent(d, pb, pb, ctx2);
+    glGetIntegerv(GL_FRAMEBUFFER_BINDING, &iv);
+    ok = ok && iv == 0;
+    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+    ok = ok && eglMakeCurrent(d, pb, pb, ctx);
+    glGetIntegerv(GL_FRAMEBUFFER_BINDING, &iv);
+    ok = ok && iv == (GLint)fbo;
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    glDeleteFramebuffers(1, &fbo);
+    /* Window default framebuffer exposes the same logical binding. */
+    ok = ok && eglMakeCurrent(d, ws, ws, ctx);
+    glGetIntegerv(GL_FRAMEBUFFER_BINDING, &iv);
+    ok = ok && iv == 0;
+    glGetBooleanv(GL_FRAMEBUFFER_BINDING, &bv);
+    ok = ok && bv == GL_FALSE;
+    glGetFloatv(GL_FRAMEBUFFER_BINDING, &fv);
+    ok = ok && fv == 0.0f;
+    ok = ok && glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+    glGetFramebufferAttachmentParameteriv(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
+                                          GL_FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE, &attach);
+    ok = ok && glGetError() == GL_INVALID_OPERATION;
+    glViewport(0, 0, W, H);
+    glClearColor(0.0f, 0.0f, 1.0f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+    ok = ok && read_rgba(10, 10, px) && pixel_eq(px, 0, 0, 255, 255);
+    ok = ok && eglSwapBuffers(d, ws) && glGetError() == GL_NO_ERROR;
+    glGetIntegerv(GL_FRAMEBUFFER_BINDING, &iv);
+    ok = ok && iv == 0;
+    ok = ok && eglMakeCurrent(d, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+    ok = ok && eglDestroySurface(d, pb) && eglDestroySurface(d, ws) &&
+         eglDestroyContext(d, ctx) && eglDestroyContext(d, ctx2);
+    (void)eglGetError();
+    return ok;
+}
+
+struct test_barrier {
+    pthread_mutex_t mutex;
+    pthread_cond_t cond;
+    unsigned count, waiting, generation;
+};
+
+static void barrier_init(struct test_barrier *b, unsigned count) {
+    pthread_mutex_init(&b->mutex, NULL);
+    pthread_cond_init(&b->cond, NULL);
+    b->count = count;
+    b->waiting = 0;
+    b->generation = 0;
+}
+
+static void barrier_wait(struct test_barrier *b) {
+    pthread_mutex_lock(&b->mutex);
+    unsigned gen = b->generation;
+    if (++b->waiting == b->count) {
+        b->waiting = 0;
+        ++b->generation;
+        pthread_cond_broadcast(&b->cond);
+    } else {
+        while (gen == b->generation)
+            pthread_cond_wait(&b->cond, &b->mutex);
+    }
+    pthread_mutex_unlock(&b->mutex);
+}
+
+static void barrier_destroy(struct test_barrier *b) {
+    pthread_cond_destroy(&b->cond);
+    pthread_mutex_destroy(&b->mutex);
+}
+
+struct render_job {
+    EGLDisplay d;
+    EGLConfig config;
+    struct test_barrier *barrier;
+    int index;
+    int ok;
+    int error_case;
+};
+
+static void *render_thread(void *arg) {
+    struct render_job *job = arg;
+    EGLContext ctx = make_context(job->d, job->config, EGL_NO_CONTEXT);
+    EGLSurface pb = make_pbuffer(job->d, job->config, 32, 32);
+    int ok = ctx != EGL_NO_CONTEXT && pb != EGL_NO_SURFACE &&
+             eglMakeCurrent(job->d, pb, pb, ctx) &&
+             eglGetCurrentContext() == ctx &&
+             eglGetCurrentSurface(EGL_DRAW) == pb &&
+             eglGetCurrentSurface(EGL_READ) == pb;
+    static const unsigned char colors[][4] = {
+        {255, 0, 0, 255}, {0, 255, 0, 255}, {0, 0, 255, 255}, {255, 255, 0, 255},
+    };
+    if (ok && job->error_case) {
+        int got = -1;
+        if (job->index == 0) {
+            eglQueryString(job->d, 0x7fffffff);
+            barrier_wait(job->barrier);
+            got = eglGetError();
+            ok = got == EGL_BAD_PARAMETER;
+        } else {
+            barrier_wait(job->barrier);
+            got = eglGetError();
+            ok = got == EGL_SUCCESS;
+        }
+    } else if (ok) {
+        barrier_wait(job->barrier);
+        glViewport(0, 0, 32, 32);
+        for (int i = 0; i < 60 && ok; ++i) {
+            const unsigned char *c = colors[(job->index + i) % 4];
+            unsigned char px[4] = {0, 0, 0, 0};
+            glClearColor(c[0] / 255.0f, c[1] / 255.0f, c[2] / 255.0f, 1.0f);
+            glClear(GL_COLOR_BUFFER_BIT);
+            glReadPixels(16, 16, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, px);
+            ok = pixel_eq(px, c[0], c[1], c[2], c[3]) && glGetError() == GL_NO_ERROR &&
+                 eglGetCurrentContext() == ctx &&
+                 eglGetCurrentSurface(EGL_DRAW) == pb;
+        }
+    }
+    if (ctx != EGL_NO_CONTEXT && pb != EGL_NO_SURFACE) {
+        eglMakeCurrent(job->d, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+        eglDestroySurface(job->d, pb);
+        eglDestroyContext(job->d, ctx);
+        eglReleaseThread();
+    }
+    job->ok = ok;
+    return NULL;
+}
+
+struct handoff_job {
+    EGLDisplay d;
+    EGLConfig config;
+    EGLContext ctx;
+    EGLSurface surf;
+    struct test_barrier *barrier;
+    int ok;
+};
+
+static void *handoff_thread(void *arg) {
+    struct handoff_job *j = arg;
+    int ok = 1;
+    ok = ok && !eglMakeCurrent(j->d, j->surf, j->surf, j->ctx) &&
+         eglGetError() == EGL_BAD_ACCESS;
+    ok = ok && eglGetCurrentContext() == EGL_NO_CONTEXT;
+    barrier_wait(j->barrier);
+    barrier_wait(j->barrier);
+    ok = ok && eglMakeCurrent(j->d, j->surf, j->surf, j->ctx) &&
+         eglGetCurrentContext() == j->ctx &&
+         eglGetCurrentSurface(EGL_DRAW) == j->surf;
+    if (ok) {
+        unsigned char px[4];
+        glViewport(0, 0, 32, 32);
+        glClearColor(0.0f, 1.0f, 0.0f, 1.0f);
+        glClear(GL_COLOR_BUFFER_BIT);
+        glReadPixels(8, 8, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, px);
+        ok = pixel_eq(px, 0, 255, 0, 255) && glGetError() == GL_NO_ERROR;
+    }
+    barrier_wait(j->barrier);
+    ok = ok && eglReleaseThread() && eglGetCurrentContext() == EGL_NO_CONTEXT;
+    j->ok = ok;
+    return NULL;
+}
+
+static void *surface_conflict_thread(void *arg) {
+    struct handoff_job *j = arg;
+    int ok = 1;
+    ok = ok && !eglMakeCurrent(j->d, j->surf, j->surf, j->ctx) &&
+         eglGetError() == EGL_BAD_ACCESS;
+    ok = ok && eglGetCurrentContext() == EGL_NO_CONTEXT;
+    barrier_wait(j->barrier);
+    barrier_wait(j->barrier);
+    j->ok = ok;
+    return NULL;
+}
+
+static void *thread_exit_job(void *arg) {
+    struct handoff_job *j = arg;
+    int ok = 1;
+    ok = ok && eglMakeCurrent(j->d, j->surf, j->surf, j->ctx) &&
+         eglGetCurrentContext() == j->ctx;
+    if (ok) {
+        unsigned char px[4];
+        glViewport(0, 0, 32, 32);
+        glClearColor(0.2f, 0.4f, 0.6f, 1.0f);
+        glClear(GL_COLOR_BUFFER_BIT);
+        glReadPixels(8, 8, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, px);
+        ok = pixel_eq(px, 51, 102, 153, 255) && glGetError() == GL_NO_ERROR;
+    }
+    /* Intentionally return without eglReleaseThread/destroy. */
+    j->ok = ok;
+    return NULL;
+}
+
+static int test_threads_advanced(EGLDisplay d, EGLConfig config) {
+    int ok = 1;
+    struct test_barrier barrier;
+    barrier_init(&barrier, 4);
+    struct render_job jobs[4];
+    pthread_t threads[4];
+    for (int i = 0; i < 4; ++i)
+        jobs[i] = (struct render_job){ .d = d, .config = config, .barrier = &barrier,
+                                       .index = i, .ok = 0, .error_case = 0 };
+    int created = 1;
+    for (int i = 0; i < 4; ++i) {
+        if (pthread_create(&threads[i], NULL, render_thread, &jobs[i])) {
+            created = 0;
+            break;
+        }
+        /* Barrier expects four participants; if creation fails later, the
+         * already started threads cannot wait forever. Creation in this
+         * single-threaded process succeeds deterministically. */
+    }
+    if (created) {
+        for (int i = 0; i < 4; ++i)
+            pthread_join(threads[i], NULL);
+        for (int i = 0; i < 4; ++i)
+            ok = ok && jobs[i].ok;
+    } else {
+        ok = 0;
+    }
+    barrier_destroy(&barrier);
+    /* Per-thread EGL error state. */
+    barrier_init(&barrier, 2);
+    struct render_job errors[2];
+    pthread_t et[2];
+    for (int i = 0; i < 2; ++i) {
+        errors[i] = (struct render_job){ .d = d, .config = config, .barrier = &barrier,
+                                         .index = i, .ok = 0, .error_case = 1 };
+        ok = ok && pthread_create(&et[i], NULL, render_thread, &errors[i]) == 0;
+    }
+    for (int i = 0; i < 2; ++i)
+        pthread_join(et[i], NULL);
+    for (int i = 0; i < 2; ++i)
+        ok = ok && errors[i].ok;
+    barrier_destroy(&barrier);
+    if (!ok)
+        return 0;
+    /* Context and surface ownership follows threads, not the process. */
+    EGLContext main_ctx = make_context(d, config, EGL_NO_CONTEXT);
+    EGLContext other_ctx = make_context(d, config, EGL_NO_CONTEXT);
+    EGLSurface main_pb = make_pbuffer(d, config, 32, 32);
+    EGLSurface other_pb = make_pbuffer(d, config, 32, 32);
+    ok = main_ctx != EGL_NO_CONTEXT && other_ctx != EGL_NO_CONTEXT &&
+         main_pb != EGL_NO_SURFACE && other_pb != EGL_NO_SURFACE &&
+         eglMakeCurrent(d, main_pb, main_pb, main_ctx);
+    if (!ok)
+        return 0;
+    struct test_barrier handoff_barrier;
+    barrier_init(&handoff_barrier, 2);
+    struct handoff_job conflict = { .d = d, .config = config, .ctx = other_ctx,
+                                    .surf = main_pb, .barrier = &handoff_barrier, .ok = 0 };
+    pthread_t ct;
+    if (pthread_create(&ct, NULL, surface_conflict_thread, &conflict))
+        return 0;
+    barrier_wait(&handoff_barrier);
+    /* Main still owns its context while the other thread owns its own. */
+    ok = ok && eglGetCurrentContext() == main_ctx;
+    unsigned char px[4];
+    glViewport(0, 0, 32, 32);
+    glClearColor(1.0f, 0.0f, 0.0f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+    ok = ok && read_rgba(8, 8, px) && pixel_eq(px, 255, 0, 0, 255);
+    barrier_wait(&handoff_barrier);
+    pthread_join(ct, NULL);
+    ok = ok && conflict.ok;
+    barrier_destroy(&handoff_barrier);
+    /* Legal handoff to another thread and back. */
+    barrier_init(&handoff_barrier, 2);
+    struct handoff_job handoff = { .d = d, .config = config, .ctx = main_ctx,
+                                   .surf = main_pb, .barrier = &handoff_barrier, .ok = 0 };
+    pthread_t ht;
+    if (pthread_create(&ht, NULL, handoff_thread, &handoff))
+        return 0;
+    barrier_wait(&handoff_barrier);
+    ok = ok && eglGetCurrentContext() == main_ctx;
+    ok = ok && eglReleaseThread() && eglGetCurrentContext() == EGL_NO_CONTEXT;
+    barrier_wait(&handoff_barrier);
+    barrier_wait(&handoff_barrier);
+    pthread_join(ht, NULL);
+    ok = ok && handoff.ok;
+    barrier_destroy(&handoff_barrier);
+    ok = ok && eglMakeCurrent(d, main_pb, main_pb, main_ctx);
+    ok = ok && read_rgba(8, 8, px) && pixel_eq(px, 0, 255, 0, 255);
+    /* Thread exit releases its binding but keeps valid objects usable. */
+    EGLContext exit_ctx = make_context(d, config, EGL_NO_CONTEXT);
+    EGLSurface exit_pb = make_pbuffer(d, config, 32, 32);
+    ok = ok && exit_ctx != EGL_NO_CONTEXT && exit_pb != EGL_NO_SURFACE;
+    struct handoff_job exit_job = { .d = d, .config = config, .ctx = exit_ctx,
+                                     .surf = exit_pb, .barrier = NULL, .ok = 0 };
+    pthread_t xt;
+    if (pthread_create(&xt, NULL, thread_exit_job, &exit_job))
+        return 0;
+    pthread_join(xt, NULL);
+    ok = ok && exit_job.ok;
+    ok = ok && eglMakeCurrent(d, exit_pb, exit_pb, exit_ctx);
+    ok = ok && read_rgba(8, 8, px) && pixel_eq(px, 51, 102, 153, 255);
+    glClearColor(0.0f, 1.0f, 0.0f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+    ok = ok && read_rgba(8, 8, px) && pixel_eq(px, 0, 255, 0, 255);
+    ok = ok && eglReleaseThread() && eglGetCurrentContext() == EGL_NO_CONTEXT;
+    ok = ok && eglMakeCurrent(d, main_pb, main_pb, main_ctx);
+    /* The handoff thread cleared green into this same surface. */
+    ok = ok && read_rgba(8, 8, px) && pixel_eq(px, 0, 255, 0, 255);
+    glViewport(0, 0, 32, 32);
+    glClearColor(1.0f, 0.0f, 0.0f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+    ok = ok && read_rgba(8, 8, px) && pixel_eq(px, 255, 0, 0, 255);
+    ok = ok && eglMakeCurrent(d, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+    ok = ok && eglDestroySurface(d, main_pb) && eglDestroySurface(d, other_pb) &&
+         eglDestroySurface(d, exit_pb) && eglDestroyContext(d, main_ctx) &&
+         eglDestroyContext(d, other_ctx) && eglDestroyContext(d, exit_ctx);
+    (void)eglGetError();
+    return ok;
+}
+
+static int viewport_is(int w, int h) {
+    GLint vp[6] = {0, 0, 0, 0, 0x13579, -0x2468};
+    glGetIntegerv(GL_VIEWPORT, vp);
+    return vp[0] == 0 && vp[1] == 0 && vp[2] == w && vp[3] == h &&
+           vp[4] == 0x13579 && vp[5] == -0x2468;
+}
+
+static int test_delayed_lifecycle(EGLDisplay d, EGLConfig config) {
+    int ok = 1;
+    unsigned char px[4];
+    EGLint q = 0;
+    EGLContext ctx = make_context(d, config, EGL_NO_CONTEXT);
+    EGLContext ctx2 = ctx != EGL_NO_CONTEXT ? make_context(d, config, ctx) : EGL_NO_CONTEXT;
+    EGLSurface pd = make_pbuffer(d, config, 32, 32);
+    EGLSurface pr = make_pbuffer(d, config, 32, 32);
+    EGLSurface ps = make_pbuffer(d, config, 32, 32);
+    if (ctx == EGL_NO_CONTEXT || ctx2 == EGL_NO_CONTEXT ||
+        pd == EGL_NO_SURFACE || pr == EGL_NO_SURFACE || ps == EGL_NO_SURFACE)
+        return 0;
+    /* Destroying only the current draw surface leaves draw/read/context
+     * handles in place and client API commands continue to execute. */
+    ok = ok && eglMakeCurrent(d, pd, pr, ctx);
+    if (!ok) return 0;
+    glViewport(0, 0, 32, 32);
+    glClearColor(1.0f, 0.0f, 0.0f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+    ok = ok && eglDestroySurface(d, pd);
+    if (!ok) return 0;
+    ok = ok && !eglQuerySurface(d, pd, EGL_WIDTH, &q) && eglGetError() == EGL_BAD_SURFACE;
+    if (!ok) return 0;
+    ok = ok && eglGetCurrentContext() == ctx &&
+         eglGetCurrentSurface(EGL_DRAW) == pd &&
+         eglGetCurrentSurface(EGL_READ) == pr;
+    if (!ok) return 0;
+    glClearColor(0.25f, 0.5f, 0.75f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+    ok = ok && viewport_is(32, 32) && glGetError() == GL_NO_ERROR;
+    if (!ok) return 0;
+    ok = ok && !eglMakeCurrent(d, pd, pr, ctx) && eglGetError() == EGL_BAD_SURFACE &&
+         eglGetCurrentContext() == ctx;
+    if (!ok) return 0;
+    ok = ok && eglReleaseThread();
+    if (!ok) return 0;
+    ok = ok && !eglQuerySurface(d, pd, EGL_WIDTH, &q) &&
+         eglGetCurrentContext() == EGL_NO_CONTEXT;
+    (void)eglGetError();
+    if (!ok) return 0;
+    /* Destroying only the current read surface. */
+    ok = ok && eglMakeCurrent(d, ps, pr, ctx);
+    glViewport(0, 0, 32, 32);
+    glClearColor(0.0f, 1.0f, 0.0f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+    ok = ok && eglDestroySurface(d, pr) && !eglQuerySurface(d, pr, EGL_HEIGHT, &q);
+    ok = ok && eglGetCurrentContext() == ctx &&
+         eglGetCurrentSurface(EGL_DRAW) == ps &&
+         eglGetCurrentSurface(EGL_READ) == pr;
+    (void)glGetError();
+    glReadPixels(4, 4, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, px);
+    ok = ok && viewport_is(32, 32);
+    ok = ok && eglMakeCurrent(d, ps, ps, ctx);
+    glClear(GL_COLOR_BUFFER_BIT);
+    ok = ok && read_rgba(8, 8, px) && pixel_eq(px, 0, 255, 0, 255) &&
+         !eglQuerySurface(d, pr, EGL_WIDTH, &q);
+    (void)eglGetError();
+    if (!ok) return 0;
+    /* Destroying a surface used for both draw and read. */
+    EGLSurface both = make_pbuffer(d, config, 24, 24);
+    ok = ok && both != EGL_NO_SURFACE && eglMakeCurrent(d, both, both, ctx);
+    glViewport(0, 0, 24, 24);
+    glClearColor(1.0f, 0.0f, 1.0f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+    ok = ok && eglDestroySurface(d, both) &&
+         eglGetCurrentContext() == ctx &&
+         eglGetCurrentSurface(EGL_DRAW) == both &&
+         eglGetCurrentSurface(EGL_READ) == both;
+    glClearColor(0.0f, 1.0f, 1.0f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+    ok = ok && viewport_is(24, 24) && glGetError() == GL_NO_ERROR;
+    ok = ok && eglMakeCurrent(d, ps, ps, ctx) && !eglQuerySurface(d, both, EGL_WIDTH, &q);
+    (void)eglGetError();
+    if (!ok) return 0;
+    /* Destroying the current context keeps it current until it is unbound. */
+    EGLContext ctxb = make_context(d, config, EGL_NO_CONTEXT);
+    EGLSurface pb = make_pbuffer(d, config, 32, 32);
+    ok = ok && ctxb != EGL_NO_CONTEXT && pb != EGL_NO_SURFACE &&
+         eglMakeCurrent(d, pb, pb, ctxb);
+    glViewport(0, 0, 32, 32);
+    glClearColor(0.0f, 0.0f, 1.0f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+    ok = ok && eglDestroyContext(d, ctxb);
+    ok = ok && eglGetCurrentContext() == ctxb &&
+         eglGetCurrentSurface(EGL_DRAW) == pb &&
+         eglGetCurrentSurface(EGL_READ) == pb;
+    ok = ok && !eglQueryContext(d, ctxb, EGL_CONFIG_ID, &q) &&
+         eglGetError() == EGL_BAD_CONTEXT;
+    ok = ok && !eglMakeCurrent(d, pb, pb, ctxb) && eglGetError() == EGL_BAD_CONTEXT &&
+         eglGetCurrentContext() == ctxb;
+    ok = ok && viewport_is(32, 32) && glGetError() == GL_NO_ERROR;
+    ok = ok && eglMakeCurrent(d, ps, ps, ctx) &&
+         !eglQueryContext(d, ctxb, EGL_CONFIG_ID, &q) &&
+         !eglMakeCurrent(d, pb, pb, ctxb);
+    (void)eglGetError();
+    ok = ok && eglDestroySurface(d, pb);
+    if (!ok) return 0;
+    /* Destroying both current context and surface then releasing the thread. */
+    EGLContext ctxc = make_context(d, config, EGL_NO_CONTEXT);
+    EGLSurface pc = make_pbuffer(d, config, 16, 16);
+    ok = ok && ctxc != EGL_NO_CONTEXT && pc != EGL_NO_SURFACE &&
+         eglMakeCurrent(d, pc, pc, ctxc);
+    glViewport(0, 0, 16, 16);
+    glClearColor(0.0f, 1.0f, 0.0f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+    ok = ok && eglDestroySurface(d, pc) && eglDestroyContext(d, ctxc) &&
+         eglGetCurrentContext() == ctxc &&
+         eglGetCurrentSurface(EGL_DRAW) == pc;
+    ok = ok && viewport_is(16, 16) && glGetError() == GL_NO_ERROR;
+    ok = ok && eglReleaseThread() && eglGetCurrentContext() == EGL_NO_CONTEXT &&
+         eglGetCurrentSurface(EGL_DRAW) == EGL_NO_SURFACE;
+    ok = ok && !eglQuerySurface(d, pc, EGL_WIDTH, &q) &&
+         !eglQueryContext(d, ctxc, EGL_CONFIG_ID, &q) &&
+         !eglMakeCurrent(d, pc, pc, ctxc);
+    (void)eglGetError();
+    if (!ok) return 0;
+    /* Handle generations never alias objects reusing the same slot. */
+    EGLContext stale_ctx = EGL_NO_CONTEXT;
+    EGLSurface stale_surf = EGL_NO_SURFACE;
+    for (int round = 0; round < 24; ++round) {
+        EGLContext c = make_context(d, config, EGL_NO_CONTEXT);
+        EGLSurface s = make_pbuffer(d, config, 16, 16);
+        ok = ok && c != EGL_NO_CONTEXT && s != EGL_NO_SURFACE;
+        if (!ok) return 0;
+        if (stale_ctx != EGL_NO_CONTEXT) {
+            ok = ok && !eglQueryContext(d, stale_ctx, EGL_CONFIG_ID, &q) &&
+                 !eglQuerySurface(d, stale_surf, EGL_WIDTH, &q) &&
+                 !eglMakeCurrent(d, stale_surf, stale_surf, stale_ctx);
+            (void)eglGetError();
+        }
+        if (!ok) return 0;
+        ok = ok && eglMakeCurrent(d, s, s, c);
+        if (!ok) return 0;
+        glViewport(0, 0, 16, 16);
+        glClearColor((round & 1) ? 1.0f : 0.0f, (round & 1) ? 0.0f : 1.0f, 0.0f, 1.0f);
+        glClear(GL_COLOR_BUFFER_BIT);
+        ok = ok && read_rgba(8, 8, px) &&
+             pixel_eq(px, (round & 1) ? 255 : 0, (round & 1) ? 0 : 255, 0, 255);
+        if (!ok) return 0;
+        ok = ok && eglMakeCurrent(d, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT) &&
+             eglDestroySurface(d, s) && eglDestroyContext(d, c);
+        (void)eglGetError();
+        if (!ok) return 0;
+        stale_ctx = c;
+        stale_surf = s;
+    }
+    ok = ok && eglMakeCurrent(d, ps, ps, ctx);
+    if (!ok) return 0;
+    glViewport(0, 0, 32, 32);
+    glClearColor(1.0f, 0.0f, 0.0f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+    ok = ok && read_rgba(8, 8, px) && pixel_eq(px, 255, 0, 0, 255) &&
+         glGetError() == GL_NO_ERROR;
+    if (!ok) return 0;
+    ok = ok && eglMakeCurrent(d, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+    if (!ok) return 0;
+    ok = ok && eglDestroySurface(d, ps);
+    if (!ok) return 0;
+    ok = ok && eglDestroyContext(d, ctx);
+    if (!ok) return 0;
+    ok = ok && eglDestroyContext(d, ctx2);
+    (void)eglGetError();
     return ok;
 }
 
 static int test_reinit_rounds(Display *dpy, EGLDisplay old_display, EGLSurface old_surface,
                               EGLContext old_context) {
     int ok = 1;
-    eglMakeCurrent(old_display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
     EGLint q = 0;
-    ok = ok && eglDestroySurface(old_display, old_surface) &&
-         eglDestroyContext(old_display, old_context);
+    unsigned char px[4];
+    ok = ok && eglGetCurrentContext() == old_context;
+    /* Terminating with current objects invalidates their handles at once
+     * but leaves the bindings until this thread releases them. */
+    ok = ok && eglTerminate(old_display);
     ok = ok && !eglQuerySurface(old_display, old_surface, EGL_WIDTH, &q) &&
          !eglQueryContext(old_display, old_context, EGL_CONFIG_ID, &q) &&
          !eglSwapBuffers(old_display, old_surface) &&
          !eglMakeCurrent(old_display, old_surface, old_surface, old_context);
+    ok = ok && eglGetCurrentContext() == old_context &&
+         eglGetCurrentSurface(EGL_DRAW) == old_surface &&
+         eglGetCurrentSurface(EGL_READ) == old_surface;
+    ok = ok && viewport_is(W, H) && glGetError() == GL_NO_ERROR;
     (void)eglGetError();
-    ok = ok && eglTerminate(old_display);
-    unsigned char px[4];
+    ok = ok && eglReleaseThread() && eglGetCurrentContext() == EGL_NO_CONTEXT &&
+         eglGetCurrentSurface(EGL_DRAW) == EGL_NO_SURFACE;
+    ok = ok && !eglQuerySurface(old_display, old_surface, EGL_WIDTH, &q) &&
+         !eglQueryContext(old_display, old_context, EGL_CONFIG_ID, &q) &&
+         !eglMakeCurrent(old_display, old_surface, old_surface, old_context);
+    (void)eglGetError();
+    ok = ok && eglGetDisplay((EGLNativeDisplayType)dpy) == old_display;
+    EGLDisplay d = old_display;
     GLint cached_old_loc = -1;
+    EGLContext round0_ctx = EGL_NO_CONTEXT;
+    EGLSurface round0_pb = EGL_NO_SURFACE;
     for (int round = 0; round < 2; ++round) {
-        EGLDisplay d = eglGetDisplay((EGLNativeDisplayType)dpy);
         EGLint major = 0, minor = 0;
-        ok = ok && d != EGL_NO_DISPLAY && eglInitialize(d, &major, &minor) &&
+        ok = ok && eglInitialize(d, &major, &minor) && major == 1 && minor == 4 &&
              eglBindAPI(EGL_OPENGL_ES_API);
+        EGLint m2 = 0, n2 = 0;
+        ok = ok && eglInitialize(d, &m2, &n2) && m2 == 1 && n2 == 4 &&
+             eglGetError() == EGL_SUCCESS;
         static const EGLint cfg_attrs[] = {
             EGL_SURFACE_TYPE, EGL_WINDOW_BIT, EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT,
             EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8, EGL_ALPHA_SIZE, 8,
@@ -1153,23 +2086,28 @@ static int test_reinit_rounds(Display *dpy, EGLDisplay old_display, EGLSurface o
         EGLSurface pb = make_pbuffer(d, config, 32, 32);
         ok = ok && c != EGL_NO_CONTEXT && pb != EGL_NO_SURFACE &&
              eglMakeCurrent(d, pb, pb, c);
+        if (round == 1) {
+            ok = ok && !eglQuerySurface(d, round0_pb, EGL_WIDTH, &q) &&
+                 !eglQueryContext(d, round0_ctx, EGL_CONFIG_ID, &q) &&
+                 !eglMakeCurrent(d, round0_pb, round0_pb, round0_ctx);
+            (void)eglGetError();
+        }
         GLfloat cc[4] = {-1, -1, -1, -1};
         glGetFloatv(GL_COLOR_CLEAR_VALUE, cc);
         ok = ok && nearf(cc[0], 0) && nearf(cc[1], 0) && nearf(cc[2], 0) && nearf(cc[3], 0);
-        GLint iv = -1;
-        glGetIntegerv(GL_CURRENT_PROGRAM, &iv);
-        ok = ok && iv == 0;
-        glGetIntegerv(GL_ARRAY_BUFFER_BINDING, &iv);
-        ok = ok && iv == 0;
-        glGetIntegerv(GL_ELEMENT_ARRAY_BUFFER_BINDING, &iv);
-        ok = ok && iv == 0;
-        glGetIntegerv(GL_PACK_ALIGNMENT, &iv);
-        ok = ok && iv == 4;
-        glGetIntegerv(GL_UNPACK_ALIGNMENT, &iv);
-        ok = ok && iv == 4;
-        glGetVertexAttribiv(0, GL_VERTEX_ATTRIB_ARRAY_ENABLED, &iv);
-        ok = ok && iv == 0;
-        /* A cached location from the previous worker must not survive. */
+        GLint v = -1;
+        glGetIntegerv(GL_CURRENT_PROGRAM, &v);
+        ok = ok && v == 0;
+        glGetIntegerv(GL_ARRAY_BUFFER_BINDING, &v);
+        ok = ok && v == 0;
+        glGetIntegerv(GL_ELEMENT_ARRAY_BUFFER_BINDING, &v);
+        ok = ok && v == 0;
+        glGetIntegerv(GL_PACK_ALIGNMENT, &v);
+        ok = ok && v == 4;
+        glGetIntegerv(GL_UNPACK_ALIGNMENT, &v);
+        ok = ok && v == 4;
+        glGetVertexAttribiv(0, GL_VERTEX_ATTRIB_ARRAY_ENABLED, &v);
+        ok = ok && v == 0;
         if (round == 1) {
             static const char vs_src[] =
                 "attribute vec2 pos;\nvoid main(){ gl_Position=vec4(pos,0.0,1.0); }\n";
@@ -1220,22 +2158,39 @@ static int test_reinit_rounds(Display *dpy, EGLDisplay old_display, EGLSurface o
         glViewport(0, 0, 32, 32);
         glClearColor(0.25f, 0.5f, 0.75f, 1.0f);
         glClear(GL_COLOR_BUFFER_BIT);
-        ok = ok && read_rgba(5, 5, px) && pixel_near(px, 64, 128, 191, 255);
+        ok = ok && read_rgba(5, 5, px) && pixel_eq(px, 64, 128, 191, 255);
         glPixelStorei(GL_PACK_ALIGNMENT, 1);
         glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
         ok = ok && glGetError() == GL_NO_ERROR;
-        ok = ok && eglReleaseThread() && eglGetCurrentContext() == EGL_NO_CONTEXT;
-        ok = ok && eglMakeCurrent(d, pb, pb, c) &&
-             eglMakeCurrent(d, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
-        ok = ok && eglDestroySurface(d, pb) && eglDestroyContext(d, c);
-        ok = ok && !eglQuerySurface(d, pb, EGL_WIDTH, &q) &&
-             !eglQueryContext(d, c, EGL_CONFIG_ID, &q) &&
-             !eglMakeCurrent(d, pb, pb, c);
-        (void)eglGetError();
-        ok = ok && eglTerminate(d);
-        ok = ok && !eglMakeCurrent(d, pb, pb, c) &&
-             !eglQueryContext(d, c, EGL_CONFIG_ID, &q);
-        (void)eglGetError();
+        if (round == 0) {
+            ok = ok && eglReleaseThread() && eglGetCurrentContext() == EGL_NO_CONTEXT;
+            ok = ok && eglDestroySurface(d, pb) && eglDestroyContext(d, c);
+            ok = ok && !eglQuerySurface(d, pb, EGL_WIDTH, &q) &&
+                 !eglQueryContext(d, c, EGL_CONFIG_ID, &q) &&
+                 !eglMakeCurrent(d, pb, pb, c);
+            (void)eglGetError();
+            ok = ok && eglTerminate(d);
+            ok = ok && !eglQuerySurface(d, pb, EGL_WIDTH, &q) &&
+                 !eglQueryContext(d, c, EGL_CONFIG_ID, &q);
+            (void)eglGetError();
+            round0_ctx = c;
+            round0_pb = pb;
+        } else {
+            ok = ok && eglTerminate(d);
+            ok = ok && !eglQuerySurface(d, pb, EGL_WIDTH, &q) &&
+                 !eglQueryContext(d, c, EGL_CONFIG_ID, &q) &&
+                 !eglMakeCurrent(d, pb, pb, c);
+            ok = ok && eglGetCurrentContext() == c &&
+                 eglGetCurrentSurface(EGL_DRAW) == pb &&
+                 eglGetCurrentSurface(EGL_READ) == pb;
+            ok = ok && viewport_is(32, 32) && glGetError() == GL_NO_ERROR;
+            (void)eglGetError();
+            ok = ok && eglReleaseThread() && eglGetCurrentContext() == EGL_NO_CONTEXT;
+            ok = ok && !eglQuerySurface(d, pb, EGL_WIDTH, &q) &&
+                 !eglQueryContext(d, c, EGL_CONFIG_ID, &q);
+            ok = ok && eglTerminate(d);
+            (void)eglGetError();
+        }
     }
     return ok;
 }
@@ -1343,7 +2298,7 @@ static int hub_child_client(int abrupt) {
         glClear(GL_COLOR_BUFFER_BIT);
         unsigned char px[4] = {0, 0, 0, 0};
         glReadPixels(4, 4, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, px);
-        ok = pixel_near(px, 51, 102, 153, 255) && eglSwapBuffers(d, surf);
+        ok = pixel_eq(px, 51, 102, 153, 255) && eglSwapBuffers(d, surf);
     }
     if (abrupt)
         _exit(ok ? 0 : 1);
@@ -1619,8 +2574,7 @@ int main(int argc, char **argv) {
     glClear(GL_COLOR_BUFFER_BIT);
     unsigned char probe_px[4] = {0, 0, 0, 0};
     glReadPixels(32, 32, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, probe_px);
-    ok = ok && probe_px[0] > 60 && probe_px[0] < 68 && probe_px[1] > 125 && probe_px[1] < 131 &&
-         probe_px[2] > 188 && probe_px[2] < 194 && probe_px[3] == 255;
+    ok = ok && pixel_eq(probe_px, 64, 128, 191, 255);
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
     glDeleteFramebuffers(1, &fbo);
     glDeleteFramebuffers(1, &fbo2);
@@ -1664,7 +2618,8 @@ int main(int argc, char **argv) {
     printf("APPGLTEST uniform=ok\n");
     fflush(stdout);
     stage = 13;
-    ok = test_buffers(prog, tex, tint_loc, tex_loc) && test_buffers_more();
+    ok = test_buffers(prog, tex, tint_loc, tex_loc) && test_buffers_more() &&
+         test_shared_buffers_advanced(egld, config);
     if (!ok)
         printf("APPGLTEST buffers_failed\n");
     screen_ready(ok);
@@ -1673,14 +2628,15 @@ int main(int argc, char **argv) {
     stage = 14;
     ok = test_lifecycle(dpy, root, egld, config, ctx, &surface, win,
                         prog, vbo, tex, color, tint_loc, tex_loc) &&
-         test_lifecycle_advanced(egld, config, ctx, surface, win);
+         test_lifecycle_advanced(egld, config, ctx, surface, win) &&
+         test_delayed_lifecycle(egld, config);
     if (!ok)
         printf("APPGLTEST lifecycle_failed\n");
     screen_ready(ok);
     printf("APPGLTEST lifecycle=ok\n");
     fflush(stdout);
     stage = 15;
-    ok = test_contexts_advanced(egld, config);
+    ok = test_contexts_advanced(egld, config) && test_threads_advanced(egld, config);
     if (!ok)
         printf("APPGLTEST contexts_failed\n");
     screen_ready(ok);
@@ -1689,7 +2645,9 @@ int main(int argc, char **argv) {
     printf("APPGLTEST contexts=ok\n");
     fflush(stdout);
     stage = 16;
-    ok = test_surfaces_advanced(dpy, root, egld, config);
+    ok = test_surfaces_advanced(dpy, root, egld, config) &&
+         test_pbuffer_groups_advanced(egld, config) &&
+         test_default_framebuffer(egld, config, win);
     if (!ok)
         printf("APPGLTEST surfaces_failed\n");
     screen_ready(ok);
@@ -1739,13 +2697,17 @@ int main(int argc, char **argv) {
     screen_ready(ok);
     printf("APPGLTEST result=ok width=%d height=%d alpha=%d depth=%d\n", sw, sh, cfg_alpha, cfg_depth);
     fflush(stdout);
-    for (int i = 0; i < 200; ++i) {
+    /* Keep the diagnostic window mapped until the paired UI has saved
+     * its AppGL image, then close promptly so the later Home capture is
+     * taken after the original desktop has repainted. */
+    for (int i = 0; i < 800 && access("/run/appgl-captured", F_OK); ++i) {
         while (XPending(dpy)) {
             XEvent event;
             XNextEvent(dpy, &event);
         }
-        usleep(100000);
+        usleep(50000);
     }
+    usleep(200000);
     XDestroyWindow(dpy, win);
     XCloseDisplay(dpy);
     return 0;

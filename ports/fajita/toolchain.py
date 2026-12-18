@@ -88,7 +88,7 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
                     '-Wl,-soname,libGLESv2.so', SRC/'gles-client.c', SRC/'egl-window.c',
                     SRC/'compositor-compat.c',
                     *libraries('lib/libX11.so.6', 'lib/libXext.so.6', 'lib/libXdamage.so.1',
-                               'lib/libXfixes.so.3', 'lib/libdl.so.2',
+                               'lib/libXfixes.so.3', 'lib/libdl.so.2', 'lib/libpthread.so.0',
                                'lib/libgcc_s.so.1', 'lib/libc.so.6'))
         tree.link(compositor.EGL, '/'+compositor.ADAPTER)
         compile_one(compositor.WORKER, *arm64, *inc, *test_gl, '-isystem', resource/'include',
@@ -101,7 +101,7 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
                     '-Wl,--hash-style=sysv,--allow-shlib-undefined,-z,defs',
                     '-Wl,-soname,libGLESv2.so', SRC/'gles-client.c', SRC/'egl-window.c',
                     SRC/'app-gles-stubs.c',
-                    *libraries('lib/libX11.so.6', 'lib/libXext.so.6', 'lib/libdl.so.2',
+                    *libraries('lib/libX11.so.6', 'lib/libXext.so.6', 'lib/libdl.so.2', 'lib/libpthread.so.0',
                                'lib/libgcc_s.so.1', 'lib/libc.so.6'))
         tree.link(compositor.APP_EGL, '/'+compositor.APP_ADAPTER)
         compile_one(compositor.HUB, *arm64, '-isystem', resource/'include',
@@ -111,7 +111,7 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
         if '-DPROBE_APPGL=1' in flags:
             compile_one('bin/appgl-test', *arm32, '--sysroot='+str(touch_sysroot.resolve()),
                         *inc, SRC/'tests'/'appgl.c', scratch/'libGLESv2.so',
-                        *libraries('lib/libX11.so.6', 'lib/libdl.so.2', 'lib/libgcc_s.so.1',
+                        *libraries('lib/libX11.so.6', 'lib/libdl.so.2', 'lib/libpthread.so.0', 'lib/libgcc_s.so.1',
                                    'lib/libc.so.6'))
     native = [('init.c', 'init')]
     if '-DWITH_RETAIL_UI=1' in flags:

@@ -82,7 +82,7 @@ int main(void) {
         test[GL_BYTES-4+i] ^= 64;
     }
     _Static_assert(sizeof(struct gl_packet) == 48, "wire format drift");
-    _Static_assert(sizeof(struct gl_channel) == 8 + GL_BYTES + GL_BATCH, "wire format drift");
+    _Static_assert(sizeof(struct gl_channel) == 20 + GL_BYTES + GL_BATCH, "wire format drift");
     assert(gl_record_size(0) == 48 && gl_record_size(1) == 52 && gl_record_size(4) == 52);
     assert(gl_record_size(GL_BATCH-48) == GL_BATCH);
     assert(!gl_record_size(GL_BATCH-47) && !gl_record_size(UINT32_MAX));
