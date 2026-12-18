@@ -27,75 +27,178 @@ def verify(tree, meta, late):
 def check_flow(text):
     owners = re.findall(r'^OWNER AppGLTest pid=([1-9]\d*) uid=1000 gid=1000$', text, re.M)
     require(len(owners) == 1 and int(owners[0]) > 1, 'missing application GL process')
-    pid = owners[0]
-    require(re.search(r'^PROCESS AppGLTest /bin/appgl-test pid='+pid+
+    pid = int(owners[0])
+    require(re.search(r'^PROCESS AppGLTest /bin/appgl-test pid='+str(pid)+
                       r' QtGui=0 libGLESv2.so=1 emulation=0$', text, re.M) is not None,
             'application GL client did not load the bridge')
     rows = re.findall(r'^WM appgl=(\S+) pid=([1-9]\d*)$', text, re.M)
-    require(rows == [('appgl', pid)], 'wrong application GL window owner')
-    require(re.search(r'^APPGLAPP APPGLTEST result=ok width=854 height=480 alpha=8 depth=24$', text, re.M),
-            'application GL API check failed')
-    for line in ('APPGLTEST extensions=ok egl=0 gles=0 image=0 core=1',
-                 'APPGLTEST uniform=ok', 'APPGLTEST buffers=ok', 'APPGLTEST lifecycle=ok'):
-        require(re.findall(r'^APPGLAPP '+re.escape(line)+r'$', text, re.M) == ['APPGLAPP '+line],
-                'missing application GL check '+line)
+    require(rows == [('appgl', str(pid))], 'wrong application GL window owner')
+
+    # The client writes one ordered log. Every API phase must complete before
+    # one unique final success record; failures or appended records are fatal.
+    app_lines = [line[len('APPGLAPP '):] for line in text.splitlines() if line.startswith('APPGLAPP ')]
+    require(app_lines, 'missing application GL API log')
+    phases = []
+    locations = 'APPGLTEST uniform_locations scalar=0 vec=1 ivec=2 arr=3 varr=6 m2=8 marr=9 flag=11'
+    seen_locations = 0
+    for line in app_lines:
+        if line in ('EGL surface=854x480 depth=24', 'EGL shared_swap=1'):
+            continue
+        if line == locations:
+            seen_locations += 1
+            continue
+        if line.startswith('APPGLTEST uniform_locations '):
+            require(False, 'unexpected application GL uniform locations')
+        if 'failed' in line or 'error' in line or 'invalid' in line or line.startswith('shader_'):
+            require(False, 'application GL failure record')
+        phases.append(line)
+    require(seen_locations == 1, 'missing or duplicated application GL uniform locations')
+    require(len(phases) == 9, 'incomplete or duplicated application GL API records')
+    require(phases[0] == 'APPGLTEST extensions=ok egl=0 gles=0 image=0 core=1',
+            'missing application GL extensions record')
+    for index, label in ((1, 'uniform'), (2, 'buffers'), (3, 'lifecycle'),
+                         (4, 'contexts'), (5, 'surfaces')):
+        require(phases[index] == 'APPGLTEST '+label+'=ok',
+                'missing application GL '+label+' phase')
+    hub_row = re.fullmatch(r'APPGLTEST hub=ok clients=([1-9]\d*),([1-9]\d*)', phases[6])
+    require(hub_row is not None, 'missing application GL hub client phase')
+    clients = [int(hub_row[1]), int(hub_row[2])]
+    require(clients[0] != clients[1] and pid not in clients, 'invalid application GL hub clients')
+    require(phases[7] == 'APPGLTEST reinit=ok rounds=2', 'missing application GL reinit phase')
+    require(phases[8] == 'APPGLTEST result=ok width=854 height=480 alpha=8 depth=24',
+            'application GL final record is not the unique terminal success')
+
     require(not re.search(r'^EXIT app-gles-hub=', text, re.M), 'application GL hub exited')
     hub = [line[len('APPGLHUB '):] for line in text.splitlines() if line.startswith('APPGLHUB ')]
     require(hub and hub[0] == 'APPGLES hub=1' and hub.count('APPGLES hub=1') == 1,
             'missing or duplicate application GL hub startup')
     bad = re.compile(r'^(?:APPGLES (?:reject|listen|render fd missing)|'
-                     r'GLES (?:error|failed|fault|rejected))')
+                     r'GLES (?:error|failed|fault|rejected|uniform_error)|'
+                     r'GLES worker=\d+ (?:error|failed|fault|rejected|uniform_error))')
     require(not any(bad.match(line) for line in hub), 'application GL worker or hub failure')
-    joined = '\n'.join(hub)
-    workers = [(int(w), int(a)) for w, a in re.findall(r'^APPGLES worker=(\d+) app=(\d+)$', joined, re.M)]
-    starts = [(int(w), int(a)) for w, a in re.findall(r'^APPGLES start worker=(\d+) app=(\d+)$', joined, re.M)]
-    disconnects = [(int(w), int(a)) for w, a in
-                   re.findall(r'^APPGLES disconnect worker=(\d+) app=(\d+)$', joined, re.M)]
-    exits = [(int(w), int(a)) for w, a, code in
-             re.findall(r'^APPGLES exit worker=(\d+) app=(\d+) status=(\d+)$', joined, re.M) if code == '0']
-    require(workers and len(workers) == len(set(workers)) == len(starts) == len(disconnects) == len(exits) and
-            set(workers) == set(starts) == set(disconnects) == set(exits) and
-            all(w > 1 and a == int(pid) for w, a in workers),
-            'incomplete application GL worker lifecycle')
-    order = {}
-    counters = []
+
+    # Worker counts and lifecycle belong to one worker id and one application.
+    workers = {}
+    order = []
     for index, line in enumerate(hub):
         match = re.fullmatch(r'APPGLES worker=(\d+) app=(\d+)', line)
         if match:
-            key, worker = 'worker', int(match[1])
-        else:
-            match = re.fullmatch(r'APPGLES (start|disconnect) worker=(\d+) app=(\d+)', line)
-            if match:
-                key, worker = match[1], int(match[2])
-            else:
-                match = re.fullmatch(r'APPGLES exit worker=(\d+) app=(\d+) status=0', line)
-                if match:
-                    key, worker = 'exit', int(match[1])
-                else:
-                    key = None
-        if key:
-            order.setdefault(worker, {})[key] = index
-        elif line.startswith('GLES swaps='):
-            row = re.fullmatch(r'GLES swaps=(\d+) draws=(\d+) uploads=(\d+) programs=(\d+) errors=0', line)
-            require(row, 'invalid application GL counters or errors')
-            counters.append(tuple(map(int, row.groups())))
-        elif line not in ('APPGLES hub=1', 'GLES texture_image=1', 'GLES linear=1 bgra=1',
-                          'GLES renderer=FD630 size=854x480 pixel=ok'):
-            require(False, 'unexpected application GL diagnostic '+line)
-    for worker, _ in workers:
-        positions = order.get(worker, {})
-        require(positions.get('worker', 99) < positions.get('start', -1) <
-                positions.get('disconnect', -1) < positions.get('exit', -1),
-                'out-of-order application GL lifecycle')
-    n = len(workers)
-    require(hub.count('GLES renderer=FD630 size=854x480 pixel=ok') == n and
-            hub.count('GLES texture_image=1') == n and hub.count('GLES linear=1 bgra=1') == n,
-            'application GL worker did not render')
-    require(counters and all(a[0] >= 1 and a[1] >= 1 and a[3] >= 1 for a in counters) and
-            all(a[0] <= b[0] and a[1] <= b[1] and a[2] <= b[2] and a[3] <= b[3]
-                for a, b in zip(counters, counters[1:])),
-            'application GL worker did not render')
-    return dict(appgl=int(pid))
+            worker, app = int(match[1]), int(match[2])
+            require(worker > 1 and app > 1 and worker not in workers,
+                    'duplicate or invalid application GL worker')
+            workers[worker] = dict(app=app, events={}, counters=[])
+            order.append(worker)
+            workers[worker]['events']['worker'] = index
+            continue
+        match = re.fullmatch(r'APPGLES (start|disconnect) worker=(\d+) app=(\d+)', line)
+        if match:
+            worker, app = int(match[2]), int(match[3])
+            require(worker in workers and workers[worker]['app'] == app,
+                    'unmatched application GL worker lifecycle')
+            key = match[1]
+            require(key not in workers[worker]['events'],
+                    'duplicate application GL worker lifecycle')
+            workers[worker]['events'][key] = index
+            continue
+        match = re.fullmatch(r'APPGLES exit worker=(\d+) app=(\d+) status=0', line)
+        if match:
+            worker, app = int(match[1]), int(match[2])
+            require(worker in workers and workers[worker]['app'] == app,
+                    'unmatched application GL worker exit')
+            require('exit' not in workers[worker]['events'],
+                    'duplicate application GL worker exit')
+            workers[worker]['events']['exit'] = index
+            continue
+        match = re.fullmatch(r'GLES worker=(\d+) (texture_image=1|linear=1 bgra=1|'
+                             r'renderer=FD630 size=854x480 pixel=ok)', line)
+        if match:
+            worker = int(match[1])
+            require(worker in workers, 'unattributed application GL worker diagnostic')
+            key = match[2].split('=')[0]
+            require(key not in workers[worker]['events'],
+                    'duplicate application GL worker diagnostic')
+            workers[worker]['events'][key] = index
+            continue
+        match = re.fullmatch(r'GLES worker=(\d+) swaps=(\d+) draws=(\d+) uploads=(\d+) '
+                             r'programs=(\d+) errors=(\d+)( final=1)?', line)
+        if match:
+            worker = int(match[1])
+            require(worker in workers, 'unattributed application GL worker counter')
+            swaps, draws, uploads, programs, errors = map(int, match.groups()[1:6])
+            final = match[7] is not None
+            require(errors == 0, 'application GL worker reported an error')
+            workers[worker]['counters'].append(dict(
+                index=index, swaps=swaps, draws=draws, uploads=uploads,
+                programs=programs, errors=errors, final=final))
+            continue
+        if line == 'APPGLES hub=1' or re.fullmatch(r'GLES worker=\d+ frames=100 finish_us=\d+ read_us=\d+', line):
+            continue
+        require(False, 'unexpected application GL diagnostic '+line)
+
+    require(len(workers) == 6, 'incomplete application GL worker set')
+    require(sorted(workers[w]['app'] for w in workers).count(pid) == 4,
+            'wrong maker attribution for application GL workers')
+    for child in clients:
+        require(sum(1 for w in workers if workers[w]['app'] == child) == 1,
+                'missing application GL hub client worker')
+    require(all(workers[w]['app'] == pid or workers[w]['app'] in clients for w in workers),
+            'unexpected application GL worker application')
+    for worker in order:
+        info = workers[worker]
+        ev = info['events']
+        for key in ('worker', 'start', 'texture_image', 'linear', 'renderer',
+                    'disconnect', 'exit'):
+            require(key in ev, 'incomplete application GL worker lifecycle')
+        require(ev['worker'] < ev['start'] < ev['texture_image'] < ev['linear'] < ev['renderer'] <
+                ev['disconnect'] < ev['exit'], 'out-of-order application GL worker lifecycle')
+        counters = info['counters']
+        require(counters and sum(1 for c in counters if c['final']) == 1,
+                'missing unique final application GL worker counters')
+        require(counters[-1]['final'], 'application GL final counters not last')
+        last = None
+        seen_swaps = []
+        for counter in counters:
+            require(ev['start'] < counter['index'] < ev['disconnect'],
+                    'application GL counters outside worker lifetime')
+            if last is not None:
+                require(all(counter[k] >= last[k] for k in ('swaps', 'draws', 'uploads', 'programs')),
+                        'application GL counters decreased')
+            if not counter['final']:
+                require(counter['swaps'] not in seen_swaps,
+                        'duplicate application GL swap checkpoint')
+                seen_swaps.append(counter['swaps'])
+            last = counter
+        final_swaps = counters[-1]['swaps']
+        require(seen_swaps == sorted(seen_swaps),
+                'out-of-order application GL swap checkpoints')
+        expected_swaps = [step for step in range(1, final_swaps + 1)
+                          if step <= 3 or step == 10 or step % 100 == 0]
+        require(seen_swaps == expected_swaps,
+                'missing or extra application GL swap checkpoint')
+
+    # Creation order: parent main worker, two hub clients, two reinit rounds,
+    # then the final appgl page restore worker.
+    parent_workers = [w for w in order if workers[w]['app'] == pid]
+    require(len(parent_workers) == 4, 'incomplete parent application GL workers')
+    main = workers[parent_workers[0]]['counters'][-1]
+    require(main['swaps'] >= 4 and main['draws'] >= 8 and main['uploads'] >= 2 and
+            main['programs'] >= 2, 'application GL primary worker counts missing')
+    for worker in parent_workers[1:3]:
+        last = workers[worker]['counters'][-1]
+        require(last['programs'] >= 1 and last['uploads'] == 0 and last['swaps'] == 0,
+                'unexpected reinit worker activity')
+        require(last['draws'] == 0, 'unexpected reinit worker draw')
+    last = workers[parent_workers[3]]['counters'][-1]
+    require(last['swaps'] >= 1 and last['draws'] >= 1 and last['uploads'] >= 2 and
+            last['programs'] >= 1, 'final restore worker missing rendering')
+    for child in clients:
+        worker = next(w for w in workers if workers[w]['app'] == child)
+        last = workers[worker]['counters'][-1]
+        require(last['swaps'] >= 1, 'hub client worker did not render')
+        require(workers[worker]['events']['exit'] <
+                workers[parent_workers[1]]['events']['worker'],
+                'hub did not reap disconnecting worker before next client')
+    return dict(appgl=pid)
 
 def check_frame(key, rgb):
     require(len(rgb) == 480*854*3 and key in APPGL_SHOTS, 'unknown application GL view or resolution')

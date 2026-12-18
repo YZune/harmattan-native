@@ -5,6 +5,7 @@
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
+#include <poll.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -26,17 +27,18 @@ struct worker {
 };
 static struct worker workers[WORKERS];
 static unsigned worker_count;
-static volatile sig_atomic_t child_signal;
+static int child_pipe[2] = {-1, -1};
 
 static void child_handler(int signal) {
     (void)signal;
-    child_signal = 1;
+    if (child_pipe[1] >= 0) {
+        char byte = 1;
+        ssize_t unused = write(child_pipe[1], &byte, 1);
+        (void)unused;
+    }
 }
 
 static void reap_children(void) {
-    if (!child_signal)
-        return;
-    child_signal = 0;
     for (;;) {
         int status = 0;
         pid_t pid = waitpid(-1, &status, WNOHANG);
@@ -94,8 +96,18 @@ static void serve(int client, int render) {
             close(ram);
         return;
     }
+    int ready[2];
+    if (pipe(ready)) {
+        fprintf(stderr, "APPGLES reject fork errno=%d\n", errno);
+        return;
+    }
     pid_t pid = fork();
     if (pid == 0) {
+        close(ready[1]);
+        char start = 0;
+        if (read(ready[0], &start, 1) != 1 || start != 1)
+            _exit(126);
+        close(ready[0]);
         if (dup2(client, 0) < 0 || fcntl(0, F_SETFD, 0))
             _exit(125);
         if (client != 0)
@@ -113,12 +125,18 @@ static void serve(int client, int render) {
         _exit(127);
     }
     close(ram);
+    close(ready[0]);
     if (pid < 0) {
+        close(ready[1]);
         fprintf(stderr, "APPGLES reject fork errno=%d\n", errno);
         return;
     }
     workers[worker_count++] = (struct worker){pid, peer.pid};
     fprintf(stderr, "APPGLES worker=%d app=%d\n", (int)pid, (int)peer.pid);
+    char go = 1;
+    ssize_t unused = write(ready[1], &go, 1);
+    (void)unused;
+    close(ready[1]);
 }
 
 int main(void) {
@@ -128,9 +146,15 @@ int main(void) {
         fprintf(stderr, "APPGLES render fd missing errno=%d\n", errno);
         return 2;
     }
+    if (pipe(child_pipe) || fcntl(child_pipe[0], F_SETFL, O_NONBLOCK) ||
+        fcntl(child_pipe[1], F_SETFL, O_NONBLOCK) ||
+        fcntl(child_pipe[0], F_SETFD, FD_CLOEXEC) ||
+        fcntl(child_pipe[1], F_SETFD, FD_CLOEXEC))
+        return 2;
     struct sigaction action = {0};
     action.sa_handler = child_handler;
     sigemptyset(&action.sa_mask);
+    action.sa_flags = SA_RESTART | SA_NOCLDSTOP;
     if (sigaction(SIGCHLD, &action, NULL))
         return 2;
     unlink(SOCKET_PATH);
@@ -148,17 +172,31 @@ int main(void) {
     }
     fprintf(stderr, "APPGLES hub=1\n");
     for (;;) {
-        reap_children();
-        int client = accept4(listener, NULL, NULL, SOCK_CLOEXEC);
-        if (client < 0) {
-            if (errno == EINTR) {
-                reap_children();
+        struct pollfd wait[2] = {
+            { .fd = listener, .events = POLLIN },
+            { .fd = child_pipe[0], .events = POLLIN },
+        };
+        int ready = poll(wait, 2, -1);
+        if (ready < 0) {
+            if (errno == EINTR)
                 continue;
-            }
             return 5;
         }
-        serve(client, render);
-        close(client);
+        if (wait[1].revents & POLLIN) {
+            char drain[64];
+            while (read(child_pipe[0], drain, sizeof drain) > 0)
+                ;
+        }
+        if (wait[0].revents & POLLIN) {
+            int client = accept4(listener, NULL, NULL, SOCK_CLOEXEC);
+            if (client < 0) {
+                if (errno == EINTR || errno == EAGAIN)
+                    continue;
+                return 5;
+            }
+            serve(client, render);
+            close(client);
+        }
         reap_children();
     }
 }

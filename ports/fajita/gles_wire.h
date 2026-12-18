@@ -6,7 +6,8 @@
 #include <stdint.h>
 
 enum { GL_WIDTH = 854, GL_HEIGHT = 480, GL_BYTES = GL_WIDTH * GL_HEIGHT * 4,
-       GL_BATCH = 8 * 1024 * 1024, GL_ATTRS = 16, GL_VECTOR = 65536 };
+       GL_BATCH = 8 * 1024 * 1024, GL_ATTRS = 16, GL_VECTOR = 65536,
+       GL_CONTEXTS = 32, GL_SURFACES = 32, GL_GROUPS = 32 };
 struct gl_packet {
     uint32_t op, bytes, arg[10];
 };

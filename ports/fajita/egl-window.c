@@ -15,10 +15,10 @@
 #include <sys/ipc.h>
 #include <sys/shm.h>
 #include "gles_wire.h"
+#include "egl_client.h"
 #include "startup_signal.h"
 
 extern int gles_init(void);
-extern void gles_swap(long *, unsigned *);
 #if defined(MOTION_CHECK) || defined(SETTINGS_CHECK) || defined(UI_TRACE)
 #include "motion_tag.h"
 #endif
@@ -38,6 +38,7 @@ enum { SURFACES = 16, CONTEXTS = 16 };
 
 struct surface {
     int live, window;
+    unsigned token;
     Drawable id;
     unsigned width, height, depth;
     GC gc;
@@ -47,6 +48,7 @@ struct surface {
 };
 struct context {
     int live;
+    unsigned token, group;
 };
 static struct surface surfaces[SURFACES];
 static struct context contexts[CONTEXTS];
@@ -63,6 +65,32 @@ static struct context *context_of(EGLContext handle) {
         if (handle == (EGLContext)&contexts[i])
             return contexts[i].live ? &contexts[i] : NULL;
     return NULL;
+}
+
+static void release_surface(struct surface *s, Display *dpy) {
+    if (!s)
+        return;
+    if (s->image) {
+        if (s->shm.shmaddr) {
+            if (s->attached && dpy) {
+                XShmDetach(dpy, &s->shm);
+                XSync(dpy, False);
+            }
+            shmdt(s->shm.shmaddr);
+            s->image->data = NULL;
+        }
+        XDestroyImage(s->image);
+        s->image = NULL;
+    }
+    if (s->gc && dpy) {
+        XFreeGC(dpy, s->gc);
+        s->gc = NULL;
+    }
+    s->attached = 0;
+    s->shm.shmaddr = NULL;
+    s->shm.shmid = -1;
+    s->live = 0;
+    s->token = 0;
 }
 
 EGLDisplay eglGetDisplay(EGLNativeDisplayType d) {
@@ -102,14 +130,23 @@ EGLint eglGetError(void) {
 extern void gles_close(void);
 #endif
 EGLBoolean eglTerminate(EGLDisplay d) {
-    if (!d || d != display)
+    if (!d || d != display) {
+        error = EGL_BAD_DISPLAY;
         return EGL_FALSE;
+    }
+    for (unsigned i = 0; i < SURFACES; ++i)
+        if (surfaces[i].live)
+            release_surface(&surfaces[i], display);
+    for (unsigned i = 0; i < CONTEXTS; ++i)
+        contexts[i].live = 0;
     current = reading = EGL_NO_SURFACE;
     context = EGL_NO_CONTEXT;
 #ifdef FAJITA_APP_GL
-    gles_close();
+    gles_egl_terminate(1);
     swap_validated = 0;
     display = NULL;
+#else
+    gles_egl_terminate(0);
 #endif
     return EGL_TRUE;
 }
@@ -199,18 +236,38 @@ static struct surface *new_surface(void) {
 
 EGLContext eglCreateContext(EGLDisplay d, EGLConfig cfg, EGLContext share, const EGLint *attrs) {
     (void)attrs;
-    if (!d || d != display || cfg != &config ||
-        (share != EGL_NO_CONTEXT && !context_of(share))) {
+    if (!d || d != display || cfg != &config) {
         error = EGL_BAD_MATCH;
         return EGL_NO_CONTEXT;
     }
+    struct context *shared = NULL;
+    if (share != EGL_NO_CONTEXT) {
+        shared = context_of(share);
+        if (!shared) {
+            error = EGL_BAD_CONTEXT;
+            return EGL_NO_CONTEXT;
+        }
+    }
+    struct context *slot = NULL;
     for (unsigned i = 0; i < CONTEXTS; ++i)
         if (!contexts[i].live) {
-            contexts[i].live = 1;
-            return &contexts[i];
+            slot = &contexts[i];
+            break;
         }
-    error = EGL_BAD_ALLOC;
-    return EGL_NO_CONTEXT;
+    if (!slot) {
+        error = EGL_BAD_ALLOC;
+        return EGL_NO_CONTEXT;
+    }
+    unsigned token = 0, group = 0;
+    if (!gles_egl_create_context(shared ? shared->token : 0, &token, &group)) {
+        error = EGL_BAD_ALLOC;
+        return EGL_NO_CONTEXT;
+    }
+    memset(slot, 0, sizeof *slot);
+    slot->live = 1;
+    slot->token = token;
+    slot->group = group;
+    return slot;
 }
 
 EGLBoolean eglDestroyContext(EGLDisplay d, EGLContext ctx) {
@@ -227,6 +284,7 @@ EGLBoolean eglDestroyContext(EGLDisplay d, EGLContext ctx) {
         context = EGL_NO_CONTEXT;
         current = reading = EGL_NO_SURFACE;
     }
+    gles_egl_destroy_context(c->token);
     c->live = 0;
     return EGL_TRUE;
 }
@@ -252,6 +310,11 @@ EGLSurface eglCreateWindowSurface(EGLDisplay d, EGLConfig cfg, EGLNativeWindowTy
                 EGL_BAD_NATIVE_WINDOW;
         return EGL_NO_SURFACE;
     }
+    if (!gles_egl_create_surface(s->width, s->height, 1, &s->token)) {
+        s->live = 0;
+        error = EGL_BAD_ALLOC;
+        return EGL_NO_SURFACE;
+    }
     s->id = window;
     s->window = 1;
     fprintf(stderr, "EGL surface=%ux%u depth=%u\n", s->width, s->height, s->depth);
@@ -274,7 +337,8 @@ EGLSurface eglCreatePbufferSurface(EGLDisplay d, EGLConfig cfg, const EGLint *at
         if (p[0] == EGL_HEIGHT)
             s->height = p[1];
     }
-    if (!s->width || !s->height || s->width > GL_WIDTH || s->height > GL_HEIGHT) {
+    if (!s->width || !s->height || s->width > GL_WIDTH || s->height > GL_HEIGHT ||
+        !gles_egl_create_surface(s->width, s->height, 0, &s->token)) {
         s->live = 0;
         error = EGL_BAD_ALLOC;
         return EGL_NO_SURFACE;
@@ -299,24 +363,14 @@ EGLBoolean eglDestroySurface(EGLDisplay d, EGLSurface handle) {
         error = EGL_BAD_SURFACE;
         return EGL_FALSE;
     }
-    if (s->image) {
-        if (s->shm.shmaddr) {
-            if (s->attached) {
-                XShmDetach(d, &s->shm);
-                XSync(d, False);
-            }
-            shmdt(s->shm.shmaddr);
-            s->image->data = NULL;
-        }
-        XDestroyImage(s->image);
+    unsigned token = s->token;
+    int was_current = current == handle || reading == handle;
+    release_surface(s, d);
+    if (was_current) {
+        current = reading = EGL_NO_SURFACE;
+        context = EGL_NO_CONTEXT;
     }
-    if (s->gc)
-        XFreeGC(d, s->gc);
-    if (current == handle)
-        current = EGL_NO_SURFACE;
-    if (reading == handle)
-        reading = EGL_NO_SURFACE;
-    s->live = 0;
+    gles_egl_destroy_surface(token);
     return EGL_TRUE;
 }
 
@@ -351,6 +405,10 @@ EGLBoolean eglMakeCurrent(EGLDisplay d, EGLSurface draw, EGLSurface read, EGLCon
             error = EGL_BAD_MATCH;
             return EGL_FALSE;
         }
+        if (!gles_egl_make_current(0, 0, 0)) {
+            error = EGL_BAD_MATCH;
+            return EGL_FALSE;
+        }
         current = reading = EGL_NO_SURFACE;
         context = EGL_NO_CONTEXT;
         return EGL_TRUE;
@@ -364,6 +422,10 @@ EGLBoolean eglMakeCurrent(EGLDisplay d, EGLSurface draw, EGLSurface read, EGLCon
     }
     if (!dp || !rp) {
         error = EGL_BAD_SURFACE;
+        return EGL_FALSE;
+    }
+    if (!gles_egl_make_current(c->token, dp->token, rp->token)) {
+        error = EGL_BAD_MATCH;
         return EGL_FALSE;
     }
     current = draw;
@@ -387,6 +449,7 @@ EGLBoolean eglSwapInterval(EGLDisplay d, EGLint n) {
     return n >= 0;
 }
 EGLBoolean eglReleaseThread(void) {
+    gles_egl_release_thread();
     current = reading = EGL_NO_SURFACE;
     context = EGL_NO_CONTEXT;
     return EGL_TRUE;
@@ -560,7 +623,7 @@ EGLBoolean eglSwapBuffers(EGLDisplay d, EGLSurface handle) {
     unsigned stamp;
     /* The reply transfers ownership of the worker's completed pixels.
      * XSync below finishes the read before the next swap may write. */
-    gles_swap(&dx, &stamp);
+    gles_swap_surface(s->token, &dx, &stamp);
     int ok = XShmPutImage(display, s->id, s->gc, s->image, 0, 0, 0, 0, GL_WIDTH, GL_HEIGHT, False);
 #ifdef FAJITA_APP_GL
     (void)dx;

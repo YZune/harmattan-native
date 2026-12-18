@@ -12,74 +12,134 @@ import retail_ui
 
 
 class AppGLTests(unittest.TestCase):
+    @staticmethod
+    def flow_text():
+        lines = [
+            'PROCESS AppGLTest /bin/appgl-test pid=41 QtGui=0 libGLESv2.so=1 emulation=0',
+            'OWNER AppGLTest pid=41 uid=1000 gid=1000',
+            'WM appgl=appgl pid=41',
+            'APPGLAPP EGL surface=854x480 depth=24',
+            'APPGLAPP EGL shared_swap=1',
+            'APPGLAPP APPGLTEST extensions=ok egl=0 gles=0 image=0 core=1',
+            'APPGLAPP APPGLTEST uniform_locations scalar=0 vec=1 ivec=2 arr=3 varr=6 m2=8 marr=9 flag=11',
+            'APPGLAPP APPGLTEST uniform=ok',
+            'APPGLAPP APPGLTEST buffers=ok',
+            'APPGLAPP APPGLTEST lifecycle=ok',
+            'APPGLAPP APPGLTEST contexts=ok',
+            'APPGLAPP APPGLTEST surfaces=ok',
+            'APPGLAPP APPGLTEST hub=ok clients=61,62',
+            'APPGLAPP APPGLTEST reinit=ok rounds=2',
+            'APPGLAPP APPGLTEST result=ok width=854 height=480 alpha=8 depth=24',
+            'APPGLHUB APPGLES hub=1',
+        ]
+        def worker(pid, app, counters, swaps=0, draws=0, uploads=0, programs=0):
+            rows = [
+                f'APPGLHUB APPGLES worker={pid} app={app}',
+                f'APPGLHUB APPGLES start worker={pid} app={app}',
+                f'APPGLHUB GLES worker={pid} texture_image=1',
+                f'APPGLHUB GLES worker={pid} linear=1 bgra=1',
+                f'APPGLHUB GLES worker={pid} renderer=FD630 size=854x480 pixel=ok',
+            ]
+            for sw, dr, up, pr in counters:
+                rows.append(f'APPGLHUB GLES worker={pid} swaps={sw} draws={dr} '
+                            f'uploads={up} programs={pr} errors=0')
+            rows += [
+                f'APPGLHUB GLES worker={pid} swaps={swaps} draws={draws} uploads={uploads} '
+                f'programs={programs} errors=0 final=1',
+                f'APPGLHUB APPGLES disconnect worker={pid} app={app}',
+                f'APPGLHUB APPGLES exit worker={pid} app={app} status=0',
+            ]
+            return rows
+        lines += worker(50, 41, [(1, 2, 2, 1), (2, 12, 2, 2), (3, 14, 2, 2),
+                                 (10, 50, 2, 4)], swaps=16, draws=80, uploads=2, programs=4)
+        lines += worker(51, 61, [(1, 0, 0, 0)], swaps=1)
+        lines += worker(52, 62, [(1, 0, 0, 0)], swaps=1)
+        lines += worker(53, 41, [], swaps=0, programs=1)
+        lines += worker(54, 41, [], swaps=0, programs=1)
+        lines += worker(55, 41, [(1, 2, 2, 1)], swaps=1, draws=2, uploads=2, programs=1)
+        return '\n'.join(lines) + '\n'
+
     def test_appgl_page_pin_and_flow(self):
         self.assertEqual(set(appgles.PAGES), set(appgles.APPGL_SHOTS))
         page = bytes(480*854*3)
         with self.assertRaises(ValueError):
             appgles.check_frame('appgl', page)
-        text = ('PROCESS AppGLTest /bin/appgl-test pid=41 QtGui=0 libGLESv2.so=1 emulation=0\n'
-                'OWNER AppGLTest pid=41 uid=1000 gid=1000\n'
-                'WM appgl=appgl pid=41\n'
-                'APPGLAPP APPGLTEST result=ok width=854 height=480 alpha=8 depth=24\n'
-                'APPGLAPP APPGLTEST extensions=ok egl=0 gles=0 image=0 core=1\n'
-                'APPGLAPP APPGLTEST uniform=ok\n'
-                'APPGLAPP APPGLTEST buffers=ok\n'
-                'APPGLAPP APPGLTEST lifecycle=ok\n'
-                'APPGLHUB APPGLES hub=1\n'
-                'APPGLHUB APPGLES worker=50 app=41\n'
-                'APPGLHUB APPGLES start worker=50 app=41\n'
-                'APPGLHUB GLES texture_image=1\n'
-                'APPGLHUB GLES linear=1 bgra=1\n'
-                'APPGLHUB GLES renderer=FD630 size=854x480 pixel=ok\n'
-                'APPGLHUB GLES swaps=1 draws=2 uploads=2 programs=1 errors=0\n'
-                'APPGLHUB GLES swaps=2 draws=12 uploads=2 programs=2 errors=0\n'
-                'APPGLHUB APPGLES disconnect worker=50 app=41\n'
-                'APPGLHUB APPGLES exit worker=50 app=41 status=0\n')
+        text = self.flow_text()
         self.assertEqual(appgles.check_flow(text), dict(appgl=41))
-        for old, new in (
-                ('OWNER AppGLTest pid=41', 'OWNER AppGLTest pid=42'),
-                ('pid=41 QtGui=0', 'pid=52 QtGui=0'),
-                ('/bin/appgl-test', '/bin/other'),
-                ('WM appgl=appgl pid=41', 'WM appgl=appgl pid=52'),
-                ('result=ok width=854', 'result=ok width=480'),
-                ('renderer=FD630', 'renderer=SW'),
-                ('programs=1 errors=0', 'programs=1 errors=1'),
-                ('APPGLAPP APPGLTEST uniform=ok\n', 'APPGLAPP APPGLTEST uniform=fail\n'),
-                ('APPGLAPP APPGLTEST buffers=ok\n', ''),
-                ('APPGLAPP APPGLTEST lifecycle=ok\n', 'APPGLAPP APPGLTEST lifecycle=failed\n'),
-                ('APPGLAPP APPGLTEST extensions=ok egl=0 gles=0 image=0 core=1', 'APPGLAPP APPGLTEST extensions=ok egl=1 gles=0 image=0 core=1'),
-                ('APPGLAPP APPGLTEST result=ok width=854 height=480 alpha=8 depth=24\n',
-                 ''),
-                ('worker=50 app=41\nAPPGLHUB APPGLES start', 'worker=51 app=41\nAPPGLHUB APPGLES start'),
-                ('APPGLES start worker=50 app=41', 'APPGLES start worker=50 app=42'),
-                ('APPGLES exit worker=50 app=41 status=0', 'APPGLES exit worker=50 app=41 status=1'),
-                ('APPGLHUB APPGLES worker=50 app=41\n', ''),
-                ('programs=1 errors=0', 'programs=3 errors=0'),
-                ('programs=2 errors=0', 'programs=2 errors=1'),
-                ('APPGLHUB APPGLES disconnect worker=50 app=41\n', ''),
-                ('APPGLHUB APPGLES hub=1\n', 'APPGLHUB APPGLES hub=1\nAPPGLHUB APPGLES hub=1\n')):
-            with self.subTest(change=old):
-                with self.assertRaises(ValueError):
-                    appgles.check_flow(text.replace(old, new, 1))
-        for line in ('PROCESS AppGLTest /bin/appgl-test pid=41 QtGui=0 libGLESv2.so=1 emulation=0\n',
-                     'APPGLAPP APPGLTEST result=ok width=854 height=480 alpha=8 depth=24\n',
-                     'APPGLHUB APPGLES hub=1\n',
-                     'APPGLHUB GLES swaps=1 draws=2 uploads=2 programs=1 errors=0\n'
-                     'APPGLHUB GLES swaps=2 draws=12 uploads=2 programs=2 errors=0\n',
-                     'APPGLHUB APPGLES disconnect worker=50 app=41\n',
-                     'APPGLHUB APPGLES exit worker=50 app=41 status=0\n'):
-            with self.subTest(missing=line), self.assertRaises(ValueError):
-                appgles.check_flow(text.replace(line, ''))
-        for extra in ('APPGLHUB GLES failed=2 egl=12288 errno=2\n',
-                      'APPGLHUB GLES error=1282 swap=2\n',
-                      'APPGLHUB GLES rejected=12 bytes=40\n',
-                      'APPGLHUB APPGLES reject peer errno=1\n',
-                      'APPGLHUB APPGLES listen errno=98\n',
-                      'APPGLHUB APPGLES exit worker=50 app=41 status=1\n',
-                      'EXIT app-gles-hub=1\n',
-                      'APPGLHUB APPGLES worker=51 app=41\n'):
-            with self.subTest(extra=extra), self.assertRaises(ValueError):
-                appgles.check_flow(text+extra)
+        # The review's counterexamples must all fail.
+        bad_appended_failure = text.replace(
+            'APPGLAPP APPGLTEST result=ok width=854 height=480 alpha=8 depth=24\n',
+            'APPGLAPP APPGLTEST result=ok width=854 height=480 alpha=8 depth=24\n'
+            'APPGLAPP APPGLTEST result=failed stage=19\n')
+        bad_extra_result = text.replace(
+            'APPGLAPP APPGLTEST result=ok width=854 height=480 alpha=8 depth=24\n',
+            'APPGLAPP APPGLTEST result=ok width=854 height=480 alpha=8 depth=24\n'
+            'APPGLAPP APPGLTEST result=ok width=854 height=480 alpha=8 depth=24\n')
+        bad_second_swap = text.replace(
+            'APPGLHUB GLES worker=50 swaps=2 draws=12 uploads=2 programs=2 errors=0\n', '')
+        bad_third_swap = text.replace(
+            'APPGLHUB GLES worker=50 swaps=3 draws=14 uploads=2 programs=2 errors=0\n', '')
+        bad_zero_uploads = '\n'.join(
+            line.replace('uploads=2 ', 'uploads=0 ').replace('uploads=2\n', 'uploads=0\n')
+            if line.startswith('APPGLHUB GLES worker=50') else line
+            for line in text.splitlines()) + '\n'
+        bad_final_uploads = text.replace(
+            'APPGLHUB GLES worker=55 swaps=1 draws=2 uploads=2 programs=1 errors=0 final=1',
+            'APPGLHUB GLES worker=55 swaps=1 draws=2 uploads=0 programs=1 errors=0 final=1')
+        cases = (
+            bad_appended_failure, bad_extra_result, bad_second_swap, bad_third_swap,
+            bad_zero_uploads, bad_final_uploads,
+            text.replace('APPGLAPP APPGLTEST buffers=ok\n', ''),
+            text.replace('APPGLAPP APPGLTEST surfaces=ok\n', 'APPGLAPP APPGLTEST surfaces=failed\n'),
+            text.replace('APPGLAPP APPGLTEST result=ok width=854 height=480 alpha=8 depth=24\n', ''),
+            text.replace('APPGLHUB APPGLES disconnect worker=50 app=41\n', ''),
+            text.replace('APPGLHUB APPGLES exit worker=55 app=41 status=0\n', ''),
+            text.replace('APPGLHUB APPGLES exit worker=55 app=41 status=0\n',
+                         'APPGLHUB APPGLES exit worker=55 app=41 status=1\n'),
+            text.replace('APPGLHUB APPGLES worker=52 app=62\n', ''),
+            text.replace('APPGLHUB APPGLES exit worker=51 app=61 status=0\n', '')
+                .replace('APPGLHUB APPGLES start worker=53 app=41\n',
+                         'APPGLHUB APPGLES start worker=53 app=41\n'
+                         'APPGLHUB APPGLES exit worker=51 app=61 status=0\n'),
+            text.replace('APPGLHUB APPGLES start worker=53 app=41\n', ''),
+            text.replace('APPGLHUB GLES worker=54 texture_image=1\n', ''),
+            text.replace('APPGLHUB GLES worker=50 swaps=1 draws=2 uploads=2 programs=1 errors=0\n',
+                         'APPGLHUB GLES worker=50 swaps=5 draws=2 uploads=2 programs=1 errors=0\n'),
+            text.replace('APPGLHUB GLES worker=50 swaps=10 draws=50 uploads=2 programs=4 errors=0\n',
+                         'APPGLHUB GLES worker=50 swaps=10 draws=50 uploads=2 programs=4 errors=0\n'
+                         'APPGLHUB GLES worker=50 swaps=11 draws=50 uploads=2 programs=4 errors=0\n'),
+            text.replace('APPGLHUB GLES worker=55 swaps=1 draws=2 uploads=2 programs=1 errors=0 final=1\n',
+                         'APPGLHUB GLES worker=55 swaps=1 draws=2 uploads=2 programs=1 errors=0 final=1\n'
+                         'APPGLHUB GLES worker=55 swaps=1 draws=0 uploads=0 programs=0 errors=0 final=1\n'),
+            text.replace('APPGLHUB APPGLES hub=1\n', 'APPGLHUB APPGLES hub=1\nAPPGLHUB APPGLES hub=1\n'),
+            text.replace('APPGLAPP APPGLTEST hub=ok clients=61,62\n',
+                         'APPGLAPP APPGLTEST hub=ok clients=61,63\n'),
+            text.replace('APPGLHUB APPGLES disconnect worker=50 app=41\n'
+                         'APPGLHUB APPGLES exit worker=50 app=41 status=0\n',
+                         'APPGLHUB APPGLES exit worker=50 app=41 status=0\n'
+                         'APPGLHUB APPGLES disconnect worker=50 app=41\n'),
+            text + 'APPGLHUB GLES worker=50 error=1282 swap=3\n',
+            text + 'APPGLAPP APPGLTEST result=ok width=854 height=480 alpha=8 depth=24\n',
+            text.replace('APPGLAPP APPGLTEST result=ok width=854 height=480 alpha=8 depth=24\n',
+                         'APPGLAPP APPGLTEST result=failed stage=12\n'),
+            text.replace('APPGLAPP APPGLTEST uniform_locations scalar=0 vec=1 ivec=2 arr=3 varr=6 m2=8 marr=9 flag=11\n', ''),
+            text.replace('APPGLAPP APPGLTEST uniform_locations scalar=0 vec=1 ivec=2 arr=3 varr=6 m2=8 marr=9 flag=11\n',
+                         'APPGLAPP APPGLTEST uniform_locations scalar=0 vec=1 ivec=2 arr=3 varr=6 m2=8 marr=9 flag=11\n'
+                         'APPGLAPP APPGLTEST uniform_locations scalar=0 vec=1 ivec=2 arr=3 varr=6 m2=8 marr=9 flag=11\n'),
+            text.replace('scalar=0 vec=1 ivec=2 arr=3 varr=6 m2=8 marr=9 flag=11',
+                         'scalar=0 vec=1 ivec=2 arr=3 varr=6 m2=8 marr=9 flag=12'),
+        )
+        for index, bad in enumerate(cases):
+            with self.subTest(case=index), self.assertRaises(ValueError):
+                appgles.check_flow(bad)
+        # Old incomplete/contradictory fixtures are rejected as well.
+        for old in ('PROCESS AppGLTest /bin/appgl-test pid=41 QtGui=0 libGLESv2.so=1 emulation=0',
+                    'APPGLAPP APPGLTEST result=ok width=854 height=480 alpha=8 depth=24',
+                    'APPGLHUB APPGLES hub=1',
+                    'APPGLHUB APPGLES disconnect worker=50 app=41',
+                    'APPGLHUB APPGLES exit worker=50 app=41 status=0'):
+            with self.subTest(missing=old), self.assertRaises(ValueError):
+                appgles.check_flow(text.replace(old, ''))
 
     def test_gles_api_covers_application_entry_points(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -132,7 +192,7 @@ class AppGLTests(unittest.TestCase):
 
     def test_uniform_element_semantics(self):
         text = (Path(__file__).resolve().parents[1]/'uniform_query.h').read_text()
-        self.assertIn('uniform_element', text)
+        self.assertIn('uniform_match', text)
         import subprocess, tempfile as tf
         source = r"""
 #include <assert.h>
@@ -152,28 +212,53 @@ int main(void) {
         "arr[0]", "10", "arr[1]", "11", "arr[2]", "12",
         "varr[0]", "20", "varr[1]", "21",
         "m[0]", "30", "mat[0]", "34", "mat[1]", "38",
-        "scalar", "50", "scalar[0]", "50", NULL };
-    assert(uniform_element("u", 1, 0x1406, 3, lookup, table) == 1);
-    assert(uniform_element("u", 1, 0x1406, 4, lookup, table) == 0);
-    assert(uniform_element("v", 1, 0x8b52, 7, lookup, table) == 4);
-    assert(uniform_element("b", 1, 0x8b56, 8, lookup, table) == 1);
-    assert(uniform_element("one[0]", 1, 0x1406, 9, lookup, table) == 1);
-    assert(uniform_element("arr[0]", 3, 0x1406, 10, lookup, table) == 1);
-    assert(uniform_element("arr[0]", 3, 0x1406, 11, lookup, table) == 1);
-    assert(uniform_element("arr[0]", 3, 0x1406, 12, lookup, table) == 1);
-    assert(uniform_element("arr[0]", 3, 0x1406, 13, lookup, table) == 0);
-    assert(uniform_element("varr[0]", 2, 0x8b52, 20, lookup, table) == 4);
-    assert(uniform_element("varr[0]", 2, 0x8b52, 21, lookup, table) == 4);
-    assert(uniform_element("m[0]", 1, 0x8b5a, 30, lookup, table) == 4);
-    assert(uniform_element("mat[0]", 2, 0x8b5c, 30, lookup, table) == 0);
-    assert(uniform_element("mat[0]", 2, 0x8b5c, 38, lookup, table) == 16);
-    assert(uniform_element("mat[0]", 2, 0x8b5c, 34, lookup, table) == 16);
-    assert(uniform_element("mat[0]", 2, 0x8b5c, 35, lookup, table) == 0);
-    assert(uniform_element("scalar", 1, 0x1406, 50, lookup, table) == 1);
-    assert(uniform_element("scalar", 1, 0x1406, -1, lookup, table) == 0);
-    assert(uniform_element("missing", 1, 0x1406, 1, lookup, table) == 0);
-    assert(uniform_element("u", 1, 0x9999, 3, lookup, table) == 0);
-    assert(uniform_element("u", 1, 0x1406, 0x7fffffff, lookup, table) == 0);
+        "scalar", "50", "scalar[0]", "50",
+        "s.a", "60", "s.member", "61",
+        "lights[0].pos", "70", "lights[1].pos", "71",
+        "s[0].member", "80", "s[1].member", "81",
+        "s[0].arr[0]", "90", "s[0].arr[1]", "91",
+        "s[1].arr[0]", "92", "s[1].arr[1]", "93",
+        "long_uniform_name________________________", "100",
+        "long_uniform_name________________________[0]", "100",
+        "long_uniform_name________________________[1]", "101",
+        "nested[0].inner[0]", "110", "nested[1].inner[0]", "111",
+        "nested[0].inner[1]", "112", "nested[1].inner[1]", "113",
+        NULL };
+    unsigned w = 0;
+    assert(uniform_match("u", 1, 0x1406, 3, lookup, table, &w) == 1 && w == 1);
+    assert(uniform_match("u", 1, 0x1406, 4, lookup, table, &w) == 0 && w == 0);
+    assert(uniform_match("v", 1, 0x8b52, 7, lookup, table, &w) == 1 && w == 4);
+    assert(uniform_match("b", 1, 0x8b56, 8, lookup, table, &w) == 1 && w == 1);
+    assert(uniform_match("one[0]", 1, 0x1406, 9, lookup, table, &w) == 1 && w == 1);
+    assert(uniform_match("arr[0]", 3, 0x1406, 10, lookup, table, &w) == 1 && w == 1);
+    assert(uniform_match("arr[0]", 3, 0x1406, 11, lookup, table, &w) == 1 && w == 1);
+    assert(uniform_match("arr[0]", 3, 0x1406, 12, lookup, table, &w) == 1 && w == 1);
+    assert(uniform_match("arr[0]", 3, 0x1406, 13, lookup, table, &w) == 0);
+    assert(uniform_match("varr[0]", 2, 0x8b52, 20, lookup, table, &w) == 1 && w == 4);
+    assert(uniform_match("varr[0]", 2, 0x8b52, 21, lookup, table, &w) == 1 && w == 4);
+    assert(uniform_match("m[0]", 1, 0x8b5a, 30, lookup, table, &w) == 1 && w == 4);
+    assert(uniform_match("mat[0]", 2, 0x8b5c, 30, lookup, table, &w) == 0);
+    assert(uniform_match("mat[0]", 2, 0x8b5c, 38, lookup, table, &w) == 1 && w == 16);
+    assert(uniform_match("mat[0]", 2, 0x8b5c, 34, lookup, table, &w) == 1 && w == 16);
+    assert(uniform_match("mat[0]", 2, 0x8b5c, 35, lookup, table, &w) == 0);
+    assert(uniform_match("scalar", 1, 0x1406, 50, lookup, table, &w) == 1 && w == 1);
+    assert(uniform_match("scalar", 1, 0x1406, -1, lookup, table, &w) == 0);
+    assert(uniform_match("missing", 1, 0x1406, 1, lookup, table, &w) == 0);
+    assert(uniform_match("s.a", 1, 0x1406, 60, lookup, table, &w) == 1 && w == 1);
+    assert(uniform_match("lights[0].pos", 2, 0x8b52, 71, lookup, table, &w) == 1 && w == 4);
+    assert(uniform_match("s[0].member", 2, 0x8b52, 81, lookup, table, &w) == 1 && w == 4);
+    assert(uniform_match("s[0].arr[0]", 2, 0x8b52, 91, lookup, table, &w) == 1 && w == 4);
+    assert(uniform_match("s[0].arr[0]", 2, 0x8b52, 93, lookup, table, &w) == 1 && w == 4);
+    assert(uniform_match("nested[0].inner[0]", 2, 0x8b52, 111, lookup, table, &w) == 1 && w == 4);
+    assert(uniform_match("nested[0].inner[0]", 2, 0x8b52, 113, lookup, table, &w) == 1 && w == 4);
+    assert(uniform_match("long_uniform_name________________________", 1, 0x1406, 100, lookup, table, &w) == 1);
+    assert(uniform_match("long_uniform_name________________________[0]", 2, 0x1406, 101, lookup, table, &w) == 1);
+    /* Internal failures are distinct from a missing location. */
+    assert(uniform_match("u", 1, 0x9999, 3, lookup, table, &w) == -1);
+    assert(uniform_match("u", 0, 0x1406, 3, lookup, table, &w) == -1);
+    assert(uniform_match(NULL, 1, 0x1406, 3, lookup, table, &w) == -1);
+    assert(uniform_match("u", 1, 0x1406, 0x7fffffff, lookup, table, &w) == 0);
+    assert(uniform_match("u", 1, 0x1406, 3, lookup, table, NULL) == -1);
     return 0;
 }
 """

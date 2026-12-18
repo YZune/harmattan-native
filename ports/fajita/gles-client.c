@@ -9,6 +9,10 @@
 #include "gles_channel.h"
 #include "gles_ops.h"
 #include "texture_rows.h"
+#include "egl_client.h"
+#ifdef FAJITA_APP_GL
+void gles_close(void);
+#endif
 
 extern void pixmap_unit(unsigned);
 extern void pixmap_bind(unsigned, unsigned);
@@ -18,11 +22,35 @@ extern int unbinding_pixmap(void);
 extern int retain_window_image(void);
 extern void prepare_pixmaps(void);
 
-static unsigned used, vertex_buffer, index_buffer, pack = 4, unpack = 4;
-static struct {
+static unsigned used;
+
+/* Per-EGL-context client state. Vertex attributes, buffer bindings and
+ * pixel store modes belong to a context, never to the process. */
+struct client_attrib {
     unsigned enabled, buffer, size, type, normalized, stride;
     const void *pointer;
-} attrib[GL_ATTRS];
+};
+struct client_context {
+    int live;
+    unsigned token, group;
+    unsigned vertex_buffer, index_buffer, pack, unpack;
+    struct client_attrib attrib[GL_ATTRS];
+};
+struct buffer_shadow {
+    unsigned id, size;
+    unsigned char *data;
+};
+struct client_group {
+    int live, refs;
+    unsigned id;
+    struct buffer_shadow *buffers;
+    unsigned count;
+};
+static struct client_context contexts[GL_CONTEXTS];
+static struct client_group groups[GL_GROUPS];
+static struct client_context *active_context;
+static unsigned char *string_cache[5];
+static void clear_caches(void);
 
 static void invalid(unsigned op) __attribute__((noreturn));
 static void invalid(unsigned op) {
@@ -51,6 +79,229 @@ static struct gl_packet *record(unsigned op, unsigned bytes) {
     *p = (struct gl_packet){.op = op, .bytes = bytes};
     used += size;
     return p;
+}
+
+static struct client_group *group_of(unsigned id) {
+    for (unsigned i = 0; i < GL_GROUPS; ++i)
+        if (groups[i].live && groups[i].id == id)
+            return &groups[i];
+    return NULL;
+}
+
+static struct client_group *new_group(unsigned id) {
+    struct client_group *g = group_of(id);
+    if (g)
+        return g;
+    for (unsigned i = 0; i < GL_GROUPS; ++i)
+        if (!groups[i].live) {
+            memset(&groups[i], 0, sizeof groups[i]);
+            groups[i].live = 1;
+            groups[i].id = id;
+            return &groups[i];
+        }
+    return NULL;
+}
+
+static void free_group(struct client_group *g) {
+    if (!g)
+        return;
+    for (unsigned i = 0; i < g->count; ++i)
+        free(g->buffers[i].data);
+    free(g->buffers);
+    memset(g, 0, sizeof *g);
+}
+
+static struct client_context *state_of(unsigned token) {
+    for (unsigned i = 0; i < GL_CONTEXTS; ++i)
+        if (contexts[i].live && contexts[i].token == token)
+            return &contexts[i];
+    return NULL;
+}
+
+static struct buffer_shadow *buffer_of(struct client_group *g, unsigned id) {
+    if (!g || !id)
+        return NULL;
+    for (unsigned i = 0; i < g->count; ++i)
+        if (g->buffers[i].id == id)
+            return &g->buffers[i];
+    return NULL;
+}
+
+static struct buffer_shadow *buffer_write(struct client_group *g, unsigned id,
+                                          unsigned size, const void *data) {
+    if (!g || !id)
+        return NULL;
+    struct buffer_shadow *b = buffer_of(g, id);
+    if (!b) {
+        struct buffer_shadow *next = realloc(g->buffers, (g->count + 1) * sizeof *next);
+        if (!next)
+            return NULL;
+        g->buffers = next;
+        b = &g->buffers[g->count++];
+        memset(b, 0, sizeof *b);
+        b->id = id;
+    }
+    unsigned char *copy = NULL;
+    if (size) {
+        copy = malloc(size);
+        if (!copy)
+            return NULL;
+        if (data)
+            memcpy(copy, data, size);
+        else
+            memset(copy, 0, size);
+    }
+    free(b->data);
+    b->data = copy;
+    b->size = size;
+    return b;
+}
+
+static void forget_buffer(struct client_group *g, unsigned id) {
+    if (!g || !id)
+        return;
+    for (unsigned i = 0; i < g->count; ++i)
+        if (g->buffers[i].id == id) {
+            free(g->buffers[i].data);
+            g->buffers[i] = g->buffers[--g->count];
+            return;
+        }
+}
+
+static void reset_client(void) {
+    for (unsigned i = 0; i < GL_CONTEXTS; ++i)
+        memset(&contexts[i], 0, sizeof contexts[i]);
+    for (unsigned i = 0; i < GL_GROUPS; ++i) {
+        if (groups[i].live)
+            free_group(&groups[i]);
+        memset(&groups[i], 0, sizeof groups[i]);
+    }
+    active_context = NULL;
+    used = 0;
+}
+
+int gles_egl_create_context(unsigned share, unsigned *token, unsigned *group) {
+    if (!channel || !token || !group)
+        return 0;
+    record(OP_CreateContext, 0)->arg[0] = share;
+    unsigned ctx = submit();
+    if (!ctx || channel->length != 4)
+        return 0;
+    unsigned gid = 0;
+    memcpy(&gid, channel->reply, 4);
+    struct client_group *g = new_group(gid);
+    if (!g)
+        return 0;
+    struct client_context *slot = NULL;
+    for (unsigned i = 0; i < GL_CONTEXTS; ++i)
+        if (!contexts[i].live) {
+            slot = &contexts[i];
+            break;
+        }
+    if (!slot) {
+        /* The worker context exists already. Destroy it so no orphan stays. */
+        record(OP_DestroyContext, 0)->arg[0] = ctx;
+        submit();
+        return 0;
+    }
+    memset(slot, 0, sizeof *slot);
+    slot->live = 1;
+    slot->token = ctx;
+    slot->group = gid;
+    slot->pack = slot->unpack = 4;
+    g->refs++;
+    *token = ctx;
+    *group = gid;
+    return 1;
+}
+
+void gles_egl_destroy_context(unsigned token) {
+    if (!channel || !token)
+        return;
+    struct client_context *c = state_of(token);
+    if (!c)
+        return;
+    if (active_context == c)
+        active_context = NULL;
+    struct client_group *g = group_of(c->group);
+    c->live = 0;
+    if (g && --g->refs == 0)
+        free_group(g);
+    record(OP_DestroyContext, 0)->arg[0] = token;
+    submit();
+}
+
+int gles_egl_create_surface(unsigned width, unsigned height, unsigned window, unsigned *token) {
+    if (!channel || !token || !width || !height)
+        return 0;
+    unsigned *a = record(OP_CreateSurface, 0)->arg;
+    a[0] = width;
+    a[1] = height;
+    a[2] = window;
+    unsigned id = submit();
+    if (!id)
+        return 0;
+    *token = id;
+    return 1;
+}
+
+void gles_egl_destroy_surface(unsigned token) {
+    if (!channel || !token)
+        return;
+    record(OP_DestroySurface, 0)->arg[0] = token;
+    submit();
+}
+
+int gles_egl_make_current(unsigned context, unsigned draw, unsigned read) {
+    if (!channel)
+        return 0;
+    if (context) {
+        struct client_context *c = state_of(context);
+        if (!c) {
+            invalid(OP_MakeCurrent);
+        }
+        unsigned *a = record(OP_MakeCurrent, 0)->arg;
+        a[0] = context;
+        a[1] = draw;
+        a[2] = read;
+        if (submit() != 1)
+            invalid(OP_MakeCurrent);
+        active_context = c;
+    } else {
+        unsigned *a = record(OP_MakeCurrent, 0)->arg;
+        a[0] = 0;
+        a[1] = 0;
+        a[2] = 0;
+        if (submit() != 1)
+            invalid(OP_MakeCurrent);
+        active_context = NULL;
+    }
+    return 1;
+}
+
+void gles_egl_release_thread(void) {
+    if (!channel)
+        return;
+    unsigned *a = record(OP_MakeCurrent, 0)->arg;
+    a[0] = a[1] = a[2] = 0;
+    if (submit() != 1)
+        invalid(OP_MakeCurrent);
+    active_context = NULL;
+}
+
+void gles_egl_terminate(int close_channel) {
+    if (channel) {
+        record(OP_Terminate, 0);
+        submit();
+    }
+    reset_client();
+    clear_caches();
+#ifdef FAJITA_APP_GL
+    if (close_channel && channel)
+        gles_close();
+#else
+    (void)close_channel;
+#endif
 }
 
 /* Pass integer slots, never EGL handles, across the 32/64-bit boundary. */
@@ -120,38 +371,52 @@ static void send_vector(unsigned op, unsigned loc, unsigned count, unsigned size
 }
 
 static void remember_buffer(unsigned target, unsigned id) {
+    if (!active_context)
+        return;
     if (target == GL_ARRAY_BUFFER)
-        vertex_buffer = id;
+        active_context->vertex_buffer = id;
     if (target == GL_ELEMENT_ARRAY_BUFFER)
-        index_buffer = id;
+        active_context->index_buffer = id;
 }
 
 static void deleted_buffers(int count, const unsigned *ids) {
+    struct client_context *active = active_context;
+    unsigned gid = active ? active->group : 0;
+    struct client_group *g = group_of(gid);
     for (int i = 0; i < count; ++i) {
         unsigned id = ids[i];
         if (!id)
             continue;
-        if (vertex_buffer == id)
-            vertex_buffer = 0;
-        if (index_buffer == id)
-            index_buffer = 0;
-        for (unsigned j = 0; j < sizeof attrib / sizeof *attrib; ++j)
-            if (attrib[j].buffer == id)
-                attrib[j].buffer = 0;
+        for (unsigned j = 0; j < GL_CONTEXTS; ++j) {
+            struct client_context *c = &contexts[j];
+            if (!c->live || c->group != gid)
+                continue;
+            if (c->vertex_buffer == id)
+                c->vertex_buffer = 0;
+            if (c->index_buffer == id)
+                c->index_buffer = 0;
+            for (unsigned k = 0; k < GL_ATTRS; ++k)
+                if (c->attrib[k].buffer == id)
+                    c->attrib[k].buffer = 0;
+        }
+        if (g)
+            forget_buffer(g, id);
     }
 }
 
 static void enable_array(unsigned index, int enabled) {
-    if (index >= GL_ATTRS)
+    if (index >= GL_ATTRS || !active_context)
         invalid(OP_EnableVertexAttribArray);
-    attrib[index].enabled = enabled;
+    active_context->attrib[index].enabled = enabled;
 }
 
 static void pixel_store(unsigned name, unsigned alignment) {
+    if (!active_context)
+        return;
     if (name == GL_UNPACK_ALIGNMENT)
-        unpack = alignment;
+        active_context->unpack = alignment;
     if (name == GL_PACK_ALIGNMENT)
-        pack = alignment;
+        active_context->pack = alignment;
 }
 
 /* PR1.3 also calls glEnable(GL_TEXTURE_2D), a fixed-function switch
@@ -167,22 +432,31 @@ static unsigned framebuffer_target(unsigned target, const void *caller) {
     return target;
 }
 
-/* Locations are fixed for the lifetime of the linked executable.
- * Do not make a cross-ABI round trip for every Qt attribute lookup. */
+/* Locations are fixed for the lifetime of the linked executable in a
+ * share group. Include the group in the key so independent share groups
+ * that reuse object names never share cached answers. */
 struct shader_location {
-    unsigned program, op;
+    unsigned group, program, op;
     int value;
     char name[48];
 };
 static struct shader_location locations[128];
 static void forget_locations(unsigned program) {
+    unsigned gid = active_context ? active_context->group : 0;
     for (unsigned i = 0; i < sizeof locations / sizeof locations[0]; ++i)
-        if (locations[i].program == program)
+        if (locations[i].group == gid && locations[i].program == program)
             locations[i].op = 0;
 }
 
-#include "gles_client.h"
+static void clear_caches(void) {
+    for (unsigned i = 0; i < sizeof string_cache / sizeof *string_cache; ++i) {
+        free(string_cache[i]);
+        string_cache[i] = NULL;
+    }
+    memset(locations, 0, sizeof locations);
+}
 
+#include "gles_client.h"
 
 static int pname_int_count(unsigned key) {
     int count = 1;
@@ -275,9 +549,9 @@ void glGetVertexAttribiv(unsigned index, unsigned pname, GLint *v) {
 }
 
 void glGetVertexAttribPointerv(unsigned index, unsigned pname, void **pointer) {
-    if (index >= GL_ATTRS || pname != GL_VERTEX_ATTRIB_ARRAY_POINTER || !pointer)
+    if (index >= GL_ATTRS || pname != GL_VERTEX_ATTRIB_ARRAY_POINTER || !pointer || !active_context)
         invalid(OP_VertexAttribPointer);
-    *pointer = (void *)attrib[index].pointer;
+    *pointer = (void *)active_context->attrib[index].pointer;
 }
 
 void glGetTexParameterfv(unsigned target, unsigned pname, GLfloat *params) {
@@ -435,49 +709,55 @@ void glShaderBinary(int n, const unsigned *shaders, unsigned binaryformat,
 void glVertexAttribPointer(unsigned i, int size, unsigned type, GLboolean normalized,
                            int stride, const void *pointer) {
     if (i >= GL_ATTRS || size < 1 || size > 4 || !gl_component(type) ||
-        stride < 0 || stride > GL_VECTOR)
+        stride < 0 || stride > GL_VECTOR || !active_context)
         invalid(OP_VertexAttribPointer);
-    attrib[i].buffer = vertex_buffer;
-    attrib[i].size = size;
-    attrib[i].type = type;
-    attrib[i].normalized = normalized;
-    attrib[i].stride = stride;
-    attrib[i].pointer = pointer;
+    struct client_attrib *a = &active_context->attrib[i];
+    a->buffer = active_context->vertex_buffer;
+    a->size = size;
+    a->type = type;
+    a->normalized = normalized;
+    a->stride = stride;
+    a->pointer = pointer;
 }
 
 static void vertices(unsigned count) {
     prepare_pixmaps();
+    if (!active_context)
+        return;
+    if (!count)
+        return;
     for (unsigned i = 0; i < GL_ATTRS; ++i) {
-        if (!attrib[i].enabled)
+        struct client_attrib *a = &active_context->attrib[i];
+        if (!a->enabled)
             continue;
-        unsigned size = attrib[i].size * gl_component(attrib[i].type);
-        unsigned step = attrib[i].stride ? attrib[i].stride : size;
-        uint64_t length = attrib[i].buffer ? 0 : (uint64_t)(count - 1) * step + size;
+        unsigned size = a->size * gl_component(a->type);
+        unsigned step = a->stride ? a->stride : size;
+        uint64_t length = a->buffer ? 0 : (uint64_t)(count - 1) * step + size;
         if (!size || length > GL_VECTOR * 4)
             invalid(OP_VertexAttribPointer);
-        struct gl_packet *p = send_data(OP_VertexAttribPointer, length, attrib[i].pointer);
+        struct gl_packet *p = send_data(OP_VertexAttribPointer, (unsigned)length, a->pointer);
 #ifdef MOTION_CHECK
-        if (!i && count == 4 && attrib[i].type == GL_FLOAT && attrib[i].size == 2 &&
+        if (!i && count == 4 && a->type == GL_FLOAT && a->size == 2 &&
             length == 8*sizeof(float))
             motion_vertices(&quad, p + 1);
 #endif
-        unsigned *a = p->arg;
-        a[0] = i;
-        a[1] = attrib[i].size;
-        a[2] = attrib[i].type;
-        a[3] = attrib[i].normalized;
-        a[4] = attrib[i].stride;
-        a[5] = attrib[i].buffer;
-        a[6] = a[5] ? (uintptr_t)attrib[i].pointer : 0;
+        unsigned *arg = p->arg;
+        arg[0] = i;
+        arg[1] = a->size;
+        arg[2] = a->type;
+        arg[3] = a->normalized;
+        arg[4] = a->stride;
+        arg[5] = a->buffer;
+        arg[6] = arg[5] ? (uintptr_t)a->pointer : 0;
     }
 }
 
 void glDrawArrays(unsigned mode, int first, int count) {
     if (!count)
         return;
-    if ((unsigned)first > GL_VECTOR || (unsigned)count > GL_VECTOR)
+    if (first < 0 || count < 0 || (unsigned)first > GL_VECTOR || (unsigned)count > GL_VECTOR)
         invalid(OP_DrawArrays);
-    vertices(first + count);
+    vertices((unsigned)first + (unsigned)count);
     unsigned *a = record(OP_DrawArrays, 0)->arg;
     a[0] = mode;
     a[1] = first;
@@ -487,39 +767,85 @@ void glDrawArrays(unsigned mode, int first, int count) {
 void glDrawElements(unsigned mode, int count, unsigned type, const void *ptr) {
     if (!count)
         return;
-    if ((unsigned)count > GL_VECTOR || (type != GL_UNSIGNED_BYTE && type != GL_UNSIGNED_SHORT))
+    if (count < 0 || (unsigned)count > GL_VECTOR ||
+        (type != GL_UNSIGNED_BYTE && type != GL_UNSIGNED_SHORT) || !active_context)
         invalid(OP_DrawElements);
-    unsigned n = 0;
-    if (!index_buffer) {
+    unsigned comp = gl_component(type);
+    if (!comp)
+        invalid(OP_DrawElements);
+    struct gl_packet *p;
+    if (!active_context->index_buffer) {
         if (!ptr)
             invalid(OP_DrawElements);
+        unsigned required = 0;
         for (int i = 0; i < count; ++i) {
             unsigned idx = type == GL_UNSIGNED_SHORT ? ((const uint16_t *)ptr)[i] :
                                                        ((const uint8_t *)ptr)[i];
-            if (idx >= n)
-                n = idx + 1;
+            if (idx >= required)
+                required = idx + 1;
         }
+        if (required > GL_VECTOR)
+            invalid(OP_DrawElements);
+        vertices(required);
+        p = send_data(OP_DrawElements, (unsigned)count * comp, ptr);
+        p->arg[4] = required;
+    } else {
+        struct client_group *g = group_of(active_context->group);
+        struct buffer_shadow *b = buffer_of(g, active_context->index_buffer);
+        uintptr_t offset = (uintptr_t)ptr;
+        uint64_t bytes = (uint64_t)(unsigned)count * comp;
+        if (!b || !comp || offset > b->size || bytes > b->size - offset)
+            invalid(OP_DrawElements);
+        unsigned required = 0;
+        const unsigned char *data = b->data + offset;
+        for (int i = 0; i < count; ++i) {
+            unsigned idx = type == GL_UNSIGNED_SHORT ? ((const uint16_t *)data)[i] :
+                                                       ((const uint8_t *)data)[i];
+            if (idx >= required)
+                required = idx + 1;
+        }
+        if (!required || required > GL_VECTOR)
+            invalid(OP_DrawElements);
+        vertices(required);
+        p = send_data(OP_DrawElements, 0, NULL);
+        p->arg[3] = (unsigned)offset;
+        p->arg[4] = required;
     }
-    vertices(n);
-    unsigned *a = send_data(OP_DrawElements, index_buffer ? 0 : count * gl_component(type), ptr)->arg;
-    a[0] = mode;
-    a[1] = count;
-    a[2] = type;
-    a[3] = index_buffer ? (uintptr_t)ptr : 0;
+    p->arg[0] = mode;
+    p->arg[1] = (unsigned)count;
+    p->arg[2] = type;
 }
 
 void glBufferData(unsigned target, GLsizeiptr n, const void *data, unsigned usage) {
-    unsigned *a = send_data(OP_BufferData, data ? n : 0, data)->arg;
+    if (n < 0)
+        invalid(OP_BufferData);
+    unsigned bytes = data ? (unsigned)n : 0;
+    unsigned *a = send_data(OP_BufferData, bytes, data)->arg;
     a[0] = target;
-    a[1] = n;
+    a[1] = (unsigned)n;
     a[2] = usage;
+    if (active_context && (target == GL_ARRAY_BUFFER || target == GL_ELEMENT_ARRAY_BUFFER)) {
+        unsigned id = target == GL_ARRAY_BUFFER ? active_context->vertex_buffer :
+                                                  active_context->index_buffer;
+        if (id && !buffer_write(group_of(active_context->group), id, (unsigned)n, data))
+            invalid(OP_BufferData);
+    }
 }
 
 void glBufferSubData(unsigned target, GLintptr offset, GLsizeiptr n, const void *data) {
-    unsigned *a = send_data(OP_BufferSubData, n, data)->arg;
+    if (n < 0 || offset < 0 || (n && !data))
+        invalid(OP_BufferSubData);
+    unsigned *a = send_data(OP_BufferSubData, (unsigned)n, data)->arg;
     a[0] = target;
-    a[1] = offset;
-    a[2] = n;
+    a[1] = (unsigned)offset;
+    a[2] = (unsigned)n;
+    if (active_context && (target == GL_ARRAY_BUFFER || target == GL_ELEMENT_ARRAY_BUFFER)) {
+        unsigned id = target == GL_ARRAY_BUFFER ? active_context->vertex_buffer :
+                                                  active_context->index_buffer;
+        struct buffer_shadow *b = buffer_of(group_of(active_context->group), id);
+        if (b && (uint64_t)(unsigned)offset + (uint64_t)(unsigned)n <= b->size && n)
+            memcpy(b->data + offset, data, (size_t)n);
+    }
 }
 
 void glShaderSource(unsigned shader, int n, const char *const *strings, const int *lengths) {
@@ -554,10 +880,12 @@ void glBindAttribLocation(unsigned program, unsigned index, const char *name) {
 }
 
 static int shader_location(unsigned op, unsigned program, const char *name) {
+    unsigned gid = active_context ? active_context->group : 0;
     struct shader_location *slot = NULL;
     for (unsigned i = 0; i < sizeof locations / sizeof locations[0]; ++i) {
         struct shader_location *entry = &locations[i];
-        if (entry->op == op && entry->program == program && !strcmp(name, entry->name))
+        if (entry->op == op && entry->group == gid && entry->program == program &&
+            !strcmp(name, entry->name))
             return entry->value;
         if (!entry->op && !slot)
             slot = entry;
@@ -565,6 +893,7 @@ static int shader_location(unsigned op, unsigned program, const char *name) {
     location(op, program, name);
     int value = submit();
     if (value >= 0 && slot && strlen(name) < sizeof slot->name) {
+        slot->group = gid;
         slot->op = op;
         slot->program = program;
         slot->value = value;
@@ -593,7 +922,7 @@ static struct gl_packet *texture_packet(unsigned target, int level, int internal
 /* EGL native pixmaps have X scanline order and premultiplied colour.
  * Preserve the original alpha and expand 24-bit XRGB to opaque RGBA. */
 void native_pixels(const uint32_t *pixels, unsigned w, unsigned h, int opaque) {
-    int size = gl_pitch_size(w, h, GL_RGBA, GL_UNSIGNED_BYTE, unpack);
+    int size = gl_pitch_size(w, h, GL_RGBA, GL_UNSIGNED_BYTE, active_context ? active_context->unpack : 4);
     if (size <= 0 || size != (int)(w*h*4))
         invalid(OP_TexImage2D);
     struct gl_packet *p = texture_packet(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0,
@@ -608,7 +937,7 @@ void glTexImage2D(unsigned target, int level, int internal, int w, int h, int bo
         unbinding_pixmap() && retain_window_image())
         return;
     pixmap_replace(target);
-    int size = data ? gl_pitch_size(w, h, format, type, unpack) : 0;
+    int size = data ? gl_pitch_size(w, h, format, type, active_context ? active_context->unpack : 4) : 0;
     struct gl_packet *p = texture_packet(target, level, internal, w, h, border, format, type, size);
     if (size)
         memcpy(p + 1, data, size);
@@ -616,7 +945,7 @@ void glTexImage2D(unsigned target, int level, int internal, int w, int h, int bo
 
 void glTexSubImage2D(unsigned target, int level, int x, int y, int w, int h,
                      unsigned format, unsigned type, const void *data) {
-    int size = gl_pitch_size(w, h, format, type, unpack);
+    int size = gl_pitch_size(w, h, format, type, active_context ? active_context->unpack : 4);
     unsigned *a = send_data(OP_TexSubImage2D, size, data)->arg;
     a[0] = target; a[1] = level; a[2] = x; a[3] = y; a[4] = w;
     a[5] = h; a[6] = format; a[7] = type;
@@ -633,7 +962,7 @@ void glCompressedTexImage2D(unsigned target, int level, unsigned internal, int w
 void glReadPixels(int x, int y, int w, int h, unsigned format, unsigned type, void *out) {
     unsigned *a = record(OP_ReadPixels, 0)->arg;
     a[0] = x; a[1] = y; a[2] = w; a[3] = h; a[4] = format; a[5] = type;
-    get_reply(OP_ReadPixels, out, gl_pitch_size(w, h, format, type, pack));
+    get_reply(OP_ReadPixels, out, gl_pitch_size(w, h, format, type, active_context ? active_context->pack : 4));
 }
 
 static void get_info(unsigned op, unsigned id, int n, int *length, char *out) {
@@ -696,11 +1025,10 @@ void glGetIntegerv(unsigned key, int *v) {
 }
 
 const GLubyte *glGetString(unsigned key) {
-    static unsigned char *cache[5];
     unsigned i = key == GL_SHADING_LANGUAGE_VERSION ? 4 : key - GL_VENDOR;
     if (i > 4)
         return NULL;
-    if (!cache[i]) {
+    if (!string_cache[i]) {
         record(OP_GetString, 0)->arg[0] = key;
         submit();
         if (!channel->length || channel->length > GL_VECTOR || channel->reply[channel->length - 1])
@@ -720,11 +1048,11 @@ const GLubyte *glGetString(unsigned key) {
                     strcat(allowed, " ");
                 }
             }
-            cache[i] = (unsigned char *)strdup(allowed);
+            string_cache[i] = (unsigned char *)strdup(allowed);
         } else
-            cache[i] = (unsigned char *)strdup((char *)channel->reply);
+            string_cache[i] = (unsigned char *)strdup((char *)channel->reply);
     }
-    return cache[i];
+    return string_cache[i];
 }
 
 #ifdef FAJITA_APP_GL
@@ -792,6 +1120,12 @@ int gles_init(void) {
     unsigned value = submit();
     if (value && value - 1 <= INT32_MAX)
         gles_segment = (int)(value - 1);
+    if (gles_segment < 0) {
+#ifdef FAJITA_APP_GL
+        gles_close();
+#endif
+        return -1;
+    }
     return gles_segment;
 }
 
@@ -804,12 +1138,13 @@ void gles_close(void) {
         munmap(channel, sizeof *channel);
     channel = NULL;
     gles_segment = -1;
-    used = 0;
+    reset_client();
+    clear_caches();
 }
 #endif
 
-void gles_swap(long *dx, unsigned *stamp) {
-    record(OP_Swap, 0);
+void gles_swap_surface(unsigned surface, long *dx, unsigned *stamp) {
+    record(OP_Swap, 0)->arg[0] = surface;
     submit();
     if (channel->length != GL_BYTES)
         invalid(OP_Swap);
@@ -818,6 +1153,7 @@ void gles_swap(long *dx, unsigned *stamp) {
     *dx = quad.distance;
     quad.distance = 0;
 #else
+    (void)surface;
     *dx = 0;
 #endif
 }
