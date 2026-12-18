@@ -39,6 +39,7 @@ int main(void) {
     assert(launch_target("/usr/bin/fenix") == FENIX);
     assert(launch_target("/usr/bin/sync-ui") == SYNC_UI);
     assert(launch_target("/usr/bin/share-ui") == SHARE_UI);
+    assert(launch_target("/usr/bin/maps") == MAPS);
     assert(launch_target("/usr/lib/AccountSetup/bin/emailplugin") == ACCOUNT_EMAIL);
     assert(launch_target("/usr/lib/AccountSetup/bin/googleplugin") == ACCOUNT_GOOGLE);
     assert(!launch_target("/usr/lib/AccountSetup/bin/picasaplugin"));

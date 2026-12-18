@@ -11,6 +11,7 @@ import sync
 import share
 import transfer
 import appgles
+import maps
 import retail_pixels as pixels
 import retail_ui as ui
 from image import require, sha
@@ -23,6 +24,7 @@ CASES = {
     'share': (39000, 'share final_home', 1, ('share-ui',)),
     'transfer': (39000, 'transfer final_home', 1, ()),
     'appgl': (39000, 'appgl final_home', 0, ()),
+    'maps': (39000, 'maps final_home', 1, ('maps',)),
     'accounts': (68500, 'accounts providers providers_more email_setup email_return final_home', 1,
                  ('accounts-ui', 'usr/lib/AccountSetup/bin/emailplugin')),
     'office': (71700, 'documents first_doc pdf_home first_list second_doc office_home office_return final_home',
@@ -55,6 +57,7 @@ SYNC_ROLES = dict.fromkeys(sync.SYNC_SHOTS, 'sync-ui')
 SHARE_ROLES = dict.fromkeys(share.SHARE_SHOTS, 'share-ui')
 TRANSFER_ROLES = dict.fromkeys(transfer.TRANSFER_SHOTS, 'transfer-ui')
 APPGL_ROLES = dict.fromkeys(appgles.APPGL_SHOTS, 'appgl-test')
+MAPS_ROLES = dict.fromkeys(maps.MAPS_SHOTS, 'maps')
 VIDEO_ROLES = dict.fromkeys(video.VIDEO_SHOTS, 'video-suite')
 OFFICE_ROLES = dict.fromkeys('documents first_doc first_list second_doc office_return'.split(), 'office-tools')
 OFFICE_CLIENTS = {
@@ -416,6 +419,8 @@ def check_session(session, text, meta):
         clients.update(transfer.CLIENTS)
     elif name == 'appgl':
         roles.update(APPGL_ROLES)
+    elif name == 'maps':
+        roles.update(MAPS_ROLES)
     elif name == 'office':
         roles.update(OFFICE_ROLES)
         clients.update(OFFICE_CLIENTS)
@@ -513,6 +518,8 @@ def check_session(session, text, meta):
             transfer.check_frame(key, rgb)
         elif name == 'appgl' and key in appgles.APPGL_SHOTS:
             appgles.check_frame(key, rgb)
+        elif name == 'maps' and key in maps.MAPS_SHOTS:
+            maps.check_frame(key, rgb)
         elif name == 'office' and key in OFFICE_ROLES:
             office.check_page(key, rgb)
         elif name == 'feeds' and key in FEED_ROLES:
@@ -568,6 +575,8 @@ def check_session(session, text, meta):
         result['transfer'] = transfer.check_flow(text)
     if name == 'appgl':
         result['appgl'] = appgles.check_flow(text)
+    if name == 'maps':
+        result['maps'] = maps.check_flow(text)
     if name == 'office':
         result['office'] = office.check_flow(text)
     if name == 'feeds':

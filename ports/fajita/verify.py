@@ -20,6 +20,7 @@ import sync
 import share
 import transfer
 import appgles
+import maps
 import frame_time
 import retail_ui
 import sensors
@@ -304,6 +305,7 @@ def _checked_image(folder, *, check_shader, clock_libs=False):
             share.verify(tree, meta, late)
             transfer.verify(tree, meta, late)
             appgles.verify(tree, meta, late)
+            maps.verify(tree, meta, late)
             sensors.verify(tree, meta, late)
             retail_ui.pulse_service.verify(tree, meta, late)
             retail_ui.feedback.verify(tree, meta)

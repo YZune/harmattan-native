@@ -486,7 +486,8 @@ class Desktop(unittest.TestCase):
                         <= set(replay.ROLES.values()) | set(apps.ROLES.values())
                         | set(probes.SEARCH_ROLES.values()) | set(probes.FEED_ROLES.values())
                         | set(probes.OFFICE_ROLES.values()) | set(probes.VIDEO_ROLES.values())
-                        | set(probes.ACCOUNTS_ROLES.values()) | set(probes.MAIL_ROLES.values()))
+                        | set(probes.ACCOUNTS_ROLES.values()) | set(probes.MAIL_ROLES.values())
+                        | set(probes.MAPS_ROLES.values()))
         self.assertTrue(set(replay.REGIONS) | set(replay.MENU) <= set(snaps))
         for box, digest in replay.REGIONS.values():
             self.assertRegex(digest, r'^[0-9a-f]{64}$')

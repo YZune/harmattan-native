@@ -1,7 +1,7 @@
 #include "session_user.h"
 
 /* Only PR1.3 entry points present in this image are launchable. */
-enum client_id { UNKNOWN, CALC, NOTES, CLOCK, CALENDAR, SETTINGS, BOOK, GALLERY, MUSIC, GUIDE, PHONE, MESSAGING, CAMERA, BROWSER, SEARCH, FEEDS, OFFICE, VIDEO, ACCOUNTS, FENIX, SYNC_UI, SHARE_UI,
+enum client_id { UNKNOWN, CALC, NOTES, CLOCK, CALENDAR, SETTINGS, BOOK, GALLERY, MUSIC, GUIDE, PHONE, MESSAGING, CAMERA, BROWSER, SEARCH, FEEDS, OFFICE, VIDEO, ACCOUNTS, FENIX, SYNC_UI, SHARE_UI, MAPS,
     ACCOUNT_CALDAV, ACCOUNT_EMAIL, ACCOUNT_FACEBOOK, ACCOUNT_FLICKR, ACCOUNT_GENERIC, ACCOUNT_GOOGLE,
     ACCOUNT_MFE, ACCOUNT_OVI, ACCOUNT_SIP, ACCOUNT_SKYPE, ACCOUNT_TWITTER, ACCOUNT_YOUTUBE };
 /* libcommhistory's ContactListener uses the same Qt Contacts engine as
@@ -15,7 +15,7 @@ static int launch_target(const char *name) {
         "/usr/bin/organiser", "/usr/bin/duicontrolpanel.launch", "/usr/bin/contacts",
         "/usr/bin/gallery", "/usr/bin/music-suite", "/usr/bin/userguide", "/usr/bin/call-history",
         "/usr/bin/messaging-ui", "/usr/bin/camera-ui", "/usr/bin/grob", "/usr/bin/search", "/usr/bin/feedreader",
-        "/usr/bin/office-tools", "/usr/bin/video-suite", "/usr/bin/accounts-ui", "/usr/bin/fenix", "/usr/bin/sync-ui", "/usr/bin/share-ui"};
+        "/usr/bin/office-tools", "/usr/bin/video-suite", "/usr/bin/accounts-ui", "/usr/bin/fenix", "/usr/bin/sync-ui", "/usr/bin/share-ui", "/usr/bin/maps"};
     static const char *const setup[] = {
         "/usr/lib/AccountSetup/bin/caldavplugin", "/usr/lib/AccountSetup/bin/emailplugin",
         "/usr/lib/AccountSetup/bin/facebookplugin", "/usr/lib/AccountSetup/bin/flickrplugin",

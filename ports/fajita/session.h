@@ -77,7 +77,7 @@ static pid_t screen_service, timed_pid, store, renderer;
 static pid_t system_bus_pid, session_bus_pid, config_pid, sensor_pid;
 #if defined(PROBE_LOCK)
 #define SENSOR_WINDOW "--lock"
-#elif defined(PROBE_OFFICE) || defined(PROBE_FEEDS) || defined(PROBE_VIDEO) || defined(PROBE_ACCOUNTS) || defined(PROBE_MAIL) || defined(PROBE_SYNC) || defined(PROBE_SHARE) || defined(PROBE_TRANSFER) || defined(PROBE_APPGL) || defined(PROBE_DENSITY) || defined(MOTION_CHECK) || defined(POWER_CHECK)
+#elif defined(PROBE_OFFICE) || defined(PROBE_FEEDS) || defined(PROBE_VIDEO) || defined(PROBE_ACCOUNTS) || defined(PROBE_MAIL) || defined(PROBE_SYNC) || defined(PROBE_SHARE) || defined(PROBE_TRANSFER) || defined(PROBE_APPGL) || defined(PROBE_MAPS) || defined(PROBE_DENSITY) || defined(MOTION_CHECK) || defined(POWER_CHECK)
 /* Include the bright application pages after the dark launcher. */
 #define SENSOR_WINDOW "--display"
 /* The ALS channel can stay at its initial zero through startup.
@@ -1088,6 +1088,14 @@ static void check_view(void) {
     if (checked && !unlink("/run/feeds-read"))
         run("PR1.3 feed read", (char *[]){"/bin/feeds-check", "read", NULL}, "FEEDS stage=read");
 #endif
+#ifdef PROBE_MAPS
+    char maps_id[32];
+    if (checked && !get("/run/maps-viewed", maps_id, sizeof maps_id) && !unlink("/run/maps-viewed")) {
+        int pid = 0;
+        if (number(maps_id, &pid) && pid > 1)
+            process_report(pid, "Maps", "libQtDeclarative.so.4");
+    }
+#endif
 #ifdef PROBE_APPGL
     char appgl_id[32];
     if (checked && !get("/run/appgl-viewed", appgl_id, sizeof appgl_id) && !unlink("/run/appgl-viewed")) {
@@ -1223,6 +1231,12 @@ static void check_view(void) {
 #endif
 #ifdef PROBE_APPGL
         launch("/tmp/appgl-test.log", (char *[]){"/bin/appgl-test", NULL});
+#endif
+#ifdef PROBE_MAPS
+        run("PR1.3 maps sso", (char *[]){"/usr/bin/gconftool-2", "-t", "bool", "-s",
+            "/apps/maps/SsoAuthRequired", "false", NULL}, NULL);
+        launch("/tmp/maps.log", (char *[]){"/usr/bin/invoker", "--type=e", "/usr/bin/maps",
+            "--no-splash-screen", "--no-positioning", NULL});
 #endif
 #ifdef PROBE_SYNC
         launch("/tmp/sync.log", (char *[]){"/usr/bin/invoker", "--type=m", "/usr/bin/sync-ui", NULL});

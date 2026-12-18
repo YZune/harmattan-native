@@ -12,7 +12,7 @@
 | 系统服务 | dbus-daemon、GConf、OHM、pcfd、sysuid、hald-addon-bme、PulseAudio | 检查总线名称、属主进程和加载模块。只启用[离线策略模块](sysuid.py)。缺少 Aegis 时，[DSME 适配](mode-peer.c)只认本次启动的 MCE |
 | 会话服务 | ohm-session-agent、contactsd、commhistoryd、clipboard、smartsearch、feedengine、immvibed、ngfd、meegofeedbackd | 核对[原版任务](#会话服务)、播放信号、联系人变化、Telepathy 观察者和 X11 选区 |
 | 框架和数据 | ContextKit、libbmeipc、Tracker、MServiceFw、QMAFW | [电池接口](bme-socket.h)提供本板只读状态。诺基亚 MainVolume 控制[板级增益](main_volume.h)。检查订阅值、查询结果、播放资源和 PCM 计数 |
-| 客户端 | applauncherd、M booster、Home、应用、mcompositor 和 Nokia Swipe | 复用同一桌面。服务通过后，再核对进程、实际交互、[中间帧和时序](mcompositor.zh-CN.md) |
+| 客户端 | applauncherd、M/E booster、Home、应用、mcompositor 和 Nokia Swipe | 复用同一桌面。服务通过后，再核对进程、实际交互、[中间帧和时序](mcompositor.zh-CN.md) |
 
 ## 两条总线
 
@@ -344,6 +344,16 @@ Home 通过原版 [mail.desktop](launcher.py) 在「信息」和「日历」之�
 隔离的 `appgl` 专项只为该探针编译一个 ARM32 EGL/GLES2 诊断客户端。它创建 854 × 480 全屏 X 窗口，编译链接着色器，查询活动 uniform 和 attribute，调用新增标量与查询接口，上传纹理与 VBO，渲染 FBO，绘制全屏棋盘纹理和 FBO 方块后退出，再进行最终 Home 截图。验收绑定 `appgl-test/Appgl-test` 窗口的客户端进程、已加载的 `libGLESv2.so`、`APPGLAPP APPGLTEST result=ok` 行以及工作进程的 `GLES renderer=FD630` 启动与交换计数。未测试屏幕实际可见性或触控。
 
 2026 年 12 月 18 日，两轮干净的配对 RAM 回放通过了应用级 GLES 专项和 `verify.py --capture --require-hardware --probe appgl`。每轮收到 6 张截图，分别在 96 和 95 秒后到达 fastboot，仍使用 A 槽且 A/B 状态未变；截取的页面匹配同一固定哈希。脚本启动和显示回读不能确认实际屏幕可见性、触控或长期应用兼容性。
+
+## 地图
+
+原版 [maps.desktop](launcher.py) 入口显示在 Home 中，位于视频与账户之间；其 `Exec` 行为 `/usr/bin/invoker --type=e /usr/bin/maps -u %U`，因此启动器除 M booster 外也纳入原版 E booster `libebooster.so`，并将 `/usr/bin/maps` 加入允许清单。固件 `com.nokia.maps.service` 同样通过 invoker 启动并带原版地图启动画面。会话策略通过应用列表开放 `com.nokia.maps`，并开放原版变体服务器使用的 `com.ovi.maps`；5 MB 的 `variantserv.exe` 及其激活服务未打包。[输入锁](inputs.json)锁定 `/usr/bin/maps`、离线资源 `/usr/lib/nokia-maps/resource.db`、`initial.cdt`、`mwconfig` 和 `NokiaMapsThai.ttf`；构建选取 `/usr/share/maps`、`/usr/share/geoengine`、`/usr/share/geoengine-mapwidget`、`/usr/share/ovi/connector`，以及 `MapsPlugin`、`com.nokia.meego`、`com.nokia.extras`、`com.nokia.odml`、`odml`、`noasso`、`ovi.connector`、`QtComponents`、`QtMobility/location`、`syncshareplugin` QML 模块、Maps 的 GConf schema 和默认值、`mapsAppName` 语言包和地图图标。
+
+[隔离回放](maps.py)把原版 GConf 布尔键 `/apps/maps/SsoAuthRequired` 写为 `false`（原版 schema 将其描述为 Maps 和 Drive 的 Embarco/诺基亚账户对话框标志），使离线会话跳过诺基亚账户登录页。原版应用随后显示中文首次启动「条款与隐私保护」对话框；专项触点「接受」，原版 QML 保存 `isEmbarcoCustomDisclaimerAccepted`，随后显示带搜索栏、Nokia 标志和五个底部标签的原版三维地球页面。回放绑定 `maps/Maps` 窗口、`/usr/bin/maps`、`libQtDeclarative.so.4`、进程号和 E booster 的 `BOOST app=22` 派发，然后返回 Home。截取画面逐像素锁定三维地球周围 238 × 286 区域以外的全部像素，用二值掩码锁定地球轮廓，并以四级容差核对地球平均颜色；原版地球在两次启动间的明暗变化最多 8 级。已验证首次提示和地球渲染；未尝试地图瓦片下载、搜索、路线规划、定位或诺基亚账户登录。
+
+地图填入第四行第一列；账户、设置、计算器、文档、订阅源、备忘和用户指南各后移一位，因此 Home 现在有 20 个应用，用户指南结束第五行，日历仍在第二行。Home 主体参考值按配对捕获更新，带遮罩的状态菜单参考值由 40 帧桌面回放重新采样；40 张画面、更新后的 Home 与遮罩画面以及此前应用页面均匹配。三次桌面回放各自碰到此前记录过的间歇时序检查（首次 Maliit 键盘采样两次、通讯录关闭序列一次）；这些检查和其时序均未修改。常驻「电源管理」图标第 21 位的既有参考值尚未更新。
+
+2026 年 12 月 18 日，两轮干净的配对 RAM 回放通过了地图专项和 `verify.py --capture --require-hardware --probe maps`。每轮收到 6 张截图，均在 96 秒后到达 fastboot，仍使用 A 槽且 A/B 状态未变。原版 invoker 和 E booster 启动了 `/usr/bin/maps`，进程拥有 `maps/Maps` 窗口并加载 `libQtDeclarative.so.4`，截取画面匹配固定的地图参考值。脚本启动、触控和显示缓冲区回读不能确认实际屏幕可见性或手指触控。
 
 ## 订阅源
 

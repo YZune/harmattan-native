@@ -11,6 +11,7 @@ import mail
 import sync
 import share
 import transfer
+import maps
 
 CONTACTS = 'usr/bin/contacts'
 GALLERY = 'usr/bin/gallery'
@@ -87,7 +88,7 @@ SHORTCUTS = {
 HOME_STYLE = 'usr/share/themes/base/meegotouch/libmeegotouchhome/style/'
 HOME_HEADING = 'a26ba74529f2c7445bd17f43ec31864fa634420f44777fe6236d0688a2464540'
 APPS = {'accounts-ui': 'com.nokia.AccountsUI', 'fenix': 'com.nokia.fenix', 'office-tools': 'com.nokia.OfficeToolsService',
-        'video-suite': 'com.nokia.VideoSuite',
+        'video-suite': 'com.nokia.VideoSuite', 'maps': 'com.nokia.maps',
         'feedreader': 'com.nokia.FeedReader', 'search': 'com.nokia.maemo.meegotouch.ContentSearch',
         'call-history': 'com.nokia.telephony.callhistory', 'messaging-ui': 'com.nokia.messaging-ui',
         'camera-ui': 'com.nokia.maemo.CameraService', 'browser': 'com.nokia.browser',
@@ -99,7 +100,7 @@ PLAYLISTS = tuple('com.nokia.mafw.playlist.'+PLAYLIST_STEM+format(n, 'x')
 # The front page dispatches each document to a separate M booster.
 # These literal names (including 110) come from liboffice-tools-common.
 OFFICE_VIEWERS = tuple('com.nokia.office-tools'+str(n) for n in (*range(1, 10), 110))
-SERVICES = (*APPS.values(), 'com.nokia.accounts-ui', 'com.nokia.syncui', 'com.nokia.ShareUi', 'com.nokia.share-ui', 'com.meego.transferui', 'com.meego.transfer-ui.interface', *accounts.PROVIDER_SERVICES, *OFFICE_VIEWERS, 'com.nokia.FeedEventUpdater', 'com.nokia.maemo.meegotouch.Contacts',
+SERVICES = (*APPS.values(), 'com.nokia.accounts-ui', 'com.nokia.syncui', 'com.nokia.ShareUi', 'com.nokia.share-ui', 'com.meego.transferui', 'com.meego.transfer-ui.interface', 'com.ovi.maps', *accounts.PROVIDER_SERVICES, *OFFICE_VIEWERS, 'com.nokia.FeedEventUpdater', 'com.nokia.maemo.meegotouch.Contacts',
             'com.nokia.maemo.meegotouch.VideoSuiteService', 'com.nokia.video.Thumbnailer1',
             'com.nokia.maemo.meegotouch.GalleryInterface', 'org.freedesktop.Tracker1',
             'org.freedesktop.Tracker1.Miner.Files', 'org.freedesktop.Tracker1.Miner.Files.Index',
@@ -125,7 +126,7 @@ MUSIC_FILES = _inputs['music_pack']
 QUICK_FILES = _inputs['quick_launch_pack']
 OFFICE_FILES = _inputs['office_pack']
 OFFICE_LATE = {name: dict(size=pin['size'], sha256=pin['sha256']) for name, pin in OFFICE_FILES.items()}
-LATE = _inputs['desktop_pack'] | MUSIC_FILES | QUICK_FILES | OFFICE_LATE | video.LATE | accounts.LATE | mail.LATE | sync.LATE | share.LATE | transfer.LATE
+LATE = _inputs['desktop_pack'] | MUSIC_FILES | QUICK_FILES | OFFICE_LATE | video.LATE | accounts.LATE | mail.LATE | sync.LATE | share.LATE | transfer.LATE | maps.LATE
 OFFICE_DATA = {
     'usr/share/kde4/':
         'dbe485ce8872431271cf53602f0acc1d18e23a42188b8a78f2ae32b63018bf78',
@@ -198,6 +199,7 @@ def select(retail, chinese):
     sync.select(retail, chinese)
     share.select(retail, chinese)
     transfer.select(retail, chinese)
+    maps.select(retail, chinese)
     for name in ('usr/share/applications/sync-ui.desktop', 'usr/share/dbus-1/services/com.nokia.syncui.service',
                  'usr/share/applications/share-ui.desktop', 'usr/share/dbus-1/services/com.nokia.ShareUi.service',
                  'usr/share/applications/transfer-ui.desktop', 'usr/share/dbus-1/services/com.meego.transferui.service'):
@@ -218,7 +220,7 @@ def select(retail, chinese):
         retail.include('/usr/lib/qt4/imports/Qt/labs/'+module+'/qmldir')
     for prefix in ('', 'schemas/'):
         root = '/etc/gconf/gconf.xml.defaults/'+prefix+'apps/'
-        for app in ('grob', 'camera-ui', 'call-history'):
+        for app in ('grob', 'camera-ui', 'call-history', 'maps'):
             retail.subtree(root+app)
     retail.include('/usr/share/libqcamera/libqcamera.gep')
     retail.include('/etc/camera-ui-settings.ini')
@@ -273,7 +275,8 @@ def select(retail, chinese):
                  'icon-l-documents-main-view', 'icon-l-rss', 'icon-l-rss-main-view',
                  'icon-m-content-feed', 'icon-m-content-feed-inverse',
                  'icon-l-search', 'icon-l-search-main-view', 'icon-s-voicemail', 'icon-l-content-voicemail', 'icon-s-facebook-card-chat',
-                 'icon-l-documents', 'icon-l-maps', 'icon-l-ovi-music'):
+                 'icon-l-documents', 'icon-l-maps', 'icon-l-maps-main-view', 'icon-m-ovi-service-maps',
+                 'icon-l-ovi-music'):
         retail.include(base+'icons/'+name+'.png')
     retail.include(base+'images/video/meegotouch-video-background.png')
     retail.subtree(base+'images', lambda n: n in APPS or n in ('music', 'callui', 'empty-state-background', 'search', 'feeds-ui', 'accounts-ui', 'synchronization-ui', 'sharing'))
@@ -290,7 +293,7 @@ def select(retail, chinese):
     catalogs = ('contacts|gallery|volume|status|music|telephony|messaging|camera|grob|'
                 'recipientedit|content-item|officetools|feeds|search|tagging|locationfw|accountssso|saveas|'
                 'video|videosuitesettings|mail|google|ovi|twitter|facebook|activesync|calendar|flickr|picasa|'
-                'youtube|dropbox|skype|transfer|synchronization|common')
+                'youtube|dropbox|skype|transfer|synchronization|mapsAppName|common')
     retail.subtree('/usr/share/l10n/meegotouch',
                    lambda n: re.fullmatch(rf'({catalogs})(_({langs}))?\.qm', n))
 

@@ -6,7 +6,7 @@ from image import require, sha
 APPS = tuple('usr/bin/'+name for name in ('calc', 'notes', 'clock', 'organiser', 'duicontrolpanel.launch',
                                          'contacts', 'gallery', 'music-suite', 'userguide',
                                          'call-history', 'messaging-ui', 'camera-ui', 'grob', 'search',
-                                         'feedreader', 'office-tools', 'video-suite', 'accounts-ui', 'fenix', 'sync-ui', 'share-ui'))
+                                         'feedreader', 'office-tools', 'video-suite', 'accounts-ui', 'fenix', 'sync-ui', 'share-ui', 'maps'))
 SETUP_APPS = tuple('usr/lib/AccountSetup/bin/'+name for name in (
     'caldavplugin', 'emailplugin', 'facebookplugin', 'flickrplugin', 'genericplugin', 'googleplugin',
     'mfeplugin', 'oviplugin', 'sipplugin', 'skypeplugin', 'twitterplugin', 'youtubeplugin'))
@@ -25,10 +25,15 @@ RUNTIME = {
     'usr/bin/single-instance': '76315e6ada786b8a443263638641cd034272c3fe6c4c26a043cc2e59a0be32e6',
     'usr/lib/applauncherd/libapplauncherd.so': '813ebc6a55223344644faf8312b2b560a53fc6ad55ac86be700274167bf03e34',
     'usr/lib/applauncherd/libmbooster.so': 'd34e77a114edc90048da4eb56b5d5fb7871bc16d3e17d4cc03bd5403a0c489bd',
+    'usr/lib/applauncherd/libebooster.so': '2c3935dd88da328ea353b0b7a8176ae64bb5d34d877e29ef7997523b80b16fc6',
 }
 
 SPLASH = 'usr/share/themes/blanco/meegotouch/images/splash/meegotouch-'
 ENTRIES = {
+    'usr/share/applications/maps.desktop':
+        '755e6047566129765300dc9e8a68e883da00271e7359abb2731105513590e110',
+    'usr/share/dbus-1/services/com.nokia.maps.service':
+        '48c7063e55f53ad2e5bcd6afac4d37e7ce3c0105bc11ea006d30e6cfe64daa36',
     'usr/share/applications/transfer-ui.desktop':
         '32791e7b9a87ddda226fe83ba1d26024fa26402394f9ef9419d7556c6b363a54',
     'usr/share/dbus-1/services/com.meego.transferui.service':
@@ -188,7 +193,9 @@ def verify(tree, meta):
             b'-local-theme' not in tree.resolve('init') and
             b'applauncherd-launcher::access' in tree.resolve(ADAPTER) and
             b'/tmp/boostm' in tree.resolve('usr/bin/invoker') and
+            b'/tmp/booste' in tree.resolve('usr/bin/invoker') and
             b'_MEEGO_SPLASH_SCREEN' in tree.resolve('usr/lib/applauncherd/libmbooster.so') and
+            b'_MEEGO_SPLASH_SCREEN' in tree.resolve('usr/lib/applauncherd/libebooster.so') and
             b'_MEEGO_SPLASH_SCREEN' in tree.resolve('lib/libmcompositor.so.1') and
             b'/tmp/raise.' not in tree.resolve('bin/xbridge') and
             b'_NET_ACTIVE_WINDOW' not in tree.resolve('bin/xbridge'),

@@ -4366,5 +4366,32 @@
       "size": 44,
       "source": "/usr/share/transfer-ui/clients/com.nokia.as-info-ui"
     }
+  },
+  "maps_pack": {
+    "usr/bin/maps": {
+      "sha256": "29f00f50282cd33829e85a2a0d3165ad30e58d0f38c6de447e92cf1451cebee1",
+      "size": 570504,
+      "source": "/usr/bin/maps"
+    },
+    "usr/lib/nokia-maps/resource.db": {
+      "sha256": "384b010b8181afe0d7932edddc1b157eeaae99f66549ef79625b7c9654462812",
+      "size": 258260,
+      "source": "/usr/lib/nokia-maps/resource.db"
+    },
+    "usr/lib/nokia-maps/initial.cdt": {
+      "sha256": "8f0017064fab03294784d0f4c32970f228f6293311089c2ef0a96a58bc38cef9",
+      "size": 184497,
+      "source": "/usr/lib/nokia-maps/initial.cdt"
+    },
+    "usr/lib/nokia-maps/mwconfig": {
+      "sha256": "533fb03e98c833d9d813c455856b98f00d5593d8e26a611f8ff90ed3e6ff1467",
+      "size": 17902,
+      "source": "/usr/lib/nokia-maps/mwconfig"
+    },
+    "usr/lib/nokia-maps/NokiaMapsThai.ttf": {
+      "sha256": "3cdb939824ccfe8dab8ef74f568c1b4a0414e5531bf330462dc89cf9e6c7706a",
+      "size": 20532,
+      "source": "/usr/lib/nokia-maps/NokiaMapsThai.ttf"
+    }
   }
 }
