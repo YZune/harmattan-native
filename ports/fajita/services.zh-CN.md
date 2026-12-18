@@ -361,6 +361,9 @@ Home 通过原版 [mail.desktop](launcher.py) 在「信息」和「日历」之�
 
 最终源码再次通过 `v385 --probe appgl` 相同核验。第二轮回归矩阵还通过了 `v367` 驾驶、`v369` 干净驾驶、`v370` 视频、`v376` 账户、`v377` 邮件、`v378` 同步、`v379` 分享、`v380` 传输、`v381` Office、`v382` 订阅源和 `v383` 搜索专项，随后通过 `v384` 地图与 `v385` AppGL 专项。
 
+第三轮 Review 后，EGL 适配层与 GLES 客户端按线程维护当前 draw/read 绑定和 EGL 错误状态；共享通道携带所属 context/draw/read 权标串行提交批次，工作进程激活对应真实 EGL 上下文，以 `EGL_BAD_ACCESS` 拒绝跨线程抢占，并在 `eglReleaseThread` 或线程退出时只解除该线程绑定而不销毁对象。销毁当前表面或上下文立即使其句柄失效，但延迟到没有线程持有后才释放；带标签句柄使用 19 位代际，回收的槽位不会与新对象混淆。pbuffer 在独立共享组交替使用时通过每组 backing 纹理和 CPU shadow 同步像素，覆盖多组循环、同组多上下文、不同尺寸、draw/read 分离、局部更新、最后上下文销毁以及应用 FBO 隔离。共享缓冲区在客户端与 worker 使用版本化实例表：删除名称只清除当前上下文绑定，其他上下文保留旧对象引用，名称可立即复用于新对象，最后一个引用消失后回收存储。Mesa 以 ES2 创建的上下文内部可能带 ES3 状态，因此适配层强制 GLES2 默认帧缓冲语义：默认帧缓冲附件查询返回 `GL_INVALID_OPERATION` 且不改写调用者缓冲区，内部 FBO、renderbuffer、纹理名称从 `Is*`、绑定与查询中隐藏，逻辑 viewport/scissor 按 drawable 尺寸初始化。`eglTerminate` 标记对象延迟删除，允许当前线程继续提交客户端命令直到释放，随后同一 `EGLDisplay` 可干净重初始化；若上一会话的对象仍在某线程保持当前绑定，`eglInitialize` 返回 `EGL_NOT_INITIALIZED`。日志采集在到达行数上限时输出 `TRUNCATED`，验收程序拒绝该标记。appgl 验收为每种 worker 要求独立确定的固定工作量（主 worker 在交换 1/2/3/10 的检查点及最终 `swaps=16 draws=32 uploads=3 programs=9`，hub 客户端 `1/0/0/0`，重初始化 worker `0/0/0/1`，最终恢复 worker `1/2/2/1`），并拒绝缺失或多余检查点、少报计数、错误归属和滞后失败。诊断窗口在配对 UI 保存 AppGL 画面并写出 `/run/appgl-captured` 前保持映射，随后在最终 Home 截图前关闭。2026 年 12 月 19 日 `v417 --probe appgl` 通过完整硬件与镜像核验，包含全部九个阶段、严格逐 worker 计数和固定 appgl 画面；中间失败构建 `v389`–`v415` 均保留。最终源码回归矩阵还通过了 `v419` 干净驾驶、`v422` 地图、`v423` 干净地图、`v424` 驾驶、`v425` 视频、`v426` Motion、`v427` Apps 与 `v428` Power。AppGL、Maps、桌面、驾驶、视频与 Apps 的 `gles-worker`、`app-gles-hub`、`libGLESv2.so` 与 EGL 适配层哈希完全一致；只有 Motion 与 Power 诊断构建按已记录的 `MOTION_CHECK`/`POWER_CHECK` 计时插桩在工作进程和合成器适配层产生差异。
+
+
 ## 地图
 
 原版 [maps.desktop](launcher.py) 入口显示在 Home 中，位于视频与账户之间；其 `Exec` 行为 `/usr/bin/invoker --type=e /usr/bin/maps -u %U`，因此启动器除 M booster 外也纳入原版 E booster `libebooster.so`，并将 `/usr/bin/maps` 加入允许清单。固件 `com.nokia.maps.service` 同样通过 invoker 启动并带原版地图启动画面。会话策略通过应用列表开放 `com.nokia.maps`，并开放原版变体服务器使用的 `com.ovi.maps`；5 MB 的 `variantserv.exe` 及其激活服务未打包。[输入锁](inputs.json)锁定 `/usr/bin/maps`、离线资源 `/usr/lib/nokia-maps/resource.db`、`initial.cdt`、`mwconfig` 和 `NokiaMapsThai.ttf`；构建选取 `/usr/share/maps`、`/usr/share/geoengine`、`/usr/share/geoengine-mapwidget`、`/usr/share/ovi/connector`，以及 `MapsPlugin`、`com.nokia.meego`、`com.nokia.extras`、`com.nokia.odml`、`odml`、`noasso`、`ovi.connector`、`QtComponents`、`QtMobility/location`、`syncshareplugin` QML 模块、Maps 的 GConf schema 和默认值、`mapsAppName` 语言包和地图图标。
@@ -378,6 +381,9 @@ Home 通过原版 [mail.desktop](launcher.py) 在「信息」和「日历」之�
 2026 年 12 月 18 日 `v361 --probe maps` 与 `v366 --probe maps_clean` 通过完整硬件和镜像核验：页面精确固定、严格色度/亮度网格、完整轮廓、50% 锁定遮罩、干净账户提示及取消/恢复/重开生命周期均通过。
 
 最终源码再次通过 `v384 --probe maps` 相同检查。
+
+第三轮 Review 后，原版 Maps 地球模型保留原有整帧中位数/第 10、90 百分位、空间色度、完整轮廓和固定页面检查，并新增局部一致性约束。每个网格单元的归一化亮度残差必须位于 0.76–1.60（锁定页面单元按 0.5 遮罩系数、普通页面单元按 1.0 比较）；像素数不少于 32 且至少有三个邻域的单元，其残差与邻域中位数偏差不得超过 0.22；任何 8 邻接异常区域都会连同计算面积被判失败。这些界限取自全部历史真机帧（`v113`–`v384` 归一化残差最小值 0.796、最大值 1.535，最大邻域偏差 0.132）。主机测试复现了 Review 对 `v384` 普通页面亮度减半和 `v366` 锁定页面恢复未锁定亮度的 32×32、48×48、64×64 区域并全部拒绝，同时全部历史真实帧继续通过。2026 年 12 月 19 日 `v422 --probe maps` 与 `v423 --probe maps_clean` 使用更严格的局部模型通过完整硬件与镜像验收，固定页面未改动。
+
 
 另行验证的干净普通桌面探针（`--probe maps_clean`）保持原厂 GConf（`SsoAuthRequired=true`）、不传额外启动参数，并通过原版 Home 图标与 desktop 入口启动。首次启动在 `maps/Maps` 上方显示原版 `oviplugin/Oviplugin` 中文诺基亚账户窗口（`BOOST app=30`），未输入或伪造任何凭据。点击原版返回箭头 (40, 820) 关闭账户窗口后，未修改的 Maps QML 仍在三维地球页面上保留 `appState.ssoEnabled` 的 50% 锁定遮罩（用原版地球遮罩页面、完整轮廓与非退化纹理检查核对）。最小化回 Home 后再点 Home 图标会复用同一单实例 Maps 窗口/PID 和锁定状态；重复操作仍复用同一窗口。由此确认了诺基亚账户提示、取消流程、后台恢复和重复单实例启动，未伪造登录状态，也未修改 QML。隐私条款页面和可用的地球主页面仍只在隔离专项的 `SsoAuthRequired=false` 预置下验证（或需历史上在线诺基亚账户登录成功，离线不可用），该限制与隔离诊断分别说明。2026 年 12 月 18 日 `v155 --probe maps_clean` 通过账户页、锁定地球页、进程/窗口属主和完整生命周期检查。
 
@@ -398,6 +404,9 @@ Home 通过原版 [mail.desktop](launcher.py) 在「信息」和「日历」之�
 2026 年 12 月 18 日，两轮干净的配对 RAM 回放通过了驾驶专项和 `verify.py --capture --require-hardware --probe drive`。每轮收到 7 张截图，分别在 103 和 105 秒后到达 fastboot，仍使用 A 槽且 A/B 状态未变。原版 Home 启动、首次条款对话框、「继续」触点、导航页面和 `com.nokia.Drive` 所有者均匹配；脚本触控和显示回读不能确认实际屏幕可见性或手指触控。
 
 另行验证的干净普通桌面探针（`--probe drive_clean`，不创建 `Drive.ini`）通过原版 Home 图标启动，首次同样在 `nokia-drive-qml/Drive-qml` 上方显示原版中文诺基亚账户窗口（`oviplugin/Oviplugin`，`BOOST app=30`）。最小化回 Home 后再打开保持同一 Drive PID 和账户页面；点击返回箭头 (40, 820) 关闭账户窗口并使 Drive 退出到 Home；再次从 Home 打开得到新的 Drive PID 和新的账户窗口，第二次取消再返回 Home。干净桌面路径未伪造 `ssoDone` 或登录状态。条款/隐私对话框和导航页面仍只在隔离专项的 `ssoDone=true` 预置或历史上在线账户登录成功后可用，离线不可用。2026 年 12 月 18 日 `v156 --probe drive_clean` 通过账户页画面、首次/新进程、D-Bus 所有者与返回 Home 检查。Review 整改后，最终源码以 `v212 --probe drive_clean` 通过相同检查。
+
+第三轮 Review 后，干净驾驶把每项身份严格绑定到生命周期阶段：按顺序恰好存在一个 account、resume、reopen 阶段记录；每个阶段段内恰好有一条匹配的 `OWNER Drive`、`PROCESS Drive`、`OWNER DriveOvi`、`PROCESS DriveOvi`、`PROCESS DriveOviPlugin`、`OWNER DriveOviPlugin` 和 D-Bus 服务所有者，且每类身份记录和 D-Bus 回答全文恰有三条。resume 必须复用 account 的 Drive PID、窗口、Ovi PID 与 Ovi 窗口；reopen 必须使用新的 Drive PID、新 Ovi PID 和新 Ovi 窗口；两次取消均要求 `gone=1`、`ovi_gone=1` 且无残留 Ovi 窗口。三对有序 `BOOST`（`invoker` 与 `app=30 pid`）必须分别位于 account 前、account 与 resume 之间、resume 与 reopen 之间：account booster 拥有 account Ovi 窗口，reopen booster 拥有新 Ovi 窗口；resume 只允许恰好一个临时单实例 booster，它是不同 applauncherd 进程、不同 invoker，只向既有 Ovi 实例转交激活，绝不拥有 resume 窗口或替代任何阶段进程。新构建额外输出 `DRIVE dispatch_markers=1`，并要求 resume 阶段恰好有一条匹配该临时 booster 的 `DRIVE temp_dispatch pid=<booster> gone=1`；不带该标记的历史报告（包括未修改的 `v369`）继续按相同阶段与 `BOOST` 规则验证。主机负向测试覆盖缺失、重复、替换、乱序或跨阶段身份、错误 D-Bus 所有者、错误或复用 invoker/booster、额外 app 编号、位置错误的临时派发以及未退出的临时 booster。2026 年 12 月 19 日 `v419 --probe drive_clean` 通过完整验收，包含跟踪标记、resume `BOOST invoker=398 pid=389`、`DRIVE temp_dispatch pid=389 gone=1`、reopen `BOOST invoker=417 pid=399` 和两次取消退出。同一最终源码上 `v424 --probe drive` 也通过完整硬件与镜像验收，包含 7 帧驾驶流程、条款对话框、导航页面与 D-Bus 所有者。
+
 
 ## 订阅源
 
@@ -455,6 +464,9 @@ Review 后把键盘竞态定位为：Maliit 最终绘制的边缘像素在 30.78
 2026 年 12 月 18 日 `v365` 完整桌面验收通过，唯一键盘映射事件、全部 8 次定时采样和 40 张画面均匹配。
 
 最终清理前 `v365` 也通过完整桌面验收。最终源码随后连续三个完整桌面构建 `v386`、`v387`、`v388` 全部通过：40 张画面、唯一键盘映射事件与 8 次采样、通讯录关闭/重开、30 张照片索引、环境光、总线/属主和硬件返回检查均通过，A/B 未变。
+
+第三轮 Review 后，桌面键盘采样恢复原始固定时刻 30800、31300、31500、31700、31900、32100、32400、35100 毫秒，不再等待画面稳定，并在 35.5 秒前记录每一次变化：`WM key_map`、`key_frame`、`key_paint`（首个非全黑且非全透明帧）、`key_settled`、通讯录 `book_frame`/`book_settled` 以及合成画面 `display_frame`。原版 `libmeego-keyboard.so` 的 `prepareHideShowAnimation` 使用 350 毫秒滑入（`0x15e`），因此 30.8 秒采样可能正好落在真实录得的动画中间帧。验收把未稳定的首样本绑定到 `key_settled` 前已记录的已绘制帧，把每个固定样本绑定到该时刻最新记录的源/合成帧，要求第 2–8 次键盘稳定、第 7–8 次通讯录与合成边缘稳定，并验证记录的合成过渡：映射时为已稳定通讯录背景、有限范围的滑入颜色、记录到的早期（`030303,1c1c1c,f0f0f0` 与 `f3f3f3` 均允许）、中期与最终状态，以及从中期到最终状态的单调淡变。固定样本落在已记录的中后段淡变帧时允许通过（`v418` 31.9 秒）。采样在 35.5 秒后停止，避免已销毁 Maliit 窗口产生 X 错误；上一版无界读取导致的截断报告 `v416` 保留为失败记录。负向测试仍拒绝映射延迟或缺失、帧缺失/重复/乱序、错误键盘或颜色、错误显示或通讯录值、缺失绘制/稳定事件、样本不匹配或回退、缺少动画证据、过早或过晚完成。2026 年 12 月 19 日 `v418`、`v420`、`v421` 连续通过完整桌面验收，各 40 张画面、45 次回读，翻页数分别为 1,937、1,965、1,937，均在 198 秒返回且 A/B 槽位未变。
+
 
 ## 原版文件索引
 
