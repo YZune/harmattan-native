@@ -296,7 +296,7 @@ DENSITY = {
 # Invariant regions of the two-pass Qt diagnostic, independent of the
 # original 480 x 854 reference pins. Include the full Calculator display.
 DENSITY_BODIES = {
-    'dense_home': '8aaa82a8634eaaadf3fdb4279dcb79ea8837354b04b1348e03c620e270fee7c9',
+    'dense_home': '05d850be0c040a3de376b6a03f4b198a30d56dae0b05121d91a6c0002e373ee4',
     'dense_calc': '67f0d43a2a6853341170b64891a333d63b1193c8e9bc48e1445e455d53bf4e59',
     'dense_settings': 'f700ff9560ff718da8b004c703d3a921b8bf95e16fef6a983889b9143936263f',
 }
@@ -309,7 +309,7 @@ def density_body(name, rgb):
         # edge when Qt filters it. The control checks the original date.
         rgb = bytearray(rgb)
         for row in range(414, 578):
-            start = (row*960 + 284)*3
+            start = (row*960 + 512)*3
             rgb[start:start+164*3] = bytes(164*3)
     # Calculator hides the status bar. Include its entire result area.
     first = 0 if name in ('dense_calc', 'zero', 'five') else 72*2880

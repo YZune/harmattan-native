@@ -268,9 +268,12 @@ class ProbeTests(unittest.TestCase):
         for key in ('zero', 'five'):
             self.assertNotEqual(body(key, image), calc)
         image[(32*960+810)*3] = 0
-        image[(460*960+348)*3] = 1
+        image[(460*960+600)*3] = 1
         self.assertEqual(body('dense_home', image), home)
         self.assertNotEqual(body('dense_settings', image), settings)
+        image[(460*960+600)*3] = 0
+        image[(460*960+348)*3] = 1
+        self.assertNotEqual(body('dense_home', image), home)
         image[(460*960+348)*3] = 0
         image[(182*960+588)*3] = 1
         for name, expected in zip(probes.DENSITY, (home, calc, settings), strict=True):
