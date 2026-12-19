@@ -107,6 +107,42 @@ CLEAN_SHOTS = ('maps_account', 'maps_cancelled', 'maps_resume', 'maps_relaunch')
 CELL_RESIDUAL_MIN = 0.76
 CELL_RESIDUAL_MAX = 1.60
 NEIGHBOR_DEVIATION_MAX = 0.22
+SATURATION_LEVEL = 250
+SATURATION_MODEL_MIN = 200
+
+
+def _expected_max(baseline, light, factor, cell_x, cell_y, width):
+    luma = baseline * light * factor
+    cell = ((cell_y // 2) * (width // 2) + cell_x // 2) * 2
+    red, green = globe.CHROMA_REF[cell], globe.CHROMA_REF[cell + 1]
+    blue = max(0, 63 - red - green)
+    total = red + green + blue or 1
+    scale = luma * 3 / total
+    return min(255, max(0, round(scale * max(red, green, blue))))
+
+
+def _saturated_area(marked, width, height):
+    seen = bytearray(width * height)
+    largest = 0
+    for start in range(width * height):
+        if not marked[start] or seen[start]:
+            continue
+        stack = [start]
+        seen[start] = 1
+        area = 0
+        while stack:
+            index = stack.pop()
+            area += 1
+            x, y = index % width, index // width
+            for dx, dy in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+                nx, ny = x + dx, y + dy
+                if 0 <= nx < width and 0 <= ny < height:
+                    other = ny * width + nx
+                    if marked[other] and not seen[other]:
+                        seen[other] = 1
+                        stack.append(other)
+        largest = max(largest, area)
+    return largest
 
 
 def check_flow(text):
@@ -230,8 +266,12 @@ def _globe(rgb, page, label, when, locked):
     # Validate the multiplicative day/night illumination at the captured
     # UTC and distinguish the original 50% SSO overlay from normal pages.
     sun = globe.sun_at(when)
+    factor = 0.5 if locked else 1.0
     ratios = []
     cells = []
+    coverage = []
+    saturated_bad = bytearray(width * height)
+    saturated_bad_count = 0
     for index, baseline in enumerate(globe.LUMA_REF):
         if not baseline:
             continue
@@ -239,6 +279,7 @@ def _globe(rgb, page, label, when, locked):
         by = (index // globe.GRID_COLS) * globe.GRID
         observed = []
         lights = []
+        valid_count = saturated_count = bright_count = 0
         for yy in range(by, min(height, by+globe.GRID)):
             for xx in range(bx, min(width, bx+globe.GRID)):
                 if not mask[yy*width+xx]:
@@ -246,12 +287,22 @@ def _globe(rgb, page, label, when, locked):
                 light = globe.lighting(xx, yy, sun)
                 if light is None:
                     continue
+                valid_count += 1
+                expected_max = _expected_max(baseline, light, factor, xx, yy, width)
+                if expected_max >= SATURATION_MODEL_MIN:
+                    bright_count += 1
                 offset = ((y0+yy)*480 + x0+xx)*3
                 pixel = rgb[offset:offset+3]
-                if max(pixel) >= 250:
+                if max(pixel) >= SATURATION_LEVEL:
+                    saturated_count += 1
+                    if expected_max < SATURATION_MODEL_MIN:
+                        saturated_bad[yy*width+xx] = 1
+                        saturated_bad_count += 1
                     continue
                 observed.append((pixel[0] + pixel[1] + pixel[2]) / 3)
                 lights.append(light)
+        if valid_count:
+            coverage.append((valid_count, saturated_count, bright_count, len(observed)))
         if not observed or not lights:
             continue
         expected = baseline * sum(lights) / len(lights)
@@ -259,6 +310,17 @@ def _globe(rgb, page, label, when, locked):
             ratio = (sum(observed) / len(observed)) / expected
             ratios.append(ratio)
             cells.append((index, ratio, len(observed)))
+    if saturated_bad_count:
+        area = _saturated_area(saturated_bad, width, height)
+        require(False, f'saturated PR1.3 Maps globe lighting anomaly pixels={saturated_bad_count} '
+                       f'area={area}')
+    for valid, saturated, bright, observed in coverage:
+        require(saturated <= bright,
+                'PR1.3 Maps globe saturated coverage exceeds lighting model')
+        require(observed >= valid - bright,
+                'PR1.3 Maps globe brightness evidence is missing')
+        require(observed > 0 or bright == valid,
+                'PR1.3 Maps globe brightness evidence is missing')
     require(len(ratios) >= 180, 'incomplete PR1.3 Maps globe lighting')
     _check_local_lighting(cells, locked)
     ratios.sort()

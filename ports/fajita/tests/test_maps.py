@@ -190,6 +190,62 @@ class MapsTests(unittest.TestCase):
         with patch.object(maps, 'LOCKED_PAGE', locked_page), self.assertRaises(ValueError):
             maps.check_locked(region(locked, 290, 2.0), locked_when)
 
+    def test_saturated_globe_regions_and_brightness_evidence(self):
+        x0, y0, x1, y1 = maps.MAPS_GLOBE
+        mask = globe.reference_mask()
+        height, width = y1 - y0, x1 - x0
+        whens = (1797582705, 1797604305)
+        for when in whens:
+            day, day_page = self._synthetic(when, 1.0)
+            locked, locked_page = self._synthetic(when, 0.5)
+            with patch.dict(maps.PAGES, {'maps': day_page}):
+                maps.check_frame('maps', day, when)
+            with patch.object(maps, 'LOCKED_PAGE', locked_page):
+                maps.check_locked(locked, when)
+            def saturate(frame, cx, cy, size, mode='normalize'):
+                result = bytearray(frame)
+                half = size // 2
+                for yy in range(max(0, cy - half), min(height, cy + half)):
+                    for xx in range(max(0, cx - half), min(width, cx + half)):
+                        if not mask[yy][xx]:
+                            continue
+                        offset = ((y0 + yy) * 480 + x0 + xx) * 3
+                        pixel = list(frame[offset:offset + 3])
+                        maximum = max(pixel)
+                        if maximum <= 16:
+                            continue
+                        if mode == 'partial' and (xx + yy) % 2:
+                            continue
+                        if mode == 'high' and maximum < 90:
+                            continue
+                        if mode == 'brighten':
+                            values = [min(255, round(channel * 1.8)) for channel in pixel]
+                        else:
+                            target = 250 if mode == 'soft' else 255
+                            values = [min(255, round(channel * target / maximum))
+                                      for channel in pixel]
+                        result[offset:offset + 3] = bytes(values)
+                return bytes(result)
+            for cx, cy, size in ((145, 145, 32), (105, 95, 48), (185, 190, 64),
+                                 (100, 145, 16)):
+                for mode in (('normalize',) if size != 32 else
+                             ('normalize', 'soft', 'partial', 'high', 'brighten')):
+                    bad = saturate(day, cx, cy, size, mode)
+                    with self.subTest(utc=when, locked=False, pos=(cx, cy), size=size,
+                                      mode=mode), patch.dict(maps.PAGES, {'maps': day_page}):
+                        if mode in ('normalize', 'soft', 'partial', 'high'):
+                            with self.assertRaisesRegex(ValueError, 'saturated PR1.3 Maps globe'):
+                                maps.check_frame('maps', bad, when)
+                        else:
+                            with self.assertRaises(ValueError):
+                                maps.check_frame('maps', bad, when)
+            for cx, cy, size in ((145, 145, 32), (105, 95, 48)):
+                bad = saturate(locked, cx, cy, size)
+                with self.subTest(utc=when, locked=True, pos=(cx, cy), size=size), \
+                        patch.object(maps, 'LOCKED_PAGE', locked_page), \
+                        self.assertRaisesRegex(ValueError, 'saturated PR1.3 Maps globe'):
+                    maps.check_locked(bad, when)
+
     def test_maps_inputs_and_boosted_launch(self):
         for name in ('usr/bin/maps', 'usr/lib/nokia-maps/resource.db',
                      'usr/lib/nokia-maps/initial.cdt', 'usr/lib/nokia-maps/mwconfig',
