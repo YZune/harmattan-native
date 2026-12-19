@@ -152,6 +152,8 @@ def _checked_image(folder, *, check_shader, clock_libs=False):
     power_flags(None if panel else meta['usb_id'], meta.get('wait_on_usb'), meta.get('kernel_power'),
                 meta.get('charge_to', 9))
     init = tree.resolve('init')
+    if meta.get('probe') == 'drive_clean':
+        meta['drive_dispatch_markers'] = drive.dispatch_marker_capability(init)
     import hot_time
     hot_time.verify(tree, meta, folder)
     require((b'DISPLAY_CYCLE down=' in init) == bool(meta.get('display_cycle')),

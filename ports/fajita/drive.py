@@ -102,17 +102,50 @@ def check_account(rgb):
     maps.check_account(rgb)
 
 
-def check_clean_flow(text):
-    require(re.findall(r'^DRIVE clean=absent$', text, re.M) == ['DRIVE clean=absent'],
-            'clean Drive environment was not empty')
-    markers = re.findall(r'^DRIVE dispatch_markers=(\d+)$', text, re.M)
-    require(markers in ([], ['1']), 'wrong Drive dispatch marker tracking record')
-    tracked = markers == ['1']
+# New diagnostic builds emit the drive-clean dispatch markers in init. Older
+# historical images without them remain independently identifiable by the
+# verified init binary digest, never by the report under inspection.
+DISPATCH_MARKER_STRINGS = (
+    b'DRIVE dispatch_markers=1\n',
+    b'DRIVE temp_dispatch pid=%u gone=%d\n',
+)
+LEGACY_INIT = frozenset({
+    '25826c7403a92dfb3d9d42c5e979da60545678df4646f73f1d1740e28cf0fd50',
+    'dc14b66f3494b2497c8eab00ee953e564553ff0a0c41382172ae56d7fe183a9c',
+    '45009c5280fca2df577bbb98bd30168aaf5f55e8928ec2379cfaacb09f438ab5',
+    'e7802adf1349402848e4fe2eccf9aee275377046ad432cbbdd92aabf89474b11',
+    '152f087afe41d2d8329d81812a70a9eedeb8bbc2f277f6501b6d79a9ea1e2842',
+    '17535ff07e0002e503cfe991f748ca9025c916bd2ec8cb299f50d710d9037e89',
+})
+
+
+def dispatch_marker_capability(init):
+    present = [marker in init for marker in DISPATCH_MARKER_STRINGS]
+    if any(present):
+        require(all(present), 'incomplete Drive dispatch marker build capability')
+        return True
+    require(sha(init) in LEGACY_INIT, 'unverified historical Drive build')
+    return False
+
+
+def check_clean_flow(text, tracked):
+    require(type(tracked) is bool, 'missing Drive dispatch marker capability')
+    clean = re.findall(r'^DRIVE clean=absent$', text, re.M)
+    require(clean == ['DRIVE clean=absent'], 'clean Drive environment was not empty')
+    clean_at = text.index('DRIVE clean=absent\n')
+    markers = list(re.finditer(r'^DRIVE dispatch_markers=(\d+)$', text, re.M))
+    if tracked:
+        require([marker[1] for marker in markers] == ['1'],
+                'missing or duplicated Drive dispatch marker record')
+        require(markers[0].start() < clean_at, 'Drive dispatch marker out of order')
+    else:
+        require(not markers, 'Drive dispatch marker record in a legacy build')
     stage_matches = list(re.finditer(
         r'^DRIVE stage=(\w+) pid=([1-9]\d*) window=([0-9a-f]+) '
         r'ovi_pid=([1-9]\d*) ovi_window=([0-9a-f]+)$', text, re.M))
     require([m[1] for m in stage_matches] == ['account', 'resume', 'reopen'],
             'missing, duplicated or reordered Drive lifecycle stage')
+    require(clean_at < stage_matches[0].start(), 'Drive environment record out of order')
     stages = []
     temp_rows = None
     for index, match in enumerate(stage_matches):

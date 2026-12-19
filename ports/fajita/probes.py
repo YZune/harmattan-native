@@ -613,7 +613,7 @@ def check_session(session, text, meta):
     if name == 'drive':
         result['drive'] = drive.check_flow(text)
     if name == 'drive_clean':
-        result['drive'] = drive.check_clean_flow(text)
+        result['drive'] = drive.check_clean_flow(text, meta.get('drive_dispatch_markers'))
     if name == 'office':
         result['office'] = office.check_flow(text)
     if name == 'feeds':
