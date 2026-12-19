@@ -2335,6 +2335,7 @@ static int test_resource_failures(Display *dpy, Window root, EGLDisplay d, EGLCo
 extern int gles_probe_stats(unsigned *client_objects, unsigned *client_bytes,
                             unsigned *worker_objects, unsigned *worker_bytes,
                             unsigned *worker_real);
+extern unsigned gles_probe_internal_cursor(void);
 
 static int buffer_stats(unsigned *co, unsigned *cb, unsigned *wo, unsigned *wb, unsigned *wr) {
     *co = *cb = *wo = *wb = *wr = 0xffffffffu;
@@ -2494,6 +2495,215 @@ static int test_buffer_gc(EGLDisplay d, EGLConfig config) {
              stats_are(co, cb, wo, wb, wr, base_co, base_cb, base_wo, base_wb, base_wr);
     }
     ok = ok && glGetError() == GL_NO_ERROR;
+    ok = ok && eglMakeCurrent(d, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+    ok = ok && eglDestroySurface(d, p1) && eglDestroySurface(d, p2) &&
+         eglDestroyContext(d, c2) && eglDestroyContext(d, c1);
+    (void)eglGetError();
+    return ok;
+}
+
+static GLuint probe_internal_name(unsigned tag, unsigned n) {
+    return 0x7f000000u | (tag << 22) | (n & 0x3fffffu);
+}
+
+static int test_namespace_isolation(EGLDisplay d, EGLConfig config) {
+    int ok = 1;
+    unsigned char px[4];
+    EGLContext c1 = make_context(d, config, EGL_NO_CONTEXT);
+    EGLContext c2 = c1 != EGL_NO_CONTEXT ? make_context(d, config, c1) : EGL_NO_CONTEXT;
+    EGLSurface p1 = make_pbuffer(d, config, 32, 32);
+    EGLSurface p2 = make_pbuffer(d, config, 16, 16);
+    if (c1 == EGL_NO_CONTEXT || c2 == EGL_NO_CONTEXT ||
+        p1 == EGL_NO_SURFACE || p2 == EGL_NO_SURFACE)
+        return 0;
+    ok = ok && eglMakeCurrent(d, p1, p1, c1);
+    glViewport(0, 0, 32, 32);
+    glClearColor(1.0f, 0.0f, 0.0f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+    ok = ok && read_rgba(8, 8, px) && pixel_eq(px, 255, 0, 0, 255);
+    unsigned cursor = gles_probe_internal_cursor();
+    ok = ok && cursor > 1;
+    GLuint tex = 0, rb = 0, fbo = 0;
+    glGenTextures(1, &tex);
+    glGenRenderbuffers(1, &rb);
+    glGenFramebuffers(1, &fbo);
+    ok = ok && tex && rb && fbo &&
+         !glIsTexture(tex) && !glIsRenderbuffer(rb) && !glIsFramebuffer(fbo);
+    glBindTexture(GL_TEXTURE_2D, tex);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 16, 16, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+    ok = ok && glIsTexture(tex);
+    glBindRenderbuffer(GL_RENDERBUFFER, rb);
+    glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT16, 16, 16);
+    ok = ok && glIsRenderbuffer(rb);
+    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex, 0);
+    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, rb);
+    ok = ok && glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+    GLint type = -1, name = -1;
+    glGetFramebufferAttachmentParameteriv(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
+                                          GL_FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE, &type);
+    glGetFramebufferAttachmentParameteriv(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
+                                          GL_FRAMEBUFFER_ATTACHMENT_OBJECT_NAME, &name);
+    ok = ok && type == GL_TEXTURE && name == (GLint)tex;
+    type = name = -1;
+    glGetFramebufferAttachmentParameteriv(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT,
+                                          GL_FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE, &type);
+    glGetFramebufferAttachmentParameteriv(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT,
+                                          GL_FRAMEBUFFER_ATTACHMENT_OBJECT_NAME, &name);
+    ok = ok && type == GL_RENDERBUFFER && name == (GLint)rb;
+    glViewport(0, 0, 16, 16);
+    glClearColor(0.0f, 0.0f, 1.0f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+    ok = ok && read_rgba(4, 4, px) && pixel_eq(px, 0, 0, 255, 255);
+    if (!ok) printf("APPGLTEST ns_block=setup\n");
+    /* Names inside the adapter's internal ranges remain usable by the
+     * application and must never alias pbuffer/FBO backing objects. */
+    unsigned first = cursor > 12 ? cursor - 12 : 1;
+    for (unsigned n = first; n < cursor; ++n) {
+        for (unsigned tag = 1; tag <= 3; ++tag) {
+            GLuint candidate = probe_internal_name(tag, n);
+            glBindTexture(GL_TEXTURE_2D, candidate);
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 4, 4, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+            GLint binding = -1;
+            glGetIntegerv(GL_TEXTURE_BINDING_2D, &binding);
+            ok = ok && binding == (GLint)candidate && glIsTexture(candidate);
+            if (!ok) printf("APPGLTEST ns_block=cand_tex n=%u tag=%u\n", n, tag);
+            GLboolean bv = GL_FALSE;
+            GLfloat fv = -1.0f;
+            glGetBooleanv(GL_TEXTURE_BINDING_2D, &bv);
+            glGetFloatv(GL_TEXTURE_BINDING_2D, &fv);
+            ok = ok && bv == GL_TRUE && fv == (GLfloat)candidate;
+            glBindRenderbuffer(GL_RENDERBUFFER, candidate);
+            glRenderbufferStorage(GL_RENDERBUFFER, GL_RGBA4, 4, 4);
+            glGetIntegerv(GL_RENDERBUFFER_BINDING, &binding);
+            ok = ok && binding == (GLint)candidate && glIsRenderbuffer(candidate);
+            if (!ok) printf("APPGLTEST ns_block=cand_rb n=%u tag=%u\n", n, tag);
+            glBindFramebuffer(GL_FRAMEBUFFER, candidate);
+            glGetIntegerv(GL_FRAMEBUFFER_BINDING, &binding);
+            ok = ok && binding == (GLint)candidate && glIsFramebuffer(candidate);
+            if (!ok) printf("APPGLTEST ns_block=cand_fbo n=%u tag=%u\n", n, tag);
+            glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+            glDeleteFramebuffers(1, &candidate);
+            glDeleteRenderbuffers(1, &candidate);
+            glDeleteTextures(1, &candidate);
+            ok = ok && !glIsFramebuffer(candidate) &&
+                 !glIsRenderbuffer(candidate) && !glIsTexture(candidate);
+        }
+    }
+    ok = ok && glGetError() == GL_NO_ERROR;
+    if (!ok) printf("APPGLTEST ns_block=cand_end\n");
+    /* The pbuffer's own internal backing and FBO are still intact. */
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    glViewport(0, 0, 32, 32);
+    glClearColor(0.0f, 1.0f, 0.0f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+    ok = ok && read_rgba(8, 8, px) && pixel_eq(px, 0, 255, 0, 255);
+    if (!ok) printf("APPGLTEST ns_block=pbuffer_green\n");
+    /* Attaching names of the freshly created pbuffer internals fails
+     * without changing the existing application FBO attachments. */
+    unsigned before = gles_probe_internal_cursor();
+    ok = ok && eglMakeCurrent(d, p2, p2, c1);
+    glViewport(0, 0, 16, 16);
+    glClearColor(1.0f, 0.0f, 0.0f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+    ok = ok && read_rgba(4, 4, px) && pixel_eq(px, 255, 0, 0, 255);
+    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+    glClearColor(0.0f, 0.0f, 1.0f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+    ok = ok && read_rgba(4, 4, px) && pixel_eq(px, 0, 0, 255, 255);
+    for (unsigned n = before; n < before + 6; ++n) {
+        for (unsigned tag = 1; tag <= 3; ++tag) {
+            GLuint candidate = probe_internal_name(tag, n);
+            glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
+                                   GL_TEXTURE_2D, candidate, 0);
+            ok = ok && glGetError() == GL_INVALID_OPERATION;
+            if (!ok) printf("APPGLTEST ns_block=reject_tex n=%u tag=%u\n", n, tag);
+            glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT,
+                                      GL_RENDERBUFFER, candidate);
+            ok = ok && glGetError() == GL_INVALID_OPERATION;
+            if (!ok) printf("APPGLTEST ns_block=reject_rb n=%u tag=%u\n", n, tag);
+            name = -1;
+            glGetFramebufferAttachmentParameteriv(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
+                                                  GL_FRAMEBUFFER_ATTACHMENT_OBJECT_NAME, &name);
+            ok = ok && name == (GLint)tex;
+            name = -1;
+            glGetFramebufferAttachmentParameteriv(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT,
+                                                  GL_FRAMEBUFFER_ATTACHMENT_OBJECT_NAME, &name);
+            ok = ok && name == (GLint)rb;
+            ok = ok && read_rgba(4, 4, px) && pixel_eq(px, 0, 0, 255, 255);
+            if (!ok) printf("APPGLTEST ns_block=reject_state n=%u tag=%u\n", n, tag);
+        }
+    }
+    ok = ok && glGetError() == GL_NO_ERROR;
+    if (!ok) printf("APPGLTEST ns_block=reject_end\n");
+    /* Shared textures and renderbuffers use one name space per share
+     * group, while framebuffer names stay private to each context. */
+    GLint binding = -1;
+    ok = ok && eglMakeCurrent(d, p2, p2, c2);
+    glBindTexture(GL_TEXTURE_2D, tex);
+    glBindRenderbuffer(GL_RENDERBUFFER, rb);
+    glGetIntegerv(GL_TEXTURE_BINDING_2D, &binding);
+    ok = ok && binding == (GLint)tex;
+    glGetIntegerv(GL_RENDERBUFFER_BINDING, &binding);
+    ok = ok && binding == (GLint)rb;
+    /* The same framebuffer name in the shared context is a distinct
+     * object with its own attachments. */
+    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+    glGetIntegerv(GL_FRAMEBUFFER_BINDING, &binding);
+    ok = ok && binding == (GLint)fbo && glIsFramebuffer(fbo) &&
+         glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_INCOMPLETE_MISSING_ATTACHMENT;
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex, 0);
+    ok = ok && glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+    glViewport(0, 0, 16, 16);
+    glClearColor(0.0f, 1.0f, 0.0f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+    ok = ok && read_rgba(4, 4, px) && pixel_eq(px, 0, 255, 0, 255);
+    if (!ok) printf("APPGLTEST ns_block=shared_c2\n");
+    ok = ok && eglMakeCurrent(d, p1, p1, c1);
+    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+    ok = ok && glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+    ok = ok && read_rgba(4, 4, px) && pixel_eq(px, 0, 255, 0, 255);
+    if (!ok) printf("APPGLTEST ns_block=shared_c1\n");
+    /* Deleting a shared name keeps existing storage alive and permits
+     * immediate name reuse as a new object. */
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    glBindTexture(GL_TEXTURE_2D, tex);
+    glDeleteTextures(1, &tex);
+    ok = ok && !glIsTexture(tex);
+    ok = ok && eglMakeCurrent(d, p2, p2, c2);
+    glGetIntegerv(GL_TEXTURE_BINDING_2D, &binding);
+    ok = ok && binding == (GLint)tex && !glIsTexture(tex);
+    if (!ok) printf("APPGLTEST ns_block=delete_shared\n");
+    ok = ok && eglMakeCurrent(d, p1, p1, c1);
+    glBindTexture(GL_TEXTURE_2D, tex);
+    ok = ok && glIsTexture(tex);
+    if (!ok) printf("APPGLTEST ns_block=reuse_is\n");
+    glGetIntegerv(GL_TEXTURE_BINDING_2D, &binding);
+    ok = ok && binding == (GLint)tex;
+    if (!ok) printf("APPGLTEST ns_block=reuse_bind=%d %d\n", (int)binding, (int)tex);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 8, 8, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+    GLenum reuse_err = glGetError();
+    ok = ok && reuse_err == GL_NO_ERROR;
+    if (!ok) printf("APPGLTEST ns_block=reuse_gl=%d\n", (int)reuse_err);
+    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+    GLenum reuse_status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
+    ok = ok && reuse_status == GL_FRAMEBUFFER_COMPLETE;
+    if (!ok) printf("APPGLTEST ns_block=reuse_fbo=%x\n", (unsigned)reuse_status);
+    ok = ok && read_rgba(4, 4, px) && pixel_eq(px, 0, 255, 0, 255);
+    if (!ok) printf("APPGLTEST ns_block=reuse_px=%u,%u,%u,%u\n", px[0], px[1], px[2], px[3]);
+    if (!ok) printf("APPGLTEST ns_block=reuse\n");
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    glBindTexture(GL_TEXTURE_2D, 0);
+    glDeleteTextures(1, &tex);
+    glDeleteRenderbuffers(1, &rb);
+    glDeleteFramebuffers(1, &fbo);
+    ok = ok && glGetError() == GL_NO_ERROR;
+    ok = ok && eglMakeCurrent(d, p2, p2, c2) && glIsFramebuffer(fbo);
+    glDeleteFramebuffers(1, &fbo);
     ok = ok && eglMakeCurrent(d, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
     ok = ok && eglDestroySurface(d, p1) && eglDestroySurface(d, p2) &&
          eglDestroyContext(d, c2) && eglDestroyContext(d, c1);
@@ -3286,7 +3496,8 @@ int main(int argc, char **argv) {
          test_framebuffer_cache(dpy, root, egld, config) &&
          test_swap_validation(dpy, root, egld, config) &&
          test_resource_failures(dpy, root, egld, config) &&
-         test_buffer_gc(egld, config);
+         test_buffer_gc(egld, config) &&
+         test_namespace_isolation(egld, config);
     if (!ok)
         printf("APPGLTEST surfaces_failed\n");
     screen_ready(ok);

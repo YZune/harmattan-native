@@ -472,7 +472,7 @@ int gles_probe_stats(unsigned *client_objects, unsigned *client_bytes,
             bytes += g->buffers[k].size;
         }
     }
-    record(OP_ProbeStats, 0);
+    record(OP_ProbeStats, 0)->arg[0] = 0;
     submit();
     if (channel->length != 12)
         return 0;
@@ -489,6 +489,18 @@ int gles_probe_stats(unsigned *client_objects, unsigned *client_bytes,
     if (worker_real)
         *worker_real = values[2];
     return 1;
+}
+
+unsigned gles_probe_internal_cursor(void) {
+    GL_GUARD;
+    if (!channel)
+        return 0;
+    record(OP_ProbeStats, 0)->arg[0] = 1;
+    submit();
+    unsigned cursor = 0;
+    if (channel->length == 4)
+        memcpy(&cursor, channel->reply, 4);
+    return cursor;
 }
 
 void gles_egl_release_thread(void) {
