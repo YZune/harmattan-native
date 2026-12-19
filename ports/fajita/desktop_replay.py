@@ -234,6 +234,9 @@ KEY_ALPHA_BACKSTEP = 8
 KEY_MAX_COLOUR = 0x60
 KEY_SLIDE_MIN = 150
 KEY_SLIDE_MAX = 700
+KEY_FRAME_MIN_GAP = 12
+KEY_SKIP_DISPLAY_LAG = 50
+KEY_DISPLAY_CATCHUP = 50
 BOOK_SETTLE_MIN = 1500
 BOOK_SETTLE_MAX = 2300
 DISPLAY_FINAL_MIN = 1200
@@ -363,6 +366,10 @@ def check_keyboard_sources(text):
         for index in range(3):
             require(second[index][0] + KEY_ALPHA_BACKSTEP >= first[index][0],
                     'Maliit keyboard animation alpha regressed')
+    animation_times = [ms for ms, _ in key_frames if paint_ms <= ms <= settle_ms]
+    for first, second in zip(animation_times, animation_times[1:]):
+        require(second - first >= KEY_FRAME_MIN_GAP,
+                'Maliit keyboard animation frames too close')
 
     books = re.findall(r'^WM book_frame=(\d+) ms=(\d+) book=([0-9a-f,]{20})$', text, re.M)
     require(len(books) >= 2 and [int(b[0]) for b in books] == list(range(len(books))),
@@ -480,22 +487,43 @@ def check_keyboard_sources(text):
 
     book_states = [(ms, _rgb3(book)) for ms, book in book_frames]
     display_states = [(ms, _display_rgb(display)) for ms, display in display_frames]
-    for ms, keys in key_frames:
-        if keys in (KEY_BLACK, KEY_TRANSPARENT):
+    key_states = [(ms, _key_pixels(keys)) for ms, keys in key_frames]
+
+    def has_composite(keys, ms):
+        pixels = _key_pixels(keys)
+        return any(display_ms >= ms and
+                   any(book_ms <= display_ms and
+                       _composite_key(pixels, book_rgb) == rgb
+                       for book_ms, book_rgb in book_states)
+                   for display_ms, rgb in display_states)
+
+    def display_explained(display_ms, rgb):
+        return any(key_ms <= display_ms and
+                   any(book_ms <= display_ms and
+                       _composite_key(key_pixels, book_rgb) == rgb
+                       for book_ms, book_rgb in book_states)
+                   for key_ms, key_pixels in key_states)
+
+    matched = [keys in (KEY_BLACK, KEY_TRANSPARENT) or has_composite(keys, ms)
+               for ms, keys in key_frames]
+    for index, (ms, keys) in enumerate(key_frames):
+        if matched[index]:
             continue
-        matched = False
+        # The display edge is sampled on change at roughly one frame. A
+        # genuine 16 ms source animation tick can fall between two display
+        # samples; it is still bounded by matched neighbours, the minimum
+        # animation spacing and the surrounding composited display frames.
+        require((0 < index < len(key_frames) - 1 and
+                 ms != paint_ms and ms < settle_ms and
+                 matched[index - 1] and matched[index + 1]),
+                'Maliit source animation frame has no matching composite')
+        next_ms = key_frames[index + 1][0]
+        require(any(ms <= display_ms < next_ms for display_ms, _ in display_states),
+                'Maliit source animation frame has no matching composite')
         for display_ms, rgb in display_states:
-            if display_ms < ms:
-                continue
-            for book_ms, book_rgb in book_states:
-                if book_ms > display_ms:
-                    continue
-                if _composite_key(_key_pixels(keys), book_rgb) == rgb:
-                    matched = True
-                    break
-            if matched:
-                break
-        require(matched, 'Maliit source animation frame has no matching composite')
+            if ms <= display_ms <= next_ms + KEY_SKIP_DISPLAY_LAG:
+                require(display_explained(display_ms, rgb),
+                        'Maliit source animation frame has no matching composite')
 
     edges = re.findall(r'^WM key_edge=(.*)$', text, re.M)
     require(len(edges) == 8, 'missing keyboard samples')
@@ -517,10 +545,18 @@ def check_keyboard_sources(text):
         previous = ms
         last_keys = [value for stamp, value in key_frames if stamp <= ms]
         require(last_keys and last_keys[-1] == keys, 'unmatched Maliit keyboard sample')
-        require(any(book_ms <= ms and
-                    _composite_key(_key_pixels(keys), book_rgb) == _display_rgb(display)
-                    for book_ms, book_rgb in book_states),
-                'Maliit keyboard source does not compose to display sample')
+        direct = any(book_ms <= ms and
+                     _composite_key(_key_pixels(keys), book_rgb) == _display_rgb(display)
+                     for book_ms, book_rgb in book_states)
+        if not direct:
+            # The sampled display can still show the previous frame for a few
+            # milliseconds after a source change; the next recorded display
+            # frame must show the sample's own source over its background.
+            expected = _composite_key(_key_pixels(keys), _rgb3(book))
+            later = [(stamp, value) for stamp, value in display_frames if stamp > ms]
+            require(later and later[0][0] - ms <= KEY_DISPLAY_CATCHUP and
+                    _display_rgb(later[0][1]) == expected,
+                    'Maliit keyboard source does not compose to display sample')
         if i == 1:
             if keys != KEY_SETTLED:
                 require(ms < settle_ms, 'unsettled first sample after completion')

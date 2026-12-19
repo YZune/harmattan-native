@@ -275,6 +275,24 @@ class Desktop(unittest.TestCase):
             return '\n'.join(lines) + '\n'
         base = report()
         replay.check_keyboard_sources(base)
+        # A 16 ms source animation tick can fall between two display samples;
+        # the surrounding composited frames must still explain the interval.
+        skipped_display = [item for item in display_frames if item[0] != 30513]
+        replay.check_keyboard_sources(report(displays=skipped_display))
+        # A fixed sample taken just before the display catches up to the
+        # settled source is accepted when the next recorded display frame
+        # shows that source over the sampled background.
+        lag_keys = key_frames[:-1] + [(30815, settled)]
+        lag_samples = list(sample_data)
+        lag_samples[0] = (30818, settled, old, early)
+        replay.check_keyboard_sources(report(keys=lag_keys, samples=lag_samples))
+        # A forged intermediate frame must not hide behind a skipped display
+        # interval: the display frame that showed the real source is left
+        # unexplained by every remaining source and background state.
+        forged_mid = list(key_frames)
+        forged_mid[3] = (30496, '00000000,ff404040,00000000')
+        with self.subTest(forged='intermediate'), self.assertRaises(ValueError):
+            replay.check_keyboard_sources(report(keys=forged_mid))
         # Fixed samples may land on the original slide frame, on the settled
         # keyboard after the early composite, or on an intermediate fade.
         settled_sample = list(sample_data)
