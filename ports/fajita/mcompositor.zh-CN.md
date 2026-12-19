@@ -21,6 +21,9 @@
 - [EGL 驱动](egl_pixmap.h)向原版资源管理器提供原生像素图和 GL 纹理图像。释放 EGL 句柄后，每个纹理绑定仍保留来源。只有确认由 XComposite 命名的窗口缓冲区才可以在独立的 XDamage 区域为空时跳过读取。复制前先清空该区域。共享内存中的时钟可以在没有 X 请求时变化，因此其他像素图每帧首次使用时仍逐像素比较。[双客户端测试](tests/upload.h)覆盖两条路径、上传中重绘、独立纹理绑定、两种色深、大图和直接写共享内存。
 
 第三轮 Review 后，合成器与应用桥接共用的 EGL 客户端和 worker 按线程维护当前绑定与错误状态，对当前表面和上下文执行带标签代际句柄的延迟销毁，支持同一 display 的 terminate 与重初始化、GLES2 默认帧缓冲查询语义、跨共享组 pbuffer 像素交接及 ES2 共享缓冲区删除与名称复用规则，详见[应用级 GLES](services.zh-CN.md#应用级-gles)。这些修改位于通用库；最终 AppGL、Maps 与标准桌面构建都核对为包含完全相同的 `libGLESv2.so`、EGL 适配层和 `gles-worker` 哈希；只有 Motion 与 Power 诊断构建按已记录的 `MOTION_CHECK`/`POWER_CHECK` 插桩在这两个二进制中带有计时差异。
+
+第四轮 Review 后，合成器与应用共用的 EGL 客户端和 worker 增加严格的 `eglSwapBuffers` draw 表面校验、可恢复资源失败回传、draw/read framebuffer 缓存跟踪、跨上下文/共享组的 pbuffer 24 位深度与 8 位模板保持、最后引用 Buffer 回收以及独立的应用纹理/renderbuffer/framebuffer 名称隔离，详见[应用级 GLES](services.zh-CN.md#应用级-gles)。Settings `--ui-check` 构建仅在 `SETTINGS_CHECK` 下使用 64 KiB 报告缓冲和 `UI_SECONDS + 12` 桥接寿命预算，以容纳完整 sheet 跟踪与最终 Home 拖动。最终基础构建、合成器与 worker 哈希一致，仅有已记录的 `MOTION_CHECK`、`POWER_CHECK`/常驻与 `PROBE_APPGL` worker 差异；`v476 --ui-check` 通过完整验收。
+
 - [纹理传输](texture_rows.h)保留 X 行序及预乘透明度，交换红蓝通道，24 位源设为不透明。状态纹理和 22 级阴影均按原生像素图传输。去掉 Qt 往返转换后，菜单文字的部分抗锯齿像素单通道变化一级。用原版 Swipe 渐变数据独立核对阴影方向。
 - [光栅适配](raster.cpp)让旋转 90 度后像素对齐的图像保持清晰，在 Qt 重绘前清空半透明视口的失效区域。[Home](paint.cpp)保留原版裁剪路径和按钮素材，四种任务预览布局分别与 Qt 核对 GPU 结果。整个状态菜单由原版[系统界面](sysuid.py)绘制。
 - 拖动时[显示桥](bridge.c)按节拍读取画面，继续处理输入，避免旧帧积压。松手后由[合成器换帧通知](damage.h)和 XDamage 直接唤醒。否则 Qt 每 16 毫秒更新一次动画，可能在 60 Hz 轮询间隔内连续换帧。窗口变换和动画时序仍由原版扩展决定。
