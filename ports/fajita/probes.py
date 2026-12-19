@@ -98,17 +98,18 @@ SEARCH_CLIENTS = {
 }
 
 
-# Match all search body pixels except the two-pixel caret and the
-# variable date in the Calendar result. Restored Accounts UI adds its
-# original desktop entry ahead of Browser, so Calendar is now the fourth
-# visible application. Home checks the day itself.
-SEARCH_DATE = (381, 417, 23, 73)
+# Match all search body pixels except the two-pixel caret and the live
+# Calendar date glyph including its rendered page-curl shadow. Restored
+# Accounts UI adds its original desktop entry ahead of Browser, so
+# Calendar is now the fourth visible application. Home checks the day
+# itself.
+SEARCH_DATE = (380, 425, 20, 82)
 SEARCH_PAGES = {
-    'search': (32, '8eef9ad11d84f93836a07d7d594734e71104173ba9782cedfbdef532a5a9e5a5'),
+    'search': (32, '82c45fc774113837f7a35ae515d8b13d79c4670f32c19ada42fc793c3c8ced82'),
     'matches': (95, 'cd16b179f44c1895259dcb18fffb51a21bb1ed2ce65eeefa0845d6eb3c765bc7'),
     'card': (None, '2d69092c6a78a2d5aaa31d347e33cea7a60be8a477a1a4d44a471d719948fc42'),
     'person': (65, '3316b9a65790f38683fd302634bde0e43140137f5c90183ba6d2064304522fc0'),
-    'resumed': (32, '0702c4b7d9bc0be91a017b8b718649983b74c64c098eb66b1d89a33d22688f48'),
+    'resumed': (32, '0f3a819ce704d994efa34a49df4cebf4059ac35e8d77d4e4480725f1d1b314bf'),
 }
 
 
