@@ -455,6 +455,42 @@ int gles_egl_make_current(unsigned context, unsigned draw, unsigned read, unsign
     return 1;
 }
 
+int gles_probe_stats(unsigned *client_objects, unsigned *client_bytes,
+                     unsigned *worker_objects, unsigned *worker_bytes, unsigned *worker_real) {
+    GL_GUARD;
+    if (!channel)
+        return 0;
+    unsigned objects = 0, bytes = 0;
+    for (unsigned i = 0; i < GL_GROUPS; ++i) {
+        struct client_group *g = &groups[i];
+        if (!g->live)
+            continue;
+        for (unsigned k = 0; k < g->count; ++k) {
+            if (!g->buffers[k].named && !g->buffers[k].token)
+                continue;
+            ++objects;
+            bytes += g->buffers[k].size;
+        }
+    }
+    record(OP_ProbeStats, 0);
+    submit();
+    if (channel->length != 12)
+        return 0;
+    unsigned values[3];
+    memcpy(values, channel->reply, sizeof values);
+    if (client_objects)
+        *client_objects = objects;
+    if (client_bytes)
+        *client_bytes = bytes;
+    if (worker_objects)
+        *worker_objects = values[0];
+    if (worker_bytes)
+        *worker_bytes = values[1];
+    if (worker_real)
+        *worker_real = values[2];
+    return 1;
+}
+
 void gles_egl_release_thread(void) {
     GL_GUARD;
     if (!channel)
@@ -573,6 +609,8 @@ static void remember_buffer(unsigned target, unsigned id) {
         c->vertex_buffer = token;
     else
         c->index_buffer = token;
+    if (g)
+        buffer_gc(g);
 }
 
 static void deleted_buffers(int count, const unsigned *ids) {
@@ -941,6 +979,9 @@ void glVertexAttribPointer(unsigned i, int size, unsigned type, GLboolean normal
     a->normalized = normalized;
     a->stride = stride;
     a->pointer = pointer;
+    struct client_group *g = group_of(c->group);
+    if (g)
+        buffer_gc(g);
     unsigned *arg = record(OP_VertexAttribPointer, 0)->arg;
     arg[0] = i;
     arg[1] = a->size;

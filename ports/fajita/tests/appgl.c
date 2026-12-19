@@ -2332,6 +2332,175 @@ static int test_resource_failures(Display *dpy, Window root, EGLDisplay d, EGLCo
     return ok;
 }
 
+extern int gles_probe_stats(unsigned *client_objects, unsigned *client_bytes,
+                            unsigned *worker_objects, unsigned *worker_bytes,
+                            unsigned *worker_real);
+
+static int buffer_stats(unsigned *co, unsigned *cb, unsigned *wo, unsigned *wb, unsigned *wr) {
+    *co = *cb = *wo = *wb = *wr = 0xffffffffu;
+    return gles_probe_stats(co, cb, wo, wb, wr);
+}
+
+static int stats_are(unsigned co, unsigned cb, unsigned wo, unsigned wb, unsigned wr,
+                     unsigned eco, unsigned ecb, unsigned ewo, unsigned ewb, unsigned ewr) {
+    return co == eco && cb == ecb && wo == ewo && wb == ewb && wr == ewr;
+}
+
+static int test_buffer_gc(EGLDisplay d, EGLConfig config) {
+    int ok = 1;
+    static unsigned char payload[64 * 1024];
+    for (unsigned i = 0; i < sizeof payload; ++i)
+        payload[i] = (unsigned char)(i * 37 + 11);
+    EGLContext c1 = make_context(d, config, EGL_NO_CONTEXT);
+    EGLContext c2 = c1 != EGL_NO_CONTEXT ? make_context(d, config, c1) : EGL_NO_CONTEXT;
+    EGLSurface p1 = make_pbuffer(d, config, 32, 32);
+    EGLSurface p2 = make_pbuffer(d, config, 32, 32);
+    if (c1 == EGL_NO_CONTEXT || c2 == EGL_NO_CONTEXT ||
+        p1 == EGL_NO_SURFACE || p2 == EGL_NO_SURFACE)
+        return 0;
+    ok = ok && eglMakeCurrent(d, p1, p1, c1);
+    unsigned co = 0, cb = 0, wo = 0, wb = 0, wr = 0;
+    ok = ok && buffer_stats(&co, &cb, &wo, &wb, &wr);
+    const unsigned base_co = co, base_cb = cb, base_wo = wo, base_wb = wb, base_wr = wr;
+    const GLsizeiptr size = (GLsizeiptr)sizeof payload;
+    /* Binding zero releases a deleted shared ARRAY_BUFFER's last reference. */
+    for (int round = 0; round < 32 && ok; ++round) {
+        GLuint name = 0;
+        glGenBuffers(1, &name);
+        glBindBuffer(GL_ARRAY_BUFFER, name);
+        glBufferData(GL_ARRAY_BUFFER, size, payload, GL_STATIC_DRAW);
+        GLint binding = -1, stored = 0;
+        glGetIntegerv(GL_ARRAY_BUFFER_BINDING, &binding);
+        glGetBufferParameteriv(GL_ARRAY_BUFFER, GL_BUFFER_SIZE, &stored);
+        ok = ok && name && binding == (GLint)name && stored == size;
+        ok = ok && buffer_stats(&co, &cb, &wo, &wb, &wr) &&
+             stats_are(co, cb, wo, wb, wr, base_co + 1, base_cb + (unsigned)size,
+                       base_wo + 1, base_wb + (unsigned)size, base_wr + 1);
+        ok = ok && eglMakeCurrent(d, p2, p2, c2);
+        glBindBuffer(GL_ARRAY_BUFFER, name);
+        glGetBufferParameteriv(GL_ARRAY_BUFFER, GL_BUFFER_SIZE, &stored);
+        ok = ok && stored == size;
+        ok = ok && eglMakeCurrent(d, p1, p1, c1);
+        glDeleteBuffers(1, &name);
+        glGetIntegerv(GL_ARRAY_BUFFER_BINDING, &binding);
+        ok = ok && !glIsBuffer(name) && binding == 0;
+        ok = ok && buffer_stats(&co, &cb, &wo, &wb, &wr) &&
+             stats_are(co, cb, wo, wb, wr, base_co + 1, base_cb + (unsigned)size,
+                       base_wo + 1, base_wb + (unsigned)size, base_wr + 1);
+        ok = ok && eglMakeCurrent(d, p2, p2, c2);
+        glBindBuffer(GL_ARRAY_BUFFER, 0);
+        ok = ok && buffer_stats(&co, &cb, &wo, &wb, &wr) &&
+             stats_are(co, cb, wo, wb, wr, base_co, base_cb, base_wo, base_wb, base_wr);
+    }
+    /* Replacing ARRAY_BUFFER releases the old deleted object immediately. */
+    for (int round = 0; round < 32 && ok; ++round) {
+        GLuint old = 0, next = 0;
+        ok = ok && eglMakeCurrent(d, p1, p1, c1);
+        glGenBuffers(1, &old);
+        glBindBuffer(GL_ARRAY_BUFFER, old);
+        glBufferData(GL_ARRAY_BUFFER, size, payload, GL_STATIC_DRAW);
+        ok = ok && eglMakeCurrent(d, p2, p2, c2) && old;
+        glBindBuffer(GL_ARRAY_BUFFER, old);
+        ok = ok && eglMakeCurrent(d, p1, p1, c1);
+        glDeleteBuffers(1, &old);
+        ok = ok && eglMakeCurrent(d, p2, p2, c2);
+        glGenBuffers(1, &next);
+        glBindBuffer(GL_ARRAY_BUFFER, next);
+        glBufferData(GL_ARRAY_BUFFER, size / 2, payload, GL_STATIC_DRAW);
+        GLint stored = 0;
+        glGetBufferParameteriv(GL_ARRAY_BUFFER, GL_BUFFER_SIZE, &stored);
+        ok = ok && next && stored == size / 2;
+        ok = ok && buffer_stats(&co, &cb, &wo, &wb, &wr) &&
+             stats_are(co, cb, wo, wb, wr, base_co + 1, base_cb + (unsigned)(size / 2),
+                       base_wo + 1, base_wb + (unsigned)(size / 2), base_wr + 1);
+        glDeleteBuffers(1, &next);
+        ok = ok && buffer_stats(&co, &cb, &wo, &wb, &wr) &&
+             stats_are(co, cb, wo, wb, wr, base_co, base_cb, base_wo, base_wb, base_wr);
+    }
+    /* ELEMENT_ARRAY_BUFFER bind zero and replacement release the object. */
+    for (int round = 0; round < 32 && ok; ++round) {
+        GLuint first = 0, second = 0;
+        ok = ok && eglMakeCurrent(d, p1, p1, c1);
+        glGenBuffers(1, &first);
+        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, first);
+        glBufferData(GL_ELEMENT_ARRAY_BUFFER, size, payload, GL_STATIC_DRAW);
+        ok = ok && eglMakeCurrent(d, p2, p2, c2) && first;
+        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, first);
+        ok = ok && eglMakeCurrent(d, p1, p1, c1);
+        glDeleteBuffers(1, &first);
+        ok = ok && eglMakeCurrent(d, p2, p2, c2);
+        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
+        ok = ok && buffer_stats(&co, &cb, &wo, &wb, &wr) &&
+             stats_are(co, cb, wo, wb, wr, base_co, base_cb, base_wo, base_wb, base_wr);
+        ok = ok && eglMakeCurrent(d, p1, p1, c1);
+        glGenBuffers(1, &first);
+        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, first);
+        glBufferData(GL_ELEMENT_ARRAY_BUFFER, size, payload, GL_STATIC_DRAW);
+        ok = ok && eglMakeCurrent(d, p2, p2, c2) && first;
+        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, first);
+        ok = ok && eglMakeCurrent(d, p1, p1, c1);
+        glDeleteBuffers(1, &first);
+        ok = ok && eglMakeCurrent(d, p2, p2, c2);
+        glGenBuffers(1, &second);
+        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, second);
+        glBufferData(GL_ELEMENT_ARRAY_BUFFER, size / 4, payload, GL_STATIC_DRAW);
+        glDeleteBuffers(1, &second);
+        ok = ok && buffer_stats(&co, &cb, &wo, &wb, &wr) &&
+             stats_are(co, cb, wo, wb, wr, base_co, base_cb, base_wo, base_wb, base_wr);
+    }
+    /* Replacing the vertex attribute reference releases the last holder. */
+    for (int round = 0; round < 32 && ok; ++round) {
+        GLuint name = 0;
+        ok = ok && eglMakeCurrent(d, p1, p1, c1);
+        glGenBuffers(1, &name);
+        glBindBuffer(GL_ARRAY_BUFFER, name);
+        glBufferData(GL_ARRAY_BUFFER, size, payload, GL_STATIC_DRAW);
+        ok = ok && eglMakeCurrent(d, p2, p2, c2) && name;
+        glBindBuffer(GL_ARRAY_BUFFER, name);
+        glVertexAttribPointer(0, 4, GL_FLOAT, GL_FALSE, 16, (const void *)0);
+        glBindBuffer(GL_ARRAY_BUFFER, 0);
+        GLint binding = -1;
+        glGetVertexAttribiv(0, GL_VERTEX_ATTRIB_ARRAY_BUFFER_BINDING, &binding);
+        ok = ok && binding == (GLint)name;
+        ok = ok && eglMakeCurrent(d, p1, p1, c1);
+        glDeleteBuffers(1, &name);
+        ok = ok && buffer_stats(&co, &cb, &wo, &wb, &wr) &&
+             stats_are(co, cb, wo, wb, wr, base_co + 1, base_cb + (unsigned)size,
+                       base_wo + 1, base_wb + (unsigned)size, base_wr + 1);
+        ok = ok && eglMakeCurrent(d, p2, p2, c2);
+        glVertexAttribPointer(0, 4, GL_FLOAT, GL_FALSE, 16, (const void *)0);
+        ok = ok && buffer_stats(&co, &cb, &wo, &wb, &wr) &&
+             stats_are(co, cb, wo, wb, wr, base_co, base_cb, base_wo, base_wb, base_wr);
+    }
+    /* Destroying a context holding the last reference reclaims all storage. */
+    for (int round = 0; round < 16 && ok; ++round) {
+        EGLContext extra = make_context(d, config, c1);
+        EGLSurface surface = make_pbuffer(d, config, 32, 32);
+        GLuint name = 0;
+        ok = ok && extra != EGL_NO_CONTEXT && surface != EGL_NO_SURFACE &&
+             eglMakeCurrent(d, p1, p1, c1);
+        glGenBuffers(1, &name);
+        glBindBuffer(GL_ARRAY_BUFFER, name);
+        glBufferData(GL_ARRAY_BUFFER, size, payload, GL_STATIC_DRAW);
+        ok = ok && eglMakeCurrent(d, surface, surface, extra) && name;
+        glBindBuffer(GL_ARRAY_BUFFER, name);
+        ok = ok && eglMakeCurrent(d, p1, p1, c1);
+        glDeleteBuffers(1, &name);
+        ok = ok && buffer_stats(&co, &cb, &wo, &wb, &wr) &&
+             stats_are(co, cb, wo, wb, wr, base_co + 1, base_cb + (unsigned)size,
+                       base_wo + 1, base_wb + (unsigned)size, base_wr + 1);
+        ok = ok && eglDestroyContext(d, extra) && eglDestroySurface(d, surface);
+        ok = ok && buffer_stats(&co, &cb, &wo, &wb, &wr) &&
+             stats_are(co, cb, wo, wb, wr, base_co, base_cb, base_wo, base_wb, base_wr);
+    }
+    ok = ok && glGetError() == GL_NO_ERROR;
+    ok = ok && eglMakeCurrent(d, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+    ok = ok && eglDestroySurface(d, p1) && eglDestroySurface(d, p2) &&
+         eglDestroyContext(d, c2) && eglDestroyContext(d, c1);
+    (void)eglGetError();
+    return ok;
+}
+
 static int viewport_is(int w, int h) {
     GLint vp[6] = {0, 0, 0, 0, 0x13579, -0x2468};
     glGetIntegerv(GL_VIEWPORT, vp);
@@ -3116,7 +3285,8 @@ int main(int argc, char **argv) {
          test_default_framebuffer(egld, config, win) &&
          test_framebuffer_cache(dpy, root, egld, config) &&
          test_swap_validation(dpy, root, egld, config) &&
-         test_resource_failures(dpy, root, egld, config);
+         test_resource_failures(dpy, root, egld, config) &&
+         test_buffer_gc(egld, config);
     if (!ok)
         printf("APPGLTEST surfaces_failed\n");
     screen_ready(ok);

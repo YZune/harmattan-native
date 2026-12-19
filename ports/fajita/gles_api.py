@@ -126,7 +126,7 @@ def generate(folder):
     names += [prefix + kind for kind in OBJECTS for prefix in ('Gen', 'Delete')]
     ops = (['Start', 'Swap', 'Terminate', 'CreateContext', 'DestroyContext',
         'CreateSurface', 'DestroySurface', 'MakeCurrent',
-        'ImageCreate', 'ImageDestroy', 'ImageTarget'] + names)
+        'ImageCreate', 'ImageDestroy', 'ImageTarget'] + names + ['ProbeStats'])
     (folder/'gles_ops.h').write_text('enum gles_op {\n'+''.join(f'    OP_{n},\n' for n in ops)+'};\n')
     client, server = [], []
     for name, args, result in calls():

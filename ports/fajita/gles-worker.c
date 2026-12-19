@@ -659,8 +659,13 @@ static void destroy_context_internal(struct w_context *ctx) {
     if (g) {
         worker_buffer_gc(g, 1);
         if (--g->users == 0) {
-            for (unsigned i = 0; i < g->nbuf; ++i)
+            for (unsigned i = 0; i < g->nbuf; ++i) {
+                if (g->buffers[i].real) {
+                    GLuint real = g->buffers[i].real;
+                    glDeleteBuffers(1, &real);
+                }
                 free(g->buffers[i].data);
+            }
             free(g->buffers);
             memset(g, 0, sizeof *g);
             /* The share group is gone; drop its surface backings. */
@@ -929,6 +934,7 @@ static int worker_bind_buffer(struct w_context *ctx, unsigned target, unsigned n
         else
             ctx->index_buffer = 0;
         glBindBuffer(target, 0);
+        worker_buffer_gc(find_group(ctx->group), 1);
         return 1;
     }
     struct w_group *g = find_group(ctx->group);
@@ -947,6 +953,7 @@ static int worker_bind_buffer(struct w_context *ctx, unsigned target, unsigned n
         ctx->vertex_buffer = b->id;
     else
         ctx->index_buffer = b->id;
+    worker_buffer_gc(g, 1);
     return 1;
 }
 
@@ -1078,6 +1085,28 @@ static int dispatch(const struct gl_packet *p, const void *data) {
     case OP_Start:
         channel->result = (unsigned)swap_segment + 1;
         return 1;
+    case OP_ProbeStats: {
+        if (bytes)
+            return 0;
+#ifdef PROBE_APPGL
+        unsigned objects = 0, stored = 0, real = 0;
+        for (unsigned i = 0; i < GL_GROUPS; ++i) {
+            if (!wgroups[i].live)
+                continue;
+            for (unsigned j = 0; j < wgroups[i].nbuf; ++j) {
+                ++objects;
+                stored += wgroups[i].buffers[j].size;
+                real += wgroups[i].buffers[j].real != 0;
+            }
+        }
+        unsigned reply[3] = {objects, stored, real};
+        memcpy(channel->reply, reply, sizeof reply);
+        channel->length = sizeof reply;
+        return 1;
+#else
+        return worker_failure(EGL_BAD_ACCESS);
+#endif
+    }
     case OP_GetError: {
         GLenum err = glGetError();
         if (!err && current_ctx && current_ctx->synthetic_error) {
@@ -1579,6 +1608,7 @@ static int dispatch(const struct gl_packet *p, const void *data) {
             glBindBuffer(GL_ARRAY_BUFFER, b->real);
             glVertexAttribPointer(i, (GLint)size, type, (GLboolean)a[3],
                                   (GLsizei)stride, (const void *)(uintptr_t)a[6]);
+            worker_buffer_gc(g, 1);
             return 1;
         }
         at->buffer = 0;
@@ -1589,6 +1619,7 @@ static int dispatch(const struct gl_packet *p, const void *data) {
         glVertexAttribPointer(i, (GLint)size, type, (GLboolean)a[3], (GLsizei)stride,
                               mode == GL_ATTRIB_DATA ? (const void *)at->words : NULL);
         restore_raw_array_binding(ctx);
+        worker_buffer_gc(find_group(ctx->group), 1);
         return 1;
     }
     case OP_DrawArrays:
