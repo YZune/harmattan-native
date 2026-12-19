@@ -6,6 +6,41 @@ import unittest
 from replay_script import script
 from unittest.mock import patch
 
+def _keyboard_insert_display(text, when_ms, value):
+    inserted = False
+    number = 0
+    out = []
+    for line in text.splitlines():
+        match = re.fullmatch(r'WM display_frame=\d+ ms=(\d+) display=([0-9a-f,]{20})', line)
+        if match and not inserted and int(match.group(1)) > when_ms:
+            out.append(f'WM display_frame={number} ms={when_ms} display={value}')
+            number += 1
+            inserted = True
+        if match:
+            out.append(f'WM display_frame={number} ms={match.group(1)} display={match.group(2)}')
+            number += 1
+        else:
+            out.append(line)
+    if not inserted:
+        out.append(f'WM display_frame={number} ms={when_ms} display={value}')
+    return '\n'.join(out) + '\n'
+
+
+def _keyboard_drop_displays(text, dropped):
+    number = 0
+    out = []
+    for line in text.splitlines():
+        match = re.fullmatch(r'WM display_frame=(\d+) ms=\d+ display=[0-9a-f,]{20}', line)
+        if match and int(match.group(1)) in dropped:
+            continue
+        if match:
+            out.append(re.sub(r'^WM display_frame=\d+', f'WM display_frame={number}', line))
+            number += 1
+        else:
+            out.append(line)
+    return '\n'.join(out) + '\n'
+
+
 SRC = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SRC))
 
@@ -279,10 +314,10 @@ class Desktop(unittest.TestCase):
         # the surrounding composited frames must still explain the interval.
         skipped_display = [item for item in display_frames if item[0] != 30513]
         replay.check_keyboard_sources(report(displays=skipped_display))
-        # The early keyboard state can start with the lower Contacts edge
-        # (f0f0f0) before the background reaches f3f3f3; that later early
-        # frame is still a recorded source/background composite.
-        early_display = sorted(display_frames + [(30579, '030303,1c1c1c,f0f0f0')])
+        # The early keyboard state can still show the previous Contacts
+        # background (f2f2f2 was recorded at 30562 and is superseded within
+        # the 25 ms bound at 30579); the source and background are valid.
+        early_display = sorted(display_frames + [(30580, '030303,1c1c1c,f2f2f2')])
         replay.check_keyboard_sources(report(displays=early_display))
         # A fixed sample taken just before the display catches up to the
         # settled source is accepted when the next recorded display frame
@@ -1092,3 +1127,330 @@ WM key_edge=8 ms=35105 keys=fe474747,fd0f0f0f,fa000000 book=e0e1e2,e0e1e2,e0e1e2
             'WM key_frame=4 ms=30503', 'WM key_frame=4 ms=30745')
         with self.subTest(case='grey_259_mid'), self.assertRaises(ValueError):
             replay.check_keyboard_sources(grey_259_full)
+
+        # The 12 ms spacing bound still applies when a source frame has no
+        # matching composite: 11 ms would make such a skip too dense.
+        tight_skip = base.replace(
+            'WM key_frame=3 ms=30486 keys=00000000,ff222222,00000000',
+            'WM key_frame=3 ms=30480 keys=00000000,ff222222,00000000')
+        with self.subTest(case='skip_too_close'), self.assertRaises(ValueError):
+            replay.check_keyboard_sources(tight_skip)
+
+    def test_keyboard_composite_provenance(self):
+        """The composited keyboard needs a time-valid source derivation.
+
+        An independent review forged the original v452 trace by changing
+        only display_frame=12 and key_edge=1 to an in-range grey value: the
+        abnormal composite lasted 203 ms and covered the first fixed sample.
+        The value lies between the recorded early and mid states and no
+        Maliit frame and Contacts background can compose it.
+        """
+        base = """
+WM key_map window=1000002 ms=30253
+WM key_frame=0 ms=30253 keys=ff000000,ff000000,ff000000
+WM book_frame=0 ms=30253 book=e0e1e2,e0e1e2,e0e1e2
+WM display_frame=0 ms=30253 display=e0e1e2,e0e1e2,e0e1e2
+WM key_frame=1 ms=30325 keys=00000000,00000000,00000000
+WM book_frame=1 ms=30352 book=dddedf,dddedf,e1e2e3
+WM display_frame=1 ms=30364 display=dddedf,dddedf,e1e2e3
+WM book_frame=2 ms=30381 book=d6d7d8,d6d7d8,e4e5e5
+WM book_frame=3 ms=30403 book=d1d2d2,d1d2d2,e6e6e7
+WM display_frame=2 ms=30403 display=d6d7d8,d6d7d8,e4e5e5
+WM book_frame=4 ms=30436 book=cdcece,cdcece,e8e8e9
+WM display_frame=3 ms=30436 display=d1d2d2,d1d2d2,e6e6e7
+WM book_frame=5 ms=30453 book=c8c9c9,c8c9c9,e9eaeb
+WM display_frame=4 ms=30453 display=cdcece,cdcece,e8e8e9
+WM key_frame=2 ms=30470 keys=00000000,fa000000,00000000
+WM key_paint ms=30470 keys=00000000,fa000000,00000000
+WM key_frame=3 ms=30486 keys=00000000,ff222222,00000000
+WM book_frame=6 ms=30486 book=c3c4c5,c3c4c5,ebecec
+WM display_frame=5 ms=30486 display=c8c9c9,040404,e9eaeb
+WM key_frame=4 ms=30503 keys=17000000,ff1c1c1c,00000000
+WM book_frame=7 ms=30503 book=c0c0c1,c0c0c1,edeeee
+WM display_frame=6 ms=30503 display=c3c4c5,040404,ebecec
+WM key_frame=5 ms=30519 keys=fa000000,ff1c1c1c,00000000
+WM display_frame=7 ms=30519 display=b1b2b3,1c1c1c,ebecec
+WM book_frame=8 ms=30536 book=bbbbbb,bbbbbb,efeff0
+WM display_frame=8 ms=30536 display=040404,1c1c1c,edeeee
+WM book_frame=9 ms=30553 book=b6b6b7,b6b6b7,f1f1f1
+WM display_frame=9 ms=30553 display=040404,1c1c1c,efeff0
+WM book_frame=10 ms=30569 book=b1b1b1,b1b1b1,f2f3f3
+WM display_frame=10 ms=30569 display=040404,1c1c1c,f1f1f1
+WM display_frame=11 ms=30586 display=030303,1c1c1c,f2f3f3
+WM book_frame=11 ms=30592 book=b0b1b1,b0b1b1,f3f3f3
+WM display_frame=12 ms=30602 display=030303,1c1c1c,f3f3f3
+WM key_frame=6 ms=30795 keys=fe474747,fd0f0f0f,fa000000
+WM key_settled ms=30795 keys=fe474747,fd0f0f0f,fa000000
+WM key_edge=1 ms=30800 keys=fe474747,fd0f0f0f,fa000000 book=b0b1b1,b0b1b1,f3f3f3 display=030303,1c1c1c,f3f3f3
+WM display_frame=13 ms=30805 display=474747,101010,050505
+WM key_edge=2 ms=31336 keys=fe474747,fd0f0f0f,fa000000 book=b0b1b1,b0b1b1,f3f3f3 display=474747,101010,050505
+WM key_edge=3 ms=31557 keys=fe474747,fd0f0f0f,fa000000 book=b0b1b1,b0b1b1,f3f3f3 display=474747,101010,050505
+WM key_edge=4 ms=31704 keys=fe474747,fd0f0f0f,fa000000 book=b0b1b1,b0b1b1,f3f3f3 display=474747,101010,050505
+WM book_frame=12 ms=31863 book=b3b3b4,b3b3b4,f1f2f2
+WM book_frame=13 ms=31881 book=b8b9b9,b8b9b9,eff0f0
+WM book_frame=14 ms=31903 book=bdbdbd,bdbdbd,eeeeef
+WM key_edge=5 ms=31903 keys=fe474747,fd0f0f0f,fa000000 book=bdbdbd,bdbdbd,eeeeef display=474747,101010,050505
+WM book_frame=15 ms=31926 book=c1c2c2,c1c2c2,eceded
+WM book_frame=16 ms=31947 book=c5c6c7,c5c6c7,eaebec
+WM display_frame=14 ms=31957 display=474748,101010,050505
+WM book_frame=17 ms=31970 book=cacbcc,cacbcc,e9e9ea
+WM display_frame=15 ms=31976 display=484848,101010,050505
+WM book_frame=18 ms=31990 book=cecfd0,cecfd0,e7e8e9
+WM display_frame=16 ms=32002 display=484848,101111,050505
+WM book_frame=19 ms=32014 book=d2d3d4,d2d3d4,e5e6e7
+WM display_frame=17 ms=32019 display=484848,111111,040505
+WM book_frame=20 ms=32033 book=d6d6d7,d6d6d7,e4e5e6
+WM display_frame=18 ms=32040 display=484848,111111,040405
+WM book_frame=21 ms=32053 book=dadbdc,dadbdc,e2e3e4
+WM display_frame=19 ms=32058 display=484848,111111,040404
+WM book_frame=22 ms=32072 book=dddedf,dddedf,e1e2e3
+WM book_frame=23 ms=32093 book=e0e1e2,e0e1e2,e0e1e2
+WM book_settled ms=32093 book=e0e1e2,e0e1e2,e0e1e2
+WM key_edge=6 ms=32100 keys=fe474747,fd0f0f0f,fa000000 book=e0e1e2,e0e1e2,e0e1e2 display=484848,111111,040404
+WM key_edge=7 ms=32405 keys=fe474747,fd0f0f0f,fa000000 book=e0e1e2,e0e1e2,e0e1e2 display=484848,111111,040404
+WM key_shadow=form top=523 crc=5483f9d1 window=1000002 pid=295
+WM key_edge=8 ms=35130 keys=fe474747,fd0f0f0f,fa000000 book=e0e1e2,e0e1e2,e0e1e2 display=484848,111111,040404
+"""
+        replay.check_keyboard_sources(base)
+        early = replay._display_rgb('030303,1c1c1c,f2f3f3')
+        mid = replay._display_rgb(replay.DISPLAY_MID)
+        forged = '303030,151515,808080'
+        forged_rgb = replay._display_rgb(forged)
+        self.assertTrue(replay._display_between(forged_rgb, early, mid))
+        keys = [replay._key_pixels(value) for value in re.findall(
+            r'^WM key_frame=\d+ ms=\d+ keys=([0-9a-f,]{26})$', base, re.M)]
+        books = [replay._rgb3(value) for value in re.findall(
+            r'^WM book_frame=\d+ ms=\d+ book=([0-9a-f,]{20})$', base, re.M)]
+        self.assertNotIn(forged_rgb, {replay._composite_key(key, book)
+                                      for key in keys for book in books})
+
+        # Reproduce the exact review counterexample: two records change.
+        self.assertEqual(base.count('display=030303,1c1c1c,f3f3f3'), 2)
+        forged_report = base.replace('display=030303,1c1c1c,f3f3f3',
+                                     'display=' + forged)
+        self.assertEqual(forged_report.count('display=' + forged), 2)
+        with self.assertRaises(ValueError):
+            replay.check_keyboard_sources(forged_report)
+
+        displays = [(int(index), int(ms), value) for index, ms, value in re.findall(
+            r'^WM display_frame=(\d+) ms=(\d+) display=([0-9a-f,]{20})$', base, re.M)]
+        # Different starts and durations of the same unexplained picture.
+        durations = set()
+        for index in (5, 7, 9, 11, 12, 13):
+            _, ms, value = displays[index]
+            duration = displays[index + 1][1] - ms
+            durations.add(duration)
+            old = f'WM display_frame={index} ms={ms} display={value}'
+            self.assertIn(old, base)
+            changed = base.replace(old, f'WM display_frame={index} ms={ms} display={forged}')
+            with self.subTest(start=ms, duration=duration), self.assertRaises(ValueError):
+                replay.check_keyboard_sources(changed)
+        self.assertIn(203, durations)
+
+        # The abnormal state recovers 5..50 ms after the fixed sample.
+        for delay in (5, 20, 35, 50):
+            changed = forged_report.replace(
+                'WM display_frame=13 ms=30805', f'WM display_frame=13 ms={30800 + delay}')
+            with self.subTest(recover=delay), self.assertRaises(ValueError):
+                replay.check_keyboard_sources(changed)
+
+        # A complete anomaly between two fixed sample instants.
+        for when in (31000, 32200):
+            changed = _keyboard_insert_display(base, when, forged)
+            with self.subTest(when=when), self.assertRaises(ValueError):
+                replay.check_keyboard_sources(changed)
+
+        # A recorded state is only valid within its bounded time window.
+        for when, value in ((30590, '040404,1c1c1c,e0e1e2'),
+                            (30830, '030303,1c1c1c,f3f3f3')):
+            changed = _keyboard_insert_display(base, when, value)
+            with self.subTest(stale=when), self.assertRaises(ValueError):
+                replay.check_keyboard_sources(changed)
+        future = base.replace('WM display_frame=13 ms=30805', 'WM display_frame=13 ms=30620')
+        with self.subTest(stale='future'), self.assertRaises(ValueError):
+            replay.check_keyboard_sources(future)
+
+        # A normal source sequence with one extra wrong composited frame.
+        changed = _keyboard_insert_display(base, 30560, forged)
+        with self.subTest(case='inserted'), self.assertRaises(ValueError):
+            replay.check_keyboard_sources(changed)
+
+        # Wrong frames in the early, mid and mid-to-final fade phases.
+        for old, new in (
+                ('WM display_frame=11 ms=30586 display=030303,1c1c1c,f2f3f3',
+                 'WM display_frame=11 ms=30586 display=303030,151515,808080'),
+                ('WM display_frame=13 ms=30805 display=474747,101010,050505',
+                 'WM display_frame=13 ms=30805 display=474747,101010,050506'),
+                ('WM display_frame=15 ms=31976 display=484848,101010,050505',
+                 'WM display_frame=15 ms=31976 display=484748,101110,050505')):
+            self.assertIn(old, base)
+            with self.subTest(phase=old), self.assertRaises(ValueError):
+                replay.check_keyboard_sources(base.replace(old, new))
+
+        # The substituted fade frame is between its neighbours and moves
+        # monotonically, yet no time-valid source can composite to it.
+        before = replay._display_rgb('474748,101010,050505')
+        after = replay._display_rgb('484848,101111,050505')
+        monotone = replay._display_rgb('484748,101110,050505')
+        for pixel in range(3):
+            for channel in range(3):
+                self.assertLessEqual(before[pixel][channel], monotone[pixel][channel])
+                self.assertLessEqual(monotone[pixel][channel], after[pixel][channel])
+        self.assertTrue(replay._display_between(monotone, mid,
+                                                replay._display_rgb(replay.DISPLAY_FINAL)))
+
+        # One altered fixed sample display point, and one altered channel of
+        # a recorded composited frame, are both rejected.
+        sample = ('WM key_edge=4 ms=31704 keys=fe474747,fd0f0f0f,fa000000 '
+                  'book=b0b1b1,b0b1b1,f3f3f3 display=474747,101010,050505')
+        self.assertIn(sample, base)
+        with self.subTest(case='sample'), self.assertRaises(ValueError):
+            replay.check_keyboard_sources(base.replace(sample, sample[:-1] + '6'))
+        with self.subTest(case='channel'), self.assertRaises(ValueError):
+            replay.check_keyboard_sources(base.replace(
+                'WM display_frame=13 ms=30805 display=474747,101010,050505',
+                'WM display_frame=13 ms=30805 display=474747,101010,050506'))
+
+        # Positive controls: a legal picture may stay unchanged as long as
+        # its unchanged sources remain valid; a real missed display tick and
+        # a real bounded display catch-up remain accepted.
+        replay.check_keyboard_sources(_keyboard_drop_displays(base, {14, 15, 16, 17, 18}))
+        replay.check_keyboard_sources(_keyboard_drop_displays(base, {2}))
+        replay.check_keyboard_sources(base.replace(
+            'WM display_frame=13 ms=30805', 'WM display_frame=13 ms=30830'))
+
+    def test_real_capture_short_animation_and_final_edge(self):
+        """v554: the real 11 ms observation and a quantised final edge.
+
+        A 60 Hz deadline is normally 16-17 ms, but an XDamage wake-up can run
+        the sampling loop early.  The report records such a wake as
+        book_frame=7 at 30353 between the source observations at 30351 and
+        30362, so the single 11 ms interval is an observation interval with
+        independent sampling evidence, not a faster animation.  Its fifth
+        fixed sample shows the final composited value while the Contacts
+        background is still fading: the sample's own source and recorded
+        background compose exactly to that value.
+        """
+        base = """
+WM key_map window=1000002 ms=30125
+WM key_frame=0 ms=30125 keys=ff000000,ff000000,ff000000
+WM book_frame=0 ms=30125 book=e0e1e2,e0e1e2,e0e1e2
+WM display_frame=0 ms=30125 display=e0e1e2,e0e1e2,e0e1e2
+WM book_frame=1 ms=30186 book=dddedf,dddedf,e1e2e3
+WM display_frame=1 ms=30195 display=dddedf,dddedf,e1e2e3
+WM key_frame=1 ms=30207 keys=00000000,00000000,00000000
+WM book_frame=2 ms=30213 book=d9dadb,d9dadb,e3e4e5
+WM display_frame=2 ms=30233 display=d9dadb,d9dadb,e3e4e5
+WM book_frame=3 ms=30245 book=d3d4d5,d3d4d5,e5e6e7
+WM display_frame=3 ms=30262 display=d3d4d5,d3d4d5,e5e6e7
+WM book_frame=4 ms=30278 book=cececf,cececf,e7e8e9
+WM display_frame=4 ms=30295 display=cececf,cececf,e7e8e9
+WM book_frame=5 ms=30311 book=c8c9c9,c8c9c9,e9eaeb
+WM book_frame=6 ms=30329 book=c3c4c5,c3c4c5,ebecec
+WM display_frame=5 ms=30329 display=c8c9c9,c8c9c9,e9eaeb
+WM display_frame=6 ms=30345 display=c3c4c5,c3c4c5,ebecec
+WM key_frame=2 ms=30351 keys=00000000,ff2f2f2f,00000000
+WM key_paint ms=30351 keys=00000000,ff2f2f2f,00000000
+WM book_frame=7 ms=30353 book=bebebf,bebebf,edeeee
+WM key_frame=3 ms=30362 keys=00000000,ff1c1c1c,00000000
+WM display_frame=7 ms=30362 display=c3c4c5,2f2f2f,ebecec
+WM book_frame=8 ms=30378 book=b8b9b9,b8b9b9,eff0f0
+WM display_frame=8 ms=30378 display=bebebf,2f2f2f,edeeee
+WM key_frame=4 ms=30395 keys=fa000000,ff1c1c1c,00000000
+WM display_frame=9 ms=30395 display=bebebf,1c1c1c,edeeee
+WM book_frame=9 ms=30411 book=b4b5b5,b4b5b5,f1f1f2
+WM display_frame=10 ms=30411 display=040404,1c1c1c,eff0f0
+WM book_frame=10 ms=30428 book=b0b1b1,b0b1b1,f3f3f3
+WM display_frame=11 ms=30428 display=040404,1c1c1c,f1f1f2
+WM display_frame=12 ms=30445 display=030303,1c1c1c,f3f3f3
+WM key_frame=5 ms=30712 keys=fe474747,fd0f0f0f,fa000000
+WM key_settled ms=30712 keys=fe474747,fd0f0f0f,fa000000
+WM display_frame=13 ms=30717 display=474747,101010,050505
+WM key_edge=1 ms=30813 keys=fe474747,fd0f0f0f,fa000000 book=b0b1b1,b0b1b1,f3f3f3 display=474747,101010,050505
+WM key_edge=2 ms=31325 keys=fe474747,fd0f0f0f,fa000000 book=b0b1b1,b0b1b1,f3f3f3 display=474747,101010,050505
+WM key_edge=3 ms=31548 keys=fe474747,fd0f0f0f,fa000000 book=b0b1b1,b0b1b1,f3f3f3 display=474747,101010,050505
+WM book_frame=11 ms=31700 book=b3b3b4,b3b3b4,f1f2f2
+WM key_edge=4 ms=31700 keys=fe474747,fd0f0f0f,fa000000 book=b3b3b4,b3b3b4,f1f2f2 display=474747,101010,050505
+WM book_frame=12 ms=31719 book=b8b9b9,b8b9b9,eff0f0
+WM book_frame=13 ms=31741 book=bdbebe,bdbebe,eeeeef
+WM book_frame=14 ms=31764 book=c1c2c2,c1c2c2,ececed
+WM book_frame=15 ms=31785 book=c5c6c7,c5c6c7,eaebec
+WM display_frame=14 ms=31797 display=474748,101010,050505
+WM book_frame=16 ms=31811 book=cbcccc,cbcccc,e8e9ea
+WM display_frame=15 ms=31820 display=484848,101010,050505
+WM book_frame=17 ms=31833 book=cfd0d0,cfd0d0,e7e7e8
+WM display_frame=16 ms=31844 display=484848,111111,050505
+WM book_frame=18 ms=31857 book=d4d5d5,d4d5d5,e5e6e7
+WM display_frame=17 ms=31866 display=484848,111111,040505
+WM book_frame=19 ms=31880 book=d9dada,d9dada,e3e4e5
+WM display_frame=18 ms=31886 display=484848,111111,040404
+WM book_frame=20 ms=31901 book=dcddde,dcddde,e2e3e3
+WM key_edge=5 ms=31901 keys=fe474747,fd0f0f0f,fa000000 book=dcddde,dcddde,e2e3e3 display=484848,111111,040404
+WM book_frame=21 ms=31921 book=e0e1e2,e0e1e2,e0e1e2
+WM book_settled ms=31921 book=e0e1e2,e0e1e2,e0e1e2
+WM key_edge=6 ms=32101 keys=fe474747,fd0f0f0f,fa000000 book=e0e1e2,e0e1e2,e0e1e2 display=484848,111111,040404
+WM key_edge=7 ms=32469 keys=fe474747,fd0f0f0f,fa000000 book=e0e1e2,e0e1e2,e0e1e2 display=484848,111111,040404
+WM key_shadow=form top=523 crc=5483f9d1 window=1000002 pid=298
+WM key_edge=8 ms=35109 keys=fe474747,fd0f0f0f,fa000000 book=e0e1e2,e0e1e2,e0e1e2 display=484848,111111,040404
+"""
+        replay.check_keyboard_sources(base)
+
+        # The reported counterexample: key_frame=2 and key_paint moved to
+        # 0, 1, 2 or 5 ms before key_frame=3.  The display composites stay
+        # valid, so the timing itself must reject them.
+        k2 = 'WM key_frame=2 ms=30351 keys=00000000,ff2f2f2f,00000000'
+        p2 = 'WM key_paint ms=30351 keys=00000000,ff2f2f2f,00000000'
+        self.assertIn(k2, base)
+        self.assertIn(p2, base)
+        for gap in (0, 1, 2, 5):
+            when = 30362 - gap
+            changed = base.replace(
+                k2, f'WM key_frame=2 ms={when} keys=00000000,ff2f2f2f,00000000')
+            changed = changed.replace(
+                p2, f'WM key_paint ms={when} keys=00000000,ff2f2f2f,00000000')
+            with self.subTest(short_gap=gap), self.assertRaises(ValueError):
+                replay.check_keyboard_sources(changed)
+
+        # Duplicate and reversed animation timestamps are not sampling
+        # jitter: one inspection emits at most one source sample.
+        k3 = 'WM key_frame=3 ms=30362 keys=00000000,ff1c1c1c,00000000'
+        self.assertIn(k3, base)
+        for when in (30351, 30340):
+            changed = base.replace(
+                k3, f'WM key_frame=3 ms={when} keys=00000000,ff1c1c1c,00000000')
+            with self.subTest(when=when), self.assertRaises(ValueError):
+                replay.check_keyboard_sources(changed)
+
+        # Paint-to-settle is still 361 ms, but the local step is only 6 ms.
+        # The unmodified base keeps the evidence-backed 11 ms observation.
+        compressed = base.replace(
+            k3, 'WM key_frame=3 ms=30357 keys=00000000,ff1c1c1c,00000000')
+        with self.subTest(case='local_compression'), self.assertRaises(ValueError):
+            replay.check_keyboard_sources(compressed)
+
+        # Two adjacent short intervals cannot be explained by one XDamage
+        # wake-up; move the next animation step to 30373 as well.
+        k4 = 'WM key_frame=4 ms=30395 keys=fa000000,ff1c1c1c,00000000'
+        self.assertIn(k4, base)
+        adjacent = base.replace(
+            k4, 'WM key_frame=4 ms=30373 keys=fa000000,ff1c1c1c,00000000')
+        with self.subTest(case='adjacent_short'), self.assertRaises(ValueError):
+            replay.check_keyboard_sources(adjacent)
+
+        # An early final composited value is not an alternative spelling of
+        # the settled state: only the quantised sample composite allows it.
+        early_final = base.replace(
+            'WM display_frame=17 ms=31866 display=484848,111111,040505',
+            'WM display_frame=17 ms=31866 display=484848,111111,040404')
+        with self.subTest(case='early_final'), self.assertRaises(ValueError):
+            replay.check_keyboard_sources(early_final)
+
+        # Settling the Contacts background outside the original completion
+        # window cannot be excused by an otherwise valid final picture.
+        late_book = base.replace(
+            'WM book_frame=21 ms=31921 book=e0e1e2,e0e1e2,e0e1e2',
+            'WM book_frame=21 ms=32521 book=e0e1e2,e0e1e2,e0e1e2').replace(
+            'WM book_settled ms=31921 book=e0e1e2,e0e1e2,e0e1e2',
+            'WM book_settled ms=32521 book=e0e1e2,e0e1e2,e0e1e2')
+        with self.subTest(case='late_background'), self.assertRaises(ValueError):
+            replay.check_keyboard_sources(late_book)

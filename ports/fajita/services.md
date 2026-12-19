@@ -482,6 +482,87 @@ Under the third review the desktop keyboard sampler restores the original fixed 
 
 Under the fourth review the keyboard verifier rejects all-black, transparent, off-palette, non-grayscale, alpha-regressed, wrong-phase, too-fast and forged intermediate Maliit frames plus source/display inconsistencies while keeping the original fixed sample times 30800, 31300, 31500, 31700, 31900, 32100, 32400 and 35100 ms. The final regression exposed three genuine original timing cases: a 16 ms source tick skipped by display sampling (`v452`), an early keyboard frame while the Contacts edge is still an intermediate background composite (`v453`, `v455`), and a display edge catching up a few milliseconds after a source change (`v452`). Verification now allows a skipped source tick only between matched neighbours with at least 12 ms source spacing and only when surrounding display frames are explained by recorded source/background composites; accepts early frames with the original early keyboard edge and a Contacts background in its recorded range or explained composite; and accepts fixed-sample display lag only when the next display frame within 50 ms shows the sample's own source over its sampled background. On 19 December 2026 `v452`–`v455` passed as four consecutive desktop runs with 40 images and 45 readbacks each; the explicit P2-2 acceptance remains `v435`.
 
+A further independent review of the `f2c5210` keyboard verifier found a 203 ms
+forged composite that still passed the full desktop replay: changing only
+`display_frame=12` and `key_edge=1` of the historical `v452` trace to
+`303030,151515,808080` left a value inside the early-to-mid colour interval
+although no Maliit frame and Contacts background could compose it, and the
+5 ms display catch-up after the 30800 ms sample accepted it. The verifier now
+derives every recorded composited frame after the initial settled frame from
+a time-valid Maliit source state and Contacts background state. A frame is
+accepted only when its exact composite or the composite of an adjacent
+animation step (recorded samples at most 50 ms apart) can produce it; the
+three channels share one alpha, and the existing 8-level alpha rounding bound
+is available only while interpolating such a step. A source state may explain
+the edge from 25 ms before its own sample (within one sampling tick) through
+25 ms after it was superseded, and a state with no later recorded change
+stays valid, so an unchanged legal picture may last indefinitely. The old
+`early_explained()` colour whitelist and early-to-mid range fallback are
+removed; early greyscale, early/mid/final ranges and monotonic fade checks
+remain only as additional constraints. A lagging fixed keyboard sample is
+accepted only when the display state it still shows is itself derivable and
+the next recorded display within the existing 50 ms catch-up window equals
+the composite of that sample's own source and background; a correct later
+frame can no longer excuse an earlier unexplained one. Host tests cover the
+exact two-record 203 ms counterexample, different starts and durations,
+in-range non-composites, recovery 5–50 ms after the sample, anomalies entirely
+between fixed samples, stale key or background states, an inserted wrong
+composited frame, wrong early, mid and final frames, monotone but
+non-derivable colours, single fixed-sample and single-channel changes, and
+the positive controls for legal holds, a genuine missed display tick and
+normal display delay.
+
+A follow-up independent review of the keyboard timing found that `v554`
+records two animation source observations 11 ms apart (`key_frame=2` at
+30351 and `key_frame=3` at 30362) although the fourth-review
+`KEY_FRAME_MIN_GAP=12` rule was written for a skipped source frame.  The
+timestamps are UI-check observation times from integer `msec()`, not the
+Maliit animation period: the inspection loop normally follows the 60 Hz
+`frame_deadline` but XDamage wakes it early.  The same report records
+`book_frame=7` at 30353 inside that interval (and distinct book/display
+observations as close as 2 ms).  A single 11 ms interval is therefore
+accepted only when another recorded stream (`book_frame` or
+`display_frame`) proves a sampling wake-up strictly inside it and no
+earlier short interval exists.  Duplicate or reversed timestamps are
+rejected because one inspection emits at most one source sample; adjacent
+short intervals, local time compression and a second compressed interval
+also fail, and a matching pixel composite cannot excuse any such timing.
+The nominal 16–17 ms observation spacing and every other density remain
+enforced; all three same-stream timestamp sequences are strictly
+increasing.  The removed `if book != BOOK_SETTLED: require(display_index <
+final_index, ...)` inference was also wrong: in `v554` the sample at 31901
+has `book=dcddde,dcddde,e2e3e3` and `display=484848,111111,040404`, and
+`_composite_key` of the settled source with that recorded background
+equals the final value exactly—8-bit quantisation reaches the final pixels
+before the background value is fully settled.  A final-looking sample
+before the background settles is now legal only when it is that exact
+source/background composite (`direct`); an early final picture that is not
+the composite is rejected, together with the existing 250 ms skew, final
+timing bounds, final persistence and background completion checks.  Host
+tests cover the reported 0, 1, 2 and 5 ms timings, duplicate and reversed
+timestamps, a 6 ms local compression with an unchanged overall duration,
+adjacent short intervals, the real `v554` 11 ms record with its independent
+wake-up, and the quantised final sample while the background still fades.
+
+On 19 December 2026 the timing counterexamples were reproduced in memory on
+the untouched `v554` report: before the correction, 0, 1, 2 and 5 ms passed
+the complete desktop check as well as the keyboard check after the
+intermediate relaxation, and the unmodified 11 ms capture passed too.  After
+the correction all four are rejected and the unmodified 11 ms record still
+passes.  The final checker revalidated `v420`, `v435`, `v452`–`v455`,
+`v520`–`v523` and `v554`–`v557`.  The preserved failed records are the first
+`v553` boot (the serial report was lost and the handset did not return to
+fastboot within 215 s; the hardware keys returned it with A/B unchanged)
+and the first `v554` verification (`Maliit keyboard animation frames too
+close`).  `v554`–`v561` all pass under the final rule, and `v558`–`v561`
+are four consecutive fresh complete Desktop replays with 40 images, 45
+readbacks and all eight fixed keyboard samples.  This was L1: only
+`desktop_replay.py`, its host tests and the bilingual documentation
+changed, so the earlier AppGL, Drive, Maps, Video, Office, Mail, Search,
+Motion and Power device results are reused without rerunning the
+33-entry matrix.
+
+
 ## Original file indexing
 
 For Video & TV, the original TagReader extract plugin supplies the metadata of the local AVI sample. The original `/etc/init/xsession/group-load-launcher.conf` starts the `tracker-miner` job. Its `tracker-miner.conf` selects the same `tracker-miner-fs` used here. The [build inputs](desktop.py) pin the original `tracker-store`, on-demand `tracker-extract`, MIME cache and JPEG and MP3 extraction plugins. Tracker rebuilds the index in RAM. With [persistent MyDocs](resident.md#persistent-mydocs), the original file miner sees the same media paths after a restart. Other Android directories are outside the mount exposed to the desktop.

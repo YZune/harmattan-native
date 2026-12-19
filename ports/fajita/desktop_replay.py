@@ -232,6 +232,8 @@ KEY_SETTLE_MIN_LATENCY = 300
 KEY_SETTLE_MAX_LATENCY = 1000
 KEY_ALPHA_BACKSTEP = 8
 KEY_MAX_COLOUR = 0x60
+KEY_DISPLAY_LEAD = 25
+KEY_SOURCE_TRANSITION_MAX = 50
 KEY_SLIDE_MIN = 150
 KEY_SLIDE_MAX = 700
 KEY_FRAME_MIN_GAP = 12
@@ -319,7 +321,7 @@ def check_keyboard_sources(text):
             'missing or disordered Maliit animation frames')
     key_frames = [(int(ms), keys) for _, ms, keys in frames]
     require(all(ms >= map_ms for ms, _ in key_frames) and
-            all(key_frames[i][0] <= key_frames[i + 1][0] for i in range(len(key_frames) - 1)),
+            all(key_frames[i][0] < key_frames[i + 1][0] for i in range(len(key_frames) - 1)),
             'invalid Maliit animation frame timing')
     require(key_frames[0][0] == map_ms and key_frames[0][1] == KEY_BLACK,
             'missing original Maliit initial window state')
@@ -370,17 +372,12 @@ def check_keyboard_sources(text):
         for index in range(3):
             require(second[index][0] + KEY_ALPHA_BACKSTEP >= first[index][0],
                     'Maliit keyboard animation alpha regressed')
-    animation_times = [ms for ms, _ in key_frames if paint_ms <= ms <= settle_ms]
-    for first, second in zip(animation_times, animation_times[1:]):
-        require(second - first >= KEY_FRAME_MIN_GAP,
-                'Maliit keyboard animation frames too close')
-
     books = re.findall(r'^WM book_frame=(\d+) ms=(\d+) book=([0-9a-f,]{20})$', text, re.M)
     require(len(books) >= 2 and [int(b[0]) for b in books] == list(range(len(books))),
             'missing or disordered Contacts background frames')
     book_frames = [(int(ms), book) for _, ms, book in books]
     require(all(ms >= map_ms for ms, _ in book_frames) and
-            all(book_frames[i][0] <= book_frames[i + 1][0] for i in range(len(book_frames) - 1)),
+            all(book_frames[i][0] < book_frames[i + 1][0] for i in range(len(book_frames) - 1)),
             'invalid Contacts background frame timing')
     require(all(book_frames[i][1] != book_frames[i + 1][1] for i in range(len(book_frames) - 1)),
             'duplicated Contacts background frame')
@@ -429,7 +426,7 @@ def check_keyboard_sources(text):
             'missing or disordered composited keyboard frames')
     display_frames = [(int(ms), display) for _, ms, display in displays]
     require(all(ms >= map_ms for ms, _ in display_frames) and
-            all(display_frames[i][0] <= display_frames[i + 1][0]
+            all(display_frames[i][0] < display_frames[i + 1][0]
                 for i in range(len(display_frames) - 1)),
             'invalid composited frame timing')
     require(all(display_frames[i][1] != display_frames[i + 1][1]
@@ -438,6 +435,25 @@ def check_keyboard_sources(text):
     book_states = [(ms, _rgb3(book)) for ms, book in book_frames]
     display_states = [(ms, _display_rgb(display)) for ms, display in display_frames]
     key_states = [(ms, _key_pixels(keys)) for ms, keys in key_frames]
+
+    # A 60 Hz deadline is normally 16-17 ms, but an XDamage wake-up makes the
+    # sampling loop run early.  The one-millisecond clock truncates the
+    # observation time, and the book/display streams record those wake-ups.
+    # A single 11 ms animation observation is therefore legal only when an
+    # independent observation proves that the loop really ran inside it;
+    # any other density, a repeat, or adjacent compression stays forbidden.
+    animation_times = [ms for ms, _ in key_frames if paint_ms <= ms <= settle_ms]
+    wake_times = sorted({ms for ms, _ in book_frames} |
+                        {ms for ms, _ in display_frames})
+    short_gap_seen = False
+    for first, second in zip(animation_times, animation_times[1:]):
+        gap = second - first
+        if gap >= KEY_FRAME_MIN_GAP:
+            continue
+        require(gap == KEY_FRAME_MIN_GAP - 1 and not short_gap_seen and
+                any(first < stamp < second for stamp in wake_times),
+                'Maliit keyboard animation frames too close')
+        short_gap_seen = True
 
     def key_valid_at(index, when_ms):
         key_ms = key_frames[index][0]
@@ -470,29 +486,83 @@ def check_keyboard_sources(text):
                        for bi, (_, book_rgb) in enumerate(book_states))
                    for ki, (_, key_pixels) in enumerate(key_states))
 
-    def early_explained(display_ms, value, rgb):
-        if value in DISPLAY_EARLY:
-            return True
-        if rgb[0] != (3, 3, 3) or rgb[1] != (28, 28, 28):
-            return False
-        if display_explained(display_ms, rgb):
-            return True
-        for ki, (_, key_pixels) in enumerate(key_states):
-            if not key_valid_at(ki, display_ms):
+    def state_boxes(states, when_ms, supersede):
+        """Time-valid recorded source states and adjacent animation steps.
+
+        The root window is read just before the two source windows are
+        sampled, so a state can reach the composited edge one sampling lead
+        before its own sample.  A recorded state stays usable for the same
+        bounded supersede after the next sample.  Two adjacent samples that
+        are at most one display tick apart also bracket an original
+        animation step: the display can show a value between them that was
+        never sampled by itself.  Longer held states stay valid until their
+        next recorded change, so a legal unchanged picture may persist.
+        """
+        for index, (state_ms, state) in enumerate(states):
+            next_ms = states[index + 1][0] if index + 1 < len(states) else None
+            until = None if next_ms is None else next_ms + supersede
+            if when_ms < state_ms - KEY_DISPLAY_LEAD:
                 continue
-            for bi in range(len(book_states) - 1):
-                bm0, b0 = book_states[bi]
-                bm1, b1 = book_states[bi + 1]
-                if not (bm0 <= display_ms <= bm1 + KEY_BOOK_SUPERSEDE_MAX and
-                        bm1 - bm0 <= KEY_SKIP_MAX_DURATION):
-                    continue
-                if all(any(min(b0[p][c], b1[p][c]) <= v <= max(b0[p][c], b1[p][c]) and
-                           min(255, (key_pixels[p][c + 1] * key_pixels[p][0] +
-                                     v * (255 - key_pixels[p][0]) + 127) // 255) == rgb[p][c]
-                           for v in range(min(b0[p][c], b1[p][c]), max(b0[p][c], b1[p][c]) + 1))
-                       for p in range(3) for c in range(3)):
-                    return True
-        return False
+            if until is not None and when_ms > until:
+                continue
+            yield state, state
+            if (next_ms is not None and
+                    next_ms - state_ms <= KEY_SOURCE_TRANSITION_MAX):
+                yield state, states[index + 1][1]
+
+    def composite_derivable(key_low, key_high, book_low, book_high, rgb):
+        """Can a valid source and Contacts state composite to this pixel?
+
+        The three channels share one alpha: an intermediate Maliit pixel is
+        still one premultiplied ARGB value, not three unrelated mixes.  The
+        recorded alpha backstep is only available while an adjacent source
+        step is being interpolated.
+        """
+        interpolated = key_low is not key_high
+        for pixel in range(3):
+            alpha_low = min(key_low[pixel][0], key_high[pixel][0])
+            alpha_high = max(key_low[pixel][0], key_high[pixel][0])
+            if interpolated:
+                alpha_low = max(0, alpha_low - KEY_ALPHA_BACKSTEP)
+            for alpha in range(alpha_low, alpha_high + 1):
+                rest = 255 - alpha
+                for channel in range(3):
+                    colour_low = min(key_low[pixel][channel + 1],
+                                     key_high[pixel][channel + 1])
+                    colour_high = max(key_low[pixel][channel + 1],
+                                      key_high[pixel][channel + 1])
+                    base_low = min(book_low[pixel][channel],
+                                   book_high[pixel][channel])
+                    base_high = max(book_low[pixel][channel],
+                                    book_high[pixel][channel])
+                    target = rgb[pixel][channel]
+                    for base in range(base_low, base_high + 1):
+                        if alpha == 0:
+                            if base == target:
+                                break
+                            continue
+                        first = (colour_low * alpha + base * rest + 127) // 255
+                        last = (colour_high * alpha + base * rest + 127) // 255
+                        if first <= target <= last:
+                            break
+                    else:
+                        break
+                else:
+                    break
+            else:
+                return False
+        return True
+
+    def display_supported(display_ms, rgb):
+        return any(composite_derivable(key_low, key_high, book_low, book_high, rgb)
+                   for key_low, key_high in state_boxes(
+                       key_states, display_ms, KEY_SOURCE_SUPERSEDE_MAX)
+                   for book_low, book_high in state_boxes(
+                       book_states, display_ms, KEY_BOOK_SUPERSEDE_MAX))
+
+    def early_state(display_ms, rgb):
+        return (rgb[0] == (3, 3, 3) and rgb[1] == (28, 28, 28) and
+                display_supported(display_ms, rgb))
 
     # The composited edge is sampled on every change. Maliit's slide and the
     # Contacts indicator fade pass through original intermediate frames
@@ -500,12 +570,16 @@ def check_keyboard_sources(text):
     require(display_frames[0][1] == BOOK_SETTLED and
             display_frames[0][0] <= map_ms + KEYBOARD_MAX_LAG,
             'composited keyboard did not start from the settled Contacts background')
+    for index in range(1, len(display_frames)):
+        ms, value = display_frames[index]
+        require(display_supported(ms, _display_rgb(value)),
+                'composited keyboard frame has no valid source')
     mid_states = [i for i, (_, value) in enumerate(display_frames)
                   if value == DISPLAY_MID]
     final_states = [i for i, (_, value) in enumerate(display_frames)
                     if value == DISPLAY_FINAL]
-    early_states = [i for i, (ms, value) in enumerate(display_frames)
-                    if early_explained(ms, value, _display_rgb(value))]
+    early_states = [i for i, (ms, _) in enumerate(display_frames)
+                    if early_state(ms, _display_rgb(display_frames[i][1]))]
     require(early_states and mid_states and final_states,
             'missing original composited keyboard state')
     early_index, mid_index, final_index = early_states[0], mid_states[0], final_states[0]
@@ -523,13 +597,14 @@ def check_keyboard_sources(text):
                 'unexpected composited keyboard slide-in colour')
     for index in range(early_index + 1, mid_index):
         ms, value = display_frames[index]
-        rgb = _display_rgb(value)
-        require(_display_between(rgb, early_rgb, mid_rgb) or
-                early_explained(ms, value, rgb) or display_explained(ms, rgb),
+        require(display_supported(ms, _display_rgb(value)),
                 'unexpected composited keyboard early-to-mid colour')
     previous = mid_rgb
     for index in range(mid_index + 1, final_index + 1):
-        current = _display_rgb(display_frames[index][1])
+        ms, value = display_frames[index]
+        current = _display_rgb(value)
+        require(display_supported(ms, current),
+                'composited keyboard fade frame has no valid source')
         require(_display_between(current, mid_rgb, final_rgb),
                 'unexpected composited keyboard fade colour')
         for pixel in range(3):
@@ -567,6 +642,9 @@ def check_keyboard_sources(text):
         next_ms = key_frames[index + 1][0]
         require(next_ms - ms <= KEY_SKIP_MAX_DURATION,
                 'Maliit source animation frame lasted too long without composite')
+        require(ms - key_frames[index - 1][0] >= KEY_FRAME_MIN_GAP and
+                next_ms - ms >= KEY_FRAME_MIN_GAP,
+                'Maliit keyboard animation frames too close')
         require(any(ms <= display_ms < next_ms for display_ms, _ in display_states),
                 'Maliit source animation frame has no matching composite')
         for display_ms, rgb in display_states:
@@ -601,6 +679,10 @@ def check_keyboard_sources(text):
             # The sampled display can still show the previous frame for a few
             # milliseconds after a source change; the next recorded display
             # frame must show the sample's own source over its background.
+            # A lagging sample is only legitimate when the picture it still
+            # shows was itself derived from valid sources and background.
+            require(display_supported(ms, _display_rgb(display)),
+                    'Maliit keyboard source does not compose to display sample')
             expected = _composite_key(_key_pixels(keys), _rgb3(book))
             later = [(stamp, value) for stamp, value in display_frames if stamp > ms]
             require(later and later[0][0] - ms <= KEY_DISPLAY_CATCHUP and
@@ -634,7 +716,13 @@ def check_keyboard_sources(text):
             require(book == BOOK_SETTLED and display == DISPLAY_FINAL,
                     'unsettled Contacts or keyboard edge')
         if book != BOOK_SETTLED:
-            require(display_index < final_index,
+            # Rounding can make the final composited pixels appear while the
+            # Contacts background is still moving.  That is legal only when
+            # the sample's own source and recorded background compose
+            # exactly to the displayed value; otherwise the final edge
+            # cannot precede the settled background.
+            require((display != DISPLAY_FINAL or direct) and
+                    (display == DISPLAY_FINAL or display_index < final_index),
                     'composited edge settled before Contacts background')
         samples.append((ms, keys, book, display, display_index))
     require([sample[4] for sample in samples] ==

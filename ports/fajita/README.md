@@ -109,3 +109,46 @@ The second command also requires Xvfb, pkg-config and development files for X11,
 Use the [isolated UI checks](retail-ui.md) and [motion replay](mcompositor.md) with a separate private profile and one-use consent. They exercise the same original desktop. Ordinary sessions have no automated input, screenshots or Notes database extraction.
 
 On the phone, replay contacts use the same [coordinate mapping](swipe_input.h) as the panel. A [Linux input device](panel_input.h) delivers them to the Nokia mtev driver in the original X server. This exercises the actual CPU, processes and framebuffer. Physical fingers, perceived display quality and touch latency require separate measurements.
+
+
+### Validation levels and evidence reuse
+
+Choose the smallest level whose scope covers the change; no level relaxes an
+existing acceptance bound. Record the level, the affected scope, the checks
+rerun and the evidence reused in every change description.
+
+| Level | Applies to | Required checks |
+| --- | --- | --- |
+| L0 | Documentation, history notes or comment-only changes with no behaviour change | Documentation consistency, the Git diff and the repository source check. No device boot. |
+| L1 | Host verifier and test code (Python acceptance logic, report parsing, pixel verification, negative tests) with no runtime code, image content or capture-logic change | The relevant unit tests and the complete negative tests; revalidate every related existing real capture with the latest checker; the targeted device acceptance for the affected scenario. Scenarios that require consecutive rounds keep that requirement. Do not rerun unrelated app, graphics or hardware device regressions. |
+| L2 | One original app port or local adaptation | Complete device acceptance for the added or changed app; launcher, launch, exit, re-entry, task switching, window ownership and lifecycle checks; directly related original services, databases and companion apps; affected Home, Search, app-list or other page regressions; existing related targeted negative tests. If the change is truly confined to that app, do not rerun unrelated apps. |
+| L3 | Shared system services and the common compatibility layer: accounts, Tracker, Contacts, Telepathy, media services, databases, shared runtime libraries, common startup mechanisms and similar | Targeted device acceptance for the changed component; every directly and indirectly affected consumer app; cross-app data flow, service ownership, lifecycle and failure-recovery checks; necessary Desktop or system interaction. Escalate to L4 when the affected scope cannot be bounded reliably. |
+| L4 | System infrastructure and major changes: shared EGL/GLES, mcompositor, Nokia Swipe, display or input drivers, system start-up, the global render path, system-level scheduling and similar | The existing full device regression matrix; every affected app and hardware-specific check; the Motion, Desktop, Apps and Power system checks; public-binary identity comparison and the corresponding complete image checks. |
+
+After each batch of app ports, at a stage milestone, before a resident
+installation and before formal delivery, also run the full regression. An
+already-passed full-regression result stays retained as evidence for its
+own builds.
+
+When reusing device evidence:
+
+1. Keep every formally accepted device result and never overwrite the original capture.
+2. When the relevant runtime binaries, input resources, configuration, capture logic and test scenario are unchanged, the latest checker may revalidate an existing device capture.
+3. Before reuse, compare build identity, file hashes, run parameters and capture integrity; a build number alone is not enough.
+4. When runtime behaviour, capture logic or a related binary changed, rerun the affected device acceptance.
+5. An existing capture cannot substitute for the device verification required by a new feature, changed behaviour or new runtime path.
+6. Every functional change still needs its corresponding device acceptance before commit.
+7. Keep every failure record. Investigate repeated anomalies to their root cause and never retain only successful samples.
+8. Prefer the existing hot-reload infrastructure for debugging where the scenario supports it. Formal acceptance still follows the same rules.
+9. State the validation level, affected scope, checks rerun and evidence reused every time so the coverage stays traceable.
+
+The 203 ms keyboard-composite fix changes only
+[desktop_replay.py](desktop_replay.py) and its host tests, so it is **L1**:
+reproduce the counterexample, fix the checker and add the positive and
+negative tests, revalidate `v420`, `v435`, `v452`–`v455` and `v520`–`v523`
+with the latest checker, then run four consecutive complete Desktop device
+replays with 40 images, 45 readbacks and all eight fixed keyboard samples.
+The earlier AppGL, Drive, Maps, Video, Office, Mail, Search, Motion and
+Power device results remain valid and are not rerun as the 33-entry matrix.
+If the investigation finds that runtime code or capture logic must change,
+the level rises according to the actual affected scope.
