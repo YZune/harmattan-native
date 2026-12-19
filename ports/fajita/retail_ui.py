@@ -152,7 +152,9 @@ def mode(meta):
                 and not info.get('wifi') and 'storage_survey' not in info,
                 'invalid Qt raster mode')
     if 'feedback' in meta:
-        require(meta['feedback'] is True and extended and meta.get('mode') in ('panel', 'standalone') and
+        power_replay = test and installed and meta.get('power_check') is True
+        require(meta['feedback'] is True and extended and
+                (meta.get('mode') in ('panel', 'standalone') or power_replay) and
                 not {'probe', 'feedback_test', 'performance', 'live_session'}.intersection(meta) and
                 'storage_survey' not in info, 'invalid desktop haptics mode')
     if 'feedback_test' in meta:

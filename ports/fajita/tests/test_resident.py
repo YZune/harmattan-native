@@ -120,6 +120,13 @@ class Resident(unittest.TestCase):
         candidate = base | dict(mode='standalone', hardware=info | dict(rom=dict(source='partition')))
         replay = base | dict(mode='ui-check', power_check=True, hardware=info)
         self.assertEqual(hardware.launch_mode(replay), 'ui-check')
+        powered = replay | dict(feedback=True)
+        self.assertTrue(retail_ui.mode(powered) and retail_ui.feedback.enabled(powered))
+        self.assertEqual(hardware.launch_mode(powered), 'ui-check')
+        for invalid in (dict(feedback=False), dict(feedback_test=True), dict(probe='feedback'),
+                        dict(power_check=False), dict(motion_check=True), dict(live_session={})):
+            with self.assertRaises(ValueError):
+                retail_ui.mode(powered | invalid)
         self.assertTrue(retail_ui.mode(candidate))
         self.assertTrue(retail_ui.mode(base | dict(hardware=info)))
         for item in (candidate | dict(hardware=info), replay | dict(mode='standalone'),

@@ -136,7 +136,7 @@ The three temporary boots returned to fastboot with unchanged A/B state. The fiv
 
 ## Haptic feedback
 
-Interactive `--mcompositor` builds enable haptics by default, including resident candidates and their RAM rehearsals. The manifest records `feedback: true`. Use the ordinary pairing profile with the new image hashes. The two [feedback diagnostics](retail-ui.md#short-diagnostics) keep their own modes. Other replays, profiling, live driver sessions and storage surveys omit haptics.
+Interactive `--mcompositor` builds enable haptics by default, including resident candidates and their RAM rehearsals. The resident `--power-check` replay also enables haptics so it loads the same system package with the original vibration effects. The manifest records `feedback: true`. Use the ordinary pairing profile with the new image hashes. The two [feedback diagnostics](retail-ui.md#short-diagnostics) keep their own modes. Other replays, profiling, live driver sessions and storage surveys omit haptics.
 
 The PR1.3 job group `/etc/init/xsession/group-desktop.conf` starts `immvibed`, `ngfd` and `mfeedbackd` after Home. [PID 1](feedback.h) launches the original programs as the session user. Two paths share the TouchSense daemon.
 

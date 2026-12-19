@@ -239,8 +239,10 @@ def create(args):
         require(probe in retail_ui.PROBES and not (ui_check or performance or resident_mode),
                 'use one isolated offline probe')
         ui_check = True
-    # Keep scripted input, profiling, storage audits and driver trials isolated.
-    desktop_feedback = retail_mode and not (ui_check or performance or live or args.storage_survey)
+    # The resident power replay must load the candidate's exact system
+    # package, including the original feedback theme files.
+    desktop_feedback = retail_mode and not ((ui_check and not power_check) or
+                                             performance or live or args.storage_survey)
     haptics = desktop_feedback or probe == 'feedback'
     require(not motion_check or (gles and not performance),
             'use the uninstrumented original compositor for motion timing')

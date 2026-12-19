@@ -136,7 +136,7 @@ PID 1 依据 `/etc/init/group-mce.conf` 和 `sensord.conf` 的顺序启动 MCE �
 
 ## 触觉反馈
 
-`--mcompositor` 交互版默认启用触觉反馈，包括常驻候选镜像及其 RAM 排练版。构建清单记录 `feedback: true`。配对时沿用普通配置格式，按新镜像更新摘要。两种[触觉专项](retail-ui.zh-CN.md#专项短诊断)保留各自的测试模式。其他回放、性能采样、驱动热更新会话和存储调查不启用触觉反馈。
+`--mcompositor` 交互版默认启用触觉反馈，包括常驻候选镜像及其 RAM 排练版。常驻版的 `--power-check` 回放也启用触觉反馈，以便加载包含原版振动效果的同一份系统包。构建清单记录 `feedback: true`。配对时沿用普通配置格式，按新镜像更新摘要。两种[触觉专项](retail-ui.zh-CN.md#专项短诊断)保留各自的测试模式。其他回放、性能采样、驱动热更新会话和存储调查不启用触觉反馈。
 
 PR1.3 的 `/etc/init/xsession/group-desktop.conf` 在 Home 之后启动 `immvibed`、`ngfd` 和 `mfeedbackd`。[PID 1](feedback.h) 以会话用户身份启动原版程序。两条路径共用原版 TouchSense 守护进程。
 
