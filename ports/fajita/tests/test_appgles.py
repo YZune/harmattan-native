@@ -51,7 +51,7 @@ class AppGLTests(unittest.TestCase):
             ]
             return rows
         lines += worker(50, 41, [(1, 2, 2, 1), (2, 23, 2, 8), (3, 25, 2, 8),
-                                 (10, 29, 2, 8)], swaps=16, draws=32, uploads=3, programs=9)
+                                 (10, 29, 2, 8)], swaps=20, draws=32, uploads=3, programs=9)
         lines += worker(51, 61, [(1, 0, 0, 0)], swaps=1)
         lines += worker(52, 62, [(1, 0, 0, 0)], swaps=1)
         lines += worker(53, 41, [], swaps=0, programs=1)
@@ -109,7 +109,7 @@ class AppGLTests(unittest.TestCase):
                          'APPGLHUB GLES worker=50 swaps=10 draws=29 uploads=2 programs=8 errors=0\n'
                          'APPGLHUB GLES worker=50 swaps=11 draws=29 uploads=2 programs=8 errors=0\n'),
             text.replace('APPGLHUB GLES worker=50 swaps=10 draws=29 uploads=2 programs=8 errors=0\n', '')
-                .replace('APPGLHUB GLES worker=50 swaps=16 draws=32 uploads=3 programs=9 errors=0 final=1\n',
+                .replace('APPGLHUB GLES worker=50 swaps=20 draws=32 uploads=3 programs=9 errors=0 final=1\n',
                          'APPGLHUB GLES worker=50 swaps=4 draws=21 uploads=2 programs=7 errors=0 final=1\n'),
             text.replace('APPGLHUB GLES worker=55 swaps=1 draws=2 uploads=2 programs=1 errors=0 final=1\n',
                          'APPGLHUB GLES worker=55 swaps=1 draws=2 uploads=2 programs=1 errors=0 final=1\n'

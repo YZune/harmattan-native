@@ -15,6 +15,7 @@ struct gl_packet {
 struct gl_channel {
     uint32_t result, length;
     uint32_t context, draw, read;
+    uint32_t failure;
     unsigned char reply[GL_BYTES];
     unsigned char batch[GL_BATCH];
 };

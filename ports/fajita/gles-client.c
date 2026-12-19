@@ -316,14 +316,20 @@ static void reset_client(void) {
     batch_context = batch_draw = batch_read = 0;
 }
 
-int gles_egl_create_context(unsigned share, unsigned *token, unsigned *group) {
+int gles_egl_create_context(unsigned share, unsigned *token, unsigned *group, unsigned *failure) {
     GL_GUARD;
+    if (failure)
+        *failure = 0x3003; /* EGL_BAD_ALLOC */
     if (!channel || !token || !group)
         return 0;
     record(OP_CreateContext, 0)->arg[0] = share;
     unsigned ctx = submit();
-    if (!ctx || channel->length != 4)
+    unsigned err = channel->failure;
+    if (!ctx || channel->length != 4) {
+        if (failure)
+            *failure = err ? err : 0x3003;
         return 0;
+    }
     unsigned gid = 0;
     memcpy(&gid, channel->reply, 4);
     struct client_group *g = new_group(gid);
@@ -375,8 +381,11 @@ void gles_egl_destroy_context(unsigned token) {
     submit();
 }
 
-int gles_egl_create_surface(unsigned width, unsigned height, unsigned window, unsigned *token) {
+int gles_egl_create_surface(unsigned width, unsigned height, unsigned window, unsigned *token,
+                            unsigned *failure) {
     GL_GUARD;
+    if (failure)
+        *failure = 0x3003;
     if (!channel || !token || !width || !height)
         return 0;
     unsigned *a = record(OP_CreateSurface, 0)->arg;
@@ -384,8 +393,12 @@ int gles_egl_create_surface(unsigned width, unsigned height, unsigned window, un
     a[1] = height;
     a[2] = window;
     unsigned id = submit();
-    if (!id)
+    unsigned err = channel->failure;
+    if (!id) {
+        if (failure)
+            *failure = err ? err : 0x3003;
         return 0;
+    }
     *token = id;
     return 1;
 }
@@ -398,8 +411,10 @@ void gles_egl_destroy_surface(unsigned token) {
     submit();
 }
 
-int gles_egl_make_current(unsigned context, unsigned draw, unsigned read) {
+int gles_egl_make_current(unsigned context, unsigned draw, unsigned read, unsigned *failure) {
     GL_GUARD;
+    if (failure)
+        *failure = 0x3003;
     if (!channel)
         return 0;
     struct gl_thread *t = gles_thread_state();
@@ -411,8 +426,13 @@ int gles_egl_make_current(unsigned context, unsigned draw, unsigned read) {
         a[0] = context;
         a[1] = draw;
         a[2] = read;
-        if (submit() != 1)
+        unsigned result = submit();
+        unsigned err = channel->failure;
+        if (result != 1) {
+            if (failure)
+                *failure = err ? err : 0x3003;
             return 0;
+        }
         t->active = c;
         t->context_token = context;
         t->draw_token = draw;
@@ -422,8 +442,13 @@ int gles_egl_make_current(unsigned context, unsigned draw, unsigned read) {
         a[0] = 0;
         a[1] = 0;
         a[2] = 0;
-        if (submit() != 1)
+        unsigned result = submit();
+        unsigned err = channel->failure;
+        if (result != 1) {
+            if (failure)
+                *failure = err ? err : 0x3003;
             return 0;
+        }
         t->active = NULL;
         t->context_token = t->draw_token = t->read_token = 0;
     }
@@ -1373,12 +1398,21 @@ void gles_close(void) {
 }
 #endif
 
-void gles_swap_surface(unsigned surface, long *dx, unsigned *stamp) {
+int gles_swap_surface(unsigned surface, long *dx, unsigned *stamp, unsigned *failure) {
     GL_GUARD;
+    if (failure)
+        *failure = 0;
     record(OP_Swap, 0)->arg[0] = surface;
-    submit();
+    unsigned result = submit();
+    unsigned err = channel->failure;
+    if (err) {
+        if (failure)
+            *failure = err;
+        return 0;
+    }
     if (channel->length != GL_BYTES)
         invalid(OP_Swap);
+    (void)result;
     *stamp = channel->result;
 #ifdef MOTION_CHECK
     *dx = quad.distance;
@@ -1387,4 +1421,5 @@ void gles_swap_surface(unsigned surface, long *dx, unsigned *stamp) {
     (void)surface;
     *dx = 0;
 #endif
+    return 1;
 }

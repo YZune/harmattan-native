@@ -91,7 +91,9 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
                                'lib/libXfixes.so.3', 'lib/libdl.so.2', 'lib/libpthread.so.0',
                                'lib/libgcc_s.so.1', 'lib/libc.so.6'))
         tree.link(compositor.EGL, '/'+compositor.ADAPTER)
-        compile_one(compositor.WORKER, *arm64, *inc, *test_gl, '-isystem', resource/'include',
+        compile_one(compositor.WORKER, *arm64, *inc, *test_gl,
+                    *[x for x in flags if x == '-DPROBE_APPGL=1'],
+                    '-isystem', resource/'include',
                     '-Wl,-no-pie,--allow-shlib-undefined',
                     '-Wl,--dynamic-linker=/lib/ld-musl-aarch64.so.1', start, init, SRC/'gles-worker.c',
                     *libraries('xl/lib/libEGL.so.1', 'xl/lib/libGLESv2.so.2',

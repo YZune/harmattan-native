@@ -27,12 +27,13 @@ struct gl_thread *gles_thread_state(void);
 void gles_thread_exit_hook(struct gl_thread *thread);
 void egl_thread_exit_hook(struct gl_thread *thread);
 void gles_thread_flush(struct gl_thread *thread);
-int gles_egl_create_context(unsigned share, unsigned *context, unsigned *group);
+int gles_egl_create_context(unsigned share, unsigned *context, unsigned *group, unsigned *failure);
 void gles_egl_destroy_context(unsigned context);
-int gles_egl_create_surface(unsigned width, unsigned height, unsigned window, unsigned *surface);
+int gles_egl_create_surface(unsigned width, unsigned height, unsigned window, unsigned *surface,
+                            unsigned *failure);
 void gles_egl_destroy_surface(unsigned surface);
-int gles_egl_make_current(unsigned context, unsigned draw, unsigned read);
+int gles_egl_make_current(unsigned context, unsigned draw, unsigned read, unsigned *failure);
 void gles_egl_release_thread(void);
 void gles_egl_terminate(int close_channel);
-void gles_swap_surface(unsigned surface, long *dx, unsigned *stamp);
+int gles_swap_surface(unsigned surface, long *dx, unsigned *stamp, unsigned *failure);
 #endif

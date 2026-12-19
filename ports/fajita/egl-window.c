@@ -489,9 +489,9 @@ EGLContext eglCreateContext(EGLDisplay d, EGLConfig cfg, EGLContext share, const
         egl_error(EGL_BAD_ALLOC);
         return EGL_NO_CONTEXT;
     }
-    unsigned token = 0, group = 0;
-    if (!gles_egl_create_context(shared ? shared->token : 0, &token, &group)) {
-        egl_error(EGL_BAD_ALLOC);
+    unsigned token = 0, group = 0, failure = 0;
+    if (!gles_egl_create_context(shared ? shared->token : 0, &token, &group, &failure)) {
+        egl_error(failure ? (EGLint)failure : EGL_BAD_ALLOC);
         return EGL_NO_CONTEXT;
     }
     unsigned gen = (slot->gen + 1) & 0x7ffffu;
@@ -559,10 +559,11 @@ EGLSurface eglCreateWindowSurface(EGLDisplay d, EGLConfig cfg, EGLNativeWindowTy
         egl_error(cfg != &config ? EGL_BAD_CONFIG : EGL_BAD_NATIVE_WINDOW);
         return EGL_NO_SURFACE;
     }
-    if (!gles_egl_create_surface(s->width, s->height, 1, &s->token)) {
+    unsigned failure = 0;
+    if (!gles_egl_create_surface(s->width, s->height, 1, &s->token, &failure)) {
         s->live = 0;
         s->valid = 0;
-        egl_error(EGL_BAD_ALLOC);
+        egl_error(failure ? (EGLint)failure : EGL_BAD_ALLOC);
         return EGL_NO_SURFACE;
     }
     s->id = window;
@@ -596,11 +597,17 @@ EGLSurface eglCreatePbufferSurface(EGLDisplay d, EGLConfig cfg, const EGLint *at
         if (p[0] == EGL_HEIGHT)
             s->height = p[1];
     }
-    if (!s->width || !s->height || s->width > GL_WIDTH || s->height > GL_HEIGHT ||
-        !gles_egl_create_surface(s->width, s->height, 0, &s->token)) {
+    if (!s->width || !s->height || s->width > GL_WIDTH || s->height > GL_HEIGHT) {
         s->live = 0;
         s->valid = 0;
         egl_error(EGL_BAD_ALLOC);
+        return EGL_NO_SURFACE;
+    }
+    unsigned failure = 0;
+    if (!gles_egl_create_surface(s->width, s->height, 0, &s->token, &failure)) {
+        s->live = 0;
+        s->valid = 0;
+        egl_error(failure ? (EGLint)failure : EGL_BAD_ALLOC);
         return EGL_NO_SURFACE;
     }
     return (EGLSurface)(uintptr_t)s->handle;
@@ -683,8 +690,9 @@ EGLBoolean eglMakeCurrent(EGLDisplay d, EGLSurface draw, EGLSurface read, EGLCon
             egl_error(EGL_BAD_MATCH);
             return EGL_FALSE;
         }
-        if (gles_connected() && gles_egl_make_current(0, 0, 0) != 1) {
-            egl_error(EGL_BAD_ACCESS);
+        unsigned failure = 0;
+        if (gles_connected() && gles_egl_make_current(0, 0, 0, &failure) != 1) {
+            egl_error(failure ? (EGLint)failure : EGL_BAD_ACCESS);
             return EGL_FALSE;
         }
         t->context = t->draw = t->read = 0;
@@ -715,8 +723,9 @@ EGLBoolean eglMakeCurrent(EGLDisplay d, EGLSurface draw, EGLSurface read, EGLCon
         egl_error(EGL_BAD_ACCESS);
         return EGL_FALSE;
     }
-    if (gles_egl_make_current(c->token, dp->token, rp->token) != 1) {
-        egl_error(EGL_BAD_ACCESS);
+    unsigned failure = 0;
+    if (gles_egl_make_current(c->token, dp->token, rp->token, &failure) != 1) {
+        egl_error(failure ? (EGLint)failure : EGL_BAD_ACCESS);
         return EGL_FALSE;
     }
     t->context = (uintptr_t)ctx;
@@ -986,16 +995,24 @@ EGLBoolean eglSwapBuffers(EGLDisplay d, EGLSurface handle) {
         egl_error(EGL_NOT_INITIALIZED);
         return EGL_FALSE;
     }
+    struct gl_thread *thread = egl_thread();
+    if (!thread->context || (uintptr_t)handle != thread->draw) {
+        egl_error(EGL_BAD_SURFACE);
+        return EGL_FALSE;
+    }
     struct surface *s = surface_of(handle);
     if (!s || !s->window || !s->id || (!s->attached && (s->gc || !attach(s)))) {
         egl_error(EGL_BAD_SURFACE);
         return EGL_FALSE;
     }
     long dx;
-    unsigned stamp;
+    unsigned stamp, failure = 0;
     /* The reply transfers ownership of the worker's completed pixels.
      * XSync below finishes the read before the next swap may write. */
-    gles_swap_surface(s->token, &dx, &stamp);
+    if (!gles_swap_surface(s->token, &dx, &stamp, &failure)) {
+        egl_error(failure ? (EGLint)failure : EGL_BAD_SURFACE);
+        return EGL_FALSE;
+    }
     int ok = XShmPutImage(display, s->id, s->gc, s->image, 0, 0, 0, 0, GL_WIDTH, GL_HEIGHT, False);
 #ifdef FAJITA_APP_GL
     (void)dx;
