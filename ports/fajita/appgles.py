@@ -13,7 +13,7 @@ CLIENTS = ('AppGLTest',)
 # (swaps, draws, uploads, programs) at each checkpoint and at disconnect.
 APPGL_MAIN_CHECKPOINTS = ((1, 2, 2, 1), (2, 23, 2, 8),
                           (3, 25, 2, 8), (10, 29, 2, 8))
-APPGL_MAIN_FINAL = (20, 62, 3, 11)
+APPGL_MAIN_FINAL = (20, 75, 6, 16)
 APPGL_CLIENT_CHECKPOINTS = ((1, 0, 0, 0),)
 APPGL_CLIENT_FINAL = (1, 0, 0, 0)
 APPGL_REINIT_CHECKPOINTS = ()
@@ -78,19 +78,28 @@ def check_flow(text):
             require(False, 'application GL failure record')
         phases.append(line)
     require(seen_locations == 1, 'missing or duplicated application GL uniform locations')
-    require(len(phases) == 9, 'incomplete or duplicated application GL API records')
+    require(len(phases) == 12, 'incomplete or duplicated application GL API records')
     require(phases[0] == 'APPGLTEST extensions=ok egl=0 gles=0 image=0 core=1',
             'missing application GL extensions record')
     for index, label in ((1, 'uniform'), (2, 'buffers'), (3, 'lifecycle'),
-                         (4, 'contexts'), (5, 'surfaces')):
+                         (4, 'contexts'), (5, 'alloc_recovery')):
         require(phases[index] == 'APPGLTEST '+label+'=ok',
                 'missing application GL '+label+' phase')
-    hub_row = re.fullmatch(r'APPGLTEST hub=ok clients=([1-9]\d*),([1-9]\d*)', phases[6])
+    gc_row = re.fullmatch(
+        r'APPGLTEST object_gc=ok tex=0/0/0 rb=0/0/0 fbo=0/0/0 '
+        r'peaks=(\d+)/(\d+)/(\d+) tex_us=(\d+)/(\d+) rb_us=(\d+)/(\d+) fbo_us=(\d+)/(\d+)',
+        phases[6])
+    require(gc_row is not None and all(0 < int(x) <= 16 for x in gc_row.groups()[:3]),
+            'missing or unbounded application GL object GC phase')
+    for index, label in ((7, 'pbuffer_destroy_fail'), (8, 'surfaces')):
+        require(phases[index] == 'APPGLTEST '+label+'=ok',
+                'missing application GL '+label+' phase')
+    hub_row = re.fullmatch(r'APPGLTEST hub=ok clients=([1-9]\d*),([1-9]\d*)', phases[9])
     require(hub_row is not None, 'missing application GL hub client phase')
     clients = [int(hub_row[1]), int(hub_row[2])]
     require(clients[0] != clients[1] and pid not in clients, 'invalid application GL hub clients')
-    require(phases[7] == 'APPGLTEST reinit=ok rounds=2', 'missing application GL reinit phase')
-    require(phases[8] == 'APPGLTEST result=ok width=854 height=480 alpha=8 depth=24',
+    require(phases[10] == 'APPGLTEST reinit=ok rounds=2', 'missing application GL reinit phase')
+    require(phases[11] == 'APPGLTEST result=ok width=854 height=480 alpha=8 depth=24',
             'application GL final record is not the unique terminal success')
 
     require(not re.search(r'^EXIT app-gles-hub=', text, re.M), 'application GL hub exited')

@@ -12,6 +12,7 @@
 #include <fcntl.h>
 #include <sys/wait.h>
 #include <pthread.h>
+#include <sys/time.h>
 
 #define W 854
 #define H 480
@@ -2204,6 +2205,7 @@ static int test_resource_failures(Display *dpy, Window root, EGLDisplay d, EGLCo
     };
     for (unsigned i = 0; i < sizeof points / sizeof *points; ++i)
         fault_file(points[i], 0);
+    fault_file("pbuffer-restore-context", 0);
     int ok = 1;
     unsigned char px[4];
     EGLContext keep = make_context(d, config, EGL_NO_CONTEXT);
@@ -2327,6 +2329,7 @@ static int test_resource_failures(Display *dpy, Window root, EGLDisplay d, EGLCo
     (void)eglGetError();
     for (unsigned i = 0; i < sizeof points / sizeof *points; ++i)
         fault_file(points[i], 0);
+    fault_file("pbuffer-restore-context", 0);
     XDestroyWindow(dpy, win);
     XSync(dpy, False);
     return ok;
@@ -2336,6 +2339,9 @@ extern int gles_probe_stats(unsigned *client_objects, unsigned *client_bytes,
                             unsigned *worker_objects, unsigned *worker_bytes,
                             unsigned *worker_real);
 extern unsigned gles_probe_internal_cursor(void);
+extern int gles_probe_object_stats(unsigned kind, unsigned *live, unsigned *entries,
+                                   unsigned *capacity, unsigned *bytes,
+                                   unsigned *bind_count, unsigned *bind_cap);
 
 static int buffer_stats(unsigned *co, unsigned *cb, unsigned *wo, unsigned *wb, unsigned *wr) {
     *co = *cb = *wo = *wb = *wr = 0xffffffffu;
@@ -3039,6 +3045,793 @@ static int viewport_is(int w, int h) {
     glGetIntegerv(GL_VIEWPORT, vp);
     return vp[0] == 0 && vp[1] == 0 && vp[2] == w && vp[3] == h &&
            vp[4] == 0x13579 && vp[5] == -0x2468;
+}
+
+static long long now_us(void) {
+    struct timeval tv = {0, 0};
+    gettimeofday(&tv, NULL);
+    return (long long)tv.tv_sec * 1000000LL + tv.tv_usec;
+}
+
+static GLuint make_tex_program(GLint *tex_loc) {
+    static const char vs_src[] =
+        "attribute vec2 pos;\nattribute vec2 uv;\nvarying vec2 vuv;\n"
+        "void main() { vuv = uv; gl_Position = vec4(pos, 0.0, 1.0); }\n";
+    static const char fs_src[] =
+        "precision mediump float;\nvarying vec2 vuv;\nuniform sampler2D tex;\n"
+        "void main() { gl_FragColor = texture2D(tex, vuv); }\n";
+    GLuint vs = make_shader(GL_VERTEX_SHADER, vs_src);
+    GLuint fs = make_shader(GL_FRAGMENT_SHADER, fs_src);
+    GLuint prog = glCreateProgram();
+    glAttachShader(prog, vs);
+    glAttachShader(prog, fs);
+    glBindAttribLocation(prog, 0, "pos");
+    glBindAttribLocation(prog, 1, "uv");
+    glLinkProgram(prog);
+    GLint linked = 0;
+    glGetProgramiv(prog, GL_LINK_STATUS, &linked);
+    glDeleteShader(vs);
+    glDeleteShader(fs);
+    if (!linked) {
+        glDeleteProgram(prog);
+        return 0;
+    }
+    *tex_loc = glGetUniformLocation(prog, "tex");
+    return *tex_loc >= 0 ? prog : 0;
+}
+
+static void draw_tex_quad(GLuint prog, GLint tex_loc) {
+    static const GLfloat verts[] = {
+        -1, -1, 0, 0,
+         1, -1, 1, 0,
+        -1,  1, 0, 1,
+         1,  1, 1, 1,
+    };
+    glUseProgram(prog);
+    glUniform1i(tex_loc, 0);
+    glBindBuffer(GL_ARRAY_BUFFER, 0);
+    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 16, verts);
+    glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 16, verts + 2);
+    glEnableVertexAttribArray(0);
+    glEnableVertexAttribArray(1);
+    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+}
+
+static int test_alloc_recovery(Display *dpy, Window root, EGLDisplay d, EGLConfig config) {
+    static const char *const points[] = {
+        "gen-textures", "gen-renderbuffers", "gen-framebuffers",
+        "worker-buffer-data", "client-buffer-data",
+        "bind-buffer", "client-bind-buffer",
+        "bind-texture", "bind-texture-slot", "bind-renderbuffer", "bind-framebuffer",
+        "uniform-words", "make-current-lost", "make-current-access",
+    };
+    for (unsigned i = 0; i < sizeof points / sizeof *points; ++i)
+        fault_file(points[i], 0);
+    fault_file("pbuffer-restore-context", 0);
+    (void)dpy;
+    (void)root;
+    int ok = 1;
+    unsigned char px[4];
+    EGLContext ctxA = make_context(d, config, EGL_NO_CONTEXT);
+    EGLContext ctxB = make_context(d, config, EGL_NO_CONTEXT);
+    EGLSurface pbA = make_pbuffer(d, config, 32, 32);
+    EGLSurface pbB = make_pbuffer(d, config, 32, 32);
+    if (ctxA == EGL_NO_CONTEXT || ctxB == EGL_NO_CONTEXT ||
+        pbA == EGL_NO_SURFACE || pbB == EGL_NO_SURFACE)
+        return 0;
+    ok = ok && eglMakeCurrent(d, pbA, pbA, ctxA);
+    glViewport(0, 0, 32, 32);
+    glDisable(GL_SCISSOR_TEST);
+    glDisable(GL_DEPTH_TEST);
+    glDisable(GL_STENCIL_TEST);
+    glClearColor(1.0f, 0.0f, 0.0f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+    ok = ok && read_rgba(8, 8, px) && pixel_eq(px, 255, 0, 0, 255) &&
+         glGetError() == GL_NO_ERROR;
+    if (!ok) printf("APPGLTEST alloc_block=setup\n");
+
+    /* 1. Batch glGen* transactional rollback for tex/rb/fbo. */
+    for (unsigned kind = 0; kind < 3; ++kind) {
+        const char *pt = kind == 0 ? "gen-textures" :
+                         kind == 1 ? "gen-renderbuffers" : "gen-framebuffers";
+        unsigned l0 = 0, e0 = 0, c0 = 0, b0 = 0, bc0 = 0, bcap0 = 0;
+        unsigned l1 = 0, e1 = 0, c1 = 0, b1 = 0, bc1 = 0, bcap1 = 0;
+        ok = ok && gles_probe_object_stats(kind, &l0, &e0, &c0, &b0, &bc0, &bcap0);
+        GLuint ids[4] = {0x1111u, 0x2222u, 0x3333u, 0x4444u};
+        fault_file(pt, 1);
+        if (kind == 0) glGenTextures(4, ids);
+        else if (kind == 1) glGenRenderbuffers(4, ids);
+        else glGenFramebuffers(4, ids);
+        GLenum err = glGetError();
+        fault_file(pt, 0);
+        ok = ok && err == GL_OUT_OF_MEMORY &&
+             ids[0] == 0x1111u && ids[1] == 0x2222u &&
+             ids[2] == 0x3333u && ids[3] == 0x4444u &&
+             gles_probe_object_stats(kind, &l1, &e1, &c1, &b1, &bc1, &bcap1) &&
+             l0 == l1 && e0 == e1 && c0 == c1;
+        if (kind == 0) glGenTextures(4, ids);
+        else if (kind == 1) glGenRenderbuffers(4, ids);
+        else glGenFramebuffers(4, ids);
+        ok = ok && glGetError() == GL_NO_ERROR &&
+             ids[0] && ids[1] && ids[2] && ids[3] &&
+             ids[0] != ids[1] && ids[1] != ids[2] && ids[2] != ids[3];
+        if (kind == 0) glDeleteTextures(4, ids);
+        else if (kind == 1) glDeleteRenderbuffers(4, ids);
+        else glDeleteFramebuffers(4, ids);
+        ok = ok && glGetError() == GL_NO_ERROR;
+    }
+    if (!ok) printf("APPGLTEST alloc_block=gen\n");
+
+    /* 2. glBindTexture / slot expansion / glBindRenderbuffer / glBindFramebuffer OOM. */
+    GLuint t0 = 0, r0 = 0, f0 = 0, t_uncreated = 0;
+    glGenTextures(1, &t0);
+    glGenTextures(1, &t_uncreated);
+    glGenRenderbuffers(1, &r0);
+    glGenFramebuffers(1, &f0);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, t0);
+    glBindRenderbuffer(GL_RENDERBUFFER, r0);
+    glBindFramebuffer(GL_FRAMEBUFFER, f0);
+    GLint bound = 0;
+    fault_file("bind-texture", 1);
+    glBindTexture(GL_TEXTURE_2D, 9999);
+    ok = ok && glGetError() == GL_OUT_OF_MEMORY && !glIsTexture(9999);
+    fault_file("bind-texture", 0);
+    glGetIntegerv(GL_TEXTURE_BINDING_2D, &bound);
+    ok = ok && (GLuint)bound == t0;
+    GLint max_units = 0;
+    glGetIntegerv(GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS, &max_units);
+    ok = ok && max_units >= 9;
+    if (max_units >= 9) {
+        for (int u = 1; u < 8; ++u) {
+            glActiveTexture((GLenum)(GL_TEXTURE0 + u));
+            glBindTexture(GL_TEXTURE_2D, t0);
+        }
+        glActiveTexture((GLenum)(GL_TEXTURE0 + 8));
+        fault_file("bind-texture-slot", 1);
+        glBindTexture(GL_TEXTURE_2D, 9998);
+        GLenum err_new = glGetError();
+        glBindTexture(GL_TEXTURE_2D, t_uncreated);
+        GLenum err_gen = glGetError();
+        fault_file("bind-texture-slot", 0);
+        glGetIntegerv(GL_TEXTURE_BINDING_2D, &bound);
+        ok = ok && err_new == GL_OUT_OF_MEMORY && err_gen == GL_OUT_OF_MEMORY &&
+             !glIsTexture(9998) && !glIsTexture(t_uncreated) && bound == 0;
+        for (int u = 1; u < 8; ++u) {
+            glActiveTexture((GLenum)(GL_TEXTURE0 + u));
+            glGetIntegerv(GL_TEXTURE_BINDING_2D, &bound);
+            ok = ok && (GLuint)bound == t0;
+            glBindTexture(GL_TEXTURE_2D, 0);
+        }
+        glActiveTexture(GL_TEXTURE0);
+    }
+    fault_file("bind-renderbuffer", 1);
+    glBindRenderbuffer(GL_RENDERBUFFER, 9997);
+    ok = ok && glGetError() == GL_OUT_OF_MEMORY && !glIsRenderbuffer(9997);
+    fault_file("bind-renderbuffer", 0);
+    glGetIntegerv(GL_RENDERBUFFER_BINDING, &bound);
+    ok = ok && (GLuint)bound == r0;
+    fault_file("bind-framebuffer", 1);
+    glBindFramebuffer(GL_FRAMEBUFFER, 9996);
+    ok = ok && glGetError() == GL_OUT_OF_MEMORY && !glIsFramebuffer(9996);
+    fault_file("bind-framebuffer", 0);
+    glGetIntegerv(GL_FRAMEBUFFER_BINDING, &bound);
+    ok = ok && (GLuint)bound == f0;
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    glBindRenderbuffer(GL_RENDERBUFFER, 0);
+    glBindTexture(GL_TEXTURE_2D, 0);
+    glDeleteFramebuffers(1, &f0);
+    glDeleteRenderbuffers(1, &r0);
+    glDeleteTextures(1, &t_uncreated);
+    glDeleteTextures(1, &t0);
+    ok = ok && glGetError() == GL_NO_ERROR;
+    if (!ok) printf("APPGLTEST alloc_block=bind\n");
+
+    /* 3. Buffer bind & shadow copy failures preserve old data on client and worker. */
+    static const GLfloat tri_quad[] = {-1, -1, 1, -1, -1, 1, 1, 1};
+    static const unsigned char big_buf[64] = {0x5a};
+    unsigned base_co = 0, base_cb = 0, base_wo = 0, base_wb = 0, base_wr = 0;
+    ok = ok && buffer_stats(&base_co, &base_cb, &base_wo, &base_wb, &base_wr);
+    GLuint vbo = 0;
+    glGenBuffers(1, &vbo);
+    glBindBuffer(GL_ARRAY_BUFFER, vbo);
+    glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)sizeof tri_quad, tri_quad, GL_STATIC_DRAW);
+    GLint bsize = 0;
+    glGetBufferParameteriv(GL_ARRAY_BUFFER, GL_BUFFER_SIZE, &bsize);
+    unsigned co0 = 0, cb0 = 0, wo0 = 0, wb0 = 0, wr0 = 0;
+    if (!(bsize == (GLint)sizeof tri_quad && buffer_stats(&co0, &cb0, &wo0, &wb0, &wr0) &&
+          stats_are(co0, cb0, wo0, wb0, wr0, base_co + 1, base_cb + sizeof tri_quad,
+                    base_wo + 1, base_wb + sizeof tri_quad, base_wr + 1))) {
+        printf("APPGLTEST alloc_buf=init bsize=%d stats=%u,%u,%u,%u,%u base=%u,%u,%u,%u,%u\n",
+               bsize, co0, cb0, wo0, wb0, wr0, base_co, base_cb, base_wo, base_wb, base_wr);
+        ok = 0;
+    }
+    for (int i = 0; i < 2; ++i) {
+        const char *pt = i ? "bind-buffer" : "client-bind-buffer";
+        unsigned co = 0, cb = 0, wo = 0, wb = 0, wr = 0;
+        fault_file(pt, 1);
+        glBindBuffer(GL_ARRAY_BUFFER, 7777u + (unsigned)i);
+        GLenum err = glGetError();
+        fault_file(pt, 0);
+        glGetIntegerv(GL_ARRAY_BUFFER_BINDING, &bound);
+        glGetBufferParameteriv(GL_ARRAY_BUFFER, GL_BUFFER_SIZE, &bsize);
+        if (!(err == GL_OUT_OF_MEMORY && (GLuint)bound == vbo &&
+              !glIsBuffer(7777u + (unsigned)i) && bsize == (GLint)sizeof tri_quad &&
+              buffer_stats(&co, &cb, &wo, &wb, &wr) &&
+              stats_are(co, cb, wo, wb, wr, co0, cb0, wo0, wb0, wr0))) {
+            printf("APPGLTEST alloc_buf=%s err=%x bound=%d vbo=%u bsize=%d stats=%u,%u,%u,%u,%u\n",
+                   pt, (unsigned)err, bound, vbo, bsize, co, cb, wo, wb, wr);
+            ok = 0;
+        }
+    }
+    for (int i = 0; i < 2; ++i) {
+        const char *pt = i ? "worker-buffer-data" : "client-buffer-data";
+        unsigned co = 0, cb = 0, wo = 0, wb = 0, wr = 0;
+        fault_file(pt, 1);
+        glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)sizeof big_buf, big_buf, GL_STATIC_DRAW);
+        GLenum err = glGetError();
+        fault_file(pt, 0);
+        glGetBufferParameteriv(GL_ARRAY_BUFFER, GL_BUFFER_SIZE, &bsize);
+        if (!(err == GL_OUT_OF_MEMORY && bsize == (GLint)sizeof tri_quad &&
+              buffer_stats(&co, &cb, &wo, &wb, &wr) &&
+              stats_are(co, cb, wo, wb, wr, co0, cb0, wo0, wb0, wr0))) {
+            printf("APPGLTEST alloc_buf=%s err=%x bsize=%d stats=%u,%u,%u,%u,%u\n",
+                   pt, (unsigned)err, bsize, co, cb, wo, wb, wr);
+            ok = 0;
+        }
+    }
+    glBufferData(GL_ARRAY_BUFFER, 9 * 1024 * 1024, NULL, GL_STATIC_DRAW);
+    GLenum ov_err = glGetError();
+    glGetBufferParameteriv(GL_ARRAY_BUFFER, GL_BUFFER_SIZE, &bsize);
+    if (!(ov_err == GL_OUT_OF_MEMORY && bsize == (GLint)sizeof tri_quad)) {
+        printf("APPGLTEST alloc_buf=oversize err=%x bsize=%d\n", (unsigned)ov_err, bsize);
+        ok = 0;
+    }
+
+    /* Draw using the preserved VBO, and test uniform-words OOM reply handling. */
+    GLint color_loc = -1, z_loc = -1;
+    GLuint prog = make_depth_program(&color_loc, &z_loc);
+    ok = ok && prog != 0;
+    glUseProgram(prog);
+    glUniform4f(color_loc, 0.0f, 1.0f, 0.0f, 1.0f);
+    glUniform1f(z_loc, 0.5f);
+    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, (const void *)0);
+    glEnableVertexAttribArray(0);
+    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    if (!(read_rgba(8, 8, px) && pixel_eq(px, 0, 255, 0, 255))) {
+        printf("APPGLTEST alloc_buf=draw px=%u,%u,%u,%u\n", px[0], px[1], px[2], px[3]);
+        ok = 0;
+    }
+    GLfloat uread[4] = {-9.0f, -9.0f, -9.0f, -9.0f};
+    fault_file("uniform-words", 1);
+    glGetUniformfv(prog, color_loc, uread);
+    GLenum uerr = glGetError();
+    fault_file("uniform-words", 0);
+    if (!(uerr == GL_OUT_OF_MEMORY &&
+          uread[0] == -9.0f && uread[1] == -9.0f && uread[2] == -9.0f && uread[3] == -9.0f)) {
+        printf("APPGLTEST alloc_buf=uword err=%x u=%f,%f,%f,%f\n",
+               (unsigned)uerr, uread[0], uread[1], uread[2], uread[3]);
+        ok = 0;
+    }
+    glGetUniformfv(prog, color_loc, uread);
+    GLenum uerr2 = glGetError();
+    if (!(uerr2 == GL_NO_ERROR &&
+          nearf(uread[0], 0.0f) && nearf(uread[1], 1.0f) &&
+          nearf(uread[2], 0.0f) && nearf(uread[3], 1.0f))) {
+        printf("APPGLTEST alloc_buf=uread err=%x u=%f,%f,%f,%f\n",
+               (unsigned)uerr2, uread[0], uread[1], uread[2], uread[3]);
+        ok = 0;
+    }
+    glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)sizeof big_buf, big_buf, GL_STATIC_DRAW);
+    glGetBufferParameteriv(GL_ARRAY_BUFFER, GL_BUFFER_SIZE, &bsize);
+    GLenum fin_err = glGetError();
+    if (!(bsize == (GLint)sizeof big_buf && fin_err == GL_NO_ERROR)) {
+        printf("APPGLTEST alloc_buf=reupload err=%x bsize=%d\n", (unsigned)fin_err, bsize);
+        ok = 0;
+    }
+    glBindBuffer(GL_ARRAY_BUFFER, 0);
+    glDeleteBuffers(1, &vbo);
+    glDeleteProgram(prog);
+    if (!ok) printf("APPGLTEST alloc_block=buffer_uniform\n");
+
+    /* 4. eglMakeCurrent preserves real EGL errors and current state/pixels. */
+    fault_file("make-current-lost", 1);
+    int made = eglMakeCurrent(d, pbB, pbB, ctxA);
+    EGLint eerr = eglGetError();
+    fault_file("make-current-lost", 0);
+    ok = ok && !made && eerr == EGL_CONTEXT_LOST &&
+         eglGetCurrentContext() == ctxA && eglGetCurrentSurface(EGL_DRAW) == pbA &&
+         read_rgba(8, 8, px) && pixel_eq(px, 0, 255, 0, 255);
+    fault_file("make-current-access", 1);
+    made = eglMakeCurrent(d, pbB, pbB, ctxA);
+    eerr = eglGetError();
+    fault_file("make-current-access", 0);
+    ok = ok && !made && eerr == EGL_BAD_ACCESS &&
+         eglGetCurrentContext() == ctxA && eglGetCurrentSurface(EGL_DRAW) == pbA &&
+         read_rgba(8, 8, px) && pixel_eq(px, 0, 255, 0, 255);
+    if (!ok) printf("APPGLTEST alloc_block=make_current\n");
+
+    /* 5. Per-context GL error isolation: OOM on ctxA never bleeds into ctxB. */
+    GLuint bad_ids[2] = {0, 0};
+    fault_file("gen-textures", 1);
+    glGenTextures(2, bad_ids);
+    fault_file("gen-textures", 0);
+    ok = ok && eglMakeCurrent(d, pbB, pbB, ctxB);
+    ok = ok && glGetError() == GL_NO_ERROR;
+    glViewport(0, 0, 32, 32);
+    glClearColor(0.0f, 0.0f, 1.0f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+    ok = ok && read_rgba(8, 8, px) && pixel_eq(px, 0, 0, 255, 255) &&
+         glGetError() == GL_NO_ERROR;
+    ok = ok && eglMakeCurrent(d, pbA, pbA, ctxA);
+    ok = ok && glGetError() == GL_OUT_OF_MEMORY && glGetError() == GL_NO_ERROR;
+    if (!ok) printf("APPGLTEST alloc_block=isolation\n");
+
+    ok = ok && eglMakeCurrent(d, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+    ok = ok && eglDestroySurface(d, pbA) && eglDestroySurface(d, pbB) &&
+         eglDestroyContext(d, ctxA) && eglDestroyContext(d, ctxB);
+    (void)eglGetError();
+    for (unsigned i = 0; i < sizeof points / sizeof *points; ++i)
+        fault_file(points[i], 0);
+    fault_file("pbuffer-restore-context", 0);
+    if (ok) {
+        printf("APPGLTEST alloc_recovery=ok\n");
+        fflush(stdout);
+    }
+    return ok;
+}
+
+static int test_object_gc(EGLDisplay d, EGLConfig config) {
+    int ok = 1;
+    unsigned char px[4];
+    unsigned char tex_red[4 * 4 * 4], tex_blue[4 * 4 * 4], tex_green[4 * 4 * 4];
+    for (int i = 0; i < 16; ++i) {
+        tex_red[i * 4 + 0] = 255; tex_red[i * 4 + 1] = 0;   tex_red[i * 4 + 2] = 0;   tex_red[i * 4 + 3] = 255;
+        tex_blue[i * 4 + 0] = 0;  tex_blue[i * 4 + 1] = 0;  tex_blue[i * 4 + 2] = 255; tex_blue[i * 4 + 3] = 255;
+        tex_green[i * 4 + 0] = 0; tex_green[i * 4 + 1] = 255; tex_green[i * 4 + 2] = 0; tex_green[i * 4 + 3] = 255;
+    }
+    EGLContext c1 = make_context(d, config, EGL_NO_CONTEXT);
+    EGLContext c2 = c1 != EGL_NO_CONTEXT ? make_context(d, config, c1) : EGL_NO_CONTEXT;
+    EGLContext c3 = make_context(d, config, EGL_NO_CONTEXT);
+    EGLSurface p1 = make_pbuffer(d, config, 32, 32);
+    EGLSurface p2 = make_pbuffer(d, config, 32, 32);
+    if (c1 == EGL_NO_CONTEXT || c2 == EGL_NO_CONTEXT || c3 == EGL_NO_CONTEXT ||
+        p1 == EGL_NO_SURFACE || p2 == EGL_NO_SURFACE)
+        return 0;
+    ok = ok && eglMakeCurrent(d, p1, p1, c1);
+    glViewport(0, 0, 32, 32);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+    GLint tloc1 = -1, tloc3 = -1;
+    GLuint prog1 = make_tex_program(&tloc1);
+    ok = ok && prog1 != 0;
+
+    /* Texture cross-context lingering ref + immediate name reuse + non-shared isolation. */
+    GLuint tname = 0;
+    glGenTextures(1, &tname);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, tname);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 4, 4, 0, GL_RGBA, GL_UNSIGNED_BYTE, tex_red);
+    ok = ok && eglMakeCurrent(d, p1, p1, c2);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, tname);
+    ok = ok && eglMakeCurrent(d, p1, p1, c1);
+    glDeleteTextures(1, &tname);
+    GLint bound = -1;
+    glGetIntegerv(GL_TEXTURE_BINDING_2D, &bound);
+    ok = ok && !glIsTexture(tname) && bound == 0;
+    /* Reuse the deleted app name immediately for a brand-new blue texture. */
+    glBindTexture(GL_TEXTURE_2D, tname);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 4, 4, 0, GL_RGBA, GL_UNSIGNED_BYTE, tex_blue);
+    unsigned l = 0, e = 0, cap = 0, bytes = 0, bc = 0, bcap = 0;
+    ok = ok && gles_probe_object_stats(0, &l, &e, &cap, &bytes, &bc, &bcap) &&
+         l == 1 && e == 2;
+    /* c2 still binds old deleted instance (name==tname, pixels==red). */
+    ok = ok && eglMakeCurrent(d, p1, p1, c2);
+    glViewport(0, 0, 32, 32);
+    glGetIntegerv(GL_TEXTURE_BINDING_2D, &bound);
+    ok = ok && (GLuint)bound == tname;
+    draw_tex_quad(prog1, tloc1);
+    ok = ok && read_rgba(8, 8, px) && pixel_eq(px, 255, 0, 0, 255);
+    /* c1 binds new instance (pixels==blue). */
+    ok = ok && eglMakeCurrent(d, p1, p1, c1);
+    draw_tex_quad(prog1, tloc1);
+    ok = ok && read_rgba(8, 8, px) && pixel_eq(px, 0, 0, 255, 255);
+    /* c3 (separate share group) has independent namespace and green texture. */
+    ok = ok && eglMakeCurrent(d, p2, p2, c3);
+    glViewport(0, 0, 32, 32);
+    GLuint prog3 = make_tex_program(&tloc3);
+    ok = ok && prog3 != 0 && !glIsTexture(tname);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, tname);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 4, 4, 0, GL_RGBA, GL_UNSIGNED_BYTE, tex_green);
+    draw_tex_quad(prog3, tloc3);
+    ok = ok && read_rgba(8, 8, px) && pixel_eq(px, 0, 255, 0, 255) &&
+         gles_probe_object_stats(0, &l, &e, &cap, &bytes, &bc, &bcap) && l == 1 && e == 1;
+    glBindTexture(GL_TEXTURE_2D, 0);
+    glDeleteTextures(1, &tname);
+    glDeleteProgram(prog3);
+    /* Releasing c2's lingering ref immediately reclaims the dead entry. */
+    ok = ok && eglMakeCurrent(d, p1, p1, c2);
+    glBindTexture(GL_TEXTURE_2D, 0);
+    ok = ok && gles_probe_object_stats(0, &l, &e, &cap, &bytes, &bc, &bcap) && l == 1 && e == 1;
+    ok = ok && eglMakeCurrent(d, p1, p1, c1);
+    glBindTexture(GL_TEXTURE_2D, 0);
+    glDeleteTextures(1, &tname);
+    ok = ok && gles_probe_object_stats(0, &l, &e, &cap, &bytes, &bc, &bcap) &&
+         l == 0 && e == 0 && cap == 0 && bytes == 0;
+    if (!ok) printf("APPGLTEST object_gc_block=tex_reuse\n");
+
+    /* Renderbuffer cross-context + non-current FBO attachment release + name reuse. */
+    GLuint rb = 0, fbo_hold = 0;
+    glGenRenderbuffers(1, &rb);
+    glBindRenderbuffer(GL_RENDERBUFFER, rb);
+    glRenderbufferStorage(GL_RENDERBUFFER, GL_RGBA4, 8, 8);
+    glGenFramebuffers(1, &fbo_hold);
+    glBindFramebuffer(GL_FRAMEBUFFER, fbo_hold);
+    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, rb);
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    ok = ok && eglMakeCurrent(d, p1, p1, c2);
+    glBindRenderbuffer(GL_RENDERBUFFER, rb);
+    ok = ok && eglMakeCurrent(d, p1, p1, c1);
+    glDeleteRenderbuffers(1, &rb);
+    glGetIntegerv(GL_RENDERBUFFER_BINDING, &bound);
+    ok = ok && !glIsRenderbuffer(rb) && bound == 0;
+    glBindRenderbuffer(GL_RENDERBUFFER, rb);
+    glRenderbufferStorage(GL_RENDERBUFFER, GL_RGBA4, 16, 16);
+    ok = ok && gles_probe_object_stats(1, &l, &e, &cap, &bytes, &bc, &bcap) && l == 1 && e == 2;
+    ok = ok && eglMakeCurrent(d, p1, p1, c2);
+    GLint rbw = 0;
+    glGetIntegerv(GL_RENDERBUFFER_BINDING, &bound);
+    glGetRenderbufferParameteriv(GL_RENDERBUFFER, GL_RENDERBUFFER_WIDTH, &rbw);
+    ok = ok && (GLuint)bound == rb && rbw == 8;
+    glBindRenderbuffer(GL_RENDERBUFFER, 0);
+    /* Still retained by non-current fbo_hold in c1! */
+    ok = ok && gles_probe_object_stats(1, &l, &e, &cap, &bytes, &bc, &bcap) && l == 1 && e == 2;
+    ok = ok && eglMakeCurrent(d, p1, p1, c1);
+    glDeleteFramebuffers(1, &fbo_hold);
+    ok = ok && gles_probe_object_stats(1, &l, &e, &cap, &bytes, &bc, &bcap) && l == 1 && e == 1;
+    glBindRenderbuffer(GL_RENDERBUFFER, 0);
+    glDeleteRenderbuffers(1, &rb);
+    ok = ok && gles_probe_object_stats(1, &l, &e, &cap, &bytes, &bc, &bcap) &&
+         l == 0 && e == 0 && cap == 0 && bytes == 0;
+    if (!ok) printf("APPGLTEST object_gc_block=rb_reuse\n");
+
+    /* Texture retained by non-current FBO until FBO deletion. */
+    GLuint tex_att = 0, fbo_tex = 0;
+    glGenTextures(1, &tex_att);
+    glBindTexture(GL_TEXTURE_2D, tex_att);
+    glGenFramebuffers(1, &fbo_tex);
+    glBindFramebuffer(GL_FRAMEBUFFER, fbo_tex);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex_att, 0);
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    glDeleteTextures(1, &tex_att);
+    ok = ok && gles_probe_object_stats(0, &l, &e, &cap, &bytes, &bc, &bcap) && l == 0 && e == 1;
+    glDeleteFramebuffers(1, &fbo_tex);
+    ok = ok && gles_probe_object_stats(0, &l, &e, &cap, &bytes, &bc, &bcap) &&
+         l == 0 && e == 0 && cap == 0 && bytes == 0 &&
+         gles_probe_object_stats(2, &l, &e, &cap, &bytes, &bc, &bcap) &&
+         l == 0 && e == 0 && cap == 0 && bytes == 0;
+    glDeleteProgram(prog1);
+    if (!ok) printf("APPGLTEST object_gc_block=fbo_tex_attach\n");
+
+    /* 1000-iteration create/bind/delete/reuse loops verifying bounded memory and latency. */
+    unsigned peak_cap[3] = {0, 0, 0};
+    long long first_us[3] = {0, 0, 0}, last_us[3] = {0, 0, 0};
+    unsigned final_stats[3][3] = {{0}};
+    for (unsigned kind = 0; kind < 3; ++kind) {
+        long long t0 = 0, t1 = 0;
+        for (int i = 0; i < 1000; ++i) {
+            if (i == 0) t0 = now_us();
+            if (i == 800) t0 = now_us();
+            GLuint id = 0;
+            if (kind == 0) {
+                if (i & 1) {
+                    id = 1;
+                } else {
+                    glGenTextures(1, &id);
+                }
+                glBindTexture(GL_TEXTURE_2D, id);
+                if (i == 99 || i == 999) {
+                    ok = ok && gles_probe_object_stats(kind, &l, &e, &cap, &bytes, &bc, &bcap);
+                    if (cap > peak_cap[kind]) peak_cap[kind] = cap;
+                    if (kind == 0 && bcap > peak_cap[kind]) peak_cap[kind] = bcap;
+                    ok = ok && l == 1 && e == 1 && cap > 0 && cap <= 16 && bc == 1;
+                }
+                glDeleteTextures(1, &id);
+            } else if (kind == 1) {
+                if (i & 1) {
+                    id = 1;
+                } else {
+                    glGenRenderbuffers(1, &id);
+                }
+                glBindRenderbuffer(GL_RENDERBUFFER, id);
+                if (i == 99 || i == 999) {
+                    ok = ok && gles_probe_object_stats(kind, &l, &e, &cap, &bytes, &bc, &bcap);
+                    if (cap > peak_cap[kind]) peak_cap[kind] = cap;
+                    ok = ok && l == 1 && e == 1 && cap > 0 && cap <= 16 && bc == 1;
+                }
+                glDeleteRenderbuffers(1, &id);
+            } else {
+                if (i & 1) {
+                    id = 1;
+                } else {
+                    glGenFramebuffers(1, &id);
+                }
+                glBindFramebuffer(GL_FRAMEBUFFER, id);
+                if (i % 10 == 0) {
+                    GLuint tmp_t = 0, tmp_r = 0;
+                    glGenTextures(1, &tmp_t);
+                    glBindTexture(GL_TEXTURE_2D, tmp_t);
+                    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
+                                           GL_TEXTURE_2D, tmp_t, 0);
+                    glGenRenderbuffers(1, &tmp_r);
+                    glBindRenderbuffer(GL_RENDERBUFFER, tmp_r);
+                    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT,
+                                              GL_RENDERBUFFER, tmp_r);
+                    glDeleteTextures(1, &tmp_t);
+                    glDeleteRenderbuffers(1, &tmp_r);
+                }
+                if (i == 99 || i == 999) {
+                    ok = ok && gles_probe_object_stats(kind, &l, &e, &cap, &bytes, &bc, &bcap);
+                    if (cap > peak_cap[kind]) peak_cap[kind] = cap;
+                    ok = ok && l == 1 && e == 1 && cap > 0 && cap <= 16 && bc == 1;
+                }
+                glDeleteFramebuffers(1, &id);
+            }
+            if (i == 199) {
+                t1 = now_us();
+                first_us[kind] = t1 - t0;
+            }
+            if (i == 999) {
+                t1 = now_us();
+                last_us[kind] = t1 - t0;
+            }
+            if (i == 99 || i == 999) {
+                ok = ok && gles_probe_object_stats(kind, &l, &e, &cap, &bytes, &bc, &bcap);
+                ok = ok && l == 0 && e == 0 && cap == 0 && bytes == 0 && bc == 0;
+                if (i == 999) {
+                    final_stats[kind][0] = l;
+                    final_stats[kind][1] = e;
+                    final_stats[kind][2] = cap;
+                }
+            }
+        }
+        ok = ok && peak_cap[kind] > 0 && peak_cap[kind] <= 16 &&
+             last_us[kind] <= first_us[kind] * 3 + 20000;
+    }
+    if (!ok) {
+        printf("APPGLTEST object_gc_block=loop peaks=%u/%u/%u us=%lld/%lld,%lld/%lld,%lld/%lld\n",
+               peak_cap[0], peak_cap[1], peak_cap[2],
+               first_us[0], last_us[0], first_us[1], last_us[1], first_us[2], last_us[2]);
+    }
+    ok = ok && glGetError() == GL_NO_ERROR;
+    ok = ok && eglMakeCurrent(d, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+    ok = ok && eglDestroySurface(d, p1) && eglDestroySurface(d, p2) &&
+         eglDestroyContext(d, c3) && eglDestroyContext(d, c2) && eglDestroyContext(d, c1);
+    (void)eglGetError();
+    if (ok) {
+        printf("APPGLTEST object_gc=ok tex=%u/%u/%u rb=%u/%u/%u fbo=%u/%u/%u "
+               "peaks=%u/%u/%u tex_us=%lld/%lld rb_us=%lld/%lld fbo_us=%lld/%lld\n",
+               final_stats[0][0], final_stats[0][1], final_stats[0][2],
+               final_stats[1][0], final_stats[1][1], final_stats[1][2],
+               final_stats[2][0], final_stats[2][1], final_stats[2][2],
+               peak_cap[0], peak_cap[1], peak_cap[2],
+               first_us[0], last_us[0], first_us[1], last_us[1], first_us[2], last_us[2]);
+        fflush(stdout);
+    }
+    return ok;
+}
+
+static int test_pbuffer_destroy_fail(EGLDisplay d, EGLConfig config) {
+    static const char *const points[] = {
+        "pbuffer-shadow-color", "pbuffer-shadow-depth",
+        "pbuffer-read-color", "pbuffer-read-depth",
+        "pbuffer-capture-activate", "pbuffer-fbo",
+    };
+    for (unsigned i = 0; i < sizeof points / sizeof *points; ++i)
+        fault_file(points[i], 0);
+    fault_file("pbuffer-restore-context", 0);
+    int ok = 1;
+    unsigned char px[4];
+    EGLint q = 0;
+    EGLContext a = make_context(d, config, EGL_NO_CONTEXT);
+    EGLContext a_mate = a != EGL_NO_CONTEXT ? make_context(d, config, a) : EGL_NO_CONTEXT;
+    EGLContext b = make_context(d, config, EGL_NO_CONTEXT);
+    EGLSurface pb = make_pbuffer(d, config, 32, 32);
+    EGLSurface pb_tmp = make_pbuffer(d, config, 16, 16);
+    EGLSurface pb2 = make_pbuffer(d, config, 8, 8);
+    if (a == EGL_NO_CONTEXT || a_mate == EGL_NO_CONTEXT || b == EGL_NO_CONTEXT ||
+        pb == EGL_NO_SURFACE || pb_tmp == EGL_NO_SURFACE || pb2 == EGL_NO_SURFACE)
+        return 0;
+
+    /* Prepare pb (red, z=0.5, stencil=0xA5) on a. */
+    ok = ok && eglMakeCurrent(d, pb, pb, a);
+    GLint ca = -1, za = -1;
+    GLuint progA = make_depth_program(&ca, &za);
+    ok = ok && progA != 0;
+    glViewport(0, 0, 32, 32);
+    glDisable(GL_SCISSOR_TEST);
+    glEnable(GL_DEPTH_TEST);
+    glDepthFunc(GL_LESS);
+    glDepthMask(GL_TRUE);
+    glEnable(GL_STENCIL_TEST);
+    glStencilMask(0xFF);
+    glStencilFunc(GL_ALWAYS, 0xA5, 0xFF);
+    glStencilOp(GL_KEEP, GL_KEEP, GL_REPLACE);
+    glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+    glClearDepthf(1.0f);
+    glClearStencil(0);
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
+    draw_depth_quad(progA, ca, za, 1.0f, 0.0f, 0.0f, 0.5f);
+    ok = ok && read_rgba(4, 4, px) && pixel_eq(px, 255, 0, 0, 255);
+
+    /* Prepare pb_tmp (green, z=0.5, stencil=0x5A) on a_mate so a lacks pb_tmp's FBO. */
+    ok = ok && eglMakeCurrent(d, pb_tmp, pb_tmp, a_mate);
+    glViewport(0, 0, 16, 16);
+    glDisable(GL_SCISSOR_TEST);
+    glEnable(GL_DEPTH_TEST);
+    glDepthFunc(GL_LESS);
+    glDepthMask(GL_TRUE);
+    glEnable(GL_STENCIL_TEST);
+    glStencilMask(0xFF);
+    glStencilFunc(GL_ALWAYS, 0x5A, 0xFF);
+    glStencilOp(GL_KEEP, GL_KEEP, GL_REPLACE);
+    glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+    glClearDepthf(1.0f);
+    glClearStencil(0);
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
+    draw_depth_quad(progA, ca, za, 0.0f, 1.0f, 0.0f, 0.5f);
+    ok = ok && read_rgba(4, 4, px) && pixel_eq(px, 0, 255, 0, 255);
+    ok = ok && eglMakeCurrent(d, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+    ok = ok && eglDestroyContext(d, a_mate);
+    if (!ok) printf("APPGLTEST pbuffer_destroy_block=setup\n");
+
+    /* Each failure aborts destroy, keeps client+worker alive, and preserves pixels. */
+    for (unsigned i = 0; i < sizeof points / sizeof *points; ++i) {
+        if (!strcmp(points[i], "pbuffer-capture-activate")) {
+            ok = ok && eglMakeCurrent(d, pb2, pb2, b);
+            glViewport(0, 0, 8, 8);
+            glClearColor(0.2f, 0.3f, 0.4f, 1.0f);
+            glClear(GL_COLOR_BUFFER_BIT);
+        }
+        fault_file(points[i], 1);
+        EGLBoolean destroyed = eglDestroyContext(d, a);
+        EGLint err = eglGetError();
+        fault_file(points[i], 0);
+        ok = ok && !destroyed && err == EGL_BAD_ALLOC &&
+             eglQueryContext(d, a, EGL_CONFIG_ID, &q);
+        if (!strcmp(points[i], "pbuffer-capture-activate"))
+            ok = ok && eglGetCurrentContext() == b;
+        ok = ok && eglMakeCurrent(d, pb, pb, a) &&
+             read_rgba(4, 4, px) && pixel_eq(px, 255, 0, 0, 255);
+        ok = ok && eglMakeCurrent(d, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+        if (!ok) {
+            printf("APPGLTEST pbuffer_destroy_block=%s\n", points[i]);
+            break;
+        }
+    }
+
+    /* Clean last-context destroy succeeds and preserves color/depth/stencil on BOTH pbuffers. */
+    ok = ok && eglDestroyContext(d, a) && !eglQueryContext(d, a, EGL_CONFIG_ID, &q);
+    (void)eglGetError();
+    ok = ok && eglMakeCurrent(d, pb, pb, b);
+    GLint cb = -1, zb = -1;
+    GLuint progB = make_depth_program(&cb, &zb);
+    ok = ok && progB != 0;
+    glViewport(0, 0, 32, 32);
+    ok = ok && read_rgba(4, 4, px) && pixel_eq(px, 255, 0, 0, 255);
+    glDisable(GL_STENCIL_TEST);
+    glEnable(GL_DEPTH_TEST);
+    glDepthFunc(GL_LESS);
+    glDepthMask(GL_TRUE);
+    glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+    draw_depth_quad(progB, cb, zb, 0.0f, 1.0f, 0.0f, 0.6f);
+    ok = ok && read_rgba(4, 4, px) && pixel_eq(px, 0, 0, 0, 255);
+    draw_depth_quad(progB, cb, zb, 0.0f, 0.0f, 1.0f, 0.4f);
+    ok = ok && read_rgba(4, 4, px) && pixel_eq(px, 0, 0, 255, 255);
+    glDisable(GL_DEPTH_TEST);
+    glEnable(GL_STENCIL_TEST);
+    glStencilOp(GL_KEEP, GL_KEEP, GL_KEEP);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glStencilFunc(GL_EQUAL, 0xA5, 0xFF);
+    draw_depth_quad(progB, cb, zb, 0.0f, 1.0f, 0.0f, 0.0f);
+    ok = ok && read_rgba(4, 4, px) && pixel_eq(px, 0, 255, 0, 255);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glStencilFunc(GL_EQUAL, 0xA4, 0xFF);
+    draw_depth_quad(progB, cb, zb, 1.0f, 0.0f, 0.0f, 0.0f);
+    ok = ok && read_rgba(4, 4, px) && pixel_eq(px, 0, 0, 0, 255);
+    if (!ok) printf("APPGLTEST pbuffer_destroy_block=verify_pb\n");
+
+    ok = ok && eglMakeCurrent(d, pb_tmp, pb_tmp, b);
+    glViewport(0, 0, 16, 16);
+    ok = ok && read_rgba(4, 4, px) && pixel_eq(px, 0, 255, 0, 255);
+    glDisable(GL_STENCIL_TEST);
+    glEnable(GL_DEPTH_TEST);
+    glClear(GL_COLOR_BUFFER_BIT);
+    draw_depth_quad(progB, cb, zb, 1.0f, 0.0f, 0.0f, 0.6f);
+    ok = ok && read_rgba(4, 4, px) && pixel_eq(px, 0, 0, 0, 255);
+    draw_depth_quad(progB, cb, zb, 0.0f, 0.0f, 1.0f, 0.4f);
+    ok = ok && read_rgba(4, 4, px) && pixel_eq(px, 0, 0, 255, 255);
+    glDisable(GL_DEPTH_TEST);
+    glEnable(GL_STENCIL_TEST);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glStencilFunc(GL_EQUAL, 0x5A, 0xFF);
+    draw_depth_quad(progB, cb, zb, 0.0f, 1.0f, 0.0f, 0.0f);
+    ok = ok && read_rgba(4, 4, px) && pixel_eq(px, 0, 255, 0, 255);
+    glDeleteProgram(progB);
+    if (!ok) printf("APPGLTEST pbuffer_destroy_block=verify_pb_tmp\n");
+
+    /* Deferred last-context destroy while fault active keeps worker copy intact until cleared. */
+    EGLContext a_def = make_context(d, config, EGL_NO_CONTEXT);
+    EGLSurface pb_def = make_pbuffer(d, config, 16, 16);
+    ok = ok && a_def != EGL_NO_CONTEXT && pb_def != EGL_NO_SURFACE &&
+         eglMakeCurrent(d, pb_def, pb_def, a_def);
+    glViewport(0, 0, 16, 16);
+    glDisable(GL_STENCIL_TEST);
+    glDisable(GL_DEPTH_TEST);
+    glClearColor(0.0f, 1.0f, 1.0f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+    ok = ok && read_rgba(4, 4, px) && pixel_eq(px, 0, 255, 255, 255);
+    ok = ok && eglDestroyContext(d, a_def);
+    fault_file("pbuffer-shadow-color", 1);
+    ok = ok && eglMakeCurrent(d, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+    int cross = eglMakeCurrent(d, pb_def, pb_def, b);
+    EGLint cross_err = eglGetError();
+    fault_file("pbuffer-shadow-color", 0);
+    ok = ok && !cross && cross_err == EGL_BAD_ALLOC;
+    ok = ok && eglMakeCurrent(d, pb_def, pb_def, b) &&
+         read_rgba(4, 4, px) && pixel_eq(px, 0, 255, 255, 255);
+    if (!ok) printf("APPGLTEST pbuffer_destroy_block=deferred\n");
+
+    /* Cross-group A -> B -> A switch failure (and restore-context failure)
+     * preserves b's surface and pixels. */
+    EGLContext a2 = make_context(d, config, EGL_NO_CONTEXT);
+    ok = ok && a2 != EGL_NO_CONTEXT;
+    fault_file("pbuffer-shadow-color", 1);
+    cross = eglMakeCurrent(d, pb_def, pb_def, a2);
+    cross_err = eglGetError();
+    fault_file("pbuffer-shadow-color", 0);
+    ok = ok && !cross && cross_err == EGL_BAD_ALLOC &&
+         eglGetCurrentContext() == b && eglGetCurrentSurface(EGL_DRAW) == pb_def &&
+         read_rgba(4, 4, px) && pixel_eq(px, 0, 255, 255, 255);
+    /* Trigger pbuffer-restore-context: b is current on pb2, pb_def belongs to a2,
+     * and c_other pulls pb_def across share groups. Save succeeds before restore
+     * fails, so pb_def's pixels stay completely intact after retry. */
+    EGLContext c_other = make_context(d, config, EGL_NO_CONTEXT);
+    ok = ok && c_other != EGL_NO_CONTEXT && eglMakeCurrent(d, pb_def, pb_def, a2) &&
+         eglMakeCurrent(d, pb2, pb2, b);
+    fault_file("pbuffer-restore-context", 1);
+    cross = eglMakeCurrent(d, pb_def, pb_def, c_other);
+    cross_err = eglGetError();
+    fault_file("pbuffer-restore-context", 0);
+    ok = ok && !cross && cross_err == EGL_BAD_ALLOC &&
+         eglMakeCurrent(d, pb_def, pb_def, c_other) &&
+         read_rgba(4, 4, px) && pixel_eq(px, 0, 255, 255, 255);
+    ok = ok && eglMakeCurrent(d, pb_def, pb_def, a2) &&
+         read_rgba(4, 4, px) && pixel_eq(px, 0, 255, 255, 255);
+    if (!ok) printf("APPGLTEST pbuffer_destroy_block=cross_switch\n");
+
+    ok = ok && glGetError() == GL_NO_ERROR;
+    ok = ok && eglMakeCurrent(d, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+    ok = ok && eglDestroySurface(d, pb) && eglDestroySurface(d, pb_tmp) &&
+         eglDestroySurface(d, pb2) && eglDestroySurface(d, pb_def) &&
+         eglDestroyContext(d, c_other) && eglDestroyContext(d, a2) && eglDestroyContext(d, b);
+    (void)eglGetError();
+    for (unsigned i = 0; i < sizeof points / sizeof *points; ++i)
+        fault_file(points[i], 0);
+    fault_file("pbuffer-restore-context", 0);
+    if (ok) {
+        printf("APPGLTEST pbuffer_destroy_fail=ok\n");
+        fflush(stdout);
+    }
+    return ok;
 }
 
 static int test_delayed_lifecycle(EGLDisplay d, EGLConfig config) {
@@ -3821,7 +4614,10 @@ int main(int argc, char **argv) {
          test_resource_failures(dpy, root, egld, config) &&
          test_buffer_gc(egld, config) &&
          test_namespace_isolation(egld, config) &&
-         test_pbuffer_depth_stencil(egld, config);
+         test_pbuffer_depth_stencil(egld, config) &&
+         test_alloc_recovery(dpy, root, egld, config) &&
+         test_object_gc(egld, config) &&
+         test_pbuffer_destroy_fail(egld, config);
     if (!ok)
         printf("APPGLTEST surfaces_failed\n");
     screen_ready(ok);

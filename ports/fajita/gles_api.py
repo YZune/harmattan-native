@@ -6,9 +6,7 @@ points are handwritten or carry a single array with a checked element count.
 from pathlib import Path
 
 SCALARS = """
-ActiveTexture u
 AttachShader uu
-BindBuffer uu
 BindFramebuffer uu
 BindRenderbuffer uu
 BindTexture uu
@@ -89,7 +87,7 @@ IsShader u b
 
 # Non-scalar operations have independent validation in the renderer.
 SPECIAL = """
-BindAttribLocation BufferData BufferSubData CompressedTexImage2D CompressedTexSubImage2D
+ActiveTexture BindAttribLocation BindBuffer BufferData BufferSubData CompressedTexImage2D CompressedTexSubImage2D
 DrawArrays DrawElements GetActiveAttrib GetActiveUniform GetAttachedShaders
 GetAttribLocation GetBooleanv GetBufferParameteriv GetFloatv
 GetFramebufferAttachmentParameteriv GetIntegerv GetProgramInfoLog GetProgramiv
@@ -107,10 +105,10 @@ for i in (2, 3, 4):
     VECTORS[f'Uniform{i}iv'] = ('int', i)
 VECTORS['Uniform1iv'] = ('int', 1)
 TYPES = {'u': 'unsigned', 'i': 'int', 'b': 'unsigned char', 'f': 'float', 'v': 'void'}
-STATE = {'ActiveTexture': 'pixmap_unit(v0)', 'BindTexture': 'pixmap_bind(v0, v1)',
+STATE = {'BindTexture': 'pixmap_bind(v0, v1)',
          'CopyTexImage2D': 'pixmap_replace(v0)',
          'LinkProgram': 'forget_locations(v0)', 'DeleteProgram': 'forget_locations(v0)',
-         'BindBuffer': 'remember_buffer(v0, v1)', 'DisableVertexAttribArray': 'enable_array(v0, 0)',
+         'DisableVertexAttribArray': 'enable_array(v0, 0)',
          'EnableVertexAttribArray': 'enable_array(v0, 1)', 'PixelStorei': 'pixel_store(v0, v1)'}
 
 
@@ -126,7 +124,7 @@ def generate(folder):
     names += [prefix + kind for kind in OBJECTS for prefix in ('Gen', 'Delete')]
     ops = (['Start', 'Swap', 'Terminate', 'CreateContext', 'DestroyContext',
         'CreateSurface', 'DestroySurface', 'MakeCurrent',
-        'ImageCreate', 'ImageDestroy', 'ImageTarget'] + names + ['ProbeStats'])
+        'ImageCreate', 'ImageDestroy', 'ImageTarget'] + names + ['ProbeStats', 'SetError'])
     (folder/'gles_ops.h').write_text('enum gles_op {\n'+''.join(f'    OP_{n},\n' for n in ops)+'};\n')
     client, server = [], []
     for name, args, result in calls():

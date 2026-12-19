@@ -28,7 +28,7 @@ void gles_thread_exit_hook(struct gl_thread *thread);
 void egl_thread_exit_hook(struct gl_thread *thread);
 void gles_thread_flush(struct gl_thread *thread);
 int gles_egl_create_context(unsigned share, unsigned *context, unsigned *group, unsigned *failure);
-void gles_egl_destroy_context(unsigned context);
+int gles_egl_destroy_context(unsigned context, unsigned *failure);
 int gles_egl_create_surface(unsigned width, unsigned height, unsigned window, unsigned *surface,
                             unsigned *failure);
 void gles_egl_destroy_surface(unsigned surface);

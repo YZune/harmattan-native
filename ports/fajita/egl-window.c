@@ -146,14 +146,15 @@ static void surface_destroy_now(struct surface *s) {
         gles_egl_destroy_surface(token);
 }
 
-static void context_destroy_now(struct context *c) {
+static int context_destroy_now(struct context *c, unsigned *failure) {
     unsigned token = c->token;
+    if (token && !gles_egl_destroy_context(token, failure))
+        return 0;
     c->live = 0;
     c->valid = 0;
     c->pending = 0;
     c->token = 0;
-    if (token)
-        gles_egl_destroy_context(token);
+    return 1;
 }
 
 static int context_bound_any(struct context *c) {
@@ -189,8 +190,10 @@ static void destroy_pending_resources(void) {
         if (surfaces[i].live && surfaces[i].pending && !surface_bound_any(&surfaces[i]))
             surface_destroy_now(&surfaces[i]);
     for (unsigned i = 0; i < CONTEXTS; ++i)
-        if (contexts[i].live && contexts[i].pending && !context_bound_any(&contexts[i]))
-            context_destroy_now(&contexts[i]);
+        if (contexts[i].live && contexts[i].pending && !context_bound_any(&contexts[i])) {
+            unsigned failure = 0;
+            context_destroy_now(&contexts[i], &failure);
+        }
 }
 
 static void maybe_finish_terminate(void) {
@@ -524,8 +527,15 @@ EGLBoolean eglDestroyContext(EGLDisplay d, EGLContext ctx) {
     }
     c->valid = 0;
     c->pending = 1;
-    if (!context_bound_any(c))
-        context_destroy_now(c);
+    if (!context_bound_any(c)) {
+        unsigned failure = 0;
+        if (!context_destroy_now(c, &failure)) {
+            c->valid = 1;
+            c->pending = 0;
+            egl_error(failure ? (EGLint)failure : EGL_BAD_ALLOC);
+            return EGL_FALSE;
+        }
+    }
     return EGL_TRUE;
 }
 

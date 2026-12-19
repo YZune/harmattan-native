@@ -60,6 +60,15 @@ static pthread_mutex_t gl_mutex;
 static pthread_once_t gl_once = PTHREAD_ONCE_INIT;
 static pthread_key_t thread_key, exit_key;
 static void invalid(unsigned op) __attribute__((noreturn));
+#if defined(FAJITA_APP_GL) && defined(PROBE_APPGL)
+static int client_fault_point(const char *name) {
+    char path[80];
+    snprintf(path, sizeof path, "/tmp/fajita-fault-%s", name);
+    return access(path, F_OK) == 0;
+}
+#else
+#define client_fault_point(name) 0
+#endif
 
 static void thread_destructor(void *arg) {
     struct gl_thread *t = arg;
@@ -234,7 +243,7 @@ static struct buffer_shadow *buffer_by_name(struct client_group *g, unsigned nam
     for (unsigned i = 0; i < g->count; ++i)
         if (g->buffers[i].named && g->buffers[i].name == name)
             return &g->buffers[i];
-    if (!create)
+    if (!create || client_fault_point("client-bind-buffer"))
         return NULL;
     struct buffer_shadow *next = realloc(g->buffers, (g->count + 1) * sizeof *next);
     if (!next)
@@ -250,25 +259,14 @@ static struct buffer_shadow *buffer_by_name(struct client_group *g, unsigned nam
     return b;
 }
 
-static struct buffer_shadow *buffer_write(struct client_group *g, unsigned token,
-                                          unsigned size, const void *data) {
-    struct buffer_shadow *b = buffer_of(g, token);
-    if (!b)
-        return NULL;
-    unsigned char *copy = NULL;
-    if (size) {
-        copy = malloc(size);
-        if (!copy)
-            return NULL;
-        if (data)
-            memcpy(copy, data, size);
-        else
-            memset(copy, 0, size);
-    }
-    free(b->data);
-    b->data = copy;
-    b->size = size;
-    return b;
+static void buffer_remove_if_empty(struct client_group *g, unsigned token) {
+    if (!g || !token)
+        return;
+    for (unsigned i = 0; i < g->count; ++i)
+        if (g->buffers[i].token == token && !g->buffers[i].data && !g->buffers[i].size) {
+            g->buffers[i] = g->buffers[--g->count];
+            return;
+        }
 }
 
 static int buffer_refs(unsigned gid, unsigned token) {
@@ -333,8 +331,11 @@ int gles_egl_create_context(unsigned share, unsigned *token, unsigned *group, un
     unsigned gid = 0;
     memcpy(&gid, channel->reply, 4);
     struct client_group *g = new_group(gid);
-    if (!g)
+    if (!g) {
+        record(OP_DestroyContext, 0)->arg[0] = ctx;
+        submit();
         return 0;
+    }
     struct client_context *slot = NULL;
     for (unsigned i = 0; i < GL_CONTEXTS; ++i)
         if (!contexts[i].live) {
@@ -358,13 +359,23 @@ int gles_egl_create_context(unsigned share, unsigned *token, unsigned *group, un
     return 1;
 }
 
-void gles_egl_destroy_context(unsigned token) {
+int gles_egl_destroy_context(unsigned token, unsigned *failure) {
     GL_GUARD;
+    if (failure)
+        *failure = 0;
     if (!channel || !token)
-        return;
+        return 1;
     struct client_context *c = state_of(token);
     if (!c)
-        return;
+        return 1;
+    record(OP_DestroyContext, 0)->arg[0] = token;
+    unsigned result = submit();
+    unsigned err = channel->failure;
+    if (result != 1 || err) {
+        if (failure)
+            *failure = err ? err : 0x3003; /* EGL_BAD_ALLOC */
+        return 0;
+    }
     for (struct gl_thread *t = gles_thread_list; t; t = t->next)
         if (t->active == c) {
             t->active = NULL;
@@ -377,8 +388,7 @@ void gles_egl_destroy_context(unsigned token) {
         if (--g->refs == 0)
             free_group(g);
     }
-    record(OP_DestroyContext, 0)->arg[0] = token;
-    submit();
+    return 1;
 }
 
 int gles_egl_create_surface(unsigned width, unsigned height, unsigned window, unsigned *token,
@@ -503,6 +513,35 @@ unsigned gles_probe_internal_cursor(void) {
     return cursor;
 }
 
+int gles_probe_object_stats(unsigned kind, unsigned *live, unsigned *entries,
+                            unsigned *capacity, unsigned *bytes,
+                            unsigned *bind_count, unsigned *bind_cap) {
+    GL_GUARD;
+    if (!channel)
+        return 0;
+    unsigned *a = record(OP_ProbeStats, 0)->arg;
+    a[0] = 2;
+    a[1] = kind;
+    submit();
+    if (channel->failure || channel->length != 24)
+        return 0;
+    unsigned values[6];
+    memcpy(values, channel->reply, sizeof values);
+    if (live)
+        *live = values[0];
+    if (entries)
+        *entries = values[1];
+    if (capacity)
+        *capacity = values[2];
+    if (bytes)
+        *bytes = values[3];
+    if (bind_count)
+        *bind_count = values[4];
+    if (bind_cap)
+        *bind_cap = values[5];
+    return 1;
+}
+
 void gles_egl_release_thread(void) {
     GL_GUARD;
     if (!channel)
@@ -564,6 +603,8 @@ static struct gl_packet *send_data(unsigned op, unsigned bytes, const void *data
 
 static void get_reply(unsigned op, void *data, unsigned bytes) {
     submit();
+    if (channel->failure && !channel->length)
+        return;
     if (bytes != channel->length || (bytes && !data))
         invalid(op);
     if (bytes)
@@ -577,10 +618,16 @@ static void send_ids(unsigned op, unsigned count, const unsigned *ids) {
 }
 
 static void receive_ids(unsigned op, unsigned count, unsigned *ids) {
-    if (count > GL_VECTOR)
+    if (count > GL_VECTOR || (count && !ids))
         invalid(op);
     record(op, 0)->arg[0] = count;
-    get_reply(op, ids, count * 4);
+    submit();
+    if (channel->failure && !channel->length)
+        return;
+    if (count * 4 != channel->length)
+        invalid(op);
+    if (count)
+        memcpy(ids, channel->reply, count * 4);
 }
 
 #ifdef MOTION_CHECK
@@ -601,28 +648,69 @@ static void send_vector(unsigned op, unsigned loc, unsigned count, unsigned size
     a[2] = transpose;
 }
 
-static void remember_buffer(unsigned target, unsigned id) {
+static void record_client_error(unsigned error) {
+    if (!active_context || !channel || error != GL_OUT_OF_MEMORY)
+        return;
+    record(OP_SetError, 0)->arg[0] = error;
+}
+
+void glActiveTexture(unsigned texture) {
+    GL_GUARD;
+    pixmap_unit(texture);
+    record(OP_ActiveTexture, 0)->arg[0] = texture;
+}
+
+void glBindBuffer(unsigned target, unsigned id) {
+    GL_GUARD;
     struct client_context *c = active_context;
-    if (!c)
+    if (!c || (target != GL_ARRAY_BUFFER && target != GL_ELEMENT_ARRAY_BUFFER)) {
+        unsigned *a = record(OP_BindBuffer, 0)->arg;
+        a[0] = target;
+        a[1] = id;
         return;
-    if (target != GL_ARRAY_BUFFER && target != GL_ELEMENT_ARRAY_BUFFER)
-        return;
+    }
     struct client_group *g = group_of(c->group);
-    unsigned token = 0;
-    if (id) {
-        if (!g)
+    if (!id) {
+        if (target == GL_ARRAY_BUFFER)
+            c->vertex_buffer = 0;
+        else
+            c->index_buffer = 0;
+        if (g)
+            buffer_gc(g);
+        unsigned *a = record(OP_BindBuffer, 0)->arg;
+        a[0] = target;
+        a[1] = 0;
+        return;
+    }
+    if (!g) {
+        record_client_error(GL_OUT_OF_MEMORY);
+        return;
+    }
+    int created = 0;
+    struct buffer_shadow *b = buffer_by_name(g, id, 0);
+    if (!b) {
+        b = buffer_by_name(g, id, 1);
+        if (!b) {
+            record_client_error(GL_OUT_OF_MEMORY);
             return;
-        struct buffer_shadow *b = buffer_by_name(g, id, 1);
-        if (!b)
-            return;
-        token = b->token;
+        }
+        created = 1;
+    }
+    unsigned token = b->token;
+    unsigned *a = record(OP_BindBuffer, 0)->arg;
+    a[0] = target;
+    a[1] = id;
+    submit();
+    if (channel->failure) {
+        if (created)
+            buffer_remove_if_empty(group_of(c->group), token);
+        return;
     }
     if (target == GL_ARRAY_BUFFER)
         c->vertex_buffer = token;
     else
         c->index_buffer = token;
-    if (g)
-        buffer_gc(g);
+    buffer_gc(group_of(c->group));
 }
 
 static void deleted_buffers(int count, const unsigned *ids) {
@@ -729,6 +817,8 @@ static int pname_int_count(unsigned key) {
 
 static unsigned get_reply_blob(unsigned op, void *out, unsigned max) {
     submit();
+    if (channel->failure && !channel->length)
+        return 0;
     if (channel->length > max)
         invalid(op);
     if (channel->length && out)
@@ -875,6 +965,8 @@ static void active_info(unsigned op, unsigned program, unsigned index, int bufsi
     a[1] = index;
     a[2] = (unsigned)bufsize;
     submit();
+    if (channel->failure && !channel->length)
+        return;
     if (channel->length < 13 || channel->length > 12 + 4096)
         invalid(op);
     int len = 0, sz = 0;
@@ -917,6 +1009,8 @@ void glGetAttachedShaders(unsigned program, int maxcount, int *count, unsigned *
     a[0] = program;
     a[1] = (unsigned)maxcount;
     submit();
+    if (channel->failure && !channel->length)
+        return;
     if (channel->length > (unsigned)maxcount * 4 || channel->length % 4)
         invalid(OP_GetAttachedShaders);
     if (count)
@@ -932,6 +1026,8 @@ void glGetShaderPrecisionFormat(unsigned shadertype, unsigned precisiontype,
     a[0] = shadertype;
     a[1] = precisiontype;
     submit();
+    if (channel->failure && !channel->length)
+        return;
     if (channel->length != 12)
         invalid(OP_GetShaderPrecisionFormat);
     int values[3];
@@ -1107,16 +1203,55 @@ void glBufferData(unsigned target, GLsizeiptr n, const void *data, unsigned usag
     if (n < 0)
         invalid(OP_BufferData);
     unsigned bytes = data ? (unsigned)n : 0;
+    if ((uint64_t)(unsigned)n > GL_BATCH || (data && !gl_record_size(bytes))) {
+        record_client_error(GL_OUT_OF_MEMORY);
+        return;
+    }
+    struct client_context *c = active_context;
+    unsigned token = 0;
+    struct client_group *g = NULL;
+    struct buffer_shadow *b = NULL;
+    if (c && (target == GL_ARRAY_BUFFER || target == GL_ELEMENT_ARRAY_BUFFER)) {
+        token = target == GL_ARRAY_BUFFER ? c->vertex_buffer : c->index_buffer;
+        g = group_of(c->group);
+        b = buffer_of(g, token);
+    }
+    if (token && b) {
+        unsigned char *copy = NULL;
+        if (n > 0) {
+            copy = client_fault_point("client-buffer-data") ? NULL : malloc((size_t)n);
+            if (!copy) {
+                record_client_error(GL_OUT_OF_MEMORY);
+                return;
+            }
+            if (data)
+                memcpy(copy, data, (size_t)n);
+            else
+                memset(copy, 0, (size_t)n);
+        }
+        unsigned *a = send_data(OP_BufferData, bytes, data)->arg;
+        a[0] = target;
+        a[1] = (unsigned)n;
+        a[2] = usage;
+        submit();
+        if (channel->failure) {
+            free(copy);
+            return;
+        }
+        b = buffer_of(group_of(c->group), token);
+        if (b) {
+            free(b->data);
+            b->data = copy;
+            b->size = (unsigned)n;
+        } else {
+            free(copy);
+        }
+        return;
+    }
     unsigned *a = send_data(OP_BufferData, bytes, data)->arg;
     a[0] = target;
     a[1] = (unsigned)n;
     a[2] = usage;
-    if (active_context && (target == GL_ARRAY_BUFFER || target == GL_ELEMENT_ARRAY_BUFFER)) {
-        unsigned token = target == GL_ARRAY_BUFFER ? active_context->vertex_buffer :
-                                                    active_context->index_buffer;
-        if (token && !buffer_write(group_of(active_context->group), token, (unsigned)n, data))
-            invalid(OP_BufferData);
-    }
 }
 
 void glBufferSubData(unsigned target, GLintptr offset, GLsizeiptr n, const void *data) {
@@ -1181,7 +1316,9 @@ static int shader_location(unsigned op, unsigned program, const char *name) {
             slot = entry;
     }
     location(op, program, name);
-    int value = submit();
+    int value = (int)submit();
+    if (channel->failure)
+        return -1;
     if (value >= 0 && slot && strlen(name) < sizeof slot->name) {
         slot->group = gid;
         slot->op = op;
@@ -1267,6 +1404,8 @@ static void get_info(unsigned op, unsigned id, int n, int *length, char *out) {
     a[0] = id;
     a[1] = n;
     submit();
+    if (channel->failure && !channel->length)
+        return;
     if (channel->length > (unsigned)n)
         invalid(op);
     if (length)
@@ -1337,6 +1476,8 @@ const GLubyte *glGetString(unsigned key) {
     if (!string_cache[i]) {
         record(OP_GetString, 0)->arg[0] = key;
         submit();
+        if (channel->failure && !channel->length)
+            return NULL;
         if (!channel->length || channel->length > GL_VECTOR || channel->reply[channel->length - 1])
             return NULL;
         if (key == GL_EXTENSIONS) {

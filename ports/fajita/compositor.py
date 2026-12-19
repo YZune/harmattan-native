@@ -156,6 +156,13 @@ def verify(tree, meta):
             and tree.resolve(HUB).startswith(b'\x7fELF\x02')
             and b'fajita-app-gles.sock' in tree.resolve(HUB),
             'wrong graphics ABI')
+    if meta.get('probe') != 'appgl':
+        for path in (WORKER, ADAPTER, APP_ADAPTER):
+            require(b'fajita-fault-' not in tree.resolve(path),
+                    'fault injection present outside appgl probe: '+path)
+    else:
+        require(b'fajita-fault-' not in tree.resolve(ADAPTER),
+                'fault injection present in compositor adapter')
 
 
 def check_log(text, replay):

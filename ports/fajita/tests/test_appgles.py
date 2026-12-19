@@ -26,6 +26,10 @@ class AppGLTests(unittest.TestCase):
             'APPGLAPP APPGLTEST buffers=ok',
             'APPGLAPP APPGLTEST lifecycle=ok',
             'APPGLAPP APPGLTEST contexts=ok',
+            'APPGLAPP APPGLTEST alloc_recovery=ok',
+            'APPGLAPP APPGLTEST object_gc=ok tex=0/0/0 rb=0/0/0 fbo=0/0/0 '
+            'peaks=16/16/16 tex_us=1000/1100 rb_us=900/950 fbo_us=1200/1250',
+            'APPGLAPP APPGLTEST pbuffer_destroy_fail=ok',
             'APPGLAPP APPGLTEST surfaces=ok',
             'APPGLAPP APPGLTEST hub=ok clients=61,62',
             'APPGLAPP APPGLTEST reinit=ok rounds=2',
@@ -51,7 +55,7 @@ class AppGLTests(unittest.TestCase):
             ]
             return rows
         lines += worker(50, 41, [(1, 2, 2, 1), (2, 23, 2, 8), (3, 25, 2, 8),
-                                 (10, 29, 2, 8)], swaps=20, draws=62, uploads=3, programs=11)
+                                 (10, 29, 2, 8)], swaps=20, draws=75, uploads=6, programs=16)
         lines += worker(51, 61, [(1, 0, 0, 0)], swaps=1)
         lines += worker(52, 62, [(1, 0, 0, 0)], swaps=1)
         lines += worker(53, 41, [], swaps=0, programs=1)
@@ -109,8 +113,13 @@ class AppGLTests(unittest.TestCase):
                          'APPGLHUB GLES worker=50 swaps=10 draws=29 uploads=2 programs=8 errors=0\n'
                          'APPGLHUB GLES worker=50 swaps=11 draws=29 uploads=2 programs=8 errors=0\n'),
             text.replace('APPGLHUB GLES worker=50 swaps=10 draws=29 uploads=2 programs=8 errors=0\n', '')
-                .replace('APPGLHUB GLES worker=50 swaps=20 draws=62 uploads=3 programs=11 errors=0 final=1\n',
+                .replace('APPGLHUB GLES worker=50 swaps=20 draws=75 uploads=6 programs=16 errors=0 final=1\n',
                          'APPGLHUB GLES worker=50 swaps=4 draws=21 uploads=2 programs=7 errors=0 final=1\n'),
+            text.replace('APPGLAPP APPGLTEST alloc_recovery=ok\n', ''),
+            text.replace('APPGLAPP APPGLTEST pbuffer_destroy_fail=ok\n', ''),
+            text.replace('tex=0/0/0 rb=0/0/0 fbo=0/0/0', 'tex=0/1/16 rb=0/0/0 fbo=0/0/0'),
+            text.replace('peaks=16/16/16', 'peaks=32/16/16'),
+            text.replace('peaks=16/16/16', 'peaks=0/16/16'),
             text.replace('APPGLHUB GLES worker=55 swaps=1 draws=2 uploads=2 programs=1 errors=0 final=1\n',
                          'APPGLHUB GLES worker=55 swaps=1 draws=2 uploads=2 programs=1 errors=0 final=1\n'
                          'APPGLHUB GLES worker=55 swaps=1 draws=0 uploads=0 programs=0 errors=0 final=1\n'),
