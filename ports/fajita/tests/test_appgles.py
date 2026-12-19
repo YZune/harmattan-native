@@ -34,6 +34,7 @@ class AppGLTests(unittest.TestCase):
             'APPGLAPP APPGLTEST hub=ok clients=61,62',
             'APPGLAPP APPGLTEST reinit=ok rounds=2',
             'APPGLAPP APPGLTEST result=ok width=854 height=480 alpha=8 depth=24',
+            'EGLIMG EGLIMGTEST result=ok same=1 shared=1 cross=1 no_current=1 invalid=1 slots=63 restore=1',
             'APPGLHUB APPGLES hub=1',
         ]
         def worker(pid, app, counters, swaps=0, draws=0, uploads=0, programs=0):
@@ -120,6 +121,8 @@ class AppGLTests(unittest.TestCase):
             text.replace('tex=0/0/0 rb=0/0/0 fbo=0/0/0', 'tex=0/1/16 rb=0/0/0 fbo=0/0/0'),
             text.replace('peaks=16/16/16', 'peaks=32/16/16'),
             text.replace('peaks=16/16/16', 'peaks=0/16/16'),
+            text.replace('EGLIMG EGLIMGTEST result=ok same=1 shared=1 cross=1 no_current=1 invalid=1 slots=63 restore=1\n', ''),
+            text.replace('cross=1 no_current=1', 'cross=0 no_current=1'),
             text.replace('APPGLHUB GLES worker=55 swaps=1 draws=2 uploads=2 programs=1 errors=0 final=1\n',
                          'APPGLHUB GLES worker=55 swaps=1 draws=2 uploads=2 programs=1 errors=0 final=1\n'
                          'APPGLHUB GLES worker=55 swaps=1 draws=0 uploads=0 programs=0 errors=0 final=1\n'),

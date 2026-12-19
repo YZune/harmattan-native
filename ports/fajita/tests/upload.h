@@ -9,7 +9,8 @@ typedef Display *EGLDisplay;
 typedef void *EGLClientBuffer, *EGLImageKHR, *EGLContext;
 enum {
     EGL_FALSE, EGL_TRUE, EGL_NONE, EGL_BAD_PARAMETER, EGL_BAD_ATTRIBUTE, EGL_BAD_NATIVE_PIXMAP,
-    EGL_BAD_ALLOC, EGL_BAD_ACCESS, EGL_GL_TEXTURE_2D_KHR, EGL_GL_TEXTURE_LEVEL_KHR,
+    EGL_BAD_ALLOC, EGL_BAD_ACCESS, EGL_BAD_DISPLAY, EGL_BAD_CONTEXT,
+    EGL_GL_TEXTURE_2D_KHR, EGL_GL_TEXTURE_LEVEL_KHR,
     EGL_NATIVE_PIXMAP_KHR, EGL_IMAGE_PRESERVED_KHR, GL_TEXTURE_2D, GL_TEXTURE0
 };
 #define EGL_NO_IMAGE_KHR NULL
@@ -23,8 +24,16 @@ static void glActiveTexture(unsigned slot);
 
 static void glActiveTexture(unsigned slot) { pixmap_unit(slot); }
 static int gl_slot;
-unsigned texture_image_create(unsigned name, unsigned level, unsigned preserve) {
-    assert(name == 30 && !level && preserve && !gl_slot);
+static unsigned last_img_ctx, fail_img_err;
+unsigned texture_image_create(unsigned context, unsigned name, unsigned level,
+                              unsigned preserve, unsigned *failure) {
+    last_img_ctx = context;
+    if (fail_img_err) {
+        if (failure) *failure = fail_img_err;
+        return 0;
+    }
+    assert(context == 1 && name == 30 && !level && preserve && !gl_slot);
+    if (failure) *failure = 0;
     return gl_slot = 1;
 }
 void texture_image_target(unsigned id) { assert(gl_slot == 1 && id == 1); }
@@ -349,9 +358,20 @@ static void check_upload(void) {
     EGLint attrs[] = {EGL_IMAGE_PRESERVED_KHR, EGL_TRUE, EGL_NONE};
     pixmap_bind(GL_TEXTURE_2D, 4);
     void *buf = (void *)(uintptr_t)30;
-    assert(!eglCreateImageKHR(d, NULL, EGL_GL_TEXTURE_2D_KHR, buf, attrs));
+    assert(!eglCreateImageKHR(NULL, &group, EGL_GL_TEXTURE_2D_KHR, buf, attrs) &&
+           error == EGL_BAD_DISPLAY);
+    assert(!eglCreateImageKHR(d, NULL, EGL_GL_TEXTURE_2D_KHR, buf, attrs) &&
+           error == EGL_BAD_CONTEXT);
+    assert(!eglCreateImageKHR(d, (EGLContext)0xdead, EGL_GL_TEXTURE_2D_KHR, buf, attrs) &&
+           error == EGL_BAD_CONTEXT);
+    assert(!eglCreateImageKHR(d, &group, EGL_NATIVE_PIXMAP_KHR, buf, NULL) &&
+           error == EGL_BAD_CONTEXT);
+    fail_img_err = EGL_BAD_ALLOC;
+    assert(!eglCreateImageKHR(d, &group, EGL_GL_TEXTURE_2D_KHR, buf, attrs) &&
+           error == EGL_BAD_ALLOC && !images);
+    fail_img_err = 0;
     void *image = eglCreateImageKHR(d, &group, EGL_GL_TEXTURE_2D_KHR, buf, attrs);
-    assert(image);
+    assert(image && last_img_ctx == 1);
     glEGLImageTargetTexture2DOES(GL_TEXTURE_2D, image);
     assert(eglDestroyImageKHR(d, image) && !gl_slot && !images);
     XSync(d, False);

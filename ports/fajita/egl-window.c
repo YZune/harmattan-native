@@ -971,7 +971,11 @@ extern void XDamageSubtract(Display *, XID, XID, XID);
 extern int XFixesQueryVersion(Display *, int *, int *);
 extern XID XFixesCreateRegion(Display *, XRectangle *, int);
 extern XRectangle *XFixesFetchRegion(Display *, XID, int *);
-#define FAJITA_EGL_VALID_CONTEXT(ctx) context_of(ctx)
+static unsigned context_token_for(EGLContext ctx) {
+    struct context *c = context_of(ctx);
+    return c ? c->token : 0;
+}
+#define FAJITA_EGL_CONTEXT_TOKEN(ctx) context_token_for(ctx)
 #include "egl_pixmap.h"
 
 /* The X server and mcompositor still own redirection and its lifetime. */

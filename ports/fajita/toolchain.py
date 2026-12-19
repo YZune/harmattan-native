@@ -91,6 +91,8 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
                                'lib/libXfixes.so.3', 'lib/libdl.so.2', 'lib/libpthread.so.0',
                                'lib/libgcc_s.so.1', 'lib/libc.so.6'))
         tree.link(compositor.EGL, '/'+compositor.ADAPTER)
+        if '-DPROBE_APPGL=1' in flags:
+            (scratch/'compositor-libGLESv2.so').write_bytes((scratch/'libGLESv2.so').read_bytes())
         compile_one(compositor.WORKER, *arm64, *inc, *test_gl,
                     *[x for x in flags if x == '-DPROBE_APPGL=1'],
                     '-isystem', resource/'include',
@@ -114,6 +116,10 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
         if '-DPROBE_APPGL=1' in flags:
             compile_one('bin/appgl-test', *arm32, '--sysroot='+str(touch_sysroot.resolve()),
                         *inc, SRC/'tests'/'appgl.c', scratch/'libGLESv2.so',
+                        *libraries('lib/libX11.so.6', 'lib/libdl.so.2', 'lib/libpthread.so.0', 'lib/libgcc_s.so.1',
+                                   'lib/libc.so.6'))
+            compile_one('bin/egl-image-test', *arm32, '--sysroot='+str(touch_sysroot.resolve()),
+                        *inc, SRC/'tests'/'egl_image_test.c', scratch/'compositor-libGLESv2.so',
                         *libraries('lib/libX11.so.6', 'lib/libdl.so.2', 'lib/libpthread.so.0', 'lib/libgcc_s.so.1',
                                    'lib/libc.so.6'))
     native = [('init.c', 'init')]

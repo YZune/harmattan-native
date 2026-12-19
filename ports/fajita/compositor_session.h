@@ -6,6 +6,9 @@
 
 #define MPI_PROGRAM "/usr/bin/MProgressIndicator"
 static pid_t compositor_pid, gles_pid, mpi_pid, mpi_worker, app_hub_pid;
+#ifdef PROBE_APPGL
+static pid_t egl_image_pid, egl_image_worker;
+#endif
 static int channel_pair[2], gl_ram, render_node, hub_render_node = -1;
 
 static void pass_gles_fd(int fd, const char *key) {
@@ -20,7 +23,12 @@ static void bind_gles(const char *program) {
     int worker = !strcmp(program, "/bin/gles-worker");
     int mpi = !strcmp(program, MPI_PROGRAM);
     int hub = !strcmp(program, "/bin/app-gles-hub");
-    if (!worker && !mpi && !hub && strcmp(program, "/usr/bin/mcompositor"))
+#ifdef PROBE_APPGL
+    int imgtest = !strcmp(program, "/bin/egl-image-test");
+#else
+    int imgtest = 0;
+#endif
+    if (!worker && !mpi && !hub && !imgtest && strcmp(program, "/usr/bin/mcompositor"))
         return;
     if (getuid() != 1000)
         _exit(125);
@@ -88,6 +96,33 @@ static int start_renderer(int startup) {
     say("WM start=%d renderer=%d hub=%d\n", compositor_pid, gles_pid, app_hub_pid);
     return compositor_pid > 0 && gles_pid > 0 && app_hub_pid > 0;
 }
+
+#ifdef PROBE_APPGL
+static int start_egl_image_test(void) {
+    gl_ram = memfd_create("fajita-eglimg", MFD_CLOEXEC | MFD_ALLOW_SEALING);
+    render_node = open("/dev/dri/renderD128", O_RDWR | O_CLOEXEC | O_NOFOLLOW);
+    struct stat st;
+    if (gl_ram < 0 || render_node < 0 || fstat(render_node, &st) || !S_ISCHR(st.st_mode) ||
+        major(st.st_rdev) != 226 || minor(st.st_rdev) != 128 ||
+        ftruncate(gl_ram, sizeof(struct gl_channel)) ||
+        fcntl(gl_ram, F_ADD_SEALS, F_SEAL_GROW | F_SEAL_SHRINK | F_SEAL_SEAL) ||
+        socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, channel_pair)) {
+        if (gl_ram >= 0) close(gl_ram);
+        if (render_node >= 0) close(render_node);
+        return 0;
+    }
+    egl_image_worker = launch("/tmp/egl-image-render.log",
+                              (char *[]){"/bin/gles-worker", NULL});
+    if (egl_image_worker > 0)
+        egl_image_pid = launch("/tmp/egl-image-test.log",
+                               (char *[]){"/bin/egl-image-test", NULL});
+    close(channel_pair[0]);
+    close(channel_pair[1]);
+    close(gl_ram);
+    close(render_node);
+    return egl_image_worker > 0 && egl_image_pid > 0;
+}
+#endif
 
 /* Only the fixed diagnostic fields from these two components are eligible
  * for the panel report. Do not send application messages or shader text. */

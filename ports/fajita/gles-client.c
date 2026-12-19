@@ -571,14 +571,21 @@ void gles_egl_terminate(int close_channel) {
 #endif
 }
 
-/* Pass integer slots, never EGL handles, across the 32/64-bit boundary. */
-unsigned texture_image_create(unsigned texture, unsigned level, unsigned preserve) {
+/* Pass integer slots and source context tokens, never EGL handles, across the 32/64-bit boundary. */
+unsigned texture_image_create(unsigned context, unsigned texture, unsigned level,
+                              unsigned preserve, unsigned *failure) {
     GL_GUARD;
+    if (failure)
+        *failure = 0;
     unsigned *args = record(OP_ImageCreate, 0)->arg;
     args[0] = texture;
     args[1] = level;
     args[2] = preserve;
-    return submit();
+    args[3] = context;
+    unsigned slot = submit();
+    if (failure)
+        *failure = channel->failure;
+    return slot;
 }
 
 void texture_image_destroy(unsigned slot) {

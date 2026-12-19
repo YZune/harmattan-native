@@ -59,17 +59,34 @@ static void gles_log(const char *fmt, ...) {
 static EGLImage gl_images[64];
 static void (*image_target)(GLenum, void *);
 
-static unsigned create_image(unsigned texture, unsigned level, unsigned preserve) {
-    if (!texture || level > 31 || preserve > 1)
+static unsigned create_image(EGLContext src, unsigned texture, unsigned level,
+                             unsigned preserve, EGLint *out_error) {
+    if (out_error)
+        *out_error = EGL_SUCCESS;
+    if (!src || !texture || level > 31 || preserve > 1) {
+        if (out_error)
+            *out_error = !src ? EGL_BAD_CONTEXT : EGL_BAD_PARAMETER;
         return 0;
+    }
     for (unsigned slot = 1; slot < sizeof gl_images / sizeof *gl_images; ++slot) {
         if (gl_images[slot])
             continue;
-        const EGLAttrib attributes[] = {EGL_GL_TEXTURE_LEVEL, level, EGL_IMAGE_PRESERVED, preserve, EGL_NONE};
-        gl_images[slot] = eglCreateImage(dpy, eglGetCurrentContext(), EGL_GL_TEXTURE_2D,
-                                         (EGLClientBuffer)(uintptr_t)texture, attributes);
-        return gl_images[slot] ? slot : 0;
+        const EGLAttrib attributes[] = {
+            EGL_GL_TEXTURE_LEVEL, level, EGL_IMAGE_PRESERVED, preserve, EGL_NONE
+        };
+        EGLImage img = eglCreateImage(dpy, src, EGL_GL_TEXTURE_2D,
+                                      (EGLClientBuffer)(uintptr_t)texture, attributes);
+        if (!img) {
+            EGLint err = eglGetError();
+            if (out_error)
+                *out_error = err != EGL_SUCCESS ? err : EGL_BAD_PARAMETER;
+            return 0;
+        }
+        gl_images[slot] = img;
+        return slot;
     }
+    if (out_error)
+        *out_error = EGL_BAD_ALLOC;
     return 0;
 }
 
@@ -96,7 +113,7 @@ static int check_texture_image(void) {
     glBindTexture(GL_TEXTURE_2D, textures[0]);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixel);
-    unsigned slot = create_image(textures[0], 0, 1);
+    unsigned slot = create_image(eglGetCurrentContext(), textures[0], 0, 1, NULL);
     glBindTexture(GL_TEXTURE_2D, textures[1]);
     if (!image_call(OP_ImageTarget, slot) || !image_call(OP_ImageDestroy, slot))
         return 0;
@@ -2301,6 +2318,27 @@ static int dispatch(const struct gl_packet *p, const void *data) {
         channel->result = item && item->created;
         return 1;
     }
+    case OP_ImageCreate: {
+        if (bytes)
+            return 0;
+        struct w_context *src = find_context(a[3]);
+        if (!src)
+            return worker_failure(EGL_BAD_CONTEXT);
+        struct w_group *g = find_group(src->group);
+        struct w_object *item = g ? objects_find_live(&g->textures, a[0]) : NULL;
+        if (!item || !item->created || !item->real)
+            return worker_failure(EGL_BAD_PARAMETER);
+        EGLint err = EGL_SUCCESS;
+        unsigned slot = create_image(src->egl, item->real, a[1], a[2], &err);
+        if (!slot)
+            return worker_failure(err != EGL_SUCCESS ? err : EGL_BAD_PARAMETER);
+        channel->result = slot;
+        return 1;
+    }
+    case OP_ImageDestroy:
+        if (bytes || !image_call(p->op, a[0]))
+            return worker_failure(EGL_BAD_PARAMETER);
+        return 1;
     case OP_CheckFramebufferStatus: {
         if (bytes || !current_ctx)
             return 0;
@@ -2364,16 +2402,6 @@ static int dispatch(const struct gl_packet *p, const void *data) {
     case OP_LinkProgram:
         ++programs;
         break;
-    case OP_ImageCreate: {
-        if (bytes)
-            return 0;
-        struct w_group *g = current_ctx ? find_group(current_ctx->group) : NULL;
-        struct w_object *item = g ? objects_find_live(&g->textures, a[0]) : NULL;
-        GLuint real = item && item->created ? item->real : 0;
-        channel->result = create_image(real, a[1], a[2]);
-        return 1;
-    }
-    case OP_ImageDestroy:
     case OP_ImageTarget:
         return !bytes && image_call(p->op, a[0]);
     }

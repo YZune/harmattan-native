@@ -36,7 +36,9 @@ def _check_workload(counters, checkpoints, final, role):
 def verify(tree, meta, late):
     probe = meta.get('probe') == 'appgl'
     enabled = bool((meta.get('hardware') or {}).get('desktop'))
-    require((('bin/appgl-test' in tree.rows) == probe) and (not probe or enabled),
+    require((('bin/appgl-test' in tree.rows) == probe) and
+            (('bin/egl-image-test' in tree.rows) == probe) and
+            (not probe or enabled),
             'unexpected application GL diagnostic')
     require((b'WM appgl=' in tree.resolve('bin/xbridge')) ==
             (b'/run/appgl-viewed' in tree.resolve('init')) == probe,
@@ -46,6 +48,9 @@ def verify(tree, meta, late):
     test = tree.resolve('bin/appgl-test')
     require(test.startswith(b'\x7fELF\x01') and b'APPGLTEST result=ok' in test and
             b'libGLESv2.so' in test, 'wrong application GL client')
+    imgtest = tree.resolve('bin/egl-image-test')
+    require(imgtest.startswith(b'\x7fELF\x01') and b'EGLIMGTEST result=ok' in imgtest,
+            'wrong compositor EGLImage test client')
 
 
 def check_flow(text):
@@ -96,6 +101,9 @@ def check_flow(text):
                 'missing application GL '+label+' phase')
     hub_row = re.fullmatch(r'APPGLTEST hub=ok clients=([1-9]\d*),([1-9]\d*)', phases[9])
     require(hub_row is not None, 'missing application GL hub client phase')
+    img_lines = [line[len('EGLIMG '):] for line in text.splitlines() if line.startswith('EGLIMG ')]
+    require(img_lines == ['EGLIMGTEST result=ok same=1 shared=1 cross=1 no_current=1 invalid=1 slots=63 restore=1'],
+            'missing or failed compositor EGLImage source context test')
     clients = [int(hub_row[1]), int(hub_row[2])]
     require(clients[0] != clients[1] and pid not in clients, 'invalid application GL hub clients')
     require(phases[10] == 'APPGLTEST reinit=ok rounds=2', 'missing application GL reinit phase')

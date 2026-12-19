@@ -3,10 +3,10 @@
  * Xorg tracks writes to its own window backing. All other pixmaps may
  * have shared writers that do not issue X requests. Check their live
  * bytes on first use in each frame, even without an XDamage event. */
-#ifndef FAJITA_EGL_VALID_CONTEXT
-#define FAJITA_EGL_VALID_CONTEXT(ctx) ((ctx) == &group)
+#ifndef FAJITA_EGL_CONTEXT_TOKEN
+#define FAJITA_EGL_CONTEXT_TOKEN(ctx) ((ctx) == &group ? 1u : 0u)
 #endif
-extern unsigned texture_image_create(unsigned, unsigned, unsigned);
+extern unsigned texture_image_create(unsigned, unsigned, unsigned, unsigned, unsigned *);
 extern void texture_image_target(unsigned);
 extern void texture_image_destroy(unsigned);
 extern void native_pixels(const uint32_t *, unsigned, unsigned, int);
@@ -180,8 +180,27 @@ static void image_put(struct native_image *image) {
 EGLImageKHR eglCreateImageKHR(EGLDisplay d, EGLContext ctx, EGLenum target,
                               EGLClientBuffer buffer, const EGLint *attrs) {
     GL_GUARD;
+    if (!d || d != display) {
+        egl_error(EGL_BAD_DISPLAY);
+        return EGL_NO_IMAGE_KHR;
+    }
     int texture = target == EGL_GL_TEXTURE_2D_KHR;
-    if (!d || d != display || !buffer || (texture ? !FAJITA_EGL_VALID_CONTEXT(ctx) : ctx || target != EGL_NATIVE_PIXMAP_KHR)) {
+    if (!texture && target != EGL_NATIVE_PIXMAP_KHR) {
+        egl_error(EGL_BAD_PARAMETER);
+        return EGL_NO_IMAGE_KHR;
+    }
+    unsigned ctx_token = 0;
+    if (texture) {
+        ctx_token = FAJITA_EGL_CONTEXT_TOKEN(ctx);
+        if (!ctx_token) {
+            egl_error(EGL_BAD_CONTEXT);
+            return EGL_NO_IMAGE_KHR;
+        }
+    } else if (ctx) {
+        egl_error(EGL_BAD_CONTEXT);
+        return EGL_NO_IMAGE_KHR;
+    }
+    if (!buffer) {
         egl_error(EGL_BAD_PARAMETER);
         return EGL_NO_IMAGE_KHR;
     }
@@ -202,10 +221,12 @@ EGLImageKHR eglCreateImageKHR(EGLDisplay d, EGLContext ctx, EGLenum target,
             egl_error(EGL_BAD_ALLOC);
             return EGL_NO_IMAGE_KHR;
         }
-        image->gl_slot = texture_image_create((unsigned)(uintptr_t)buffer, level, preserve);
+        unsigned failure = 0;
+        image->gl_slot = texture_image_create(ctx_token, (unsigned)(uintptr_t)buffer,
+                                              level, preserve, &failure);
         if (!image->gl_slot) {
             free(image);
-            egl_error(EGL_BAD_PARAMETER);
+            egl_error(failure ? (EGLint)failure : EGL_BAD_PARAMETER);
             return EGL_NO_IMAGE_KHR;
         }
         return image_add(image);

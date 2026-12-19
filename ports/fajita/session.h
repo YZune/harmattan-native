@@ -1234,6 +1234,28 @@ static void check_view(void) {
                 say("APPGLAPP TRUNCATED\n");
             fclose(af);
         }
+        if (egl_image_pid > 0) {
+            int st = 0;
+            for (int w = 0; w < 50 && waitpid(egl_image_pid, &st, WNOHANG) == 0; ++w)
+                usleep(100000);
+        }
+        if (egl_image_worker > 0) {
+            int st = 0;
+            for (int w = 0; w < 20 && waitpid(egl_image_worker, &st, WNOHANG) == 0; ++w)
+                usleep(100000);
+        }
+        FILE *ef = fopen("/tmp/egl-image-test.log", "re");
+        if (ef) {
+            char row[300];
+            int lines = 0;
+            while (lines < 16 && fgets(row, sizeof row, ef)) {
+                say("EGLIMG %s", row);
+                ++lines;
+            }
+            if (fgets(row, sizeof row, ef))
+                say("EGLIMG TRUNCATED\n");
+            fclose(ef);
+        }
         FILE *hf = fopen("/tmp/app-gles-hub.log", "re");
         if (hf) {
             char row[300];
@@ -1374,6 +1396,7 @@ static void check_view(void) {
 #endif
 #ifdef PROBE_APPGL
         launch("/tmp/appgl-test.log", (char *[]){"/bin/appgl-test", NULL});
+        start_egl_image_test();
 #endif
 #ifdef PROBE_MAPS
         run("PR1.3 maps sso", (char *[]){"/usr/bin/gconftool-2", "-t", "bool", "-s",
