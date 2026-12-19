@@ -431,6 +431,25 @@ def check_keyboard_sources(text):
     require(all(display_frames[i][1] != display_frames[i + 1][1]
                 for i in range(len(display_frames) - 1)),
             'duplicated composited keyboard frame')
+    book_states = [(ms, _rgb3(book)) for ms, book in book_frames]
+    display_states = [(ms, _display_rgb(display)) for ms, display in display_frames]
+    key_states = [(ms, _key_pixels(keys)) for ms, keys in key_frames]
+
+    def has_composite(keys, ms):
+        pixels = _key_pixels(keys)
+        return any(display_ms >= ms and
+                   any(book_ms <= display_ms and
+                       _composite_key(pixels, book_rgb) == rgb
+                       for book_ms, book_rgb in book_states)
+                   for display_ms, rgb in display_states)
+
+    def display_explained(display_ms, rgb):
+        return any(key_ms <= display_ms and
+                   any(book_ms <= display_ms and
+                       _composite_key(key_pixels, book_rgb) == rgb
+                       for book_ms, book_rgb in book_states)
+                   for key_ms, key_pixels in key_states)
+
     # The composited edge is sampled on every change. Maliit's slide and the
     # Contacts indicator fade pass through original intermediate frames
     # before the recorded early, mid and final keyboard states.
@@ -459,8 +478,10 @@ def check_keyboard_sources(text):
                 all(max(pixel) - min(pixel) <= 4 for pixel in rgb),
                 'unexpected composited keyboard slide-in colour')
     for index in range(early_index + 1, mid_index):
-        require(_display_between(_display_rgb(display_frames[index][1]),
-                                 early_rgb, mid_rgb),
+        ms, value = display_frames[index]
+        rgb = _display_rgb(value)
+        require(_display_between(rgb, early_rgb, mid_rgb) or
+                display_explained(ms, rgb),
                 'unexpected composited keyboard early-to-mid colour')
     previous = mid_rgb
     for index in range(mid_index + 1, final_index + 1):
@@ -484,25 +505,6 @@ def check_keyboard_sources(text):
             'unexpected composited keyboard completion timing')
     require(abs(final_at - book_settle_ms) <= DISPLAY_FINAL_SKEW,
             'Contacts background and keyboard completion out of order')
-
-    book_states = [(ms, _rgb3(book)) for ms, book in book_frames]
-    display_states = [(ms, _display_rgb(display)) for ms, display in display_frames]
-    key_states = [(ms, _key_pixels(keys)) for ms, keys in key_frames]
-
-    def has_composite(keys, ms):
-        pixels = _key_pixels(keys)
-        return any(display_ms >= ms and
-                   any(book_ms <= display_ms and
-                       _composite_key(pixels, book_rgb) == rgb
-                       for book_ms, book_rgb in book_states)
-                   for display_ms, rgb in display_states)
-
-    def display_explained(display_ms, rgb):
-        return any(key_ms <= display_ms and
-                   any(book_ms <= display_ms and
-                       _composite_key(key_pixels, book_rgb) == rgb
-                       for book_ms, book_rgb in book_states)
-                   for key_ms, key_pixels in key_states)
 
     matched = [keys in (KEY_BLACK, KEY_TRANSPARENT) or has_composite(keys, ms)
                for ms, keys in key_frames]

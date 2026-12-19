@@ -279,6 +279,11 @@ class Desktop(unittest.TestCase):
         # the surrounding composited frames must still explain the interval.
         skipped_display = [item for item in display_frames if item[0] != 30513]
         replay.check_keyboard_sources(report(displays=skipped_display))
+        # The early keyboard state can start with the lower Contacts edge
+        # (f0f0f0) before the background reaches f3f3f3; that later early
+        # frame is still a recorded source/background composite.
+        early_display = sorted(display_frames + [(30579, '030303,1c1c1c,f0f0f0')])
+        replay.check_keyboard_sources(report(displays=early_display))
         # A fixed sample taken just before the display catches up to the
         # settled source is accepted when the next recorded display frame
         # shows that source over the sampled background.
