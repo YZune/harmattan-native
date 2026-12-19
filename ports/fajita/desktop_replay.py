@@ -235,6 +235,10 @@ KEY_MAX_COLOUR = 0x60
 KEY_SLIDE_MIN = 150
 KEY_SLIDE_MAX = 700
 KEY_FRAME_MIN_GAP = 12
+KEY_SKIP_MAX_DURATION = 25
+KEY_SOURCE_SUPERSEDE_MAX = 25
+KEY_BOOK_SUPERSEDE_MAX = 25
+KEY_COMPOSITE_MAX_LAG = 50
 KEY_SKIP_DISPLAY_LAG = 50
 KEY_DISPLAY_CATCHUP = 50
 BOOK_SETTLE_MIN = 1500
@@ -435,20 +439,60 @@ def check_keyboard_sources(text):
     display_states = [(ms, _display_rgb(display)) for ms, display in display_frames]
     key_states = [(ms, _key_pixels(keys)) for ms, keys in key_frames]
 
+    def key_valid_at(index, when_ms):
+        key_ms = key_frames[index][0]
+        if key_ms > when_ms:
+            return False
+        if index + 1 < len(key_frames) and key_frames[index + 1][0] <= when_ms:
+            return when_ms - key_frames[index + 1][0] <= KEY_SOURCE_SUPERSEDE_MAX
+        return True
+
+    def book_valid_at(index, when_ms):
+        book_ms = book_states[index][0]
+        if book_ms > when_ms:
+            return False
+        if index + 1 < len(book_states) and book_states[index + 1][0] <= when_ms:
+            return when_ms - book_states[index + 1][0] <= KEY_BOOK_SUPERSEDE_MAX
+        return True
+
     def has_composite(keys, ms):
         pixels = _key_pixels(keys)
-        return any(display_ms >= ms and
-                   any(book_ms <= display_ms and
+        return any(ms <= display_ms <= ms + KEY_COMPOSITE_MAX_LAG and
+                   any(book_valid_at(bi, display_ms) and
                        _composite_key(pixels, book_rgb) == rgb
-                       for book_ms, book_rgb in book_states)
+                       for bi, (_, book_rgb) in enumerate(book_states))
                    for display_ms, rgb in display_states)
 
     def display_explained(display_ms, rgb):
-        return any(key_ms <= display_ms and
-                   any(book_ms <= display_ms and
+        return any(key_valid_at(ki, display_ms) and
+                   any(book_valid_at(bi, display_ms) and
                        _composite_key(key_pixels, book_rgb) == rgb
-                       for book_ms, book_rgb in book_states)
-                   for key_ms, key_pixels in key_states)
+                       for bi, (_, book_rgb) in enumerate(book_states))
+                   for ki, (_, key_pixels) in enumerate(key_states))
+
+    def early_explained(display_ms, value, rgb):
+        if value in DISPLAY_EARLY:
+            return True
+        if rgb[0] != (3, 3, 3) or rgb[1] != (28, 28, 28):
+            return False
+        if display_explained(display_ms, rgb):
+            return True
+        for ki, (_, key_pixels) in enumerate(key_states):
+            if not key_valid_at(ki, display_ms):
+                continue
+            for bi in range(len(book_states) - 1):
+                bm0, b0 = book_states[bi]
+                bm1, b1 = book_states[bi + 1]
+                if not (bm0 <= display_ms <= bm1 + KEY_BOOK_SUPERSEDE_MAX and
+                        bm1 - bm0 <= KEY_SKIP_MAX_DURATION):
+                    continue
+                if all(any(min(b0[p][c], b1[p][c]) <= v <= max(b0[p][c], b1[p][c]) and
+                           min(255, (key_pixels[p][c + 1] * key_pixels[p][0] +
+                                     v * (255 - key_pixels[p][0]) + 127) // 255) == rgb[p][c]
+                           for v in range(min(b0[p][c], b1[p][c]), max(b0[p][c], b1[p][c]) + 1))
+                       for p in range(3) for c in range(3)):
+                    return True
+        return False
 
     # The composited edge is sampled on every change. Maliit's slide and the
     # Contacts indicator fade pass through original intermediate frames
@@ -460,15 +504,8 @@ def check_keyboard_sources(text):
                   if value == DISPLAY_MID]
     final_states = [i for i, (_, value) in enumerate(display_frames)
                     if value == DISPLAY_FINAL]
-    def early_rgb_like(rgb):
-        return (rgb[0] == (3, 3, 3) and rgb[1] == (28, 28, 28) and
-                all(0xe0 <= channel <= 0xf4 for channel in rgb[2]) and
-                max(rgb[2]) - min(rgb[2]) <= 4)
-
-    early_states = [i for i, (_, value) in enumerate(display_frames)
-                    if value in DISPLAY_EARLY or early_rgb_like(_display_rgb(value))]
-    require(early_states and mid_states and final_states,
-            'missing original composited keyboard state')
+    early_states = [i for i, (ms, value) in enumerate(display_frames)
+                    if early_explained(ms, value, _display_rgb(value))]
     require(early_states and mid_states and final_states,
             'missing original composited keyboard state')
     early_index, mid_index, final_index = early_states[0], mid_states[0], final_states[0]
@@ -488,7 +525,7 @@ def check_keyboard_sources(text):
         ms, value = display_frames[index]
         rgb = _display_rgb(value)
         require(_display_between(rgb, early_rgb, mid_rgb) or
-                early_rgb_like(rgb) or display_explained(ms, rgb),
+                early_explained(ms, value, rgb) or display_explained(ms, rgb),
                 'unexpected composited keyboard early-to-mid colour')
     previous = mid_rgb
     for index in range(mid_index + 1, final_index + 1):
@@ -524,9 +561,12 @@ def check_keyboard_sources(text):
         # animation spacing and the surrounding composited display frames.
         require((0 < index < len(key_frames) - 1 and
                  ms != paint_ms and ms < settle_ms and
+                 key_frames[index - 1][1] not in (KEY_BLACK, KEY_TRANSPARENT) and
                  matched[index - 1] and matched[index + 1]),
                 'Maliit source animation frame has no matching composite')
         next_ms = key_frames[index + 1][0]
+        require(next_ms - ms <= KEY_SKIP_MAX_DURATION,
+                'Maliit source animation frame lasted too long without composite')
         require(any(ms <= display_ms < next_ms for display_ms, _ in display_states),
                 'Maliit source animation frame has no matching composite')
         for display_ms, rgb in display_states:
@@ -554,9 +594,9 @@ def check_keyboard_sources(text):
         previous = ms
         last_keys = [value for stamp, value in key_frames if stamp <= ms]
         require(last_keys and last_keys[-1] == keys, 'unmatched Maliit keyboard sample')
-        direct = any(book_ms <= ms and
+        direct = any(book_valid_at(bi, ms) and
                      _composite_key(_key_pixels(keys), book_rgb) == _display_rgb(display)
-                     for book_ms, book_rgb in book_states)
+                     for bi, (_, book_rgb) in enumerate(book_states))
         if not direct:
             # The sampled display can still show the previous frame for a few
             # milliseconds after a source change; the next recorded display

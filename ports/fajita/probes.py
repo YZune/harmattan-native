@@ -1,5 +1,6 @@
 """Typed, short offline diagnostics. These never produce a full replay result."""
 import re
+import time
 
 import apps_replay as apps
 import desktop_replay as desk
@@ -98,18 +99,56 @@ SEARCH_CLIENTS = {
 }
 
 
-# Match all search body pixels except the two-pixel caret and the live
-# Calendar date glyph including its rendered page-curl shadow. Restored
+# Match all search body pixels except the two-pixel caret. Restored
 # Accounts UI adds its original desktop entry ahead of Browser, so
-# Calendar is now the fourth visible application. Home checks the day
-# itself.
-SEARCH_DATE = (380, 425, 20, 82)
+# Calendar is now the fourth visible application. Its live 64x64 icon
+# (including the page-curl shadow) is verified byte-for-byte against
+# SEARCH_CALENDAR_DATES for the session's Shanghai date.
+SEARCH_ICON = (364, 428, 16, 80)
+# SHA-256 of each PR1.3 icon-l-calendar-DD.png scaled with
+# QImage::scaled(64, 64, Qt::IgnoreAspectRatio, Qt::SmoothTransformation)
+# onto #E0E1E2, rotated into portrait as Search paints it, and composited
+# by PR1.3 mcompositor (GL_LINEAR, full-screen GL_TRIANGLE_FAN) onto FD630
+# GBM_FORMAT_ARGB8888 (GBM_BO_USE_LINEAR).
+SEARCH_CALENDAR_DATES = (
+    '2877066f4f1215c251025afbced7ba3e36b6b576096f94f703fe2fce9308ee0c',
+    'cd4951b72b8b1f39d7e5daedc19ea44d649b581f3c44f18f0ab09519577811ca',
+    '81aa058194a1fac63ce7a41a82e0f6adef523b6a733511a052b1213c918039a4',
+    '30d76f6523b95b3a26beadb0c5f51af514999300f02f6a0e3dd39a9fe89d939d',
+    '799a77dc15204c33222fa07d16c92f89696b3cee2f4dd5d175e8169ac4abb057',
+    'd188dbcff248c7fb9562759198e8fe2b392a54e9acf77cb89bd6541a3383bc70',
+    '2a6033905d3d510d031ccc88b2f98e51393c40fe7e0c1258b50ac28580911b9d',
+    '803bee3f798a8d671586c99bff1529adb3c2cf546f5b18956b1180cb3e73d94b',
+    'dff0af568cbdccdf391e9257fbdcbe5b5b3068776cd9f2a5b9d879a78c6e570e',
+    'eb1d51e8fd3028eee71628de8fc30732f6e8677f780eb846936a22646208375f',
+    '939dd189044323fcf6b1c34286e7a99da0beee8a4503c20a1f71ea7f6c3d60b6',
+    '6ef1a8db4d3dcaff20c9fca2cc2d81c1076c981129b8cffc8ddb9808ebf3cc5a',
+    '665bb68d34ca10390715dcc658905079791e131746cd24e0a3d184907304cd83',
+    '2bb7eb798ef9f54704fd6a0408c765091831a03c98c5e8cd93a815585576da88',
+    '53e86b8af0aa8585c32629412559976b6f8042f6715c2353e9737e0654dec6ae',
+    'bfd32ca9bb89b1d0b2075c24641f736e227a851932b185d3eb79707e21918387',
+    '56aae40dcf0345f2c0c8ddd676f3737203639b7d01b0786fde0030f7f6f68b9e',
+    '17d1c24a058be7f3f9ffbaa248d526b0d954d24681f81597d866a81dfe809eb8',
+    'af0833e41539a366e0cb058371da3915b2625e4f5529230e3a2b01d36d043be7',
+    '9de76d312a8cfbafbfe7789b821483f11b1a17b00c311d89756145cf0511ce29',
+    'f23aa718a9c105984a9fec4f8c833af805d7ce42aa2705bc847b235b375a57e6',
+    '6141c698d69ee18dd2baf417d1b15ccbbc2c66eb570a0775e3f824db7247c8c7',
+    'e4c782abf834ffdc1892a6cacf6aed9f4877845ca302856a14fb012eb2f05186',
+    'f698b4b7d1c185fa9a25b88eb55d0a040086c99cbb7470858da952773bb21705',
+    'aa0dfdbbf19c5d455c38ab387239ad877fe716d89d5206b3721733c30f2f1225',
+    'f8ccba80042b36184d0559bae8f20565348c757288258d86d8d1ad15b09de5d0',
+    '45096e25d0b1ce3f4c0d1b4cab9398a09b20a35d41d89b9d708feaeec3fb3164',
+    '4aa1febda65bfb995c30386646ee1af94fef22d9a8c4b2d66b6fe7e6e30ef9a2',
+    '248b1ce8c3909910f75f34f1d89f5ab7d5130ce6fdea63d48648c7431e53926c',
+    '97660a5e52dac40c430507f3af2e696373e5529e6c050de3d3c1a1d023acd35a',
+    '876e78957e45a1a8dc9795755a6f71ae24c9760a330db147b76e553484264aa8',
+)
 SEARCH_PAGES = {
-    'search': (32, '82c45fc774113837f7a35ae515d8b13d79c4670f32c19ada42fc793c3c8ced82'),
+    'search': (32, '301fb0cb81f67f72df5d7d3183d7f056f720c800a30f5dc5f524163c23e99465'),
     'matches': (95, 'cd16b179f44c1895259dcb18fffb51a21bb1ed2ce65eeefa0845d6eb3c765bc7'),
     'card': (None, '2d69092c6a78a2d5aaa31d347e33cea7a60be8a477a1a4d44a471d719948fc42'),
     'person': (65, '3316b9a65790f38683fd302634bde0e43140137f5c90183ba6d2064304522fc0'),
-    'resumed': (32, '0f3a819ce704d994efa34a49df4cebf4059ac35e8d77d4e4480725f1d1b314bf'),
+    'resumed': (32, '19b717eed242c1cec081572be9d9d7d0e7e36aba6bd6eed979d9cdb90362859a'),
 }
 
 
@@ -168,7 +207,7 @@ def search_body(key, rgb):
             start = (480*y+caret)*3
             body[start:start+6] = bytes(6)
     if key in ('search', 'resumed'):
-        top, bottom, left, right = SEARCH_DATE
+        top, bottom, left, right = SEARCH_ICON
         for y in range(top, bottom):
             start = (480*y+left)*3
             body[start:start+(right-left)*3] = bytes((right-left)*3)
@@ -176,8 +215,20 @@ def search_body(key, rgb):
     return sha(body if key == 'card' else body[36*1440:])
 
 
-def check_search_frame(key, rgb):
+def search_calendar_icon(rgb):
+    top, bottom, left, right = SEARCH_ICON
+    return b''.join(rgb[(480*y+left)*3:(480*y+right)*3] for y in range(top, bottom))
+
+
+def check_search_frame(key, rgb, when=None):
     require(search_body(key, rgb) == SEARCH_PAGES[key][1], 'wrong PR1.3 search view '+key)
+    if key in ('search', 'resumed'):
+        require(type(when) is int and 1325376000 <= when <= 2147480000,
+                'missing PR1.3 search capture time')
+        local = when + 8*3600
+        days = {time.gmtime(local + seconds).tm_mday for seconds in (0, 210)}
+        require(sha(search_calendar_icon(rgb)) in {SEARCH_CALENDAR_DATES[day-1] for day in days},
+                'wrong PR1.3 search calendar icon or day')
 
 
 def check_search(text):
@@ -559,7 +610,7 @@ def check_session(session, text, meta):
         elif name == 'search' and roles[key] == 'contacts' and key != 'card':
             desk.check_render(key, rgb)
         elif name == 'search' and (roles[key] == 'search' or key == 'card'):
-            check_search_frame(key, rgb)
+            check_search_frame(key, rgb, when)
         elif key == 'compose':
             check_recipients(rgb)
         elif name == 'history' and key not in home:

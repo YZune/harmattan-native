@@ -968,3 +968,127 @@ WM key_edge=6 ms=32109 keys=fe474747,fd0f0f0f,fa000000 book=e0e1e2,e0e1e2,e0e1e2
 WM key_edge=7 ms=32433 keys=fe474747,fd0f0f0f,fa000000 book=e0e1e2,e0e1e2,e0e1e2 display=484848,111111,040404
 WM key_edge=8 ms=35170 keys=fe474747,fd0f0f0f,fa000000 book=e0e1e2,e0e1e2,e0e1e2 display=484848,111111,040404
 ''')
+
+    def test_keyboard_skip_and_timing_bounds(self):
+        # Based on real v452-style timings with one genuine 17 ms skipped frame.
+        base = '''WM key_map window=1000002 ms=30200
+WM key_frame=0 ms=30200 keys=ff000000,ff000000,ff000000
+WM book_frame=0 ms=30200 book=e0e1e2,e0e1e2,e0e1e2
+WM display_frame=0 ms=30200 display=e0e1e2,e0e1e2,e0e1e2
+WM key_frame=1 ms=30360 keys=00000000,00000000,00000000
+WM book_frame=1 ms=30450 book=b0b1b1,b0b1b1,f3f3f3
+WM key_frame=2 ms=30469 keys=00000000,fa000000,00000000
+WM key_paint ms=30469 keys=00000000,fa000000,00000000
+WM display_frame=1 ms=30486 display=b0b1b1,030303,f3f3f3
+WM key_frame=3 ms=30486 keys=00000000,ff222222,00000000
+WM key_frame=4 ms=30503 keys=88141414,ff1c1c1c,00000000
+WM display_frame=2 ms=30520 display=5d5d5d,1c1c1c,f3f3f3
+WM key_frame=5 ms=30519 keys=fb000000,ff1c1c1c,02000000
+WM display_frame=3 ms=30536 display=030303,1c1c1c,f1f1f1
+WM key_frame=6 ms=30795 keys=fe474747,fd0f0f0f,fa000000
+WM key_settled ms=30795 keys=fe474747,fd0f0f0f,fa000000
+WM display_frame=4 ms=30812 display=474747,101010,050505
+WM key_edge=1 ms=30815 keys=fe474747,fd0f0f0f,fa000000 book=b0b1b1,b0b1b1,f3f3f3 display=474747,101010,050505
+WM key_edge=2 ms=31305 keys=fe474747,fd0f0f0f,fa000000 book=b0b1b1,b0b1b1,f3f3f3 display=474747,101010,050505
+WM key_edge=3 ms=31505 keys=fe474747,fd0f0f0f,fa000000 book=b0b1b1,b0b1b1,f3f3f3 display=474747,101010,050505
+WM key_edge=4 ms=31705 keys=fe474747,fd0f0f0f,fa000000 book=b0b1b1,b0b1b1,f3f3f3 display=474747,101010,050505
+WM book_frame=2 ms=31850 book=e0e1e2,e0e1e2,e0e1e2
+WM book_settled ms=31850 book=e0e1e2,e0e1e2,e0e1e2
+WM display_frame=5 ms=31867 display=484848,111111,040404
+WM key_edge=5 ms=31905 keys=fe474747,fd0f0f0f,fa000000 book=e0e1e2,e0e1e2,e0e1e2 display=484848,111111,040404
+WM key_edge=6 ms=32105 keys=fe474747,fd0f0f0f,fa000000 book=e0e1e2,e0e1e2,e0e1e2 display=484848,111111,040404
+WM key_edge=7 ms=32405 keys=fe474747,fd0f0f0f,fa000000 book=e0e1e2,e0e1e2,e0e1e2 display=484848,111111,040404
+WM key_edge=8 ms=35105 keys=fe474747,fd0f0f0f,fa000000 book=e0e1e2,e0e1e2,e0e1e2 display=484848,111111,040404
+'''
+        replay.check_keyboard_sources(base)
+        # 5th review counterexample: 259 ms opaque grey anomaly inserted before settle.
+        for dur in (26, 34, 50, 100, 259, 500):
+            bad_ms = 30795 - dur
+            mutated = base.replace(
+                'WM key_frame=6 ms=30795 keys=fe474747,fd0f0f0f,fa000000',
+                f'WM key_frame=6 ms={bad_ms} keys=ff606060,ff606060,ff606060\n'
+                'WM key_frame=7 ms=30795 keys=fe474747,fd0f0f0f,fa000000')
+            with self.subTest(skip_duration=dur), self.assertRaises(ValueError):
+                replay.check_keyboard_sources(mutated)
+        # Two consecutive skipped source frames must fail.
+        consec = base.replace(
+            'WM key_frame=4 ms=30503 keys=88141414,ff1c1c1c,00000000',
+            'WM key_frame=4 ms=30499 keys=00000000,ff303030,00000000\n'
+            'WM key_frame=5 ms=30512 keys=88141414,ff1c1c1c,00000000').replace(
+            'WM key_frame=5 ms=30519', 'WM key_frame=6 ms=30525').replace(
+            'WM key_frame=6 ms=30795', 'WM key_frame=7 ms=30795')
+        with self.subTest(case='consecutive_skips'), self.assertRaises(ValueError):
+            replay.check_keyboard_sources(consec)
+        # Excessive lag between source frame and its matching composite (> 50 ms).
+        late_disp = base.replace(
+            'WM display_frame=2 ms=30520 display=5d5d5d,1c1c1c,f3f3f3',
+            'WM display_frame=2 ms=30560 display=5d5d5d,1c1c1c,f3f3f3')
+        with self.subTest(case='excessive_lag'), self.assertRaises(ValueError):
+            replay.check_keyboard_sources(late_disp)
+        # Composite appearing before the source frame that supposedly produced it.
+        early_comp = base.replace(
+            'WM display_frame=1 ms=30486 display=b0b1b1,030303,f3f3f3',
+            'WM display_frame=1 ms=30460 display=b0b1b1,030303,f3f3f3')
+        with self.subTest(case='composite_before_source'), self.assertRaises(ValueError):
+            replay.check_keyboard_sources(early_comp)
+        # Stale key frame (> 25 ms past supersede) cannot explain a later display frame.
+        stale_key = base.replace(
+            'WM display_frame=3 ms=30536 display=030303,1c1c1c,f1f1f1',
+            'WM display_frame=3 ms=30536 display=030303,1c1c1c,f1f1f1\n'
+            'WM display_frame=4 ms=30560 display=5d5d5d,1c1c1c,f3f3f3').replace(
+            'WM display_frame=4 ms=30812', 'WM display_frame=5 ms=30812').replace(
+            'WM display_frame=5 ms=31867', 'WM display_frame=6 ms=31867')
+        with self.subTest(case='stale_key'), self.assertRaises(ValueError):
+            replay.check_keyboard_sources(stale_key)
+        # Arbitrary unexplainable grey early display frame (old e0..f4 loophole).
+        bogus_early = base.replace(
+            'WM display_frame=3 ms=30536 display=030303,1c1c1c,f1f1f1',
+            'WM display_frame=3 ms=30536 display=030303,1c1c1c,e5e5e5\n'
+            'WM display_frame=4 ms=30540 display=030303,1c1c1c,f1f1f1').replace(
+            'WM display_frame=4 ms=30812', 'WM display_frame=5 ms=30812').replace(
+            'WM display_frame=5 ms=31867', 'WM display_frame=6 ms=31867')
+        with self.subTest(case='bogus_early_grey'), self.assertRaises(ValueError):
+            replay.check_keyboard_sources(bogus_early)
+        # Stale Contacts background in key_edge sample direct composite check.
+        stale_book = base.replace(
+            'WM key_edge=5 ms=31905 keys=fe474747,fd0f0f0f,fa000000 book=e0e1e2,e0e1e2,e0e1e2 display=484848,111111,040404',
+            'WM key_edge=5 ms=31905 keys=fe474747,fd0f0f0f,fa000000 book=e0e1e2,e0e1e2,e0e1e2 display=474747,101010,050505')
+        with self.subTest(case='stale_book_edge'), self.assertRaises(ValueError):
+            replay.check_keyboard_sources(stale_book)
+        # Stale Contacts background (> 25 ms past supersede) cannot explain a display frame.
+        stale_book_disp = base.replace(
+            'WM display_frame=5 ms=31867 display=484848,111111,040404',
+            'WM display_frame=5 ms=31880 display=474747,101010,050505\n'
+            'WM display_frame=6 ms=31895 display=484848,111111,040404')
+        with self.subTest(case='stale_book_disp'), self.assertRaises(ValueError):
+            replay.check_keyboard_sources(stale_book_disp)
+        # Unmatched skipped source frame with no display sample before next_ms.
+        no_disp_during_skip = base.replace(
+            'WM key_frame=3 ms=30486 keys=00000000,ff222222,00000000',
+            'WM key_frame=3 ms=30487 keys=00000000,ff222222,00000000')
+        with self.subTest(case='no_display_during_skip'), self.assertRaises(ValueError):
+            replay.check_keyboard_sources(no_disp_during_skip)
+        # First painted frame (paint_ms) cannot be skipped even if duration <= 25 ms.
+        skip_paint = base.replace(
+            'WM display_frame=1 ms=30486 display=b0b1b1,030303,f3f3f3\n',
+            '').replace('WM display_frame=2', 'WM display_frame=1').replace(
+            'WM display_frame=3', 'WM display_frame=2').replace(
+            'WM display_frame=4', 'WM display_frame=3').replace(
+            'WM display_frame=5', 'WM display_frame=4')
+        with self.subTest(case='skip_paint_frame'), self.assertRaises(ValueError):
+            replay.check_keyboard_sources(skip_paint)
+        # Skipped frame after a black source frame cannot pass.
+        skip_after_black = base.replace(
+            'WM key_frame=2 ms=30469 keys=00000000,fa000000,00000000',
+            'WM key_frame=2 ms=30469 keys=ff000000,ff000000,ff000000').replace(
+            'WM key_paint ms=30469 keys=00000000,fa000000,00000000',
+            'WM key_paint ms=30486 keys=00000000,ff222222,00000000')
+        with self.subTest(case='skip_after_black'), self.assertRaises(ValueError):
+            replay.check_keyboard_sources(skip_after_black)
+        # Regression: opaque grey frame placed inside the valid early phase with no composite.
+        grey_259_full = base.replace(
+            'WM key_frame=3 ms=30486 keys=00000000,ff222222,00000000',
+            'WM key_frame=3 ms=30486 keys=ff606060,ff606060,ff606060').replace(
+            'WM key_frame=4 ms=30503', 'WM key_frame=4 ms=30745')
+        with self.subTest(case='grey_259_mid'), self.assertRaises(ValueError):
+            replay.check_keyboard_sources(grey_259_full)
