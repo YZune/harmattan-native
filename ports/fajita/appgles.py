@@ -13,7 +13,7 @@ CLIENTS = ('AppGLTest',)
 # (swaps, draws, uploads, programs) at each checkpoint and at disconnect.
 APPGL_MAIN_CHECKPOINTS = ((1, 2, 2, 1), (2, 23, 2, 8),
                           (3, 25, 2, 8), (10, 29, 2, 8))
-APPGL_MAIN_FINAL = (20, 32, 3, 9)
+APPGL_MAIN_FINAL = (20, 62, 3, 11)
 APPGL_CLIENT_CHECKPOINTS = ((1, 0, 0, 0),)
 APPGL_CLIENT_FINAL = (1, 0, 0, 0)
 APPGL_REINIT_CHECKPOINTS = ()

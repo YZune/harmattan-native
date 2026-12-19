@@ -2711,6 +2711,329 @@ static int test_namespace_isolation(EGLDisplay d, EGLConfig config) {
     return ok;
 }
 
+static GLuint make_depth_program(GLint *color_loc, GLint *z_loc) {
+    static const char vs_src[] =
+        "attribute vec2 pos;\nuniform float depth;\n"
+        "void main() { gl_Position = vec4(pos, depth * 2.0 - 1.0, 1.0); }\n";
+    static const char fs_src[] =
+        "precision mediump float;\nuniform vec4 color;\n"
+        "void main() { gl_FragColor = color; }\n";
+    GLuint vs = make_shader(GL_VERTEX_SHADER, vs_src);
+    GLuint fs = make_shader(GL_FRAGMENT_SHADER, fs_src);
+    GLuint prog = glCreateProgram();
+    glAttachShader(prog, vs);
+    glAttachShader(prog, fs);
+    glBindAttribLocation(prog, 0, "pos");
+    glLinkProgram(prog);
+    GLint linked = 0;
+    glGetProgramiv(prog, GL_LINK_STATUS, &linked);
+    if (!linked)
+        return 0;
+    *color_loc = glGetUniformLocation(prog, "color");
+    *z_loc = glGetUniformLocation(prog, "depth");
+    glDeleteShader(vs);
+    glDeleteShader(fs);
+    return (*color_loc >= 0 && *z_loc >= 0) ? prog : 0;
+}
+
+static void draw_depth_quad(GLuint prog, GLint color_loc, GLint z_loc,
+                            float r, float g, float b, float z) {
+    static const GLfloat quad[] = {-1, -1, 1, -1, -1, 1, 1, 1};
+    glUseProgram(prog);
+    glUniform4f(color_loc, r, g, b, 1.0f);
+    glUniform1f(z_loc, z);
+    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, quad);
+    glEnableVertexAttribArray(0);
+    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+}
+
+static int test_pbuffer_depth_stencil(EGLDisplay d, EGLConfig config) {
+    int ok = 1;
+    unsigned char px[4];
+    EGLint depth_bits = 0, stencil_bits = 0;
+    ok = ok && eglGetConfigAttrib(d, config, EGL_DEPTH_SIZE, &depth_bits) &&
+         eglGetConfigAttrib(d, config, EGL_STENCIL_SIZE, &stencil_bits) &&
+         depth_bits == 24 && stencil_bits == 8;
+    if (!ok) printf("APPGLTEST depth_block=config\n");
+    EGLContext a1 = make_context(d, config, EGL_NO_CONTEXT);
+    EGLContext a2 = a1 != EGL_NO_CONTEXT ? make_context(d, config, a1) : EGL_NO_CONTEXT;
+    EGLContext b = make_context(d, config, EGL_NO_CONTEXT);
+    EGLSurface ps = make_pbuffer(d, config, 32, 32);
+    EGLSurface pd = make_pbuffer(d, config, 16, 16);
+    EGLSurface pm = make_pbuffer(d, config, 24, 24);
+    EGLSurface psmall = make_pbuffer(d, config, 8, 8);
+    if (a1 == EGL_NO_CONTEXT || a2 == EGL_NO_CONTEXT || b == EGL_NO_CONTEXT ||
+        ps == EGL_NO_SURFACE || pd == EGL_NO_SURFACE || pm == EGL_NO_SURFACE ||
+        psmall == EGL_NO_SURFACE)
+        return 0;
+    ok = ok && eglMakeCurrent(d, ps, ps, a1);
+    GLint ca = -1, za = -1;
+    GLuint progA = make_depth_program(&ca, &za);
+    ok = ok && progA != 0;
+    if (!ok)
+        return 0;
+    /* 24-bit depth resolution: two depths within one 16-bit LSB remain
+     * distinct, while equal depths fail the LESS test. */
+    glViewport(0, 0, 32, 32);
+    glDisable(GL_SCISSOR_TEST);
+    glDisable(GL_STENCIL_TEST);
+    glEnable(GL_DEPTH_TEST);
+    glDepthFunc(GL_LESS);
+    glDepthMask(GL_TRUE);
+    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    const float z_hi = 16384.4f / 65535.0f;
+    const float z_lo = 16384.2f / 65535.0f;
+    glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+    glClearDepthf(z_hi);
+    glClearStencil(0);
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
+    draw_depth_quad(progA, ca, za, 1.0f, 0.0f, 0.0f, z_hi);
+    ok = ok && read_rgba(4, 4, px) && pixel_eq(px, 0, 0, 0, 255);
+    draw_depth_quad(progA, ca, za, 0.0f, 1.0f, 0.0f, z_lo);
+    ok = ok && read_rgba(4, 4, px) && pixel_eq(px, 0, 255, 0, 255);
+    if (!ok) printf("APPGLTEST depth_block=precision px=%u,%u,%u,%u\n", px[0], px[1], px[2], px[3]);
+    /* Same share group: depth and stencil persist across contexts. */
+    glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+    glClearDepthf(1.0f);
+    glClearStencil(0);
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
+    draw_depth_quad(progA, ca, za, 1.0f, 0.0f, 0.0f, 0.5f);
+    ok = ok && read_rgba(4, 4, px) && pixel_eq(px, 255, 0, 0, 255);
+    ok = ok && eglMakeCurrent(d, ps, ps, a2);
+    glViewport(0, 0, 32, 32);
+    glEnable(GL_DEPTH_TEST);
+    glDepthFunc(GL_LESS);
+    glDepthMask(GL_TRUE);
+    glDisable(GL_STENCIL_TEST);
+    glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+    draw_depth_quad(progA, ca, za, 0.0f, 1.0f, 0.0f, 0.4f);
+    ok = ok && read_rgba(4, 4, px) && pixel_eq(px, 0, 255, 0, 255);
+    glClear(GL_COLOR_BUFFER_BIT);
+    draw_depth_quad(progA, ca, za, 0.0f, 0.0f, 1.0f, 0.55f);
+    ok = ok && read_rgba(4, 4, px) && pixel_eq(px, 0, 0, 0, 255);
+    if (!ok) printf("APPGLTEST depth_block=shared_depth\n");
+    ok = ok && eglMakeCurrent(d, ps, ps, a1);
+    glViewport(0, 0, 32, 32);
+    glDisable(GL_DEPTH_TEST);
+    glEnable(GL_STENCIL_TEST);
+    glStencilMask(0xFF);
+    glStencilFunc(GL_ALWAYS, 0xA5, 0xFF);
+    glStencilOp(GL_KEEP, GL_KEEP, GL_REPLACE);
+    glClear(GL_COLOR_BUFFER_BIT);
+    draw_depth_quad(progA, ca, za, 1.0f, 0.0f, 0.0f, 0.0f);
+    ok = ok && read_rgba(4, 4, px) && pixel_eq(px, 255, 0, 0, 255);
+    ok = ok && eglMakeCurrent(d, ps, ps, a2);
+    glViewport(0, 0, 32, 32);
+    glDisable(GL_DEPTH_TEST);
+    glEnable(GL_STENCIL_TEST);
+    glStencilOp(GL_KEEP, GL_KEEP, GL_KEEP);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glStencilFunc(GL_EQUAL, 0xA5, 0xFF);
+    draw_depth_quad(progA, ca, za, 0.0f, 1.0f, 0.0f, 0.0f);
+    ok = ok && read_rgba(4, 4, px) && pixel_eq(px, 0, 255, 0, 255);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glStencilFunc(GL_EQUAL, 0xA4, 0xFF);
+    draw_depth_quad(progA, ca, za, 0.0f, 0.0f, 1.0f, 0.0f);
+    ok = ok && read_rgba(4, 4, px) && pixel_eq(px, 0, 0, 0, 255);
+    if (!ok) printf("APPGLTEST depth_block=shared_stencil\n");
+    /* Different share group: the same pbuffer keeps its depth and stencil. */
+    ok = ok && eglMakeCurrent(d, ps, ps, b);
+    if (!ok) printf("APPGLTEST depth_block=make_b err=%x\n", (unsigned)eglGetError());
+    GLint cb = -1, zb = -1;
+    GLuint progB = make_depth_program(&cb, &zb);
+    ok = ok && progB != 0;
+    if (!ok) printf("APPGLTEST depth_block=prog_b\n");
+    glViewport(0, 0, 32, 32);
+    glDisable(GL_STENCIL_TEST);
+    glEnable(GL_DEPTH_TEST);
+    glDepthFunc(GL_LESS);
+    glDepthMask(GL_TRUE);
+    glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+    draw_depth_quad(progB, cb, zb, 0.0f, 1.0f, 0.0f, 0.4f);
+    ok = ok && read_rgba(4, 4, px) && pixel_eq(px, 0, 0, 0, 255);
+    draw_depth_quad(progB, cb, zb, 1.0f, 0.0f, 0.0f, 0.3f);
+    ok = ok && read_rgba(4, 4, px) && pixel_eq(px, 255, 0, 0, 255);
+    if (!ok) printf("APPGLTEST depth_block=group_b_depth px=%u,%u,%u,%u\n", px[0], px[1], px[2], px[3]);
+    glDisable(GL_DEPTH_TEST);
+    glEnable(GL_STENCIL_TEST);
+    glStencilOp(GL_KEEP, GL_KEEP, GL_KEEP);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glStencilFunc(GL_EQUAL, 0xA5, 0xFF);
+    draw_depth_quad(progB, cb, zb, 0.0f, 0.0f, 1.0f, 0.0f);
+    ok = ok && read_rgba(4, 4, px) && pixel_eq(px, 0, 0, 255, 255);
+    if (!ok) printf("APPGLTEST depth_block=group_b_stencil_pass px=%u,%u,%u,%u\n", px[0], px[1], px[2], px[3]);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glStencilFunc(GL_EQUAL, 0xA4, 0xFF);
+    draw_depth_quad(progB, cb, zb, 0.0f, 1.0f, 0.0f, 0.0f);
+    ok = ok && read_rgba(4, 4, px) && pixel_eq(px, 0, 0, 0, 255);
+    if (!ok) printf("APPGLTEST depth_block=group_b_stencil_fail px=%u,%u,%u,%u\n", px[0], px[1], px[2], px[3]);
+    if (!ok) printf("APPGLTEST depth_block=group_b\n");
+    /* A -> B -> A cycle keeps both buffers. */
+    ok = ok && eglMakeCurrent(d, ps, ps, a1);
+    glViewport(0, 0, 32, 32);
+    glDisable(GL_STENCIL_TEST);
+    glEnable(GL_DEPTH_TEST);
+    glDepthFunc(GL_LESS);
+    glDepthMask(GL_TRUE);
+    glClear(GL_COLOR_BUFFER_BIT);
+    draw_depth_quad(progA, ca, za, 1.0f, 0.0f, 0.0f, 0.3f);
+    ok = ok && read_rgba(4, 4, px) && pixel_eq(px, 0, 0, 0, 255);
+    draw_depth_quad(progA, ca, za, 0.0f, 1.0f, 0.0f, 0.2f);
+    ok = ok && read_rgba(4, 4, px) && pixel_eq(px, 0, 255, 0, 255);
+    glDisable(GL_DEPTH_TEST);
+    glEnable(GL_STENCIL_TEST);
+    glStencilOp(GL_KEEP, GL_KEEP, GL_KEEP);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glStencilFunc(GL_EQUAL, 0xA5, 0xFF);
+    draw_depth_quad(progA, ca, za, 0.0f, 0.0f, 1.0f, 0.0f);
+    ok = ok && read_rgba(4, 4, px) && pixel_eq(px, 0, 0, 255, 255);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glStencilFunc(GL_EQUAL, 0xA4, 0xFF);
+    draw_depth_quad(progA, ca, za, 1.0f, 0.0f, 0.0f, 0.0f);
+    ok = ok && read_rgba(4, 4, px) && pixel_eq(px, 0, 0, 0, 255);
+    if (!ok) printf("APPGLTEST depth_block=cycle\n");
+    /* Destroying the original context preserves the surface buffers. */
+    EGLContext dctx = make_context(d, config, b);
+    ok = ok && dctx != EGL_NO_CONTEXT && eglMakeCurrent(d, pd, pd, dctx);
+    glViewport(0, 0, 16, 16);
+    glDisable(GL_STENCIL_TEST);
+    glEnable(GL_DEPTH_TEST);
+    glDepthFunc(GL_LESS);
+    glDepthMask(GL_TRUE);
+    glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+    glClearDepthf(1.0f);
+    glClearStencil(0);
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
+    draw_depth_quad(progB, cb, zb, 1.0f, 0.0f, 0.0f, 0.5f);
+    ok = ok && read_rgba(4, 4, px) && pixel_eq(px, 255, 0, 0, 255);
+    glDisable(GL_DEPTH_TEST);
+    glEnable(GL_STENCIL_TEST);
+    glStencilMask(0xFF);
+    glStencilFunc(GL_ALWAYS, 0xA5, 0xFF);
+    glStencilOp(GL_KEEP, GL_KEEP, GL_REPLACE);
+    glClear(GL_COLOR_BUFFER_BIT);
+    draw_depth_quad(progB, cb, zb, 0.0f, 0.0f, 1.0f, 0.0f);
+    ok = ok && eglMakeCurrent(d, ps, ps, b) && eglDestroyContext(d, dctx);
+    ok = ok && eglMakeCurrent(d, pd, pd, b);
+    glViewport(0, 0, 16, 16);
+    glDisable(GL_STENCIL_TEST);
+    glEnable(GL_DEPTH_TEST);
+    glDepthFunc(GL_LESS);
+    glDepthMask(GL_TRUE);
+    glClear(GL_COLOR_BUFFER_BIT);
+    draw_depth_quad(progB, cb, zb, 0.0f, 1.0f, 0.0f, 0.5f);
+    ok = ok && read_rgba(4, 4, px) && pixel_eq(px, 0, 0, 0, 255);
+    draw_depth_quad(progB, cb, zb, 1.0f, 0.0f, 0.0f, 0.4f);
+    ok = ok && read_rgba(4, 4, px) && pixel_eq(px, 255, 0, 0, 255);
+    glDisable(GL_DEPTH_TEST);
+    glEnable(GL_STENCIL_TEST);
+    glStencilOp(GL_KEEP, GL_KEEP, GL_KEEP);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glStencilFunc(GL_EQUAL, 0xA5, 0xFF);
+    draw_depth_quad(progB, cb, zb, 0.0f, 0.0f, 1.0f, 0.0f);
+    ok = ok && read_rgba(4, 4, px) && pixel_eq(px, 0, 0, 255, 255);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glStencilFunc(GL_EQUAL, 0xA4, 0xFF);
+    draw_depth_quad(progB, cb, zb, 0.0f, 1.0f, 0.0f, 0.0f);
+    ok = ok && read_rgba(4, 4, px) && pixel_eq(px, 0, 0, 0, 255);
+    if (!ok) printf("APPGLTEST depth_block=destroy\n");
+    /* Partial updates and different-sized surfaces stay independent. */
+    ok = ok && eglMakeCurrent(d, pm, pm, a1);
+    glViewport(0, 0, 24, 24);
+    glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+    glClearDepthf(1.0f);
+    glClearStencil(0);
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
+    glEnable(GL_SCISSOR_TEST);
+    glScissor(0, 0, 12, 24);
+    glEnable(GL_DEPTH_TEST);
+    glDepthFunc(GL_LESS);
+    glDepthMask(GL_TRUE);
+    glEnable(GL_STENCIL_TEST);
+    glStencilMask(0xFF);
+    glStencilFunc(GL_ALWAYS, 0xA5, 0xFF);
+    glStencilOp(GL_KEEP, GL_KEEP, GL_REPLACE);
+    draw_depth_quad(progA, ca, za, 1.0f, 0.0f, 0.0f, 0.5f);
+    glDisable(GL_SCISSOR_TEST);
+    ok = ok && read_rgba(4, 4, px) && pixel_eq(px, 255, 0, 0, 255);
+    ok = ok && read_rgba(18, 4, px) && pixel_eq(px, 0, 0, 0, 255);
+    ok = ok && eglMakeCurrent(d, pm, pm, b);
+    glViewport(0, 0, 24, 24);
+    glDisable(GL_SCISSOR_TEST);
+    glDisable(GL_STENCIL_TEST);
+    glEnable(GL_DEPTH_TEST);
+    glDepthFunc(GL_LESS);
+    glDepthMask(GL_TRUE);
+    glClear(GL_COLOR_BUFFER_BIT);
+    draw_depth_quad(progB, cb, zb, 0.0f, 1.0f, 0.0f, 0.75f);
+    ok = ok && read_rgba(4, 4, px) && pixel_eq(px, 0, 0, 0, 255);
+    ok = ok && read_rgba(18, 4, px) && pixel_eq(px, 0, 255, 0, 255);
+    glDisable(GL_DEPTH_TEST);
+    glEnable(GL_STENCIL_TEST);
+    glStencilOp(GL_KEEP, GL_KEEP, GL_KEEP);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glStencilFunc(GL_EQUAL, 0xA5, 0xFF);
+    draw_depth_quad(progB, cb, zb, 0.0f, 0.0f, 1.0f, 0.0f);
+    ok = ok && read_rgba(4, 4, px) && pixel_eq(px, 0, 0, 255, 255);
+    ok = ok && read_rgba(18, 4, px) && pixel_eq(px, 0, 0, 0, 255);
+    if (!ok) printf("APPGLTEST depth_block=partial\n");
+    ok = ok && eglMakeCurrent(d, psmall, psmall, a1);
+    glViewport(0, 0, 8, 8);
+    glDisable(GL_SCISSOR_TEST);
+    glDisable(GL_STENCIL_TEST);
+    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    glDepthMask(GL_TRUE);
+    glStencilMask(0xFF);
+    glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+    glClearDepthf(0.25f);
+    glClearStencil(0);
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
+    glDisable(GL_DEPTH_TEST);
+    glEnable(GL_STENCIL_TEST);
+    glStencilFunc(GL_ALWAYS, 0x5A, 0xFF);
+    glStencilOp(GL_KEEP, GL_KEEP, GL_REPLACE);
+    draw_depth_quad(progA, ca, za, 1.0f, 0.0f, 0.0f, 0.0f);
+    ok = ok && read_rgba(4, 4, px) && pixel_eq(px, 255, 0, 0, 255);
+    ok = ok && eglMakeCurrent(d, ps, ps, a1);
+    glViewport(0, 0, 32, 32);
+    glDisable(GL_STENCIL_TEST);
+    glEnable(GL_DEPTH_TEST);
+    glDepthFunc(GL_LESS);
+    glDepthMask(GL_TRUE);
+    glClear(GL_COLOR_BUFFER_BIT);
+    draw_depth_quad(progA, ca, za, 0.0f, 1.0f, 0.0f, 0.23f);
+    ok = ok && read_rgba(4, 4, px) && pixel_eq(px, 0, 0, 0, 255);
+    draw_depth_quad(progA, ca, za, 1.0f, 0.0f, 0.0f, 0.1f);
+    ok = ok && read_rgba(4, 4, px) && pixel_eq(px, 255, 0, 0, 255);
+    glDisable(GL_DEPTH_TEST);
+    glEnable(GL_STENCIL_TEST);
+    glStencilOp(GL_KEEP, GL_KEEP, GL_KEEP);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glStencilFunc(GL_EQUAL, 0xA5, 0xFF);
+    draw_depth_quad(progA, ca, za, 0.0f, 0.0f, 1.0f, 0.0f);
+    ok = ok && read_rgba(4, 4, px) && pixel_eq(px, 0, 0, 255, 255);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glStencilFunc(GL_EQUAL, 0xA4, 0xFF);
+    draw_depth_quad(progA, ca, za, 0.0f, 1.0f, 0.0f, 0.0f);
+    ok = ok && read_rgba(4, 4, px) && pixel_eq(px, 0, 0, 0, 255);
+    if (!ok) printf("APPGLTEST depth_block=sizes\n");
+    GLenum final_err = glGetError();
+    ok = ok && final_err == GL_NO_ERROR;
+    if (!ok) printf("APPGLTEST depth_block=final err=%d\n", (int)final_err);
+    glDeleteProgram(progA);
+    ok = ok && eglMakeCurrent(d, ps, ps, b);
+    glDeleteProgram(progB);
+    ok = ok && eglMakeCurrent(d, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+    ok = ok && eglDestroySurface(d, ps) && eglDestroySurface(d, pd) &&
+         eglDestroySurface(d, pm) && eglDestroySurface(d, psmall) &&
+         eglDestroyContext(d, a2) && eglDestroyContext(d, a1) &&
+         eglDestroyContext(d, b);
+    (void)eglGetError();
+    return ok;
+}
+
 static int viewport_is(int w, int h) {
     GLint vp[6] = {0, 0, 0, 0, 0x13579, -0x2468};
     glGetIntegerv(GL_VIEWPORT, vp);
@@ -3497,7 +3820,8 @@ int main(int argc, char **argv) {
          test_swap_validation(dpy, root, egld, config) &&
          test_resource_failures(dpy, root, egld, config) &&
          test_buffer_gc(egld, config) &&
-         test_namespace_isolation(egld, config);
+         test_namespace_isolation(egld, config) &&
+         test_pbuffer_depth_stencil(egld, config);
     if (!ok)
         printf("APPGLTEST surfaces_failed\n");
     screen_ready(ok);

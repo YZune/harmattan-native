@@ -8,6 +8,12 @@
 #ifndef GL_DEPTH24_STENCIL8_OES
 #define GL_DEPTH24_STENCIL8_OES 0x88F0
 #endif
+#ifndef GL_DEPTH_STENCIL
+#define GL_DEPTH_STENCIL 0x84F9
+#endif
+#ifndef GL_UNSIGNED_INT_24_8
+#define GL_UNSIGNED_INT_24_8 0x84FA
+#endif
 #include <gbm.h>
 #include <stdarg.h>
 #include "gles_channel.h"
@@ -158,7 +164,7 @@ static int copy_frame_native(struct gbm_surface *gbm, EGLSurface egl) {
  * handles resolve to no entry after destroy or terminate. */
 struct w_backing {
     unsigned group;
-    GLuint tex;
+    GLuint tex, depth;
 };
 struct w_surface {
     int live, window;
@@ -174,11 +180,12 @@ struct w_surface {
     struct w_backing backings[GL_GROUPS];
     unsigned nbackings;
     unsigned char *shadow;
-    int shadow_valid;
+    unsigned char *depth_shadow;
+    int shadow_valid, depth_valid;
 };
 struct w_fbo {
     unsigned surface;
-    GLuint fbo, depth;
+    GLuint fbo;
 };
 struct w_object {
     unsigned name;
@@ -488,6 +495,28 @@ static void upload_surface_shadow(struct w_surface *s, GLuint tex) {
     s->shadow_valid = 0;
 }
 
+static void upload_surface_depth_shadow(struct w_surface *s, GLuint tex) {
+    if (!s->depth_valid || !s->depth_shadow)
+        return;
+    GLint active = 0, bound = 0, align = 4;
+    glGetIntegerv(GL_ACTIVE_TEXTURE, &active);
+    glActiveTexture(GL_TEXTURE0);
+    glGetIntegerv(GL_TEXTURE_BINDING_2D, &bound);
+    glGetIntegerv(GL_UNPACK_ALIGNMENT, &align);
+    glBindTexture(GL_TEXTURE_2D, tex);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+    if (config_stencil > 0 && packed_depth_stencil)
+        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, (GLsizei)s->width, (GLsizei)s->height,
+                        GL_DEPTH_STENCIL, GL_UNSIGNED_INT_24_8, s->depth_shadow);
+    else
+        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, (GLsizei)s->width, (GLsizei)s->height,
+                        GL_DEPTH_COMPONENT, GL_UNSIGNED_INT, s->depth_shadow);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, align);
+    glBindTexture(GL_TEXTURE_2D, (GLuint)bound);
+    glActiveTexture((GLenum)active);
+    s->depth_valid = 0;
+}
+
 static struct w_backing *surface_backing_get(struct w_surface *s, unsigned group) {
     for (unsigned i = 0; i < s->nbackings; ++i)
         if (s->backings[i].group == group)
@@ -499,6 +528,7 @@ static struct w_backing *surface_backing(struct w_surface *s, unsigned group, in
     struct w_backing *found = surface_backing_get(s, group);
     if (found) {
         upload_surface_shadow(s, found->tex);
+        upload_surface_depth_shadow(s, found->depth);
         return found;
     }
     if (!create || s->nbackings >= GL_GROUPS || fault_point("pbuffer-backing"))
@@ -515,12 +545,28 @@ static struct w_backing *surface_backing(struct w_surface *s, unsigned group, in
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, (GLsizei)s->width, (GLsizei)s->height, 0,
                  GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+    GLuint depth = internal_name(INTERNAL_TAG_TEX);
+    glBindTexture(GL_TEXTURE_2D, depth);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    if (config_stencil > 0 && packed_depth_stencil)
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH24_STENCIL8_OES,
+                     (GLsizei)s->width, (GLsizei)s->height, 0,
+                     GL_DEPTH_STENCIL, GL_UNSIGNED_INT_24_8, NULL);
+    else
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT16,
+                     (GLsizei)s->width, (GLsizei)s->height, 0,
+                     GL_DEPTH_COMPONENT, GL_UNSIGNED_INT, NULL);
     glBindTexture(GL_TEXTURE_2D, (GLuint)tex);
     glActiveTexture((GLenum)active);
     struct w_backing *b = &s->backings[s->nbackings++];
     b->group = group;
     b->tex = name;
+    b->depth = depth;
     upload_surface_shadow(s, name);
+    upload_surface_depth_shadow(s, depth);
     return b;
 }
 
@@ -533,42 +579,27 @@ static GLuint context_surface_fbo_raw(struct w_context *ctx, struct w_surface *s
     struct w_backing *b = surface_backing_get(s, ctx->group);
     if (!b)
         return 0;
-    GLint prev_fbo = 0, prev_rb = 0;
+    GLint prev_fbo = 0;
     glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prev_fbo);
-    glGetIntegerv(GL_RENDERBUFFER_BINDING, &prev_rb);
     GLuint fbo = internal_name(INTERNAL_TAG_FBO);
-    GLuint depth = internal_name(INTERNAL_TAG_RB);
     glBindFramebuffer(GL_FRAMEBUFFER, fbo);
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, b->tex, 0);
-    glBindRenderbuffer(GL_RENDERBUFFER, depth);
-    if (config_stencil > 0 && packed_depth_stencil)
-        glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH24_STENCIL8_OES,
-                              (GLsizei)s->width, (GLsizei)s->height);
-    else
-        glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT16,
-                              (GLsizei)s->width, (GLsizei)s->height);
-    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, depth);
-    if (config_stencil > 0 && packed_depth_stencil)
-        glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_STENCIL_ATTACHMENT, GL_RENDERBUFFER, depth);
+    if (b->depth) {
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, b->depth, 0);
+        if (config_stencil > 0 && packed_depth_stencil)
+            glFramebufferTexture2D(GL_FRAMEBUFFER, GL_STENCIL_ATTACHMENT, GL_TEXTURE_2D,
+                                   b->depth, 0);
+    }
     GLenum status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
-    glBindRenderbuffer(GL_RENDERBUFFER, (GLuint)prev_rb);
     glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)prev_fbo);
     ctx->actual_fbo = (unsigned)prev_fbo;
-    if (status != GL_FRAMEBUFFER_COMPLETE || !fbo || !depth) {
+    if (status != GL_FRAMEBUFFER_COMPLETE || !fbo) {
         glDeleteFramebuffers(1, &fbo);
-        if (depth) {
-            GLint rb = 0;
-            glGetIntegerv(GL_RENDERBUFFER_BINDING, &rb);
-            glBindRenderbuffer(GL_RENDERBUFFER, depth);
-            glDeleteRenderbuffers(1, &depth);
-            glBindRenderbuffer(GL_RENDERBUFFER, (GLuint)rb);
-        }
         return 0;
     }
     struct w_fbo *slot = &ctx->fbos[ctx->nfbos++];
     slot->surface = s->token;
     slot->fbo = fbo;
-    slot->depth = depth;
     return fbo;
 }
 
@@ -603,16 +634,31 @@ static int capture_surface_group(struct w_surface *s, unsigned group) {
             return 0;
         }
     }
+    if (!s->depth_shadow) {
+        s->depth_shadow = malloc((size_t)s->width * s->height * 4);
+        if (!s->depth_shadow) {
+            if (saved && owner != saved)
+                egl_activate(saved);
+            return 0;
+        }
+    }
     GLint prev = 0, align = 4;
     glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prev);
     glGetIntegerv(GL_PACK_ALIGNMENT, &align);
     glBindFramebuffer(GL_FRAMEBUFFER, fbo);
     glPixelStorei(GL_PACK_ALIGNMENT, 4);
     glReadPixels(0, 0, (GLsizei)s->width, (GLsizei)s->height, GL_RGBA, GL_UNSIGNED_BYTE, s->shadow);
+    if (config_stencil > 0 && packed_depth_stencil)
+        glReadPixels(0, 0, (GLsizei)s->width, (GLsizei)s->height,
+                     GL_DEPTH_STENCIL, GL_UNSIGNED_INT_24_8, s->depth_shadow);
+    else
+        glReadPixels(0, 0, (GLsizei)s->width, (GLsizei)s->height,
+                     GL_DEPTH_COMPONENT, GL_UNSIGNED_INT, s->depth_shadow);
     glPixelStorei(GL_PACK_ALIGNMENT, align);
     glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)prev);
     owner->actual_fbo = (unsigned)prev;
     s->shadow_valid = 1;
+    s->depth_valid = 1;
     s->active_group = 0;
     if (saved && owner != saved && !egl_activate(saved))
         return 0;
@@ -624,12 +670,12 @@ static GLuint context_surface_fbo(struct w_context *ctx, unsigned sid, int creat
     if (!s || s->window)
         return 0;
     unsigned old_group = s->active_group;
-    int old_shadow = s->shadow_valid;
+    int old_shadow = s->shadow_valid, old_depth = s->depth_valid;
     if (s->active_group && s->active_group != ctx->group &&
         !capture_surface_group(s, s->active_group))
         return 0;
     unsigned before = s->nbackings;
-    unsigned created_tex = 0;
+    unsigned created_tex = 0, created_depth = 0;
     if (s->active_group != ctx->group) {
         if (!create) {
             if (!ctx->nfbos)
@@ -644,10 +690,13 @@ static GLuint context_surface_fbo(struct w_context *ctx, unsigned sid, int creat
         if (!b) {
             s->active_group = old_group;
             s->shadow_valid = old_shadow;
+            s->depth_valid = old_depth;
             return 0;
         }
-        if (s->nbackings > before)
+        if (s->nbackings > before) {
             created_tex = b->tex;
+            created_depth = b->depth;
+        }
         s->active_group = ctx->group;
     }
     GLuint fbo = context_surface_fbo_raw(ctx, s, create);
@@ -659,12 +708,15 @@ static GLuint context_surface_fbo(struct w_context *ctx, unsigned sid, int creat
             glGetIntegerv(GL_TEXTURE_BINDING_2D, &prev);
             glBindTexture(GL_TEXTURE_2D, 0);
             glDeleteTextures(1, &created_tex);
+            if (created_depth)
+                glDeleteTextures(1, &created_depth);
             glBindTexture(GL_TEXTURE_2D, (GLuint)prev);
             glActiveTexture((GLenum)active);
             s->nbackings = before;
         }
         s->active_group = old_group;
         s->shadow_valid = old_shadow;
+        s->depth_valid = old_depth;
     }
     return fbo;
 }
@@ -719,17 +771,9 @@ static int retire_surface(unsigned sid, unsigned new_group) {
 }
 
 static void delete_context_fbos(struct w_context *ctx) {
-    for (unsigned i = 0; i < ctx->nfbos; ++i) {
+    for (unsigned i = 0; i < ctx->nfbos; ++i)
         if (ctx->fbos[i].fbo)
             glDeleteFramebuffers(1, &ctx->fbos[i].fbo);
-        if (ctx->fbos[i].depth) {
-            GLint rb = 0;
-            glGetIntegerv(GL_RENDERBUFFER_BINDING, &rb);
-            glBindRenderbuffer(GL_RENDERBUFFER, ctx->fbos[i].depth);
-            glDeleteRenderbuffers(1, &ctx->fbos[i].depth);
-            glBindRenderbuffer(GL_RENDERBUFFER, (GLuint)rb);
-        }
-    }
     ctx->nfbos = 0;
     ctx->actual_fbo = 0;
 }
@@ -775,8 +819,10 @@ static void destroy_context_internal(struct w_context *ctx) {
                     struct w_surface *s = &wsurfaces[i];
                     for (unsigned j = 0; j < s->nbackings;) {
                         if (s->backings[j].group == group) {
-                            GLuint tex = s->backings[j].tex;
+                            GLuint tex = s->backings[j].tex, depth = s->backings[j].depth;
                             glDeleteTextures(1, &tex);
+                            if (depth)
+                                glDeleteTextures(1, &depth);
                             s->backings[j] = s->backings[--s->nbackings];
                         } else
                             ++j;
@@ -1301,6 +1347,7 @@ static int dispatch(const struct gl_packet *p, const void *data) {
                         gbm_surface_destroy(wsurfaces[i].gbm);
                 }
                 free(wsurfaces[i].shadow);
+                free(wsurfaces[i].depth_shadow);
                 memset(&wsurfaces[i], 0, sizeof wsurfaces[i]);
             }
         for (unsigned i = 0; i < GL_GROUPS; ++i)
@@ -1444,16 +1491,9 @@ static int dispatch(const struct gl_packet *p, const void *data) {
                     if (c->fbos[j].surface == token) {
                         if (!egl_activate(c))
                             continue;
-                        GLuint fbo = c->fbos[j].fbo, depth = c->fbos[j].depth;
+                        GLuint fbo = c->fbos[j].fbo;
                         if (fbo)
                             glDeleteFramebuffers(1, &fbo);
-                        if (depth) {
-                            GLint rb = 0;
-                            glGetIntegerv(GL_RENDERBUFFER_BINDING, &rb);
-                            glBindRenderbuffer(GL_RENDERBUFFER, depth);
-                            glDeleteRenderbuffers(1, &depth);
-                            glBindRenderbuffer(GL_RENDERBUFFER, (GLuint)rb);
-                        }
                         c->fbos[j] = c->fbos[--c->nfbos];
                         if (c->actual_fbo == fbo)
                             c->actual_fbo = 0;
@@ -1468,12 +1508,15 @@ static int dispatch(const struct gl_packet *p, const void *data) {
                         break;
                     }
                 if (owner && egl_activate(owner)) {
-                    GLuint tex = s->backings[i].tex;
+                    GLuint tex = s->backings[i].tex, depth = s->backings[i].depth;
                     glDeleteTextures(1, &tex);
+                    if (depth)
+                        glDeleteTextures(1, &depth);
                 }
             }
             s->nbackings = 0;
             free(s->shadow);
+            free(s->depth_shadow);
         }
         for (unsigned i = 0; i < GL_CONTEXTS; ++i) {
             struct w_context *c = &wcontexts[i];
