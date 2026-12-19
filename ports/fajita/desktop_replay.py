@@ -243,6 +243,7 @@ KEY_BOOK_SUPERSEDE_MAX = 25
 KEY_COMPOSITE_MAX_LAG = 50
 KEY_SKIP_DISPLAY_LAG = 50
 KEY_DISPLAY_CATCHUP = 50
+KEY_DISPLAY_SAMPLE_TICK = 17
 BOOK_SETTLE_MIN = 1500
 BOOK_SETTLE_MAX = 2300
 DISPLAY_FINAL_MIN = 1200
@@ -560,21 +561,37 @@ def check_keyboard_sources(text):
                    for book_low, book_high in state_boxes(
                        book_states, display_ms, KEY_BOOK_SUPERSEDE_MAX))
 
+    def book_supported(display_ms, rgb):
+        return any(low == high == rgb for low, high in state_boxes(
+            book_states, display_ms, KEY_BOOK_SUPERSEDE_MAX))
+
     def early_state(display_ms, rgb):
         return (rgb[0] == (3, 3, 3) and rgb[1] == (28, 28, 28) and
                 display_supported(display_ms, rgb))
 
     # The composited edge is sampled on every change. Maliit's slide and the
     # Contacts indicator fade pass through original intermediate frames
-    # before the recorded early, mid and final keyboard states.
-    require(display_frames[0][1] == BOOK_SETTLED and
-            display_frames[0][0] <= map_ms + KEYBOARD_MAX_LAG,
+    # before the recorded early, mid and final keyboard states.  The opening
+    # display is either the bare settled Contacts background or the composite
+    # of the mapped black Maliit state; v574's first display is black at the
+    # map time and becomes the bare background 16 ms later.
+    require(display_frames[0][0] <= map_ms + KEYBOARD_MAX_LAG,
             'composited keyboard did not start from the settled Contacts background')
     edge_times = [int(stamp) for stamp in
                   re.findall(r'^WM key_edge=\d+ ms=(\d+)', text, re.M)]
     observe_end = max(edge_times) if edge_times else display_frames[-1][0]
 
-    def display_holds(from_ms, to_ms, rgb):
+    # Every inspect_keyboard() call samples the two source windows and the
+    # presented display in one iteration.  A record with a non-display source
+    # observation inside a display hold therefore proves that the sampler was
+    # running while the picture had no valid source.  Without such an
+    # observation the old picture is only a lower bound on the change time.
+    observation_times = sorted({
+        int(stamp) for stamp in re.findall(
+            r'^WM (?:key_map window=\S+|key_frame=\d+|key_paint|key_settled|'
+            r'book_frame=\d+|book_settled|key_edge=\d+) ms=(\d+)', text, re.M)})
+
+    def display_holds(from_ms, to_ms, rgb, supported=display_supported):
         """Every millisecond of a display state needs a valid source.
 
         The candidate source/background sets only change at a window start
@@ -594,20 +611,61 @@ def check_keyboard_sources(text):
                     if from_ms < point <= to_ms:
                         changes.append(point)
         points = [from_ms] + sorted(set(changes))
-        return [(point, display_supported(point, rgb)) for point in points]
+        return [(point, supported(point, rgb)) for point in points]
 
-    for index in range(1, len(display_frames)):
+    def check_display_hold(index, ms, until, rgb, supported=display_supported):
+        states = display_holds(ms, until, rgb, supported)
+        require(states[0][1], 'composited keyboard frame has no valid source')
+        bad_at = next((point for point, ok in states if not ok), None)
+        if bad_at is None:
+            return
+        # After a source window expires the next loop iteration is at most one
+        # 60 Hz frame_deadline tick away (the integer msec stamp truncates).
+        # A longer unsupported tail, or a recorded source observation inside
+        # it, is not an unseen sampling gap: the sampler was running and the
+        # old picture was still recorded.  This is not the fixed-sample
+        # catch-up (which requires its own valid source and exact next frame).
+        # The allowance is also not a budget that is renewed for free on the
+        # next frame: the frame must have been explained for at least as long
+        # as the gap it asks to leave unexplained.  A sequence of frames that
+        # is only momentarily valid at source-window boundaries therefore
+        # cannot acquire successive exemptions and accumulate a long stale
+        # picture.  Fully explained (and unlimited) holds stay unaffected.
+        next_ms = (display_frames[index + 1][0]
+                   if index + 1 < len(display_frames) else 0)
+        require(all(not ok for point, ok in states if point >= bad_at) and
+                index + 1 < len(display_frames) and
+                next_ms - bad_at <= KEY_DISPLAY_SAMPLE_TICK and
+                bad_at - ms >= next_ms - bad_at and
+                not any(bad_at <= stamp < next_ms
+                        for stamp in observation_times),
+                'composited keyboard frame has no valid source')
+
+    # The keyboard window is mapped before its first visible state.  Until
+    # the first non-black Maliit state becomes time-valid the display can be
+    # the bare Contacts background or the composite of the mapped black
+    # source (v574).  Once that state is time-valid this opening allowance
+    # no longer applies: the rest of the opening is checked with the same
+    # composite provenance as every other display hold.
+    mapping_end = next(ms for ms, keys in key_frames
+                       if keys != KEY_BLACK) - KEY_DISPLAY_LEAD
+
+    def mapping_supported(when_ms, rgb):
+        # Before the first non-black Maliit state is time-valid the display
+        # can be the bare Contacts background (state-matched) or a composite
+        # from the recorded state windows (the mapped black source is
+        # derivable).  After that point only the ordinary composite applies.
+        if when_ms < mapping_end:
+            return (book_supported(when_ms, rgb) or
+                    display_supported(when_ms, rgb))
+        return display_supported(when_ms, rgb)
+
+    for index in range(len(display_frames)):
         ms, value = display_frames[index]
         until = (display_frames[index + 1][0] - 1
                  if index + 1 < len(display_frames) else observe_end)
-        states = display_holds(ms, until, _display_rgb(value))
-        require(states[0][1], 'composited keyboard frame has no valid source')
-        bad_at = next((point for point, ok in states if not ok), None)
-        if bad_at is not None:
-            require(all(not ok for point, ok in states if point >= bad_at) and
-                    index + 1 < len(display_frames) and
-                    display_frames[index + 1][0] - bad_at <= KEY_DISPLAY_CATCHUP,
-                    'composited keyboard frame has no valid source')
+        check_display_hold(index, ms, until, _display_rgb(value),
+                           mapping_supported)
     mid_states = [i for i, (_, value) in enumerate(display_frames)
                   if value == DISPLAY_MID]
     final_states = [i for i, (_, value) in enumerate(display_frames)
@@ -623,7 +681,12 @@ def check_keyboard_sources(text):
     early_rgb = _rgb3(display_frames[early_index][1])
     mid_rgb = _rgb3(DISPLAY_MID)
     final_rgb = _rgb3(DISPLAY_FINAL)
-    require(display_frames[0][1] == BOOK_SETTLED, 'wrong initial composited frame')
+    first_settled = next((i for i, (_, value) in enumerate(display_frames)
+                          if value == BOOK_SETTLED), None)
+    require(first_settled is not None and first_settled < early_index and
+            all(_display_rgb(display_frames[i][1]) == ((0, 0, 0), (0, 0, 0), (0, 0, 0))
+                for i in range(first_settled)),
+            'wrong initial composited frame')
     for index in range(early_index):
         rgb = _display_rgb(display_frames[index][1])
         require(all(0 <= channel <= 0xf3 for pixel in rgb for channel in pixel) and

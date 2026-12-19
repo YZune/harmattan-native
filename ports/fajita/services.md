@@ -605,6 +605,92 @@ boot interruption and first `v554` verification failure remain preserved.
 This remained L1: only `desktop_replay.py`, its host tests and the bilingual
 documentation changed.
 
+A third independent review found two further loopholes in the display-hold
+checker of `4bce357`.  First, the hold loop started at display_frame 1, so
+the complete hold of display_frame 0 was unchecked.  Deleting
+display_frame 1–6 from v554 made the initial 30125 ms Contacts picture
+outlive its source at 30212 ms through the next display change at
+30362 ms: a 237 ms hold, 150 ms without any valid source, with seven
+independent source observations at 30213, 30245, 30278, 30311, 30329,
+30351 and 30353.  The opening is special only while the mapped Maliit
+window is still black: the first display is then the bare Contacts
+background rather than a keyboard composite.  Frame 0 is now checked
+over its whole hold with the same provenance as every later display,
+except that before the first non-black Maliit state is time-valid
+(`key_frame=1` at 30207 minus the 25 ms display lead, i.e. 30182 in v554)
+the bare background may match the book state windows directly.  After
+that point the opening slide must satisfy the ordinary composite check;
+the same supersede limits apply, so an old background cannot be kept
+alive after its successor state has replaced it.
+
+The second loophole was the new hold-tail grace: after the first
+unsupported boundary, any suffix ending at a display change within
+`KEY_DISPLAY_CATCHUP=50` ms was accepted.  On v554 this accepted deleting
+display_frame 4 and 5 (83 ms hold, 41 ms unsupported, background
+observations at 30311 and 30329), replacing display frames 11 and 12 with
+the `b4b5b5,1c1c1c,f1f1f2` backstep at 30419 and `030303,1c1c1c,f3f3f3` at
+30471 (50 ms unsupported, a background observation at 30428), and
+inserting `030303,1c1c1c,f3f3f3` at 30504 after the `f3f3f2`
+single-channel anomaly (50 ms unsupported; 50 ms passed and 51 ms
+failed).  Across the 22 archived captures the post-opening unsupported
+tails were 1 ms once, 2 ms twice, 3 ms three times, 6 ms six times,
+7 ms 75 times and 8 ms 22 times; none exceeded 8 ms and none contained a
+key_frame, book_frame or key_edge observation.  The 50 ms grace is
+replaced by that sampling evidence.  A terminal unsupported suffix is
+allowed only when the next display exists, is at most
+`KEY_DISPLAY_SAMPLE_TICK=17` ms long (one 60 Hz frame_deadline tick;
+1000/60 = 16.7 ms and the integer msec stamp truncates), contains no
+recorded WM source observation in `[bad_at, next display)`, and is no
+longer than the frame's already supported prefix.  The last condition
+stops a boundary-instant frame from renewing the exemption: moving
+display_frame=8 to 30387 leaves one supported millisecond before a
+seven millisecond tail and now rejects, as does two such frames in
+sequence.  The fixed-sample catch-up was not changed and keeps its own
+valid-source and exact-next-composite requirements; fully supported
+unchanged-source holds (for example v452's 1.1 s mid and 3 s final
+edges) remain unlimited.  Host tests add the exact three counterexamples,
+other starts and durations, the gap boundary, observations inside a
+tail, no-observation positive controls, recovery backsteps and attempted
+renewals.  Three earlier positive fixtures that only the removed grace
+had accepted were replaced with legal missed display samples.
+
+After that rule was applied, device runs exposed two run-level
+interruptions unrelated to the checker.  `v568` recorded
+`UI_TEST failed=silent` (and seven further failed labels),
+`EXIT media-service=135`, an incomplete UI trace and a report truncated
+after five frames; `v570` ended with `EXIT commhistoryd=139` and
+`[FAIL] PR1.3 bus owners rc=4` because `com.nokia.CommHistory` had no
+owner.  Both runs returned to fastboot with A/B unchanged and are
+preserved.  A later complete capture `v574` also showed an opening
+timing not present in the earlier archives: at the 30150 map its first
+display frame is `000000,000000,000000`, the exact composite of the
+mapped black `key_frame=0`, and display_frame=1 at 30166 is the bare
+settled `e0e1e2` background; `key_frame=1` records transparency only at
+30221.  The old `display_frame=0 == BOOK_SETTLED` assertion therefore
+rejected a real capture.  Frame 0 is still covered by hold provenance
+(black derives from the black key over the background); the
+bare-background mapping allowance now applies to every opening hold
+before the first non-black source is time-valid rather than only to
+frame 0.  The exact-first-colour requirement is replaced by: the
+opening starts within the map lag, reaches a settled background before
+the early slide state, and any display before that background is the
+exact black mapped composite.  After the first non-black state the
+ordinary composite check is unchanged.  A `v554`-derived black-opening
+positive control and the unexplained-colour and missing-settled
+negative controls are in the host suite.
+
+On 20 December 2026 the final checker revalidated all 22 archives
+`v420`, `v435`, `v452`–`v455`, `v520`–`v523` and `v554`–`v565`, and
+also the complete passing new captures `v566`, `v567`, `v569` and
+`v571`–`v574`.  After the `v574` opening fix was frozen, four
+consecutive fresh complete Desktop device replays `v575`–`v578` passed
+with 40 images, 45 readbacks and all eight fixed keyboard samples each.
+These four runs had no failure; the `v568` and `v570` run-level
+failures and the earlier failed records remain preserved.  This was
+L1: only `desktop_replay.py`, its host tests and the bilingual
+documentation changed.
+
+
 ## Original file indexing
 
 For Video & TV, the original TagReader extract plugin supplies the metadata of the local AVI sample. The original `/etc/init/xsession/group-load-launcher.conf` starts the `tracker-miner` job. Its `tracker-miner.conf` selects the same `tracker-miner-fs` used here. The [build inputs](desktop.py) pin the original `tracker-store`, on-demand `tracker-extract`, MIME cache and JPEG and MP3 extraction plugins. Tracker rebuilds the index in RAM. With [persistent MyDocs](resident.md#persistent-mydocs), the original file miner sees the same media paths after a restart. Other Android directories are outside the mount exposed to the desktop.
