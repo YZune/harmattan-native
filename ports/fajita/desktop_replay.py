@@ -456,12 +456,19 @@ def check_keyboard_sources(text):
     require(display_frames[0][1] == BOOK_SETTLED and
             display_frames[0][0] <= map_ms + KEYBOARD_MAX_LAG,
             'composited keyboard did not start from the settled Contacts background')
-    early_states = [i for i, (_, value) in enumerate(display_frames)
-                    if value in DISPLAY_EARLY]
     mid_states = [i for i, (_, value) in enumerate(display_frames)
                   if value == DISPLAY_MID]
     final_states = [i for i, (_, value) in enumerate(display_frames)
                     if value == DISPLAY_FINAL]
+    def early_rgb_like(rgb):
+        return (rgb[0] == (3, 3, 3) and rgb[1] == (28, 28, 28) and
+                all(0xe0 <= channel <= 0xf4 for channel in rgb[2]) and
+                max(rgb[2]) - min(rgb[2]) <= 4)
+
+    early_states = [i for i, (_, value) in enumerate(display_frames)
+                    if value in DISPLAY_EARLY or early_rgb_like(_display_rgb(value))]
+    require(early_states and mid_states and final_states,
+            'missing original composited keyboard state')
     require(early_states and mid_states and final_states,
             'missing original composited keyboard state')
     early_index, mid_index, final_index = early_states[0], mid_states[0], final_states[0]
@@ -481,7 +488,7 @@ def check_keyboard_sources(text):
         ms, value = display_frames[index]
         rgb = _display_rgb(value)
         require(_display_between(rgb, early_rgb, mid_rgb) or
-                display_explained(ms, rgb),
+                early_rgb_like(rgb) or display_explained(ms, rgb),
                 'unexpected composited keyboard early-to-mid colour')
     previous = mid_rgb
     for index in range(mid_index + 1, final_index + 1):

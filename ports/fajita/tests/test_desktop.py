@@ -902,3 +902,69 @@ class FrameTime(unittest.TestCase):
         for bad in ('', self.report+self.total, self.motion, self.report+'GPU encoder=lock nope\n'):
             with self.assertRaises(ValueError):
                 frame_time.observations(bad, 69, 65, required=True)
+
+class KeyboardCaptures(unittest.TestCase):
+    def test_real_capture_early_background_composite(self):
+        # v455 keyboard events: the early keyboard edge is displayed while
+        # the Contacts edge is between the old and settled background states.
+        replay.check_keyboard_sources('''
+WM key_map window=1000002 ms=30186
+WM key_frame=0 ms=30186 keys=ff000000,ff000000,ff000000
+WM book_frame=0 ms=30186 book=e0e1e2,e0e1e2,e0e1e2
+WM display_frame=0 ms=30186 display=e0e1e2,e0e1e2,e0e1e2
+WM book_frame=1 ms=30249 book=dbdcdd,dbdcdd,e2e3e4
+WM display_frame=1 ms=30259 display=dbdcdd,dbdcdd,e2e3e4
+WM key_frame=1 ms=30265 keys=00000000,00000000,00000000
+WM book_frame=2 ms=30277 book=d7d8d9,d7d8d9,e3e4e5
+WM display_frame=2 ms=30291 display=d7d8d9,d7d8d9,e3e4e5
+WM book_frame=3 ms=30308 book=d1d2d2,d1d2d2,e6e6e7
+WM display_frame=3 ms=30324 display=d1d2d2,d1d2d2,e6e6e7
+WM book_frame=4 ms=30341 book=cdcece,cdcece,e7e8e9
+WM book_frame=5 ms=30358 book=c8c8c9,c8c8c9,eaeaeb
+WM display_frame=4 ms=30358 display=cdcece,cdcece,e7e8e9
+WM key_frame=2 ms=30391 keys=00000000,fa000000,00000000
+WM key_paint ms=30391 keys=00000000,fa000000,00000000
+WM book_frame=6 ms=30391 book=c3c3c4,c3c3c4,ebeced
+WM display_frame=5 ms=30391 display=c8c8c9,c8c8c9,eaeaeb
+WM key_frame=3 ms=30408 keys=00000000,ff1e1e1e,00000000
+WM book_frame=7 ms=30408 book=bebfbf,bebfbf,edeeef
+WM display_frame=6 ms=30408 display=c3c3c4,c3c3c4,ebeced
+WM key_frame=4 ms=30424 keys=88141414,ff1c1c1c,00000000
+WM display_frame=7 ms=30424 display=c3c3c4,040404,ebeced
+WM key_frame=5 ms=30441 keys=fb000000,ff1c1c1c,02000000
+WM book_frame=8 ms=30441 book=b9baba,b9baba,eff0f0
+WM display_frame=8 ms=30441 display=bebfbf,1e1e1e,edeeef
+WM book_frame=9 ms=30457 book=b5b6b6,b5b6b6,f1f1f2
+WM display_frame=9 ms=30457 display=616161,1c1c1c,eff0f0
+WM book_frame=10 ms=30474 book=b0b1b1,b0b1b1,f3f3f3
+WM display_frame=10 ms=30474 display=030303,1c1c1c,edeeee
+WM display_frame=11 ms=30491 display=030303,1c1c1c,efeff0
+WM display_frame=12 ms=30507 display=030303,1c1c1c,f1f1f1
+WM key_frame=6 ms=30712 keys=fe474747,fd0f0f0f,fa000000
+WM key_settled ms=30712 keys=fe474747,fd0f0f0f,fa000000
+WM display_frame=13 ms=30725 display=474747,101010,050505
+WM key_edge=1 ms=30807 keys=fe474747,fd0f0f0f,fa000000 book=b0b1b1,b0b1b1,f3f3f3 display=474747,101010,050505
+WM key_edge=2 ms=31334 keys=fe474747,fd0f0f0f,fa000000 book=b0b1b1,b0b1b1,f3f3f3 display=474747,101010,050505
+WM key_edge=3 ms=31554 keys=fe474747,fd0f0f0f,fa000000 book=b0b1b1,b0b1b1,f3f3f3 display=474747,101010,050505
+WM key_edge=4 ms=31704 keys=fe474747,fd0f0f0f,fa000000 book=b0b1b1,b0b1b1,f3f3f3 display=474747,101010,050505
+WM book_frame=11 ms=31753 book=b3b3b4,b3b3b4,f1f2f2
+WM book_frame=12 ms=31771 book=b8b9b9,b8b9b9,eff0f0
+WM book_frame=13 ms=31795 book=bdbebe,bdbebe,eeeeef
+WM book_frame=14 ms=31819 book=c3c4c4,c3c4c4,ececed
+WM book_frame=15 ms=31845 book=c7c8c8,c7c8c8,eaebeb
+WM display_frame=14 ms=31854 display=484848,101010,050505
+WM book_frame=16 ms=31869 book=cccccd,cccccd,e8e9ea
+WM book_frame=17 ms=31892 book=d0d0d1,d0d0d1,e6e7e8
+WM display_frame=15 ms=31898 display=484848,111111,050505
+WM book_frame=18 ms=31911 book=d4d5d5,d4d5d5,e5e6e7
+WM key_edge=5 ms=31911 keys=fe474747,fd0f0f0f,fa000000 book=d4d5d5,d4d5d5,e5e6e7 display=484848,111111,050505
+WM display_frame=16 ms=31921 display=484848,111111,040505
+WM book_frame=19 ms=31935 book=d8d9da,d8d9da,e3e4e5
+WM display_frame=17 ms=31942 display=484848,111111,040404
+WM book_frame=20 ms=31955 book=dcddde,dcddde,e2e3e3
+WM book_frame=21 ms=31976 book=e0e1e2,e0e1e2,e0e1e2
+WM book_settled ms=31976 book=e0e1e2,e0e1e2,e0e1e2
+WM key_edge=6 ms=32109 keys=fe474747,fd0f0f0f,fa000000 book=e0e1e2,e0e1e2,e0e1e2 display=484848,111111,040404
+WM key_edge=7 ms=32433 keys=fe474747,fd0f0f0f,fa000000 book=e0e1e2,e0e1e2,e0e1e2 display=484848,111111,040404
+WM key_edge=8 ms=35170 keys=fe474747,fd0f0f0f,fa000000 book=e0e1e2,e0e1e2,e0e1e2 display=484848,111111,040404
+''')
