@@ -570,10 +570,44 @@ def check_keyboard_sources(text):
     require(display_frames[0][1] == BOOK_SETTLED and
             display_frames[0][0] <= map_ms + KEYBOARD_MAX_LAG,
             'composited keyboard did not start from the settled Contacts background')
+    edge_times = [int(stamp) for stamp in
+                  re.findall(r'^WM key_edge=\d+ ms=(\d+)', text, re.M)]
+    observe_end = max(edge_times) if edge_times else display_frames[-1][0]
+
+    def display_holds(from_ms, to_ms, rgb):
+        """Every millisecond of a display state needs a valid source.
+
+        The candidate source/background sets only change at a window start
+        (recorded state minus the display lead) or just after a supersede
+        window expires.  Test each resulting constant segment once instead
+        of assuming that the frame's appearance instant is representative.
+        """
+        changes = []
+        for states, supersede in ((key_states, KEY_SOURCE_SUPERSEDE_MAX),
+                                  (book_states, KEY_BOOK_SUPERSEDE_MAX)):
+            for index, (state_ms, _) in enumerate(states):
+                point = state_ms - KEY_DISPLAY_LEAD
+                if from_ms < point <= to_ms:
+                    changes.append(point)
+                if index + 1 < len(states):
+                    point = states[index + 1][0] + supersede + 1
+                    if from_ms < point <= to_ms:
+                        changes.append(point)
+        points = [from_ms] + sorted(set(changes))
+        return [(point, display_supported(point, rgb)) for point in points]
+
     for index in range(1, len(display_frames)):
         ms, value = display_frames[index]
-        require(display_supported(ms, _display_rgb(value)),
-                'composited keyboard frame has no valid source')
+        until = (display_frames[index + 1][0] - 1
+                 if index + 1 < len(display_frames) else observe_end)
+        states = display_holds(ms, until, _display_rgb(value))
+        require(states[0][1], 'composited keyboard frame has no valid source')
+        bad_at = next((point for point, ok in states if not ok), None)
+        if bad_at is not None:
+            require(all(not ok for point, ok in states if point >= bad_at) and
+                    index + 1 < len(display_frames) and
+                    display_frames[index + 1][0] - bad_at <= KEY_DISPLAY_CATCHUP,
+                    'composited keyboard frame has no valid source')
     mid_states = [i for i, (_, value) in enumerate(display_frames)
                   if value == DISPLAY_MID]
     final_states = [i for i, (_, value) in enumerate(display_frames)

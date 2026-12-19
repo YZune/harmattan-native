@@ -563,6 +563,48 @@ Motion and Power device results are reused without rerunning the
 33-entry matrix.
 
 
+A later independent review found a hold-time provenance gap in the same
+checker.  In `v554` changing one blue channel of `display_frame=12`
+(`030303,1c1c1c,f3f3f3` to `030303,1c1c1c,f3f3f2`) was derivable only until
+30453 through the expiring earlier Contacts interpolation, not from 30454
+to the next display frame at 30717, so its 272 ms picture (over 260 ms
+unsupported) passed; inserting `display_frame=13` at 30452 with the
+reverted background composite `040404,1c1c1c,f1f1f2` for 265 ms passed
+too.  The verifier now validates the complete hold
+`[display_frame_i, next_display_frame - 1]` (to the last fixed sample for
+the final frame), splitting it at every candidate-window start
+(`state_ms - KEY_DISPLAY_LEAD`) and supersede expiry
+(`next_ms + supersede + 1`), where the valid source/background set can
+change, and checks one representative of every constant segment.  A suffix
+of at most the existing `KEY_DISPLAY_CATCHUP=50` ms after the first
+unsupported boundary is allowed as the existing bounded display catch-up;
+all other unsupported segments, recovery inside a hold, an unsupported
+appearance and a hold with no next display change are rejected.  Legal
+unchanged-source holds remain unlimited: the `v452` mid edge holds over
+1.1 s and the final edge for over 3 s.  The old positive control that
+deleted all fade display frames was not a legal hold (the Contacts fade
+changes the composite) and was replaced by those real long holds.
+
+The early-final negative test was also corrected.  Changing `v554`
+`display_frame=17` at 31866 to the final value was rejected only as a
+duplicate of frame 18; deleting frame 18 made it pass, and that 31866
+value is derivable through the adjacent background interpolation.  The
+test now drops frames 16–18 and changes frame 15 at 31820 to the final
+value: numbering, order and adjacent uniqueness are valid, the background
+is far from settled, and the check fails exactly with `no valid source`
+(`assertRaisesRegex`).  The valid `v554` sample at 31901, where the still
+fading background composes exactly to the final value through 8-bit
+rounding, stays accepted.
+
+On 20 December 2026 the final checker revalidated the 18 archived captures
+`v420`, `v435`, `v452`–`v455`, `v520`–`v523` and `v554`–`v561`.  After the
+rule was frozen, `v562`–`v565` passed four consecutive fresh complete
+Desktop device replays with 40 images, 45 readbacks and all eight fixed
+keyboard samples each.  No new device failure occurred; the earlier `v553`
+boot interruption and first `v554` verification failure remain preserved.
+This remained L1: only `desktop_replay.py`, its host tests and the bilingual
+documentation changed.
+
 ## Original file indexing
 
 For Video & TV, the original TagReader extract plugin supplies the metadata of the local AVI sample. The original `/etc/init/xsession/group-load-launcher.conf` starts the `tracker-miner` job. Its `tracker-miner.conf` selects the same `tracker-miner-fs` used here. The [build inputs](desktop.py) pin the original `tracker-store`, on-demand `tracker-extract`, MIME cache and JPEG and MP3 extraction plugins. Tracker rebuilds the index in RAM. With [persistent MyDocs](resident.md#persistent-mydocs), the original file miner sees the same media paths after a restart. Other Android directories are outside the mount exposed to the desktop.

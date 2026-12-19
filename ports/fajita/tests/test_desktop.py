@@ -1311,10 +1311,13 @@ WM key_edge=8 ms=35130 keys=fe474747,fd0f0f0f,fa000000 book=e0e1e2,e0e1e2,e0e1e2
                 'WM display_frame=13 ms=30805 display=474747,101010,050505',
                 'WM display_frame=13 ms=30805 display=474747,101010,050506'))
 
-        # Positive controls: a legal picture may stay unchanged as long as
-        # its unchanged sources remain valid; a real missed display tick and
-        # a real bounded display catch-up remain accepted.
-        replay.check_keyboard_sources(_keyboard_drop_displays(base, {14, 15, 16, 17, 18}))
+        # Positive controls: the unchanged base holds the mid edge for over
+        # a second while its sources stay valid, and the final edge to the
+        # last fixed sample.  A real missed display tick and a real bounded
+        # display catch-up remain accepted.
+        self.assertGreaterEqual(31957 - 30805, 1000)
+        self.assertGreaterEqual(35130 - 32058, 3000)
+        replay.check_keyboard_sources(base)
         replay.check_keyboard_sources(_keyboard_drop_displays(base, {2}))
         replay.check_keyboard_sources(base.replace(
             'WM display_frame=13 ms=30805', 'WM display_frame=13 ms=30830'))
@@ -1438,11 +1441,16 @@ WM key_edge=8 ms=35109 keys=fe474747,fd0f0f0f,fa000000 book=e0e1e2,e0e1e2,e0e1e2
             replay.check_keyboard_sources(adjacent)
 
         # An early final composited value is not an alternative spelling of
-        # the settled state: only the quantised sample composite allows it.
-        early_final = base.replace(
-            'WM display_frame=17 ms=31866 display=484848,111111,040505',
-            'WM display_frame=17 ms=31866 display=484848,111111,040404')
-        with self.subTest(case='early_final'), self.assertRaises(ValueError):
+        # the settled state.  Drop the later frames first so the numbering,
+        # order and adjacent-frame uniqueness all stay valid; the final
+        # value at 31820 has no source/background composite and must fail
+        # that exact check (not a duplicate-frame check).
+        early_final = _keyboard_drop_displays(base.replace(
+            'WM display_frame=15 ms=31820 display=484848,101010,050505',
+            'WM display_frame=15 ms=31820 display=484848,111111,040404'),
+            {16, 17, 18})
+        with self.subTest(case='early_final'), self.assertRaisesRegex(
+                ValueError, 'no valid source'):
             replay.check_keyboard_sources(early_final)
 
         # Settling the Contacts background outside the original completion
@@ -1454,3 +1462,30 @@ WM key_edge=8 ms=35109 keys=fe474747,fd0f0f0f,fa000000 book=e0e1e2,e0e1e2,e0e1e2
             'WM book_settled ms=32521 book=e0e1e2,e0e1e2,e0e1e2')
         with self.subTest(case='late_background'), self.assertRaises(ValueError):
             replay.check_keyboard_sources(late_book)
+
+        # P2: display_frame 12 changes one blue channel by one.  It is
+        # derivable at 30445..30453 only, through the expiring interpolation
+        # of the earlier Contacts state; the rest of its 272 ms hold has no
+        # valid source or background.  Before the hold check it passed.
+        sustained = base.replace(
+            'WM display_frame=12 ms=30445 display=030303,1c1c1c,f3f3f3',
+            'WM display_frame=12 ms=30445 display=030303,1c1c1c,f3f3f2')
+        with self.subTest(case='sustained_one_channel'), \
+                self.assertRaisesRegex(ValueError, 'no valid source'):
+            replay.check_keyboard_sources(sustained)
+
+        # Different starts and durations of the same expiring interpolation.
+        for when in (30429, 30439, 30449):
+            shifted = base.replace(
+                'WM display_frame=12 ms=30445 display=030303,1c1c1c,f3f3f3',
+                f'WM display_frame=12 ms={when} display=030303,1c1c1c,f3f3f2')
+            with self.subTest(case='sustained_start', when=when), \
+                    self.assertRaisesRegex(ValueError, 'no valid source'):
+                replay.check_keyboard_sources(shifted)
+
+        # P2 second form: inserting a reverted older-background composite at
+        # 30452 also lapses 265 ms before the next display change.
+        reverted = _keyboard_insert_display(base, 30452, '040404,1c1c1c,f1f1f2')
+        with self.subTest(case='reverted_background'), \
+                self.assertRaisesRegex(ValueError, 'no valid source'):
+            replay.check_keyboard_sources(reverted)
