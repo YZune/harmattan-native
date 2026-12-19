@@ -101,9 +101,16 @@ class CaptureError(ValueError):
                          f'buffered={len(reader.buf)}')
 
 
-def report_limit(workload, *, motion=False):
-    # Match init.c. Only the two detailed offline replays need 64 KiB.
-    return 65536 if workload or motion else 49152
+def report_limit(workload, *, motion=False, ui=False):
+    # Match init.c. The isolated Settings replay carries the sheet trace.
+    return 65536 if workload or motion or ui else 49152
+
+
+def wide_ui_report(manifest):
+    return (manifest.get('mode') == 'ui-check' and
+            manifest.get('probe') in (None, 'wallpaper') and
+            not any(manifest.get(key) for key in
+                    ('desktop_check', 'motion_check', 'apps_check', 'power_check')))
 
 
 def check_ui_report_space(report, limit):
@@ -117,13 +124,13 @@ def check_ui_report_space(report, limit):
 
 class Capture:
     def __init__(self, run_id, out, panel=False, expected_utc=None, progress=None, journal=None,
-                 performance_log=None, seconds=None, threads=False, workload=False, motion=False, trace=False):
+                 performance_log=None, seconds=None, threads=False, workload=False, motion=False, trace=False, ui=False):
         require(re.fullmatch('HT6[0-9A-F]{10}', run_id), 'bad report ID')
         self.out = out
         require(not workload or (not panel and performance_log is not None), 'unexpected workload stream')
         require(not motion or (not panel and performance_log is None and not threads and not workload),
                 'unexpected motion stream')
-        self.report_limit = report_limit(workload, motion=motion)
+        self.report_limit = report_limit(workload, motion=motion, ui=ui)
         self.frame_limit = MOTION_FRAME_LIMIT if motion else FRAME_COUNT_LIMIT
         self.panel = panel
         self.expected_utc = expected_utc
@@ -370,6 +377,7 @@ def listen(manifest, out, timeout=160, *, expected_utc=None, progress=None, wire
                          expected_utc=expected_utc, progress=progress, performance_log=perf,
                          trace='trace_version' in manifest,
                          workload=manifest.get('workload'), motion=manifest.get('motion_check'),
+                         ui=wide_ui_report(manifest),
                          seconds=(manifest.get('hardware') or {}).get('seconds'), threads=manifest.get('threads'))
         if wire is not None and expected_utc is not None and (
                 manifest['hardware'].get('modem_check') or manifest['hardware'].get('wifi_driver_only') or

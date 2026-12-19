@@ -31,7 +31,7 @@
 static int vt = -1;
 /* Offline motion logs include the per-swap paths and page readbacks.
  * Workload logs include every observed task. Keep the ordinary bound. */
-#if defined(WITH_WORKLOAD) || defined(MOTION_CHECK)
+#if defined(WITH_WORKLOAD) || defined(MOTION_CHECK) || defined(SETTINGS_CHECK)
 static char report[65536];
 #else
 static char report[49152];

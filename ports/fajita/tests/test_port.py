@@ -644,8 +644,17 @@ class Transport(unittest.TestCase):
             self.assertIn('VIEWER_EXIT', message)
             self.assertIn('report=49148', message)
             self.assertNotIn(rid, message)
+            self.assertEqual(receiver.report_limit(False, ui=True), 65536)
+            self.assertEqual(receiver.Capture(rid, out, ui=True).report_limit, 65536)
+            self.assertTrue(receiver.wide_ui_report(dict(mode='ui-check')))
+            self.assertTrue(receiver.wide_ui_report(dict(mode='ui-check', probe='wallpaper')))
+            self.assertFalse(receiver.wide_ui_report(dict(mode='ui-check', desktop_check=True)))
+            self.assertFalse(receiver.wide_ui_report(dict(mode='ui-check', probe='phone')))
             (out/'report.txt').write_bytes(report)
             meta = dict(run_id=rid, mode='ui-check', display_cycle=True)
+            marker = b'VIEWER_EXIT=finished\n'
+            (out/'report.txt').write_bytes(
+                (capture.head + b'PACK result=0\n').ljust(65536 - len(marker), b'x'))
             with self.assertRaisesRegex(ValueError, 'no room'):
                 verify.check_panel(meta, out)
             receiver.check_ui_report_space(report, receiver.report_limit(True))

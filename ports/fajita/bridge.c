@@ -746,8 +746,13 @@ int main(int argc, char **argv) {
     const long limit = installed ? LONG_MAX / 2 : UI_SECONDS * 1000L;
 #elif defined(WITH_MCOMPOSITOR) && defined(UI_CHECK)
     /* Keep the existing replay schedule relative to the revealed Home.
-     * Account for the original desktop job delays inside PID 1's budget. */
+     * Account for the original desktop job and sensor delays before Home,
+     * plus the final home pan, inside PID 1's budget. */
+#ifdef SETTINGS_CHECK
+    const long limit = (UI_SECONDS + 12) * 1000L;
+#else
     const long limit = (UI_SECONDS + 6) * 1000L;
+#endif
 #else
     const long limit = UI_SECONDS * 1000L;
 #endif
