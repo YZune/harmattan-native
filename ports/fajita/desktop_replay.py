@@ -230,6 +230,15 @@ KEYBOARD_MAX_LAG = 200
 KEY_PAINT_MAX_LATENCY = 600
 KEY_SETTLE_MIN_LATENCY = 300
 KEY_SETTLE_MAX_LATENCY = 1000
+KEY_ALPHA_BACKSTEP = 8
+KEY_MAX_COLOUR = 0x60
+KEY_SLIDE_MIN = 150
+KEY_SLIDE_MAX = 700
+BOOK_SETTLE_MIN = 1500
+BOOK_SETTLE_MAX = 2300
+DISPLAY_FINAL_MIN = 1200
+DISPLAY_FINAL_MAX = 2300
+DISPLAY_FINAL_SKEW = 250
 
 
 def _rgb3(text):
@@ -256,6 +265,35 @@ def _display_rgb(value):
     return tuple(tuple(int(p[i:i+2], 16) for i in (0, 2, 4)) for p in parts)
 
 
+def _key_pixels(value):
+    parts = value.split(',')
+    require(len(parts) == 3 and all(re.fullmatch(r'[0-9a-f]{8}', p) for p in parts),
+            'wrong Maliit keyboard ARGB sample')
+    pixels = []
+    for part in parts:
+        pixel = int(part, 16)
+        pixels.append(((pixel >> 24) & 0xff, (pixel >> 16) & 0xff,
+                       (pixel >> 8) & 0xff, pixel & 0xff))
+    return tuple(pixels)
+
+
+def _check_key_pixels(keys):
+    for alpha, red, green, blue in keys:
+        require(max(red, green, blue) <= KEY_MAX_COLOUR and
+                max(red, green, blue) - min(red, green, blue) <= 1,
+                'wrong Maliit keyboard animation colour')
+        require(alpha or (red, green, blue) == (0, 0, 0),
+                'transparent Maliit keyboard pixel has colour')
+
+
+def _composite_key(keys, book):
+    result = []
+    for (alpha, red, green, blue), background in zip(keys, book):
+        result.append(tuple(min(255, (channel * alpha + base * (255 - alpha) + 127) // 255)
+                            for channel, base in zip((red, green, blue), background)))
+    return tuple(result)
+
+
 def _display_between(rgb, low, high):
     return all(min(low[i][j], high[i][j]) <= rgb[i][j] <= max(low[i][j], high[i][j])
                for i in range(3) for j in range(3))
@@ -276,6 +314,12 @@ def check_keyboard_sources(text):
     require(all(ms >= map_ms for ms, _ in key_frames) and
             all(key_frames[i][0] <= key_frames[i + 1][0] for i in range(len(key_frames) - 1)),
             'invalid Maliit animation frame timing')
+    require(key_frames[0][0] == map_ms and key_frames[0][1] == KEY_BLACK,
+            'missing original Maliit initial window state')
+    require(all(key_frames[i][1] != key_frames[i + 1][1] for i in range(len(key_frames) - 1)),
+            'duplicated Maliit animation frame')
+    for _, keys in key_frames:
+        _check_key_pixels(_key_pixels(keys))
     paints = re.findall(r'^WM key_paint ms=(\d+) keys=([0-9a-f,]{26})$', text, re.M)
     require(len(paints) == 1, 'missing Maliit first paint event')
     paint_ms, paint_keys = int(paints[0][0]), paints[0][1]
@@ -295,6 +339,30 @@ def check_keyboard_sources(text):
     settled_at = next(i for i, (ms, _) in enumerate(key_frames) if ms == settle_ms)
     require(all(keys == KEY_SETTLED for _, keys in key_frames[settled_at:]),
             'Maliit keyboard left settled state during Contacts form')
+    require(any(paint_ms < ms < settle_ms and keys not in
+                (KEY_TRANSPARENT, KEY_BLACK, KEY_SETTLED) for ms, keys in key_frames),
+            'missing Maliit slide animation intermediate frame')
+    require(KEY_SLIDE_MIN <= settle_ms - paint_ms <= KEY_SLIDE_MAX,
+            'unexpected Maliit keyboard slide duration')
+    transparent_seen = False
+    for ms, keys in key_frames:
+        if ms < paint_ms:
+            if keys == KEY_TRANSPARENT:
+                transparent_seen = True
+            else:
+                require(keys == KEY_BLACK and not transparent_seen,
+                        'Maliit keyboard window painted before its map event')
+        elif ms < settle_ms:
+            require(keys not in (KEY_BLACK, KEY_TRANSPARENT, KEY_SETTLED),
+                    'Maliit keyboard animation phase is invalid')
+        else:
+            require(keys == KEY_SETTLED, 'Maliit keyboard left settled state')
+    painted = [(ms, _key_pixels(keys)) for ms, keys in key_frames
+               if paint_ms <= ms < settle_ms]
+    for (_, first), (_, second) in zip(painted, painted[1:]):
+        for index in range(3):
+            require(second[index][0] + KEY_ALPHA_BACKSTEP >= first[index][0],
+                    'Maliit keyboard animation alpha regressed')
 
     books = re.findall(r'^WM book_frame=(\d+) ms=(\d+) book=([0-9a-f,]{20})$', text, re.M)
     require(len(books) >= 2 and [int(b[0]) for b in books] == list(range(len(books))),
@@ -303,7 +371,10 @@ def check_keyboard_sources(text):
     require(all(ms >= map_ms for ms, _ in book_frames) and
             all(book_frames[i][0] <= book_frames[i + 1][0] for i in range(len(book_frames) - 1)),
             'invalid Contacts background frame timing')
+    require(all(book_frames[i][1] != book_frames[i + 1][1] for i in range(len(book_frames) - 1)),
+            'duplicated Contacts background frame')
     settled_book = _rgb3(BOOK_SETTLED)
+    old_book = BOOK_OLD
     for _, book in book_frames:
         rgb = _rgb3(book)
         require(all(min(old, new) <= value <= max(old, new)
@@ -317,6 +388,29 @@ def check_keyboard_sources(text):
     require((book_settle_ms, BOOK_SETTLED) in book_frames,
             'unmatched Contacts background completion')
     require(book_frames[-1][1] == BOOK_SETTLED, 'Contacts background did not settle')
+    book_values = [(ms, _rgb3(book)) for ms, book in book_frames]
+    require(book_values[0][1] == settled_book,
+            'Contacts background did not start from its settled state')
+    old_at = next((i for i, (_, rgb) in enumerate(book_values) if rgb == old_book), None)
+    require(old_at is not None, 'missing original Contacts background focus transition')
+    require(book_values[old_at][0] < settle_ms,
+            'Contacts background focus transition completed too late')
+    for (_, first), (_, second) in zip(book_values[:old_at + 1], book_values[1:old_at + 1]):
+        for channel in (0, 1):
+            require(second[channel] <= first[channel],
+                    'Contacts background focus transition regressed')
+        require(second[2] >= first[2], 'Contacts background focus transition regressed')
+    settled_at_book = next(i for i, (ms, _) in enumerate(book_values) if ms == book_settle_ms)
+    for (_, first), (_, second) in zip(book_values[old_at:settled_at_book + 1],
+                                       book_values[old_at + 1:settled_at_book + 1]):
+        for channel in (0, 1):
+            require(second[channel] >= first[channel],
+                    'Contacts background fade transition regressed')
+        require(second[2] <= first[2], 'Contacts background fade transition regressed')
+    require(all(rgb == settled_book for ms, rgb in book_values if ms >= book_settle_ms),
+            'Contacts background left settled state')
+    require(BOOK_SETTLE_MIN <= book_settle_ms - map_ms <= BOOK_SETTLE_MAX,
+            'unexpected Contacts background completion timing')
 
     displays = re.findall(r'^WM display_frame=(\d+) ms=(\d+) display=([0-9a-f]{6},[0-9a-f]{6},[0-9a-f]{6})$',
                           text, re.M)
@@ -327,6 +421,9 @@ def check_keyboard_sources(text):
             all(display_frames[i][0] <= display_frames[i + 1][0]
                 for i in range(len(display_frames) - 1)),
             'invalid composited frame timing')
+    require(all(display_frames[i][1] != display_frames[i + 1][1]
+                for i in range(len(display_frames) - 1)),
+            'duplicated composited keyboard frame')
     # The composited edge is sampled on every change. Maliit's slide and the
     # Contacts indicator fade pass through original intermediate frames
     # before the recorded early, mid and final keyboard states.
@@ -375,6 +472,30 @@ def check_keyboard_sources(text):
         previous = current
     require(all(value == DISPLAY_FINAL for _, value in display_frames[final_index:]),
             'composited keyboard left its settled state')
+    final_at = display_frames[final_index][0]
+    require(DISPLAY_FINAL_MIN <= final_at - map_ms <= DISPLAY_FINAL_MAX,
+            'unexpected composited keyboard completion timing')
+    require(abs(final_at - book_settle_ms) <= DISPLAY_FINAL_SKEW,
+            'Contacts background and keyboard completion out of order')
+
+    book_states = [(ms, _rgb3(book)) for ms, book in book_frames]
+    display_states = [(ms, _display_rgb(display)) for ms, display in display_frames]
+    for ms, keys in key_frames:
+        if keys in (KEY_BLACK, KEY_TRANSPARENT):
+            continue
+        matched = False
+        for display_ms, rgb in display_states:
+            if display_ms < ms:
+                continue
+            for book_ms, book_rgb in book_states:
+                if book_ms > display_ms:
+                    continue
+                if _composite_key(_key_pixels(keys), book_rgb) == rgb:
+                    matched = True
+                    break
+            if matched:
+                break
+        require(matched, 'Maliit source animation frame has no matching composite')
 
     edges = re.findall(r'^WM key_edge=(.*)$', text, re.M)
     require(len(edges) == 8, 'missing keyboard samples')
@@ -396,6 +517,10 @@ def check_keyboard_sources(text):
         previous = ms
         last_keys = [value for stamp, value in key_frames if stamp <= ms]
         require(last_keys and last_keys[-1] == keys, 'unmatched Maliit keyboard sample')
+        require(any(book_ms <= ms and
+                    _composite_key(_key_pixels(keys), book_rgb) == _display_rgb(display)
+                    for book_ms, book_rgb in book_states),
+                'Maliit keyboard source does not compose to display sample')
         if i == 1:
             if keys != KEY_SETTLED:
                 require(ms < settle_ms, 'unsettled first sample after completion')

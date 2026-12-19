@@ -206,49 +206,57 @@ class Desktop(unittest.TestCase):
 
     def test_keyboard_checks_the_original_clients_independently(self):
         settled = 'fe474747,fd0f0f0f,fa000000'
+        black = 'ff000000,ff000000,ff000000'
+        transparent = '00000000,00000000,00000000'
         old = 'b0b1b1,b0b1b1,f3f3f3'
-        middle = 'b8b8b9,b8b8b9,f0f0f1'
         done = 'e0e1e2,e0e1e2,e0e1e2'
         early = '030303,1c1c1c,f3f3f3'
         mid = '474747,101010,050505'
         final = '484848,111111,040404'
-        map_ms = 30220
+        map_ms = 30270
         key_frames = [
-            (map_ms, 'ff000000,ff000000,ff000000'),
-            (map_ms + 70, '00000000,00000000,00000000'),
-            (map_ms + 210, '00000000,ff2f2f2f,00000000'),
-            (map_ms + 230, '00000000,ff1c1c1c,00000000'),
-            (map_ms + 250, 'fa000000,ff1c1c1c,00000000'),
-            (map_ms + 620, settled),
+            (30270, 'ff000000,ff000000,ff000000'),
+            (30351, '00000000,00000000,00000000'),
+            (30480, '00000000,02000000,00000000'),
+            (30496, '00000000,ff282828,00000000'),
+            (30513, '01000000,ff1c1c1c,00000000'),
+            (30530, 'fa000000,ff1c1c1c,00000000'),
+            (30829, settled),
         ]
         book_frames = [
-            (map_ms, done),
-            (map_ms + 40, old),
-            (map_ms + 1600, middle),
-            (map_ms + 1800, done),
+            (30270, done), (30342, 'dcddde,dcddde,e2e3e3'),
+            (30369, 'd8d9da,d8d9da,e3e4e5'), (30396, 'd2d3d4,d2d3d4,e5e6e7'),
+            (30430, 'cccdce,cccdce,e8e8e9'), (30463, 'c8c8c9,c8c8c9,eaeaeb'),
+            (30480, 'c1c2c2,c1c2c2,ececed'), (30513, 'bdbdbd,bdbdbd,eeeeef'),
+            (30530, 'b9b9ba,b9b9ba,f0f0f1'), (30562, 'b3b3b4,b3b3b4,f2f2f2'),
+            (30579, old), (31866, 'b3b3b4,b3b3b4,f1f2f2'),
+            (31883, 'bbbbbc,bbbbbc,efeff0'), (31907, 'bebebf,bebebf,edeeee'),
+            (31928, 'c3c3c4,c3c3c4,ebeced'), (31950, 'c7c8c8,c7c8c8,eaebeb'),
+            (31973, 'cccccd,cccccd,e8e9ea'), (31996, 'cfd0d0,cfd0d0,e7e7e8'),
+            (32016, 'd3d4d5,d3d4d5,e5e6e7'), (32036, 'd7d8d9,d7d8d9,e3e4e5'),
+            (32056, 'dbdcdd,dbdcdd,e2e3e4'), (32075, 'dfe0e1,dfe0e1,e0e1e2'),
+            (32094, done),
         ]
         display_frames = [
-            (map_ms, done),
-            (map_ms + 40, 'dcddde,dcddde,e2e3e3'),
-            (map_ms + 160, 'cccdce,cccdce,e8e9e9'),
-            (map_ms + 230, 'c1c2c2,040404,ececed'),
-            (map_ms + 300, '404041,1c1c1c,f0f0f1'),
-            (map_ms + 320, early),
-            (map_ms + 650, mid),
-            (map_ms + 1700, '484848,101010,050505'),
-            (map_ms + 1740, '484848,111111,050505'),
-            (map_ms + 1780, '484848,111111,040505'),
-            (map_ms + 1800, final),
+            (30270, done), (30351, 'dcddde,dcddde,e2e3e3'),
+            (30380, 'd8d9da,d8d9da,e3e4e5'), (30430, 'd2d3d4,d2d3d4,e5e6e7'),
+            (30463, 'cccdce,cccdce,e8e8e9'), (30480, 'c8c8c9,c8c8c9,eaeaeb'),
+            (30496, 'c8c8c9,c6c6c7,eaeaeb'), (30513, 'c1c2c2,282828,ececed'),
+            (30530, 'bcbcbc,1c1c1c,eeeeef'), (30546, '040404,1c1c1c,eeeeef'),
+            (30562, '040404,1c1c1c,f0f0f1'), (30579, '040404,1c1c1c,f2f2f2'),
+            (30596, early), (30843, mid),
+            (31960, '484848,101010,050505'), (32002, '484848,111111,050505'),
+            (32023, '484848,111111,040505'), (32042, final),
         ]
         sample_data = [
-            (30844, settled, old, early),
-            (31311, settled, old, mid),
-            (31532, settled, old, mid),
-            (31752, settled, old, mid),
-            (31902, settled, middle, mid),
-            (32109, settled, done, final),
-            (32419, settled, done, final),
-            (35159, settled, done, final),
+            (30818, 'fa000000,ff1c1c1c,00000000', old, early),
+            (31302, settled, old, mid),
+            (31523, settled, old, mid),
+            (31740, settled, old, mid),
+            (31907, settled, 'bebebf,bebebf,edeeee', mid),
+            (32100, settled, done, final),
+            (32415, settled, done, final),
+            (35139, settled, done, final),
         ]
         def report(keys=key_frames, books=book_frames, displays=display_frames,
                    samples=sample_data, map_at=map_ms):
@@ -267,102 +275,114 @@ class Desktop(unittest.TestCase):
             return '\n'.join(lines) + '\n'
         base = report()
         replay.check_keyboard_sources(base)
-        # The historical fixed 30.8 s sample may land on an original slide
-        # frame. It is accepted only when that exact frame is also recorded
-        # by the lifecycle observation and later reaches the settled edge.
-        slide_key = 'fb000000,ff1c1c1c,0e000000'
-        slide_keys = key_frames[:-1] + [(map_ms + 590, slide_key), (map_ms + 650, settled)]
-        slide_book = list(book_frames)
-        slide_samples = list(sample_data)
-        slide_samples[0] = (30817, slide_key, old, early)
-        slide = report(keys=slide_keys, samples=slide_samples)
-        replay.check_keyboard_sources(slide)
-        # A real slide frame can persist across the 30.8 s sample when the
-        # next presentation arrives later; it stays bound to that recorded
-        # frame, the painted interval and the later settled edge.
-        dwell_keys = key_frames[:-1] + [(map_ms + 321, slide_key),
-                                        (map_ms + 620, settled)]
-        dwell_samples = list(sample_data)
-        dwell_samples[0] = (30800, slide_key, old, early)
-        replay.check_keyboard_sources(report(keys=dwell_keys, samples=dwell_samples))
-        # The 31.9 s fixed sample can land on the original recorded fade
-        # frame between the mid and final composited edges.
-        fade_samples = list(sample_data)
-        fade_samples[4] = (31930, settled, middle, '484848,101010,050505')
-        replay.check_keyboard_sources(report(samples=fade_samples))
+        # Fixed samples may land on the original slide frame, on the settled
+        # keyboard after the early composite, or on an intermediate fade.
+        settled_sample = list(sample_data)
+        settled_sample[0] = (30844, settled, old, mid)
+        replay.check_keyboard_sources(report(samples=settled_sample))
+        fade_sample = list(sample_data)
+        fade_sample[4] = (31960, settled, 'c7c8c8,c7c8c8,eaebeb',
+                          '484848,101010,050505')
+        replay.check_keyboard_sources(report(samples=fade_sample))
+        # Wrong keyboard window states at the first fixed sample.
+        for bad_keys in (black, transparent, 'ff00ff00,ffff0000,ff0000ff',
+                         'ef000000,ff1c1c1c,00000000'):
+            bad_keys_report = base.replace(
+                f'WM key_frame=5 ms=30530 keys=fa000000,ff1c1c1c,00000000\n',
+                f'WM key_frame=5 ms=30530 keys={bad_keys}\n').replace(
+                f'ms=30818 keys=fa000000,ff1c1c1c,00000000 ', f'ms=30818 keys={bad_keys} ')
+            with self.subTest(sample_key=bad_keys), self.assertRaises(ValueError):
+                replay.check_keyboard_sources(bad_keys_report)
+        # Source animation frames must stay inside the original Maliit phase,
+        # alpha progression, palette and compositing relationship.
+        bad_keys = [
+            key_frames[:2] + [(key_frames[2][0], settled)],
+            key_frames[:-1] + [(map_ms + 200, settled)],
+            key_frames[:-1] + [(map_ms + 1200, settled)],
+            key_frames[:2] + [(map_ms + 500, key_frames[2][1])] + key_frames[3:],
+            key_frames[:4] + [(30513, key_frames[4][1]),
+                              (30520, key_frames[4][1])] + key_frames[5:],
+            key_frames[:4] + [(30520, '00000000,011c1c1c,00000000')] + key_frames[5:],
+            key_frames[:4] + [(30520, 'ff404040,ff404040,ff404040')] + key_frames[5:],
+            key_frames[:4] + [(30520, 'ff808080,ff808080,ff808080')] + key_frames[5:],
+            key_frames[:2] + [(30360, black)] + key_frames[2:],
+        ]
+        for index, keys in enumerate(bad_keys):
+            with self.subTest(animation=index), self.assertRaises(ValueError):
+                replay.check_keyboard_sources(report(keys=keys))
+        # First fixed sample and its recorded key frame share the same forgery.
+        for bad_keys in (black, transparent, 'ff00ff00,ffff0000,ff0000ff'):
+            forged = list(key_frames)
+            forged[5] = (forged[5][0], bad_keys)
+            forged_samples = list(sample_data)
+            forged_samples[0] = (forged_samples[0][0], bad_keys, old, early)
+            with self.subTest(forged=bad_keys), self.assertRaises(ValueError):
+                replay.check_keyboard_sources(report(keys=forged, samples=forged_samples))
         shifted = [(ms + 650, k, b, d) for ms, k, b, d in sample_data]
-        bad_frames = [
-            '',
-            base + base,
-            report(samples=[(ms, ('fe474748,fd0f0f0f,fa000000' if k == settled else k), b, d)
-                            for ms, k, b, d in sample_data]),
-            report(samples=[(ms, k, ('e0e1e1,e0e1e2,e0e1e2' if b == done else b), d)
-                            for ms, k, b, d in sample_data]),
-            report(samples=[(ms, k, b, ('484848,101010,040404' if d == final else d))
-                            for ms, k, b, d in sample_data]),
-            report(samples=shifted),
-            report(samples=sample_data[:-1]),
+        mutated_samples = [
+            [(ms, ('fe474748,fd0f0f0f,fa000000' if k == settled else k), b, d)
+             for ms, k, b, d in sample_data],
+            [(ms, k, ('e0e1e1,e0e1e2,e0e1e2' if b == done else b), d)
+             for ms, k, b, d in sample_data],
+            [(ms, k, b, ('484848,101010,040404' if d == final else d))
+             for ms, k, b, d in sample_data],
+            [(30818, 'fb000000,ff1c1c1c,0e000000', old, early)] + sample_data[1:],
+            [(30818, settled, old, early)] + sample_data[1:],
+            sample_data[:1] + [(31302, settled, old, early)] + sample_data[2:],
+            sample_data[:5] + [(32100, settled, done, mid)] + sample_data[6:],
+        ]
+        bad_reports = [
+            '', base + base,
+            *[report(samples=values) for values in mutated_samples],
+            report(samples=shifted), report(samples=sample_data[:-1]),
             report(samples=sample_data + [sample_data[-1]]),
             base.replace(f'WM key_map window=1000002 ms={map_ms}\n', ''),
             base.replace(f'WM key_map window=1000002 ms={map_ms}\n',
                          f'WM key_map window=1000002 ms={map_ms}\n'
                          f'WM key_map window=1000002 ms={map_ms + 1}\n'),
             base.replace(f'ms={map_ms}\n', 'ms=31090\n', 1),
-            base.replace(f'WM key_frame=2 ms={map_ms + 210} keys=00000000,ff2f2f2f,00000000\n', ''),
-            base.replace(f'WM key_paint ms={map_ms + 210} keys=00000000,ff2f2f2f,00000000\n', ''),
-            base.replace(f'WM key_settled ms={map_ms + 620} keys={settled}\n', ''),
-            base.replace(f'WM book_settled ms={map_ms + 1800} book={done}\n', ''),
-            base.replace(f'WM key_settled ms={map_ms + 620}', f'WM key_settled ms={map_ms + 100}'),
-            base.replace(f'WM key_settled ms={map_ms + 620}', f'WM key_settled ms={map_ms + 1200}'),
-            # An unsettled first sample without matching animation evidence.
-            report(samples=[(30817, 'fb000000,ff1c1c1c,0e000000', old, early)] + sample_data[1:]),
-            report(keys=slide_keys, samples=[(31000, slide_key, old, early)] + sample_data[1:]),
-            # Fixed samples may only use states captured in this run at or
-            # after the recorded transition phase.
-            report(samples=[(30844, settled, old, done)] + sample_data[1:]),
-            report(samples=sample_data[:1] + [(31311, settled, old, early)] + sample_data[2:]),
-            report(samples=fade_samples[:4] + [(32109, settled, done, '484848,101010,050505')] +
-                   fade_samples[6:]),
+            base.replace('WM key_frame=2 ms=30480 keys=00000000,02000000,00000000\n', ''),
+            base.replace('WM key_paint ms=30480 keys=00000000,02000000,00000000\n', ''),
+            base.replace(f'WM key_settled ms=30829 keys={settled}\n', ''),
+            base.replace(f'WM book_settled ms=32094 book={done}\n', ''),
+            base.replace('WM key_map window=1000002 ms=30270\n',
+                         'WM key_map window=1000002 ms=30270\n'
+                         'WM key_map window=1000002 ms=30271\n'),
+            # Wrong slide duration and contact background completion time.
+            report(keys=[key_frames[0], key_frames[1]] +
+                         [(30585, key_frames[2][1]), (30590, key_frames[3][1]),
+                          (30595, key_frames[4][1]), (30600, key_frames[5][1]),
+                          (30610, settled)]),
+            report(books=book_frames[:-1] + [(map_ms + 1400, done)]),
             # Composited edge regressions and wrong transitions.
-            report(displays=[(map_ms, done), (map_ms + 40, 'dcddde,dcddde,e2e3e3'),
-                             (map_ms + 320, early), (map_ms + 650, final),
-                             (map_ms + 1800, mid)]),
-            report(displays=[(map_ms, done), (map_ms + 40, 'dcddde,dcddde,e2e3e3'),
-                             (map_ms + 320, early), (map_ms + 1800, final)]),
-            report(displays=[(map_ms, done), (map_ms + 40, 'dcddde,dcddde,e2e3e3'),
-                             (map_ms + 320, early), (map_ms + 650, mid),
-                             (map_ms + 1700, '484848,101010,050505'),
-                             (map_ms + 1740, '484848,0f0f0f,050505'),
-                             (map_ms + 1800, final)]),
-            report(displays=[(map_ms, done), (map_ms + 40, 'ff0000,1c1c1c,f3f3f3'),
-                             (map_ms + 320, early), (map_ms + 650, mid),
-                             (map_ms + 1700, '484848,101010,050505'),
-                             (map_ms + 1740, '484848,111111,050505'),
-                             (map_ms + 1780, '484848,111111,040505'),
-                             (map_ms + 1800, final)]),
-            report(displays=[(map_ms, done), (map_ms + 40, 'dcddde,dcddde,e2e3e3'),
-                             (map_ms + 320, early), (map_ms + 460, '999999,1c1c1c,808080'),
-                             (map_ms + 650, mid), (map_ms + 1700, '484848,101010,050505'),
-                             (map_ms + 1740, '484848,111111,050505'),
-                             (map_ms + 1780, '484848,111111,040505'),
-                             (map_ms + 1800, final)]),
-            report(displays=[(map_ms, done), (map_ms + 320, early),
-                             (map_ms + 650, mid), (map_ms + 1700, '484848,101010,050505'),
-                             (map_ms + 1740, '484848,111111,050505'),
-                             (map_ms + 1780, '484848,111111,040505'),
-                             (map_ms + 1800, final)]),
-            report(displays=[(map_ms, done), (map_ms + 40, 'dcddde,dcddde,e2e3e3'),
-                             (map_ms + 320, early), (map_ms + 650, mid),
-                             (map_ms + 1700, '484848,101010,050505'),
-                             (map_ms + 1740, '484848,111111,050505'),
-                             (map_ms + 1780, '484848,111111,040505'),
-                             (map_ms + 1800, final), (map_ms + 1900, mid)]),
+            report(displays=[(30270, done), (30351, 'dcddde,dcddde,e2e3e3'),
+                             (30596, early), (30843, final), (31960, mid)]),
+            report(displays=[(30270, done), (30351, 'dcddde,dcddde,e2e3e3'),
+                             (30596, early), (32042, final)]),
+            report(displays=[(30270, done), (30351, 'dcddde,dcddde,e2e3e3'),
+                             (30596, early), (30843, mid),
+                             (31960, '484848,101010,050505'),
+                             (32002, '484848,0f0f0f,050505'),
+                             (32042, final)]),
+            report(displays=[(30270, done), (30351, 'ff0000,1c1c1c,f3f3f3'),
+                             (30596, early), (30843, mid),
+                             (31960, '484848,101010,050505'),
+                             (32042, final)]),
+            report(displays=[(30270, done), (30351, 'dcddde,dcddde,e2e3e3'),
+                             (30596, early), (30650, '999999,1c1c1c,808080'),
+                             (30843, mid), (31960, '484848,101010,050505'),
+                             (32042, final)]),
+            report(displays=[(30270, done), (30596, early), (30843, mid),
+                             (31960, '484848,101010,050505'), (32042, final)]),
+            report(displays=[(30270, done), (30351, 'dcddde,dcddde,e2e3e3'),
+                             (30596, early), (30843, mid),
+                             (31960, '484848,101010,050505'),
+                             (32042, final), (32100, mid)]),
             # Contacts background outside its original transition range.
-            report(books=[book_frames[0], (map_ms + 40, old),
-                          (map_ms + 1600, 'ffff00,ffff00,ffff00'),
-                          (map_ms + 1800, done)]),
+            report(books=[book_frames[0], (30342, old),
+                          (30579, 'ffff00,ffff00,ffff00'), (32094, done)]),
         ]
-        for index, bad in enumerate(bad_frames):
+        for index, bad in enumerate(bad_reports):
             with self.subTest(case=index), self.assertRaises(ValueError):
                 replay.check_keyboard_sources(bad)
 
