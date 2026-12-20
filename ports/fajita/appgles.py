@@ -37,6 +37,9 @@ def verify(tree, meta, late):
     probe = meta.get('probe') == 'appgl'
     if 'appgl_pixels' in meta:
         require(probe and meta['appgl_pixels'] is True, 'unexpected pixel transfer diagnostic')
+    if 'appgl_images' in meta:
+        require(meta.get('appgl_pixels') and meta['appgl_images'] is True,
+                'unexpected EGLImage lifetime diagnostic')
     enabled = bool((meta.get('hardware') or {}).get('desktop'))
     require((('bin/appgl-test' in tree.rows) == probe) and
             (('bin/egl-image-test' in tree.rows) == probe) and
@@ -56,9 +59,12 @@ def verify(tree, meta, late):
     # Bind the expected receipt to both clients, including for older captures.
     require((b'restore=1 pixels=1' in imgtest) == (b'pvrtc' in test) == meta.get('appgl_pixels', False),
             'pixel transfer diagnostic does not match the clients')
+    require((b'pixels=1 lifetime=1' in imgtest) == meta.get('appgl_images', False),
+            'EGLImage lifetime diagnostic does not match the client')
 
 
-def check_flow(text, *, pixels=False):
+def check_flow(text, *, pixels=False, images=False):
+    require(not images or pixels, 'incomplete EGLImage lifetime diagnostic')
     owners = re.findall(r'^OWNER AppGLTest pid=([1-9]\d*) uid=1000 gid=1000$', text, re.M)
     require(len(owners) == 1 and int(owners[0]) > 1, 'missing application GL process')
     pid = int(owners[0])
@@ -109,6 +115,8 @@ def check_flow(text, *, pixels=False):
     img_lines = [line[len('EGLIMG '):] for line in text.splitlines() if line.startswith('EGLIMG ')]
     result = 'EGLIMGTEST result=ok same=1 shared=1 cross=1 no_current=1 invalid=1 slots=63 restore=1'
     expected = ['EGL live_pixmap=1', result+' pixels=1'] if pixels else [result]
+    if images:
+        expected[-1] += ' lifetime=1'
     require(img_lines == expected,
             'missing or failed compositor EGLImage source context test')
     clients = [int(hub_row[1]), int(hub_row[2])]

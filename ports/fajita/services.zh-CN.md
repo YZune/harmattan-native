@@ -267,6 +267,8 @@ Home 从 [office-tools-frontpage.desktop](launcher.py) 启动「文档」，图�
 
 [专项回放](office.py)在文件索引器启动前将 `Alpha.odt` 和 `Beta.pdf` 放到 `MyDocs/Documents`。两个文件均不含链接。专项程序只读查询 Tracker，检查文档 ID 和 MIME 类型是否保持一致，并核对每次打开文件后 `nfo:fileLastAccessed` 的变化。这项回放不覆盖编辑和跨重启保存。
 
+配对 6T 在上海时间 23:26 启动回放时，原版首页把两个文件归为“今天”。00:55 再次启动时，Tracker 里的 UTC 日期仍是本地的前一天，标题显示“昨天”。三张列表各有 225 个像素发生变化，均位于“今”和“昨”这一个字内。PDF 和 ODT 的正文画面完全相同。[核验器](office.py)先对照会话时钟检查访问时间，再把两个文件的 UTC 日期与最近一次访问时的上海日期比较，为每张列表选定唯一的精确参考。两个文件的日期不一致时拒绝通过。列表只排除实时状态栏，两个查看器都核对全屏。
+
 2026 年 12 月 17 日，首次配对 RAM 回放进入了文档列表，但加载指示器一直转动。原版启动器为查看器创建了独立进程，后者无法取得会话总线名称。补齐原版查看器名称后，两轮 12 帧回放均通过 Office 专项检查，用时分别为 73.845 秒和 73.899 秒。每轮有五次核实过的 invoker 请求，对应三个不同进程。其中两次单实例请求将同一个首页窗口带回前台。两个正文窗口分别属于独立的查看器服务，都加载了原版查看器插件。两轮 PDF 和 ODT 正文画面逐像素一致。读完 PDF 再读 ODT 后，ODT 移到列表首位。两篇文档在 Tracker 中的 ID 都保持不变。三次侧滑返回 Home 均由加载了 Nokia Swipe 的 PR1.3 `mcompositor` 处理。
 
 同一台手机另用 RAM 诊断镜像补测了临时生成的 DOCX、XLSX 和 PPTX，通过原版 `OfficeToolsInterface.launchFile` 打开文件。使用的 PR1.3 文件和资源包与文档专项相同。三个原版查看器分别显示 Word 段落、工作表和幻灯片标题。会话总线属主、窗口进程和 Tracker 记录均能对应，每次只更新当前文件的最近访问时间。首份工作表显示了行名，B 列在画面之外。这些文件和补充诊断脚本均未放进普通镜像或 Git。测试只覆盖简单样本。
@@ -354,6 +356,8 @@ Home 通过原版 [mail.desktop](launcher.py) 在「信息」和「日历」之�
 合成器使用的 [ARM32 GLES 客户端与 EGL 窗口](egl-window.c)也通过独立 broker 为应用服务。PID 1 携带 Adreno 渲染节点启动 `/bin/app-gles-hub`，在 `/tmp/fajita-app-gles.sock`（权限 0600，UID 1000）监听。客户端连接后收到一个封口的共享通道，hub 为其派生独立的 `/bin/gles-worker` 并传入 GBM 后端和渲染描述符。会话环境通过 `/usr/lib/fajita-app-gl` 解析 `libGLESv2.so` 与 `libEGL.so`；适配层随 Qt 和 GL 应用加载，但只在初始化 EGL 时连接 broker。它导出 PR1.3 的完整 GLES2 符号集合以及 EGL 窗口、pbuffer、上下文、配置和查询子集；EGL pixmap 表面、客户端缓冲 pbuffer、copy-buffers 和 bind-tex-image 操作返回拒绝。原版合成器继续使用自己的私有适配层和工作进程，不受影响。适配层在 Qt 尚未提供显示连接时会为 `eglGetDisplay(EGL_DEFAULT_DISPLAY)` 打开配置的 X 显示。由于 PR1.3 可执行文件可带优先于 `LD_LIBRARY_PATH` 的 `DT_RPATH=/usr/lib`，Home 会在既有 paint/raster 构造函数清除 `LD_PRELOAD` 后通过 `FAJITA_APP_GL_PRELOAD` 为子进程保留应用适配层；Drive 依赖这一路径。
 
 隔离的 `appgl` 专项只为该探针编译一个 ARM32 EGL/GLES2 诊断客户端。它创建 854 × 480 全屏 X 窗口，编译链接着色器，查询活动 uniform 和 attribute，调用新增标量与查询接口，上传纹理与 VBO，渲染 FBO，绘制全屏棋盘纹理和 FBO 方块后退出，再进行最终 Home 截图。验收绑定 `appgl-test/Appgl-test` 窗口的客户端进程、已加载的 `libGLESv2.so`、`APPGLAPP APPGLTEST result=ok` 行以及工作进程的 `GLES renderer=FD630` 启动与交换计数。未测试屏幕实际可见性或触控。
+
+同一次 AppGL 启动还运行链接到合成器适配库的第二个 [ARM32 图像测试程序](tests/egl_image_test.c)，覆盖 [EGL 图像生命周期](gles.zh-CN.md#第五阶段-egl-图像)，并复核像素传输。独立的应用适配库仍不提供 EGL 图像扩展。
 
 2026 年 12 月 18 日，两轮干净的配对 RAM 回放通过了应用级 GLES 专项和 `verify.py --capture --require-hardware --probe appgl`。每轮收到 6 张截图，分别在 96 和 95 秒后到达 fastboot，仍使用 A 槽且 A/B 状态未变；截取的页面匹配同一固定哈希。脚本启动和显示回读不能确认实际屏幕可见性、触控或长期应用兼容性。
 

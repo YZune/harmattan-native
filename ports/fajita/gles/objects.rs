@@ -5,6 +5,8 @@
 
 #[path = "buffers.rs"]
 mod buffers;
+#[path = "images.rs"]
+pub mod images;
 #[path = "pbuffers.rs"]
 pub mod pbuffers;
 #[path = "pixels.rs"]
@@ -341,6 +343,7 @@ impl Group {
 pub struct Store {
     groups: Vec<Group>,
     last_group: u32,
+    images: images::Images,
     surfaces: Vec<pbuffers::Surface>,
     private_names: pbuffers::Names,
     textures: Counter,
@@ -353,6 +356,7 @@ impl Store {
         Self {
             groups: Vec::new(),
             last_group: 0,
+            images: images::Images::new(),
             surfaces: Vec::new(),
             private_names: pbuffers::Names::default(),
             textures: Counter {

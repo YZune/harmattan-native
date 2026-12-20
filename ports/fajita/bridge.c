@@ -1175,7 +1175,12 @@ int main(int argc, char **argv) {
         if (requested != before && responsive < now + 160)
             responsive = now + 160;
         idle_poll = now >= responsive;
-        next = idle_poll ? now + (damage ? 70 : 170) : frame_deadline(&phase, now);
+        long last_flip = 0;
+#ifdef FAJITA_LINUX_739
+        if (forwarded && requested != before && output.produced - output.retired == FRAME_SLOTS)
+            last_flip = last_write;
+#endif
+        next = idle_poll ? now + (damage ? 70 : 170) : frame_deadline(&phase, now, last_flip);
 #else
         next = now + (finger.state == FORWARD ? 32 : 64);
 #endif

@@ -215,7 +215,32 @@ static void sound_slider(void) {
     }
 }
 
+static void drag_after_late_flip(void) {
+    /* The next read would be 14.67 ms ahead of the next available
+     * page. Recover in small steps, then hold an exact 60 Hz phase. */
+    long now = 5000, phase = 0;
+    long late = 4998000;
+    for (int i = 0; i < 63; ++i) {
+        long last = late + i * 1000000L / 60;
+        long due = frame_deadline(&phase, now, last);
+        assert(due - now >= 16 && due - now <= 21);
+        if (i == 0)
+            assert(due == 5021);
+        else {
+            long ahead = last + 33333 - due * 1000;
+            assert(ahead >= 7000 && ahead <= 8000);
+        }
+        now = due;
+    }
+    assert(now == 6057);
+    /* A drained queue, stale flip or long stall cannot create a burst. */
+    assert(frame_deadline(&phase, now, 0) == 6074);
+    assert(frame_deadline(&phase, 6074, late) == 6090);
+    assert(frame_deadline(&phase, 6500, late) == 6517);
+}
+
 int main(void) {
+    drag_after_late_flip();
     sound_slider();
     edge_content();
     scrollbar_mask();
@@ -229,12 +254,12 @@ int main(void) {
     compare_rows(WIDTH * 4 + 16);
     long phase = 0, now = 100;
     for (int i = 0; i < 60 * 1800; ++i) {
-        long due = frame_deadline(&phase, now);
+        long due = frame_deadline(&phase, now, 0);
         assert(due - now == 16 || due - now == 17);
         now = due;
     }
     assert(now == 1800100);
     now += 85;
-    assert(frame_deadline(&phase, now) == now + 17);
+    assert(frame_deadline(&phase, now, 0) == now + 17);
     return 0;
 }

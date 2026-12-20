@@ -46,6 +46,7 @@ static void compositor_diagnostics(void) {
     assert(!gl_log_line(&log, 1, stat) && log.incomplete && !log.skipped);
     assert(!gl_log_line(&interactive, 0, stat) && !interactive.incomplete && interactive.skipped == 1);
     const char *failure[] = {"EGL invalid=201\n", "EGL invalid=204\n", "GLES error=1282 swap=101\n",
+        "GLES image_release_failed=300c\n",
         "GLES swaps=200 draws=450 uploads=41 programs=6 errors=1\n", "symbol lookup error: client\n"};
     for (unsigned i = 0; i < sizeof failure / sizeof *failure; ++i) {
         for (int replay = 0; replay < 2; ++replay) {
@@ -55,6 +56,10 @@ static void compositor_diagnostics(void) {
     }
     struct gl_output loader = {0};
     assert(!strcmp(gl_log_line(&loader, 1, "client: undefined symbol: name\n"), "WM loader-error=1\n"));
+    const char *failure_marker = gl_log_line(&loader, 1, "GLES image_release_failed=300c extra\n");
+    assert(failure_marker && !strcmp(failure_marker, "GLES failed=image_release\n"));
+    assert(!gl_log_line(&loader, 1, "client GLES image_release_failed=300c\n"));
+    assert(loader.lines == 2 && !loader.incomplete);
 }
 
 static void packets(void) {

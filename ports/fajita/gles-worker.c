@@ -54,53 +54,24 @@ static void gles_log(const char *fmt, ...) {
         fprintf(stderr, "GLES %s\n", body);
 }
 
-/* PR1.3 checks both EGL_KHR_image_pixmap and EGL_KHR_gl_texture_2D_image.
- * Native pixmaps are owned by X11. GL images stay in Mesa's share group. */
-static EGLImage gl_images[64];
+/* Mesa owns texture image storage. X11 pixmaps stay in the ARM32 adapter. */
 static void (*image_target)(GLenum, void *);
 
-static unsigned create_image(EGLContext src, unsigned texture, unsigned level,
-                             unsigned preserve, EGLint *out_error) {
-    if (out_error)
-        *out_error = EGL_SUCCESS;
-    if (!src || !texture || level > 31 || preserve > 1) {
-        if (out_error)
-            *out_error = !src ? EGL_BAD_CONTEXT : EGL_BAD_PARAMETER;
-        return 0;
-    }
-    for (unsigned slot = 1; slot < sizeof gl_images / sizeof *gl_images; ++slot) {
-        if (gl_images[slot])
-            continue;
-        const EGLAttrib attributes[] = {
-            EGL_GL_TEXTURE_LEVEL, level, EGL_IMAGE_PRESERVED, preserve, EGL_NONE
-        };
-        EGLImage img = eglCreateImage(dpy, src, EGL_GL_TEXTURE_2D,
-                                      (EGLClientBuffer)(uintptr_t)texture, attributes);
-        if (!img) {
-            EGLint err = eglGetError();
-            if (out_error)
-                *out_error = err != EGL_SUCCESS ? err : EGL_BAD_PARAMETER;
-            return 0;
-        }
-        gl_images[slot] = img;
-        return slot;
-    }
-    if (out_error)
-        *out_error = EGL_BAD_ALLOC;
-    return 0;
+static struct created_image mesa_image(EGLContext src, uint32_t texture,
+                                        uint32_t level, uint32_t preserve) {
+    const EGLAttrib attributes[] = {
+        EGL_GL_TEXTURE_LEVEL, level, EGL_IMAGE_PRESERVED, preserve, EGL_NONE
+    };
+    EGLImage image = eglCreateImage(dpy, src, EGL_GL_TEXTURE_2D,
+                                    (EGLClientBuffer)(uintptr_t)texture, attributes);
+    return (struct created_image){image, image ? EGL_SUCCESS : eglGetError()};
 }
 
-static int image_call(unsigned op, unsigned slot) {
-    if (!slot || slot >= sizeof gl_images / sizeof *gl_images || !gl_images[slot])
-        return 0;
-    if (op == OP_ImageTarget)
-        image_target(GL_TEXTURE_2D, gl_images[slot]);
-    else {
-        if (!eglDestroyImage(dpy, gl_images[slot]))
-            return 0;
-        gl_images[slot] = NULL;
-    }
-    return 1;
+static bool release_image(void *image) {
+    if (eglDestroyImage(dpy, image))
+        return true;
+    gles_log("image_release_failed=%x", (unsigned)eglGetError());
+    return false;
 }
 
 static int check_texture_image(void) {
@@ -113,9 +84,14 @@ static int check_texture_image(void) {
     glBindTexture(GL_TEXTURE_2D, textures[0]);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixel);
-    unsigned slot = create_image(eglGetCurrentContext(), textures[0], 0, 1, NULL);
+    /* The startup test predates the first client context and uses
+     * Mesa texture names directly. Never publish a token for it. */
+    EGLImage image = mesa_image(eglGetCurrentContext(), textures[0], 0, 1).native;
+    if (!image)
+        return 0;
     glBindTexture(GL_TEXTURE_2D, textures[1]);
-    if (!image_call(OP_ImageTarget, slot) || !image_call(OP_ImageDestroy, slot))
+    image_target(GL_TEXTURE_2D, image);
+    if (!release_image(image))
         return 0;
     glGenFramebuffers(1, &fb);
     glBindFramebuffer(GL_FRAMEBUFFER, fb);
@@ -235,6 +211,14 @@ static struct w_context *find_context(unsigned token) {
             return &wcontexts[i];
     return NULL;
 }
+
+static struct created_image create_image(uint32_t context, uint32_t texture,
+                                          uint32_t level, uint32_t preserve) {
+    struct w_context *src = find_context(context);
+    return src ? mesa_image(src->egl, texture, level, preserve) :
+                 (struct created_image){NULL, EGL_BAD_CONTEXT};
+}
+
 static struct w_surface *find_surface(unsigned token) {
     for (unsigned i = 0; i < GL_SURFACES; ++i)
         if (wsurfaces[i].live && wsurfaces[i].token == token)
@@ -940,18 +924,9 @@ static int dispatch(const struct gl_packet *p, const void *data) {
     case OP_Terminate: {
         if (bytes)
             return 0;
-        struct w_context *first = NULL;
-        for (unsigned i = 0; i < GL_CONTEXTS; ++i)
-            if (wcontexts[i].live) {
-                first = &wcontexts[i];
-                break;
-            }
-        if (first && egl_activate(first)) {
-            current_ctx = first;
-            for (unsigned i = 0; i < sizeof gl_images / sizeof *gl_images; ++i)
-                if (gl_images[i] && eglDestroyImage(dpy, gl_images[i]))
-                    gl_images[i] = NULL;
-        }
+        /* The last source context can already be gone. Destroying an
+         * EGLImage needs its display, not an active render target. */
+        int images_ok = gles_image_release_all(objects, release_image);
         for (unsigned i = 0; i < GL_CONTEXTS; ++i)
             if (wcontexts[i].live)
                 destroy_context_internal(&wcontexts[i], NULL, 1);
@@ -969,6 +944,8 @@ static int dispatch(const struct gl_packet *p, const void *data) {
             }
         eglMakeCurrent(dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
         current_ctx = NULL;
+        if (!images_ok)
+            return worker_failure(EGL_BAD_ACCESS);
         channel->result = 1;
         return 1;
     }
@@ -1299,22 +1276,16 @@ static int dispatch(const struct gl_packet *p, const void *data) {
     case OP_ImageCreate: {
         if (bytes)
             return 0;
-        struct w_context *src = find_context(a[3]);
-        if (!src)
-            return worker_failure(EGL_BAD_CONTEXT);
-        GLuint real = gles_real(objects, src->token, OBJ_TEXTURE, a[0]);
-        if (!real)
-            return worker_failure(EGL_BAD_PARAMETER);
-        EGLint err = EGL_SUCCESS;
-        unsigned slot = create_image(src->egl, real, a[1], a[2], &err);
-        if (!slot)
-            return worker_failure(err != EGL_SUCCESS ? err : EGL_BAD_PARAMETER);
-        channel->result = slot;
+        struct mapped_object image = gles_image_create(objects, a[3], a[0], a[1], a[2], create_image);
+        if (image.error)
+            return worker_failure(image.error);
+        channel->result = image.real;
         return 1;
     }
     case OP_ImageDestroy:
-        if (bytes || !image_call(p->op, a[0]))
+        if (bytes || !gles_image_destroy(objects, a[0], release_image))
             return worker_failure(EGL_BAD_PARAMETER);
+        channel->result = 1;
         return 1;
     case OP_CheckFramebufferStatus: {
         if (bytes || !current_ctx)
@@ -1376,8 +1347,16 @@ static int dispatch(const struct gl_packet *p, const void *data) {
     case OP_LinkProgram:
         ++programs;
         break;
-    case OP_ImageTarget:
-        return !bytes && image_call(p->op, a[0]);
+    case OP_ImageTarget: {
+        if (bytes)
+            return 0;
+        EGLImage image = gles_image(objects, a[0]);
+        if (image)
+            image_target(GL_TEXTURE_2D, image);
+        else if (!ctx->synthetic_error)
+            ctx->synthetic_error = GL_INVALID_VALUE;
+        return 1;
+    }
     }
     switch (p->op) {
 #include "gles_dispatch.h"
@@ -1901,6 +1880,8 @@ int main(void) {
     if (!objects)
         return 1;
     int result = run_worker();
+    if (!gles_image_release_all(objects, release_image) && !result)
+        result = 8;
     gles_store_free(objects);
     return result;
 }

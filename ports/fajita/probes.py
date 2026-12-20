@@ -468,7 +468,7 @@ def scroll_offset(start, middle, scale):
 
 
 FLOWS = {case: module.check_flow for case, module in {
-    **SERVICES, 'maps': maps, 'drive': drive, 'video': video, 'accounts': accounts, 'mail': mail, 'office': office,
+    **SERVICES, 'maps': maps, 'drive': drive, 'video': video, 'accounts': accounts, 'mail': mail,
 }.items()}
 FLOWS['feeds'] = check_feeds
 
@@ -585,6 +585,7 @@ def check_session(session, text, meta):
     images = ui.replay_images(text, shots=shots, roles=roles, locked_shots=locked,
                               swipes=swipes, cancelled=int(cancel))
     frames, windows, tags = {}, {}, {}
+    office_pages = {}
     doubled = tuple(DENSITY) if name == 'density' else ()
     if name == 'raster':
         raster = check_raster(text, images, meta.get('retina', False))
@@ -637,7 +638,7 @@ def check_session(session, text, meta):
         elif name == 'drive_clean' and key in drive.CLEAN_SHOTS:
             drive.check_account(rgb)
         elif 'office' in checks and key in OFFICE_ROLES:
-            office.check_page(key, rgb)
+            office_pages[key] = office.page_digest(key, rgb)
         elif 'feeds' in checks and key in FEED_ROLES:
             require(feed_body(key, rgb) == FEED_PAGES[key], 'wrong feed page '+key)
         elif name == 'search' and roles[key] == 'contacts' and key != 'card':
@@ -680,8 +681,11 @@ def check_session(session, text, meta):
     for case in checks:
         if case in FLOWS:
             result[case] = FLOWS[case](text)
+    if 'office' in checks:
+        result['office'] = office.check_flow(text, office_pages, when)
     if name == 'appgl':
-        result['appgl'] = appgles.check_flow(text, pixels=meta.get('appgl_pixels', False))
+        result['appgl'] = appgles.check_flow(text, pixels=meta.get('appgl_pixels', False),
+                                             images=meta.get('appgl_images', False))
     if name == 'maps_clean':
         result['maps'] = maps.check_clean_flow(text)
     if name == 'drive_clean':

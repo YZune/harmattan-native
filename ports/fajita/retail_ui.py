@@ -388,8 +388,9 @@ def check_desktop_services(text, *, fixtures):
             'unexpected desktop content or failed replay index')
     # The renderer can exit normally on closing Music. The original D-Bus
     # service activates it again when the player is reopened.
-    require(not re.search(r'^EXIT (?:tracker-store|tracker-miner-fs)=|^EXIT media-service=(?!0$)', text, re.M),
-            'media service failure')
+    for service, status in re.findall(r'^EXIT (tracker-store|tracker-miner-fs|media-service)=(.*)$', text, re.M):
+        require(re.fullmatch(r'0|[1-9][0-9]{0,2}', status), f'invalid {service} exit status')
+        require(service == 'media-service' and status == '0', f'{service} exited with status {status}')
 
 
 def check_replay_progress(text):

@@ -100,10 +100,20 @@ static struct rows update_rows(unsigned char *previous, const unsigned char *ima
 
 /* Keep the fractional milliseconds across frames. Do not run a burst of
  * late frames after an idle interval, a slow render or a debug capture. */
-static long frame_deadline(long *phase, long now) {
+static long frame_deadline(long *phase, long now, long last_flip_us) {
     if (!*phase || now * 60 > *phase + 4 * 60)
         *phase = now * 60;
     *phase += 1000;
+    /* A missed flip can leave a 60 Hz reader a refresh ahead for the
+     * rest of a drag. With both slots full, aim 8 ms before the newer
+     * page completes. Shift the next poll by at most 4 ms at a time.
+     * Times in phase are sixtieths of a millisecond. */
+    if (last_flip_us > 0) {
+        long target = last_flip_us * 60 / 1000 + 2 * 1000 - 8 * 60;
+        long delay = target - *phase;
+        if (delay > 0)
+            *phase += delay < 4 * 60 ? delay : 4 * 60;
+    }
     return (*phase + 59) / 60;
 }
 #endif /* WITH_HARDWARE */

@@ -54,13 +54,21 @@ static int gl_loader_failure(const char *line) {
            strstr(line, "not found") || strstr(line, "Error loading shared library");
 }
 
+static int gl_image_release_failure(const char *line) {
+    static const char prefix[] = "GLES image_release_failed=";
+    return !strncmp(line, prefix, sizeof prefix - 1);
+}
+
 /* Renderer and WM share one text budget. Filling it must never turn a
  * later error into a pass. A long interactive session may omit subsequent
  * error-free periodic counters. Replays require the full series. */
 static const char *gl_log_line(struct gl_output *out, int replay, const char *line) {
     if (out->incomplete)
         return NULL;
-    if (!gl_diagnostic(line)) {
+    /* The worker prints a hexadecimal EGL status. Report only the failure. */
+    if (gl_image_release_failure(line))
+        line = "GLES failed=image_release\n";
+    else if (!gl_diagnostic(line)) {
         if (!gl_loader_failure(line))
             return NULL;
         line = "WM loader-error=1\n";

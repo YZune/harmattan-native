@@ -12,15 +12,16 @@ The migration targets resource lifetimes and data transfers in the ARM64 userspa
 | `d6d1a3d` | Object names and buffers | 2,265 | 13 | 98,448 |
 | `e4d23c8` | Pbuffer ownership and handoff | 1,963 | 21 | 101,720 |
 | `996b2de` | Vertex arrays and draw bounds | 1,911 | 27 | 107,016 |
-| Pixel transfers | Pixel store, transfer lengths and PVRTC1 | 1,906 | 32 | 109,232 |
+| `493ceb7` | Pixel store, transfer lengths and PVRTC1 | 1,906 | 32 | 109,232 |
+| EGL images | Display lifetime and image tokens | 1,887 | 37 | 110,368 |
 
-The C file shrank by 36.4% and the worker executable grew by 33.6% from the baseline. The line count covers one translation unit and excludes headers such as the former PVRTC decoder. It cannot measure the fraction of the port completed. The tests catch specific lifetime, range and recovery errors. We have no comparable defect-rate data across revisions. Startup timing, application memory and driver behaviour on hardware still need device evidence.
+The C file shrank by 37.1% and the worker executable grew by 35.0% from the baseline. The line count covers one translation unit and excludes headers such as the former PVRTC decoder. It cannot measure the fraction of the port completed. The tests catch specific lifetime, range and recovery errors. We have no comparable defect-rate data across revisions. Startup timing, application memory and driver behaviour on hardware still need device evidence.
 
 The [pixel transfer cases](#pixel-transfers) illustrate where the checks belong. After a rejected alignment change, the next call needs the last valid stride on both sides. The client must preserve that stride before reading application memory. The Rust worker independently checks the resulting packet against its own context. Testing only the worker would miss padding overwritten by the client. The [startup film](linux739.md#reading-the-film-before-home-appears) required separate timing measurements in the display process.
 
 The first three Rust batches reduced accepted boots from 32 to 27 to 23. Summed device time fell from 67 min 15 s to 61 min 38 s to 56 min 58 s, a 15.3% reduction across the three batches. The [grouped diagnostics](#grouped-739-diagnostics) share startup work. These measurements exclude development attempts and do not establish a rendering speedup.
 
-For a like-for-like comparison, the 15 diagnostics now covered by six groups took 1,490, 1,150, 874 and 876 device seconds in successive Rust batches. All four used the same 7.3.9 kernel, device tree and PR1.3 filesystem. The current groups save nine boots and 10 min 14 s (41.2%) against the individual runs. The latest change adds pixel checks inside AppGL without another boot.
+For a like-for-like comparison, the 15 diagnostics now covered by six groups took 1,490, 1,150, 874, 876 and 877 device seconds in the five Rust stages. All used the same 7.3.9 kernel, device tree and PR1.3 filesystem. The final groups save nine boots and 10 min 13 s (41.1%) against the individual runs. AppGL now checks both pixel transfers and image lifetimes in the same boot.
 
 ## Edit and check
 
@@ -103,6 +104,8 @@ python3.12 -B "$P/paired_boot.py" "$RUN" --profile "$PROFILE" --fastboot "$FASTB
 
 The launcher matches the case, checks the image, embedded shaders and original files, then reads the paired phone state before consuming the one-use request. It repeats the device checks at transfer. After a complete report and paired return, it runs [the offline verifier](verify.py) with the image, original files, shaders, capture, hardware and matching probe. After verification the last line identifies the case, renderer, image and scanout counts, slot status and elapsed device time. Motion also writes a private `motion-review` directory. The command stops on failure. Preserve all records and never retry a consumed image. A probe counts only for that diagnostic. Four consecutive Desktop passes still require four fresh images. Panel reports cannot establish visibility, physical touch, sound or haptics.
 
+The [summary](paired_boot.py) separates Home's changed frames/s, P95 flip interval and P95 age from the Settings scroll in `raster` and `retina`. The last case also reports how many changed frames used 2× text. All values come from the completed checks. Comparing them needs no extra capture or boot.
+
 ## Ownership and failure handling
 
 The [C worker](gles-worker.c) owns EGL, GBM, Mesa calls and dispatch. Its [private C interface](gles_objects.h) uses one opaque store per worker and integer context tokens. Calls are synchronous on that worker's dispatch thread. The [FFI layer](gles/lib.rs) holds no channel pointers between calls. The [allocator](gles/runtime.rs) uses the worker's existing libc. The static library runs in ARM64 userspace. The kernel, ARM32 clients, shared packet format, original applications, mcompositor and Nokia Swipe need no Rust runtime.
@@ -112,13 +115,23 @@ The [C worker](gles-worker.c) owns EGL, GBM, Mesa calls and dispatch. Its [priva
 - [Vertex arrays](gles/vertices.rs) store 16 enabled flags, formats and sources per context. A VBO source refers to a particular buffer instance and offset. For inline arrays Rust copies the packet to aligned storage on demand. Mesa can read that allocation until the next pointer update or context close. Growing the context table leaves these pointers valid.
 - Each draw checks the final element against the current byte length, including offset and stride. Inline indices and element buffers use the same little-endian reader. A short VBO produces `GL_INVALID_OPERATION`. A failed copy blocks reuse of earlier bytes and reports `GL_OUT_OF_MEMORY`. The next successful copy restores drawing.
 - Rust manages [pbuffer storage](gles/pbuffers.rs). Each group owns a color and depth texture pair with packed stencil where supported. Each context has its own FBO. Contexts in one group reuse the textures. Transfers across groups save both planes together. Ownership moves only after both uploads succeed and the FBO is complete. A failed transfer leaves a usable copy for the next request.
-- Closing the last context saves all live pbuffers owned by that group before releasing any resources. If a read fails, the original GPU contents, bindings and buffers survive. EGL termination discards the surfaces without allocating snapshots. C callbacks run synchronously with the corresponding EGL context and must never re-enter the Rust store or retain data pointers.
+- Closing the last context saves all live pbuffers owned by that group before releasing any resources. If a read fails, the original GPU contents, bindings and buffers survive. EGL termination discards the surfaces without allocating snapshots. Pbuffer callbacks run synchronously with the corresponding EGL context. No callback may re-enter the Rust store or retain data pointers.
+- [Texture images](gles/images.rs) belong to the display. Rust resolves the texture in the named source context and checks capacity before calling Mesa. It keeps up to 63 opaque Mesa handles and never dereferences them. A failed creation consumes no token. Closing the last source context leaves the images available. A failed explicit destroy preserves the token. Display termination revokes all tokens even without a current context and keeps failed releases for the next cleanup.
+- The [ARM32 adapter](egl_pixmap.h) returns its own increasing handles for both pixmaps and texture images. Neither side reuses a token on slot reuse or display reinitialization. Both stop issuing tokens at exhaustion. An invalid target image queues `GL_INVALID_VALUE` without replacing a live texture. Immediate and deferred termination share [one cleanup path](egl-window.c) for texture references, XDamage subscriptions and deferred pixmap frees.
 - [Pixel store](gles/pixels.rs) keeps independent pack and unpack alignments per context. Both sides retain the last valid alignment when Mesa rejects a change. The ARM32 adapters copy just the pixels in each row. The worker checks the length including gaps between rows, the upload header and the separate readback limit. Supported transfers too large for the channel report `GL_OUT_OF_MEMORY` before copying data. An odd-width X pixmap temporarily uses four-byte unpack alignment if needed.
 - The [PVRTC1 decoder](gles/pvrtc.rs) accepts the square, level-zero 4 bpp textures used by the original progress indicator. It checks the dimensions and compressed length before allocating RGBA storage. It reads one eight-byte block at a time and reuses interpolated columns. The synchronous upload callback can read the output only until it returns. If the decoder cannot allocate the output buffer it skips the Mesa upload.
-- All six model and decoder modules forbid unsafe Rust. Tests cover genuine allocation failure, named AppGL faults, rollback, counter wrap, context isolation and immediate name reuse. Independent models check 100,000 texture operations and 20,000 buffer operations with fixed seeds. The [pbuffer tests](gles/pbuffer_tests.rs) run another 10,000 operations covering shared and independent contexts, pixel retention and final release. The [vertex tests](gles/vertex_tests.rs) compare 20,000 layouts with a separate model. The [AppGL device diagnostic](tests/appgl.c) also exercises color and depth upload failures on new textures and a depth upload failure on reused textures. It checks both draw paths with a short VBO and verifies that a failed vertex copy leaves the target untouched before a successful redraw.
+- All seven model and decoder modules forbid unsafe Rust. Tests cover genuine allocation failure, named AppGL faults, rollback, counter wrap, context isolation and immediate name reuse. Independent models check 100,000 texture operations and 20,000 buffer operations with fixed seeds. The [pbuffer tests](gles/pbuffer_tests.rs) run another 10,000 operations covering shared and independent contexts, pixel retention and final release. The [vertex tests](gles/vertex_tests.rs) compare 20,000 layouts with a separate model. The [AppGL device diagnostic](tests/appgl.c) also exercises color and depth upload failures on new textures and a depth upload failure on reused textures. It checks both draw paths with a short VBO and verifies that a failed vertex copy leaves the target untouched before a successful redraw.
 - The two ARM32 adapters share a SONAME. Their private link destinations follow the full guest path, and each probe links to its own adapter. The worker link cache includes the freshly compiled Rust archive. Compiler inputs, boot image identities, original files and returned reports remain subject to their normal checks.
 
 ## Local measurements
+
+### EGL images
+
+The quick check passed 152 unittest entries and the extended check passed 374. Each counts the 37 Rust tests as one entry. The C ABI, wire and presentation tests also passed with AddressSanitizer and UndefinedBehaviorSanitizer.
+
+The [Rust image tests](gles/image_tests.rs) cover identical texture names in independent groups, storage after closing the source group, invalid attributes, failure during release and reuse of the same native address. After one failed release only the other 62 slots are available. The worker retains the image for cleanup while revoking the old token. The [counter test](gles/images.rs) also checks exhaustion. The [C ABI test](tests/gles_objects.c) exercises callbacks and error mapping. [X11 tests](tests/upload.h) cover stale handles, deferred frees and display cleanup with ordinary and shared memory uploads.
+
+The regular ARM64 worker grew by 1,136 bytes. AppGL grew from 113,496 to 114,624 bytes and Motion from 109,536 to 110,672. For each case the worker and both ARM32 adapters kept the same dynamic exports, SONAMEs and library dependencies.
 
 ### Pixel transfers
 
@@ -162,7 +175,79 @@ One 7.3.9 AppGL build took 45.03 s with an empty private cache. Another took 19.
 
 ## Paired 7.3.9 observations
 
-### Fourth stage pixel transfers
+### Fifth stage EGL images
+
+On the paired 6T, a new diagnostic using the `493ceb7` adapters and worker left one image alive when the last context closed before EGL termination. After reinitialization only 62 of 63 slots were available. The next request failed with `EGL_BAD_ALLOC` and destroying the old handle still succeeded. The previous AppGL checks passed in that same run.
+
+The [extended image test](tests/egl_image_test.c) reads the original pixel after deleting the source texture and closing its group. It checks all 63 slots after immediate and deferred termination, rejects the 64th allocation and stale handles, and reads the replacement image after slot reuse. [AppGL](appgles.py) requires the lifetime result for images built with this test. The additional checks run in the existing boot.
+
+The [collector](compositor_log.h) converts an image release failure into the fixed marker `GLES failed=image_release`. This catches hexadecimal status values without forwarding arbitrary text. The startup movie collector counts the same failure as an error. This check was added after the initial 23 replays. A host test reproduced the omission and then verified rejection even with a full log. A separate AppGL replay passed with only init and the temporary machine ID changed in the image. Injecting an error at the beginning, middle and end of each of the 24 retained compositor logs resulted in 72 rejections. Lines omitted by the initial collector cannot be recovered.
+
+#### Initial replays
+
+The paired 6T completed the plan on the same 7.3.9 kernel, device tree and PR1.3 filesystem as `493ceb7`. The 21 ordinary workers were byte-identical. AppGL and Motion used diagnostic builds. In each accepted run the original mcompositor loaded Nokia Swipe and GLES in the same process. FD630 flipped synchronously with no CPU fallback or driver errors. Independent offline verification reproduced all 23 reports.
+
+| Accepted replays | Runs | Captures | Readbacks | Flips | Device time |
+|---|---:|---:|---:|---:|---:|
+| Four Desktop runs, Motion, Apps and Settings | 7 | 284 | 319 | 13,602 | 23 min 07 s |
+| Diagnostics covering 25 topics | 16 | 214 | 285 | 14,776 | 34 min 00 s |
+| Total | 23 | 498 | 604 | 28,378 | 57 min 07 s |
+
+Both batches had the same 1,119 actions, foreground and lock states at 498 checkpoints, 596 required readbacks and eight final reads after a late page change. Device time rose by five seconds. Paired commands including preflight, upload and verification took 64 min 39 s against 63 min 55 s. Builds and separate offline checks are excluded.
+
+Every replay captured 100 distinct startup movie frames. The 20 grid traces matched in order. Motion, Settings and Wallpaper used timed sampling. Over 1,980 comparable movie intervals, P95 changed from 44.02 to 43.83 ms. X11 reads across the 23 runs rose from 43,545 to 43,845.
+
+Four consecutive Desktop replays each passed five standby transitions. Of 160 images, 129 matched `493ceb7` below the status bar. The Contacts form and name entry, including the keyboard, matched on all four runs. Differences were confined to the clock, launcher scrollbar, scrolled guide and its task card. The guide moved by 0, 3, 45 and −1 pixels relative to the corresponding earlier samples. Every overlapping text row matched after alignment.
+
+Motion matched all 181 active Home pages. The [P95 interval](mcompositor.md#what-qualifies-as-a-pass) stayed at 18 ms. The [P95 age](linux739.md#home-pan-after-a-late-flip) fell from 33 to 23 ms, with 58.60 versus 59.05 changes/s. Intervals over 25 ms increased from three to five in this sample. Of 44 images, 24 matched below the status bar, including Calculator launch and raise and Contacts restore at +273.091, −273.091 and +273.091 px. Clock had 19 matching flips for 20 swaps. Two consecutive swaps at 0.003 px had the same grid. The last grid reached the active page. Contacts matched 19 of 19.
+
+Across all 23 Home pans, the median per-run P95 age fell from 27 to 22 ms and the maximum from 34 to 23 ms. It fell in 21 pairs, tied once and rose from 21 to 22 ms in the double-resolution diagnostic. The longest streak of X11 reads returning at least 8 ms before the previous flip fell from 94 to three frames. Pooled rates were 59.54 and 59.60 changes/s, with 36/4,198 and 31/4,199 intervals over 25 ms.
+
+#### Final replays
+
+After the changes to the log collector and the ARM32 raster library, the paired 6T repeated all seven full replays and 16 diagnostic runs covering 25 topics on fresh 7.3.9 RAM images. The display bridge, both GLES adapters and the corresponding workers were unchanged from the initial batch. All 21 ordinary workers were byte-identical. The original mcompositor loaded Nokia Swipe and GLES in the same process in every run. FD630 flipped synchronously without CPU fallback or driver errors. A separate check with the final verifier reproduced each of the 23 reports.
+
+The final runs matched all 1,119 actions and foreground and lock states at 498 checkpoints from `493ceb7`. They took 57 min 07 s on the phone and 63 min 58 s including preflight, transfer and verification. The 28,398 flips included 13,644 in full replays and 14,754 in diagnostics. Readbacks again comprised 596 required checks and eight final reads.
+
+Across 23 Home pans, the median per-run P95 age fell from 27 to 22 ms and the highest P95 from 34 to 24 ms. Twenty pairs improved, one tied, and Search and the 2× diagnostic rose from 21 to 22 ms. Reads returning at least 8 ms early fell from 517 to seven, with the longest streak down from 94 frames to three. Pooled rates were 59.54 and 59.48 changes/s. Intervals over 25 ms rose from 36/4,198 to 41/4,193.
+
+Motion matched all 180 Home pages. P95 age fell from 33 to 21 ms, P95 interval rose from 18 to 21 ms and the rate changed from 59.05 to 58.45 changes/s. Long intervals rose from three to five. The three intermediate frames at the offsets listed above again matched exactly below the status bar. Clock and Contacts each matched 19 swaps to 19 pages.
+
+Four consecutive Desktop replays passed all 20 standby transitions. The Contacts forms, typed names and keyboards matched. The guide moved by 47, 42, 47 and −1 pixels. Every overlapping text row matched after alignment. Across all 498 captures, 249 matched below the status bar. Another 77 differed only in the live Calendar icon after Shanghai midnight and 38 in that icon and the launcher indicator. The date was checked against each session clock.
+
+Every run matched 100 distinct movie frames. Of the 20 traces with page grids, 19 matched exactly. Search retained all 100 in order with one extra flip between grids 86 and 87. Its grid matched a compositor swap 15.438 ms earlier. Including that page, P95 was 44.23 ms for 1,981 intervals, against 44.02 ms for 1,980. The other three runs used timed samples.
+
+#### Settings comparison across both batches
+
+Both batches used the same 3.2 s [Settings scrolls](retail-ui.md#settings-scroll-on-linux-739). A separate replay of the previous binaries yielded 55.85 and 36.92 frames/s. In the latter run 115 of 116 changed pages used double-resolution text. The initial and final batches used the same Rust image management and display bridge. The changes concerned scheduling of double-resolution paints and error collection.
+
+| Settings text | Frames/s at `493ceb7` | Initial rate | Final rate | P95 interval (ms) | Intervals over 25 ms |
+|---|---:|---:|---:|---:|---:|
+| 1× | 51.26 | 58.78 | 58.71 | 33 → 18 → 18 | 30/160 → 4/184 → 4/184 |
+| 2× | 32.93 | 58.24 | 53.86 | 38 → 20 → 32 | 87/102 → 6/182 → 19/168 |
+
+All 183 initial and 169 final changed pages in the 2× scrolls carried double-resolution text. At both resolutions the Calculator frames and the list before and after scrolling matched `493ceb7` below the status bar. The separate mid-drag captures moved from 61 to 66 and from 60 to 61 logical pixels respectively. All 208,800 and 842,880 pixels in the overlapping list regions matched at their own offsets.
+
+Each combination used a separate boot for nine 3.2 s scrolls in one Settings process, scheduled 4.8 s apart. Its raster library, GLES adapters and worker matched the corresponding formal replay. Each scroll matched its gesture start, frame count, flip span and intervals. The initial single 2× sample was near the fastest of the nine segments. The final policy keeps each 2× paint on the same performance core. All 1,505 changed pages retained 2× text, with 203 long intervals remaining.
+
+| Text and batch | Range in frames/s | Median rate | Pooled rate | Pooled P95 interval | Intervals over 25 ms |
+|---|---:|---:|---:|---:|---:|
+| 1× initial | 57.77–59.10 | 58.63 | 58.56 | 18 ms | 38/1,656 |
+| 1× final | 57.06–59.02 | 58.31 | 58.35 | 18 ms | 43/1,648 |
+| 2× initial | 32.93–59.27 | 39.63 | 42.91 | 35 ms | 512/1,209 |
+| 2× final | 40.52–59.28 | 54.73 | 53.08 | 33 ms | 203/1,496 |
+
+For 189 of the 203 long intervals in the final nine 2× scrolls, the two corresponding X11 reads of changed frames also returned more than 25 ms apart. Only two of the 203 later frames took over 25 ms from read completion to flip. In the slowest scroll, 60 of 62 long intervals already exceeded 25 ms between read completions. These gaps include waiting for the next changed frame and polling. They do not isolate Qt paint time.
+
+#### Retained exceptions and total cost
+
+The first Feedback run returned to the expected A/B state but [verification](retail_ui.py) rejected `EXIT tracker-store=139` before the first Home capture. This was the only Tracker store exit in 247 retained 7.3.9 RAM reports identifying that process through this run. All used the same Tracker executable. The numeric status alone does not distinguish a signal from an explicit exit code. A separate diagnostic sampled the original process 13 times. It saw six threads and an eight-CPU mask, with Tracker and SQLite loaded and no GLES, QtGui or raster adapter. This does not explain the original exit. The verifier now identifies the service and status and still rejects the failed capture.
+
+The diagnostic and both subsequent Feedback runs passed. No further Tracker exits were recorded in the following 40 boots. The first final Library replay failed on the [Office date heading](services.md#office) after Shanghai midnight. The time-aware check reproduced all five earlier Office reports and verified the overnight capture. It rejected all 201 altered inputs. The final batch counts an independent run on a fresh image. A separate scheduling diagnostic showed an extra compositor page between movie grids 87 and 88, retaining all 100 in order.
+
+The two batches of 23, 30 additional controls and diagnostics and the two initially rejected runs took 3 h 00 min 15 s on the phone and 3 h 24 min 49 s in paired commands. A/B state was unchanged on all 78 returns. Only 7.3.9 RAM images were built and verified. Resident packaging, its Power replay and older kernels were outside this run. Physical visibility, human touch, buttons, sound and vibration still need hands-on confirmation.
+
+### Fourth stage pixel transfers (`493ceb7`)
 
 The paired 6T passed all 23 planned RAM replays on 7.3.9. Every image used the same kernel, device tree and original PR1.3 filesystem as `996b2de`. The 21 ordinary workers were byte-identical to one another. AppGL and Motion used diagnostic builds. The original mcompositor loaded Nokia Swipe and GLES in the same process. Every run used FD630 with synchronized flips, no CPU fallback and no driver errors. A second offline verification reproduced each report.
 

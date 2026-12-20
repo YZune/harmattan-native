@@ -8,7 +8,7 @@
 #endif
 extern unsigned texture_image_create(unsigned, unsigned, unsigned, unsigned, unsigned *);
 extern void texture_image_target(unsigned);
-extern void texture_image_destroy(unsigned);
+extern int texture_image_destroy(unsigned);
 extern void native_pixels(const uint32_t *, unsigned, unsigned, int);
 
 enum pixmap_source { ORDINARY, REDIRECTED, DIRECT_BACKING, FINAL_BACKING };
@@ -16,7 +16,8 @@ struct native_image {
     struct native_image *next;
     Pixmap pixmap;
     unsigned width, height, depth, gl_slot;
-    int handle, refs, deferred;
+    uint32_t handle;
+    int refs, deferred;
     enum pixmap_source source;
 };
 struct sibling {
@@ -28,6 +29,9 @@ struct sibling {
     int ready, resample;
 };
 static struct native_image *images;
+/* Keep this namespace separate from the surface and context tags. Never
+ * recycle an address as an EGLImage handle, even across reinitialization. */
+static uint32_t next_image = 0x80000000u;
 static struct sibling *siblings;
 static unsigned bound[32], unit;
 static XID changes, named;
@@ -154,11 +158,12 @@ static EGLImageKHR image_add(struct native_image *image) {
                 break;
             }
     }
-    image->handle = image->refs = 1;
+    image->handle = next_image++;
+    image->refs = 1;
     image->next = images;
     images = image;
     XUnlockDisplay(display);
-    return (EGLImageKHR)image;
+    return (EGLImageKHR)(uintptr_t)image->handle;
 }
 
 static void image_put(struct native_image *image) {
@@ -172,8 +177,6 @@ static void image_put(struct native_image *image) {
     if (image->deferred && !defer_window_free(image->pixmap))
         XFreePixmap(display, image->pixmap);
     XUnlockDisplay(display);
-    if (image->gl_slot)
-        texture_image_destroy(image->gl_slot);
     free(image);
 }
 
@@ -182,6 +185,10 @@ EGLImageKHR eglCreateImageKHR(EGLDisplay d, EGLContext ctx, EGLenum target,
     GL_GUARD;
     if (!d || d != display) {
         egl_error(EGL_BAD_DISPLAY);
+        return EGL_NO_IMAGE_KHR;
+    }
+    if (!initialized || !next_image) {
+        egl_error(!initialized ? EGL_NOT_INITIALIZED : EGL_BAD_ALLOC);
         return EGL_NO_IMAGE_KHR;
     }
     int texture = target == EGL_GL_TEXTURE_2D_KHR;
@@ -258,16 +265,22 @@ EGLImageKHR eglCreateImageKHR(EGLDisplay d, EGLContext ctx, EGLenum target,
 }
 
 static struct native_image *live_handle(void *handle) {
+    if (!initialized || !handle)
+        return NULL;
     for (struct native_image *i = images; i; i = i->next)
-        if (i == handle && i->handle)
+        if (i->handle == (uintptr_t)handle)
             return i;
     return NULL;
 }
 
 EGLBoolean eglDestroyImageKHR(EGLDisplay d, EGLImageKHR handle) {
     GL_GUARD;
+    if (!initialized) {
+        egl_error(EGL_NOT_INITIALIZED);
+        return EGL_FALSE;
+    }
     struct native_image *i = live_handle(handle);
-    if (!d || d != display || !i) {
+    if (!d || d != display || !i || (i->gl_slot && !texture_image_destroy(i->gl_slot))) {
         egl_error(EGL_BAD_PARAMETER);
         return EGL_FALSE;
     }
@@ -299,6 +312,25 @@ static void detach_image(unsigned texture) {
             return;
         }
     }
+}
+
+/* Called under the GL lock after the last bound context is released.
+ * Drop siblings first so any deferred XFreePixmap runs exactly once.
+ * OP_Terminate releases all remaining Mesa images on the worker. */
+static void release_display_images(void) {
+    while (siblings)
+        detach_image(siblings->texture);
+    while (images)
+        image_put(images);
+    memset(bound, 0, sizeof bound);
+    unit = 0;
+    XLockDisplay(display);
+    named = None;
+    if (changes) {
+        XFixesDestroyRegion(display, changes);
+        changes = None;
+    }
+    XUnlockDisplay(display);
 }
 
 void pixmap_replace(unsigned target) {
@@ -416,9 +448,15 @@ static void refresh_image(struct sibling *s, unsigned slot) {
 }
 
 void glEGLImageTargetTexture2DOES(GLenum target, void *handle) {
+    GL_GUARD;
     struct native_image *image = live_handle(handle);
     unsigned texture = bound[unit];
-    if (target != GL_TEXTURE_2D || !texture || !image) {
+    if (!image) {
+        /* Queue GL_INVALID_VALUE in order without detaching a live sibling. */
+        texture_image_target(0);
+        return;
+    }
+    if (target != GL_TEXTURE_2D || !texture) {
         fprintf(stderr, "EGL invalid=203\n");
         _exit(74);
     }

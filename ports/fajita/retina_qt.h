@@ -162,7 +162,7 @@ public:
         return true;
     }
 
-    void finish() {
+    void validate() {
         if (image && page->count) {
             for (unsigned i=0; i<page->count; ++i) {
                 retina_run &r = page->runs[i];
@@ -175,6 +175,11 @@ public:
             }
             memcpy(page->base, image->constBits(), RX*RY*4);
         }
+    }
+
+    // Keep the page private until the paint thread's mask is restored.
+    void publish(unsigned restore) {
+        page->flags |= restore;
         __atomic_add_fetch(&page->serial, 1, __ATOMIC_RELEASE);
         __atomic_add_fetch(&buffer->published, 1, __ATOMIC_RELEASE);
     }

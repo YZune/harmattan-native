@@ -54,6 +54,9 @@ struct ViewportPaint {
 static ViewportPaint *active;
 #ifdef WITH_RETINA
 #include "retina_qt.h"
+#elif defined(FAJITA_LINUX_739)
+#include "retina.h"
+#include "retina_cores.h"
 #endif
 
 void QGraphicsView::paintEvent(QPaintEvent *event) {
@@ -74,6 +77,9 @@ void QGraphicsView::paintEvent(QPaintEvent *event) {
     ViewportPaint current = {viewport(), false};
     ViewportPaint *previous = active;
     active = &current;
+#if defined(WITH_RETINA) || defined(FAJITA_LINUX_739)
+    unsigned restore = 0;
+#endif
 #ifdef WITH_RETINA
     RetinaSurface *outer = painting;
     painting = 0;
@@ -83,10 +89,36 @@ void QGraphicsView::paintEvent(QPaintEvent *event) {
             painting = surface;
     }
 #endif
-    paint(this, event);
+    {
+#ifdef FAJITA_LINUX_739
+        /* Only the booster knows the application's identity. Home's
+         * affinity is sampled with the other four rendering processes. */
+        typedef int (*Client)();
+        static Client settings = reinterpret_cast<Client>(dlsym(RTLD_DEFAULT, "fajita_settings_client"));
+        RasterCores::Scope scope = RasterCores::Unchanged;
+        if (!previous && settings && settings() &&
+            viewport()->size() == QSize(RX, RY) && window()->internalWinId()) {
+            scope = RasterCores::Cluster;
+#ifdef WITH_RETINA
+            if (painting)
+                scope = RasterCores::Single;
+#endif
+        }
+        RasterCores cores(restore, scope);
+#endif
+        paint(this, event);
+#ifdef WITH_RETINA
+        if (painting)
+            painting->validate();
+#endif
+    }
+#ifdef FAJITA_LINUX_739
+    if (restore & RETINA_RESTORE_FAILED)
+        fprintf(stderr, "Settings raster affinity restore failed\n");
+#endif
 #ifdef WITH_RETINA
     if (painting)
-        painting->finish();
+        painting->publish(restore);
     painting = outer;
 #endif
     active = previous;

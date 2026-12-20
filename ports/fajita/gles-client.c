@@ -555,11 +555,12 @@ void gles_egl_release_thread(void) {
     t->context_token = t->draw_token = t->read_token = 0;
 }
 
-void gles_egl_terminate(int close_channel) {
+int gles_egl_terminate(int close_channel) {
     GL_GUARD;
+    int ok = 1;
     if (channel) {
         record(OP_Terminate, 0);
-        submit();
+        ok = submit() == 1;
     }
     reset_client();
     clear_caches();
@@ -569,9 +570,10 @@ void gles_egl_terminate(int close_channel) {
 #else
     (void)close_channel;
 #endif
+    return ok;
 }
 
-/* Pass integer slots and source context tokens, never EGL handles, across the 32/64-bit boundary. */
+/* Only image and source context tokens cross the 32/64-bit boundary. */
 unsigned texture_image_create(unsigned context, unsigned texture, unsigned level,
                               unsigned preserve, unsigned *failure) {
     GL_GUARD;
@@ -588,14 +590,16 @@ unsigned texture_image_create(unsigned context, unsigned texture, unsigned level
     return slot;
 }
 
-void texture_image_destroy(unsigned slot) {
+int texture_image_destroy(unsigned slot) {
     GL_GUARD;
     record(OP_ImageDestroy, 0)->arg[0] = slot;
+    return submit() == 1;
 }
 
 void texture_image_target(unsigned slot) {
     GL_GUARD;
-    record(OP_ImageTarget, 0)->arg[0] = slot;
+    if (active_context)
+        record(OP_ImageTarget, 0)->arg[0] = slot;
 }
 
 static struct gl_packet *send_data(unsigned op, unsigned bytes, const void *data) {

@@ -95,6 +95,26 @@ class Pairing(unittest.TestCase):
         with self.assertRaises(ValueError):
             pb.replay_summary('desktop', result)
 
+    def test_replay_summary_distinguishes_home_age_and_settings_scroll(self):
+        timing = dict(scanout=dict(readbacks=15, flips=902),
+                      motion=dict(home=dict(submissions_per_second=59.53, p95_ms=18)),
+                      queue=dict(home=dict(p95_ms=34)))
+        ui = dict(frames=11, compositor=dict(renderer='FD630'), diagnostic='raster',
+                  raster=dict(fps=36.92, p95_ms=40, frames=116, doubled=115))
+        result = dict(retail_ui=ui, hardware=dict(presentation=timing),
+                      paired_return=dict(slots_unchanged=True, elapsed=100))
+        line = pb.replay_summary('retina', result)
+        self.assertIn('Home 59.53 fps, P95 interval 18 ms, P95 age 34 ms', line)
+        self.assertIn('Settings scroll 36.92 fps, P95 interval 40 ms, 115/116 at 2x', line)
+        ui['raster'].update(doubled=0, fps=55.0)
+        normal = pb.replay_summary('raster', result)
+        self.assertIn('Settings scroll 55.00 fps', normal)
+        self.assertNotIn('at 2x', normal)
+        del ui['diagnostic'], ui['raster']
+        motion = pb.replay_summary('motion', result)
+        self.assertIn('age 34 ms', motion)
+        self.assertNotIn('Settings scroll', motion)
+
     def test_replay_one_boot_only_after_full_preflight(self):
         meta, profile = self.ram_replay()
         meta['probe'] = 'appgl'

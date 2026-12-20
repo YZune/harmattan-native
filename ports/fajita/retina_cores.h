@@ -6,7 +6,8 @@
 #include "render_cores.h"
 
 // The original X server and compositor already use these four cores.
-// Apply the same limit only to the extra Qt raster work on this thread.
+// Restrict only the calling thread for the duration of one paint or
+// one extra glyph pass. A nested guard sees the restricted mask.
 // Keep restricted masks (in particular Phone's single CPU) untouched.
 class RasterCores {
     unsigned &flags;
@@ -36,16 +37,25 @@ class RasterCores {
     }
 
 public:
-    explicit RasterCores(unsigned &status) : flags(status), changed(false) {
+    enum Scope { Unchanged, Cluster, Single };
+    explicit RasterCores(unsigned &status, Scope scope = Cluster) : flags(status), changed(false) {
+        if (scope == Unchanged)
+            return;
         static const unsigned fast = mask();
         if (!fast || sched_getaffinity(0, sizeof saved, &saved) || CPU_COUNT(&saved) != 8)
             return;
+        // Keep successive full 2x Settings paints on the same fast core.
+        // Use the last one, leaving the first available for Phone.
+        unsigned selected = fast;
+        if (scope == Single)
+            while (selected & (selected - 1))
+                selected &= selected - 1;
         cpu_set_t target;
         CPU_ZERO(&target);
         for (unsigned i = 0; i < 8; ++i) {
             if (!CPU_ISSET(i, &saved))
                 return;
-            if (fast & (1u << i))
+            if (selected & (1u << i))
                 CPU_SET(i, &target);
         }
         changed = !sched_setaffinity(0, sizeof target, &target);

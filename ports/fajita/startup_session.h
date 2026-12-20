@@ -104,7 +104,8 @@ static void indicator_log(int renderer) {
             say("MPI rejected=%u bytes=%u\n", a, b);
         else if (sscanf(line, "EGL invalid=%u", &a) == 1)
             say("MPI invalid=%u\n", a);
-        else if (strstr(line, "GLES error") || strstr(line, "GLES failed") ||
+        else if (gl_image_release_failure(line) ||
+                 strstr(line, "GLES error") || strstr(line, "GLES failed") ||
                  strstr(line, "symbol lookup error") || strstr(line, "CRITICAL"))
             ++errors;
     }

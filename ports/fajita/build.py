@@ -724,6 +724,7 @@ def create(args):
         report['probe'] = probe
     if probe == 'appgl':
         report['appgl_pixels'] = True
+        report['appgl_images'] = True
     if desktop_check:
         report['desktop_check'] = True
     if apps_check:

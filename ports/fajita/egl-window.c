@@ -196,23 +196,32 @@ static void destroy_pending_resources(void) {
         }
 }
 
-static void maybe_finish_terminate(void) {
+#ifndef FAJITA_APP_GL
+static void release_display_images(void);
+#endif
+
+/* Immediate and deferred termination share one display cleanup path. */
+static EGLBoolean maybe_finish_terminate(void) {
     if (!terminate_pending)
-        return;
+        return EGL_TRUE;
     for (unsigned i = 0; i < SURFACES; ++i)
         if (surfaces[i].live)
-            return;
+            return EGL_TRUE;
     for (unsigned i = 0; i < CONTEXTS; ++i)
         if (contexts[i].live)
-            return;
+            return EGL_TRUE;
     terminate_pending = 0;
 #ifdef FAJITA_APP_GL
-    gles_egl_terminate(1);
+    int ok = gles_egl_terminate(1);
     swap_segment = -1;
     swap_validated = 0;
 #else
-    gles_egl_terminate(0);
+    release_display_images();
+    int ok = gles_egl_terminate(0);
 #endif
+    if (!ok)
+        egl_error(EGL_BAD_ACCESS);
+    return ok ? EGL_TRUE : EGL_FALSE;
 }
 
 static struct surface *new_surface(void) {
@@ -307,27 +316,9 @@ EGLBoolean eglTerminate(EGLDisplay d) {
             contexts[i].valid = 0;
             contexts[i].pending = 1;
         }
+    terminate_pending = 1;
     destroy_pending_resources();
-    for (unsigned i = 0; i < SURFACES; ++i)
-        if (surfaces[i].live) {
-            terminate_pending = 1;
-            break;
-        }
-    for (unsigned i = 0; i < CONTEXTS; ++i)
-        if (contexts[i].live) {
-            terminate_pending = 1;
-            break;
-        }
-    if (terminate_pending)
-        return EGL_TRUE;
-#ifdef FAJITA_APP_GL
-    gles_egl_terminate(1);
-    swap_segment = -1;
-    swap_validated = 0;
-#else
-    gles_egl_terminate(0);
-#endif
-    return EGL_TRUE;
+    return maybe_finish_terminate();
 }
 
 EGLBoolean eglBindAPI(EGLenum api) {
@@ -707,8 +698,7 @@ EGLBoolean eglMakeCurrent(EGLDisplay d, EGLSurface draw, EGLSurface read, EGLCon
         }
         t->context = t->draw = t->read = 0;
         destroy_pending_resources();
-        maybe_finish_terminate();
-        return EGL_TRUE;
+        return maybe_finish_terminate();
     }
     if (!initialized) {
         egl_error(EGL_NOT_INITIALIZED);
@@ -742,8 +732,7 @@ EGLBoolean eglMakeCurrent(EGLDisplay d, EGLSurface draw, EGLSurface read, EGLCon
     t->draw = (uintptr_t)draw;
     t->read = (uintptr_t)read;
     destroy_pending_resources();
-    maybe_finish_terminate();
-    return EGL_TRUE;
+    return maybe_finish_terminate();
 }
 
 EGLContext eglGetCurrentContext(void) {
@@ -795,8 +784,7 @@ EGLBoolean eglReleaseThread(void) {
     t->error = EGL_SUCCESS;
     t->api = EGL_OPENGL_ES_API;
     destroy_pending_resources();
-    maybe_finish_terminate();
-    return EGL_TRUE;
+    return maybe_finish_terminate();
 }
 
 EGLBoolean eglCopyBuffers(EGLDisplay d, EGLSurface s, EGLNativePixmapType target) {
@@ -970,6 +958,7 @@ extern void XDamageDestroy(Display *, XID);
 extern void XDamageSubtract(Display *, XID, XID, XID);
 extern int XFixesQueryVersion(Display *, int *, int *);
 extern XID XFixesCreateRegion(Display *, XRectangle *, int);
+extern void XFixesDestroyRegion(Display *, XID);
 extern XRectangle *XFixesFetchRegion(Display *, XID, int *);
 static unsigned context_token_for(EGLContext ctx) {
     struct context *c = context_of(ctx);

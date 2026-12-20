@@ -60,7 +60,7 @@ def verify(tree, meta, late):
             'wrong Office inspection')
 
 
-def check_flow(text):
+def check_flow(text, pages, when):
     labels = re.findall(r'^\[(\w+)\] PR1\.3 (Office|viewer) (\w+) rc=(\d+)$', text, re.M)
     expected = [('Office', 'owner'), ('Office', 'index')] + [('viewer', 'owner'), ('Office', 'view')]*2
     require(labels == [('OK', label, job, '0') for label, job in expected], 'incomplete Office inspection')
@@ -96,6 +96,7 @@ def check_flow(text):
     initial, first, second = times
     require(len(set(ids.values())) == 2 and first[0] == initial[0] and first[1] > initial[1]
             and second[1] == first[1] and second[0] > max(first), 'incorrect Tracker last access')
+    check_pages(pages, when, times)
     return dict(documents=2, viewers=2, recent=['Alpha.odt', 'Beta.pdf'])
 
 
@@ -138,6 +139,34 @@ PAGES = {
 }
 
 
-def check_page(key, rgb):
-    require(len(rgb) == 480*854*3 and key in PAGES and
-            sha(rgb if key.endswith('_doc') else rgb[36*1440:]) == PAGES[key], 'wrong Office page '+key)
+# PR1.3 groups these files by their Tracker UTC date. Between Shanghai
+# midnight and 08:00 the same list bears the heading "Yesterday". Keep
+# the full list, including the heading and the order, in each reference.
+YESTERDAY = {
+    'documents': '0de8646dc678324e5f78cba2e3a9ab5518740bedf37b8fd83a3e9e5d63a82510',
+    'first_list': '0de8646dc678324e5f78cba2e3a9ab5518740bedf37b8fd83a3e9e5d63a82510',
+    'office_return': '35d7044f1130e2b1255115b3c980ace79f88650f9c742e79c37ccf4fd6e4ed94',
+}
+
+
+def page_digest(key, rgb):
+    require(len(rgb) == 480*854*3 and key in PAGES, 'wrong Office capture '+key)
+    return sha(rgb if key.endswith('_doc') else rgb[36*1440:])
+
+
+def check_pages(pages, when, times):
+    require(type(when) is int and 1325376000 <= when <= 2147480000, 'missing Office session time')
+    require(pages.keys() == PAGES.keys(), 'incomplete Office pages')
+    expected = PAGES.copy()
+    for key, pair in zip(('documents', 'first_list', 'office_return'), times, strict=True):
+        # Both accesses must belong to this RAM session. Allow 60 s for
+        # startup and 150 s for the replay. Reject a split date group.
+        stamps = [int(dt.timestamp()) for dt in pair]
+        require(all(when <= t <= when+210 for t in stamps), 'Office access outside session')
+        day = (max(stamps) + 8*3600) // 86400
+        dates = {t // 86400 for t in stamps}
+        require(len(dates) == 1, 'mixed Office document dates')
+        if dates == {day-1}:
+            expected[key] = YESTERDAY[key]
+    for key, digest in expected.items():
+        require(pages[key] == digest, 'wrong Office page '+key)

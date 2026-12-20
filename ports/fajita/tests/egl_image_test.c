@@ -154,6 +154,55 @@ static int pixel_rows(void) {
     return ok && alignment_is(8);
 }
 
+/* The compositor keeps its worker across display reinitialization. Fill
+ * every slot after both immediate and deferred termination. */
+static int reopen_images(EGLDisplay d, const EGLint *config, const EGLint *attrs,
+                         EGLImageKHR stale, int defer) {
+    EGLConfig cfg = NULL;
+    EGLint n = 0;
+    if (!eglInitialize(d, NULL, NULL) || !eglChooseConfig(d, config, &cfg, 1, &n) || n != 1)
+        return 0;
+    EGLContext ctx = make_ctx(d, cfg, EGL_NO_CONTEXT);
+    EGLSurface pb = make_pb(d, cfg, 16, 16);
+    if (!ctx || !pb || !eglMakeCurrent(d, pb, pb, ctx))
+        return 0;
+    GLuint name = 0;
+    glGenTextures(1, &name);
+    make_solid_tex(name, 11, 33, 55, 255);
+    EGLClientBuffer tex = (EGLClientBuffer)(uintptr_t)name;
+    EGLImageKHR held[63];
+    for (unsigned i = 0; i < 63; ++i) {
+        held[i] = create_img(d, ctx, EGL_GL_TEXTURE_2D_KHR, tex, attrs);
+        if (!held[i] || held[i] == stale)
+            return 0;
+    }
+    if (create_img(d, ctx, EGL_GL_TEXTURE_2D_KHR, tex, attrs) != EGL_NO_IMAGE_KHR ||
+        eglGetError() != EGL_BAD_ALLOC || destroy_img(d, stale) || eglGetError() != EGL_BAD_PARAMETER)
+        return 0;
+    target_tex2d(GL_TEXTURE_2D, stale);
+    if (glGetError() != GL_INVALID_VALUE || glGetError() != GL_NO_ERROR)
+        return 0;
+    EGLImageKHR old = held[0];
+    if (!destroy_img(d, old))
+        return 0;
+    held[0] = create_img(d, ctx, EGL_GL_TEXTURE_2D_KHR, tex, attrs);
+    unsigned char px[4];
+    if (!held[0] || held[0] == old || destroy_img(d, old) || eglGetError() != EGL_BAD_PARAMETER ||
+        !read_image_pixel(held[0], px) || !pixel_eq(px, 11, 33, 55, 255))
+        return 0;
+    if (defer) {
+        if (!eglTerminate(d) || eglInitialize(d, NULL, NULL) || eglGetError() != EGL_NOT_INITIALIZED ||
+            !eglReleaseThread())
+            return 0;
+        return reopen_images(d, config, attrs, held[0], 0);
+    }
+    for (unsigned i = 0; i < 63; ++i)
+        if (!destroy_img(d, held[i]))
+            return 0;
+    return eglMakeCurrent(d, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT) &&
+           eglDestroyContext(d, ctx) && eglDestroySurface(d, pb) && eglTerminate(d);
+}
+
 int main(void) {
     Display *dpy = XOpenDisplay(NULL);
     if (!dpy) {
@@ -359,21 +408,30 @@ int main(void) {
         printf("EGLIMGTEST result=failed block=pixels\n");
         return 1;
     }
-    glBindTexture(GL_TEXTURE_2D, 0);
-    glDeleteTextures(1, &tB);
-    eglMakeCurrent(d, pbA, pbA, ctxA);
+    /* The image survives deletion of its source texture and the last
+     * context in its share group, but not display termination. */
+    img = create_img(d, ctxA, EGL_GL_TEXTURE_2D_KHR, (EGLClientBuffer)(uintptr_t)tA, attrs);
+    if (!img || !eglMakeCurrent(d, pbA, pbA, ctxA)) {
+        printf("EGLIMGTEST result=failed block=source\n");
+        return 1;
+    }
     glBindTexture(GL_TEXTURE_2D, 0);
     glDeleteTextures(1, &tA);
-    eglMakeCurrent(d, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
-    eglDestroySurface(d, pbA);
-    eglDestroySurface(d, pbA2);
-    eglDestroySurface(d, pbB);
-    eglDestroyContext(d, ctxA2);
-    eglDestroyContext(d, ctxA);
-    eglDestroyContext(d, ctxB);
-    eglTerminate(d);
+    if (!eglMakeCurrent(d, pbB, pbB, ctxB) || !eglDestroySurface(d, pbA) ||
+        !eglDestroySurface(d, pbA2) || !eglDestroyContext(d, ctxA2) || !eglDestroyContext(d, ctxA) ||
+        !read_image_pixel(img, px) || !pixel_eq(px, 255, 0, 0, 255)) {
+        printf("EGLIMGTEST result=failed block=owner\n");
+        return 1;
+    }
+    glDeleteTextures(1, &tB);
+    if (!eglMakeCurrent(d, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT) ||
+        !eglDestroySurface(d, pbB) || !eglDestroyContext(d, ctxB) || !eglTerminate(d) ||
+        !reopen_images(d, cfg_attrs, attrs, img, 1)) {
+        printf("EGLIMGTEST result=failed block=lifetime err=%x\n", (unsigned)eglGetError());
+        return 1;
+    }
     XCloseDisplay(dpy);
-    printf("EGLIMGTEST result=ok same=1 shared=1 cross=1 no_current=1 invalid=1 slots=63 restore=1 pixels=1\n");
+    printf("EGLIMGTEST result=ok same=1 shared=1 cross=1 no_current=1 invalid=1 slots=63 restore=1 pixels=1 lifetime=1\n");
     fflush(stdout);
     return 0;
 }

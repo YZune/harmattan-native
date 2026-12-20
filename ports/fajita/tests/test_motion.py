@@ -962,7 +962,8 @@ class Motion(unittest.TestCase):
         closed = logged(report+'EGL retired=unmapped window=1234\nEGL retired=absent window=1234\n')
         self.assertEqual(compositor.check_runtime(closed, True), runtime)
         for bad in ('EGL invalid=201', 'EGL invalid=204', 'EGL retired=viewable window=1234', 'EGL retired=absent window=0',
-                    'EGL retired=absent window=4294967296', 'EGL retired=unmapped window=-1'):
+                    'EGL retired=absent window=4294967296', 'EGL retired=unmapped window=-1',
+                    'GLES failed=image_release'):
             with self.assertRaises(ValueError):
                 compositor.check_runtime(logged(closed+bad+'\n'), True)
         for invalid in (panel.split('PROCESS ')[0], panel.replace('libnokiaswipeextension.so=1', 'missing=0'),

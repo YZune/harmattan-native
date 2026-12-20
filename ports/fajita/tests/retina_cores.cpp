@@ -7,7 +7,7 @@
 #include <unistd.h>
 #include "../retina.h"
 
-static unsigned mask = 255, calls;
+static unsigned mask = 255, calls, reads;
 static bool refused, bad_restore, missing;
 static int open_capacity(const char *path, int) {
     int cpu;
@@ -19,6 +19,7 @@ static int read_capacity(int cpu, char *value, size_t length) {
 }
 static int get_mask(int pid, size_t, unsigned *current) {
     assert(pid == 0);
+    ++reads;
     *current = mask;
     return 0;
 }
@@ -62,17 +63,44 @@ int main(int argc, char **) {
         assert(!calls && flags == 7);
         return 0;
     }
+    {
+        RasterCores disabled(flags, RasterCores::Unchanged);
+        assert(mask == 255 && !calls && !reads);
+    }
     mask = 16;
     paint(flags, 16);
+    mask = 240;
+    paint(flags, 240);
     assert(!calls && flags == 7);
     mask = 255;
     refused = true;
     paint(flags, 255);
     assert(calls == 1 && flags == 7);
     refused = false;
-    paint(flags, 240);
+    {
+        RasterCores frame(flags, RasterCores::Cluster);
+        assert(calls == 2 && mask == 240);
+        for (int i = 0; i < 10; ++i)
+            paint(flags, 240);
+        assert(calls == 2 && mask == 240 && flags == 7);
+    }
     assert(calls == 3 && mask == 255 && flags == (7 | RETINA_RESTORED));
+    flags = 7;
+    {
+        RasterCores high(flags, RasterCores::Single);
+        assert(calls == 4 && mask == 128);
+        paint(flags, 128);
+        assert(calls == 4 && flags == 7);
+    }
+    assert(calls == 5 && mask == 255 && flags == (7 | RETINA_RESTORED));
+    mask = 16;
+    {
+        RasterCores restricted(flags, RasterCores::Single);
+        assert(calls == 5 && mask == 16);
+    }
+    assert(calls == 5 && mask == 16);
+    mask = 255;
     bad_restore = true;
     paint(flags, 240);
-    assert(calls == 5 && (flags & RETINA_RESTORE_FAILED));
+    assert(calls == 7 && (flags & RETINA_RESTORE_FAILED));
 }

@@ -281,6 +281,49 @@ static void pbuffers(struct gles_store *s) {
     assert(gles_context_close(s, B, false, &driver, release) == SUCCESS);
 }
 
+static unsigned image_name, image_error, image_calls, image_releases;
+static unsigned char image_data;
+
+static struct created_image new_image(uint32_t ctx, uint32_t real, uint32_t level, uint32_t keep) {
+    assert(ctx == B && real == image_name && level == 3 && keep == 1);
+    ++image_calls;
+    return (struct created_image){image_error ? NULL : &image_data, image_error};
+}
+
+static bool release_image(void *native) {
+    assert(native == &image_data);
+    return ++image_releases != 1;
+}
+
+static void images(struct gles_store *s) {
+    enum { BAD_PARAMETER = 0x300c };
+    assert(gles_context_open(s, A, 0) && gles_context_open(s, B, A));
+    image_name = gles_bind(s, A, OBJ_TEXTURE, 42, TEX, 0, false, false).real;
+    assert(image_name);
+    assert(gles_image_create(s, C, 42, 3, 1, new_image).error == BAD_CONTEXT);
+    assert(gles_image_create(s, B, 0, 3, 1, new_image).error == BAD_PARAMETER);
+    assert(gles_image_create(s, B, 42, 32, 1, new_image).error == BAD_PARAMETER);
+    assert(gles_image_create(s, B, 42, 3, 2, new_image).error == BAD_PARAMETER);
+    assert(!image_calls && !gles_image(s, 0));
+    image_error = SUCCESS; /* null image without a vendor error */
+    assert(gles_image_create(s, B, 42, 3, 1, new_image).error == BAD_PARAMETER);
+    image_error = LOST;
+    assert(gles_image_create(s, B, 42, 3, 1, new_image).error == LOST);
+    image_error = 0;
+    struct mapped_object item = gles_image_create(s, B, 42, 3, 1, new_image);
+    assert(!item.error && item.real && image_calls == 3);
+    assert(!gles_image_destroy(s, item.real, release_image));
+    assert(gles_image(s, item.real) == &image_data);
+    assert(gles_image_destroy(s, item.real, release_image));
+    struct mapped_object next = gles_image_create(s, B, 42, 3, 1, new_image);
+    assert(next.real && next.real != item.real && !gles_image_destroy(s, item.real, release_image));
+    assert(gles_context_close(s, B, false, &driver, release) == SUCCESS);
+    assert(gles_context_close(s, A, false, &driver, release) == SUCCESS);
+    assert(gles_image(s, next.real) == &image_data);
+    assert(gles_image_release_all(s, release_image) && !gles_image(s, next.real));
+    assert(gles_image_release_all(s, release_image) && image_releases == 3);
+}
+
 int main(void) {
     struct gles_store *s = gles_store_new();
     assert(s && !gles_context_open(s, B, A));
@@ -293,6 +336,7 @@ int main(void) {
     vertices(s);
     buffers(s);
     pbuffers(s);
+    images(s);
     gles_store_free(s);
     return 0;
 }

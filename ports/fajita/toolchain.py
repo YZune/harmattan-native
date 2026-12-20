@@ -183,10 +183,9 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
         for source, name in adapters:
             extra = ()
             options = [f'-DPLAYLIST_STEM="{PLAYLIST_STEM}"'] if source == 'playlist' else []
-            if source == 'raster' and '-DWITH_RETINA=1' in flags:
-                options.append('-DWITH_RETINA=1')
-            if source == 'raster' and '-DPROBE_DENSITY=1' in flags:
-                options.append('-DPROBE_DENSITY=1')
+            if source == 'raster':
+                options.extend(flag for flag in ('-DWITH_RETINA=1', '-DPROBE_DENSITY=1',
+                                                '-DFAJITA_LINUX_739=1') if flag in flags)
             if source == 'paint':
                 if '-DWITH_MCOMPOSITOR=1' in flags:
                     options.append('-DWITH_MCOMPOSITOR=1')

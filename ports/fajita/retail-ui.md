@@ -224,6 +224,34 @@ For a separate comparison, a temporary instrumented image alternated the previou
 
 Individual updated runs ranged from 32.1 to 53.4 fps. A separate boot without the comparison switch passed the raster diagnostic at 36.9 fps and 35 ms P95, with 2× text in all 115 changed frames. Calculator and Settings retained their original 2× reference checks. These are completed display writes during scripted input. Keep the original [motion checks](mcompositor.md) and check visibility and touch separately.
 
+#### Settings scroll on Linux 7.3.9
+
+In a separate 2× trace, 55 of 104 Qt paints started and ended on different CPU clusters. Median paint time was 20.88 ms. The median interval between paints was 31.97 ms, and there was no compositor swap during the scroll. The [adapter](raster.cpp) uses the original booster's Settings identity to apply a [temporary CPU mask](retina_cores.h) once around the outer full-size paint. Nested 2× passes inherit it. The adapter restores and verifies the previous mask before publishing the page. Home, Maliit and Phone keep their existing scheduling.
+
+Two temporary RAM diagnostics each ran eight 3.2 s scrolls in the same Settings process in ABBA BAAB order. A used the previous affinity policy. B limited each full paint to the four performance cores. Both used the same display schedule. Each frame count and duration matched its own sequence of completed flips. The table pools the intervals of four scrolls per policy and excludes the ninth scroll and the separate mid-drag capture.
+
+| Grid | Policy | Frames/s | P95 interval | Intervals over 25 ms |
+|---|---|---:|---:|---:|
+| 1× | A | 50.51 | 33 ms | 19.68% |
+| 1× | B | 58.17 | 19 ms | 3.28% |
+| 2× | A | 33.80 | 40 ms | 80.71% |
+| 2× | B | 48.02 | 34 ms | 26.33% |
+
+The adapter restored the mask after all 762 ordinary and 626 double-resolution B paints. All 424 A and 604 B changed pages on the 2× grid carried double-resolution text. Individual 2× B scrolls still varied from 37.27 to 58.27 frames/s.
+
+A further eight 2× scrolls compared restoring the mask before validating the pixels with keeping it through validation and the backing copy. Including those steps increased the pooled rate from 46.63 to 55.30 frames/s, with P95 falling from 34 to 32 ms and long intervals from 30.36% to 8.95%. All 587 and 697 changed pages respectively used 2× text. The latter policy, retained here, ranged from 44.34 to 59.37 frames/s. A separate row-copy experiment changed 49.75 to 48.55 frames/s with P95 unchanged at 34 ms, so the adapter retains the existing copy.
+
+During nine consecutive 2× scrolls with that four-core mask, the slowest and fastest segments ran at 32.93 and 59.27 frames/s. The median time between X11 reads of changed frames was 31.98 and 16.80 ms respectively. From read completion to flip the medians were 8.20 and 13.72 ms. The long waits occurred before the display bridge received the new content.
+
+Two additional 2× trials alternated the four performance cores (A) with one performance core for each paint (B). One used CPU 7 in ABBA BAAB order, the other CPU 6 in BAAB ABBA order. The pooled rates rose from 48.95 to 55.29 and from 46.15 to 52.45 frames/s. Across the 16 segments the time from selecting the mask through validation averaged 12.45 ms on A and 11.23 ms on B. The sampled performance cluster frequencies also differed, averaging 1,254 and 1,345 MHz. These samples cannot isolate the cost of migration alone.
+
+| Paint policy | Paints ending on a different core | Pooled frames/s | P95 interval | Intervals over 25 ms | 2× pages |
+|---|---:|---:|---:|---:|---:|
+| Four cores | 126/1,236 | 47.55 | 34 ms | 332/1,189 | 1,194/1,197 |
+| One core | 0/1,413 | 53.87 | 33 ms | 160/1,349 | 1,357/1,357 |
+
+The final policy allows all four performance cores during ordinary Settings paints. When a 2× page is open for painting it selects the last core in that mask, separate from the first core used by Phone. A previously restricted thread keeps its mask. No process-wide frequency or scheduler setting changes. With the timing probes removed, nine consecutive 2× scrolls ranged from 40.52 to 59.28 frames/s, with a median of 54.73 and a pooled rate of 53.08. All 1,505 changed pages retained 2× text. The pooled P95 interval was still 33 ms.
+
 ### Double-resolution stills
 
 Use `--probe density` for both build and capture verification. Qt 4 on this desktop normally paints one pixel per logical unit. Once that image has reached the panel driver, the driver cannot recover glyph outlines. In this diagnostic only, the [raster adapter](density_view.h) asks the original Qt view to paint a 1× control and a 960 × 1708 portrait image on its own GUI thread. X, layout, theme inputs, hit targets and Swipe coordinates remain unchanged.

@@ -189,6 +189,17 @@ class Desktop(unittest.TestCase):
             with self.subTest(text=bad), self.assertRaises(ValueError):
                 ui.check_desktop_services(bad, fixtures=True)
 
+    def test_desktop_failure_identifies_the_original_service_and_status(self):
+        policy = 'POLICY input=1 manager=1 context=1\nEXIT media-service=0\n'
+        for name, status in (('tracker-store', 139), ('tracker-miner-fs', 0), ('media-service', 1)):
+            with self.subTest(service=name), self.assertRaisesRegex(
+                    ValueError, f'^{name} exited with status {status}$'):
+                ui.check_desktop_services(policy + f'EXIT {name}={status}\n', fixtures=False)
+        for status in ('', '00', '0 trailing text', 'untrusted'):
+            with self.subTest(status=status), self.assertRaisesRegex(
+                    ValueError, '^invalid media-service exit status$'):
+                ui.check_desktop_services(policy + f'EXIT media-service={status}\n', fixtures=False)
+
     def test_desktop_clients_must_have_pinned_service_and_desktop_entries(self):
         services = {'office-tools': 'officetools', 'feedreader': 'FeedReader', 'search': 'maemo.meegotouch.ContentSearch', 'music-suite': 'musicsuite', 'camera-ui': 'maemo.CameraService',
                     'call-history': 'telephony.callhistory', 'video-suite': 'videosuite', 'accounts-ui': 'AccountsUI'}

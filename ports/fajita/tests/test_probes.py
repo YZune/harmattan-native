@@ -66,11 +66,45 @@ class ProbeTests(unittest.TestCase):
         self.assertEqual(set(office.PAGES), set(probes.OFFICE_ROLES))
         self.assertEqual(office.PAGES['documents'], office.PAGES['first_list'])
         self.assertEqual(len(set(office.PAGES.values())), 4)
+        blank = bytes(854*1440)
         for key in office.PAGES:
-            self.assertRaises(ValueError, office.check_page, key, bytes(854*1440))
+            digest = office.page_digest(key, blank)
+            self.assertNotIn(digest, (*office.PAGES.values(), *office.YESTERDAY.values()))
+            # Only the three lists exclude the live clock.
+            changed = office.page_digest(key, b'!' + blank[1:])
+            self.assertEqual(changed != digest, key.endswith('_doc'))
+            self.assertNotEqual(office.page_digest(key, blank[:-1] + b'!'), digest)
+            self.assertRaises(ValueError, office.page_digest, key, blank[:-1])
+        self.assertRaises(ValueError, office.page_digest, 'missing', blank)
+
+    def test_office_section_follows_the_session_clock_and_tracker_day(self):
+        import office
+        from datetime import datetime
+        for stamp, previous in (('2026-12-31T15:59:59Z', False), ('2026-12-31T16:00:00Z', True),
+                                ('2026-12-31T23:59:59Z', True), ('2027-01-01T00:00:00Z', False)):
+            dt = datetime.fromisoformat(stamp)
+            when = int(dt.timestamp())
+            pages = office.PAGES | office.YESTERDAY if previous else office.PAGES
+            with self.subTest(stamp=stamp):
+                office.check_pages(pages, when, [[dt, dt]]*3)
+                for key in office.PAGES:
+                    other = office.PAGES[key] if previous else office.YESTERDAY.get(key)
+                    if key.endswith('_doc'):
+                        other = pages['documents']
+                    self.assertRaises(ValueError, office.check_pages, pages | {key: other}, when, [[dt, dt]]*3)
+                for invalid in (None, when+1, when-211):
+                    self.assertRaises(ValueError, office.check_pages, pages, invalid, [[dt, dt]]*3)
+        before = datetime.fromisoformat('2026-12-31T23:59:59Z')
+        after = datetime.fromisoformat('2027-01-01T00:00:00Z')
+        self.assertRaisesRegex(ValueError, 'mixed Office document dates', office.check_pages,
+                               office.PAGES, int(before.timestamp()), [[before, after]]*3)
+        self.assertRaisesRegex(ValueError, 'incomplete Office pages', office.check_pages,
+                               office.YESTERDAY, int(before.timestamp()), [[before, before]]*3)
 
     def test_office_keeps_the_index_and_two_separate_viewers(self):
         import office
+        from datetime import datetime
+        when = int(datetime.fromisoformat('2026-12-17T09:32:00Z').timestamp())
         def query(phase, odt, pdf):
             return (f'[OK] PR1.3 Office {phase} rc=0\nResults:\n'
                     f'  51, Alpha.odt, application/vnd.oasis.opendocument.text, 2026-12-17T09:32:{odt}Z\n'
@@ -85,14 +119,17 @@ class ProbeTests(unittest.TestCase):
                  'WM office=first_doc pid=22\nWM office=first_list pid=21\n' +
                  service('viewer', 23) + query('view', 45, 23) +
                  'WM office=second_doc pid=23\nWM office=office_return pid=21\n')
-        self.assertEqual(office.check_flow(good)['recent'], ['Alpha.odt', 'Beta.pdf'])
+        self.assertEqual(office.check_flow(good, office.PAGES, when)['recent'], ['Alpha.odt', 'Beta.pdf'])
+        late = good.replace('T09:', 'T16:')
+        self.assertRaises(ValueError, office.check_flow, late, office.PAGES, when+7*3600)
+        self.assertEqual(office.check_flow(late, office.PAGES | office.YESTERDAY, when+7*3600)['viewers'], 2)
         for old, new in (('Office index', 'Office view'), ('OfficePdf pid=22', 'OfficePdf pid=23'),
                          ('\n22\n', '\n21\n'), ('  52,', '  51,'), ('application/pdf', 'text/plain'),
                          ('first_list pid=21', 'first_list pid=22'), ('second_doc pid=23', 'second_doc pid=21'),
                          ('rc=0', 'rc=2'), (':45Z', ':10Z'), (':23Z', ':10Z'),
                          ('  51, Alpha', '  49, Alpha'), ('\n\n', '\n  extra\n\n')):
             with self.subTest(change=old), self.assertRaises(ValueError):
-                office.check_flow(good.replace(old, new, 1))
+                office.check_flow(good.replace(old, new, 1), office.PAGES, when)
 
     def test_office_samples_exist_only_in_the_office_replay(self):
         from types import SimpleNamespace

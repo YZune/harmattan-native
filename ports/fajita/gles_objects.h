@@ -7,7 +7,8 @@
 /* Private ABI between gles-worker.c and gles/lib.rs. The worker owns one
  * non-null store on its dispatch thread. Calls are synchronous, non-reentrant
  * and never expose a pointer to an entry. Mesa callbacks must not re-enter
- * the store. They execute only with the corresponding EGL context. */
+ * the store. GL operations use the corresponding context. EGL image
+ * creation names its source explicitly and release needs only the display. */
 struct gles_store;
 enum { OBJ_TEXTURE, OBJ_RENDERBUFFER, OBJ_FRAMEBUFFER, OBJ_BUFFER };
 enum { SLOT_ARRAY = 16, SLOT_ELEMENT = 17 };
@@ -37,6 +38,18 @@ void gles_store_free(struct gles_store *);
 uint32_t gles_context_open(struct gles_store *, uint32_t context, uint32_t share);
 uint32_t gles_context_close(struct gles_store *, uint32_t context, bool terminate,
                             const struct pbuffer_ops *, release_buffer_fn);
+/* Mesa owns the opaque native image. Only its token crosses the wire.
+ * A failed create returns a null pointer and the vendor EGL status.
+ * Release all images before freeing the store, even after disconnection. */
+struct created_image { void *native; uint32_t error; };
+typedef struct created_image (*create_image_fn)(uint32_t context, uint32_t real,
+                                                 uint32_t level, uint32_t preserve);
+typedef bool (*release_image_fn)(void *);
+struct mapped_object gles_image_create(struct gles_store *, uint32_t context, uint32_t texture,
+                                       uint32_t level, uint32_t preserve, create_image_fn);
+void *gles_image(const struct gles_store *, uint32_t token);
+bool gles_image_destroy(struct gles_store *, uint32_t token, release_image_fn);
+bool gles_image_release_all(struct gles_store *, release_image_fn);
 bool gles_pbuffer_create(struct gles_store *, uint32_t surface, uint32_t width, uint32_t height);
 bool gles_pbuffer_destroy(struct gles_store *, uint32_t surface, const struct pbuffer_ops *);
 uint32_t gles_pbuffer_retire(struct gles_store *, uint32_t context, uint32_t surface,

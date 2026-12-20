@@ -607,7 +607,8 @@ def replay_arguments(meta, build, capture, rootfs, expected):
 def replay_summary(case, result):
     """Summarise the offline verifier's completed checks without private IDs."""
     ui = result['retail_ui']
-    scanout = result['hardware']['presentation']['scanout']
+    timing = result['hardware']['presentation']
+    scanout = timing['scanout']
     returned = result['paired_return']
     probe = retail_ui.REPLAY_739[case].get('probe')
     require(returned['slots_unchanged'] and ui.get('diagnostic') == probe,
@@ -618,9 +619,21 @@ def replay_summary(case, result):
             'missing or mismatched diagnostic members')
     if members:
         kind += ' (' + ', '.join(members) + ')'
+    metrics = ''
+    home = timing.get('motion', {}).get('home')
+    queue = timing.get('queue', {}).get('home')
+    if home and queue:
+        metrics += (f"Home {home['submissions_per_second']:.2f} fps, "
+                    f"P95 interval {home['p95_ms']} ms, P95 age {queue['p95_ms']} ms, ")
+    if probe == 'raster' and 'raster' in ui:
+        scroll = ui['raster']
+        metrics += (f"Settings scroll {scroll['fps']:.2f} fps, "
+                    f"P95 interval {scroll['p95_ms']} ms, ")
+        if case == 'retina':
+            metrics += f"{scroll['doubled']}/{scroll['frames']} at 2x, "
     return (f"Verified 7.3.9 {case} {kind}, {ui['compositor']['renderer']}, "
             f"{ui['frames']} images, {scanout['readbacks']} readbacks, {scanout['flips']} flips, "
-            f"A/B unchanged, {returned['elapsed']} s on device")
+            f"{metrics}A/B unchanged, {returned['elapsed']} s on device")
 
 
 def main(argv=None):

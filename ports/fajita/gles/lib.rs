@@ -14,7 +14,9 @@ mod tests;
 
 use alloc::alloc::{Layout, alloc};
 use alloc::boxed::Box;
+use core::ffi::c_void;
 use core::ptr;
+use objects::images::{self, Image};
 use objects::pbuffers::{self, Driver, Planes, SurfaceId, Target};
 use objects::pixels::Rect;
 use objects::vertices::{Draw, Elements, Format, Input, Pointer};
@@ -79,6 +81,58 @@ pub unsafe extern "C" fn gles_store_free(p: *mut Store) {
 }
 
 const EGL_SUCCESS: u32 = 0x3000;
+
+#[repr(C)]
+pub struct CreatedImage {
+    native: *mut c_void,
+    error: u32,
+}
+
+type CreateImage = extern "C" fn(u32, u32, u32, u32) -> CreatedImage;
+type ReleaseImage = extern "C" fn(*mut c_void) -> bool;
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gles_image_create(
+    store: &mut Store,
+    context: u32,
+    name: u32,
+    level: u32,
+    preserve: u32,
+    create: CreateImage,
+) -> Mapping {
+    let result = store.create_image(ContextId(context), name, level, preserve, |real| {
+        let image = create(context, real, level, preserve);
+        Image::new(image.native).ok_or(images::Error::Native(image.error))
+    });
+    let error = match result {
+        Ok(token) => {
+            return Mapping {
+                real: token,
+                error: 0,
+            };
+        }
+        Err(images::Error::BadContext) => 0x3006,
+        Err(images::Error::Allocation) => 0x3003,
+        Err(images::Error::BadParameter | images::Error::Native(0 | EGL_SUCCESS)) => 0x300c,
+        Err(images::Error::Native(code)) => code,
+    };
+    Mapping { real: 0, error }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gles_image(store: &Store, token: u32) -> *mut c_void {
+    store.image(token).map_or(ptr::null_mut(), Image::as_ptr)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gles_image_destroy(store: &mut Store, token: u32, release: ReleaseImage) -> bool {
+    store.destroy_image(token, |ptr| release(ptr.as_ptr()))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gles_image_release_all(store: &mut Store, release: ReleaseImage) -> bool {
+    store.release_images(|ptr| release(ptr.as_ptr()))
+}
 
 fn egl_status(error: pbuffers::Error) -> u32 {
     match error {

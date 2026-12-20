@@ -105,6 +105,14 @@ One Motion replay had an 18 ms Home flip interval at P95 but its P95 frame age w
 
 In a separate Motion diagnostic the Home interval remained 18 ms at P95, P95 age was 26 ms and blocking accounted for 0.17% of the pan. All 183 pan frames matched their active pages. For each replay with a trace, [verify](linux739.py) that page n has completed by the end of the X11 read for page n+2. The [host test](tests/scanout.c) holds a framebuffer write until the producer waits for space. It also checks that readback drains both slots on both kernels.
 
+### Home pan after a late flip
+
+The Motion replay at `493ceb7` had an 18 ms P95 flip interval and a 33 ms P95 frame age. Replaying the same executables gave 29 ms. Across all 23 accepted pans in each of `996b2de` and `493ceb7`, the median of the P95 ages rose from 26 to 27 ms. Neither set had compositor swaps inside the measured pan. After a late flip, X11 could return the next read more than 8 ms before the preceding page completed. A fixed 60 Hz poll could retain this lead for 94 consecutive frames.
+
+During a forwarded drag, [adjust the next poll](presentation.h) only after a changed frame has filled the two scanout slots. Use the last completed flip plus two refresh intervals, less 8 ms. Move the deadline later by at most 4 ms per step and keep the fractional clock. The bridge still processes input during the wait. Keep the queue order, the source timestamps and the original [motion limits](mcompositor.md#what-qualifies-as-a-pass).
+
+Two temporary 7.3.9 images ran the same eight extra pans in ABBA BAAB and BAAB ABBA order. A kept the fixed poll. B used the adjustment above. All 16 windows matched the page traces. The mean of the eight per-pan P95 ages fell from 24.38 to 20.50 ms. The mean rate was 59.59 and 59.62 changed frames/s respectively. Intervals over 25 ms accounted for 9/1,479 and 10/1,481. The longest run of reads returning at least 8 ms before the previous flip fell from 45 to 3. A separate comparison allowing only 4 ms of lead had 24 long intervals in 1,468 under B, so the bridge keeps the larger margin.
+
 ## MCE touch activity
 
 The [ARM32 input driver](mode-input.c) exposes two private input streams to PR1.3 MCE. It writes whole event and SYN_REPORT pairs. MCE reads one 16-byte record at a time and pauses touchscreen monitoring between reads. In a 7.3.9 Settings diagnostic, the kernel FIFO was empty 169 ms after the last release. The GLib channel still delivered records after 1.56, 8.00 and 9.56 seconds, then delivered another record as the screen dimmed. Standby arrived at 30.15 seconds, after the fixed 27.24-second check. In another run dimming was immediately followed by activity and the lock took 51.21 seconds.

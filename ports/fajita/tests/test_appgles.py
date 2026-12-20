@@ -192,6 +192,35 @@ class AppGLTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 appgles.verify(tree, dict(meta, appgl_pixels=flag), None)
 
+    def test_image_lifetime_matches_the_client_and_completed_receipt(self):
+        files = {'bin/xbridge': b'WM appgl=', 'init': b'/run/appgl-viewed',
+                 'bin/appgl-test': b'\x7fELF\x01 libGLESv2.so APPGLTEST result=ok pvrtc',
+                 'bin/egl-image-test': b'\x7fELF\x01 EGLIMGTEST result=ok restore=1 pixels=1 lifetime=1'}
+        tree = SimpleNamespace(rows=files, resolve=files.__getitem__)
+        previous = dict(probe='appgl', hardware=dict(desktop=True), appgl_pixels=True)
+        current = dict(previous, appgl_images=True)
+        appgles.verify(tree, current, None)
+        for bad in (previous, dict(current, appgl_images=1), dict(current, appgl_images=False),
+                    dict(current, probe='raster'), {k: v for k, v in current.items() if k != 'appgl_pixels'}):
+            with self.assertRaises(ValueError):
+                appgles.verify(tree, bad, None)
+        files['bin/egl-image-test'] = files['bin/egl-image-test'].removesuffix(b' lifetime=1')
+        with self.assertRaises(ValueError):
+            appgles.verify(tree, current, None)
+        appgles.verify(tree, previous, None)
+        old = self.flow_text().replace('EGLIMG EGLIMGTEST', 'EGLIMG EGL live_pixmap=1\nEGLIMG EGLIMGTEST')
+        old = old.replace('slots=63 restore=1', 'slots=63 restore=1 pixels=1')
+        new = old.replace('pixels=1', 'pixels=1 lifetime=1')
+        self.assertEqual(appgles.check_flow(new, pixels=True, images=True), dict(appgl=41))
+        for bad in (old, new.replace('lifetime=1', 'lifetime=0'), new.replace('slots=63', 'slots=62'),
+                    new.replace(' pixels=1', ''), new.replace('lifetime=1', 'lifetime=1 lifetime=1')):
+            with self.assertRaises(ValueError):
+                appgles.check_flow(bad, pixels=True, images=True)
+        with self.assertRaises(ValueError):
+            appgles.check_flow(new, pixels=True)
+        with self.assertRaises(ValueError):
+            appgles.check_flow(self.flow_text(), images=True)
+
     def test_gles_api_covers_application_entry_points(self):
         with tempfile.TemporaryDirectory() as tmp:
             gles_api.generate(tmp)
