@@ -106,10 +106,60 @@ static int send_row(int n) {
     return show((struct rows){n, n+1}, 0, frame_us());
 }
 
+#ifdef FAJITA_LINUX_739
+#include "../ime_deadline.h"
+
+/* The same two input deadlines are exercised with real XDamage in observer.h. */
+static void check_input_deadlines(void) {
+    struct ime_deadlines q = {0};
+    const long tick = 123456000;
+    const unsigned stamp = tick / 1000;
+    ime_update(&q, stamp);
+    assert(ime_budget(&q, tick + 1200, tick, 12) == 10800);
+    assert(!ime_budget(&q, tick + 1300, tick, 12));
+    ime_update(&q, stamp);
+    assert(ime_budget(&q, tick + 1200, tick - 10000, 12) == 800);
+    ime_update(&q, stamp);
+    assert(!ime_budget(&q, tick + 12000, tick + 7000, 12));
+    ime_update(&q, stamp);
+    assert(!ime_budget(&q, tick - 100, tick - 200, 12));
+    ime_update(&q, stamp);
+    assert(!ime_budget(&q, tick + 500, tick - 12000, 12));
+
+    /* Two updates before the first free slot. A third at the next slot
+     * may not restart either deadline. Do not re-arm on extra rectangles. */
+    ime_update(&q, stamp);
+    ime_update(&q, stamp + 11);
+    assert(!ime_budget(&q, tick + 13500, tick + 13000, 12));
+    ime_update(&q, stamp + 30);
+    ime_update(&q, stamp + 31);
+    assert(!ime_budget(&q, tick + 31500, tick + 31000, 12));
+    assert(ime_budget(&q, tick + 32000, tick + 31000, 12) == 10000);
+    assert(!ime_budget(&q, tick + 33000, tick + 31000, 12));
+    ime_update(&q, stamp + 35);
+    ime_update(&q, stamp + 35);
+    assert(ime_budget(&q, tick + 37000, tick + 36000, 12) == 10000);
+    assert(!ime_budget(&q, tick + 38000, tick + 36000, 12));
+
+    if (sizeof(long) == 8) {
+        ime_update(&q, UINT32_MAX);
+        assert(ime_budget(&q, 4294967296500L, 4294967296000L, 12) == 10500);
+        ime_update(&q, UINT32_MAX - 2);
+        ime_update(&q, 1);
+        assert(ime_budget(&q, 4294967297500L, 4294967297000L, 12) == 7500);
+        assert(ime_budget(&q, 4294967300500L, 4294967299000L, 12) == 8500);
+        assert(!ime_budget(&q, 4294967301000L, 4294967300000L, 12));
+    }
+}
+#endif
+
 int main(int argc, char **argv) {
     assert(argc == 2);
     alarm(5);
     producer = pthread_self();
+#ifdef FAJITA_LINUX_739
+    check_input_deadlines();
+#endif
     if (!strcmp(argv[1], "cpu")) {
         gpu_off = 1;
         assert(send_row(4) && panel[4] == 4 && !submits);
@@ -152,8 +202,19 @@ int main(int argc, char **argv) {
 #if defined(FAJITA_LINUX_739) && defined(DESKTOP_CHECK)
             if (!strcmp(argv[1], "observe")) {
                 pthread_mutex_unlock(&gate);
-                keyboard_until = frame_us() / 1000 + 1000;
+                long start = frame_us();
+                assert(keyboard_wait_us(start) < 0);
+                keyboard_until = start / 1000 + 1000;
+                keyboard_observed(start);
+                /* A poll, a full queue and repaint pacing must share
+                 * the original sample deadline, including the X read. */
+                assert(keyboard_wait_us(start) == 2000);
+                assert(keyboard_wait_us(start + 1100) == 900);
+                assert(keyboard_wait_us(start + 1900) == 100);
+                assert(keyboard_wait_us(start + 2200) == 0);
+                assert(keyboard_wait_us(keyboard_until * 1000) < 0);
                 assert(prepare_source_read(0) && sampled == 1 && totals.block_us > 0);
+                assert(keyboard_wait_us(frame_us()) < 0);
                 assert(prepare_source_read(1) && panel[2] == 2 && panel[3] == 3);
                 stop_writer();
                 return 0;

@@ -1,7 +1,7 @@
 /* A Contacts repaint can reach X11 while the compositor is still importing
  * the input surface. Use the same redraw deadline as asynchronous touch.
  * Do not inspect pixels or redirect the input window. */
-#include <stdint.h>
+#include "ime_deadline.h"
 
 static struct {
     Window window;
@@ -9,8 +9,8 @@ static struct {
     int opcode, error_base;
     unsigned long request;
     XID resource;
-    int gone, pending;
-    Time changed;
+    int gone;
+    struct ime_deadlines paints;
     unsigned changes, waits;
     long budget_us, elapsed_us;
 } ime;
@@ -41,7 +41,7 @@ static void watch_ime(Window w) {
         XSync(watch, False);
     }
     ime.window = w;
-    ime.pending = 0;
+    ime.paints.pending = 0;
     ime.damage = None;
     if (w) {
         ime.gone = 0;
@@ -63,8 +63,7 @@ static Bool ime_event(Display *connection, XEvent *e, XPointer unused) {
 }
 
 static void record_ime(const XEvent *e) {
-    ime.changed = ((const XDamageNotifyEvent *)e)->timestamp;
-    ime.pending = 1;
+    ime_update(&ime.paints, ((const XDamageNotifyEvent *)e)->timestamp);
     ++ime.changes;
 }
 
@@ -74,19 +73,4 @@ static void collect_ime(void) {
     XEvent e;
     while (XCheckIfEvent(watch, &e, ime_event, NULL))
         record_ime(&e);
-}
-
-static long ime_budget(long now, long last) {
-    if (!ime.pending)
-        return 0;
-    ime.pending = 0;
-    /* Xorg timestamps use the low 32 bits of monotonic milliseconds.
-     * Ignore an old or future event, including across a clock wrap. */
-    uint32_t age = (uint32_t)(now / 1000) - (uint32_t)ime.changed;
-    const long limit = ASYNC_REDRAW_MS * 1000;
-    if (age >= ASYNC_REDRAW_MS || last <= 0 || now < last || now - last >= limit)
-        return 0;
-    long since_damage = age * 1000 + now % 1000;
-    long since_write = now - last;
-    return limit - (since_damage > since_write ? since_damage : since_write);
 }

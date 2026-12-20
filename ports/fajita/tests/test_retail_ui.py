@@ -347,6 +347,19 @@ class RetailUI(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, r'failed \(unknown\) before the first frame$'):
             ui.check_replay_progress('UI_TEST failed=unexpected extra text\n')
 
+    def test_late_standby_is_reported_but_never_passes_the_checkpoint(self):
+        frame = 'UI_TEST image=9 label=short_timeout front=duicontrolpanel.launch\n'
+        stop = 'UI_TEST failed=idle-standby\n'
+        lock = ('LOCK mode=locked delay=15\nLOCK request=1\n'
+                'LOCK visible=1 opens=2 closes=1\n')
+        standby = 'STANDBY request=1 cause=mode\nSTANDBY visible=1\n'
+        with self.assertRaisesRegex(ValueError, r'failed \(idle-standby\).*standby reported after stop$'):
+            ui.check_replay_progress(frame+stop+lock+'DSP accel samples=1025\n'+standby)
+        for tail in (lock, standby, standby+lock, lock.replace('15', '30')+standby,
+                     lock+'LOCK request=0\n'+standby, 'UI_TEST failed=other\n'+lock+standby):
+            with self.assertRaisesRegex(ValueError, r'failed \(idle-standby\).* \(short_timeout\)$'):
+                ui.check_replay_progress(lock+standby+frame+stop+tail)
+
     def test_unlock_must_clear_sysuid_before_menu_or_app_input(self):
         image = ('UI_TEST image=2 label=unlocked front=home window=1200002 '
                  'lock=0 phase=0 hash=1bab23ef\n')
@@ -713,6 +726,20 @@ class RetailUI(unittest.TestCase):
                 ui.check_render(label, black)
         with self.assertRaisesRegex(ValueError, 'portrait size'):
             ui.check_render('home', black[:-3])
+
+    def test_standby_clock_reports_counts_without_relaxing_either_limit(self):
+        def clock(pixels):
+            return b'\xff' * (3*pixels) + bytes(3*(480*854-pixels))
+
+        with self.assertRaisesRegex(ValueError, r'clock standby .*bright=0\b'):
+            ui.check_render('standby', clock(0))
+        with self.assertRaisesRegex(ValueError, r'clock single .*bright=1299\b'):
+            ui.check_render('single', clock(1299))
+        ui.check_render('standby', clock(1300))
+        limit = 480*854//20
+        ui.check_render('single', clock(limit))
+        with self.assertRaisesRegex(ValueError, 'clock single'):
+            ui.check_render('single', clock(limit+1))
 
     def test_untrusted_payload_cannot_select_a_different_hardware_mode(self):
         for option in ('wifi', 'usb_network', 'scan_only', 'driver_only', 'connection_only',

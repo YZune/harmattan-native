@@ -18,7 +18,7 @@ Settings and application databases remain in RAM. Calls, camera and system suspe
 
 ## Check the source offline
 
-Run from the repository root with Python 3.12 or newer and a host C compiler. These checks need no firmware, SDK, USB connection or running display server.
+Run from the repository root with Python 3.12 or newer, Git, a host C compiler and Rust with its host standard library. These checks need no firmware, SDK, USB connection or running display server. The [GLES edit cycle](ports/fajita/gles.md) also compiles the ARM64 library for the Linux 7.3.9 RAM desktop.
 
 ```sh
 python3 -B -m unittest discover -s ports/fajita/tests -p 'test_*.py' -v

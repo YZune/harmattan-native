@@ -430,20 +430,29 @@ static void observe_keyboard_scene(void);
 #endif
 
 #ifdef FAJITA_LINUX_739
-static void pace_ime(void) {
-    if (!ime.damage || output.produced == output.retired)
+static void pace_ime(int may_wait) {
+    if (!ime.damage)
         return;
     collect_ime();
+    if (!may_wait || output.produced == output.retired) {
+        /* This read consumes the pending paints even when it cannot wait. */
+        ime.paints.pending = 0;
+        return;
+    }
     long start = frame_us();
-    long budget = ime_budget(start, last_write);
+    long budget = ime_budget(&ime.paints, start, last_write, ASYNC_REDRAW_MS);
     if (!budget)
         return;
     ++ime.waits;
     ime.budget_us += budget;
     long left = budget;
 #ifdef DESKTOP_CHECK
-    while (keyboard_until && left > 2000) {
-        usleep(2000);
+    while (keyboard_until && front == CONTACTS_APP && left > 0) {
+        long delay = keyboard_wait_us(frame_us());
+        if (delay < 0 || delay >= left)
+            break;
+        if (delay)
+            usleep(delay);
         inspect_waiting_keyboard(frame_us() / 1000);
         left = start + budget - frame_us();
     }
@@ -466,8 +475,7 @@ static int render_frame(const char *refresh, int snapshot) {
 #ifdef FAJITA_LINUX_739
     /* Include any wait in the measured age. A forced capture or active
      * touch must never wait for a client repaint. */
-    if (!refresh && !snapshot && finger.state == IDLE && panel.primary < 0)
-        pace_ime();
+    pace_ime(!refresh && !snapshot && finger.state == IDLE && panel.primary < 0);
 #endif
     XImage *im = desktop_image();
 #ifdef APPS_CHECK
@@ -1040,8 +1048,11 @@ int main(int argc, char **argv) {
 #if defined(FAJITA_LINUX_739) && defined(DESKTOP_CHECK)
             /* Observe the source window between compositor swaps during
              * Maliit entry. Keep the next presentation and input deadlines. */
-            if (keyboard_until > now && budget > 2)
-                budget = 2;
+            if (keyboard_until > now) {
+                long delay = keyboard_wait_us(frame_us());
+                if (delay >= 0 && budget > delay / 1000)
+                    budget = delay / 1000;
+            }
 #endif
             if (poll_redraw(input, budget, listen)) {
                 next = msec();

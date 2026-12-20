@@ -6,6 +6,8 @@
 
 ## Reproduce offline
 
+For subsequent [GLES development and paired replays](gles.md), reuse the verified bundle. Desktop builds also require the Rust toolchain and target library listed there.
+
 Use the [existing private inputs](README.md#offline-build), [hardware cache](hardware.md#build-and-verify) and [Mesa prefix](mcompositor.md#prepare-the-private-driver). Keep the original kernel APK and 6.16.7 source archive for the starting configuration, haptics and TFA9894 drivers. Put these additional files in `LINUX_INPUTS` with their original names.
 
 - [linux-sdm845-7.3.7-r0.tar.gz](https://gitlab.com/sdm845-mainline/linux/-/archive/sdm845-7.3.7-r0/linux-sdm845-7.3.7-r0.tar.gz) at commit `3910829c2102a2067abc65767164961aeed2d016`
@@ -20,9 +22,9 @@ python3.12 -B "$P/build_linux739.py" --inputs "$LINUX_INPUTS" \
   --make "$GNUMAKE" --native "$NATIVE_SDK" --llvm "$LLVM_BIN" --out "$D/k739"
 python3.12 -B "$P/build.py" --linux-739 "$D/k739/bundle" \
   --rootfs "$D/retail/retail-rootfs.ext4" --packages "$D/packages" --hardware "$D/hw-cache" \
-  --power-context "$D/headers" --touch-context "$D/headers" --chinese --parallel-xz \
+  --power-context "$D/headers" --touch-context "$D/headers" \
   --mcompositor "$D/mesa/install/usr" --xorg-inputs "$DUMMY_INPUTS" \
-  --panel-usb "$PANEL_USB_ID" --session-seconds 150 --motion-check --out "$D/motion739"
+  --panel-usb "$PANEL_USB_ID" --replay-739 motion --out "$D/motion739"
 python3.12 -B "$P/verify.py" "$D/motion739" --rootfs "$D/retail/retail-rootfs.ext4" --check-shader
 ```
 
@@ -66,7 +68,13 @@ With slot allocation moved before the read, one replay observed the first dark k
 
 In a later replay, the first dark edge lasted 13 ms in the source window. The display reader saw the scenes on either side of it. A separate diagnostic recorded three edge pixels from each original compositor swap, the input window's XDamage timestamps and the display trace. Contacts can finish a background update after the keyboard changes. Waiting for the next swap alone can still deliver the older scene. In one trial with an 8 ms budget, the swap containing the new keyboard edge finished about 9.4 ms after the input update, after the display reader had requested the image.
 
-The 7.3.9 [display reader](bridge.c) watches the original input window through [XDamage](ime_damage.h). With one frame in flight it uses the existing 12 ms asynchronous touch redraw deadline, measured from the earlier of the input update and the last flip. It waits at most once per update. An empty queue, active touch and forced readbacks skip the wait. The report records changes, waits, budget and elapsed time. Frame age includes the wait. The interactive RAM desktop and the isolated replay use the same scheduling conditions, independent of pixel colours, foreground application and test steps. The original window contents, focus, input region and animation are unchanged.
+The 7.3.9 [display reader](bridge.c) watches the original input window through [XDamage](ime_damage.h). With one frame in flight it uses the existing 12 ms asynchronous touch redraw deadline, measured from the earlier of the first pending input update and the last flip. It waits at most once before reading. An empty queue, active touch and forced readbacks consume the pending updates without waiting. The report records changes, waits, budget and elapsed time. Frame age includes the wait. The interactive RAM desktop and the isolated replay use the same scheduling conditions, independent of pixel colours, foreground application and test steps. The original window contents, focus, input region and animation are unchanged.
+
+In a Desktop replay with the Rust worker, the display reader missed a 13 ms edge between two samples 27 ms apart. The [observer test](tests/observer.h) reproduces a scheduling error when two updates arrive while the queue is full. Replacing the first timestamp with the second granted another 11.5 ms of waiting after 13.5 ms had already elapsed. Subsequent updates now keep the original deadline, including across a wrap of the X11 timestamp. The verifier reports the missing source frame and the surrounding composite samples and retains the original matching rules.
+
+A later replay caught a second gap. Two source changes were 11 ms apart and the second one was absent from the composite. The X11 reads of pages 421 and 422 were 27.1 ms apart. A [host test](tests/scanout.c) reproduced a related problem. Reading the first pending paint could discard the second deadline and let a third paint postpone the next read. The [scheduler](ime_deadline.h) now retains the first two distinct timestamps, one per scanout slot. Additional rectangles coalesce while both deadlines are pending. The test covers duplicates and 32-bit clock wrap without X11. The [Xvfb test](tests/observer.h) also checks delivery through the actual observer. Both checks use the same 12 ms limit.
+
+A separate Desktop run recorded two source reads 11.455 ms apart with no intervening Contacts or display change. It failed the existing spacing check. A timing diagnostic measured 14 ms between two XDamage updates and 12.276 ms between the corresponding reads. The observer could start a fresh 2 ms wait at the idle poll, the full queue and the repaint delay. The isolated 7.3.9 Desktop check now shares a [single deadline](scanout.h) across those waits. Each actual source read sets the next deadline from its start. All eight scheduled samples, the original spacing checks and the animation remain unchanged. The error now includes both times and any intervening observation.
 
 ## Gallery replay
 
@@ -89,7 +97,23 @@ One Motion replay had an 18 ms Home flip interval at P95 but its P95 frame age w
 
 In a separate Motion diagnostic the Home interval remained 18 ms at P95, P95 age was 26 ms and blocking accounted for 0.17% of the pan. All 183 pan frames matched their active pages. For each replay with a trace, [verify](linux739.py) that page n has completed by the end of the X11 read for page n+2. The [host test](tests/scanout.c) holds a framebuffer write until the producer waits for space. It also checks that readback drains both slots on both kernels.
 
+## MCE touch activity
+
+The [ARM32 input driver](mode-input.c) exposes two private input streams to PR1.3 MCE. It writes whole event and SYN_REPORT pairs. MCE reads one 16-byte record at a time and pauses touchscreen monitoring between reads. In a 7.3.9 Settings diagnostic, the kernel FIFO was empty 169 ms after the last release. The GLib channel still delivered records after 1.56, 8.00 and 9.56 seconds, then delivered another record as the screen dimmed. Standby arrived at 30.15 seconds, after the fixed 27.24-second check. In another run dimming was immediately followed by activity and the lock took 51.21 seconds.
+
+On 7.3.9 the driver [disables GLib read-ahead](https://docs.gtk.org/glib/method.IOChannel.set_buffered.html) when MCE selects binary mode for the private touchscreen FIFO. It verifies the node, owner, group and permissions first. Subsequent records remain visible to poll. The power button, sensor delivery, original MCE modules, lock policy and gesture timing are unchanged. The [host test](tests/mode_input.c) feeds four event pairs through GLib, checks each pending byte count and rejects unrelated streams. It needs host GLib development files and pkg-config.
+
+The instrumented comparison saw the last touch activity at 2.03 seconds, dimming at 17.03 seconds and the lock at 22.04 seconds. With the proximity sensor reporting covered, the display state changed again at 27.03 seconds. Both clock readbacks were black. The [verifier](retail_ui.py) retains the original limits of at least 95% zero RGB bytes and 1,300 bright pixels in each image. Reaching standby on time does not establish a visible clock.
+
+In the build without instrumentation, standby began 22.24 seconds after release. The first clock image at 27.15 seconds had 2,685 bright pixels. The single-tap image was black. Checking the 40 archived readbacks individually found no other frame-level failures. The double tap woke the full lock, but the Settings replay failed. The phone reported face down and covered.
+
+In a fresh [Rust worker replay](gles.md#paired-739-observations) the phone reported face up and uncovered. Standby began after 21.86 seconds. At 27.15 seconds and after the single tap, each image had 3,088 bright pixels and 1,217,856 of 1,229,760 RGB bytes were zero. Double-tap wake and all 40 images passed. The display bridge also changed between the runs, so the comparison cannot isolate proximity. Start Settings face up with the sensor clear. Keep the phone still and retain both clock checks.
+
 ## Device status
+
+For the current 7.3.9 RAM results, see the [Rust GLES replays](gles.md#paired-739-observations). The following records cover the earlier 7.3.9 bring-up with the C worker.
+
+### Earlier C worker runs
 
 On 20 December 2026 the paired 6T passed four consecutive Desktop replays of the Chinese PR1.3 session from RAM. The original `mcompositor` loaded Nokia Swipe in the same process and used the FD630 renderer. The four runs produced 160 screenshots, 180 readbacks and 7,781 page flips. The keyboard settled in 536–538 ms. Motion and Apps also passed. Across these six runs the verifier checked 244 screenshots, 274 readbacks and 11,154 page flips. Each timed boot returned to fastboot with both slot states unchanged.
 

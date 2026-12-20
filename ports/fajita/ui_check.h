@@ -661,11 +661,16 @@ static void inspect_keyboard(long elapsed) {
         painted = settled = book_dirty = book_settled = 0;
         printf("WM key_map window=%lx ms=%ld\n", keyboard, elapsed);
     }
-    if (!window || front != CONTACTS_APP || elapsed > 35500)
+    if (!window || front != CONTACTS_APP || elapsed > 35500) {
+#ifdef FAJITA_LINUX_739
+        keyboard_until = 0;
+#endif
         return;
+    }
     unsigned long keys[3] = {0, 0, 0}, book[3] = {0, 0, 0}, display[3] = {0, 0, 0};
 #ifdef FAJITA_LINUX_739
     if (!settled) {
+        keyboard_observed(begin_us + origin * 1000);
         ++observations;
         if (last && begin_us - last > worst)
             worst = begin_us - last;

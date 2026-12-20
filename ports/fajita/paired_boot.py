@@ -579,14 +579,55 @@ def check_target(profile, meta, *, panel=False):
             'expected manual interaction and a clock')
 
 
-def main():
-    from verify import check_build
+def replay_arguments(meta, build, capture, rootfs, expected):
+    """One explicit 7.3.9 RAM replay. Never infer acceptance from a probe."""
+    import linux739
+    info = meta.get('hardware') or {}
+    require(meta.get('kernel_release') == linux739.RELEASE and meta['mode'] == 'ui-check'
+            and info.get('desktop') and info.get('mcompositor') and info.get('wifi') is False
+            and not {'resident', 'rom', 'modem_check', 'usb_network'}.intersection(info)
+            and not {'power_check', 'live_session', 'hot_time', 'module_trials', 'performance'}.intersection(meta),
+            'expected an ordinary 7.3.9 offline RAM replay')
+    selectors = {k: meta[k] for k in ('desktop_check', 'motion_check', 'apps_check', 'probe', 'retina')
+                 if k in meta}
+    require(selectors == retail_ui.REPLAY_739.get(expected), 'different 7.3.9 replay or diagnostic')
+    probe = meta.get('probe')
+    argv = [str(build), '--capture', str(capture), '--rootfs', str(rootfs),
+            '--check-shader', '--require-hardware']
+    if probe:
+        argv += ['--probe', probe]
+    if expected == 'motion':
+        review = build/'motion-review'
+        require(not review.exists() and not review.is_symlink(), 'need a fresh motion review directory')
+        argv += ['--motion-out', str(review)]
+    return argv
+
+
+def replay_summary(case, result):
+    """Summarise the offline verifier's completed checks without private IDs."""
+    ui = result['retail_ui']
+    scanout = result['hardware']['presentation']['scanout']
+    returned = result['paired_return']
+    probe = retail_ui.REPLAY_739[case].get('probe')
+    require(returned['slots_unchanged'] and ui.get('diagnostic') == probe,
+            'missing paired return or mismatched diagnostic')
+    kind = 'diagnostic only' if probe else 'replay'
+    return (f"Verified 7.3.9 {case} {kind}, {ui['compositor']['renderer']}, "
+            f"{ui['frames']} images, {scanout['readbacks']} readbacks, {scanout['flips']} flips, "
+            f"A/B unchanged, {returned['elapsed']} s on device")
+
+
+def main(argv=None):
+    import verify
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('build', type=Path)
     parser.add_argument('--profile', required=True, type=Path, help='local, independently pinned JSON')
     parser.add_argument('--fastboot', type=Path, help='trusted local platform-tools executable')
     parser.add_argument('--panel-status', type=Path,
                         help='new status directory for --boot, completed survey for --check-layout')
+    parser.add_argument('--replay-739', metavar='CASE', choices=retail_ui.REPLAY_739,
+                        help='verify a single named 7.3.9 RAM replay before and after --boot --ui-check-once')
+    parser.add_argument('--rootfs', type=Path, help='original PR1.3 ext4 for --replay-739')
     parser.add_argument('--preflight', type=Path,
                         help='before radio startup, verified preflight build with profile.json and status/')
     parser.add_argument('--wlfw-evidence', type=Path,
@@ -624,21 +665,28 @@ def main():
                       help='one passive scan after manual confirmation and driver stabilization, no association')
     host.add_argument('--wifi-connection-once', action='store_const', const='wifi-connection', dest='host_mode',
                       help='one guarded manual WPA2 hotspot test with IPv4 DHCP, no web reader')
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     os.umask(0o077)
+    if bool(args.rootfs) != bool(args.replay_739) or (args.replay_739 and not (
+            args.boot and args.host_mode == 'ui-check' and args.panel_status and args.fastboot
+            and not args.live_once)):
+        parser.error('--replay-739 needs --rootfs, --fastboot, --panel-status, --boot and --ui-check-once')
     profile = json.loads(args.profile.read_bytes())
-    meta = check_build(args.build)
+    meta = verify.check_build(args.build, check_shader=bool(args.replay_739))
     if args.live_once and not (args.boot and args.host_mode in ('ui-check', 'driver-desk')):
         parser.error('--live-once needs --boot and either --ui-check-once or --driver-desk-once')
     if args.host_mode and not args.boot:
         parser.error('host test authorization requires --boot')
-    if not args.boot:
+    if not args.boot or args.replay_739:
         check_target(profile, meta, panel=args.panel_status is not None)
         check_preflight(profile, meta, args.preflight)
         check_wlfw(profile, meta, args.wlfw_evidence)
         check_driver(profile, meta, args.driver_evidence, expired_scan=args.expired_scan, preflight=args.preflight)
         check_connection_source(profile, meta, args.scan_evidence, preflight=args.preflight,
                                 station_stop=args.station_stop_evidence, connection=args.connection_evidence)
+    if args.replay_739:
+        verification = replay_arguments(meta, args.build, args.panel_status, args.rootfs, args.replay_739)
+        print('Verified original PR1.3 files', verify.compare_retail(meta, args.rootfs), flush=True)
     print('Verified', meta['run_id'], meta['sha256'], flush=True)
     if args.check_phone or args.check_layout or args.boot:
         if not args.fastboot:
@@ -658,6 +706,11 @@ def main():
             _, state = phone.check()
             print('Matched A/B state, mV',state['battery-voltage'])
         else:
+            if args.replay_739:
+                # Preflight before consuming the one-use receipt. The normal
+                # transfer still repeats the full check just before boot.
+                _, state = phone.check()
+                print('Preflight matched A/B state, mV', state['battery-voltage'], flush=True)
             before, after, elapsed = phone.boot_once(args.build, meta,
                 lambda: print('Boot acknowledged, waiting for fastboot to return.', flush=True),
                 panel_out=args.panel_status, preflight=args.preflight, host_mode=args.host_mode, live=args.live_once,
@@ -675,6 +728,10 @@ def main():
                 if meta.get('rescue_copy') and isinstance(phone.panel_error, ValueError):
                     raise ValueError('rescue interrupted: '+str(phone.panel_error)) from phone.panel_error
                 raise ValueError('no verified panel report') from phone.panel_error
+            if args.replay_739:
+                # Reopen the image and capture using exactly the offline CLI's
+                # hardware, rendering, original-file and paired-return gates.
+                print(replay_summary(args.replay_739, verify.main(verification)))
 
 
 if __name__ == '__main__':

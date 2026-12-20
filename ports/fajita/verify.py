@@ -1541,7 +1541,7 @@ def check_card(block, home_id, role, window):
         require(match, 'no card-driven activation '+item.strip())
 
 
-def main():
+def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument('build', type=Path)
     ap.add_argument('--capture', type=Path)
@@ -1575,7 +1575,7 @@ def main():
     ap.add_argument('--require-connection', action='store_true',
                     help='require a manual connection and IPv4 lease on the configured transport')
     ap.add_argument('--rootfs', type=Path, help='compare every selected original by path with the pinned ext4')
-    args = ap.parse_args()
+    args = ap.parse_args(argv)
     meta, references = _checked_image(args.build, check_shader=args.check_shader)
     import hardware
     if hardware.driver_mode(meta.get('hardware') or {}):
@@ -1676,6 +1676,7 @@ def main():
         if args.probe:
             print('Diagnostic only:', args.probe, '(excluded from standard replay acceptance)')
         print('Checked driver startup and local rendering. Check physical visibility separately.')
+        return result
     elif args.capture:
         report, frames = inspect_capture(meta, args.capture)
         print(json.dumps(frames, indent=2), flush=True)

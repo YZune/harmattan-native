@@ -744,7 +744,7 @@ def create(args):
     print(role, rid, len(tree.rows), 'entries', len(data), 'bytes', report['sha256'])
 
 
-def main():
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--rootfs', type=Path, required=True, help='original PR1.3 ext4')
     parser.add_argument('--packages', type=Path, required=True, help='directory matching inputs.json')
@@ -766,6 +766,8 @@ def main():
     parser.add_argument('--threads', action='store_true',
                         help='include process and thread CPU and scheduling counters (implies --performance)')
     replay = parser.add_mutually_exclusive_group()
+    replay.add_argument('--replay-739', metavar='CASE', choices=retail_ui.REPLAY_739,
+                        help='named Chinese offline RAM replay with --linux-739 and parallel XZ')
     parser.add_argument('--hot-time', type=Path, action='append', metavar='TRIAL',
                         help='pin a RAM clock trial for the launch probe (up to three)')
     import live_session
@@ -828,7 +830,7 @@ def main():
                         help='paired manual driver check with wlan0 down, no scan or station tools')
     parser.add_argument('--wifi', action='store_true',
                         help='offline development only, Wi-Fi held after a modem-related system crash')
-    parser.add_argument('--session-seconds', type=int, default=120, help='bounded UI time, 120..1800')
+    parser.add_argument('--session-seconds', type=int, help='bounded UI time, 120..1800')
     usb = parser.add_mutually_exclusive_group()
     usb.add_argument('--standalone-a', type=int, metavar='UTC_SECONDS',
                      help='resident candidate for boot_a with a fixed read-only system_b payload')
@@ -853,7 +855,20 @@ def main():
                         help='publish live 6T battery readings using PR1.3 ContextKit')
     parser.add_argument('--touch-context', type=Path, metavar='SDK_SYSROOT',
                         help='Harmattan SDK headers for the display driver and Qt clients')
-    create(parser.parse_args())
+    args = parser.parse_args(argv)
+    if args.replay_739:
+        if not args.linux_739 or args.session_seconds not in (None, retail_ui.CHECK_SECONDS) or any((
+                args.resident, args.rehearse_rom, args.retina, args.performance, args.threads,
+                args.hot_time, args.live_session)):
+            parser.error('--replay-739 needs --linux-739 and the standard RAM replay settings')
+        args.session_seconds = retail_ui.CHECK_SECONDS
+        args.chinese = args.parallel_xz = True
+        args.ui_check = args.replay_739 == 'settings'
+        for field, value in retail_ui.REPLAY_739[args.replay_739].items():
+            setattr(args, field, value)
+    elif args.session_seconds is None:
+        args.session_seconds = 120
+    create(args)
 
 
 if __name__ == '__main__':

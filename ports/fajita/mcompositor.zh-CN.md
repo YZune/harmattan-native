@@ -1,6 +1,6 @@
 # 在一加 6T 上运行 N9 原版窗口管理器
 
-[English](mcompositor.md) · [桌面版](desktop.zh-CN.md) · [配对 RAM 启动](README.zh-CN.md) · [项目声明](../../NOTICE)
+[English](mcompositor.md) · [桌面版](desktop.zh-CN.md) · [Rust GLES 工作进程与 7.3.9 回放](gles.zh-CN.md) · [配对 RAM 启动](README.zh-CN.md) · [项目声明](../../NOTICE)
 
 桌面统一使用 **PR1.3 原版窗口管理器和诺基亚 Swipe 扩展**。`--mcompositor PREFIX` 指定经校验的 ARM64 Mesa。配对 RAM 会话、性能监测、常驻打包和回放共用这套桌面。为保证计时可比，`--motion-check` 与性能采样分开运行。存储、声学和网络检查属于独立工程工具。
 

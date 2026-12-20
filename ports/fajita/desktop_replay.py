@@ -451,9 +451,10 @@ def check_keyboard_sources(text):
         gap = second - first
         if gap >= KEY_FRAME_MIN_GAP:
             continue
-        require(gap == KEY_FRAME_MIN_GAP - 1 and not short_gap_seen and
-                any(first < stamp < second for stamp in wake_times),
-                'Maliit keyboard animation frames too close')
+        wake = next((stamp for stamp in wake_times if first < stamp < second), None)
+        require(gap == KEY_FRAME_MIN_GAP - 1 and not short_gap_seen and wake is not None,
+                f'Maliit keyboard animation frames too close (ms={first} next_ms={second} '
+                f'gap={gap} wake_ms={wake} repeated={short_gap_seen})')
         short_gap_seen = True
 
     def key_valid_at(index, when_ms):
@@ -727,6 +728,13 @@ def check_keyboard_sources(text):
     for index, (ms, keys) in enumerate(key_frames):
         if matched[index]:
             continue
+        # Identify the exact interval in the retained report. Debugging a
+        # missed paint should not require another capture or a looser check.
+        next_key = key_frames[index + 1][0] if index + 1 < len(key_frames) else None
+        previous = max((t for t, _ in display_frames if t <= ms), default=None)
+        following = next((t for t, _ in display_frames if t > ms), None)
+        detail = (f' (key_frame={index} ms={ms} next_ms={next_key} '
+                  f'display_ms={previous},{following})')
         # The display edge is sampled on change at roughly one frame. A
         # genuine 16 ms source animation tick can fall between two display
         # samples; it is still bounded by matched neighbours, the minimum
@@ -735,19 +743,19 @@ def check_keyboard_sources(text):
                  ms != paint_ms and ms < settle_ms and
                  key_frames[index - 1][1] not in (KEY_BLACK, KEY_TRANSPARENT) and
                  matched[index - 1] and matched[index + 1]),
-                'Maliit source animation frame has no matching composite')
+                'Maliit source animation frame has no matching composite'+detail)
         next_ms = key_frames[index + 1][0]
         require(next_ms - ms <= KEY_SKIP_MAX_DURATION,
-                'Maliit source animation frame lasted too long without composite')
+                'Maliit source animation frame lasted too long without composite'+detail)
         require(ms - key_frames[index - 1][0] >= KEY_FRAME_MIN_GAP and
                 next_ms - ms >= KEY_FRAME_MIN_GAP,
-                'Maliit keyboard animation frames too close')
+                'Maliit keyboard animation frames too close'+detail)
         require(any(ms <= display_ms < next_ms for display_ms, _ in display_states),
-                'Maliit source animation frame has no matching composite')
+                'Maliit source animation frame has no matching composite'+detail)
         for display_ms, rgb in display_states:
             if ms <= display_ms <= next_ms + KEY_SKIP_DISPLAY_LAG:
                 require(display_explained(display_ms, rgb),
-                        'Maliit source animation frame has no matching composite')
+                        'Maliit source animation frame has no matching composite'+detail)
 
     edges = re.findall(r'^WM key_edge=(.*)$', text, re.M)
     require(len(edges) == 8, 'missing keyboard samples')

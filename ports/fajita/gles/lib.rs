@@ -1,0 +1,330 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+//! C boundary of the single-threaded Freedreno worker. See gles_objects.h.
+//! No channel pointer or C callback is retained across a call.
+#![cfg_attr(not(test), no_std)]
+#![deny(unsafe_op_in_unsafe_fn)]
+
+extern crate alloc;
+mod objects;
+#[cfg(not(test))]
+mod runtime;
+#[cfg(test)]
+mod tests;
+
+use alloc::alloc::{Layout, alloc};
+use alloc::boxed::Box;
+use core::ptr;
+use objects::{ContextId, Error, Failure, Kind, Store};
+
+fn kind(raw: u32) -> Result<Kind, Error> {
+    match raw {
+        0 => Ok(Kind::Texture),
+        1 => Ok(Kind::Renderbuffer),
+        2 => Ok(Kind::Framebuffer),
+        _ => Err(Error::Invalid),
+    }
+}
+
+#[repr(C)]
+pub struct Mapping {
+    real: u32,
+    error: u32,
+}
+
+impl From<Result<u32, Error>> for Mapping {
+    fn from(result: Result<u32, Error>) -> Self {
+        match result {
+            Ok(real) => Mapping { real, error: 0 },
+            Err(Error::Invalid) => Mapping {
+                real: 0,
+                error: 0x0502,
+            },
+            Err(Error::NoMemory) => Mapping {
+                real: 0,
+                error: 0x0505,
+            },
+        }
+    }
+}
+
+#[repr(C)]
+pub struct Framebuffer {
+    name: u32,
+    real: u32,
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gles_store_new() -> *mut Store {
+    // SAFETY: Store is nonempty. The matching Box below takes this exact
+    // allocation. Return null instead of invoking the infallible OOM handler.
+    unsafe {
+        let p = alloc(Layout::new::<Store>()).cast::<Store>();
+        if !p.is_null() {
+            p.write(Store::new());
+        }
+        p
+    }
+}
+
+/// # Safety
+/// The worker returns the unique, live pointer from gles_store_new exactly once.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gles_store_free(p: *mut Store) {
+    // SAFETY: the caller has relinquished the Store and all its borrows.
+    unsafe { drop(Box::from_raw(p)) }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gles_context_open(store: &mut Store, id: u32, share: u32) -> bool {
+    store.open(ContextId(id), ContextId(share)).is_ok()
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gles_context_close(
+    store: &mut Store,
+    id: u32,
+    release: extern "C" fn(u32),
+) -> bool {
+    store.close(ContextId(id), |r| release(r)).is_ok()
+}
+
+/// # Safety
+/// out points at count writable words in the worker's reply buffer. The
+/// worker validates the request length and owns the channel until its reply.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gles_generate(
+    store: &mut Store,
+    id: u32,
+    tag: u32,
+    count: u32,
+    out: *mut u32,
+) -> bool {
+    if count > 65536 || (count != 0 && out.is_null()) {
+        return false;
+    }
+    let emit = |i, n| {
+        // SAFETY: i < count. Do not construct Rust references to shared RAM.
+        unsafe { out.add(i).write_unaligned(n) }
+    };
+    if tag == 3 {
+        store
+            .generate_buffers(ContextId(id), count as usize, emit)
+            .is_ok()
+    } else {
+        kind(tag)
+            .and_then(|k| store.generate(ContextId(id), k, count as usize, emit))
+            .is_ok()
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gles_bind(
+    store: &mut Store,
+    id: u32,
+    tag: u32,
+    name: u32,
+    target: u32,
+    unit: u32,
+    fail_object: bool,
+    fail_slot: bool,
+) -> Mapping {
+    let failure = Failure {
+        object: fail_object,
+        slot: fail_slot,
+    };
+    kind(tag)
+        .and_then(|k| store.bind(ContextId(id), k, name, target, unit, failure))
+        .into()
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gles_delete(store: &mut Store, id: u32, tag: u32, name: u32) -> u32 {
+    kind(tag)
+        .ok()
+        .and_then(|k| store.delete(ContextId(id), k, name))
+        .unwrap_or(0)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gles_attach(
+    store: &mut Store,
+    id: u32,
+    tag: u32,
+    name: u32,
+    slot: u32,
+    target: u32,
+    level: i32,
+) -> Mapping {
+    kind(tag)
+        .and_then(|k| store.attach(ContextId(id), k, name, slot, target, level))
+        .into()
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gles_current_fbo(store: &Store, id: u32) -> Framebuffer {
+    let (name, real) = store.current(ContextId(id)).unwrap_or_default();
+    Framebuffer { name, real }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gles_real(store: &Store, id: u32, tag: u32, name: u32) -> u32 {
+    if tag == 3 {
+        return store.buffer_real(ContextId(id), name).unwrap_or(0);
+    }
+    kind(tag)
+        .ok()
+        .and_then(|k| store.real(ContextId(id), k, name))
+        .unwrap_or(0)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gles_visible(store: &Store, id: u32, tag: u32, real: u32) -> u32 {
+    kind(tag)
+        .ok()
+        .and_then(|k| store.visible(ContextId(id), k, real))
+        .unwrap_or(0)
+}
+
+/// # Safety
+/// out points at six writable words in the local appgl probe result.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gles_stats(store: &Store, id: u32, tag: u32, out: *mut u32) -> bool {
+    if out.is_null() {
+        return false;
+    }
+    let Ok(stats) = kind(tag).and_then(|k| store.stats(ContextId(id), k)) else {
+        return false;
+    };
+    // SAFETY: the worker passes its own aligned array, separate from Store.
+    unsafe { ptr::copy_nonoverlapping(stats.as_ptr(), out, stats.len()) };
+    true
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gles_bound_buffer(store: &Store, id: u32, slot: u32) -> u32 {
+    store.bound(ContextId(id), slot as usize).unwrap_or(0)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gles_bind_buffer(
+    store: &mut Store,
+    id: u32,
+    slot: u32,
+    name: u32,
+    real: u32,
+) -> bool {
+    store
+        .bind_buffer(ContextId(id), slot as usize, name, real)
+        .is_ok()
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gles_delete_buffer(store: &mut Store, id: u32, name: u32) -> u32 {
+    store.delete_buffer(ContextId(id), name).unwrap_or(0)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gles_reap_buffers(
+    store: &mut Store,
+    id: u32,
+    release: extern "C" fn(u32),
+) -> bool {
+    store.reap_buffers(ContextId(id), |r| release(r)).is_ok()
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gles_vertices(
+    store: &Store,
+    id: u32,
+    offset: u32,
+    count: u32,
+    width: u32,
+) -> u32 {
+    store
+        .vertices(
+            ContextId(id),
+            offset as usize,
+            count as usize,
+            width as usize,
+        )
+        .unwrap_or(0)
+}
+
+/// # Safety
+/// A non-null data pointer covers size readable bytes in the validated input
+/// packet. submit consumes them synchronously and must not re-enter the store.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gles_upload(
+    store: &mut Store,
+    id: u32,
+    slot: u32,
+    target: u32,
+    size: u32,
+    data: *const u8,
+    usage: u32,
+    submit: unsafe extern "C" fn(u32, u32, *const u8, u32) -> u32,
+) -> u32 {
+    if size > 8 * 1024 * 1024 {
+        return 0x0505;
+    }
+    let result = store.upload(
+        ContextId(id),
+        slot as usize,
+        size as usize,
+        |dest| {
+            if !data.is_null() {
+                // SAFETY: the destination is private, newly allocated and sized to this packet.
+                unsafe { ptr::copy_nonoverlapping(data, dest.as_mut_ptr(), dest.len()) }
+            }
+        },
+        || {
+            // SAFETY: same validated input. Only the C worker talks to Mesa.
+            unsafe { submit(target, size, data, usage) }
+        },
+    );
+    match result {
+        Ok(gl_error) => gl_error,
+        Err(Error::NoMemory) => 0x0505,
+        Err(Error::Invalid) => 0x0502,
+    }
+}
+
+/// # Safety
+/// data covers size readable bytes, disjoint from the store's private storage.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gles_sub_data(
+    store: &mut Store,
+    id: u32,
+    slot: u32,
+    offset: u32,
+    size: u32,
+    data: *const u8,
+) {
+    if data.is_null() || size == 0 || size > 8 * 1024 * 1024 {
+        return;
+    }
+    // Mesa reports invalid ranges. Do not touch the shadow on a rejected range.
+    let _ = store.patch(
+        ContextId(id),
+        slot as usize,
+        offset as usize,
+        size as usize,
+        |dest| {
+            // SAFETY: dest is the checked subrange of the bound buffer.
+            unsafe { ptr::copy_nonoverlapping(data, dest.as_mut_ptr(), dest.len()) }
+        },
+    );
+}
+
+/// # Safety
+/// out points at three aligned writable words in the worker's local probe.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gles_buffer_stats(store: &Store, out: *mut u32) {
+    // SAFETY: the caller provides a private array disjoint from Store.
+    unsafe { ptr::copy_nonoverlapping(store.buffer_stats().as_ptr(), out, 3) };
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gles_bound_name(store: &Store, id: u32, slot: u32) -> u32 {
+    store.bound_name(ContextId(id), slot as usize).unwrap_or(0)
+}

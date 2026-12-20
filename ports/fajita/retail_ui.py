@@ -18,6 +18,16 @@ from image import require, sha
 
 CHECK_SECONDS = 150
 PROBES = ('wallpaper', 'phone', 'history', 'search', 'feeds', 'office', 'video', 'accounts', 'mail', 'sync', 'share', 'transfer', 'appgl', 'maps', 'drive', 'maps_clean', 'drive_clean', 'keyboard', 'feedback', 'launch', 'lock', 'clock', 'density', 'raster')
+# The same selectors drive the image builder and the paired 7.3.9 launcher.
+# Settings is the original UI check without an additional manifest selector.
+REPLAY_739 = {
+    'settings': {},
+    'desktop': {'desktop_check': True},
+    'apps': {'apps_check': True},
+    'motion': {'motion_check': True},
+    'retina': {'probe': 'raster', 'retina': True},
+    **{name: {'probe': name} for name in PROBES},
+}
 DCP = 'usr/bin/duicontrolpanel.launch'
 LOCK = 'usr/lib/meegotouch/applicationextensions/libsysuid-screenlock-nokia.so'
 MAIN = 'usr/share/applications/duicontrolpanel.desktop'
@@ -381,6 +391,15 @@ def check_replay_progress(text):
     reason = stop[2] if re.fullmatch(r'[a-zA-Z0-9_-]{1,64}', stop[2]) else 'unknown'
     frames = re.findall(r'^UI_TEST image=(\d{1,4}) label=([a-zA-Z0-9_-]{1,64}) ', text[:stop.start()], re.M)
     where = ' after frame {} ({})'.format(*frames[-1]) if frames else ' before the first frame'
+    if reason == 'idle-standby':
+        # A delayed transition can arrive while the rest of the report is
+        # draining. Describe it without crediting a missed fixed checkpoint.
+        tail = text[stop.end():].partition('\nUI_TEST ')[0]
+        events = [s for s in tail.splitlines() if s.startswith(('LOCK ', 'STANDBY '))]
+        if (len(events) >= 5 and events[:2] == ['LOCK mode=locked delay=15', 'LOCK request=1'] and
+                re.fullmatch(r'LOCK visible=1 opens=\d+ closes=\d+', events[2]) and
+                events[3:5] == ['STANDBY request=1 cause=mode', 'STANDBY visible=1']):
+            where += ', 15 s lock and standby reported after stop'
     raise ValueError(f'UI replay {stop[1]} ({reason}){where}')
 
 
@@ -787,8 +806,10 @@ def check_render(label, rgb):
     if label in ('standby', 'single'):
         # The stock standby clock moves periodically. Allow the full
         # portrait surface while rejecting a blank panel or wallpaper.
-        require(rgb.count(0) * 100 >= len(rgb) * 95 and bright_pixels(rgb, 0, 0, 480, 854) >= 1300,
-                'missing PR1.3 standby clock '+label)
+        zero = rgb.count(0)
+        bright = bright_pixels(rgb, 0, 0, 480, 854)
+        require(zero * 100 >= len(rgb) * 95 and bright >= 1300,
+                f'missing PR1.3 standby clock {label} (bright={bright}, zero bytes={zero}/{len(rgb)})')
 
 
 HOME_SHOTS = ('home', 'lock', 'cancel', 'unlocked', 'editor_home', 'final_home', 'last_lock', 'last_home')

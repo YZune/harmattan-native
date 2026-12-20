@@ -349,18 +349,31 @@ static int prepare_source_read(int drain) {
 }
 
 #if defined(FAJITA_LINUX_739) && defined(DESKTOP_CHECK)
-static long keyboard_until;
+static long keyboard_until, keyboard_due_us;
 static void inspect_waiting_keyboard(long now);
+
+/* The X11 read, redraw pacing, idle poll and full-queue wait all share
+ * one observation interval. Only another read starts a new interval. */
+static void keyboard_observed(long begin_us) {
+    keyboard_due_us = begin_us + 2000;
+}
+
+static long keyboard_wait_us(long now) {
+    if (now / 1000 >= keyboard_until)
+        return -1;
+    return keyboard_due_us > now ? keyboard_due_us - now : 0;
+}
 #endif
 
 static void wait_for_slot(void) {
 #if defined(FAJITA_LINUX_739) && defined(DESKTOP_CHECK)
     /* A full queue can stall the Desktop observer for an entire animation
      * tick. Keep sampling the two X clients while the writer finishes. */
-    if (keyboard_until && frame_us() / 1000 < keyboard_until) {
+    long delay = keyboard_wait_us(frame_us());
+    if (delay >= 0) {
         struct timespec end;
         if (!clock_gettime(CLOCK_REALTIME, &end)) {
-            end.tv_nsec += 2000000;
+            end.tv_nsec += delay * 1000;
             if (end.tv_nsec >= 1000000000) {
                 ++end.tv_sec;
                 end.tv_nsec -= 1000000000;

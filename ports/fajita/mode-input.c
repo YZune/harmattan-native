@@ -9,8 +9,43 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#ifdef FAJITA_LINUX_739
+#include <glib.h>
+#endif
 
 __attribute__((constructor)) static void local_only(void) { unsetenv("LD_PRELOAD"); }
+
+static int private_stream(int fd, struct stat *file) {
+    return !fstat(fd, file) && S_ISFIFO(file->st_mode) && !file->st_uid &&
+           file->st_gid == 1000 && (file->st_mode & 0777) == 0640;
+}
+
+static int input_node(const struct stat *file, int index) {
+    static const char *paths[] = {"/dev/input/event0", "/dev/input/event1"};
+    struct stat node;
+    return !lstat(paths[index], &node) && node.st_dev == file->st_dev && node.st_ino == file->st_ino;
+}
+
+#ifdef FAJITA_LINUX_739
+/* MCE selects binary mode before reading one ARM32 event at a time. Its
+ * touchscreen monitor pauses between reads. Keep subsequent records in
+ * the FIFO where poll can see them, including across a display transition. */
+GIOStatus g_io_channel_set_encoding(GIOChannel *io, const gchar *encoding, GError **error) {
+    GIOStatus (*original)(GIOChannel *, const gchar *, GError **) =
+        dlsym(RTLD_NEXT, "g_io_channel_set_encoding");
+    if (!original)
+        return G_IO_STATUS_ERROR;
+    GIOStatus status = original(io, encoding, error);
+    if (!encoding && status == G_IO_STATUS_NORMAL) {
+        int saved = errno;
+        struct stat file;
+        if (private_stream(g_io_channel_unix_get_fd(io), &file) && input_node(&file, 1))
+            g_io_channel_set_buffered(io, FALSE);
+        errno = saved;
+    }
+    return status;
+}
+#endif
 
 int ioctl(int fd, unsigned long request, ...) {
     va_list args;
@@ -27,12 +62,10 @@ int ioctl(int fd, unsigned long request, ...) {
         return pwrite(fd, &value, 1, 0) == 1 ? 0 : -1;
     }
     unsigned command = request & 0xffff;
-    if ((command == 0x4506 || command == 0x451b || command == 0x4525) && !fstat(fd, &file) && S_ISFIFO(file.st_mode) &&
-        !file.st_uid && file.st_gid == 1000 && (file.st_mode & 0777) == 0640) {
-        static const char *paths[] = {"/dev/input/event0", "/dev/input/event1"};
+    if ((command == 0x4506 || command == 0x451b || command == 0x4525) && private_stream(fd, &file)) {
         static const char *names[] = {"retu-pwrbutton", "TSC2005 touchscreen"};
         for (int i = 0; i < 2; ++i) {
-            if (lstat(paths[i], &node) || node.st_dev != file.st_dev || node.st_ino != file.st_ino)
+            if (!input_node(&file, i))
                 continue;
             size_t capacity = (request >> 16) & 0x3fff;
             /* EVIOCGSW and EVIOCGBIT(EV_SW). This board has no keyboard slide or cover switch. */

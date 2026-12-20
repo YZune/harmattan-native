@@ -42,7 +42,7 @@ On the test handset with the new driver, a person confirmed two launches from Fi
 
 ## Offline build
 
-The default desktop uses 6.16.7-sdm845. The optional [Linux 7.3.9 RAM build](linux739.md) has reached the original PR1.3 desktop on the paired 6T. See the device results and remaining checks before using it.
+Develop new drivers on the [Linux 7.3.9 RAM desktop](linux739.md) for the paired 6T. For [GLES driver work](gles.md), reuse the verified bundle with `--linux-739 DIR --replay-739 CASE`. Desktop builds need Rust and the `aarch64-unknown-linux-musl` target library. Named replays only accept offline 7.3.9 RAM images. Legacy commands without the kernel option still select 6.16.7-sdm845.
 
 Run commands from the repository root. Provide Python 3.12 or newer, Clang and lld for both AArch32 and AArch64, llvm-readelf, ARM64 compiler-rt builtins, debugfs, zstd, cpio, bsdtar with 7-Zip support and a trusted liblzo2. Use `HARMATTAN_ARMEL_CLANG`, `FAJITA_BUILTINS` and `HARMATTAN_DEBUGFS` to select tools as needed. The build toolchain is independent of the installed phone OS.
 
@@ -101,14 +101,19 @@ The paired receiver checks the image ID and the session UTC. The private `reques
 
 ## Validation
 
+While editing the GLES worker, run `python3.12 -B ports/fajita/check_gles.py` for a [short offline check](gles.md#edit-and-check). Then follow the applicable validation level below.
+
 ```sh
-python3 -B -m unittest discover -s ports/fajita/tests -p 'test_*.py' -v
-python3 -B ports/fajita/tests/run_windows.py --sanitizers
+python3.12 -B ports/fajita/check_gles.py --extended --index
+python3.12 -B ports/fajita/tests/run_windows.py --sanitizers --linux-739 \
+  --keyboard-stress --lock-stress --handoff-stress
 ```
+
+The first command runs the extended 7.3.9 host tests and checks the staged tree. For the whole port’s host suite, run `python3.12 -B -m unittest discover -s ports/fajita/tests -p 'test_*.py' -v`.
 
 The second command also requires Xvfb, pkg-config and development files for X11, Xtst, Xcomposite, XDamage and Xext. It uses synthetic windows on a private local display without phone access.
 
-For the optional 7.3.9 bridge, repeat the Xvfb test with `--linux-739 --keyboard-stress --lock-stress --handoff-stress`. It also checks input window destruction, queued compositor notifications and the time available for a fresh keyboard frame.
+The 7.3.9 display test also checks input window destruction, queued compositor notifications and the deadline for a new keyboard frame.
 
 Use the [isolated UI checks](retail-ui.md) and [motion replay](mcompositor.md) with a separate private profile and one-use consent. They exercise the same original desktop. Ordinary sessions have no automated input, screenshots or Notes database extraction.
 

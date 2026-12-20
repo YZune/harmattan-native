@@ -1,5 +1,6 @@
 """Incremental builds must still expand to precisely the current inputs."""
 import gzip
+import os
 from pathlib import Path
 import shutil
 import sys
@@ -9,7 +10,9 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import build_cache
+import compositor
 import image
+import toolchain
 
 
 class TestCache(unittest.TestCase):
@@ -116,6 +119,58 @@ class TestCache(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'session-specific'):
                     self.cache.compile(['clang', f'-D{macro}="session-marker"'], out, self.root)
         self.assertFalse(list(self.cache.root.iterdir()))
+
+    def test_warm_appgl_links_keep_both_gles_adapters(self):
+        class ProbesBuilt(Exception):
+            pass
+
+        scratch = self.root/'scratch'
+        scratch.mkdir()
+        tree = image.Tree()
+        seen = {}
+
+        def cached_link(args, out, work):
+            self.assertEqual(work, scratch)
+            self.assertFalse(out.exists(), 'two links share a cache destination')
+            if out.name == 'libGLESv2.so':
+                which = 'app' if '-DFAJITA_APP_GL=1' in args else 'compositor'
+                seen[which] = out
+            if out.name in ('appgl-test', 'egl-image-test'):
+                adapter = seen['app' if out.name == 'appgl-test' else 'compositor']
+                self.assertIn(adapter, args)
+                if out.name == 'egl-image-test':
+                    raise ProbesBuilt
+            out.write_bytes(str(out.relative_to(work)).encode())
+
+        with patch.object(self.cache, 'compile', side_effect=cached_link), \
+                patch.object(toolchain.subprocess, 'check_output', return_value=str(scratch)), \
+                patch.object(toolchain, 'gles_library', return_value=scratch/'libfajita_gles.a'), \
+                patch.object(tree, 'resolve', return_value=b'lib'), \
+                patch.dict(os.environ, FAJITA_BUILTINS=__file__), self.assertRaises(ProbesBuilt):
+            toolchain.build_tools(tree, scratch, ['-DWITH_MCOMPOSITOR=1', '-DPROBE_APPGL=1'],
+                                  touch_sysroot=scratch, cache=self.cache)
+        self.assertEqual(tree.resolve(compositor.ADAPTER), seen['compositor'].read_bytes())
+        self.assertEqual(tree.resolve(compositor.APP_ADAPTER), seen['app'].read_bytes())
+
+    def test_gles_worker_cache_tracks_archive_contents_in_fresh_directories(self):
+        self.cache.tools = ['compiler', 'linker']
+
+        def link(index, contents):
+            scratch = self.root/str(index)
+            scratch.mkdir()
+            archive = scratch/'libfajita_gles.a'
+            archive.write_bytes(contents)
+            out = scratch/'gles-worker'
+            def produce(*args, **kwargs):
+                out.write_bytes(b'\x7fELF'+archive.read_bytes())
+            with patch.object(build_cache.subprocess, 'run', side_effect=produce):
+                self.cache.compile(['clang', '-nostdlib', archive], out, scratch)
+            return out.read_bytes()
+
+        first = link(1, b'old')
+        self.assertEqual(first, link(2, b'old'))
+        self.assertNotEqual(first, link(3, b'new'))
+        self.assertEqual(self.cache.stats, dict(compiler_hit=1, compiler_miss=2))
 
     def test_same_size_changed_input_and_replaced_entry(self):
         old, new = b'first', b'other'

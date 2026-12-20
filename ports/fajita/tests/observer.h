@@ -15,27 +15,21 @@ static void check_ime_damage(Window im, XEvent notice) {
     XSync(client, False);
     XSync(watch, False);
     collect_ime();
-    assert(ime.changes > before && ime.pending);
+    assert(ime.changes > before && ime.paints.pending);
     XEvent e;
     assert(XCheckTypedWindowEvent(watch, swap_listener, ClientMessage, &e));
     assert(e.xclient.data.l[0] == 73 && e.xclient.message_type == swap_message);
 
     const long tick = 123456000;
-    ime.changed = tick / 1000;
-    assert(ime_budget(tick + 1200, tick) == 10800);
-    assert(!ime_budget(tick + 1300, tick));
-    ime.pending = 1;
-    assert(ime_budget(tick + 1200, tick - 10000) == 800);
-    ime.pending = 1;
-    assert(!ime_budget(tick + 12000, tick + 7000));
-    ime.pending = 1;
-    assert(!ime_budget(tick - 100, tick - 200));
-    ime.pending = 1;
-    assert(!ime_budget(tick + 500, tick - 12000));
-    ime.pending = 1;
-    ime.changed = UINT32_MAX;
-    if (sizeof(long) == 8)
-        assert(ime_budget(4294967296500L, 4294967296000L) == 10500);
+    XDamageNotifyEvent *paint = (XDamageNotifyEvent *)&e;
+    ime.paints.pending = 0;
+    paint->timestamp = tick / 1000;
+    record_ime(&e);
+    paint->timestamp += 13;
+    record_ime(&e);
+    assert(!ime_budget(&ime.paints, tick + 13500, tick + 13000, ASYNC_REDRAW_MS));
+    assert(ime_budget(&ime.paints, tick + 14000, tick + 13000, ASYNC_REDRAW_MS) == 11000);
+    assert(!ime.paints.pending);
     puts("PASS input damage, pending swap, single wait and asynchronous redraw limit");
 }
 #endif
@@ -125,7 +119,7 @@ static void check_observer(void) {
     inspect();
     assert(!keyboard);
 #ifdef FAJITA_LINUX_739
-    assert(!ime.damage && !ime.pending && !errors);
+    assert(!ime.damage && !ime.paints.pending && !errors);
     /* Simulate disappearance after XQueryTree, before registration. */
     watch_ime(im);
     assert(ime.gone && !ime.damage && !ime.window && !ime.request && !errors);

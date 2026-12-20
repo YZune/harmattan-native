@@ -268,21 +268,33 @@ class SourceOnly(unittest.TestCase):
         self.assertNotIn('*', names)
         self.assertEqual([e.text for e in bus.findall('./listen')], ['unix:path=/tmp/bus'])
 
+    def test_gles_wire(self):
+        self.run_c_units(('gles_wire', 'pvrtc'))
+
     def test_local_c(self):
+        self.run_c_units(('touch','contacts','mtev','invoker','battery','heartbeat','time_device','display','recovery',
+                         'ams641rw', 'presentation', 'page_flip', 'startup', 'capture_stream', 'card_wire',
+                         'frame_map', 'render_cores', 'phone_threads', 'diagnostic_log', 'session_exit', 'xsession'))
+
+    def run_c_units(self, units):
         with tempfile.TemporaryDirectory() as tmp:
-            for unit in ('touch','contacts','mtev','invoker','battery','heartbeat','time_device','display','recovery',
-                         'ams641rw', 'presentation', 'page_flip', 'gles_wire', 'pvrtc', 'startup', 'capture_stream', 'card_wire',
-                         'frame_map', 'render_cores', 'phone_threads', 'diagnostic_log', 'session_exit', 'xsession'):
+            for unit in units:
                 exe = Path(tmp)/unit
                 subprocess.run(['cc','-std=c11','-O2','-Wall','-Wextra','-Werror',
                                 SRC/'tests'/(unit+'.c'),'-o',exe], check=True)
                 subprocess.run([exe], check=True, cwd=tmp)
 
     def test_async_scanout(self):
+        self.run_scanout([[]])
+
+    def test_linux739_scanout(self):
+        ram = ['-DFAJITA_LINUX_739=1']
+        self.run_scanout([ram, ram + ['-DDESKTOP_CHECK=1']])
+
+    def run_scanout(self, configurations):
         with tempfile.TemporaryDirectory() as tmp:
             exe = Path(tmp)/'scanout'
-            ram = ['-DFAJITA_LINUX_739=1']
-            for flags in ([], ram, ram + ['-DDESKTOP_CHECK=1']):
+            for flags in configurations:
                 subprocess.run(['cc', '-std=c11', '-O2', '-pthread', '-Wall', '-Wextra', '-Werror',
                                 *flags, SRC/'tests/scanout.c', '-o', exe], check=True)
                 modes = ['ok', 'cpu', 'timeout', 'mismatch', 'checked', 'submit', 'write', 'read', 'acquire']

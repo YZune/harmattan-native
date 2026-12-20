@@ -1,21 +1,27 @@
 """Offline selection, ABI and pairing restrictions for the 7.3.9 RAM kernel."""
+from contextlib import redirect_stderr
 import io
 import json
 from pathlib import Path
+import shlex
+import shutil
 import subprocess
 import sys
 import tarfile
 import tempfile
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 SRC = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SRC))
+import build
 import build_linux739
 import hardware
 from image import sha
 import linux739
 import packages
+import retail_ui
 import tfa739
 
 
@@ -28,6 +34,48 @@ class RamKernel(unittest.TestCase):
         self.meta = dict(mode='panel', usb_id='paired', ams641rw=True, panel_state=True,
                          hardware=self.info, kernel_release=linux739.RELEASE,
                          dtb_sha256=self.pins['panel_dtb'], kernel_sha256=self.pins['vmlinuz'])
+
+    def test_binary_touch_stream_leaves_records_pollable(self):
+        if not shutil.which('pkg-config') or subprocess.run(
+                ['pkg-config', '--exists', 'glib-2.0']).returncode:
+            self.skipTest('needs host GLib and pkg-config for the touchscreen FIFO test')
+        flags = shlex.split(subprocess.check_output(
+            ['pkg-config', '--cflags', '--libs', 'glib-2.0'], text=True))
+        with tempfile.TemporaryDirectory() as tmp:
+            exe = Path(tmp)/'mode-input'
+            subprocess.run(['cc', '-std=gnu11', '-O2', '-Wall', '-Wextra', '-Werror',
+                            '-DFAJITA_LINUX_739=1', SRC/'tests/mode_input.c', *flags, '-ldl',
+                            '-o', exe], check=True)
+            subprocess.run([exe], cwd=tmp, check=True, timeout=10)
+
+    def test_named_replay_expands_to_the_existing_739_flags(self):
+        base = ['--rootfs', 'original', '--packages', 'packages', '--out', 'new']
+        explicit = ['--linux-739', 'bundle']
+        with patch.object(build, 'create') as create, redirect_stderr(io.StringIO()):
+            def parse(*args):
+                create.reset_mock()
+                build.main([*base, *args])
+                create.assert_called_once()
+                values = vars(create.call_args.args[0]).copy()
+                values.pop('replay_739')
+                return values
+
+            for case in retail_ui.REPLAY_739:
+                flags = {'settings': ['--ui-check'], 'desktop': ['--desktop-check'],
+                         'motion': ['--motion-check'], 'apps': ['--apps-check'],
+                         'retina': ['--probe', 'raster', '--retina']}.get(case, ['--probe', case])
+                with self.subTest(case=case):
+                    self.assertEqual(parse(*explicit, '--replay-739', case),
+                                     parse(*explicit, '--session-seconds', '150', '--chinese',
+                                           '--parallel-xz', *flags))
+            for flags in ([], [*explicit, '--session-seconds', '120'], [*explicit, '--retina'],
+                          [*explicit, '--probe', 'appgl'], [*explicit, '--resident'],
+                          [*explicit, '--performance'], [*explicit, '--threads'], [*explicit, '--rehearse-rom']):
+                with self.assertRaises(SystemExit):
+                    parse(*flags, '--replay-739', 'desktop')
+                create.assert_not_called()
+            with self.assertRaises(SystemExit):
+                parse(*explicit, '--replay-739', 'power')
 
     def test_explicit_selection_only(self):
         original = self.lock['vmlinuz']

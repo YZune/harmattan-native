@@ -1196,7 +1196,8 @@ WM key_edge=8 ms=35105 keys=fe474747,fd0f0f0f,fa000000 book=e0e1e2,e0e1e2,e0e1e2
         early_comp = base.replace(
             'WM display_frame=1 ms=30486 display=b0b1b1,030303,f3f3f3',
             'WM display_frame=1 ms=30460 display=b0b1b1,030303,f3f3f3')
-        with self.subTest(case='composite_before_source'), self.assertRaises(ValueError):
+        with self.subTest(case='composite_before_source'), self.assertRaisesRegex(
+                ValueError, 'key_frame=2 ms=30469 next_ms=30486 display_ms=30460,30519'):
             replay.check_keyboard_sources(early_comp)
         # Stale key frame (> 25 ms past supersede) cannot explain a later display frame.
         stale_key = base.replace(
@@ -1499,7 +1500,8 @@ WM key_edge=8 ms=35130 keys=fe474747,fd0f0f0f,fa000000 book=e0e1e2,e0e1e2,e0e1e2
         # The unmodified base keeps the evidence-backed 11 ms observation.
         compressed = base.replace(
             k3, 'WM key_frame=3 ms=30357 keys=00000000,ff1c1c1c,00000000')
-        with self.subTest(case='local_compression'), self.assertRaises(ValueError):
+        with self.subTest(case='local_compression'), self.assertRaisesRegex(
+                ValueError, 'ms=30351 next_ms=30357 gap=6 wake_ms=30353 repeated=False'):
             replay.check_keyboard_sources(compressed)
 
         # Two adjacent short intervals cannot be explained by one XDamage
@@ -1508,7 +1510,8 @@ WM key_edge=8 ms=35130 keys=fe474747,fd0f0f0f,fa000000 book=e0e1e2,e0e1e2,e0e1e2
         self.assertIn(k4, base)
         adjacent = base.replace(
             k4, 'WM key_frame=4 ms=30373 keys=fa000000,ff1c1c1c,00000000')
-        with self.subTest(case='adjacent_short'), self.assertRaises(ValueError):
+        with self.subTest(case='adjacent_short'), self.assertRaisesRegex(
+                ValueError, 'ms=30362 next_ms=30373 gap=11 .*repeated=True'):
             replay.check_keyboard_sources(adjacent)
 
         # An early final composited value is not an alternative spelling of

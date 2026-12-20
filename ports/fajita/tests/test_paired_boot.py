@@ -1,4 +1,7 @@
 """Exercise pairing, a one-use clock stamp, and return checking without device access."""
+from contextlib import redirect_stderr, redirect_stdout
+import io
+import json
 from pathlib import Path
 import sys
 import tempfile
@@ -7,7 +10,9 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import image
+import linux739
 import paired_boot as pb
+import verify
 
 
 class Pairing(unittest.TestCase):
@@ -24,6 +29,109 @@ class Pairing(unittest.TestCase):
         self.state = pb.FIXED | ab | {'battery-voltage':'3890'}
         self.meta = dict(mode='interactive', usb_id=None, system_ui=True, heartbeat=True, display_cycle=True,
                          compression='xz',sha256=image.sha(self.blob))
+
+    def ram_replay(self):
+        pack = dict(desktop=True, mcompositor=True, retail_ui=True, wifi=False,
+                    seconds=150, sha256='3'*64, bytes=7)
+        meta = self.meta | dict(mode='ui-check', kernel_release=linux739.RELEASE, hardware=pack,
+            display_cycle=False, display_recommit=False, display_recovery=True, panel_state=True,
+            ams641rw=True, page_flip=True, card_cache=True, card_filter=True, card_worker=True,
+            chinese=True, organiser=True, keyboard=True, usb_id='HT6ABCDEF0000', run_id='HT61111111111')
+        profile = self.profile | dict(panel_usb_id=meta['usb_id'], hardware_sha256=pack['sha256'],
+                                      wifi_calibration_readonly=False, ui_check=True)
+        return meta, profile
+
+    def test_replay_matches_case_and_keeps_probe_isolation(self):
+        meta, _ = self.ram_replay()
+        with tempfile.TemporaryDirectory() as tmp:
+            build = Path(tmp)
+            def check(m, case):
+                return pb.replay_arguments(m, build, build/'status', build/'original', case)
+
+            for case in ('settings', 'desktop', 'apps', 'motion', 'appgl', 'raster', 'retina'):
+                fields = {'settings': {}, 'appgl': dict(probe='appgl'), 'raster': dict(probe='raster'),
+                          'retina': dict(probe='raster', retina=True)}.get(case, {case+'_check': True})
+                argv = check(meta | fields, case)
+                self.assertIn('--require-hardware', argv)
+                self.assertIn('--check-shader', argv)
+                self.assertEqual('--motion-out' in argv, case == 'motion')
+                self.assertEqual('--probe' in argv, 'probe' in fields)
+                if 'probe' in fields:
+                    self.assertEqual(argv[argv.index('--probe')+1], fields['probe'])
+                with self.assertRaisesRegex(ValueError, 'different'):
+                    check(meta | fields, 'raster' if case == 'retina' else 'retina')
+            for change in (dict(kernel_release='other'), dict(mode='panel'), dict(power_check=True),
+                           dict(performance=True), dict(live_session={}), dict(hot_time=True),
+                           dict(hardware=meta['hardware'] | dict(wifi=True)),
+                           dict(hardware=meta['hardware'] | dict(resident=True, rom={}))):
+                with self.assertRaisesRegex(ValueError, 'ordinary'):
+                    check(meta | change, 'settings')
+            (build/'motion-review').mkdir()
+            with self.assertRaisesRegex(ValueError, 'fresh'):
+                check(meta | dict(motion_check=True), 'motion')
+
+    def test_replay_summary_separates_probe_and_standard_results(self):
+        result = dict(retail_ui=dict(frames=6, compositor=dict(renderer='FD630'), diagnostic='appgl'),
+                      hardware=dict(presentation=dict(scanout=dict(readbacks=10, flips=785))),
+                      paired_return=dict(slots_unchanged=True, elapsed=95))
+        line = pb.replay_summary('appgl', result)
+        self.assertIn('appgl diagnostic only', line)
+        self.assertIn('FD630, 6 images, 10 readbacks, 785 flips', line)
+        with self.assertRaises(ValueError):
+            pb.replay_summary('settings', result)
+        del result['retail_ui']['diagnostic']
+        self.assertIn('desktop replay', pb.replay_summary('desktop', result))
+        result['paired_return']['slots_unchanged'] = False
+        with self.assertRaises(ValueError):
+            pb.replay_summary('desktop', result)
+
+    def test_replay_one_boot_only_after_full_preflight(self):
+        meta, profile = self.ram_replay()
+        meta['probe'] = 'appgl'
+        with tempfile.TemporaryDirectory() as tmp, patch.object(pb.os, 'umask'), \
+                patch.object(verify, 'check_build', return_value=meta) as image_check, \
+                patch.object(verify, 'compare_retail', return_value=10) as retail, \
+                patch.object(verify, 'main') as capture, patch.object(pb, 'PairedPhone') as handset, \
+                redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            build = Path(tmp)
+            (build/'profile').write_text(json.dumps(profile))
+            status = build/'status'
+            argv = [tmp, '--profile', str(build/'profile'), '--panel-status', str(status),
+                    '--fastboot', 'unused', '--rootfs', str(build/'original'), '--replay-739', 'appgl']
+            for flags in ([], ['--check-phone'], ['--boot'], ['--boot', '--driver-desk-once']):
+                with self.assertRaises(SystemExit):
+                    pb.main(argv+flags)
+            argv += ['--boot', '--ui-check-once']
+            retail.side_effect = ValueError('bad original')
+            with self.assertRaisesRegex(ValueError, 'bad original'):
+                pb.main(argv)
+            image_check.assert_called_once_with(build, check_shader=True)
+            handset.assert_not_called()
+            retail.side_effect = None
+            phone = handset.return_value
+            phone.check.side_effect = ValueError('unexpected battery')
+            with self.assertRaisesRegex(ValueError, 'unexpected battery'):
+                pb.main(argv)
+            phone.boot_once.assert_not_called()
+            phone.check.side_effect = None
+            phone.check.return_value = self.device, self.state
+            phone.boot_once.side_effect = TimeoutError
+            with self.assertRaises(TimeoutError):
+                pb.main(argv)
+            phone.boot_once.assert_called_once()
+            capture.assert_not_called()
+            phone.boot_once.reset_mock()
+            phone.boot_once.side_effect = None
+            phone.boot_once.return_value = self.state, self.state, 98
+            phone.panel_error = None
+            status.mkdir()
+            capture.side_effect = ValueError('bad capture')
+            with self.assertRaisesRegex(ValueError, 'bad capture'):
+                pb.main(argv)
+            phone.boot_once.assert_called_once()
+            self.assertEqual(phone.boot_once.call_args.kwargs['host_mode'], 'ui-check')
+            self.assertTrue((status/'return.json').is_file())
+            capture.assert_called_once_with(pb.replay_arguments(meta, build, status, build/'original', 'appgl'))
 
     def test_prepare_rechecks_base_and_final_copy(self):
         with tempfile.TemporaryDirectory() as tmp:

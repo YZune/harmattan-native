@@ -3,6 +3,7 @@ from itertools import batched
 import os
 from pathlib import Path
 import re
+import shutil
 import stat
 import subprocess
 
@@ -10,6 +11,25 @@ from image import require
 
 SRC = Path(__file__).resolve().parent
 HELPERS = SRC.parents[1]/'common'/'armel'
+RUST_TARGET = 'aarch64-unknown-linux-musl'
+
+
+def rustc():
+    local = SRC.parents[1]/'local/rust-1.100.1/bin/rustc'
+    compiler = os.environ.get('FAJITA_RUSTC') or (str(local) if local.is_file() else 'rustc')
+    require(shutil.which(compiler), 'set FAJITA_RUSTC to an offline Rust compiler with '+RUST_TARGET)
+    return compiler
+
+
+def gles_library(scratch, *, target=RUST_TARGET):
+    """Build from scratch. The link cache hashes this archive like any other input."""
+    output = scratch/'libfajita_gles.a'
+    subprocess.run([rustc(), '--edition=2024', '--crate-name=fajita_gles', '--crate-type=staticlib',
+                    '-Dwarnings', '-Cpanic=abort', '-Copt-level=2', '-Ccodegen-units=1', '-Clto=fat',
+                    '--remap-path-prefix='+str(SRC)+'=ports/fajita',
+                    *(['--target', target] if target else []),
+                    SRC/'gles/lib.rs', '-o', output], check=True)
+    return output
 
 
 def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, *, cache=None, init_flags=()):
@@ -42,9 +62,13 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
             subprocess.run([*command, '-o', out], check=True)
 
     def compile_one(output, *args):
-        out = scratch/Path(output).name
+        # The compositor and application adapters have the same SONAME.
+        # A cache hit must not see an earlier link's output at the same path.
+        out = scratch/'linked'/output
+        out.parent.mkdir(parents=True, exist_ok=True)
         compile_file(out, [*cflags, *args])
         tree.file(output, out.read_bytes(), 0o755)
+        return out
 
     for target, source in (('arm-linux-gnueabihf', 'armv7'), ('aarch64-linux-musl', 'arm64')):
         compile_one('bin/'+source, '--target='+target, '-static', SRC/(source+'.S'))
@@ -83,7 +107,7 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
         import compositor
         inc = ['-isystem', scratch/'gles']
         test_gl = [x for x in flags if x in ('-DMOTION_CHECK=1', '-DSETTINGS_CHECK=1', '-DUI_TRACE=1')]
-        compile_one(compositor.ADAPTER, *test_gl, *arm32[:4], '--sysroot='+str(touch_sysroot.resolve()),
+        compositor_lib = compile_one(compositor.ADAPTER, *test_gl, *arm32[:4], '--sysroot='+str(touch_sysroot.resolve()),
                     *inc, '-fPIC', '-shared', '-Wl,--hash-style=sysv,--allow-shlib-undefined,-z,defs',
                     '-Wl,-soname,libGLESv2.so', SRC/'gles-client.c', SRC/'egl-window.c',
                     SRC/'compositor-compat.c',
@@ -91,16 +115,15 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
                                'lib/libXfixes.so.3', 'lib/libdl.so.2', 'lib/libpthread.so.0',
                                'lib/libgcc_s.so.1', 'lib/libc.so.6'))
         tree.link(compositor.EGL, '/'+compositor.ADAPTER)
-        if '-DPROBE_APPGL=1' in flags:
-            (scratch/'compositor-libGLESv2.so').write_bytes((scratch/'libGLESv2.so').read_bytes())
         compile_one(compositor.WORKER, *arm64, *inc, *test_gl,
                     *[x for x in flags if x == '-DPROBE_APPGL=1'],
                     '-isystem', resource/'include',
-                    '-Wl,-no-pie,--allow-shlib-undefined',
+                    '-Wl,-no-pie,--allow-shlib-undefined,--gc-sections',
                     '-Wl,--dynamic-linker=/lib/ld-musl-aarch64.so.1', start, init, SRC/'gles-worker.c',
+                    gles_library(scratch),
                     *libraries('xl/lib/libEGL.so.1', 'xl/lib/libGLESv2.so.2',
                                'xl/lib/libgbm.so.1', 'lib/ld-musl-aarch64.so.1'), builtins, fini)
-        compile_one(compositor.APP_ADAPTER, *arm32[:4], '--sysroot='+str(touch_sysroot.resolve()),
+        app_lib = compile_one(compositor.APP_ADAPTER, *arm32[:4], '--sysroot='+str(touch_sysroot.resolve()),
                     *inc, '-DFAJITA_APP_GL=1', *[x for x in flags if x == '-DPROBE_APPGL=1'],
                     '-fPIC', '-shared',
                     '-Wl,--hash-style=sysv,--allow-shlib-undefined,-z,defs',
@@ -115,11 +138,11 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
                     *libraries('lib/ld-musl-aarch64.so.1'), builtins, fini)
         if '-DPROBE_APPGL=1' in flags:
             compile_one('bin/appgl-test', *arm32, '--sysroot='+str(touch_sysroot.resolve()),
-                        *inc, SRC/'tests'/'appgl.c', scratch/'libGLESv2.so',
+                        *inc, SRC/'tests'/'appgl.c', app_lib,
                         *libraries('lib/libX11.so.6', 'lib/libdl.so.2', 'lib/libpthread.so.0', 'lib/libgcc_s.so.1',
                                    'lib/libc.so.6'))
             compile_one('bin/egl-image-test', *arm32, '--sysroot='+str(touch_sysroot.resolve()),
-                        *inc, SRC/'tests'/'egl_image_test.c', scratch/'compositor-libGLESv2.so',
+                        *inc, SRC/'tests'/'egl_image_test.c', compositor_lib,
                         *libraries('lib/libX11.so.6', 'lib/libdl.so.2', 'lib/libpthread.so.0', 'lib/libgcc_s.so.1',
                                    'lib/libc.so.6'))
     native = [('init.c', 'init')]
@@ -138,10 +161,14 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
         from device_mode import ADAPTERS
         for name in ADAPTERS:
             soname = 'libfajita-'+name+'.so'
+            touch_fifo = name == 'mode-input' and '-DFAJITA_LINUX_739=1' in flags
+            io_flags = ['-DFAJITA_LINUX_739=1', '-isystem',
+                        touch_sysroot.resolve()/'usr/include/glib-2.0'] if touch_fifo else []
             compile_one('usr/lib/'+soname, *arm32[:4], '--sysroot='+str(touch_sysroot.resolve()),
                         '-fPIC', '-shared', '-Wl,--hash-style=sysv,--allow-shlib-undefined,-z,defs',
-                        '-Wl,-soname,'+soname, SRC/(name+'.c'),
+                        '-Wl,-soname,'+soname, *io_flags, SRC/(name+'.c'),
                         *libraries(*(['lib/libcreds.so.2'] if name == 'mode-peer' else []),
+                                   *(['lib/libglib-2.0.so.0'] if touch_fifo else []),
                                    'lib/libdl.so.2', 'lib/libgcc_s.so.1', 'lib/libc.so.6'))
     elif '-DSYSTEM_UI=1' in flags:
         native.append(('heartbeat.c', 'bin/heartbeat'))

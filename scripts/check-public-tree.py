@@ -12,6 +12,7 @@ ROOT_FILES = {'.gitignore', '.gitattributes', 'LICENSE', 'NOTICE', 'README.md', 
               'AGENTS.md', 'AGENTS.zh-CN.md'}
 LOCKS = {'docs/guest-media.json', 'ports/fajita/inputs.json'}
 PRIVATE = {'.git', 'artifacts', 'downloads', 'extracted', 'local', '.venv', '__pycache__'}
+MAX_BYTES = 1_000_000
 # /home/user/ is the fixed Harmattan guest account.
 SENSITIVE = re.compile(
     r'/(?:Users/|home/(?!user/))[\w.-]+/|-----BEGIN [\w ]*PRIVATE KEY-----|'
@@ -28,14 +29,17 @@ def allowed(name):
     return ((name.startswith('docs/') and suffix == '.md') or
             (name.startswith('scripts/') and suffix == '.py') or
             (name.startswith('common/') and suffix in {'.c', '.h', '.S'}) or
+            (name.startswith('ports/fajita/gles/') and suffix == '.rs') or
             (name.startswith('ports/fajita/mac/') and suffix == '.swift') or
             (name.startswith('ports/') and suffix in {'.c', '.h', '.cpp', '.S', '.py', '.md'}) or
             name in {'ports/fajita/power.context', 'ports/fajita/session.conf', 'ports/fajita/xorg.conf'})
 
 
-def selected(index):
-    if index:
-        result = subprocess.check_output(['git', 'ls-files', '--stage', '-z'], cwd=ROOT)
+def indexed_blobs(result):
+    # Request exactly the staged object IDs, even if the working tree changes.
+    # A single long-lived process avoids spawning Git for every source file.
+    with subprocess.Popen(['git', 'cat-file', '--batch'], cwd=ROOT,
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE) as git:
         for item in result.decode().split('\0'):
             if not item:
                 continue
@@ -43,7 +47,28 @@ def selected(index):
             mode, blob, stage = fields.split()
             if mode not in ('100644', '100755') or stage != '0' or not allowed(name):
                 raise ValueError(f'unexpected path, mode or stage: {name}')
-            yield name, subprocess.check_output(['git', 'cat-file', 'blob', blob], cwd=ROOT)
+            oid = blob.encode('ascii')
+            git.stdin.write(oid + b'\n')
+            git.stdin.flush()
+            header = git.stdout.readline().split()
+            if len(header) != 3 or header[:2] != [oid, b'blob'] or not header[2].isdigit():
+                raise ValueError(f'unexpected Git object: {name}')
+            size = int(header[2])
+            if size > MAX_BYTES:
+                raise ValueError(f'unexpected source size: {name}')
+            data = git.stdout.read(size)
+            if len(data) != size or git.stdout.read(1) != b'\n':
+                raise ValueError(f'incomplete Git object: {name}')
+            yield name, data
+        git.stdin.close()
+        if git.wait():
+            raise ValueError('failed to read Git objects')
+
+
+def selected(index):
+    if index:
+        result = subprocess.check_output(['git', 'ls-files', '--stage', '-z'], cwd=ROOT)
+        yield from indexed_blobs(result)
     else:
         for parent, dirs, files in os.walk(ROOT):
             dirs[:] = [d for d in dirs if d not in PRIVATE]
@@ -64,7 +89,7 @@ def check(files):
         if required not in files:
             errors.append(f'required source missing: {required}')
     for name, data in files.items():
-        if not allowed(name) or len(data) > 1_000_000 or b'\x00' in data:
+        if not allowed(name) or len(data) > MAX_BYTES or b'\x00' in data:
             errors.append(f'unexpected source path, size or binary data: {name}')
             continue
         try:

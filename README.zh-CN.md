@@ -18,7 +18,7 @@
 
 ## 离线检查源码
 
-在仓库根目录使用 Python 3.12 或更高版本及本机 C 编译器运行以下命令。无需固件、SDK、USB 连接或图形会话。
+在仓库根目录使用 Python 3.12 或更高版本、Git、本机 C 编译器及带主机标准库的 Rust 运行以下命令。无需固件、SDK、USB 连接或图形会话。[GLES 日常检查](ports/fajita/gles.zh-CN.md)还会交叉编译 Linux 7.3.9 RAM 桌面使用的 ARM64 静态库。
 
 ```sh
 python3 -B -m unittest discover -s ports/fajita/tests -p 'test_*.py' -v

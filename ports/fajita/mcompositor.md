@@ -1,6 +1,6 @@
 # Original N9 compositor on OnePlus 6T
 
-[简体中文](mcompositor.zh-CN.md) · [Desktop](desktop.md) · [Paired RAM sessions](README.md#physical-device-precautions) · [Notices](../../NOTICE)
+[简体中文](mcompositor.zh-CN.md) · [Desktop](desktop.md) · [Rust GLES worker and 7.3.9 replays](gles.md) · [Paired RAM sessions](README.md#physical-device-precautions) · [Notices](../../NOTICE)
 
 The desktop always uses the **PR1.3 window manager and Nokia Swipe**. Supply `--mcompositor PREFIX` to identify the pinned ARM64 Mesa build. Paired RAM sessions, monitoring, resident packaging and replays use this same desktop. For repeatable timings, run `--motion-check` separately from profiling. Storage, acoustic and networking probes are separate engineering tools.
 

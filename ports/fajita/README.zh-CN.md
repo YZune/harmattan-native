@@ -42,7 +42,7 @@
 
 ## 离线构建
 
-桌面默认使用 6.16.7-sdm845。可选的 [Linux 7.3.9 RAM 构建](linux739.zh-CN.md)已在配对 6T 上进入 PR1.3 原版桌面。使用前请查看真机结果和尚待确认的项目。
+新驱动在配对 6T 上使用 [Linux 7.3.9 RAM 桌面](linux739.zh-CN.md)。后续 [GLES 开发](gles.zh-CN.md)复用已核验的内核包，使用 `--linux-739 DIR --replay-739 CASE`。构建桌面需要 Rust 和 `aarch64-unknown-linux-musl` 目标库。按场景回放仅接受 7.3.9 离线 RAM 镜像。旧命令省略内核参数时仍选择 6.16.7-sdm845。
 
 在仓库根目录操作。准备 Python 3.12 或更高版本、支持 AArch32 和 AArch64 的 Clang 与 lld、llvm-readelf、ARM64 compiler-rt builtins、debugfs、zstd、cpio、支持 7-Zip 的 bsdtar 和可信的 liblzo2。可用 `HARMATTAN_ARMEL_CLANG`、`FAJITA_BUILTINS` 和 `HARMATTAN_DEBUGFS` 选择工具。编译器的目标运行库与手机已装系统相互独立。
 
@@ -101,14 +101,19 @@ python3 -B "$P/paired_boot.py" "$D/interactive" --profile "$PRIVATE_PROFILE" \
 
 ## 验证
 
+修改 GLES 工作进程时，先用 `python3.12 -B ports/fajita/check_gles.py` 运行[离线快速检查](gles.zh-CN.md#日常修改与检查)，再按下方适用级别验收。
+
 ```sh
-python3 -B -m unittest discover -s ports/fajita/tests -p 'test_*.py' -v
-python3 -B ports/fajita/tests/run_windows.py --sanitizers
+python3.12 -B ports/fajita/check_gles.py --extended --index
+python3.12 -B ports/fajita/tests/run_windows.py --sanitizers --linux-739 \
+  --keyboard-stress --lock-stress --handoff-stress
 ```
+
+第一项在暂存改动后运行，包含 7.3.9 相关的主机回归测试和暂存区检查。要另行运行整个移植项目的主机测试，可用 `python3.12 -B -m unittest discover -s ports/fajita/tests -p 'test_*.py' -v`。
 
 第二项另需 Xvfb、pkg-config 和 X11、Xtst、Xcomposite、XDamage、Xext 开发文件。测试在独立本地显示上使用合成窗口，不接触手机。
 
-验证可选的 7.3.9 显示桥时，在第二条命令后追加 `--linux-739 --keyboard-stress --lock-stress --handoff-stress` 再运行一次。另行核对输入法窗口销毁、已排队的合成器通知和等待键盘新画面的时间上限。
+7.3.9 显示桥测试同时检查输入法窗口销毁、已排队的合成器通知和等待键盘新画面的时间上限。
 
 [隔离 UI 验收](retail-ui.zh-CN.md)和[动作回放](mcompositor.zh-CN.md)使用独立私有配置和一次性许可，检查同一套原版桌面。日常会话不包含自动输入、截图或备忘数据库提取。
 
