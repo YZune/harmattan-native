@@ -156,10 +156,13 @@ def check_animation(text):
     samples = re.findall(r'^MPI frame=(.*)$', text, re.M)
     require(len(samples) == len(MOVIE_GRID), 'missing startup sample')
     for row, (number, digest) in zip(samples, MOVIE_GRID.items(), strict=True):
-        sample = re.fullmatch(rf'{number} ms=(\d+) hash={digest} shown=1', row)
+        sample = re.fullmatch(rf'{number} ms=(\d+) hash=(\d+) shown=([01])', row)
+        label = f'startup frame {number}'
+        require(sample, label+' has an invalid sample')
+        require(sample[2] == str(digest), label+' has the wrong pixel hash')
         expected = max(0, number-2)*1001/24
-        require(sample and abs(int(sample[1])-expected) <= 125,
-                'wrong startup frame or presentation time '+str(number))
+        require(abs(int(sample[1])-expected) <= 125, label+' is outside the 125 ms timing limit')
+        require(sample[3] == '1', label+' has no matching display update')
     require(movie['changes'] >= 95, 'incomplete startup display')
     return dict(player=player, renderer=worker, logo_ms=elapsed, wave_frame=boundary,
                 wave=wave, movie=movie, max_gap_ms=gap)

@@ -5,6 +5,8 @@
 
 #[path = "buffers.rs"]
 mod buffers;
+#[path = "pbuffers.rs"]
+pub mod pbuffers;
 
 use alloc::vec::Vec;
 use core::num::NonZeroU32;
@@ -264,6 +266,7 @@ struct Context {
     renderbuffer: Option<Real>,
     framebuffers: Table<Attachments>,
     current: Option<Name>,
+    targets: Vec<pbuffers::Framebuffer>,
 }
 
 impl Context {
@@ -301,12 +304,17 @@ impl Context {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+struct GroupId(u32);
+
 #[derive(Default)]
 struct Group {
+    id: GroupId,
     textures: Table<u32>,
     renderbuffers: Table<()>,
     contexts: Vec<Context>,
     buffers: buffers::Buffers,
+    backings: Vec<pbuffers::Backing>,
 }
 
 impl Group {
@@ -326,6 +334,9 @@ impl Group {
 
 pub struct Store {
     groups: Vec<Group>,
+    last_group: u32,
+    surfaces: Vec<pbuffers::Surface>,
+    private_names: pbuffers::Names,
     textures: Counter,
     renderbuffers: Counter,
     framebuffers: Counter,
@@ -335,6 +346,9 @@ impl Store {
     pub fn new() -> Self {
         Self {
             groups: Vec::new(),
+            last_group: 0,
+            surfaces: Vec::new(),
+            private_names: pbuffers::Names::default(),
             textures: Counter {
                 base: 0x2000_0000,
                 last: 0,
@@ -358,7 +372,7 @@ impl Store {
             .ok_or(Error::Invalid)
     }
 
-    pub fn open(&mut self, id: ContextId, share: ContextId) -> Result<()> {
+    pub fn open(&mut self, id: ContextId, share: ContextId) -> Result<u32> {
         if id.0 == 0 || self.locate(id).is_ok() {
             return Err(Error::Invalid);
         }
@@ -369,24 +383,32 @@ impl Store {
             renderbuffer: None,
             framebuffers: Table::default(),
             current: None,
+            targets: Vec::new(),
         };
         if share.0 == 0 {
-            let mut group = Group::default();
+            // The group outlives its creator. Its ID is returned to ARM32,
+            // so neither a Vec index nor the creator's slot is a safe key.
+            let next = self.last_group.checked_add(1).ok_or(Error::NoMemory)?;
+            let mut group = Group {
+                id: GroupId(next),
+                ..Group::default()
+            };
             reserve(&mut group.contexts, 1, 1)?;
             reserve(&mut self.groups, 1, 1)?;
             group.contexts.push(ctx);
             self.groups.push(group);
+            self.last_group = next;
+            Ok(next)
         } else {
             let (i, _) = self.locate(share)?;
             let contexts = &mut self.groups[i].contexts;
             reserve(contexts, 1, 1)?;
             contexts.push(ctx);
+            Ok(self.groups[i].id.0)
         }
-        Ok(())
     }
 
-    pub fn close(&mut self, id: ContextId, release: impl FnMut(u32)) -> Result<()> {
-        let (i, j) = self.locate(id)?;
+    fn remove_context(&mut self, i: usize, j: usize, release: impl FnMut(u32)) {
         let g = &mut self.groups[i];
         g.contexts.swap_remove(j);
         g.reap(release);
@@ -395,7 +417,6 @@ impl Store {
         } else {
             g.collect();
         }
-        Ok(())
     }
 
     pub fn generate(

@@ -14,6 +14,7 @@ mod tests;
 use alloc::alloc::{Layout, alloc};
 use alloc::boxed::Box;
 use core::ptr;
+use objects::pbuffers::{self, Driver, Planes, SurfaceId, Target};
 use objects::{ContextId, Error, Failure, Kind, Store};
 
 fn kind(raw: u32) -> Result<Kind, Error> {
@@ -74,18 +75,129 @@ pub unsafe extern "C" fn gles_store_free(p: *mut Store) {
     unsafe { drop(Box::from_raw(p)) }
 }
 
+const EGL_SUCCESS: u32 = 0x3000;
+
+fn egl_status(error: pbuffers::Error) -> u32 {
+    match error {
+        pbuffers::Error::Allocation => 0x3003,
+        pbuffers::Error::BadContext => 0x3006,
+        pbuffers::Error::BadSurface => 0x300d,
+        pbuffers::Error::Native(code) => code,
+    }
+}
+
+fn transfer(code: u32) -> pbuffers::Result<()> {
+    match code {
+        EGL_SUCCESS => Ok(()),
+        0 => Err(pbuffers::Error::Allocation),
+        _ => Err(pbuffers::Error::Native(code)),
+    }
+}
+
+#[repr(C)]
+pub struct PbufferOps {
+    fail_allocation: extern "C" fn(bool) -> bool,
+    capture: unsafe extern "C" fn(Target, bool, *mut u8, *mut u8) -> u32,
+    load: unsafe extern "C" fn(Target, bool, bool, *const u8, *const u8) -> u32,
+    release: extern "C" fn(u32, u32, u32, u32),
+}
+
+impl Driver for PbufferOps {
+    fn fail_allocation(&self, depth: bool) -> bool {
+        (self.fail_allocation)(depth)
+    }
+
+    fn capture(&self, t: Target, temporary: bool, out: &mut Planes) -> pbuffers::Result<()> {
+        out.check_extent(t)?;
+        // SAFETY: both private planes cover this checked target. The callback
+        // writes them synchronously, without borrowing the store again.
+        transfer(unsafe {
+            (self.capture)(t, temporary, out.color.as_mut_ptr(), out.depth.as_mut_ptr())
+        })
+    }
+
+    fn load(
+        &self,
+        t: Target,
+        new_backing: bool,
+        new_fbo: bool,
+        pixels: Option<&Planes>,
+    ) -> pbuffers::Result<()> {
+        let (color, depth) = if let Some(p) = pixels {
+            p.check_extent(t)?;
+            (p.color.as_ptr(), p.depth.as_ptr())
+        } else {
+            (ptr::null(), ptr::null())
+        };
+        // SAFETY: a saved pair belongs to this same immutable surface extent.
+        // Mesa reads both planes before returning, or neither for a new surface.
+        transfer(unsafe { (self.load)(t, new_backing, new_fbo, color, depth) })
+    }
+
+    fn release(&self, id: ContextId, fbo: u32, color: u32, depth: u32) {
+        (self.release)(id.0, fbo, color, depth);
+    }
+}
+
 #[unsafe(no_mangle)]
-pub extern "C" fn gles_context_open(store: &mut Store, id: u32, share: u32) -> bool {
-    store.open(ContextId(id), ContextId(share)).is_ok()
+pub extern "C" fn gles_context_open(store: &mut Store, id: u32, share: u32) -> u32 {
+    store.open(ContextId(id), ContextId(share)).unwrap_or(0)
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn gles_context_close(
     store: &mut Store,
     id: u32,
+    terminate: bool,
+    driver: &PbufferOps,
     release: extern "C" fn(u32),
-) -> bool {
-    store.close(ContextId(id), |r| release(r)).is_ok()
+) -> u32 {
+    store
+        .close(ContextId(id), terminate, driver, |r| release(r))
+        .map_or_else(egl_status, |()| EGL_SUCCESS)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gles_pbuffer_create(store: &mut Store, id: u32, width: u32, height: u32) -> bool {
+    store.create_pbuffer(SurfaceId(id), width, height).is_ok()
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gles_pbuffer_destroy(store: &mut Store, id: u32, driver: &PbufferOps) -> bool {
+    store.destroy_pbuffer(SurfaceId(id), driver).is_ok()
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gles_pbuffer_retire(
+    store: &mut Store,
+    id: u32,
+    sid: u32,
+    driver: &PbufferOps,
+) -> u32 {
+    store
+        .retire_pbuffer(ContextId(id), SurfaceId(sid), driver)
+        .map_or_else(egl_status, |()| EGL_SUCCESS)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gles_pbuffer_target(
+    store: &mut Store,
+    id: u32,
+    sid: u32,
+    driver: &PbufferOps,
+) -> Mapping {
+    match store.pbuffer_target(ContextId(id), SurfaceId(sid), driver) {
+        Ok(real) => Mapping { real, error: 0 },
+        Err(e) => Mapping {
+            real: 0,
+            error: egl_status(e),
+        },
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gles_private_cursor(store: &Store) -> u32 {
+    store.private_cursor()
 }
 
 /// # Safety

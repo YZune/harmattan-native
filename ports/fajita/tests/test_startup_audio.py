@@ -98,6 +98,16 @@ class StartupAudio(unittest.TestCase):
     def test_error_is_not_end_of_stream(self):
         text = self.report()
         self.assertEqual(startup.check_animation(text)['movie']['matched'], 100)
+        # A correct preroll upload can still lack a matching display update.
+        # Distinguish that failure from wrong pixels or a late submission.
+        for before, after, reason in (('shown=1', 'shown=0', 'has no matching display update'),
+                                      ('hash=', 'hash=0', 'has the wrong pixel hash'),
+                                      ('frame=1 ms=0', 'frame=1 ms=126', 'is outside the 125 ms timing limit'),
+                                      ('shown=1', 'shown=2', 'has an invalid sample')):
+            with self.subTest(reason=reason), self.assertRaisesRegex(ValueError, 'startup frame 1 ' + reason):
+                startup.check_animation(text.replace(before, after, 1))
+        edge = text.replace('frame=1 ms=0', 'frame=1 ms=125')
+        self.assertEqual(startup.check_animation(edge)['movie']['matched'], 100)
         for before, after in (('wave_frame=36', 'wave_frame=0'), ('wave_frame=36', 'wave_frame=401'),
                               ('MProgressIndicator=0', 'MProgressIndicator=72'), ('layer=6', 'layer=0'),
                               ('eos=1', 'eos=0'), ('errors=0', 'errors=1'), ('ms=6020', 'ms=80'),

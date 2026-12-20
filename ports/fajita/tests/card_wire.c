@@ -2,27 +2,45 @@
 #define _GNU_SOURCE
 #define _DARWIN_C_SOURCE
 #include <assert.h>
+#include <stdio.h>
 #include "../card_wire.h"
+
+static void remove_segment(int id) {
+    if (shmctl(id, IPC_RMID, NULL)) {
+        perror("card_wire IPC_RMID");
+        exit(EXIT_FAILURE);
+    }
+}
 
 static void check_segment(size_t size, int mode, int expected) {
     int id = shmget(IPC_PRIVATE, size, IPC_CREAT | mode);
-    assert(id >= 0);
+    if (id < 0) {
+        perror("card_wire shmget");
+        exit(EXIT_FAILURE);
+    }
     unsigned char *local = shmat(id, NULL, 0);
-    assert(local != (void *)-1);
+    if (local == (void *)-1) {
+        /* Hosts can allow creation but deny attachment. Do not exhaust the
+         * shared memory quota on subsequent test runs. */
+        perror("card_wire shmat");
+        remove_segment(id);
+        exit(EXIT_FAILURE);
+    }
     local[size - 1] = 27;
 #ifdef __linux__
     /* The Linux host marks its X segment for deletion on last detach. */
-    assert(!shmctl(id, IPC_RMID, NULL));
+    remove_segment(id);
 #endif
     const unsigned char *pixels = card_pixels(id);
+#ifndef __linux__
+    /* Mark the segment before any assertion can terminate this test. */
+    remove_segment(id);
+#endif
     assert(!!pixels == expected);
     if (pixels) {
         assert(pixels[size - 1] == 27);
         assert(!shmdt(pixels));
     }
-#ifndef __linux__
-    assert(!shmctl(id, IPC_RMID, NULL));
-#endif
     assert(!shmdt(local));
     assert(!card_pixels(id));
 }

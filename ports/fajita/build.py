@@ -30,6 +30,7 @@ import rom
 from image import Tree, Entry, require, sha
 import packages
 import linux739
+import probe_groups
 from retail import Retail
 from toolchain import build_tools, check_elf, SRC
 
@@ -241,6 +242,8 @@ def create(args):
     if probe is not None:
         require(probe in retail_ui.PROBES and not (ui_check or performance or resident_mode),
                 'use one isolated offline probe')
+        require(probe not in probe_groups.GROUPS or ram_kernel,
+                'grouped diagnostics require --linux-739')
         ui_check = True
     # The resident power replay must load the candidate's exact system
     # package, including the original feedback theme files.
@@ -364,7 +367,7 @@ def create(args):
     if retina:
         flags.append('-DWITH_RETINA=1')
     if probe:
-        flags.extend([f'-DPROBE_NAME="{probe}"', f'-DPROBE_{probe.upper()}=1'])
+        flags.extend(probe_groups.defines(probe))
     if getattr(args, 'ui_check', False) or probe == 'wallpaper':
         flags.append('-DSETTINGS_CHECK=1')
     if desktop_check:

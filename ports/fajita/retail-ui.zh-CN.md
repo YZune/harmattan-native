@@ -176,7 +176,9 @@ PR1.3 的对话框样式让标题延迟 250 毫秒后移动 400 毫秒，选项�
 
 ## 专项短诊断
 
-定位局部问题时，将构建参数 `--ui-check` 换为 `--probe wallpaper`、`phone`、`history`、`search`、`feeds`、`office`、`video`、`accounts`、`appgl`、`maps`、`drive`、`maps_clean`、`drive_clean`、`keyboard`、`feedback`、`launch`、`lock`、`clock`、`density` 或 `raster`。`maps_clean`/`drive_clean` 在干净普通桌面通过 Home 图标验证，不添加隔离专项的 GConf/`Drive.ini` 预置，核对原版诺基亚账户提示、取消和生命周期行为，并说明离线账户限制。保留 `--session-seconds 150` 作为最长时限。专项诊断沿用同一套离线 PR1.3 桌面和脚本触摸路径。每次使用独立核对的新 UI 配对配置，照常预检并消耗一次 `--ui-check-once` 回执。不能组合常驻、无线或性能采样选项。检测到真实触点即停止回放。
+在 [7.3.9 RAM 桌面](gles.zh-CN.md#739-合并专项)上，`--replay-739 services` 一轮覆盖 `sync`、`share` 和 `transfer`。`--replay-739 interaction` 一轮覆盖 `lock`、`launch`、`clock` 和 `keyboard`。配对启动时必须指定镜像中的组名，验收会检查完整顺序。定位失败或检查独立启动时，再分别使用对应单项的新镜像。
+
+定位局部问题时，将构建参数 `--ui-check` 换为 `--probe wallpaper`、`phone`、`history`、`search`、`feeds`、`office`、`video`、`accounts`、`mail`、`sync`、`share`、`transfer`、`appgl`、`maps`、`drive`、`maps_clean`、`drive_clean`、`keyboard`、`feedback`、`launch`、`lock`、`clock`、`density` 或 `raster`。`maps_clean`/`drive_clean` 在干净普通桌面通过 Home 图标验证，不添加隔离专项的 GConf/`Drive.ini` 预置，核对原版诺基亚账户提示、取消和生命周期行为，并说明离线账户限制。保留 `--session-seconds 150` 作为最长时限。专项诊断沿用同一套离线 PR1.3 桌面和脚本触摸路径。每次使用独立核对的新 UI 配对配置，照常预检并消耗一次 `--ui-check-once` 回执。不能组合常驻、无线或性能采样选项。检测到真实触点即停止回放。
 
 最后一次计划回读后预留两秒发送数据，再正常结束会话。短会话内仍要完成五次显示控制器检查。验收采集时必须明确指定对应的专项名称，例如
 

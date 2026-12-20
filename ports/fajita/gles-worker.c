@@ -185,10 +185,6 @@ static int copy_frame_native(struct gbm_surface *gbm, EGLSurface egl, EGLint *ou
 
 /* Worker contexts and surfaces. Object names never repeat: stale client
  * handles resolve to no entry after destroy or terminate. */
-struct w_backing {
-    unsigned group;
-    GLuint tex, depth;
-};
 struct w_surface {
     int live, window;
     unsigned token, width, height;
@@ -196,19 +192,7 @@ struct w_surface {
      * default framebuffer keeps the PR1.3 rendering and quantisation path. */
     struct gbm_surface *gbm;
     EGLSurface egl;
-    /* Pbuffer surfaces are real offscreen EGL surfaces on the app adapter;
-     * the GBM backend has no pbuffer support, so each share group renders
-     * into its own framebuffer backed by a private texture. */
-    unsigned active_group;
-    struct w_backing backings[GL_GROUPS];
-    unsigned nbackings;
-    unsigned char *shadow;
-    unsigned char *depth_shadow;
-    int shadow_valid, depth_valid;
-};
-struct w_fbo {
-    unsigned surface;
-    GLuint fbo;
+    /* The token identifies a Rust pbuffer when there is no native window. */
 };
 struct w_attrib {
     unsigned stride, element, length, enabled;
@@ -217,7 +201,7 @@ struct w_attrib {
 };
 struct w_context {
     int live;
-    unsigned token, group;
+    unsigned token;
     EGLContext egl;
     unsigned draw_surface, read_surface;
     unsigned pack, unpack, actual_fbo, active_unit;
@@ -226,20 +210,12 @@ struct w_context {
     unsigned nsaved_errors;
     int viewport_initialized;
     struct w_attrib attrib[GL_ATTRS];
-    struct w_fbo fbos[GL_SURFACES];
-    unsigned nfbos;
-};
-struct w_group {
-    int live, users;
-    unsigned id;
 };
 static struct w_context wcontexts[GL_CONTEXTS];
 static struct w_surface wsurfaces[GL_SURFACES];
-static struct w_group wgroups[GL_GROUPS];
 static struct w_context *current_ctx;
 static struct gles_store *objects;
-static unsigned next_context = 1, next_surface = 1, next_group = 1;
-static unsigned next_internal_name = 1;
+static unsigned next_context = 1, next_surface = 1;
 static GLint max_tex_units = 8;
 #ifdef PROBE_APPGL
 static int fault_point(const char *name) {
@@ -252,17 +228,6 @@ static int fault_point(const char *name) {
 #else
 #define fault_point(name) 0
 #endif
-/* Reserved names are outside the sequential namespace returned by
- * Mesa's glGen* calls, so application object names stay dense while the
- * adapter's FBO, texture and depth/stencil objects cannot be observed. */
-enum { INTERNAL_TAG_FBO = 1, INTERNAL_TAG_RB = 2, INTERNAL_TAG_TEX = 3 };
-static GLuint internal_name(unsigned tag) {
-    unsigned n = next_internal_name++;
-    if (next_internal_name >= 0x003fffffu)
-        next_internal_name = 1;
-    return 0x7f000000u | (tag << 22) | n;
-}
-
 static int attach_slot_index(unsigned attachment) {
     switch (attachment) {
     case 0x8ce0: return 0; /* GL_COLOR_ATTACHMENT0 */
@@ -283,22 +248,8 @@ static struct w_surface *find_surface(unsigned token) {
             return &wsurfaces[i];
     return NULL;
 }
-static struct w_group *find_group(unsigned id) {
-    for (unsigned i = 0; i < GL_GROUPS; ++i)
-        if (wgroups[i].live && wgroups[i].id == id)
-            return &wgroups[i];
-    return NULL;
-}
-static struct w_group *alloc_group(void) {
-    for (unsigned i = 0; i < GL_GROUPS; ++i)
-        if (!wgroups[i].live) {
-            memset(&wgroups[i], 0, sizeof wgroups[i]);
-            wgroups[i].live = 1;
-            wgroups[i].id = next_group++;
-            return &wgroups[i];
-        }
-    return NULL;
-}
+_Static_assert(GL_CONTEXTS == GL_GROUPS && GL_SURFACES == 32 &&
+               GL_WIDTH == 854 && GL_HEIGHT == 480, "Rust pbuffer limits");
 _Static_assert(GL_ATTRS == SLOT_ARRAY && SLOT_ELEMENT == SLOT_ARRAY + 1,
                "Rust and GLES attribute slots must agree");
 _Static_assert(GL_BATCH == 8 * 1024 * 1024 && GL_VECTOR == 65536, "Rust packet limits");
@@ -309,7 +260,8 @@ static unsigned buffer_slot(unsigned target) {
 }
 
 static void release_buffer(uint32_t real) {
-    glDeleteBuffers(1, &real);
+    if (current_ctx)
+        glDeleteBuffers(1, &real);
 }
 
 static void restore_raw_array_binding(struct w_context *ctx) {
@@ -333,132 +285,6 @@ static int egl_activate(struct w_context *ctx) {
                           context_egl_surface(ctx, 1), ctx->egl);
 }
 
-static void upload_surface_shadow(struct w_surface *s, GLuint tex) {
-    if (!s->shadow_valid || !s->shadow)
-        return;
-    GLint active = 0, bound = 0, align = 4;
-    glGetIntegerv(GL_ACTIVE_TEXTURE, &active);
-    glActiveTexture(GL_TEXTURE0);
-    glGetIntegerv(GL_TEXTURE_BINDING_2D, &bound);
-    glGetIntegerv(GL_UNPACK_ALIGNMENT, &align);
-    glBindTexture(GL_TEXTURE_2D, tex);
-    glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
-    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, (GLsizei)s->width, (GLsizei)s->height,
-                    GL_RGBA, GL_UNSIGNED_BYTE, s->shadow);
-    glPixelStorei(GL_UNPACK_ALIGNMENT, align);
-    glBindTexture(GL_TEXTURE_2D, (GLuint)bound);
-    glActiveTexture((GLenum)active);
-    s->shadow_valid = 0;
-}
-
-static void upload_surface_depth_shadow(struct w_surface *s, GLuint tex) {
-    if (!s->depth_valid || !s->depth_shadow)
-        return;
-    GLint active = 0, bound = 0, align = 4;
-    glGetIntegerv(GL_ACTIVE_TEXTURE, &active);
-    glActiveTexture(GL_TEXTURE0);
-    glGetIntegerv(GL_TEXTURE_BINDING_2D, &bound);
-    glGetIntegerv(GL_UNPACK_ALIGNMENT, &align);
-    glBindTexture(GL_TEXTURE_2D, tex);
-    glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
-    if (config_stencil > 0 && packed_depth_stencil)
-        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, (GLsizei)s->width, (GLsizei)s->height,
-                        GL_DEPTH_STENCIL, GL_UNSIGNED_INT_24_8, s->depth_shadow);
-    else
-        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, (GLsizei)s->width, (GLsizei)s->height,
-                        GL_DEPTH_COMPONENT, GL_UNSIGNED_INT, s->depth_shadow);
-    glPixelStorei(GL_UNPACK_ALIGNMENT, align);
-    glBindTexture(GL_TEXTURE_2D, (GLuint)bound);
-    glActiveTexture((GLenum)active);
-    s->depth_valid = 0;
-}
-
-static struct w_backing *surface_backing_get(struct w_surface *s, unsigned group) {
-    for (unsigned i = 0; i < s->nbackings; ++i)
-        if (s->backings[i].group == group)
-            return &s->backings[i];
-    return NULL;
-}
-
-static struct w_backing *surface_backing(struct w_surface *s, unsigned group, int create) {
-    struct w_backing *found = surface_backing_get(s, group);
-    if (found) {
-        upload_surface_shadow(s, found->tex);
-        upload_surface_depth_shadow(s, found->depth);
-        return found;
-    }
-    if (!create || s->nbackings >= GL_GROUPS || fault_point("pbuffer-backing"))
-        return NULL;
-    GLint active = 0, tex = 0;
-    glGetIntegerv(GL_ACTIVE_TEXTURE, &active);
-    glActiveTexture(GL_TEXTURE0);
-    glGetIntegerv(GL_TEXTURE_BINDING_2D, &tex);
-    GLuint name = internal_name(INTERNAL_TAG_TEX);
-    glBindTexture(GL_TEXTURE_2D, name);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, (GLsizei)s->width, (GLsizei)s->height, 0,
-                 GL_RGBA, GL_UNSIGNED_BYTE, NULL);
-    GLuint depth = internal_name(INTERNAL_TAG_TEX);
-    glBindTexture(GL_TEXTURE_2D, depth);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-    if (config_stencil > 0 && packed_depth_stencil)
-        glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH24_STENCIL8_OES,
-                     (GLsizei)s->width, (GLsizei)s->height, 0,
-                     GL_DEPTH_STENCIL, GL_UNSIGNED_INT_24_8, NULL);
-    else
-        glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT16,
-                     (GLsizei)s->width, (GLsizei)s->height, 0,
-                     GL_DEPTH_COMPONENT, GL_UNSIGNED_INT, NULL);
-    glBindTexture(GL_TEXTURE_2D, (GLuint)tex);
-    glActiveTexture((GLenum)active);
-    struct w_backing *b = &s->backings[s->nbackings++];
-    b->group = group;
-    b->tex = name;
-    b->depth = depth;
-    upload_surface_shadow(s, name);
-    upload_surface_depth_shadow(s, depth);
-    return b;
-}
-
-static GLuint context_surface_fbo_raw(struct w_context *ctx, struct w_surface *s, int create) {
-    for (unsigned i = 0; i < ctx->nfbos; ++i)
-        if (ctx->fbos[i].surface == s->token)
-            return ctx->fbos[i].fbo;
-    if (!create || ctx->nfbos >= GL_SURFACES || fault_point("pbuffer-fbo"))
-        return 0;
-    struct w_backing *b = surface_backing_get(s, ctx->group);
-    if (!b)
-        return 0;
-    GLint prev_fbo = 0;
-    glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prev_fbo);
-    GLuint fbo = internal_name(INTERNAL_TAG_FBO);
-    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
-    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, b->tex, 0);
-    if (b->depth) {
-        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, b->depth, 0);
-        if (config_stencil > 0 && packed_depth_stencil)
-            glFramebufferTexture2D(GL_FRAMEBUFFER, GL_STENCIL_ATTACHMENT, GL_TEXTURE_2D,
-                                   b->depth, 0);
-    }
-    GLenum status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
-    glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)prev_fbo);
-    ctx->actual_fbo = (unsigned)prev_fbo;
-    if (status != GL_FRAMEBUFFER_COMPLETE || !fbo) {
-        glDeleteFramebuffers(1, &fbo);
-        return 0;
-    }
-    struct w_fbo *slot = &ctx->fbos[ctx->nfbos++];
-    slot->surface = s->token;
-    slot->fbo = fbo;
-    return fbo;
-}
-
 static void save_gl_errors(struct w_context *ctx) {
     if (!ctx)
         return;
@@ -471,187 +297,185 @@ static void save_gl_errors(struct w_context *ctx) {
     }
 }
 
-/* Capture the pixels currently living in one share group's backing into
- * freshly allocated CPU shadow buffers while owner is already current.
- * Only commit shadow_valid/depth_valid/active_group after both readbacks
- * succeed so the last valid copy can never be lost or replaced by garbage. */
-static int capture_surface_group_current(struct w_surface *s, struct w_context *owner,
-                                         EGLint *out_error) {
-    if (out_error)
-        *out_error = EGL_SUCCESS;
-    if (!s || s->window || !owner)
-        return 0;
-    GLuint fbo = context_surface_fbo_raw(owner, s, 1);
-    if (!fbo) {
-        if (out_error)
-            *out_error = EGL_BAD_ALLOC;
-        return 0;
-    }
-    size_t bytes = (size_t)s->width * s->height * 4;
-    unsigned char *tmp_color = fault_point("pbuffer-shadow-color") ? NULL : malloc(bytes);
-    if (!tmp_color) {
-        if (out_error)
-            *out_error = EGL_BAD_ALLOC;
-        return 0;
-    }
-    unsigned char *tmp_depth = fault_point("pbuffer-shadow-depth") ? NULL : malloc(bytes);
-    if (!tmp_depth) {
-        free(tmp_color);
-        if (out_error)
-            *out_error = EGL_BAD_ALLOC;
-        return 0;
-    }
-    save_gl_errors(owner);
-    GLint prev = 0, align = 4;
-    glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prev);
-    glGetIntegerv(GL_PACK_ALIGNMENT, &align);
-    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
-    glPixelStorei(GL_PACK_ALIGNMENT, 4);
-    glReadPixels(0, 0, (GLsizei)s->width, (GLsizei)s->height, GL_RGBA, GL_UNSIGNED_BYTE, tmp_color);
-    GLenum ce = glGetError();
-    int fail_color = ce != GL_NO_ERROR || fault_point("pbuffer-read-color");
-    GLenum de = GL_NO_ERROR;
-    int fail_depth = 0;
-    if (!fail_color) {
-        if (config_stencil > 0 && packed_depth_stencil)
-            glReadPixels(0, 0, (GLsizei)s->width, (GLsizei)s->height,
-                         GL_DEPTH_STENCIL, GL_UNSIGNED_INT_24_8, tmp_depth);
-        else
-            glReadPixels(0, 0, (GLsizei)s->width, (GLsizei)s->height,
-                         GL_DEPTH_COMPONENT, GL_UNSIGNED_INT, tmp_depth);
-        de = glGetError();
-        fail_depth = de != GL_NO_ERROR || fault_point("pbuffer-read-depth");
-    }
-    glPixelStorei(GL_PACK_ALIGNMENT, align);
-    glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)prev);
-    owner->actual_fbo = (unsigned)prev;
-    if (fail_color || fail_depth) {
-        EGLint eerr = eglGetError();
-        free(tmp_color);
-        free(tmp_depth);
-        if (out_error)
-            *out_error = (eerr == EGL_CONTEXT_LOST) ? EGL_CONTEXT_LOST : EGL_BAD_ALLOC;
-        return 0;
-    }
-    free(s->shadow);
-    free(s->depth_shadow);
-    s->shadow = tmp_color;
-    s->depth_shadow = tmp_depth;
-    s->shadow_valid = 1;
-    s->depth_valid = 1;
-    s->active_group = 0;
-    return 1;
+/* Rust owns the texture pair, the context-local FBOs and both CPU planes.
+ * These synchronous calls only touch native resources. They must not call
+ * back into the Rust store, including through prepare_target(). */
+static bool pbuffer_fail_allocation(bool depth) {
+#ifdef PROBE_APPGL
+    return fault_point(depth ? "pbuffer-shadow-depth" : "pbuffer-shadow-color");
+#else
+    (void)depth;
+    return false;
+#endif
 }
 
-/* Capture the pixels currently living in one share group's backing into
- * CPU shadow memory. An existing context of that group has to be current
- * while glReadPixels runs; the previous worker context is restored. */
-static int capture_surface_group(struct w_surface *s, unsigned group, EGLint *out_error) {
-    if (out_error)
-        *out_error = EGL_SUCCESS;
-    if (!s || s->window || !s->active_group || s->active_group != group)
-        return 1;
-    struct w_context *owner = NULL;
-    for (unsigned i = 0; i < GL_CONTEXTS; ++i)
-        if (wcontexts[i].live && wcontexts[i].group == group) {
-            owner = &wcontexts[i];
-            break;
-        }
-    if (!owner || !surface_backing_get(s, group)) {
-        if (out_error)
-            *out_error = EGL_BAD_ALLOC;
-        return 0;
+static bool pbuffer_plane(struct pbuffer_target t, bool depth, bool create, const uint8_t *data) {
+    bool packed = config_stencil > 0 && packed_depth_stencil;
+    GLenum format = depth ? (packed ? GL_DEPTH_STENCIL : GL_DEPTH_COMPONENT) : GL_RGBA;
+    GLenum type = depth ? (packed ? GL_UNSIGNED_INT_24_8 : GL_UNSIGNED_INT) : GL_UNSIGNED_BYTE;
+    glBindTexture(GL_TEXTURE_2D, depth ? t.depth : t.color);
+    if (glGetError() != GL_NO_ERROR)
+        return false; /* A failed bind leaves the application's texture current. */
+    if (create) {
+        GLint storage = depth ? (packed ? GL_DEPTH24_STENCIL8_OES : GL_DEPTH_COMPONENT16) : GL_RGBA;
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glTexImage2D(GL_TEXTURE_2D, 0, storage, t.width, t.height, 0, format, type, NULL);
+        if (glGetError() != GL_NO_ERROR)
+            return false;
     }
-    struct w_context *saved = current_ctx;
-    if (owner != saved) {
-        if (fault_point("pbuffer-capture-activate") || !egl_activate(owner)) {
-            EGLint err = eglGetError();
-            if (out_error)
-                *out_error = err != EGL_SUCCESS ? err : EGL_BAD_ALLOC;
-            if (saved && saved->live && saved != owner)
-                current_ctx = egl_activate(saved) ? saved : NULL;
-            return 0;
-        }
-        current_ctx = owner;
+    if (data) {
+        if (fault_point(depth ? "pbuffer-upload-depth" : "pbuffer-upload-color"))
+            return false;
+        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, t.width, t.height, format, type, data);
     }
-    int ok = capture_surface_group_current(s, owner, out_error);
-    if (saved && owner != saved) {
-        if (fault_point("pbuffer-restore-context") || !egl_activate(saved)) {
-            EGLint err = eglGetError();
-            current_ctx = (eglGetCurrentContext() == owner->egl) ? owner : NULL;
-            if (out_error && (*out_error == EGL_SUCCESS || ok))
-                *out_error = err != EGL_SUCCESS ? err : EGL_BAD_ALLOC;
-            return 0;
-        }
-        current_ctx = saved;
+    return glGetError() == GL_NO_ERROR;
+}
+
+/* Caller restores the previous binding, including on incomplete attachments. */
+static bool attach_pbuffer(struct pbuffer_target t) {
+    if (fault_point("pbuffer-fbo"))
+        return false;
+    glBindFramebuffer(GL_FRAMEBUFFER, t.fbo);
+    if (glGetError() != GL_NO_ERROR)
+        return false;
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, t.color, 0);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, t.depth, 0);
+    if (config_stencil > 0 && packed_depth_stencil)
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_STENCIL_ATTACHMENT, GL_TEXTURE_2D, t.depth, 0);
+    GLenum status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
+    return glGetError() == GL_NO_ERROR && status == GL_FRAMEBUFFER_COMPLETE;
+}
+
+static uint32_t pbuffer_transfer_error(void) {
+    return eglGetError() == EGL_CONTEXT_LOST ? EGL_CONTEXT_LOST : EGL_BAD_ALLOC;
+}
+
+static uint32_t pbuffer_load(struct pbuffer_target t, bool new_backing, bool new_fbo,
+                             const uint8_t *color, const uint8_t *depth) {
+    struct w_context *ctx = current_ctx;
+    if (!ctx || ctx->token != t.context || eglGetCurrentContext() != ctx->egl)
+        return EGL_BAD_CONTEXT;
+    if (new_backing && fault_point("pbuffer-backing"))
+        return EGL_BAD_ALLOC;
+    save_gl_errors(ctx);
+    if (new_backing || color) {
+        GLint active = GL_TEXTURE0, bound = 0, align = 4;
+        glGetIntegerv(GL_ACTIVE_TEXTURE, &active);
+        glActiveTexture(GL_TEXTURE0);
+        glGetIntegerv(GL_TEXTURE_BINDING_2D, &bound);
+        glGetIntegerv(GL_UNPACK_ALIGNMENT, &align);
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+        bool ok = pbuffer_plane(t, false, new_backing, color) &&
+                  pbuffer_plane(t, true, new_backing, depth);
+        glPixelStorei(GL_UNPACK_ALIGNMENT, align);
+        glBindTexture(GL_TEXTURE_2D, (GLuint)bound);
+        glActiveTexture((GLenum)active);
+        if (!ok)
+            return pbuffer_transfer_error();
     }
+    if (new_fbo) {
+        GLint prev = 0;
+        glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prev);
+        bool ok = attach_pbuffer(t);
+        glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)prev);
+        ctx->actual_fbo = (unsigned)prev;
+        if (!ok)
+            return pbuffer_transfer_error();
+    }
+    return EGL_SUCCESS;
+}
+
+static bool read_pbuffer(struct pbuffer_target t, bool temporary, uint8_t *color, uint8_t *depth) {
+    GLint prev = 0, align = 4;
+    save_gl_errors(current_ctx);
+    glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prev);
+    glGetIntegerv(GL_PACK_ALIGNMENT, &align);
+    bool ok;
+    if (temporary) {
+        ok = attach_pbuffer(t);
+    } else {
+        glBindFramebuffer(GL_FRAMEBUFFER, t.fbo);
+        ok = glGetError() == GL_NO_ERROR;
+    }
+    if (ok) {
+        glPixelStorei(GL_PACK_ALIGNMENT, 4);
+        glReadPixels(0, 0, t.width, t.height, GL_RGBA, GL_UNSIGNED_BYTE, color);
+        ok = glGetError() == GL_NO_ERROR && !fault_point("pbuffer-read-color");
+        if (ok) {
+            bool packed = config_stencil > 0 && packed_depth_stencil;
+            glReadPixels(0, 0, t.width, t.height,
+                         packed ? GL_DEPTH_STENCIL : GL_DEPTH_COMPONENT,
+                         packed ? GL_UNSIGNED_INT_24_8 : GL_UNSIGNED_INT, depth);
+            ok = glGetError() == GL_NO_ERROR && !fault_point("pbuffer-read-depth");
+        }
+        glPixelStorei(GL_PACK_ALIGNMENT, align);
+    }
+    glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)prev);
+    current_ctx->actual_fbo = (unsigned)prev;
+    if (temporary)
+        glDeleteFramebuffers(1, &t.fbo);
     return ok;
 }
 
-static GLuint context_surface_fbo(struct w_context *ctx, unsigned sid, int create,
-                                  EGLint *out_error) {
+static uint32_t pbuffer_capture(struct pbuffer_target t, bool temporary,
+                                uint8_t *color, uint8_t *depth) {
+    struct w_context *owner = find_context(t.context);
+    struct w_context *saved = current_ctx;
+    if (!owner)
+        return EGL_BAD_CONTEXT;
+    if (owner != saved) {
+        if (fault_point("pbuffer-capture-activate") || !egl_activate(owner)) {
+            EGLint err = eglGetError();
+            return err != EGL_SUCCESS ? err : EGL_BAD_ALLOC;
+        }
+        current_ctx = owner;
+    }
+    uint32_t status = read_pbuffer(t, temporary, color, depth) ?
+                      EGL_SUCCESS : pbuffer_transfer_error();
+    if (saved != owner) {
+        if ((saved && fault_point("pbuffer-restore-context")) || !egl_activate(saved)) {
+            EGLint err = eglGetError();
+            current_ctx = eglGetCurrentContext() == owner->egl ? owner : NULL;
+            if (status == EGL_SUCCESS)
+                status = err != EGL_SUCCESS ? err : EGL_BAD_ALLOC;
+        } else {
+            current_ctx = saved;
+        }
+    }
+    return status;
+}
+
+static void pbuffer_release(uint32_t id, uint32_t fbo, uint32_t color, uint32_t depth) {
+    struct w_context *ctx = find_context(id);
+    if (!ctx || (ctx != current_ctx && !egl_activate(ctx)))
+        return; /* Never delete a name in a different EGL namespace. */
+    current_ctx = ctx;
+    if (fbo) {
+        glDeleteFramebuffers(1, &fbo);
+        if (ctx->actual_fbo == fbo)
+            ctx->actual_fbo = 0;
+    }
+    if (color) {
+        GLuint textures[] = {color, depth};
+        glDeleteTextures(2, textures);
+    }
+}
+
+static const struct pbuffer_ops pbuffer_ops = {
+    .fail_allocation = pbuffer_fail_allocation,
+    .capture = pbuffer_capture,
+    .load = pbuffer_load,
+    .release = pbuffer_release,
+};
+
+static GLuint context_surface_fbo(struct w_context *ctx, unsigned sid, EGLint *out_error) {
+    struct mapped_object item = gles_pbuffer_target(objects, ctx->token, sid, &pbuffer_ops);
     if (out_error)
-        *out_error = EGL_SUCCESS;
-    struct w_surface *s = find_surface(sid);
-    if (!s || s->window)
-        return 0;
-    unsigned old_group = s->active_group;
-    int old_shadow = s->shadow_valid, old_depth = s->depth_valid;
-    if (s->active_group && s->active_group != ctx->group &&
-        !capture_surface_group(s, s->active_group, out_error))
-        return 0;
-    old_group = s->active_group;
-    old_shadow = s->shadow_valid;
-    old_depth = s->depth_valid;
-    unsigned before = s->nbackings;
-    unsigned created_tex = 0, created_depth = 0;
-    if (s->active_group != ctx->group) {
-        if (!create) {
-            if (!ctx->nfbos)
-                return 0;
-            int found = 0;
-            for (unsigned i = 0; i < ctx->nfbos; ++i)
-                found |= ctx->fbos[i].surface == sid;
-            if (!found)
-                return 0;
-        }
-        struct w_backing *b = surface_backing(s, ctx->group, create);
-        if (!b) {
-            s->active_group = old_group;
-            s->shadow_valid = old_shadow;
-            s->depth_valid = old_depth;
-            if (out_error)
-                *out_error = EGL_BAD_ALLOC;
-            return 0;
-        }
-        if (s->nbackings > before) {
-            created_tex = b->tex;
-            created_depth = b->depth;
-        }
-        s->active_group = ctx->group;
-    }
-    GLuint fbo = context_surface_fbo_raw(ctx, s, create);
-    if (!fbo && create && old_group != s->active_group) {
-        if (created_tex) {
-            GLint active = 0, prev = 0;
-            glGetIntegerv(GL_ACTIVE_TEXTURE, &active);
-            glActiveTexture(GL_TEXTURE0);
-            glGetIntegerv(GL_TEXTURE_BINDING_2D, &prev);
-            glBindTexture(GL_TEXTURE_2D, 0);
-            glDeleteTextures(1, &created_tex);
-            if (created_depth)
-                glDeleteTextures(1, &created_depth);
-            glBindTexture(GL_TEXTURE_2D, (GLuint)prev);
-            glActiveTexture((GLenum)active);
-            s->nbackings = before;
-        }
-        s->active_group = old_group;
-        s->shadow_valid = old_shadow;
-        s->depth_valid = old_depth;
-        if (out_error)
-            *out_error = EGL_BAD_ALLOC;
-    }
-    return fbo;
+        *out_error = item.error ? (EGLint)item.error : EGL_SUCCESS;
+    return item.real;
 }
 
 static int prepare_target(struct w_context *ctx, int read) {
@@ -660,7 +484,7 @@ static int prepare_target(struct w_context *ctx, int read) {
         unsigned sid = read ? ctx->read_surface : ctx->draw_surface;
         struct w_surface *s = find_surface(sid);
         if (s && !s->window) {
-            target = context_surface_fbo(ctx, sid, 1, NULL);
+            target = context_surface_fbo(ctx, sid, NULL);
             if (!target)
                 return 0;
         }
@@ -683,30 +507,6 @@ static int prepare_target(struct w_context *ctx, int read) {
     return 1;
 }
 
-/* Preserve surface pixels when the same surface is next used from a
- * different share group. */
-static int retire_surface(unsigned sid, unsigned new_group, EGLint *out_error) {
-    if (out_error)
-        *out_error = EGL_SUCCESS;
-    struct w_surface *s = find_surface(sid);
-    if (!s) {
-        if (out_error)
-            *out_error = EGL_BAD_SURFACE;
-        return 0;
-    }
-    if (s->window || !s->active_group || s->active_group == new_group)
-        return 1;
-    return capture_surface_group(s, s->active_group, out_error);
-}
-
-static void delete_context_fbos(struct w_context *ctx) {
-    for (unsigned i = 0; i < ctx->nfbos; ++i)
-        if (ctx->fbos[i].fbo)
-            glDeleteFramebuffers(1, &ctx->fbos[i].fbo);
-    ctx->nfbos = 0;
-    ctx->actual_fbo = 0;
-}
-
 static int destroy_context_internal(struct w_context *ctx, EGLint *out_error,
                                     int force_terminate) {
     if (out_error)
@@ -719,72 +519,27 @@ static int destroy_context_internal(struct w_context *ctx, EGLint *out_error,
         if (!force_terminate) {
             if (out_error)
                 *out_error = err != EGL_SUCCESS ? err : EGL_BAD_ALLOC;
-            if (saved && saved->live && saved != ctx)
-                current_ctx = egl_activate(saved) ? saved : NULL;
             return 0;
         }
+        egl_activate(NULL);
+        current_ctx = NULL;
+    } else {
+        current_ctx = ctx;
     }
-    current_ctx = ctx;
-    unsigned group = ctx->group;
-    struct w_group *g = find_group(group);
-    /* Phase 1: when destroying the last context of a share group, preserve
-     * every live pbuffer belonging to that group before freeing any storage.
-     * Abort the destroy if any save fails so the last valid copy stays live. */
-    if (!force_terminate && g && g->users == 1) {
-        for (unsigned i = 0; i < GL_SURFACES; ++i) {
-            struct w_surface *s = &wsurfaces[i];
-            if (s->live && !s->window && s->active_group == group) {
-                EGLint cap_err = EGL_SUCCESS;
-                if (!capture_surface_group_current(s, ctx, &cap_err)) {
-                    if (out_error)
-                        *out_error = cap_err != EGL_SUCCESS ? cap_err : EGL_BAD_ALLOC;
-                    if (saved && saved->live && saved != ctx)
-                        current_ctx = egl_activate(saved) ? saved : NULL;
-                    else if (saved != ctx) {
-                        eglMakeCurrent(dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
-                        current_ctx = NULL;
-                    }
-                    return 0;
-                }
-            }
-        }
-    }
-    /* Phase 2: all required pbuffer saves succeeded; commit destruction and
-     * release every texture/renderbuffer reference owned by this context. */
-    if (!gles_context_close(objects, ctx->token, release_buffer)) {
+    EGLint status = (EGLint)gles_context_close(objects, ctx->token, force_terminate,
+                                                &pbuffer_ops, release_buffer);
+    if (status != EGL_SUCCESS) {
         if (out_error)
-            *out_error = EGL_BAD_CONTEXT;
+            *out_error = status;
+        if (saved != ctx)
+            current_ctx = egl_activate(saved) ? saved : NULL;
         return 0;
     }
-    delete_context_fbos(ctx);
     ctx->live = 0;
-    if (current_ctx == ctx)
-        current_ctx = NULL;
+    current_ctx = NULL;
     if (saved == ctx)
         saved = NULL;
-    if (g) {
-        if (--g->users == 0) {
-            memset(g, 0, sizeof *g);
-            /* The share group is gone; release its internal surface textures. */
-            for (unsigned i = 0; i < GL_SURFACES; ++i)
-                if (wsurfaces[i].live) {
-                    struct w_surface *s = &wsurfaces[i];
-                    for (unsigned j = 0; j < s->nbackings;) {
-                        if (s->backings[j].group == group) {
-                            GLuint tex = s->backings[j].tex, depth = s->backings[j].depth;
-                            glDeleteTextures(1, &tex);
-                            if (depth)
-                                glDeleteTextures(1, &depth);
-                            s->backings[j] = s->backings[--s->nbackings];
-                        } else
-                            ++j;
-                    }
-                    if (s->active_group == group)
-                        s->active_group = 0;
-                }
-        }
-    }
-    eglMakeCurrent(dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+    egl_activate(NULL);
     eglDestroyContext(dpy, ctx->egl);
     ctx->egl = EGL_NO_CONTEXT;
     if (saved && saved->live && !egl_activate(saved))
@@ -1157,7 +912,7 @@ static int dispatch(const struct gl_packet *p, const void *data) {
             return 0;
 #ifdef PROBE_APPGL
         if (a[0] == 1) {
-            unsigned cursor = next_internal_name;
+            unsigned cursor = gles_private_cursor(objects);
             memcpy(channel->reply, &cursor, sizeof cursor);
             channel->length = sizeof cursor;
             return 1;
@@ -1229,12 +984,10 @@ static int dispatch(const struct gl_packet *p, const void *data) {
                         eglDestroySurface(dpy, wsurfaces[i].egl);
                     if (wsurfaces[i].gbm)
                         gbm_surface_destroy(wsurfaces[i].gbm);
-                }
-                free(wsurfaces[i].shadow);
-                free(wsurfaces[i].depth_shadow);
+                } else if (!gles_pbuffer_destroy(objects, wsurfaces[i].token, &pbuffer_ops))
+                    return 0;
                 memset(&wsurfaces[i], 0, sizeof wsurfaces[i]);
             }
-        memset(wgroups, 0, sizeof wgroups);
         eglMakeCurrent(dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
         current_ctx = NULL;
         channel->result = 1;
@@ -1250,57 +1003,33 @@ static int dispatch(const struct gl_packet *p, const void *data) {
             if (!shared)
                 return worker_failure(EGL_BAD_CONTEXT);
         }
-        struct w_group *g = NULL;
-        if (shared)
-            g = find_group(shared->group);
-        else
-            g = alloc_group();
-        if (!g)
-            return worker_failure(EGL_BAD_ALLOC);
         struct w_context *slot = NULL;
         for (unsigned i = 0; i < GL_CONTEXTS; ++i)
             if (!wcontexts[i].live) {
                 slot = &wcontexts[i];
                 break;
             }
-        if (!slot) {
-            if (!shared) {
-                for (unsigned i = 0; i < GL_GROUPS; ++i)
-                    if (&wgroups[i] == g) {
-                        memset(g, 0, sizeof *g);
-                        break;
-                    }
-            }
+        if (!slot || !next_context)
             return worker_failure(EGL_BAD_ALLOC);
-        }
         const EGLint attrs[] = {EGL_CONTEXT_CLIENT_VERSION, 2, EGL_NONE};
         EGLContext egl = fault_point("context") ? EGL_NO_CONTEXT :
             eglCreateContext(dpy, config, shared ? shared->egl : EGL_NO_CONTEXT, attrs);
         if (egl == EGL_NO_CONTEXT) {
             EGLint err = eglGetError();
-            if (!shared)
-                memset(g, 0, sizeof *g);
             return worker_failure(err != EGL_SUCCESS ? err : EGL_BAD_ALLOC);
         }
-        unsigned token;
-        do {
-            token = next_context++;
-        } while (!token || find_context(token));
-        if (!gles_context_open(objects, token, share_token)) {
+        unsigned token = next_context++;
+        unsigned gid = gles_context_open(objects, token, share_token);
+        if (!gid) {
             eglDestroyContext(dpy, egl);
-            if (!shared)
-                memset(g, 0, sizeof *g);
             return worker_failure(EGL_BAD_ALLOC);
         }
         memset(slot, 0, sizeof *slot);
         slot->live = 1;
         slot->token = token;
-        slot->group = g->id;
         slot->egl = egl;
         slot->pack = slot->unpack = 4;
-        g->users++;
         channel->result = slot->token;
-        unsigned gid = g->id;
         memcpy(channel->reply, &gid, 4);
         channel->length = 4;
         return 1;
@@ -1326,13 +1055,10 @@ static int dispatch(const struct gl_packet *p, const void *data) {
                 slot = &wsurfaces[i];
                 break;
             }
-        if (!slot)
+        if (!slot || !next_surface)
             return worker_failure(EGL_BAD_ALLOC);
         memset(slot, 0, sizeof *slot);
-        slot->live = 1;
         slot->token = next_surface++;
-        if (!slot->token)
-            slot->token = next_surface++;
         slot->width = a[0];
         slot->height = a[1];
         slot->window = a[2] != 0;
@@ -1357,7 +1083,11 @@ static int dispatch(const struct gl_packet *p, const void *data) {
                 memset(slot, 0, sizeof *slot);
                 return worker_failure(err != EGL_SUCCESS ? err : EGL_BAD_ALLOC);
             }
+        } else if (!gles_pbuffer_create(objects, slot->token, slot->width, slot->height)) {
+            memset(slot, 0, sizeof *slot);
+            return worker_failure(EGL_BAD_ALLOC);
         }
+        slot->live = 1;
         channel->result = slot->token;
         return 1;
     }
@@ -1370,42 +1100,8 @@ static int dispatch(const struct gl_packet *p, const void *data) {
         unsigned token = s->token;
         struct w_context *saved = current_ctx;
         int detach = saved && (saved->draw_surface == token || saved->read_surface == token);
-        if (!s->window) {
-            for (unsigned i = 0; i < GL_CONTEXTS; ++i) {
-                struct w_context *c = &wcontexts[i];
-                if (!c->live)
-                    continue;
-                for (unsigned j = 0; j < c->nfbos; ++j)
-                    if (c->fbos[j].surface == token) {
-                        if (!egl_activate(c))
-                            continue;
-                        GLuint fbo = c->fbos[j].fbo;
-                        if (fbo)
-                            glDeleteFramebuffers(1, &fbo);
-                        c->fbos[j] = c->fbos[--c->nfbos];
-                        if (c->actual_fbo == fbo)
-                            c->actual_fbo = 0;
-                        break;
-                    }
-            }
-            for (unsigned i = 0; i < s->nbackings; ++i) {
-                struct w_context *owner = NULL;
-                for (unsigned j = 0; j < GL_CONTEXTS; ++j)
-                    if (wcontexts[j].live && wcontexts[j].group == s->backings[i].group) {
-                        owner = &wcontexts[j];
-                        break;
-                    }
-                if (owner && egl_activate(owner)) {
-                    GLuint tex = s->backings[i].tex, depth = s->backings[i].depth;
-                    glDeleteTextures(1, &tex);
-                    if (depth)
-                        glDeleteTextures(1, &depth);
-                }
-            }
-            s->nbackings = 0;
-            free(s->shadow);
-            free(s->depth_shadow);
-        }
+        if (!s->window && !gles_pbuffer_destroy(objects, token, &pbuffer_ops))
+            return 0;
         for (unsigned i = 0; i < GL_CONTEXTS; ++i) {
             struct w_context *c = &wcontexts[i];
             if (!c->live)
@@ -1424,10 +1120,10 @@ static int dispatch(const struct gl_packet *p, const void *data) {
                 gbm_surface_destroy(s->gbm);
         }
         memset(s, 0, sizeof *s);
-        if (detach) {
-            eglMakeCurrent(dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+        if (detach || !saved) {
+            egl_activate(NULL);
             current_ctx = NULL;
-        } else if (saved && saved->live) {
+        } else if (saved->live) {
             if (egl_activate(saved)) {
                 current_ctx = saved;
                 if (!prepare_target(saved, 0))
@@ -1469,10 +1165,12 @@ static int dispatch(const struct gl_packet *p, const void *data) {
         if (fault_point("make-current"))
             return worker_failure(EGL_BAD_ALLOC);
         EGLint err = EGL_SUCCESS;
-        if (!draw->window && !retire_surface(draw->token, c->group, &err))
-            return worker_failure(err != EGL_SUCCESS ? err : EGL_BAD_ALLOC);
-        if (!read->window && !retire_surface(read->token, c->group, &err))
-            return worker_failure(err != EGL_SUCCESS ? err : EGL_BAD_ALLOC);
+        if (!draw->window)
+            err = (EGLint)gles_pbuffer_retire(objects, c->token, draw->token, &pbuffer_ops);
+        if (err == EGL_SUCCESS && read != draw && !read->window)
+            err = (EGLint)gles_pbuffer_retire(objects, c->token, read->token, &pbuffer_ops);
+        if (err != EGL_SUCCESS)
+            return worker_failure(err);
         c->draw_surface = draw->token;
         c->read_surface = read->token;
         if (!egl_activate(c)) {
@@ -1489,8 +1187,8 @@ static int dispatch(const struct gl_packet *p, const void *data) {
             return worker_failure(err != EGL_SUCCESS ? err : EGL_BAD_ALLOC);
         }
         current_ctx = c;
-        if ((!draw->window && !context_surface_fbo(c, draw->token, 1, &err)) ||
-            (!read->window && !context_surface_fbo(c, read->token, 1, &err)) ||
+        if ((!draw->window && !context_surface_fbo(c, draw->token, &err)) ||
+            (!read->window && !context_surface_fbo(c, read->token, &err)) ||
             !prepare_target(c, 0)) {
             c->draw_surface = old_draw;
             c->read_surface = old_read;
@@ -1524,7 +1222,7 @@ static int dispatch(const struct gl_packet *p, const void *data) {
             if (!a[1]) {
                 struct w_surface *s = find_surface(current_ctx->draw_surface);
                 if (s && !s->window) {
-                    fallback = context_surface_fbo(current_ctx, current_ctx->draw_surface, 1, NULL);
+                    fallback = context_surface_fbo(current_ctx, current_ctx->draw_surface, NULL);
                     if (!fallback)
                         return worker_gl_oom();
                 }

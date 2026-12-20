@@ -16,6 +16,7 @@ import maps
 import drive
 import retail_pixels as pixels
 import retail_ui as ui
+import probe_groups
 from image import require, sha
 
 # Final readback time, subsequent shots, expected swipe returns, boosted apps.
@@ -25,6 +26,11 @@ CASES = {
     'sync': (39000, 'sync final_home', 1, ('sync-ui',)),
     'share': (39000, 'share final_home', 1, ('share-ui',)),
     'transfer': (39000, 'transfer final_home', 1, ()),
+    'services': (90600, 'sync sync_home share share_home transfer final_home', 3,
+                 ('sync-ui', 'share-ui')),
+    'interaction': (67900, 'zero locked_again resumed calc_home raised raised_home '
+                    'clock add_pressed alarm save_pressed save_released cancelled clock_home '
+                    'notes note text stored', 3, ('calc', 'clock', 'notes')),
     'appgl': (39000, 'appgl final_home', 0, ()),
     'maps': (39000, 'maps final_home', 1, ('maps',)),
     'drive': (46000, 'drive_terms drive final_home', 1, ()),
@@ -64,6 +70,8 @@ MAIL_ROLES = {'mail': 'mail', 'mail_accounts': 'accounts-ui'}
 SYNC_ROLES = dict.fromkeys(sync.SYNC_SHOTS, 'sync-ui')
 SHARE_ROLES = dict.fromkeys(share.SHARE_SHOTS, 'share-ui')
 TRANSFER_ROLES = dict.fromkeys(transfer.TRANSFER_SHOTS, 'transfer-ui')
+SERVICES = {'sync': sync, 'share': share, 'transfer': transfer}
+SERVICE_ROLES = {'sync': SYNC_ROLES, 'share': SHARE_ROLES, 'transfer': TRANSFER_ROLES}
 APPGL_ROLES = dict.fromkeys(appgles.APPGL_SHOTS, 'appgl-test')
 MAPS_ROLES = dict.fromkeys(maps.MAPS_SHOTS, 'maps')
 DRIVE_ROLES = dict.fromkeys(drive.DRIVE_SHOTS, 'drive-qml')
@@ -445,7 +453,8 @@ def check_session(session, text, meta):
     clock = re.search(r'^CLOCK source=host sample=(\d+) realtime=(\d+)$', text, re.M)
     when = int(clock[1]) if clock else None
     _, extra, swipes, dispatch = CASES[name]
-    cancel = name in ('lock', 'wallpaper')
+    checks = probe_groups.members(name)
+    cancel = 'lock' in checks or name == 'wallpaper'
     shots = ['home', 'lock'] + (['cancel'] if cancel else []) + ['unlocked', 'early'] + extra.split()
     roles = dict.fromkeys(shots, 'home')
     clients = ui.SYSTEM_CLIENTS.copy()
@@ -474,15 +483,10 @@ def check_session(session, text, meta):
     elif name == 'mail':
         roles.update(MAIL_ROLES)
         clients.update(mail.CLIENTS)
-    elif name == 'sync':
-        roles.update(SYNC_ROLES)
-        clients.update(sync.CLIENTS)
-    elif name == 'share':
-        roles.update(SHARE_ROLES)
-        clients.update(share.CLIENTS)
-    elif name == 'transfer':
-        roles.update(TRANSFER_ROLES)
-        clients.update(transfer.CLIENTS)
+    elif name in ('services', 'sync', 'share', 'transfer'):
+        for case in checks:
+            roles.update(SERVICE_ROLES[case])
+            clients.update(SERVICES[case].CLIENTS)
     elif name == 'appgl':
         roles.update(APPGL_ROLES)
     elif name == 'maps':
@@ -510,16 +514,17 @@ def check_session(session, text, meta):
         for role, keys in HISTORY_ROLES.items():
             roles.update(dict.fromkeys(keys.split(), HISTORY_CLIENTS[role][0].split('/')[-1]))
         clients.update(HISTORY_CLIENTS)
-    elif name == 'clock':
-        roles.update(dict.fromkeys(extra.split(), 'clock'))
-        clients.update(Clock=apps.CLIENTS['Clock'], ClockViews=('usr/bin/clock', 'libmeegotouchviews.so.0'))
-    elif name in ('keyboard', 'feedback'):
-        roles.update(dict.fromkeys(extra.split(), 'notes'))
-        clients.update(ui.KEYBOARD_CLIENTS, ProbeNotes=apps.CLIENTS['DailyNotes'])
-        pixels.check_shadow_sources(text, (('note', 523), ('text', 523)))
     else:
-        roles.update(dict.fromkeys((k for k in extra.split() if k != 'calc_home'), 'calc'))
-        clients.update(Calculator=apps.CLIENTS['Calculator'])
+        if 'lock' in checks or 'launch' in checks:
+            roles.update(zero='calc', locked_again='calc', resumed='calc', raised='calc')
+            clients.update(Calculator=apps.CLIENTS['Calculator'])
+        if 'clock' in checks:
+            roles.update(dict.fromkeys(CASES['clock'][1].split(), 'clock'))
+            clients.update(Clock=apps.CLIENTS['Clock'], ClockViews=('usr/bin/clock', 'libmeegotouchviews.so.0'))
+        if 'keyboard' in checks or name == 'feedback':
+            roles.update(dict.fromkeys(CASES['keyboard'][1].split(), 'notes'))
+            clients.update(ui.KEYBOARD_CLIENTS, ProbeNotes=apps.CLIENTS['DailyNotes'])
+            pixels.check_shadow_sources(text, (('note', 523), ('text', 523)))
     owners = ui.client_owners(text, clients)
     if name == 'office':
         # Two separate viewer processes run the same program as the list.
@@ -528,7 +533,8 @@ def check_session(session, text, meta):
                 title: ('usr/bin/office-tools', 'liboffice-tools-viewer.so'),
                 'Office'+title.removesuffix('Viewer'): ('usr/bin/office-tools', library),
             }))
-    launches = ui.launcher.check_runtime(text, meta)['launches']
+    launcher = ui.launcher.check_runtime(text, meta)
+    launches = launcher['launches']
     if name == 'wallpaper':
         # DCP may boost an additional settings page in a separate process.
         require(launches and set(launches) == {ui.DCP}, 'unexpected Settings dispatch')
@@ -538,7 +544,9 @@ def check_session(session, text, meta):
     else:
         require(launches == [app if '/' in app else 'usr/bin/'+app for app in dispatch],
                 'unexpected diagnostic dispatch')
-    count = 2 if name in ('lock', 'search') else 1
+    if name in probe_groups.GROUPS:
+        require(launcher['requests'] == len(dispatch), 'unexpected grouped invoker count')
+    count = 2 if 'lock' in checks or name == 'search' else 1
     locks = ui.check_locks(text)
     require(locks == dict(opened=count, unlocked=count) and
             re.findall(r'^LOCK mode=locked delay=(.*)$', text, re.M) == ['30']*count and
@@ -585,12 +593,8 @@ def check_session(session, text, meta):
             accounts.check_frame(key, rgb)
         elif name == 'mail' and key in mail.MAIL_SHOTS:
             mail.check_frame(key, rgb)
-        elif name == 'sync' and key in sync.SYNC_SHOTS:
-            sync.check_frame(key, rgb)
-        elif name == 'share' and key in share.SHARE_SHOTS:
-            share.check_frame(key, rgb)
-        elif name == 'transfer' and key in transfer.TRANSFER_SHOTS:
-            transfer.check_frame(key, rgb)
+        elif key in SERVICES and key in checks:
+            SERVICES[key].check_frame(key, rgb)
         elif name == 'appgl' and key in appgles.APPGL_SHOTS:
             appgles.check_frame(key, rgb)
         elif name == 'maps' and key in maps.MAPS_SHOTS:
@@ -650,12 +654,9 @@ def check_session(session, text, meta):
         result['accounts'] = accounts.check_flow(text)
     if name == 'mail':
         result['mail'] = mail.check_flow(text)
-    if name == 'sync':
-        result['sync'] = sync.check_flow(text)
-    if name == 'share':
-        result['share'] = share.check_flow(text)
-    if name == 'transfer':
-        result['transfer'] = transfer.check_flow(text)
+    for case in checks:
+        if case in SERVICES:
+            result[case] = SERVICES[case].check_flow(text)
     if name == 'appgl':
         result['appgl'] = appgles.check_flow(text)
     if name == 'maps':
@@ -674,9 +675,11 @@ def check_session(session, text, meta):
         result['search'] = check_search(text)
     if name == 'history':
         result['history'] = check_history(text)
-    if name == 'clock':
+    if 'clock' in checks:
         require(frames['alarm']['body'] == frames['save_released']['body'],
                 'alarm sheet changed after moving off Save')
+    if name in probe_groups.GROUPS:
+        result['members'] = list(checks)
     if name == 'wallpaper':
         result['sheets'] = ui.check_wallpaper(text, frames, tags)
     return result

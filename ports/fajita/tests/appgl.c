@@ -3720,6 +3720,27 @@ static int test_pbuffer_destroy_fail(EGLDisplay d, EGLConfig config) {
     /* Clean last-context destroy succeeds and preserves color/depth/stencil on BOTH pbuffers. */
     ok = ok && eglDestroyContext(d, a) && !eglQueryContext(d, a, EGL_CONFIG_ID, &q);
     (void)eglGetError();
+    /* Fail each plane on a newly allocated destination. Keep the original
+     * draw/read pair and use the depth and stencil checks below on retry. */
+    const char *const uploads[] = {"pbuffer-upload-color", "pbuffer-upload-depth"};
+    ok = ok && eglMakeCurrent(d, pb2, pb2, b);
+    glClearColor(0.0f, 0.0f, 1.0f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 8);
+    for (unsigned i = 0; i < 2; ++i) {
+        fault_file(uploads[i], 1);
+        EGLBoolean made = eglMakeCurrent(d, pb, pb, b);
+        EGLint err = eglGetError();
+        fault_file(uploads[i], 0);
+        GLint align = 0;
+        glGetIntegerv(GL_UNPACK_ALIGNMENT, &align);
+        ok = ok && !made && err == EGL_BAD_ALLOC && align == 8 &&
+             eglGetCurrentContext() == b && eglGetCurrentSurface(EGL_DRAW) == pb2 &&
+             eglGetCurrentSurface(EGL_READ) == pb2 && glGetError() == GL_NO_ERROR &&
+             read_rgba(4, 4, px) && pixel_eq(px, 0, 0, 255, 255);
+    }
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+    if (!ok) printf("APPGLTEST pbuffer_destroy_block=new_upload\n");
     ok = ok && eglMakeCurrent(d, pb, pb, b);
     GLint cb = -1, zb = -1;
     GLuint progB = make_depth_program(&cb, &zb);
@@ -3817,6 +3838,21 @@ static int test_pbuffer_destroy_fail(EGLDisplay d, EGLConfig config) {
     ok = ok && eglMakeCurrent(d, pb_def, pb_def, a2) &&
          read_rgba(4, 4, px) && pixel_eq(px, 0, 255, 255, 255);
     if (!ok) printf("APPGLTEST pbuffer_destroy_block=cross_switch\n");
+
+    /* Reuse the destination textures. A failed depth upload has already
+     * changed the color texture. Neither partially updated plane is current. */
+    glClearColor(1.0f, 0.0f, 1.0f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+    ok = ok && eglMakeCurrent(d, pb2, pb2, b);
+    fault_file("pbuffer-upload-depth", 1);
+    cross = eglMakeCurrent(d, pb_def, pb_def, c_other);
+    cross_err = eglGetError();
+    fault_file("pbuffer-upload-depth", 0);
+    ok = ok && !cross && cross_err == EGL_BAD_ALLOC &&
+         eglGetCurrentContext() == b && eglGetCurrentSurface(EGL_DRAW) == pb2 &&
+         eglMakeCurrent(d, pb_def, pb_def, c_other) &&
+         read_rgba(4, 4, px) && pixel_eq(px, 255, 0, 255, 255);
+    if (!ok) printf("APPGLTEST pbuffer_destroy_block=cached_upload\n");
 
     ok = ok && glGetError() == GL_NO_ERROR;
     ok = ok && eglMakeCurrent(d, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);

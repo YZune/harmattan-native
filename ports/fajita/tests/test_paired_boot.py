@@ -48,8 +48,10 @@ class Pairing(unittest.TestCase):
             def check(m, case):
                 return pb.replay_arguments(m, build, build/'status', build/'original', case)
 
-            for case in ('settings', 'desktop', 'apps', 'motion', 'appgl', 'raster', 'retina'):
+            for case in ('settings', 'desktop', 'apps', 'motion', 'appgl', 'raster', 'retina',
+                         'services', 'interaction'):
                 fields = {'settings': {}, 'appgl': dict(probe='appgl'), 'raster': dict(probe='raster'),
+                          'services': dict(probe='services'), 'interaction': dict(probe='interaction'),
                           'retina': dict(probe='raster', retina=True)}.get(case, {case+'_check': True})
                 argv = check(meta | fields, case)
                 self.assertIn('--require-hardware', argv)
@@ -79,6 +81,14 @@ class Pairing(unittest.TestCase):
         self.assertIn('FD630, 6 images, 10 readbacks, 785 flips', line)
         with self.assertRaises(ValueError):
             pb.replay_summary('settings', result)
+        for case, members in [('services', ['sync', 'share', 'transfer']),
+                              ('interaction', ['lock', 'launch', 'clock', 'keyboard'])]:
+            grouped = result['retail_ui'] | dict(diagnostic=case, members=members)
+            self.assertIn('diagnostic only (' + ', '.join(members) + ')',
+                          pb.replay_summary(case, result | dict(retail_ui=grouped)))
+            for bad in (None, members[:-1], members[::-1], members + members[:1]):
+                with self.assertRaisesRegex(ValueError, 'members'):
+                    pb.replay_summary(case, result | dict(retail_ui=grouped | dict(members=bad)))
         del result['retail_ui']['diagnostic']
         self.assertIn('desktop replay', pb.replay_summary('desktop', result))
         result['paired_return']['slots_unchanged'] = False

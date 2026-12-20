@@ -39,6 +39,58 @@ def translate(source, dx, top=36, end=854):
     return moved
 
 
+class LauncherBackdrop(unittest.TestCase):
+    def setUp(self):
+        # Remove shadow and zoom to exercise the exact button boundaries.
+        left, top, width, height = launcher_grid.button_box('CALC')
+        self.assertEqual((left, top, width, height), (13, 648, 112, 118))
+        home = bytearray(SIZE)
+        for y in range(36, 853):
+            home[y*ROW:y*ROW+479*3] = bytes([200])*(479*3)
+        self.home = home
+        self.style = (1, 1, b'')
+        self.box = left, top, width, height
+
+    def check_feedback(self, level):
+        # Check the whole button, including its edges and the row above.
+        home, style = self.home, self.style
+        left, top, width, height = self.box
+        caption = level == motion.CAPTION_ONLY
+        moving = bytearray(home)
+        start = launcher_grid.caption_top('CALC') if caption else top
+        for y in range(start, top + height):
+            begin = y*ROW+left*3
+            moving[begin:begin+width*3] = bytes([150 if caption else 200 >> level])*(width*3)
+        result = motion.backdrop(moving, home, 300000, style, level)
+        self.assertEqual(result['button_opacity'], 1 if caption else 1/(1 << level))
+        self.assertEqual(result['caption_opacity'], .75 if caption else 1/(1 << level))
+        points = ((left+width//2, top-100), (left+width//2, top+44),
+                  (left, top), (left, launcher_grid.caption_top('CALC')-1),
+                  (left, launcher_grid.caption_top('CALC')),
+                  (left+width-1, top+height-1), (left+width, top+height-1))
+        for x, y in points:
+            damaged = moving.copy()
+            damaged[y*ROW+x*3] = 0
+            with self.subTest(level=level, x=x, y=y), self.assertRaises(ValueError):
+                motion.backdrop(damaged, home, 300000, style, level)
+
+    def test_full_and_caption_only(self):
+        self.check_feedback(0)
+        self.check_feedback(motion.CAPTION_ONLY)
+
+    def test_half_and_quarter(self):
+        self.check_feedback(1)
+        self.check_feedback(2)
+
+    def test_stale_layout(self):
+        # Old Maps/early-row coordinates must now be rejected.
+        stale = bytearray(self.home)
+        for y in range(352, 470):
+            stale[y*ROW+355*3:y*ROW+467*3] = bytes([100])*336
+        with self.assertRaises(ValueError):
+            motion.backdrop(stale, self.home, -300000, self.style, 1)
+
+
 class Motion(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -196,40 +248,6 @@ class Motion(unittest.TestCase):
         values = (0, 1, 2, 3, 4, 127, 128, 129, 252, 253, 254, 255)
         self.assertEqual([motion.caption_channel(c) for c in values],
                          [0, 1, 1, 2, 3, 95, 96, 97, 189, 189, 190, 191])
-
-    def test_pressed_button_and_the_row_above_stay_in_the_backdrop_check(self):
-        # Remove shadow and zoom to exercise the exact button boundaries.
-        left, top, width, height = launcher_grid.button_box('CALC')
-        self.assertEqual((left, top, width, height), (13, 648, 112, 118))
-        home = bytearray(SIZE)
-        for y in range(36, 853):
-            home[y*ROW:y*ROW+479*3] = bytes([200])*(479*3)
-        style = (1, 1, b'')
-        for level in (0, 1, 2, motion.CAPTION_ONLY):
-            caption = level == motion.CAPTION_ONLY
-            moving = bytearray(home)
-            start = launcher_grid.caption_top('CALC') if caption else top
-            for y in range(start, top + height):
-                begin = y*ROW+left*3
-                moving[begin:begin+width*3] = bytes([150 if caption else 200 >> level])*(width*3)
-            result = motion.backdrop(moving, home, 300000, style, level)
-            self.assertEqual(result['button_opacity'], 1 if caption else 1/(1 << level))
-            self.assertEqual(result['caption_opacity'], .75 if caption else 1/(1 << level))
-            points = ((left+width//2, top-100), (left+width//2, top+44),
-                      (left, top), (left, launcher_grid.caption_top('CALC')-1),
-                      (left, launcher_grid.caption_top('CALC')),
-                      (left+width-1, top+height-1), (left+width, top+height-1))
-            for x, y in points:
-                damaged = moving.copy()
-                damaged[y*ROW+x*3] = 0
-                with self.assertRaises(ValueError):
-                    motion.backdrop(damaged, home, 300000, style, level)
-        # Old Maps/early-row coordinates must now be rejected.
-        stale = bytearray(home)
-        for y in range(352, 470):
-            stale[y*ROW+355*3:y*ROW+467*3] = bytes([100])*336
-        with self.assertRaises(ValueError):
-            motion.backdrop(stale, home, -300000, style, 1)
 
     def test_replay_grid_header_matches_shared_layout(self):
         self.assertEqual((SRC/'replay_grid.h').read_text(), launcher_grid.header())

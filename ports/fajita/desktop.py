@@ -13,6 +13,7 @@ import share
 import transfer
 import maps
 import drive
+import probe_groups
 
 CONTACTS = 'usr/bin/contacts'
 GALLERY = 'usr/bin/gallery'
@@ -488,7 +489,8 @@ def verify(tree, meta):
             not any(token in service for token in (b'firstTimeLaunch', b'first_run=', b'faceRecognition',
                                                     b'org.harmattan.Fajita.Desktop', b'fajita-settings')) and
             b'/bin/events' not in init and (b'/etc/media.rq' in init) == music and
-            (b'/home/user/MyDocs/Pictures' in init) == (bool(meta.get('desktop_check')) or meta.get('probe') == 'share') and
+            (b'/home/user/MyDocs/Pictures' in init) ==
+            (bool(meta.get('desktop_check')) or 'share' in probe_groups.members(meta.get('probe'))) and
             (b'nfo:width 480 ; nfo:height 854 ; nie:contentCreated ?date' in init) == bool(meta.get('desktop_check')) and
             (b'/usr/bin/tracker-sparql' in init) == bool(query) and
             b'TrackerReadAccess' in adapter and b'TrackerWriteAccess' in adapter and

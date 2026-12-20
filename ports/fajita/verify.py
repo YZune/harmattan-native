@@ -24,6 +24,7 @@ import maps
 import drive
 import frame_time
 import retail_ui
+import probe_groups
 import sensors
 import startup_audio
 import retail_pixels as pixels
@@ -1193,7 +1194,8 @@ def _panel(meta, session, *, expired_scan, samples=None, threads=None, motion=No
         if haptics:
             result['retail_ui']['feedback'] = retail_ui.feedback.check_runtime(
                 text, manual=meta.get('feedback_test', False), desktop=meta.get('feedback', False))
-        result['retail_ui']['sensors'] = sensors.check_runtime(text, lock_probe=meta.get('probe') == 'lock')
+        result['retail_ui']['sensors'] = sensors.check_runtime(
+            text, lock_probe='lock' in probe_groups.members(meta.get('probe')))
         photos = desktop.check_index(text, meta)
         if photos is not None:
             if meta.get('kernel_release') == linux739.RELEASE:

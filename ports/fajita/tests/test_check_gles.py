@@ -3,6 +3,7 @@ from contextlib import redirect_stdout
 import io
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import unittest
@@ -35,6 +36,43 @@ class CheckGles(unittest.TestCase):
         with patch.object(checks, 'host', host), patch.object(checks, 'target', lambda: completed.append('target')):
             checks.main(['--extended', '--index'])
         self.run_process.assert_called_once()
+
+    def test_parallel_motion_groups_cover_the_module_once(self):
+        def cases(names):
+            loader = unittest.TestLoader()
+            suite = loader.loadTestsFromNames(names)
+            self.assertFalse(loader.errors, loader.errors)
+
+            def ids(items):
+                for item in items:
+                    if isinstance(item, unittest.TestSuite):
+                        yield from ids(item)
+                    else:
+                        yield item.id()
+            return list(ids(suite))
+
+        motion = [name for group in checks.EXTENDED.values() for name in group
+                  if name.split('.')[0] == 'test_motion']
+        self.assertCountEqual(cases(motion), cases(['test_motion']))
+
+    def test_replay_plan_lists_each_739_topic_once_and_four_desktops(self):
+        import probe_groups
+        import retail_ui
+
+        out = io.StringIO()
+        with redirect_stdout(out), patch.object(checks, 'target') as target:
+            checks.main(['--plan-739'])
+        target.assert_not_called()
+        self.run_process.assert_not_called()
+        self.assertIn('27 boots', out.getvalue())
+        topics = []
+        for count, name, detail in re.findall(r'^(\d+) x --replay-739 (\w+)(.*)$', out.getvalue(), re.M):
+            self.assertIn(name, retail_ui.REPLAY_739)
+            members = probe_groups.members(name)
+            self.assertEqual(detail, '' if len(members) == 1 else ' (' + ', '.join(members) + ')')
+            topics.extend(members * int(count))
+        cases = [k for k in retail_ui.REPLAY_739 if k not in probe_groups.GROUPS]
+        self.assertCountEqual(topics, cases + ['desktop'] * 3)
 
     def test_failed_target_stops_before_index(self):
         with patch.object(checks, 'target', side_effect=ValueError('cross compile')), \

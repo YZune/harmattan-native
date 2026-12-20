@@ -20,6 +20,7 @@ import hardware
 import layout
 import receiver
 import retail_ui
+import probe_groups
 import sensors
 from image import require, sha
 
@@ -612,6 +613,11 @@ def replay_summary(case, result):
     require(returned['slots_unchanged'] and ui.get('diagnostic') == probe,
             'missing paired return or mismatched diagnostic')
     kind = 'diagnostic only' if probe else 'replay'
+    members = probe_groups.GROUPS.get(probe)
+    require(ui.get('members') == (list(members) if members else None),
+            'missing or mismatched diagnostic members')
+    if members:
+        kind += ' (' + ', '.join(members) + ')'
     return (f"Verified 7.3.9 {case} {kind}, {ui['compositor']['renderer']}, "
             f"{ui['frames']} images, {scanout['readbacks']} readbacks, {scanout['flips']} flips, "
             f"A/B unchanged, {returned['elapsed']} s on device")

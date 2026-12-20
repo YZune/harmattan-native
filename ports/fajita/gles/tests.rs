@@ -2,6 +2,9 @@
 use super::objects::{ContextId, Error, Failure, Kind::*, Store};
 use std::collections::HashMap;
 
+#[path = "pbuffer_tests.rs"]
+mod pbuffers;
+
 const A: ContextId = ContextId(71);
 const B: ContextId = ContextId(72);
 const C: ContextId = ContextId(73);
@@ -51,11 +54,22 @@ fn invalid_contexts_and_last_owner() {
     assert_eq!(s.open(NONE, A), Err(Error::Invalid));
     assert_eq!(s.open(ContextId(5), ContextId(99)), Err(Error::Invalid));
     let real = s.bind(A, Texture, 7, TEX, 0, OK).unwrap();
-    s.close(A, |_| panic!("unexpected buffer")).unwrap();
+    s.close(A, false, &pbuffers::Gpu::default(), |_| {
+        panic!("unexpected buffer")
+    })
+    .unwrap();
     assert_eq!(s.real(B, Texture, 7), Some(real));
-    assert!(s.close(A, |_| panic!("unexpected buffer")).is_err());
+    assert!(
+        s.close(A, false, &pbuffers::Gpu::default(), |_| panic!(
+            "unexpected buffer"
+        ))
+        .is_err()
+    );
     assert!(s.bind(A, Texture, 8, TEX, 0, OK).is_err());
-    s.close(B, |_| panic!("unexpected buffer")).unwrap();
+    s.close(B, false, &pbuffers::Gpu::default(), |_| {
+        panic!("unexpected buffer")
+    })
+    .unwrap();
     s.open(A, NONE).unwrap();
     assert_eq!(s.real(A, Texture, 7), None);
     assert_ne!(s.bind(A, Texture, 7, TEX, 0, OK).unwrap(), real);
@@ -138,7 +152,10 @@ fn cube_face_and_context_teardown() {
     s.bind(A, Texture, 2, TEX, 0, OK).unwrap();
     s.attach(B, Texture, 2, 0, TEX, 1).unwrap();
     assert_eq!(s.visible(A, Texture, cube), Some(1));
-    s.close(B, |_| panic!("unexpected buffer")).unwrap();
+    s.close(B, false, &pbuffers::Gpu::default(), |_| {
+        panic!("unexpected buffer")
+    })
+    .unwrap();
     assert_eq!(s.visible(A, Texture, cube), Some(0));
 }
 
@@ -177,7 +194,10 @@ fn randomized_name_reuse_and_rebinding() {
                 units[which][unit] = None;
             }
             3 if which == 1 => {
-                s.close(B, |_| panic!("unexpected buffer")).unwrap();
+                s.close(B, false, &pbuffers::Gpu::default(), |_| {
+                    panic!("unexpected buffer")
+                })
+                .unwrap();
                 s.open(B, A).unwrap();
                 units[1] = [None; 8];
             }
@@ -238,9 +258,11 @@ fn vbo_retained_by_attribute_after_name_reuse() {
     assert!(deleted.is_empty());
     s.bind_buffer(B, 2, 0, 0).unwrap();
     s.reap_buffers(B, |r| deleted.push(r)).unwrap();
-    s.close(A, |r| deleted.push(r)).unwrap();
+    s.close(A, false, &pbuffers::Gpu::default(), |r| deleted.push(r))
+        .unwrap();
     assert_eq!(deleted, [10]);
-    s.close(B, |r| deleted.push(r)).unwrap();
+    s.close(B, false, &pbuffers::Gpu::default(), |r| deleted.push(r))
+        .unwrap();
     assert_eq!(deleted, [10, 11]);
     assert_eq!(s.buffer_stats(), [0; 3]);
 }
@@ -272,7 +294,8 @@ fn ebo_shadow_rollback_odd_offsets_and_bounds() {
     s.bind_buffer(A, 17, 1, 11).unwrap();
     assert_eq!(s.vertices(A, 1, 2, 2), None);
     assert_eq!(s.vertices(B, 1, 2, 2), Some(65536));
-    s.close(B, |r| assert_eq!(r, 9)).unwrap();
+    s.close(B, false, &pbuffers::Gpu::default(), |r| assert_eq!(r, 9))
+        .unwrap();
     assert_eq!(s.buffer_stats(), [1, 0, 1]);
     assert_eq!(
         s.upload(A, 17, usize::MAX, |_| panic!(), || panic!()),
@@ -317,7 +340,7 @@ mod allocation {
         }
     }
 
-    fn fail_after<T>(successful: usize, operation: impl FnOnce() -> T) -> T {
+    pub(super) fn fail_after<T>(successful: usize, operation: impl FnOnce() -> T) -> T {
         BUDGET.set(Some(successful));
         let result = operation();
         assert_eq!(
@@ -458,7 +481,10 @@ fn buffer_release_matches_reachable_bindings() {
         assert_eq!(s.buffer_stats()[0] as usize, allocated.len());
     }
     for id in [B, A] {
-        s.close(id, |r| assert!(allocated.remove(&r))).unwrap();
+        s.close(id, false, &pbuffers::Gpu::default(), |r| {
+            assert!(allocated.remove(&r))
+        })
+        .unwrap();
     }
     assert!(allocated.is_empty());
 }

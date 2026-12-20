@@ -9,11 +9,13 @@ import unittest
 SRC = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SRC))
 import probes
+import probe_groups
+import linux739
 import retail_ui
 
 
 def manifest(probe):
-    return dict(mode='ui-check', probe=probe, ams641rw=True, organiser=True, system_ui=True,
+    return dict(mode='ui-check', kernel_release=linux739.RELEASE, probe=probe, ams641rw=True, organiser=True, system_ui=True,
                 keyboard=True, chinese=True, page_flip=True, card_cache=True, card_filter=True,
                 card_worker=True, hardware=dict(bytes=42, sha256='1'*64, seconds=150, wifi=False,
                                                 retail_ui=True, desktop=True, mcompositor=True))
@@ -472,12 +474,13 @@ int main() {
 
     def test_schedules(self):
         self.assertEqual(set(probes.CASES), set(retail_ui.PROBES))
+        actions = {}
         for name, (last, shots, _, _) in probes.CASES.items():
             with self.subTest(name=name):
-                script = subprocess.check_output(['cc', '-E', '-P', '-x', 'c', '-DPROBE_'+name.upper(),
+                script = subprocess.check_output(['cc', '-E', '-P', '-x', 'c', *probe_groups.defines(name),
                                                   SRC/'probe_steps.h'], text=True)
                 images = re.findall(r'SNAP\(\d+, (\w+)\)|PAN, "(\w+)"', script)
-                prelude = ['cancel', 'unlocked'] if name in ('lock', 'wallpaper') else ['unlocked']
+                prelude = ['cancel', 'unlocked'] if name in ('lock', 'wallpaper', 'interaction') else ['unlocked']
                 self.assertEqual([shot or pan for shot, pan in images], prelude+['early']+shots.split())
                 self.assertTrue(script.rstrip().endswith(f'SNAP({last}, {shots.split()[-1]}),'))
                 times = [int(s) for s in re.findall(r'[(\{](\d{4,6})[,)]', script)]
@@ -485,6 +488,58 @@ int main() {
                 self.assertEqual(script.count('MAPS,'), 1)
                 glides = ['lock', 'home'] + (['settings'] if name == 'raster' else [])
                 self.assertEqual(re.findall(r'GLIDE, "(\w+)"', script), glides)
+                # Groups share the prelude and one process inspection. Keep
+                # every subsequent input, coordinate and frame dwell intact.
+                actions[name] = [(int(ms), op+args) for op, ms, args in
+                                 re.findall(r'(\w+\(|\{)(\d{4,6})([^})]*[})])', script)
+                                 if int(ms) > 12900 and 'MAPS,' not in args]
+
+        def relative(steps):
+            return [(ms-steps[0][0], op) for ms, op in steps]
+
+        for group, members in probe_groups.GROUPS.items():
+            combined = actions[group]
+            for case in members:
+                end = case+'_home' if case in ('sync', 'share') else 'final_home'
+                steps = [(ms, op.replace('final_home', end)) for ms, op in actions[case]]
+                # Lock/resume occurs between the first Calculator image and
+                # the swipe to Home. The warm raise follows the same swipe.
+                parts = (steps[:2], steps[2:]) if case == 'launch' else (steps,)
+                for part in parts:
+                    self.assertTrue(part)
+                    self.assertIn(relative(part), [relative(combined[i:i+len(part)])
+                                                   for i in range(len(combined)-len(part)+1)], case)
+
+    def test_grouped_diagnostics_preserve_each_member(self):
+        for group, members in [('services', ('sync', 'share', 'transfer')),
+                               ('interaction', ('lock', 'launch', 'clock', 'keyboard'))]:
+            with self.subTest(group=group):
+                self.assertEqual(probe_groups.members(group), members)
+                flags = probe_groups.defines(group)
+                self.assertEqual(flags, [f'-DPROBE_NAME="{group}"',
+                                         *(f'-DPROBE_{m.upper()}=1' for m in (group, *members))])
+                last, labels, swipes, apps = probes.CASES[group]
+                self.assertLess(last+2000, retail_ui.CHECK_SECONDS*1000)
+                labels = labels.split()
+                self.assertEqual(len(labels), len(set(labels)))
+                self.assertEqual(apps, tuple(dict.fromkeys(
+                    app for case in members for app in probes.CASES[case][3])))
+                self.assertEqual(swipes, sum(m.endswith('_home') for m in labels))
+                for case in members:
+                    # A returned Home is the boundary before the next service.
+                    end = case+'_home' if case in ('sync', 'share') else 'final_home'
+                    indices = [labels.index(s if s != 'final_home' else end)
+                               for s in probes.CASES[case][1].split()]
+                    self.assertEqual(indices, sorted(indices))
+                    self.assertEqual(probe_groups.members(case), (case,))
+                    with self.assertRaises(ValueError):
+                        probes.completion(manifest(case),
+                            f'PROBE case={group} isolated=1\nUI_TEST image=2\n'
+                            f'WM probe={group} ms={last+2000}\nEND status=0\n')
+                for change in (dict(kernel_release='other'), dict(kernel_release=None),
+                               dict(hardware=manifest(group)['hardware'] | dict(mcompositor=False))):
+                    with self.assertRaises(ValueError):
+                        retail_ui.mode(manifest(group) | change)
 
     def test_no_cross_mode_or_early_completion(self):
         for name, (last, *_) in probes.CASES.items():

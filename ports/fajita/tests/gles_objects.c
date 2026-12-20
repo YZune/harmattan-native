@@ -2,6 +2,7 @@
 /* Exercise the production no_std archive from the worker side of the ABI. */
 #include <assert.h>
 #include <stddef.h>
+#include <string.h>
 #define PROBE_APPGL 1
 #include "../gles_objects.h"
 
@@ -9,6 +10,49 @@ enum { A = 21, B, TEX = 0x0de1, FBO = 0x8d40, EBO = 0x8893, STATIC_DRAW = 0x88e4
        INVALID = 0x0502, OOM = 0x0505 };
 static unsigned freed, submissions;
 static const uint8_t indices[] = {8, 0, 1, 9, 0};
+
+enum { C = B + 1, P = 7, SIZE = 37 * 23 * 4, SUCCESS = 0x3000,
+       BAD_CONTEXT = 0x3006, ALLOC = 0x3003, LOST = 0x300e };
+static unsigned reads, loads, released_fbos, released_pairs;
+static bool fail_depth;
+
+static bool fail_allocation(bool depth) { return depth && fail_depth; }
+
+static uint32_t capture(struct pbuffer_target t, bool temporary, uint8_t *color, uint8_t *depth) {
+    assert(temporary && t.context == A && t.fbo && t.color && t.depth);
+    assert(t.width == 37 && t.height == 23 && color && depth && color != depth);
+    memset(color, 0x34, SIZE);
+    if (++reads == 1)
+        return LOST;
+    memset(depth, 0xa5, SIZE);
+    return SUCCESS;
+}
+
+static uint32_t load(struct pbuffer_target t, bool textures, bool fbo,
+                     const uint8_t *color, const uint8_t *depth) {
+    assert(textures && fbo && t.width == 37 && t.height == 23);
+    assert(t.fbo >> 22 == 0x1fd && t.color >> 22 == 0x1ff && t.depth >> 22 == 0x1ff);
+    assert(t.color != t.depth);
+    if (++loads == 1) {
+        assert(t.context == B && !color && !depth);
+    } else {
+        assert(t.context == C && color && depth);
+        for (unsigned i = 0; i < SIZE; ++i)
+            assert(color[i] == 0x34 && depth[i] == 0xa5);
+        if (loads == 2)
+            return ALLOC;
+    }
+    return SUCCESS;
+}
+
+static void release_target(uint32_t ctx, uint32_t fbo, uint32_t color, uint32_t depth) {
+    assert(ctx == A || ctx == B || ctx == C);
+    assert((color != 0) == (depth != 0));
+    released_fbos += fbo != 0;
+    released_pairs += color != 0;
+}
+
+static const struct pbuffer_ops driver = {fail_allocation, capture, load, release_target};
 
 static void release(uint32_t id) {
     assert(freed < 2 && id == 501 + freed);
@@ -81,11 +125,39 @@ static void buffers(struct gles_store *s) {
     assert(gles_reap_buffers(s, B, release) && !freed);
     gles_buffer_stats(s, stats);
     assert(stats[0] == 2 && stats[1] == sizeof indices && stats[2] == 2);
-    assert(gles_context_close(s, B, release) && freed == 1);
-    assert(!gles_context_close(s, B, release));
-    assert(gles_context_close(s, A, release) && freed == 2);
+    assert(gles_context_close(s, B, false, &driver, release) == SUCCESS && freed == 1);
+    assert(gles_context_close(s, B, false, &driver, release) == BAD_CONTEXT);
+    assert(gles_context_close(s, A, false, &driver, release) == SUCCESS && freed == 2);
     gles_buffer_stats(s, stats);
     assert(!stats[0] && !stats[1] && !stats[2]);
+}
+
+static void pbuffers(struct gles_store *s) {
+    uint32_t gid = gles_context_open(s, A, 0);
+    assert(gid && gles_context_open(s, B, A) == gid);
+    uint32_t independent = gles_context_open(s, C, 0);
+    assert(independent && independent != gid);
+    assert(!gles_pbuffer_create(s, P, UINT32_MAX, 23));
+    assert(gles_pbuffer_create(s, P, 37, 23) && !gles_pbuffer_create(s, P, 1, 1));
+    assert(gles_private_cursor(s) == 1);
+    struct mapped_object item = gles_pbuffer_target(s, B, P, &driver);
+    assert(item.real && !item.error && gles_private_cursor(s) == 4);
+    assert(gles_pbuffer_retire(s, A, P, &driver) == SUCCESS && !reads);
+    fail_depth = true;
+    assert(gles_pbuffer_retire(s, C, P, &driver) == ALLOC && !reads);
+    fail_depth = false;
+    assert(gles_pbuffer_retire(s, C, P, &driver) == LOST && reads == 1);
+    assert(gles_pbuffer_target(s, B, P, &driver).real == item.real && loads == 1);
+    assert(gles_pbuffer_retire(s, C, P, &driver) == SUCCESS);
+    item = gles_pbuffer_target(s, C, P, &driver);
+    assert(!item.real && item.error == ALLOC && released_fbos == 1 && released_pairs == 1);
+    item = gles_pbuffer_target(s, C, P, &driver);
+    assert(item.real && !item.error && reads == 2 && loads == 3);
+    assert(gles_context_close(s, C, true, &driver, release) == SUCCESS);
+    assert(gles_pbuffer_destroy(s, P, &driver) && !gles_pbuffer_destroy(s, P, &driver));
+    assert(reads == 2 && released_fbos == 3 && released_pairs == 3);
+    assert(gles_context_close(s, A, false, &driver, release) == SUCCESS);
+    assert(gles_context_close(s, B, false, &driver, release) == SUCCESS);
 }
 
 int main(void) {
@@ -96,6 +168,7 @@ int main(void) {
     assert(gles_bind(s, 0, OBJ_TEXTURE, 1, TEX, 0, false, false).error == INVALID);
     textures(s);
     buffers(s);
+    pbuffers(s);
     gles_store_free(s);
     return 0;
 }

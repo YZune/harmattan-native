@@ -18,6 +18,30 @@
     PRESS(31100, 90, 35), SNAP(33700, discarded),
     PRESS(34300, 228, 186), SNAP(35900, chosen),
     PRESS(36400, 390, 35), SNAP(38500, applied),
+#elif defined(PROBE_SERVICES)
+    /* PID 1 launches the next client only after the Home readback. */
+    {13200, MAPS, NULL, 0, 0, 0, 0}, SNAP(30000, sync),
+    LEAVE(35000), SNAP(39000, sync_home),
+    SNAP(55800, share), LEAVE(60800), SNAP(64800, share_home),
+    SNAP(81600, transfer), LEAVE(86600), SNAP(90600, final_home),
+#elif defined(PROBE_INTERACTION)
+    /* Keep Calculator alive across lock, resume, Home and the warm raise. */
+    OPEN_TILE(14400, CALC), SNAP(18400, zero),
+    SHORT_KEY(19700), SHORT_KEY(21800), SNAP(22700, locked_again),
+    SWIPE(23400, 477, 450, -390, 0), SNAP(25200, resumed),
+    LEAVE(26600), SNAP(28200, calc_home), OPEN_TILE(29900, CALC), SNAP(31800, raised),
+    LEAVE(33100), SNAP(35100, raised_home),
+    OPEN_TILE(36400, CLOCK_APP), SNAP(40400, clock),
+    {40900, CONTACT, NULL, 443, 590, 1, 0}, SNAP(41200, add_pressed),
+    {41700, CONTACT, NULL, 0, 0, 0, 0}, SNAP(43300, alarm),
+    {44300, CONTACT, NULL, 384, 72, 1, 0}, SNAP(44600, save_pressed),
+    {45100, CONTACT, NULL, 384, 192, 1, 0}, {45300, CONTACT, NULL, 0, 0, 0, 0},
+    SNAP(46300, save_released), PRESS(46800, 96, 72), SNAP(48700, cancelled),
+    LEAVE(50000), SNAP(52800, clock_home),
+    OPEN_TILE(54100, NOTES), SNAP(58000, notes), PRESS(58700, 240, 816),
+    SNAP(61100, note), PRESS(61900, 456, 580), PRESS(62500, 408, 580),
+    PRESS(63100, 168, 580), PRESS(63700, 216, 580), SNAP(64900, text),
+    {65600, MAPS, NULL, 0, 0, 0, 0}, PRESS(65800, 387, 55), SNAP(67900, stored),
 #elif defined(PROBE_SHARE)
     {13200, MAPS, NULL, 0, 0, 0, 0}, SNAP(30000, share),
     LEAVE(35000), SNAP(39000, final_home),

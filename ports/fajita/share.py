@@ -4,6 +4,7 @@ from pathlib import Path
 import re
 
 from image import require, sha
+import probe_groups
 
 _LOCK = json.loads(Path(__file__).with_name('inputs.json').read_bytes())
 FILES = _LOCK['share_pack']
@@ -33,7 +34,7 @@ def verify(tree, meta, late):
                 len(data) == pin['size'] and sha(data) == pin['sha256'], 'changed PR1.3 Share input '+name)
     if not enabled:
         return
-    probe = meta.get('probe') == 'share'
+    probe = 'share' in probe_groups.members(meta.get('probe'))
     require((b'WM share=' in tree.resolve('bin/xbridge')) ==
             (b'/run/share-viewed' in tree.resolve('init')) == probe, 'wrong Share inspection')
 

@@ -229,6 +229,14 @@ static void ui_save(const char *label) {
         }
     }
 #endif
+#ifdef PROBE_SERVICES
+    if (!strcmp(label, "sync_home") || !strcmp(label, "share_home")) {
+        const char *path = !strcmp(label, "sync_home") ? "/run/sync-home" : "/run/share-home";
+        int fd = front == DESKTOP ? open(path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600) : -1;
+        if (fd < 0 || close(fd))
+            printf("UI_TEST failed=service-home\n");
+    }
+#endif
 #ifdef PROBE_TRANSFER
     if (front == TRANSFER_UI_APP) {
         unsigned long tpid = owner_pid(win[front]);

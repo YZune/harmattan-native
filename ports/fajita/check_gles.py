@@ -20,12 +20,16 @@ QUICK = {
                         'test_public_tree', 'test_port.SourceOnly.test_gles_wire'),
     '7.3.9 display': ('test_desktop', 'test_retail_ui', 'test_port.SourceOnly.test_linux739_scanout'),
 }
-# Start the three longest groups first. Keep test doubles, global state and
-# local file fixtures isolated in each unittest process.
+# Start the pixel comparisons and C helpers first. The launcher button cases
+# check every exposed channel, so run independent feedback states in parallel.
+# Each unittest process still owns its test doubles and local fixtures.
 EXTENDED = {
-    'Motion': ('test_motion',),
     'Maps and Drive': ('test_maps', 'test_drive'),
     'Native helpers': ('test_port.SourceOnly.test_local_c',),
+    'Motion': ('test_motion.Motion',),
+    'Launcher caption': ('test_motion.LauncherBackdrop.test_full_and_caption_only',
+                         'test_motion.LauncherBackdrop.test_stale_layout'),
+    'Launcher dimming': ('test_motion.LauncherBackdrop.test_half_and_quarter',),
     'Original apps': ('test_accounts', 'test_history', 'test_mail', 'test_message_bus',
                       'test_probes', 'test_share', 'test_sync', 'test_transfer', 'test_video'),
     'Device services': ('test_display', 'test_feedback', 'test_pulse_service', 'test_sensors',
@@ -68,13 +72,34 @@ def target():
         return f'{toolchain.RUST_TARGET} static library ({library.stat().st_size} bytes)'
 
 
+def replay_plan():
+    """Print one checklist without scheduling any boots or reusing a receipt."""
+    import probe_groups
+    from retail_ui import REPLAY_739
+
+    grouped = {member for members in probe_groups.GROUPS.values() for member in members}
+    plan = [(name, 4 if name == 'desktop' else 1) for name in REPLAY_739 if name not in grouped]
+    print(f'Linux 7.3.9 RAM checklist ({sum(n for _, n in plan)} boots). No device access.')
+    for name, runs in plan:
+        members = probe_groups.GROUPS.get(name)
+        suffix = ' (' + ', '.join(members) + ')' if members else ''
+        print(f'{runs} x --replay-739 {name}{suffix}')
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--extended', action='store_true',
                         help='include motion, app, service, transport and image input regression tests')
     parser.add_argument('--index', action='store_true',
                         help='also check the staged public tree after the tests pass')
+    parser.add_argument('--plan-739', action='store_true',
+                        help='only list 7.3.9 RAM replays, grouping compatible diagnostics')
     args = parser.parse_args(argv)
+    if args.plan_739:
+        if args.extended or args.index:
+            parser.error('--plan-739 only lists replays and cannot run checks')
+        replay_plan()
+        return
     os.umask(0o077)
     start = time.monotonic()
     groups = EXTENDED | QUICK if args.extended else QUICK

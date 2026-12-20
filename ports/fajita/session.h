@@ -905,6 +905,18 @@ static void start_view(void) {
 #ifdef HOT_TIME
 #include "hot_time.h"
 #endif
+#ifdef PROBE_SHARE
+static void launch_share(void) {
+    launch("/tmp/share.log", (char *[]){"/usr/bin/invoker", "--type=m", "/usr/bin/share-ui",
+        "file:///home/user/MyDocs/Pictures/Jeremy_Dower.jpg", NULL});
+}
+#endif
+#ifdef PROBE_TRANSFER
+static void launch_transfer(void) {
+    launch("/tmp/transfer.log", (char *[]){"/usr/bin/transfer-ui", "--showUI", NULL});
+}
+#endif
+
 static void check_view(void) {
     poll_display_exit();
 #ifdef UI_CHECK
@@ -1271,6 +1283,13 @@ static void check_view(void) {
         }
     }
 #endif
+#ifdef PROBE_SERVICES
+    /* Each handoff follows a captured Home frame on this device. */
+    if (checked && !unlink("/run/sync-home"))
+        launch_share();
+    if (checked && !unlink("/run/share-home"))
+        launch_transfer();
+#endif
 #ifdef PROBE_TRANSFER
     char transfer_id[32];
     if (checked && !get("/run/transfer-viewed", transfer_id, sizeof transfer_id) && !unlink("/run/transfer-viewed")) {
@@ -1393,11 +1412,11 @@ static void check_view(void) {
 #ifdef PROBE_NAME
         say("PROBE case=" PROBE_NAME " isolated=1\n");
 #endif
-#ifdef PROBE_SHARE
-        launch("/tmp/share.log", (char *[]){"/usr/bin/invoker", "--type=m", "/usr/bin/share-ui", "file:///home/user/MyDocs/Pictures/Jeremy_Dower.jpg", NULL});
+#if defined(PROBE_SHARE) && !defined(PROBE_SERVICES)
+        launch_share();
 #endif
-#ifdef PROBE_TRANSFER
-        launch("/tmp/transfer.log", (char *[]){"/usr/bin/transfer-ui", "--showUI", NULL});
+#if defined(PROBE_TRANSFER) && !defined(PROBE_SERVICES)
+        launch_transfer();
 #endif
 #ifdef PROBE_APPGL
         launch("/tmp/appgl-test.log", (char *[]){"/bin/appgl-test", NULL});
@@ -1424,6 +1443,11 @@ static void check_view(void) {
 #endif
 #elif defined(PROBE_KEYBOARD) || defined(PROBE_FEEDBACK)
         boosted("/usr/bin/notes", "ProbeNotes", "libminputcontext");
+#ifdef PROBE_INTERACTION
+        boosted("/usr/bin/calc", "Calculator", "libmeegotouchcore");
+        boosted("/usr/bin/clock", "Clock", "libclockwidgets");
+        boosted("/usr/bin/clock", "ClockViews", "libmeegotouchviews.so.0");
+#endif
 #elif defined(PROBE_OFFICE)
         boosted("/usr/bin/office-tools", "Office", "liboffice-tools-common.so.1");
         boosted("/usr/bin/office-tools", "OfficeTracker", "libqtsparqltrackerlive.so.0");

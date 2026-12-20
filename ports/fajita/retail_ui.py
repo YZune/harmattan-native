@@ -6,6 +6,8 @@ from pathlib import Path
 import desktop
 import device_mode
 import launcher
+import linux739
+import probe_groups
 import sensors
 import startup_audio
 import pulse_service
@@ -18,6 +20,7 @@ from image import require, sha
 
 CHECK_SECONDS = 150
 PROBES = ('wallpaper', 'phone', 'history', 'search', 'feeds', 'office', 'video', 'accounts', 'mail', 'sync', 'share', 'transfer', 'appgl', 'maps', 'drive', 'maps_clean', 'drive_clean', 'keyboard', 'feedback', 'launch', 'lock', 'clock', 'density', 'raster')
+PROBES += tuple(probe_groups.GROUPS)
 # The same selectors drive the image builder and the paired 7.3.9 launcher.
 # Settings is the original UI check without an additional manifest selector.
 REPLAY_739 = {
@@ -178,6 +181,9 @@ def mode(meta):
     require('probe' not in meta or (meta['probe'] in PROBES and test and extended and
             not installed and not replays and 'performance' not in meta),
             'unexpected short diagnostic')
+    if meta.get('probe') in probe_groups.GROUPS:
+        require(meta.get('kernel_release') == linux739.RELEASE and info.get('mcompositor') is True,
+                'grouped diagnostics require the 7.3.9 RAM desktop')
     require(not replays or (len(replays) == 1 and extended and test and meta[next(iter(replays))] is True),
             'unexpected desktop or application replay')
     require('workload' not in meta or (meta['workload'] is True and
@@ -321,6 +327,10 @@ def verify(tree, meta):
     for data, key in ((init, b'PROBE case='), (bridge, b'WM probe=')):
         require((key in data) == bool(probe) and (not probe or key + probe.encode() + b' ' in data),
                 'wrong diagnostic entry point')
+    for marker in (b'/run/sync-home', b'/run/share-home'):
+        require((marker in init) == (marker in bridge) == (probe == 'services'),
+                'wrong service handoff')
+    require((b'raised_home\0' in bridge) == (probe == 'interaction'), 'wrong Calculator handoff')
     raster = tree.resolve('usr/lib/libfajita-raster.so')
     require((b'/tmp/qt-raster-' in raster) == (b'/tmp/qt-raster-' in bridge) ==
             (b'_ZN8QPainter14drawStaticTextERK7QPointFRK11QStaticText' in raster) ==
