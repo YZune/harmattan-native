@@ -103,7 +103,7 @@ The paired receiver checks the image ID and the session UTC. The private `reques
 
 While editing the GLES worker, run `python3.12 -B ports/fajita/check_gles.py` for a [short offline check](gles.md#edit-and-check). Then follow the applicable validation level below.
 
-Use `python3.12 -B ports/fajita/check_gles.py --plan-739` to list the [7.3.9 RAM cases](gles.md#grouped-739-diagnostics) without accessing the phone. The checklist groups seven diagnostics into two boots and retains all four Desktop runs.
+Use `python3.12 -B ports/fajita/check_gles.py --plan-739` to list the [7.3.9 RAM cases](gles.md#grouped-739-diagnostics) without accessing the phone. The checklist groups 15 diagnostics into six boots. It covers 25 diagnostic topics and seven full replays, including four Desktop runs, in 23 boots.
 
 ```sh
 python3.12 -B ports/fajita/check_gles.py --extended --index

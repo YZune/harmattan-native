@@ -194,11 +194,6 @@ struct w_surface {
     EGLSurface egl;
     /* The token identifies a Rust pbuffer when there is no native window. */
 };
-struct w_attrib {
-    unsigned stride, element, length, enabled;
-    unsigned size, type, normalized, offset;
-    uint32_t words[GL_VECTOR];
-};
 struct w_context {
     int live;
     unsigned token;
@@ -209,7 +204,6 @@ struct w_context {
     GLenum saved_errors[8];
     unsigned nsaved_errors;
     int viewport_initialized;
-    struct w_attrib attrib[GL_ATTRS];
 };
 static struct w_context wcontexts[GL_CONTEXTS];
 static struct w_surface wsurfaces[GL_SURFACES];
@@ -250,9 +244,12 @@ static struct w_surface *find_surface(unsigned token) {
 }
 _Static_assert(GL_CONTEXTS == GL_GROUPS && GL_SURFACES == 32 &&
                GL_WIDTH == 854 && GL_HEIGHT == 480, "Rust pbuffer limits");
-_Static_assert(GL_ATTRS == SLOT_ARRAY && SLOT_ELEMENT == SLOT_ARRAY + 1,
+_Static_assert(GL_ATTRS == 16 && GL_ATTRS == SLOT_ARRAY && SLOT_ELEMENT == SLOT_ARRAY + 1,
                "Rust and GLES attribute slots must agree");
 _Static_assert(GL_BATCH == 8 * 1024 * 1024 && GL_VECTOR == 65536, "Rust packet limits");
+
+_Static_assert(GL_ATTRIB_DATA == 0 && GL_ATTRIB_VBO == 1 && GL_ATTRIB_CLIENT_META == 2,
+               "Rust and GLES vertex sources must agree");
 
 static unsigned buffer_slot(unsigned target) {
     return target == GL_ARRAY_BUFFER ? SLOT_ARRAY :
@@ -639,21 +636,6 @@ static int start_gl(void) {
     return 0;
 }
 
-/* Per-context client state shadows. */
-static int vertices(unsigned count) {
-    if (!current_ctx || !count)
-        return current_ctx != NULL;
-    for (int i = 0; i < GL_ATTRS; ++i) {
-        struct w_attrib *a = &current_ctx->attrib[i];
-        if (!a->enabled || gles_bound_buffer(objects, current_ctx->token, i))
-            continue;
-        uint64_t last = (uint64_t)(count - 1) * a->stride + a->element;
-        if (!a->element || last > a->length)
-            return 0;
-    }
-    return 1;
-}
-
 static int texture_size(struct w_context *ctx, unsigned width, unsigned height,
                         unsigned format, unsigned type, unsigned bytes) {
     int size = gl_pitch_size(width, height, format, type, ctx ? ctx->unpack : 4);
@@ -736,13 +718,12 @@ static int forget_buffers(unsigned count, const unsigned *ids) {
         for (unsigned k = 0; k < GL_ATTRS; ++k) {
             if (!(slots & (1u << k)))
                 continue;
-            struct w_attrib *at = &ctx->attrib[k];
-            at->length = 0;
+            struct vertex_format f = gles_vertex_format(objects, ctx->token, k);
             glBindBuffer(GL_ARRAY_BUFFER, 0);
-            glVertexAttribPointer(k, at->size ? (GLint)at->size : 4,
-                                  at->type ? (GLenum)at->type : GL_FLOAT,
-                                  (GLboolean)at->normalized, (GLsizei)at->stride,
-                                  (const void *)(uintptr_t)at->offset);
+            /* The former VBO offset is never a worker address. The client
+             * will supply fresh inline data before the next enabled draw. */
+            glVertexAttribPointer(k, (GLint)f.size, f.type, (GLboolean)f.normalized,
+                                  (GLsizei)f.stride, NULL);
             restore_raw_array_binding(ctx);
         }
     }
@@ -1388,9 +1369,8 @@ static int dispatch(const struct gl_packet *p, const void *data) {
         return 1;
     case OP_EnableVertexAttribArray:
     case OP_DisableVertexAttribArray:
-        if (a[0] >= GL_ATTRS)
+        if (bytes || !gles_enable_array(objects, ctx->token, a[0], p->op == OP_EnableVertexAttribArray))
             return 0;
-        ctx->attrib[a[0]].enabled = p->op == OP_EnableVertexAttribArray;
         break;
     case OP_PixelStorei:
         if (a[0] == GL_PACK_ALIGNMENT)
@@ -1446,75 +1426,43 @@ static int dispatch(const struct gl_packet *p, const void *data) {
         return 1;
     }
     case OP_VertexAttribPointer: {
-        unsigned i = a[0], size = a[1], type = a[2], stride = a[4], mode = a[5];
-        unsigned elem = size * gl_component(type);
-        if (i >= GL_ATTRS || size < 1 || size > 4 || !elem || stride > GL_VECTOR ||
-            (mode != GL_ATTRIB_DATA && bytes))
-            return 0;
-        if (mode == GL_ATTRIB_DATA && bytes > sizeof ctx->attrib[i].words)
-            return 0;
-        struct w_attrib *at = &ctx->attrib[i];
-        at->size = size;
-        at->type = type;
-        at->normalized = a[3];
-        at->stride = stride ? stride : elem;
-        at->element = elem;
-        at->offset = 0;
-        GLuint real = mode == GL_ATTRIB_VBO ? gles_bound_buffer(objects, ctx->token, SLOT_ARRAY) : 0;
-        if ((mode == GL_ATTRIB_VBO && !real) || !gles_bind_buffer(objects, ctx->token, i, 0, real))
-            return 0;
-        if (mode == GL_ATTRIB_VBO) {
-            at->length = 0;
-            at->offset = a[6];
-            glBindBuffer(GL_ARRAY_BUFFER, real);
-            glVertexAttribPointer(i, (GLint)size, type, (GLboolean)a[3],
-                                  (GLsizei)stride, (const void *)(uintptr_t)a[6]);
-            return gles_reap_buffers(objects, ctx->token, release_buffer);
-        }
-        at->length = mode == GL_ATTRIB_DATA ? bytes : 0;
-        if (mode == GL_ATTRIB_DATA && bytes)
-            memcpy(at->words, data, bytes);
-        glBindBuffer(GL_ARRAY_BUFFER, 0);
-        glVertexAttribPointer(i, (GLint)size, type, (GLboolean)a[3], (GLsizei)stride,
-                              mode == GL_ATTRIB_DATA ? (const void *)at->words : NULL);
-        restore_raw_array_binding(ctx);
+        struct vertex_input input = {a[0], {a[1], a[2], a[3], a[4]}, a[5], a[6]};
+        struct vertex_binding binding = gles_vertex_pointer(objects, ctx->token, input, bytes, data,
+            bytes && fault_point("vertex-copy"));
+        if (binding.error)
+            return binding.error == GL_OUT_OF_MEMORY ? worker_gl_oom() : 0;
+        glBindBuffer(GL_ARRAY_BUFFER, binding.buffer);
+        const void *pointer = binding.buffer ? (const void *)(uintptr_t)input.offset : binding.data;
+        glVertexAttribPointer(input.index, (GLint)input.format.size, input.format.type,
+                              (GLboolean)input.format.normalized, (GLsizei)input.format.stride, pointer);
+        if (!binding.buffer)
+            restore_raw_array_binding(ctx);
         return gles_reap_buffers(objects, ctx->token, release_buffer);
     }
     case OP_DrawArrays:
-        if (a[1] > GL_VECTOR || a[2] > GL_VECTOR || !vertices(a[1] + a[2]))
-            return 0;
-        glDrawArrays(a[0], a[1], a[2]);
-        ++draws;
-        return 1;
     case OP_DrawElements: {
-        if (a[1] > GL_VECTOR || (a[2] != GL_UNSIGNED_BYTE && a[2] != GL_UNSIGNED_SHORT))
-            return 0;
-        unsigned comp = gl_component(a[2]);
-        unsigned required = 0;
-        if (!gles_bound_buffer(objects, ctx->token, SLOT_ELEMENT)) {
-            if (bytes != a[1] * comp)
+        unsigned draw;
+        if (p->op == OP_DrawArrays) {
+            if (bytes)
                 return 0;
-            for (unsigned i = 0; i < a[1]; ++i) {
-                unsigned idx = a[2] == GL_UNSIGNED_SHORT ? ((const uint16_t *)data)[i] :
-                                                            ((const uint8_t *)data)[i];
-                if (idx >= required)
-                    required = idx + 1;
-            }
-            if (bytes && a[4] && a[4] != required)
-                return 0;
-            if (!vertices(required))
-                return 0;
-            glDrawElements(a[0], a[1], a[2], data);
+            draw = gles_draw_arrays(objects, ctx->token, a[1], a[2]);
         } else {
-            if (bytes || !comp)
-                return 0;
-            required = gles_vertices(objects, ctx->token, a[3], a[1], comp);
-            if (a[4] && a[4] != required)
-                return 0;
-            if (!required || !vertices(required))
-                return 0;
-            glDrawElements(a[0], a[1], a[2], (const void *)(uintptr_t)a[3]);
+            struct element_input input = {a[1], a[2], a[3], a[4]};
+            draw = gles_draw_elements(objects, ctx->token, input, bytes, data);
         }
+        if (draw == DRAW_NO_MEMORY)
+            return worker_gl_oom();
+        if (draw == DRAW_OUT_OF_RANGE) {
+            worker_force_error(GL_INVALID_OPERATION);
+            return 1;
+        }
+        if (draw != DRAW_DIRECT && draw != DRAW_INDEXED_BUFFER)
+            return 0;
+        if (p->op == OP_DrawArrays)
+            glDrawArrays(a[0], a[1], a[2]);
+        else
+            glDrawElements(a[0], a[1], a[2],
+                           draw == DRAW_INDEXED_BUFFER ? (const void *)(uintptr_t)a[3] : data);
         ++draws;
         return 1;
     }

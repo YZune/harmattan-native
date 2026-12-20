@@ -812,6 +812,10 @@ static int home_obscured(void) {
     return covered;
 }
 
+#ifdef FAJITA_LINUX_739
+#include "lock_preview.h"
+#endif
+
 static void ui_check(long now) {
     static long offset;
     long elapsed = now - ready - offset;
@@ -845,6 +849,20 @@ static void ui_check(long now) {
         if (offset)
             printf("WM startup_overlay_ms=%ld\n", offset);
     }
+#ifdef FAJITA_LINUX_739
+    if (steps[step].action == IMAGE && !strcmp(steps[step].label, "lock")) {
+        /* Share Home's existing budget. Leave the stock preview, keys,
+         * subsequent gesture intervals and all image checks untouched. */
+        static int waited;
+        if (offset < 4500 && lock_preview()) {
+            offset += 100;
+            waited += 100;
+            return;
+        }
+        if (waited)
+            printf("WM lock_overlay_ms=%d\n", waited);
+    }
+#endif
     const struct test_step *op = &steps[step++];
 #ifdef UI_TRACE
     if (!started)
@@ -1133,6 +1151,19 @@ static void ui_check(long now) {
         workload_end();
 #endif
         ui_shot(op->label);
+#if defined(FAJITA_LINUX_739) && defined(DESKTOP_CHECK)
+        /* Pay back only actual overlay waits. IDLE_SNAP keeps at least
+         * x ms after the readback. The last wake needs its full standby
+         * interval before the fixed 150 s deadline. */
+        if (offset && op->x && step < sizeof steps / sizeof steps[0]) {
+            long spare = ready + offset + steps[step].when - msec() - op->x;
+            if (spare > 0) {
+                long saved = spare < offset ? spare : offset;
+                offset -= saved;
+                printf("WM desktop_idle=%s saved_ms=%ld remaining_ms=%ld\n", op->label, saved, offset);
+            }
+        }
+#endif
 #ifdef SETTINGS_CHECK
         /* The checked readback has retired every submitted page. Bracket
          * both original sheet dismissals independently of the button tap. */
@@ -1291,6 +1322,10 @@ static void ui_check(long now) {
 #ifdef DESKTOP_CHECK
         if (op->action == MAPS && op->x)
             path = "/run/ui-first-book";
+#endif
+#ifdef PROBE_FOLLOW
+        if (op->action == MAPS && op->x)
+            path = "/run/ui-next";
 #endif
         int f = open(path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
         if (f < 0)

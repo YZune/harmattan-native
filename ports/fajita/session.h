@@ -917,6 +917,15 @@ static void launch_transfer(void) {
 }
 #endif
 
+#ifdef PROBE_VIDEO
+static void inspect_video(void) {
+    int vpid = boosted("/usr/bin/video-suite", "Video", "libvsvideowidget.so.1");
+    if (vpid > 1)
+        process_report(vpid, "VideoQuery", "libfajita-query.so");
+    boosted("/usr/bin/video-suite", "VideoTracker", "libqtsparqltrackerextensions.so.0");
+}
+#endif
+
 static void check_view(void) {
     poll_display_exit();
 #ifdef UI_CHECK
@@ -1114,6 +1123,20 @@ static void check_view(void) {
         else
             release_at = power_hold.down + press_ms;
     }
+#ifdef PROBE_FOLLOW
+    /* The second client has its own timed inspection. In particular the
+     * Accounts and Mail markers precede their provider windows. */
+    static int next_checked;
+    if (checked && !next_checked && !unlink("/run/ui-next")) {
+        next_checked = 1;
+        say("INSPECT next=" PROBE_FOLLOW "\n");
+#ifdef PROBE_VIDEO
+        inspect_video();
+#endif
+    }
+#elif defined(PROBE_DRIVE) || defined(PROBE_DRIVE_CLEAN) || defined(PROBE_MAIL) || defined(PROBE_ACCOUNTS) || defined(PROBE_VIDEO)
+    const int next_checked = checked;
+#endif
 #ifdef PROBE_OFFICE
     char *const documents[] = {"/usr/bin/tracker-sparql", "--query",
         "SELECT tracker:id(?u) nfo:fileName(?u) nie:mimeType(?u) nfo:fileLastAccessed(?u) "
@@ -1150,7 +1173,7 @@ static void check_view(void) {
 #endif
 #if defined(PROBE_DRIVE) || defined(PROBE_DRIVE_CLEAN)
     char drive_id[32];
-    if (checked && !get("/run/drive-viewed", drive_id, sizeof drive_id) && !unlink("/run/drive-viewed")) {
+    if (next_checked && !get("/run/drive-viewed", drive_id, sizeof drive_id) && !unlink("/run/drive-viewed")) {
 #ifdef PROBE_DRIVE
         int pid = 0;
         if (number(drive_id, &pid) && pid > 1)
@@ -1321,7 +1344,7 @@ static void check_view(void) {
     }
 #endif
 #ifdef PROBE_MAIL
-    if (checked && !unlink("/run/mail-viewed")) {
+    if (next_checked && !unlink("/run/mail-viewed")) {
         int mpid = boosted("/usr/bin/fenix", "Mail", "libfenix.so.0");
         if (mpid > 1)
             boosted_module(mpid, "/usr/bin/fenix", "MailPlugin", "libfenixmeegotouch.so");
@@ -1333,7 +1356,7 @@ static void check_view(void) {
     }
 #endif
 #ifdef PROBE_ACCOUNTS
-    if (checked && !unlink("/run/accounts-viewed")) {
+    if (next_checked && !unlink("/run/accounts-viewed")) {
         int apid = boosted("/usr/bin/accounts-ui", "Accounts", "libNAccountsUI.so.1");
         if (apid > 1)
             boosted_module(apid, "/usr/bin/accounts-ui", "AccountsPlugin", "libAccountPlugin.so.1");
@@ -1353,7 +1376,7 @@ static void check_view(void) {
         "nfo:height(?v) nie:url(?v) WHERE { ?v a nmm:Video ; tracker:available true ; "
         "nfo:fileName ?n ; nie:mimeType ?m ; nfo:duration ?d ; nfo:width ?w ; nfo:height ?h ; "
         "nie:url ?u . FILTER (?n = \"Sample.avi\") }", NULL};
-    if (checked && !unlink("/run/video-played")) {
+    if (next_checked && !unlink("/run/video-played")) {
         process_report(mce_pid, "CallState", "libcallstate.so");
         run("PR1.3 call state", (char *[]){"/usr/bin/qdbus", "--system", "com.nokia.mce",
             "/com/nokia/mce/request", "com.nokia.mce.request.get_call_state", NULL}, NULL);
@@ -1455,10 +1478,7 @@ static void check_view(void) {
             "org.freedesktop.DBus.GetConnectionUnixProcessID", "com.nokia.OfficeToolsService", NULL}, NULL);
         run("PR1.3 Office index", documents, "Results:");
 #elif defined(PROBE_VIDEO)
-        { int vpid = boosted("/usr/bin/video-suite", "Video", "libvsvideowidget.so.1");
-          if (vpid > 1)
-              process_report(vpid, "VideoQuery", "libfajita-query.so"); }
-        boosted("/usr/bin/video-suite", "VideoTracker", "libqtsparqltrackerextensions.so.0");
+        inspect_video();
 #elif defined(PROBE_FEEDS)
         boosted("/usr/bin/feedreader", "FeedReader", "libFeedsCore.so.1");
         boosted("/usr/bin/feedreader", "FeedService", "libFeedServices.so.1");

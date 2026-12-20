@@ -4,6 +4,7 @@ from pathlib import Path
 import re
 import struct
 
+import probe_groups
 from image import require, sha
 
 _LOCK = json.loads(Path(__file__).with_name('inputs.json').read_bytes())
@@ -182,7 +183,7 @@ def verify(tree, meta, late):
     data = late.get('usr/lib/fajita-mpi/libgstxvid.so')
     require(data is not None and len(data) == XVID['size'] and sha(data) == XVID['sha256'],
             'missing PR1.3-decoder-compatible GStreamer Xvid plugin')
-    probe = meta.get('probe') == 'video'
+    probe = 'video' in probe_groups.members(meta.get('probe'))
     for name, data in samples().items():
         require(name not in late and name not in meta['sources'] and
                 (name in tree.rows) == (('/'+name).encode() in tree.resolve('init')) ==

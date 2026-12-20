@@ -49,9 +49,9 @@ class Pairing(unittest.TestCase):
                 return pb.replay_arguments(m, build, build/'status', build/'original', case)
 
             for case in ('settings', 'desktop', 'apps', 'motion', 'appgl', 'raster', 'retina',
-                         'services', 'interaction'):
+                         *pb.probe_groups.GROUPS):
                 fields = {'settings': {}, 'appgl': dict(probe='appgl'), 'raster': dict(probe='raster'),
-                          'services': dict(probe='services'), 'interaction': dict(probe='interaction'),
+                          **{k: dict(probe=k) for k in pb.probe_groups.GROUPS},
                           'retina': dict(probe='raster', retina=True)}.get(case, {case+'_check': True})
                 argv = check(meta | fields, case)
                 self.assertIn('--require-hardware', argv)
@@ -81,8 +81,8 @@ class Pairing(unittest.TestCase):
         self.assertIn('FD630, 6 images, 10 readbacks, 785 flips', line)
         with self.assertRaises(ValueError):
             pb.replay_summary('settings', result)
-        for case, members in [('services', ['sync', 'share', 'transfer']),
-                              ('interaction', ['lock', 'launch', 'clock', 'keyboard'])]:
+        for case, group in pb.probe_groups.GROUPS.items():
+            members = list(group)
             grouped = result['retail_ui'] | dict(diagnostic=case, members=members)
             self.assertIn('diagnostic only (' + ', '.join(members) + ')',
                           pb.replay_summary(case, result | dict(retail_ui=grouped)))

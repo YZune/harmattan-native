@@ -5,6 +5,7 @@ import re
 import stat
 import statistics
 
+import probe_groups
 from image import require, sha
 import maps_globe as globe
 
@@ -78,7 +79,7 @@ def verify(tree, meta, late):
                     sha(tree.resolve(name)) == digest, 'changed PR1.3 Maps asset '+name)
     if not enabled:
         return
-    probe = meta.get('probe') in ('maps', 'maps_clean')
+    probe = 'maps' in probe_groups.members(meta.get('probe')) or meta.get('probe') == 'maps_clean'
     require((b'WM maps=' in tree.resolve('bin/xbridge')) ==
             (b'/run/maps-viewed' in tree.resolve('init')) == probe, 'wrong Maps inspection')
 

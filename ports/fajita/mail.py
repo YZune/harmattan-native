@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 import re
 
+import probe_groups
 from image import require, sha
 
 _LOCK = json.loads(Path(__file__).with_name('inputs.json').read_bytes())
@@ -39,7 +40,7 @@ def verify(tree, meta, late):
                 len(data) == pin['size'] and sha(data) == pin['sha256'], 'changed PR1.3 Mail input '+name)
     if not enabled:
         return
-    probe = meta.get('probe') == 'mail'
+    probe = 'mail' in probe_groups.members(meta.get('probe'))
     require((b'WM mail=' in tree.resolve('bin/xbridge')) ==
             (b'/run/mail-viewed' in tree.resolve('init')) == probe, 'wrong Mail inspection')
 

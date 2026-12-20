@@ -705,6 +705,26 @@ class Desktop(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, wrong):
                     apps.check_render(wrong, frame)
 
+    def test_desktop_has_idle_time_for_the_full_preview_wait(self):
+        steps = script(SRC, 'desktop_check.h')
+        # Take only the gaps between a settled readback and its next
+        # action. Even a 100 ms readback must leave 600 ms before input.
+        slots = re.findall(r'IDLE_SNAP\((\d+), (\w+)\),\s*(?:\w+\(|\{)(\d+),?', steps)
+        self.assertEqual(len(slots), len(re.findall(r'IDLE_SNAP\(\d+', steps)))
+        self.assertIn('#define IDLE_SNAP(at, name) {at, IMAGE, #name, 600, 0, 0, 0}', steps)
+        self.assertEqual([shot for _, shot, _ in slots],
+                         'contact_reopened picture next favorite gallery_home guide chapter article '
+                         'guide_home after_pan switcher after_switch events again'.split())
+        for delay in range(0, 4501, 100):
+            remaining = delay
+            for start, _, end in slots:
+                gap = int(end) - int(start) - 100
+                saved = min(remaining, max(0, gap - 600))
+                self.assertGreaterEqual(gap - saved, 600)
+                remaining -= saved
+            self.assertEqual(remaining, 0)
+        self.assertIn('SHORT_KEY(134300), SHORT_KEY(136400), SNAP(137300, locked_again)', steps)
+
     def test_replay_agrees_with_selected_windows(self):
         steps = script(SRC, 'desktop_check.h')
         snaps = re.findall(r'SNAP\(\d+, (\w+)\)', steps)

@@ -103,7 +103,7 @@ python3 -B "$P/paired_boot.py" "$D/interactive" --profile "$PRIVATE_PROFILE" \
 
 修改 GLES 工作进程时，先用 `python3.12 -B ports/fajita/check_gles.py` 运行[离线快速检查](gles.zh-CN.md#日常修改与检查)，再按下方适用级别验收。
 
-使用 `python3.12 -B ports/fajita/check_gles.py --plan-739` 可列出 [7.3.9 RAM 回放清单](gles.zh-CN.md#739-合并专项)，不会访问手机。清单将七个专项合为两轮，保留全部四轮 Desktop。
+使用 `python3.12 -B ports/fajita/check_gles.py --plan-739` 可列出 [7.3.9 RAM 回放清单](gles.zh-CN.md#739-合并专项)，不会访问手机。清单将 15 个专项合为六轮。共用 23 次启动覆盖 25 个专项和七轮完整回放，其中保留四轮 Desktop。
 
 ```sh
 python3.12 -B ports/fajita/check_gles.py --extended --index

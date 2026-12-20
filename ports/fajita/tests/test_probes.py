@@ -474,22 +474,26 @@ int main() {
 
     def test_schedules(self):
         self.assertEqual(set(probes.CASES), set(retail_ui.PROBES))
-        actions = {}
+        actions, inspections = {}, {}
         for name, (last, shots, _, _) in probes.CASES.items():
             with self.subTest(name=name):
                 script = subprocess.check_output(['cc', '-E', '-P', '-x', 'c', *probe_groups.defines(name),
                                                   SRC/'probe_steps.h'], text=True)
+                script = re.sub(r'\((\d+) \+ 1000 \+ (\d+) - 13200\)',
+                                lambda m: str(int(m[1]) + 1000 + int(m[2]) - 13200), script)
                 images = re.findall(r'SNAP\(\d+, (\w+)\)|PAN, "(\w+)"', script)
                 prelude = ['cancel', 'unlocked'] if name in ('lock', 'wallpaper', 'interaction') else ['unlocked']
                 self.assertEqual([shot or pan for shot, pan in images], prelude+['early']+shots.split())
                 self.assertTrue(script.rstrip().endswith(f'SNAP({last}, {shots.split()[-1]}),'))
                 times = [int(s) for s in re.findall(r'[(\{](\d{4,6})[,)]', script)]
                 self.assertEqual(times, sorted(set(times)))
-                self.assertEqual(script.count('MAPS,'), 1)
+                marks = re.findall(r'\{(\d+), MAPS, NULL, ([01]), 0, 0, 0\}', script)
+                self.assertEqual([m for _, m in marks], ['0', '1'] if name in probe_groups.PAIRS else ['0'])
+                self.assertEqual(script.count('MAPS,'), len(marks))
+                inspections[name] = [int(ms) for ms, _ in marks]
                 glides = ['lock', 'home'] + (['settings'] if name == 'raster' else [])
                 self.assertEqual(re.findall(r'GLIDE, "(\w+)"', script), glides)
-                # Groups share the prelude and one process inspection. Keep
-                # every subsequent input, coordinate and frame dwell intact.
+                # Keep every input, coordinate and frame dwell after the shared prelude.
                 actions[name] = [(int(ms), op+args) for op, ms, args in
                                  re.findall(r'(\w+\(|\{)(\d{4,6})([^})]*[})])', script)
                                  if int(ms) > 12900 and 'MAPS,' not in args]
@@ -499,6 +503,14 @@ int main() {
 
         for group, members in probe_groups.GROUPS.items():
             combined = actions[group]
+            if group in probe_groups.PAIRS:
+                first, second = members
+                offset = probes.CASES[first][0] + 1000 - 13200
+                self.assertEqual(inspections[group], inspections[first] + [offset + inspections[second][0]])
+                self.assertEqual(combined, [
+                    (ms, op.replace('final_home', probe_groups.home(first))) for ms, op in actions[first]
+                ] + [(ms+offset, op) for ms, op in actions[second]])
+                continue
             for case in members:
                 end = case+'_home' if case in ('sync', 'share') else 'final_home'
                 steps = [(ms, op.replace('final_home', end)) for ms, op in actions[case]]
@@ -509,6 +521,43 @@ int main() {
                     self.assertTrue(part)
                     self.assertIn(relative(part), [relative(combined[i:i+len(part)])
                                                    for i in range(len(combined)-len(part)+1)], case)
+
+    def test_paired_clients_keep_independent_checks(self):
+        pairs = {
+            'navigation': ('maps', 'drive', 'maps_home', 'drive_terms'),
+            'communications': ('phone', 'mail', 'mail_accounts', 'final_home'),
+            'subscriptions': ('feeds', 'accounts', 'email_setup', 'email_return'),
+            'library': ('office', 'video', 'videos', 'playing_a'),
+        }
+        self.assertEqual(set(probe_groups.PAIRS), pairs.keys())
+        for group, (first, second, before, after) in pairs.items():
+            with self.subTest(group=group):
+                self.assertEqual(probe_groups.members(group), (first, second))
+                self.assertIn(f'-DPROBE_FOLLOW="{second}"', probe_groups.defines(group))
+                a, b = probes.CASES[first], probes.CASES[second]
+                last, labels, swipes, launches = probes.CASES[group]
+                self.assertLess(last+2000, retail_ui.CHECK_SECONDS*1000)
+                self.assertEqual((swipes, launches), (a[2]+b[2], a[3]+b[3]))
+                self.assertEqual(len(set(labels.split())), len(labels.split()))
+                self.assertTrue(probes.CLIENTS[first][0].keys().isdisjoint(probes.CLIENTS[second][0]))
+                self.assertTrue(probes.CLIENTS[first][1].keys().isdisjoint(probes.CLIENTS[second][1]))
+                home = probe_groups.home(first)
+                mark = f'INSPECT next={second}\n'
+                head = f'UI_TEST image=1 label={home} front=home window=1\n'
+                if home != before:
+                    head += f'UI_TEST image=2 label={before} front=app window=2\n'
+                tail = f'UI_TEST image=3 label={after} front=app window=3\n'
+                probes.check_follow(group, head + mark + tail)
+                for bad in (head+tail, head+mark*2+tail, mark+head+tail, head+tail+mark,
+                            head+mark.replace(second, first)+tail, head.replace('front=home', 'front=app')+mark+tail):
+                    with self.assertRaises(ValueError):
+                        probes.check_follow(group, bad)
+                for single in (first, second):
+                    with self.assertRaises(ValueError):
+                        probes.check_follow(single, head + mark + tail)
+                for change in (dict(kernel_release='other'), dict(kernel_release=None)):
+                    with self.assertRaises(ValueError):
+                        retail_ui.mode(manifest(group) | change)
 
     def test_grouped_diagnostics_preserve_each_member(self):
         for group, members in [('services', ('sync', 'share', 'transfer')),

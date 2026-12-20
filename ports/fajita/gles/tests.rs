@@ -4,6 +4,8 @@ use std::collections::HashMap;
 
 #[path = "pbuffer_tests.rs"]
 mod pbuffers;
+#[path = "vertex_tests.rs"]
+mod vertices;
 
 const A: ContextId = ContextId(71);
 const B: ContextId = ContextId(72);
@@ -238,10 +240,10 @@ fn vbo_retained_by_attribute_after_name_reuse() {
     let mut deleted = Vec::new();
     s.bind_buffer(A, 16, 7, 10).unwrap();
     s.bind_buffer(A, 17, 7, 10).unwrap();
-    s.bind_buffer(A, 15, 0, 10).unwrap();
+    vertices::point(&mut s, A, 15, 10);
     assert_eq!(s.bind_buffer(A, 15, 0, 90), Err(Error::Invalid));
     s.bind_buffer(B, 16, 7, 10).unwrap();
-    s.bind_buffer(B, 2, 0, 10).unwrap();
+    vertices::point(&mut s, B, 2, 10);
     s.bind_buffer(B, 16, 0, 0).unwrap();
     assert_eq!(
         s.delete_buffer(A, 7),
@@ -256,7 +258,7 @@ fn vbo_retained_by_attribute_after_name_reuse() {
     assert_eq!(s.bound(B, 2), Some(10));
     assert_eq!(s.buffer_real(C, 7), None);
     assert!(deleted.is_empty());
-    s.bind_buffer(B, 2, 0, 0).unwrap();
+    vertices::point(&mut s, B, 2, 0);
     s.reap_buffers(B, |r| deleted.push(r)).unwrap();
     s.close(A, false, &pbuffers::Gpu::default(), |r| deleted.push(r))
         .unwrap();
@@ -457,7 +459,7 @@ fn buffer_release_matches_reachable_bindings() {
             3 | 4 => {
                 let attr = (seed >> 22) as usize % 16;
                 ctx[attr] = ctx[16];
-                s.bind_buffer(id, attr, 0, ctx[attr]).unwrap();
+                vertices::point(&mut s, id, attr, ctx[attr]);
             }
             _ => {
                 let real = *names.entry(name).or_insert_with(|| {

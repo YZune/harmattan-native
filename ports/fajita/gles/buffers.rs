@@ -3,13 +3,22 @@
 //! by glGenBuffers. These stay unique until the last binding is released.
 #![forbid(unsafe_code)]
 
-use super::{ContextId, Error, Group, Name, Real, Result, Store, reserve, trim};
+use super::{Context, ContextId, Error, Group, Name, Real, Result, Store, reserve, trim, vertices};
 use alloc::vec::Vec;
 use core::num::NonZeroU32;
 
-const VERTEX: usize = 16;
+const VERTEX: usize = vertices::ATTRS;
 const INDEX: usize = 17;
-pub(super) type Bindings = [Option<Real>; INDEX + 1];
+pub(super) type Bindings = [Option<Real>; 2];
+
+impl Context {
+    fn binding(&self, slot: usize) -> Option<Real> {
+        match slot {
+            VERTEX | INDEX => self.buffers[slot - VERTEX],
+            _ => self.arrays.buffer(slot),
+        }
+    }
+}
 
 struct Buffer {
     original: Name,
@@ -25,6 +34,13 @@ pub(super) struct Buffers {
 }
 
 impl Buffers {
+    pub(super) fn storage(&self, real: Real) -> Option<&[u8]> {
+        self.entries
+            .iter()
+            .find(|b| b.real == real)
+            .map(|b| b.bytes.as_slice())
+    }
+
     fn live(&self, name: Name) -> Option<Real> {
         self.entries
             .iter()
@@ -45,7 +61,7 @@ impl Group {
                     || self
                         .contexts
                         .iter()
-                        .any(|c| c.buffers.contains(&Some(b.real))))
+                        .any(|c| c.buffers.contains(&Some(b.real)) || c.arrays.holds(b.real)))
             {
                 return true;
             }
@@ -93,16 +109,13 @@ impl Store {
 
     pub fn bound(&self, id: ContextId, slot: usize) -> Option<u32> {
         let (i, j) = self.locate(id).ok()?;
-        self.groups[i].contexts[j]
-            .buffers
-            .get(slot)?
-            .map(|r| r.0.get())
+        Some(self.groups[i].contexts[j].binding(slot)?.0.get())
     }
 
     pub fn bound_name(&self, id: ContextId, slot: usize) -> Option<u32> {
         let (i, j) = self.locate(id).ok()?;
         let g = &self.groups[i];
-        let real = (*g.contexts[j].buffers.get(slot)?)?;
+        let real = g.contexts[j].binding(slot)?;
         Some(
             g.buffers
                 .entries
@@ -117,16 +130,9 @@ impl Store {
     pub fn bind_buffer(&mut self, id: ContextId, slot: usize, name: u32, real: u32) -> Result<()> {
         let (i, j) = self.locate(id)?;
         let g = &mut self.groups[i];
-        let dst = &mut g.contexts[j].buffers;
-        if slot < VERTEX {
-            // Vertex attributes can only take the current array buffer.
-            if name != 0 || (real != 0 && dst[VERTEX].map(|r| r.0.get()) != Some(real)) {
-                return Err(Error::Invalid);
-            }
-            dst[slot] = NonZeroU32::new(real).map(Real);
-            return Ok(());
-        }
-        let dst = dst.get_mut(slot).ok_or(Error::Invalid)?;
+        // Attribute references are captured only by vertex_pointer.
+        let index = slot.checked_sub(VERTEX).ok_or(Error::Invalid)?;
+        let dst = g.contexts[j].buffers.get_mut(index).ok_or(Error::Invalid)?;
         match (
             NonZeroU32::new(name).map(Name),
             NonZeroU32::new(real).map(Real),
@@ -168,11 +174,12 @@ impl Store {
             .iter_mut()
             .find(|b| b.named && b.original == name)?;
         b.named = false;
-        let mut mask = 0;
-        for (k, slot) in g.contexts[j].buffers.iter_mut().enumerate() {
+        let ctx = &mut g.contexts[j];
+        let mut mask = ctx.arrays.detach(b.real);
+        for (k, slot) in ctx.buffers.iter_mut().enumerate() {
             if *slot == Some(b.real) {
                 *slot = None;
-                mask |= 1 << k;
+                mask |= 1 << (VERTEX + k);
             }
         }
         Some(mask)
@@ -189,7 +196,7 @@ impl Store {
         let g = &mut self.groups[i];
         let real = g.contexts[j]
             .buffers
-            .get(slot)
+            .get(slot.checked_sub(VERTEX).ok_or(Error::Invalid)?)
             .copied()
             .flatten()
             .ok_or(Error::Invalid)?;
@@ -249,21 +256,11 @@ impl Store {
         }
         let (i, j) = self.locate(id).ok()?;
         let g = &self.groups[i];
-        let real = g.contexts[j].buffers[INDEX]?;
-        let bytes = &g.buffers.entries.iter().find(|b| b.real == real)?.bytes;
+        let real = g.contexts[j].binding(INDEX)?;
+        let bytes = g.buffers.storage(real)?;
         let end = offset.checked_add(count.checked_mul(width)?)?;
         let indices = bytes.get(offset..end)?;
-        indices
-            .chunks_exact(width)
-            .map(|b| {
-                let index = if width == 2 {
-                    u16::from_le_bytes([b[0], b[1]])
-                } else {
-                    b[0] as u16
-                };
-                u32::from(index) + 1
-            })
-            .max()
+        vertices::required(indices.len(), width, |k| indices[k])
     }
 
     pub fn buffer_stats(&self) -> [u32; 3] {

@@ -2,6 +2,39 @@
 #include "handoff.h"
 
 #ifdef FAJITA_LINUX_739
+#include "../lock_preview.h"
+static void check_preview(Window layer) {
+    assert(!lock_preview());
+    Window popup = make_window("sysuid", 82, 460, 0);
+    XStoreName(client, popup, "MCompositorNotificationSinkWindow");
+    XSync(client, False);
+    assert(lock_preview());
+    XLowerWindow(client, popup);
+    XSync(client, False);
+    assert(!lock_preview());
+    XStoreName(client, popup, "Status");
+    XRaiseWindow(client, popup);
+    XSync(client, False);
+    assert(!lock_preview());
+    Atom type = XInternAtom(client, "_NET_WM_WINDOW_TYPE", False);
+    Atom types[] = {XInternAtom(client, "_NET_WM_WINDOW_TYPE_NOTIFICATION", False)};
+    XChangeProperty(client, popup, type, XA_ATOM, 32, PropModeReplace, (unsigned char *)types, 1);
+    XSync(client, False);
+    assert(lock_preview());
+    XUnmapWindow(client, popup);
+    XSync(client, False);
+    assert(!lock_preview());
+    XClassHint hint = {"other", "Other"};
+    XSetClassHint(client, popup, &hint);
+    XMapRaised(client, popup);
+    XSync(client, False);
+    assert(!lock_preview());
+    XDestroyWindow(client, popup);
+    XSync(client, False);
+    assert(!lock_preview() && guard.window == layer);
+    puts("PASS Sysuid notification visibility and stacking over Screen Lock");
+}
+
 static void check_ime_damage(Window im, XEvent notice) {
     assert(ime.window == im && ime.damage && !errors);
     collect_ime();
@@ -146,6 +179,9 @@ static void check_observer(void) {
     XSync(client, False);
     inspect();
     assert(lock_tick(2810, &wake) && lock_is_ready());
+#ifdef FAJITA_LINUX_739
+    check_preview(layer);
+#endif
     check_focus(app);
     /* A margin must never turn into an ordinary app tap. */
     lock_point(&input, 540, 0, 5);

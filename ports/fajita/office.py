@@ -2,6 +2,7 @@
 from datetime import datetime
 import re
 
+import probe_groups
 from image import require, sha
 
 
@@ -48,7 +49,7 @@ def samples():
 
 
 def verify(tree, meta, late):
-    enabled = meta.get('probe') == 'office'
+    enabled = 'office' in probe_groups.members(meta.get('probe'))
     for name, data in samples().items():
         require(name not in late and name not in meta['sources'] and
                 (name in tree.rows) == (('/'+name).encode() in tree.resolve('init')) == enabled and

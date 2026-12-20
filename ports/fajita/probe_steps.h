@@ -8,6 +8,12 @@
 #endif
     /* Retain both standard timed drags, including the Home reversal. */
     {8900, GLIDE, "home", HOME_PAN_X, HOME_PAN_Y, -300, 0}, SNAP(12900, early),
+/* The first client returns to the same Home before the next timer starts. */
+#ifdef PROBE_FOLLOW
+#define HANDOFF(at, label) SNAP(at, label)
+#else
+#define HANDOFF(at, label) SNAP(at, final_home)
+#endif
 #ifdef PROBE_WALLPAPER
     SETTINGS(13850), SNAP(16500, settings), {17200, MAPS, NULL, 0, 0, 0, 0},
     SWIPE(17700, 321, 167, -145, 0), SNAP(19100, light),
@@ -52,8 +58,9 @@
     {13200, MAPS, NULL, 0, 0, 0, 0}, SNAP(30000, appgl),
     SNAP(39000, final_home),
 #elif defined(PROBE_MAPS)
+#define FIRST_END 39000
     {13200, MAPS, NULL, 0, 0, 0, 0}, PRESS(21000, 240, 716), SNAP(28000, maps),
-    LEAVE(35000), SNAP(39000, final_home),
+    LEAVE(35000), HANDOFF(FIRST_END, maps_home),
 #elif defined(PROBE_MAPS_CLEAN)
     {13200, MAPS, NULL, 0, 0, 0, 0}, OPEN_TILE(13500, MAPS_APP), SNAP(19500, maps_account),
     PRESS(21500, 40, 820), SNAP(25500, maps_cancelled),
@@ -70,30 +77,11 @@
     OPEN_TILE(42500, DRIVE_APP), SNAP(49500, drive_reopen),
     PRESS(51500, 40, 820), SNAP(55500, drive_exit_home2),
     SNAP(59500, final_home),
-#elif defined(PROBE_DRIVE)
-    {13200, MAPS, NULL, 0, 0, 0, 0}, OPEN_TILE(13500, DRIVE_APP), SNAP(24000, drive_terms),
-    PRESS(26000, 354, 781), SNAP(34000, drive), LEAVE(40000), SNAP(46000, final_home),
 #elif defined(PROBE_SYNC)
     {13200, MAPS, NULL, 0, 0, 0, 0}, SNAP(30000, sync),
     LEAVE(35000), SNAP(39000, final_home),
-#elif defined(PROBE_MAIL)
-    OPEN_TILE(13200, MAIL_APP), SNAP(28000, mail),
-    PRESS(30000, 240, 758), SNAP(38000, mail_accounts),
-    {40500, MAPS, NULL, 0, 0, 0, 0}, LEAVE(43000), SNAP(47000, final_home),
-#elif defined(PROBE_ACCOUNTS)
-    OPEN_TILE(13200, ACCOUNTS_APP), SNAP(25000, accounts),
-    PRESS(27000, 240, 680), SNAP(33000, providers),
-    SWIPE(35000, 240, 650, 0, -400), SNAP(41000, providers_more),
-    PRESS(43000, 180, 622), SNAP(52000, email_setup),
-    {53500, MAPS, NULL, 0, 0, 0, 0}, PRESS(56500, 38, 818), SNAP(62500, email_return),
-    LEAVE(64500), SNAP(68500, final_home),
-#elif defined(PROBE_VIDEO)
-    OPEN_TILE(13200, VIDEO_APP), SNAP(27000, videos),
-    {28500, MAPS, NULL, 0, 0, 0, 0},
-    PRESS(30000, 240, 240), SNAP(32000, playing_a),
-    SNAP(35000, playing_b),
-    LEAVE(50000), SNAP(54000, final_home),
 #elif defined(PROBE_OFFICE)
+#define FIRST_END 71700
     OPEN_TILE(13200, OFFICE_APP), SNAP(19700, documents),
     {20500, MAPS, NULL, 0, 0, 0, 0},
     PRESS(24000, 146, 152), SNAP(31400, first_doc),
@@ -102,8 +90,9 @@
     PRESS(44700, 159, 229), SNAP(53600, second_doc),
     LEAVE(56600), SNAP(59800, office_home),
     OPEN_TILE(61100, OFFICE_APP), SNAP(66300, office_return),
-    LEAVE(68400), SNAP(71700, final_home),
+    LEAVE(68400), HANDOFF(FIRST_END, documents_home),
 #elif defined(PROBE_FEEDS)
+#define FIRST_END 56200
     OPEN_TILE(13200, FEEDS_APP), SNAP(19300, channels),
     {20200, MAPS, NULL, 0, 0, 0, 0}, SNAP(26000, incoming),
     PRESS(27000, 175, 174), SNAP(30300, articles),
@@ -111,7 +100,7 @@
     PRESS(38100, 44, 818), SNAP(41000, updated),
     LEAVE(45000), SNAP(47800, feed_home),
     OPEN_TILE(49000, FEEDS_APP), SNAP(52400, feed_return),
-    LEAVE(53200), SNAP(56200, final_home),
+    LEAVE(53200), HANDOFF(FIRST_END, feeds_home),
 #elif defined(PROBE_SEARCH)
     OPEN_TILE(13200, CONTACTS_APP), SNAP(16700, book_intro),
     PRESS(17300, 240, 750), SNAP(18800, contacts), PRESS(19300, 49, 816),
@@ -152,13 +141,14 @@
     SNAP(98600, empty_thread), PRESS(99300, 54, 70), SNAP(101700, inbox),
     LEAVE_UP(102300), SNAP(104500, final_home),
 #elif defined(PROBE_PHONE)
+#define FIRST_END 42000
     OPEN_TILE(13200, PHONE_APP), SNAP(17100, phone), LEAVE(17800),
     OPEN_TILE(19700, PHONE_APP), {21600, MINIMIZE, NULL, 210, 1, 0, 690},
     OPEN_TILE(23800, PHONE_APP), LEAVE(25700),
     OPEN_TILE(27700, MESSAGING_APP), SNAP(31400, messages),
     PRESS(32000, 240, 686), SNAP(35600, compose),
     {36200, MAPS, NULL, 0, 0, 0, 0}, PRESS(36800, 72, 72), SNAP(39200, inbox),
-    LEAVE_UP(39800), SNAP(42000, final_home),
+    LEAVE_UP(39800), HANDOFF(FIRST_END, phone_home),
 #elif defined(PROBE_KEYBOARD) || defined(PROBE_FEEDBACK)
     OPEN_TILE(13200, NOTES), SNAP(17100, notes), PRESS(17800, 240, 816),
     SNAP(20200, note), PRESS(21000, 456, 580), PRESS(21600, 408, 580),
@@ -195,6 +185,41 @@
     OPEN_TILE(14400, CALC), SNAP(18400, zero), {19000, MAPS, NULL, 0, 0, 0, 0},
     SHORT_KEY(19700), SHORT_KEY(21800), SNAP(22700, locked_again),
     SWIPE(23400, 477, 450, -390, 0), SNAP(25200, resumed),
-#else
+#elif !defined(PROBE_DRIVE) && !defined(PROBE_MAIL) && !defined(PROBE_ACCOUNTS) && !defined(PROBE_VIDEO)
 #error Missing probe schedule
 #endif
+#undef HANDOFF
+
+/* Keep the standalone timeline, including its process inspection. In a
+ * pair put its first action (13200 ms) 1 s after the captured Home. */
+#ifdef PROBE_FOLLOW
+#define FOLLOW(at) (FIRST_END + 1000 + at - 13200)
+#define INSPECT(at) {FOLLOW(at), MAPS, NULL, 1, 0, 0, 0}
+#else
+#define FOLLOW(at) at
+#define INSPECT(at) {at, MAPS, NULL, 0, 0, 0, 0}
+#endif
+#if defined(PROBE_DRIVE)
+    INSPECT(13200), OPEN_TILE(FOLLOW(13500), DRIVE_APP), SNAP(FOLLOW(24000), drive_terms),
+    PRESS(FOLLOW(26000), 354, 781), SNAP(FOLLOW(34000), drive), LEAVE(FOLLOW(40000)), SNAP(FOLLOW(46000), final_home),
+#elif defined(PROBE_MAIL)
+    OPEN_TILE(FOLLOW(13200), MAIL_APP), SNAP(FOLLOW(28000), mail),
+    PRESS(FOLLOW(30000), 240, 758), SNAP(FOLLOW(38000), mail_accounts),
+    INSPECT(40500), LEAVE(FOLLOW(43000)), SNAP(FOLLOW(47000), final_home),
+#elif defined(PROBE_ACCOUNTS)
+    OPEN_TILE(FOLLOW(13200), ACCOUNTS_APP), SNAP(FOLLOW(25000), accounts),
+    PRESS(FOLLOW(27000), 240, 680), SNAP(FOLLOW(33000), providers),
+    SWIPE(FOLLOW(35000), 240, 650, 0, -400), SNAP(FOLLOW(41000), providers_more),
+    PRESS(FOLLOW(43000), 180, 622), SNAP(FOLLOW(52000), email_setup),
+    INSPECT(53500), PRESS(FOLLOW(56500), 38, 818), SNAP(FOLLOW(62500), email_return),
+    LEAVE(FOLLOW(64500)), SNAP(FOLLOW(68500), final_home),
+#elif defined(PROBE_VIDEO)
+    OPEN_TILE(FOLLOW(13200), VIDEO_APP), SNAP(FOLLOW(27000), videos),
+    INSPECT(28500),
+    PRESS(FOLLOW(30000), 240, 240), SNAP(FOLLOW(32000), playing_a),
+    SNAP(FOLLOW(35000), playing_b),
+    LEAVE(FOLLOW(50000)), SNAP(FOLLOW(54000), final_home),
+#endif
+#undef FIRST_END
+#undef INSPECT
+#undef FOLLOW

@@ -5,6 +5,7 @@
 #include <string.h>
 #define PROBE_APPGL 1
 #include "../gles_objects.h"
+#include "../gles_wire.h"
 
 enum { A = 21, B, TEX = 0x0de1, FBO = 0x8d40, EBO = 0x8893, STATIC_DRAW = 0x88e4,
        INVALID = 0x0502, OOM = 0x0505 };
@@ -101,6 +102,60 @@ static void textures(struct gles_store *s) {
         assert(!stats[i]);
 }
 
+static void vertices(struct gles_store *s) {
+    struct vertex_input v = {15, {3, 0x1401, 1, 4}, GL_ATTRIB_CLIENT_META, 0};
+    assert(!gles_enable_array(s, A, GL_ATTRS, true));
+    assert(gles_enable_array(s, A, 15, true));
+    struct vertex_binding b = gles_vertex_pointer(s, A, v, 0, NULL, false);
+    assert(!b.error && !b.buffer && !b.data);
+    assert(gles_draw_arrays(s, A, 0, 3) == DRAW_INVALID);
+    v.mode = GL_ATTRIB_DATA;
+    uint8_t src[] = {1, 2, 3, 4, 5, 6, 7};
+    assert(gles_vertex_pointer(s, A, v, sizeof src, NULL, false).error == INVALID);
+    b = gles_vertex_pointer(s, A, v, sizeof src, src, false);
+    assert(b.data && b.data != (const void *)src && !b.buffer && !b.error);
+    assert(!memcmp(b.data, src, sizeof src));
+    src[6] = 0;
+    /* Mesa retains this pointer while the Rust context and group tables
+     * grow and compact. Sibling arrays at the same slot are independent. */
+    for (uint32_t id = C; id < C + 12; ++id) {
+        assert(gles_context_open(s, id, id % 2 ? A : 0));
+        struct vertex_binding other = gles_vertex_pointer(s, id, v, sizeof src, src, false);
+        assert(!other.error && other.data && other.data != b.data);
+        assert(!memcmp(other.data, src, sizeof src));
+    }
+    for (uint32_t id = C; id < C + 12; ++id)
+        assert(gles_context_close(s, id, false, &driver, release) == SUCCESS);
+    assert(((const uint8_t *)b.data)[6] == 7);
+    assert(gles_draw_arrays(s, A, 0, 2) == DRAW_DIRECT);
+    assert(gles_draw_arrays(s, A, 1, 2) == DRAW_INVALID);
+    assert(gles_draw_arrays(s, B, 1, 2) == DRAW_DIRECT);
+    struct element_input e = {2, 0x1403, 0, 2};
+    const uint8_t unaligned[] = {42, 1, 0, 0, 0};
+    assert(gles_draw_elements(s, A, e, 4, unaligned + 1) == DRAW_DIRECT);
+    assert(gles_draw_elements(s, A, e, 4, NULL) == DRAW_INVALID);
+    assert(gles_draw_elements(s, A, e, 3, unaligned + 1) == DRAW_INVALID);
+    assert(gles_vertex_pointer(s, A, v, sizeof src, src, true).error == OOM);
+    assert(gles_draw_elements(s, A, e, 4, unaligned + 1) == DRAW_NO_MEMORY);
+    assert(!gles_vertex_pointer(s, A, v, sizeof src, src, false).error);
+    assert(gles_draw_elements(s, A, e, 4, unaligned + 1) == DRAW_DIRECT);
+    assert(gles_enable_array(s, A, 15, false));
+    for (unsigned kind = 0x1400; kind <= 0x140c; ++kind) {
+        v.format.type = kind;
+        v.format.size = 1;
+        v.format.stride = 0;
+        unsigned size = gl_component(kind);
+        b = gles_vertex_pointer(s, A, v, 4, src, false);
+        assert((b.error == 0) == (size != 0));
+        if (size) {
+            assert(gles_enable_array(s, A, 15, true));
+            assert(gles_draw_arrays(s, A, 0, 4/size) == DRAW_DIRECT);
+            assert(gles_draw_arrays(s, A, 0, 4/size+1) == DRAW_INVALID);
+            assert(gles_enable_array(s, A, 15, false));
+        }
+    }
+}
+
 static void buffers(struct gles_store *s) {
     uint32_t name, stats[3];
     assert(gles_generate(s, A, OBJ_BUFFER, 1, &name) && name);
@@ -110,15 +165,25 @@ static void buffers(struct gles_store *s) {
     assert(gles_upload(s, A, SLOT_ELEMENT, EBO, sizeof indices, indices, STATIC_DRAW, upload) == 0);
     assert(gles_upload(s, A, SLOT_ELEMENT, EBO, 40, NULL, STATIC_DRAW, upload) == OOM);
     assert(gles_upload(s, A, SLOT_ELEMENT, EBO, UINT32_MAX, NULL, STATIC_DRAW, upload) == OOM);
-    assert(submissions == 2 && gles_vertices(s, B, 1, 2, 2) == 257);
+    struct element_input e = {2, 0x1403, 1, 257};
+    assert(submissions == 2 && gles_draw_elements(s, B, e, 0, NULL) == DRAW_INDEXED_BUFFER);
     const uint8_t change[] = {255, 255};
     gles_sub_data(s, B, SLOT_ELEMENT, 4, 2, change);
-    assert(gles_vertices(s, A, 1, 2, 2) == 257);
+    assert(gles_draw_elements(s, A, e, 0, NULL) == DRAW_INDEXED_BUFFER);
     gles_sub_data(s, A, SLOT_ELEMENT, 3, 2, change);
-    assert(gles_vertices(s, B, 1, 2, 2) == 65536);
+    assert(gles_draw_elements(s, B, e, 0, NULL) == DRAW_INVALID);
+    e.expected = 65536;
+    assert(gles_draw_elements(s, B, e, 0, NULL) == DRAW_INDEXED_BUFFER);
     assert(gles_delete_buffer(s, A, name) == (1u << SLOT_ELEMENT));
     assert(gles_bind_buffer(s, A, SLOT_ARRAY, name, 502));
-    assert(gles_bind_buffer(s, A, 15, 0, 502));
+    struct vertex_input v = {15, {2, 0x1406, 0, 12}, GL_ATTRIB_VBO, 4};
+    assert(!gles_bind_buffer(s, A, 15, 0, 502));
+    struct vertex_binding b = gles_vertex_pointer(s, A, v, 0, NULL, false);
+    assert(b.buffer == 502 && !b.data && !b.error);
+    assert(gles_bound_name(s, A, 15) == name);
+    assert(gles_vertex_format(s, A, 15).stride == 12);
+    assert(gles_enable_array(s, A, 15, true));
+    assert(gles_draw_arrays(s, A, 0, 1) == DRAW_OUT_OF_RANGE);
     assert(gles_real(s, B, OBJ_BUFFER, name) == 502);
     assert(gles_bound_buffer(s, B, SLOT_ELEMENT) == 501);
     assert(gles_bound_name(s, B, SLOT_ELEMENT) == name);
@@ -167,6 +232,7 @@ int main(void) {
     assert(!gles_context_open(s, A, B));
     assert(gles_bind(s, 0, OBJ_TEXTURE, 1, TEX, 0, false, false).error == INVALID);
     textures(s);
+    vertices(s);
     buffers(s);
     pbuffers(s);
     gles_store_free(s);

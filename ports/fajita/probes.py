@@ -64,6 +64,17 @@ CASES = {
 CASES['feedback'] = CASES['keyboard']
 
 
+def paired_case(first, second):
+    end, labels, returns, launches = CASES[first]
+    duration, tail, swipes, dispatch = CASES[second]
+    # Shift the second timeline so its first action follows Home by 1 s.
+    boundary = labels.removesuffix('final_home') + probe_groups.home(first)
+    return end + 1000 + duration - 13200, boundary + ' ' + tail, returns + swipes, launches + dispatch
+
+
+CASES.update({name: paired_case(*pair) for name, pair in probe_groups.PAIRS.items()})
+
+
 ACCOUNTS_ROLES = {**dict.fromkeys(('accounts', 'providers', 'providers_more', 'email_return'), 'accounts-ui'),
                   'email_setup': 'emailplugin'}
 MAIL_ROLES = {'mail': 'mail', 'mail_accounts': 'accounts-ui'}
@@ -89,6 +100,17 @@ FEED_CLIENTS = {
     'FeedReader': ('usr/bin/feedreader', 'libFeedsCore.so.1'),
     'FeedService': ('usr/bin/feedreader', 'libFeedServices.so.1'),
     'FeedTracker': ('usr/bin/feedreader', 'libqtsparqltrackerlive.so.0'),
+}
+
+
+PHONE_ROLES = dict(phone='call-history', messages='messaging-ui', compose='messaging-ui', inbox='messaging-ui')
+PHONE_CLIENTS = dict(desk.HISTORY_CLIENTS, Recipients=('usr/bin/messaging-ui', 'librecipients-editor2.so.1'))
+CLIENTS = {
+    'phone': (PHONE_ROLES, PHONE_CLIENTS), 'mail': (MAIL_ROLES, mail.CLIENTS),
+    'maps': (MAPS_ROLES, {}), 'drive': (DRIVE_ROLES, {}),
+    'feeds': (FEED_ROLES, FEED_CLIENTS), 'accounts': (ACCOUNTS_ROLES, accounts.CLIENTS),
+    'office': (OFFICE_ROLES, OFFICE_CLIENTS), 'video': (VIDEO_ROLES, video.CLIENTS),
+    **{case: (SERVICE_ROLES[case], module.CLIENTS) for case, module in SERVICES.items()},
 }
 
 
@@ -445,11 +467,38 @@ def scroll_offset(start, middle, scale):
     raise ValueError('no matching Settings scroll position')
 
 
+FLOWS = {case: module.check_flow for case, module in {
+    **SERVICES, 'maps': maps, 'drive': drive, 'video': video, 'accounts': accounts, 'mail': mail, 'office': office,
+}.items()}
+FLOWS['feeds'] = check_feeds
+
+
+def check_follow(name, text):
+    # Require the second inspection inside the same dwell as the single
+    # probe, after returning Home. Never reuse the first app's owners.
+    rows = re.findall(r'^INSPECT next=(.*)$', text, re.M)
+    if name not in probe_groups.PAIRS:
+        require(not rows, 'unexpected second diagnostic')
+        return
+    first, second = probe_groups.PAIRS[name]
+    home = probe_groups.home(first)
+    before, after = {
+        'drive': (home, 'drive_terms'), 'mail': ('mail_accounts', 'final_home'),
+        'accounts': ('email_setup', 'email_return'), 'video': ('videos', 'playing_a'),
+    }[second]
+    start = text.find(f' label={home} front=home ')
+    left = text.find(f' label={before} ')
+    right = text.find(f' label={after} ')
+    require(rows == [second] and 0 < start <= left < text.find('\nINSPECT next=') < right,
+            'missing or mistimed diagnostic inspection')
+
+
 def check_session(session, text, meta):
     from motion_replay import grid_tag
 
     name = meta['probe']
     elapsed = completion(meta, text)
+    check_follow(name, text)
     clock = re.search(r'^CLOCK source=host sample=(\d+) realtime=(\d+)$', text, re.M)
     when = int(clock[1]) if clock else None
     _, extra, swipes, dispatch = CASES[name]
@@ -474,42 +523,20 @@ def check_session(session, text, meta):
         ui.check_applet(text, 'dense_settings' if name == 'density' else 'settings', settings)
         clients.update(HomeRaster=('usr/bin/meegotouchhome', adapter), Calculator=apps.CLIENTS['Calculator'],
                        CalcRaster=('usr/bin/calc', adapter), **settings)
-    elif name == 'video':
-        roles.update(VIDEO_ROLES)
-        clients.update(video.CLIENTS)
-    elif name == 'accounts':
-        roles.update(ACCOUNTS_ROLES)
-        clients.update(accounts.CLIENTS)
-    elif name == 'mail':
-        roles.update(MAIL_ROLES)
-        clients.update(mail.CLIENTS)
-    elif name in ('services', 'sync', 'share', 'transfer'):
+    elif all(case in CLIENTS for case in checks):
         for case in checks:
-            roles.update(SERVICE_ROLES[case])
-            clients.update(SERVICES[case].CLIENTS)
+            pages, modules = CLIENTS[case]
+            roles.update(pages)
+            clients.update(modules)
     elif name == 'appgl':
         roles.update(APPGL_ROLES)
-    elif name == 'maps':
-        roles.update(MAPS_ROLES)
-    elif name == 'drive':
-        roles.update(DRIVE_ROLES)
     elif name == 'maps_clean':
         roles.update(dict.fromkeys(('maps_account', 'maps_cancelled', 'maps_resume', 'maps_relaunch'), 'maps'))
     elif name == 'drive_clean':
         roles.update(dict.fromkeys(drive.CLEAN_SHOTS, 'drive-qml'))
-    elif name == 'office':
-        roles.update(OFFICE_ROLES)
-        clients.update(OFFICE_CLIENTS)
-    elif name == 'feeds':
-        roles.update(FEED_ROLES)
-        clients.update(FEED_CLIENTS)
     elif name == 'search':
         roles.update(SEARCH_ROLES)
         clients.update(SEARCH_CLIENTS)
-    elif name == 'phone':
-        roles.update(phone='call-history', messages='messaging-ui', compose='messaging-ui', inbox='messaging-ui')
-        clients.update(desk.HISTORY_CLIENTS)
-        clients['Recipients'] = ('usr/bin/messaging-ui', 'librecipients-editor2.so.1')
     elif name == 'history':
         for role, keys in HISTORY_ROLES.items():
             roles.update(dict.fromkeys(keys.split(), HISTORY_CLIENTS[role][0].split('/')[-1]))
@@ -526,7 +553,7 @@ def check_session(session, text, meta):
             clients.update(ui.KEYBOARD_CLIENTS, ProbeNotes=apps.CLIENTS['DailyNotes'])
             pixels.check_shadow_sources(text, (('note', 523), ('text', 523)))
     owners = ui.client_owners(text, clients)
-    if name == 'office':
+    if 'office' in checks:
         # Two separate viewer processes run the same program as the list.
         for title, library in VIEWER_CLIENTS.items():
             owners.extend(ui.client_owners(text, {
@@ -545,7 +572,9 @@ def check_session(session, text, meta):
         require(launches == [app if '/' in app else 'usr/bin/'+app for app in dispatch],
                 'unexpected diagnostic dispatch')
     if name in probe_groups.GROUPS:
-        require(launcher['requests'] == len(dispatch), 'unexpected grouped invoker count')
+        # warm_raises() independently matches both Office viewer returns.
+        raises = 2 if 'office' in checks else 0
+        require(launcher['requests'] == len(dispatch) + raises, 'unexpected grouped invoker count')
     count = 2 if 'lock' in checks or name == 'search' else 1
     locks = ui.check_locks(text)
     require(locks == dict(opened=count, unlocked=count) and
@@ -566,7 +595,7 @@ def check_session(session, text, meta):
         if roles[key] != 'duicontrolpanel.launch' or name in ('density', 'raster'):
             # openContactCard creates a separate sheet in the same Contacts process.
             surface = 'card' if name == 'search' and key == 'card' else roles[key]
-            if name == 'office' and key in ('first_doc', 'second_doc'):
+            if 'office' in checks and key in ('first_doc', 'second_doc'):
                 surface = key
             if name != 'drive_clean':
                 require(windows.setdefault(surface, window) == window, 'replaced diagnostic window '+key)
@@ -585,31 +614,31 @@ def check_session(session, text, meta):
             ui.check_render('settings', rgb)
         elif name == 'wallpaper' or key == 'cancel' or (name == 'density' and key == 'settings'):
             ui.check_render(key, rgb)
-        elif key in ('phone', 'messages') or (name == 'phone' and key == 'inbox'):
+        elif key in ('phone', 'messages') or ('phone' in checks and key == 'inbox'):
             desk.check_render('messages' if key == 'inbox' else key, rgb)
-        elif name == 'video' and key in video.VIDEO_SHOTS:
+        elif 'video' in checks and key in video.VIDEO_SHOTS:
             video.check_frame(key, rgb)
-        elif name == 'accounts' and key in accounts.ACCOUNTS_SHOTS:
+        elif 'accounts' in checks and key in accounts.ACCOUNTS_SHOTS:
             accounts.check_frame(key, rgb)
-        elif name == 'mail' and key in mail.MAIL_SHOTS:
+        elif 'mail' in checks and key in mail.MAIL_SHOTS:
             mail.check_frame(key, rgb)
         elif key in SERVICES and key in checks:
             SERVICES[key].check_frame(key, rgb)
         elif name == 'appgl' and key in appgles.APPGL_SHOTS:
             appgles.check_frame(key, rgb)
-        elif name == 'maps' and key in maps.MAPS_SHOTS:
+        elif 'maps' in checks and key in maps.MAPS_SHOTS:
             maps.check_frame(key, rgb, when)
         elif name == 'maps_clean' and key == 'maps_account':
             maps.check_account(rgb)
         elif name == 'maps_clean' and key in maps.CLEAN_SHOTS[1:]:
             maps.check_locked(rgb, when)
-        elif name == 'drive' and key in drive.DRIVE_SHOTS:
+        elif 'drive' in checks and key in drive.DRIVE_SHOTS:
             drive.check_frame(key, rgb)
         elif name == 'drive_clean' and key in drive.CLEAN_SHOTS:
             drive.check_account(rgb)
-        elif name == 'office' and key in OFFICE_ROLES:
+        elif 'office' in checks and key in OFFICE_ROLES:
             office.check_page(key, rgb)
-        elif name == 'feeds' and key in FEED_ROLES:
+        elif 'feeds' in checks and key in FEED_ROLES:
             require(feed_body(key, rgb) == FEED_PAGES[key], 'wrong feed page '+key)
         elif name == 'search' and roles[key] == 'contacts' and key != 'card':
             desk.check_render(key, rgb)
@@ -646,31 +675,17 @@ def check_session(session, text, meta):
         result['density'] = check_density_events(text, frames)
         for key, expected in DENSITY_BODIES.items():
             require(frames[key]['body'] == expected, 'wrong double-resolution content '+key)
-    if name in ('phone', 'history'):
+    if 'phone' in checks or name == 'history':
         desk.check_phone(text, windows['call-history'], windows['home'])
-    if name == 'video':
-        result['video'] = video.check_flow(text)
-    if name == 'accounts':
-        result['accounts'] = accounts.check_flow(text)
-    if name == 'mail':
-        result['mail'] = mail.check_flow(text)
     for case in checks:
-        if case in SERVICES:
-            result[case] = SERVICES[case].check_flow(text)
+        if case in FLOWS:
+            result[case] = FLOWS[case](text)
     if name == 'appgl':
         result['appgl'] = appgles.check_flow(text)
-    if name == 'maps':
-        result['maps'] = maps.check_flow(text)
     if name == 'maps_clean':
         result['maps'] = maps.check_clean_flow(text)
-    if name == 'drive':
-        result['drive'] = drive.check_flow(text)
     if name == 'drive_clean':
         result['drive'] = drive.check_clean_flow(text, meta.get('drive_dispatch_markers'))
-    if name == 'office':
-        result['office'] = office.check_flow(text)
-    if name == 'feeds':
-        result['feeds'] = check_feeds(text)
     if name == 'search':
         result['search'] = check_search(text)
     if name == 'history':

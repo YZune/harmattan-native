@@ -64,7 +64,7 @@ class CheckGles(unittest.TestCase):
             checks.main(['--plan-739'])
         target.assert_not_called()
         self.run_process.assert_not_called()
-        self.assertIn('27 boots', out.getvalue())
+        self.assertIn('23 boots', out.getvalue())
         topics = []
         for count, name, detail in re.findall(r'^(\d+) x --replay-739 (\w+)(.*)$', out.getvalue(), re.M):
             self.assertIn(name, retail_ui.REPLAY_739)

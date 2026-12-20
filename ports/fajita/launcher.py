@@ -1,6 +1,7 @@
 """PR1.3 app dispatch, including the shipped invoker, M booster and entry points."""
 import re
 import office
+import probe_groups
 from image import require, sha
 
 APPS = tuple('usr/bin/'+name for name in ('calc', 'notes', 'clock', 'organiser', 'duicontrolpanel.launch',
@@ -223,7 +224,7 @@ def check_runtime(text, meta):
         require(not re.search(r'^(?:BOOST(?:ED)? |LAUNCHER event=|EGL splash)', text, re.M),
                 'unexpected launcher diagnostics')
         return dict(service=DAEMON)
-    raises = office.warm_raises(text) if meta.get('probe') == 'office' else set()
+    raises = office.warm_raises(text) if 'office' in probe_groups.members(meta.get('probe')) else set()
     invokers, recipients = set(), set()
     peers, apps, metadata = {}, {}, {}
     for line in re.findall(r'^BOOST (.*)$', text, re.M):

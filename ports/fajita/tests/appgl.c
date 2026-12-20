@@ -727,6 +727,8 @@ struct vertex_col {
     float r, g, b;
 };
 
+static void fault_file(const char *name, int present);
+
 static int test_buffers_more(void) {
     static const char vs_src[] =
         "attribute vec2 pos;\nattribute vec3 col;\nvarying vec3 v;\n"
@@ -804,6 +806,15 @@ static int test_buffers_more(void) {
     static const GLubyte right_offset[8] = {0, 0, 0, 0, 12, 13, 14, 15};
     glBufferData(GL_ELEMENT_ARRAY_BUFFER, 8, right_offset, GL_STATIC_DRAW);
     glClear(GL_COLOR_BUFFER_BIT);
+    /* A failed larger client-array copy must skip the entire draw. Keep
+     * the same context and EBO, then exercise the same draw again. */
+    fault_file("vertex-copy", 1);
+    glDrawElements(GL_TRIANGLE_STRIP, 4, GL_UNSIGNED_BYTE, (const void *)4);
+    GLenum copy_error = glGetError();
+    fault_file("vertex-copy", 0);
+    ok = ok && copy_error == GL_OUT_OF_MEMORY && glGetError() == GL_NO_ERROR;
+    ok = ok && read_rgba(16, 32, px) && pixel_eq(px, 0, 0, 0, 255);
+    ok = ok && read_rgba(48, 32, px) && pixel_eq(px, 0, 0, 0, 255);
     glDrawElements(GL_TRIANGLE_STRIP, 4, GL_UNSIGNED_BYTE, (const void *)4);
     ok = ok && read_rgba(48, 32, px) && pixel_eq(px, 0, 255, 0, 255);
     ok = ok && read_rgba(16, 32, px) && pixel_eq(px, 0, 0, 0, 255);
@@ -811,11 +822,21 @@ static int test_buffers_more(void) {
     GLuint vbo = 0;
     glGenBuffers(1, &vbo);
     glBindBuffer(GL_ARRAY_BUFFER, vbo);
-    glBufferData(GL_ARRAY_BUFFER, sizeof pos, pos, GL_STATIC_DRAW);
+    /* Leave the final position one float short, while the client colors
+     * remain valid. A full replacement must repair the same binding. */
+    glBufferData(GL_ARRAY_BUFFER, sizeof pos - sizeof(float), pos, GL_STATIC_DRAW);
     glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 8, (const void *)0);
     glBindBuffer(GL_ARRAY_BUFFER, 0);
     glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, 12, col);
     glClear(GL_COLOR_BUFFER_BIT);
+    glDrawArrays(GL_TRIANGLE_STRIP, 12, 4);
+    ok = ok && glGetError() == GL_INVALID_OPERATION;
+    glDrawElements(GL_TRIANGLE_STRIP, 4, GL_UNSIGNED_BYTE, (const void *)4);
+    ok = ok && glGetError() == GL_INVALID_OPERATION && glGetError() == GL_NO_ERROR;
+    ok = ok && read_rgba(48, 32, px) && pixel_eq(px, 0, 0, 0, 255);
+    glBindBuffer(GL_ARRAY_BUFFER, vbo);
+    glBufferData(GL_ARRAY_BUFFER, sizeof pos, pos, GL_STATIC_DRAW);
+    glBindBuffer(GL_ARRAY_BUFFER, 0);
     glDrawElements(GL_TRIANGLE_STRIP, 4, GL_UNSIGNED_BYTE, (const void *)4);
     ok = ok && read_rgba(48, 32, px) && pixel_eq(px, 0, 255, 0, 255);
     ok = ok && read_rgba(16, 32, px) && pixel_eq(px, 0, 0, 0, 255);

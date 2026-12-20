@@ -1,3 +1,10 @@
+/* Only these settled pages have spare time after the readback. Leave
+ * the keyboard and scrolling samples and every gesture duration intact. */
+#ifdef FAJITA_LINUX_739
+#define IDLE_SNAP(at, name) {at, IMAGE, #name, 600, 0, 0, 0}
+#else
+#define IDLE_SNAP SNAP
+#endif
     {5100, GLIDE, "lock", 2, 390, 395, 0}, SNAP(6900, unlocked),
     PRESS(7700, 380, 17), SNAP(9700, menu), PRESS(10400, 285, 180), SNAP(11800, louder),
     PRESS(12400, 33, 100), SNAP(13700, silent), PRESS(14200, 411, 100), SNAP(15400, ring),
@@ -15,22 +22,22 @@
     {40300, MAPS, NULL, 1, 0, 0, 0}, LEAVE(41400), SNAP(43000, contact_home),
     OPEN_TILE(43600, CONTACTS_APP), SNAP(44800, contact_resume),
     {45500, MINIMIZE, NULL, 210, 1, 0, 690}, OPEN_TILE(47400, CONTACTS_APP),
-    SNAP(51000, contact_reopened), LEAVE(51800),
+    IDLE_SNAP(51000, contact_reopened), LEAVE(51800),
     OPEN_TILE(53400, GALLERY_APP), SNAP(55900, faces),
     PRESS(56500, 238, 550), SNAP(58400, grid), PRESS(59000, 74, 238),
-    SNAP(61300, picture), SWIPE(62100, 391, 410, -320, 0), SNAP(64000, next),
+    IDLE_SNAP(61300, picture), SWIPE(62100, 391, 410, -320, 0), IDLE_SNAP(64000, next),
     PRESS(64900, 230, 390), SNAP(65900, tools), PRESS(66500, 142, 817),
-    SNAP(67300, favorite), LEAVE(68400), SNAP(70500, gallery_home),
-    OPEN_TILE(71600, GUIDE_APP), SNAP(75500, guide), PRESS(76500, 172, 413),
-    SNAP(78700, chapter), PRESS(79700, 172, 145), SNAP(82100, article),
+    IDLE_SNAP(67300, favorite), LEAVE(68400), IDLE_SNAP(70500, gallery_home),
+    OPEN_TILE(71600, GUIDE_APP), IDLE_SNAP(75500, guide), PRESS(76500, 172, 413),
+    IDLE_SNAP(78700, chapter), PRESS(79700, 172, 145), IDLE_SNAP(82100, article),
     SWIPE(83300, 204, 671, 0, -426), SNAP(85400, scrolled),
-    LEAVE(88000), SNAP(90000, guide_home),
-    {91700, GLIDE, "home", HOME_PAN_X, HOME_PAN_Y, -300, 0}, SNAP(96700, after_pan),
-    SWIPE(98000, 391, 600, -324, 0), SNAP(100400, switcher),
+    LEAVE(88000), IDLE_SNAP(90000, guide_home),
+    {91700, GLIDE, "home", HOME_PAN_X, HOME_PAN_Y, -300, 0}, IDLE_SNAP(96700, after_pan),
+    SWIPE(98000, 391, 600, -324, 0), IDLE_SNAP(100400, switcher),
     OPEN(101200, CONTACTS_APP, 93, 613), SNAP(103100, switch_to_contacts), LEAVE(104000),
-    SNAP(105500, after_switch),
-    SWIPE(106900, 391, 600, -324, 0), SNAP(109100, events),
-    SWIPE(110300, 391, 600, -324, 0), SNAP(112100, again),
+    IDLE_SNAP(105500, after_switch),
+    SWIPE(106900, 391, 600, -324, 0), IDLE_SNAP(109100, events),
+    SWIPE(110300, 391, 600, -324, 0), IDLE_SNAP(112100, again),
     OPEN_TILE(113000, PHONE_APP), SNAP(116900, phone), LEAVE(117600),
     /* Raise the live window, close it with Nokia Swipe, then reopen it.
      * Check the original process after Messaging has taken the foreground. */
@@ -39,3 +46,4 @@
     OPEN_TILE(127500, MESSAGING_APP), SNAP(131200, messages),
     {131800, MAPS, NULL, 0, 0, 0, 0}, LEAVE_UP(132200),
     SHORT_KEY(134300), SHORT_KEY(136400), SNAP(137300, locked_again),
+#undef IDLE_SNAP

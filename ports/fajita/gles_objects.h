@@ -61,8 +61,25 @@ uint32_t gles_bound_name(const struct gles_store *, uint32_t context, uint32_t s
 bool gles_bind_buffer(struct gles_store *, uint32_t context, uint32_t slot, uint32_t name, uint32_t real);
 uint32_t gles_delete_buffer(struct gles_store *, uint32_t context, uint32_t name);
 bool gles_reap_buffers(struct gles_store *, uint32_t context, release_buffer_fn);
-uint32_t gles_vertices(const struct gles_store *, uint32_t context, uint32_t offset, uint32_t count,
-                       uint32_t width);
+/* The worker passes copied packet fields, never an ARM32 pointer. For client
+ * arrays Mesa reads data only until the next update to that attribute or
+ * context destruction. Never retain pointers into the channel. */
+struct vertex_format { uint32_t size, type, normalized, stride; };
+struct vertex_input {
+    uint32_t index;
+    struct vertex_format format;
+    uint32_t mode, offset;
+};
+struct vertex_binding { const uint32_t *data; uint32_t buffer, error; };
+struct element_input { uint32_t count, type, offset, expected; };
+enum { DRAW_INVALID, DRAW_DIRECT, DRAW_INDEXED_BUFFER, DRAW_NO_MEMORY, DRAW_OUT_OF_RANGE };
+bool gles_enable_array(struct gles_store *, uint32_t context, uint32_t index, bool enabled);
+struct vertex_format gles_vertex_format(const struct gles_store *, uint32_t context, uint32_t index);
+struct vertex_binding gles_vertex_pointer(struct gles_store *, uint32_t context, struct vertex_input,
+                                          uint32_t bytes, const uint8_t *data, bool fail);
+uint32_t gles_draw_arrays(const struct gles_store *, uint32_t context, uint32_t first, uint32_t count);
+uint32_t gles_draw_elements(const struct gles_store *, uint32_t context, struct element_input,
+                            uint32_t bytes, const uint8_t *data);
 uint32_t gles_upload(struct gles_store *, uint32_t context, uint32_t slot, uint32_t target,
                      uint32_t size, const uint8_t *data, uint32_t usage, submit_buffer_fn);
 void gles_sub_data(struct gles_store *, uint32_t context, uint32_t slot, uint32_t offset,

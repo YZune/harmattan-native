@@ -7,6 +7,8 @@
 mod buffers;
 #[path = "pbuffers.rs"]
 pub mod pbuffers;
+#[path = "vertices.rs"]
+pub mod vertices;
 
 use alloc::vec::Vec;
 use core::num::NonZeroU32;
@@ -263,6 +265,7 @@ struct Context {
     id: ContextId,
     units: Vec<Unit>,
     buffers: buffers::Bindings,
+    arrays: vertices::Arrays,
     renderbuffer: Option<Real>,
     framebuffers: Table<Attachments>,
     current: Option<Name>,
@@ -380,6 +383,7 @@ impl Store {
             id,
             units: Vec::new(),
             buffers: Default::default(),
+            arrays: Default::default(),
             renderbuffer: None,
             framebuffers: Table::default(),
             current: None,

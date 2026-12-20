@@ -579,13 +579,14 @@ def create(args):
             sensors.select(retail, tree, args.ams641rw, lock['hardware'])
             message_bus.select(retail)
             xsession.select(retail)
-            if probe == 'office':
+            checks = probe_groups.members(probe)
+            if 'office' in checks:
                 for name, data in office.samples().items():
                     tree.file(name, data)
-            if probe == 'video':
+            if 'video' in checks:
                 for name, data in video.samples().items():
                     tree.file(name, data)
-            if probe == 'feeds':
+            if 'feeds' in checks:
                 retail.include('/'+xsession.FEED_UTILITY, executable=True)
             pulse_service.select(retail)
             if haptics:

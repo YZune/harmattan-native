@@ -4,6 +4,7 @@ from pathlib import Path
 import re
 import stat
 
+import probe_groups
 from image import require, sha
 
 PINS = json.loads(Path(__file__).with_name('inputs.json').read_bytes())['xsession']
@@ -50,7 +51,7 @@ def select(retail):
 
 
 def verify_feeds(tree, meta, late):
-    enabled = meta.get('probe') == 'feeds'
+    enabled = 'feeds' in probe_groups.members(meta.get('probe'))
     init, bridge = tree.resolve('init'), tree.resolve('bin/xbridge')
     require((FEED_UTILITY in meta['sources']) == (b'/bin/feeds-check' in init)
             == (b'WM feeds=' in bridge) == (b'/run/feeds-read' in bridge)

@@ -4,6 +4,7 @@ from pathlib import Path
 import re
 import stat
 
+import probe_groups
 from image import require, sha
 import launcher
 import maps
@@ -64,7 +65,7 @@ def verify(tree, meta, late):
                     sha(tree.resolve(name)) == digest, 'changed PR1.3 Drive asset '+name)
     if not enabled:
         return
-    probe = meta.get('probe') in ('drive', 'drive_clean')
+    probe = 'drive' in probe_groups.members(meta.get('probe')) or meta.get('probe') == 'drive_clean'
     require((b'WM drive=' in tree.resolve('bin/xbridge')) ==
             (b'/run/drive-viewed' in tree.resolve('init')) == probe, 'wrong Drive inspection')
 

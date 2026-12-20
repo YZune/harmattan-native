@@ -482,7 +482,7 @@ def verify(tree, meta):
             ('/'+PLAYBACK).encode() in adapter and
             PLAYLIST_STEM.encode() in tree.resolve(PLAYBACK) and
             b'_ZN12MafwPlaylist16getNewPlaylistIdEv' in tree.resolve(PLAYBACK), 'missing music integration')
-    query = music or meta.get('desktop_check') or meta.get('probe') in ('office', 'video')
+    query = music or meta.get('desktop_check') or any(case in ('office', 'video') for case in probe_groups.members(meta.get('probe')))
     require(all(tree.resolve('bin/'+command) == tree.resolve('bin/busybox')
                 for command in ('date', 'sleep', 'mv', 'rm')) and
             b'/usr/bin/calendar_update_icon.sh' in service and b'icon-l-calendar-' not in service and

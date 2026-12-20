@@ -15,6 +15,7 @@ use alloc::alloc::{Layout, alloc};
 use alloc::boxed::Box;
 use core::ptr;
 use objects::pbuffers::{self, Driver, Planes, SurfaceId, Target};
+use objects::vertices::{Draw, Elements, Format, Input, Pointer};
 use objects::{ContextId, Error, Failure, Kind, Store};
 
 fn kind(raw: u32) -> Result<Kind, Error> {
@@ -345,21 +346,85 @@ pub extern "C" fn gles_reap_buffers(
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn gles_vertices(
+pub extern "C" fn gles_enable_array(store: &mut Store, id: u32, index: u32, enabled: bool) -> bool {
+    store.enable_array(ContextId(id), index, enabled).is_ok()
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gles_vertex_format(store: &Store, id: u32, index: u32) -> Format {
+    store
+        .vertex_format(ContextId(id), index)
+        .unwrap_or_default()
+}
+
+#[repr(C)]
+pub struct VertexBinding {
+    data: *const u32,
+    buffer: u32,
+    error: u32,
+}
+
+/// # Safety
+/// data covers bytes readable packet bytes when nonempty. The returned client
+/// pointer belongs to this attribute's private heap allocation. Mesa may read
+/// it for draws before the next pointer update or context close. The worker
+/// must bind the new pointer before issuing any draw and never write to it.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gles_vertex_pointer(
+    store: &mut Store,
+    id: u32,
+    input: Input,
+    bytes: u32,
+    data: *const u8,
+    fail: bool,
+) -> VertexBinding {
+    let mut binding = VertexBinding {
+        data: ptr::null(),
+        buffer: 0,
+        error: 0,
+    };
+    if bytes != 0 && data.is_null() {
+        binding.error = 0x0502;
+        return binding;
+    }
+    match store.vertex_pointer(ContextId(id), input, bytes, fail, |words| {
+        // SAFETY: the checked destination contains ceil(bytes / 4) private
+        // words. Never form a Rust reference to the shared input packet.
+        unsafe { ptr::copy_nonoverlapping(data, words.as_mut_ptr().cast(), bytes as usize) };
+    }) {
+        Ok(Pointer::Client(words)) => binding.data = words.as_ptr(),
+        Ok(Pointer::Buffer(real)) => binding.buffer = real,
+        Ok(Pointer::Missing) => {}
+        Err(Error::NoMemory) => binding.error = 0x0505,
+        Err(Error::Invalid) => binding.error = 0x0502,
+    }
+    binding
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gles_draw_arrays(store: &Store, id: u32, first: u32, count: u32) -> Draw {
+    store.draw_arrays(ContextId(id), first, count)
+}
+
+/// # Safety
+/// A nonempty inline index packet covers bytes readable bytes. No pointer is
+/// retained. The element-buffer variant reads only the worker's private copy.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gles_draw_elements(
     store: &Store,
     id: u32,
-    offset: u32,
-    count: u32,
-    width: u32,
-) -> u32 {
-    store
-        .vertices(
-            ContextId(id),
-            offset as usize,
-            count as usize,
-            width as usize,
-        )
-        .unwrap_or(0)
+    args: Elements,
+    bytes: u32,
+    data: *const u8,
+) -> Draw {
+    if bytes != 0 && data.is_null() {
+        return Draw::Invalid;
+    }
+    store.draw_elements(ContextId(id), args, bytes, |i| {
+        // SAFETY: only called for inline indices, after checking their full
+        // extent. Read single bytes because the base can be unaligned.
+        unsafe { data.add(i).read() }
+    })
 }
 
 /// # Safety
