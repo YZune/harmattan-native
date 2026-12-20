@@ -12,3 +12,19 @@ static int fb_stride(int fd) {
         return 0;
     return stride;
 }
+
+#ifdef FAJITA_FB_ACTIVATE
+/* Ask DRM fbdev to commit its existing mode. Never invent a timing or take
+ * the VT back from graphics mode. Only the early 7.3.9 RAM display uses it. */
+static int fb_activate_current(int fd) {
+    struct fb_var_screeninfo mode = {0};
+    if (ioctl(fd, FBIOGET_VSCREENINFO, &mode))
+        return errno;
+    if (mode.xres != W || mode.yres != H || mode.bits_per_pixel != 32 ||
+        mode.xoffset || mode.yoffset || mode.red.offset != 16 ||
+        mode.green.offset != 8 || mode.blue.offset)
+        return EINVAL;
+    mode.activate = FB_ACTIVATE_NOW | FB_ACTIVATE_FORCE;
+    return ioctl(fd, FBIOPUT_VSCREENINFO, &mode) ? errno : 0;
+}
+#endif

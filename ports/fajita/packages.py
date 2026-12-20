@@ -6,6 +6,7 @@ import tarfile
 import zlib
 
 from image import change_property, require, sha
+import linux739
 
 
 def payload(path, lock):
@@ -18,6 +19,25 @@ def payload(path, lock):
         require(stream.eof and stream.unused_data, 'invalid package ' + path.name)
         raw = stream.unused_data
     return tarfile.open(fileobj=io.BytesIO(raw), mode='r:gz')
+
+
+def kernel_archive(path, pin):
+    if pin.get('release') == linux739.RELEASE:
+        raw = path.read_bytes()
+        require(sha(raw) == pin['sha256'], 'wrong RAM kernel archive')
+        return tarfile.open(fileobj=io.BytesIO(raw), mode='r:')
+    return payload(path, pin)
+
+
+def kernel_module(archive, names, pin, name):
+    release = pin.get('release', linux739.DEFAULT)
+    suffix = '.ko' if release == linux739.RELEASE else '.ko.zst'
+    filename, = [k for k in names if k.endswith('/'+name+suffix)]
+    data = archive.extractfile(filename).read()
+    if suffix.endswith('.zst'):
+        data = subprocess.check_output(['zstd', '-dc'], input=data)
+    require(('vermagic='+release+' ').encode() in data, 'kernel mismatch for ' + name)
+    return data
 
 
 POWER_MODULES = {
@@ -105,7 +125,8 @@ def verify_payload(tree, lock, kernel, dtb, kernel_power, panel_state=False, ams
     require(not resident or (hardware and ams and panel_state and not acoustic and not kernel_power and
             not embedded), 'unexpected resident charger configuration')
     if kernel_power or resident:
-        modules.update({k+'.ko': v[0] for k, v in POWER_MODULES.items()})
+        power = lock.get('packages', {}).get('kernel.apk', {}).get('power', {})
+        modules.update({k+'.ko': power.get(k, v[0]) for k, v in POWER_MODULES.items()})
     if panel_state:
         require(not kernel_power and 'panel_state' in lock, 'unrecognized display module')
         modules['fajita_panel_state.ko'] = (lock['ams641rw']['state_sha256'] if ams else
@@ -115,22 +136,22 @@ def verify_payload(tree, lock, kernel, dtb, kernel_power, panel_state=False, ams
         require(sha(tree.resolve(name)) == digest, 'changed kernel module '+name)
 
 
-def prepare(cache, lock, dest, tree, kernel_power=False, *, desktop=False):
+def prepare(cache, lock, dest, tree, kernel_power=False, *, desktop=False, kernel=None):
     modules = ('gpi', 'rmi_core', 'rmi_i2c', 'bq27xxx_battery', 'bq27xxx_battery_i2c')
     if desktop:
         modules += ('uinput',)
     if kernel_power:
         modules += ('qcom-spmi-rradc', 'qcom_smbx')
-    with payload(cache/'kernel.apk', lock['kernel.apk']) as archive:
+    pin = lock['kernel.apk']
+    with kernel_archive(kernel or cache/'kernel.apk', pin) as archive:
         vmlinuz = archive.extractfile('boot/vmlinuz').read()
         dtb = archive.extractfile('boot/dtbs/qcom/sdm845-oneplus-fajita.dtb').read()
         names = archive.getnames()
         for name in modules:
-            filename, = [k for k in names if k.endswith('/'+name+'.ko.zst')]
-            module = subprocess.check_output(['zstd', '-dc'], input=archive.extractfile(filename).read())
-            require(b'vermagic=6.16.7-sdm845 ' in module, 'kernel mismatch for ' + name)
+            module = kernel_module(archive, names, pin, name)
             if name in POWER_MODULES:
                 digest, compatible = POWER_MODULES[name]
+                digest = pin.get('power', {}).get(name, digest)
                 require(sha(module) == digest and compatible in module
                         and b'depends=\x00' in module, 'wrong kernel power module '+name)
             tree.file(name+'.ko', module, 0o600)

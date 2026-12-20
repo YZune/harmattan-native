@@ -2,6 +2,7 @@
  * No Vulkan headers, display, filesystem markers or timing sleeps required. */
 #define _POSIX_C_SOURCE 200809L
 #include <assert.h>
+#include <errno.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <time.h>
@@ -64,10 +65,43 @@ static int write_rows(const unsigned char *pixels, struct rows r) {
 #define unlink(path) ((void)0)
 #define open(...) (-1)
 #define access(...) 0
+/* Release a held framebuffer write only when the producer actually waits
+ * for a slot. The writer signals completion under the output mutex. */
+static pthread_t producer;
+static int release_on_wait;
+static int slot_wait(pthread_cond_t *cond, pthread_mutex_t *mutex) {
+    if (pthread_equal(pthread_self(), producer) && release_on_wait) {
+        pthread_mutex_lock(&gate);
+        assert(writing && hold == 2);
+        hold = release_on_wait = 0;
+        pthread_cond_signal(&changed);
+        pthread_mutex_unlock(&gate);
+    }
+    return pthread_cond_wait(cond, mutex);
+}
+#define pthread_cond_wait slot_wait
 #include "../scanout.h"
+#undef pthread_cond_wait
+
+#if defined(FAJITA_LINUX_739) && defined(DESKTOP_CHECK)
+static int sampled;
+static void inspect_waiting_keyboard(long now) {
+    assert(now < keyboard_until && pthread_equal(pthread_self(), producer));
+    /* Sampling must never hold the mutex needed by the scanout writer. */
+    assert(!pthread_mutex_trylock(&output.mutex));
+    pthread_mutex_unlock(&output.mutex);
+    ++sampled;
+    pthread_mutex_lock(&gate);
+    assert(hold == 2 && writing);
+    hold = 0;
+    keyboard_until = 0;
+    pthread_cond_signal(&changed);
+    pthread_mutex_unlock(&gate);
+}
+#endif
 
 static int send_row(int n) {
-    assert(retire_frames(FRAME_SLOTS));
+    assert(prepare_source_read(0));
     previous[n] = n;
     return show((struct rows){n, n+1}, 0, frame_us());
 }
@@ -75,6 +109,7 @@ static int send_row(int n) {
 int main(int argc, char **argv) {
     assert(argc == 2);
     alarm(5);
+    producer = pthread_self();
     if (!strcmp(argv[1], "cpu")) {
         gpu_off = 1;
         assert(send_row(4) && panel[4] == 4 && !submits);
@@ -114,6 +149,30 @@ int main(int argc, char **argv) {
                 pthread_cond_wait(&changed, &gate);
             /* Signalling a fence cannot release a slot during fb I/O. */
             assert(retire_frames(2) && output.retired == 1 && panel[2] == 0);
+#if defined(FAJITA_LINUX_739) && defined(DESKTOP_CHECK)
+            if (!strcmp(argv[1], "observe")) {
+                pthread_mutex_unlock(&gate);
+                keyboard_until = frame_us() / 1000 + 1000;
+                assert(prepare_source_read(0) && sampled == 1 && totals.block_us > 0);
+                assert(prepare_source_read(1) && panel[2] == 2 && panel[3] == 3);
+                stop_writer();
+                return 0;
+            }
+#endif
+            if (!strcmp(argv[1], "acquire")) {
+                pthread_mutex_unlock(&gate);
+                release_on_wait = 1;
+                assert(prepare_source_read(0));
+#ifdef FAJITA_LINUX_739
+                assert(!release_on_wait && output.retired >= 2 && panel[2] == 2);
+#else
+                assert(release_on_wait && output.retired == 1);
+#endif
+                assert(prepare_source_read(1) && !release_on_wait &&
+                       output.retired == output.produced && panel[3] == 3);
+                stop_writer();
+                return 0;
+            }
         }
         hold = 0;
         pthread_cond_signal(&changed);

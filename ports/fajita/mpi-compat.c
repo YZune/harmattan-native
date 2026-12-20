@@ -31,6 +31,7 @@ int XMapWindow(Display *display, Window window) {
 }
 
 extern void g_object_set(void *, const char *, ...);
+extern void g_object_get(void *, const char *, ...);
 
 /* The pinned decoder uses a convenience function added after the
  * handset's 0.10 release. Both underlying operations are in PR1.3. */
@@ -80,6 +81,17 @@ void *gst_element_factory_make(const char *name, const char *id) {
     void *(*make)(const char *, const char *) = dlsym(RTLD_NEXT, "gst_element_factory_make");
     if (!strcmp(name, "omapxvsink")) {
         void *sink = make("ximagesink", id);
+#ifdef FAJITA_LINUX_739
+        /* The compositor keeps MPI's fixed-size redirected window. A second
+         * XImage submission on Expose would replay the previous movie frame
+         * outside the playback clock. Keep preroll and every decoded frame. */
+        if (sink) {
+            int redraw = 1;
+            g_object_set(sink, "handle-expose", 0, NULL);
+            g_object_get(sink, "handle-expose", &redraw, NULL);
+            fprintf(stderr, "MPI expose=%d\n", redraw);
+        }
+#endif
         fprintf(stderr, "MPI sink=%d\n", !!sink);
         return sink;
     }

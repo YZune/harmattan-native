@@ -42,6 +42,8 @@
 
 ## 离线构建
 
+桌面默认使用 6.16.7-sdm845。可选的 [Linux 7.3.9 RAM 构建](linux739.zh-CN.md)已在配对 6T 上进入 PR1.3 原版桌面。使用前请查看真机结果和尚待确认的项目。
+
 在仓库根目录操作。准备 Python 3.12 或更高版本、支持 AArch32 和 AArch64 的 Clang 与 lld、llvm-readelf、ARM64 compiler-rt builtins、debugfs、zstd、cpio、支持 7-Zip 的 bsdtar 和可信的 liblzo2。可用 `HARMATTAN_ARMEL_CLANG`、`FAJITA_BUILTINS` 和 `HARMATTAN_DEBUGFS` 选择工具。编译器的目标运行库与手机已装系统相互独立。
 
 按[原始介质说明](../../docs/guest-inputs.zh-CN.md)准备固件和 Qt SDK 安装包。这里只将安装包当作压缩文件读取。设置 `LZO_LIBRARY` 和 `APK_SOURCE`，分别指向本机 LZO 动态库和本地软件包目录。`collect_packages.py` 不带参数时列出文件名与 SHA-256，支持按镜像目录结构、原始 APK 文件名或输入锁中的缓存名收集文件。使用锁定的 Alpine 和 postmarketOS 版本，缺少精确输入时停止。所有输出目录都应为新目录。
@@ -105,6 +107,8 @@ python3 -B ports/fajita/tests/run_windows.py --sanitizers
 ```
 
 第二项另需 Xvfb、pkg-config 和 X11、Xtst、Xcomposite、XDamage、Xext 开发文件。测试在独立本地显示上使用合成窗口，不接触手机。
+
+验证可选的 7.3.9 显示桥时，在第二条命令后追加 `--linux-739 --keyboard-stress --lock-stress --handoff-stress` 再运行一次。另行核对输入法窗口销毁、已排队的合成器通知和等待键盘新画面的时间上限。
 
 [隔离 UI 验收](retail-ui.zh-CN.md)和[动作回放](mcompositor.zh-CN.md)使用独立私有配置和一次性许可，检查同一套原版桌面。日常会话不包含自动输入、截图或备忘数据库提取。
 

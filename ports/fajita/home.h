@@ -102,6 +102,9 @@ static int seed_documents(void) {
 }
 #endif
 
+#if defined(FAJITA_LINUX_739) && defined(DESKTOP_CHECK)
+#include "gallery_seed.h"
+#endif
 #if defined(DESKTOP_CHECK) || defined(PROBE_SHARE)
 /* The Gallery may edit and delete its pictures. Copy the stock JPEGs into
  * the session tmpfs as the desktop user, keeping the lock assets intact. */
@@ -113,12 +116,20 @@ static int seed_pictures(void) {
     if (!src || dst < 0)
         return 0;
     int count = 0;
+#if defined(FAJITA_LINUX_739) && defined(DESKTOP_CHECK)
+    char files[GALLERY_COUNT][GALLERY_NAME];
+    if (!gallery_seed_order(src, files))
+        return 0;
+    while (count < GALLERY_COUNT) {
+        const char *file = files[count];
+#else
     struct dirent *entry;
     while ((entry = readdir(src))) {
         const char *file = entry->d_name;
         const char *suffix = strrchr(file, '.');
         if (!suffix || strcmp(suffix, ".jpg"))
             continue;
+#endif
         int from = openat(dirfd(src), file, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
         int to = openat(dst, file, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
         if (from < 0 || to < 0)

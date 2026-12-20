@@ -28,6 +28,7 @@ import sensors
 import startup_audio
 import retail_pixels as pixels
 import resident
+import linux739
 
 from image import PAGE, check_dtb, require, sha, verified_tree
 from receiver import check_ui_report_space, decode, report_limit, wide_ui_report
@@ -215,6 +216,9 @@ def _checked_image(folder, *, check_shader, clock_libs=False):
         target = ('IDLE monitoring USB power target=%d\n' % meta['charge_to']).encode()
         require(target in init, 'charge target mismatch')
     lock = json.loads(Path(__file__).with_name('inputs.json').read_text())
+    linux739.verify(meta, lock)
+    require((b'BOOT_FB activate=' in init) == (meta.get('kernel_release') == linux739.RELEASE),
+            'wrong RAM display activation path')
     import hot_modules
     hot_modules.verify(tree, meta, lock)
     import live_session
@@ -284,6 +288,9 @@ def _checked_image(folder, *, check_shader, clock_libs=False):
         verify_accents(tree, late, meta['sources'])
     if meta.get('desktop_check'):
         pixels.verify_guide(tree, late)
+    require((b'Observed creation dates' in init) ==
+            (meta.get('kernel_release') == linux739.RELEASE and bool(meta.get('desktop_check'))),
+            'unexpected Gallery creation date check')
     import compositor
     compositor.verify(tree, meta)
     if retail_ui.mode(meta):
@@ -330,12 +337,24 @@ def _checked_image(folder, *, check_shader, clock_libs=False):
                 'diagnostic UI in desktop or missing diagnostic client')
         if ui:
             startup_audio.verify(tree, late)
+            require((b'handle-expose' in tree.resolve('usr/lib/libfajita-mpi.so')) ==
+                    (meta.get('kernel_release') == linux739.RELEASE), 'wrong startup movie adapter')
+            require((b'AUDIO q6asm prepared=' in tree.resolve('bin/hardware')) ==
+                    (meta.get('kernel_release') == linux739.RELEASE), 'wrong Q6ASM playback period')
+            require((b'DSP accelerometer=input' in tree.resolve('bin/hardware')) ==
+                    (meta.get('kernel_release') == linux739.RELEASE), 'wrong accelerometer setup')
         require(b'/run/fajita' in tree.resolve('bin/hardware') and
                 (ui or b'libpulse-simple.so.0' in tree.resolve('bin/alert')) and
                 b'libmpg123.so.0' in tree.resolve('bin/music'), 'missing hardware clients')
     verify_mode(tree, meta['run_id'], meta['usb_id'], meta['keyboard'], panel,
                 standalone=standalone, ui_check=ui_check, companion_id=meta.get('companion_id'))
     bridge = tree.resolve('bin/xbridge')
+    require((b'WM ime_damage=' in bridge) == (meta.get('kernel_release') == linux739.RELEASE),
+            'wrong input surface tracking')
+    for marker in (b'WM key_clock=', b'WM key_reads=%u longest_us=%ld scenes=%u waits=%u'):
+        require((marker in bridge) ==
+                (meta.get('kernel_release') == linux739.RELEASE and bool(meta.get('desktop_check'))),
+                'wrong keyboard observation clock')
     require(not check_shader or extra, 'shader comparison needs a hardware build')
     require(('frame_slots' not in meta or (extra and type(meta['frame_slots']) is int and
             meta['frame_slots'] == 2)) and (b'GPU queue=all slots=2 ' in bridge) == ('frame_slots' in meta),
@@ -705,7 +724,7 @@ def check_recovery(text, updates, *, recommit=False, desktop=False):
     return manual
 
 
-def check_display_init(text):
+def check_display_init(text, *, fb_activate=False):
     """Check direct hardware bring-up, distinct from the legacy FBIOBLANK workaround."""
     require('DISPLAY_CYCLE ' not in text and 'First prepare!' not in text and
             'samsung_s6e3fc2x01_probe' not in text, 'unexpected legacy panel path')
@@ -713,6 +732,13 @@ def check_display_init(text):
     status = 'DISPLAY_INIT driver=ams641rw bound=1 prepared=1 enabled=1 active=1\n'
     require(text.count('module /fajita_ams641rw.ko ') == 1 and
             text.count('DISPLAY_INIT ') == 1, 'ambiguous AMS641RW setup')
+    fb = re.findall(r'^BOOT_FB (.*)$', text, re.M)
+    if fb_activate:
+        require(fb in (['activate=0 active=1'], ['already_active=1']) and
+                0 <= text.find(driver) < text.find('BOOT_FB ') < text.find('BOOT_LOGO readback=1 ') <
+                text.find('fb0=1080,2340\n'), 'invalid RAM framebuffer activation')
+    else:
+        require(not fb, 'unexpected RAM framebuffer activation')
     for item in (driver, 'fb0=1080,2340\n', 'display=msmdrmfb\n', 'PANEL_REPORT phase=boot ',
                  status, 'module /fajita_panel_state.ko loaded\n', 'DCS phase=online ',
                  'DEVICES_SAMPLED\n', 'DISPLAY stride='):
@@ -1058,10 +1084,10 @@ def _panel(meta, session, *, expired_scan, samples=None, threads=None, motion=No
         check_scan_report(text, guarded=guarded_scan(meta['hardware']))
     check_power(meta, text)
     if ams:
-        check_display_init(text)
+        check_display_init(text, fb_activate=meta.get('kernel_release') == linux739.RELEASE)
     else:
         check_display_cycle(text)
-    for item in ('OnePlus 6T | Linux 6.16.7-sdm845 aarch64 | page=4096',
+    for item in (linux739.banner(meta),
                  'CORE=PASS\n', 'SESSION_BUS=PASS\n', 'INPUT Synaptics S3706B',
                  'DISPLAY stride=4352 view=1080x1922 y=209\n', 'PRESENT updates=1 contacts=',
                  'EXIT bridge=0\n', 'VIEWER_EXIT=finished\n'):
@@ -1136,6 +1162,8 @@ def _panel(meta, session, *, expired_scan, samples=None, threads=None, motion=No
             elif meta.get('desktop_check'):
                 import desktop_replay
                 result['retail_ui'] = desktop_replay.check_session(session, text)
+                if meta.get('kernel_release') == linux739.RELEASE:
+                    linux739.check_keyboard_clock(text)
             else:
                 result['retail_ui'] = retail_ui.check_session(session, text)
         else:
@@ -1150,6 +1178,11 @@ def _panel(meta, session, *, expired_scan, samples=None, threads=None, motion=No
         result['retail_ui']['battery'] = retail_ui.check_battery(text)
         result['retail_ui']['audio'] = retail_ui.pulse_service.check_runtime(text)
         result['retail_ui']['audio']['startup_frames'] = startup_audio.check_playback(text)
+        if meta.get('kernel_release') == linux739.RELEASE:
+            linux739.check_playback(text)
+            linux739.check_sensor_order(text)
+            linux739.check_movie_sink(text)
+            linux739.check_ime_damage(text, desktop=bool(meta.get('desktop_check')))
         result['retail_ui']['startup_animation'] = startup_audio.check_animation(text)
         result['retail_ui']['system_info'] = retail_ui.check_system_info(text)
         haptics = retail_ui.feedback.enabled(meta)
@@ -1163,16 +1196,21 @@ def _panel(meta, session, *, expired_scan, samples=None, threads=None, motion=No
         result['retail_ui']['sensors'] = sensors.check_runtime(text, lock_probe=meta.get('probe') == 'lock')
         photos = desktop.check_index(text, meta)
         if photos is not None:
+            if meta.get('kernel_release') == linux739.RELEASE:
+                linux739.check_photo_dates(text)
             result['retail_ui']['indexed_photos'] = photos
     if 'hot_time' in meta:
         import hot_time
         result['hot_time'] = hot_time.check(meta, text)
     else:
         require('\nHOT ' not in text, 'unexpected RAM clock trial')
-    events = [] if 'module_trials' in meta or 'live_session' in meta else None
+    check_queue = meta.get('kernel_release') == linux739.RELEASE
+    events = [] if check_queue or 'module_trials' in meta or 'live_session' in meta else None
     if 'trace_version' in meta:
         import replay_trace
         result['ui_trace'] = replay_trace.check(session, text, retain=events)
+        if check_queue:
+            linux739.check_read_queue(events)
     else:
         require('UI_TRACE ' not in text and not (session/'trace.bin').exists(), 'unexpected UI trace')
     if meta.get('panel_driver'):
@@ -1297,7 +1335,7 @@ def check_run(meta, text, frames):
     if meta.get('app_cycle'):
         expected += ['before_close','dropping','closed','cold_calc','cycle_home']
         swipes += 1
-    for tag in ('OnePlus 6T | Linux 6.16.7-sdm845 aarch64 | page=4096', 'CORE=PASS',
+    for tag in (linux739.banner(meta), 'CORE=PASS',
                 'HARMATTAN_ARM64_EXEC_OK', 'HARMATTAN_ARM32_EXEC_OK', 'PR13_BusyBox_42',
                 'retail libc=2.10.1 Qt=4.7.4 pointer=4', 'thread=ok', 'HARMATTAN_QTCORE_OK',
                 '[OK] GConf theme rc=0\nblanco', '[OK] PR1.3 services rc=0',

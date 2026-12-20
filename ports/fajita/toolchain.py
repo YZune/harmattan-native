@@ -264,6 +264,7 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
                         SRC/'startup-logo.c', *libraries('lib/libjpeg.so.62', 'lib/libc.so.6'))
             compile_one('usr/lib/libfajita-mpi.so', *arm32[:4], '--sysroot='+str(touch_sysroot.resolve()),
                         '-isystem', scratch/'gles',
+                        *(flag for flag in flags if flag == '-DFAJITA_LINUX_739=1'),
                         '-fPIC', '-shared', '-Wl,--hash-style=sysv,--allow-shlib-undefined,-z,defs',
                         SRC/'mpi-compat.c', *libraries('lib/libgstreamer-0.10.so.0', 'lib/libdl.so.2',
                                                       'lib/libX11.so.6',

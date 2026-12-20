@@ -231,6 +231,11 @@ int main(int argc, char **argv) {
 #ifdef WITH_USB_NET
     init_usb_network();
 #endif
+#ifdef FAJITA_LINUX_739
+    /* Allocate the accelerometer's input and evdev numbers together, before
+     * ASoC can allocate jack devices. Start the readers only once SLPI is up. */
+    int sensor_modules = modules("sensors");
+#endif
     int audio = modules("audio");
     pid_t pd = service((char *[]){"/bin/pd-mapper", NULL});
     pid_t tftp = service((char *[]){"/bin/tqftpserv", NULL});
@@ -239,7 +244,12 @@ int main(int argc, char **argv) {
     if (audio)
         start_audio();
 #ifdef WITH_RETAIL_UI
+#ifdef FAJITA_LINUX_739
+    if (sensor_modules)
+        start_sensors();
+#else
     start_sensors();
+#endif
 #endif
     int keys = -1;
 #ifndef WITH_RETAIL_UI

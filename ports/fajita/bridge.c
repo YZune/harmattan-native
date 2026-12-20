@@ -425,15 +425,50 @@ static void observe_switcher(const char *label);
 static void player_strip(const char *label);
 #endif
 
+#if defined(FAJITA_LINUX_739) && defined(DESKTOP_CHECK)
+static void observe_keyboard_scene(void);
+#endif
+
+#ifdef FAJITA_LINUX_739
+static void pace_ime(void) {
+    if (!ime.damage || output.produced == output.retired)
+        return;
+    collect_ime();
+    long start = frame_us();
+    long budget = ime_budget(start, last_write);
+    if (!budget)
+        return;
+    ++ime.waits;
+    ime.budget_us += budget;
+    long left = budget;
+#ifdef DESKTOP_CHECK
+    while (keyboard_until && left > 2000) {
+        usleep(2000);
+        inspect_waiting_keyboard(frame_us() / 1000);
+        left = start + budget - frame_us();
+    }
+#endif
+    if (left > 0)
+        usleep(left);
+    ime.elapsed_us += frame_us() - start;
+}
+#endif
+
 static int render_frame(const char *refresh, int snapshot) {
 #ifdef WITH_HARDWARE
-    if (!retire_frames(refresh || snapshot ? 0 : FRAME_SLOTS))
+    if (!prepare_source_read(refresh || snapshot))
         return 0;
 #ifdef WITH_MCOMPOSITOR
     if (overlay_pending)
         return !snapshot;
 #endif
     long source = frame_us();
+#ifdef FAJITA_LINUX_739
+    /* Include any wait in the measured age. A forced capture or active
+     * touch must never wait for a client repaint. */
+    if (!refresh && !snapshot && finger.state == IDLE && panel.primary < 0)
+        pace_ime();
+#endif
     XImage *im = desktop_image();
 #ifdef APPS_CHECK
     /* Sample the player's own X window in the same instant as the root
@@ -510,6 +545,12 @@ static int render_frame(const char *refresh, int snapshot) {
         }
 #endif
         struct rows rows = update_rows(previous, pixels, pitch, repaint);
+#if defined(FAJITA_LINUX_739) && defined(DESKTOP_CHECK)
+        /* Compare the freshly read X11 scene with its sources before show()
+         * can wait for a free scanout slot while the clients keep painting. */
+        if (rows.end > rows.begin)
+            observe_keyboard_scene();
+#endif
 #ifdef PROBE_DENSITY
         /* Return to the stock scanout on the first actual X change or
          * explicit read. page_rows also invalidates the other HD page. */
@@ -995,7 +1036,14 @@ int main(int argc, char **argv) {
              * During a drag keep the frame budget to avoid input backlog. */
             int released = finger.state == IDLE && panel.primary < 0;
             int listen = idle_poll || (ready && released);
-            if (poll_redraw(input, next - now, listen)) {
+            long budget = next - now;
+#if defined(FAJITA_LINUX_739) && defined(DESKTOP_CHECK)
+            /* Observe the source window between compositor swaps during
+             * Maliit entry. Keep the next presentation and input deadlines. */
+            if (keyboard_until > now && budget > 2)
+                budget = 2;
+#endif
+            if (poll_redraw(input, budget, listen)) {
                 next = msec();
                 phase = 0;
             }
@@ -1054,7 +1102,7 @@ int main(int argc, char **argv) {
         /* At 60 Hz the asynchronous producer only needs to read and submit
          * before the next tick. Give a late Qt paint another 4 ms to arrive
          * instead of capturing a duplicate at the old half-frame cutoff. */
-        long redraw_until = now + (output.running ? 12 : 8);
+        long redraw_until = now + (output.running ? ASYNC_REDRAW_MS : 8);
         if (forwarded)
             poll_redraw(input, redraw_until - msec(), 1);
         int draw = need_frame(now, !ready || refresh || (activity && !forwarded));
@@ -1113,6 +1161,10 @@ int main(int argc, char **argv) {
     if (!retire_frames(0))
         status = 6;
     stop_writer();
+#ifdef FAJITA_LINUX_739
+    printf("WM ime_damage=%u waits=%u budget_us=%ld elapsed_us=%ld\n",
+           ime.changes, ime.waits, ime.budget_us, ime.elapsed_us);
+#endif
 #ifdef WITH_RETINA
     printf("WM retina frames=%u runs=%u diff=%u missed=%u\n", qt_frames, qt_runs, qt_diff, qt_misses);
 #endif

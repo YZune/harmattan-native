@@ -12,7 +12,7 @@ import rom
 import sensors
 import startup_audio
 from image import PAGE, require, sha, valid_name
-from packages import payload
+from packages import kernel_archive, kernel_module, payload
 
 MAX_WIRE = 64 * 1024**2
 MAX_RAW = 160 * 1024**2
@@ -77,8 +77,14 @@ def launcher(chinese):
             'Exec=/usr/bin/fajita-settings\nOnlyShowIn=X-MeeGo;\n').encode()
 
 
-def groups(wifi, modem_check=None):
-    result = {'common': COMMON, 'audio': AUDIO}
+def groups(wifi, modem_check=None, *, wcd_common=False):
+    audio = AUDIO
+    if wcd_common:
+        # Since 7.3 WCD934x needs the shared WCD driver and its SoundWire bus first.
+        audio = [k for k in AUDIO if k != 'soundwire-bus']
+        i = audio.index('snd-soc-wcd934x')
+        audio[i:i] = ['soundwire-bus', 'snd-soc-wcd-common']
+    result = {'common': COMMON, 'audio': audio}
     if wifi or modem_check:
         result.update(modem=MODEM, ipa=IPA)
     if wifi:
@@ -208,24 +214,23 @@ def prepare(tree, cache, kernel, lock, scratch, wifi, *, embedded=False, usb_net
                 require(member.isfile(), 'expected a regular file '+source)
                 tree.file(name, archive.extractfile(member).read(), permissions(name))
     loaded = set()
-    with payload(kernel, lock['packages']['kernel.apk']) as archive:
+    pin = lock['packages']['kernel.apk']
+    with kernel_archive(kernel, pin) as archive:
         names = archive.getnames()
         if desktop:
-            key, = [k for k in names if k.endswith('/fastrpc.ko.zst')]
-            data = subprocess.check_output(['zstd', '-dc'], input=archive.extractfile(key).read())
-            require(sha(data) == pins['sensors'][sensors.MODULE]['sha256'] and b'depends=\0' in data and
-                    b'vermagic=6.16.7-sdm845 ' in data, 'wrong FastRPC ABI')
+            data = kernel_module(archive, names, pin, 'fastrpc')
+            require(sha(data) == pins['sensors'][sensors.MODULE]['sha256'] and b'depends=\0' in data,
+                    'wrong FastRPC ABI')
             tree.file(sensors.MODULE, data, 0o600)
             tree.file('etc/modules.sensors', sensors.MODULES, 0o600)
         early = {} if embedded else {'boot': ['algif_hash']}
-        for group, modules in (early | groups(wifi, modem_check)).items():
+        wcd = 'snd-soc-wcd-common.ko' in pins['modules']
+        for group, modules in (early | groups(wifi, modem_check, wcd_common=wcd)).items():
             paths = []
             for module in modules:
                 filename = module+'.ko'
-                match, = [k for k in names if k.endswith('/'+filename+'.zst')]
-                data = subprocess.check_output(['zstd', '-dc'], input=archive.extractfile(match).read())
-                require(sha(data) == pins['modules'][filename] and b'vermagic=6.16.7-sdm845 ' in data,
-                        'wrong hardware module '+filename)
+                data = kernel_module(archive, names, pin, module)
+                require(sha(data) == pins['modules'][filename], 'wrong hardware module '+filename)
                 dep = re.search(rb'\x00depends=([^\x00]*)\x00', data)
                 require(dep and all(k.replace('-', '_') in loaded for k in dep[1].decode().split(',') if k),
                         'unsatisfied modinfo dependency '+filename)
@@ -247,11 +252,13 @@ def permissions(name):
     return 0o644 if name.startswith('lib/firmware/') or name.endswith(('.crt', '.jpg', '.png', '.pvr', '.mp4')) else 0o755
 
 
-def paths(wifi, usb_network=False, modem_check=None, *, scan_only=False, connection_only=False, desktop=False):
+def paths(wifi, usb_network=False, modem_check=None, *, scan_only=False, connection_only=False,
+          desktop=False, wcd_common=False):
     selected = files(wifi, usb_network, modem_check, scan_only=scan_only, connection_only=connection_only,
                      desktop=desktop)
     names = {dest for values in selected.values() for dest in values.values()}
-    names.update('modules/'+m+'.ko' for group in groups(wifi, modem_check).values() for m in group)
+    order = groups(wifi, modem_check, wcd_common=wcd_common)
+    names.update('modules/'+m+'.ko' for group in order.values() for m in group)
     return sorted(names.difference(BASE_FILES))
 
 
@@ -334,7 +341,8 @@ def pack(tree, out, wifi, seconds, *, rom_source=None, seed=None, usb_network=Fa
     require(modem_check is None or (not wifi and not rom_source and not usb_network and
             modem_duration(modem_check, seconds)), 'mixed or invalid modem check')
     selected = paths(wifi, usb_network, modem_check, scan_only=scan_only or driver_only,
-                     connection_only=connection_only, desktop=retail)
+                     connection_only=connection_only, desktop=retail,
+                     wcd_common='modules/snd-soc-wcd-common.ko' in tree.rows)
     if retail:
         selected.extend(sensors.PACK)
         selected.extend(retail_ui.DESKTOP_FILES)
@@ -693,8 +701,9 @@ def verify(tree, folder, info, pins, *, standalone=False, resources=None, source
         raw = stream.decompress(wire, limit + 1)
         require(stream.eof and not stream.unused_data and 0 < len(raw) <= limit, 'bad hardware stream')
     records, offset = [], 0
+    wcd = 'snd-soc-wcd-common.ko' in pins['modules']
     for name in paths(wifi, usb_network, check, scan_only=scan or driver, connection_only=connection,
-                      desktop=info.get('desktop', False)):
+                      desktop=info.get('desktop', False), wcd_common=wcd):
         if not ipa and name in IPA_FILES:
             continue
         expected = pins['modules'][name.split('/')[-1]] if name.endswith('.ko') else pins['files'][name]['sha256']
@@ -758,7 +767,7 @@ def verify(tree, folder, info, pins, *, standalone=False, resources=None, source
                 tree.rows[BOOT].mode == stat.S_IFREG | 0o600, 'wrong RAM extension plan')
     for name in BASE_FILES:
         require(sha(tree.resolve(name)) == pins['files'][name]['sha256'], 'changed graphics input '+name)
-    for group, modules in groups(wifi, check).items():
+    for group, modules in groups(wifi, check, wcd_common=wcd).items():
         if group == 'ipa' and not ipa:
             continue
         require(tree.resolve('etc/modules.'+group) ==

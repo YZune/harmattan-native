@@ -89,6 +89,10 @@ static int observer_init(void) {
 
 static int xerror(Display *display, XErrorEvent *e) {
 #ifdef WITH_HARDWARE
+#ifdef FAJITA_LINUX_739
+    if (ime_damage_error(display, e))
+        return 0;
+#endif
     if (surface_error(display, e))
         return 0;
 #else
@@ -231,7 +235,9 @@ static void inspect(void) {
             win[which] = child[i];
         }
     }
-#if defined(WITH_HARDWARE) && !defined(WITH_MCOMPOSITOR)
+#ifdef FAJITA_LINUX_739
+    watch_ime(keyboard);
+#elif defined(WITH_HARDWARE) && !defined(WITH_MCOMPOSITOR)
     if (keyboard && keyboard != prior_keyboard) {
         XShapeSelectInput(d, keyboard, ShapeNotifyMask);
         keyboard_shape(keyboard);

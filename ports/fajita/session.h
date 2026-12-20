@@ -1369,6 +1369,11 @@ static void check_view(void) {
 #ifdef DESKTOP_CHECK
         run("PR1.3 pictures", (char *[]){"/usr/bin/tracker-sparql", "--query",
             "SELECT COUNT(?photo) WHERE { ?photo a nmm:Photo ; tracker:available true }", NULL}, NULL);
+#ifdef FAJITA_LINUX_739
+        run("Observed creation dates", (char *[]){"/usr/bin/tracker-sparql", "--query",
+            "SELECT ?name tracker:id(?photo) ?date WHERE { ?photo a nmm:Photo ; tracker:available true ; "
+            "nfo:fileName ?name ; nie:contentCreated ?date } ORDER BY DESC(?date) LIMIT 7", NULL}, NULL);
+#endif
         run("PR1.3 photo metadata", (char *[]){"/usr/bin/tracker-sparql", "--query",
             "SELECT ?name WHERE { ?photo a nmm:Photo ; tracker:available true ; nfo:fileName ?name ; "
             "nfo:width 480 ; nfo:height 854 ; nie:contentCreated ?date } ORDER BY DESC(?date) DESC(?name)",

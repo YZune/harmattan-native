@@ -43,12 +43,34 @@ static int startup_page(int fb, int stride) {
 
 static void show_startup_logo(long start) {
     static int attempted;
-    if (attempted || !is_fajita_panel() || !display_active())
+    if (attempted || !is_fajita_panel())
         return;
+#ifdef FAJITA_FB_ACTIVATE
+    /* With the VT already in graphics mode the new fbdev can be registered
+     * with an idle CRTC. Put the original still on the page before enabling it. */
+    int activate = !display_active();
+    if (activate && !(field_is(DSI "/enabled", "disabled") && field_is(DSI "/dpms", "On") &&
+                      field_is("/sys/module/fajita_ams641rw/parameters/prepared", "0") &&
+                      field_is("/sys/module/fajita_ams641rw/parameters/enabled", "0")))
+        return;
+#else
+    if (!display_active())
+        return;
+#endif
     attempted = 1;
     int fb = open("/dev/fb0", O_RDWR | O_CLOEXEC | O_NOFOLLOW);
     int stride = fb_stride(fb);
     int ok = stride && startup_page(fb, stride);
+#ifdef FAJITA_FB_ACTIVATE
+    if (ok && activate && !display_active()) {
+        int error = fb_activate_current(fb);
+        ok = !error && display_active();
+        say("BOOT_FB activate=%d active=%d\n", error, ok);
+    } else if (ok) {
+        ok = display_active();
+        say("BOOT_FB already_active=%d\n", ok);
+    }
+#endif
     if (fb >= 0)
         close(fb);
     say("BOOT_LOGO readback=%d stride=%d ms=%ld\n", ok, stride, ms() - start);

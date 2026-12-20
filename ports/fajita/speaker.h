@@ -4,6 +4,13 @@
 #include <sound/asound.h>
 
 enum { FRAMES = 1024, CHANNELS = 2, SAMPLES = FRAMES * CHANNELS };
+#ifdef FAJITA_LINUX_739
+/* 7.3 Q6ASM requires whole 10 ms fragments. The PulseAudio reader keeps
+ * its 1024-frame blocks and ALSA queues complete hardware periods. */
+enum { PLAYBACK_PERIOD = 2 * (48000 / 100) };
+#else
+enum { PLAYBACK_PERIOD = FRAMES };
+#endif
 struct speaker {
     struct mixer *mixer;
     struct mixer_ctl *route;
@@ -17,13 +24,17 @@ struct speaker {
  * this kernel its sync_ptr fallback can commit a stale application offset.
  * Open/configure with TinyALSA but prepare only once and leave both ring
  * pointers with ALSA. A successful ioctl alone is not proof of progress. */
-static int transfer_period(struct pcm *pcm, unsigned long operation, int16_t *data) {
-    struct snd_xferi transfer = {.buf = data, .frames = FRAMES};
+static int transfer_frames(struct pcm *pcm, unsigned long operation, int16_t *data, unsigned frames) {
+    struct snd_xferi transfer = {.buf = data, .frames = frames};
     int rc;
     do {
         rc = ioctl(pcm_get_file_descriptor(pcm), operation, &transfer);
     } while (rc < 0 && errno == EINTR);
-    return !rc && transfer.result == FRAMES;
+    return !rc && transfer.result == frames;
+}
+
+static int transfer_period(struct pcm *pcm, unsigned long operation, int16_t *data) {
+    return transfer_frames(pcm, operation, data, FRAMES);
 }
 
 static int period(struct speaker *s, const int16_t *src, int volume) {
@@ -71,6 +82,19 @@ static int speaker_close(struct speaker *s, int rc) {
     if (s->pcm) {
         if (!rc)
             rc = silence(s, 4);
+#ifdef FAJITA_LINUX_739
+        /* A partial last period would never be submitted to the DSP. Only
+         * pad the silent tail. The active and muted frame counters are upstream. */
+        int remainder = s->written % PLAYBACK_PERIOD;
+        if (!rc && remainder) {
+            int16_t zeros[PLAYBACK_PERIOD * CHANNELS] = {0};
+            int pad = PLAYBACK_PERIOD - remainder;
+            if (!transfer_frames(s->pcm, SNDRV_PCM_IOCTL_WRITEI_FRAMES, zeros, pad))
+                rc = 8;
+            else
+                s->written += pad;
+        }
+#endif
         if (!rc) {
             amplifier_status();
             static int flows;
@@ -105,12 +129,20 @@ static int speaker_open(struct speaker *s) {
     if (!s->route || mixer_ctl_set_value(s->route, 0, 1) || mixer_ctl_get_value(s->route, 0) != 1)
         return speaker_close(s, 6);
     struct pcm_config config = {.channels = CHANNELS, .rate = 48000, .format = PCM_FORMAT_S16_LE,
-                                .period_size = FRAMES, .period_count = 8,
-                                .start_threshold = 8 * FRAMES};
+                                .period_size = PLAYBACK_PERIOD, .period_count = 8,
+                                .start_threshold = 8 * PLAYBACK_PERIOD};
     s->pcm = pcm_open(0, 2, PCM_OUT, &config);
     if (!s->pcm || !pcm_is_ready(s->pcm) ||
         ioctl(pcm_get_file_descriptor(s->pcm), SNDRV_PCM_IOCTL_PREPARE))
         return speaker_close(s, 7);
+#ifdef FAJITA_LINUX_739
+    struct snd_pcm_status initial = {0};
+    if (ioctl(pcm_get_file_descriptor(s->pcm), SNDRV_PCM_IOCTL_STATUS, &initial) ||
+        initial.state != SNDRV_PCM_STATE_PREPARED || initial.hw_ptr || initial.appl_ptr ||
+        initial.avail != 8 * PLAYBACK_PERIOD)
+        return speaker_close(s, 7);
+    dprintf(1, "AUDIO q6asm prepared=%lu period=%u\n", (unsigned long)initial.avail, config.period_size);
+#endif
     return silence(s, 8) ? speaker_close(s, 8) : 0;
 }
 

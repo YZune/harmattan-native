@@ -1,6 +1,45 @@
 #include "upload.h"
 #include "handoff.h"
 
+#ifdef FAJITA_LINUX_739
+static void check_ime_damage(Window im, XEvent notice) {
+    assert(ime.window == im && ime.damage && !errors);
+    collect_ime();
+    unsigned before = ime.changes;
+    /* A compositor message queued before the redraw must stay available. */
+    notice.xclient.data.l[0] = 73;
+    assert(XSendEvent(client, swap_listener, False, NoEventMask, &notice));
+    GC gc = XCreateGC(client, im, 0, NULL);
+    XFillRectangle(client, im, gc, 5, 6, 100, 110);
+    XFreeGC(client, gc);
+    XSync(client, False);
+    XSync(watch, False);
+    collect_ime();
+    assert(ime.changes > before && ime.pending);
+    XEvent e;
+    assert(XCheckTypedWindowEvent(watch, swap_listener, ClientMessage, &e));
+    assert(e.xclient.data.l[0] == 73 && e.xclient.message_type == swap_message);
+
+    const long tick = 123456000;
+    ime.changed = tick / 1000;
+    assert(ime_budget(tick + 1200, tick) == 10800);
+    assert(!ime_budget(tick + 1300, tick));
+    ime.pending = 1;
+    assert(ime_budget(tick + 1200, tick - 10000) == 800);
+    ime.pending = 1;
+    assert(!ime_budget(tick + 12000, tick + 7000));
+    ime.pending = 1;
+    assert(!ime_budget(tick - 100, tick - 200));
+    ime.pending = 1;
+    assert(!ime_budget(tick + 500, tick - 12000));
+    ime.pending = 1;
+    ime.changed = UINT32_MAX;
+    if (sizeof(long) == 8)
+        assert(ime_budget(4294967296500L, 4294967296000L) == 10500);
+    puts("PASS input damage, pending swap, single wait and asynchronous redraw limit");
+}
+#endif
+
 /* A second connection owns the redirect and the lock window. The display
  * bridge must never restack, take focus, or synthesise its own swipe. */
 static void check_observer(void) {
@@ -54,6 +93,9 @@ static void check_observer(void) {
      * visible clip. Give the keyboard a distinct, asymmetric outline. */
     Window im = make_window("meego-im-uiserver", CANVAS_W, CANVAS_H, 0x555555);
     assert(im == keyboard);
+#ifdef FAJITA_LINUX_739
+    check_ime_damage(im, notice);
+#endif
     XRectangle visible = {535, 1, 315, 475};
     XShapeCombineRectangles(client, im, ShapeBounding, 0, 0, &visible, 1, ShapeSet, Unsorted);
 #ifdef KEYBOARD_STRESS
@@ -82,6 +124,13 @@ static void check_observer(void) {
     XSync(client, False);
     inspect();
     assert(!keyboard);
+#ifdef FAJITA_LINUX_739
+    assert(!ime.damage && !ime.pending && !errors);
+    /* Simulate disappearance after XQueryTree, before registration. */
+    watch_ime(im);
+    assert(ime.gone && !ime.damage && !ime.window && !ime.request && !errors);
+    puts("PASS input surface destroyed before release and before registration");
+#endif
     int channel[2], wake;
     assert(!socketpair(AF_UNIX, SOCK_STREAM, 0, channel));
     assert(dup2(channel[0], 0) == 0);

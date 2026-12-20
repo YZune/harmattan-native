@@ -21,6 +21,8 @@ def main():
     ap.add_argument('--xkbdir', type=Path)
     ap.add_argument('--library-dir', type=Path, help='non-system X11 library directory for this test')
     ap.add_argument('--sanitizers', action='store_true')
+    ap.add_argument('--linux-739', action='store_true',
+                    help='check the 7.3.9 input surface and frame budget')
     ap.add_argument('--keyboard-stress', action='store_true',
                     help='exercise 2048 keyboard shape transitions without changing focus')
     ap.add_argument('--lock-stress', action='store_true',
@@ -43,6 +45,8 @@ def main():
     with tempfile.TemporaryDirectory(prefix='fajita-x11-') as work:
         root = Path(work)
         options = ['-fsanitize=address,undefined'] if args.sanitizers else []
+        if args.linux_739:
+            options.append('-DFAJITA_LINUX_739=1')
         if args.keyboard_stress:
             options.append('-DKEYBOARD_STRESS=1')
         if args.lock_stress:

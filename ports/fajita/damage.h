@@ -7,6 +7,10 @@ static Display *watch;
 static Damage damage;
 static int damage_type, idle_skips, display_reads;
 static long resync;
+enum { ASYNC_REDRAW_MS = 12 };
+#ifdef FAJITA_LINUX_739
+#include "ime_damage.h"
+#endif
 #ifdef WITH_MCOMPOSITOR
 static Window swap_listener;
 static Atom swap_message;
@@ -87,6 +91,9 @@ static void observe_swap(const XClientMessageEvent *event) {
 #endif
 
 static void stop_damage(void) {
+#ifdef FAJITA_LINUX_739
+    watch_ime(None);
+#endif
     if (damage)
         XDamageDestroy(watch, damage);
     damage = None;
@@ -119,6 +126,12 @@ static int start_damage(void) {
     XSelectInput(watch, swap_listener, PropertyChangeMask);
     XSetSelectionOwner(watch, swap_message, swap_listener, CurrentTime);
     if (!swap_listener || XGetSelectionOwner(watch, swap_message) != swap_listener) {
+        stop_damage();
+        return 0;
+    }
+#endif
+#ifdef FAJITA_LINUX_739
+    if (!XQueryExtension(watch, DAMAGE_NAME, &ime.opcode, &base, &ime.error_base)) {
         stop_damage();
         return 0;
     }
@@ -190,6 +203,12 @@ static int need_frame(long now, int forced) {
 #endif
             if (e.type != damage_type)
                 continue;
+#ifdef FAJITA_LINUX_739
+            if (ime_event(watch, &e, NULL)) {
+                record_ime(&e);
+                continue;
+            }
+#endif
             const XDamageNotifyEvent *event = (const XDamageNotifyEvent *)&e;
             if (event->damage == damage && event->drawable == root)
                 dirty = 1;

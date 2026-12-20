@@ -1,6 +1,7 @@
 /* Exercise the EGL image lifetime and pixel reader on real X11.
  * Stub just the GL calls and EGL types to run without a host GPU. */
 #include "../gles_wire.h"
+#include "../egl_client.h"
 #include "../texture_rows.h"
 
 typedef unsigned GLenum, EGLenum;
@@ -14,7 +15,23 @@ enum {
     EGL_NATIVE_PIXMAP_KHR, EGL_IMAGE_PRESERVED_KHR, GL_TEXTURE_2D, GL_TEXTURE0
 };
 #define EGL_NO_IMAGE_KHR NULL
-static int error;
+/* Exercise the client guard, including cleanup on every error return.
+ * Only the EGLImage entry points run in this fixture. They do not nest. */
+static pthread_mutex_t image_mutex = PTHREAD_MUTEX_INITIALIZER;
+static _Thread_local int image_locked, error;
+void gles_lock(void) {
+    assert(!image_locked && !pthread_mutex_lock(&image_mutex));
+    image_locked = 1;
+}
+void gles_unlock(void) {
+    assert(image_locked);
+    image_locked = 0;
+    assert(!pthread_mutex_unlock(&image_mutex));
+}
+static void egl_error(EGLint code) {
+    assert(image_locked);
+    error = code;
+}
 static char group;
 static unsigned serial;
 static Display *display;
@@ -374,6 +391,7 @@ static void check_upload(void) {
     assert(image && last_img_ctx == 1);
     glEGLImageTargetTexture2DOES(GL_TEXTURE_2D, image);
     assert(eglDestroyImageKHR(d, image) && !gl_slot && !images);
+    assert(!image_locked);
     XSync(d, False);
     assert(!errors);
     puts("PASS EGL live native pixmap, alpha and final repaint during EGL upload");

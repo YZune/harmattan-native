@@ -42,6 +42,8 @@ On the test handset with the new driver, a person confirmed two launches from Fi
 
 ## Offline build
 
+The default desktop uses 6.16.7-sdm845. The optional [Linux 7.3.9 RAM build](linux739.md) has reached the original PR1.3 desktop on the paired 6T. See the device results and remaining checks before using it.
+
 Run commands from the repository root. Provide Python 3.12 or newer, Clang and lld for both AArch32 and AArch64, llvm-readelf, ARM64 compiler-rt builtins, debugfs, zstd, cpio, bsdtar with 7-Zip support and a trusted liblzo2. Use `HARMATTAN_ARMEL_CLANG`, `FAJITA_BUILTINS` and `HARMATTAN_DEBUGFS` to select tools as needed. The build toolchain is independent of the installed phone OS.
 
 Prepare the firmware and Qt SDK installer listed in [original media](../../docs/guest-inputs.md). Here the installer is only an archive. Set `LZO_LIBRARY` to the local LZO shared library and `APK_SOURCE` to a local package directory. With no options, `collect_packages.py` prints the filenames and SHA-256 digests. It accepts a mirror hierarchy, flat original APK filenames or the cache names in the input lock. Use the locked Alpine and postmarketOS versions. Stop if an exact input is unavailable. Each output directory must be new.
@@ -105,6 +107,8 @@ python3 -B ports/fajita/tests/run_windows.py --sanitizers
 ```
 
 The second command also requires Xvfb, pkg-config and development files for X11, Xtst, Xcomposite, XDamage and Xext. It uses synthetic windows on a private local display without phone access.
+
+For the optional 7.3.9 bridge, repeat the Xvfb test with `--linux-739 --keyboard-stress --lock-stress --handoff-stress`. It also checks input window destruction, queued compositor notifications and the time available for a fresh keyboard frame.
 
 Use the [isolated UI checks](retail-ui.md) and [motion replay](mcompositor.md) with a separate private profile and one-use consent. They exercise the same original desktop. Ordinary sessions have no automated input, screenshots or Notes database extraction.
 

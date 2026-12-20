@@ -627,7 +627,20 @@ static int read_key_edges(Window target, unsigned long out[3]) {
  * Contacts' indicator fade. Fixed samples keep the original 30.8 s
  * schedule; lifecycle frames record Maliit's map, original 350 ms
  * slide animation, Contacts background transition and composited edges. */
+#ifdef FAJITA_LINUX_739
+static long keyboard_origin;
+static unsigned keyboard_scenes, keyboard_waits;
+
+static void inspect_keyboard(long now, long origin) {
+    static long last, worst;
+    static unsigned observations;
+    /* Window inspection can block after the loop clock was read. Timestamp
+     * the X11 observation itself, keeping the input schedule on its own clock. */
+    long begin_us = frame_us() - origin * 1000;
+    long elapsed = begin_us / 1000;
+#else
 static void inspect_keyboard(long elapsed) {
+#endif
     static unsigned sample, frame, book_frame, display_frame;
     static Window window;
     static int have_keys, have_book, have_display, painted, settled, book_dirty, book_settled;
@@ -637,6 +650,12 @@ static void inspect_keyboard(long elapsed) {
     static const unsigned long settled_book[3] = {0xe0e1e2, 0xe0e1e2, 0xe0e1e2};
     if (keyboard && keyboard != window) {
         window = keyboard;
+#ifdef FAJITA_LINUX_739
+        keyboard_origin = origin;
+        keyboard_until = now + 1000;
+        keyboard_scenes = keyboard_waits = 0;
+        last = worst = observations = 0;
+#endif
         sample = frame = book_frame = display_frame = 0;
         have_keys = have_book = have_display = 0;
         painted = settled = book_dirty = book_settled = 0;
@@ -645,8 +664,19 @@ static void inspect_keyboard(long elapsed) {
     if (!window || front != CONTACTS_APP || elapsed > 35500)
         return;
     unsigned long keys[3] = {0, 0, 0}, book[3] = {0, 0, 0}, display[3] = {0, 0, 0};
+#ifdef FAJITA_LINUX_739
+    if (!settled) {
+        ++observations;
+        if (last && begin_us - last > worst)
+            worst = begin_us - last;
+        last = begin_us;
+    }
+#endif
     int has_keys = read_key_edges(window, keys);
     int has_book = read_key_edges(win[front], book);
+#ifdef FAJITA_LINUX_739
+    long end_us = frame_us() - origin * 1000;
+#endif
     memcpy(&display[0], previous + 4 * (553 * WIDTH + 472), sizeof(unsigned));
     memcpy(&display[1], previous + 4 * (611 * WIDTH + 471), sizeof(unsigned));
     memcpy(&display[2], previous + 4 * (536 * WIDTH + 470), sizeof(unsigned));
@@ -656,6 +686,10 @@ static void inspect_keyboard(long elapsed) {
         if (has_keys && (!have_keys || memcmp(keys, last_keys, sizeof keys))) {
             memcpy(last_keys, keys, sizeof keys);
             have_keys = 1;
+#ifdef FAJITA_LINUX_739
+            printf("WM key_clock=%u loop=%ld begin_us=%ld end_us=%ld\n",
+                   frame, now - origin, begin_us, end_us);
+#endif
             printf("WM key_frame=%u ms=%ld keys=%08lx,%08lx,%08lx\n",
                    frame++, elapsed, keys[0], keys[1], keys[2]);
             if (!painted && (keys[0] || keys[1] || keys[2]) &&
@@ -666,6 +700,11 @@ static void inspect_keyboard(long elapsed) {
             }
             if (!settled && !memcmp(keys, settled_keys, sizeof keys)) {
                 settled = 1;
+#ifdef FAJITA_LINUX_739
+                keyboard_until = 0;
+                printf("WM key_reads=%u longest_us=%ld scenes=%u waits=%u\n",
+                       observations, worst, keyboard_scenes, keyboard_waits);
+#endif
                 printf("WM key_settled ms=%ld keys=%08lx,%08lx,%08lx\n",
                        elapsed, keys[0], keys[1], keys[2]);
             }
@@ -702,6 +741,24 @@ static void inspect_keyboard(long elapsed) {
            book[0] & 0xffffff, book[1] & 0xffffff, book[2] & 0xffffff,
            display[0], display[1], display[2]);
 }
+#ifdef FAJITA_LINUX_739
+static void inspect_waiting_keyboard(long now) {
+    if (now < keyboard_until && front == CONTACTS_APP) {
+        ++keyboard_waits;
+        inspect_keyboard(now, keyboard_origin);
+    }
+}
+
+static void observe_keyboard_scene(void) {
+    if (!keyboard_until || front != CONTACTS_APP)
+        return;
+    long now = msec();
+    if (now < keyboard_until) {
+        ++keyboard_scenes;
+        inspect_keyboard(now, keyboard_origin);
+    }
+}
+#endif
 #endif
 
 #if defined(SETTINGS_CHECK) || defined(PROBE_DENSITY) || defined(PROBE_RASTER)
@@ -746,7 +803,11 @@ static void ui_check(long now) {
     static long offset;
     long elapsed = now - ready - offset;
 #ifdef DESKTOP_CHECK
+#ifdef FAJITA_LINUX_739
+    inspect_keyboard(now, ready + offset);
+#else
     inspect_keyboard(elapsed);
+#endif
 #endif
     static unsigned step;
     static enum role expected = DESKTOP;

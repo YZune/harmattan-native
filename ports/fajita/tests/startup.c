@@ -1,5 +1,6 @@
 #define _POSIX_C_SOURCE 200809L
 #include <assert.h>
+#include <errno.h>
 #include <stdio.h>
 #include "../startup_pixels.h"
 #include "../startup_signal.h"
@@ -7,22 +8,38 @@
 struct fb_var_screeninfo {
     unsigned xres, yres, bits_per_pixel, xoffset, yoffset;
     struct { unsigned offset; } red, green, blue;
+    unsigned activate;
 };
 struct fb_fix_screeninfo { unsigned line_length, smem_len; };
-enum { FBIOGET_VSCREENINFO, FBIOGET_FSCREENINFO };
-static struct fb_var_screeninfo var = {W,H,32,0,0,{16},{8},{0}};
+enum { FBIOGET_VSCREENINFO, FBIOGET_FSCREENINFO, FBIOPUT_VSCREENINFO };
+enum { FB_ACTIVATE_NOW = 0, FB_ACTIVATE_FORCE = 128 };
+static struct fb_var_screeninfo var = {W,H,32,0,0,{16},{8},{0},0};
 static struct fb_fix_screeninfo fix;
+static int commits, fail_commit;
 static int ioctl(int fd, int request, void *buf) {
-    if (fd != 3)
+    if (fd != 3) {
+        errno = EBADF;
         return -1;
+    }
     if (request == FBIOGET_VSCREENINFO)
         memcpy(buf, &var, sizeof var);
+    else if (request == FBIOPUT_VSCREENINFO) {
+        struct fb_var_screeninfo expected = var;
+        expected.activate = FB_ACTIVATE_NOW | FB_ACTIVATE_FORCE;
+        assert(!memcmp(buf, &expected, sizeof expected));
+        commits++;
+        if (fail_commit) {
+            errno = EIO;
+            return -1;
+        }
+    }
     else {
         assert(request == FBIOGET_FSCREENINFO);
         memcpy(buf, &fix, sizeof fix);
     }
     return 0;
 }
+#define FAJITA_FB_ACTIVATE 1
 #include "../fb_layout.h"
 
 static unsigned char rgb[WIDTH * HEIGHT * 3];
@@ -83,6 +100,10 @@ int main(void) {
             }
     }
     assert(!fb_stride(-1) && !fb_stride(4));
+    assert(fb_activate_current(-1) == EBADF && !commits);
+    assert(!fb_activate_current(3) && commits == 1);
+    fail_commit = 1;
+    assert(fb_activate_current(3) == EIO && commits == 2);
     --fix.smem_len;
     assert(!fb_stride(3));
     fix.smem_len += 1 + H*4;
@@ -93,8 +114,10 @@ int main(void) {
     fix.line_length = W*4;
     var.red.offset = 0;
     assert(!fb_stride(3));
+    assert(fb_activate_current(3) == EINVAL && commits == 2);
     var.red.offset = 16;
     var.yoffset = 1;
     assert(!fb_stride(3));
+    assert(fb_activate_current(3) == EINVAL && commits == 2);
     puts("PASS MPI still, rotation, scale, padding and 6T framebuffer bounds");
 }

@@ -16,6 +16,9 @@ static int accel_device(void) {
         snprintf(path, sizeof path, "/sys/class/input/input%d/event%d", i, i);
         if (access(path, F_OK))
             return 0;
+#ifdef FAJITA_LINUX_739
+        dprintf(1, "DSP accelerometer=input%d/event%d\n", i, i);
+#endif
         snprintf(path, sizeof path, "/sys/class/input/input%d/poll", i);
         snprintf(node, sizeof node, "/dev/input/event%d", i);
         return !chown(node, 0, 1000) && !chmod(node, 0640) &&
@@ -50,8 +53,10 @@ static pid_t sensor_child(char *const args[], int events) {
 static pid_t sensor_rpc, sensor_reader;
 
 static void start_sensors(void) {
+#ifndef FAJITA_LINUX_739
     if (!modules("sensors"))
         return;
+#endif
     for (int i = 0; i < 100; ++i) {
         if (remote_is(FW "slpi.mbn", "running") && !access(SDSP, F_OK)) {
             if (!accel_device() || chown(SDSP, 0, 1001) || chmod(SDSP, 0660) ||

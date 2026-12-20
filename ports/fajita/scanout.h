@@ -203,8 +203,8 @@ static int cpu_write(struct rows rows, int check) {
     return !check || readback(frame);
 }
 
-/* Reap ready work. Only sleep to make room, to check exact pixels or at a
- * measurement/exit boundary. The newest CPU shadow survives a lost device. */
+static void wait_for_slot(void);
+/* Reap ready work. The newest CPU shadow survives a lost device. */
 static int retire_frames(unsigned keep) {
     if (output.failed)
         return 0;
@@ -217,7 +217,7 @@ static int retire_frames(unsigned keep) {
             }
             long start = frame_us();
             do {
-                pthread_cond_wait(&output.changed, &output.mutex);
+                wait_for_slot();
             } while (output.retired == output.completed);
             totals.block_us += frame_us() - start;
         }
@@ -335,4 +335,49 @@ static int show(struct rows rows, int check, long source) {
     pthread_cond_signal(&output.changed);
     pthread_mutex_unlock(&output.mutex);
     return !check || retire_frames(0);
+}
+
+/* A full FIFO can leave a third, already stale scene in the CPU shadow.
+ * On 7.3.9 wait for a slot before acquiring the next X image. Keep charging
+ * the wait to block_us and the entire source read to frame age. */
+static int prepare_source_read(int drain) {
+#ifdef FAJITA_LINUX_739
+    return retire_frames(drain ? 0 : FRAME_SLOTS - 1);
+#else
+    return retire_frames(drain ? 0 : FRAME_SLOTS);
+#endif
+}
+
+#if defined(FAJITA_LINUX_739) && defined(DESKTOP_CHECK)
+static long keyboard_until;
+static void inspect_waiting_keyboard(long now);
+#endif
+
+static void wait_for_slot(void) {
+#if defined(FAJITA_LINUX_739) && defined(DESKTOP_CHECK)
+    /* A full queue can stall the Desktop observer for an entire animation
+     * tick. Keep sampling the two X clients while the writer finishes. */
+    if (keyboard_until && frame_us() / 1000 < keyboard_until) {
+        struct timespec end;
+        if (!clock_gettime(CLOCK_REALTIME, &end)) {
+            end.tv_nsec += 2000000;
+            if (end.tv_nsec >= 1000000000) {
+                ++end.tv_sec;
+                end.tv_nsec -= 1000000000;
+            }
+            int rc = pthread_cond_timedwait(&output.changed, &output.mutex, &end);
+            if (!rc)
+                return;
+            if (rc == ETIMEDOUT) {
+                if (output.retired == output.completed) {
+                    pthread_mutex_unlock(&output.mutex);
+                    inspect_waiting_keyboard(frame_us() / 1000);
+                    pthread_mutex_lock(&output.mutex);
+                }
+                return; /* retire_frames rechecks completion with the mutex held. */
+            }
+        }
+    }
+#endif
+    pthread_cond_wait(&output.changed, &output.mutex);
 }

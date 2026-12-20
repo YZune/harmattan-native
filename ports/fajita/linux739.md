@@ -1,0 +1,104 @@
+# Linux 7.3.9 for the paired OnePlus 6T
+
+[简体中文](linux739.zh-CN.md) · [Offline build](README.md#offline-build) · [Input lock](inputs.json)
+
+**Experimental RAM build. The original desktop runs. L4 acceptance is incomplete.** The default and the installed system stay on the 6.16.7 path. Only an explicit `--linux-739 DIR` selects the new kernel, DTB and matching modules. This option requires the paired offline PR1.3 desktop. It excludes standalone and installation targets, storage tests, wireless and modem tests, USB networking and alternate panel or kernel modules. A power rehearsal can only receive its system package over USB.
+
+## Reproduce offline
+
+Use the [existing private inputs](README.md#offline-build), [hardware cache](hardware.md#build-and-verify) and [Mesa prefix](mcompositor.md#prepare-the-private-driver). Keep the original kernel APK and 6.16.7 source archive for the starting configuration, haptics and TFA9894 drivers. Put these additional files in `LINUX_INPUTS` with their original names.
+
+- [linux-sdm845-7.3.7-r0.tar.gz](https://gitlab.com/sdm845-mainline/linux/-/archive/sdm845-7.3.7-r0/linux-sdm845-7.3.7-r0.tar.gz) at commit `3910829c2102a2067abc65767164961aeed2d016`
+- [patch-7.3.7-8.xz](https://cdn.kernel.org/pub/linux/kernel/v7.x/incr/patch-7.3.7-8.xz) and [patch-7.3.8-9.xz](https://cdn.kernel.org/pub/linux/kernel/v7.x/incr/patch-7.3.8-9.xz) from kernel.org
+
+Use macOS arm64, Apple Clang 21, GNU Make 4.4.1, OpenSSL 3, the same native SDK and the Chromium LLVM 24.0.0git bin directory at LLVM revision `e063be79adf127cce301fe5948273102a33012b6`. Run from the repository root with a fresh output directory. The builder checks the source files, embedded configuration, kernel, board data, archive and 54 modules against the additional `linux739` section. It never updates the lock.
+
+```sh
+P=ports/fajita
+python3.12 -B "$P/build_linux739.py" --inputs "$LINUX_INPUTS" \
+  --kernel-apk "$D/packages/kernel.apk" --old-source "$SDM_SOURCE" \
+  --make "$GNUMAKE" --native "$NATIVE_SDK" --llvm "$LLVM_BIN" --out "$D/k739"
+python3.12 -B "$P/build.py" --linux-739 "$D/k739/bundle" \
+  --rootfs "$D/retail/retail-rootfs.ext4" --packages "$D/packages" --hardware "$D/hw-cache" \
+  --power-context "$D/headers" --touch-context "$D/headers" --chinese --parallel-xz \
+  --mcompositor "$D/mesa/install/usr" --xorg-inputs "$DUMMY_INPUTS" \
+  --panel-usb "$PANEL_USB_ID" --session-seconds 150 --motion-check --out "$D/motion739"
+python3.12 -B "$P/verify.py" "$D/motion739" --rootfs "$D/retail/retail-rootfs.ext4" --check-shader
+```
+
+The [builder](build_linux739.py) keeps ARM32 compatibility, 4 KiB pages, the AMS641RW panel path, touch limits, firmware names and the adapted haptics driver. USB starts in peripheral mode. The audio module list loads SoundWire and the shared WCD driver before the WCD934x codec. The original applications, compositor and Nokia Swipe stay unchanged.
+
+The RAM configuration enables `TASK_DELAY_ACCT` to retain `SCHED_INFO` without KVM. The builder checks the resulting configuration. This lets `--threads` read per-thread runtime, run queue delay and timeslice counts from `schedstat`.
+
+## Sensors, audio and CPU wakeups
+
+The original InputDevAdaptor reads the accelerometer at `eventN` and controls its sampling interval at `inputN/poll`. Both indices must match and must be below 16. With the audio modules loaded first, some runs showed a running SLPI but no sensor clients, followed by a landscape User Guide. Load the accelerometer before ASoC can allocate jack devices. Start the readers at the usual point after the DSP services are available. Verify the module order and the matching sysfs and evdev numbers, then require the original SSC, Qt and ContextKit checks.
+
+The first build with a registered sound card reported a broken PCM pipe during startup. The newer TFA driver also lacks the two status files used to verify the amplifier. The [TFA9894 adapter](tfa739.py) builds the previously tested codec from the locked 6.16.7 board source with 7.3.9 GPIO and ASoC APIs. Only the original firmware and DSP state readers remain in its debug directory, both read-only. The adapter omits the raw register files and calibration commands. The original speaker profile, 48 kHz stereo stream and volume limiter stay unchanged.
+
+[Q6ASM now requires 10 ms alignment](https://cos.googlesource.com/third_party/kernel/%2B/5e50bbab20757668e8f63459d237c39fe5cc5054). A request for 1,024 frames per period produced 1,440 frames on the phone. With eight periods ALSA reported 11,520 available frames. After the first 1,024-frame write it reported 10,496 free frames, a hardware pointer of zero and an underrun. The [speaker driver](speaker.h) requests 960 frames per period and checks that the prepared ring holds 7,680 frames. It pads only the tail after playback so the DSP can consume the final period. PulseAudio and the replay counters keep their 1,024-frame blocks. Check both hardware and application pointers as well as the original progress, drain and interruption tests.
+
+Keep ADSP, SLPI and CDSP firmware names under `qcom/sdm845/oneplus6/`. The pinned [pd-mapper 1.0](https://github.com/linux-msm/pd-mapper/blob/v1.0/pd-mapper.c#L220-L260) scans the parent directories of all registered remote processors for service descriptions. Even the CDSP name matters when the RAM package carries no CDSP firmware. The build checks all three names in the compiled DTB. Verify the sound card, mixer, original PulseAudio peer, amplifier status and PCM progress separately.
+
+In paired desktop diagnostics, the 7.3.9 menu governor took 1,288 ms from the first keyboard map to the settled image. A temporary 200 μs CPU wake latency request reduced this to 536 ms. The request closed after ten seconds. The regular build uses the TEO governor to account for short wake intervals. It keeps deep idle states, CPU frequencies and thermal controls available. The regular build has no diagnostic latency request or IME affinity rule.
+
+## Startup movie
+
+In two replays the original film produced 100 different images in 4,127 ms but the sink submitted 102 images. The samples from frame 25 onward were one frame early. The pinned [XImage sink 0.10.34](https://gstreamer.freedesktop.org/src/gst-plugins-base/gst-plugins-base-0.10.34.tar.bz2) can redraw its last buffer on an X11 Expose or ConfigureNotify event independently of playback. See `gst_ximagesink_handle_xevents` in `sys/ximage/ximagesink.c`.
+
+Two separate diagnostic builds queued one local Expose on the sink connection. With the old setting the event thread resubmitted the first picture 1 ms after the event. All six probes matched the two failed runs. With `handle-expose` off the event arrived without a second redraw. All 100 pictures matched. This reproduces the failure pattern. Neither earlier run recorded the actual event.
+
+On 7.3.9 only, the [MPI adapter](mpi-compat.c) disables that automatic redraw for the fixed-size startup window retained by the compositor. Read the setting back from the sink. Require exactly 101 submissions including preroll, the same timed pixel samples, audio drain and a clean end of stream. Keep the original player, decoded frames and playback clock. Video playback elsewhere is unchanged. The local event and thread tracing are absent from normal builds.
+
+## Desktop replay timing
+
+One 40-image replay recorded two different Maliit source samples at 30,495 ms. The eight nearby active-page intervals were 16,417 to 17,001 μs. The run failed the existing keyboard timing check. In a separate diagnostic the X11 read started up to 9.24 ms after the loop timestamp. This identifies a source of timing error but cannot recover the original sample times.
+
+On 7.3.9 only, the isolated [Desktop observer](ui_check.h) reads the monotonic clock at the keyboard observation and records the loop time and both ends of each changed source read in microseconds. The [verifier](linux739.py) checks order, non-overlap, correspondence with the millisecond log and the original first-paint and settle limits from the earlier loop timestamp. The input schedule, fixed samples, animation and compositing checks are unchanged.
+
+A later run measured two different source reads only 1,004 μs apart. A display swap can wake the observer late in one source frame and early in the next. During keyboard entry the replay now limits each idle poll to 2 ms until the keyboard settles or one second elapses. The next display deadline stays in place. The log includes the number of reads and the longest interval. Every changed sample still goes through the original checks.
+
+The second Expose diagnostic failed a separate keyboard check. A 13 ms composite hold had only 6 ms of support from the recorded sources. At the time [the bridge](bridge.c) could wait for a free scanout slot after reading a changed X11 scene while the clients kept painting. The replay now also samples the source windows immediately after updating the CPU copy of the scene. It counts these observations separately. Keep the original loop samples, all eight fixed samples and the checks for every display hold. These times describe the observed X11 scene. The active-page trace measures display updates independently.
+
+With slot allocation moved before the read, one replay observed the first dark keyboard edge in the composite but missed its source during a gap of almost 20 ms. The 7.3.9 Desktop observer also wakes during the [queue wait](scanout.h) at 2 ms intervals during keyboard entry. Release the queue mutex before querying X11 and recheck completion after reacquiring it. Count these samples separately and include the entire interval in the blocking time. Other modes still wait on the normal completion signal.
+
+## Input surface updates
+
+In a later replay, the first dark edge lasted 13 ms in the source window. The display reader saw the scenes on either side of it. A separate diagnostic recorded three edge pixels from each original compositor swap, the input window's XDamage timestamps and the display trace. Contacts can finish a background update after the keyboard changes. Waiting for the next swap alone can still deliver the older scene. In one trial with an 8 ms budget, the swap containing the new keyboard edge finished about 9.4 ms after the input update, after the display reader had requested the image.
+
+The 7.3.9 [display reader](bridge.c) watches the original input window through [XDamage](ime_damage.h). With one frame in flight it uses the existing 12 ms asynchronous touch redraw deadline, measured from the earlier of the input update and the last flip. It waits at most once per update. An empty queue, active touch and forced readbacks skip the wait. The report records changes, waits, budget and elapsed time. Frame age includes the wait. The interactive RAM desktop and the isolated replay use the same scheduling conditions, independent of pixel colours, foreground application and test steps. The original window contents, focus, input region and animation are unchanged.
+
+## Gallery replay
+
+The original Gallery sorts by creation time. Seven factory photos without an embedded date share the same timestamp. In two replays different pairs traded places, including a pair whose cropped pixels matched the opposite references exactly. See the [existing ordering issue](desktop.md). In 7.3.9 Desktop replays only, [copy the photos into tmpfs](gallery_seed.h) with three dated files between successive members of that group. Preserve the directory order within each group, every file and its modification time. Leave Tracker and Gallery unchanged.
+
+After the replay, query Tracker for the names, distinct resource IDs and creation times of the seven photos. All seven must still report `2011-11-09T14:15:53Z`. Keep the complete 30-name metadata check and all six Gallery pixel comparisons. The copy order reduces the chance of ties being indexed out of order. It does not give the original app a secondary sort key.
+
+## Display bring-up
+
+The Darwin RELR probe now targets arm64 Linux. The initial arm64 image header declared 42.25 MiB. With RELR and the current configuration it declares 35.5625 MiB. The new kernel also needs a few board-specific changes.
+
+- Build the QCOM REFGEN regulator into the kernel so the DSI host can bind before the USB payload arrives. Check both the embedded configuration and the built-in module list.
+- Keep the 6.16.7 parent clock policy on both SDM845 pixel clocks. Enabling the parent during clock registration can request a DSI PLL lock before the host has powered the PHY.
+- Build the separate Adreno dependency table only for the A8xx firmware interface that consumes it. The A630 retains its v1 interface, frequencies, rail votes and bandwidth requests.
+- In [early display setup](startup_fb.h), keep the VT in graphics mode. If the connected panel is still idle, write and check the original logo, then submit the mode already reported by DRM fbdev once. Check the mode, pixel format and driver state first. An already active panel needs no commit. Both paths require the usual panel, DCS and readback checks.
+
+## Scanout queue
+
+One Motion replay had an 18 ms Home flip interval at P95 but its P95 frame age was 36 ms, over the 34 ms limit. In the full trace, 120 X11 reads finished while both previous frames were still awaiting completion. Avoid holding a third image in the CPU copy. On 7.3.9 the [display bridge](bridge.c) now waits for a free [scanout slot](scanout.h) before reading the next scene. Keep the FIFO, both GPU slots, the input schedule and all presentation checks. Charge the wait to queue blocking time. Frame age still covers the entire source read through completion of the matching flip.
+
+In a separate Motion diagnostic the Home interval remained 18 ms at P95, P95 age was 26 ms and blocking accounted for 0.17% of the pan. All 183 pan frames matched their active pages. For each replay with a trace, [verify](linux739.py) that page n has completed by the end of the X11 read for page n+2. The [host test](tests/scanout.c) holds a framebuffer write until the producer waits for space. It also checks that readback drains both slots on both kernels.
+
+## Device status
+
+On 20 December 2026 the paired 6T passed four consecutive Desktop replays of the Chinese PR1.3 session from RAM. The original `mcompositor` loaded Nokia Swipe in the same process and used the FD630 renderer. The four runs produced 160 screenshots, 180 readbacks and 7,781 page flips. The keyboard settled in 536–538 ms. Motion and Apps also passed. Across these six runs the verifier checked 244 screenshots, 274 readbacks and 11,154 page flips. Each timed boot returned to fastboot with both slot states unchanged.
+
+Settings stopped at the idle check after selecting the 15-second dim timeout. In three separate diagnostics MCE reported dim and bright together, then standby 51–55 seconds after release. The check ran at about 27 seconds. An earlier 6.16.7 replay also missed this check. In a fresh 6.16.7 control the clock appeared after 23.365 seconds but the single-tap capture was black. Both kernels reported a covered proximity sensor during the comparison. The cause remains open.
+
+Separate diagnostics also recorded a 7.477 ms gap between keyboard source reads and intermittent failures to match the first movie frame to a display update. These runs failed the original checks. Power and the remaining application and hardware checks are outstanding. The results do not establish full functional parity or confirm visibility, human touch, sound or vibration in person.
+
+An earlier 7.3.9 build received fastboot acknowledgement. The launcher observed no complete disconnect and return within 215 seconds and received no USB report. Read-only checks matched the paired phone and both slot states afterward. Preserve the evidence and do not retry that image. This does not establish kernel execution or explain the timeout.
+
+Another send failed before the launcher received an acknowledgement. Later builds confirmed native ARM32 execution, then panel binding, then the original Chinese desktop with Nokia Swipe. The first 40-frame desktop capture exhausted the 48 KiB report buffer after repeated DSI and GPU diagnostics. Its paired return passed, but the missing exit record disqualified the run. The driver changes above address the two diagnostics. Report limits and acceptance thresholds stay unchanged.
+
+Use a new image and profile for each [paired replay](mcompositor.md#paired-replay). Require the full [L4 matrix](README.md#validation-levels-and-evidence-reuse), including Motion, Desktop, Apps, Power and affected hardware. Verify a complete USB capture and paired return for each run. Confirm visible output, touch and haptics in person.

@@ -29,6 +29,7 @@ import desktop
 import rom
 from image import Tree, Entry, require, sha
 import packages
+import linux739
 from retail import Retail
 from toolchain import build_tools, check_elf, SRC
 
@@ -146,6 +147,8 @@ def verify_mode(tree, rid, device, keyboard, panel=False, *, standalone=False, u
 def create(args):
     os.umask(0o077)
     lock = json.loads((SRC/'inputs.json').read_text())
+    linux739.configure(args, lock)
+    ram_kernel = getattr(args, 'linux_739', None)
     if args.wifi and lock['vmlinuz'] == hardware.CRASHDUMP_KERNEL:
         require(all(getattr(args, target, None) is None for target in
                     ('standalone_a', 'standalone_b', 'self_contained')), hardware.RADIO_HOLD)
@@ -498,6 +501,9 @@ def create(args):
         flags.append('-DWITH_COMPANION=1')
     trial_plan = None
     init_flags = ('-DMYDOCS_CHECK=1',) if data_check else ()
+    if ram_kernel:
+        init_flags = ('-DFAJITA_FB_ACTIVATE=1',)
+        flags.append('-DFAJITA_LINUX_739=1')
     if data_source:
         storage = resident.mydocs_evidence(*data_source, companion_id)
         init_flags = ('-DMYDOCS_PIN="' + storage['pin'] + '"', '-DMYDOCS_CREATE=' + str(int(storage['create'])))
@@ -529,8 +535,9 @@ def create(args):
             tree.file('etc/nsswitch.conf', b'passwd: files\ngroup: files\nhosts: files dns\n')
     with tempfile.TemporaryDirectory(dir=out) as tmp:
         scratch = Path(tmp)
+        kernel_path = ram_kernel/'kernel.tar' if ram_kernel else args.packages/'kernel.apk'
         kernel, dtb = packages.prepare(args.packages, lock['packages'], scratch, tree,
-                                       resident_mode, desktop=retail_mode)
+                                       resident_mode, desktop=retail_mode, kernel=kernel_path)
         if args.panel_state:
             tree.file('fajita_panel_state.ko', args.panel_state.read_bytes(), 0o600)
         if args.ams641rw:
@@ -540,7 +547,7 @@ def create(args):
                 dtb = packages.mic_clock(dtb, lock)
             tree.file('fajita_ams641rw.ko', args.ams641rw.read_bytes(), 0o600)
         if args.hardware:
-            hardware.prepare(tree, args.hardware, args.packages/'kernel.apk', lock, scratch, wireless,
+            hardware.prepare(tree, args.hardware, kernel_path, lock, scratch, wireless,
                              desktop=retail_mode, usb_network=args.usb_network, modem_check=modem_check,
                              scan_only=scan_only or driver_only, connection_only=connection_only)
         retail = Retail(args.rootfs, scratch/'pr13', lock['retail_rootfs'])
@@ -727,6 +734,9 @@ def create(args):
             report['workload'] = True
     if review is not None:
         report['crash_review_utc'] = previous
+    if ram_kernel:
+        report['kernel_release'] = linux739.RELEASE
+        linux739.check_mode(report, lock['linux739'])
     with (out/'boot.img').open('xb') as f:
         f.write(data)
     require(image.file_sha(out/'boot.img') == report['sha256'], 'output changed')
@@ -745,6 +755,8 @@ def main():
                         help='use the host xz command for a faster, slightly larger XZ image')
     parser.add_argument('--xorg-inputs', type=Path, metavar='DIR',
                         help='verified display driver sources and headers (default PACKAGES/xorg)')
+    parser.add_argument('--linux-739', type=Path, metavar='DIR',
+                        help='use the locked 7.3.9 kernel and modules for the paired offline RAM desktop')
     parser.add_argument('--mcompositor', type=Path, metavar='PREFIX',
                         help='build the PR1.3 desktop using the verified Freedreno ES2 prefix (interactive haptics on by default)')
     parser.add_argument('--hardware', type=Path, metavar='CACHE',

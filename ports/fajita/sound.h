@@ -73,7 +73,7 @@ static int pump_pcm(int fd) {
     int quiet = 0;
     for (;;) {
         struct pollfd event = {fd, POLLIN, 0};
-        /* Keep several of the eight 1024-frame periods in reserve. */
+        /* Keep several of the eight playback periods in reserve. */
         int ready = poll(&event, 1, s.pcm ? 40 : 240);
         if (ready < 0 && errno == EINTR)
             continue;

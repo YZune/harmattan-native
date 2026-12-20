@@ -70,6 +70,9 @@ static void indicator_log(int renderer) {
         else if (!strcmp(line, "MPI error=1\n"))
             ++mpi_error;
         else if (gl_log_matches(line, "MPI layer=#") || gl_log_matches(line, "MPI wave_frame=#") ||
+#ifdef FAJITA_LINUX_739
+                 gl_log_matches(line, "MPI expose=#") ||
+#endif
                  gl_log_matches(line, "MPI watch=#") || gl_log_matches(line, "MPI decoder=#") ||
                  gl_log_matches(line, "MPI sink=#") || gl_log_matches(line, "MPI audio=#") ||
                  gl_log_matches(line, "MPI surface=# depth=#") ||

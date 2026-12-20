@@ -281,11 +281,16 @@ class SourceOnly(unittest.TestCase):
     def test_async_scanout(self):
         with tempfile.TemporaryDirectory() as tmp:
             exe = Path(tmp)/'scanout'
-            subprocess.run(['cc', '-std=c11', '-O2', '-pthread', '-Wall', '-Wextra', '-Werror',
-                            SRC/'tests/scanout.c', '-o', exe], check=True)
-            for mode in ('ok', 'cpu', 'timeout', 'mismatch', 'checked', 'submit', 'write', 'read'):
-                with self.subTest(mode=mode):
-                    subprocess.run([exe, mode], check=True, cwd=tmp, stdout=subprocess.PIPE, timeout=10)
+            ram = ['-DFAJITA_LINUX_739=1']
+            for flags in ([], ram, ram + ['-DDESKTOP_CHECK=1']):
+                subprocess.run(['cc', '-std=c11', '-O2', '-pthread', '-Wall', '-Wextra', '-Werror',
+                                *flags, SRC/'tests/scanout.c', '-o', exe], check=True)
+                modes = ['ok', 'cpu', 'timeout', 'mismatch', 'checked', 'submit', 'write', 'read', 'acquire']
+                if '-DDESKTOP_CHECK=1' in flags:
+                    modes.append('observe')
+                for mode in modes:
+                    with self.subTest(flags=flags, mode=mode):
+                        subprocess.run([exe, mode], check=True, cwd=tmp, stdout=subprocess.PIPE, timeout=10)
 
     def test_safe_input_lock(self):
         lock = json.loads((SRC/'inputs.json').read_bytes())

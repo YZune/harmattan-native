@@ -4400,5 +4400,235 @@
       "size": 248044,
       "source": "/usr/bin/drive-qml"
     }
+  },
+  "linux739": {
+    "sources": {
+      "linux-sdm845-7.3.7-r0.tar.gz": "f56d88a70e69e07b64b4adeceb1f70c9c5be944031f930558e2cfd084c76a04b",
+      "patch-7.3.7-8.xz": "21be144ee797490f60596f642ece112ee0b15f287bbcf3323fb68f0641982308",
+      "patch-7.3.8-9.xz": "d46074599e26a35fcf8b7490d3cb80b4206720061851f24d2eb5a619b61265f2"
+    },
+    "config": "f8a76bdc5427fb70e96ecccdc798781cb70f523f1bac324d6063dd91a85060b3",
+    "vmlinuz": "b8116c62e0efc09b0423e3435bc4e92e44289865b9fc363ca2a4d5000003366a",
+    "dtb": "c15f0385c6350f508d120f9184c240d12bfb3a22b94a0a1b9d80d0120a9b061a",
+    "panel_dtb": "456f4b994ec0e37b5775c4b2b0b57e5079cf2c562fd21f9b63e69b26082feddf",
+    "archive": "61e087ca890b7a963a8ed8130d7a792d464a81c64eae74e93f81b9a23d24f925",
+    "modules": {
+      "gpi.ko": {
+        "size": 49912,
+        "sha256": "e47e935b10ec5d4f810121a57c38e2c8bb0bb614785d906da74abddb9e2e2629"
+      },
+      "rmi_core.ko": {
+        "size": 87424,
+        "sha256": "12a4d67211358e4a363ff91014dee519dfddd1547868856176364f841db8257d"
+      },
+      "rmi_i2c.ko": {
+        "size": 14440,
+        "sha256": "2fb4fb75f064211130293edf5ccb13be6cb2359e9513dee9a9cbd33126eff0d2"
+      },
+      "bq27xxx_battery.ko": {
+        "size": 44080,
+        "sha256": "dc2dcdbc7ff3b766d6a26c5b50464a7a1bb1fdf56e003ee5253380e7afd7e75d"
+      },
+      "bq27xxx_battery_i2c.ko": {
+        "size": 24992,
+        "sha256": "76ae7802f1c5553e8d2e1c05ff936af03ecef90a4208c658fbfe8493e5591dc1"
+      },
+      "uinput.ko": {
+        "size": 25432,
+        "sha256": "d2481c5511ea02ed4d96efab79cdc921fc2522661ce4ab8bfcb74985fd86e614"
+      },
+      "algif_hash.ko": {
+        "size": 16336,
+        "sha256": "7f4d30172af4f47d67eccadc5d3164a0011afeba5c50bbea9229cc151ad5cf81"
+      },
+      "qcom-spmi-rradc.ko": {
+        "size": 19904,
+        "sha256": "4d021a24982e39cb03b65a4512d04b8dc2ac99bfdbe8d247149a032ed9066a29"
+      },
+      "qcom_smbx.ko": {
+        "size": 24608,
+        "sha256": "098972650366fb8e9f85e0284bd33120f2d66e87132f10d49640d1411b011552"
+      },
+      "qrtr.ko": {
+        "size": 69216,
+        "sha256": "f73339b3c728ba02d4ca1d9dcf2cfd2a258211388b846baf5781fe72a79c0e77"
+      },
+      "qrtr-smd.ko": {
+        "size": 8888,
+        "sha256": "7edee3be0f4485b25b2a8633de1d38c6c1937901915c4a59ee32536c512e422c"
+      },
+      "qcom_glink_smem.ko": {
+        "size": 11376,
+        "sha256": "b269637130482d117914406744305866059a6f89486f79019d86d081bc3db764"
+      },
+      "qcom_sysmon.ko": {
+        "size": 23728,
+        "sha256": "f3bed1b25266869fded86146bfd13f3335cc3a031d95db794e721ef76c954814"
+      },
+      "qcom_q6v5.ko": {
+        "size": 14536,
+        "sha256": "c6892a9da0cdb7b305ab51e100074b3f59ef99d9cb8a9ecc25952325211b829b"
+      },
+      "qcom_common.ko": {
+        "size": 18768,
+        "sha256": "e2af33feaf1c918bfc936744076e85c09ebae506824d026a61e9967df701155d"
+      },
+      "qcom_pil_info.ko": {
+        "size": 8352,
+        "sha256": "2c719a9ea7ffe766e3be56318c55145f5b6e93014bcda8d1fbd5991bd097d6d0"
+      },
+      "qcom_q6v5_pas.ko": {
+        "size": 78288,
+        "sha256": "c479a717bb78c618454181c0f4aa603b5fa39b84c245b02f148d09a1cf1388cc"
+      },
+      "lpasscc-sdm845.ko": {
+        "size": 10368,
+        "sha256": "9c10f2697995209d0ae40ee133a9cb925906ec9df0b25d1c4eaaf73ada4d2832"
+      },
+      "q6core.ko": {
+        "size": 13688,
+        "sha256": "aafbe4d15c2c2a819382242dc2e813074c7063fc923d90abc25a95b20ce892aa"
+      },
+      "q6afe.ko": {
+        "size": 29840,
+        "sha256": "924cfbfeb6adcbf279ca323f34f04670740126d0ae4c701bc35038c29322fc45"
+      },
+      "snd-q6dsp-common.ko": {
+        "size": 75176,
+        "sha256": "3929ed84836f7d0893e8e7d676317fb609beb151e12c77d282e7718e13565cb2"
+      },
+      "q6afe-dai.ko": {
+        "size": 105504,
+        "sha256": "d24d07a25b696f59e0c425552955c47373c12430bf7442f5b3de8fac4c47f4d8"
+      },
+      "q6afe-clocks.ko": {
+        "size": 12224,
+        "sha256": "739a2b58f22b1b3aa360f99aeaec23cd82f17fdc2d626aa6dde7b9d01375a8e1"
+      },
+      "q6asm.ko": {
+        "size": 35200,
+        "sha256": "e3be3097491fe71b35a0aedad3d6a343fc064e73a3f938106700a9eade85e3fb"
+      },
+      "q6adm.ko": {
+        "size": 18520,
+        "sha256": "4259f23df0868ef3432f4dc58cc7ff0a4d83858eaf8afd505b5064695d92d767"
+      },
+      "q6routing.ko": {
+        "size": 719800,
+        "sha256": "d1d4bffc9bf735b06d58eb4092547d28cc4b77c261ae0b6d0ab6adf106290d8f"
+      },
+      "q6asm-dai.ko": {
+        "size": 45880,
+        "sha256": "55f4ab3edd9088b703283c89fa401e0a469a4fb12b8388e7b732bcbcc9e0dc08"
+      },
+      "q6voice-common.ko": {
+        "size": 15264,
+        "sha256": "15fb31691ea75ce875cb0fb47fb74b0c57638bb941d7abcc6c7a2a52d10942ac"
+      },
+      "q6cvp.ko": {
+        "size": 11704,
+        "sha256": "f6302d4e53c49788edfed9acb6337b8f0f1f12c078ba8c63c36edb8bbc9cbe2e"
+      },
+      "q6mvm.ko": {
+        "size": 10632,
+        "sha256": "d7d2da0d8766c036fe9e7cc5509f5963ef95f60d258272caa47be7f8b134e7e4"
+      },
+      "q6cvs.ko": {
+        "size": 7352,
+        "sha256": "5406794b164fb9d06f5592d9ae086cd9c93a17966e8d14520e543aa6df186d29"
+      },
+      "q6voice.ko": {
+        "size": 13848,
+        "sha256": "900fb78287c7d7a8f9f021854e99d5ad16251d260de7594704dec8cdc8af05d6"
+      },
+      "q6voice-dai.ko": {
+        "size": 175528,
+        "sha256": "84878c7f601bf89f722286fdb5ab49412f81ee6ca890aa7ba32926f772f3e39f"
+      },
+      "slim-qcom-ngd-ctrl.ko": {
+        "size": 36608,
+        "sha256": "052f765ccb985825f06a5c86b71b93685eb671d57becc8ac8655998bebd7339a"
+      },
+      "regmap-slimbus.ko": {
+        "size": 6656,
+        "sha256": "df8795f503285fb1fab1dd963d925da2b724dabac8cbb63fc1e88cde66a4d27d"
+      },
+      "wcd934x.ko": {
+        "size": 13728,
+        "sha256": "10de1212f56cf73fab0b390d72ac350904b7171dbca12117d3d6154825706660"
+      },
+      "gpio-wcd934x.ko": {
+        "size": 9664,
+        "sha256": "e154d7b89e5a525c74b1775986a991d03c3901886cc41bdf761b1c5bf6620c32"
+      },
+      "snd-soc-wcd-mbhc.ko": {
+        "size": 35784,
+        "sha256": "5c799fc972e47c55c0e1cecca1cdacb9388772cb2bc9cb4ab9fb5f5c15119971"
+      },
+      "snd-soc-wcd-classh.ko": {
+        "size": 23936,
+        "sha256": "3c91c8bc15d233dcbf053049f8f751269bb35a767faa3531dfcdce81e8d667ed"
+      },
+      "soundwire-bus.ko": {
+        "size": 170488,
+        "sha256": "6b9e5182efbad8057f80fb67f9e26da7f7d1be4e3fb420fcfede1eb817760938"
+      },
+      "snd-soc-wcd-common.ko": {
+        "size": 10328,
+        "sha256": "a45cd91e25c3255f9eaa77e8e39bc3b019f056aae8a2f3eb452166d5f0e54c21"
+      },
+      "snd-soc-wcd934x.ko": {
+        "size": 380064,
+        "sha256": "d5ce4bf4f5ae08676a6a57569e21ac8f0964318173e8a13b050df493058ac7f1"
+      },
+      "snd-soc-tfa98xx.ko": {
+        "size": 307936,
+        "sha256": "8a5789f7df514b41e3694b169676c797d0514aeb610dfae25fe43c966b10e2ef"
+      },
+      "snd-soc-qcom-common.ko": {
+        "size": 20840,
+        "sha256": "18b26b04bc8bc38d55be5579e8764b95a6ea204ed6b044b3ea4fb968af97816e"
+      },
+      "snd-soc-qcom-sdw.ko": {
+        "size": 9120,
+        "sha256": "335fdb183f69b015e118979062c78e835dcc37782b60fc8a8dc62abb0aeb0fb7"
+      },
+      "snd-soc-rl6231.ko": {
+        "size": 10200,
+        "sha256": "1abddb6109bfa48a6c2b393d4786b83b74587492d27b6b5f06a77d9108cef276"
+      },
+      "snd-soc-rt5663.ko": {
+        "size": 114272,
+        "sha256": "18dcd65c2a1253574cd55cde6d254f3bbed5a5de092d45b4a2de87fe843c57d8"
+      },
+      "snd-soc-sdm845.ko": {
+        "size": 19264,
+        "sha256": "778f062c06f75562216c3654bbe1f5b777109d568d6487e2bd4aabf6e63007b0"
+      },
+      "fastrpc.ko": {
+        "size": 51312,
+        "sha256": "c2b5502cb83e8e6ce37ad883d630d6c9621b7307efd4c680e6897cbe14c50dd3"
+      },
+      "fajita_ams641rw.ko": {
+        "size": 22280,
+        "sha256": "4eb8092692e6f7f04ac6ba11e8463157924519a53fc4db5dbf46f1d1793be105"
+      },
+      "fajita_panel_state.ko": {
+        "size": 8872,
+        "sha256": "db81f4e9e7483612f2a3350e6f760daa346becc11071059c586bff43f2add8db"
+      },
+      "fajita_accel.ko": {
+        "size": 11136,
+        "sha256": "68c870403e08a46b1ccedd562874fd8001e7e8839077e6d256e9487a9c47b0bc"
+      },
+      "fajita_apds.ko": {
+        "size": 12056,
+        "sha256": "757598b53d9c5e09ccdba01f054a54aab7fd8c447927e5f97809f6b2643428e0"
+      },
+      "fajita_vibra.ko": {
+        "size": 40464,
+        "sha256": "586ff1df8ae9c9c1a69a35e66bb0ed73fdc054cbbf20fe74163a7d38bfc95601"
+      }
+    }
   }
 }

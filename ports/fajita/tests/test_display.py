@@ -138,6 +138,20 @@ class Reports(unittest.TestCase):
             with self.assertRaises(ValueError):
                 verify.check_display_init(self.trace+extra)
 
+    def test_ram_framebuffer_activation(self):
+        logo = 'BOOT_LOGO readback=1 stride=4352 ms=1270\n'
+        committed = 'BOOT_FB activate=0 active=1\n'
+        def trace(record):
+            return self.trace.replace('fb0=', record+logo+'fb0=')
+        verify.check_display_init(trace(committed), fb_activate=True)
+        verify.check_display_init(trace('BOOT_FB already_active=1\n'), fb_activate=True)
+        with self.assertRaisesRegex(ValueError, 'unexpected RAM framebuffer'):
+            verify.check_display_init(trace(committed))
+        for record in ('', committed*2, 'BOOT_FB already_active=0\n', 'BOOT_FB activate=5 active=1\n',
+                       'BOOT_FB activate=0 active=0\n', logo+committed):
+            with self.subTest(record=record), self.assertRaisesRegex(ValueError, 'invalid RAM framebuffer'):
+                verify.check_display_init(trace(record), fb_activate=True)
+
     def test_dcs_samples_use_kernel_sequence(self):
         rows = verify.dcs_readings(self.trace, 1, ams=True)
         self.assertEqual([row['phase'] for row in rows][3:6], ['manual', 'home', 'restored'])
