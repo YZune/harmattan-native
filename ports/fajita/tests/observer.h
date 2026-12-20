@@ -3,6 +3,23 @@
 
 #ifdef FAJITA_LINUX_739
 #include "../lock_preview.h"
+/* The startup player paints directly, with no compositor swap message.
+ * XDamage must wake the reader for each paint, including the one after
+ * an empty exposure. The Home handoff still forces a read if idle. */
+static void check_startup_damage(void) {
+    GC gc = XCreateGC(client, root, 0, NULL);
+    assert(gc);
+    for (int i = 0; i < 3; ++i) {
+        XSetForeground(client, gc, i == 1 ? 0 : 0x245678);
+        XFillRectangle(client, root, gc, 0, 0, CANVAS_W, CANVAS_H);
+        XSync(client, False);
+        assert(poll_redraw(-1, 100, 1) && need_frame(1300, 0));
+        assert(!need_frame(1300, 0));
+    }
+    XFreeGC(client, gc);
+    assert(need_frame(1300, 1));
+}
+
 static void check_preview(Window layer) {
     assert(!lock_preview());
     Window popup = make_window("sysuid", 82, 460, 0);
@@ -70,6 +87,9 @@ static void check_ime_damage(Window im, XEvent notice) {
 /* A second connection owns the redirect and the lock window. The display
  * bridge must never restack, take focus, or synthesise its own swipe. */
 static void check_observer(void) {
+#ifdef FAJITA_LINUX_739
+    check_startup_damage();
+#endif
     check_upload();
     const char *reserved[] = {"_NET_SUPPORTING_WM_CHECK", "_NET_SUPPORTED", "_NET_ACTIVE_WINDOW",
                               "_NET_CLIENT_LIST", "_NET_CLIENT_LIST_STACKING"};

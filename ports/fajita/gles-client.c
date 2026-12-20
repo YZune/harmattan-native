@@ -608,14 +608,19 @@ static struct gl_packet *send_data(unsigned op, unsigned bytes, const void *data
     return p;
 }
 
-static void get_reply(unsigned op, void *data, unsigned bytes) {
+static const unsigned char *checked_reply(unsigned op, void *data, unsigned bytes) {
     submit();
     if (channel->failure && !channel->length)
-        return;
+        return NULL;
     if (bytes != channel->length || (bytes && !data))
         invalid(op);
-    if (bytes)
-        memcpy(data, channel->reply, bytes);
+    return bytes ? channel->reply : NULL;
+}
+
+static void get_reply(unsigned op, void *data, unsigned bytes) {
+    const unsigned char *reply = checked_reply(op, data, bytes);
+    if (reply)
+        memcpy(data, reply, bytes);
 }
 
 static void send_ids(unsigned op, unsigned count, const unsigned *ids) {
@@ -659,6 +664,15 @@ static void record_client_error(unsigned error) {
     if (!active_context || !channel || error != GL_OUT_OF_MEMORY)
         return;
     record(OP_SetError, 0)->arg[0] = error;
+}
+
+static int upload_fits(unsigned op, int bytes) {
+    if (bytes < 0)
+        invalid(op);
+    if (gl_record_size((unsigned)bytes))
+        return 1;
+    record_client_error(GL_OUT_OF_MEMORY);
+    return 0;
 }
 
 void glActiveTexture(unsigned texture) {
@@ -754,7 +768,8 @@ static void enable_array(unsigned index, int enabled) {
 }
 
 static void pixel_store(unsigned name, unsigned alignment) {
-    if (!active_context)
+    /* The generated call still sends invalid values to Mesa for glGetError. */
+    if (!gl_alignment(alignment) || !active_context)
         return;
     if (name == GL_UNPACK_ALIGNMENT)
         active_context->unpack = alignment;
@@ -1051,8 +1066,8 @@ void glCompressedTexSubImage2D(unsigned target, int level, int xoffset, int yoff
                                int width, int height, unsigned format, int imageSize,
                                const void *data) {
     GL_GUARD;
-    if (imageSize < 0 || (imageSize && !data))
-        invalid(OP_CompressedTexSubImage2D);
+    if (!upload_fits(OP_CompressedTexSubImage2D, imageSize))
+        return;
     unsigned *a = send_data(OP_CompressedTexSubImage2D, (unsigned)imageSize, data)->arg;
     a[0] = target;
     a[1] = level;
@@ -1359,12 +1374,19 @@ static struct gl_packet *texture_packet(unsigned target, int level, int internal
  * Preserve the original alpha and expand 24-bit XRGB to opaque RGBA. */
 void native_pixels(const uint32_t *pixels, unsigned w, unsigned h, int opaque) {
     GL_GUARD;
-    int size = gl_pitch_size(w, h, GL_RGBA, GL_UNSIGNED_BYTE, active_context ? active_context->unpack : 4);
-    if (size <= 0 || size != (int)(w*h*4))
+    int size = gl_pitch_size(w, h, GL_RGBA, GL_UNSIGNED_BYTE, 4);
+    if (size <= 0)
         invalid(OP_TexImage2D);
+    /* X uses tightly packed 32-bit pixels. Preserve the EGL pixmap's
+     * original transfer limit even when 8-byte row padding would exceed it. */
+    int realign = (w & 1) && h > 1 && active_context && active_context->unpack == 8;
+    if (realign)
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
     struct gl_packet *p = texture_packet(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0,
                                          GL_RGBA, GL_UNSIGNED_BYTE, size);
     texture_rows((uint32_t *)(p + 1), pixels, w, h, opaque);
+    if (realign)
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 8);
 }
 
 void glTexImage2D(unsigned target, int level, int internal, int w, int h, int border,
@@ -1374,18 +1396,27 @@ void glTexImage2D(unsigned target, int level, int internal, int w, int h, int bo
         format == GL_RGBA && type == GL_UNSIGNED_BYTE && !data &&
         unbinding_pixmap() && retain_window_image())
         return;
+    struct gl_pixel_rows rows = {0};
+    if (data)
+        rows = gl_pixel_rows(w, h, format, type, active_context ? active_context->unpack : 4);
+    if (!upload_fits(OP_TexImage2D, rows.bytes))
+        return;
     pixmap_replace(target);
-    int size = data ? gl_pitch_size(w, h, format, type, active_context ? active_context->unpack : 4) : 0;
-    struct gl_packet *p = texture_packet(target, level, internal, w, h, border, format, type, size);
-    if (size)
-        memcpy(p + 1, data, size);
+    struct gl_packet *p = texture_packet(target, level, internal, w, h, border, format, type, rows.bytes);
+    gl_copy_pixels((unsigned char *)(p + 1), data, rows);
 }
 
 void glTexSubImage2D(unsigned target, int level, int x, int y, int w, int h,
                      unsigned format, unsigned type, const void *data) {
     GL_GUARD;
-    int size = gl_pitch_size(w, h, format, type, active_context ? active_context->unpack : 4);
-    unsigned *a = send_data(OP_TexSubImage2D, size, data)->arg;
+    struct gl_pixel_rows rows = gl_pixel_rows(w, h, format, type, active_context ? active_context->unpack : 4);
+    if (!upload_fits(OP_TexSubImage2D, rows.bytes))
+        return;
+    if (rows.bytes && !data)
+        invalid(OP_TexSubImage2D);
+    struct gl_packet *p = record(OP_TexSubImage2D, rows.bytes);
+    gl_copy_pixels((unsigned char *)(p + 1), data, rows);
+    unsigned *a = p->arg;
     a[0] = target; a[1] = level; a[2] = x; a[3] = y; a[4] = w;
     a[5] = h; a[6] = format; a[7] = type;
 }
@@ -1393,6 +1424,8 @@ void glTexSubImage2D(unsigned target, int level, int x, int y, int w, int h,
 void glCompressedTexImage2D(unsigned target, int level, unsigned internal, int w, int h,
                             int border, int n, const void *data) {
     GL_GUARD;
+    if (!upload_fits(OP_CompressedTexImage2D, n))
+        return;
     pixmap_replace(target);
     unsigned *a = send_data(OP_CompressedTexImage2D, n, data)->arg;
     a[0] = target; a[1] = level; a[2] = internal; a[3] = w;
@@ -1401,9 +1434,18 @@ void glCompressedTexImage2D(unsigned target, int level, unsigned internal, int w
 
 void glReadPixels(int x, int y, int w, int h, unsigned format, unsigned type, void *out) {
     GL_GUARD;
+    struct gl_pixel_rows rows = gl_pixel_rows(w, h, format, type, active_context ? active_context->pack : 4);
+    if (rows.bytes < 0)
+        invalid(OP_ReadPixels);
+    if (rows.bytes > GL_BYTES) {
+        record_client_error(GL_OUT_OF_MEMORY);
+        return;
+    }
     unsigned *a = record(OP_ReadPixels, 0)->arg;
     a[0] = x; a[1] = y; a[2] = w; a[3] = h; a[4] = format; a[5] = type;
-    get_reply(OP_ReadPixels, out, gl_pitch_size(w, h, format, type, active_context ? active_context->pack : 4));
+    const unsigned char *reply = checked_reply(OP_ReadPixels, out, rows.bytes);
+    if (reply)
+        gl_copy_pixels(out, reply, rows);
 }
 
 static void get_info(unsigned op, unsigned id, int n, int *length, char *out) {

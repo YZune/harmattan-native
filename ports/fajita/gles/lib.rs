@@ -6,6 +6,7 @@
 
 extern crate alloc;
 mod objects;
+mod pvrtc;
 #[cfg(not(test))]
 mod runtime;
 #[cfg(test)]
@@ -15,6 +16,7 @@ use alloc::alloc::{Layout, alloc};
 use alloc::boxed::Box;
 use core::ptr;
 use objects::pbuffers::{self, Driver, Planes, SurfaceId, Target};
+use objects::pixels::Rect;
 use objects::vertices::{Draw, Elements, Format, Input, Pointer};
 use objects::{ContextId, Error, Failure, Kind, Store};
 
@@ -343,6 +345,54 @@ pub extern "C" fn gles_reap_buffers(
     release: extern "C" fn(u32),
 ) -> bool {
     store.reap_buffers(ContextId(id), |r| release(r)).is_ok()
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gles_pixel_store(store: &mut Store, id: u32, name: u32, value: u32) -> bool {
+    store.pixel_store(ContextId(id), name, value)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gles_pixel_bytes(
+    store: &Store,
+    id: u32,
+    op: u32,
+    rect: Rect,
+    payload: u32,
+) -> i32 {
+    store
+        .pixel_bytes(ContextId(id), op, rect, payload)
+        .map_or(-1, |n| n as i32)
+}
+
+/// # Safety
+/// The input packet contains `bytes` readable bytes. The callback consumes
+/// width × width RGBA pixels synchronously and must not retain the pointer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gles_pvrtc_upload(
+    width: u32,
+    bytes: u32,
+    rgba: bool,
+    data: *const u8,
+    upload: unsafe extern "C" fn(u32, *const u8),
+) -> u32 {
+    if data.is_null() {
+        return 0x0502;
+    }
+    match pvrtc::decode(width, bytes, rgba, |offset| {
+        debug_assert!(offset + 8 <= bytes as usize);
+        // SAFETY: the power-of-two block grid maps onto exactly bytes/8
+        // eight-byte blocks. Copy one block without borrowing shared memory.
+        unsafe { data.add(offset).cast::<[u8; 8]>().read() }
+    }) {
+        Ok(pixels) => {
+            // SAFETY: decode produced width² consecutive four-byte pixels.
+            unsafe { upload(width, pixels.as_ptr().cast()) };
+            0
+        }
+        Err(Error::Invalid) => 0x0502,
+        Err(Error::NoMemory) => 0x0505,
+    }
 }
 
 #[unsafe(no_mangle)]

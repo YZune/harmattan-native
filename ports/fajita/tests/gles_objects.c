@@ -102,6 +102,62 @@ static void textures(struct gles_store *s) {
         assert(!stats[i]);
 }
 
+/* The two architectures calculate wire lengths independently. Compare the
+ * ARM32 rules with the actual no_std worker for every width and alignment. */
+static void transfers(struct gles_store *s) {
+    static const uint32_t formats[][2] = {
+        {0x1908, 0x1401}, {0x80e1, 0x1401}, {0x1907, 0x1401}, {0x190a, 0x1401},
+        {0x1906, 0x1401}, {0x1909, 0x1401}, {0x1908, 0x8033}, {0x1908, 0x8034},
+        {0x1907, 0x8363}, {0, 0x1401}, {0x1908, 0x1406}
+    };
+    assert(!gles_pixel_store(s, 0, 0x0cf5, 4));
+    for (unsigned align = 1; align <= 8; align *= 2) {
+        assert(gles_pixel_store(s, A, 0x0cf5, align));
+        assert(gles_pixel_store(s, B, 0x0d05, align));
+        for (unsigned f = 0; f < sizeof formats / sizeof *formats; ++f)
+            for (unsigned w = 0; w <= 4097; ++w) {
+                struct pixel_rect r = {w, w * 73 % 4097, formats[f][0], formats[f][1]};
+                int n = gl_pitch_size(w, r.height, r.format, r.type, align);
+                int expected = n >= 0 && gl_record_size(n) ? n : -1;
+                assert(gles_pixel_bytes(s, A, PIXEL_SUB_IMAGE, r, n) == expected);
+                assert(gles_pixel_bytes(s, A, PIXEL_IMAGE, r, n) == expected);
+                assert(gles_pixel_bytes(s, B, PIXEL_READ, r, 0) == (n <= GL_BYTES ? n : -1));
+                if (n >= 0)
+                    assert(gles_pixel_bytes(s, A, PIXEL_SUB_IMAGE, r, n + 1) < 0);
+            }
+    }
+}
+
+static unsigned decoded;
+static void check_pixels(uint32_t width, const uint8_t *pixels) {
+    assert(width == 8 && pixels && decoded < 3);
+    if (!decoded) {
+        for (unsigned i = 0; i < 8*8*4; ++i)
+            assert(pixels[i] == 255);
+    } else {
+        uint8_t expected[] = {255,0,0,255, 127,0,127,255, 127,0,127,0, 0,0,255,255};
+        if (decoded == 2)
+            expected[11] = 255;
+        for (unsigned i = 0; i < 8*8*4; i += sizeof expected)
+            assert(!memcmp(pixels + i, expected, sizeof expected));
+    }
+    ++decoded;
+}
+
+static void pvrtc(void) {
+    uint8_t data[73], *block = data + 1;
+    memset(data, 0xff, sizeof data);
+    assert(gles_pvrtc_upload(8, 31, true, block, check_pixels) == INVALID);
+    assert(gles_pvrtc_upload(12, 72, true, block, check_pixels) == INVALID);
+    assert(gles_pvrtc_upload(8, 32, true, NULL, check_pixels) == INVALID && !decoded);
+    assert(!gles_pvrtc_upload(8, 32, true, block, check_pixels) && decoded == 1);
+    /* Red and blue endpoints, 50% blend and punch-through alpha. */
+    for (unsigned i = 0; i < 32; i += 8)
+        memcpy(block + i, (uint8_t[]){0xe4, 0xe4, 0xe4, 0xe4, 1, 0xfc, 31, 0x80}, 8);
+    assert(!gles_pvrtc_upload(8, 32, true, block, check_pixels) && decoded == 2);
+    assert(!gles_pvrtc_upload(8, 32, false, block, check_pixels) && decoded == 3);
+}
+
 static void vertices(struct gles_store *s) {
     struct vertex_input v = {15, {3, 0x1401, 1, 4}, GL_ATTRIB_CLIENT_META, 0};
     assert(!gles_enable_array(s, A, GL_ATTRS, true));
@@ -232,6 +288,8 @@ int main(void) {
     assert(!gles_context_open(s, A, B));
     assert(gles_bind(s, 0, OBJ_TEXTURE, 1, TEX, 0, false, false).error == INVALID);
     textures(s);
+    transfers(s);
+    pvrtc();
     vertices(s);
     buffers(s);
     pbuffers(s);

@@ -19,7 +19,6 @@
 #include "gles_channel.h"
 #include "gles_ops.h"
 #include "gles_objects.h"
-#include "pvrtc.h"
 #include "uniform_query.h"
 
 #if defined(MOTION_CHECK) || defined(SETTINGS_CHECK) || defined(UI_TRACE)
@@ -199,7 +198,7 @@ struct w_context {
     unsigned token;
     EGLContext egl;
     unsigned draw_surface, read_surface;
-    unsigned pack, unpack, actual_fbo, active_unit;
+    unsigned actual_fbo, active_unit;
     GLenum synthetic_error;
     GLenum saved_errors[8];
     unsigned nsaved_errors;
@@ -247,6 +246,7 @@ _Static_assert(GL_CONTEXTS == GL_GROUPS && GL_SURFACES == 32 &&
 _Static_assert(GL_ATTRS == 16 && GL_ATTRS == SLOT_ARRAY && SLOT_ELEMENT == SLOT_ARRAY + 1,
                "Rust and GLES attribute slots must agree");
 _Static_assert(GL_BATCH == 8 * 1024 * 1024 && GL_VECTOR == 65536, "Rust packet limits");
+_Static_assert(sizeof(struct gl_packet) == 48 && GL_BYTES == 854 * 480 * 4, "Rust pixel limits");
 
 _Static_assert(GL_ATTRIB_DATA == 0 && GL_ATTRIB_VBO == 1 && GL_ATTRIB_CLIENT_META == 2,
                "Rust and GLES vertex sources must agree");
@@ -636,10 +636,8 @@ static int start_gl(void) {
     return 0;
 }
 
-static int texture_size(struct w_context *ctx, unsigned width, unsigned height,
-                        unsigned format, unsigned type, unsigned bytes) {
-    int size = gl_pitch_size(width, height, format, type, ctx ? ctx->unpack : 4);
-    return size >= 0 && (unsigned)size == bytes;
+static void upload_rgba(uint32_t width, const uint8_t *pixels) {
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, width, width, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
 }
 
 static int resolve_uniform(void *context, const char *name) {
@@ -1009,7 +1007,6 @@ static int dispatch(const struct gl_packet *p, const void *data) {
         slot->live = 1;
         slot->token = token;
         slot->egl = egl;
-        slot->pack = slot->unpack = 4;
         channel->result = slot->token;
         memcpy(channel->reply, &gid, 4);
         channel->length = 4;
@@ -1373,10 +1370,8 @@ static int dispatch(const struct gl_packet *p, const void *data) {
             return 0;
         break;
     case OP_PixelStorei:
-        if (a[0] == GL_PACK_ALIGNMENT)
-            ctx->pack = a[1];
-        if (a[0] == GL_UNPACK_ALIGNMENT)
-            ctx->unpack = a[1];
+        if (bytes || !gles_pixel_store(objects, ctx->token, a[0], a[1]))
+            return 0;
         break;
     case OP_LinkProgram:
         ++programs;
@@ -1515,33 +1510,32 @@ static int dispatch(const struct gl_packet *p, const void *data) {
             channel->result = glGetUniformLocation(a[0], data);
         return 1;
     case OP_TexImage2D:
-        if (a[3] > 4096 || a[4] > 4096 ||
-            (bytes && !texture_size(ctx, a[3], a[4], a[6], a[7], bytes)))
+    case OP_TexSubImage2D: {
+        bool sub = p->op == OP_TexSubImage2D;
+        const unsigned *size = a + (sub ? 4 : 3);
+        struct pixel_rect rect = {size[0], size[1], a[6], a[7]};
+        if (gles_pixel_bytes(objects, ctx->token, sub ? PIXEL_SUB_IMAGE : PIXEL_IMAGE, rect, bytes) < 0)
             return 0;
-        glTexImage2D(a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], bytes ? data : NULL);
-        uploads += !!bytes;
+        if (sub)
+            glTexSubImage2D(a[0], a[1], a[2], a[3], rect.width, rect.height, rect.format, rect.type, data);
+        else
+            glTexImage2D(a[0], a[1], a[2], rect.width, rect.height, a[5], rect.format, rect.type,
+                         bytes ? data : NULL);
+        uploads += sub || bytes;
         return 1;
-    case OP_TexSubImage2D:
-        if (!texture_size(ctx, a[4], a[5], a[6], a[7], bytes))
-            return 0;
-        glTexSubImage2D(a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], data);
-        ++uploads;
-        return 1;
+    }
     case OP_CompressedTexImage2D:
         if (bytes != a[6])
             return 0;
         if (a[2] == 0x8c00 || a[2] == 0x8c02) {
-            if (a[0] != GL_TEXTURE_2D || a[1] || a[5] || a[3] != a[4] || a[3] > 2048)
+            if (a[0] != GL_TEXTURE_2D || a[1] || a[5] || a[3] != a[4])
                 return 0;
-            uint8_t *rgba = malloc(a[3]*a[4]*4);
-            if (!rgba)
+            GLenum error = fault_point("pvrtc") ? GL_OUT_OF_MEMORY :
+                gles_pvrtc_upload(a[3], bytes, a[2] == 0x8c02, data, upload_rgba);
+            if (error == GL_OUT_OF_MEMORY)
                 return worker_gl_oom();
-            if (!pv_decode(rgba, data, a[3], bytes, a[2] == 0x8c02)) {
-                free(rgba);
+            if (error)
                 return 0;
-            }
-            glTexImage2D(a[0], 0, GL_RGBA, a[3], a[4], 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
-            free(rgba);
             if (app_worker)
                 gles_log("texture=%u bytes=%u", a[3], bytes);
             else
@@ -1552,8 +1546,9 @@ static int dispatch(const struct gl_packet *p, const void *data) {
         glCompressedTexImage2D(a[0], a[1], a[2], a[3], a[4], a[5], a[6], data);
         return 1;
     case OP_ReadPixels: {
-        int size = gl_pitch_size(a[2], a[3], a[4], a[5], ctx->pack);
-        if (size < 0 || size > GL_BYTES)
+        struct pixel_rect rect = {a[2], a[3], a[4], a[5]};
+        int size = gles_pixel_bytes(objects, ctx->token, PIXEL_READ, rect, bytes);
+        if (size < 0)
             return 0;
         glReadPixels(a[0], a[1], a[2], a[3], a[4], a[5], channel->reply);
         channel->length = size;

@@ -2,6 +2,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import appgles
@@ -157,6 +158,39 @@ class AppGLTests(unittest.TestCase):
                     'APPGLHUB APPGLES exit worker=50 app=41 status=0'):
             with self.subTest(missing=old), self.assertRaises(ValueError):
                 appgles.check_flow(text.replace(old, ''))
+
+    def test_pixel_receipt_requires_the_native_pixmap_and_completed_tests(self):
+        previous = self.flow_text()
+        pixmap = 'EGLIMG EGL live_pixmap=1\n'
+        current = previous.replace('EGLIMG EGLIMGTEST', pixmap+'EGLIMG EGLIMGTEST').replace(
+            'slots=63 restore=1', 'slots=63 restore=1 pixels=1')
+        self.assertEqual(appgles.check_flow(current, pixels=True), dict(appgl=41))
+        for bad in (previous, current.replace(pixmap, ''), current.replace(pixmap, pixmap*2),
+                    current.replace(' pixels=1', ''), current.replace('pixels=1', 'pixels=0')):
+            with self.assertRaises(ValueError):
+                appgles.check_flow(bad, pixels=True)
+        with self.assertRaises(ValueError):
+            appgles.check_flow(current)
+
+    def test_pixel_diagnostic_matches_both_arm32_clients(self):
+        files = {'bin/xbridge': b'WM appgl=', 'init': b'/run/appgl-viewed'}
+        tree = SimpleNamespace(rows=files, resolve=files.__getitem__)
+        meta = dict(probe='appgl', hardware=dict(desktop=True))
+        app = b'\x7fELF\x01 libGLESv2.so APPGLTEST result=ok'
+        img = b'\x7fELF\x01 EGLIMGTEST result=ok restore=1'
+        for app_pixels in (False, True):
+            files['bin/appgl-test'] = app + (b' pvrtc' if app_pixels else b'')
+            for img_pixels in (False, True):
+                files['bin/egl-image-test'] = img + (b' pixels=1' if img_pixels else b'')
+                for flag in ({}, {'appgl_pixels': True}):
+                    if app_pixels == img_pixels == bool(flag):
+                        appgles.verify(tree, meta | flag, None)
+                    else:
+                        with self.assertRaises(ValueError):
+                            appgles.verify(tree, meta | flag, None)
+        for flag in (False, 1, 'yes'):
+            with self.assertRaises(ValueError):
+                appgles.verify(tree, dict(meta, appgl_pixels=flag), None)
 
     def test_gles_api_covers_application_entry_points(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -52,6 +52,14 @@ Two separate diagnostic builds queued one local Expose on the sink connection. W
 
 On 7.3.9 only, the [MPI adapter](mpi-compat.c) disables that automatic redraw for the fixed-size startup window retained by the compositor. Read the setting back from the sink. Require exactly 101 submissions including preroll, the same timed pixel samples, audio drain and a clean end of stream. Keep the original player, decoded frames and playback clock. Video playback elsewhere is unchanged. The local event and thread tracing are absent from normal builds.
 
+### Reading the film before Home appears
+
+In two further Desktop runs the player submitted the correct first picture, but the page trace started at picture two and contained only 99 different movie pictures. This also happened before the pixel transfer changes. Two instrumented RAM runs saw root damage about 2 ms after submission. The reader waited for the next tick and started reading at 7.24 and 12.41 ms. Both runs captured the first picture, so the exact cause of the earlier losses remains unconfirmed.
+
+On 7.3.9 the [display reader](bridge.c) now wakes on XDamage during startup. Between the first panel update and MPI exit, [damage tracking and periodic resynchronisation](damage.h) let it skip unchanged scenes. The first update and handoff to Home still force reads. Without XDamage it keeps polling. Empty exposures between the wave and the movie leave the previous displayed rows intact. The [Xvfb test](tests/observer.h) paints the root without compositor swaps and checks wakeups, idle suppression and the forced read.
+
+In two AppGL runs with the same Rust worker, the 100 movie page grids matched in order before and after this change. Whole-run X11 reads fell from 1,690 to 1,327 and the 95th percentile gap between movie pages fell from 54.15 to 44.96 ms. Both device runs took 96 seconds. Each build ran once. A separate instrumented variant also showed a compositor page between pictures 88 and 89 despite matching all 100 pictures. The [paired results](gles.md#paired-739-observations) distinguish the extra order check from the original movie checks.
+
 ## Desktop replay timing
 
 One 40-image replay recorded two different Maliit source samples at 30,495 ms. The eight nearby active-page intervals were 16,417 to 17,001 μs. The run failed the existing keyboard timing check. In a separate diagnostic the X11 read started up to 9.24 ms after the loop timestamp. This identifies a source of timing error but cannot recover the original sample times.

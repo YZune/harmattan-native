@@ -4,6 +4,7 @@
 #ifndef FAJITA_GLES_WIRE_H
 #define FAJITA_GLES_WIRE_H
 #include <stdint.h>
+#include <string.h>
 
 enum { GL_WIDTH = 854, GL_HEIGHT = 480, GL_BYTES = GL_WIDTH * GL_HEIGHT * 4,
        GL_BATCH = 8 * 1024 * 1024, GL_ATTRS = 16, GL_VECTOR = 65536,
@@ -49,13 +50,20 @@ static inline float gl_real(uint32_t x) {
     return v.f;
 }
 
-/* Align every row except the last, matching pixel store semantics. */
-static inline int gl_pitch_size(unsigned width, unsigned height, unsigned format,
-                                unsigned type, unsigned alignment) {
-    if (width > 4096 || height > 4096 || !alignment || alignment > 8 ||
-        (alignment & (alignment - 1)))
-        return -1;
-    int bpp;
+/* Client-side dimensions only. The worker validates the resulting packet
+ * independently against the pixel store of the selected context. */
+struct gl_pixel_rows { unsigned row, stride; int bytes; };
+
+static inline int gl_alignment(unsigned n) {
+    return n == 1 || n == 2 || n == 4 || n == 8;
+}
+
+static inline struct gl_pixel_rows gl_pixel_rows(unsigned width, unsigned height, unsigned format,
+                                                  unsigned type, unsigned alignment) {
+    const struct gl_pixel_rows invalid = {0, 0, -1};
+    if (width > 4096 || height > 4096 || !gl_alignment(alignment))
+        return invalid;
+    unsigned bpp;
     switch (type) {
     case 0x1401: /* UNSIGNED_BYTE */
         switch (format) {
@@ -63,14 +71,32 @@ static inline int gl_pitch_size(unsigned width, unsigned height, unsigned format
         case 0x1907: bpp = 3; break;
         case 0x190a: bpp = 2; break;
         case 0x1906: case 0x1909: bpp = 1; break;
-        default: return -1;
+        default: return invalid;
         }
         break;
     case 0x8033: case 0x8034: case 0x8363: bpp = 2; break;
-    default: return -1;
+    default: return invalid;
     }
     unsigned row = width * bpp;
-    return !height ? 0 : ((row + alignment - 1) & -alignment) * (height - 1) + row;
+    unsigned stride = (row + alignment - 1) & -alignment;
+    return (struct gl_pixel_rows){row, stride, height ? stride * (height - 1) + row : 0};
+}
+
+static inline int gl_pitch_size(unsigned width, unsigned height, unsigned format,
+                                unsigned type, unsigned alignment) {
+    return gl_pixel_rows(width, height, format, type, alignment).bytes;
+}
+
+/* Padding is not pixel data. In particular a readback must leave the
+ * application's row gaps alone, even if a previous reply filled them. */
+static inline void gl_copy_pixels(unsigned char *dst, const unsigned char *src, struct gl_pixel_rows rows) {
+    if (rows.bytes <= 0)
+        return;
+    if (rows.stride == rows.row)
+        memcpy(dst, src, rows.bytes);
+    else
+        for (unsigned i = 0; i < (unsigned)rows.bytes; i += rows.stride)
+            memcpy(dst + i, src + i, rows.row);
 }
 
 static inline unsigned gl_component(unsigned type) {

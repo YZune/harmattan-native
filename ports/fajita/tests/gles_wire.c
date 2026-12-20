@@ -9,6 +9,27 @@
 #include <stdlib.h>
 #include "../motion_quad.h"
 
+typedef struct {
+    int width, height, bits_per_pixel, bytes_per_line;
+    char *data;
+} XImage;
+#include "../startup_sample.h"
+
+static void check_grid(void) {
+    static uint32_t original[854*480], rotated[854*480];
+    for (unsigned i = 0; i < 854*480; ++i)
+        original[i] = 12345u*i;
+    rotate_screen(rotated, original);
+    XImage a = {854, 480, 32, 854*4, (char *)original};
+    XImage b = {480, 854, 32, 480*4, (char *)rotated};
+    assert(startup_grid(&a, 0) == startup_grid(&b, 1));
+    assert(!startup_grid(&a, 1));
+    rotated[479] ^= 0xff000000u;
+    assert(startup_grid(&a, 0) == startup_grid(&b, 1));
+    rotated[479] ^= 1;
+    assert(startup_grid(&a, 0) != startup_grid(&b, 1));
+}
+
 static void compositor_diagnostics(void) {
     assert(gl_diagnostic("EGL backed_window=1\n"));
     assert(gl_diagnostic("EGL retired=unmapped window=25165930\n"));
@@ -51,7 +72,24 @@ static void packets(void) {
     close(pair[1]);
 }
 
+static void pixel_gaps(void) {
+    unsigned char src[48], dst[48];
+    for (unsigned i = 0; i < sizeof src; ++i)
+        src[i] = i;
+    for (unsigned a = 1; a <= 8; a *= 2) {
+        struct gl_pixel_rows rows = gl_pixel_rows(3, 3, 0x1907, 0x1401, a);
+        assert(rows.row == 9 && rows.bytes == (int)(2*rows.stride + 9));
+        memset(dst, 0xa5, sizeof dst);
+        gl_copy_pixels(dst, src, rows);
+        for (unsigned i = 0; i < sizeof dst; ++i)
+            assert(dst[i] == (i < (unsigned)rows.bytes && i % rows.stride < 9 ? i : 0xa5));
+    }
+    gl_copy_pixels(NULL, NULL, gl_pixel_rows(3, 0, 0x1907, 0x1401, 4));
+}
+
 int main(void) {
+    check_grid();
+    pixel_gaps();
     compositor_diagnostics();
     packets();
     const uint32_t argb[] = {0x00, 0xffabcdef, 0xff770033, 0xff000055};

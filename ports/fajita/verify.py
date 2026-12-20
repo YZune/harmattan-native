@@ -486,9 +486,7 @@ def reverse_rgb(data, *, double=False):
     stride = 3241
     require(not any(raw[:209*stride]) and not any(raw[2131*stride:]), 'pixels outside viewport')
     width, height = (960, 1708) if double else (480, 854)
-    xmap = tuple((2*x+1)*width//2160 for x in range(1080))
-    source_x = tuple(3*((2*x+1)*1080//(2*width)) for x in range(width))
-    result = bytearray()
+    rows = bytearray()
     prior_y, previous = -1, None
     for row in range(1922):
         y = (2*row+1)*height//3844
@@ -498,11 +496,24 @@ def reverse_rgb(data, *, double=False):
             require(line == previous, 'different adjacent scanlines')
             continue
         require(y == prior_y+1, 'lost logical row')
-        rgb = b''.join(line[x:x+3] for x in source_x)
-        require(line == b''.join(rgb[x*3:x*3+3] for x in xmap), 'unmatched panel pixel')
-        result.extend(rgb)
+        rows.extend(line)
         previous, prior_y = line, y
-    require(len(result) == width*height*3, 'incomplete logical image')
+    require(len(rows) == 3240*height, 'incomplete logical image')
+    # Nine panel columns map to four or eight logical ones. The same pattern
+    # repeats exactly 120 times per line, so a strided slice visits one
+    # channel of that column in every group, including the following lines.
+    step = 3*(8 if double else 4)
+    result = bytearray(width*height*3)
+    prior_x = -1
+    for column in range(9):
+        x = (2*column+1)*width//2160
+        for channel in range(3):
+            samples = rows[3*column+channel::27]
+            if x == prior_x:
+                require(samples == result[3*x+channel::step], 'unmatched panel pixel')
+            else:
+                result[3*x+channel::step] = samples
+        prior_x = x
     return bytes(result)
 
 

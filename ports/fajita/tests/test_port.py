@@ -269,7 +269,7 @@ class SourceOnly(unittest.TestCase):
         self.assertEqual([e.text for e in bus.findall('./listen')], ['unix:path=/tmp/bus'])
 
     def test_gles_wire(self):
-        self.run_c_units(('gles_wire', 'pvrtc'))
+        self.run_c_units(('gles_wire',))
 
     def test_local_c(self):
         self.run_c_units(('touch','contacts','mtev','invoker','battery','heartbeat','time_device','display','recovery',
@@ -616,6 +616,39 @@ class Transport(unittest.TestCase):
             bad[(209+y)*3241+1+3*x] ^= 1
             with self.assertRaises(ValueError):
                 verify.reverse_rgb(packet(bad), double=True)
+
+    def test_panel_mapping_checks_each_channel_across_the_whole_viewport(self):
+        from unittest.mock import patch
+        for double, width, height in ((False, 480, 854), (True, 960, 1708)):
+            # Generate the panel in the forward direction, pixel by pixel in
+            # x. Encode the logical column in RG and the row in B.
+            colors = [struct.pack('>HB', x, 0) for x in range(width)]
+            logical = bytearray(b''.join(colors))
+            panel = bytearray(b''.join(colors[(2*x+1)*width//2160] for x in range(1080)))
+            expected = bytearray()
+            raw = bytearray(self.raw)
+            for y in range(height):
+                logical[2::3] = bytes([y % 251])*width
+                expected.extend(logical)
+            last = []
+            for row in range(1922):
+                y = (2*row+1)*height//3844
+                panel[2::3] = bytes([y % 251])*1080
+                start = (209+row)*3241+1
+                raw[start:start+3240] = panel
+                if y == height-1:
+                    last.append(start)
+            with patch.object(verify, 'decode', return_value=raw):
+                self.assertEqual(verify.reverse_rgb(b'', double=double), expected)
+                # Columns 1075 and 1076 repeat at both densities. Change all
+                # copies of the final row to isolate the horizontal check.
+                for channel in range(3):
+                    for start in last:
+                        raw[start+1076*3+channel] ^= 1
+                    with self.assertRaisesRegex(ValueError, 'unmatched panel pixel'):
+                        verify.reverse_rgb(b'', double=double)
+                    for start in last:
+                        raw[start+1076*3+channel] ^= 1
 
     def test_segmented_and_stale(self):
         rid='HT6CC00114455'

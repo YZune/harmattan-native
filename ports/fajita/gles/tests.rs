@@ -4,6 +4,8 @@ use std::collections::HashMap;
 
 #[path = "pbuffer_tests.rs"]
 mod pbuffers;
+#[path = "pixel_tests.rs"]
+mod pixels;
 #[path = "vertex_tests.rs"]
 mod vertices;
 

@@ -61,6 +61,18 @@ uint32_t gles_bound_name(const struct gles_store *, uint32_t context, uint32_t s
 bool gles_bind_buffer(struct gles_store *, uint32_t context, uint32_t slot, uint32_t name, uint32_t real);
 uint32_t gles_delete_buffer(struct gles_store *, uint32_t context, uint32_t name);
 bool gles_reap_buffers(struct gles_store *, uint32_t context, release_buffer_fn);
+/* Worker-side transfers use the current context's pixel alignment. The
+ * payload is the inline packet length. ReadPixels returns the reply size.
+ * A negative result rejects the packet before passing a pointer to Mesa. */
+enum { PIXEL_IMAGE, PIXEL_SUB_IMAGE, PIXEL_READ };
+struct pixel_rect { uint32_t width, height, format, type; };
+bool gles_pixel_store(struct gles_store *, uint32_t context, uint32_t name, uint32_t value);
+int32_t gles_pixel_bytes(const struct gles_store *, uint32_t context, uint32_t op,
+                         struct pixel_rect, uint32_t payload);
+/* The upload callback may only read the RGBA pixels during this call. */
+typedef void (*upload_rgba_fn)(uint32_t width, const uint8_t *pixels);
+uint32_t gles_pvrtc_upload(uint32_t width, uint32_t bytes, bool rgba,
+                           const uint8_t *data, upload_rgba_fn);
 /* The worker passes copied packet fields, never an ARM32 pointer. For client
  * arrays Mesa reads data only until the next update to that attribute or
  * context destruction. Never retain pointers into the channel. */

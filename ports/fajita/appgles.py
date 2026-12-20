@@ -35,6 +35,8 @@ def _check_workload(counters, checkpoints, final, role):
 
 def verify(tree, meta, late):
     probe = meta.get('probe') == 'appgl'
+    if 'appgl_pixels' in meta:
+        require(probe and meta['appgl_pixels'] is True, 'unexpected pixel transfer diagnostic')
     enabled = bool((meta.get('hardware') or {}).get('desktop'))
     require((('bin/appgl-test' in tree.rows) == probe) and
             (('bin/egl-image-test' in tree.rows) == probe) and
@@ -51,9 +53,12 @@ def verify(tree, meta, late):
     imgtest = tree.resolve('bin/egl-image-test')
     require(imgtest.startswith(b'\x7fELF\x01') and b'EGLIMGTEST result=ok' in imgtest,
             'wrong compositor EGLImage test client')
+    # Bind the expected receipt to both clients, including for older captures.
+    require((b'restore=1 pixels=1' in imgtest) == (b'pvrtc' in test) == meta.get('appgl_pixels', False),
+            'pixel transfer diagnostic does not match the clients')
 
 
-def check_flow(text):
+def check_flow(text, *, pixels=False):
     owners = re.findall(r'^OWNER AppGLTest pid=([1-9]\d*) uid=1000 gid=1000$', text, re.M)
     require(len(owners) == 1 and int(owners[0]) > 1, 'missing application GL process')
     pid = int(owners[0])
@@ -102,7 +107,9 @@ def check_flow(text):
     hub_row = re.fullmatch(r'APPGLTEST hub=ok clients=([1-9]\d*),([1-9]\d*)', phases[9])
     require(hub_row is not None, 'missing application GL hub client phase')
     img_lines = [line[len('EGLIMG '):] for line in text.splitlines() if line.startswith('EGLIMG ')]
-    require(img_lines == ['EGLIMGTEST result=ok same=1 shared=1 cross=1 no_current=1 invalid=1 slots=63 restore=1'],
+    result = 'EGLIMGTEST result=ok same=1 shared=1 cross=1 no_current=1 invalid=1 slots=63 restore=1'
+    expected = ['EGL live_pixmap=1', result+' pixels=1'] if pixels else [result]
+    require(img_lines == expected,
             'missing or failed compositor EGLImage source context test')
     clients = [int(hub_row[1]), int(hub_row[2])]
     require(clients[0] != clients[1] and pid not in clients, 'invalid application GL hub clients')

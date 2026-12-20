@@ -71,6 +71,89 @@ static int read_image_pixel(EGLImageKHR img, unsigned char out[4]) {
     return status == GL_FRAMEBUFFER_COMPLETE && glGetError() == GL_NO_ERROR;
 }
 
+static int alignment_is(GLint value) {
+    GLint pack = 0, unpack = 0;
+    glGetIntegerv(GL_PACK_ALIGNMENT, &pack);
+    glGetIntegerv(GL_UNPACK_ALIGNMENT, &unpack);
+    return pack == value && unpack == value && glGetError() == GL_NO_ERROR;
+}
+
+/* A native pixmap is tightly packed even when the caller has requested
+ * eight-byte rows. A distinct point on row two detects a stride error. */
+static int odd_pixmap(Display *dpy, EGLDisplay d) {
+    Pixmap pix = XCreatePixmap(dpy, DefaultRootWindow(dpy), 3, 2, 24);
+    GC gc = XCreateGC(dpy, pix, 0, NULL);
+    XSetForeground(dpy, gc, 0);
+    XFillRectangle(dpy, pix, gc, 0, 0, 3, 2);
+    XSetForeground(dpy, gc, 0x123456);
+    XDrawPoint(dpy, pix, gc, 1, 1);
+    XFreeGC(dpy, gc);
+    EGLImageKHR img = create_img(d, EGL_NO_CONTEXT, EGL_NATIVE_PIXMAP_KHR,
+                                 (EGLClientBuffer)(uintptr_t)pix, NULL);
+    unsigned char px[4];
+    int ok = img != EGL_NO_IMAGE_KHR && read_image_pixel(img, px) &&
+             pixel_eq(px, 0x12, 0x34, 0x56, 255) && alignment_is(8);
+    if (img != EGL_NO_IMAGE_KHR && !destroy_img(d, img))
+        ok = 0;
+    XFreePixmap(dpy, pix);
+    return ok;
+}
+
+static int pixel_rows(void) {
+    unsigned char source[28], result[32], expected[32];
+    for (unsigned i = 0; i < sizeof source; ++i)
+        source[i] = i + 1;
+    const unsigned char patch[] = {51,52,53,54, 0,0,0,0, 61,62,63,64};
+    memset(expected, 0xa5, sizeof expected);
+    for (unsigned row = 0; row < 2; ++row) {
+        memcpy(expected + row*16, source + row*16, 12);
+        memcpy(expected + row*16 + 4, patch + row*8, 4);
+    }
+    GLuint texture = 0, fbo = 0;
+    glGenTextures(1, &texture);
+    glBindTexture(GL_TEXTURE_2D, texture);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 3, 2, 0, GL_RGBA, GL_UNSIGNED_BYTE, source);
+    glTexSubImage2D(GL_TEXTURE_2D, 0, 1, 0, 1, 2, GL_RGBA, GL_UNSIGNED_BYTE, patch);
+    glGenFramebuffers(1, &fbo);
+    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture, 0);
+    int ok = glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE &&
+             glGetError() == GL_NO_ERROR;
+    /* Neither oversized request can fit the channel. The old texture,
+     * the read destination and the next ordinary transfer must survive. */
+    unsigned char *large = calloc(2048 * 1024, 4);
+    if (large) {
+        large[0] = 123;
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 2048, 1024, 0, GL_RGBA, GL_UNSIGNED_BYTE, large);
+        ok = ok && glGetError() == GL_OUT_OF_MEMORY;
+        glReadPixels(0, 0, 1024, 1024, GL_RGBA, GL_UNSIGNED_BYTE, large);
+        ok = ok && glGetError() == GL_OUT_OF_MEMORY && large[0] == 123;
+        free(large);
+    } else {
+        ok = 0;
+    }
+    memset(result, 0xa5, sizeof result);
+    glReadPixels(0, 0, 3, 2, GL_RGBA, GL_UNSIGNED_BYTE, result);
+    ok = ok && !memcmp(result, expected, sizeof result) && glGetError() == GL_NO_ERROR;
+    /* The same compressed blocks produce different alpha for RGBA and RGB. */
+    unsigned char blocks[32];
+    for (unsigned i = 0; i < sizeof blocks; i += 8)
+        memcpy(blocks + i, (unsigned char[]){0xe4, 0xe4, 0xe4, 0xe4, 1, 0xfc, 31, 0x80}, 8);
+    for (int alpha = 0; alpha <= 1; ++alpha) {
+        glCompressedTexImage2D(GL_TEXTURE_2D, 0, alpha ? 0x8c02 : 0x8c00, 8, 8, 0, sizeof blocks, blocks);
+        glReadPixels(0, 0, 4, 1, GL_RGBA, GL_UNSIGNED_BYTE, result);
+        ok = ok && pixel_eq(result, 255, 0, 0, 255) && pixel_eq(result + 4, 127, 0, 127, 255) &&
+             pixel_eq(result + 8, 127, 0, 127, alpha ? 0 : 255) && pixel_eq(result + 12, 0, 0, 255, 255) &&
+             glGetError() == GL_NO_ERROR;
+    }
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    glDeleteFramebuffers(1, &fbo);
+    glDeleteTextures(1, &texture);
+    return ok && alignment_is(8);
+}
+
 int main(void) {
     Display *dpy = XOpenDisplay(NULL);
     if (!dpy) {
@@ -261,6 +344,21 @@ int main(void) {
         return 1;
     }
 
+    glPixelStorei(GL_PACK_ALIGNMENT, 8);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 8);
+    glPixelStorei(GL_PACK_ALIGNMENT, 0);
+    int store_ok = glGetError() == GL_INVALID_VALUE;
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 3);
+    if (!store_ok || glGetError() != GL_INVALID_VALUE || !alignment_is(8) ||
+        !eglMakeCurrent(d, pbA2, pbA2, ctxA2) || !alignment_is(4) ||
+        !eglMakeCurrent(d, pbB, pbB, ctxB) || !alignment_is(8)) {
+        printf("EGLIMGTEST result=failed block=alignment\n");
+        return 1;
+    }
+    if (!odd_pixmap(dpy, d) || !pixel_rows()) {
+        printf("EGLIMGTEST result=failed block=pixels\n");
+        return 1;
+    }
     glBindTexture(GL_TEXTURE_2D, 0);
     glDeleteTextures(1, &tB);
     eglMakeCurrent(d, pbA, pbA, ctxA);
@@ -275,7 +373,7 @@ int main(void) {
     eglDestroyContext(d, ctxB);
     eglTerminate(d);
     XCloseDisplay(dpy);
-    printf("EGLIMGTEST result=ok same=1 shared=1 cross=1 no_current=1 invalid=1 slots=63 restore=1\n");
+    printf("EGLIMGTEST result=ok same=1 shared=1 cross=1 no_current=1 invalid=1 slots=63 restore=1 pixels=1\n");
     fflush(stdout);
     return 0;
 }

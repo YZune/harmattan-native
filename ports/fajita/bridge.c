@@ -380,6 +380,10 @@ static int driver_content(void) {
 
 #ifdef WITH_MCOMPOSITOR
 #include "startup_sample.h"
+static int startup_active(void) {
+    return !ready && access("/tmp/mpi-done", F_OK);
+}
+
 static void startup_scan(const XImage *im) {
     static int fd = -1;
     if (!im) {
@@ -526,7 +530,7 @@ static int render_frame(const char *refresh, int snapshot) {
     if (valid) {
         int distinct = 0, startup = 0;
 #ifdef WITH_MCOMPOSITOR
-        startup = !ready && access("/tmp/mpi-done", F_OK);
+        startup = startup_active();
 #endif
 #ifdef WITH_HARDWARE
         int repaint = !panel_started || (!ready && !startup) || refresh;
@@ -534,8 +538,18 @@ static int render_frame(const char *refresh, int snapshot) {
         if (!ready) {
             rgbhash(im, &distinct);
 #ifdef WITH_MCOMPOSITOR
-            if (!body_painted(im))
+            if (!body_painted(im)) {
+#ifdef FAJITA_LINUX_739
+                /* A wakeup may catch the empty surface between the last
+                 * wave and the movie. Never advance the row shadow for
+                 * an exposure that will not reach either scanout page. */
+                if (startup) {
+                    release_image(im);
+                    return !snapshot;
+                }
+#endif
                 distinct = 0;
+            }
 #endif
         }
 #ifdef MOTION_CHECK
@@ -1029,6 +1043,13 @@ int main(int argc, char **argv) {
 #ifdef WITH_HARDWARE
         int activity = previous_contacts != real_events || finger.state != IDLE ||
                        panel.primary >= 0;
+        int startup_damage = 0;
+#if defined(FAJITA_LINUX_739) && defined(WITH_MCOMPOSITOR)
+        /* XImage playback precedes Home. Follow root damage between the
+         * first panel update and MPI exit. Force both boundaries and keep
+         * the regular poll if there is no damage observer. */
+        startup_damage = panel_started && damage && startup_active();
+#endif
         if (activity) {
             if (idle_poll && previous_contacts != real_events)
                 next = now;
@@ -1043,7 +1064,7 @@ int main(int argc, char **argv) {
              * on its swaps so successive entrance frames stay distinct.
              * During a drag keep the frame budget to avoid input backlog. */
             int released = finger.state == IDLE && panel.primary < 0;
-            int listen = idle_poll || (ready && released);
+            int listen = startup_damage || idle_poll || (ready && released);
             long budget = next - now;
 #if defined(FAJITA_LINUX_739) && defined(DESKTOP_CHECK)
             /* Observe the source window between compositor swaps during
@@ -1116,7 +1137,7 @@ int main(int argc, char **argv) {
         long redraw_until = now + (output.running ? ASYNC_REDRAW_MS : 8);
         if (forwarded)
             poll_redraw(input, redraw_until - msec(), 1);
-        int draw = need_frame(now, !ready || refresh || (activity && !forwarded));
+        int draw = need_frame(now, (!ready && !startup_damage) || refresh || (activity && !forwarded));
 #else
         int draw = 1;
 #endif

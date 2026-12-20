@@ -3447,6 +3447,14 @@ static int test_object_gc(EGLDisplay d, EGLConfig config) {
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 4, 4, 0, GL_RGBA, GL_UNSIGNED_BYTE, tex_blue);
+    /* A failed PVRTC expansion must leave this instance blue. The draws
+     * below also verify the original red instance held by the other context. */
+    static const unsigned char compressed[32] = {0};
+    fault_file("pvrtc", 1);
+    glCompressedTexImage2D(GL_TEXTURE_2D, 0, 0x8c02, 8, 8, 0, sizeof compressed, compressed);
+    GLenum decode_error = glGetError();
+    fault_file("pvrtc", 0);
+    ok = ok && decode_error == GL_OUT_OF_MEMORY && glGetError() == GL_NO_ERROR;
     unsigned l = 0, e = 0, cap = 0, bytes = 0, bc = 0, bcap = 0;
     ok = ok && gles_probe_object_stats(0, &l, &e, &cap, &bytes, &bc, &bcap) &&
          l == 1 && e == 2;

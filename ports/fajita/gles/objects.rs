@@ -7,6 +7,8 @@
 mod buffers;
 #[path = "pbuffers.rs"]
 pub mod pbuffers;
+#[path = "pixels.rs"]
+pub mod pixels;
 #[path = "vertices.rs"]
 pub mod vertices;
 
@@ -266,6 +268,7 @@ struct Context {
     units: Vec<Unit>,
     buffers: buffers::Bindings,
     arrays: vertices::Arrays,
+    pixels: pixels::PixelStore,
     renderbuffer: Option<Real>,
     framebuffers: Table<Attachments>,
     current: Option<Name>,
@@ -384,6 +387,7 @@ impl Store {
             units: Vec::new(),
             buffers: Default::default(),
             arrays: Default::default(),
+            pixels: Default::default(),
             renderbuffer: None,
             framebuffers: Table::default(),
             current: None,

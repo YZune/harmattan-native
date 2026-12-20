@@ -722,6 +722,8 @@ def create(args):
         report['retina'] = True
     if probe:
         report['probe'] = probe
+    if probe == 'appgl':
+        report['appgl_pixels'] = True
     if desktop_check:
         report['desktop_check'] = True
     if apps_check:
