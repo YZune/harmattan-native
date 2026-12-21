@@ -21,7 +21,7 @@ class EglObjects(unittest.TestCase):
     def test_client_abi(self):
         with tempfile.TemporaryDirectory() as tmp:
             lib = toolchain.rust_library(Path(tmp), 'egl', target=None)
-            for name in ('egl_objects', 'gles_arrays', 'gles_transfer'):
+            for name in ('egl_objects', 'gles_arrays', 'gles_transfer', 'gles_transport'):
                 with self.subTest(name=name):
                     out = Path(tmp)/name
                     subprocess.run(['cc', '-std=c11', '-Wall', '-Wextra', '-Werror',

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-//! Private ABI of both ARMv7 adapters. See egl_objects.h and gles_arrays.h.
+//! Private EGL and GLES interfaces of the two ARMv7 driver adapters.
 #![cfg_attr(not(test), no_std)]
 #![deny(unsafe_op_in_unsafe_fn)]
 
@@ -18,6 +18,7 @@ mod reply;
 mod runtime;
 #[cfg(test)]
 mod tests;
+mod transport;
 mod vertices;
 
 use display::{Binding, Changes, Display, Driver, LIMIT};

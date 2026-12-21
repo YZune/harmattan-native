@@ -187,6 +187,15 @@ class TestCache(unittest.TestCase):
         self.assertEqual(tree.resolve(compositor.ADAPTER), seen['compositor'].read_bytes())
         self.assertEqual(tree.resolve(compositor.APP_ADAPTER), seen['app'].read_bytes())
 
+    def test_only_armv7_adapter_uses_the_cortex_a8_target(self):
+        for name, target, expected in (('egl', toolchain.EGL_TARGET, True), ('egl', None, False),
+                                       ('gles', toolchain.RUST_TARGET, False)):
+            with self.subTest(name=name, target=target), patch.object(toolchain, 'rustc', return_value='rustc'), \
+                    patch.object(toolchain.subprocess, 'run') as compile_rust:
+                toolchain.rust_library(self.root, name, target=target)
+                args = compile_rust.call_args.args[0]
+                self.assertEqual('-Ctarget-cpu=cortex-a8' in args, expected)
+
     def test_gles_worker_cache_tracks_archive_contents_in_fresh_directories(self):
         self.cache.tools = ['compiler', 'linker']
 

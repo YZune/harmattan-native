@@ -4,7 +4,7 @@
 
 ## Progress and trade-offs
 
-The two ARM32 adapters use Rust to manage EGL ownership, GLES buffer copies, vertex attributes and draw bounds. The ARM64 worker uses Rust for renderer objects, data transfers and GLES protocol checks. An invalid call in one context must leave the others usable. The C entry points assemble packets and copy client data. Rust reads inline element indices during a draw. The worker uses C for EGL, GBM, Mesa and dispatch. Review pointer lifetimes at the [EGL](egl/lib.rs), [GLES client](egl/client.rs) and [worker](gles/lib.rs) interfaces and in both allocators.
+The two ARM32 adapters use Rust to manage EGL ownership, GLES buffer copies, vertex attributes, draw bounds, data transfers and client connections. The ARM64 worker uses Rust for renderer objects, data transfers and GLES protocol checks. An invalid call in one context must leave the others usable. The C entry points fill operation codes and arguments. Rust reserves packet space, reads inline indices and copies pixel rows. The worker uses C for EGL, GBM, Mesa and dispatch. Review pointer lifetimes at the [EGL](egl/lib.rs), [GLES client](egl/client.rs) and [worker](gles/lib.rs) interfaces and in both allocators.
 
 | 7.3.9 RAM revision | New Rust responsibility | Lines in `gles-worker.c` | Rust tests | Desktop worker bytes |
 |---|---|---:|---:|---:|
@@ -26,7 +26,7 @@ The first three Rust batches reduced accepted boots from 32 to 27 to 23. Summed 
 
 During the seven Rust stages, the same 15 diagnostics took 1,490, 1,150, 874, 876, 877, 872 and 873 device seconds. All used the same 7.3.9 kernel, device tree and PR1.3 filesystem. The six groups used in stage seven saved nine boots and 10 min 17 s (41.4%) against the individual runs. AppGL checks pixel transfers, image lifetimes, uniform allocation failures, thread exit and draw/read rollback in one boot.
 
-Stages eight to ten cover the [scanout queue](scanout.md), [touch input](scanout.md#touch-input) and [lock and standby](scanout.md#lock-and-standby) in the separate display bridge. Stage eleven returns to the GLES worker for [protocol checks](#gles-protocol-checks). Stage twelve moves [EGL ownership](#arm32-egl-ownership) into the two ARM32 adapters. Stage thirteen covers [ARM32 buffer and draw state](#arm32-gles-buffers-and-draws). Stage fourteen covers [ARM32 GLES transfers](#arm32-gles-transfers). The table counts worker tests only.
+Stages eight to ten cover the [scanout queue](scanout.md), [touch input](scanout.md#touch-input) and [lock and standby](scanout.md#lock-and-standby) in the separate display bridge. Stage eleven returns to the GLES worker for [protocol checks](#gles-protocol-checks). Stage twelve moves [EGL ownership](#arm32-egl-ownership) into the two ARM32 adapters. Stage thirteen covers [ARM32 buffer and draw state](#arm32-gles-buffers-and-draws). Stage fourteen covers [ARM32 GLES transfers](#arm32-gles-transfers). Stage fifteen covers the [ARM32 GLES channel](#arm32-gles-channel). The table counts worker tests only.
 
 ## ARM32 EGL ownership
 
@@ -51,6 +51,12 @@ The [model tests](egl/array_tests.rs) cover name reuse, allocation failures, poi
 Both adapters use the same [transfer interface](gles_transfer.h). The [packet code](egl/packet.rs) reserves a 48-byte header and rounds each payload up to a four-byte boundary inside the 8 MiB batch. It bounds vector sizes and shader strings before copying. Padding never counts as payload.
 
 The [reply decoder](egl/reply.rs) checks the acknowledged byte count against the destination capacity. A name includes a terminator on the wire, a log omits it and a word array contains only whole words. An empty error reply leaves query storage intact. The [pixel code](egl/pixels.rs) copies active bytes only, with no padding after the last row. X pixmap uploads exchange red and blue, preserving premultiplied alpha for translucent sources. The [C tests](tests/gles_transfer.c) compare record placement and pixel layout with the previous [C implementation](tests/gles_layout.h).
+
+## ARM32 GLES channel
+
+The [transport](egl/transport.rs) stores the thread identity, context and both surface tokens with the first record of a batch. A different owner, binding or insufficient space submits the old batch first. Thread exit flushes only that thread's pending bytes. The shared header belongs to the worker until a matching byte count comes back. A missing or mismatched acknowledgement or an oversized reply ends the connection.
+
+The compositor borrows socket 0. An application owns its socket, including during connection setup. The [native callbacks](gles_connection.h) check peer credentials, receive a single descriptor and map a regular file of exactly the channel size. Rust closes the temporary descriptor after the mapping attempt, releases an owned socket on failure and clears the store before unmapping. The [C tests](tests/gles_transport.c) exercise actual descriptor transfers, rejected ancillary data, mapping sizes, repeated close and reconnect. The broker and the wire format stay unchanged.
 
 ## GLES protocol checks
 
@@ -331,6 +337,25 @@ On an ARM64 Mac, three runs per mode with the same inputs gave these median wall
 One 7.3.9 AppGL build took 45.03 s with an empty private cache. Another took 19.46 s with that cache, including a fresh Rust archive. Checking the two images against the original filesystem and shaders took a further 6.31 and 7.22 s respectively. The AppGL worker grew from 84,344 to 102,208 bytes with the same four dynamic dependencies. A regular Desktop worker is 98,448 bytes and contains no AppGL fault points.
 
 ## Paired 7.3.9 observations
+
+### Stage fifteen ARM32 GLES channel on 22 December 2026
+
+The adapters at `e2b5717` and this revision submitted identical commands, payloads and context and surface tokens in both configurations. Each used 246,080 commands in 91,538 AppGL or 91,968 Motion batches. A second comparison used 768 thread exits and a full 8 MiB batch. All 1,290 submissions matched. Three concurrent threads alternated 12,288 times. Every clear used the expected context and draw and read surfaces. Six failure cases, including truncated acknowledgements and peer closure, retained exit status 72.
+
+On the host, 128 simulated connect failures and 128 peer check failures each left a socket open in the old adapter. The new adapter closed all 256. A sanitizer caught a truncated descriptor record whose header still reported the original length. The receiver now reads only whole descriptors within the returned control bytes. The [socket tests](tests/gles_transport.c) verify that discarded descriptors are closed and repeated cleanup releases each mapping once.
+
+The 100 focused host checks included 33 client and 57 worker Rust tests as one entry each. Client tests passed with overflow checks at optimization levels 0 and 3. All four C interfaces and the X11 tests passed with address and undefined behavior sanitizers. Both adapters retained their exports and shared library dependencies. The ARM64 worker and broker binaries were unchanged.
+
+The initial AppGL run passed. Motion missed `menu_late` and failed with 43 captures. The old C texture upload used NEON. The generic ARMv7 Rust build copied one pixel per iteration. The [ARM32 archive build](toolchain.py) now uses the C adapter's Cortex-A8 target. Both final libraries in each image contain NEON texture loops. The cause of the missed sample remains uncertain. Both diagnostics ran again with the original thresholds. The table covers the final images.
+
+| Run | Device seconds | Images | Readbacks | Flips | Home fps | Home P95 interval / age |
+|---|---:|---:|---:|---:|---:|---:|
+| AppGL | 91 | 6 | 10 | 790 | 59.82 | 18 / 19 ms |
+| Motion | 193 | 44 | 49 | 1,535 | 58.42 | 20 / 21 ms |
+
+[AppGL](tests/appgl.c) checked two client connections, two reinitializations, cross-thread ownership and the last flush on thread exit. All six application workers disconnected and exited normally. All 392,640 pixels below the status bar matched the previous run and the pinned reference. Motion checked 180 Home pan pages, 10 inward and 11 outward pinch pages and 55 samples across six edge drags. Five switcher views matched the previous run below the status bar outside the existing clock masks.
+
+Both paired 7.3.9 RAM runs and independent replays passed. PR1.3 mcompositor loaded Nokia Swipe. FD630 presentation stayed synchronous and A/B did not change. These diagnostics do not cover full L4 acceptance or hands-on tests.
 
 ### Stage fourteen ARM32 GLES transfers on 22 December 2026
 

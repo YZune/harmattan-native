@@ -4,18 +4,11 @@
 #include <GLES2/gl2.h>
 #include <dlfcn.h>
 #include <pthread.h>
-#ifdef FAJITA_APP_GL
-#include <sys/un.h>
-#endif
-#include "gles_channel.h"
+#include "gles_connection.h"
 #include "gles_ops.h"
 #include "gles_transfer.h"
 #include "egl_client.h"
 #include "gles_arrays.h"
-#ifdef FAJITA_APP_GL
-void gles_close(void);
-#endif
-
 extern void pixmap_unit(unsigned);
 extern void pixmap_bind(unsigned, unsigned);
 extern void pixmap_deleted(unsigned, const unsigned *);
@@ -24,9 +17,7 @@ extern int unbinding_pixmap(void);
 extern int retain_window_image(void);
 extern void prepare_pixmaps(void);
 
-static unsigned used;
-static struct gl_thread *batch_owner;
-static unsigned batch_context, batch_draw, batch_read;
+static struct fgl_transport transport;
 
 /* TLS keeps these slots stable. The Rust store uses the worker tokens
  * for per-context attributes and the group for shared buffer names. */
@@ -118,52 +109,39 @@ static void invalid(unsigned op) {
     _exit(71);
 }
 
-static unsigned submit_locked(void) {
-    if (!used || !channel)
-        return 0;
-    /* A binding change always submits first, using the tokens captured
-     * by record() when the first command was queued. */
-    channel->context = batch_context;
-    channel->draw = batch_draw;
-    channel->read = batch_read;
-    unsigned received;
-    if (!channel_write(used) || !channel_read(gl_xfer_fd, &received, 5000) || received != used ||
-        channel->length > GL_BYTES) {
-        fprintf(stderr, "EGL disconnected=%u\n", used);
-        _exit(72);
-    }
-    used = 0;
-    batch_owner = NULL;
-    batch_context = batch_draw = batch_read = 0;
-    return channel->result;
+static void disconnected(void) {
+    fprintf(stderr, "EGL disconnected=%u\n", transport.batch.used);
+    fgl_close(&transport, &client_io);
+    _exit(72);
+}
+
+static unsigned submit_locked(uintptr_t owner) {
+    unsigned result;
+    if (!fgl_submit(&transport, &client_io, owner, &result))
+        disconnected();
+    return result;
 }
 
 static unsigned submit(void) {
-    return submit_locked();
+    return submit_locked(0);
 }
 
 void gles_thread_flush(struct gl_thread *t) {
     GL_GUARD;
-    if (batch_owner == t && used)
-        submit_locked();
+    if (t)
+        submit_locked((uintptr_t)t);
 }
 
 static struct gl_packet *record(unsigned op, unsigned bytes) {
     struct gl_thread *t = gles_thread_state();
-    struct fgl_record plan = fgl_record(batch_owner == t ? used : 0, bytes);
-    if (!plan.end || !channel)
+    struct fgl_targets targets = {t->context_token, t->draw_token, t->read_token};
+    int offset = fgl_reserve(&transport, &client_io, (uintptr_t)t, targets, bytes);
+    if (offset == -2)
+        disconnected();
+    if (offset < 0)
         invalid(op);
-    if (used && !plan.offset)
-        submit_locked();
-    if (!used) {
-        batch_owner = t;
-        batch_context = t->context_token;
-        batch_draw = t->draw_token;
-        batch_read = t->read_token;
-    }
-    struct gl_packet *p = (struct gl_packet *)(channel->batch + plan.offset);
+    struct gl_packet *p = (struct gl_packet *)(transport.mapping->batch + offset);
     *p = (struct gl_packet){.op = op, .bytes = bytes};
-    used = plan.end;
     return p;
 }
 
@@ -181,25 +159,22 @@ static void reset_client(void) {
         fgl_free(arrays);
         arrays = NULL;
     }
-    used = 0;
-    batch_owner = NULL;
-    batch_context = batch_draw = batch_read = 0;
 }
 
 /* Only the Rust display calls these private callbacks. It supplies all
  * output pointers, initially zero, and maps missing worker errors. */
 int gles_egl_create_context(unsigned share, unsigned *token, unsigned *group, unsigned *failure) {
     GL_GUARD;
-    if (!channel)
+    if (!transport.mapping)
         return 0;
     record(OP_CreateContext, 0)->arg[0] = share;
     unsigned ctx = submit();
-    *failure = channel->failure;
+    *failure = transport.mapping->failure;
     if (!ctx)
         return 0;
     unsigned gid = 0;
-    if (!*failure && channel->length == sizeof gid)
-        memcpy(&gid, channel->reply, sizeof gid);
+    if (!*failure && transport.mapping->length == sizeof gid)
+        memcpy(&gid, transport.mapping->reply, sizeof gid);
     struct client_context *slot = NULL;
     for (unsigned i = 0; i < GL_CONTEXTS; ++i)
         if (!contexts[i].live) {
@@ -227,11 +202,11 @@ int gles_egl_create_context(unsigned share, unsigned *token, unsigned *group, un
 int gles_egl_destroy_context(unsigned token, bool last_group_member, unsigned *failure) {
     GL_GUARD;
     struct client_context *c = state_of(token);
-    if (!channel || !c)
+    if (!transport.mapping || !c)
         return 0;
     record(OP_DestroyContext, 0)->arg[0] = token;
     unsigned result = submit();
-    *failure = channel->failure;
+    *failure = transport.mapping->failure;
     if (result != 1 || *failure)
         return 0;
     fgl_detach(arrays, token, last_group_member);
@@ -242,14 +217,14 @@ int gles_egl_destroy_context(unsigned token, bool last_group_member, unsigned *f
 int gles_egl_create_surface(unsigned width, unsigned height, unsigned window, unsigned *token,
                             unsigned *failure) {
     GL_GUARD;
-    if (!channel || !width || !height)
+    if (!transport.mapping || !width || !height)
         return 0;
     unsigned *a = record(OP_CreateSurface, 0)->arg;
     a[0] = width;
     a[1] = height;
     a[2] = window;
     unsigned id = submit();
-    *failure = channel->failure;
+    *failure = transport.mapping->failure;
     if (!id || *failure)
         return 0;
     *token = id;
@@ -258,17 +233,17 @@ int gles_egl_create_surface(unsigned width, unsigned height, unsigned window, un
 
 int gles_egl_destroy_surface(unsigned token, unsigned *failure) {
     GL_GUARD;
-    if (!channel || !token)
+    if (!transport.mapping || !token)
         return 0;
     record(OP_DestroySurface, 0)->arg[0] = token;
     unsigned result = submit();
-    *failure = channel->failure;
+    *failure = transport.mapping->failure;
     return result == 1 && !*failure;
 }
 
 int gles_egl_make_current(unsigned context, unsigned draw, unsigned read, unsigned *failure) {
     GL_GUARD;
-    if (!channel)
+    if (!transport.mapping)
         return !context;
     struct gl_thread *t = gles_thread_state();
     struct client_context *c = context ? state_of(context) : NULL;
@@ -281,8 +256,8 @@ int gles_egl_make_current(unsigned context, unsigned draw, unsigned read, unsign
     a[1] = draw;
     a[2] = read;
     unsigned result = submit();
-    if (result != 1 || channel->failure) {
-        *failure = channel->failure ? channel->failure : 0x3003; /* EGL_BAD_ALLOC */
+    if (result != 1 || transport.mapping->failure) {
+        *failure = transport.mapping->failure ? transport.mapping->failure : 0x3003; /* EGL_BAD_ALLOC */
         return 0;
     }
     t->active = c;
@@ -295,17 +270,17 @@ int gles_egl_make_current(unsigned context, unsigned draw, unsigned read, unsign
 int gles_probe_stats(unsigned *client_objects, unsigned *client_bytes,
                      unsigned *worker_objects, unsigned *worker_bytes, unsigned *worker_real) {
     GL_GUARD;
-    if (!channel)
+    if (!transport.mapping)
         return 0;
     unsigned objects = 0, bytes = 0;
     if (arrays)
         fgl_stats(arrays, &objects, &bytes);
     record(OP_ProbeStats, 0)->arg[0] = 0;
     submit();
-    if (channel->length != 12)
+    if (transport.mapping->length != 12)
         return 0;
     unsigned values[3];
-    memcpy(values, channel->reply, sizeof values);
+    memcpy(values, transport.mapping->reply, sizeof values);
     if (client_objects)
         *client_objects = objects;
     if (client_bytes)
@@ -321,13 +296,13 @@ int gles_probe_stats(unsigned *client_objects, unsigned *client_bytes,
 
 unsigned gles_probe_internal_cursor(void) {
     GL_GUARD;
-    if (!channel)
+    if (!transport.mapping)
         return 0;
     record(OP_ProbeStats, 0)->arg[0] = 1;
     submit();
     unsigned cursor = 0;
-    if (channel->length == 4)
-        memcpy(&cursor, channel->reply, 4);
+    if (transport.mapping->length == 4)
+        memcpy(&cursor, transport.mapping->reply, 4);
     return cursor;
 }
 
@@ -335,16 +310,16 @@ int gles_probe_object_stats(unsigned kind, unsigned *live, unsigned *entries,
                             unsigned *capacity, unsigned *bytes,
                             unsigned *bind_count, unsigned *bind_cap) {
     GL_GUARD;
-    if (!channel)
+    if (!transport.mapping)
         return 0;
     unsigned *a = record(OP_ProbeStats, 0)->arg;
     a[0] = 2;
     a[1] = kind;
     submit();
-    if (channel->failure || channel->length != 24)
+    if (transport.mapping->failure || transport.mapping->length != 24)
         return 0;
     unsigned values[6];
-    memcpy(values, channel->reply, sizeof values);
+    memcpy(values, transport.mapping->reply, sizeof values);
     if (live)
         *live = values[0];
     if (entries)
@@ -363,18 +338,18 @@ int gles_probe_object_stats(unsigned kind, unsigned *live, unsigned *entries,
 int gles_egl_terminate(int close_channel) {
     GL_GUARD;
     int ok = 1;
-    if (channel) {
+    if (transport.mapping) {
         record(OP_Terminate, 0);
         ok = submit() == 1;
     }
-    reset_client();
-    clear_caches();
 #ifdef FAJITA_APP_GL
-    if (close_channel && channel)
-        gles_close();
+    if (close_channel)
+        fgl_close(&transport, &client_io);
 #else
     (void)close_channel;
 #endif
+    reset_client();
+    clear_caches();
     return ok;
 }
 
@@ -391,7 +366,7 @@ unsigned texture_image_create(unsigned context, unsigned texture, unsigned level
     args[3] = context;
     unsigned slot = submit();
     if (failure)
-        *failure = channel->failure;
+        *failure = transport.mapping->failure;
     return slot;
 }
 
@@ -419,7 +394,8 @@ static struct gl_packet *send_data(unsigned op, unsigned bytes, const void *data
 
 static struct fgl_reply read_reply(unsigned op, unsigned mode, unsigned max) {
     submit();
-    struct fgl_reply reply = fgl_reply(mode, max, channel->failure, channel->length, channel->reply);
+    const struct gl_channel *ch = transport.mapping;
+    struct fgl_reply reply = fgl_reply(mode, max, ch->failure, ch->length, ch->reply);
     if (reply.status == FGL_INVALID)
         invalid(op);
     return reply;
@@ -429,7 +405,7 @@ static const unsigned char *checked_reply(unsigned op, void *data, unsigned byte
     struct fgl_reply reply = read_reply(op, FGL_EXACT, bytes);
     if (reply.bytes && !data)
         invalid(op);
-    return reply.bytes ? channel->reply : NULL;
+    return reply.bytes ? transport.mapping->reply : NULL;
 }
 
 static void get_reply(unsigned op, void *data, unsigned bytes) {
@@ -475,7 +451,7 @@ static void send_vector(unsigned op, unsigned loc, unsigned count, unsigned size
 }
 
 static void record_client_error(unsigned error) {
-    if (!active_context || !channel || error != GL_OUT_OF_MEMORY)
+    if (!active_context || !transport.mapping || error != GL_OUT_OF_MEMORY)
         return;
     record(OP_SetError, 0)->arg[0] = error;
 }
@@ -502,7 +478,7 @@ static bool issue_bind(unsigned target, unsigned name, bool sync) {
     if (!sync)
         return true;
     submit();
-    return !channel->failure;
+    return !transport.mapping->failure;
 }
 
 void glBindBuffer(unsigned target, unsigned id) {
@@ -602,7 +578,7 @@ static unsigned get_words(unsigned op, void *out, unsigned max) {
     if (reply.status == FGL_SKIPPED)
         return UINT32_MAX;
     if (reply.bytes)
-        memcpy(out, channel->reply, reply.bytes);
+        memcpy(out, transport.mapping->reply, reply.bytes);
     return reply.bytes / 4;
 }
 
@@ -709,7 +685,7 @@ void glGetFramebufferAttachmentParameteriv(unsigned target, unsigned attachment,
     a[1] = attachment;
     a[2] = pname;
     if (read_reply(OP_GetFramebufferAttachmentParameteriv, FGL_OPTIONAL_WORD, 4).bytes)
-        memcpy(params, channel->reply, 4);
+        memcpy(params, transport.mapping->reply, 4);
 }
 
 void glTexParameterfv(unsigned target, unsigned pname, const GLfloat *params) {
@@ -750,7 +726,7 @@ static void active_info(unsigned op, unsigned program, unsigned index, int bufsi
     if (type)
         *type = reply.type;
     if (bufsize)
-        memcpy(name, channel->reply + 12, reply.bytes + 1);
+        memcpy(name, transport.mapping->reply + 12, reply.bytes + 1);
 }
 
 void glGetActiveUniform(unsigned program, unsigned index, int bufsize, int *length,
@@ -902,7 +878,7 @@ static bool issue_data(unsigned target, unsigned size, const void *data, unsigne
     if (p->bytes)
         memcpy(shadow, p + 1, p->bytes);
     submit();
-    return !channel->failure;
+    return !transport.mapping->failure;
 }
 
 void glBufferData(unsigned target, GLsizeiptr n, const void *data, unsigned usage) {
@@ -969,7 +945,7 @@ static int shader_location(unsigned op, unsigned program, const char *name) {
     unsigned bytes = fgl_string_bytes(name, GL_VECTOR);
     location(op, program, name, bytes);
     int value = (int)submit();
-    if (channel->failure)
+    if (transport.mapping->failure)
         return -1;
     if (value >= 0 && slot && bytes <= sizeof slot->name) {
         slot->group = gid;
@@ -1091,7 +1067,7 @@ static void get_info(unsigned op, unsigned id, int n, int *length, char *out) {
     if (length)
         *length = reply.bytes;
     if (n > 0) {
-        memcpy(out, channel->reply, reply.bytes);
+        memcpy(out, transport.mapping->reply, reply.bytes);
         out[reply.bytes] = 0;
     }
 }
@@ -1166,103 +1142,32 @@ const GLubyte *glGetString(unsigned key) {
             char allowed[256] = "GL_OES_EGL_image ";
 #endif
             for (unsigned j = 0; j < sizeof supported / sizeof *supported; ++j) {
-                if (strstr((char *)channel->reply, supported[j])) {
+                if (strstr((char *)transport.mapping->reply, supported[j])) {
                     strcat(allowed, supported[j]);
                     strcat(allowed, " ");
                 }
             }
             string_cache[i] = (unsigned char *)strdup(allowed);
         } else
-            string_cache[i] = (unsigned char *)strdup((char *)channel->reply);
+            string_cache[i] = (unsigned char *)strdup((char *)transport.mapping->reply);
     }
     return string_cache[i];
 }
 
-#ifdef FAJITA_APP_GL
-static int app_channel_open(void) {
-    int s = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
-    if (s < 0)
-        return 0;
-    struct sockaddr_un addr;
-    memset(&addr, 0, sizeof addr);
-    addr.sun_family = AF_UNIX;
-    const char *path = "/tmp/fajita-app-gles.sock";
-    if (strlen(path) >= sizeof addr.sun_path)
-        return 0;
-    strcpy(addr.sun_path, path);
-    if (connect(s, (struct sockaddr *)&addr, sizeof addr))
-        return 0;
-    struct ucred peer;
-    socklen_t peerlen = sizeof peer;
-    if (getsockopt(s, SOL_SOCKET, SO_PEERCRED, &peer, &peerlen) || peerlen != sizeof peer ||
-        peer.uid != getuid() || peer.pid < 2)
-        return 0;
-    char byte = 0;
-    struct iovec iov = { .iov_base = &byte, .iov_len = 1 };
-    char cmsg[CMSG_SPACE(sizeof(int))];
-    memset(cmsg, 0, sizeof cmsg);
-    struct msghdr msg = { .msg_iov = &iov, .msg_iovlen = 1,
-                          .msg_control = cmsg, .msg_controllen = sizeof cmsg };
-    if (recvmsg(s, &msg, 0) != 1 || byte != 1 || (msg.msg_flags & MSG_CTRUNC))
-        return 0;
-    struct cmsghdr *head = CMSG_FIRSTHDR(&msg);
-    if (!head || head->cmsg_level != SOL_SOCKET || head->cmsg_type != SCM_RIGHTS ||
-        head->cmsg_len < CMSG_LEN(sizeof(int)))
-        return 0;
-    int fd = -1;
-    memcpy(&fd, CMSG_DATA(head), sizeof fd);
-    struct stat st;
-    if (fd < 3 || fstat(fd, &st) || !S_ISREG(st.st_mode) || st.st_size != (off_t)sizeof(*channel)) {
-        if (fd >= 0)
-            close(fd);
-        return 0;
-    }
-    void *p = mmap(NULL, sizeof(*channel), PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
-    close(fd);
-    if (p == MAP_FAILED)
-        return 0;
-    channel = p;
-    gl_xfer_fd = s;
-    return 1;
-}
-#endif
-
-static int gles_segment = -1;
-
 int gles_init(void) {
     GL_GUARD;
-    if (channel)
-        return gles_segment;
-#ifdef FAJITA_APP_GL
-    if (!app_channel_open())
+    if (transport.mapping)
+        return transport.segment;
+    if (!fgl_open(&transport, &client_io))
         return -1;
-#else
-    if (!channel_open())
-        return -1;
-#endif
     record(OP_Start, 0);
-    unsigned value = submit();
-    if (value && value - 1 <= INT32_MAX)
-        gles_segment = (int)(value - 1);
-    if (gles_segment < 0) {
-#ifdef FAJITA_APP_GL
-        gles_close();
-#endif
-        return -1;
-    }
-    return gles_segment;
+    return fgl_start(&transport, &client_io, submit());
 }
 
 #ifdef FAJITA_APP_GL
 void gles_close(void) {
     GL_GUARD;
-    if (gl_xfer_fd >= 3)
-        close(gl_xfer_fd);
-    gl_xfer_fd = -1;
-    if (channel)
-        munmap(channel, sizeof *channel);
-    channel = NULL;
-    gles_segment = -1;
+    fgl_close(&transport, &client_io);
     reset_client();
     clear_caches();
 }
@@ -1274,16 +1179,16 @@ int gles_swap_surface(unsigned surface, long *dx, unsigned *stamp, unsigned *fai
         *failure = 0;
     record(OP_Swap, 0)->arg[0] = surface;
     unsigned result = submit();
-    unsigned err = channel->failure;
+    unsigned err = transport.mapping->failure;
     if (err) {
         if (failure)
             *failure = err;
         return 0;
     }
-    if (channel->length != GL_BYTES)
+    if (transport.mapping->length != GL_BYTES)
         invalid(OP_Swap);
     (void)result;
-    *stamp = channel->result;
+    *stamp = transport.mapping->result;
 #ifdef MOTION_CHECK
     *dx = quad.distance;
     quad.distance = 0;

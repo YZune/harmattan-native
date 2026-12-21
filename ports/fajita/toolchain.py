@@ -37,6 +37,8 @@ def rust_library(scratch, name, *, target=RUST_TARGET):
                     '--remap-path-prefix='+str(SRC)+'=ports/fajita',
                     *(['--target', target] if target else []),
                     *(['-Crelocation-model=pic'] if name == 'egl' else []),
+                    # Match the ARMv7 adapter's C target for NEON pixel uploads.
+                    *(['-Ctarget-cpu=cortex-a8'] if name == 'egl' and target == EGL_TARGET else []),
                     SRC/name/'lib.rs', '-o', output], check=True,
                    env=gles_env(scratch) if name == 'gles' else None)
     return output
