@@ -94,6 +94,10 @@ The [locked PR1.3 server](pulse_service.py) runs `/usr/bin/pulseaudio --system` 
 
 ### Startup audio
 
+The RAM desktop and its replays temporarily mute the startup melody by default. Add `--startup-sound` to [build.py](build.py) to hear it. Resident builds, their ROM rehearsals and separate hardware diagnostics keep their original sound settings.
+
+MPI still decodes the complete film and soundtrack. The [PCM worker](sound.h) mutes the first speaker stream opened before MPI finishes, including buffered samples through drain. The mixer and media volume stay at their usual settings. For builds with `hardware.startup_muted`, [verification](hardware.py) requires a nonzero peak after limiting and a zero output peak on that first stream. The playback, timing and later audio checks still apply.
+
 The listener missed both earlier startup alerts. Those builds played `Chat alert.wav` before Home started. At the initial speaker level, its first and last nonzero samples were only 132 ms apart. PR1.3 starts `mpi-animation` between sysuid and Home.
 
 The first repair copied the 175 MP3 packets from the original startup movie into a separate audio client. This isolated the speaker path while the OMAP video output was unavailable. Standalone hardware diagnostics keep their chat alert.

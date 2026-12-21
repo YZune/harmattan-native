@@ -129,6 +129,9 @@ class Resident(unittest.TestCase):
                 retail_ui.mode(powered | invalid)
         self.assertTrue(retail_ui.mode(candidate))
         self.assertTrue(retail_ui.mode(base | dict(hardware=info)))
+        for item in (candidate, replay):
+            with self.assertRaises(ValueError):
+                retail_ui.mode(item | dict(hardware=item['hardware'] | dict(startup_muted=True)))
         for item in (candidate | dict(hardware=info), replay | dict(mode='standalone'),
                      replay | dict(performance=True), replay | dict(power_check=False),
                      replay | dict(ui_check=True, desktop_check=True), candidate | dict(power_check=True),

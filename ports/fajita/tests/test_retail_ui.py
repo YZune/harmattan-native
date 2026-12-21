@@ -210,6 +210,8 @@ class RetailUI(unittest.TestCase):
         self.assertEqual(hardware.launch_mode(self.meta), 'ui-check')
         ordinary = self.meta | dict(mode='panel', chinese=False, hardware=self.info | dict(seconds=1800))
         self.assertTrue(ui.mode(ordinary))
+        for mode in (ordinary, self.meta):
+            self.assertTrue(ui.mode(mode | dict(hardware=mode['hardware'] | dict(startup_muted=True))))
         self.assertFalse(hardware.launch_mode(ordinary))
         audit = ordinary | dict(hardware=self.info | dict(seconds=120, storage_survey=True, boot_audit=True))
         self.assertTrue(ui.mode(audit))
@@ -224,7 +226,8 @@ class RetailUI(unittest.TestCase):
         for delta in (dict(wifi=True), dict(seconds=1800), dict(retail_ui=1), dict(embedded=False),
                       dict(bytes=True), dict(bytes=0), dict(bytes=-1), dict(sha256='x'*64), dict(sha256=None),
                       dict(usb_network=True), dict(rom={}), dict(storage_survey=True), dict(acoustic_check=True),
-                      dict(modem_check='host-power'), dict(wifi_scan_only=True)):
+                      dict(modem_check='host-power'), dict(wifi_scan_only=True),
+                      dict(startup_muted=False), dict(startup_muted=1)):
             with self.subTest(delta=delta), self.assertRaises(ValueError):
                 ui.mode(self.meta | dict(hardware=self.info | delta))
         for delta in (dict(hardware=None), dict(mode='standalone'), dict(mode='diagnostic'),

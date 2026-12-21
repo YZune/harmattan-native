@@ -4,6 +4,7 @@
 #include <sound/asound.h>
 
 enum { FRAMES = 1024, CHANNELS = 2, SAMPLES = FRAMES * CHANNELS };
+#include "speaker_mix.h"
 #ifdef FAJITA_LINUX_739
 /* 7.3 Q6ASM requires whole 10 ms fragments. The PulseAudio reader keeps
  * its 1024-frame blocks and ALSA queues complete hardware periods. */
@@ -15,7 +16,8 @@ struct speaker {
     struct mixer *mixer;
     struct mixer_ctl *route;
     struct pcm *pcm;
-    int periods, peak, written;
+    int periods, written;
+    struct speaker_mix mix;
 };
 
 #include "amplifier.h"
@@ -39,21 +41,14 @@ static int transfer_period(struct pcm *pcm, unsigned long operation, int16_t *da
 
 static int period(struct speaker *s, const int16_t *src, int volume) {
     int16_t samples[SAMPLES] = {0};
-    /* The 6T has one loudspeaker. Send the same downmix in both slots. */
-    if (src && volume >= 1 && volume <= 5)
-        for (int i = 0; i < SAMPLES; i += 2) {
-            int mono = (src[i] + src[i+1]) * volume / 32;
-            samples[i] = samples[i+1] = mono;
-            if (abs(mono) > s->peak)
-                s->peak = abs(mono);
-        }
+    mix_speaker(&s->mix, samples, src, volume);
     if (!transfer_period(s->pcm, SNDRV_PCM_IOCTL_WRITEI_FRAMES, samples)) {
         dprintf(1, "AUDIO write_error=%d attempted=%d\n", errno, s->written);
         return 8;
     }
     s->written += FRAMES;
     if (src && ++s->periods == 7)
-        audio_path(s, volume, s->peak);
+        audio_path(s, volume, s->mix.peak);
     return 0;
 }
 
@@ -99,11 +94,15 @@ static int speaker_close(struct speaker *s, int rc) {
             amplifier_status();
             static int flows;
             if (flows++ < 6) {
+#ifdef MUTE_STARTUP
+                if (s->mix.muted)
+                    dprintf(1, "AUDIO startup input_peak=%d\n", s->mix.input_peak);
+#endif
                 struct snd_pcm_status pcm = {0};
                 if (!ioctl(pcm_get_file_descriptor(s->pcm), SNDRV_PCM_IOCTL_STATUS, &pcm))
                     dprintf(1, "AUDIO flow written=%d hw=%lu app=%lu state=%d peak=%d\n",
                             s->written, (unsigned long)pcm.hw_ptr, (unsigned long)pcm.appl_ptr,
-                            (int)pcm.state, s->peak);
+                            (int)pcm.state, s->mix.peak);
             }
         }
         if (!rc && ioctl(pcm_get_file_descriptor(s->pcm), SNDRV_PCM_IOCTL_DRAIN))

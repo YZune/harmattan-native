@@ -549,6 +549,40 @@ class Hardware(unittest.TestCase):
     def test_tone_detection(self):
         self.run_native('acoustic')
 
+    def test_speaker_startup_and_media_gain(self):
+        self.run_native('speaker_mix')
+        self.run_native('speaker_mix', '-DMUTE_STARTUP=1')
+
+    def test_startup_mute_requires_a_matching_desktop_driver(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            tree, pins, info = self.sample(folder, False)
+            with self.assertRaisesRegex(ValueError, 'startup sound'):
+                hw.verify(tree, folder, info | dict(startup_muted=True), pins)
+            service = tree.rows.pop('bin/hardware')
+            tree.file('bin/hardware', service.data + b'AUDIO startup input_peak=')
+            for change in ({}, dict(startup_muted=True)):
+                with self.assertRaisesRegex(ValueError, 'startup sound'):
+                    hw.verify(tree, folder, info | change, pins)
+
+    def test_only_muted_startup_may_drain_silence(self):
+        start = 'AUDIO startup input_peak=971\n'
+        silent = 'AUDIO flow written=192000 hw=185280 app=192000 state=3 peak=0\n'
+        drain = 'AUDIO pcm=2 rate=48000 frames=167936 drained=1\n'
+        music = silent.replace('peak=0', 'peak=971')
+        text = start + silent + drain
+        self.assertTrue(hw.pcm_progress(text + music, True))
+        self.assertTrue(hw.pcm_progress(music + drain, False))
+        self.assertFalse(hw.pcm_progress(silent + drain, False))
+        self.assertFalse(hw.pcm_progress(text + silent, True))
+        self.assertFalse(hw.pcm_progress(text.replace('hw=185280', 'hw=0'), True))
+        with self.assertRaises(ValueError):
+            hw.pcm_progress(text, False)
+        for bad in (silent + drain, start + music + drain, start + text, silent + start + drain,
+                    start + drain + silent, text.replace('971', '0'), text.replace('971', '10241')):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                hw.pcm_progress(bad, True)
+
     def test_sole_acoustic_opt_in(self):
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp)

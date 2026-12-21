@@ -186,6 +186,10 @@ def create(args):
     motion_check = getattr(args, 'motion_check', False)
     power_check = getattr(args, 'power_check', False)
     resident_mode = getattr(args, 'resident', False)
+    startup_sound = getattr(args, 'startup_sound', False)
+    require(not startup_sound or (retail_mode and not resident_mode),
+            '--startup-sound is for the RAM desktop only')
+    mute_startup = retail_mode and not (resident_mode or startup_sound)
     boot_a = getattr(args, 'standalone_a', None)
     ui_check = getattr(args, 'ui_check', False) or desktop_check or apps_check or power_check or motion_check
     probe = getattr(args, 'probe', None)
@@ -330,6 +334,8 @@ def create(args):
         flags.append('-DWITH_RETAIL_UI=1')
     if resident_mode:
         flags.append('-DWITH_RESIDENT=1')
+    if mute_startup:
+        flags.append('-DMUTE_STARTUP=1')
     if power_check:
         flags.append('-DPOWER_CHECK=1')
     if performance:
@@ -644,6 +650,8 @@ def create(args):
                                   modem_check=modem_check, scan_only=scan_only, driver_only=driver_only,
                                   connection_only=connection_only, retail=retail_mode, resident=resident_mode,
                                   mcompositor=bool(gles), cache=cache, resources=resources)
+            if mute_startup:
+                extra['startup_muted'] = True
             if bank:
                 extra['rom']['bank'] = bank
             if args.acoustic_check:
@@ -823,6 +831,8 @@ def main(argv=None):
                         help='exercise all menu confirmations in a non-executing paired rehearsal')
     parser.add_argument('--resident', action='store_true',
                         help='full offline desktop with the power menu, A candidate or paired rehearsal')
+    parser.add_argument('--startup-sound', action='store_true',
+                        help='play the original startup melody on the RAM desktop (muted by default)')
     replay.add_argument('--apps-check', action='store_true',
                         help='paired organiser and Events replay with fixed touches and private screenshots')
     parser.add_argument('--crash-review', type=Path, metavar='REQUEST',

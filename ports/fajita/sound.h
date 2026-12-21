@@ -120,6 +120,12 @@ static int pump_pcm(int fd) {
             continue;
         }
         if (!s.pcm) {
+#ifdef MUTE_STARTUP
+            /* Arm before the first sample, even if video preroll has not
+             * been observed yet. Keep buffered audio silent through drain.
+             * A failed movie must not mute the first song on the desktop. */
+            s.mix.muted = !meter->drained && access("/tmp/mpi-done", F_OK) != 0;
+#endif
             int rc = speaker_open(&s);
             if (rc)
                 return rc;

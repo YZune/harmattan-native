@@ -94,6 +94,10 @@ PID 1 依据 `/etc/init/group-mce.conf` 和 `sensord.conf` 的顺序启动 MCE �
 
 ### 启动音
 
+RAM 桌面及其自动回放暂时默认静音开机铃声。构建时给 [build.py](build.py) 加上 `--startup-sound` 即可恢复。常驻版、常驻 ROM 排练和独立硬件诊断沿用原有声音设置。
+
+MPI 仍完整解码原片和音轨。[PCM 进程](sound.h)对 MPI 结束前打开的首路扬声器音频静音，直至缓冲区排空。混音和媒体音量设置保持不变。清单中标有 `hardware.startup_muted` 的构建[核验](hardware.py)时，首路音频限幅后的峰值必须非零，实际输出采样峰值必须为零。播放、时序和后续音频检查沿用原有标准。
+
 前两轮现场均未听到提示音。当时在 Home 启动前播放的是 `Chat alert.wav`，初始音量下首尾非零采样只相隔 132 毫秒。PR1.3 在 sysuid 和 Home 之间启动 `mpi-animation`。
 
 最初修复启动音时，6T 尚不支持 OMAP 视频输出。为单独验证扬声器路径，当时把原片中的 175 个 MP3 包交给独立音频客户端播放。单独的硬件诊断仍沿用聊天提示音。

@@ -533,6 +533,11 @@ def verify(tree, folder, info, pins, *, standalone=False, resources=None, source
                 tree.resolve('etc/pulse/client.conf') == CLIENT,
                 'wrong local sound service configuration')
     service = tree.resolve('bin/hardware')
+    muted = 'startup_muted' in info
+    require((b'AUDIO startup input_peak=' in service) == muted and
+            (not muted or (info['startup_muted'] is True and info.get('desktop') is True
+                           and not info.get('resident') and not standalone)),
+            'wrong RAM startup sound policy')
     check = modem_mode(info)
     scan = scan_mode(info)
     driver = driver_mode(info)
@@ -786,6 +791,22 @@ def control_reply(text, *, desktop):
     return dict(settings_check=settings == ['0'])
 
 
+def pcm_progress(text, muted):
+    flow = re.findall(r'^AUDIO flow written=(\d+) hw=(\d+) app=(\d+) state=(\d+) peak=(\d+)$', text, re.M)
+    startup = re.findall(r'^AUDIO startup (.*)$', text, re.M)
+    require(len(startup) == int(muted), 'unexpected or missing startup mute report')
+    if muted:
+        peak = re.fullmatch(r'input_peak=(\d+)', startup[0])
+        require(peak and 0 < int(peak[1]) <= 10240 and flow and flow[0][4] == '0' and
+                len(flow) == len(re.findall(r'^AUDIO flow ', text, re.M)) and
+                text.index('AUDIO startup ') < text.index('AUDIO flow ') < text.find('AUDIO pcm='),
+                'missing startup signal or non-silent RAM startup')
+    return bool(flow) and '\nAUDIO write_error=' not in text and all(
+        int(written) == int(app) and 0 < int(hw) <= int(app) and state == '3' and
+        ((muted and i == 0) or 0 < int(peak) <= 10240)
+        for i, (written, hw, app, state, peak) in enumerate(flow))
+
+
 def observations(text, info, updates, *, expired_scan=False):
     """Return separate evidence levels. A successful write cannot tell us what a person heard."""
     header = f'HARDWARE session={info["seconds"]} wifi={int(info["wifi"])}'
@@ -819,9 +840,6 @@ def observations(text, info, updates, *, expired_scan=False):
     audio = re.findall(r'^AUDIO pcm=2 rate=48000 frames=([1-9]\d*) drained=([1-9]\d*)$', text, re.M)
     require(all(int(a[0]) < int(b[0]) and int(a[1]) < int(b[1]) for a, b in zip(audio, audio[1:])),
             'non-monotonic PCM counters')
-    flow = re.findall(r'^AUDIO flow written=(\d+) hw=(\d+) app=(\d+) state=(\d+) peak=(\d+)$', text, re.M)
-    moving = [int(written) == int(app) and 0 < int(hw) <= int(app) and state == '3' and
-              0 < int(peak) <= 10240 for written, hw, app, state, peak in flow]
     gaps = re.findall(r'^AUDIO gaps=(\d+) interrupted=(\d+)$', text, re.M)
     require(len(gaps) == len(audio) and
             all(int(a[0]) <= int(b[0]) and int(a[1]) <= int(b[1]) for a, b in zip(gaps, gaps[1:])),
@@ -840,7 +858,7 @@ def observations(text, info, updates, *, expired_scan=False):
                   pcm_drained=bool(audio) or '\nAUDIO card=0 pcm=2 rate=48000 chime=0\n' in text,
                   pcm_active_frames=int(audio[-1][0]) if audio else 0,
                   pcm_drains=int(audio[-1][1]) if audio else 0,
-                  pcm_progress=bool(flow) and all(moving) and '\nAUDIO write_error=' not in text,
+                  pcm_progress=pcm_progress(text, info.get('startup_muted', False)),
                   fifo_starvations=int(gaps[-1][0]) if gaps else 0,
                   mid_track_drains=int(gaps[-1][1]) if gaps else 0,
                   mp3_playbacks=len(re.findall(r'^AUDIO mp3=0$', text, re.M)),

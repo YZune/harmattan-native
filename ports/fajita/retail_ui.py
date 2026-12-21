@@ -203,6 +203,8 @@ def mode(meta):
             'the offline desktop requires the original compositor and scanout pipeline')
     if installed:
         fields.update(('resident', 'rom'))
+    elif info.get('startup_muted') is True:
+        fields.add('startup_muted')
     if 'boot_audit' in info:
         require(info['boot_audit'] is True and info.get('storage_survey') is True and
                 info['seconds'] == 120 and meta.get('mode') == 'panel' and not installed and
