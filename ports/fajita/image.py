@@ -9,6 +9,7 @@ import shutil
 import stat
 import struct
 import subprocess
+import tempfile
 import zlib
 
 PAGE = 4096
@@ -294,8 +295,18 @@ def verified_tree(data, kernel, codec=None):
     tree.rows = unpack(cpio)
     require(data[48:64] == mydocs_tag(tree.resolve('init')).ljust(16, b'\0'), 'unexpected board field')
     require(tree.pack() == cpio, 'non-canonical initramfs')
-    listing = subprocess.run(['cpio', '-it'], input=cpio, capture_output=True, check=True)
-    require(set(listing.stdout.decode().splitlines()) == set(tree.rows), 'cpio listing differs')
+    # Give subprocess just one pipe. Multiplexing stdin with two output pipes
+    # polls once per PIPE_BUF chunk (512 bytes on Darwin) for the whole archive.
+    # Keep the archive in memory and spool only the small, private listings.
+    with tempfile.TemporaryFile() as listing, tempfile.TemporaryFile() as errors:
+        try:
+            subprocess.run(['cpio', '-it'], input=cpio, stdout=listing, stderr=errors, check=True)
+        except subprocess.CalledProcessError as error:
+            errors.seek(0)
+            error.stderr = errors.read()
+            raise
+        listing.seek(0)
+        require(listing.read().decode().splitlines() == sorted(tree.rows), 'cpio listing differs')
     return tree
 
 

@@ -1105,7 +1105,7 @@ class KeyboardCaptures(unittest.TestCase):
     def test_real_capture_early_background_composite(self):
         # v455 keyboard events: the early keyboard edge is displayed while
         # the Contacts edge is between the old and settled background states.
-        replay.check_keyboard_sources('''
+        capture = '''
 WM key_map window=1000002 ms=30186
 WM key_frame=0 ms=30186 keys=ff000000,ff000000,ff000000
 WM book_frame=0 ms=30186 book=e0e1e2,e0e1e2,e0e1e2
@@ -1165,7 +1165,16 @@ WM book_settled ms=31976 book=e0e1e2,e0e1e2,e0e1e2
 WM key_edge=6 ms=32109 keys=fe474747,fd0f0f0f,fa000000 book=e0e1e2,e0e1e2,e0e1e2 display=484848,111111,040404
 WM key_edge=7 ms=32433 keys=fe474747,fd0f0f0f,fa000000 book=e0e1e2,e0e1e2,e0e1e2 display=484848,111111,040404
 WM key_edge=8 ms=35170 keys=fe474747,fd0f0f0f,fa000000 book=e0e1e2,e0e1e2,e0e1e2 display=484848,111111,040404
-''')
+'''
+        replay.check_keyboard_sources(capture)
+        # A 7.3.9 replay observed a one-level difference at an opaque edge.
+        # Report the actual unmatched display, even after the next source tick.
+        opaque = capture.replace('keys=88141414,', 'keys=ff404041,').replace(
+            'display=616161,', 'display=404041,')
+        replay.check_keyboard_sources(opaque)
+        with self.assertRaisesRegex(ValueError, r'key_frame=4 .*keys=ff404041,ff1c1c1c,00000000 '
+                                    r'display_frame=9 ms=30457 display=414142,1c1c1c,eff0f0'):
+            replay.check_keyboard_sources(opaque.replace('display=404041,', 'display=414142,'))
 
     def test_keyboard_skip_and_timing_bounds(self):
         # Based on real v452-style timings with one genuine 17 ms skipped frame.

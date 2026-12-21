@@ -6,6 +6,7 @@
 #define PROBE_APPGL 1
 #include "../gles_objects.h"
 #include "../gles_wire.h"
+#include "uniforms.h"
 
 enum { A = 21, B, TEX = 0x0de1, FBO = 0x8d40, EBO = 0x8893, STATIC_DRAW = 0x88e4,
        INVALID = 0x0502, OOM = 0x0505 };
@@ -332,6 +333,7 @@ int main(void) {
     assert(gles_bind(s, 0, OBJ_TEXTURE, 1, TEX, 0, false, false).error == INVALID);
     textures(s);
     transfers(s);
+    uniforms();
     pvrtc();
     vertices(s);
     buffers(s);

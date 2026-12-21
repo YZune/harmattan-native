@@ -19,7 +19,6 @@
 #include "gles_channel.h"
 #include "gles_ops.h"
 #include "gles_objects.h"
-#include "uniform_query.h"
 
 #if defined(MOTION_CHECK) || defined(SETTINGS_CHECK) || defined(UI_TRACE)
 #include <time.h>
@@ -624,67 +623,23 @@ static void upload_rgba(uint32_t width, const uint8_t *pixels) {
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, width, width, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
 }
 
-static int resolve_uniform(void *context, const char *name) {
-    return glGetUniformLocation(*(const GLuint *)context, name);
+static struct active_uniform active_uniform(uint32_t program, uint32_t index,
+                                             uint32_t capacity, char *name) {
+    struct active_uniform info = {0};
+    glGetActiveUniform(program, index, (GLsizei)capacity, &info.length, &info.size, &info.kind, name);
+    return info;
 }
 
 static int uniform_words(unsigned program, int location) {
     if (location < 0)
         return 0;
-    GLint count = 0;
+    GLint count = 0, maxlen = 0;
     glGetProgramiv(program, GL_ACTIVE_UNIFORMS, &count);
-    if (count < 0 || count > 1024)
-        return -1;
-    GLint maxlen = 0;
     glGetProgramiv(program, GL_ACTIVE_UNIFORM_MAX_LENGTH, &maxlen);
-    size_t cap = maxlen > 0 ? (size_t)maxlen + 2 : 128;
-    if (cap < 128)
-        cap = 128;
-    if (cap > 65536)
-        return -1;
-    char *name = fault_point("uniform-words") ? NULL : malloc(cap);
-    if (!name)
-        return -2;
-    int result = 0;
-    for (int i = 0; i < count && !result; ++i) {
-        GLsizei length = 0;
-        GLint size = 0;
-        GLenum type = 0;
-        glGetActiveUniform(program, (GLuint)i, (GLsizei)cap, &length, &size, &type, name);
-        if (length < 0 || (size_t)length >= cap) {
-            if (length > 0 && length < 65536) {
-                size_t next_cap = (size_t)length + 2;
-                char *next = realloc(name, next_cap);
-                if (!next) {
-                    result = -2;
-                    break;
-                }
-                name = next;
-                cap = next_cap;
-                glGetActiveUniform(program, (GLuint)i, (GLsizei)cap, &length, &size, &type, name);
-            }
-            if (length < 0 || (size_t)length >= cap) {
-                result = -1;
-                break;
-            }
-        }
-        name[length] = 0;
-        unsigned words = 0;
-        int matched = uniform_match(name, size, type, location, resolve_uniform, &program, &words);
-        if (matched < 0) {
-            result = -1;
-            break;
-        }
-        if (matched > 0) {
-            if (words > 16) {
-                result = -1;
-                break;
-            }
-            result = (int)words;
-        }
-    }
-    free(name);
-    return result;
+    if (fault_point("uniform-words"))
+        return UNIFORM_NO_MEMORY;
+    return gles_uniform_words(program, location, count, maxlen, active_uniform,
+                              glGetUniformLocation, fault_point("uniform-candidate"));
 }
 
 static int forget_buffers(unsigned count, const unsigned *ids) {
@@ -1635,7 +1590,7 @@ static int dispatch(const struct gl_packet *p, const void *data) {
         if (bytes)
             return 0;
         int words = uniform_words(a[0], (int)a[1]);
-        if (words == -2)
+        if (words == UNIFORM_NO_MEMORY)
             return worker_gl_oom();
         if (words < 0) {
             gles_log("uniform_error program=%u location=%d", a[0], (int)a[1]);

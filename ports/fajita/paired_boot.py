@@ -691,7 +691,10 @@ def main(argv=None):
             and not args.live_once)):
         parser.error('--replay-739 needs --rootfs, --fastboot, --panel-status, --boot and --ui-check-once')
     profile = json.loads(args.profile.read_bytes())
-    meta = verify.check_build(args.build, check_shader=bool(args.replay_739))
+    if args.replay_739:
+        meta, _, original_files = verify.check_retail_build(args.build, args.rootfs, check_shader=True)
+    else:
+        meta = verify.check_build(args.build)
     if args.live_once and not (args.boot and args.host_mode in ('ui-check', 'driver-desk')):
         parser.error('--live-once needs --boot and either --ui-check-once or --driver-desk-once')
     if args.host_mode and not args.boot:
@@ -705,7 +708,7 @@ def main(argv=None):
                                 station_stop=args.station_stop_evidence, connection=args.connection_evidence)
     if args.replay_739:
         verification = replay_arguments(meta, args.build, args.panel_status, args.rootfs, args.replay_739)
-        print('Verified original PR1.3 files', verify.compare_retail(meta, args.rootfs), flush=True)
+        print('Verified original PR1.3 files', original_files, flush=True)
     print('Verified', meta['run_id'], meta['sha256'], flush=True)
     if args.check_phone or args.check_layout or args.boot:
         if not args.fastboot:

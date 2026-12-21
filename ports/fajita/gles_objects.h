@@ -86,6 +86,15 @@ int32_t gles_pixel_bytes(const struct gles_store *, uint32_t context, uint32_t o
 typedef void (*upload_rgba_fn)(uint32_t width, const uint8_t *pixels);
 uint32_t gles_pvrtc_upload(uint32_t width, uint32_t bytes, bool rgba,
                            const uint8_t *data, upload_rgba_fn);
+/* Active writes at most capacity bytes, resolve borrows a terminated name.
+ * Neither callback may retain the buffer. Return one element's word count,
+ * zero for an unknown location, or a distinct failure below. */
+enum { UNIFORM_INVALID = -1, UNIFORM_NO_MEMORY = -2 };
+struct active_uniform { int32_t length, size; uint32_t kind; };
+typedef struct active_uniform (*active_uniform_fn)(uint32_t, uint32_t, uint32_t, char *);
+typedef int32_t (*resolve_uniform_fn)(uint32_t, const char *);
+int32_t gles_uniform_words(uint32_t program, int32_t location, int32_t count, int32_t max_length,
+                           active_uniform_fn, resolve_uniform_fn, bool fail_candidate);
 /* The worker passes copied packet fields, never an ARM32 pointer. For client
  * arrays Mesa reads data only until the next update to that attribute or
  * context destruction. Never retain pointers into the channel. */

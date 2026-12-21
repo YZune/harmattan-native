@@ -357,6 +357,8 @@ Home 通过原版 [mail.desktop](launcher.py) 在「信息」和「日历」之�
 
 隔离的 `appgl` 专项只为该探针编译一个 ARM32 EGL/GLES2 诊断客户端。它创建 854 × 480 全屏 X 窗口，编译链接着色器，查询活动 uniform 和 attribute，调用新增标量与查询接口，上传纹理与 VBO，渲染 FBO，绘制全屏棋盘纹理和 FBO 方块后退出，再进行最终 Home 截图。验收绑定 `appgl-test/Appgl-test` 窗口的客户端进程、已加载的 `libGLESv2.so`、`APPGLAPP APPGLTEST result=ok` 行以及工作进程的 `GLES renderer=FD630` 启动与交换计数。未测试屏幕实际可见性或触控。
 
+[uniform 检查](gles.zh-CN.md#第六阶段-uniform-查询)覆盖浮点和整数回读。候选名称分配失败时须保留输出缓冲区原值，随后在同一工作进程中立即重试成功。
+
 同一次 AppGL 启动还运行链接到合成器适配库的第二个 [ARM32 图像测试程序](tests/egl_image_test.c)，覆盖 [EGL 图像生命周期](gles.zh-CN.md#第五阶段-egl-图像)，并复核像素传输。独立的应用适配库仍不提供 EGL 图像扩展。
 
 2026 年 12 月 18 日，两轮干净的配对 RAM 回放通过了应用级 GLES 专项和 `verify.py --capture --require-hardware --probe appgl`。每轮收到 6 张截图，分别在 96 和 95 秒后到达 fastboot，仍使用 A 槽且 A/B 状态未变；截取的页面匹配同一固定哈希。脚本启动和显示回读不能确认实际屏幕可见性、触控或长期应用兼容性。

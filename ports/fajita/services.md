@@ -357,6 +357,8 @@ The [ARM32 GLES client and EGL window](egl-window.c) used for the compositor als
 
 The isolated `appgl` probe builds an ARM32 EGL/GLES2 diagnostic client only for that probe. It creates a fullscreen 854 × 480 X window, compiles and links shaders, queries active uniforms and attributes, exercises the new scalar/query entry points, uploads a texture and VBO, renders an FBO and draws both the full-screen checkerboard and the FBO inset, then exits before the final Home capture. Verification binds the client process to the `appgl-test/Appgl-test` window, the loaded `libGLESv2.so`, the `APPGLAPP APPGLTEST result=ok` line and the worker's `GLES renderer=FD630` startup and swap counters. No physical visibility or touch was tested.
 
+The [uniform checks](gles.md#sixth-stage-uniform-queries) exercise both floating-point and integer readback. A failed candidate-name allocation must leave the output untouched and allow an immediate retry in the same worker.
+
 The same AppGL boot runs a second [ARM32 image test](tests/egl_image_test.c) linked to the compositor adapter. It covers [EGL image lifetimes](gles.md#fifth-stage-egl-images) and checks pixel transfers through that adapter. The separate application adapter still exposes no EGL image extension.
 
 On 18 December 2026 two clean paired RAM runs passed the application GLES probe and `verify.py --capture --require-hardware --probe appgl`. Each returned six frames and reached fastboot in 96 and 95 seconds with slot A and the same A/B state; the captured page matched the same pinned hash. Scripted launch and display readbacks do not confirm physical visibility, touch or long-running application compatibility.

@@ -8,6 +8,8 @@ mod images;
 mod pbuffers;
 #[path = "pixel_tests.rs"]
 mod pixels;
+#[path = "uniform_tests.rs"]
+mod uniforms;
 #[path = "vertex_tests.rs"]
 mod vertices;
 

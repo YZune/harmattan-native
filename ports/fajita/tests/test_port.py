@@ -539,6 +539,18 @@ class SourceOnly(unittest.TestCase):
         with patch.object(image, 'decompress_ramdisk', wraps=image.decompress_ramdisk) as decode:
             self.assertEqual(image.verified_tree(packed, k+dtb, 'xz').rows, t.rows)
             decode.assert_called_once()
+        # An independent listing must account for each entry exactly once,
+        # and a failed tool cannot validate even a complete-looking list.
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, PATH=tmp):
+            tool = Path(tmp)/'cpio'
+            tool.write_text('#!/bin/sh\n/bin/cat >/dev/null\necho init\necho init\n')
+            tool.chmod(0o700)
+            with self.assertRaisesRegex(ValueError, 'cpio listing differs'):
+                image.verify(packed, k+dtb, t)
+            tool.write_text('#!/bin/sh\n/bin/cat >/dev/null\necho init\necho truncated >&2\nexit 1\n')
+            with self.assertRaises(subprocess.CalledProcessError) as failed:
+                image.verify(packed, k+dtb, t)
+            self.assertEqual(failed.exception.stderr, b'truncated\n')
         with self.assertRaisesRegex(ValueError, 'compression mismatch'):
             image.verified_tree(packed, k+dtb, 'gzip')
         with self.assertRaisesRegex(ValueError, 'contents changed'):

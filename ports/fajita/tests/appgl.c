@@ -89,6 +89,8 @@ static int guards_ok_int(const GLint *values, int used, int total) {
     printf("APPGLTEST uniform_failed_check=%s\n", label); fflush(stdout); return 0; \
 } } while (0)
 
+static void fault_file(const char *name, int present);
+
 static int test_uniforms(void) {
     static const char uvs[] =
         "attribute vec2 pos;\n"
@@ -178,6 +180,26 @@ static int test_uniforms(void) {
     glGetUniformiv(program, flag, iout);
     REQUIRE(iout[0] == 1, "bool_value");
     REQUIRE(guards_ok_int(iout, 1, 4), "bool_guard");
+    /* Fail while constructing an element name, after active-uniform
+     * enumeration has started. Each query must recover on the same worker. */
+    GLint element = glGetUniformLocation(program, "u_arr[2]");
+    REQUIRE(element >= 0 && glGetError() == GL_NO_ERROR, "candidate_location");
+    for (int j = 0; j < 20; ++j) out[j] = -777.0f;
+    fault_file("uniform-candidate", 1);
+    glGetUniformfv(program, element, out);
+    fault_file("uniform-candidate", 0);
+    REQUIRE(glGetError() == GL_OUT_OF_MEMORY && guards_ok(out, 0, 20), "candidate_float_oom");
+    glGetUniformfv(program, element, out);
+    REQUIRE(glGetError() == GL_NO_ERROR && nearf(out[0], 9.0f) && guards_ok(out, 1, 20),
+            "candidate_float_recover");
+    for (int j = 0; j < 4; ++j) iout[j] = -777;
+    fault_file("uniform-candidate", 1);
+    glGetUniformiv(program, element, iout);
+    fault_file("uniform-candidate", 0);
+    REQUIRE(glGetError() == GL_OUT_OF_MEMORY && guards_ok_int(iout, 0, 4), "candidate_int_oom");
+    glGetUniformiv(program, element, iout);
+    REQUIRE(glGetError() == GL_NO_ERROR && iout[0] == 9 && guards_ok_int(iout, 1, 4),
+            "candidate_int_recover");
     /* Arrays: each location returns its own element only. */
     const char *arr_names[3] = {"u_arr[0]", "u_arr[1]", "u_arr[2]"};
     for (int i = 0; i < 3; ++i) {
@@ -726,8 +748,6 @@ struct vertex_col {
     float x, y;
     float r, g, b;
 };
-
-static void fault_file(const char *name, int present);
 
 static int test_buffers_more(void) {
     static const char vs_src[] =
@@ -4641,7 +4661,7 @@ int main(int argc, char **argv) {
     if (!ok)
         printf("APPGLTEST uniform_failed\n");
     screen_ready(ok);
-    printf("APPGLTEST uniform=ok\n");
+    printf("APPGLTEST uniform=ok candidate_oom=2\n");
     fflush(stdout);
     stage = 13;
     ok = test_buffers(prog, tex, tint_loc, tex_loc) && test_buffers_more() &&

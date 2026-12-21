@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Verify an offline build or an actual phone capture. Never connects to a device."""
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
@@ -116,9 +117,25 @@ def check_build(folder, *, check_shader=False):
 
 
 def _checked_image(folder, *, check_shader, clock_libs=False):
+    meta = json.loads((folder/'manifest.json').read_bytes())
+    return _inspect_image(folder, meta, check_shader=check_shader, clock_libs=clock_libs)
+
+
+def check_retail_build(folder, rootfs, *, check_shader):
+    """Check the two independent inputs against one manifest snapshot."""
+    manifest = (folder/'manifest.json').read_bytes()
+    # Neither side trusts the manifest. compare_retail checks the locked
+    # filesystem and every path before invoking debugfs. Give image checks
+    # their own copy for derived capabilities such as Drive dispatch markers.
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        original = pool.submit(compare_retail, json.loads(manifest), rootfs)
+        meta, references = _inspect_image(folder, json.loads(manifest), check_shader=check_shader)
+        return meta, references, original.result()
+
+
+def _inspect_image(folder, meta, *, check_shader, clock_libs=False):
     """Retain only the requested inputs from the independently checked tree."""
     from build import power_flags, verify_mode
-    meta = json.loads((folder/'manifest.json').read_bytes())
     data = (folder/'boot.img').read_bytes()
     require(len(data) == meta['bytes'] and sha(data) == meta['sha256'], 'image digest mismatch')
     ks, = struct.unpack_from('<I', data, 8)
@@ -1589,7 +1606,11 @@ def main(argv=None):
                     help='require a manual connection and IPv4 lease on the configured transport')
     ap.add_argument('--rootfs', type=Path, help='compare every selected original by path with the pinned ext4')
     args = ap.parse_args(argv)
-    meta, references = _checked_image(args.build, check_shader=args.check_shader)
+    if args.rootfs:
+        meta, references, original_files = check_retail_build(args.build, args.rootfs,
+                                                               check_shader=args.check_shader)
+    else:
+        meta, references = _checked_image(args.build, check_shader=args.check_shader)
     import hardware
     if hardware.driver_mode(meta.get('hardware') or {}):
         if args.require_connection or args.require_radio_idle:
@@ -1609,7 +1630,7 @@ def main(argv=None):
               (' and card.comp' if meta.get('card_filter') else ''), flush=True)
     print('Verified boot image', meta['mode'], meta['run_id'], meta['sha256'], flush=True)
     if args.rootfs:
-        print('Verified original PR1.3 files', compare_retail(meta, args.rootfs), flush=True)
+        print('Verified original PR1.3 files', original_files, flush=True)
     if args.require_radio_idle and (args.require_connection or args.require_hardware or
                                     not (args.capture and meta.get('hardware', {}).get('manual_wifi'))):
         ap.error('--require-radio-idle needs a Wi-Fi capture without active radio checks')

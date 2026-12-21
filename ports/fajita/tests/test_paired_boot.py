@@ -119,12 +119,13 @@ class Pairing(unittest.TestCase):
         meta, profile = self.ram_replay()
         meta['probe'] = 'appgl'
         with tempfile.TemporaryDirectory() as tmp, patch.object(pb.os, 'umask'), \
-                patch.object(verify, 'check_build', return_value=meta) as image_check, \
+                patch.object(verify, '_inspect_image', return_value=(meta, ())) as image_check, \
                 patch.object(verify, 'compare_retail', return_value=10) as retail, \
                 patch.object(verify, 'main') as capture, patch.object(pb, 'PairedPhone') as handset, \
                 redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
             build = Path(tmp)
             (build/'profile').write_text(json.dumps(profile))
+            (build/'manifest.json').write_text(json.dumps(meta))
             status = build/'status'
             argv = [tmp, '--profile', str(build/'profile'), '--panel-status', str(status),
                     '--fastboot', 'unused', '--rootfs', str(build/'original'), '--replay-739', 'appgl']
@@ -135,9 +136,18 @@ class Pairing(unittest.TestCase):
             retail.side_effect = ValueError('bad original')
             with self.assertRaisesRegex(ValueError, 'bad original'):
                 pb.main(argv)
-            image_check.assert_called_once_with(build, check_shader=True)
+            image_check.assert_called_once_with(build, meta, check_shader=True)
+            retail.assert_called_once_with(meta, build/'original')
+            self.assertIsNot(image_check.call_args.args[1]['hardware'], retail.call_args.args[0]['hardware'])
             handset.assert_not_called()
             retail.side_effect = None
+            image_check.side_effect = ValueError('bad shader')
+            with self.assertRaisesRegex(ValueError, 'bad shader'):
+                pb.main(argv)
+            handset.assert_not_called()
+            self.assertFalse(status.exists())
+            self.assertFalse((build/'ui-check-requested').exists())
+            image_check.side_effect = None
             phone = handset.return_value
             phone.check.side_effect = ValueError('unexpected battery')
             with self.assertRaisesRegex(ValueError, 'unexpected battery'):

@@ -4,7 +4,7 @@
 
 ## Progress and trade-offs
 
-The migration targets resource lifetimes and data transfers in the ARM64 userspace renderer. An invalid call in one context must leave the other contexts usable. Rust can test this property with a failing allocator before a phone run. The ARM32 adapters still read application memory and prepare packets. C still manages EGL, GBM, Mesa and dispatch. The [FFI layer](gles/lib.rs) and the allocator still require manual review of pointer lifetimes.
+The migration targets resource lifetimes, data transfers and uniform queries in the ARM64 userspace renderer. An invalid call in one context must leave the other contexts usable. Rust can test this property with a failing allocator before a phone run. The ARM32 adapters still read application memory and prepare packets. C still manages EGL, GBM, Mesa and dispatch. The [FFI layer](gles/lib.rs) and the allocator still require manual review of pointer lifetimes.
 
 | 7.3.9 RAM revision | New Rust responsibility | Lines in `gles-worker.c` | Rust tests | Desktop worker bytes |
 |---|---|---:|---:|---:|
@@ -13,15 +13,16 @@ The migration targets resource lifetimes and data transfers in the ARM64 userspa
 | `e4d23c8` | Pbuffer ownership and handoff | 1,963 | 21 | 101,720 |
 | `996b2de` | Vertex arrays and draw bounds | 1,911 | 27 | 107,016 |
 | `493ceb7` | Pixel store, transfer lengths and PVRTC1 | 1,906 | 32 | 109,232 |
-| EGL images | Display lifetime and image tokens | 1,887 | 37 | 110,368 |
+| `5d2a6b4` | Display lifetime and EGL image tokens | 1,887 | 37 | 110,368 |
+| Uniform queries | Element names, response lengths and allocation failures | 1,842 | 43 | 116,416 |
 
-The C file shrank by 37.1% and the worker executable grew by 35.0% from the baseline. The line count covers one translation unit and excludes headers such as the former PVRTC decoder. It cannot measure the fraction of the port completed. The tests catch specific lifetime, range and recovery errors. We have no comparable defect-rate data across revisions. Startup timing, application memory and driver behaviour on hardware still need device evidence.
+The C file shrank by 38.6% and the worker executable grew by 42.4% from the baseline. The line count covers one translation unit and excludes the former PVRTC and uniform query headers. It cannot measure the fraction of the port completed. The tests catch specific lifetime, range and recovery errors. We have no comparable defect-rate data across revisions. Startup timing, application memory and driver behaviour on hardware still need device evidence.
 
 The [pixel transfer cases](#pixel-transfers) illustrate where the checks belong. After a rejected alignment change, the next call needs the last valid stride on both sides. The client must preserve that stride before reading application memory. The Rust worker independently checks the resulting packet against its own context. Testing only the worker would miss padding overwritten by the client. The [startup film](linux739.md#reading-the-film-before-home-appears) required separate timing measurements in the display process.
 
 The first three Rust batches reduced accepted boots from 32 to 27 to 23. Summed device time fell from 67 min 15 s to 61 min 38 s to 56 min 58 s, a 15.3% reduction across the three batches. The [grouped diagnostics](#grouped-739-diagnostics) share startup work. These measurements exclude development attempts and do not establish a rendering speedup.
 
-For a like-for-like comparison, the 15 diagnostics now covered by six groups took 1,490, 1,150, 874, 876 and 877 device seconds in the five Rust stages. All used the same 7.3.9 kernel, device tree and PR1.3 filesystem. The final groups save nine boots and 10 min 13 s (41.1%) against the individual runs. AppGL now checks both pixel transfers and image lifetimes in the same boot.
+For a like-for-like comparison, the 15 diagnostics now covered by six groups took 1,490, 1,150, 874, 876, 877 and 872 device seconds in the six Rust stages. All used the same 7.3.9 kernel, device tree and PR1.3 filesystem. The current groups save nine boots and 10 min 18 s (41.5%) against the individual runs. AppGL checks pixel transfers, image lifetimes and recovery from uniform allocation failures in the same boot.
 
 ## Edit and check
 
@@ -106,6 +107,22 @@ The launcher matches the case, checks the image, embedded shaders and original f
 
 The [summary](paired_boot.py) separates Home's changed frames/s, P95 flip interval and P95 age from the Settings scroll in `raster` and `retina`. The last case also reports how many changed frames used 2× text. All values come from the completed checks. Comparing them needs no extra capture or boot.
 
+### Separate Power rehearsal
+
+Power uses the [USB system package rehearsal](resident.md#evidence-before-installation) in addition to the 23 named replays. For a fresh 7.3.9 RAM build, keep the same kernel and inputs, omit `--replay-739 "$CASE"` and `--build-cache "$D/build-cache"`, and add `--chinese --parallel-xz --session-seconds 150 --resident --rehearse-rom --power-check`. The package comes from USB and stays in RAM. Include its digest in the private profile.
+
+Verify the image and check the phone separately before the one-use request. Check the full capture after the paired return. The three previews never execute a power command.
+
+```sh
+python3.12 -B "$P/verify.py" "$RUN" --rootfs "$ROOTFS" --check-shader &&
+python3.12 -B "$P/paired_boot.py" "$RUN" --profile "$PROFILE" --fastboot "$FASTBOOT" \
+  --panel-status "$RUN/status" --check-phone &&
+python3.12 -B "$P/paired_boot.py" "$RUN" --profile "$PROFILE" --fastboot "$FASTBOOT" \
+  --panel-status "$RUN/status" --boot --ui-check-once &&
+python3.12 -B "$P/verify.py" "$RUN" --rootfs "$ROOTFS" --check-shader \
+  --capture "$RUN/status" --require-hardware
+```
+
 ## Ownership and failure handling
 
 The [C worker](gles-worker.c) owns EGL, GBM, Mesa calls and dispatch. Its [private C interface](gles_objects.h) uses one opaque store per worker and integer context tokens. Calls are synchronous on that worker's dispatch thread. The [FFI layer](gles/lib.rs) holds no channel pointers between calls. The [allocator](gles/runtime.rs) uses the worker's existing libc. The static library runs in ARM64 userspace. The kernel, ARM32 clients, shared packet format, original applications, mcompositor and Nokia Swipe need no Rust runtime.
@@ -120,10 +137,41 @@ The [C worker](gles-worker.c) owns EGL, GBM, Mesa calls and dispatch. Its [priva
 - The [ARM32 adapter](egl_pixmap.h) returns its own increasing handles for both pixmaps and texture images. Neither side reuses a token on slot reuse or display reinitialization. Both stop issuing tokens at exhaustion. An invalid target image queues `GL_INVALID_VALUE` without replacing a live texture. Immediate and deferred termination share [one cleanup path](egl-window.c) for texture references, XDamage subscriptions and deferred pixmap frees.
 - [Pixel store](gles/pixels.rs) keeps independent pack and unpack alignments per context. Both sides retain the last valid alignment when Mesa rejects a change. The ARM32 adapters copy just the pixels in each row. The worker checks the length including gaps between rows, the upload header and the separate readback limit. Supported transfers too large for the channel report `GL_OUT_OF_MEMORY` before copying data. An odd-width X pixmap temporarily uses four-byte unpack alignment if needed.
 - The [PVRTC1 decoder](gles/pvrtc.rs) accepts the square, level-zero 4 bpp textures used by the original progress indicator. It checks the dimensions and compressed length before allocating RGBA storage. It reads one eight-byte block at a time and reuses interpolated columns. The synchronous upload callback can read the output only until it returns. If the decoder cannot allocate the output buffer it skips the Mesa upload.
-- All seven model and decoder modules forbid unsafe Rust. Tests cover genuine allocation failure, named AppGL faults, rollback, counter wrap, context isolation and immediate name reuse. Independent models check 100,000 texture operations and 20,000 buffer operations with fixed seeds. The [pbuffer tests](gles/pbuffer_tests.rs) run another 10,000 operations covering shared and independent contexts, pixel retention and final release. The [vertex tests](gles/vertex_tests.rs) compare 20,000 layouts with a separate model. The [AppGL device diagnostic](tests/appgl.c) also exercises color and depth upload failures on new textures and a depth upload failure on reused textures. It checks both draw paths with a short VBO and verifies that a failed vertex copy leaves the target untouched before a successful redraw.
+- The [uniform resolver](gles/uniforms.rs) uses the specified program’s active names and asks Mesa for each candidate location. It handles base names, structure members and array subscripts without assuming consecutive locations. The reply contains only the selected element, up to 16 words. An unknown location still goes to Mesa for the GL error and returns no data.
+- Two temporary buffers hold the active name and candidate names for one query. Each can grow with a fallible allocation. A failure returns `GL_OUT_OF_MEMORY` and leaves application memory untouched. Both Mesa callbacks borrow the buffers only for the duration of the call.
+- All eight modules for resource management, data conversion and uniform queries forbid unsafe Rust. Tests cover genuine allocation failure, named AppGL faults, rollback, counter wrap, context isolation and immediate name reuse. Independent models check 100,000 texture operations and 20,000 buffer operations with fixed seeds. The [pbuffer tests](gles/pbuffer_tests.rs) run another 10,000 operations covering shared and independent contexts, pixel retention and final release. The [vertex tests](gles/vertex_tests.rs) compare 20,000 layouts with a separate model. The [AppGL device diagnostic](tests/appgl.c) also exercises color and depth upload failures on new textures and a depth upload failure on reused textures. It checks both draw paths with a short VBO and verifies that a failed vertex copy leaves the target untouched before a successful redraw.
 - The two ARM32 adapters share a SONAME. Their private link destinations follow the full guest path, and each probe links to its own adapter. The worker link cache includes the freshly compiled Rust archive. Compiler inputs, boot image identities, original files and returned reports remain subject to their normal checks.
 
 ## Local measurements
+
+### Uniform queries
+
+The old C implementation distinguished a failed allocation of the active name from invalid metadata. A failure while building an alias or array element name lost that distinction and stopped the worker. A host test reproduced this for arrays of one and two elements. The [Rust tests](gles/uniform_tests.rs) force the allocator to fail at each buffer and during growth, then repeat the query. They cover 1,024 active uniforms, names up to the buffer limit, all supported types and the original search bounds of eight dimensions and 4,096 combinations with an outer and inner fallback.
+
+The [C interface tests](tests/uniforms.h) check 31 cases against the production Rust library. A separate host comparison with `5d2a6b4` agreed on all 18,125 queries with successful allocation, including misses and invalid inputs. The C harnesses for the worker interface, wire protocol and 7.3.9 display queue also passed AddressSanitizer and UndefinedBehaviorSanitizer.
+
+On the Mac, a C harness linked the normal `no_std` archive and failed one `malloc` at a time. The base alias and indexed element each used two allocations. A later, longer name grew both buffers for a total of four. All eight failures returned the distinct out-of-memory code, released every successful allocation and allowed an immediate retry.
+
+The regular ARM64 worker grew by 6,048 bytes. The AppGL worker grew from 114,624 to 120,928 bytes and Motion from 110,672 to 116,736. Dynamic exports, SONAMEs and dependencies matched in all three builds. Both ARM32 adapters were byte-identical to the corresponding previous builds.
+
+The quick and extended checks passed 152 and 374 unittest cases respectively. Each count includes the 43 Rust tests as one case. All 561 host tests passed with Python 3.14. The 7.3.9 X11 handoff, keyboard and lock stress tests passed with both ordinary and shared-memory transfers under the sanitizers.
+
+### Full offline verification
+
+[Image verification](verify.py) reads the manifest once. It checks the boot image and the original PR1.3 filesystem concurrently using separate copies of that snapshot. Both checks must finish successfully before phone access. Verification runs again after the phone returns. The [archive check](image.py) streams the in-memory initramfs to `cpio -it` over one pipe. Private temporary files collect the listing and diagnostics. This avoids polling for every 512-byte input chunk on the tested Mac. The list must match every entry in order, without duplicates.
+
+Two batches used the same two `5d2a6b4` captures on the same Mac. Each batch reversed the verifier order between pairs. The second batch ran Desktop first and included the stricter AppGL client marker check and the extra keyboard failure details. Each median covers five full checks of the original filesystem, embedded shaders, screen captures and hardware counters.
+
+| 7.3.9 capture | Images | Batch | `5d2a6b4` | Parallel verification | Time saved |
+|---|---:|---:|---:|---:|---:|
+| AppGL | 6 | 1 | 9.579 s | 5.617 s | 41.4% |
+| AppGL | 6 | 2 | 7.589 s | 3.912 s | 48.5% |
+| Desktop | 40 | 1 | 9.058 s | 6.023 s | 33.5% |
+| Desktop | 40 | 2 | 10.155 s | 6.537 s | 35.6% |
+
+All 40 structured results matched the original reports. Parallel checks were faster in 19 of the 20 pairs. In one Desktop pair they took 10.893 s against 9.145 s. The final verifier also reproduced all 23 accepted reports from `5d2a6b4`.
+
+These times cover the offline host command only. The device replay, USB transfer and image build are timed separately.
 
 ### EGL images
 
@@ -174,6 +222,46 @@ On an ARM64 Mac, three runs per mode with the same inputs gave these median wall
 One 7.3.9 AppGL build took 45.03 s with an empty private cache. Another took 19.46 s with that cache, including a fresh Rust archive. Checking the two images against the original filesystem and shaders took a further 6.31 and 7.22 s respectively. The AppGL worker grew from 84,344 to 102,208 bytes with the same four dynamic dependencies. A regular Desktop worker is 98,448 bytes and contains no AppGL fault points.
 
 ## Paired 7.3.9 observations
+
+### Sixth stage uniform queries
+
+The [ARM32 AppGL test](tests/appgl.c) forces an allocation failure while resolving `u_arr[2]` for each of `glGetUniformfv` and `glGetUniformiv`. On the paired 6T both calls reported `GL_OUT_OF_MEMORY` with all sentinels intact. Both immediate retries returned 9 and left the remaining words untouched. This ran within the existing AppGL boot alongside the active-name allocation check, pixel transfers and EGL image lifetime checks.
+
+[Verification](appgles.py) ties the new `candidate_oom=2` receipt to the AppGL client, worker and manifest. The ordered log must contain it exactly once. Older images retain their original checks. Full verification reproduced the 17 earlier 7.3.9 AppGL reports and the new one. Swapping the old and new uniform markers caused all 18 copies to fail. Separate negative tests rejected missing, duplicated or reordered records, wrong fault counts, two mismatched manifests, a wrong root filesystem and an incomplete boot image.
+
+#### Retained Desktop failure
+
+The third Desktop attempt returned normally with the same A/B state but failed the keyboard check. At 30,465 ms, the first sampled Maliit pixel was opaque `ff404041`. At 30,479 ms the corresponding RGB in the composite was `414142`, one level higher in each channel. The next source appeared at 30,482 ms. Static inspection found no Desktop client directly importing either uniform readback function. That leaves dynamic calls and the cause of the colour difference unresolved.
+
+The [keyboard check](desktop_replay.py) now reports the unexplained composite’s frame number, timestamp and RGB values alongside the source ARGB values. A [test](tests/test_desktop.py) keeps the one-level mismatch failing. Across 92 retained 7.3.9 keyboard traces the old and new checks agreed on all 77 passes and 15 rejections. Those are keyboard results only. The run and the preceding two successes remain separate from the four consecutive Desktop runs. A fresh read-only pairing check confirmed unchanged A/B state before starting the sequence again with unused images.
+
+#### 7.3.9 RAM acceptance
+
+This stage covered the offline RAM scope of L4 on the new kernel. The paired 6T completed all 23 named replays and a separate [Power rehearsal](#separate-power-rehearsal) on fresh images. In each run the original PR1.3 mcompositor loaded Nokia Swipe and GLES in the same process. FD630 flipped synchronously without CPU fallback or driver errors. Separate offline verification reproduced all 24 reports.
+
+| Named replays | Runs | Captures | Readbacks | Flips | Device time |
+|---|---:|---:|---:|---:|---:|
+| Four Desktop runs, Motion, Apps and Settings | 7 | 284 | 319 | 13,603 | 23 min 07 s |
+| Diagnostics covering 25 topics | 16 | 214 | 285 | 14,680 | 33 min 51 s |
+| Total | 23 | 498 | 604 | 28,283 | 56 min 58 s |
+
+The kernel, device tree, original files, both ARM32 adapters and display bridge matched the corresponding builds from `5d2a6b4`. The 21 ordinary workers in this stage were identical to one another. Motion and AppGL used their own builds. Uncached rebuilds of Desktop, Motion and AppGL differed from the tested images only in init and the D-Bus machine ID. All 1,119 actions, foreground and lock states at 498 checkpoints and 596 required readbacks matched the previous stage. Flips after the last capture triggered 8 additional readbacks.
+
+The 23 paired commands took 61 min 39.2 s against 63 min 58.3 s, saving 2 min 19.1 s (3.6%). Device time changed from 57 min 07 s to 56 min 58 s. All 23 paired commands finished sooner. Timing includes preflight, transfer and verification on return. It excludes builds, independent offline checks, Power, the first three Desktop attempts and the three interrupted navigation attempts. One batch per stage cannot establish a GPU speedup.
+
+Four consecutive Desktop runs passed all 20 standby transitions. All 36 fixed captures including the Contacts form, typed name and keyboard matched below the status bar. The guide stopped −3, +3, 0 and −182 pixels from the previous positions. After alignment all 1,798 overlapping text rows matched.
+
+Motion matched all 181 active Home pages. P95 flip interval changed from 21 to 18 ms and P95 age from 21 to 23 ms. Clock and Contacts matched 19 swaps to 19 pages each. The intermediate offsets for launching Calculator, raising it again and restoring the Contacts card remained +273.091, −273.091 and +273.091 px. The card restore matched below the status bar. The two Calculator samples differed by 128 and 1,095 pixels respectively. All differences traced to the transformed Calendar icon as the date in Shanghai changed from 20 to 21 December. Pixel references and timing limits stayed unchanged.
+
+Across the 23 Home pans the pooled rate changed from 59.48 to 59.47 changes/s. Intervals over 25 ms changed from 41/4,193 to 42/4,190. Each run matched 100 distinct startup movie frames. Twenty runs retained page grids and three used timed samples. Including extra flips, P95 intervals in the grid traces were 44.23 and 44.38 ms respectively.
+
+The 1× Settings scroll rate changed from 58.71 to 58.37 frames/s and 2× from 53.86 to 52.09. Both fell within the respective nine-scroll ranges from the previous stage. All 164 changed 2× pages kept double-resolution text. For 26 of 27 intervals over 25 ms the corresponding X11 reads also completed more than 25 ms apart. The 2× mid-drag offset moved from 61 to 66 logical pixels. All 835,200 overlapping pixels matched after alignment. One sample per resolution cannot establish sustained performance.
+
+Power passed with 28 captures, 32 readbacks and 1,066 flips in 191 seconds, covering a hold while locked, three previews, cancellation, timeout and the original shutdown logo. Including the first three Desktop attempts, the 27 boots excluding the three interrupted navigation attempts took 70 min 01 s on device. All 27 returns preserved the A/B state. No resident system was flashed and the older kernel was not tested. Visibility, physical touch and keys, sound and haptics still need hands-on confirmation.
+
+The last four groups (navigation, communications, subscriptions and library) produced 55 captures, 71 readbacks and 3,802 flips. Of these captures, 36 matched the previous stage below the status bar. Differences in the other 19 stayed within the launcher scroll indicator, lock clock, globe, feed publication times or document date headings.
+
+Three interrupted navigation attempts remain separate. The first stopped on a touch event after five captures. No paired return was verified within 215 seconds. Two PNG transfers failed CRC validation after one and three complete captures. The phone returned after 130 and 128 seconds with the A/B state unchanged, but both reports were incomplete. One subsequent read-only fastboot query also failed. After reconnection an independent read-only check matched the phone and A/B state before a fresh image completed navigation. The cause of the CRC errors remains unknown. A temporary host callback would have saved raw data on a CRC error during the last four runs. It never fired. All integrity checks stayed in force.
 
 ### Fifth stage EGL images
 

@@ -752,10 +752,11 @@ def check_keyboard_sources(text):
                 'Maliit keyboard animation frames too close'+detail)
         require(any(ms <= display_ms < next_ms for display_ms, _ in display_states),
                 'Maliit source animation frame has no matching composite'+detail)
-        for display_ms, rgb in display_states:
+        for frame, (display_ms, rgb) in enumerate(display_states):
             if ms <= display_ms <= next_ms + KEY_SKIP_DISPLAY_LAG:
                 require(display_explained(display_ms, rgb),
-                        'Maliit source animation frame has no matching composite'+detail)
+                        'Maliit source animation frame has no matching composite'+detail+
+                        f' keys={keys} display_frame={frame} ms={display_ms} display={display_frames[frame][1]}')
 
     edges = re.findall(r'^WM key_edge=(.*)$', text, re.M)
     require(len(edges) == 8, 'missing keyboard samples')

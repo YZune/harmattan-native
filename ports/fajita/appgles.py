@@ -7,6 +7,7 @@ PAGES = {
     'appgl': 'f0141bc39e94a099d04d852101935ecc6df8acca54c030a2930ec270bc16879c',
 }
 CLIENTS = ('AppGLTest',)
+UNIFORM_RECEIPT = 'APPGLTEST uniform=ok candidate_oom=2'
 
 # Deterministic workload of the AppGL diagnostic, derived from the GLES
 # phases in tests/appgl.c, not from the report being checked:
@@ -40,6 +41,9 @@ def verify(tree, meta, late):
     if 'appgl_images' in meta:
         require(meta.get('appgl_pixels') and meta['appgl_images'] is True,
                 'unexpected EGLImage lifetime diagnostic')
+    if 'appgl_uniforms' in meta:
+        require(meta.get('appgl_images') and meta['appgl_uniforms'] is True,
+                'unexpected uniform recovery diagnostic')
     enabled = bool((meta.get('hardware') or {}).get('desktop'))
     require((('bin/appgl-test' in tree.rows) == probe) and
             (('bin/egl-image-test' in tree.rows) == probe) and
@@ -61,10 +65,16 @@ def verify(tree, meta, late):
             'pixel transfer diagnostic does not match the clients')
     require((b'pixels=1 lifetime=1' in imgtest) == meta.get('appgl_images', False),
             'EGLImage lifetime diagnostic does not match the client')
+    # printf may be compiled as puts. Match the complete count in either case.
+    receipt = any(UNIFORM_RECEIPT.encode()+end in test for end in (b'\n\0', b'\0'))
+    fault = b'uniform-candidate\0'
+    require(receipt == (fault in test) == (fault in tree.resolve('bin/gles-worker')) ==
+            meta.get('appgl_uniforms', False), 'uniform diagnostic does not match client and worker')
 
 
-def check_flow(text, *, pixels=False, images=False):
+def check_flow(text, *, pixels=False, images=False, uniforms=False):
     require(not images or pixels, 'incomplete EGLImage lifetime diagnostic')
+    require(not uniforms or images, 'incomplete uniform recovery diagnostic')
     owners = re.findall(r'^OWNER AppGLTest pid=([1-9]\d*) uid=1000 gid=1000$', text, re.M)
     require(len(owners) == 1 and int(owners[0]) > 1, 'missing application GL process')
     pid = int(owners[0])
@@ -97,7 +107,9 @@ def check_flow(text, *, pixels=False, images=False):
     require(len(phases) == 12, 'incomplete or duplicated application GL API records')
     require(phases[0] == 'APPGLTEST extensions=ok egl=0 gles=0 image=0 core=1',
             'missing application GL extensions record')
-    for index, label in ((1, 'uniform'), (2, 'buffers'), (3, 'lifecycle'),
+    require(phases[1] == (UNIFORM_RECEIPT if uniforms else 'APPGLTEST uniform=ok'),
+            'missing application GL uniform phase')
+    for index, label in ((2, 'buffers'), (3, 'lifecycle'),
                          (4, 'contexts'), (5, 'alloc_recovery')):
         require(phases[index] == 'APPGLTEST '+label+'=ok',
                 'missing application GL '+label+' phase')

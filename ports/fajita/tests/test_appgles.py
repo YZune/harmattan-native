@@ -173,7 +173,7 @@ class AppGLTests(unittest.TestCase):
             appgles.check_flow(current)
 
     def test_pixel_diagnostic_matches_both_arm32_clients(self):
-        files = {'bin/xbridge': b'WM appgl=', 'init': b'/run/appgl-viewed'}
+        files = {'bin/xbridge': b'WM appgl=', 'init': b'/run/appgl-viewed', 'bin/gles-worker': b'worker'}
         tree = SimpleNamespace(rows=files, resolve=files.__getitem__)
         meta = dict(probe='appgl', hardware=dict(desktop=True))
         app = b'\x7fELF\x01 libGLESv2.so APPGLTEST result=ok'
@@ -194,6 +194,7 @@ class AppGLTests(unittest.TestCase):
 
     def test_image_lifetime_matches_the_client_and_completed_receipt(self):
         files = {'bin/xbridge': b'WM appgl=', 'init': b'/run/appgl-viewed',
+                 'bin/gles-worker': b'worker',
                  'bin/appgl-test': b'\x7fELF\x01 libGLESv2.so APPGLTEST result=ok pvrtc',
                  'bin/egl-image-test': b'\x7fELF\x01 EGLIMGTEST result=ok restore=1 pixels=1 lifetime=1'}
         tree = SimpleNamespace(rows=files, resolve=files.__getitem__)
@@ -220,6 +221,49 @@ class AppGLTests(unittest.TestCase):
             appgles.check_flow(new, pixels=True)
         with self.assertRaises(ValueError):
             appgles.check_flow(self.flow_text(), images=True)
+
+    def test_uniform_recovery_needs_both_programs_and_an_ordered_receipt(self):
+        files = {'bin/xbridge': b'WM appgl=', 'init': b'/run/appgl-viewed',
+                 'bin/appgl-test': b'\x7fELF\x01 libGLESv2.so APPGLTEST result=ok pvrtc',
+                 'bin/egl-image-test': b'\x7fELF\x01 EGLIMGTEST result=ok restore=1 pixels=1 lifetime=1',
+                 'bin/gles-worker': b'worker'}
+        tree = SimpleNamespace(rows=files, resolve=files.__getitem__)
+        meta = dict(probe='appgl', hardware=dict(desktop=True), appgl_pixels=True, appgl_images=True)
+        client = files['bin/appgl-test']
+        current = client + b' uniform-candidate\0APPGLTEST uniform=ok candidate_oom=2\n\0'
+        for test in (False, True):
+            files['bin/appgl-test'] = current if test else client
+            for worker in (False, True):
+                files['bin/gles-worker'] = b'worker' + (b' uniform-candidate\0' if worker else b'')
+                for flag in ({}, {'appgl_uniforms': True}):
+                    if test == worker == bool(flag):
+                        appgles.verify(tree, meta | flag, None)
+                    else:
+                        with self.assertRaises(ValueError):
+                            appgles.verify(tree, meta | flag, None)
+        for flag in (False, 1, 'yes'):
+            with self.assertRaises(ValueError):
+                appgles.verify(tree, dict(meta, appgl_uniforms=flag), None)
+        with self.assertRaises(ValueError):
+            appgles.verify(tree, dict(meta, appgl_uniforms=True, probe='raster'), None)
+        for bad in (current.replace(b'uniform-candidate', b''), current.replace(b'oom=2', b'oom=20')):
+            files['bin/appgl-test'] = bad
+            with self.assertRaisesRegex(ValueError, 'uniform diagnostic'):
+                appgles.verify(tree, dict(meta, appgl_uniforms=True), None)
+
+        old = self.flow_text().replace('EGLIMG EGLIMGTEST', 'EGLIMG EGL live_pixmap=1\nEGLIMG EGLIMGTEST')
+        old = old.replace('slots=63 restore=1', 'slots=63 restore=1 pixels=1 lifetime=1')
+        new = old.replace('uniform=ok', 'uniform=ok candidate_oom=2')
+        self.assertEqual(appgles.check_flow(new, pixels=True, images=True, uniforms=True), dict(appgl=41))
+        for bad in (old, new.replace('candidate_oom=2', 'candidate_oom=1'),
+                    new.replace('candidate_oom=2', 'candidate_oom=2 candidate_oom=2'),
+                    new.replace('uniform=ok candidate_oom=2', 'buffers=ok')):
+            with self.assertRaises(ValueError):
+                appgles.check_flow(bad, pixels=True, images=True, uniforms=True)
+        with self.assertRaises(ValueError):
+            appgles.check_flow(new, pixels=True, images=True)
+        with self.assertRaises(ValueError):
+            appgles.check_flow(new, pixels=True, uniforms=True)
 
     def test_gles_api_covers_application_entry_points(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -269,85 +313,6 @@ class AppGLTests(unittest.TestCase):
             client = (Path(tmp)/'gles_client.h').read_text()
         self.assertIn('forget_buffers(a[0]', server)
         self.assertIn('deleted_buffers(n, v)', client)
-
-    def test_uniform_element_semantics(self):
-        text = (Path(__file__).resolve().parents[1]/'uniform_query.h').read_text()
-        self.assertIn('uniform_match', text)
-        import subprocess, tempfile as tf
-        source = r"""
-#include <assert.h>
-#include <stdlib.h>
-#include <string.h>
-#include "uniform_query.h"
-static int lookup(void *ctx, const char *name) {
-    const char *const *table = ctx;
-    for (int i = 0; table[i]; i += 2)
-        if (!strcmp(table[i], name))
-            return atoi(table[i+1]);
-    return -1;
-}
-int main(void) {
-    const char *table[] = {
-        "u", "3", "v", "7", "b", "8", "one[0]", "9",
-        "arr[0]", "10", "arr[1]", "11", "arr[2]", "12",
-        "varr[0]", "20", "varr[1]", "21",
-        "m[0]", "30", "mat[0]", "34", "mat[1]", "38",
-        "scalar", "50", "scalar[0]", "50",
-        "s.a", "60", "s.member", "61",
-        "lights[0].pos", "70", "lights[1].pos", "71",
-        "s[0].member", "80", "s[1].member", "81",
-        "s[0].arr[0]", "90", "s[0].arr[1]", "91",
-        "s[1].arr[0]", "92", "s[1].arr[1]", "93",
-        "long_uniform_name________________________", "100",
-        "long_uniform_name________________________[0]", "100",
-        "long_uniform_name________________________[1]", "101",
-        "nested[0].inner[0]", "110", "nested[1].inner[0]", "111",
-        "nested[0].inner[1]", "112", "nested[1].inner[1]", "113",
-        NULL };
-    unsigned w = 0;
-    assert(uniform_match("u", 1, 0x1406, 3, lookup, table, &w) == 1 && w == 1);
-    assert(uniform_match("u", 1, 0x1406, 4, lookup, table, &w) == 0 && w == 0);
-    assert(uniform_match("v", 1, 0x8b52, 7, lookup, table, &w) == 1 && w == 4);
-    assert(uniform_match("b", 1, 0x8b56, 8, lookup, table, &w) == 1 && w == 1);
-    assert(uniform_match("one[0]", 1, 0x1406, 9, lookup, table, &w) == 1 && w == 1);
-    assert(uniform_match("arr[0]", 3, 0x1406, 10, lookup, table, &w) == 1 && w == 1);
-    assert(uniform_match("arr[0]", 3, 0x1406, 11, lookup, table, &w) == 1 && w == 1);
-    assert(uniform_match("arr[0]", 3, 0x1406, 12, lookup, table, &w) == 1 && w == 1);
-    assert(uniform_match("arr[0]", 3, 0x1406, 13, lookup, table, &w) == 0);
-    assert(uniform_match("varr[0]", 2, 0x8b52, 20, lookup, table, &w) == 1 && w == 4);
-    assert(uniform_match("varr[0]", 2, 0x8b52, 21, lookup, table, &w) == 1 && w == 4);
-    assert(uniform_match("m[0]", 1, 0x8b5a, 30, lookup, table, &w) == 1 && w == 4);
-    assert(uniform_match("mat[0]", 2, 0x8b5c, 30, lookup, table, &w) == 0);
-    assert(uniform_match("mat[0]", 2, 0x8b5c, 38, lookup, table, &w) == 1 && w == 16);
-    assert(uniform_match("mat[0]", 2, 0x8b5c, 34, lookup, table, &w) == 1 && w == 16);
-    assert(uniform_match("mat[0]", 2, 0x8b5c, 35, lookup, table, &w) == 0);
-    assert(uniform_match("scalar", 1, 0x1406, 50, lookup, table, &w) == 1 && w == 1);
-    assert(uniform_match("scalar", 1, 0x1406, -1, lookup, table, &w) == 0);
-    assert(uniform_match("missing", 1, 0x1406, 1, lookup, table, &w) == 0);
-    assert(uniform_match("s.a", 1, 0x1406, 60, lookup, table, &w) == 1 && w == 1);
-    assert(uniform_match("lights[0].pos", 2, 0x8b52, 71, lookup, table, &w) == 1 && w == 4);
-    assert(uniform_match("s[0].member", 2, 0x8b52, 81, lookup, table, &w) == 1 && w == 4);
-    assert(uniform_match("s[0].arr[0]", 2, 0x8b52, 91, lookup, table, &w) == 1 && w == 4);
-    assert(uniform_match("s[0].arr[0]", 2, 0x8b52, 93, lookup, table, &w) == 1 && w == 4);
-    assert(uniform_match("nested[0].inner[0]", 2, 0x8b52, 111, lookup, table, &w) == 1 && w == 4);
-    assert(uniform_match("nested[0].inner[0]", 2, 0x8b52, 113, lookup, table, &w) == 1 && w == 4);
-    assert(uniform_match("long_uniform_name________________________", 1, 0x1406, 100, lookup, table, &w) == 1);
-    assert(uniform_match("long_uniform_name________________________[0]", 2, 0x1406, 101, lookup, table, &w) == 1);
-    /* Internal failures are distinct from a missing location. */
-    assert(uniform_match("u", 1, 0x9999, 3, lookup, table, &w) == -1);
-    assert(uniform_match("u", 0, 0x1406, 3, lookup, table, &w) == -1);
-    assert(uniform_match(NULL, 1, 0x1406, 3, lookup, table, &w) == -1);
-    assert(uniform_match("u", 1, 0x1406, 0x7fffffff, lookup, table, &w) == 0);
-    assert(uniform_match("u", 1, 0x1406, 3, lookup, table, NULL) == -1);
-    return 0;
-}
-"""
-        with tf.TemporaryDirectory() as tmp:
-            src = Path(tmp)/'t.c'; src.write_text(source)
-            subprocess.run([__import__('os').environ.get('CC','cc'), '-std=c11', '-Wall', '-Wextra',
-                            '-Werror', '-I', str(Path(__file__).resolve().parents[1]), str(src),
-                            '-o', str(Path(tmp)/'t')], check=True)
-            subprocess.run([str(Path(tmp)/'t')], check=True)
 
     def test_appgl_probe_isolation(self):
         self.assertIn('appgl', retail_ui.PROBES)

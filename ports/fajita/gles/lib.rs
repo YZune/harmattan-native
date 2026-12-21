@@ -11,16 +11,44 @@ mod pvrtc;
 mod runtime;
 #[cfg(test)]
 mod tests;
+mod uniforms;
 
 use alloc::alloc::{Layout, alloc};
 use alloc::boxed::Box;
-use core::ffi::c_void;
+use core::ffi::{c_char, c_void};
 use core::ptr;
 use objects::images::{self, Image};
 use objects::pbuffers::{self, Driver, Planes, SurfaceId, Target};
 use objects::pixels::Rect;
 use objects::vertices::{Draw, Elements, Format, Input, Pointer};
 use objects::{ContextId, Error, Failure, Kind, Store};
+
+type ActiveUniform = extern "C" fn(u32, u32, u32, *mut c_char) -> uniforms::Active;
+type ResolveUniform = extern "C" fn(u32, *const c_char) -> i32;
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gles_uniform_words(
+    program: u32,
+    location: i32,
+    count: i32,
+    max_length: i32,
+    active: ActiveUniform,
+    resolve: ResolveUniform,
+    fail_candidate: bool,
+) -> i32 {
+    match uniforms::words(
+        location,
+        count,
+        max_length,
+        |index, buf| active(program, index, buf.len() as u32, buf.as_mut_ptr().cast()),
+        |name| resolve(program, name.as_ptr()),
+        fail_candidate,
+    ) {
+        Ok(words) => words.unwrap_or(0) as i32,
+        Err(Error::Invalid) => -1,
+        Err(Error::NoMemory) => -2,
+    }
+}
 
 fn kind(raw: u32) -> Result<Kind, Error> {
     match raw {
