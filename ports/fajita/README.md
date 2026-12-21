@@ -113,9 +113,9 @@ python3.12 -B ports/fajita/tests/run_windows.py --sanitizers --linux-739 \
 
 The first command runs the extended 7.3.9 host tests and checks the staged tree. For the whole port’s host suite, run `python3.12 -B -m unittest discover -s ports/fajita/tests -p 'test_*.py' -v`.
 
-The second command also requires Xvfb, pkg-config and development files for X11, Xtst, Xcomposite, XDamage and Xext. It uses synthetic windows on a private local display without phone access.
+The second command also requires Xvfb, pkg-config and development files for X11, Xtst, Xcomposite, XDamage, Xfixes, Xext and XCB. It uses synthetic windows on a private local display without phone access.
 
-The 7.3.9 display test also checks input window destruction, queued compositor notifications and the deadline for a new keyboard frame.
+The 7.3.9 display test also checks input window destruction, queued compositor notifications, the deadline for a new keyboard frame and [damage notifications for individual Settings pixmaps](tests/pixmap_x11.cpp).
 
 Use the [isolated UI checks](retail-ui.md) and [motion replay](mcompositor.md) with a separate private profile and one-use consent. They exercise the same original desktop. Ordinary sessions have no automated input, screenshots or Notes database extraction.
 

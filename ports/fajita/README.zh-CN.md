@@ -113,9 +113,9 @@ python3.12 -B ports/fajita/tests/run_windows.py --sanitizers --linux-739 \
 
 第一项在暂存改动后运行，包含 7.3.9 相关的主机回归测试和暂存区检查。要另行运行整个移植项目的主机测试，可用 `python3.12 -B -m unittest discover -s ports/fajita/tests -p 'test_*.py' -v`。
 
-第二项另需 Xvfb、pkg-config 和 X11、Xtst、Xcomposite、XDamage、Xext 开发文件。测试在独立本地显示上使用合成窗口，不接触手机。
+第二项另需 Xvfb、pkg-config 和 X11、Xtst、Xcomposite、XDamage、Xfixes、Xext、XCB 开发文件。测试在独立本地显示上使用合成窗口，不接触手机。
 
-7.3.9 显示桥测试同时检查输入法窗口销毁、已排队的合成器通知和等待键盘新画面的时间上限。
+7.3.9 显示桥测试同时检查输入法窗口销毁、已排队的合成器通知、等待键盘新画面的时间上限，以及[设置中各张位图的独立改动通知](tests/pixmap_x11.cpp)。
 
 [隔离 UI 验收](retail-ui.zh-CN.md)和[动作回放](mcompositor.zh-CN.md)使用独立私有配置和一次性许可，检查同一套原版桌面。日常会话不包含自动输入、截图或备忘数据库提取。
 

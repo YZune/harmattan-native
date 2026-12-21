@@ -88,19 +88,31 @@ static struct rows update_rows(unsigned char *previous, const unsigned char *ima
 
 /* Keep the fractional milliseconds across frames. Do not run a burst of
  * late frames after an idle interval, a slow render or a debug capture. */
-static long frame_deadline(long *phase, long now, long last_flip_us) {
+static long frame_deadline(long *phase, long now, long last_flip_us, unsigned pending, int home_drag) {
     if (!*phase || now * 60 > *phase + 4 * 60)
         *phase = now * 60;
     *phase += 1000;
-    /* A missed flip can leave a 60 Hz reader a refresh ahead for the
-     * rest of a drag. With both slots full, aim 8 ms before the newer
-     * page completes. Shift the next poll by at most 4 ms at a time.
-     * Times in phase are sixtieths of a millisecond. */
-    if (last_flip_us > 0) {
-        long target = last_flip_us * 60 / 1000 + 2 * 1000 - 8 * 60;
-        long delay = target - *phase;
+    /* A missed flip can leave the reader a refresh ahead. With both
+     * slots full, aim just before the newer page completes. Home can
+     * wait longer because it also corrects late reads below. Phase
+     * units are sixtieths of a millisecond. */
+    if (pending == 2 && last_flip_us > 0) {
+        long lead = home_drag ? 4 : 8;
+        long delay = last_flip_us * 60 / 1000 + 2 * 1000 - lead * 60 - *phase;
         if (delay > 0)
             *phase += delay < 4 * 60 ? delay : 4 * 60;
+    } else if (home_drag && pending == 1 && last_flip_us > 0 &&
+               last_flip_us <= now * 1000 && now * 1000 - last_flip_us < 16667) {
+        /* The next read feeds the second flip after last_flip_us. Allow
+         * 16 ms for wakeup, X damage, GPU and KMS. Advance by at most
+         * 2 ms and never pull the poll inside the next 15 ms. */
+        long target = last_flip_us * 60 / 1000 + 2 * 1000 - 16 * 60;
+        long advance = *phase - target;
+        long available = *phase - (now + 15) * 60;
+        if (advance > available)
+            advance = available;
+        if (advance > 0)
+            *phase -= advance < 2 * 60 ? advance : 2 * 60;
     }
     return (*phase + 59) / 60;
 }

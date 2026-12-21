@@ -222,7 +222,7 @@ static void drag_after_late_flip(void) {
     long late = 4998000;
     for (int i = 0; i < 63; ++i) {
         long last = late + i * 1000000L / 60;
-        long due = frame_deadline(&phase, now, last);
+        long due = frame_deadline(&phase, now, last, 2, 0);
         assert(due - now >= 16 && due - now <= 21);
         if (i == 0)
             assert(due == 5021);
@@ -234,13 +234,52 @@ static void drag_after_late_flip(void) {
     }
     assert(now == 6057);
     /* A drained queue, stale flip or long stall cannot create a burst. */
-    assert(frame_deadline(&phase, now, 0) == 6074);
-    assert(frame_deadline(&phase, 6074, late) == 6090);
-    assert(frame_deadline(&phase, 6500, late) == 6517);
+    assert(frame_deadline(&phase, now, 0, 0, 0) == 6074);
+    assert(frame_deadline(&phase, 6074, late, 2, 0) == 6090);
+    assert(frame_deadline(&phase, 6500, late, 2, 0) == 6517);
+}
+
+static void home_drag_budget(void) {
+    const long now = 5000, base = now * 60;
+    long phase = 0;
+    /* One pending page, late start. Keep the 15 ms lower bound even
+     * when the previous flip would suggest a much earlier deadline. */
+    assert(frame_deadline(&phase, now, 4992000, 1, 1) == 5015);
+    assert(phase == base + 15 * 60);
+    phase = base + 45;
+    assert(frame_deadline(&phase, now, 4992000, 1, 1) == 5016);
+    assert(phase == base + 45 + 1000 - 2 * 60);
+    phase = base - 3 * 60;
+    assert(frame_deadline(&phase, now, 4992000, 1, 1) == 5014);
+    assert(phase == base - 3 * 60 + 1000);
+    phase = 0;
+    assert(frame_deadline(&phase, now, 4998500, 1, 1) == 5016);
+    assert(phase == 4998500L * 60 / 1000 + 2000 - 16 * 60);
+
+    /* A full Home queue can wait closer to the next completion. */
+    phase = 0;
+    assert(frame_deadline(&phase, now, 4989000, 2, 1) == 5019);
+    phase = 0;
+    assert(frame_deadline(&phase, now, 4989000, 2, 0) == 5017);
+    phase = 0;
+    assert(frame_deadline(&phase, now, 4999000, 2, 1) == 5021);
+
+    /* Early, stale, missing or future timestamps do not advance a read.
+     * Neither do an empty queue and an ordinary application drag. */
+    const long inactive[] = {5000000, 4983333, 0, 5000001};
+    for (unsigned i = 0; i < sizeof inactive / sizeof inactive[0]; ++i) {
+        phase = 0;
+        assert(frame_deadline(&phase, now, inactive[i], 1, 1) == 5017 && phase == base + 1000);
+    }
+    phase = 0;
+    assert(frame_deadline(&phase, now, 4992000, 0, 1) == 5017);
+    phase = 0;
+    assert(frame_deadline(&phase, now, 4992000, 1, 0) == 5017);
 }
 
 int main(void) {
     drag_after_late_flip();
+    home_drag_budget();
     sound_slider();
     edge_content();
     scrollbar_mask();
@@ -254,12 +293,12 @@ int main(void) {
     compare_rows(WIDTH * 4 + 16);
     long phase = 0, now = 100;
     for (int i = 0; i < 60 * 1800; ++i) {
-        long due = frame_deadline(&phase, now, 0);
+        long due = frame_deadline(&phase, now, 0, 0, 0);
         assert(due - now == 16 || due - now == 17);
         now = due;
     }
     assert(now == 1800100);
     now += 85;
-    assert(frame_deadline(&phase, now, 0) == now + 17);
+    assert(frame_deadline(&phase, now, 0, 0, 0) == now + 17);
     return 0;
 }

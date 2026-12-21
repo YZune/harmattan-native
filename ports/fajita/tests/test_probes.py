@@ -461,6 +461,13 @@ class ProbeTests(unittest.TestCase):
             subprocess.run([binary], check=True)
             subprocess.run([binary, 'missing'], check=True)
 
+    def test_settings_pixmap_watch_checks_registration_and_event_identity(self):
+        with tempfile.TemporaryDirectory() as work:
+            binary = Path(work)/'damage'
+            subprocess.run(['c++', '-std=c++98', '-Wall', '-Wextra', '-Werror',
+                            SRC/'tests'/'pixmap_damage.cpp', '-o', binary], check=True)
+            subprocess.run([binary], check=True)
+
     def test_raster_rejects_missing_glyph_and_untouched_background(self):
         with tempfile.TemporaryDirectory() as work:
             binary = Path(work)/'check'

@@ -22,7 +22,7 @@ def main():
     ap.add_argument('--library-dir', type=Path, help='non-system X11 library directory for this test')
     ap.add_argument('--sanitizers', action='store_true')
     ap.add_argument('--linux-739', action='store_true',
-                    help='check the 7.3.9 input surface and frame budget')
+                    help='check the 7.3.9 input surface, frame budget and Settings pixmap observer')
     ap.add_argument('--keyboard-stress', action='store_true',
                     help='exercise 2048 keyboard shape transitions without changing focus')
     ap.add_argument('--lock-stress', action='store_true',
@@ -44,7 +44,8 @@ def main():
             args.library_dir.resolve())
     with tempfile.TemporaryDirectory(prefix='fajita-x11-') as work:
         root = Path(work)
-        options = ['-fsanitize=address,undefined'] if args.sanitizers else []
+        sanitize = ['-fsanitize=address,undefined'] if args.sanitizers else []
+        options = sanitize.copy()
         if args.linux_739:
             options.append('-DFAJITA_LINUX_739=1')
         if args.keyboard_stress:
@@ -56,6 +57,12 @@ def main():
         observer = root/'observer'
         subprocess.run([cc, '-std=gnu11', '-pthread', '-Wall', '-Wextra', '-Werror', *options,
                         '-DWITH_MCOMPOSITOR=1', src, *shlex.split(pkgconfig), '-o', observer], check=True)
+        if args.linux_739:
+            pixmap = root/'pixmap'
+            xcb = subprocess.check_output(['pkg-config', '--cflags', '--libs', 'x11', 'xcb'], text=True)
+            subprocess.run([os.environ.get('CXX', 'c++'), '-std=c++98', '-Wall', '-Wextra', '-Werror',
+                            *sanitize, src.with_name('pixmap_x11.cpp'), *shlex.split(xcb), '-o', pixmap],
+                           check=True)
         auth = root/'auth'
         # FamilyWild and an empty display number cover exactly this random cookie
         # in the private file, including the display allocated by -displayfd.
@@ -78,8 +85,11 @@ def main():
                 number = os.read(read_number, 64).strip()
                 if not number.isdigit() or p.poll() is not None:
                     raise RuntimeError('private Xvfb did not start')
+                display = ':'+number.decode('ascii')
+                if args.linux_739:
+                    subprocess.run([pixmap], env=dict(env, DISPLAY=display), cwd=work, timeout=12, check=True)
                 stress = args.keyboard_stress or args.lock_stress or args.handoff_stress
-                subprocess.run([program, ':'+number.decode('ascii')], env=env, cwd=work,
+                subprocess.run([program, display], env=env, cwd=work,
                                timeout=180 if stress else 12, check=True)
             except subprocess.CalledProcessError:
                 print('Private X server status', p.poll(), flush=True)

@@ -1184,11 +1184,19 @@ int main(int argc, char **argv) {
             responsive = now + 160;
         idle_poll = now >= responsive;
         long last_flip = 0;
+        unsigned pending = 0;
+        int home_drag = 0;
 #ifdef FAJITA_LINUX_739
-        if (forwarded && requested != before && occupied_slots() == FRAME_SLOTS)
+        if (forwarded && requested != before) {
+            pending = occupied_slots();
             last_flip = last_write;
+#if defined(WITH_RETAIL_UI) && defined(WITH_MCOMPOSITOR)
+            home_drag = front == DESKTOP && !locking() && !overlay_pending;
 #endif
-        next = idle_poll ? now + (damage ? 70 : 170) : frame_deadline(&phase, now, last_flip);
+        }
+#endif
+        next = idle_poll ? now + (damage ? 70 : 170) :
+                           frame_deadline(&phase, now, last_flip, pending, home_drag);
 #else
         next = now + (finger.state == FORWARD ? 32 : 64);
 #endif

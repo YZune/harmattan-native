@@ -111,7 +111,7 @@ int main(int argc, char **argv) {
     ((PFN_vkGetPhysicalDeviceProperties)vk_proc(instance, "vkGetPhysicalDeviceProperties"))(gpu, &props);
     assert(create_scaler(gpu, atoi(argv[3]) && props.apiVersion >= VK_API_VERSION_1_1));
     long phase = 0;
-    assert(frame_deadline(&phase, 0, 0) > 0);
+    assert(frame_deadline(&phase, 0, 0, 0, 0) > 0);
     for (int y = 0; y < HEIGHT; ++y)
         for (int x = 0; x < WIDTH; ++x)
             source[y][x] = (unsigned)rand();

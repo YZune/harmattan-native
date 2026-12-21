@@ -109,9 +109,26 @@ In a separate Motion diagnostic the Home interval remained 18 ms at P95, P95 age
 
 The Motion replay at `493ceb7` had an 18 ms P95 flip interval and a 33 ms P95 frame age. Replaying the same executables gave 29 ms. Across all 23 accepted pans in each of `996b2de` and `493ceb7`, the median of the P95 ages rose from 26 to 27 ms. Neither set had compositor swaps inside the measured pan. After a late flip, X11 could return the next read more than 8 ms before the preceding page completed. A fixed 60 Hz poll could retain this lead for 94 consecutive frames.
 
-During a forwarded drag, [adjust the next poll](presentation.h) only after a changed frame has filled the two scanout slots. Use the last completed flip plus two refresh intervals, less 8 ms. Move the deadline later by at most 4 ms per step and keep the fractional clock. The bridge still processes input during the wait. Keep the queue order, the source timestamps and the original [motion limits](mcompositor.md#what-qualifies-as-a-pass).
+The original [queue adjustment](presentation.h) applied only after a changed frame filled both slots during a forwarded drag. It used the last completed flip plus two refresh intervals, less 8 ms, moving the deadline later by at most 4 ms per step. This remains the policy outside Home. The bridge still processes input during the wait. Keep the fractional clock, queue order, source timestamps and original [motion limits](mcompositor.md#what-qualifies-as-a-pass).
 
-Two temporary 7.3.9 images ran the same eight extra pans in ABBA BAAB and BAAB ABBA order. A kept the fixed poll. B used the adjustment above. All 16 windows matched the page traces. The mean of the eight per-pan P95 ages fell from 24.38 to 20.50 ms. The mean rate was 59.59 and 59.62 changed frames/s respectively. Intervals over 25 ms accounted for 9/1,479 and 10/1,481. The longest run of reads returning at least 8 ms before the previous flip fell from 45 to 3. A separate comparison allowing only 4 ms of lead had 24 long intervals in 1,468 under B, so the bridge keeps the larger margin.
+Two temporary 7.3.9 images ran the same eight extra pans in ABBA BAAB and BAAB ABBA order. A kept the fixed poll. B used the adjustment above. All 16 windows matched the page traces. The mean of the eight per-pan P95 ages fell from 24.38 to 20.50 ms. The mean rate was 59.59 and 59.62 changed frames/s respectively. Intervals over 25 ms accounted for 9/1,479 and 10/1,481. The longest run of reads returning at least 8 ms before the previous flip fell from 45 to 3. A separate comparison allowing only 4 ms of lead had 24 long intervals in 1,468 under B, so that version kept the larger margin.
+
+### Timing a Home drag with either queue depth
+
+An early read can leave a frame waiting behind another page. A late read leaves too little time for X11, the GPU fence and the KMS copy. In 22 earlier accepted replays the time from starting the source read to requesting the flip reached 9.77 ms at P95. A separate diagnostic found another 2.3 ms from the scheduled poll to the actual X read at the median. Advancing only the late reads left 18 intervals over 25 ms in 1,475 against 14 in 1,479 for the original policy.
+
+For an unlocked Home drag without a pending overlay, [the bridge](bridge.c) now adjusts the next poll after submitting a changed frame. Take the last completed flip plus two refresh periods. With two pending pages, aim 4 ms before that time and delay by at most 4 ms. With one pending page, the next read supplies the second flip. Aim 16 ms before it and advance by at most 2 ms, leaving at least 15 ms from this poll when advancing. Ignore missing, future or stale single-page timestamps. [Tests](tests/presentation.c) cover the bounds and the unchanged clock for applications.
+
+Four temporary RAM boots each alternated eight extra 3.2 s Home drags in ABBA BAAB or BAAB ABBA order. The first drag on each boot was excluded. The last two boots used the integrated scheduling function. Each window matched its page trace. Times below start at the X read. Transfer completion uses the panel driver's transmit interrupt and excludes the last page of each window, whose transfer can end after tracing stops.
+
+| Home policy | P95 to flip | P95 to transfer completion | Frames/s | P95 flip interval | Over 25 ms |
+|---|---:|---:|---:|---:|---:|
+| Original | 21.68 ms | 37.89 ms | 59.29 | 17.19 ms | 35/2,950 |
+| Both queue depths | 18.10 ms | 34.26 ms | 59.38 | 17.18 ms | 31/2,953 |
+
+Of the 2.25 ms reduction in mean time from X read to flip completion, 2.20 ms came after the flip request. The average time to prepare a page changed from 8.39 to 8.33 ms. The P95 time to flip fell on all four boots and in 14 of 16 pairs matched by drag order across opposite sequences. The number of long intervals varied in both directions. These measurements do not establish physical touch latency or visible panel output. The whole-device check still failed at zero lux with no timestamped Qt light sample.
+
+In the 22 standard RAM replays without the experimental switch, each Home pan had a lower P95 frame age than its earlier accepted counterpart. Pooling pages within each build, the P95 time from the start of source acquisition to flip completion fell from 22.00 to 18.26 ms. The P95 flip interval was 17.25 ms in both sets. The four consecutive Desktop runs had 16 intervals over 25 ms in each set. These historical comparisons include differences in runtime conditions.
 
 ## MCE touch activity
 

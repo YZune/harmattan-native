@@ -21,6 +21,9 @@ class RetinaSurface : public QObject {
     static RetinaSurface *views;
 
 public:
+#ifdef FAJITA_LINUX_739
+    QScopedPointer<SettingsImages> icons;
+#endif
     explicit RetinaSurface(QGraphicsView *view) : QObject(view), window(0), buffer(0), page(0), image(0), used(0) {
         next = views;
         views = this;

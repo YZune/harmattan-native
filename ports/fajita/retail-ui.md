@@ -252,6 +252,34 @@ Two additional 2× trials alternated the four performance cores (A) with one per
 
 The final policy allows all four performance cores during ordinary Settings paints. When a 2× page is open for painting it selects the last core in that mask, separate from the first core used by Phone. A previously restricted thread keeps its mask. No process-wide frequency or scheduler setting changes. With the timing probes removed, nine consecutive 2× scrolls ranged from 40.52 to 59.28 frames/s, with a median of 54.73 and a pooled rate of 53.08. All 1,505 changed pages retained 2× text. The pooled P95 interval was still 33 ms.
 
+#### Reusing small Settings pixmaps
+
+On Linux 7.3.9 only, the [2× Settings path](settings_pixmaps.h) can reuse a Qt image for a whole, small X pixmap drawn into the rotated raster viewport. The cache belongs to the view and holds at most 32 images of up to 96 × 96 pixels each (1.125 MiB of pixels). It leaves point draws, cropped sources, other transforms and unsupported paint states to Qt. This keeps the shared status strip live. Do not extend this to shared memory that can change without an X request.
+
+The Qt key and XID can both stay constant when another X client repaints. The [observer](pixmap_damage.h) uses the original libxcb on a separate connection because the ARM32 sysroot lacks the generated DAMAGE bindings. It checks [DAMAGE](https://xcb.freedesktop.org/manual/damage_8h_source.html) registration through [XCB](https://xcb.freedesktop.org/manual/xcbext_8h_source.html) before copying. One round trip per subsequent paint orders preceding notifications. Each draw also checks for pending events without waiting. First damage retires the affected image. An unrecognised notification or connection failure disables reuse for that view.
+
+On the paired 6T, 35,248 comparisons of Qt's original draw with the image draw on identical backgrounds found no pixel differences. A separate offscreen test repainted an X pixmap while keeping its Qt key. The changed image returned to Qt and showed the new colour while another image remained reusable.
+
+Two RAM boots alternated the original and cached paths in the same Settings process in ABBA BAAB and BAAB ABBA order. The table pools eight scrolls per path, excluding each ninth scroll and the separate mid-drag capture. Paint time runs from viewport entry to just before publication and includes observer setup. The read counts cover the GUI thread during Qt painting.
+
+| 2× path | Median XGetImage calls / paint | Median time in those calls | Median paint | Frames/s | P95 flip interval | Over 25 ms | 2× pages |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Original | 43 | 2.98 ms | 10.73 ms | 56.73 | 27.79 ms | 88/1,420 | 1,428/1,428 |
+| Reuse | 20 | 1.38 ms | 9.44 ms | 58.65 | 17.30 ms | 36/1,470 | 1,478/1,478 |
+
+Pairing the scrolls by order across the two boots, the median read count and paint time fell in all eight pairs. The frame rate rose in six. The median setup time increased from 0.09 to 0.22 ms. A separate single scroll without the timing probes kept 2× text on all 180 pages at 57.30 frames/s. Its P95 flip interval was 26.20 ms, with 9 of 179 intervals over 25 ms.
+
+Two further RAM boots used the same bridge and repeated the scripted scroll nine times each without Qt timing probes. Only the raster library and boot identities differed. These sequential boots can vary with runtime conditions.
+
+| Nine scrolls | Frames/s | P95 flip interval | Over 25 ms | 2× pages |
+|---|---:|---:|---:|---:|
+| Original | 53.45 | 32.46 ms | 194/1,508 | 1,517/1,517 |
+| Reuse | 58.24 | 17.42 ms | 50/1,642 | 1,650/1,651 |
+
+One of 186 changed pages in the seventh reuse scroll used the ordinary raster. It remains in the timing results. The [reader](retina_scan.h) needs a stable Qt page with a matching base and valid text. Each boot recorded one serial change during copying. A second page can still match after such a change, and the counter has no page identifier. The trace cannot identify which condition caused the fallback.
+
+Four stationary captures below the status bar and the aligned overlap of the mid-scroll capture matched the earlier 2× reference pixel for pixel. These are graphics diagnostics. At zero lux Qt supplied no timestamped light sample and the whole-device check failed.
+
 ### Double-resolution stills
 
 Use `--probe density` for both build and capture verification. Qt 4 on this desktop normally paints one pixel per logical unit. Once that image has reached the panel driver, the driver cannot recover glyph outlines. In this diagnostic only, the [raster adapter](density_view.h) asks the original Qt view to paint a 1× control and a 960 × 1708 portrait image on its own GUI thread. X, layout, theme inputs, hit targets and Swipe coordinates remain unchanged.

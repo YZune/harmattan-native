@@ -10,6 +10,9 @@
 #include <dlfcn.h>
 #include <stdlib.h>
 #include <unistd.h>
+#if defined(WITH_RETINA) && defined(FAJITA_LINUX_739)
+#include "settings_pixmaps.h"
+#endif
 #ifdef PROBE_DENSITY
 #include "density_view.h"
 #endif
@@ -50,6 +53,9 @@ void QGraphicsView::showEvent(QShowEvent *event) {
 struct ViewportPaint {
     QWidget *surface;
     bool incomplete;
+#if defined(WITH_RETINA) && defined(FAJITA_LINUX_739)
+    SettingsImages *icons;
+#endif
 };
 static ViewportPaint *active;
 #ifdef WITH_RETINA
@@ -74,7 +80,11 @@ void QGraphicsView::paintEvent(QPaintEvent *event) {
             clear.fillRect(event->rect(), Qt::transparent);
         }
     }
+#if defined(WITH_RETINA) && defined(FAJITA_LINUX_739)
+    ViewportPaint current = {viewport(), false, 0};
+#else
     ViewportPaint current = {viewport(), false};
+#endif
     ViewportPaint *previous = active;
     active = &current;
 #if defined(WITH_RETINA) || defined(FAJITA_LINUX_739)
@@ -105,6 +115,15 @@ void QGraphicsView::paintEvent(QPaintEvent *event) {
 #endif
         }
         RasterCores cores(restore, scope);
+#ifdef WITH_RETINA
+        // Only this outer Settings paint can use the view's snapshots.
+        if (scope == RasterCores::Single) {
+            if (!painting->icons)
+                painting->icons.reset(new SettingsImages);
+            current.icons = painting->icons.data();
+            current.icons->begin();
+        }
+#endif
 #endif
         paint(this, event);
 #ifdef WITH_RETINA
@@ -160,7 +179,14 @@ void QPainter::drawPixmap(const QRectF &dst, const QPixmap &pixmap, const QRectF
     bool snap = aligned_rotation(this, dst, src);
     if (snap)
         setRenderHint(SmoothPixmapTransform, false);
-    native(this, dst, pixmap, src);
+    bool reused = false;
+#if defined(WITH_RETINA) && defined(FAJITA_LINUX_739)
+    if (device() && device()->devType() == QInternal::Widget && active &&
+        active->surface == device() && active->icons)
+        reused = active->icons->draw(this, dst, pixmap, src);
+#endif
+    if (!reused)
+        native(this, dst, pixmap, src);
     if (snap)
         setRenderHint(SmoothPixmapTransform, true);
 }

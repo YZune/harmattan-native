@@ -190,6 +190,8 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
             if source == 'raster':
                 options.extend(flag for flag in ('-DWITH_RETINA=1', '-DPROBE_DENSITY=1',
                                                 '-DFAJITA_LINUX_739=1') if flag in flags)
+                if '-DWITH_RETINA=1' in options and '-DFAJITA_LINUX_739=1' in options:
+                    extra = ('lib/libxcb.so.1',)
             if source == 'paint':
                 if '-DWITH_MCOMPOSITOR=1' in flags:
                     options.append('-DWITH_MCOMPOSITOR=1')
