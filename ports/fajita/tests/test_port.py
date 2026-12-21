@@ -347,7 +347,7 @@ class SourceOnly(unittest.TestCase):
                          'frame_map', 'render_cores', 'phone_threads', 'diagnostic_log', 'session_exit', 'xsession'))
 
     def test_touch_abi(self):
-        self.run_c_units(('touch', 'contacts', 'mtev'), bridge=True)
+        self.run_c_units(('touch', 'contacts', 'mtev', 'lock_state'), bridge=True)
 
     def run_c_units(self, units, *, bridge=False):
         with tempfile.TemporaryDirectory() as tmp:

@@ -50,6 +50,10 @@ pub struct Touch {
 }
 
 impl Touch {
+    pub fn started_in_view(&self) -> bool {
+        in_view(self.x0, self.y0)
+    }
+
     pub fn cancel(&mut self) -> Action {
         let kind = if self.state == FORWARD { UP } else { NONE };
         self.state = IGNORED;

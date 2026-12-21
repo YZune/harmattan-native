@@ -2,12 +2,16 @@
 //! Private input ABI. The display thread owns each state and lends it
 //! exclusively for one call. No pointers escape into a subsequent report.
 mod contacts;
+mod lock;
 mod mtev;
+mod standby;
 mod touch;
 
 use contacts::Contacts;
 use core::mem::MaybeUninit;
+use lock::{Lock, Update};
 use mtev::{Frame, Span};
+use standby::Taps;
 use touch::{Action, Touch};
 
 const _: () = {
@@ -16,6 +20,8 @@ const _: () = {
     assert!(size_of::<Span>() == 8);
     assert!(size_of::<Action>() == 12 && align_of::<Action>() == 4);
     assert!(size_of::<Touch>() == 20 && align_of::<Touch>() == 4);
+    assert!(size_of::<Lock>() == 88 && align_of::<Lock>() == 8);
+    assert!(size_of::<Taps>() == 24 && size_of::<Update>() == 4);
 };
 
 #[unsafe(no_mangle)]
@@ -69,6 +75,48 @@ pub extern "C" fn sync_panel(c: &mut Contacts, t: &mut Touch, enabled: i32, edge
 #[unsafe(no_mangle)]
 pub extern "C" fn mtev_report(frame: &mut Frame, input: Option<&Contacts>, action: Action) -> Span {
     frame.report(input, action)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn lock_notify(g: &mut Lock, event: u8, now: i64, wake: &mut i32) {
+    g.notify(event, now, wake);
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn lock_poll(g: &mut Lock, now: i64, ready: bool, wake: &mut i32) -> Update {
+    g.poll(now, ready, wake)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn lock_ready(g: &Lock) -> bool {
+    g.ready()
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sync_desktop(
+    g: &mut Lock,
+    c: &mut Contacts,
+    t: &mut Touch,
+    enabled: bool,
+    can_leave: bool,
+) -> Action {
+    g.report(c, t, enabled, can_leave)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn lock_press(g: &mut Lock, t: &mut Touch, child: u64, edge: bool) -> bool {
+    g.press(t, child, edge)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn standby_contact(g: &mut Lock, a: Action, t: &Touch, now: i64) -> bool {
+    g.taps.contact(a, t, now)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn cancel_desktop(g: &mut Lock, t: &mut Touch) -> Action {
+    g.taps = Taps::default();
+    t.cancel()
 }
 
 #[cfg(test)]

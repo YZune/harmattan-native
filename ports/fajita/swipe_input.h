@@ -5,12 +5,8 @@ static void forward_contact(struct action a, struct touch *t, const struct conta
     if (a.kind != DOWN && a.kind != MOVE && a.kind != UP)
         return;
     if (guard.standby && !pressed) {
-        standby_contact(a, t, msec());
-        if (guard.tapped) {
-            if (!activity_event(1, 0))
-                ++errors;
-            guard.tapped = 0;
-        }
+        if (standby_contact(&guard, a, t, msec()) && !activity_event(1, 0))
+            ++errors;
         return;
     }
     if (a.kind == DOWN) {
@@ -21,15 +17,11 @@ static void forward_contact(struct action a, struct touch *t, const struct conta
         int edge = swipe_input(child);
         swipe_origin = None;
         swipe_released = 0;
-        if ((!in_view(t->x0, t->y0) && !edge) ||
-            (locking() && (!lock_is_ready() || (!edge && child != guard.window)))) {
-            t->state = IGNORED;
+        if (!lock_press(&guard, t, child, edge))
             return;
-        }
         if (edge) {
             swipe_origin = locking() ? guard.window : win[front];
             swipe_pressed = 1;
-            guard.taps = (struct taps){0};
         }
     }
     if (a.kind != DOWN && !pressed)

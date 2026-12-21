@@ -109,6 +109,10 @@ impl Contacts {
         t.cancel()
     }
 
+    pub fn breaks_tap(&self) -> bool {
+        self.ignore != 0 || self.multiple != 0
+    }
+
     // Standby and isolated probes only accept a single contact.
     pub fn single(&mut self, t: &mut Touch, enabled: bool, edges: bool) -> Action {
         let mut slot = -1;

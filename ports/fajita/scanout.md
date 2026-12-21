@@ -152,3 +152,27 @@ The paired 6T ran three fresh 7.3.9 RAM images. PR1.3 Xorg loaded mtev and mcomp
 | Settings | 40 | 45 | One tap left the standby clock visible. A double tap woke the lock screen. |
 
 All three overall verifications failed. The device reported a steady 0 lux and Qt lacked a timestamped light sample. Offline verification reproduced each failure. A/B state was unchanged. Scripted input and readback cannot establish physical visibility or hand input. Full L4 acceptance remains pending.
+
+## Lock and standby
+
+Stage ten moves the [lock observer and contact routing](scanout/input/lock.rs) and the [standby tap pair](scanout/input/standby.rs) into the bridge library. The [C receiver](lock_session.h) still reads up to 16 mode notifications per tick. Rust applies them in order, then checks the [sysuid window](lock_window.h) once. The bridge acknowledges desktop readiness only after a successful socket write. The [original services](retail-ui.md#scope) retain the display policy, lock surface and unlock animation.
+
+* An opening or closing lock waits up to 4,000 ms for the matching window state. A missing window while locked blocks input immediately and times out after 1,500 ms. Its disappearance alone never unlocks the session.
+* While locked, a press requires a ready lock and a hit on its window or a Nokia Swipe input window. A press from the black margin requires the latter. A contact already forwarded to mtev still gets its release when standby starts.
+* The 6T adapter accepts two single contacts of at most 300 ms each. Movement may reach 36 physical pixels on each axis. The next press must follow the first release by 30–400 ms and start within 108 physical pixels of the first press on each axis. Overlap or lost synchronization cancels the pair. MCE decides whether to wake.
+
+The [touch check](#touch-input) includes the [service socket and C ABI test](tests/lock_state.c). The [Xvfb test](tests/observer.h) also holds a contact across lock creation and another across the change to standby.
+
+### Lock checks on 21 December 2026
+
+The host compared the C lock code at `963bd71` and the Rust version at 4,954,636 steps. All states, service replies, mtev reports and diagnostics matched, including timeouts and failed writes. Both versions passed 1,024 Xvfb drags. Reconstructing the transitions from six earlier 7.3.9 captures reproduced all 150 recorded lock, standby and desktop notification lines. These captures provide a baseline only.
+
+Three fresh paired 7.3.9 RAM boots passed the individual checks below. The original MCE display and inactivity modules, sysuid lock extension, Xorg mtev and mcompositor with Nokia Swipe were active. The 75 service lines matched the previous batch in order. Across ten lock images, all 2,592,000 background pixels in source rows 240–779 matched.
+
+| Replay | Images | Readbacks | Lock behaviour |
+|---|---:|---:|---|
+| Settings | 40 | 45 | Four lock and unlock cycles. The standby image stayed identical after one tap. Two taps woke the same lock over the same app. |
+| Interaction | 22 | 26 | A short swipe restored the lock. Unlocking over Calculator resumed its original window. |
+| Motion | 44 | 49 | The unlock moved after 107.9 ms and reached 385.6 px over 48 swaps. The 50 lock flips had a P95 interval of 18 ms and a P95 frame age of 23 ms. All 179 Home pages matched. |
+
+All three sessions returned with unchanged A/B state. Overall verification again failed at the steady 0 lux sample without a Qt light timestamp. Offline checks reproduced the failures. Full L4 and hands-on checks remain pending.

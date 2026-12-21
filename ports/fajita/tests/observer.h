@@ -189,6 +189,10 @@ static void check_observer(void) {
     expect_command(channel[1], SCREEN_DESKTOP);
     service_event(channel[1], SCREEN_ON);
     assert(lock_tick(2805, &wake) && guard.phase == OPENING);
+    /* A press that arrived before sysuid cannot start on the new layer. */
+    unsigned before_lock = activity;
+    lock_point(&input, 380, TOP+500, 40);
+    assert(t.state == IGNORED && activity == before_lock);
     Window layer = make_window("sysuid", CANVAS_W, CANVAS_H, 0x404040);
     XStoreName(client, layer, "Screen Lock");
     Window edge = XCreateWindow(client, root, 0, CANVAS_H-18, CANVAS_W, 18, 0, 0, InputOnly,
@@ -199,6 +203,9 @@ static void check_observer(void) {
     XSync(client, False);
     inspect();
     assert(lock_tick(2810, &wake) && lock_is_ready());
+    lock_point(&input, 390, TOP+550, 40);
+    lock_point(&input, 390, TOP+550, -1);
+    assert(t.state == IDLE && activity == before_lock && !gestures);
 #ifdef FAJITA_LINUX_739
     check_preview(layer);
 #endif
@@ -219,8 +226,14 @@ static void check_observer(void) {
     assert(t.state == IGNORED);
     lock_point(&input, 372, TOP+72, -1);
     assert(t.state == IDLE);
+    /* The client still needs its release if MCE dims during a press. */
+    unsigned before_dim = activity;
+    lock_point(&input, 372, TOP+72, 41);
+    assert(input.live == 1 && activity == before_dim + 1);
     service_event(channel[1], SCREEN_DIMMED);
     assert(lock_tick(2830, &wake) && guard.standby);
+    lock_point(&input, 372, TOP+72, -1);
+    assert(!input.live && activity == before_dim + 2 && !guard.taps.last && !gestures);
     unsigned previous = activity;
     lock_point(&input, 540, H-1, 8);
     lock_point(&input, 540, TOP+VIEW-108, 8);
@@ -259,7 +272,7 @@ static void check_observer(void) {
     lock_point(&input, 540, TOP+VIEW-108, 6);
     assert(t.state == FORWARD && swipe_pressed && swipe_origin == layer);
     lock_point(&input, 540, TOP+VIEW-108, -1);
-    assert(!guard.tapped && !swipe_pressed);
+    assert(gestures == 1 && !swipe_pressed);
     XEvent button;
     assert(XCheckTypedWindowEvent(client, bottom, ButtonPress, &button));
     assert(button.xbutton.x_root == CANVAS_W-1 && button.xbutton.y_root == 479-ui_x(540));
@@ -274,7 +287,7 @@ static void check_observer(void) {
         assert(XCheckTypedWindowEvent(client, bottom, ButtonPress, &button));
         assert(button.xbutton.x_root == CANVAS_W-1 && button.xbutton.y_root == 479-ui_x(x));
         assert(XCheckTypedWindowEvent(client, bottom, ButtonRelease, &button));
-        assert(lock_is_ready() && !swipe_pressed && !guard.tapped);
+        assert(lock_is_ready() && !swipe_pressed && gestures == 1);
         check_focus(app);
     }
 #endif

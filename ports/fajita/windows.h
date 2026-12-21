@@ -360,15 +360,7 @@ static void handle(struct action a, struct touch *t, const struct contacts *inpu
 
 static void input_report(struct contacts *input, struct touch *t, int enabled) {
 #ifdef WITH_MCOMPOSITOR
-    enabled = enabled && (!locking() || lock_is_ready());
-    int edges = locking() || can_leave() ? WM_EDGES : PASSTHROUGH;
-    if (guard.standby && !input->live) {
-        if (input->ignore || input->multiple)
-            guard.taps = (struct taps){0};
-        handle(sync_contacts(input, t, enabled, edges), t, input);
-    } else {
-        handle(sync_panel(input, t, enabled, edges), t, input);
-    }
+    handle(sync_desktop(&guard, input, t, enabled, can_leave()), t, input);
 #else
     handle(sync_contacts(input, t, enabled, PASSTHROUGH), t, input);
 #endif
@@ -376,7 +368,8 @@ static void input_report(struct contacts *input, struct touch *t, int enabled) {
 
 static void cancel_input(struct touch *t) {
 #ifdef WITH_MCOMPOSITOR
-    guard.taps = (struct taps){0};
-#endif
+    handle(cancel_desktop(&guard, t), t, NULL);
+#else
     handle(cancel_touch(t), t, NULL);
+#endif
 }

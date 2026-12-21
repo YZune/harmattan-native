@@ -160,7 +160,7 @@ def main(argv=None):
     scope.add_argument('--scanout', nargs='*', type=Path, metavar='CAPTURE',
                        help='check the display queue, C integration and timing, optionally replay v2 captures')
     scope.add_argument('--touch', action='store_true',
-                       help='check touch tracking, type B slots, mtev reports and companion input')
+                       help='check touch tracking, type B slots, mtev, lock and standby, and companion input')
     scope.add_argument('--extended', action='store_true',
                        help='include motion, app, service, transport and image input regression tests')
     parser.add_argument('--index', action='store_true',

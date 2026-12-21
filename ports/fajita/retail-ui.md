@@ -30,7 +30,7 @@ The port keeps the PR1.3 PowerKey and TKLock sections intact. It changes only th
 
 The [display driver](bridge.c) implements the original framebuffer blanking request using an unlit scanout on the active panel. It never sends that ioctl to the physical framebuffer. The PR1.3 lock extension and MCE share RAM backlight properties in their private mount namespaces. No Nokia panel controls are exposed to applications.
 
-One input difference remains. PR1.3 MCE expects a double-tap event from the touchscreen controller. The 6T kernel's Synaptics F12 driver reports contacts without that gesture. The [existing touch adapter](lock_window.h) still approximates the tap pair and reports `MSC_GESTURE` value 4. MCE applies the user's wake setting. The timing and distance thresholds have not been verified against N9 hardware.
+One input difference remains. PR1.3 MCE expects a double-tap event from the touchscreen controller. The 6T kernel's Synaptics F12 driver reports contacts without that gesture. The [standby adapter](scanout/input/standby.rs) still approximates the tap pair. The [display bridge](swipe_input.h) reports `MSC_GESTURE` value 4 and MCE applies the user's wake setting. The [timing and distance thresholds](scanout.md#lock-and-standby) have not been verified against N9 hardware.
 
 Home reads the unmodified PR1.3 Settings entry, including its D-Bus service. Both desktop and service activation use the [original invoker and M booster](desktop.md#applauncherd). Settings keeps its shipped `-outprocess` argument. The original window manager owns focus and the transition. The original applet launcher can open a separate window. Tapping Settings again requests the root page. To return to the wallpaper editor, restore its task card.
 
