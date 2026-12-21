@@ -43,35 +43,15 @@ struct rows include_ink(struct rows damage, struct rows ink);
 struct rows row_groups(struct rows range);
 int row_boundary(int y);
 
-/* Keep the fractional milliseconds across frames. Do not run a burst of
- * late frames after an idle interval, a slow render or a debug capture. */
+/* Keep the existing per-drag policy here. With two occupied slots,
+ * Home allows a 4 ms lead, other drags 8 ms. Only Home advances a
+ * single-slot read, leaving 16 ms for wakeup, X damage, GPU and KMS. */
+long scanout_deadline(long *phase, long now, long last_flip_us, unsigned pending,
+                      int full_lead_ms, int single_lead_ms);
+
 static long frame_deadline(long *phase, long now, long last_flip_us, unsigned pending, int home_drag) {
-    if (!*phase || now * 60 > *phase + 4 * 60)
-        *phase = now * 60;
-    *phase += 1000;
-    /* A missed flip can leave the reader a refresh ahead. With both
-     * slots full, aim just before the newer page completes. Home can
-     * wait longer because it also corrects late reads below. Phase
-     * units are sixtieths of a millisecond. */
-    if (pending == 2 && last_flip_us > 0) {
-        long lead = home_drag ? 4 : 8;
-        long delay = last_flip_us * 60 / 1000 + 2 * 1000 - lead * 60 - *phase;
-        if (delay > 0)
-            *phase += delay < 4 * 60 ? delay : 4 * 60;
-    } else if (home_drag && pending == 1 && last_flip_us > 0 &&
-               last_flip_us <= now * 1000 && now * 1000 - last_flip_us < 16667) {
-        /* The next read feeds the second flip after last_flip_us. Allow
-         * 16 ms for wakeup, X damage, GPU and KMS. Advance by at most
-         * 2 ms and never pull the poll inside the next 15 ms. */
-        long target = last_flip_us * 60 / 1000 + 2 * 1000 - 16 * 60;
-        long advance = *phase - target;
-        long available = *phase - (now + 15) * 60;
-        if (advance > available)
-            advance = available;
-        if (advance > 0)
-            *phase -= advance < 2 * 60 ? advance : 2 * 60;
-    }
-    return (*phase + 59) / 60;
+    return scanout_deadline(phase, now, last_flip_us, pending, home_drag ? 4 : 8,
+                            home_drag ? 16 : 0);
 }
 #endif /* WITH_HARDWARE */
 #endif /* FAJITA_PRESENTATION_H */

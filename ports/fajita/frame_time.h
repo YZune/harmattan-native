@@ -1,15 +1,28 @@
 /* Time completed writes of changed frames, not X polls or panel refreshes.
  * Only the fixed, isolated replay reports a cadence. Idle time and screenshot
  * encoding make an average across an interactive session meaningless. */
+#include <stdbool.h>
+
+struct frame_times {
+    long started, scaling, submitted;
+    long waited, writing, finished;
+};
 struct frame_totals {
     long source_us, scale_us, write_us, check_us, wait_us, block_us;
     long written;
     int checks;
     long age_us;
     unsigned live, overlap;
+    long max_age;
 };
+_Static_assert(sizeof(long) == 8 && sizeof(struct frame_times) == 48 &&
+               sizeof(struct frame_totals) == 88 && _Alignof(struct frame_totals) == 8,
+               "Rust scanout timing layout");
+long scanout_record(struct frame_totals *, long *last_write, const struct frame_times *,
+                    long bytes, bool checked, bool gpu);
+
 static struct frame_totals totals;
-static long last_write, max_age;
+static long last_write;
 static unsigned peak;
 
 static long frame_us(void) {
@@ -117,7 +130,7 @@ static void end_motion(void) {
 
 static void report_times(void) {
     printf("GPU queue=all slots=2 peak=%u live=%u overlap=%u age_us=%ld max_us=%ld wait_us=%ld block_us=%ld\n",
-           peak, totals.live, totals.overlap, totals.age_us, max_age, totals.wait_us, totals.block_us);
+           peak, totals.live, totals.overlap, totals.age_us, totals.max_age, totals.wait_us, totals.block_us);
     printf("GPU source_us=%ld scale_us=%ld write_us=%ld check_us=%ld checks=%d written=%ld\n",
            totals.source_us, totals.scale_us, totals.write_us, totals.check_us,
            totals.checks, totals.written);

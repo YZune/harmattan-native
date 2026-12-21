@@ -153,9 +153,29 @@ static void check_input_deadlines(void) {
 }
 #endif
 
+static int comparisons;
+static bool compare_slot(uint32_t index) {
+    ++comparisons;
+    return index == 1;
+}
+
+static void completion_status(void) {
+    struct gpu_completion gpu = scanout_finish(VK_TIMEOUT, 51, 0, true, compare_slot);
+    assert(gpu.result == VK_TIMEOUT && gpu.failure_step == 51 && !comparisons);
+    gpu = scanout_finish(-4, 52, 0, true, compare_slot);
+    assert(gpu.result == -4 && gpu.failure_step == 52 && !comparisons);
+    gpu = scanout_finish(VK_SUCCESS, 53, 0, false, compare_slot);
+    assert(!gpu.result && !gpu.failure_step && !comparisons);
+    gpu = scanout_finish(VK_SUCCESS, 54, 0, true, compare_slot);
+    assert(!gpu.result && gpu.failure_step == -1 && comparisons == 1);
+    gpu = scanout_finish(VK_SUCCESS, 55, 1, true, compare_slot);
+    assert(!gpu.result && !gpu.failure_step && comparisons == 2);
+}
+
 int main(int argc, char **argv) {
     assert(argc == 2);
     alarm(5);
+    completion_status();
     producer = pthread_self();
 #ifdef FAJITA_LINUX_739
     check_input_deadlines();

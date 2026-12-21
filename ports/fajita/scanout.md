@@ -20,6 +20,10 @@ Each flip writes the union of the current change and the preceding change. Remem
 
 The [flip state](scanout/pages.rs) selects the inactive page and the byte range to copy. The [DRM adapter](page_flip.h) copies those bytes, issues the memory fence and submits the request. Only an event matching the type, length, ticket and CRTC publishes a new front page. A rejected ioctl leaves the last page known. Losing the event after submission blocks further writes and restoration. After the queue stops, a successful return to the original framebuffer also requires a matching CRTC readback.
 
+The [scanout clock](scanout/timing.rs) keeps fractional 60 Hz deadlines across polls. A delay over 4 ms resets the phase. With both slots occupied the next deadline can move back by up to 4 ms. With one occupied slot and a recent flip, a caller that permits an early read can advance the deadline by up to 2 ms, without moving it inside the next 15 ms. [C](presentation.h) still selects the lead times. Home, input method and idle policies are unchanged.
+
+The writer reports the fence result to [Rust](scanout/lib.rs) before touching the output pixels. Only a successful wait and reset can trigger a reference comparison or a write. The producer accounts for completed writes in queue order. Checked frames and CPU repaints advance the completion timestamp without contributing to live frame age or overlap. The [timing report](frame_time.h) keeps its original histogram and thresholds.
+
 ## Fast checks
 
 Use the [offline toolchain](gles.md#edit-and-check) from the repository root. The focused command builds the ARM64 archive and runs host tests without the phone, firmware or an X server.
@@ -184,3 +188,9 @@ All three sessions returned with unchanged A/B state. Overall verification again
 Against C at `f610d06`, Rust matched 6,840 synthetic shadow updates, 859 boundaries, 2,741,311 row ranges and 392 observations across 56 simulated flip sequences. Replaying 66 earlier and 66 new images through both implementations reproduced the same damage and shadow bytes. The [DRM tests](tests/page_flip.c) also reject a malformed event length and the wrong framebuffer after restoration.
 
 Three paired Linux 7.3.9 RAM checks passed independently and on offline review. Motion matched all 182 Home pages at 59.00 fps. Raster and Retina scrolled Settings at 58.77 and 58.81 fps. All 185 Retina pages retained 2× detail. The moving list matched 211,200 pixels at 1× and 844,800 at 2× against earlier captures. Each run restored the original framebuffer and returned with unchanged A/B state. These targeted checks exclude full L4 and hands-on acceptance.
+
+## Scheduling checks on 22 December 2026
+
+The Rust implementation matched C at `9ef47a5` for 1,107,016 deadlines and their fractional phases, 112 GPU completion cases and 100,000 synthetic timing records. Running both versions on the recorded stages of 1,299 earlier and 1,293 new pages reproduced the same timing counters.
+
+Four paired Linux 7.3.9 RAM checks passed and were independently verified offline. Motion matched all 181 Home pages at 58.68 fps. Settings scrolled at 58.25 fps in Raster and 57.56 fps in Retina. All 181 Retina pages retained 2× detail. The moving list matched the previous batch at both resolutions. One Desktop replay checked 40 images, 45 readbacks and 1,959 flips. Each run restored the original framebuffer and returned with unchanged A/B state. These targeted results exclude full L4 and hands-on acceptance.

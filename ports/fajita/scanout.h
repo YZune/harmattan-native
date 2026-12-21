@@ -23,10 +23,9 @@ struct frame_job {
 #endif
     struct rows rows;
     int check, partial;
-    long started, scaling, submitted;
-    long waited, writing, finished;
-    VkResult result;
-    int mismatch, written, failure_step;
+    struct frame_times times;
+    struct gpu_completion gpu;
+    int written;
 #ifdef UI_TRACE
     unsigned read_us, grid;
 #endif
@@ -68,6 +67,10 @@ static inline unsigned occupied_slots(void) {
     return depth;
 }
 
+static bool matches_reference(uint32_t index) {
+    return same_pixels(frame, slots[index].output.data, stride * H);
+}
+
 static void *write_frames(void *unused) {
     (void)unused;
     pthread_mutex_lock(&output.mutex);
@@ -87,14 +90,13 @@ static void *write_frames(void *unused) {
 #ifdef TRACE_SCANOUT
         job->claimed = start;
 #endif
-        job->result = gpu_finish(slot);
-        job->waited = frame_us() - start;
-        if (job->result == VK_SUCCESS) {
-            const unsigned char *pixels = slot->output.data;
-            job->mismatch = job->check && !same_pixels(frame, pixels, stride * H);
-            job->writing = frame_us();
-            job->written = !job->mismatch && write_rows(pixels, job->rows);
-            job->finished = frame_us();
+        VkResult result = gpu_finish(slot);
+        job->times.waited = frame_us() - start;
+        job->gpu = scanout_finish(result, __LINE__, index, job->check, matches_reference);
+        if (!job->gpu.failure_step) {
+            job->times.writing = frame_us();
+            job->written = write_rows(slot->output.data, job->rows);
+            job->times.finished = frame_us();
 #if defined(MOTION_CHECK) || defined(TRACE_SCANOUT)
             job->flip_request = flip_request_us;
 #endif
@@ -106,11 +108,8 @@ static void *write_frames(void *unused) {
                     motion_tag(pages.data[pages.front], stride, TAG_PANEL) == job->tag;
 #endif
         }
-        if (job->result != VK_SUCCESS || job->mismatch)
-            job->failure_step = job->mismatch ? -1 : __LINE__;
         pthread_mutex_lock(&output.mutex);
-        if (!scanout_complete(&output.queue, index, job->result == VK_SUCCESS && !job->mismatch,
-                              job->written))
+        if (!scanout_complete(&output.queue, index, job->gpu, job->written))
             scanout_stop(&output.queue);
         pthread_cond_signal(&output.changed);
     }
@@ -138,28 +137,21 @@ static void gpu_disable(int step, VkResult result) {
         printf("GPU fallback step=%d\n", step);
 }
 
-static void completed_write(struct frame_job job) {
-    long time = job.finished;
-    long age = 0;
-    if (job.started && !job.check) {
-        age = time - job.started;
-        totals.age_us += age;
-        ++totals.live;
-        totals.overlap += job.started < last_write;
-        if (age > max_age)
-            max_age = age;
-    }
-    last_write = time;
-    totals.write_us += time - job.writing;
-    totals.written += (job.rows.end - job.rows.begin) * stride;
+static void completed_write(struct frame_job job, bool gpu) {
+    struct frame_times t = job.times;
+    long time = t.finished;
+    long bytes = (long)(job.rows.end - job.rows.begin) * stride;
+    long age = scanout_record(&totals, &last_write, &t, bytes, job.check, gpu);
+    (void)time;
+    (void)age;
     ++updates;
 #ifdef TRACE_SCANOUT
     /* GLIDE drains at both boundaries. Emit one contiguous group per
      * completed page on the producer, without sampling any extra pixels. */
     if (motion.name) {
-        trace_event(TRACE_SOURCE, job.acquire, job.started, job.x_begin, job.scaling);
-        trace_event(TRACE_SUBMIT, job.submitted, job.published, job.claimed, job.waited);
-        trace_event(TRACE_FLIP, job.writing, job.flip_request, updates, job.check);
+        trace_event(TRACE_SOURCE, job.acquire, t.started, job.x_begin, t.scaling);
+        trace_event(TRACE_SUBMIT, t.submitted, job.published, job.claimed, t.waited);
+        trace_event(TRACE_FLIP, t.writing, job.flip_request, updates, job.check);
     }
 #endif
 #ifdef UI_TRACE
@@ -177,11 +169,11 @@ static void completed_write(struct frame_job job) {
     /* Keep bounded diagnostics for the first slow flips. The writer
      * passes the timestamp with its own job, never the next page. */
     if (motion.name && motion.count && time - motion.last > 25000 && motion.slow < 8 &&
-        age && job.flip_request >= job.writing && job.flip_request <= time)
+        age && job.flip_request >= t.writing && job.flip_request <= time)
         printf("GPU late=%s frame=%d gap=%ld read=%ld submit=%ld ready=%ld fence=%ld copy=%ld flip=%ld\n",
-               motion.name, motion.count + 1, time - motion.last, job.scaling - job.started,
-               job.submitted - job.scaling, job.writing - job.submitted - job.waited, job.waited,
-               job.flip_request - job.writing, time - job.flip_request);
+               motion.name, motion.count + 1, time - motion.last, t.scaling - t.started,
+               t.submitted - t.scaling, t.writing - t.submitted - t.waited, t.waited,
+               job.flip_request - t.writing, time - job.flip_request);
     if (job.trace) {
         if (!strcmp(job.trace, "home"))
             pan_pages += job.matched;
@@ -190,10 +182,10 @@ static void completed_write(struct frame_job job) {
                    job.trace, job.pair, updates, (unsigned)time, job.tag, job.matched);
         else if (!strcmp(job.trace, "edge")) {
             edge_probe.pages += job.matched;
-            if (job.started - edge_probe.start <= EDGE_SPAN_US) {
+            if (t.started - edge_probe.start <= EDGE_SPAN_US) {
                 ++edge_probe.checked;
                 printf("WM page=%d read=%ld us=%ld tag=%u cover=%d ok=%d\n",
-                       updates, job.started - edge_probe.start, time - edge_probe.start,
+                       updates, t.started - edge_probe.start, time - edge_probe.start,
                        job.tag, job.coverage, job.matched);
             }
         } else if (!strcmp(job.trace, "fade"))
@@ -226,8 +218,9 @@ static int cpu_write(struct rows rows, int check) {
     totals.scale_us += writing - start;
     if (!write_rows(frame, rows))
         return 0;
-    completed_write((struct frame_job){.rows = rows,
-                                       .writing = writing, .finished = frame_us()});
+    completed_write((struct frame_job){
+        .rows = rows, .times = {.writing = writing, .finished = frame_us()},
+    }, false);
     return !check || readback(frame);
 }
 
@@ -270,7 +263,7 @@ static int prepare_frames(unsigned keep, unsigned *reserved) {
         pthread_mutex_unlock(&output.mutex);
         if (next.action == SCAN_REPAINT) {
             stop_writer();
-            gpu_disable(job.failure_step, job.result);
+            gpu_disable(job.gpu.failure_step, job.gpu.result);
             if (!cpu_write((struct rows){0, H}, 1))
                 return stop_output();
             return 1;
@@ -282,10 +275,8 @@ static int prepare_frames(unsigned keep, unsigned *reserved) {
             printf("GPU device=630 backend=turnip compare=exact\n");
         }
         partial_frames += job.partial;
-        gpu_elapsed += job.writing - job.scaling;
-        totals.wait_us += job.waited;
-        totals.scale_us += job.submitted - job.scaling + job.waited;
-        completed_write(job);
+        gpu_elapsed += job.times.writing - job.times.scaling;
+        completed_write(job, true);
         if (job.check && !readback(frame))
             return stop_output();
     }
@@ -331,14 +322,15 @@ static int show(struct rows rows, int check, long source) {
         output.running = !pthread_create(&output.writer, NULL, write_frames, NULL);
     }
     if (!output.running || !gpu_submit(&slots[index], previous, check ? (struct rows){0, H} : rows)) {
-        struct frame_job failure = {.failure_step = gpu_step, .result = gpu_result};
+        struct frame_job failure = {.gpu = {.result = gpu_result, .failure_step = gpu_step}};
         return publish_job(index, failure, 0) && retire_frames(0);
     }
     if (check)
         scale_reference();
-    struct frame_job job = {.rows = rows, .check = check,
-                            .partial = slots[index].groups.begin > 0, .started = source,
-                            .scaling = scaling, .submitted = frame_us()};
+    struct frame_job job = {
+        .rows = rows, .check = check, .partial = slots[index].groups.begin > 0,
+        .times = {.started = source, .scaling = scaling, .submitted = frame_us()},
+    };
 #if defined(PROBE_RASTER) && defined(WITH_RETINA)
     job.doubled = density_active;
 #endif

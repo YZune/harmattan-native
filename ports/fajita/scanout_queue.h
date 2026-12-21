@@ -19,7 +19,13 @@ uint32_t scanout_pending(const struct scanout_queue *);
 uint32_t scanout_reserve(struct scanout_queue *);
 bool scanout_submit(struct scanout_queue *, uint32_t slot, bool ok);
 uint32_t scanout_claim(struct scanout_queue *);
-bool scanout_complete(struct scanout_queue *, uint32_t slot, bool gpu_ok, bool written);
+/* Fence status is resolved by the writer outside the queue lock.
+ * Publish it together with the write result under the lock. */
+struct gpu_completion { int32_t result, failure_step; };
+_Static_assert(sizeof(struct gpu_completion) == 8, "Rust GPU completion layout");
+struct gpu_completion scanout_finish(int32_t result, int32_t fence_step, uint32_t slot,
+                                     bool check, bool (*matches)(uint32_t));
+bool scanout_complete(struct scanout_queue *, uint32_t slot, struct gpu_completion, bool written);
 bool scanout_ready(const struct scanout_queue *);
 void scanout_stop(struct scanout_queue *);
 struct scanout_decision scanout_retire(struct scanout_queue *, uint32_t keep);

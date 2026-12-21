@@ -11,10 +11,13 @@ mod pages;
 mod queue;
 #[cfg(test)]
 mod tests;
+mod timing;
 
 use queue::{Decision, Queue, Rows};
+use timing::{Times, Totals};
 
 const _: () = {
+    assert!(size_of::<GpuCompletion>() == 8);
     assert!(size_of::<Queue>() == 12 && align_of::<Queue>() == 4);
     assert!(size_of::<Decision>() == 8 && size_of::<Rows>() == 8);
 };
@@ -44,9 +47,68 @@ pub extern "C" fn scanout_claim(q: &mut Queue) -> u32 {
     q.claim().unwrap_or(2)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(C)]
+pub struct GpuCompletion {
+    result: i32,
+    failure_step: i32,
+}
+
+// Called without the queue lock. A failed wait or reset leaves GPU memory
+// unavailable. Compare only a completed slot with a requested reference.
 #[unsafe(no_mangle)]
-pub extern "C" fn scanout_complete(q: &mut Queue, index: u32, gpu_ok: bool, written: bool) -> bool {
-    q.complete(index, gpu_ok, written)
+pub extern "C" fn scanout_finish(
+    result: i32,
+    fence_step: i32,
+    slot: u32,
+    check: bool,
+    matches: extern "C" fn(u32) -> bool,
+) -> GpuCompletion {
+    let failure_step = if result != 0 {
+        fence_step
+    } else if check && !matches(slot) {
+        -1
+    } else {
+        0
+    };
+    GpuCompletion {
+        result,
+        failure_step,
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn scanout_complete(
+    q: &mut Queue,
+    index: u32,
+    gpu: GpuCompletion,
+    written: bool,
+) -> bool {
+    q.complete(index, gpu.result == 0 && gpu.failure_step == 0, written)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn scanout_deadline(
+    phase: &mut i64,
+    now: i64,
+    last_us: i64,
+    pending: u32,
+    full_lead: i32,
+    single_lead: i32,
+) -> i64 {
+    timing::deadline(phase, now, last_us, pending, full_lead, single_lead)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn scanout_record(
+    totals: &mut Totals,
+    last: &mut i64,
+    t: &Times,
+    bytes: i64,
+    checked: bool,
+    gpu: bool,
+) -> i64 {
+    totals.record(last, t, bytes, checked, gpu)
 }
 
 #[unsafe(no_mangle)]
