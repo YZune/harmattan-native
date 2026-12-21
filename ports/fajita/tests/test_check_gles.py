@@ -29,13 +29,27 @@ class CheckGles(unittest.TestCase):
             self.assertEqual(command[-2].name, 'check-public-tree.py')
             expected = [n for group in (checks.QUICK, checks.EXTENDED)
                         for names in group.values() for n in names]
-            self.assertCountEqual(completed, ['gles', 'scanout', *expected])
+            self.assertCountEqual(completed, ['gles', 'egl', 'scanout', *expected])
             self.assertEqual(len(completed), len(set(completed)))
 
         self.run_process.side_effect = index
         with patch.object(checks, 'host', host), patch.object(checks, 'target', completed.append):
             checks.main(['--extended', '--index'])
         self.run_process.assert_called_once()
+
+    def test_egl_checks_only_arm32_ownership_and_adapters(self):
+        completed = []
+        def host(label, *names):
+            completed.extend(names)
+        with patch.object(checks, 'host', host), patch.object(checks, 'target', completed.append):
+            checks.main(['--egl'])
+            for option in ('--extended', '--scanout', '--touch', '--plan-739'):
+                with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                    checks.main(['--egl', option])
+        self.assertCountEqual(completed, ['egl', 'test_egl_objects.EglObjects.test_rust_model',
+                                          'test_egl_objects.EglObjects.test_client_abi',
+                                          'test_build_cache', 'test_appgles'])
+        self.run_process.assert_not_called()
 
     def test_scanout_checks_only_the_queue_and_trace(self):
         completed = []

@@ -45,7 +45,7 @@ struct buffer_shadow {
     unsigned char *data;
 };
 struct client_group {
-    int live, refs;
+    int live;
     unsigned id;
     struct buffer_shadow *buffers;
     unsigned count, next_buffer;
@@ -55,7 +55,6 @@ static struct client_group groups[GL_GROUPS];
 static unsigned char *string_cache[5];
 static void clear_caches(void);
 
-struct gl_thread *gles_thread_list;
 static pthread_mutex_t gl_mutex;
 static pthread_once_t gl_once = PTHREAD_ONCE_INIT;
 static pthread_key_t thread_key;
@@ -81,15 +80,9 @@ static void thread_destructor(void *arg) {
     if (pthread_setspecific(thread_key, t))
         invalid(OP_MakeCurrent);
     egl_thread_exit_hook(t);
-    struct gl_thread **link = &gles_thread_list;
-    while (*link) {
-        if (*link == t) {
-            *link = t->next;
-            break;
-        }
-        link = &(*link)->next;
-    }
-    t->in_list = 0;
+    /* Also flush a thread that recorded calls with no current context.
+     * The batch must never outlive its TLS owner. */
+    gles_thread_flush(t);
     if (pthread_setspecific(thread_key, NULL))
         invalid(OP_MakeCurrent);
     gles_unlock();
@@ -104,10 +97,6 @@ static void init_lock(void) {
     pthread_mutexattr_destroy(&attr);
     if (pthread_key_create(&thread_key, thread_destructor))
         invalid(OP_MakeCurrent);
-}
-
-int gles_connected(void) {
-    return channel != NULL;
 }
 
 void gles_lock(void) {
@@ -128,9 +117,6 @@ struct gl_thread *gles_thread_state(void) {
             invalid(0);
         t->error = 0x3000; /* EGL_SUCCESS */
         t->api = 0x30a0; /* EGL_OPENGL_ES_API */
-        t->next = gles_thread_list;
-        gles_thread_list = t;
-        t->in_list = 1;
         if (pthread_setspecific(thread_key, t))
             invalid(OP_MakeCurrent);
     }
@@ -151,10 +137,11 @@ static void invalid(unsigned op) {
 static unsigned submit_locked(void) {
     if (!used || !channel)
         return 0;
-    struct gl_thread *owner = batch_owner;
-    channel->context = owner ? owner->context_token : batch_context;
-    channel->draw = owner ? owner->draw_token : batch_draw;
-    channel->read = owner ? owner->read_token : batch_read;
+    /* A binding change always submits first, using the tokens captured
+     * by record() when the first command was queued. */
+    channel->context = batch_context;
+    channel->draw = batch_draw;
+    channel->read = batch_read;
     unsigned received;
     if (!channel_write(used) || !channel_read(gl_xfer_fd, &received, 5000) || received != used ||
         channel->length > GL_BYTES) {
@@ -303,10 +290,7 @@ static void buffer_gc(struct client_group *g) {
 }
 
 static void reset_client(void) {
-    for (struct gl_thread *t = gles_thread_list; t; t = t->next) {
-        t->active = NULL;
-        t->context_token = t->draw_token = t->read_token = 0;
-    }
+    /* The display finishes only after all owners have unbound. */
     for (unsigned i = 0; i < GL_CONTEXTS; ++i)
         memset(&contexts[i], 0, sizeof contexts[i]);
     for (unsigned i = 0; i < GL_GROUPS; ++i) {
@@ -319,36 +303,28 @@ static void reset_client(void) {
     batch_context = batch_draw = batch_read = 0;
 }
 
+/* Only the Rust display calls these private callbacks. It supplies all
+ * output pointers, initially zero, and maps missing worker errors. */
 int gles_egl_create_context(unsigned share, unsigned *token, unsigned *group, unsigned *failure) {
     GL_GUARD;
-    if (failure)
-        *failure = 0x3003; /* EGL_BAD_ALLOC */
-    if (!channel || !token || !group)
+    if (!channel)
         return 0;
     record(OP_CreateContext, 0)->arg[0] = share;
     unsigned ctx = submit();
-    unsigned err = channel->failure;
-    if (!ctx || channel->length != 4) {
-        if (failure)
-            *failure = err ? err : 0x3003;
+    *failure = channel->failure;
+    if (!ctx)
         return 0;
-    }
     unsigned gid = 0;
-    memcpy(&gid, channel->reply, 4);
-    struct client_group *g = new_group(gid);
-    if (!g) {
-        record(OP_DestroyContext, 0)->arg[0] = ctx;
-        submit();
-        return 0;
-    }
+    if (!*failure && channel->length == sizeof gid)
+        memcpy(&gid, channel->reply, sizeof gid);
     struct client_context *slot = NULL;
     for (unsigned i = 0; i < GL_CONTEXTS; ++i)
         if (!contexts[i].live) {
             slot = &contexts[i];
             break;
         }
-    if (!slot) {
-        /* The worker context exists already. Destroy it so no orphan stays. */
+    if (!slot || !gid || !new_group(gid)) {
+        /* Never publish a token or reserve an empty client group on failure. */
         record(OP_DestroyContext, 0)->arg[0] = ctx;
         submit();
         return 0;
@@ -358,39 +334,26 @@ int gles_egl_create_context(unsigned share, unsigned *token, unsigned *group, un
     slot->token = ctx;
     slot->group = gid;
     slot->pack = slot->unpack = 4;
-    g->refs++;
     *token = ctx;
     *group = gid;
     return 1;
 }
 
-int gles_egl_destroy_context(unsigned token, unsigned *failure) {
+int gles_egl_destroy_context(unsigned token, bool last_group_member, unsigned *failure) {
     GL_GUARD;
-    if (failure)
-        *failure = 0;
-    if (!channel || !token)
-        return 1;
     struct client_context *c = state_of(token);
-    if (!c)
-        return 1;
+    if (!channel || !c)
+        return 0;
     record(OP_DestroyContext, 0)->arg[0] = token;
     unsigned result = submit();
-    unsigned err = channel->failure;
-    if (result != 1 || err) {
-        if (failure)
-            *failure = err ? err : 0x3003; /* EGL_BAD_ALLOC */
+    *failure = channel->failure;
+    if (result != 1 || *failure)
         return 0;
-    }
-    for (struct gl_thread *t = gles_thread_list; t; t = t->next)
-        if (t->active == c) {
-            t->active = NULL;
-            t->context_token = 0;
-        }
     struct client_group *g = group_of(c->group);
     c->live = 0;
     if (g) {
         buffer_gc(g);
-        if (--g->refs == 0)
+        if (last_group_member)
             free_group(g);
     }
     return 1;
@@ -399,74 +362,53 @@ int gles_egl_destroy_context(unsigned token, unsigned *failure) {
 int gles_egl_create_surface(unsigned width, unsigned height, unsigned window, unsigned *token,
                             unsigned *failure) {
     GL_GUARD;
-    if (failure)
-        *failure = 0x3003;
-    if (!channel || !token || !width || !height)
+    if (!channel || !width || !height)
         return 0;
     unsigned *a = record(OP_CreateSurface, 0)->arg;
     a[0] = width;
     a[1] = height;
     a[2] = window;
     unsigned id = submit();
-    unsigned err = channel->failure;
-    if (!id) {
-        if (failure)
-            *failure = err ? err : 0x3003;
+    *failure = channel->failure;
+    if (!id || *failure)
         return 0;
-    }
     *token = id;
     return 1;
 }
 
-void gles_egl_destroy_surface(unsigned token) {
+int gles_egl_destroy_surface(unsigned token, unsigned *failure) {
     GL_GUARD;
     if (!channel || !token)
-        return;
+        return 0;
     record(OP_DestroySurface, 0)->arg[0] = token;
-    submit();
+    unsigned result = submit();
+    *failure = channel->failure;
+    return result == 1 && !*failure;
 }
 
 int gles_egl_make_current(unsigned context, unsigned draw, unsigned read, unsigned *failure) {
     GL_GUARD;
-    if (failure)
-        *failure = 0x3003;
     if (!channel)
-        return 0;
+        return !context;
     struct gl_thread *t = gles_thread_state();
-    if (context) {
-        struct client_context *c = state_of(context);
-        if (!c)
-            return 0;
-        unsigned *a = record(OP_MakeCurrent, 0)->arg;
-        a[0] = context;
-        a[1] = draw;
-        a[2] = read;
-        unsigned result = submit();
-        unsigned err = channel->failure;
-        if (result != 1) {
-            if (failure)
-                *failure = err ? err : 0x3003;
-            return 0;
-        }
-        t->active = c;
-        t->context_token = context;
-        t->draw_token = draw;
-        t->read_token = read;
-    } else {
-        unsigned *a = record(OP_MakeCurrent, 0)->arg;
-        a[0] = 0;
-        a[1] = 0;
-        a[2] = 0;
-        unsigned result = submit();
-        unsigned err = channel->failure;
-        if (result != 1) {
-            if (failure)
-                *failure = err ? err : 0x3003;
-            return 0;
-        }
-        t->active = NULL;
-        t->context_token = t->draw_token = t->read_token = 0;
+    struct client_context *c = context ? state_of(context) : NULL;
+    if (context && !c) {
+        *failure = 0x3006; /* EGL_BAD_CONTEXT */
+        return 0;
     }
+    unsigned *a = record(OP_MakeCurrent, 0)->arg;
+    a[0] = context;
+    a[1] = draw;
+    a[2] = read;
+    unsigned result = submit();
+    if (result != 1 || channel->failure) {
+        *failure = channel->failure ? channel->failure : 0x3003; /* EGL_BAD_ALLOC */
+        return 0;
+    }
+    t->active = c;
+    t->context_token = context;
+    t->draw_token = draw;
+    t->read_token = read;
     return 1;
 }
 
@@ -545,19 +487,6 @@ int gles_probe_object_stats(unsigned kind, unsigned *live, unsigned *entries,
     if (bind_cap)
         *bind_cap = values[5];
     return 1;
-}
-
-void gles_egl_release_thread(void) {
-    GL_GUARD;
-    if (!channel)
-        return;
-    struct gl_thread *t = gles_thread_state();
-    unsigned *a = record(OP_MakeCurrent, 0)->arg;
-    a[0] = a[1] = a[2] = 0;
-    if (submit() != 1)
-        invalid(OP_MakeCurrent);
-    t->active = NULL;
-    t->context_token = t->draw_token = t->read_token = 0;
 }
 
 int gles_egl_terminate(int close_channel) {

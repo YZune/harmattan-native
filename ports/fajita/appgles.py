@@ -11,6 +11,7 @@ UNIFORM_RECEIPT = 'APPGLTEST uniform=ok candidate_oom=2'
 CONTEXT_RECEIPT = 'APPGLTEST contexts=ok exit_flush=1'
 BINDING_RECEIPT = 'APPGLTEST surfaces=ok pair_rollback=2'
 PROTOCOL_RECEIPT = 'APPGLTEST protocol=ok queries=4 recovery=2'
+OWNERSHIP_RECEIPT = 'APPGLTEST lifecycle=ok cross_thread=1 split=1'
 REFERENCE = 'bin/gles-reference'
 
 # Deterministic workload of the AppGL diagnostic, derived from the GLES
@@ -91,6 +92,9 @@ def verify(tree, meta, late):
     if 'appgl_protocol' in meta:
         require(meta.get('appgl_bindings') and meta['appgl_protocol'] is True,
                 'unexpected GLES protocol diagnostic')
+    if 'appgl_ownership' in meta:
+        require(meta.get('appgl_protocol') and meta['appgl_ownership'] is True,
+                'unexpected EGL ownership diagnostic')
     enabled = bool((meta.get('hardware') or {}).get('desktop'))
     require((('bin/appgl-test' in tree.rows) == probe) and
             (('bin/egl-image-test' in tree.rows) == probe) and
@@ -113,13 +117,18 @@ def verify(tree, meta, late):
     require((b'pixels=1 lifetime=1' in imgtest) == meta.get('appgl_images', False),
             'EGLImage lifetime diagnostic does not match the client')
     # printf may be compiled as puts. Match the complete count in either case.
+    def contains(binary, line):
+        return any(line.encode()+end in binary for end in (b'\n\0', b'\0'))
+
+    require(contains(test, OWNERSHIP_RECEIPT) == contains(imgtest, 'lifetime=1 units=1') ==
+            meta.get('appgl_ownership', False), 'EGL ownership diagnostic does not match the clients')
     worker = tree.resolve('bin/gles-worker')
     for label, flag, lines, fault in (
             ('uniform', 'appgl_uniforms', (UNIFORM_RECEIPT,), b'uniform-candidate\0'),
             ('EGL binding', 'appgl_bindings', (CONTEXT_RECEIPT, BINDING_RECEIPT), b'make-current-targets\0'),
             ('GLES protocol', 'appgl_protocol', (PROTOCOL_RECEIPT,), b'query-target\0')):
         enabled = meta.get(flag, False)
-        receipts = [any(line.encode()+end in test for end in (b'\n\0', b'\0')) for line in lines]
+        receipts = [contains(test, line) for line in lines]
         require(all(r == enabled for r in receipts) and (fault in test) == (fault in worker) == enabled,
                 label+' diagnostic does not match client and worker')
 
@@ -140,11 +149,13 @@ def check_trials(text, expected):
     return times
 
 
-def check_flow(text, *, pixels=False, images=False, uniforms=False, bindings=False, protocol=False, compare=False):
+def check_flow(text, *, pixels=False, images=False, uniforms=False, bindings=False, protocol=False,
+               ownership=False, compare=False):
     require(not images or pixels, 'incomplete EGLImage lifetime diagnostic')
     require(not uniforms or images, 'incomplete uniform recovery diagnostic')
     require(not bindings or uniforms, 'incomplete EGL binding diagnostic')
     require(not protocol or bindings, 'incomplete GLES protocol diagnostic')
+    require(not ownership or protocol, 'incomplete EGL ownership diagnostic')
     owners = re.findall(r'^OWNER AppGLTest pid=([1-9]\d*) uid=1000 gid=1000$', text, re.M)
     require(len(owners) == 1 and int(owners[0]) > 1, 'missing application GL process')
     pid = int(owners[0])
@@ -182,9 +193,11 @@ def check_flow(text, *, pixels=False, images=False, uniforms=False, bindings=Fal
             'missing application GL extensions record')
     require(phases[1] == (UNIFORM_RECEIPT if uniforms else 'APPGLTEST uniform=ok'),
             'missing application GL uniform phase')
-    for index, label in ((2, 'buffers'), (3, 'lifecycle'), (5, 'alloc_recovery')):
+    for index, label in ((2, 'buffers'), (5, 'alloc_recovery')):
         require(phases[index] == 'APPGLTEST '+label+'=ok',
                 'missing application GL '+label+' phase')
+    require(phases[3] == (OWNERSHIP_RECEIPT if ownership else 'APPGLTEST lifecycle=ok'),
+            'missing application GL lifecycle phase')
     require(phases[4] == (CONTEXT_RECEIPT if bindings else 'APPGLTEST contexts=ok'),
             'missing application GL contexts phase')
     gc_row = re.fullmatch(
@@ -204,6 +217,8 @@ def check_flow(text, *, pixels=False, images=False, uniforms=False, bindings=Fal
     expected = ['EGL live_pixmap=1', result+' pixels=1'] if pixels else [result]
     if images:
         expected[-1] += ' lifetime=1'
+    if ownership:
+        expected[-1] += ' units=1'
     if compare:
         require(pixels and images, 'incomplete EGLImage comparison')
         times = check_trials(text, expected)

@@ -164,6 +164,8 @@ class TestCache(unittest.TestCase):
             self.assertEqual(work, scratch)
             self.assertFalse(out.exists(), 'two links share a cache destination')
             if out.name == 'libGLESv2.so':
+                self.assertIn(scratch/'libfajita_egl.a', args)
+                self.assertIn('-Wl,--exclude-libs=libfajita_egl.a,--gc-sections', args)
                 which = 'app' if '-DFAJITA_APP_GL=1' in args else 'compositor'
                 seen[which] = out
             if out.name in ('appgl-test', 'egl-image-test'):
@@ -176,10 +178,12 @@ class TestCache(unittest.TestCase):
         with patch.object(self.cache, 'compile', side_effect=cached_link), \
                 patch.object(toolchain.subprocess, 'check_output', return_value=str(scratch)), \
                 patch.object(toolchain, 'gles_library', return_value=scratch/'libfajita_gles.a'), \
+                patch.object(toolchain, 'rust_library', return_value=scratch/'libfajita_egl.a') as egl, \
                 patch.object(tree, 'resolve', return_value=b'lib'), \
                 patch.dict(os.environ, FAJITA_BUILTINS=__file__), self.assertRaises(ProbesBuilt):
             toolchain.build_tools(tree, scratch, ['-DWITH_MCOMPOSITOR=1', '-DPROBE_APPGL=1'],
                                   touch_sysroot=scratch, cache=self.cache)
+        egl.assert_called_once_with(scratch, 'egl', target=toolchain.EGL_TARGET)
         self.assertEqual(tree.resolve(compositor.ADAPTER), seen['compositor'].read_bytes())
         self.assertEqual(tree.resolve(compositor.APP_ADAPTER), seen['app'].read_bytes())
 

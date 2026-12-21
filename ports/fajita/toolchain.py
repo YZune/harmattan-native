@@ -12,12 +12,13 @@ from image import require
 SRC = Path(__file__).resolve().parent
 HELPERS = SRC.parents[1]/'common'/'armel'
 RUST_TARGET = 'aarch64-unknown-linux-musl'
+EGL_TARGET = 'armv7-unknown-linux-gnueabihf'
 
 
 def rustc():
     local = SRC.parents[1]/'local/rust-1.100.1/bin/rustc'
     compiler = os.environ.get('FAJITA_RUSTC') or (str(local) if local.is_file() else 'rustc')
-    require(shutil.which(compiler), 'set FAJITA_RUSTC to an offline Rust compiler with '+RUST_TARGET)
+    require(shutil.which(compiler), f'set FAJITA_RUSTC to an offline Rust compiler with {RUST_TARGET} and {EGL_TARGET}')
     return compiler
 
 
@@ -35,6 +36,7 @@ def rust_library(scratch, name, *, target=RUST_TARGET):
                     '-Dwarnings', '-Cpanic=abort', '-Copt-level=2', '-Ccodegen-units=1', '-Clto=fat',
                     '--remap-path-prefix='+str(SRC)+'=ports/fajita',
                     *(['--target', target] if target else []),
+                    *(['-Crelocation-model=pic'] if name == 'egl' else []),
                     SRC/name/'lib.rs', '-o', output], check=True,
                    env=gles_env(scratch) if name == 'gles' else None)
     return output
@@ -115,11 +117,15 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
     if '-DWITH_MCOMPOSITOR=1' in flags:
         import compositor
         inc = ['-isystem', scratch/'gles']
+        # Both adapters use the PR1.3 hard-float ABI. Localize the archive
+        # so its private functions cannot interpose across the two DSOs.
+        egl = rust_library(scratch, 'egl', target=EGL_TARGET)
+        ownership = [egl, '-Wl,--exclude-libs='+egl.name+',--gc-sections']
         test_gl = [x for x in flags if x in ('-DMOTION_CHECK=1', '-DSETTINGS_CHECK=1', '-DUI_TRACE=1')]
         compositor_lib = compile_one(compositor.ADAPTER, *test_gl, *arm32[:4], '--sysroot='+str(touch_sysroot.resolve()),
                     *inc, '-fPIC', '-shared', '-Wl,--hash-style=sysv,--allow-shlib-undefined,-z,defs',
                     '-Wl,-soname,libGLESv2.so', SRC/'gles-client.c', SRC/'egl-window.c',
-                    SRC/'compositor-compat.c',
+                    SRC/'compositor-compat.c', *ownership,
                     *libraries('lib/libX11.so.6', 'lib/libXext.so.6', 'lib/libXdamage.so.1',
                                'lib/libXfixes.so.3', 'lib/libdl.so.2', 'lib/libpthread.so.0',
                                'lib/libgcc_s.so.1', 'lib/libc.so.6'))
@@ -137,7 +143,7 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
                     '-fPIC', '-shared',
                     '-Wl,--hash-style=sysv,--allow-shlib-undefined,-z,defs',
                     '-Wl,-soname,libGLESv2.so', SRC/'gles-client.c', SRC/'egl-window.c',
-                    SRC/'app-gles-stubs.c',
+                    SRC/'app-gles-stubs.c', *ownership,
                     *libraries('lib/libX11.so.6', 'lib/libXext.so.6', 'lib/libdl.so.2', 'lib/libpthread.so.0',
                                'lib/libgcc_s.so.1', 'lib/libc.so.6'))
         tree.link(compositor.APP_EGL, '/'+compositor.APP_ADAPTER)

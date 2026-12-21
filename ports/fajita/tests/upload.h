@@ -32,9 +32,8 @@ static void egl_error(EGLint code) {
     assert(image_locked);
     error = code;
 }
-static char group;
+#include "egl_driver.h"
 static unsigned serial;
-static int initialized = 1;
 static Display *display;
 static XImage *egl_upload_buffer(Display **out) { *out = d; return shared_surface; }
 static void glActiveTexture(unsigned slot);
@@ -50,7 +49,7 @@ unsigned texture_image_create(unsigned context, unsigned name, unsigned level,
         if (failure) *failure = fail_img_err;
         return 0;
     }
-    assert(context == 1 && name == 30 && !level && preserve && !gl_slot);
+    assert(context == fegl_context_token(&objects, current_context()) && name == 30 && !level && preserve && !gl_slot);
     if (failure) *failure = 0;
     return gl_slot = 1;
 }
@@ -80,7 +79,7 @@ static void write_source(unsigned pixel) {
     XSync(client, False);
 }
 void native_pixels(const uint32_t *data, unsigned width, unsigned height, int opaque) {
-    assert(unit == 2 || unit == 3);
+    assert(active_unit() == 2 || active_unit() == 3);
     unsigned corners[] = {data[0], data[width*height-1]}, rgba[2];
     texture_rows(rgba, corners, 2, 1, opaque);
     first_pixel = rgba[0];
@@ -116,7 +115,7 @@ static void check_one_image(int depth, unsigned w, unsigned h) {
     ++serial;
     repaint = 1;
     prepare_pixmaps();
-    assert(copies == 2 && last_pixel == 0xffffffff && !unit);
+    assert(copies == 2 && last_pixel == 0xffffffff && !active_unit());
     assert(first_pixel == (depth == 24 ? 0xff40200d : 0x8040200d));
     ++serial;
     prepare_pixmaps();
@@ -136,10 +135,12 @@ static void check_one_image(int depth, unsigned w, unsigned h) {
     write_source(0xff112233);
     ++serial;
     prepare_pixmaps();
-    assert(copies == 6 && first_pixel == 0xff332211 && !unit);
+    assert(copies == 6 && first_pixel == 0xff332211 && !active_unit());
     pixmap_deleted(1, (unsigned[]){7});
-    assert(siblings && !bound[2] && bound[3] == 8);
+    glActiveTexture(GL_TEXTURE0+2);
+    assert(siblings && !active_texture().name);
     glActiveTexture(GL_TEXTURE0+3);
+    assert(active_texture().name == 8);
     pixmap_replace(GL_TEXTURE_2D);
     assert(!images && !siblings);
     pixmap_deleted(1, (unsigned[]){8});
@@ -361,8 +362,56 @@ static void check_shared_source(void) {
     puts("PASS live EGL pixmap changed without XDamage");
 }
 
+/* Reusing a name in another group must not detach the original pixmap.
+ * A shared peer still bound at deletion keeps the old storage, even
+ * after the deleting context has installed a replacement with that name. */
+static void check_pixmap_owners(unsigned main_ctx, unsigned surface) {
+    unsigned a = test_context(0), b = test_context(a);
+    Pixmap pm = XCreatePixmap(d, root, 2, 2, 24);
+    void *handle = eglCreateImageKHR(d, NULL, EGL_NATIVE_PIXMAP_KHR, (void *)pm, NULL);
+    assert(handle && !siblings);
+    test_bind(a, surface);
+    glActiveTexture(GL_TEXTURE0+2);
+    pixmap_bind(GL_TEXTURE_2D, 7);
+    glEGLImageTargetTexture2DOES(GL_TEXTURE_2D, handle);
+    struct sibling *original = siblings;
+    assert(original && !original->next);
+    test_bind(main_ctx, surface);
+    glActiveTexture(GL_TEXTURE0+3);
+    pixmap_bind(GL_TEXTURE_2D, 7);
+    pixmap_deleted(1, (unsigned[]){7});
+    assert(siblings == original && !active_texture().name);
+    test_bind(b, surface);
+    glActiveTexture(GL_TEXTURE0+3);
+    pixmap_bind(GL_TEXTURE_2D, 7);
+    assert(same_texture(active_texture(), original->texture));
+    test_bind(a, surface);
+    assert(active_unit() == 2 && active_texture().name == 7);
+    pixmap_deleted(1, (unsigned[]){7});
+    assert(siblings == original && original->texture.orphan);
+    pixmap_bind(GL_TEXTURE_2D, 7);
+    glEGLImageTargetTexture2DOES(GL_TEXTURE_2D, handle);
+    assert(eglDestroyImageKHR(d, handle) && siblings->next == original);
+    test_bind(b, surface);
+    assert(active_unit() == 3 && same_texture(active_texture(), original->texture));
+    pixmap_bind(GL_TEXTURE_2D, 0);
+    assert(siblings && !siblings->next && !siblings->texture.orphan);
+    test_bind(main_ctx, surface);
+    assert(fegl_destroy(&objects, &fixture, a, true).contexts);
+    release_unowned_images();
+    assert(siblings && images);
+    assert(fegl_destroy(&objects, &fixture, b, true).contexts);
+    release_unowned_images();
+    assert(!siblings && !images);
+    glActiveTexture(GL_TEXTURE0);
+    XFreePixmap(d, pm);
+}
+
 static void check_upload(void) {
     display = d;
+    fegl_initialize(&objects);
+    unsigned ctx = test_context(0), surface = test_surface();
+    test_bind(ctx, surface);
     uint32_t current[37] = {0}, other[37] = {0};
     for (unsigned words = 1; words <= 37; ++words) {
         assert(same_pixels(current, other, words));
@@ -372,6 +421,7 @@ static void check_upload(void) {
             other[k] = 0;
         }
     }
+    check_pixmap_owners(ctx, surface);
     check_one_image(24, 2, 1);
     check_one_image(32, 7, 3);
     if (attach_image(d, getuid())) {
@@ -388,19 +438,20 @@ static void check_upload(void) {
     EGLint attrs[] = {EGL_IMAGE_PRESERVED_KHR, EGL_TRUE, EGL_NONE};
     pixmap_bind(GL_TEXTURE_2D, 4);
     void *buf = (void *)(uintptr_t)30;
-    assert(!eglCreateImageKHR(NULL, &group, EGL_GL_TEXTURE_2D_KHR, buf, attrs) &&
+    EGLContext owner = (EGLContext)(uintptr_t)ctx;
+    assert(!eglCreateImageKHR(NULL, owner, EGL_GL_TEXTURE_2D_KHR, buf, attrs) &&
            error == EGL_BAD_DISPLAY);
     assert(!eglCreateImageKHR(d, NULL, EGL_GL_TEXTURE_2D_KHR, buf, attrs) &&
            error == EGL_BAD_CONTEXT);
     assert(!eglCreateImageKHR(d, (EGLContext)0xdead, EGL_GL_TEXTURE_2D_KHR, buf, attrs) &&
            error == EGL_BAD_CONTEXT);
-    assert(!eglCreateImageKHR(d, &group, EGL_NATIVE_PIXMAP_KHR, buf, NULL) &&
+    assert(!eglCreateImageKHR(d, owner, EGL_NATIVE_PIXMAP_KHR, buf, NULL) &&
            error == EGL_BAD_CONTEXT);
     fail_img_err = EGL_BAD_ALLOC;
-    assert(!eglCreateImageKHR(d, &group, EGL_GL_TEXTURE_2D_KHR, buf, attrs) &&
+    assert(!eglCreateImageKHR(d, owner, EGL_GL_TEXTURE_2D_KHR, buf, attrs) &&
            error == EGL_BAD_ALLOC && !images);
     fail_img_err = 0;
-    void *image = eglCreateImageKHR(d, &group, EGL_GL_TEXTURE_2D_KHR, buf, attrs);
+    void *image = eglCreateImageKHR(d, owner, EGL_GL_TEXTURE_2D_KHR, buf, attrs);
     assert(image && last_img_ctx == 1);
     glEGLImageTargetTexture2DOES(GL_TEXTURE_2D, image);
     fail_destroy = 1;
@@ -408,7 +459,7 @@ static void check_upload(void) {
     assert(live_handle(image));
     fail_destroy = 0;
     assert(eglDestroyImageKHR(d, image) && !gl_slot && !images);
-    void *replacement = eglCreateImageKHR(d, &group, EGL_GL_TEXTURE_2D_KHR, buf, attrs);
+    void *replacement = eglCreateImageKHR(d, owner, EGL_GL_TEXTURE_2D_KHR, buf, attrs);
     assert(replacement && replacement != image && !eglDestroyImageKHR(d, image));
     glEGLImageTargetTexture2DOES(GL_TEXTURE_2D, image);
     assert(bad_target == 1 && live_handle(replacement));
@@ -426,24 +477,29 @@ static void check_upload(void) {
     assert(bad_target == 2 && siblings == before);
     px = eglCreateImageKHR(d, NULL, EGL_NATIVE_PIXMAP_KHR, (void *)pm, NULL);
     assert(px);
-    initialized = 0;
+    assert(!fegl_terminate(&objects, &fixture).finish && fegl_closing(&objects));
     assert(!eglCreateImageKHR(d, NULL, EGL_NATIVE_PIXMAP_KHR, (void *)pm, NULL));
     assert(error == EGL_NOT_INITIALIZED && !live_handle(replacement));
     assert(!eglDestroyImageKHR(d, px) && error == EGL_NOT_INITIALIZED);
     gles_lock();
+    assert(test_bind(0, 0).finish);
     release_display_images();
     gles_unlock();
-    assert(!images && !siblings && !unit && !bound[2] && !changes && !named);
+    assert(!images && !siblings && !active_unit() && !active_texture().name && !changes && !named);
     assert(gl_slot); /* The worker drains native images with OP_Terminate. */
     gl_slot = 0;
-    initialized = 1;
+    fegl_initialize(&objects);
+    test_bind(test_context(0), test_surface());
     assert(!eglDestroyImageKHR(d, replacement) && !eglDestroyImageKHR(d, px));
     XFreePixmap(d, pm);
+    assert(!eglCreateImageKHR(d, owner, EGL_GL_TEXTURE_2D_KHR, buf, attrs) && error == EGL_BAD_CONTEXT);
+    owner = (EGLContext)(uintptr_t)current_context();
     next_image = UINT32_MAX;
-    image = eglCreateImageKHR(d, &group, EGL_GL_TEXTURE_2D_KHR, buf, attrs);
+    image = eglCreateImageKHR(d, owner, EGL_GL_TEXTURE_2D_KHR, buf, attrs);
     assert((uintptr_t)image == UINT32_MAX && eglDestroyImageKHR(d, image));
-    assert(!eglCreateImageKHR(d, &group, EGL_GL_TEXTURE_2D_KHR, buf, attrs));
+    assert(!eglCreateImageKHR(d, owner, EGL_GL_TEXTURE_2D_KHR, buf, attrs));
     assert(error == EGL_BAD_ALLOC && !gl_slot && !images);
+    assert(test_bind(0, 0).error == 0 && fegl_terminate(&objects, &fixture).finish);
     assert(!image_locked);
     XSync(d, False);
     assert(!errors);

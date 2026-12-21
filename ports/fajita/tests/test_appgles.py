@@ -379,6 +379,50 @@ class AppGLTests(unittest.TestCase):
                         with self.assertRaisesRegex(ValueError, 'protocol'):
                             appgles.verify(tree, meta | flag, None)
 
+    def test_ownership_requires_both_arm32_clients_and_their_receipts(self):
+        old = (self.flow_text()
+               .replace('EGLIMG EGLIMGTEST', 'EGLIMG EGL live_pixmap=1\nEGLIMG EGLIMGTEST')
+               .replace('restore=1', 'restore=1 pixels=1 lifetime=1')
+               .replace('uniform=ok', 'uniform=ok candidate_oom=2')
+               .replace('contexts=ok', 'contexts=ok exit_flush=1')
+               .replace('surfaces=ok', 'surfaces=ok pair_rollback=2')
+               .replace('APPGLAPP APPGLTEST uniform_locations',
+                        'APPGLAPP APPGLTEST protocol=ok queries=4 recovery=2\nAPPGLAPP APPGLTEST uniform_locations'))
+        marker = 'APPGLTEST lifecycle=ok cross_thread=1 split=1'
+        current = (old.replace('APPGLTEST lifecycle=ok', marker)
+                   .replace('lifetime=1', 'lifetime=1 units=1'))
+        flags = dict(pixels=True, images=True, uniforms=True, bindings=True, protocol=True)
+        self.assertEqual(appgles.check_flow(old, **flags), dict(appgl=41))
+        self.assertEqual(appgles.check_flow(current, **flags, ownership=True), dict(appgl=41))
+        for bad in (old, current.replace(' units=1', ''), current.replace('split=1', 'split=0'),
+                    current.replace(marker, 'APPGLTEST lifecycle=ok'),
+                    current.replace(marker, marker+'\nAPPGLAPP '+marker)):
+            with self.assertRaises(ValueError):
+                appgles.check_flow(bad, **flags, ownership=True)
+        with self.assertRaises(ValueError):
+            appgles.check_flow(current, **flags)
+        with self.assertRaises(ValueError):
+            appgles.check_flow(current, ownership=True)
+
+        worker = b'uniform-candidate\0make-current-targets\0query-target\0'
+        client = (b'\x7fELF\x01 libGLESv2.so APPGLTEST result=ok pvrtc '+worker +
+                  b'APPGLTEST uniform=ok candidate_oom=2\0APPGLTEST contexts=ok exit_flush=1\0'
+                  b'APPGLTEST surfaces=ok pair_rollback=2\0APPGLTEST protocol=ok queries=4 recovery=2\0')
+        image = b'\x7fELF\x01 EGLIMGTEST result=ok restore=1 pixels=1 lifetime=1'
+        files = {'bin/xbridge': b'WM appgl=', 'init': b'/run/appgl-viewed', 'bin/gles-worker': worker}
+        tree = SimpleNamespace(rows=files, resolve=files.__getitem__)
+        meta = dict(probe='appgl', hardware=dict(desktop=True), appgl_pixels=True, appgl_images=True,
+                    appgl_uniforms=True, appgl_bindings=True, appgl_protocol=True)
+        for c in (b'', marker.encode()+b'\n\0'):
+            for i in (b'', b' units=1\0'):
+                files.update({'bin/appgl-test': client+c, 'bin/egl-image-test': image+i})
+                for flag in ({}, {'appgl_ownership': True}, {'appgl_ownership': 1}):
+                    if (not flag and not c and not i) or (flag.get('appgl_ownership') is True and c and i):
+                        appgles.verify(tree, meta | flag, None)
+                    else:
+                        with self.assertRaisesRegex(ValueError, 'ownership'):
+                            appgles.verify(tree, meta | flag, None)
+
     def test_reference_is_limited_to_a_different_pinned_appgl_worker(self):
         base = dict(probe='appgl', mode='ui-check', kernel_release=linux739.RELEASE,
                     hardware={}, appgl_images=True, chinese=True)

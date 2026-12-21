@@ -4176,6 +4176,61 @@ static int test_delayed_lifecycle(EGLDisplay d, EGLConfig config) {
     return ok;
 }
 
+/* A second thread may request destruction, but cannot take either
+ * endpoint or invalidate the owner's current binding before release. */
+struct owner_test {
+    EGLDisplay d;
+    EGLContext owner, peer;
+    EGLSurface draw, read, spare;
+    int ok;
+};
+
+static void *retire_owner(void *arg) {
+    struct owner_test *t = arg;
+    EGLDisplay d = t->d;
+    t->ok = eglMakeCurrent(d, t->spare, t->spare, t->peer) &&
+            !eglMakeCurrent(d, t->spare, t->spare, t->owner) && eglGetError() == EGL_BAD_ACCESS &&
+            !eglMakeCurrent(d, t->read, t->spare, t->peer) && eglGetError() == EGL_BAD_ACCESS &&
+            !eglMakeCurrent(d, t->spare, t->draw, t->peer) && eglGetError() == EGL_BAD_ACCESS &&
+            eglDestroyContext(d, t->owner) && eglDestroySurface(d, t->draw) &&
+            eglDestroySurface(d, t->read) && eglGetCurrentContext() == t->peer &&
+            eglGetCurrentSurface(EGL_DRAW) == t->spare && eglGetCurrentSurface(EGL_READ) == t->spare;
+    /* Also exercise the pthread destructor with the peer still current. */
+    return NULL;
+}
+
+static int test_cross_thread_retirement(EGLDisplay d, EGLConfig config) {
+    struct owner_test t = {.d = d};
+    t.owner = make_context(d, config, EGL_NO_CONTEXT);
+    t.peer = make_context(d, config, t.owner);
+    t.draw = make_pbuffer(d, config, 8, 8);
+    t.read = make_pbuffer(d, config, 8, 8);
+    t.spare = make_pbuffer(d, config, 8, 8);
+    if (!t.owner || !t.peer || !t.draw || !t.read || !t.spare ||
+        !eglMakeCurrent(d, t.read, t.read, t.owner))
+        return 0;
+    glClearColor(0, 1, 0, 1);
+    glClear(GL_COLOR_BUFFER_BIT);
+    pthread_t thread;
+    if (!eglMakeCurrent(d, t.draw, t.read, t.owner) ||
+        pthread_create(&thread, NULL, retire_owner, &t) || pthread_join(thread, NULL) || !t.ok)
+        return 0;
+    unsigned char px[4];
+    EGLint value;
+    glClearColor(1, 0, 0, 1);
+    glClear(GL_COLOR_BUFFER_BIT);
+    return eglGetCurrentContext() == t.owner && eglGetCurrentSurface(EGL_DRAW) == t.draw &&
+           eglGetCurrentSurface(EGL_READ) == t.read && read_rgba(2, 2, px) &&
+           pixel_eq(px, 0, 255, 0, 255) && glGetError() == GL_NO_ERROR &&
+           !eglQueryContext(d, t.owner, EGL_CONFIG_ID, &value) && eglGetError() == EGL_BAD_CONTEXT &&
+           !eglQuerySurface(d, t.read, EGL_WIDTH, &value) && eglGetError() == EGL_BAD_SURFACE &&
+           eglMakeCurrent(d, t.spare, t.spare, t.peer) &&
+           !eglMakeCurrent(d, t.spare, t.spare, t.owner) && eglGetError() == EGL_BAD_CONTEXT &&
+           !eglMakeCurrent(d, t.draw, t.read, t.peer) && eglGetError() == EGL_BAD_SURFACE &&
+           eglGetCurrentContext() == t.peer && eglReleaseThread() &&
+           eglDestroySurface(d, t.spare) && eglDestroyContext(d, t.peer);
+}
+
 static int test_reinit_rounds(Display *dpy, EGLDisplay old_display, EGLSurface old_surface,
                               EGLContext old_context) {
     int ok = 1;
@@ -4770,11 +4825,11 @@ int main(int argc, char **argv) {
     ok = test_lifecycle(dpy, root, egld, config, ctx, &surface, win,
                         prog, vbo, tex, color, tint_loc, tex_loc) &&
          test_lifecycle_advanced(egld, config, ctx, surface, win) &&
-         test_delayed_lifecycle(egld, config);
+         test_delayed_lifecycle(egld, config) && test_cross_thread_retirement(egld, config);
     if (!ok)
         printf("APPGLTEST lifecycle_failed\n");
     screen_ready(ok);
-    printf("APPGLTEST lifecycle=ok\n");
+    printf("APPGLTEST lifecycle=ok cross_thread=1 split=1\n");
     fflush(stdout);
     stage = 15;
     ok = test_contexts_advanced(egld, config) && test_threads_advanced(egld, config);

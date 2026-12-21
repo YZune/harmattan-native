@@ -50,13 +50,8 @@ static GLuint make_solid_tex(GLuint name, unsigned char r, unsigned char g, unsi
     return name;
 }
 
-static int read_image_pixel(EGLImageKHR img, unsigned char out[4]) {
-    GLuint dst = 0, fbo = 0;
-    glGenTextures(1, &dst);
-    glBindTexture(GL_TEXTURE_2D, dst);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-    target_tex2d(GL_TEXTURE_2D, img);
+static int read_texture_pixel(GLuint dst, unsigned char out[4]) {
+    GLuint fbo = 0;
     glGenFramebuffers(1, &fbo);
     glBindFramebuffer(GL_FRAMEBUFFER, fbo);
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, dst, 0);
@@ -66,9 +61,20 @@ static int read_image_pixel(EGLImageKHR img, unsigned char out[4]) {
         glReadPixels(1, 1, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, out);
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
     glDeleteFramebuffers(1, &fbo);
+    return status == GL_FRAMEBUFFER_COMPLETE && glGetError() == GL_NO_ERROR;
+}
+
+static int read_image_pixel(EGLImageKHR img, unsigned char out[4]) {
+    GLuint dst = 0;
+    glGenTextures(1, &dst);
+    glBindTexture(GL_TEXTURE_2D, dst);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    target_tex2d(GL_TEXTURE_2D, img);
+    int ok = read_texture_pixel(dst, out);
     glBindTexture(GL_TEXTURE_2D, 0);
     glDeleteTextures(1, &dst);
-    return status == GL_FRAMEBUFFER_COMPLETE && glGetError() == GL_NO_ERROR;
+    return ok && glGetError() == GL_NO_ERROR;
 }
 
 static int alignment_is(GLint value) {
@@ -80,7 +86,8 @@ static int alignment_is(GLint value) {
 
 /* A native pixmap is tightly packed even when the caller has requested
  * eight-byte rows. A distinct point on row two detects a stride error. */
-static int odd_pixmap(Display *dpy, EGLDisplay d) {
+static int odd_pixmap(Display *dpy, EGLDisplay d, EGLContext owner, EGLSurface pb,
+                      EGLContext other, EGLSurface spare) {
     Pixmap pix = XCreatePixmap(dpy, DefaultRootWindow(dpy), 3, 2, 24);
     GC gc = XCreateGC(dpy, pix, 0, NULL);
     XSetForeground(dpy, gc, 0);
@@ -93,6 +100,23 @@ static int odd_pixmap(Display *dpy, EGLDisplay d) {
     unsigned char px[4];
     int ok = img != EGL_NO_IMAGE_KHR && read_image_pixel(img, px) &&
              pixel_eq(px, 0x12, 0x34, 0x56, 255) && alignment_is(8);
+    /* Switch through an unrelated context with no texture bound.
+     * Target the original unit without reissuing either binding. */
+    GLuint dst = 0;
+    glActiveTexture(GL_TEXTURE0+2);
+    glGenTextures(1, &dst);
+    glBindTexture(GL_TEXTURE_2D, dst);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    if (!ok || !eglMakeCurrent(d, spare, spare, other))
+        return 0;
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, 0);
+    if (!eglMakeCurrent(d, pb, pb, owner))
+        return 0;
+    target_tex2d(GL_TEXTURE_2D, img);
+    ok = read_texture_pixel(dst, px) && pixel_eq(px, 0x12, 0x34, 0x56, 255) && alignment_is(8);
+    glDeleteTextures(1, &dst);
+    glActiveTexture(GL_TEXTURE0);
     if (img != EGL_NO_IMAGE_KHR && !destroy_img(d, img))
         ok = 0;
     XFreePixmap(dpy, pix);
@@ -404,7 +428,7 @@ int main(void) {
         printf("EGLIMGTEST result=failed block=alignment\n");
         return 1;
     }
-    if (!odd_pixmap(dpy, d) || !pixel_rows()) {
+    if (!odd_pixmap(dpy, d, ctxB, pbB, ctxA, pbA) || !pixel_rows()) {
         printf("EGLIMGTEST result=failed block=pixels\n");
         return 1;
     }
@@ -431,7 +455,7 @@ int main(void) {
         return 1;
     }
     XCloseDisplay(dpy);
-    printf("EGLIMGTEST result=ok same=1 shared=1 cross=1 no_current=1 invalid=1 slots=63 restore=1 pixels=1 lifetime=1\n");
+    printf("EGLIMGTEST result=ok same=1 shared=1 cross=1 no_current=1 invalid=1 slots=63 restore=1 pixels=1 lifetime=1 units=1\n");
     fflush(stdout);
     return 0;
 }

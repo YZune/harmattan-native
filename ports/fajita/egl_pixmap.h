@@ -1,11 +1,8 @@
-/* X11 native pixmaps for the private EGL/GLES share group. An image
+/* X11 native pixmaps for the compositor adapter. An image
  * handle and every texture sibling independently retain the backing.
  * Xorg tracks writes to its own window backing. All other pixmaps may
  * have shared writers that do not issue X requests. Check their live
  * bytes on first use in each frame, even without an XDamage event. */
-#ifndef FAJITA_EGL_CONTEXT_TOKEN
-#define FAJITA_EGL_CONTEXT_TOKEN(ctx) ((ctx) == &group ? 1u : 0u)
-#endif
 extern unsigned texture_image_create(unsigned, unsigned, unsigned, unsigned, unsigned *);
 extern void texture_image_target(unsigned);
 extern int texture_image_destroy(unsigned);
@@ -16,8 +13,7 @@ struct native_image {
     struct native_image *next;
     Pixmap pixmap;
     unsigned width, height, depth, gl_slot;
-    uint32_t handle;
-    int refs, deferred;
+    struct fegl_image life;
     enum pixmap_source source;
 };
 struct sibling {
@@ -25,7 +21,8 @@ struct sibling {
     struct native_image *image;
     XID damage;
     unsigned char *pixels;
-    unsigned texture, checked;
+    struct fegl_texture texture;
+    unsigned checked;
     int ready, resample;
 };
 static struct native_image *images;
@@ -33,7 +30,6 @@ static struct native_image *images;
  * recycle an address as an EGLImage handle, even across reinitialization. */
 static uint32_t next_image = 0x80000000u;
 static struct sibling *siblings;
-static unsigned bound[32], unit;
 static XID changes, named;
 static enum pixmap_source named_source;
 
@@ -68,7 +64,8 @@ static int defer_window_free(Pixmap id) {
         named = None;
     for (struct native_image *i = images; i; i = i->next)
         if (i->source != ORDINARY && i->pixmap == id) {
-            i->deferred = held = 1;
+            fegl_image_defer(&i->life);
+            held = 1;
             break;
         }
     XUnlockDisplay(display);
@@ -158,23 +155,25 @@ static EGLImageKHR image_add(struct native_image *image) {
                 break;
             }
     }
-    image->handle = next_image++;
-    image->refs = 1;
+    unsigned handle = fegl_image_publish(&image->life, &next_image);
     image->next = images;
     images = image;
     XUnlockDisplay(display);
-    return (EGLImageKHR)(uintptr_t)image->handle;
+    return (EGLImageKHR)(uintptr_t)handle;
 }
 
-static void image_put(struct native_image *image) {
-    if (--image->refs)
-        return;
+static void image_put(struct native_image *image, bool handle) {
     XLockDisplay(display);
+    unsigned action = fegl_image_release(&image->life, handle);
+    if (action == FEGL_KEEP) {
+        XUnlockDisplay(display);
+        return;
+    }
     struct native_image **p = &images;
     while (*p != image)
         p = &(*p)->next;
     *p = image->next;
-    if (image->deferred && !defer_window_free(image->pixmap))
+    if (action == FEGL_FREE_PIXMAP && !defer_window_free(image->pixmap))
         XFreePixmap(display, image->pixmap);
     XUnlockDisplay(display);
     free(image);
@@ -187,8 +186,8 @@ EGLImageKHR eglCreateImageKHR(EGLDisplay d, EGLContext ctx, EGLenum target,
         egl_error(EGL_BAD_DISPLAY);
         return EGL_NO_IMAGE_KHR;
     }
-    if (!initialized || !next_image) {
-        egl_error(!initialized ? EGL_NOT_INITIALIZED : EGL_BAD_ALLOC);
+    if (!fegl_initialized(&objects) || !next_image) {
+        egl_error(fegl_initialized(&objects) ? EGL_BAD_ALLOC : EGL_NOT_INITIALIZED);
         return EGL_NO_IMAGE_KHR;
     }
     int texture = target == EGL_GL_TEXTURE_2D_KHR;
@@ -198,7 +197,7 @@ EGLImageKHR eglCreateImageKHR(EGLDisplay d, EGLContext ctx, EGLenum target,
     }
     unsigned ctx_token = 0;
     if (texture) {
-        ctx_token = FAJITA_EGL_CONTEXT_TOKEN(ctx);
+        ctx_token = fegl_context_token(&objects, (uintptr_t)ctx);
         if (!ctx_token) {
             egl_error(EGL_BAD_CONTEXT);
             return EGL_NO_IMAGE_KHR;
@@ -265,17 +264,19 @@ EGLImageKHR eglCreateImageKHR(EGLDisplay d, EGLContext ctx, EGLenum target,
 }
 
 static struct native_image *live_handle(void *handle) {
-    if (!initialized || !handle)
+    if (!fegl_initialized(&objects) || !handle)
         return NULL;
-    for (struct native_image *i = images; i; i = i->next)
-        if (i->handle == (uintptr_t)handle)
-            return i;
-    return NULL;
+    XLockDisplay(display);
+    struct native_image *i = images;
+    while (i && i->life.handle != (uintptr_t)handle)
+        i = i->next;
+    XUnlockDisplay(display);
+    return i;
 }
 
 EGLBoolean eglDestroyImageKHR(EGLDisplay d, EGLImageKHR handle) {
     GL_GUARD;
-    if (!initialized) {
+    if (!fegl_initialized(&objects)) {
         egl_error(EGL_NOT_INITIALIZED);
         return EGL_FALSE;
     }
@@ -284,46 +285,58 @@ EGLBoolean eglDestroyImageKHR(EGLDisplay d, EGLImageKHR handle) {
         egl_error(EGL_BAD_PARAMETER);
         return EGL_FALSE;
     }
-    i->handle = 0;
-    image_put(i);
+    image_put(i, true);
     return EGL_TRUE;
 }
 
-void pixmap_unit(unsigned slot) {
-    if (slot >= GL_TEXTURE0 && slot < GL_TEXTURE0 + 32)
-        unit = slot - GL_TEXTURE0;
+static unsigned active_unit(void) {
+    return fegl_unit(&objects, current_context());
 }
 
-void pixmap_bind(unsigned target, unsigned texture) {
-    if (target == GL_TEXTURE_2D)
-        bound[unit] = texture;
+static struct fegl_texture active_texture(void) {
+    return fegl_texture(&objects, current_context());
 }
 
-static void detach_image(unsigned texture) {
-    for (struct sibling **at = &siblings; *at; at = &(*at)->next) {
-        struct sibling *s = *at;
-        if (s->texture == texture) {
-            *at = s->next;
-            if (s->damage)
-                XDamageDestroy(display, s->damage);
-            free(s->pixels);
-            image_put(s->image);
-            free(s);
+static int same_texture(struct fegl_texture a, struct fegl_texture b) {
+    return a.group == b.group && a.name == b.name && a.orphan == b.orphan;
+}
+
+static void release_sibling(struct sibling **at) {
+    struct sibling *s = *at;
+    *at = s->next;
+    if (s->damage)
+        XDamageDestroy(display, s->damage);
+    free(s->pixels);
+    image_put(s->image, false);
+    free(s);
+}
+
+static void detach_image(struct fegl_texture texture) {
+    for (struct sibling **at = &siblings; *at; at = &(*at)->next)
+        if (same_texture((*at)->texture, texture)) {
+            release_sibling(at);
             return;
         }
+}
+
+/* GL storage dies with the last context of its group. An independent
+ * EGLImage handle can still be used to create a sibling in another group. */
+static void release_unowned_images(void) {
+    for (struct sibling **at = &siblings; *at;) {
+        if (!fegl_retained(&objects, (*at)->texture))
+            release_sibling(at);
+        else
+            at = &(*at)->next;
     }
 }
 
-/* Called under the GL lock after the last bound context is released.
- * Drop siblings first so any deferred XFreePixmap runs exactly once.
- * OP_Terminate releases all remaining Mesa images on the worker. */
+/* Release texture siblings first. OP_Terminate releases any remaining
+ * Mesa images on the worker. The image handle counter never resets. */
 static void release_display_images(void) {
     while (siblings)
-        detach_image(siblings->texture);
+        release_sibling(&siblings);
     while (images)
-        image_put(images);
-    memset(bound, 0, sizeof bound);
-    unit = 0;
+        image_put(images, true);
     XLockDisplay(display);
     named = None;
     if (changes) {
@@ -333,18 +346,33 @@ static void release_display_images(void) {
     XUnlockDisplay(display);
 }
 
+void pixmap_unit(unsigned slot) {
+    if (slot >= GL_TEXTURE0)
+        fegl_select(&objects, current_context(), slot - GL_TEXTURE0);
+}
+
+void pixmap_bind(unsigned target, unsigned texture) {
+    if (target == GL_TEXTURE_2D) {
+        struct fegl_texture old = fegl_bind_texture(&objects, current_context(), texture);
+        if (old.name)
+            detach_image(old);
+    }
+}
+
 void pixmap_replace(unsigned target) {
     if (target == GL_TEXTURE_2D)
-        detach_image(bound[unit]);
+        detach_image(active_texture());
 }
 
 /* Only the temporary PR1.3 unbind may still be followed by a draw of
  * this window. The last direct paint can be newer than both the texture
  * and its damage event. Read the actual backing again before that draw. */
 int retain_window_image(void) {
+    struct fegl_texture texture = active_texture();
     for (struct sibling *s = siblings; s; s = s->next) {
         enum pixmap_source source = s->image->source;
-        if (s->texture == bound[unit] && s->ready && (source == DIRECT_BACKING || source == FINAL_BACKING)) {
+        if (same_texture(s->texture, texture) && s->ready &&
+            (source == DIRECT_BACKING || source == FINAL_BACKING)) {
             s->resample = 1;
             s->checked = 0;
             return 1;
@@ -354,11 +382,18 @@ int retain_window_image(void) {
 }
 
 void pixmap_deleted(unsigned n, const unsigned *names) {
+    unsigned current = current_context();
     for (unsigned i = 0; i < n; ++i) {
-        detach_image(names[i]);
-        for (unsigned j = 0; j < 32; ++j)
-            if (bound[j] == names[i])
-                bound[j] = 0;
+        struct fegl_texture retired = fegl_delete_texture(&objects, current, names[i]);
+        struct fegl_texture key = {.group = retired.group, .name = retired.name};
+        for (struct sibling **at = &siblings; *at; at = &(*at)->next)
+            if (same_texture((*at)->texture, key)) {
+                if (retired.orphan)
+                    (*at)->texture = retired;
+                else
+                    release_sibling(at);
+                break;
+            }
     }
 }
 
@@ -417,7 +452,7 @@ static void refresh_image(struct sibling *s, unsigned slot) {
     }
     if (s->pixels)
         memcpy(s->pixels, pixels->data, bytes);
-    unsigned saved = unit;
+    unsigned saved = active_unit();
     if (saved != slot)
         glActiveTexture(GL_TEXTURE0 + slot);
     native_pixels((const uint32_t *)pixels->data, i->width, i->height, i->depth == 24);
@@ -450,13 +485,13 @@ static void refresh_image(struct sibling *s, unsigned slot) {
 void glEGLImageTargetTexture2DOES(GLenum target, void *handle) {
     GL_GUARD;
     struct native_image *image = live_handle(handle);
-    unsigned texture = bound[unit];
+    struct fegl_texture texture = active_texture();
     if (!image) {
         /* Queue GL_INVALID_VALUE in order without detaching a live sibling. */
         texture_image_target(0);
         return;
     }
-    if (target != GL_TEXTURE_2D || !texture) {
+    if (target != GL_TEXTURE_2D || !texture.name) {
         fprintf(stderr, "EGL invalid=203\n");
         _exit(74);
     }
@@ -472,23 +507,27 @@ void glEGLImageTargetTexture2DOES(GLenum target, void *handle) {
         s->damage = watch_window(image->pixmap);
     if (!s->damage && !(s->pixels = malloc((size_t)image->width*image->height*4)))
         _exit(74);
-    ++image->refs;
+    XLockDisplay(display);
+    bool held = fegl_image_retain(&image->life);
+    XUnlockDisplay(display);
+    if (!held)
+        _exit(74);
     s->texture = texture;
     s->image = image;
     s->next = siblings;
     siblings = s;
-    refresh_image(s, unit);
+    refresh_image(s, active_unit());
 }
 
 void prepare_pixmaps(void) {
+    unsigned current = current_context();
     for (struct sibling *s = siblings; s; s = s->next) {
-        if (s->checked == serial+1)
+        if (s->checked == serial + 1)
             continue;
-        for (unsigned slot = 0; slot < 32; ++slot)
-            if (bound[slot] == s->texture) {
-                refresh_image(s, slot);
-                s->checked = serial + 1;
-                break;
-            }
+        unsigned slot = fegl_bound_unit(&objects, current, s->texture);
+        if (slot < FEGL_UNITS) {
+            refresh_image(s, slot);
+            s->checked = serial + 1;
+        }
     }
 }

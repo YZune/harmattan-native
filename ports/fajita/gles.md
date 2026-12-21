@@ -1,10 +1,10 @@
-# Rust in the 6T GLES worker
+# Rust in the 6T EGL adapters and GLES worker
 
 [简体中文](gles.zh-CN.md) · [Linux 7.3.9](linux739.md) · [Motion checks](mcompositor.md) · [Validation levels](README.md#validation-levels-and-evidence-reuse)
 
 ## Progress and trade-offs
 
-The migration covers EGL bindings, resource lifetimes, data transfers and GLES protocol checks in the ARM64 userspace renderer. An invalid call in one context must leave the other contexts usable. Rust can test this property with a failing allocator before a phone run. The ARM32 adapters still read application memory and prepare packets. C retains native EGL, GBM and Mesa calls and packet dispatch. The [FFI layer](gles/lib.rs) and the allocator still require manual review of pointer lifetimes.
+The two ARM32 adapters use Rust to track public EGL handles, bindings and resource ownership. The ARM64 worker uses Rust for renderer objects, data transfers and GLES protocol checks. An invalid call in one context must leave the others usable. The adapters still read application memory and assemble packets in C. The worker uses C for EGL, GBM, Mesa and dispatch. The [client](egl/lib.rs) and [worker](gles/lib.rs) interfaces and the worker allocator require manual review of pointer lifetimes.
 
 | 7.3.9 RAM revision | New Rust responsibility | Lines in `gles-worker.c` | Rust tests | Desktop worker bytes |
 |---|---|---:|---:|---:|
@@ -16,7 +16,7 @@ The migration covers EGL bindings, resource lifetimes, data transfers and GLES p
 | `5d2a6b4` | Display lifetime and EGL image tokens | 1,887 | 37 | 110,368 |
 | `2a083c2` | Uniform element names, response lengths and allocation failures | 1,842 | 43 | 116,416 |
 | `8ccf581` | EGL lifetimes, draw/read binding and rollback | 1,614 | 51 | 123,536 |
-| GLES protocol | Variable packets, query replies and error propagation | 1,494 | 57 | Not measured |
+| `4f1455b` | Variable packets, query replies and error propagation | 1,494 | 57 | Not measured |
 
 Through stage seven the C file shrank by 46.2% and the Desktop worker executable grew by 51.1% from the baseline. The line count covers one translation unit and excludes the former PVRTC and uniform query headers. It cannot measure the fraction of the port completed. The tests catch specific lifetime, range and recovery errors. We have no comparable defect-rate data across revisions. Startup timing, application memory and driver behaviour on hardware still need device evidence.
 
@@ -26,7 +26,15 @@ The first three Rust batches reduced accepted boots from 32 to 27 to 23. Summed 
 
 During the seven Rust stages, the same 15 diagnostics took 1,490, 1,150, 874, 876, 877, 872 and 873 device seconds. All used the same 7.3.9 kernel, device tree and PR1.3 filesystem. The six groups used in stage seven saved nine boots and 10 min 17 s (41.4%) against the individual runs. AppGL checks pixel transfers, image lifetimes, uniform allocation failures, thread exit and draw/read rollback in one boot.
 
-Stages eight to ten cover the [scanout queue](scanout.md), [touch input](scanout.md#touch-input) and [lock and standby](scanout.md#lock-and-standby) in the separate display bridge. Stage eleven returns to the GLES worker for [protocol checks](#gles-protocol-checks).
+Stages eight to ten cover the [scanout queue](scanout.md), [touch input](scanout.md#touch-input) and [lock and standby](scanout.md#lock-and-standby) in the separate display bridge. Stage eleven returns to the GLES worker for [protocol checks](#gles-protocol-checks). Stage twelve moves [EGL ownership](#arm32-egl-ownership) into the two ARM32 adapters. The table counts worker tests only.
+
+## ARM32 EGL ownership
+
+The application and compositor each link a private copy of the same ARMv7 Rust archive. Each adapter has a zero-initialized 4,744-byte [display store](egl/display.rs). Its 16 contexts and 16 surfaces keep their original handle tags and generation fields. A slot retires when its generation runs out. The [C adapter](egl-window.c) owns Xlib resources and keeps the current context handle in thread-local storage.
+
+A context holds its draw and read surfaces exclusively. After a destroy request, public lookups fail immediately. The current thread can keep using its binding until it releases it or switches successfully. A rejected switch leaves the previous binding in place. The [driver callbacks](egl_objects.h) run synchronously under the GL lock and cannot re-enter the store. Rust identifies the last context in a group and the slots ready for release. C frees the client buffer copies and X11 resources. Thread exit flushes outstanding commands before freeing thread-local storage.
+
+[Texture units](egl/images.rs) belong to a context. Texture names belong to a share group. Deleting a name leaves peers bound to the old storage until they release it. Reusing that name creates a distinct binding. A pixmap has one reference for its live EGLImage handle and one per texture sibling. The [X11 code](egl_pixmap.h) serializes the final release with the Xlib free hook. A deferred pixmap free waits for the last import. Display termination waits for the last binding and invalidates all remaining image handles.
 
 ## GLES protocol checks
 
@@ -40,14 +48,14 @@ The [Rust tests](gles/protocol_tests.rs) cover truncation, count limits, driver 
 
 ## Edit and check
 
-Run from the repository root with Python 3.12+, Git, a host C compiler and Rust. The tested Rust toolchain is 1.100.1 with the host standard library and the `aarch64-unknown-linux-musl` target. With rustup, preinstall the target for the selected toolchain using `rustup target add aarch64-unknown-linux-musl`. [The build](toolchain.py) checks `FAJITA_RUSTC`, then `local/rust-1.100.1/bin/rustc`, then `rustc` on PATH. The compiler and target libraries stay outside Git. No Cargo registry or download is used during a build.
+Run from the repository root with Python 3.12+, Git, a host C compiler and Rust. The tested Rust toolchain is 1.100.1 with the host standard library, `aarch64-unknown-linux-musl` for the worker and display bridge, and `armv7-unknown-linux-gnueabihf` for both EGL adapters. With rustup, preinstall the targets using `rustup target add aarch64-unknown-linux-musl armv7-unknown-linux-gnueabihf`. [The build](toolchain.py) checks `FAJITA_RUSTC`, then `local/rust-1.100.1/bin/rustc`, then `rustc` on PATH. The compiler and target libraries stay outside Git. No Cargo registry or download is used during a build.
 
 ```sh
 P=ports/fajita
 python3.12 -B "$P/check_gles.py"
 ```
 
-This runs the [Rust tests](gles/tests.rs), [C ABI tests](tests/gles_objects.c), GLES wire and pixel tests, AppGL checks, 7.3.9 scanout tests, Desktop replay checks, cache and pairing tests, and ARM64 builds of both static libraries in parallel. Use `--touch` for the [touch input tests](scanout.md#touch-input) alone or `--scanout` for the queue, C integration and trace checks. The cache test needs Clang and LLD. If `ld.lld` is missing from PATH, this test group also looks for the LLD driver bundled with the selected Rust compiler. Image builds still use the configured cross toolchain. The [MCE touch stream test](linux739.md#mce-touch-activity) uses pkg-config and host GLib development files. Skips appear in the summary. Use this during editing without firmware, a display or the phone. After staging the intended files, add `--index` to run the [source check](../../README.md#check-the-source-offline) once the tests pass. The tests use the working tree. The source check reads the index. Shared rendering changes still need L4 hardware acceptance.
+This runs the [Rust tests](gles/tests.rs), [C ABI tests](tests/gles_objects.c), GLES wire and pixel tests, AppGL checks, 7.3.9 scanout tests, Desktop replay checks, cache and pairing tests, and parallel builds of the two ARM64 libraries and the ARMv7 library. Use `--egl` for the [client model](egl/tests.rs), [C ABI](tests/egl_objects.c), adapter link cache, AppGL receipts and ARMv7 build. Use `--touch` for the [touch input tests](scanout.md#touch-input) alone or `--scanout` for the queue, C integration and trace checks. The cache test needs Clang and LLD. If `ld.lld` is missing from PATH, this test group also looks for the LLD driver bundled with the selected Rust compiler. Image builds still use the configured cross toolchain. The [MCE touch stream test](linux739.md#mce-touch-activity) uses pkg-config and host GLib development files. Skips appear in the summary. Use this during editing without firmware, a display or the phone. After staging the intended files, add `--index` to run the [source check](../../README.md#check-the-source-offline) once the tests pass. The tests use the working tree. The source check reads the index. Shared rendering changes still need L4 hardware acceptance.
 
 For the broader 7.3.9 check, include the app and system service tests, Motion, native helpers, image inputs, transport and replay verification. This includes the quick set once. Both modes exercise the [input deadlines](ime_deadline.h) with simulated scanout timing. The [Xvfb check](README.md#validation) additionally exercises real X11 notifications. After staging, run the following command.
 
@@ -183,7 +191,7 @@ python3.12 -B "$P/verify.py" "$RUN" --rootfs "$ROOTFS" --check-shader \
 
 ## Ownership and failure handling
 
-The [C worker](gles-worker.c) owns native EGL and GBM handles, Mesa calls and dispatch. Its [private C interface](gles_objects.h) uses one opaque store per worker and integer context tokens. Calls are synchronous on that worker's dispatch thread. The [FFI layer](gles/lib.rs) holds no channel pointers between calls. The [allocator](gles/runtime.rs) uses the worker's existing libc. The static library runs in ARM64 userspace. The kernel, ARM32 clients, shared packet format, original applications, mcompositor and Nokia Swipe need no Rust runtime.
+The [C worker](gles-worker.c) owns native EGL and GBM handles, Mesa calls and dispatch. Its [private C interface](gles_objects.h) uses one opaque store per worker and integer context tokens. Calls are synchronous on that worker's dispatch thread. The [FFI layer](gles/lib.rs) holds no channel pointers between calls. The [allocator](gles/runtime.rs) uses the worker's existing libc. The worker library runs in ARM64 userspace. The ARM32 adapters statically link their own Rust code. No new shared library is required. The kernel, shared packet format, original applications, mcompositor and Nokia Swipe are unchanged.
 
 - The [display](gles/display.rs) issues separate monotonic tokens for contexts and surfaces. Each table has 32 reusable native slots. Windows and pbuffers share the surface limit. Termination retires all live tokens. Reopening the display cannot revive them. Creation stops at token exhaustion.
 - Only a successful `eglMakeCurrent` publishes a context and its draw/read pair. A batch header can resume an exact binding while another thread is suspended. It cannot change either endpoint. Explicit release frees both endpoints. The [ARM32 adapter](gles-client.c) restores the exiting thread's state while running its destructor so the final queued commands and unbind carry the same tokens.
@@ -200,7 +208,7 @@ The [C worker](gles-worker.c) owns native EGL and GBM handles, Mesa calls and di
 - The [uniform resolver](gles/uniforms.rs) uses the specified program’s active names and asks Mesa for each candidate location. It handles base names, structure members and array subscripts without assuming consecutive locations. The reply contains only the selected element, up to 16 words. An unknown location still goes to Mesa for the GL error and returns no data.
 - Two temporary buffers hold the active name and candidate names for one query. Each can grow with a fallible allocation. A failure returns `GL_OUT_OF_MEMORY` and leaves application memory untouched. Both Mesa callbacks borrow the buffers only for the duration of the call.
 - All twelve modules for resource management, data conversion, uniform queries and protocol checks forbid unsafe Rust. Tests cover genuine allocation failure, named AppGL faults, rollback, counter wrap, context isolation and immediate name reuse. Independent models check 100,000 texture operations and 20,000 buffer operations with fixed seeds. The [pbuffer tests](gles/pbuffer_tests.rs) run another 10,000 operations covering shared and independent contexts, pixel retention and final release. The [vertex tests](gles/vertex_tests.rs) compare 20,000 layouts with a separate model. The [AppGL device diagnostic](tests/appgl.c) also exercises color and depth upload failures on new textures and a depth upload failure on reused textures. It checks both draw paths with a short VBO and verifies that a failed vertex copy leaves the target untouched before a successful redraw.
-- The two ARM32 adapters share a SONAME. Their private link destinations follow the full guest path, and each probe links to its own adapter. The worker link cache includes the freshly compiled Rust archive. Compiler inputs, boot image identities, original files and returned reports remain subject to their normal checks.
+- The two ARM32 adapters share a SONAME. Their private link destinations follow the full guest path, and each probe links to its own adapter. Each link cache key includes the corresponding Rust archive. The adapters keep the Rust symbols local. Compiler inputs, boot image identities, original files and returned reports remain subject to their normal checks.
 
 ## Local measurements
 
@@ -307,6 +315,21 @@ On an ARM64 Mac, three runs per mode with the same inputs gave these median wall
 One 7.3.9 AppGL build took 45.03 s with an empty private cache. Another took 19.46 s with that cache, including a fresh Rust archive. Checking the two images against the original filesystem and shaders took a further 6.31 and 7.22 s respectively. The AppGL worker grew from 84,344 to 102,208 bytes with the same four dynamic dependencies. A regular Desktop worker is 98,448 bytes and contains no AppGL fault points.
 
 ## Paired 7.3.9 observations
+
+### Stage twelve ARM32 EGL ownership on 21 December 2026
+
+Two host runs compared the C adapter at `4f1455b` with the new [display store](egl/display.rs) using the same simulated driver and three logical threads. The first comparison found extra X11 geometry queries when all surface slots were full. Restoring the capacity check before the query gave identical records across 539,472 steps, including 15,335 driver refusals. The comparison covered handles, errors, current draw/read pairs and driver calls. Generation exhaustion and failed surface release have separate [tests](egl/tests.rs).
+
+The 99 focused host tests included the 10 EGL and 57 worker Rust tests as one entry each. The EGL tests passed with overflow checks at optimization levels 0 and 3. The C interface and the [X11 tests](tests/upload.h) passed with address and undefined behavior sanitizers. The AppGL compositor and application adapters grew from 131,536 and 117,796 bytes to 138,456 and 122,772 bytes. The Motion adapters grew from 134,280 and 117,204 bytes to 141,200 and 122,180 bytes. Both kept their public EGL and GLES symbols and shared library dependencies. Each ARM64 worker matched its counterpart at `4f1455b` byte for byte.
+
+In [AppGL](tests/appgl.c), a second thread could neither take a current context nor acquire its draw or read surface. It requested destruction of all three objects. The original thread still read the green surface after clearing the separate draw surface red. The [compositor probe](tests/egl_image_test.c) switched through an unrelated context and imported a pixmap on the original texture unit without rebinding it. All 392,640 RGB pixels below the AppGL status bar matched both the previous capture and the pinned reference. The [verifier](appgles.py) rejected 23 altered or mismatched reports and accepted the earlier receipts with their original image metadata.
+
+| Run | Device seconds | Images | Readbacks | Flips | Home fps | Home P95 interval / age |
+|---|---:|---:|---:|---:|---:|---:|
+| AppGL | 91 | 6 | 10 | 791 | 59.86 | 18 / 19 ms |
+| Motion | 193 | 44 | 49 | 1,535 | 58.69 | 18 / 19 ms |
+
+Motion matched 181 Home pan pages, 10 inward and 11 outward pinch pages. Both pinches released all contacts after 21 pairs. All five switcher frames matched the previous capture below the status bar outside the existing clock masks. Six edge drags covered 234 pages with 56 checked samples. Lock drag P95 interval and frame age were 18 and 22 ms. Both paired 7.3.9 RAM checks and their offline replays passed. Original mcompositor loaded Nokia Swipe, FD630 scanout was synchronous and A/B stayed unchanged. These targeted results leave full L4 acceptance and hands-on checks open.
 
 ### Stage eleven GLES protocol checks on 21 December 2026
 

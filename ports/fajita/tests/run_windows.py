@@ -60,8 +60,9 @@ def main():
             options.append('-DHANDOFF_STRESS=1')
         observer = root/'observer'
         bridge = toolchain.rust_library(root, 'scanout', target=None)
+        egl = toolchain.rust_library(root, 'egl', target=None)
         subprocess.run([cc, '-std=gnu11', '-pthread', '-Wall', '-Wextra', '-Werror', *options,
-                        '-DWITH_MCOMPOSITOR=1', src, bridge, *shlex.split(pkgconfig), '-o', observer], check=True)
+                        '-DWITH_MCOMPOSITOR=1', src, bridge, egl, *shlex.split(pkgconfig), '-o', observer], check=True)
         if args.linux_739:
             pixmap = root/'pixmap'
             xcb = subprocess.check_output(['pkg-config', '--cflags', '--libs', 'x11', 'xcb'], text=True)

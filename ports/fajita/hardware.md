@@ -28,7 +28,7 @@ Earlier builds supported manual selection among up to 24 visible networks, WPA2-
 
 ## Build and verify
 
-Every `--hardware` build links the [scanout queue](scanout.md) into the ARM64 display bridge. Prepare the [Rust toolchain](gles.md#edit-and-check) with the `aarch64-unknown-linux-musl` target.
+Every `--hardware` build links the [scanout queue](scanout.md) into the ARM64 display bridge. Prepare the [Rust toolchain](gles.md#edit-and-check) with the `aarch64-unknown-linux-musl` target. With `--mcompositor`, also install `armv7-unknown-linux-gnueabihf` for the ARM32 EGL adapters.
 
 From the repository root, follow the [base guide](README.md) to prepare `P`, `D`, `PANEL_USB_ID`, the original ext4, packages, headers from the current `sdk_headers.py` and the panel modules. Earlier header sets may lack Qt classes. Provide `glslangValidator` with `-V` and `--vn`, optionally via `GLSLANG_VALIDATOR`. Set `HW_SOURCE` to a local directory containing the exact inputs in the separate `hardware.packages` lock in [inputs.json](inputs.json). The tools verify and copy inputs offline. Use a fresh directory for each build.
 

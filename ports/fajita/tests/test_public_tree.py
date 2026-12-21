@@ -37,6 +37,8 @@ class IndexTests(unittest.TestCase):
     def test_staged_rust_source_and_exact_blob_boundaries(self):
         self.assertFalse(tree.allowed('ports/fajita/other/lib.rs'))
         self.assertFalse(tree.allowed('ports/fajita/gles/lib.a'))
+        self.assertTrue(tree.allowed('ports/fajita/egl/display.rs'))
+        self.assertFalse(tree.allowed('ports/fajita/egl/lib.a'))
         self.assertTrue(tree.allowed('ports/fajita/scanout/queue.rs'))
         self.assertFalse(tree.allowed('ports/fajita/scanout/lib.a'))
         blobs = {'NOTICE': b'', 'LICENSE': b'no newline',

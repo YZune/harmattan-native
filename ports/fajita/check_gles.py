@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fast, offline checks for the 6T GLES worker and display bridge. Never accesses a device."""
+"""Fast, offline checks for the 6T EGL clients, GLES worker and display bridge. Never accesses a device."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 import os
@@ -23,13 +23,17 @@ TOUCH = {
     'Rust touch': ('test_port.SourceOnly.test_touch_model',),
     'Touch ABI': ('test_port.SourceOnly.test_touch_abi', 'test_companion.Companion.test_contact_reports'),
 }
+EGL = {
+    'Rust EGL': ('test_egl_objects.EglObjects.test_rust_model',),
+    'EGL ABI': ('test_egl_objects.EglObjects.test_client_abi',),
+}
 QUICK = {
     'Rust model': ('test_gles_objects.GlesObjects.test_rust_model',),
     'Worker ABI': ('test_gles_objects.GlesObjects.test_worker_abi',),
     'Host regression': ('test_appgles', 'test_build_cache', 'test_check_gles', 'test_linux739', 'test_paired_boot',
                         'test_public_tree', 'test_port.SourceOnly.test_gles_wire'),
     '7.3.9 display': ('test_desktop', 'test_retail_ui'),
-} | SCANOUT | TOUCH
+} | EGL | SCANOUT | TOUCH
 # Start the pixel comparisons and C helpers first. The launcher button cases
 # check every exposed channel, so run independent feedback states in parallel.
 # Each unittest process still owns its test doubles and local fixtures.
@@ -78,8 +82,9 @@ def host(label, *names):
 
 def target(name):
     with tempfile.TemporaryDirectory() as tmp:
-        library = toolchain.rust_library(Path(tmp), name)
-        return f'{toolchain.RUST_TARGET} {name} static library ({library.stat().st_size} bytes)'
+        triple = toolchain.EGL_TARGET if name == 'egl' else toolchain.RUST_TARGET
+        library = toolchain.rust_library(Path(tmp), name, target=triple)
+        return f'{triple} {name} static library ({library.stat().st_size} bytes)'
 
 
 def replay(captures):
@@ -159,6 +164,8 @@ def main(argv=None):
     scope = parser.add_mutually_exclusive_group()
     scope.add_argument('--scanout', nargs='*', type=Path, metavar='CAPTURE',
                        help='check the display queue, C integration and timing, optionally replay v2 captures')
+    scope.add_argument('--egl', action='store_true',
+                       help='check ARMv7 EGL lifetimes, C integration, adapter links and AppGL receipts')
     scope.add_argument('--touch', action='store_true',
                        help='check touch tracking, type B slots, mtev, lock and standby, and companion input')
     scope.add_argument('--extended', action='store_true',
@@ -168,7 +175,7 @@ def main(argv=None):
     parser.add_argument('--plan-739', nargs='?', const='full', choices=STAGES,
                         help='only list 7.3.9 RAM replays through the selected stage (default full)')
     args = parser.parse_args(argv)
-    focused = args.scanout is not None or args.touch
+    focused = args.scanout is not None or args.touch or args.egl
     if args.plan_739:
         if args.extended or args.index or focused:
             parser.error('--plan-739 only lists replays and cannot run checks')
@@ -177,13 +184,16 @@ def main(argv=None):
     os.umask(0o077)
     start = time.monotonic()
     groups = EXTENDED | QUICK if args.extended else QUICK
-    label = 'GLES and display bridge'
-    if args.touch:
-        groups, label = TOUCH, 'Touch'
+    label = 'EGL, GLES and display bridge'
+    libraries = ('gles', 'egl', 'scanout')
+    if args.egl:
+        groups = EGL | {'Adapter links and AppGL': ('test_build_cache', 'test_appgles')}
+        label, libraries = 'EGL', ('egl',)
+    elif args.touch:
+        groups, label, libraries = TOUCH, 'Touch', ('scanout',)
     elif args.scanout is not None:
-        groups, label = SCANOUT, 'Scanout'
+        groups, label, libraries = SCANOUT, 'Scanout', ('scanout',)
     with ThreadPoolExecutor(max_workers=5) as pool:
-        libraries = ('scanout',) if focused else ('gles', 'scanout')
         jobs = [pool.submit(target, name) for name in libraries]
         if args.scanout:
             jobs.append(pool.submit(replay, args.scanout))

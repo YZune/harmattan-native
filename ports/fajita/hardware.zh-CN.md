@@ -28,7 +28,7 @@
 
 ## 构建和核对
 
-所有 `--hardware` 构建都将[显示队列](scanout.zh-CN.md)链接到 ARM64 显示桥。请准备含 `aarch64-unknown-linux-musl` 目标库的 [Rust 工具链](gles.zh-CN.md#日常修改与检查)。
+所有 `--hardware` 构建都将[显示队列](scanout.zh-CN.md)链接到 ARM64 显示桥。请准备含 `aarch64-unknown-linux-musl` 目标库的 [Rust 工具链](gles.zh-CN.md#日常修改与检查)。使用 `--mcompositor` 时还需为 ARM32 EGL 适配库准备 `armv7-unknown-linux-gnueabihf` 目标库。
 
 在仓库根目录按[基础版](README.zh-CN.md)准备 `P`、`D`、`PANEL_USB_ID`、原版 ext4、软件包、当前 `sdk_headers.py` 导出的头文件和面板模块。旧头文件目录可能缺少 Qt 类。另需带 `-V` 和 `--vn` 的 `glslangValidator`，可用 `GLSLANG_VALIDATOR` 指定路径。`HW_SOURCE` 是与 [inputs.json](inputs.json) 中独立的 `hardware.packages` 清单完全一致的本地目录。工具只核对和复制输入，不联网。每次构建使用新目录。
 

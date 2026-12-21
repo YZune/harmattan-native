@@ -740,6 +740,7 @@ def create(args):
         report['appgl_uniforms'] = True
         report['appgl_bindings'] = True
         report['appgl_protocol'] = True
+        report['appgl_ownership'] = True
     if desktop_check:
         report['desktop_check'] = True
     if apps_check:
