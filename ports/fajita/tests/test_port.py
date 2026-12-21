@@ -342,28 +342,37 @@ class SourceOnly(unittest.TestCase):
         self.run_c_units(('gles_wire',))
 
     def test_local_c(self):
-        self.run_c_units(('touch','contacts','mtev','invoker','battery','heartbeat','time_device','display','recovery',
+        self.run_c_units(('invoker','battery','heartbeat','time_device','display','recovery',
                          'ams641rw', 'startup', 'capture_stream', 'card_wire',
                          'frame_map', 'render_cores', 'phone_threads', 'diagnostic_log', 'session_exit', 'xsession'))
 
-    def run_c_units(self, units):
+    def test_touch_abi(self):
+        self.run_c_units(('touch', 'contacts', 'mtev'), bridge=True)
+
+    def run_c_units(self, units, *, bridge=False):
         with tempfile.TemporaryDirectory() as tmp:
+            libs = [toolchain.rust_library(Path(tmp), 'scanout', target=None)] if bridge else []
             for unit in units:
                 exe = Path(tmp)/unit
-                libs = [toolchain.rust_library(Path(tmp), 'scanout', target=None)] if unit == 'presentation' else []
                 subprocess.run(['cc','-std=c11','-O2','-Wall','-Wextra','-Werror',
                                 SRC/'tests'/(unit+'.c'), *libs, '-o',exe], check=True)
                 subprocess.run([exe], check=True, cwd=tmp)
 
     def test_scanout_pages(self):
-        self.run_c_units(('presentation', 'page_flip'))
+        self.run_c_units(('presentation', 'page_flip'), bridge=True)
 
     def test_scanout_model(self):
+        self.run_bridge_model('--skip', 'input::')
+
+    def test_touch_model(self):
+        self.run_bridge_model('input::')
+
+    def run_bridge_model(self, *filters):
         with tempfile.TemporaryDirectory() as tmp:
             exe = Path(tmp)/'model'
             subprocess.run([toolchain.rustc(), '--edition=2024', '--test', '-Dwarnings', '-Copt-level=1',
                             SRC/'scanout/lib.rs', '-o', exe], check=True)
-            subprocess.run([exe], check=True)
+            subprocess.run([exe, *filters], check=True)
 
     def test_async_scanout(self):
         self.run_scanout([[]])

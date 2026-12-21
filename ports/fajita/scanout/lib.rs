@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-//! Private ABI of the ARM64 display bridge. The C caller holds the queue
-//! mutex throughout each borrow. No thread, allocation or retained pointer.
+//! Private ABI of the ARM64 display bridge. C locks the queue throughout
+//! each borrow. Input belongs to the display thread alone.
 #![cfg_attr(not(test), no_std)]
 #![deny(unsafe_op_in_unsafe_fn)]
 
+mod input;
 mod queue;
 #[cfg(test)]
 mod tests;

@@ -14,6 +14,7 @@ sys.path.insert(0, str(PORT))
 import companion_link as link
 import image
 import paired_boot
+import toolchain
 
 
 class Companion(unittest.TestCase):
@@ -98,8 +99,9 @@ class Companion(unittest.TestCase):
     def test_contact_reports(self):
         with tempfile.TemporaryDirectory() as folder:
             exe = Path(folder)/'contacts'
+            bridge = toolchain.rust_library(Path(folder), 'scanout', target=None)
             subprocess.run(['cc', '-Wall', '-Wextra', '-Werror', PORT/'tests/companion_touch.c',
-                            '-o', exe], check=True)
+                            bridge, '-o', exe], check=True)
             subprocess.run([exe], check=True, timeout=5)
 
     def test_pointer_wire(self):

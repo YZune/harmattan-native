@@ -8,7 +8,11 @@ import shlex
 import shutil
 import struct
 import subprocess
+import sys
 import tempfile
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import toolchain
 
 
 def field(data):
@@ -55,8 +59,9 @@ def main():
         if args.handoff_stress:
             options.append('-DHANDOFF_STRESS=1')
         observer = root/'observer'
+        bridge = toolchain.rust_library(root, 'scanout', target=None)
         subprocess.run([cc, '-std=gnu11', '-pthread', '-Wall', '-Wextra', '-Werror', *options,
-                        '-DWITH_MCOMPOSITOR=1', src, *shlex.split(pkgconfig), '-o', observer], check=True)
+                        '-DWITH_MCOMPOSITOR=1', src, bridge, *shlex.split(pkgconfig), '-o', observer], check=True)
         if args.linux_739:
             pixmap = root/'pixmap'
             xcb = subprocess.check_output(['pkg-config', '--cflags', '--libs', 'x11', 'xcb'], text=True)

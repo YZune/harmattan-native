@@ -42,7 +42,7 @@
 
 ## 离线构建
 
-新驱动在配对 6T 上使用 [Linux 7.3.9 RAM 桌面](linux739.zh-CN.md)。后续 [GLES 开发](gles.zh-CN.md)复用已核验的内核包，使用 `--linux-739 DIR --replay-739 CASE`。硬件构建使用 [Rust 显示队列](scanout.zh-CN.md)，需要 Rust 和 `aarch64-unknown-linux-musl` 目标库。按场景回放仅接受 7.3.9 离线 RAM 镜像。旧命令省略内核参数时仍选择 6.16.7-sdm845。
+新驱动在配对 6T 上使用 [Linux 7.3.9 RAM 桌面](linux739.zh-CN.md)。后续 [GLES 开发](gles.zh-CN.md)复用已核验的内核包，使用 `--linux-739 DIR --replay-739 CASE`。所有显示桥构建都使用 Rust 处理[触摸输入](scanout.zh-CN.md#触摸输入)，需要 `aarch64-unknown-linux-musl` 目标库。硬件构建还使用 [Rust 显示队列](scanout.zh-CN.md)。按场景回放仅接受 7.3.9 离线 RAM 镜像。旧命令省略内核参数时仍选择 6.16.7-sdm845。
 
 在仓库根目录操作。准备 Python 3.12 或更高版本、支持 AArch32 和 AArch64 的 Clang 与 lld、llvm-readelf、ARM64 compiler-rt builtins、debugfs、zstd、cpio、支持 7-Zip 的 bsdtar 和可信的 liblzo2。可用 `HARMATTAN_ARMEL_CLANG`、`FAJITA_BUILTINS` 和 `HARMATTAN_DEBUGFS` 选择工具。编译器的目标运行库与手机已装系统相互独立。
 
@@ -101,7 +101,7 @@ python3 -B "$P/paired_boot.py" "$D/interactive" --profile "$PRIVATE_PROFILE" \
 
 ## 验证
 
-修改[显示队列](scanout.zh-CN.md)时可用 `python3.12 -B ports/fajita/check_gles.py --scanout`。修改 GLES 工作进程时，先用 `python3.12 -B ports/fajita/check_gles.py` 运行[离线快速检查](gles.zh-CN.md#日常修改与检查)，再按下方适用级别验收。
+修改[触摸输入](scanout.zh-CN.md#触摸输入)时可用 `python3.12 -B ports/fajita/check_gles.py --touch`。修改[显示队列](scanout.zh-CN.md)时可用 `python3.12 -B ports/fajita/check_gles.py --scanout`。修改 GLES 工作进程时，先用 `python3.12 -B ports/fajita/check_gles.py` 运行[离线快速检查](gles.zh-CN.md#日常修改与检查)，再按下方适用级别验收。
 
 使用 `python3.12 -B ports/fajita/check_gles.py --plan-739` 可列出 [7.3.9 RAM 回放清单](gles.zh-CN.md#739-合并专项)，不会访问手机。追加 `quick` 列出 AppGL 和 Motion，追加 `graphics` 再列出 Raster 和 Retina。完整清单用 15 次启动覆盖 25 个专项，另有七轮完整回放，包含连续四轮 Desktop。L4 还需单独[演练 Power](gles.zh-CN.md#单独演练-power)。
 

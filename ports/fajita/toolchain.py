@@ -342,11 +342,13 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
             compile_one('bin/'+source, *arm64, *flags, *opts, '-Wl,-no-pie,--allow-shlib-undefined',
                         '-Wl,--dynamic-linker=/lib/ld-musl-aarch64.so.1', start, init, SRC/(source+'.c'),
                         *libraries(*libs, 'lib/ld-musl-aarch64.so.1'), builtins, fini)
-    scanout = [rust_library(scratch, 'scanout')] if '-DWITH_HARDWARE=1' in flags else []
-    damage = ['xl/lib/libXdamage.so.1'] if scanout else []
+    # The base bridge also tracks single contacts. Link one no_std archive
+    # for input and the hardware queue so they share one panic handler.
+    bridge = rust_library(scratch, 'scanout')
+    damage = ['xl/lib/libXdamage.so.1'] if '-DWITH_HARDWARE=1' in flags else []
     neon = ['-isystem', resource/'include'] if '-DWITH_MCOMPOSITOR=1' in flags else []
     compile_one('bin/xbridge', *arm64, *flags, *neon, '-I', scratch, '-Wl,-no-pie,--allow-shlib-undefined',
-                '-Wl,--dynamic-linker=/lib/ld-musl-aarch64.so.1', start, init, SRC/'bridge.c', *scanout,
+                '-Wl,--dynamic-linker=/lib/ld-musl-aarch64.so.1', start, init, SRC/'bridge.c', bridge,
                 *libraries(*damage, 'xl/lib/libX11.so.6', 'xl/lib/libXtst.so.6',
                            'xl/lib/libXcomposite.so.1', 'xl/lib/libXext.so.6', 'xl/lib/libz.so.1',
                            'lib/ld-musl-aarch64.so.1'), builtins, fini)

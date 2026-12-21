@@ -122,3 +122,33 @@ Four additional RAM boots ran the C queue at `8a8cea0`, the Rust queue twice, th
 The four individual rates were 53.12, 47.57, 50.69 and 50.48 fps. The pooled Rust rate was lower. The direction changed when the order reversed, and there were only two independent boots per queue. The cause of the variability remains open. The comparison does not replace the first slow result.
 
 Including the six earlier Desktop attempts and four comparison boots, all 33 temporary sessions returned with unchanged A/B state. Total device time was 1 h 26 min 21 s.
+
+## Touch input
+
+Stage nine moves three parts of the ARM64 bridge into the same allocation-free Rust library as the display queue. All bridge builds use the [private input interface](scanout/input/mod.rs), including the single-contact hardware probes. The display thread owns the input state. Each Rust borrow ends before the next X11 call or device write.
+
+| Module | Responsibility |
+|---|---|
+| [Touch](scanout/input/touch.rs) | Track presses, motion, cancellation and release. For an eligible margin press, send the edge point first and keep the actual point for the following move. Rotate pixel centres into Xorg coordinates. |
+| [Contacts](scanout/input/contacts.rs) | Keep type B axes across reports and map up to 32 slots to six stable mtev IDs. Reserve lifted IDs until the next report. Standby rejects overlapping fingers even when the extra finger lifts before synchronization. |
+| [mtev](scanout/input/mtev.rs) | List every active finger for each type A report. On the last lift, repeat the last contact list and send the button release in its own report. |
+
+The [C bridge](bridge.c) reads evdev, recovers slots after a sync loss and [writes native events](mtev.h). The [window checks](swipe_input.h), standby timing and the original [Nokia Swipe and Home gesture handling](mcompositor.md#pr13-xorg-and-mtev) are unchanged. The C pixel helpers remain in the display scaler and replay scripts. The [C stream test](tests/mtev.c) compares both axes with the Rust output and checks every event in both [Motion pinch sequences](motion_check.h).
+
+Run `python3.12 -B ports/fajita/check_gles.py --touch` to cross-compile the bridge library and exercise the [Rust model](scanout/input/tests.rs), [C touch](tests/touch.c), [slot](tests/contacts.c), mtev and [companion](tests/companion_touch.c) tests offline. The [Xvfb check](README.md#validation) with `--linux-739 --sanitizers --lock-stress` also exercises 1,024 lower-margin unlock drags.
+
+For targeted development on [7.3.9 RAM](gles.md#build-one-739-ram-image), use separate `motion`, `interaction` and `settings` replays. They cover two-finger zoom and edges, press and cancel, and single-tap rejection and double-tap wake respectively. Full acceptance of input-driver changes requires [L4](README.md#validation-levels-and-evidence-reuse).
+
+### Targeted results on 21 December 2026
+
+On the host, C at `1ff150b` and Rust produced identical state and output for 2,760,658 generated reports and 22,788,185 events. Both passed the same stream tests. We also rechecked the three accepted stage-eight captures for comparison.
+
+The paired 6T ran three fresh 7.3.9 RAM images. PR1.3 Xorg loaded mtev and mcompositor loaded Nokia Swipe. The following input, pixel and timing checks passed independently.
+
+| Replay | Images | Readbacks | Observed behaviour |
+|---|---:|---:|---|
+| Motion | 44 | 49 | Inward and outward strokes each kept both IDs for 21 pairs, showed 11 distinct pages and released both fingers. All 180 Home pages matched. |
+| Interaction | 22 | 26 | Lock cancellation, app return, Clock press and cancellation, and keyboard input matched. |
+| Settings | 40 | 45 | One tap left the standby clock visible. A double tap woke the lock screen. |
+
+All three overall verifications failed. The device reported a steady 0 lux and Qt lacked a timestamped light sample. Offline verification reproduced each failure. A/B state was unchanged. Scripted input and readback cannot establish physical visibility or hand input. Full L4 acceptance remains pending.

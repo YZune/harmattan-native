@@ -70,8 +70,57 @@ static void report(enum event_kind kind) {
         assert(panel_contact(&input, a) == !truncated);
 }
 
+static void check_mapping(void) {
+    /* Compare Rust's rotated mtev coordinates with the exact C display
+     * scaler at every physical X and Y, including both viewport edges. */
+    assert(init_contacts(&input, 1, 0));
+    tracking_id(&input, 9);
+    for (int i = 0; i < VIEW; ++i) {
+        int x = i % W, y = TOP + i;
+        input.slot[0].x = x;
+        input.slot[0].y = y;
+        report(i ? MOVE : DOWN);
+        if (!i)
+            event(EV_KEY, BTN_TOUCH, 1);
+        primary(ui_y(y), WIDTH - 1 - ui_x(x), 0);
+        end(0);
+    }
+    lift(0);
+    report(UP);
+    point(HEIGHT - 1, WIDTH - 1 - ui_x((VIEW - 1) % W), 0);
+    end(1);
+}
+
+/* The two Motion strokes update slot 8 before slot 3. mtev must see
+ * slot 3 first, including the final report after both axes are cleared. */
+static void check_pinch(int x, int y, int dx, int dy) {
+    for (int i = 0; i <= 20; ++i) {
+        int u = x + dx * i / 20, v = y + dy * i / 20;
+        finger(8, 4097, u, v);
+        finger(3, 4098, WIDTH - u, HEIGHT - v);
+        report(i ? MOVE : DOWN);
+        if (!i)
+            event(EV_KEY, BTN_TOUCH, 1);
+        primary(HEIGHT - v, u - 1, 0);
+        point(v, WIDTH - 1 - u, 1);
+        end(0);
+    }
+    lift(3);
+    lift(8);
+    input.slot[3].x = input.slot[3].y = 0;
+    input.slot[8].x = input.slot[8].y = 0;
+    report(UP);
+    point(HEIGHT - (y + dy), x + dx - 1, 0);
+    point(y + dy, WIDTH - 1 - (x + dx), 1);
+    end(1);
+    assert(!input.live && t.state == IDLE);
+}
+
 int main(void) {
+    check_mapping();
     assert(init_contacts(&input, 10, 8));
+    check_pinch(115, 128, 105, 249);
+    check_pinch(220, 377, -105, -249);
     finger(8, 42000, 0, 0);
     report(DOWN);
     event(EV_KEY, BTN_TOUCH, 1);
@@ -242,8 +291,40 @@ int main(void) {
     report(NONE);
     assert(t.state == IDLE && !input.ignore);
 
+    /* The largest frame must survive rejected calls unmodified. On sync
+     * loss there are no current slots to read. Repeat all six positions. */
+    assert(!panel_contact(NULL, (struct action){UP, 0, 0}));
+    assert(!panel_contact(NULL, (struct action){DOWN, 0, TOP}));
+    assert(!panel_contact(&input, (struct action){MOVE, 0, TOP}));
+    for (int i = 0; i < MTEV_LIMIT; ++i)
+        finger(i, 100 + i, i, 200 + i);
+    report(DOWN);
+    event(EV_KEY, BTN_TOUCH, 1);
+    primary(200, 479, 0);
+    for (int i = 1; i < MTEV_LIMIT; ++i)
+        point(200 + i, 479 - i, i);
+    end(0);
+    assert(!panel_contact(&input, (struct action){DOWN, 0, TOP}));
+    assert(!panel_contact(&input, (struct action){NONE, 0, TOP}));
+    input.live = MTEV_LIMIT + 1;
+    assert(!panel_contact(&input, (struct action){MOVE, 0, TOP}));
+    assert(panel_contact(NULL, cancel_touch(&t)));
+    for (int i = 0; i < MTEV_LIMIT; ++i)
+        point(200 + i, 479 - i, i);
+    end(1);
+    assert(init_contacts(&input, 10, 0));
+    report(NONE);
+
     truncated = 1;
     finger(0, 0, 42, 50);
     report(DOWN);
+    event(EV_KEY, BTN_TOUCH, 1);
+    primary(50, 437, 0);
+    end(0);
+    lift(0);
+    report(UP);
+    point(50, 437, 0);
+    end(1);
+    assert(!panel_contact(NULL, (struct action){UP, 0, 0}));
     puts("PASS Nokia mtev complete reports, stable IDs, partial lift, slot reuse and cancellation");
 }

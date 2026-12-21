@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fast, offline checks for the 6T GLES worker and scanout queue. Never accesses a device."""
+"""Fast, offline checks for the 6T GLES worker and display bridge. Never accesses a device."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 import os
@@ -19,13 +19,17 @@ SCANOUT = {
     'Scanout ABI': ('test_port.SourceOnly.test_async_scanout', 'test_port.SourceOnly.test_linux739_scanout'),
     'Replay timing': ('test_replay_trace',),
 }
+TOUCH = {
+    'Rust touch': ('test_port.SourceOnly.test_touch_model',),
+    'Touch ABI': ('test_port.SourceOnly.test_touch_abi', 'test_companion.Companion.test_contact_reports'),
+}
 QUICK = {
     'Rust model': ('test_gles_objects.GlesObjects.test_rust_model',),
     'Worker ABI': ('test_gles_objects.GlesObjects.test_worker_abi',),
     'Host regression': ('test_appgles', 'test_build_cache', 'test_check_gles', 'test_linux739', 'test_paired_boot',
                         'test_public_tree', 'test_port.SourceOnly.test_gles_wire'),
     '7.3.9 display': ('test_desktop', 'test_retail_ui'),
-} | SCANOUT
+} | SCANOUT | TOUCH
 # Start the pixel comparisons and C helpers first. The launcher button cases
 # check every exposed channel, so run independent feedback states in parallel.
 # Each unittest process still owns its test doubles and local fixtures.
@@ -155,6 +159,8 @@ def main(argv=None):
     scope = parser.add_mutually_exclusive_group()
     scope.add_argument('--scanout', nargs='*', type=Path, metavar='CAPTURE',
                        help='check the display queue, C integration and timing, optionally replay v2 captures')
+    scope.add_argument('--touch', action='store_true',
+                       help='check touch tracking, type B slots, mtev reports and companion input')
     scope.add_argument('--extended', action='store_true',
                        help='include motion, app, service, transport and image input regression tests')
     parser.add_argument('--index', action='store_true',
@@ -162,7 +168,7 @@ def main(argv=None):
     parser.add_argument('--plan-739', nargs='?', const='full', choices=STAGES,
                         help='only list 7.3.9 RAM replays through the selected stage (default full)')
     args = parser.parse_args(argv)
-    focused = args.scanout is not None
+    focused = args.scanout is not None or args.touch
     if args.plan_739:
         if args.extended or args.index or focused:
             parser.error('--plan-739 only lists replays and cannot run checks')
@@ -170,7 +176,12 @@ def main(argv=None):
         return
     os.umask(0o077)
     start = time.monotonic()
-    groups = EXTENDED | QUICK if args.extended else SCANOUT if focused else QUICK
+    groups = EXTENDED | QUICK if args.extended else QUICK
+    label = 'GLES and display bridge'
+    if args.touch:
+        groups, label = TOUCH, 'Touch'
+    elif args.scanout is not None:
+        groups, label = SCANOUT, 'Scanout'
     with ThreadPoolExecutor(max_workers=5) as pool:
         libraries = ('scanout',) if focused else ('gles', 'scanout')
         jobs = [pool.submit(target, name) for name in libraries]
@@ -182,7 +193,6 @@ def main(argv=None):
     if args.index:
         checker = SRC.parents[1]/'scripts/check-public-tree.py'
         subprocess.run([sys.executable, '-B', checker, '--index'], check=True)
-    label = 'Scanout' if focused else 'GLES and scanout'
     print(f'{label} host checks passed in {time.monotonic()-start:.2f}s. No image or device was tested.')
 
 

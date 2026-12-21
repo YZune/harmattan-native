@@ -33,57 +33,14 @@ struct touch {
     int x0, y0, x, y;
 };
 
-static inline struct action cancel_touch(struct touch *t) {
-    enum event_kind a = t->state == FORWARD ? UP : NONE;
-    t->state = IGNORED;
-    return (struct action){a, t->x, t->y};
-}
+/* Private scanout/input ABI. C also uses the pixel helpers above for
+ * scaling the display, hit testing the WM and constructing replay input. */
+_Static_assert(sizeof(struct action) == 12 && _Alignof(struct action) == 4 &&
+               sizeof(struct touch) == 20 && _Alignof(struct touch) == 4 &&
+               sizeof(enum event_kind) == 4 && sizeof(enum phase) == 4,
+               "Rust touch layout");
 
-/* All coordinates here are physical pixels, including for the diagnostic replay. */
-static inline struct action track(struct touch *t, int down, int x, int y, int edges) {
-    struct action quiet = {NONE, 0, 0};
-    if (!down) {
-        enum phase state = t->state;
-        t->state = IDLE;
-        if (state == FORWARD)
-            return (struct action){UP, t->x, t->y};
-        return quiet;
-    }
-    if (t->state == IGNORED)
-        return quiet;
-    /* Defer a press from a black margin until the first contact in
-     * the picture. Keep the actual point for the first motion event.
-     * The native WM alone decides direction, threshold and completion. */
-    if (edges == WM_EDGES && (t->state == IDLE || t->state == MARGIN)) {
-        if (x < 0 || x >= W || y < 0 || y >= H)
-            return cancel_touch(t);
-        if (t->state == IDLE && !in_view(x, y)) {
-            t->state = MARGIN;
-            t->x0 = x;
-            t->y0 = y;
-        }
-        if (t->state == MARGIN) {
-            if (!in_view(x, y))
-                return (t->y0 < TOP) == (y < TOP) ? quiet : cancel_touch(t);
-            t->state = FORWARD;
-            t->x = x;
-            t->y = y;
-            return (struct action){DOWN, x, t->y0 < TOP ? TOP : TOP + VIEW - 1};
-        }
-    }
-    if (!in_view(x, y))
-        return cancel_touch(t);
-    if (t->state == IDLE) {
-        t->x = t->x0 = x;
-        t->y = t->y0 = y;
-        t->state = FORWARD;
-        return (struct action){DOWN, x, y};
-    }
-    if (t->x == x && t->y == y)
-        return quiet;
-    t->x = x;
-    t->y = y;
-    return (struct action){MOVE, x, y};
-}
+struct action cancel_touch(struct touch *);
+struct action track(struct touch *, int down, int x, int y, int edges);
 
 #endif

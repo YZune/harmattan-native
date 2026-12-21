@@ -42,7 +42,7 @@ On the test handset with the new driver, a person confirmed two launches from Fi
 
 ## Offline build
 
-Develop new drivers on the [Linux 7.3.9 RAM desktop](linux739.md) for the paired 6T. For [GLES driver work](gles.md), reuse the verified bundle with `--linux-739 DIR --replay-739 CASE`. Hardware builds use the [Rust scanout queue](scanout.md) and need Rust with the `aarch64-unknown-linux-musl` target library. Named replays only accept offline 7.3.9 RAM images. Legacy commands without the kernel option still select 6.16.7-sdm845.
+Develop new drivers on the [Linux 7.3.9 RAM desktop](linux739.md) for the paired 6T. For [GLES driver work](gles.md), reuse the verified bundle with `--linux-739 DIR --replay-739 CASE`. All bridge builds need Rust with the `aarch64-unknown-linux-musl` target library for [touch input](scanout.md#touch-input). Hardware builds also use the [Rust scanout queue](scanout.md). Named replays only accept offline 7.3.9 RAM images. Legacy commands without the kernel option still select 6.16.7-sdm845.
 
 Run commands from the repository root. Provide Python 3.12 or newer, Clang and lld for both AArch32 and AArch64, llvm-readelf, ARM64 compiler-rt builtins, debugfs, zstd, cpio, bsdtar with 7-Zip support and a trusted liblzo2. Use `HARMATTAN_ARMEL_CLANG`, `FAJITA_BUILTINS` and `HARMATTAN_DEBUGFS` to select tools as needed. The build toolchain is independent of the installed phone OS.
 
@@ -101,7 +101,7 @@ The paired receiver checks the image ID and the session UTC. The private `reques
 
 ## Validation
 
-For the [display queue](scanout.md), use `python3.12 -B ports/fajita/check_gles.py --scanout`. While editing the GLES worker, run `python3.12 -B ports/fajita/check_gles.py` for a [short offline check](gles.md#edit-and-check). Then follow the applicable validation level below.
+For [touch input](scanout.md#touch-input), run `python3.12 -B ports/fajita/check_gles.py --touch`. For the [display queue](scanout.md), use `python3.12 -B ports/fajita/check_gles.py --scanout`. While editing the GLES worker, run `python3.12 -B ports/fajita/check_gles.py` for a [short offline check](gles.md#edit-and-check). Then follow the applicable validation level below.
 
 Run `python3.12 -B ports/fajita/check_gles.py --plan-739` to list the [7.3.9 RAM cases](gles.md#grouped-739-diagnostics) without accessing the phone. Append `quick` for AppGL and Motion or `graphics` to include Raster and Retina. The full checklist covers 25 diagnostic topics in 15 boots and seven complete replays, including four consecutive Desktop runs. L4 also requires a separate [Power rehearsal](gles.md#separate-power-rehearsal).
 

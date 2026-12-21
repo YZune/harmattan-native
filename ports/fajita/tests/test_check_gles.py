@@ -48,6 +48,20 @@ class CheckGles(unittest.TestCase):
                                           'test_port.SourceOnly.test_linux739_scanout'])
         self.run_process.assert_not_called()
 
+    def test_touch_checks_the_bridge_and_both_input_sources_only(self):
+        completed = []
+        def host(label, *names):
+            completed.extend(names)
+        with patch.object(checks, 'host', host), patch.object(checks, 'target', completed.append):
+            checks.main(['--touch'])
+            for option in ('--extended', '--scanout', '--plan-739'):
+                with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                    checks.main(['--touch', option])
+        self.assertCountEqual(completed, ['scanout', 'test_port.SourceOnly.test_touch_model',
+                                          'test_port.SourceOnly.test_touch_abi',
+                                          'test_companion.Companion.test_contact_reports'])
+        self.run_process.assert_not_called()
+
     def test_scanout_accepts_captures_and_keeps_the_plan_separate(self):
         with patch.object(checks, 'target'), patch.object(checks, 'host'), patch.object(checks, 'replay') as replay:
             checks.main(['--scanout'])
