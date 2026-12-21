@@ -14,6 +14,13 @@
 - Preserve the original assets, layout, gesture thresholds and animation timing even when optimizing performance. If pixels differ, check the driver and compatibility layer first. Document the cause before updating the reference.
 - For graphics changes, verify which processes and modules handled the interaction. Confirm that PR1.3 `mcompositor` loaded Nokia Swipe. Keep a single desktop across paired boots, resident packaging and profiling. Use the [motion checks](ports/fajita/mcompositor.md#what-qualifies-as-a-pass) to compare endpoints, intermediate frames and timing.
 
+## Validate 6T Rust refactors in batches
+
+- Group related modules into one candidate. Check each module for correctness as you migrate it. Use host tests, compare C and Rust results on the same inputs and replay relevant captures offline. Run targeted device checks as needed.
+- Keep all acceptance thresholds, including pixels and timing. Address correctness failures and severe, reproducible slowdowns in the current batch. Record routine performance measurements and defer extra benchmarking and tuning to a dedicated pass. A single FPS fluctuation within bounds needs no extra boots.
+- Choose the [validation level](ports/fajita/README.md#validation-levels-and-evidence-reuse) for the whole batch. For L4, freeze the candidate and run the [full 7.3.9 checklist](ports/fajita/gles.md#grouped-739-diagnostics) once per batch, including four consecutive Desktop passes. Also complete the separate Power rehearsal and all affected app and hardware checks.
+- Preserve failures and report individual results separately from overall acceptance. If the candidate changes, rerun affected checks under the evidence reuse rules. Commit the batch only after every change passes its required device checks.
+
 ## Paired OnePlus 6T
 
 - When the task needs the phone, use the [paired workflow](ports/fajita/README.md#physical-device-precautions) directly for read-only checks, temporary RAM boots, diagnostics and repeat tests. No separate user approval is needed per step or run.
