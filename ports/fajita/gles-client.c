@@ -11,6 +11,7 @@
 #include "gles_ops.h"
 #include "texture_rows.h"
 #include "egl_client.h"
+#include "gles_arrays.h"
 #ifdef FAJITA_APP_GL
 void gles_close(void);
 #endif
@@ -27,31 +28,14 @@ static unsigned used;
 static struct gl_thread *batch_owner;
 static unsigned batch_context, batch_draw, batch_read;
 
-/* Per-EGL-context client state. Vertex attributes, buffer bindings and
- * pixel store modes belong to a context, never to the process. */
-struct client_attrib {
-    unsigned enabled, buffer, size, type, normalized, stride;
-    const void *pointer;
-};
+/* TLS keeps these slots stable. The Rust store uses the worker tokens
+ * for per-context attributes and the group for shared buffer names. */
 struct client_context {
     int live;
-    unsigned token, group;
-    unsigned vertex_buffer, index_buffer, pack, unpack;
-    struct client_attrib attrib[GL_ATTRS];
-};
-struct buffer_shadow {
-    unsigned token, name, size;
-    int named;
-    unsigned char *data;
-};
-struct client_group {
-    int live;
-    unsigned id;
-    struct buffer_shadow *buffers;
-    unsigned count, next_buffer;
+    unsigned token, group, pack, unpack;
 };
 static struct client_context contexts[GL_CONTEXTS];
-static struct client_group groups[GL_GROUPS];
+static struct fgl_client *arrays;
 static unsigned char *string_cache[5];
 static void clear_caches(void);
 
@@ -183,36 +167,6 @@ static struct gl_packet *record(unsigned op, unsigned bytes) {
     return p;
 }
 
-static struct client_group *group_of(unsigned id) {
-    for (unsigned i = 0; i < GL_GROUPS; ++i)
-        if (groups[i].live && groups[i].id == id)
-            return &groups[i];
-    return NULL;
-}
-
-static struct client_group *new_group(unsigned id) {
-    struct client_group *g = group_of(id);
-    if (g)
-        return g;
-    for (unsigned i = 0; i < GL_GROUPS; ++i)
-        if (!groups[i].live) {
-            memset(&groups[i], 0, sizeof groups[i]);
-            groups[i].live = 1;
-            groups[i].id = id;
-            return &groups[i];
-        }
-    return NULL;
-}
-
-static void free_group(struct client_group *g) {
-    if (!g)
-        return;
-    for (unsigned i = 0; i < g->count; ++i)
-        free(g->buffers[i].data);
-    free(g->buffers);
-    memset(g, 0, sizeof *g);
-}
-
 static struct client_context *state_of(unsigned token) {
     for (unsigned i = 0; i < GL_CONTEXTS; ++i)
         if (contexts[i].live && contexts[i].token == token)
@@ -220,83 +174,12 @@ static struct client_context *state_of(unsigned token) {
     return NULL;
 }
 
-static struct buffer_shadow *buffer_of(struct client_group *g, unsigned token) {
-    if (!g || !token)
-        return NULL;
-    for (unsigned i = 0; i < g->count; ++i)
-        if (g->buffers[i].token == token)
-            return &g->buffers[i];
-    return NULL;
-}
-
-static struct buffer_shadow *buffer_by_name(struct client_group *g, unsigned name, int create) {
-    if (!g || !name)
-        return NULL;
-    for (unsigned i = 0; i < g->count; ++i)
-        if (g->buffers[i].named && g->buffers[i].name == name)
-            return &g->buffers[i];
-    if (!create || client_fault_point("client-bind-buffer"))
-        return NULL;
-    struct buffer_shadow *next = realloc(g->buffers, (g->count + 1) * sizeof *next);
-    if (!next)
-        return NULL;
-    g->buffers = next;
-    struct buffer_shadow *b = &g->buffers[g->count++];
-    memset(b, 0, sizeof *b);
-    b->token = ++g->next_buffer;
-    if (!b->token)
-        b->token = ++g->next_buffer;
-    b->name = name;
-    b->named = 1;
-    return b;
-}
-
-static void buffer_remove_if_empty(struct client_group *g, unsigned token) {
-    if (!g || !token)
-        return;
-    for (unsigned i = 0; i < g->count; ++i)
-        if (g->buffers[i].token == token && !g->buffers[i].data && !g->buffers[i].size) {
-            g->buffers[i] = g->buffers[--g->count];
-            return;
-        }
-}
-
-static int buffer_refs(unsigned gid, unsigned token) {
-    int refs = 0;
-    for (unsigned i = 0; i < GL_CONTEXTS; ++i) {
-        struct client_context *c = &contexts[i];
-        if (!c->live || c->group != gid)
-            continue;
-        refs += c->vertex_buffer == token;
-        refs += c->index_buffer == token;
-        for (unsigned k = 0; k < GL_ATTRS; ++k)
-            refs += c->attrib[k].buffer == token;
-    }
-    return refs;
-}
-
-static void buffer_gc(struct client_group *g) {
-    if (!g)
-        return;
-    for (unsigned i = 0; i < g->count;) {
-        struct buffer_shadow *b = &g->buffers[i];
-        if (!b->named && !buffer_refs(g->id, b->token)) {
-            free(b->data);
-            g->buffers[i] = g->buffers[--g->count];
-        } else {
-            ++i;
-        }
-    }
-}
-
 static void reset_client(void) {
     /* The display finishes only after all owners have unbound. */
-    for (unsigned i = 0; i < GL_CONTEXTS; ++i)
-        memset(&contexts[i], 0, sizeof contexts[i]);
-    for (unsigned i = 0; i < GL_GROUPS; ++i) {
-        if (groups[i].live)
-            free_group(&groups[i]);
-        memset(&groups[i], 0, sizeof groups[i]);
+    memset(contexts, 0, sizeof contexts);
+    if (arrays) {
+        fgl_free(arrays);
+        arrays = NULL;
     }
     used = 0;
     batch_owner = NULL;
@@ -323,7 +206,9 @@ int gles_egl_create_context(unsigned share, unsigned *token, unsigned *group, un
             slot = &contexts[i];
             break;
         }
-    if (!slot || !gid || !new_group(gid)) {
+    if (slot && gid && !arrays)
+        arrays = fgl_new();
+    if (!slot || !gid || !arrays || !fgl_attach(arrays, ctx, gid)) {
         /* Never publish a token or reserve an empty client group on failure. */
         record(OP_DestroyContext, 0)->arg[0] = ctx;
         submit();
@@ -349,13 +234,8 @@ int gles_egl_destroy_context(unsigned token, bool last_group_member, unsigned *f
     *failure = channel->failure;
     if (result != 1 || *failure)
         return 0;
-    struct client_group *g = group_of(c->group);
+    fgl_detach(arrays, token, last_group_member);
     c->live = 0;
-    if (g) {
-        buffer_gc(g);
-        if (last_group_member)
-            free_group(g);
-    }
     return 1;
 }
 
@@ -418,17 +298,8 @@ int gles_probe_stats(unsigned *client_objects, unsigned *client_bytes,
     if (!channel)
         return 0;
     unsigned objects = 0, bytes = 0;
-    for (unsigned i = 0; i < GL_GROUPS; ++i) {
-        struct client_group *g = &groups[i];
-        if (!g->live)
-            continue;
-        for (unsigned k = 0; k < g->count; ++k) {
-            if (!g->buffers[k].named && !g->buffers[k].token)
-                continue;
-            ++objects;
-            bytes += g->buffers[k].size;
-        }
-    }
+    if (arrays)
+        fgl_stats(arrays, &objects, &bytes);
     record(OP_ProbeStats, 0)->arg[0] = 0;
     submit();
     if (channel->length != 12)
@@ -619,90 +490,36 @@ void glActiveTexture(unsigned texture) {
     record(OP_ActiveTexture, 0)->arg[0] = texture;
 }
 
+static bool issue_bind(unsigned target, unsigned name, bool sync) {
+    unsigned *a = record(OP_BindBuffer, 0)->arg;
+    a[0] = target;
+    a[1] = name;
+    if (!sync)
+        return true;
+    submit();
+    return !channel->failure;
+}
+
 void glBindBuffer(unsigned target, unsigned id) {
     GL_GUARD;
     struct client_context *c = active_context;
-    if (!c || (target != GL_ARRAY_BUFFER && target != GL_ELEMENT_ARRAY_BUFFER)) {
-        unsigned *a = record(OP_BindBuffer, 0)->arg;
-        a[0] = target;
-        a[1] = id;
-        return;
-    }
-    struct client_group *g = group_of(c->group);
-    if (!id) {
-        if (target == GL_ARRAY_BUFFER)
-            c->vertex_buffer = 0;
-        else
-            c->index_buffer = 0;
-        if (g)
-            buffer_gc(g);
-        unsigned *a = record(OP_BindBuffer, 0)->arg;
-        a[0] = target;
-        a[1] = 0;
-        return;
-    }
-    if (!g) {
+    if (!c)
+        issue_bind(target, id, false);
+    else if (!fgl_bind(arrays, c->token, target, id, client_fault_point("client-bind-buffer"), issue_bind))
         record_client_error(GL_OUT_OF_MEMORY);
-        return;
-    }
-    int created = 0;
-    struct buffer_shadow *b = buffer_by_name(g, id, 0);
-    if (!b) {
-        b = buffer_by_name(g, id, 1);
-        if (!b) {
-            record_client_error(GL_OUT_OF_MEMORY);
-            return;
-        }
-        created = 1;
-    }
-    unsigned token = b->token;
-    unsigned *a = record(OP_BindBuffer, 0)->arg;
-    a[0] = target;
-    a[1] = id;
-    submit();
-    if (channel->failure) {
-        if (created)
-            buffer_remove_if_empty(group_of(c->group), token);
-        return;
-    }
-    if (target == GL_ARRAY_BUFFER)
-        c->vertex_buffer = token;
-    else
-        c->index_buffer = token;
-    buffer_gc(group_of(c->group));
 }
 
 static void deleted_buffers(int count, const unsigned *ids) {
     struct client_context *c = active_context;
-    if (!c)
-        return;
-    struct client_group *g = group_of(c->group);
-    if (!g)
-        return;
-    for (int i = 0; i < count; ++i) {
-        unsigned name = ids[i];
-        if (!name)
-            continue;
-        struct buffer_shadow *b = buffer_by_name(g, name, 0);
-        if (!b)
-            continue;
-        unsigned token = b->token;
-        b->named = 0;
-        if (c->vertex_buffer == token)
-            c->vertex_buffer = 0;
-        if (c->index_buffer == token)
-            c->index_buffer = 0;
-        for (unsigned k = 0; k < GL_ATTRS; ++k)
-            if (c->attrib[k].buffer == token)
-                c->attrib[k].buffer = 0;
-    }
-    buffer_gc(g);
+    if (c)
+        for (int i = 0; i < count; ++i)
+            fgl_delete(arrays, c->token, ids[i]);
 }
 
 static void enable_array(unsigned index, int enabled) {
-    if (index >= GL_ATTRS || !active_context)
+    struct client_context *c = active_context;
+    if (!c || !fgl_enable(arrays, c->token, index, enabled))
         invalid(OP_EnableVertexAttribArray);
-    active_context->attrib[index].enabled = enabled;
 }
 
 static void pixel_store(unsigned name, unsigned alignment) {
@@ -856,7 +673,7 @@ void glGetVertexAttribPointerv(unsigned index, unsigned pname, void **pointer) {
     GL_GUARD;
     if (index >= GL_ATTRS || pname != GL_VERTEX_ATTRIB_ARRAY_POINTER || !pointer || !active_context)
         invalid(OP_VertexAttribPointer);
-    *pointer = (void *)active_context->attrib[index].pointer;
+    *pointer = (void *)fgl_get_pointer(arrays, active_context->token, index);
 }
 
 void glGetTexParameterfv(unsigned target, unsigned pname, GLfloat *params) {
@@ -1033,72 +850,44 @@ void glShaderBinary(int n, const unsigned *shaders, unsigned binaryformat,
     memcpy((char *)(p + 1) + n * 4, binary, length);
 }
 
+static void emit_vertex(const struct fgl_vertex *v, unsigned required) {
+    struct gl_packet *p = send_data(OP_VertexAttribPointer, v->bytes, v->data);
+    memcpy(p->arg, v->arg, sizeof v->arg);
+#ifdef MOTION_CHECK
+    if (!v->arg[0] && required == 4 && v->arg[2] == GL_FLOAT && v->arg[1] == 2 &&
+        v->bytes == 8*sizeof(float))
+        motion_vertices(&quad, p + 1);
+#else
+    (void)required;
+#endif
+}
+
 void glVertexAttribPointer(unsigned i, int size, unsigned type, GLboolean normalized,
                            int stride, const void *pointer) {
     GL_GUARD;
-    if (i >= GL_ATTRS || size < 1 || size > 4 || !gl_component(type) ||
-        stride < 0 || stride > GL_VECTOR || !active_context)
-        invalid(OP_VertexAttribPointer);
     struct client_context *c = active_context;
-    struct client_attrib *a = &c->attrib[i];
-    a->buffer = c->vertex_buffer;
-    a->size = size;
-    a->type = type;
-    a->normalized = normalized;
-    a->stride = stride;
-    a->pointer = pointer;
-    struct client_group *g = group_of(c->group);
-    if (g)
-        buffer_gc(g);
-    unsigned *arg = record(OP_VertexAttribPointer, 0)->arg;
-    arg[0] = i;
-    arg[1] = a->size;
-    arg[2] = a->type;
-    arg[3] = a->normalized;
-    arg[4] = a->stride;
-    arg[5] = a->buffer ? GL_ATTRIB_VBO : GL_ATTRIB_CLIENT_META;
-    arg[6] = a->buffer ? (uintptr_t)pointer : 0;
+    struct fgl_format format = {(unsigned)size, type, normalized, (unsigned)stride};
+    if (!c || !fgl_pointer(arrays, c->token, i, format, pointer, emit_vertex))
+        invalid(OP_VertexAttribPointer);
 }
 
-static void vertices(unsigned count) {
+static void vertices(unsigned required) {
+    /* Pixmap uploads can call GL again. Finish them before borrowing the
+     * arrays to emit the draw's client-memory copies. */
     prepare_pixmaps();
-    if (!active_context)
-        return;
-    if (!count)
-        return;
-    for (unsigned i = 0; i < GL_ATTRS; ++i) {
-        struct client_attrib *a = &active_context->attrib[i];
-        if (!a->enabled || a->buffer)
-            continue;
-        unsigned size = a->size * gl_component(a->type);
-        unsigned step = a->stride ? a->stride : size;
-        uint64_t length = (uint64_t)(count - 1) * step + size;
-        if (!size || length > GL_VECTOR * 4)
-            invalid(OP_VertexAttribPointer);
-        struct gl_packet *p = send_data(OP_VertexAttribPointer, (unsigned)length, a->pointer);
-#ifdef MOTION_CHECK
-        if (!i && count == 4 && a->type == GL_FLOAT && a->size == 2 &&
-            length == 8*sizeof(float))
-            motion_vertices(&quad, p + 1);
-#endif
-        unsigned *arg = p->arg;
-        arg[0] = i;
-        arg[1] = a->size;
-        arg[2] = a->type;
-        arg[3] = a->normalized;
-        arg[4] = a->stride;
-        arg[5] = GL_ATTRIB_DATA;
-        arg[6] = 0;
-    }
+    struct client_context *c = active_context;
+    if (c && !fgl_vertices(arrays, c->token, required, emit_vertex))
+        invalid(OP_VertexAttribPointer);
 }
 
 void glDrawArrays(unsigned mode, int first, int count) {
     GL_GUARD;
     if (!count)
         return;
-    if (first < 0 || count < 0 || (unsigned)first > GL_VECTOR || (unsigned)count > GL_VECTOR)
+    unsigned required = fgl_arrays(first, count);
+    if (!required)
         invalid(OP_DrawArrays);
-    vertices((unsigned)first + (unsigned)count);
+    vertices(required);
     unsigned *a = record(OP_DrawArrays, 0)->arg;
     a[0] = mode;
     a[1] = first;
@@ -1109,126 +898,56 @@ void glDrawElements(unsigned mode, int count, unsigned type, const void *ptr) {
     GL_GUARD;
     if (!count)
         return;
-    if (count < 0 || (unsigned)count > GL_VECTOR ||
-        (type != GL_UNSIGNED_BYTE && type != GL_UNSIGNED_SHORT) || !active_context)
+    struct client_context *c = active_context;
+    if (!c)
         invalid(OP_DrawElements);
-    unsigned comp = gl_component(type);
-    if (!comp)
+    struct fgl_draw plan = fgl_elements(arrays, c->token, count, type, ptr);
+    if (!plan.required)
         invalid(OP_DrawElements);
-    struct gl_packet *p;
-    if (!active_context->index_buffer) {
-        if (!ptr)
-            invalid(OP_DrawElements);
-        unsigned required = 0;
-        for (int i = 0; i < count; ++i) {
-            unsigned idx = type == GL_UNSIGNED_SHORT ? ((const uint16_t *)ptr)[i] :
-                                                       ((const uint8_t *)ptr)[i];
-            if (idx >= required)
-                required = idx + 1;
-        }
-        if (required > GL_VECTOR)
-            invalid(OP_DrawElements);
-        vertices(required);
-        p = send_data(OP_DrawElements, (unsigned)count * comp, ptr);
-        p->arg[4] = required;
-    } else {
-        struct client_group *g = group_of(active_context->group);
-        struct buffer_shadow *b = buffer_of(g, active_context->index_buffer);
-        uintptr_t offset = (uintptr_t)ptr;
-        uint64_t bytes = (uint64_t)(unsigned)count * comp;
-        if (!b || !b->data || !comp || offset > b->size || bytes > b->size - offset)
-            invalid(OP_DrawElements);
-        unsigned required = 0;
-        const unsigned char *data = b->data + offset;
-        for (int i = 0; i < count; ++i) {
-            unsigned idx = type == GL_UNSIGNED_SHORT ? ((const uint16_t *)data)[i] :
-                                                       ((const uint8_t *)data)[i];
-            if (idx >= required)
-                required = idx + 1;
-        }
-        if (!required || required > GL_VECTOR)
-            invalid(OP_DrawElements);
-        vertices(required);
-        p = send_data(OP_DrawElements, 0, NULL);
-        p->arg[3] = (unsigned)offset;
-        p->arg[4] = required;
-    }
-    p->arg[0] = mode;
-    p->arg[1] = (unsigned)count;
-    p->arg[2] = type;
+    vertices(plan.required);
+    unsigned *a = send_data(OP_DrawElements, plan.bytes, ptr)->arg;
+    a[0] = mode;
+    a[1] = count;
+    a[2] = type;
+    a[3] = plan.offset;
+    a[4] = plan.required;
+}
+
+static bool issue_data(unsigned target, unsigned size, const void *data, unsigned usage,
+                       unsigned char *shadow) {
+    struct gl_packet *p = send_data(OP_BufferData, data ? size : 0, data);
+    p->arg[0] = target;
+    p->arg[1] = size;
+    p->arg[2] = usage;
+    if (!shadow)
+        return true;
+    if (p->bytes)
+        memcpy(shadow, p + 1, p->bytes);
+    submit();
+    return !channel->failure;
 }
 
 void glBufferData(unsigned target, GLsizeiptr n, const void *data, unsigned usage) {
     GL_GUARD;
     if (n < 0)
         invalid(OP_BufferData);
-    unsigned bytes = data ? (unsigned)n : 0;
-    if ((uint64_t)(unsigned)n > GL_BATCH || (data && !gl_record_size(bytes))) {
-        record_client_error(GL_OUT_OF_MEMORY);
-        return;
-    }
     struct client_context *c = active_context;
-    unsigned token = 0;
-    struct client_group *g = NULL;
-    struct buffer_shadow *b = NULL;
-    if (c && (target == GL_ARRAY_BUFFER || target == GL_ELEMENT_ARRAY_BUFFER)) {
-        token = target == GL_ARRAY_BUFFER ? c->vertex_buffer : c->index_buffer;
-        g = group_of(c->group);
-        b = buffer_of(g, token);
-    }
-    if (token && b) {
-        unsigned char *copy = NULL;
-        if (n > 0) {
-            copy = client_fault_point("client-buffer-data") ? NULL : malloc((size_t)n);
-            if (!copy) {
-                record_client_error(GL_OUT_OF_MEMORY);
-                return;
-            }
-            if (data)
-                memcpy(copy, data, (size_t)n);
-            else
-                memset(copy, 0, (size_t)n);
-        }
-        unsigned *a = send_data(OP_BufferData, bytes, data)->arg;
-        a[0] = target;
-        a[1] = (unsigned)n;
-        a[2] = usage;
-        submit();
-        if (channel->failure) {
-            free(copy);
-            return;
-        }
-        b = buffer_of(group_of(c->group), token);
-        if (b) {
-            free(b->data);
-            b->data = copy;
-            b->size = (unsigned)n;
-        } else {
-            free(copy);
-        }
-        return;
-    }
-    unsigned *a = send_data(OP_BufferData, bytes, data)->arg;
-    a[0] = target;
-    a[1] = (unsigned)n;
-    a[2] = usage;
+    if (!fgl_data(arrays, c ? c->token : 0, target, n, data, usage,
+                  client_fault_point("client-buffer-data"), issue_data))
+        record_client_error(GL_OUT_OF_MEMORY);
 }
 
 void glBufferSubData(unsigned target, GLintptr offset, GLsizeiptr n, const void *data) {
     GL_GUARD;
     if (n < 0 || offset < 0 || (n && !data))
         invalid(OP_BufferSubData);
-    unsigned *a = send_data(OP_BufferSubData, (unsigned)n, data)->arg;
-    a[0] = target;
-    a[1] = (unsigned)offset;
-    a[2] = (unsigned)n;
-    if (active_context && (target == GL_ARRAY_BUFFER || target == GL_ELEMENT_ARRAY_BUFFER)) {
-        unsigned token = target == GL_ARRAY_BUFFER ? active_context->vertex_buffer :
-                                                    active_context->index_buffer;
-        struct buffer_shadow *b = buffer_of(group_of(active_context->group), token);
-        if (b && b->data && (uint64_t)(unsigned)offset + (uint64_t)(unsigned)n <= b->size && n)
-            memcpy(b->data + offset, data, (size_t)n);
-    }
+    struct gl_packet *p = send_data(OP_BufferSubData, (unsigned)n, data);
+    p->arg[0] = target;
+    p->arg[1] = (unsigned)offset;
+    p->arg[2] = (unsigned)n;
+    struct client_context *c = active_context;
+    if (c && n)
+        fgl_sub_data(arrays, c->token, target, offset, n, p + 1);
 }
 
 void glShaderSource(unsigned shader, int n, const char *const *strings, const int *lengths) {

@@ -1,4 +1,4 @@
-"""Test the ARM32 EGL ownership model and its C callers without a phone or SDK."""
+"""Test ARM32 EGL and GLES client state and the C ABI without a phone or SDK."""
 from pathlib import Path
 import subprocess
 import sys
@@ -20,11 +20,13 @@ class EglObjects(unittest.TestCase):
 
     def test_client_abi(self):
         with tempfile.TemporaryDirectory() as tmp:
-            out = Path(tmp)/'client'
             lib = toolchain.rust_library(Path(tmp), 'egl', target=None)
-            subprocess.run(['cc', '-std=c11', '-Wall', '-Wextra', '-Werror',
-                            SRC/'tests/egl_objects.c', lib, '-o', out], check=True)
-            subprocess.run([out], check=True)
+            for name in ('egl_objects', 'gles_arrays'):
+                with self.subTest(name=name):
+                    out = Path(tmp)/name
+                    subprocess.run(['cc', '-std=c11', '-Wall', '-Wextra', '-Werror',
+                                    SRC/'tests'/f'{name}.c', lib, '-o', out], check=True)
+                    subprocess.run([out], check=True)
 
 
 if __name__ == '__main__':

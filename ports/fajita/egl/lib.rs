@@ -1,12 +1,21 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-//! Private ABI of both ARMv7 EGL adapters. See egl_objects.h.
+//! Private ABI of both ARMv7 adapters. See egl_objects.h and gles_arrays.h.
 #![cfg_attr(not(test), no_std)]
 #![deny(unsafe_op_in_unsafe_fn)]
 
+extern crate alloc;
+#[cfg(test)]
+mod array_tests;
+mod buffers;
+mod client;
 mod display;
+mod draw;
 mod images;
+#[cfg(not(test))]
+mod runtime;
 #[cfg(test)]
 mod tests;
+mod vertices;
 
 use display::{Binding, Changes, Display, Driver, LIMIT};
 use images::{Image, Texture, UNITS};
@@ -183,14 +192,4 @@ pub extern "C" fn fegl_image_defer(image: &mut Image) {
 #[unsafe(no_mangle)]
 pub extern "C" fn fegl_image_release(image: &mut Image, handle: bool) -> u32 {
     image.release(handle)
-}
-
-#[cfg(not(test))]
-#[panic_handler]
-fn panic(_: &core::panic::PanicInfo<'_>) -> ! {
-    unsafe extern "C" {
-        fn abort() -> !;
-    }
-    // SAFETY: only an internal invariant failure reaches libc abort.
-    unsafe { abort() }
 }
