@@ -1780,6 +1780,10 @@ static void *thread_exit_job(void *arg) {
         glClear(GL_COLOR_BUFFER_BIT);
         glReadPixels(8, 8, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, px);
         ok = pixel_eq(px, 51, 102, 153, 255) && glGetError() == GL_NO_ERROR;
+        /* Leave the last clear queued. The destructor must submit this
+         * thread's batch before another thread can reclaim the context. */
+        glClearColor(0.6f, 0.4f, 0.2f, 1.0f);
+        glClear(GL_COLOR_BUFFER_BIT);
     }
     /* Intentionally return without eglReleaseThread/destroy. */
     j->ok = ok;
@@ -1888,7 +1892,7 @@ static int test_threads_advanced(EGLDisplay d, EGLConfig config) {
     pthread_join(xt, NULL);
     ok = ok && exit_job.ok;
     ok = ok && eglMakeCurrent(d, exit_pb, exit_pb, exit_ctx);
-    ok = ok && read_rgba(8, 8, px) && pixel_eq(px, 51, 102, 153, 255);
+    ok = ok && read_rgba(8, 8, px) && pixel_eq(px, 153, 102, 51, 255);
     glClearColor(0.0f, 1.0f, 0.0f, 1.0f);
     glClear(GL_COLOR_BUFFER_BIT);
     ok = ok && read_rgba(8, 8, px) && pixel_eq(px, 0, 255, 0, 255);
@@ -3919,6 +3923,60 @@ static int test_pbuffer_destroy_fail(EGLDisplay d, EGLConfig config) {
     return ok;
 }
 
+/* Two independent contexts, two different live targets. A failed switch
+ * must leave both sides writable by their old owner until a real commit. */
+static int test_binding_rollback(EGLDisplay d, EGLConfig config) {
+    EGLContext a = make_context(d, config, EGL_NO_CONTEXT);
+    EGLContext b = make_context(d, config, EGL_NO_CONTEXT);
+    EGLSurface p = make_pbuffer(d, config, 13, 9);
+    EGLSurface q = make_pbuffer(d, config, 8, 6);
+    EGLSurface empty = make_pbuffer(d, config, 5, 4);
+    unsigned char px[4];
+    if (!a || !b || !p || !q || !empty || !eglMakeCurrent(d, p, p, a))
+        return 0;
+    glClearColor(1, 0, 0, 1);
+    glClear(GL_COLOR_BUFFER_BIT);
+    if (!read_rgba(2, 2, px) || !pixel_eq(px, 255, 0, 0, 255) ||
+        !eglMakeCurrent(d, q, q, a))
+        return 0;
+    glClearColor(0, 1, 0, 1);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glScissor(1, 2, 3, 4);
+    if (!eglMakeCurrent(d, p, q, a) || eglGetError() != EGL_SUCCESS)
+        return 0;
+    for (int i = 0; i < 2; ++i) {
+        /* The empty draw side needs no upload. Fail during the read upload,
+         * then after both foreign targets have been prepared. */
+        const char *point = i ? "make-current-targets" : "pbuffer-upload-depth";
+        fault_file(point, 1);
+        EGLBoolean made = i ? eglMakeCurrent(d, q, p, b) : eglMakeCurrent(d, empty, q, b);
+        EGLint error = eglGetError();
+        fault_file(point, 0);
+        GLint box[4] = {0};
+        glGetIntegerv(GL_SCISSOR_BOX, box);
+        if (made || error != EGL_BAD_ALLOC || eglGetCurrentContext() != a ||
+            eglGetCurrentSurface(EGL_DRAW) != p || eglGetCurrentSurface(EGL_READ) != q ||
+            !viewport_is(13, 9) || box[0] != 1 || box[1] != 2 || box[2] != 3 || box[3] != 4 ||
+            !read_rgba(2, 2, px) || !pixel_eq(px, 0, 255, 0, 255) || glGetError() != GL_NO_ERROR)
+            return 0;
+    }
+    /* A snapshot taken before this write must not win on retry. */
+    glClearColor(0, 0, 1, 1);
+    glClear(GL_COLOR_BUFFER_BIT);
+    fault_file("pbuffer-shadow-color", 1);
+    EGLBoolean reversed = eglMakeCurrent(d, q, p, a);
+    fault_file("pbuffer-shadow-color", 0);
+    if (!reversed || !read_rgba(2, 2, px) || !pixel_eq(px, 0, 0, 255, 255) ||
+        !eglMakeCurrent(d, p, q, b) || !viewport_is(13, 9) ||
+        !read_rgba(2, 2, px) || !pixel_eq(px, 0, 255, 0, 255) ||
+        !eglMakeCurrent(d, q, p, b) || !read_rgba(2, 2, px) || !pixel_eq(px, 0, 0, 255, 255) ||
+        glGetError() != GL_NO_ERROR || eglGetError() != EGL_SUCCESS)
+        return 0;
+    return eglMakeCurrent(d, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT) &&
+           eglDestroySurface(d, p) && eglDestroySurface(d, q) && eglDestroySurface(d, empty) &&
+           eglDestroyContext(d, a) && eglDestroyContext(d, b);
+}
+
 static int test_delayed_lifecycle(EGLDisplay d, EGLConfig config) {
     int ok = 1;
     unsigned char px[4];
@@ -4688,7 +4746,7 @@ int main(int argc, char **argv) {
     screen_ready(ok);
     ok = eglMakeCurrent(egld, surface, surface, ctx);
     screen_ready(ok);
-    printf("APPGLTEST contexts=ok\n");
+    printf("APPGLTEST contexts=ok exit_flush=1\n");
     fflush(stdout);
     stage = 16;
     ok = test_surfaces_advanced(dpy, root, egld, config) &&
@@ -4702,13 +4760,14 @@ int main(int argc, char **argv) {
          test_pbuffer_depth_stencil(egld, config) &&
          test_alloc_recovery(dpy, root, egld, config) &&
          test_object_gc(egld, config) &&
-         test_pbuffer_destroy_fail(egld, config);
+         test_pbuffer_destroy_fail(egld, config) &&
+         test_binding_rollback(egld, config);
     if (!ok)
         printf("APPGLTEST surfaces_failed\n");
     screen_ready(ok);
     ok = eglMakeCurrent(egld, surface, surface, ctx);
     screen_ready(ok);
-    printf("APPGLTEST surfaces=ok\n");
+    printf("APPGLTEST surfaces=ok pair_rollback=2\n");
     fflush(stdout);
     /* Refresh the final frame before closing the private renderer. */
     draw_final(prog, vbo, tex, color, tint_loc, tex_loc);

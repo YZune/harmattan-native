@@ -2,10 +2,12 @@
 use super::objects::{ContextId, Error, Failure, Kind::*, Store};
 use std::collections::HashMap;
 
+#[path = "display_tests.rs"]
+mod display;
 #[path = "image_tests.rs"]
 mod images;
 #[path = "pbuffer_tests.rs"]
-mod pbuffers;
+pub(crate) mod pbuffers;
 #[path = "pixel_tests.rs"]
 mod pixels;
 #[path = "uniform_tests.rs"]

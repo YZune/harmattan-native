@@ -5,6 +5,8 @@
 
 #[path = "buffers.rs"]
 mod buffers;
+#[path = "display.rs"]
+pub mod display;
 #[path = "images.rs"]
 pub mod images;
 #[path = "pbuffers.rs"]
@@ -267,6 +269,7 @@ struct Unit {
 
 struct Context {
     id: ContextId,
+    binding: display::Binding,
     units: Vec<Unit>,
     buffers: buffers::Bindings,
     arrays: vertices::Arrays,
@@ -278,6 +281,14 @@ struct Context {
 }
 
 impl Context {
+    fn bound_fbo(&self) -> Option<(u32, u32)> {
+        let n = self.current?;
+        Some((
+            n.0.get(),
+            self.framebuffers.lookup(n)?.state.real()?.0.get(),
+        ))
+    }
+
     fn holds(&self, object: Attachment) -> bool {
         let bound = match object {
             Attachment::Texture(r) => self.units.iter().any(|u| u.texture == r),
@@ -343,6 +354,7 @@ impl Group {
 pub struct Store {
     groups: Vec<Group>,
     last_group: u32,
+    display: display::Display,
     images: images::Images,
     surfaces: Vec<pbuffers::Surface>,
     private_names: pbuffers::Names,
@@ -356,6 +368,7 @@ impl Store {
         Self {
             groups: Vec::new(),
             last_group: 0,
+            display: display::Display::default(),
             images: images::Images::new(),
             surfaces: Vec::new(),
             private_names: pbuffers::Names::default(),
@@ -382,12 +395,23 @@ impl Store {
             .ok_or(Error::Invalid)
     }
 
+    #[cfg(test)]
     pub fn open(&mut self, id: ContextId, share: ContextId) -> Result<u32> {
+        self.open_in(id, share, self.free_context()?)
+    }
+
+    fn open_in(
+        &mut self,
+        id: ContextId,
+        share: ContextId,
+        binding: display::Binding,
+    ) -> Result<u32> {
         if id.0 == 0 || self.locate(id).is_ok() {
             return Err(Error::Invalid);
         }
         let ctx = Context {
             id,
+            binding,
             units: Vec::new(),
             buffers: Default::default(),
             arrays: Default::default(),
@@ -567,9 +591,7 @@ impl Store {
 
     pub fn current(&self, id: ContextId) -> Option<(u32, u32)> {
         let (i, j) = self.locate(id).ok()?;
-        let c = &self.groups[i].contexts[j];
-        let n = c.current?;
-        Some((n.0.get(), c.framebuffers.lookup(n)?.state.real()?.0.get()))
+        self.groups[i].contexts[j].bound_fbo()
     }
 
     pub fn real(&self, id: ContextId, kind: Kind, name: u32) -> Option<u32> {

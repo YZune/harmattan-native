@@ -1,36 +1,42 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //! A fake GPU with independently mutable color and packed depth/stencil.
-use super::{A, B, C, NONE, allocation::fail_after, setup};
+use super::{NONE, allocation::fail_after, display::NativeState};
+use crate::objects::display::Native;
 use crate::objects::{ContextId, Store, pbuffers::*};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 
-const P: SurfaceId = SurfaceId(10);
-const Q: SurfaceId = SurfaceId(20);
+const A: ContextId = ContextId(1);
+const B: ContextId = ContextId(2);
+const C: ContextId = ContextId(3);
+const P: SurfaceId = SurfaceId(1);
+const Q: SurfaceId = SurfaceId(2);
 
 #[derive(Default)]
-pub(super) struct Gpu {
+pub(crate) struct Gpu {
+    pub(super) egl: NativeState,
+    pub(super) fail_load: Cell<u32>,
     // The texture pair and FBO lifetimes are deliberately independent.
     pairs: RefCell<HashMap<u32, (u32, [u8; 2])>>,
     fbos: RefCell<HashMap<u32, (u32, u32)>>,
-    fail_read: Cell<u32>,
+    pub(super) fail_read: Cell<u32>,
     fail_upload: Cell<bool>,
-    reads: Cell<u32>,
-    loads: Cell<u32>,
+    pub(super) reads: Cell<u32>,
+    pub(super) loads: Cell<u32>,
     temporary: Cell<u32>,
 }
 
 impl Gpu {
-    fn paint(&self, fbo: u32, pixels: [u8; 2]) {
+    pub(super) fn paint(&self, fbo: u32, pixels: [u8; 2]) {
         let color = self.fbos.borrow()[&fbo].1;
         self.pairs.borrow_mut().get_mut(&color).unwrap().1 = pixels;
     }
 
-    fn pixels(&self, fbo: u32) -> [u8; 2] {
+    pub(super) fn pixels(&self, fbo: u32) -> [u8; 2] {
         self.pairs.borrow()[&self.fbos.borrow()[&fbo].1].1
     }
 
-    fn counts(&self) -> (usize, usize) {
+    pub(super) fn counts(&self) -> (usize, usize) {
         (self.pairs.borrow().len(), self.fbos.borrow().len())
     }
 }
@@ -46,7 +52,7 @@ impl Driver for Gpu {
             assert!(!self.fbos.borrow().contains_key(&t.fbo));
             self.temporary.set(self.temporary.get() + 1);
         } else {
-            assert_eq!(self.fbos.borrow()[&t.fbo], (t.context, t.color));
+            assert_eq!(self.fbos.borrow()[&t.fbo], (t.owner.context, t.color));
         }
         let (depth, pixels) = self.pairs.borrow()[&t.color];
         assert_eq!(depth, t.depth);
@@ -72,11 +78,11 @@ impl Driver for Gpu {
             assert!(
                 self.fbos
                     .borrow_mut()
-                    .insert(t.fbo, (t.context, t.color))
+                    .insert(t.fbo, (t.owner.context, t.color))
                     .is_none()
             );
         }
-        assert_eq!(self.fbos.borrow()[&t.fbo], (t.context, t.color));
+        assert_eq!(self.fbos.borrow()[&t.fbo], (t.owner.context, t.color));
         if let Some(data) = data {
             assert_eq!(data.color.len(), (t.width * t.height * 4) as usize);
             assert_eq!(data.depth.len(), data.color.len());
@@ -84,7 +90,7 @@ impl Driver for Gpu {
             assert!(data.depth.iter().all(|&b| b == data.depth[0]));
             pixels[0] = data.color[0];
         }
-        if self.fail_upload.replace(false) {
+        if self.fail_upload.replace(false) || self.fail_load.get() == self.loads.get() {
             return Err(Error::Allocation);
         }
         if let Some(data) = data {
@@ -93,9 +99,9 @@ impl Driver for Gpu {
         Ok(())
     }
 
-    fn release(&self, ctx: ContextId, fbo: u32, color: u32, depth: u32) {
+    fn release(&self, ctx: Native, fbo: u32, color: u32, depth: u32) {
         if fbo != 0 {
-            assert_eq!(self.fbos.borrow_mut().remove(&fbo).unwrap().0, ctx.0);
+            assert_eq!(self.fbos.borrow_mut().remove(&fbo).unwrap().0, ctx.context);
         }
         if color != 0 {
             assert!(!self.fbos.borrow().values().any(|t| t.1 == color));
@@ -106,11 +112,27 @@ impl Driver for Gpu {
     }
 }
 
+impl Store {
+    fn pbuffer_target(&mut self, ctx: ContextId, id: SurfaceId, gpu: &Gpu) -> Result<u32> {
+        self.make_current(ctx, id, id, gpu)?;
+        Ok(self.target(ctx, false, true).unwrap())
+    }
+}
+
+fn setup() -> (Store, Gpu) {
+    let mut s = Store::new();
+    let gpu = Gpu::default();
+    for (id, share) in [(A, NONE), (B, A), (C, NONE)] {
+        assert_eq!(s.create_context(share, &gpu).unwrap().0, id);
+    }
+    (s, gpu)
+}
+
 fn scene() -> (Store, Gpu) {
-    let mut s = setup();
-    s.create_pbuffer(P, 37, 23).unwrap();
-    s.create_pbuffer(Q, 8, 4).unwrap();
-    (s, Gpu::default())
+    let (mut s, gpu) = setup();
+    assert_eq!(s.create_surface(37, 23, false, &gpu), Ok(P));
+    assert_eq!(s.create_surface(8, 4, false, &gpu), Ok(Q));
+    (s, gpu)
 }
 
 #[test]
@@ -135,10 +157,14 @@ fn surface_bounds_closed_handles_and_group_identity() {
         Err(Error::Allocation)
     );
     assert_eq!(s.create_pbuffer(P, 1, 1), Err(Error::BadSurface));
-    assert_eq!(s.pbuffer_target(NONE, P, &gpu), Err(Error::BadContext));
-    s.destroy_pbuffer(P, &gpu).unwrap();
+    assert_eq!(
+        s.pbuffer_target(ContextId(99), P, &gpu),
+        Err(Error::BadContext)
+    );
+    assert_eq!(s.pbuffer_target(NONE, P, &gpu), Err(Error::BadSurface));
+    s.destroy_surface(P, &gpu).unwrap();
     assert_eq!(s.pbuffer_target(A, P, &gpu), Err(Error::BadSurface));
-    assert_eq!(s.destroy_pbuffer(P, &gpu), Err(Error::BadSurface));
+    assert_eq!(s.destroy_surface(P, &gpu), Err(Error::BadSurface));
     s.create_pbuffer(SurfaceId(33), 1, 1).unwrap();
 }
 
@@ -156,20 +182,20 @@ fn shared_textures_private_fbos_and_independent_read_surface() {
     assert_ne!(a, b);
     assert_eq!(gpu.pixels(b), [11, 22]);
     assert_eq!(gpu.counts(), (1, 2));
-    s.retire_pbuffer(B, P, &gpu).unwrap();
+    assert_eq!(s.pbuffer_target(B, P, &gpu), Ok(b));
     assert_eq!(s.pbuffer_target(A, P, &gpu), Ok(a));
     assert_eq!((gpu.reads.get(), gpu.loads.get()), (0, 3));
     let q = s.pbuffer_target(B, Q, &gpu).unwrap();
     gpu.paint(q, [33, 44]);
-    s.close(B, false, &gpu, |_| unreachable!()).unwrap();
+    s.destroy_context(B, false, &gpu).unwrap();
     assert_eq!(gpu.counts(), (2, 1));
     assert_eq!(gpu.reads.get(), 0);
-    s.close(A, false, &gpu, |_| unreachable!()).unwrap();
+    s.destroy_context(A, false, &gpu).unwrap();
     assert_eq!((gpu.reads.get(), gpu.temporary.get()), (2, 1));
     assert_eq!(gpu.counts(), (0, 0));
     assert_eq!(gpu.pixels(s.pbuffer_target(C, Q, &gpu).unwrap()), [33, 44]);
     assert_eq!(gpu.pixels(s.pbuffer_target(C, P, &gpu).unwrap()), [11, 22]);
-    s.destroy_pbuffer(P, &gpu).unwrap();
+    s.destroy_surface(P, &gpu).unwrap();
     s.close(C, true, &gpu, |_| unreachable!()).unwrap();
     assert_eq!(gpu.counts(), (0, 0));
     assert_eq!(gpu.reads.get(), 2);
@@ -185,7 +211,7 @@ fn failed_second_capture_preserves_entire_group_and_buffers() {
     gpu.paint(q, [3, 4]);
     gpu.fail_read.set(2);
     assert_eq!(
-        s.close(C, false, &gpu, |_| unreachable!()),
+        s.destroy_context(C, false, &gpu),
         Err(Error::Native(0x300e))
     );
     assert_eq!(s.bound(C, 16), Some(99));
@@ -195,9 +221,8 @@ fn failed_second_capture_preserves_entire_group_and_buffers() {
     assert_eq!(s.pbuffer_target(C, Q, &gpu), Ok(q));
     assert_eq!(gpu.loads.get(), 2);
     gpu.paint(p, [5, 6]);
-    let mut released = Vec::new();
-    s.close(C, false, &gpu, |r| released.push(r)).unwrap();
-    assert_eq!(released, [99]);
+    s.destroy_context(C, false, &gpu).unwrap();
+    assert_eq!(gpu.egl.released.get(), 99);
     assert_eq!(gpu.reads.get(), 4);
     assert_eq!(gpu.pixels(s.pbuffer_target(A, P, &gpu).unwrap()), [5, 6]);
     assert_eq!(gpu.pixels(s.pbuffer_target(A, Q, &gpu).unwrap()), [3, 4]);
@@ -216,22 +241,21 @@ fn partial_upload_never_replaces_authoritative_pair() {
         assert_eq!(gpu.counts(), expected);
         let reads = gpu.reads.get();
         let f = s.pbuffer_target(dest, P, &gpu).unwrap();
-        assert_eq!(gpu.reads.get(), reads);
+        assert_eq!(gpu.reads.get(), reads + 1);
         assert_eq!(gpu.loads.get(), loads + 2);
         assert_eq!(gpu.pixels(f), pixels);
         // On reuse a partial load would mix new color with stale depth.
         pixels = [pixels[0] + 1, pixels[1] + 1];
         gpu.paint(f, pixels);
     }
-    s.destroy_pbuffer(P, &gpu).unwrap();
+    s.destroy_surface(P, &gpu).unwrap();
     assert_eq!(gpu.counts(), (0, 0));
 }
 
 #[test]
 fn real_allocation_failures_leave_no_half_pair() {
     for n in 0..2 {
-        let mut s = setup();
-        let gpu = Gpu::default();
+        let (mut s, gpu) = setup();
         assert_eq!(
             fail_after(0, || s.create_pbuffer(P, 1, 1)),
             Err(Error::Allocation)
@@ -245,7 +269,7 @@ fn real_allocation_failures_leave_no_half_pair() {
         let a = s.pbuffer_target(A, P, &gpu).unwrap();
         gpu.paint(a, [88, 44]);
         assert_eq!(
-            fail_after(n, || s.retire_pbuffer(C, P, &gpu)),
+            fail_after(n, || s.pbuffer_target(C, P, &gpu)),
             Err(Error::Allocation)
         );
         assert_eq!(gpu.reads.get(), 0);
@@ -257,37 +281,33 @@ fn real_allocation_failures_leave_no_half_pair() {
 #[test]
 fn alternating_owners_preserve_each_surface_and_release_exactly_once() {
     let (mut s, gpu) = scene();
+    let mut contexts = [A, B, C];
+    let mut surfaces = [P, Q];
     let mut state = 1701_u32;
     let mut expected = [[0; 2]; 2];
     for step in 0..10000 {
         state = state.wrapping_mul(1664525).wrapping_add(1013904223);
-        let ctx = [A, B, C][(state >> 16) as usize % 3];
+        let i = (state >> 16) as usize % 3;
+        let ctx = contexts[i];
         let k = (state >> 31) as usize;
-        let id = [P, Q][k];
+        let id = surfaces[k];
         let f = s.pbuffer_target(ctx, id, &gpu).unwrap();
         assert_eq!(gpu.pixels(f), expected[k], "step {step}");
         expected[k] = [state as u8, (state >> 8) as u8];
         gpu.paint(f, expected[k]);
         if step % 43 == 0 {
-            s.close(ctx, false, &gpu, |_| unreachable!()).unwrap();
-            s.open(
-                ctx,
-                match ctx {
-                    A => B,
-                    B => A,
-                    _ => NONE,
-                },
-            )
-            .unwrap();
+            s.destroy_context(ctx, false, &gpu).unwrap();
+            let share = if i == 2 { NONE } else { contexts[1 - i] };
+            contexts[i] = s.create_context(share, &gpu).unwrap().0;
         }
         if step % 113 == 0 {
-            s.destroy_pbuffer(id, &gpu).unwrap();
-            s.create_pbuffer(id, 4, 3).unwrap();
+            s.destroy_surface(id, &gpu).unwrap();
+            surfaces[k] = s.create_surface(4, 3, false, &gpu).unwrap();
             expected[k] = [0; 2];
         }
     }
-    for id in [A, B, C] {
-        s.close(id, false, &gpu, |_| unreachable!()).unwrap();
+    for id in contexts {
+        s.destroy_context(id, false, &gpu).unwrap();
     }
     assert_eq!(gpu.counts(), (0, 0));
 }

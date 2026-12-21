@@ -359,6 +359,8 @@ Home 通过原版 [mail.desktop](launcher.py) 在「信息」和「日历」之�
 
 [uniform 检查](gles.zh-CN.md#第六阶段-uniform-查询)覆盖浮点和整数回读。候选名称分配失败时须保留输出缓冲区原值，随后在同一工作进程中立即重试成功。
 
+[EGL 绑定检查](gles.zh-CN.md#上下文与表面)要求一条线程未调用 `eglReleaseThread` 就退出后，另一条线程能读到它最后一次排队清屏的结果。绘制与读取目标分开时，分别在第二个目标上传期间和最后绑定前中断切换。两次失败都须保留原来的绑定、视口、裁剪框和像素。核验器在相应阶段分别检查 `exit_flush=1` 和 `pair_rollback=2`。
+
 同一次 AppGL 启动还运行链接到合成器适配库的第二个 [ARM32 图像测试程序](tests/egl_image_test.c)，覆盖 [EGL 图像生命周期](gles.zh-CN.md#第五阶段-egl-图像)，并复核像素传输。独立的应用适配库仍不提供 EGL 图像扩展。
 
 2026 年 12 月 18 日，两轮干净的配对 RAM 回放通过了应用级 GLES 专项和 `verify.py --capture --require-hardware --probe appgl`。每轮收到 6 张截图，分别在 96 和 95 秒后到达 fastboot，仍使用 A 槽且 A/B 状态未变；截取的页面匹配同一固定哈希。脚本启动和显示回读不能确认实际屏幕可见性、触控或长期应用兼容性。

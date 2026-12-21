@@ -265,6 +265,57 @@ class AppGLTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             appgles.check_flow(new, pixels=True, uniforms=True)
 
+    def test_binding_rollback_matches_both_binaries_and_the_surface_phase(self):
+        files = {'bin/xbridge': b'WM appgl=', 'init': b'/run/appgl-viewed',
+                 'bin/egl-image-test': b'\x7fELF\x01 EGLIMGTEST result=ok restore=1 pixels=1 lifetime=1'}
+        tree = SimpleNamespace(rows=files, resolve=files.__getitem__)
+        meta = dict(probe='appgl', hardware=dict(desktop=True), appgl_pixels=True,
+                    appgl_images=True, appgl_uniforms=True)
+        client = (b'\x7fELF\x01 libGLESv2.so APPGLTEST result=ok pvrtc uniform-candidate\0'
+                  b'APPGLTEST uniform=ok candidate_oom=2\n\0')
+        fault = b'make-current-targets\0'
+        context = b'APPGLTEST contexts=ok exit_flush=1\n\0'
+        surfaces = b'APPGLTEST surfaces=ok pair_rollback=2\0'
+        receipt = context+surfaces
+        for client_fault in (b'', fault):
+            for proof in (b'', receipt):
+                files['bin/appgl-test'] = client+client_fault+proof
+                for worker_fault in (b'', fault):
+                    files['bin/gles-worker'] = b'uniform-candidate\0'+worker_fault
+                    for flag in ({}, {'appgl_bindings': True}):
+                        if bool(proof) == bool(client_fault) == bool(worker_fault) == bool(flag):
+                            appgles.verify(tree, meta | flag, None)
+                        else:
+                            with self.assertRaisesRegex(ValueError, 'EGL binding'):
+                                appgles.verify(tree, meta | flag, None)
+        for flag in (False, 1, 'true'):
+            with self.assertRaises(ValueError):
+                appgles.verify(tree, dict(meta, appgl_bindings=flag), None)
+        with self.assertRaises(ValueError):
+            appgles.verify(tree, dict(meta, appgl_bindings=True, probe='raster'), None)
+        for bad in (context, surfaces, receipt.replace(b'=2', b'=20'), receipt.replace(b'=1', b'=10')):
+            files['bin/appgl-test'] = client+fault+bad
+            with self.assertRaisesRegex(ValueError, 'EGL binding'):
+                appgles.verify(tree, dict(meta, appgl_bindings=True), None)
+
+        old = self.flow_text().replace('EGLIMG EGLIMGTEST', 'EGLIMG EGL live_pixmap=1\nEGLIMG EGLIMGTEST')
+        old = old.replace('slots=63 restore=1', 'slots=63 restore=1 pixels=1 lifetime=1')
+        old = old.replace('uniform=ok', 'uniform=ok candidate_oom=2')
+        new = old.replace('contexts=ok', 'contexts=ok exit_flush=1')
+        new = new.replace('surfaces=ok', 'surfaces=ok pair_rollback=2')
+        flags = dict(pixels=True, images=True, uniforms=True)
+        self.assertEqual(appgles.check_flow(new, **flags, bindings=True), dict(appgl=41))
+        for bad in (old, new.replace(' exit_flush=1', ''), new.replace('exit_flush=1', 'exit_flush=0'),
+                    new.replace('pair_rollback=2', 'pair_rollback=1'),
+                    new.replace('pair_rollback=2', 'pair_rollback=2 pair_rollback=2'),
+                    new.replace('surfaces=ok pair_rollback=2', 'pbuffer_destroy_fail=ok')):
+            with self.assertRaises(ValueError):
+                appgles.check_flow(bad, **flags, bindings=True)
+        with self.assertRaises(ValueError):
+            appgles.check_flow(new, **flags)
+        with self.assertRaises(ValueError):
+            appgles.check_flow(new, pixels=True, images=True, bindings=True)
+
     def test_gles_api_covers_application_entry_points(self):
         with tempfile.TemporaryDirectory() as tmp:
             gles_api.generate(tmp)

@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 import struct
 import subprocess
+import sys
 import tempfile
 import performance
 import workload
@@ -479,21 +480,32 @@ def compare_retail(meta, rootfs):
         late = retail_ui.DESKTOP_FILES if meta['hardware'].get('desktop') else retail_ui.LATE
     entries = meta['entries'] | late | meta.get('system_files', {})
     commands = []
-    for i, (name, info) in enumerate(rows):
+    for name, info in rows:
         origin = info['source']
         require(origin.startswith('/') and valid_name(origin[1:]) and
                 valid_name(name) and entries[name]['sha256'] == info['sha256'],
                 'invalid original source '+name)
-        commands.append(f'dump "{origin}" {i}\n')
-    # Numeric host filenames avoid case-folding, alias and quoting issues.
-    with tempfile.TemporaryDirectory() as tmp:
-        subprocess.run([os.environ.get('HARMATTAN_DEBUGFS', 'debugfs'), '-f', '-', rootfs],
-                       input=''.join(commands).encode('utf-8'), stdout=subprocess.DEVNULL,
-                       stderr=subprocess.PIPE, cwd=tmp, timeout=180, check=True)
-        for i, (name, info) in enumerate(rows):
-            file = Path(tmp)/str(i)
-            require(file.is_file() and file.stat().st_size == entries[name]['size'] and
-                    file_sha(file) == info['sha256'], 'factory contents mismatch '+name)
+        size = entries[name]['size']
+        require(type(size) is int and size >= 0, 'invalid original size '+name)
+        commands.append(f'cat "{origin}"\n'.encode('ascii'))
+    # One seekable file avoids thousands of host file creations. Read each
+    # echoed command at its exact offset. Binary contents can include the echo.
+    with tempfile.TemporaryFile() as stream:
+        result = subprocess.run([os.environ.get('HARMATTAN_DEBUGFS', 'debugfs'), '-f', '-', rootfs],
+                                input=b''.join(commands), stdout=stream,
+                                stderr=subprocess.PIPE, timeout=180, check=True)
+        # debugfs can exit successfully after a failed lookup. Without this
+        # check a missing empty file could be mistaken for a successful cat.
+        require(re.fullmatch(rb'debugfs [0-9][^\r\n]*\n', result.stderr),
+                'factory extraction failed')
+        length = stream.tell()
+        stream.seek(0)
+        for (name, info), command in zip(rows, commands, strict=True):
+            echo = b'debugfs: '+command
+            size = entries[name]['size']
+            require(stream.read(len(echo)) == echo and size <= length-stream.tell() and
+                    sha(stream.read(size)) == info['sha256'], 'factory contents mismatch '+name)
+        require(not stream.read(1), 'trailing factory contents')
     return len(rows)
 
 
@@ -535,9 +547,16 @@ def reverse_rgb(data, *, double=False):
 
 
 def fnv32(rgb):
+    # X11 hashes one 0x00RRGGBB word per pixel. Pack all three channels
+    # with strided copies so the inner loop needs no per-pixel unpacking.
+    require(len(rgb) % 3 == 0, 'incomplete RGB pixel')
+    packed = bytearray(len(rgb)//3*4)
+    offsets = (2, 1, 0) if sys.byteorder == 'little' else (1, 2, 3)
+    for channel, offset in enumerate(offsets):
+        packed[offset::4] = rgb[channel::3]
     h = 2166136261
-    for r, g, b in struct.iter_unpack('BBB', rgb):
-        h = ((h ^ (r<<16 | g<<8 | b))*16777619) & 0xffffffff
+    for word in memoryview(packed).cast('I'):
+        h = ((h ^ word)*16777619) & 0xffffffff
     return f'{h:08x}'
 
 

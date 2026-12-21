@@ -3,6 +3,7 @@
 //! context owns its own FBO, and only one copy of the surface is authoritative.
 #![forbid(unsafe_code)]
 
+use super::display::{self, Activation, Binding, Endpoint, Native};
 use super::{ContextId, Group, GroupId, Store, reserve};
 use alloc::vec::Vec;
 
@@ -15,7 +16,7 @@ fn plane_bytes(width: u32, height: u32) -> Result<usize> {
     Ok((width * height * 4) as usize)
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SurfaceId(pub u32);
 
 #[derive(Debug, PartialEq, Eq)]
@@ -31,7 +32,7 @@ pub type Result<T> = core::result::Result<T, Error>;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(C)]
 pub struct Target {
-    pub context: u32,
+    pub owner: Native,
     pub width: u32,
     pub height: u32,
     pub color: u32,
@@ -66,17 +67,18 @@ pub trait Driver {
         new_fbo: bool,
         pixels: Option<&Planes>,
     ) -> Result<()>;
-    fn release(&self, context: ContextId, fbo: u32, color: u32, depth: u32);
+    fn release(&self, owner: Native, fbo: u32, color: u32, depth: u32);
 }
 
 enum Pixels {
+    Window(u32),
     Empty,
     Rendered(GroupId),
     Saved(Planes),
 }
 
 pub(super) struct Surface {
-    id: SurfaceId,
+    pub(super) id: SurfaceId,
     width: u32,
     height: u32,
     pixels: Pixels,
@@ -130,9 +132,16 @@ impl Names {
 }
 
 impl Surface {
-    fn target(&self, context: ContextId, backing: Backing, fbo: u32) -> Target {
+    pub(super) fn window(&self) -> u32 {
+        match self.pixels {
+            Pixels::Window(slot) => slot,
+            _ => 0,
+        }
+    }
+
+    fn target(&self, owner: Native, backing: Backing, fbo: u32) -> Target {
         Target {
-            context: context.0,
+            owner,
             width: self.width,
             height: self.height,
             color: backing.color,
@@ -167,7 +176,7 @@ impl Surface {
             depth: allocate(true)?,
         };
         driver.capture(
-            self.target(ctx.id, *backing, name),
+            self.target(ctx.native(), *backing, name),
             fbo.is_none(),
             &mut planes,
         )?;
@@ -180,16 +189,53 @@ impl Store {
         self.private_names.0
     }
 
-    pub fn create_pbuffer(&mut self, id: SurfaceId, width: u32, height: u32) -> Result<()> {
+    pub(super) fn endpoint(&self, id: SurfaceId) -> Result<(usize, Endpoint)> {
+        let (index, s) = self
+            .surfaces
+            .iter()
+            .enumerate()
+            .find(|(_, s)| s.id == id)
+            .ok_or(Error::BadSurface)?;
+        Ok((
+            index,
+            Endpoint {
+                id,
+                window: s.window(),
+                fbo: 0,
+            },
+        ))
+    }
+
+    pub(super) fn create_window(
+        &mut self,
+        id: SurfaceId,
+        slot: u32,
+        driver: &impl display::Driver,
+    ) -> Result<()> {
+        self.reserve_surface(id)?;
+        driver.create_window(slot)?;
+        self.surfaces.push(Surface {
+            id,
+            width: 854,
+            height: 480,
+            pixels: Pixels::Window(slot),
+        });
+        Ok(())
+    }
+
+    fn reserve_surface(&mut self, id: SurfaceId) -> Result<()> {
         if id.0 == 0 || self.surfaces.iter().any(|s| s.id == id) {
             return Err(Error::BadSurface);
         }
-        // Same bounds as the wire. Validate before computing either plane size.
-        plane_bytes(width, height)?;
         if self.surfaces.len() >= MAX_SURFACES {
             return Err(Error::Allocation);
         }
-        reserve(&mut self.surfaces, 1, 1).map_err(|_| Error::Allocation)?;
+        reserve(&mut self.surfaces, 1, 1).map_err(|_| Error::Allocation)
+    }
+
+    pub fn create_pbuffer(&mut self, id: SurfaceId, width: u32, height: u32) -> Result<()> {
+        plane_bytes(width, height)?;
+        self.reserve_surface(id)?;
         self.surfaces.push(Surface {
             id,
             width,
@@ -199,19 +245,14 @@ impl Store {
         Ok(())
     }
 
-    fn indices(&self, context: ContextId, surface: SurfaceId) -> Result<(usize, usize, usize)> {
-        let (i, j) = self.locate(context).map_err(|_| Error::BadContext)?;
-        let k = self
-            .surfaces
-            .iter()
-            .position(|s| s.id == surface)
-            .ok_or(Error::BadSurface)?;
-        Ok((i, j, k))
-    }
-
     // Called before eglMakeCurrent switches either the draw or read target.
-    fn save_foreign(&mut self, i: usize, k: usize, driver: &impl Driver) -> Result<()> {
-        let s = &mut self.surfaces[k];
+    fn capture_foreign(
+        &mut self,
+        i: usize,
+        k: usize,
+        driver: &impl Driver,
+    ) -> Result<Option<Planes>> {
+        let s = &self.surfaces[k];
         if let Pixels::Rendered(id) = s.pixels
             && id != self.groups[i].id
         {
@@ -220,30 +261,78 @@ impl Store {
                 .iter()
                 .find(|g| g.id == id)
                 .ok_or(Error::BadContext)?;
-            s.pixels = Pixels::Saved(s.capture(owner, &mut self.private_names, driver)?);
+            return s.capture(owner, &mut self.private_names, driver).map(Some);
+        }
+        Ok(None)
+    }
+
+    // Stage both sides without transferring ownership. Keep all old GPU or
+    // CPU copies authoritative until the read target and final bind succeed.
+    pub(super) fn prepare_pair(
+        &mut self,
+        (i, j): (usize, usize),
+        (draw, read): (usize, usize),
+        binding: &mut Binding,
+        egl: &impl display::Driver,
+    ) -> Result<()> {
+        let driver = egl.transfers();
+        let draw_copy = self.capture_foreign(i, draw, driver)?;
+        let read_copy = if read != draw {
+            self.capture_foreign(i, read, driver)?
+        } else {
+            None
+        };
+        let native = binding.native(self.groups[i].contexts[j].id);
+        egl.activate(native, Activation::Explicit)?;
+        let backings = self.groups[i].backings.len();
+        let targets = self.groups[i].contexts[j].targets.len();
+        let result = (|| {
+            if binding.draw.window == 0 {
+                binding.draw.fbo =
+                    self.load_target((i, j), native, draw, draw_copy.as_ref(), driver)?;
+            }
+            if draw == read {
+                binding.read.fbo = binding.draw.fbo;
+            } else if binding.read.window == 0 {
+                binding.read.fbo =
+                    self.load_target((i, j), native, read, read_copy.as_ref(), driver)?;
+            }
+            let fbo = self.groups[i].contexts[j]
+                .bound_fbo()
+                .map_or(binding.draw.fbo, |(_, fbo)| fbo);
+            let s = &self.surfaces[draw];
+            egl.finish(fbo, s.width, s.height)
+        })();
+        let group = &mut self.groups[i];
+        if let Err(e) = result {
+            // load_target only appends. Drop newly made per-context FBOs
+            // before deleting the pairs they refer to in the share group.
+            for f in group.contexts[j].targets.drain(targets..) {
+                driver.release(native, f.name, 0, 0);
+            }
+            for pair in group.backings.drain(backings..) {
+                driver.release(native, 0, pair.color, pair.depth);
+            }
+            return Err(e);
+        }
+        for k in [draw, read] {
+            if self.surfaces[k].window() == 0 {
+                self.surfaces[k].pixels = Pixels::Rendered(group.id);
+            }
         }
         Ok(())
     }
 
-    pub fn retire_pbuffer(
+    fn load_target(
         &mut self,
-        context: ContextId,
-        surface: SurfaceId,
-        driver: &impl Driver,
-    ) -> Result<()> {
-        let (i, _, k) = self.indices(context, surface)?;
-        self.save_foreign(i, k, driver)
-    }
-
-    pub fn pbuffer_target(
-        &mut self,
-        context: ContextId,
-        surface: SurfaceId,
+        (i, j): (usize, usize),
+        native: Native,
+        k: usize,
+        copy: Option<&Planes>,
         driver: &impl Driver,
     ) -> Result<u32> {
-        let (i, j, k) = self.indices(context, surface)?;
-        self.save_foreign(i, k, driver)?;
-        let s = &mut self.surfaces[k];
+        let s = &self.surfaces[k];
+        let surface = s.id;
         let group = &mut self.groups[i];
         let old_fbo = group.contexts[j]
             .targets
@@ -272,16 +361,16 @@ impl Store {
         let fbo = old_fbo.unwrap_or_else(|| self.private_names.fbo(ctx));
         let data = match &s.pixels {
             Pixels::Saved(planes) => Some(planes),
-            _ => None,
+            _ => copy,
         };
-        let target = s.target(context, backing, fbo);
+        let target = s.target(native, backing, fbo);
         if let Err(e) = driver.load(target, old_textures.is_none(), old_fbo.is_none(), data) {
-            // An existing pair may now be partially uploaded. The CPU copy is
-            // still authoritative, so both planes will be uploaded on retry.
+            // An existing pair may now be partially uploaded. The previous
+            // owner or saved copy remains authoritative for both planes.
             if old_textures.is_none() {
-                driver.release(context, fbo, backing.color, backing.depth);
+                driver.release(native, fbo, backing.color, backing.depth);
             } else if old_fbo.is_none() {
-                driver.release(context, fbo, 0, 0);
+                driver.release(native, fbo, 0, 0);
             }
             return Err(e);
         }
@@ -291,29 +380,23 @@ impl Store {
         if old_fbo.is_none() {
             ctx.targets.push(Framebuffer { surface, name: fbo });
         }
-        s.pixels = Pixels::Rendered(group.id);
         Ok(fbo)
     }
 
-    pub fn destroy_pbuffer(&mut self, id: SurfaceId, driver: &impl Driver) -> Result<()> {
-        let i = self
-            .surfaces
-            .iter()
-            .position(|s| s.id == id)
-            .ok_or(Error::BadSurface)?;
+    pub(super) fn remove_surface(&mut self, i: usize, driver: &impl Driver) {
+        let id = self.surfaces[i].id;
         for group in &mut self.groups {
             for ctx in &mut group.contexts {
                 if let Some(pos) = ctx.targets.iter().position(|f| f.surface == id) {
-                    driver.release(ctx.id, ctx.targets.swap_remove(pos).name, 0, 0);
+                    driver.release(ctx.native(), ctx.targets.swap_remove(pos).name, 0, 0);
                 }
             }
             if let Some(pos) = group.backings.iter().position(|b| b.surface == id) {
                 let b = group.backings.swap_remove(pos);
-                driver.release(group.contexts[0].id, 0, b.color, b.depth);
+                driver.release(group.contexts[0].native(), 0, b.color, b.depth);
             }
         }
         self.surfaces.swap_remove(i);
-        Ok(())
     }
 
     pub fn close(
@@ -347,11 +430,11 @@ impl Store {
             }
         }
         for f in &group.contexts[j].targets {
-            driver.release(id, f.name, 0, 0);
+            driver.release(group.contexts[j].native(), f.name, 0, 0);
         }
         if last {
             for b in &group.backings {
-                driver.release(id, 0, b.color, b.depth);
+                driver.release(group.contexts[j].native(), 0, b.color, b.depth);
             }
         }
         self.remove_context(i, j, release);
@@ -382,7 +465,10 @@ mod limits {
     #[test]
     fn ffi_rejects_a_short_plane_or_a_wrong_extent() {
         let t = Target {
-            context: 1,
+            owner: Native {
+                context: 1,
+                ..Native::default()
+            },
             width: 2,
             height: 3,
             color: 2,

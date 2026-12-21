@@ -148,23 +148,41 @@ class SourceOnly(unittest.TestCase):
             raw = Path(tmp)/'test.ext4'
             raw.write_bytes(b'wrong')
             digest = json.loads((SRC/'inputs.json').read_bytes())['retail_rootfs']
-            record = dict(source='/usr/bin/app',sha256=image.sha(b'ok'))
-            meta = dict(retail_sha256=digest,sources={'bin/app':record},
-                        entries={'bin/app':dict(sha256=record['sha256'],size=2)})
+            banner = b'debugfs 1.47.4 (6-Mar-2025)\n'
+            echo = b'debugfs: cat "/usr/bin/app"\n'
+            empty = b'debugfs: cat "/usr/bin/empty"\n'
+            data = b'ok\0\xff'+empty
+            meta = dict(retail_sha256=digest, sources={}, entries={})
+            for name, content in [('bin/app', data), ('bin/empty', b'')]:
+                meta['sources'][name] = dict(source='/usr/'+name, sha256=image.sha(content))
+                meta['entries'][name] = dict(sha256=image.sha(content), size=len(content))
             with self.assertRaisesRegex(ValueError, 'wrong original'):
                 verify.compare_retail(meta, raw)
-            real_digest = image.file_sha
-            def readable(p):
-                return digest if p == raw.resolve() else real_digest(p)
+            entry = meta['entries']['bin/app']
+            record = meta['sources']['bin/app']
+            output, errors = echo+data+empty, banner
             def extract(*args,**kw):
-                self.assertEqual(kw['input'],b'dump "/usr/bin/app" 0\n')
-                (Path(kw['cwd'])/'0').write_bytes(b'ok')
-            with patch.object(image,'file_sha',side_effect=readable), \
+                self.assertEqual(kw['input'],b'cat "/usr/bin/app"\ncat "/usr/bin/empty"\n')
+                kw['stdout'].write(output)
+                return subprocess.CompletedProcess(args,0,stderr=errors)
+            with patch.object(image,'file_sha',return_value=digest) as hashed, \
                  patch.object(verify.subprocess,'run',side_effect=extract):
-                self.assertEqual(verify.compare_retail(meta, raw),1)
-                meta['entries']['bin/app']['size'] = 1
-                with self.assertRaisesRegex(ValueError, 'factory contents'):
+                self.assertEqual(verify.compare_retail(meta, raw),2)
+                hashed.assert_called_once_with(raw.resolve())
+                for output in (empty+echo+data, echo+data, echo+data+empty+b'!',
+                               echo+b'X'+data[1:]+empty, echo+data[:-1], echo+data+echo):
+                    with self.assertRaisesRegex(ValueError, 'factory contents'):
+                        verify.compare_retail(meta,raw)
+                output = echo+data+empty
+                errors = banner+b'/usr/bin/empty: File not found\n'
+                with self.assertRaisesRegex(ValueError, 'factory extraction'):
                     verify.compare_retail(meta,raw)
+                errors = banner
+                for size in (len(data)-1, len(data)+1, 2**65, -1, False):
+                    entry['size'] = size
+                    with self.assertRaisesRegex(ValueError, 'factory contents|original size'):
+                        verify.compare_retail(meta,raw)
+                entry['size'] = len(data)
                 for path in ('../bad','/../bad','/a/b\ncmd','/usr/"bin"'):
                     record['source'] = path
                     with self.assertRaisesRegex(ValueError,'invalid original'):
@@ -628,6 +646,18 @@ class Transport(unittest.TestCase):
             bad[(209+y)*3241+1+3*x] ^= 1
             with self.assertRaises(ValueError):
                 verify.reverse_rgb(packet(bad), double=True)
+
+    def test_readback_hash_matches_x11_words_for_all_channels(self):
+        ramp = bytes(range(256))
+        for rgb in (b'', b'\x12\x34\x56', b'\xff\0\0\0\xff\0\0\0\xff', ramp*3, ramp*27):
+            h = 2166136261
+            for r, g, b in struct.iter_unpack('BBB', rgb):
+                h = ((h ^ (r<<16 | g<<8 | b))*16777619) & 0xffffffff
+            self.assertEqual(verify.fnv32(rgb), f'{h:08x}')
+            self.assertEqual(verify.fnv32(bytearray(rgb)), f'{h:08x}')
+        for partial in (b'\0', b'\0\0', ramp):
+            with self.assertRaisesRegex(ValueError, 'incomplete RGB'):
+                verify.fnv32(partial)
 
     def test_panel_mapping_checks_each_channel_across_the_whole_viewport(self):
         from unittest.mock import patch

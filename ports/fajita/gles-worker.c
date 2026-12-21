@@ -157,34 +157,32 @@ static int copy_frame_native(struct gbm_surface *gbm, EGLSurface egl, EGLint *ou
     return ok;
 }
 
-/* Worker contexts and surfaces. Object names never repeat: stale client
- * handles resolve to no entry after destroy or terminate. */
-struct w_surface {
-    int live, window;
-    unsigned token, width, height;
-    /* Native window surfaces own a real GBM and EGL window surface, so the
-     * default framebuffer keeps the PR1.3 rendering and quantisation path. */
+/* Rust assigns native slots and owns both logical endpoints. C holds only
+ * Mesa/GBM resources, GL state and the current hardware binding, which may
+ * temporarily differ from the client's binding during offscreen transfers. */
+struct w_window {
     struct gbm_surface *gbm;
     EGLSurface egl;
-    /* The token identifies a Rust pbuffer when there is no native window. */
 };
 struct w_context {
-    int live;
     unsigned token;
     EGLContext egl;
-    unsigned draw_surface, read_surface;
     unsigned actual_fbo, active_unit;
     GLenum synthetic_error;
     GLenum saved_errors[8];
     unsigned nsaved_errors;
     int viewport_initialized;
 };
-static struct w_context wcontexts[GL_CONTEXTS];
-static struct w_surface wsurfaces[GL_SURFACES];
-static struct w_context *current_ctx;
+static struct w_context contexts[GL_CONTEXTS];
+static struct w_window windows[GL_SURFACES];
+static struct native_binding active;
 static struct gles_store *objects;
-static unsigned next_context = 1, next_surface = 1;
 static GLint max_tex_units = 8;
+
+static struct w_context *current(void) {
+    return active.slot ? &contexts[active.slot - 1] : NULL;
+}
+
 #ifdef PROBE_APPGL
 static int fault_point(const char *name) {
     if (!app_worker)
@@ -204,27 +202,95 @@ static int attach_slot_index(unsigned attachment) {
     default: return -1;
     }
 }
-static struct w_context *find_context(unsigned token) {
-    for (unsigned i = 0; i < GL_CONTEXTS; ++i)
-        if (wcontexts[i].live && wcontexts[i].token == token)
-            return &wcontexts[i];
-    return NULL;
-}
-
-static struct created_image create_image(uint32_t context, uint32_t texture,
+static struct created_image create_image(uint32_t slot, uint32_t texture,
                                           uint32_t level, uint32_t preserve) {
-    struct w_context *src = find_context(context);
-    return src ? mesa_image(src->egl, texture, level, preserve) :
-                 (struct created_image){NULL, EGL_BAD_CONTEXT};
+    return mesa_image(contexts[slot - 1].egl, texture, level, preserve);
 }
 
-static struct w_surface *find_surface(unsigned token) {
-    for (unsigned i = 0; i < GL_SURFACES; ++i)
-        if (wsurfaces[i].live && wsurfaces[i].token == token)
-            return &wsurfaces[i];
-    return NULL;
+static uint32_t native_error(void) {
+    EGLint err = eglGetError();
+    return err != EGL_SUCCESS ? (uint32_t)err : EGL_BAD_ALLOC;
 }
-_Static_assert(GL_CONTEXTS == GL_GROUPS && GL_SURFACES == 32 &&
+
+static uint32_t create_context(struct native_binding b, uint32_t share) {
+    if (fault_point("context"))
+        return EGL_BAD_ALLOC;
+    const EGLint attrs[] = {EGL_CONTEXT_CLIENT_VERSION, 2, EGL_NONE};
+    EGLContext egl = eglCreateContext(dpy, config, share ? contexts[share - 1].egl : EGL_NO_CONTEXT, attrs);
+    if (egl == EGL_NO_CONTEXT)
+        return native_error();
+    contexts[b.slot - 1] = (struct w_context){.token = b.context, .egl = egl};
+    return EGL_SUCCESS;
+}
+
+static void destroy_context(uint32_t slot) {
+    struct w_context *ctx = &contexts[slot - 1];
+    eglDestroyContext(dpy, ctx->egl);
+    if (active.slot == slot)
+        active = (struct native_binding){0};
+    *ctx = (struct w_context){0};
+}
+
+static uint32_t create_window(uint32_t slot) {
+    if (!gbm_device || fault_point("window-gbm"))
+        return EGL_BAD_ALLOC;
+    struct gbm_surface *gbm = gbm_surface_create(gbm_device, GL_WIDTH, GL_HEIGHT,
+        GBM_FORMAT_ARGB8888, GBM_BO_USE_RENDERING | GBM_BO_USE_LINEAR);
+    if (!gbm)
+        return EGL_BAD_ALLOC;
+    EGLSurface egl = fault_point("window-egl") ? EGL_NO_SURFACE :
+        eglCreatePlatformWindowSurface(dpy, config, gbm, NULL);
+    if (egl == EGL_NO_SURFACE) {
+        uint32_t err = native_error();
+        gbm_surface_destroy(gbm);
+        return err;
+    }
+    windows[slot - 1] = (struct w_window){gbm, egl};
+    return EGL_SUCCESS;
+}
+
+static void destroy_window(uint32_t slot) {
+    struct w_window *window = &windows[slot - 1];
+    eglDestroySurface(dpy, window->egl);
+    gbm_surface_destroy(window->gbm);
+    *window = (struct w_window){0};
+}
+
+static EGLSurface drawable(uint32_t window) {
+    return window ? windows[window - 1].egl : surface;
+}
+
+static uint32_t activate(struct native_binding b, uint32_t mode) {
+    struct w_context *ctx = b.slot ? &contexts[b.slot - 1] : NULL;
+    EGLContext egl = ctx ? ctx->egl : EGL_NO_CONTEXT;
+    EGLSurface draw = ctx ? drawable(b.draw) : EGL_NO_SURFACE;
+    EGLSurface read = ctx ? drawable(b.read) : EGL_NO_SURFACE;
+    if (ctx && (ctx->token != b.context || !egl))
+        return EGL_BAD_CONTEXT;
+    if (ctx && (!draw || !read))
+        return EGL_BAD_SURFACE;
+    if (mode == EGL_BATCH_BIND && current() == ctx && eglGetCurrentContext() == egl &&
+        (!ctx || (eglGetCurrentSurface(EGL_DRAW) == draw && eglGetCurrentSurface(EGL_READ) == read)))
+        return EGL_SUCCESS;
+    if (mode == EGL_EXPLICIT_BIND && ctx) {
+        if (fault_point("make-current-lost"))
+            return EGL_CONTEXT_LOST;
+        if (fault_point("make-current-access"))
+            return EGL_BAD_ACCESS;
+        if (fault_point("make-current"))
+            return EGL_BAD_ALLOC;
+    }
+    if (mode == EGL_CLOSE_BIND && fault_point("pbuffer-capture-activate"))
+        return EGL_BAD_ALLOC;
+    if (!eglMakeCurrent(dpy, draw, read, egl))
+        return native_error();
+    if (ctx)
+        ctx->actual_fbo = ~0u;
+    active = b;
+    return EGL_SUCCESS;
+}
+
+_Static_assert(GL_CONTEXTS == 32 && GL_GROUPS == 32 && GL_SURFACES == 32 &&
                GL_WIDTH == 854 && GL_HEIGHT == 480, "Rust pbuffer limits");
 _Static_assert(GL_ATTRS == 16 && GL_ATTRS == SLOT_ARRAY && SLOT_ELEMENT == SLOT_ARRAY + 1,
                "Rust and GLES attribute slots must agree");
@@ -240,29 +306,12 @@ static unsigned buffer_slot(unsigned target) {
 }
 
 static void release_buffer(uint32_t real) {
-    if (current_ctx)
+    if (current())
         glDeleteBuffers(1, &real);
 }
 
 static void restore_raw_array_binding(struct w_context *ctx) {
     glBindBuffer(GL_ARRAY_BUFFER, gles_bound_buffer(objects, ctx->token, SLOT_ARRAY));
-}
-
-static EGLSurface context_egl_surface(struct w_context *ctx, int read) {
-    if (ctx) {
-        struct w_surface *s = find_surface(read ? ctx->read_surface : ctx->draw_surface);
-        if (s && s->window && s->egl != EGL_NO_SURFACE)
-            return s->egl;
-    }
-    return surface;
-}
-
-static int egl_activate(struct w_context *ctx) {
-    if (!ctx)
-        return eglMakeCurrent(dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
-    ctx->actual_fbo = ~0u;
-    return eglMakeCurrent(dpy, context_egl_surface(ctx, 0),
-                          context_egl_surface(ctx, 1), ctx->egl);
 }
 
 static void save_gl_errors(struct w_context *ctx) {
@@ -335,8 +384,9 @@ static uint32_t pbuffer_transfer_error(void) {
 
 static uint32_t pbuffer_load(struct pbuffer_target t, bool new_backing, bool new_fbo,
                              const uint8_t *color, const uint8_t *depth) {
-    struct w_context *ctx = current_ctx;
-    if (!ctx || ctx->token != t.context || eglGetCurrentContext() != ctx->egl)
+    struct w_context *ctx = current();
+    if (!ctx || active.slot != t.owner.slot || ctx->token != t.owner.context ||
+        eglGetCurrentContext() != ctx->egl)
         return EGL_BAD_CONTEXT;
     if (new_backing && fault_point("pbuffer-backing"))
         return EGL_BAD_ALLOC;
@@ -370,7 +420,7 @@ static uint32_t pbuffer_load(struct pbuffer_target t, bool new_backing, bool new
 
 static bool read_pbuffer(struct pbuffer_target t, bool temporary, uint8_t *color, uint8_t *depth) {
     GLint prev = 0, align = 4;
-    save_gl_errors(current_ctx);
+    save_gl_errors(current());
     glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prev);
     glGetIntegerv(GL_PACK_ALIGNMENT, &align);
     bool ok;
@@ -394,7 +444,7 @@ static bool read_pbuffer(struct pbuffer_target t, bool temporary, uint8_t *color
         glPixelStorei(GL_PACK_ALIGNMENT, align);
     }
     glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)prev);
-    current_ctx->actual_fbo = (unsigned)prev;
+    current()->actual_fbo = (unsigned)prev;
     if (temporary)
         glDeleteFramebuffers(1, &t.fbo);
     return ok;
@@ -402,41 +452,32 @@ static bool read_pbuffer(struct pbuffer_target t, bool temporary, uint8_t *color
 
 static uint32_t pbuffer_capture(struct pbuffer_target t, bool temporary,
                                 uint8_t *color, uint8_t *depth) {
-    struct w_context *owner = find_context(t.context);
-    struct w_context *saved = current_ctx;
-    if (!owner)
-        return EGL_BAD_CONTEXT;
-    if (owner != saved) {
-        if (fault_point("pbuffer-capture-activate") || !egl_activate(owner)) {
-            EGLint err = eglGetError();
-            return err != EGL_SUCCESS ? err : EGL_BAD_ALLOC;
-        }
-        current_ctx = owner;
+    struct native_binding saved = active;
+    if (t.owner.slot != saved.slot) {
+        if (fault_point("pbuffer-capture-activate"))
+            return EGL_BAD_ALLOC;
+        uint32_t err = activate(t.owner, EGL_RESTORE_BIND);
+        if (err != EGL_SUCCESS)
+            return err;
     }
     uint32_t status = read_pbuffer(t, temporary, color, depth) ?
                       EGL_SUCCESS : pbuffer_transfer_error();
-    if (saved != owner) {
-        if ((saved && fault_point("pbuffer-restore-context")) || !egl_activate(saved)) {
-            EGLint err = eglGetError();
-            current_ctx = eglGetCurrentContext() == owner->egl ? owner : NULL;
-            if (status == EGL_SUCCESS)
-                status = err != EGL_SUCCESS ? err : EGL_BAD_ALLOC;
-        } else {
-            current_ctx = saved;
-        }
+    if (t.owner.slot != saved.slot) {
+        uint32_t err = saved.slot && fault_point("pbuffer-restore-context") ?
+                       EGL_BAD_ALLOC : activate(saved, EGL_RESTORE_BIND);
+        if (status == EGL_SUCCESS)
+            status = err;
     }
     return status;
 }
 
-static void pbuffer_release(uint32_t id, uint32_t fbo, uint32_t color, uint32_t depth) {
-    struct w_context *ctx = find_context(id);
-    if (!ctx || (ctx != current_ctx && !egl_activate(ctx)))
+static void pbuffer_release(struct native_binding owner, uint32_t fbo, uint32_t color, uint32_t depth) {
+    if (active.slot != owner.slot && activate(owner, EGL_RESTORE_BIND) != EGL_SUCCESS)
         return; /* Never delete a name in a different EGL namespace. */
-    current_ctx = ctx;
     if (fbo) {
         glDeleteFramebuffers(1, &fbo);
-        if (ctx->actual_fbo == fbo)
-            ctx->actual_fbo = 0;
+        if (current()->actual_fbo == fbo)
+            current()->actual_fbo = 0;
     }
     if (color) {
         GLuint textures[] = {color, depth};
@@ -444,88 +485,51 @@ static void pbuffer_release(uint32_t id, uint32_t fbo, uint32_t color, uint32_t 
     }
 }
 
-static const struct pbuffer_ops pbuffer_ops = {
-    .fail_allocation = pbuffer_fail_allocation,
-    .capture = pbuffer_capture,
-    .load = pbuffer_load,
-    .release = pbuffer_release,
-};
-
-static GLuint context_surface_fbo(struct w_context *ctx, unsigned sid, EGLint *out_error) {
-    struct mapped_object item = gles_pbuffer_target(objects, ctx->token, sid, &pbuffer_ops);
-    if (out_error)
-        *out_error = item.error ? (EGLint)item.error : EGL_SUCCESS;
-    return item.real;
-}
-
-static int prepare_target(struct w_context *ctx, int read) {
-    GLuint target = gles_current_fbo(objects, ctx->token).real;
-    if (!target) {
-        unsigned sid = read ? ctx->read_surface : ctx->draw_surface;
-        struct w_surface *s = find_surface(sid);
-        if (s && !s->window) {
-            target = context_surface_fbo(ctx, sid, NULL);
-            if (!target)
-                return 0;
-        }
-    }
+static void bind_target(struct w_context *ctx, GLuint target) {
     if (ctx->actual_fbo != target) {
         glBindFramebuffer(GL_FRAMEBUFFER, target);
         ctx->actual_fbo = target;
     }
-    /* Mesa derives the initial ES viewport and scissor box from the real
-     * EGL drawable, which is the shared worker window while pbuffers are
-     * emulated as per-group FBOs. Both start at the logical surface size. */
-    if (!ctx->viewport_initialized) {
-        struct w_surface *ds = find_surface(ctx->draw_surface);
-        if (ds && ds->width && ds->height) {
-            glViewport(0, 0, (GLsizei)ds->width, (GLsizei)ds->height);
-            glScissor(0, 0, (GLsizei)ds->width, (GLsizei)ds->height);
-            ctx->viewport_initialized = 1;
-        }
-    }
-    return 1;
 }
 
-static int destroy_context_internal(struct w_context *ctx, EGLint *out_error,
-                                    int force_terminate) {
-    if (out_error)
-        *out_error = EGL_SUCCESS;
-    if (!ctx->live)
-        return 1;
-    struct w_context *saved = current_ctx;
-    if ((!force_terminate && fault_point("pbuffer-capture-activate")) || !egl_activate(ctx)) {
-        EGLint err = eglGetError();
-        if (!force_terminate) {
-            if (out_error)
-                *out_error = err != EGL_SUCCESS ? err : EGL_BAD_ALLOC;
-            return 0;
-        }
-        egl_activate(NULL);
-        current_ctx = NULL;
-    } else {
-        current_ctx = ctx;
+static uint32_t finish_binding(uint32_t target, uint32_t width, uint32_t height) {
+    struct w_context *ctx = current();
+    if (!ctx)
+        return EGL_BAD_CONTEXT;
+    if (fault_point("make-current-targets"))
+        return EGL_BAD_ALLOC;
+    save_gl_errors(ctx);
+    bind_target(ctx, target);
+    if (glGetError() != GL_NO_ERROR) {
+        ctx->actual_fbo = ~0u;
+        return pbuffer_transfer_error();
     }
-    EGLint status = (EGLint)gles_context_close(objects, ctx->token, force_terminate,
-                                                &pbuffer_ops, release_buffer);
-    if (status != EGL_SUCCESS) {
-        if (out_error)
-            *out_error = status;
-        if (saved != ctx)
-            current_ctx = egl_activate(saved) ? saved : NULL;
+    /* The first viewport and scissor use the logical draw extent, even
+     * when Mesa sees the shared worker window behind a pbuffer. */
+    if (!ctx->viewport_initialized) {
+        glViewport(0, 0, (GLsizei)width, (GLsizei)height);
+        glScissor(0, 0, (GLsizei)width, (GLsizei)height);
+        ctx->viewport_initialized = 1;
+    }
+    return EGL_SUCCESS;
+}
+
+static const struct egl_ops egl_ops = {
+    .pbuffers = {pbuffer_fail_allocation, pbuffer_capture, pbuffer_load, pbuffer_release},
+    .create_context = create_context,
+    .destroy_context = destroy_context,
+    .create_window = create_window,
+    .destroy_window = destroy_window,
+    .activate = activate,
+    .finish = finish_binding,
+    .release_buffer = release_buffer,
+};
+
+static int prepare_target(struct w_context *ctx, int read) {
+    GLuint target = gles_target(objects, ctx->token, read, false);
+    if (target == UINT32_MAX)
         return 0;
-    }
-    ctx->live = 0;
-    current_ctx = NULL;
-    if (saved == ctx)
-        saved = NULL;
-    egl_activate(NULL);
-    eglDestroyContext(dpy, ctx->egl);
-    ctx->egl = EGL_NO_CONTEXT;
-    if (saved && saved->live && !egl_activate(saved))
-        current_ctx = NULL;
-    else
-        current_ctx = saved;
+    bind_target(ctx, target);
     return 1;
 }
 
@@ -643,7 +647,7 @@ static int uniform_words(unsigned program, int location) {
 }
 
 static int forget_buffers(unsigned count, const unsigned *ids) {
-    struct w_context *ctx = current_ctx;
+    struct w_context *ctx = current();
     if (!ctx)
         return 0;
     for (unsigned i = 0; i < count; ++i) {
@@ -692,7 +696,7 @@ static int worker_bind_buffer(struct w_context *ctx, unsigned target, unsigned n
 }
 
 static uint32_t submit_buffer(uint32_t target, uint32_t size, const uint8_t *data, uint32_t usage) {
-    save_gl_errors(current_ctx);
+    save_gl_errors(current());
     glBufferData(target, size, data, usage);
     return glGetError();
 }
@@ -716,8 +720,8 @@ static int worker_failure(uint32_t error) {
 
 static void worker_force_error(GLenum error) {
     if (error == GL_OUT_OF_MEMORY) {
-        if (current_ctx && !current_ctx->synthetic_error)
-            current_ctx->synthetic_error = error;
+        if (current() && !current()->synthetic_error)
+            current()->synthetic_error = error;
         return;
     }
     if (error == GL_INVALID_OPERATION) {
@@ -816,7 +820,15 @@ static unsigned worker_check_framebuffer_status(struct w_context *ctx, unsigned 
     return status;
 }
 
+static int egl_reply(uint32_t status) {
+    if (status != EGL_SUCCESS)
+        return worker_failure(status);
+    channel->result = 1;
+    return 1;
+}
+
 static int dispatch(const struct gl_packet *p, const void *data) {
+    struct w_context *current_ctx = current();
     unsigned bytes = p->bytes;
     const uint32_t *a = p->arg;
     int text = bytes && !((const char *)data)[bytes - 1];
@@ -879,243 +891,39 @@ static int dispatch(const struct gl_packet *p, const void *data) {
     case OP_Terminate: {
         if (bytes)
             return 0;
-        /* The last source context can already be gone. Destroying an
-         * EGLImage needs its display, not an active render target. */
+        /* Display-owned images outlive their source contexts. */
         int images_ok = gles_image_release_all(objects, release_image);
-        for (unsigned i = 0; i < GL_CONTEXTS; ++i)
-            if (wcontexts[i].live)
-                destroy_context_internal(&wcontexts[i], NULL, 1);
-        eglMakeCurrent(dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
-        for (unsigned i = 0; i < GL_SURFACES; ++i)
-            if (wsurfaces[i].live) {
-                if (wsurfaces[i].window) {
-                    if (wsurfaces[i].egl != EGL_NO_SURFACE)
-                        eglDestroySurface(dpy, wsurfaces[i].egl);
-                    if (wsurfaces[i].gbm)
-                        gbm_surface_destroy(wsurfaces[i].gbm);
-                } else if (!gles_pbuffer_destroy(objects, wsurfaces[i].token, &pbuffer_ops))
-                    return 0;
-                memset(&wsurfaces[i], 0, sizeof wsurfaces[i]);
-            }
-        eglMakeCurrent(dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
-        current_ctx = NULL;
-        if (!images_ok)
-            return worker_failure(EGL_BAD_ACCESS);
-        channel->result = 1;
-        return 1;
+        uint32_t status = gles_terminate(objects, &egl_ops);
+        return egl_reply(images_ok ? status : EGL_BAD_ACCESS);
     }
     case OP_CreateContext: {
         if (bytes)
             return 0;
-        unsigned share_token = a[0];
-        struct w_context *shared = NULL;
-        if (share_token) {
-            shared = find_context(share_token);
-            if (!shared)
-                return worker_failure(EGL_BAD_CONTEXT);
-        }
-        struct w_context *slot = NULL;
-        for (unsigned i = 0; i < GL_CONTEXTS; ++i)
-            if (!wcontexts[i].live) {
-                slot = &wcontexts[i];
-                break;
-            }
-        if (!slot || !next_context)
-            return worker_failure(EGL_BAD_ALLOC);
-        const EGLint attrs[] = {EGL_CONTEXT_CLIENT_VERSION, 2, EGL_NONE};
-        EGLContext egl = fault_point("context") ? EGL_NO_CONTEXT :
-            eglCreateContext(dpy, config, shared ? shared->egl : EGL_NO_CONTEXT, attrs);
-        if (egl == EGL_NO_CONTEXT) {
-            EGLint err = eglGetError();
-            return worker_failure(err != EGL_SUCCESS ? err : EGL_BAD_ALLOC);
-        }
-        unsigned token = next_context++;
-        unsigned gid = gles_context_open(objects, token, share_token);
-        if (!gid) {
-            eglDestroyContext(dpy, egl);
-            return worker_failure(EGL_BAD_ALLOC);
-        }
-        memset(slot, 0, sizeof *slot);
-        slot->live = 1;
-        slot->token = token;
-        slot->egl = egl;
-        channel->result = slot->token;
-        memcpy(channel->reply, &gid, 4);
-        channel->length = 4;
+        struct created_context ctx = gles_create_context(objects, a[0], &egl_ops);
+        if (ctx.error)
+            return worker_failure(ctx.error);
+        channel->result = ctx.token;
+        memcpy(channel->reply, &ctx.group, sizeof ctx.group);
+        channel->length = sizeof ctx.group;
         return 1;
     }
-    case OP_DestroyContext: {
-        if (bytes)
-            return 0;
-        struct w_context *c = find_context(a[0]);
-        if (!c)
-            return 0;
-        EGLint err = EGL_SUCCESS;
-        if (!destroy_context_internal(c, &err, 0))
-            return worker_failure(err != EGL_SUCCESS ? err : EGL_BAD_ALLOC);
-        channel->result = 1;
-        return 1;
-    }
+    case OP_DestroyContext:
+        return !bytes && egl_reply(gles_destroy_context(objects, a[0], &egl_ops));
     case OP_CreateSurface: {
-        if (bytes || !a[0] || !a[1] || a[0] > GL_WIDTH || a[1] > GL_HEIGHT)
-            return worker_failure(EGL_BAD_ALLOC);
-        struct w_surface *slot = NULL;
-        for (unsigned i = 0; i < GL_SURFACES; ++i)
-            if (!wsurfaces[i].live) {
-                slot = &wsurfaces[i];
-                break;
-            }
-        if (!slot || !next_surface)
-            return worker_failure(EGL_BAD_ALLOC);
-        memset(slot, 0, sizeof *slot);
-        slot->token = next_surface++;
-        slot->width = a[0];
-        slot->height = a[1];
-        slot->window = a[2] != 0;
-        if (slot->window) {
-            if (slot->width != GL_WIDTH || slot->height != GL_HEIGHT ||
-                !gbm_device || fault_point("window-gbm")) {
-                memset(slot, 0, sizeof *slot);
-                return worker_failure(EGL_BAD_ALLOC);
-            }
-            slot->gbm = gbm_surface_create(gbm_device, slot->width, slot->height,
-                                           GBM_FORMAT_ARGB8888,
-                                           GBM_BO_USE_RENDERING | GBM_BO_USE_LINEAR);
-            if (!slot->gbm) {
-                memset(slot, 0, sizeof *slot);
-                return worker_failure(EGL_BAD_ALLOC);
-            }
-            slot->egl = fault_point("window-egl") ? EGL_NO_SURFACE :
-                eglCreatePlatformWindowSurface(dpy, config, slot->gbm, NULL);
-            if (slot->egl == EGL_NO_SURFACE) {
-                EGLint err = eglGetError();
-                gbm_surface_destroy(slot->gbm);
-                memset(slot, 0, sizeof *slot);
-                return worker_failure(err != EGL_SUCCESS ? err : EGL_BAD_ALLOC);
-            }
-        } else if (!gles_pbuffer_create(objects, slot->token, slot->width, slot->height)) {
-            memset(slot, 0, sizeof *slot);
-            return worker_failure(EGL_BAD_ALLOC);
-        }
-        slot->live = 1;
-        channel->result = slot->token;
-        return 1;
-    }
-    case OP_DestroySurface: {
         if (bytes)
-            return 0;
-        struct w_surface *s = find_surface(a[0]);
-        if (!s)
-            return 0;
-        unsigned token = s->token;
-        struct w_context *saved = current_ctx;
-        int detach = saved && (saved->draw_surface == token || saved->read_surface == token);
-        if (!s->window && !gles_pbuffer_destroy(objects, token, &pbuffer_ops))
-            return 0;
-        for (unsigned i = 0; i < GL_CONTEXTS; ++i) {
-            struct w_context *c = &wcontexts[i];
-            if (!c->live)
-                continue;
-            if (c->draw_surface == token)
-                c->draw_surface = 0;
-            if (c->read_surface == token)
-                c->read_surface = 0;
-        }
-        if (s->window) {
-            if (detach)
-                eglMakeCurrent(dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
-            if (s->egl != EGL_NO_SURFACE)
-                eglDestroySurface(dpy, s->egl);
-            if (s->gbm)
-                gbm_surface_destroy(s->gbm);
-        }
-        memset(s, 0, sizeof *s);
-        if (detach || !saved) {
-            egl_activate(NULL);
-            current_ctx = NULL;
-        } else if (saved->live) {
-            if (egl_activate(saved)) {
-                current_ctx = saved;
-                if (!prepare_target(saved, 0))
-                    saved->actual_fbo = ~0u;
-            } else {
-                current_ctx = NULL;
-            }
-        }
-        channel->result = 1;
-        return 1;
-    }
-    case OP_MakeCurrent: {
-        if (bytes)
-            return 0;
-        if (!a[0]) {
-            if (a[1] || a[2])
-                return 0;
-            eglMakeCurrent(dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
-            current_ctx = NULL;
-            channel->result = 1;
-            return 1;
-        }
-        struct w_context *c = find_context(a[0]);
-        struct w_surface *draw = find_surface(a[1]);
-        struct w_surface *read = find_surface(a[2]);
-        if (!c)
-            return worker_failure(EGL_BAD_CONTEXT);
-        if (!draw || !read)
-            return worker_failure(EGL_BAD_SURFACE);
-        if ((draw->window && draw->egl == EGL_NO_SURFACE) ||
-            (read->window && read->egl == EGL_NO_SURFACE))
-            return worker_failure(EGL_BAD_SURFACE);
-        struct w_context *prev = current_ctx;
-        unsigned old_draw = c->draw_surface, old_read = c->read_surface;
-        if (fault_point("make-current-lost"))
-            return worker_failure(EGL_CONTEXT_LOST);
-        if (fault_point("make-current-access"))
-            return worker_failure(EGL_BAD_ACCESS);
-        if (fault_point("make-current"))
             return worker_failure(EGL_BAD_ALLOC);
-        EGLint err = EGL_SUCCESS;
-        if (!draw->window)
-            err = (EGLint)gles_pbuffer_retire(objects, c->token, draw->token, &pbuffer_ops);
-        if (err == EGL_SUCCESS && read != draw && !read->window)
-            err = (EGLint)gles_pbuffer_retire(objects, c->token, read->token, &pbuffer_ops);
-        if (err != EGL_SUCCESS)
-            return worker_failure(err);
-        c->draw_surface = draw->token;
-        c->read_surface = read->token;
-        if (!egl_activate(c)) {
-            err = eglGetError();
-            c->draw_surface = old_draw;
-            c->read_surface = old_read;
-            if (prev && prev->live && prev != c) {
-                if (!egl_activate(prev))
-                    current_ctx = NULL;
-            } else if (!prev) {
-                eglMakeCurrent(dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
-                current_ctx = NULL;
-            }
-            return worker_failure(err != EGL_SUCCESS ? err : EGL_BAD_ALLOC);
-        }
-        current_ctx = c;
-        if ((!draw->window && !context_surface_fbo(c, draw->token, &err)) ||
-            (!read->window && !context_surface_fbo(c, read->token, &err)) ||
-            !prepare_target(c, 0)) {
-            c->draw_surface = old_draw;
-            c->read_surface = old_read;
-            if (prev && prev->live) {
-                if (!egl_activate(prev))
-                    current_ctx = NULL;
-                else
-                    current_ctx = prev;
-            } else {
-                eglMakeCurrent(dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
-                current_ctx = NULL;
-            }
-            return worker_failure(err != EGL_SUCCESS ? err : EGL_BAD_ALLOC);
-        }
-        channel->result = 1;
+        struct mapped_object s = gles_create_surface(objects, a[0], a[1], a[2] != 0, &egl_ops);
+        if (s.error)
+            return worker_failure(s.error);
+        channel->result = s.real;
         return 1;
     }
+    case OP_DestroySurface:
+        return !bytes && egl_reply(gles_destroy_surface(objects, a[0], &egl_ops));
+    case OP_MakeCurrent:
+        if (bytes || (!a[0] && (a[1] || a[2])))
+            return 0;
+        return egl_reply(gles_make_current(objects, a[0], a[1], a[2], &egl_ops));
     case OP_BindFramebuffer:
     case OP_BindTexture:
     case OP_BindRenderbuffer: {
@@ -1130,12 +938,9 @@ static int dispatch(const struct gl_packet *p, const void *data) {
             }
             kind = OBJ_FRAMEBUFFER;
             if (!a[1]) {
-                struct w_surface *s = find_surface(current_ctx->draw_surface);
-                if (s && !s->window) {
-                    fallback = context_surface_fbo(current_ctx, current_ctx->draw_surface, NULL);
-                    if (!fallback)
-                        return worker_gl_oom();
-                }
+                fallback = gles_target(objects, current_ctx->token, false, true);
+                if (fallback == UINT32_MAX)
+                    return worker_gl_oom();
             }
         } else if (p->op == OP_BindTexture) {
             if (a[0] != GL_TEXTURE_2D && a[0] != GL_TEXTURE_CUBE_MAP) {
@@ -1316,9 +1121,9 @@ static int dispatch(const struct gl_packet *p, const void *data) {
     switch (p->op) {
 #include "gles_dispatch.h"
     case OP_Swap: {
-        struct w_surface *s = find_surface(a[0]);
-        if (!ctx || !s || !s->window || s->egl == EGL_NO_SURFACE || !s->gbm ||
-            ctx->draw_surface != a[0] ||
+        uint32_t slot = gles_swap_window(objects, ctx->token, a[0]);
+        struct w_window *s = slot ? &windows[slot - 1] : NULL;
+        if (!s || !s->egl || !s->gbm ||
             eglGetCurrentContext() != ctx->egl ||
             eglGetCurrentSurface(EGL_DRAW) != s->egl)
             return worker_failure(EGL_BAD_SURFACE);
@@ -1742,40 +1547,6 @@ static int dispatch(const struct gl_packet *p, const void *data) {
     return 0;
 }
 
-static int select_batch_context(unsigned token, unsigned draw, unsigned read,
-                                EGLint *out_error) {
-    if (out_error)
-        *out_error = EGL_SUCCESS;
-    if (!token) {
-        if (current_ctx || eglGetCurrentContext() != EGL_NO_CONTEXT)
-            eglMakeCurrent(dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
-        current_ctx = NULL;
-        return 1;
-    }
-    struct w_context *c = find_context(token);
-    struct w_surface *d = find_surface(draw);
-    struct w_surface *r = find_surface(read);
-    if (!c || !d || !r)
-        return 0;
-    unsigned old_draw = c->draw_surface, old_read = c->read_surface;
-    c->draw_surface = draw;
-    c->read_surface = read;
-    if (current_ctx != c || eglGetCurrentContext() != c->egl ||
-        eglGetCurrentSurface(EGL_DRAW) != context_egl_surface(c, 0) ||
-        eglGetCurrentSurface(EGL_READ) != context_egl_surface(c, 1)) {
-        if (!egl_activate(c)) {
-            EGLint err = eglGetError();
-            c->draw_surface = old_draw;
-            c->read_surface = old_read;
-            if (out_error)
-                *out_error = err != EGL_SUCCESS ? err : EGL_BAD_ALLOC;
-            return -1;
-        }
-        current_ctx = c;
-    }
-    return 1;
-}
-
 static int run_worker(void) {
     const char *app = getenv("FAJITA_APP_PID");
     if (!app)
@@ -1793,15 +1564,14 @@ static int run_worker(void) {
     while (channel_read(0, &used, -1)) {
         if (used > GL_BATCH || !used)
             return 4;
-        EGLint sel_err = EGL_SUCCESS;
-        int sel = select_batch_context(channel->context, channel->draw, channel->read, &sel_err);
+        uint32_t sel = gles_select_batch(objects, channel->context, channel->draw, channel->read, &egl_ops);
         if (!sel) {
             gles_log("rejected=context bytes=0");
             return 6;
         }
         channel->result = channel->length = channel->failure = 0;
-        if (sel < 0) {
-            channel->failure = sel_err != EGL_SUCCESS ? sel_err : EGL_BAD_ALLOC;
+        if (sel != EGL_SUCCESS) {
+            channel->failure = sel;
             if (!channel_write(used))
                 return 7;
             continue;
@@ -1837,6 +1607,8 @@ int main(void) {
     int result = run_worker();
     if (!gles_image_release_all(objects, release_image) && !result)
         result = 8;
+    if (gles_terminate(objects, &egl_ops) != EGL_SUCCESS && !result)
+        result = 9;
     gles_store_free(objects);
     return result;
 }

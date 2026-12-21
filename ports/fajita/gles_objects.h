@@ -17,32 +17,61 @@ typedef uint32_t (*submit_buffer_fn)(uint32_t, uint32_t, const uint8_t *, uint32
 struct mapped_object { uint32_t real, error; };
 struct bound_fbo { uint32_t name, real; };
 
+/* Only context is a wire token. The other three fields are one-based
+ * indices into the worker's native tables. Zero means detached (slot)
+ * or the shared offscreen drawable (draw/read). */
+struct native_binding { uint32_t context, slot, draw, read; };
+enum { EGL_BATCH_BIND, EGL_EXPLICIT_BIND, EGL_CLOSE_BIND, EGL_RESTORE_BIND };
+
 /* A temporary FBO is local to capture. Both planes are width*height*4 bytes.
  * Capture writes both, load borrows both or neither. No pointer is retained.
  * Rust releases newly reserved names if load fails. Release skips zero names. */
 struct pbuffer_target {
-    uint32_t context, width, height, color, depth, fbo;
+    struct native_binding owner;
+    uint32_t width, height, color, depth, fbo;
 };
 struct pbuffer_ops {
     bool (*fail_allocation)(bool depth);
     uint32_t (*capture)(struct pbuffer_target, bool temporary, uint8_t *color, uint8_t *depth);
     uint32_t (*load)(struct pbuffer_target, bool new_backing, bool new_fbo,
                      const uint8_t *color, const uint8_t *depth);
-    void (*release)(uint32_t context, uint32_t fbo, uint32_t color, uint32_t depth);
+    void (*release)(struct native_binding, uint32_t fbo, uint32_t color, uint32_t depth);
 };
 
 struct gles_store *gles_store_new(void);
 void gles_store_free(struct gles_store *);
-/* Open returns the nonzero share group ID, or zero on failure.
- * Close, retire and the two native transfer callbacks return EGL status. */
-uint32_t gles_context_open(struct gles_store *, uint32_t context, uint32_t share);
-uint32_t gles_context_close(struct gles_store *, uint32_t context, bool terminate,
-                            const struct pbuffer_ops *, release_buffer_fn);
+/* Native operations return EGL status. The driver never calls back into
+ * the store. Creation returns a token (plus group for contexts) or error. */
+struct egl_ops {
+    struct pbuffer_ops pbuffers;
+    uint32_t (*create_context)(struct native_binding, uint32_t share_slot);
+    void (*destroy_context)(uint32_t slot);
+    uint32_t (*create_window)(uint32_t slot);
+    void (*destroy_window)(uint32_t slot);
+    uint32_t (*activate)(struct native_binding, uint32_t mode);
+    uint32_t (*finish)(uint32_t fbo, uint32_t width, uint32_t height);
+    release_buffer_fn release_buffer;
+};
+struct created_context { uint32_t token, group, error; };
+struct created_context gles_create_context(struct gles_store *, uint32_t share, const struct egl_ops *);
+struct mapped_object gles_create_surface(struct gles_store *, uint32_t width, uint32_t height,
+                                          bool window, const struct egl_ops *);
+uint32_t gles_destroy_context(struct gles_store *, uint32_t context, const struct egl_ops *);
+uint32_t gles_destroy_surface(struct gles_store *, uint32_t surface, const struct egl_ops *);
+uint32_t gles_terminate(struct gles_store *, const struct egl_ops *);
+uint32_t gles_make_current(struct gles_store *, uint32_t context, uint32_t draw, uint32_t read,
+                           const struct egl_ops *);
+/* Zero rejects an invalid batch header. A vendor failure remains recoverable. */
+uint32_t gles_select_batch(struct gles_store *, uint32_t context, uint32_t draw, uint32_t read,
+                           const struct egl_ops *);
+uint32_t gles_swap_window(const struct gles_store *, uint32_t context, uint32_t draw);
+/* Return the actual Mesa FBO, zero for a window, UINT32_MAX if detached. */
+uint32_t gles_target(const struct gles_store *, uint32_t context, bool read, bool default_only);
 /* Mesa owns the opaque native image. Only its token crosses the wire.
  * A failed create returns a null pointer and the vendor EGL status.
  * Release all images before freeing the store, even after disconnection. */
 struct created_image { void *native; uint32_t error; };
-typedef struct created_image (*create_image_fn)(uint32_t context, uint32_t real,
+typedef struct created_image (*create_image_fn)(uint32_t slot, uint32_t real,
                                                  uint32_t level, uint32_t preserve);
 typedef bool (*release_image_fn)(void *);
 struct mapped_object gles_image_create(struct gles_store *, uint32_t context, uint32_t texture,
@@ -50,13 +79,6 @@ struct mapped_object gles_image_create(struct gles_store *, uint32_t context, ui
 void *gles_image(const struct gles_store *, uint32_t token);
 bool gles_image_destroy(struct gles_store *, uint32_t token, release_image_fn);
 bool gles_image_release_all(struct gles_store *, release_image_fn);
-bool gles_pbuffer_create(struct gles_store *, uint32_t surface, uint32_t width, uint32_t height);
-bool gles_pbuffer_destroy(struct gles_store *, uint32_t surface, const struct pbuffer_ops *);
-uint32_t gles_pbuffer_retire(struct gles_store *, uint32_t context, uint32_t surface,
-                             const struct pbuffer_ops *);
-/* A private FBO with zero error, or zero with the EGL failure. */
-struct mapped_object gles_pbuffer_target(struct gles_store *, uint32_t context, uint32_t surface,
-                                         const struct pbuffer_ops *);
 bool gles_generate(struct gles_store *, uint32_t context, uint32_t kind,
                    uint32_t count, uint32_t *out);
 struct mapped_object gles_bind(struct gles_store *, uint32_t context, uint32_t kind,

@@ -17,6 +17,7 @@ use alloc::alloc::{Layout, alloc};
 use alloc::boxed::Box;
 use core::ffi::{c_char, c_void};
 use core::ptr;
+use objects::display::{self, Activation, Native};
 use objects::images::{self, Image};
 use objects::pbuffers::{self, Driver, Planes, SurfaceId, Target};
 use objects::pixels::Rect;
@@ -128,8 +129,9 @@ pub extern "C" fn gles_image_create(
     preserve: u32,
     create: CreateImage,
 ) -> Mapping {
+    let slot = store.native(ContextId(context)).map_or(0, |n| n.slot);
     let result = store.create_image(ContextId(context), name, level, preserve, |real| {
-        let image = create(context, real, level, preserve);
+        let image = create(slot, real, level, preserve);
         Image::new(image.native).ok_or(images::Error::Native(image.error))
     });
     let error = match result {
@@ -184,7 +186,7 @@ pub struct PbufferOps {
     fail_allocation: extern "C" fn(bool) -> bool,
     capture: unsafe extern "C" fn(Target, bool, *mut u8, *mut u8) -> u32,
     load: unsafe extern "C" fn(Target, bool, bool, *const u8, *const u8) -> u32,
-    release: extern "C" fn(u32, u32, u32, u32),
+    release: extern "C" fn(Native, u32, u32, u32),
 }
 
 impl Driver for PbufferOps {
@@ -219,65 +221,153 @@ impl Driver for PbufferOps {
         transfer(unsafe { (self.load)(t, new_backing, new_fbo, color, depth) })
     }
 
-    fn release(&self, id: ContextId, fbo: u32, color: u32, depth: u32) {
-        (self.release)(id.0, fbo, color, depth);
+    fn release(&self, owner: Native, fbo: u32, color: u32, depth: u32) {
+        (self.release)(owner, fbo, color, depth);
+    }
+}
+
+#[repr(C)]
+pub struct EglOps {
+    pbuffers: PbufferOps,
+    create_context: extern "C" fn(Native, u32) -> u32,
+    destroy_context: extern "C" fn(u32),
+    create_window: extern "C" fn(u32) -> u32,
+    destroy_window: extern "C" fn(u32),
+    activate: extern "C" fn(Native, Activation) -> u32,
+    finish: extern "C" fn(u32, u32, u32) -> u32,
+    release_buffer: extern "C" fn(u32),
+}
+
+impl display::Driver for EglOps {
+    fn transfers(&self) -> &impl Driver {
+        &self.pbuffers
+    }
+    fn create_context(&self, ctx: Native, share: u32) -> pbuffers::Result<()> {
+        transfer((self.create_context)(ctx, share))
+    }
+    fn destroy_context(&self, slot: u32) {
+        (self.destroy_context)(slot)
+    }
+    fn create_window(&self, slot: u32) -> pbuffers::Result<()> {
+        transfer((self.create_window)(slot))
+    }
+    fn destroy_window(&self, slot: u32) {
+        (self.destroy_window)(slot)
+    }
+    fn activate(&self, binding: Native, mode: Activation) -> pbuffers::Result<()> {
+        transfer((self.activate)(binding, mode))
+    }
+    fn finish(&self, fbo: u32, width: u32, height: u32) -> pbuffers::Result<()> {
+        transfer((self.finish)(fbo, width, height))
+    }
+    fn release_buffer(&self, buffer: u32) {
+        (self.release_buffer)(buffer)
+    }
+}
+
+#[repr(C)]
+pub struct CreatedContext {
+    token: u32,
+    group: u32,
+    error: u32,
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gles_create_context(
+    store: &mut Store,
+    share: u32,
+    driver: &EglOps,
+) -> CreatedContext {
+    match store.create_context(ContextId(share), driver) {
+        Ok((id, group)) => CreatedContext {
+            token: id.0,
+            group,
+            error: 0,
+        },
+        Err(e) => CreatedContext {
+            token: 0,
+            group: 0,
+            error: egl_status(e),
+        },
     }
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn gles_context_open(store: &mut Store, id: u32, share: u32) -> u32 {
-    store.open(ContextId(id), ContextId(share)).unwrap_or(0)
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn gles_context_close(
+pub extern "C" fn gles_create_surface(
     store: &mut Store,
-    id: u32,
-    terminate: bool,
-    driver: &PbufferOps,
-    release: extern "C" fn(u32),
-) -> u32 {
-    store
-        .close(ContextId(id), terminate, driver, |r| release(r))
-        .map_or_else(egl_status, |()| EGL_SUCCESS)
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn gles_pbuffer_create(store: &mut Store, id: u32, width: u32, height: u32) -> bool {
-    store.create_pbuffer(SurfaceId(id), width, height).is_ok()
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn gles_pbuffer_destroy(store: &mut Store, id: u32, driver: &PbufferOps) -> bool {
-    store.destroy_pbuffer(SurfaceId(id), driver).is_ok()
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn gles_pbuffer_retire(
-    store: &mut Store,
-    id: u32,
-    sid: u32,
-    driver: &PbufferOps,
-) -> u32 {
-    store
-        .retire_pbuffer(ContextId(id), SurfaceId(sid), driver)
-        .map_or_else(egl_status, |()| EGL_SUCCESS)
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn gles_pbuffer_target(
-    store: &mut Store,
-    id: u32,
-    sid: u32,
-    driver: &PbufferOps,
+    width: u32,
+    height: u32,
+    window: bool,
+    driver: &EglOps,
 ) -> Mapping {
-    match store.pbuffer_target(ContextId(id), SurfaceId(sid), driver) {
-        Ok(real) => Mapping { real, error: 0 },
+    match store.create_surface(width, height, window, driver) {
+        Ok(id) => Mapping {
+            real: id.0,
+            error: 0,
+        },
         Err(e) => Mapping {
             real: 0,
             error: egl_status(e),
         },
     }
+}
+
+fn status(result: pbuffers::Result<()>) -> u32 {
+    result.map_or_else(egl_status, |()| EGL_SUCCESS)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gles_destroy_context(store: &mut Store, id: u32, driver: &EglOps) -> u32 {
+    status(store.destroy_context(ContextId(id), false, driver))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gles_destroy_surface(store: &mut Store, id: u32, driver: &EglOps) -> u32 {
+    status(store.destroy_surface(SurfaceId(id), driver))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gles_terminate(store: &mut Store, driver: &EglOps) -> u32 {
+    status(store.terminate(driver))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gles_make_current(
+    store: &mut Store,
+    id: u32,
+    draw: u32,
+    read: u32,
+    driver: &EglOps,
+) -> u32 {
+    status(store.make_current(ContextId(id), SurfaceId(draw), SurfaceId(read), driver))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gles_select_batch(
+    store: &mut Store,
+    id: u32,
+    draw: u32,
+    read: u32,
+    driver: &EglOps,
+) -> u32 {
+    match store.select_batch(ContextId(id), SurfaceId(draw), SurfaceId(read), driver) {
+        Err(pbuffers::Error::BadContext | pbuffers::Error::BadSurface) => 0,
+        result => status(result),
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gles_swap_window(store: &Store, id: u32, draw: u32) -> u32 {
+    store
+        .swap_window(ContextId(id), SurfaceId(draw))
+        .unwrap_or(0)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gles_target(store: &Store, id: u32, read: bool, default_only: bool) -> u32 {
+    store
+        .target(ContextId(id), read, default_only)
+        .unwrap_or(u32::MAX)
 }
 
 #[unsafe(no_mangle)]

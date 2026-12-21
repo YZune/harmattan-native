@@ -8,12 +8,13 @@
 #include "../gles_wire.h"
 #include "uniforms.h"
 
-enum { A = 21, B, TEX = 0x0de1, FBO = 0x8d40, EBO = 0x8893, STATIC_DRAW = 0x88e4,
+static uint32_t A, B, C;
+enum { TEX = 0x0de1, FBO = 0x8d40, EBO = 0x8893, STATIC_DRAW = 0x88e4,
        INVALID = 0x0502, OOM = 0x0505 };
 static unsigned freed, submissions;
 static const uint8_t indices[] = {8, 0, 1, 9, 0};
 
-enum { C = B + 1, P = 7, SIZE = 37 * 23 * 4, SUCCESS = 0x3000,
+enum { BAD_SURFACE = 0x300d, SIZE = 37 * 23 * 4, SUCCESS = 0x3000,
        BAD_CONTEXT = 0x3006, ALLOC = 0x3003, LOST = 0x300e };
 static unsigned reads, loads, released_fbos, released_pairs;
 static bool fail_depth;
@@ -21,7 +22,7 @@ static bool fail_depth;
 static bool fail_allocation(bool depth) { return depth && fail_depth; }
 
 static uint32_t capture(struct pbuffer_target t, bool temporary, uint8_t *color, uint8_t *depth) {
-    assert(temporary && t.context == A && t.fbo && t.color && t.depth);
+    assert(temporary && t.owner.context == A && t.fbo && t.color && t.depth);
     assert(t.width == 37 && t.height == 23 && color && depth && color != depth);
     memset(color, 0x34, SIZE);
     if (++reads == 1)
@@ -36,9 +37,9 @@ static uint32_t load(struct pbuffer_target t, bool textures, bool fbo,
     assert(t.fbo >> 22 == 0x1fd && t.color >> 22 == 0x1ff && t.depth >> 22 == 0x1ff);
     assert(t.color != t.depth);
     if (++loads == 1) {
-        assert(t.context == B && !color && !depth);
+        assert(t.owner.context == B && !color && !depth);
     } else {
-        assert(t.context == C && color && depth);
+        assert(t.owner.context == C && color && depth);
         for (unsigned i = 0; i < SIZE; ++i)
             assert(color[i] == 0x34 && depth[i] == 0xa5);
         if (loads == 2)
@@ -47,18 +48,76 @@ static uint32_t load(struct pbuffer_target t, bool textures, bool fbo,
     return SUCCESS;
 }
 
-static void release_target(uint32_t ctx, uint32_t fbo, uint32_t color, uint32_t depth) {
-    assert(ctx == A || ctx == B || ctx == C);
+static void release_target(struct native_binding owner, uint32_t fbo, uint32_t color, uint32_t depth) {
+    assert(owner.context == A || owner.context == B || owner.context == C);
     assert((color != 0) == (depth != 0));
     released_fbos += fbo != 0;
     released_pairs += color != 0;
 }
 
-static const struct pbuffer_ops driver = {fail_allocation, capture, load, release_target};
-
 static void release(uint32_t id) {
     assert(freed < 2 && id == 501 + freed);
     ++freed;
+}
+
+static uint32_t slots[32], window;
+static struct native_binding active;
+static bool fail_batch;
+static uint32_t create_context(struct native_binding b, uint32_t share) {
+    assert(b.context && b.slot && b.slot <= 32 && !slots[b.slot - 1] && !b.draw && !b.read);
+    assert(!share || (share == 1 && slots[share - 1] == A));
+    slots[b.slot - 1] = b.context;
+    return SUCCESS;
+}
+
+static void destroy_context(uint32_t slot) {
+    assert(slot && slots[slot - 1] && active.slot != slot);
+    slots[slot - 1] = 0;
+}
+
+static uint32_t create_window(uint32_t slot) {
+    assert(!window && slot == 1);
+    window = slot;
+    return SUCCESS;
+}
+
+static void destroy_window(uint32_t slot) {
+    assert(slot && slot == window && slot != active.draw && slot != active.read);
+    window = 0;
+}
+
+static uint32_t activate(struct native_binding b, uint32_t mode) {
+    assert(mode <= EGL_RESTORE_BIND);
+    if (mode == EGL_BATCH_BIND && fail_batch)
+        return LOST;
+    assert(b.slot ? slots[b.slot - 1] == b.context : !b.context && !b.draw && !b.read);
+    assert((!b.draw || b.draw == window) && (!b.read || b.read == window));
+    active = b;
+    return SUCCESS;
+}
+
+static uint32_t finish(uint32_t fbo, uint32_t w, uint32_t h) {
+    assert(active.context);
+    if (active.draw)
+        assert(!fbo && w == 854 && h == 480);
+    else
+        assert(fbo && w == 37 && h == 23);
+    return SUCCESS;
+}
+
+static const struct egl_ops driver = {
+    {fail_allocation, capture, load, release_target},
+    create_context, destroy_context, create_window, destroy_window, activate, finish, release
+};
+
+static uint32_t siblings(struct gles_store *s) {
+    struct created_context a = gles_create_context(s, 0, &driver);
+    assert(a.token && a.group && !a.error);
+    A = a.token;
+    struct created_context b = gles_create_context(s, A, &driver);
+    assert(b.token && b.token != A && b.group == a.group && !b.error);
+    B = b.token;
+    return a.group;
 }
 
 static uint32_t upload(uint32_t target, uint32_t size, const uint8_t *data, uint32_t usage) {
@@ -175,14 +234,17 @@ static void vertices(struct gles_store *s) {
     src[6] = 0;
     /* Mesa retains this pointer while the Rust context and group tables
      * grow and compact. Sibling arrays at the same slot are independent. */
-    for (uint32_t id = C; id < C + 12; ++id) {
-        assert(gles_context_open(s, id, id % 2 ? A : 0));
+    uint32_t extra[12];
+    for (unsigned i = 0; i < 12; ++i) {
+        uint32_t id = gles_create_context(s, i % 2 ? A : 0, &driver).token;
+        assert(id);
+        extra[i] = id;
         struct vertex_binding other = gles_vertex_pointer(s, id, v, sizeof src, src, false);
         assert(!other.error && other.data && other.data != b.data);
         assert(!memcmp(other.data, src, sizeof src));
     }
-    for (uint32_t id = C; id < C + 12; ++id)
-        assert(gles_context_close(s, id, false, &driver, release) == SUCCESS);
+    for (unsigned i = 0; i < 12; ++i)
+        assert(gles_destroy_context(s, extra[i], &driver) == SUCCESS);
     assert(((const uint8_t *)b.data)[6] == 7);
     assert(gles_draw_arrays(s, A, 0, 2) == DRAW_DIRECT);
     assert(gles_draw_arrays(s, A, 1, 2) == DRAW_INVALID);
@@ -247,46 +309,60 @@ static void buffers(struct gles_store *s) {
     assert(gles_reap_buffers(s, B, release) && !freed);
     gles_buffer_stats(s, stats);
     assert(stats[0] == 2 && stats[1] == sizeof indices && stats[2] == 2);
-    assert(gles_context_close(s, B, false, &driver, release) == SUCCESS && freed == 1);
-    assert(gles_context_close(s, B, false, &driver, release) == BAD_CONTEXT);
-    assert(gles_context_close(s, A, false, &driver, release) == SUCCESS && freed == 2);
+    assert(gles_destroy_context(s, B, &driver) == SUCCESS && freed == 1);
+    assert(gles_destroy_context(s, B, &driver) == BAD_CONTEXT);
+    assert(gles_destroy_context(s, A, &driver) == SUCCESS && freed == 2);
     gles_buffer_stats(s, stats);
     assert(!stats[0] && !stats[1] && !stats[2]);
 }
 
 static void pbuffers(struct gles_store *s) {
-    uint32_t gid = gles_context_open(s, A, 0);
-    assert(gid && gles_context_open(s, B, A) == gid);
-    uint32_t independent = gles_context_open(s, C, 0);
-    assert(independent && independent != gid);
-    assert(!gles_pbuffer_create(s, P, UINT32_MAX, 23));
-    assert(gles_pbuffer_create(s, P, 37, 23) && !gles_pbuffer_create(s, P, 1, 1));
-    assert(gles_private_cursor(s) == 1);
-    struct mapped_object item = gles_pbuffer_target(s, B, P, &driver);
-    assert(item.real && !item.error && gles_private_cursor(s) == 4);
-    assert(gles_pbuffer_retire(s, A, P, &driver) == SUCCESS && !reads);
+    uint32_t gid = siblings(s);
+    struct created_context c = gles_create_context(s, 0, &driver);
+    assert(c.token && c.group && c.group != gid && !c.error);
+    C = c.token;
+    assert(gles_create_surface(s, UINT32_MAX, 23, false, &driver).error == ALLOC);
+    uint32_t p = gles_create_surface(s, 37, 23, false, &driver).real;
+    uint32_t w = gles_create_surface(s, 854, 480, true, &driver).real;
+    assert(p && w && w != p && gles_private_cursor(s) == 1);
+    assert(!gles_select_batch(s, B, w, p, &driver));
+    assert(gles_make_current(s, B, w, p, &driver) == SUCCESS);
+    assert(active.context == B && active.draw == 1 && active.read == 0);
+    assert(gles_swap_window(s, B, w) == 1 && !gles_swap_window(s, B, p));
+    assert(!gles_target(s, B, false, false) && gles_private_cursor(s) == 4);
+    uint32_t fbo = gles_target(s, B, true, false);
+    assert(fbo && fbo != UINT32_MAX && gles_target(s, A, false, false) == UINT32_MAX);
+    assert(gles_make_current(s, B, p, p, &driver) == SUCCESS && !reads);
+    assert(!gles_select_batch(s, B, w, p, &driver));
     fail_depth = true;
-    assert(gles_pbuffer_retire(s, C, P, &driver) == ALLOC && !reads);
+    assert(gles_make_current(s, C, p, p, &driver) == ALLOC && !reads);
     fail_depth = false;
-    assert(gles_pbuffer_retire(s, C, P, &driver) == LOST && reads == 1);
-    assert(gles_pbuffer_target(s, B, P, &driver).real == item.real && loads == 1);
-    assert(gles_pbuffer_retire(s, C, P, &driver) == SUCCESS);
-    item = gles_pbuffer_target(s, C, P, &driver);
-    assert(!item.real && item.error == ALLOC && released_fbos == 1 && released_pairs == 1);
-    item = gles_pbuffer_target(s, C, P, &driver);
-    assert(item.real && !item.error && reads == 2 && loads == 3);
-    assert(gles_context_close(s, C, true, &driver, release) == SUCCESS);
-    assert(gles_pbuffer_destroy(s, P, &driver) && !gles_pbuffer_destroy(s, P, &driver));
-    assert(reads == 2 && released_fbos == 3 && released_pairs == 3);
-    assert(gles_context_close(s, A, false, &driver, release) == SUCCESS);
-    assert(gles_context_close(s, B, false, &driver, release) == SUCCESS);
+    assert(gles_make_current(s, C, p, p, &driver) == LOST && reads == 1);
+    assert(gles_target(s, B, false, false) == fbo && loads == 1);
+    assert(gles_make_current(s, C, p, p, &driver) == ALLOC);
+    assert(reads == 2 && released_fbos == 1 && released_pairs == 1);
+    assert(gles_target(s, B, true, false) == fbo && active.context == B);
+    assert(!gles_select_batch(s, C, p, p, &driver));
+    fail_batch = true;
+    assert(gles_select_batch(s, B, p, p, &driver) == LOST);
+    fail_batch = false;
+    assert(gles_select_batch(s, B, p, p, &driver) == SUCCESS);
+    /* A failed upload leaves the original owner authoritative. Read again. */
+    assert(gles_make_current(s, C, p, p, &driver) == SUCCESS && reads == 3 && loads == 3);
+    assert(!gles_select_batch(s, B, p, p, &driver));
+    assert(gles_destroy_surface(s, w, &driver) == SUCCESS && !window);
+    assert(gles_destroy_surface(s, w, &driver) == BAD_SURFACE);
+    assert(gles_terminate(s, &driver) == SUCCESS && !active.slot);
+    assert(!gles_select_batch(s, C, p, p, &driver));
+    assert(gles_destroy_surface(s, p, &driver) == BAD_SURFACE);
+    assert(reads == 3 && released_fbos == 3 && released_pairs == 3);
 }
 
 static unsigned image_name, image_error, image_calls, image_releases;
 static unsigned char image_data;
 
-static struct created_image new_image(uint32_t ctx, uint32_t real, uint32_t level, uint32_t keep) {
-    assert(ctx == B && real == image_name && level == 3 && keep == 1);
+static struct created_image new_image(uint32_t slot, uint32_t real, uint32_t level, uint32_t keep) {
+    assert(slot == 2 && real == image_name && level == 3 && keep == 1);
     ++image_calls;
     return (struct created_image){image_error ? NULL : &image_data, image_error};
 }
@@ -298,7 +374,7 @@ static bool release_image(void *native) {
 
 static void images(struct gles_store *s) {
     enum { BAD_PARAMETER = 0x300c };
-    assert(gles_context_open(s, A, 0) && gles_context_open(s, B, A));
+    siblings(s);
     image_name = gles_bind(s, A, OBJ_TEXTURE, 42, TEX, 0, false, false).real;
     assert(image_name);
     assert(gles_image_create(s, C, 42, 3, 1, new_image).error == BAD_CONTEXT);
@@ -318,8 +394,8 @@ static void images(struct gles_store *s) {
     assert(gles_image_destroy(s, item.real, release_image));
     struct mapped_object next = gles_image_create(s, B, 42, 3, 1, new_image);
     assert(next.real && next.real != item.real && !gles_image_destroy(s, item.real, release_image));
-    assert(gles_context_close(s, B, false, &driver, release) == SUCCESS);
-    assert(gles_context_close(s, A, false, &driver, release) == SUCCESS);
+    assert(gles_destroy_context(s, B, &driver) == SUCCESS);
+    assert(gles_destroy_context(s, A, &driver) == SUCCESS);
     assert(gles_image(s, next.real) == &image_data);
     assert(gles_image_release_all(s, release_image) && !gles_image(s, next.real));
     assert(gles_image_release_all(s, release_image) && image_releases == 3);
@@ -327,9 +403,8 @@ static void images(struct gles_store *s) {
 
 int main(void) {
     struct gles_store *s = gles_store_new();
-    assert(s && !gles_context_open(s, B, A));
-    assert(gles_context_open(s, A, 0) && gles_context_open(s, B, A));
-    assert(!gles_context_open(s, A, B));
+    assert(s && gles_create_context(s, 1, &driver).error == BAD_CONTEXT);
+    siblings(s);
     assert(gles_bind(s, 0, OBJ_TEXTURE, 1, TEX, 0, false, false).error == INVALID);
     textures(s);
     transfers(s);

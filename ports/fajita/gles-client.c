@@ -58,7 +58,7 @@ static void clear_caches(void);
 struct gl_thread *gles_thread_list;
 static pthread_mutex_t gl_mutex;
 static pthread_once_t gl_once = PTHREAD_ONCE_INIT;
-static pthread_key_t thread_key, exit_key;
+static pthread_key_t thread_key;
 static void invalid(unsigned op) __attribute__((noreturn));
 #if defined(FAJITA_APP_GL) && defined(PROBE_APPGL)
 static int client_fault_point(const char *name) {
@@ -75,6 +75,11 @@ static void thread_destructor(void *arg) {
     if (!t)
         return;
     gles_lock();
+    /* pthread clears the key before running its destructor. record() and
+     * pending EGL cleanup must see this thread's last context and surfaces,
+     * including commands queued just before the thread returned. */
+    if (pthread_setspecific(thread_key, t))
+        invalid(OP_MakeCurrent);
     egl_thread_exit_hook(t);
     struct gl_thread **link = &gles_thread_list;
     while (*link) {
@@ -85,8 +90,8 @@ static void thread_destructor(void *arg) {
         link = &(*link)->next;
     }
     t->in_list = 0;
-    pthread_setspecific(thread_key, NULL);
-    pthread_setspecific(exit_key, NULL);
+    if (pthread_setspecific(thread_key, NULL))
+        invalid(OP_MakeCurrent);
     gles_unlock();
     free(t);
 }
@@ -97,8 +102,8 @@ static void init_lock(void) {
     pthread_mutexattr_settype(&attr, PTHREAD_MUTEX_RECURSIVE);
     pthread_mutex_init(&gl_mutex, &attr);
     pthread_mutexattr_destroy(&attr);
-    pthread_key_create(&thread_key, NULL);
-    pthread_key_create(&exit_key, thread_destructor);
+    if (pthread_key_create(&thread_key, thread_destructor))
+        invalid(OP_MakeCurrent);
 }
 
 int gles_connected(void) {
@@ -126,8 +131,8 @@ struct gl_thread *gles_thread_state(void) {
         t->next = gles_thread_list;
         gles_thread_list = t;
         t->in_list = 1;
-        pthread_setspecific(thread_key, t);
-        pthread_setspecific(exit_key, t);
+        if (pthread_setspecific(thread_key, t))
+            invalid(OP_MakeCurrent);
     }
     return t;
 }

@@ -686,7 +686,8 @@ def check_session(session, text, meta):
     if name == 'appgl':
         result['appgl'] = appgles.check_flow(text, pixels=meta.get('appgl_pixels', False),
                                              images=meta.get('appgl_images', False),
-                                             uniforms=meta.get('appgl_uniforms', False))
+                                             uniforms=meta.get('appgl_uniforms', False),
+                                             bindings=meta.get('appgl_bindings', False))
     if name == 'maps_clean':
         result['maps'] = maps.check_clean_flow(text)
     if name == 'drive_clean':

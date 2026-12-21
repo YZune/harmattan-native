@@ -8,6 +8,8 @@ PAGES = {
 }
 CLIENTS = ('AppGLTest',)
 UNIFORM_RECEIPT = 'APPGLTEST uniform=ok candidate_oom=2'
+CONTEXT_RECEIPT = 'APPGLTEST contexts=ok exit_flush=1'
+BINDING_RECEIPT = 'APPGLTEST surfaces=ok pair_rollback=2'
 
 # Deterministic workload of the AppGL diagnostic, derived from the GLES
 # phases in tests/appgl.c, not from the report being checked:
@@ -44,6 +46,9 @@ def verify(tree, meta, late):
     if 'appgl_uniforms' in meta:
         require(meta.get('appgl_images') and meta['appgl_uniforms'] is True,
                 'unexpected uniform recovery diagnostic')
+    if 'appgl_bindings' in meta:
+        require(meta.get('appgl_uniforms') and meta['appgl_bindings'] is True,
+                'unexpected EGL binding diagnostic')
     enabled = bool((meta.get('hardware') or {}).get('desktop'))
     require((('bin/appgl-test' in tree.rows) == probe) and
             (('bin/egl-image-test' in tree.rows) == probe) and
@@ -66,15 +71,20 @@ def verify(tree, meta, late):
     require((b'pixels=1 lifetime=1' in imgtest) == meta.get('appgl_images', False),
             'EGLImage lifetime diagnostic does not match the client')
     # printf may be compiled as puts. Match the complete count in either case.
-    receipt = any(UNIFORM_RECEIPT.encode()+end in test for end in (b'\n\0', b'\0'))
-    fault = b'uniform-candidate\0'
-    require(receipt == (fault in test) == (fault in tree.resolve('bin/gles-worker')) ==
-            meta.get('appgl_uniforms', False), 'uniform diagnostic does not match client and worker')
+    worker = tree.resolve('bin/gles-worker')
+    for label, flag, lines, fault in (
+            ('uniform', 'appgl_uniforms', (UNIFORM_RECEIPT,), b'uniform-candidate\0'),
+            ('EGL binding', 'appgl_bindings', (CONTEXT_RECEIPT, BINDING_RECEIPT), b'make-current-targets\0')):
+        enabled = meta.get(flag, False)
+        receipts = [any(line.encode()+end in test for end in (b'\n\0', b'\0')) for line in lines]
+        require(all(r == enabled for r in receipts) and (fault in test) == (fault in worker) == enabled,
+                label+' diagnostic does not match client and worker')
 
 
-def check_flow(text, *, pixels=False, images=False, uniforms=False):
+def check_flow(text, *, pixels=False, images=False, uniforms=False, bindings=False):
     require(not images or pixels, 'incomplete EGLImage lifetime diagnostic')
     require(not uniforms or images, 'incomplete uniform recovery diagnostic')
+    require(not bindings or uniforms, 'incomplete EGL binding diagnostic')
     owners = re.findall(r'^OWNER AppGLTest pid=([1-9]\d*) uid=1000 gid=1000$', text, re.M)
     require(len(owners) == 1 and int(owners[0]) > 1, 'missing application GL process')
     pid = int(owners[0])
@@ -109,19 +119,21 @@ def check_flow(text, *, pixels=False, images=False, uniforms=False):
             'missing application GL extensions record')
     require(phases[1] == (UNIFORM_RECEIPT if uniforms else 'APPGLTEST uniform=ok'),
             'missing application GL uniform phase')
-    for index, label in ((2, 'buffers'), (3, 'lifecycle'),
-                         (4, 'contexts'), (5, 'alloc_recovery')):
+    for index, label in ((2, 'buffers'), (3, 'lifecycle'), (5, 'alloc_recovery')):
         require(phases[index] == 'APPGLTEST '+label+'=ok',
                 'missing application GL '+label+' phase')
+    require(phases[4] == (CONTEXT_RECEIPT if bindings else 'APPGLTEST contexts=ok'),
+            'missing application GL contexts phase')
     gc_row = re.fullmatch(
         r'APPGLTEST object_gc=ok tex=0/0/0 rb=0/0/0 fbo=0/0/0 '
         r'peaks=(\d+)/(\d+)/(\d+) tex_us=(\d+)/(\d+) rb_us=(\d+)/(\d+) fbo_us=(\d+)/(\d+)',
         phases[6])
     require(gc_row is not None and all(0 < int(x) <= 16 for x in gc_row.groups()[:3]),
             'missing or unbounded application GL object GC phase')
-    for index, label in ((7, 'pbuffer_destroy_fail'), (8, 'surfaces')):
-        require(phases[index] == 'APPGLTEST '+label+'=ok',
-                'missing application GL '+label+' phase')
+    require(phases[7] == 'APPGLTEST pbuffer_destroy_fail=ok',
+            'missing application GL pbuffer destruction phase')
+    require(phases[8] == (BINDING_RECEIPT if bindings else 'APPGLTEST surfaces=ok'),
+            'missing application GL surfaces phase')
     hub_row = re.fullmatch(r'APPGLTEST hub=ok clients=([1-9]\d*),([1-9]\d*)', phases[9])
     require(hub_row is not None, 'missing application GL hub client phase')
     img_lines = [line[len('EGLIMG '):] for line in text.splitlines() if line.startswith('EGLIMG ')]

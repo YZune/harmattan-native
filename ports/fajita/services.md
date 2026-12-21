@@ -359,6 +359,8 @@ The isolated `appgl` probe builds an ARM32 EGL/GLES2 diagnostic client only for 
 
 The [uniform checks](gles.md#sixth-stage-uniform-queries) exercise both floating-point and integer readback. A failed candidate-name allocation must leave the output untouched and allow an immediate retry in the same worker.
 
+The [EGL binding checks](gles.md#contexts-and-surfaces) require a second thread to recover the last queued clear after the first exits without calling `eglReleaseThread`. They also interrupt a split draw/read switch during the second upload and just before the final bind. Both failures must preserve the old binding, viewport, scissor and pixels. The verifier checks `exit_flush=1` and `pair_rollback=2` in their respective phases.
+
 The same AppGL boot runs a second [ARM32 image test](tests/egl_image_test.c) linked to the compositor adapter. It covers [EGL image lifetimes](gles.md#fifth-stage-egl-images) and checks pixel transfers through that adapter. The separate application adapter still exposes no EGL image extension.
 
 On 18 December 2026 two clean paired RAM runs passed the application GLES probe and `verify.py --capture --require-hardware --probe appgl`. Each returned six frames and reached fastboot in 96 and 95 seconds with slot A and the same A/B state; the captured page matched the same pinned hash. Scripted launch and display readbacks do not confirm physical visibility, touch or long-running application compatibility.
