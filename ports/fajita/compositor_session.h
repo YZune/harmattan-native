@@ -8,6 +8,11 @@
 static pid_t compositor_pid, gles_pid, mpi_pid, mpi_worker, app_hub_pid;
 #ifdef PROBE_APPGL
 static pid_t egl_image_pid, egl_image_worker;
+#ifdef GLES_COMPARE
+#define REFERENCE_WORKER "/bin/gles-reference"
+static int trial_index, client_done, worker_done;
+static long trial_started;
+#endif
 #endif
 static int channel_pair[2], gl_ram, render_node, hub_render_node = -1;
 
@@ -21,6 +26,9 @@ static void pass_gles_fd(int fd, const char *key) {
 
 static void bind_gles(const char *program) {
     int worker = !strcmp(program, "/bin/gles-worker");
+#ifdef GLES_COMPARE
+    worker |= !strcmp(program, REFERENCE_WORKER);
+#endif
     int mpi = !strcmp(program, MPI_PROGRAM);
     int hub = !strcmp(program, "/bin/app-gles-hub");
 #ifdef PROBE_APPGL
@@ -99,6 +107,13 @@ static int start_renderer(int startup) {
 
 #ifdef PROBE_APPGL
 static int start_egl_image_test(void) {
+    char *program = "/bin/gles-worker";
+#ifdef GLES_COMPARE
+    trial_started = ms();
+    client_done = worker_done = 0;
+    if (trial_index == 1)
+        program = REFERENCE_WORKER;
+#endif
     gl_ram = memfd_create("fajita-eglimg", MFD_CLOEXEC | MFD_ALLOW_SEALING);
     render_node = open("/dev/dri/renderD128", O_RDWR | O_CLOEXEC | O_NOFOLLOW);
     struct stat st;
@@ -111,8 +126,7 @@ static int start_egl_image_test(void) {
         if (render_node >= 0) close(render_node);
         return 0;
     }
-    egl_image_worker = launch("/tmp/egl-image-render.log",
-                              (char *[]){"/bin/gles-worker", NULL});
+    egl_image_worker = launch("/tmp/egl-image-render.log", (char *[]){program, NULL});
     if (egl_image_worker > 0)
         egl_image_pid = launch("/tmp/egl-image-test.log",
                                (char *[]){"/bin/egl-image-test", NULL});
@@ -122,6 +136,58 @@ static int start_egl_image_test(void) {
     close(render_node);
     return egl_image_worker > 0 && egl_image_pid > 0;
 }
+
+static void report_egl_image_test(void) {
+    FILE *ef = fopen("/tmp/egl-image-test.log", "re");
+    if (ef) {
+        char row[300];
+        int lines = 0;
+        while (lines < 16 && fgets(row, sizeof row, ef)) {
+            say("EGLIMG %s", row);
+            ++lines;
+        }
+        if (fgets(row, sizeof row, ef))
+            say("EGLIMG TRUNCATED\n");
+        fclose(ef);
+    }
+}
+
+#ifdef GLES_COMPARE
+static int trial_exited(pid_t pid, int *done) {
+    if (pid <= 1)
+        return 0;
+    if (*done)
+        return 1;
+    int status;
+    pid_t rc = waitpid(pid, &status, WNOHANG);
+    if (!rc || (rc < 0 && errno == EINTR))
+        return 1;
+    *done = rc == pid && WIFEXITED(status) && !WEXITSTATUS(status);
+    return *done;
+}
+
+/* Only the isolated EGLImage pair is replaced. Never restart the active
+ * compositor, its worker or the AppGL hub. Use a fresh sealed buffer,
+ * socket pair and render descriptor after both previous processes exit. */
+static void poll_egl_trials(void) {
+    if (!trial_started || trial_index == 3)
+        return;
+    long elapsed = ms() - trial_started;
+    if (elapsed > 10000 || !trial_exited(egl_image_pid, &client_done) ||
+        !trial_exited(egl_image_worker, &worker_done))
+        goto failed;
+    if (!client_done || !worker_done)
+        return;
+    say("EGLTRIAL run=%d role=%s worker=%d client=%d ms=%ld\n", trial_index,
+        trial_index == 1 ? "reference" : "current", egl_image_worker, egl_image_pid, elapsed);
+    report_egl_image_test();
+    if (++trial_index == 3 || start_egl_image_test())
+        return;
+failed:
+    trial_started = 0;
+    say("UI_TEST failed=egl-trial\n");
+}
+#endif
 #endif
 
 /* Only the fixed diagnostic fields from these two components are eligible

@@ -245,6 +245,11 @@ def create(args):
         require(probe not in probe_groups.GROUPS or ram_kernel,
                 'grouped diagnostics require --linux-739')
         ui_check = True
+    comparison = getattr(args, 'compare_gles', None)
+    if comparison:
+        require(ram_kernel and probe == 'appgl' and args.chinese and args.panel_usb and
+                getattr(args, 'replay_739', None) == 'appgl',
+                '--compare-gles needs --linux-739 and --replay-739 appgl')
     # The resident power replay must load the candidate's exact system
     # package, including the original feedback theme files.
     desktop_feedback = retail_mode and not ((ui_check and not power_check) or
@@ -617,8 +622,13 @@ def create(args):
             desktop.install(tree, music=apps_check)
             if resident_mode:
                 resident.install(tree, args.chinese)
+        if comparison:
+            init_flags = (*init_flags, '-DGLES_COMPARE=1')
         build_tools(tree, scratch, flags, args.power_context, args.touch_context,
                     cache=cache, init_flags=init_flags)
+        if comparison:
+            import appgles
+            reference = appgles.stage_reference(tree, comparison, args.rootfs)
         if trials:
             import hot_time
             plan = hot_time.stage(trials, tree, out)
@@ -723,6 +733,8 @@ def create(args):
     if probe:
         report['probe'] = probe
     if probe == 'appgl':
+        if comparison:
+            report['gles_reference'] = reference
         report['appgl_pixels'] = True
         report['appgl_images'] = True
         report['appgl_uniforms'] = True
@@ -777,6 +789,8 @@ def main(argv=None):
     replay = parser.add_mutually_exclusive_group()
     replay.add_argument('--replay-739', metavar='CASE', choices=retail_ui.REPLAY_739,
                         help='named Chinese offline RAM replay with --linux-739 and parallel XZ')
+    parser.add_argument('--compare-gles', type=Path, metavar='APPGL_BUILD',
+                        help='compare a second verified worker in a development-only 7.3.9 AppGL run')
     parser.add_argument('--hot-time', type=Path, action='append', metavar='TRIAL',
                         help='pin a RAM clock trial for the launch probe (up to three)')
     import live_session

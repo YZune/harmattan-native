@@ -72,18 +72,49 @@ def target():
         return f'{toolchain.RUST_TARGET} static library ({library.stat().st_size} bytes)'
 
 
-def replay_plan():
-    """Print one checklist without scheduling any boots or reusing a receipt."""
+STAGES = ('quick', 'graphics', 'full')
+
+
+def replay_cases(through='full'):
+    """Prefixes of one candidate's matrix. Never schedule a grouped member twice."""
     import probe_groups
     from retail_ui import REPLAY_739
 
-    grouped = {member for members in probe_groups.GROUPS.values() for member in members}
-    plan = [(name, 4 if name == 'desktop' else 1) for name in REPLAY_739 if name not in grouped]
-    print(f'Linux 7.3.9 RAM checklist ({sum(n for _, n in plan)} boots). No device access.')
+    priority = ('appgl', 'motion', 'raster', 'retina')
+    if through in ('quick', 'graphics'):
+        return priority[:2] if through == 'quick' else priority
+    if through != 'full':
+        raise ValueError('unknown replay stage')
+    covered = set(priority)
+    cases = list(priority)
+    # Prefer the longest compatible chain. Keep the two shorter pairs
+    # available for independent troubleshooting.
+    for name, members in sorted(probe_groups.GROUPS.items(), key=lambda item: -len(item[1])):
+        if covered.isdisjoint(members):
+            covered.update(members)
+            cases.append(name)
+    for name in REPLAY_739:
+        if name not in covered and name not in probe_groups.GROUPS:
+            cases.extend([name] * (4 if name == 'desktop' else 1))
+    return tuple(cases)
+
+
+def replay_plan(through):
+    """Print one checklist without scheduling any boots or reusing a receipt."""
+    import probe_groups
+    from itertools import groupby
+
+    cases = replay_cases(through)
+    print(f'Linux 7.3.9 RAM checklist ({len(cases)} boots). No device access.')
+    plan = ((case, len(list(group))) for case, group in groupby(cases))
     for name, runs in plan:
         members = probe_groups.GROUPS.get(name)
         suffix = ' (' + ', '.join(members) + ')' if members else ''
         print(f'{runs} x --replay-739 {name}{suffix}')
+    if through == 'full':
+        print('Also run the separate USB-only Power rehearsal before L4 acceptance.')
+    else:
+        print('Development feedback only. L4 requires the full matrix and Power.')
 
 
 def main(argv=None):
@@ -92,13 +123,13 @@ def main(argv=None):
                         help='include motion, app, service, transport and image input regression tests')
     parser.add_argument('--index', action='store_true',
                         help='also check the staged public tree after the tests pass')
-    parser.add_argument('--plan-739', action='store_true',
-                        help='only list 7.3.9 RAM replays, grouping compatible diagnostics')
+    parser.add_argument('--plan-739', nargs='?', const='full', choices=STAGES,
+                        help='only list 7.3.9 RAM replays through the selected stage (default full)')
     args = parser.parse_args(argv)
     if args.plan_739:
         if args.extended or args.index:
             parser.error('--plan-739 only lists replays and cannot run checks')
-        replay_plan()
+        replay_plan(args.plan_739)
         return
     os.umask(0o077)
     start = time.monotonic()

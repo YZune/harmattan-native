@@ -10,6 +10,7 @@ CLIENTS = ('AppGLTest',)
 UNIFORM_RECEIPT = 'APPGLTEST uniform=ok candidate_oom=2'
 CONTEXT_RECEIPT = 'APPGLTEST contexts=ok exit_flush=1'
 BINDING_RECEIPT = 'APPGLTEST surfaces=ok pair_rollback=2'
+REFERENCE = 'bin/gles-reference'
 
 # Deterministic workload of the AppGL diagnostic, derived from the GLES
 # phases in tests/appgl.c, not from the report being checked:
@@ -34,6 +35,43 @@ def _check_workload(counters, checkpoints, final, role):
             'application GL '+role+' swap checkpoints do not match the required workload')
     require(counters[-1]['final'] and _counter_tuple(counters[-1]) == final,
             'application GL '+role+' final counters do not match the required workload')
+
+
+def check_reference_base(meta):
+    import linux739
+    require(meta.get('kernel_release') == linux739.RELEASE and meta['mode'] == 'ui-check' and
+            meta.get('probe') == 'appgl' and meta.get('appgl_images') and meta.get('chinese') and
+            'gles_reference' not in meta and not meta['hardware'].get('resident'),
+            'need an ordinary 7.3.9 AppGL reference with EGLImage lifetime checks')
+
+
+def stage_reference(tree, folder, rootfs):
+    # Retain only the executable from the tree checked against the original
+    # filesystem and shader. No path supplied by the host reaches PID 1.
+    import verify
+    meta, worker, _ = verify.check_retail_build(folder, rootfs, check_shader=True, worker_reference=True)
+    client = 'bin/egl-image-test'
+    require(meta['entries'][client]['sha256'] == sha(tree.resolve(client)) and
+            worker != tree.resolve('bin/gles-worker'), 'need the same EGLImage client and a different worker')
+    tree.file(REFERENCE, worker, 0o755)
+    return sha(worker)
+
+
+def verify_reference(tree, meta):
+    import linux739
+    init = tree.resolve('init')
+    require(('gles_reference' in meta) == (REFERENCE in tree.rows) ==
+            (b'/bin/gles-reference' in init) == (b'EGLTRIAL run=' in init),
+            'inconsistent worker comparison')
+    if 'gles_reference' not in meta:
+        return
+    worker = tree.resolve(REFERENCE)
+    require(meta.get('kernel_release') == linux739.RELEASE and meta['mode'] == 'ui-check' and
+            meta.get('probe') == 'appgl' and meta.get('appgl_images') and meta.get('chinese') and
+            not meta['hardware'].get('resident') and worker.startswith(b'\x7fELF\x02') and
+            b'GLES renderer=FD630' in worker and b'GLES texture_image=1' in worker and
+            sha(worker) == meta['gles_reference'] and worker != tree.resolve('bin/gles-worker'),
+            'invalid 7.3.9 AppGL reference worker')
 
 
 def verify(tree, meta, late):
@@ -81,7 +119,23 @@ def verify(tree, meta, late):
                 label+' diagnostic does not match client and worker')
 
 
-def check_flow(text, *, pixels=False, images=False, uniforms=False, bindings=False):
+def check_trials(text, expected):
+    records = [line for line in text.splitlines() if line.startswith(('EGLTRIAL ', 'EGLIMG '))]
+    pids, times = set(), []
+    for index, role in enumerate(('current', 'reference', 'current')):
+        header = records.pop(0) if records else ''
+        row = re.fullmatch(f'EGLTRIAL run={index} role={role} ' +
+                           r'worker=(\d+) client=(\d+) ms=(\d+)', header)
+        require(row and 0 < int(row[3]) <= 10000 and records[:len(expected)] ==
+                ['EGLIMG '+line for line in expected], 'missing or failed EGLImage worker trial')
+        del records[:len(expected)]
+        pids.update((int(row[1]), int(row[2])))
+        times.append(int(row[3]))
+    require(not records and len(pids) == 6 and min(pids) > 1, 'reused or extra EGLImage worker trial')
+    return times
+
+
+def check_flow(text, *, pixels=False, images=False, uniforms=False, bindings=False, compare=False):
     require(not images or pixels, 'incomplete EGLImage lifetime diagnostic')
     require(not uniforms or images, 'incomplete uniform recovery diagnostic')
     require(not bindings or uniforms, 'incomplete EGL binding diagnostic')
@@ -141,8 +195,12 @@ def check_flow(text, *, pixels=False, images=False, uniforms=False, bindings=Fal
     expected = ['EGL live_pixmap=1', result+' pixels=1'] if pixels else [result]
     if images:
         expected[-1] += ' lifetime=1'
-    require(img_lines == expected,
-            'missing or failed compositor EGLImage source context test')
+    if compare:
+        require(pixels and images, 'incomplete EGLImage comparison')
+        times = check_trials(text, expected)
+    else:
+        require(img_lines == expected and not re.search(r'^EGLTRIAL ', text, re.M),
+                'missing or failed compositor EGLImage source context test')
     clients = [int(hub_row[1]), int(hub_row[2])]
     require(clients[0] != clients[1] and pid not in clients, 'invalid application GL hub clients')
     require(phases[10] == 'APPGLTEST reinit=ok rounds=2', 'missing application GL reinit phase')
@@ -271,7 +329,7 @@ def check_flow(text, *, pixels=False, images=False, uniforms=False, bindings=Fal
         require(workers[worker]['events']['exit'] <
                 workers[parent_workers[1]]['events']['worker'],
                 'hub did not reap disconnecting worker before next client')
-    return dict(appgl=pid)
+    return dict(appgl=pid, trial_ms=times) if compare else dict(appgl=pid)
 
 def check_frame(key, rgb):
     require(len(rgb) == 480*854*3 and key in APPGL_SHOTS, 'unknown application GL view or resolution')

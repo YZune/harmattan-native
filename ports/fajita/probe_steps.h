@@ -140,15 +140,6 @@
     PRESS(88900, 140, 190), SNAP(92200, conversation), SNAP(95400, received),
     SNAP(98600, empty_thread), PRESS(99300, 54, 70), SNAP(101700, inbox),
     LEAVE_UP(102300), SNAP(104500, final_home),
-#elif defined(PROBE_PHONE)
-#define FIRST_END 42000
-    OPEN_TILE(13200, PHONE_APP), SNAP(17100, phone), LEAVE(17800),
-    OPEN_TILE(19700, PHONE_APP), {21600, MINIMIZE, NULL, 210, 1, 0, 690},
-    OPEN_TILE(23800, PHONE_APP), LEAVE(25700),
-    OPEN_TILE(27700, MESSAGING_APP), SNAP(31400, messages),
-    PRESS(32000, 240, 686), SNAP(35600, compose),
-    {36200, MAPS, NULL, 0, 0, 0, 0}, PRESS(36800, 72, 72), SNAP(39200, inbox),
-    LEAVE_UP(39800), HANDOFF(FIRST_END, phone_home),
 #elif defined(PROBE_KEYBOARD) || defined(PROBE_FEEDBACK)
     OPEN_TILE(13200, NOTES), SNAP(17100, notes), PRESS(17800, 240, 816),
     SNAP(20200, note), PRESS(21000, 456, 580), PRESS(21600, 408, 580),
@@ -185,10 +176,9 @@
     OPEN_TILE(14400, CALC), SNAP(18400, zero), {19000, MAPS, NULL, 0, 0, 0, 0},
     SHORT_KEY(19700), SHORT_KEY(21800), SNAP(22700, locked_again),
     SWIPE(23400, 477, 450, -390, 0), SNAP(25200, resumed),
-#elif !defined(PROBE_DRIVE) && !defined(PROBE_MAIL) && !defined(PROBE_ACCOUNTS) && !defined(PROBE_VIDEO)
+#elif !defined(PROBE_PHONE) && !defined(PROBE_DRIVE) && !defined(PROBE_MAIL) && !defined(PROBE_ACCOUNTS) && !defined(PROBE_VIDEO)
 #error Missing probe schedule
 #endif
-#undef HANDOFF
 
 /* Keep the standalone timeline, including its process inspection. In a
  * pair put its first action (13200 ms) 1 s after the captured Home. */
@@ -201,8 +191,46 @@
 #endif
 #if defined(PROBE_DRIVE)
     INSPECT(13200), OPEN_TILE(FOLLOW(13500), DRIVE_APP), SNAP(FOLLOW(24000), drive_terms),
-    PRESS(FOLLOW(26000), 354, 781), SNAP(FOLLOW(34000), drive), LEAVE(FOLLOW(40000)), SNAP(FOLLOW(46000), final_home),
-#elif defined(PROBE_MAIL)
+    PRESS(FOLLOW(26000), 354, 781), SNAP(FOLLOW(34000), drive), LEAVE(FOLLOW(40000)),
+#ifdef PROBE_NAVIGATION_COMMS
+    SNAP(FOLLOW(46000), drive_home),
+#else
+    SNAP(FOLLOW(46000), final_home),
+#endif
+#endif
+
+#ifdef PROBE_PHONE
+/* In the four-client run Drive returns at 72800 ms. The schedule test
+ * compares every shifted action and inspection with the individual runs. */
+#ifdef PROBE_NAVIGATION_COMMS
+#undef FIRST_END
+#define FIRST_END 72800
+#define PHONE(at) FOLLOW(at)
+#define PHONE_INSPECT 2
+#else
+#define PHONE(at) at
+#define PHONE_INSPECT 0
+#endif
+    OPEN_TILE(PHONE(13200), PHONE_APP), SNAP(PHONE(17100), phone), LEAVE(PHONE(17800)),
+    OPEN_TILE(PHONE(19700), PHONE_APP), {PHONE(21600), MINIMIZE, NULL, 210, 1, 0, 690},
+    OPEN_TILE(PHONE(23800), PHONE_APP), LEAVE(PHONE(25700)),
+    OPEN_TILE(PHONE(27700), MESSAGING_APP), SNAP(PHONE(31400), messages),
+    PRESS(PHONE(32000), 240, 686), SNAP(PHONE(35600), compose),
+    {PHONE(36200), MAPS, NULL, PHONE_INSPECT, 0, 0, 0}, PRESS(PHONE(36800), 72, 72), SNAP(PHONE(39200), inbox),
+    LEAVE_UP(PHONE(39800)), HANDOFF(PHONE(42000), phone_home),
+#undef PHONE_INSPECT
+#undef PHONE
+#undef FIRST_END
+#ifdef PROBE_NAVIGATION_COMMS
+#define FIRST_END 102600
+#undef INSPECT
+#define INSPECT(at) {FOLLOW(at), MAPS, NULL, 3, 0, 0, 0}
+#else
+#define FIRST_END 42000
+#endif
+#endif
+#undef HANDOFF
+#if defined(PROBE_MAIL)
     OPEN_TILE(FOLLOW(13200), MAIL_APP), SNAP(FOLLOW(28000), mail),
     PRESS(FOLLOW(30000), 240, 758), SNAP(FOLLOW(38000), mail_accounts),
     INSPECT(40500), LEAVE(FOLLOW(43000)), SNAP(FOLLOW(47000), final_home),

@@ -844,6 +844,14 @@ class Motion(unittest.TestCase):
                 switcher.preview(page, source, 14, 36)
             page[i] -= 1
 
+        # The interpolation footprint just outside the Clock disc still
+        # counts, even if a moving hand touches only one source pixel.
+        channel = 178*ROW+208*3+1
+        page[channel] += 1
+        with self.assertRaisesRegex(ValueError, r'card at 171, pixel=\(208,178\) source=\(129,447\) '
+                                                r'channel=G expected=20 actual=21'):
+            switcher.preview(page, source, 171, 36)
+
     def test_pinch_only_masks_the_clock_hands_between_runs(self):
         rgb = bytearray(self.detail)
         def digest():

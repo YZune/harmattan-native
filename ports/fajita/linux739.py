@@ -82,6 +82,17 @@ def check_read_queue(events):
             for previous, current in zip(pages, pages[2:])), 'full scanout queue during X11 read')
 
 
+def check_ram_transfer(text, *, desktop=False):
+    """Only transfer may overlap panel sampling, never driver startup."""
+    ready = text.find('\nPACK ready\nUI_CHECK isolated=1\n')
+    result = text.find('\nPACK result=0\n')
+    sampled = text.find('\nDEVICES_SAMPLED\n')
+    require(0 <= text.find('\nSESSION_BUS=PASS\n') < text.find('\nPOWER ') < ready < result and
+            0 <= text.find('\nDCS phase=online ') < sampled < result < text.find('\nDRIVER group=') and
+            text.count('\nDEVICES_SAMPLED\n') == 1 and (not desktop or sampled < ready),
+            'unexpected 7.3.9 RAM transfer or driver startup order')
+
+
 def check_sensor_order(text):
     """Keep the original InputDevAdaptor's poll and event indices paired."""
     groups = re.findall(r'^DRIVER group=(common|sensors|audio) (.*)$', text, re.M)

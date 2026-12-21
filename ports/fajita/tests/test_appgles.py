@@ -8,6 +8,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import appgles
 import compositor
 import gles_api
+import linux739
 import probes
 import retail_ui
 
@@ -315,6 +316,48 @@ class AppGLTests(unittest.TestCase):
             appgles.check_flow(new, **flags)
         with self.assertRaises(ValueError):
             appgles.check_flow(new, pixels=True, images=True, bindings=True)
+
+    def test_comparison_needs_three_fresh_pairs_and_complete_receipts(self):
+        text = self.flow_text().replace('slots=63 restore=1', 'slots=63 restore=1 pixels=1 lifetime=1')
+        line = next(row for row in text.splitlines() if row.startswith('EGLIMG '))
+        rounds = [f'EGLTRIAL run={i} role={role} worker={50+i} client={60+i} ms={200+i}\n'
+                  'EGLIMG EGL live_pixmap=1\n'+line for i, role in enumerate(('current', 'reference', 'current'))]
+        log = text.replace(line, '\n'.join(rounds))
+        self.assertEqual(appgles.check_flow(log, pixels=True, images=True, compare=True)['trial_ms'],
+                         [200, 201, 202])
+        with self.assertRaises(ValueError):
+            appgles.check_flow(log, pixels=True, images=True)
+        for bad in (log.replace('reference', 'current'), log.replace('client=62', 'client=61'),
+                    log.replace('worker=52', 'worker=50'), log.replace('ms=200', 'ms=10001'),
+                    log.replace('slots=63', 'slots=1', 1), log.replace(rounds[2], ''),
+                    log.replace(rounds[0], rounds[1]), log+'\n'+rounds[0]):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                appgles.check_flow(bad, pixels=True, images=True, compare=True)
+
+    def test_reference_is_limited_to_a_different_pinned_appgl_worker(self):
+        base = dict(probe='appgl', mode='ui-check', kernel_release=linux739.RELEASE,
+                    hardware={}, appgl_images=True, chinese=True)
+        appgles.check_reference_base(base)
+        ref = b'\x7fELF\x02 GLES renderer=FD630 GLES texture_image=1'
+        files = {'init': b'/bin/gles-reference EGLTRIAL run=', appgles.REFERENCE: ref,
+                 'bin/gles-worker': ref+b'current'}
+        tree = SimpleNamespace(resolve=files.__getitem__, rows=files)
+        meta = dict(base, gles_reference=appgles.sha(ref))
+        appgles.verify_reference(tree, meta)
+        with self.assertRaises(ValueError):
+            appgles.check_reference_base(meta)
+        for change in (dict(probe='launch'), dict(kernel_release='other'), dict(hardware=dict(resident=True)),
+                       dict(appgl_images=False), dict(mode='panel')):
+            with self.assertRaises(ValueError):
+                appgles.verify_reference(tree, meta | change)
+            with self.assertRaises(ValueError):
+                appgles.check_reference_base(base | change)
+        for bad in (base, meta | dict(gles_reference='0'*64)):
+            with self.assertRaises(ValueError):
+                appgles.verify_reference(tree, bad)
+        files['bin/gles-worker'] = ref
+        with self.assertRaises(ValueError):
+            appgles.verify_reference(tree, meta)
 
     def test_gles_api_covers_application_entry_points(self):
         with tempfile.TemporaryDirectory() as tmp:

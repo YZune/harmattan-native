@@ -122,7 +122,7 @@ def _checked_image(folder, *, check_shader, clock_libs=False):
     return _inspect_image(folder, meta, check_shader=check_shader, clock_libs=clock_libs)
 
 
-def check_retail_build(folder, rootfs, *, check_shader):
+def check_retail_build(folder, rootfs, *, check_shader, worker_reference=False):
     """Check the two independent inputs against one manifest snapshot."""
     manifest = (folder/'manifest.json').read_bytes()
     # Neither side trusts the manifest. compare_retail checks the locked
@@ -130,11 +130,12 @@ def check_retail_build(folder, rootfs, *, check_shader):
     # their own copy for derived capabilities such as Drive dispatch markers.
     with ThreadPoolExecutor(max_workers=1) as pool:
         original = pool.submit(compare_retail, json.loads(manifest), rootfs)
-        meta, references = _inspect_image(folder, json.loads(manifest), check_shader=check_shader)
+        options = {'worker_reference': True} if worker_reference else {}
+        meta, references = _inspect_image(folder, json.loads(manifest), check_shader=check_shader, **options)
         return meta, references, original.result()
 
 
-def _inspect_image(folder, meta, *, check_shader, clock_libs=False):
+def _inspect_image(folder, meta, *, check_shader, clock_libs=False, worker_reference=False):
     """Retain only the requested inputs from the independently checked tree."""
     from build import power_flags, verify_mode
     data = (folder/'boot.img').read_bytes()
@@ -172,6 +173,7 @@ def _inspect_image(folder, meta, *, check_shader, clock_libs=False):
     power_flags(None if panel else meta['usb_id'], meta.get('wait_on_usb'), meta.get('kernel_power'),
                 meta.get('charge_to', 9))
     init = tree.resolve('init')
+    appgles.verify_reference(tree, meta)
     if meta.get('probe') == 'drive_clean':
         meta['drive_dispatch_markers'] = drive.dispatch_marker_capability(init)
     import hot_time
@@ -441,6 +443,9 @@ def _inspect_image(folder, meta, *, check_shader, clock_libs=False):
     for name, info in meta['sources'].items():
         require(sha(late[name] if name in late else tree.resolve(name)) == info['sha256'],
                 'source mismatch '+name)
+    if worker_reference:
+        appgles.check_reference_base(meta)
+        return meta, tree.resolve(compositor.WORKER)
     if clock_libs:
         require(meta.get('probe') and meta.get('trace_version') == 1 and
                 'hot_time' not in meta and 'module_trials' not in meta and 'live_session' not in meta,
@@ -1227,6 +1232,8 @@ def _panel(meta, session, *, expired_scan, samples=None, threads=None, motion=No
         result['retail_ui']['audio'] = retail_ui.pulse_service.check_runtime(text)
         result['retail_ui']['audio']['startup_frames'] = startup_audio.check_playback(text)
         if meta.get('kernel_release') == linux739.RELEASE:
+            if meta['mode'] == 'ui-check' and not meta['hardware'].get('resident'):
+                linux739.check_ram_transfer(text, desktop=bool(meta.get('desktop_check')))
             linux739.check_playback(text)
             linux739.check_sensor_order(text)
             linux739.check_movie_sink(text)
@@ -1600,6 +1607,7 @@ def main(argv=None):
                     help='export the eight retained driver edits after all device checks pass')
     ap.add_argument('--live-report', type=Path, metavar='NEW_DIR',
                     help='require all eight benchmark edits and export validated timings')
+    ap.add_argument('--compare-gles', action='store_true', help='verify a development-only worker comparison')
     ap.add_argument('--hot-time', action='store_true', help='verify the pinned RAM clock trials')
     ap.add_argument('--hot-kernel', action='store_true', help='verify the pinned RAM kernel trials')
     ap.add_argument('--hot-display', action='store_true', help='verify both AMS641RW transfers and restoration')
@@ -1669,6 +1677,8 @@ def main(argv=None):
         ap.error('--live-report requires the display capture, hardware, rootfs and shader checks')
     if args.live_session != (meta.get('live_session', {}).get('mode') if args.capture else None):
         ap.error('live captures require the matching --live-session')
+    if args.compare_gles != bool(args.capture and 'gles_reference' in meta):
+        ap.error('worker comparison captures also require --compare-gles')
     if args.hot_time != bool(args.capture and 'hot_time' in meta):
         ap.error('clock trial captures also require --hot-time')
     kind = meta.get('module_trials', {}).get('kind') if args.capture else None

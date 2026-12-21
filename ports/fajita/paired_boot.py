@@ -18,6 +18,7 @@ import time
 import clock_image
 import hardware
 import layout
+import linux739
 import receiver
 import retail_ui
 import probe_groups
@@ -203,8 +204,9 @@ class PairedPhone:
         if accepted:
             accepted()
         disconnected = False
+        returning_until = start
         while time.monotonic() - start < duration + 65:
-            time.sleep(2)
+            time.sleep(.25 if time.monotonic() < returning_until else 2)
             current = self.connected()
             if current is None:
                 disconnected = True
@@ -223,6 +225,11 @@ class PairedPhone:
                             warmup = sensors.START_SECONDS if extra and extra.get('desktop') else 0
                             receiver.listen(meta, panel_out, timeout=duration + 38 + warmup,
                                             expected_utc=utc, progress=progress, wire=wire, host_mode=host_mode, **options)
+                            # A complete capture has already seen USB disconnect.
+                            # Poll briefly for fastboot with the same deadline
+                            # and the same full return checks.
+                            if host_mode == 'ui-check' and meta.get('kernel_release') == linux739.RELEASE:
+                                returning_until = time.monotonic() + 8
                     except (OSError, ValueError, subprocess.SubprocessError) as error:
                         self.panel_error = error
                         detail = str(error) if isinstance(error, hardware.ModemCheckError) else 'Panel report interrupted'
@@ -580,15 +587,16 @@ def check_target(profile, meta, *, panel=False):
             'expected manual interaction and a clock')
 
 
-def replay_arguments(meta, build, capture, rootfs, expected):
+def replay_arguments(meta, build, capture, rootfs, expected, *, compare=False):
     """One explicit 7.3.9 RAM replay. Never infer acceptance from a probe."""
-    import linux739
     info = meta.get('hardware') or {}
     require(meta.get('kernel_release') == linux739.RELEASE and meta['mode'] == 'ui-check'
             and info.get('desktop') and info.get('mcompositor') and info.get('wifi') is False
             and not {'resident', 'rom', 'modem_check', 'usb_network'}.intersection(info)
             and not {'power_check', 'live_session', 'hot_time', 'module_trials', 'performance'}.intersection(meta),
             'expected an ordinary 7.3.9 offline RAM replay')
+    require(compare == ('gles_reference' in meta) and (not compare or expected == 'appgl'),
+            'worker comparisons require a separate --compare-gles AppGL run')
     selectors = {k: meta[k] for k in ('desktop_check', 'motion_check', 'apps_check', 'probe', 'retina')
                  if k in meta}
     require(selectors == retail_ui.REPLAY_739.get(expected), 'different 7.3.9 replay or diagnostic')
@@ -597,6 +605,8 @@ def replay_arguments(meta, build, capture, rootfs, expected):
             '--check-shader', '--require-hardware']
     if probe:
         argv += ['--probe', probe]
+    if compare:
+        argv += ['--compare-gles']
     if expected == 'motion':
         review = build/'motion-review'
         require(not review.exists() and not review.is_symlink(), 'need a fresh motion review directory')
@@ -614,6 +624,8 @@ def replay_summary(case, result):
     require(returned['slots_unchanged'] and ui.get('diagnostic') == probe,
             'missing paired return or mismatched diagnostic')
     kind = 'diagnostic only' if probe else 'replay'
+    if probe == 'appgl' and 'trial_ms' in ui.get('appgl', {}):
+        kind = 'development comparison only (current/reference/current ms ' + str(ui['appgl']['trial_ms']) + ')'
     members = probe_groups.GROUPS.get(probe)
     require(ui.get('members') == (list(members) if members else None),
             'missing or mismatched diagnostic members')
@@ -647,6 +659,7 @@ def main(argv=None):
     parser.add_argument('--replay-739', metavar='CASE', choices=retail_ui.REPLAY_739,
                         help='verify a single named 7.3.9 RAM replay before and after --boot --ui-check-once')
     parser.add_argument('--rootfs', type=Path, help='original PR1.3 ext4 for --replay-739')
+    parser.add_argument('--compare-gles', action='store_true', help='run a development-only AppGL worker comparison')
     parser.add_argument('--preflight', type=Path,
                         help='before radio startup, verified preflight build with profile.json and status/')
     parser.add_argument('--wlfw-evidence', type=Path,
@@ -686,6 +699,8 @@ def main(argv=None):
                       help='one guarded manual WPA2 hotspot test with IPv4 DHCP, no web reader')
     args = parser.parse_args(argv)
     os.umask(0o077)
+    if args.compare_gles and args.replay_739 != 'appgl':
+        parser.error('--compare-gles requires --replay-739 appgl')
     if bool(args.rootfs) != bool(args.replay_739) or (args.replay_739 and not (
             args.boot and args.host_mode == 'ui-check' and args.panel_status and args.fastboot
             and not args.live_once)):
@@ -707,7 +722,8 @@ def main(argv=None):
         check_connection_source(profile, meta, args.scan_evidence, preflight=args.preflight,
                                 station_stop=args.station_stop_evidence, connection=args.connection_evidence)
     if args.replay_739:
-        verification = replay_arguments(meta, args.build, args.panel_status, args.rootfs, args.replay_739)
+        verification = replay_arguments(meta, args.build, args.panel_status, args.rootfs, args.replay_739,
+                                        compare=args.compare_gles)
         print('Verified original PR1.3 files', original_files, flush=True)
     print('Verified', meta['run_id'], meta['sha256'], flush=True)
     if args.check_phone or args.check_layout or args.boot:

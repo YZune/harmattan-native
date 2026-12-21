@@ -616,6 +616,18 @@ int main(void) {
         if (!finish_at && !sampled)
             show_startup_logo(start);
 #endif
+#ifdef EARLY_UI_PACK
+        /* Overlap the checked RAM transfer with panel observation once
+         * USB enumerates. Only the paired reader sends a matching pack.
+         * Driver startup still waits for the panel and the pack result.
+         * Keep Desktop's original startup order for the Gallery miner. */
+        if (!finish_at && !sampled && !loader && port >= 0) {
+            char path[sizeof controller + 32], state[32];
+            snprintf(path, sizeof path, "/sys/class/udc/%s/state", controller);
+            if (!get(path, state, sizeof state) && !strcmp(state, "configured"))
+                request_hardware();
+        }
+#endif
         if (!finish_at && !sampled && ms() > start + 4500) {
             devices();
 #ifdef PANEL_REPORT

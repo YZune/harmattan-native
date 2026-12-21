@@ -64,15 +64,19 @@ CASES = {
 CASES['feedback'] = CASES['keyboard']
 
 
-def paired_case(first, second):
-    end, labels, returns, launches = CASES[first]
-    duration, tail, swipes, dispatch = CASES[second]
-    # Shift the second timeline so its first action follows Home by 1 s.
-    boundary = labels.removesuffix('final_home') + probe_groups.home(first)
-    return end + 1000 + duration - 13200, boundary + ' ' + tail, returns + swipes, launches + dispatch
+def chained_case(members):
+    end, labels, returns, launches = CASES[members[0]]
+    for previous, case in zip(members, members[1:]):
+        duration, tail, swipes, dispatch = CASES[case]
+        # The next client's first action follows a captured Home by 1 s.
+        end += 1000 + duration - 13200
+        labels = labels.removesuffix('final_home') + probe_groups.home(previous) + ' ' + tail
+        returns += swipes
+        launches += dispatch
+    return end, labels, returns, launches
 
 
-CASES.update({name: paired_case(*pair) for name, pair in probe_groups.PAIRS.items()})
+CASES.update({name: chained_case(chain) for name, chain in probe_groups.CHAINS.items()})
 
 
 ACCOUNTS_ROLES = {**dict.fromkeys(('accounts', 'providers', 'providers_more', 'email_return'), 'accounts-ui'),
@@ -474,23 +478,25 @@ FLOWS['feeds'] = check_feeds
 
 
 def check_follow(name, text):
-    # Require the second inspection inside the same dwell as the single
-    # probe, after returning Home. Never reuse the first app's owners.
+    # Each inspection belongs to the same dwell as in the standalone probe.
     rows = re.findall(r'^INSPECT next=(.*)$', text, re.M)
-    if name not in probe_groups.PAIRS:
+    if name not in probe_groups.CHAINS:
         require(not rows, 'unexpected second diagnostic')
         return
-    first, second = probe_groups.PAIRS[name]
-    home = probe_groups.home(first)
-    before, after = {
-        'drive': (home, 'drive_terms'), 'mail': ('mail_accounts', 'final_home'),
-        'accounts': ('email_setup', 'email_return'), 'video': ('videos', 'playing_a'),
-    }[second]
-    start = text.find(f' label={home} front=home ')
-    left = text.find(f' label={before} ')
-    right = text.find(f' label={after} ')
-    require(rows == [second] and 0 < start <= left < text.find('\nINSPECT next=') < right,
-            'missing or mistimed diagnostic inspection')
+    chain = probe_groups.CHAINS[name]
+    require(rows == list(chain[1:]), 'missing or unordered diagnostic inspections')
+    for previous, case in zip(chain, rows):
+        home = probe_groups.home(previous)
+        before, after = {
+            'drive': (home, 'drive_terms'), 'phone': ('compose', 'inbox'),
+            'mail': ('mail_accounts', 'final_home'), 'accounts': ('email_setup', 'email_return'),
+            'video': ('videos', 'playing_a'),
+        }[case]
+        start = text.find(f' label={home} front=home ')
+        left = text.find(f' label={before} ')
+        right = text.find(f' label={after} ')
+        require(0 < start <= left < text.find(f'\nINSPECT next={case}\n') < right,
+                'missing or mistimed diagnostic inspection ' + case)
 
 
 def check_session(session, text, meta):
@@ -687,7 +693,8 @@ def check_session(session, text, meta):
         result['appgl'] = appgles.check_flow(text, pixels=meta.get('appgl_pixels', False),
                                              images=meta.get('appgl_images', False),
                                              uniforms=meta.get('appgl_uniforms', False),
-                                             bindings=meta.get('appgl_bindings', False))
+                                             bindings=meta.get('appgl_bindings', False),
+                                             compare='gles_reference' in meta)
     if name == 'maps_clean':
         result['maps'] = maps.check_clean_flow(text)
     if name == 'drive_clean':

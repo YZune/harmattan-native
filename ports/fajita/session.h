@@ -352,6 +352,8 @@ static void report_history_clients(void) {
         boosted_module(messages, "/usr/bin/messaging-ui", "MessageStore", "libqsparqltrackerdirect.so");
         boosted_module(messages, "/usr/bin/messaging-ui", "MessageContacts", "libqtcontacts_tracker.so");
     }
+#elif defined(PROBE_PHONE)
+    boosted("/usr/bin/messaging-ui", "Recipients", "librecipients-editor2.so.1");
 #endif
 }
 #endif
@@ -1252,6 +1254,9 @@ static void check_view(void) {
     }
 #endif
 #ifdef PROBE_APPGL
+#ifdef GLES_COMPARE
+    poll_egl_trials();
+#endif
     char appgl_id[32];
     if (checked && !get("/run/appgl-viewed", appgl_id, sizeof appgl_id) && !unlink("/run/appgl-viewed")) {
         int apid = 0;
@@ -1269,6 +1274,7 @@ static void check_view(void) {
                 say("APPGLAPP TRUNCATED\n");
             fclose(af);
         }
+#ifndef GLES_COMPARE
         if (egl_image_pid > 0) {
             int st = 0;
             for (int w = 0; w < 50 && waitpid(egl_image_pid, &st, WNOHANG) == 0; ++w)
@@ -1279,18 +1285,8 @@ static void check_view(void) {
             for (int w = 0; w < 20 && waitpid(egl_image_worker, &st, WNOHANG) == 0; ++w)
                 usleep(100000);
         }
-        FILE *ef = fopen("/tmp/egl-image-test.log", "re");
-        if (ef) {
-            char row[300];
-            int lines = 0;
-            while (lines < 16 && fgets(row, sizeof row, ef)) {
-                say("EGLIMG %s", row);
-                ++lines;
-            }
-            if (fgets(row, sizeof row, ef))
-                say("EGLIMG TRUNCATED\n");
-            fclose(ef);
-        }
+        report_egl_image_test();
+#endif
         FILE *hf = fopen("/tmp/app-gles-hub.log", "re");
         if (hf) {
             char row[300];
@@ -1344,7 +1340,21 @@ static void check_view(void) {
     }
 #endif
 #ifdef PROBE_MAIL
-    if (next_checked && !unlink("/run/mail-viewed")) {
+#ifdef PROBE_NAVIGATION_COMMS
+    static int phone_checked, mail_checked;
+    if (next_checked && !phone_checked && !unlink("/run/ui-phone")) {
+        phone_checked = 1;
+        say("INSPECT next=phone\n");
+        report_history_clients();
+    }
+    if (phone_checked && !mail_checked && !unlink("/run/ui-mail")) {
+        mail_checked = 1;
+        say("INSPECT next=mail\n");
+    }
+#else
+    const int mail_checked = next_checked;
+#endif
+    if (mail_checked && !unlink("/run/mail-viewed")) {
         int mpid = boosted("/usr/bin/fenix", "Mail", "libfenix.so.0");
         if (mpid > 1)
             boosted_module(mpid, "/usr/bin/fenix", "MailPlugin", "libfenixmeegotouch.so");
@@ -1454,11 +1464,9 @@ static void check_view(void) {
 #ifdef PROBE_SYNC
         launch("/tmp/sync.log", (char *[]){"/usr/bin/invoker", "--type=m", "/usr/bin/sync-ui", NULL});
 #endif
-#if defined(PROBE_PHONE) || defined(PROBE_HISTORY)
+#if (defined(PROBE_PHONE) && !defined(PROBE_NAVIGATION_COMMS)) || defined(PROBE_HISTORY)
         report_history_clients();
-#ifdef PROBE_PHONE
-        boosted("/usr/bin/messaging-ui", "Recipients", "librecipients-editor2.so.1");
-#else
+#ifdef PROBE_HISTORY
         process_report(history_check, "HistoryWriter", "libcommhistory.so.0");
         process_report(history_check, "HistoryStore", "libqsparqltrackerdirect.so");
         process_report(history_check, "HistoryContacts", "libqtcontacts_tracker.so");

@@ -331,12 +331,13 @@ def verify(tree, meta):
         require((marker in init) == (marker in bridge) == (probe == 'services'),
                 'wrong service handoff')
     require((b'raised_home\0' in bridge) == (probe == 'interaction'), 'wrong Calculator handoff')
-    require((b'/run/ui-next' in init) == (b'/run/ui-next' in bridge) == (probe in probe_groups.PAIRS),
-            'wrong paired diagnostic inspection')
-    if probe in probe_groups.PAIRS:
-        first, second = probe_groups.PAIRS[probe]
-        require(probe_groups.home(first).encode() + b'\0' in bridge and
-                b'INSPECT next=' + second.encode() + b'\n' in init, 'wrong diagnostic handoff')
+    chain = probe_groups.CHAINS.get(probe, ())
+    for index, marker in enumerate((b'/run/ui-next', b'/run/ui-phone', b'/run/ui-mail'), 1):
+        require((marker in init) == (marker in bridge) == (index < len(chain)),
+                'wrong diagnostic inspection')
+    for previous, following in zip(chain, chain[1:]):
+        require(probe_groups.home(previous).encode() + b'\0' in bridge and
+                b'INSPECT next=' + following.encode() + b'\n' in init, 'wrong diagnostic handoff')
     raster = tree.resolve('usr/lib/libfajita-raster.so')
     require((b'/tmp/qt-raster-' in raster) == (b'/tmp/qt-raster-' in bridge) ==
             (b'_ZN8QPainter14drawStaticTextERK7QPointFRK11QStaticText' in raster) ==

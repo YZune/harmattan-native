@@ -1326,6 +1326,12 @@ static void ui_check(long now) {
 #ifdef PROBE_FOLLOW
         if (op->action == MAPS && op->x)
             path = "/run/ui-next";
+#ifdef PROBE_NAVIGATION_COMMS
+        if (op->action == MAPS && op->x == 2)
+            path = "/run/ui-phone";
+        if (op->action == MAPS && op->x == 3)
+            path = "/run/ui-mail";
+#endif
 #endif
         int f = open(path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
         if (f < 0)

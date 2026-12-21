@@ -49,7 +49,14 @@ static void start_loaded_hardware(pid_t *service) {
     }
 }
 
+#if defined(FAJITA_LINUX_739) && defined(UI_CHECK) && defined(WITH_USB) && \
+    !defined(WITH_RESIDENT) && !defined(DESKTOP_CHECK) && !defined(WITH_EMBEDDED)
+/* Split the request from the driver poll only for eligible RAM replays. */
+#define EARLY_UI_PACK 1
+static void request_hardware(void) {
+#else
 static void monitor_hardware(void) {
+#endif
 #ifdef WITH_EMBEDDED
     /* Already in the boot archive, with no second transport or loader. */
     if (!loader) {
@@ -117,6 +124,12 @@ static void monitor_hardware(void) {
             pack_deadline = ms() + 100000;
         }
     }
+#ifdef EARLY_UI_PACK
+}
+
+static void monitor_hardware(void) {
+    request_hardware();
+#endif
     if (loader > 0) {
         int status;
         if (ms() > pack_deadline)

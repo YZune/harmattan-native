@@ -524,8 +524,9 @@ int main() {
                 self.assertTrue(script.rstrip().endswith(f'SNAP({last}, {shots.split()[-1]}),'))
                 times = [int(s) for s in re.findall(r'[(\{](\d{4,6})[,)]', script)]
                 self.assertEqual(times, sorted(set(times)))
-                marks = re.findall(r'\{(\d+), MAPS, NULL, ([01]), 0, 0, 0\}', script)
-                self.assertEqual([m for _, m in marks], ['0', '1'] if name in probe_groups.PAIRS else ['0'])
+                marks = re.findall(r'\{(\d+), MAPS, NULL, (\d+), 0, 0, 0\}', script)
+                count = len(probe_groups.CHAINS.get(name, (name,)))
+                self.assertEqual([int(m) for _, m in marks], list(range(count)))
                 self.assertEqual(script.count('MAPS,'), len(marks))
                 inspections[name] = [int(ms) for ms, _ in marks]
                 glides = ['lock', 'home'] + (['settings'] if name == 'raster' else [])
@@ -540,13 +541,15 @@ int main() {
 
         for group, members in probe_groups.GROUPS.items():
             combined = actions[group]
-            if group in probe_groups.PAIRS:
-                first, second = members
-                offset = probes.CASES[first][0] + 1000 - 13200
-                self.assertEqual(inspections[group], inspections[first] + [offset + inspections[second][0]])
-                self.assertEqual(combined, [
-                    (ms, op.replace('final_home', probe_groups.home(first))) for ms, op in actions[first]
-                ] + [(ms+offset, op) for ms, op in actions[second]])
+            if group in probe_groups.CHAINS:
+                offset, steps, checks = 0, [], []
+                for case in members:
+                    end = 'final_home' if case == members[-1] else probe_groups.home(case)
+                    steps.extend((ms+offset, op.replace('final_home', end)) for ms, op in actions[case])
+                    checks.extend(ms+offset for ms in inspections[case])
+                    offset += probes.CASES[case][0] + 1000 - 13200
+                self.assertEqual(inspections[group], checks)
+                self.assertEqual(combined, steps)
                 continue
             for case in members:
                 end = case+'_home' if case in ('sync', 'share') else 'final_home'
@@ -558,6 +561,33 @@ int main() {
                     self.assertTrue(part)
                     self.assertIn(relative(part), [relative(combined[i:i+len(part)])
                                                    for i in range(len(combined)-len(part)+1)], case)
+
+    def test_navigation_comms(self):
+        name = 'navigation_comms'
+        self.assertEqual(probe_groups.members(name), ('maps', 'drive', 'phone', 'mail'))
+        last, labels, swipes, launches = probes.CASES[name]
+        self.assertEqual((last, swipes), (137400, 7))
+        self.assertEqual(launches, probes.CASES['navigation'][3] + probes.CASES['communications'][3])
+        self.assertEqual(labels, probes.CASES['navigation'][1].replace('final_home', 'drive_home') +
+                         ' ' + probes.CASES['communications'][1])
+        events = ['UI_TEST label=maps_home front=home ', 'INSPECT next=drive', ' label=drive_terms ',
+                  ' label=drive_home front=home ', ' label=compose ', 'INSPECT next=phone',
+                  ' label=inbox ', ' label=phone_home front=home ', ' label=mail_accounts ',
+                  'INSPECT next=mail', ' label=final_home ']
+        text = '\n'.join(events)
+        probes.check_follow(name, text)
+        for event in events:
+            with self.subTest(event=event), self.assertRaises(ValueError):
+                probes.check_follow(name, text.replace(event, ''))
+        for i in (1, 5, 9):
+            for j in range(len(events)+1):
+                if j in (i, i+1):
+                    continue
+                moved = events.copy()
+                moved[i] = ''
+                moved.insert(j, events[i])
+                with self.subTest(i=i, j=j), self.assertRaises(ValueError):
+                    probes.check_follow(name, '\n'.join(moved))
 
     def test_paired_clients_keep_independent_checks(self):
         pairs = {

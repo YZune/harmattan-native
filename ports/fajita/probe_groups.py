@@ -7,10 +7,15 @@ PAIRS = {
     'library': ('office', 'video'),
 }
 
+CHAINS = {
+    **PAIRS,
+    'navigation_comms': PAIRS['navigation'] + PAIRS['communications'],
+}
+
 GROUPS = {
     'services': ('sync', 'share', 'transfer'),
     'interaction': ('lock', 'launch', 'clock', 'keyboard'),
-    **PAIRS,
+    **CHAINS,
 }
 
 
@@ -28,6 +33,6 @@ def defines(name):
     # code and resources as its members, without accepting arbitrary mixes.
     flags = [f'-DPROBE_NAME="{name}"',
              *(f'-DPROBE_{key.upper()}=1' for key in (name, *GROUPS.get(name, ())))]
-    if name in PAIRS:
-        flags.append(f'-DPROBE_FOLLOW="{PAIRS[name][1]}"')
+    if name in CHAINS:
+        flags.append(f'-DPROBE_FOLLOW="{CHAINS[name][1]}"')
     return flags

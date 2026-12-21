@@ -23,7 +23,7 @@ The [pixel transfer cases](#pixel-transfers) illustrate where the checks belong.
 
 The first three Rust batches reduced accepted boots from 32 to 27 to 23. Summed device time fell from 67 min 15 s to 61 min 38 s to 56 min 58 s, a 15.3% reduction across the three batches. The [grouped diagnostics](#grouped-739-diagnostics) share startup work. These measurements exclude development attempts and do not establish a rendering speedup.
 
-For a like-for-like comparison, the 15 diagnostics now covered by six groups took 1,490, 1,150, 874, 876, 877, 872 and 873 device seconds in the seven Rust stages. All used the same 7.3.9 kernel, device tree and PR1.3 filesystem. Grouping saved nine boots and 10 min 17 s (41.4%) against the individual runs. AppGL checks pixel transfers, image lifetimes, uniform allocation failures, thread exit and draw/read rollback in one boot.
+During the seven Rust stages, the same 15 diagnostics took 1,490, 1,150, 874, 876, 877, 872 and 873 device seconds. All used the same 7.3.9 kernel, device tree and PR1.3 filesystem. The six groups used in stage seven saved nine boots and 10 min 17 s (41.4%) against the individual runs. AppGL checks pixel transfers, image lifetimes, uniform allocation failures, thread exit and draw/read rollback in one boot.
 
 ## Edit and check
 
@@ -46,9 +46,47 @@ The [card snapshot test](tests/card_wire.c) needs System V shared memory. A host
 
 ## Grouped 7.3.9 diagnostics
 
-Run `python3.12 -B ports/fajita/check_gles.py --plan-739` to list the offline RAM cases. This only prints a checklist. Use each case name for both commands below. The list covers seven complete replays including four consecutive Desktop boots, plus 25 diagnostic topics in 16 boots. The six [fixed groups](probe_groups.py) share the initial Home, unlock and pan observations. They retain separate frame, process and transition checks for each topic.
+Use the same case name for the build and paired commands below. Each command here prints a checklist without touching the device.
 
-Each group counts as one diagnostic, with a pass only when every member and the paired return pass. A grouped run shares startup state. Use the individual case names for cold starts and to isolate failures. Keep failed records and build a fresh image for each subsequent run. Times below measure the device interval from the paired receipts, one sample per case on the same phone and kernel.
+```sh
+python3.12 -B ports/fajita/check_gles.py --plan-739 quick
+python3.12 -B ports/fajita/check_gles.py --plan-739 graphics
+python3.12 -B ports/fajita/check_gles.py --plan-739
+```
+
+| Through | Cases in order | Cumulative RAM boots |
+| --- | --- | ---: |
+| `quick` | AppGL, Motion | 2 |
+| `graphics` | Add Raster and Retina | 4 |
+| `full` (default) | Finish all 25 diagnostic topics and seven complete replays, including four consecutive Desktop runs | 22 |
+
+For development, stop at the first stage that answers the question. For a shared change, freeze the candidate and run the full list once, followed by [Power](#separate-power-rehearsal). The first two stages are prefixes of that list. Keep each image, profile, one-use request and capture separate. While one run is on the phone, build and check the next image in a fresh directory. Stop on failure. If the runtime, inputs, capture or scenario change, rerun affected cases under the [validation rules](README.md#validation-levels-and-evidence-reuse). A development comparison never replaces AppGL.
+
+The five [fixed groups](probe_groups.py) in the full list share initial Home, unlock and pan observations. They retain separate frame, process and transition checks for each topic.
+
+Each group needs one boot. Every member and the paired return must pass. A grouped run shares startup state. Use the individual case names for cold starts and to isolate failures. Keep failed records and build a fresh image for each subsequent run. Historical group timings below measure the device interval from the paired receipts, one sample per case on the same phone and kernel.
+
+### Paired command times on the same 6T
+
+On 21 December 2026 we compared the 7.3.9 workflow with `8ccf581`. Each column sums elapsed times for accepted paired commands, including device time and checks inside the commands. Builds, gaps, development runs, failed attempts and the separate Power preflight and verification are excluded. Rows overlap.
+
+| Scope | Previous seconds | Current seconds | Reduction |
+| --- | ---: | ---: | ---: |
+| AppGL and Motion | 313.386 | 303.935 | 3.0% |
+| With Raster and Retina | 530.587 | 512.048 | 3.5% |
+| Navigation and communications | 279.488 | 198.358 | 29.0% |
+| All named replays | 3,631.362 | 3,471.347 | 4.4% |
+| Full L4 including Power | 3,827.741 | 3,667.350 | 4.2% |
+
+The previous order reached the fourth graphics result at boot 16 after 2,706.691 seconds. It now arrives at boot 4, mainly because of the new order. Eighteen replays requested the pack early. Navigation and communications shared eight opening actions and four observations. All later actions, foreground and lock checks were retained. All 22 named replays passed independent verification.
+
+The work took 41 paired commands totalling 6,798.355 seconds. Alongside the 23 accepted runs there were four development runs, six passes superseded when repeating a sequence and eight failures. Failures involved a host module change, a clock edge pixel, Gallery content, keyboard animation and the first startup film frame. We retained the failed records and all original criteria. Desktop required four consecutive passes. A/B state was unchanged on every return.
+
+### Navigation and communications in one boot
+
+`navigation_comms` runs Maps, Drive, Phone with Messaging, then Mail. Each transition starts one second after a captured Home. The original clients, touches, relative timings and process inspections are unchanged. Phone inspection follows the compose screen and precedes the inbox. Mail inspection follows its account page. The verifier requires all three ordered handoffs, seven swipe returns, the original frame checks and the final two-second drain within 150 seconds. The earlier `navigation` and `communications` pairs remain available separately.
+
+On 7.3.9 offline UI boots other than Desktop and Power the loader may request the pinned hardware pack once the core services, power guard and USB configuration are ready. Panel observation still runs in full. Drivers wait for both panel sampling and successful pack verification. A late USB configuration takes the existing path after panel sampling. Desktop retains the original request after panel sampling. Two trials with earlier transfers showed incorrect ordering of Gallery photos with the same creation time. Power retains its separate USB system package flow. After a complete capture, the host checks for fastboot every 250 ms for up to eight seconds with the original return deadline, identity, battery and A/B checks.
 
 ### Four pairs added at `996b2de`
 
@@ -108,9 +146,15 @@ The launcher matches the case, checks the image, embedded shaders and original f
 
 The [summary](paired_boot.py) separates Home's changed frames/s, P95 flip interval and P95 age from the Settings scroll in `raster` and `retina`. The last case also reports how many changed frames used 2× text. All values come from the completed checks. Comparing them needs no extra capture or boot.
 
+### Compare two GLES workers during development
+
+For a separate `appgl` build add `--compare-gles "$REFERENCE"`, where `REFERENCE` is an ordinary 7.3.9 AppGL build from another worker revision. The builder checks the reference image, original files and shader, requires a byte-identical ARM32 EGLImage test client and pins a different ARM64 worker inside the new image. Add `--compare-gles` to the paired AppGL command. For a later offline check of that capture, pass both `--probe appgl` and `--compare-gles` with the standard hardware, rootfs and shader options.
+
+Only the private EGLImage test pair restarts. It runs the current worker, the reference, then the current worker again. Each pair must exit successfully with unique PIDs and complete pixel, cross-context, restore and lifetime receipts. Each gets a fresh sealed buffer, socket pair and render descriptor. The desktop compositor, its worker and the application hub stay up. Both versions are fixed before boot. No live host commands or new binaries are accepted during the run. The reported milliseconds cover each isolated pair, including startup and exit.
+
 ### Separate Power rehearsal
 
-Power uses the [USB system package rehearsal](resident.md#evidence-before-installation) in addition to the 23 named replays. For a fresh 7.3.9 RAM build, keep the same kernel and inputs, omit `--replay-739 "$CASE"` and `--build-cache "$D/build-cache"`, and add `--chinese --parallel-xz --session-seconds 150 --resident --rehearse-rom --power-check`. The package comes from USB and stays in RAM. Include its digest in the private profile.
+Power uses the [USB system package rehearsal](resident.md#evidence-before-installation) in addition to the 22 named replays. For a fresh 7.3.9 RAM build, keep the same kernel and inputs, omit `--replay-739 "$CASE"` and `--build-cache "$D/build-cache"`, and add `--chinese --parallel-xz --session-seconds 150 --resident --rehearse-rom --power-check`. The package comes from USB and stays in RAM. Include its digest in the private profile.
 
 Verify the image and check the phone separately before the one-use request. Check the full capture after the paired return. The three previews never execute a power command.
 

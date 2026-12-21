@@ -26,6 +26,22 @@ import tfa739
 
 
 class RamKernel(unittest.TestCase):
+    def test_only_transfer_can_overlap_panel_observation(self):
+        bus = 'SESSION_BUS=PASS\nPOWER ok\n'
+        ready = 'PACK ready\nUI_CHECK isolated=1\n'
+        sampled = 'DCS phase=online ok\nDEVICES_SAMPLED\n'
+        result, drivers = 'PACK result=0\n', 'DRIVER group=common\n'
+        for head in (bus+ready+sampled, bus+sampled+ready):
+            linux739.check_ram_transfer('\n'+head+result+drivers)
+        linux739.check_ram_transfer('\n'+bus+sampled+ready+result+drivers, desktop=True)
+        with self.assertRaisesRegex(ValueError, 'transfer'):
+            linux739.check_ram_transfer('\n'+bus+ready+sampled+result+drivers, desktop=True)
+        for bad in (ready+bus+sampled+result+drivers, bus+ready+result+sampled+drivers,
+                    bus+ready+sampled+drivers+result, bus+ready+sampled+sampled+result+drivers,
+                    bus+ready+result+drivers, bus+sampled+ready+drivers):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                linux739.check_ram_transfer('\n'+bad)
+
     def setUp(self):
         self.lock = json.loads((SRC/'inputs.json').read_bytes())
         self.pins = self.lock['linux739']

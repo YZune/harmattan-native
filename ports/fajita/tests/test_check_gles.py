@@ -64,7 +64,8 @@ class CheckGles(unittest.TestCase):
             checks.main(['--plan-739'])
         target.assert_not_called()
         self.run_process.assert_not_called()
-        self.assertIn('23 boots', out.getvalue())
+        self.assertIn('22 boots', out.getvalue())
+        self.assertIn('Power', out.getvalue())
         topics = []
         for count, name, detail in re.findall(r'^(\d+) x --replay-739 (\w+)(.*)$', out.getvalue(), re.M):
             self.assertIn(name, retail_ui.REPLAY_739)
@@ -73,6 +74,18 @@ class CheckGles(unittest.TestCase):
             topics.extend(members * int(count))
         cases = [k for k in retail_ui.REPLAY_739 if k not in probe_groups.GROUPS]
         self.assertCountEqual(topics, cases + ['desktop'] * 3)
+
+    def test_development_plans_are_prefixes(self):
+        full = checks.replay_cases()
+        self.assertEqual(full[:4], ('appgl', 'motion', 'raster', 'retina'))
+        self.assertEqual(full[full.index('desktop'):][:4], ('desktop',)*4)
+        for stage, n in [('quick', 2), ('graphics', 4)]:
+            self.assertEqual(checks.replay_cases(stage), full[:n])
+            with redirect_stdout(io.StringIO()) as out:
+                checks.main(['--plan-739', stage])
+            self.assertIn('Development feedback only', out.getvalue())
+            self.assertEqual(out.getvalue().count('--replay-739'), n)
+        self.run_process.assert_not_called()
 
     def test_failed_target_stops_before_index(self):
         with patch.object(checks, 'target', side_effect=ValueError('cross compile')), \

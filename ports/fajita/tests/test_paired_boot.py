@@ -72,6 +72,40 @@ class Pairing(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'fresh'):
                 check(meta | dict(motion_check=True), 'motion')
 
+    def test_comparison_requires_explicit_pairing_and_capture_flags(self):
+        meta, _ = self.ram_replay()
+        regular = meta | dict(probe='appgl')
+        comparison = regular | dict(gles_reference='4'*64)
+        paths = (Path('build'), Path('status'), Path('original'))
+        self.assertIn('--compare-gles',
+                      pb.replay_arguments(comparison, *paths, 'appgl', compare=True))
+        for m, case, compare in [(regular, 'appgl', True), (comparison, 'appgl', False),
+                                 (comparison | dict(probe='raster'), 'raster', True)]:
+            with self.assertRaisesRegex(ValueError, 'compare-gles'):
+                pb.replay_arguments(m, *paths, case, compare=compare)
+
+    def test_complete_capture_accelerates_only_return_polling(self):
+        meta, profile = self.ram_replay()
+        for interrupted in (False, True):
+            phone = pb.PairedPhone(profile, Path(sys.executable))
+            error = ValueError('missing') if interrupted else None
+            with tempfile.TemporaryDirectory() as tmp, \
+                    patch.object(phone, '_command', return_value='OKAY OKAY') as cmd, \
+                    patch.object(phone, 'check', return_value=(self.device, self.state)) as checked, \
+                    patch.object(phone, 'connected', side_effect=[None, None, self.device]), \
+                    patch.object(pb.hardware, 'transfer_bytes', return_value=b'payload'), \
+                    patch.object(pb.time, 'sleep') as sleep, \
+                    patch.object(pb.receiver, 'listen', side_effect=error) as capture:
+                root = Path(tmp)
+                (root/'boot.img').write_bytes(self.blob)
+                phone.boot_once(root, meta, panel_out=root/'out', host_mode='ui-check')
+                delay = 2 if interrupted else .25
+                self.assertEqual([c.args[0] for c in sleep.call_args_list], [2, delay, delay])
+                self.assertEqual(checked.call_count, 2)
+                self.assertIs(phone.panel_error, error)
+                capture.assert_called_once()
+                cmd.assert_called_once()
+
     def test_replay_summary_separates_probe_and_standard_results(self):
         result = dict(retail_ui=dict(frames=6, compositor=dict(renderer='FD630'), diagnostic='appgl'),
                       hardware=dict(presentation=dict(scanout=dict(readbacks=10, flips=785))),

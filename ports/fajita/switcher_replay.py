@@ -92,7 +92,12 @@ def preview(page, source, x, cut):
                 top = source[k]*(16-rx) + source[k+3]*rx
                 bottom = source[k+1440]*(16-rx) + source[k+1443]*rx
                 value = (top*(16-ry)+bottom*ry) >> 8
-                require(page[dst+k-src] == 20+(235*value+127)//255, 'wrong overview card at '+str(x))
+                expected = 20+(235*value+127)//255
+                actual = page[dst+k-src]
+                if actual != expected:
+                    raise ValueError(f'wrong overview card at {x}, pixel=({x+u},{v+60}) '
+                                     f'source=({i},{j}) channel={"RGB"[k-src]} '
+                                     f'expected={expected} actual={actual}')
 
 
 def check(text, window, frames, grid_tag):
