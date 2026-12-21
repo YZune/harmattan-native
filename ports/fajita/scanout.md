@@ -6,7 +6,7 @@
 
 The ARM64 `xbridge` process copies frames from the original desktop to the panel. Its [two-slot queue](scanout/queue.rs) owns the order of GPU work, completed pages and recovery. It also tracks which scanlines the inactive page missed. The [GLES worker](gles.md) remains a separate process. PR1.3 mcompositor and Nokia Swipe still control desktop motion.
 
-The [C bridge](scanout.h) keeps the X11 reads, CPU shadow, Vulkan buffers, fence waits, page copies, DRM calls and pthread synchronization. The [private ABI](scanout_queue.h) uses a zero-initialized 12-byte state. Only Rust accesses its fields. C holds the mutex for each queue call and releases it before a GPU submission, fence wait or page write. The producer alone updates the missed rows. Rust borrows no storage across calls and allocates no memory on this path.
+The [C bridge](scanout.h) keeps the X11 reads, storage for the CPU shadow, Vulkan buffers, fence waits, page copies, DRM calls and pthread synchronization. The [private ABI](scanout_queue.h) uses a zero-initialized 12-byte state. Only Rust accesses its fields. C holds the mutex for each queue call and releases it before a GPU submission, fence wait or page write. The producer alone updates the missed rows. Rust borrows no storage across calls and allocates no memory on this path.
 
 | Event | Required behaviour |
 |---|---|
@@ -16,7 +16,9 @@ The [C bridge](scanout.h) keeps the X11 reads, CPU shadow, Vulkan buffers, fence
 | GPU submission, fence or pixel comparison fails | Resolve older work first. Stop the writer, quarantine both GPU slots and repaint once from the newest complete CPU shadow. Verify the repaint by reading it back. |
 | Display write or readback fails | Stop presentation. A failed KMS acknowledgement leaves the visible page uncertain. Even a later GPU failure cannot turn this into a successful CPU recovery. |
 
-Each flip writes the union of the current change and the preceding change. Remembering just the current change lets a full repaint age out after the second flip. Empty damage does not advance the pages. The C scaler still maps source rows to panel coordinates and includes both footprints when 2× text moves.
+Each flip writes the union of the current change and the preceding change. Remembering just the current change lets a full repaint age out after the second flip. Empty damage does not advance the pages. The [damage calculation](scanout/damage.rs) compares cached X rows against the packed CPU shadow. It skips pitch padding and treats a zero pitch as one repeated dark line. It maps both ends of the changed range using the same [pixel centres](scanout/geometry.rs) as input, includes both footprints of moving 2× text and rounds out to whole eight-row shader groups.
+
+The [flip state](scanout/pages.rs) selects the inactive page and the byte range to copy. The [DRM adapter](page_flip.h) copies those bytes, issues the memory fence and submits the request. Only an event matching the type, length, ticket and CRTC publishes a new front page. A rejected ioctl leaves the last page known. Losing the event after submission blocks further writes and restoration. After the queue stops, a successful return to the original framebuffer also requires a matching CRTC readback.
 
 ## Fast checks
 
@@ -176,3 +178,9 @@ Three fresh paired 7.3.9 RAM boots passed the individual checks below. The origi
 | Motion | 44 | 49 | The unlock moved after 107.9 ms and reached 385.6 px over 48 swaps. The 50 lock flips had a P95 interval of 18 ms and a P95 frame age of 23 ms. All 179 Home pages matched. |
 
 All three sessions returned with unchanged A/B state. Overall verification again failed at the steady 0 lux sample without a Qt light timestamp. Offline checks reproduced the failures. Full L4 and hands-on checks remain pending.
+
+## Framebuffer checks on 22 December 2026
+
+Against C at `f610d06`, Rust matched 6,840 synthetic shadow updates, 859 boundaries, 2,741,311 row ranges and 392 observations across 56 simulated flip sequences. Replaying 66 earlier and 66 new images through both implementations reproduced the same damage and shadow bytes. The [DRM tests](tests/page_flip.c) also reject a malformed event length and the wrong framebuffer after restoration.
+
+Three paired Linux 7.3.9 RAM checks passed independently and on offline review. Motion matched all 182 Home pages at 59.00 fps. Raster and Retina scrolled Settings at 58.77 and 58.81 fps. All 185 Retina pages retained 2× detail. The moving list matched 211,200 pixels at 1× and 844,800 at 2× against earlier captures. Each run restored the original framebuffer and returned with unchanged A/B state. These targeted checks exclude full L4 and hands-on acceptance.

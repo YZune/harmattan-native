@@ -43,7 +43,7 @@ static unsigned char buffers[2][BYTES], pixels[BYTES], readback[BYTES];
 static int opened, handles, unmaps, commits;
 static unsigned active, queued;
 static struct kms_event ack;
-enum failure { OK, FORMAT, DUPLICATE, INACTIVE, TIMEOUT, SHORT, OTHER, STALE, CRTC, REJECT };
+enum failure { OK, FORMAT, DUPLICATE, INACTIVE, TIMEOUT, SHORT, LENGTH, OTHER, STALE, CRTC, REJECT, WRONG_FB };
 static enum failure fail;
 static int open_kms(const char *name, int flags) {
     assert(!strcmp(name, "/dev/dri/card0") && (flags & O_NONBLOCK) && !opened);
@@ -145,6 +145,8 @@ static int wait_event(struct pollfd *p, int n, int timeout) {
 
 static ssize_t receive_event(int fd, void *dest, size_t len) {
     assert(fd == 7 && queued && len == sizeof ack);
+    if (fail == LENGTH)
+        --ack.length;
     if (fail == OTHER)
         ack.type = 1;
     if (fail == STALE)
@@ -152,7 +154,7 @@ static ssize_t receive_event(int fd, void *dest, size_t len) {
     if (fail == CRTC)
         ++ack.crtc;
     memcpy(dest, &ack, len);
-    active = queued;
+    active = queued + (fail == WRONG_FB);
     queued = 0;
     return fail == SHORT ? (ssize_t)len-1 : (ssize_t)len;
 }
@@ -170,6 +172,12 @@ int main(void) {
     struct rows full = {0, H};
     reset(OK);
     assert(!open_pages() && !read_page(readback));
+    assert(!flip_rows(pixels, (struct rows){-1, 2}));
+    assert(!flip_rows(pixels, (struct rows){2, 1}));
+    assert(!flip_rows(pixels, (struct rows){H, H+1}));
+    assert(!commits && restore_page() && !commits && active == 10);
+    reset(OK);
+    assert(!open_pages());
     memset(pixels, 0x33, BYTES);
     assert(flip_rows(pixels, full) && active == 11 && !memcmp(buffers[0], pixels, BYTES));
     memset(pixels, 0x55, BYTES);
@@ -181,6 +189,13 @@ int main(void) {
     assert(!front_active() && !read_page(readback));
     active = 12;
     assert(restore_page() && active == 10 && unmaps == 2 && !opened);
+    reset(OK);
+    assert(!open_pages());
+    assert(flip_rows(pixels, (struct rows){1, H-1}));
+    assert(buffers[0][PITCH-1] == 0x33 && buffers[0][(H-1)*PITCH] == 0x33);
+    assert(!memcmp(buffers[0]+PITCH, pixels+PITCH, BYTES-2*PITCH));
+    fail = WRONG_FB;
+    assert(!restore_page() && commits == 2 && unmaps == 2);
     for (int i = FORMAT; i <= INACTIVE; ++i) {
         reset(i);
         assert(open_pages() && !commits);
@@ -192,11 +207,11 @@ int main(void) {
         fail = i;
         assert(!flip_rows(pixels, full) && pages.front == 0 && pages.flips == 1);
         if (i == REJECT) {
-            assert(!pages.pending);
+            assert(!pages.flip.pending);
             fail = OK;
             assert(restore_page());
         } else {
-            assert(pages.pending && !front_active() && !read_page(readback));
+            assert(pages.flip.pending && !front_active() && !read_page(readback));
             pixels[0]++;
             assert(!flip_rows(pixels, full) && buffers[1][0] != pixels[0]);
             assert(!restore_page() && commits == 2);

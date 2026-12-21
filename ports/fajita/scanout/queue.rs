@@ -166,9 +166,14 @@ impl Rows {
         if last.begin == last.end {
             return change;
         }
+        last.cover(change)
+    }
+
+    // Both ranges are nonempty here and when merging text damage.
+    pub fn cover(self, other: Self) -> Self {
         Self {
-            begin: last.begin.min(change.begin),
-            end: last.end.max(change.end),
+            begin: self.begin.min(other.begin),
+            end: self.end.max(other.end),
         }
     }
 }

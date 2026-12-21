@@ -4,7 +4,10 @@
 #![cfg_attr(not(test), no_std)]
 #![deny(unsafe_op_in_unsafe_fn)]
 
+mod damage;
+mod geometry;
 mod input;
+mod pages;
 mod queue;
 #[cfg(test)]
 mod tests;

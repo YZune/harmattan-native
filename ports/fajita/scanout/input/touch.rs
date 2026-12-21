@@ -2,13 +2,8 @@
 //! Physical contact coordinates. Only the PR1.3 window manager interprets a swipe.
 #![forbid(unsafe_code)]
 
-pub const W: i32 = 1080;
-pub const H: i32 = 2340;
-const WIDTH: i32 = 480;
-const HEIGHT: i32 = 854;
-const VIEW: i32 = (W * HEIGHT + WIDTH / 2) / WIDTH;
-pub const TOP: i32 = (H - VIEW) / 2;
-pub const BOTTOM: i32 = TOP + VIEW - 1;
+pub use crate::geometry::{BOTTOM, H, TOP, W};
+use crate::geometry::{WIDTH, source_y};
 
 pub fn in_view(x: i32, y: i32) -> bool {
     (0..W).contains(&x) && (TOP..=BOTTOM).contains(&y)
@@ -17,8 +12,7 @@ pub fn in_view(x: i32, y: i32) -> bool {
 // Xorg sees the landscape canvas. Sample pixel centres as in the display scaler.
 pub fn landscape(x: i32, y: i32) -> (i32, i32) {
     let u = ((2 * x + 1) * WIDTH) / (2 * W);
-    let v = ((2 * (y - TOP) + 1) * HEIGHT) / (2 * VIEW);
-    (v, WIDTH - 1 - u)
+    (source_y(y), WIDTH - 1 - u)
 }
 
 pub const NONE: u32 = 0;

@@ -8,6 +8,8 @@ import sys
 import tempfile
 
 SRC = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(SRC))
+import toolchain
 
 
 def main():
@@ -30,7 +32,7 @@ def main():
         program = 'n9'
         subprocess.run([os.environ.get('CC', 'cc'), '-std=gnu11', '-pthread', '-Wall', '-Wextra',
                         '-Werror', '-O2', '-DWITH_MCOMPOSITOR=1', '-I', root, SRC/'tests/gpu.c',
-                        '-o', root/program, *options], check=True)
+                        toolchain.rust_library(root, 'scanout', target=None), '-o', root/program, *options], check=True)
         for driver in args.drivers:
             for pitch, base in ((4320, 0), (4352, 1), (4608, 1)):
                 subprocess.run([root/program, driver.resolve(strict=True), str(pitch), str(base)],

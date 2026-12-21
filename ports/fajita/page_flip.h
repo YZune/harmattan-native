@@ -3,6 +3,7 @@
  * The locked musl headers omit DRM. These are the fixed-width Linux UAPI
  * layouts used here (include/uapi/drm/{drm,drm_mode}.h in the input kernel). */
 #include <sys/mman.h>
+#include <stdbool.h>
 struct kms_mode {
     uint32_t clock;
     uint16_t width, horizontal[4], height, vertical[4];
@@ -35,11 +36,25 @@ struct kms_event { uint32_t type, length; uint64_t ticket; uint32_t seconds, us,
 #define KMS_CREATE     _IOWR('d', 0xb2, struct kms_create)
 #define KMS_MAP        _IOWR('d', 0xb3, struct kms_map)
 
+/* The writer exclusively lends flip to Rust. I/O callbacks use only
+ * the separate fd, CRTC, page mappings and immutable framebuffer IDs. */
+struct page_flip { uint64_t ticket; uint32_t pending; };
+_Static_assert(sizeof(struct page_flip) == 16 && _Alignof(struct page_flip) == 8 &&
+               sizeof(struct kms_event) == 32 && _Alignof(struct kms_event) == 8,
+               "Rust page flip layout");
+typedef int (*page_submit_fn)(uint32_t, uint64_t);
+typedef int (*page_receive_fn)(struct kms_event *);
+int page_present(struct page_flip *, int front, uint32_t crtc, int stride, struct rows,
+                 const unsigned char *, uint32_t (*copy)(const unsigned char *, int, size_t, size_t),
+                 page_submit_fn, page_receive_fn);
+bool page_restore(struct page_flip *, int front, uint32_t crtc, uint32_t original,
+                  page_submit_fn, page_receive_fn, int (*active)(uint32_t *));
+
 static struct {
-    int fd, front, pending;
+    int fd, front;
     uint32_t crtc, original, id[2];
     unsigned char *data[2];
-    uint64_t ticket;
+    struct page_flip flip;
     unsigned flips, checks;
     struct rows missed;
 } pages = {.fd = -1, .front = -1};
@@ -61,7 +76,7 @@ static int driver_modes(void) {
     struct kms_mode mode = {0};
     char text[32], tail;
     uint32_t fb;
-    if (pages.pending || pages.front < 0 || get(DSI "/connector_id", text, sizeof text) ||
+    if (pages.flip.pending || pages.front < 0 || get(DSI "/connector_id", text, sizeof text) ||
         sscanf(text, "%u%c", &output.id, &tail) != 1 || !output.id ||
         ioctl(pages.fd, KMS_CONNECTOR, &output) || output.mode_count != 1 ||
         output.type != 16 || output.index != 1 || output.connection != 1 || !output.encoder)
@@ -131,21 +146,15 @@ static int open_pages(void) {
     return 0;
 }
 
-/* At most one commit outstanding. A timeout, short read or unrelated event
- * cannot grant permission to draw into the former front page. */
-static int flip_to(uint32_t id) {
-    struct kms_flip flip = {.crtc = pages.crtc, .fb = id, .flags = 1, .ticket = ++pages.ticket};
-    if (pages.pending || ioctl(pages.fd, KMS_PAGE_FLIP, &flip))
-        return 0;
-    pages.pending = 1;
+static int submit_page(uint32_t id, uint64_t ticket) {
+    struct kms_flip flip = {.crtc = pages.crtc, .fb = id, .flags = 1, .ticket = ticket};
+    return !ioctl(pages.fd, KMS_PAGE_FLIP, &flip);
+}
+
+static int receive_page(struct kms_event *event) {
     struct pollfd p = {pages.fd, POLLIN, 0};
-    struct kms_event e;
-    if (poll(&p, 1, 300) != 1 || p.revents != POLLIN ||
-        read(pages.fd, &e, sizeof e) != sizeof e ||
-        e.type != 2 || e.length != sizeof e || e.ticket != flip.ticket || e.crtc != flip.crtc)
-        return 0;
-    pages.pending = 0;
-    return 1;
+    return poll(&p, 1, 300) == 1 && p.revents == POLLIN &&
+        read(pages.fd, event, sizeof *event) == sizeof *event;
 }
 
 #if defined(MOTION_CHECK) || defined(TRACE_SCANOUT)
@@ -153,17 +162,19 @@ static long frame_us(void);
 static long flip_request_us;
 #endif
 
-static int flip_rows(const unsigned char *pixels, struct rows rows) {
-    if (pages.pending)
-        return 0;
-    int dest = pages.front == 0 ? 1 : 0;
-    int offset = rows.begin * stride;
-    memcpy(pages.data[dest] + offset, pixels + offset, (rows.end - rows.begin) * stride);
+static uint32_t copy_page(const unsigned char *pixels, int dest, size_t offset, size_t length) {
+    memcpy(pages.data[dest] + offset, pixels + offset, length);
     __atomic_thread_fence(__ATOMIC_SEQ_CST);
 #if defined(MOTION_CHECK) || defined(TRACE_SCANOUT)
     flip_request_us = frame_us();
 #endif
-    if (!flip_to(pages.id[dest]))
+    return pages.id[dest];
+}
+
+static int flip_rows(const unsigned char *pixels, struct rows rows) {
+    int dest = page_present(&pages.flip, pages.front, pages.crtc, stride, rows, pixels,
+                            copy_page, submit_page, receive_page);
+    if (dest < 0)
         return 0;
     pages.front = dest;
     ++pages.flips;
@@ -172,7 +183,7 @@ static int flip_rows(const unsigned char *pixels, struct rows rows) {
 
 static int front_active(void) {
     uint32_t current;
-    return !pages.pending && pages.front >= 0 && active_page(&current) && current == pages.id[pages.front];
+    return !pages.flip.pending && pages.front >= 0 && active_page(&current) && current == pages.id[pages.front];
 }
 
 static int read_page(unsigned char *target) {
@@ -187,9 +198,8 @@ static int read_page(unsigned char *target) {
  * buffer before giving up DRM ownership. Do not issue a second commit
  * if the last event was lost. */
 static int restore_page(void) {
-    uint32_t current;
-    int ok = !pages.pending && (pages.front < 0 ||
-        (flip_to(pages.original) && active_page(&current) && current == pages.original));
+    int ok = page_restore(&pages.flip, pages.front, pages.crtc, pages.original,
+                          submit_page, receive_page, active_page);
     printf("KMS flips=%u readbacks=%u restored=%d\n", pages.flips, pages.checks, ok);
     close_pages();
     return ok;
