@@ -4,7 +4,7 @@
 
 ## Progress and trade-offs
 
-The migration covers EGL bindings, resource lifetimes, data transfers and uniform queries in the ARM64 userspace renderer. An invalid call in one context must leave the other contexts usable. Rust can test this property with a failing allocator before a phone run. The ARM32 adapters still read application memory and prepare packets. C retains native EGL, GBM and Mesa calls and packet dispatch. The [FFI layer](gles/lib.rs) and the allocator still require manual review of pointer lifetimes.
+The migration covers EGL bindings, resource lifetimes, data transfers and GLES protocol checks in the ARM64 userspace renderer. An invalid call in one context must leave the other contexts usable. Rust can test this property with a failing allocator before a phone run. The ARM32 adapters still read application memory and prepare packets. C retains native EGL, GBM and Mesa calls and packet dispatch. The [FFI layer](gles/lib.rs) and the allocator still require manual review of pointer lifetimes.
 
 | 7.3.9 RAM revision | New Rust responsibility | Lines in `gles-worker.c` | Rust tests | Desktop worker bytes |
 |---|---|---:|---:|---:|
@@ -15,9 +15,10 @@ The migration covers EGL bindings, resource lifetimes, data transfers and unifor
 | `493ceb7` | Pixel store, transfer lengths and PVRTC1 | 1,906 | 32 | 109,232 |
 | `5d2a6b4` | Display lifetime and EGL image tokens | 1,887 | 37 | 110,368 |
 | `2a083c2` | Uniform element names, response lengths and allocation failures | 1,842 | 43 | 116,416 |
-| Contexts and surfaces | EGL lifetimes, draw/read binding and rollback | 1,614 | 51 | 123,536 |
+| `8ccf581` | EGL lifetimes, draw/read binding and rollback | 1,614 | 51 | 123,536 |
+| GLES protocol | Variable packets, query replies and error propagation | 1,494 | 57 | Not measured |
 
-The C file shrank by 46.2% and the worker executable grew by 51.1% from the baseline. The line count covers one translation unit and excludes the former PVRTC and uniform query headers. It cannot measure the fraction of the port completed. The tests catch specific lifetime, range and recovery errors. We have no comparable defect-rate data across revisions. Startup timing, application memory and driver behaviour on hardware still need device evidence.
+Through stage seven the C file shrank by 46.2% and the Desktop worker executable grew by 51.1% from the baseline. The line count covers one translation unit and excludes the former PVRTC and uniform query headers. It cannot measure the fraction of the port completed. The tests catch specific lifetime, range and recovery errors. We have no comparable defect-rate data across revisions. Startup timing, application memory and driver behaviour on hardware still need device evidence.
 
 The [pixel transfer cases](#pixel-transfers) illustrate where the checks belong. After a rejected alignment change, the next call needs the last valid stride on both sides. The client must preserve that stride before reading application memory. The Rust worker independently checks the resulting packet against its own context. Testing only the worker would miss padding overwritten by the client. The [startup film](linux739.md#reading-the-film-before-home-appears) required separate timing measurements in the display process.
 
@@ -25,7 +26,17 @@ The first three Rust batches reduced accepted boots from 32 to 27 to 23. Summed 
 
 During the seven Rust stages, the same 15 diagnostics took 1,490, 1,150, 874, 876, 877, 872 and 873 device seconds. All used the same 7.3.9 kernel, device tree and PR1.3 filesystem. The six groups used in stage seven saved nine boots and 10 min 17 s (41.4%) against the individual runs. AppGL checks pixel transfers, image lifetimes, uniform allocation failures, thread exit and draw/read rollback in one boot.
 
-Stage eight moves the [scanout queue](scanout.md) into Rust in the separate display bridge. It leaves the worker measurements in this table unchanged.
+Stages eight to ten cover the [scanout queue](scanout.md), [touch input](scanout.md#touch-input) and [lock and standby](scanout.md#lock-and-standby) in the separate display bridge. Stage eleven returns to the GLES worker for [protocol checks](#gles-protocol-checks).
+
+## GLES protocol checks
+
+The [generator](gles_api.py) produces the C and Rust operation tables from the same list. The ARM32 packet layout and operation numbers stay fixed. The worker copies one 48-byte header before calling the [private interface](gles_protocol.h).
+
+* [Packet decoding](gles/wire.rs) checks the padded extent within the 8 MiB batch before reading a string terminator. Vector widths, object counts and binary lengths must match the unpadded payload. Pixel and vertex checks still use the current context. A malformed record stops dispatch.
+* [Query replies](gles/reply.rs) check capacities before Mesa runs and actual counts before publishing a reply. Active names carry a 12-byte header and a terminator. Logs and shader source omit the terminator on the wire. Only the final command publishes a reply.
+* [Error handling](gles/errors.rs) keeps up to eight saved errors per context. `glGetError` returns saved errors in order, then the driver's errors, then the first pending synthetic error. Recoverable failures clear the reply length and allow the next command to run. A failed location lookup returns −1 on allocation failure. EGL failures leave the GL queue alone.
+
+The [Rust tests](gles/protocol_tests.rs) cover truncation, count limits, driver replies and error ordering. The [C ABI test](tests/gles_protocol.c) compares every `BufferSubData` payload length from zero through 8 MiB with the ARM32 record size and rejects every valid record cut one byte short.
 
 ## Edit and check
 
@@ -188,7 +199,7 @@ The [C worker](gles-worker.c) owns native EGL and GBM handles, Mesa calls and di
 - The [PVRTC1 decoder](gles/pvrtc.rs) accepts the square, level-zero 4 bpp textures used by the original progress indicator. It checks the dimensions and compressed length before allocating RGBA storage. It reads one eight-byte block at a time and reuses interpolated columns. The synchronous upload callback can read the output only until it returns. If the decoder cannot allocate the output buffer it skips the Mesa upload.
 - The [uniform resolver](gles/uniforms.rs) uses the specified program’s active names and asks Mesa for each candidate location. It handles base names, structure members and array subscripts without assuming consecutive locations. The reply contains only the selected element, up to 16 words. An unknown location still goes to Mesa for the GL error and returns no data.
 - Two temporary buffers hold the active name and candidate names for one query. Each can grow with a fallible allocation. A failure returns `GL_OUT_OF_MEMORY` and leaves application memory untouched. Both Mesa callbacks borrow the buffers only for the duration of the call.
-- All nine modules for resource management, data conversion and uniform queries forbid unsafe Rust. Tests cover genuine allocation failure, named AppGL faults, rollback, counter wrap, context isolation and immediate name reuse. Independent models check 100,000 texture operations and 20,000 buffer operations with fixed seeds. The [pbuffer tests](gles/pbuffer_tests.rs) run another 10,000 operations covering shared and independent contexts, pixel retention and final release. The [vertex tests](gles/vertex_tests.rs) compare 20,000 layouts with a separate model. The [AppGL device diagnostic](tests/appgl.c) also exercises color and depth upload failures on new textures and a depth upload failure on reused textures. It checks both draw paths with a short VBO and verifies that a failed vertex copy leaves the target untouched before a successful redraw.
+- All twelve modules for resource management, data conversion, uniform queries and protocol checks forbid unsafe Rust. Tests cover genuine allocation failure, named AppGL faults, rollback, counter wrap, context isolation and immediate name reuse. Independent models check 100,000 texture operations and 20,000 buffer operations with fixed seeds. The [pbuffer tests](gles/pbuffer_tests.rs) run another 10,000 operations covering shared and independent contexts, pixel retention and final release. The [vertex tests](gles/vertex_tests.rs) compare 20,000 layouts with a separate model. The [AppGL device diagnostic](tests/appgl.c) also exercises color and depth upload failures on new textures and a depth upload failure on reused textures. It checks both draw paths with a short VBO and verifies that a failed vertex copy leaves the target untouched before a successful redraw.
 - The two ARM32 adapters share a SONAME. Their private link destinations follow the full guest path, and each probe links to its own adapter. The worker link cache includes the freshly compiled Rust archive. Compiler inputs, boot image identities, original files and returned reports remain subject to their normal checks.
 
 ## Local measurements
@@ -296,6 +307,25 @@ On an ARM64 Mac, three runs per mode with the same inputs gave these median wall
 One 7.3.9 AppGL build took 45.03 s with an empty private cache. Another took 19.46 s with that cache, including a fresh Rust archive. Checking the two images against the original filesystem and shaders took a further 6.31 and 7.22 s respectively. The AppGL worker grew from 84,344 to 102,208 bytes with the same four dynamic dependencies. A regular Desktop worker is 98,448 bytes and contains no AppGL fault points.
 
 ## Paired 7.3.9 observations
+
+### Stage eleven GLES protocol checks on 21 December 2026
+
+On the host, the C dispatcher at `8023e11` and the new worker ran 223,734 generated batches containing 230,738 commands against the same driver stubs. The two runs matched byte for byte on the recorded results, including reply data, error queues, 51,919 rejected batches and 12,591 recoverable failure replies. The generated ARM32 client and opcode headers also matched. The new decoder additionally rejects stray payloads on fixed commands and checks for negative or excessive driver counts.
+
+The AppGL and Motion builds for 7.3.9 kept the ARM32 adapters and all four worker dependencies unchanged. Compared with `8023e11`, the AppGL worker grew from 128,320 to 128,568 bytes and the Motion worker from 123,832 to 123,968 bytes. Only AppGL includes the new query fault.
+
+The [AppGL probe](tests/appgl.c) checked a short shader source reply, zero capacity, one attached shader and a one-byte active name. With a native error pending, two injected allocation failures left the output guards intact and returned −1 for the location. The client received `GL_INVALID_ENUM`, `GL_OUT_OF_MEMORY` and then `GL_NO_ERROR`. Both queries succeeded on retry. [Verification](appgles.py) ties the ordered `queries=4 recovery=2` record to the probe and worker in the image. All 392,640 RGB pixels below the status bar matched the earlier accepted AppGL capture and the pinned reference.
+
+The first Motion replay failed the Clock preview comparison. At (208, 178) the overview showed RGB (199, 199, 199). Reconstructing it from the full-size Clock predicted (199, 197, 196). This was the only differing preview pixel. At 22:59 the tip of the second hand covered source pixel (130, 447), one of the four samples used just outside the comparison mask. The overview showed 23:00. The same full-size frame reproduced the mismatch against both earlier overviews. Both earlier full-size frames matched the new overview. The failed replay and its offline result are retained. The reference pixels, mask and timing limits are unchanged.
+
+AppGL and a fresh Motion run passed both the paired and offline checks. The two Motion builds had identical runtime binaries. The original Xorg loaded mtev. PR1.3 mcompositor loaded Nokia Swipe and used the FD630 renderer. All three RAM boots returned with unchanged A/B state. This checkpoint covers only these two scripted cases. Full L4 and hands-on checks remain pending.
+
+| Passing run | Device seconds | Images | Readbacks | Flips | Home fps | Home P95 interval / age |
+|---|---:|---:|---:|---:|---:|---:|
+| AppGL | 91 | 6 | 10 | 794 | 59.87 | 18 / 19 ms |
+| Motion | 193 | 44 | 49 | 1,546 | 58.80 | 18 / 19 ms |
+
+Motion matched all 181 Home pan pages and 10 inward and 11 outward pinch pages. Both gestures released all contacts after 21 pairs. Six edge drags covered 237 pages with 56 checked samples. The lock drag had a P95 interval of 21 ms and a P95 frame age of 25 ms.
 
 ### Seventh stage EGL bindings
 

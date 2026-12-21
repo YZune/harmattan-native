@@ -19,6 +19,7 @@
 #include "gles_channel.h"
 #include "gles_ops.h"
 #include "gles_objects.h"
+#include "gles_protocol.h"
 
 #if defined(MOTION_CHECK) || defined(SETTINGS_CHECK) || defined(UI_TRACE)
 #include <time.h>
@@ -168,9 +169,7 @@ struct w_context {
     unsigned token;
     EGLContext egl;
     unsigned actual_fbo, active_unit;
-    GLenum synthetic_error;
-    GLenum saved_errors[8];
-    unsigned nsaved_errors;
+    struct gles_errors errors;
     int viewport_initialized;
 };
 static struct w_context contexts[GL_CONTEXTS];
@@ -294,8 +293,6 @@ _Static_assert(GL_CONTEXTS == 32 && GL_GROUPS == 32 && GL_SURFACES == 32 &&
                GL_WIDTH == 854 && GL_HEIGHT == 480, "Rust pbuffer limits");
 _Static_assert(GL_ATTRS == 16 && GL_ATTRS == SLOT_ARRAY && SLOT_ELEMENT == SLOT_ARRAY + 1,
                "Rust and GLES attribute slots must agree");
-_Static_assert(GL_BATCH == 8 * 1024 * 1024 && GL_VECTOR == 65536, "Rust packet limits");
-_Static_assert(sizeof(struct gl_packet) == 48 && GL_BYTES == 854 * 480 * 4, "Rust pixel limits");
 
 _Static_assert(GL_ATTRIB_DATA == 0 && GL_ATTRIB_VBO == 1 && GL_ATTRIB_CLIENT_META == 2,
                "Rust and GLES vertex sources must agree");
@@ -315,15 +312,8 @@ static void restore_raw_array_binding(struct w_context *ctx) {
 }
 
 static void save_gl_errors(struct w_context *ctx) {
-    if (!ctx)
-        return;
-    for (unsigned i = 0; i < 8; ++i) {
-        GLenum err = glGetError();
-        if (!err)
-            break;
-        if (ctx->nsaved_errors < 8)
-            ctx->saved_errors[ctx->nsaved_errors++] = err;
-    }
+    if (ctx)
+        gles_save_errors(&ctx->errors, glGetError);
 }
 
 /* Rust owns the texture pair, the context-local FBOs and both CPU planes.
@@ -711,17 +701,10 @@ static void restore_actual_fbo(struct w_context *ctx) {
  * the underlying context. The adapter promises GLES2 semantics, so
  * operations whose error code changed in ES3 record the ES2 error via a
  * side-effect-free call. State and bindings stay untouched. */
-static int worker_failure(uint32_t error) {
-    channel->result = 0;
-    channel->length = 0;
-    channel->failure = error;
-    return 1;
-}
-
 static void worker_force_error(GLenum error) {
     if (error == GL_OUT_OF_MEMORY) {
-        if (current() && !current()->synthetic_error)
-            current()->synthetic_error = error;
+        if (current())
+            gles_defer_error(&current()->errors, error);
         return;
     }
     if (error == GL_INVALID_OPERATION) {
@@ -735,17 +718,9 @@ static void worker_force_error(GLenum error) {
     }
 }
 
-static int worker_gl_oom(void) {
-    worker_force_error(GL_OUT_OF_MEMORY);
-    channel->result = 0;
-    channel->length = 0;
-    channel->failure = GL_OUT_OF_MEMORY;
-    return 1;
-}
-
 static int delete_app_objects(struct w_context *ctx, unsigned kind,
                               unsigned count, const unsigned *names) {
-    if (!ctx || count > GL_VECTOR)
+    if (!ctx)
         return 0;
     for (unsigned i = 0; i < count; ++i) {
         GLuint real = gles_delete(objects, ctx->token, kind, names[i]);
@@ -820,114 +795,87 @@ static unsigned worker_check_framebuffer_status(struct w_context *ctx, unsigned 
     return status;
 }
 
-static int egl_reply(uint32_t status) {
+static uint32_t egl_reply(struct gles_reply *out, uint32_t status) {
     if (status != EGL_SUCCESS)
-        return worker_failure(status);
-    channel->result = 1;
+        return status;
+    out->result = 1;
     return 1;
 }
 
-static int dispatch(const struct gl_packet *p, const void *data) {
+/* Rust has checked the packet shape and reserved the fixed reply length.
+ * Return zero to reject, one on success, or a recoverable GL/EGL error. */
+static uint32_t dispatch(const struct gl_packet *p, const void *data, struct gles_reply *out) {
     struct w_context *current_ctx = current();
     unsigned bytes = p->bytes;
     const uint32_t *a = p->arg;
-    int text = bytes && !((const char *)data)[bytes - 1];
 
     switch (p->op) {
     case OP_Start:
-        channel->result = (unsigned)swap_segment + 1;
+        out->result = (unsigned)swap_segment + 1;
         return 1;
     case OP_ProbeStats: {
-        if (bytes)
-            return 0;
 #ifdef PROBE_APPGL
         if (a[0] == 1) {
             unsigned cursor = gles_private_cursor(objects);
             memcpy(channel->reply, &cursor, sizeof cursor);
-            channel->length = sizeof cursor;
             return 1;
         }
         if (a[0] == 2) {
             if (!current_ctx)
-                return worker_failure(EGL_BAD_CONTEXT);
+                return EGL_BAD_CONTEXT;
             unsigned reply[6];
             if (!gles_stats(objects, current_ctx->token, a[1], reply))
-                return worker_failure(EGL_BAD_PARAMETER);
+                return EGL_BAD_PARAMETER;
             memcpy(channel->reply, reply, sizeof reply);
-            channel->length = sizeof reply;
             return 1;
         }
         unsigned reply[3];
         gles_buffer_stats(objects, reply);
         memcpy(channel->reply, reply, sizeof reply);
-        channel->length = sizeof reply;
         return 1;
 #else
-        return worker_failure(EGL_BAD_ACCESS);
+        return EGL_BAD_ACCESS;
 #endif
     }
     case OP_SetError:
-        if (bytes || !current_ctx || a[0] != GL_OUT_OF_MEMORY)
+        if (!current_ctx)
             return 0;
-        worker_force_error(GL_OUT_OF_MEMORY);
+        gles_defer_error(&current_ctx->errors, a[0]);
         return 1;
-    case OP_GetError: {
-        GLenum err = GL_NO_ERROR;
-        if (current_ctx && current_ctx->nsaved_errors) {
-            err = current_ctx->saved_errors[0];
-            for (unsigned i = 1; i < current_ctx->nsaved_errors; ++i)
-                current_ctx->saved_errors[i - 1] = current_ctx->saved_errors[i];
-            current_ctx->nsaved_errors--;
-        } else {
-            err = glGetError();
-        }
-        if (!err && current_ctx && current_ctx->synthetic_error) {
-            err = current_ctx->synthetic_error;
-            current_ctx->synthetic_error = 0;
-        }
-        channel->result = err;
+    case OP_GetError:
+        out->result = gles_next_error(current_ctx ? &current_ctx->errors : NULL, glGetError);
         return 1;
-    }
     case OP_Terminate: {
-        if (bytes)
-            return 0;
         /* Display-owned images outlive their source contexts. */
         int images_ok = gles_image_release_all(objects, release_image);
         uint32_t status = gles_terminate(objects, &egl_ops);
-        return egl_reply(images_ok ? status : EGL_BAD_ACCESS);
+        return egl_reply(out, images_ok ? status : EGL_BAD_ACCESS);
     }
     case OP_CreateContext: {
-        if (bytes)
-            return 0;
         struct created_context ctx = gles_create_context(objects, a[0], &egl_ops);
         if (ctx.error)
-            return worker_failure(ctx.error);
-        channel->result = ctx.token;
+            return ctx.error;
+        out->result = ctx.token;
         memcpy(channel->reply, &ctx.group, sizeof ctx.group);
-        channel->length = sizeof ctx.group;
         return 1;
     }
     case OP_DestroyContext:
-        return !bytes && egl_reply(gles_destroy_context(objects, a[0], &egl_ops));
+        return egl_reply(out, gles_destroy_context(objects, a[0], &egl_ops));
     case OP_CreateSurface: {
-        if (bytes)
-            return worker_failure(EGL_BAD_ALLOC);
         struct mapped_object s = gles_create_surface(objects, a[0], a[1], a[2] != 0, &egl_ops);
         if (s.error)
-            return worker_failure(s.error);
-        channel->result = s.real;
+            return s.error;
+        out->result = s.real;
         return 1;
     }
     case OP_DestroySurface:
-        return !bytes && egl_reply(gles_destroy_surface(objects, a[0], &egl_ops));
+        return egl_reply(out, gles_destroy_surface(objects, a[0], &egl_ops));
     case OP_MakeCurrent:
-        if (bytes || (!a[0] && (a[1] || a[2])))
-            return 0;
-        return egl_reply(gles_make_current(objects, a[0], a[1], a[2], &egl_ops));
+        return egl_reply(out, gles_make_current(objects, a[0], a[1], a[2], &egl_ops));
     case OP_BindFramebuffer:
     case OP_BindTexture:
     case OP_BindRenderbuffer: {
-        if (bytes || !current_ctx)
+        if (!current_ctx)
             return 0;
         unsigned kind;
         GLuint fallback = 0;
@@ -940,7 +888,7 @@ static int dispatch(const struct gl_packet *p, const void *data) {
             if (!a[1]) {
                 fallback = gles_target(objects, current_ctx->token, false, true);
                 if (fallback == UINT32_MAX)
-                    return worker_gl_oom();
+                    return GL_OUT_OF_MEMORY;
             }
         } else if (p->op == OP_BindTexture) {
             if (a[0] != GL_TEXTURE_2D && a[0] != GL_TEXTURE_CUBE_MAP) {
@@ -961,7 +909,7 @@ static int dispatch(const struct gl_packet *p, const void *data) {
         struct mapped_object item = gles_bind(objects, current_ctx->token, kind, a[1], a[0],
                                                current_ctx->active_unit, fail, slot);
         if (item.error == GL_OUT_OF_MEMORY)
-            return worker_gl_oom();
+            return GL_OUT_OF_MEMORY;
         if (item.error)
             worker_force_error(item.error);
         else if (kind == OBJ_TEXTURE)
@@ -978,97 +926,85 @@ static int dispatch(const struct gl_packet *p, const void *data) {
     case OP_GenTextures:
     case OP_GenRenderbuffers:
     case OP_GenFramebuffers: {
-        if (bytes || a[0] > GL_VECTOR || !current_ctx)
+        if (!current_ctx)
             return 0;
         unsigned kind = p->op == OP_GenTextures ? OBJ_TEXTURE :
                         p->op == OP_GenRenderbuffers ? OBJ_RENDERBUFFER : OBJ_FRAMEBUFFER;
         if ((a[0] && fault_point(kind == OBJ_TEXTURE ? "gen-textures" :
                                 kind == OBJ_RENDERBUFFER ? "gen-renderbuffers" : "gen-framebuffers")) ||
             !gles_generate(objects, current_ctx->token, kind, a[0], (unsigned *)channel->reply))
-            return worker_gl_oom();
-        channel->length = a[0] * 4;
+            return GL_OUT_OF_MEMORY;
         return 1;
     }
     case OP_DeleteFramebuffers:
     case OP_DeleteTextures:
     case OP_DeleteRenderbuffers: {
-        if (a[0] > GL_VECTOR || bytes != 4 * a[0])
-            return 0;
         unsigned kind = p->op == OP_DeleteTextures ? OBJ_TEXTURE :
                         p->op == OP_DeleteRenderbuffers ? OBJ_RENDERBUFFER : OBJ_FRAMEBUFFER;
         return delete_app_objects(current_ctx, kind, a[0], data);
     }
     case OP_GenBuffers:
-        if (a[0] > GL_VECTOR || bytes)
-            return 0;
         if (!current_ctx || !gles_generate(objects, current_ctx->token, OBJ_BUFFER,
                                             a[0], (unsigned *)channel->reply))
             return 0;
-        channel->length = a[0] * 4;
         return 1;
     case OP_DeleteBuffers:
-        if (a[0] > GL_VECTOR || bytes != 4 * a[0])
-            return 0;
-        if (!forget_buffers(a[0], data))
-            return 0;
-        return 1;
+        return forget_buffers(a[0], data);
     case OP_BindBuffer: {
-        if (bytes || !current_ctx)
+        if (!current_ctx)
             return 0;
         int rc = worker_bind_buffer(current_ctx, a[0], a[1]);
         if (!rc)
             return 0;
         if (rc < 0)
-            return worker_gl_oom();
+            return GL_OUT_OF_MEMORY;
         return 1;
     }
     case OP_IsBuffer:
-        channel->result = current_ctx && gles_real(objects, current_ctx->token, OBJ_BUFFER, a[0]) != 0;
+        out->result = current_ctx && gles_real(objects, current_ctx->token, OBJ_BUFFER, a[0]) != 0;
         return 1;
     case OP_IsFramebuffer:
     case OP_IsRenderbuffer:
     case OP_IsTexture: {
         unsigned kind = p->op == OP_IsTexture ? OBJ_TEXTURE :
                         p->op == OP_IsRenderbuffer ? OBJ_RENDERBUFFER : OBJ_FRAMEBUFFER;
-        channel->result = current_ctx && gles_real(objects, current_ctx->token, kind, a[0]) != 0;
+        out->result = current_ctx && gles_real(objects, current_ctx->token, kind, a[0]) != 0;
         return 1;
     }
     case OP_ImageCreate: {
-        if (bytes)
-            return 0;
         struct mapped_object image = gles_image_create(objects, a[3], a[0], a[1], a[2], create_image);
         if (image.error)
-            return worker_failure(image.error);
-        channel->result = image.real;
+            return image.error;
+        out->result = image.real;
         return 1;
     }
     case OP_ImageDestroy:
-        if (bytes || !gles_image_destroy(objects, a[0], release_image))
-            return worker_failure(EGL_BAD_PARAMETER);
-        channel->result = 1;
+        if (!gles_image_destroy(objects, a[0], release_image))
+            return EGL_BAD_PARAMETER;
+        out->result = 1;
         return 1;
     case OP_CheckFramebufferStatus: {
-        if (bytes || !current_ctx)
+        if (!current_ctx)
             return 0;
         if (!prepare_target(current_ctx, 0))
-            return worker_gl_oom();
-        channel->result = worker_check_framebuffer_status(current_ctx, a[0]);
+            return GL_OUT_OF_MEMORY;
+        out->result = worker_check_framebuffer_status(current_ctx, a[0]);
         return 1;
     }
     case OP_FramebufferTexture2D: {
-        if (bytes || !current_ctx)
+        if (!current_ctx)
             return 0;
         if (!prepare_target(current_ctx, 0))
-            return worker_gl_oom();
+            return GL_OUT_OF_MEMORY;
         if (!worker_framebuffer_texture2d(current_ctx, a[0], a[1], a[2], a[3], (int)a[4]))
             return 0;
         return 1;
     }
     case OP_FramebufferRenderbuffer: {
-        if (bytes || !current_ctx)
+        if (!current_ctx)
             return 0;
         if (!prepare_target(current_ctx, 0))
-            return worker_gl_oom();
+            return GL_OUT_OF_MEMORY;
         if (!worker_framebuffer_renderbuffer(current_ctx, a[0], a[1], a[2], a[3]))
             return 0;
         return 1;
@@ -1082,12 +1018,9 @@ static int dispatch(const struct gl_packet *p, const void *data) {
         return 0;
     int read_op = p->op == OP_ReadPixels || p->op == OP_CopyTexImage2D ||
                   p->op == OP_CopyTexSubImage2D;
-    if (!prepare_target(ctx, read_op)) {
-        worker_gl_oom();
-        if (p->op == OP_GetUniformLocation || p->op == OP_GetAttribLocation)
-            channel->result = (unsigned)-1;
-        return 1;
-    }
+    if (!prepare_target(ctx, read_op) ||
+        ((p->op == OP_GetActiveUniform || p->op == OP_GetUniformLocation) && fault_point("query-target")))
+        return GL_OUT_OF_MEMORY;
 
     switch (p->op) {
     case OP_ActiveTexture:
@@ -1097,24 +1030,22 @@ static int dispatch(const struct gl_packet *p, const void *data) {
         return 1;
     case OP_EnableVertexAttribArray:
     case OP_DisableVertexAttribArray:
-        if (bytes || !gles_enable_array(objects, ctx->token, a[0], p->op == OP_EnableVertexAttribArray))
+        if (!gles_enable_array(objects, ctx->token, a[0], p->op == OP_EnableVertexAttribArray))
             return 0;
         break;
     case OP_PixelStorei:
-        if (bytes || !gles_pixel_store(objects, ctx->token, a[0], a[1]))
+        if (!gles_pixel_store(objects, ctx->token, a[0], a[1]))
             return 0;
         break;
     case OP_LinkProgram:
         ++programs;
         break;
     case OP_ImageTarget: {
-        if (bytes)
-            return 0;
         EGLImage image = gles_image(objects, a[0]);
         if (image)
             image_target(GL_TEXTURE_2D, image);
-        else if (!ctx->synthetic_error)
-            ctx->synthetic_error = GL_INVALID_VALUE;
+        else
+            gles_defer_error(&ctx->errors, GL_INVALID_VALUE);
         return 1;
     }
     }
@@ -1126,7 +1057,7 @@ static int dispatch(const struct gl_packet *p, const void *data) {
         if (!s || !s->egl || !s->gbm ||
             eglGetCurrentContext() != ctx->egl ||
             eglGetCurrentSurface(EGL_DRAW) != s->egl)
-            return worker_failure(EGL_BAD_SURFACE);
+            return EGL_BAD_SURFACE;
 #ifdef MOTION_CHECK
         unsigned before = clock_us();
 #endif
@@ -1136,10 +1067,10 @@ static int dispatch(const struct gl_packet *p, const void *data) {
 #endif
         EGLint swap_err = EGL_SUCCESS;
         if (!copy_frame_native(s->gbm, s->egl, &swap_err))
-            return worker_failure(swap_err != EGL_SUCCESS ? swap_err : EGL_BAD_SURFACE);
+            return swap_err != EGL_SUCCESS ? swap_err : EGL_BAD_SURFACE;
 #if defined(MOTION_CHECK) || defined(SETTINGS_CHECK) || defined(UI_TRACE)
         unsigned now = clock_us();
-        channel->result = now;
+        out->result = now;
 #endif
 #ifdef MOTION_CHECK
         finish_us += flushed - before;
@@ -1149,7 +1080,6 @@ static int dispatch(const struct gl_packet *p, const void *data) {
             finish_us = read_us = 0;
         }
 #endif
-        channel->length = GL_BYTES;
         unsigned error = glGetError();
         if (error && !failures++)
             gles_log("error=%u swap=%u", error, swaps);
@@ -1164,7 +1094,7 @@ static int dispatch(const struct gl_packet *p, const void *data) {
         struct vertex_binding binding = gles_vertex_pointer(objects, ctx->token, input, bytes, data,
             bytes && fault_point("vertex-copy"));
         if (binding.error)
-            return binding.error == GL_OUT_OF_MEMORY ? worker_gl_oom() : 0;
+            return binding.error == GL_OUT_OF_MEMORY ? binding.error : 0;
         glBindBuffer(GL_ARRAY_BUFFER, binding.buffer);
         const void *pointer = binding.buffer ? (const void *)(uintptr_t)input.offset : binding.data;
         glVertexAttribPointer(input.index, (GLint)input.format.size, input.format.type,
@@ -1177,15 +1107,13 @@ static int dispatch(const struct gl_packet *p, const void *data) {
     case OP_DrawElements: {
         unsigned draw;
         if (p->op == OP_DrawArrays) {
-            if (bytes)
-                return 0;
             draw = gles_draw_arrays(objects, ctx->token, a[1], a[2]);
         } else {
             struct element_input input = {a[1], a[2], a[3], a[4]};
             draw = gles_draw_elements(objects, ctx->token, input, bytes, data);
         }
         if (draw == DRAW_NO_MEMORY)
-            return worker_gl_oom();
+            return GL_OUT_OF_MEMORY;
         if (draw == DRAW_OUT_OF_RANGE) {
             worker_force_error(GL_INVALID_OPERATION);
             return 1;
@@ -1201,37 +1129,23 @@ static int dispatch(const struct gl_packet *p, const void *data) {
         return 1;
     }
     case OP_BufferData: {
-        if (bytes && bytes != a[1])
-            return 0;
-        if (a[1] > GL_BATCH)
-            return bytes ? 0 : worker_gl_oom();
         unsigned slot = buffer_slot(a[0]);
         if (!gles_bound_buffer(objects, ctx->token, slot)) {
             glBufferData(a[0], a[1], bytes ? data : NULL, a[2]);
             return 1;
         }
         if (a[1] && fault_point("worker-buffer-data"))
-            return worker_gl_oom();
+            return GL_OUT_OF_MEMORY;
         GLenum error = gles_upload(objects, ctx->token, slot, a[0], a[1], bytes ? data : NULL,
                                    a[2], submit_buffer);
-        if (error == GL_NO_ERROR)
-            return 1;
-        if (error == GL_OUT_OF_MEMORY)
-            return worker_gl_oom();
-        if (ctx->nsaved_errors < 8)
-            ctx->saved_errors[ctx->nsaved_errors++] = error;
-        return worker_failure(error);
+        return error == GL_NO_ERROR ? 1 : error;
     }
     case OP_BufferSubData: {
-        if (a[2] != bytes || a[1] > GL_BATCH)
-            return 0;
         glBufferSubData(a[0], a[1], a[2], data);
         gles_sub_data(objects, ctx->token, buffer_slot(a[0]), a[1], a[2], data);
         return 1;
     }
     case OP_ShaderSource: {
-        if (!text || bytes > GL_VECTOR)
-            return 0;
         const char *source = data;
         glShaderSource(a[0], 1, &source, NULL);
         return 1;
@@ -1239,14 +1153,12 @@ static int dispatch(const struct gl_packet *p, const void *data) {
     case OP_GetUniformLocation:
     case OP_GetAttribLocation:
     case OP_BindAttribLocation:
-        if (!text || bytes > GL_VECTOR)
-            return 0;
         if (p->op == OP_BindAttribLocation)
             glBindAttribLocation(a[0], a[1], data);
         else if (p->op == OP_GetAttribLocation)
-            channel->result = glGetAttribLocation(a[0], data);
+            out->result = glGetAttribLocation(a[0], data);
         else
-            channel->result = glGetUniformLocation(a[0], data);
+            out->result = glGetUniformLocation(a[0], data);
         return 1;
     case OP_TexImage2D:
     case OP_TexSubImage2D: {
@@ -1264,15 +1176,13 @@ static int dispatch(const struct gl_packet *p, const void *data) {
         return 1;
     }
     case OP_CompressedTexImage2D:
-        if (bytes != a[6])
-            return 0;
         if (a[2] == 0x8c00 || a[2] == 0x8c02) {
             if (a[0] != GL_TEXTURE_2D || a[1] || a[5] || a[3] != a[4])
                 return 0;
             GLenum error = fault_point("pvrtc") ? GL_OUT_OF_MEMORY :
                 gles_pvrtc_upload(a[3], bytes, a[2] == 0x8c02, data, upload_rgba);
             if (error == GL_OUT_OF_MEMORY)
-                return worker_gl_oom();
+                return GL_OUT_OF_MEMORY;
             if (error)
                 return 0;
             if (app_worker)
@@ -1290,45 +1200,38 @@ static int dispatch(const struct gl_packet *p, const void *data) {
         if (size < 0)
             return 0;
         glReadPixels(a[0], a[1], a[2], a[3], a[4], a[5], channel->reply);
-        channel->length = size;
+        out->length = size;
         return 1;
     }
     case OP_GetString: {
         const char *value = (const char *)glGetString(a[0]);
         if (value) {
-            if (strlen(value) >= GL_VECTOR)
+            if (!gles_finish_reply(out, p, (int32_t)strnlen(value, GL_VECTOR)))
                 return 0;
-            channel->length = strlen(value) + 1;
-            memcpy(channel->reply, value, channel->length);
+            memcpy(channel->reply, value, out->length);
         }
         return 1;
     }
     case OP_GetProgramInfoLog:
     case OP_GetShaderInfoLog:
     case OP_GetShaderSource: {
-        if (a[1] > GL_VECTOR)
-            return 0;
-        char *out = (char *)channel->reply;
+        char *text = (char *)channel->reply;
         GLsizei length = 0;
         if (p->op == OP_GetProgramInfoLog)
-            glGetProgramInfoLog(a[0], a[1], &length, out);
+            glGetProgramInfoLog(a[0], a[1], &length, text);
         else if (p->op == OP_GetShaderInfoLog)
-            glGetShaderInfoLog(a[0], a[1], &length, out);
+            glGetShaderInfoLog(a[0], a[1], &length, text);
         else
-            glGetShaderSource(a[0], a[1], &length, out);
-        channel->length = length;
-        return 1;
+            glGetShaderSource(a[0], a[1], &length, text);
+        return gles_finish_reply(out, p, length);
     }
     case OP_GetIntegerv:
     case OP_GetProgramiv:
     case OP_GetShaderiv:
     case OP_GetRenderbufferParameteriv:
     case OP_GetBufferParameteriv: {
-        if (!a[2] || a[2] > GL_VECTOR)
-            return 0;
         int *result = (int *)channel->reply;
-        channel->length = a[2] * 4;
-        memset(result, 0, channel->length);
+        memset(result, 0, out->length);
         switch (p->op) {
         case OP_GetIntegerv: glGetIntegerv(a[0], result); break;
         case OP_GetProgramiv: glGetProgramiv(a[0], a[1], result); break;
@@ -1351,8 +1254,6 @@ static int dispatch(const struct gl_packet *p, const void *data) {
         return 1;
     }
     case OP_GetBooleanv:
-        if (bytes || !a[1] || a[1] > GL_VECTOR)
-            return 0;
         glGetBooleanv(a[0], (GLboolean *)channel->reply);
         if (a[0] == GL_FRAMEBUFFER_BINDING)
             ((GLboolean *)channel->reply)[0] = gles_current_fbo(objects, ctx->token).name != 0;
@@ -1368,11 +1269,8 @@ static int dispatch(const struct gl_packet *p, const void *data) {
             unsigned app = gles_visible(objects, ctx->token, kind, (GLuint)raw);
             ((GLboolean *)channel->reply)[0] = app != 0;
         }
-        channel->length = a[1];
         return 1;
     case OP_GetFloatv:
-        if (bytes || !a[1] || a[1] > GL_VECTOR)
-            return 0;
         glGetFloatv(a[0], (GLfloat *)channel->reply);
         if (a[0] == GL_FRAMEBUFFER_BINDING)
             ((GLfloat *)channel->reply)[0] = (GLfloat)gles_current_fbo(objects, ctx->token).name;
@@ -1388,39 +1286,34 @@ static int dispatch(const struct gl_packet *p, const void *data) {
             unsigned app = gles_visible(objects, ctx->token, kind, (GLuint)raw);
             ((GLfloat *)channel->reply)[0] = (GLfloat)app;
         }
-        channel->length = a[1] * 4;
         return 1;
     case OP_GetUniformfv:
     case OP_GetUniformiv: {
-        if (bytes)
-            return 0;
         int words = uniform_words(a[0], (int)a[1]);
         if (words == UNIFORM_NO_MEMORY)
-            return worker_gl_oom();
+            return GL_OUT_OF_MEMORY;
         if (words < 0) {
             gles_log("uniform_error program=%u location=%d", a[0], (int)a[1]);
             return 0;
         }
+        if (!gles_finish_reply(out, p, words))
+            return 0;
         if (words) {
             if (p->op == OP_GetUniformfv)
                 glGetUniformfv(a[0], (int)a[1], (GLfloat *)channel->reply);
             else
                 glGetUniformiv(a[0], (int)a[1], (GLint *)channel->reply);
-            channel->length = (unsigned)words * 4;
         } else {
             GLfloat scratch[64];
             if (p->op == OP_GetUniformfv)
                 glGetUniformfv(a[0], (int)a[1], scratch);
             else
                 glGetUniformiv(a[0], (int)a[1], (GLint *)scratch);
-            channel->length = 0;
         }
         return 1;
     }
     case OP_GetVertexAttribfv:
     case OP_GetVertexAttribiv:
-        if (bytes || a[2] < 1 || a[2] > 4)
-            return 0;
         if (p->op == OP_GetVertexAttribfv)
             glGetVertexAttribfv(a[0], a[1], (GLfloat *)channel->reply);
         else
@@ -1432,31 +1325,20 @@ static int dispatch(const struct gl_packet *p, const void *data) {
             else
                 ((GLint *)channel->reply)[0] = (GLint)name;
         }
-        channel->length = a[2] * 4;
         return 1;
     case OP_GetTexParameterfv:
-        if (bytes)
-            return 0;
         glGetTexParameterfv(a[0], a[1], (GLfloat *)channel->reply);
-        channel->length = 4;
         return 1;
     case OP_GetTexParameteriv:
-        if (bytes)
-            return 0;
         glGetTexParameteriv(a[0], a[1], (GLint *)channel->reply);
-        channel->length = 4;
         return 1;
     case OP_GetFramebufferAttachmentParameteriv:
-        if (bytes)
-            return 0;
         if (a[0] != GL_FRAMEBUFFER) {
             worker_force_error(GL_INVALID_ENUM);
-            channel->length = 0;
             return 1;
         }
         if (!gles_current_fbo(objects, ctx->token).name) {
             worker_force_error(GL_INVALID_OPERATION);
-            channel->length = 0;
             return 1;
         }
         glGetFramebufferAttachmentParameteriv(a[0], a[1], a[2], (GLint *)channel->reply);
@@ -1470,26 +1352,19 @@ static int dispatch(const struct gl_packet *p, const void *data) {
                 *value = (GLint)app;
             }
         }
-        channel->length = 4;
-        return 1;
+        return gles_finish_reply(out, p, 1);
     case OP_TexParameterfv: {
-        if (bytes)
-            return 0;
         float value = gl_real(a[2]);
         glTexParameterfv(a[0], a[1], &value);
         return 1;
     }
     case OP_TexParameteriv: {
-        if (bytes)
-            return 0;
         GLint value = (GLint)a[2];
         glTexParameteriv(a[0], a[1], &value);
         return 1;
     }
     case OP_GetActiveUniform:
     case OP_GetActiveAttrib: {
-        if (bytes || a[2] > 4096)
-            return 0;
         char name[4096];
         GLsizei length = 0;
         GLint size = 0;
@@ -1498,51 +1373,66 @@ static int dispatch(const struct gl_packet *p, const void *data) {
             glGetActiveUniform(a[0], a[1], (GLsizei)a[2], &length, &size, &type, name);
         else
             glGetActiveAttrib(a[0], a[1], (GLsizei)a[2], &length, &size, &type, name);
-        if (length < 0 || length >= (int)sizeof name)
+        if (!gles_finish_reply(out, p, length))
             return 0;
         memcpy(channel->reply, &length, 4);
         memcpy(channel->reply + 4, &size, 4);
         memcpy(channel->reply + 8, &type, 4);
         if (length)
             memcpy(channel->reply + 12, name, length);
-        channel->reply[12 + length] = 0;
-        channel->length = 12 + length + 1;
+        channel->reply[out->length - 1] = 0;
         return 1;
     }
     case OP_GetAttachedShaders: {
-        if (bytes || a[1] > GL_VECTOR)
-            return 0;
         GLsizei count = 0;
         glGetAttachedShaders(a[0], (GLsizei)a[1], &count, (GLuint *)channel->reply);
-        if (count < 0 || (unsigned)count > a[1])
-            return 0;
-        channel->length = (unsigned)count * 4;
-        return 1;
+        return gles_finish_reply(out, p, count);
     }
     case OP_GetShaderPrecisionFormat: {
-        if (bytes)
-            return 0;
         GLint range[2] = {0, 0}, precision = 0;
         glGetShaderPrecisionFormat(a[0], a[1], range, &precision);
         memcpy(channel->reply, range, 8);
         memcpy(channel->reply + 8, &precision, 4);
-        channel->length = 12;
         return 1;
     }
     case OP_CompressedTexSubImage2D:
-        if (bytes != a[7])
-            return 0;
         glCompressedTexSubImage2D(a[0], (GLint)a[1], (GLint)a[2], (GLint)a[3],
                                   (GLsizei)a[4], (GLsizei)a[5], a[6],
                                   (GLsizei)a[7], data);
         ++uploads;
         return 1;
     case OP_ShaderBinary:
-        if (a[0] > GL_VECTOR || a[2] > GL_BATCH || bytes != a[0] * 4 + a[2])
-            return 0;
         glShaderBinary((GLsizei)a[0], (const GLuint *)data, a[1],
                        (const char *)data + a[0] * 4, (GLsizei)a[2]);
         return 1;
+    }
+    return 0;
+}
+
+/* The adapter submits on a synchronous call. Only the last command
+ * replies, while GL errors survive in the context that produced them. */
+static int dispatch_batch(unsigned used, struct gles_reply *out) {
+    unsigned offset = 0;
+    while (offset < used) {
+        struct gl_packet p;
+        if (used - offset < sizeof p)
+            return 5;
+        memcpy(&p, channel->batch + offset, sizeof p);
+        const uint8_t *data = channel->batch + offset + sizeof p;
+        struct gles_record record = gles_decode(&p, used - offset, data);
+        *out = (struct gles_reply){.length = record.length};
+        uint32_t status = record.error;
+        if (record.step && !status)
+            status = dispatch(&p, data, out);
+        if (!record.step || !status) {
+            gles_log("rejected=%u bytes=%u", p.op, p.bytes);
+            return 6;
+        }
+        if (status != 1) {
+            struct w_context *ctx = current();
+            *out = gles_failure(ctx ? &ctx->errors : NULL, p.op, status);
+        }
+        offset += record.step;
     }
     return 0;
 }
@@ -1569,27 +1459,17 @@ static int run_worker(void) {
             gles_log("rejected=context bytes=0");
             return 6;
         }
-        channel->result = channel->length = channel->failure = 0;
-        if (sel != EGL_SUCCESS) {
-            channel->failure = sel;
-            if (!channel_write(used))
-                return 7;
-            continue;
+        struct gles_reply reply = {0};
+        if (sel == EGL_SUCCESS) {
+            int rc = dispatch_batch(used, &reply);
+            if (rc)
+                return rc;
+        } else {
+            reply.failure = sel;
         }
-        unsigned offset = 0;
-        while (offset < used) {
-            struct gl_packet p;
-            if (used - offset < sizeof p)
-                return 5;
-            memcpy(&p, channel->batch + offset, sizeof p);
-            unsigned step = gl_record_size(p.bytes);
-            channel->failure = 0;
-            if (!step || step > used - offset || !dispatch(&p, channel->batch + offset + sizeof p)) {
-                gles_log("rejected=%u bytes=%u", p.op, p.bytes);
-                return 6;
-            }
-            offset += step;
-        }
+        channel->result = reply.result;
+        channel->length = reply.length;
+        channel->failure = reply.failure;
         if (!channel_write(used))
             return 7;
     }

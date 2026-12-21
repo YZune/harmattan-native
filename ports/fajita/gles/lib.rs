@@ -1,28 +1,93 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-//! C boundary of the single-threaded Freedreno worker. See gles_objects.h.
+//! C boundary of the single-threaded Freedreno worker. See gles_objects.h
+//! and gles_protocol.h.
 //! No channel pointer or C callback is retained across a call.
 #![cfg_attr(not(test), no_std)]
 #![deny(unsafe_op_in_unsafe_fn)]
 
 extern crate alloc;
+mod errors;
 mod objects;
 mod pvrtc;
+mod reply;
 #[cfg(not(test))]
 mod runtime;
 #[cfg(test)]
 mod tests;
 mod uniforms;
+mod wire;
 
 use alloc::alloc::{Layout, alloc};
 use alloc::boxed::Box;
 use core::ffi::{c_char, c_void};
 use core::ptr;
+use errors::{
+    EGL_BAD_ALLOC, EGL_BAD_CONTEXT, EGL_BAD_PARAMETER, EGL_BAD_SURFACE, EGL_SUCCESS, Errors,
+    GL_INVALID_OPERATION, GL_OUT_OF_MEMORY,
+};
 use objects::display::{self, Activation, Native};
 use objects::images::{self, Image};
 use objects::pbuffers::{self, Driver, Planes, SurfaceId, Target};
 use objects::pixels::Rect;
 use objects::vertices::{Draw, Elements, Format, Input, Pointer};
 use objects::{ContextId, Error, Failure, Kind, Store};
+use reply::Reply;
+use wire::{Packet, Record};
+
+const _: () = {
+    assert!(size_of::<Record>() == 12 && size_of::<Reply>() == 12);
+    assert!(size_of::<Errors>() == 40 && align_of::<Errors>() == 4);
+};
+
+/// # Safety
+/// The header is a private copy. For a complete record, data covers the
+/// remaining payload and padding. No RAM reference crosses a dispatch.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gles_decode(p: &Packet, remaining: u32, data: *const u8) -> Record {
+    if p.bytes != 0 && data.is_null() {
+        return Record::default();
+    }
+    p.decode(remaining, |offset| {
+        // SAFETY: decode only requests the last byte of an in-bounds,
+        // nonempty string. Never borrow the client's shared mapping.
+        unsafe { data.add(offset).read() }
+    })
+    .unwrap_or_default()
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gles_finish_reply(out: &mut Reply, p: &Packet, count: i32) -> bool {
+    let Some(length) = reply::actual(p, count) else {
+        return false;
+    };
+    out.length = length;
+    true
+}
+
+type ReadError = extern "C" fn() -> u32;
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gles_save_errors(errors: &mut Errors, read: ReadError) {
+    errors.capture(|| read());
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gles_defer_error(errors: &mut Errors, code: u32) {
+    errors.defer(code);
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gles_next_error(errors: Option<&mut Errors>, read: ReadError) -> u32 {
+    match errors {
+        Some(errors) => errors.next(|| read()),
+        None => read(),
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gles_failure(errors: Option<&mut Errors>, op: u32, code: u32) -> Reply {
+    errors::failure(errors, op, code)
+}
 
 type ActiveUniform = extern "C" fn(u32, u32, u32, *mut c_char) -> uniforms::Active;
 type ResolveUniform = extern "C" fn(u32, *const c_char) -> i32;
@@ -72,11 +137,11 @@ impl From<Result<u32, Error>> for Mapping {
             Ok(real) => Mapping { real, error: 0 },
             Err(Error::Invalid) => Mapping {
                 real: 0,
-                error: 0x0502,
+                error: GL_INVALID_OPERATION,
             },
             Err(Error::NoMemory) => Mapping {
                 real: 0,
-                error: 0x0505,
+                error: GL_OUT_OF_MEMORY,
             },
         }
     }
@@ -109,8 +174,6 @@ pub unsafe extern "C" fn gles_store_free(p: *mut Store) {
     unsafe { drop(Box::from_raw(p)) }
 }
 
-const EGL_SUCCESS: u32 = 0x3000;
-
 #[repr(C)]
 pub struct CreatedImage {
     native: *mut c_void,
@@ -141,9 +204,11 @@ pub extern "C" fn gles_image_create(
                 error: 0,
             };
         }
-        Err(images::Error::BadContext) => 0x3006,
-        Err(images::Error::Allocation) => 0x3003,
-        Err(images::Error::BadParameter | images::Error::Native(0 | EGL_SUCCESS)) => 0x300c,
+        Err(images::Error::BadContext) => EGL_BAD_CONTEXT,
+        Err(images::Error::Allocation) => EGL_BAD_ALLOC,
+        Err(images::Error::BadParameter | images::Error::Native(0 | EGL_SUCCESS)) => {
+            EGL_BAD_PARAMETER
+        }
         Err(images::Error::Native(code)) => code,
     };
     Mapping { real: 0, error }
@@ -166,9 +231,9 @@ pub extern "C" fn gles_image_release_all(store: &mut Store, release: ReleaseImag
 
 fn egl_status(error: pbuffers::Error) -> u32 {
     match error {
-        pbuffers::Error::Allocation => 0x3003,
-        pbuffers::Error::BadContext => 0x3006,
-        pbuffers::Error::BadSurface => 0x300d,
+        pbuffers::Error::Allocation => EGL_BAD_ALLOC,
+        pbuffers::Error::BadContext => EGL_BAD_CONTEXT,
+        pbuffers::Error::BadSurface => EGL_BAD_SURFACE,
         pbuffers::Error::Native(code) => code,
     }
 }
@@ -386,7 +451,7 @@ pub unsafe extern "C" fn gles_generate(
     count: u32,
     out: *mut u32,
 ) -> bool {
-    if count > 65536 || (count != 0 && out.is_null()) {
+    if count > wire::VECTOR || (count != 0 && out.is_null()) {
         return false;
     }
     let emit = |i, n| {
@@ -549,7 +614,7 @@ pub unsafe extern "C" fn gles_pvrtc_upload(
     upload: unsafe extern "C" fn(u32, *const u8),
 ) -> u32 {
     if data.is_null() {
-        return 0x0502;
+        return GL_INVALID_OPERATION;
     }
     match pvrtc::decode(width, bytes, rgba, |offset| {
         debug_assert!(offset + 8 <= bytes as usize);
@@ -562,8 +627,8 @@ pub unsafe extern "C" fn gles_pvrtc_upload(
             unsafe { upload(width, pixels.as_ptr().cast()) };
             0
         }
-        Err(Error::Invalid) => 0x0502,
-        Err(Error::NoMemory) => 0x0505,
+        Err(Error::Invalid) => GL_INVALID_OPERATION,
+        Err(Error::NoMemory) => GL_OUT_OF_MEMORY,
     }
 }
 
@@ -606,7 +671,7 @@ pub unsafe extern "C" fn gles_vertex_pointer(
         error: 0,
     };
     if bytes != 0 && data.is_null() {
-        binding.error = 0x0502;
+        binding.error = GL_INVALID_OPERATION;
         return binding;
     }
     match store.vertex_pointer(ContextId(id), input, bytes, fail, |words| {
@@ -617,8 +682,8 @@ pub unsafe extern "C" fn gles_vertex_pointer(
         Ok(Pointer::Client(words)) => binding.data = words.as_ptr(),
         Ok(Pointer::Buffer(real)) => binding.buffer = real,
         Ok(Pointer::Missing) => {}
-        Err(Error::NoMemory) => binding.error = 0x0505,
-        Err(Error::Invalid) => binding.error = 0x0502,
+        Err(Error::NoMemory) => binding.error = GL_OUT_OF_MEMORY,
+        Err(Error::Invalid) => binding.error = GL_INVALID_OPERATION,
     }
     binding
 }
@@ -663,8 +728,8 @@ pub unsafe extern "C" fn gles_upload(
     usage: u32,
     submit: unsafe extern "C" fn(u32, u32, *const u8, u32) -> u32,
 ) -> u32 {
-    if size > 8 * 1024 * 1024 {
-        return 0x0505;
+    if size > wire::BATCH {
+        return GL_OUT_OF_MEMORY;
     }
     let result = store.upload(
         ContextId(id),
@@ -683,8 +748,8 @@ pub unsafe extern "C" fn gles_upload(
     );
     match result {
         Ok(gl_error) => gl_error,
-        Err(Error::NoMemory) => 0x0505,
-        Err(Error::Invalid) => 0x0502,
+        Err(Error::NoMemory) => GL_OUT_OF_MEMORY,
+        Err(Error::Invalid) => GL_INVALID_OPERATION,
     }
 }
 
@@ -699,7 +764,7 @@ pub unsafe extern "C" fn gles_sub_data(
     size: u32,
     data: *const u8,
 ) {
-    if data.is_null() || size == 0 || size > 8 * 1024 * 1024 {
+    if data.is_null() || size == 0 || size > wire::BATCH {
         return;
     }
     // Mesa reports invalid ranges. Do not touch the shadow on a rejected range.

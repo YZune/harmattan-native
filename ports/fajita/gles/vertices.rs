@@ -4,10 +4,10 @@
 #![forbid(unsafe_code)]
 
 use super::{ContextId, Error, Real, Result, Store, buffers::Buffers, reserve};
+use crate::wire::VECTOR;
 use alloc::vec::Vec;
 
 pub const ATTRS: usize = 16;
-const VECTOR: u32 = 65536;
 pub const DATA: u32 = 0;
 pub const VBO: u32 = 1;
 pub const META: u32 = 2;

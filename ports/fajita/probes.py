@@ -694,6 +694,7 @@ def check_session(session, text, meta):
                                              images=meta.get('appgl_images', False),
                                              uniforms=meta.get('appgl_uniforms', False),
                                              bindings=meta.get('appgl_bindings', False),
+                                             protocol=meta.get('appgl_protocol', False),
                                              compare='gles_reference' in meta)
     if name == 'maps_clean':
         result['maps'] = maps.check_clean_flow(text)

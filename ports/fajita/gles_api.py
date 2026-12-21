@@ -1,7 +1,7 @@
 """Generate both ends of the fixed GLES2 call table for PR1.3 Qt and Swipe.
 
-Only the value-only calls are mechanical. All pointer-bearing API entry
-points are handwritten or carry a single array with a checked element count.
+Rust validates the packet and reply sizes. The worker dispatches scalar
+and vector calls here unless they need its context or error state.
 """
 from pathlib import Path
 
@@ -110,6 +110,10 @@ STATE = {'BindTexture': 'pixmap_bind(v0, v1)',
          'LinkProgram': 'forget_locations(v0)', 'DeleteProgram': 'forget_locations(v0)',
          'DisableVertexAttribArray': 'enable_array(v0, 0)',
          'EnableVertexAttribArray': 'enable_array(v0, 1)', 'PixelStorei': 'pixel_store(v0, v1)'}
+# These calls finish in the worker before its generated dispatch switch.
+WORKER_SCALARS = {'BindFramebuffer', 'BindRenderbuffer', 'BindTexture', 'CheckFramebufferStatus',
+                  'FramebufferRenderbuffer', 'FramebufferTexture2D', 'GetError', 'IsBuffer',
+                  'IsFramebuffer', 'IsRenderbuffer', 'IsTexture'}
 
 
 def calls():
@@ -118,13 +122,31 @@ def calls():
         yield name, args.strip('-'), result[0] if result else 'v'
 
 
-def generate(folder):
-    folder = Path(folder)
+def operations():
     names = [name for name, _, _ in calls()] + SPECIAL.split() + list(VECTORS)
     names += [prefix + kind for kind in OBJECTS for prefix in ('Gen', 'Delete')]
-    ops = (['Start', 'Swap', 'Terminate', 'CreateContext', 'DestroyContext',
-        'CreateSurface', 'DestroySurface', 'MakeCurrent',
-        'ImageCreate', 'ImageDestroy', 'ImageTarget'] + names + ['ProbeStats', 'SetError'])
+    return (['Start', 'Swap', 'Terminate', 'CreateContext', 'DestroyContext',
+             'CreateSurface', 'DestroySurface', 'MakeCurrent',
+             'ImageCreate', 'ImageDestroy', 'ImageTarget'] + names + ['ProbeStats', 'SetError'])
+
+
+def rust_ops():
+    """Use the same ordinal list for both ABIs. Never cast an unchecked word to an enum."""
+    ops = operations()
+    variants = ''.join(f'    {name},\n' for name in ops)
+    values = ''.join(f'    Op::{name},\n' for name in ops)
+    vectors = ''.join(f'    Op::{name} => Some(({width}, {str(name.startswith("Vertex")).lower()})),\n'
+                      for name, (_, width) in VECTORS.items())
+    return ('#[derive(Clone, Copy, Debug, PartialEq, Eq)]\n#[repr(u32)]\n'
+            'pub enum Op {\n' + variants + '}\n'
+            'pub const OPS: &[Op] = &[\n' + values + '];\n'
+            'fn vector(op: Op) -> Option<(u32, bool)> { match op {\n' + vectors +
+            '    _ => None,\n} }\n')
+
+
+def generate(folder):
+    folder = Path(folder)
+    ops = operations()
     (folder/'gles_ops.h').write_text('enum gles_op {\n'+''.join(f'    OP_{n},\n' for n in ops)+'};\n')
     client, server = [], []
     for name, args, result in calls():
@@ -146,21 +168,16 @@ def generate(folder):
         elif name in ('Finish', 'Flush'):
             client.append('    submit();\n')
         client.append('}\n')
-        dest = 'channel->result = ' if result != 'v' else ''
+        if name in WORKER_SCALARS:
+            continue
+        dest = 'out->result = ' if result != 'v' else ''
         server.append(f'case OP_{name}: {dest}gl{name}({get}); return 1;\n')
     for kind in OBJECTS:
         forget = (' pixmap_deleted(n, v);' if kind == 'Textures' else
                   ' deleted_buffers(n, v);' if kind == 'Buffers' else '')
-        after = ' forget_buffers(a[0], (const unsigned *)data);' if kind == 'Buffers' else ''
+        # The worker maps object names and handles all eight operations itself.
         client.append(f'void glGen{kind}(int n, unsigned *v) {{\n    GL_GUARD;\n    receive_ids(OP_Gen{kind}, n, v);\n}}\n'
                       f'void glDelete{kind}(int n, const unsigned *v) {{\n    GL_GUARD;\n    send_ids(OP_Delete{kind}, n, v);{forget}\n}}\n')
-        server.append(f'case OP_Gen{kind}:\n'
-                      '    if (a[0] > GL_VECTOR) return 0;\n'
-                      f'    glGen{kind}(a[0], (unsigned *)channel->reply);\n'
-                      '    channel->length = a[0]*4; return 1;\n'
-                      f'case OP_Delete{kind}:\n'
-                      '    if (a[0] > GL_VECTOR || bytes != 4*a[0]) return 0;\n'
-                      f'    glDelete{kind}(a[0], data);{after} return 1;\n')
     for name, (ctype, count) in VECTORS.items():
         vertex, matrix = name.startswith('Vertex'), name.startswith('UniformMatrix')
         pos = 'unsigned loc' if vertex else 'int loc, int n'
@@ -172,9 +189,6 @@ def generate(folder):
         params = 'a[0]' if vertex else 'a[0], a[1]'
         if matrix:
             params += ', a[2]'
-        server.append(f'case OP_{name}:\n'
-                      f'    if ({"a[1] != 1" if vertex else "a[1] > GL_VECTOR"} || '
-                      f'bytes != {4*count} * a[1]) return 0;\n'
-                      f'    gl{name}({params}, data); return 1;\n')
+        server.append(f'case OP_{name}: gl{name}({params}, data); return 1;\n')
     (folder/'gles_client.h').write_text(''.join(client))
     (folder/'gles_dispatch.h').write_text(''.join(server))

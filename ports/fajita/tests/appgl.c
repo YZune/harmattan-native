@@ -91,6 +91,40 @@ static int guards_ok_int(const GLint *values, int used, int total) {
 
 static void fault_file(const char *name, int present);
 
+/* Exercise variable replies and a recoverable failure in the same worker.
+ * The first shader starts with "attribute" and the program has two shaders. */
+static int test_protocol(GLuint program, GLuint vertex) {
+    char text[8] = ".......";
+    GLsizei n = -1;
+    glGetShaderSource(vertex, 5, &n, text);
+    if (n != 4 || memcmp(text, "attr\0..", sizeof text))
+        return 0;
+    glGetShaderSource(vertex, 0, &n, text);
+    if (n || memcmp(text, "attr\0..", sizeof text))
+        return 0;
+    GLuint ids[2] = {0, 0x12345678};
+    glGetAttachedShaders(program, 1, &n, ids);
+    if (n != 1 || !ids[0] || ids[1] != 0x12345678 || glGetError() != GL_NO_ERROR)
+        return 0;
+
+    /* Queue a native GL error before failing both a blob and a scalar
+     * query. No client output may be published, and OOM is reported once. */
+    GLint size = -1;
+    GLenum type = 0;
+    n = -1;
+    fault_file("query-target", 1);
+    glEnable(0x7fffffff);
+    glGetActiveUniform(program, 0, sizeof text, &n, &size, &type, text);
+    GLint location = glGetUniformLocation(program, "tint");
+    fault_file("query-target", 0);
+    if (n != -1 || size != -1 || type || memcmp(text, "attr\0..", sizeof text) || location != -1 ||
+        glGetError() != GL_INVALID_ENUM || glGetError() != GL_OUT_OF_MEMORY || glGetError() != GL_NO_ERROR)
+        return 0;
+    glGetActiveUniform(program, 0, 1, &n, &size, &type, text);
+    return !n && size > 0 && type && !text[0] && text[1] == 't' &&
+           glGetUniformLocation(program, "tint") >= 0 && glGetError() == GL_NO_ERROR;
+}
+
 static int test_uniforms(void) {
     static const char uvs[] =
         "attribute vec2 pos;\n"
@@ -4557,6 +4591,9 @@ int main(int argc, char **argv) {
     glGetProgramiv(prog, GL_ACTIVE_ATTRIBUTES, &active_attrs);
     ok = active_uniforms >= 2 && active_attrs >= 2;
     screen_ready(ok);
+    screen_ready(test_protocol(prog, vs));
+    printf("APPGLTEST protocol=ok queries=4 recovery=2\n");
+    fflush(stdout);
     char name[128];
     GLint length = 0, size = 0;
     GLenum type = 0;

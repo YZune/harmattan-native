@@ -1,3 +1,4 @@
+import re
 import sys
 import tempfile
 import unittest
@@ -334,6 +335,50 @@ class AppGLTests(unittest.TestCase):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 appgles.check_flow(bad, pixels=True, images=True, compare=True)
 
+    def test_protocol_requires_matching_probe_and_ordered_recovery(self):
+        old = (self.flow_text()
+               .replace('EGLIMG EGLIMGTEST', 'EGLIMG EGL live_pixmap=1\nEGLIMG EGLIMGTEST')
+               .replace('restore=1', 'restore=1 pixels=1 lifetime=1')
+               .replace('uniform=ok', 'uniform=ok candidate_oom=2')
+               .replace('contexts=ok', 'contexts=ok exit_flush=1')
+               .replace('surfaces=ok', 'surfaces=ok pair_rollback=2'))
+        marker = 'APPGLAPP APPGLTEST protocol=ok queries=4 recovery=2\n'
+        current = old.replace('APPGLAPP APPGLTEST uniform_locations', marker+'APPGLAPP APPGLTEST uniform_locations')
+        flags = dict(pixels=True, images=True, uniforms=True, bindings=True)
+        self.assertEqual(appgles.check_flow(old, **flags), dict(appgl=41))
+        self.assertEqual(appgles.check_flow(current, **flags, protocol=True), dict(appgl=41))
+        for bad in (old, current.replace(marker, marker*2), current.replace('recovery=2', 'recovery=1'),
+                    current.replace('queries=4', 'queries=3'), old+marker):
+            with self.assertRaises(ValueError):
+                appgles.check_flow(bad, **flags, protocol=True)
+        with self.assertRaises(ValueError):
+            appgles.check_flow(current, **flags)
+        with self.assertRaises(ValueError):
+            appgles.check_flow(current, protocol=True)
+
+        files = {'bin/xbridge': b'WM appgl=', 'init': b'/run/appgl-viewed',
+                 'bin/egl-image-test': b'\x7fELF\x01 EGLIMGTEST result=ok restore=1 pixels=1 lifetime=1'}
+        tree = SimpleNamespace(rows=files, resolve=files.__getitem__)
+        meta = dict(probe='appgl', hardware=dict(desktop=True), appgl_pixels=True, appgl_images=True,
+                    appgl_uniforms=True, appgl_bindings=True)
+        worker = b'uniform-candidate\0make-current-targets\0'
+        client = (b'\x7fELF\x01 libGLESv2.so APPGLTEST result=ok pvrtc '+worker +
+                  b'APPGLTEST uniform=ok candidate_oom=2\0APPGLTEST contexts=ok exit_flush=1\0'
+                  b'APPGLTEST surfaces=ok pair_rollback=2\0')
+        fault = b'query-target\0'
+        receipt = b'APPGLTEST protocol=ok queries=4 recovery=2\n\0'
+        for c in (b'', fault, receipt, fault+receipt):
+            for w in (b'', fault):
+                files['bin/appgl-test'] = client+c
+                files['bin/gles-worker'] = worker+w
+                for flag in ({}, {'appgl_protocol': True}, {'appgl_protocol': 1}):
+                    if (not c and not w and not flag) or (c == fault+receipt and w and
+                                                         flag.get('appgl_protocol') is True):
+                        appgles.verify(tree, meta | flag, None)
+                    else:
+                        with self.assertRaisesRegex(ValueError, 'protocol'):
+                            appgles.verify(tree, meta | flag, None)
+
     def test_reference_is_limited_to_a_different_pinned_appgl_worker(self):
         base = dict(probe='appgl', mode='ui-check', kernel_release=linux739.RELEASE,
                     hardware={}, appgl_images=True, chinese=True)
@@ -367,6 +412,14 @@ class AppGLTests(unittest.TestCase):
             ops = (Path(tmp)/'gles_ops.h').read_text()
         source = (Path(__file__).resolve().parents[1]/'gles-client.c').read_text()
         worker = (Path(__file__).resolve().parents[1]/'gles-worker.c').read_text()
+        operations = re.findall(r'OP_(\w+),', ops)
+        self.assertEqual(len(operations), len(set(operations)))
+        manual = set(re.findall(r'case OP_(\w+):', worker))
+        generated = set(re.findall(r'case OP_(\w+):', dispatch))
+        self.assertEqual(set(operations) - {'GetVertexAttribPointerv'}, manual | generated)
+        # These first update context state and then call the generated Mesa entry.
+        self.assertEqual(manual & generated,
+                         {'DisableVertexAttribArray', 'EnableVertexAttribArray', 'LinkProgram', 'PixelStorei'})
         for name in ('glGetActiveUniform', 'glGetActiveAttrib', 'glGetAttachedShaders',
                      'glGetBooleanv', 'glGetFloatv', 'glGetUniformfv', 'glGetUniformiv',
                      'glGetVertexAttribfv', 'glGetVertexAttribiv', 'glGetTexParameterfv',
@@ -405,7 +458,13 @@ class AppGLTests(unittest.TestCase):
             gles_api.generate(tmp)
             server = (Path(tmp)/'gles_dispatch.h').read_text()
             client = (Path(tmp)/'gles_client.h').read_text()
-        self.assertIn('forget_buffers(a[0]', server)
+        worker = (Path(__file__).resolve().parents[1]/'gles-worker.c').read_text()
+        self.assertIn('forget_buffers(a[0]', worker)
+        for kind in gles_api.OBJECTS:
+            for prefix in ('Gen', 'Delete'):
+                case = 'case OP_'+prefix+kind+':'
+                self.assertIn(case, worker)
+                self.assertNotIn(case, server)
         self.assertIn('deleted_buffers(n, v)', client)
 
     def test_appgl_probe_isolation(self):

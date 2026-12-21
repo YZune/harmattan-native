@@ -10,6 +10,7 @@ CLIENTS = ('AppGLTest',)
 UNIFORM_RECEIPT = 'APPGLTEST uniform=ok candidate_oom=2'
 CONTEXT_RECEIPT = 'APPGLTEST contexts=ok exit_flush=1'
 BINDING_RECEIPT = 'APPGLTEST surfaces=ok pair_rollback=2'
+PROTOCOL_RECEIPT = 'APPGLTEST protocol=ok queries=4 recovery=2'
 REFERENCE = 'bin/gles-reference'
 
 # Deterministic workload of the AppGL diagnostic, derived from the GLES
@@ -87,6 +88,9 @@ def verify(tree, meta, late):
     if 'appgl_bindings' in meta:
         require(meta.get('appgl_uniforms') and meta['appgl_bindings'] is True,
                 'unexpected EGL binding diagnostic')
+    if 'appgl_protocol' in meta:
+        require(meta.get('appgl_bindings') and meta['appgl_protocol'] is True,
+                'unexpected GLES protocol diagnostic')
     enabled = bool((meta.get('hardware') or {}).get('desktop'))
     require((('bin/appgl-test' in tree.rows) == probe) and
             (('bin/egl-image-test' in tree.rows) == probe) and
@@ -112,7 +116,8 @@ def verify(tree, meta, late):
     worker = tree.resolve('bin/gles-worker')
     for label, flag, lines, fault in (
             ('uniform', 'appgl_uniforms', (UNIFORM_RECEIPT,), b'uniform-candidate\0'),
-            ('EGL binding', 'appgl_bindings', (CONTEXT_RECEIPT, BINDING_RECEIPT), b'make-current-targets\0')):
+            ('EGL binding', 'appgl_bindings', (CONTEXT_RECEIPT, BINDING_RECEIPT), b'make-current-targets\0'),
+            ('GLES protocol', 'appgl_protocol', (PROTOCOL_RECEIPT,), b'query-target\0')):
         enabled = meta.get(flag, False)
         receipts = [any(line.encode()+end in test for end in (b'\n\0', b'\0')) for line in lines]
         require(all(r == enabled for r in receipts) and (fault in test) == (fault in worker) == enabled,
@@ -135,10 +140,11 @@ def check_trials(text, expected):
     return times
 
 
-def check_flow(text, *, pixels=False, images=False, uniforms=False, bindings=False, compare=False):
+def check_flow(text, *, pixels=False, images=False, uniforms=False, bindings=False, protocol=False, compare=False):
     require(not images or pixels, 'incomplete EGLImage lifetime diagnostic')
     require(not uniforms or images, 'incomplete uniform recovery diagnostic')
     require(not bindings or uniforms, 'incomplete EGL binding diagnostic')
+    require(not protocol or bindings, 'incomplete GLES protocol diagnostic')
     owners = re.findall(r'^OWNER AppGLTest pid=([1-9]\d*) uid=1000 gid=1000$', text, re.M)
     require(len(owners) == 1 and int(owners[0]) > 1, 'missing application GL process')
     pid = int(owners[0])
@@ -168,6 +174,9 @@ def check_flow(text, *, pixels=False, images=False, uniforms=False, bindings=Fal
             require(False, 'application GL failure record')
         phases.append(line)
     require(seen_locations == 1, 'missing or duplicated application GL uniform locations')
+    if protocol:
+        require(len(phases) == 13 and phases[1] == PROTOCOL_RECEIPT, 'missing GLES protocol phase')
+        phases.pop(1)
     require(len(phases) == 12, 'incomplete or duplicated application GL API records')
     require(phases[0] == 'APPGLTEST extensions=ok egl=0 gles=0 image=0 core=1',
             'missing application GL extensions record')

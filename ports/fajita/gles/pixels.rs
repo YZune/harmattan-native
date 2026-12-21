@@ -3,14 +3,14 @@
 #![forbid(unsafe_code)]
 
 use super::{ContextId, Store};
+use crate::{reply, wire};
 
 pub const IMAGE: u32 = 0;
 pub const SUB_IMAGE: u32 = 1;
 pub const READ: u32 = 2;
 
 const MAX_SIDE: u32 = 4096;
-const MAX_UPLOAD: u32 = 8 * 1024 * 1024 - 48; // One batch minus its packet header.
-const MAX_REPLY: u32 = 854 * 480 * 4;
+const MAX_UPLOAD: u32 = wire::BATCH - wire::HEADER;
 
 pub(super) struct PixelStore {
     pack: u32,
@@ -89,7 +89,7 @@ impl Store {
                 let n = rect.span(state.unpack)?;
                 (n == payload && n <= MAX_UPLOAD).then_some(n)
             }
-            READ if payload == 0 => rect.span(state.pack).filter(|&n| n <= MAX_REPLY),
+            READ if payload == 0 => rect.span(state.pack).filter(|&n| n <= reply::CAPACITY),
             _ => None,
         }
     }

@@ -10,6 +10,8 @@ mod images;
 pub(crate) mod pbuffers;
 #[path = "pixel_tests.rs"]
 mod pixels;
+#[path = "protocol_tests.rs"]
+mod protocol;
 #[path = "uniform_tests.rs"]
 mod uniforms;
 #[path = "vertex_tests.rs"]

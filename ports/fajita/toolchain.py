@@ -21,6 +21,13 @@ def rustc():
     return compiler
 
 
+def gles_env(scratch):
+    import gles_api
+    path = scratch/'gles_ops.rs'
+    path.write_text(gles_api.rust_ops())
+    return os.environ | {'FAJITA_GLES_OPS': str(path.resolve())}
+
+
 def rust_library(scratch, name, *, target=RUST_TARGET):
     """Build from scratch. The link cache hashes this archive like any other input."""
     output = scratch/f'libfajita_{name}.a'
@@ -28,7 +35,8 @@ def rust_library(scratch, name, *, target=RUST_TARGET):
                     '-Dwarnings', '-Cpanic=abort', '-Copt-level=2', '-Ccodegen-units=1', '-Clto=fat',
                     '--remap-path-prefix='+str(SRC)+'=ports/fajita',
                     *(['--target', target] if target else []),
-                    SRC/name/'lib.rs', '-o', output], check=True)
+                    SRC/name/'lib.rs', '-o', output], check=True,
+                   env=gles_env(scratch) if name == 'gles' else None)
     return output
 
 
