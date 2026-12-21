@@ -176,7 +176,9 @@ def mode(meta):
                 'storage_survey' not in info, 'invalid manual haptics test')
     replays = {'desktop_check', 'apps_check', 'power_check', 'motion_check'} & meta.keys()
     require('trace_version' not in meta or (type(meta['trace_version']) is int and
-            meta['trace_version'] == 1 and test and extended and not installed and 'performance' not in meta),
+            (meta['trace_version'] == 1 or
+             meta['trace_version'] == 2 and meta.get('kernel_release') == linux739.RELEASE) and
+            test and extended and not installed and 'performance' not in meta),
             'unexpected UI trace mode')
     require('probe' not in meta or (meta['probe'] in PROBES and test and extended and
             not installed and not replays and 'performance' not in meta),
@@ -321,8 +323,9 @@ def verify(tree, meta):
     pixels.verify_keyboard(tree)
     service = tree.resolve('bin/screen-service')
     replay = meta['mode'] == 'ui-check'
-    require((b'UI_TRACE v=1 count=' in init) == (b'/run/ui-trace' in bridge) ==
-            ('trace_version' in meta), 'wrong UI trace entry point')
+    for version, path in ((1, b'/run/ui-trace'), (2, b'/run/ui-trace-v2')):
+        require((f'UI_TRACE v={version} count='.encode() in init) == (path+b'\0' in bridge) ==
+                (meta.get('trace_version') == version), 'wrong UI trace entry point')
     probe = meta.get('probe')
     for data, key in ((init, b'PROBE case='), (bridge, b'WM probe=')):
         require((key in data) == bool(probe) and (not probe or key + probe.encode() + b' ' in data),

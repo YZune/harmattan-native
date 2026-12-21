@@ -181,6 +181,29 @@ int main(int argc, char **argv) {
     } else if (!strcmp(argv[1], "submit")) {
         bad_submit = 1;
         assert(send_row(2) && gpu_off && writes == 2 && waits == 1 && panel[2] == 2);
+    } else if (!strcmp(argv[1], "recover-read")) {
+        bad_submit = bad_check = 1;
+        assert(!send_row(2) && gpu_off && writes == 2 && checks == 2);
+        assert(!retire_frames(0) && !prepare_source_read(0) && writes == 2 && !occupied_slots());
+    } else if (!strcmp(argv[1], "submit-pending") || !strcmp(argv[1], "submit-after-write-failure")) {
+        bad_write = !strcmp(argv[1], "submit-after-write-failure");
+        writing = 0;
+        hold = 2;
+        assert(send_row(2));
+        pthread_mutex_lock(&gate);
+        while (!writing)
+            pthread_cond_wait(&changed, &gate);
+        pthread_mutex_unlock(&gate);
+        /* The younger submission fails before the older page is acknowledged.
+         * A display failure must win, even when a CPU repaint was requested. */
+        bad_submit = release_on_wait = 1;
+        assert(send_row(3) == !bad_write);
+        assert(!release_on_wait && !occupied_slots() && !output.running && waits == 2);
+        if (bad_write)
+            assert(!gpu_off && !retire_frames(0) && writes == 2 && checks == 1);
+        else
+            assert(gpu_off && gpu_frames == 2 && writes == 3 && checks == 2 &&
+                   !memcmp(panel, previous, H));
     } else if (!strcmp(argv[1], "read")) {
         bad_check = 1;
         assert(!show((struct rows){0,H}, 1, frame_us()) && !retire_frames(0));
@@ -190,7 +213,7 @@ int main(int argc, char **argv) {
         hold = 1;
         writing = 0;
         assert(send_row(2) && send_row(3));
-        assert(peak == 2 && output.produced == 3 && output.retired == 1);
+        assert(peak == 2 && submits == 3 && occupied_slots() == 2);
         pthread_mutex_lock(&gate);
         if (!bad_fence) {
             hold = 2;
@@ -198,7 +221,7 @@ int main(int argc, char **argv) {
             while (!writing)
                 pthread_cond_wait(&changed, &gate);
             /* Signalling a fence cannot release a slot during fb I/O. */
-            assert(retire_frames(2) && output.retired == 1 && panel[2] == 0);
+            assert(retire_frames(2) && occupied_slots() == 2 && panel[2] == 0);
 #if defined(FAJITA_LINUX_739) && defined(DESKTOP_CHECK)
             if (!strcmp(argv[1], "observe")) {
                 pthread_mutex_unlock(&gate);
@@ -225,12 +248,12 @@ int main(int argc, char **argv) {
                 release_on_wait = 1;
                 assert(prepare_source_read(0));
 #ifdef FAJITA_LINUX_739
-                assert(!release_on_wait && output.retired >= 2 && panel[2] == 2);
+                assert(!release_on_wait && occupied_slots() <= 1 && panel[2] == 2);
 #else
-                assert(release_on_wait && output.retired == 1);
+                assert(release_on_wait && occupied_slots() == 2);
 #endif
                 assert(prepare_source_read(1) && !release_on_wait &&
-                       output.retired == output.produced && panel[3] == 3);
+                       !occupied_slots() && panel[3] == 3);
                 stop_writer();
                 return 0;
             }

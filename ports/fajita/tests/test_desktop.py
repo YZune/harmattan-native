@@ -132,6 +132,14 @@ class Desktop(unittest.TestCase):
                     hardware=info, mode='ui-check', keyboard=True, organiser=True, system_ui=True,
                     ams641rw=True, chinese=True, desktop_check=True)
         self.assertTrue(ui.mode(meta))
+        ram = meta | dict(kernel_release=ui.linux739.RELEASE)
+        self.assertTrue(ui.mode(meta | dict(trace_version=1)))
+        self.assertTrue(ui.mode(ram | dict(trace_version=1)))
+        self.assertTrue(ui.mode(ram | dict(trace_version=2)))
+        for bad in (meta | dict(trace_version=2), ram | dict(trace_version=True),
+                    ram | dict(trace_version=3), ram | dict(trace_version=2, performance=True)):
+            with self.subTest(trace=bad), self.assertRaises(ValueError):
+                ui.mode(bad)
         self.assertEqual(hardware.launch_mode(meta), 'ui-check')
         daily = dict(meta)
         daily['apps_check'] = daily.pop('desktop_check')

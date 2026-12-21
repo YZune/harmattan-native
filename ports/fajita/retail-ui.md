@@ -294,6 +294,8 @@ New paired offline replays and probes without profiling or resident mode record 
 python3.12 -B ports/fajita/replay_trace.py "$CAPTURE" --label phone
 ```
 
+Linux 7.3.9 also records [per-frame driver timings](scanout.md#reading-the-frame-timings) during measured drags.
+
 Omit the label for a summary. The label selects the interval since the preceding image. The index joins module and process reports, X11 window events and screenshot numbers. Times are monotonic microseconds since boot. A page row carries the X read time, sampled RGB grid from the logical image and completion time returned by the KMS writer. The motion and Settings runs reuse their existing samples. Zero means no sample. A matching swap grid is a correlation hint. Keep using the separate page readbacks and motion checks.
 
 Only the bridge writes the 16,384-row RAM ring. After it exits, PID 1 sends the committed rows once. A failed run can retain recent events even when the final screenshot is missing. Power loss or a lost USB connection can prevent delivery. The index can describe incomplete evidence and is never used for acceptance. The verifier reads `trace.bin` again and checks its receipt, sequence, timestamps, counts, image hashes and normal completion. Older images and captures keep their original checks.

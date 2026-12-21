@@ -31,22 +31,10 @@ struct dimensions {
 };
 enum { SURFACE_BYTES = WIDTH * HEIGHT * 4 };
 
-/* The inactive page missed exactly one successful update. Redraw the union
- * from the current source, never copy from a live, write-combined mapping.
- * Remember the actual change only, so a full repaint ages out in two flips. */
-static inline struct rows page_rows(struct rows *missed, struct rows change) {
-    struct rows last = *missed;
-    if (change.begin == change.end)
-        return change;
-    *missed = change;
-    if (last.begin == last.end)
-        return change;
-    if (last.begin < change.begin)
-        change.begin = last.begin;
-    if (last.end > change.end)
-        change.end = last.end;
-    return change;
-}
+/* Rust remembers exactly one change for the inactive page. Only the
+ * producer touches missed, including the reset after a lost GPU job. */
+_Static_assert(sizeof(struct rows) == 8 && _Alignof(struct rows) == 4, "Rust damage layout");
+struct rows page_rows(struct rows *missed, struct rows change);
 
 /* Merge nonempty 1x damage and a visible Qt glyph band in panel rows. */
 static inline struct rows include_ink(struct rows damage, struct rows ink) {

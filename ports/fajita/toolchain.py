@@ -21,15 +21,19 @@ def rustc():
     return compiler
 
 
-def gles_library(scratch, *, target=RUST_TARGET):
+def rust_library(scratch, name, *, target=RUST_TARGET):
     """Build from scratch. The link cache hashes this archive like any other input."""
-    output = scratch/'libfajita_gles.a'
-    subprocess.run([rustc(), '--edition=2024', '--crate-name=fajita_gles', '--crate-type=staticlib',
+    output = scratch/f'libfajita_{name}.a'
+    subprocess.run([rustc(), '--edition=2024', f'--crate-name=fajita_{name}', '--crate-type=staticlib',
                     '-Dwarnings', '-Cpanic=abort', '-Copt-level=2', '-Ccodegen-units=1', '-Clto=fat',
                     '--remap-path-prefix='+str(SRC)+'=ports/fajita',
                     *(['--target', target] if target else []),
-                    SRC/'gles/lib.rs', '-o', output], check=True)
+                    SRC/name/'lib.rs', '-o', output], check=True)
     return output
+
+
+def gles_library(scratch, *, target=RUST_TARGET):
+    return rust_library(scratch, 'gles', target=target)
 
 
 def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, *, cache=None, init_flags=()):
@@ -339,10 +343,11 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
             compile_one('bin/'+source, *arm64, *flags, *opts, '-Wl,-no-pie,--allow-shlib-undefined',
                         '-Wl,--dynamic-linker=/lib/ld-musl-aarch64.so.1', start, init, SRC/(source+'.c'),
                         *libraries(*libs, 'lib/ld-musl-aarch64.so.1'), builtins, fini)
-    damage = ['xl/lib/libXdamage.so.1'] if '-DWITH_HARDWARE=1' in flags else []
+    scanout = [rust_library(scratch, 'scanout')] if '-DWITH_HARDWARE=1' in flags else []
+    damage = ['xl/lib/libXdamage.so.1'] if scanout else []
     neon = ['-isystem', resource/'include'] if '-DWITH_MCOMPOSITOR=1' in flags else []
     compile_one('bin/xbridge', *arm64, *flags, *neon, '-I', scratch, '-Wl,-no-pie,--allow-shlib-undefined',
-                '-Wl,--dynamic-linker=/lib/ld-musl-aarch64.so.1', start, init, SRC/'bridge.c',
+                '-Wl,--dynamic-linker=/lib/ld-musl-aarch64.so.1', start, init, SRC/'bridge.c', *scanout,
                 *libraries(*damage, 'xl/lib/libX11.so.6', 'xl/lib/libXtst.so.6',
                            'xl/lib/libXcomposite.so.1', 'xl/lib/libXext.so.6', 'xl/lib/libz.so.1',
                            'lib/ld-musl-aarch64.so.1'), builtins, fini)

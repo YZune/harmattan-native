@@ -1263,7 +1263,7 @@ static void ui_check(long now) {
         if (op->label && !strcmp(op->label, "slider")) {
             /* Only inspect an active page while the writer is quiescent. */
             const unsigned char *pixels = NULL;
-            if (observed_volume == 1 && output.retired == output.produced &&
+            if (observed_volume == 1 && !occupied_slots() &&
                 pages.fd >= 0 && front_active())
                 pixels = pages.data[pages.front];
             long elapsed = now - slider.opened;

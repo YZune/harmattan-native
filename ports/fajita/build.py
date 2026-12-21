@@ -723,7 +723,7 @@ def create(args):
     if trial_plan:
         report['module_trials'] = trial_plan
     if trace:
-        report['trace_version'] = 1
+        report['trace_version'] = 2 if ram_kernel else 1
     if manual_feedback:
         report['feedback_test'] = True
     elif desktop_feedback:

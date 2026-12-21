@@ -291,16 +291,27 @@ class SourceOnly(unittest.TestCase):
 
     def test_local_c(self):
         self.run_c_units(('touch','contacts','mtev','invoker','battery','heartbeat','time_device','display','recovery',
-                         'ams641rw', 'presentation', 'page_flip', 'startup', 'capture_stream', 'card_wire',
+                         'ams641rw', 'startup', 'capture_stream', 'card_wire',
                          'frame_map', 'render_cores', 'phone_threads', 'diagnostic_log', 'session_exit', 'xsession'))
 
     def run_c_units(self, units):
         with tempfile.TemporaryDirectory() as tmp:
             for unit in units:
                 exe = Path(tmp)/unit
+                libs = [toolchain.rust_library(Path(tmp), 'scanout', target=None)] if unit == 'presentation' else []
                 subprocess.run(['cc','-std=c11','-O2','-Wall','-Wextra','-Werror',
-                                SRC/'tests'/(unit+'.c'),'-o',exe], check=True)
+                                SRC/'tests'/(unit+'.c'), *libs, '-o',exe], check=True)
                 subprocess.run([exe], check=True, cwd=tmp)
+
+    def test_scanout_pages(self):
+        self.run_c_units(('presentation', 'page_flip'))
+
+    def test_scanout_model(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            exe = Path(tmp)/'model'
+            subprocess.run([toolchain.rustc(), '--edition=2024', '--test', '-Dwarnings', '-Copt-level=1',
+                            SRC/'scanout/lib.rs', '-o', exe], check=True)
+            subprocess.run([exe], check=True)
 
     def test_async_scanout(self):
         self.run_scanout([[]])
@@ -312,10 +323,12 @@ class SourceOnly(unittest.TestCase):
     def run_scanout(self, configurations):
         with tempfile.TemporaryDirectory() as tmp:
             exe = Path(tmp)/'scanout'
+            lib = toolchain.rust_library(Path(tmp), 'scanout', target=None)
             for flags in configurations:
                 subprocess.run(['cc', '-std=c11', '-O2', '-pthread', '-Wall', '-Wextra', '-Werror',
-                                *flags, SRC/'tests/scanout.c', '-o', exe], check=True)
-                modes = ['ok', 'cpu', 'timeout', 'mismatch', 'checked', 'submit', 'write', 'read', 'acquire']
+                                *flags, SRC/'tests/scanout.c', lib, '-o', exe], check=True)
+                modes = ['ok', 'cpu', 'timeout', 'mismatch', 'checked', 'submit', 'write', 'read', 'acquire',
+                         'recover-read', 'submit-pending', 'submit-after-write-failure']
                 if '-DDESKTOP_CHECK=1' in flags:
                     modes.append('observe')
                 for mode in modes:

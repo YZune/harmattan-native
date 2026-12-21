@@ -5,12 +5,20 @@
 #ifndef FAJITA_REPLAY_TRACE_H
 #define FAJITA_REPLAY_TRACE_H
 #include <stdint.h>
+#ifdef FAJITA_LINUX_739
+#define TRACE_SCANOUT
+#define TRACE_VERSION "2"
+#define TRACE_PATH "/run/ui-trace-v2"
+#else
+#define TRACE_VERSION "1"
 #define TRACE_PATH "/run/ui-trace"
+#endif
 #define TRACE_CAP 16384u
 
 enum trace_kind {
     TRACE_SWAP = 1, TRACE_PAGE, TRACE_MAP, TRACE_UNMAP, TRACE_DESTROY,
-    TRACE_FRONT, TRACE_STEP, TRACE_IMAGE, TRACE_FINISH
+    TRACE_FRONT, TRACE_STEP, TRACE_IMAGE, TRACE_FINISH,
+    TRACE_SOURCE, TRACE_SUBMIT, TRACE_FLIP
 };
 
 struct trace_row {
@@ -76,7 +84,7 @@ static void send_trace(void) {
     int len = snprintf(header, sizeof header, "\n---TRACE %s %u---\n", RUN_ID, bytes);
     long deadline = ms() + 1700;
     if (send_record(port, header, len, deadline) && send_record(port, &history, bytes, deadline))
-        say("UI_TRACE v=1 count=%u hash=%08x\n", history.count, hash);
+        say("UI_TRACE v=" TRACE_VERSION " count=%u hash=%08x\n", history.count, hash);
 }
 #endif
 #endif

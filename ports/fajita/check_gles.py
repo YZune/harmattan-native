@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fast, offline checks for edits to the 6T GLES worker. Never accesses a device."""
+"""Fast, offline checks for the 6T GLES worker and scanout queue. Never accesses a device."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 import os
@@ -13,13 +13,19 @@ import time
 import toolchain
 
 SRC = Path(__file__).resolve().parent
+SCANOUT = {
+    'Rust scanout': ('test_port.SourceOnly.test_scanout_model',),
+    'Display pages': ('test_port.SourceOnly.test_scanout_pages',),
+    'Scanout ABI': ('test_port.SourceOnly.test_async_scanout', 'test_port.SourceOnly.test_linux739_scanout'),
+    'Replay timing': ('test_replay_trace',),
+}
 QUICK = {
     'Rust model': ('test_gles_objects.GlesObjects.test_rust_model',),
     'Worker ABI': ('test_gles_objects.GlesObjects.test_worker_abi',),
     'Host regression': ('test_appgles', 'test_build_cache', 'test_check_gles', 'test_linux739', 'test_paired_boot',
                         'test_public_tree', 'test_port.SourceOnly.test_gles_wire'),
-    '7.3.9 display': ('test_desktop', 'test_retail_ui', 'test_port.SourceOnly.test_linux739_scanout'),
-}
+    '7.3.9 display': ('test_desktop', 'test_retail_ui'),
+} | SCANOUT
 # Start the pixel comparisons and C helpers first. The launcher button cases
 # check every exposed channel, so run independent feedback states in parallel.
 # Each unittest process still owns its test doubles and local fixtures.
@@ -34,7 +40,7 @@ EXTENDED = {
                       'test_probes', 'test_share', 'test_sync', 'test_transfer', 'test_video'),
     'Device services': ('test_display', 'test_feedback', 'test_pulse_service', 'test_sensors',
                         'test_startup_audio', 'test_xserver', 'test_xsession'),
-    'Replay and transport': ('test_desktop_boot', 'test_replay_trace', 'test_thread_metrics',
+    'Replay and transport': ('test_desktop_boot', 'test_thread_metrics',
                              'test_workload', 'test_port.Transport'),
     'Image inputs': ('test_original_media', 'test_port.SourceOnly.test_compiler_input_ids',
                      'test_port.SourceOnly.test_compare_retail_rejects_invalid_source_and_changed_extraction',
@@ -66,10 +72,37 @@ def host(label, *names):
     return label + '  ' + '  '.join(lines)
 
 
-def target():
+def target(name):
     with tempfile.TemporaryDirectory() as tmp:
-        library = toolchain.gles_library(Path(tmp))
-        return f'{toolchain.RUST_TARGET} static library ({library.stat().st_size} bytes)'
+        library = toolchain.rust_library(Path(tmp), name)
+        return f'{toolchain.RUST_TARGET} {name} static library ({library.stat().st_size} bytes)'
+
+
+def replay(captures):
+    """Feed the current host queue from the original ring and report, never trace.json."""
+    import replay_trace
+
+    rows = []
+    for capture in captures:
+        info = replay_trace.index(capture)
+        if info['faults'] or not info.get('scanout'):
+            raise ValueError(f'{capture}: expected a complete version 2 trace without faults')
+        events = info['events']
+        for glide in info['scanout']:
+            for i, page in enumerate(events):
+                if page.get('glide') == glide:
+                    source, submit, flip = events[i-3:i]
+                    rows.append(f"{source['scaling_us']} {submit['published_us']} {submit['claimed_us']} "
+                                f"{page['us']} {flip['checked']}\n")
+            rows.append('end\n')
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp)/'replay'
+        subprocess.run([toolchain.rustc(), '--edition=2024', '-Dwarnings',
+                        SRC/'scanout/replay.rs', '-o', exe], check=True)
+        result = subprocess.run([exe], input=''.join(rows), capture_output=True, text=True)
+        if result.returncode:
+            raise ValueError('scanout replay failed\n'+result.stderr)
+        return result.stdout.strip()
 
 
 STAGES = ('quick', 'graphics', 'full')
@@ -119,30 +152,38 @@ def replay_plan(through):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--extended', action='store_true',
-                        help='include motion, app, service, transport and image input regression tests')
+    scope = parser.add_mutually_exclusive_group()
+    scope.add_argument('--scanout', nargs='*', type=Path, metavar='CAPTURE',
+                       help='check the display queue, C integration and timing, optionally replay v2 captures')
+    scope.add_argument('--extended', action='store_true',
+                       help='include motion, app, service, transport and image input regression tests')
     parser.add_argument('--index', action='store_true',
                         help='also check the staged public tree after the tests pass')
     parser.add_argument('--plan-739', nargs='?', const='full', choices=STAGES,
                         help='only list 7.3.9 RAM replays through the selected stage (default full)')
     args = parser.parse_args(argv)
+    focused = args.scanout is not None
     if args.plan_739:
-        if args.extended or args.index:
+        if args.extended or args.index or focused:
             parser.error('--plan-739 only lists replays and cannot run checks')
         replay_plan(args.plan_739)
         return
     os.umask(0o077)
     start = time.monotonic()
-    groups = EXTENDED | QUICK if args.extended else QUICK
+    groups = EXTENDED | QUICK if args.extended else SCANOUT if focused else QUICK
     with ThreadPoolExecutor(max_workers=5) as pool:
-        jobs = [pool.submit(target)]
+        libraries = ('scanout',) if focused else ('gles', 'scanout')
+        jobs = [pool.submit(target, name) for name in libraries]
+        if args.scanout:
+            jobs.append(pool.submit(replay, args.scanout))
         jobs.extend(pool.submit(host, label, *names) for label, names in groups.items())
         for job in jobs:
             print(job.result(), flush=True)
     if args.index:
         checker = SRC.parents[1]/'scripts/check-public-tree.py'
         subprocess.run([sys.executable, '-B', checker, '--index'], check=True)
-    print(f'GLES host checks passed in {time.monotonic()-start:.2f}s. No image or device was tested.')
+    label = 'Scanout' if focused else 'GLES and scanout'
+    print(f'{label} host checks passed in {time.monotonic()-start:.2f}s. No image or device was tested.')
 
 
 if __name__ == '__main__':

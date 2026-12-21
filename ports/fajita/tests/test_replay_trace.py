@@ -8,6 +8,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import check_gles
 import receiver
 import replay_trace as trace
 
@@ -87,3 +88,118 @@ class TraceTests(unittest.TestCase):
         self.assertIn('EXIT bridge=11', info['faults'])
         self.assertIn('incomplete UI trace receipt', info['faults'])
         self.assertEqual([row['seq'] for row in info['events']], [2, 3])
+
+    def timed(self, *, change=None, version=2, raster=False):
+        rows = self.rows[:4]
+        report = self.report.split('UI_TRACE')[0]
+        groups = ['lock', 'home'] + (['settings'] if raster else [])
+        for j, name in enumerate(groups):
+            for i in range(2):
+                update = 2*j+i+1
+                t = j*100000 + i*26000
+                rows.extend([('source', t+1, t+2, t+3, t+7),
+                             ('submit', t+8, t+9, t+10, 2),
+                             ('flip', t+12, t+13, update, 0),
+                             ('page', t+15, update, t+5, 9)])
+            report += 'WM raster_scroll ' if name == 'settings' else f'GPU motion={name} '
+            report += 'frames=2 ' + ('doubled=2 ' if name == 'settings' else '')
+            report += 'span_us=26000 p95_ms=26 over_25ms=1\n'
+        report = report.replace('updates=1', f'updates={update}')
+        rows.extend([('image', t+16, 0, update, 55), ('unmap', t+17, 3, 0, 0),
+                     ('finish', t+18, 0, update, 0)])
+        if change:
+            change(rows)
+        data = encode(rows)
+        (self.out/'trace.bin').write_bytes(data)
+        report += f'UI_TRACE v={version} count={len(rows)} hash={trace.checksum(data)}\n'
+        (self.out/'report.txt').write_text(report)
+        return report
+
+    def test_timed_jobs_bound_to_page_and_capture(self):
+        report = self.timed(raster=True)
+        self.assertEqual(trace.check(self.out, report, version=2)['flip'], 6)
+        info = trace.index(self.out)
+        self.assertEqual(info['faults'], [])
+        self.assertEqual(list(info['scanout']), ['lock', 'home', 'settings'])
+        self.assertEqual(info['scanout']['settings']['p95_us']['fence'], 2)
+        self.assertEqual(info['scanout']['home']['early_over_25ms'], 1)
+        self.assertEqual(info['scanout']['home']['both_over_25ms'], 1)
+        self.assertNotIn('gap_us', info['events'][15])
+        self.assertEqual(info['events'][19]['read_gap_us'], 26000)
+        self.assertEqual(info['events'][19]['between_jobs_us'], 25992)
+        first = info['events'][7]
+        self.assertEqual(first['glide'], 'lock')
+        self.assertEqual(sum(first['stages_us'].values()), 14)
+        self.assertEqual(first['stages_us']['x_read'], 2)
+        with self.assertRaises(ValueError):
+            trace.check(self.out, report)
+        with self.assertRaises(ValueError):
+            trace.check(self.out, self.timed(version=1))
+
+    def test_rehashed_invalid_scanout_data(self):
+        for change in (lambda rows: rows.pop(4), lambda rows: rows.pop(5), lambda rows: rows.pop(6),
+                       lambda rows: rows.insert(4, rows[4]), lambda rows: rows.insert(-1, rows[6]),
+                       lambda rows: rows.__setitem__(4, ('source', 1, 2, 6, 7)),
+                       lambda rows: rows.__setitem__(5, ('submit', 8, 9, 10, 3)),
+                       lambda rows: rows.__setitem__(6, ('flip', 12, 16, 1, 0)),
+                       lambda rows: rows.__setitem__(6, ('flip', 12, 13, 2, 0)),
+                       lambda rows: rows.__setitem__(8, ('source', 1, 2, 3, 26007)),
+                       lambda rows: rows.__setitem__(8, ('source', 7, 8, 9, 26007))):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                trace.check(self.out, self.timed(change=change), version=2)
+        report = self.timed()
+        for field in ('frames=2', 'span_us=26000', 'p95_ms=26', 'over_25ms=1', 'motion=home'):
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                trace.check(self.out, report.replace(field, field[:-1]+'9'), version=2)
+
+    def test_replay_uses_validated_ring_and_current_rust_queue(self):
+        def overlap(rows):
+            # Second publish crosses the first write. The next claim has
+            # exactly the same timestamp as the previous completion.
+            rows[7] = ('page', 26010, 1, 5, 9)
+            rows[11] = ('page', 52010, 2, 26005, 9)
+        self.timed(change=overlap, raster=True)
+        (self.out/'trace.json').write_text('obsolete')
+        self.assertEqual(check_gles.replay([self.out]),
+                         'Replayed 3 glides, 6 pages. Glides with two pending jobs = 1. Overlapping reservations = 1.')
+        def overlap_checked(rows):
+            overlap(rows)
+            rows[6] = ('flip', 12, 13, 1, 1)
+        self.timed(change=overlap_checked)
+        with self.assertRaisesRegex(ValueError, 'scanout replay failed'):
+            check_gles.replay([self.out])
+        self.assertEqual((self.out/'trace.json').read_text(), 'obsolete')
+
+    def test_replay_rejects_legacy_and_failed_captures(self):
+        (self.out/'trace.bin').write_bytes(self.data)
+        (self.out/'report.txt').write_text(self.report)
+        with self.assertRaisesRegex(ValueError, 'version 2'):
+            check_gles.replay([self.out])
+        report = self.timed()
+        (self.out/'report.txt').write_text(report+'EXIT bridge=1\n')
+        with self.assertRaisesRegex(ValueError, 'without faults'):
+            check_gles.replay([self.out])
+
+    def test_compare_independent_driver_counters(self):
+        events = []
+        trace.check(self.out, self.timed(), version=2, retain=events)
+        motion = dict(frames=2, scale_us=6, write_us=6)
+        queue = dict(live=2, overlap=0, age_us=26, p95_ms=1, wait_us=4)
+        timing = dict(motion=dict(home=motion), queue=dict(home=queue))
+        trace.check_timing(events, timing)
+        for counters in (queue, motion):
+            for key, value in counters.items():
+                with self.subTest(key=key), patch.dict(counters, {key: value+1}), self.assertRaises(ValueError):
+                    trace.check_timing(events, timing)
+
+    def test_read_can_overlap_a_flip_but_the_writer_cannot(self):
+        def delay_acks(rows, end):
+            rows[7] = ('page', end, 1, 5, 9)
+            rows[11] = ('page', end+26000, 2, 26005, 9)
+        events = []
+        report = self.timed(change=lambda rows: delay_acks(rows, 26004))
+        trace.check(self.out, report, version=2, retain=events)
+        self.assertTrue(events[11]['overlap'])
+        report = self.timed(change=lambda rows: delay_acks(rows, 26011))
+        with self.assertRaisesRegex(ValueError, 'scanout order'):
+            trace.check(self.out, report, version=2)

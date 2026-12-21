@@ -25,6 +25,8 @@ The first three Rust batches reduced accepted boots from 32 to 27 to 23. Summed 
 
 During the seven Rust stages, the same 15 diagnostics took 1,490, 1,150, 874, 876, 877, 872 and 873 device seconds. All used the same 7.3.9 kernel, device tree and PR1.3 filesystem. The six groups used in stage seven saved nine boots and 10 min 17 s (41.4%) against the individual runs. AppGL checks pixel transfers, image lifetimes, uniform allocation failures, thread exit and draw/read rollback in one boot.
 
+Stage eight moves the [scanout queue](scanout.md) into Rust in the separate display bridge. It leaves the worker measurements in this table unchanged.
+
 ## Edit and check
 
 Run from the repository root with Python 3.12+, Git, a host C compiler and Rust. The tested Rust toolchain is 1.100.1 with the host standard library and the `aarch64-unknown-linux-musl` target. With rustup, preinstall the target for the selected toolchain using `rustup target add aarch64-unknown-linux-musl`. [The build](toolchain.py) checks `FAJITA_RUSTC`, then `local/rust-1.100.1/bin/rustc`, then `rustc` on PATH. The compiler and target libraries stay outside Git. No Cargo registry or download is used during a build.
@@ -34,7 +36,7 @@ P=ports/fajita
 python3.12 -B "$P/check_gles.py"
 ```
 
-This runs the [Rust tests](gles/tests.rs), [C ABI tests](tests/gles_objects.c), GLES wire and pixel tests, AppGL checks, 7.3.9 scanout tests, Desktop replay checks, cache and pairing tests, and an ARM64 static library build in parallel. The cache test needs Clang and LLD. If `ld.lld` is missing from PATH, this test group also looks for the LLD driver bundled with the selected Rust compiler. Image builds still use the configured cross toolchain. The [MCE touch stream test](linux739.md#mce-touch-activity) uses pkg-config and host GLib development files. Skips appear in the summary. Use this during editing without firmware, a display or the phone. After staging the intended files, add `--index` to run the [source check](../../README.md#check-the-source-offline) once the tests pass. The tests use the working tree. The source check reads the index. Shared rendering changes still need L4 hardware acceptance.
+This runs the [Rust tests](gles/tests.rs), [C ABI tests](tests/gles_objects.c), GLES wire and pixel tests, AppGL checks, 7.3.9 scanout tests, Desktop replay checks, cache and pairing tests, and ARM64 builds of both static libraries in parallel. Add `--scanout` for just the queue, C integration and trace checks. The cache test needs Clang and LLD. If `ld.lld` is missing from PATH, this test group also looks for the LLD driver bundled with the selected Rust compiler. Image builds still use the configured cross toolchain. The [MCE touch stream test](linux739.md#mce-touch-activity) uses pkg-config and host GLib development files. Skips appear in the summary. Use this during editing without firmware, a display or the phone. After staging the intended files, add `--index` to run the [source check](../../README.md#check-the-source-offline) once the tests pass. The tests use the working tree. The source check reads the index. Shared rendering changes still need L4 hardware acceptance.
 
 For the broader 7.3.9 check, include the app and system service tests, Motion, native helpers, image inputs, transport and replay verification. This includes the quick set once. Both modes exercise the [input deadlines](ime_deadline.h) with simulated scanout timing. The [Xvfb check](README.md#validation) additionally exercises real X11 notifications. After staging, run the following command.
 

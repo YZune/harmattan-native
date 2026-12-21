@@ -28,6 +28,8 @@ Earlier builds supported manual selection among up to 24 visible networks, WPA2-
 
 ## Build and verify
 
+Every `--hardware` build links the [scanout queue](scanout.md) into the ARM64 display bridge. Prepare the [Rust toolchain](gles.md#edit-and-check) with the `aarch64-unknown-linux-musl` target.
+
 From the repository root, follow the [base guide](README.md) to prepare `P`, `D`, `PANEL_USB_ID`, the original ext4, packages, headers from the current `sdk_headers.py` and the panel modules. Earlier header sets may lack Qt classes. Provide `glslangValidator` with `-V` and `--vn`, optionally via `GLSLANG_VALIDATOR`. Set `HW_SOURCE` to a local directory containing the exact inputs in the separate `hardware.packages` lock in [inputs.json](inputs.json). The tools verify and copy inputs offline. Use a fresh directory for each build.
 
 For the desktop, refresh older caches in a new directory. The current locks include Qt Mobility light, proximity, acceleration and orientation headers, libssc, HexagonRPC and their dependencies. The [sensor service](services.md) uses the same offline desktop for paired and resident builds. Only the sensor DSP firmware and board configuration are added to the existing offline hardware selection.

@@ -29,7 +29,7 @@ def allowed(name):
     return ((name.startswith('docs/') and suffix == '.md') or
             (name.startswith('scripts/') and suffix == '.py') or
             (name.startswith('common/') and suffix in {'.c', '.h', '.S'}) or
-            (name.startswith('ports/fajita/gles/') and suffix == '.rs') or
+            (name.startswith(('ports/fajita/gles/', 'ports/fajita/scanout/')) and suffix == '.rs') or
             (name.startswith('ports/fajita/mac/') and suffix == '.swift') or
             (name.startswith('ports/') and suffix in {'.c', '.h', '.cpp', '.S', '.py', '.md'}) or
             name in {'ports/fajita/power.context', 'ports/fajita/session.conf', 'ports/fajita/xorg.conf'})

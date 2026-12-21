@@ -1264,7 +1264,7 @@ def _panel(meta, session, *, expired_scan, samples=None, threads=None, motion=No
     events = [] if check_queue or 'module_trials' in meta or 'live_session' in meta else None
     if 'trace_version' in meta:
         import replay_trace
-        result['ui_trace'] = replay_trace.check(session, text, retain=events)
+        result['ui_trace'] = replay_trace.check(session, text, version=meta['trace_version'], retain=events)
         if check_queue:
             linux739.check_read_queue(events)
     else:
@@ -1348,6 +1348,8 @@ def _panel(meta, session, *, expired_scan, samples=None, threads=None, motion=No
                 timing = hw.get('presentation', {})
                 require(timing, 'missing frame timing for queued presentation')
                 timing['queue'] = frame_time.queue_observations(text, timing, hw['turnip_frames'])
+                if meta.get('trace_version') == 2:
+                    replay_trace.check_timing(events, timing)
                 if meta.get('page_flip'):
                     timing['scanout'] = frame_time.page_flips(text, updates, timing['checks'])
                     if meta.get('motion_check'):

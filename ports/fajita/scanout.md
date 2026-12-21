@@ -1,0 +1,124 @@
+# Rust in the OnePlus 6T display bridge
+
+[简体中文](scanout.zh-CN.md) · [GLES worker](gles.md) · [Motion checks](mcompositor.md#what-qualifies-as-a-pass) · [Validation levels](README.md#validation-levels-and-evidence-reuse)
+
+## Stage eight
+
+The ARM64 `xbridge` process copies frames from the original desktop to the panel. Its [two-slot queue](scanout/queue.rs) owns the order of GPU work, completed pages and recovery. It also tracks which scanlines the inactive page missed. The [GLES worker](gles.md) remains a separate process. PR1.3 mcompositor and Nokia Swipe still control desktop motion.
+
+The [C bridge](scanout.h) keeps the X11 reads, CPU shadow, Vulkan buffers, fence waits, page copies, DRM calls and pthread synchronization. The [private ABI](scanout_queue.h) uses a zero-initialized 12-byte state. Only Rust accesses its fields. C holds the mutex for each queue call and releases it before a GPU submission, fence wait or page write. The producer alone updates the missed rows. Rust borrows no storage across calls and allocates no memory on this path.
+
+| Event | Required behaviour |
+|---|---|
+| The producer reserves a free slot | The writer cannot see a partial upload. Publishing a submission makes its metadata available under the same lock. |
+| The writer claims a submission | Wait for its fence, copy the changed rows and wait for the page acknowledgement. The slot stays occupied throughout. |
+| The writer finishes | It can start the next submitted job. Only the producer can retire a completed page and reuse its slot. Linux 7.3.9 waits for a free slot before acquiring another X image. |
+| GPU submission, fence or pixel comparison fails | Resolve older work first. Stop the writer, quarantine both GPU slots and repaint once from the newest complete CPU shadow. Verify the repaint by reading it back. |
+| Display write or readback fails | Stop presentation. A failed KMS acknowledgement leaves the visible page uncertain. Even a later GPU failure cannot turn this into a successful CPU recovery. |
+
+Each flip writes the union of the current change and the preceding change. Remembering just the current change lets a full repaint age out after the second flip. Empty damage does not advance the pages. The C scaler still maps source rows to panel coordinates and includes both footprints when 2× text moves.
+
+## Fast checks
+
+Use the [offline toolchain](gles.md#edit-and-check) from the repository root. The focused command builds the ARM64 archive and runs host tests without the phone, firmware or an X server.
+
+```sh
+python3.12 -B ports/fajita/check_gles.py --scanout
+```
+
+The [Rust tests](scanout/tests.rs) enumerate valid four-frame interleavings and compare alternating pages with a full shadow. The [C tests](tests/scanout.c) hold real pthreads at the simulated fence and write, including a failed submission behind an outstanding write. They cover the legacy queue, 7.3.9 and its Desktop keyboard observer. The check also runs the C row and page tests and [trace tests](tests/test_replay_trace.py).
+
+Pass one or more private capture directories to [replay](scanout/replay.rs) earlier 7.3.9 jobs through the current Rust queue on the host.
+
+```sh
+python3.12 -B ports/fajita/check_gles.py --scanout "$CAPTURE"
+```
+
+The command reads `report.txt` and `trace.bin` without changing the capture. It requires a complete version 2 trace with no reported faults. Each glide starts with an empty queue. The replay models reservation at the start of scaling, publication, writer claim and completion in timestamp order. It checks slot reuse, drains around readbacks and counts overlapping reservations. The trace omits retirement timestamps and physical slot indices, so this tests one possible ordering, with completed pages retired just before the next reservation. It does not measure device speed or replace hardware acceptance.
+
+The quick and extended [GLES checks](gles.md#edit-and-check) include this set. Use the [paired checklist](gles.md#grouped-739-diagnostics) for L4. The AppGL hot comparison replaces a separate worker. It cannot replace the live bridge that owns the DRM pages, Vulkan mappings and pending writes. Use the verified build cache and a fresh paired RAM image per replay. Keep the separate USB-only Power rehearsal.
+
+On the ARM64 Mac, four runs of each host check in rotating order took a median 1.55 s for `--scanout`, 2.79 s for the quick set and 7.18 s for `--extended`, excluding the index check. Including the AppGL, Motion, Raster and Retina captures in `--scanout` took a median 1.64 s. The first 22 named images took a median 22.99 s to build with a warm cache and 3.00 s to verify offline. A new cache reproduced the boot image, manifest and hardware payload byte for byte for all 19 distinct bridge variants. Disabling the cache changes XZ block boundaries. The uncompressed Desktop archive matched in full.
+
+Compared with `8a8cea0`, Desktop `xbridge` grew from 102,664 to 107,544 bytes. The Power build without the replay trace grew from 94,296 to 98,144 bytes. Both kept the same dynamic libraries and exports. The only new dynamic import was libc `abort` for the Rust panic handler.
+
+## Reading the frame timings
+
+New isolated Linux 7.3.9 replays use version 2 of the [trace](retail-ui.md#inspecting-a-failed-replay). Interactive sessions, Power and profiling keep their existing paths. Older version 1 captures remain verifiable. Run the following on a private capture directory.
+
+```sh
+python3.12 -B ports/fajita/replay_trace.py "$CAPTURE"
+```
+
+The summary lists lock, Home and, for Raster and Retina, the Settings scroll. Each timed page carries a `glide` label and `stages_us`. The producer records three adjacent rows before the existing page record. All timestamps come from the monotonic clock. Only the writer measures the wait and the page operation. The producer publishes the trace in retirement order. The existing ring is transferred once after exit.
+
+| Field in `stages_us` | Interval in microseconds |
+|---|---|
+| `prepare`, `pace` | Prepare the next read, including any slot wait, then handle pacing before the X call. |
+| `x_read`, `process` | Acquire the desktop image, then process it through the start of scaling. |
+| `submit`, `publish` | Submit the GPU work, then finish the per-frame metadata and publish it. |
+| `queue`, `fence`, `compare` | Wait for the writer, wait inside the GPU finish call, then reach the start of the write. The last interval includes any requested pixel check. |
+| `copy`, `flip` | Copy the rows through the KMS request, then wait through completion of the write. |
+
+Starting with the second changed page in each drag, `gap_us` compares consecutive completions and `read_gap_us` compares X read returns. `between_jobs_us` runs from publication of the previous job to preparation of this one. It can include polling, scheduling and reads with no changed pixels. The writer can overlap this interval. A long read gap alone cannot identify a slow X call or measure Qt paint time.
+
+`early_over_25ms` counts gaps above 25 ms within the first ten changed pages. `both_over_25ms` counts long completion gaps whose read gaps also exceed 25 ms. The verifier independently checks the raw records against frame counts, span, interval P95 and long gaps. For lock and Home it also compares the existing scale, write, wait, age and overlap counters. These checks cannot establish touch-to-light latency or confirm physical visibility.
+
+## Host validation on 21 December 2026
+
+All 580 port tests passed under Python 3.14. The 37 scanout scenarios across three C configurations each ran ten times with AddressSanitizer and UndefinedBehaviorSanitizer together, then ten times with ThreadSanitizer. Both sets of 370 passed. These checks instrumented the C integration and used simulated GPU and display failures. The 7.3.9 Xvfb checks also completed 1,024 overlay handoffs with shared memory and 1,024 without it.
+
+## Desktop on 21 December 2026
+
+Four consecutive 7.3.9 Desktop runs on the paired 6T passed with 160 screenshots, 180 readbacks and 7,846 flips. The 32 fixed keyboard samples ran 0–73 ms after their scheduled times, within the 200 ms limit. From window mapping, Maliit first painted in 197–215 ms and settled in 543–562 ms. The User Guide stopped at different positions. After aligning the 440-pixel-wide article body against the previous four accepted runs, all 1,078,880 overlapping pixels matched.
+
+Two earlier sequences stopped on different failures. The four single passes in those sequences remain separate. Both runs returned with unchanged A/B state. After each failure we checked the paired phone in read-only mode before starting a new sequence with fresh images. Offline verification reproduced both rejections.
+
+* The first sequence stopped on run four. The original startup movie matched 100 distinct frames, reached end of stream and recorded no PCM gaps. `MProgressIndicator` failed to exit normally and returned 137. The [startup supervisor](startup_session.h) could not report successful ARM32 playback. The cause of the exit delay is unknown.
+* The next sequence stopped on run two. At 30,474 ms Maliit first painted a middle sample of `fa000000`. The composite sampled at 30,488 ms still showed the Contacts background `c8c9c9`. The expected RGB was `040404`. The source changed at 30,496 ms. The [observer](ui_check.h) reads the CPU shadow before upload. An earlier C queue capture also lacked a matching first composite. The sparse swap grids cannot establish whether the exact pixel was drawn between reads. The [keyboard requirements](desktop_replay.py) are unchanged.
+
+## Paired 7.3.9 RAM replays
+
+The [full checklist](gles.md#grouped-739-diagnostics) ran on fresh images. All 22 accepted runs used the original PR1.3 mcompositor with Nokia Swipe and GLES in the same process. FD630 presented synchronously with a peak of two jobs. No CPU fallback, driver error or kernel error was recorded. Independent offline verification reproduced every report and the [Motion review](mcompositor.md#what-qualifies-as-a-pass). All 182 Motion Home pages matched, with 144 distinct positions and no split pages.
+
+| Accepted cases | Boots | Images | Readbacks | Flips | Device time |
+|---|---:|---:|---:|---:|---:|
+| Desktop × 4, Motion, Apps and Settings | 7 | 284 | 319 | 13,589 | 22 min 51 s |
+| Diagnostics covering 25 topics | 15 | 210 | 277 | 14,157 | 31 min 41 s |
+| Total | 22 | 494 | 596 | 27,746 | 54 min 32 s |
+
+All 1,111 scripted steps and the labels, foreground apps and lock states at 494 checkpoints matched the previous batch. Settings polls step 65 until the sound slider is stable. The number of observations varied but both runs tapped once. Below the status bar, 352 screenshots matched pixel for pixel. Differences included live clocks, scroll positions, the matching task previews, Maps globe lighting and intermediate animation positions. The references and thresholds are unchanged.
+
+AppGL recorded ten readbacks. In the previous batch an extra page arrived after the last screenshot and triggered an eleventh readback at shutdown. This time the last screenshot already covered the final page. All six AppGL screenshots were checked in both runs.
+
+The separate [USB-only Power rehearsal](gles.md#separate-power-rehearsal) verified the three menu previews, 28 images, 32 readbacks and 1,069 flips in 191 s. No menu action was executed. The 22 named cases and Power together took 57 min 43 s on the device. All returned with unchanged A/B state. These L4 results cover the offline 7.3.9 RAM builds. They exclude persistent installation, radio operation and hands-on confirmation of visibility, touch, sound and vibration.
+
+In the 19 replays that record the startup grid, all 100 distinct movie frames matched in order with no extra page between them. Motion, Settings and Wallpaper use different sampling during startup. Their original startup checks still apply. The five Music playback views matched below the artwork. Four of ten earlier captures also matched the [cover colour](apps_replay.py).
+
+Replaying all 46 glides with `--scanout` on the host took a median 1.52 s over three runs, including the regular focused checks. All 5,444 timed pages fit the two slots. In this reconstruction 35 glides reached two pending jobs and 1,952 reservations overlapped earlier work.
+
+### Timing observations
+
+| Home, 22 glides | Previous C queue | Rust queue |
+|---|---:|---:|
+| Total intervals divided by total duration | 59.56 fps | 59.55 fps |
+| Interval P95 | 17.303 ms | 17.252 ms |
+| Intervals above 25 ms | 36 / 4,011 | 38 / 4,013 |
+| Above 25 ms within each glide’s first ten pages | 13 / 198 | 14 / 198 |
+
+One of the 38 long intervals also exceeded 25 ms between X11 read completions. To compare the remaining work, subtract the preceding page’s duration for each stage from the current page’s duration. In 36 cases the stage with the largest increase after the read was the KMS request through write completion. This stage grew by at least 8 ms in 34 cases. Scheduling and refresh timing can both contribute. These measurements do not isolate the kernel or the panel as the cause.
+
+The Settings list ran at 58.62 fps at 1× and 43.44 fps at 2×. The previous 2× run reached 57.57 fps. All 136 changed pages retained double resolution. Of 54 long intervals, 52 were also long between X11 read completions. In 47 the time from the previous publication to the next changed job’s acquisition already exceeded 25 ms. These counts overlap. The X11 read itself took 2.441 ms at P95. The named 2× runs both moved 61 logical pixels at the mid-drag sample. All 844,800 pixels in the comparison region matched.
+
+### Separate 2× comparison
+
+Four additional RAM boots ran the C queue at `8a8cea0`, the Rust queue twice, then the C queue again. Both used version 1 tracing and the same nine-scroll script to exclude the new per-stage timing. Each boot kept one Settings process. Every changed page retained double resolution. All four captures passed independent verification. The mid-drag offsets were 61, 61, 61 and 66 logical pixels. All overlapping pixels matched after alignment.
+
+| Queue, 18 scrolls each | Frames | Range (fps) | Median (fps) | Pooled (fps) | Read to completion P95 (ms) | Gaps above 25 ms | Also above 25 ms between reads |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| C | 2,934 | 31.35–59.67 | 53.95 | 51.80 | 20.160 | 493 / 2,916 | 475 / 493 |
+| Rust | 2,784 | 31.03–59.24 | 50.72 | 49.13 | 20.251 | 652 / 2,766 | 628 / 652 |
+
+The four individual rates were 53.12, 47.57, 50.69 and 50.48 fps. The pooled Rust rate was lower. The direction changed when the order reversed, and there were only two independent boots per queue. The cause of the variability remains open. The comparison does not replace the first slow result.
+
+Including the six earlier Desktop attempts and four comparison boots, all 33 temporary sessions returned with unchanged A/B state. Total device time was 1 h 26 min 21 s.

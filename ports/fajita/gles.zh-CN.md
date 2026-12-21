@@ -25,6 +25,8 @@
 
 对照同样的 15 个专项，七个 Rust 阶段的设备用时依次为 1,490、1,150、874、876、877、872 和 873 秒。各阶段使用相同的 7.3.9 内核、设备树和 PR1.3 文件系统。第七阶段的六套组合比逐项运行少启动九次，节省 10 分 17 秒（41.4%）。AppGL 在同一次启动中检查像素传输、图像生命周期、uniform 分配失败、线程退出和绘制与读取目标回滚。
 
+第八阶段将独立显示桥中的[送显队列](scanout.zh-CN.md)迁入 Rust。上表的工作进程数据保持不变。
+
 ## 日常修改与检查
 
 在仓库根目录使用 Python 3.12 以上版本、Git、本机 C 编译器和 Rust。实测工具链为 Rust 1.100.1，含主机标准库和 `aarch64-unknown-linux-musl` 目标库。使用 rustup 时，可先运行 `rustup target add aarch64-unknown-linux-musl` 为所选工具链准备目标库。[构建程序](toolchain.py)依次查找 `FAJITA_RUSTC`、`local/rust-1.100.1/bin/rustc` 和 PATH 中的 `rustc`。编译器和目标库保留在 Git 之外。构建期间无需下载文件或访问 Cargo 仓库。
@@ -34,7 +36,7 @@ P=ports/fajita
 python3.12 -B "$P/check_gles.py"
 ```
 
-该命令并行运行 [Rust 测试](gles/tests.rs)、[C 接口测试](tests/gles_objects.c)、GLES 传输协议和像素测试、AppGL 检查、7.3.9 显示队列测试、Desktop 回放检查、缓存与配对测试，并交叉编译 ARM64 静态库。缓存测试需要 Clang 和 LLD。若 PATH 中没有 `ld.lld`，该组测试还会查找所选 Rust 编译器附带的 LLD。构建镜像仍使用配置好的交叉工具链。[MCE 触摸输入测试](linux739.zh-CN.md#mce-触摸活动)需要 pkg-config 和主机 GLib 开发文件。摘要会列出跳过的测试数。日常修改时无需固件、图形会话或手机。暂存本次改动后，可加上 `--index`，测试通过后随即执行[源码检查](../../README.zh-CN.md#离线检查源码)。测试使用工作区文件，源码检查读取 Git 暂存区。公共渲染路径的改动仍需 L4 真机验收。
+该命令并行运行 [Rust 测试](gles/tests.rs)、[C 接口测试](tests/gles_objects.c)、GLES 传输协议和像素测试、AppGL 检查、7.3.9 显示队列测试、Desktop 回放检查、缓存与配对测试，并交叉编译两个 ARM64 静态库。加上 `--scanout` 可单独检查队列、C 集成和采样记录。缓存测试需要 Clang 和 LLD。若 PATH 中没有 `ld.lld`，该组测试还会查找所选 Rust 编译器附带的 LLD。构建镜像仍使用配置好的交叉工具链。[MCE 触摸输入测试](linux739.zh-CN.md#mce-触摸活动)需要 pkg-config 和主机 GLib 开发文件。摘要会列出跳过的测试数。日常修改时无需固件、图形会话或手机。暂存本次改动后，可加上 `--index`，测试通过后随即执行[源码检查](../../README.zh-CN.md#离线检查源码)。测试使用工作区文件，源码检查读取 Git 暂存区。公共渲染路径的改动仍需 L4 真机验收。
 
 7.3.9 扩展检查在快速检查的基础上增加应用与系统服务、Motion、本机辅助程序、镜像输入、传输及回放校验，每项只运行一次。两种模式都用模拟显示队列测试[输入法更新时限](ime_deadline.h)。[Xvfb 检查](README.zh-CN.md#验证)另行覆盖真实的 X11 通知。暂存改动后执行以下命令。
 

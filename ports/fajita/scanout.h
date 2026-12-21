@@ -2,12 +2,16 @@
  * belong to the producer. A fence alone does not free a slot: fb0 may still
  * be reading from its mapping. No new frame is needed to flush a lone job. */
 #include <pthread.h>
+#include "scanout_queue.h"
 
 #if defined(SETTINGS_CHECK) || (defined(UI_TRACE) && !defined(MOTION_CHECK))
 #include "motion_tag.h"
 #endif
 #ifdef UI_TRACE
 static unsigned trace_read;
+#endif
+#ifdef TRACE_SCANOUT
+static unsigned trace_acquire, trace_x_begin;
 #endif
 #ifdef SETTINGS_CHECK
 static unsigned sheet_read_us;
@@ -22,12 +26,17 @@ struct frame_job {
     long started, scaling, submitted;
     long waited, writing, finished;
     VkResult result;
-    int mismatch, written;
+    int mismatch, written, failure_step;
 #ifdef UI_TRACE
     unsigned read_us, grid;
 #endif
-#ifdef MOTION_CHECK
+#ifdef TRACE_SCANOUT
+    unsigned acquire, x_begin, published, claimed;
+#endif
+#if defined(MOTION_CHECK) || defined(TRACE_SCANOUT)
     long flip_request;
+#endif
+#ifdef MOTION_CHECK
     int coverage, pair;
 #endif
 #if defined(MOTION_CHECK) || defined(SETTINGS_CHECK)
@@ -47,52 +56,62 @@ static struct {
     pthread_mutex_t mutex;
     pthread_cond_t changed;
     pthread_t writer;
-    unsigned produced, completed, retired;
-    int running, stop, failed;
+    struct scanout_queue queue;
+    int running, stop;
     struct frame_job jobs[FRAME_SLOTS];
 } output = {.mutex = PTHREAD_MUTEX_INITIALIZER, .changed = PTHREAD_COND_INITIALIZER};
 
+static inline unsigned occupied_slots(void) {
+    pthread_mutex_lock(&output.mutex);
+    unsigned depth = scanout_depth(&output.queue);
+    pthread_mutex_unlock(&output.mutex);
+    return depth;
+}
+
 static void *write_frames(void *unused) {
     (void)unused;
-    int failed = 0;
     pthread_mutex_lock(&output.mutex);
     for (;;) {
-        while (output.completed == output.produced && !output.stop)
+        unsigned index = scanout_claim(&output.queue);
+        if (index == FRAME_SLOTS) {
+            if (output.stop)
+                break;
             pthread_cond_wait(&output.changed, &output.mutex);
-        if (output.completed == output.produced)
-            break;
-        unsigned index = output.completed % FRAME_SLOTS;
+            continue;
+        }
         struct frame_job *job = &output.jobs[index];
         struct gpu_slot *slot = &slots[index];
         pthread_mutex_unlock(&output.mutex);
 
-        if (!failed) {
-            long start = frame_us();
-            job->result = gpu_finish(slot);
-            job->waited = frame_us() - start;
-            if (job->result == VK_SUCCESS) {
-                const unsigned char *pixels = slot->output.data;
-                job->mismatch = job->check && !same_pixels(frame, pixels, stride * H);
-                job->writing = frame_us();
-                job->written = !job->mismatch && write_rows(pixels, job->rows);
-                job->finished = frame_us();
-#ifdef MOTION_CHECK
-                job->flip_request = flip_request_us;
+        long start = frame_us();
+#ifdef TRACE_SCANOUT
+        job->claimed = start;
+#endif
+        job->result = gpu_finish(slot);
+        job->waited = frame_us() - start;
+        if (job->result == VK_SUCCESS) {
+            const unsigned char *pixels = slot->output.data;
+            job->mismatch = job->check && !same_pixels(frame, pixels, stride * H);
+            job->writing = frame_us();
+            job->written = !job->mismatch && write_rows(pixels, job->rows);
+            job->finished = frame_us();
+#if defined(MOTION_CHECK) || defined(TRACE_SCANOUT)
+            job->flip_request = flip_request_us;
 #endif
 #if defined(MOTION_CHECK) || defined(SETTINGS_CHECK)
-                /* Only the writer can flip. Inspect the active page before
-                 * it can become a back buffer again, even with two jobs queued. */
-                if (job->written && job->trace)
-                    job->matched = front_active() &&
-                        motion_tag(pages.data[pages.front], stride, TAG_PANEL) == job->tag;
+            /* Only the writer can flip. Inspect the active page before
+             * it can become a back buffer again, even with two jobs queued. */
+            if (job->written && job->trace)
+                job->matched = front_active() &&
+                    motion_tag(pages.data[pages.front], stride, TAG_PANEL) == job->tag;
 #endif
-            }
-            /* Never apply a later delta after a failed update. Quarantine
-             * both slots until process exit on any error, including timeout. */
-            failed = !job->written;
         }
+        if (job->result != VK_SUCCESS || job->mismatch)
+            job->failure_step = job->mismatch ? -1 : __LINE__;
         pthread_mutex_lock(&output.mutex);
-        ++output.completed;
+        if (!scanout_complete(&output.queue, index, job->result == VK_SUCCESS && !job->mismatch,
+                              job->written))
+            scanout_stop(&output.queue);
         pthread_cond_signal(&output.changed);
     }
     pthread_mutex_unlock(&output.mutex);
@@ -134,6 +153,15 @@ static void completed_write(struct frame_job job) {
     totals.write_us += time - job.writing;
     totals.written += (job.rows.end - job.rows.begin) * stride;
     ++updates;
+#ifdef TRACE_SCANOUT
+    /* GLIDE drains at both boundaries. Emit one contiguous group per
+     * completed page on the producer, without sampling any extra pixels. */
+    if (motion.name) {
+        trace_event(TRACE_SOURCE, job.acquire, job.started, job.x_begin, job.scaling);
+        trace_event(TRACE_SUBMIT, job.submitted, job.published, job.claimed, job.waited);
+        trace_event(TRACE_FLIP, job.writing, job.flip_request, updates, job.check);
+    }
+#endif
 #ifdef UI_TRACE
     trace_event(TRACE_PAGE, time, updates, job.read_us, job.grid);
 #endif
@@ -204,35 +232,48 @@ static int cpu_write(struct rows rows, int check) {
 }
 
 static void wait_for_slot(void);
-/* Reap ready work. The newest CPU shadow survives a lost device. */
-static int retire_frames(unsigned keep) {
-    if (output.failed)
-        return 0;
-    while (output.retired != output.produced) {
+static int stop_output(void) {
+    pthread_mutex_lock(&output.mutex);
+    scanout_stop(&output.queue);
+    pthread_mutex_unlock(&output.mutex);
+    stop_writer();
+    return 0;
+}
+
+/* Reserve under the same lock as the final retirement decision. An older
+ * write can still fail while the producer uploads into the reserved slot. */
+static int prepare_frames(unsigned keep, unsigned *reserved) {
+    for (;;) {
         pthread_mutex_lock(&output.mutex);
-        if (output.retired == output.completed) {
-            if (output.produced - output.retired <= keep) {
-                pthread_mutex_unlock(&output.mutex);
-                break;
-            }
+        struct scanout_decision next = scanout_retire(&output.queue, keep);
+        if (next.action == SCAN_WAIT) {
             long start = frame_us();
             do {
                 wait_for_slot();
-            } while (output.retired == output.completed);
+                next = scanout_retire(&output.queue, keep);
+            } while (next.action == SCAN_WAIT);
             totals.block_us += frame_us() - start;
         }
-        struct frame_job job = output.jobs[output.retired++ % FRAME_SLOTS];
-        pthread_mutex_unlock(&output.mutex);
-        if (!job.written) {
-            stop_writer();
-            output.retired = output.produced;
-            if (job.result == VK_SUCCESS && !job.mismatch) {
-                output.failed = 1;
+        if (next.action == SCAN_IDLE || next.action == SCAN_STOP) {
+            if (next.action == SCAN_IDLE && reserved)
+                *reserved = scanout_reserve(&output.queue);
+            pthread_mutex_unlock(&output.mutex);
+            if (next.action == SCAN_STOP) {
+                stop_writer();
                 return 0;
             }
-            gpu_disable(job.mismatch ? -1 : __LINE__, job.result);
-            output.failed = !cpu_write((struct rows){0, H}, 1);
-            return !output.failed;
+            if (reserved && *reserved == FRAME_SLOTS)
+                return stop_output();
+            return 1;
+        }
+        struct frame_job job = output.jobs[next.slot];
+        pthread_mutex_unlock(&output.mutex);
+        if (next.action == SCAN_REPAINT) {
+            stop_writer();
+            gpu_disable(job.failure_step, job.result);
+            if (!cpu_write((struct rows){0, H}, 1))
+                return stop_output();
+            return 1;
         }
         if (!gpu_frames++) {
             int fd = open("/run/turnip", O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, 0600);
@@ -245,11 +286,30 @@ static int retire_frames(unsigned keep) {
         totals.wait_us += job.waited;
         totals.scale_us += job.submitted - job.scaling + job.waited;
         completed_write(job);
-        if (job.check && !readback(frame)) {
-            output.failed = 1;
-            return 0;
-        }
+        if (job.check && !readback(frame))
+            return stop_output();
     }
+}
+
+static int retire_frames(unsigned keep) {
+    return prepare_frames(keep, NULL);
+}
+
+static int publish_job(unsigned index, struct frame_job job, int submitted) {
+    pthread_mutex_lock(&output.mutex);
+    output.jobs[index] = job;
+    int ok = scanout_submit(&output.queue, index, submitted);
+#ifdef TRACE_SCANOUT
+    if (motion.name)
+        output.jobs[index].published = frame_us();
+#endif
+    unsigned pending = scanout_pending(&output.queue);
+    if (pending > peak)
+        peak = pending;
+    pthread_cond_signal(&output.changed);
+    pthread_mutex_unlock(&output.mutex);
+    if (!ok)
+        return stop_output();
     return 1;
 }
 
@@ -260,24 +320,19 @@ static int show(struct rows rows, int check, long source) {
     if (gpu_off || (!device && access("/run/loaded", R_OK)))
         return cpu_write(rows, check);
     check |= !gpu_frames;
-    if (!retire_frames(check ? 0 : FRAME_SLOTS - 1))
+    unsigned index;
+    if (!prepare_frames(check ? 0 : FRAME_SLOTS - 1, &index))
         return 0;
     if (gpu_off)
         return 1; /* recovery already repainted the current shadow */
-    unsigned index = output.produced % FRAME_SLOTS;
     long scaling = frame_us();
     if (!output.running && (device || gpu_init())) {
         gpu_step = -2;
         output.running = !pthread_create(&output.writer, NULL, write_frames, NULL);
     }
     if (!output.running || !gpu_submit(&slots[index], previous, check ? (struct rows){0, H} : rows)) {
-        if (!retire_frames(0))
-            return 0;
-        if (gpu_off)
-            return 1;
-        stop_writer();
-        gpu_disable(gpu_step, gpu_result);
-        return cpu_write((struct rows){0, H}, 1);
+        struct frame_job failure = {.failure_step = gpu_step, .result = gpu_result};
+        return publish_job(index, failure, 0) && retire_frames(0);
     }
     if (check)
         scale_reference();
@@ -289,6 +344,10 @@ static int show(struct rows rows, int check, long source) {
 #endif
 #ifdef UI_TRACE
     job.read_us = trace_read;
+#ifdef TRACE_SCANOUT
+    job.acquire = trace_acquire;
+    job.x_begin = trace_x_begin;
+#endif
 #if !defined(MOTION_CHECK) && !defined(SETTINGS_CHECK)
     job.grid = motion_tag(previous, WIDTH*4, TAG_UPRIGHT);
 #endif
@@ -327,13 +386,8 @@ static int show(struct rows rows, int check, long source) {
      * grid read on their presentation path. Zero elsewhere means untagged. */
     job.grid = job.tag;
 #endif
-    pthread_mutex_lock(&output.mutex);
-    output.jobs[index] = job;
-    ++output.produced;
-    if (output.produced - output.completed > peak)
-        peak = output.produced - output.completed;
-    pthread_cond_signal(&output.changed);
-    pthread_mutex_unlock(&output.mutex);
+    if (!publish_job(index, job, 1))
+        return 0;
     return !check || retire_frames(0);
 }
 
@@ -382,7 +436,7 @@ static void wait_for_slot(void) {
             if (!rc)
                 return;
             if (rc == ETIMEDOUT) {
-                if (output.retired == output.completed) {
+                if (!scanout_ready(&output.queue)) {
                     pthread_mutex_unlock(&output.mutex);
                     inspect_waiting_keyboard(frame_us() / 1000);
                     pthread_mutex_lock(&output.mutex);

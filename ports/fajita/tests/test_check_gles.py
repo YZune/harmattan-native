@@ -1,5 +1,5 @@
 """The fast check must surface skips and failures and check the index last."""
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 import io
 import os
 from pathlib import Path
@@ -29,13 +29,35 @@ class CheckGles(unittest.TestCase):
             self.assertEqual(command[-2].name, 'check-public-tree.py')
             expected = [n for group in (checks.QUICK, checks.EXTENDED)
                         for names in group.values() for n in names]
-            self.assertCountEqual(completed, ['target', *expected])
+            self.assertCountEqual(completed, ['gles', 'scanout', *expected])
             self.assertEqual(len(completed), len(set(completed)))
 
         self.run_process.side_effect = index
-        with patch.object(checks, 'host', host), patch.object(checks, 'target', lambda: completed.append('target')):
+        with patch.object(checks, 'host', host), patch.object(checks, 'target', completed.append):
             checks.main(['--extended', '--index'])
         self.run_process.assert_called_once()
+
+    def test_scanout_checks_only_the_queue_and_trace(self):
+        completed = []
+        def host(label, *names):
+            completed.extend(names)
+        with patch.object(checks, 'host', host), patch.object(checks, 'target', completed.append):
+            checks.main(['--scanout'])
+        self.assertCountEqual(completed, ['scanout', 'test_replay_trace', 'test_port.SourceOnly.test_scanout_model',
+                                          'test_port.SourceOnly.test_scanout_pages', 'test_port.SourceOnly.test_async_scanout',
+                                          'test_port.SourceOnly.test_linux739_scanout'])
+        self.run_process.assert_not_called()
+
+    def test_scanout_accepts_captures_and_keeps_the_plan_separate(self):
+        with patch.object(checks, 'target'), patch.object(checks, 'host'), patch.object(checks, 'replay') as replay:
+            checks.main(['--scanout'])
+            replay.assert_not_called()
+            checks.main(['--scanout', 'a', 'b'])
+            replay.assert_called_once_with([Path('a'), Path('b')])
+            for option in ('--extended', '--plan-739'):
+                with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                    checks.main(['--scanout', option])
+        self.run_process.assert_not_called()
 
     def test_parallel_motion_groups_cover_the_module_once(self):
         def cases(names):

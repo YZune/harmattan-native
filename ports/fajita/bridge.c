@@ -438,7 +438,7 @@ static void pace_ime(int may_wait) {
     if (!ime.damage)
         return;
     collect_ime();
-    if (!may_wait || output.produced == output.retired) {
+    if (!may_wait || !occupied_slots()) {
         /* This read consumes the pending paints even when it cannot wait. */
         ime.paints.pending = 0;
         return;
@@ -469,6 +469,10 @@ static void pace_ime(int may_wait) {
 
 static int render_frame(const char *refresh, int snapshot) {
 #ifdef WITH_HARDWARE
+#ifdef TRACE_SCANOUT
+    if (motion.name)
+        trace_acquire = frame_us();
+#endif
     if (!prepare_source_read(refresh || snapshot))
         return 0;
 #ifdef WITH_MCOMPOSITOR
@@ -480,6 +484,10 @@ static int render_frame(const char *refresh, int snapshot) {
     /* Include any wait in the measured age. A forced capture or active
      * touch must never wait for a client repaint. */
     pace_ime(!refresh && !snapshot && finger.state == IDLE && panel.primary < 0);
+#endif
+#ifdef TRACE_SCANOUT
+    if (motion.name)
+        trace_x_begin = frame_us();
 #endif
     XImage *im = desktop_image();
 #ifdef APPS_CHECK
@@ -908,7 +916,7 @@ int main(int argc, char **argv) {
 #ifdef WITH_COMPANION
         if (ready && __atomic_load_n(&mirror->request, __ATOMIC_ACQUIRE)) {
             pthread_mutex_lock(&output.mutex);
-            if (output.completed == output.produced)
+            if (!scanout_pending(&output.queue))
                 share_page(NULL, (struct rows){0, H});
             pthread_mutex_unlock(&output.mutex);
         }
@@ -1177,7 +1185,7 @@ int main(int argc, char **argv) {
         idle_poll = now >= responsive;
         long last_flip = 0;
 #ifdef FAJITA_LINUX_739
-        if (forwarded && requested != before && output.produced - output.retired == FRAME_SLOTS)
+        if (forwarded && requested != before && occupied_slots() == FRAME_SLOTS)
             last_flip = last_write;
 #endif
         next = idle_poll ? now + (damage ? 70 : 170) : frame_deadline(&phase, now, last_flip);
