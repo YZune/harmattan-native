@@ -79,7 +79,7 @@ class SourceOnly(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             fs = Path(tmp)/'sample'
             fs.write_bytes(b'test')
-            source = retail.Retail(fs, Path(tmp)/'out', image.sha(b'test'))
+            source = retail.Retail(fs, image.sha(b'test'))
             listing = b'/99/100644/0/0/example/123/\n'
             cmds = ['ls -p "/a b"', 'ls -p "/c"']
             with patch.object(subprocess, 'check_output', return_value=(
@@ -100,27 +100,77 @@ class SourceOnly(unittest.TestCase):
                 self.assertEqual(source.read('stat <2>'), 'correct')
                 self.assertEqual(reader.call_args.args[0], [source.debugfs, '-R', 'stat <2>', fs.resolve()])
 
+    def test_streaming_extraction_reuses_inodes_only_within_one_install(self):
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as tmp:
+            raw = Path(tmp)/'test.ext4'
+            raw.write_bytes(b'locked')
+            source = retail.Retail(raw, image.sha(b'locked'))
+            # Include binary echo text and a file larger than the transfer buffer.
+            block = b'debugfs: cat <9>\n\0\xff'*30000
+            source.index = {'case': ('/case', 8, len(block), False),
+                            'Case': ('/Case', 9, 0, False),
+                            'other': ('/other', 8, len(block), False)}
+            def extract(cmd, *, input, stdout, **kwargs):
+                self.assertEqual(input, b'cat <8>\ncat <9>\n')
+                self.assertFalse(stdout.seekable())
+                self.assertEqual(cmd, [source.debugfs, '-f', '-', raw.resolve()])
+                stdout.write(b'debugfs: cat <8>\n'+block+b'debugfs: cat <9>\n')
+                return subprocess.CompletedProcess(cmd, 0, stderr=b'debugfs 1.47.4\n')
+            with patch.object(subprocess, 'run', side_effect=extract) as run:
+                contents = {}
+                source.extract(contents)
+                self.assertEqual(contents, {8: block, 9: b''})
+                source.index['new'] = ('/new', 8, len(block), False)
+                source.extract(contents)
+                self.assertEqual(run.call_count, 1)
+                source.extract({})
+                self.assertEqual(run.call_count, 2)
+            self.assertEqual(list(raw.parent.iterdir()), [raw])
+
+    def test_streaming_extraction_rejects_failed_batches(self):
+        from unittest.mock import patch
+        from subprocess import CalledProcessError, TimeoutExpired
+        for exc in (CalledProcessError(1, 'debugfs'), TimeoutExpired('debugfs', 180)):
+            with patch.object(subprocess, 'run', side_effect=exc), self.assertRaises(type(exc)):
+                retail.read_originals('test.ext4', [(1, 10)])
+        for bad in (0, -1, '/bad"\ncat <1>', '/../etc'):
+            with patch.object(subprocess, 'run') as run, self.assertRaises(ValueError):
+                retail.read_originals('test.ext4', [(bad, 1)])
+            run.assert_not_called()
+
     def test_llvm_groups_preserve_file_boundaries(self):
         from unittest.mock import patch
-        files = [Path(f'folder with spaces/{i}') for i in range(33)]
+        files = [f'entry {i}'.encode() for i in range(33)]
 
-        def inspect(cmd, *, text):
-            self.assertTrue(text)
-            self.assertEqual(cmd[:2], ['llvm-readelf', '-d'])
-            paths = cmd[2:]
-            if len(paths) == 1:
-                return 'entry ' + paths[0] + '\n'
-            return ''.join(f'\nFile: {p}\nentry {p}\n' for p in paths)
+        def inspect(cmd, *, input):
+            self.assertEqual(cmd, ['llvm-readelf', '-d', '-'])
+            if not input.startswith(b'!<arch>\n'):
+                return input+b'\n'
+            offset = 8
+            result = []
+            for i, expected in enumerate(files[:32]):
+                header = input[offset:offset+60]
+                self.assertEqual(header[:16].strip(), f'{i}/'.encode())
+                self.assertEqual(header[58:], b'\x60\n')
+                size = int(header[48:58])
+                offset += 60
+                self.assertEqual(input[offset:offset+size], expected)
+                offset += size + size % 2
+                result.append(f'\nFile: <stdin>({i})\n'.encode()+expected+b'\n')
+            self.assertEqual(offset, len(input))
+            return b''.join(result)
 
         with patch.object(subprocess, 'check_output', side_effect=inspect) as reader:
             reports = list(toolchain.elf_reports(files, '-d'))
-            self.assertEqual([text.strip() for text in reports], ['entry '+str(p) for p in files])
+            self.assertEqual([text.strip().encode() for text in reports], files)
             self.assertEqual(reader.call_count, 2)
-        for invalid in ('other layout', 'File: b\nsecond\nFile: a\nfirst\n',
-                        'File: a\nfirst\nFile: b\n', 'File: a\nfirst\nFile: c\nsecond\n'):
-            with patch.object(subprocess, 'check_output', side_effect=[invalid, 'first', 'second']) as reader:
-                self.assertEqual(list(toolchain.elf_reports(['a', 'b'], '-d')), ['first', 'second'])
-                self.assertEqual(reader.call_count, 3)
+        for invalid in ('other layout', 'File: <stdin>(1)\nb\nFile: <stdin>(0)\na\n',
+                        'File: <stdin>(0)\na\nFile: <stdin>(1)\n',
+                        'File: <stdin>(0)\na\nFile: <stdin>(2)\nb\n'):
+            with patch.object(subprocess, 'check_output', side_effect=[invalid.encode(), b'first', b'second']) as reader:
+                self.assertEqual(list(toolchain.elf_reports([b'a', b'b'], '-d')), ['first', 'second'])
+                self.assertEqual([c.kwargs['input'] for c in reader.call_args_list[1:]], [b'a', b'b'])
 
     def test_unrelated_elf_export_cannot_resolve_import_in_same_batch(self):
         from unittest.mock import patch
@@ -129,17 +179,18 @@ class SourceOnly(unittest.TestCase):
         tree.file('bin/app', arm)
         tree.file('lib/other.so', arm)
 
-        def symbols(cmd, *, text):
-            self.assertEqual(len(cmd), 6)
-            return (f'File: {cmd[-2]}\n' + needed + '1: 0 0 FUNC GLOBAL DEFAULT UND example@ABI\n'
-                    f'File: {cmd[-1]}\n2: 0 0 FUNC GLOBAL DEFAULT 2 example@@ABI\n')
+        def symbols(cmd, *, input):
+            self.assertEqual(cmd, ['llvm-readelf', '-l', '-d', '--dyn-syms', '-'])
+            self.assertEqual(input, toolchain._archive([arm, arm]))
+            return ('File: <stdin>(0)\n' + needed + '1: 0 0 FUNC GLOBAL DEFAULT UND example@ABI\n'
+                    'File: <stdin>(1)\n2: 0 0 FUNC GLOBAL DEFAULT 2 example@@ABI\n').encode()
 
-        with tempfile.TemporaryDirectory() as tmp, patch.object(subprocess, 'check_output', side_effect=symbols):
+        with patch.object(subprocess, 'check_output', side_effect=symbols):
             needed = ''
             with self.assertRaisesRegex(ValueError, 'missing 1 strong symbols'):
-                toolchain.check_elf(tree, Path(tmp))
+                toolchain.check_elf(tree)
             needed = '0x1 (NEEDED) Shared library: [other.so]\n'
-            self.assertEqual(toolchain.check_elf(tree, Path(tmp))['bin/app'],
+            self.assertEqual(toolchain.check_elf(tree)['bin/app'],
                              dict(bits=32, objects=2, checked_strong_imports=1))
 
     def test_compare_retail_rejects_invalid_source_and_changed_extraction(self):
@@ -163,6 +214,7 @@ class SourceOnly(unittest.TestCase):
             output, errors = echo+data+empty, banner
             def extract(*args,**kw):
                 self.assertEqual(kw['input'],b'cat "/usr/bin/app"\ncat "/usr/bin/empty"\n')
+                self.assertFalse(kw['stdout'].seekable())
                 kw['stdout'].write(output)
                 return subprocess.CompletedProcess(args,0,stderr=errors)
             with patch.object(image,'file_sha',return_value=digest) as hashed, \

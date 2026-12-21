@@ -558,7 +558,7 @@ def create(args):
             hardware.prepare(tree, args.hardware, kernel_path, lock, scratch, wireless,
                              desktop=retail_mode, usb_network=args.usb_network, modem_check=modem_check,
                              scan_only=scan_only or driver_only, connection_only=connection_only)
-        retail = Retail(args.rootfs, scratch/'pr13', lock['retail_rootfs'])
+        retail = Retail(args.rootfs, lock['retail_rootfs'])
         retail.programs(args.keyboard, args.system_ui, args.organiser)
         retail.resources(args.keyboard, args.system_ui, args.organiser,
                          calendar_override=retail_mode)
@@ -632,7 +632,7 @@ def create(args):
         if trials:
             import hot_time
             plan = hot_time.stage(trials, tree, out)
-        symbols = check_elf(tree, scratch)
+        symbols = check_elf(tree)
         if trials:
             for i in range(1, len(plan)+1):
                 del tree.rows[f'usr/lib/trial-{i}.so']

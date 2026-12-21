@@ -35,7 +35,7 @@ import linux739
 
 from image import PAGE, check_dtb, require, sha, verified_tree
 from receiver import check_ui_report_space, decode, report_limit, wide_ui_report
-from retail import CLOCK_IMAGES, accent_images
+from retail import CLOCK_IMAGES, accent_images, read_originals
 
 RETAIL = {
     'usr/bin/meegotouchhome': 'ed36fd7097327d490ec8ea5ada334d37382573a2cbb1fb81907ee9e899cb0f76',
@@ -484,33 +484,16 @@ def compare_retail(meta, rootfs):
     if retail_ui.mode(meta):
         late = retail_ui.DESKTOP_FILES if meta['hardware'].get('desktop') else retail_ui.LATE
     entries = meta['entries'] | late | meta.get('system_files', {})
-    commands = []
+    requests = []
     for name, info in rows:
         origin = info['source']
         require(origin.startswith('/') and valid_name(origin[1:]) and
                 valid_name(name) and entries[name]['sha256'] == info['sha256'],
                 'invalid original source '+name)
-        size = entries[name]['size']
-        require(type(size) is int and size >= 0, 'invalid original size '+name)
-        commands.append(f'cat "{origin}"\n'.encode('ascii'))
-    # One seekable file avoids thousands of host file creations. Read each
-    # echoed command at its exact offset. Binary contents can include the echo.
-    with tempfile.TemporaryFile() as stream:
-        result = subprocess.run([os.environ.get('HARMATTAN_DEBUGFS', 'debugfs'), '-f', '-', rootfs],
-                                input=b''.join(commands), stdout=stream,
-                                stderr=subprocess.PIPE, timeout=180, check=True)
-        # debugfs can exit successfully after a failed lookup. Without this
-        # check a missing empty file could be mistaken for a successful cat.
-        require(re.fullmatch(rb'debugfs [0-9][^\r\n]*\n', result.stderr),
-                'factory extraction failed')
-        length = stream.tell()
-        stream.seek(0)
-        for (name, info), command in zip(rows, commands, strict=True):
-            echo = b'debugfs: '+command
-            size = entries[name]['size']
-            require(stream.read(len(echo)) == echo and size <= length-stream.tell() and
-                    sha(stream.read(size)) == info['sha256'], 'factory contents mismatch '+name)
-        require(not stream.read(1), 'trailing factory contents')
+        requests.append((origin, entries[name]['size']))
+    digests = read_originals(rootfs, requests, hashes=True)
+    for (name, info), digest in zip(rows, digests, strict=True):
+        require(digest == info['sha256'], 'factory contents mismatch '+name)
     return len(rows)
 
 

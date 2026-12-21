@@ -51,19 +51,16 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
              '-ffreestanding', '-fno-builtin', '-Wl,--hash-style=sysv,--allow-shlib-undefined',
              '-Wl,-no-pie,--dynamic-linker=/lib/ld-linux.so.3', HELPERS/'start-armel-libc.S']
 
+    from build_cache import Library, link_command
+
     def libraries(*names):
-        result = []
-        for name in names:
-            path = scratch/Path(name).name
-            path.write_bytes(tree.resolve(name))
-            result.append(path)
-        return result
+        return [Library(scratch/Path(name).name, tree.resolve(name)) for name in names]
 
     def compile_file(out, command):
         if cache and out.name not in ('init', 'load-pack', 'hardware'):
             cache.compile(command, out, scratch)
         else:
-            subprocess.run([*command, '-o', out], check=True)
+            subprocess.run([*link_command(command, write=True), '-o', out], check=True)
 
     def compile_one(output, *args):
         # The compositor and application adapters have the same SONAME.
@@ -355,25 +352,41 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
                            'lib/ld-musl-aarch64.so.1'), builtins, fini)
 
 
-def elf_reports(files, *options):
-    """Amortize LLVM startup while keeping each file's symbols separate."""
-    for group in batched(files, 32):
-        paths = [str(path) for path in group]
-        report = subprocess.check_output(['llvm-readelf', *options, *paths], text=True)
+def _archive(objects):
+    """Simple ar members for llvm-readelf on stdin. Member numbers are local to a batch."""
+    parts = [b'!<arch>\n']
+    for i, data in enumerate(objects):
+        # The fixed-width ar header is 60 bytes, followed by an even-aligned payload.
+        member = f'{i}/'
+        header = f'{member:<16}{0:<12}{0:<6}{0:<6}{100644:<8}{len(data):<10}\x60\n'
+        require(len(header) == 60, 'ELF member too large')
+        parts.extend((header.encode('ascii'), data))
+        if len(data) % 2:
+            parts.append(b'\n')
+    return b''.join(parts)
+
+
+def elf_reports(objects, *options):
+    """Amortize LLVM startup without writing each ELF to a scratch file."""
+    def inspect(data):
+        return subprocess.check_output(['llvm-readelf', *options, '-'], input=data).decode()
+
+    for group in batched(objects, 32):
         if len(group) == 1:
-            yield report
+            yield inspect(group[0])
             continue
+        report = inspect(_archive(group))
         parts = re.split(r'^File: (.+)\n', report, flags=re.M)
-        if not parts[0].strip() and parts[1::2] == paths and all(x.strip() for x in parts[2::2]):
+        names = [f'<stdin>({i})' for i in range(len(group))]
+        if not parts[0].strip() and parts[1::2] == names and all(x.strip() for x in parts[2::2]):
             yield from parts[2::2]
         else:
-            # Some tool versions use other file headings. Never guess which
-            # object contributed a dependency or an exported symbol.
-            for path in paths:
-                yield subprocess.check_output(['llvm-readelf', *options, path], text=True)
+            # Never guess which object contributed a dependency or symbol.
+            for data in group:
+                yield inspect(data)
 
 
-def check_elf(tree, scratch):
+def check_elf(tree):
     """Check DT_NEEDED and symbol versions independently per executable/plugin closure."""
     defs = {}
     cache = {}
@@ -384,8 +397,7 @@ def check_elf(tree, scratch):
         b = item.data
         arch = b[4]
         require((arch, b[5], int.from_bytes(b[18:20], 'little')) in ((1, 1, 40), (2, 1, 183)), name)
-        files[name] = scratch/f'linked-{len(files)}'
-        files[name].write_bytes(b)
+        files[name] = b
     reports = elf_reports(files.values(), '-l', '-d', '--dyn-syms')
     for name, text in zip(files, reports, strict=True):
         arch = tree.rows[name].data[4]

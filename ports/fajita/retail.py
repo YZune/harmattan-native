@@ -1,5 +1,7 @@
 """Select original PR1.3 programs, their ARM32 imports and resources from read-only ext4."""
+from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
+import hashlib
 from pathlib import PurePosixPath
 import os
 import posixpath
@@ -52,15 +54,64 @@ def accent_images(names, read):
     return paths - THEME_ABSENT
 
 
+def _chunks(stream, size):
+    while size:
+        data = stream.read(min(size, 256 * 1024))
+        require(data, 'factory contents truncated')
+        size -= len(data)
+        yield data
+
+
+def read_originals(rootfs, requests, *, hashes=False):
+    """Read locked files by inode for a build or independently by path for verification."""
+    commands = []
+    for source, size in requests:
+        require(type(size) is int and size >= 0, 'invalid original size')
+        if type(source) is int:
+            require(source > 0, 'invalid original inode')
+            commands.append(f'cat <{source}>\n'.encode('ascii'))
+        else:
+            require(source.startswith('/') and valid_name(source[1:]), 'invalid original path')
+            commands.append(f'cat "{source}"\n'.encode('ascii'))
+
+    def receive(stream):
+        # Close the read end on a malformed record so a full pipe cannot stall debugfs.
+        with stream:
+            result = []
+            for command, (_, size) in zip(commands, requests, strict=True):
+                echo = b'debugfs: '+command
+                require(stream.read(len(echo)) == echo, 'factory contents out of order')
+                chunks = _chunks(stream, size)
+                if hashes:
+                    digest = hashlib.sha256()
+                    for block in chunks:
+                        digest.update(block)
+                    result.append(digest.hexdigest())
+                else:
+                    result.append(b''.join(chunks))
+            require(not stream.read(1), 'trailing factory contents')
+            return result
+
+    # Drain stdout concurrently with the command input and stderr. Both pipes can
+    # fill within one batch. Binary data may itself contain a command echo.
+    debugfs = os.environ.get('HARMATTAN_DEBUGFS', 'debugfs')
+    r, w = os.pipe()
+    with os.fdopen(r, 'rb') as reader, ThreadPoolExecutor(max_workers=1) as pool:
+        with os.fdopen(w, 'wb') as writer:
+            output = pool.submit(receive, reader)
+            proc = subprocess.run([debugfs, '-f', '-', rootfs], input=b''.join(commands),
+                                  stdout=writer, stderr=subprocess.PIPE, timeout=180, check=True)
+        # A failed lookup of an empty file can still have a successful exit status.
+        require(re.fullmatch(rb'debugfs [0-9][^\r\n]*\n', proc.stderr), 'factory extraction failed')
+        return output.result()
+
+
 class Retail:
-    def __init__(self, fs, files, expected):
+    def __init__(self, fs, expected):
         self.fs = fs.resolve()
         require(file_sha(self.fs) == expected, 'unexpected original rootfs SHA-256')
-        self.files = files
-        files.mkdir()
         self.index = {}
         self.origins = {}
-        self.executables = {}
         self.debugfs = os.environ.get('HARMATTAN_DEBUGFS', 'debugfs')
         self.pending = {}
 
@@ -122,7 +173,6 @@ class Retail:
         value = (path, inode, size, executable)
         require(name not in self.index or self.index[name] == value, 'duplicate destination ' + name)
         self.index[name] = value
-        return self.files/str(inode)
 
     def subtree(self, directory, keep=lambda _: True, executable=False):
         entries = [(directory+'/'+name, mode) for name, (_, mode, _) in sorted(self.listing(directory).items())
@@ -134,33 +184,34 @@ class Retail:
             elif stat.S_ISREG(mode):
                 self.include(path, executable=executable)
 
-    def dump(self):
-        # Dump by numeric inode so case-only names and host paths cannot collide.
-        pending = sorted({inode for _, inode, _, _ in self.index.values()
-                          if not (self.files/str(inode)).exists()})
+    def extract(self, contents):
+        # Only this install owns the payloads. Share aliases by inode, even when
+        # later rounds add another path to a previously selected library.
+        pending = {}
+        for _, inode, size, _ in self.index.values():
+            if inode not in contents:
+                pending[inode] = size
         if pending:
-            commands = ''.join(f'dump <{n}> {n}\n' for n in pending).encode()
-            subprocess.run([self.debugfs, '-f', '-', self.fs], cwd=self.files, input=commands,
-                           check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+            batch = sorted(pending.items())
+            data = read_originals(self.fs, batch)
+            contents.update((inode, blob) for (inode, _), blob in zip(batch, data, strict=True))
 
-    def link_dependencies(self):
+    def link_dependencies(self, contents):
         queue = {name for name, (_, _, _, executable) in self.index.items() if executable}
         done = set()
         while queue:
-            self.dump()
+            self.extract(contents)
             files = {}
             for path in sorted(queue):
                 src, ino, _, _ = self.index[path]
-                file = self.files/str(ino)
                 done.add(path)
-                data = file.read_bytes()
+                data = contents[ino]
                 if data.startswith(b'#!'):
                     # Original shell wrappers keep their execute bit without
                     # ELF dependency or architecture checks.
                     continue
                 require(data[:6] == b'\x7fELF\x01\x01' and data[18:20] == b'\x28\0', src)
-                self.executables[path] = file
-                files[path] = file
+                files[path] = data
             targets = {}
             links = []
             for path, text in zip(files, elf_reports(files.values(), '-d'), strict=True):
@@ -183,21 +234,22 @@ class Retail:
             queue = {name for name, (_, _, _, ex) in self.index.items() if ex} - done
 
     def install(self, tree, *, late=()):
-        self.link_dependencies()
-        self.dump()
+        contents = {}
+        self.link_dependencies(contents)
+        self.extract(contents)
         # Keep the firmware caches intact. Some app-specific IDs are absent
         # from images.cache and the selected desktop colour directories.
         def read(name):
-            return (self.files/str(self.index[name][1])).read_bytes()
+            return contents[self.index[name][1]]
 
         missing = accent_images(self.index, read) - self.index.keys()
         if missing:
             for path in sorted(missing):
                 self.include('/'+path)
-            self.dump()
+            self.extract(contents)
         aliases = {}
         for name, (source, inode, size, ex) in sorted(self.index.items()):
-            data = (self.files/str(inode)).read_bytes()
+            data = contents[inode]
             require(len(data) == size, 'truncated ' + source)
             tree.file(name, data, 0o755 if ex else 0o644)
             self.origins[name] = dict(source=source, sha256=sha(data))

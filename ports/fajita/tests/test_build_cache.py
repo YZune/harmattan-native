@@ -120,6 +120,37 @@ class TestCache(unittest.TestCase):
                     self.cache.compile(['clang', f'-D{macro}="session-marker"'], out, self.root)
         self.assertFalse(list(self.cache.root.iterdir()))
 
+    def test_library_cache_hit_needs_no_scratch_copy(self):
+        self.cache.tools = ['compiler', 'linker']
+        def link(index, payload, *, lazy):
+            scratch = self.root/str(index)
+            scratch.mkdir()
+            out = scratch/'tool'
+            lib = scratch/'libsame.so'
+            if not lazy:
+                lib.write_bytes(payload)
+            arg = build_cache.Library(lib, payload) if lazy else lib
+            def produce(args, **kwargs):
+                self.assertEqual(args[2], str(lib))
+                out.write_bytes(b'\x7fELF'+lib.read_bytes())
+            with patch.object(build_cache.subprocess, 'run', side_effect=produce):
+                self.cache.compile(['clang', '-nostdlib', arg], out, scratch)
+            return out.read_bytes(), lib.exists()
+
+        first, _ = link(1, b'old', lazy=False)
+        self.assertEqual(link(2, b'old', lazy=True), (first, False))
+        self.assertEqual(link(3, b'new', lazy=True), (b'\x7fELFnew', True))
+        self.assertEqual(self.cache.stats, dict(compiler_hit=1, compiler_miss=2))
+
+    def test_library_staging_distinguishes_architectures(self):
+        path = self.root/'libsame.so'
+        one, two = (build_cache.Library(path, data) for data in (b'arm32', b'arm64'))
+        for lib in (one, two, one):
+            self.assertEqual(build_cache.link_command(['clang', lib], write=True), ['clang', str(path)])
+            self.assertEqual(path.read_bytes(), lib.data)
+        with self.assertRaisesRegex(ValueError, 'different libraries'):
+            build_cache.link_command(['clang', one, two], write=False)
+
     def test_warm_appgl_links_keep_both_gles_adapters(self):
         class ProbesBuilt(Exception):
             pass

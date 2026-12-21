@@ -1,6 +1,7 @@
 """Private, content-addressed build intermediates for the paired offline desktop."""
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 import gzip
 import hashlib
 import json
@@ -20,6 +21,31 @@ BLOCK = 24 * 1024**2
 # Split around the only records containing the phone/run identity. Never
 # persist those blocks or allow a size change there to shift every other hit.
 PRIVATE = ('init', 'var/lib/dbus/machine-id', 'etc/hot-time', 'etc/live-auth')
+
+
+@dataclass(frozen=True)
+class Library:
+    """An explicit link input already present in the in-memory filesystem."""
+    path: Path
+    data: bytes
+
+
+def link_command(command, *, write):
+    """Preserve the original recipe and stage only libraries the linker will open."""
+    args = []
+    libraries = {}
+    for arg in command:
+        if isinstance(arg, Library):
+            require(libraries.setdefault(arg.path, arg.data) == arg.data,
+                    'different libraries at '+str(arg.path))
+            arg = arg.path
+        args.append(str(arg))
+    if write:
+        # Different architectures can use the same basename in successive links.
+        for path, data in libraries.items():
+            if not path.exists() or path.read_bytes() != data:
+                path.write_bytes(data)
+    return args
 
 
 def checksum(data):
@@ -142,9 +168,9 @@ class Cache:
         """Cache only the local toolchain's explicit -nostdlib links and Qt objects.
 
         Reprocess all includes on every invocation. The link recipe has no library
-        search paths. Every binary input, including CRT objects, is an explicit file.
+        search paths. Hash each explicit library or CRT input before looking it up.
         """
-        args = [str(arg) for arg in command]
+        args = link_command(command, write=False)
         if self.tools is None:
             linker = subprocess.check_output([args[0], '-print-prog-name=ld.lld'], text=True).strip()
             paths = [shutil.which(tool) for tool in (args[0], linker)]
@@ -154,12 +180,14 @@ class Cache:
         sources = []
         preprocessing = []
         recipe = []
-        for arg in args:
+        for item, arg in zip(command, args, strict=True):
             # The per-boot macros are passed to multiple programs but used
             # only by init. Any expansion still changes the preprocessed text.
             if not arg.startswith(('-DRUN_ID=', '-DDEVICE_ID=')):
                 recipe.append(arg.replace(str(scratch), '$scratch'))
-            if arg.startswith('-') or not Path(arg).is_file() or arg == args[0]:
+            if isinstance(item, Library):
+                inputs.append(sha(item.data))
+            elif arg.startswith('-') or not Path(arg).is_file() or arg == args[0]:
                 preprocessing.append(arg)
             elif Path(arg).suffix in ('.S', '.c', '.cpp'):
                 sources.append(arg)
@@ -180,7 +208,7 @@ class Cache:
             return data
 
         def run():
-            subprocess.run([*args, '-o', out], check=True)
+            subprocess.run([*link_command(command, write=True), '-o', out], check=True)
             return validate(out.read_bytes())
 
         data = validate(self.get('compiler', key, 16*1024**2, run))
