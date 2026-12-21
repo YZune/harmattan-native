@@ -24,7 +24,7 @@
 
 第四轮 Review 后，合成器与应用共用的 EGL 客户端和 worker 增加严格的 `eglSwapBuffers` draw 表面校验、可恢复资源失败回传、draw/read framebuffer 缓存跟踪、跨上下文/共享组的 pbuffer 24 位深度与 8 位模板保持、最后引用 Buffer 回收以及独立的应用纹理/renderbuffer/framebuffer 名称隔离，详见[应用级 GLES](services.zh-CN.md#应用级-gles)。Settings `--ui-check` 构建仅在 `SETTINGS_CHECK` 下使用 64 KiB 报告缓冲和 `UI_SECONDS + 12` 桥接寿命预算，以容纳完整 sheet 跟踪与最终 Home 拖动。最终基础构建、合成器与 worker 哈希一致，仅有已记录的 `MOTION_CHECK`、`POWER_CHECK`/常驻与 `PROBE_APPGL` worker 差异；`v476 --ui-check` 通过完整验收。
 
-- [纹理传输](texture_rows.h)保留 X 行序及预乘透明度，交换红蓝通道，24 位源设为不透明。状态纹理和 22 级阴影均按原生像素图传输。去掉 Qt 往返转换后，菜单文字的部分抗锯齿像素单通道变化一级。用原版 Swipe 渐变数据独立核对阴影方向。
+- [纹理传输](egl/pixels.rs)保留 X 行序及预乘透明度，交换红蓝通道，24 位源设为不透明。状态纹理和 22 级阴影均按原生像素图传输。去掉 Qt 往返转换后，菜单文字的部分抗锯齿像素单通道变化一级。用原版 Swipe 渐变数据独立核对阴影方向。
 - [光栅适配](raster.cpp)让旋转 90 度后像素对齐的图像保持清晰，在 Qt 重绘前清空半透明视口的失效区域。[Home](paint.cpp)保留原版裁剪路径和按钮素材，四种任务预览布局分别与 Qt 核对 GPU 结果。整个状态菜单由原版[系统界面](sysuid.py)绘制。
 - 拖动时[显示桥](bridge.c)按节拍读取画面，继续处理输入，避免旧帧积压。松手后由[合成器换帧通知](damage.h)和 XDamage 直接唤醒。否则 Qt 每 16 毫秒更新一次动画，可能在 60 Hz 轮询间隔内连续换帧。窗口变换和动画时序仍由原版扩展决定。
 - 画面[旋转](rotate.h)到 480 × 854 后，Turnip 将其放大到 1080 × 1922。[KMS 翻页](page_flip.h)只在已启用的 60 Hz DSI 输出上更换主帧缓冲。工作线程补齐后台页面从上次使用至今的变化，收到对应的翻页完成事件后才复用旧页。每次核验回读都确认当前活动页，退出时恢复原帧缓冲。回退到非同步输出时不能通过验收。

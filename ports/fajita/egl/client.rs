@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //! Private entry points for gles-client.c. The GL mutex covers each
 //! operation through the last synchronous channel callback.
-use super::buffers::{BATCH, Client, HEADER};
+use super::buffers::Client;
 use super::draw::Draw;
+use super::packet::{BATCH, MAX_DATA};
 use super::vertices::{Format, Packet};
 use alloc::alloc::{Layout, alloc};
 use alloc::boxed::Box;
@@ -81,7 +82,7 @@ pub extern "C" fn fgl_data(
     fail: bool,
     issue: Upload,
 ) -> bool {
-    if size as usize > BATCH || (!data.is_null() && size as usize > BATCH - HEADER) {
+    if size > BATCH || (!data.is_null() && size > MAX_DATA) {
         return false;
     }
     let send = |shadow: Option<&mut [u8]>| {

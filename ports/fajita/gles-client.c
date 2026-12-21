@@ -9,7 +9,7 @@
 #endif
 #include "gles_channel.h"
 #include "gles_ops.h"
-#include "texture_rows.h"
+#include "gles_transfer.h"
 #include "egl_client.h"
 #include "gles_arrays.h"
 #ifdef FAJITA_APP_GL
@@ -149,11 +149,11 @@ void gles_thread_flush(struct gl_thread *t) {
 }
 
 static struct gl_packet *record(unsigned op, unsigned bytes) {
-    unsigned size = gl_record_size(bytes);
-    if (!size || !channel)
-        invalid(op);
     struct gl_thread *t = gles_thread_state();
-    if (used && (batch_owner != t || size > GL_BATCH - used))
+    struct fgl_record plan = fgl_record(batch_owner == t ? used : 0, bytes);
+    if (!plan.end || !channel)
+        invalid(op);
+    if (used && !plan.offset)
         submit_locked();
     if (!used) {
         batch_owner = t;
@@ -161,9 +161,9 @@ static struct gl_packet *record(unsigned op, unsigned bytes) {
         batch_draw = t->draw_token;
         batch_read = t->read_token;
     }
-    struct gl_packet *p = (struct gl_packet *)(channel->batch + used);
+    struct gl_packet *p = (struct gl_packet *)(channel->batch + plan.offset);
     *p = (struct gl_packet){.op = op, .bytes = bytes};
-    used += size;
+    used = plan.end;
     return p;
 }
 
@@ -417,13 +417,19 @@ static struct gl_packet *send_data(unsigned op, unsigned bytes, const void *data
     return p;
 }
 
-static const unsigned char *checked_reply(unsigned op, void *data, unsigned bytes) {
+static struct fgl_reply read_reply(unsigned op, unsigned mode, unsigned max) {
     submit();
-    if (channel->failure && !channel->length)
-        return NULL;
-    if (bytes != channel->length || (bytes && !data))
+    struct fgl_reply reply = fgl_reply(mode, max, channel->failure, channel->length, channel->reply);
+    if (reply.status == FGL_INVALID)
         invalid(op);
-    return bytes ? channel->reply : NULL;
+    return reply;
+}
+
+static const unsigned char *checked_reply(unsigned op, void *data, unsigned bytes) {
+    struct fgl_reply reply = read_reply(op, FGL_EXACT, bytes);
+    if (reply.bytes && !data)
+        invalid(op);
+    return reply.bytes ? channel->reply : NULL;
 }
 
 static void get_reply(unsigned op, void *data, unsigned bytes) {
@@ -432,23 +438,23 @@ static void get_reply(unsigned op, void *data, unsigned bytes) {
         memcpy(data, reply, bytes);
 }
 
-static void send_ids(unsigned op, unsigned count, const unsigned *ids) {
-    if (count > GL_VECTOR)
+static unsigned vector_bytes(unsigned op, unsigned count, unsigned size, unsigned tail) {
+    int bytes = fgl_payload(count, size, tail);
+    if (bytes < 0)
         invalid(op);
-    send_data(op, count * 4, ids)->arg[0] = count;
+    return (unsigned)bytes;
+}
+
+static void send_ids(unsigned op, unsigned count, const unsigned *ids) {
+    send_data(op, vector_bytes(op, count, 1, 0), ids)->arg[0] = count;
 }
 
 static void receive_ids(unsigned op, unsigned count, unsigned *ids) {
-    if (count > GL_VECTOR || (count && !ids))
+    unsigned bytes = vector_bytes(op, count, 1, 0);
+    if (count && !ids)
         invalid(op);
     record(op, 0)->arg[0] = count;
-    submit();
-    if (channel->failure && !channel->length)
-        return;
-    if (count * 4 != channel->length)
-        invalid(op);
-    if (count)
-        memcpy(ids, channel->reply, count * 4);
+    get_reply(op, ids, bytes);
 }
 
 #ifdef MOTION_CHECK
@@ -457,13 +463,12 @@ static struct motion_quad quad;
 #endif
 static void send_vector(unsigned op, unsigned loc, unsigned count, unsigned size,
                         unsigned transpose, const void *values) {
-    if (count > GL_VECTOR)
-        invalid(op);
+    unsigned bytes = vector_bytes(op, count, size, 0);
 #ifdef MOTION_CHECK
     if (values && op == OP_UniformMatrix4fv && count == 1)
         motion_matrix(&quad, values);
 #endif
-    unsigned *a = send_data(op, count * size * 4, values)->arg;
+    unsigned *a = send_data(op, bytes, values)->arg;
     a[0] = loc;
     a[1] = count;
     a[2] = transpose;
@@ -478,7 +483,7 @@ static void record_client_error(unsigned error) {
 static int upload_fits(unsigned op, int bytes) {
     if (bytes < 0)
         invalid(op);
-    if (gl_record_size((unsigned)bytes))
+    if (fgl_record(0, (unsigned)bytes).end)
         return 1;
     record_client_error(GL_OUT_OF_MEMORY);
     return 0;
@@ -524,7 +529,7 @@ static void enable_array(unsigned index, int enabled) {
 
 static void pixel_store(unsigned name, unsigned alignment) {
     /* The generated call still sends invalid values to Mesa for glGetError. */
-    if (!gl_alignment(alignment) || !active_context)
+    if (!fgl_alignment(alignment) || !active_context)
         return;
     if (name == GL_UNPACK_ALIGNMENT)
         active_context->unpack = alignment;
@@ -592,15 +597,13 @@ static int pname_int_count(unsigned key) {
     return count;
 }
 
-static unsigned get_reply_blob(unsigned op, void *out, unsigned max) {
-    submit();
-    if (channel->failure && !channel->length)
-        return 0;
-    if (channel->length > max)
-        invalid(op);
-    if (channel->length && out)
-        memcpy(out, channel->reply, channel->length);
-    return channel->length;
+static unsigned get_words(unsigned op, void *out, unsigned max) {
+    struct fgl_reply reply = read_reply(op, FGL_WORDS, max);
+    if (reply.status == FGL_SKIPPED)
+        return UINT32_MAX;
+    if (reply.bytes)
+        memcpy(out, channel->reply, reply.bytes);
+    return reply.bytes / 4;
 }
 
 void glGetBooleanv(unsigned key, GLboolean *v) {
@@ -632,7 +635,7 @@ void glGetUniformfv(unsigned program, int location, GLfloat *v) {
     unsigned *a = record(OP_GetUniformfv, 0)->arg;
     a[0] = program;
     a[1] = location;
-    get_reply_blob(OP_GetUniformfv, v, GL_VECTOR * 4);
+    get_words(OP_GetUniformfv, v, GL_VECTOR);
 }
 
 void glGetUniformiv(unsigned program, int location, GLint *v) {
@@ -642,7 +645,7 @@ void glGetUniformiv(unsigned program, int location, GLint *v) {
     unsigned *a = record(OP_GetUniformiv, 0)->arg;
     a[0] = program;
     a[1] = location;
-    get_reply_blob(OP_GetUniformiv, v, GL_VECTOR * 4);
+    get_words(OP_GetUniformiv, v, GL_VECTOR);
 }
 
 void glGetVertexAttribfv(unsigned index, unsigned pname, GLfloat *v) {
@@ -705,11 +708,7 @@ void glGetFramebufferAttachmentParameteriv(unsigned target, unsigned attachment,
     a[0] = target;
     a[1] = attachment;
     a[2] = pname;
-    submit();
-    /* A GL error leaves the caller's output storage untouched. */
-    if (channel->length != 0 && channel->length != 4)
-        invalid(OP_GetFramebufferAttachmentParameteriv);
-    if (channel->length)
+    if (read_reply(OP_GetFramebufferAttachmentParameteriv, FGL_OPTIONAL_WORD, 4).bytes)
         memcpy(params, channel->reply, 4);
 }
 
@@ -741,29 +740,17 @@ static void active_info(unsigned op, unsigned program, unsigned index, int bufsi
     a[0] = program;
     a[1] = index;
     a[2] = (unsigned)bufsize;
-    submit();
-    if (channel->failure && !channel->length)
+    struct fgl_reply reply = read_reply(op, FGL_ACTIVE, bufsize);
+    if (reply.status == FGL_SKIPPED)
         return;
-    if (channel->length < 13 || channel->length > 12 + 4096)
-        invalid(op);
-    int len = 0, sz = 0;
-    unsigned ty = 0;
-    memcpy(&len, channel->reply, 4);
-    memcpy(&sz, channel->reply + 4, 4);
-    memcpy(&ty, channel->reply + 8, 4);
-    if (len < 0 || len >= 4096 || channel->length != (unsigned)(12 + len + 1))
-        invalid(op);
     if (length)
-        *length = len;
+        *length = reply.bytes;
     if (size)
-        *size = sz;
+        *size = reply.size;
     if (type)
-        *type = ty;
-    if (bufsize) {
-        unsigned take = (unsigned)len < (unsigned)(bufsize - 1) ? (unsigned)len : (unsigned)(bufsize - 1);
-        memcpy(name, channel->reply + 12, take);
-        name[take] = 0;
-    }
+        *type = reply.type;
+    if (bufsize)
+        memcpy(name, channel->reply + 12, reply.bytes + 1);
 }
 
 void glGetActiveUniform(unsigned program, unsigned index, int bufsize, int *length,
@@ -785,15 +772,9 @@ void glGetAttachedShaders(unsigned program, int maxcount, int *count, unsigned *
     unsigned *a = record(OP_GetAttachedShaders, 0)->arg;
     a[0] = program;
     a[1] = (unsigned)maxcount;
-    submit();
-    if (channel->failure && !channel->length)
-        return;
-    if (channel->length > (unsigned)maxcount * 4 || channel->length % 4)
-        invalid(OP_GetAttachedShaders);
-    if (count)
-        *count = (int)(channel->length / 4);
-    if (channel->length)
-        memcpy(shaders, channel->reply, channel->length);
+    unsigned n = get_words(OP_GetAttachedShaders, shaders, maxcount);
+    if (count && n != UINT32_MAX)
+        *count = n;
 }
 
 void glGetShaderPrecisionFormat(unsigned shadertype, unsigned precisiontype,
@@ -802,13 +783,11 @@ void glGetShaderPrecisionFormat(unsigned shadertype, unsigned precisiontype,
     unsigned *a = record(OP_GetShaderPrecisionFormat, 0)->arg;
     a[0] = shadertype;
     a[1] = precisiontype;
-    submit();
-    if (channel->failure && !channel->length)
-        return;
-    if (channel->length != 12)
-        invalid(OP_GetShaderPrecisionFormat);
     int values[3];
-    memcpy(values, channel->reply, sizeof values);
+    const unsigned char *reply = checked_reply(OP_GetShaderPrecisionFormat, values, sizeof values);
+    if (!reply)
+        return;
+    memcpy(values, reply, sizeof values);
     if (range) {
         range[0] = values[0];
         range[1] = values[1];
@@ -837,16 +816,15 @@ void glCompressedTexSubImage2D(unsigned target, int level, int xoffset, int yoff
 void glShaderBinary(int n, const unsigned *shaders, unsigned binaryformat,
                     const void *binary, int length) {
     GL_GUARD;
-    if (n < 0 || n > GL_VECTOR || length < 0 || !binary || (n && !shaders))
+    if (!binary || (n && !shaders))
         invalid(OP_ShaderBinary);
-    unsigned bytes = (unsigned)n * 4 + (unsigned)length;
+    unsigned bytes = vector_bytes(OP_ShaderBinary, n, 1, length);
     struct gl_packet *p = record(OP_ShaderBinary, bytes);
-    if (bytes > GL_BATCH - sizeof *p)
-        invalid(OP_ShaderBinary);
     p->arg[0] = n;
     p->arg[1] = binaryformat;
     p->arg[2] = length;
-    memcpy(p + 1, shaders, n * 4);
+    if (n)
+        memcpy(p + 1, shaders, n * 4);
     memcpy((char *)(p + 1) + n * 4, binary, length);
 }
 
@@ -952,35 +930,29 @@ void glBufferSubData(unsigned target, GLintptr offset, GLsizeiptr n, const void 
 
 void glShaderSource(unsigned shader, int n, const char *const *strings, const int *lengths) {
     GL_GUARD;
-    if ((unsigned)n > 512)
-        invalid(OP_ShaderSource);
     char source[GL_VECTOR];
-    unsigned size = 0;
-    for (int i = 0; i < n; ++i) {
-        unsigned len = lengths && lengths[i] >= 0 ? (unsigned)lengths[i] : strlen(strings[i]);
-        if (len >= sizeof source - size)
-            invalid(OP_ShaderSource);
-        memcpy(source + size, strings[i], len);
-        size += len;
-    }
-    source[size] = 0;
+    unsigned bytes = fgl_shader_source(n, strings, lengths, source);
+    if (!bytes)
+        invalid(OP_ShaderSource);
     /* The PVR compiler accepted a function and uniform both called
      * wave. Keep the uniform ABI and rename just the two function tokens. */
     if (getenv("FAJITA_MPI") && strstr(source, "void wave(void)") && strstr(source, "waveHeigth"))
         for (char *p = source; (p = strstr(p, "wave(")); p += 5)
             *p = 'W';
-    send_data(OP_ShaderSource, size + 1, source)->arg[0] = shader;
+    send_data(OP_ShaderSource, bytes, source)->arg[0] = shader;
 }
 
-static unsigned *location(unsigned op, unsigned program, const char *name) {
-    unsigned *a = send_data(op, strlen(name) + 1, name)->arg;
+static unsigned *location(unsigned op, unsigned program, const char *name, unsigned bytes) {
+    if (!bytes)
+        invalid(op);
+    unsigned *a = send_data(op, bytes, name)->arg;
     a[0] = program;
     return a;
 }
 
 void glBindAttribLocation(unsigned program, unsigned index, const char *name) {
     GL_GUARD;
-    location(OP_BindAttribLocation, program, name)[1] = index;
+    location(OP_BindAttribLocation, program, name, fgl_string_bytes(name, GL_VECTOR))[1] = index;
 }
 
 static int shader_location(unsigned op, unsigned program, const char *name) {
@@ -994,16 +966,17 @@ static int shader_location(unsigned op, unsigned program, const char *name) {
         if (!entry->op && !slot)
             slot = entry;
     }
-    location(op, program, name);
+    unsigned bytes = fgl_string_bytes(name, GL_VECTOR);
+    location(op, program, name, bytes);
     int value = (int)submit();
     if (channel->failure)
         return -1;
-    if (value >= 0 && slot && strlen(name) < sizeof slot->name) {
+    if (value >= 0 && slot && bytes <= sizeof slot->name) {
         slot->group = gid;
         slot->op = op;
         slot->program = program;
         slot->value = value;
-        strcpy(slot->name, name);
+        memcpy(slot->name, name, bytes);
     }
     return value;
 }
@@ -1031,7 +1004,7 @@ static struct gl_packet *texture_packet(unsigned target, int level, int internal
  * Preserve the original alpha and expand 24-bit XRGB to opaque RGBA. */
 void native_pixels(const uint32_t *pixels, unsigned w, unsigned h, int opaque) {
     GL_GUARD;
-    int size = gl_pitch_size(w, h, GL_RGBA, GL_UNSIGNED_BYTE, 4);
+    int size = fgl_rows(w, h, GL_RGBA, GL_UNSIGNED_BYTE, 4).bytes;
     if (size <= 0)
         invalid(OP_TexImage2D);
     /* X uses tightly packed 32-bit pixels. Preserve the EGL pixmap's
@@ -1041,7 +1014,8 @@ void native_pixels(const uint32_t *pixels, unsigned w, unsigned h, int opaque) {
         glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
     struct gl_packet *p = texture_packet(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0,
                                          GL_RGBA, GL_UNSIGNED_BYTE, size);
-    texture_rows((uint32_t *)(p + 1), pixels, w, h, opaque);
+    if (!fgl_texture((uint32_t *)(p + 1), pixels, w, h, opaque))
+        invalid(OP_TexImage2D);
     if (realign)
         glPixelStorei(GL_UNPACK_ALIGNMENT, 8);
 }
@@ -1053,26 +1027,26 @@ void glTexImage2D(unsigned target, int level, int internal, int w, int h, int bo
         format == GL_RGBA && type == GL_UNSIGNED_BYTE && !data &&
         unbinding_pixmap() && retain_window_image())
         return;
-    struct gl_pixel_rows rows = {0};
+    struct fgl_rows rows = {0};
     if (data)
-        rows = gl_pixel_rows(w, h, format, type, active_context ? active_context->unpack : 4);
+        rows = fgl_rows(w, h, format, type, active_context ? active_context->unpack : 4);
     if (!upload_fits(OP_TexImage2D, rows.bytes))
         return;
     pixmap_replace(target);
     struct gl_packet *p = texture_packet(target, level, internal, w, h, border, format, type, rows.bytes);
-    gl_copy_pixels((unsigned char *)(p + 1), data, rows);
+    fgl_copy_pixels((unsigned char *)(p + 1), data, rows);
 }
 
 void glTexSubImage2D(unsigned target, int level, int x, int y, int w, int h,
                      unsigned format, unsigned type, const void *data) {
     GL_GUARD;
-    struct gl_pixel_rows rows = gl_pixel_rows(w, h, format, type, active_context ? active_context->unpack : 4);
+    struct fgl_rows rows = fgl_rows(w, h, format, type, active_context ? active_context->unpack : 4);
     if (!upload_fits(OP_TexSubImage2D, rows.bytes))
         return;
     if (rows.bytes && !data)
         invalid(OP_TexSubImage2D);
     struct gl_packet *p = record(OP_TexSubImage2D, rows.bytes);
-    gl_copy_pixels((unsigned char *)(p + 1), data, rows);
+    fgl_copy_pixels((unsigned char *)(p + 1), data, rows);
     unsigned *a = p->arg;
     a[0] = target; a[1] = level; a[2] = x; a[3] = y; a[4] = w;
     a[5] = h; a[6] = format; a[7] = type;
@@ -1091,7 +1065,7 @@ void glCompressedTexImage2D(unsigned target, int level, unsigned internal, int w
 
 void glReadPixels(int x, int y, int w, int h, unsigned format, unsigned type, void *out) {
     GL_GUARD;
-    struct gl_pixel_rows rows = gl_pixel_rows(w, h, format, type, active_context ? active_context->pack : 4);
+    struct fgl_rows rows = fgl_rows(w, h, format, type, active_context ? active_context->pack : 4);
     if (rows.bytes < 0)
         invalid(OP_ReadPixels);
     if (rows.bytes > GL_BYTES) {
@@ -1102,24 +1076,23 @@ void glReadPixels(int x, int y, int w, int h, unsigned format, unsigned type, vo
     a[0] = x; a[1] = y; a[2] = w; a[3] = h; a[4] = format; a[5] = type;
     const unsigned char *reply = checked_reply(OP_ReadPixels, out, rows.bytes);
     if (reply)
-        gl_copy_pixels(out, reply, rows);
+        fgl_copy_pixels(out, reply, rows);
 }
 
 static void get_info(unsigned op, unsigned id, int n, int *length, char *out) {
     unsigned *a = record(op, 0)->arg;
     a[0] = id;
     a[1] = n;
-    submit();
-    if (channel->failure && !channel->length)
+    struct fgl_reply reply = read_reply(op, FGL_LOG, n);
+    if (reply.status == FGL_SKIPPED)
         return;
-    if (channel->length > (unsigned)n)
+    if (n > 0 && !out)
         invalid(op);
     if (length)
-        *length = channel->length;
+        *length = reply.bytes;
     if (n > 0) {
-        memcpy(out, channel->reply, channel->length);
-        if (channel->length < (unsigned)n)
-            out[channel->length] = 0;
+        memcpy(out, channel->reply, reply.bytes);
+        out[reply.bytes] = 0;
     }
 }
 
@@ -1181,10 +1154,7 @@ const GLubyte *glGetString(unsigned key) {
         return NULL;
     if (!string_cache[i]) {
         record(OP_GetString, 0)->arg[0] = key;
-        submit();
-        if (channel->failure && !channel->length)
-            return NULL;
-        if (!channel->length || channel->length > GL_VECTOR || channel->reply[channel->length - 1])
+        if (read_reply(OP_GetString, FGL_STRING, GL_VECTOR).status == FGL_SKIPPED)
             return NULL;
         if (key == GL_EXTENSIONS) {
             /* Only expose extensions usable without extra entry points. */

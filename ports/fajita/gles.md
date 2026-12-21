@@ -26,7 +26,7 @@ The first three Rust batches reduced accepted boots from 32 to 27 to 23. Summed 
 
 During the seven Rust stages, the same 15 diagnostics took 1,490, 1,150, 874, 876, 877, 872 and 873 device seconds. All used the same 7.3.9 kernel, device tree and PR1.3 filesystem. The six groups used in stage seven saved nine boots and 10 min 17 s (41.4%) against the individual runs. AppGL checks pixel transfers, image lifetimes, uniform allocation failures, thread exit and draw/read rollback in one boot.
 
-Stages eight to ten cover the [scanout queue](scanout.md), [touch input](scanout.md#touch-input) and [lock and standby](scanout.md#lock-and-standby) in the separate display bridge. Stage eleven returns to the GLES worker for [protocol checks](#gles-protocol-checks). Stage twelve moves [EGL ownership](#arm32-egl-ownership) into the two ARM32 adapters. Stage thirteen covers [ARM32 buffer and draw state](#arm32-gles-buffers-and-draws). The table counts worker tests only.
+Stages eight to ten cover the [scanout queue](scanout.md), [touch input](scanout.md#touch-input) and [lock and standby](scanout.md#lock-and-standby) in the separate display bridge. Stage eleven returns to the GLES worker for [protocol checks](#gles-protocol-checks). Stage twelve moves [EGL ownership](#arm32-egl-ownership) into the two ARM32 adapters. Stage thirteen covers [ARM32 buffer and draw state](#arm32-gles-buffers-and-draws). Stage fourteen covers [ARM32 GLES transfers](#arm32-gles-transfers). The table counts worker tests only.
 
 ## ARM32 EGL ownership
 
@@ -45,6 +45,12 @@ Both [GLES adapters](gles-client.c) link the same [private interface](gles_array
 * [Draws](egl/draw.rs) use the first vertex and count or scan byte and little-endian short indices. A bound element buffer supplies its own bytes, including at odd offsets. The client sends the maximum index plus one. The ARM64 worker independently checks the draw against its own storage.
 
 The [model tests](egl/array_tests.rs) cover name reuse, allocation failures, pointer lifetime, stride arithmetic and both index sources. The [C test](tests/gles_arrays.c) checks callback arguments, record limits and packet words.
+
+## ARM32 GLES transfers
+
+Both adapters use the same [transfer interface](gles_transfer.h). The [packet code](egl/packet.rs) reserves a 48-byte header and rounds each payload up to a four-byte boundary inside the 8 MiB batch. It bounds vector sizes and shader strings before copying. Padding never counts as payload.
+
+The [reply decoder](egl/reply.rs) checks the acknowledged byte count against the destination capacity. A name includes a terminator on the wire, a log omits it and a word array contains only whole words. An empty error reply leaves query storage intact. The [pixel code](egl/pixels.rs) copies active bytes only, with no padding after the last row. X pixmap uploads exchange red and blue, preserving premultiplied alpha for translucent sources. The [C tests](tests/gles_transfer.c) compare record placement and pixel layout with the previous [C implementation](tests/gles_layout.h).
 
 ## GLES protocol checks
 
@@ -65,7 +71,7 @@ P=ports/fajita
 python3.12 -B "$P/check_gles.py"
 ```
 
-This runs the [Rust tests](gles/tests.rs), [C ABI tests](tests/gles_objects.c), GLES wire and pixel tests, AppGL checks, 7.3.9 scanout tests, Desktop replay checks, cache and pairing tests, and parallel builds of the two ARM64 libraries and the ARMv7 library. Use `--egl` for the [EGL](egl/tests.rs) and [GLES](egl/array_tests.rs) client models, both C interfaces, adapter link cache, AppGL receipts and ARMv7 build. Use `--touch` for the [touch input tests](scanout.md#touch-input) alone or `--scanout` for the queue, C integration and trace checks. The cache test needs Clang and LLD. If `ld.lld` is missing from PATH, this test group also looks for the LLD driver bundled with the selected Rust compiler. Image builds still use the configured cross toolchain. The [MCE touch stream test](linux739.md#mce-touch-activity) uses pkg-config and host GLib development files. Skips appear in the summary. Use this during editing without firmware, a display or the phone. After staging the intended files, add `--index` to run the [source check](../../README.md#check-the-source-offline) once the tests pass. The tests use the working tree. The source check reads the index. Shared rendering changes still need L4 hardware acceptance.
+This runs the [Rust tests](gles/tests.rs), [C ABI tests](tests/gles_objects.c), GLES wire and pixel tests, AppGL checks, 7.3.9 scanout tests, Desktop replay checks, cache and pairing tests, and parallel builds of the two ARM64 libraries and the ARMv7 library. Use `--egl` for the [EGL](egl/tests.rs) and [GLES](egl/array_tests.rs) client models, their C interfaces, adapter link cache, AppGL receipts and ARMv7 build. Use `--touch` for the [touch input tests](scanout.md#touch-input) alone or `--scanout` for the queue, C integration and trace checks. The cache test needs Clang and LLD. If `ld.lld` is missing from PATH, this test group also looks for the LLD driver bundled with the selected Rust compiler. Image builds still use the configured cross toolchain. The [MCE touch stream test](linux739.md#mce-touch-activity) uses pkg-config and host GLib development files. Skips appear in the summary. Use this during editing without firmware, a display or the phone. After staging the intended files, add `--index` to run the [source check](../../README.md#check-the-source-offline) once the tests pass. The tests use the working tree. The source check reads the index. Shared rendering changes still need L4 hardware acceptance.
 
 For the broader 7.3.9 check, include the app and system service tests, Motion, native helpers, image inputs, transport and replay verification. This includes the quick set once. Both modes exercise the [input deadlines](ime_deadline.h) with simulated scanout timing. The [Xvfb check](README.md#validation) additionally exercises real X11 notifications. After staging, run the following command.
 
@@ -325,6 +331,23 @@ On an ARM64 Mac, three runs per mode with the same inputs gave these median wall
 One 7.3.9 AppGL build took 45.03 s with an empty private cache. Another took 19.46 s with that cache, including a fresh Rust archive. Checking the two images against the original filesystem and shaders took a further 6.31 and 7.22 s respectively. The AppGL worker grew from 84,344 to 102,208 bytes with the same four dynamic dependencies. A regular Desktop worker is 98,448 bytes and contains no AppGL fault points.
 
 ## Paired 7.3.9 observations
+
+### Stage fourteen ARM32 GLES transfers on 22 December 2026
+
+AppGL and Motion each ran the same 246,008 simulated commands through the ARM32 adapters at `6d40d39` and this revision. Both versions agreed on headers, payloads, batch boundaries and results for 74,402 queries per configuration. Tests covered all payload lengths up to 8 MiB, row alignment, names and multipart shaders. The worker and client agreed on 876,557 reply length boundaries. Replaying 50 previous frames gave identical bytes for 1,600 row layouts and 100 X pixmap conversions.
+
+The 99 focused host tests included 28 client and 57 worker Rust tests as one entry each. The client tests passed with overflow checks at optimization levels 0 and 3. The C interfaces and X11 checks passed with address and undefined behavior sanitizers. Both adapters kept their exported symbols and shared library dependencies. Each ARM64 worker matched its previous binary exactly.
+
+The first Motion run failed after 193 seconds with 43 images. It missed the third menu dismissal sample (`menu_late`). The menu and return views matched the other dismissals below the status bar. The trace does not record each menu row, so the cause is unresolved. A fresh image with the same driver binaries passed all 44 images, including the five menu samples. Only passing runs appear below.
+
+| Run | Device seconds | Images | Readbacks | Flips | Home fps | Home P95 interval / age |
+|---|---:|---:|---:|---:|---:|---:|
+| AppGL | 92 | 6 | 10 | 769 | 59.87 | 18 / 18 ms |
+| Motion | 193 | 44 | 49 | 1,516 | 58.77 | 19 / 16 ms |
+
+[AppGL](tests/appgl.c) passed four protocol queries, two error recovery cases and two uniform allocation failures. The main application worker completed 75 draws with zero errors. All 392,640 pixels below the status bar matched the previous capture and pinned reference. Motion checked 180 Home pan pages, 10 inward and 11 outward pinch pages. The five switcher views matched the previous capture below the status bar outside the existing clock masks. Six edge drags covered 236 pages and 56 checked samples. Lock drag P95 interval and age were 24 and 20 ms.
+
+The two passing 7.3.9 RAM runs also passed independent offline checks. Original mcompositor loaded Nokia Swipe, FD630 presentation stayed synchronous and A/B did not change. These results cover AppGL and Motion only. Full L4 acceptance and hands-on checks remain open.
 
 ### Stage thirteen ARM32 GLES buffers and draws on 22 December 2026
 

@@ -3,6 +3,7 @@
  * Xorg tracks writes to its own window backing. All other pixmaps may
  * have shared writers that do not issue X requests. Check their live
  * bytes on first use in each frame, even without an XDamage event. */
+#include "gles_transfer.h"
 extern unsigned texture_image_create(unsigned, unsigned, unsigned, unsigned, unsigned *);
 extern void texture_image_target(unsigned);
 extern int texture_image_destroy(unsigned);
@@ -244,7 +245,7 @@ EGLImageKHR eglCreateImageKHR(EGLDisplay d, EGLContext ctx, EGLenum target,
     int found = XGetGeometry(display, pixmap, &root, &x, &y, &w, &h, &border, &depth);
     /* The transfer has its own bound. A pixmap need not fit in the
      * swap surface, for example while rotating an application. */
-    if (!found || !w || !h || w > 4096 || h > 4096 || !gl_record_size(w*h*4) ||
+    if (!found || !w || !h || w > 4096 || h > 4096 || !fgl_record(0, w*h*4).end ||
         (depth != 24 && depth != 32)) {
         fprintf(stderr, "EGL geometry=%d id=%lu size=%ux%u depth=%u\n", found, (unsigned long)pixmap, w, h, depth);
         fprintf(stderr, "EGL invalid=201\n");

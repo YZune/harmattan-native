@@ -11,6 +11,9 @@ mod client;
 mod display;
 mod draw;
 mod images;
+mod packet;
+mod pixels;
+mod reply;
 #[cfg(not(test))]
 mod runtime;
 #[cfg(test)]

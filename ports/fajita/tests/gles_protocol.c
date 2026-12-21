@@ -3,6 +3,7 @@
 #include <assert.h>
 #include "gles_ops.h"
 #include "../gles_protocol.h"
+#include "gles_layout.h"
 
 static uint8_t data[GL_BATCH];
 

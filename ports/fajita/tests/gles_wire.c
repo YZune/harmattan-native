@@ -3,7 +3,7 @@
 #include <string.h>
 #include "../gles_channel.h"
 #include "../rotate.h"
-#include "../texture_rows.h"
+#include "gles_layout.h"
 #include "../compositor_log.h"
 #include "../motion_tag.h"
 #include <stdlib.h>

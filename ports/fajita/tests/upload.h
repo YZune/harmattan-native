@@ -2,7 +2,6 @@
  * Stub just the GL calls and EGL types to run without a host GPU. */
 #include "../gles_wire.h"
 #include "../egl_client.h"
-#include "../texture_rows.h"
 
 typedef unsigned GLenum, EGLenum;
 typedef int EGLBoolean, EGLint;
@@ -81,7 +80,7 @@ static void write_source(unsigned pixel) {
 void native_pixels(const uint32_t *data, unsigned width, unsigned height, int opaque) {
     assert(active_unit() == 2 || active_unit() == 3);
     unsigned corners[] = {data[0], data[width*height-1]}, rgba[2];
-    texture_rows(rgba, corners, 2, 1, opaque);
+    assert(fgl_texture(rgba, corners, 2, 1, opaque));
     first_pixel = rgba[0];
     last_pixel = rgba[1];
     ++copies;

@@ -6,8 +6,6 @@
 use super::vertices::Arrays;
 use alloc::vec::Vec;
 
-pub const BATCH: usize = 8 * 1024 * 1024;
-pub const HEADER: usize = 48;
 pub const ARRAY: u32 = 0x8892;
 pub const ELEMENT: u32 = 0x8893;
 

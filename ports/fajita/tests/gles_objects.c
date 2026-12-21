@@ -6,6 +6,7 @@
 #define PROBE_APPGL 1
 #include "../gles_objects.h"
 #include "../gles_wire.h"
+#include "gles_layout.h"
 #include "uniforms.h"
 
 static uint32_t A, B, C;
