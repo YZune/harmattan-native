@@ -6,7 +6,7 @@
 
 The 7.3.9 build covers the paired PR1.3 desktop, named RAM replays, Power and USB ROM rehearsals, read-only storage surveys and boot audits with optional `--userdata-check`, one-use rescue copies and `--install-plan` tools. A `--resident --standalone-a` candidate can target either `system_b` bank and use the paired Mac companion and MyDocs.
 
-The [completed RAM L4 checks](gles.md) cover the offline replays and the separate Power rehearsal. Storage surveys, rescue copies, maintenance operations and the resident upgrade each require their own device checks.
+The [completed RAM L4 checks](gles.md#full-ram-run-on-22-december-2026) cover the offline replays and the separate Power rehearsal. Storage surveys, rescue copies, maintenance operations and the resident upgrade each require their own device checks.
 
 The build selects the verified 7.3.9 bundle in order from `--linux-739 DIR`, `HARMATTAN_LINUX_739` and `PACKAGES/linux-739`. The manifest records only the source category (`argument`, `environment` or `packages`) and no private path. A missing or incomplete bundle stops the build early with an actionable error. There is no fallback to another kernel. Historical 6.16.7 images, manifests and package locks keep their original identity for read-only verification and are not 7.3.9 build inputs. Unmarked historical manifests remain 6.16.7, and explicitly marked manifests keep their recorded kernel identity. 7.3.9 forbids wireless, modem, USB-network, embedded, hot-kernel, live-session, alternate panel, clock-adapter and other unapproved diagnostics. It also rejects mixed legacy flags and `--hot-time`. The old auxiliary build and hosted trial tools are retired.
 
@@ -186,7 +186,7 @@ In a fresh [Rust worker replay](gles.md#paired-739-observations) the phone repor
 
 ## Device status
 
-For the current 7.3.9 RAM results, see the [Rust GLES replays](gles.md#paired-739-observations). The following records cover the earlier 7.3.9 bring-up with the C worker.
+The [full RAM run](gles.md#full-ram-run-on-22-december-2026) used `c56ea8a`. After the [resident upgrade](resident.md#observed-on-the-test-handset), `3dc147f` and `c7769dc` each rechecked the 23 archived captures offline. Fresh device tests covered Motion for the former, Feedback and Power for the latter. After returning to the installed 7.3.9 desktop, the operator confirmed display, touch, lock and wake, vibration and speaker output. See [order and recovery](resident.md#order-and-recovery) for the limits on rollback.
 
 ### Earlier C worker runs
 

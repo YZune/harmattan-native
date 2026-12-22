@@ -19,7 +19,7 @@ The [Mac companion](mac/README.md) adds separate USB data and touch interfaces o
 - The RAM desktop currently mutes the [startup melody](services.md#startup-audio) by default. Add `--startup-sound` when building to hear it. Media volume and resident builds are unchanged.
 - Set a RAM session length of 120 to 1800 seconds. Settings, notes, calendar data and input history last only for that session.
 - On Home, press Power briefly to lock and press again to wake. Double-tapping the standby clock also shows the full [lock screen](retail-ui.md). Swipe inward from the edge to unlock. The lock has no authentication. On the unlocked desktop, holding Power triggers PR1.3 shutdown after 1.5 seconds. A temporary boot shows the original sequence and returns to fastboot. Keep USB connected.
-- The system takes one host UTC sample before transfer and uses the Shanghai time zone. Transfer and startup introduce a small delay. A ContextKit provider publishes live gauge readings. The original sysuid uses the PR1.3 DSME heartbeat service. Calls, camera, suspend and full background services remain outside this port. Alarm wakeup, sync and other applications are unverified.
+- A RAM boot takes one host UTC sample before transfer and uses the Shanghai time zone. Transfer and startup introduce a small delay. A ContextKit provider publishes live gauge readings. The original sysuid uses the PR1.3 DSME heartbeat service. Calls, camera, suspend and full background services remain outside this port. The [Sync replay](services.md#synchronization) checks the empty page. Data synchronization and alarm wakeup remain unverified.
 
 The [PR1.3 compositor](mcompositor.md) and Nokia Swipe own these interactions in every desktop session.
 
@@ -33,9 +33,9 @@ PR1.3 Xorg runs locally at 854 × 480. The original window manager owns XComposi
 
 ## Physical display
 
-The tested interactive build uses the [Samsung AMS641RW driver from Linux v6.19](https://github.com/torvalds/linux/blob/v6.19/drivers/gpu/drm/panel/panel-samsung-s6e3fc2x01.c). [The adaptation](ams641rw.py) keeps its reset, DSI command sequence, delays, supplies and display timing. It gives the module a distinct driver name, limits probe to the 6T, counts successful prepare and enable calls and restores the DSI link flags even if a brightness update fails. The temporary device tree selects only `samsung,s6e3fc2x01-ams641rw` for the internal panel. Including the generic fallback would allow the older built-in driver to bind first. The verifier reverses this one property change and checks the entire original DTB digest. The kernel binary is unchanged.
+The [7.3.9 builder](build_linux739.py) takes the Samsung AMS641RW driver from the patched kernel tree and checks its digest against the pin for the [Linux v6.19 source](https://github.com/torvalds/linux/blob/v6.19/drivers/gpu/drm/panel/panel-samsung-s6e3fc2x01.c). [The adaptation](ams641rw.py) keeps its reset, DSI command sequence, delays, supplies and display timing. It gives the module a distinct driver name, limits probe to the 6T, counts successful prepare and enable calls and restores the DSI link flags even if a brightness update fails. The temporary device tree selects only `samsung,s6e3fc2x01-ams641rw` for the internal panel. The [7.3.9 configuration](kernel739/fajita.config) disables the in-tree panel driver. The verifier reverses the panel binding change and checks the entire original DTB digest. The kernel binary is unchanged.
 
-[Init](display.h) checks the bound driver, one successful prepare and enable, the display mode and active state. A setup failure ends the session early. This build skips the older framebuffer power cycle. After the first desktop frame, the [bridge](recovery.h) requests brightness 480 and 512 at least 350 ms and 1.9 s later and repaints both times. On the original desktop both volume keys belong to sysuid. Only the separate hardware diagnostic accepts a manual **Volume Up** refresh after startup. On the temporary desktop, unlock before holding Power for 1.5 seconds to start the shutdown preview. The session then returns to fastboot.
+[Init](display.h) checks the bound driver, one successful prepare and enable, the display mode and active state. A setup failure ends the session early. This build skips the older framebuffer power cycle. After the first desktop frame, the [bridge](recovery.h) requests brightness 480 and 512 at least 350 ms and 1.9 s later and repaints both times. On the original desktop both volume keys belong to sysuid. On the temporary desktop, unlock before holding Power for 1.5 seconds to start the shutdown preview. The session then returns to fastboot.
 
 The [previous driver](https://gitlab.com/sdm845-mainline/linux/-/blob/sdm845-6.16.7-r0/drivers/gpu/drm/panel/panel-samsung-s6e3fc2x01.c#L143-175) can inherit the bootloader state on first prepare. Even a successful off/on cycle and two manual refreshes left one test unit dark. Its [read-only DCS probe](panel-state/fajita_panel_state.c) reported active display mode and brightness changing between 480 and 512. The controller had no underrun or frame timeout. An earlier graphics-mode power cycle could also darken a working screen. These measurements and non-black framebuffer pixels cannot prove visible light.
 
@@ -96,7 +96,7 @@ Checks cover ELF dependencies, kernel modules, device tree, boot header, decompr
 
 ## Physical device precautions
 
-On the [installed A desktop](resident.md#development-after-installation), enter fastboot through Power. Use a private profile matching the **accepted** A state for subsequent RAM tests. Keep the original profiles with their captures.
+Before a command-line RAM test from the [installed desktop](resident.md#development-after-installation), quit the Mac companion and confirm **Power → Enter fastboot** on the phone. Keep USB connected. For automatic replays, leave the phone still, face up in a lit area with the sensors unobstructed. Use a private profile matching the accepted A/B state. Keep earlier profiles with their captures.
 
 Use only a previously unlocked, independently identified test handset with sufficient charge and a recovery plan. The product field `sdm845` alone cannot identify a 6T. Temporary boots can hang or affect boot metadata. During development a larger experimental image produced no report. A subsequent boot failed and the current slot appeared unbootable after re-entering the bootloader. The cause is undetermined. The current builder limits image size and uses XZ with ARM filtering and CRC32 for Chinese builds. Check both slots before and after each run. Stop and investigate changed flags without retrying in a loop.
 
@@ -111,9 +111,14 @@ python3 -B "$P/paired_boot.py" "$D/interactive" --profile "$PRIVATE_PROFILE" \
 
 For a temporary boot, replace `--check-phone` with `--boot`. For an offline interactive session, go straight to `--boot`. It runs the same device checks before transfer. The launcher checks the battery flag and an experimental range of 3750 to 4500 mV, observes USB disconnection, waits for the same handset and verifies the slot flags. Voltage alone cannot establish charge percentage. The launcher has no flash, wipe, slot selection or repair operations. macOS can request accessory approval for the status interface or fastboot. See [Apple's guidance](https://support.apple.com/en-us/102282).
 
-For [hardware tests](hardware.md) with one-use receipts, run `--check-phone` first to catch a missing phone or a state mismatch. `--boot` consumes the receipts before checking the phone for transfer, even if that check fails. Keep the required preflight and any on-device confirmation for the selected mode.
+For [named replays](gles.md#run-and-verify-one-paired-replay), `--replay-739` checks the phone before consuming the one-use request and again before transfer. For other one-use runs such as [Power](gles.md#separate-power-rehearsal) and [rescue copies](resident.md#evidence-before-installation), run `--check-phone` separately first. Once recorded, the request stays spent even if transfer or return checks fail.
 
-The paired receiver checks the image ID and the session UTC. The private `request.json` records the planned transfer before USB submission. After a full run, use `python3 -B "$P/verify.py" "$D/interactive" --capture "$D/status"` to check the bound driver, initialization counters, DCS replies, encoder progress, forced repaints, manual refreshes and input counters. Review any reported kernel errors. This leaves physical inspection as a separate check.
+The receiver matches the image ID and session UTC. Its private `request.json` records the planned transfer before USB submission. After the interactive session returns, verify the full capture, review any kernel errors and confirm the physical display separately.
+
+```sh
+python3.12 -B "$P/verify.py" "$D/interactive" --rootfs "$D/retail/retail-rootfs.ext4" \
+  --check-shader --capture "$D/status" --require-hardware
+```
 
 ## Validation
 
@@ -157,25 +162,27 @@ installation and before formal delivery, also run the full regression. An
 already-passed full-regression result stays retained as evidence for its
 own builds.
 
-When reusing device evidence:
+Preserve builds and captures by default. If the user explicitly requests cleanup, inventory the affected builds and explain any loss of verification or recovery coverage first. Protect the installed system and companion, their survey, backup and recovery materials, and the last complete regression set. Keep manifests, receipts, captures and failure reports. A record without the matching image and payload can support analysis but cannot establish full image verification or recovery.
+
+Reuse device evidence only within its verified scope.
 
 1. Keep every formally accepted device result and never overwrite the original capture.
 2. When the relevant runtime binaries, input resources, configuration, capture logic and test scenario are unchanged, the latest checker may revalidate an existing device capture.
 3. Before reuse, compare build identity, file hashes, run parameters and capture integrity; a build number alone is not enough.
 4. When runtime behaviour, capture logic or a related binary changed, rerun the affected device acceptance.
 5. An existing capture cannot substitute for the device verification required by a new feature, changed behaviour or new runtime path.
-6. Every functional change still needs its corresponding device acceptance before commit.
+6. Complete the required device checks before committing a functional change. If the user explicitly asks for an interim commit after targeted passes, record the revision, checks run and outstanding regression scope. Full acceptance remains pending until the frozen candidate passes all required checks.
 7. Keep every failure record. Investigate repeated anomalies to their root cause and never retain only successful samples.
 8. Prefer offline replays and focused diagnostics for debugging. Formal acceptance still follows the same rules.
 9. State the validation level, affected scope, checks rerun and evidence reused every time so the coverage stays traceable.
 
-The 203 ms keyboard-composite fix changes only
-[desktop_replay.py](desktop_replay.py) and its host tests, so it is **L1**:
+**Historical L1 example.** The 203 ms keyboard-composite fix changed only
+[desktop_replay.py](desktop_replay.py) and its host tests. The plan was to
 reproduce the counterexample, fix the checker and add the positive and
 negative tests, revalidate `v420`, `v435`, `v452`–`v455` and `v520`–`v523`
 with the latest checker, then run four consecutive complete Desktop device
 replays with 40 images, 45 readbacks and all eight fixed keyboard samples.
 The earlier AppGL, Drive, Maps, Video, Office, Mail, Search, Motion and
-Power device results remain valid and are not rerun as the 33-entry matrix.
+Power results could be retained without rerunning all 33 groups used at the time.
 If the investigation finds that runtime code or capture logic must change,
 the level rises according to the actual affected scope.

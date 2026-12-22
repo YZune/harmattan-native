@@ -17,7 +17,7 @@ For a **resident desktop**, boot normally, open the paired app and connect USB. 
 
 ## Building locally
 
-From the repository root, prepare original inputs, panel modules, tools and the hardware pack per the [build instructions](../README.md#offline-build). Use macOS 14 or newer, Xcode with Swift 6, Python 3.12+ and a verified fastboot executable. Use the [hardware build function](../hardware.md) and fresh private directories. This mode requires the paired Chinese offline interactive desktop. Keep it separate from replays, radio, storage diagnostics and live updates. Build the temporary desktop first.
+From the repository root, prepare original inputs, the verified 7.3.9 kernel bundle, tools and the hardware pack per the [build instructions](../README.md#offline-build). Use macOS 14 or newer, Xcode with Swift 6, Python 3.12+ and a verified fastboot executable. Use the [hardware build function](../hardware.md) and fresh private directories. This mode requires the paired Chinese offline interactive desktop. Build replays and storage surveys separately. Build the temporary desktop first.
 
 ```sh
 umask 077

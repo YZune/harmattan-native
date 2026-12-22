@@ -2,7 +2,7 @@
 
 [English](desktop.md) · [构建和配对](README.zh-CN.md) · [设置和锁屏](retail-ui.zh-CN.md) · [硬件增强](hardware.zh-CN.md)
 
-使用 `--mcompositor PREFIX` 构建离线桌面。数据保存在 RAM 中，重启即清除本地改动。
+使用 `--mcompositor PREFIX` 构建离线桌面。设置和应用数据库保存在 RAM 中。临时会话的 MyDocs 在重启后清空。启用了[持久化的常驻桌面](resident.zh-CN.md#mydocs-持久化)可跨重启保留 MyDocs 文件。
 
 [原版合成器](mcompositor.zh-CN.md)在所有桌面会话中加载诺基亚 Swipe，常驻和性能监测也使用同一路径。
 

@@ -168,7 +168,7 @@ AppGL 会注入工作进程故障，Feedback 需要额外硬件输入，密度�
 
 ## 构建一份 7.3.9 RAM 镜像
 
-使用 [7.3.9 构建说明](linux739.zh-CN.md#离线复现)中已核验的内核包和私有输入。每轮将 `RUN` 设为新目录，私有缓存放在独立目录。构建按 `--linux-739 DIR`、`HARMATTAN_LINUX_739`、`PACKAGES/linux-739` 的顺序选择默认的 7.3.9 内核包，下例显式指定。按场景构建会使用原版中文桌面、150 秒会话和并行 XZ，并拒绝冲突的回放参数。以下以 AppGL 专项为例。运行合并专项时，将下文的 `CASE=appgl` 改为对应场景名，例如 `CASE=navigation`。
+使用 [7.3.9 构建说明](linux739.zh-CN.md#离线复现)中已核验的内核包和私有输入。每轮将 `RUN` 设为新目录，私有缓存放在独立目录。构建按 `--linux-739 DIR`、`HARMATTAN_LINUX_739`、`PACKAGES/linux-739` 的顺序选择默认的 7.3.9 内核包，下例显式指定。按场景构建会使用原版中文桌面、150 秒会话和并行 XZ，并拒绝冲突的回放参数。以下以 AppGL 专项为例。运行合并专项时，将下文的 `CASE=appgl` 改为对应场景名，例如 `CASE=navigation_comms` 可依次检查地图、驾驶、电话和邮件。
 
 ```sh
 CASE=appgl
@@ -205,7 +205,7 @@ python3.12 -B "$P/paired_boot.py" "$RUN" --profile "$PROFILE" --fastboot "$FASTB
 
 22 轮命名回放之外，Power 单独使用 [USB 系统包演练](resident.zh-CN.md#安装前的证据)。构建新的 7.3.9 RAM 镜像时沿用同一内核和输入，去掉 `--replay-739 "$CASE"` 和 `--build-cache "$D/build-cache"`，加入 `--chinese --parallel-xz --session-seconds 150 --resident --rehearse-rom --power-check`。系统包经 USB 传入，只在 RAM 中使用。私有配对配置还要锁定该包的摘要。
 
-先核验镜像并单独检查手机，再发出一次性启动请求。确认配对手机返回后，完整核验采集记录。三个预览都不会执行电源操作。
+先核验镜像并单独检查手机，再发出一次性启动请求。确认配对手机返回后，完整核验采集记录。三个预览都不会执行电源操作。Power 使用常驻演练模式，[构建器](build.py)在此模式下关闭 `UI_TRACE`，本轮不会生成 `trace.bin`。按 Power 采集记录核对菜单预览、锁屏长按和关机流程。
 
 ```sh
 python3.12 -B "$P/verify.py" "$RUN" --rootfs "$ROOTFS" --check-shader &&
@@ -343,6 +343,12 @@ python3.12 -B "$P/verify.py" "$RUN" --rootfs "$ROOTFS" --check-shader \
 7.3.9 AppGL 镜像在私有缓存为空时构建用时 45.03 秒，复用这份缓存再构建用时 19.46 秒，两次都重新编译 Rust 归档。核对原始文件系统和着色器分别另用 6.31 和 7.22 秒。AppGL 工作进程由 84,344 字节增至 102,208 字节，动态依赖仍为原有四项。普通 Desktop 工作进程为 98,448 字节，不含 AppGL 故障注入点。
 
 ## 7.3.9 配对真机记录
+
+### 2026 年 12 月 22 日完整 RAM 验收
+
+配对 6T 在固定版本 `c56ea8a` 上通过全部 23 项自动验收。22 轮命名回放包含连续四轮 Desktop，独立 [Power 演练](#单独演练-power)通过三项菜单预览。23 次返回后的 A/B 状态均与启动前一致。回放确认 PR1.3 原版 `mcompositor` 在同一进程加载诺基亚 Swipe。此前 AppGL 报告中断和 Desktop 键盘采样间隔 8 毫秒的失败记录分别保留。
+
+本轮仅做 RAM 自动验收，未现场确认亮屏、真人触控、听感或振感。常驻安装、实体按键和 MyDocs 跨重启结果另见[测试机实测](resident.zh-CN.md#测试机实测)。
 
 ### 2026 年 12 月 22 日第十五阶段 ARM32 GLES 通道
 

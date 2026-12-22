@@ -18,12 +18,14 @@ Settings and application databases remain in RAM. Calls, camera and system suspe
 
 ## Check the source offline
 
-Run from the repository root with Python 3.12 or newer, Git, a host C compiler and Rust with its host standard library. These checks need no firmware, SDK, USB connection or running display server. The [GLES edit cycle](ports/fajita/gles.md) also compiles the ARM64 library for the Linux 7.3.9 RAM desktop.
+From the repository root, use Python 3.12 or newer, Git, a host C compiler and Rust with its host standard library. No firmware, SDK, USB connection or display server is needed. The [GLES checks](ports/fajita/gles.md#edit-and-check) also cross-compile ARM64 and ARMv7 libraries.
 
 ```sh
-python3 -B -m unittest discover -s ports/fajita/tests -p 'test_*.py' -v
-python3 -B scripts/check-public-tree.py
+python3.12 -B -m unittest discover -s ports/fajita/tests -p 'test_*.py' -v
+python3.12 -B scripts/check-public-tree.py
 ```
+
+Report skipped tests separately. The [build cache tests](ports/fajita/tests/test_build_cache.py) look for `clang`, `ld.lld` and `xz` on `PATH`. The [touch input](ports/fajita/tests/test_linux739.py) and [companion](ports/fajita/tests/test_companion.py) GLib tests need `pkg-config` and GLib development files. The [recovery model](ports/fajita/tests/test_rom.py) needs SQLite serialization support. For the companion Zstandard test, use Python 3.14 or newer with `compression.zstd`.
 
 For a build, first [identify the inputs](docs/guest-inputs.md), then follow the [port guide](ports/fajita/README.md). It covers the pinned panel driver, the optional X11 tests, image verification, pairing and the limits of the physical display tests. The paired launcher defaults to an offline check.
 

@@ -168,7 +168,7 @@ The two groups captured 32 images. All 51 original observations mapped to the ex
 
 ## Build one 7.3.9 RAM image
 
-Use the verified bundle and private inputs from the [7.3.9 build](linux739.md#reproduce-offline). Set `RUN` to a new directory for each run. Keep the private cache separate. The build selects the default 7.3.9 bundle in order from `--linux-739 DIR`, `HARMATTAN_LINUX_739` and `PACKAGES/linux-739`. The example passes it explicitly. The case selector selects the original Chinese desktop, a 150-second session and parallel XZ, and rejects conflicting replay modes. To run a group, replace `CASE=appgl` below with its case name, for example `CASE=navigation`.
+Use the verified bundle and private inputs from the [7.3.9 build](linux739.md#reproduce-offline). Set `RUN` to a new directory for each run. Keep the private cache separate. The build selects the default 7.3.9 bundle in order from `--linux-739 DIR`, `HARMATTAN_LINUX_739` and `PACKAGES/linux-739`. The example passes it explicitly. The case selector selects the original Chinese desktop, a 150-second session and parallel XZ, and rejects conflicting replay modes. To run a group, replace `CASE=appgl` below with its case name, for example `CASE=navigation_comms` for Maps, Drive, Phone and Mail.
 
 ```sh
 CASE=appgl
@@ -205,7 +205,7 @@ Only the private EGLImage test pair restarts. It runs the current worker, the re
 
 Power uses the [USB system package rehearsal](resident.md#evidence-before-installation) in addition to the 22 named replays. For a fresh 7.3.9 RAM build, keep the same kernel and inputs, omit `--replay-739 "$CASE"` and `--build-cache "$D/build-cache"`, and add `--chinese --parallel-xz --session-seconds 150 --resident --rehearse-rom --power-check`. The package comes from USB and stays in RAM. Include its digest in the private profile.
 
-Verify the image and check the phone separately before the one-use request. Check the full capture after the paired return. The three previews never execute a power command.
+Verify the image and check the phone separately before the one-use request. Check the full capture after the paired return. The three previews never execute a power command. Power runs in resident rehearsal mode, so [the builder](build.py) leaves `UI_TRACE` off. Expect no `trace.bin` for this run. Check the menu previews, locked hold and shutdown sequence in the Power capture.
 
 ```sh
 python3.12 -B "$P/verify.py" "$RUN" --rootfs "$ROOTFS" --check-shader &&
@@ -343,6 +343,12 @@ On an ARM64 Mac, three runs per mode with the same inputs gave these median wall
 One 7.3.9 AppGL build took 45.03 s with an empty private cache. Another took 19.46 s with that cache, including a fresh Rust archive. Checking the two images against the original filesystem and shaders took a further 6.31 and 7.22 s respectively. The AppGL worker grew from 84,344 to 102,208 bytes with the same four dynamic dependencies. A regular Desktop worker is 98,448 bytes and contains no AppGL fault points.
 
 ## Paired 7.3.9 observations
+
+### Full RAM run on 22 December 2026
+
+The frozen `c56ea8a` build passed 23 of 23 automated checks on the paired 6T. The 22 named replays included four consecutive Desktop passes. The separate [Power rehearsal](#separate-power-rehearsal) passed all three previews. All 23 returns matched the original A/B state. The replays confirmed PR1.3 `mcompositor` and Nokia Swipe in the same process. The earlier AppGL report interruption and 8 ms gap between Desktop keyboard samples remain separate failures.
+
+This automated run did not assess the screen, touch, audio or vibration by hand. The [resident checks](resident.md#observed-on-the-test-handset) document installation, physical keys and MyDocs across reboots separately.
 
 ### Stage fifteen ARM32 GLES channel on 22 December 2026
 

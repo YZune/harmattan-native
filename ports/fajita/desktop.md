@@ -2,7 +2,7 @@
 
 [简体中文](desktop.zh-CN.md) · [Build and pairing](README.md) · [Settings and screen lock](retail-ui.md) · [Hardware](hardware.md)
 
-Build the offline desktop with `--mcompositor PREFIX`. Data stays in RAM. A restart clears local changes.
+Build the offline desktop with `--mcompositor PREFIX`. Settings and app databases live in RAM. Temporary sessions lose MyDocs on restart. The [resident desktop](resident.md#persistent-mydocs) can retain MyDocs when explicitly configured.
 
 The [PR1.3 compositor](mcompositor.md) loads Nokia Swipe for every desktop session, including the resident target and performance checks.
 

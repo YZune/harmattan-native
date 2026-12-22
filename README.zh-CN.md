@@ -18,12 +18,14 @@
 
 ## 离线检查源码
 
-在仓库根目录使用 Python 3.12 或更高版本、Git、本机 C 编译器及带主机标准库的 Rust 运行以下命令。无需固件、SDK、USB 连接或图形会话。[GLES 日常检查](ports/fajita/gles.zh-CN.md)还会交叉编译 Linux 7.3.9 RAM 桌面使用的 ARM64 静态库。
+在仓库根目录使用 Python 3.12 或更高版本、Git、本机 C 编译器及带主机标准库的 Rust。无需固件、SDK、USB 连接或图形会话。[GLES 日常检查](ports/fajita/gles.zh-CN.md#日常修改与检查)还会交叉编译 ARM64 和 ARMv7 静态库。
 
 ```sh
-python3 -B -m unittest discover -s ports/fajita/tests -p 'test_*.py' -v
-python3 -B scripts/check-public-tree.py
+python3.12 -B -m unittest discover -s ports/fajita/tests -p 'test_*.py' -v
+python3.12 -B scripts/check-public-tree.py
 ```
+
+跳过的测试需单独报告。[构建缓存测试](ports/fajita/tests/test_build_cache.py)会在 `PATH` 中查找 `clang`、`ld.lld` 和 `xz`。[触摸输入](ports/fajita/tests/test_linux739.py)和[助手](ports/fajita/tests/test_companion.py)的 GLib 测试需要 `pkg-config` 和 GLib 开发文件。[恢复模型](ports/fajita/tests/test_rom.py)需要 SQLite 序列化支持。助手的 Zstandard 测试请使用带 `compression.zstd` 的 Python 3.14 或更高版本。
 
 构建时先[核对输入](docs/guest-inputs.zh-CN.md)，再按[适配指南](ports/fajita/README.zh-CN.md)操作。指南说明了面板驱动的固定版本、可选 X11 测试、镜像验证、设备配对与实测范围。配对启动器默认只做离线校验。
 
