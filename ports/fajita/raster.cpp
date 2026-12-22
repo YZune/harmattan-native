@@ -73,7 +73,8 @@ void QGraphicsView::paintEvent(QPaintEvent *event) {
     /* A translucent MWindow disables viewport auto-fill. Qt raster
      * retains the backing pixels across frames. Restore the transparent
      * destination in the paint region before Qt renders the next scene. */
-    if (window()->testAttribute(Qt::WA_TranslucentBackground)) {
+    const bool translucent = window()->testAttribute(Qt::WA_TranslucentBackground);
+    if (translucent) {
         QPainter clear(viewport());
         if (clear.isActive()) {
             clear.setCompositionMode(QPainter::CompositionMode_Source);
@@ -106,13 +107,14 @@ void QGraphicsView::paintEvent(QPaintEvent *event) {
         typedef int (*Client)();
         static Client settings = reinterpret_cast<Client>(dlsym(RTLD_DEFAULT, "fajita_settings_client"));
         RasterCores::Scope scope = RasterCores::Unchanged;
-        if (!previous && settings && settings() &&
-            viewport()->size() == QSize(RX, RY) && window()->internalWinId()) {
-            scope = RasterCores::Cluster;
+        if (!previous && viewport()->size() == QSize(RX, RY) && window()->internalWinId()) {
 #ifdef WITH_RETINA
-            if (painting)
-                scope = RasterCores::Single;
+            const bool doubled = painting != 0;
+#else
+            const bool doubled = false;
 #endif
+            scope = RasterCores::viewportScope(settings && settings(), doubled, translucent,
+                                               viewportUpdateMode() == FullViewportUpdate);
         }
         RasterCores cores(restore, scope);
 #ifdef WITH_RETINA
@@ -133,7 +135,7 @@ void QGraphicsView::paintEvent(QPaintEvent *event) {
     }
 #ifdef FAJITA_LINUX_739
     if (restore & RETINA_RESTORE_FAILED)
-        fprintf(stderr, "Settings raster affinity restore failed\n");
+        fprintf(stderr, "Viewport raster affinity restore failed\n");
 #endif
 #ifdef WITH_RETINA
     if (painting)

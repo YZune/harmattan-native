@@ -3,6 +3,9 @@
  * be reading from its mapping. No new frame is needed to flush a lone job. */
 #include <pthread.h>
 #include "scanout_queue.h"
+#if defined(FAJITA_LINUX_739) && defined(WITH_RETAIL_UI)
+#include "render_cluster.h"
+#endif
 
 #if defined(SETTINGS_CHECK) || (defined(UI_TRACE) && !defined(MOTION_CHECK))
 #include "motion_tag.h"
@@ -73,6 +76,12 @@ static bool matches_reference(uint32_t index) {
 
 static void *write_frames(void *unused) {
     (void)unused;
+#if defined(FAJITA_LINUX_739) && defined(WITH_RETAIL_UI)
+    /* The writer can start before init assigns the bridge main thread
+     * to the render cluster. Its page copies have the same deadline. */
+    cpu_set_t inherited;
+    select_render_cpus(&inherited, render_cluster());
+#endif
     pthread_mutex_lock(&output.mutex);
     for (;;) {
         unsigned index = scanout_claim(&output.queue);

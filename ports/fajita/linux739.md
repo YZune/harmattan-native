@@ -60,6 +60,12 @@ On 7.3.9 the [display reader](bridge.c) now wakes on XDamage during startup. Bet
 
 In two AppGL runs with the same Rust worker, the 100 movie page grids matched in order before and after this change. Whole-run X11 reads fell from 1,690 to 1,327 and the 95th percentile gap between movie pages fell from 54.15 to 44.96 ms. Both device runs took 96 seconds. Each build ran once. A separate instrumented variant also showed a compositor page between pictures 88 and 89 despite matching all 100 pictures. The [paired results](gles.md#paired-739-observations) distinguish the extra order check from the original movie checks.
 
+## Status menu paints
+
+On the PR1.3 350 ms InOutQuint slide, the Bluetooth icon meets the [third dismissal](motion_check.h) bounds at integer ticks 153 through 203. In a failed replay, two successive compositor swaps were 58.9 ms apart. The display reader returned within 4 ms of each swap. A separate diagnostic timed the first three full-screen `sysuid` paints during that dismissal at 68.7, 57.4 and 48.5 ms on the lower-capacity cores. A single paint can span the entire sample window.
+
+On 7.3.9 the [raster adapter](raster.cpp) gives an outer, full-screen translucent view in full update mode the same four performance cores as the renderer while Qt paints. It restores the calling thread's mask afterwards. Restricted threads keep their masks. The [Settings cache](retina_cores.h) retains its separate single-core policy. In a second diagnostic the longest measured paint during the third dismissal took 36.8 ms. Both diagnostic runs remain excluded from acceptance. The first filled the report buffer and the second missed the end of the Clock crossfade. Keep the original animation, all five menu readbacks and the [pixel and timing checks](motion_replay.py).
+
 ## Desktop replay timing
 
 One 40-image replay recorded two different Maliit source samples at 30,495 ms. The eight nearby active-page intervals were 16,417 to 17,001 μs. The run failed the existing keyboard timing check. In a separate diagnostic the X11 read started up to 9.24 ms after the loop timestamp. This identifies a source of timing error but cannot recover the original sample times.
@@ -83,6 +89,14 @@ In a Desktop replay with the Rust worker, the display reader missed a 13 ms edge
 A later replay caught a second gap. Two source changes were 11 ms apart and the second one was absent from the composite. The X11 reads of pages 421 and 422 were 27.1 ms apart. A [host test](tests/scanout.c) reproduced a related problem. Reading the first pending paint could discard the second deadline and let a third paint postpone the next read. The [scheduler](ime_deadline.h) now retains the first two distinct timestamps, one per scanout slot. Additional rectangles coalesce while both deadlines are pending. The test covers duplicates and 32-bit clock wrap without X11. The [Xvfb test](tests/observer.h) also checks delivery through the actual observer. Both checks use the same 12 ms limit.
 
 A separate Desktop run recorded two source reads 11.455 ms apart with no intervening Contacts or display change. It failed the existing spacing check. A timing diagnostic measured 14 ms between two XDamage updates and 12.276 ms between the corresponding reads. The observer could start a fresh 2 ms wait at the idle poll, the full queue and the repaint delay. The isolated 7.3.9 Desktop check now shares a [single deadline](scanout.h) across those waits. Each actual source read sets the next deadline from its start. All eight scheduled samples, the original spacing checks and the animation remain unchanged. The error now includes both times and any intervening observation.
+
+### Keyboard frames behind a late flip
+
+In a failed Desktop replay, page 439 finished 31.4 ms after page 438. Both slots were occupied. The X reads for pages 440 and 441 were 31.6 ms apart. Two compositor swaps occurred in that gap. The observer recorded a Maliit source for 12 ms without a corresponding composite. The original trace does not identify which part of the write delayed page 439.
+
+The [page writer](scanout.h) can start before init assigns CPU affinity to the bridge's main thread. Linux applies that change to the main thread alone. In a diagnostic, all 13 sampled page copies during keyboard entry ran on CPU 0 with eight CPUs allowed. The writer now selects the [render cluster](render_cluster.h) on its own thread at startup. Missing capacity data, a restricted mask or a failed affinity call leaves the inherited scheduling in place.
+
+In two diagnostic runs, the median time from starting a 1,670-row write to requesting its flip went from 2.81 ms (11 samples) to 2.01 ms (10 samples). This leaves more time before the next refresh. Keep both slots, wait for completion before reuse and retain all source, composite and fixed keyboard checks.
 
 ## Gallery replay
 

@@ -55,14 +55,39 @@ static void paint(unsigned &flags, unsigned expected) {
     assert(mask == expected);
 }
 
+// The scanout thread keeps the selected cluster for its lifetime. Its
+// caller may already have set a narrower mask, even on an eight-CPU host.
+static void writer() {
+    unsigned saved;
+    unsigned fast = render_cluster();
+    assert(fast == 240);
+    mask = 0x1fe;
+    assert(!select_render_cpus(&saved, fast) && mask == 0x1fe && !calls);
+    mask = 240;
+    assert(!select_render_cpus(&saved, fast) && mask == 240 && !calls);
+    mask = 255;
+    assert(select_render_cpus(&saved, fast) && saved == 255 && mask == 240 && calls == 1);
+    assert(!select_render_cpus(&saved, fast) && mask == 240 && calls == 1);
+    mask = 255;
+    calls = reads = 0;
+}
+
 int main(int argc, char **) {
     unsigned flags = 7;
+    for (int doubled = 0; doubled < 2; ++doubled) {
+        assert(RasterCores::viewportScope(false, doubled, true, true) == RasterCores::Cluster);
+        assert(RasterCores::viewportScope(false, doubled, true, false) == RasterCores::Unchanged);
+        assert(RasterCores::viewportScope(false, doubled, false, true) == RasterCores::Unchanged);
+        assert(RasterCores::viewportScope(true, doubled, true, true) ==
+               (doubled ? RasterCores::Single : RasterCores::Cluster));
+    }
     missing = argc > 1;
     if (missing) {
         paint(flags, 255);
         assert(!calls && flags == 7);
         return 0;
     }
+    writer();
     {
         RasterCores disabled(flags, RasterCores::Unchanged);
         assert(mask == 255 && !calls && !reads);
