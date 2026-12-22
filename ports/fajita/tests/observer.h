@@ -52,6 +52,68 @@ static void check_preview(Window layer) {
     puts("PASS Sysuid notification visibility and stacking over Screen Lock");
 }
 
+/* An idle WM scan must still see a map, a resize or a new class,
+ * without a separate round trip for every hidden client window. */
+static void check_keyboard_scan(Window im, Window app) {
+    enum { HIDDEN = 96 };
+    Window idle[HIDDEN];
+    for (unsigned i = 0; i < HIDDEN; ++i)
+        idle[i] = XCreateSimpleWindow(client, root, 0, 0, CANVAS_W, CANVAS_H, 0, 0, 0);
+    Window editor = idle[45];
+    XClassHint hint = {"contacts", "contacts"};
+    XSetClassHint(client, editor, &hint);
+    XSync(client, False);
+    inspect();
+    assert(front == CALC && keyboard == im && !win[CONTACTS_APP]);
+    unsigned long before = NextRequest(d);
+    inspect();
+    unsigned long requests = NextRequest(d) - before;
+    printf("WM quiet scan requests=%lu\n", requests);
+    assert(requests < HIDDEN && !win[CONTACTS_APP]);
+
+    XMapWindow(client, editor);
+    XSync(client, False);
+    XSync(d, False);
+    before = NextRequest(d);
+    inspect();
+    assert(NextRequest(d) - before < HIDDEN);
+    assert(front == CONTACTS_APP && win[CONTACTS_APP] == editor);
+    XResizeWindow(client, editor, 32, 32);
+    XSync(client, False);
+    inspect();
+    inspect();
+    assert(front == CALC && !win[CONTACTS_APP]);
+    XResizeWindow(client, editor, CANVAS_W, CANVAS_H);
+    XSync(client, False);
+    inspect();
+    assert(front == CONTACTS_APP);
+    /* WM_CLASS can change without a structural event on the root. */
+    XClassHint notes = {"notes", "notes"};
+    XSetClassHint(client, editor, &notes);
+    XSync(client, False);
+    inspect();
+    assert(front == NOTES && win[NOTES] == editor && !win[CONTACTS_APP]);
+    XReparentWindow(client, editor, app, 0, 0);
+    XSync(client, False);
+    inspect();
+    assert(front == CALC && !win[NOTES]);
+    XReparentWindow(client, editor, root, 0, 0);
+    XSync(client, False);
+    inspect();
+    assert(front == NOTES && win[NOTES] == editor);
+    XUnmapWindow(client, editor);
+    XSync(client, False);
+    inspect();
+    assert(front == CALC && !win[NOTES]);
+    for (unsigned i = 0; i < HIDDEN; ++i)
+        XDestroyWindow(client, idle[i]);
+    XSync(client, False);
+    inspect();
+    assert(front == CALC && win[CALC] == app && keyboard == im && !errors);
+    check_focus(app);
+    puts("PASS keyboard window scan, map, resize, class change, reparent and unmap");
+}
+
 static void check_ime_damage(Window im, XEvent notice) {
     assert(ime.window == im && ime.damage && !errors);
     collect_ime();
@@ -142,6 +204,7 @@ static void check_observer(void) {
     assert(im == keyboard);
 #ifdef FAJITA_LINUX_739
     check_ime_damage(im, notice);
+    check_keyboard_scan(im, app);
 #endif
     XRectangle visible = {535, 1, 315, 475};
     XShapeCombineRectangles(client, im, ShapeBounding, 0, 0, &visible, 1, ShapeSet, Unsorted);

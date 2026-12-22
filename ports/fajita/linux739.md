@@ -98,6 +98,12 @@ The [page writer](scanout.h) can start before init assigns CPU affinity to the b
 
 In two diagnostic runs, the median time from starting a 1,670-row write to requesting its flip went from 2.81 ms (11 samples) to 2.01 ms (10 samples). This leaves more time before the next refresh. Keep both slots, wait for completion before reuse and retain all source, composite and fixed keyboard checks.
 
+### Window scans during keyboard entry
+
+Two Maliit source reads started 7,826 µs apart in a failed Desktop replay. The first started 7,269 µs after the main loop's millisecond timestamp and took 167 µs. The trace does not identify what ran before that read. In a separate diagnostic, a scan of 34 root children occupied 10.4 ms of an 11.5 ms gap between reads. Only five children needed class checks. The extra logging filled the report buffer, so this diagnostic did not pass.
+
+While the keyboard is mapped on 7.3.9, the [X11 display bridge](windows.h) remembers which children failed the visibility or size check. Each scan still queries the root tree. A different window at the same index, a map, resize, reparent, creation or destruction forces a fresh check. The bridge leaves notifications queued for the original handlers and rereads eligible windows and their classes on each scan. An [Xvfb test](tests/observer.h) with 96 hidden windows reduced the requests per quiet scan from 204 to 10. The keyboard reads, eight fixed samples, frame spacing and composite checks are unchanged.
+
 ## Gallery replay
 
 The original Gallery sorts by creation time. Seven factory photos without an embedded date share the same timestamp. In two replays different pairs traded places, including a pair whose cropped pixels matched the opposite references exactly. See the [existing ordering issue](desktop.md). In 7.3.9 Desktop replays only, [copy the photos into tmpfs](gallery_seed.h) with three dated files between successive members of that group. Preserve the directory order within each group, every file and its modification time. Leave Tracker and Gallery unchanged.

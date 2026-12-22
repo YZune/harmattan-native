@@ -156,6 +156,33 @@ static void keyboard_shape(Window w) {
 }
 #endif
 
+#ifdef FAJITA_LINUX_739
+/* A synchronous attributes query per hidden child can stall the input
+ * surface reader for most of a frame. Remember only rejected children
+ * while the keyboard is up. A different stacking order or a larger tree
+ * simply causes more queries. */
+enum { CHILD_SLOTS = 128 };
+static Window skipped_children[CHILD_SLOTS];
+
+static Bool invalidate_child(Display *display, XEvent *event, XPointer unused) {
+    (void)display;
+    (void)unused;
+    Window w;
+    switch (event->type) {
+    case MapNotify:       w = event->xmap.window; break;
+    case ConfigureNotify: w = event->xconfigure.window; break;
+    case ReparentNotify:  w = event->xreparent.window; break;
+    case CreateNotify:    w = event->xcreatewindow.window; break;
+    case DestroyNotify:   w = event->xdestroywindow.window; break;
+    default: return False;
+    }
+    for (unsigned i = 0; i < CHILD_SLOTS; ++i)
+        if (skipped_children[i] == w)
+            skipped_children[i] = None;
+    return False; /* Leave every notice in the original queue and order. */
+}
+#endif
+
 static void inspect(void) {
     Window r, parent, *child = NULL, old[ROLE_COUNT];
     /* In observer mode keep notices that arrive after the tree snapshot.
@@ -165,6 +192,17 @@ static void inspect(void) {
     unsigned count = 0;
     if (!XQueryTree(d, root, &r, &parent, &child, &count))
         return;
+#ifdef FAJITA_LINUX_739
+    /* QueryTree synchronizes the root's SubstructureNotify stream. Include
+     * changes queued during the query without consuming the next scan's
+     * notices. Always reread visible clients, including their WM_CLASS. */
+    if (!keyboard)
+        memset(skipped_children, 0, sizeof skipped_children);
+    else if (XPending(d)) {
+        XEvent unused;
+        XCheckIfEvent(d, &unused, invalidate_child, NULL);
+    }
+#endif
     memcpy(old, win, sizeof old);
     memset(win, 0, sizeof win);
     enum role top = EMPTY;
@@ -183,11 +221,23 @@ static void inspect(void) {
     static char recorded_class[32][64];
     static int recorded_count;
     for (unsigned i = 0; i < count; i++) {
+#ifdef FAJITA_LINUX_739
+        if (i < CHILD_SLOTS) {
+            if (skipped_children[i] == child[i])
+                continue;
+            skipped_children[i] = None;
+        }
+#endif
         XWindowAttributes a;
         if (!XGetWindowAttributes(d, child[i], &a))
             continue;
-        if (a.map_state != IsViewable || a.width < 100 || a.height < 100)
+        if (a.map_state != IsViewable || a.width < 100 || a.height < 100) {
+#ifdef FAJITA_LINUX_739
+            if (i < CHILD_SLOTS)
+                skipped_children[i] = child[i];
+#endif
             continue;
+        }
         XClassHint h = {0};
         XGetClassHint(d, child[i], &h);
         enum role which = classify(h);
