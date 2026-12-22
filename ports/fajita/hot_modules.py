@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-2.0-only
-"""Only the pinned, unloadable components of a paired launch replay."""
+"""Read-only checks for the pinned, unloadable components of a historical replay."""
 from pathlib import Path
 import re
 
@@ -16,12 +16,6 @@ def source(lock, name):
     return data
 
 
-def prepare_kernel(key, folder, lock):
-    require(key in ('cpu', 'memory'), 'unexpected kernel trial')
-    (folder/'fajita_trial.c').write_bytes(source(lock, 'hot-kernel/fajita_trial.c'))
-    (folder/'Kbuild').write_text('obj-m := fajita_trial.o\nccflags-y += -DFAJITA_'+key.upper()+'\n')
-
-
 def live_route(original):
     # No trial handles the two wake writes. Only PID 1 can repeat the
     # already active level after the normal replay, at most eight times.
@@ -29,35 +23,6 @@ def live_route(original):
     require(original.count(old) == 1, 'unexpected brightness dispatch')
     return original.replace(old, b'if (current->pid == 1 && level == 384 && !failed && trials < 8)').replace(
         b'Only the two existing wake requests', b'Only current-level requests by PID 1')
-
-
-def prepare_display(key, folder, normal, lock):
-    """Keep the pinned Linux adaptation unchanged except at one brightness call."""
-    if key in ('panel', 'livepanel'):
-        name = 'fajita_ams641rw'
-        raw = (normal/(name+'.c')).read_text()
-        marker = 'static int s6e3fc2x01_panel_bl_update_status('
-        call = 'err = mipi_dsi_dcs_set_display_brightness_large(dsi, brightness);'
-        require(sha(raw.encode()) == lock['ams641rw']['adapted_sha256'] and
-                raw.count(marker) == raw.count(call) == 1, 'unexpected base AMS641RW code')
-        raw = raw.replace(marker, '#include "route.h"\n\n'+marker)
-        raw = raw.replace(call, 'err = trial_brightness(dsi, brightness);')
-        require(sha(raw.encode()) == lock['ram_modules']['panel_source'], 'changed trial panel')
-        (folder/(name+'.c')).write_text(raw)
-        route = source(lock, 'hot-display/route.h')
-        if key == 'livepanel':
-            route = live_route(route)
-            require(sha(route) == lock['ram_modules']['live_route'], 'wrong live display route')
-        (folder/'route.h').write_bytes(route)
-    elif key == 'backlight':
-        name = 'fajita_trial'
-        (folder/(name+'.c')).write_bytes(source(lock, 'live-display/fajita_trial.c'))
-    else:
-        require(key in ('helper', 'packet'), 'unexpected display trial')
-        name = 'fajita_trial'
-        (folder/(name+'.c')).write_bytes(source(lock, 'hot-display/fajita_trial.c'))
-    (folder/'Kbuild').write_text('obj-m := '+name+'.o\nccflags-y += -DFAJITA_'+key.upper()+'\n')
-    return name
 
 
 def display_cycle(key, i, first, second, start, end, shots, pages, text):
@@ -89,23 +54,6 @@ def pins(lock, plan):
 
 def label(plan):
     return plan['kind']+':'+','.join(plan['order'])
-
-
-def stage(tree, lock, kind, paths):
-    require(kind in KINDS and len(paths) == 2, 'expected one pair of modules')
-    allowed = lock['ram_modules'][kind]
-    order = []
-    for dest, path in zip(PATHS, paths, strict=True):
-        with path.open('rb') as stream:
-            data = stream.read(32769)
-        digest = sha(data)
-        require(0 < len(data) <= 32768 and digest in allowed.values(), 'unrecognized RAM module')
-        order.append(next(k for k, v in allowed.items() if v == digest))
-        tree.file(dest, data, 0o600)
-    plan = dict(kind=kind, order=order)
-    a, b = pins(lock, plan).values()
-    return plan, [f'-DHOT_{kind.upper()}=1', f'-DTRIAL_ORDER="{label(plan)}"',
-                  f'-DTRIAL_A="{a}"', f'-DTRIAL_B="{b}"']
 
 
 def verify(tree, meta, lock):
@@ -183,3 +131,8 @@ def check(plan, text, events):
                 'missing normal backlight transfer after unloading')
         cycles[-1]['restored_us'] = int(restore[1])
     return cycles
+
+
+if __name__ == '__main__':
+    raise SystemExit('hot_modules.py: the legacy 6.16.7 trial module build is retired; '
+                     'use verify.py for offline historical report validation')

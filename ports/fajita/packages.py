@@ -1,7 +1,6 @@
 """Load only pinned, local ARM64 packages. Nothing is fetched or installed on the host."""
 import io
 from pathlib import PurePosixPath
-import subprocess
 import tarfile
 import zlib
 
@@ -23,21 +22,25 @@ def payload(path, lock):
 
 
 def kernel_archive(path, pin):
-    if pin.get('release') == linux739.RELEASE:
-        raw = path.read_bytes()
-        require(sha(raw) == pin['sha256'], 'wrong RAM kernel archive')
+    require(isinstance(pin, dict) and pin.get('release') == linux739.RELEASE,
+            'kernel archive requires the 7.3.9 release pin')
+    require(path is not None, 'missing 7.3.9 kernel.tar path')
+    raw = path.read_bytes()
+    require(sha(raw) == pin['sha256'], 'wrong RAM kernel archive')
+    try:
         return tarfile.open(fileobj=io.BytesIO(raw), mode='r:')
-    return payload(path, pin)
+    except tarfile.TarError as error:
+        raise ValueError(f'invalid 7.3.9 kernel archive: {error}') from error
 
 
 def kernel_module(archive, names, pin, name):
-    release = pin.get('release', linux739.DEFAULT)
-    suffix = '.ko' if release == linux739.RELEASE else '.ko.zst'
-    filename, = [k for k in names if k.endswith('/'+name+suffix)]
-    data = archive.extractfile(filename).read()
-    if suffix.endswith('.zst'):
-        data = subprocess.check_output(['zstd', '-dc'], input=data)
-    moduleinfo.validate(name + '.ko', data, release)
+    require(isinstance(pin, dict) and pin.get('release') == linux739.RELEASE,
+            'kernel module requires the 7.3.9 release pin')
+    matches = [k for k in names if k.endswith('/'+name+'.ko')]
+    require(len(matches) == 1,
+            f'expected one 7.3.9 module {name}.ko in kernel archive')
+    data = archive.extractfile(matches[0]).read()
+    moduleinfo.validate(name + '.ko', data, linux739.RELEASE)
     return data
 
 
@@ -137,14 +140,15 @@ def verify_payload(tree, lock, kernel, dtb, kernel_power, panel_state=False, ams
         require(sha(tree.resolve(name)) == digest, 'changed kernel module '+name)
 
 
-def prepare(cache, lock, dest, tree, kernel_power=False, *, desktop=False, kernel=None):
+def prepare(cache, lock, dest, tree, kernel_power=False, *, desktop=False, kernel):
+    require(kernel is not None, 'explicit 7.3.9 kernel.tar path is required')
     modules = ('gpi', 'rmi_core', 'rmi_i2c', 'bq27xxx_battery', 'bq27xxx_battery_i2c')
     if desktop:
         modules += ('uinput',)
     if kernel_power:
         modules += ('qcom-spmi-rradc', 'qcom_smbx')
     pin = lock['kernel.apk']
-    with kernel_archive(kernel or cache/'kernel.apk', pin) as archive:
+    with kernel_archive(kernel, pin) as archive:
         vmlinuz = archive.extractfile('boot/vmlinuz').read()
         dtb = archive.extractfile('boot/dtbs/qcom/sdm845-oneplus-fajita.dtb').read()
         names = archive.getnames()

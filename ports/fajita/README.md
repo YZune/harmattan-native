@@ -4,7 +4,7 @@
 
 The default temporary boot targets the **OnePlus 6T (fajita)**. A 64-bit SDM845 Linux kernel boots from RAM. Its ARM compatibility support runs 32-bit ARM programs from the Nokia N9 firmware directly on the phone. The installed OS stays offline. Building, booting and verification do not run QEMU.
 
-The [hardware guide](hardware.md) covers separate 6T diagnostics, Adreno scaling and presentation, speaker output and the extra pairing fields. **Normal Wi-Fi and older scan images remain blocked.** The [manual driver check](hardware.md#manual-wlan-driver-check) keeps the interface down. A separate [single passive scan](hardware.md#single-passive-scan) needs a successful driver check, a new preflight and confirmation on the phone. A [manual hotspot check](hardware.md#manual-hotspot-connection) accepts a verified scan or a completed check of the same client. Each test that can power up the modem needs a fresh preflight. Three sessions entered Qualcomm CrashDump Mode after modem startup, including the [passive scan trial](hardware.md#failed-passive-scan). The separate USB Ethernet experiment has only been checked on the host. See [resident packaging](resident.md) for offline checks.
+The [hardware guide](hardware.md) covers separate 6T diagnostics, Adreno scaling and presentation, speaker output and the extra pairing fields. Current 7.3.9 builds reject wireless, modem, USB-network, microphone and other unapproved modes. The guide keeps the radio bans, preflights, one-use receipts and historical records. Three sessions entered Qualcomm CrashDump Mode after modem startup, including the [passive scan trial](hardware.md#failed-passive-scan). See [resident packaging](resident.md) for offline checks.
 
 The [resident desktop](resident.md) uses the current A boot chain. Open the power menu from the **Power** icon. Holding the physical key does not open this menu. The device-specific installer is separate from the RAM launcher. Testing this code in RAM leaves any earlier installation unchanged.
 
@@ -27,7 +27,7 @@ The [PR1.3 compositor](mcompositor.md) and Nokia Swipe own these interactions in
 
 Follow the [original services and board interfaces](services.md) in startup order, from device interfaces through the system bus and session services to retail clients. The guide lists remaining gaps and how to check them.
 
-The [builder](build.py) checks the original media identities, uses debugfs to select binaries, shared objects, translations, fonts and themes read-only, and constructs an initramfs with a new PID 1. The kernel, device tree and modules come from the locked postmarketOS package. Nokia ARM32 programs use the original glibc and Qt 4. AArch64 helpers use musl. The desktop and applications run as UID 1000. The root and home filesystems live in RAM. A [paired installation](resident.md#persistent-mydocs) can mount MyDocs separately.
+The [builder](build.py) checks the original media identities, uses debugfs to select binaries, shared objects, translations, fonts and themes read-only, and constructs an initramfs with a new PID 1. The kernel, device tree and modules come from the verified 7.3.9 bundle built from the locked sources and packages. Nokia ARM32 programs use the original glibc and Qt 4. AArch64 helpers use musl. The desktop and applications run as UID 1000. The root and home filesystems live in RAM. A [paired installation](resident.md#persistent-mydocs) can mount MyDocs separately.
 
 PR1.3 Xorg runs locally at 854 × 480. The original window manager owns XComposite, focus and stacking. The [display bridge](bridge.c) observes window changes, maps touch coordinates, and rotates and scales the finished scene to 1080 × 1922 in the center of the 1080 × 2340 panel. Scanout uses two buffers and compares active display pixels with an independent CPU reference.
 
@@ -43,7 +43,13 @@ On the test handset with the new driver, a person confirmed two launches from Fi
 
 ## Offline build
 
-Develop new drivers on the [Linux 7.3.9 RAM desktop](linux739.md) for the paired 6T. New offline builds use the default development kernel 7.3.9. Its verified bundle is selected in order from `--linux-739 DIR`, `HARMATTAN_LINUX_739` and `PACKAGES/linux-739`. The manifest records only the source category, and a missing or incomplete bundle stops the build early with an actionable error. The build does not fall back to another kernel. For [GLES driver work](gles.md), reuse the bundle with `--replay-739 CASE`, or pass `--linux-739 DIR` explicitly. All bridge builds need Rust with the `aarch64-unknown-linux-musl` target library for [touch input](scanout.md#touch-input). Hardware builds also use the [Rust scanout queue](scanout.md). Builds with `--mcompositor` also need `armv7-unknown-linux-gnueabihf` for the two EGL/GLES adapters. Named replays only accept offline 7.3.9 RAM images. The ordinary 7.3.9 storage survey uses the paired original desktop with `--mcompositor PREFIX --storage-survey --boot-audit`, optionally with `--userdata-check`. The dedicated `--rescue-copy` build also requires `--storage-survey --boot-audit` and omits `--mcompositor`. `--install-plan` is a separate maintenance build. The explicit legacy pair `--ams641rw KO --panel-state KO` with no `--linux-739` still selects 6.16.7-sdm845. Unmarked historical manifests and the original package lock remain 6.16.7.
+Develop new drivers on the [Linux 7.3.9 RAM desktop](linux739.md) for the paired 6T. New builds, normal startup and maintenance support only 7.3.9, with no fallback to another kernel. Its verified bundle is selected in order from `--linux-739 DIR`, `HARMATTAN_LINUX_739` and `PACKAGES/linux-739`. The manifest records only the source category, and a missing or incomplete bundle stops the build early with an actionable error.
+
+Historical 6.16.7 images and manifests, unmarked or explicitly marked, keep their original identity for read-only verification. The original package lock remains 6.16.7. Legacy kernel-pairing options and the old clock, hot-kernel, hot-display, panel-development, live-session, driver, wireless and microphone trial modes are retired and cannot be used for new builds.
+
+For [GLES driver work](gles.md), reuse the bundle with `--replay-739 CASE`, or pass `--linux-739 DIR` explicitly. Named replays only accept offline 7.3.9 RAM images. All bridge builds need Rust with the `aarch64-unknown-linux-musl` target library for [touch input](scanout.md#touch-input). Hardware builds also use the [Rust scanout queue](scanout.md). Builds with `--mcompositor` also need `armv7-unknown-linux-gnueabihf` for the two EGL/GLES adapters.
+
+The ordinary 7.3.9 storage survey uses the paired original desktop with `--mcompositor PREFIX --storage-survey --boot-audit`, optionally with `--userdata-check`. The dedicated `--rescue-copy` build also requires `--storage-survey --boot-audit` and omits `--mcompositor`. `--install-plan` is a separate maintenance build.
 
 Run commands from the repository root. Provide Python 3.12 or newer, Clang and lld for both AArch32 and AArch64, llvm-readelf, ARM64 compiler-rt builtins, debugfs, zstd, cpio, bsdtar with 7-Zip support and a trusted liblzo2. Use `HARMATTAN_ARMEL_CLANG`, `FAJITA_BUILTINS` and `HARMATTAN_DEBUGFS` to select tools as needed. The build toolchain is independent of the installed phone OS.
 
@@ -51,7 +57,9 @@ Prepare the firmware and Qt SDK installer listed in [original media](../../docs/
 
 For the tested configuration, set `PANEL_USB_ID` to a private, stable identifier for this handset, using `HT6` followed by ten uppercase hexadecimal digits. Keep it separate from the build ID. [Panel status](panel_report.h) in the desktop uses a single outbound USB serial report for startup, power, display driver state, filtered kernel messages and touch counts. The default panel build accepts real input and excludes automated replay, screenshots and Notes extraction.
 
-For the AMS641RW build, set `SDM_SOURCE` and `PANEL_SOURCE` to local copies of the SDM845 archive and the v6.19 panel source file identified by [inputs.json](inputs.json). Set `GNUMAKE` to GNU Make 4.4.1 and `NATIVE_SDK` to the SDK directory with `llvm/bin` and `sysroot`. [build_panel.py](build_panel.py) targets macOS arm64 with Apple Clang 21.0.0 and the OpenHarmony native LLVM 15.0.4 toolchain. It reads IKCONFIG from the locked kernel, builds the built-in export table with SDK Clang and prepares the external modules with Apple Clang. The normal RAM image uses both byte-verified panel modules. Desktop builds also require the [light, proximity and accelerometer drivers](services.md) produced by the same command. Keep `fajita_apds.ko`, `fajita_accel.ko` and `fajita_vibra.ko` next to `fajita_ams641rw.ko`. Run the panel build again if the vibration module is missing or its digest has changed. Only the [paired launch diagnostics](retail-ui.md#switching-kernel-modules-in-ram) can add a locked trial pair or substitute the dedicated [AMS641RW diagnostic driver](retail-ui.md#switching-backlight-code-in-ram). Kbuild needs several GiB of local scratch space. A different toolchain may produce a different digest.
+Build the verified 7.3.9 bundle with [build_linux739.py](linux739.md#reproduce-offline) on macOS arm64 using Apple Clang 21 and OpenSSL 3. Set `LINUX_INPUTS` to a local directory containing the locked 7.3.7 source archive and the two incremental patches, `SDM_SOURCE` to the locked 6.16.7 source archive, `GNUMAKE` to GNU Make 4.4.1, `NATIVE_SDK` to the OpenHarmony SDK directory with `llvm/bin` and `sysroot`, and `LLVM_BIN` to the Chromium LLVM 24 bin directory. Keep the locked 6.16.7 kernel APK and source archive because the 7.3.9 builder still extracts its starting configuration, haptics and TFA9894 drivers from them.
+
+The builder checks the source files, embedded configuration, kernel, board data, archive and 54 modules against the `linux739` section of [inputs.json](inputs.json). Kbuild needs several GiB of local scratch space. A different toolchain may produce a different digest.
 
 ```sh
 umask 077
@@ -64,15 +72,19 @@ python3 -B "$P/rootfs.py" --lzo-library "$LZO_LIBRARY" --out "$D/retail" \
   --firmware downloads/guest-media/DFL61_HARMATTAN_40.2012.21-3_PR_LEGACY_001-OEM1-958_ARM.bin
 python3 -B "$P/sdk_headers.py" --out "$D/headers" \
   --sdk-exe downloads/guest-media/Qt_SDK_Win_offline_v1_1_2_en.exe
-python3 -B "$P/build_panel.py" --kernel-apk "$D/packages/kernel.apk" \
-  --source "$SDM_SOURCE" --driver "$PANEL_SOURCE" --make "$GNUMAKE" \
-  --native "$NATIVE_SDK" --out "$D/panel"
+python3.12 -B "$P/build_linux739.py" --inputs "$LINUX_INPUTS" \
+  --kernel-apk "$D/packages/kernel.apk" --old-source "$SDM_SOURCE" \
+  --make "$GNUMAKE" --native "$NATIVE_SDK" --llvm "$LLVM_BIN" --out "$D/k739"
+export HARMATTAN_LINUX_739="$D/k739/bundle"
 ```
 
-Prepare the [hardware cache](hardware.md) and [locked Mesa and display driver inputs](mcompositor.md). Set `DUMMY_INPUTS` to the display source and header directory. All desktop builds use these inputs.
+The `export` above applies only to this example's current shell and subsequent steps in that shell. Later examples that call `fajita_hardware_build` without `--linux-739` reuse it. With an existing bundle, set `HARMATTAN_LINUX_739` directly, pass `--linux-739 DIR`, or use the `PACKAGES/linux-739` convention.
+
+Prepare the [hardware cache](hardware.md#build-and-verify) and [locked Mesa and display driver inputs](mcompositor.md). Set `DUMMY_INPUTS` to the display source and header directory. All desktop builds use these inputs.
 
 ```sh
-fajita_hardware_build --mcompositor "$D/mesa/install/usr" --out "$D/interactive" \
+fajita_hardware_build --linux-739 "$D/k739/bundle" \
+    --mcompositor "$D/mesa/install/usr" --out "$D/interactive" \
     --panel-usb "$PANEL_USB_ID" --session-seconds 1800
 python3 -B "$P/verify.py" "$D/interactive" --rootfs "$D/retail/retail-rootfs.ext4" --check-shader
 ```
@@ -151,7 +163,7 @@ When reusing device evidence:
 5. An existing capture cannot substitute for the device verification required by a new feature, changed behaviour or new runtime path.
 6. Every functional change still needs its corresponding device acceptance before commit.
 7. Keep every failure record. Investigate repeated anomalies to their root cause and never retain only successful samples.
-8. Prefer the existing hot-reload infrastructure for debugging where the scenario supports it. Formal acceptance still follows the same rules.
+8. Prefer offline replays and focused diagnostics for debugging. Formal acceptance still follows the same rules.
 9. State the validation level, affected scope, checks rerun and evidence reused every time so the coverage stays traceable.
 
 The 203 ms keyboard-composite fix changes only

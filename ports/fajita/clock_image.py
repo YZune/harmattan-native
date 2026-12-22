@@ -6,6 +6,7 @@ from pathlib import Path
 import time
 
 from image import CMDLINE, MAGIC, PAGE, require, sha
+import linux739
 
 
 def stamp(data, utc):
@@ -40,6 +41,9 @@ def main():
     args = ap.parse_args()
     os.umask(0o077)
     meta = check_build(args.build)
+    release = linux739.release_of(meta)
+    require(release == linux739.RELEASE,
+            f'retired {release} clock image entry; use a verified 7.3.9 build')
     utc, digest = prepare(args.build, meta, args.out)
     print('UTC sample', utc, 'SHA-256', digest)
 

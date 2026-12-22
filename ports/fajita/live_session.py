@@ -24,15 +24,6 @@ def kind(target):
     return next(k for k, v in TYPES.items() if v == target)
 
 
-def stage(tree, build, mode):
-    key = secrets.token_bytes(32)
-    with (build/'live.key').open('xb') as stream:
-        os.fchmod(stream.fileno(), 0o600)
-        stream.write(key)
-    tree.file('etc/live-auth', key, 0o400)
-    return dict(mode=mode, key=sha(key))
-
-
 def session_key(build, meta):
     path = build/'live.key'
     info = path.lstat()

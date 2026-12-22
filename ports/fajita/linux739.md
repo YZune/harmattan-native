@@ -2,19 +2,19 @@
 
 [简体中文](linux739.zh-CN.md) · [Offline build](README.md#offline-build) · [Input lock](inputs.json)
 
-**Linux 7.3.9 is the default for new offline builds.** The paired 6T now runs 7.3.9. The verified backups and recovery records for the previous 6.16.7 installation have been retained.
+**Linux 7.3.9 is the only supported kernel for new builds, normal startup and maintenance.** The paired 6T now runs 7.3.9. The verified backups and recovery records for the previous 6.16.7 installation have been retained.
 
-The default covers the paired PR1.3 desktop, named RAM replays, Power and USB ROM rehearsals, read-only storage surveys and boot audits with optional `--userdata-check`, one-use rescue copies and `--install-plan` tools. A `--resident --standalone-a` candidate can target either `system_b` bank and use the paired Mac companion and MyDocs.
+The 7.3.9 build covers the paired PR1.3 desktop, named RAM replays, Power and USB ROM rehearsals, read-only storage surveys and boot audits with optional `--userdata-check`, one-use rescue copies and `--install-plan` tools. A `--resident --standalone-a` candidate can target either `system_b` bank and use the paired Mac companion and MyDocs.
 
 The [completed RAM L4 checks](gles.md) cover the offline replays and the separate Power rehearsal. Storage surveys, rescue copies, maintenance operations and the resident upgrade each require their own device checks.
 
-The build selects the verified 7.3.9 bundle in order from `--linux-739 DIR`, `HARMATTAN_LINUX_739` and `PACKAGES/linux-739`. The manifest records only the source category (`argument`, `environment` or `packages`) and no private path. A missing or incomplete bundle stops the build early with an actionable error. The build does not fall back to another kernel. The historical 6.16.7 kernel is available only with the explicit legacy pair `--ams641rw KO --panel-state KO` and no `--linux-739`. Historical manifests without a kernel release and the original package lock default to 6.16.7. 7.3.9 forbids wireless, modem, USB-network, embedded, hot-kernel, live-session, alternate panel and other unapproved diagnostics, and it also rejects mixed legacy flags. Both the 7.3.9 build and manifest reject `--hot-time`. The userspace clock-adapter trial remains only on the explicit legacy 6.16.7 kernel pair with `--probe launch --hot-time` and trace version 1. 7.3.9 uses trace version 2 and does not add or extend that ARM32 clock trial protocol. Keep this clock-adapter trial separate from hot-kernel testing.
+The build selects the verified 7.3.9 bundle in order from `--linux-739 DIR`, `HARMATTAN_LINUX_739` and `PACKAGES/linux-739`. The manifest records only the source category (`argument`, `environment` or `packages`) and no private path. A missing or incomplete bundle stops the build early with an actionable error. There is no fallback to another kernel. Historical 6.16.7 images, manifests and package locks keep their original identity for read-only verification. Unmarked historical manifests remain 6.16.7, and explicitly marked manifests keep their recorded kernel identity. 7.3.9 forbids wireless, modem, USB-network, embedded, hot-kernel, live-session, alternate panel, clock-adapter and other unapproved diagnostics. It also rejects mixed legacy flags and `--hot-time`. The old auxiliary build and hosted trial tools are retired.
 
 ## Reproduce offline
 
 For subsequent [GLES development and paired replays](gles.md), reuse the verified bundle. Desktop builds also require the Rust toolchain and target library listed there.
 
-Use the [existing private inputs](README.md#offline-build), [hardware cache](hardware.md#build-and-verify) and [Mesa prefix](mcompositor.md#prepare-the-private-driver). Keep the original kernel APK and 6.16.7 source archive for the starting configuration, haptics and TFA9894 drivers. Put these additional files in `LINUX_INPUTS` with their original names.
+Use the [existing private inputs](README.md#offline-build), [hardware cache](hardware.md#build-and-verify) and [Mesa prefix](mcompositor.md#prepare-the-private-driver). Keep the original kernel APK and 6.16.7 source archive. The 7.3.9 builder still extracts its starting configuration, haptics and TFA9894 drivers from them. Put these additional files in `LINUX_INPUTS` with their original names.
 
 - [linux-sdm845-7.3.7-r0.tar.gz](https://gitlab.com/sdm845-mainline/linux/-/archive/sdm845-7.3.7-r0/linux-sdm845-7.3.7-r0.tar.gz) at commit `3910829c2102a2067abc65767164961aeed2d016`
 - [patch-7.3.7-8.xz](https://cdn.kernel.org/pub/linux/kernel/v7.x/incr/patch-7.3.7-8.xz) and [patch-7.3.8-9.xz](https://cdn.kernel.org/pub/linux/kernel/v7.x/incr/patch-7.3.8-9.xz) from kernel.org

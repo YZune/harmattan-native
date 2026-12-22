@@ -33,6 +33,7 @@ def main():
     require(platform.system() == 'Darwin' and sys.version_info >= (3, 12), 'use macOS and Python 3.12+')
     build = args.build.resolve(strict=True)
     meta = verify.check_build(build, check_shader=True)
+    paired_boot.require_release(meta, 'Mac companion packaging')
     require(meta.get('companion_touch'), 'rebuild with --companion for the input channel')
     if args.rootfs:
         print('Checked PR1.3 originals', verify.compare_retail(meta, args.rootfs))
@@ -42,6 +43,7 @@ def main():
     if args.resident:
         folder = args.resident.resolve(strict=True)
         candidate = verify.check_build(folder, check_shader=True)
+        paired_boot.require_release(candidate, 'Mac resident candidate')
         require(candidate.get('companion_id') == profile['panel_usb_id'] and candidate['mode'] == 'standalone'
                 and candidate.get('companion_touch') and candidate['hardware'].get('resident'),
                 'resident companion not paired with this phone')

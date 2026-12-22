@@ -94,9 +94,9 @@ PACK = sorted({MODULE, *DRIVERS} | {dest for mappings in files().values() for de
 def select(retail, tree, panel, hardware):
     for name, key in DRIVERS.items():
         path = panel.with_name(Path(name).name)
-        require(path.is_file(), 'missing '+path.name+' next to the panel driver, run build_panel.py')
+        require(path.is_file(), 'missing '+path.name+' next to the panel driver, run build_linux739.py')
         data = path.read_bytes()
-        require(sha(data) == hardware[key]['sha256'], 'rebuild '+key+' with build_panel.py')
+        require(sha(data) == hardware[key]['sha256'], 'rebuild '+key+' with build_linux739.py')
         tree.file(name, data, 0o600)
     for name, pin in PINS.items():
         retail.include(pin['source'], name+'.original' if name == PROVIDER else name,

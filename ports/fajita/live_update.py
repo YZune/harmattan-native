@@ -1,19 +1,17 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only
-"""Submit a reviewed source revision to the active paired launch diagnostic."""
-import argparse
-import fcntl
+"""Historical live revision review and report validation. No device access."""
 import json
-import os
 from pathlib import Path
 import re
-import tempfile
-import time
 
 import hot_modules
 from image import require, sha
 import live_session as live
-import rebuild_module as build
+
+SRC = Path(__file__).resolve().parent
+TARGETS = {'cpu': 'kernel', 'memory': 'kernel', 'helper': 'display', 'packet': 'display',
+           'backlight': 'live'}
 
 
 def read(path):
@@ -24,8 +22,8 @@ def review(target, data):
     """Keep device selection, module lifetime and the public interface pinned.
     This is a review boundary, not a sandbox for untrusted C.
     """
-    kind = build.TARGETS[target]
-    lock = read(build.SRC/'inputs.json')
+    kind = TARGETS[target]
+    lock = read(SRC/'inputs.json')
     if kind == 'live':
         baseline = hot_modules.source(lock, 'live-display/fajita_trial.c')
         prefix = baseline[:baseline.index(b'{')+1]
@@ -115,97 +113,6 @@ def check_modules(session, text, events, rows):
         row['samples'] = samples
 
 
-def active(build_dir, capture):
-    meta = read(build_dir/'manifest.json')
-    request = read(capture/'request.json')
-    window = read(capture/'window.json')
-    plan = meta['live_session']
-    desk = plan['mode'] == 'desk'
-    seconds = meta['hardware']['seconds']-65 if desk else 90
-    require(meta.get('probe') == (None if desk else 'launch') and plan['mode'] in live.MODES[1:] and
-            request['run_id'] == meta['run_id'] and request['sha256'] == meta['sha256'] and
-            window['mode'] == plan['mode'] and not (capture/'return.json').exists() and
-            0 <= live.clock()-window['opened'] < (seconds-1)*1_000_000, 'not an active paired module session')
-    with (build_dir/'boot.img').open('rb') as fp:
-        try:
-            fcntl.flock(fp.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            pass
-        else:
-            raise ValueError('paired receiver is no longer active')
-    return plan['mode'], live.session_key(build_dir, meta), bytes.fromhex(window['token'])
-
-
-def submit(build_dir, capture, kit=None, target=None, source=None, digest=None, owner=None):
-    start = live.clock()
-    mode, key, nonce = active(build_dir, capture)
-    seq = 1
-    while (capture/f'ack-{seq}.json').exists():
-        prior = read(capture/f'ack-{seq}.json')
-        require(' type=0 ' not in prior['receipt'], 'session already closed')
-        seq += 1
-    out = capture/f'update-{seq}'
-    require(seq <= 9 and not out.exists(), 'already sent or pending, never retry a transfer')
-    with tempfile.TemporaryDirectory(dir=capture) as tmp:
-        staging = Path(tmp)
-        if target:
-            require(seq <= 8 and target in live.TYPES.values() and kit and source and digest,
-                    'choose a target and pin its source')
-            kind = live.kind(target)
-            data = source.read_bytes()
-            build.approved(data, digest)
-            device = mode in live.transport_dev.MODULES
-            require((target == 'driver') == (mode in live.DRIVERS) and
-                    (target == mode if device else target not in live.transport_dev.MODULES) and
-                    bool(owner) == (device or mode in live.DRIVERS), 'wrong owner or mode')
-            if device:
-                record = live.transport_dev.rebuild(kit, owner.resolve(), target, staging/'build', seq, data, digest)
-                module = (staging/'build'/'checked.ko').read_bytes()
-            elif target == 'driver':
-                import driver_update
-                record = driver_update.rebuild(kit, owner.resolve(), staging/'build', seq, data, digest)
-                module = (staging/'build'/'checked.ko').read_bytes()
-            else:
-                review(target, data)
-                copy = staging/'reviewed.c'
-                copy.write_bytes(data)
-                record = build.rebuild(kit, target, staging/'build', copy, digest)
-                module = (staging/'build'/(target+'.ko')).read_bytes()
-            require(record['module'] == sha(module), 'changed build')
-            packet = live.encode(key, nonce, seq, kind, module, bytes.fromhex(digest))
-        else:
-            require(seq > 1 and not any((kit, source, digest, owner)), 'finish after one or more revisions')
-            packet = live.encode(key, nonce, seq, 0, b'')
-        live.decode(mode, key, nonce, seq, packet)
-        require((mode, key, nonce) == active(build_dir, capture), 'session changed while building')
-        live.write_json(staging/'host.json', dict(start=start, queued=live.clock()))
-        (staging/'request.bin').write_bytes(packet)
-        staging.rename(out)
-    receipt = capture/f'ack-{seq}.json'
-    end = live.clock()+6_000_000
-    while not receipt.exists() and live.clock() < end and not (capture/'return.json').exists():
-        time.sleep(.005)
-    require(receipt.exists(), 'missing device acknowledgement, stop and preserve evidence')
-    ack = read(receipt)
-    require(ack['receipt'].endswith('tag='+packet[-32:].hex()), 'wrong device acknowledgement')
-    return dict(seq=seq, target=target or 'finish', elapsed_us=ack['received']-start)
-
-
-def main():
-    os.umask(0o077)
-    p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument('build', type=Path)
-    p.add_argument('--capture', type=Path, required=True)
-    choice = p.add_mutually_exclusive_group(required=True)
-    choice.add_argument('--target', choices=live.TYPES.values())
-    choice.add_argument('--finish', action='store_true')
-    p.add_argument('--kit', type=Path)
-    p.add_argument('--owner', type=Path, help='verified development driver build for retained revisions')
-    p.add_argument('--source', type=Path)
-    p.add_argument('--sha256')
-    a = p.parse_args()
-    print(json.dumps(submit(a.build, a.capture, a.kit, a.target, a.source, a.sha256, a.owner)))
-
-
 if __name__ == '__main__':
-    main()
+    raise SystemExit('live_update.py: live submission is retired; '
+                     'use verify.py for offline historical live report validation')

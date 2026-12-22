@@ -2,19 +2,19 @@
 
 [English](linux739.md) · [离线构建](README.zh-CN.md#离线构建) · [输入锁](inputs.json)
 
-**新离线构建默认使用 Linux 7.3.9。** 配对 6T 已使用 7.3.9 常驻版。原 6.16.7 安装的已核验备份和恢复记录均已保留。
+**新构建、常规启动和维护只支持 Linux 7.3.9。** 配对 6T 已使用 7.3.9 常驻版。原 6.16.7 安装的已核验备份和恢复记录均已保留。
 
-默认内核适用于配对的原版 PR1.3 桌面、命名 RAM 回放、Power 和 USB ROM 演练、可选加 `--userdata-check` 的只读存储勘测与启动审计、一次性救援副本及 `--install-plan` 维护工具。用 `--resident --standalone-a` 构建的候选版可以选择 `system_b` 的任一区域，也可以启用配对的 Mac 助手和 MyDocs。
+7.3.9 适用于配对的原版 PR1.3 桌面、命名 RAM 回放、Power 和 USB ROM 演练、可选加 `--userdata-check` 的只读存储勘测与启动审计、一次性救援副本及 `--install-plan` 维护工具。用 `--resident --standalone-a` 构建的候选版可以选择 `system_b` 的任一区域，也可以启用配对的 Mac 助手和 MyDocs。
 
 [已通过的 RAM L4 验收](gles.zh-CN.md)覆盖离线回放及单独的 Power 演练。存储勘测、救援副本、维护操作和常驻升级各自需要对应的真机验收。
 
-构建按 `--linux-739 DIR`、`HARMATTAN_LINUX_739`、`PACKAGES/linux-739` 的顺序选择已核验的 7.3.9 内核包。清单只记录来源类别（`argument`、`environment` 或 `packages`），不写入私有路径。缺失或不完整时会在创建输出目录前尽早报错并给出处理提示。构建不会回退到其他内核。历史 6.16.7 内核仍需显式成对传入旧参数 `--ams641rw KO --panel-state KO`，且不得传入 `--linux-739`。未标记内核版本的历史清单和原包锁默认仍解释为 6.16.7。7.3.9 继续拒绝无线、基带、USB 网络、内置镜像、热内核、实时会话、替代面板及其他未核准诊断，也拒绝新旧参数混搭。7.3.9 的构建和清单都拒绝 `--hot-time`。用户态时钟适配库试验仅保留在显式成对旧参数的 6.16.7 内核路径，配合 `--probe launch --hot-time` 且仅支持 trace 版本 1。7.3.9 固定使用 trace 版本 2，不新增或扩展该 ARM32 时钟试验协议。时钟适配库试验与热内核试验分开。
+构建按 `--linux-739 DIR`、`HARMATTAN_LINUX_739`、`PACKAGES/linux-739` 的顺序选择已核验的 7.3.9 内核包。清单只记录来源类别（`argument`、`environment` 或 `packages`），不写入私有路径。缺失或不完整时会在创建输出目录前尽早报错并给出处理提示。构建不会回退到其他内核。历史 6.16.7 镜像、清单和原包锁均保留原身份，仅用于只读核验。未标记内核版本的历史清单仍解释为 6.16.7，明确标记的历史清单保留原标记的内核身份。7.3.9 继续拒绝无线、基带、USB 网络、内置镜像、热内核、实时会话、替代面板、时钟适配试验及其他未核准诊断，也拒绝新旧参数混搭和 `--hot-time`。旧辅助编译和线上试验工具已退役。
 
 ## 离线复现
 
 后续 [GLES 开发和配对回放](gles.zh-CN.md)直接复用已核验的内核包。构建桌面还需准备文中列出的 Rust 工具链和目标库。
 
-沿用[现有私有输入](README.zh-CN.md#离线构建)、[硬件缓存](hardware.zh-CN.md#构建和核对)和 [Mesa 前缀](mcompositor.zh-CN.md#准备本地驱动)。保留原内核 APK 和 6.16.7 源码包，用于提取初始配置、触觉和 TFA9894 驱动。将以下新增文件按原名放入 `LINUX_INPUTS`。
+沿用[现有私有输入](README.zh-CN.md#离线构建)、[硬件缓存](hardware.zh-CN.md#构建和核对)和 [Mesa 前缀](mcompositor.zh-CN.md#准备本地驱动)。保留原内核 APK 和 6.16.7 源码包，7.3.9 构建仍从它们提取初始配置、触觉和 TFA9894 驱动。将以下新增文件按原名放入 `LINUX_INPUTS`。
 
 - [linux-sdm845-7.3.7-r0.tar.gz](https://gitlab.com/sdm845-mainline/linux/-/archive/sdm845-7.3.7-r0/linux-sdm845-7.3.7-r0.tar.gz)，对应提交 `3910829c2102a2067abc65767164961aeed2d016`
 - kernel.org 的 [patch-7.3.7-8.xz](https://cdn.kernel.org/pub/linux/kernel/v7.x/incr/patch-7.3.7-8.xz) 和 [patch-7.3.8-9.xz](https://cdn.kernel.org/pub/linux/kernel/v7.x/incr/patch-7.3.8-9.xz)

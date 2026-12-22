@@ -1,21 +1,15 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only
-"""Measure successive live edits to the actual panel implementation."""
-import argparse
+"""Historical offline checks for the eight-edit driver benchmark. No device commands."""
 import csv
-import json
-import os
 from pathlib import Path
 import statistics
-import subprocess
-import sys
-import time
 
 import driver_update
 from image import require, sha
 from live_benchmark import ROUNDS, summary, timing
-from live_session import clock, write_json
-from live_update import active, read
+from live_session import write_json
+from live_update import read
 
 SRC = Path(__file__).resolve().parent
 
@@ -81,45 +75,6 @@ def revision(body, nonce, seq, cycle):
     return data
 
 
-def run(build, session, kit, owner):
-    limit = clock()+115_000_000
-    while not (session/'window.json').exists():
-        require(clock() < limit and not (session/'return.json').exists(), 'no paired window')
-        time.sleep(.025)
-    mode, _, nonce = active(build, session)
-    require(mode == 'driver' and not (session/'update-1').exists(), 'use a fresh driver replay')
-    work = session/'driver-run'
-    work.mkdir(mode=0o700)
-    baseline = (owner/'driver.c').read_bytes()
-    (work/'original.c').write_bytes(baseline)
-    cycle = read(build/'manifest.json').get('driver_cycle', False)
-    client = [sys.executable, '-B', SRC/'live_update.py', build, '--capture', session]
-    seen = set()
-    for seq in range(1, ROUNDS+1):
-        begin = clock()
-        data = revision(baseline, nonce, seq, cycle)
-        path = work/'driver.c'
-        with path.open('wb') as f:
-            f.write(data)
-            f.flush()
-            os.fsync(f.fileno())
-        saved = clock()
-        cmd = [*client, '--kit', kit, '--owner', owner, '--target', 'driver',
-               '--source', path, '--sha256', sha(data)]
-        result = json.loads(subprocess.check_output(cmd))
-        returned = clock()
-        require(result['seq'] == seq and result['target'] == 'driver', 'wrong driver receipt')
-        write_json(work/f'edit-{seq}.json', dict(begin=begin, saved=saved, returned=returned))
-        code = read(session/f'update-{seq}/build/revision.json')['methods']
-        require(code not in seen, 'repeated executable driver code')
-        seen.add(code)
-        print(f'{seq} driver edit to CLI return {(returned-begin)/1e6:.3f} s', flush=True)
-    # Give the last implementation the same opportunity for an independent
-    # callback. This interval follows the final receipt and is reported apart.
-    time.sleep(.8)
-    subprocess.run([*client, '--finish'], check=True)
-
-
 def check(session, result, cycle):
     rows = result['live_session']
     require(len(rows) == ROUNDS and result['hardware']['presentation']['checks'] == 11+2*ROUNDS and
@@ -180,11 +135,5 @@ def export(folder, result):
 
 
 if __name__ == '__main__':
-    os.umask(0o077)
-    p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument('build', type=Path)
-    p.add_argument('--capture', type=Path, required=True)
-    p.add_argument('--kit', type=Path, required=True)
-    p.add_argument('--owner', type=Path, required=True)
-    a = p.parse_args()
-    run(a.build, a.capture, a.kit, a.owner)
+    raise SystemExit('driver_benchmark.py: live submission is retired; '
+                     'use verify.py --driver-report for offline historical validation')

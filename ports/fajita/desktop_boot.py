@@ -175,6 +175,7 @@ def previous(history, phase, profile, plan, meta):
 def run(paths, source, plan, history, phase, fastboot):
     import verify
     meta = verify.check_build(paths.candidate, check_shader=True)
+    paired_boot.require_release(meta, 'desktop trial')
     data = check_payload(paths.candidate, plan, meta)
     ab = previous(history, phase, source, plan, meta)
     profile = {k: source[k] for k in ('model', 'serial_sha256')}

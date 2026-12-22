@@ -144,7 +144,7 @@ class Candidate(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'missing kernel identity'):
             check_rom.compare_sessions(missing, missing_trial)
         for other in (tested | dict(kernel_sha256='c'*64),
-                      tested | dict(kernel_release=linux739.DEFAULT)):
+                      tested | dict(kernel_release=linux739.LEGACY_RELEASE)):
             with self.subTest(other=other.get('kernel_release')), \
                     self.assertRaisesRegex(ValueError, 'different rehearsal kernel'):
                 check_rom.compare_sessions(target, other)

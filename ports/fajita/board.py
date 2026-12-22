@@ -232,7 +232,7 @@ class Mode:
 
 def mode_for(release, info=None, *, ams=False, panel_state=False, haptics=False,
              kernel_power=False):
-    if release not in (linux739.DEFAULT, linux739.RELEASE):
+    if release not in (linux739.LEGACY_RELEASE, linux739.RELEASE):
         _fail(f'unsupported kernel release {release!r}')
     if info is not None and not isinstance(info, dict):
         _fail('board: hardware metadata must be a mapping or None')
@@ -342,7 +342,7 @@ def _expected_config(mode):
     if mode.hardware:
         expected.update({'SND_SOC': 'y', 'SND_SOC_QCOM': 'm',
                          'SND_SOC_QDSP6': 'm', 'SLIMBUS': 'y'})
-    if mode.release == linux739.DEFAULT:
+    if mode.release == linux739.LEGACY_RELEASE:
         expected.update({
             'DRM_PANEL_SAMSUNG_S6E3FC2X01': 'y',
             'SND_SOC_WCD_COMMON': ('n', None),
@@ -476,7 +476,7 @@ def _check_dtb_nodes(tree, mode):
     touch_range = _node(tree,
         '/soc@0/geniqup@ac0000/i2c@a90000/synaptics-rmi4-i2c@20/rmi4-f12@12')
     _require_enabled(touch_range, 'touch range node')
-    if mode.release == linux739.DEFAULT:
+    if mode.release == linux739.LEGACY_RELEASE:
         if 'syna,clip-x-high' not in touch_range.props:
             _fail(f'DTB node {touch_range.path}: missing property syna,clip-x-high')
         if touch_range.u32s('syna,clip-x-high') != (1079,):
@@ -496,7 +496,7 @@ def _check_dtb_nodes(tree, mode):
         if route not in routing:
             _fail(f'DTB node /sound: audio-routing {list(routing)!r} missing {route!r}')
 
-    if mode.release == linux739.DEFAULT:
+    if mode.release == linux739.LEGACY_RELEASE:
         ipa_path = '/soc@0/ipa@1e40000'
         if mode.ipa_present:
             ipa = _node(tree, ipa_path)

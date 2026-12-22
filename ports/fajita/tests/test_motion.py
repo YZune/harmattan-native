@@ -16,6 +16,7 @@ import build
 import compositor
 import desktop_replay as desktop
 import launcher_grid
+import linux739
 import motion_replay as motion
 import motion_report
 import switcher_replay as switcher
@@ -96,26 +97,47 @@ class Motion(unittest.TestCase):
     def setUpClass(cls):
         cls.detail = bytes((x*89 + y*23) % 251 for y in range(854) for x in range(ROW))
 
+    @staticmethod
+    def bundle(tmp):
+        path = Path(tmp)/'bundle'
+        path.mkdir()
+        for name in linux739.BUNDLE_FILES:
+            (path/name).write_bytes(b'fixture '+name.encode())
+        return path
+
     def test_reject_mixed_builds_before_creating_an_image(self):
-        options = dict(self_contained=None, hardware=True, retail_ui=True, wifi=False, panel_usb=True, diagnostic_usb=None,
-                       mcompositor=Path('prefix'), motion_check=True, chinese=True, session_seconds=150,
-                       ams641rw=Path('ams.ko'), panel_state=Path('state.ko'),
-                       organiser=True, keyboard=True, system_ui=True, storage_survey=False,
-                       acoustic_check=False, usb_network=False, rehearse_rom=False, standalone_b=None)
-        for bad in (dict(mcompositor=None), dict(performance=True), dict(threads=True), dict(resident=True),
-                    dict(panel_usb=None), dict(usb_network=True), dict(modem_check='host'),
-                    dict(wifi_scan_check=True), dict(standalone_b=1500000000), dict(session_seconds=301)):
-            with self.subTest(bad=bad), self.assertRaises(ValueError):
-                build.create(SimpleNamespace(**(options | bad)))
+        with tempfile.TemporaryDirectory() as tmp:
+            options = dict(linux_739=self.bundle(tmp), self_contained=None, hardware=True, retail_ui=True,
+                           wifi=False, panel_usb=True, diagnostic_usb=None, mcompositor=Path('prefix'),
+                           motion_check=True, chinese=True, session_seconds=150, organiser=True,
+                           keyboard=True, system_ui=True, storage_survey=False, acoustic_check=False,
+                           usb_network=False, rehearse_rom=False, standalone_b=None)
+            cases = ((dict(mcompositor=None), '--mcompositor'),
+                     (dict(performance=True), 'uninstrumented'),
+                     (dict(threads=True), 'uninstrumented'),
+                     (dict(resident=True), 'resident rehearsal'),
+                     (dict(panel_usb=None), 'paired panel'),
+                     (dict(usb_network=True), 'forbids radio'),
+                     (dict(modem_check='host'), 'forbids radio'),
+                     (dict(wifi_scan_check=True), 'forbids radio'),
+                     (dict(standalone_b=1500000000), 'retired desktop target'),
+                     (dict(session_seconds=301), 'UI replays require'))
+            for index, (bad, reason) in enumerate(cases):
+                out = Path(tmp)/f'out-{index}'
+                with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, reason):
+                    build.create(SimpleNamespace(**(options | bad | dict(out=out))))
+                self.assertFalse(out.exists())
 
     def test_no_desktop_target_can_omit_the_original_manager(self):
-        defaults = dict(wifi=False, storage_survey=False, acoustic_check=False, usb_network=False,
-                        hardware=True, panel_usb=True, rehearse_rom=False,
-                        ams641rw=Path('ams.ko'), panel_state=Path('state.ko'))
-        for mode in ({}, dict(desktop_check=True), dict(threads=True), dict(apps_check=True),
-                     dict(resident=True, standalone_a=1500000000), dict(resident=True, rehearse_rom=True)):
-            with self.subTest(mode=mode), self.assertRaisesRegex(ValueError, '--mcompositor'):
-                build.create(SimpleNamespace(**(defaults | mode)))
+        with tempfile.TemporaryDirectory() as tmp:
+            bundle = self.bundle(tmp)
+            defaults = dict(wifi=False, storage_survey=False, acoustic_check=False, usb_network=False,
+                            hardware=True, panel_usb=True, rehearse_rom=False, linux_739=bundle)
+            for mode in ({}, dict(desktop_check=True), dict(threads=True), dict(apps_check=True),
+                         dict(resident=True, standalone_a=1500000000, panel_usb=None),
+                         dict(resident=True, rehearse_rom=True)):
+                with self.subTest(mode=mode), self.assertRaisesRegex(ValueError, '--mcompositor'):
+                    build.create(SimpleNamespace(**(defaults | mode)))
 
     def test_raster_updates_the_viewport_without_replacing_application_paint(self):
         driver = (b'_ZN13QGraphicsView9showEventEP10QShowEvent\0'

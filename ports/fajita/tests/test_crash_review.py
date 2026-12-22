@@ -11,7 +11,7 @@ sys.path.insert(0, str(SRC))
 
 import paired_boot
 import verify
-from test_modem_checks import target
+from test_modem_checks import assert_retired_boot, target
 
 
 class CrashReview(unittest.TestCase):
@@ -72,7 +72,7 @@ class CrashReview(unittest.TestCase):
             with self.assertRaises(ValueError):
                 verify.check_crash_review(bad)
 
-    def test_review_pairing_is_separate_and_one_use(self):
+    def test_historical_review_pairing_and_retired_boot(self):
         meta, profile = target('preflight')
         del meta['hardware'], profile['modem_check'], profile['hardware_sha256']
         meta['crash_review_utc'] = profile['crash_review_utc'] = 1700000000
@@ -87,10 +87,14 @@ class CrashReview(unittest.TestCase):
             root = Path(tmp)
             (root/'boot.img').write_bytes(b'test')
             phone = paired_boot.PairedPhone(profile, Path(sys.executable))
-            with patch.object(phone, '_transfer', side_effect=OSError('no transfer')) as transfer:
-                with self.assertRaises(OSError):
-                    phone.boot_once(root, meta, panel_out=root/'status')
-                with self.assertRaisesRegex(ValueError, 'already'):
-                    phone.boot_once(root, meta, panel_out=root/'second')
-                transfer.assert_called_once()
+            before = {p for p in root.rglob('*')}
+            assert_retired_boot(self, phone, root, meta, panel_out=root/'status')
+            self.assertFalse((root/'status').exists())
+            self.assertFalse((root/'review-requested').exists())
+            self.assertEqual({p for p in root.rglob('*')}, before)
+            # Simulate the old consumed review receipt: replay must still be refused.
+            (root/'review-requested').write_text(meta['sha256']+'\n')
+            assert_retired_boot(self, phone, root, meta, panel_out=root/'second')
+            self.assertEqual((root/'review-requested').read_text(), meta['sha256']+'\n')
             self.assertFalse((root/'second').exists())
+            self.assertEqual({p for p in root.rglob('*')}, before | {root/'review-requested'})

@@ -77,13 +77,14 @@ Sysuid 使用原版 ContextKit 订阅插件 `battery-1.so`，由它处理电量�
 [原版开机动画](services.zh-CN.md#原版开机动画)还需要主机上的 `ar`、libdeflate 和两个 Debian armel 包。将 [gstreamer0.10-plugins-bad](https://archive.debian.org/debian/pool/main/g/gst-plugins-bad0.10/gstreamer0.10-plugins-bad_0.10.23-7.1+deb7u2_armel.deb) 和 [libxvidcore4](https://archive.debian.org/debian/pool/main/x/xvidcore/libxvidcore4_1.3.2-9_armel.deb) 按原文件名保存在私有的 `$D/hw-cache` 中，保留上游版权和许可说明。构建程序按 [inputs.json](inputs.json) 核对两个包及所选库的 SHA-256，只从包里读取 Xvid 解码插件和运行库。若主机无法自动找到 libdeflate，可设置 `HARMATTAN_LIBDEFLATE` 指向其动态库。[桌面包](resident.zh-CN.md#系统资源与升级)使用 gzip，含包头和填充的封装上限为 128 MiB，解压后上限为 320 MiB。独立硬件诊断仍限制传输 64 MiB、解压 160 MiB。
 
 ```sh
-fajita_hardware_build --mcompositor "$D/mesa/install/usr" --panel-usb "$PANEL_USB_ID" \
+fajita_hardware_build --linux-739 "$D/k739/bundle" \
+    --mcompositor "$D/mesa/install/usr" --panel-usb "$PANEL_USB_ID" \
     --session-seconds 1800 --out "$D/retail-ui"
 python3.12 -B "$P/verify.py" "$D/retail-ui" \
     --rootfs "$D/retail/retail-rootfs.ext4" --check-shader
 ```
 
-附加资源随经过校验的 `hardware.gz` 一起传输。基础镜像包含首次锁屏背景。加载器核对新增文件的精确文件名、大小和哈希。为这份镜像和增强包准备独立核对过的[私有配对配置](README.zh-CN.md)。将 `wifi_calibration_readonly` 设为 false，交互版省略 `ui_check` 字段。此构建不能与无线功能、USB 网络、存储检查、声学诊断或独立启动模式组合。
+附加资源随经过校验的 `hardware.gz` 一起传输。基础镜像包含首次锁屏背景。加载器核对新增文件的精确文件名、大小和哈希。为这份镜像和增强包准备独立核对过的[私有配对配置](README.zh-CN.md)。将 `wifi_calibration_readonly` 设为 false，交互版省略 `ui_check` 字段。此构建不能与存储检查、独立启动或其他诊断模式组合。无线、USB 网络和声学模式仍不可用。
 
 ```sh
 python3.12 -B "$P/paired_boot.py" "$D/retail-ui" --profile "$RETAIL_PROFILE" \
@@ -112,7 +113,8 @@ python3.12 -B ports/fajita/tests/run_windows.py --sanitizers --lock-stress --key
 sysuid 锁屏后面的 Home 窗口可能仍处于映射状态。[回放](ui_check.h)采集 `unlocked` 画面后，如果锁屏窗口仍在或切换尚未完成，就保留该帧并停止后续输入。复核旧记录时，[校验程序](retail_ui.py)也会先检查这一帧的锁屏窗口和状态，以免后续菜单或应用的错误掩盖解锁失败。
 
 ```sh
-fajita_hardware_build --mcompositor "$D/mesa/install/usr" --ui-check --panel-usb "$PANEL_USB_ID" \
+fajita_hardware_build --linux-739 "$D/k739/bundle" \
+    --mcompositor "$D/mesa/install/usr" --ui-check --panel-usb "$PANEL_USB_ID" \
     --session-seconds 150 --out "$D/ui-check"
 python3.12 -B "$P/verify.py" "$D/ui-check" \
     --rootfs "$D/retail/retail-rootfs.ext4" --check-shader
@@ -328,198 +330,26 @@ python3.12 -B ports/fajita/replay_trace.py "$CAPTURE" --label phone
 
 只有桥接进程能写入可容纳 16,384 条记录的 RAM 环形缓冲区。它退出后，PID 1 一次性传送已写完的记录。即使缺少最后一张截图，失败时也可能保留最近的事件。掉电或 USB 断连可能导致无法回传。索引可展示不完整的证据，不参与验收。验收器会重读 `trace.bin`，检查回执、顺序、时序、计数、图像哈希和正常结束状态。旧镜像和采集继续沿用原检查。
 
-### 在 RAM 中试用时钟适配库
+### 已退役的开发专项
 
-该配对诊断在一次启动专项中重启原版 `timed`，可依次试用最多三个 ARM32 [适配库](time-device.c)。`--hot-kernel` 与 `--hot-display` 诊断也仍使用显式旧版 6.16.7 内核，本诊断同样如此。同时传入 `--ams641rw` 和 `--panel-state`，且不得传入 `--linux-739`。7.3.9 明确拒绝 `--hot-time`，并固定使用 trace 版本 2。试验载荷与验收器仅支持 trace 版本 1。该时钟适配库试验与热内核试验分开，不能与 `--replay-739`、常驻或独立镜像、`--hot-kernel`、`--hot-display`、实时会话、无线选项或物理存储测试混用。选用已验证且不含试验库的专项镜像，复用其中三份 PR1.3 链接库。沿用常规编译环境和 SDK，每个本地候选版本都编译到新的私有目录。以下示例按体积优化，常规适配库使用 `-O2`。
+旧辅助模块编译、时钟适配库试验、热内核与热显示诊断、面板开发常驻层、内核、驱动和传输实时更新及线上计时工具均已退役，相关命令和构建参数不再提供。请把私有采集、源码快照、二进制和回执作为历史证据保留，不要在现行构建上重跑这些流程。
 
-```sh
-python3.12 -B ports/fajita/hot_time.py --base "$BASE" --touch-context "$SDK" --opt s --out "$TRIAL"
-```
-
-保留每个候选版本对应的源码。在该旧版 6.16.7 构建中使用 `--probe launch --hot-time "$TRIAL"`，多个候选可重复指定 `--hot-time`。逐一核实摘要和镜像，保留新镜像旁的候选文件，按原流程取得单次配对回执，完成预检和 RAM 启动。验收时带上原文件系统、硬件检查和两个诊断开关。
-
-```sh
-python3.12 -B ports/fajita/verify.py "$BUILD" --rootfs "$ROOTFS" --check-shader \
-    --capture "$CAPTURE" --require-hardware --probe launch --hot-time
-```
-
-镜像在启动前固定每份库的长度和 SHA-256。硬件扩展包回执和就绪标记到齐后，主机只传送一次选定的字节。PID 1 逐个验证摘要，只写固定的 RAM 路径，只重启 UID 1000 的时钟服务。最后一轮恢复原适配库。须核实模块映射、新的 D-Bus 属主、只读时间查询、截图、正常返回及槽位不变。每轮耗时包括 600 毫秒的稳定等待。清单之外的新代码需要新建镜像。没有命令监听、调时请求、无线试验或常驻模式。专项不能代替完整回放。
-
-### 在 RAM 中切换内核模块
-
-配对启动专项可在一次开机内加载两个版本的 [fajita_trial](hot-kernel/fajita_trial.c)。内核本体、设备树、已绑定的面板和 MSM 显示控制器保持运行。修改内建代码仍须重新 RAM 启动。该专项与时钟试验、无线试验、性能采样、常驻镜像及完整验收分开。
-
-按[面板构建说明](README.zh-CN.md#离线构建)给 `build_panel.py` 增加 `--trials`，指定新的私有输出目录 `$MODULES`。工具复现常规面板驱动和状态模块，按[输入锁](inputs.json)核对试验源码、符号和去除调试信息后的模块字节。后续构建可增加 `--exports "$MODULES/vmlinux.symvers"` 并另选新输出目录。只有锁定的导出表可以省去内核符号重建。新实现须单独审查，锁定源码和模块摘要并构建新镜像。
-
-在原有离线桌面构建命令中加上以下参数。保留 150 秒上限、独立镜像核验、新配对配置、设备预检及一次性 UI 回执。
-
-```sh
---probe launch --hot-kernel "$MODULES/cpu.ko" "$MODULES/memory.ko"
-```
-
-第一个模块在解锁前后各采一次，第二个模块在 Home 滑动前后各采一次。下次构建可交换参数顺序，比较同一计数器在不同交互中的变化。CPU 读数为 0 号和 4 号核心的调频策略请求值，单位为 kHz。内存读数为物理内存总页数和空闲页数。两次采样之间必须有回放时钟能对上的真实 KMS 翻页。验收输出中的 `module_trials` 给出各轮读数及耗时。
-
-```sh
-python3.12 -B ports/fajita/verify.py "$BUILD" --rootfs "$ROOTFS" --check-shader \
-    --capture "$CAPTURE" --require-hardware --probe launch --hot-kernel
-```
-
-两个文件随配对镜像进入 RAM。[PID 1](hot_modules.h) 在同一文件描述符上核对摘要并加载，核实模块已运行、引用数为零，正常卸载并确认消失后才可加载下一个。结束时不保留试验模块。不强制卸载，不接受 USB 下发内核模块。失败时保留现场并停止。
-
-### 在 RAM 中切换背光代码
-
-沿用上文的 `--trials` 产物和配对启动流程。此专项仍使用显式旧版 6.16.7 内核。离线桌面构建中同时传入下面这组 `--ams641rw` 和 `--panel-state` 以替代默认 7.3.9 内核包，不得同时传入 `--linux-739`。另加 `--probe launch` 与 `--hot-display`，并保留 150 秒上限。
-
-```sh
---ams641rw "$MODULES/panel.ko" --panel-state "$MODULES/fajita_panel_state.ko" \
-    --probe launch --hot-display "$MODULES/helper.ko" "$MODULES/packet.ko"
-```
-
-[诊断驱动](hot-display/route.h)只在一次同步传输期间持有模块引用。两份[背光实现](hot-display/fajita_trial.c)依次处理原有的 480 和 512 亮度请求。一份调用内核标准函数，另一份用 DCS 指令 `0x51` 发送相同的两个大端字节。另建镜像并交换参数顺序，即可让两份实现都经过两个档位。不增加写入，不复位面板，不切换显示模式，不重新绑定驱动。
-
-独立核验镜像、建立新配对配置、完成预检和单次 RAM 启动后，按下列命令核验采集结果。
-
-```sh
-python3.12 -B ports/fajita/verify.py "$BUILD" --rootfs "$ROOTFS" --check-shader \
-    --capture "$CAPTURE" --require-hardware --probe launch --hot-display
-```
-
-每个模块必须恰好成功传输一次。PID 1 在切换前检查面板回读。验收器将写入与已完成的 KMS 刷新对应，确认卸载后常规路径写入 384，结束时面板回读也是 384。回读不能确认屏幕实际发光。正式验收仍须换回常规面板模块，单独跑完整[动效回放](mcompositor.zh-CN.md#通过条件)。修改已绑定的驱动本体、内核镜像、MSM、DPU、DSI 或设备树仍须重新 RAM 启动。
-
-### 单独重编一个模块
-
-第一次运行 `build_panel.py --trials` 时加上 `--keep-kbuild`，将生成的私有目录 `$MODULES` 保留在原处。整个源码树、Makefile、工具和生成的头文件都必须可信，改动后需重新准备。每个版本使用新输出目录。
-
-```sh
-python3.12 -B ports/fajita/rebuild_module.py --kit "$MODULES" --target cpu --out "$REVISION"
-```
-
-可选目标为 `cpu`、`memory`、`helper`、`packet`。省略源码参数可复现锁定的基准模块。检查改动时，先审查实际的 C 文件，再加 `--source "$EDIT" --sha256 "$REVIEWED_SHA256"`。工具对照锁定的原版核对全局符号和模块元数据，将源码与模块摘要记入 `revision.json`。接口一致不能证明代码安全。常规配对镜像仍要求使用原版模块摘要。
-
-### 保持配对 USB 会话
-
-用 `--probe launch --live-session link` 单测传输，保留原有 150 秒看门狗。完整构建目录（含 `live.key`）和采集目录均须保密。每次构建生成新的 32 字节密钥，只和对应的 RAM 镜像共享。独立核验镜像、建立配对配置后照常执行 `--check-phone`。仅在此专项中，给 `--boot --ui-check-once` 添加 `--live-once`。同一个串口接收器会保持连接，检查硬件包回执，等待第七张截图和手机本轮生成的随机数。
-
-主机依次生成三个 8 KiB 数据包和一个关闭记录。每帧用 HMAC-SHA256 核对随机数、序号、类型、长度、源码摘要和载荷。单帧开始接收后限时 3 秒，整个窗口最多 90 秒，仍受原看门狗约束。保留全部回执。断连或失败即停，不复用镜像、密钥或采集目录。传输专项不加载代码。
-
-```sh
-python3.12 -B ports/fajita/verify.py "$BUILD" --rootfs "$ROOTFS" --check-shader \
-    --capture "$CAPTURE" --require-hardware --probe launch --live-session link
-```
-
-### 开机后更新内核计数模块
-
-按上文实时会话流程使用 `--probe launch --live-session kernel`。串口由配对接收器独占。在另一终端等待 `$CAPTURE/window.json` 出现，编辑[计数器源码](hot-kernel/fajita_trial.c)的私有副本，只改选定实现。每轮保存并审查后，用该版本的 SHA-256 执行第一条命令。可选 `cpu` 或 `memory`。等手机回执到达再开始下一次修改，最后只执行一次第二条命令。
-
-```sh
-python3.12 -B ports/fajita/live_update.py "$BUILD" --capture "$CAPTURE" \
-    --kit "$MODULES" --target cpu --source "$EDIT" --sha256 "$REVIEWED_SHA256"
-python3.12 -B ports/fajita/live_update.py "$BUILD" --capture "$CAPTURE" --finish
-```
-
-配对 Mac 在本轮启动内有权批准内核代码。只使用可信且已审查的代码。传输认证和接口核验都无法隔离内核模块本身的错误。构建目录、密钥、镜像与采集目录由开发者独占。手机不开放 Shell，也不接受现成模块文件。每次启动可更新一到八轮，每轮重新编译，使用新的匿名 RAM 文件并封存。PID 1 在一次实际活动页回读前后各采一次样，检查引用计数为零并正常卸载。接收失败即停。按上文核验采集，将参数改为 `--live-session kernel`，私下保留每轮源码、二进制和回执。
-
-### 开机后更新 AMS641RW 背光模块
-
-使用新版 `--trials --keep-kbuild` 构建目录。此专项仍使用显式旧版 6.16.7 内核。离线启动专项中同时传入 `--ams641rw "$MODULES/livepanel.ko"` 和常规面板状态模块 `--panel-state "$D/panel/fajita_panel_state.ko"`，且不传 `--linux-739`。构建与采集核验都使用 `--probe launch --live-session display`。沿用上文实时配对、下发和结束命令。目标改为 `--target backlight`，在[这份 C 源码](live-display/fajita_trial.c)的副本中只编辑 `encode_level` 函数体。可以在同一窗口穿插 CPU 和内存模块更新，至少要有一轮背光更新。
-
-专用面板驱动只允许 PID 1 重写当前的 384 档位。启动和其他调用仍走常规路径。传输前检查编码得到的两个字节，再发出原有 DCS 命令。每个版本必须恰好写入一次、收到正常面板回复、完成 KMS 页面回读并正常卸载。之后由已绑定的驱动再次写入并回读，结束时再独立回读一次。当前亮度不符时停止。不关屏、不重新绑定驱动、不切换显示模式。完整[动效回放](mcompositor.zh-CN.md#通过条件)须换回常规面板模块。
-
-### 同一次启动连续计时八轮
-
-按上文准备新的实时显示专项。在第一终端启动配对镜像，在第二终端运行计时工具，本次不要同时手动提交。两边使用同一新采集路径。工具会等待窗口开启，自行完成全部更新并关闭窗口。手机返回且配对启动器退出后，核验并导出到新私有目录。
-
-```sh
-python3.12 -B ports/fajita/live_benchmark.py "$BUILD" --capture "$CAPTURE" --kit "$MODULES"
-python3.12 -B ports/fajita/verify.py "$BUILD" --rootfs "$ROOTFS" --check-shader \
-    --capture "$CAPTURE" --require-hardware --probe launch --live-session display --live-report "$REPORT"
-```
-
-根据手机本轮随机数排列四种 CPU 采样改动和四种等价的背光编码实现。计时工具交替修改两类 C 文件，保存并同步到磁盘，每轮单独调用常规更新命令，收到回执才开始下一次编辑。验收器按随机数重建源码变更，核对八段不同的可执行机器码，除原启动专项全部检查外，每次更新还须独立回读一个活动页。
-
-`summary.json` 与 `timings.csv` 的时间单位为微秒。Mac 上的编辑、调度开销、构建和往返耗时相加，得到开始修改到收到回执的总耗时。往返已包含 USB 写入、手机核验、加载、采样或背光传输、页面回读、卸载、恢复和回执。手机计时使用设备时钟，与往返耗时重叠。另列保存完成到回执、开始编辑到命令返回的总耗时。均不含人工思考、首次启动、会话关闭或完整验收时间。下一批需重新 RAM 启动。
-
-2026 年 12 月 16 日在配对 6T 上实测，从首次改动到第八次收到回执共 14.471 秒，包含轮次间隔，末条更新命令在 14.478 秒时返回。单轮中位数为 1.593 秒，范围 1.456～2.536 秒。CPU 采样和背光编码各自的中位数为 1.559 和 1.966 秒。构建和往返中位数分别为 1.307 和 0.194 秒。整次 RAM 启动到返回用时 74 秒，共完成 374 次 KMS 翻页和 18 次页面回读。首次尝试因强制刷新跳过 XDamage 读取路径而未通过共享图像计数检查。以上数据来自修复桥接代码后，按原标准重新验收的新启动。
-
-### 验证保持绑定的面板驱动
-
-复用 `--trials --keep-kbuild` 生成的私有构建树，在新输出目录执行一次以下命令。
-
-```sh
-python3.12 -B ports/fajita/panel_dev.py --kit "$MODULES" --out "$OWNER"
-```
-
-在独立的离线配对 `--probe launch` 或 `--motion-check` 镜像中使用显式旧版 6.16.7 成对参数。将 `--ams641rw` 替换为 `--ams641rw "$OWNER/checked.ko"`，保留 `--panel-state "$D/panel/fajita_panel_state.ko"`，不传 `--linux-739`，并增加 `--panel-driver`。保留原文件系统、着色器、配对、一次性回放与硬件核验。[常驻层](panel_owner.h)持有 DSI 设备及六个回调的注册。每次同步调用与版本切换都受同一把互斥锁保护，当前版本在两次调用之间也持有模块引用。验收器要求基准版本成功执行，并收到正常系统背光请求。该专项只在 RAM 中使用，不能用于安装。
-
-常驻层构建还会从核验过的 6T 适配源码提取 `$OWNER/driver.c` 和 `panel_context.h`，分别编译设备绑定与默认实现。将原件保留在私有目录。需要验证六个操作时，在独立的 `--panel-driver --probe launch` 构建中加入 `--panel-cycle`，屏幕会短暂熄灭。PID 1 在桌面启动前核对关屏、重新供电和面板回复，之后照常回放。[面板重启](panel_cycle.h)取得 DRM 模式设置锁，确认上一次提交完成，再通过 DRM 面板接口执行，保持 DPU 运行。此前通过 fbdev 整体关屏的尝试在编码器恢复时未通过内核错误检查。常规待机只改变显示内容。
-
-### 让修改后的驱动持续生效
-
-以拆分后的常驻模块和常规状态模块构建 `--panel-driver --probe launch --live-session driver`，沿用上面的一次性实时调试流程。在第二个终端将 `$OWNER/driver.c` 复制到私有工作目录一次。手机运行期间直接修改并审查工作副本。每次将 `DIGEST` 设为审查后的 SHA-256，等调试窗口打开后执行
-
-```sh
-python3.12 -B ports/fajita/live_update.py "$BUILD" --capture "$CAPTURE" --kit "$MODULES" \
-    --owner "$OWNER" --target driver --source "$WORK/driver.c" --sha256 "$DIGEST"
-```
-
-整个驱动实现及辅助函数按固定设备上下文编译，保留两张操作表。回调必须同步结束，不能留下待执行任务和外部引用。只接受可信代码，接口检查无法隔离任意内核 C 代码。修改、编译和传输下一版期间，当前版本始终持有模块引用。候选模块装入后，再次检查旧版，在同一把锁下切换，待新版本写入、KMS 活动页和 DCS 回复都通过后卸载旧模块。桥接进程在验收后约 350 毫秒再写一次相同亮度，立即换版时可能跳过这次额外取样。初始化代码在下次重新初始化面板时执行。
-
-在 90 秒的窗口内完成一到八轮，最后用 Python 3.12 执行 `live_update.py "$BUILD" --capture "$CAPTURE" --finish`，显式恢复内置实现并验收后退出。采集核验使用 `--probe launch --live-session driver`，保留配对、硬件、原始文件和着色器检查。遇到失败停止。切回旧实现无法保证修复失败的硬件操作。
-
-需要立即执行初始化改动时，在实时驱动构建中加 `--driver-cycle`。每版短暂熄屏，由新版本执行禁用、断电、上电准备和启用，随后由现有 DRM 主进程重新查询连接器。先核对唯一的 1080 × 2340 模式、60 Hz 时序及当前帧缓冲，再验收亮度和活动页。六个操作必须都由这一版执行。保持面板模式、资源归属与硬件限值不变。启动时单次初始化验收仍使用独立的 `--panel-cycle`。
-
-### 在交互式桌面上调试
-
-独立离线 RAM 镜像沿用上述常驻模块和原版中文桌面，使用 `--panel-driver --live-session desk --session-seconds 300`。不要混用回放、跟踪或面板断电选项。给同一台手机配好本镜像的交互配置，预检后用 `--boot --driver-desk-once --live-once`。一次性接收器等原版合成器、面板握手、系统亮度服务就绪再开窗口。更新与退出沿用 `--target driver` 和 `--finish`。桌面时长可设 150 至 1800 秒。调试窗口从开启起最多为所设时长减 65 秒，客户端还会预留 1 秒。结束命令只关闭更新窗口并恢复默认驱动，交互桌面仍须运行到原定时限。请留足编译和收尾时间。
-
-此桌面允许真实触摸，跟随系统实际亮度。KMS 记录回读时间，不采集截图和输入轨迹。传输时保持屏幕有内容。MCE 进入待机且原版 sysuid 锁屏窗口仍在时，在整个逻辑画面上验证原版时钟，要求至少 95% 的 RGB 字节为零，至少 1300 个亮像素，拒绝全黑画面。活动页逐像素校验不变。用 `--live-session desk --capture "$CAPTURE" --require-hardware` 和原文件系统、着色器检查核验。可见性与手触体验仍需现场确认。原有启动和动作回放单独执行，遇真实触摸仍停止。
-
-### 测量连续八个常驻版本
-
-新建一次配对的 `--probe launch --panel-driver --live-session driver` 启动，可选 `--driver-cycle`。配对接收器运行期间启动一次客户端，等配对返回后核验并导出到新目录。
-
-```sh
-python3.12 -B ports/fajita/driver_benchmark.py "$BUILD" --capture "$CAPTURE" --kit "$MODULES" --owner "$OWNER"
-python3.12 -B ports/fajita/verify.py "$BUILD" --rootfs "$ROOTFS" --check-shader \
-    --capture "$CAPTURE" --require-hardware --probe launch --live-session driver --driver-report "$REPORT"
-```
-
-手机发出本轮随机挑战后，才逐次写入并同步源码。普通组修改 DCS 亮度编码和传输条件。重新初始化组还修改关屏、供电错误处理、上电准备、启用和模式查询。版本号位于独立的注册对象。核验器要求每版驱动实现目标文件的可执行段互不相同，并逐字节匹配对应下发模块。每版首次写入、收到回执后、下个模块已装入或要求结束之后都要有实际调用。内核记录的接管区间必须首尾相接，每版都检查两个独立活动页。最后显式恢复默认实现并验收，连同原有十次检查共核对 27 次活动页。
-
-`timings.csv` 以微秒列出每一轮。编辑、调度开销、增量 Kbuild 和端到端交换之和等于编辑至回执的时间。交换包含 USB 写入、认证、复查旧版、切换、可选面板重启、活动页比对、DCS 检查和旧版卸载。手机各段与主机交换时间重叠。`summary.json` 分列到最后回执、命令返回、正式关闭的总耗时。最后的 800 毫秒独立取样等待和显式回滚只计入关闭总耗时。首次 RAM 启动和最后全量回放核验单独计时。
-
-2026 年 12 月 16 日配对 OnePlus 6T 实测，每组连续八轮共用同一次系统和桌面启动。普通换版从首次编辑至最后回执共 13.355 秒，到命令返回共 13.369 秒，含关闭共 14.617 秒。单轮中位数 1.640 秒，范围 1.540 至 1.871 秒。每版都重新初始化面板时三项总耗时分别为 18.055、18.072、19.312 秒。单轮中位数 2.235 秒，范围 2.161 至 2.378 秒，面板硬件周期中位数 607 毫秒。两组各通过 27 次活动页检查。独立的 300 秒交互桌面中，第一版跨锁屏、唤醒和下次构建持续生效 100.975 秒。操作者确认画面可见、滑动正常。无人待机测试有六次活动页核验覆盖待机时钟与亮度 128。早期试验曾因交互桌面提前退出和稀疏采样漏判时钟失败，失败记录和通过记录分开保留。
-
-### 更新已绑定的 I²C 读操作
-
-使用独立私有目录和同一套锁定的 Kbuild 环境。触控控制器设为 `TARGET=touch`。先构建一次[常驻传输驱动](transport_dev.py)。保留普通面板模块，在离线配对构建中加入 `--probe launch --live-session "$TARGET" --transport-owner "$OWNER"`。验证镜像后，按上文的一次性在线调试流程启动。
-
-```sh
-python3.12 -B ports/fajita/transport_dev.py --target "$TARGET" --kit "$MODULES" --out "$OWNER"
-# 修改并审查 $OWNER/read.c 的工作副本。每版提交一次。
-python3.12 -B ports/fajita/live_update.py "$BUILD" --capture "$CAPTURE" --kit "$MODULES" \
-    --owner "$OWNER" --target "$TARGET" --source "$WORK/read.c" --sha256 "$DIGEST"
-```
-
-保持同步函数签名、资源生命周期和总线锁不变。只使用可信、经审查的源码。完成一至八版后显式执行相同的 `--finish`，按配对启动回放流程加 `--live-session "$TARGET"` 验收。[常驻层](transport_owner.h)保留设备绑定、写路径和模块引用。每次交接都检查已验证页面前后的真实读取，切换前再经旧版读取一次，再核对旧模块卸载。结束时还会检查原始实现。任何失败都终止本轮。
-
-[RMI 传输驱动](transport_touch.h)分派实际块读取，保留原有选页互斥锁。硬件检查通过已注册的传输接口读取固定页描述符，不消费触摸事件。6T 一次配对启动连续通过三个不同实现。该回放不能证明这三版的手指触控体验。
-
-扬声器使用 `TARGET=speaker`，单独构建常驻模块并启动新会话。保持原装编解码器模块和整个硬件包不变。早期两次重编整个功放驱动，均在在线窗口打开前停顿。第二次启动的单独回执确认已成功传输硬件包，具体启动故障尚未定位。不要使用那两份构建。
-
-第七张启动回放画面之后，PID 1 加载[只读状态模块](transport_amp.c)。它定位已绑定的 TFA9894，持有设备锁，通过公开的 regmap 接口访问设备。[每次核对](transport_speaker.h)都要求成功读取芯片版本。配对 6T 在一次启动中通过三版更新及既有音频、固件和 PCM 检查。覆盖范围仅为功放状态读取，编解码器、播放、DSP、增益和校准路径保持原样。设备侧读数不能证明实际可听。
-
-BQ27411 电量计使用独立会话，设为 `TARGET=gauge`。[常驻传输驱动](transport_gauge.h)只分派满充容量的双字节读取。BQ27411 沿用 BQ27421 寄存器表，对应地址为 `0x0e`。所有写入、充电控制和电压、电流、温度、电量百分比、状态读取均保留原路径，监督进程仍执行原有电池检查。6T 连续通过三个读取版本，修改包括检查总线传输是否完整、寄存器和芯片类型是否一致。实测未人为制造传输故障，也不验证充电行为。
+- 2026 年 12 月 16 日，从首次修改到第八次收到回执共 14.471 秒，包含命令之间的间隔，最后一条命令在 14.478 秒返回。单轮中位数为 1.593 秒（范围 1.456 至 2.536 秒），CPU 采样和背光编码分别为 1.559 和 1.966 秒。构建和往返中位数分别为 1.307 和 0.194 秒。整次 RAM 启动到返回用时 74 秒，共 374 次 KMS 翻页和 18 次页面检查。首次尝试因强制刷新跳过 XDamage 读取路径而未通过共享图像计数检查。
+- 2026 年 12 月 16 日，每组常驻驱动实测都保持同一次内核和桌面启动完成八次修改。普通换版从首次编辑至最后回执共 13.355 秒，到命令返回共 13.369 秒，含关闭共 14.617 秒。单轮中位数 1.640 秒（范围 1.540 至 1.871 秒）。每版都重新初始化面板时三项总耗时分别为 18.055、18.072 和 19.312 秒，单轮中位数 2.235 秒（范围 2.161 至 2.378 秒），面板硬件周期中位数 607 毫秒。两组各通过 27 次活动页检查。独立的 300 秒交互桌面中，一版跨锁屏、唤醒和下次构建持续生效 100.975 秒。操作者确认画面可见、滑动正常。无人待机测试有六次活动页核验覆盖待机时钟与亮度 128。早期试验曾因交互桌面提前退出和稀疏采样漏判时钟失败。
+- 触控传输试验在 6T 一次配对启动中通过了三个不同实现。扬声器传输试验与常规音频、固件和 PCM 检查一起通过了三个不同实现。电量计试验连续通过三个版本。实测未人为制造传输故障，也不验证充电行为。早期两次重编整个编解码器均在实时窗口打开前停顿。第二次启动的单独回执确认载荷已成功传输，具体启动故障尚未定位。这两份构建未再使用。
+- 绑定面板常驻层验收要求基准版本成功激活和正常系统背光请求。文档记录的一次启动面板周期和实时驱动周期在该检查下覆盖六个操作。更早通过 fbdev 整体关屏的尝试在编码器恢复时未通过内核错误检查。这些诊断模块不能用于安装。
 
 ### 增量构建
 
 配对离线桌面可在常规构建参数后增加 `--parallel-xz --build-cache "$CACHE"`。选择独立、由当前用户独占、位于 Git 之外的私有目录。每次构建和采集仍使用新的输出目录。缓存包含压缩后的私有输入和编译产物，只能使用可信的本地目录。去掉两个选项即可恢复默认的无缓存构建。
 
-构建会输出命中和未命中次数。[缓存](build_cache.py)根据工具二进制、参数、预处理后的源码和链接输入区分编译产物。PID 1、硬件服务和扩展加载器每次都重编。硬件包只有原始字节相同才复用压缩结果。单条 XZ 流的块最大为 24 MiB，其中 PID 1、机器 ID、可选的时钟试验清单和实时会话密钥独立分块，不进缓存。分块边界会影响镜像体积和摘要。
+构建会输出命中和未命中次数。[缓存](build_cache.py)根据工具二进制、参数、预处理后的源码和链接输入区分编译产物。PID 1、硬件服务和扩展加载器每次都重编。硬件包只有原始字节相同才复用压缩结果。单条 XZ 流的块最大为 24 MiB，其中 PID 1 和机器 ID 独立分块，不进缓存。分块边界会影响镜像体积和摘要。
 
 原文件系统、软件包和 ELF 检查照常执行。镜像解包后必须与本轮文件树完全一致，硬件载荷解压后也必须与本轮字节一致。缓存损坏会中止构建，请保留现场并换用新缓存目录。每个新镜像仍要检查原文件系统和着色器，独立核对镜像摘要，沿用原配对流程。不同构建之间不能复用配对配置或回执。
 
 ### 2026 年 12 月 15 日本机实测
+
+以下部分耗时来自现已退役的试验和实时更新工具，继续作为历史测量保留。
 
 在配对的 6T 上，从 RAM 启动确认到返回 fastboot，壁纸用时 76 秒，电话 72 秒，键盘 64 秒，启动 61 秒，锁屏 63 秒。完整设置和动效回放各用时 180 秒。短回放覆盖的操作较少，结果独立判定。启用采证后电话仍为 72 秒。最后一轮时钟试验从发出重启请求到完成时钟查询，两个候选版本和恢复基准库分别用时 724、703 和 709 毫秒。整轮启动专项仍为 61 秒。
 

@@ -19,6 +19,7 @@ import rescue
 import rom
 
 ACTIONS = ('rehearse', 'system', 'boot', 'accept-a', 'restore-boot', 'restore-system')
+RECOVERY = ('restore-boot', 'restore-system')
 HASHES = ('table', 'old_boot', 'old_system', 'old_prefix', 'new_boot', 'new_system', 'new_prefix')
 
 
@@ -202,10 +203,13 @@ def checked_context(path, action, flags):
     import verify
 
     paths = argparse.Namespace(**{k: Path(v).resolve(strict=True) for k, v in read_json(path).items()})
+    recovery = action in RECOVERY
+    paired_boot.require_release(read_json(paths.candidate/'manifest.json'), 'maintenance', recovery=recovery)
     proposal = check_rom.compare(paths)
     require('boot_a_spare' in proposal and not proposal['wifi_included'] and proposal['original_files'] > 0,
             'expected a verified A candidate and offline rehearsal')
     candidate = verify.check_build(paths.candidate, check_shader=True)
+    paired_boot.require_release(candidate, 'maintenance', recovery=recovery)
     rehearsal = verify.check_build(paths.rehearsal, check_shader=True)
     require(candidate['hardware'].get('resident') is True and rehearsal['hardware'].get('resident') is True
             and candidate['hardware']['rom']['sha256'] == file_sha(paths.candidate/rom.NAME),
@@ -356,6 +360,8 @@ def perform(paths, source_profile, plan, folder, build, fastboot):
     require(plan == tool['plan'] and file_sha(rescue.private_file(build/'one-use.key', 32)) == tool['key'],
             'unpaired operation or one-use key')
     candidate_meta = read_json(paths.candidate/'manifest.json')
+    paired_boot.require_release(candidate_meta, 'maintenance',
+                                recovery=plan['action'] in RECOVERY)
     require(linux739.same_kernel(meta, candidate_meta) and
             verify.compare_retail(meta, paths.rootfs) > 0, 'maintenance inputs did not match')
     profile = {k: source_profile[k] for k in ('model', 'serial_sha256', 'panel_usb_id')}

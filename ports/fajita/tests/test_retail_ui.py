@@ -12,6 +12,7 @@ import device_mode
 import hardware
 import image
 import launcher
+import linux739
 import paired_boot
 import receiver
 import retail_ui as ui
@@ -199,7 +200,8 @@ class RetailUI(unittest.TestCase):
                             ab=slots, hardware_sha256=self.info['sha256'], wifi_calibration_readonly=False,
                             panel_usb_id='HT6ABCDEF0000', ui_check=True)
         self.meta = dict(page_flip=True, card_cache=True, card_filter=True, card_worker=True,
-                         mode='ui-check', run_id='HT61111111111', usb_id=self.profile['panel_usb_id'],
+                         kernel_release=linux739.RELEASE, mode='ui-check',
+                         run_id='HT61111111111', usb_id=self.profile['panel_usb_id'],
                          sha256=self.profile['image_sha256'], hardware=self.info, system_ui=True,
                          ams641rw=True, keyboard=True, organiser=True, chinese=True, display_cycle=False,
                          display_recovery=True, panel_state=True, display_recommit=False, heartbeat=True, compression='xz')

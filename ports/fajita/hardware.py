@@ -2,7 +2,6 @@
 import gzip
 import re
 import stat
-import subprocess
 import zlib
 
 import frame_time
@@ -219,7 +218,7 @@ def prepare(tree, cache, kernel, lock, scratch, wifi, *, embedded=False, usb_net
     pin = lock['packages']['kernel.apk']
     with kernel_archive(kernel, pin) as archive:
         names = archive.getnames()
-        release = pin.get('release', linux739.DEFAULT)
+        release = linux739.RELEASE
         if desktop:
             data = kernel_module(archive, names, pin, 'fastrpc')
             fastrpc = moduleinfo.validate('fastrpc.ko', data, release)

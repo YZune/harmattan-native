@@ -40,7 +40,7 @@ MODULE = 'fajita_vibra.ko'
 
 def select(retail, tree, panel, hardware):
     path = panel.with_name(MODULE)
-    require(path.is_file(), 'missing '+MODULE+' next to the panel driver, run build_panel.py')
+    require(path.is_file(), 'missing '+MODULE+' next to the panel driver, run build_linux739.py')
     data = path.read_bytes()
     pin = hardware['vibra']
     require(sha(data) == pin['sha256'] and len(data) == pin['size'], 'wrong SPMI haptics module')

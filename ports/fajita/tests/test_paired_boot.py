@@ -41,6 +41,14 @@ class Pairing(unittest.TestCase):
                                       wifi_calibration_readonly=False, ui_check=True)
         return meta, profile
 
+    def current_panel(self):
+        meta = self.meta | dict(mode='panel', kernel_release=linux739.RELEASE,
+                                usb_id='HT6ABCDEF0000', run_id='HT61111111111',
+                                display_cycle=False, ams641rw=True, panel_state=True,
+                                display_recovery=True, display_recommit=True)
+        profile = self.profile | dict(panel_usb_id=meta['usb_id'])
+        return meta, profile
+
     def test_replay_matches_case_and_keeps_probe_isolation(self):
         meta, _ = self.ram_replay()
         with tempfile.TemporaryDirectory() as tmp:
@@ -351,7 +359,8 @@ class Pairing(unittest.TestCase):
             pb.check_target(profile, meta | dict(mode='interactive', usb_id=None))
 
     def test_boot_command_is_scoped_and_one_shot(self):
-        phone = pb.PairedPhone(self.profile,Path(sys.executable))
+        meta, profile = self.current_panel()
+        phone = pb.PairedPhone(profile,Path(sys.executable))
         connected = iter([True,False,True,True])
         sent = []
         def command(*args,**kwargs):
@@ -366,16 +375,17 @@ class Pairing(unittest.TestCase):
             self.assertIn(b' HARMATTAN_UTC=', sent[-1].read_bytes())
             return 'Sending OKAY\nBooting OKAY\n'
         with tempfile.TemporaryDirectory() as tmp, patch.object(phone,'_command',command), \
-             patch.object(pb.time,'sleep',return_value=None):
+             patch.object(pb.time,'sleep',return_value=None), \
+             patch.object(pb.receiver,'listen',return_value=None):
             folder = Path(tmp)
             (folder/'boot.img').write_bytes(self.blob)
-            before,after,_ = phone.boot_once(folder,self.meta)
+            before,after,_ = phone.boot_once(folder,meta,panel_out=folder/'out')
             self.assertEqual(before,after)
             self.assertEqual(len(sent),1)
             self.assertFalse(sent[0].exists())
             self.assertEqual((folder/'boot.img').read_bytes(),self.blob)
             with self.assertRaisesRegex(ValueError, 'already attempted'):
-                phone.boot_once(folder,self.meta)
+                phone.boot_once(folder,meta,panel_out=folder/'again')
 
     def test_panel_launcher_requires_a_second_pinned_id_and_explicit_mode(self):
         profile = self.profile|dict(panel_usb_id='HT60011223344')
@@ -399,8 +409,7 @@ class Pairing(unittest.TestCase):
         self.assertNotIn(self.device, str(failed.exception))
 
     def test_usb_inventory_failure_preserves_return_checks(self):
-        profile = self.profile | dict(panel_usb_id='HT60011223344')
-        meta = self.meta | dict(mode='panel', usb_id=profile['panel_usb_id'], run_id='HT6FF00112233')
+        meta, profile = self.current_panel()
         phone = pb.PairedPhone(profile, Path(sys.executable))
         messages = []
         with tempfile.TemporaryDirectory() as tmp, patch.object(phone, '_command', return_value='OKAY OKAY') as cmd, \
@@ -417,8 +426,7 @@ class Pairing(unittest.TestCase):
             self.assertIn('report interrupted', messages[0])
 
     def test_missing_status_still_checks_return_and_never_reboots_again(self):
-        profile = self.profile|dict(panel_usb_id='HT60011223344')
-        meta = self.meta|dict(mode='panel',usb_id=profile['panel_usb_id'],run_id='HT6FF00112233')
+        meta, profile = self.current_panel()
         phone = pb.PairedPhone(profile,Path(sys.executable))
         with tempfile.TemporaryDirectory() as tmp, patch.object(phone,'_command',return_value='OKAY OKAY') as cmd, \
                 patch.object(phone,'check',return_value=(self.device,self.state)) as checked, \
@@ -443,19 +451,21 @@ class Pairing(unittest.TestCase):
                 phone.boot_once(root,meta,panel_out=root/'again')
 
     def test_concurrent_launcher_stops_before_usb_access(self):
-        phone = pb.PairedPhone(self.profile,Path(sys.executable))
+        meta, profile = self.current_panel()
+        phone = pb.PairedPhone(profile,Path(sys.executable))
         with tempfile.TemporaryDirectory() as tmp, patch.object(phone,'_command') as send:
             folder = Path(tmp)
             (folder/'boot.img').write_bytes(self.blob)
             with (folder/'boot.img').open('rb') as other:
                 pb.fcntl.flock(other, pb.fcntl.LOCK_EX | pb.fcntl.LOCK_NB)
                 with self.assertRaisesRegex(ValueError, 'in progress'):
-                    phone.boot_once(folder, self.meta)
+                    phone.boot_once(folder, meta, panel_out=folder/'out')
             send.assert_not_called()
         self.assertFalse(phone.sent)
 
     def test_state_change_fails_before_any_boot_command(self):
-        phone = pb.PairedPhone(self.profile,Path(sys.executable))
+        meta, profile = self.current_panel()
+        phone = pb.PairedPhone(profile,Path(sys.executable))
         def command(*args, **kwargs):
             if args == ('devices',):
                 return self.device+'\tfastboot\n'
@@ -463,23 +473,26 @@ class Pairing(unittest.TestCase):
             return args[3]+': '+self.state[args[3]]+'\n'
         self.state['slot-unbootable:a'] = 'yes'
         with tempfile.TemporaryDirectory() as tmp, patch.object(phone,'_command',command):
-            folder = Path(tmp)
+            folder = Path(tmp)/'build'
+            folder.mkdir()
             (folder/'boot.img').write_bytes(self.blob)
             with self.assertRaisesRegex(ValueError,'slot-unbootable:a'):
-                phone.boot_once(folder,self.meta)
+                phone.boot_once(folder, meta, panel_out=Path(tmp)/'out')
         self.assertFalse(phone.sent)
 
     def test_rejection_is_not_retried(self):
-        phone = pb.PairedPhone(self.profile,Path(sys.executable))
+        meta, profile = self.current_panel()
+        phone = pb.PairedPhone(profile,Path(sys.executable))
         with tempfile.TemporaryDirectory() as tmp, \
              patch.object(phone,'check',return_value=(self.device,self.state)), \
              patch.object(phone,'_command',return_value='Sending OKAY\nBooting FAILED\n') as send:
-            folder = Path(tmp)
+            folder = Path(tmp)/'build'
+            folder.mkdir()
             (folder/'boot.img').write_bytes(self.blob)
             with self.assertRaisesRegex(ValueError, 'not acknowledged'):
-                phone.boot_once(folder,self.meta)
+                phone.boot_once(folder, meta, panel_out=Path(tmp)/'status')
             with self.assertRaisesRegex(ValueError, 'already attempted'):
-                phone.boot_once(folder,self.meta)
+                phone.boot_once(folder, meta, panel_out=Path(tmp)/'again')
             self.assertEqual(send.call_count,1)
             self.assertEqual([p.name for p in folder.iterdir()],['boot.img'])
 

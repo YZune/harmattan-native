@@ -32,6 +32,14 @@ AB_KEYS = ('current-slot',) + tuple(
 FIXED = {'product': 'sdm845', 'unlocked': 'yes', 'battery-soc-ok': 'yes'}
 
 
+def require_release(meta, operation, *, recovery=False):
+    """Keep historical read-only records, but only 7.3.9 may start new work."""
+    release = linux739.release_of(meta)
+    require(recovery or release == linux739.RELEASE,
+            f'retired {release} {operation}; use a verified 7.3.9 build')
+    return release
+
+
 def validate_profile(profile):
     require(profile['model'] == 'oneplus,fajita', 'expected a paired OnePlus 6T')
     for key in ('serial_sha256', 'image_sha256'):
@@ -123,14 +131,17 @@ class PairedPhone:
                   preflight=None, host_mode=None, wlfw=None, driver=None, expired_scan=None, scan=None,
                   station_stop=None, connection=None, live=False, companion=None):
         require((companion is not None) == ('companion' in meta), 'use the paired Mac companion launcher')
-        require(live == ('live_session' in meta), 'use --live-once only for the paired live diagnostic')
+        require(live == ('live_session' in meta),
+                '--live-once is retired with the 6.16.7 live diagnostic; use a verified 7.3.9 build')
         require(not self.sent, 'a boot was already attempted')
         require('maintenance' not in meta, 'maintenance images require commission.py and independent evidence')
         check_target(self.profile, meta, panel=panel_out is not None)
         require(host_mode == hardware.launch_mode(meta),
-                'need the matching build and --driver-desk-once, --ui-check-once, --host-power-once, --host-wlfw-once, '
-                '--wlan-driver-once, '
-                '--passive-scan-once or --wifi-connection-once')
+                'need the matching build and launch option; --live-once, --driver-desk-once, '
+                '--host-power-once, --host-wlfw-once, --wlan-driver-once, --passive-scan-once and '
+                '--wifi-connection-once are retired with 6.16.7; use --ui-check-once or '
+                '--rescue-copy-once on a verified 7.3.9 build')
+        require_release(meta, 'boot launch')
         receipt = check_preflight(self.profile, meta, preflight)
         driver_receipt = check_wlfw(self.profile, meta, wlfw)
         scan_receipt = check_driver(self.profile, meta, driver, expired_scan=expired_scan, preflight=preflight)
@@ -171,6 +182,18 @@ class PairedPhone:
         extra = meta.get('hardware')
         copying = host_mode == 'rescue-copy'
         require(('maintenance' in meta) == (service is not None), 'wrong maintenance transport')
+        recovery = False
+        if service is not None:
+            import commission
+            maintenance = meta.get('maintenance')
+            embedded = maintenance.get('plan') if isinstance(maintenance, dict) else None
+            plan = getattr(service, 'plan', None)
+            require(isinstance(embedded, dict) and isinstance(plan, dict) and plan == embedded,
+                    'maintenance plan differs from image')
+            require(plan.get('action') in commission.ACTIONS, 'unexpected maintenance operation')
+            recovery = plan['action'] in commission.RECOVERY
+        require_release(meta, 'maintenance transfer' if service is not None else 'boot transfer',
+                        recovery=recovery)
         wire = hardware.transfer_bytes(build, extra) if extra and not (copying or service) else None
         options = {}
         if companion is not None:
@@ -660,21 +683,16 @@ def main(argv=None):
                         help='verify a single named 7.3.9 RAM replay before and after --boot --ui-check-once')
     parser.add_argument('--rootfs', type=Path, help='original PR1.3 ext4 for --replay-739')
     parser.add_argument('--compare-gles', action='store_true', help='run a development-only AppGL worker comparison')
-    parser.add_argument('--preflight', type=Path,
-                        help='before radio startup, verified preflight build with profile.json and status/')
-    parser.add_argument('--wlfw-evidence', type=Path,
-                        help='driver test only, verified host-wlfw build with profile.json and status/')
-    parser.add_argument('--driver-evidence', type=Path,
-                        help='passive scan only, verified driver-only build with profile.json and status/')
+    # Retired radio and live launch options stay accepted for historical record
+    # verification but are not advertised as current actions.
+    parser.add_argument('--preflight', type=Path, help=argparse.SUPPRESS)
+    parser.add_argument('--wlfw-evidence', type=Path, help=argparse.SUPPRESS)
+    parser.add_argument('--driver-evidence', type=Path, help=argparse.SUPPRESS)
     station = parser.add_mutually_exclusive_group()
-    station.add_argument('--scan-evidence', type=Path,
-                         help='connection only, verified guarded scan with profile.json and status/')
-    station.add_argument('--connection-evidence', type=Path,
-                         help='same guarded station only, a completed WPA2 and DHCP session with paired return')
-    parser.add_argument('--station-stop-evidence', type=Path,
-                        help='original connection build that stopped before listing networks, for one revised test')
-    parser.add_argument('--expired-scan', type=Path,
-                        help='previous scan build with a verified late touch and no radio request, for one follow-up')
+    station.add_argument('--scan-evidence', type=Path, help=argparse.SUPPRESS)
+    station.add_argument('--connection-evidence', type=Path, help=argparse.SUPPRESS)
+    parser.add_argument('--station-stop-evidence', type=Path, help=argparse.SUPPRESS)
+    parser.add_argument('--expired-scan', type=Path, help=argparse.SUPPRESS)
     group = parser.add_mutually_exclusive_group()
     group.add_argument('--check-phone', action='store_true', help='read the paired phone state only')
     group.add_argument('--check-layout', action='store_true', help='read paired boot/system/vendor and userdata sizes')
@@ -682,21 +700,21 @@ def main(argv=None):
     host = parser.add_mutually_exclusive_group()
     host.add_argument('--rescue-copy-once', action='store_const', const='rescue-copy', dest='host_mode',
                       help='make one private read-only boot_a and system_b backup on the paired host')
-    parser.add_argument('--live-once', action='store_true', help='accept this single live launch session')
+    parser.add_argument('--live-once', action='store_true', help=argparse.SUPPRESS)
     host.add_argument('--driver-desk-once', action='store_const', const='driver-desk', dest='host_mode',
-                      help='one interactive offline driver session without automated input or screenshots')
+                      help=argparse.SUPPRESS)
     host.add_argument('--ui-check-once', action='store_const', const='ui-check', dest='host_mode',
                       help='one isolated offline UI replay with synthetic input and screenshots')
     host.add_argument('--host-power-once', action='store_const', const='host-power', dest='host_mode',
-                      help='authorize one modem start without a handset tap. No WLAN firmware or driver')
+                      help=argparse.SUPPRESS)
     host.add_argument('--host-wlfw-once', action='store_const', const='host-wlfw', dest='host_mode',
-                      help='authorize one modem start with WLAN firmware. No handset tap, WLAN driver or scan')
+                      help=argparse.SUPPRESS)
     host.add_argument('--wlan-driver-once', action='store_const', const='wlan-driver', dest='host_mode',
-                      help='allow one manual modem and WLAN driver start after a handset tap, no scan')
+                      help=argparse.SUPPRESS)
     host.add_argument('--passive-scan-once', action='store_const', const='passive-scan', dest='host_mode',
-                      help='one passive scan after manual confirmation and driver stabilization, no association')
+                      help=argparse.SUPPRESS)
     host.add_argument('--wifi-connection-once', action='store_const', const='wifi-connection', dest='host_mode',
-                      help='one guarded manual WPA2 hotspot test with IPv4 DHCP, no web reader')
+                      help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
     os.umask(0o077)
     if args.compare_gles and args.replay_739 != 'appgl':
@@ -711,7 +729,7 @@ def main(argv=None):
     else:
         meta = verify.check_build(args.build)
     if args.live_once and not (args.boot and args.host_mode in ('ui-check', 'driver-desk')):
-        parser.error('--live-once needs --boot and either --ui-check-once or --driver-desk-once')
+        parser.error('--live-once is retired with the 6.16.7 live diagnostic; use a verified 7.3.9 build')
     if args.host_mode and not args.boot:
         parser.error('host test authorization requires --boot')
     if not args.boot or args.replay_739:

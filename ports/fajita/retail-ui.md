@@ -77,13 +77,14 @@ Follow the [base build](README.md) and [hardware steps](hardware.md) with Python
 The [startup animation](services.md#original-startup-animation) also needs host `ar`, libdeflate and two Debian armel packages. Save [gstreamer0.10-plugins-bad](https://archive.debian.org/debian/pool/main/g/gst-plugins-bad0.10/gstreamer0.10-plugins-bad_0.10.23-7.1+deb7u2_armel.deb) and [libxvidcore4](https://archive.debian.org/debian/pool/main/x/xvidcore/libxvidcore4_1.3.2-9_armel.deb) under their original names in the private `$D/hw-cache`. Keep the upstream copyright and license notices. The builder checks both packages and their selected libraries against the SHA-256 pins in [inputs.json](inputs.json). It reads only the Xvid decoder plugin and runtime from those packages. If the host cannot find libdeflate, point `HARMATTAN_LIBDEFLATE` at the shared library. The [desktop pack](resident.md#system-resources-and-upgrades) uses gzip. Its envelope, including header and padding, fits in 128 MiB. The decompressed limit is 320 MiB. Separate hardware diagnostics retain their 64 MiB transfer and 160 MiB expansion limits.
 
 ```sh
-fajita_hardware_build --mcompositor "$D/mesa/install/usr" --panel-usb "$PANEL_USB_ID" \
+fajita_hardware_build --linux-739 "$D/k739/bundle" \
+    --mcompositor "$D/mesa/install/usr" --panel-usb "$PANEL_USB_ID" \
     --session-seconds 1800 --out "$D/retail-ui"
 python3.12 -B "$P/verify.py" "$D/retail-ui" \
     --rootfs "$D/retail/retail-rootfs.ext4" --check-shader
 ```
 
-The optional resources travel in the same authenticated `hardware.gz`. The base image contains the initial lock background. The loader checks the exact additional filenames, sizes and hashes. Use an independently verified private [pairing profile](README.md) for this image and hardware pack. Set `wifi_calibration_readonly` to false. Omit `ui_check` for interactive use. This build cannot be combined with radio, USB networking, storage, acoustic or standalone modes.
+The optional resources travel in the same authenticated `hardware.gz`. The base image contains the initial lock background. The loader checks the exact additional filenames, sizes and hashes. Use an independently verified private [pairing profile](README.md) for this image and hardware pack. Set `wifi_calibration_readonly` to false. Omit `ui_check` for interactive use. This build cannot be combined with storage, standalone or other diagnostic modes. Radio, USB-network and acoustic modes remain unavailable.
 
 ```sh
 python3.12 -B "$P/paired_boot.py" "$D/retail-ui" --profile "$RETAIL_PROFILE" \
@@ -112,7 +113,8 @@ For the on-device test, use a separate build and profile. The fixed replay captu
 Home can remain mapped behind the sysuid lock screen. At the `unlocked` capture, the [replay](ui_check.h) saves the frame and stops further input if the lock surface or a lock transition is still active. For older captures, the [verifier](retail_ui.py) also checks the recorded lock window and phase before reporting later menu or application failures.
 
 ```sh
-fajita_hardware_build --mcompositor "$D/mesa/install/usr" --ui-check --panel-usb "$PANEL_USB_ID" \
+fajita_hardware_build --linux-739 "$D/k739/bundle" \
+    --mcompositor "$D/mesa/install/usr" --ui-check --panel-usb "$PANEL_USB_ID" \
     --session-seconds 150 --out "$D/ui-check"
 python3.12 -B "$P/verify.py" "$D/ui-check" \
     --rootfs "$D/retail/retail-rootfs.ext4" --check-shader
@@ -328,198 +330,26 @@ Omit the label for a summary. The label selects the interval since the preceding
 
 Only the bridge writes the 16,384-row RAM ring. After it exits, PID 1 sends the committed rows once. A failed run can retain recent events even when the final screenshot is missing. Power loss or a lost USB connection can prevent delivery. The index can describe incomplete evidence and is never used for acceptance. The verifier reads `trace.bin` again and checks its receipt, sequence, timestamps, counts, image hashes and normal completion. Older images and captures keep their original checks.
 
-### Trying a clock adapter in RAM
+### Retired development trials
 
-This paired diagnostic can restart the original `timed` with up to three ARM32 builds of [its adapter](time-device.c) during one launch probe. The `--hot-kernel` and `--hot-display` diagnostics also remain on the explicit legacy 6.16.7 kernel, and this diagnostic does too. Pass both `--ams641rw` and `--panel-state` and no `--linux-739`. 7.3.9 rejects `--hot-time` and uses trace version 2, while the trial payload and verifier support trace version 1 only. This clock-adapter trial is separate from hot-kernel testing and cannot be combined with `--replay-739`, resident or standalone images, `--hot-kernel`, `--hot-display`, live sessions, radio options or physical storage tests. Use a verified, non-trial probe as the source of the three PR1.3 link libraries. With the usual compiler and SDK environment, build each local candidate in a private, fresh directory. For example, the following uses size optimization. The regular adapter uses `-O2`.
+The auxiliary module build, clock-adapter trial, hot-kernel and hot-display diagnostics, panel-development owner, live kernel, driver and transport updates, and online benchmarks are retired. Their commands and build options are no longer available. Keep private captures, source snapshots, binaries and receipts as historical evidence, and do not rerun these procedures on current builds.
 
-```sh
-python3.12 -B ports/fajita/hot_time.py --base "$BASE" --touch-context "$SDK" --opt s --out "$TRIAL"
-```
-
-Keep the source revision for each candidate. On that legacy 6.16.7 build, use `--probe launch --hot-time "$TRIAL"`. Repeat `--hot-time` for more candidates. Review each digest and the image, keep the trial files next to the new image and obtain the ordinary one-use pairing receipt. Run the standard preflight and RAM boot. Verify with the original filesystem, hardware checks and both diagnostic switches.
-
-```sh
-python3.12 -B ports/fajita/verify.py "$BUILD" --rootfs "$ROOTFS" --check-shader \
-    --capture "$CAPTURE" --require-hardware --probe launch --hot-time
-```
-
-The boot image fixes each size and SHA-256 before the session. After the hardware extension receipt and readiness marker, the host sends the selected bytes once. PID 1 checks each digest, writes only fixed RAM paths and restarts only the UID 1000 clock service. The last cycle restores the original adapter. Check module mappings, the new D-Bus owner, read-only clock queries, screenshots, normal return and unchanged slots. Each cycle time includes a 600 ms settling interval. New unlisted code requires a fresh image. There is no command listener, clock-setting request, radio experiment or resident mode. A trial cannot replace a full replay.
-
-### Switching kernel modules in RAM
-
-The paired launch probe can load two builds of [fajita_trial](hot-kernel/fajita_trial.c) in one boot. The kernel, device tree, bound panel and MSM display controller stay in place. Use a new RAM boot for changes to built-in code. Keep these checks separate from clock trials, radio tests, profiling, resident images and full acceptance.
-
-Follow the [panel build instructions](README.md#offline-build), adding `--trials` to `build_panel.py` and using a fresh private output directory `$MODULES`. It reproduces the normal panel pair and checks the trial sources, symbols and stripped module bytes against [the input lock](inputs.json). For later builds add `--exports "$MODULES/vmlinux.symvers"` and select a new output directory. Only the pinned export table may replace the kernel symbol rebuild. A new implementation needs review, its own source and module pins, and a new image.
-
-Add the following options to the ordinary offline desktop build. Keep the same 150 second limit, independent image check, fresh private profile, phone preflight and one-use UI receipt.
-
-```sh
---probe launch --hot-kernel "$MODULES/cpu.ko" "$MODULES/memory.ko"
-```
-
-The first module samples either side of unlock. The second samples either side of the Home pan. Reverse the arguments in another build to compare the same counter across interactions. CPU numbers are policy requests in kHz for CPUs 0 and 4. Memory counts total and free RAM pages. Each pair of samples must enclose real KMS flips on the replay clock. Inspect `module_trials` in the verification output.
-
-```sh
-python3.12 -B ports/fajita/verify.py "$BUILD" --rootfs "$ROOTFS" --check-shader \
-    --capture "$CAPTURE" --require-hardware --probe launch --hot-kernel
-```
-
-Both files are part of the paired RAM image. [PID 1](hot_modules.h) checks each digest on the same descriptor used for loading, requires a live module, checks for zero references, requests normal removal and verifies disappearance before the next load. The final state has no trial module. There is no forced removal or USB module loader. On a failure preserve the evidence and stop.
-
-### Switching backlight code in RAM
-
-Use the same `--trials` output and paired launch procedure as above. This diagnostic remains on the explicit legacy 6.16.7 kernel. Pass both `--ams641rw` and `--panel-state` (the following pair) in place of the default 7.3.9 bundle, and do not pass `--linux-739`. Select `--probe launch` with `--hot-display` and keep the standard 150 second limit.
-
-```sh
---ams641rw "$MODULES/panel.ko" --panel-state "$MODULES/fajita_panel_state.ko" \
-    --probe launch --hot-display "$MODULES/helper.ko" "$MODULES/packet.ko"
-```
-
-The [diagnostic driver](hot-display/route.h) holds a module reference for just one synchronous transfer. The first [implementation](hot-display/fajita_trial.c) handles the existing 480 request and the second handles 512. One calls the standard kernel helper and the other sends the same two big-endian bytes with DCS command `0x51`. Reverse the module arguments in a fresh build to test both at each level. There are no extra writes, panel resets, display mode changes or driver rebinds.
-
-After the independent image check, fresh pairing, preflight and one-use RAM boot, verify the capture.
-
-```sh
-python3.12 -B ports/fajita/verify.py "$BUILD" --rootfs "$ROOTFS" --check-shader \
-    --capture "$CAPTURE" --require-hardware --probe launch --hot-display
-```
-
-Each module must handle exactly one successful transfer. PID 1 checks the panel reply before switching. Verification matches the write to the completed KMS refresh and checks that the normal path wrote 384 after unloading and that the panel returned 384 at the end. These readings cannot confirm visible light. Use the regular panel modules and a separate full [motion replay](mcompositor.md#what-qualifies-as-a-pass) for acceptance. Changes to the bound driver itself, the kernel image, MSM, DPU, DSI or the device tree still require a new RAM boot.
-
-### Rebuilding a single module
-
-Add `--keep-kbuild` to `build_panel.py --trials` once. Keep the resulting `$MODULES` directory private and in place. Treat the whole source tree, Makefiles, tools and generated headers as trusted build inputs. Recreate the kit after changing them. Use a fresh output directory for each revision.
-
-```sh
-python3.12 -B ports/fajita/rebuild_module.py --kit "$MODULES" --target cpu --out "$REVISION"
-```
-
-Choose `cpu`, `memory`, `helper` or `packet`. Omit source options to reproduce the locked reference. To check an edit, add `--source "$EDIT" --sha256 "$REVIEWED_SHA256"` after reviewing the exact C file. The tool compares global symbols and module metadata to the pinned reference and records the source and module hashes in `revision.json`. A matching interface cannot establish code safety. The regular paired images still require the original module hashes.
-
-### Keeping the paired USB session open
-
-Use `--probe launch --live-session link` for a transport-only check with the usual 150 second watchdog. Keep the entire build, including `live.key`, and the capture private. Each new build uses a fresh 32-byte key shared with its RAM image. After independent verification and pairing, run the usual `--check-phone`. Only for this diagnostic, add `--live-once` to `--boot --ui-check-once`. The same serial receiver stays connected. It checks the hardware receipt and waits for the seventh screenshot and a fresh device nonce.
-
-The host generates three 8 KiB packets and a close record in sequence. Each frame carries an HMAC-SHA256 over the nonce, sequence number, type, length, source digest and payload. A partial transfer has three seconds. The entire window lasts at most 90 seconds within the existing watchdog. Keep every receipt. Stop on failure, including a lost connection. Never reuse an image, key or capture directory. The link test loads no code.
-
-```sh
-python3.12 -B ports/fajita/verify.py "$BUILD" --rootfs "$ROOTFS" --check-shader \
-    --capture "$CAPTURE" --require-hardware --probe launch --live-session link
-```
-
-### Updating a kernel counter during a boot
-
-Use `--probe launch --live-session kernel` with the live procedure above. The receiver keeps the serial port. Wait for `$CAPTURE/window.json` in a second terminal. Work in a private copy of [the counter source](hot-kernel/fajita_trial.c). Edit only the selected implementation. After reviewing each saved revision, run the first command with its SHA-256. Choose `cpu` or `memory`. Wait for the acknowledgement before the next edit. Run the second command once at the end.
-
-```sh
-python3.12 -B ports/fajita/live_update.py "$BUILD" --capture "$CAPTURE" \
-    --kit "$MODULES" --target cpu --source "$EDIT" --sha256 "$REVIEWED_SHA256"
-python3.12 -B ports/fajita/live_update.py "$BUILD" --capture "$CAPTURE" --finish
-```
-
-The paired Mac authorizes kernel code for this boot. Use only trusted, reviewed code. Transfer authentication and interface checks cannot isolate a faulty kernel module. Keep the build tree, key, image and capture under the developer's control. There is no shell or input for a precompiled module. Each of one to eight revisions uses a fresh compilation and a sealed anonymous RAM file. PID 1 checks two samples around a real active page readback, zero references and normal removal. A rejected transfer stops the session. Check the capture as above with `--live-session kernel`. Retain all source snapshots, binaries and receipts privately.
-
-### Updating the AMS641RW backlight during a boot
-
-Use a current `--trials --keep-kbuild` kit. This diagnostic remains on the explicit legacy 6.16.7 kernel. Pass `--ams641rw "$MODULES/livepanel.ko"` together with the regular state module `--panel-state "$D/panel/fajita_panel_state.ko"` and no `--linux-739`. Choose `--probe launch --live-session display` for both build and capture verification. Use the same live pairing, submission and finish commands. Set `--target backlight` and edit only the body of `encode_level` in a copy of [this C file](live-display/fajita_trial.c). CPU and memory revisions can share the same window. At least one backlight revision is required.
-
-The separate panel build limits dispatch to PID 1 repeating the current 384 level. Startup and all other callers retain the normal path. The transfer checks both encoded bytes before issuing the original DCS command. For each revision, require a successful single write, a normal panel reply, a KMS page readback, normal unloading and another write and reply through the bound driver. The session ends with a further independent reading. A different current level stops the test. No blanking, driver rebind or new screen mode is involved. Restore the normal panel for the full [motion replay](mcompositor.md#what-qualifies-as-a-pass).
-
-### Timing eight edits on the same boot
-
-Use a new live display session as above. Start the paired boot in one terminal. In a second terminal run the benchmark instead of making manual submissions. It waits for the window and finishes it itself. Use the same new capture path in both terminals. Once the phone has returned and the paired launcher has exited, verify and export to a new private directory.
-
-```sh
-python3.12 -B ports/fajita/live_benchmark.py "$BUILD" --capture "$CAPTURE" --kit "$MODULES"
-python3.12 -B ports/fajita/verify.py "$BUILD" --rootfs "$ROOTFS" --check-shader \
-    --capture "$CAPTURE" --require-hardware --probe launch --live-session display --live-report "$REPORT"
-```
-
-The device nonce selects the order of four CPU sampling edits and four equivalent backlight encodings. The benchmark alternates targets, saves and syncs the C files and invokes the normal update command separately for each revision. It waits for each acknowledgement before the next edit. The verifier reconstructs the edits, checks eight distinct executable sections and requires a separate active page readback per update in addition to all ordinary launch checks.
-
-`summary.json` and `timings.csv` report microseconds. On the Mac, edit, dispatch overhead, build and exchange add up to edit-to-acknowledgement time. Exchange includes the USB write, device verification, load, sampling or backlight transfer, page readback, unload, restoration and receipt. Device intervals use the phone clock and overlap that exchange. Save-to-acknowledgement and edit-to-command-return are separate totals. No figure includes thinking time, the initial boot, closing the session or full acceptance. Use a fresh boot for further batches.
-
-On the paired 6T on 16 December 2026, the first edit through the eighth acknowledgement took 14.471 s including the gaps between commands. The last command returned at 14.478 s. The single-round median was 1.593 s (range 1.456–2.536 s), with 1.559 s for CPU sampling and 1.966 s for backlight encoding. The build and exchange medians were 1.307 s and 0.194 s. The entire RAM boot through return took 74 s with 374 KMS flips and 18 page checks. The first attempt failed shared image accounting because forced refreshes skipped the XDamage read path. The numbers above come from a new boot after fixing the bridge with the original checks in place.
-
-### Test a bound panel driver
-
-Use a private Kbuild tree from `--trials --keep-kbuild`. Run the following once with a new output directory.
-
-```sh
-python3.12 -B ports/fajita/panel_dev.py --kit "$MODULES" --out "$OWNER"
-```
-
-For a separate paired, offline `--probe launch` or `--motion-check` image, use the explicit legacy 6.16.7 pair. Replace `--ams641rw` with `--ams641rw "$OWNER/checked.ko"`, keep `--panel-state "$D/panel/fajita_panel_state.ko"`, and do not pass `--linux-739`. Add `--panel-driver`. Retain the rootfs, shader, pairing, one-use replay and hardware checks. The [owner](panel_owner.h) keeps the DSI device and all six callback registrations. A mutex covers each synchronous call and version change. The active version holds a module reference even between calls. The verifier requires a successful baseline activation and normal system backlight traffic. This diagnostic stays in RAM. Do not use its module for installation.
-
-The owner build also extracts `$OWNER/driver.c` and `panel_context.h` from the verified 6T adaptation. The binding and default implementation compile as separate objects. Keep the originals in the private owner directory. To exercise all six operations before starting the desktop, add `--panel-cycle` to a dedicated `--panel-driver --probe launch` build. Expect a brief blank. PID 1 checks the power transition and panel replies, then the unchanged desktop replay runs. The [cycle](panel_cycle.h) takes the DRM modeset locks, requires the previous commit to be complete and calls the DRM panel helpers without disabling the DPU. A prior fbdev blank failed the kernel error check on encoder restart. Ordinary standby only changes the displayed pixels.
-
-### Keep the edited driver active
-
-Use `--panel-driver --probe launch --live-session driver` with the split owner and the normal status module. Use a fresh one-use live receipt as above. In a second terminal, copy `$OWNER/driver.c` to a private working file once. Edit and review that file while the phone is running. For each revision set `DIGEST` to the reviewed file's SHA-256, wait for the live window and run
-
-```sh
-python3.12 -B ports/fajita/live_update.py "$BUILD" --capture "$CAPTURE" --kit "$MODULES" \
-    --owner "$OWNER" --target driver --source "$WORK/driver.c" --sha256 "$DIGEST"
-```
-
-The entire implementation, including helpers, compiles against the fixed device context. Preserve the two operation tables. Keep calls synchronous and do not retain resources past a callback. Only use trusted code. Review checks cannot isolate arbitrary kernel C. The active implementation stays pinned while the host edits, compiles and sends the next one. The receiver checks the old version again after loading the candidate, switches under the same lock and releases the old module after a successful write, KMS page and DCS reply. The bridge also requests a same-level write about 350 ms after acceptance. An immediate update may supersede that sample. Initialization changes take effect on the next panel initialization.
-
-After one to eight revisions within the 90 s window, run `live_update.py "$BUILD" --capture "$CAPTURE" --finish` with Python 3.12. This explicitly returns to the built-in implementation and checks it before leaving. Verify with `--probe launch --live-session driver` and the usual paired, hardware, original file and shader checks. Stop on any failure. Dispatch rollback cannot repair a failed hardware transaction.
-
-To exercise initialization changes immediately, add `--driver-cycle` to the live driver build. Each new version briefly blanks the panel, runs disable, unprepare, prepare and enable, and services a fresh connector query from the existing DRM master. Check the single 1080 × 2340 mode, its 60 Hz timings and the active framebuffer before the brightness and page checks. The six operations must all run on the same revision. Keep the panel mode, resource ownership and hardware limits fixed. This is a separate diagnostic from the one-time startup `--panel-cycle`.
-
-### Work at the interactive desktop
-
-For a dedicated offline paired RAM image use the same owner with `--panel-driver --live-session desk --session-seconds 300` and the original Chinese desktop. Omit replay flags, tracing and cycle options. On the same phone use the matching interactive profile with `--boot --driver-desk-once --live-once` after the paired preflight. The single-use receiver waits for the original compositor, panel handshake and system brightness service before opening the window. Use the same `--target driver` and `--finish` commands. Choose 150 to 1800 s for the desktop. From opening, the exchange is bounded to that duration minus 65 s, with a further second reserved by the client. Finishing closes the update window and restores the baseline. The interactive desktop must run its full allotted time. Leave enough time to compile and finish.
-
-This separate desktop accepts physical input. It follows the actual brightness setting and records KMS readback times without screenshots or an input trace. Keep the screen showing content during transfers. With MCE standby and the matching locked sysuid window, validate the original clock on the full logical surface (at least 95% zero RGB bytes and 1300 bright pixels). Reject blank frames. The active-page pixel comparison is unchanged. Verify with `--live-session desk --capture "$CAPTURE" --require-hardware` and the normal rootfs and shader checks. Physical visibility and touch still need observation. The automated launch and motion replays remain separate and stop on real contact.
-
-### Measure eight retained versions
-
-Start a fresh paired `--probe launch --panel-driver --live-session driver` boot, optionally with `--driver-cycle`. Start the client once while the paired receiver is running. After the paired return, verify and export to a new directory.
-
-```sh
-python3.12 -B ports/fajita/driver_benchmark.py "$BUILD" --capture "$CAPTURE" --kit "$MODULES" --owner "$OWNER"
-python3.12 -B ports/fajita/verify.py "$BUILD" --rootfs "$ROOTFS" --check-shader \
-    --capture "$CAPTURE" --require-hardware --probe launch --live-session driver --driver-report "$REPORT"
-```
-
-Each edit is written and synced after the phone issues its challenge. The ordinary run changes DCS brightness encoding and transfer preconditions. The cycle run also changes shutdown, regulator error handling, preparation, enable and mode discovery. The per-build registration object contains the sequence number. The verifier checks distinct executable sections of the implementation object itself and requires those bytes in the corresponding transmitted module. Every version needs a real write, another after acknowledgement and a final one after the next module has been staged or finish requested. It also needs contiguous kernel ownership intervals and two independently checked pages. Closing explicitly restores and checks the baseline, for 27 active-page checks including the original ten.
-
-`timings.csv` gives microseconds per round. Edit, dispatch overhead, incremental Kbuild and exchange add up to edit through receipt. Exchange includes the USB write, authentication, previous version check, handoff, any panel restart, page comparison, DCS check and retirement. Phone timings overlap the host exchange. `summary.json` includes elapsed time to the last receipt, command return and close. Only the close total includes the final 800 ms sampling delay and explicit rollback. The initial RAM boot and final full replay verification are separate.
-
-On the paired OnePlus 6T on 16 December 2026 each run kept one kernel and one desktop for all eight edits. The ordinary group took 13.355 s from the first edit through the last receipt (13.369 s through command return, 14.617 s including close). Its per-edit median was 1.640 s, range 1.540–1.871 s. With a real panel restart on each revision the totals were 18.055 s, 18.072 s and 19.312 s respectively. Its median was 2.235 s, range 2.161–2.378 s, including a median 607 ms for the hardware cycle. Both runs passed 27 page checks. A separate 300 s interactive desktop held one version for 100.975 s across lock, wake and the next build. The operator confirmed visible output and swiping. The idle test checked six pages with the standby clock and brightness 128. Earlier attempts failed on premature interactive exit and sparse clock sampling. Preserve those failures separately from accepted runs.
-
-### Update a bound I²C read operation
-
-Use a separate private directory and the same pinned Kbuild kit. For the touch controller set `TARGET=touch`. Build the [transport owner](transport_dev.py) once. Keep the standard panel modules. Add `--probe launch --live-session "$TARGET" --transport-owner "$OWNER"` to the offline paired build. Verify the image and use the one-use live procedure above.
-
-```sh
-python3.12 -B ports/fajita/transport_dev.py --target "$TARGET" --kit "$MODULES" --out "$OWNER"
-# Edit and review a working copy of $OWNER/read.c. Submit once per revision.
-python3.12 -B ports/fajita/live_update.py "$BUILD" --capture "$CAPTURE" --kit "$MODULES" \
-    --owner "$OWNER" --target "$TARGET" --source "$WORK/read.c" --sha256 "$DIGEST"
-```
-
-Keep the synchronous signature, lifetime and bus locking intact. Only use trusted, reviewed code. After one to eight edits use the same explicit `--finish` and paired launch verification with `--live-session "$TARGET"`. The [owner](transport_owner.h) retains binding, writes and the module reference. Each handoff checks an actual read before and after a verified page, reads through the previous version again before switching and checks removal. Finish also checks the original operation. Any failure ends the run.
-
-The [RMI transport](transport_touch.h) dispatches the real block read, including the original page mutex. The hardware check reads a fixed page descriptor through the registered transport. It does not consume touch events. Three distinct implementations passed in one paired launch on the 6T. This replay does not establish physical touch on those revisions.
-
-For the speaker use `TARGET=speaker` with its own owner and session. Keep the original codec module and the whole hardware pack unchanged. Two early full codec rebuilds stalled before the live window. A separate pack receipt confirmed successful transfer on the second boot. The precise startup fault is unresolved. Do not use those builds.
-
-After the seventh launch image PID 1 loads a [read-only status module](transport_amp.c). It locates the bound TFA9894 and uses its public regmap under the device lock. Each [check](transport_speaker.h) requires the chip revision read to succeed. Three different implementations passed together on the paired 6T, including the regular audio, firmware and PCM checks. This covers speaker status only. The codec, playback, DSP, gain and calibration paths stay unchanged. The checks do not establish audibility.
-
-For the BQ27411 fuel gauge use `TARGET=gauge` in another dedicated session. The [bound transport](transport_gauge.h) dispatches only two-byte full charge capacity reads (register `0x0e`). This comes from the BQ27421 register table used by BQ27411. The original driver retains all writes, charge control, voltage, current, temperature, percentage and status readings. The supervisor still applies the same battery checks. Three consecutive revisions passed on the 6T. The edits added checks for short transfers, the register and the chip type. No short transfer was induced and the run does not verify charging behavior.
+- On 16 December 2026 the first live edit through the eighth acknowledgement took 14.471 s including gaps between commands. The last command returned at 14.478 s. The single-round median was 1.593 s (range 1.456–2.536 s), with 1.559 s for CPU sampling and 1.966 s for backlight encoding. The build and exchange medians were 1.307 s and 0.194 s. The entire RAM boot through return took 74 s with 374 KMS flips and 18 page checks. The first attempt failed shared image accounting because forced refreshes skipped the XDamage read path.
+- On 16 December 2026 each retained driver run kept one kernel and one desktop for all eight edits. The ordinary group took 13.355 s from the first edit through the last receipt, 13.369 s through command return and 14.617 s including close. Its per-edit median was 1.640 s (range 1.540–1.871 s). With a real panel restart on each revision the totals were 18.055, 18.072 and 19.312 s, with median 2.235 s (range 2.161–2.378 s) including a median 607 ms hardware cycle. Both runs passed 27 page checks. A separate 300 s interactive desktop held one version for 100.975 s across lock, wake and the next build. The operator confirmed visible output and swiping. The idle test checked six pages with the standby clock and brightness 128. Earlier attempts failed on premature interactive exit and sparse clock sampling.
+- The touch transport trial passed three distinct implementations in one paired launch. The speaker transport passed three implementations together with the regular audio, firmware and PCM checks. The fuel-gauge trial passed three consecutive revisions. No short transfer was induced and charging behavior was not verified. Two earlier full codec rebuilds stalled before the live window. A separate pack receipt confirmed transfer on the second boot, and the precise startup fault remains unresolved. Those two builds were not used.
+- The bound panel owner verification required a successful baseline activation and normal system backlight traffic. The documented one-time startup cycle and live-driver cycle covered the six operations under those checks. A prior fbdev blank failed the kernel error check on encoder restart. Do not use these diagnostic modules for installation.
 
 ### Incremental builds
 
 On the paired offline desktop add `--parallel-xz --build-cache "$CACHE"` to the normal build. Choose a separate, user-owned private directory outside Git. Give each build and capture a new output directory. Only use a trusted local cache. It contains compressed private inputs and compiled code. Omit both options for an uncached default build.
 
-The build prints hit and miss counts. [The cache](build_cache.py) keys compiler outputs by tool binaries, arguments, preprocessed sources and linked files. It always rebuilds PID 1, the hardware service and extension loader. It reuses hardware compression only for identical raw bytes. The single XZ stream uses blocks up to 24 MiB, with separate uncached blocks for PID 1, the machine ID and any clock trial plan or live session key. The block boundaries can change image size and digest.
+The build prints hit and miss counts. [The cache](build_cache.py) keys compiler outputs by tool binaries, arguments, preprocessed sources and linked files. It always rebuilds PID 1, the hardware service and extension loader. It reuses hardware compression only for identical raw bytes. The single XZ stream uses blocks up to 24 MiB, with separate uncached blocks for PID 1 and the machine ID. The block boundaries can change image size and digest.
 
 The original filesystem, package and ELF checks still run. The image must unpack to the exact new tree and the hardware payload must expand to its current bytes. A corrupt cache entry stops the build. Preserve it for inspection and choose a new cache directory. Check every new image and its original filesystem and shader, pin it independently and follow the same paired workflow. Profiles and receipts cannot be reused across builds.
 
 ### Local measurements on 15 December 2026
+
+Some timings below came from the now-retired trial and live-update tools. They remain historical measurements.
 
 On the paired 6T, time from RAM boot acknowledgement to fastboot return was 76 s for Wallpaper, 72 s for Phone, 64 s for Keyboard, 61 s for Launch and 63 s for Lock. The full Settings and Motion replays each took 180 s. The shorter schedules cover fewer actions and have separate verdicts. Phone still took 72 s with the trace enabled. The two trial builds and restoration took 724, 703 and 709 ms respectively from the restart request through the clock query on the last trial run. The whole launch probe still took 61 s.
 

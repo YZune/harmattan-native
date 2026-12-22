@@ -1,5 +1,5 @@
 """Offline selection, ABI and pairing restrictions for the 7.3.9 RAM kernel."""
-from contextlib import redirect_stderr
+from contextlib import redirect_stderr, redirect_stdout
 import gzip
 import io
 import json
@@ -189,11 +189,11 @@ class RamKernel(unittest.TestCase):
         linux739.verify(dict(kernel_sha256=original), self.lock)
         self.assertEqual(self.lock['vmlinuz'], hardware.CRASHDUMP_KERNEL)
         self.assertIn('6.16.7-sdm845 ', linux739.banner({}))
-        self.assertEqual(linux739.release_of({}), linux739.DEFAULT)
+        self.assertEqual(linux739.release_of({}), linux739.LEGACY_RELEASE)
         with self.assertRaises(ValueError):
             linux739.release_of(dict(kernel_release='other'))
-        with self.assertRaisesRegex(ValueError, 'both --ams641rw and --panel-state'):
-            linux739.configure(self.build_args(kernel_release=linux739.DEFAULT),
+        with self.assertRaisesRegex(ValueError, 'retired'):
+            linux739.configure(self.build_args(kernel_release=linux739.LEGACY_RELEASE),
                                json.loads((SRC/'inputs.json').read_bytes()))
 
         # Default: PACKAGES/linux-739, with the selection source recorded.
@@ -248,27 +248,64 @@ class RamKernel(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'incomplete 7.3.9 kernel bundle'):
             linux739.configure(self.build_args(linux_739=partial), json.loads((SRC/'inputs.json').read_bytes()))
 
-        # The old explicit pair still selects 6.16.7; no mixed or partial input works.
+        # The old explicit pair is retired; neither full nor partial legacy input selects a kernel.
         lock = json.loads((SRC/'inputs.json').read_bytes())
-        legacy = self.build_args(linux_739=None, packages=missing,
-                                 ams641rw=Path('a.ko'), panel_state=Path('p.ko'))
-        with patch.dict(os.environ, {linux739.BUNDLE_ENV: str(missing/'absent')}):
-            self.assertEqual(linux739.configure(legacy, lock), linux739.DEFAULT)
-        self.assertIsNone(legacy.linux_739)
-        self.assertIsNone(legacy.linux_739_source)
+        for kwargs in (
+                dict(linux_739=None, packages=missing, ams641rw=Path('a.ko'),
+                     panel_state=Path('p.ko')),
+                dict(linux_739=None, packages=missing, ams641rw=Path('a.ko')),
+                dict(linux_739=None, packages=missing, panel_state=Path('p.ko')),
+                dict(linux_739=None, packages=missing, ams641rw=0, panel_state=0),
+                dict(linux_739=None, packages=missing, ams641rw=False, panel_state=False)):
+            with self.subTest(kwargs=kwargs), self.assertRaisesRegex(ValueError, 'retired'):
+                linux739.configure(self.build_args(**kwargs), lock)
         self.assertEqual(lock['vmlinuz'], original)
-        for kwargs in (dict(linux_739=None, packages=missing, ams641rw=Path('a.ko')),
-                       dict(linux_739=None, packages=missing, panel_state=Path('p.ko'))):
-            with self.subTest(kwargs=kwargs), self.assertRaisesRegex(ValueError, 'both --ams641rw and --panel-state'):
+        for kwargs in (dict(linux_739=self.bundle, ams641rw=Path('a.ko'),
+                            panel_state=Path('p.ko')),
+                       dict(linux_739=self.bundle, ams641rw=Path('a.ko')),
+                       dict(linux_739=self.bundle, panel_state=Path('p.ko'))):
+            with self.subTest(mixed=kwargs), self.assertRaisesRegex(ValueError, 'do not mix'):
                 linux739.configure(self.build_args(**kwargs), json.loads((SRC/'inputs.json').read_bytes()))
-        mixed = self.build_args(linux_739=self.bundle, ams641rw=Path('a.ko'), panel_state=Path('p.ko'))
-        with self.assertRaisesRegex(ValueError, 'do not mix'):
-            linux739.configure(mixed, json.loads((SRC/'inputs.json').read_bytes()))
-        with self.assertRaisesRegex(ValueError, 'do not mix'):
-            linux739.configure(self.build_args(linux_739=self.bundle, ams641rw=Path('a.ko')),
-                               json.loads((SRC/'inputs.json').read_bytes()))
+        for kwargs in (dict(kernel_release=linux739.LEGACY_RELEASE),
+                       dict(kernel_release=linux739.LEGACY_RELEASE, linux_739=self.bundle),
+                       dict(kernel_release='other'), dict(kernel_release=0)):
+            with self.subTest(release=kwargs), self.assertRaises(ValueError):
+                linux739.configure(self.build_args(**kwargs), json.loads((SRC/'inputs.json').read_bytes()))
+        for value in (0, '', 'bad-source'):
+            with self.subTest(source=value), self.assertRaises(ValueError):
+                linux739.configure(self.build_args(linux_739=self.bundle, linux_739_source=value),
+                                   json.loads((SRC/'inputs.json').read_bytes()))
+        # A claimed source must match the bundle and stay stable on repeated resolution.
+        for source, explicit, path, environment in (
+                ('packages', None, self.packages/'linux-739', {}),
+                ('environment', None, self.env_bundle,
+                 {linux739.BUNDLE_ENV: str(self.env_bundle)}),
+                ('argument', self.bundle, self.bundle,
+                 {linux739.BUNDLE_ENV: str(Path(self.tmp.name)/'missing-env')})):
+            with self.subTest(source=source), patch.dict(os.environ, environment):
+                args = self.build_args(linux_739=explicit, linux_739_source=source)
+                linux739.resolve(args)
+                self.assertEqual(args.linux_739, path)
+                self.assertEqual(args.linux_739_source, source)
+                linux739.resolve(args)
+                self.assertEqual(args.linux_739, path)
+                self.assertEqual(args.linux_739_source, source)
+        for explicit, source, environment in (
+                (self.bundle, 'packages', {}),
+                (self.bundle, 'environment', {linux739.BUNDLE_ENV: str(self.env_bundle)}),
+                (None, 'argument', {}), (None, 'environment', {}),
+                (self.packages/'linux-739', 'environment',
+                 {linux739.BUNDLE_ENV: str(self.env_bundle)})):
+            with self.subTest(mismatch=(explicit, source)), \
+                    patch.dict(os.environ, environment), \
+                    self.assertRaisesRegex(ValueError, 'selection source'):
+                linux739.resolve(self.build_args(linux_739=explicit, linux_739_source=source))
+        with self.assertRaises(ValueError):
+            linux739.configure(self.build_args(linux_739=0), json.loads((SRC/'inputs.json').read_bytes()))
+        with self.assertRaises(ValueError):
+            linux739.configure(self.build_args(packages=0), json.loads((SRC/'inputs.json').read_bytes()))
         # configure has no pre-resolved bypass and never turns a missing bundle into Path(None).
-        for release in (linux739.DEFAULT, linux739.RELEASE):
+        for release in (linux739.LEGACY_RELEASE, linux739.RELEASE):
             with self.subTest(resolved=release), self.assertRaises(TypeError):
                 linux739.configure(self.build_args(), lock, resolved=release)
         with self.assertRaisesRegex(ValueError, 'missing 7.3.9 kernel bundle'):
@@ -280,9 +317,13 @@ class RamKernel(unittest.TestCase):
         other = json.loads((SRC/'inputs.json').read_bytes())
         linux739.verify(self.meta, other)
         self.assertEqual(other['vmlinuz'], self.pins['vmlinuz'])
+        old = json.loads((SRC/'inputs.json').read_bytes())
+        linux739.verify(dict(kernel_release=linux739.LEGACY_RELEASE,
+                             kernel_sha256=original), old)
+        self.assertEqual(old['vmlinuz'], original)
         self.lock = json.loads((SRC/'inputs.json').read_bytes())
 
-    def test_main_fails_early_on_missing_bundle_and_keeps_legacy_pair(self):
+    def test_main_fails_early_on_missing_bundle_and_rejects_retired_options(self):
         missing = Path(self.tmp.name)/'missing'
         missing.mkdir()
         base = ['--rootfs', 'original', '--packages', str(missing), '--out', 'new']
@@ -292,16 +333,6 @@ class RamKernel(unittest.TestCase):
                             '--panel-usb', 'HT6ABCDEF0123'])
             self.assertIn('missing 7.3.9 kernel bundle', err.getvalue())
             create.assert_not_called()
-        with patch.object(build, 'create') as create, redirect_stderr(io.StringIO()), \
-                patch.dict(os.environ, {linux739.BUNDLE_ENV: str(missing/'absent')}):
-            build.main([*base, '--mcompositor', 'prefix', '--hardware', 'hw',
-                        '--panel-usb', 'HT6ABCDEF0123',
-                        '--ams641rw', 'a.ko', '--panel-state', 'p.ko'])
-            create.assert_called_once()
-            values = vars(create.call_args.args[0])
-            self.assertEqual(values['kernel_release'], linux739.DEFAULT)
-            self.assertIsNone(values['linux_739'])
-            self.assertIsNone(values['linux_739_source'])
         valid = ['--rootfs', 'original', '--packages', str(self.packages), '--out', 'new',
                  '--mcompositor', 'prefix', '--hardware', 'hw',
                  '--panel-usb', 'HT6ABCDEF0123']
@@ -313,26 +344,109 @@ class RamKernel(unittest.TestCase):
             self.assertEqual(values['kernel_release'], linux739.RELEASE)
             self.assertEqual(values['linux_739'], self.env_bundle)
             self.assertEqual(values['linux_739_source'], 'environment')
-        with patch.object(build, 'create') as create, redirect_stderr(io.StringIO()), \
-                patch.dict(os.environ, {linux739.BUNDLE_ENV: str(missing/'absent')}):
-            build.main([*valid, '--ams641rw', 'a.ko', '--panel-state', 'p.ko',
-                        '--probe', 'launch', '--hot-time', 'trial'])
-            create.assert_called_once()
-            values = vars(create.call_args.args[0])
-            self.assertEqual(values['kernel_release'], linux739.DEFAULT)
-            self.assertIsNone(values['linux_739'])
-        with patch.object(build, 'create') as create, redirect_stderr(io.StringIO()) as err:
-            with self.assertRaises(SystemExit):
-                build.main([*valid, '--probe', 'launch', '--hot-time', 'trial'])
-            self.assertIn('only for the legacy 6.16.7 kernel with both --ams641rw and --panel-state',
-                          err.getvalue())
-            create.assert_not_called()
+        retired = (
+            ['--ams641rw', 'a.ko', '--panel-state', 'p.ko'],
+            ['--ams641rw', 'a.ko'],
+            ['--panel-state', 'p.ko'],
+            ['--ams641rw', '0', '--panel-state', '0'],
+            ['--panel-state', '0'],
+            ['--probe', 'launch', '--hot-time', 'trial'],
+            ['--hot-kernel', 'a.ko', 'b.ko'],
+            ['--hot-display', 'a.ko', 'b.ko'],
+            ['--live-session', 'display'],
+            ['--panel-driver'], ['--panel-cycle'], ['--driver-cycle'],
+            ['--transport-owner', 'owner'],
+            ['--wifi'], ['--wifi-scan-check'], ['--wlan-driver-check'],
+            ['--wifi-connection-check'], ['--usb-network'],
+            ['--modem-check', 'power'], ['--acoustic-check'],
+            ['--crash-review', 'request.json'],
+        )
+        for options in retired:
+            with self.subTest(retired=options), patch.object(build, 'create') as create, \
+                    redirect_stderr(io.StringIO()) as err:
+                with self.assertRaises(SystemExit):
+                    build.main([*valid, *options])
+                self.assertIn('retired' if ('--ams641rw' in options or '--panel-state' in options
+                                            or '--hot-time' in options) else 'forbids',
+                              err.getvalue())
+                create.assert_not_called()
+        for options in (['--ams', '0', '--panel-st', 'p.ko'],
+                        ['--modem', 'power'], ['--live', 'link'],
+                        ['--panel'], ['--hot-k', 'a.ko', 'b.ko'],
+                        ['--hot-d', 'a.ko', 'b.ko'], ['--wifi-s'],
+                        ['--driver-c'], ['--trans', 'owner']):
+            with self.subTest(abbreviation=options), patch.object(build, 'create') as create, \
+                    redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit):
+                    build.main([*valid, *options])
+                create.assert_not_called()
+        absent = str(Path(self.tmp.name)/'absent')
+        for options in (['--linux-739', absent], ['--packages', absent]):
+            with self.subTest(missing=options), patch.object(build, 'create') as create, \
+                    redirect_stderr(io.StringIO()) as err:
+                with self.assertRaises(SystemExit):
+                    build.main([*valid, *options])
+                self.assertIn('7.3.9 kernel bundle', err.getvalue())
+                create.assert_not_called()
         with patch.object(build, 'create') as create, redirect_stderr(io.StringIO()) as err, \
                 patch.dict(os.environ, {linux739.BUNDLE_ENV: str(missing/'absent')}):
             with self.assertRaises(SystemExit):
                 build.main([*valid, '--out', 'new2'])
             self.assertIn('missing 7.3.9 kernel bundle', err.getvalue())
             create.assert_not_called()
+
+    def test_help_lists_only_the_supported_739_build(self):
+        out = io.StringIO()
+        with redirect_stdout(out), redirect_stderr(io.StringIO()):
+            with self.assertRaises(SystemExit) as stop:
+                build.main(['--help'])
+        self.assertEqual(stop.exception.code, 0)
+        text = out.getvalue()
+        self.assertIn('--linux-739', text)
+        self.assertIn('7.3.9', text)
+        for token in ('--ams641rw', '--panel-state', '--hot-time', '--hot-kernel',
+                      '--hot-display', '--live-session', '--panel-driver',
+                      '--panel-cycle', '--driver-cycle', '--transport-owner',
+                      '--crash-review', '--wifi', '--wlan-driver-check',
+                      '--wifi-scan-check', '--wifi-connection-check',
+                      '--modem-check', '--acoustic-check', '--usb-network',
+                      '6.16.7', 'legacy'):
+            self.assertNotIn(token, text)
+
+    def test_direct_api_rejects_retired_inputs_before_output(self):
+        root = Path(self.tmp.name)
+        missing = root/'missing'
+        missing.mkdir()
+        out = root/'not-created'
+        cases = (
+            dict(ams641rw=Path('a.ko'), panel_state=Path('p.ko')),
+            dict(ams641rw=Path('a.ko')),
+            dict(panel_state=Path('p.ko')),
+            dict(ams641rw=0), dict(panel_state=0),
+            dict(ams641rw=False, panel_state=False),
+            dict(kernel_release=linux739.LEGACY_RELEASE),
+            dict(kernel_release='other'),
+            dict(linux_739=0),
+            dict(linux_739=missing/'absent'),
+            dict(packages=missing),
+            dict(hot_time=[]), dict(hot_time=0),
+            dict(hot_kernel=(Path('a'), Path('b'))),
+            dict(hot_display=0),
+            dict(live_session='link'),
+            dict(panel_driver=0),
+            dict(wifi=0),
+            dict(modem_check=0),
+            dict(acoustic_check=True),
+            dict(usb_network=True),
+            dict(crash_review=Path('request.json')),
+            dict(standalone_b=1), dict(self_contained=1), dict(diagnostic_usb=1),
+        )
+        for options in cases:
+            with self.subTest(options=options):
+                args = self.build_args(out=out, **options)
+                with self.assertRaises(ValueError):
+                    build.create(args)
+                self.assertFalse(out.exists())
 
     def test_build_modes_and_forbidden_mixes(self):
         allowed = {
@@ -373,29 +487,15 @@ class RamKernel(unittest.TestCase):
         for name, options in forbidden_radio.items():
             with self.subTest(forbidden=name), self.assertRaisesRegex(ValueError, 'forbids'):
                 linux739.configure(self.build_args(**options), json.loads((SRC/'inputs.json').read_bytes()))
-        for name, options in {
-            'no-probe': dict(hot_time=[Path('t')]),
-            'wrong-probe': dict(hot_time=[Path('t')], probe='appgl'),
-            'resident': dict(hot_time=[Path('t')], probe='launch', resident=True,
-                             rehearse_rom=True),
-            'standalone': dict(hot_time=[Path('t')], probe='launch',
-                               standalone_a=1500000000, resident=True, panel_usb=None),
-            'survey': dict(hot_time=[Path('t')], probe='launch', storage_survey=True,
-                           boot_audit=True, session_seconds=120),
-            'replay': dict(hot_time=[Path('t')], probe='launch', replay_739='motion'),
-            'power': dict(hot_time=[Path('t')], probe='launch', power_check=True),
-            'companion': dict(hot_time=[Path('t')], probe='launch', companion=True),
-        }.items():
-            with self.subTest(hot_time=name), self.assertRaisesRegex(
-                    ValueError, 'only for the legacy 6.16.7 kernel with both --ams641rw and --panel-state'):
-                linux739.configure(self.build_args(**options),
+        for value in ([Path('t')], 0, False, []):
+            with self.subTest(hot_time_value=value), self.assertRaisesRegex(ValueError, 'retired'):
+                linux739.configure(self.build_args(hot_time=value),
                                    json.loads((SRC/'inputs.json').read_bytes()))
-        # The old 616 entry remains available only through its explicit paired drivers.
-        lock = json.loads((SRC/'inputs.json').read_bytes())
-        legacy_hot = self.build_args(linux_739=None, ams641rw=Path('a.ko'),
-                                     panel_state=Path('p.ko'), probe='launch',
-                                     hot_time=[Path('trial')])
-        self.assertEqual(linux739.configure(legacy_hot, lock), linux739.DEFAULT)
+        # The retired 6.16.7 entry cannot be selected through its old driver pair.
+        with self.assertRaisesRegex(ValueError, 'retired'):
+            linux739.configure(self.build_args(linux_739=None, ams641rw=Path('a.ko'),
+                                               panel_state=Path('p.ko')),
+                               json.loads((SRC/'inputs.json').read_bytes()))
 
         bad = {
             'no-hardware': (dict(hardware=None), 'hardware pack'),
@@ -479,7 +579,7 @@ class RamKernel(unittest.TestCase):
         check(self.meta | dict(feedback_test=True))
         check(self.meta | dict(kernel_source='packages'))
         # Unmarked historical manifests and the original lock remain 6.16.7.
-        old = self.meta | dict(kernel_release=linux739.DEFAULT,
+        old = self.meta | dict(kernel_release=linux739.LEGACY_RELEASE,
                                kernel_sha256=self.lock['vmlinuz'], dtb_sha256=self.lock['dtb'])
         check(old)
         unmarked = dict(old)
@@ -489,7 +589,7 @@ class RamKernel(unittest.TestCase):
         check(old | dict(mode='ui-check', probe='launch', trace_version=1, hot_time=[slot]))
         for extra in (dict(mode='standalone', usb_id=None), dict(mode='standalone'),
                       dict(usb_id=None), dict(usb_id=''), dict(kernel_release='other'),
-                      dict(kernel_release=linux739.DEFAULT),
+                      dict(kernel_release=linux739.LEGACY_RELEASE),
                       dict(kernel_sha256=self.lock['vmlinuz']), dict(dtb_sha256=self.lock['dtb']),
                       dict(panel_state=False), dict(panel_state=1),
                       dict(ams641rw=False), dict(module_trials={}), dict(live_session={}),
@@ -525,13 +625,13 @@ class RamKernel(unittest.TestCase):
         for hot in ([slot], [slot, slot], [dict(slot, bytes=512)],
                     [dict(slot, sha256='A'*64)]):
             with self.subTest(hot_time=len(hot)), self.assertRaisesRegex(
-                    ValueError, 'only for the legacy 6.16.7 kernel with both'):
+                    ValueError, 'retired'):
                 check(self.meta | dict(mode='ui-check', probe='launch', trace_version=2,
                                        hot_time=hot))
         # Missing fields and mismatched versions.
         for meta in (self.meta | dict(hardware=self.info | dict(retail_ui=False)),
                      self.meta | dict(hardware=dict(wifi=False, desktop=True, retail_ui=True)),
-                     self.meta | dict(kernel_release=linux739.DEFAULT),
+                     self.meta | dict(kernel_release=linux739.LEGACY_RELEASE),
                      self.meta | dict(dtb_sha256=self.lock['dtb'])):
             with self.assertRaises(ValueError):
                 check(meta)
@@ -621,7 +721,7 @@ class RamKernel(unittest.TestCase):
             self.meta | dict(mode='standalone'),
             self.meta | dict(usb_id=None),
             self.meta | dict(kernel_release='other'),
-            self.meta | dict(kernel_release=linux739.DEFAULT),
+            self.meta | dict(kernel_release=linux739.LEGACY_RELEASE),
             self.meta | dict(kernel_sha256=self.lock['vmlinuz']),
             self.meta | dict(dtb_sha256=self.lock['dtb']),
             self.meta | dict(panel_state=False),
@@ -737,7 +837,7 @@ class RamKernel(unittest.TestCase):
         for release, kernel_sha, dtb_sha, field, message in (
                 (linux739.RELEASE, None, None, True, 'unexpected 7.3.9 manifest fields'),
                 (linux739.RELEASE, None, None, False, 'unexpected 7.3.9 manifest fields'),
-                (linux739.DEFAULT, 'a'*64, 'b'*64, False,
+                (linux739.LEGACY_RELEASE, 'a'*64, 'b'*64, False,
                  'unexpected Drive dispatch marker field')):
             folder, tree, meta, fake_sha = image(
                 base_init + markers, release=release, kernel_sha=kernel_sha,
@@ -753,7 +853,8 @@ class RamKernel(unittest.TestCase):
 
     def test_cross_version_evidence_cannot_mix(self):
         # Same-kernel comparison accepts unmarked historical manifests as 6.16.7.
-        first = dict(kernel_release=linux739.DEFAULT, kernel_sha256='a'*64, dtb_sha256='b'*64)
+        first = dict(kernel_release=linux739.LEGACY_RELEASE,
+                     kernel_sha256='a'*64, dtb_sha256='b'*64)
         second = dict(first)
         self.assertTrue(linux739.same_kernel(first, second))
         self.assertTrue(linux739.same_kernel({k: v for k, v in first.items()
@@ -835,14 +936,13 @@ class RamKernel(unittest.TestCase):
         storage = dict(pin=pin, create=True)
         self.assertEqual(build.mode_init_flags(linux739.RELEASE, True, False), ['-DFAJITA_FB_ACTIVATE=1'])
         self.assertEqual(build.mode_init_flags(linux739.RELEASE, False, False), [])
-        self.assertEqual(build.mode_init_flags(linux739.DEFAULT, True, False), [])
         self.assertEqual(build.mode_init_flags(linux739.RELEASE, True, True), [
             '-DMYDOCS_CHECK=1', '-DFAJITA_FB_ACTIVATE=1'])
         self.assertEqual(build.mode_init_flags(linux739.RELEASE, True, False, storage), [
             '-DFAJITA_FB_ACTIVATE=1', '-DMYDOCS_PIN="'+pin+'"', '-DMYDOCS_CREATE=1'])
-        self.assertEqual(build.mode_init_flags(linux739.DEFAULT, False, False, storage), [
-            '-DMYDOCS_PIN="'+pin+'"', '-DMYDOCS_CREATE=1'])
-        self.assertEqual(build.mode_init_flags(linux739.DEFAULT, True, True), ['-DMYDOCS_CHECK=1'])
+        for release in (linux739.LEGACY_RELEASE, None, 'other'):
+            with self.subTest(retired=release), self.assertRaisesRegex(ValueError, '7.3.9'):
+                build.mode_init_flags(release, True, False)
         with self.assertRaisesRegex(ValueError, 'one MyDocs'):
             build.mode_init_flags(linux739.RELEASE, True, True, storage)
 
@@ -867,7 +967,7 @@ class RamKernel(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)/'kernel.tar'
             ok_module = board_fixture.build_module('ok', linux739.RELEASE)
-            old_module = board_fixture.build_module('old', linux739.DEFAULT)
+            old_module = board_fixture.build_module('old', linux739.LEGACY_RELEASE)
             with tarfile.open(path, 'x:') as archive:
                 for name, data in [('ok', ok_module), ('old', old_module)]:
                     info = tarfile.TarInfo('modules/'+name+'.ko')

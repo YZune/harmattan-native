@@ -4,7 +4,7 @@
 
 默认构建用于在 **OnePlus 6T（fajita）** 上临时启动。手机从 RAM 运行适配 SDM845 的 64 位 Linux 内核，直接执行诺基亚 N9 固件中的 32 位 ARM 程序。安装在手机里的系统无需参与。构建、启动和验证均不运行 QEMU。
 
-[硬件指南](hardware.zh-CN.md)介绍独立的 6T 硬件诊断、Adreno 缩放和显示、扬声器及新增配对字段。**常规 Wi-Fi 版和旧扫描版仍禁止真机启动。** [手动驱动测试](hardware.zh-CN.md#手动加载-wlan-驱动)保持接口关闭。独立的[单次被动扫描](hardware.zh-CN.md#单次被动扫描)需要通过驱动验收、重新预检并在手机端确认。[手动连接热点](hardware.zh-CN.md#手动连接热点)首次需通过扫描验收，同版复测可使用上次成功连接的记录。每轮可能启动基带的测试都要重新预检。包括[被动扫描测试](hardware.zh-CN.md#被动扫描测试失败)在内，已有三次会话在启动基带后进入 Qualcomm CrashDump Mode。另有只做过主机测试的 USB 以太网实验版。常驻打包流程见[常驻桌面](resident.zh-CN.md)。
+[硬件指南](hardware.zh-CN.md)介绍独立的 6T 硬件诊断、Adreno 缩放和显示、扬声器及新增配对字段。现行 7.3.9 构建拒绝无线、基带、USB 网络、麦克风及其他未核准模式。指南保留无线禁令、预检、一次性回执和历史记录。包括[被动扫描测试](hardware.zh-CN.md#被动扫描测试失败)在内，已有三次会话在启动基带后进入 Qualcomm CrashDump Mode。常驻打包流程见[常驻桌面](resident.zh-CN.md)。
 
 [常驻桌面](resident.zh-CN.md)使用当前的 A 启动链。电源菜单只能从桌面的「电源管理」图标打开。长按实体键不会调出这个菜单。设备专用安装器和 RAM 启动器分开，临时验证不改变已安装的旧版本。
 
@@ -27,7 +27,7 @@
 
 参考[原版服务与驱动适配](services.zh-CN.md)，按启动依赖检查设备接口、系统总线、会话服务和原版客户端。文中列出仍需补齐的接口和验证方法。
 
-[构建程序](build.py) 核对原始文件摘要，用 debugfs 只读提取程序、动态库、语言包、字体和主题，生成包含新 PID 1 的 initramfs。内核、设备树和驱动均来自锁定的 postmarketOS 软件包。Nokia ARM32 使用原版 glibc 和 Qt 4，AArch64 辅助程序使用 musl。桌面和应用以 UID 1000 运行。根目录和用户主目录在内存中。[配对常驻版](resident.zh-CN.md#mydocs-持久化)可单独挂载 MyDocs。
+[构建程序](build.py) 核对原始文件摘要，用 debugfs 只读提取程序、动态库、语言包、字体和主题，生成包含新 PID 1 的 initramfs。内核、设备树和驱动来自由锁定源码和软件包构建的已核验 7.3.9 内核包。Nokia ARM32 使用原版 glibc 和 Qt 4，AArch64 辅助程序使用 musl。桌面和应用以 UID 1000 运行。根目录和用户主目录在内存中。[配对常驻版](resident.zh-CN.md#mydocs-持久化)可单独挂载 MyDocs。
 
 本机 PR1.3 Xorg 的画布为 854 × 480。XComposite、焦点和层级由原版窗口管理器负责。[显示桥](bridge.c)观察窗口变化、映射触摸坐标，将已合成的画面旋转并缩放至 1080 × 1922，居中显示在 1080 × 2340 面板上。显示输出使用双缓冲，并将活动显示页像素与独立的 CPU 参考逐一比对。
 
@@ -43,7 +43,13 @@
 
 ## 离线构建
 
-新驱动在配对 6T 上使用 [Linux 7.3.9 RAM 桌面](linux739.zh-CN.md)。新离线构建使用默认开发内核 7.3.9，按 `--linux-739 DIR`、`HARMATTAN_LINUX_739`、`PACKAGES/linux-739` 的顺序选择已核验的内核包。清单只记录来源类别，缺失或不完整时会在创建输出目录前尽早报错并给出处理提示，不会回退到其他内核。后续 [GLES 开发](gles.zh-CN.md)复用该内核包，使用 `--replay-739 CASE`，也可显式传入 `--linux-739 DIR`。所有显示桥构建都使用 Rust 处理[触摸输入](scanout.zh-CN.md#触摸输入)，需要 `aarch64-unknown-linux-musl` 目标库。硬件构建还使用 [Rust 显示队列](scanout.zh-CN.md)。使用 `--mcompositor` 构建时，两个 EGL/GLES 适配库还需要 `armv7-unknown-linux-gnueabihf` 目标库。按场景回放仅接受 7.3.9 离线 RAM 镜像。7.3.9 的普通存储勘测使用配对的原版桌面，参数为 `--mcompositor PREFIX --storage-survey --boot-audit`，可选 `--userdata-check`。专用 `--rescue-copy` 构建同样需要 `--storage-survey --boot-audit`，且不带 `--mcompositor`。`--install-plan` 是独立的维护构建。显式成对传入旧参数 `--ams641rw KO --panel-state KO` 且不使用 `--linux-739` 时仍选择 6.16.7-sdm845。未标记内核版本的历史清单和原包锁仍解释为 6.16.7。
+新驱动在配对 6T 上使用 [Linux 7.3.9 RAM 桌面](linux739.zh-CN.md)。新构建、常规启动和维护只支持 7.3.9，不会回退到其他内核。已核验的内核包按 `--linux-739 DIR`、`HARMATTAN_LINUX_739`、`PACKAGES/linux-739` 的顺序选择。清单只记录来源类别，缺失或不完整时会在创建输出目录前尽早报错并给出处理提示。
+
+历史 6.16.7 镜像和无标记或明确标记的清单均保留原身份，仅用于只读核验。原包锁仍为 6.16.7。旧内核配对参数以及时钟、热内核、热显示、面板开发、实时会话、驱动、无线和麦克风等旧试验模式已退役，不能用于新构建。
+
+后续 [GLES 开发](gles.zh-CN.md)复用该内核包，使用 `--replay-739 CASE`，也可显式传入 `--linux-739 DIR`。按场景回放仅接受 7.3.9 离线 RAM 镜像。所有显示桥构建都使用 Rust 处理[触摸输入](scanout.zh-CN.md#触摸输入)，需要 `aarch64-unknown-linux-musl` 目标库。硬件构建还使用 [Rust 显示队列](scanout.zh-CN.md)。使用 `--mcompositor` 构建时，两个 EGL/GLES 适配库还需要 `armv7-unknown-linux-gnueabihf` 目标库。
+
+7.3.9 的普通存储勘测使用配对的原版桌面，参数为 `--mcompositor PREFIX --storage-survey --boot-audit`，可选 `--userdata-check`。专用 `--rescue-copy` 构建同样需要 `--storage-survey --boot-audit`，且不带 `--mcompositor`。`--install-plan` 是独立的维护构建。
 
 在仓库根目录操作。准备 Python 3.12 或更高版本、支持 AArch32 和 AArch64 的 Clang 与 lld、llvm-readelf、ARM64 compiler-rt builtins、debugfs、zstd、cpio、支持 7-Zip 的 bsdtar 和可信的 liblzo2。可用 `HARMATTAN_ARMEL_CLANG`、`FAJITA_BUILTINS` 和 `HARMATTAN_DEBUGFS` 选择工具。编译器的目标运行库与手机已装系统相互独立。
 
@@ -51,7 +57,9 @@
 
 复现已验证配置时，为这台手机设置固定的私有 `PANEL_USB_ID`，格式为 `HT6` 后接十个大写十六进制字符，与构建编号分开。交互会话的[屏幕状态回传](panel_report.h)通过单向 USB 串口发送启动过程、电量、显示驱动状态、筛选后的内核信息和触摸计数。默认版本接受真人操作，不包含自动点击、截图或备忘数据库提取。
 
-构建 AMS641RW 版本时，按[输入锁](inputs.json)指定的地址和摘要，准备 SDM845 源码归档和 v6.19 面板驱动单文件，将本地路径分别设为 `SDM_SOURCE`、`PANEL_SOURCE`。`GNUMAKE` 指向 GNU Make 4.4.1 可执行文件，`NATIVE_SDK` 指向包含 `llvm/bin` 和 `sysroot` 的 SDK 目录。[build_panel.py](build_panel.py) 面向 macOS arm64，使用 Apple Clang 21.0.0 与 OpenHarmony 原生 LLVM 15.0.4 工具链。它从锁定的内核读出 IKCONFIG 配置，由 SDK Clang 生成内置符号导出表，Apple Clang 准备并编译外部模块。常规 RAM 镜像使用两个通过摘要比对的面板模块。桌面构建还需要同一命令生成的[环境光、接近和加速度计驱动](services.zh-CN.md)。请将 `fajita_apds.ko`、`fajita_accel.ko`、`fajita_vibra.ko` 与 `fajita_ams641rw.ko` 放在同一目录。振动模块缺失或摘要不符时，重新运行面板构建命令。只有[配对启动专项](retail-ui.zh-CN.md#在-ram-中切换内核模块)可增加一对锁定的试验模块，或改用[专用 AMS641RW 诊断驱动](retail-ui.zh-CN.md#在-ram-中切换背光代码)。Kbuild 需要数 GiB 本地临时空间。更换工具链可能导致摘要变化。
+使用 [build_linux739.py](linux739.zh-CN.md#离线复现) 在 macOS arm64 上构建已核验的 7.3.9 内核包，需要 Apple Clang 21 和 OpenSSL 3。将 `LINUX_INPUTS` 指向包含锁定的 7.3.7 源码归档和两份增量补丁的本地目录，将 `SDM_SOURCE` 指向锁定的 6.16.7 源码归档，将 `GNUMAKE` 指向 GNU Make 4.4.1，将 `NATIVE_SDK` 指向包含 `llvm/bin` 和 `sysroot` 的 OpenHarmony SDK 目录，将 `LLVM_BIN` 指向 Chromium LLVM 24 的 bin 目录。请保留锁定的 6.16.7 内核 APK 和源码归档，7.3.9 构建仍从它们提取初始配置、触觉和 TFA9894 驱动。
+
+构建器按 [inputs.json](inputs.json) 中新增的 `linux739` 输入锁检查源码、内嵌配置、内核、设备树、归档和 54 个模块。Kbuild 需要数 GiB 本地临时空间。更换工具链可能导致摘要变化。
 
 ```sh
 umask 077
@@ -64,15 +72,19 @@ python3 -B "$P/rootfs.py" --lzo-library "$LZO_LIBRARY" --out "$D/retail" \
   --firmware downloads/guest-media/DFL61_HARMATTAN_40.2012.21-3_PR_LEGACY_001-OEM1-958_ARM.bin
 python3 -B "$P/sdk_headers.py" --out "$D/headers" \
   --sdk-exe downloads/guest-media/Qt_SDK_Win_offline_v1_1_2_en.exe
-python3 -B "$P/build_panel.py" --kernel-apk "$D/packages/kernel.apk" \
-  --source "$SDM_SOURCE" --driver "$PANEL_SOURCE" --make "$GNUMAKE" \
-  --native "$NATIVE_SDK" --out "$D/panel"
+python3.12 -B "$P/build_linux739.py" --inputs "$LINUX_INPUTS" \
+  --kernel-apk "$D/packages/kernel.apk" --old-source "$SDM_SOURCE" \
+  --make "$GNUMAKE" --native "$NATIVE_SDK" --llvm "$LLVM_BIN" --out "$D/k739"
+export HARMATTAN_LINUX_739="$D/k739/bundle"
 ```
 
-先准备[硬件缓存](hardware.zh-CN.md)、[Mesa 和显示驱动的锁定输入](mcompositor.zh-CN.md)。将 `DUMMY_INPUTS` 指向显示驱动源码和头文件目录。所有桌面构建共用这些输入。
+上面的 `export` 只对本次示例的当前 shell 生效并供后续步骤复用。后续未传 `--linux-739` 的 `fajita_hardware_build` 示例会使用该环境。已有内核包的用户可直接设置 `HARMATTAN_LINUX_739`，或在命令中传入 `--linux-739 DIR`，或按 `PACKAGES/linux-739` 约定放置。
+
+先准备[硬件缓存](hardware.zh-CN.md#构建和核对)、[Mesa 和显示驱动的锁定输入](mcompositor.zh-CN.md)。将 `DUMMY_INPUTS` 指向显示驱动源码和头文件目录。所有桌面构建共用这些输入。
 
 ```sh
-fajita_hardware_build --mcompositor "$D/mesa/install/usr" --out "$D/interactive" \
+fajita_hardware_build --linux-739 "$D/k739/bundle" \
+    --mcompositor "$D/mesa/install/usr" --out "$D/interactive" \
     --panel-usb "$PANEL_USB_ID" --session-seconds 1800
 python3 -B "$P/verify.py" "$D/interactive" --rootfs "$D/retail/retail-rootfs.ext4" --check-shader
 ```
@@ -147,7 +159,7 @@ python3.12 -B ports/fajita/tests/run_windows.py --sanitizers --linux-739 \
 5. 已有存档不得代替新增功能、行为变化或新运行路径所需的真机验证。
 6. 每项功能性修改依然必须经过对应真机验收通过后再提交。
 7. 保留全部失败记录；对重复出现的异常调查根因，禁止选择性只保留成功样本。
-8. 支持热更新调试的场景优先使用现有热更新基础设施；正式验收继续遵守原有要求。
+8. 调试时优先使用离线回放和针对性诊断。正式验收仍遵守相同规则。
 9. 每次明确说明验证级别、影响范围、重新执行的项目及复用的证据，使验证覆盖可以追溯。
 
 本次 203 ms 键盘合成画面整改只修改了 [desktop_replay.py](desktop_replay.py) 与对应主机测试，按 **L1** 执行：复现反例，针对性修复并补齐正负向测试，用最新检查器重新验证 `v420`、`v435`、`v452`–`v455`、`v520`–`v523`，再重新执行四轮连续完整 Desktop 真机验收（每轮 40 帧、45 次 readback 和八个固定键盘采样）。此前 AppGL、Drive、Maps、Video、Office、Mail、Search、Motion、Power 等真机验收结果继续保留，不因这次主机端检查器整改而重新运行整套 33 组真机回归。若调查发现实际运行代码、采集机制或公共图形组件需要修改，则根据实际影响升级验证级别。

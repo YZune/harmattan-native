@@ -1,6 +1,7 @@
 """One USB owner, one outstanding frame and one receipt per revision."""
 from pathlib import Path
 import os
+import secrets
 import sys
 import tempfile
 import unittest
@@ -16,17 +17,21 @@ class LiveSession(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.folder = Path(tmp.name)
+        self.key = secrets.token_bytes(32)
+        with (self.folder/'live.key').open('xb') as stream:
+            os.fchmod(stream.fileno(), 0o600)
+            stream.write(self.key)
+        self.plan = dict(mode='link', key=image.sha(self.key))
         self.tree = image.Tree()
-        self.plan = live.stage(self.tree, self.folder, 'link')
-        self.key = (self.folder/'live.key').read_bytes()
+        self.tree.file('etc/live-auth', self.key, 0o400)
+        self.tree.file('init', b'LIVE opened=link nonce= /etc/live-auth')
+        self.tree.file('bin/xbridge', b'/run/live-done')
         self.nonce = bytes(range(16))
         self.exchange = live.Exchange(self.plan, self.key, self.folder)
         self.report = ('\nPACK result=0\nUI_TEST image=6 label=raised front=calc\n'
                        'LIVE opened=link nonce='+self.nonce.hex()+' us=100\n').encode()
 
     def test_mismatch(self):
-        self.tree.file('init', b'LIVE opened=link nonce= /etc/live-auth')
-        self.tree.file('bin/xbridge', b'/run/live-done')
         meta = dict(mode='ui-check', probe='launch', ams641rw=True, live_session=self.plan,
                     trace_version=1, hardware=dict(mcompositor=True, wifi=False))
         live.verify_image(self.tree, meta, self.folder)

@@ -80,6 +80,24 @@ def connection_target():
     return meta, profile
 
 
+def assert_retired_boot(case, phone, build, meta, *, panel_out, **options):
+    """A legal historical 6.16.7 target is never launched or charged a new ticket."""
+    with patch.object(paired_boot, 'check_target', wraps=paired_boot.check_target) as checked_target, \
+            patch.object(phone, '_command') as command, \
+            patch.object(phone, '_transfer') as transfer, \
+            patch.object(paired_boot, 'check_preflight') as preflight, \
+            patch.object(paired_boot, 'check_wlfw') as wlfw, \
+            patch.object(paired_boot, 'check_driver') as driver, \
+            patch.object(paired_boot, 'check_connection_source') as connection:
+        with case.assertRaisesRegex(ValueError, r'retired 6\.16\.7-sdm845 boot launch'):
+            phone.boot_once(build, meta, panel_out=panel_out, **options)
+    checked_target.assert_called_once()
+    for unused in (command, transfer, preflight, wlfw, driver, connection):
+        unused.assert_not_called()
+    case.assertFalse(phone.sent)
+    case.assertFalse(panel_out.exists())
+
+
 class ModemChecks(unittest.TestCase):
     def test_connection_is_separate_from_scan_station_and_web(self):
         meta, profile = connection_target()
@@ -122,7 +140,7 @@ class ModemChecks(unittest.TestCase):
             with self.assertRaises(ValueError):
                 hardware.files(wifi, connection_only=True, **changes)
 
-    def test_connection_requires_a_successful_scan_and_new_preflight_once(self):
+    def test_historical_connection_requires_scan_and_new_preflight_once(self):
         meta, profile = connection_target()
         scan, prior = guarded_scan_target()
         hw = dict(wifi_scan_only=True, scan_recheck=True, scan_bss=4, driver_observed_ms=30000,
@@ -162,12 +180,14 @@ class ModemChecks(unittest.TestCase):
             phone = paired_boot.PairedPhone(profile, Path(__file__))
             (d/'boot.img').write_bytes(b'')
             fresh = d/'fresh-receipt'
-            with patch.object(paired_boot, 'check_preflight', return_value=fresh), \
-                    patch.object(phone, '_transfer', side_effect=RuntimeError('no real transport')):
-                with self.assertRaisesRegex(RuntimeError, 'no real transport'):
-                    phone.boot_once(d, meta, panel_out=d/'session', host_mode='wifi-connection', scan=d, **options)
-            self.assertEqual(receipt.read_text(), meta['sha256']+'\n')
-            self.assertEqual(fresh.read_text(), receipt.read_text())
+            before = {p for p in d.rglob('*')}
+            assert_retired_boot(self, phone, d, meta, panel_out=d/'session',
+                                host_mode='wifi-connection', scan=d, **options)
+            self.assertFalse(receipt.exists())
+            self.assertFalse(fresh.exists())
+            self.assertEqual({p for p in d.rglob('*')}, before)
+            # Simulate the old consumed receipt: replay must still be refused.
+            receipt.write_text(meta['sha256']+'\n')
             with self.assertRaisesRegex(ValueError, 'already'):
                 paired_boot.check_connection_source(profile, meta, d, **options)
 
@@ -219,7 +239,7 @@ class ModemChecks(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'already'):
                     paired_boot.check_connection_source(profile, meta, d, **args)
 
-    def test_repeat_requires_the_same_guarded_client_and_an_unspent_success(self):
+    def test_historical_repeat_requires_same_guarded_client_and_unspent_success(self):
         old, prior = connection_target()
         names = ('init', 'var/lib/dbus/machine-id', 'bin/hardware', 'bin/xbridge',
                  'usr/bin/fajita-settings', 'etc/wpa.conf', 'etc/hardware.list')
@@ -288,12 +308,14 @@ class ModemChecks(unittest.TestCase):
             phone = paired_boot.PairedPhone(profile, Path(__file__))
             (d/'boot.img').write_bytes(b'')
             fresh = pre/'status/power-requested'
-            with patch.object(paired_boot, 'check_preflight', return_value=fresh), \
-                    patch.object(phone, '_transfer', side_effect=RuntimeError('no real transport')):
-                with self.assertRaisesRegex(RuntimeError, 'no real transport'):
-                    phone.boot_once(d, meta, panel_out=d/'session', host_mode='wifi-connection', **args)
-            self.assertEqual(ticket.read_text(), meta['sha256']+'\n')
-            self.assertEqual(fresh.read_text(), ticket.read_text())
+            before = {p for p in d.rglob('*')}
+            assert_retired_boot(self, phone, d, meta, panel_out=d/'session',
+                                host_mode='wifi-connection', **args)
+            self.assertFalse(ticket.exists())
+            self.assertFalse(fresh.exists())
+            self.assertEqual({p for p in d.rglob('*')}, before)
+            # Simulate the old consumed receipt: replay must still be refused.
+            ticket.write_text(meta['sha256']+'\n')
             with self.assertRaisesRegex(ValueError, 'already'):
                 paired_boot.check_connection_source(profile, meta, None, **args)
 
@@ -456,7 +478,7 @@ class ModemChecks(unittest.TestCase):
                      banner+b'MODEM_TEST mode=power\n', banner+b'WIFI_TEST passive=1\n'):
             self.assertFalse(sender.pending(prefix+tail))
 
-    def test_scan_consumes_driver_evidence_before_transfer(self):
+    def test_historical_scan_requires_driver_evidence_and_retired_boot(self):
         meta, profile = guarded_scan_target()
         prev, prior = driver_target()
         hw = dict(wifi_driver_only=True, wlan_down=True, driver_observed_ms=260000)
@@ -477,24 +499,30 @@ class ModemChecks(unittest.TestCase):
                            dict(hardware=hw | dict(wlan_down=False)), dict(hardware=hw | dict(driver_observed_ms=59999))):
                 with patch.dict(result, change), self.assertRaises(ValueError):
                     paired_boot.check_driver(profile, meta, d)
+            ticket = paired_boot.check_driver(profile, meta, d)
+            self.assertEqual(ticket, d/'status/scan-requested')
             phone = paired_boot.PairedPhone(profile, Path(sys.executable))
-            with patch.object(phone, '_transfer', side_effect=OSError('interrupted')) as transfer:
-                with self.assertRaises(ValueError):
-                    phone.boot_once(d, meta, panel_out=d/'test', driver=d, host_mode='passive-scan')
-                with patch.object(paired_boot, 'check_preflight', return_value=d/'other'):
-                    for missing in (dict(host_mode='passive-scan'), dict(driver=d), dict(driver=d, host_mode='wlan-driver')):
-                        with self.assertRaises(ValueError):
-                            phone.boot_once(d, meta, panel_out=d/'test', **missing)
-                    transfer.assert_not_called()
-                    with self.assertRaises(OSError):
-                        phone.boot_once(d, meta, panel_out=d/'test', driver=d, host_mode='passive-scan')
-                    transfer.assert_called_once()
-            self.assertEqual((d/'status/scan-requested').read_text(), meta['sha256']+'\n')
-            self.assertEqual((d/'other').read_text(), meta['sha256']+'\n')
+            before = {p for p in d.rglob('*')}
+            with patch.object(phone, '_command') as command:
+                with self.assertRaisesRegex(ValueError, 'need the matching build'):
+                    phone.boot_once(d, meta, panel_out=d/'test', driver=d)
+                with self.assertRaisesRegex(ValueError, 'need the matching build'):
+                    phone.boot_once(d, meta, panel_out=d/'test', driver=d, host_mode='wlan-driver')
+                assert_retired_boot(self, phone, d, meta, panel_out=d/'test',
+                                    driver=d, host_mode='passive-scan')
+                assert_retired_boot(self, phone, d, meta, panel_out=d/'test',
+                                    host_mode='passive-scan')
+                command.assert_not_called()
+            self.assertFalse(ticket.exists())
+            self.assertFalse((d/'other').exists())
+            self.assertFalse((d/'test').exists())
+            self.assertEqual({p for p in d.rglob('*')}, before)
+            # Simulate the old consumed receipt: replay must still be refused.
+            ticket.write_text(meta['sha256']+'\n')
             with self.assertRaisesRegex(ValueError, 'already'):
                 paired_boot.check_driver(profile, meta, d)
 
-    def test_expired_scan_needs_the_original_driver_and_new_preflight_once(self):
+    def test_historical_expired_scan_needs_original_driver_and_new_preflight_once(self):
         driver, paired = driver_target()
         old, original = guarded_scan_target()
         new = old | dict(sha256='8'*64, run_id='HT6111100000E')
@@ -547,13 +575,15 @@ class ModemChecks(unittest.TestCase):
             self.assertFalse(ticket.exists())
             (d/'boot.img').write_bytes(b'dummy')
             phone = paired_boot.PairedPhone(profile, Path(sys.executable))
-            with patch.object(phone, '_transfer', side_effect=OSError('interrupted')) as transfer, \
-                    patch.object(paired_boot, 'check_preflight', return_value=pre/'status/power-requested'), \
-                    self.assertRaises(OSError):
-                phone.boot_once(d, new, panel_out=d/'test', driver=d, host_mode='passive-scan', **options)
-            transfer.assert_called_once()
+            before = {p for p in Path(tmp).rglob('*')}
+            assert_retired_boot(self, phone, d, new, panel_out=d/'test',
+                                driver=d, host_mode='passive-scan', **options)
             self.assertEqual(first.read_text(), old['sha256']+'\n')
-            self.assertEqual(ticket.read_text(), new['sha256']+'\n')
+            self.assertFalse(ticket.exists())
+            self.assertFalse((pre/'status/power-requested').exists())
+            self.assertEqual({p for p in Path(tmp).rglob('*')}, before)
+            # Simulate the old consumed receipt: replay must still be refused.
+            ticket.write_text(new['sha256']+'\n')
             with self.assertRaisesRegex(ValueError, 'already'):
                 paired_boot.check_driver(profile, new, d, **options)
 
@@ -584,7 +614,7 @@ class ModemChecks(unittest.TestCase):
                     start+b'WIFI_TEST passive=1\n', start+banner+b'MODEM_TEST mode=host-power\n'):
             self.assertFalse(sender.pending(row))
 
-    def test_driver_evidence_is_independent_bound_and_consumed_on_failure(self):
+    def test_historical_driver_evidence_is_bound_and_one_use(self):
         meta, profile = driver_target()
         previous, prior = target('host-wlfw')
         with self.assertRaises(ValueError):
@@ -609,19 +639,22 @@ class ModemChecks(unittest.TestCase):
                 with patch.dict(result, change), self.assertRaises(ValueError):
                     paired_boot.check_wlfw(profile, meta, root)
             ticket = paired_boot.check_wlfw(profile, meta, root)
+            self.assertEqual(ticket, root/'status/driver-requested')
             (root/'boot.img').write_bytes(b'test')
             phone = paired_boot.PairedPhone(profile, Path(sys.executable))
-            with patch.object(phone, '_transfer', side_effect=OSError('interrupted')) as transfer:
-                with self.assertRaises(ValueError):
-                    phone.boot_once(root, meta, panel_out=root/'test', wlfw=root, host_mode='wlan-driver')
-                with self.assertRaises(ValueError):
+            before = {p for p in root.rglob('*')}
+            with patch.object(phone, '_command') as command:
+                with self.assertRaisesRegex(ValueError, 'need the matching build'):
                     phone.boot_once(root, meta, panel_out=root/'test', wlfw=root)
-                transfer.assert_not_called()
-                with patch.object(paired_boot, 'check_preflight', return_value=root/'other'), self.assertRaises(OSError):
-                    phone.boot_once(root, meta, panel_out=root/'test', wlfw=root, host_mode='wlan-driver')
-                transfer.assert_called_once()
-            self.assertEqual(ticket.read_text(), meta['sha256']+'\n')
-            self.assertEqual((root/'other').read_text(), ticket.read_text())
+                assert_retired_boot(self, phone, root, meta, panel_out=root/'test',
+                                    wlfw=root, host_mode='wlan-driver')
+                command.assert_not_called()
+            self.assertFalse(ticket.exists())
+            self.assertFalse((root/'other').exists())
+            self.assertFalse((root/'test').exists())
+            self.assertEqual({p for p in root.rglob('*')}, before)
+            # Simulate the old consumed receipt: replay must still be refused.
+            ticket.write_text(meta['sha256']+'\n')
             with self.assertRaisesRegex(ValueError, 'already'):
                 paired_boot.check_wlfw(profile, meta, root)
 
@@ -1143,7 +1176,7 @@ class ModemChecks(unittest.TestCase):
             ordinary = meta | dict(hardware={k: v for k, v in info.items() if k != 'modem_check'})
             self.assertFalse(receiver.Sender(ordinary, b'abc', 123).pending(record))
 
-    def test_preflight_is_required_and_consumed_once(self):
+    def test_historical_preflight_is_required_and_one_use(self):
         pre, old = target('preflight')
         power, profile = target('power')
         with self.assertRaises(ValueError):
@@ -1170,15 +1203,18 @@ class ModemChecks(unittest.TestCase):
             self.assertFalse(checked.called)
             receipt = paired_boot.check_preflight(profile, power, folder)
             self.assertTrue(checked.called)
-            # Even a failed transfer consumes the one authorization. No
-            # fastboot program is executed and no device is enumerated.
             (folder/'boot.img').write_bytes(b'unit test')
             phone = paired_boot.PairedPhone(profile, Path(sys.executable))
-            with patch.object(phone, '_transfer', side_effect=OSError('interrupted')) as transfer:
-                with self.assertRaisesRegex(OSError, 'interrupted'):
-                    phone.boot_once(folder, power, panel_out=folder/'power', preflight=folder)
-                transfer.assert_called_once()
-            self.assertEqual(receipt.read_text(), power['sha256']+'\n')
+            before = {p for p in folder.rglob('*')}
+            with patch.object(phone, '_command') as command:
+                assert_retired_boot(self, phone, folder, power, panel_out=folder/'power',
+                                    preflight=folder)
+                command.assert_not_called()
+            self.assertFalse(receipt.exists())
+            self.assertFalse((folder/'power').exists())
+            self.assertEqual({p for p in folder.rglob('*')}, before)
+            # Simulate the old consumed authorization: replay must still be refused.
+            receipt.write_text(power['sha256']+'\n')
             with self.assertRaisesRegex(ValueError, 'already'):
                 paired_boot.check_preflight(profile, power, folder)
 

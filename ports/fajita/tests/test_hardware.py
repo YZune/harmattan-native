@@ -327,14 +327,17 @@ class Hardware(unittest.TestCase):
     def test_self_contained_build_rejects_mixed_options_before_creating_output(self):
         import build
         from types import SimpleNamespace
-        options = dict(self_contained=rom.MIN_SEED, usb_network=False, hardware=True, keyboard=True, system_ui=True,
-                       wifi=False, organiser=False, storage_survey=False, acoustic_check=False,
-                       rehearse_rom=False, standalone_b=None, panel_usb=None, diagnostic_usb=None,
-                       ams641rw=Path('ams.ko'), panel_state=Path('state.ko'))
-        for name, value in options.items():
-            change = not value if name != 'self_contained' else rom.MAX_SEED+1
-            with self.subTest(name=name), self.assertRaises(ValueError):
-                build.create(SimpleNamespace(**(options | {name:change})))
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            retired = dict(self_contained=rom.MIN_SEED, standalone_b=1500000000,
+                           diagnostic_usb=True)
+            for index, options in enumerate([retired] + [{name: value}
+                                                         for name, value in retired.items()]):
+                out = root/f'out-{index}'
+                with self.subTest(options=options), \
+                        self.assertRaisesRegex(ValueError, 'retired desktop target'):
+                    build.create(SimpleNamespace(**options, out=out))
+                self.assertFalse(out.exists())
 
     def test_unpack_verify_and_reject_substitutions(self):
         for wifi in (False, True):
@@ -499,11 +502,20 @@ class Hardware(unittest.TestCase):
         from types import SimpleNamespace
         import build
         import check_rom
+        import linux739
         kernel = json.loads((SRC/'inputs.json').read_text())['vmlinuz']
         self.assertEqual(kernel, hw.CRASHDUMP_KERNEL)
-        with self.assertRaisesRegex(ValueError, 'CrashDump'):
-            build.create(SimpleNamespace(wifi=True, standalone_b=rom.MIN_SEED, self_contained=None,
-                                         ams641rw=Path('ams.ko'), panel_state=Path('state.ko')))
+        with tempfile.TemporaryDirectory() as tmp:
+            bundle = Path(tmp)/'bundle'
+            bundle.mkdir()
+            for name in linux739.BUNDLE_FILES:
+                (bundle/name).write_bytes(b'fixture '+name.encode())
+            with self.assertRaisesRegex(ValueError, r'--ams641rw/--panel-state are retired'):
+                build.create(SimpleNamespace(wifi=True, standalone_b=rom.MIN_SEED, self_contained=None,
+                                             ams641rw=Path('ams.ko'), panel_state=Path('state.ko')))
+            with self.assertRaisesRegex(ValueError, r'7\.3\.9 forbids radio'):
+                build.create(SimpleNamespace(linux_739=bundle, wifi=True, hardware=True,
+                                             panel_usb=True, mcompositor=Path('prefix')))
         bare = dict(kernel_sha256=kernel)
         self.assertFalse(hw.radio_hold(bare))
         self.assertFalse(hw.radio_hold(bare | dict(hardware=dict(wifi=False))))

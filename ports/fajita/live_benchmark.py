@@ -1,21 +1,15 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only
-"""Eight reviewed code edits after a single paired display boot. No device commands."""
-import argparse
+"""Historical offline checks for the eight-edit display benchmark. No device commands."""
 import csv
-import json
-import os
 from pathlib import Path
 import statistics
 import struct
-import subprocess
-import sys
-import time
 
 import hot_modules
 from image import require, sha
-from live_session import clock, write_json
-from live_update import active, read, review
+from live_session import write_json
+from live_update import read, review
 
 SRC = Path(__file__).resolve().parent
 ROUNDS = 8
@@ -48,34 +42,6 @@ def revision(nonce, seq):
     data = original.replace(old, stamp+new)
     review(target, data)
     return target, data
-
-
-def run(build, session, kit):
-    limit = clock()+110_000_000
-    while not (session/'window.json').exists():
-        require(clock() < limit and not (session/'return.json').exists(), 'no paired window')
-        time.sleep(.025)
-    mode, _, nonce = active(build, session)
-    require(mode == 'display' and not (session/'update-1').exists(), 'use a fresh display window')
-    work = session/'benchmark'
-    work.mkdir(mode=0o700)
-    client = [sys.executable, '-B', SRC/'live_update.py', build, '--capture', session]
-    for seq in range(1, ROUNDS+1):
-        begin = clock()
-        target, data = revision(nonce, seq)
-        path = work/(target+'.c')
-        with path.open('wb') as f:
-            f.write(data)
-            f.flush()
-            os.fsync(f.fileno())
-        saved = clock()
-        cmd = [*client, '--kit', kit, '--source', path, '--sha256', sha(data), '--target', target]
-        result = json.loads(subprocess.check_output(cmd))
-        returned = clock()
-        require(result['seq'] == seq and result['target'] == target, 'wrong benchmark receipt')
-        write_json(work/f'edit-{seq}.json', dict(begin=begin, saved=saved, returned=returned))
-        print(f'{seq} {target} edit to CLI return {(returned-begin)/1e6:.3f} s', flush=True)
-    subprocess.run([*client, '--finish'], check=True)
 
 
 def text_section(module):
@@ -166,10 +132,5 @@ def export(folder, result):
 
 
 if __name__ == '__main__':
-    os.umask(0o077)
-    p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument('build', type=Path)
-    p.add_argument('--capture', type=Path, required=True)
-    p.add_argument('--kit', type=Path, required=True)
-    a = p.parse_args()
-    run(a.build, a.capture, a.kit)
+    raise SystemExit('live_benchmark.py: live submission is retired; '
+                     'use verify.py --live-report for offline historical validation')

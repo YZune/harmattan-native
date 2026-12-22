@@ -22,32 +22,52 @@ class ModuleTrials(unittest.TestCase):
         for path in self.paths:
             path.write_bytes(path.name.encode())
         self.lock = dict(ram_modules=dict(kernel={p.name: image.file_sha(p) for p in self.paths}))
-        self.tree = image.Tree()
-        plan, _ = hot.stage(self.tree, self.lock, 'kernel', self.paths)
-        self.meta = dict(module_trials=plan, mode='ui-check', probe='launch', trace_version=1, ams641rw=True,
+        self.tree, self.plan = self.archive(dict(kind='kernel', order=['cpu', 'memory']))
+        self.meta = dict(module_trials=self.plan, mode='ui-check', probe='launch', trace_version=1, ams641rw=True,
                          hardware=dict(mcompositor=True, wifi=False))
-        self.tree.file('init', b'KMOD plan=kernel:cpu,memory\n\0/sys/module/fajita_trial/\0/trial-1.ko\0'
-                       b'/trial-2.ko\0'+b''.join(h.encode()+b'\0' for h in hot.pins(self.lock, plan).values()))
+
+    def archive(self, plan):
+        tree = image.Tree()
+        pins = hot.pins(self.lock, plan)
+        tree.file('trial-1.ko', plan['order'][0].encode(), 0o600)
+        tree.file('trial-2.ko', plan['order'][1].encode(), 0o600)
+        tree.file('init', ('KMOD plan='+hot.label(plan)+'\n\0/sys/module/fajita_trial/\0/trial-1.ko\0'
+                           '/trial-2.ko\0').encode()+b''.join(h.encode()+b'\0' for h in pins.values()))
+        return tree, plan
 
     def test_module_build_inputs(self):
         lock = json.loads((SRC/'inputs.json').read_bytes())
         for name in lock['ram_modules']['sources']:
             hot.source(lock, name)
-        hot.prepare_kernel('cpu', self.folder, lock)
-        self.assertIn('-DFAJITA_CPU', (self.folder/'Kbuild').read_text())
-        with self.assertRaises(ValueError):
-            hot.prepare_kernel('other', self.folder, lock)
 
     def test_closed_pair(self):
-        for paths in [[], self.paths[:1], self.paths*2, self.paths[:1]*2]:
-            with self.assertRaises(ValueError):
-                hot.stage(image.Tree(), self.lock, 'kernel', paths)
-        plan, flags = hot.stage(image.Tree(), self.lock, 'kernel', self.paths[::-1])
-        self.assertEqual(plan['order'], ['memory', 'cpu'])
-        self.assertIn('-DTRIAL_ORDER="kernel:memory,cpu"', flags)
-        self.paths[0].write_bytes(b'other')
+        bad_plans = [dict(kind='kernel', order=[]), dict(kind='kernel', order=['cpu']),
+                     dict(kind='kernel', order=['cpu', 'memory', 'cpu']),
+                     dict(kind='kernel', order=['cpu', 'cpu']),
+                     dict(kind='kernel', order=['cpu', 'other'])]
+        for plan in bad_plans:
+            with self.subTest(plan=plan), self.assertRaises(ValueError):
+                hot.pins(self.lock, plan)
+            with self.subTest(plan=plan), self.assertRaises(ValueError):
+                hot.verify(self.tree, self.meta | dict(module_trials=plan), self.lock)
+        reverse = dict(kind='kernel', order=['memory', 'cpu'])
+        self.assertEqual(hot.pins(self.lock, reverse),
+                         dict(zip(hot.PATHS, (image.sha(b'memory'), image.sha(b'cpu')), strict=True)))
+        tree, reverse = self.archive(reverse)
+        meta = self.meta | dict(module_trials=reverse)
+        hot.verify(tree, meta, self.lock)
+        tree.rows['trial-1.ko'] = image.Entry(0o100600, b'other')
         with self.assertRaises(ValueError):
-            hot.stage(image.Tree(), self.lock, 'kernel', self.paths)
+            hot.verify(tree, meta, self.lock)
+        incomplete = image.Tree()
+        incomplete.file('trial-1.ko', b'memory', 0o600)
+        incomplete.file('init', tree.rows['init'].data)
+        with self.assertRaises(ValueError):
+            hot.verify(incomplete, meta, self.lock)
+        bad_lock = self.lock | dict(ram_modules=dict(
+            kernel=self.lock['ram_modules']['kernel'] | dict(memory=image.sha(b'other'))))
+        with self.assertRaises(ValueError):
+            hot.verify(self.archive(reverse)[0], meta, bad_lock)
 
     def test_mode_and_digest_checks(self):
         hot.verify(self.tree, self.meta, self.lock)
@@ -169,9 +189,9 @@ class ModuleTrials(unittest.TestCase):
                                     True, desktop=True, trials=plan)
         with self.assertRaisesRegex(ValueError, 'changed kernel module'):
             verify()
-        for path, key in zip(self.paths, ('packet', 'helper')):
-            path.write_bytes(key.encode())
-        plan, _ = hot.stage(tree, lock, 'display', self.paths)
+        plan = dict(kind='display', order=['packet', 'helper'])
+        for dest, key in zip(hot.PATHS, plan['order'], strict=True):
+            tree.file(dest, key.encode(), 0o600)
         verify(plan)
         with self.assertRaisesRegex(ValueError, 'unexpected modules'):
             verify()

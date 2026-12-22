@@ -1,12 +1,9 @@
 """Synthetic offline checks for FDT, IKCONFIG, board nodes and module ABI/order."""
 import gzip
-import io
 from pathlib import Path
-import shutil
 import struct
 import subprocess
 import sys
-import tarfile
 import tempfile
 from types import SimpleNamespace
 import unittest
@@ -22,9 +19,8 @@ import hardware
 import image
 import linux739
 import moduleinfo
-import packages
 
-DEFAULT = linux739.DEFAULT
+DEFAULT = linux739.LEGACY_RELEASE
 RELEASE = linux739.RELEASE
 
 
@@ -603,27 +599,6 @@ class ModuleTests(unittest.TestCase):
             'x', DEFAULT, raw_modinfo=b'name=x\0vermagic=   \0depends=\0')
         with self.assertRaisesRegex(ValueError, 'kernel mismatch'):
             moduleinfo.validate('x.ko', spaces, DEFAULT)
-
-    def test_kernel_module_old_zst_filename_regression(self):
-        if not shutil.which('zstd'):
-            self.skipTest('needs zstd for the synthetic .ko.zst container')
-        data = board_fixture.build_module('example_drv', DEFAULT)
-        compressed = subprocess.run(
-            ['zstd', '-q', '-c'], input=data, stdout=subprocess.PIPE,
-            check=True).stdout
-        with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / 'kernel.tar'
-            with tarfile.open(path, 'x:') as archive:
-                entry = tarfile.TarInfo(
-                    'lib/modules/6.16.7-sdm845/example_drv.ko.zst')
-                entry.size = len(compressed)
-                archive.addfile(entry, io.BytesIO(compressed))
-            pin = dict(release=DEFAULT, sha256=image.sha(path.read_bytes()))
-            with tarfile.open(path, 'r:') as archive:
-                self.assertEqual(
-                    packages.kernel_module(
-                        archive, archive.getnames(), pin, 'example_drv'),
-                    data)
 
     def test_dependency_graph_missing_duplicate_inverted_cycle(self):
         a = board_fixture.build_module('a', DEFAULT, 'b')

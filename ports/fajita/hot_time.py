@@ -1,18 +1,11 @@
-"""Compile and validate individual ARM32 clock adapters for a fixed RAM experiment."""
-import argparse
-import json
+"""Validate historical ARM32 clock adapters for a fixed RAM experiment."""
 import os
-from pathlib import Path
 import re
 import struct
-import subprocess
-import tempfile
-import time
 
-from image import file_sha, require, sha
+from image import require, sha
 import time_service
 
-SRC = Path(__file__).resolve().parent
 NAME = 'libfajita-time-device.so'
 LIBS = ('libdl.so.2', 'libgcc_s.so.1', 'libc.so.6')
 LIMIT = 65536
@@ -27,34 +20,6 @@ def adapter(data):
     return dict(bytes=len(data), sha256=sha(data))
 
 
-def compile_trial(base, sdk, opt, out):
-    import verify
-    meta, inputs = verify._checked_image(base, check_shader=True, clock_libs=True)
-    lock = json.loads((SRC/'inputs.json').read_bytes())['context_sdk']
-    for name, digest in (lock['headers'] | lock['hardware_headers'] | lock['retail_ui_headers']).items():
-        require(file_sha(sdk/'usr/include'/name) == digest, 'wrong SDK header '+name)
-    out.mkdir(mode=0o700, exist_ok=False)
-    with tempfile.TemporaryDirectory(dir=out) as tmp:
-        libs = []
-        for name in LIBS:
-            dest = Path(tmp)/name
-            dest.write_bytes(inputs[name])
-            libs.append(dest)
-        start = time.monotonic()
-        subprocess.run([os.environ.get('HARMATTAN_ARMEL_CLANG', 'clang'), '-fuse-ld=lld', '-nostdlib',
-                        '-Wall', '-Wextra', '-Werror', '-O'+opt, '-fno-stack-protector', '-fno-pie',
-                        '-Wl,--build-id=none,-z,max-page-size=4096', '--target=arm-linux-gnueabihf',
-                        '-mcpu=cortex-a8', '-mfpu=neon', '-mfloat-abi=hard', '--sysroot='+str(sdk.resolve()),
-                        '-fPIC', '-shared', '-Wl,--hash-style=sysv,--allow-shlib-undefined,-z,defs',
-                        '-Wl,-soname,'+NAME, SRC/'time-device.c', *libs, '-o', out/NAME], check=True)
-        elapsed = time.monotonic()-start
-    info = adapter((out/NAME).read_bytes())
-    info.update(optimization=opt, base=meta['sha256'], source=file_sha(SRC/'time-device.c'),
-                libs={name: sha(inputs[name]) for name in LIBS})
-    (out/'trial.json').write_text(json.dumps(info, indent=2)+'\n')
-    print(f'Compiled {info["bytes"]} bytes in {elapsed:.3f}s after base and SDK verification')
-
-
 def plan(items):
     require(isinstance(items, list) and 1 <= len(items) <= 3 and
             all(isinstance(i, dict) and set(i) == {'sha256', 'bytes'} and
@@ -62,25 +27,6 @@ def plan(items):
                 isinstance(i['sha256'], str) and re.fullmatch('[0-9a-f]{64}', i['sha256']) for i in items)
             and len({i['sha256'] for i in items}) == len(items), 'invalid RAM time trials')
     return (str(len(items))+'\n'+''.join(f"{i['bytes']} {i['sha256']}\n" for i in items)).encode()
-
-
-def stage(candidates, tree, out):
-    items = []
-    for pos, source in enumerate(candidates, 1):
-        record = json.loads((source/'trial.json').read_bytes())
-        with (source/NAME).open('rb') as stream:
-            data = stream.read(LIMIT+1)
-        item = adapter(data)
-        require(all(item[key] == record.get(key) for key in item) and
-                record.get('libs') == {lib: sha(tree.resolve('lib/'+lib)) for lib in LIBS} and
-                data != tree.resolve(time_service.DEVICE), 'changed or redundant clock trial')
-        items.append(item)
-        with (out/f'trial-{pos}.so').open('xb') as stream:
-            stream.write(data)
-        # Include each candidate in the normal ABI and dependency checks.
-        tree.file(f'usr/lib/trial-{pos}.so', data, 0o755)
-    tree.file(PLAN, plan(items), 0o600)
-    return items
 
 
 def payload(folder, meta):
@@ -183,10 +129,5 @@ def check(meta, text):
 
 
 if __name__ == '__main__':
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--base', type=Path, required=True)
-    parser.add_argument('--touch-context', type=Path, required=True)
-    parser.add_argument('--opt', choices=['1', '2', '3', 's'], default='s')
-    parser.add_argument('--out', type=Path, required=True)
-    args = parser.parse_args()
-    compile_trial(args.base, args.touch_context, args.opt, args.out)
+    raise SystemExit('hot_time.py: the legacy 6.16.7 clock trial build entry is retired; '
+                     'use build_linux739.py for the 7.3.9 kernel bundle')

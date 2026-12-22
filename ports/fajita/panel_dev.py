@@ -1,92 +1,12 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only
-"""Build the paired, volatile AMS641RW development driver from the locked adaptation."""
-import argparse
-from contextlib import contextmanager
-import fcntl
-import json
-import os
-from pathlib import Path
+"""Read-only panel development report and image checks."""
 import re
-import subprocess
 
-import build_panel
-from image import file_sha, require, sha
-import rebuild_module
+from image import require
 
-SRC = Path(__file__).resolve().parent
 FIELDS = ('id', 'start', 'end', 'first', 'last', 'prepare', 'enable', 'disable', 'unprepare',
           'modes', 'brightness', 'external', 'failed', 'level')
-
-
-@contextmanager
-def environment(kit):
-    rebuild_module.private(kit)
-    lock = json.loads((SRC/'inputs.json').read_bytes())
-    root = kit/'kbuild'
-    with (kit/'kbuild.json').open('rb') as stream:
-        fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        state = json.load(stream)
-        make, tools = Path(state['make']), Path(state['tools'])
-        require(state['files'] == rebuild_module.fingerprints(root, make, tools) and
-                file_sha(root/'objects/Module.symvers') == lock['ram_modules']['exports'] and
-                file_sha(kit/'fajita_ams641rw.ko') == lock['ams641rw']['sha256'],
-                'changed Kbuild or base panel')
-        yield root, make, tools, lock
-
-
-def compile_module(root, make, tools, folder, name, *flags):
-    env = build_panel.environment(tools, folder)
-    argv = build_panel.kbuild_args(root, make, root/'objects', '/usr/bin/clang', 4)
-    module = folder/(name+'.ko')
-    out = folder/'checked.ko'
-    with (folder/'build.log').open('xb') as log:
-        for command in ([*argv, 'M='+str(folder), *flags, 'modules'],
-                        [tools/'llvm-strip', '--strip-debug', '--remove-section=.note.gnu.build-id',
-                         '-o', out, module]):
-            subprocess.run(command, cwd=folder, env=env, stdin=subprocess.DEVNULL, stdout=log,
-                           stderr=subprocess.STDOUT, check=True, timeout=40)
-    # The bound owner is booted with the image. Only revisions cross the live link.
-    require(0 < out.stat().st_size and b'vermagic=6.16.7-sdm845 ' in out.read_bytes(),
-            'wrong driver size or ABI')
-    return out
-
-
-def base_source(root, lock):
-    raw = (root/'modules/fajita_ams641rw.c').read_bytes()
-    require(sha(raw) == lock['ams641rw']['adapted_sha256'], 'unexpected panel adaptation')
-    return raw.decode()
-
-
-def split_source(raw):
-    """Extract real Linux driver operations, keeping device ownership fixed."""
-    def offset(token):
-        require(raw.count(token) == 1, 'unexpected panel source boundary')
-        return raw.index(token)
-
-    params = offset('static unsigned int prepared, enabled;')
-    context = offset('struct samsung_s6e3fc2x01 {')
-    methods = offset('static inline\nstruct samsung_s6e3fc2x01 *to_samsung')
-    mode = offset('static const struct drm_display_mode ams641rw_mode =')
-    get_modes = offset('static int s6e3fc2x01_get_modes(')
-    registration = offset('static struct backlight_device *\ns6e3fc2x01_create_backlight')
-    common = raw[:params] + raw[context:methods].replace(
-        'struct gpio_desc *reset_gpio;', 'struct gpio_desc *reset_gpio;\n\tstruct drm_device *display;\n\tunsigned int restarts;')
-    body = '#include "panel_context.h"\n\n' + raw[params:context] + raw[methods:registration]
-    binding = '#include "panel_context.h"\n\n' + raw[mode:get_modes]
-    binding += ('extern const struct drm_panel_funcs samsung_s6e3fc2x01_panel_funcs;\n'
-                'extern const struct backlight_ops s6e3fc2x01_panel_bl_ops;\n'
-                '#include "panel_owner.h"\n\n')
-    binding += raw[registration:].replace('&samsung_s6e3fc2x01_panel_funcs,', '&bound_ops,').replace(
-        '&s6e3fc2x01_panel_bl_ops,', '&bound_light,')
-    anchor = '\tdrm_panel_add(&ctx->panel);'
-    require(binding.count(anchor) == 1, 'missing panel registration')
-    binding = binding.replace(anchor, '\tret = devm_add_action_or_reset(dev, forget_display, ctx);\n'
-                              '\tif (ret)\n\t\treturn ret;\n'
-                              '\tret = devm_device_add_group(dev, &restart_group);\n'
-                              '\tif (ret)\n\t\treturn ret;\n\n'+anchor)
-    return common, body, binding
-
 
 TABLES = (b'struct drm_panel_funcs samsung_s6e3fc2x01_panel_funcs',
           b'struct backlight_ops s6e3fc2x01_panel_bl_ops')
@@ -98,32 +18,6 @@ def link_tables(body):
         require(body.count('static '+table) == 1, 'unexpected panel operations')
         body = body.replace('static '+table, table)
     return body
-
-
-def owner(folder, raw):
-    common, body, binding = split_source(raw)
-    for name in ('panel_owner.h', 'panel_version.h', 'panel_cycle.h'):
-        (folder/name).write_bytes((SRC/name).read_bytes())
-    (folder/'panel_context.h').write_text(common)
-    (folder/'driver.c').write_text(body)
-    linked = link_tables(body)
-    (folder/'default.c').write_text(linked)
-    (folder/'binding.c').write_text(binding)
-    (folder/'Kbuild').write_text('obj-m := fajita_ams641rw.o\n'
-                                'fajita_ams641rw-y := binding.o default.o\n'
-                                'ccflags-y += -DFAJITA_AMS641RW\n')
-
-
-def build(kit, out):
-    require(re.fullmatch(r'[A-Za-z0-9_./-]+', str(out)), 'use a simple Kbuild directory')
-    with environment(kit) as (root, make, tools, lock):
-        out.mkdir(mode=0o700, parents=True)
-        owner(out, base_source(root, lock))
-        require(file_sha(out/'driver.c') == lock['panel_driver']['implementation'],
-                'driver source split has changed')
-        ko = compile_module(root, make, tools, out, 'fajita_ams641rw')
-        require(file_sha(ko) == lock['panel_driver']['split'], 'driver does not reproduce')
-        print('Verified', ko)
 
 
 def history(value, cycle=False):
@@ -182,9 +76,5 @@ def check(text, cycle=False, live=False):
 
 
 if __name__ == '__main__':
-    os.umask(0o077)
-    p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument('--kit', type=Path, required=True)
-    p.add_argument('--out', type=Path, required=True)
-    args = p.parse_args()
-    build(args.kit.resolve(strict=True), args.out.resolve())
+    raise SystemExit('panel_dev.py: the legacy 6.16.7 panel development build is retired; '
+                     'use build_linux739.py for the 7.3.9 kernel bundle')

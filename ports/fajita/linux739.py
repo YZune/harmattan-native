@@ -1,4 +1,4 @@
-"""Select the default pinned SDM845 development kernel and check its modes."""
+"""Select the pinned SDM845 7.3.9 kernel and check its modes and historical manifests."""
 import os
 from pathlib import Path
 import re
@@ -6,7 +6,7 @@ import re
 from image import require
 
 RELEASE = '7.3.9-sdm845'
-DEFAULT = '6.16.7-sdm845'
+LEGACY_RELEASE = '6.16.7-sdm845'
 BUNDLE_ENV = 'HARMATTAN_LINUX_739'
 BUNDLE_FILES = ('kernel.tar', 'fajita_ams641rw.ko', 'fajita_panel_state.ko',
                 'fajita_vibra.ko', 'fajita_apds.ko', 'fajita_accel.ko')
@@ -55,16 +55,16 @@ NON_DESKTOP_OPTIONS = frozenset((
     'page_flip', 'card_cache', 'card_filter', 'card_worker', 'gles_reference', 'compare_gles',
     'app_cycle', 'shell_views', 'wait_on_usb', 'kernel_power', 'replay_739',
 ))
-HOT_TIME_HINT = ('7.3.9 rejects --hot-time; --probe launch --hot-time is only for the legacy '
-                 '6.16.7 kernel with both --ams641rw and --panel-state')
+HOT_TIME_HINT = ('--hot-time is retired with the legacy 6.16.7 kernel; '
+                 'build only the 7.3.9 kernel')
 
 
 def release_of(meta):
     """Unmarked historical manifests and the original package lock mean 6.16.7."""
     if 'kernel_release' not in meta:
-        return DEFAULT
+        return LEGACY_RELEASE
     release = meta['kernel_release']
-    require(release in (DEFAULT, RELEASE), 'unrecognized kernel release')
+    require(release in (LEGACY_RELEASE, RELEASE), 'unrecognized kernel release')
     return release
 
 
@@ -83,6 +83,8 @@ def validate_bundle(path):
     require(path is not None,
             f'missing 7.3.9 kernel bundle; pass --linux-739 DIR, put the verified '
             f'bundle in PACKAGES/linux-739, or set {BUNDLE_ENV}. Build it with build_linux739.py')
+    require(isinstance(path, (str, os.PathLike)),
+            f'invalid 7.3.9 kernel bundle path {path!r}')
     path = Path(path)
     require(path.is_dir(),
             f'missing 7.3.9 kernel bundle {path}; pass --linux-739 DIR, put the verified '
@@ -94,48 +96,65 @@ def validate_bundle(path):
     return path
 
 
-def _default_bundle(args):
+def _default_selection(args):
     configured = os.environ.get(BUNDLE_ENV)
     if configured:
-        return validate_bundle(configured), 'environment'
+        return Path(configured), 'environment'
     packages = getattr(args, 'packages', None)
     require(packages is not None,
             'missing 7.3.9 kernel bundle; pass --linux-739 DIR, place the verified bundle in '
             f'PACKAGES/linux-739, or set {BUNDLE_ENV}. Build it with build_linux739.py')
-    return validate_bundle(Path(packages)/'linux-739'), 'packages'
+    require(isinstance(packages, (str, os.PathLike)),
+            f'invalid 7.3.9 kernel bundle directory {packages!r}')
+    return Path(packages)/'linux-739', 'packages'
+
+
+def _default_bundle(args):
+    path, source = _default_selection(args)
+    return validate_bundle(path), source
+
+
+def _check_retired(args):
+    require(getattr(args, 'ams641rw', None) is None and
+            getattr(args, 'panel_state', None) is None,
+            '--ams641rw/--panel-state are retired with the 6.16.7 kernel; '
+            'do not mix them with 7.3.9 --linux-739')
+    require(getattr(args, 'hot_time', None) is None, HOT_TIME_HINT)
+    require(getattr(args, 'standalone_b', None) is None and
+            getattr(args, 'self_contained', None) is None and
+            getattr(args, 'diagnostic_usb', None) is None, 'retired desktop target')
+    require(all(getattr(args, key, None) is None for key in (
+        'modem_check', 'hot_kernel', 'hot_display', 'transport_owner', 'live_session',
+        'crash_review')) and all(getattr(args, key, False) is False for key in (
+        'wifi', 'wifi_scan_check', 'wlan_driver_check', 'wifi_connection_check',
+        'usb_network', 'acoustic_check', 'panel_driver', 'panel_cycle', 'driver_cycle')),
+        '7.3.9 forbids radio, hot-kernel, live and unapproved diagnostics')
 
 
 def resolve(args):
-    """Select 7.3.9 by default, or the explicit paired legacy 6.16.7 inputs."""
+    """Select only the verified 7.3.9 bundle; legacy 6.16.7 builds are retired."""
     explicit = getattr(args, 'linux_739', None)
-    ams = getattr(args, 'ams641rw', None)
-    state = getattr(args, 'panel_state', None)
     current = getattr(args, 'kernel_release', None)
+    prior = getattr(args, 'linux_739_source', None)
+    require(prior is None or prior in ('argument', 'environment', 'packages'),
+            'invalid 7.3.9 selection source')
+    _check_retired(args)
     if explicit is not None:
-        require(not getattr(args, 'hot_time', None), HOT_TIME_HINT)
-        require(ams is None and state is None,
-                'do not mix --linux-739 with legacy --ams641rw/--panel-state')
         require(current in (None, RELEASE), 'mixed kernel selection')
         path = validate_bundle(explicit)
-        source = getattr(args, 'linux_739_source', None) or 'argument'
-    elif ams is not None or state is not None:
-        require(ams is not None and state is not None,
-                'explicit 6.16.7 selection needs both --ams641rw and --panel-state; '
-                'omit the legacy pair to build the default 7.3.9 kernel')
-        require(current in (None, DEFAULT), 'mixed kernel selection')
-        args.linux_739 = None
-        args.linux_739_source = None
-        args.kernel_release = DEFAULT
-        return DEFAULT
+        source = 'argument'
     else:
-        require(not getattr(args, 'hot_time', None), HOT_TIME_HINT)
-        if current == DEFAULT:
-            require(False,
-                    'explicit 6.16.7 selection needs both --ams641rw and --panel-state; '
-                    'omit the legacy pair to build the default 7.3.9 kernel')
+        if current == LEGACY_RELEASE:
+            require(False, 'explicit 6.16.7 selection is retired; build only the 7.3.9 kernel')
         require(current in (None, RELEASE), 'unrecognized kernel release')
         path, source = _default_bundle(args)
-        source = getattr(args, 'linux_739_source', None) or source
+    if prior is not None and prior != source:
+        require(source == 'argument' and prior in ('environment', 'packages'),
+                '7.3.9 selection source does not match the bundle')
+        expected, expected_source = _default_selection(args)
+        require(expected_source == prior and expected == path,
+                '7.3.9 selection source does not match the bundle')
+        source = prior
     args.linux_739 = path
     args.linux_739_source = source
     args.kernel_release = RELEASE
@@ -147,20 +166,14 @@ def _check_build_args(args):
     def get(name, default=None):
         return getattr(args, name, default)
 
-    require(get('standalone_b') is None and get('self_contained') is None and
-            get('diagnostic_usb') is None, 'retired desktop target')
-    require(not any(get(key) for key in (
-        'wifi', 'wifi_scan_check', 'wlan_driver_check', 'wifi_connection_check',
-        'usb_network', 'modem_check', 'acoustic_check', 'hot_kernel',
-        'hot_display', 'panel_driver', 'panel_cycle', 'driver_cycle', 'transport_owner',
-        'live_session', 'crash_review')),
-        '7.3.9 forbids radio, hot-kernel, live and unapproved diagnostics')
     require(get('hardware'), '7.3.9 requires the paired hardware pack')
     retail = bool(get('mcompositor'))
     resident = bool(get('resident'))
     standalone = get('standalone_a') is not None
     survey = bool(get('storage_survey'))
     install = get('install_plan') is not None
+    if install:
+        require(isinstance(get('install_plan'), (str, os.PathLike)), 'invalid maintenance plan')
     rescue = bool(get('rescue_copy'))
     audit = bool(get('boot_audit'))
     data_check = bool(get('userdata_check'))
@@ -168,17 +181,26 @@ def _check_build_args(args):
     seconds = 120 if get('session_seconds') is None else get('session_seconds')
     require(bool(get('panel_usb')) or standalone,
             '7.3.9 requires a paired panel or resident candidate')
-    require(not get('companion_pair') or standalone,
+    require(get('companion_pair') is None or standalone,
             '--companion-pair requires a standalone companion candidate')
+    if get('companion_pair') is not None:
+        require(isinstance(get('companion_pair'), (str, os.PathLike)),
+                'invalid companion rehearsal')
+    source = get('mydocs_from')
+    if source is not None:
+        require(isinstance(source, (tuple, list)) and len(source) == 2 and
+                all(isinstance(item, (str, os.PathLike)) for item in source),
+                'invalid MyDocs survey or capture')
 
     def reject_extra(message, keys=NON_DESKTOP_OPTIONS):
         require(not any(get(key) for key in keys), message)
 
     if standalone:
-        require(retail and resident and not get('panel_usb') and not rehearse and
+        require(retail, '7.3.9 standalone candidate requires --mcompositor PREFIX')
+        require(resident and not get('panel_usb') and not rehearse and
                 not survey and not audit and not data_check and not install and not rescue and
                 (get('companion_pair') is not None) == bool(get('companion')) and
-                (not get('mydocs_from') or (get('companion') and get('companion_pair'))) and
+                (source is None or (get('companion') and get('companion_pair') is not None)) and
                 not any(get(key) for key in (
                     'ui_check', 'probe', 'desktop_check', 'apps_check', 'motion_check',
                     'power_check', 'performance', 'threads', 'feedback_test', 'retina',
@@ -217,14 +239,14 @@ def _check_build_args(args):
             '7.3.9 resident rehearsal requires --rehearse-rom and a paired panel build')
     require(not get('power_check') or (resident and not standalone and rehearse),
             '7.3.9 power check requires a paired resident rehearsal')
-    require(not get('mydocs_from'),
+    require(source is None,
             '7.3.9 MyDocs requires a paired standalone companion candidate')
 
 
 def check_mode(meta, pins):
     """Apply the same release and strict 7.3.9 whitelist on both sides of the image."""
     release = release_of(meta)
-    if release == DEFAULT:
+    if release == LEGACY_RELEASE:
         require(meta.get('kernel_sha256') != pins['vmlinuz'], 'missing 7.3.9 release')
         if 'dtb_sha256' in meta:
             require(meta['dtb_sha256'] != pins['panel_dtb'], 'missing 7.3.9 release')
@@ -407,22 +429,13 @@ def select(lock):
 
 
 def configure(args, lock):
-    """Apply one resolved kernel selection and check old/new consistency."""
+    """Apply the only supported 7.3.9 kernel selection and check build args."""
     release = resolve(args)
-    path = getattr(args, 'linux_739', None)
-    ams = getattr(args, 'ams641rw', None)
-    state = getattr(args, 'panel_state', None)
-    if release == RELEASE:
-        require(isinstance(path, Path) and ams is None and state is None,
-                'do not mix --linux-739 with legacy --ams641rw/--panel-state')
-        _check_build_args(args)
-        args.ams641rw = path/'fajita_ams641rw.ko'
-        args.panel_state = path/'fajita_panel_state.ko'
-        select(lock)
-    else:
-        require(ams is not None and state is not None and path is None and
-                getattr(args, 'linux_739_source', None) is None,
-                'explicit 6.16.7 selection needs both --ams641rw and --panel-state')
+    path = args.linux_739
+    _check_build_args(args)
+    args.ams641rw = path/'fajita_ams641rw.ko'
+    args.panel_state = path/'fajita_panel_state.ko'
+    select(lock)
     return release
 
 
