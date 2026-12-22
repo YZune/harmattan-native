@@ -2,7 +2,7 @@
 
 [简体中文](linux739.zh-CN.md) · [Offline build](README.md#offline-build) · [Input lock](inputs.json)
 
-**Linux 7.3.9 is the default for new offline builds.** Selecting it leaves the installed 6.16.7 system and its recovery records intact.
+**Linux 7.3.9 is the default for new offline builds.** The paired 6T now runs 7.3.9. The verified backups and recovery records for the previous 6.16.7 installation have been retained.
 
 The default covers the paired PR1.3 desktop, named RAM replays, Power and USB ROM rehearsals, read-only storage surveys and boot audits with optional `--userdata-check`, one-use rescue copies and `--install-plan` tools. A `--resident --standalone-a` candidate can target either `system_b` bank and use the paired Mac companion and MyDocs.
 
@@ -46,7 +46,7 @@ The ordinary 7.3.9 storage survey uses the paired original desktop with `--mcomp
 
 A trial non-desktop 7.3.9 survey without the desktop and without `--rescue-copy` failed early at 37 seconds. The storage survey reported `STORAGE count=14`, the boot audit ran and audio loaded 32 modules, but the X11 observer made 749 image reads with zero presentations, Home timed out and the bridge ended with `status=11`. Keep that report as a failed non-desktop trial. It is not acceptance evidence and does not lower any existing threshold. Use the original desktop survey instead.
 
-The paired test handset later passed the 7.3.9 read-only survey and candidate rehearsal on 22 December 2026, recorded in [the test handset observations](resident.md#observed-on-the-test-handset).
+On 22 December 2026 the paired test handset passed the 7.3.9 read-only survey and candidate rehearsal, then completed the 7.3.9 resident upgrade, recorded in [the test handset observations](resident.md#observed-on-the-test-handset).
 
 ## Sensors, audio and CPU wakeups
 
