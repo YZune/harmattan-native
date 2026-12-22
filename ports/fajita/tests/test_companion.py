@@ -1,6 +1,8 @@
 """Offline USB framing, isolated image and MyDocs operations."""
 import hmac
 from pathlib import Path
+import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -18,6 +20,33 @@ import toolchain
 
 
 class Companion(unittest.TestCase):
+    def test_hmac_interop(self):
+        if not shutil.which('pkg-config') or subprocess.run(
+                ['pkg-config', '--exists', 'glib-2.0']).returncode:
+            self.skipTest('needs host GLib and pkg-config for the companion auth test')
+        flags = shlex.split(subprocess.check_output(
+            ['pkg-config', '--cflags', '--libs', 'glib-2.0'], text=True))
+        with tempfile.TemporaryDirectory() as folder:
+            exe = Path(folder)/'auth'
+            subprocess.run(['cc', '-std=gnu11', '-O2', '-Wall', '-Wextra', '-Werror',
+                            PORT/'tests/companion_auth.c', *flags, '-o', exe], check=True)
+            actual = subprocess.check_output([exe], text=True, timeout=5).splitlines()
+        key, nonce = bytes(range(32)), bytes(range(16))
+        touch = bytes([2, 0, 0x2c, 0x01, 0x37, 0x04, 0x23, 0x09])
+        payload = bytes((i * 37 + 11) & 0xff for i in range(100003))
+        vectors = [
+            (link.HEADER.pack(b'HC01', nonce, 1, 11, 0, 0), b''),
+            (link.HEADER.pack(b'HT01', nonce, 1, 2, 2, len(touch)), touch),
+            (link.HEADER.pack(b'HA01', nonce, 1, 0, 0, 0), b''),
+            (link.HEADER.pack(b'HC01', nonce, 3, 3, 17, len(payload)), payload),
+        ]
+        expected = []
+        for head, body in vectors:
+            mac = hmac.new(key, head, 'sha256')
+            mac.update(body)
+            expected.append(mac.hexdigest())
+        self.assertEqual(actual, expected)
+
     def test_media_published_with_original_name_and_no_overwrite(self):
         client = link.Link(None, None, None, resident=True)
         with patch.object(client, '_exchange') as send:

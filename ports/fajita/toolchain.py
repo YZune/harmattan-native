@@ -363,11 +363,19 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
     bridge = rust_library(scratch, 'scanout')
     damage = ['xl/lib/libXdamage.so.1'] if '-DWITH_HARDWARE=1' in flags else []
     neon = ['-isystem', resource/'include'] if '-DWITH_MCOMPOSITOR=1' in flags else []
-    compile_one('bin/xbridge', *arm64, *flags, *neon, '-I', scratch, '-Wl,-no-pie,--allow-shlib-undefined',
+    companion_inc = []
+    companion_libs = []
+    if '-DWITH_COMPANION=1' in flags:
+        includes = scratch/'ssc/usr'
+        companion_inc = ['-isystem', includes/'include/glib-2.0',
+                         '-isystem', includes/'lib/glib-2.0/include']
+        companion_libs = ['xl/lib/libglib-2.0.so.0']
+    compile_one('bin/xbridge', *arm64, *flags, *neon, *companion_inc, '-I', scratch,
+                '-Wl,-no-pie,--allow-shlib-undefined',
                 '-Wl,--dynamic-linker=/lib/ld-musl-aarch64.so.1', start, init, SRC/'bridge.c', bridge,
                 *libraries(*damage, 'xl/lib/libX11.so.6', 'xl/lib/libXtst.so.6',
                            'xl/lib/libXcomposite.so.1', 'xl/lib/libXext.so.6', 'xl/lib/libz.so.1',
-                           'lib/ld-musl-aarch64.so.1'), builtins, fini)
+                           *companion_libs, 'lib/ld-musl-aarch64.so.1'), builtins, fini)
 
 
 def _archive(objects):

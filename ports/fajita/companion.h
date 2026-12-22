@@ -8,21 +8,14 @@
 #include <grp.h>
 #include <pthread.h>
 #include <linux/futex.h>
-#include <linux/if_alg.h>
 #include <sys/prctl.h>
 #include <sys/socket.h>
 #include <sys/wait.h>
 #include <termios.h>
+#include "companion_auth.h"
 #include "companion_files.h"
 #include "companion_preview.h"
 #include "companion_touch.h"
-
-struct share_packet {
-    char magic[4];
-    unsigned char nonce[16];
-    uint32_t seq, op, arg, size;
-};
-_Static_assert(sizeof(struct share_packet) == 36, "wire header");
 
 static struct {
     int request, online, reader;
@@ -200,50 +193,35 @@ static int share_io(int fd, void *data, unsigned n, int sending) {
     return 1;
 }
 
-static int share_mac(int hash, const struct share_packet *head, const unsigned char *data,
-                     unsigned char tag[32]) {
-    int fd = accept4(hash, NULL, NULL, SOCK_CLOEXEC);
-    if (fd < 0)
-        return 0;
-    unsigned n = head->size;
-    int ok = send(fd, head, sizeof *head, n ? MSG_MORE : 0) == sizeof *head;
-    while (ok && n) {
-        unsigned part = n > 32768 ? 32768 : n;
-        ok = send(fd, data, part, n > part ? MSG_MORE : 0) == part;
-        data += part;
-        n -= part;
-    }
-    ok = ok && read(fd, tag, 32) == 32;
-    close(fd);
-    return ok;
-}
-
 /* The touch ACM function is independent of large preview and file
  * transfers. Bind every contact to this data session and direction. */
 enum { POINTER_RELAY = 3 };
 static struct {
-    int tty, hash;
-    unsigned char nonce[16];
+    int tty;
 } pointer_usb;
 
+struct pointer_session {
+    int tty;
+    GHmac *keyed;
+    unsigned char nonce[16];
+};
+
 static void *pointer_worker(void *unused) {
-    (void)unused;
-    int tty = pointer_usb.tty;
+    struct pointer_session *session = unused;
+    int tty = session->tty;
+    GHmac *keyed = session->keyed;
     for (unsigned seq = 1; seq; ++seq) {
         struct pollfd wait = {tty, POLLIN, 0};
         struct share_packet h;
         struct pointer_message msg = {0};
         unsigned char tag[32], expected[32], *data = (unsigned char *)msg.xy;
         if (poll(&wait, 1, -1) <= 0 || !share_io(tty, &h, sizeof h, 0) ||
-            memcmp(h.magic, "HT01", 4) || memcmp(h.nonce, pointer_usb.nonce, 16) ||
+            memcmp(h.magic, "HT01", 4) || memcmp(h.nonce, session->nonce, 16) ||
             h.seq != seq || h.arg > 2 || h.size != h.arg*4 ||
             !share_io(tty, data, h.size, 0) || !share_io(tty, tag, sizeof tag, 0) ||
-            !share_mac(pointer_usb.hash, &h, data, expected))
+            !share_mac(keyed, &h, data, expected))
             break;
-        unsigned diff = 0;
-        for (unsigned i = 0; i < sizeof tag; ++i)
-            diff |= tag[i] ^ expected[i];
-        if (diff)
+        if (!share_tag_equal(tag, expected))
             break;
         msg.phase = h.op;
         msg.count = h.arg;
@@ -254,10 +232,13 @@ static void *pointer_worker(void *unused) {
         memcpy(h.magic, "HA01", 4);
         h.op = status;
         h.arg = h.size = 0;
-        if (!share_mac(pointer_usb.hash, &h, data, tag) ||
+        if (!share_mac(keyed, &h, data, tag) ||
             !share_io(tty, &h, sizeof h, 1) || !share_io(tty, tag, sizeof tag, 1))
             break;
     }
+    g_hmac_unref(keyed);
+    explicit_bzero(session, sizeof *session);
+    free(session);
     close(POINTER_RELAY);
     close(tty);
     return NULL;
@@ -265,7 +246,7 @@ static void *pointer_worker(void *unused) {
 
 enum { SHARE_RECONNECT = 42, SHARE_PING = SHARE_TRACKS + 1, SHARE_STORAGE };
 
-static void share_serve(int tty, int hash, int root, int reconnect) {
+static void share_serve(int tty, GHmac *keyed, int root, int reconnect) {
     unsigned char *body = malloc(SHARE_LIMIT + SHARE_PATH), tag[32], expected[32], nonce[16];
     char hello[4];
     struct pollfd poller = {tty, POLLIN, 0};
@@ -278,11 +259,19 @@ static void share_serve(int tty, int hash, int root, int reconnect) {
         memcmp(hello, magic, 4))) || syscall(SYS_getrandom, nonce, 16, 0) != 16 ||
         !share_io(tty, nonce, 16, 1))
         return;
-    pthread_t controls;
-    pointer_usb.hash = hash;
-    memcpy(pointer_usb.nonce, nonce, 16);
-    if (pthread_create(&controls, NULL, pointer_worker, NULL))
+    struct pointer_session *session = malloc(sizeof *session);
+    if (!session)
         return;
+    *session = (struct pointer_session){.tty = pointer_usb.tty,
+                                         .keyed = g_hmac_ref(keyed)};
+    memcpy(session->nonce, nonce, 16);
+    pthread_t controls;
+    if (pthread_create(&controls, NULL, pointer_worker, session)) {
+        g_hmac_unref(session->keyed);
+        explicit_bzero(session, sizeof *session);
+        free(session);
+        return;
+    }
     int kib = 0;
     for (unsigned seq = 1; seq; ++seq) {
         struct share_packet h;
@@ -297,12 +286,9 @@ static void share_serve(int tty, int hash, int root, int reconnect) {
         if (!share_io(tty, (unsigned char *)&h + 4, sizeof h - 4, 0) ||
             memcmp(h.magic, "HC01", 4) || memcmp(nonce, h.nonce, 16) || h.seq != seq ||
             h.size > SHARE_LIMIT + SHARE_PATH || !share_io(tty, body, h.size, 0) ||
-            !share_io(tty, tag, 32, 0) || !share_mac(hash, &h, body, expected))
+            !share_io(tty, tag, 32, 0) || !share_mac(keyed, &h, body, expected))
             return;
-        unsigned diff = 0;
-        for (unsigned i = 0; i < 32; i++)
-            diff |= tag[i] ^ expected[i];
-        if (diff)
+        if (!share_tag_equal(tag, expected))
             return;
         unsigned n = 0, arg = 0;
         int error = EINVAL;
@@ -330,7 +316,7 @@ static void share_serve(int tty, int hash, int root, int reconnect) {
         h.arg = arg;
         h.size = error ? 0 : n;
         /* After a timeout the producer may still own the pixel buffer. */
-        if (!share_mac(hash, &h, body, tag) || !share_io(tty, &h, sizeof h, 1) ||
+        if (!share_mac(keyed, &h, body, tag) || !share_io(tty, &h, sizeof h, 1) ||
             !share_io(tty, body, h.size, 1) || !share_io(tty, tag, 32, 1) || error == ETIMEDOUT)
             return;
         if (preview) {
@@ -438,17 +424,19 @@ static int share_start(void) {
         getppid() != parent)
         _exit(1);
     int root = share_dir(AT_FDCWD, "/home/user/MyDocs");
-    struct sockaddr_alg sa = {.salg_family = AF_ALG, .salg_type = "hash", .salg_name = "hmac(sha256)"};
-    int hash = socket(AF_ALG, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
+    GHmac *keyed = g_hmac_new(G_CHECKSUM_SHA256, secret, 32);
+    explicit_bzero(secret, sizeof secret);
     if (root < 0 || (mkdirat(root, "Pictures", 0700) && errno != EEXIST) ||
         (mkdirat(root, "Music", 0700) && errno != EEXIST) ||
-        hash < 0 || bind(hash, (struct sockaddr *)&sa, sizeof sa) ||
-        setsockopt(hash, SOL_ALG, ALG_SET_KEY, secret, 32))
+        !keyed) {
+        if (keyed)
+            g_hmac_unref(keyed);
         _exit(1);
-    explicit_bzero(secret, sizeof secret);
+    }
     void *lib = dlopen("/xl/lib/libzstd.so.1", RTLD_NOW | RTLD_LOCAL);
     if (lib)
         share_zstd = dlsym(lib, "ZSTD_compress");
-    share_serve(tty, hash, root, reconnect);
+    share_serve(tty, keyed, root, reconnect);
+    g_hmac_unref(keyed);
     _exit(0);
 }

@@ -46,6 +46,8 @@ The ordinary 7.3.9 storage survey uses the paired original desktop with `--mcomp
 
 A trial non-desktop 7.3.9 survey without the desktop and without `--rescue-copy` failed early at 37 seconds. The storage survey reported `STORAGE count=14`, the boot audit ran and audio loaded 32 modules, but the X11 observer made 749 image reads with zero presentations, Home timed out and the bridge ended with `status=11`. Keep that report as a failed non-desktop trial. It is not acceptance evidence and does not lower any existing threshold. Use the original desktop survey instead.
 
+The paired test handset later passed the 7.3.9 read-only survey and candidate rehearsal on 22 December 2026, recorded in [the test handset observations](resident.md#observed-on-the-test-handset).
+
 ## Sensors, audio and CPU wakeups
 
 The original InputDevAdaptor reads the accelerometer at `eventN` and controls its sampling interval at `inputN/poll`. Both indices must match and must be below 16. With the audio modules loaded first, some runs showed a running SLPI but no sensor clients, followed by a landscape User Guide. Load the accelerometer before ASoC can allocate jack devices. Start the readers at the usual point after the DSP services are available. Verify the module order and the matching sysfs and evdev numbers, then require the original SSC, Qt and ContextKit checks.
