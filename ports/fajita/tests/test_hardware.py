@@ -359,6 +359,24 @@ class Hardware(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'q6core'):
                     hw.verify(tree, folder, info, pins)
 
+    def test_board_check_reuses_verified_tree_and_records(self):
+        import board
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            tree, pins, info = self.sample(folder, False)
+            with patch.object(board, 'verify') as verify_board:
+                hw.verify(tree, folder, info, pins,
+                          board_check=dict(release='6.16.7-sdm845',
+                                           dtb=b'dtb', image=b'image'))
+            verify_board.assert_called_once()
+            kwargs = verify_board.call_args.kwargs
+            self.assertIs(kwargs['tree'], tree)
+            self.assertIs(kwargs['info'], info)
+            records = dict(kwargs['records'])
+            self.assertIn(hw.QUALCOMM + 'adsp.mbn', records)
+            self.assertIn('modules/qrtr.ko', records)
+            self.assertIn('modules/snd-soc-sdm845.ko', records)
+
     def test_disconnection_is_not_completion(self):
         start = b'report\nPACK result=0\nEXIT settings-check=0\n'
         bridge = b'EXIT bridge=0\nVIEWER_EXIT=finished\n'

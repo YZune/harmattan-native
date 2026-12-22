@@ -286,8 +286,15 @@ def _inspect_image(folder, meta, *, check_shader, clock_libs=False, worker_refer
                             panel_driver=meta.get('panel_driver', False), haptics=retail_ui.feedback.enabled(meta))
     require(not standalone or (extra and meta['usb_id'] is None), 'incomplete standalone image')
     resources = meta.get('system_files')
+    board_check = dict(
+        release=linux739.RELEASE if meta.get('kernel_release') == linux739.RELEASE
+        else linux739.DEFAULT,
+        dtb=dtb, image=unpacked, ams=ams, panel_state=state,
+        haptics=retail_ui.feedback.enabled(meta),
+        kernel_power=bool(meta.get('kernel_power')))
     late = hardware.verify(tree, folder, extra, lock.get('hardware'), standalone=standalone,
-                           resources=resources, sources=meta['sources']) or {}
+                           resources=resources, sources=meta['sources'],
+                           board_check=board_check) or {}
     if resources is not None:
         # Existing application checks inspect the filesystem seen by Home.
         # Reconstruct it only after checking the boot tree and entire pack.

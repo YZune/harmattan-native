@@ -250,9 +250,11 @@ def mydocs_tag(init):
     return tags[0]
 
 
-def build(tree, vmlinuz, dtb, codec='gzip', *, parallel_xz=False, cache=None):
+def build(tree, vmlinuz, dtb, codec='gzip', *, parallel_xz=False, cache=None,
+          kernel_image=None):
     check_dtb(dtb)
-    require(gzip.decompress(vmlinuz)[56:60] == b'ARMd', 'missing ARM64 kernel')
+    raw = gzip.decompress(vmlinuz) if kernel_image is None else kernel_image
+    require(raw[56:60] == b'ARMd', 'missing ARM64 kernel')
     k = vmlinuz + dtb
     require(len(k) + 0x8000 < 0x1000000, 'kernel overlaps initramfs')
     private = [] if cache else None

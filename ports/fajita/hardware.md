@@ -79,6 +79,33 @@ Use `--require-hardware` for the radio-free build and dedicated diagnostics. Use
 | `--require-hardware` | Radio-free builds need no wireless evidence. The driver check requires individual load receipts and a down interface. Historical station reports require manual activation and a nonempty list. The single passive scan requires both observation windows, scan completion and a nonzero count |
 | `--require-connection` | Manual connection request followed by association and an IPv4 lease |
 
+## Offline board checks
+
+Three standard-library modules run the host checks offline. [fdt.py](fdt.py) parses and validates compiled FDT v17 blobs. [moduleinfo.py](moduleinfo.py) reads real ELF `.modinfo` sections and checks their dependency graph. [board.py](board.py) combines selected DT nodes, IKCONFIG and the actual `.ko` files. None of them connects to the phone, runs on-device code or changes the input lock.
+
+Compare two DTBs with a stable path-sorted report of key property changes:
+
+```sh
+python3 -B ports/fajita/fdt.py diff left.dtb right.dtb
+# The leading `diff` is optional. Add --property NAME for another property.
+```
+
+`fdt.py` requires FDT version 17 with `last_comp_version` 16. It checks block bounds, 4/8-byte alignment and padding, the memory-reservation terminator, reservation overlap and 64-bit overflow, duplicate nodes and properties, node property order, `FDT_END` and NUL string lists. The strings block does not need 4-byte alignment. An empty strings block is valid when no properties exist. Node enablement includes every ancestor without recursive traversal. The comparison ignores phandle numbering. It reports a moved disabled node as a removal and an addition without requiring its firmware file to exist.
+
+`build.py` and `verify.py` pass the verified boot tree and hardware `records` to `board.verify`. They pass the decompressed kernel bytes directly to IKCONFIG extraction. `build_linux739.py` uses the same DTB, configuration and module checks for its bundle. `packages.kernel_module` validates old `.ko.zst` entries with the original `.ko` basename.
+
+`moduleinfo.py` requires a real little-endian ELF64 `ET_REL` AArch64 object. It checks ELF version 1, 64-byte ELF and section headers, and a bounded section table. It reads module metadata only from the `.modinfo` section and validates the module name, release and normalized dependencies. It can be called separately for different checks. It rejects missing, duplicate, reversed or cyclic dependencies in the explicit load order. These checks validate selected board constraints, not every peripheral.
+
+The configuration checks cover `ARM64=y`, `MODULES=y` and `QCOM_GPI_DMA=m`. Selected in-kernel modules must match the Kconfig option that builds them, including `qcom_common` with `CONFIG_QCOM_RPROC_COMMON=m` and `qcom_q6v5` with `CONFIG_QCOM_Q6V5_COMMON=m`. External `fajita_*` drivers are exempt from Kconfig mapping and checked by their own module rules. `INPUT_UINPUT=m` and `CRYPTO_USER_API_HASH=m` are required when `uinput` or `algif_hash` is selected. The old kernel requires `REGULATOR_QCOM_REFGEN=m` and `INPUT_QCOM_SPMI_HAPTICS=m`. The 7.3.9 kernel requires `REGULATOR_QCOM_REFGEN=y` and `INPUT_QCOM_PMI8998_HAPTICS=n`. Config failures name the option and the module path when a module is selected.
+
+A centralized binding table checks selected `.ko` files against real `.modinfo` aliases and enabled DT nodes. The table covers `rmi_i2c`, `bq27xxx_battery_i2c`, optional `qcom-spmi-rradc` and `qcom_smbx`, `snd-soc-sdm845`, `snd-soc-tfa98xx`, `qcom_q6v5_pas`, desktop `fastrpc`, the old selected modem, IPA and ATH10K drivers, and the external `fajita_vibra` driver. Each required `.modinfo` alias must contain the exact `of:N*T*C<compatible>` entry. The matching node must contain the compatible string, and the node and its ancestors must be enabled. The disabled `gpi` node is not generalized into an enabled requirement.
+
+Both DTBs require `syna,clip-y-high = 2339`. The old DTB also requires `syna,clip-x-high = 1079`. The 7.3.9 DTB removes that property. The 7.3.9 DTB requires the enabled `/soc@0/regulator@ff1000` node with compatible `qcom,sdm845-refgen-regulator`. Wi-Fi requires an enabled MSS node even when `modem_check` is absent. Hardware packs require the TFA firmware `lib/firmware/tfa98xx.cnt`. The checks cover the GPU, ADSP, SLPI and CDSP nodes and the selected firmware and module boundaries, but not every peripheral.
+
+The runtime load order is explicit. In 7.3.9 the hardware groups load in the order `common -> sensors -> audio`. In 6.16.7 they load in the order `common -> audio -> sensors`. In both releases `fajita_panel_state` loads before the hardware groups. `algif_hash` and `fajita_panel_state` are independent, so their relative order is not fixed. Both must have no external dependencies. `uinput` loads at the UI stage after the hardware groups. `fajita_vibra` loads after `uinput`. Optional power modules load before the hardware groups. Disabled IPA, MSS and Bluetooth nodes on 7.3.9 are still checked for compatible and disabled status, including ancestors. Their `firmware-name` property is optional; when present it must be a valid FDT string list, and path changes are shown by `fdt.py diff` rather than treated as board failures. The package and DTB digest locks remain independent checks. No CDSP firmware file is required. External `fajita_trial` slots are limited to root-level `trial-1.ko` and `trial-2.ko`, and `fajita_amp.ko` is the only other root-level extra module.
+
+The device tree format follows the [Devicetree Specification](https://devicetree-specification.readthedocs.io/en/stable/flattened-format.html). `.modinfo` is produced by Linux [modpost](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/scripts/mod/modpost.c). The structured comparison and module dependency approach was informed by [PaeoniaOS/gki-sdk](https://github.com/PaeoniaOS/gki-sdk) and implemented independently with no copied source or external dependency.
+
 ## Modem diagnostics with Wi-Fi excluded
 
 These diagnostics use separate paired RAM builds. None includes a Linux WLAN driver, supplicant, network client or web reader. They cannot be combined with other hardware experiments, ROM modes or Wi-Fi. Use a fresh output directory for each run. The earlier CrashDump risk still applies.

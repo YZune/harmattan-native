@@ -16,8 +16,8 @@ import subprocess
 import tarfile
 
 import ams641rw
+import board
 import build_panel
-import hardware
 import linux739
 import packages
 import tfa739
@@ -134,9 +134,10 @@ def sdm845_display(linux):
 
 
 def check_remote_firmware(dtb):
-    for dsp in ('adsp', 'cdsp', 'slpi'):
-        name = f'qcom/sdm845/oneplus6/{dsp}.mbn'.encode() + b'\0'
-        require(dtb.count(name) == 1, 'unexpected SDM845 remoteproc firmware name for '+dsp)
+    try:
+        board.check_remoteproc(dtb)
+    except ValueError as error:
+        raise ValueError('remoteproc firmware check failed: '+str(error)) from error
 
 
 def bundle(work, out):
@@ -156,39 +157,43 @@ def bundle(work, out):
     panel = ams641rw.change_panel(dtb, ams641rw.LEGACY, ams641rw.PANEL)
     raw = gzip.decompress(kernel)
     require(b'Linux version '+linux739.RELEASE.encode()+b' ' in raw and
-            gzip.decompress(raw[raw.index(b'IKCFG_ST\x1f\x8b')+8:raw.index(b'IKCFG_ED')]) == config,
+            board.extract_config(raw) == config,
             'wrong kernel or configuration')
+    info = {'desktop': True, 'mcompositor': True, 'wifi': False}
+    mode = board.mode_for(linux739.RELEASE, info, ams=True,
+                          panel_state=True, haptics=True, kernel_power=True)
+    config_values = board.parse_config(config)
+    board.verify_config_values(config_values, mode)
+    tree_nodes = board.verify_dtb(panel, release=linux739.RELEASE, info=info, ams=True)
     require(len(kernel)+len(panel)+0x8000 < 0x1000000, 'RAM kernel overlaps initramfs')
     mod = {}
     for root in (obj, work/'modules'):
         for path in root.rglob('*.ko'):
             mod.setdefault(path.name, []).append(path)
-    groups = hardware.groups(False, wcd_common=True)
-    board = ['fajita_'+k for k in ('ams641rw', 'panel_state', 'accel', 'apds', 'vibra')]
-    modules = ['gpi', 'rmi_core', 'rmi_i2c', 'bq27xxx_battery', 'bq27xxx_battery_i2c', 'uinput',
-               'algif_hash', *packages.POWER_MODULES, *groups['common'], *groups['audio'], 'fastrpc', *board]
+    groups = board.expected_groups(mode)
+    plan = board.load_plan(mode, groups)
+    board_modules = board.FAJITA_MODULES
     out.mkdir(mode=0o700)
     archive = out/'kernel.tar'
     records = {'boot/vmlinuz': kernel, 'boot/dtbs/qcom/sdm845-oneplus-fajita.dtb': dtb}
     pins = {}
-    loaded = set()
-    for name in modules:
-        filename = name+'.ko'
-        path, = mod[filename]
-        data = path.read_bytes()
-        require(('vermagic='+linux739.RELEASE+' ').encode() in data, 'wrong ABI '+name)
-        if name == 'snd-soc-tfa98xx':
+    module_data = {}
+    for _, module_path, logical in plan:
+        filename = logical+'.ko'
+        paths = mod.get(filename)
+        require(paths is not None and len(paths) == 1,
+                'missing or duplicate bundled module '+filename)
+        data = paths[0].read_bytes()
+        if logical == 'snd-soc-tfa98xx':
             require(all(key in data for key in (b'dsp-state\0', b'fw-state\0', b'Init complete\n\0')),
                     'missing TFA9894 read-only state')
-        deps = re.search(rb'\x00depends=([^\x00]*)\x00', data)
-        require(deps and all(k.replace('-', '_') in loaded for k in deps[1].decode().split(',') if k),
-                'unresolved dependencies in '+name)
-        loaded.add(name.replace('-', '_'))
+        module_data[module_path] = data
         pins[filename] = dict(size=len(data), sha256=sha(data))
-        if name in board:
+        if logical in board_modules:
             (out/filename).write_bytes(data)
         else:
             records['modules/'+filename] = data
+    board.verify_modules(mode, tree_nodes, config_values, module_data, groups)
     with tarfile.open(archive, 'x:', format=tarfile.USTAR_FORMAT) as tar:
         for path, data in sorted(records.items()):
             entry = tarfile.TarInfo(path)

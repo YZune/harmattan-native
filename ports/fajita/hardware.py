@@ -7,6 +7,8 @@ import zlib
 
 import frame_time
 import layout
+import linux739
+import moduleinfo
 import retail_ui
 import rom
 import sensors
@@ -217,9 +219,12 @@ def prepare(tree, cache, kernel, lock, scratch, wifi, *, embedded=False, usb_net
     pin = lock['packages']['kernel.apk']
     with kernel_archive(kernel, pin) as archive:
         names = archive.getnames()
+        release = pin.get('release', linux739.DEFAULT)
         if desktop:
             data = kernel_module(archive, names, pin, 'fastrpc')
-            require(sha(data) == pins['sensors'][sensors.MODULE]['sha256'] and b'depends=\0' in data,
+            fastrpc = moduleinfo.validate('fastrpc.ko', data, release)
+            require(sha(data) == pins['sensors'][sensors.MODULE]['sha256']
+                    and not fastrpc.depends,
                     'wrong FastRPC ABI')
             tree.file(sensors.MODULE, data, 0o600)
             tree.file('etc/modules.sensors', sensors.MODULES, 0o600)
@@ -231,10 +236,11 @@ def prepare(tree, cache, kernel, lock, scratch, wifi, *, embedded=False, usb_net
                 filename = module+'.ko'
                 data = kernel_module(archive, names, pin, module)
                 require(sha(data) == pins['modules'][filename], 'wrong hardware module '+filename)
-                dep = re.search(rb'\x00depends=([^\x00]*)\x00', data)
-                require(dep and all(k.replace('-', '_') in loaded for k in dep[1].decode().split(',') if k),
+                info = moduleinfo.validate(filename, data, release)
+                require(info.name not in loaded, 'duplicate module '+filename)
+                require(all(k in loaded for k in info.depends),
                         'unsatisfied modinfo dependency '+filename)
-                loaded.add(module.replace('-', '_'))
+                loaded.add(info.name)
                 name = filename if group == 'boot' else 'modules/'+filename
                 tree.file(name, data, 0o600)
                 paths.append('/'+name+'\n')
@@ -498,7 +504,8 @@ def launch_mode(meta):
     return host_check(meta, launch=True)
 
 
-def verify(tree, folder, info, pins, *, standalone=False, resources=None, sources=None):
+def verify(tree, folder, info, pins, *, standalone=False, resources=None, sources=None,
+           board_check=None):
     if resources is not None:
         require(info and info.get('mcompositor') and sources, 'resources require the original desktop')
         check_resources(tree, resources, sources)
@@ -506,6 +513,9 @@ def verify(tree, folder, info, pins, *, standalone=False, resources=None, source
     if info is None:
         require(BOOT not in tree.rows and b'/bin/load-pack' not in init and
                 not any(name in tree.rows for name in BASE_FILES), 'unannounced RAM extension')
+        if board_check is not None:
+            import board
+            board.verify(tree=tree, records=(), info=None, **board_check)
         return
     embedded = info.get('embedded', False)
     if 'embedded' in info:
@@ -777,6 +787,9 @@ def verify(tree, folder, info, pins, *, standalone=False, resources=None, source
             continue
         require(tree.resolve('etc/modules.'+group) ==
                 ''.join('/modules/'+m+'.ko\n' for m in modules).encode(), 'wrong module order')
+    if board_check is not None:
+        import board
+        board.verify(tree=tree, records=records, info=info, **board_check)
     return late
 
 

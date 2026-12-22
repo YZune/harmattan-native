@@ -79,6 +79,33 @@ python3 -B "$P/verify.py" "$D/offline" --rootfs "$D/retail/retail-rootfs.ext4" \
 | `--require-hardware` | 纯离线包无需无线证据。驱动测试需逐项收到加载回报，接口保持关闭。历史联网记录需按序手动开启并列出热点。单次被动扫描需通过前后两段观察，确认扫描完成且结果非空 |
 | `--require-connection` | 已手动请求连接，完成关联并获得 IPv4 租约 |
 
+## 离线板级核对
+
+三个标准库模块在主机上离线完成核对。[fdt.py](fdt.py) 解析并校验编译后的 FDT v17。[moduleinfo.py](moduleinfo.py) 读取真实 ELF 的 `.modinfo` 节并校验依赖图。[board.py](board.py) 将会选中的设备树节点、IKCONFIG 与实际 `.ko` 文件对应起来。它们不连接手机、不在真机上运行，也不修改输入锁。
+
+离线比较两份 DTB，按路径稳定排序输出关键属性变化：
+
+```sh
+python3 -B ports/fajita/fdt.py diff left.dtb right.dtb
+# 开头的 diff 可省略。可用 --property NAME 追加要比较的属性。
+```
+
+`fdt.py` 要求 FDT 版本 17 且 `last_comp_version` 为 16。它核对各块边界、4/8 字节对齐与填充、内存保留区终止项、保留区重叠与 64 位溢出、重复节点与属性、节点属性顺序、`FDT_END` 和 NUL 字符串列表。字符串块不要求 4 字节对齐。没有属性时允许空字符串块。节点的启用状态包含所有祖先，并用迭代方式遍历。比较忽略 phandle 编号。禁用的节点移动后仍显示为旧路径删除和新路径新增，但不要求对应固件存在。
+
+`build.py` 和 `verify.py` 将已校验的启动树与硬件 `records` 交给 `board.verify`。它们直接把已解压的内核字节交给 IKCONFIG 提取。`build_linux739.py` 在打包核对中使用同一套 DTB、配置与模块检查。`packages.kernel_module` 对旧 `.ko.zst` 使用原始 `.ko` 文件名进行校验。
+
+`moduleinfo.py` 要求真实的小端 ELF64 `ET_REL` AArch64 对象。它核对 ELF 版本 1、64 字节的 ELF 头与节头，以及有界的节表。它只从 `.modinfo` 节读取模块元数据，并核对模块名、发行版与归一化依赖。不同检查可以分别调用它。在明确的加载顺序中，缺失、重复、倒置或成环的依赖都会被拒绝。这些检查只验证选定的板级约束，不覆盖所有外设。
+
+配置检查覆盖 `ARM64=y`、`MODULES=y` 与 `QCOM_GPI_DMA=m`。选中的内核模块必须对应构建它的 Kconfig 选项，包括 `qcom_common` 对应 `CONFIG_QCOM_RPROC_COMMON=m`，`qcom_q6v5` 对应 `CONFIG_QCOM_Q6V5_COMMON=m`。外部 `fajita_*` 驱动不做 Kconfig 映射，由各自的模块规则核对。选中 `uinput` 或 `algif_hash` 时，还分别要求 `INPUT_UINPUT=m` 与 `CRYPTO_USER_API_HASH=m`。旧内核要求 `REGULATOR_QCOM_REFGEN=m` 与 `INPUT_QCOM_SPMI_HAPTICS=m`。7.3.9 内核要求 `REGULATOR_QCOM_REFGEN=y` 与 `INPUT_QCOM_PMI8998_HAPTICS=n`。配置错误会给出选项名，模块被选中时也会给出模块路径。
+
+集中绑定表按真实 `.modinfo` 别名与已启用的设备树节点核对选中的 `.ko` 文件。该表覆盖 `rmi_i2c`、`bq27xxx_battery_i2c`、可选的 `qcom-spmi-rradc` 与 `qcom_smbx`、`snd-soc-sdm845`、`snd-soc-tfa98xx`、`qcom_q6v5_pas`、桌面版 `fastrpc`、旧内核选中的调制解调器、IPA 与 ATH10K 驱动，以及外部 `fajita_vibra` 驱动。所需的 `.modinfo` 别名必须包含精确的 `of:N*T*C<compatible>` 项。对应节点必须包含该 compatible 字符串，且节点与其所有祖先都必须启用。禁用的 `gpi` 节点不会被推广为必须启用。
+
+两份 DTB 都要求 `syna,clip-y-high = 2339`。旧 DTB 还要求 `syna,clip-x-high = 1079`。7.3.9 DTB 移除了该属性。7.3.9 DTB 要求启用的 `/soc@0/regulator@ff1000` 节点，且 compatible 为 `qcom,sdm845-refgen-regulator`。即使缺少 `modem_check`，Wi-Fi 也要求 MSS 节点启用。硬件包要求 TFA 固件 `lib/firmware/tfa98xx.cnt`。检查覆盖 GPU、ADSP、SLPI 和 CDSP 节点以及选定的固件与模块边界，不检查所有外设。
+
+运行期加载顺序是明确的。7.3.9 的硬件组顺序为 `common -> sensors -> audio`。6.16.7 的硬件组顺序为 `common -> audio -> sensors`。两个发行版中 `fajita_panel_state` 都早于硬件组加载。`algif_hash` 与 `fajita_panel_state` 相互独立，因此不假定两者之间的先后顺序。两者都必须没有外部依赖。`uinput` 在硬件组之后的界面阶段加载。`fajita_vibra` 在 `uinput` 之后加载。可选电源模块在硬件组之前加载。7.3.9 中禁用的 IPA、MSS 与蓝牙节点仍会核对 compatible 与禁用状态，包含祖先。它们的 `firmware-name` 属性可省略；存在时必须是合法的 FDT 字符串列表，路径变化由 `fdt.py diff` 展示，不作为板级失败条件。原包与 DTB 摘要锁仍独立校验。CDSP 固件文件不要求存在。外部 `fajita_trial` 槽位仅限根层的 `trial-1.ko` 与 `trial-2.ko`，根层其他额外模块仅允许 `fajita_amp.ko`。
+
+设备树格式参考 [Devicetree Specification](https://devicetree-specification.readthedocs.io/en/stable/flattened-format.html)。`.modinfo` 由 Linux [modpost](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/scripts/mod/modpost.c) 生成。结构化 DTB 比较与 `.ko` 依赖核验思路借鉴 [PaeoniaOS/gki-sdk](https://github.com/PaeoniaOS/gki-sdk)，本仓库仅用标准库自主实现，未复制外部源码或引入依赖。
+
 ## 不含 Wi-Fi 的基带诊断
 
 各项诊断分别使用配对的 RAM 镜像，均不含 Linux WLAN 驱动、认证程序、联网客户端或网页阅读器。不能与其他硬件实验、ROM 模式或 Wi-Fi 混用。每轮使用新的输出目录，仍有再次出现 CrashDump 的风险。

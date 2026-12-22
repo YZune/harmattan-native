@@ -7,6 +7,7 @@ import zlib
 
 from image import change_property, require, sha
 import linux739
+import moduleinfo
 
 
 def payload(path, lock):
@@ -36,7 +37,7 @@ def kernel_module(archive, names, pin, name):
     data = archive.extractfile(filename).read()
     if suffix.endswith('.zst'):
         data = subprocess.check_output(['zstd', '-dc'], input=data)
-    require(('vermagic='+release+' ').encode() in data, 'kernel mismatch for ' + name)
+    moduleinfo.validate(name + '.ko', data, release)
     return data
 
 

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Offline construction of a one-shot RAM boot experiment. No device access."""
 import argparse
+import gzip
 import json
 import os
 from pathlib import Path
@@ -643,6 +644,12 @@ def create(args):
             for i in range(1, len(plan)+1):
                 del tree.rows[f'usr/lib/trial-{i}.so']
         lock = transport_dev.with_driver(lock, live, tree, transport)
+        kernel_image = gzip.decompress(kernel)
+        board_check = dict(
+            release=linux739.RELEASE if ram_kernel else linux739.DEFAULT,
+            dtb=dtb, image=kernel_image, ams=bool(args.ams641rw),
+            panel_state=bool(args.panel_state), haptics=bool(haptics),
+            kernel_power=False)
         if args.hardware:
             resources = hardware.desktop_resources(tree, retail.origins) if retail_mode else None
             extra = hardware.pack(tree, out, wireless, args.session_seconds,
@@ -663,7 +670,11 @@ def create(args):
                 if data_check:
                     extra['userdata_check'] = True
             hardware.verify(tree, out, extra, lock['hardware'], standalone=standalone,
-                            resources=resources, sources=retail.origins)
+                            resources=resources, sources=retail.origins,
+                            board_check=board_check)
+        else:
+            import board
+            board.verify(tree=tree, records=(), info=None, **board_check)
         packages.verify_payload(tree, lock, kernel, dtb, False, bool(args.panel_state),
                                 bool(args.ams641rw), bool(args.hardware), args.acoustic_check,
                                 resident=resident_mode, desktop=retail_mode, trials=trial_plan,
@@ -673,7 +684,8 @@ def create(args):
                     companion_id=companion_id)
         require(not any('qemu' in path.lower() for path in tree.rows), 'unexpected emulator file')
         codec = 'xz' if args.organiser or args.chinese else 'gzip'
-        data = image.build(tree, kernel, dtb, codec, parallel_xz=parallel_xz, cache=cache)
+        data = image.build(tree, kernel, dtb, codec, parallel_xz=parallel_xz, cache=cache,
+                           kernel_image=kernel_image)
         if cache:
             print('Build cache', json.dumps(cache.stats, sort_keys=True), flush=True)
         require(len(data) <= image.LIMIT, 'exceeds the RAM boot size limit')

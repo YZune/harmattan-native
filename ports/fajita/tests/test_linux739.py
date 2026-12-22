@@ -15,8 +15,10 @@ from unittest.mock import patch
 
 SRC = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SRC))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 import build
 import build_linux739
+import board_fixture
 import hardware
 from image import sha
 import linux739
@@ -157,16 +159,17 @@ class RamKernel(unittest.TestCase):
     def test_module_and_container_are_independently_checked(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)/'kernel.tar'
+            ok_module = board_fixture.build_module('ok', linux739.RELEASE)
+            old_module = board_fixture.build_module('old', linux739.DEFAULT)
             with tarfile.open(path, 'x:') as archive:
-                for name, release in [('ok', linux739.RELEASE), ('old', linux739.DEFAULT)]:
-                    data = ('vermagic='+release+' SMP').encode()
+                for name, data in [('ok', ok_module), ('old', old_module)]:
                     info = tarfile.TarInfo('modules/'+name+'.ko')
                     info.size = len(data)
                     archive.addfile(info, io.BytesIO(data))
             pin = dict(release=linux739.RELEASE, sha256=sha(path.read_bytes()))
             with packages.kernel_archive(path, pin) as archive:
                 names = archive.getnames()
-                self.assertIn(b'7.3.9', packages.kernel_module(archive, names, pin, 'ok'))
+                self.assertEqual(packages.kernel_module(archive, names, pin, 'ok'), ok_module)
                 with self.assertRaisesRegex(ValueError, 'kernel mismatch'):
                     packages.kernel_module(archive, names, pin, 'old')
             path.write_bytes(b'wrong')
@@ -188,16 +191,51 @@ class RamKernel(unittest.TestCase):
             self.assertIn('CONFIG_'+key+'=n', seed.splitlines())
 
     def test_pd_mapper_finds_every_remoteproc_directory(self):
-        names = []
-        for dsp in ('adsp', 'cdsp', 'slpi'):
-            name = f'qcom/sdm845/oneplus6/{dsp}.mbn'
-            self.assertIn(f'&{dsp}_pas {{ firmware-name = "{name}"; }};', build_linux739.BOARD)
-            names.append(name.encode() + b'\0')
-        dtb = b''.join(names)
+        names = {dsp: f'qcom/sdm845/oneplus6/{dsp}.mbn'
+                 for dsp in ('adsp', 'cdsp', 'slpi')}
+
+        def make(node_names, statuses=None):
+            statuses = statuses or {}
+
+            def node(compatible, firmware, status='okay'):
+                props = [('compatible', compatible.encode()+b'\0'),
+                         ('firmware-name', (firmware + '\0').encode())]
+                if status is not None:
+                    props.append(('status', (status + '\0').encode()))
+                return {'props': props, 'children': []}
+
+            children = [
+                ('remoteproc-adsp',
+                 node('qcom,sdm845-adsp-pas',
+                      node_names['adsp'], statuses.get('adsp', 'okay'))),
+                ('remoteproc-cdsp',
+                 node('qcom,sdm845-cdsp-pas',
+                      node_names['cdsp'], statuses.get('cdsp', 'okay'))),
+                ('soc@0', {'props': [], 'children': [
+                    ('remoteproc@5c00000',
+                     node('qcom,sdm845-slpi-pas',
+                          node_names['slpi'], statuses.get('slpi', 'okay')))]}),
+            ]
+            return board_fixture.build_fdt([], children)
+
+        dtb = make(names)
         build_linux739.check_remote_firmware(dtb)
-        for name in names:
-            with self.subTest(name=name), self.assertRaisesRegex(ValueError, 'remoteproc firmware'):
-                build_linux739.check_remote_firmware(dtb.replace(name, name.replace(b'oneplus6', b'OnePlus/enchilada')))
+        for dsp in names:
+            self.assertIn(f'&{dsp}_pas {{ firmware-name = "{names[dsp]}"; }};',
+                          build_linux739.BOARD)
+        for dsp in names:
+            bad = dict(names)
+            bad[dsp] = bad[dsp].replace('oneplus6', 'OnePlus/enchilada')
+            with self.subTest(wrong_path=dsp), \
+                    self.assertRaisesRegex(ValueError, 'remoteproc firmware'):
+                build_linux739.check_remote_firmware(make(bad))
+        swapped = dict(names)
+        swapped['adsp'], swapped['slpi'] = swapped['slpi'], swapped['adsp']
+        with self.assertRaisesRegex(ValueError, 'remoteproc firmware'):
+            build_linux739.check_remote_firmware(make(swapped))
+        with self.assertRaisesRegex(ValueError, 'remoteproc firmware'):
+            build_linux739.check_remote_firmware(
+                make(names, {'cdsp': 'disabled'}))
 
     def test_amplifier_exports_only_read_only_driver_state(self):
         pair = ''.join(f'debugfs_create_file("{key}-state", 0400, ...);\n'

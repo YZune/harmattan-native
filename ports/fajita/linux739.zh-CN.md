@@ -40,7 +40,7 @@ RAM 配置启用 `TASK_DELAY_ACCT`，以便在关闭 KVM 后保留 `SCHED_INFO`�
 
 [新版 Q6ASM 要求按 10 毫秒对齐](https://cos.googlesource.com/third_party/kernel/%2B/5e50bbab20757668e8f63459d237c39fe5cc5054)。原先每周期请求 1,024 帧，真机上变为 1,440 帧。八个周期对应的可用空间为 11,520 帧。首次写入 1,024 帧后，ALSA 报告剩余 10,496 帧，硬件指针为零，已发生欠载。[扬声器驱动](speaker.h)改为每周期请求 960 帧，并在准备后核实环形缓冲区可容纳 7,680 帧。播放结束后仅在静音尾部补齐最后一个周期，让 DSP 可以完整排空。PulseAudio 与回放计数仍以 1,024 帧为单位。新增的硬件与应用指针对齐检查和原有的进度、排空及中断检查都必须通过。
 
-ADSP、SLPI 和 CDSP 的固件名称沿用 `qcom/sdm845/oneplus6/` 目录。已锁定的 [pd-mapper 1.0](https://github.com/linux-msm/pd-mapper/blob/v1.0/pd-mapper.c#L220-L260) 会遍历所有已注册远端处理器的固件目录，寻找服务描述文件。即便 RAM 包中没有 CDSP 固件，其路径也会影响扫描。构建器会在编译后的设备树里核对这三个名称。真机需分别验证声卡、混音器、原版 PulseAudio 服务进程、功放状态和 PCM 播放进度。
+ADSP、SLPI 和 CDSP 的固件名称沿用 `qcom/sdm845/oneplus6/` 目录。已锁定的 [pd-mapper 1.0](https://github.com/linux-msm/pd-mapper/blob/v1.0/pd-mapper.c#L220-L260) 会遍历所有已注册远端处理器的固件目录，寻找服务描述文件。即便 RAM 包中没有 CDSP 固件，其路径也会影响扫描。构建器会在编译后的设备树里按路径、compatible、含祖先的启用状态和 firmware-name 核对这三个 remoteproc 节点，并按明确的 `common -> sensors -> audio` 顺序核对真实 ELF `.modinfo` 依赖与锁定加载组。选中的内核模块对应构建它的 Kconfig 选项；外部 `fajita_*` 驱动不做 Kconfig 映射。`soundwire-bus` 和 `snd-soc-wcd-common` 必须位于 `snd-soc-wcd934x` 之前。禁用的 IPA、MSS 与蓝牙节点仍会核对 compatible 与禁用状态，包含祖先。可省略的 `firmware-name` 路径变化只由 `fdt.py diff` 展示；存在时该属性仍按 FDT 字符串列表校验。原包与 DTB 摘要锁仍独立校验。这些检查只验证选定的板级约束，不覆盖所有外设。真机需分别验证声卡、混音器、原版 PulseAudio 服务进程、功放状态和 PCM 播放进度。
 
 配对桌面诊断中，使用 menu 策略的 7.3.9 从键盘窗口映射到画面稳定耗时 1,288 毫秒。临时请求将 CPU 唤醒延迟限制在 200 微秒后，耗时降至 536 毫秒。请求在十秒后关闭。常规构建使用 TEO 策略判断短间隔唤醒，保留深度休眠状态、CPU 调频和温控。常规构建不包含这项诊断请求，也没有给输入法绑核。
 
