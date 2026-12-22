@@ -42,7 +42,6 @@ python3 -B "$P/collect_packages.py" --hardware --source "$HW_SOURCE" --out "$D/h
 # 构建桌面时，在这一步将两个原始 .deb 文件放入 "$D/hw-cache"。
 fajita_hardware_build() {
   python3 -B "$P/build.py" --rootfs "$D/retail/retail-rootfs.ext4" \
-    --ams641rw "$D/panel/fajita_ams641rw.ko" --panel-state "$D/panel/fajita_panel_state.ko" \
     --packages "$D/packages" --hardware "$D/hw-cache" --keyboard --system-ui \
     --xorg-inputs "${DUMMY_INPUTS:-$D/packages/xorg}" \
     --power-context "$D/headers" --touch-context "$D/headers" --chinese "$@"
@@ -51,6 +50,8 @@ fajita_hardware_build() {
 fajita_hardware_build --mcompositor "$D/mesa/install/usr" --out "$D/offline" --panel-usb "$PANEL_USB_ID" --session-seconds 180
 python3 -B "$P/verify.py" "$D/offline" --rootfs "$D/retail/retail-rootfs.ext4"
 ```
+
+以上命令使用默认开发内核 7.3.9，按 `--linux-739 DIR`、`HARMATTAN_LINUX_739`、`$D/packages/linux-739` 的顺序选择已核验的内核包。内核包按 [build_linux739.py](linux739.zh-CN.md#离线复现) 构建。缺少或不完整时会在创建输出目录前停止。需要历史 6.16.7 镜像时，改为同时传入 `--ams641rw "$D/panel/fajita_ams641rw.ko"` 和 `--panel-state "$D/panel/fajita_panel_state.ko"`，且不得传入 `--linux-739`。这对旧参数仅用于显式旧版构建，不能与 7.3.9 混用。
 
 - 使用构建时的编译器和 `--check-shader` 重新编译 [scale.comp](scale.comp)。桌面还会编译 [card.comp](card.comp)。每个适用的 SPIR-V 模块在显示桥中必须恰好出现一次。
 - `--mcompositor PREFIX` 一并启用 Home、时钟、日历、键盘、设置和原版窗口管理器。
@@ -96,13 +97,13 @@ python3 -B ports/fajita/fdt.py diff left.dtb right.dtb
 
 `moduleinfo.py` 要求真实的小端 ELF64 `ET_REL` AArch64 对象。它核对 ELF 版本 1、64 字节的 ELF 头与节头，以及有界的节表。它只从 `.modinfo` 节读取模块元数据，并核对模块名、发行版与归一化依赖。不同检查可以分别调用它。在明确的加载顺序中，缺失、重复、倒置或成环的依赖都会被拒绝。这些检查只验证选定的板级约束，不覆盖所有外设。
 
-配置检查覆盖 `ARM64=y`、`MODULES=y` 与 `QCOM_GPI_DMA=m`。选中的内核模块必须对应构建它的 Kconfig 选项，包括 `qcom_common` 对应 `CONFIG_QCOM_RPROC_COMMON=m`，`qcom_q6v5` 对应 `CONFIG_QCOM_Q6V5_COMMON=m`。外部 `fajita_*` 驱动不做 Kconfig 映射，由各自的模块规则核对。选中 `uinput` 或 `algif_hash` 时，还分别要求 `INPUT_UINPUT=m` 与 `CRYPTO_USER_API_HASH=m`。旧内核要求 `REGULATOR_QCOM_REFGEN=m` 与 `INPUT_QCOM_SPMI_HAPTICS=m`。7.3.9 内核要求 `REGULATOR_QCOM_REFGEN=y` 与 `INPUT_QCOM_PMI8998_HAPTICS=n`。配置错误会给出选项名，模块被选中时也会给出模块路径。
+配置检查覆盖 `ARM64=y`、`MODULES=y` 与 `QCOM_GPI_DMA=m`。选中的内核模块必须对应构建它的 Kconfig 选项，包括 `qcom_common` 对应 `CONFIG_QCOM_RPROC_COMMON=m`，`qcom_q6v5` 对应 `CONFIG_QCOM_Q6V5_COMMON=m`。外部 `fajita_*` 驱动不做 Kconfig 映射，由各自的模块规则核对。选中 `uinput` 或 `algif_hash` 时，还分别要求 `INPUT_UINPUT=m` 与 `CRYPTO_USER_API_HASH=m`。旧内核要求 `REGULATOR_QCOM_REFGEN=m` 与 `INPUT_QCOM_SPMI_HAPTICS=m`。7.3.9 内核要求 `REGULATOR_QCOM_REFGEN=y` 与 `INPUT_QCOM_PMI8998_HAPTICS=n`。为支持存储勘测、恢复和常驻路径，7.3.9 内核还要求内置 `SCSI=y`、`BLK_DEV_SD=y`、`EFI_PARTITION=y`、`SCSI_UFSHCD=y`、`SCSI_UFSHCD_PLATFORM=y`、`SCSI_UFS_QCOM=y`、`PHY_QCOM_QMP=y`、`PHY_QCOM_QMP_UFS=y`、`F2FS_FS=y`、`FS_ENCRYPTION=y`、`FS_ENCRYPTION_INLINE_CRYPT=y`、`BLK_INLINE_ENCRYPTION=y` 与 `SCSI_UFS_CRYPTO=y`。配置错误会给出选项名，模块被选中时也会给出模块路径。
 
 集中绑定表按真实 `.modinfo` 别名与已启用的设备树节点核对选中的 `.ko` 文件。该表覆盖 `rmi_i2c`、`bq27xxx_battery_i2c`、可选的 `qcom-spmi-rradc` 与 `qcom_smbx`、`snd-soc-sdm845`、`snd-soc-tfa98xx`、`qcom_q6v5_pas`、桌面版 `fastrpc`、旧内核选中的调制解调器、IPA 与 ATH10K 驱动，以及外部 `fajita_vibra` 驱动。所需的 `.modinfo` 别名必须包含精确的 `of:N*T*C<compatible>` 项。对应节点必须包含该 compatible 字符串，且节点与其所有祖先都必须启用。禁用的 `gpi` 节点不会被推广为必须启用。
 
-两份 DTB 都要求 `syna,clip-y-high = 2339`。旧 DTB 还要求 `syna,clip-x-high = 1079`。7.3.9 DTB 移除了该属性。7.3.9 DTB 要求启用的 `/soc@0/regulator@ff1000` 节点，且 compatible 为 `qcom,sdm845-refgen-regulator`。即使缺少 `modem_check`，Wi-Fi 也要求 MSS 节点启用。硬件包要求 TFA 固件 `lib/firmware/tfa98xx.cnt`。检查覆盖 GPU、ADSP、SLPI 和 CDSP 节点以及选定的固件与模块边界，不检查所有外设。
+两份 DTB 都要求 `syna,clip-y-high = 2339`。旧 DTB 还要求 `syna,clip-x-high = 1079`。7.3.9 DTB 移除了该属性。7.3.9 DTB 要求启用的 `/soc@0/regulator@ff1000` 节点，且 compatible 为 `qcom,sdm845-refgen-regulator`。同样的存储路径还要求启用 `/soc@0/ufshc@1d84000`（`qcom,sdm845-ufshc`）和 `/soc@0/phy@1d87000`（`qcom,sdm845-qmp-ufs-phy`）节点。即使缺少 `modem_check`，Wi-Fi 也要求 MSS 节点启用。硬件包要求 TFA 固件 `lib/firmware/tfa98xx.cnt`。检查覆盖 GPU、ADSP、SLPI 和 CDSP 节点以及选定的固件与模块边界，不检查所有外设。
 
-运行期加载顺序是明确的。7.3.9 的硬件组顺序为 `common -> sensors -> audio`。6.16.7 的硬件组顺序为 `common -> audio -> sensors`。两个发行版中 `fajita_panel_state` 都早于硬件组加载。`algif_hash` 与 `fajita_panel_state` 相互独立，因此不假定两者之间的先后顺序。两者都必须没有外部依赖。`uinput` 在硬件组之后的界面阶段加载。`fajita_vibra` 在 `uinput` 之后加载。可选电源模块在硬件组之前加载。7.3.9 中禁用的 IPA、MSS 与蓝牙节点仍会核对 compatible 与禁用状态，包含祖先。它们的 `firmware-name` 属性可省略；存在时必须是合法的 FDT 字符串列表，路径变化由 `fdt.py diff` 展示，不作为板级失败条件。原包与 DTB 摘要锁仍独立校验。CDSP 固件文件不要求存在。外部 `fajita_trial` 槽位仅限根层的 `trial-1.ko` 与 `trial-2.ko`，根层其他额外模块仅允许 `fajita_amp.ko`。
+运行期加载顺序是明确的。7.3.9 桌面硬件包的组顺序为 `common -> sensors -> audio`。专用 `--rescue-copy --storage-survey --boot-audit` 非桌面 7.3.9 硬件不载入 sensors 组，只加载 `common -> audio`。`--install-plan` 是独立的维护构建，也使用相同的非桌面硬件组。7.3.9 的普通存储勘测使用原版桌面，并同时传入 `--mcompositor PREFIX --storage-survey --boot-audit`。6.16.7 的硬件组顺序为 `common -> audio -> sensors`。两个发行版中 `fajita_panel_state` 都早于硬件组加载。`algif_hash` 与 `fajita_panel_state` 相互独立，因此不假定两者之间的先后顺序。两者都必须没有外部依赖。`uinput` 在硬件组之后的界面阶段加载。`fajita_vibra` 在 `uinput` 之后加载。可选电源模块在硬件组之前加载。7.3.9 中禁用的 IPA、MSS 与蓝牙节点仍会核对 compatible 与禁用状态，包含祖先。它们的 `firmware-name` 属性可省略；存在时必须是合法的 FDT 字符串列表，路径变化由 `fdt.py diff` 展示，不作为板级失败条件。原包与 DTB 摘要锁仍独立校验。CDSP 固件文件不要求存在。外部 `fajita_trial` 槽位仅限根层的 `trial-1.ko` 与 `trial-2.ko`，根层其他额外模块仅允许 `fajita_amp.ko`。
 
 设备树格式参考 [Devicetree Specification](https://devicetree-specification.readthedocs.io/en/stable/flattened-format.html)。`.modinfo` 由 Linux [modpost](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/scripts/mod/modpost.c) 生成。结构化 DTB 比较与 `.ko` 依赖核验思路借鉴 [PaeoniaOS/gki-sdk](https://github.com/PaeoniaOS/gki-sdk)，本仓库仅用标准库自主实现，未复制外部源码或引入依赖。
 

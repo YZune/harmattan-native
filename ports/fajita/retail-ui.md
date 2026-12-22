@@ -330,13 +330,13 @@ Only the bridge writes the 16,384-row RAM ring. After it exits, PID 1 sends the 
 
 ### Trying a clock adapter in RAM
 
-This paired diagnostic can restart the original `timed` with up to three ARM32 builds of [its adapter](time-device.c) during one launch probe. Use a verified, non-trial probe as the source of the three PR1.3 link libraries. With the usual compiler and SDK environment, build each local candidate in a private, fresh directory. For example, the following uses size optimization. The regular adapter uses `-O2`.
+This paired diagnostic can restart the original `timed` with up to three ARM32 builds of [its adapter](time-device.c) during one launch probe. The `--hot-kernel` and `--hot-display` diagnostics also remain on the explicit legacy 6.16.7 kernel, and this diagnostic does too. Pass both `--ams641rw` and `--panel-state` and no `--linux-739`. 7.3.9 rejects `--hot-time` and uses trace version 2, while the trial payload and verifier support trace version 1 only. This clock-adapter trial is separate from hot-kernel testing and cannot be combined with `--replay-739`, resident or standalone images, `--hot-kernel`, `--hot-display`, live sessions, radio options or physical storage tests. Use a verified, non-trial probe as the source of the three PR1.3 link libraries. With the usual compiler and SDK environment, build each local candidate in a private, fresh directory. For example, the following uses size optimization. The regular adapter uses `-O2`.
 
 ```sh
 python3.12 -B ports/fajita/hot_time.py --base "$BASE" --touch-context "$SDK" --opt s --out "$TRIAL"
 ```
 
-Keep the source revision for each candidate. Build the reference checkout with `--probe launch --hot-time "$TRIAL"`. Repeat `--hot-time` for more candidates. Review each digest and the image, keep the trial files next to the new image and obtain the ordinary one-use pairing receipt. Run the standard preflight and RAM boot. Verify with the original filesystem, hardware checks and both diagnostic switches.
+Keep the source revision for each candidate. On that legacy 6.16.7 build, use `--probe launch --hot-time "$TRIAL"`. Repeat `--hot-time` for more candidates. Review each digest and the image, keep the trial files next to the new image and obtain the ordinary one-use pairing receipt. Run the standard preflight and RAM boot. Verify with the original filesystem, hardware checks and both diagnostic switches.
 
 ```sh
 python3.12 -B ports/fajita/verify.py "$BUILD" --rootfs "$ROOTFS" --check-shader \
@@ -368,7 +368,7 @@ Both files are part of the paired RAM image. [PID 1](hot_modules.h) checks each 
 
 ### Switching backlight code in RAM
 
-Use the same `--trials` output and paired launch procedure as above. Only for this diagnostic, replace the usual `--ams641rw` and `--panel-state` arguments in the offline desktop build with the following pair, and select `--probe launch` with `--hot-display`. Keep the standard 150 second limit.
+Use the same `--trials` output and paired launch procedure as above. This diagnostic remains on the explicit legacy 6.16.7 kernel. Pass both `--ams641rw` and `--panel-state` (the following pair) in place of the default 7.3.9 bundle, and do not pass `--linux-739`. Select `--probe launch` with `--hot-display` and keep the standard 150 second limit.
 
 ```sh
 --ams641rw "$MODULES/panel.ko" --panel-state "$MODULES/fajita_panel_state.ko" \
@@ -421,7 +421,7 @@ The paired Mac authorizes kernel code for this boot. Use only trusted, reviewed 
 
 ### Updating the AMS641RW backlight during a boot
 
-Use a current `--trials --keep-kbuild` kit. In the offline launch build replace the normal `--ams641rw` argument with `--ams641rw "$MODULES/livepanel.ko"`. Keep the regular state module. Choose `--probe launch --live-session display` for both build and capture verification. Use the same live pairing, submission and finish commands. Set `--target backlight` and edit only the body of `encode_level` in a copy of [this C file](live-display/fajita_trial.c). CPU and memory revisions can share the same window. At least one backlight revision is required.
+Use a current `--trials --keep-kbuild` kit. This diagnostic remains on the explicit legacy 6.16.7 kernel. Pass `--ams641rw "$MODULES/livepanel.ko"` together with the regular state module `--panel-state "$D/panel/fajita_panel_state.ko"` and no `--linux-739`. Choose `--probe launch --live-session display` for both build and capture verification. Use the same live pairing, submission and finish commands. Set `--target backlight` and edit only the body of `encode_level` in a copy of [this C file](live-display/fajita_trial.c). CPU and memory revisions can share the same window. At least one backlight revision is required.
 
 The separate panel build limits dispatch to PID 1 repeating the current 384 level. Startup and all other callers retain the normal path. The transfer checks both encoded bytes before issuing the original DCS command. For each revision, require a successful single write, a normal panel reply, a KMS page readback, normal unloading and another write and reply through the bound driver. The session ends with a further independent reading. A different current level stops the test. No blanking, driver rebind or new screen mode is involved. Restore the normal panel for the full [motion replay](mcompositor.md#what-qualifies-as-a-pass).
 
@@ -449,7 +449,7 @@ Use a private Kbuild tree from `--trials --keep-kbuild`. Run the following once 
 python3.12 -B ports/fajita/panel_dev.py --kit "$MODULES" --out "$OWNER"
 ```
 
-For a separate paired, offline `--probe launch` or `--motion-check` image replace the AMS641RW path with `--ams641rw "$OWNER/checked.ko"` and add `--panel-driver`. Retain the normal panel state module, rootfs, shader, pairing, one-use replay and hardware checks. The [owner](panel_owner.h) keeps the DSI device and all six callback registrations. A mutex covers each synchronous call and version change. The active version holds a module reference even between calls. The verifier requires a successful baseline activation and normal system backlight traffic. This diagnostic stays in RAM. Do not use its module for installation.
+For a separate paired, offline `--probe launch` or `--motion-check` image, use the explicit legacy 6.16.7 pair. Replace `--ams641rw` with `--ams641rw "$OWNER/checked.ko"`, keep `--panel-state "$D/panel/fajita_panel_state.ko"`, and do not pass `--linux-739`. Add `--panel-driver`. Retain the rootfs, shader, pairing, one-use replay and hardware checks. The [owner](panel_owner.h) keeps the DSI device and all six callback registrations. A mutex covers each synchronous call and version change. The active version holds a module reference even between calls. The verifier requires a successful baseline activation and normal system backlight traffic. This diagnostic stays in RAM. Do not use its module for installation.
 
 The owner build also extracts `$OWNER/driver.c` and `panel_context.h` from the verified 6T adaptation. The binding and default implementation compile as separate objects. Keep the originals in the private owner directory. To exercise all six operations before starting the desktop, add `--panel-cycle` to a dedicated `--panel-driver --probe launch` build. Expect a brief blank. PID 1 checks the power transition and panel replies, then the unchanged desktop replay runs. The [cycle](panel_cycle.h) takes the DRM modeset locks, requires the previous commit to be complete and calls the DRM panel helpers without disabling the DPU. A prior fbdev blank failed the kernel error check on encoder restart. Ordinary standby only changes the displayed pixels.
 

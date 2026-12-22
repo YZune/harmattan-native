@@ -241,13 +241,19 @@ def mode_for(release, info=None, *, ams=False, panel_state=False, haptics=False,
         _fail('board: driver selection flags must be booleans')
     mode = Mode(release, info, ams, panel_state, haptics, kernel_power)
     if release == linux739.RELEASE:
-        if info is None or info.get('desktop') is not True or \
-                info.get('mcompositor') is not True:
-            _fail('7.3.9 requires the paired offline desktop hardware pack')
+        if not isinstance(info, dict):
+            _fail('7.3.9 requires the paired offline desktop or dedicated hardware pack')
+        if info.get('desktop') is True:
+            if info.get('mcompositor') is not True:
+                _fail('7.3.9 desktop requires the paired offline compositor')
+        elif info.get('mcompositor') is not None:
+            _fail('7.3.9 non-desktop hardware cannot include the compositor')
         if info.get('wifi') is not False:
             _fail('7.3.9 offline RAM must disable wireless')
         if any(info.get(key) for key in
-               ('modem_check', 'usb_network', 'acoustic_check', 'embedded')):
+               ('modem_check', 'usb_network', 'acoustic_check', 'embedded', 'manual_wifi',
+                'modem_ipa', 'host_recheck', 'wifi_scan_only', 'wifi_driver_only',
+                'wifi_connection_only', 'station_events')):
             _fail('7.3.9 offline RAM forbids modem, USB network and embedded modes')
         if not ams:
             _fail('7.3.9 requires the external AMS641RW panel driver')
@@ -352,6 +358,11 @@ def _expected_config(mode):
             'CPU_IDLE_GOV_TEO': 'y', 'CPU_IDLE_GOV_MENU': ('n', None),
             'QCOM_IPA': ('n', None), 'QCOM_Q6V5_MSS': ('n', None),
             'ATH10K': ('n', None), 'ATH10K_SNOC': ('n', None),
+            'SCSI': 'y', 'BLK_DEV_SD': 'y', 'EFI_PARTITION': 'y',
+            'SCSI_UFSHCD': 'y', 'SCSI_UFSHCD_PLATFORM': 'y', 'SCSI_UFS_QCOM': 'y',
+            'PHY_QCOM_QMP': 'y', 'PHY_QCOM_QMP_UFS': 'y',
+            'F2FS_FS': 'y', 'FS_ENCRYPTION': 'y', 'FS_ENCRYPTION_INLINE_CRYPT': 'y',
+            'BLK_INLINE_ENCRYPTION': 'y', 'SCSI_UFS_CRYPTO': 'y',
         })
     return expected
 
@@ -513,6 +524,12 @@ def _check_dtb_nodes(tree, mode):
         refgen = _node(tree, '/soc@0/regulator@ff1000')
         _require_enabled(refgen, 'SDM845 reference supply')
         _require_compatible(refgen, 'qcom,sdm845-refgen-regulator')
+        for path, compatible_name, purpose in (
+                ('/soc@0/ufshc@1d84000', 'qcom,sdm845-ufshc', 'UFS host'),
+                ('/soc@0/phy@1d87000', 'qcom,sdm845-qmp-ufs-phy', 'UFS PHY')):
+            node = _node(tree, path)
+            _require_enabled(node, purpose)
+            _require_compatible(node, compatible_name)
 
 
 def verify_dtb(dtb, *, release, info=None, ams=False):

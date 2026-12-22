@@ -42,14 +42,16 @@
 
 仅限已经配对、A 槽已验收的常驻版。更新安装和保存文件须获明确授权。个人文件请单独备份，引导和系统分区备份不含这些文件。该目录里的媒体不继承 Android 用户加密策略。
 
-1. 在 120 秒交互桌面勘测的 `--storage-survey --boot-audit` 基础上加 `--userdata-check`，私有配对配置增加 `userdata_check: true`。完成配对返回、硬件检查与容量比对。专项检查在本次 RAM 启动中将块设备设为只读，核对单设备 F2FS、可用空间、根目录加密标记和检查点状态。不列举 Android 文件。卷摘要只在本地保存。
+1. 在 120 秒交互桌面勘测的 `--mcompositor PREFIX --storage-survey --boot-audit` 基础上加 `--userdata-check`，私有配对配置增加 `userdata_check: true`。完成配对返回、硬件检查与容量比对。专项检查在本次 RAM 启动中将块设备设为只读，核对单设备 F2FS、可用空间、根目录加密标记和检查点状态。不列举 Android 文件。卷摘要只在本地保存。
 2. 按升级流程选另一系统包位置，构建[助手配对镜像](mac/README.zh-CN.md)。仅在独立启动候选版增加 `--mydocs-from "$SURVEY" "$SURVEY_STATUS"`，安装证据使用相同的勘测和采集目录。仍需完成下方全部检查。RAM 演练和安装前试启动使用临时文件。只有 Android 镜像头的构建编号与已安装的 `boot_a` 匹配，PID 1 才会打开数据区。
 3. 正常启动时，[PID 1](userdata.h) 核对配对卷和槽位状态，先只读检查，再挂载到仅 root 可访问的父目录下。Tracker 启动前，只将 `.harmattan-mydocs/MyDocs` 挂载到 `/home/user/MyDocs`。[目录检查](mydocs.h)拒绝属主异常、链接或标记不匹配。不会格式化、自动修复或读取 Android 用户密钥。检查失败时保留 fastboot 现场并查看证据。
 4. 验收时先导入文件，重启后不再上传，下载比对内容，等待原版图库和音乐索引完成。改名、删除后再次重启检查。设置、备忘、日历和索引本身仍在内存中。回滚引导和系统包会保留磁盘上的数据目录。
 
 ## 安装前的证据
 
-使用全新私有目录和[增强版构建输入](hardware.zh-CN.md)。配对信息、一次性密钥、USB 标识、镜像、原始备份和报告均保留在 Git 外。每份构建都要用原始 `--rootfs` 和 `--check-shader` 运行 [verify.py](verify.py)。每轮都检查机型、USB 配对、电池、镜像和两槽记录。发现不匹配、崩溃、超时或写入不完整时停止检查原因，禁止循环重试启动。
+使用全新私有目录和[增强版构建输入](hardware.zh-CN.md)。配对信息、一次性密钥、USB 标识、镜像、原始备份和报告均保留在 Git 外。默认开发内核与历史 6.16.7 常驻版本分开。共同作为安装或升级证据的全部构建与采集必须使用同一内核和设备树输入。唯一例外是已安装的 `previous` 引导计划。旧版 6.16.7 安装仍可作为升级到 7.3.9 候选前的有效前态。每份构建都要用原始 `--rootfs` 和 `--check-shader` 运行 [verify.py](verify.py)。每轮都检查机型、USB 配对、电池、镜像和两槽记录。发现不匹配、崩溃、超时或写入不完整时停止检查原因，禁止循环重试启动。
+
+7.3.9 的普通存储勘测使用带 `--mcompositor PREFIX --storage-survey --boot-audit` 的原版桌面，可选加 `--userdata-check`。单独的无桌面 `--rescue-copy` 构建同样需要 `--storage-survey --boot-audit`，且不带 `--mcompositor`。这些操作和此前非桌面失败记录见[存储勘测与救援入口](linux739.zh-CN.md#存储勘测与救援入口)。
 
 1. 用单独配对的 120 秒 `--mcompositor PREFIX --storage-survey --boot-audit` 镜像和 `--check-layout` 交叉核对。滑动桌面并打开应用以采集足够的合成器样本。首次安装的初态为 A 槽启动，两槽均未确认成功、各剩 7 次尝试且可引导，扇区为 4096 字节，引导盘 GPT 有 96 项。测试机的两套底层固件存在差异，不激活 B。原系统和依赖 `system_b` 的后备启动可能失效。
 2. 用单独构建的离线硬件镜像加 `--organiser --storage-survey --boot-audit --rescue-copy`，不启用桌面，执行一次配对读回。[rescue.py](rescue.py) 核对手机摘要、完整 64 MiB 的 `boot_a`、完整 2860 MiB 的 `system_b`、引导盘主备 GPT 头和两者共用的条目内容。再保存一份校验过的副本。保留原配对配置、回执和验证过的恢复工具。若无法进入引导程序，本地备份不能保证救回设备。
@@ -73,4 +75,4 @@
 
 按 [Android A/B 规则](https://source.android.com/docs/core/architecture/bootloader/updating?hl=zh-cn)，未确认槽位的尝试次数有限。常驻系统自身不会标记成功。[GPT 检查](boot_gpt.h)遵循 [UEFI 格式](https://uefi.org/specs/UEFI/2.11/05_GUID_Partition_Table_Format.html)，仅允许更新实测布局。
 
-经授权恢复内容完整、可识别的安装时，先用 `restore-boot` 恢复原引导镜像，再用 `restore-system` 恢复所选区域的原始字节。升级后的这两步恢复至上一个 Harmattan 版本。若只改了系统分区，仅需后者。使用当前已核实的 A 属性和原始证据。恢复操作不会选槽或改成功位。若写入中断、尾部变化、摘要未知、两份 GPT 不一致或无法进入 fastboot，须单独诊断。保留证据，禁止重放请求或从文件覆盖整张 GPT，使用自定义镜像时切勿回锁引导程序。
+经授权恢复内容完整、可识别的安装时，先用 `restore-boot` 恢复原引导镜像，再用 `restore-system` 恢复所选区域的原始字节。升级后的这两步恢复至上一个 Harmattan 版本。若只改了系统分区，仅需后者。使用当前已核实的 A 属性和原始证据。维护工具（含两种恢复操作）使用本轮候选内核构建。回滚目标内核不决定这些工具的绑定内核。若候选使用显式旧版 6.16.7 成对参数 `--ams641rw KO --panel-state KO`，每个工具都使用该对参数构建，且不得传入 `--linux-739`。7.3.9 候选使用默认的已核验内核包。旧版 6.16.7 的已安装 `previous` 引导计划仍适用上文例外。恢复操作不会选槽或改成功位。若写入中断、尾部变化、摘要未知、两份 GPT 不一致或无法进入 fastboot，须单独诊断。保留证据，禁止重放请求或从文件覆盖整张 GPT，使用自定义镜像时切勿回锁引导程序。

@@ -11,6 +11,7 @@ import clock_image
 import hardware
 import image
 import layout
+import linux739
 import receiver
 import rom
 
@@ -108,7 +109,9 @@ class Candidate(unittest.TestCase):
                      'var/lib/dbus/machine-id':dict(mode='0o100644', size=33, sha256=image.sha(data)),
                      'bin/hardware':dict(mode='0o100755', sha256='9'*64),
                      'bin/xbridge':dict(mode='0o100755', sha256='7'*64)}
-            return dict(run_id=identity, hardware=self.info, entries=files)
+            return dict(run_id=identity, hardware=self.info, entries=files,
+                        kernel_release=linux739.RELEASE, kernel_sha256='a'*64,
+                        dtb_sha256='b'*64)
 
         target, tested = build('candidate'), build('trial')
         self.assertEqual(check_rom.compare_sessions(target, tested), 2)
@@ -129,6 +132,22 @@ class Candidate(unittest.TestCase):
                 check_rom.compare_sessions(target, tested | dict(entries=tested['entries'] | {name:changed}))
         with self.assertRaisesRegex(ValueError, 'program'):
             check_rom.compare_sessions(target, target)
+        # Historical manifests without a release still compare as 6.16.7 by both digests.
+        old = {key: value for key, value in target.items() if key != 'kernel_release'}
+        old_trial = {key: value for key, value in tested.items() if key != 'kernel_release'}
+        self.assertEqual(check_rom.compare_sessions(old, old_trial), 2)
+        # Missing identity fields and mismatched kernels are rejected fail-closed.
+        missing = {key: value for key, value in target.items()
+                   if key not in ('kernel_release', 'kernel_sha256', 'dtb_sha256')}
+        missing_trial = {key: value for key, value in tested.items()
+                         if key not in ('kernel_release', 'kernel_sha256', 'dtb_sha256')}
+        with self.assertRaisesRegex(ValueError, 'missing kernel identity'):
+            check_rom.compare_sessions(missing, missing_trial)
+        for other in (tested | dict(kernel_sha256='c'*64),
+                      tested | dict(kernel_release=linux739.DEFAULT)):
+            with self.subTest(other=other.get('kernel_release')), \
+                    self.assertRaisesRegex(ValueError, 'different rehearsal kernel'):
+                check_rom.compare_sessions(target, other)
 
     def test_paired_log_tied_to_survey(self):
         import json

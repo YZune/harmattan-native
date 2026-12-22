@@ -14,6 +14,7 @@ import re
 import struct
 
 from image import require, sha, file_sha
+import linux739
 import rescue
 import rom
 
@@ -210,6 +211,8 @@ def checked_context(path, action, flags):
             and candidate['hardware']['rom']['sha256'] == file_sha(paths.candidate/rom.NAME),
             'wrong resident candidate')
     diagnostic, audit, ab = check_rom.evidence(paths.survey, paths.survey_capture)
+    require(linux739.same_kernel(diagnostic, candidate),
+            'survey kernel differs from candidate')
     data = audit['boot_audit']
     upgrade = hasattr(paths, 'previous')
     expected = rescue.RESIDENT if upgrade else rescue.INITIAL
@@ -220,6 +223,7 @@ def checked_context(path, action, flags):
             and data['a']['page'] == 4096 and all(v in ('same', 'different') for v in data['firmware'].values()),
             'unsupported boot-chain inventory')
     menu = verify.check_build(paths.menu, check_shader=True)
+    require(linux739.same_kernel(menu, candidate), 'menu kernel differs from candidate')
     require(menu.get('power_check') and menu['hardware']['rom']['sha256'] == candidate['hardware']['rom']['sha256']
             and menu['entries']['usr/bin/fajita-power'] == candidate['entries']['usr/bin/fajita-power'],
             'power rehearsal did not exercise the candidate client')
@@ -230,7 +234,7 @@ def checked_context(path, action, flags):
     hardware.require_active(report['hardware'])
     profile = read_json(paths.copy/'profile.json')
     require(profile['ab'] == expected, 'backup does not match the audited slot')
-    verified = rescue.verify_backup(paths.copy, paths.backup)
+    verified = rescue.verify_backup(paths.copy, paths.backup, expected=candidate)
     for folder, meta in ((paths.survey, diagnostic), (paths.rehearsal, rehearsal), (paths.menu, menu)):
         peer = read_json(folder/'profile.json')
         paired_boot.check_target(peer, meta, panel=True)
@@ -245,7 +249,7 @@ def checked_context(path, action, flags):
     return paths, profile, plan
 
 
-def check_step(folder, action, plan, source_profile):
+def check_step(folder, action, plan, source_profile, *, expected):
     """Validate a completed step, including its single-use request and paired return."""
     import paired_boot
     import clock_image
@@ -253,6 +257,8 @@ def check_step(folder, action, plan, source_profile):
     result = read_json(folder/'receipt.json')
     build = Path(result['build'])
     meta = verify.check_build(build)
+    require(linux739.same_kernel(meta, expected),
+            'maintenance tool kernel differs from candidate')
     req, back = read_json(folder/'request.json'), read_json(folder/'return.json')
     ready = read_json(folder/'ready.json')
     tool = meta['maintenance']
@@ -284,11 +290,12 @@ def check_history(folder, plan, profile, candidate):
         # A newer boot image depends on the resident envelope. Never
         # consume the system recovery tool while boot is still installed.
         required[action] += ('boot', 'restore-boot')
+    expected = read_json(candidate/'manifest.json')
     for previous in required[action]:
-        check_step(folder/previous, previous, plan, profile)
+        check_step(folder/previous, previous, plan, profile, expected=expected)
     if action in ('boot', 'accept-a'):
         import desktop_boot
-        meta = read_json(candidate/'manifest.json')
+        meta = expected
         desktop_boot.check_payload(candidate, plan, meta)
         desktop_boot.check_return(folder, 'trial', profile, plan, meta)
         require(not any((folder/name).exists() for name in ('restore-boot', 'restore-system')),
@@ -348,7 +355,8 @@ def perform(paths, source_profile, plan, folder, build, fastboot):
     tool = meta['maintenance']
     require(plan == tool['plan'] and file_sha(rescue.private_file(build/'one-use.key', 32)) == tool['key'],
             'unpaired operation or one-use key')
-    require(meta['kernel_sha256'] == read_json(paths.candidate/'manifest.json')['kernel_sha256'] and
+    candidate_meta = read_json(paths.candidate/'manifest.json')
+    require(linux739.same_kernel(meta, candidate_meta) and
             verify.compare_retail(meta, paths.rootfs) > 0, 'maintenance inputs did not match')
     profile = {k: source_profile[k] for k in ('model', 'serial_sha256', 'panel_usb_id')}
     profile.update(ab=expected_ab(plan), maintenance=tool['key'], image_sha256=meta['sha256'],
@@ -375,7 +383,7 @@ def perform(paths, source_profile, plan, folder, build, fastboot):
     require(service.complete, 'no verified service result')
     record(out/'receipt.json', dict(build=str(build), digest=sha(encode(plan)), stage=plan['action'],
                                    status='verified', run_id=meta['run_id']))
-    check_step(out, plan['action'], plan, profile)
+    check_step(out, plan['action'], plan, profile, expected=candidate_meta)
     print('Verified', plan['action'], 'on device, paired return after', elapsed, 's', flush=True)
 
 

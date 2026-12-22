@@ -2,7 +2,13 @@
 
 [简体中文](linux739.zh-CN.md) · [Offline build](README.md#offline-build) · [Input lock](inputs.json)
 
-**Experimental RAM build. The original desktop runs. L4 acceptance is incomplete.** The default and the installed system stay on the 6.16.7 path. Only an explicit `--linux-739 DIR` selects the new kernel, DTB and matching modules. This option requires the paired offline PR1.3 desktop. It excludes standalone and installation targets, storage tests, wireless and modem tests, USB networking and alternate panel or kernel modules. A power rehearsal can only receive its system package over USB.
+**Linux 7.3.9 is the default for new offline builds.** Selecting it leaves the installed 6.16.7 system and its recovery records intact.
+
+The default covers the paired PR1.3 desktop, named RAM replays, Power and USB ROM rehearsals, read-only storage surveys and boot audits with optional `--userdata-check`, one-use rescue copies and `--install-plan` tools. A `--resident --standalone-a` candidate can target either `system_b` bank and use the paired Mac companion and MyDocs.
+
+The [completed RAM L4 checks](gles.md) cover the offline replays and the separate Power rehearsal. Storage surveys, rescue copies, maintenance operations and the resident upgrade each require their own device checks.
+
+The build selects the verified 7.3.9 bundle in order from `--linux-739 DIR`, `HARMATTAN_LINUX_739` and `PACKAGES/linux-739`. The manifest records only the source category (`argument`, `environment` or `packages`) and no private path. A missing or incomplete bundle stops the build early with an actionable error. The build does not fall back to another kernel. The historical 6.16.7 kernel is available only with the explicit legacy pair `--ams641rw KO --panel-state KO` and no `--linux-739`. Historical manifests without a kernel release and the original package lock default to 6.16.7. 7.3.9 forbids wireless, modem, USB-network, embedded, hot-kernel, live-session, alternate panel and other unapproved diagnostics, and it also rejects mixed legacy flags. Both the 7.3.9 build and manifest reject `--hot-time`. The userspace clock-adapter trial remains only on the explicit legacy 6.16.7 kernel pair with `--probe launch --hot-time` and trace version 1. 7.3.9 uses trace version 2 and does not add or extend that ARM32 clock trial protocol. Keep this clock-adapter trial separate from hot-kernel testing.
 
 ## Reproduce offline
 
@@ -20,6 +26,8 @@ P=ports/fajita
 python3.12 -B "$P/build_linux739.py" --inputs "$LINUX_INPUTS" \
   --kernel-apk "$D/packages/kernel.apk" --old-source "$SDM_SOURCE" \
   --make "$GNUMAKE" --native "$NATIVE_SDK" --llvm "$LLVM_BIN" --out "$D/k739"
+# Either pass --linux-739 "$D/k739/bundle" here, set HARMATTAN_LINUX_739, or
+# place the verified bundle in "$D/packages/linux-739".
 python3.12 -B "$P/build.py" --linux-739 "$D/k739/bundle" \
   --rootfs "$D/retail/retail-rootfs.ext4" --packages "$D/packages" --hardware "$D/hw-cache" \
   --power-context "$D/headers" --touch-context "$D/headers" \
@@ -32,6 +40,12 @@ The [builder](build_linux739.py) keeps ARM32 compatibility, 4 KiB pages, the AMS
 
 The RAM configuration enables `TASK_DELAY_ACCT` to retain `SCHED_INFO` without KVM. The builder checks the resulting configuration. This lets `--threads` read per-thread runtime, run queue delay and timeslice counts from `schedstat`.
 
+## Storage survey and rescue entry
+
+The ordinary 7.3.9 storage survey uses the paired original desktop with `--mcompositor PREFIX --storage-survey --boot-audit`, optionally with `--userdata-check`. The original desktop is required because 7.3.9 keeps one desktop session (`cc43167`). `windows.h` is only the X11 observer, and `bridge.c` waits for Home before its first presented frame. A dedicated `--rescue-copy` 7.3.9 build also requires `--storage-survey --boot-audit` and must not pass `--mcompositor`. `--install-plan` is a separate maintenance build. Both the builder and the manifest verifier reject any other non-desktop survey, including a rescue manifest with its `rescue_copy` marker removed.
+
+A trial non-desktop 7.3.9 survey without the desktop and without `--rescue-copy` failed early at 37 seconds. The storage survey reported `STORAGE count=14`, the boot audit ran and audio loaded 32 modules, but the X11 observer made 749 image reads with zero presentations, Home timed out and the bridge ended with `status=11`. Keep that report as a failed non-desktop trial. It is not acceptance evidence and does not lower any existing threshold. Use the original desktop survey instead.
+
 ## Sensors, audio and CPU wakeups
 
 The original InputDevAdaptor reads the accelerometer at `eventN` and controls its sampling interval at `inputN/poll`. Both indices must match and must be below 16. With the audio modules loaded first, some runs showed a running SLPI but no sensor clients, followed by a landscape User Guide. Load the accelerometer before ASoC can allocate jack devices. Start the readers at the usual point after the DSP services are available. Verify the module order and the matching sysfs and evdev numbers, then require the original SSC, Qt and ContextKit checks.
@@ -40,7 +54,7 @@ The first build with a registered sound card reported a broken PCM pipe during s
 
 [Q6ASM now requires 10 ms alignment](https://cos.googlesource.com/third_party/kernel/%2B/5e50bbab20757668e8f63459d237c39fe5cc5054). A request for 1,024 frames per period produced 1,440 frames on the phone. With eight periods ALSA reported 11,520 available frames. After the first 1,024-frame write it reported 10,496 free frames, a hardware pointer of zero and an underrun. The [speaker driver](speaker.h) requests 960 frames per period and checks that the prepared ring holds 7,680 frames. It pads only the tail after playback so the DSP can consume the final period. PulseAudio and the replay counters keep their 1,024-frame blocks. Check both hardware and application pointers as well as the original progress, drain and interruption tests.
 
-Keep ADSP, SLPI and CDSP firmware names under `qcom/sdm845/oneplus6/`. The pinned [pd-mapper 1.0](https://github.com/linux-msm/pd-mapper/blob/v1.0/pd-mapper.c#L220-L260) scans the parent directories of all registered remote processors for service descriptions. Even the CDSP name matters when the RAM package carries no CDSP firmware. The build checks all three remoteproc nodes by path, compatible, ancestor-aware status and firmware-name in the compiled DTB. It also checks the real ELF `.modinfo` dependencies and locked load groups in the explicit `common -> sensors -> audio` order. Selected in-kernel modules use the Kconfig option that builds them; external `fajita_*` drivers are exempt from Kconfig mapping. The `soundwire-bus` and `snd-soc-wcd-common` modules must precede `snd-soc-wcd934x`. Disabled IPA, MSS and Bluetooth nodes are still checked for compatible and disabled status, including ancestors. Their optional `firmware-name` path changes appear only in `fdt.py diff`; when present the property is still validated as an FDT string list. The package and DTB digest locks remain independent checks. These checks validate selected board constraints, not every peripheral. Verify the sound card, mixer, original PulseAudio peer, amplifier status and PCM progress separately.
+Keep ADSP, SLPI and CDSP firmware names under `qcom/sdm845/oneplus6/`. The pinned [pd-mapper 1.0](https://github.com/linux-msm/pd-mapper/blob/v1.0/pd-mapper.c#L220-L260) scans the parent directories of all registered remote processors for service descriptions. Even the CDSP name matters when the RAM package carries no CDSP firmware. The build checks all three remoteproc nodes by path, compatible, ancestor-aware status and firmware-name in the compiled DTB. It also checks the real ELF `.modinfo` dependencies and locked desktop load groups in the explicit `common -> sensors -> audio` order. Selected in-kernel modules use the Kconfig option that builds them; external `fajita_*` drivers are exempt from Kconfig mapping. The `soundwire-bus` and `snd-soc-wcd-common` modules must precede `snd-soc-wcd934x`. Disabled IPA, MSS and Bluetooth nodes are still checked for compatible and disabled status, including ancestors. Their optional `firmware-name` path changes appear only in `fdt.py diff`; when present the property is still validated as an FDT string list. The package and DTB digest locks remain independent checks. These checks validate selected board constraints, not every peripheral. Verify the sound card, mixer, original PulseAudio peer, amplifier status and PCM progress separately.
 
 In paired desktop diagnostics, the 7.3.9 menu governor took 1,288 ms from the first keyboard map to the settled image. A temporary 200 μs CPU wake latency request reduced this to 536 ms. The request closed after ten seconds. The regular build uses the TEO governor to account for short wake intervals. It keeps deep idle states, CPU frequencies and thermal controls available. The regular build has no diagnostic latency request or IME affinity rule.
 

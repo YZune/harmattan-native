@@ -329,7 +329,8 @@ class Hardware(unittest.TestCase):
         from types import SimpleNamespace
         options = dict(self_contained=rom.MIN_SEED, usb_network=False, hardware=True, keyboard=True, system_ui=True,
                        wifi=False, organiser=False, storage_survey=False, acoustic_check=False,
-                       rehearse_rom=False, standalone_b=None, panel_usb=None, diagnostic_usb=None)
+                       rehearse_rom=False, standalone_b=None, panel_usb=None, diagnostic_usb=None,
+                       ams641rw=Path('ams.ko'), panel_state=Path('state.ko'))
         for name, value in options.items():
             change = not value if name != 'self_contained' else rom.MAX_SEED+1
             with self.subTest(name=name), self.assertRaises(ValueError):
@@ -501,7 +502,8 @@ class Hardware(unittest.TestCase):
         kernel = json.loads((SRC/'inputs.json').read_text())['vmlinuz']
         self.assertEqual(kernel, hw.CRASHDUMP_KERNEL)
         with self.assertRaisesRegex(ValueError, 'CrashDump'):
-            build.create(SimpleNamespace(wifi=True, standalone_b=rom.MIN_SEED, self_contained=None))
+            build.create(SimpleNamespace(wifi=True, standalone_b=rom.MIN_SEED, self_contained=None,
+                                         ams641rw=Path('ams.ko'), panel_state=Path('state.ko')))
         bare = dict(kernel_sha256=kernel)
         self.assertFalse(hw.radio_hold(bare))
         self.assertFalse(hw.radio_hold(bare | dict(hardware=dict(wifi=False))))

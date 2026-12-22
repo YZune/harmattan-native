@@ -1,10 +1,384 @@
-"""Select the additional pinned SDM845 kernel only for paired offline RAM boots."""
+"""Select the default pinned SDM845 development kernel and check its modes."""
+import os
+from pathlib import Path
 import re
 
 from image import require
 
 RELEASE = '7.3.9-sdm845'
 DEFAULT = '6.16.7-sdm845'
+BUNDLE_ENV = 'HARMATTAN_LINUX_739'
+BUNDLE_FILES = ('kernel.tar', 'fajita_ams641rw.ko', 'fajita_panel_state.ko',
+                'fajita_vibra.ko', 'fajita_apds.ko', 'fajita_accel.ko')
+BASE_INFO = frozenset(('sha256', 'bytes', 'wifi', 'seconds'))
+DESKTOP_INFO = BASE_INFO | frozenset(('retail_ui', 'desktop', 'mcompositor'))
+ALLOWED_META = frozenset((
+    'run_id', 'usb_id', 'mode', 'keyboard', 'service_mapper', 'composite', 'shell_views',
+    'app_cycle', 'display_cycle', 'display_recovery', 'ams641rw', 'display_recommit',
+    'panel_state', 'system_ui', 'organiser', 'calendar_setup', 'chinese', 'single_pointer',
+    'compression', 'process_owners', 'power_context', 'touch_context', 'heartbeat',
+    'qt_im_switcher', 'wait_on_usb', 'kernel_power', 'charge_to', 'bytes', 'sha256',
+    'kernel_sha256', 'dtb_sha256', 'retail_sha256', 'sources', 'checked', 'entries',
+    'hardware', 'frame_slots', 'system_files', 'page_flip', 'card_cache', 'card_filter',
+    'card_worker', 'maintenance', 'mydocs', 'rescue_copy', 'parallel_xz',
+    'panel_driver', 'panel_cycle', 'live_session', 'driver_cycle', 'companion',
+    'companion_touch', 'companion_id', 'module_trials', 'trace_version', 'feedback_test',
+    'feedback', 'retina', 'probe', 'gles_reference', 'appgl_pixels', 'appgl_images',
+    'appgl_uniforms', 'appgl_bindings', 'appgl_protocol', 'appgl_ownership',
+    'desktop_check', 'apps_check', 'motion_check', 'power_check', 'performance', 'threads',
+    'workload', 'crash_review_utc', 'kernel_release', 'kernel_source',
+))
+DESKTOP_ONLY = frozenset((
+    'desktop_check', 'apps_check', 'motion_check', 'power_check', 'performance', 'threads',
+    'workload', 'trace_version', 'probe', 'retina', 'feedback', 'feedback_test', 'companion',
+    'companion_touch', 'companion_id', 'mydocs', 'system_files', 'page_flip',
+    'card_cache', 'card_filter', 'card_worker', 'gles_reference', 'appgl_pixels',
+    'appgl_images', 'appgl_uniforms', 'appgl_bindings', 'appgl_protocol', 'appgl_ownership',
+))
+FORBIDDEN_INFO = frozenset((
+    'modem_check', 'host_recheck', 'manual_wifi', 'modem_ipa', 'wifi_scan_only',
+    'scan_recheck', 'wifi_connection_only', 'station_events', 'wifi_driver_only',
+    'usb_network', 'embedded', 'acoustic_check',
+))
+FORBIDDEN_META = frozenset((
+    'module_trials', 'live_session', 'panel_driver', 'crash_review_utc',
+    'panel_cycle', 'driver_cycle',
+))
+REPLAY_META = frozenset((
+    'desktop_check', 'apps_check', 'motion_check', 'power_check', 'retina', 'trace_version',
+    'probe', 'performance', 'threads', 'workload', 'feedback_test',
+))
+NON_DESKTOP_OPTIONS = frozenset((
+    'ui_check', 'probe', 'desktop_check', 'apps_check', 'motion_check', 'power_check',
+    'performance', 'threads', 'workload', 'feedback_test', 'feedback', 'retina',
+    'companion', 'companion_pair', 'mydocs_from', 'system_bank', 'trace_version',
+    'page_flip', 'card_cache', 'card_filter', 'card_worker', 'gles_reference', 'compare_gles',
+    'app_cycle', 'shell_views', 'wait_on_usb', 'kernel_power', 'replay_739',
+))
+HOT_TIME_HINT = ('7.3.9 rejects --hot-time; --probe launch --hot-time is only for the legacy '
+                 '6.16.7 kernel with both --ams641rw and --panel-state')
+
+
+def release_of(meta):
+    """Unmarked historical manifests and the original package lock mean 6.16.7."""
+    if 'kernel_release' not in meta:
+        return DEFAULT
+    release = meta['kernel_release']
+    require(release in (DEFAULT, RELEASE), 'unrecognized kernel release')
+    return release
+
+
+def kernel_identity(meta):
+    release = release_of(meta)
+    require(all(isinstance(meta.get(key), str) and re.fullmatch('[0-9a-f]{64}', meta[key])
+                for key in ('kernel_sha256', 'dtb_sha256')), 'missing kernel identity')
+    return release, meta['kernel_sha256'], meta['dtb_sha256']
+
+
+def same_kernel(first, second):
+    return kernel_identity(first) == kernel_identity(second)
+
+
+def validate_bundle(path):
+    require(path is not None,
+            f'missing 7.3.9 kernel bundle; pass --linux-739 DIR, put the verified '
+            f'bundle in PACKAGES/linux-739, or set {BUNDLE_ENV}. Build it with build_linux739.py')
+    path = Path(path)
+    require(path.is_dir(),
+            f'missing 7.3.9 kernel bundle {path}; pass --linux-739 DIR, put the verified '
+            f'bundle in PACKAGES/linux-739, or set {BUNDLE_ENV}. Build it with build_linux739.py')
+    missing = [name for name in BUNDLE_FILES if not (path/name).is_file()]
+    require(not missing,
+            f'incomplete 7.3.9 kernel bundle {path}: missing {", ".join(missing)}; '
+            'rebuild it with build_linux739.py or pass the verified bundle')
+    return path
+
+
+def _default_bundle(args):
+    configured = os.environ.get(BUNDLE_ENV)
+    if configured:
+        return validate_bundle(configured), 'environment'
+    packages = getattr(args, 'packages', None)
+    require(packages is not None,
+            'missing 7.3.9 kernel bundle; pass --linux-739 DIR, place the verified bundle in '
+            f'PACKAGES/linux-739, or set {BUNDLE_ENV}. Build it with build_linux739.py')
+    return validate_bundle(Path(packages)/'linux-739'), 'packages'
+
+
+def resolve(args):
+    """Select 7.3.9 by default, or the explicit paired legacy 6.16.7 inputs."""
+    explicit = getattr(args, 'linux_739', None)
+    ams = getattr(args, 'ams641rw', None)
+    state = getattr(args, 'panel_state', None)
+    current = getattr(args, 'kernel_release', None)
+    if explicit is not None:
+        require(not getattr(args, 'hot_time', None), HOT_TIME_HINT)
+        require(ams is None and state is None,
+                'do not mix --linux-739 with legacy --ams641rw/--panel-state')
+        require(current in (None, RELEASE), 'mixed kernel selection')
+        path = validate_bundle(explicit)
+        source = getattr(args, 'linux_739_source', None) or 'argument'
+    elif ams is not None or state is not None:
+        require(ams is not None and state is not None,
+                'explicit 6.16.7 selection needs both --ams641rw and --panel-state; '
+                'omit the legacy pair to build the default 7.3.9 kernel')
+        require(current in (None, DEFAULT), 'mixed kernel selection')
+        args.linux_739 = None
+        args.linux_739_source = None
+        args.kernel_release = DEFAULT
+        return DEFAULT
+    else:
+        require(not getattr(args, 'hot_time', None), HOT_TIME_HINT)
+        if current == DEFAULT:
+            require(False,
+                    'explicit 6.16.7 selection needs both --ams641rw and --panel-state; '
+                    'omit the legacy pair to build the default 7.3.9 kernel')
+        require(current in (None, RELEASE), 'unrecognized kernel release')
+        path, source = _default_bundle(args)
+        source = getattr(args, 'linux_739_source', None) or source
+    args.linux_739 = path
+    args.linux_739_source = source
+    args.kernel_release = RELEASE
+    return RELEASE
+
+
+def _check_build_args(args):
+    """Reject forbidden 7.3.9 build mixes before creating an output directory."""
+    def get(name, default=None):
+        return getattr(args, name, default)
+
+    require(get('standalone_b') is None and get('self_contained') is None and
+            get('diagnostic_usb') is None, 'retired desktop target')
+    require(not any(get(key) for key in (
+        'wifi', 'wifi_scan_check', 'wlan_driver_check', 'wifi_connection_check',
+        'usb_network', 'modem_check', 'acoustic_check', 'hot_kernel',
+        'hot_display', 'panel_driver', 'panel_cycle', 'driver_cycle', 'transport_owner',
+        'live_session', 'crash_review')),
+        '7.3.9 forbids radio, hot-kernel, live and unapproved diagnostics')
+    require(get('hardware'), '7.3.9 requires the paired hardware pack')
+    retail = bool(get('mcompositor'))
+    resident = bool(get('resident'))
+    standalone = get('standalone_a') is not None
+    survey = bool(get('storage_survey'))
+    install = get('install_plan') is not None
+    rescue = bool(get('rescue_copy'))
+    audit = bool(get('boot_audit'))
+    data_check = bool(get('userdata_check'))
+    rehearse = bool(get('rehearse_rom'))
+    seconds = 120 if get('session_seconds') is None else get('session_seconds')
+    require(bool(get('panel_usb')) or standalone,
+            '7.3.9 requires a paired panel or resident candidate')
+    require(not get('companion_pair') or standalone,
+            '--companion-pair requires a standalone companion candidate')
+
+    def reject_extra(message, keys=NON_DESKTOP_OPTIONS):
+        require(not any(get(key) for key in keys), message)
+
+    if standalone:
+        require(retail and resident and not get('panel_usb') and not rehearse and
+                not survey and not audit and not data_check and not install and not rescue and
+                (get('companion_pair') is not None) == bool(get('companion')) and
+                (not get('mydocs_from') or (get('companion') and get('companion_pair'))) and
+                not any(get(key) for key in (
+                    'ui_check', 'probe', 'desktop_check', 'apps_check', 'motion_check',
+                    'power_check', 'performance', 'threads', 'feedback_test', 'retina',
+                    'replay_739')),
+                '7.3.9 standalone candidate requires an isolated resident desktop build')
+        return
+    if install:
+        require(not retail and not survey and not audit and not data_check and not rescue and
+                not rehearse and not resident and seconds == 120,
+                '7.3.9 maintenance requires a dedicated offline paired panel build')
+        reject_extra('7.3.9 maintenance requires a dedicated offline paired panel build')
+        return
+    if rescue:
+        require(not retail and survey and audit and not data_check and not rehearse and
+                not resident and seconds == 120,
+                '7.3.9 rescue copy requires a dedicated storage survey and boot audit')
+        reject_extra('7.3.9 rescue copy requires a dedicated storage survey and boot audit')
+        return
+    if survey:
+        require(seconds == 120 and not rehearse,
+                '7.3.9 storage survey requires a dedicated 120 second build')
+        if retail:
+            require(audit and not resident,
+                    '7.3.9 desktop storage survey requires its dedicated boot audit')
+            reject_extra('7.3.9 desktop storage survey requires its dedicated boot audit')
+        else:
+            require(False,
+                    '7.3.9 non-desktop storage survey requires --rescue-copy and --boot-audit; '
+                    'use --mcompositor PREFIX --storage-survey --boot-audit for the ordinary survey')
+        return
+    if not retail:
+        require(False, '7.3.9 requires --mcompositor PREFIX, a rescue copy or maintenance build')
+    require(not audit and not data_check,
+            '7.3.9 userdata check requires --storage-survey --boot-audit')
+    require(not resident or rehearse,
+            '7.3.9 resident rehearsal requires --rehearse-rom and a paired panel build')
+    require(not get('power_check') or (resident and not standalone and rehearse),
+            '7.3.9 power check requires a paired resident rehearsal')
+    require(not get('mydocs_from'),
+            '7.3.9 MyDocs requires a paired standalone companion candidate')
+
+
+def check_mode(meta, pins):
+    """Apply the same release and strict 7.3.9 whitelist on both sides of the image."""
+    release = release_of(meta)
+    if release == DEFAULT:
+        require(meta.get('kernel_sha256') != pins['vmlinuz'], 'missing 7.3.9 release')
+        if 'dtb_sha256' in meta:
+            require(meta['dtb_sha256'] != pins['panel_dtb'], 'missing 7.3.9 release')
+        return
+    require('hot_time' not in meta, HOT_TIME_HINT)
+    require(set(meta) <= ALLOWED_META, 'unexpected 7.3.9 manifest fields')
+    info = meta.get('hardware')
+    require(isinstance(info, dict), '7.3.9 requires the paired hardware pack')
+    require(meta.get('kernel_release') == RELEASE and meta.get('kernel_sha256') == pins['vmlinuz']
+            and meta.get('dtb_sha256') == pins['panel_dtb'] and meta.get('panel_state') is True
+            and meta.get('ams641rw') is True, 'wrong 7.3.9 kernel or board inputs')
+    for key in ('desktop_check', 'apps_check', 'motion_check', 'power_check', 'retina',
+                'performance', 'threads', 'workload', 'feedback', 'feedback_test'):
+        if key in meta:
+            require(meta[key] is True, 'invalid 7.3.9 boolean option '+key)
+    require(not any(k in meta for k in FORBIDDEN_META),
+            '7.3.9 rejects hot-kernel, live, crash and alternate panel diagnostics')
+    require(not any(meta.get(key) is True for key in
+                    ('app_cycle', 'shell_views', 'wait_on_usb', 'kernel_power')),
+            'unexpected 7.3.9 session options')
+    if 'kernel_source' in meta:
+        require(meta['kernel_source'] in ('argument', 'environment', 'packages'),
+                'invalid 7.3.9 selection source')
+    require(not any(k in info for k in FORBIDDEN_INFO),
+            '7.3.9 forbids radio, USB network, microphone and embedded modes')
+    require(info.get('wifi') is False, '7.3.9 offline builds must disable wireless')
+    mode = meta.get('mode')
+    require(mode in ('panel', 'ui-check', 'standalone'), '7.3.9 requires a paired RAM or standalone mode')
+    standalone = mode == 'standalone'
+    if standalone:
+        require(meta.get('usb_id') is None, '7.3.9 standalone image cannot have a USB id')
+    else:
+        require(bool(meta.get('usb_id')), '7.3.9 panel image requires a paired USB id')
+    require(('companion_touch' in meta) == ('companion' in meta),
+            'unpaired 7.3.9 companion channel')
+    companion = 'companion' in meta
+    if companion:
+        require(meta.get('companion_touch') is True and isinstance(meta.get('companion'), str)
+                and re.fullmatch('[0-9a-f]{64}', meta['companion']),
+                'invalid 7.3.9 companion channel')
+    if standalone:
+        require(('companion_id' in meta) == companion, 'unexpected 7.3.9 companion identity')
+        if companion:
+            require(isinstance(meta.get('companion_id'), str) and
+                    re.fullmatch('HT6[A-F0-9]{10}', meta['companion_id']),
+                    'invalid 7.3.9 companion identity')
+    else:
+        require('companion_id' not in meta, 'unexpected 7.3.9 companion identity')
+    desktop = info.get('desktop') is True
+    if 'desktop' in info:
+        require(desktop, 'invalid 7.3.9 desktop field')
+    if desktop:
+        require(meta.get('usb_id') is None or mode in ('panel', 'ui-check'), 'invalid desktop mode')
+        require(info.get('mcompositor') is True and info.get('retail_ui') is True,
+                '7.3.9 desktop requires the original compositor and retail UI')
+        require('maintenance' not in meta and 'rescue_copy' not in meta,
+                '7.3.9 desktop cannot be a maintenance or rescue tool')
+        allowed = DESKTOP_INFO
+        if 'storage_survey' in info:
+            require(mode == 'panel' and not standalone and info.get('storage_survey') is True
+                    and info.get('boot_audit') is True and info.get('seconds') == 120
+                    and 'resident' not in info
+                    and 'rom' not in info and not (set(meta) & {
+                        'companion', 'companion_touch', 'companion_id', 'mydocs'})
+                    and not (set(meta) & (REPLAY_META - {'feedback_test'}))
+                    and 'feedback' not in meta and not meta.get('feedback_test'),
+                    '7.3.9 desktop storage survey requires its dedicated boot audit')
+            require('userdata_check' not in info or info.get('userdata_check') is True,
+                    'invalid 7.3.9 userdata check')
+            require('startup_muted' not in info or info.get('startup_muted') is True,
+                    'invalid 7.3.9 startup mute')
+            allowed |= {'storage_survey', 'boot_audit', 'userdata_check', 'startup_muted'}
+            require(set(info) <= allowed, 'unexpected 7.3.9 storage survey fields')
+            return
+        require(not any(k in info for k in ('storage_survey', 'boot_audit', 'userdata_check')),
+                'unexpected 7.3.9 desktop survey field')
+        if standalone:
+            require(info.get('resident') is True, '7.3.9 standalone image requires resident mode')
+        if 'resident' in info:
+            require(info['resident'] is True, 'invalid 7.3.9 resident field')
+        resident = info.get('resident') is True
+        if resident:
+            rom = info.get('rom')
+            require(isinstance(rom, dict) and rom.get('source') ==
+                    ('partition' if standalone else 'usb'), '7.3.9 resident requires its ROM source')
+            allowed |= {'resident', 'rom'}
+            require('startup_muted' not in info, 'unexpected 7.3.9 startup mute')
+        else:
+            require('rom' not in info, 'unexpected 7.3.9 ROM payload')
+            if 'startup_muted' in info:
+                require(info['startup_muted'] is True, 'unexpected 7.3.9 startup mute')
+                allowed |= {'startup_muted'}
+        if standalone:
+            require(resident and 'storage_survey' not in info and 'boot_audit' not in info and
+                    'userdata_check' not in info, 'unexpected 7.3.9 standalone survey field')
+            require(not (set(meta) & (REPLAY_META | {'power_check'})),
+                    'unexpected 7.3.9 standalone replay option')
+            if 'mydocs' in meta:
+                require(companion and 'companion_id' in meta, '7.3.9 MyDocs requires a paired companion')
+        else:
+            require('mydocs' not in meta, '7.3.9 MyDocs requires the standalone candidate')
+            if resident:
+                require(mode in ('panel', 'ui-check'), 'invalid 7.3.9 resident mode')
+                if mode == 'ui-check':
+                    require(meta.get('power_check') is True and not companion,
+                            '7.3.9 resident replay requires the power check')
+                    require(not (set(meta) & (REPLAY_META - {'power_check', 'feedback'})),
+                            '7.3.9 power rehearsal cannot mix other replays')
+                else:
+                    require(not (set(meta) & (REPLAY_META | {'power_check'})),
+                            'unexpected 7.3.9 rehearsal replay option')
+            else:
+                require('rom' not in info and meta.get('power_check') is not True,
+                        '7.3.9 power check requires its resident rehearsal')
+                require(not companion or mode == 'panel', '7.3.9 companion requires the interactive desktop')
+                require('feedback_test' not in meta or mode == 'panel',
+                        '7.3.9 manual haptics test requires the interactive panel')
+                require('retina' not in meta or mode in ('panel', 'ui-check'),
+                        'invalid 7.3.9 retina mode')
+        require(set(info) <= allowed, 'unexpected 7.3.9 desktop hardware fields')
+        require(sum(key in meta for key in ('desktop_check', 'apps_check', 'motion_check',
+                                           'probe')) <= 1, 'mixed 7.3.9 replay selectors')
+        if 'trace_version' in meta:
+            require(meta['trace_version'] == 2, 'unexpected 7.3.9 UI trace version')
+        if 'probe' in meta:
+            import retail_ui
+            require(meta['probe'] in retail_ui.PROBES, 'invalid 7.3.9 probe')
+        return
+
+    # Dedicated non-desktop hardware: rescue copy or maintenance only.
+    require('desktop' not in info and 'mcompositor' not in info and 'retail_ui' not in info and
+            'resident' not in info and 'rom' not in info and 'startup_muted' not in info,
+            'unexpected 7.3.9 non-desktop hardware mode')
+    require(mode == 'panel' and meta.get('usb_id'), '7.3.9 non-desktop image requires a paired panel')
+    require(not (set(meta) & DESKTOP_ONLY), 'unexpected 7.3.9 non-desktop diagnostics')
+    require(not (set(meta) & {'companion', 'companion_touch', 'companion_id', 'mydocs'}),
+            'unexpected 7.3.9 non-desktop companion or MyDocs')
+    require(info.get('seconds') == 120, '7.3.9 non-desktop image requires 120 seconds')
+    if 'maintenance' in meta:
+        require(isinstance(meta['maintenance'], dict) and 'rescue_copy' not in meta and
+                set(info) <= BASE_INFO and
+                not (set(info) & {'storage_survey', 'boot_audit', 'userdata_check'}),
+                '7.3.9 maintenance requires its dedicated radio-free pack')
+        return
+    if 'rescue_copy' in meta:
+        require(isinstance(meta['rescue_copy'], str) and
+                re.fullmatch('[0-9a-f]{64}', meta['rescue_copy']) and
+                info.get('storage_survey') is True and info.get('boot_audit') is True and
+                'userdata_check' not in info and set(info) <= BASE_INFO | {'storage_survey', 'boot_audit'},
+                '7.3.9 rescue copy requires its dedicated storage survey and boot audit')
+        return
+    require(False,
+            '7.3.9 non-desktop storage survey requires the rescue_copy marker and boot audit; '
+            'the ordinary survey requires --mcompositor PREFIX')
 
 
 def select(lock):
@@ -33,45 +407,29 @@ def select(lock):
 
 
 def configure(args, lock):
+    """Apply one resolved kernel selection and check old/new consistency."""
+    release = resolve(args)
     path = getattr(args, 'linux_739', None)
-    if path is None:
-        return
-    require(args.panel_usb and args.mcompositor and args.hardware and
-        (not getattr(args, 'resident', False) or getattr(args, 'rehearse_rom', False)) and not any(
-        getattr(args, key, None) for key in (
-            'standalone_a', 'standalone_b', 'self_contained', 'install_plan', 'storage_survey',
-            'boot_audit', 'userdata_check', 'mydocs_from', 'rescue_copy', 'companion_pair',
-            'wifi', 'wifi_scan_check', 'wlan_driver_check', 'wifi_connection_check', 'usb_network',
-            'modem_check', 'live_session', 'hot_kernel', 'hot_display', 'panel_driver',
-            'ams641rw', 'panel_state', 'crash_review', 'acoustic_check')),
-        '7.3.9 requires the paired offline RAM desktop and its own drivers')
-    args.ams641rw = path/'fajita_ams641rw.ko'
-    args.panel_state = path/'fajita_panel_state.ko'
-    select(lock)
-
-
-def check_mode(meta, pins):
-    """Apply the same release and RAM restrictions on both sides of the image."""
-    if 'kernel_release' not in meta:
-        require(meta['kernel_sha256'] != pins['vmlinuz'], 'missing 7.3.9 release')
-        return
-    info = meta.get('hardware') or {}
-    require(meta['kernel_release'] == RELEASE and meta['kernel_sha256'] == pins['vmlinuz']
-            and meta['dtb_sha256'] == pins['panel_dtb'] and meta.get('panel_state')
-            and meta['mode'] in ('panel', 'ui-check') and meta['usb_id'] and meta.get('ams641rw')
-            and info.get('desktop') and info.get('mcompositor') and info.get('wifi') is False
-            and not {'storage_survey', 'boot_audit', 'userdata_check', 'modem_check', 'usb_network',
-                     'embedded', 'acoustic_check'}.intersection(info)
-            and not {'maintenance', 'mydocs', 'rescue_copy', 'module_trials', 'live_session', 'panel_driver',
-                     'crash_review_utc'}.intersection(meta)
-            and bool(info.get('resident')) == ('rom' in info)
-            and ('rom' not in info or info['rom'].get('source') == 'usb'),
-            '7.3.9 requires the paired offline RAM desktop')
+    ams = getattr(args, 'ams641rw', None)
+    state = getattr(args, 'panel_state', None)
+    if release == RELEASE:
+        require(isinstance(path, Path) and ams is None and state is None,
+                'do not mix --linux-739 with legacy --ams641rw/--panel-state')
+        _check_build_args(args)
+        args.ams641rw = path/'fajita_ams641rw.ko'
+        args.panel_state = path/'fajita_panel_state.ko'
+        select(lock)
+    else:
+        require(ams is not None and state is not None and path is None and
+                getattr(args, 'linux_739_source', None) is None,
+                'explicit 6.16.7 selection needs both --ams641rw and --panel-state')
+    return release
 
 
 def verify(meta, lock):
+    release = release_of(meta)
     check_mode(meta, lock['linux739'])
-    if 'kernel_release' in meta:
+    if release == RELEASE:
         select(lock)
 
 
@@ -172,6 +530,5 @@ def check_playback(text):
 
 
 def banner(meta):
-    release = meta.get('kernel_release', DEFAULT)
-    require(release in (DEFAULT, RELEASE), 'unrecognized kernel release')
+    release = release_of(meta)
     return f'OnePlus 6T | Linux {release} aarch64 | page=4096'

@@ -99,7 +99,8 @@ class Motion(unittest.TestCase):
     def test_reject_mixed_builds_before_creating_an_image(self):
         options = dict(self_contained=None, hardware=True, retail_ui=True, wifi=False, panel_usb=True, diagnostic_usb=None,
                        mcompositor=Path('prefix'), motion_check=True, chinese=True, session_seconds=150,
-                       ams641rw=True, organiser=True, keyboard=True, system_ui=True, storage_survey=False,
+                       ams641rw=Path('ams.ko'), panel_state=Path('state.ko'),
+                       organiser=True, keyboard=True, system_ui=True, storage_survey=False,
                        acoustic_check=False, usb_network=False, rehearse_rom=False, standalone_b=None)
         for bad in (dict(mcompositor=None), dict(performance=True), dict(threads=True), dict(resident=True),
                     dict(panel_usb=None), dict(usb_network=True), dict(modem_check='host'),
@@ -109,7 +110,8 @@ class Motion(unittest.TestCase):
 
     def test_no_desktop_target_can_omit_the_original_manager(self):
         defaults = dict(wifi=False, storage_survey=False, acoustic_check=False, usb_network=False,
-                        hardware=True, panel_usb=True, rehearse_rom=False)
+                        hardware=True, panel_usb=True, rehearse_rom=False,
+                        ams641rw=Path('ams.ko'), panel_state=Path('state.ko'))
         for mode in ({}, dict(desktop_check=True), dict(threads=True), dict(apps_check=True),
                      dict(resident=True, standalone_a=1500000000), dict(resident=True, rehearse_rom=True)):
             with self.subTest(mode=mode), self.assertRaisesRegex(ValueError, '--mcompositor'):

@@ -43,7 +43,7 @@
 
 ## 离线构建
 
-新驱动在配对 6T 上使用 [Linux 7.3.9 RAM 桌面](linux739.zh-CN.md)。后续 [GLES 开发](gles.zh-CN.md)复用已核验的内核包，使用 `--linux-739 DIR --replay-739 CASE`。所有显示桥构建都使用 Rust 处理[触摸输入](scanout.zh-CN.md#触摸输入)，需要 `aarch64-unknown-linux-musl` 目标库。硬件构建还使用 [Rust 显示队列](scanout.zh-CN.md)。使用 `--mcompositor` 构建时，两个 EGL/GLES 适配库还需要 `armv7-unknown-linux-gnueabihf` 目标库。按场景回放仅接受 7.3.9 离线 RAM 镜像。旧命令省略内核参数时仍选择 6.16.7-sdm845。
+新驱动在配对 6T 上使用 [Linux 7.3.9 RAM 桌面](linux739.zh-CN.md)。新离线构建使用默认开发内核 7.3.9，按 `--linux-739 DIR`、`HARMATTAN_LINUX_739`、`PACKAGES/linux-739` 的顺序选择已核验的内核包。清单只记录来源类别，缺失或不完整时会在创建输出目录前尽早报错并给出处理提示，不会回退到其他内核。后续 [GLES 开发](gles.zh-CN.md)复用该内核包，使用 `--replay-739 CASE`，也可显式传入 `--linux-739 DIR`。所有显示桥构建都使用 Rust 处理[触摸输入](scanout.zh-CN.md#触摸输入)，需要 `aarch64-unknown-linux-musl` 目标库。硬件构建还使用 [Rust 显示队列](scanout.zh-CN.md)。使用 `--mcompositor` 构建时，两个 EGL/GLES 适配库还需要 `armv7-unknown-linux-gnueabihf` 目标库。按场景回放仅接受 7.3.9 离线 RAM 镜像。7.3.9 的普通存储勘测使用配对的原版桌面，参数为 `--mcompositor PREFIX --storage-survey --boot-audit`，可选 `--userdata-check`。专用 `--rescue-copy` 构建同样需要 `--storage-survey --boot-audit`，且不带 `--mcompositor`。`--install-plan` 是独立的维护构建。显式成对传入旧参数 `--ams641rw KO --panel-state KO` 且不使用 `--linux-739` 时仍选择 6.16.7-sdm845。未标记内核版本的历史清单和原包锁仍解释为 6.16.7。
 
 在仓库根目录操作。准备 Python 3.12 或更高版本、支持 AArch32 和 AArch64 的 Clang 与 lld、llvm-readelf、ARM64 compiler-rt builtins、debugfs、zstd、cpio、支持 7-Zip 的 bsdtar 和可信的 liblzo2。可用 `HARMATTAN_ARMEL_CLANG`、`FAJITA_BUILTINS` 和 `HARMATTAN_DEBUGFS` 选择工具。编译器的目标运行库与手机已装系统相互独立。
 

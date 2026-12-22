@@ -2,7 +2,13 @@
 
 [English](linux739.md) · [离线构建](README.zh-CN.md#离线构建) · [输入锁](inputs.json)
 
-**RAM 实验版已进入原版桌面，L4 验收尚未完成。** 默认构建和常驻系统保留 6.16.7 路径。只有显式指定 `--linux-739 DIR` 才会选用新内核、设备树和配套模块。该选项仅供配对的离线 PR1.3 桌面使用，禁止独立启动、安装、存储测试、无线与基带测试、USB 网络及另行替换面板或内核模块。电源菜单演练只能通过 USB 接收系统包。
+**新离线构建默认使用 Linux 7.3.9。** 选择新内核不会改动已安装的 6.16.7 常驻系统及其恢复记录。
+
+默认内核适用于配对的原版 PR1.3 桌面、命名 RAM 回放、Power 和 USB ROM 演练、可选加 `--userdata-check` 的只读存储勘测与启动审计、一次性救援副本及 `--install-plan` 维护工具。用 `--resident --standalone-a` 构建的候选版可以选择 `system_b` 的任一区域，也可以启用配对的 Mac 助手和 MyDocs。
+
+[已通过的 RAM L4 验收](gles.zh-CN.md)覆盖离线回放及单独的 Power 演练。存储勘测、救援副本、维护操作和常驻升级各自需要对应的真机验收。
+
+构建按 `--linux-739 DIR`、`HARMATTAN_LINUX_739`、`PACKAGES/linux-739` 的顺序选择已核验的 7.3.9 内核包。清单只记录来源类别（`argument`、`environment` 或 `packages`），不写入私有路径。缺失或不完整时会在创建输出目录前尽早报错并给出处理提示。构建不会回退到其他内核。历史 6.16.7 内核仍需显式成对传入旧参数 `--ams641rw KO --panel-state KO`，且不得传入 `--linux-739`。未标记内核版本的历史清单和原包锁默认仍解释为 6.16.7。7.3.9 继续拒绝无线、基带、USB 网络、内置镜像、热内核、实时会话、替代面板及其他未核准诊断，也拒绝新旧参数混搭。7.3.9 的构建和清单都拒绝 `--hot-time`。用户态时钟适配库试验仅保留在显式成对旧参数的 6.16.7 内核路径，配合 `--probe launch --hot-time` 且仅支持 trace 版本 1。7.3.9 固定使用 trace 版本 2，不新增或扩展该 ARM32 时钟试验协议。时钟适配库试验与热内核试验分开。
 
 ## 离线复现
 
@@ -20,6 +26,8 @@ P=ports/fajita
 python3.12 -B "$P/build_linux739.py" --inputs "$LINUX_INPUTS" \
   --kernel-apk "$D/packages/kernel.apk" --old-source "$SDM_SOURCE" \
   --make "$GNUMAKE" --native "$NATIVE_SDK" --llvm "$LLVM_BIN" --out "$D/k739"
+# 可在命令中加 --linux-739 "$D/k739/bundle"，或设置 HARMATTAN_LINUX_739，
+# 或将已核验内核包放到 "$D/packages/linux-739"。
 python3.12 -B "$P/build.py" --linux-739 "$D/k739/bundle" \
   --rootfs "$D/retail/retail-rootfs.ext4" --packages "$D/packages" --hardware "$D/hw-cache" \
   --power-context "$D/headers" --touch-context "$D/headers" \
@@ -32,6 +40,12 @@ python3.12 -B "$P/verify.py" "$D/motion739" --rootfs "$D/retail/retail-rootfs.ex
 
 RAM 配置启用 `TASK_DELAY_ACCT`，以便在关闭 KVM 后保留 `SCHED_INFO`。构建器会核对最终配置。这样 `--threads` 可以从 `schedstat` 读取各线程的运行时间、排队时间和时间片计数。
 
+## 存储勘测与救援入口
+
+7.3.9 的普通存储勘测使用配对的原版桌面，参数为 `--mcompositor PREFIX --storage-survey --boot-audit`，可选加 `--userdata-check`。必须使用原版桌面，因为 7.3.9 只保留一个桌面会话（`cc43167`）。`windows.h` 只是 X11 观察器，`bridge.c` 的首帧等待 Home 窗口。专用 `--rescue-copy` 的 7.3.9 构建同样需要 `--storage-survey --boot-audit`，且不得传入 `--mcompositor`。`--install-plan` 是独立的维护构建。构建器和清单验证器都会拒绝其他非桌面勘测，包括删除了 `rescue_copy` 标记的救援清单。
+
+一次未启用桌面、也未配对 `--rescue-copy` 的 7.3.9 勘测在 37 秒提前失败。存储勘测已输出 `STORAGE count=14`，启动审计执行且音频加载了 32 个模块，但 X11 观察器读图 749 次而呈现 0 次，Home 超时，显示桥以 `status=11` 结束。保留该报告作为非桌面失败记录。它不作为验收，也不降低任何既有门槛。请改用原版桌面勘测。
+
 ## 传感器、音频和 CPU 唤醒
 
 原版 InputDevAdaptor 从 `eventN` 读取加速度计，并通过 `inputN/poll` 控制采样间隔。两个编号必须一致且小于 16。先加载音频模块时，部分回放中 SLPI 已运行，传感器客户端却未启动，随后用户指南显示为横屏。现将加速度计的注册提前到 ASoC 分配耳机插孔设备之前，仍等 DSP 服务就绪后再按原时序启动读取进程。先核对模块顺序以及 sysfs 和 evdev 编号，再执行原有的 SSC、Qt 和 ContextKit 检查。
@@ -40,7 +54,7 @@ RAM 配置启用 `TASK_DELAY_ACCT`，以便在关闭 KVM 后保留 `SCHED_INFO`�
 
 [新版 Q6ASM 要求按 10 毫秒对齐](https://cos.googlesource.com/third_party/kernel/%2B/5e50bbab20757668e8f63459d237c39fe5cc5054)。原先每周期请求 1,024 帧，真机上变为 1,440 帧。八个周期对应的可用空间为 11,520 帧。首次写入 1,024 帧后，ALSA 报告剩余 10,496 帧，硬件指针为零，已发生欠载。[扬声器驱动](speaker.h)改为每周期请求 960 帧，并在准备后核实环形缓冲区可容纳 7,680 帧。播放结束后仅在静音尾部补齐最后一个周期，让 DSP 可以完整排空。PulseAudio 与回放计数仍以 1,024 帧为单位。新增的硬件与应用指针对齐检查和原有的进度、排空及中断检查都必须通过。
 
-ADSP、SLPI 和 CDSP 的固件名称沿用 `qcom/sdm845/oneplus6/` 目录。已锁定的 [pd-mapper 1.0](https://github.com/linux-msm/pd-mapper/blob/v1.0/pd-mapper.c#L220-L260) 会遍历所有已注册远端处理器的固件目录，寻找服务描述文件。即便 RAM 包中没有 CDSP 固件，其路径也会影响扫描。构建器会在编译后的设备树里按路径、compatible、含祖先的启用状态和 firmware-name 核对这三个 remoteproc 节点，并按明确的 `common -> sensors -> audio` 顺序核对真实 ELF `.modinfo` 依赖与锁定加载组。选中的内核模块对应构建它的 Kconfig 选项；外部 `fajita_*` 驱动不做 Kconfig 映射。`soundwire-bus` 和 `snd-soc-wcd-common` 必须位于 `snd-soc-wcd934x` 之前。禁用的 IPA、MSS 与蓝牙节点仍会核对 compatible 与禁用状态，包含祖先。可省略的 `firmware-name` 路径变化只由 `fdt.py diff` 展示；存在时该属性仍按 FDT 字符串列表校验。原包与 DTB 摘要锁仍独立校验。这些检查只验证选定的板级约束，不覆盖所有外设。真机需分别验证声卡、混音器、原版 PulseAudio 服务进程、功放状态和 PCM 播放进度。
+ADSP、SLPI 和 CDSP 的固件名称沿用 `qcom/sdm845/oneplus6/` 目录。已锁定的 [pd-mapper 1.0](https://github.com/linux-msm/pd-mapper/blob/v1.0/pd-mapper.c#L220-L260) 会遍历所有已注册远端处理器的固件目录，寻找服务描述文件。即便 RAM 包中没有 CDSP 固件，其路径也会影响扫描。构建器会在编译后的设备树里按路径、compatible、含祖先的启用状态和 firmware-name 核对这三个 remoteproc 节点，并按明确的桌面 `common -> sensors -> audio` 顺序核对真实 ELF `.modinfo` 依赖与锁定加载组。选中的内核模块对应构建它的 Kconfig 选项；外部 `fajita_*` 驱动不做 Kconfig 映射。`soundwire-bus` 和 `snd-soc-wcd-common` 必须位于 `snd-soc-wcd934x` 之前。禁用的 IPA、MSS 与蓝牙节点仍会核对 compatible 与禁用状态，包含祖先。可省略的 `firmware-name` 路径变化只由 `fdt.py diff` 展示；存在时该属性仍按 FDT 字符串列表校验。原包与 DTB 摘要锁仍独立校验。这些检查只验证选定的板级约束，不覆盖所有外设。真机需分别验证声卡、混音器、原版 PulseAudio 服务进程、功放状态和 PCM 播放进度。
 
 配对桌面诊断中，使用 menu 策略的 7.3.9 从键盘窗口映射到画面稳定耗时 1,288 毫秒。临时请求将 CPU 唤醒延迟限制在 200 微秒后，耗时降至 536 毫秒。请求在十秒后关闭。常规构建使用 TEO 策略判断短间隔唤醒，保留深度休眠状态、CPU 调频和温控。常规构建不包含这项诊断请求，也没有给输入法绑核。
 

@@ -1,4 +1,5 @@
 """Host-only checks of operation separation, restore order and GPT updates."""
+import json
 from pathlib import Path
 import os
 import subprocess
@@ -12,10 +13,12 @@ SRC = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(SRC), str(SRC/'tests')]
 import commission
 from image import Tree, sha
+import linux739
 import paired_boot
 import rescue
 import rom
 from test_boot_gpt import disk
+import verify
 
 
 class Commission(unittest.TestCase):
@@ -134,21 +137,59 @@ class Commission(unittest.TestCase):
 
     def test_restore_system_after_boot_requires_restored_boot(self):
         plan = self.base | dict(action='restore-system')
-        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(commission, 'check_step') as step:
-            history = Path(tmp)
-            commission.check_history(history, plan, {}, Path('unused'))
-            step.assert_called_once_with(history/'system', 'system', plan, {})
-            step.reset_mock()
-            (history/'boot').mkdir()
-            commission.check_history(history, plan, {}, Path('unused'))
-            self.assertEqual([args.args[1] for args in step.call_args_list],
-                             ['system', 'boot', 'restore-boot'])
-            step.side_effect = lambda folder, *_: (folder/'receipt.json').read_bytes()
-            for name in ('system', 'boot'):
-                (history/name).mkdir(exist_ok=True)
-                (history/name/'receipt.json').touch()
-            with self.assertRaises(FileNotFoundError):
-                commission.check_history(history, plan, {}, Path('unused'))
+        expected = dict(kernel_release=linux739.RELEASE, kernel_sha256='a'*64,
+                        dtb_sha256='b'*64)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            history = root/'history'
+            history.mkdir()
+            candidate = root/'candidate'
+            candidate.mkdir()
+            (candidate/'manifest.json').write_text(json.dumps(expected))
+            with mock.patch.object(commission, 'check_step') as step:
+                commission.check_history(history, plan, {}, candidate)
+                step.assert_called_once_with(history/'system', 'system', plan, {},
+                                             expected=expected)
+                step.reset_mock()
+                (history/'boot').mkdir()
+                commission.check_history(history, plan, {}, candidate)
+                self.assertEqual(
+                    [(args.args[1], args.kwargs['expected']) for args in step.call_args_list],
+                    [('system', expected), ('boot', expected), ('restore-boot', expected)])
+                calls = []
+
+                def side_effect(folder, action, plan_, profile, *, expected):
+                    calls.append((action, expected))
+                    return (folder/'receipt.json').read_bytes()
+
+                step.side_effect = side_effect
+                for name in ('system', 'boot'):
+                    (history/name).mkdir(exist_ok=True)
+                    (history/name/'receipt.json').touch()
+                with self.assertRaises(FileNotFoundError):
+                    commission.check_history(history, plan, {}, candidate)
+                self.assertEqual(calls, [('system', expected), ('boot', expected),
+                                         ('restore-boot', expected)])
+            empty = root/'empty'
+            empty.mkdir()
+            with mock.patch.object(commission, 'check_step') as step:
+                with self.assertRaises(FileNotFoundError):
+                    commission.check_history(history, plan, {}, empty)
+                step.assert_not_called()
+
+    def test_check_step_rejects_wrong_candidate_kernel(self):
+        plan = self.base | dict(action='boot')
+        expected = dict(kernel_release=linux739.RELEASE, kernel_sha256='a'*64,
+                        dtb_sha256='b'*64)
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            build = folder/'build'
+            build.mkdir()
+            (folder/'receipt.json').write_text(json.dumps(dict(build=str(build))))
+            with mock.patch.object(verify, 'check_build',
+                                   return_value=expected | dict(kernel_sha256='c'*64)):
+                with self.assertRaisesRegex(ValueError, 'kernel differs'):
+                    commission.check_step(folder, 'boot', plan, {}, expected=expected)
 
     def test_generic_launcher_cannot_request_maintenance(self):
         phone = object.__new__(paired_boot.PairedPhone)

@@ -234,12 +234,15 @@ def listen(build, meta, out, utc, ab):
             json.dump(dict(run_id=meta['run_id'], utc=utc, sha256=digests), f, indent=2)
 
 
-def verify_backup(build, out):
+def verify_backup(build, out, *, expected=None):
     """Check the local files independently after the paired return, or before recovery."""
     import paired_boot
     import verify
     import clock_image
     meta = verify.check_build(build)
+    if expected is not None:
+        import linux739
+        require(linux739.same_kernel(meta, expected), 'rescue copy kernel differs from candidate')
     profile = json.loads((build/'profile.json').read_bytes())
     paired_boot.check_target(profile, meta, panel=True)
     request = json.loads((out/'request.json').read_bytes())

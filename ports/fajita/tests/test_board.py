@@ -100,6 +100,11 @@ def config_values(release):
             'XEN': 'n', 'WERROR': 'n', 'IPV6': 'n',
             'QCOM_IPA': 'n', 'QCOM_Q6V5_MSS': 'n',
             'ATH10K': 'n', 'ATH10K_SNOC': 'n',
+            'SCSI': 'y', 'BLK_DEV_SD': 'y', 'EFI_PARTITION': 'y',
+            'SCSI_UFSHCD': 'y', 'SCSI_UFSHCD_PLATFORM': 'y', 'SCSI_UFS_QCOM': 'y',
+            'PHY_QCOM_QMP': 'y', 'PHY_QCOM_QMP_UFS': 'y',
+            'F2FS_FS': 'y', 'FS_ENCRYPTION': 'y', 'FS_ENCRYPTION_INLINE_CRYPT': 'y',
+            'BLK_INLINE_ENCRYPTION': 'y', 'SCSI_UFS_CRYPTO': 'y',
         })
     return values
 
@@ -116,7 +121,7 @@ def serialize_config(values):
 
 def target_dtb(release=DEFAULT, *, ams=False, touch_x=None, touch_y=2339,
                root_model='OnePlus 6T',
-               board_id=(8, 0, 18801, 41), panel=None, extra_props=None):
+               board_id=(8, 0, 18801, 41), panel=None, extra_props=None, omit=()):
     root = {'props': [
         ('model', sl(root_model)),
         ('compatible', sl('oneplus,fajita', 'qcom,sdm845')),
@@ -124,6 +129,8 @@ def target_dtb(release=DEFAULT, *, ams=False, touch_x=None, touch_y=2339,
     ], 'children': []}
 
     def add(path, props):
+        if path.lstrip('/') in {item.lstrip('/') for item in omit}:
+            return
         node = root
         for part in path.split('/'):
             if not part:
@@ -224,6 +231,10 @@ def target_dtb(release=DEFAULT, *, ams=False, touch_x=None, touch_y=2339,
             'compatible': sl('qcom,geni-uart')})
         add('soc@0/regulator@ff1000', {'status': 'okay',
             'compatible': sl('qcom,sdm845-refgen-regulator')})
+        add('soc@0/ufshc@1d84000', {'status': 'okay',
+            'compatible': sl('qcom,sdm845-ufshc', 'qcom,ufshc', 'jedec,ufs-2.0')})
+        add('soc@0/phy@1d87000', {'status': 'okay',
+            'compatible': sl('qcom,sdm845-qmp-ufs-phy')})
         add('soc@0/video-codec@aa00000', {'status': 'okay',
             'compatible': sl('qcom,sdm845-venus'),
             'firmware-name': sl('qcom/sdm845/OnePlus/enchilada/venus.mbn')})
@@ -938,6 +949,38 @@ class BoardTests(unittest.TestCase):
                 '/soc@0/ipa@1e40000': {'firmware-name': b'qcom/x\0\0'}}))
         verify_env(old, dtb=target_dtb(DEFAULT, ams=True, extra_props={
             '/soc@0/dma-controller@800000': {'status': 'okay'}}))
+
+    def test_739_storage_dependencies_are_checked(self):
+        env = environment(RELEASE, ams=True, panel_state=True)
+        verify_env(env)
+        nodes = (
+            ('/soc@0/ufshc@1d84000', 'qcom,sdm845-ufshc', 'UFS host'),
+            ('/soc@0/phy@1d87000', 'qcom,sdm845-qmp-ufs-phy', 'UFS PHY'),
+        )
+        for path, compatible, purpose in nodes:
+            disabled = target_dtb(RELEASE, ams=True, extra_props={path: {'status': 'disabled'}})
+            with self.subTest(node=path, state='disabled'), \
+                    self.assertRaisesRegex(ValueError, 'must be enabled'):
+                verify_env(env, dtb=disabled)
+            wrong = target_dtb(RELEASE, ams=True, extra_props={
+                path: {'compatible': sl('qcom,other-device')}})
+            with self.subTest(node=path, state='compatible'), \
+                    self.assertRaisesRegex(ValueError, 'compatible'):
+                verify_env(env, dtb=wrong)
+            missing = target_dtb(RELEASE, ams=True, omit=(path,))
+            with self.subTest(node=path, state='missing'), \
+                    self.assertRaisesRegex(ValueError, 'missing required node'):
+                verify_env(env, dtb=missing)
+        for key in (
+                'SCSI', 'BLK_DEV_SD', 'EFI_PARTITION', 'SCSI_UFSHCD',
+                'SCSI_UFSHCD_PLATFORM', 'SCSI_UFS_QCOM', 'PHY_QCOM_QMP',
+                'PHY_QCOM_QMP_UFS', 'F2FS_FS', 'FS_ENCRYPTION',
+                'FS_ENCRYPTION_INLINE_CRYPT', 'BLK_INLINE_ENCRYPTION', 'SCSI_UFS_CRYPTO'):
+            values = dict(env.config)
+            values[key] = 'n'
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, 'CONFIG_'+key):
+                verify_env(env, image=board_fixture.kernel_image(
+                    serialize_config(values)))
 
     def test_config_driver_contradictions(self):
         for release, changes, pattern in [

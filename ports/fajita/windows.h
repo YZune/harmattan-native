@@ -212,7 +212,7 @@ static void inspect(void) {
     dcp_parent = None;
 #endif
 #endif
-#if defined(WITH_HARDWARE) && !defined(WITH_MCOMPOSITOR)
+#if defined(WITH_HARDWARE) && !defined(WITH_MCOMPOSITOR) && !defined(FAJITA_LINUX_739)
     Window prior_keyboard = keyboard;
 #endif
     keyboard = 0;

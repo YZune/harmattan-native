@@ -1,10 +1,13 @@
 """Offline selection, ABI and pairing restrictions for the 7.3.9 RAM kernel."""
 from contextlib import redirect_stderr
+import gzip
 import io
 import json
+import os
 from pathlib import Path
 import shlex
 import shutil
+import struct
 import subprocess
 import sys
 import tarfile
@@ -16,15 +19,24 @@ from unittest.mock import patch
 SRC = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SRC))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import board
 import build
 import build_linux739
 import board_fixture
+import check_rom
+import commission
+import companion_link
+import drive
 import hardware
-from image import sha
+from image import PAGE, Tree, sha
 import linux739
 import packages
+import rescue
+import resident
 import retail_ui
+import rom
 import tfa739
+import verify
 
 
 class RamKernel(unittest.TestCase):
@@ -47,11 +59,50 @@ class RamKernel(unittest.TestCase):
     def setUp(self):
         self.lock = json.loads((SRC/'inputs.json').read_bytes())
         self.pins = self.lock['linux739']
-        self.args = dict(linux_739=Path('bundle'), panel_usb=True, hardware=True, mcompositor=True)
-        self.info = dict(wifi=False, desktop=True, mcompositor=True)
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        root = Path(self.tmp.name)
+        self.bundle = root/'bundle'
+        self.bundle.mkdir()
+        for name in linux739.BUNDLE_FILES:
+            (self.bundle/name).write_bytes(b'fixture '+name.encode())
+        self.packages = root/'packages'
+        self.packages.mkdir()
+        shutil.copytree(self.bundle, self.packages/'linux-739')
+        self.env_bundle = root/'env-bundle'
+        shutil.copytree(self.bundle, self.env_bundle)
+        self.env = patch.dict(os.environ, {}, clear=False)
+        self.env.start()
+        self.addCleanup(self.env.stop)
+        os.environ.pop(linux739.BUNDLE_ENV, None)
+        self.args = dict(linux_739=self.bundle, panel_usb=True, hardware=True,
+                         mcompositor=True)
+        self.info = dict(wifi=False, desktop=True, mcompositor=True, retail_ui=True)
         self.meta = dict(mode='panel', usb_id='paired', ams641rw=True, panel_state=True,
                          hardware=self.info, kernel_release=linux739.RELEASE,
                          dtb_sha256=self.pins['panel_dtb'], kernel_sha256=self.pins['vmlinuz'])
+
+    def build_args(self, **over):
+        defaults = dict(
+            linux_739=None, linux_739_source=None, kernel_release=None,
+            packages=self.packages, rootfs=Path('original'), out=Path('new'),
+            panel_usb='HT6ABCDEF0123', hardware=Path('hw'), mcompositor=Path('prefix'),
+            session_seconds=150, ams641rw=None, panel_state=None, standalone_a=None,
+            resident=False, storage_survey=False, boot_audit=False, userdata_check=False,
+            rescue_copy=False, install_plan=None, rehearse_rom=False, power_check=False,
+            ui_check=False, probe=None, desktop_check=False, apps_check=False,
+            motion_check=False, feedback_test=False, performance=False, threads=False,
+            companion=False, companion_pair=None, mydocs_from=None, system_bank=0,
+            wifi=False, wifi_scan_check=False, wlan_driver_check=False,
+            wifi_connection_check=False, usb_network=False, modem_check=None,
+            acoustic_check=False, hot_time=None, hot_kernel=None, hot_display=None,
+            panel_driver=False, panel_cycle=False, driver_cycle=False,
+            transport_owner=None, live_session=None, crash_review=None,
+            standalone_b=None, self_contained=None, diagnostic_usb=None, chinese=False,
+            keyboard=False, system_ui=True, organiser=False, touch_context=Path('headers'),
+            power_context=Path('headers'), replay_739=None)
+        defaults.update(over)
+        return SimpleNamespace(**defaults)
 
     def test_binary_touch_stream_leaves_records_pollable(self):
         if not shutil.which('pkg-config') or subprocess.run(
@@ -67,8 +118,10 @@ class RamKernel(unittest.TestCase):
             subprocess.run([exe], cwd=tmp, check=True, timeout=10)
 
     def test_named_replay_expands_to_the_existing_739_flags(self):
-        base = ['--rootfs', 'original', '--packages', 'packages', '--out', 'new']
-        explicit = ['--linux-739', 'bundle']
+        base = ['--rootfs', 'original', '--packages', str(self.packages), '--out', 'new',
+                '--hardware', 'hw', '--mcompositor', 'prefix', '--panel-usb', 'HT6ABCDEF0123',
+                '--power-context', 'headers', '--touch-context', 'headers']
+        explicit = ['--linux-739', str(self.bundle)]
         with patch.object(build, 'create') as create, redirect_stderr(io.StringIO()):
             def parse(*args):
                 create.reset_mock()
@@ -86,58 +139,712 @@ class RamKernel(unittest.TestCase):
                     self.assertEqual(parse(*explicit, '--replay-739', case),
                                      parse(*explicit, '--session-seconds', '150', '--chinese',
                                            '--parallel-xz', *flags))
-            for flags in ([], [*explicit, '--session-seconds', '120'], [*explicit, '--retina'],
+            # The default bundle under PACKAGES/linux-739 needs no kernel option.
+            default = parse('--replay-739', 'motion')
+            selected = parse(*explicit, '--replay-739', 'motion')
+            self.assertEqual(default['kernel_release'], linux739.RELEASE)
+            self.assertEqual(default['linux_739_source'], 'packages')
+            self.assertEqual(selected['linux_739_source'], 'argument')
+            self.assertEqual(default['linux_739'], self.packages/'linux-739')
+            self.assertEqual(selected['linux_739'], self.bundle)
+            for values in (default, selected):
+                values.pop('linux_739'); values.pop('linux_739_source')
+            self.assertEqual(default, selected)
+            for flags in ([*explicit, '--session-seconds', '120'], [*explicit, '--retina'],
                           [*explicit, '--probe', 'appgl'], [*explicit, '--resident'],
-                          [*explicit, '--performance'], [*explicit, '--threads'], [*explicit, '--rehearse-rom']):
+                          [*explicit, '--performance'], [*explicit, '--threads'],
+                          [*explicit, '--rehearse-rom'], [*explicit, '--storage-survey'],
+                          [*explicit, '--rescue-copy'], [*explicit, '--companion'],
+                          [*explicit, '--probe', 'launch', '--hot-time', 'trial']):
                 with self.assertRaises(SystemExit):
                     parse(*flags, '--replay-739', 'desktop')
                 create.assert_not_called()
             with self.assertRaises(SystemExit):
                 parse(*explicit, '--replay-739', 'power')
+            legacy = ['--ams641rw', 'a.ko', '--panel-state', 'p.ko']
+            with self.assertRaises(SystemExit):
+                parse(*legacy, '--replay-739', 'motion')
+            # Environment selection, explicit priority and a missing environment bundle.
+            with patch.dict(os.environ, {linux739.BUNDLE_ENV: str(self.env_bundle)}):
+                env_selected = parse('--replay-739', 'motion')
+            self.assertEqual(env_selected['linux_739'], self.env_bundle)
+            self.assertEqual(env_selected['linux_739_source'], 'environment')
+            missing_env = Path(self.tmp.name)/'missing-env'
+            with patch.dict(os.environ, {linux739.BUNDLE_ENV: str(missing_env)}):
+                explicit_wins = parse(*explicit, '--replay-739', 'motion')
+                self.assertEqual(explicit_wins['linux_739'], self.bundle)
+                self.assertEqual(explicit_wins['linux_739_source'], 'argument')
+                create.reset_mock()
+                with redirect_stderr(io.StringIO()) as err:
+                    with self.assertRaises(SystemExit):
+                        build.main([*base, '--replay-739', 'motion'])
+                self.assertIn('missing 7.3.9 kernel bundle', err.getvalue())
+                create.assert_not_called()
 
-    def test_explicit_selection_only(self):
+    def test_default_explicit_missing_and_legacy_selection(self):
         original = self.lock['vmlinuz']
-        linux739.configure(SimpleNamespace(), self.lock)
+        with self.assertRaisesRegex(ValueError, 'missing 7.3.9 kernel bundle'):
+            linux739.configure(SimpleNamespace(), self.lock)
+        self.assertEqual(self.lock['vmlinuz'], original)
         linux739.verify(dict(kernel_sha256=original), self.lock)
         self.assertEqual(self.lock['vmlinuz'], hardware.CRASHDUMP_KERNEL)
         self.assertIn('6.16.7-sdm845 ', linux739.banner({}))
-        args = SimpleNamespace(**self.args)
-        linux739.configure(args, self.lock)
-        self.assertEqual(args.ams641rw, Path('bundle/fajita_ams641rw.ko'))
-        self.assertEqual(args.panel_state, Path('bundle/fajita_panel_state.ko'))
-        self.assertNotEqual(self.lock['vmlinuz'], original)
+        self.assertEqual(linux739.release_of({}), linux739.DEFAULT)
+        with self.assertRaises(ValueError):
+            linux739.release_of(dict(kernel_release='other'))
+        with self.assertRaisesRegex(ValueError, 'both --ams641rw and --panel-state'):
+            linux739.configure(self.build_args(kernel_release=linux739.DEFAULT),
+                               json.loads((SRC/'inputs.json').read_bytes()))
+
+        # Default: PACKAGES/linux-739, with the selection source recorded.
+        lock = json.loads((SRC/'inputs.json').read_bytes())
+        args = self.build_args()
+        self.assertEqual(linux739.configure(args, lock), linux739.RELEASE)
+        self.assertEqual(args.linux_739, self.packages/'linux-739')
+        self.assertEqual(args.linux_739_source, 'packages')
+        self.assertEqual(args.kernel_release, linux739.RELEASE)
+        self.assertEqual(args.ams641rw, self.packages/'linux-739/fajita_ams641rw.ko')
+        self.assertEqual(args.panel_state, self.packages/'linux-739/fajita_panel_state.ko')
+        self.assertEqual(lock['vmlinuz'], self.pins['vmlinuz'])
+        self.assertNotEqual(lock['vmlinuz'], original)
+        # An explicit release selector still uses the package default, never Path(None).
+        lock = json.loads((SRC/'inputs.json').read_bytes())
+        args = self.build_args(kernel_release=linux739.RELEASE)
+        delattr(args, 'linux_739')
+        self.assertEqual(linux739.configure(args, lock), linux739.RELEASE)
+        self.assertEqual(args.linux_739, self.packages/'linux-739')
+        self.assertEqual(args.linux_739_source, 'packages')
+
+        # Environment path overrides the package default.
+        lock = json.loads((SRC/'inputs.json').read_bytes())
+        args = self.build_args()
+        with patch.dict(os.environ, {linux739.BUNDLE_ENV: str(self.env_bundle)}):
+            self.assertEqual(linux739.configure(args, lock), linux739.RELEASE)
+        self.assertEqual(args.linux_739, self.env_bundle)
+        self.assertEqual(args.linux_739_source, 'environment')
+
+        # Explicit --linux-739 overrides the environment and package default.
+        lock = json.loads((SRC/'inputs.json').read_bytes())
+        args = self.build_args(linux_739=self.bundle)
+        with patch.dict(os.environ, {linux739.BUNDLE_ENV: str(Path(self.tmp.name)/'missing-env')}):
+            self.assertEqual(linux739.configure(args, lock), linux739.RELEASE)
+        self.assertEqual(args.linux_739_source, 'argument')
         self.assertIn('7.3.9-sdm845 ', linux739.banner(self.meta))
+
+        # Missing and incomplete bundles fail before choosing a fallback.
+        missing = Path(self.tmp.name)/'missing'
+        missing.mkdir()
+        for kwargs in (dict(packages=missing), dict(linux_739=missing/'absent')):
+            with self.subTest(kwargs=kwargs), self.assertRaisesRegex(ValueError, 'missing 7.3.9 kernel bundle'):
+                linux739.configure(self.build_args(**kwargs), json.loads((SRC/'inputs.json').read_bytes()))
+        with patch.dict(os.environ, {linux739.BUNDLE_ENV: str(missing/'absent')}):
+            with self.assertRaisesRegex(ValueError, 'missing 7.3.9 kernel bundle'):
+                linux739.configure(self.build_args(), json.loads((SRC/'inputs.json').read_bytes()))
+        with self.assertRaisesRegex(ValueError, 'incomplete 7.3.9 kernel bundle'):
+            linux739.configure(self.build_args(linux_739=missing), json.loads((SRC/'inputs.json').read_bytes()))
+        partial = Path(self.tmp.name)/'partial'
+        partial.mkdir()
+        (partial/'kernel.tar').write_bytes(b'x')
+        with self.assertRaisesRegex(ValueError, 'incomplete 7.3.9 kernel bundle'):
+            linux739.configure(self.build_args(linux_739=partial), json.loads((SRC/'inputs.json').read_bytes()))
+
+        # The old explicit pair still selects 6.16.7; no mixed or partial input works.
+        lock = json.loads((SRC/'inputs.json').read_bytes())
+        legacy = self.build_args(linux_739=None, packages=missing,
+                                 ams641rw=Path('a.ko'), panel_state=Path('p.ko'))
+        with patch.dict(os.environ, {linux739.BUNDLE_ENV: str(missing/'absent')}):
+            self.assertEqual(linux739.configure(legacy, lock), linux739.DEFAULT)
+        self.assertIsNone(legacy.linux_739)
+        self.assertIsNone(legacy.linux_739_source)
+        self.assertEqual(lock['vmlinuz'], original)
+        for kwargs in (dict(linux_739=None, packages=missing, ams641rw=Path('a.ko')),
+                       dict(linux_739=None, packages=missing, panel_state=Path('p.ko'))):
+            with self.subTest(kwargs=kwargs), self.assertRaisesRegex(ValueError, 'both --ams641rw and --panel-state'):
+                linux739.configure(self.build_args(**kwargs), json.loads((SRC/'inputs.json').read_bytes()))
+        mixed = self.build_args(linux_739=self.bundle, ams641rw=Path('a.ko'), panel_state=Path('p.ko'))
+        with self.assertRaisesRegex(ValueError, 'do not mix'):
+            linux739.configure(mixed, json.loads((SRC/'inputs.json').read_bytes()))
+        with self.assertRaisesRegex(ValueError, 'do not mix'):
+            linux739.configure(self.build_args(linux_739=self.bundle, ams641rw=Path('a.ko')),
+                               json.loads((SRC/'inputs.json').read_bytes()))
+        # configure has no pre-resolved bypass and never turns a missing bundle into Path(None).
+        for release in (linux739.DEFAULT, linux739.RELEASE):
+            with self.subTest(resolved=release), self.assertRaises(TypeError):
+                linux739.configure(self.build_args(), lock, resolved=release)
+        with self.assertRaisesRegex(ValueError, 'missing 7.3.9 kernel bundle'):
+            linux739.configure(self.build_args(kernel_release=linux739.RELEASE,
+                                               linux_739=None, packages=missing),
+                               json.loads((SRC/'inputs.json').read_bytes()))
+
+        # Verify still preserves the 6.16.7 lock and selects 739 only with its manifest.
         other = json.loads((SRC/'inputs.json').read_bytes())
         linux739.verify(self.meta, other)
-        self.assertEqual(self.lock, other)
+        self.assertEqual(other['vmlinuz'], self.pins['vmlinuz'])
+        self.lock = json.loads((SRC/'inputs.json').read_bytes())
 
-    def test_forbidden_builds(self):
-        for name in ('standalone_a', 'standalone_b', 'resident', 'install_plan', 'companion_pair',
-                     'mydocs_from', 'storage_survey', 'boot_audit', 'userdata_check', 'rescue_copy',
-                     'wifi', 'wlan_driver_check', 'wifi_scan_check', 'wifi_connection_check',
-                     'usb_network', 'modem_check', 'hot_kernel', 'hot_display', 'panel_driver',
-                     'live_session', 'crash_review', 'acoustic_check', 'ams641rw', 'panel_state',
-                     'hardware', 'panel_usb', 'mcompositor'):
-            with self.subTest(name=name), self.assertRaisesRegex(ValueError, 'paired offline'):
-                linux739.configure(SimpleNamespace(**(self.args | {name: name not in self.args})), self.lock)
+    def test_main_fails_early_on_missing_bundle_and_keeps_legacy_pair(self):
+        missing = Path(self.tmp.name)/'missing'
+        missing.mkdir()
+        base = ['--rootfs', 'original', '--packages', str(missing), '--out', 'new']
+        with patch.object(build, 'create') as create, redirect_stderr(io.StringIO()) as err:
+            with self.assertRaises(SystemExit):
+                build.main([*base, '--mcompositor', 'prefix', '--hardware', 'hw',
+                            '--panel-usb', 'HT6ABCDEF0123'])
+            self.assertIn('missing 7.3.9 kernel bundle', err.getvalue())
+            create.assert_not_called()
+        with patch.object(build, 'create') as create, redirect_stderr(io.StringIO()), \
+                patch.dict(os.environ, {linux739.BUNDLE_ENV: str(missing/'absent')}):
+            build.main([*base, '--mcompositor', 'prefix', '--hardware', 'hw',
+                        '--panel-usb', 'HT6ABCDEF0123',
+                        '--ams641rw', 'a.ko', '--panel-state', 'p.ko'])
+            create.assert_called_once()
+            values = vars(create.call_args.args[0])
+            self.assertEqual(values['kernel_release'], linux739.DEFAULT)
+            self.assertIsNone(values['linux_739'])
+            self.assertIsNone(values['linux_739_source'])
+        valid = ['--rootfs', 'original', '--packages', str(self.packages), '--out', 'new',
+                 '--mcompositor', 'prefix', '--hardware', 'hw',
+                 '--panel-usb', 'HT6ABCDEF0123']
+        with patch.object(build, 'create') as create, redirect_stderr(io.StringIO()), \
+                patch.dict(os.environ, {linux739.BUNDLE_ENV: str(self.env_bundle)}):
+            build.main([*valid, '--chinese', '--session-seconds', '150'])
+            create.assert_called_once()
+            values = vars(create.call_args.args[0])
+            self.assertEqual(values['kernel_release'], linux739.RELEASE)
+            self.assertEqual(values['linux_739'], self.env_bundle)
+            self.assertEqual(values['linux_739_source'], 'environment')
+        with patch.object(build, 'create') as create, redirect_stderr(io.StringIO()), \
+                patch.dict(os.environ, {linux739.BUNDLE_ENV: str(missing/'absent')}):
+            build.main([*valid, '--ams641rw', 'a.ko', '--panel-state', 'p.ko',
+                        '--probe', 'launch', '--hot-time', 'trial'])
+            create.assert_called_once()
+            values = vars(create.call_args.args[0])
+            self.assertEqual(values['kernel_release'], linux739.DEFAULT)
+            self.assertIsNone(values['linux_739'])
+        with patch.object(build, 'create') as create, redirect_stderr(io.StringIO()) as err:
+            with self.assertRaises(SystemExit):
+                build.main([*valid, '--probe', 'launch', '--hot-time', 'trial'])
+            self.assertIn('only for the legacy 6.16.7 kernel with both --ams641rw and --panel-state',
+                          err.getvalue())
+            create.assert_not_called()
+        with patch.object(build, 'create') as create, redirect_stderr(io.StringIO()) as err, \
+                patch.dict(os.environ, {linux739.BUNDLE_ENV: str(missing/'absent')}):
+            with self.assertRaises(SystemExit):
+                build.main([*valid, '--out', 'new2'])
+            self.assertIn('missing 7.3.9 kernel bundle', err.getvalue())
+            create.assert_not_called()
 
-    def test_manifest_cannot_mix_release_or_scope(self):
-        for extra in (dict(mode='standalone'), dict(usb_id=None), dict(kernel_release='other'),
+    def test_build_modes_and_forbidden_mixes(self):
+        allowed = {
+            'desktop': {},
+            'replay': dict(probe='appgl'),
+            'power': dict(resident=True, rehearse_rom=True, ui_check=True, power_check=True),
+            'rom-usb': dict(resident=True, rehearse_rom=True, session_seconds=180),
+            'companion': dict(companion=True, chinese=True),
+            'standalone': dict(standalone_a=1500000000, resident=True, system_bank=1,
+                               panel_usb=None),
+            'standalone-mydocs': dict(standalone_a=1500000000, resident=True, system_bank=1,
+                                      panel_usb=None, companion=True, companion_pair=Path('pair'),
+                                      mydocs_from=(Path('survey'), Path('capture'))),
+            'survey-desktop': dict(storage_survey=True, boot_audit=True, session_seconds=120),
+            'survey-userdata': dict(storage_survey=True, boot_audit=True, userdata_check=True,
+                                    session_seconds=120),
+            'rescue': dict(mcompositor=None, storage_survey=True, boot_audit=True,
+                           rescue_copy=True, session_seconds=120),
+            'maintenance': dict(mcompositor=None, install_plan=Path('plan'), session_seconds=120),
+        }
+        for name, options in allowed.items():
+            with self.subTest(allowed=name):
+                lock = json.loads((SRC/'inputs.json').read_bytes())
+                args = self.build_args(**options)
+                self.assertEqual(linux739.configure(args, lock), linux739.RELEASE)
+
+        forbidden_radio = {
+            'wifi': dict(wifi=True), 'scan': dict(wifi_scan_check=True),
+            'driver': dict(wlan_driver_check=True), 'connection': dict(wifi_connection_check=True),
+            'usb-network': dict(usb_network=True), 'modem': dict(modem_check='power'),
+            'acoustic': dict(acoustic_check=True),
+            'hot-kernel': dict(hot_kernel=(Path('a'), Path('b'))),
+            'hot-display': dict(hot_display=(Path('a'), Path('b'))),
+            'panel-driver': dict(panel_driver=True), 'panel-cycle': dict(panel_cycle=True),
+            'driver-cycle': dict(driver_cycle=True), 'transport': dict(transport_owner=Path('t')),
+            'live': dict(live_session='link'), 'crash-review': dict(crash_review=Path('r')),
+        }
+        for name, options in forbidden_radio.items():
+            with self.subTest(forbidden=name), self.assertRaisesRegex(ValueError, 'forbids'):
+                linux739.configure(self.build_args(**options), json.loads((SRC/'inputs.json').read_bytes()))
+        for name, options in {
+            'no-probe': dict(hot_time=[Path('t')]),
+            'wrong-probe': dict(hot_time=[Path('t')], probe='appgl'),
+            'resident': dict(hot_time=[Path('t')], probe='launch', resident=True,
+                             rehearse_rom=True),
+            'standalone': dict(hot_time=[Path('t')], probe='launch',
+                               standalone_a=1500000000, resident=True, panel_usb=None),
+            'survey': dict(hot_time=[Path('t')], probe='launch', storage_survey=True,
+                           boot_audit=True, session_seconds=120),
+            'replay': dict(hot_time=[Path('t')], probe='launch', replay_739='motion'),
+            'power': dict(hot_time=[Path('t')], probe='launch', power_check=True),
+            'companion': dict(hot_time=[Path('t')], probe='launch', companion=True),
+        }.items():
+            with self.subTest(hot_time=name), self.assertRaisesRegex(
+                    ValueError, 'only for the legacy 6.16.7 kernel with both --ams641rw and --panel-state'):
+                linux739.configure(self.build_args(**options),
+                                   json.loads((SRC/'inputs.json').read_bytes()))
+        # The old 616 entry remains available only through its explicit paired drivers.
+        lock = json.loads((SRC/'inputs.json').read_bytes())
+        legacy_hot = self.build_args(linux_739=None, ams641rw=Path('a.ko'),
+                                     panel_state=Path('p.ko'), probe='launch',
+                                     hot_time=[Path('trial')])
+        self.assertEqual(linux739.configure(legacy_hot, lock), linux739.DEFAULT)
+
+        bad = {
+            'no-hardware': (dict(hardware=None), 'hardware pack'),
+            'no-panel': (dict(panel_usb=None), 'paired panel'),
+            'no-compositor': (dict(mcompositor=None), 'requires --mcompositor'),
+            'survey-no-audit': (dict(storage_survey=True, session_seconds=120), 'boot audit'),
+            'survey-desktop-no-audit': (dict(storage_survey=True, session_seconds=120), 'boot audit'),
+            'survey-desktop-replay': (dict(storage_survey=True, boot_audit=True, ui_check=True,
+                                           session_seconds=120), 'storage survey'),
+            'survey-nonretail': (dict(mcompositor=None, storage_survey=True, boot_audit=True,
+                                      session_seconds=120), 'rescue-copy'),
+            'survey-nonretail-no-audit': (dict(mcompositor=None, storage_survey=True,
+                                               session_seconds=120), 'rescue-copy'),
+            'survey-nonretail-userdata': (dict(mcompositor=None, storage_survey=True, boot_audit=True,
+                                               userdata_check=True, session_seconds=120), 'rescue-copy'),
+            'standalone-panel': (dict(standalone_a=1500000000, resident=True,
+                                      panel_usb='HT6ABCDEF0123'), 'standalone candidate'),
+            'standalone-no-resident': (dict(standalone_a=1500000000, panel_usb=None), 'standalone candidate'),
+            'standalone-mydocs-no-companion': (dict(standalone_a=1500000000, resident=True,
+                                                    mydocs_from=(Path('s'), Path('c'))), 'isolated'),
+            'maintenance-retail': (dict(install_plan=Path('plan'), session_seconds=120), 'maintenance'),
+            'maintenance-survey': (dict(mcompositor=None, install_plan=Path('plan'), storage_survey=True,
+                                        session_seconds=120), 'maintenance'),
+            'maintenance-rescue': (dict(mcompositor=None, install_plan=Path('plan'), rescue_copy=True,
+                                        session_seconds=120), 'maintenance'),
+            'maintenance-resident': (dict(mcompositor=None, install_plan=Path('plan'), resident=True,
+                                          session_seconds=120), 'maintenance'),
+            'maintenance-seconds': (dict(mcompositor=None, install_plan=Path('plan'),
+                                         session_seconds=180), 'maintenance'),
+            'rescue-no-audit': (dict(mcompositor=None, storage_survey=True, rescue_copy=True,
+                                     session_seconds=120), 'rescue copy'),
+            'rescue-companion': (dict(mcompositor=None, storage_survey=True, boot_audit=True,
+                                      rescue_copy=True, companion=True, session_seconds=120),
+                                 'rescue copy'),
+            'survey-companion': (dict(mcompositor=None, storage_survey=True, boot_audit=True,
+                                      companion=True, session_seconds=120), 'storage survey'),
+            'rescue-userdata': (dict(mcompositor=None, storage_survey=True, boot_audit=True,
+                                     rescue_copy=True, userdata_check=True, session_seconds=120), 'rescue copy'),
+            'power-not-rehearsal': (dict(resident=True, panel_usb=None, power_check=True), 'paired'),
+            'power-not-resident': (dict(power_check=True, rehearse_rom=True), 'power check'),
+            'userdata-no-survey': (dict(userdata_check=True), 'userdata check'),
+            'audit-no-survey': (dict(boot_audit=True), 'userdata check'),
+        }
+        for name, (options, message) in bad.items():
+            with self.subTest(bad=name), self.assertRaisesRegex(ValueError, message):
+                linux739.configure(self.build_args(**options), json.loads((SRC/'inputs.json').read_bytes()))
+
+    def test_manifest_modes_and_forged_metadata(self):
+        def check(meta=None, info=None):
+            meta = self.meta if meta is None else meta
+            if info is not None:
+                meta = meta | dict(hardware=info)
+            linux739.check_mode(meta, self.pins)
+
+        check()
+        check(self.meta | dict(mode='ui-check'))
+        check(self.meta | dict(mode='ui-check', probe='appgl'))
+        check(self.meta | dict(mode='ui-check', desktop_check=True))
+        slot = dict(bytes=1024, sha256='a'*64)
+        for key in ('desktop_check', 'apps_check', 'motion_check'):
+            check(self.meta | dict(mode='ui-check', **{key: True}))
+        power_info = self.info | dict(resident=True, rom=dict(source='usb'))
+        check(self.meta | dict(mode='ui-check', power_check=True, hardware=power_info))
+        check(self.meta | dict(hardware=power_info))
+        standalone_info = self.info | dict(resident=True, rom=dict(source='partition', bank=1))
+        standalone = (self.meta | dict(mode='standalone', usb_id=None, hardware=standalone_info,
+                                       companion='a'*64, companion_touch=True,
+                                       companion_id='HT6ABCDEF0123'))
+        check(standalone)
+        check(standalone | dict(mydocs=dict(pin='b'*64, create=True)))
+        survey_info = dict(wifi=False, desktop=True, mcompositor=True, retail_ui=True,
+                           storage_survey=True, boot_audit=True, seconds=120)
+        check(self.meta | dict(hardware=survey_info))
+        check(self.meta | dict(hardware=survey_info | dict(userdata_check=True)))
+        plain_info = dict(wifi=False, seconds=120, storage_survey=True, boot_audit=True)
+        check(self.meta | dict(hardware=dict(wifi=False, seconds=120,
+                                             storage_survey=True, boot_audit=True),
+                               rescue_copy='a'*64))
+        check(self.meta | dict(hardware=dict(wifi=False, seconds=120), maintenance={}))
+        check(self.meta | dict(hardware=self.info | dict(startup_muted=True)))
+        check(self.meta | dict(feedback_test=True))
+        check(self.meta | dict(kernel_source='packages'))
+        # Unmarked historical manifests and the original lock remain 6.16.7.
+        old = self.meta | dict(kernel_release=linux739.DEFAULT,
+                               kernel_sha256=self.lock['vmlinuz'], dtb_sha256=self.lock['dtb'])
+        check(old)
+        unmarked = dict(old)
+        unmarked.pop('kernel_release')
+        check(unmarked)
+        check(dict(kernel_sha256=self.lock['vmlinuz']))
+        check(old | dict(mode='ui-check', probe='launch', trace_version=1, hot_time=[slot]))
+        for extra in (dict(mode='standalone', usb_id=None), dict(mode='standalone'),
+                      dict(usb_id=None), dict(usb_id=''), dict(kernel_release='other'),
+                      dict(kernel_release=linux739.DEFAULT),
                       dict(kernel_sha256=self.lock['vmlinuz']), dict(dtb_sha256=self.lock['dtb']),
-                      dict(panel_state=False), dict(module_trials={}), dict(mydocs={}), dict(maintenance={})):
+                      dict(panel_state=False), dict(panel_state=1),
+                      dict(ams641rw=False), dict(module_trials={}), dict(live_session={}),
+                      dict(hot_time=[]), dict(panel_driver='split'), dict(driver_cycle=True),
+                      dict(crash_review_utc=1700000000), dict(mydocs={}),
+                      dict(maintenance={}), dict(rescue_copy='a'*64), dict(companion='a'*64),
+                      dict(companion='a'*64, companion_touch=True, companion_id='HT6ABCDEF0123'),
+                      dict(feedback_test=True, mode='ui-check'),
+                      dict(desktop_check=True, probe='appgl', mode='ui-check'),
+                      dict(mode='ui-check', power_check=True),
+                      dict(app_cycle=True), dict(shell_views=True), dict(wait_on_usb=True),
+                      dict(kernel_power=True), dict(trace_version=1, mode='ui-check'),
+                      dict(probe='unknown', mode='ui-check'),
+                      dict(unknown='x'), dict(kernel_source='other'),
+                      dict(kernel_bundle='/bundle'), dict(kernel_bundle=5),
+                      dict(desktop_check=1),
+                      dict(mode='diagnostic')):
             with self.subTest(fields=extra.keys()), self.assertRaises(ValueError):
-                linux739.verify(self.meta | extra, self.lock)
-        for extra in (dict(wifi=True), dict(modem_check='preflight'), dict(storage_survey=True),
-                      dict(resident=True), dict(resident=True, rom=dict(source='partition'))):
-            with self.subTest(fields=extra.keys()), self.assertRaises(ValueError):
-                linux739.verify(self.meta | dict(hardware=self.info | extra), self.lock)
+                check(self.meta | extra)
+        for extra in (dict(wifi=True), dict(wifi='no'), dict(modem_check='preflight'),
+                      dict(usb_network=True), dict(acoustic_check=True), dict(embedded=True),
+                      dict(manual_wifi=True), dict(modem_ipa=True), dict(host_recheck=True),
+                      dict(wifi_scan_only=True), dict(wifi_driver_only=True),
+                      dict(wifi_connection_only=True), dict(station_events=True),
+                      dict(resident=False), dict(resident=True),
+                      dict(resident=True, rom=dict(source='partition')),
+                      dict(rom=dict(source='usb')), dict(storage_survey=True),
+                      dict(boot_audit=True), dict(userdata_check=True),
+                      dict(unknown=True), dict(mcompositor=False), dict(retail_ui=False),
+                      dict(desktop=False)):
+            with self.subTest(info=extra.keys()), self.assertRaises(ValueError):
+                check(self.meta | dict(hardware=self.info | extra))
+        for hot in ([slot], [slot, slot], [dict(slot, bytes=512)],
+                    [dict(slot, sha256='A'*64)]):
+            with self.subTest(hot_time=len(hot)), self.assertRaisesRegex(
+                    ValueError, 'only for the legacy 6.16.7 kernel with both'):
+                check(self.meta | dict(mode='ui-check', probe='launch', trace_version=2,
+                                       hot_time=hot))
+        # Missing fields and mismatched versions.
+        for meta in (self.meta | dict(hardware=self.info | dict(retail_ui=False)),
+                     self.meta | dict(hardware=dict(wifi=False, desktop=True, retail_ui=True)),
+                     self.meta | dict(kernel_release=linux739.DEFAULT),
+                     self.meta | dict(dtb_sha256=self.lock['dtb'])):
+            with self.assertRaises(ValueError):
+                check(meta)
+        # Storage, rescue and maintenance matrices.
+        negatives = [
+            (self.meta | dict(hardware=survey_info | dict(boot_audit=False)), 'boot audit'),
+            (self.meta | dict(hardware=survey_info, companion='a'*64, companion_touch=True),
+             'storage survey'),
+            (self.meta | dict(hardware=survey_info, probe='appgl'), 'storage survey'),
+            (self.meta | dict(hardware=survey_info | dict(resident=True, rom=dict(source='usb'))),
+             'storage survey'),
+            (self.meta | dict(hardware=survey_info | dict(unknown=True)), 'storage survey'),
+            (self.meta | dict(hardware=plain_info | dict(userdata_check=True)), 'storage survey'),
+            (self.meta | dict(hardware=plain_info), 'rescue_copy'),
+            (self.meta | dict(hardware=plain_info | dict(boot_audit=False)), 'rescue_copy'),
+            (self.meta | dict(hardware=dict(wifi=False, seconds=120, storage_survey=True)),
+             'non-desktop storage survey'),
+            (self.meta | dict(hardware=plain_info | dict(mcompositor=True)), 'non-desktop'),
+            (self.meta | dict(hardware=plain_info, rescue_copy='a'*64, maintenance={}),
+             'maintenance'),
+            (self.meta | dict(hardware=plain_info, rescue_copy='a'*64, mydocs={}), 'non-desktop'),
+            (self.meta | dict(hardware=dict(wifi=False, seconds=120), maintenance={},
+                              rescue_copy='a'*64), 'maintenance'),
+            (self.meta | dict(hardware=dict(wifi=False, seconds=120), maintenance=1),
+             'maintenance'),
+            (self.meta | dict(hardware=self.info | dict(wifi=False, rom=dict(source='partition')),
+                              mode='standalone', usb_id=None), 'standalone'),
+            (dict(standalone, companion=None), 'companion'),
+            (dict(standalone, companion_id=None), 'companion'),
+            (dict(standalone, companion_touch=None), 'companion'),
+            (dict({k: v for k, v in standalone.items()
+                   if k not in ('companion', 'companion_touch', 'companion_id')},
+                  mydocs={}), 'MyDocs'),
+            (dict(standalone, power_check=True), 'standalone'),
+            (dict(standalone, probe='appgl'), 'standalone'),
+            (self.meta | dict(hardware=survey_info, power_check=True), 'storage survey'),
+        ]
+        for meta, message in negatives:
+            with self.subTest(negative=(meta.get('mode'), message)), \
+                    self.assertRaisesRegex(ValueError, message):
+                check(meta)
+
+    def test_non_desktop_survey_requires_rescue_marker_on_build_and_manifest(self):
+        lock = json.loads((SRC/'inputs.json').read_bytes())
+        ordinary = self.build_args(mcompositor=None, storage_survey=True, boot_audit=True,
+                                   session_seconds=120)
+        with self.assertRaisesRegex(ValueError, r'--rescue-copy.*--mcompositor PREFIX'):
+            linux739.configure(ordinary, lock)
+        with self.assertRaisesRegex(ValueError, r'--rescue-copy.*--mcompositor PREFIX'):
+            linux739.configure(self.build_args(mcompositor=None, storage_survey=True,
+                                               session_seconds=120), lock)
+        blocked = Path(self.tmp.name)/'blocked-survey'
+        with redirect_stderr(io.StringIO()), \
+                self.assertRaisesRegex(ValueError, r'--rescue-copy.*--mcompositor PREFIX'):
+            build.main(['--rootfs', str(Path('original')), '--packages', str(self.packages),
+                        '--out', str(blocked), '--hardware', 'hw',
+                        '--panel-usb', 'HT6ABCDEF0123',
+                        '--storage-survey', '--boot-audit'])
+        self.assertFalse(blocked.exists())
+        rescue = self.build_args(mcompositor=None, storage_survey=True, boot_audit=True,
+                                 rescue_copy=True, session_seconds=120)
+        self.assertEqual(linux739.configure(rescue, lock), linux739.RELEASE)
+        maintenance = self.build_args(mcompositor=None, install_plan=Path('plan'),
+                                      session_seconds=120)
+        self.assertEqual(linux739.configure(maintenance, lock), linux739.RELEASE)
+
+        info = dict(wifi=False, seconds=120, storage_survey=True, boot_audit=True)
+        meta = self.meta | dict(hardware=info, rescue_copy='a'*64)
+        linux739.verify(meta, lock)
+        verify._check_manifest(meta, b'', lock)
+        for name, broken, message in (
+                ('removed-marker', {k: v for k, v in meta.items() if k != 'rescue_copy'},
+                 'rescue_copy'),
+                ('no-audit', meta | dict(hardware=info | dict(boot_audit=False)),
+                 'rescue copy')):
+            with self.subTest(manifest=name):
+                with self.assertRaisesRegex(ValueError, message):
+                    linux739.verify(broken, lock)
+                with self.assertRaisesRegex(ValueError, message):
+                    verify._check_manifest(broken, b'', lock)
+        with self.assertRaisesRegex(ValueError, 'non-desktop'):
+            verify._check_manifest(self.meta | dict(hardware=info), b'', lock)
+
+    def test_manifest_rejections_are_explicit(self):
+        # Keep the large negative matrix focused on expected failure classes.
+        for meta in (
+            self.meta | dict(mode='standalone'),
+            self.meta | dict(usb_id=None),
+            self.meta | dict(kernel_release='other'),
+            self.meta | dict(kernel_release=linux739.DEFAULT),
+            self.meta | dict(kernel_sha256=self.lock['vmlinuz']),
+            self.meta | dict(dtb_sha256=self.lock['dtb']),
+            self.meta | dict(panel_state=False),
+            self.meta | dict(module_trials={}),
+            self.meta | dict(mydocs={}),
+            self.meta | dict(maintenance={}),
+            self.meta | dict(rescue_copy='a'*64),
+            self.meta | dict(drive_dispatch_markers=True),
+            self.meta | dict(unknown=True),
+        ):
+            with self.assertRaises(ValueError):
+                linux739.check_mode(meta, self.pins)
+        for info in (
+            dict(wifi=True), dict(modem_check='preflight'), dict(usb_network=True),
+            dict(embedded=True), dict(acoustic_check=True), dict(unknown=True),
+            dict(storage_survey=True), dict(resident=True),
+        ):
+            with self.assertRaises(ValueError):
+                linux739.check_mode(self.meta | dict(hardware=self.info | info), self.pins)
         with self.assertRaisesRegex(ValueError, 'missing'):
             linux739.verify(dict(kernel_sha256=self.pins['vmlinuz']), self.lock)
-        self.info.update(resident=True, rom=dict(source='usb'))
-        linux739.verify(self.meta | dict(mode='ui-check'), self.lock)
+        fresh = json.loads((SRC/'inputs.json').read_bytes())
+        linux739.verify(self.meta, fresh)
         for name in packages.POWER_MODULES:
-            self.assertEqual(self.lock['packages']['kernel.apk']['power'][name],
+            self.assertEqual(fresh['packages']['kernel.apk']['power'][name],
                              self.pins['modules'][name+'.ko']['sha256'])
+
+    def test_drive_clean_capability_follows_original_manifest_validation(self):
+        compressed = gzip.compress(b'\0' * 56 + b'ARMd')
+        dtb = b'dtb'
+        kernel = compressed + dtb
+        header = bytearray(PAGE)
+        struct.pack_into('<I', header, 8, len(kernel))
+        data = bytes(header) + kernel
+        run_id = 'HT6ABCDEF0124'
+        base_init = b'/lib/dsme/iphb.so\n/lib/dsme/heartbeat.so\nMODE pulse=\n'
+        markers = b'DRIVE dispatch_markers=1\nDRIVE temp_dispatch pid=%u gone=%d\n'
+
+        def image(init, *, probe='drive_clean', release=linux739.RELEASE,
+                  kernel_sha=None, dtb_sha=None, extra=None):
+            tree = Tree()
+            tree.file('init', init)
+            tree.file('bin/xbridge', b'')
+            tree.file('var/lib/dbus/machine-id', (sha(run_id.encode())[:32]+'\n').encode())
+            meta = dict(
+                mode='ui-check', probe=probe, usb_id='HT6ABCDEF0123', run_id=run_id,
+                hardware=dict(wifi=False, desktop=True, mcompositor=True,
+                              retail_ui=True, seconds=150),
+                kernel_release=release,
+                kernel_sha256=kernel_sha or self.pins['vmlinuz'],
+                dtb_sha256=dtb_sha or self.pins['panel_dtb'],
+                panel_state=True, ams641rw=True, bytes=len(data),
+                sha256=sha(data), entries=tree.manifest())
+            if extra:
+                meta.update(extra)
+            folder = Path(self.tmp.name)/'drive-clean'
+            folder.mkdir(exist_ok=True)
+            (folder/'boot.img').write_bytes(data)
+
+            def fake_sha(value):
+                if value == dtb:
+                    return meta['dtb_sha256']
+                if value == compressed:
+                    return meta['kernel_sha256']
+                return sha(value)
+
+            return folder, tree, meta, fake_sha
+
+        # Capability is derived only after the raw manifest passes linux739.verify.
+        legacy_sha = next(iter(drive.LEGACY_INIT))
+        for init, capability_sha, expected in (
+                (base_init + markers, None, True),
+                (base_init, legacy_sha, False)):
+            raw = self.meta | dict(mode='ui-check', probe='drive_clean')
+            if capability_sha is None:
+                derived = verify._check_manifest(
+                    raw, init, json.loads((SRC/'inputs.json').read_bytes()))
+            else:
+                with patch.object(drive, 'sha', return_value=capability_sha):
+                    derived = verify._check_manifest(
+                        raw, init, json.loads((SRC/'inputs.json').read_bytes()))
+            self.assertIs(derived['drive_dispatch_markers'], expected)
+            self.assertNotIn('drive_dispatch_markers', raw)
+
+        folder, tree, meta, fake_sha = image(base_init + markers)
+        with patch.object(verify, 'sha', side_effect=fake_sha), \
+                patch.object(verify, 'check_dtb'), \
+                patch.object(verify, 'verified_tree', return_value=tree):
+            with self.assertRaisesRegex(ValueError, 'wrong RAM display activation path'):
+                verify._inspect_image(folder, meta, check_shader=False)
+        self.assertNotIn('drive_dispatch_markers', meta)
+
+        folder, tree, meta, fake_sha = image(base_init)
+        with patch.object(verify, 'sha', side_effect=fake_sha), \
+                patch.object(verify, 'check_dtb'), \
+                patch.object(verify, 'verified_tree', return_value=tree), \
+                patch.object(drive, 'sha', return_value=legacy_sha):
+            with self.assertRaisesRegex(ValueError, 'wrong RAM display activation path'):
+                verify._inspect_image(folder, meta, check_shader=False)
+        self.assertNotIn('drive_dispatch_markers', meta)
+
+        folder, tree, meta, fake_sha = image(base_init + markers, probe='drive')
+        with patch.object(verify, 'sha', side_effect=fake_sha), \
+                patch.object(verify, 'check_dtb'), \
+                patch.object(verify, 'verified_tree', return_value=tree), \
+                patch.object(drive, 'dispatch_marker_capability') as capability:
+            with self.assertRaisesRegex(ValueError, 'wrong RAM display activation path'):
+                verify._inspect_image(folder, meta, check_shader=False)
+            capability.assert_not_called()
+        self.assertNotIn('drive_dispatch_markers', meta)
+
+        # A field written into the disk manifest is rejected before derivation.
+        for release, kernel_sha, dtb_sha, field, message in (
+                (linux739.RELEASE, None, None, True, 'unexpected 7.3.9 manifest fields'),
+                (linux739.RELEASE, None, None, False, 'unexpected 7.3.9 manifest fields'),
+                (linux739.DEFAULT, 'a'*64, 'b'*64, False,
+                 'unexpected Drive dispatch marker field')):
+            folder, tree, meta, fake_sha = image(
+                base_init + markers, release=release, kernel_sha=kernel_sha,
+                dtb_sha=dtb_sha, extra={'drive_dispatch_markers': field})
+            with patch.object(verify, 'sha', side_effect=fake_sha), \
+                    patch.object(verify, 'check_dtb'), \
+                    patch.object(verify, 'verified_tree', return_value=tree), \
+                    patch.object(drive, 'dispatch_marker_capability') as capability:
+                with self.assertRaisesRegex(ValueError, message):
+                    verify._inspect_image(folder, meta, check_shader=False)
+                capability.assert_not_called()
+            self.assertIs(meta['drive_dispatch_markers'], field)
+
+    def test_cross_version_evidence_cannot_mix(self):
+        # Same-kernel comparison accepts unmarked historical manifests as 6.16.7.
+        first = dict(kernel_release=linux739.DEFAULT, kernel_sha256='a'*64, dtb_sha256='b'*64)
+        second = dict(first)
+        self.assertTrue(linux739.same_kernel(first, second))
+        self.assertTrue(linux739.same_kernel({k: v for k, v in first.items()
+                                              if k != 'kernel_release'}, first))
+        self.assertFalse(linux739.same_kernel(
+            first, dict(first, kernel_release=linux739.RELEASE)))
+        self.assertFalse(linux739.same_kernel(first, dict(first, kernel_sha256='c'*64)))
+
+        # ROM feasibility rejects a cross-version rehearsal.
+        wire = b'known test payload'
+        with tempfile.TemporaryDirectory() as a, tempfile.TemporaryDirectory() as b:
+            info = dict(wifi=False, seconds=120, bytes=len(wire), sha256=sha(wire))
+            trial = rom.save(Path(a), wire, info, source='usb', seed=None)
+            native = rom.save(Path(b), wire, info, source='partition', seed=rom.MIN_SEED)
+        base = dict(bytes=59000000, sha256='0'*64)
+        candidate = base | dict(mode='standalone', hardware=info | dict(rom=native, resident=True),
+                                kernel_release=linux739.RELEASE, kernel_sha256='a'*64, dtb_sha256='b'*64)
+        rehearsal = base | dict(mode='panel', hardware=info | dict(rom=trial, resident=True),
+                                kernel_release=linux739.RELEASE, kernel_sha256='a'*64, dtb_sha256='b'*64)
+        cap = {key: rom.BOOT_CAPACITY if 'boot' in key else rom.CAPACITY
+               for key in ('boot_a', 'boot_b', 'system_a', 'system_b', 'vendor_a', 'vendor_b', 'userdata')}
+        survey = {key: dict(bytes=n, type='android' if 'boot' in key else 'ext')
+                  for key, n in cap.items()}
+        cross = rehearsal | dict(kernel_sha256='c'*64)
+        with self.assertRaisesRegex(ValueError, 'rehearsal does not match candidate'):
+            rom.feasibility(candidate, cross, survey, cap, 'a')
+        with self.assertRaisesRegex(ValueError, 'kernel'):
+            check_rom.compare_sessions(candidate, cross)
+
+        # Commission maintenance tools must use the candidate's kernel.
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            (folder/'receipt.json').write_text(json.dumps(dict(build=str(folder))))
+            with patch.object(verify, 'check_build', return_value=self.meta):
+                with self.assertRaisesRegex(ValueError, 'kernel differs'):
+                    commission.check_step(folder, 'boot', {}, {}, expected=self.meta | dict(
+                        kernel_sha256='c'*64))
+        # MyDocs survey and companion rehearsal bind the selected kernel.
+        with patch.object(check_rom, 'evidence', return_value=(
+                self.meta | dict(usb_id='HT6ABCDEF0123', hardware=self.info | dict(userdata_check=True),
+                                 kernel_sha256='c'*64),
+                {'partitions': {'userdata': dict(type='f2fs', bytes=118112366592)},
+                 'userdata_check': dict(encrypted=False, superblock=0, checkpoint=0,
+                                        free_mib=100, pin='a'*64)},
+                rescue.RESIDENT)):
+            with self.assertRaisesRegex(ValueError, 'kernel'):
+                resident.mydocs_evidence(folder, folder, 'HT6ABCDEF0123',
+                                         release=linux739.RELEASE, lock=self.lock)
+        rehearsal_meta = dict(
+            mode='panel', chinese=True, ams641rw=True, companion='1'*64, companion_touch=True,
+            hardware=dict(mcompositor=True, wifi=False, resident=True, desktop=True,
+                          retail_ui=True, rom=dict(source='usb'), seconds=150),
+            kernel_release=linux739.RELEASE, kernel_sha256='a'*64, dtb_sha256='b'*64)
+        with tempfile.TemporaryDirectory() as tmp, \
+                patch.object(verify, 'check_build', return_value=rehearsal_meta):
+            with self.assertRaisesRegex(ValueError, 'kernel'):
+                companion_link.rehearsal_pair(Path(tmp), 150, release=linux739.RELEASE,
+                                              lock=self.lock)
+
+    def test_board_accepts_dedicated_non_desktop_739_modes(self):
+        mode = board.mode_for(linux739.RELEASE, dict(wifi=False, seconds=120),
+                              ams=True, panel_state=True)
+        self.assertEqual(mode.release, linux739.RELEASE)
+        self.assertFalse(mode.desktop)
+        groups = board.expected_groups(mode)
+        self.assertNotIn('sensors', groups)
+        self.assertEqual(list(groups), ['common', 'audio'])
+        for info in (dict(wifi=True, seconds=120), dict(wifi=False, seconds=120, usb_network=True),
+                     dict(wifi=False, seconds=120, embedded=True),
+                     dict(wifi=False, seconds=120, acoustic_check=True),
+                     dict(wifi=False, seconds=120, mcompositor=True)):
+            with self.subTest(info=info), self.assertRaises(ValueError):
+                board.mode_for(linux739.RELEASE, info, ams=True)
+        with self.assertRaises(ValueError):
+            board.mode_for(linux739.RELEASE, dict(wifi=False, seconds=120), ams=False)
+
+    def test_mode_flags_keep_kernel_and_mydocs_combinations_separate(self):
+        pin = 'a'*64
+        storage = dict(pin=pin, create=True)
+        self.assertEqual(build.mode_init_flags(linux739.RELEASE, True, False), ['-DFAJITA_FB_ACTIVATE=1'])
+        self.assertEqual(build.mode_init_flags(linux739.RELEASE, False, False), [])
+        self.assertEqual(build.mode_init_flags(linux739.DEFAULT, True, False), [])
+        self.assertEqual(build.mode_init_flags(linux739.RELEASE, True, True), [
+            '-DMYDOCS_CHECK=1', '-DFAJITA_FB_ACTIVATE=1'])
+        self.assertEqual(build.mode_init_flags(linux739.RELEASE, True, False, storage), [
+            '-DFAJITA_FB_ACTIVATE=1', '-DMYDOCS_PIN="'+pin+'"', '-DMYDOCS_CREATE=1'])
+        self.assertEqual(build.mode_init_flags(linux739.DEFAULT, False, False, storage), [
+            '-DMYDOCS_PIN="'+pin+'"', '-DMYDOCS_CREATE=1'])
+        self.assertEqual(build.mode_init_flags(linux739.DEFAULT, True, True), ['-DMYDOCS_CHECK=1'])
+        with self.assertRaisesRegex(ValueError, 'one MyDocs'):
+            build.mode_init_flags(linux739.RELEASE, True, True, storage)
 
     def test_complete_offline_driver_set_and_audio_order(self):
         old = hardware.groups(False)['audio'].copy()

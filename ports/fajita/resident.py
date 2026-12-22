@@ -68,13 +68,20 @@ def storage_policy(survey):
     return dict(pin=data['pin'], create=not data['exists'])
 
 
-def mydocs_evidence(build, capture, device):
+def mydocs_evidence(build, capture, device, *, release=None, lock=None):
     import check_rom
     import hardware
+    import linux739
     import rescue
     meta, survey, ab = check_rom.evidence(build, capture)
     require(meta['usb_id'] == device and ab == rescue.RESIDENT and
             meta['hardware'].get('userdata_check') is True, 'wrong MyDocs survey')
+    if release is not None:
+        require(linux739.release_of(meta) == release, 'wrong MyDocs survey kernel')
+        if release == linux739.RELEASE:
+            require(lock is not None and meta.get('kernel_sha256') == lock['linux739']['vmlinuz']
+                    and meta.get('dtb_sha256') == lock['linux739']['panel_dtb'],
+                    'wrong MyDocs survey kernel or board inputs')
     hardware.require_active(survey)
     return storage_policy(survey)
 

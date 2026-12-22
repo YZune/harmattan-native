@@ -9,6 +9,7 @@ import re
 
 import hardware
 import layout
+import linux739
 import paired_boot
 import rom
 import verify
@@ -42,6 +43,8 @@ def compare_sessions(candidate, trial):
     A different time limit also changes the bridge and the hardware service.
     Keep those identical by requiring a rehearsal of the same duration.
     """
+    require(linux739.same_kernel(candidate, trial),
+            'different rehearsal kernel or board inputs')
     require(candidate['hardware']['seconds'] == trial['hardware']['seconds'],
             'need a rehearsal with the same time limit')
     if 'companion' in candidate or 'companion' in trial:
@@ -72,6 +75,9 @@ def compare(args):
     require(not candidate['hardware'].get('embedded'), 'self-contained images have no system_b rehearsal')
     trial, hw, ab = evidence(args.rehearsal, args.capture)
     diagnostic, survey, initial = evidence(args.survey, args.survey_capture)
+    require(linux739.same_kernel(candidate, trial) and
+            linux739.same_kernel(candidate, diagnostic),
+            'candidate, rehearsal and survey must use the same kernel and board inputs')
     require(diagnostic['hardware'].get('storage_survey') is True and ab == initial and
             trial['usb_id'] == diagnostic['usb_id'], 'mismatched survey or slot states')
     hardware.require_active(survey)

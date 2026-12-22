@@ -231,7 +231,7 @@ int main(int argc, char **argv) {
 #ifdef WITH_USB_NET
     init_usb_network();
 #endif
-#ifdef FAJITA_LINUX_739
+#if defined(FAJITA_LINUX_739) && defined(WITH_RETAIL_UI)
     /* Allocate the accelerometer's input and evdev numbers together, before
      * ASoC can allocate jack devices. Start the readers only once SLPI is up. */
     int sensor_modules = modules("sensors");

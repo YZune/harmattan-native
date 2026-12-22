@@ -1,4 +1,5 @@
 """Offline packaging only. No fastboot, filesystem tools, slot or device writes."""
+import linux739
 from image import PAGE, LIMIT, require, sha, padded
 
 NAME = 'system_b.img'
@@ -106,11 +107,12 @@ def feasibility(standalone, rehearsal, survey, fastboot, current):
     require(standalone['mode'] == 'standalone' and rehearsal['mode'] == 'panel' and
             s['rom']['source'] == 'partition' and r['rom']['source'] == 'usb' and
             s['rom']['sha256'] == r['rom']['sha256'] and s['sha256'] == r['sha256'] and
-            s['wifi'] is r['wifi'] and standalone['kernel_sha256'] == rehearsal['kernel_sha256'] and
-            standalone['dtb_sha256'] == rehearsal['dtb_sha256'], 'rehearsal does not match candidate')
+            s['wifi'] is r['wifi'] and linux739.same_kernel(standalone, rehearsal),
+            'rehearsal does not match candidate')
     require(0 < standalone['bytes'] <= LIMIT and 0 < s['rom']['bytes'] <= CAPACITY,
             'candidate too large')
     return dict(**{boot+'_spare': BOOT_CAPACITY - standalone['bytes']},
                 system_b_spare=CAPACITY - s['rom']['bytes'], hardware_sha256=s['sha256'],
                 image_sha256=standalone['sha256'], system_sha256=s['rom']['sha256'],
-                storage='volatile', slot_success='unimplemented', installation='not authorized')
+                storage='volatile', slot_success='unimplemented', installation='not authorized',
+                installation_authorized=False)

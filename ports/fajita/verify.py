@@ -135,6 +135,15 @@ def check_retail_build(folder, rootfs, *, check_shader, worker_reference=False):
         return meta, references, original.result()
 
 
+def _check_manifest(meta, init, lock):
+    """Check the original manifest before deriving the Drive probe capability."""
+    linux739.verify(meta, lock)
+    require('drive_dispatch_markers' not in meta, 'unexpected Drive dispatch marker field')
+    if meta.get('probe') == 'drive_clean':
+        return meta | {'drive_dispatch_markers': drive.dispatch_marker_capability(init)}
+    return meta
+
+
 def _inspect_image(folder, meta, *, check_shader, clock_libs=False, worker_reference=False):
     """Retain only the requested inputs from the independently checked tree."""
     from build import power_flags, verify_mode
@@ -174,8 +183,6 @@ def _inspect_image(folder, meta, *, check_shader, clock_libs=False, worker_refer
                 meta.get('charge_to', 9))
     init = tree.resolve('init')
     appgles.verify_reference(tree, meta)
-    if meta.get('probe') == 'drive_clean':
-        meta['drive_dispatch_markers'] = drive.dispatch_marker_capability(init)
     import hot_time
     hot_time.verify(tree, meta, folder)
     require((b'DISPLAY_CYCLE down=' in init) == bool(meta.get('display_cycle')),
@@ -237,8 +244,11 @@ def _inspect_image(folder, meta, *, check_shader, clock_libs=False, worker_refer
         target = ('IDLE monitoring USB power target=%d\n' % meta['charge_to']).encode()
         require(target in init, 'charge target mismatch')
     lock = json.loads(Path(__file__).with_name('inputs.json').read_text())
-    linux739.verify(meta, lock)
-    require((b'BOOT_FB activate=' in init) == (meta.get('kernel_release') == linux739.RELEASE),
+    meta = _check_manifest(meta, init, lock)
+    release = linux739.release_of(meta)
+    desktop_compositor = bool((meta.get('hardware') or {}).get('mcompositor'))
+    require((b'BOOT_FB activate=' in init) ==
+            (release == linux739.RELEASE and desktop_compositor),
             'wrong RAM display activation path')
     import hot_modules
     hot_modules.verify(tree, meta, lock)
@@ -287,8 +297,7 @@ def _inspect_image(folder, meta, *, check_shader, clock_libs=False, worker_refer
     require(not standalone or (extra and meta['usb_id'] is None), 'incomplete standalone image')
     resources = meta.get('system_files')
     board_check = dict(
-        release=linux739.RELEASE if meta.get('kernel_release') == linux739.RELEASE
-        else linux739.DEFAULT,
+        release=release,
         dtb=dtb, image=unpacked, ams=ams, panel_state=state,
         haptics=retail_ui.feedback.enabled(meta),
         kernel_power=bool(meta.get('kernel_power')))
@@ -302,6 +311,10 @@ def _inspect_image(folder, meta, *, check_shader, clock_libs=False, worker_refer
             tree.file(name, late[name])
         require(resources == hardware.desktop_resources(tree, meta['sources']), 'incomplete system resources')
     copy = meta.get('rescue_copy')
+    require(not (release == linux739.RELEASE and extra and extra.get('storage_survey') is True
+                 and extra.get('desktop') is not True
+                 and ('rescue_copy' not in meta or extra.get('boot_audit') is not True)),
+            '7.3.9 non-desktop storage survey requires the rescue_copy marker and boot audit')
     require(('etc/rescue' in tree.rows) == ('rescue_copy' in meta or 'maintenance' in meta)
             and (b'RESCUE/4 ' in init) == ('rescue_copy' in meta)
             and ('rescue_copy' not in meta or (isinstance(copy, str) and re.fullmatch('[a-f0-9]{64}', copy)
@@ -317,7 +330,7 @@ def _inspect_image(folder, meta, *, check_shader, clock_libs=False, worker_refer
     if meta.get('desktop_check'):
         pixels.verify_guide(tree, late)
     require((b'Observed creation dates' in init) ==
-            (meta.get('kernel_release') == linux739.RELEASE and bool(meta.get('desktop_check'))),
+            (release == linux739.RELEASE and bool(meta.get('desktop_check'))),
             'unexpected Gallery creation date check')
     import compositor
     compositor.verify(tree, meta)
@@ -366,22 +379,22 @@ def _inspect_image(folder, meta, *, check_shader, clock_libs=False, worker_refer
         if ui:
             startup_audio.verify(tree, late)
             require((b'handle-expose' in tree.resolve('usr/lib/libfajita-mpi.so')) ==
-                    (meta.get('kernel_release') == linux739.RELEASE), 'wrong startup movie adapter')
+                    (release == linux739.RELEASE), 'wrong startup movie adapter')
             require((b'AUDIO q6asm prepared=' in tree.resolve('bin/hardware')) ==
-                    (meta.get('kernel_release') == linux739.RELEASE), 'wrong Q6ASM playback period')
+                    (release == linux739.RELEASE), 'wrong Q6ASM playback period')
             require((b'DSP accelerometer=input' in tree.resolve('bin/hardware')) ==
-                    (meta.get('kernel_release') == linux739.RELEASE), 'wrong accelerometer setup')
+                    (release == linux739.RELEASE), 'wrong accelerometer setup')
         require(b'/run/fajita' in tree.resolve('bin/hardware') and
                 (ui or b'libpulse-simple.so.0' in tree.resolve('bin/alert')) and
                 b'libmpg123.so.0' in tree.resolve('bin/music'), 'missing hardware clients')
     verify_mode(tree, meta['run_id'], meta['usb_id'], meta['keyboard'], panel,
                 standalone=standalone, ui_check=ui_check, companion_id=meta.get('companion_id'))
     bridge = tree.resolve('bin/xbridge')
-    require((b'WM ime_damage=' in bridge) == (meta.get('kernel_release') == linux739.RELEASE),
+    require((b'WM ime_damage=' in bridge) == (release == linux739.RELEASE),
             'wrong input surface tracking')
     for marker in (b'WM key_clock=', b'WM key_reads=%u longest_us=%ld scenes=%u waits=%u'):
         require((marker in bridge) ==
-                (meta.get('kernel_release') == linux739.RELEASE and bool(meta.get('desktop_check'))),
+                (release == linux739.RELEASE and bool(meta.get('desktop_check'))),
                 'wrong keyboard observation clock')
     require(not check_shader or extra, 'shader comparison needs a hardware build')
     require(('frame_slots' not in meta or (extra and type(meta['frame_slots']) is int and
@@ -1096,6 +1109,7 @@ def check_expired_scan(meta, session):
 
 
 def _panel(meta, session, *, expired_scan, samples=None, threads=None, motion=None, live_key=None):
+    release = linux739.release_of(meta)
     ams = meta.get('ams641rw', False)
     require(meta['mode'] in ('panel', 'ui-check') and type(ams) is bool and
             meta.get('display_cycle') is (not ams) and (not ams or meta.get('panel_state') is True)
@@ -1127,7 +1141,8 @@ def _panel(meta, session, *, expired_scan, samples=None, threads=None, motion=No
         check_scan_report(text, guarded=guarded_scan(meta['hardware']))
     check_power(meta, text)
     if ams:
-        check_display_init(text, fb_activate=meta.get('kernel_release') == linux739.RELEASE)
+        desktop_compositor = bool((meta.get('hardware') or {}).get('mcompositor'))
+        check_display_init(text, fb_activate=release == linux739.RELEASE and desktop_compositor)
     else:
         check_display_cycle(text)
     for item in (linux739.banner(meta),
@@ -1205,7 +1220,7 @@ def _panel(meta, session, *, expired_scan, samples=None, threads=None, motion=No
             elif meta.get('desktop_check'):
                 import desktop_replay
                 result['retail_ui'] = desktop_replay.check_session(session, text)
-                if meta.get('kernel_release') == linux739.RELEASE:
+                if release == linux739.RELEASE:
                     linux739.check_keyboard_clock(text)
             else:
                 result['retail_ui'] = retail_ui.check_session(session, text)
@@ -1221,7 +1236,7 @@ def _panel(meta, session, *, expired_scan, samples=None, threads=None, motion=No
         result['retail_ui']['battery'] = retail_ui.check_battery(text)
         result['retail_ui']['audio'] = retail_ui.pulse_service.check_runtime(text)
         result['retail_ui']['audio']['startup_frames'] = startup_audio.check_playback(text)
-        if meta.get('kernel_release') == linux739.RELEASE:
+        if release == linux739.RELEASE:
             if meta['mode'] == 'ui-check' and not meta['hardware'].get('resident'):
                 linux739.check_ram_transfer(text, desktop=bool(meta.get('desktop_check')))
             linux739.check_playback(text)
@@ -1242,7 +1257,7 @@ def _panel(meta, session, *, expired_scan, samples=None, threads=None, motion=No
             text, lock_probe='lock' in probe_groups.members(meta.get('probe')))
         photos = desktop.check_index(text, meta)
         if photos is not None:
-            if meta.get('kernel_release') == linux739.RELEASE:
+            if release == linux739.RELEASE:
                 linux739.check_photo_dates(text)
             result['retail_ui']['indexed_photos'] = photos
     if 'hot_time' in meta:
@@ -1250,7 +1265,7 @@ def _panel(meta, session, *, expired_scan, samples=None, threads=None, motion=No
         result['hot_time'] = hot_time.check(meta, text)
     else:
         require('\nHOT ' not in text, 'unexpected RAM clock trial')
-    check_queue = meta.get('kernel_release') == linux739.RELEASE
+    check_queue = release == linux739.RELEASE
     events = [] if check_queue or 'module_trials' in meta or 'live_session' in meta else None
     if 'trace_version' in meta:
         import replay_trace

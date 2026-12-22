@@ -330,13 +330,13 @@ python3.12 -B ports/fajita/replay_trace.py "$CAPTURE" --label phone
 
 ### 在 RAM 中试用时钟适配库
 
-该配对诊断在一次启动专项中重启原版 `timed`，可依次试用最多三个 ARM32 [适配库](time-device.c)。选用已验证且不含试验库的专项镜像，复用其中三份 PR1.3 链接库。沿用常规编译环境和 SDK，每个本地候选版本都编译到新的私有目录。以下示例按体积优化，常规适配库使用 `-O2`。
+该配对诊断在一次启动专项中重启原版 `timed`，可依次试用最多三个 ARM32 [适配库](time-device.c)。`--hot-kernel` 与 `--hot-display` 诊断也仍使用显式旧版 6.16.7 内核，本诊断同样如此。同时传入 `--ams641rw` 和 `--panel-state`，且不得传入 `--linux-739`。7.3.9 明确拒绝 `--hot-time`，并固定使用 trace 版本 2。试验载荷与验收器仅支持 trace 版本 1。该时钟适配库试验与热内核试验分开，不能与 `--replay-739`、常驻或独立镜像、`--hot-kernel`、`--hot-display`、实时会话、无线选项或物理存储测试混用。选用已验证且不含试验库的专项镜像，复用其中三份 PR1.3 链接库。沿用常规编译环境和 SDK，每个本地候选版本都编译到新的私有目录。以下示例按体积优化，常规适配库使用 `-O2`。
 
 ```sh
 python3.12 -B ports/fajita/hot_time.py --base "$BASE" --touch-context "$SDK" --opt s --out "$TRIAL"
 ```
 
-保留每个候选版本对应的源码。用基准源码构建镜像，增加 `--probe launch --hot-time "$TRIAL"`，多个候选可重复指定 `--hot-time`。逐一核实摘要和镜像，保留新镜像旁的候选文件，按原流程取得单次配对回执，完成预检和 RAM 启动。验收时带上原文件系统、硬件检查和两个诊断开关。
+保留每个候选版本对应的源码。在该旧版 6.16.7 构建中使用 `--probe launch --hot-time "$TRIAL"`，多个候选可重复指定 `--hot-time`。逐一核实摘要和镜像，保留新镜像旁的候选文件，按原流程取得单次配对回执，完成预检和 RAM 启动。验收时带上原文件系统、硬件检查和两个诊断开关。
 
 ```sh
 python3.12 -B ports/fajita/verify.py "$BUILD" --rootfs "$ROOTFS" --check-shader \
@@ -368,7 +368,7 @@ python3.12 -B ports/fajita/verify.py "$BUILD" --rootfs "$ROOTFS" --check-shader 
 
 ### 在 RAM 中切换背光代码
 
-沿用上文的 `--trials` 产物和配对启动流程。仅在此专项中，将离线桌面构建命令中的 `--ams641rw` 和 `--panel-state` 参数替换为下面这组，另加 `--probe launch` 与 `--hot-display`。保留 150 秒上限。
+沿用上文的 `--trials` 产物和配对启动流程。此专项仍使用显式旧版 6.16.7 内核。离线桌面构建中同时传入下面这组 `--ams641rw` 和 `--panel-state` 以替代默认 7.3.9 内核包，不得同时传入 `--linux-739`。另加 `--probe launch` 与 `--hot-display`，并保留 150 秒上限。
 
 ```sh
 --ams641rw "$MODULES/panel.ko" --panel-state "$MODULES/fajita_panel_state.ko" \
@@ -421,7 +421,7 @@ python3.12 -B ports/fajita/live_update.py "$BUILD" --capture "$CAPTURE" --finish
 
 ### 开机后更新 AMS641RW 背光模块
 
-使用新版 `--trials --keep-kbuild` 构建目录。离线启动专项中将原来的 `--ams641rw` 参数替换为 `--ams641rw "$MODULES/livepanel.ko"`，保留常规面板状态模块。构建与采集核验都使用 `--probe launch --live-session display`。沿用上文实时配对、下发和结束命令。目标改为 `--target backlight`，在[这份 C 源码](live-display/fajita_trial.c)的副本中只编辑 `encode_level` 函数体。可以在同一窗口穿插 CPU 和内存模块更新，至少要有一轮背光更新。
+使用新版 `--trials --keep-kbuild` 构建目录。此专项仍使用显式旧版 6.16.7 内核。离线启动专项中同时传入 `--ams641rw "$MODULES/livepanel.ko"` 和常规面板状态模块 `--panel-state "$D/panel/fajita_panel_state.ko"`，且不传 `--linux-739`。构建与采集核验都使用 `--probe launch --live-session display`。沿用上文实时配对、下发和结束命令。目标改为 `--target backlight`，在[这份 C 源码](live-display/fajita_trial.c)的副本中只编辑 `encode_level` 函数体。可以在同一窗口穿插 CPU 和内存模块更新，至少要有一轮背光更新。
 
 专用面板驱动只允许 PID 1 重写当前的 384 档位。启动和其他调用仍走常规路径。传输前检查编码得到的两个字节，再发出原有 DCS 命令。每个版本必须恰好写入一次、收到正常面板回复、完成 KMS 页面回读并正常卸载。之后由已绑定的驱动再次写入并回读，结束时再独立回读一次。当前亮度不符时停止。不关屏、不重新绑定驱动、不切换显示模式。完整[动效回放](mcompositor.zh-CN.md#通过条件)须换回常规面板模块。
 
@@ -449,7 +449,7 @@ python3.12 -B ports/fajita/verify.py "$BUILD" --rootfs "$ROOTFS" --check-shader 
 python3.12 -B ports/fajita/panel_dev.py --kit "$MODULES" --out "$OWNER"
 ```
 
-在独立的离线配对 `--probe launch` 或 `--motion-check` 镜像中将面板参数替换为 `--ams641rw "$OWNER/checked.ko"`，增加 `--panel-driver`。保留常规面板状态模块、原文件系统、着色器、配对、一次性回放与硬件核验。[常驻层](panel_owner.h)持有 DSI 设备及六个回调的注册。每次同步调用与版本切换都受同一把互斥锁保护，当前版本在两次调用之间也持有模块引用。验收器要求基准版本成功执行，并收到正常系统背光请求。该专项只在 RAM 中使用，不能用于安装。
+在独立的离线配对 `--probe launch` 或 `--motion-check` 镜像中使用显式旧版 6.16.7 成对参数。将 `--ams641rw` 替换为 `--ams641rw "$OWNER/checked.ko"`，保留 `--panel-state "$D/panel/fajita_panel_state.ko"`，不传 `--linux-739`，并增加 `--panel-driver`。保留原文件系统、着色器、配对、一次性回放与硬件核验。[常驻层](panel_owner.h)持有 DSI 设备及六个回调的注册。每次同步调用与版本切换都受同一把互斥锁保护，当前版本在两次调用之间也持有模块引用。验收器要求基准版本成功执行，并收到正常系统背光请求。该专项只在 RAM 中使用，不能用于安装。
 
 常驻层构建还会从核验过的 6T 适配源码提取 `$OWNER/driver.c` 和 `panel_context.h`，分别编译设备绑定与默认实现。将原件保留在私有目录。需要验证六个操作时，在独立的 `--panel-driver --probe launch` 构建中加入 `--panel-cycle`，屏幕会短暂熄灭。PID 1 在桌面启动前核对关屏、重新供电和面板回复，之后照常回放。[面板重启](panel_cycle.h)取得 DRM 模式设置锁，确认上一次提交完成，再通过 DRM 面板接口执行，保持 DPU 运行。此前通过 fbdev 整体关屏的尝试在编码器恢复时未通过内核错误检查。常规待机只改变显示内容。
 

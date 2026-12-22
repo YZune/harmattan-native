@@ -146,11 +146,25 @@ def verify_mode(tree, rid, device, keyboard, panel=False, *, standalone=False, u
                 'bin/notes-read' not in tree.rows, 'unexpected diagnostic payload')
 
 
+def mode_init_flags(release, compositor, data_check, storage=None):
+    """Select init compile flags for the chosen kernel and MyDocs mode."""
+    require(not (data_check and storage), 'use one MyDocs survey or pairing mode')
+    flags = []
+    if data_check:
+        flags.append('-DMYDOCS_CHECK=1')
+    if release == linux739.RELEASE and compositor:
+        flags.append('-DFAJITA_FB_ACTIVATE=1')
+    if storage:
+        flags.extend(('-DMYDOCS_PIN="' + storage['pin'] + '"',
+                      '-DMYDOCS_CREATE=' + str(int(storage['create']))))
+    return flags
+
+
 def create(args):
     os.umask(0o077)
     lock = json.loads((SRC/'inputs.json').read_text())
-    linux739.configure(args, lock)
-    ram_kernel = getattr(args, 'linux_739', None)
+    release = linux739.configure(args, lock)
+    ram_kernel = getattr(args, 'linux_739', None) if release == linux739.RELEASE else None
     if args.wifi and lock['vmlinuz'] == hardware.CRASHDUMP_KERNEL:
         require(all(getattr(args, target, None) is None for target in
                     ('standalone_a', 'standalone_b', 'self_contained')), hardware.RADIO_HOLD)
@@ -248,13 +262,13 @@ def create(args):
         require(probe in retail_ui.PROBES and not (ui_check or performance or resident_mode),
                 'use one isolated offline probe')
         require(probe not in probe_groups.GROUPS or ram_kernel,
-                'grouped diagnostics require --linux-739')
+                'grouped diagnostics require the 7.3.9 kernel')
         ui_check = True
     comparison = getattr(args, 'compare_gles', None)
     if comparison:
         require(ram_kernel and probe == 'appgl' and args.chinese and args.panel_usb and
                 getattr(args, 'replay_739', None) == 'appgl',
-                '--compare-gles needs --linux-739 and --replay-739 appgl')
+                '--compare-gles needs the 7.3.9 kernel and --replay-739 appgl')
     # The resident power replay must load the candidate's exact system
     # package, including the original feedback theme files.
     desktop_feedback = retail_mode and not ((ui_check and not power_check) or
@@ -510,18 +524,19 @@ def create(args):
         import companion_link
         key = None
         if pair:
-            companion_id, key = companion_link.rehearsal_pair(pair, args.session_seconds)
+            companion_id, key = companion_link.rehearsal_pair(
+                pair, args.session_seconds, release=release, lock=lock)
             flags.append('-DDEVICE_ID="'+companion_id+'"')
         companion_digest = companion_link.stage(tree, out, key)
         flags.append('-DWITH_COMPANION=1')
     trial_plan = None
-    init_flags = ('-DMYDOCS_CHECK=1',) if data_check else ()
     if ram_kernel:
-        init_flags = ('-DFAJITA_FB_ACTIVATE=1',)
         flags.append('-DFAJITA_LINUX_739=1')
+    storage = None
     if data_source:
-        storage = resident.mydocs_evidence(*data_source, companion_id)
-        init_flags = ('-DMYDOCS_PIN="' + storage['pin'] + '"', '-DMYDOCS_CREATE=' + str(int(storage['create'])))
+        storage = resident.mydocs_evidence(*data_source, companion_id,
+                                           release=release, lock=lock)
+    init_flags = mode_init_flags(release, bool(gles), data_check, storage)
     if modules is not None:
         import hot_modules
         kind = 'display' if display_modules is not None else 'kernel'
@@ -777,9 +792,11 @@ def create(args):
             report['workload'] = True
     if review is not None:
         report['crash_review_utc'] = previous
-    if ram_kernel:
-        report['kernel_release'] = linux739.RELEASE
-        linux739.check_mode(report, lock['linux739'])
+    report['kernel_release'] = release
+    if release == linux739.RELEASE:
+        if getattr(args, 'linux_739_source', None):
+            report['kernel_source'] = args.linux_739_source
+    linux739.check_mode(report, lock['linux739'])
     with (out/'boot.img').open('xb') as f:
         f.write(data)
     require(image.file_sha(out/'boot.img') == report['sha256'], 'output changed')
@@ -799,7 +816,7 @@ def main(argv=None):
     parser.add_argument('--xorg-inputs', type=Path, metavar='DIR',
                         help='verified display driver sources and headers (default PACKAGES/xorg)')
     parser.add_argument('--linux-739', type=Path, metavar='DIR',
-                        help='use the locked 7.3.9 kernel and modules for the paired offline RAM desktop')
+                        help='override the default 7.3.9 kernel bundle (default PACKAGES/linux-739 or HARMATTAN_LINUX_739)')
     parser.add_argument('--mcompositor', type=Path, metavar='PREFIX',
                         help='build the PR1.3 desktop using the verified Freedreno ES2 prefix (interactive haptics on by default)')
     parser.add_argument('--hardware', type=Path, metavar='CACHE',
@@ -810,11 +827,11 @@ def main(argv=None):
                         help='include process and thread CPU and scheduling counters (implies --performance)')
     replay = parser.add_mutually_exclusive_group()
     replay.add_argument('--replay-739', metavar='CASE', choices=retail_ui.REPLAY_739,
-                        help='named Chinese offline RAM replay with --linux-739 and parallel XZ')
+                        help='named Chinese offline 7.3.9 RAM replay with parallel XZ')
     parser.add_argument('--compare-gles', type=Path, metavar='APPGL_BUILD',
                         help='compare a second verified worker in a development-only 7.3.9 AppGL run')
     parser.add_argument('--hot-time', type=Path, action='append', metavar='TRIAL',
-                        help='pin a RAM clock trial for the launch probe (up to three)')
+                        help='legacy 6.16.7 only: pin a RAM clock trial for the launch probe (up to three)')
     import live_session
     parser.add_argument('--transport-owner', type=Path, help='pinned development transport build')
     parser.add_argument('--driver-cycle', action='store_true',
@@ -852,9 +869,11 @@ def main(argv=None):
     parser.add_argument('--system-bank', type=int, choices=(0, 1), default=0,
                         help='select the fixed system_b location for a standalone A image')
     parser.add_argument('--storage-survey', action='store_true',
-                        help='test only, read fixed partition sizes and filesystem signatures')
+                        help='test only, read fixed partition sizes and filesystem signatures; '
+                             '7.3.9 ordinary surveys need --mcompositor PREFIX --boot-audit')
     parser.add_argument('--boot-audit', action='store_true',
-                        help='also check GPT redundancy, slot attributes and paired firmware equality, read only')
+                        help='also check GPT redundancy, slot attributes and paired firmware equality, read only; '
+                             'required for 7.3.9 surveys and rescue')
     parser.add_argument('--userdata-check', action='store_true',
                         help='separate paired boot audit with block-protected read-only F2FS check')
     parser.add_argument('--mydocs-from', type=Path, nargs=2, metavar=('SURVEY', 'CAPTURE'),
@@ -862,7 +881,8 @@ def main(argv=None):
     parser.add_argument('--install-plan', type=Path, metavar='PRIVATE_PLAN',
                         help='build a separate, one-stage RAM tool for commission.py, no device access')
     parser.add_argument('--rescue-copy', action='store_true',
-                        help='one-use paired readback of boot_a, system_b and their boot GPT metadata')
+                        help='one-use paired readback of boot_a, system_b and their boot GPT metadata; '
+                             'the only no-desktop 7.3.9 survey')
     parser.add_argument('--acoustic-check', action='store_true',
                         help='test-only, play a reference and use the top mic once for at most 3 s')
     parser.add_argument('--usb-network', action='store_true',
@@ -887,9 +907,9 @@ def main(argv=None):
     parser.add_argument('--companion', action='store_true', help='enable authenticated MyDocs, screen and touch channels')
     parser.add_argument('--companion-pair', type=Path, help='pin a standalone companion to its paired RAM rehearsal')
     parser.add_argument('--panel-state', type=Path, metavar='KO',
-                        help='include the pinned, read-only 6T DCS status module in a panel or standalone build')
+                        help='legacy 6.16.7 explicit pair: pinned 6T DCS status module; requires --ams641rw and no --linux-739')
     parser.add_argument('--ams641rw', type=Path, metavar='KO',
-                        help='bind the pinned AMS641RW module with its matching DCS probe')
+                        help='legacy 6.16.7 explicit pair: pinned AMS641RW module; requires --panel-state and no --linux-739')
     parser.add_argument('--run-id', type=checked_id, help='reproduce one earlier build without booting it')
     parser.add_argument('--keyboard', action='store_true', help='include the original Maliit keyboard')
     parser.add_argument('--chinese', action='store_true',
@@ -903,11 +923,19 @@ def main(argv=None):
     parser.add_argument('--touch-context', type=Path, metavar='SDK_SYSROOT',
                         help='Harmattan SDK headers for the display driver and Qt clients')
     args = parser.parse_args(argv)
+    try:
+        linux739.resolve(args)
+    except ValueError as error:
+        parser.error(str(error))
     if args.replay_739:
-        if not args.linux_739 or args.session_seconds not in (None, retail_ui.CHECK_SECONDS) or any((
+        if args.kernel_release != linux739.RELEASE or \
+                args.session_seconds not in (None, retail_ui.CHECK_SECONDS) or any((
                 args.resident, args.rehearse_rom, args.retina, args.performance, args.threads,
-                args.hot_time, args.live_session)):
-            parser.error('--replay-739 needs --linux-739 and the standard RAM replay settings')
+                args.hot_time, args.live_session, args.storage_survey, args.boot_audit,
+                args.userdata_check, args.rescue_copy, args.install_plan, args.companion,
+                args.companion_pair, args.mydocs_from, args.system_bank, args.feedback_test,
+                args.panel_driver, args.panel_cycle, args.driver_cycle)):
+            parser.error('--replay-739 needs the default 7.3.9 kernel and the standard RAM replay settings')
         args.session_seconds = retail_ui.CHECK_SECONDS
         args.chinese = args.parallel_xz = True
         args.ui_check = args.replay_739 == 'settings'

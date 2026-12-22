@@ -150,17 +150,17 @@ def previous(history, phase, profile, plan, meta):
     """A reboot requires the matching boot write. Final launch requires successful A."""
     ab = rescue.RESIDENT if 'bank' in plan else rescue.INITIAL
     for step in ('rehearse', 'system'):
-        commission.check_step(history/step, step, plan, profile)
+        commission.check_step(history/step, step, plan, profile, expected=meta)
     if phase == 'trial':
         require(not (history/'boot').exists(), 'trial requires untouched boot')
     else:
         require(phase in ('first', 'exercise', 'launch'), 'unknown desktop phase')
         check_return(history, 'trial', profile, plan, meta)
-        commission.check_step(history/'boot', 'boot', plan, profile)
+        commission.check_step(history/'boot', 'boot', plan, profile, expected=meta)
     if phase in ('exercise', 'launch'):
         ab = check_return(history, 'first', profile, plan, meta)
         if ab['slot-successful:a'] != 'yes':
-            commission.check_step(history/'accept-a', 'accept-a', plan, profile)
+            commission.check_step(history/'accept-a', 'accept-a', plan, profile, expected=meta)
             last = read_json(history/'accept-a'/'return.json')
             paired_boot.validate_phone({'ab': ab}, last['before'])
             ab = ab | {'slot-successful:a': 'yes'}

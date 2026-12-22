@@ -26,13 +26,20 @@ from image import require, sha
 RESIDENT_PRODUCT = 'Fajita Harmattan Companion'
 
 
-def rehearsal_pair(folder, seconds):
+def rehearsal_pair(folder, seconds, *, release=None, lock=None):
+    import linux739
     import paired_boot
     import verify
     meta = verify.check_build(folder)
     hw = meta['hardware']
     require(meta.get('companion_touch') and hw.get('resident') and hw['rom']['source'] == 'usb' and
             hw['seconds'] == seconds, 'expected matching resident companion rehearsal')
+    if release is not None:
+        require(linux739.release_of(meta) == release, 'rehearsal kernel differs from candidate')
+        if release == linux739.RELEASE:
+            require(lock is not None and meta.get('kernel_sha256') == lock['linux739']['vmlinuz']
+                    and meta.get('dtb_sha256') == lock['linux739']['panel_dtb'],
+                    'rehearsal kernel or board inputs differ from candidate')
     paired_boot.check_target(json.loads((folder/'profile.json').read_bytes()), meta, panel=True)
     return meta['usb_id'], read_key(folder, meta)
 
