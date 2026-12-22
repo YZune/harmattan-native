@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /* Exercise structure returns, callbacks and ownership masks from C. */
+#include <stddef.h>
 #include "egl_driver.h"
 
 int main(void) {
@@ -42,14 +43,21 @@ int main(void) {
     assert(last_surface == 1 && last_member == 2 && !fegl_retained(&objects, texture));
     assert(!fegl_closing(&objects) && !fegl_drain(&objects, &fixture).finish);
 
-    struct fegl_image image = {0};
-    uint32_t id = UINT32_MAX;
-    assert(fegl_image_publish(&image, &id) == UINT32_MAX && !id);
-    assert(fegl_image_retain(&image) && image.siblings == 1);
-    fegl_image_defer(&image);
-    assert(fegl_image_release(&image, true) == FEGL_KEEP && !image.handle);
-    assert(fegl_image_release(&image, false) == FEGL_FREE_PIXMAP);
-    assert(fegl_image_release(&image, false) == FEGL_KEEP);
-    assert(!fegl_image_publish(&image, &id));
+    struct fegl_images *images = NULL;
+    struct fegl_links *links = NULL;
+    uint32_t next_id = UINT32_MAX;
+    struct fegl_import image = {.pixmap = 27, .source = DIRECT_BACKING};
+    assert(fegl_image_reserve(&images));
+    assert(fegl_image_publish(&images, &next_id, image) == UINT32_MAX && !next_id);
+    assert(fegl_link(&images, &links, UINT32_MAX, texture, 31, NULL));
+    assert(fegl_defer(&images, 27));
+    assert(!fegl_image_put(&images, UINT32_MAX, true) && !fegl_lookup(&images, UINT32_MAX).id);
+    assert(!fegl_link(&images, &links, UINT32_MAX, texture, 32, NULL));
+    struct fegl_sample sample = fegl_reap(&links, &objects);
+    assert(!links && sample.damage == 31 && sample.image.id == UINT32_MAX);
+    assert(fegl_image_put(&images, sample.image.id, false) == 27 && !images);
+    assert(!fegl_image_put(&images, sample.image.id, false));
+    assert(fegl_image_reserve(&images));
+    assert(!fegl_image_publish(&images, &next_id, image) && !images);
     return 0;
 }

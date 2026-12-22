@@ -9,28 +9,11 @@ extern void texture_image_target(unsigned);
 extern int texture_image_destroy(unsigned);
 extern void native_pixels(const uint32_t *, unsigned, unsigned, int);
 
-enum pixmap_source { ORDINARY, REDIRECTED, DIRECT_BACKING, FINAL_BACKING };
-struct native_image {
-    struct native_image *next;
-    Pixmap pixmap;
-    unsigned width, height, depth, gl_slot;
-    struct fegl_image life;
-    enum pixmap_source source;
-};
-struct sibling {
-    struct sibling *next;
-    struct native_image *image;
-    XID damage;
-    unsigned char *pixels;
-    struct fegl_texture texture;
-    unsigned checked;
-    int ready, resample;
-};
-static struct native_image *images;
+static struct fegl_images *images;
 /* Keep this namespace separate from the surface and context tags. Never
  * recycle an address as an EGLImage handle, even across reinitialization. */
 static uint32_t next_image = 0x80000000u;
-static struct sibling *siblings;
+static struct fegl_links *siblings;
 static XID changes, named;
 static enum pixmap_source named_source;
 
@@ -59,16 +42,10 @@ static enum pixmap_source forget_pixmap(Pixmap id) {
  * Only the GL thread adds/removes images. Serialise the Xlib release
  * hook's list walk with those two operations, including texture imports. */
 static int defer_window_free(Pixmap id) {
-    int held = 0;
     XLockDisplay(display);
     if (id && id == named)
         named = None;
-    for (struct native_image *i = images; i; i = i->next)
-        if (i->source != ORDINARY && i->pixmap == id) {
-            fegl_image_defer(&i->life);
-            held = 1;
-            break;
-        }
+    bool held = fegl_defer(&images, id);
     XUnlockDisplay(display);
     return held;
 }
@@ -145,39 +122,34 @@ static XID watch_window(Pixmap id) {
     return XDamageCreate(display, id, 3 /* NonEmpty */);
 }
 
-static EGLImageKHR image_add(struct native_image *image) {
+static EGLImageKHR image_add(struct fegl_import image, unsigned ctx, unsigned texture,
+                             unsigned level, unsigned preserve) {
     XLockDisplay(display);
-    if (image->pixmap) {
-        image->source = forget_pixmap(image->pixmap);
-        /* Multiple EGL handles can import a single live name. */
-        for (struct native_image *i = images; i; i = i->next)
-            if (i->pixmap == image->pixmap) {
-                image->source = i->source;
-                break;
-            }
-    }
-    unsigned handle = fegl_image_publish(&image->life, &next_image);
-    image->next = images;
-    images = image;
+    bool reserved = fegl_image_reserve(&images);
     XUnlockDisplay(display);
+    if (!reserved) {
+        egl_error(EGL_BAD_ALLOC);
+        return EGL_NO_IMAGE_KHR;
+    }
+    unsigned failure = 0;
+    if (texture)
+        image.gl_slot = texture_image_create(ctx, texture, level, preserve, &failure);
+    XLockDisplay(display);
+    if (image.pixmap)
+        image.source = forget_pixmap(image.pixmap);
+    unsigned handle = fegl_image_publish(&images, &next_image, image);
+    XUnlockDisplay(display);
+    if (!handle)
+        egl_error(failure ? (EGLint)failure : EGL_BAD_PARAMETER);
     return (EGLImageKHR)(uintptr_t)handle;
 }
 
-static void image_put(struct native_image *image, bool handle) {
+static void image_put(unsigned id, bool handle) {
     XLockDisplay(display);
-    unsigned action = fegl_image_release(&image->life, handle);
-    if (action == FEGL_KEEP) {
-        XUnlockDisplay(display);
-        return;
-    }
-    struct native_image **p = &images;
-    while (*p != image)
-        p = &(*p)->next;
-    *p = image->next;
-    if (action == FEGL_FREE_PIXMAP && !defer_window_free(image->pixmap))
-        XFreePixmap(display, image->pixmap);
+    Pixmap pixmap = fegl_image_put(&images, id, handle);
+    if (pixmap)
+        XFreePixmap(display, pixmap);
     XUnlockDisplay(display);
-    free(image);
 }
 
 EGLImageKHR eglCreateImageKHR(EGLDisplay d, EGLContext ctx, EGLenum target,
@@ -222,22 +194,8 @@ EGLImageKHR eglCreateImageKHR(EGLDisplay d, EGLContext ctx, EGLenum target,
             return EGL_NO_IMAGE_KHR;
         }
     }
-    if (texture) {
-        struct native_image *image = calloc(1, sizeof *image);
-        if (!image) {
-            egl_error(EGL_BAD_ALLOC);
-            return EGL_NO_IMAGE_KHR;
-        }
-        unsigned failure = 0;
-        image->gl_slot = texture_image_create(ctx_token, (unsigned)(uintptr_t)buffer,
-                                              level, preserve, &failure);
-        if (!image->gl_slot) {
-            free(image);
-            egl_error(failure ? (EGLint)failure : EGL_BAD_PARAMETER);
-            return EGL_NO_IMAGE_KHR;
-        }
-        return image_add(image);
-    }
+    if (texture)
+        return image_add((struct fegl_import){0}, ctx_token, (uintptr_t)buffer, level, preserve);
     Pixmap pixmap = (Pixmap)(uintptr_t)buffer;
     Window root;
     int x, y;
@@ -252,27 +210,17 @@ EGLImageKHR eglCreateImageKHR(EGLDisplay d, EGLContext ctx, EGLenum target,
         egl_error(EGL_BAD_NATIVE_PIXMAP);
         return EGL_NO_IMAGE_KHR;
     }
-    struct native_image *image = calloc(1, sizeof *image);
-    if (!image) {
-        egl_error(EGL_BAD_ALLOC);
-        return EGL_NO_IMAGE_KHR;
-    }
-    image->pixmap = pixmap;
-    image->width = w;
-    image->height = h;
-    image->depth = depth;
-    return image_add(image);
+    struct fegl_import image = {.pixmap = pixmap, .width = w, .height = h, .depth = depth};
+    return image_add(image, 0, 0, 0, 0);
 }
 
-static struct native_image *live_handle(void *handle) {
-    if (!fegl_initialized(&objects) || !handle)
-        return NULL;
+static struct fegl_import live_handle(void *handle) {
+    if (!fegl_initialized(&objects) || !handle || (uintptr_t)handle > UINT32_MAX)
+        return (struct fegl_import){0};
     XLockDisplay(display);
-    struct native_image *i = images;
-    while (i && i->life.handle != (uintptr_t)handle)
-        i = i->next;
+    struct fegl_import image = fegl_lookup(&images, (uintptr_t)handle);
     XUnlockDisplay(display);
-    return i;
+    return image;
 }
 
 EGLBoolean eglDestroyImageKHR(EGLDisplay d, EGLImageKHR handle) {
@@ -281,12 +229,12 @@ EGLBoolean eglDestroyImageKHR(EGLDisplay d, EGLImageKHR handle) {
         egl_error(EGL_NOT_INITIALIZED);
         return EGL_FALSE;
     }
-    struct native_image *i = live_handle(handle);
-    if (!d || d != display || !i || (i->gl_slot && !texture_image_destroy(i->gl_slot))) {
+    struct fegl_import i = live_handle(handle);
+    if (!d || d != display || !i.id || (i.gl_slot && !texture_image_destroy(i.gl_slot))) {
         egl_error(EGL_BAD_PARAMETER);
         return EGL_FALSE;
     }
-    image_put(i, true);
+    image_put(i.id, true);
     return EGL_TRUE;
 }
 
@@ -298,46 +246,31 @@ static struct fegl_texture active_texture(void) {
     return fegl_texture(&objects, current_context());
 }
 
-static int same_texture(struct fegl_texture a, struct fegl_texture b) {
-    return a.group == b.group && a.name == b.name && a.orphan == b.orphan;
-}
-
-static void release_sibling(struct sibling **at) {
-    struct sibling *s = *at;
-    *at = s->next;
-    if (s->damage)
-        XDamageDestroy(display, s->damage);
-    free(s->pixels);
-    image_put(s->image, false);
-    free(s);
+static bool release_sibling(struct fegl_sample s) {
+    if (!s.image.id)
+        return false;
+    if (s.damage)
+        XDamageDestroy(display, s.damage);
+    free(s.pixels);
+    image_put(s.image.id, false);
+    return true;
 }
 
 static void detach_image(struct fegl_texture texture) {
-    for (struct sibling **at = &siblings; *at; at = &(*at)->next)
-        if (same_texture((*at)->texture, texture)) {
-            release_sibling(at);
-            return;
-        }
+    release_sibling(fegl_unlink(&siblings, texture, false));
 }
 
-/* GL storage dies with the last context of its group. An independent
- * EGLImage handle can still be used to create a sibling in another group. */
+/* A live EGLImage can still be imported in another group. */
 static void release_unowned_images(void) {
-    for (struct sibling **at = &siblings; *at;) {
-        if (!fegl_retained(&objects, (*at)->texture))
-            release_sibling(at);
-        else
-            at = &(*at)->next;
-    }
+    while (release_sibling(fegl_reap(&siblings, &objects))) {}
 }
 
 /* Release texture siblings first. OP_Terminate releases any remaining
  * Mesa images on the worker. The image handle counter never resets. */
 static void release_display_images(void) {
-    while (siblings)
-        release_sibling(&siblings);
+    while (release_sibling(fegl_reap(&siblings, NULL))) {}
     while (images)
-        image_put(images, true);
+        image_put(0, true);
     XLockDisplay(display);
     named = None;
     if (changes) {
@@ -365,36 +298,15 @@ void pixmap_replace(unsigned target) {
         detach_image(active_texture());
 }
 
-/* Only the temporary PR1.3 unbind may still be followed by a draw of
- * this window. The last direct paint can be newer than both the texture
- * and its damage event. Read the actual backing again before that draw. */
 int retain_window_image(void) {
-    struct fegl_texture texture = active_texture();
-    for (struct sibling *s = siblings; s; s = s->next) {
-        enum pixmap_source source = s->image->source;
-        if (same_texture(s->texture, texture) && s->ready &&
-            (source == DIRECT_BACKING || source == FINAL_BACKING)) {
-            s->resample = 1;
-            s->checked = 0;
-            return 1;
-        }
-    }
-    return 0;
+    return fegl_resample(&siblings, active_texture());
 }
 
 void pixmap_deleted(unsigned n, const unsigned *names) {
     unsigned current = current_context();
     for (unsigned i = 0; i < n; ++i) {
         struct fegl_texture retired = fegl_delete_texture(&objects, current, names[i]);
-        struct fegl_texture key = {.group = retired.group, .name = retired.name};
-        for (struct sibling **at = &siblings; *at; at = &(*at)->next)
-            if (same_texture((*at)->texture, key)) {
-                if (retired.orphan)
-                    (*at)->texture = retired;
-                else
-                    release_sibling(at);
-                break;
-            }
+        release_sibling(fegl_unlink(&siblings, retired, true));
     }
 }
 
@@ -407,8 +319,8 @@ static int same_pixels(const uint32_t *a, const uint32_t *b, unsigned count) {
     return !changed;
 }
 
-static void refresh_image(struct sibling *s, unsigned slot) {
-    struct native_image *i = s->image;
+static void refresh_image(const struct fegl_sample *s, unsigned slot, bool initial) {
+    const struct fegl_import *i = &s->image;
     if (s->damage) {
         /* Clear only our private region before sampling. A repaint
          * during the upload will still be visible on the next draw. */
@@ -417,7 +329,7 @@ static void refresh_image(struct sibling *s, unsigned slot) {
         XRectangle *rects = XFixesFetchRegion(display, changes, &n);
         if (rects)
             XFree(rects);
-        if (s->ready && !n && !s->resample) {
+        if (!initial && !n && !s->resample) {
             static int reported;
             if (!reported) {
                 reported = 1;
@@ -426,7 +338,6 @@ static void refresh_image(struct sibling *s, unsigned slot) {
             return;
         }
     }
-    s->resample = 0;
     Display *d;
     XImage *buffer = egl_upload_buffer(&d), local, *pixels = NULL;
     if (buffer && i->width*i->height <= GL_WIDTH*GL_HEIGHT) {
@@ -446,7 +357,7 @@ static void refresh_image(struct sibling *s, unsigned slot) {
         _exit(74);
     }
     size_t bytes = (size_t)i->width*i->height*4;
-    if (s->pixels && s->ready && same_pixels((uint32_t *)s->pixels, (uint32_t *)pixels->data, bytes / 4)) {
+    if (s->pixels && !initial && same_pixels((uint32_t *)s->pixels, (uint32_t *)pixels->data, bytes / 4)) {
         if (pixels != &local)
             XDestroyImage(pixels);
         return;
@@ -475,19 +386,18 @@ static void refresh_image(struct sibling *s, unsigned slot) {
             bar = 1;
             fprintf(stderr, "EGL bar_width=854\n");
         }
-        if (s->ready && !refresh) {
+        if (!initial && !refresh) {
             refresh = 1;
             fprintf(stderr, "EGL status_refresh=1\n");
         }
     }
-    s->ready = 1;
 }
 
 void glEGLImageTargetTexture2DOES(GLenum target, void *handle) {
     GL_GUARD;
-    struct native_image *image = live_handle(handle);
+    struct fegl_import image = live_handle(handle);
     struct fegl_texture texture = active_texture();
-    if (!image) {
+    if (!image.id) {
         /* Queue GL_INVALID_VALUE in order without detaching a live sibling. */
         texture_image_target(0);
         return;
@@ -497,38 +407,29 @@ void glEGLImageTargetTexture2DOES(GLenum target, void *handle) {
         _exit(74);
     }
     detach_image(texture);
-    if (image->gl_slot) {
-        texture_image_target(image->gl_slot);
+    if (image.gl_slot) {
+        texture_image_target(image.gl_slot);
         return;
     }
-    struct sibling *s = calloc(1, sizeof *s);
-    if (!s)
-        _exit(74);
-    if (image->source != ORDINARY)
-        s->damage = watch_window(image->pixmap);
-    if (!s->damage && !(s->pixels = malloc((size_t)image->width*image->height*4)))
+    XID damage = image.source == ORDINARY ? None : watch_window(image.pixmap);
+    unsigned char *pixels = NULL;
+    if (!damage && !(pixels = malloc((size_t)image.width*image.height*4)))
         _exit(74);
     XLockDisplay(display);
-    bool held = fegl_image_retain(&image->life);
+    bool held = fegl_link(&images, &siblings, image.id, texture, damage, pixels);
     XUnlockDisplay(display);
     if (!held)
         _exit(74);
-    s->texture = texture;
-    s->image = image;
-    s->next = siblings;
-    siblings = s;
-    refresh_image(s, active_unit());
+    struct fegl_sample s = fegl_sibling(&siblings, 0);
+    refresh_image(&s, active_unit(), true);
 }
 
 void prepare_pixmaps(void) {
-    unsigned current = current_context();
-    for (struct sibling *s = siblings; s; s = s->next) {
-        if (s->checked == serial + 1)
-            continue;
-        unsigned slot = fegl_bound_unit(&objects, current, s->texture);
-        if (slot < FEGL_UNITS) {
-            refresh_image(s, slot);
-            s->checked = serial + 1;
-        }
+    unsigned current = current_context(), cursor = 0, slot;
+    while (siblings) {
+        struct fegl_sample s = fegl_next_sample(&siblings, &objects, current, serial, &cursor, &slot);
+        if (!s.image.id)
+            break;
+        refresh_image(&s, slot, false);
     }
 }

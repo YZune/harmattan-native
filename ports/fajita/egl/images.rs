@@ -28,6 +28,13 @@ pub struct Texture {
     binding: Binding,
 }
 
+impl Texture {
+    pub fn named(mut self) -> Self {
+        self.binding.orphan = 0;
+        self
+    }
+}
+
 impl Display {
     pub fn select(&mut self, current: u32, unit: u32) {
         if let Some(i) = self.current(current)
@@ -136,7 +143,6 @@ impl Display {
 // The Xlib release hook and the GL thread serialize the last drop with
 // XLockDisplay. C still owns the actual XID, damage region and pixel data.
 #[derive(Debug, Default)]
-#[repr(C)]
 pub struct Image {
     pub handle: u32,
     siblings: u32,

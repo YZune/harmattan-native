@@ -461,3 +461,88 @@ fn unbound_peers_retain_deleted_storage_until_their_final_release() {
     assert_eq!(d.texture(next).group, key.group);
     assert_eq!(d.bound_unit(next, key), None);
 }
+
+#[test]
+fn last_import_frees_a_deferred_window_once_in_any_release_order() {
+    use super::pixmaps::*;
+    for order in [[0, 1, 2], [2, 0, 1], [1, 2, 0]] {
+        let mut images = None;
+        let mut next = 0x8000_0000;
+        let mut ids = [0; 3];
+        for (index, id) in ids.iter_mut().enumerate() {
+            let image = Import {
+                pixmap: 45,
+                source: if index == 0 { DIRECT_BACKING } else { 0 },
+                ..Import::default()
+            };
+            assert!(fegl_image_reserve(&mut images));
+            *id = fegl_image_publish(&mut images, &mut next, image);
+            assert_eq!(fegl_lookup(&images, *id).source, DIRECT_BACKING);
+        }
+        assert!(!fegl_defer(&mut images, 46));
+        assert!(fegl_defer(&mut images, 45));
+        assert!(fegl_defer(&mut images, 45));
+        for (n, index) in order.into_iter().enumerate() {
+            let id = ids[index];
+            assert_eq!(
+                fegl_image_put(&mut images, id, true),
+                if n == 2 { 45 } else { 0 }
+            );
+            assert_eq!(fegl_lookup(&images, id).id, 0);
+            assert_eq!(fegl_image_put(&mut images, id, true), 0);
+        }
+        assert!(images.is_none());
+    }
+}
+
+#[test]
+fn direct_paint_can_be_resampled_once_in_the_same_frame_even_at_wrap() {
+    use super::pixmaps::*;
+    let mut d = open();
+    let c = context(&mut d, 0);
+    let s = surface(&mut d);
+    assert_eq!(d.bind(0, pair(c, s, s), &OPS).error, 0);
+    d.select(c, 4);
+    d.bind_texture(c, 8);
+    let key = d.texture(c);
+    let (mut images, mut links) = (None, None);
+    let mut next = 0x8000_0000;
+    let image = Import {
+        pixmap: 17,
+        source: DIRECT_BACKING,
+        ..Import::default()
+    };
+    assert!(fegl_image_reserve(&mut images));
+    let id = fegl_image_publish(&mut images, &mut next, image);
+    assert!(fegl_link(
+        &mut images,
+        &mut links,
+        id,
+        key,
+        77,
+        core::ptr::null_mut()
+    ));
+    assert_eq!(fegl_image_put(&mut images, id, true), 0);
+    assert_eq!(fegl_lookup(&images, 0).id, 0);
+    assert!(fegl_defer(&mut images, 17));
+    for frame in [u32::MAX - 1, u32::MAX, 0] {
+        for forced in [false, true] {
+            if forced {
+                assert!(fegl_resample(&mut links, key));
+            }
+            let mut slot = u32::MAX;
+            let hit = fegl_next_sample(&mut links, &d, c, frame, &mut 0, &mut slot);
+            assert_eq!((hit.image.id, hit.resample, slot), (id, forced, 4));
+            assert_eq!(
+                fegl_next_sample(&mut links, &d, c, frame, &mut 0, &mut slot)
+                    .image
+                    .id,
+                0
+            );
+        }
+    }
+    let retired = fegl_unlink(&mut links, key, false);
+    assert_eq!(retired.damage, 77);
+    assert_eq!(fegl_image_put(&mut images, retired.image.id, false), 17);
+    assert!(images.is_none() && links.is_none());
+}

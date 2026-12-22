@@ -13,6 +13,7 @@ mod draw;
 mod images;
 mod packet;
 mod pixels;
+mod pixmaps;
 mod reply;
 #[cfg(not(test))]
 mod runtime;
@@ -22,13 +23,13 @@ mod transport;
 mod vertices;
 
 use display::{Binding, Changes, Display, Driver, LIMIT};
-use images::{Image, Texture, UNITS};
+use images::{Texture, UNITS};
 
 const _: () = {
     assert!(size_of::<Display>() == 4 * (2 + LIMIT * (10 + 2 * UNITS)));
     assert!(align_of::<Display>() == 4);
     assert!(size_of::<Binding>() == 12 && size_of::<Changes>() == 16);
-    assert!(size_of::<Texture>() == 12 && size_of::<Image>() == 12);
+    assert!(size_of::<Texture>() == 12);
 };
 
 #[unsafe(no_mangle)]
@@ -176,24 +177,4 @@ pub extern "C" fn fegl_bound_unit(d: &Display, current: u32, key: Texture) -> u3
 #[unsafe(no_mangle)]
 pub extern "C" fn fegl_retained(d: &Display, key: Texture) -> bool {
     d.retained(key)
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn fegl_image_publish(image: &mut Image, next: &mut u32) -> u32 {
-    image.publish(next)
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn fegl_image_retain(image: &mut Image) -> bool {
-    image.retain()
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn fegl_image_defer(image: &mut Image) {
-    image.defer()
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn fegl_image_release(image: &mut Image, handle: bool) -> u32 {
-    image.release(handle)
 }

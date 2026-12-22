@@ -46,17 +46,38 @@ struct fegl_texture fegl_delete_texture(struct fegl_display *, uint32_t current,
 uint32_t fegl_bound_unit(const struct fegl_display *, uint32_t current, struct fegl_texture);
 bool fegl_retained(const struct fegl_display *, struct fegl_texture);
 
-/* The Xlib free hook and GL thread also serialize image lifetime with
- * XLockDisplay. A deferred window free follows the last surviving import. */
-enum { FEGL_KEEP, FEGL_DROP, FEGL_FREE_PIXMAP };
-struct fegl_image { uint32_t handle, siblings, deferred; };
-uint32_t fegl_image_publish(struct fegl_image *, uint32_t *next);
-bool fegl_image_retain(struct fegl_image *);
-void fegl_image_defer(struct fegl_image *);
-uint32_t fegl_image_release(struct fegl_image *, bool handle);
+/* XLockDisplay guards the import store, including the standalone Xlib
+ * release hook. The GL mutex guards the separate texture store. C owns
+ * both opaque pointers, initially NULL, and performs all native I/O on
+ * snapshots after Rust returns. Only unlink/reap transfer cleanup to C. */
+enum pixmap_source { ORDINARY, REDIRECTED, DIRECT_BACKING, FINAL_BACKING };
+struct fegl_images;
+struct fegl_links;
+struct fegl_import { uint32_t id, pixmap, width, height, depth, gl_slot, source; };
+struct fegl_sample {
+    struct fegl_import image;
+    struct fegl_texture texture;
+    uint32_t damage;
+    bool resample;
+    unsigned char *pixels;
+};
+bool fegl_image_reserve(struct fegl_images **);
+uint32_t fegl_image_publish(struct fegl_images **, uint32_t *next, struct fegl_import);
+struct fegl_import fegl_lookup(struct fegl_images *const *, uint32_t handle);
+bool fegl_defer(struct fegl_images **, uint32_t pixmap);
+uint32_t fegl_image_put(struct fegl_images **, uint32_t id, bool handle);
+bool fegl_link(struct fegl_images **, struct fegl_links **, uint32_t id, struct fegl_texture,
+               uint32_t damage, unsigned char *pixels);
+struct fegl_sample fegl_sibling(struct fegl_links *const *, uint32_t index);
+struct fegl_sample fegl_unlink(struct fegl_links **, struct fegl_texture, bool deleted);
+struct fegl_sample fegl_reap(struct fegl_links **, const struct fegl_display *);
+bool fegl_resample(struct fegl_links **, struct fegl_texture);
+struct fegl_sample fegl_next_sample(struct fegl_links **, const struct fegl_display *, uint32_t current,
+                                    uint32_t frame, uint32_t *cursor, uint32_t *unit);
 
 _Static_assert(sizeof(unsigned) == 4 && _Alignof(struct fegl_display) == 4 &&
                sizeof(struct fegl_display) == 4744 && sizeof(struct fegl_binding) == 12 &&
                sizeof(struct fegl_changes) == 16 && sizeof(struct fegl_texture) == 12 &&
-               sizeof(struct fegl_image) == 12, "ARM32 EGL ownership ABI");
+               sizeof(struct fegl_import) == 28 && sizeof(struct fegl_sample) == 48 + sizeof(void *),
+               "ARM32 EGL ownership ABI");
 #endif

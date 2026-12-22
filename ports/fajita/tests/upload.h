@@ -179,6 +179,10 @@ static Pixmap close_after_name(Display *connection, Window w) {
     return id;
 }
 
+static struct fegl_sample sample_at(unsigned index) {
+    return fegl_sibling(&siblings, index);
+}
+
 /* Direct paint must reach the next draw even if the original window
  * has disappeared and both of the compositor's releases have arrived. */
 static void check_direct_paint(void) {
@@ -191,7 +195,7 @@ static void check_direct_paint(void) {
     assert(id && id != source_image);
     void *a = eglCreateImageKHR(d, NULL, EGL_NATIVE_PIXMAP_KHR, (void *)id, NULL);
     void *b = eglCreateImageKHR(d, NULL, EGL_NATIVE_PIXMAP_KHR, (void *)id, NULL);
-    assert(a && b && images->source == DIRECT_BACKING);
+    assert(a && b && live_handle(b).source == DIRECT_BACKING);
     glActiveTexture(GL_TEXTURE0+2);
     pixmap_bind(GL_TEXTURE_2D, 7);
     glEGLImageTargetTexture2DOES(GL_TEXTURE_2D, a);
@@ -206,11 +210,11 @@ static void check_direct_paint(void) {
     XSync(client, False);
     assert(defer_window_free(id) && eglDestroyImageKHR(d, b));
     /* Drain damage before the draw. The GL swap number hasn't changed. */
-    XDamageSubtract(d, siblings->damage, None, None);
+    XDamageSubtract(d, sample_at(0).damage, None, None);
     copies = 0;
     prepare_pixmaps();
     prepare_pixmaps();
-    assert(copies == 1 && first_pixel == 0xff896745 && !siblings->resample);
+    assert(copies == 1 && first_pixel == 0xff896745 && !sample_at(0).resample);
     pixmap_replace(GL_TEXTURE_2D);
     assert(!images && !siblings && !retain_window_image());
     pixmap_deleted(1, (unsigned[]){7});
@@ -243,13 +247,13 @@ static void check_window_source(void) {
     assert(image && !forget_pixmap(pm));
     copies = 0;
     glEGLImageTargetTexture2DOES(GL_TEXTURE_2D, image);
-    assert(siblings && siblings->damage && !siblings->pixels && copies == 1);
+    assert(siblings && sample_at(0).damage && !sample_at(0).pixels && copies == 1);
     /* Two distinct damage regions on the same source. */
     glActiveTexture(GL_TEXTURE0+3);
     pixmap_bind(GL_TEXTURE_2D, 8);
     glEGLImageTargetTexture2DOES(GL_TEXTURE_2D, image);
     assert(eglDestroyImageKHR(d, image) && copies == 2);
-    assert(siblings->damage && siblings->damage != siblings->next->damage);
+    assert(sample_at(0).damage && sample_at(0).damage != sample_at(1).damage);
     ++serial;
     prepare_pixmaps();
     assert(copies == 2);
@@ -285,7 +289,7 @@ static void check_window_source(void) {
     glActiveTexture(GL_TEXTURE0+2);
     pixmap_bind(GL_TEXTURE_2D, 7);
     glEGLImageTargetTexture2DOES(GL_TEXTURE_2D, image);
-    assert(copies == 7 && first_pixel == 0xff442211 && siblings->damage && images->source == FINAL_BACKING);
+    assert(copies == 7 && first_pixel == 0xff442211 && sample_at(0).damage && live_handle(image).source == FINAL_BACKING);
     assert(eglDestroyImageKHR(d, image));
     /* Xorg named this backing before the unmap, but the attribute
      * reply arrived after it. The closing draw still needs this image. */
@@ -344,7 +348,7 @@ static void check_shared_source(void) {
     copies = 0;
     glEGLImageTargetTexture2DOES(GL_TEXTURE_2D, image);
     assert(eglDestroyImageKHR(d, image));
-    assert(!siblings->damage && siblings->pixels && forget_pixmap(id+1) == DIRECT_BACKING);
+    assert(!sample_at(0).damage && sample_at(0).pixels && forget_pixmap(id+1) == DIRECT_BACKING);
     assert(!retain_window_image());
     assert(copies == 1 && first_pixel == 0xff000000 && last_pixel == 0xff000000);
     ++serial;
@@ -361,6 +365,10 @@ static void check_shared_source(void) {
     puts("PASS live EGL pixmap changed without XDamage");
 }
 
+static int same_texture(struct fegl_texture a, struct fegl_texture b) {
+    return a.group == b.group && a.name == b.name && a.orphan == b.orphan;
+}
+
 /* Reusing a name in another group must not detach the original pixmap.
  * A shared peer still bound at deletion keeps the old storage, even
  * after the deleting context has installed a replacement with that name. */
@@ -373,28 +381,29 @@ static void check_pixmap_owners(unsigned main_ctx, unsigned surface) {
     glActiveTexture(GL_TEXTURE0+2);
     pixmap_bind(GL_TEXTURE_2D, 7);
     glEGLImageTargetTexture2DOES(GL_TEXTURE_2D, handle);
-    struct sibling *original = siblings;
-    assert(original && !original->next);
+    struct fegl_sample original = sample_at(0);
+    assert(original.pixels && !sample_at(1).image.id);
     test_bind(main_ctx, surface);
     glActiveTexture(GL_TEXTURE0+3);
     pixmap_bind(GL_TEXTURE_2D, 7);
     pixmap_deleted(1, (unsigned[]){7});
-    assert(siblings == original && !active_texture().name);
+    assert(sample_at(0).pixels == original.pixels && !active_texture().name);
     test_bind(b, surface);
     glActiveTexture(GL_TEXTURE0+3);
     pixmap_bind(GL_TEXTURE_2D, 7);
-    assert(same_texture(active_texture(), original->texture));
+    assert(same_texture(active_texture(), original.texture));
     test_bind(a, surface);
     assert(active_unit() == 2 && active_texture().name == 7);
     pixmap_deleted(1, (unsigned[]){7});
-    assert(siblings == original && original->texture.orphan);
+    struct fegl_sample retired = sample_at(0);
+    assert(retired.pixels == original.pixels && retired.texture.orphan);
     pixmap_bind(GL_TEXTURE_2D, 7);
     glEGLImageTargetTexture2DOES(GL_TEXTURE_2D, handle);
-    assert(eglDestroyImageKHR(d, handle) && siblings->next == original);
+    assert(eglDestroyImageKHR(d, handle) && sample_at(1).pixels == original.pixels);
     test_bind(b, surface);
-    assert(active_unit() == 3 && same_texture(active_texture(), original->texture));
+    assert(active_unit() == 3 && same_texture(active_texture(), retired.texture));
     pixmap_bind(GL_TEXTURE_2D, 0);
-    assert(siblings && !siblings->next && !siblings->texture.orphan);
+    assert(siblings && !sample_at(1).image.id && !sample_at(0).texture.orphan);
     test_bind(main_ctx, surface);
     assert(fegl_destroy(&objects, &fixture, a, true).contexts);
     release_unowned_images();
@@ -455,13 +464,13 @@ static void check_upload(void) {
     glEGLImageTargetTexture2DOES(GL_TEXTURE_2D, image);
     fail_destroy = 1;
     assert(!eglDestroyImageKHR(d, image) && error == EGL_BAD_PARAMETER && gl_slot);
-    assert(live_handle(image));
+    assert(live_handle(image).id);
     fail_destroy = 0;
     assert(eglDestroyImageKHR(d, image) && !gl_slot && !images);
     void *replacement = eglCreateImageKHR(d, owner, EGL_GL_TEXTURE_2D_KHR, buf, attrs);
     assert(replacement && replacement != image && !eglDestroyImageKHR(d, image));
     glEGLImageTargetTexture2DOES(GL_TEXTURE_2D, image);
-    assert(bad_target == 1 && live_handle(replacement));
+    assert(bad_target == 1 && live_handle(replacement).id);
     /* Keep both a bound sibling and a separate pixmap handle until
      * termination. The underlying X pixmap still belongs to the caller. */
     Pixmap pm = XCreatePixmap(d, root, 3, 2, 24);
@@ -470,15 +479,15 @@ static void check_upload(void) {
     glActiveTexture(GL_TEXTURE0+2);
     pixmap_bind(GL_TEXTURE_2D, 7);
     glEGLImageTargetTexture2DOES(GL_TEXTURE_2D, px);
-    assert(siblings && eglDestroyImageKHR(d, px) && siblings && !live_handle(px));
-    struct sibling *before = siblings;
+    assert(siblings && eglDestroyImageKHR(d, px) && siblings && !live_handle(px).id);
+    struct fegl_sample before = sample_at(0);
     glEGLImageTargetTexture2DOES(GL_TEXTURE_2D, px);
-    assert(bad_target == 2 && siblings == before);
+    assert(bad_target == 2 && sample_at(0).pixels == before.pixels);
     px = eglCreateImageKHR(d, NULL, EGL_NATIVE_PIXMAP_KHR, (void *)pm, NULL);
     assert(px);
     assert(!fegl_terminate(&objects, &fixture).finish && fegl_closing(&objects));
     assert(!eglCreateImageKHR(d, NULL, EGL_NATIVE_PIXMAP_KHR, (void *)pm, NULL));
-    assert(error == EGL_NOT_INITIALIZED && !live_handle(replacement));
+    assert(error == EGL_NOT_INITIALIZED && !live_handle(replacement).id);
     assert(!eglDestroyImageKHR(d, px) && error == EGL_NOT_INITIALIZED);
     gles_lock();
     assert(test_bind(0, 0).finish);
