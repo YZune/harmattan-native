@@ -19,16 +19,10 @@ extern void prepare_pixmaps(void);
 
 static struct fgl_transport transport;
 
-/* TLS keeps these slots stable. The Rust store uses the worker tokens
- * for per-context attributes and the group for shared buffer names. */
-struct client_context {
-    int live;
-    unsigned token, group, pack, unpack;
-};
-static struct client_context contexts[GL_CONTEXTS];
-static struct fgl_client *arrays;
+/* TLS stores worker tokens only. The Rust client owns all context state
+ * and the share-group cache. GL strings keep their stable C addresses. */
+static struct fgl_client *client;
 static unsigned char *string_cache[5];
-static void clear_caches(void);
 
 static pthread_mutex_t gl_mutex;
 static pthread_once_t gl_once = PTHREAD_ONCE_INIT;
@@ -98,11 +92,9 @@ struct gl_thread *gles_thread_state(void) {
     return t;
 }
 
-static struct client_context *active_context_get(void) {
-    return gles_thread_state()->active;
+static unsigned active_token(void) {
+    return gles_thread_state()->context_token;
 }
-
-#define active_context (active_context_get())
 
 static void invalid(unsigned op) {
     fprintf(stderr, "EGL invalid=%u\n", op);
@@ -145,19 +137,15 @@ static struct gl_packet *record(unsigned op, unsigned bytes) {
     return p;
 }
 
-static struct client_context *state_of(unsigned token) {
-    for (unsigned i = 0; i < GL_CONTEXTS; ++i)
-        if (contexts[i].live && contexts[i].token == token)
-            return &contexts[i];
-    return NULL;
-}
-
 static void reset_client(void) {
     /* The display finishes only after all owners have unbound. */
-    memset(contexts, 0, sizeof contexts);
-    if (arrays) {
-        fgl_free(arrays);
-        arrays = NULL;
+    if (client) {
+        fgl_free(client);
+        client = NULL;
+    }
+    for (unsigned i = 0; i < sizeof string_cache / sizeof *string_cache; ++i) {
+        free(string_cache[i]);
+        string_cache[i] = NULL;
     }
 }
 
@@ -175,25 +163,14 @@ int gles_egl_create_context(unsigned share, unsigned *token, unsigned *group, un
     unsigned gid = 0;
     if (!*failure && transport.mapping->length == sizeof gid)
         memcpy(&gid, transport.mapping->reply, sizeof gid);
-    struct client_context *slot = NULL;
-    for (unsigned i = 0; i < GL_CONTEXTS; ++i)
-        if (!contexts[i].live) {
-            slot = &contexts[i];
-            break;
-        }
-    if (slot && gid && !arrays)
-        arrays = fgl_new();
-    if (!slot || !gid || !arrays || !fgl_attach(arrays, ctx, gid)) {
+    if (gid && !client)
+        client = fgl_new();
+    if (!gid || !client || !fgl_attach(client, ctx, gid)) {
         /* Never publish a token or reserve an empty client group on failure. */
         record(OP_DestroyContext, 0)->arg[0] = ctx;
         submit();
         return 0;
     }
-    memset(slot, 0, sizeof *slot);
-    slot->live = 1;
-    slot->token = ctx;
-    slot->group = gid;
-    slot->pack = slot->unpack = 4;
     *token = ctx;
     *group = gid;
     return 1;
@@ -201,16 +178,14 @@ int gles_egl_create_context(unsigned share, unsigned *token, unsigned *group, un
 
 int gles_egl_destroy_context(unsigned token, bool last_group_member, unsigned *failure) {
     GL_GUARD;
-    struct client_context *c = state_of(token);
-    if (!transport.mapping || !c)
+    if (!transport.mapping || !fgl_has_context(client, token))
         return 0;
     record(OP_DestroyContext, 0)->arg[0] = token;
     unsigned result = submit();
     *failure = transport.mapping->failure;
     if (result != 1 || *failure)
         return 0;
-    fgl_detach(arrays, token, last_group_member);
-    c->live = 0;
+    fgl_detach(client, token, last_group_member);
     return 1;
 }
 
@@ -246,8 +221,7 @@ int gles_egl_make_current(unsigned context, unsigned draw, unsigned read, unsign
     if (!transport.mapping)
         return !context;
     struct gl_thread *t = gles_thread_state();
-    struct client_context *c = context ? state_of(context) : NULL;
-    if (context && !c) {
+    if (context && !fgl_has_context(client, context)) {
         *failure = 0x3006; /* EGL_BAD_CONTEXT */
         return 0;
     }
@@ -260,7 +234,6 @@ int gles_egl_make_current(unsigned context, unsigned draw, unsigned read, unsign
         *failure = transport.mapping->failure ? transport.mapping->failure : 0x3003; /* EGL_BAD_ALLOC */
         return 0;
     }
-    t->active = c;
     t->context_token = context;
     t->draw_token = draw;
     t->read_token = read;
@@ -273,8 +246,8 @@ int gles_probe_stats(unsigned *client_objects, unsigned *client_bytes,
     if (!transport.mapping)
         return 0;
     unsigned objects = 0, bytes = 0;
-    if (arrays)
-        fgl_stats(arrays, &objects, &bytes);
+    if (client)
+        fgl_stats(client, &objects, &bytes);
     record(OP_ProbeStats, 0)->arg[0] = 0;
     submit();
     if (transport.mapping->length != 12)
@@ -349,7 +322,6 @@ int gles_egl_terminate(int close_channel) {
     (void)close_channel;
 #endif
     reset_client();
-    clear_caches();
     return ok;
 }
 
@@ -378,7 +350,7 @@ int texture_image_destroy(unsigned slot) {
 
 void texture_image_target(unsigned slot) {
     GL_GUARD;
-    if (active_context)
+    if (active_token())
         record(OP_ImageTarget, 0)->arg[0] = slot;
 }
 
@@ -451,7 +423,7 @@ static void send_vector(unsigned op, unsigned loc, unsigned count, unsigned size
 }
 
 static void record_client_error(unsigned error) {
-    if (!active_context || !transport.mapping || error != GL_OUT_OF_MEMORY)
+    if (!active_token() || !transport.mapping || error != GL_OUT_OF_MEMORY)
         return;
     record(OP_SetError, 0)->arg[0] = error;
 }
@@ -483,34 +455,32 @@ static bool issue_bind(unsigned target, unsigned name, bool sync) {
 
 void glBindBuffer(unsigned target, unsigned id) {
     GL_GUARD;
-    struct client_context *c = active_context;
-    if (!c)
+    unsigned token = active_token();
+    if (!token)
         issue_bind(target, id, false);
-    else if (!fgl_bind(arrays, c->token, target, id, client_fault_point("client-bind-buffer"), issue_bind))
+    else if (!fgl_bind(client, token, target, id, client_fault_point("client-bind-buffer"), issue_bind))
         record_client_error(GL_OUT_OF_MEMORY);
 }
 
 static void deleted_buffers(int count, const unsigned *ids) {
-    struct client_context *c = active_context;
-    if (c)
+    unsigned token = active_token();
+    if (token)
         for (int i = 0; i < count; ++i)
-            fgl_delete(arrays, c->token, ids[i]);
+            fgl_delete(client, token, ids[i]);
 }
 
 static void enable_array(unsigned index, int enabled) {
-    struct client_context *c = active_context;
-    if (!c || !fgl_enable(arrays, c->token, index, enabled))
+    unsigned token = active_token();
+    if (!token || !fgl_enable(client, token, index, enabled))
         invalid(OP_EnableVertexAttribArray);
 }
 
 static void pixel_store(unsigned name, unsigned alignment) {
-    /* The generated call still sends invalid values to Mesa for glGetError. */
-    if (!fgl_alignment(alignment) || !active_context)
-        return;
-    if (name == GL_UNPACK_ALIGNMENT)
-        active_context->unpack = alignment;
-    if (name == GL_PACK_ALIGNMENT)
-        active_context->pack = alignment;
+    fgl_pixel_store(client, active_token(), name, alignment);
+}
+
+static unsigned pixel_alignment(unsigned name) {
+    return fgl_pixel_alignment(client, active_token(), name);
 }
 
 /* PR1.3 also calls glEnable(GL_TEXTURE_2D), a fixed-function switch
@@ -526,28 +496,8 @@ static unsigned framebuffer_target(unsigned target, const void *caller) {
     return target;
 }
 
-/* Locations are fixed for the lifetime of the linked executable in a
- * share group. Include the group in the key so independent share groups
- * that reuse object names never share cached answers. */
-struct shader_location {
-    unsigned group, program, op;
-    int value;
-    char name[48];
-};
-static struct shader_location locations[128];
 static void forget_locations(unsigned program) {
-    unsigned gid = active_context ? active_context->group : 0;
-    for (unsigned i = 0; i < sizeof locations / sizeof locations[0]; ++i)
-        if (locations[i].group == gid && locations[i].program == program)
-            locations[i].op = 0;
-}
-
-static void clear_caches(void) {
-    for (unsigned i = 0; i < sizeof string_cache / sizeof *string_cache; ++i) {
-        free(string_cache[i]);
-        string_cache[i] = NULL;
-    }
-    memset(locations, 0, sizeof locations);
+    fgl_forget_locations(client, active_token(), program);
 }
 
 #include "gles_client.h"
@@ -650,9 +600,10 @@ void glGetVertexAttribiv(unsigned index, unsigned pname, GLint *v) {
 
 void glGetVertexAttribPointerv(unsigned index, unsigned pname, void **pointer) {
     GL_GUARD;
-    if (index >= GL_ATTRS || pname != GL_VERTEX_ATTRIB_ARRAY_POINTER || !pointer || !active_context)
+    unsigned token = active_token();
+    if (index >= GL_ATTRS || pname != GL_VERTEX_ATTRIB_ARRAY_POINTER || !pointer || !token)
         invalid(OP_VertexAttribPointer);
-    *pointer = (void *)fgl_get_pointer(arrays, active_context->token, index);
+    *pointer = (void *)fgl_get_pointer(client, token, index);
 }
 
 void glGetTexParameterfv(unsigned target, unsigned pname, GLfloat *params) {
@@ -819,9 +770,9 @@ static void emit_vertex(const struct fgl_vertex *v, unsigned required) {
 void glVertexAttribPointer(unsigned i, int size, unsigned type, GLboolean normalized,
                            int stride, const void *pointer) {
     GL_GUARD;
-    struct client_context *c = active_context;
+    unsigned token = active_token();
     struct fgl_format format = {(unsigned)size, type, normalized, (unsigned)stride};
-    if (!c || !fgl_pointer(arrays, c->token, i, format, pointer, emit_vertex))
+    if (!token || !fgl_pointer(client, token, i, format, pointer, emit_vertex))
         invalid(OP_VertexAttribPointer);
 }
 
@@ -829,8 +780,8 @@ static void vertices(unsigned required) {
     /* Pixmap uploads can call GL again. Finish them before borrowing the
      * arrays to emit the draw's client-memory copies. */
     prepare_pixmaps();
-    struct client_context *c = active_context;
-    if (c && !fgl_vertices(arrays, c->token, required, emit_vertex))
+    unsigned token = active_token();
+    if (token && !fgl_vertices(client, token, required, emit_vertex))
         invalid(OP_VertexAttribPointer);
 }
 
@@ -852,10 +803,10 @@ void glDrawElements(unsigned mode, int count, unsigned type, const void *ptr) {
     GL_GUARD;
     if (!count)
         return;
-    struct client_context *c = active_context;
-    if (!c)
+    unsigned token = active_token();
+    if (!token)
         invalid(OP_DrawElements);
-    struct fgl_draw plan = fgl_elements(arrays, c->token, count, type, ptr);
+    struct fgl_draw plan = fgl_elements(client, token, count, type, ptr);
     if (!plan.required)
         invalid(OP_DrawElements);
     vertices(plan.required);
@@ -885,8 +836,8 @@ void glBufferData(unsigned target, GLsizeiptr n, const void *data, unsigned usag
     GL_GUARD;
     if (n < 0)
         invalid(OP_BufferData);
-    struct client_context *c = active_context;
-    if (!fgl_data(arrays, c ? c->token : 0, target, n, data, usage,
+    unsigned token = active_token();
+    if (!fgl_data(client, token, target, n, data, usage,
                   client_fault_point("client-buffer-data"), issue_data))
         record_client_error(GL_OUT_OF_MEMORY);
 }
@@ -899,9 +850,9 @@ void glBufferSubData(unsigned target, GLintptr offset, GLsizeiptr n, const void 
     p->arg[0] = target;
     p->arg[1] = (unsigned)offset;
     p->arg[2] = (unsigned)n;
-    struct client_context *c = active_context;
-    if (c && n)
-        fgl_sub_data(arrays, c->token, target, offset, n, p + 1);
+    unsigned token = active_token();
+    if (token && n)
+        fgl_sub_data(client, token, target, offset, n, p + 1);
 }
 
 void glShaderSource(unsigned shader, int n, const char *const *strings, const int *lengths) {
@@ -931,40 +882,20 @@ void glBindAttribLocation(unsigned program, unsigned index, const char *name) {
     location(OP_BindAttribLocation, program, name, fgl_string_bytes(name, GL_VECTOR))[1] = index;
 }
 
-static int shader_location(unsigned op, unsigned program, const char *name) {
-    unsigned gid = active_context ? active_context->group : 0;
-    struct shader_location *slot = NULL;
-    for (unsigned i = 0; i < sizeof locations / sizeof locations[0]; ++i) {
-        struct shader_location *entry = &locations[i];
-        if (entry->op == op && entry->group == gid && entry->program == program &&
-            !strcmp(name, entry->name))
-            return entry->value;
-        if (!entry->op && !slot)
-            slot = entry;
-    }
-    unsigned bytes = fgl_string_bytes(name, GL_VECTOR);
+static int issue_location(unsigned op, unsigned program, const char *name, unsigned bytes) {
     location(op, program, name, bytes);
     int value = (int)submit();
-    if (transport.mapping->failure)
-        return -1;
-    if (value >= 0 && slot && bytes <= sizeof slot->name) {
-        slot->group = gid;
-        slot->op = op;
-        slot->program = program;
-        slot->value = value;
-        memcpy(slot->name, name, bytes);
-    }
-    return value;
+    return transport.mapping->failure ? -1 : value;
 }
 
 int glGetAttribLocation(unsigned program, const char *name) {
     GL_GUARD;
-    return shader_location(OP_GetAttribLocation, program, name);
+    return fgl_location(client, active_token(), OP_GetAttribLocation, program, name, issue_location);
 }
 
 int glGetUniformLocation(unsigned program, const char *name) {
     GL_GUARD;
-    return shader_location(OP_GetUniformLocation, program, name);
+    return fgl_location(client, active_token(), OP_GetUniformLocation, program, name, issue_location);
 }
 
 static struct gl_packet *texture_packet(unsigned target, int level, int internal, int w, int h,
@@ -985,7 +916,7 @@ void native_pixels(const uint32_t *pixels, unsigned w, unsigned h, int opaque) {
         invalid(OP_TexImage2D);
     /* X uses tightly packed 32-bit pixels. Preserve the EGL pixmap's
      * original transfer limit even when 8-byte row padding would exceed it. */
-    int realign = (w & 1) && h > 1 && active_context && active_context->unpack == 8;
+    int realign = (w & 1) && h > 1 && pixel_alignment(GL_UNPACK_ALIGNMENT) == 8;
     if (realign)
         glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
     struct gl_packet *p = texture_packet(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0,
@@ -1005,7 +936,7 @@ void glTexImage2D(unsigned target, int level, int internal, int w, int h, int bo
         return;
     struct fgl_rows rows = {0};
     if (data)
-        rows = fgl_rows(w, h, format, type, active_context ? active_context->unpack : 4);
+        rows = fgl_rows(w, h, format, type, pixel_alignment(GL_UNPACK_ALIGNMENT));
     if (!upload_fits(OP_TexImage2D, rows.bytes))
         return;
     pixmap_replace(target);
@@ -1016,7 +947,7 @@ void glTexImage2D(unsigned target, int level, int internal, int w, int h, int bo
 void glTexSubImage2D(unsigned target, int level, int x, int y, int w, int h,
                      unsigned format, unsigned type, const void *data) {
     GL_GUARD;
-    struct fgl_rows rows = fgl_rows(w, h, format, type, active_context ? active_context->unpack : 4);
+    struct fgl_rows rows = fgl_rows(w, h, format, type, pixel_alignment(GL_UNPACK_ALIGNMENT));
     if (!upload_fits(OP_TexSubImage2D, rows.bytes))
         return;
     if (rows.bytes && !data)
@@ -1041,7 +972,7 @@ void glCompressedTexImage2D(unsigned target, int level, unsigned internal, int w
 
 void glReadPixels(int x, int y, int w, int h, unsigned format, unsigned type, void *out) {
     GL_GUARD;
-    struct fgl_rows rows = fgl_rows(w, h, format, type, active_context ? active_context->pack : 4);
+    struct fgl_rows rows = fgl_rows(w, h, format, type, pixel_alignment(GL_PACK_ALIGNMENT));
     if (rows.bytes < 0)
         invalid(OP_ReadPixels);
     if (rows.bytes > GL_BYTES) {
@@ -1169,7 +1100,6 @@ void gles_close(void) {
     GL_GUARD;
     fgl_close(&transport, &client_io);
     reset_client();
-    clear_caches();
 }
 #endif
 

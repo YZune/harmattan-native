@@ -520,7 +520,7 @@ EGLBoolean eglSwapInterval(EGLDisplay d, EGLint n) {
 }
 
 static EGLBoolean release_thread(struct gl_thread *t) {
-    struct fegl_changes changes = t->current || t->active ?
+    struct fegl_changes changes = t->current || t->context_token ?
         fegl_bind(&objects, &driver, t->current, (struct fegl_binding){0}) :
         fegl_drain(&objects, &driver);
     if (!changes.error) {

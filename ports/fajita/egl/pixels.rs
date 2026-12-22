@@ -3,6 +3,42 @@
 //! record length. Never read or overwrite padding in application memory.
 use super::packet::MAX_DATA;
 
+pub const PACK: u32 = 0x0d05;
+pub const UNPACK: u32 = 0x0cf5;
+
+pub struct PixelStore {
+    pack: u32,
+    unpack: u32,
+}
+
+impl Default for PixelStore {
+    fn default() -> Self {
+        Self { pack: 4, unpack: 4 }
+    }
+}
+
+impl PixelStore {
+    // The generated call still forwards invalid changes to Mesa so that
+    // glGetError observes them in order. Keep the last accepted stride.
+    pub fn set(&mut self, name: u32, value: u32) {
+        if fgl_alignment(value) {
+            match name {
+                PACK => self.pack = value,
+                UNPACK => self.unpack = value,
+                _ => {}
+            }
+        }
+    }
+
+    pub fn alignment(&self, name: u32) -> u32 {
+        match name {
+            PACK => self.pack,
+            UNPACK => self.unpack,
+            _ => 4,
+        }
+    }
+}
+
 #[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(C)]
 pub struct Rows {

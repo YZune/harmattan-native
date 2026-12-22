@@ -11,6 +11,7 @@ mod client;
 mod display;
 mod draw;
 mod images;
+mod locations;
 mod packet;
 mod pixels;
 mod pixmaps;

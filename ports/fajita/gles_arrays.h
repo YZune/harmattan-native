@@ -16,7 +16,8 @@ struct fgl_vertex { uint32_t arg[7], bytes; const void *data; };
 struct fgl_draw { uint32_t required, bytes, offset; };
 _Static_assert(sizeof(struct fgl_format) == 16 && sizeof(struct fgl_draw) == 12 &&
                offsetof(struct fgl_vertex, data) == 32 && sizeof(struct gl_packet) == 48 &&
-               GL_ATTRS == 16 && GL_VECTOR == 65536 && GL_BATCH == 8 * 1024 * 1024 &&
+               GL_CONTEXTS == 32 && GL_ATTRS == 16 && GL_VECTOR == 65536 &&
+               GL_BATCH == 8 * 1024 * 1024 &&
                GL_ATTRIB_DATA == 0 && GL_ATTRIB_VBO == 1 && GL_ATTRIB_CLIENT_META == 2,
                "ARM32 GLES client layout");
 
@@ -24,6 +25,16 @@ struct fgl_client *fgl_new(void);
 void fgl_free(struct fgl_client *);
 bool fgl_attach(struct fgl_client *, unsigned token, unsigned group);
 void fgl_detach(struct fgl_client *, unsigned token, bool last);
+bool fgl_has_context(const struct fgl_client *, unsigned token);
+void fgl_pixel_store(struct fgl_client *, unsigned token, unsigned name, unsigned value);
+unsigned fgl_pixel_alignment(const struct fgl_client *, unsigned token, unsigned name);
+
+/* A miss submits the original bounded name. Zero bytes reports an invalid
+ * name to the existing packet writer. Only nonnegative replies are cached. */
+typedef int (*fgl_query)(unsigned op, unsigned program, const char *name, unsigned bytes);
+int fgl_location(struct fgl_client *, unsigned token, unsigned op, unsigned program,
+                 const char *name, fgl_query);
+void fgl_forget_locations(struct fgl_client *, unsigned token, unsigned program);
 void fgl_stats(const struct fgl_client *, unsigned *objects, unsigned *bytes);
 
 /* False reports local OOM. A worker error is already queued. A non-null

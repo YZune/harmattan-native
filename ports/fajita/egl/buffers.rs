@@ -3,9 +3,12 @@
 //! refers to one allocation even after a sibling reuses its name.
 #![forbid(unsafe_code)]
 
+use super::locations::Locations;
+use super::pixels::PixelStore;
 use super::vertices::Arrays;
 use alloc::vec::Vec;
 
+const CONTEXTS: usize = 32; // GL_CONTEXTS in gles_wire.h
 pub const ARRAY: u32 = 0x8892;
 pub const ELEMENT: u32 = 0x8893;
 
@@ -21,7 +24,8 @@ struct Buffer {
 #[derive(Default)]
 pub struct Context {
     token: u32,
-    group: u32,
+    pub group: u32,
+    pub pixels: PixelStore,
     pub vertex: Option<Id>,
     index: Option<Id>,
     pub arrays: Arrays,
@@ -54,6 +58,7 @@ impl Context {
 #[derive(Default)]
 pub struct Client {
     contexts: Vec<Context>,
+    pub locations: Locations,
     // A slot is vacant only after its last reference goes away. Moving
     // this vector never invalidates a captured attribute or binding.
     buffers: Vec<Option<Buffer>>,
@@ -63,6 +68,7 @@ impl Client {
     pub fn attach(&mut self, token: u32, group: u32) -> bool {
         if token == 0
             || group == 0
+            || self.contexts.len() == CONTEXTS
             || self.context(token).is_some()
             || self.contexts.try_reserve(1).is_err()
         {
@@ -81,6 +87,9 @@ impl Client {
             return;
         };
         let group = self.contexts.swap_remove(i).group;
+        if last {
+            self.locations.forget(group, None);
+        }
         for (i, entry) in self.buffers.iter_mut().enumerate() {
             if let Some(b) = entry
                 && b.group == group

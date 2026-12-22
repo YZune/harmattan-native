@@ -3,13 +3,11 @@
 #define FAJITA_EGL_CLIENT_H
 #include <stdint.h>
 #include <stdbool.h>
-struct client_context;
 struct gl_thread {
     int error;
     unsigned api;
     unsigned current;
     unsigned context_token, draw_token, read_token;
-    struct client_context *active;
 };
 void gles_lock(void);
 void gles_unlock(void);

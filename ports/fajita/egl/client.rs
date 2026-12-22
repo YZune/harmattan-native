@@ -2,8 +2,9 @@
 //! Private entry points for gles-client.c. The GL mutex covers each
 //! operation through the last synchronous channel callback.
 use super::buffers::Client;
-use super::draw::Draw;
-use super::packet::{BATCH, MAX_DATA};
+use super::draw::{Draw, VECTOR};
+use super::locations::NAME;
+use super::packet::{BATCH, MAX_DATA, fgl_string_bytes};
 use super::vertices::{Format, Packet};
 use alloc::alloc::{Layout, alloc};
 use alloc::boxed::Box;
@@ -43,6 +44,62 @@ pub extern "C" fn fgl_attach(s: &mut Client, token: u32, group: u32) -> bool {
 #[unsafe(no_mangle)]
 pub extern "C" fn fgl_detach(s: &mut Client, token: u32, last: bool) {
     s.detach(token, last);
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn fgl_has_context(s: Option<&Client>, token: u32) -> bool {
+    s.is_some_and(|s| s.context(token).is_some())
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn fgl_pixel_store(s: Option<&mut Client>, token: u32, name: u32, value: u32) {
+    if let Some(c) = s.and_then(|s| s.context_mut(token)) {
+        c.pixels.set(name, value);
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn fgl_pixel_alignment(s: Option<&Client>, token: u32, name: u32) -> u32 {
+    s.and_then(|s| s.context(token))
+        .map_or(4, |c| c.pixels.alignment(name))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn fgl_forget_locations(s: Option<&mut Client>, token: u32, program: u32) {
+    if let Some(s) = s
+        && let Some(c) = s.context(token)
+    {
+        s.locations.forget(c.group, Some(program));
+    }
+}
+
+type Query = extern "C" fn(u32, u32, *const u8, u32) -> i32;
+
+/// # Safety
+/// A non-null name is readable through its NUL or VECTOR bytes. The
+/// synchronous callback only submits a packet and never re-enters s.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fgl_location(
+    s: Option<&mut Client>,
+    token: u32,
+    op: u32,
+    program: u32,
+    name: *const u8,
+    issue: Query,
+) -> i32 {
+    // SAFETY: the caller supplies the same bounded name as glBindAttribLocation.
+    let bytes = unsafe { fgl_string_bytes(name, VECTOR) };
+    let send = || issue(op, program, name, bytes);
+    if bytes == 0 || bytes as usize > NAME {
+        return send();
+    }
+    let Some(s) = s else { return send() };
+    let Some(c) = s.context(token) else {
+        return send();
+    };
+    // SAFETY: the bounded scan read these bytes, including the terminator.
+    let key = unsafe { core::slice::from_raw_parts(name, bytes as usize) };
+    s.locations.query(c.group, op, program, key, send)
 }
 
 #[unsafe(no_mangle)]

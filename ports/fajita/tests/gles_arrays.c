@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /* ARM32 client ABI, including callback arguments and the exact packet words. */
 #include <assert.h>
+#include <string.h>
 #include "../gles_arrays.h"
 
 enum { ARRAY = 0x8892, ELEMENT = 0x8893, U8 = 0x1401, U16 = 0x1403, FLOAT = 0x1406 };
@@ -45,7 +46,60 @@ static void emit(const struct fgl_vertex *v, unsigned required) {
     ++packets;
 }
 
+static int reply, requests;
+
+static int query(unsigned op, unsigned program, const char *name, unsigned bytes) {
+    assert((op == 2 || op == 3) && program == 55);
+    assert(bytes == (name ? strlen(name) + 1 : 0));
+    ++requests;
+    return reply;
+}
+
+static void context_state(void) {
+    enum { PACK = 0x0d05, UNPACK = 0x0cf5 };
+    assert(!fgl_has_context(NULL, 1) && fgl_pixel_alignment(NULL, 1, PACK) == 4);
+    struct fgl_client *s = fgl_new();
+    assert(s && fgl_attach(s, 1, 12) && fgl_attach(s, 2, 12) && fgl_attach(s, 3, 13));
+    assert(fgl_has_context(s, 1) && !fgl_has_context(s, 4));
+    fgl_pixel_store(s, 1, UNPACK, 8);
+    fgl_pixel_store(s, 1, UNPACK, 3);
+    fgl_pixel_store(s, 1, PACK, 1);
+    assert(fgl_pixel_alignment(s, 1, UNPACK) == 8 && fgl_pixel_alignment(s, 1, PACK) == 1);
+    assert(fgl_pixel_alignment(s, 2, UNPACK) == 4 && fgl_pixel_alignment(s, 2, PACK) == 4);
+    char key[] = "color";
+    assert(fgl_location(s, 1, 2, 55, key, query) == 0);
+    key[0] = 'x';
+    reply = 4;
+    assert(fgl_location(s, 2, 2, 55, "color", query) == 0 && requests == 1);
+    assert(fgl_location(s, 3, 2, 55, "color", query) == 4);
+    assert(fgl_location(s, 1, 3, 55, "color", query) == 4);
+    fgl_forget_locations(s, 2, 55);
+    reply = -1;
+    assert(fgl_location(s, 1, 2, 55, "color", query) == -1);
+    reply = 7;
+    assert(fgl_location(s, 2, 2, 55, "color", query) == 7);
+    assert(fgl_location(s, 3, 2, 55, "color", query) == 4);
+    fgl_detach(s, 1, false);
+    assert(!fgl_has_context(s, 1) && fgl_pixel_alignment(s, 1, PACK) == 4);
+    reply = 8;
+    assert(fgl_location(s, 2, 2, 55, "color", query) == 7 && requests == 5);
+    fgl_detach(s, 2, true);
+    assert(fgl_attach(s, 1, 12) && fgl_pixel_alignment(s, 1, UNPACK) == 4);
+    assert(fgl_location(s, 1, 2, 55, "color", query) == 8 && requests == 6);
+    assert(fgl_location(s, 0, 2, 55, "color", query) == 8 && requests == 7);
+    char long_name[49];
+    memset(long_name, 't', sizeof long_name - 1);
+    long_name[48] = 0;
+    assert(fgl_location(s, 1, 2, 55, long_name, query) == 8 && requests == 8);
+    reply = 10;
+    assert(fgl_location(s, 1, 2, 55, long_name, query) == 10 && requests == 9);
+    reply = -1;
+    assert(fgl_location(NULL, 0, 2, 55, NULL, query) == -1 && requests == 10);
+    fgl_free(s);
+}
+
 int main(void) {
+    context_state();
     struct fgl_client *s = fgl_new();
     assert(s && fgl_attach(s, 1, 3) && fgl_attach(s, 7, 3));
     assert(fgl_bind(s, 1, ELEMENT, 4, false, bind_buffer));

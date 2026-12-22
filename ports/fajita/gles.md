@@ -42,6 +42,10 @@ The GL lock protects the separate list of texture siblings. Rust selects bound t
 
 Both [GLES adapters](gles-client.c) link the same [private interface](gles_arrays.h). The GL mutex covers the Rust store and synchronous callbacks. A callback can submit a packet but cannot re-enter the store. Pixmap preparation finishes before the adapter asks Rust to emit vertex data.
 
+After a successful switch, [thread-local storage](egl_client.h) holds the worker's context token. Rust looks up the [client context](egl/buffers.rs) by token, so moving another context during removal cannot change the binding. Each context starts with four-byte [pack and unpack alignment](egl/pixels.rs). Invalid changes reach the worker for error reporting and leave both client strides intact.
+
+The [location cache](egl/locations.rs) holds up to 128 nonnegative attribute and uniform replies. The key includes the share group, query type, program and complete name, including its terminator. Names over 48 bytes go to the worker every time. Relinking or deleting a program clears its entries. Closing the last context in a group clears that group. A full cache or allocation failure leaves the query result intact.
+
 * [Buffers](egl/buffers.rs) share names and bytes within each group. Deleting a name detaches the current context. A peer can keep the old allocation through an index binding or even a disabled attribute. A failed bind or upload leaves the previous binding and bytes intact.
 * [Vertex attributes](egl/vertices.rs) capture the current buffer or a client pointer when defined. Only a buffer offset can enter a metadata packet. Each draw copies enabled client arrays in slot order through the last element, excluding trailing stride padding. A detached offset cannot become a client address.
 * [Draws](egl/draw.rs) use the first vertex and count or scan byte and little-endian short indices. A bound element buffer supplies its own bytes, including at odd offsets. The client sends the maximum index plus one. The ARM64 worker independently checks the draw against its own storage.

@@ -336,3 +336,34 @@ fn draw_bounds_reject_bad_calls_before_reading_indices() {
         assert!(Draw::elements(&s, token, count, kind, at, |_| panic!()).is_none());
     }
 }
+
+#[test]
+fn pixel_store_follows_tokens_through_growth_removal_and_reuse() {
+    use super::pixels::{PACK, UNPACK};
+    let mut s = Client::default();
+    for token in 1..=32 {
+        assert!(s.attach(token, 42));
+        let p = &mut s.context_mut(token).unwrap().pixels;
+        assert_eq!((p.alignment(PACK), p.alignment(UNPACK)), (4, 4));
+        p.set(PACK, 1 << (token % 4));
+        p.set(UNPACK, 8 >> (token % 4));
+        p.set(0, 8);
+        p.set(PACK, 3);
+        p.set(UNPACK, u32::MAX);
+    }
+    assert!(!s.attach(33, 42));
+    for token in (1..=32).step_by(2) {
+        s.detach(token, false);
+        assert!(s.context(token).is_none());
+        assert!(s.attach(token, 50));
+    }
+    for token in 1..=32 {
+        let p = &s.context(token).unwrap().pixels;
+        let expected = if token % 2 == 0 {
+            (1 << (token % 4), 8 >> (token % 4))
+        } else {
+            (4, 4)
+        };
+        assert_eq!((p.alignment(PACK), p.alignment(UNPACK)), expected);
+    }
+}
