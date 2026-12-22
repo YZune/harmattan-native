@@ -215,7 +215,8 @@ def prepare(tree, cache, kernel, lock, scratch, wifi, *, embedded=False, usb_net
                 require(member.isfile(), 'expected a regular file '+source)
                 tree.file(name, archive.extractfile(member).read(), permissions(name))
     loaded = set()
-    pin = lock['packages']['kernel.apk']
+    pin = lock['packages'].get('kernel.tar')
+    require(isinstance(pin, dict), 'missing 7.3.9 kernel.tar package pin')
     with kernel_archive(kernel, pin) as archive:
         names = archive.getnames()
         release = linux739.RELEASE

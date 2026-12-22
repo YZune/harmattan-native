@@ -27,7 +27,7 @@
 
 参考[原版服务与驱动适配](services.zh-CN.md)，按启动依赖检查设备接口、系统总线、会话服务和原版客户端。文中列出仍需补齐的接口和验证方法。
 
-[构建程序](build.py) 核对原始文件摘要，用 debugfs 只读提取程序、动态库、语言包、字体和主题，生成包含新 PID 1 的 initramfs。内核、设备树和驱动来自由锁定源码和软件包构建的已核验 7.3.9 内核包。Nokia ARM32 使用原版 glibc 和 Qt 4，AArch64 辅助程序使用 musl。桌面和应用以 UID 1000 运行。根目录和用户主目录在内存中。[配对常驻版](resident.zh-CN.md#mydocs-持久化)可单独挂载 MyDocs。
+[构建程序](build.py) 核对原始文件摘要，用 debugfs 只读提取程序、动态库、语言包、字体和主题，生成包含新 PID 1 的 initramfs。内核、设备树和驱动来自由锁定源码输入、仓库内板级源码和工具链构建的已核验 7.3.9 内核包。Nokia ARM32 使用原版 glibc 和 Qt 4，AArch64 辅助程序使用 musl。桌面和应用以 UID 1000 运行。根目录和用户主目录在内存中。[配对常驻版](resident.zh-CN.md#mydocs-持久化)可单独挂载 MyDocs。
 
 本机 PR1.3 Xorg 的画布为 854 × 480。XComposite、焦点和层级由原版窗口管理器负责。[显示桥](bridge.c)观察窗口变化、映射触摸坐标，将已合成的画面旋转并缩放至 1080 × 1922，居中显示在 1080 × 2340 面板上。显示输出使用双缓冲，并将活动显示页像素与独立的 CPU 参考逐一比对。
 
@@ -45,7 +45,7 @@
 
 新驱动在配对 6T 上使用 [Linux 7.3.9 RAM 桌面](linux739.zh-CN.md)。新构建、常规启动和维护只支持 7.3.9，不会回退到其他内核。已核验的内核包按 `--linux-739 DIR`、`HARMATTAN_LINUX_739`、`PACKAGES/linux-739` 的顺序选择。清单只记录来源类别，缺失或不完整时会在创建输出目录前尽早报错并给出处理提示。
 
-历史 6.16.7 镜像和无标记或明确标记的清单均保留原身份，仅用于只读核验。原包锁仍为 6.16.7。旧内核配对参数以及时钟、热内核、热显示、面板开发、实时会话、驱动、无线和麦克风等旧试验模式已退役，不能用于新构建。
+历史 6.16.7 镜像和无标记或明确标记的清单均保留原身份，仅用于只读核验。原有包锁保持原值。旧内核配对参数以及时钟、热内核、热显示、面板开发、实时会话、驱动、无线和麦克风等旧试验模式已退役，不能用于新构建。
 
 后续 [GLES 开发](gles.zh-CN.md)复用该内核包，使用 `--replay-739 CASE`，也可显式传入 `--linux-739 DIR`。按场景回放仅接受 7.3.9 离线 RAM 镜像。所有显示桥构建都使用 Rust 处理[触摸输入](scanout.zh-CN.md#触摸输入)，需要 `aarch64-unknown-linux-musl` 目标库。硬件构建还使用 [Rust 显示队列](scanout.zh-CN.md)。使用 `--mcompositor` 构建时，两个 EGL/GLES 适配库还需要 `armv7-unknown-linux-gnueabihf` 目标库。
 
@@ -53,29 +53,32 @@
 
 在仓库根目录操作。准备 Python 3.12 或更高版本、支持 AArch32 和 AArch64 的 Clang 与 lld、llvm-readelf、ARM64 compiler-rt builtins、debugfs、zstd、cpio、支持 7-Zip 的 bsdtar 和可信的 liblzo2。可用 `HARMATTAN_ARMEL_CLANG`、`FAJITA_BUILTINS` 和 `HARMATTAN_DEBUGFS` 选择工具。编译器的目标运行库与手机已装系统相互独立。
 
-按[原始介质说明](../../docs/guest-inputs.zh-CN.md)准备固件和 Qt SDK 安装包。这里只将安装包当作压缩文件读取。设置 `LZO_LIBRARY` 和 `APK_SOURCE`，分别指向本机 LZO 动态库和本地软件包目录。`collect_packages.py` 不带参数时列出文件名与 SHA-256，支持按镜像目录结构、原始 APK 文件名或输入锁中的缓存名收集文件。使用锁定的 Alpine 和 postmarketOS 版本，缺少精确输入时停止。所有输出目录都应为新目录。
+按[原始介质说明](../../docs/guest-inputs.zh-CN.md)准备固件和 Qt SDK 安装包。这里只将安装包当作压缩文件读取。设置 `LZO_LIBRARY` 和 `APK_SOURCE`，分别指向本机 LZO 动态库和本地软件包目录。`collect_packages.py` 不带参数时列出当前 Alpine 和 postmarketOS 输入的文件名与 SHA-256。该脚本不列取旧内核 APK。它支持按镜像目录结构、原始 APK 文件名或输入锁中的缓存名收集文件。使用锁定的 Alpine 和 postmarketOS 版本，缺少精确输入时停止。所有输出目录都应为新目录。
 
 复现已验证配置时，为这台手机设置固定的私有 `PANEL_USB_ID`，格式为 `HT6` 后接十个大写十六进制字符，与构建编号分开。交互会话的[屏幕状态回传](panel_report.h)通过单向 USB 串口发送启动过程、电量、显示驱动状态、筛选后的内核信息和触摸计数。默认版本接受真人操作，不包含自动点击、截图或备忘数据库提取。
 
-使用 [build_linux739.py](linux739.zh-CN.md#离线复现) 在 macOS arm64 上构建已核验的 7.3.9 内核包，需要 Apple Clang 21 和 OpenSSL 3。将 `LINUX_INPUTS` 指向包含锁定的 7.3.7 源码归档和两份增量补丁的本地目录，将 `SDM_SOURCE` 指向锁定的 6.16.7 源码归档，将 `GNUMAKE` 指向 GNU Make 4.4.1，将 `NATIVE_SDK` 指向包含 `llvm/bin` 和 `sysroot` 的 OpenHarmony SDK 目录，将 `LLVM_BIN` 指向 Chromium LLVM 24 的 bin 目录。请保留锁定的 6.16.7 内核 APK 和源码归档，7.3.9 构建仍从它们提取初始配置、触觉和 TFA9894 驱动。
+使用 [build_linux739.py](linux739.zh-CN.md#离线复现) 在 macOS arm64 上构建已核验的 7.3.9 内核包，需要 Apple Clang 21 和 OpenSSL 3。内核构建只需 3 个锁定的外部源码输入、仓库内配置和板级源码，以及文中工具链。它不依赖后续桌面镜像使用的硬件缓存、APK 软件包、Mesa 或 PR1.3 介质。将 `LINUX_INPUTS` 指向包含 7.3.7 源码归档和两份增量补丁的本地目录。该目录中的其他无关文件不影响构建。将 `GNUMAKE` 指向 GNU Make 4.4.1，`NATIVE_SDK` 指向包含 `llvm/bin` 和 `sysroot` 的 OpenHarmony SDK 目录，`LLVM_BIN` 指向 Chromium LLVM 24 的 bin 目录。已验收的 7.3.9 配置和 GPL 板级源码已存放在 `ports/fajita/kernel739/`。
 
-构建器按 [inputs.json](inputs.json) 中新增的 `linux739` 输入锁检查源码、内嵌配置、内核、设备树、归档和 54 个模块。Kbuild 需要数 GiB 本地临时空间。更换工具链可能导致摘要变化。
+构建器按 [inputs.json](inputs.json) 中的 `linux739` 输入锁检查 3 个外部源码输入、已验收配置与 38 个板级源码文件，以及生成的配置、vmlinuz、两份 DTB、`kernel.tar` 和全部 54 个模块。每次运行只校验本次输出，不会更新输入锁。需要独立核验可复现性时，可在两个分别新建的输出目录各构建一次，再用 `diff -r` 等递归比较工具逐字节比对完整的 `bundle` 目录树。Kbuild 需要数 GiB 本地临时空间。更换工具链可能导致摘要变化。
 
 ```sh
 umask 077
 mkdir -p extracted
 P=ports/fajita
 D="$(mktemp -d "$PWD/extracted/fajita.XXXXXX")"
+
+# 内核构建。使用 LINUX_INPUTS、仓库内源码和工具链。
+python3.12 -B "$P/build_linux739.py" --inputs "$LINUX_INPUTS" \
+  --make "$GNUMAKE" --native "$NATIVE_SDK" --llvm "$LLVM_BIN" --out "$D/k739"
+export HARMATTAN_LINUX_739="$D/k739/bundle"
+
+# 后续桌面输入。内核构建不使用这些输入。
 python3 -B "$P/collect_packages.py"
 python3 -B "$P/collect_packages.py" --source "$APK_SOURCE" --out "$D/packages"
 python3 -B "$P/rootfs.py" --lzo-library "$LZO_LIBRARY" --out "$D/retail" \
   --firmware downloads/guest-media/DFL61_HARMATTAN_40.2012.21-3_PR_LEGACY_001-OEM1-958_ARM.bin
 python3 -B "$P/sdk_headers.py" --out "$D/headers" \
   --sdk-exe downloads/guest-media/Qt_SDK_Win_offline_v1_1_2_en.exe
-python3.12 -B "$P/build_linux739.py" --inputs "$LINUX_INPUTS" \
-  --kernel-apk "$D/packages/kernel.apk" --old-source "$SDM_SOURCE" \
-  --make "$GNUMAKE" --native "$NATIVE_SDK" --llvm "$LLVM_BIN" --out "$D/k739"
-export HARMATTAN_LINUX_739="$D/k739/bundle"
 ```
 
 上面的 `export` 只对本次示例的当前 shell 生效并供后续步骤复用。后续未传 `--linux-739` 的 `fajita_hardware_build` 示例会使用该环境。已有内核包的用户可直接设置 `HARMATTAN_LINUX_739`，或在命令中传入 `--linux-739 DIR`，或按 `PACKAGES/linux-739` 约定放置。

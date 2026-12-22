@@ -1,6 +1,7 @@
 """Load only pinned, local ARM64 packages. Nothing is fetched or installed on the host."""
 import io
 from pathlib import PurePosixPath
+import re
 import tarfile
 import zlib
 
@@ -50,6 +51,16 @@ POWER_MODULES = {
     'qcom_smbx': ('4cd7c01a4d5bec846589a38a875d6af04dfc0c8d61947ec1090ed5f3b7dc423e',
                   b'alias=of:N*T*Cqcom,pmi8998-charger\x00'),
 }
+
+
+def _power_pins(pin):
+    power = pin.get('power') if isinstance(pin, dict) else None
+    require(isinstance(power, dict) and set(power) == set(POWER_MODULES),
+            'missing or invalid 7.3.9 power module pins')
+    for name, digest in power.items():
+        require(isinstance(digest, str) and re.fullmatch('[0-9a-f]{64}', digest),
+                'invalid 7.3.9 power module pin '+name)
+    return power
 
 
 # The speaker uses the separate TFA amplifier. It does not power the WCD
@@ -129,8 +140,19 @@ def verify_payload(tree, lock, kernel, dtb, kernel_power, panel_state=False, ams
     require(not resident or (hardware and ams and panel_state and not acoustic and not kernel_power and
             not embedded), 'unexpected resident charger configuration')
     if kernel_power or resident:
-        power = lock.get('packages', {}).get('kernel.apk', {}).get('power', {})
-        modules.update({k+'.ko': power.get(k, v[0]) for k, v in POWER_MODULES.items()})
+        packages = lock.get('packages', {})
+        pins = lock.get('linux739')
+        selected = isinstance(pins, dict) and lock.get('vmlinuz') == pins.get('vmlinuz')
+        if selected or 'kernel.tar' in packages:
+            power = _power_pins(packages.get('kernel.tar'))
+            modules.update({k+'.ko': power[k] for k in POWER_MODULES})
+        else:
+            # Only historical 6.16.7 verification may use the old verified digests.
+            legacy = packages.get('kernel.apk')
+            require(not (isinstance(legacy, dict) and legacy.get('release') == linux739.RELEASE),
+                    '7.3.9 power modules require kernel.tar pins')
+            power = legacy.get('power', {}) if isinstance(legacy, dict) else {}
+            modules.update({k+'.ko': power.get(k, v[0]) for k, v in POWER_MODULES.items()})
     if panel_state:
         require(not kernel_power and 'panel_state' in lock, 'unrecognized display module')
         modules['fajita_panel_state.ko'] = (lock['ams641rw']['state_sha256'] if ams else
@@ -147,17 +169,18 @@ def prepare(cache, lock, dest, tree, kernel_power=False, *, desktop=False, kerne
         modules += ('uinput',)
     if kernel_power:
         modules += ('qcom-spmi-rradc', 'qcom_smbx')
-    pin = lock['kernel.apk']
+    pin = lock.get('kernel.tar')
+    require(isinstance(pin, dict), 'missing 7.3.9 kernel.tar package pin')
     with kernel_archive(kernel, pin) as archive:
+        power = _power_pins(pin)
         vmlinuz = archive.extractfile('boot/vmlinuz').read()
         dtb = archive.extractfile('boot/dtbs/qcom/sdm845-oneplus-fajita.dtb').read()
         names = archive.getnames()
         for name in modules:
             module = kernel_module(archive, names, pin, name)
             if name in POWER_MODULES:
-                digest, compatible = POWER_MODULES[name]
-                digest = pin.get('power', {}).get(name, digest)
-                require(sha(module) == digest and compatible in module
+                _, compatible = POWER_MODULES[name]
+                require(sha(module) == power[name] and compatible in module
                         and b'depends=\x00' in module, 'wrong kernel power module '+name)
             tree.file(name+'.ko', module, 0o600)
     with payload(cache/'musl.apk', lock['musl.apk']) as archive:
@@ -167,7 +190,8 @@ def prepare(cache, lock, dest, tree, kernel_power=False, *, desktop=False, kerne
                 archive.extract(item, path=dest/'musl', filter='data')
     links = {}
     for rel, meta in sorted(lock.items()):
-        if rel in ('kernel.apk', 'musl.apk') or (desktop and rel == 'x11pkg/xvfb.apk'):
+        if rel in ('kernel.apk', 'kernel.tar', 'musl.apk') or (
+                desktop and rel == 'x11pkg/xvfb.apk'):
             continue
         if not rel.startswith('x11pkg/'):
             with payload(cache/rel, meta) as archive:

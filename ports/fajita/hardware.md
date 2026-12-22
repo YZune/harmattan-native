@@ -36,7 +36,7 @@ From the repository root, follow the [base guide](README.md) to prepare `P`, `D`
 
 For the desktop, refresh older caches in a new directory. The current locks include Qt Mobility light, proximity, acceleration and orientation headers, libssc, HexagonRPC and their dependencies. The [sensor service](services.md) uses the same offline desktop for paired and resident builds. Only the sensor DSP firmware and board configuration are added to the existing offline hardware selection.
 
-For any desktop build, prepare the [startup decoder packages and host tools](retail-ui.md#building-and-checking). The collector handles APKs. After creating the fresh hardware cache, put the two locked armel packages in its top level before invoking `fajita_hardware_build`.
+For any desktop build, prepare the [startup decoder packages and host tools](retail-ui.md#building-and-checking). The collector handles the current locked APKs. After creating the fresh hardware cache, put the two locked armel packages in its top level before invoking `fajita_hardware_build`.
 
 ```sh
 python3 -B "$P/collect_packages.py" --hardware
@@ -56,7 +56,7 @@ python3 -B "$P/verify.py" "$D/offline" --rootfs "$D/retail/retail-rootfs.ext4" -
 
 The `fajita_hardware_build` function and shell variables defined above are scoped to the current shell, and the follow-on examples in this guide and in the Mesa, desktop, Mac and ROM guides call the function without `--linux-739`. Set `HARMATTAN_LINUX_739` in that shell (as in the README example), pass `--linux-739 DIR`, or place the verified bundle at `$D/packages/linux-739` (the `PACKAGES/linux-739` convention).
 
-These commands use the verified Linux 7.3.9 bundle. Build it with [build_linux739.py](linux739.md#reproduce-offline) and keep the locked 6.16.7 kernel APK and source archive, which the 7.3.9 builder still uses for its starting configuration, haptics and TFA9894 drivers. The build selects the bundle in order from `--linux-739 DIR`, `HARMATTAN_LINUX_739` and `$D/packages/linux-739`. A missing or incomplete bundle stops before creating an output directory.
+These commands use the verified Linux 7.3.9 bundle. Build it with [build_linux739.py](linux739.md#reproduce-offline) from the documented source inputs, repository board sources and toolchain. The build selects the bundle in order from `--linux-739 DIR`, `HARMATTAN_LINUX_739` and `$D/packages/linux-739`. A missing or incomplete bundle stops before creating an output directory.
 
 New builds, normal startup and maintenance support only 7.3.9. Historical 6.16.7 images and manifests keep their original identity for read-only verification. Legacy kernel-pairing options and retired trial modes cannot be used for current builds.
 

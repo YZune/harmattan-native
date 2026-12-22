@@ -2,7 +2,10 @@
 from contextlib import nullcontext
 import gzip
 import io
+import json
+import os
 from pathlib import Path
+import shutil
 import sys
 import tarfile
 import tempfile
@@ -12,7 +15,6 @@ from unittest.mock import patch
 SRC = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SRC))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import board
 import board_fixture
 import build_linux739
 import feedback
@@ -89,25 +91,45 @@ class KernelBundle(unittest.TestCase):
                         self.assertRaisesRegex(ValueError, message):
                     packages.kernel_module(archive, archive.getnames(), bad_pin, 'example_drv')
 
-    def test_locked_kernel_apk_payload_still_seeds_config(self):
-        config = b'CONFIG_COMPAT=y\nCONFIG_QCOM_IPA=m\n'
-        apk = apk_bytes({'boot/vmlinuz': board_fixture.kernel_image(config),
-                         'boot/dtbs/qcom/sdm845-oneplus-fajita.dtb': b'dtb'})
+    def test_real_board_inputs_are_self_contained(self):
+        lock = json.loads((SRC/'inputs.json').read_bytes())
+        pins = lock['linux739']
+        expected = pins['board_sources']
+        self.assertEqual(len(expected), 38)
+        self.assertNotIn('fajita.config', expected)
+        self.assertIn('fajita_vibra.c', expected)
+        self.assertIn('include/dt-bindings/input/qcom,spmi-haptics.h', expected)
+        tfa = sorted(name for name in expected if name.startswith('tfa98xx/'))
+        self.assertEqual(len(tfa), 36)
+        self.assertTrue(all('/' not in name.removeprefix('tfa98xx/') and
+                            name.endswith(('.c', '.h')) for name in tfa))
+        for name, digest in expected.items():
+            with self.subTest(source=name):
+                self.assertRegex(digest, r'^[a-f0-9]{64}$')
+                self.assertEqual(name, name.replace('\\', '/'))
+                self.assertFalse(name.startswith('/'))
+                self.assertNotIn('..', name.split('/'))
         with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp)/'kernel.apk'
-            path.write_bytes(apk)
-            pin = dict(source='linux-postmarketos-qcom-sdm845.apk', sha256=image.sha(apk))
-            with packages.payload(path, pin) as archive:
-                vmlinuz = archive.extractfile('boot/vmlinuz').read()
-                self.assertEqual(archive.extractfile(
-                    'boot/dtbs/qcom/sdm845-oneplus-fajita.dtb').read(), b'dtb')
-            extracted = board.extract_config(vmlinuz)
-            self.assertEqual(extracted, config)
-            seeded = build_linux739.seed_config(extracted)
-            self.assertIn('CONFIG_COMPAT=y\n', seeded)
-            self.assertIn('CONFIG_QCOM_IPA=n\n', seeded)
-            with self.assertRaisesRegex(ValueError, 'checksum'):
-                packages.payload(path, dict(sha256='0'*64))
+            root = Path(tmp)/'kernel739'
+            root.mkdir()
+            shutil.copyfile(SRC/'kernel739/fajita.config', root/'fajita.config')
+            for rel in expected:
+                target = root/rel
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(SRC/'kernel739'/rel, target)
+            missing = Path(tmp)/'missing-6.16.7-input'
+            with patch.dict(os.environ, {'SDM_SOURCE': str(missing),
+                                         'LINUX_INPUTS': str(missing),
+                                         'KERNEL_APK': str(missing)}):
+                config, sources = build_linux739.board_inputs(root, pins)
+            self.assertEqual(config, (root/'fajita.config').read_bytes())
+            self.assertEqual(image.sha(config), pins['config'])
+            self.assertEqual(set(sources), set(expected))
+            self.assertEqual(len(sources), 38)
+            for name, digest in expected.items():
+                with self.subTest(source=name):
+                    self.assertEqual(sources[name], (root/name).read_bytes())
+                    self.assertEqual(image.sha(sources[name]), digest)
 
     def test_prepare_requires_explicit_kernel_path_and_strict_pin(self):
         tar_data, musl = kernel_tar(BASE_MODULES), apk_bytes({})
@@ -122,7 +144,10 @@ class KernelBundle(unittest.TestCase):
                 path.write_bytes(data)
             kernel_path, apk_path, dest = folder/'kernel.tar', cache/'kernel.apk', folder/'dest'
             dest.mkdir()
-            lock = {'kernel.apk': dict(release=RELEASE, sha256=image.sha(tar_data)),
+            power = {name: image.sha(b'power-'+name.encode())
+                     for name in packages.POWER_MODULES}
+            lock = {'kernel.tar': dict(release=RELEASE, sha256=image.sha(tar_data),
+                                       power=power),
                     'musl.apk': dict(sha256=image.sha(musl))}
             # Required keyword; no cache/linux-739 fallback even when present.
             with self.assertRaises(TypeError):
@@ -133,18 +158,38 @@ class KernelBundle(unittest.TestCase):
             self.assertEqual(packages.prepare(cache, lock, dest, tree, kernel=kernel_path),
                              (b'kernel', b'dtb'))
             self.assertIn('gpi.ko', tree.rows)
-            for bad_pin in (dict(sha256=lock['kernel.apk']['sha256']),
-                            dict(release=LEGACY, sha256=lock['kernel.apk']['sha256'])):
+            for bad_pin in (dict(sha256=lock['kernel.tar']['sha256']),
+                            dict(release=LEGACY, sha256=lock['kernel.tar']['sha256'])):
                 with self.subTest(pin=bad_pin), self.assertRaisesRegex(
                         ValueError, '7.3.9 release pin'):
-                    packages.prepare(cache, lock | {'kernel.apk': bad_pin},
+                    packages.prepare(cache, lock | {'kernel.tar': bad_pin},
                                      dest, image.Tree(), kernel=kernel_path)
-            apk_pin = dict(release=RELEASE, sha256=image.sha(apk))
+            apk_pin = dict(release=RELEASE, sha256=image.sha(apk), power=power)
             with self.assertRaisesRegex(ValueError, 'invalid 7.3.9 kernel archive'):
-                packages.prepare(cache, lock | {'kernel.apk': apk_pin},
+                packages.prepare(cache, lock | {'kernel.tar': apk_pin},
                                  dest, image.Tree(), kernel=apk_path)
+            old_lock = {'kernel.apk': dict(release=RELEASE, sha256=image.sha(tar_data),
+                                           power=power),
+                        'musl.apk': lock['musl.apk']}
+            with self.assertRaisesRegex(ValueError, r'missing 7\.3\.9 kernel\.tar'):
+                packages.prepare(cache, old_lock, dest, image.Tree(), kernel=kernel_path)
+            for missing in packages.POWER_MODULES:
+                missing_power = dict(power)
+                del missing_power[missing]
+                with self.subTest(power=missing), self.assertRaisesRegex(
+                        ValueError, r'7\.3\.9 power module pins'):
+                    packages.prepare(
+                        cache, lock | {'kernel.tar': lock['kernel.tar'] | {'power': missing_power}},
+                        dest, image.Tree(), kernel=kernel_path)
+            no_power = {key: value for key, value in lock['kernel.tar'].items()
+                        if key != 'power'}
+            with self.assertRaisesRegex(ValueError, r'7\.3\.9 power module pins'):
+                packages.prepare(cache, lock | {'kernel.tar': no_power},
+                                 dest, image.Tree(), kernel=kernel_path)
             hw = {'hardware': {'packages': {name+'.apk': {} for name in hardware.HEADERS},
                                'modules': {}}}
+            hw_lock = hw | {'packages': {'kernel.tar': dict(
+                release=RELEASE, sha256=image.sha(tar_data), power=power)}}
             with patch.object(hardware, 'files', return_value={}), \
                     patch.object(hardware, 'payload', return_value=nullcontext(())):
                 for kernel, pin, message, name in (
@@ -154,7 +199,15 @@ class KernelBundle(unittest.TestCase):
                     with self.subTest(kernel=kernel.name), \
                             self.assertRaisesRegex(ValueError, message):
                         hardware.prepare(image.Tree(), cache, kernel,
-                                         hw | {'packages': {'kernel.apk': pin}}, folder/name, False)
+                                         hw_lock | {'packages': {'kernel.tar': pin}},
+                                         folder/name, False)
+                with self.subTest(kernel='old-apk-key'), self.assertRaisesRegex(
+                        ValueError, r'missing 7\.3\.9 kernel\.tar'):
+                    hardware.prepare(
+                        image.Tree(), cache, kernel_path,
+                        hw_lock | {'packages': {'kernel.apk': dict(
+                            release=RELEASE, sha256=image.sha(tar_data), power=power)}},
+                        folder/'scratch3', False)
 
     def test_retired_panel_guidance_points_to_build_linux739(self):
         with tempfile.TemporaryDirectory() as tmp:

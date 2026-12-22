@@ -2,30 +2,36 @@
 
 [简体中文](linux739.zh-CN.md) · [Offline build](README.md#offline-build) · [Input lock](inputs.json)
 
-**Linux 7.3.9 is the only supported kernel for new builds, normal startup and maintenance.** The paired 6T now runs 7.3.9. The verified backups and recovery records for the previous 6.16.7 installation have been retained.
+**Linux 7.3.9 is the only supported kernel for new builds, normal startup and maintenance.** The paired 6T now runs 7.3.9. Its build and normal use do not require historical 6.16.7 archives, kernels or backups.
 
 The 7.3.9 build covers the paired PR1.3 desktop, named RAM replays, Power and USB ROM rehearsals, read-only storage surveys and boot audits with optional `--userdata-check`, one-use rescue copies and `--install-plan` tools. A `--resident --standalone-a` candidate can target either `system_b` bank and use the paired Mac companion and MyDocs.
 
 The [completed RAM L4 checks](gles.md) cover the offline replays and the separate Power rehearsal. Storage surveys, rescue copies, maintenance operations and the resident upgrade each require their own device checks.
 
-The build selects the verified 7.3.9 bundle in order from `--linux-739 DIR`, `HARMATTAN_LINUX_739` and `PACKAGES/linux-739`. The manifest records only the source category (`argument`, `environment` or `packages`) and no private path. A missing or incomplete bundle stops the build early with an actionable error. There is no fallback to another kernel. Historical 6.16.7 images, manifests and package locks keep their original identity for read-only verification. Unmarked historical manifests remain 6.16.7, and explicitly marked manifests keep their recorded kernel identity. 7.3.9 forbids wireless, modem, USB-network, embedded, hot-kernel, live-session, alternate panel, clock-adapter and other unapproved diagnostics. It also rejects mixed legacy flags and `--hot-time`. The old auxiliary build and hosted trial tools are retired.
+The build selects the verified 7.3.9 bundle in order from `--linux-739 DIR`, `HARMATTAN_LINUX_739` and `PACKAGES/linux-739`. The manifest records only the source category (`argument`, `environment` or `packages`) and no private path. A missing or incomplete bundle stops the build early with an actionable error. There is no fallback to another kernel. Historical 6.16.7 images, manifests and package locks keep their original identity for read-only verification and are not 7.3.9 build inputs. Unmarked historical manifests remain 6.16.7, and explicitly marked manifests keep their recorded kernel identity. 7.3.9 forbids wireless, modem, USB-network, embedded, hot-kernel, live-session, alternate panel, clock-adapter and other unapproved diagnostics. It also rejects mixed legacy flags and `--hot-time`. The old auxiliary build and hosted trial tools are retired.
 
 ## Reproduce offline
 
 For subsequent [GLES development and paired replays](gles.md), reuse the verified bundle. Desktop builds also require the Rust toolchain and target library listed there.
 
-Use the [existing private inputs](README.md#offline-build), [hardware cache](hardware.md#build-and-verify) and [Mesa prefix](mcompositor.md#prepare-the-private-driver). Keep the original kernel APK and 6.16.7 source archive. The 7.3.9 builder still extracts its starting configuration, haptics and TFA9894 drivers from them. Put these additional files in `LINUX_INPUTS` with their original names.
+The kernel build is separate from the image build. It needs only three external source inputs and the documented toolchain. Put them in `LINUX_INPUTS` with their original names. Other unrelated files in that directory do not affect the build.
 
 - [linux-sdm845-7.3.7-r0.tar.gz](https://gitlab.com/sdm845-mainline/linux/-/archive/sdm845-7.3.7-r0/linux-sdm845-7.3.7-r0.tar.gz) at commit `3910829c2102a2067abc65767164961aeed2d016`
 - [patch-7.3.7-8.xz](https://cdn.kernel.org/pub/linux/kernel/v7.x/incr/patch-7.3.7-8.xz) and [patch-7.3.8-9.xz](https://cdn.kernel.org/pub/linux/kernel/v7.x/incr/patch-7.3.8-9.xz) from kernel.org
 
-Use macOS arm64, Apple Clang 21, GNU Make 4.4.1, OpenSSL 3, the same native SDK and the Chromium LLVM 24.0.0git bin directory at LLVM revision `e063be79adf127cce301fe5948273102a33012b6`. Run from the repository root with a fresh output directory. The builder checks the source files, embedded configuration, kernel, board data, archive and 54 modules against the additional `linux739` section. It never updates the lock.
+The accepted 7.3.9 configuration and board sources live in `ports/fajita/kernel739/`. The [configuration](kernel739/fajita.config) is checked against `linux739.config` and used as the `olddefconfig` seed. Its output is checked against the same locked digest. `fajita_vibra.c` and `include/dt-bindings/input/qcom,spmi-haptics.h` derive from the upstream `qcom-spmi-haptics` driver and header in the locked 6.16.7 board kernel. The 36 `.c`/`.h` files under `tfa98xx/` derive from its `tfa98xx-downstream` codec. All 38 are independent GPL board sources locked by `linux739.board_sources` through a forward-slash path relative to `ports/fajita/kernel739/` and a SHA-256 digest. Keep the original copyright and license notices. See [NOTICE](../../NOTICE). No 6.16.7 kernel APK, source tree, historical build or archive is needed.
+
+Use macOS arm64, Apple Clang 21, GNU Make 4.4.1, OpenSSL 3, the same native SDK and the Chromium LLVM 24.0.0git bin directory at LLVM revision `e063be79adf127cce301fe5948273102a33012b6`. Run from the repository root with a fresh output directory. The builder checks the three external source inputs, the repository configuration and 38 board sources, the resulting configuration, vmlinuz, both DTBs, `kernel.tar` and 54 modules against the `linux739` section. Each run checks only its own output and never updates the lock. To check reproducibility independently, build into two separate new output directories and compare both complete `bundle` trees byte for byte with a recursive comparison such as `diff -r`.
+
+The example also builds a RAM image afterward. That step uses the [existing private inputs](README.md#offline-build), [hardware cache](hardware.md#build-and-verify), [Mesa prefix](mcompositor.md#prepare-the-private-driver) and display inputs prepared separately. The kernel step does not use them.
 
 ```sh
 P=ports/fajita
+# Kernel build. It uses LINUX_INPUTS, repository sources and the toolchain.
 python3.12 -B "$P/build_linux739.py" --inputs "$LINUX_INPUTS" \
-  --kernel-apk "$D/packages/kernel.apk" --old-source "$SDM_SOURCE" \
   --make "$GNUMAKE" --native "$NATIVE_SDK" --llvm "$LLVM_BIN" --out "$D/k739"
+# Later RAM image build. It also uses the retail rootfs, packages, hardware
+# cache, Mesa prefix and display inputs.
 # Either pass --linux-739 "$D/k739/bundle" here, set HARMATTAN_LINUX_739, or
 # place the verified bundle in "$D/packages/linux-739".
 python3.12 -B "$P/build.py" --linux-739 "$D/k739/bundle" \
@@ -52,7 +58,7 @@ On 22 December 2026 the paired test handset passed the 7.3.9 read-only survey an
 
 The original InputDevAdaptor reads the accelerometer at `eventN` and controls its sampling interval at `inputN/poll`. Both indices must match and must be below 16. With the audio modules loaded first, some runs showed a running SLPI but no sensor clients, followed by a landscape User Guide. Load the accelerometer before ASoC can allocate jack devices. Start the readers at the usual point after the DSP services are available. Verify the module order and the matching sysfs and evdev numbers, then require the original SSC, Qt and ContextKit checks.
 
-The first build with a registered sound card reported a broken PCM pipe during startup. The newer TFA driver also lacks the two status files used to verify the amplifier. The [TFA9894 adapter](tfa739.py) builds the previously tested codec from the locked 6.16.7 board source with 7.3.9 GPIO and ASoC APIs. Only the original firmware and DSP state readers remain in its debug directory, both read-only. The adapter omits the raw register files and calibration commands. The original speaker profile, 48 kHz stereo stream and volume limiter stay unchanged.
+The first build with a registered sound card reported a broken PCM pipe during startup. The newer TFA driver also lacks the two status files used to verify the amplifier. The 36 adapted TFA9894 `.c`/`.h` files under `ports/fajita/kernel739/tfa98xx/` are independent GPL board sources locked by `linux739.board_sources`. Keep their original copyright and license notices. Only the original firmware and DSP state readers remain in the debug directory, both read-only. The adapted source omits the raw register files and calibration commands. The original speaker profile, 48 kHz stereo stream and volume limiter stay unchanged.
 
 [Q6ASM now requires 10 ms alignment](https://cos.googlesource.com/third_party/kernel/%2B/5e50bbab20757668e8f63459d237c39fe5cc5054). A request for 1,024 frames per period produced 1,440 frames on the phone. With eight periods ALSA reported 11,520 available frames. After the first 1,024-frame write it reported 10,496 free frames, a hardware pointer of zero and an underrun. The [speaker driver](speaker.h) requests 960 frames per period and checks that the prepared ring holds 7,680 frames. It pads only the tail after playback so the DSP can consume the final period. PulseAudio and the replay counters keep their 1,024-frame blocks. Check both hardware and application pointers as well as the original progress, drain and interruption tests.
 

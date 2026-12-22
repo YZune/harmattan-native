@@ -1,20 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only
 """Shared helpers for the 7.3.9 kernel bundle build. No USB or network."""
-import gzip
-
-from image import require, sha
-
-
-def config(kernel, lock):
-    require(sha(kernel) == lock['vmlinuz'], 'unexpected kernel')
-    image = gzip.decompress(kernel)
-    start, end = b'IKCFG_ST\x1f\x8b', b'IKCFG_ED'
-    require(image.count(start) == image.count(end) == 1, 'ambiguous IKCONFIG')
-    data = gzip.decompress(image[image.index(start)+8:image.index(end)])
-    require(sha(data) == lock['panel_state']['kconfig_sha256'] and
-            b'\n# CONFIG_MODVERSIONS is not set\n' in data, 'wrong kernel configuration')
-    return data, image
 
 
 def host_headers(folder, elf):

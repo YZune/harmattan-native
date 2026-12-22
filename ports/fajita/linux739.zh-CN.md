@@ -2,30 +2,36 @@
 
 [English](linux739.md) · [离线构建](README.zh-CN.md#离线构建) · [输入锁](inputs.json)
 
-**新构建、常规启动和维护只支持 Linux 7.3.9。** 配对 6T 已使用 7.3.9 常驻版。原 6.16.7 安装的已核验备份和恢复记录均已保留。
+**新构建、常规启动和维护只支持 Linux 7.3.9。** 配对 6T 已使用 7.3.9 常驻版。其构建和常规使用不依赖历史 6.16.7 归档、内核或备份。
 
 7.3.9 适用于配对的原版 PR1.3 桌面、命名 RAM 回放、Power 和 USB ROM 演练、可选加 `--userdata-check` 的只读存储勘测与启动审计、一次性救援副本及 `--install-plan` 维护工具。用 `--resident --standalone-a` 构建的候选版可以选择 `system_b` 的任一区域，也可以启用配对的 Mac 助手和 MyDocs。
 
 [已通过的 RAM L4 验收](gles.zh-CN.md)覆盖离线回放及单独的 Power 演练。存储勘测、救援副本、维护操作和常驻升级各自需要对应的真机验收。
 
-构建按 `--linux-739 DIR`、`HARMATTAN_LINUX_739`、`PACKAGES/linux-739` 的顺序选择已核验的 7.3.9 内核包。清单只记录来源类别（`argument`、`environment` 或 `packages`），不写入私有路径。缺失或不完整时会在创建输出目录前尽早报错并给出处理提示。构建不会回退到其他内核。历史 6.16.7 镜像、清单和原包锁均保留原身份，仅用于只读核验。未标记内核版本的历史清单仍解释为 6.16.7，明确标记的历史清单保留原标记的内核身份。7.3.9 继续拒绝无线、基带、USB 网络、内置镜像、热内核、实时会话、替代面板、时钟适配试验及其他未核准诊断，也拒绝新旧参数混搭和 `--hot-time`。旧辅助编译和线上试验工具已退役。
+构建按 `--linux-739 DIR`、`HARMATTAN_LINUX_739`、`PACKAGES/linux-739` 的顺序选择已核验的 7.3.9 内核包。清单只记录来源类别（`argument`、`environment` 或 `packages`），不写入私有路径。缺失或不完整时会在创建输出目录前尽早报错并给出处理提示。构建不会回退到其他内核。历史 6.16.7 镜像、清单和原包锁均保留原身份，仅用于只读核验，不是 7.3.9 构建输入。未标记内核版本的历史清单仍解释为 6.16.7，明确标记的历史清单保留原标记的内核身份。7.3.9 继续拒绝无线、基带、USB 网络、内置镜像、热内核、实时会话、替代面板、时钟适配试验及其他未核准诊断，也拒绝新旧参数混搭和 `--hot-time`。旧辅助编译和线上试验工具已退役。
 
 ## 离线复现
 
 后续 [GLES 开发和配对回放](gles.zh-CN.md)直接复用已核验的内核包。构建桌面还需准备文中列出的 Rust 工具链和目标库。
 
-沿用[现有私有输入](README.zh-CN.md#离线构建)、[硬件缓存](hardware.zh-CN.md#构建和核对)和 [Mesa 前缀](mcompositor.zh-CN.md#准备本地驱动)。保留原内核 APK 和 6.16.7 源码包，7.3.9 构建仍从它们提取初始配置、触觉和 TFA9894 驱动。将以下新增文件按原名放入 `LINUX_INPUTS`。
+内核构建与镜像构建分开进行。内核构建只需 3 个外部源码输入和文中工具链。将它们按原名放入 `LINUX_INPUTS`。该目录中的其他无关文件不影响构建。
 
 - [linux-sdm845-7.3.7-r0.tar.gz](https://gitlab.com/sdm845-mainline/linux/-/archive/sdm845-7.3.7-r0/linux-sdm845-7.3.7-r0.tar.gz)，对应提交 `3910829c2102a2067abc65767164961aeed2d016`
 - kernel.org 的 [patch-7.3.7-8.xz](https://cdn.kernel.org/pub/linux/kernel/v7.x/incr/patch-7.3.7-8.xz) 和 [patch-7.3.8-9.xz](https://cdn.kernel.org/pub/linux/kernel/v7.x/incr/patch-7.3.8-9.xz)
 
-使用 macOS arm64、Apple Clang 21、GNU Make 4.4.1、OpenSSL 3、同一套原生 SDK 以及 Chromium LLVM 24.0.0git 的 bin 目录。LLVM 提交为 `e063be79adf127cce301fe5948273102a33012b6`。从仓库根目录运行，输出目录必须是新目录。构建器按新增的 `linux739` 输入锁检查源码、内嵌配置、内核、设备树、归档和 54 个模块，不会更新输入锁。
+已验收的 7.3.9 配置和板级源码位于 `ports/fajita/kernel739/`。[配置](kernel739/fajita.config)按 `linux739.config` 校验后作为 `olddefconfig` 种子。输出的配置再按同一摘要锁校验。`fajita_vibra.c` 与 `include/dt-bindings/input/qcom,spmi-haptics.h` 来自锁定的 6.16.7 板级内核中的上游 `qcom-spmi-haptics` 驱动和头文件。`tfa98xx/` 下的 36 个 `.c`/`.h` 文件来自该内核的 `tfa98xx-downstream` 编解码器。这 38 项均为独立 GPL 板级源码，由 `linux739.board_sources` 按相对 `ports/fajita/kernel739/` 的正斜杠路径和 SHA-256 摘要锁定。请保留原有版权和许可声明，见[项目声明](../../NOTICE)。不需要 6.16.7 内核 APK、源码树、历史构建或归档。
+
+使用 macOS arm64、Apple Clang 21、GNU Make 4.4.1、OpenSSL 3、同一套原生 SDK 以及 Chromium LLVM 24.0.0git 的 bin 目录。LLVM 提交为 `e063be79adf127cce301fe5948273102a33012b6`。从仓库根目录运行，输出目录必须是新目录。构建器按 `linux739` 输入锁检查 3 个外部源码输入、仓库内配置和 38 个板级源码、生成的配置、vmlinuz、两份 DTB、`kernel.tar` 和 54 个模块。每次运行只校验本次输出，不会更新输入锁。需要独立核验可复现性时，可在两个分别新建的输出目录各构建一次，再用 `diff -r` 等递归比较工具逐字节比对完整的 `bundle` 目录树。
+
+示例随后构建 RAM 镜像。该步骤另行使用[现有私有输入](README.zh-CN.md#离线构建)、[硬件缓存](hardware.zh-CN.md#构建和核对)、[Mesa 前缀](mcompositor.zh-CN.md#准备本地驱动)和显示输入。内核构建不使用这些输入。
 
 ```sh
 P=ports/fajita
+# 内核构建。使用 LINUX_INPUTS、仓库内源码和工具链。
 python3.12 -B "$P/build_linux739.py" --inputs "$LINUX_INPUTS" \
-  --kernel-apk "$D/packages/kernel.apk" --old-source "$SDM_SOURCE" \
   --make "$GNUMAKE" --native "$NATIVE_SDK" --llvm "$LLVM_BIN" --out "$D/k739"
+# 后续 RAM 镜像构建。还会使用原版 rootfs、软件包、硬件缓存、
+# Mesa 前缀和显示输入。
 # 可在命令中加 --linux-739 "$D/k739/bundle"，或设置 HARMATTAN_LINUX_739，
 # 或将已核验内核包放到 "$D/packages/linux-739"。
 python3.12 -B "$P/build.py" --linux-739 "$D/k739/bundle" \
@@ -52,7 +58,7 @@ RAM 配置启用 `TASK_DELAY_ACCT`，以便在关闭 KVM 后保留 `SCHED_INFO`�
 
 原版 InputDevAdaptor 从 `eventN` 读取加速度计，并通过 `inputN/poll` 控制采样间隔。两个编号必须一致且小于 16。先加载音频模块时，部分回放中 SLPI 已运行，传感器客户端却未启动，随后用户指南显示为横屏。现将加速度计的注册提前到 ASoC 分配耳机插孔设备之前，仍等 DSP 服务就绪后再按原时序启动读取进程。先核对模块顺序以及 sysfs 和 evdev 编号，再执行原有的 SSC、Qt 和 ContextKit 检查。
 
-声卡首次注册成功时，启动音播放期间 PCM 写入中断。新版 TFA 驱动也缺少核验功放所用的两个状态文件。[TFA9894 适配脚本](tfa739.py)从锁定的 6.16.7 板级源码中提取经过真机验证的编解码器驱动，使用 7.3.9 的 GPIO 和 ASoC 接口重新编译。调试目录只保留原有的固件和 DSP 状态读取接口，均为只读。适配脚本省去原始寄存器文件和校准命令，原有的扬声器配置、48 kHz 立体声和音量限制保持不变。
+声卡首次注册成功时，启动音播放期间 PCM 写入中断。新版 TFA 驱动也缺少核验功放所用的两个状态文件。`ports/fajita/kernel739/tfa98xx/` 下的 36 个已适配 TFA9894 `.c`/`.h` 文件是独立 GPL 板级源码，由 `linux739.board_sources` 锁定。请保留原有版权和许可声明。调试目录只保留原有的固件与 DSP 状态读取接口，均为只读。适配源码省去原始寄存器文件和校准命令，原有的扬声器配置、48 kHz 立体声和音量限制保持不变。
 
 [新版 Q6ASM 要求按 10 毫秒对齐](https://cos.googlesource.com/third_party/kernel/%2B/5e50bbab20757668e8f63459d237c39fe5cc5054)。原先每周期请求 1,024 帧，真机上变为 1,440 帧。八个周期对应的可用空间为 11,520 帧。首次写入 1,024 帧后，ALSA 报告剩余 10,496 帧，硬件指针为零，已发生欠载。[扬声器驱动](speaker.h)改为每周期请求 960 帧，并在准备后核实环形缓冲区可容纳 7,680 帧。播放结束后仅在静音尾部补齐最后一个周期，让 DSP 可以完整排空。PulseAudio 与回放计数仍以 1,024 帧为单位。新增的硬件与应用指针对齐检查和原有的进度、排空及中断检查都必须通过。
 

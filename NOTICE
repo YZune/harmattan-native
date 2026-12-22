@@ -46,6 +46,17 @@ personal data and device credentials are excluded from the Git sources.
 The project license does not grant rights to redistribute those materials.
 Nokia and OnePlus names and trademarks belong to their respective owners.
 
+The input lock for the 7.3.9 kernel configuration and board-level GPL
+sources is ports/fajita/inputs.json. ports/fajita/kernel739/fajita.config
+is the configuration text from the verified 7.3.9 build. The 38
+board-level GPL-2.0-only source files provided with the repository under
+ports/fajita/kernel739 originally came from the locked SDM845 board
+source sdm845-6.16.7-r0. They comprise fajita_vibra.c, the corresponding
+device tree header include/dt-bindings/input/qcom,spmi-haptics.h and the
+36 adapted NXP and GOODIX TFA9894 source files under tfa98xx/. Keep the
+Caleb Connolly, NXP Semiconductors and GOODIX notices as written in the
+original files.
+
 中文说明
 各权利人保留各自作品的权利。无更具体声明的新增内容采用 GPL-2.0-or-later。
 面板和触觉适配脚本、panel-state、fajita_apds、fajita_accel 和 fajita_vibra 内核模块采用 GPL-2.0-only。
@@ -58,3 +69,11 @@ gst-plugins-bad 0.10 的 Xvid 插件和 Xvid Core。请保留其上游版权和�
 Xorg 内存显示驱动使用外部源码构建。驱动、X 服务器和编译所用头文件保留上游声明。
 原始固件、SDK、系统镜像、字体、应用包、个人数据和设备凭据均不纳入源码仓库。
 项目许可不授予这些材料的再分发权。
+
+7.3.9 内核配置与板级 GPL 源码的输入锁在 ports/fajita/inputs.json。
+ports/fajita/kernel739/fajita.config 是已核验的 7.3.9 构建中的配置文本。
+ports/fajita/kernel739 中随仓库提供的 38 个板级 GPL-2.0-only 源文件
+最初来自锁定的 SDM845 板级源码 sdm845-6.16.7-r0，包括 fajita_vibra.c、
+对应设备树头文件 include/dt-bindings/input/qcom,spmi-haptics.h 以及
+tfa98xx/ 下 36 个适配的 NXP 与 GOODIX TFA9894 源文件。
+请按原文保留 Caleb Connolly、NXP Semiconductors 与 GOODIX 声明。

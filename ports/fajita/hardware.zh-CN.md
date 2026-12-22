@@ -36,7 +36,7 @@
 
 构建桌面时，请在新目录补齐旧缓存缺少的 Qt Mobility 环境光、接近、加速度和方向传感器头文件、libssc、HexagonRPC 和依赖。配对与常驻构建使用同一套离线桌面和[传感器服务](services.zh-CN.md)。固件方面仅在原有离线硬件选择中增加传感器 DSP 固件和板级配置。
 
-所有桌面构建都需要[开机动画解码包和主机工具](retail-ui.zh-CN.md#构建和检查)。收集脚本处理 APK。新建硬件缓存后，将两个锁定的 armel 软件包放在缓存顶层，再调用 `fajita_hardware_build`。
+所有桌面构建都需要[开机动画解码包和主机工具](retail-ui.zh-CN.md#构建和检查)。收集脚本处理当前锁定的 APK。新建硬件缓存后，将两个锁定的 armel 软件包放在缓存顶层，再调用 `fajita_hardware_build`。
 
 ```sh
 python3 -B "$P/collect_packages.py" --hardware
@@ -56,7 +56,7 @@ python3 -B "$P/verify.py" "$D/offline" --rootfs "$D/retail/retail-rootfs.ext4" -
 
 上面的 `fajita_hardware_build` 函数和 shell 变量只在当前 shell 生效。本指南后续以及 Mesa、桌面、Mac 和 ROM 指南中的示例调用该函数时都不带 `--linux-739`。请在该 shell 中设置 `HARMATTAN_LINUX_739`（如 README 示例），或在命令中传入 `--linux-739 DIR`，或将已核验内核包放到 `$D/packages/linux-739`（即 `PACKAGES/linux-739` 约定）。
 
-以上命令使用已核验的 Linux 7.3.9 内核包。按 [build_linux739.py](linux739.zh-CN.md#离线复现) 构建，并保留锁定的 6.16.7 内核 APK 和源码归档，7.3.9 构建仍从它们提取初始配置、触觉和 TFA9894 驱动。构建按 `--linux-739 DIR`、`HARMATTAN_LINUX_739`、`$D/packages/linux-739` 的顺序选择内核包。缺少或不完整时会在创建输出目录前停止。
+以上命令使用已核验的 Linux 7.3.9 内核包。按 [build_linux739.py](linux739.zh-CN.md#离线复现) 用文档中列出的源码输入、仓库内板级源码和工具链构建。构建按 `--linux-739 DIR`、`HARMATTAN_LINUX_739`、`$D/packages/linux-739` 的顺序选择内核包。缺少或不完整时会在创建输出目录前停止。
 
 新构建、常规启动和维护只支持 7.3.9。历史 6.16.7 镜像和清单保留原身份，仅用于只读核验。旧内核配对参数和已退役试验模式不能用于现行构建。
 

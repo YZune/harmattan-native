@@ -23,7 +23,8 @@ SENSITIVE = re.compile(
 
 def allowed(name):
     if name in ROOT_FILES or name in LOCKS or name in (
-            'ports/fajita/panel-state/Kbuild', 'ports/fajita/scale.comp', 'ports/fajita/card.comp'):
+            'ports/fajita/panel-state/Kbuild', 'ports/fajita/scale.comp', 'ports/fajita/card.comp',
+            'ports/fajita/kernel739/fajita.config'):
         return True
     suffix = Path(name).suffix
     return ((name.startswith('docs/') and suffix == '.md') or

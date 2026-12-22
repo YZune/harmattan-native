@@ -1,5 +1,4 @@
 """Offline checks for the two drivers and direct 6T panel reports."""
-import gzip
 import json
 from pathlib import Path
 import struct
@@ -10,7 +9,8 @@ import unittest
 SRC = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SRC))
 import ams641rw as ams
-import build_panel
+import board
+import build_linux739
 import image
 import packages
 import verify
@@ -52,19 +52,17 @@ class Driver(unittest.TestCase):
             image.change_property(fake_tree(packages.ROUTING), b'audio-routing',
                                   packages.ROUTING, packages.TEST_ROUTING)
 
-    def test_module_config_is_from_the_pinned_kernel(self):
-        config = b'CONFIG_IKCONFIG=y\n# CONFIG_MODVERSIONS is not set\n'
-        raw = b'ARMd' + b'IKCFG_ST' + gzip.compress(config) + b'IKCFG_ED'
-        kernel = gzip.compress(raw)
-        lock = dict(vmlinuz=image.sha(kernel), panel_state=dict(kconfig_sha256=image.sha(config)))
-        self.assertEqual(build_panel.config(kernel, lock), (config, raw))
-        with self.assertRaisesRegex(ValueError, 'unexpected kernel'):
-            build_panel.config(kernel+b'\0', lock)
-        different = gzip.compress(raw+raw)
-        with self.assertRaisesRegex(ValueError, 'ambiguous IKCONFIG'):
-            build_panel.config(different, lock | dict(vmlinuz=image.sha(different)))
-        with self.assertRaisesRegex(ValueError, 'wrong kernel configuration'):
-            build_panel.config(kernel, lock | dict(panel_state=dict(kconfig_sha256='0'*64)))
+    def test_module_config_is_the_pinned_739_board_seed(self):
+        lock = json.loads((SRC/'inputs.json').read_bytes())
+        pins = lock['linux739']
+        config, _ = build_linux739.board_inputs(SRC/'kernel739', pins)
+        self.assertEqual(image.sha(config), pins['config'])
+        self.assertEqual(config, (SRC/'kernel739/fajita.config').read_bytes())
+        values = board.parse_config(config)
+        self.assertEqual(values.get('IKCONFIG'), 'y')
+        self.assertEqual(values.get('MODVERSIONS'), 'n')
+        with self.assertRaises(ValueError):
+            build_linux739.board_inputs(SRC/'kernel739', dict(pins, config='0'*64))
 
     def test_single_property_roundtrip(self):
         original, derived = fake_tree(), fake_tree(ams.PANEL)

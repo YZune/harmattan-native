@@ -10,6 +10,7 @@ from unittest.mock import patch
 
 SRC = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SRC))
+import build_linux739
 import feedback
 import image
 import packages
@@ -165,9 +166,20 @@ Relocation section '.rela__patchable_function_entries' at offset 0x50c0 contains
                 feedback.check_runtime(bad, manual=True)
 
     def test_board_source_and_cycles(self):
-        pin = json.loads((SRC/'inputs.json').read_bytes())['hardware']['vibra']
+        lock = json.loads((SRC/'inputs.json').read_bytes())
+        pin = lock['hardware']['vibra']
         self.assertEqual(pin['source'], {p: image.file_sha(SRC/p) for p in ('vibra_ff.h', 'vibra_pmic.h', 'vibra_wave.h')})
-        self.assertRaisesRegex(ValueError, 'wrong SDM845', vibra.adapt, b'changed', pin)
+        pins = lock['linux739']
+        _, sources = build_linux739.board_inputs(SRC/'kernel739', pins)
+        source = sources['fajita_vibra.c']
+        self.assertEqual(source, (SRC/'kernel739/fajita_vibra.c').read_bytes())
+        self.assertEqual(image.sha(source), pins['board_sources']['fajita_vibra.c'])
+        for marker in (b'#include "vibra_pmic.h"', b'#include "vibra_ff.h"',
+                       b'oneplus,fajita', b'vibra_register'):
+            self.assertIn(marker, source)
+        header = sources['include/dt-bindings/input/qcom,spmi-haptics.h']
+        self.assertEqual(image.sha(header),
+                         pins['board_sources']['include/dt-bindings/input/qcom,spmi-haptics.h'])
         self.compile_and_run('vibra')
 
     def test_pmic_arming_faults_and_irq_latch(self):

@@ -27,7 +27,7 @@ The [PR1.3 compositor](mcompositor.md) and Nokia Swipe own these interactions in
 
 Follow the [original services and board interfaces](services.md) in startup order, from device interfaces through the system bus and session services to retail clients. The guide lists remaining gaps and how to check them.
 
-The [builder](build.py) checks the original media identities, uses debugfs to select binaries, shared objects, translations, fonts and themes read-only, and constructs an initramfs with a new PID 1. The kernel, device tree and modules come from the verified 7.3.9 bundle built from the locked sources and packages. Nokia ARM32 programs use the original glibc and Qt 4. AArch64 helpers use musl. The desktop and applications run as UID 1000. The root and home filesystems live in RAM. A [paired installation](resident.md#persistent-mydocs) can mount MyDocs separately.
+The [builder](build.py) checks the original media identities, uses debugfs to select binaries, shared objects, translations, fonts and themes read-only, and constructs an initramfs with a new PID 1. The kernel, device tree and modules come from the verified 7.3.9 bundle built from the locked source inputs, repository board sources and toolchain. Nokia ARM32 programs use the original glibc and Qt 4. AArch64 helpers use musl. The desktop and applications run as UID 1000. The root and home filesystems live in RAM. A [paired installation](resident.md#persistent-mydocs) can mount MyDocs separately.
 
 PR1.3 Xorg runs locally at 854 × 480. The original window manager owns XComposite, focus and stacking. The [display bridge](bridge.c) observes window changes, maps touch coordinates, and rotates and scales the finished scene to 1080 × 1922 in the center of the 1080 × 2340 panel. Scanout uses two buffers and compares active display pixels with an independent CPU reference.
 
@@ -45,7 +45,7 @@ On the test handset with the new driver, a person confirmed two launches from Fi
 
 Develop new drivers on the [Linux 7.3.9 RAM desktop](linux739.md) for the paired 6T. New builds, normal startup and maintenance support only 7.3.9, with no fallback to another kernel. Its verified bundle is selected in order from `--linux-739 DIR`, `HARMATTAN_LINUX_739` and `PACKAGES/linux-739`. The manifest records only the source category, and a missing or incomplete bundle stops the build early with an actionable error.
 
-Historical 6.16.7 images and manifests, unmarked or explicitly marked, keep their original identity for read-only verification. The original package lock remains 6.16.7. Legacy kernel-pairing options and the old clock, hot-kernel, hot-display, panel-development, live-session, driver, wireless and microphone trial modes are retired and cannot be used for new builds.
+Historical 6.16.7 images and manifests, unmarked or explicitly marked, keep their original identity for read-only verification. The existing package lock remains unchanged. Legacy kernel-pairing options and the old clock, hot-kernel, hot-display, panel-development, live-session, driver, wireless and microphone trial modes are retired and cannot be used for new builds.
 
 For [GLES driver work](gles.md), reuse the bundle with `--replay-739 CASE`, or pass `--linux-739 DIR` explicitly. Named replays only accept offline 7.3.9 RAM images. All bridge builds need Rust with the `aarch64-unknown-linux-musl` target library for [touch input](scanout.md#touch-input). Hardware builds also use the [Rust scanout queue](scanout.md). Builds with `--mcompositor` also need `armv7-unknown-linux-gnueabihf` for the two EGL/GLES adapters.
 
@@ -53,29 +53,32 @@ The ordinary 7.3.9 storage survey uses the paired original desktop with `--mcomp
 
 Run commands from the repository root. Provide Python 3.12 or newer, Clang and lld for both AArch32 and AArch64, llvm-readelf, ARM64 compiler-rt builtins, debugfs, zstd, cpio, bsdtar with 7-Zip support and a trusted liblzo2. Use `HARMATTAN_ARMEL_CLANG`, `FAJITA_BUILTINS` and `HARMATTAN_DEBUGFS` to select tools as needed. The build toolchain is independent of the installed phone OS.
 
-Prepare the firmware and Qt SDK installer listed in [original media](../../docs/guest-inputs.md). Here the installer is only an archive. Set `LZO_LIBRARY` to the local LZO shared library and `APK_SOURCE` to a local package directory. With no options, `collect_packages.py` prints the filenames and SHA-256 digests. It accepts a mirror hierarchy, flat original APK filenames or the cache names in the input lock. Use the locked Alpine and postmarketOS versions. Stop if an exact input is unavailable. Each output directory must be new.
+Prepare the firmware and Qt SDK installer listed in [original media](../../docs/guest-inputs.md). Here the installer is only an archive. Set `LZO_LIBRARY` to the local LZO shared library and `APK_SOURCE` to a local package directory. With no options, `collect_packages.py` prints the filenames and SHA-256 digests of the current Alpine and postmarketOS inputs. It does not list the legacy kernel APK. It accepts a mirror hierarchy, flat original APK filenames or the cache names in the input lock. Use the locked Alpine and postmarketOS versions. Stop if an exact input is unavailable. Each output directory must be new.
 
 For the tested configuration, set `PANEL_USB_ID` to a private, stable identifier for this handset, using `HT6` followed by ten uppercase hexadecimal digits. Keep it separate from the build ID. [Panel status](panel_report.h) in the desktop uses a single outbound USB serial report for startup, power, display driver state, filtered kernel messages and touch counts. The default panel build accepts real input and excludes automated replay, screenshots and Notes extraction.
 
-Build the verified 7.3.9 bundle with [build_linux739.py](linux739.md#reproduce-offline) on macOS arm64 using Apple Clang 21 and OpenSSL 3. Set `LINUX_INPUTS` to a local directory containing the locked 7.3.7 source archive and the two incremental patches, `SDM_SOURCE` to the locked 6.16.7 source archive, `GNUMAKE` to GNU Make 4.4.1, `NATIVE_SDK` to the OpenHarmony SDK directory with `llvm/bin` and `sysroot`, and `LLVM_BIN` to the Chromium LLVM 24 bin directory. Keep the locked 6.16.7 kernel APK and source archive because the 7.3.9 builder still extracts its starting configuration, haptics and TFA9894 drivers from them.
+Build the verified 7.3.9 bundle with [build_linux739.py](linux739.md#reproduce-offline) on macOS arm64 using Apple Clang 21 and OpenSSL 3. The kernel build needs only the three locked external source inputs, the repository configuration and board sources, and the documented toolchain. It does not need the hardware cache, APK packages, Mesa or PR1.3 media used for desktop images. Set `LINUX_INPUTS` to a local directory containing the 7.3.7 source archive and the two incremental patches. Other unrelated files in that directory do not affect the build. Set `GNUMAKE` to GNU Make 4.4.1, `NATIVE_SDK` to the OpenHarmony SDK directory with `llvm/bin` and `sysroot`, and `LLVM_BIN` to the Chromium LLVM 24 bin directory. The accepted 7.3.9 configuration and GPL board sources are stored in `ports/fajita/kernel739/`.
 
-The builder checks the source files, embedded configuration, kernel, board data, archive and 54 modules against the `linux739` section of [inputs.json](inputs.json). Kbuild needs several GiB of local scratch space. A different toolchain may produce a different digest.
+The builder checks the three external source inputs, the accepted configuration and 38 board source files, the resulting configuration, vmlinuz, both DTBs, `kernel.tar` and all 54 modules against the `linux739` section of [inputs.json](inputs.json). Each run checks only its own output and never updates the lock. To check reproducibility independently, build into two separate new output directories and compare the complete `bundle` trees byte for byte with a recursive comparison such as `diff -r`. Kbuild needs several GiB of local scratch space. A different toolchain may produce a different digest.
 
 ```sh
 umask 077
 mkdir -p extracted
 P=ports/fajita
 D="$(mktemp -d "$PWD/extracted/fajita.XXXXXX")"
+
+# Kernel build. It uses LINUX_INPUTS, repository sources and the toolchain.
+python3.12 -B "$P/build_linux739.py" --inputs "$LINUX_INPUTS" \
+  --make "$GNUMAKE" --native "$NATIVE_SDK" --llvm "$LLVM_BIN" --out "$D/k739"
+export HARMATTAN_LINUX_739="$D/k739/bundle"
+
+# Later desktop inputs. The kernel build does not use them.
 python3 -B "$P/collect_packages.py"
 python3 -B "$P/collect_packages.py" --source "$APK_SOURCE" --out "$D/packages"
 python3 -B "$P/rootfs.py" --lzo-library "$LZO_LIBRARY" --out "$D/retail" \
   --firmware downloads/guest-media/DFL61_HARMATTAN_40.2012.21-3_PR_LEGACY_001-OEM1-958_ARM.bin
 python3 -B "$P/sdk_headers.py" --out "$D/headers" \
   --sdk-exe downloads/guest-media/Qt_SDK_Win_offline_v1_1_2_en.exe
-python3.12 -B "$P/build_linux739.py" --inputs "$LINUX_INPUTS" \
-  --kernel-apk "$D/packages/kernel.apk" --old-source "$SDM_SOURCE" \
-  --make "$GNUMAKE" --native "$NATIVE_SDK" --llvm "$LLVM_BIN" --out "$D/k739"
-export HARMATTAN_LINUX_739="$D/k739/bundle"
 ```
 
 The `export` above applies only to this example's current shell and subsequent steps in that shell. Later examples that call `fajita_hardware_build` without `--linux-739` reuse it. With an existing bundle, set `HARMATTAN_LINUX_739` directly, pass `--linux-739 DIR`, or use the `PACKAGES/linux-739` convention.

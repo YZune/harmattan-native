@@ -410,7 +410,9 @@ def select(lock):
     lock['vmlinuz'] = pins['vmlinuz']
     lock['dtb'] = pins['dtb']
     power = {k: modules[k+'.ko']['sha256'] for k in ('qcom-spmi-rradc', 'qcom_smbx')}
-    lock['packages']['kernel.apk'] = dict(release=RELEASE, sha256=pins['archive'], power=power)
+    packages = lock['packages']
+    packages.pop('kernel.apk', None)
+    packages['kernel.tar'] = dict(release=RELEASE, sha256=pins['archive'], power=power)
     lock['ams641rw'].update(dtb_sha256=pins['panel_dtb'],
                            sha256=modules['fajita_ams641rw.ko']['sha256'],
                            state_sha256=modules['fajita_panel_state.ko']['sha256'])

@@ -50,7 +50,13 @@ def main():
     args = parser.parse_args()
     os.umask(0o077)
     lock = json.loads(Path(__file__).with_name('inputs.json').read_bytes())
-    packages = (lock['hardware'] if args.hardware else lock)['packages']
+    if args.hardware:
+        packages = lock['hardware']['packages']
+    else:
+        # The old 6.16.7 kernel.apk pin stays in the input lock for read-only
+        # history. Normal 7.3.9 builds use kernel.tar from the linux-739 bundle.
+        packages = {name: entry for name, entry in lock['packages'].items()
+                    if name != 'kernel.apk'}
     if not args.source and not args.out:
         for _, origin, digest in sources(packages):
             print(digest, origin.as_posix(), sep='  ')

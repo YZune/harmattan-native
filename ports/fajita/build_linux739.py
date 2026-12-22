@@ -3,7 +3,6 @@
 """Build the offline 7.3.9 SDM845 RAM kernel and its matching drivers on Darwin."""
 import argparse
 import gzip
-import hashlib
 import io
 import json
 import lzma
@@ -12,6 +11,7 @@ from pathlib import Path
 import platform
 import re
 import shutil
+import stat
 import subprocess
 import tarfile
 
@@ -19,15 +19,16 @@ import ams641rw
 import board
 import build_panel
 import linux739
-import packages
 import tfa739
-import vibra
 from image import file_sha, require, sha
 
 SRC = Path(__file__).resolve().parent
 DTS = 'arch/arm64/boot/dts/qcom/sdm845-oneplus-fajita.dts'
-OLD = 'linux-sdm845-6.16.7-r0/'
 HAPTICS = 'include/dt-bindings/input/qcom,spmi-haptics.h'
+BOARD_CONFIG = 'fajita.config'
+VIBRA_SOURCE = 'fajita_vibra.c'
+BOARD_SOURCE_COUNT = 38
+TFA_SOURCE_COUNT = 36
 
 # Match the existing, separately verified PR1.3 hardware pack. Use the same
 # single panel binding as build.py. pd-mapper 1.0 scans the parent of every
@@ -63,28 +64,173 @@ BOARD = """
 """
 
 
-def drivers(dest, linux, old_source, lock):
-    """Carry the accepted TouchSense and TFA9894 drivers from the locked board kernel."""
+def _board_digest(digest, label):
+    require(isinstance(digest, str) and re.fullmatch(r'[0-9a-f]{64}', digest) is not None,
+            'invalid '+label+' digest')
+
+
+def _board_source_kind(key):
+    if not isinstance(key, str):
+        raise ValueError('invalid kernel739 board source path '+repr(key))
+    if key in (VIBRA_SOURCE, HAPTICS):
+        return 'fixed'
+    if re.fullmatch(r'tfa98xx/[A-Za-z0-9_]+\.[ch]', key):
+        return 'tfa'
+    raise ValueError('unexpected kernel739 board source path '+repr(key))
+
+
+def _board_tree(path, expected_files):
+    """Check only the exact directories and direct names required by the pins."""
+    expected = {}
+    dirs = set()
+    for rel in expected_files:
+        parts = rel.split('/')
+        for depth, name in enumerate(parts):
+            parent = '/'.join(parts[:depth])
+            expected.setdefault(parent, set()).add(name)
+            if depth < len(parts)-1:
+                dirs.add('/'.join(parts[:depth+1]))
+    for folder_rel in [''] + sorted(dirs, key=lambda rel: (rel.count('/'), rel)):
+        folder = path if not folder_rel else path/folder_rel
+        if folder_rel:
+            try:
+                info = os.lstat(folder)
+            except OSError as error:
+                raise ValueError('cannot stat kernel739 board input directory '+
+                                 folder_rel) from error
+            if stat.S_ISLNK(info.st_mode):
+                raise ValueError('symlink in kernel739 board inputs: '+folder_rel)
+            if not stat.S_ISDIR(info.st_mode):
+                raise ValueError('non-directory kernel739 board input: '+folder_rel)
+        try:
+            with os.scandir(folder) as scan:
+                entries = list(scan)
+        except OSError as error:
+            raise ValueError('cannot scan kernel739 board inputs: '+str(error)) from error
+        wanted = expected[folder_rel]
+        wanted_folded = {name.casefold() for name in wanted}
+        names, modes, seen = set(), {}, set()
+        for entry in entries:
+            rel = f'{folder_rel}/{entry.name}' if folder_rel else entry.name
+            try:
+                mode = entry.stat(follow_symlinks=False).st_mode
+            except OSError as error:
+                raise ValueError('cannot stat kernel739 board input '+rel) from error
+            if stat.S_ISLNK(mode):
+                raise ValueError('symlink in kernel739 board inputs: '+rel)
+            folded = entry.name.casefold()
+            if folded in seen or (entry.name not in wanted and folded in wanted_folded):
+                raise ValueError('case collision in kernel739 board inputs: '+rel)
+            seen.add(folded)
+            names.add(entry.name)
+            modes[entry.name] = mode
+        missing = sorted(wanted - names)
+        if missing:
+            rel = f'{folder_rel}/{missing[0]}' if folder_rel else missing[0]
+            if rel in dirs:
+                raise ValueError('missing kernel739 board directory: '+rel)
+            raise ValueError('missing kernel739 board input: '+rel)
+        for name in sorted(names):
+            rel = f'{folder_rel}/{name}' if folder_rel else name
+            if name not in wanted:
+                kind = 'directory' if stat.S_ISDIR(modes[name]) else 'file'
+                raise ValueError('unexpected extra kernel739 board '+kind+': '+rel)
+            if rel in dirs:
+                if not stat.S_ISDIR(modes[name]):
+                    raise ValueError('non-directory kernel739 board input: '+rel)
+            elif not stat.S_ISREG(modes[name]):
+                raise ValueError('non-regular kernel739 board input: '+rel)
+
+
+def board_inputs(root, pins):
+    """Read the locked 7.3.9 configuration and GPL board sources from root."""
+    require(isinstance(pins, dict), 'missing 7.3.9 kernel pins')
+    board_sources = pins.get('board_sources')
+    require(isinstance(board_sources, dict), 'missing 7.3.9 board sources')
+    kinds = {}
+    for key, digest in board_sources.items():
+        kinds[key] = _board_source_kind(key)
+        _board_digest(digest, '7.3.9 board source')
+    require(len(board_sources) == BOARD_SOURCE_COUNT,
+            'expected 38 locked 7.3.9 board sources')
+    require(sum(kind == 'tfa' for kind in kinds.values()) == TFA_SOURCE_COUNT and
+            VIBRA_SOURCE in kinds and HAPTICS in kinds,
+            'unexpected 7.3.9 board source set')
+    require(len({key.casefold() for key in board_sources}) == len(board_sources),
+            'duplicate kernel739 board source path with different case')
+    config_pin = pins.get('config')
+    _board_digest(config_pin, '7.3.9 kernel configuration')
+    require(isinstance(root, (str, os.PathLike)), 'invalid kernel739 board input directory')
+    try:
+        path = Path(root)
+    except (TypeError, ValueError) as error:
+        raise ValueError('invalid kernel739 board input directory') from error
+    try:
+        info = os.lstat(path)
+    except OSError as error:
+        raise ValueError('missing kernel739 board input directory') from error
+    if stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode):
+        raise ValueError('invalid kernel739 board input directory')
+    _board_tree(path, {BOARD_CONFIG} | set(board_sources))
+
+    def read(rel, digest, label):
+        try:
+            with os.fdopen(os.open(path/rel, os.O_RDONLY | os.O_NOFOLLOW), 'rb') as stream:
+                if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                    raise ValueError('non-regular '+label+' '+rel)
+                data = stream.read()
+        except OSError as error:
+            raise ValueError('cannot read '+label+' '+rel) from error
+        if sha(data) != digest:
+            raise ValueError('wrong '+label+' digest for '+rel)
+        return data
+
+    config = read(BOARD_CONFIG, config_pin, 'kernel739 configuration')
+    sources = {key: read(key, digest, 'kernel739 board source')
+               for key, digest in board_sources.items()}
+    return config, sources
+
+
+def drivers(dest, linux, lock, board_sources):
+    """Install the locked board sources and external modules into the build tree."""
+    require(isinstance(board_sources, dict), 'missing locked 7.3.9 board source')
+    require(VIBRA_SOURCE in board_sources and HAPTICS in board_sources,
+            'missing locked 7.3.9 board source')
+    tfa = {}
+    for key, data in board_sources.items():
+        kind = _board_source_kind(key)
+        require(isinstance(data, (bytes, bytearray)), 'invalid locked 7.3.9 board source')
+        if kind == 'tfa':
+            tfa[key.split('/', 1)[1]] = data
+    require(len(board_sources) == BOARD_SOURCE_COUNT and len(tfa) == TFA_SOURCE_COUNT and
+            len({key.casefold() for key in board_sources}) == len(board_sources),
+            'unexpected TFA9894 source layout')
     panel = (linux/'drivers/gpu/drm/panel/panel-samsung-s6e3fc2x01.c').read_bytes()
     ams641rw.prepare(panel, lock, dest)
-    with old_source.open('rb') as stream:
-        require(hashlib.file_digest(stream, 'sha512').hexdigest() ==
-                lock['panel_state']['kernel_source_sha512'], 'wrong board driver source tree')
-    with tarfile.open(old_source, 'r:gz') as archive:
-        source = archive.extractfile(OLD+vibra.UPSTREAM).read()
-        header = archive.extractfile(OLD+HAPTICS).read()
-        tfa739.prepare(archive, OLD, linux)
+    tfa_dest = linux/tfa739.DIRECTORY
+    require(tfa_dest.is_dir() and not tfa_dest.is_symlink(),
+            'unexpected TFA9894 source layout')
+    for path in tfa_dest.iterdir():
+        require(path.name in tfa and not path.is_symlink() and path.is_file(),
+                'unexpected TFA9894 source layout')
+    driver = tfa.get('tfa98xx.c')
+    require(driver is not None, 'missing TFA9894 driver source')
+    try:
+        tfa739.check_status(driver.decode())
+    except UnicodeDecodeError as error:
+        raise ValueError('invalid TFA9894 status interface') from error
+    for name, data in tfa.items():
+        (tfa_dest/name).write_bytes(data)
+    require({path.name for path in tfa_dest.iterdir()} == set(tfa),
+            'unexpected TFA9894 source layout')
     (dest/HAPTICS).parent.mkdir(parents=True)
-    (dest/HAPTICS).write_bytes(header)
+    (dest/HAPTICS).write_bytes(board_sources[HAPTICS])
     for key in ('apds', 'accel', 'vibra'):
         pin = lock['hardware'][key]
         for name, digest in pin['source'].items():
             require(file_sha(SRC/name) == digest, 'wrong source '+name)
             shutil.copyfile(SRC/name, dest/name)
-    pin = lock['hardware']['vibra']
-    adapted = vibra.adapt(source, pin)
-    require(sha(adapted) == pin['adapted'], 'wrong haptics adaptation')
-    (dest/'fajita_vibra.c').write_bytes(adapted)
+    (dest/VIBRA_SOURCE).write_bytes(board_sources[VIBRA_SOURCE])
     with (dest/'Kbuild').open('a') as f:
         f.write('ccflags-y += -I$(src)/include\nobj-m += fajita_apds.o fajita_accel.o fajita_vibra.o\n')
 
@@ -108,7 +254,7 @@ def darwin(linux):
 
 
 def sdm845_display(linux):
-    # Keep the SDM845 pixel clocks on the 6.16.7 policy. Enabling a parent
+    # Keep the SDM845 pixel clocks on the accepted downstream policy. Enabling a parent
     # during orphan resolution tries to lock the 10 nm DSI PLL before the
     # host has powered the PHY. The DSI host enables it during modeset.
     disp = linux/'drivers/clk/qcom/dispcc-sdm845.c'
@@ -203,26 +349,6 @@ def bundle(work, out):
                 archive=file_sha(archive), modules=pins)
 
 
-def seed_config(base):
-    # None of the old modular IPv6 or packet filter drivers ship in the RAM
-    # image. xt_TCPMSS and xt_tcpmss also collide on case-insensitive APFS.
-    off = ('LOCALVERSION_AUTO DEBUG_INFO_DWARF_TOOLCHAIN_DEFAULT DEBUG_INFO_REDUCED '
-           'KALLSYMS_ALL KVM XEN FUNCTION_TRACER WERROR QCOM_Q6V5_MSS QCOM_IPA ATH10K '
-           'ATH10K_SNOC INPUT_QCOM_PMI8998_HAPTICS DRM_PANEL_SAMSUNG_S6E3FC2X01 '
-           'IPV6 NETFILTER_XT_TARGET_TCPMSS NETFILTER_XT_MATCH_TCPMSS CPU_IDLE_GOV_MENU')
-    # The DSI host requests refgen before the panel or USB pack can load.
-    # Keep /proc/PID/schedstat for --threads without pulling KVM back in.
-    # Use TEO's history of short, non-timer wakeups during X11 exchanges.
-    on = ('REGULATOR_QCOM_REFGEN TASK_DELAY_ACCT RELR DEBUG_INFO_NONE CPU_IDLE_GOV_TEO '
-          'CRYPTO_USER_API_AEAD CRYPTO_USER_API IKCONFIG COMPAT KUSER_HELPERS '
-          'F2FS_FS USB_CONFIGFS_ACM ARM64_4K_PAGES NETFILTER_NETLINK MULTIPLEXER CRYPTO_LIB_CURVE25519_GENERIC')
-    options = dict.fromkeys(off.split(), 'n') | dict.fromkeys(on.split(), 'y')
-    options.update(CRYPTO_USER_API_HASH='m', SND_SOC_TFA98XX='m', QCOM_FASTRPC='m')
-    replace = re.compile(r'^(?:# )?CONFIG_('+'|'.join(options)+r')(?:=| )')
-    original = ''.join(line for line in base.decode().splitlines(True) if not replace.match(line))
-    return original+''.join(f'CONFIG_{key}={value}\n' for key, value in options.items())
-
-
 def sources(inputs, linux, pins, env):
     for name, digest in pins['sources'].items():
         require(file_sha(inputs/name) == digest, 'wrong SDM845 input '+name)
@@ -249,14 +375,13 @@ def build(args):
     require(1 <= args.jobs <= 16, 'expected between 1 and 16 jobs')
     lock = json.loads((SRC/'inputs.json').read_bytes())
     pins = lock['linux739']
+    config, board_sources = board_inputs(SRC/'kernel739', pins)
     make = args.make.resolve(strict=True)
     require('GNU Make 4.4.1' in subprocess.check_output([make, '--version'], text=True),
             'expected GNU Make 4.4.1')
     native = args.native.resolve(strict=True)
     elf = (native/'sysroot/usr/include/elf.h').read_bytes()
     require(sha(elf) == lock['panel_state']['elf_header_sha256'], 'wrong native SDK elf.h')
-    with packages.payload(args.kernel_apk, lock['packages']['kernel.apk']) as archive:
-        base, _ = build_panel.config(archive.extractfile('boot/vmlinuz').read(), lock)
     tools = args.llvm.resolve(strict=True)
     env = build_panel.environment(f'{tools}:{native}/llvm/bin', work)
     env.update(KBUILD_BUILD_TIMESTAMP='Sat Dec 19 10:00:00 UTC 2026', KBUILD_BUILD_VERSION='1',
@@ -265,9 +390,9 @@ def build(args):
     work.mkdir(mode=0o700, parents=True, exist_ok=False)
     build_panel.host_headers(headers, elf)
     sources(args.inputs, linux, pins, env)
-    drivers(work/'modules', linux, args.old_source, lock)
+    drivers(work/'modules', linux, lock, board_sources)
     obj.mkdir()
-    (obj/'.config').write_text(seed_config(base))
+    (obj/'.config').write_bytes(config)
     command = [make, '-C', linux, f'O={obj}', f'-j{args.jobs}', 'ARCH=arm64', 'LLVM=1',
                'HOSTCC=/usr/bin/clang', 'HOSTCXX=/usr/bin/clang++',
                f'HOSTCFLAGS=-I{headers} -I{args.openssl}/include', f'HOSTLDFLAGS=-L{args.openssl}/lib',
@@ -292,8 +417,6 @@ def build(args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--inputs', type=Path, required=True, help='SDM845 archive and two incremental patches')
-    parser.add_argument('--old-source', type=Path, required=True, help='locked 6.16.7 source archive')
-    parser.add_argument('--kernel-apk', type=Path, required=True, help='locked 6.16.7 kernel APK')
     parser.add_argument('--native', type=Path, required=True, help='OpenHarmony native SDK root')
     parser.add_argument('--llvm', type=Path, required=True, help='LLVM 24 bin directory')
     parser.add_argument('--make', type=Path, required=True, help='GNU Make 4.4.1')

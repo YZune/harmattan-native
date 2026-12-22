@@ -745,8 +745,13 @@ class RamKernel(unittest.TestCase):
             linux739.verify(dict(kernel_sha256=self.pins['vmlinuz']), self.lock)
         fresh = json.loads((SRC/'inputs.json').read_bytes())
         linux739.verify(self.meta, fresh)
+        self.assertNotIn('kernel.apk', fresh['packages'])
+        self.assertEqual(fresh['packages']['kernel.tar']['release'], linux739.RELEASE)
+        self.assertEqual(fresh['packages']['kernel.tar']['sha256'], self.pins['archive'])
+        self.assertEqual(set(fresh['packages']['kernel.tar']['power']),
+                         set(packages.POWER_MODULES))
         for name in packages.POWER_MODULES:
-            self.assertEqual(fresh['packages']['kernel.apk']['power'][name],
+            self.assertEqual(fresh['packages']['kernel.tar']['power'][name],
                              self.pins['modules'][name+'.ko']['sha256'])
 
     def test_drive_clean_capability_follows_original_manifest_validation(self):
@@ -963,6 +968,63 @@ class RamKernel(unittest.TestCase):
             'fajita_ams641rw', 'fajita_panel_state', 'fajita_vibra', 'fajita_apds', 'fajita_accel')}
         self.assertEqual(set(modules), expected)
 
+    def test_select_uses_explicit_kernel_tar_and_strict_power(self):
+        lock = json.loads((SRC/'inputs.json').read_bytes())
+        self.assertIn('kernel.apk', lock['packages'])
+        self.assertNotIn('kernel.tar', lock['packages'])
+        linux739.select(lock)
+        self.assertNotIn('kernel.apk', lock['packages'])
+        pin = lock['packages']['kernel.tar']
+        self.assertEqual(pin['release'], linux739.RELEASE)
+        self.assertEqual(pin['sha256'], self.pins['archive'])
+        self.assertEqual(set(pin['power']), set(packages.POWER_MODULES))
+        for name in packages.POWER_MODULES:
+            self.assertEqual(pin['power'][name], self.pins['modules'][name+'.ko']['sha256'])
+        # The input lock keeps its original historical package pin.
+        raw = json.loads((SRC/'inputs.json').read_bytes())
+        self.assertIn('kernel.apk', raw['packages'])
+        self.assertNotIn('kernel.tar', raw['packages'])
+        # Selection also succeeds when the in-memory package map has neither key.
+        lock['packages'].pop('kernel.tar')
+        self.assertNotIn('kernel.apk', lock['packages'])
+        linux739.select(lock)
+        self.assertIn('kernel.tar', lock['packages'])
+        self.assertNotIn('kernel.apk', lock['packages'])
+
+    def test_verify_payload_requires_739_power_pins_without_legacy_fallback(self):
+        names = tuple(packages.POWER_MODULES)
+        raw = {name: b'data-'+name.encode() for name in names}
+        tree = Tree()
+        modules = {}
+        for name, data in raw.items():
+            tree.file(name+'.ko', data, 0o600)
+            modules[name+'.ko'] = sha(data)
+        power = {name: modules[name+'.ko'] for name in names}
+        lock = dict(vmlinuz=sha(b'kernel'), dtb=sha(b'dtb'), modules=modules,
+                    packages={'kernel.tar': dict(release=linux739.RELEASE, sha256='a'*64,
+                                                 power=power)})
+        packages.verify_payload(tree, lock, b'kernel', b'dtb', True)
+        for missing in names:
+            shortened = {name: digest for name, digest in power.items() if name != missing}
+            broken = lock | {'packages': {'kernel.tar': lock['packages']['kernel.tar'] | {
+                'power': shortened}}}
+            with self.subTest(missing=missing), self.assertRaisesRegex(
+                    ValueError, r'7\.3\.9 power module pins'):
+                packages.verify_payload(tree, broken, b'kernel', b'dtb', True)
+        old_only = lock | {'packages': {'kernel.apk': dict(
+            release=linux739.RELEASE, sha256='a'*64, power=power)}}
+        with self.assertRaisesRegex(ValueError, r'kernel\.tar'):
+            packages.verify_payload(tree, old_only, b'kernel', b'dtb', True)
+        # Historical 6.16.7 verification keeps using the old verified digests.
+        with patch.dict(packages.POWER_MODULES, {'old-power': (sha(b'old'), b'')}, clear=True):
+            old_tree = Tree()
+            old_tree.file('old-power.ko', b'old', 0o600)
+            old_lock = dict(vmlinuz=sha(b'kernel'), dtb=sha(b'dtb'),
+                            modules={'old-power.ko': sha(b'old')},
+                            packages={'kernel.apk': {'source': 'legacy.apk',
+                                                     'sha256': 'a'*64}})
+            packages.verify_payload(old_tree, old_lock, b'kernel', b'dtb', True)
+
     def test_module_and_container_are_independently_checked(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)/'kernel.tar'
@@ -983,19 +1045,193 @@ class RamKernel(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'archive'):
                 packages.kernel_archive(path, pin)
 
-    def test_config_keeps_arm32_and_excludes_radio_drivers(self):
-        base = (b'CONFIG_QCOM_IPA=m\n# CONFIG_COMPAT is not set\nCONFIG_RD_XZ=y\n'
-                b'CONFIG_REGULATOR_QCOM_REFGEN=m\nCONFIG_CPU_IDLE_GOV_MENU=y\n'
-                b'# CONFIG_CPU_IDLE_GOV_TEO is not set\n')
-        seed = build_linux739.seed_config(base)
-        self.assertEqual(seed, build_linux739.seed_config(seed.encode()))
-        self.assertNotIn('CONFIG_REGULATOR_QCOM_REFGEN=m', seed)
-        self.assertNotIn('CONFIG_CPU_IDLE_GOV_MENU=y', seed)
-        for key in ('ARM64_4K_PAGES', 'COMPAT', 'KUSER_HELPERS', 'RELR', 'RD_XZ', 'USB_CONFIGFS_ACM',
-                    'REGULATOR_QCOM_REFGEN', 'TASK_DELAY_ACCT', 'CPU_IDLE_GOV_TEO'):
-            self.assertIn('CONFIG_'+key+'=y', seed.splitlines())
-        for key in ('QCOM_Q6V5_MSS', 'QCOM_IPA', 'ATH10K', 'CPU_IDLE_GOV_MENU'):
-            self.assertIn('CONFIG_'+key+'=n', seed.splitlines())
+    def test_real_config_keeps_arm32_hardware_modes_and_radio_off(self):
+        pins = self.pins
+        root = SRC/'kernel739'
+        actual = {path.relative_to(root).as_posix() for path in root.rglob('*')
+                  if path.is_file() or path.is_symlink()}
+        self.assertEqual(actual, set(pins['board_sources']) | {'fajita.config'})
+        self.assertFalse(any(path.is_symlink() for path in root.rglob('*')))
+        config, _ = build_linux739.board_inputs(root, pins)
+        self.assertEqual(config, (root/'fajita.config').read_bytes())
+        self.assertEqual(sha(config), pins['config'])
+        values = board.parse_config(config)
+        mode = board.mode_for(
+            linux739.RELEASE, dict(desktop=True, mcompositor=True, wifi=False),
+            ams=True, panel_state=True, haptics=True, kernel_power=True)
+        board.verify_config_values(values, mode)
+        for key in ('ARM64_4K_PAGES', 'COMPAT', 'KUSER_HELPERS', 'RELR', 'RD_XZ',
+                    'USB_CONFIGFS_ACM', 'REGULATOR_QCOM_REFGEN', 'TASK_DELAY_ACCT',
+                    'DEBUG_INFO_NONE', 'CPU_IDLE_GOV_TEO', 'CRYPTO_USER_API_AEAD',
+                    'CRYPTO_USER_API', 'IKCONFIG', 'F2FS_FS', 'NETFILTER_NETLINK',
+                    'MULTIPLEXER', 'CRYPTO_LIB_CURVE25519_GENERIC'):
+            with self.subTest(enabled=key):
+                self.assertEqual(values.get(key), 'y')
+        for key in ('CRYPTO_USER_API_HASH', 'SND_SOC_TFA98XX', 'QCOM_FASTRPC'):
+            with self.subTest(module=key):
+                self.assertEqual(values.get(key), 'm')
+        for key in ('LOCALVERSION_AUTO', 'DEBUG_INFO_DWARF_TOOLCHAIN_DEFAULT',
+                    'DEBUG_INFO_REDUCED', 'KALLSYMS_ALL', 'KVM', 'XEN',
+                    'FUNCTION_TRACER', 'WERROR', 'QCOM_Q6V5_MSS', 'QCOM_IPA',
+                    'ATH10K', 'ATH10K_SNOC', 'INPUT_QCOM_PMI8998_HAPTICS',
+                    'DRM_PANEL_SAMSUNG_S6E3FC2X01', 'IPV6',
+                    'NETFILTER_XT_TARGET_TCPMSS', 'NETFILTER_XT_MATCH_TCPMSS',
+                    'CPU_IDLE_GOV_MENU'):
+            with self.subTest(disabled=key):
+                self.assertIn(values.get(key), (None, 'n'))
+
+    def test_board_inputs_reject_changed_missing_and_extra_files(self):
+        pins = self.pins
+        root = SRC/'kernel739'
+
+        def copy_tree(folder):
+            target = Path(folder)/'kernel739'
+            shutil.copytree(root, target)
+            return target
+
+        with self.subTest(case='config-pin'):
+            with self.assertRaises(ValueError):
+                build_linux739.board_inputs(root, dict(pins, config='0'*64))
+        with self.subTest(case='source-pin'):
+            changed = dict(pins)
+            changed['board_sources'] = dict(pins['board_sources'])
+            name = next(name for name in changed['board_sources'] if name.startswith('tfa98xx/'))
+            changed['board_sources'][name] = '0'*64
+            with self.assertRaises(ValueError):
+                build_linux739.board_inputs(root, changed)
+        for case, mutate in (
+                ('changed-config', lambda folder: (folder/'fajita.config').write_bytes(
+                    (folder/'fajita.config').read_bytes()+b'\n')),
+                ('missing-config', lambda folder: (folder/'fajita.config').unlink()),
+                ('changed-source', lambda folder: (folder/'fajita_vibra.c').write_bytes(
+                    (folder/'fajita_vibra.c').read_bytes()+b'/* changed */\n')),
+                ('missing-source', lambda folder: (folder/'fajita_vibra.c').unlink()),
+                ('extra-root-file', lambda folder: (folder/'extra.c').write_bytes(b'extra\n')),
+                ('extra-nested-file', lambda folder: (folder/'tfa98xx'/'extra.c').write_bytes(
+                    b'extra\n'))):
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as tmp:
+                tree = copy_tree(tmp)
+                mutate(tree)
+                with self.assertRaises(ValueError):
+                    build_linux739.board_inputs(tree, pins)
+
+    def test_board_inputs_reject_symlinks_and_path_traversal(self):
+        pins = self.pins
+        root = SRC/'kernel739'
+
+        def copy_tree(folder):
+            target = Path(folder)/'kernel739'
+            shutil.copytree(root, target)
+            return target
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tree = copy_tree(tmp)
+            outside = Path(tmp)/'outside-source.c'
+            outside.write_bytes((tree/'fajita_vibra.c').read_bytes())
+            # Replace a real source and the config with matching-looking links.
+            source = tree/'fajita_vibra.c'
+            source.unlink()
+            source.symlink_to(outside)
+            with self.subTest(symlink='source'), self.assertRaisesRegex(
+                    ValueError, 'symlink in kernel739 board inputs'):
+                build_linux739.board_inputs(tree, pins)
+            source.unlink()
+            source.write_bytes(outside.read_bytes())
+            config = tree/'fajita.config'
+            original = config.read_bytes()
+            external = Path(tmp)/'outside.config'
+            external.write_bytes(original)
+            config.unlink()
+            config.symlink_to(external)
+            with self.subTest(symlink='config'), self.assertRaisesRegex(
+                    ValueError, 'symlink in kernel739 board inputs'):
+                build_linux739.board_inputs(tree, pins)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tree = copy_tree(tmp)
+            external = Path(tmp)/'outside-tfa98xx'
+            shutil.move(str(tree/'tfa98xx'), external)
+            (tree/'tfa98xx').symlink_to(external, target_is_directory=True)
+            with self.subTest(symlink='directory'), self.assertRaisesRegex(
+                    ValueError, 'symlink in kernel739 board inputs'):
+                build_linux739.board_inputs(tree, pins)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tree = copy_tree(tmp)
+            link = Path(tmp)/'kernel739-link'
+            link.symlink_to(tree, target_is_directory=True)
+            with self.subTest(symlink='root'), self.assertRaisesRegex(
+                    ValueError, 'invalid kernel739 board input directory'):
+                build_linux739.board_inputs(link, pins)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tree = copy_tree(tmp)
+            escape = Path(tmp)/'outside.c'
+            escape.write_bytes(b'outside\n')
+            digest = sha(escape.read_bytes())
+            victim = next(name for name in pins['board_sources']
+                          if name.startswith('tfa98xx/'))
+            for key in ('../outside.c', 'tfa98xx/../../outside.c', str(escape)):
+                with self.subTest(traversal=key):
+                    changed = dict(pins)
+                    changed['board_sources'] = dict(pins['board_sources'])
+                    del changed['board_sources'][victim]
+                    changed['board_sources'][key] = digest
+                    self.assertEqual(len(changed['board_sources']), 38)
+                    with self.assertRaises(ValueError) as caught:
+                        build_linux739.board_inputs(tree, changed)
+                    self.assertRegex(str(caught.exception), 'path')
+                    self.assertNotIn('board sources', str(caught.exception))
+            self.assertEqual(escape.read_bytes(), b'outside\n')
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tree = copy_tree(tmp)
+            changed = dict(pins)
+            changed['board_sources'] = dict(pins['board_sources'])
+            victim = next(name for name in changed['board_sources']
+                          if name.startswith('tfa98xx/') and name != 'tfa98xx/tfa98xx.c')
+            digest = changed['board_sources'].pop(victim)
+            changed['board_sources']['tfa98xx/TFA98XX.c'] = digest
+            self.assertEqual(len(changed['board_sources']), 38)
+            with self.subTest(collision='case'), self.assertRaisesRegex(
+                    ValueError, 'duplicate kernel739 board source path with different case'):
+                build_linux739.board_inputs(tree, changed)
+
+    def test_builder_has_no_legacy_source_or_apk_options(self):
+        out = io.StringIO()
+        with patch.object(sys, 'argv', ['build_linux739.py', '--help']), \
+                redirect_stdout(out), redirect_stderr(io.StringIO()):
+            with self.assertRaises(SystemExit) as stop:
+                build_linux739.main()
+        self.assertEqual(stop.exception.code, 0)
+        text = out.getvalue()
+        self.assertIn('--inputs', text)
+        self.assertIn('--out', text)
+        for token in ('--old-source', '--kernel-apk', '6.16.7'):
+            self.assertNotIn(token, text)
+        root = Path(self.tmp.name)
+        base = ['--inputs', str(root/'inputs'), '--native', str(root/'native'),
+                '--llvm', str(root/'llvm'), '--make', str(root/'make'),
+                '--out', str(root/'out')]
+        missing = root/'missing-legacy'
+        with patch.object(build_linux739, 'build') as build_call, \
+                patch.dict(os.environ, {'SDM_SOURCE': str(missing),
+                                        'LINUX_INPUTS': str(missing)}), \
+                patch.object(sys, 'argv', ['build_linux739.py', *base]):
+            build_linux739.main()
+            build_call.assert_called_once()
+            args = build_call.call_args.args[0]
+            self.assertFalse(hasattr(args, 'old_source'))
+            self.assertFalse(hasattr(args, 'kernel_apk'))
+        for option in ('--old-source', '--kernel-apk'):
+            with self.subTest(option=option), \
+                    patch.object(build_linux739, 'build') as build_call, \
+                    patch.object(sys, 'argv', ['build_linux739.py', *base, option,
+                                               str(root/'old')]), \
+                    redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit):
+                    build_linux739.main()
+                build_call.assert_not_called()
 
     def test_pd_mapper_finds_every_remoteproc_directory(self):
         names = {dsp: f'qcom/sdm845/oneplus6/{dsp}.mbn'

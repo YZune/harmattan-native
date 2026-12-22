@@ -4,7 +4,7 @@
 
 在**一加 6T（fajita）**上运行诺基亚 N9 的 Harmattan PR1.3 应用。SDM845 Linux 内核通过 ARM 兼容模式直接执行原版 32 位程序。显示和输入桥接程序将 480 × 854 的桌面接入手机屏幕和触控设备。仓库可独立构建，无需 QEMU。
 
-项目只维护一套[离线桌面](ports/fajita/desktop.zh-CN.md)，使用原版 Home、应用、[设置和锁屏](ports/fajita/retail-ui.zh-CN.md)，支持中英文输入。已解锁、已配对的一加 6T 可临时启动到 RAM，每轮 2 至 30 分钟。[硬件指南](ports/fajita/hardware.zh-CN.md)介绍 Adreno 630 显示路径、扬声器和设备检查。内核只维护 Linux 7.3.9。历史 6.16.7 镜像、清单和备份仅作只读验证与受控恢复，规则见[常驻指南](ports/fajita/resident.zh-CN.md#顺序与恢复)。
+项目只维护一套[离线桌面](ports/fajita/desktop.zh-CN.md)，使用原版 Home、应用、[设置和锁屏](ports/fajita/retail-ui.zh-CN.md)，支持中英文输入。已解锁、已配对的一加 6T 可临时启动到 RAM，每轮 2 至 30 分钟。[硬件指南](ports/fajita/hardware.zh-CN.md)介绍 Adreno 630 显示路径、扬声器和设备检查。内核只维护 Linux 7.3.9。其构建不依赖历史 6.16.7 镜像、清单或备份。内核输入与源码出处见 [Linux 7.3.9 指南](ports/fajita/linux739.zh-CN.md#离线复现)，受控恢复规则见[常驻指南](ports/fajita/resident.zh-CN.md#顺序与恢复)。
 
 [Mac 助手](ports/fajita/mac/README.zh-CN.md)通过 USB 管理 MyDocs、导入照片和音乐、投屏并保存原分辨率 PNG 截屏。投屏时可开启鼠标和触控板操控。临时桌面和常驻版都需要配对并在构建时开启 `--companion`。侧栏会提示重启后是否保留 MyDocs。重要文件请在 Mac 上备份。
 
