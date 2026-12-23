@@ -36,7 +36,7 @@ class ImageStore(unittest.TestCase):
         self.assertEqual(source.read_bytes(), b'keep')
         self.assertEqual(source.stat().st_mode & 0o777, 0o400)
 
-    def publish(self, name='first', *, power=False):
+    def publish(self, name='first', *, power=False, reuse=False):
         stage = self.root/(name+'-stage')
         run = self.root/name
         stage.mkdir()
@@ -50,12 +50,70 @@ class ImageStore(unittest.TestCase):
         meta = dict(sha256=image.sha(boot), hardware=hw, power_check=power)
         files = {'boot.img': boot, package: payload, 'manifest.json': json.dumps(meta).encode()}
         for key, data in files.items():
-            (stage/key).write_bytes(data)
-            (stage/key).chmod(0o600)
+            if reuse and key == package:
+                store.write_product(stage/key, data, store=self.objects)
+                self.assertTrue((stage/key).samefile(self.objects/image.sha(data)))
+            else:
+                (stage/key).write_bytes(data)
+                (stage/key).chmod(0o600)
         store.publish(stage, run, self.objects, files)
         for key in files:
             (stage/key).unlink()
         return run
+
+    def test_staged_ram_and_power_share_only_matching_sealed_payloads(self):
+        self.publish()
+        for power in (False, True):
+            run = self.publish('reuse-'+str(power), power=power, reuse=True)
+            self.assertEqual(store.recover(run, self.objects), 0)
+            self.assertEqual((self.objects/image.sha(b'pack')).stat().st_mode & 0o777, 0o400)
+        payload = self.root/'hardware.gz'
+        store.write_product(payload, b'new', store=self.objects)
+        self.assertEqual(payload.read_bytes(), b'new')
+        self.assertEqual(payload.stat().st_nlink, 1)
+        payload.unlink()
+        bad = self.objects/image.sha(b'pack')
+        bad.unlink()
+        bad.write_bytes(b'fake')
+        bad.chmod(0o400)
+        with self.assertRaisesRegex(ValueError, 'corrupt'):
+            store.write_product(payload, b'pack', store=self.objects)
+        self.assertFalse(payload.exists())
+
+    def test_unrelated_read_only_link_is_not_a_stored_payload(self):
+        self.publish()
+        stage = self.root/'staged'
+        stage.mkdir()
+        outside = self.root/'keep'
+        outside.write_bytes(b'pack')
+        outside.chmod(0o400)
+        (stage/'hardware.gz').hardlink_to(outside)
+        run = self.root/'new'
+        run.mkdir(mode=0o700)
+        with self.assertRaisesRegex(ValueError, 'unexpected shared'):
+            store.publish(stage, run, self.objects, ['hardware.gz'])
+        self.assertEqual(outside.stat().st_mode & 0o777, 0o400)
+        self.assertFalse((run/store.RECEIPT).exists())
+
+    def test_comparison_keeps_real_mismatch_and_checks_cloned_bytes(self):
+        source = self.root/'reference'
+        source.write_bytes(b'right')
+        target = self.root/'boot.img'
+        def save(data):
+            store.write_product(target, data, reference={target.name: (source, image.sha(b'right'))})
+        with patch.object(store, 'clone_private', side_effect=AssertionError):
+            save(b'wrong')
+        self.assertEqual(target.read_bytes(), b'wrong')
+        target.unlink()
+        with patch.object(store, 'clone_private', return_value=False):
+            save(b'right')
+        self.assertFalse(source.samefile(target))
+        self.assertEqual(target.read_bytes(), b'right')
+        target.unlink()
+        with patch.object(store, 'clone_private', side_effect=lambda src, dst: dst.write_bytes(b'wrong')):
+            with self.assertRaisesRegex(ValueError, 'changed comparison'):
+                save(b'right')
+        self.assertEqual(source.read_bytes(), b'right')
 
     def test_deduplicate_and_restore_missing_files_without_changing_evidence(self):
         run = self.publish()

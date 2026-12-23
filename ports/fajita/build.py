@@ -10,6 +10,7 @@ import secrets
 import stat
 
 import image
+import image_store
 import host_resources
 import host_work
 import hardware
@@ -187,6 +188,7 @@ def create(args):
 
 
 def assemble(args):
+    write_product = getattr(args, 'write_product', image_store.write_product)
     lock = json.loads((SRC/'inputs.json').read_text())
     release = linux739.configure(args, lock)
     bundle = args.linux_739
@@ -592,7 +594,8 @@ def assemble(args):
                                   rom_source=rom_source, seed=seed, retail=retail_mode,
                                   resident=resident_mode, wcn=wcn, web=web, interactive=interactive,
                                   nl80211=probe == 'wlancond',
-                                  mcompositor=bool(gles), cache=cache, resources=resources)
+                                  mcompositor=bool(gles), cache=cache, resources=resources,
+                                  write_product=write_product)
             if interactive:
                 extra['wcn_settings'] = True
                 if settings_check:
@@ -709,8 +712,7 @@ def assemble(args):
     if getattr(args, 'linux_739_source', None):
         report['kernel_source'] = args.linux_739_source
     linux739.check_mode(report, lock['linux739'])
-    with (out/'boot.img').open('xb') as f:
-        f.write(data)
+    write_product(out/'boot.img', data)
     require(image.file_sha(out/'boot.img') == report['sha256'], 'output changed')
     (out/'manifest.json').write_text(json.dumps(report, indent=2, sort_keys=True)+'\n')
     print(role, rid, len(tree.rows), 'entries', len(data), 'bytes', report['sha256'])

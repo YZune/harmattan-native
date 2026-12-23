@@ -186,6 +186,8 @@ To compare a named replay or Power offline, repeat the build command with `--com
 
 New named RAM replays and Power rehearsals in durable storage share `.harmattan-images` in their parent directory. Keep it with the runs and each `image-set.json`. To share across batches, use `--image-store DIR` on the same volume and `--store DIR` with the commands below. Offline copies using `--run-id` or scratch do not enter this store. SHA-256 identifies each base image, payload and manifest. The normal files stay in place as read-only clones or, without filesystem support, read-only hard links. Never edit them in place. Keep an independent backup of the store and all evidence. Removing a run alone does not release its retained objects.
 
+A new replay first builds the full payload. If its digest matches a sealed RAM pack or Power USB envelope in the same store, staging uses a verified read-only link. No file in an older run is edited. Offline comparisons always rebuild from scratch. Matching images and payloads can use independent clones checked byte for byte against the new data. Differences and volumes without clone support take the full write path. Partition images never use replay deduplication.
+
 Use [image_store.py](image_store.py) to check the stored objects and the run. If files are missing, use `restore` in the original directory and repeat the original verification, including the capture checks. Restoration checks every digest first and refuses conflicting files. It cannot recover missing tickets, profiles or captures. It never authorizes another boot. A Power package in the store is a USB rehearsal payload. Keep real partition backups separate.
 
 ```sh

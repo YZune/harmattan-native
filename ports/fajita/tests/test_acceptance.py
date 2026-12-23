@@ -96,9 +96,11 @@ with host_work.session(root, 'batch') as batch:
 
     def assembled(self, args):
         args.out.mkdir()
-        (args.out/'boot.img').write_bytes(b'boot')
-        (args.out/('system_b.img' if args.power_check else 'hardware.gz')).write_bytes(b'pack')
+        write = getattr(args, 'write_product', jobs.image_store.write_product)
+        write(args.out/'boot.img', b'boot')
+        write(args.out/('system_b.img' if args.power_check else 'hardware.gz'), b'pack')
         (args.out/'manifest.json').write_bytes(b'{}')
+        (args.out/'manifest.json').chmod(0o600)
 
     def test_failed_staging_drops_images_without_writing_a_manifest(self):
         def interrupted(args):
@@ -110,6 +112,25 @@ with host_work.session(root, 'batch') as batch:
             self.assertEqual(list(self.out.iterdir()), [])
             self.out.rmdir()
         self.assertFalse(self.registry.exists())
+
+    def test_new_replays_reuse_the_store_before_publication(self):
+        from image import sha
+        objects = self.root/'shared'
+        for i in range(2):
+            args = self.replay()
+            args.out = self.root/f'run-{i}'
+            args.image_store = objects
+
+            def assemble(build):
+                self.assembled(build)
+                if i:
+                    self.assertTrue((build.out/'hardware.gz').samefile(objects/sha(b'pack')))
+                meta = dict(sha256=sha(b'boot'), hardware=dict(sha256=sha(b'pack')))
+                (build.out/'manifest.json').write_text(json.dumps(meta))
+
+            jobs.build_replay(args, assemble)
+            self.assertEqual(jobs.image_store.recover(args.out, objects), 0)
+        self.assertEqual(len(list(objects.iterdir())), 3)
 
     def test_cached_recipe_starts_empty_and_does_not_modify_warm_cache(self):
         args = self.replay()

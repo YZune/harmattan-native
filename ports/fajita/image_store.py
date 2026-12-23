@@ -85,16 +85,57 @@ def materialize(source, dest, code):
     require(digest(dest) == code, 'restored image changed')
 
 
+def check_store(store, run):
+    host_work.durable(store, run)
+    info = host_work.private(store, directory=True)
+    require(info.st_dev == run.stat().st_dev and not store.resolve().is_relative_to(run.resolve()),
+            'use a separate private image store on the run volume')
+
+
+def write_product(path, data, *, store=None, reference=None):
+    """Stage freshly assembled bytes. A mismatched comparison must keep its own output."""
+    if reference is not None:
+        source, expected = reference[path.name]
+        if hashlib.sha256(data).hexdigest() == expected and clone_private(source, path):
+            # Compare the independent copy against the actual new build, even
+            # though the offline verifier also checks it against the manifest.
+            view = memoryview(data)
+            with path.open('rb') as copy:
+                for offset in range(0, len(view), 1 << 20):
+                    require(copy.read(1 << 20) == view[offset:offset+(1 << 20)], 'changed comparison copy')
+                require(not copy.read(1), 'long comparison copy')
+            return
+    elif store is not None and path.name in ('hardware.gz', 'system_b.img'):
+        # Only a sealed payload in this run's store can be staged read-only.
+        # No chmod or write may follow on this inode, including on ext4.
+        code = hashlib.sha256(data).hexdigest()
+        source = store/code
+        try:
+            actual = digest(source)
+        except FileNotFoundError:
+            pass
+        else:
+            require(actual == code, 'corrupt replay object')
+            os.link(source, path, follow_symlinks=False)
+            return
+    with open(path, 'xb', opener=lambda name, flags: os.open(name, flags, 0o600)) as output:
+        output.write(data)
+
+
 def publish(staged, run, store, names):
     """Only publish a new build. Never scan, relink or delete an older run."""
     host_work.durable(store, run)
     store.mkdir(mode=0o700, parents=True, exist_ok=True)
-    info = host_work.private(store, directory=True)
-    require(info.st_dev == run.stat().st_dev and not store.resolve().is_relative_to(run.resolve()),
-            'use a separate private image store on the run volume')
+    check_store(store, run)
     files = {}
     for name in names:
         source = staged/name
+        if source.lstat().st_nlink > 1:
+            code = digest(source)
+            require(name in ('hardware.gz', 'system_b.img') and
+                    os.path.samestat(source.lstat(), (store/code).lstat()), 'unexpected shared image')
+            files[name] = code
+            continue
         code = digest(source, sealed=False)
         source.chmod(0o400)
         try:

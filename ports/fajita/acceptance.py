@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Plan storage for 7.3.9 replays or supervise one foreground batch driver."""
 import argparse
+from functools import partial
 import json
 import os
 from pathlib import Path
@@ -84,9 +85,16 @@ def build_replay(args, assemble):
     out.mkdir(mode=0o700, parents=True)
     if ref:
         record(out/'reference.json', before)
+    store = args.image_store or out.parent/image_store.DIRECTORY
     with host_work.session(out, 'comparison' if ref else 'image') as work:
         staged = work/'image'
         build = argparse.Namespace(**(vars(args) | dict(out=staged)))
+        if ref:
+            sources = {name: (ref/name, before[name]) for name in names}
+            build.write_product = partial(image_store.write_product, reference=sources)
+        elif not host_work.temporary(out) and not args.run_id and store.exists():
+            image_store.check_store(store, out)
+            build.write_product = partial(image_store.write_product, store=store)
         if ref and args.build_cache:
             # Keep the XZ recipe and isolate even a misbehaving producer
             # from the caller's cache. Assembly disables all cache I/O.
@@ -108,7 +116,6 @@ def build_replay(args, assemble):
             for name in names:
                 os.link(staged/name, out/name, follow_symlinks=False)
         else:
-            store = args.image_store or out.parent/image_store.DIRECTORY
             image_store.publish(staged, out, store, names)
 
 

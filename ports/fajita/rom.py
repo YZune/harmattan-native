@@ -1,4 +1,5 @@
 """Offline packaging only. No fastboot, filesystem tools, slot or device writes."""
+import image_store
 import linux739
 from image import PAGE, LIMIT, require, sha, padded
 
@@ -29,12 +30,14 @@ def wrap(wire, info):
     return header(info) + padded(wire, PAGE)
 
 
-def save(folder, wire, info, *, source, seed):
+def save(folder, wire, info, *, source, seed, write_product=image_store.write_product):
     require((source == 'partition' and seed_ok(seed)) or (source == 'usb' and seed is None),
             'unexpected ROM source or clock seed')
     data = wrap(wire, info)
-    with (folder/NAME).open('xb') as file:
-        file.write(data)
+    if source == 'usb':
+        write_product(folder/NAME, data)
+    else:
+        image_store.write_product(folder/NAME, data)
     return dict(target=TARGET, capacity=CAPACITY, source=source, seed=seed,
                 bytes=len(data), sha256=sha(data))
 

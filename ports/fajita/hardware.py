@@ -6,6 +6,7 @@ import zlib
 
 import angrybirds
 import frame_time
+import image_store
 import layout
 import linux739
 import moduleinfo
@@ -358,7 +359,7 @@ def desktop_gzip(raw, limit):
 def pack(tree, out, wifi, seconds, *, rom_source=None, seed=None, usb_network=False,
          modem_check=None, scan_only=False, driver_only=False, connection_only=False, retail=False,
          resident=False, mcompositor=False, cache=None, resources=None, wcn=None, nl80211=False, web=False,
-         interactive=False):
+         interactive=False, write_product=image_store.write_product):
     require(bool(mcompositor) == bool(retail), 'invalid compositor pack')
     require(not resident or (retail and rom_source in ('partition', 'usb')), 'invalid resident pack')
     if retail:
@@ -439,10 +440,9 @@ def pack(tree, out, wifi, seconds, *, rom_source=None, seed=None, usb_network=Fa
     if usb_network:
         info['usb_network'] = True
     if rom_source:
-        info['rom'] = rom.save(out, wire, info, source=rom_source, seed=seed)
+        info['rom'] = rom.save(out, wire, info, source=rom_source, seed=seed, write_product=write_product)
     else:
-        with (out/NAME).open('xb') as f:
-            f.write(wire)
+        write_product(out/NAME, wire)
     return info
 
 
