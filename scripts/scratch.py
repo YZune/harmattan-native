@@ -3,10 +3,33 @@
 import argparse
 import os
 from pathlib import Path
+import shlex
+import subprocess
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]/'ports/fajita'))
+import host_work
 from host_work import check, environment, execute, session
+
+
+def install_hook(root):
+    """Opt in for this checkout only. Never change Git config or replace a hook."""
+    configured = subprocess.run(['git', 'config', '--get', 'core.hooksPath'], cwd=root,
+                                stdout=subprocess.DEVNULL)
+    if configured.returncode != 1 or not (root/'.git').is_dir() or (root/'.git').is_symlink():
+        raise ValueError('use a regular checkout with default hooks, or call the index check from your own hook')
+    hooks = root/'.git/hooks'
+    if hooks.is_symlink():
+        raise ValueError('refusing a linked Git hooks directory')
+    hooks.mkdir(mode=0o700, exist_ok=True)
+    hook = hooks/'pre-commit'
+    if hook.exists() or hook.is_symlink():
+        raise ValueError('existing pre-commit hook left untouched')
+    with hook.open('x') as stream:
+        stream.write('#!/bin/sh\nset -e\ngit diff --cached --check\n'
+                     'exec '+shlex.quote(sys.executable)+' -B scripts/check-public-tree.py --index\n')
+    hook.chmod(0o700)
+    print('Installed local pre-commit check')
 
 
 def main(argv=None):
@@ -15,11 +38,24 @@ def main(argv=None):
     run = commands.add_parser('run', help='run a foreground command with private temporary storage')
     run.add_argument('--parent', type=Path, help='existing parent on the intended volume')
     run.add_argument('command', nargs=argparse.REMAINDER)
-    commands.add_parser('check', help='report abandoned temporary directories without writing')
-    commands.add_parser('clean', help='recover abandoned scratch directories only')
+    for name, help_text in [('check', 'report abandoned temporary directories without writing'),
+                            ('clean', 'recover abandoned scratch directories only')]:
+        command = commands.add_parser(name, help=help_text)
+        command.add_argument('--sessions', type=Path, help='check one packaged Mac companion sessions folder')
+    commands.add_parser('install-hook', help='install the index and scratch gate in this checkout')
     args = parser.parse_args(argv)
+    if args.action == 'install-hook':
+        return install_hook(Path(__file__).resolve().parents[1])
     if args.action != 'run':
-        check(clean=args.action == 'clean')
+        previous = host_work.REGISTRY
+        if args.sessions:
+            host_work.durable(args.sessions)
+            host_work.private(args.sessions, directory=True)
+            host_work.REGISTRY = args.sessions.resolve()/'.harmattan-tmp'
+        try:
+            check(clean=args.action == 'clean')
+        finally:
+            host_work.REGISTRY = previous
         print('No abandoned scratch directories')
         return
     command = args.command[1:] if args.command[:1] == ['--'] else args.command

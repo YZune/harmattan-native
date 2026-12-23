@@ -835,7 +835,9 @@ def main(argv=None):
     if args.compare_gles and args.replay_739 != 'appgl':
         parser.error('--compare-gles requires --replay-739 appgl')
     if args.boot:
-        host_work.durable(args.build, args.profile, args.panel_status, args.rootfs)
+        host_work.durable(args.build, args.profile, args.panel_status, args.rootfs, args.preflight,
+                          args.wlfw_evidence, args.driver_evidence, args.scan_evidence,
+                          args.connection_evidence, args.station_stop_evidence, args.expired_scan)
     profile = json.loads(args.profile.read_bytes())
     if (args.boot and args.host_mode is None and profile.get('wcn_interactive') is True
             and profile.get('wcn739') == 'station'):

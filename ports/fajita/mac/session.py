@@ -175,6 +175,9 @@ if __name__ == '__main__':
             config = json.loads(Path(sys.argv[1]).read_bytes())
             # A signed application bundle is never a writable checkout.
             host_work.REGISTRY = Path(config['sessions']).resolve()/'.harmattan-tmp'
+            host_work.durable(Path(config['sessions']), Path(config['build']), Path(config['fastboot']),
+                              Path(config['resident']['build']) if 'resident' in config else None)
+            host_work.check(clean=True)
             if sys.argv[2] == 'attach':
                 attach(config)
             else:

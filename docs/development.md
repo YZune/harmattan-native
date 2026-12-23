@@ -61,6 +61,10 @@ The paired launcher, receiver, backup and resident tools reject temporary paths,
 
 The read-only `check` and the Git index check fail on abandoned registrations. After a crash or power loss, `python3.12 -B scripts/scratch.py clean` recovers registered temporary directories, innermost first. The next managed run also does this before starting. Active sessions are skipped. A changed directory, mounted volume or conflicting result stops cleanup. Inspect the failure, resolve the conflict and rerun `clean` and `check`. Never erase the private `.harmattan-tmp` register by hand. Cleanup does not search old workspaces or remove unrelated files.
 
+Use the [batch supervisor](../ports/fajita/gles.md#manage-replay-storage) to run an existing foreground driver. It can only clean files the driver actually places in its managed directories. An archived script with fixed output paths or a bundled older launcher keeps its original behaviour. Leave pinned snapshots intact. Use current tools for new work. The standalone `clock_image.py --out` command requires a path under a live `scratch.py run` or batch lease. Keep both creation and inspection inside that command. Historical driver and live benchmark entries remain offline only.
+
+To enforce cleanup and the staged source check on every commit in this checkout, run `python3.12 -B scripts/scratch.py install-hook` once. It installs a local pre-commit hook using the current Python interpreter, leaving existing hooks and Git configuration untouched. For a customized hook, include `git diff --cached --check` and `python3.12 -B scripts/check-public-tree.py --index` yourself. The source check rejects abandoned registrations and private work, image and cache paths. It never deletes files.
+
 ## Reproduce the public checks
 
 The [workflow](../.github/workflows/host.yml) defines three jobs with read-only repository access and no private media or hardware. Each job checks the Git index.

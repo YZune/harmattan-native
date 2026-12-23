@@ -61,6 +61,10 @@ python3.12 -B scripts/scratch.py check
 
 只读的 `check` 和 Git 暂存区检查发现遗留登记都会失败。崩溃或断电后，执行 `python3.12 -B scripts/scratch.py clean` 从内到外回收已登记的临时目录。下次启动受管任务前也会自动回收。仍在运行的会话会跳过。遇到目录被替换、测试卷仍挂载或留档文件冲突时会停止清理。查明原因、解决冲突后，再运行 `clean` 和 `check`。不要手工清空私有登记目录 `.harmattan-tmp`。清理不会扫描历史工作区或删除无关文件。
 
+用[批次管理器](../ports/fajita/gles.zh-CN.md#管理批量回放空间)运行已有的前台脚本。它只能清理脚本实际写入受管目录的文件。写死输出路径的存档脚本或内置旧版启动器仍按原有方式运行。保留锁定的历史快照，新任务使用当前工具。单独使用 `clock_image.py --out` 时，路径必须位于仍在运行的 `scratch.py run` 或批次临时目录中。创建和检查都在同一命令里完成。历史驱动和实时基准入口仍只支持离线验证。
+
+若希望当前仓库每次提交都检查清理状态与暂存源码，执行一次 `python3.12 -B scripts/scratch.py install-hook`。它用当前 Python 解释器安装本地提交前钩子，保留已有钩子和 Git 配置。自定义钩子可自行加入 `git diff --cached --check` 和 `python3.12 -B scripts/check-public-tree.py --index`。源码检查会拒绝遗留登记及私有临时目录、镜像库和缓存路径，不会删除文件。
+
 ## 复现公开检查
 
 [工作流](../.github/workflows/host.yml)配置了三项任务，均只读仓库，无需私有介质或真机。每项任务都检查 Git 索引。

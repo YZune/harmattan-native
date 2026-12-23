@@ -4,12 +4,12 @@ import argparse
 import os
 from pathlib import Path
 import shutil
-import subprocess
 import tarfile
 
 import compositor
 import cross
 import host_resources
+import host_work
 from image import file_sha, require
 from packages import payload
 
@@ -115,17 +115,25 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--inputs', required=True, type=Path)
     parser.add_argument('--out', required=True, type=Path)
+    parser.add_argument('--keep-work', action='store_true', help='retain compiler work trees for inspection')
     parser.add_argument('--llvm', required=True, type=Path, help='upstream LLVM 22.1.8 root containing bin/')
     parser.add_argument('-j', type=int, help='default based on CPU and available RAM')
     args = parser.parse_args()
     host_resources.check_space(args.out, 1)
     if args.j is None:
         args.j = host_resources.detect().jobs()
-    out = args.out.resolve()
+    os.umask(0o077)
+    with host_work.compiler_tree(args.out, 'mesa', keep=args.keep_work) as target:
+        build(args, target.resolve())
+    print('Verified Mesa prefix', args.out/'install/usr')
+
+
+def build(args, out):
     require(args.j > 0 and not out.exists(), 'choose a new output directory and a positive job count')
     out.mkdir(parents=True)
     prepare(args.inputs, out, args.llvm.resolve())
     env = os.environ.copy()
+    env.update(host_work.environment(out))
     # The IR3 ISA generator emits fields from a Python set. Fix its order
     # before Meson, Ninja and the generator start.
     env['PYTHONHASHSEED'] = '0'
@@ -135,7 +143,7 @@ def main():
                  '--libdir=lib', '--wrap-mode=nodownload', *OPTIONS],
                 ['ninja', '-C', 'build', '-j', str(args.j)],
                 ['meson', 'install', '--no-rebuild', '-C', 'build', '--destdir', str(out/'install')]):
-        subprocess.run(cmd, cwd=out, env=env, check=True)
+        host_work.checked(cmd, cwd=out, env=env)
     prefix = out/'install/usr'
     for name, (size, digest) in compositor.DRIVERS.items():
         base = Path(name).name
@@ -144,7 +152,6 @@ def main():
                 'unexpected build output '+base)
     for name, digest in compositor.HEADERS.items():
         require(file_sha(prefix/'include'/name) == digest, 'unexpected header '+name)
-    print('Verified Mesa prefix', prefix)
 
 
 if __name__ == '__main__':

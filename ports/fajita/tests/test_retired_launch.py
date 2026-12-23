@@ -15,6 +15,7 @@ import check_rom
 import clock_image
 import commission
 import desktop_boot as db
+import host_work
 from image import CMDLINE, MAGIC, sha
 import linux739
 import paired_boot as pb
@@ -320,15 +321,20 @@ class RetiredDesktopAndImage(RetiredCase):
                     clock_image.main()
             prepare.assert_not_called(); self.assertFalse(out.exists())
         utc = 1700000000
-        out = self.root/'current.img'
-        argv = ['clock_image.py', str(build), '--out', str(out)]
-        with mock.patch.object(sys, 'argv', argv), \
-                mock.patch.object(verify, 'check_build', return_value=self.meta | {'kernel_release': CURRENT}), \
+        with mock.patch.object(verify, 'check_build', return_value=self.meta | {'kernel_release': CURRENT}), \
                 mock.patch.object(clock_image.time, 'time', return_value=utc), \
                 mock.patch.object(clock_image.os, 'umask'), \
                 redirect_stdout(io.StringIO()):
-            clock_image.main()
-        self.assertEqual(out.read_bytes(), clock_image.stamp(BLOB, utc))
+            argv = ['clock_image.py', str(build), '--out']
+            with mock.patch.object(sys, 'argv', argv+[str(self.root/'current.img')]), \
+                    self.assertRaisesRegex(ValueError, 'active'):
+                clock_image.main()
+            with host_work.session(self.root) as work:
+                out = work/'current.img'
+                with mock.patch.object(sys, 'argv', argv+[str(out)]):
+                    clock_image.main()
+                self.assertEqual(out.read_bytes(), clock_image.stamp(BLOB, utc))
+            self.assertFalse(out.exists())
         with mock.patch.object(clock_image.time, 'time', return_value=utc):
             old_utc, digest = clock_image.prepare(build, self.meta, self.root/'old.img')
         self.assertEqual((old_utc, digest), (utc, sha(clock_image.stamp(BLOB, utc))))

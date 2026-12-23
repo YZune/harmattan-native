@@ -3,7 +3,7 @@
 /extracted/
 /artifacts/
 /local/
-/.harmattan-tmp/
+.harmattan-tmp/
 .harmattan-work-*/
 .harmattan-images/
 .harmattan-cache/

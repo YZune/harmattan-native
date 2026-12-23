@@ -107,7 +107,8 @@ class Pairing(unittest.TestCase):
             build = Path(tmp)
             pinned = build/'profile'
             argv = [tmp, '--profile', str(pinned), '--panel-status', str(build/'status'),
-                    '--fastboot', 'unused', '--driver-evidence', 'driver', '--rootfs', 'original', '--boot']
+                    '--fastboot', 'unused', '--driver-evidence', str(build/'driver'),
+                    '--rootfs', str(build/'original'), '--boot']
             pinned.write_text(json.dumps(profile))
             with self.assertRaises(SystemExit):
                 pb.main(argv)
@@ -121,11 +122,11 @@ class Pairing(unittest.TestCase):
             device.boot_once.side_effect = ValueError('mock transfer')
             with self.assertRaisesRegex(ValueError, 'mock transfer'):
                 pb.main(argv)
-            checked.assert_called_with(build, Path('original'), check_shader=True)
+            checked.assert_called_with(build, build/'original', check_shader=True)
             device.check.assert_called_once()
             device.boot_once.assert_called_once()
             self.assertEqual(device.boot_once.call_args.kwargs['host_mode'], 'wcn-station')
-            self.assertEqual(device.boot_once.call_args.kwargs['driver'], Path('driver'))
+            self.assertEqual(device.boot_once.call_args.kwargs['driver'], build/'driver')
 
     def test_replay_matches_case_and_keeps_probe_isolation(self):
         meta, _ = self.ram_replay()

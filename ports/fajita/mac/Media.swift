@@ -57,7 +57,7 @@ enum Media {
         return data as Data
     }
 
-    static func prepare(_ url: URL, for section: SectionID, lame: String?) throws -> (String, Data) {
+    static func prepare(_ url: URL, for section: SectionID, python: String?) throws -> (String, Data) {
         let values = try url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey, .isSymbolicLinkKey])
         guard values.isRegularFile == true, values.isSymbolicLink != true, !url.lastPathComponent.hasPrefix(".")
         else { throw Failure("请选择普通文件。") }
@@ -77,16 +77,22 @@ enum Media {
             }
         }
         if section == .tracks && ext != "mp3" {
-            guard let lame, ["m4a", "aac", "wav", "aif", "aiff", "flac"].contains(ext)
+            guard let python, let resources = Bundle.main.resourceURL,
+                  ["m4a", "aac", "wav", "aif", "aiff", "flac"].contains(ext)
             else { throw Failure("请选择 MP3 或支持转换的本地音频文件。") }
-            let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
-            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false,
-                                                    attributes: [.posixPermissions: 0o700])
-            defer { try? FileManager.default.removeItem(at: folder) }
-            let wav = folder.appending(path: "audio.wav"), mp3 = folder.appending(path: "audio.mp3")
-            try convert("/usr/bin/afconvert", ["-f", "WAVE", "-d", "LEI16@44100", "-c", "2", url.path, wav.path])
-            try convert(lame, ["--silent", "-V", "2", "--tt", base, wav.path, mp3.path])
-            return (base + ".mp3", try load(mp3))
+            let process = Process(), pipe = Pipe()
+            process.executableURL = URL(filePath: python)
+            process.arguments = ["-I", "-B", resources.appending(path: "ports/fajita/mac/transcode.py").path,
+                                 resources.appending(path: "desktop.json").path, url.path]
+            process.standardOutput = pipe
+            process.standardError = FileHandle.nullDevice
+            try process.run()
+            let data = try pipe.fileHandleForReading.readToEnd() ?? Data()
+            process.waitUntilExit()
+            guard process.terminationStatus == 0, !data.isEmpty, data.count <= 48 << 20 else {
+                throw Failure("音频转换失败，请检查磁盘空间、文件大小和音频格式。")
+            }
+            return (base + ".mp3", data)
         }
         return (url.lastPathComponent, try load(url))
     }
@@ -100,16 +106,5 @@ enum Media {
         let bytes = try handle.read(upToCount: limit + 1) ?? Data()
         guard bytes.count <= limit else { throw Failure(code: 27) }
         return bytes
-    }
-
-    private static func convert(_ tool: String, _ arguments: [String]) throws {
-        let process = Process()
-        process.executableURL = URL(filePath: tool)
-        process.arguments = arguments
-        process.standardOutput = FileHandle.nullDevice
-        process.standardError = FileHandle.nullDevice
-        try process.run()
-        process.waitUntilExit()
-        guard process.terminationStatus == 0 else { throw Failure("音频转换失败，请选择未加密的本地音频。") }
     }
 }

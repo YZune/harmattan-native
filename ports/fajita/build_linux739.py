@@ -22,6 +22,7 @@ import board
 import build_panel
 import cross
 import host_resources
+import host_work
 import llvm739
 import linux739
 import wcn739
@@ -440,8 +441,8 @@ def build(args):
     with (work/'build.log').open('xb') as log:
         def run(*goals):
             print('Kbuild', *goals, flush=True)
-            subprocess.run([*command, *goals], env=env, cwd=work, stdin=subprocess.DEVNULL,
-                           stdout=log, stderr=subprocess.STDOUT, check=True)
+            host_work.checked([*command, *goals], env=env, cwd=work, stdin=subprocess.DEVNULL,
+                              stdout=log, stderr=subprocess.STDOUT)
 
         run('olddefconfig')
         require(file_sha(obj/'.config') == pins['config'], 'unexpected 7.3.9 kernel configuration')
@@ -460,6 +461,7 @@ def main():
     parser.add_argument('--make', type=Path, required=True, help='GNU Make 4.4.1')
     parser.add_argument('--openssl', type=Path, default=Path('/opt/homebrew/opt/openssl@3'))
     parser.add_argument('--out', type=Path, required=True, help='new, private build directory')
+    parser.add_argument('--keep-work', action='store_true', help='retain compiler work trees for inspection')
     parser.add_argument('--wcn-739', action='store_true', help='build only the separate WCN RAM bundle')
     parser.add_argument('--wcn-settings', action='store_true', help='interactive WCN3990 disconnect support')
     parser.add_argument('--jobs', type=int, help='default based on CPU and available RAM')
@@ -467,7 +469,9 @@ def main():
     host_resources.check_space(args.out, host_resources.KERNEL)
     if args.jobs is None:
         args.jobs = host_resources.detect().jobs()
-    build(args)
+    with host_work.compiler_tree(args.out, 'kernel', keep=args.keep_work) as target:
+        args.out = target
+        build(args)
 
 
 if __name__ == '__main__':

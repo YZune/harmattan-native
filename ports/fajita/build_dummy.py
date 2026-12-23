@@ -7,8 +7,8 @@ from pathlib import Path
 import shutil
 import subprocess
 import tarfile
-import tempfile
 
+import host_work
 from image import file_sha, require
 import packages
 
@@ -77,8 +77,7 @@ def build(inputs, cache, headers, out):
     dirs += ['hw/xfree86/'+d for d in ('common ramdac os-support os-support/linux os-support/bus '
                                      'modes i2c ddc parser xf1bpp xf8_32bpp vgahw loader dixmods/extmod').split()]
     out.mkdir(mode=0o700)
-    with tempfile.TemporaryDirectory(dir=out) as tmp:
-        work = Path(tmp)
+    with host_work.session(out) as work:
         prepare(inputs, cache, work)
         subprocess.run([compiler, '-fuse-ld=lld', '--target=arm-linux-gnueabihf', '-mcpu=cortex-a8',
                         '-mfpu=neon', '-mfloat-abi=hard', '-nostdlib', '-fPIC', '-shared', '-O2',

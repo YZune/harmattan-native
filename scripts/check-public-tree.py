@@ -19,7 +19,8 @@ PR_TEMPLATE = '.github/PULL_REQUEST_TEMPLATE.md'
 FORMS = {PR_TEMPLATE, '.github/ISSUE_TEMPLATE/bug.yml', '.github/ISSUE_TEMPLATE/proposal.yml'}
 GITHUB_FILES = FORMS | {'.github/workflows/host.yml'}
 LOCKS = {'docs/guest-media.json', 'ports/fajita/inputs.json'}
-PRIVATE = {'.git', 'artifacts', 'downloads', 'extracted', 'local', '.venv', '__pycache__', '.harmattan-tmp'}
+PRIVATE = {'.git', 'artifacts', 'downloads', 'extracted', 'local', '.venv', '__pycache__',
+           '.harmattan-tmp', '.harmattan-images', '.harmattan-cache'}
 MAX_BYTES = 1_000_000
 # /home/user/ is the fixed Harmattan guest account.
 SENSITIVE = re.compile(
@@ -29,8 +30,12 @@ SENSITIVE = re.compile(
 )
 
 
+def private(name):
+    return name.casefold() in PRIVATE or name.casefold().startswith('.harmattan-work-')
+
+
 def allowed(name):
-    if PRIVATE.intersection(Path(name).parts) or any(p.startswith('.harmattan-work-') for p in Path(name).parts):
+    if any(private(p) for p in Path(name).parts):
         return False
     if name in ROOT_FILES or name in GITHUB_FILES or name in LOCKS or name in (
             'ports/fajita/panel-state/Kbuild', 'ports/fajita/scale.comp', 'ports/fajita/card.comp',
@@ -92,7 +97,7 @@ def selected(index):
             # A source archive must not contain even an ignored private directory.
             for name in dirs + files:
                 path = Path(parent) / name
-                if name in PRIVATE or name.startswith('.harmattan-work-') or path.is_symlink():
+                if private(name) or path.is_symlink():
                     raise ValueError(f'unexpected private path or link: {path.relative_to(ROOT)}')
             for name in files:
                 path = Path(parent) / name

@@ -7,8 +7,8 @@ from pathlib import Path
 import shutil
 import subprocess
 import tarfile
-import tempfile
 
+import host_work
 from image import file_sha, require, valid_name
 import original_media as media
 
@@ -69,8 +69,7 @@ def restore(installer, folder, bsdtar):
     require(not folder.exists() and not folder.is_symlink(), 'output must be a fresh directory')
     media.verify(installer, media.MEDIA['sdk'])
     folder.mkdir(mode=0o700, parents=True, exist_ok=False)
-    with tempfile.TemporaryDirectory(dir=folder) as tmp:
-        work = Path(tmp)
+    with host_work.session(folder) as work:
         component, archive = work/'sdk.7z', work/'sysroot.tar.gz'
         media.extract_slice(installer, component, lock['component'])
         with archive.open('xb') as out:

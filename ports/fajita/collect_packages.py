@@ -4,8 +4,8 @@ import argparse
 import json
 import os
 from pathlib import Path
-import tempfile
 
+import host_work
 from image import require, sha, valid_name
 
 
@@ -36,8 +36,8 @@ def collect(packages, source, folder):
     require(not folder.exists() and not folder.is_symlink(), 'output must be a fresh directory')
     rows = list(sources(packages))
     folder.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=folder.parent) as tmp:
-        prepared = Path(tmp)/'cache'
+    with host_work.session(folder.parent) as tmp:
+        prepared = tmp/'cache'
         prepared.mkdir(mode=0o700)
         for name, origin, digest in rows:
             found = locate(source, origin, name)

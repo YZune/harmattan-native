@@ -10,11 +10,12 @@ import plistlib
 import shutil
 import subprocess
 import sys
-import tempfile
 
 MAC = Path(__file__).resolve().parent
 PORT = MAC.parent
 sys.path.insert(0, str(PORT))
+import host_work
+import host_resources
 import paired_boot
 import rom
 import verify
@@ -31,6 +32,8 @@ def main():
     args = parser.parse_args()
     os.umask(0o077)
     require(platform.system() == 'Darwin' and sys.version_info >= (3, 12), 'use macOS and Python 3.12+')
+    host_work.durable(args.out, args.build, args.resident, args.fastboot)
+    host_resources.check_space(args.out, 1)
     build = args.build.resolve(strict=True)
     meta = verify.check_build(build, check_shader=True)
     paired_boot.require_release(meta, 'Mac companion packaging')
@@ -61,7 +64,7 @@ def main():
     snapshot = resources/'ports/fajita'
     (snapshot/'mac').mkdir(parents=True)
     for path in [*PORT.glob('*.py'), PORT/'inputs.json', PORT/'xorg.conf', PORT/'session.conf',
-                 PORT/'power.context', MAC/'session.py']:
+                 PORT/'power.context', MAC/'session.py', MAC/'transcode.py']:
         shutil.copyfile(path, snapshot/path.relative_to(PORT))
     for name in ('LICENSE', 'NOTICE'):
         shutil.copyfile(PORT.parents[1]/name, resources/name)
@@ -84,13 +87,16 @@ def main():
     if Path('/Applications/Xcode.app').exists():
         env.setdefault('DEVELOPER_DIR', '/Applications/Xcode.app/Contents/Developer')
     sources = sorted(p for p in MAC.glob('*.swift') if p.name != 'Icon.swift')
-    subprocess.run(['xcrun', 'swiftc', '-swift-version', '6', '-O', '-target',
-                    platform.machine()+'-apple-macos14', *sources, '-o', binaries/'Companion'], env=env, check=True)
-    with tempfile.TemporaryDirectory(dir=out) as temp:
-        icons = Path(temp)/'Companion.iconset'
+    with host_work.session(out) as work:
+        env.update(host_work.environment(work))
+        env['CLANG_MODULE_CACHE_PATH'] = str(work/'modules')
+        env['SWIFT_MODULECACHE_PATH'] = str(work/'modules')
+        host_work.checked(['xcrun', 'swiftc', '-swift-version', '6', '-O', '-target',
+                           platform.machine()+'-apple-macos14', *sources, '-o', binaries/'Companion'], env=env)
+        icons = work/'Companion.iconset'
         icons.mkdir()
-        subprocess.run(['xcrun', 'swift', MAC/'Icon.swift', icons], env=env, check=True)
-        subprocess.run(['iconutil', '-c', 'icns', icons, '-o', resources/'Companion.icns'], check=True)
+        host_work.checked(['xcrun', 'swift', MAC/'Icon.swift', icons], env=env)
+        host_work.checked(['iconutil', '-c', 'icns', icons, '-o', resources/'Companion.icns'], env=env)
     subprocess.run([sys.executable, '-I', '-B', snapshot/'mac/session.py', settings, 'check'], check=True)
     subprocess.run(['codesign', '--sign', '-', app], check=True)
     subprocess.run(['codesign', '--verify', '--strict', app], check=True)

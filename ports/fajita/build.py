@@ -8,10 +8,10 @@ from pathlib import Path
 import re
 import secrets
 import stat
-import tempfile
 
 import image
 import host_resources
+import host_work
 import hardware
 import compositor
 import xserver
@@ -271,6 +271,8 @@ def assemble(args):
                 'retail UI needs its own paired offline hardware build with Calendar and keyboard')
     require(args.panel_usb or boot_a is not None, 'missing panel pairing or resident target')
     require(not args.rehearse_rom or resident_mode, 'only the resident desktop uses a rehearsal')
+    if any(getattr(args, name, None) for name in ('companion', 'install_plan', 'rescue_copy', 'standalone_a')):
+        host_work.durable(args.out)
     cache = None
     cache_dir = getattr(args, 'build_cache', None)
     if cache_dir is not None:
@@ -471,8 +473,7 @@ def assemble(args):
         tree.directory('run')
     if wcn in wcn739.POWERED:
         tree.directory('boot', 0o700)
-    with tempfile.TemporaryDirectory(dir=os.environ.get('HARMATTAN_SCRATCH') or out) as tmp:
-        scratch = Path(tmp)
+    with host_work.session(out, 'assembly') as scratch:
         kernel_path = bundle/'kernel.tar'
         kernel, dtb = packages.prepare(args.packages, lock['packages'], scratch, tree,
                                        resident_mode, desktop=retail_mode, kernel=kernel_path)
@@ -585,7 +586,9 @@ def assemble(args):
             kernel_power=False)
         if args.hardware:
             resources = hardware.desktop_resources(tree, retail.origins) if retail_mode else None
-            extra = hardware.pack(tree, out, False, args.session_seconds,
+            staged = scratch/'image'
+            staged.mkdir(mode=0o700)
+            extra = hardware.pack(tree, staged, False, args.session_seconds,
                                   rom_source=rom_source, seed=seed, retail=retail_mode,
                                   resident=resident_mode, wcn=wcn, web=web, interactive=interactive,
                                   nl80211=probe == 'wlancond',
@@ -604,7 +607,7 @@ def assemble(args):
                     extra['boot_audit'] = True
                 if data_check:
                     extra['userdata_check'] = True
-            hardware.verify(tree, out, extra, lock['hardware'], standalone=standalone,
+            hardware.verify(tree, staged, extra, lock['hardware'], standalone=standalone,
                             resources=resources, sources=retail.origins, game=retail_mode,
                             board_check=board_check)
         else:
@@ -624,6 +627,9 @@ def assemble(args):
             print('Build cache', json.dumps(cache.stats, sort_keys=True), flush=True)
         require(len(data) <= image.LIMIT, 'exceeds the RAM boot size limit')
         image.verify(data, kernel+dtb, tree)
+        if args.hardware:
+            payload = rom.NAME if 'rom' in extra else hardware.NAME
+            os.link(staged/payload, out/payload)
     report = dict(run_id=rid, usb_id=device, mode=role, keyboard=args.keyboard, service_mapper=True,
                   composite=True, shell_views=False, app_cycle=False,
                   display_cycle=not bool(args.ams641rw), display_recovery=True,

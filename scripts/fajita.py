@@ -120,7 +120,7 @@ def kernel(args, env):
     options = ['--openssl', env['OPENSSL_PREFIX']] if env.get('OPENSSL_PREFIX') else []
     run([*PYTHON, PORT/'build_linux739.py', '--inputs', args.inputs/'kernel',
          '--llvm', env['LLVM_BIN'], '--make', env['GNUMAKE'], '--out', args.work/'build',
-         '--jobs', str(args.jobs), *options], env, out/'kernel.log')
+         '--jobs', str(args.jobs), '--keep-work', *options], env, out/'kernel.log')
     run([*PYTHON, SCRIPTS/'inputs.py', 'bundle-offline', '--check', args.work/'build/bundle'],
         env, out/'verify.log')
 
@@ -146,7 +146,7 @@ def desktop(args, env, panel):
     mesa = args.mesa or args.work/'mesa'
     if not args.mesa:
         run([*PYTHON, PORT/'freedreno.py', '--inputs', inputs/'mesa', '--llvm', env['LLVM'],
-             '--out', mesa, '-j', str(args.jobs)], env, out/'mesa.log')
+             '--out', mesa, '-j', str(args.jobs), '--keep-work'], env, out/'mesa.log')
     env['FAJITA_BUILTINS'] = str(mesa/'compiler-rt'/cross.BUILTINS)
     rootfs = (args.reuse_from or args.work)/'retail/retail-rootfs.ext4'
     run([*PYTHON, PORT/'build.py', '--offline', '--linux-739', args.kernel, '--rootfs', rootfs,

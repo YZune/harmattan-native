@@ -120,7 +120,8 @@ class PublicSourceTests(unittest.TestCase):
             readme.write_bytes(b'public')
             self.assertEqual(dict(tree.selected(False)), {'README.md': b'public'})
             for name in ('artifacts', 'local', 'extracted', 'downloads', '__pycache__',
-                         '.harmattan-tmp', '.harmattan-work-example'):
+                         '.harmattan-tmp', '.harmattan-work-example', '.harmattan-images',
+                         '.harmattan-cache', '.HARMATTAN-WORK-EXAMPLE'):
                 directory = tree.ROOT / name
                 directory.mkdir()
                 with self.assertRaisesRegex(ValueError, 'private'):

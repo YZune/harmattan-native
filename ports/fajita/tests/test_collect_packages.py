@@ -25,8 +25,9 @@ def run_cli(script, *args):
 
 class CollectPackages(unittest.TestCase):
     def stage(self, root, packages, hardware):
-        root.mkdir()
-        for name in ('collect_packages.py', 'image.py'):
+        root = root/'ports/fajita'
+        root.mkdir(parents=True)
+        for name in ('collect_packages.py', 'host_work.py', 'image.py'):
             shutil.copyfile(SRC/name, root/name)
         raw = (json.dumps({'packages': packages, 'hardware': {'packages': hardware}},
                           sort_keys=True)+'\n').encode()

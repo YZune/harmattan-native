@@ -251,12 +251,12 @@ struct Library: View {
     private func upload(_ urls: [URL]) {
         Task {
             var done = 0
-            let encoder = device.config?.lame, destination = section
+            let python = device.config?.python, destination = section
             for url in urls {
                 device.activity = "\(done + 1) / \(urls.count) · \(url.lastPathComponent)"
                 do {
                     let (name, bytes) = try await Task.detached(priority: .userInitiated) {
-                        try Media.prepare(url, for: destination, lame: encoder)
+                        try Media.prepare(url, for: destination, python: python)
                     }.value
                     _ = try await device.request("put", path: path(name.precomposedStringWithCanonicalMapping), bytes: bytes)
                     done += 1

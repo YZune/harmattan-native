@@ -4,8 +4,8 @@ import argparse
 import json
 import os
 from pathlib import Path
-import tempfile
 
+import host_work
 from image import require
 import host_resources
 import original_media as media
@@ -21,8 +21,7 @@ def restore(firmware, library, folder):
     library = library.resolve(strict=True)
     require(library.is_file(), 'missing liblzo2')
     folder.mkdir(mode=0o700,parents=True,exist_ok=False)
-    with tempfile.TemporaryDirectory(dir=folder) as scratch:
-        work = Path(scratch)
+    with host_work.session(folder) as work:
         retail = work/'retail-rootfs.ext4'
         media.decompress_rootfs(firmware, retail, library, region=media.MEDIA['firmware']['rootfs_payload'])
         # Link only the verified file and never replace an existing destination.

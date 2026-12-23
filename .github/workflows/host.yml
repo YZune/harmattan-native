@@ -34,6 +34,11 @@ jobs:
           python -B -m unittest discover -s ports/fajita/tests -p 'test_fajita_cli.py' -v
           python -B -m unittest discover -s ports/fajita/tests -p 'test_host_resources.py' -v
           python -B -m unittest discover -s ports/fajita/tests -p 'test_scratch.py' -v
+          python -B -m unittest discover -s ports/fajita/tests -p 'test_acceptance.py' -v
+          python -B -m unittest discover -s ports/fajita/tests -p 'test_image_store.py' -v
+          python -B -m unittest discover -s ports/fajita/tests -p 'test_host_cleanup.py' -v
+          HARMATTAN_CACHE_MIB=32 python -B ports/fajita/acceptance.py plan --stage quick --out artifacts/check
+          python -B scripts/scratch.py check
           python -B -m unittest discover -s ports/fajita/tests -p 'test_original_media.py' -v
           python -B scripts/fajita.py plan
           python -B scripts/fajita.py tools --shaders

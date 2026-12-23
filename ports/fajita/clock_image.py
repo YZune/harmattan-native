@@ -6,6 +6,7 @@ from pathlib import Path
 import time
 
 from image import CMDLINE, MAGIC, PAGE, require, sha
+import host_work
 import linux739
 
 
@@ -37,13 +38,14 @@ def main():
     from verify import check_build
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument('build', type=Path)
-    ap.add_argument('--out', type=Path, required=True, help='new private .img file')
+    ap.add_argument('--out', type=Path, required=True, help='new .img inside an active scratch.py run')
     args = ap.parse_args()
     os.umask(0o077)
     meta = check_build(args.build)
     release = linux739.release_of(meta)
     require(release == linux739.RELEASE,
             f'retired {release} clock image entry; use a verified 7.3.9 build')
+    host_work.require_active(args.out)
     utc, digest = prepare(args.build, meta, args.out)
     print('UTC sample', utc, 'SHA-256', digest)
 

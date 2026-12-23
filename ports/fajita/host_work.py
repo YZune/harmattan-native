@@ -32,6 +32,7 @@ SAVE = {
     'debug': (),
     'batch': (),
     'image': (),
+    'assembly': (),
     'comparison': (('image', 'unmatched'),),
     'tools': tuple((name, name) for name in (
         'llvm', MAKE+'/make', MAKE+'/COPYING', MAKE+'/config.log', SHADERS+'/LICENSE.txt',
@@ -44,6 +45,9 @@ SAVE = {
                 ('mesa/install', 'mesa/install'), ('retail/retail-rootfs.ext4', 'retail/retail-rootfs.ext4'),
                 ('headers/usr', 'headers/usr')),
 }
+# Direct builders have the same retained products one directory higher.
+for key, source, prefix in (('manual-kernel', 'kernel', 'build/'), ('manual-mesa', 'desktop', 'mesa/')):
+    SAVE[key] = tuple((src, dst.removeprefix(prefix)) for src, dst in SAVE[source] if src.startswith(prefix))
 
 
 def temporary(path):
@@ -149,7 +153,7 @@ def check_disposable(work, kind):
             name = filename.casefold()
             # The Power rehearsal generates a new USB envelope here. A real
             # partition backup can never target this private staging path.
-            if kind in ('image', 'comparison') and Path(root) == work/'image' and filename == 'system_b.img':
+            if kind in ('image', 'comparison', 'assembly') and Path(root) == work/'image' and filename == 'system_b.img':
                 continue
             if name in EVIDENCE or name in PROTECTED or name.endswith('-requested'):
                 raise ValueError(f'protected material in {work.name}, move the complete run to durable '
@@ -183,6 +187,18 @@ def check(*, clean=False):
                 raise ValueError('abandoned temporary files, run python3.12 -B scripts/scratch.py clean')
             finish(work, record, kind, identity)
             print('Recovered abandoned scratch directory', record.name)
+
+
+def require_active(path):
+    """A matching name or environment variable alone is not a lease."""
+    resolved = path.resolve()
+    with registry():
+        for work, _, kind, identity, active, _ in registrations():
+            if active and kind in ('debug', 'batch') and resolved.is_relative_to(work):
+                info = private(work, directory=True)
+                if work == work.resolve() and [info.st_dev, info.st_ino] == identity:
+                    return
+    raise ValueError('write the temporary image inside an active scripts/scratch.py run directory')
 
 
 @contextmanager
@@ -274,3 +290,20 @@ def execute(command, **kwargs):
 
 def environment(work):
     return dict.fromkeys(('TMPDIR', 'TMP', 'TEMP', 'HARMATTAN_SCRATCH'), str(work))
+
+
+@contextmanager
+def compiler_tree(out, kind, *, keep):
+    """Keep the public output layout stable for direct and supervised builds."""
+    if keep:
+        yield out
+        return
+    out.mkdir(mode=0o700, parents=True)
+    with session(out, 'manual-'+kind) as work:
+        yield work/('build' if kind == 'kernel' else 'mesa')
+
+
+def checked(command, **kwargs):
+    status = execute(command, **kwargs)
+    if status:
+        raise subprocess.CalledProcessError(status, command)
