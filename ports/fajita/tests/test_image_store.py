@@ -1,0 +1,103 @@
+"""Retained images are independent of eviction and of device authorization."""
+import json
+from pathlib import Path
+import sys
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import image
+import image_store as store
+from paired_fixture import evidence_directory
+
+
+class ImageStore(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(evidence_directory()))
+        self.objects = self.root/store.DIRECTORY
+
+    def publish(self, name='first', *, power=False):
+        stage = self.root/(name+'-stage')
+        run = self.root/name
+        stage.mkdir()
+        run.mkdir(mode=0o700)
+        boot = name.encode()
+        payload = b'pack'
+        package = 'system_b.img' if power else 'hardware.gz'
+        hw = dict(sha256=image.sha(payload))
+        if power:
+            hw = dict(rom=hw | dict(source='usb'))
+        meta = dict(sha256=image.sha(boot), hardware=hw, power_check=power)
+        files = {'boot.img': boot, package: payload, 'manifest.json': json.dumps(meta).encode()}
+        for key, data in files.items():
+            (stage/key).write_bytes(data)
+            (stage/key).chmod(0o600)
+        store.publish(stage, run, self.objects, files)
+        for key in files:
+            (stage/key).unlink()
+        return run
+
+    def test_deduplicate_and_restore_missing_files_without_changing_evidence(self):
+        run = self.publish()
+        other = self.publish('second')
+        self.assertEqual(len(list(self.objects.iterdir())), 5)
+        self.assertEqual((run/'hardware.gz').stat().st_mode & 0o777, 0o400)
+        for name in ('ui-check-requested', 'profile.json', 'return.json'):
+            (run/name).write_bytes(b'keep')
+        for name in ('boot.img', 'hardware.gz', 'manifest.json'):
+            (run/name).unlink()
+        with self.assertRaisesRegex(ValueError, 'missing'):
+            store.recover(run, self.objects)
+        self.assertEqual(store.recover(run, self.objects, restore=True), 3)
+        self.assertEqual(store.recover(other, self.objects), 0)
+        self.assertEqual((run/'boot.img').read_bytes(), b'first')
+        for name in ('ui-check-requested', 'profile.json', 'return.json'):
+            self.assertEqual((run/name).read_bytes(), b'keep')
+
+    def test_read_only_fallback_and_power_envelope(self):
+        with patch.object(sys, 'platform', 'other'):
+            run = self.publish(power=True)
+        pack = run/'system_b.img'
+        self.assertTrue(pack.samefile(self.objects/image.sha(b'pack')))
+        pack.unlink()
+        self.assertEqual(store.recover(run, self.objects, restore=True), 1)
+        self.assertEqual(pack.read_bytes(), b'pack')
+
+    def test_corrupt_or_linked_object_cannot_supply_a_recovery(self):
+        run = self.publish()
+        (run/'boot.img').unlink()
+        obj = self.objects/image.sha(b'pack')
+        obj.unlink()
+        obj.write_bytes(b'bad!')
+        obj.chmod(0o400)
+        with self.assertRaisesRegex(ValueError, 'corrupt'):
+            store.recover(run, self.objects, restore=True)
+        self.assertFalse((run/'boot.img').exists())
+        obj.unlink()
+        obj.symlink_to(run/'hardware.gz')
+        with self.assertRaises(OSError):
+            store.recover(run, self.objects, restore=True)
+
+    def test_no_overwrite_on_conflict_and_no_path_from_receipt(self):
+        run = self.publish()
+        dest = run/'boot.img'
+        dest.unlink()
+        dest.write_bytes(b'different')
+        dest.chmod(0o400)
+        with self.assertRaisesRegex(ValueError, 'overwrite'):
+            store.recover(run, self.objects, restore=True)
+        self.assertEqual(dest.read_bytes(), b'different')
+        (run/store.RECEIPT).write_text(json.dumps({'../elsewhere': 'a'*64}))
+        with self.assertRaisesRegex(ValueError, 'unexpected'):
+            store.recover(run, self.objects, restore=True)
+        self.assertFalse((self.root/'elsewhere').exists())
+
+    def test_public_or_linked_store_cannot_be_used(self):
+        self.objects.mkdir(mode=0o755)
+        self.objects.chmod(0o755)
+        with self.assertRaises(ValueError):
+            self.publish()
+        self.objects.rmdir()
+        self.objects.symlink_to(self.root)
+        with self.assertRaises(ValueError):
+            self.publish('another')

@@ -182,6 +182,20 @@ The launcher checks space before taking a ticket and removes its stamped transfe
 
 To compare a named replay or Power offline, repeat the build command with `--compare-with "$RUN"` and a **new** `--out` for the comparison records. Omit `--run-id`. Match the original cache option exactly. Cached XZ has different block boundaries and comparison uses an empty private cache. Both builds must pass the original filesystem and shader checks. Matching images, payloads and manifests leave digest records only. Examine `unmatched/` for differences or interrupted comparisons. Never use a comparison copy for another boot.
 
+### Reuse images and limit cache size
+
+New named RAM replays and Power rehearsals in durable storage share `.harmattan-images` in their parent directory. Keep it with the runs and each `image-set.json`. To share across batches, use `--image-store DIR` on the same volume and `--store DIR` with the commands below. Offline copies using `--run-id` or scratch do not enter this store. SHA-256 identifies each base image, payload and manifest. The normal files stay in place as read-only clones or, without filesystem support, read-only hard links. Never edit them in place. Keep an independent backup of the store and all evidence. Removing a run alone does not release its retained objects.
+
+Use [image_store.py](image_store.py) to check the stored objects and the run. If files are missing, use `restore` in the original directory and repeat the original verification, including the capture checks. Restoration checks every digest first and refuses conflicting files. It cannot recover missing tickets, profiles or captures. It never authorizes another boot. A Power package in the store is a USB rehearsal payload. Keep real partition backups separate.
+
+```sh
+python3.12 -B "$P/image_store.py" check "$RUN"
+python3.12 -B "$P/image_store.py" restore "$RUN"
+python3.12 -B "$P/verify.py" "$RUN" --rootfs "$ROOTFS" --check-shader
+```
+
+The optional `--build-cache` uses a separate `.harmattan-cache` directory. Set `HARMATTAN_CACHE_MIB` before planning and building. The default limit is 1024 MiB per cache. Try 128 on small disks, or 0 to skip reads and writes while retaining the same XZ recipe. Before publication the writer evicts the least recently used verified objects to fit the byte budget. Oversize objects bypass storage. Older flat caches remain read-only and outside this budget. Neither the image store nor original downloads are evicted.
+
 ## Build one 7.3.9 RAM image
 
 Use the verified bundle and private inputs from the [7.3.9 build](linux739.md#reproduce-offline). Set `RUN` to a new directory for each run. Keep the private cache separate. The build selects the default 7.3.9 bundle in order from `--linux-739 DIR`, `HARMATTAN_LINUX_739` and `PACKAGES/linux-739`. The example passes it explicitly. The case selector selects the original Chinese desktop, a 150-second session and parallel XZ, and rejects conflicting replay modes. To run a group, replace `CASE=appgl` below with its case name, for example `CASE=navigation_comms` for Maps, Drive, Phone and Mail.

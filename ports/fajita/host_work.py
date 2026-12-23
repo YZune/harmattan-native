@@ -20,7 +20,8 @@ PREFIX = '.harmattan-work-'
 # Keep evidence from incomplete transfers too. A boot image on its own can
 # be an offline reproduction, and is disposable only inside a leased tree.
 EVIDENCE = frozenset(('request.json', 'return.json', 'departure.json', 'receipt.json',
-                      'frames.json', 'timeline.jsonl', 'report.txt', 'trace.bin', 'performance.txt'))
+                      'frames.json', 'timeline.jsonl', 'report.txt', 'trace.bin', 'performance.txt',
+                      'image-set.json'))
 PROTECTED = frozenset(('profile.json', 'boot.gpt', 'boot_a.img', 'system_b.img', 'digests.json',
                        'one-use.key', 'companion.key', 'desktop.json', '.harmattan-keep'))
 MAKE = 'make-4.4.1'
@@ -45,17 +46,18 @@ SAVE = {
 }
 
 
+def temporary(path):
+    # Check both spellings, including links through an existing ancestor
+    # of a capture directory that has not yet been created.
+    return any(part.casefold().startswith(PREFIX) or part.casefold() in ('.harmattan-tmp', '.harmattan-cache')
+               for candidate in (Path(path).absolute(), Path(path).resolve()) for part in candidate.parts)
+
+
 def durable(*paths):
     """Reject disposable locations before taking a ticket or talking to the phone."""
     for path in paths:
-        if path is None:
-            continue
-        # Check both spellings, including links through an existing ancestor
-        # of a capture directory that has not yet been created.
-        for candidate in (Path(path).absolute(), Path(path).resolve()):
-            if any(part.casefold().startswith(PREFIX) or part.casefold() in
-                   ('.harmattan-tmp', '.harmattan-cache') for part in candidate.parts):
-                raise ValueError('keep device builds, evidence and recovery files outside scratch and cache storage')
+        if path is not None and temporary(path):
+            raise ValueError('keep device builds, evidence and recovery files outside scratch and cache storage')
 
 
 def private(path, *, directory):

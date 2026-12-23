@@ -1,5 +1,6 @@
 """Incremental builds must still expand to precisely the current inputs."""
 import gzip
+from concurrent.futures import ThreadPoolExecutor
 import os
 from pathlib import Path
 import shutil
@@ -30,6 +31,71 @@ class TestCache(unittest.TestCase):
         self.cache.root.chmod(0o755)
         with self.assertRaises(ValueError):
             build_cache.Cache(self.cache.root)
+
+    def test_quota_reuses_recent_objects_and_bypasses_oversize_writes(self):
+        cache = build_cache.Cache(self.root/'small', limit=72)
+
+        def get(key, data=b'1234'):
+            return cache.get('compiler', key, 64, lambda: data)
+
+        get(1)
+        first, = cache.root.iterdir()
+        get(2)
+        second, = set(cache.root.iterdir())-{first}
+        for path in (first, second):
+            os.utime(path, (1, 1))
+        self.assertEqual(get(1, b'other'), b'1234')
+        get(3)
+        self.assertTrue(first.exists())
+        self.assertFalse(second.exists())
+        self.assertEqual(get(4, b'x'*50), b'x'*50)
+        self.assertEqual(sum(p.stat().st_size for p in cache.root.iterdir()), 72)
+        self.assertEqual(cache.stats['evicted'], 1)
+
+    def test_zero_budget_and_legacy_objects_are_never_evicted(self):
+        disabled = build_cache.Cache(self.root/'off', limit=0)
+        for data in (b'1', b'2'):
+            self.assertEqual(disabled.get('compiler', 1, 64, lambda: data), data)
+        self.assertFalse((self.root/'off').exists())
+        self.cache.get('compiler', 1, 64, lambda: b'prior')
+        entry, = self.cache.root.iterdir()
+        old = entry.rename(entry.parent.parent/entry.name)
+        updated = build_cache.Cache(self.root/'private', limit=1)
+        self.assertEqual(updated.get('compiler', 1, 64, self.fail), b'prior')
+        self.assertTrue(old.is_file())
+
+    def test_corruption_or_other_links_block_eviction(self):
+        self.cache.get('xz', 1, 64, lambda: b'first')
+        entry, = self.cache.root.iterdir()
+        copy = self.root/'other'
+        os.link(entry, copy)
+        with self.assertRaisesRegex(ValueError, 'unsafe'):
+            build_cache.Cache(self.root/'private', limit=1)
+        copy.unlink()
+        entry.write_bytes(b'0'*37)
+        with self.assertRaisesRegex(ValueError, 'changed'):
+            build_cache.Cache(self.root/'private', limit=1)
+        self.assertTrue(entry.exists())
+
+    def test_concurrent_writers_respect_limit_and_keep_unrelated_files(self):
+        base = self.root/'shared'
+        caches = [build_cache.Cache(base, limit=128) for _ in range(3)]
+        directory = caches[0].root
+        keep = directory/'backup'
+        keep.write_bytes(b'keep')
+        pending = directory/('.pending-compiler-'+'b'*64)
+        pending.write_bytes(b'partial')
+        pending.chmod(0o600)
+
+        def write(i):
+            data = bytes([i % 5])*32
+            self.assertEqual(caches[i % 3].get('compiler', i % 5, 32, lambda: data), data)
+
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            list(pool.map(write, range(48)))
+        self.assertFalse(pending.exists())
+        self.assertEqual(keep.read_bytes(), b'keep')
+        self.assertLessEqual(sum(p.stat().st_size for p in directory.iterdir() if p != keep), 128)
 
     def test_pack_receipt(self):
         raw = b'hardware'*800

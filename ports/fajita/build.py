@@ -281,9 +281,10 @@ def assemble(args):
                 not args.out.resolve().is_relative_to(cache_dir.resolve()),
                 'build cache requires a separate directory and a paired offline --parallel-xz desktop')
     # Each replay needs its own image and payload, even when using cached objects.
-    host_resources.check_space(args.out, 0.5, cache_dir, 1)
+    budget = host_resources.cache_mib() if cache_dir else 0
+    host_resources.check_space(args.out, 0.5, cache_dir, budget/1024)
     if cache_dir is not None:
-        cache = build_cache.Cache(cache_dir)
+        cache = build_cache.Cache(cache_dir, limit=budget << 20)
     out = args.out.resolve()
     out.mkdir(parents=True, exist_ok=False)
     rid = args.run_id or 'HT6'+secrets.token_hex(5).upper()
@@ -716,6 +717,8 @@ def main(argv=None):
     parser.add_argument('--out', type=Path, required=True, help='new private directory')
     parser.add_argument('--compare-with', type=Path, metavar='RUN',
                         help='cold rebuild one named RAM replay or Power rehearsal and retain comparison evidence')
+    parser.add_argument('--image-store', type=Path, metavar='DIR',
+                        help='private store on the same volume for new named replay and Power images')
     parser.add_argument('--build-cache', type=Path, metavar='DIR',
                         help='private incremental cache for paired offline --parallel-xz builds')
     parser.add_argument('--parallel-xz', action='store_true',
@@ -830,6 +833,8 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if args.compare_with and not (args.replay_739 or args.power_check):
         parser.error('--compare-with requires --replay-739 or --power-check')
+    if args.image_store and (args.compare_with or args.run_id or not (args.replay_739 or args.power_check)):
+        parser.error('--image-store requires a new named RAM replay or Power rehearsal')
     try:
         linux739.desktop_defaults(args)
         linux739.resolve(args)

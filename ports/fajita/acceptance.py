@@ -9,6 +9,7 @@ import sys
 
 import host_resources
 import host_work
+import image_store
 from image import file_sha, require
 
 
@@ -22,7 +23,7 @@ def plan(stage, extra=0):
     # and 128 MiB of capture/review data per retained run, plus one build.
     runs = [f'{i:02}-{name}' for i, name in enumerate(cases, 1)]
     return dict(runs=runs, extra=extra, retained_mib=320*(len(runs)+extra),
-                work_mib=512, cache_mib=0 if stage == 'power' and not extra else 1024,
+                work_mib=512, cache_mib=0 if stage == 'power' and not extra else host_resources.cache_mib(),
                 reserve_mib=1024*host_resources.RESERVE)
 
 
@@ -65,6 +66,8 @@ def build_replay(args, assemble):
     import verify
     ref = args.compare_with
     out = args.out
+    if args.image_store:
+        host_work.durable(out, args.image_store)
     names = ('boot.img', 'system_b.img' if args.power_check else 'hardware.gz', 'manifest.json')
     if ref:
         host_work.durable(ref, out)
@@ -78,7 +81,7 @@ def build_replay(args, assemble):
         cache = args.build_cache.resolve()
         require(not args.power_check and not cache.is_relative_to(out.resolve())
                 and not out.resolve().is_relative_to(cache), 'need a separate RAM replay cache')
-    host_resources.check_space(out, 0.5, args.build_cache, 1)
+    host_resources.check_space(out, 0.5, args.build_cache, host_resources.cache_mib()/1024)
     out.mkdir(mode=0o700, parents=True)
     if ref:
         record(out/'reference.json', before)
@@ -102,10 +105,13 @@ def build_replay(args, assemble):
                 (staged/name).unlink()
             staged.rmdir()
             print('Verified identical offline rebuild')
-        else:
+        elif host_work.temporary(out) or args.run_id:
             # Publish the manifest last. No incomplete set is launchable.
             for name in names:
                 os.link(staged/name, out/name, follow_symlinks=False)
+        else:
+            store = args.image_store or out.parent/image_store.DIRECTORY
+            image_store.publish(staged, out, store, names)
 
 
 def main(argv=None):

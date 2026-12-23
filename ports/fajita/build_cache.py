@@ -1,21 +1,24 @@
 """Private, content-addressed build intermediates for the paired offline desktop."""
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from dataclasses import dataclass
+import fcntl
 import gzip
 import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import stat
 import struct
 import subprocess
-import tempfile
 import threading
 import zlib
 
 import host_resources
+import host_work
 from image import file_sha, require, sha, padded
 
 BLOCK = 24 * 1024**2
@@ -81,47 +84,135 @@ def join_blocks(streams):
     return b''.join([*blocks, records, checksum(records), checksum(footer), footer, b'YZ'])
 
 
+OBJECT = re.compile(r'(compiler|hardware|xz)-([0-9a-f]{64})')
+
+
+def seal(code, data):
+    digest = hashlib.sha256(code.encode())
+    digest.update(data)
+    return digest.digest()
+
+
 class Cache:
-    def __init__(self, directory):
-        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-        info = directory.lstat()
-        require(stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid() and not info.st_mode & 0o077,
-                'build cache needs a private directory owned by this user')
-        self.root = directory.resolve()
+    def __init__(self, directory, *, limit=1 << 30):
+        require(type(limit) is int and limit >= 0, 'invalid cache budget')
+        self.limit = limit
         self.stats = Counter()
         self.lock = threading.Lock()
         self.tools = None
+        if not limit:
+            return
+        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        host_work.private(directory, directory=True)
+        self.legacy = directory.resolve()
+        # The pre-quota layout stays read-only. Never evict old builds,
+        # downloads, captures, or arbitrary objects in the caller's directory.
+        self.root = self.legacy/'.harmattan-cache'
+        self.root.mkdir(mode=0o700, exist_ok=True)
+        self.identity = host_work.private(self.root, directory=True)
+        with self.writer():
+            self.trim(0)
 
-    def get(self, kind, key, limit, produce):
-        require(kind in ('compiler', 'hardware', 'xz'), 'unknown cache type')
-        code = sha(json.dumps(['fajita-cache-1', kind, key], sort_keys=True).encode())
-        path = self.root/(kind+'-'+code)
+    @contextmanager
+    def writer(self):
+        fd = os.open(self.root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            require(os.path.samestat(self.identity, os.fstat(fd)), 'replaced cache directory')
+            yield
+        finally:
+            os.close(fd)
+
+    def trim(self, incoming):
+        # Readers hold an open fd, so unlinking an old object cannot truncate
+        # an in-flight hit. Only this writer can be publishing a pending file.
+        candidates = []
+        total = incoming
+        for path in self.root.iterdir():
+            pending = path.name.startswith('.pending-')
+            match = OBJECT.fullmatch(path.name.removeprefix('.pending-'))
+            if not match:
+                continue
+            info = path.lstat()
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+                continue
+            if pending:
+                if info.st_nlink == 1 or (info.st_nlink == 2 and
+                        os.path.samestat(info, (self.root/match[0]).lstat())):
+                    path.unlink()
+                continue
+            total += info.st_size
+            candidates.append((info.st_mtime_ns, path, info, match[2]))
+        for _, path, info, code in sorted(candidates):
+            if total <= self.limit:
+                break
             fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-        except FileNotFoundError:
-            data = produce()
-            require(0 < len(data) <= limit, 'oversized '+kind+' cache entry')
-            # Publish an entire object or nothing. A concurrent builder may
-            # have published the same key while we ran the compiler.
-            with tempfile.NamedTemporaryFile(dir=self.root) as tmp:
-                tmp.write(hashlib.sha256(code.encode()+data).digest())
-                tmp.write(data)
-                tmp.flush()
-                try:
-                    os.link(tmp.name, path)
-                except FileExistsError:
-                    pass
-            outcome = 'miss'
-        else:
-            with os.fdopen(fd, 'rb') as f:
+            with os.fdopen(fd, 'rb') as stream:
+                current = os.fstat(fd)
+                require(os.path.samestat(info, current) and current.st_nlink == 1 and
+                        current.st_size == info.st_size > 32, 'unsafe cache eviction')
+                expected = stream.read(32)
+                digest = hashlib.sha256(code.encode())
+                for block in iter(lambda: stream.read(1 << 20), b''):
+                    digest.update(block)
+                require(expected == digest.digest() and os.path.samestat(current, path.lstat()),
+                        'changed cache entry, refusing eviction')
+                path.unlink()
+                total -= info.st_size
+                self.stats['evicted'] += 1
+        require(total <= self.limit, 'cannot meet cache budget')
+
+    def publish(self, name, code, data):
+        size = len(data)+32
+        if size > self.limit:
+            return
+        with self.writer():
+            path = self.root/name
+            if path.exists() or path.is_symlink():
+                return
+            self.trim(size)
+            pending = self.root/('.pending-'+name)
+            fd = os.open(pending, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+            try:
+                with os.fdopen(fd, 'wb') as stream:
+                    stream.write(seal(code, data))
+                    stream.write(data)
+                os.link(pending, path)
+            finally:
+                pending.unlink()
+
+    def read(self, name, code, kind, limit):
+        if not self.limit:
+            return None
+        for parent in (self.root, self.legacy):
+            try:
+                fd = os.open(parent/name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            except FileNotFoundError:
+                continue
+            with os.fdopen(fd, 'rb') as stream:
                 info = os.fstat(fd)
                 require(stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid() and
                         not info.st_mode & 0o077 and 32 < info.st_size <= limit+32,
                         'invalid '+kind+' cache entry')
-                digest = f.read(32)
-                data = f.read(limit+1)
-            require(len(data) == info.st_size-32 and hashlib.sha256(code.encode()+data).digest() == digest,
-                    'corrupt '+kind+' cache entry')
+                digest = stream.read(32)
+                data = stream.read(limit+1)
+                require(len(data) == info.st_size-32 and seal(code, data) == digest,
+                        'corrupt '+kind+' cache entry')
+                if parent == self.root and info.st_nlink == 1:
+                    os.utime(fd)
+                return data
+
+    def get(self, kind, key, limit, produce):
+        require(kind in ('compiler', 'hardware', 'xz'), 'unknown cache type')
+        code = sha(json.dumps(['fajita-cache-1', kind, key], sort_keys=True).encode())
+        name = kind+'-'+code
+        data = self.read(name, code, kind, limit)
+        if data is None:
+            data = produce()
+            require(0 < len(data) <= limit, 'oversized '+kind+' cache entry')
+            self.publish(name, code, data)
+            outcome = 'miss'
+        else:
             outcome = 'hit'
         with self.lock:
             self.stats[kind+'_'+outcome] += 1

@@ -4,7 +4,10 @@
 /artifacts/
 /local/
 /.harmattan-tmp/
-/.harmattan-work-*/
+.harmattan-work-*/
+.harmattan-images/
+.harmattan-cache/
+image-set.json
 *.apk
 *.deb
 *.bin

@@ -182,6 +182,20 @@ python3.12 -B scripts/scratch.py check
 
 离线比对具名回放或 Power 时，重复原构建命令，增加 `--compare-with "$RUN"`，将 `--out` 改为**全新**的比对记录目录。省略 `--run-id`。保持原有缓存选项，缓存模式会改变 XZ 分块，比对时会使用独立空缓存。两份构建都必须通过原始文件系统和着色器检查。镜像、负载和清单全部一致时只留下摘要记录。比对不一致或中途停止时，检查 `unmatched/`。不要用比对副本再次启动。
 
+### 复用镜像并限制缓存容量
+
+新建的持久化具名 RAM 回放和 Power 演练共享父目录下的 `.harmattan-images`。将它和各轮目录及其 `image-set.json` 一起保留。跨批共享时，用 `--image-store DIR` 指定同一卷上的目录，并在下方命令中加上 `--store DIR`。使用 `--run-id` 或临时目录生成的离线副本不入库。基础镜像、负载和清单按 SHA-256 去重。原位置保留只读克隆，文件系统不支持时使用只读硬链接。不要原地修改，另行备份对象库和所有证据。单独移除运行目录不会释放已留存的对象。
+
+用 [image_store.py](image_store.py) 核对对象和运行目录。文件缺失时在原目录执行 `restore`，随后重新执行原有验证，包括采集检查。恢复前会核对所有摘要，遇到已有文件冲突就停止。它无法补回票据、配置或采集，也不授权再次启动。库中的 Power 包只供 USB 演练。真实分区备份应独立保存。
+
+```sh
+python3.12 -B "$P/image_store.py" check "$RUN"
+python3.12 -B "$P/image_store.py" restore "$RUN"
+python3.12 -B "$P/verify.py" "$RUN" --rootfs "$ROOTFS" --check-shader
+```
+
+可选的 `--build-cache` 使用独立的 `.harmattan-cache` 目录。规划和构建前设置 `HARMATTAN_CACHE_MIB`。每个缓存默认上限为 1024 MiB。小磁盘可以设为 128，设为 0 则不读写缓存并保留相同的 XZ 分块。写入前按最近使用时间淘汰已校验的旧对象，使总字节数保持在预算内。单个对象过大时跳过存储。旧版平铺缓存只读，不计入该预算。镜像库和原始下载不参与淘汰。
+
 ## 构建一份 7.3.9 RAM 镜像
 
 使用 [7.3.9 构建说明](linux739.zh-CN.md#离线复现)中已核验的内核包和私有输入。每轮将 `RUN` 设为新目录，私有缓存放在独立目录。构建按 `--linux-739 DIR`、`HARMATTAN_LINUX_739`、`PACKAGES/linux-739` 的顺序选择默认的 7.3.9 内核包，下例显式指定。按场景构建会使用原版中文桌面、150 秒会话和并行 XZ，并拒绝冲突的回放参数。以下以 AppGL 专项为例。运行合并专项时，将下文的 `CASE=appgl` 改为对应场景名，例如 `CASE=navigation_comms` 可依次检查地图、驾驶、电话和邮件。

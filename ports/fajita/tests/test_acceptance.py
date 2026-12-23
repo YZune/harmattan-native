@@ -33,6 +33,14 @@ class Acceptance(unittest.TestCase):
             self.assertEqual(len(jobs.plan(stage)['runs']), expected)
             self.assertEqual(jobs.plan(stage, 3)['retained_mib'], (expected+3)*320)
 
+    def test_low_resource_cache_budget_is_also_used_in_the_plan(self):
+        for value in (0, 32, 1024):
+            with patch.dict('os.environ', HARMATTAN_CACHE_MIB=str(value)):
+                self.assertEqual(jobs.plan('quick')['cache_mib'], value)
+                self.assertEqual(jobs.plan('power')['cache_mib'], 0)
+        with patch.dict('os.environ', HARMATTAN_CACHE_MIB='-1'), self.assertRaises(ValueError):
+            jobs.plan('full')
+
     def test_no_partial_start_on_low_space_or_existing_output(self):
         self.free.free = 6 << 30
         with patch.object(host_work, 'execute') as command:
@@ -82,7 +90,7 @@ with host_work.session(root, 'batch') as batch:
         self.assertEqual(list(self.root.iterdir()), [self.root/'ui-check-requested'])
 
     def replay(self, *, power=False):
-        return argparse.Namespace(out=self.out, rootfs=self.root/'original', panel_usb='paired',
+        return argparse.Namespace(out=self.out, rootfs=self.root/'original', panel_usb='paired', image_store=None,
                                   compare_with=None, replay_739=None if power else 'appgl',
                                   power_check=power, run_id=None, build_cache=None)
 
