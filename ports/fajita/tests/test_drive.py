@@ -222,7 +222,7 @@ class DriveTests(unittest.TestCase):
              patch.object(probes.ui.launcher, 'check_runtime',
                           return_value=dict(launches=list(probes.CASES['drive_clean'][3]))), \
              patch.object(probes.ui.device_mode, 'check_keys', lambda *a: None), \
-             patch.object(probes.desk, 'check_render', lambda *a: None), \
+             patch.object(probes.desk, 'check_render', autospec=True, return_value=None), \
              patch.object(probes.drive, 'check_account', lambda *a: None):
             result = probes.check_session(SimpleNamespace(), text, meta)
             self.assertEqual(result['drive'], dict(drive=41, reopened=52, account=True))

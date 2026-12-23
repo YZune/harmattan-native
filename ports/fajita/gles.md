@@ -203,7 +203,7 @@ Only the private EGLImage test pair restarts. It runs the current worker, the re
 
 ### Separate Power rehearsal
 
-Power uses the [USB system package rehearsal](resident.md#evidence-before-installation) in addition to the 22 named replays. For a fresh 7.3.9 RAM build, keep the same kernel and inputs, omit `--replay-739 "$CASE"` and `--build-cache "$D/build-cache"`, and add `--chinese --parallel-xz --session-seconds 150 --resident --rehearse-rom --power-check`. The package comes from USB and stays in RAM. Include its digest in the private profile.
+Power uses the [USB system package rehearsal](resident.md#evidence-before-installation) in addition to the 22 named replays. For a fresh 7.3.9 RAM build, keep the same kernel and inputs, omit `--replay-739 "$CASE"` and `--build-cache "$D/build-cache"`, and add `--offline --chinese --parallel-xz --session-seconds 150 --resident --rehearse-rom --power-check`. The package comes from USB and stays in RAM. Include its digest in the private profile.
 
 Verify the image and check the phone separately before the one-use request. Check the full capture after the paired return. The three previews never execute a power command. Power runs in resident rehearsal mode, so [the builder](build.py) leaves `UI_TRACE` off. Expect no `trace.bin` for this run. Check the menu previews, locked hold and shutdown sequence in the Power capture.
 

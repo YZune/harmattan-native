@@ -13,7 +13,7 @@ The only resident target is a verified `boot_a` candidate with a fixed, read-onl
 For the two-file plan, prepare the function and directories from the [hardware instructions](hardware.md). The builds below run offline. Use fresh paths for every build, rehearsal and capacity record.
 
 ```sh
-fajita_hardware_build --mcompositor "$D/mesa/install/usr" --out "$D/survey" --panel-usb "$PANEL_USB_ID" --storage-survey --boot-audit
+fajita_hardware_build --offline --mcompositor "$D/mesa/install/usr" --out "$D/survey" --panel-usb "$PANEL_USB_ID" --storage-survey --boot-audit
 python3 -B "$P/verify.py" "$D/survey" --check-shader --rootfs "$D/retail/retail-rootfs.ext4"
 ```
 
@@ -30,12 +30,12 @@ python3 -B "$P/paired_boot.py" "$D/survey" --profile "$SURVEY_PROFILE" \
 
 ## Candidate and rehearsal
 
-The example below targets a first installation. For an [upgrade](resident.md#system-resources-and-upgrades) select the other location with `--system-bank` on the standalone candidate only. Use the same duration and features for both builds. The [radio hold](hardware.md) blocks Wi-Fi candidates, pairing and ROM comparison with the pinned kernel. Keep `SEED` and both run IDs locally for reproduction in fresh directories.
+The example below targets a first installation. For an [upgrade](resident.md#system-resources-and-upgrades) select the other location with `--system-bank` on the standalone candidate only. Use the same duration and features for both builds. This example uses the offline 7.3.9 bundle throughout. The [WLAN candidate](hardware.md#resident-wi-fi) requires its own matching kernel, survey and rehearsal. Never reuse offline installation evidence for it. Keep `SEED` and both run IDs locally for reproduction in fresh directories.
 
 ```sh
 SEED="$(date -u +%s)"
-fajita_hardware_build --mcompositor "$D/mesa/install/usr" --resident --out "$D/candidate" --standalone-a "$SEED" --session-seconds 180
-fajita_hardware_build --mcompositor "$D/mesa/install/usr" --resident --out "$D/rehearsal" --panel-usb "$PANEL_USB_ID" --rehearse-rom --session-seconds 180
+fajita_hardware_build --offline --mcompositor "$D/mesa/install/usr" --resident --out "$D/candidate" --standalone-a "$SEED" --session-seconds 180
+fajita_hardware_build --offline --mcompositor "$D/mesa/install/usr" --resident --out "$D/rehearsal" --panel-usb "$PANEL_USB_ID" --rehearse-rom --session-seconds 180
 python3 -B "$P/verify.py" "$D/candidate" --check-shader --rootfs "$D/retail/retail-rootfs.ext4" &&
 python3 -B "$P/verify.py" "$D/rehearsal" --check-shader --rootfs "$D/retail/retail-rootfs.ext4" &&
 cmp "$D/candidate/system_b.img" "$D/rehearsal/system_b.img"

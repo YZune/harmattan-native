@@ -8,7 +8,7 @@ Three earlier RAM sessions entered **Qualcomm CrashDump Mode** after modem start
 
 [Pairing](paired_boot.py), [payload transfer](receiver.py) and the [ROM checker](check_rom.py) still reject ordinary Wi-Fi images with the affected kernel and older passive scan images. The former [manual WLAN driver check](#manual-wlan-driver-check), [single passive scan](#single-passive-scan) and [manual hotspot connection](#manual-hotspot-connection) procedures are retired and cannot be used for current builds. The radio hold remains in force. A different session length, run ID or payload wrapper cannot clear the hold. Do not run previous copies of the tools or images to work around it.
 
-The [offline ICD2 diagnostic](services.md#offline-connectivity-service) checks the original connection manager with the modem, IPA and WCN3990 disabled. Its results cannot authorize radio use. The installed desktop stays offline.
+The [offline ICD2 diagnostic](services.md#offline-connectivity-service) checks the original connection manager with the modem, IPA and WCN3990 disabled. Its results cannot authorize radio use. The desktop installed on 22 December was built offline.
 
 ## Resident Wi-Fi
 
@@ -20,7 +20,7 @@ USB ROM and Power rehearsals cannot issue the permit. The resident package, serv
 
 ## Daily RAM Wi-Fi
 
-A plain paired `--mcompositor` desktop with `--hardware` and `--panel-usb` defaults to a 600 s interactive Wi-Fi session. Use `--session-seconds` for 300–1800 s or build with `--offline` and the offline bundle to exclude both MSS and WLAN. Shorter sessions, replays, probes, performance runs, special display, sound and feedback tests, the Mac companion, storage and resident images stay offline. Explicit radio diagnostics retain their own rules.
+A plain paired `--mcompositor` desktop with `--hardware` and `--panel-usb` defaults to a 600 s interactive Wi-Fi session. Use `--session-seconds` for 300–1800 s or build with `--offline` and the offline bundle to exclude both MSS and WLAN. Shorter sessions, replays, probes, performance runs, special display, sound and feedback tests, temporary Mac companion builds and storage tools stay offline. [Resident builds](#resident-wi-fi) have their own defaults. Explicit radio diagnostics retain their own rules.
 
 Use the [separate radio bundle](linux739.md#separate-739-radio-bundle), the [hardware build function](#build-and-verify) and a new output directory. The modem may register with a cellular network. A crash can require manual recovery. Keep USB connected and stop on failure.
 

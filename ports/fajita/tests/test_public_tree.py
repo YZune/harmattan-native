@@ -55,6 +55,16 @@ class IndexTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'size'):
             dict(tree.selected(True))
 
+    def test_root_guides_require_pairs_and_exact_paths(self):
+        for title in ('LEGAL', 'STATUS'):
+            for suffix in ('.md', '.zh-CN.md'):
+                self.assertTrue(tree.allowed(title + suffix))
+            self.assertFalse(tree.allowed(title + '.txt'))
+            self.assertFalse(tree.allowed('local/' + title + '.md'))
+            self.assertIn('missing translation: ' + title + '.zh-CN.md',
+                          tree.check({title + '.md': b''}))
+        self.assertFalse(tree.allowed('personal.md'))
+
     def test_reject_missing_id_wrong_stage_and_symlinks(self):
         for mode, stage, message in [('100644', '0', 'object'), ('100644', '1', 'stage'),
                                      ('120000', '0', 'mode')]:

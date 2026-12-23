@@ -23,7 +23,7 @@ From the repository root, prepare original inputs, the verified 7.3.9 kernel bun
 umask 077
 P=ports/fajita
 B="$D/companion"
-fajita_hardware_build --mcompositor "$D/mesa/install/usr" --out "$B" \
+fajita_hardware_build --offline --mcompositor "$D/mesa/install/usr" --out "$B" \
   --panel-usb "$PANEL_USB_ID" --session-seconds 1800 --companion
 python3.12 -B "$P/verify.py" "$B" --rootfs "$D/retail/retail-rootfs.ext4" --check-shader
 ```
@@ -45,7 +45,7 @@ Prepare a separate [RAM rehearsal and candidate](../rom.md). Start with the rehe
 ```sh
 TRIAL="$D/companion-rehearsal"
 CANDIDATE="$D/companion-candidate"
-fajita_hardware_build --mcompositor "$D/mesa/install/usr" --out "$TRIAL" \
+fajita_hardware_build --offline --mcompositor "$D/mesa/install/usr" --out "$TRIAL" \
   --resident --rehearse-rom --panel-usb "$PANEL_USB_ID" --session-seconds 150 --companion
 python3.12 -B "$P/verify.py" "$TRIAL" --rootfs "$D/retail/retail-rootfs.ext4" --check-shader
 ```
@@ -56,7 +56,7 @@ Use the same duration for the candidate. Only the rehearsal has a timeout. The e
 
 ```sh
 SEED="$(date +%s)"
-fajita_hardware_build --mcompositor "$D/mesa/install/usr" --out "$CANDIDATE" \
+fajita_hardware_build --offline --mcompositor "$D/mesa/install/usr" --out "$CANDIDATE" \
   --resident --standalone-a "$SEED" --session-seconds 150 --companion --companion-pair "$TRIAL"
 python3.12 -B "$P/verify.py" "$CANDIDATE" --rootfs "$D/retail/retail-rootfs.ext4" --check-shader
 python3.14 -B "$P/mac/make_app.py" "$B" --resident "$CANDIDATE" --fastboot "$FASTBOOT" \

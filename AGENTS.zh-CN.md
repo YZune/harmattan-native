@@ -25,5 +25,5 @@
 
 - 新构建、常规启动和 Mac 助手打包只用[锁定的 Linux 7.3.9 内核包](ports/fajita/linux739.zh-CN.md)。改动设备树、内核配置、模块或固件时，执行[离线板级核对](ports/fajita/hardware.zh-CN.md#离线板级核对)。
 - 任务需要真机时，直接按[配对流程](ports/fajita/README.zh-CN.md#真机边界)做只读检查、RAM 临时启动、诊断和复测，无需逐步或逐次向用户申请授权。
-- 保留机型、配对身份、镜像、电量、双槽状态检查，以及相应预检、一次性请求和手机端确认。[无线限制](ports/fajita/hardware.zh-CN.md)继续生效。基带、WLAN 和 USB 网络试验均已退役。设备状态异常时停止，保留记录，不自动重试。
+- 保留机型、配对身份、镜像、电量、双槽状态检查，以及相应预检、一次性请求和手机端确认。[无线限制](ports/fajita/hardware.zh-CN.md)继续生效。旧版基带、WLAN 和 USB 网络试验继续停用。常规回归和演练构建加 `--offline`。[日常 RAM](ports/fajita/hardware.zh-CN.md#日常-ram-联网) 和[常驻版](ports/fajita/hardware.zh-CN.md#常驻版联网)的 WLAN 路径各有单独要求。设备状态异常时停止，保留记录，不自动重试。
 - 换用其他手机，或刷写、擦除、切槽、标记启动成功等持久化操作，须有用户明确要求。常驻升级或恢复须按[常驻指南](ports/fajita/resident.zh-CN.md#安装前的证据)核对证据并执行。

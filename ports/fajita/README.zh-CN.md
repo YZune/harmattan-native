@@ -4,7 +4,7 @@
 
 默认构建用于在 **OnePlus 6T（fajita）** 上临时启动。手机从 RAM 运行适配 SDM845 的 64 位 Linux 内核，直接执行诺基亚 N9 固件中的 32 位 ARM 程序。安装在手机里的系统无需参与。构建、启动和验证均不运行 QEMU。
 
-[硬件指南](hardware.zh-CN.md)介绍独立的 6T 硬件诊断、Adreno 缩放和显示、扬声器及新增配对字段。配对 6T 的[日常 RAM 桌面](hardware.zh-CN.md#日常-ram-联网)默认走[原版 WLAN 连接路径](services.zh-CN.md#原版-wlan-连接路径)。纯离线构建请加 `--offline`。只有这套桌面和[独立锁定的 RAM 分阶段诊断](hardware.zh-CN.md#配对的-739-无线诊断)可使用 MSS、IPA 或 WCN3990，均不提供 ROM 安装功能。USB 网络和麦克风实验仍禁用。[公网 HTTPS 和浏览器检查](hardware.zh-CN.md#公网检查)需另行启用。指南保留无线禁令、预检、一次性回执和历史记录。包括[被动扫描测试](hardware.zh-CN.md#被动扫描测试失败)在内，已有三次会话在启动基带后进入 Qualcomm CrashDump Mode。常驻打包流程见[常驻桌面](resident.zh-CN.md)。
+[硬件指南](hardware.zh-CN.md)介绍独立的 6T 硬件诊断、Adreno 缩放和显示、扬声器及新增配对字段。配对 6T 的[日常 RAM 桌面](hardware.zh-CN.md#日常-ram-联网)默认走[原版 WLAN 连接路径](services.zh-CN.md#原版-wlan-连接路径)。纯离线构建请加 `--offline`。这套桌面和[独立锁定的 RAM 分阶段诊断](hardware.zh-CN.md#配对的-739-无线诊断)均不提供 ROM 安装功能。新[常驻构建](hardware.zh-CN.md#常驻版联网)默认包含 WLAN，开机时 Wi-Fi 关闭。选择内核包前请核对[已验证的配置](../../STATUS.zh-CN.md)。USB 网络和麦克风实验仍禁用。[公网 HTTPS 和浏览器检查](hardware.zh-CN.md#公网检查)需另行启用。指南保留无线禁令、预检、一次性回执和历史记录。包括[被动扫描测试](hardware.zh-CN.md#被动扫描测试失败)在内，已有三次会话在启动基带后进入 Qualcomm CrashDump Mode。常驻打包流程见[常驻桌面](resident.zh-CN.md)。
 
 [常驻桌面](resident.zh-CN.md)使用当前的 A 启动链。电源菜单只能从桌面的「电源管理」图标打开。长按实体键不会调出这个菜单。设备专用安装器和 RAM 启动器分开，临时验证不改变已安装的旧版本。
 

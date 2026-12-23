@@ -13,7 +13,7 @@
 先按[增强版指南](hardware.zh-CN.md)准备构建函数和目录。以下构建步骤离线执行。每次构建、演练和容量记录均使用新路径。
 
 ```sh
-fajita_hardware_build --mcompositor "$D/mesa/install/usr" --out "$D/survey" --panel-usb "$PANEL_USB_ID" --storage-survey --boot-audit
+fajita_hardware_build --offline --mcompositor "$D/mesa/install/usr" --out "$D/survey" --panel-usb "$PANEL_USB_ID" --storage-survey --boot-audit
 python3 -B "$P/verify.py" "$D/survey" --check-shader --rootfs "$D/retail/retail-rootfs.ext4"
 ```
 
@@ -30,12 +30,12 @@ python3 -B "$P/paired_boot.py" "$D/survey" --profile "$SURVEY_PROFILE" \
 
 ## 候选版与演练版
 
-下例用于首次安装。[升级](resident.zh-CN.md#系统资源与升级)时，仅在独立候选版命令上加 `--system-bank` 并指定另一处。两个构建使用相同时限和功能。由于[无线故障](hardware.zh-CN.md)，当前锁定内核不允许构建含 Wi-Fi 的独立候选版，配对和 ROM 核对也会拒绝联网包。记录 `SEED` 和各自的运行编号，便于在新目录复现。
+下例用于首次安装。[升级](resident.zh-CN.md#系统资源与升级)时，仅在独立候选版命令上加 `--system-bank` 并指定另一处。两个构建使用相同时限和功能。下例全程使用 7.3.9 离线内核包。[联网候选版](hardware.zh-CN.md#常驻版联网)必须使用对应的内核、勘测和演练记录，不可套用离线版安装证据。记录 `SEED` 和各自的运行编号，便于在新目录复现。
 
 ```sh
 SEED="$(date -u +%s)"
-fajita_hardware_build --mcompositor "$D/mesa/install/usr" --resident --out "$D/candidate" --standalone-a "$SEED" --session-seconds 180
-fajita_hardware_build --mcompositor "$D/mesa/install/usr" --resident --out "$D/rehearsal" --panel-usb "$PANEL_USB_ID" --rehearse-rom --session-seconds 180
+fajita_hardware_build --offline --mcompositor "$D/mesa/install/usr" --resident --out "$D/candidate" --standalone-a "$SEED" --session-seconds 180
+fajita_hardware_build --offline --mcompositor "$D/mesa/install/usr" --resident --out "$D/rehearsal" --panel-usb "$PANEL_USB_ID" --rehearse-rom --session-seconds 180
 python3 -B "$P/verify.py" "$D/candidate" --check-shader --rootfs "$D/retail/retail-rootfs.ext4" &&
 python3 -B "$P/verify.py" "$D/rehearsal" --check-shader --rootfs "$D/retail/retail-rootfs.ext4" &&
 cmp "$D/candidate/system_b.img" "$D/rehearsal/system_b.img"

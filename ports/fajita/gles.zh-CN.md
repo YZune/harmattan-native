@@ -203,7 +203,7 @@ python3.12 -B "$P/paired_boot.py" "$RUN" --profile "$PROFILE" --fastboot "$FASTB
 
 ### 单独演练 Power
 
-22 轮命名回放之外，Power 单独使用 [USB 系统包演练](resident.zh-CN.md#安装前的证据)。构建新的 7.3.9 RAM 镜像时沿用同一内核和输入，去掉 `--replay-739 "$CASE"` 和 `--build-cache "$D/build-cache"`，加入 `--chinese --parallel-xz --session-seconds 150 --resident --rehearse-rom --power-check`。系统包经 USB 传入，只在 RAM 中使用。私有配对配置还要锁定该包的摘要。
+22 轮命名回放之外，Power 单独使用 [USB 系统包演练](resident.zh-CN.md#安装前的证据)。构建新的 7.3.9 RAM 镜像时沿用同一内核和输入，去掉 `--replay-739 "$CASE"` 和 `--build-cache "$D/build-cache"`，加入 `--offline --chinese --parallel-xz --session-seconds 150 --resident --rehearse-rom --power-check`。系统包经 USB 传入，只在 RAM 中使用。私有配对配置还要锁定该包的摘要。
 
 先核验镜像并单独检查手机，再发出一次性启动请求。确认配对手机返回后，完整核验采集记录。三个预览都不会执行电源操作。Power 使用常驻演练模式，[构建器](build.py)在此模式下关闭 `UI_TRACE`，本轮不会生成 `trace.bin`。按 Power 采集记录核对菜单预览、锁屏长按和关机流程。
 

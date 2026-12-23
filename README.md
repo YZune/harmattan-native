@@ -1,6 +1,6 @@
 # Harmattan Native
 
-[简体中文](README.zh-CN.md) · [OnePlus 6T build and controls](ports/fajita/README.md) · [Original media](docs/guest-inputs.md) · [Notices](NOTICE)
+[简体中文](README.zh-CN.md) · [OnePlus 6T build and controls](ports/fajita/README.md) · [Original media](docs/guest-inputs.md) · [Status](STATUS.md) · [Sharing source](LEGAL.md) · [Notices](NOTICE)
 
 Run selected Nokia N9 PR1.3 applications on the **OnePlus 6T (fajita)**. An SDM845 Linux kernel runs the original 32-bit ARM binaries through its compatibility support. A small display and input bridge connects the 480 × 854 desktop to the phone. The repository builds independently of QEMU.
 
@@ -14,7 +14,7 @@ The same [desktop in a resident installation](ports/fajita/resident.md) starts f
 
 Optional [hardware monitoring](ports/fajita/desktop.md#hardware-performance-monitoring) records per-core CPU load, display bridge GPU time, memory and battery readings. Use `--performance` on the offline desktop or `--threads` to include process and thread CPU usage and scheduler delays. Export interactive charts, CSV and JSON after verification.
 
-Settings and application databases remain in RAM. Calls, camera and system suspend remain unavailable. A temporary boot can still fail or affect boot metadata. Read the [device precautions](ports/fajita/README.md) before using a handset. The [daily paired RAM desktop](ports/fajita/hardware.md#daily-ram-wi-fi) defaults to Wi-Fi. Use `--offline` to omit the modem and WLAN. Replays, Mac companion and resident builds stay offline. The old WLAN, scan, modem and USB-network modes remain retired. Keep the historical preflights, confirmations, receipts and CrashDump observations as records. Three RAM sessions entered Qualcomm CrashDump Mode after modem startup. The [third incident](ports/fajita/hardware.md#failed-passive-scan) followed WLAN module loading. The [driver test](ports/fajita/hardware.md#manual-wlan-driver-check), [single passive scan](ports/fajita/hardware.md#single-passive-scan), [manual hotspot check](ports/fajita/hardware.md#manual-hotspot-connection) and host-tested USB Ethernet experiment are historical only.
+Settings and application databases remain in RAM. Calls, camera and system suspend remain unavailable. A temporary boot can still fail or affect boot metadata. Read the [device precautions](ports/fajita/README.md) before using a handset. The [daily paired RAM desktop](ports/fajita/hardware.md#daily-ram-wi-fi) defaults to Wi-Fi. Use `--offline` to omit the modem and WLAN. Named replays and temporary Mac companion builds stay offline. New [resident builds](ports/fajita/hardware.md#resident-wi-fi) include WLAN with the switch off at startup. The 22 December installation is offline. The old WLAN, scan, modem and USB-network modes remain retired. Keep the historical preflights, confirmations, receipts and CrashDump observations as records. Three RAM sessions entered Qualcomm CrashDump Mode after modem startup. The [third incident](ports/fajita/hardware.md#failed-passive-scan) followed WLAN module loading. The [driver test](ports/fajita/hardware.md#manual-wlan-driver-check), [single passive scan](ports/fajita/hardware.md#single-passive-scan), [manual hotspot check](ports/fajita/hardware.md#manual-hotspot-connection) and host-tested USB Ethernet experiment are historical only.
 
 ## Check the source offline
 
