@@ -1,10 +1,20 @@
 # Harmattan Native
 
+**让诺基亚 N9 的原版 MeeGo 体验在现代智能手机上重生。**
+
 [English](README.md) · [用 Agent 快速开始](#用-agent-快速开始) · [观看一加 6T 真机演示](https://www.youtube.com/watch?v=WKJW_6FgFAU) · [支持情况](STATUS.zh-CN.md) · [开发记录](CHANGELOG.zh-CN.md) · [参与贡献](CONTRIBUTING.zh-CN.md)
 
-在**一加 6T（fajita）**上使用诺基亚 N9 原版 MeeGo Harmattan PR1.3 桌面，横滑切换应用列表、多任务和事件视图。Linux 7.3.9 在骁龙 845 上直接执行 32 位 ARM 应用，原版 `mcompositor` 和诺基亚 Swipe 负责手势与窗口过渡。
+Harmattan Native 是一个开源移植项目，让原版 MeeGo 1.2 Harmattan 桌面（PR1.3）在 **一加 6T（fajita）** 上原生运行。左右滑动即可切换应用列表、多任务和事件视图。手势与窗口过渡由 N9 原版的 `mcompositor` 和诺基亚 Swipe 负责。Linux 7.3.9 在骁龙 845 上直接执行 32 位 ARM 应用。
 
 **开发者预览。** 通话、相机拍摄和系统休眠尚未适配。视频展示较早的构建，各版本的实测范围见[验证记录](STATUS.zh-CN.md)。
+
+## 项目愿景
+
+我们希望，即使手边没有 N9，大家也能亲自使用和研究 MeeGo Harmattan。我们通过适配驱动和系统接口，让原版桌面和应用在新手机上继续运行。界面布局、触发手势所需的滑动距离和窗口动画的节奏，都以 N9 的原版体验为准。
+
+欢迎和我们一起测试工具、梳理原版服务的工作方式，或研究如何适配其他设备。许多[可认领的任务](ROADMAP.zh-CN.md)无需真机就能开始。
+
+未来，我们也可能在独立项目中尝试开发一款延续 Harmattan 设计理念的新系统。
 
 ## 用 Agent 快速开始
 

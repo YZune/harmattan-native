@@ -1,10 +1,20 @@
 # Harmattan Native
 
+**Bringing the Nokia N9's original MeeGo experience to modern smartphones.**
+
 [简体中文](README.zh-CN.md) · [Quick start with an agent](#quick-start-with-an-agent) · [Watch the OnePlus 6T demo](https://www.youtube.com/watch?v=WKJW_6FgFAU) · [What works](STATUS.md) · [Development history](CHANGELOG.md) · [Contribute](CONTRIBUTING.md)
 
-Swipe between Home, running apps and events on a **OnePlus 6T (fajita)** using the Nokia N9's original MeeGo Harmattan PR1.3 desktop. Linux 7.3.9 runs the 32-bit ARM applications directly on the Snapdragon 845. The original `mcompositor` and Nokia Swipe handle gestures and transitions.
+This open-source port runs the original MeeGo 1.2 Harmattan desktop (PR1.3) natively on the **OnePlus 6T (fajita)**. Swipe between the app launcher, open apps and events. The N9's own `mcompositor` and Nokia Swipe handle gestures and transitions. Linux 7.3.9 runs the 32-bit ARM applications directly on the Snapdragon 845.
 
 **Developer preview.** Calls, camera capture and system suspend remain unavailable. The video shows an earlier build. See the [test record](STATUS.md) for the scope of each result.
+
+## Project vision
+
+We want people to be able to use and study MeeGo Harmattan even without an N9. We adapt drivers and system interfaces to keep the original desktop and apps running on newer phones. Our aim is to preserve the N9's look and feel, down to the distance it takes to trigger a swipe and the timing of each window animation.
+
+You can help by testing the tools, tracing how the original services work or researching support for other devices. Many [open tasks](ROADMAP.md) don't require a phone.
+
+We might one day start a separate project to develop a new mobile operating system inspired by Harmattan's design.
 
 ## Quick start with an agent
 
