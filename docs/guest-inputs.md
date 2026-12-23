@@ -35,3 +35,30 @@ python3.12 -B scripts/inputs.py hardware --check "$HW_SOURCE"
 | `bundle-offline`, `bundle-daily`, `bundle-diagnostic` | Only the selected kernel build's `bundle` directory. The [WLAN variants](../ports/fajita/wcn739.py) have distinct archive hashes. Use `--wcn-739 --wcn-settings` for daily RAM and resident WLAN builds. The `--wcn-739` flag alone builds the separate diagnostic bundle. |
 
 The inventory checks files by digest. The builders still check package structure and contents, and [verify.py](../ports/fajita/verify.py) checks the final image.
+
+## Prepare inputs by profile
+
+The `.apk` files here are Linux packages from Alpine and postmarketOS. The builder reads selected libraries, headers, firmware and utilities directly from verified archives. It never invokes a package manager or executes install scripts. The N9 applications come from the local PR1.3 filesystem. Kernel builds and public source tests need no APKs.
+
+| Profile | Base | Hardware | Intended use |
+| --- | ---: | ---: | --- |
+| `kernel` | 0 | 0 | SDM845 sources and the host ELF header on macOS |
+| `offline` | 43 | 52 | Offline desktop and ordinary RAM replays |
+| `wlancond` | 43 | 53 | Offline replay with the regulatory database |
+| `daily` | 43 | 56 | Daily Wi-Fi desktop |
+| `resident` | 43 | 57 | Resident Wi-Fi image including XZ support |
+
+All desktop profiles also prepare Mesa, Xorg and the two Debian decoder archives. These counts cover only the base and hardware directories. A digest shared by multiple roles occupies one cache entry. The full `inputs.py` inventory and `collect_packages.py` still support existing mirrors with all 44 base and 73 hardware packages.
+
+```sh
+umask 077
+mkdir -p extracted
+D="$(mktemp -d "$PWD/extracted/inputs.XXXXXXXX")"
+python3.12 -B scripts/dependencies.py offline
+python3.12 -B scripts/dependencies.py offline --cache "$D/cache" --out "$D/inputs"
+python3.12 -B scripts/dependencies.py offline --check "$D/inputs"
+```
+
+Set the local directories in the [build guide](build-from-scratch.md) or add `--fetch` to the command with `--out`. That flag allows HTTPS downloads of missing public archives only, including the selected device firmware packages. It never requests N9 media, SDK installers, pairing data or identifiers. Review the [sharing rules](../LEGAL.md). Reuse the private `--cache` path and choose a fresh `--out` path for each run. The helper checks local files first, then cached bytes, then downloads. A checksum mismatch stops the run. If an upstream version is unavailable, supply the exact archive locally. Keep all pins unchanged.
+
+The resulting directory contains `kernel/` and, for desktop profiles, `packages/`, `hw-cache/`, `mesa/` and `xorg/`. Preparing a profile never starts a device session.

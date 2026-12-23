@@ -35,3 +35,30 @@ python3.12 -B scripts/inputs.py hardware --check "$HW_SOURCE"
 | `bundle-offline`、`bundle-daily`、`bundle-diagnostic` | 只需核对所选内核构建的 `bundle` 目录。[无线版本](../ports/fajita/wcn739.py)的归档摘要各不相同。日常 RAM 和常驻联网版用 `--wcn-739 --wcn-settings`，只用 `--wcn-739` 会生成独立的诊断包。 |
 
 清单按文件摘要核对。构建器仍会检查包结构和内容，最终镜像需经 [verify.py](../ports/fajita/verify.py) 验证。
+
+## 按构建模式准备输入
+
+这里的 `.apk` 是 Alpine 和 postmarketOS 的 Linux 软件包。构建器校验归档后，直接读取所需的库、头文件、固件和工具，不调用包管理器，也不执行安装脚本。N9 应用从本地 PR1.3 文件系统提取。内核构建和公开源码测试无需任何 APK。
+
+| 模式 | 基础包 | 硬件包 | 用途 |
+| --- | ---: | ---: | --- |
+| `kernel` | 0 | 0 | SDM845 源码，macOS 另需主机 ELF 头文件 |
+| `offline` | 43 | 52 | 离线桌面和常规 RAM 回放 |
+| `wlancond` | 43 | 53 | 需要无线监管数据库的离线回放 |
+| `daily` | 43 | 56 | 日常 Wi-Fi 桌面 |
+| `resident` | 43 | 57 | 含 XZ 支持的常驻 Wi-Fi 镜像 |
+
+所有桌面模式还会准备 Mesa、Xorg 和两个 Debian 解码器归档。表中数量只统计基础包和硬件包目录。同一摘要用于多个位置时只占一个缓存条目。`inputs.py` 的完整清单和 `collect_packages.py` 继续支持包含 44 个基础包和 73 个硬件包的已有镜像。
+
+```sh
+umask 077
+mkdir -p extracted
+D="$(mktemp -d "$PWD/extracted/inputs.XXXXXXXX")"
+python3.12 -B scripts/dependencies.py offline
+python3.12 -B scripts/dependencies.py offline --cache "$D/cache" --out "$D/inputs"
+python3.12 -B scripts/dependencies.py offline --check "$D/inputs"
+```
+
+按[构建指南](build-from-scratch.zh-CN.md)设置本地目录，或给带 `--out` 的命令添加 `--fetch`。该选项只允许通过 HTTPS 下载缺失的公开归档，包括所选机型固件包。它不会请求 N9 介质、SDK 安装包、配对信息或设备标识。请遵守[共享规则](../LEGAL.zh-CN.md)。复用私有 `--cache` 路径，每次选择全新的 `--out` 目录。准备器依次检查本地文件、缓存，最后才尝试下载。摘要不符时立即停止。上游版本下架时，请从本地提供完全一致的归档，保持所有锁不变。
+
+输出目录包含 `kernel/`，桌面模式另有 `packages/`、`hw-cache/`、`mesa/` 和 `xorg/`。准备输入不会启动设备会话。

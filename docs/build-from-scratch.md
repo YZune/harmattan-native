@@ -45,25 +45,24 @@ python3.12 -B scripts/inputs.py bundle-offline --check "$D/k739/bundle"
 
 ## 3. Locate the desktop inputs
 
-Use `python3.12 -B scripts/inputs.py` for the full filename and digest list. Obtain the locked versions, keeping private inputs out of shared CI. A newer package with the same name can contain different files.
+List the required public inputs, URLs and SHA-256 values with `python3.12 -B scripts/dependencies.py offline`. Reuse the directories below if available. With only your own media, [prepare the selected profile](guest-inputs.md#prepare-inputs-by-profile) by explicitly fetching missing public files.
 
 | Directory | What to put there |
 | --- | --- |
 | `GUEST_INPUTS` | [N9 firmware and Qt SDK installer](guest-inputs.md) that you are entitled to use. |
-| `APK_SOURCE`, `HW_SOURCE` | 44 base and 73 hardware APKs from [Alpine](https://dl-cdn.alpinelinux.org/alpine/) and [postmarketOS](https://mirror.postmarketos.org/postmarketos/v25.12/aarch64/). Use a local mirror, flat files or a verified cache. Both variables can point to the same mirror. |
+| `APK_SOURCE`, `HW_SOURCE` | 43 base and 52 hardware packages from [Alpine](https://dl-cdn.alpinelinux.org/alpine/) and [postmarketOS](https://mirror.postmarketos.org/postmarketos/v25.12/aarch64/). Use a local mirror, flat files or a verified cache. |
 | `DECODER_INPUTS` | The two original [Debian armel packages](../ports/fajita/retail-ui.md#building-and-checking). |
 | `MESA_INPUTS` | [Mesa 25.2.7](https://archive.mesa3d.org/mesa-25.2.7.tar.xz) plus the 15 `mesa` APKs including `compiler-rt-21.1.2-r0.apk` from the [Alpine v3.23 main AArch64 index](https://dl-cdn.alpinelinux.org/alpine/v3.23/main/aarch64/). |
-| `DUMMY_INPUTS` | [Xorg 1.9.5](https://www.x.org/releases/individual/xserver/xorg-server-1.9.5.tar.bz2), [dummy 0.3.4](https://www.x.org/releases/individual/driver/xf86-video-dummy-0.3.4.tar.bz2) and the three headers below. |
+| `DUMMY_INPUTS` | [Xorg 1.9.5](https://xorg.freedesktop.org/archive/individual/xserver/xorg-server-1.9.5.tar.bz2), [dummy 0.3.4](https://xorg.freedesktop.org/archive/individual/driver/xf86-video-dummy-0.3.4.tar.bz2) and the three headers below. |
 
-From that same Alpine directory take `usr/include/pciaccess.h` from `libpciaccess-dev-0.18.1-r1.apk` and `pixman.h` and `pixman-version.h` from `usr/include/pixman-1/` in `pixman-dev-0.46.4-r0.apk`. Place the three files alongside the archives, without their subdirectories.
+Reuse the three headers when available. Otherwise the helper extracts and verifies them individually from Mesa’s `libpciaccess-dev-0.18.1-r1.apk` and `pixman-dev-0.46.4-r0.apk` in `DUMMY_INPUTS`. The default is offline. To allow downloads, add `--fetch` only to the preparation command below.
 
 ```sh
 python3.12 -B scripts/inputs.py guest --check "$GUEST_INPUTS"
-python3.12 -B scripts/inputs.py base --check "$APK_SOURCE"
-python3.12 -B scripts/inputs.py hardware --check "$HW_SOURCE"
-python3.12 -B scripts/inputs.py decoder --check "$DECODER_INPUTS"
-python3.12 -B scripts/inputs.py mesa --check "$MESA_INPUTS"
-python3.12 -B scripts/inputs.py xorg --check "$DUMMY_INPUTS"
+export APK_SOURCE HW_SOURCE DECODER_INPUTS MESA_INPUTS DUMMY_INPUTS
+python3.12 -B scripts/dependencies.py offline --cache "$D/cache" --out "$D/inputs"
+python3.12 -B scripts/dependencies.py offline --check "$D/inputs"
+export MESA_INPUTS="$D/inputs/mesa" DUMMY_INPUTS="$D/inputs/xorg"
 ```
 
 ## 4. Prepare compilers and extract the original files
@@ -78,11 +77,6 @@ export HARMATTAN_ARMEL_CLANG="$LLVM/bin/clang"
 export PATH="$LLVM_BIN:$PATH"
 export LZO_LIBRARY
 python3.12 -B scripts/doctor.py desktop
-python3.12 -B "$P/collect_packages.py" --source "$APK_SOURCE" --out "$D/packages"
-python3.12 -B "$P/collect_packages.py" --hardware --source "$HW_SOURCE" --out "$D/hw-cache"
-cp "$DECODER_INPUTS/gstreamer0.10-plugins-bad_0.10.23-7.1+deb7u2_armel.deb" \
-   "$DECODER_INPUTS/libxvidcore4_1.3.2-9_armel.deb" "$D/hw-cache/"
-python3.12 -B scripts/inputs.py decoder --check "$D/hw-cache"
 python3.12 -B "$P/rootfs.py" --lzo-library "$LZO_LIBRARY" --out "$D/retail" \
   --firmware "$GUEST_INPUTS/DFL61_HARMATTAN_40.2012.21-3_PR_LEGACY_001-OEM1-958_ARM.bin"
 python3.12 -B "$P/sdk_headers.py" --out "$D/headers" \
@@ -99,8 +93,8 @@ Set `PANEL_USB_ID` privately, following the [6T instructions](../ports/fajita/RE
 python3.12 -B "$P/freedreno.py" --inputs "$MESA_INPUTS" --llvm "$LLVM" --out "$D/mesa"
 export FAJITA_BUILTINS="$D/mesa/compiler-rt/libclang_rt.builtins-aarch64.a"
 python3.12 -B "$P/build.py" --offline --linux-739 "$D/k739/bundle" \
-  --rootfs "$D/retail/retail-rootfs.ext4" --packages "$D/packages" \
-  --hardware "$D/hw-cache" --power-context "$D/headers" --touch-context "$D/headers" \
+  --rootfs "$D/retail/retail-rootfs.ext4" --packages "$D/inputs/packages" \
+  --hardware "$D/inputs/hw-cache" --power-context "$D/headers" --touch-context "$D/headers" \
   --xorg-inputs "$DUMMY_INPUTS" --mcompositor "$D/mesa/install/usr" \
   --keyboard --system-ui --chinese --panel-usb "$PANEL_USB_ID" \
   --session-seconds 180 --out "$D/interactive"

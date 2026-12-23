@@ -45,25 +45,24 @@ python3.12 -B scripts/inputs.py bundle-offline --check "$D/k739/bundle"
 
 ## 3. 准备桌面输入
 
-用 `python3.12 -B scripts/inputs.py` 查看完整文件名和摘要列表。按锁定版本准备，私有输入不进入共享 CI。新版同名包中的文件可能已有变化。
+先用 `python3.12 -B scripts/dependencies.py offline` 列出本例所需的公开输入、原始链接和 SHA-256。若已有下列目录，可以直接复用。也可只准备自备介质，按[分模式清单](guest-inputs.zh-CN.md#按构建模式准备输入)显式下载缺失的公开文件。
 
 | 目录 | 所需文件 |
 | --- | --- |
 | `GUEST_INPUTS` | 有权使用的 [N9 固件与 Qt SDK 安装包](guest-inputs.zh-CN.md)。 |
-| `APK_SOURCE`、`HW_SOURCE` | [Alpine](https://dl-cdn.alpinelinux.org/alpine/) 和 [postmarketOS](https://mirror.postmarketos.org/postmarketos/v25.12/aarch64/) 的 44 个基础 APK、73 个硬件 APK。可使用本地镜像、扁平目录或已核验缓存。两个变量可以指向同一镜像。 |
+| `APK_SOURCE`, `HW_SOURCE` | [Alpine](https://dl-cdn.alpinelinux.org/alpine/) 和 [postmarketOS](https://mirror.postmarketos.org/postmarketos/v25.12/aarch64/) 的 43 个基础包和 52 个硬件包。支持本地镜像、平铺目录或已核验缓存。 |
 | `DECODER_INPUTS` | 两个原始 [Debian armel 软件包](../ports/fajita/retail-ui.zh-CN.md#构建和检查)。 |
 | `MESA_INPUTS` | [Mesa 25.2.7](https://archive.mesa3d.org/mesa-25.2.7.tar.xz) 和 [Alpine v3.23 main AArch64 目录](https://dl-cdn.alpinelinux.org/alpine/v3.23/main/aarch64/)中的 15 个 `mesa` 组 APK（含 `compiler-rt-21.1.2-r0.apk`）。 |
-| `DUMMY_INPUTS` | [Xorg 1.9.5](https://www.x.org/releases/individual/xserver/xorg-server-1.9.5.tar.bz2)、[dummy 0.3.4](https://www.x.org/releases/individual/driver/xf86-video-dummy-0.3.4.tar.bz2) 和下述三个头文件。 |
+| `DUMMY_INPUTS` | [Xorg 1.9.5](https://xorg.freedesktop.org/archive/individual/xserver/xorg-server-1.9.5.tar.bz2)、[dummy 0.3.4](https://xorg.freedesktop.org/archive/individual/driver/xf86-video-dummy-0.3.4.tar.bz2) 和下述三个头文件。 |
 
-在同一 Alpine 目录下，从 `libpciaccess-dev-0.18.1-r1.apk` 取出 `usr/include/pciaccess.h`，从 `pixman-dev-0.46.4-r0.apk` 的 `usr/include/pixman-1/` 取出 `pixman.h` 和 `pixman-version.h`。将三个头文件直接放在源码包旁，不保留子目录。
+已有的三个头文件可以直接复用。若无，准备器从 Mesa 依赖 `libpciaccess-dev-0.18.1-r1.apk` 和 `DUMMY_INPUTS` 内的 `pixman-dev-0.46.4-r0.apk` 中提取并逐个校验。默认离线。需要联网时，只给下面的准备命令添加 `--fetch`。
 
 ```sh
 python3.12 -B scripts/inputs.py guest --check "$GUEST_INPUTS"
-python3.12 -B scripts/inputs.py base --check "$APK_SOURCE"
-python3.12 -B scripts/inputs.py hardware --check "$HW_SOURCE"
-python3.12 -B scripts/inputs.py decoder --check "$DECODER_INPUTS"
-python3.12 -B scripts/inputs.py mesa --check "$MESA_INPUTS"
-python3.12 -B scripts/inputs.py xorg --check "$DUMMY_INPUTS"
+export APK_SOURCE HW_SOURCE DECODER_INPUTS MESA_INPUTS DUMMY_INPUTS
+python3.12 -B scripts/dependencies.py offline --cache "$D/cache" --out "$D/inputs"
+python3.12 -B scripts/dependencies.py offline --check "$D/inputs"
+export MESA_INPUTS="$D/inputs/mesa" DUMMY_INPUTS="$D/inputs/xorg"
 ```
 
 ## 4. 准备编译器并提取原始文件
@@ -78,11 +77,6 @@ export HARMATTAN_ARMEL_CLANG="$LLVM/bin/clang"
 export PATH="$LLVM_BIN:$PATH"
 export LZO_LIBRARY
 python3.12 -B scripts/doctor.py desktop
-python3.12 -B "$P/collect_packages.py" --source "$APK_SOURCE" --out "$D/packages"
-python3.12 -B "$P/collect_packages.py" --hardware --source "$HW_SOURCE" --out "$D/hw-cache"
-cp "$DECODER_INPUTS/gstreamer0.10-plugins-bad_0.10.23-7.1+deb7u2_armel.deb" \
-   "$DECODER_INPUTS/libxvidcore4_1.3.2-9_armel.deb" "$D/hw-cache/"
-python3.12 -B scripts/inputs.py decoder --check "$D/hw-cache"
 python3.12 -B "$P/rootfs.py" --lzo-library "$LZO_LIBRARY" --out "$D/retail" \
   --firmware "$GUEST_INPUTS/DFL61_HARMATTAN_40.2012.21-3_PR_LEGACY_001-OEM1-958_ARM.bin"
 python3.12 -B "$P/sdk_headers.py" --out "$D/headers" \
@@ -99,8 +93,8 @@ python3.12 -B "$P/sdk_headers.py" --out "$D/headers" \
 python3.12 -B "$P/freedreno.py" --inputs "$MESA_INPUTS" --llvm "$LLVM" --out "$D/mesa"
 export FAJITA_BUILTINS="$D/mesa/compiler-rt/libclang_rt.builtins-aarch64.a"
 python3.12 -B "$P/build.py" --offline --linux-739 "$D/k739/bundle" \
-  --rootfs "$D/retail/retail-rootfs.ext4" --packages "$D/packages" \
-  --hardware "$D/hw-cache" --power-context "$D/headers" --touch-context "$D/headers" \
+  --rootfs "$D/retail/retail-rootfs.ext4" --packages "$D/inputs/packages" \
+  --hardware "$D/inputs/hw-cache" --power-context "$D/headers" --touch-context "$D/headers" \
   --xorg-inputs "$DUMMY_INPUTS" --mcompositor "$D/mesa/install/usr" \
   --keyboard --system-ui --chinese --panel-usb "$PANEL_USB_ID" \
   --session-seconds 180 --out "$D/interactive"
