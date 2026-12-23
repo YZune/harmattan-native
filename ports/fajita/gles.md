@@ -180,7 +180,7 @@ The driver runs once. Read `$HARMATTAN_BATCH/plan.json`, put each new `RUN`, pro
 
 The launcher checks space before taking a ticket and removes its stamped transfer copy after dispatch. Batch exit removes the temporary cache and scratch files even on failure. After a hard kill, the next managed command recovers abandoned work. Keep every run with its receipts and payload, including failed runs. Follow the [cleanup rules](../../docs/development.md#clean-up-after-debugging).
 
-To compare a named replay or Power offline, repeat the build command with `--compare-with "$RUN"` and a **new** `--out` for the comparison records. Omit `--run-id`. Match the original cache option exactly. Cached XZ has different block boundaries and comparison uses an empty private cache. Both builds must pass the original filesystem and shader checks. Matching images, payloads and manifests leave digest records only. Examine `unmatched/` for differences or interrupted comparisons. Never use a comparison copy for another boot.
+To compare a named replay or Power offline, repeat the build command with `--compare-with "$RUN"` and a **new** `--out` for the comparison records. Omit `--run-id`. Match the original cache option exactly. Cached XZ has different block boundaries. Comparisons retain that recipe with zero cache I/O and reserve no cache space in the image builder. Both builds must pass the original filesystem and shader checks. Matching images, payloads and manifests leave digest records only. Examine `unmatched/` for differences or interrupted comparisons. Never use a comparison copy for another boot.
 
 ### Reuse images and limit cache size
 
@@ -194,7 +194,7 @@ python3.12 -B "$P/image_store.py" restore "$RUN"
 python3.12 -B "$P/verify.py" "$RUN" --rootfs "$ROOTFS" --check-shader
 ```
 
-The optional `--build-cache` uses a separate `.harmattan-cache` directory. Set `HARMATTAN_CACHE_MIB` before planning and building. The default limit is 1024 MiB per cache. Try 128 on small disks, or 0 to skip reads and writes while retaining the same XZ recipe. Before publication the writer evicts the least recently used verified objects to fit the byte budget. Oversize objects bypass storage. Older flat caches remain read-only and outside this budget. Neither the image store nor original downloads are evicted.
+The optional `--build-cache` uses a separate `.harmattan-cache` directory. Set `HARMATTAN_CACHE_MIB` before planning and building. The default limit is 1024 MiB per cache. Try 128 on small disks, or 0 to skip reads and writes while retaining the same XZ recipe. Before publication the writer evicts the least recently used verified objects to fit the byte budget. Objects over budget bypass storage. A new hardware pack larger than two thirds of the cache also bypasses storage so compiler and XZ objects can stay warm. This trades recompression for fewer evictions. The build reports these skips as `hardware_bypass` when the pack individually fits the budget. Older flat caches remain read-only and outside this budget. Neither the image store nor original downloads are evicted.
 
 ## Build one 7.3.9 RAM image
 

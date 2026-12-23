@@ -64,6 +64,28 @@ class TestCache(unittest.TestCase):
         self.assertEqual(updated.get('compiler', 1, 64, self.fail), b'prior')
         self.assertTrue(old.is_file())
 
+    def test_large_hardware_bypasses_small_cache_without_displacing_xz_or_compiler(self):
+        cache = build_cache.Cache(self.root/'tiny', limit=192)
+        for kind in ('compiler', 'xz'):
+            cache.get(kind, 1, 128, lambda: b'x'*40)
+        for _ in range(2):
+            self.assertEqual(cache.get('hardware', 2, 128, lambda: b'y'*97), b'y'*97)
+        for kind in ('compiler', 'xz'):
+            self.assertEqual(cache.get(kind, 1, 128, self.fail), b'x'*40)
+        self.assertEqual(cache.stats['hardware_bypass'], 2)
+        self.assertEqual(cache.stats['evicted'], 0)
+        cache.get('hardware', 3, 128, lambda: b'y'*96)
+        self.assertEqual(cache.get('hardware', 3, 128, self.fail), b'y'*96)
+
+    def test_streaming_hardware_check_rejects_truncation_overrun_and_extra_members(self):
+        raw = b'a'*(3 << 20) + os.urandom((1 << 20)+1)
+        wire = gzip.compress(raw, mtime=0)
+        build_cache.check_hardware(wire, raw)
+        for altered, original in ((wire[:-1], raw), (wire, raw[:-1]), (wire, raw+b'z'),
+                                  (wire+gzip.compress(b''), raw), (wire, b'b'+raw[1:])):
+            with self.assertRaisesRegex(ValueError, 'cached hardware extension changed'):
+                build_cache.check_hardware(altered, original)
+
     def test_corruption_or_other_links_block_eviction(self):
         self.cache.get('xz', 1, 64, lambda: b'first')
         entry, = self.cache.root.iterdir()

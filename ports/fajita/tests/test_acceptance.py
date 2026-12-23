@@ -122,12 +122,16 @@ with host_work.session(root, 'batch') as batch:
         marker.touch()
 
         def cold(build):
+            self.assertEqual(jobs.host_resources.cache_mib(comparison=bool(build.compare_with)), 0)
+            self.assertFalse(build.build_cache.is_relative_to(args.build_cache))
             self.assertEqual(list(build.build_cache.iterdir()), [])
             (build.build_cache/'compiled').touch()
             self.assembled(build)
 
-        with patch.object(verify, 'check_retail_build', return_value=(dict(run_id='old', usb_id='paired'), {}, 1)):
+        with patch.object(verify, 'check_retail_build', return_value=(dict(run_id='old', usb_id='paired'), {}, 1)), \
+                patch.object(jobs.host_resources, 'check_space') as space:
             jobs.build_replay(args, cold)
+        space.assert_called_once_with(args.out, 0.5, args.build_cache, 0)
         self.assertEqual(list(args.build_cache.iterdir()), [marker])
 
     def test_power_and_ram_comparisons_only_remove_identical_verified_copies(self):

@@ -17,12 +17,14 @@ REPEAT = 1
 RESERVE = 1
 
 
-def cache_mib():
+def cache_mib(*, comparison=False):
     """Keep the batch estimate and the compiler's hard limit in sync."""
     raw = os.environ.get('HARMATTAN_CACHE_MIB', '1024')
     if not raw.isascii() or not raw.isdecimal() or len(raw) > 8:
         raise ValueError('HARMATTAN_CACHE_MIB must be a nonnegative MiB count')
-    return int(raw)
+    # A cold comparison needs the original XZ recipe but can never reuse
+    # anything it publishes. Do not reserve a second cache volume for it.
+    return 0 if comparison else int(raw)
 
 
 @dataclass(frozen=True)

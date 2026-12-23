@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Plan storage for 7.3.9 replays or supervise one foreground batch driver."""
 import argparse
-from contextlib import ExitStack
 import json
 import os
 from pathlib import Path
@@ -81,19 +80,18 @@ def build_replay(args, assemble):
         cache = args.build_cache.resolve()
         require(not args.power_check and not cache.is_relative_to(out.resolve())
                 and not out.resolve().is_relative_to(cache), 'need a separate RAM replay cache')
-    host_resources.check_space(out, 0.5, args.build_cache, host_resources.cache_mib()/1024)
+    host_resources.check_space(out, 0.5, args.build_cache, host_resources.cache_mib(comparison=bool(ref))/1024)
     out.mkdir(mode=0o700, parents=True)
     if ref:
         record(out/'reference.json', before)
-    with ExitStack() as stack:
-        work = stack.enter_context(host_work.session(out, 'comparison' if ref else 'image'))
+    with host_work.session(out, 'comparison' if ref else 'image') as work:
         staged = work/'image'
         build = argparse.Namespace(**(vars(args) | dict(out=staged)))
         if ref and args.build_cache:
-            # Cached XZ uses different block boundaries. Reproduce that recipe
-            # without trusting or modifying any existing compiled object.
-            args.build_cache.mkdir(mode=0o700, parents=True, exist_ok=True)
-            build.build_cache = stack.enter_context(host_work.session(args.build_cache))
+            # Keep the XZ recipe and isolate even a misbehaving producer
+            # from the caller's cache. Assembly disables all cache I/O.
+            build.build_cache = work/'cold-cache'
+            build.build_cache.mkdir(mode=0o700)
         assemble(build)
         if ref:
             after = digests(staged, names)

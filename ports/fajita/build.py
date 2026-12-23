@@ -283,7 +283,7 @@ def assemble(args):
                 not args.out.resolve().is_relative_to(cache_dir.resolve()),
                 'build cache requires a separate directory and a paired offline --parallel-xz desktop')
     # Each replay needs its own image and payload, even when using cached objects.
-    budget = host_resources.cache_mib() if cache_dir else 0
+    budget = host_resources.cache_mib(comparison=bool(args.compare_with)) if cache_dir else 0
     host_resources.check_space(args.out, 0.5, cache_dir, budget/1024)
     if cache_dir is not None:
         cache = build_cache.Cache(cache_dir, limit=budget << 20)

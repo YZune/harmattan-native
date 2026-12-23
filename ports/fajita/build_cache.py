@@ -93,6 +93,23 @@ def seal(code, data):
     return digest.digest()
 
 
+def check_hardware(wire, raw):
+    """Check the entire gzip stream without allocating another desktop payload."""
+    stream = zlib.decompressobj(31)
+    chunk = 1 << 20
+    encoded, expected = memoryview(wire), memoryview(raw)
+    offset = 0
+    for start in range(0, len(encoded), chunk):
+        pending = encoded[start:start+chunk]
+        while pending:
+            block = stream.decompress(pending, chunk)
+            require(not stream.unused_data and block == expected[offset:offset+len(block)],
+                    'cached hardware extension changed')
+            offset += len(block)
+            pending = stream.unconsumed_tail
+    require(stream.eof and offset == len(raw), 'cached hardware extension changed')
+
+
 class Cache:
     def __init__(self, directory, *, limit=1 << 30):
         require(type(limit) is int and limit >= 0, 'invalid cache budget')
@@ -166,6 +183,12 @@ class Cache:
         size = len(data)+32
         if size > self.limit:
             return
+        # A large single-use pack can evict every compiler and XZ object
+        # and then itself be evicted by the next XZ chunk.
+        if name.startswith('hardware-') and size*3 > self.limit*2:
+            with self.lock:
+                self.stats['hardware_bypass'] += 1
+            return
         with self.writer():
             path = self.root/name
             if path.exists() or path.is_symlink():
@@ -195,8 +218,8 @@ class Cache:
                         not info.st_mode & 0o077 and 32 < info.st_size <= limit+32,
                         'invalid '+kind+' cache entry')
                 digest = stream.read(32)
-                data = stream.read(limit+1)
-                require(len(data) == info.st_size-32 and seal(code, data) == digest,
+                data = stream.read(info.st_size-32)
+                require(len(data) == info.st_size-32 and not stream.read(1) and seal(code, data) == digest,
                         'corrupt '+kind+' cache entry')
                 if parent == self.root and info.st_nlink == 1:
                     os.utime(fd)
@@ -222,9 +245,7 @@ class Cache:
         key = ['libdeflate-11', sha(raw)] if compressor else ['gzip-6', zlib.ZLIB_RUNTIME_VERSION, sha(raw)]
         wire = self.get('hardware', key, limit, lambda: compressor(raw, limit) if compressor else
                         gzip.compress(raw, compresslevel=6, mtime=0))
-        stream = zlib.decompressobj(31)
-        require(stream.decompress(wire, len(raw)+1) == raw and stream.eof and not stream.unused_data,
-                'cached hardware extension changed')
+        check_hardware(wire, raw)
         return wire
 
     def ramdisk(self, cpio, excluded):
