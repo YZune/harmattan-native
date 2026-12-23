@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import sys
 import tempfile
+from paired_fixture import evidence_directory
 import unittest
 from unittest.mock import patch
 
@@ -100,7 +101,7 @@ class Pairing(unittest.TestCase):
                                 wcn_target_check=True, wcn_interactive=True)
         del profile['ui_check']
         profile.update(wcn739='station', wifi_calibration_readonly=True, wcn_driver_sha256='7'*64)
-        with tempfile.TemporaryDirectory() as tmp, patch.object(pb.os, 'umask'), \
+        with evidence_directory() as tmp, patch.object(pb.os, 'umask'), \
                 patch.object(verify, 'check_retail_build', return_value=(meta, (), 1)) as checked, \
                 patch.object(pb, 'PairedPhone') as handset, redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
             build = Path(tmp)
@@ -174,7 +175,7 @@ class Pairing(unittest.TestCase):
         for interrupted in (False, True):
             phone = pb.PairedPhone(profile, Path(sys.executable))
             error = ValueError('missing') if interrupted else None
-            with tempfile.TemporaryDirectory() as tmp, \
+            with evidence_directory() as tmp, \
                     patch.object(phone, '_command', return_value='OKAY OKAY') as cmd, \
                     patch.object(phone, 'check', return_value=(self.device, self.state)) as checked, \
                     patch.object(phone, 'connected', side_effect=[None, None, self.device]), \
@@ -237,7 +238,7 @@ class Pairing(unittest.TestCase):
     def test_replay_one_boot_only_after_full_preflight(self):
         meta, profile = self.ram_replay()
         meta['probe'] = 'appgl'
-        with tempfile.TemporaryDirectory() as tmp, patch.object(pb.os, 'umask'), \
+        with evidence_directory() as tmp, patch.object(pb.os, 'umask'), \
                 patch.object(verify, '_inspect_image', return_value=(meta, ())) as image_check, \
                 patch.object(verify, 'compare_retail', return_value=10) as retail, \
                 patch.object(verify, 'main') as capture, patch.object(pb, 'PairedPhone') as handset, \
@@ -435,6 +436,25 @@ class Pairing(unittest.TestCase):
         with self.assertRaises(ValueError):
             pb.check_target(profile, meta | dict(mode='interactive', usb_id=None))
 
+    def test_disposable_path_stops_before_receipt_or_device_access(self):
+        meta, profile = self.ram_replay()
+        phone = pb.PairedPhone(profile, Path(sys.executable))
+        with evidence_directory() as tmp, patch.object(phone, '_command') as command:
+            base = Path(tmp)
+            (base/'boot.img').write_bytes(self.blob)
+            scratch = base/('.harmattan-work-'+'a'*32)
+            scratch.mkdir()
+            (base/'alias').symlink_to(scratch)
+            for build, out in ((base, base/'alias/status'), (scratch, base/'status'),
+                               (base, base/'.harmattan-cache/new')):
+                with self.assertRaisesRegex(ValueError, 'outside scratch'):
+                    phone.boot_once(build, meta, panel_out=out, host_mode='ui-check')
+                self.assertFalse((build/'ui-check-requested').exists())
+                self.assertFalse(out.exists())
+                with self.assertRaisesRegex(ValueError, 'outside scratch'):
+                    pb.receiver.listen(meta, build if build == scratch else out)
+            command.assert_not_called()
+
     def test_boot_command_is_scoped_and_one_shot(self):
         meta, profile = self.current_panel()
         phone = pb.PairedPhone(profile,Path(sys.executable))
@@ -451,7 +471,7 @@ class Pairing(unittest.TestCase):
             sent.append(Path(args[3]))
             self.assertIn(b' HARMATTAN_UTC=', sent[-1].read_bytes())
             return 'Sending OKAY\nBooting OKAY\n'
-        with tempfile.TemporaryDirectory() as tmp, patch.object(phone,'_command',command), \
+        with evidence_directory() as tmp, patch.object(phone,'_command',command), \
              patch.object(pb.time,'sleep',return_value=None), \
              patch.object(pb.receiver,'listen',return_value=None):
             folder = Path(tmp)
@@ -489,7 +509,7 @@ class Pairing(unittest.TestCase):
         meta, profile = self.current_panel()
         phone = pb.PairedPhone(profile, Path(sys.executable))
         messages = []
-        with tempfile.TemporaryDirectory() as tmp, patch.object(phone, '_command', return_value='OKAY OKAY') as cmd, \
+        with evidence_directory() as tmp, patch.object(phone, '_command', return_value='OKAY OKAY') as cmd, \
                 patch.object(phone, 'check', return_value=(self.device, self.state)) as checked, \
                 patch.object(phone, 'connected', side_effect=[None, self.device]), patch.object(pb.time, 'sleep'), \
                 patch.object(pb.subprocess, 'check_output', side_effect=pb.subprocess.CalledProcessError(1, 'ioreg')):
@@ -505,7 +525,7 @@ class Pairing(unittest.TestCase):
     def test_missing_status_still_checks_return_and_never_reboots_again(self):
         meta, profile = self.current_panel()
         phone = pb.PairedPhone(profile,Path(sys.executable))
-        with tempfile.TemporaryDirectory() as tmp, patch.object(phone,'_command',return_value='OKAY OKAY') as cmd, \
+        with evidence_directory() as tmp, patch.object(phone,'_command',return_value='OKAY OKAY') as cmd, \
                 patch.object(phone,'check',return_value=(self.device,self.state)) as checked, \
                 patch.object(phone,'connected',side_effect=[None,None,self.device]), \
                 patch.object(pb.time,'sleep'), patch.object(pb.receiver,'listen',side_effect=ValueError('missing')) as capture:
@@ -530,7 +550,7 @@ class Pairing(unittest.TestCase):
     def test_concurrent_launcher_stops_before_usb_access(self):
         meta, profile = self.current_panel()
         phone = pb.PairedPhone(profile,Path(sys.executable))
-        with tempfile.TemporaryDirectory() as tmp, patch.object(phone,'_command') as send:
+        with evidence_directory() as tmp, patch.object(phone,'_command') as send:
             folder = Path(tmp)
             (folder/'boot.img').write_bytes(self.blob)
             with (folder/'boot.img').open('rb') as other:
@@ -549,7 +569,7 @@ class Pairing(unittest.TestCase):
             self.assertEqual(args[2], 'getvar')
             return args[3]+': '+self.state[args[3]]+'\n'
         self.state['slot-unbootable:a'] = 'yes'
-        with tempfile.TemporaryDirectory() as tmp, patch.object(phone,'_command',command):
+        with evidence_directory() as tmp, patch.object(phone,'_command',command):
             folder = Path(tmp)/'build'
             folder.mkdir()
             (folder/'boot.img').write_bytes(self.blob)
@@ -560,7 +580,7 @@ class Pairing(unittest.TestCase):
     def test_rejection_is_not_retried(self):
         meta, profile = self.current_panel()
         phone = pb.PairedPhone(profile,Path(sys.executable))
-        with tempfile.TemporaryDirectory() as tmp, \
+        with evidence_directory() as tmp, \
              patch.object(phone,'check',return_value=(self.device,self.state)), \
              patch.object(phone,'_command',return_value='Sending OKAY\nBooting FAILED\n') as send:
             folder = Path(tmp)/'build'

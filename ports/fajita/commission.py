@@ -14,6 +14,7 @@ import re
 import struct
 
 from image import require, sha, file_sha
+import host_work
 import linux739
 import rescue
 import rom
@@ -212,6 +213,7 @@ def checked_context(path, action, flags):
     import verify
 
     paths = argparse.Namespace(**{k: Path(v).resolve(strict=True) for k, v in read_json(path).items()})
+    host_work.durable(path, *vars(paths).values())
     recovery = action in RECOVERY
     paired_boot.require_release(read_json(paths.candidate/'manifest.json'), 'maintenance', recovery=recovery)
     proposal = check_rom.compare(paths)
@@ -362,6 +364,7 @@ class Service:
 def perform(paths, source_profile, plan, folder, build, fastboot):
     import paired_boot
     import verify
+    host_work.durable(build, folder, *vars(paths).values())
     build = build.resolve(strict=True)
     meta = verify.check_build(build, check_shader=True)
     tool = meta['maintenance']
@@ -424,6 +427,7 @@ def main():
     group.add_argument('--execute-once', type=Path, metavar='TOOL', help='request exactly the selected operation')
     ap.add_argument('--fastboot', type=Path)
     args = ap.parse_args()
+    host_work.durable(args.context, args.history, args.execute_once, args.prepare)
     check_intent(args.action, bool(args.execute_once), args.trial_observed, args.desktop_observed)
     require(not args.execute_once or args.fastboot, 'missing paired fastboot tool')
     flags = args.flags if args.flags is not None else (127 if 'previous' in read_json(args.context) else 63)

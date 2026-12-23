@@ -13,6 +13,7 @@ import time
 import tty
 import zlib
 
+import host_work
 import performance
 import replay_trace
 import wcn739
@@ -386,6 +387,7 @@ def hardware_ending(report, *, info=None):
 
 def listen(manifest, out, timeout=160, *, expected_utc=None, progress=None, wire=None, host_mode=None,
            trials=None, live_key=None, companion=None, station=None):
+    host_work.durable(out)
     require((station is not None) == (host_mode == 'wcn-station') and
             (station is None or (wire is not None and wcn739.paired_stage(manifest.get('hardware') or {}) == 'station'
                                  and not any((live_key, trials, companion)))), 'unexpected station transfer')
@@ -531,6 +533,7 @@ def main():
     ap.add_argument('--out', type=Path, required=True, help='new private folder for this run')
     args = ap.parse_args()
     os.umask(0o077)
+    host_work.durable(args.build, args.out)
     meta = check_build(args.build)
     require(meta['mode'] in ('diagnostic', 'panel'), 'regular interactive images have no USB interface')
     require(not meta.get('hardware'), 'hardware builds require paired_boot.py with --panel-status')

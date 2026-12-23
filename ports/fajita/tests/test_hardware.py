@@ -4,6 +4,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+from paired_fixture import evidence_directory
 import unittest
 from unittest.mock import patch
 
@@ -441,7 +442,7 @@ class Hardware(unittest.TestCase):
 
     def test_ambiguous_interfaces_never_receive_the_payload(self):
         meta = dict(run_id='HT6111100000A', usb_id='HT6222200000B', mode='panel')
-        with tempfile.TemporaryDirectory() as tmp, patch.object(receiver.subprocess, 'check_output', return_value=''), \
+        with evidence_directory() as tmp, patch.object(receiver.subprocess, 'check_output', return_value=''), \
                 patch.object(receiver, 'ports', return_value=['port1', 'port2']), \
                 patch.object(receiver.os, 'open') as opened, self.assertRaisesRegex(ValueError, 'ambiguous USB'):
             receiver.listen(meta, Path(tmp), expected_utc=1700000000)

@@ -4,7 +4,7 @@ import io
 import json
 from pathlib import Path
 import sys
-import tempfile
+from paired_fixture import evidence_directory
 import types
 import unittest
 from unittest import mock
@@ -84,7 +84,7 @@ def tool_fixture(root, action='boot', release_case='legacy'):
 
 class RetiredCase(unittest.TestCase):
     def setUp(self):
-        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.root = Path(self.enterContext(evidence_directory()))
         self.meta, self.profile = panel_fixture()
 
     def folder(self, name):
@@ -139,7 +139,7 @@ class RetiredBoot(RetiredCase):
                     mock.patch.object(phone, '_command') as command:
                 error = RuntimeError if pattern is None else ValueError
                 with self.assertRaisesRegex(error, 'check reached' if pattern is None else pattern):
-                    phone._transfer(Path('unused'), meta, None, None, None, None, **kwargs)
+                    phone._transfer(self.root, meta, None, None, None, None, **kwargs)
                 (check.assert_called_once if pattern is None else check.assert_not_called)()
                 command.assert_not_called()
 

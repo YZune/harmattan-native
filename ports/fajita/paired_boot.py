@@ -17,6 +17,7 @@ import time
 
 import clock_image
 import hardware
+import host_work
 import layout
 import linux739
 import wcn739
@@ -173,6 +174,7 @@ class PairedPhone:
         if host_mode in ('ui-check', 'driver-desk', 'wcn-preflight'):
             receipt = build/(host_mode+'-requested')
             require(not receipt.exists(), 'this one-use image has already been requested')
+        host_work.durable(build, build/'boot.img', panel_out, receipt, driver_receipt, scan_receipt, connection_receipt)
         # Finder can open a second terminal while a run is in flight. Keep
         # an advisory lock on the pinned base, including the USB return wait.
         with (build/'boot.img').open('rb') as base:
@@ -214,6 +216,7 @@ class PairedPhone:
             recovery = plan['action'] in commission.RECOVERY
         require_release(meta, 'maintenance transfer' if service is not None else 'boot transfer',
                         recovery=recovery)
+        host_work.durable(build, panel_out)
         wire = hardware.transfer_bytes(build, extra) if extra and not (copying or service) else None
         options = {}
         require((station is not None) == (host_mode == 'wcn-station'), 'unexpected station input')
@@ -829,6 +832,8 @@ def main(argv=None):
     os.umask(0o077)
     if args.compare_gles and args.replay_739 != 'appgl':
         parser.error('--compare-gles requires --replay-739 appgl')
+    if args.boot:
+        host_work.durable(args.build, args.profile, args.panel_status, args.rootfs)
     profile = json.loads(args.profile.read_bytes())
     if (args.boot and args.host_mode is None and profile.get('wcn_interactive') is True
             and profile.get('wcn739') == 'station'):

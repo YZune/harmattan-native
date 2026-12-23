@@ -15,8 +15,8 @@ import dependencies as dep
 import cross
 import host_resources as resources
 import original_media
-import scratch
-from scratch import MAKE, SHADERS
+import host_work as scratch
+from host_work import MAKE, SHADERS
 from image import require
 
 ROOT = Path(__file__).resolve().parents[1]

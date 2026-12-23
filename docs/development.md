@@ -48,6 +48,17 @@ python3.12 -B scripts/scratch.py check
 
 Put **only disposable files** there, including temporary VM disks, duplicate offline builds and one-off caches. The entire temporary directory is removed on exit, including after a failed check or interrupt. Keep the foreground process running until all workers exit. Shut down the VM, export and verify its logs, and unmount any test volumes before returning. Do not detach processes. Write retained files directly to a separate private directory, including logs, successful and failed captures, their images and payloads, pairing data, backups and original inputs. Follow the [evidence rules](../ports/fajita/README.md#validation-levels-and-evidence-reuse).
 
+The [host session manager](../ports/fajita/host_work.py) separates four kinds of files.
+
+| Kind | Where it belongs | On exit |
+| --- | --- | --- |
+| Disposable work | A registered temporary directory | Remove it after the foreground jobs exit. |
+| Rebuildable objects | A dedicated private build cache | Reuse verified objects. A one-off cache goes in scratch. |
+| Device evidence | A fresh private run directory | Keep the base image, payload, manifest, tickets, reports and captures together even on failure. |
+| Protected inputs and recovery material | Separate durable storage | Keep originals, pairing data, keys, companion builds and partition backups out of automatic cleanup. |
+
+The paired launcher, receiver, backup and resident tools reject temporary paths, including symlinks into them. Cleanup also stops if it finds a known capture, request, key or backup marker. Put `.harmattan-keep` in a directory to block cleanup of an unrecognized format. Move the **whole run** to a private location, verify its contents, then retry cleanup. Names alone cannot identify every valuable file.
+
 The read-only `check` and the Git index check fail on abandoned registrations. After a crash or power loss, `python3.12 -B scripts/scratch.py clean` recovers registered temporary directories, innermost first. The next managed run also does this before starting. Active sessions are skipped. A changed directory, mounted volume or conflicting result stops cleanup. Inspect the failure, resolve the conflict and rerun `clean` and `check`. Never erase the private `.harmattan-tmp` register by hand. Cleanup does not search old workspaces or remove unrelated files.
 
 ## Reproduce the public checks

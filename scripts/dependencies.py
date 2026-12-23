@@ -11,7 +11,7 @@ from urllib.parse import urlsplit
 import urllib.request
 
 import inputs
-import scratch
+import host_work as scratch
 import build_dummy
 import collect_packages
 import cross

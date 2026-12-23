@@ -5,6 +5,7 @@ import re
 import subprocess
 import sys
 import tempfile
+from paired_fixture import evidence_directory
 import unittest
 from unittest.mock import patch
 
@@ -70,7 +71,7 @@ Relocation section '.rela__patchable_function_entries' at offset 0x50c0 contains
         self.assertRaises(ValueError, paired_boot.check_target, profile, meta, panel=True)
         regular = dict(meta, feedback=True)
         del regular['feedback_test']
-        with tempfile.TemporaryDirectory() as tmp:
+        with evidence_directory() as tmp:
             root = Path(tmp)
             (root/'boot.img').write_bytes(b'test')
             with patch.object(paired_boot.PairedPhone, '_transfer') as transfer:
@@ -81,7 +82,7 @@ Relocation section '.rela__patchable_function_entries' at offset 0x50c0 contains
                 self.assertFalse((root/'feedback-requested').exists())
         profile['feedback_test'] = True
         self.assertRaises(ValueError, paired_boot.check_target, profile, regular, panel=True)
-        with tempfile.TemporaryDirectory() as tmp:
+        with evidence_directory() as tmp:
             root = Path(tmp)
             (root/'boot.img').write_bytes(b'test')
             phone = paired_boot.PairedPhone(profile, Path(sys.executable))

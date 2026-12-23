@@ -13,7 +13,8 @@ from unittest.mock import patch
 
 SCRIPTS = Path(__file__).resolve().parents[3]/'scripts'
 sys.path.insert(0, str(SCRIPTS))
-import scratch
+import scratch as cli
+import host_work as scratch
 
 
 class Scratch(unittest.TestCase):
@@ -40,11 +41,11 @@ assert p.stat().st_mode & 0o077 == 0
 (p/'link').symlink_to(p.parent, target_is_directory=True)
 sys.exit(int(sys.argv[1]))
 """, str(status)]
-            self.assertEqual(scratch.main(['run', '--parent', str(self.parent), '--', *command]), status)
+            self.assertEqual(cli.main(['run', '--parent', str(self.parent), '--', *command]), status)
             self.assertEqual(list(self.parent.iterdir()), [evidence])
             self.assertEqual(evidence.read_bytes(), b'keep')
         with self.assertRaises(FileNotFoundError):
-            scratch.main(['run', '--', str(self.root/'absent')])
+            cli.main(['run', '--', str(self.root/'absent')])
         self.assertEqual(os.environ.get('TMPDIR'), before)
         scratch.check()
 
@@ -64,7 +65,8 @@ sys.exit(int(sys.argv[1]))
         result = subprocess.run(self.child + ["""
 import os, sys, pathlib
 sys.path.insert(0, sys.argv[1])
-import scratch
+import scratch as cli
+import host_work as scratch
 scratch.REGISTRY = pathlib.Path(sys.argv[2])
 with scratch.session(pathlib.Path(sys.argv[3]), sys.argv[4]) as work:
     (work/'test.img').touch()
@@ -82,6 +84,27 @@ with scratch.session(pathlib.Path(sys.argv[3]), sys.argv[4]) as work:
         with scratch.session(self.parent):
             self.assertFalse(old.exists())
         scratch.check()
+
+    def test_protected_material_blocks_both_normal_and_orphan_cleanup(self):
+        for name in ('request.json', 'return.json', 'report.txt', 'frames.json', 'profile.json',
+                     'ui-check-requested', 'boot.gpt', 'system_b.img', 'one-use.key', '.harmattan-keep'):
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, 'protected material'):
+                with scratch.session(self.parent) as work:
+                    (work/'records').mkdir()
+                    (work/'records'/name).write_bytes(b'keep')
+                    (work/'boot.img').touch()
+            with self.assertRaisesRegex(ValueError, 'protected material'):
+                scratch.check(clean=True)
+            self.assertEqual((work/'records'/name).read_bytes(), b'keep')
+            self.assertTrue((work/'boot.img').is_file())
+            (work/'records').rename(self.parent/name)
+            scratch.check(clean=True)
+            self.assertFalse(work.exists())
+
+    def test_only_registered_policies_can_create_work(self):
+        with self.assertRaises(ValueError), scratch.session(self.parent, 'unexpected'):
+            self.fail('unregistered scratch policy')
+        self.assertFalse(self.registry.exists())
 
     def test_index_gate_is_read_only_and_blocks_abandoned_work(self):
         spec = importlib.util.spec_from_file_location('public_tree', SCRIPTS/'check-public-tree.py')
@@ -196,7 +219,8 @@ with scratch.session(pathlib.Path(sys.argv[3]), sys.argv[4]) as work:
         result = subprocess.run(self.child + ["""
 import os, sys, pathlib, signal
 sys.path.insert(0, sys.argv[1])
-import scratch
+import scratch as cli
+import host_work as scratch
 scratch.REGISTRY = pathlib.Path(sys.argv[2])
 with scratch.session(pathlib.Path(sys.argv[3])) as work:
     (work/'archive').touch()
@@ -215,9 +239,10 @@ time.sleep(30)
         wrapper = self.child + ["""
 import pathlib, sys
 sys.path.insert(0, sys.argv[1])
-import scratch
+import scratch as cli
+import host_work as scratch
 scratch.REGISTRY = pathlib.Path(sys.argv[2])
-sys.exit(scratch.main(['run','--',*sys.argv[3:]]))
+sys.exit(cli.main(['run','--',*sys.argv[3:]]))
 """, str(SCRIPTS), str(self.registry), *command]
         with subprocess.Popen(wrapper, stdout=subprocess.PIPE, text=True) as process:
             line = process.stdout.readline().strip()

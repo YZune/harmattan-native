@@ -16,6 +16,7 @@ import time
 import tty
 import zlib
 
+import host_work
 import receiver
 from image import file_sha, require, sha
 from rom import BOOT_CAPACITY, CAPACITY
@@ -42,6 +43,7 @@ def private_file(path, length):
 
 
 def preflight(build, meta, profile, out):
+    host_work.durable(build, out)
     backup_attribute(profile['ab'])
     require(profile.get('rescue_copy') == meta['rescue_copy'] and
             file_sha(private_file(build/'one-use.key', 32)) == meta['rescue_copy'],
@@ -208,6 +210,7 @@ def copy_image(port, path, size):
 
 
 def listen(build, meta, out, utc, ab):
+    host_work.durable(build, out)
     key = private_file(build/'one-use.key', 32).read_bytes()
     require(sha(key) == meta['rescue_copy'], 'incorrect private rescue key')
     with connect(meta) as fd:

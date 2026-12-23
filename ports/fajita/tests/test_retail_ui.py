@@ -1,7 +1,7 @@
 """The original ARM clients run on the phone. These tests need no media or handset."""
 from pathlib import Path
 import sys
-import tempfile
+from paired_fixture import evidence_directory
 import unittest
 from xml.etree import ElementTree as ET
 from unittest.mock import patch
@@ -253,7 +253,7 @@ class RetailUI(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'unpaired UI check'):
                 paired_boot.check_target(profile, meta, panel=True)
         phone = paired_boot.PairedPhone(self.profile, Path(sys.executable))
-        with tempfile.TemporaryDirectory() as tmp, patch.object(phone, '_transfer') as transfer:
+        with evidence_directory() as tmp, patch.object(phone, '_transfer') as transfer:
             folder = Path(tmp)
             (folder/'boot.img').touch()
             with self.assertRaises(ValueError):

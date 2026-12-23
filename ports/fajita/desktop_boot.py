@@ -11,6 +11,7 @@ import tempfile
 import time
 
 import commission
+import host_work
 from commission import read_json, record
 from image import file_sha, require, sha
 import paired_boot
@@ -174,6 +175,7 @@ def previous(history, phase, profile, plan, meta):
 
 def run(paths, source, plan, history, phase, fastboot):
     import verify
+    host_work.durable(history, paths.candidate)
     meta = verify.check_build(paths.candidate, check_shader=True)
     paired_boot.require_release(meta, 'desktop trial')
     data = check_payload(paths.candidate, plan, meta)
