@@ -10,8 +10,16 @@ notice in the upstream qcom-spmi-haptics.c used to build fajita_vibra.
 
 Desktop builds use separate HexagonRPC 0.4.0 and libssc 0.3.0 inputs.
 Keep the Sensor Shell contributors' GPL-3.0-or-later notices for
-hexagonrpcd and Dylan Van Assche's AGPL-3.0-or-later notices for libssc.
-Neither library sources nor sensor firmware are included here.
+hexagonrpcd. This repository includes neither the sources for these
+projects nor the sensor firmware.
+
+Some source file headers in libssc 0.3.0 refer to AGPL-3.0-or-later.
+Dylan Van Assche confirmed that these headers were in error and that
+the intended license is GPL-3.0-or-later. Preserve the original copyright
+and license notices in the pinned sources. See the upstream clarification
+and subsequent header correction.
+https://codeberg.org/DylanVanAssche/libssc/issues/122#issuecomment-15845291
+https://codeberg.org/DylanVanAssche/libssc/commit/6b21fea693d5f9327f21face888a820c45871351
 
 The startup player and theme come from the original PR1.3 filesystem.
 The desktop uses the Xvid plugin from gst-plugins-bad 0.10 and Xvid
@@ -67,8 +75,14 @@ original files.
 各权利人保留各自作品的权利。无更具体声明的新增内容采用 GPL-2.0-or-later。
 面板和触觉适配脚本、panel-state、fajita_apds、fajita_accel 和 fajita_vibra 内核模块采用 GPL-2.0-only。
 上游文件保留原许可。构建 fajita_vibra 时保留 qcom-spmi-haptics.c 中 Caleb Connolly 的 2021 年版权声明。
-桌面使用外部 HexagonRPC 0.4.0 和 libssc 0.3.0。保留 hexagonrpcd 的 GPL-3.0-or-later
-及 libssc 的 AGPL-3.0-or-later 上游声明。仓库不含这些库的源码或传感器固件。
+
+桌面构建使用外部 HexagonRPC 0.4.0 和 libssc 0.3.0。请保留 Sensor Shell 贡献者为
+hexagonrpcd 所作的 GPL-3.0-or-later 声明。仓库不含这两个项目的源码或传感器固件。
+
+libssc 0.3.0 的部分源码文件头写有 AGPL-3.0-or-later。Dylan Van Assche 已确认
+这是误写，libssc 采用的许可为 GPL-3.0-or-later。请保留锁定版本源码中的原始版权和
+许可声明。上游说明和后续修正提交见上文的两条 Codeberg 链接。
+
 启动播放器和主题取自 PR1.3 原始文件系统。桌面从单独的 Debian armel 包读取
 gst-plugins-bad 0.10 的 Xvid 插件和 Xvid Core。请保留其上游版权和许可声明。
 仓库不含播放器、解码器二进制文件或媒体资源。
