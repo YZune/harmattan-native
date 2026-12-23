@@ -1,6 +1,6 @@
 # Harmattan Native
 
-[English](README.md) · [观看一加 6T 真机演示](https://www.youtube.com/watch?v=WKJW_6FgFAU) · [支持情况](STATUS.zh-CN.md) · [参与贡献](CONTRIBUTING.zh-CN.md)
+[English](README.md) · [观看一加 6T 真机演示](https://www.youtube.com/watch?v=WKJW_6FgFAU) · [支持情况](STATUS.zh-CN.md) · [开发记录](CHANGELOG.zh-CN.md) · [参与贡献](CONTRIBUTING.zh-CN.md)
 
 在**一加 6T（fajita）**上使用诺基亚 N9 原版 MeeGo Harmattan PR1.3 桌面，横滑切换应用列表、多任务和事件视图。Linux 7.3.9 在骁龙 845 上直接执行 32 位 ARM 应用，原版 `mcompositor` 和诺基亚 Swipe 负责手势与窗口过渡。
 
@@ -36,4 +36,4 @@ python3.12 -B scripts/check-public-tree.py
 
 ## 分享修改
 
-请先阅读[源码与分发范围](LEGAL.zh-CN.md)、[来源声明](NOTICE)和[许可证](LICENSE)。私有输入、构建物、配对数据和原始报告都留在本地。敏感问题请按[私下报告指南](SECURITY.zh-CN.md)处理。
+请遵守[社区行为准则](CODE_OF_CONDUCT.zh-CN.md)。分享前请阅读[源码与分发范围](LEGAL.zh-CN.md)、[来源声明](NOTICE)和[许可证](LICENSE)。私有输入、构建物、配对数据和原始报告都留在本地。敏感问题请按[私下报告指南](SECURITY.zh-CN.md)处理。

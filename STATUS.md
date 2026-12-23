@@ -1,6 +1,6 @@
 # OnePlus 6T support and test results
 
-[简体中文](STATUS.zh-CN.md) · [Overview](README.md) · [Validation levels](ports/fajita/README.md#validation-levels-and-evidence-reuse)
+[简体中文](STATUS.zh-CN.md) · [Overview](README.md) · [Development history](CHANGELOG.md) · [Validation levels](ports/fajita/README.md#validation-levels-and-evidence-reuse)
 
 **Developer preview · 23 December 2026 · fajita · Linux 7.3.9.** The latest runtime covered here is `e0302f3`. Full L4 acceptance is pending for that revision. These observations cover one paired phone. Keep a working phone for calls and a separate backup of your data.
 
@@ -17,7 +17,16 @@
 
 ## Choosing a build
 
-For a first build, follow the [offline example](ports/fajita/README.md#offline-build) with `--offline`. It excludes modem and WLAN support. Eligible daily RAM desktops default to Wi-Fi. A new `--resident` desktop defaults to the WLAN bundle with Wi-Fi **off at startup**. USB ROM and Power rehearsals cannot start the radio. The [retired trials](ports/fajita/hardware.md#failed-passive-scan) stay closed.
+Start with the [offline build](docs/build-from-scratch.md). The bundle names below are [input inventory groups](docs/guest-inputs.md#check-local-inputs). A matching bundle verifies build inputs only.
+
+| Desktop | Linux 7.3.9 bundle | Intended use and evidence |
+| --- | --- | --- |
+| RAM with `--offline` | `bundle-offline` | First build and regression tests. Modem and WLAN excluded. Last full run at `c56ea8a`. |
+| [Daily RAM](ports/fajita/hardware.md#daily-ram-wi-fi) | `bundle-daily` | Wi-Fi is the default for eligible paired interactive sessions. Connection and UI checks are specific to this mode. |
+| Resident with `--offline` | `bundle-offline` | The installed 22 December desktop has hands-on results. |
+| [Resident WLAN](ports/fajita/hardware.md#resident-wi-fi) | `bundle-daily` | Default for new `--resident` desktops. Wi-Fi is **off at startup**. Offline verification only. |
+
+USB ROM and Power rehearsals cannot start the radio. The [retired trials](ports/fajita/hardware.md#failed-passive-scan) stay closed.
 
 RAM boots can affect boot metadata. Resident installation overwrites parts of the existing OS. Read the [phone precautions](ports/fajita/README.md#physical-device-precautions) and [recovery requirements](ports/fajita/resident.md#evidence-before-installation) first.
 

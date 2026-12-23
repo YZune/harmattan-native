@@ -1,6 +1,6 @@
 # Harmattan Native
 
-[简体中文](README.zh-CN.md) · [Watch the OnePlus 6T demo](https://www.youtube.com/watch?v=WKJW_6FgFAU) · [What works](STATUS.md) · [Contribute](CONTRIBUTING.md)
+[简体中文](README.zh-CN.md) · [Watch the OnePlus 6T demo](https://www.youtube.com/watch?v=WKJW_6FgFAU) · [What works](STATUS.md) · [Development history](CHANGELOG.md) · [Contribute](CONTRIBUTING.md)
 
 Swipe between Home, running apps and events on a **OnePlus 6T (fajita)** using the Nokia N9's original MeeGo Harmattan PR1.3 desktop. Linux 7.3.9 runs the 32-bit ARM applications directly on the Snapdragon 845. The original `mcompositor` and Nokia Swipe handle gestures and transitions.
 
@@ -36,4 +36,4 @@ Read the [device precautions](ports/fajita/README.md#physical-device-precautions
 
 ## Sharing changes
 
-Review the [source and distribution policy](LEGAL.md), [NOTICE](NOTICE) and [LICENSE](LICENSE). Keep private inputs, builds, pairing data and raw reports local. Use the [private reporting guide](SECURITY.md) for sensitive issues.
+Please follow the [code of conduct](CODE_OF_CONDUCT.md). Review the [source and distribution policy](LEGAL.md), [NOTICE](NOTICE) and [LICENSE](LICENSE). Keep private inputs, builds, pairing data and raw reports local. Use the [private reporting guide](SECURITY.md) for sensitive issues.

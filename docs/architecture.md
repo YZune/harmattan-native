@@ -6,6 +6,23 @@ The 6T boots a 64-bit Linux kernel with AArch32 compatibility. The original ARM3
 
 ## Follow a swipe
 
+The diagram traces one composited swipe. Follow the input to the gesture handler, then the window contents to the panel. Applications requesting their own [GLES context](../ports/fajita/services.md#application-gles) have a separate worker.
+
+```mermaid
+flowchart TD
+    touch["6T touchscreen"] --> input["Coordinate mapping and Linux input"]
+    replay["Replayed contacts"] --> input
+    input --> xorg["PR1.3 Xorg and mtev"]
+    xorg -->|XInput| swipe["PR1.3 mcompositor and Nokia Swipe"]
+    xorg -->|XInput| apps["Home and application windows"]
+    apps -->|X pixmaps| swipe
+    swipe --> egl["ARM32 EGL and GLES client"]
+    egl -->|Commands| worker["AArch64 GLES worker and Mesa Freedreno"]
+    worker -->|MIT-SHM| frame["Composed X image"]
+    frame --> bridge["Display bridge and scanout queue"]
+    bridge --> panel["6T panel"]
+```
+
 1. [Touch input](../ports/fajita/scanout.md#touch-input) maps contacts from the 1080 × 2340 panel into the 480 × 854 desktop. Both physical and replay contacts use [the same coordinates](../ports/fajita/swipe_input.h) and [Linux input path](../ports/fajita/panel_input.h). The original Xorg mtev driver consumes the events.
 2. [PR1.3 mcompositor and Nokia Swipe](../ports/fajita/mcompositor.md) decide when to start, cancel or complete the gesture. Home and applications own their windows. Preserve the original thresholds and timing.
 3. The [ARM32 EGL client](../ports/fajita/egl/lib.rs) and [GLES client](../ports/fajita/gles-client.c) exchange graphics commands with the [AArch64 worker](../ports/fajita/gles-worker.c). The worker uses [Rust state and protocol checks](../ports/fajita/gles/lib.rs) and the pinned Mesa stack.

@@ -1,0 +1,29 @@
+# Harmattan Native 开发记录
+
+[English](CHANGELOG.md) · [当前支持情况](STATUS.zh-CN.md) · [路线图](ROADMAP.zh-CN.md)
+
+**开发者预览。** 这里选录重要的源码改动。具体测试配置请查阅[验证记录](STATUS.zh-CN.md#如何理解验证结果)。最新运行版本 `e0302f3` 的完整 L4 验收仍待进行。
+
+## 2026-12-23
+
+- 增加[本地输入核对](scripts/inputs.py)和工具链诊断。[新构建指南](docs/build-from-scratch.zh-CN.md)介绍从零构建和离线验证镜像的步骤。公开 CI 配置新增图形和 X11 检查（`48d6889`、`9c1d04a`）。
+- 恢复对 PR1.3 原版 [Angry Birds Free with Magic](ports/fajita/services.zh-CN.md#angry-birds-free-with-magic) 的支持，为常驻联网候选接入原版设置。该候选仅完成离线核验（`e0302f3`）。
+- 在配对 6T 上验证日常 RAM 的 Wi-Fi、原版设置和状态菜单（`16cbf55`、`9c82122`）。
+- Linux 7.3.9 构建不再依赖 6.16.7 源码和内核 APK（`c7769dc`）。
+
+## 2026-12-22
+
+- 记录离线常驻桌面的人工实测（`160ce23`）。离线 RAM 版本 `c56ea8a` 通过 22 轮命名回放和一次独立的 Power 演练。
+- 将上屏调度、GPU 完成跟踪及 ARM32 GLES 上下文和位置状态迁入 Rust（`6671437`、`9bead1c`）。
+
+## 2026-12-17
+
+- 增加配对使用的 [Mac 助手](ports/fajita/mac/README.zh-CN.md)，支持按需持久化 MyDocs 并由 PR1.3 Tracker 建立索引（`9e81257`、`65744ff`）。
+
+## 2026-12-14
+
+- 跑通原版 N9 `mcompositor` 和诺基亚 Swipe，统一日常交互和回放的桌面（`f3596bf`、`cc43167`）。
+
+## 2026-12-12
+
+- 导入独立的一加 6T RAM 移植，增加 Adreno 缩放、扬声器播放和离线启动选项（`19ea3aa`、`daa0e5a`）。

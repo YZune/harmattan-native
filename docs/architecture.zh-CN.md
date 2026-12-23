@@ -6,6 +6,23 @@
 
 ## 跟踪一次滑动
 
+下图以窗口合成期间的一次滑动为例，先看输入事件如何交给手势处理程序，再看窗口内容如何送达屏幕。自行申请 [GLES 上下文](../ports/fajita/services.zh-CN.md#应用级-gles)的应用使用独立的工作进程。
+
+```mermaid
+flowchart TD
+    touch["6T 触摸屏"] --> input["坐标转换与 Linux 输入"]
+    replay["回放触点"] --> input
+    input --> xorg["PR1.3 Xorg 与 mtev"]
+    xorg -->|XInput| swipe["PR1.3 mcompositor 与诺基亚 Swipe"]
+    xorg -->|XInput| apps["Home 和应用窗口"]
+    apps -->|X pixmaps| swipe
+    swipe --> egl["ARM32 EGL 和 GLES 客户端"]
+    egl -->|图形命令| worker["AArch64 GLES 工作进程与 Mesa Freedreno"]
+    worker -->|MIT-SHM| frame["合成后的 X 画面"]
+    frame --> bridge["显示桥与上屏队列"]
+    bridge --> panel["6T 屏幕"]
+```
+
 1. [触摸输入](../ports/fajita/scanout.zh-CN.md#触摸输入)将 1080 × 2340 面板上的触点映射到 480 × 854 的桌面。真人触摸和回放通过[同一坐标转换](../ports/fajita/swipe_input.h)和 [Linux 输入路径](../ports/fajita/panel_input.h)传递给原版 Xorg mtev 驱动。
 2. [PR1.3 原版 mcompositor 和诺基亚 Swipe](../ports/fajita/mcompositor.zh-CN.md)决定手势何时开始、取消或完成。Home 和应用各自管理自己的窗口。保留原版阈值和时序。
 3. [ARM32 EGL 客户端](../ports/fajita/egl/lib.rs)与 [GLES 客户端](../ports/fajita/gles-client.c)向 [AArch64 工作进程](../ports/fajita/gles-worker.c)传递图形命令。工作进程使用 [Rust 状态管理及协议检查](../ports/fajita/gles/lib.rs)和锁定版本的 Mesa。

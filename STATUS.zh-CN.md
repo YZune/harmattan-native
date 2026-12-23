@@ -1,6 +1,6 @@
 # 一加 6T 支持情况与验证记录
 
-[English](STATUS.md) · [项目首页](README.zh-CN.md) · [分级验证](ports/fajita/README.zh-CN.md#分级验证与证据复用)
+[English](STATUS.md) · [项目首页](README.zh-CN.md) · [开发记录](CHANGELOG.zh-CN.md) · [分级验证](ports/fajita/README.zh-CN.md#分级验证与证据复用)
 
 **开发者预览 · 2026 年 12 月 23 日 · fajita · Linux 7.3.9。** 本页记录的最新运行版本为 `e0302f3`，该版本的完整 L4 验收仍待进行。记录来自一部已配对手机。请另备可正常通话的手机，重要数据单独备份。
 
@@ -17,7 +17,16 @@
 
 ## 如何选择构建方式
 
-首次构建请按[离线示例](ports/fajita/README.zh-CN.md#离线构建)加 `--offline`，排除基带和 WLAN。满足条件的日常 RAM 桌面默认联网。新 `--resident` 桌面默认使用联网内核包，**开机时 Wi-Fi 关闭**。USB ROM 和电源演练不能启动无线设备。[旧无线试验](ports/fajita/hardware.zh-CN.md#被动扫描测试失败)继续停用。
+首次构建请从[离线构建指南](docs/build-from-scratch.zh-CN.md)开始。下表的内核包名称对应[输入清单分组](docs/guest-inputs.zh-CN.md#核对本地输入)。内核包匹配只能证明构建输入相符。
+
+| 桌面模式 | Linux 7.3.9 内核包 | 用途与验证范围 |
+| --- | --- | --- |
+| RAM 加 `--offline` | `bundle-offline` | 用于首次构建和回归测试，排除基带和 WLAN。上次完整验收版本为 `c56ea8a`。 |
+| [日常 RAM](ports/fajita/hardware.zh-CN.md#日常-ram-联网) | `bundle-daily` | 符合条件的配对交互会话默认联网。联网和界面专项结果仅适用于此模式。 |
+| 常驻加 `--offline` | `bundle-offline` | 12 月 22 日安装的桌面已有人工实测。 |
+| [常驻联网](ports/fajita/hardware.zh-CN.md#常驻版联网) | `bundle-daily` | 新 `--resident` 桌面默认选择此包，**开机时 Wi-Fi 关闭**。仅完成离线核验。 |
+
+USB ROM 和电源演练不能启动无线设备。[旧无线试验](ports/fajita/hardware.zh-CN.md#被动扫描测试失败)继续停用。
 
 RAM 临时启动可能影响引导元数据。常驻安装会覆盖现有系统的部分内容。请先读[真机边界](ports/fajita/README.zh-CN.md#真机边界)和[恢复要求](ports/fajita/resident.zh-CN.md#安装前的证据)。
 
