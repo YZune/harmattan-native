@@ -77,7 +77,7 @@ python3.12 -B scripts/fajita.py verify "$D/image" --tools "$D/tools"
 
 ## 再次构建桌面
 
-保留第一次完整构建的桌面，复用其中的根文件系统和 Mesa 安装目录。每次仍会生成独立镜像和日志，并从核验过的介质中提取头文件。独立执行 `verify` 时也要指定首次构建目录。如果希望重新提取根文件系统，可改用 `--mesa` 单独复用 Mesa。
+保留第一次完整构建的桌面。再次构建时复用已核验的根文件系统、Mesa 和 SDK 头文件，并生成独立镜像和日志。仍会核验原始介质，编译前还会检查头文件目录中的每个路径、文件摘要、目录和 C++ 别名。缺少整个 `headers/` 目录时重新提取，目录内容有变时停止构建并保留旧目录。独立执行 `verify` 时也要指定首次构建目录。单独使用 `--mesa` 可重新提取根文件系统和头文件。
 
 ```sh
 python3.12 -B scripts/fajita.py desktop --tools "$D/tools" --inputs "$D/inputs" \
@@ -91,6 +91,12 @@ python3.12 -B scripts/fajita.py verify "$D/next" --tools "$D/tools" --reuse-from
 仅在检查编译现场时使用 `--keep-work`，它会特意在输出中保留编译目录，失败时也保留。如果只需当场查看，在同一次 `scratch.py run` 里执行构建和检查，输出放在 `$HARMATTAN_SCRATCH` 下。退出前先将需留存的证据保存在外部。下方手动内核和 Mesa 命令默认也会清理。需检查源码树或对象目录时，给相应的构建器传入 `--keep-work`。手动内核输出保留 `bundle/`、`kernel.config` 和 `build.log`。Mesa 保留 `install/`、`compiler-rt/`、交叉编译配置和日志。
 
 每轮回放都要使用新目录。完整的 6T 回归还要为 22 份镜像和采集记录、Power 演练及附加用例预留空间。直接调用镜像构建器时，每份输出按 0.5 GiB 检查，另计启用的缓存预算，默认为 1 GiB。成组运行前先做[整批空间检查](../ports/fajita/gles.zh-CN.md#管理批量回放空间)。小磁盘可在预检和构建时都设置环境变量 `HARMATTAN_CACHE_MIB=128`。为保持分块格式一致，无缓存的 `--parallel-xz` 至少使用两个线程。清理前先看[证据保留规则](../ports/fajita/README.zh-CN.md#分级验证与证据复用)。不要整体删除私有工作区，里面可能有仅存的备份、配对配置或失败记录。
+
+### 测量主机磁盘读写量
+
+在构建或核验命令前设置 `HARMATTAN_IO_STATS=1`，可将每个测量阶段的 `Host I/O` JSON 记录输出到标准错误流。桌面入口将它们保存在 `headers.log`、`desktop.log` 和 `verify.log`。具名回放记录组装和入库，离线比对记录参照核验、组装与比对。默认不采样。
+
+使用相同输入、缓存预算和并发数比较。读写增量以字节为单位，内存峰值覆盖进程整个生命周期。macOS 用 `proc_pid_rusage` 记录调用进程，Linux 用 `/proc/self/io` 和常驻内存峰值，读写量可能包括已等待结束的子进程。计数器不可用时会标记为 unavailable。系统缓存和其他进程会影响结果，不能据此推算 SSD 总写入量或剩余寿命。保留完整比对、着色器与恢复校验。
 
 以下章节在独立工作目录中给出等效的手动构建步骤。
 

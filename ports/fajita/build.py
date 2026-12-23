@@ -11,6 +11,7 @@ import stat
 
 import image
 import image_store
+import host_io
 import host_resources
 import host_work
 import hardware
@@ -184,7 +185,8 @@ def create(args):
     if getattr(args, 'replay_739', None) or getattr(args, 'power_check', False):
         import acceptance
         return acceptance.build_replay(args, assemble)
-    assemble(args)
+    with host_io.measure('assemble'):
+        assemble(args)
 
 
 def assemble(args):

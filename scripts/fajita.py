@@ -142,7 +142,12 @@ def desktop(args, env, panel):
     if not args.reuse_from:
         run([*PYTHON, PORT/'rootfs.py', '--firmware', firmware, '--lzo-library', env['LZO_LIBRARY'],
              '--out', args.work/'retail'], env, out/'rootfs.log')
-    run([*PYTHON, PORT/'sdk_headers.py', '--sdk-exe', installer, '--out', args.work/'headers'], env, out/'headers.log')
+    headers = args.reuse_from/'headers' if args.reuse_from else None
+    if headers and (headers.exists() or headers.is_symlink()):
+        run([*PYTHON, PORT/'sdk_headers.py', '--check', headers], env, out/'headers.log')
+    else:
+        headers = args.work/'headers'
+        run([*PYTHON, PORT/'sdk_headers.py', '--sdk-exe', installer, '--out', headers], env, out/'headers.log')
     mesa = args.mesa or args.work/'mesa'
     if not args.mesa:
         run([*PYTHON, PORT/'freedreno.py', '--inputs', inputs/'mesa', '--llvm', env['LLVM'],
@@ -151,7 +156,7 @@ def desktop(args, env, panel):
     rootfs = (args.reuse_from or args.work)/'retail/retail-rootfs.ext4'
     run([*PYTHON, PORT/'build.py', '--offline', '--linux-739', args.kernel, '--rootfs', rootfs,
          '--packages', inputs/'packages', '--hardware', inputs/'hw-cache',
-         '--power-context', args.work/'headers', '--touch-context', args.work/'headers',
+         '--power-context', headers, '--touch-context', headers,
          '--xorg-inputs', inputs/'xorg', '--mcompositor', mesa/'install/usr',
          '--keyboard', '--system-ui', '--chinese', '--panel-usb', panel,
          '--session-seconds', '180', '--out', out/'desktop'], env, out/'desktop.log')
@@ -180,7 +185,7 @@ def main(argv=None):
     desk.add_argument('--media', type=Path, required=True, help='private N9 firmware and Qt SDK installer')
     reuse = desk.add_mutually_exclusive_group()
     reuse.add_argument('--mesa', type=Path, help='reuse an existing verified Mesa build directory')
-    reuse.add_argument('--reuse-from', type=Path, help='reuse the rootfs and Mesa from a complete desktop build')
+    reuse.add_argument('--reuse-from', type=Path, help='reuse the checked rootfs, headers and Mesa from a desktop build')
     check = commands.add_parser('verify', help='recheck a desktop directory')
     check.add_argument('directory', type=Path)
     check.add_argument('--reuse-from', type=Path, help='use the original desktop directory for the checked rootfs')

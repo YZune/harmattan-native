@@ -2594,6 +2594,7 @@
     "member": "Madde/cache/harmattan-meego-arm-sysroot-1122-slim.tar.gz",
     "sysroot_bytes": 210012934,
     "sysroot_archive": "8e7f1fd9ab148b6193cdf85854973dd2df70720c17d6974986f1f22e1aa416bd",
+    "header_tree": "45101a4149acbaf992cc3e2d2ebdbeff0011e780db92ecf353526dea8811fe0f",
     "headers": {
       "qt4/QtGui/qinputcontextplugin.h": "dcb3c6f318238b6685f3d33702744d6becc10a0a1e1c221aea3a75054cb6722e",
       "qt4/QtGui/qevent.h": "c8528a9c09ebf469c30470f2ce3a32c548282738bd24e336ce04437ca84b569d",

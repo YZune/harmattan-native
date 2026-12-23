@@ -1853,4 +1853,6 @@ def main(argv=None):
 
 
 if __name__ == '__main__':
-    main()
+    import host_io
+    with host_io.measure('verify'):
+        main()

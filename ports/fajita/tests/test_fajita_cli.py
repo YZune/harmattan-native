@@ -233,12 +233,31 @@ class Workflow(unittest.TestCase):
             self.assertEqual(sum(str(rootfs) in c for c in commands), 3)
             self.assertTrue(any(str(first/'mesa/install/usr') in c for c in commands))
             self.assertTrue(any('guest' in c for c in commands))
+            self.assertTrue(any('--sdk-exe' in c for c in commands))
             self.assertFalse((out/'retail').exists())
             self.assertEqual(rootfs.read_bytes(), b'original')
             rootfs.write_bytes(b'mismatch')
             with self.assertRaisesRegex(ValueError, 'SHA-256'):
                 fajita.main([str(self.tmp/'different') if v == str(out) else v for v in argv])
             self.assertFalse((self.tmp/'different').exists())
+
+    def test_repeat_checks_the_complete_headers_before_compilation(self):
+        import original_media
+        first = self.tmp/'complete'
+        headers = first/'headers'
+        headers.mkdir(parents=True)
+        argv = ['desktop', *self.args, '--kernel', str(self.tmp/'bundle'), '--media', str(self.tmp/'private'),
+                '--reuse-from', str(first)]
+        with patch.dict(os.environ, PANEL_USB_ID='HT6'+'A'*10), patch.object(fajita.dep, 'check'), \
+                patch.object(original_media, 'verify'), patch.object(fajita, 'run') as run:
+            fajita.main(argv)
+        commands = [c.args[0] for c in run.call_args_list]
+        self.assertFalse(any('--sdk-exe' in c for c in commands))
+        check, = [c for c in commands if c[-2:] == ['--check', headers]]
+        build, = [c for c in commands if '--power-context' in c]
+        self.assertLess(commands.index(check), commands.index(build))
+        self.assertEqual(build.count(headers), 2)
+        self.assertFalse((self.tmp/'out/headers').exists())
 
     def test_invalid_panel_id_stops_before_output_and_stays_private(self):
         with patch.dict(os.environ, PANEL_USB_ID='private-value'), patch.object(fajita, 'run') as run:

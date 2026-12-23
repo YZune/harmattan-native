@@ -5,11 +5,13 @@ import json
 import os
 from pathlib import Path
 import shutil
+import stat
 import subprocess
 import tarfile
 
+import host_io
 import host_work
-from image import file_sha, require, valid_name
+from image import file_sha, require, sha, valid_name
 import original_media as media
 
 SRC = Path(__file__).resolve().parent
@@ -64,6 +66,41 @@ def copy_headers(archive, target, digests):
     return count
 
 
+def pins(lock):
+    return lock['headers'] | lock['hardware_headers'] | lock['retail_ui_headers'] | lock['web_headers']
+
+
+def verify_headers(folder):
+    """Pin the complete compiler search tree, including directories and the C++ alias."""
+    lock = json.loads((SRC/'inputs.json').read_bytes())['context_sdk']
+    require(stat.S_ISDIR(folder.lstat().st_mode), 'expected a real SDK header directory')
+    entries = {}
+    files = 0
+    pending = [folder]
+    while pending:
+        for path in pending.pop().iterdir():
+            name = path.relative_to(folder).as_posix()
+            info = path.lstat()
+            require(len(entries) < 4096, 'too many SDK header entries')
+            if stat.S_ISLNK(info.st_mode):
+                require(name == 'usr/include/c++/4.4.1' and os.readlink(path) == '4.4', 'wrong SDK alias')
+                entries[name] = ['L', '4.4']
+            elif stat.S_ISDIR(info.st_mode):
+                pending.append(path)
+                entries[name] = ['D']
+            else:
+                require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_size <= 8 << 20,
+                        'unexpected SDK header type or size')
+                entries[name] = ['F', file_sha(path)]
+                files += 1
+    for name, code in pins(lock).items():
+        key = 'usr/include/'+name.replace('c++/4.4.1/', 'c++/4.4/')
+        require(entries.get(key) == ['F', code], 'wrong SDK header '+name)
+    tree = json.dumps(entries, sort_keys=True, separators=(',', ':')).encode()
+    require(sha(tree) == lock['header_tree'], 'unexpected SDK header tree')
+    return files
+
+
 def restore(installer, folder, bsdtar):
     lock = json.loads((SRC/'inputs.json').read_bytes())['context_sdk']
     require(not folder.exists() and not folder.is_symlink(), 'output must be a fresh directory')
@@ -76,20 +113,27 @@ def restore(installer, folder, bsdtar):
             subprocess.run([bsdtar, '-xOf', component, lock['member']],
                            stdout=out, timeout=240, check=True)
         media.verify(archive, {'bytes': lock['sysroot_bytes'], 'sha256': lock['sysroot_archive']})
-        count = copy_headers(archive, work, lock['headers'] | lock['hardware_headers'] |
-                             lock['retail_ui_headers'] | lock['web_headers'])
-        (work/'usr').rename(folder/'usr')
+        tree = work/'headers'
+        count = copy_headers(archive, tree, pins(lock))
+        require(verify_headers(tree) == count, 'incomplete SDK header extraction')
+        (tree/'usr').rename(folder/'usr')
     return count
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--sdk-exe', type=Path, required=True)
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument('--sdk-exe', type=Path)
+    source.add_argument('--check', type=Path, help='verify a complete extracted header directory in place')
     parser.add_argument('--bsdtar', default='bsdtar', help='libarchive tar with 7-Zip support')
-    parser.add_argument('--out', type=Path, required=True)
+    parser.add_argument('--out', type=Path)
     args = parser.parse_args()
     os.umask(0o077)
-    print('Verified SDK header files', restore(args.sdk_exe, args.out, args.bsdtar))
+    if bool(args.sdk_exe) != bool(args.out):
+        parser.error('--out is required only for extraction with --sdk-exe')
+    with host_io.measure('headers-check' if args.check else 'headers-extract'):
+        count = verify_headers(args.check) if args.check else restore(args.sdk_exe, args.out, args.bsdtar)
+    print('Verified SDK header files', count)
 
 
 if __name__ == '__main__':

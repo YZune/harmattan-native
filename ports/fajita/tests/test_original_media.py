@@ -13,6 +13,7 @@ SRC = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SRC))
 
 import original_media as media
+import sdk_headers
 import toolchain
 
 
@@ -25,6 +26,49 @@ def chunk(data):
 
 
 class OriginalMedia(unittest.TestCase):
+    def test_full_header_inventory_includes_unlisted_files_directories_and_alias(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(sdk_headers, 'SRC', Path(tmp)):
+            tree = Path(tmp)/'headers'
+            inc = tree/'usr/include/c++'
+            (inc/'4.4').mkdir(parents=True)
+            alias = inc/'4.4.1'
+            alias.symlink_to('4.4')
+            header = inc/'4.4/vector'
+            header.write_bytes(b'vector')
+            other = inc/'extra'
+            other.write_bytes(b'new')
+            rows = {name: ['D'] for name in ('usr', 'usr/include', 'usr/include/c++', 'usr/include/c++/4.4')}
+            rows['usr/include/c++/4.4.1'] = ['L', '4.4']
+            rows['usr/include/c++/4.4/vector'] = ['F', sdk_headers.sha(b'vector')]
+            rows['usr/include/c++/extra'] = ['F', sdk_headers.sha(b'new')]
+            code = sdk_headers.sha(json.dumps(rows, sort_keys=True, separators=(',', ':')).encode())
+            lock = dict(headers={'c++/4.4.1/vector': sdk_headers.sha(b'vector')}, hardware_headers={},
+                        retail_ui_headers={}, web_headers={}, header_tree=code)
+            (Path(tmp)/'inputs.json').write_text(json.dumps(dict(context_sdk=lock)))
+            self.assertEqual(sdk_headers.verify_headers(tree), 2)
+            other.write_bytes(b'bad')
+            with self.assertRaisesRegex(ValueError, 'header tree'):
+                sdk_headers.verify_headers(tree)
+            other.write_bytes(b'new')
+            (inc/'unlisted').mkdir()
+            with self.assertRaisesRegex(ValueError, 'header tree'):
+                sdk_headers.verify_headers(tree)
+            (inc/'unlisted').rmdir()
+            header.write_bytes(b'VECTOR')
+            with self.assertRaisesRegex(ValueError, 'wrong SDK header'):
+                sdk_headers.verify_headers(tree)
+            header.write_bytes(b'vector')
+            alias.unlink()
+            alias.symlink_to('..')
+            with self.assertRaisesRegex(ValueError, 'wrong SDK alias'):
+                sdk_headers.verify_headers(tree)
+            alias.unlink()
+            alias.symlink_to('4.4')
+            other.unlink()
+            other.hardlink_to(header)
+            with self.assertRaisesRegex(ValueError, 'type or size'):
+                sdk_headers.verify_headers(tree)
+
     def test_native_inputs_and_helpers_are_self_contained(self):
         lock = json.loads((SRC / 'inputs.json').read_bytes())
         self.assertEqual(lock['retail_rootfs'], media.MEDIA['retail_rootfs']['sha256'])

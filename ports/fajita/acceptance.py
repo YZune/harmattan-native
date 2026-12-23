@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import sys
 
+import host_io
 import host_resources
 import host_work
 import image_store
@@ -72,10 +73,11 @@ def build_replay(args, assemble):
     if ref:
         host_work.durable(ref, out)
         require(not args.run_id, 'comparison uses the original run ID')
-        meta, _, _ = verify.check_retail_build(ref, args.rootfs, check_shader=True)
-        require(meta.get('usb_id') == args.panel_usb and bool(meta.get('power_check')) == args.power_check,
-                'wrong paired reference')
-        before = digests(ref, names)
+        with host_io.measure('reference'):
+            meta, _, _ = verify.check_retail_build(ref, args.rootfs, check_shader=True)
+            require(meta.get('usb_id') == args.panel_usb and bool(meta.get('power_check')) == args.power_check,
+                    'wrong paired reference')
+            before = digests(ref, names)
         args.run_id = meta['run_id']
     if args.build_cache:
         cache = args.build_cache.resolve()
@@ -100,12 +102,14 @@ def build_replay(args, assemble):
             # from the caller's cache. Assembly disables all cache I/O.
             build.build_cache = work/'cold-cache'
             build.build_cache.mkdir(mode=0o700)
-        assemble(build)
+        with host_io.measure('assemble'):
+            assemble(build)
         if ref:
-            after = digests(staged, names)
-            record(out/'rebuild.json', after)
-            verify.check_retail_build(staged, args.rootfs, check_shader=True)
-            require(before == after == digests(ref, names), 'changed rebuild or reference, inspect unmatched/')
+            with host_io.measure('compare'):
+                after = digests(staged, names)
+                record(out/'rebuild.json', after)
+                verify.check_retail_build(staged, args.rootfs, check_shader=True)
+                require(before == after == digests(ref, names), 'changed rebuild or reference, inspect unmatched/')
             record(out/'matched.json', after)
             for name in names:
                 (staged/name).unlink()
@@ -116,7 +120,8 @@ def build_replay(args, assemble):
             for name in names:
                 os.link(staged/name, out/name, follow_symlinks=False)
         else:
-            image_store.publish(staged, out, store, names)
+            with host_io.measure('store'):
+                image_store.publish(staged, out, store, names)
 
 
 def main(argv=None):

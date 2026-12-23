@@ -77,7 +77,7 @@ The desktop command checks the bundle and original media, builds Mesa, packs the
 
 ## Repeat a desktop build
 
-Keep the first complete desktop and reuse its root filesystem and Mesa installation. Each new directory still gets its own image, logs and headers extracted from verified media. Pass the first directory to `verify` too. You can instead use `--mesa` alone to unpack a fresh filesystem.
+Keep the first complete desktop. Each repeat gets a fresh image and logs while reusing its verified root filesystem, Mesa installation and SDK headers. The original media check still runs. Before compiling, the helper checks every header path, file digest, directory and the C++ alias. A missing `headers/` directory triggers fresh extraction. A changed tree stops the build and leaves the earlier directory intact. Pass the first directory to `verify` too. Use `--mesa` alone to re-extract both the filesystem and headers.
 
 ```sh
 python3.12 -B scripts/fajita.py desktop --tools "$D/tools" --inputs "$D/inputs" \
@@ -91,6 +91,12 @@ The CLI stages downloads and compilation in [managed temporary directories](deve
 Use `--keep-work` only to inspect a compiler work tree. This deliberately retains the tree in the output, including on failure. For one-off inspection, run the build and inspection inside a single `scratch.py run` command with its output under `$HARMATTAN_SCRATCH`. Save any evidence outside first. The direct kernel and Mesa commands below also clean up by default. To inspect their source or object trees, pass `--keep-work` to the corresponding builder. Direct kernel outputs include `bundle/`, `kernel.config` and `build.log`. Mesa keeps `install/`, `compiler-rt/`, its cross file and logs.
 
 Each replay needs a fresh directory. For a full 6T regression, also budget for 22 images and captures, Power and any extra cases. The direct image builder checks each output separately, allowing 0.5 GiB plus the configured cache budget (1 GiB by default). Use the [batch storage plan](../ports/fajita/gles.md#manage-replay-storage) before starting a group. On a small disk set `HARMATTAN_CACHE_MIB=128` in the environment for both steps. Uncached `--parallel-xz` keeps at least two threads for a consistent block format. Check the [retention rules](../ports/fajita/README.md#validation-levels-and-evidence-reuse) before cleanup. Never delete a private workspace wholesale. It can contain the only copy of a backup, a pairing profile or a failure report.
+
+### Measure host disk I/O
+
+Set `HARMATTAN_IO_STATS=1` for a build or verification command to print one `Host I/O` JSON record per measured stage to standard error. The desktop helper captures these in `headers.log`, `desktop.log` and `verify.log`. Named replays report assembly and storage. Offline comparisons report reference checks, assembly and comparison. No counters run by default.
+
+Compare the same inputs, cache budget and worker count. Read and write deltas are in bytes. The process peak is a lifetime high-water mark. macOS uses `proc_pid_rusage` for the calling process. Linux uses `/proc/self/io`, which can include children the process has waited for, and peak resident memory. Missing counters are marked unavailable. Filesystem caches and other processes affect the results. These figures cannot establish total SSD writes or remaining drive life. Keep full comparison, shader and recovery checks enabled.
 
 The sections below give the equivalent manual build in a separate workspace.
 
