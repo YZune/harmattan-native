@@ -2,7 +2,7 @@
 
 [简体中文](mcompositor.zh-CN.md) · [Desktop](desktop.md) · [Rust GLES worker and 7.3.9 replays](gles.md) · [Paired RAM sessions](README.md#physical-device-precautions) · [Notices](../../NOTICE)
 
-The desktop always uses the **PR1.3 window manager and Nokia Swipe**. Supply `--mcompositor PREFIX` to identify the pinned ARM64 Mesa build. Paired RAM sessions, monitoring, resident packaging and replays use this same desktop. For repeatable timings, run `--motion-check` separately from profiling. The [ordinary storage survey](linux739.md#storage-survey-and-rescue-entry) uses the same desktop. Microphone and network trials have been retired.
+The desktop always uses the **PR1.3 window manager and Nokia Swipe**. Supply `--mcompositor PREFIX` to identify the pinned ARM64 Mesa build. Paired RAM sessions, monitoring, resident packaging and replays use this same desktop. For repeatable timings, run `--motion-check` separately from profiling. The [ordinary storage survey](linux739.md#storage-survey-and-rescue-entry) uses the same desktop. Microphone and legacy network trials remain retired. See [current WLAN modes](hardware.md#daily-ram-wi-fi) for the separate wireless paths.
 
 ## What to look for
 

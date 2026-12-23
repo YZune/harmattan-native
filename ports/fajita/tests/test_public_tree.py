@@ -56,7 +56,7 @@ class IndexTests(unittest.TestCase):
             dict(tree.selected(True))
 
     def test_root_guides_require_pairs_and_exact_paths(self):
-        for title in ('LEGAL', 'STATUS'):
+        for title in ('LEGAL', 'STATUS', 'CONTRIBUTING', 'ROADMAP', 'SECURITY'):
             for suffix in ('.md', '.zh-CN.md'):
                 self.assertTrue(tree.allowed(title + suffix))
             self.assertFalse(tree.allowed(title + '.txt'))

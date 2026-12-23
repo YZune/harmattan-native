@@ -8,7 +8,7 @@ import subprocess
 from urllib.parse import unquote, urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
-ROOT_DOCS = {'README', 'AGENTS', 'LEGAL', 'STATUS'}
+ROOT_DOCS = {'README', 'AGENTS', 'LEGAL', 'STATUS', 'CONTRIBUTING', 'ROADMAP', 'SECURITY'}
 ROOT_FILES = {'.gitignore', '.gitattributes', 'LICENSE', 'NOTICE'} | {
     title + suffix for title in ROOT_DOCS for suffix in ('.md', '.zh-CN.md')
 }

@@ -1,0 +1,44 @@
+# 主机开发指南
+
+[English](development.md) · [源码地图](architecture.zh-CN.md) · [参与贡献](../CONTRIBUTING.zh-CN.md) · [6T 构建](../ports/fajita/README.zh-CN.md#离线构建)
+
+在仓库根目录操作。首页的[前两组测试](../README.zh-CN.md#离线检查源码)只需要 Git 和 Python 3.12 以上版本，无需 N9 介质、图形会话或真机连接。
+
+## 完整主机测试
+
+为覆盖全部测试，请使用支持 `compression.zstd` 和 SQLite 序列化的 Python 3.14。Python 3.12 和 3.13 也能运行测试，但会跳过 Zstandard 用例。参考环境为 macOS arm64。在 Linux 主机遇到兼容性问题时，请一并报告编译器和发行版版本。
+
+| 依赖 | 用途 |
+| --- | --- |
+| 主机 C 编译器（`cc`）、支持 2024 edition 的 Rust 及其主机标准库 | 本机辅助程序、图形模型与 C ABI 测试。参考版本为 Rust 1.100.1。可用 `FAJITA_RUSTC` 指定已有编译器。 |
+| `clang`、`ld.lld`、`xz`、主机 liblzma | 构建缓存、并行压缩和常驻版 XZ 解码测试。 |
+| `pkg-config`、GLib 开发文件、libcurl ≥ 7.85 | 触摸、助手和 WLAN 套接字回调测试。 |
+| Git | 临时索引测试和暂存文件检查。 |
+
+```sh
+python3.14 -B -m unittest discover -s ports/fajita/tests -p 'test_*.py' -v
+python3.14 -B scripts/check-public-tree.py
+```
+
+依赖齐备且未提供私有介质时，预期只跳过以下三项。请逐项核对原因，另行报告其他跳过项。
+
+- [游戏](../ports/fajita/tests/test_angrybirds.py)的 `test_real_ext4_selection_install_and_verify`。
+- [WLAN 设置](../ports/fajita/tests/test_wcn_settings.py)的 `test_real_ext4_selection` 和 `test_status_asset_matches_every_pixel`。
+
+要在本地补测，将 `HARMATTAN_TEST_ROOTFS` 指向已核验的 [PR1.3 ext4](guest-inputs.zh-CN.md)，将 `HARMATTAN_DEBUGFS` 指向可信的可执行文件，并将 `llvm-readelf` 所在目录加入 `PATH`。再次运行完整套件。私有路径和输入不得进入共享自动化环境。
+
+## 选择专项检查
+
+```sh
+python3.12 -B -m unittest discover -s ports/fajita/tests -p 'test_drive.py' -v
+python3.12 -B ports/fajita/check_gles.py --plan-739
+```
+
+将 `test_drive.py` 换为相关的[测试模块](architecture.zh-CN.md#如何定位修改点)。第二条命令仅列出真机检查计划，不接触手机。[扩展图形测试](../ports/fajita/gles.zh-CN.md#日常修改与检查)另需 Rust 的 `aarch64-unknown-linux-musl` 和 `armv7-unknown-linux-gnueabihf` 目标库。[X11 压力测试](../ports/fajita/README.zh-CN.md#验证)另有依赖。
+
+## 本地构建
+
+1. 阅读[输入清单](guest-inputs.zh-CN.md)和[分发范围](../LEGAL.zh-CN.md)。运行 `python3.12 -B ports/fajita/collect_packages.py`，再加 `--hardware` 运行一次。两条命令仅列出锁定的 APK 输入，不下载文件。
+2. 按[内核复现指南](../ports/fajita/linux739.zh-CN.md#离线复现)准备 3 个外部源码输入、仓库内 38 份板级源码和主机工具链。已验证的内核构建环境为 macOS arm64，无需 N9 文件系统。
+3. 构建桌面镜像时，按 [6T 离线构建](../ports/fajita/README.zh-CN.md#离线构建)准备[硬件缓存](../ports/fajita/hardware.zh-CN.md#构建和核对)与 [Mesa 前缀](../ports/fajita/mcompositor.zh-CN.md#准备本地驱动)。使用全新输出目录，并以原版文件系统核验镜像。没有获授权的配对手机时，请止于离线步骤。
+4. `downloads/`、`extracted/`、`local/` 和 `artifacts/` 保持私有。主机构建通过后，仍需按影响范围完成[真机验收](../ports/fajita/README.zh-CN.md#分级验证与证据复用)。

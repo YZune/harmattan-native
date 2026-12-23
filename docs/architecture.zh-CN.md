@@ -1,0 +1,30 @@
+# 从 N9 桌面到一加 6T 屏幕
+
+[English](architecture.md) · [支持情况](../STATUS.zh-CN.md) · [开发指南](development.zh-CN.md) · [6T 指南](../ports/fajita/README.zh-CN.md)
+
+6T 启动支持 AArch32 兼容模式的 64 位 Linux 内核。原版 ARM32 应用保留 PR1.3 的 glibc 和 Qt 4 环境，AArch64 辅助程序使用 musl。日常交互、回放、性能监测和常驻构建共用一套桌面。
+
+## 跟踪一次滑动
+
+1. [触摸输入](../ports/fajita/scanout.zh-CN.md#触摸输入)将 1080 × 2340 面板上的触点映射到 480 × 854 的桌面。真人触摸和回放通过[同一坐标转换](../ports/fajita/swipe_input.h)和 [Linux 输入路径](../ports/fajita/panel_input.h)传递给原版 Xorg mtev 驱动。
+2. [PR1.3 原版 mcompositor 和诺基亚 Swipe](../ports/fajita/mcompositor.zh-CN.md)决定手势何时开始、取消或完成。Home 和应用各自管理自己的窗口。保留原版阈值和时序。
+3. [ARM32 EGL 客户端](../ports/fajita/egl/lib.rs)与 [GLES 客户端](../ports/fajita/gles-client.c)向 [AArch64 工作进程](../ports/fajita/gles-worker.c)传递图形命令。工作进程使用 [Rust 状态管理及协议检查](../ports/fajita/gles/lib.rs)和锁定版本的 Mesa。
+4. [显示桥](../ports/fajita/bridge.c)读取合成后的 X 画面，旋转 854 × 480 画布，缩放至 1080 × 1922 并居中显示。沿[显示队列](../ports/fajita/scanout.zh-CN.md)追踪上屏过程。排查跳帧时，除起止画面外，还要检查进程归属、中间帧和时序。
+
+## 如何定位修改点
+
+| 问题 | 先读这里 | 相关主机测试 |
+| --- | --- | --- |
+| 哪些文件会进入镜像？ | [输入锁](guest-inputs.zh-CN.md) → [选取原始文件](../ports/fajita/retail.py) → [构建](../ports/fajita/build.py) → [验证](../ports/fajita/verify.py) | [软件包收集](../ports/fajita/tests/test_collect_packages.py) |
+| 哪些部分与主板有关？ | [内核构建器](../ports/fajita/build_linux739.py)、[板级检查](../ports/fajita/board.py)、[7.3.9 模式](../ports/fajita/linux739.py) | [主板](../ports/fajita/tests/test_board.py)、[内核](../ports/fajita/tests/test_linux739.py) |
+| 谁向应用提供数据？ | [PID 1](../ports/fajita/init.c) → [会话启动](../ports/fajita/session.h) → [系统和会话总线](../ports/fajita/services.zh-CN.md#两条总线) | [消息总线](../ports/fajita/tests/test_message_bus.py)、[会话](../ports/fajita/tests/test_xsession.py) |
+| 一帧画面在哪里延迟？ | [EGL/GLES](../ports/fajita/gles.zh-CN.md)、[动效回放](../ports/fajita/motion_replay.py)、[硬件性能监测](../ports/fajita/desktop.zh-CN.md#硬件性能监测) | [EGL](../ports/fajita/tests/test_egl_objects.py)、[动效](../ports/fajita/tests/test_motion.py) |
+| 为什么不同模式的 Wi-Fi 行为不同？ | [WLAN 模式](../ports/fajita/hardware.zh-CN.md)、[原版连接服务](../ports/fajita/services.zh-CN.md#原版-wlan-连接路径) | [模式隔离](../ports/fajita/tests/test_wcn739.py) |
+| 如何核对手机按预期返回？ | [配对启动器](../ports/fajita/paired_boot.py)、[接收器](../ports/fajita/receiver.py)、[常驻演练](../ports/fajita/rom.zh-CN.md) | [配对](../ports/fajita/tests/test_paired_boot.py)、[ROM](../ports/fajita/tests/test_rom.py) |
+| Mac 如何导入媒体？ | [Mac 助手](../ports/fajita/mac/README.zh-CN.md)、[USB 通道](../ports/fajita/companion_link.py)、[MyDocs](../ports/fajita/mydocs.h) | [助手](../ports/fajita/tests/test_companion.py)、[MyDocs](../ports/fajita/tests/test_mydocs.py) |
+
+## 适配新功能
+
+先找到[原版启动任务、D-Bus 属主、插件和使用方](../ports/fajita/services.zh-CN.md#从设备往上查)。例如调节亮度时，从设置沿 MCE 追踪到面板。改动用户态适配器前先检查驱动。若确实缺少接口，记录调用方和缺失原因，限定所需的最小行为。保留原版应用、资源和策略。
+
+共用 ARM 代码放在 [common/armel](../common/armel/start-armel-libc.S)。现有设备适配与测试都在 [ports/fajita](../ports/fajita/README.zh-CN.md)。提议适配第二款设备时，先列出实际差异及能共用的 SDM845 代码，再决定如何移动文件。
