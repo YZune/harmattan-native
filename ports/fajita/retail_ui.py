@@ -206,7 +206,7 @@ def mode(meta):
         require(linux739.kernel_identity(meta) == (linux739.RELEASE, wcn739.KERNEL['vmlinuz'],
                 wcn739.KERNEL['panel_dtb']) and meta.get('mode') == 'panel', 'wrong WCN739 desktop')
         fields.add('wcn739')
-        fields.update({'wcn_target_check', 'wcn_web'}.intersection(info))
+        fields.update({'wcn_target_check', 'wcn_web', 'wcn_interactive'}.intersection(info))
     if installed:
         fields.update(('resident', 'rom'))
     elif info.get('startup_muted') is True:

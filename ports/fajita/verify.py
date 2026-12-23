@@ -1041,6 +1041,10 @@ def check_timeline(session, info=None):
             import wcn_station
             require(station and info.get('wcn_target_check') and lease_samples, 'wrong public station role')
             wcn_station.web_timeline(data, times, seconds, lease_samples[0], connected)
+        if info.get('wcn_interactive'):
+            import wcn_station
+            require(station and info.get('wcn_target_check') and lease_samples, 'wrong interactive station role')
+            wcn_station.interactive_timeline(data, times, lease_samples, connected)
         if stage in wcn739.POWERED:
             if stage == 'modem' or stage in wcn739.DIRECT:
                 begin = received(b'MODEM awaiting=host')
@@ -1180,7 +1184,8 @@ def _panel(meta, session, *, expired_scan, samples=None, threads=None, motion=No
             'missing display fix')
     report = (session/'report.txt').read_bytes()
     limit = report_limit(meta.get('workload'), motion=meta.get('motion_check') and meta['mode'] == 'ui-check',
-                         ui=wide_ui_report(meta), web=(meta.get('hardware') or {}).get('wcn_web'))
+                         ui=wide_ui_report(meta), web=(meta.get('hardware') or {}).get('wcn_web'),
+                         interactive=(meta.get('hardware') or {}).get('wcn_interactive'))
     require(len(report) < limit and b'\0' not in report, 'invalid panel report')
     text = report.decode(errors='replace')
     require(text.startswith('HARMATTAN-RAM '+meta['run_id']+'\n'), 'wrong panel run')

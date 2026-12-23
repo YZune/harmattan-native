@@ -145,6 +145,39 @@ class Station(unittest.TestCase):
             with self.assertRaises(ValueError):
                 check([r for r in rows if r['ms'] != 161900])
 
+    def test_interactive_requires_live_lease_before_first_contact(self):
+        events = [(1000, 'WCN739 stage=station\nWCN_DESK ready=1\nPACK result=0'),
+                  (35000, 'REFRESH phase=first updates=180 content=1'),
+                  (36600, 'REFRESH phase=settled updates=210 content=1'),
+                  (48000, 'WLAN permit=1'), (172500, 'WCN_STA connected=1'),
+                  (172600, 'WCN_STA target=1 band=5'), (174000, 'WCN_LINK state=lease ms=110000'),
+                  (174100, 'WCN_DESK touch=1'), (174200, 'CONTACT count=1 ready=1'),
+                  (237500, 'WCN_STA target=2 band=5'), (292500, 'WCN_DESK target=1 band=5'),
+                  (304000, 'WCN_LINK state=lease ms=240000')]
+        text, times = 'header\n', []
+        for ms, line in events:
+            text += line+'\n'
+            times.append((ms, len(text)))
+        self.assertEqual(wcn_station.interactive_results(text)['extra_bands_ghz'], ['5'])
+        for before in ('WCN_STA target=1', 'WCN_LINK state=lease', 'WCN_DESK touch=1'):
+            with self.assertRaises(ValueError):
+                wcn_station.interactive_results(text.replace(before, 'CONTACT count=1 ready=1\n'+before, 1))
+        for old in ('WCN_DESK ready=1', 'WCN_STA target=1', 'WCN_LINK state=lease', 'WCN_DESK touch=1',
+                    'WCN_DESK target=1 band=5'):
+            with self.assertRaises(ValueError):
+                wcn_station.interactive_results(text.replace(old, 'WCN_DESK unknown=1', 1))
+        check = wcn_station.interactive_timeline
+        check(text.encode(), times, [174000, 304000], 172500)
+        # A settled refresh can share a USB prefix with the later permit.
+        check(text.encode(), times[:2]+times[3:], [174000, 304000], 172500)
+        for row in (1, 10):
+            with self.assertRaises(ValueError):
+                check(text.encode(), times[:row]+times[row+1:], [174000, 304000], 172500)
+        with self.assertRaises(ValueError):
+            check(text.encode(), times[:7]+times[9:], [174000, 304000], 172500)
+        with self.assertRaises(ValueError):
+            check(text.encode(), times, [174000, 430000], 172500)
+
     def test_public_responses_and_timing(self):
         for seconds in (600, 1800):
             count = (seconds-240)//120
@@ -254,6 +287,10 @@ class Station(unittest.TestCase):
                 trial.report = trial.head + receipt
                 with self.assertRaises(ValueError):
                     trial.add(png)
+            daily = receiver.Capture(run, root, panel=True, interactive=True)
+            daily.report = daily.head + meta
+            with self.assertRaises(ValueError):
+                daily.add(png)
             self.assertFalse(list(root.glob('*.png')))
             trial = receiver.Capture(run, root, panel=True, web=True)
             trial.report = trial.head + meta

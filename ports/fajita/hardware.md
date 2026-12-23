@@ -2,17 +2,44 @@
 
 [简体中文](hardware.zh-CN.md) · [Base build and device precautions](README.md) · [Standalone candidate](rom.md)
 
-**Use the radio-free, offline Linux 7.3.9 build for routine device tests.** It includes Adreno scaling, the internal speaker and the original Settings app on Home. It omits the cellular modem driver pack, calibration copy and wireless features. The retired USB Ethernet experiment had only host tests. Temporary RAM sessions last 2–30 minutes. Notes, appointments, volume and clock changes disappear on reboot. Only the [opt-in resident desktop](resident.md#persistent-mydocs) can retain MyDocs. Calls, camera, suspend/resume and complete system audio remain unavailable. Do not rely on this port for calls, wakeup alarms or the only copy of any data.
+Use [daily RAM Wi-Fi](#daily-ram-wi-fi) for interactive debugging on the authorized 6T. **Keep regression and acceptance tests on the radio-free Linux 7.3.9 build.** It includes Adreno scaling, the internal speaker and the original Settings app on Home. It omits the cellular modem driver pack, calibration copy and wireless features. The retired USB Ethernet experiment had only host tests. Temporary RAM sessions last 2–30 minutes. Notes, appointments, volume and clock changes disappear on reboot. Only the [opt-in resident desktop](resident.md#persistent-mydocs) can retain MyDocs. Calls, camera, suspend/resume and complete system audio remain unavailable. Do not rely on this port for calls, wakeup alarms or the only copy of any data.
 
-Three RAM sessions entered **Qualcomm CrashDump Mode** after modem startup and before the first scan. The first enabled the radio automatically. The second ran for about 26 minutes with the modem off, waited for manual confirmation and idle audio, then lost USB status after a successful modem start request. No modem-ready or WLAN module load message was received in that run. The [third incident](#failed-passive-scan) followed WLAN module loading. All three returned to fastboot with unchanged A/B state and failed acceptance. The last status cannot identify the cause. Stop on a crash, interrupted report, battery problem or unexpected slot state. Preserve the private evidence and do not retry.
+Three earlier RAM sessions entered **Qualcomm CrashDump Mode** after modem startup and before the first scan. The first enabled the radio automatically. The second ran for about 26 minutes with the modem off, waited for manual confirmation and idle audio, then lost USB status after a successful modem start request. No modem-ready or WLAN module load message was received in that run. The [third incident](#failed-passive-scan) followed WLAN module loading. All three returned to fastboot with unchanged A/B state and failed acceptance. The last status cannot identify the cause. Stop on a crash, interrupted report, battery problem or unexpected slot state. Preserve the private evidence and do not retry.
 
 [Pairing](paired_boot.py), [payload transfer](receiver.py) and the [ROM checker](check_rom.py) still reject ordinary Wi-Fi images with the affected kernel and older passive scan images. The former [manual WLAN driver check](#manual-wlan-driver-check), [single passive scan](#single-passive-scan) and [manual hotspot connection](#manual-hotspot-connection) procedures are retired and cannot be used for current builds. The radio hold remains in force. A different session length, run ID or payload wrapper cannot clear the hold. Do not run previous copies of the tools or images to work around it.
 
 The [offline ICD2 diagnostic](services.md#offline-connectivity-service) checks the original connection manager with the modem, IPA and WCN3990 disabled. Its results cannot authorize radio use. The installed desktop stays offline.
 
+## Daily RAM Wi-Fi
+
+A plain paired `--mcompositor` desktop with `--hardware` and `--panel-usb` defaults to a 600 s interactive Wi-Fi session. Use `--session-seconds` for 300–1800 s or build with `--offline` and the offline bundle to exclude both MSS and WLAN. Shorter sessions, replays, probes, performance runs, special display, sound and feedback tests, the Mac companion, storage and resident images stay offline. Explicit radio diagnostics retain their own rules.
+
+Use the [separate radio bundle](linux739.md#separate-739-radio-bundle), the [hardware build function](#build-and-verify) and a new output directory. The modem may register with a cellular network. A crash can require manual recovery. Keep USB connected and stop on failure.
+
+```sh
+export HARMATTAN_WCN_739="$D/wcn739/bundle"
+fajita_hardware_build --mcompositor "$D/mesa/install/usr" --panel-usb "$PANEL_USB_ID" \
+  --out "$D/daily"
+python3 -B "$P/verify.py" "$D/daily" --rootfs "$D/retail/retail-rootfs.ext4" --check-shader
+```
+
+Independently check the [pairing fields](README.md#physical-device-precautions) and both file digests. The private profile needs `wcn739="station"`, `wcn_interactive=true`, `wifi_calibration_readonly=true` and `wcn_driver_sha256` pinned to the boot image of a completed [host-driver](#paired-739-radio-stages) check on this phone. Set `DRIVER_EVIDENCE` to that build directory. Omit `wcn_web`. The paired launcher recognizes the interactive profile, verifies the image, original files and predecessor, then consumes a fresh one-use request. No volume keys or extra launch flag are needed.
+
+```sh
+python3 -B "$P/paired_boot.py" "$D/daily" --profile "$PRIVATE_PROFILE" --boot \
+  --fastboot "$FASTBOOT" --panel-status "$D/daily/status" \
+  --rootfs "$D/retail/retail-rootfs.ext4" --driver-evidence "$DRIVER_EVIDENCE"
+python3 -B "$P/verify.py" "$D/daily" --rootfs "$D/retail/retail-rootfs.ext4" \
+  --check-shader --capture "$D/daily/status" --require-hardware --require-connection
+```
+
+Enter the WLAN name and passphrase only at the hidden terminal prompts. Wait for **Wi-Fi connected. Touch is now available.** An earlier touch stops the run. MCE temporarily delays blanking during the join for at most 180 s. The desktop releases this request after the original IAP connects, the kernel confirms the selected network and the first valid lease is observed. USB, battery, temperature, driver, firmware and link checks continue. A failure ends the session without reconnecting. A successful return proves local connectivity. Check visible output and physical touch separately. No automatic web requests or screenshots are scheduled.
+
+On 23 December 2026 the default 600 s session passed `--require-hardware --require-connection`. The original connection request took 7.795 s. The first matching lease and touch authorization arrived 173.463 s into the USB timeline. MCE entered standby 33.295 s later. All 46 consecutive lease samples over 452.318 s were valid and all five network checks matched on 5 GHz. The phone returned to fastboot after 647 s with unchanged slots and no recorded kernel errors. There were no physical contacts, screenshots or automated page visits. Host replay checked contacts on both sides of the authorization. This targeted check leaves hands-on interaction and full regression pending.
+
 ## Paired 7.3.9 radio stages
 
-The [separate kernel](linux739.md#separate-739-radio-bundle) is for authorized, temporary RAM diagnostics on the paired phone. Leave the normal kernel, resident desktop, old radio hold and USB networking policy in place. The modem can register with a cellular network even with its data link down. A crash may require manual recovery. Stop on any failure or missing evidence. Do not retry automatically.
+The [separate kernel](linux739.md#separate-739-radio-bundle) supports authorized daily use and diagnostics in temporary RAM sessions on the paired phone. Leave the normal kernel, resident desktop, old radio hold and USB networking policy in place. The modem can register with a cellular network even with its data link down. A crash may require manual recovery. Stop on any failure or missing evidence. Do not retry automatically.
 
 Use the [desktop build](linux739.md#reproduce-offline) with an explicit radio bundle and a fresh directory for each image. Replace the replay option with `--wcn-739 STAGE --session-seconds SECONDS`. Verify the image against the original filesystem and shaders. Add `wcn739` with that exact stage to the independently reviewed private panel profile. For these stages use `paired_boot.py` with the matching one-use flag, `--boot`, the pinned fastboot path, `--rootfs` and `--panel-status BUILD/status`. Check model, pairing, voltage and both slots before and after. Each powered image needs `wifi_calibration_readonly=true`. For `modem`, `services` and `driver`, supply an independent `preflight_sha256` and `--preflight DIR`. A successful unpowered run on the same phone and kernel expires after an hour and is spent on the first attempt. The four calibration sources open read-only. RMTFS serves RAM copies. Automatic modem recovery stays off.
 
@@ -28,7 +55,7 @@ Use the [desktop build](linux739.md#reproduce-offline) with an explicit radio bu
 
 For `services` and `driver`, at the volume-key prompt wait one second, press both keys within 700 ms of each other, hold both for 1.5–5 s and release both within 700 ms. The [Rust input check](wcn739/lib.rs) consumes one physical chord. Timeout, a stuck key, malformed input or a dropped event cannot grant permission. The paired host also checks the live link, power and driver state. The 7.3.9 module order is `rfkill`, `cfg80211`, `mac80211`, `ath`, `ath10k_core`, `pwrseq-qcom-wcn`, `ath10k_snoc`. Each insertion needs a fresh check and separate USB receipts. Seven samples over at least 60 s must show a bound device with `wlan0` down before starting the unchanged PR1.3 `wlancond`. The system bus owner must match the foreground child and UID 1000 twice, 30 s apart. Only the `station` role contains an original connection manager and a client that can request a lease.
 
-The `host-driver` and `station` roles use independent images and one-use requests. They check the paired predecessor in place of another unpowered boot and a key chord. The host still verifies the original files, board, pairing and slots. The running image checks USB, the battery, the compositor, idle audio, module status and the firmware handshake. A touch or a fault stops the run. Supply the station name and passphrase only at the hidden terminal prompts. The host sends one fixed-size frame over the paired USB cable after the on-device service checks. The credentials are absent from the image and the profile. See the [original connection path](services.md#original-wlan-station).
+The `host-driver` and `station` roles use independent images and one-use requests. They check the paired predecessor in place of another unpowered boot and a key chord. The host still verifies the original files, board, pairing and slots. The running image checks USB, the battery, the compositor, idle audio, module status and the firmware handshake. For these unattended diagnostics a touch or a fault stops the run. Supply the station name and passphrase only at the hidden terminal prompts. The host sends one fixed-size frame over the paired USB cable after the on-device service checks. The credentials are absent from the image and the profile. See the [original connection path](services.md#original-wlan-station).
 
 On the 6T four unpowered runs passed (100.402 s, 100.446 s, 100.544 s and 100.408 s). Separate runs with inadequate rendering, a power-key interruption and an incomplete first refresh were excluded. One authorized modem run yielded 51 readiness samples over 4.020 s with a maximum gap of 102 ms. RMTFS, IPA and the down data link remained observable for 271.665 s. The phone returned to fastboot after 344 s with unchanged slots and no recorded kernel errors. On 23 December 2026 the `services` stage recorded 251.532 s of continuous WLFW and IPA readiness. Both local `driver` attempts expired before power-on. The separately authorized `host-driver` stage recorded 261.175 s with the SNOC driver bound, `wlan0` down and two successful original daemon owner checks. Both successful boots returned after 344 s with unchanged slots. These checks cover the radio path only.
 
@@ -91,22 +118,22 @@ fajita_hardware_build() {
     --power-context "$D/headers" --touch-context "$D/headers" --chinese "$@"
 }
 # Prepare the pinned Mesa prefix as described in mcompositor.md.
-fajita_hardware_build --linux-739 "$D/k739/bundle" --mcompositor "$D/mesa/install/usr" \
+fajita_hardware_build --offline --linux-739 "$D/k739/bundle" --mcompositor "$D/mesa/install/usr" \
     --out "$D/offline" --panel-usb "$PANEL_USB_ID" --session-seconds 180
 python3 -B "$P/verify.py" "$D/offline" --rootfs "$D/retail/retail-rootfs.ext4" --check-shader
 ```
 
 The `fajita_hardware_build` function and shell variables defined above are scoped to the current shell, and the follow-on examples in this guide and in the Mesa, desktop, Mac and ROM guides call the function without `--linux-739`. Set `HARMATTAN_LINUX_739` in that shell (as in the README example), pass `--linux-739 DIR`, or place the verified bundle at `$D/packages/linux-739` (the `PACKAGES/linux-739` convention).
 
-These commands use the verified Linux 7.3.9 bundle. Build it with [build_linux739.py](linux739.md#reproduce-offline) from the documented source inputs, repository board sources and toolchain. The build selects the bundle in order from `--linux-739 DIR`, `HARMATTAN_LINUX_739` and `$D/packages/linux-739`. A missing or incomplete bundle stops before creating an output directory.
+These commands use the verified offline Linux 7.3.9 bundle. Build it with [build_linux739.py](linux739.md#reproduce-offline) from the documented source inputs, repository board sources and toolchain. The build selects the bundle in order from `--linux-739 DIR`, `HARMATTAN_LINUX_739` and `$D/packages/linux-739`. A missing or incomplete bundle stops before creating an output directory.
 
 New builds, normal startup and maintenance support only 7.3.9. Historical 6.16.7 images and manifests keep their original identity for read-only verification. Legacy kernel-pairing options and retired trial modes cannot be used for current builds.
 
 - Use `--check-shader` when verifying the image with the build compiler. It recompiles [scale.comp](scale.comp) and, for the desktop, [card.comp](card.comp). Each applicable SPIR-V module must occur exactly once in the bridge.
 - `--mcompositor PREFIX` includes Home, Clock, Calendar, the keyboard, Settings and the original window manager.
-- `--session-seconds` defaults to 120 and accepts up to 1800. See the [standalone design](rom.md) for candidate and rehearsal modes.
+- The offline desktop defaults to 120 seconds and the daily Wi-Fi desktop to 600. Both accept `--session-seconds` up to 1800. See the [standalone design](rom.md) for candidate and rehearsal modes.
 - The base image contains early GPU firmware, programs and a fixed file list. Standard hardware builds put extra resources in `hardware.gz`. The host checks the image, manifest and payload, then sends it once over the serial link after matching the paired USB ID, run ID, clock and request. The phone checks the SHA-256 with kernel AF_ALG before expanding into RAM. The embedded list fixes names, modes and lengths. Do not concatenate images or send the payload with the generic receiver.
-- Independently verify `image_sha256` and `panel_usb_id` in the existing [private pairing profile](README.md). Add `hardware_sha256` (`hardware.sha256` from `manifest.json`) and the boolean `wifi_calibration_readonly`. Set it to `false` and leave out `manual_wifi` and `usb_network`. No pairing field overrides the hold. Never trust a profile generated from an unchecked manifest.
+- Independently verify `image_sha256` and `panel_usb_id` in the existing [private pairing profile](README.md). Add `hardware_sha256` (`hardware.sha256` from `manifest.json`) and the boolean `wifi_calibration_readonly`. For this offline example set it to `false` and leave out `manual_wifi` and `usb_network`. The old radio hold remains in place. Never trust a profile generated from an unchecked manifest.
 
 This command checks only local files. `OFFLINE_PROFILE` points to the private profile.
 

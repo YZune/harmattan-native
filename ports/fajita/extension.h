@@ -103,6 +103,8 @@ static void monitor_hardware(void) {
             say("WCN739 stage=station\n");
 #ifdef WCN739_WEB
             say("WCN_WEB ready=1\n");
+#elif defined(WCN739_INTERACTIVE)
+            say("WCN_DESK ready=1\n");
 #endif
 #elif defined(WCN739_DIRECT)
             say("WCN739 stage=host-driver\n");

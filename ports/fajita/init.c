@@ -34,7 +34,7 @@
 static int vt = -1;
 /* Offline motion logs include the per-swap paths and page readbacks.
  * Workload logs include every observed task. Keep the ordinary bound. */
-#ifdef WCN739_WEB
+#if defined(WCN739_WEB) || defined(WCN739_INTERACTIVE)
 /* The extended session preserves every USB prefix and ten-second lease. */
 static char report[131072];
 #elif defined(WITH_WORKLOAD) || defined(MOTION_CHECK) || defined(SETTINGS_CHECK)

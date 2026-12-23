@@ -4,7 +4,7 @@
 
 默认构建用于在 **OnePlus 6T（fajita）** 上临时启动。手机从 RAM 运行适配 SDM845 的 64 位 Linux 内核，直接执行诺基亚 N9 固件中的 32 位 ARM 程序。安装在手机里的系统无需参与。构建、启动和验证均不运行 QEMU。
 
-[硬件指南](hardware.zh-CN.md)介绍独立的 6T 硬件诊断、Adreno 缩放和显示、扬声器及新增配对字段。常规 7.3.9 构建拒绝无线、基带、USB 网络、麦克风及其他未核准模式。仅[独立锁定的 RAM 分阶段诊断](hardware.zh-CN.md#配对的-739-无线诊断)包含 MSS、IPA 和 WCN3990，均不提供 ROM 安装功能。只有单独授权的[原版 WLAN 连接路径](services.zh-CN.md#原版-wlan-连接路径)可以连接指定热点。[公网 HTTPS 和浏览器检查](hardware.zh-CN.md#公网检查)需另行启用。指南保留无线禁令、预检、一次性回执和历史记录。包括[被动扫描测试](hardware.zh-CN.md#被动扫描测试失败)在内，已有三次会话在启动基带后进入 Qualcomm CrashDump Mode。常驻打包流程见[常驻桌面](resident.zh-CN.md)。
+[硬件指南](hardware.zh-CN.md)介绍独立的 6T 硬件诊断、Adreno 缩放和显示、扬声器及新增配对字段。配对 6T 的[日常 RAM 桌面](hardware.zh-CN.md#日常-ram-联网)默认走[原版 WLAN 连接路径](services.zh-CN.md#原版-wlan-连接路径)。纯离线构建请加 `--offline`。只有这套桌面和[独立锁定的 RAM 分阶段诊断](hardware.zh-CN.md#配对的-739-无线诊断)可使用 MSS、IPA 或 WCN3990，均不提供 ROM 安装功能。USB 网络和麦克风实验仍禁用。[公网 HTTPS 和浏览器检查](hardware.zh-CN.md#公网检查)需另行启用。指南保留无线禁令、预检、一次性回执和历史记录。包括[被动扫描测试](hardware.zh-CN.md#被动扫描测试失败)在内，已有三次会话在启动基带后进入 Qualcomm CrashDump Mode。常驻打包流程见[常驻桌面](resident.zh-CN.md)。
 
 [常驻桌面](resident.zh-CN.md)使用当前的 A 启动链。电源菜单只能从桌面的「电源管理」图标打开。长按实体键不会调出这个菜单。设备专用安装器和 RAM 启动器分开，临时验证不改变已安装的旧版本。
 
@@ -43,7 +43,7 @@
 
 ## 离线构建
 
-新驱动在配对 6T 上使用 [Linux 7.3.9 RAM 桌面](linux739.zh-CN.md)。新构建、常规启动和维护只支持 7.3.9，不会回退到其他内核。已核验的内核包按 `--linux-739 DIR`、`HARMATTAN_LINUX_739`、`PACKAGES/linux-739` 的顺序选择。清单只记录来源类别，缺失或不完整时会在创建输出目录前尽早报错并给出处理提示。
+新驱动在配对 6T 上使用 [Linux 7.3.9 RAM 桌面](linux739.zh-CN.md)。新构建、常规启动和维护只支持 7.3.9，不会回退到其他内核。已核验的离线内核包按 `--linux-739 DIR`、`HARMATTAN_LINUX_739`、`PACKAGES/linux-739` 的顺序选择。清单只记录来源类别，缺失或不完整时会在创建输出目录前尽早报错并给出处理提示。
 
 历史 6.16.7 镜像和无标记或明确标记的清单均保留原身份，仅用于只读核验。原有包锁保持原值。旧内核配对参数以及时钟、热内核、热显示、面板开发、实时会话、驱动、无线和麦克风等旧试验模式已退役，不能用于新构建。
 
@@ -81,18 +81,20 @@ python3 -B "$P/sdk_headers.py" --out "$D/headers" \
   --sdk-exe downloads/guest-media/Qt_SDK_Win_offline_v1_1_2_en.exe
 ```
 
-上面的 `export` 只对本次示例的当前 shell 生效并供后续步骤复用。后续未传 `--linux-739` 的 `fajita_hardware_build` 示例会使用该环境。已有内核包的用户可直接设置 `HARMATTAN_LINUX_739`，或在命令中传入 `--linux-739 DIR`，或按 `PACKAGES/linux-739` 约定放置。
+上面的 `export` 只对本次示例的当前 shell 生效并供后续步骤复用。后续未传 `--linux-739` 的 `fajita_hardware_build` 离线示例会使用该环境。已有内核包的用户可直接设置 `HARMATTAN_LINUX_739`，或在命令中传入 `--linux-739 DIR`，或按 `PACKAGES/linux-739` 约定放置。
 
 先准备[硬件缓存](hardware.zh-CN.md#构建和核对)、[Mesa 和显示驱动的锁定输入](mcompositor.zh-CN.md)。将 `DUMMY_INPUTS` 指向显示驱动源码和头文件目录。所有桌面构建共用这些输入。
 
 ```sh
-fajita_hardware_build --linux-739 "$D/k739/bundle" \
+fajita_hardware_build --offline --linux-739 "$D/k739/bundle" \
     --mcompositor "$D/mesa/install/usr" --out "$D/interactive" \
     --panel-usb "$PANEL_USB_ID" --session-seconds 1800
 python3 -B "$P/verify.py" "$D/interactive" --rootfs "$D/retail/retail-rootfs.ext4" --check-shader
 ```
 
 构建过程会对 ELF 依赖、内核模块、设备树、启动头、解压后的归档、原版文件和模式隔离进行检查。构建器通过 inode 提取文件，验证器的 `--rootfs` 选项会按原始路径再次提取并比对每个已选文件。用同一工具链和 `--run-id` 在新目录重建可比较原始镜像与清单。实际传输时只在一次性副本中写入 UTC。请勿公开固件、SDK、字体、构建物、序列号、个人数据或设备记录。
+
+日常联网请使用[专用内核包、配对文件和启动命令](hardware.zh-CN.md#日常-ram-联网)。下方示例使用上面生成的离线镜像。
 
 ## 真机边界
 

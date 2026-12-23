@@ -176,7 +176,7 @@ int main(void) {
     startup("session_started", 0);
     notify(SCREEN_READY);
     gint64 next = 0;
-#ifdef WCN739_WEB
+#if defined(WCN739_WEB) || defined(WCN739_INTERACTIVE)
     gint64 visible_until = 0, prevent = 0;
 #endif
     while (dbus_connection_read_write(bus, 40)) {
@@ -199,6 +199,10 @@ int main(void) {
             /* Use MCE's normal presentation request only while opening the
              * two pages. Never inject activity or try to unlock the phone. */
             visible_until = g_get_monotonic_time() + 300000000;
+#elif defined(WCN739_INTERACTIVE)
+            /* Return blanking to MCE as soon as the desktop accepts touch.
+             * Never extend a failed join indefinitely. */
+            visible_until = g_get_monotonic_time() + 180000000;
 #endif
             startup("desktop_visible", 0);
             startup("base_boot_done", 0);
@@ -206,8 +210,12 @@ int main(void) {
             dbus_connection_flush(bus);
         }
         gint64 now = g_get_monotonic_time();
-#ifdef WCN739_WEB
-        if (visible_until && now >= prevent) {
+#if defined(WCN739_WEB) || defined(WCN739_INTERACTIVE)
+#ifdef WCN739_INTERACTIVE
+        if (visible_until && !access("/run/wcn-connected", F_OK))
+            visible_until = now;
+#endif
+        if (visible_until && (now >= prevent || now >= visible_until)) {
             int hold = now < visible_until;
             DBusMessage *call = dbus_message_new_method_call(MCE_SERVICE, MCE_REQUEST_PATH, MCE_REQUEST_IF,
                 hold ? MCE_PREVENT_BLANK_REQ : MCE_CANCEL_PREVENT_BLANK_REQ);

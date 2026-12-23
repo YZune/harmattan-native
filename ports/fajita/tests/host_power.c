@@ -153,7 +153,7 @@ int main(int argc, char **argv) {
     monitor_host_power();
     assert(!grant);
     say("MODEM awaiting=host\n");
-#ifdef WCN739_WEB
+#if defined(WCN739_WEB) || defined(WCN739_INTERACTIVE)
     monitor_host_power();
     assert(!grant);
     say("REFRESH phase=first updates=184 content=1\n");
@@ -176,6 +176,21 @@ int main(int argc, char **argv) {
 #ifdef WCN739_DRIVER
         say("WLAN inserting=7\nRADIO_LOG event=ath_qmi ms=10000\n");
         assert(!host_fault());
+#ifdef WCN739_DIRECT
+        size_t start = strlen(report);
+        say("CONTACT count=1 ready=1\n");
+        assert(host_fault());
+#ifdef WCN739_INTERACTIVE
+        say("WCN_DESK touch=1\n");
+        assert(host_fault());
+        report[start] = 0;
+        say("WCN_STA connected=1\nWCN_STA target=1 band=5\nWCN_LINK state=lease ms=110000\n");
+        say("WCN_DESK touch=1\nCONTACT count=1 ready=1\nCONTACT count=2 ready=1\n");
+        assert(!host_fault());
+#else
+        report[start] = 0;
+#endif
+#endif
         say("EXIT wlancond=0\n");
         assert(host_fault());
 #elif defined(WITH_WIFI_JOIN)

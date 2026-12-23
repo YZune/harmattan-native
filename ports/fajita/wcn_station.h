@@ -68,7 +68,7 @@ static int observe_station(long now, pid_t wlan) {
             symlink("/var/run/resolv.conf.wlan0", "/var/run/resolv.conf") ||
             symlink("/var/run/resolv.conf", "/etc/resolv.conf"))
             return 0;
-#ifdef WCN739_WEB
+#if defined(WCN739_WEB) || defined(WCN739_INTERACTIVE)
         if (symlink("/xl/lib/ca-certificates.crt", "/etc/ssl/certs/ca-certificates.crt"))
             return 0;
 #endif
@@ -117,6 +117,17 @@ static int observe_station(long now, pid_t wlan) {
 #ifdef WCN739_WEB
     if (matches && strstr(report, "\nWCN_LINK state=lease ms=") && !observe_web(now, wlan, eap, icd))
         return 0;
+#elif defined(WCN739_INTERACTIVE)
+    /* Only the exact original IAP, the kernel's SSID reply and an
+     * independent link, address, mask and route sample permit interaction. */
+    static int touch_ready;
+    if (!touch_ready && connected && matches && strstr(report, "\nWCN_LINK state=lease ms=")) {
+        int fd = open("/run/wcn-connected", O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC | O_WRONLY, 0600);
+        if (fd < 0 || close(fd))
+            return 0;
+        touch_ready = 1;
+        say("WCN_DESK touch=1\n");
+    }
 #endif
     unsigned char code;
     ssize_t n = read(events_fd, &code, 1);
@@ -141,6 +152,9 @@ static int observe_station(long now, pid_t wlan) {
 #ifdef WCN739_WEB
     } else if ((code == '2' || code == '5') && matches == 2) {
         say("WCN_WEB target=1 band=%d\n", code - '0');
+#elif defined(WCN739_INTERACTIVE)
+    } else if ((code == '2' || code == '5') && matches == 2) {
+        say("WCN_DESK target=1 band=%d\n", code - '0');
 #endif
     } else if (code == 'M') {
         say("WCN_STA target=0\n");

@@ -78,9 +78,53 @@ class Pairing(unittest.TestCase):
             with self.assertRaises(ValueError):
                 phone.boot_once(Path('unused'), meta, host_mode='wcn-driver', panel_out=Path('unused/status'))
             if stage == 'station':
+                daily = profile | dict(wcn_interactive=True)
+                with self.assertRaises(ValueError):
+                    pb.check_target(daily, meta, panel=True)
+                meta['hardware']['wcn_interactive'] = True
+                pb.check_target(daily, meta, panel=True)
+                for wrong in (profile, daily | dict(wcn_web=True), daily | dict(wcn_interactive=1)):
+                    with self.assertRaises(ValueError):
+                        pb.check_target(wrong, meta, panel=True)
+                del meta['hardware']['wcn_interactive']
                 del meta['hardware']['wcn_target_check']
                 with self.assertRaisesRegex(ValueError, 'must verify the requested SSID'):
                     phone.boot_once(Path('unused'), meta, host_mode='wcn-station', panel_out=Path('unused/status'))
+
+    def test_only_paired_daily_boot_infers_station_authorization(self):
+        import wcn739
+        meta, profile = self.ram_replay()
+        meta.update(mode='panel', kernel_source='environment', feedback=True,
+                    kernel_sha256=wcn739.KERNEL['vmlinuz'], dtb_sha256=wcn739.KERNEL['panel_dtb'])
+        meta['hardware'].update(wcn739='station', startup_muted=True, seconds=600,
+                                wcn_target_check=True, wcn_interactive=True)
+        del profile['ui_check']
+        profile.update(wcn739='station', wifi_calibration_readonly=True, wcn_driver_sha256='7'*64)
+        with tempfile.TemporaryDirectory() as tmp, patch.object(pb.os, 'umask'), \
+                patch.object(verify, 'check_retail_build', return_value=(meta, (), 1)) as checked, \
+                patch.object(pb, 'PairedPhone') as handset, redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            build = Path(tmp)
+            pinned = build/'profile'
+            argv = [tmp, '--profile', str(pinned), '--panel-status', str(build/'status'),
+                    '--fastboot', 'unused', '--driver-evidence', 'driver', '--rootfs', 'original', '--boot']
+            pinned.write_text(json.dumps(profile))
+            with self.assertRaises(SystemExit):
+                pb.main(argv)
+            checked.assert_not_called()
+            pinned.write_text(json.dumps(profile | dict(wcn_interactive=True)))
+            with self.assertRaises(SystemExit):
+                pb.main(argv+['--wcn-web'])
+            handset.assert_not_called()
+            device = handset.return_value
+            device.check.return_value = (self.device, self.state)
+            device.boot_once.side_effect = ValueError('mock transfer')
+            with self.assertRaisesRegex(ValueError, 'mock transfer'):
+                pb.main(argv)
+            checked.assert_called_with(build, Path('original'), check_shader=True)
+            device.check.assert_called_once()
+            device.boot_once.assert_called_once()
+            self.assertEqual(device.boot_once.call_args.kwargs['host_mode'], 'wcn-station')
+            self.assertEqual(device.boot_once.call_args.kwargs['driver'], Path('driver'))
 
     def test_replay_matches_case_and_keeps_probe_isolation(self):
         meta, _ = self.ram_replay()

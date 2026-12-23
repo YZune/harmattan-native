@@ -102,8 +102,8 @@ class CaptureError(ValueError):
                          f'buffered={len(reader.buf)}')
 
 
-def report_limit(workload, *, motion=False, ui=False, web=False):
-    if web:
+def report_limit(workload, *, motion=False, ui=False, web=False, interactive=False):
+    if web or interactive:
         return 131072
     # Match init.c. The isolated Settings replay carries the sheet trace.
     return 65536 if workload or motion or ui else 49152
@@ -127,7 +127,8 @@ def check_ui_report_space(report, limit):
 
 class Capture:
     def __init__(self, run_id, out, panel=False, expected_utc=None, progress=None, journal=None,
-                 performance_log=None, seconds=None, threads=False, workload=False, motion=False, trace=False, ui=False, web=False):
+                 performance_log=None, seconds=None, threads=False, workload=False, motion=False, trace=False, ui=False,
+                 web=False, interactive=False):
         require(re.fullmatch('HT6[0-9A-F]{10}', run_id), 'bad report ID')
         self.out = out
         require(not workload or (not panel and performance_log is not None), 'unexpected workload stream')
@@ -135,8 +136,10 @@ class Capture:
                 'unexpected motion stream')
         require(not web or (panel and not any((trace, performance_log, motion, ui, workload))),
                 'public browser capture requires a dedicated panel')
+        require(not interactive or (panel and not any((web, trace, performance_log, motion, ui, workload))),
+                'interactive WLAN requires a dedicated panel without screenshots')
         self.web = web
-        self.report_limit = report_limit(workload, motion=motion, ui=ui, web=web)
+        self.report_limit = report_limit(workload, motion=motion, ui=ui, web=web, interactive=interactive)
         self.frame_limit = 4 if web else MOTION_FRAME_LIMIT if motion else FRAME_COUNT_LIMIT
         self.panel = panel
         self.expected_utc = expected_utc
@@ -277,6 +280,8 @@ class Sender:
                 self.ready += ('WCN739 stage='+extra['wcn739']+'\n').encode('ascii')
                 if extra.get('wcn_web'):
                     self.ready += b'WCN_WEB ready=1\n'
+                if extra.get('wcn_interactive'):
+                    self.ready += b'WCN_DESK ready=1\n'
             if host_mode == 'wcn-preflight':
                 self.ready += b'MODEM_TEST mode=preflight\nWCN739 stage=preflight\n'
             if host_mode == 'ui-check':
@@ -308,6 +313,7 @@ class Sender:
         return (self.wire is not None and self.sent < len(self.wire) and
                 record.count(self.ready) == 1 and
                 record.count(b'\nWCN739 ') == int(b'WCN739 stage=' in self.ready) and
+                record.count(b'\nWCN_DESK ') == int(b'WCN_DESK ready=1' in self.ready) and
                 record.count(b'\nWCN_WEB ') == int(b'WCN_WEB ready=1' in self.ready) and
                 record.count(b'\nDRIVER_DESK ') == int(b'DRIVER_DESK paired=1' in self.ready) and
                 record.count(b'\nUI_CHECK ') == int(b'UI_CHECK isolated=1' in self.ready) and
@@ -393,11 +399,13 @@ def listen(manifest, out, timeout=160, *, expected_utc=None, progress=None, wire
     stop = start+timeout
     try:
         perf = files.enter_context((out/'performance.txt').open('xb')) if manifest.get('performance') else None
+        waiting_for_touch = (manifest.get('hardware') or {}).get('wcn_interactive', False)
         reader = Capture(manifest['run_id'], out, panel=manifest.get('mode') == 'panel',
                          expected_utc=expected_utc, progress=progress, performance_log=perf,
                          trace='trace_version' in manifest,
                          workload=manifest.get('workload'), motion=manifest.get('motion_check'),
                          ui=wide_ui_report(manifest), web=(manifest.get('hardware') or {}).get('wcn_web'),
+                         interactive=waiting_for_touch,
                          seconds=(manifest.get('hardware') or {}).get('seconds'), threads=manifest.get('threads'))
         if wire is not None and expected_utc is not None and (
                 manifest['hardware'].get('wcn739') or manifest['hardware'].get('modem_check') or manifest['hardware'].get('wifi_driver_only') or
@@ -450,6 +458,9 @@ def listen(manifest, out, timeout=160, *, expected_utc=None, progress=None, wire
                 break
             try:
                 reader.add(data)
+                if waiting_for_touch and b'\nWCN_DESK touch=1\n' in reader.report:
+                    print('Wi-Fi connected. Touch is now available.', flush=True)
+                    waiting_for_touch = False
                 if companion is not None and sender.sent == len(wire):
                     companion.observe(reader.report)
             except (ValueError, OSError, zlib.error) as error:

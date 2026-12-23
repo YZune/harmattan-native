@@ -9,6 +9,7 @@ from image import require
 RELEASE = '7.3.9-sdm845'
 LEGACY_RELEASE = '6.16.7-sdm845'
 BUNDLE_ENV = 'HARMATTAN_LINUX_739'
+WCN_BUNDLE_ENV = 'HARMATTAN_WCN_739'
 BUNDLE_FILES = ('kernel.tar', 'fajita_ams641rw.ko', 'fajita_panel_state.ko',
                 'fajita_vibra.ko', 'fajita_apds.ko', 'fajita_accel.ko')
 BASE_INFO = frozenset(('sha256', 'bytes', 'wifi', 'seconds'))
@@ -80,39 +81,63 @@ def same_kernel(first, second):
     return kernel_identity(first) == kernel_identity(second)
 
 
-def validate_bundle(path):
-    require(path is not None,
-            f'missing 7.3.9 kernel bundle; pass --linux-739 DIR, put the verified '
-            f'bundle in PACKAGES/linux-739, or set {BUNDLE_ENV}. Build it with build_linux739.py')
+def _bundle_hint(interactive):
+    if interactive:
+        return (f'pass --linux-739 DIR, set {WCN_BUNDLE_ENV} or use PACKAGES/linux-739-wcn. '
+                'Build it with build_linux739.py --wcn-739 or select --offline for a radio-free desktop')
+    return (f'pass --linux-739 DIR, put the verified bundle in PACKAGES/linux-739, or set {BUNDLE_ENV}. '
+            'Build it with build_linux739.py')
+
+
+def validate_bundle(path, *, interactive=False):
+    hint = _bundle_hint(interactive)
+    require(path is not None, f'missing 7.3.9 kernel bundle. {hint}')
     require(isinstance(path, (str, os.PathLike)),
             f'invalid 7.3.9 kernel bundle path {path!r}')
     path = Path(path)
-    require(path.is_dir(),
-            f'missing 7.3.9 kernel bundle {path}; pass --linux-739 DIR, put the verified '
-            f'bundle in PACKAGES/linux-739, or set {BUNDLE_ENV}. Build it with build_linux739.py')
+    require(path.is_dir(), f'missing 7.3.9 kernel bundle {path}. {hint}')
     missing = [name for name in BUNDLE_FILES if not (path/name).is_file()]
     require(not missing,
-            f'incomplete 7.3.9 kernel bundle {path}: missing {", ".join(missing)}; '
-            'rebuild it with build_linux739.py or pass the verified bundle')
+            f'incomplete 7.3.9 kernel bundle {path}, missing {", ".join(missing)}. {hint}')
     return path
 
 
 def _default_selection(args):
-    configured = os.environ.get(BUNDLE_ENV)
+    interactive = getattr(args, 'wcn_interactive', False)
+    configured = os.environ.get(WCN_BUNDLE_ENV if interactive else BUNDLE_ENV)
     if configured:
         return Path(configured), 'environment'
     packages = getattr(args, 'packages', None)
-    require(packages is not None,
-            'missing 7.3.9 kernel bundle; pass --linux-739 DIR, place the verified bundle in '
-            f'PACKAGES/linux-739, or set {BUNDLE_ENV}. Build it with build_linux739.py')
+    require(packages is not None, 'missing 7.3.9 kernel bundle. '+_bundle_hint(interactive))
     require(isinstance(packages, (str, os.PathLike)),
             f'invalid 7.3.9 kernel bundle directory {packages!r}')
-    return Path(packages)/'linux-739', 'packages'
+    return Path(packages)/('linux-739-wcn' if interactive else 'linux-739'), 'packages'
+
+
+def desktop_defaults(args):
+    """Only a plain, paired RAM desktop can select WLAN implicitly."""
+    args.wcn_interactive = False
+    if args.offline:
+        require(not (args.wcn_739 or args.wcn_web), '--offline conflicts with wireless diagnostics')
+        return
+    if (not (args.mcompositor and args.hardware and args.panel_usb) or args.wcn_739 or args.wcn_web or
+            any(getattr(args, key, None) for key in NON_DESKTOP_OPTIONS | {
+                'resident', 'standalone_a', 'storage_survey', 'boot_audit', 'userdata_check',
+                'install_plan', 'rescue_copy', 'rehearse_rom', 'startup_sound'})):
+        return
+    # Keep bounded short desktop checks offline. Firmware bring-up, the
+    # original owners and the two kernel observations need a longer window.
+    if args.session_seconds is not None and args.session_seconds < wcn739.INTERACTIVE_MIN:
+        return
+    if args.session_seconds is None:
+        args.session_seconds = wcn739.INTERACTIVE_DEFAULT
+    args.wcn_739 = 'station'
+    args.wcn_interactive = True
 
 
 def _default_bundle(args):
     path, source = _default_selection(args)
-    return validate_bundle(path), source
+    return validate_bundle(path, interactive=getattr(args, 'wcn_interactive', False)), source
 
 
 def _check_retired(args):
@@ -142,7 +167,7 @@ def resolve(args):
     _check_retired(args)
     if explicit is not None:
         require(current in (None, RELEASE), 'mixed kernel selection')
-        path = validate_bundle(explicit)
+        path = validate_bundle(explicit, interactive=getattr(args, 'wcn_interactive', False))
         source = 'argument'
     else:
         if current == LEGACY_RELEASE:
@@ -196,12 +221,17 @@ def _check_build_args(args):
     def reject_extra(message, keys=NON_DESKTOP_OPTIONS):
         require(not any(get(key) for key in keys), message)
 
+    require(not get('offline') or not (get('wcn_739') or get('wcn_web') or get('wcn_interactive')),
+            'wireless options on an offline desktop')
+    if get('wcn_interactive'):
+        require(get('wcn_739') == 'station' and not (get('wcn_web') or get('startup_sound')),
+                'interactive WLAN requires a plain RAM desktop')
     if get('wcn_web'):
         require(get('wcn_739') == 'station', 'public web checks need a dedicated station')
     if get('wcn_739') is not None:
         stage = get('wcn_739')
-        require(wcn739.duration(stage, seconds, get('wcn_web'))
-                and get('linux_739_source') == 'argument' and retail and get('panel_usb')
+        require(wcn739.duration(stage, seconds, get('wcn_web'), interactive=get('wcn_interactive'))
+                and (get('linux_739_source') == 'argument' or get('wcn_interactive')) and retail and get('panel_usb')
                 and not any((standalone, resident, survey, install, rescue, audit, data_check, rehearse)),
                 'WCN739 requires an explicit, dedicated 7.3.9 RAM panel')
         reject_extra('WCN739 cannot mix other desktop options')
@@ -270,7 +300,8 @@ def check_mode(meta, pins):
     require(isinstance(info, dict), '7.3.9 requires the paired hardware pack')
     stage = wcn739.stage(info)
     if stage:
-        require(meta.get('mode') == 'panel' and meta.get('kernel_source') == 'argument' and
+        require(meta.get('mode') == 'panel' and (meta.get('kernel_source') == 'argument' or
+                (info.get('wcn_interactive') and meta.get('kernel_source') in ('environment', 'packages'))) and
                 meta.get('feedback') is True and not (set(meta) & (REPLAY_META | {'companion', 'mydocs', 'maintenance',
                                                 'rescue_copy'})),
                 'WCN739 requires a dedicated paired RAM panel')
@@ -326,7 +357,7 @@ def check_mode(meta, pins):
                 '7.3.9 desktop cannot be a maintenance or rescue tool')
         allowed = DESKTOP_INFO | ({'wcn739'} if stage else set())
         if stage == 'station':
-            allowed |= {'wcn_target_check', 'wcn_web'}
+            allowed |= {'wcn_target_check', 'wcn_web', 'wcn_interactive'}
         if 'storage_survey' in info:
             require(mode == 'panel' and not standalone and info.get('storage_survey') is True
                     and info.get('boot_audit') is True and info.get('seconds') == 120

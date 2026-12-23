@@ -2,17 +2,44 @@
 
 [English](hardware.md) · [基础版与真机注意事项](README.zh-CN.md) · [独立启动候选方案](rom.zh-CN.md)
 
-**常规真机验证请用纯离线的 Linux 7.3.9 版。** 它包括 Adreno 缩放、内置扬声器和桌面的原版「设置」，不包含蜂窝基带驱动包、校准复制和无线连接功能。已退役的 USB 以太网实验仅做过主机测试。临时 RAM 会话限 2 至 30 分钟，备忘、日历、音量和时钟调整在重启后丢失。仅[专门启用的常驻版](resident.zh-CN.md#mydocs-持久化)可保留 MyDocs。仍缺通话、相机、休眠唤醒以及完整的系统音频。不能依赖本项目接打电话、准时唤醒或保存唯一副本。
+获授权的 6T 默认使用[日常 RAM 联网](#日常-ram-联网)进行交互调试。**回归和验收仍使用纯离线的 Linux 7.3.9 版。** 它包括 Adreno 缩放、内置扬声器和桌面的原版「设置」，不包含蜂窝基带驱动包、校准复制和无线连接功能。已退役的 USB 以太网实验仅做过主机测试。临时 RAM 会话限 2 至 30 分钟，备忘、日历、音量和时钟调整在重启后丢失。仅[专门启用的常驻版](resident.zh-CN.md#mydocs-持久化)可保留 MyDocs。仍缺通话、相机、休眠唤醒以及完整的系统音频。不能依赖本项目接打电话、准时唤醒或保存唯一副本。
 
-三次 RAM 会话均在启动基带后、首次扫描前进入 **Qualcomm CrashDump Mode**。第一轮自动开启无线。第二轮先离线运行约 26 分钟，等到手动确认且音频空闲后才启动。最后收到基带启动请求成功的记录，没有收到基带就绪或加载无线驱动的记录。[第三次](#被动扫描测试失败)发生在 WLAN 模块加载后。三次返回 fastboot 后双槽状态均未变化，整轮验收均未通过。仅凭中断前的记录无法确定根因。遇到崩溃、报告中断、电量或槽位异常时请停止，保留私有记录，不要重试。
+此前三次 RAM 会话均在启动基带后、首次扫描前进入 **Qualcomm CrashDump Mode**。第一轮自动开启无线。第二轮先离线运行约 26 分钟，等到手动确认且音频空闲后才启动。最后收到基带启动请求成功的记录，没有收到基带就绪或加载无线驱动的记录。[第三次](#被动扫描测试失败)发生在 WLAN 模块加载后。三次返回 fastboot 后双槽状态均未变化，整轮验收均未通过。仅凭中断前的记录无法确定根因。遇到崩溃、报告中断、电量或槽位异常时请停止，保留私有记录，不要重试。
 
-[配对工具](paired_boot.py)、[载荷发送](receiver.py)和 [ROM 核对工具](check_rom.py)仍拒绝使用当前内核的常规 Wi-Fi 镜像和旧扫描版。原[手动加载 WLAN 驱动](#手动加载-wlan-驱动)、[单次被动扫描](#单次被动扫描)和[手动连接热点](#手动连接热点)流程已退役，不能用于现行构建。无线限制继续生效。改变时限、运行编号或载荷封装都不会解除限制。请勿用旧工具或旧镜像绕过。
+[配对工具](paired_boot.py)、[载荷发送](receiver.py)和 [ROM 核对工具](check_rom.py)仍拒绝使用上述故障内核的常规 Wi-Fi 镜像和旧扫描版。原[手动加载 WLAN 驱动](#手动加载-wlan-驱动)、[单次被动扫描](#单次被动扫描)和[手动连接热点](#手动连接热点)流程已退役，不能用于现行构建。无线限制继续生效。改变时限、运行编号或载荷封装都不会解除限制。请勿用旧工具或旧镜像绕过。
 
 [离线 ICD2 诊断](services.zh-CN.md#离线连接服务)在基带、IPA 和 WCN3990 均禁用时检查原版连接管理器。其结果不能用于授权无线测试。常驻桌面仍保持离线。
 
+## 日常 RAM 联网
+
+配对桌面只指定常规的 `--mcompositor`、`--hardware` 和 `--panel-usb` 时，默认开启 600 秒的 Wi-Fi 交互会话。`--session-seconds` 可设为 300 至 1800 秒。构建时用 `--offline` 和离线内核包即可排除基带和 WLAN。短于 300 秒的会话、回放、探针、性能采集、专用显示、声音和振动测试、Mac 助手、存储和常驻镜像仍保持离线。显式无线诊断各自沿用原有规则。
+
+使用[独立无线内核包](linux739.zh-CN.md#独立的-739-无线内核包)、[硬件构建函数](#构建和核对)和新的输出目录。基带可能自动注册蜂窝网络，崩溃后可能需要手动恢复。请保持 USB 连接，遇到失败即停止。
+
+```sh
+export HARMATTAN_WCN_739="$D/wcn739/bundle"
+fajita_hardware_build --mcompositor "$D/mesa/install/usr" --panel-usb "$PANEL_USB_ID" \
+  --out "$D/daily"
+python3 -B "$P/verify.py" "$D/daily" --rootfs "$D/retail/retail-rootfs.ext4" --check-shader
+```
+
+独立核对[配对字段](README.zh-CN.md#真机边界)和两个文件摘要。私有配对文件需要 `wcn739="station"`、`wcn_interactive=true` 和 `wifi_calibration_readonly=true`。`wcn_driver_sha256` 锁定本机已完成的 [host-driver](#配对的-739-无线诊断) 启动镜像，`DRIVER_EVIDENCE` 指向该次构建目录。省略 `wcn_web`。启动器识别交互配对文件，核验镜像、原版文件和前序实测证据后消耗新的一次性请求。无需按音量键或另加无线启动参数。
+
+```sh
+python3 -B "$P/paired_boot.py" "$D/daily" --profile "$PRIVATE_PROFILE" --boot \
+  --fastboot "$FASTBOOT" --panel-status "$D/daily/status" \
+  --rootfs "$D/retail/retail-rootfs.ext4" --driver-evidence "$DRIVER_EVIDENCE"
+python3 -B "$P/verify.py" "$D/daily" --rootfs "$D/retail/retail-rootfs.ext4" \
+  --check-shader --capture "$D/daily/status" --require-hardware --require-connection
+```
+
+只在终端隐藏提示中输入网络名和密码。等主机显示 **Wi-Fi connected. Touch is now available.** 再触屏，提前触屏会中止本轮。连接期间通过 MCE 暂缓息屏，最长 180 秒。原版 IAP 连接成功、内核确认目标网络并取得第一份有效租约后，桌面立即撤销暂缓请求。USB、电量、温度、驱动、固件和链路检查持续生效。异常时结束会话，不自动重连。验收通过可证明局域网连接，实体显示和手指操作需单独确认。日常模式不会安排网页访问或截屏。
+
+2026 年 12 月 23 日，默认 600 秒会话通过 `--require-hardware --require-connection`。原版服务从发起连接到确认成功用时 7.795 秒。USB 记录开始后第 173.463 秒收到首份匹配租约和允许触屏的通知，33.295 秒后 MCE 进入待机。连续 46 次租约采样均有效，覆盖 452.318 秒，五次网络核对均匹配指定的 5 GHz 网络。手机在 647 秒后返回 fastboot，双槽状态未变，未记录到内核错误。本轮没有实体触摸、截屏或自动访问网页。主机回放检查了允许触屏前后的输入处理。此次为专项验证，手指实操和完整回归仍待进行。
+
 ## 配对的 7.3.9 无线诊断
 
-[独立内核](linux739.zh-CN.md#独立的-739-无线内核包)仅用于配对手机上经授权的临时 RAM 诊断。常规内核、常驻桌面、旧无线禁令和 USB 网络限制保持原状。即使数据接口关闭，基带仍可能自行注册蜂窝网络。崩溃后可能需要手动恢复。任何检查失败或证据缺失都应停止，禁止自动重试。
+[独立内核](linux739.zh-CN.md#独立的-739-无线内核包)用于配对手机上经授权的临时 RAM 交互调试和分阶段诊断。常规内核、常驻桌面、旧无线禁令和 USB 网络限制保持原状。即使数据接口关闭，基带仍可能自行注册蜂窝网络。崩溃后可能需要手动恢复。任何检查失败或证据缺失都应停止，禁止自动重试。
 
 按[桌面构建说明](linux739.zh-CN.md#离线复现)显式传入无线内核包，每份镜像使用新目录。把回放参数换成 `--wcn-739 STAGE --session-seconds SECONDS`，用原版文件系统和着色器校验镜像。独立核对私有面板配对文件，增加与阶段名完全相同的 `wcn739` 字段。通过 `paired_boot.py` 指定对应的一次性参数、`--boot`、锁定的 fastboot 路径、`--rootfs` 和 `--panel-status BUILD/status`。启动前后核对机型、配对、电压和双槽。每份上电镜像都要求 `wifi_calibration_readonly=true`。`modem`、`services` 和 `driver` 另需专属的 `preflight_sha256` 和 `--preflight DIR`。同一手机、同一内核的成功预检一小时内有效，首次尝试即消耗。四个校准来源只读打开，RMTFS 使用 RAM 副本，关闭基带自动恢复。
 
@@ -28,7 +55,7 @@
 
 `services` 和 `driver` 在收到音量键提示后等一秒，在 700 毫秒内按下两个音量键，同时按住 1.5 至 5 秒，松开两键的间隔不超过 700 毫秒。[Rust 输入检查](wcn739/lib.rs)仅接受一次实体按键组合。超时、按键卡住、事件异常或丢失都不会授权。配对主机还核对实时链路、电源和驱动状态。7.3.9 按顺序加载 `rfkill`、`cfg80211`、`mac80211`、`ath`、`ath10k_core`、`pwrseq-qcom-wcn`、`ath10k_snoc`。每次加载前重新检查，并分别记录开始与完成的 USB 回传。至少 60 秒内取得七次驱动绑定且 `wlan0` 关闭的采样后，才启动未经修改的原版 `wlancond`。两次检查系统总线属主，相隔 30 秒，都须匹配前台子进程和 UID 1000。只有 `station` 包含原版连接管理器和能请求租约的客户端。
 
-`host-driver` 和 `station` 使用独立镜像和一次性请求，核验同机前序实测结果，省去额外的不上电启动和组合按键。电脑仍核对原版文件、板级状态、配对和双槽。手机实时检查 USB、电池、合成器、音频空闲状态、模块状态及固件握手。触屏或故障会中止本轮。只在终端隐藏输入提示中提供网络名和密码。手机完成服务检查后，电脑通过配对 USB 线传送一次定长数据。镜像和配对文件中均不包含凭据。详见[原版 WLAN 连接路径](services.zh-CN.md#原版-wlan-连接路径)。
+`host-driver` 和 `station` 使用独立镜像和一次性请求，核验同机前序实测结果，省去额外的不上电启动和组合按键。电脑仍核对原版文件、板级状态、配对和双槽。手机实时检查 USB、电池、合成器、音频空闲状态、模块状态及固件握手。在这些无人值守诊断中，触屏或故障会中止本轮。只在终端隐藏输入提示中提供网络名和密码。手机完成服务检查后，电脑通过配对 USB 线传送一次定长数据。镜像和配对文件中均不包含凭据。详见[原版 WLAN 连接路径](services.zh-CN.md#原版-wlan-连接路径)。
 
 6T 四次不上电检查分别通过 100.402、100.446、100.544 和 100.408 秒观察。静置时渲染未达标、电源键中止及缺少首次刷新记录的会话均未计入。一次经授权的基带上电在 4.020 秒内取得 51 次就绪采样，最大间隔 102 毫秒。RMTFS 和 IPA 持续可用，数据接口保持关闭，观察共 271.665 秒。手机在 344 秒后返回 fastboot，双槽状态不变，未记录内核错误。2026 年 12 月 23 日，`services` 阶段 WLFW 与 IPA 持续就绪 251.532 秒。两轮按键版 `driver` 在上电前超时。独立授权的 `host-driver` 记录到 SNOC 驱动绑定且 `wlan0` 保持关闭 261.175 秒，两次原版守护进程属主检查均通过。两轮成功启动都在 344 秒后返回，双槽状态不变。以上均为无线专项检查。
 
@@ -91,22 +118,22 @@ fajita_hardware_build() {
     --power-context "$D/headers" --touch-context "$D/headers" --chinese "$@"
 }
 # 先按 mcompositor.zh-CN.md 准备锁定的 Mesa 驱动。
-fajita_hardware_build --linux-739 "$D/k739/bundle" --mcompositor "$D/mesa/install/usr" \
+fajita_hardware_build --offline --linux-739 "$D/k739/bundle" --mcompositor "$D/mesa/install/usr" \
     --out "$D/offline" --panel-usb "$PANEL_USB_ID" --session-seconds 180
 python3 -B "$P/verify.py" "$D/offline" --rootfs "$D/retail/retail-rootfs.ext4" --check-shader
 ```
 
 上面的 `fajita_hardware_build` 函数和 shell 变量只在当前 shell 生效。本指南后续以及 Mesa、桌面、Mac 和 ROM 指南中的示例调用该函数时都不带 `--linux-739`。请在该 shell 中设置 `HARMATTAN_LINUX_739`（如 README 示例），或在命令中传入 `--linux-739 DIR`，或将已核验内核包放到 `$D/packages/linux-739`（即 `PACKAGES/linux-739` 约定）。
 
-以上命令使用已核验的 Linux 7.3.9 内核包。按 [build_linux739.py](linux739.zh-CN.md#离线复现) 用文档中列出的源码输入、仓库内板级源码和工具链构建。构建按 `--linux-739 DIR`、`HARMATTAN_LINUX_739`、`$D/packages/linux-739` 的顺序选择内核包。缺少或不完整时会在创建输出目录前停止。
+以上命令使用已核验的离线 Linux 7.3.9 内核包。按 [build_linux739.py](linux739.zh-CN.md#离线复现) 用文档中列出的源码输入、仓库内板级源码和工具链构建。构建按 `--linux-739 DIR`、`HARMATTAN_LINUX_739`、`$D/packages/linux-739` 的顺序选择内核包。缺少或不完整时会在创建输出目录前停止。
 
 新构建、常规启动和维护只支持 7.3.9。历史 6.16.7 镜像和清单保留原身份，仅用于只读核验。旧内核配对参数和已退役试验模式不能用于现行构建。
 
 - 核验镜像时配合构建编译器使用 `--check-shader`，重新编译 [scale.comp](scale.comp)。桌面还会编译 [card.comp](card.comp)。每个适用的 SPIR-V 模块在显示桥中必须恰好出现一次。
 - `--mcompositor PREFIX` 一并启用 Home、时钟、日历、键盘、设置和原版窗口管理器。
-- `--session-seconds` 默认 120，最长 1800。独立启动和演练另见[方案](rom.zh-CN.md)。
+- 离线桌面默认 120 秒，日常联网桌面默认 600 秒，`--session-seconds` 最长均为 1800 秒。独立启动和演练另见[方案](rom.zh-CN.md)。
 - 基础镜像包含早期 GPU 固件、程序和固定的文件清单。一般增强版把额外资源放在 `hardware.gz`。主机核对镜像、清单和载荷后，待手机的配对 USB 标识、运行编号、时钟和接收请求匹配，再经同一串口发送一次。手机先用内核 AF_ALG 核对 SHA-256，再按内置清单解压到 RAM。只接受指定文件、权限和长度。不得手工拼接或由通用接收器发送。
-- 在原有[私有配对文件](README.zh-CN.md)中独立核对 `image_sha256` 和 `panel_usb_id`，另加 `hardware_sha256`（`manifest.json` 的 `hardware.sha256`）和布尔值 `wifi_calibration_readonly`。设为 `false` 并省略 `manual_wifi` 和 `usb_network`。任何配对字段都无法解除无线限制。不要从未检查的清单自动生成可信配对记录。
+- 在原有[私有配对文件](README.zh-CN.md)中独立核对 `image_sha256` 和 `panel_usb_id`，另加 `hardware_sha256`（`manifest.json` 的 `hardware.sha256`）和布尔值 `wifi_calibration_readonly`。本离线示例设为 `false` 并省略 `manual_wifi` 和 `usb_network`。旧版无线禁令继续生效。不要从未检查的清单自动生成可信配对记录。
 
 下面仅做本地核对。`OFFLINE_PROFILE` 指向本机私有文件。
 

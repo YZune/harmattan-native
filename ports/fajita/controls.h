@@ -66,7 +66,12 @@
 #if defined(WCN739_WEB) && (!defined(WCN739_STATION) || (UI_SECONDS != 600 && UI_SECONDS != 1800))
 #error Public web probes require a dedicated PR1.3 station
 #endif
-#if defined(WCN739_STATION) && (!defined(WCN739_DIRECT) || (!defined(WCN739_WEB) && UI_SECONDS != 600))
+#if defined(WCN739_INTERACTIVE) && (!defined(WCN739_STATION) || defined(WCN739_WEB) || \
+    defined(WITH_COMPANION) || defined(WITH_PERFORMANCE) || UI_SECONDS < 300 || UI_SECONDS > 1800)
+#error Interactive WLAN requires a plain timed PR1.3 RAM station
+#endif
+#if defined(WCN739_STATION) && (!defined(WCN739_DIRECT) || \
+    (!defined(WCN739_WEB) && !defined(WCN739_INTERACTIVE) && UI_SECONDS != 600))
 #error A PR1.3 RAM station requires its own paired direct image
 #endif
 #if defined(WCN739_DIRECT) && !defined(WCN739_DRIVER)

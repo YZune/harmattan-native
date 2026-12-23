@@ -571,6 +571,8 @@ def check_target(profile, meta, *, panel=False):
              re.fullmatch('[0-9a-f]{64}', meta['companion']) and profile['companion'] == meta['companion'])),
             'unpaired companion desktop')
     stage = wcn739.stage(meta.get('hardware') or {})
+    require(('wcn_interactive' in profile) == bool((meta.get('hardware') or {}).get('wcn_interactive')) and
+            ('wcn_interactive' not in profile or profile['wcn_interactive'] is True), 'unpaired interactive WLAN')
     require(('wcn_web' in profile) == bool((meta.get('hardware') or {}).get('wcn_web')) and
             ('wcn_web' not in profile or profile['wcn_web'] is True), 'unpaired web access')
     require(('wcn739' in profile) == bool(stage) and (not stage or
@@ -823,6 +825,10 @@ def main(argv=None):
     os.umask(0o077)
     if args.compare_gles and args.replay_739 != 'appgl':
         parser.error('--compare-gles requires --replay-739 appgl')
+    profile = json.loads(args.profile.read_bytes())
+    if (args.boot and args.host_mode is None and profile.get('wcn_interactive') is True
+            and profile.get('wcn739') == 'station'):
+        args.host_mode = 'wcn-station'
     wcn = args.host_mode in wcn739.LAUNCHES
     if wcn and not (args.boot and args.fastboot and args.panel_status == args.build/'status' and
                     args.rootfs and not args.live_once and not args.replay_739):
@@ -831,7 +837,6 @@ def main(argv=None):
             args.boot and args.host_mode == 'ui-check' and args.panel_status and args.fastboot
             and not args.live_once)):
         parser.error('--replay-739 needs --rootfs, --fastboot, --panel-status, --boot and --ui-check-once')
-    profile = json.loads(args.profile.read_bytes())
     if args.replay_739 or wcn:
         meta, _, original_files = verify.check_retail_build(args.build, args.rootfs, check_shader=True)
     else:

@@ -174,6 +174,8 @@ def create(args):
     bundle = args.linux_739
     wcn = getattr(args, 'wcn_739', None)
     web = getattr(args, 'wcn_web', False)
+    interactive = getattr(args, 'wcn_interactive', False)
+    network = interactive or web
     gles = getattr(args, 'mcompositor', None)
     if gles:
         args.keyboard = args.system_ui = args.organiser = True
@@ -419,6 +421,8 @@ def create(args):
             flags.append('-DWCN739_STATION=1')
             if web:
                 flags.append('-DWCN739_WEB=1')
+            if interactive:
+                flags.append('-DWCN739_INTERACTIVE=1')
     elif wcn:
         flags.append('-DWCN739_'+wcn.upper()+'=1')
     storage = None
@@ -426,7 +430,7 @@ def create(args):
         storage = resident.mydocs_evidence(*data_source, companion_id,
                                            release=release, lock=lock)
     init_flags = mode_init_flags(release, bool(gles), data_check, storage)
-    layout(tree, rid, args.chinese, bool(args.hardware), retail_mode, web=web)
+    layout(tree, rid, args.chinese, bool(args.hardware), retail_mode, web=network)
     if install:
         tree.file('etc/install', commission.encode(install), 0o600)
     if rescue or install:
@@ -451,7 +455,8 @@ def create(args):
             tree.file('fajita_ams641rw.ko', args.ams641rw.read_bytes(), 0o600)
         if args.hardware:
             hardware.prepare(tree, args.hardware, kernel_path, lock, scratch, False,
-                             desktop=retail_mode, modem_check=wcn, web=web, nl80211=probe == 'wlancond')
+                             desktop=retail_mode, modem_check=wcn, web=web, interactive=interactive,
+                             nl80211=probe == 'wlancond')
         retail = Retail(args.rootfs, lock['retail_rootfs'])
         retail.programs(args.keyboard, args.system_ui, args.organiser)
         retail.resources(args.keyboard, args.system_ui, args.organiser,
@@ -480,7 +485,7 @@ def create(args):
             if probe in probe_groups.OFFLINE_ICD:
                 connectivity.select(retail)
             if wcn == 'station':
-                wcn_station.select(retail, web=web)
+                wcn_station.select(retail, web=network)
             elif wcn in wcn739.DRIVERS:
                 retail.include('/'+connectivity.WLAN, executable=True)
             if probe == 'wlancond':
@@ -521,7 +526,7 @@ def create(args):
             retail_ui.sysuid.install(tree)
             retail_ui.device_mode.install(tree, station=wcn == 'station')
             if wcn == 'station':
-                wcn_station.install(tree, web=web)
+                wcn_station.install(tree, web=network)
             desktop.install(tree, music=apps_check)
             if resident_mode:
                 resident.install(tree, args.chinese)
@@ -543,7 +548,8 @@ def create(args):
             resources = hardware.desktop_resources(tree, retail.origins) if retail_mode else None
             extra = hardware.pack(tree, out, False, args.session_seconds,
                                   rom_source=rom_source, seed=seed, retail=retail_mode,
-                                  resident=resident_mode, wcn=wcn, web=web, nl80211=probe == 'wlancond',
+                                  resident=resident_mode, wcn=wcn, web=web, interactive=interactive,
+                                  nl80211=probe == 'wlancond',
                                   mcompositor=bool(gles), cache=cache, resources=resources)
             if mute_startup:
                 extra['startup_muted'] = True
@@ -670,11 +676,13 @@ def main(argv=None):
                         help='use the host xz command for a faster, slightly larger XZ image')
     parser.add_argument('--xorg-inputs', type=Path, metavar='DIR',
                         help='verified display driver sources and headers (default PACKAGES/xorg)')
+    parser.add_argument('--offline', action='store_true',
+                        help='omit WLAN from an ordinary paired RAM desktop (default Wi-Fi, 600 seconds)')
     parser.add_argument('--wcn-web', action='store_true', help='fixed public HTTPS and original browser checks')
     parser.add_argument('--wcn-739', choices=tuple(wcn739.STAGES), help='isolated RAM driver stage')
     parser.add_argument('--linux-739', type=Path, metavar='DIR',
-                        help='verified 7.3.9 kernel bundle (priority: --linux-739, '
-                             'HARMATTAN_LINUX_739, PACKAGES/linux-739)')
+                        help='pinned 7.3.9 bundle. Interactive WLAN defaults to HARMATTAN_WCN_739 or '
+                             'PACKAGES/linux-739-wcn. Offline uses HARMATTAN_LINUX_739 or PACKAGES/linux-739')
     parser.add_argument('--mcompositor', type=Path, metavar='PREFIX',
                         help='build the PR1.3 desktop using the verified Freedreno ES2 prefix (interactive haptics on by default)')
     parser.add_argument('--hardware', type=Path, metavar='CACHE',
@@ -747,7 +755,7 @@ def main(argv=None):
     parser.add_argument('--wifi-scan-check', action='store_true', help=argparse.SUPPRESS)
     parser.add_argument('--wlan-driver-check', action='store_true', help=argparse.SUPPRESS)
     parser.add_argument('--wifi', action='store_true', help=argparse.SUPPRESS)
-    parser.add_argument('--session-seconds', type=int, help='bounded UI time, 120..1800')
+    parser.add_argument('--session-seconds', type=int, help='bounded UI time, 120..1800 (daily WLAN 300..1800)')
     usb = parser.add_mutually_exclusive_group()
     usb.add_argument('--standalone-a', type=int, metavar='UTC_SECONDS',
                      help='resident candidate for boot_a with a fixed read-only system_b payload')
@@ -774,9 +782,12 @@ def main(argv=None):
                         help='Harmattan SDK headers for the display driver and Qt clients')
     args = parser.parse_args(argv)
     try:
+        linux739.desktop_defaults(args)
         linux739.resolve(args)
     except ValueError as error:
         parser.error(str(error))
+    if args.wcn_interactive:
+        print('Daily RAM desktop with Wi-Fi. Use --offline for the radio-free desktop.', flush=True)
     if args.replay_739:
         if args.kernel_release != linux739.RELEASE or \
                 args.session_seconds not in (None, retail_ui.CHECK_SECONDS) or any((

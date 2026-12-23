@@ -1,8 +1,10 @@
-"""Independent, opt-in Fajita RAM kernel. Never a fallback for the offline bundle."""
+"""Independent Fajita RAM kernel for daily Wi-Fi and isolated radio checks."""
 from image import require
 
 STAGES = {'preflight': 120, 'modem': 300, 'services': 300, 'driver': 300, 'host-driver': 300, 'station': 600}
 WEB_SECONDS = (600, 1800)
+INTERACTIVE_MIN = 300
+INTERACTIVE_DEFAULT = 600
 LOCAL = ('services', 'driver')
 DIRECT = ('host-driver', 'station')
 DRIVERS = ('driver', *DIRECT)
@@ -55,14 +57,17 @@ def pins(base):
     return base | KERNEL | {'modules': base['modules'] | extra}
 
 
-def duration(value, seconds, web=False):
+def duration(value, seconds, web=False, *, interactive=False):
+    if interactive:
+        return (not web and value == 'station' and type(seconds) is int and
+                INTERACTIVE_MIN <= seconds <= 1800)
     return (type(seconds) is int and isinstance(value, str) and value in STAGES and
             ((value == 'station' and seconds in WEB_SECONDS) if web else seconds == STAGES[value]))
 
 
 def stage(info):
     if 'wcn739' not in info:
-        require(not {'wcn_web', 'wcn_target_check'}.intersection(info), 'unexpected WCN option')
+        require(not {'wcn_web', 'wcn_target_check', 'wcn_interactive'}.intersection(info), 'unexpected WCN option')
         return None
     value = info['wcn739']
     extra = set()
@@ -72,7 +77,12 @@ def stage(info):
     if 'wcn_web' in info:
         require(info['wcn_web'] is True and 'wcn_target_check' in extra, 'missing PR1.3 web prerequisites')
         extra.add('wcn_web')
-    require(duration(value, info.get('seconds'), info.get('wcn_web')) and info.get('wifi') is False
+    if 'wcn_interactive' in info:
+        require(info['wcn_interactive'] is True and 'wcn_target_check' in extra and 'wcn_web' not in extra,
+                'interactive WLAN needs its own station and network identity checks')
+        extra.add('wcn_interactive')
+    require(duration(value, info.get('seconds'), info.get('wcn_web'), interactive=info.get('wcn_interactive'))
+            and info.get('wifi') is False
             and info.get('desktop') is True and info.get('mcompositor') is True
             and info.get('retail_ui') is True and info.get('startup_muted') is True
             and set(info) == extra | {'wcn739', 'desktop', 'mcompositor', 'retail_ui', 'startup_muted',

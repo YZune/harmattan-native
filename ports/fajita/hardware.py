@@ -98,13 +98,14 @@ def groups(wifi, modem_check=None, *, wcd_common=False):
     return result
 
 
-def files(wifi, usb_network=False, modem_check=None, *, scan_only=False, connection_only=False, desktop=False, web=False):
+def files(wifi, usb_network=False, modem_check=None, *, scan_only=False, connection_only=False, desktop=False,
+          web=False, interactive=False):
     """Only regular files. Install AArch64 libraries by SONAME, separate from PR1.3."""
     require(not scan_only or (wifi and not usb_network and not modem_check), 'mixed scan mode')
     require(not connection_only or (wifi and not usb_network and not modem_check and not scan_only),
             'mixed connection mode')
-    require(not web or (modem_check == 'station' and desktop and not wifi and not usb_network),
-            'public transport requires the original RAM station')
+    require(not (web or interactive) or (modem_check == 'station' and desktop and not wifi and not usb_network
+            and not (web and interactive)), 'public transport requires the original RAM station')
     station = wifi and not scan_only
     libs = {
         'mesa-vulkan-freedreno': 'libvulkan_freedreno.so',
@@ -163,7 +164,7 @@ def files(wifi, usb_network=False, modem_check=None, *, scan_only=False, connect
         result['wpa_supplicant'] = {'sbin/wpa_supplicant': 'bin/wpa_supplicant'}
     if station or usb_network:
         result['busybox'] = {'bin/busybox': 'bin/netbox'}
-    if (station and not connection_only) or usb_network or web:
+    if (station and not connection_only) or usb_network or web or interactive:
         result['ca-certificates-bundle'] = {'etc/ssl/certs/ca-certificates.crt': 'xl/lib/ca-certificates.crt'}
     result['firmware-oneplus-sdm845'] = {QUALCOMM+n: QUALCOMM+n for n in firmware}
     result['firmware-oneplus-sdm845']['lib/firmware/postmarketos/tfa98xx.cnt'] = 'lib/firmware/tfa98xx.cnt'
@@ -192,10 +193,11 @@ WEB_HEADERS = ('curl-dev', 'libxml2-dev')
 
 
 def prepare(tree, cache, kernel, lock, scratch, wifi, *, embedded=False, usb_network=False,
-            modem_check=None, scan_only=False, connection_only=False, desktop=False, nl80211=False, web=False):
+            modem_check=None, scan_only=False, connection_only=False, desktop=False, nl80211=False, web=False,
+            interactive=False):
     pins = lock['hardware']
     selections = files(wifi, usb_network, modem_check, scan_only=scan_only, connection_only=connection_only,
-                       desktop=desktop, web=web)
+                       desktop=desktop, web=web, interactive=interactive)
     if nl80211:
         require(desktop and not (wifi or modem_check or usb_network or embedded), 'mixed nl80211 payload')
         selections['wireless-regdb'] = {name: name for name in REGDB}
@@ -272,9 +274,9 @@ def permissions(name):
 
 
 def paths(wifi, usb_network=False, modem_check=None, *, scan_only=False, connection_only=False,
-          desktop=False, wcd_common=False, web=False):
+          desktop=False, wcd_common=False, web=False, interactive=False):
     selected = files(wifi, usb_network, modem_check, scan_only=scan_only, connection_only=connection_only,
-                     desktop=desktop, web=web)
+                     desktop=desktop, web=web, interactive=interactive)
     names = {dest for values in selected.values() for dest in values.values()}
     order = groups(wifi, modem_check, wcd_common=wcd_common)
     names.update('modules/'+m+'.ko' for group in order.values() for m in group)
@@ -345,7 +347,8 @@ def desktop_gzip(raw, limit):
 
 def pack(tree, out, wifi, seconds, *, rom_source=None, seed=None, usb_network=False,
          modem_check=None, scan_only=False, driver_only=False, connection_only=False, retail=False,
-         resident=False, mcompositor=False, cache=None, resources=None, wcn=None, nl80211=False, web=False):
+         resident=False, mcompositor=False, cache=None, resources=None, wcn=None, nl80211=False, web=False,
+         interactive=False):
     require(bool(mcompositor) == bool(retail), 'invalid compositor pack')
     require(not resident or (retail and rom_source in ('partition', 'usb')), 'invalid resident pack')
     if retail:
@@ -359,11 +362,11 @@ def pack(tree, out, wifi, seconds, *, rom_source=None, seed=None, usb_network=Fa
     require(not usb_network or (not wifi and not rom_source), 'USB network needs its own image')
     require(modem_check is None or (not wifi and not rom_source and not usb_network and
             modem_duration(modem_check, seconds)), 'mixed or invalid modem check')
-    if wcn is not None or web:
-        require(wcn739.duration(wcn, seconds, web) and retail and not resident,
+    if wcn is not None or web or interactive:
+        require(wcn739.duration(wcn, seconds, web, interactive=interactive) and retail and not resident,
                 'invalid WCN739 pack')
     selected = paths(wifi, usb_network, modem_check or wcn, scan_only=scan_only or driver_only,
-                     connection_only=connection_only, desktop=retail, web=web,
+                     connection_only=connection_only, desktop=retail, web=web, interactive=interactive,
                      wcd_common='modules/snd-soc-wcd-common.ko' in tree.rows)
     if nl80211:
         require(wcn is None and retail and not resident and not wifi and
@@ -394,6 +397,8 @@ def pack(tree, out, wifi, seconds, *, rom_source=None, seed=None, usb_network=Fa
             info['wcn_target_check'] = True
             if web:
                 info['wcn_web'] = True
+            if interactive:
+                info['wcn_interactive'] = True
     if retail:
         info['retail_ui'] = True
         info['desktop'] = True
@@ -590,6 +595,7 @@ def verify(tree, folder, info, pins, *, standalone=False, resources=None, source
             (b'WCN739 stage=driver\n' in init) == (stage == 'driver') and
             (b'WCN739 stage=host-driver\n' in init) == (stage == 'host-driver') and
             (b'WCN739 stage=station\n' in init) == (stage == 'station') and
+            (b'WCN_DESK ready=1\n' in init) == bool(info.get('wcn_interactive')) and
             (b'MODEM confirmed=volume-keys\n' in service) == local and
             (b'WCN_DAEMON eligible=1' in service) == wdriver, 'wrong WCN739 stage executable')
     if powered:
@@ -784,7 +790,8 @@ def verify(tree, folder, info, pins, *, standalone=False, resources=None, source
     records, offset = [], 0
     wcd = 'snd-soc-wcd-common.ko' in pins['modules']
     selected = paths(wifi, usb_network, check or stage, scan_only=scan or driver, connection_only=connection,
-                     desktop=info.get('desktop', False), wcd_common=wcd, web=info.get('wcn_web', False))
+                     desktop=info.get('desktop', False), wcd_common=wcd, web=info.get('wcn_web', False),
+                     interactive=info.get('wcn_interactive', False))
     if board_check and board_check.get('nl80211'):
         selected.extend(REGDB)
     for name in selected:
@@ -903,6 +910,7 @@ def observations(text, info, updates, *, expired_scan=False):
     check = modem_mode(info) or stage
     require(re.findall(r'^WCN739 stage=(.*)$', text, re.M) == ([stage] if stage else []),
             'wrong WCN739 report')
+    require(('\nWCN_DESK ' in text) == bool(info.get('wcn_interactive')), 'unexpected interactive WLAN report')
     require(('\nWCN_WEB ' in text) == bool(info.get('wcn_web')), 'unexpected public web report')
     require(text.count('\nMODEM_TEST ') == int(bool(check) and stage not in wcn739.POWERED), 'wrong modem check banner')
     scan = scan_mode(info)
@@ -1028,13 +1036,20 @@ def observations(text, info, updates, *, expired_scan=False):
                 'mixed 7.3.9 driver session')
         observed = check_driver_start(text, scan=False, wcn=True, direct=stage in wcn739.DIRECT)
         station = stage == 'station'
+        interactive = info.get('wcn_interactive', False)
+        require(interactive or stage not in wcn739.DIRECT or '\nCONTACT ' not in text,
+                'touch during an unattended WLAN check')
         check_wlancond_owner(text, station=station)
         result.update(wlancond_owner=True, wifi_driver_only=not station, calibration_ram=True, wlan0=True,
                       wlan_down=not station, driver_observed_ms=observed, associated=False, ipv4_lease=False,
                       modem_check=stage, modem_powered=True, modem_observed_ms=observed)
         if station:
             result.update(check_pr13_connection(text, observed, target=info.get('wcn_target_check', False),
-                                                 seconds=info['seconds']))
+                                                 seconds=info['seconds'], web=info.get('wcn_web', False),
+                                                 interactive=interactive))
+            if interactive:
+                import wcn_station
+                result.update(wcn_station.interactive_results(text))
             if info.get('wcn_web'):
                 import wcn_station
                 require(result['connection_observed_ms'] >= (info['seconds'] - 200) * 1000,
@@ -1244,7 +1259,7 @@ def check_driver_report(text):
                 driver_observed_ms=observed, associated=False, ipv4_lease=False)
 
 
-def check_pr13_connection(text, observed, *, target=False, seconds=CONNECTION_SECONDS):
+def check_pr13_connection(text, observed, *, target=False, seconds=CONNECTION_SECONDS, web=False, interactive=False):
     """Only accept the same original owners, target-specific libconic reply and an independent lease."""
     expected = ['WCN_STA services=1', 'EXIT wcn-services=0', 'WCN_STA owners=1', 'WCN_STA input=1',
                 'WCN_STA client=1', 'WCN_STA iap=1', 'WCN_STA request=1', 'WCN_STA connected=1',
@@ -1264,7 +1279,8 @@ def check_pr13_connection(text, observed, *, target=False, seconds=CONNECTION_SE
             not re.search(r'^WCN_LINK state=(?:carrier|lease) ', text.partition('\nWCN_STA request=1\n')[0], re.M),
             'unsolicited link or missing station samples')
     times = [int(t) for state, t in samples]
-    require(seconds in wcn739.WEB_SECONDS and 60000 <= observed <= 90000 and times[-1] <= seconds*1000 and
+    require(wcn739.duration('station', seconds, web, interactive=interactive) and
+            60000 <= observed <= 90000 and times[-1] <= seconds*1000 and
             all(10000 <= b-a <= 15000 for a, b in zip([observed]+times, times)), 'broken station timeline')
     bound = [int(t) for state, t in samples if state == 'lease']
     after = text.partition('\nWCN_STA owners=2\n')[2]

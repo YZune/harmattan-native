@@ -79,8 +79,17 @@ def verify(tree, meta, enabled):
                     sha(tree.resolve(key)) == digest, 'changed PR1.3 station input '+name)
     require((CLIENT in tree.rows) == enabled and (HOOK in tree.rows) == enabled and (RADIOS in tree.rows) == enabled,
             'wrong WLAN radio or lease setup')
-    web = bool((meta.get('hardware') or {}).get('wcn_web'))
-    require(('bin/wcn-web' in tree.rows) == web and (DNS in tree.rows) == web, 'wrong public transport')
+    info = meta.get('hardware') or {}
+    web = bool(info.get('wcn_web'))
+    interactive = bool(info.get('wcn_interactive'))
+    require(('bin/wcn-web' in tree.rows) == web and (DNS in tree.rows) == (web or interactive),
+            'wrong public transport')
+    if interactive:
+        init = tree.resolve('init')
+        require(not web and info.get('wcn_target_check') and b'WCN_WEB ' not in init and
+                all(k in init for k in (b'WCN_DESK ready=1', b'WCN_DESK touch=1', b'WCN_DESK target=1 band=',
+                                         b'/run/wcn-connected')) and
+                b'/run/wcn-connected' in tree.resolve('bin/screen-service'), 'wrong interactive WLAN desktop')
     qt_check = web and b'/bin/wcn-qt' in tree.resolve('init')
     require(('bin/wcn-qt' in tree.rows) == qt_check, 'unexpected Qt TLS diagnostic')
     if qt_check:
@@ -91,7 +100,7 @@ def verify(tree, meta, enabled):
                                                          b'www.apple.com', b'example.com'))
                 and b'ignoreSslErrors' not in client, 'wrong PR1.3 TLS diagnostic')
     # The first diagnostic image predated the native Qt bearer plugin.
-    browser = web and b'libqicdbearer.so' in tree.resolve('init')
+    browser = interactive or (web and b'libqicdbearer.so' in tree.resolve('init'))
     for path, digest in WEB_PLUGINS.items():
         require((path in tree.rows) == browser and (not browser or
                 (meta['sources'].get(path) == dict(source='/'+path, sha256=digest)
@@ -107,11 +116,12 @@ def verify(tree, meta, enabled):
                                                     b'https://www.apple.com/library/test/success.html',
                                                     b'https://example.com/', b'curl_easy_perform', b'bind\0', b'ioctl\0')),
                 'wrong HTTPS client')
+        require(b'WCN_WEB ' in tree.resolve('init'), 'missing web diagnostic')
+    if web or interactive:
         require(enabled and meta['sources'].get(DNS) == dict(source=DNS_SOURCE, sha256=DNS_DIGEST)
                 and sha(tree.resolve(DNS)) == DNS_DIGEST and
                 tree.resolve('etc/nsswitch.conf') == b'passwd: files\ngroup: files\nhosts: files dns\n'
-                and b'WCN_WEB ' in tree.resolve('init')
-                and b'req_display_blanking_pause' in tree.resolve('bin/screen-service'), 'wrong fixed web diagnostic')
+                and b'req_display_blanking_pause' in tree.resolve('bin/screen-service'), 'wrong DNS or screen policy')
     if enabled:
         client = tree.resolve(CLIENT)
         target = (meta.get('hardware') or {}).get('wcn_target_check', False)
@@ -228,17 +238,55 @@ def web_results(text, seconds):
                 extra_owner_checks=len(owners), extra_bands_ghz=['5' if t == '5' else '2.4' for t in targets])
 
 
-def web_timeline(data, times, seconds, lease, connected):
-    """A final report alone must never qualify for a sustained Internet test."""
+def interactive_results(text):
+    """Contacts are allowed only after both connection witnesses."""
+    rows = re.findall(r'^WCN_DESK (.*)$', text, re.M)
+    targets = re.findall(r'^WCN_DESK target=1 band=([25])$', text, re.M)
+    before, marker, after = text.partition('\nWCN_DESK touch=1\n')
+    require(marker and rows == ['ready=1', 'touch=1', *('target=1 band='+band for band in targets)] and
+            '\nWCN739 stage=station\nWCN_DESK ready=1\n' in before and
+            before.index('\nWCN_DESK ready=1\n') < before.index('\nPACK result=0\n') and
+            before.index('\nWCN_STA connected=1\n') < before.index('\nWCN_STA target=1 band=') and
+            '\nWCN_LINK state=lease ms=' in before and '\nCONTACT ' not in before and
+            '\nWCN_LINK state=lease ms=' in '\n'+after and
+            (not targets or text.index('\nWCN_STA target=2 band=') < text.index('\nWCN_DESK target=')),
+            'unexpected WLAN touch authorization or identity check')
+    return dict(interactive=True, extra_bands_ghz=['5' if t == '5' else '2.4' for t in targets])
+
+
+def _receipts(data, times):
     def receipts(pattern):
         for match in re.finditer(pattern, data, re.M):
             yield next(ms for ms, size in times if size >= match.end()), match
+    return receipts
 
+
+def _check_refresh(receipts, lease):
     refreshes = list(receipts(rb'^REFRESH phase=(first|settled) updates=\d+ content=[01]\n'))
     permits = list(receipts(rb'^WLAN permit=1\n'))
     require([m[1] for _, m in refreshes] == [b'first', b'settled'] and len(permits) == 1
             and refreshes[0][0] < refreshes[1][0] <= permits[0][0] < lease
             and refreshes[1][1].end() <= permits[0][1].start(), 'missing pre-power display refresh')
+
+
+def interactive_timeline(data, times, leases, connected):
+    receipts = _receipts(data, times)
+    _check_refresh(receipts, leases[0])
+    targets = list(receipts(rb'^WCN_STA target=1 band=[25]\n'))
+    touch = list(receipts(rb'^WCN_DESK touch=1\n'))
+    require(len(targets) == len(touch) == 1 and
+            0 <= touch[0][0] - max(targets[0][0], leases[0]) <= 5000 and touch[0][0] < leases[-1],
+            'missing live WLAN touch authorization')
+    repeats = list(receipts(rb'^WCN_DESK target=1 band=[25]\n'))
+    require(leases[-1] < connected + 120000*(len(repeats)+1) + 7000 and
+            all(abs(when - connected - 120000*i) <= 7000 for i, (when, _) in enumerate(repeats, 1)),
+            'missing ongoing interactive network identity checks')
+
+
+def web_timeline(data, times, seconds, lease, connected):
+    """A final report alone must never qualify for a sustained Internet test."""
+    receipts = _receipts(data, times)
+    _check_refresh(receipts, lease)
     responses = list(receipts(rb'^WCN_WEB https=(\d+) site=[12] rc=\d+ ms=(\d+)\n'))
     schedule = [0, 24000, *range(120000, (seconds-240)*1000+1, 120000)]
     require(len(responses) == len(schedule) and

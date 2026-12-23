@@ -114,7 +114,7 @@ static int host_checks(const char *log) {
 #endif
 #if defined(WCN739_MODEM) || defined(WCN739_WLAN)
         "\nWCN739 settings=1\n", "\nGLES swaps=10 ", "\nOWNER Swipe pid=",
-#ifdef WCN739_WEB
+#if defined(WCN739_WEB) || defined(WCN739_INTERACTIVE)
         "\nREFRESH phase=first updates=", "\nREFRESH phase=settled updates=",
 #endif
         "\nDRIVER reset=0 auth=0 timeouts=0 fatal=0 board=0 qmi=0\n",
@@ -143,7 +143,10 @@ static int host_fault(void) {
         "\nRADIO_LOG event=gpu ", "\nRADIO_LOG event=firmware ",
 #ifdef WITH_WLAN_TRIAL
 #ifdef WCN739_DIRECT
-        "\nCONTACT ", "\nMODEM confirm=volume-keys", "\nWLAN armed=",
+#ifndef WCN739_INTERACTIVE
+        "\nCONTACT ",
+#endif
+        "\nMODEM confirm=volume-keys", "\nWLAN armed=",
 #endif
 #ifdef WCN739_DRIVER
         "\nEXIT wlancond=", "\nWCN_DAEMON failed=1\n",
@@ -164,6 +167,16 @@ static int host_fault(void) {
 #endif
         "\nMODEM failed=", "\nMODEM host_check=0\n", "\nRADIO_LOG lost=1\n", NULL
     };
+#ifdef WCN739_INTERACTIVE
+    /* A contact before the lease remains fatal even if a later sample
+     * reports a healthy connection. Keep every other stop active. */
+    const char *contact = strstr(report, "\nCONTACT ");
+    if (contact) {
+        const char *ready = strstr(report, "\nWCN_DESK touch=1\n");
+        if (!ready || contact < ready)
+            return 1;
+    }
+#endif
 #if defined(WCN739_MODEM) || defined(WCN739_WLAN)
     const char *const faults[] = {" reset=", " auth=", " timeouts=", " fatal=", " crashes=",
                                   " load_errors=", " errno=", NULL};

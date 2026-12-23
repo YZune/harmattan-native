@@ -131,14 +131,42 @@ class Wcn739(unittest.TestCase):
         self.assertNotIn('wlfw', startup)
         self.assertNotIn('group=wifi', startup)
 
+    def test_interactive_wlan_has_a_distinct_panel_and_receiver(self):
+        base = json.loads((SRC/'inputs.json').read_bytes())['linux739']
+        meta = stage_meta('station')
+        info = meta['hardware']
+        info.update(wcn_target_check=True, wcn_interactive=True)
+        for seconds in (300, 400, 600, 1800):
+            info['seconds'] = seconds
+            for source in ('argument', 'environment', 'packages'):
+                linux739.check_mode(meta | dict(kernel_source=source), base)
+            sender = receiver.Sender(meta, b'x', 1, host_mode='wcn-station')
+            self.assertTrue(sender.ready.endswith(b'WCN_DESK ready=1\n'))
+            self.assertTrue(sender.pending(sender.ready))
+            self.assertFalse(sender.pending(sender.ready.replace(b'WCN_DESK ready=1\n', b'')))
+            self.assertFalse(sender.pending(sender.ready+b'WCN_DESK touch=1\n'))
+        for change in (dict(seconds=299), dict(seconds=1801), dict(wcn_target_check=False),
+                       dict(wcn_web=True), dict(wcn_interactive=1), dict(wcn739='host-driver')):
+            with self.assertRaises(ValueError):
+                linux739.check_mode(meta | dict(hardware=info | change), base)
+        with tempfile.TemporaryDirectory() as tmp:
+            args = ('HT6'+'A'*10, Path(tmp))
+            reader = receiver.Capture(*args, panel=True, interactive=True)
+            self.assertFalse(reader.web)
+            self.assertEqual(reader.report_limit, 131072)
+            for extra in (dict(web=True), dict(trace=True), dict(ui=True)):
+                with self.assertRaises(ValueError):
+                    receiver.Capture(*args, panel=True, interactive=True, **extra)
+
     def test_local_power_gate(self):
         with tempfile.TemporaryDirectory() as tmp:
             exe = Path(tmp)/'gate'
-            for stage in (*wcn739.FIRMWARE, 'web'):
+            for stage in (*wcn739.FIRMWARE, 'web', 'interactive'):
                 flags = (['-DWCN739_DIRECT=1', '-DWCN739_DRIVER=1'] if stage in wcn739.DIRECT
                          else ['-DWCN739_'+stage.upper()+'=1'])
-                if stage == 'web':
-                    flags = ['-DWCN739_DIRECT=1', '-DWCN739_DRIVER=1', '-DWCN739_STATION=1', '-DWCN739_WEB=1']
+                if stage in ('web', 'interactive'):
+                    flags = ['-DWCN739_DIRECT=1', '-DWCN739_DRIVER=1', '-DWCN739_STATION=1',
+                             '-DWCN739_'+stage.upper()+'=1']
                 duration = 1800 if stage == 'web' else 300
                 subprocess.run(['cc', '-std=c11', '-Wall', '-Wextra', '-Werror', '-DFAJITA_LINUX_739=1',
                                 '-DWITH_RETAIL_UI=1', '-DWITH_MCOMPOSITOR=1', f'-DUI_SECONDS={duration}',

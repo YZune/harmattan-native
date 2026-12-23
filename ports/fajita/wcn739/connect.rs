@@ -135,7 +135,7 @@ mod client {
         0
     }
 
-    #[cfg(web)]
+    #[cfg(repeat_target)]
     extern "C" fn repeat(target: Handle) -> i32 {
         identify(target);
         1
@@ -167,7 +167,7 @@ mod client {
                 if g_timeout_add(65_000, identify, target) == 0 {
                     status(b'M');
                 }
-                #[cfg(web)]
+                #[cfg(repeat_target)]
                 if g_timeout_add(120_000, repeat, target) == 0 {
                     status(b'M');
                 }

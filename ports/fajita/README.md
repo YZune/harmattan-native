@@ -4,7 +4,7 @@
 
 The default temporary boot targets the **OnePlus 6T (fajita)**. A 64-bit SDM845 Linux kernel boots from RAM. Its ARM compatibility support runs 32-bit ARM programs from the Nokia N9 firmware directly on the phone. The installed OS stays offline. Building, booting and verification do not run QEMU.
 
-The [hardware guide](hardware.md) covers separate 6T diagnostics, Adreno scaling and presentation, speaker output and the extra pairing fields. Regular 7.3.9 builds reject wireless, modem, USB-network, microphone and other unapproved modes. Only the [separately pinned RAM stages](hardware.md#paired-739-radio-stages) cover MSS, IPA and WCN3990. None can install a ROM. Only the explicitly authorized [PR1.3 station](services.md#original-wlan-station) can join a specified access point. [Public HTTPS and browser checks](hardware.md#public-web-checks) need an additional opt-in. The guide keeps the radio bans, preflights, one-use receipts and historical records. Three sessions entered Qualcomm CrashDump Mode after modem startup, including the [passive scan trial](hardware.md#failed-passive-scan). See [resident packaging](resident.md) for offline checks.
+The [hardware guide](hardware.md) covers separate 6T diagnostics, Adreno scaling and presentation, speaker output and the extra pairing fields. The [daily RAM desktop](hardware.md#daily-ram-wi-fi) defaults to the [PR1.3 WLAN connection path](services.md#original-wlan-station) on the paired 6T. Use `--offline` for a radio-free build. Only this desktop and the [separately pinned RAM stages](hardware.md#paired-739-radio-stages) can use MSS, IPA or WCN3990. All exclude ROM installation. USB networking and microphone trials remain disabled. [Public HTTPS and browser checks](hardware.md#public-web-checks) need an additional opt-in. The guide keeps the radio bans, preflights, one-use receipts and historical records. Three sessions entered Qualcomm CrashDump Mode after modem startup, including the [passive scan trial](hardware.md#failed-passive-scan). See [resident packaging](resident.md) for offline checks.
 
 The [resident desktop](resident.md) uses the current A boot chain. Open the power menu from the **Power** icon. Holding the physical key does not open this menu. The device-specific installer is separate from the RAM launcher. Testing this code in RAM leaves any earlier installation unchanged.
 
@@ -43,7 +43,7 @@ On the test handset with the new driver, a person confirmed two launches from Fi
 
 ## Offline build
 
-Develop new drivers on the [Linux 7.3.9 RAM desktop](linux739.md) for the paired 6T. New builds, normal startup and maintenance support only 7.3.9, with no fallback to another kernel. Its verified bundle is selected in order from `--linux-739 DIR`, `HARMATTAN_LINUX_739` and `PACKAGES/linux-739`. The manifest records only the source category, and a missing or incomplete bundle stops the build early with an actionable error.
+Develop new drivers on the [Linux 7.3.9 RAM desktop](linux739.md) for the paired 6T. New builds, normal startup and maintenance support only 7.3.9, with no fallback to another kernel. The offline bundle is selected in order from `--linux-739 DIR`, `HARMATTAN_LINUX_739` and `PACKAGES/linux-739`. The manifest records only the source category, and a missing or incomplete bundle stops the build early with an actionable error.
 
 Historical 6.16.7 images and manifests, unmarked or explicitly marked, keep their original identity for read-only verification. The existing package lock remains unchanged. Legacy kernel-pairing options and the old clock, hot-kernel, hot-display, panel-development, live-session, driver, wireless and microphone trial modes are retired and cannot be used for new builds.
 
@@ -81,18 +81,20 @@ python3 -B "$P/sdk_headers.py" --out "$D/headers" \
   --sdk-exe downloads/guest-media/Qt_SDK_Win_offline_v1_1_2_en.exe
 ```
 
-The `export` above applies only to this example's current shell and subsequent steps in that shell. Later examples that call `fajita_hardware_build` without `--linux-739` reuse it. With an existing bundle, set `HARMATTAN_LINUX_739` directly, pass `--linux-739 DIR`, or use the `PACKAGES/linux-739` convention.
+The `export` above applies only to this example's current shell and subsequent steps in that shell. Later offline examples that call `fajita_hardware_build` without `--linux-739` reuse it. With an existing bundle, set `HARMATTAN_LINUX_739` directly, pass `--linux-739 DIR`, or use the `PACKAGES/linux-739` convention.
 
 Prepare the [hardware cache](hardware.md#build-and-verify) and [locked Mesa and display driver inputs](mcompositor.md). Set `DUMMY_INPUTS` to the display source and header directory. All desktop builds use these inputs.
 
 ```sh
-fajita_hardware_build --linux-739 "$D/k739/bundle" \
+fajita_hardware_build --offline --linux-739 "$D/k739/bundle" \
     --mcompositor "$D/mesa/install/usr" --out "$D/interactive" \
     --panel-usb "$PANEL_USB_ID" --session-seconds 1800
 python3 -B "$P/verify.py" "$D/interactive" --rootfs "$D/retail/retail-rootfs.ext4" --check-shader
 ```
 
 Checks cover ELF dependencies, kernel modules, device tree, boot header, decompressed archive, original files and mode isolation. The builder extracts by inode. The verifier's `--rootfs` option reads every selected source again by pathname and compares the contents. Rebuild in a fresh directory with the same tools and `--run-id` to compare the base image and manifest. Only a one-use transport copy gets the UTC sample. Keep firmware, SDK files, fonts, generated images, serials, private data and device reports out of public trees.
+
+For daily Wi-Fi, use the [dedicated bundle, profile and boot command](hardware.md#daily-ram-wi-fi). The following example uses the offline image above.
 
 ## Physical device precautions
 

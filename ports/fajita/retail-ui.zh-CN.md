@@ -77,7 +77,7 @@ Sysuid 使用原版 ContextKit 订阅插件 `battery-1.so`，由它处理电量�
 [原版开机动画](services.zh-CN.md#原版开机动画)还需要主机上的 `ar`、libdeflate 和两个 Debian armel 包。将 [gstreamer0.10-plugins-bad](https://archive.debian.org/debian/pool/main/g/gst-plugins-bad0.10/gstreamer0.10-plugins-bad_0.10.23-7.1+deb7u2_armel.deb) 和 [libxvidcore4](https://archive.debian.org/debian/pool/main/x/xvidcore/libxvidcore4_1.3.2-9_armel.deb) 按原文件名保存在私有的 `$D/hw-cache` 中，保留上游版权和许可说明。构建程序按 [inputs.json](inputs.json) 核对两个包及所选库的 SHA-256，只从包里读取 Xvid 解码插件和运行库。若主机无法自动找到 libdeflate，可设置 `HARMATTAN_LIBDEFLATE` 指向其动态库。[桌面包](resident.zh-CN.md#系统资源与升级)使用 gzip，含包头和填充的封装上限为 128 MiB，解压后上限为 320 MiB。独立硬件诊断仍限制传输 64 MiB、解压 160 MiB。
 
 ```sh
-fajita_hardware_build --linux-739 "$D/k739/bundle" \
+fajita_hardware_build --offline --linux-739 "$D/k739/bundle" \
     --mcompositor "$D/mesa/install/usr" --panel-usb "$PANEL_USB_ID" \
     --session-seconds 1800 --out "$D/retail-ui"
 python3.12 -B "$P/verify.py" "$D/retail-ui" \

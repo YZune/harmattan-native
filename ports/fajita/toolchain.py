@@ -261,7 +261,8 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
             tree.file(wcn_station.HOOK, lease.read_bytes(), 0o755)
             client = scratch/'libwcn_client.a'
             subprocess.run([*config, '--target', EGL_TARGET, '--crate-type=staticlib', '-Ctarget-cpu=cortex-a8',
-                            *(['--cfg', 'web'] if '-DWCN739_WEB=1' in flags else []),
+                            *(['--cfg', 'repeat_target'] if '-DWCN739_WEB=1' in flags or
+                              '-DWCN739_INTERACTIVE=1' in flags else []),
                             SRC/'wcn739/connect.rs', '-o', client], check=True)
             compile_one(wcn_station.CLIENT, *arm32, '-Wl,--gc-sections,-s', client,
                         *libraries('lib/libconic.so.0', 'lib/libconnsettings.so.0', 'lib/libnl.so.1', 'lib/libdbus-1.so.3',

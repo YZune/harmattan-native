@@ -75,6 +75,7 @@ class RamKernel(unittest.TestCase):
         self.env.start()
         self.addCleanup(self.env.stop)
         os.environ.pop(linux739.BUNDLE_ENV, None)
+        os.environ.pop(linux739.WCN_BUNDLE_ENV, None)
         self.args = dict(linux_739=self.bundle, panel_usb=True, hardware=True,
                          mcompositor=True)
         self.info = dict(wifi=False, desktop=True, mcompositor=True, retail_ui=True)
@@ -116,6 +117,49 @@ class RamKernel(unittest.TestCase):
                             '-DFAJITA_LINUX_739=1', SRC/'tests/mode_input.c', *flags, '-ldl',
                             '-o', exe], check=True)
             subprocess.run([exe], cwd=tmp, check=True, timeout=10)
+
+    def test_daily_wlan_is_default_only_for_the_plain_paired_desktop(self):
+        args = ['--rootfs', 'original', '--packages', str(self.packages), '--out', 'new',
+                '--hardware', 'hw', '--mcompositor', 'prefix', '--panel-usb', 'HT6'+'A'*10,
+                '--power-context', 'headers', '--touch-context', 'headers']
+        with patch.object(build, 'create') as create, redirect_stderr(io.StringIO()), redirect_stdout(io.StringIO()):
+            def parse(*flags):
+                create.reset_mock()
+                build.main([*args, *flags])
+                create.assert_called_once()
+                return create.call_args.args[0]
+
+            os.environ[linux739.BUNDLE_ENV] = str(self.env_bundle)
+            with self.assertRaises(SystemExit), redirect_stderr(io.StringIO()) as errors:
+                parse()  # No fallback to the radio-free bundle.
+            self.assertIn(linux739.WCN_BUNDLE_ENV, errors.getvalue())
+            self.assertIn('--offline', errors.getvalue())
+            self.assertNotIn(linux739.BUNDLE_ENV, errors.getvalue())
+            default = self.packages/'linux-739-wcn'
+            shutil.copytree(self.bundle, default)
+            daily = parse()
+            self.assertTrue(daily.wcn_interactive)
+            self.assertEqual((daily.wcn_739, daily.session_seconds, daily.linux_739), ('station', 600, default))
+            linux739._check_build_args(daily)
+            os.environ[linux739.WCN_BUNDLE_ENV] = str(self.bundle)
+            for seconds in (300, 480, 1800):
+                selected = parse('--session-seconds', str(seconds))
+                self.assertTrue(selected.wcn_interactive)
+                self.assertEqual(selected.linux_739, self.bundle)
+                linux739._check_build_args(selected)
+            for other in (['--offline'], ['--offline', '--session-seconds', '600'], ['--session-seconds', '299'],
+                          ['--desktop-check'], ['--replay-739', 'settings'], ['--performance'], ['--companion'],
+                          ['--startup-sound'], ['--resident', '--rehearse-rom'], ['--storage-survey', '--boot-audit'],
+                          ['--retina'], ['--feedback-test'], ['--probe', 'wlancond']):
+                with self.subTest(other=other):
+                    offline = parse(*other)
+                    self.assertFalse(offline.wcn_interactive)
+                    self.assertIsNone(offline.wcn_739)
+                    self.assertEqual(offline.linux_739, self.env_bundle)
+            self.assertFalse(parse('--wcn-739', 'station', '--session-seconds', '600').wcn_interactive)
+            for flags in (['--wcn-739', 'station'], ['--wcn-web']):
+                with self.assertRaises(SystemExit):
+                    parse('--offline', *flags)
 
     def test_named_replay_expands_to_the_existing_739_flags(self):
         base = ['--rootfs', 'original', '--packages', str(self.packages), '--out', 'new',
