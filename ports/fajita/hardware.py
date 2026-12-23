@@ -4,11 +4,13 @@ import re
 import stat
 import zlib
 
+import angrybirds
 import frame_time
 import layout
 import linux739
 import moduleinfo
 import retail_ui
+import resident_xz
 import rom
 import sensors
 import startup_audio
@@ -18,8 +20,12 @@ from packages import kernel_archive, kernel_module, payload
 
 MAX_WIRE = 64 * 1024**2
 MAX_RAW = 160 * 1024**2
+# RAM transfers with the daily Wi-Fi bundle need more than one ROM bank.
+# The bank and its 4 KiB header remain the limit for all resident packages.
+RAM_DESKTOP_WIRE = 144 << 20
 DESKTOP_RAW = 320 << 20
 RESOURCE_DIRS = tuple('usr/share/'+d+'/' for d in ('themes', 'fonts', 'l10n', 'mlocale', 'userguide'))
+GAME_RESOURCE_DIRS = RESOURCE_DIRS + (angrybirds.DATA+'/',)
 SCAN_SECONDS = 300
 DRIVER_SECONDS = 300
 CONNECTION_SECONDS = 600
@@ -194,10 +200,12 @@ WEB_HEADERS = ('curl-dev', 'libxml2-dev')
 
 def prepare(tree, cache, kernel, lock, scratch, wifi, *, embedded=False, usb_network=False,
             modem_check=None, scan_only=False, connection_only=False, desktop=False, nl80211=False, web=False,
-            interactive=False):
+            interactive=False, resident=False):
     pins = lock['hardware']
     selections = files(wifi, usb_network, modem_check, scan_only=scan_only, connection_only=connection_only,
                        desktop=desktop, web=web, interactive=interactive)
+    if resident and modem_check == 'station':
+        selections['xz-libs'] = {'usr/lib/liblzma.so.5.8.5': 'xl/lib/liblzma.so.5'}
     if nl80211:
         require(desktop and not (wifi or modem_check or usb_network or embedded), 'mixed nl80211 payload')
         selections['wireless-regdb'] = {name: name for name in REGDB}
@@ -264,7 +272,7 @@ def prepare(tree, cache, kernel, lock, scratch, wifi, *, embedded=False, usb_net
 
 
 def permissions(name):
-    if name.startswith(RESOURCE_DIRS):
+    if name.startswith(GAME_RESOURCE_DIRS):
         return 0o644
     if name.endswith('.ko'):
         return 0o600
@@ -292,11 +300,12 @@ def descriptor(wire, records):
     return data.encode('ascii')
 
 
-def desktop_resources(tree, sources):
+def desktop_resources(tree, sources, *, game=True):
     """Move only original regular data files. Keep the pre-loader MPI logo local."""
     result = {}
+    dirs = GAME_RESOURCE_DIRS if game else RESOURCE_DIRS
     for name in sorted(sources):
-        if name.startswith(RESOURCE_DIRS) and name not in retail_ui.DESKTOP_FILES:
+        if name.startswith(dirs) and name not in retail_ui.DESKTOP_FILES:
             item = tree.rows[name]
             require(item.mode == stat.S_IFREG | 0o644 and sha(item.data) == sources[name]['sha256'],
                     'not an original desktop resource '+name)
@@ -305,12 +314,13 @@ def desktop_resources(tree, sources):
     return result
 
 
-def check_resources(tree, resources, sources):
+def check_resources(tree, resources, sources, *, game=False):
     """Only the initramfs supplies paths. The payload is a flat stream of file contents."""
     require(isinstance(resources, dict) and resources, 'empty resource list')
+    dirs = GAME_RESOURCE_DIRS if game else RESOURCE_DIRS
     for name, pin in resources.items():
         parent = name.rpartition('/')[0]
-        require(name.startswith(RESOURCE_DIRS) and valid_name(name) and len(name) <= 254 and
+        require(name.startswith(dirs) and valid_name(name) and len(name) <= 254 and
                 '..' not in name and name not in tree.rows and name not in retail_ui.DESKTOP_FILES and
                 parent in tree.rows and stat.S_ISDIR(tree.rows[parent].mode) and
                 set(pin) == {'size', 'sha256'} and type(pin['size']) is int and 0 < pin['size'] <= DESKTOP_RAW and
@@ -362,7 +372,10 @@ def pack(tree, out, wifi, seconds, *, rom_source=None, seed=None, usb_network=Fa
     require(not usb_network or (not wifi and not rom_source), 'USB network needs its own image')
     require(modem_check is None or (not wifi and not rom_source and not usb_network and
             modem_duration(modem_check, seconds)), 'mixed or invalid modem check')
-    if wcn is not None or web or interactive:
+    if resident and wcn:
+        require(wcn == 'station' and interactive and not web and 120 <= seconds <= 1800,
+                'resident supports the original on-device settings only')
+    elif wcn is not None or web or interactive:
         require(wcn739.duration(wcn, seconds, web, interactive=interactive) and retail and not resident,
                 'invalid WCN739 pack')
     selected = paths(wifi, usb_network, modem_check or wcn, scan_only=scan_only or driver_only,
@@ -374,7 +387,7 @@ def pack(tree, out, wifi, seconds, *, rom_source=None, seed=None, usb_network=Fa
         selected.extend(REGDB)
     if retail:
         selected.extend(sensors.PACK)
-        selected.extend(retail_ui.DESKTOP_FILES)
+        selected.extend(retail_ui.desktop_files(station_rom=resident and wcn == 'station'))
         selected.extend(startup_audio.DECODER)
     if mcompositor:
         import compositor
@@ -382,9 +395,11 @@ def pack(tree, out, wifi, seconds, *, rom_source=None, seed=None, usb_network=Fa
         selected.extend(sorted(resources or {}))
     records = [(name, tree.rows.pop(name).data) for name in selected]
     raw = b''.join(data for _, data in records)
-    limit = rom.MAX_WIRE if retail else MAX_WIRE
+    limit = rom.MAX_WIRE if resident else RAM_DESKTOP_WIRE if retail else MAX_WIRE
     require(0 < len(raw) <= (DESKTOP_RAW if retail else MAX_RAW), 'hardware pack too large')
-    if retail:
+    if resident and wcn:
+        wire = resident_xz.compress(raw, limit)
+    elif retail:
         wire = (cache.hardware(raw, limit, desktop_gzip) if cache else desktop_gzip(raw, limit))
     else:
         wire = cache.hardware(raw, MAX_WIRE) if cache else gzip.compress(raw, compresslevel=6, mtime=0)
@@ -393,7 +408,7 @@ def pack(tree, out, wifi, seconds, *, rom_source=None, seed=None, usb_network=Fa
     info = dict(sha256=sha(wire), bytes=len(wire), wifi=wifi, seconds=seconds)
     if wcn:
         info['wcn739'] = wcn
-        if wcn == 'station':
+        if wcn == 'station' and not resident:
             info['wcn_target_check'] = True
             if web:
                 info['wcn_web'] = True
@@ -443,7 +458,7 @@ def wire_bytes(folder, info):
     if 'rom' in info:
         return rom.read(folder, info)[PAGE:PAGE+info['bytes']]
     path = folder/NAME
-    limit = rom.MAX_WIRE if info.get('desktop') else MAX_WIRE
+    limit = RAM_DESKTOP_WIRE if info.get('desktop') else MAX_WIRE
     require(type(info['bytes']) is int and 0 < info['bytes'] <= limit and
             not path.is_symlink() and path.is_file() and path.stat().st_size == info['bytes'],
             'unexpected RAM extension length')
@@ -514,7 +529,7 @@ def guarded_connection(info):
 def launch_mode(meta):
     """Each guarded trial has a separate authorization and banner."""
     info = meta.get('hardware') or {}
-    stage = wcn739.stage(info)
+    stage = wcn739.paired_stage(info)
     if stage:
         require(linux739.kernel_identity(meta) == (linux739.RELEASE, wcn739.KERNEL['vmlinuz'],
                 wcn739.KERNEL['panel_dtb']) and meta.get('mode') == 'panel', 'wrong WCN739 launch')
@@ -541,10 +556,10 @@ def launch_mode(meta):
 
 
 def verify(tree, folder, info, pins, *, standalone=False, resources=None, sources=None,
-           board_check=None):
+           board_check=None, game=False):
     if resources is not None:
         require(info and info.get('mcompositor') and sources, 'resources require the original desktop')
-        check_resources(tree, resources, sources)
+        check_resources(tree, resources, sources, game=game)
     init = tree.resolve('init')
     if info is None:
         require(BOOT not in tree.rows and b'/bin/load-pack' not in init and
@@ -587,6 +602,7 @@ def verify(tree, folder, info, pins, *, standalone=False, resources=None, source
     stage = wcn739.stage(info)
     check = modem_mode(info)
     powered = stage in wcn739.POWERED
+    on_device = wcn739.resident(info)
     local = stage in wcn739.LOCAL
     wdriver = stage in wcn739.DRIVERS
     require((b'WCN739 stage=preflight\n' in init) == (stage == 'preflight') and
@@ -598,8 +614,12 @@ def verify(tree, folder, info, pins, *, standalone=False, resources=None, source
             (b'WCN_DESK ready=1\n' in init) == bool(info.get('wcn_interactive')) and
             (b'MODEM confirmed=volume-keys\n' in service) == local and
             (b'WCN_DAEMON eligible=1' in service) == wdriver, 'wrong WCN739 stage executable')
+    require((b'MODEM requested=settings\n' in service) == (b'WCN_DESK switch=1\n' in init) == on_device
+            and (b'/run/wcn-request' in init) == (b'/run/wcn-request' in service) == on_device
+            and (b'WCN_DESK preview=1\n' in init) == (on_device and not standalone),
+            'wrong resident WLAN authorization')
     if powered:
-        require(not standalone and 'boot' in tree.rows and tree.rows['boot'].mode == stat.S_IFDIR | 0o700
+        require((not standalone or on_device) and 'boot' in tree.rows and tree.rows['boot'].mode == stat.S_IFDIR | 0o700
                 and not any(name.startswith('boot/') for name in tree.rows) and
                 all(key in service for key in (b'/boot/modem_fs1', b'/boot/modem_fs2', b'/boot/modem_fsg',
                     b'/boot/modem_fsc', b'/sys/class/block', b'/bin/rmtfs', b'MODEM start_errno='))
@@ -608,7 +628,7 @@ def verify(tree, folder, info, pins, *, standalone=False, resources=None, source
                     b'MODEM ready=1 ipa=1 link_down=1 wlfw=1',
                     b'MODEM monitor running=1 rmtfs=1 ipa=1 link_down=1 wlfw=1'))
                 and all(key in init for key in (b'WCN739 settings=1', b'GLES swaps=10 '))
-                and (b'MODEM awaiting=host' in init) == (stage == 'modem' or stage in wcn739.DIRECT)
+                and (b'MODEM awaiting=host' in init) == (not on_device and (stage == 'modem' or stage in wcn739.DIRECT))
                 and (b'MODEM confirmed=volume-keys' in init) == local
                 and b'RADIO_LOG ready=1' in init
                 and not any(key in service for key in (b'/bin/wpa_supplicant', b'/bin/netbox',
@@ -679,7 +699,7 @@ def verify(tree, folder, info, pins, *, standalone=False, resources=None, source
     power = check in POWER_CHECKS or powered
     host_power = check in HOST_CHECKS
     recheck = info.get('host_recheck', False) or monitored or powered
-    require((b'/config/usb_gadget/h/UDC' in service) == recheck and
+    require((b'/config/usb_gadget/h/UDC' in service) == (recheck and not on_device) and
             (not recheck or b'RADIO_WINDOW ms=' in service), 'missing or unexpected live USB recheck')
     wlfw = check == 'host-wlfw'
     # Preserve offline inspection of the first power-only image, which
@@ -707,7 +727,7 @@ def verify(tree, folder, info, pins, *, standalone=False, resources=None, source
     require((b'MODEM_TEST mode=' in init) == bool(check or stage == 'preflight') and
             (b'MODEM preflight ' in service) == ((check or stage) == 'preflight') and
             (b'MODEM requested=button' in service) == (check == 'power') and
-            (b'MODEM requested=host' in service) == (host_power or stage == 'modem' or stage in wcn739.DIRECT) and
+            (b'MODEM requested=host' in service) == (not on_device and (host_power or stage == 'modem' or stage in wcn739.DIRECT)) and
             (b'/run/host-power-once' in service) == (host_power or monitored or powered) and
             (b'/run/host-power-once' in init) == (host_power or monitored or powered) and
             (b'MODEM host_check=1' in init) == (host_power or (powered and not wdriver)) and
@@ -779,19 +799,31 @@ def verify(tree, folder, info, pins, *, standalone=False, resources=None, source
     # Radio-free builds must also exclude all modem-specific inputs from the
     # root image, including files outside the transport descriptor.
     if not wifi:
-        require(not (set(paths(True)) - set(paths(False))).intersection(tree.rows),
+        forbidden = set(paths(True)) - set(paths(False))
+        if wcn739.resident(info):
+            # The authenticated ROM envelope is decompressed before any pack file exists.
+            name = 'xl/lib/liblzma.so.5'
+            forbidden.remove(name)
+            item = tree.rows.get(name)
+            require(item and item.mode == stat.S_IFREG | 0o755 and
+                    pins['files'][name]['size'] == len(item.data) and sha(item.data) == pins['files'][name]['sha256']
+                    and b'lzma_stream_buffer_decode' in tree.resolve('bin/load-pack'), 'wrong resident XZ decoder')
+        require(not forbidden.intersection(tree.rows),
                 'wireless input in a radio-free image')
     if not embedded:
         wire = wire_bytes(folder, info)
-        stream = zlib.decompressobj(31)
         limit = DESKTOP_RAW if info.get('desktop') else MAX_RAW
-        raw = stream.decompress(wire, limit + 1)
-        require(stream.eof and not stream.unused_data and 0 < len(raw) <= limit, 'bad hardware stream')
+        if wcn739.resident(info):
+            raw = resident_xz.decompress(wire, limit)
+        else:
+            stream = zlib.decompressobj(31)
+            raw = stream.decompress(wire, limit + 1)
+            require(stream.eof and not stream.unused_data and 0 < len(raw) <= limit, 'bad hardware stream')
     records, offset = [], 0
     wcd = 'snd-soc-wcd-common.ko' in pins['modules']
     selected = paths(wifi, usb_network, check or stage, scan_only=scan or driver, connection_only=connection,
                      desktop=info.get('desktop', False), wcd_common=wcd, web=info.get('wcn_web', False),
-                     interactive=info.get('wcn_interactive', False))
+                     interactive=info.get('wcn_interactive', False) or wcn739.resident(info))
     if board_check and board_check.get('nl80211'):
         selected.extend(REGDB)
     for name in selected:
@@ -825,9 +857,12 @@ def verify(tree, folder, info, pins, *, standalone=False, resources=None, source
         require(not (embedded or wifi or check or usb_network) and
                 ('rom' in info) == info.get('resident', False) and (not standalone or 'rom' in info),
                 'mixed retail UI extension')
-        files = retail_ui.DESKTOP_FILES if info.get('desktop') else retail_ui.LATE
+        files = retail_ui.LATE
         if info.get('desktop'):
-            files = files | startup_audio.DECODER
+            # Earlier captures either omitted the game or carried its code
+            # in the boot archive. Their pack order remains verifiable.
+            files = (retail_ui.desktop_files(station_rom=on_device) if game and angrybirds.BINARY not in tree.rows
+                     else retail_ui.LEGACY_DESKTOP_FILES) | startup_audio.DECODER
         for name, pin in files.items():
             data = raw[offset:offset+pin['size']]
             require(len(data) == pin['size'] and sha(data) == pin['sha256'] and name not in tree.rows
@@ -896,6 +931,14 @@ def pcm_progress(text, muted):
         for i, (written, hw, app, state, peak) in enumerate(flow))
 
 
+def verify_station_preview(text):
+    """A USB ROM rehearsal can exercise the desktop, never an RF trial."""
+    require(re.findall(r'^(?:MODEM |WLAN |WIFI |WCN_|RADIO_|DRIVER group=(?:modem|ipa|wifi) ).*$', text, re.M)
+            == ['RADIO_LOG ready=1', 'MODEM deferred=1']
+            and '\nWCN739 settings=' not in text and '\nEarly return:' not in text,
+            'unexpected radio activity in ROM rehearsal')
+
+
 def observations(text, info, updates, *, expired_scan=False):
     """Return separate evidence levels. A successful write cannot tell us what a person heard."""
     header = f'HARDWARE session={info["seconds"]} wifi={int(info["wifi"])}'
@@ -907,9 +950,13 @@ def observations(text, info, updates, *, expired_scan=False):
         require(len(supply) >= 3 and all(line.startswith('SUPPLY pmi8998-charger online=1 ') and
                 ' health=Good ' in line for line in supply), 'missing matched charger observations')
     stage = wcn739.stage(info)
-    check = modem_mode(info) or stage
+    check = modem_mode(info) or wcn739.paired_stage(info)
     require(re.findall(r'^WCN739 stage=(.*)$', text, re.M) == ([stage] if stage else []),
             'wrong WCN739 report')
+    preview = wcn739.rehearsal(info)
+    if preview:
+        verify_station_preview(text)
+        stage = None
     require(('\nWCN_DESK ' in text) == bool(info.get('wcn_interactive')), 'unexpected interactive WLAN report')
     require(('\nWCN_UI ' in text) == bool(info.get('wcn_settings_check')), 'unexpected WLAN settings report')
     require(('\nWCN_WEB ' in text) == bool(info.get('wcn_web')), 'unexpected public web report')
@@ -1018,7 +1065,9 @@ def observations(text, info, updates, *, expired_scan=False):
             'wrong physical WLAN listener mode')
     require((stage == 'station') == bool(re.search(r'^(?:WCN_(?:STA|LINK) |EXIT wcn-(?:icd|eap|client|services)=)', text, re.M)),
             'unexpected or missing PR1.3 station report')
-    if expired_scan:
+    if preview:
+        result.update(resident_wlan_idle=True, modem_powered=False)
+    elif expired_scan:
         counters = re.findall(r'^DRIVER events adsp=\d+ slim=\d+ tfa=\d+ ath=0 mss=(\d+) '
                               r'crashes=0 load_errors=0$', text, re.M)
         require(guarded_scan(info) and

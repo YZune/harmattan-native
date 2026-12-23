@@ -3,6 +3,7 @@ import json
 import time
 import re
 from pathlib import Path
+import angrybirds
 import desktop
 import device_mode
 import launcher
@@ -21,7 +22,7 @@ import retail_pixels as pixels
 from image import require, sha
 
 CHECK_SECONDS = 150
-PROBES = ('wallpaper', 'phone', 'history', 'search', 'feeds', 'office', 'video', 'accounts', 'mail', 'sync', 'share', 'transfer', 'appgl', 'maps', 'drive', 'maps_clean', 'drive_clean', 'keyboard', 'feedback', 'launch', 'lock', 'clock', 'density', 'raster')
+PROBES = ('wallpaper', 'phone', 'history', 'search', 'feeds', 'office', 'video', 'accounts', 'mail', 'sync', 'share', 'transfer', 'appgl', 'angrybirds', 'maps', 'drive', 'maps_clean', 'drive_clean', 'keyboard', 'feedback', 'launch', 'lock', 'clock', 'density', 'raster')
 PROBES += tuple(probe_groups.GROUPS) + probe_groups.OFFLINE_ICD
 # The same selectors drive the image builder and the paired 7.3.9 launcher.
 # Settings is the original UI check without an additional manifest selector.
@@ -71,8 +72,19 @@ PINS = {
 # the authenticated RAM extension. The initial Blue lights wallpaper remains
 # local so the lock is usable even before the UI receives the extension.
 LATE = json.loads(Path(__file__).with_name('inputs.json').read_bytes())['retail_ui_pack']
-DESKTOP_FILES = (LATE | desktop.LATE | sysuid.LATE | xserver.LATE | sensors.LATE |
-                 pulse_service.LATE | xsession.LATE | startup_audio.LATE)
+LEGACY_DESKTOP_FILES = (LATE | desktop.LATE | sysuid.LATE | xserver.LATE | sensors.LATE |
+                        pulse_service.LATE | xsession.LATE | startup_audio.LATE)
+DESKTOP_FILES = LEGACY_DESKTOP_FILES | angrybirds.LATE
+# The station ROM also carries liblzma in the boot archive. The photo
+# library is first needed after the authenticated pack has been installed.
+RESIDENT_LATE = {
+    'lib/libnokia_facedetection.so.1': dict(size=1241792,
+        sha256='e5ccdb37f1354e6a2294f7a0c077fb73e2bd84c302bd1a3f112024d41f6c2c9e'),
+}
+
+
+def desktop_files(*, station_rom=False):
+    return DESKTOP_FILES | RESIDENT_LATE if station_rom else DESKTOP_FILES
 APPLETS = {
     'displayapplet': ('brightness', 'display'),
     'batteryapplet': ('battery',),
@@ -205,7 +217,8 @@ def mode(meta):
             'the offline desktop requires the original compositor and scanout pipeline')
     if wcn739.stage(info):
         require(linux739.kernel_identity(meta) == (linux739.RELEASE, wcn739.KERNEL['vmlinuz'],
-                wcn739.KERNEL['panel_dtb']) and meta.get('mode') == 'panel', 'wrong WCN739 desktop')
+                wcn739.KERNEL['panel_dtb']) and (meta.get('mode') == 'panel' or wcn739.resident(info)),
+                'wrong WCN739 desktop')
         fields.add('wcn739')
         fields.update({'wcn_target_check', 'wcn_web', 'wcn_interactive', 'wcn_settings', 'wcn_settings_check'}.intersection(info))
     if installed:
@@ -767,29 +780,29 @@ CALENDAR_DATES = (
 )
 
 
-def without_calendar(rgb):
+def without_calendar(rgb, *, scroll=0):
     blank = bytearray(rgb)
-    for row in range(208, 288):
+    for row in range(208 - scroll, 288 - scroll):
         start = (row*480 + 257)*3
         blank[start:start+240] = bytes(240)
     return bytes(blank)
 
 
-def home_clean(rgb):
-    blank = bytearray(without_calendar(rgb))
+def home_clean(rgb, *, scroll=0):
+    blank = bytearray(without_calendar(rgb, scroll=scroll))
     for row in range(36, 854):
         start = (row*480 + 470)*3
         blank[start:start+30] = bytes(30)
     return bytes(blank)
 
 
-def check_calendar(rgb, text, *, first=True):
+def check_calendar(rgb, text, *, first=True, scroll=0):
     samples = re.findall(r'^CLOCK source=host sample=([0-9]{10}) realtime=[0-9]{10}$', text, re.M)
     require(len(samples) == 1, 'missing session time')
     local = int(samples[0]) + 8*3600
     # Allow a Shanghai midnight during startup or the 150 s replay.
     days = {time.gmtime(local + seconds).tm_mday for seconds in (0, 60 if first else 210)}
-    icon = b''.join(rgb[row*1440+257*3:row*1440+337*3] for row in range(208, 288))
+    icon = b''.join(rgb[row*1440+257*3:row*1440+337*3] for row in range(208 - scroll, 288 - scroll))
     require(sha(icon) in {CALENDAR_DATES[day-1] for day in days}, 'wrong Calendar icon or day')
 
 
@@ -862,6 +875,7 @@ CLASSES = {'home': 'meegotouchhome/Meegotouchhome',
            'share-ui': 'share-ui/Share-ui',
            'transfer-ui': 'transfer-ui/Transfer-ui',
            'appgl-test': 'appgl-test/Appgl-test',
+           'angrybirdsfreemagic': 'angrybirdsfreemagic/Angrybirdsfreemagic',
            'maps': 'maps/Maps',
            'drive-qml': 'nokia-drive-qml/Drive-qml',
            'fajita-power': 'fajita-power/Fajita-power',

@@ -28,6 +28,49 @@ def stage_meta(stage):
 
 
 class Wcn739(unittest.TestCase):
+    def test_resident_settings_do_not_authorize_a_host_station(self):
+        hw = dict(wcn739='station', seconds=600, wifi=False, desktop=True, mcompositor=True,
+                  retail_ui=True, wcn_settings=True, bytes=1024, sha256='1'*64,
+                  resident=True, rom=dict(source='usb'))
+        self.assertEqual(wcn739.stage(hw), 'station')
+        self.assertIsNone(wcn739.paired_stage(hw))
+        installed = hw | dict(rom=dict(source='partition'))
+        self.assertEqual(wcn739.paired_stage(installed), 'station')
+        for extra in (dict(wcn_settings=False), dict(wcn_web=True), dict(wcn_interactive=True),
+                      dict(wcn_target_check=True), dict(wcn_settings_check=True), dict(seconds=119),
+                      dict(rom=dict(source='unknown')), dict(resident=False), dict(wifi=True)):
+            with self.subTest(extra=extra), self.assertRaises(ValueError):
+                wcn739.paired_stage(hw | extra)
+
+    def test_unpowered_rom_sender_requires_exact_station_and_rehearsal_banners(self):
+        meta = stage_meta('station') | dict(organiser=True, keyboard=True, system_ui=True,
+                                          page_flip=True, card_cache=True, card_filter=True,
+                                          card_worker=True, chinese=True, angry_birds=True)
+        hw = meta['hardware']
+        del hw['startup_muted']
+        hw.update(resident=True, wcn_settings=True, rom=dict(source='usb', bytes=1, sha256=hardware.sha(b'x')))
+        for seconds, mode, prefix in ((600, None, b''), (150, 'ui-check', b'UI_CHECK isolated=1\n')):
+            if mode:
+                meta.update(mode=mode, power_check=True)
+            hw['seconds'] = seconds
+            sender = receiver.Sender(meta, b'x', 1, host_mode=mode)
+            ready = f'\nHARDWARE session={seconds} wifi=0\nPACK ready\n'.encode() + prefix
+            self.assertTrue(sender.pending(ready + b'WCN739 stage=station\nROM rehearsal\n'))
+            for wrong in (b'', b'WCN739 stage=driver\n', b'WCN739 stage=station\nWCN_DESK ready=1\n'):
+                self.assertFalse(sender.pending(ready + wrong + b'ROM rehearsal\n'))
+            with self.assertRaises(ValueError):
+                receiver.Sender(meta, b'x', 1, host_mode='wcn-station')
+
+    def test_rehearsal_never_accepts_a_radio_start(self):
+        quiet = 'BOOT\nRADIO_LOG ready=1\nMODEM deferred=1\n'
+        hardware.verify_station_preview(quiet)
+        for event in ('MODEM requested=settings', 'WCN_DESK switch=1', 'WLAN permit=1',
+                      'WCN739 settings=1', 'WCN_STA services=1', 'DRIVER group=wifi count=1',
+                      'RADIO_LOG lost=1', 'WCN_LINK state=lease', 'Early return: fault'):
+            with self.subTest(event=event), self.assertRaises(ValueError):
+                hardware.verify_station_preview(quiet + event + '\n')
+        self.assertRaises(ValueError, hardware.verify_station_preview, '')
+
     def test_separate_kernel_and_exclusive_roles(self):
         base = json.loads((SRC/'inputs.json').read_bytes())['linux739']
         original = copy.deepcopy(base)
@@ -227,6 +270,20 @@ class Wcn739(unittest.TestCase):
             for extra in (dict(web=True), dict(trace=True), dict(ui=True)):
                 with self.assertRaises(ValueError):
                     receiver.Capture(*args, panel=True, interactive=True, **extra)
+
+    def test_resident_power_follows_the_local_switch_without_keys(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            exe = Path(tmp)/'resident'
+            for installed in (False, True):
+                flags = ['-DINSTALLED_DESKTOP', '-DWITH_STANDALONE'] if installed else []
+                subprocess.run(['cc', '-std=c11', '-Wall', '-Wextra', '-Werror', '-DFAJITA_LINUX_739',
+                                '-DWITH_RETAIL_UI', '-DWITH_MCOMPOSITOR', '-DWITH_RESIDENT', '-DWITH_ROM',
+                                '-DUI_SECONDS=600', '-DWCN739_DRIVER', '-DWCN739_RESIDENT', '-DWCN739_STATION',
+                                '-DWCN739_SETTINGS', *flags, SRC/'tests/host_power.c', '-o', exe], check=True)
+                cases = ('normal', 'expired', 'cancel', 'hot', 'offline', 'crash', 'lost', 'driver')
+                for case in cases if installed else ('preview',):
+                    with self.subTest(case=case):
+                        subprocess.run([exe, case], check=True)
 
     def test_local_power_gate(self):
         with tempfile.TemporaryDirectory() as tmp:

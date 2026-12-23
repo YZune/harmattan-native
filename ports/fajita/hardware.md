@@ -10,6 +10,14 @@ Three earlier RAM sessions entered **Qualcomm CrashDump Mode** after modem start
 
 The [offline ICD2 diagnostic](services.md#offline-connectivity-service) checks the original connection manager with the modem, IPA and WCN3990 disabled. Its results cannot authorize radio use. The installed desktop stays offline.
 
+## Resident Wi-Fi
+
+The debug and resident desktops use the same 7.3.9 settings bundle and original game. For a resident candidate, use `--resident` with the bundle under `HARMATTAN_WCN_739` or `PACKAGES/linux-739-wcn`. Use `--offline` for radio-free diagnostics. Do not reuse a profile or install evidence across different kernels or images.
+
+The [MCE input adapter](wcn739/radio.rs) checks a local screen contact and the stock Internet switch. Only an explicit WLAN request can start driver preparation. PID 1 checks the live display, power, driver report and quiet audio before granting a single permit. Turning WLAN off during the initial wait cancels the pending request. There is no volume chord. The original `wlancond`, `icd2`, `eapd` and `conndlgs` handle network selection. Settings remain in RAM. The resident image has no USB IAP client or embedded credentials.
+
+USB ROM and Power rehearsals cannot issue the permit. The resident package, service transitions and host checks were verified offline. Association, DHCP and public access from an installed system have not been tested. The retired radio trials remain closed.
+
 ## Daily RAM Wi-Fi
 
 A plain paired `--mcompositor` desktop with `--hardware` and `--panel-usb` defaults to a 600 s interactive Wi-Fi session. Use `--session-seconds` for 300–1800 s or build with `--offline` and the offline bundle to exclude both MSS and WLAN. Shorter sessions, replays, probes, performance runs, special display, sound and feedback tests, the Mac companion, storage and resident images stay offline. Explicit radio diagnostics retain their own rules.

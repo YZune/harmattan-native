@@ -195,6 +195,15 @@ def data_for(plan, candidate, backup):
         yield (backup/'boot_a.img').read_bytes(), plan['old_boot']
 
 
+def check_rehearsal(proposal):
+    """The installed settings may be present. The USB rehearsal must stay unpowered."""
+    require('boot_a_spare' in proposal and proposal['original_files'] > 0 and
+            type(proposal['wifi_included']) is bool and
+            proposal['wifi_included'] is proposal.get('resident_wlan_idle', False) and
+            proposal['wifi_scan'] is False and proposal['ipv4_lease'] is False,
+            'expected a verified A candidate and unpowered rehearsal')
+
+
 def checked_context(path, action, flags):
     """Re-open every receipt for each operation, including a restoration."""
     import check_rom
@@ -206,8 +215,7 @@ def checked_context(path, action, flags):
     recovery = action in RECOVERY
     paired_boot.require_release(read_json(paths.candidate/'manifest.json'), 'maintenance', recovery=recovery)
     proposal = check_rom.compare(paths)
-    require('boot_a_spare' in proposal and not proposal['wifi_included'] and proposal['original_files'] > 0,
-            'expected a verified A candidate and offline rehearsal')
+    check_rehearsal(proposal)
     candidate = verify.check_build(paths.candidate, check_shader=True)
     paired_boot.require_release(candidate, 'maintenance', recovery=recovery)
     rehearsal = verify.check_build(paths.rehearsal, check_shader=True)

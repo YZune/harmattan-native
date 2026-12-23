@@ -54,6 +54,15 @@
 #elif defined(PROBE_TRANSFER)
     {13200, MAPS, NULL, 0, 0, 0, 0}, SNAP(30000, transfer),
     LEAVE(35000), SNAP(39000, final_home),
+#elif defined(PROBE_ANGRYBIRDS)
+    SWIPE(13400, 240, 720, 0, -260), SNAP(15500, game_scrolled),
+    {15800, MAPS, NULL, 0, 0, 0, 0},
+    OPEN(16600, ANGRY_BIRDS_APP, TILE_X(ANGRY_BIRDS_APP), TILE_Y(ANGRY_BIRDS_APP) - 64),
+    SNAP(26000, startup), SNAP(29500, menu), PRESS(31000, 240, 427),
+    SNAP(34000, levels), PRESS(35500, 423, 213), SNAP(39000, tutorial),
+    PRESS(40200, 103, 593), SNAP(41100, view), SNAP(45000, stage),
+    SWIPE(46400, 172, 202, -40, -90), SNAP(47100, flight), SNAP(50000, landed),
+    LEAVE(51900), SWIPE(54000, 240, 420, 0, 260), SNAP(57000, final_home),
 #elif defined(PROBE_APPGL)
     {13200, MAPS, NULL, 0, 0, 0, 0}, SNAP(30000, appgl),
     SNAP(39000, final_home),

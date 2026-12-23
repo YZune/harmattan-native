@@ -122,8 +122,8 @@ class CheckGles(unittest.TestCase):
             members = probe_groups.members(name)
             self.assertEqual(detail, '' if len(members) == 1 else ' (' + ', '.join(members) + ')')
             topics.extend(members * int(count))
-        self.assertTrue({'connectivity', 'wlancond'}.isdisjoint(topics))
-        cases = [k for k in retail_ui.REPLAY_739 if k not in probe_groups.GROUPS and k not in ('connectivity', 'wlancond')]
+        self.assertTrue({'connectivity', 'wlancond', 'angrybirds'}.isdisjoint(topics))
+        cases = [k for k in retail_ui.REPLAY_739 if k not in probe_groups.GROUPS and k not in ('connectivity', 'wlancond', 'angrybirds')]
         self.assertCountEqual(topics, cases + ['desktop'] * 3)
 
     def test_development_plans_are_prefixes(self):

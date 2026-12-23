@@ -2,7 +2,7 @@
 
 [简体中文](desktop.zh-CN.md) · [Build and pairing](README.md) · [Settings and screen lock](retail-ui.md) · [Hardware](hardware.md)
 
-Build the offline desktop with `--mcompositor PREFIX`. Settings and app databases live in RAM. Temporary sessions lose MyDocs on restart. The [resident desktop](resident.md#persistent-mydocs) can retain MyDocs when explicitly configured.
+Use `--mcompositor PREFIX` for the shared desktop. Add `--resident` for an installed candidate, or `--offline` for a radio-free check. Settings and app databases live in RAM. Temporary sessions lose MyDocs on restart. The [resident desktop](resident.md#persistent-mydocs) can retain MyDocs when explicitly configured.
 
 The [PR1.3 compositor](mcompositor.md) loads Nokia Swipe for every desktop session, including the resident target and performance checks.
 
@@ -30,6 +30,7 @@ The [PR1.3 compositor](mcompositor.md) loads Nokia Swipe for every desktop sessi
 | Drive | A clean desktop with no `Drive.ini` first shows the original Nokia Account page; cancelling exits Drive and reopening returns the prompt | [Drive and navigation](services.md#drive) run without a GPS fix or map data. The Terms/Privacy and navigation screen require the isolated `ssoDone=true` diagnostic preset or a historical online sign-in unavailable offline; routing and guidance were not exercised |
 | Mail | Open the setup screen and continue to the account provider list | [Fenix Mail](services.md#mail) runs offline. No mailbox is created, no message is synchronized or sent, and QMF transfer is not exercised |
 | Accounts | Open Accounts, choose Add new account and open a provider setup page | [Accounts and provider setup](services.md#accounts) run as UID 1000. Creating an account, saving credentials and online sign-in were not exercised |
+| [Angry Birds Free with Magic](services.md#angry-birds-free-with-magic) | Scroll to the bottom, tap Angry Birds next to User Guide and turn the phone sideways. Select the first level, dismiss the tutorial, pull back and release | The first level works offline. No NFC pairing. Progress stays in RAM |
 | User Guide | Open the quick guide, select a chapter and scroll through illustrated instructions | The manual describes the N9 hardware. Video files, web links and external tutorial services are unavailable |
 | Calculator, Clock, Calendar | Calculate a result and reopen. Check local time. Skip Calendar setup and save an event | Uses Shanghai time. The original `calendar_update_icon.sh` updates the day icon in a private RAM mount. Alarm wakeup is unverified |
 | Notes | Save and reopen text. Swipe quickly from the keyboard edge to switch between English and Simplified Chinese Pinyin | Start a side swipe above the keyboard to return to Home |
@@ -37,7 +38,7 @@ The [PR1.3 compositor](mcompositor.md) loads Nokia Swipe for every desktop sessi
 | Camera | Check the original location prompt and camera error | The N9 camera driver is unavailable. Capture, positioning and geotagging are unsupported |
 | Settings | Choose a wallpaper or change the display timeout | See [supported settings](retail-ui.md). No persistent storage or suspend |
 
-Home lists the 21 included applications in PR1.3 order; the launcher scrolls vertically and shows a transient scrollbar for the overflowing row. The only extra icon on the [resident desktop](resident.md) is Power. Events starts empty. The hardware diagnostic runs separately. The original Contacts welcome page may still name the N9. The board publishes its actual model through the product-name cache. The PR1.3 translations are unchanged.
+Both desktops list 22 applications in PR1.3 order. The launcher scrolls vertically and shows a transient scrollbar for the overflowing row. The only extra icon on the [resident desktop](resident.md) is Power. Events starts empty. The hardware diagnostic runs separately. The original Contacts welcome page may still name the N9. The board publishes its actual model through the product-name cache. The PR1.3 translations are unchanged.
 
 ## System UI and volume keys
 
@@ -53,7 +54,7 @@ On 14 December 2026 a paired 6T loaded the seven menu modules, screen lock and v
 
 The original `mthemedaemon` serves the shared theme. Its Unix socket and the single-instance locks live in RAM. Start the daemon before prewarming Qt. The input server must be ready when the M booster creates the input context.
 
-[The input list](launcher.py) pins the 21 Home application launchers, the hidden Synchronization, Share and Transfer UIs, the original AccountSetup provider wrappers and setup binaries and the Fenix QMF pieces, along with their service files, invoker, applauncherd, M and E boosters and single-instance plugin, to the original PR1.3 filesystem. The session starts the original daemon as the same unprivileged user as Home. X and language settings reach D-Bus activation and desktop launches alike. When an application requests a splash, the booster sends `_MEEGO_SPLASH_SCREEN` to [mcompositor](mcompositor.md). The display bridge has no application activation command.
+[The game selector](angrybirds.py) pins the game launcher. [The input list](launcher.py) pins the other 21 Home application launchers, the hidden Synchronization, Share and Transfer UIs, the original AccountSetup provider wrappers and setup binaries and the Fenix QMF pieces, along with their service files, invoker, applauncherd, M and E boosters and single-instance plugin, to the original PR1.3 filesystem. The session starts the original daemon as the same unprivileged user as Home. X and language settings reach D-Bus activation and desktop launches alike. When an application requests a splash, the booster sends `_MEEGO_SPLASH_SCREEN` to [mcompositor](mcompositor.md). The display bridge has no application activation command.
 
 This kernel lacks Nokia Aegis. The [compatibility library](launcher-compat.c) checks the Unix peer, user, groups and the immutable invoker and application files in the verified RAM image. It can only launch the listed applications under the current user. It cannot reproduce the original security domains. Keep this session isolated.
 

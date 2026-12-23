@@ -19,16 +19,19 @@ ROLES = {label: ('home' if label in HOME or label == SCROLLED else 'fajita-power
 
 POWER_TILE = '05ad857938670759e24ab783be016b088afb45f39295af4db5bff523fb71d053'
 POWER_TOP = '9f5b86a0f820173e4ef16e3afede0c1a4e6c7570463c7e5c805f4d4cbabc5ff0'
+# The earlier 21-app launcher placed Power in today's game cell.
+LEGACY_POWER_CELL = launcher_grid.cell_box('ANGRY_BIRDS_APP')
 POWER_CELL = launcher_grid.cell_box('POWER_APP')
 POWER_TOP_ROWS = min(POWER_CELL[3], 854 - POWER_CELL[1])
 SCROLL_OFFSET = 64
-SCROLLED_STRIP = 'ed1d2b2b471c78eca671d0baff5c0f4dc0f2abe44d5ff2222ec6412b7d3c3d13'
+SCROLLED_STRIP = '513502973629220b9118028f9b0e4c6693b672908b40bef897906e2f56950085'
+LEGACY_SCROLLED_STRIP = 'ed1d2b2b471c78eca671d0baff5c0f4dc0f2abe44d5ff2222ec6412b7d3c3d13'
 # Fixed status-bar shade blending content rows 36..45 after a launcher scroll.
 TOP_SHADE = (157, 166, 177, 188, 198, 208, 218, 229, 239, 249)
 
 
-def mask_power(rgb, top, rows):
-    x, _, width, _ = POWER_CELL
+def mask_power(rgb, top, rows, cell=POWER_CELL):
+    x, _, width, _ = cell
     masked = bytearray(rgb)
     for row in range(top, top + rows):
         offset = (480*row+x)*3
@@ -36,16 +39,17 @@ def mask_power(rgb, top, rows):
     return masked
 
 
-def check_launcher(rgb, text, *, first):
+def check_launcher(rgb, text, *, first, game=True):
     # The visible top of the resident Power cell is part of the overflowed
     # sixth row. Check its icon pixels independently, then mask only that
     # cell and match the rest of the original desktop.
     ui.check_calendar(rgb, text, first=first)
-    x, y, width, _ = POWER_CELL
+    cell = POWER_CELL if game else LEGACY_POWER_CELL
+    x, y, width, _ = cell
     require(sha(shell.crop(rgb, x, y, x+width, y+POWER_TOP_ROWS)) == POWER_TOP,
             'missing resident Power icon or changed label')
-    home = mask_power(rgb, y, POWER_TOP_ROWS)
-    shell.check_render('home', home)
+    home = mask_power(rgb, y, POWER_TOP_ROWS, cell)
+    shell.check_render('home', home, game=game)
 
 
 def clean_scroll(rgb):
@@ -64,11 +68,12 @@ def blank_calendar(rgb, offset):
     return bytes(blank)
 
 
-def check_scrolled(rgb, text, home):
+def check_scrolled(rgb, text, home, *, game=True):
     # The launcher is scrolled to its bottom clamp so the full resident Power
     # cell is visible. Check the cell independently and verify the rest is the
     # original Home grid shifted by the pinned offset.
-    x, y, width, height = POWER_CELL
+    cell = POWER_CELL if game else LEGACY_POWER_CELL
+    x, y, width, height = cell
     top = y - SCROLL_OFFSET
     visible = 854 - top
     require(36 <= top < y and visible == min(height, 854 - top), 'unexpected launcher scroll offset')
@@ -76,9 +81,9 @@ def check_scrolled(rgb, text, home):
             'missing resident Power icon or changed label')
     require(sha(shell.crop(rgb, x, top, x+width, 854)) == POWER_TILE,
             'missing resident Power icon or changed label')
-    actual = blank_calendar(clean_scroll(mask_power(rgb, top, visible)), SCROLL_OFFSET)
+    actual = blank_calendar(clean_scroll(mask_power(rgb, top, visible, cell)), SCROLL_OFFSET)
     reference = blank_calendar(clean_scroll(
-        mask_power(home, y, min(height, 854 - y))), 0)
+        mask_power(home, y, min(height, 854 - y), cell)), 0)
     for row in range(36, 854 - SCROLL_OFFSET):
         src = row + SCROLL_OFFSET
         expected = reference[src*1440:(src+1)*1440]
@@ -89,7 +94,7 @@ def check_scrolled(rgb, text, home):
                 'scrolled launcher does not match original Home')
     # The revealed strip below the old viewport must be the pinned original
     # content outside the Power tile.
-    require(sha(actual[(854-SCROLL_OFFSET)*1440:]) == SCROLLED_STRIP,
+    require(sha(actual[(854-SCROLL_OFFSET)*1440:]) == (SCROLLED_STRIP if game else LEGACY_SCROLLED_STRIP),
             'wrong newly exposed launcher strip')
 
 
@@ -119,7 +124,7 @@ def check_power_timing(text):
     return elapsed
 
 
-def check_session(session, text):
+def check_session(session, text, *, game=True):
     locks = shell.check_desktop(text, power=True)
     elapsed = check_power_timing(text)
     clients = ui.client_owners(text, ui.SYSTEM_CLIENTS | {'PowerMenu': ('usr/bin/fajita-power', 'libQtGui.so')})
@@ -140,11 +145,11 @@ def check_session(session, text):
         elif label in LOCKED:
             shell.check_render('lock', rgb)
         elif label == SCROLLED:
-            check_scrolled(rgb, text, homes['home'])
+            check_scrolled(rgb, text, homes['home'], game=game)
         elif label in HOME and not int(lock, 16):
             if label == 'home':
                 homes['home'] = rgb
-            check_launcher(rgb, text, first=label == 'home')
+            check_launcher(rgb, text, first=label == 'home', game=game)
         elif label not in HOME:
             require(ui.bright_pixels(rgb, 20, 35, 330, 127) > 250, 'missing power title '+label)
             bodies[label] = sha(shell.crop(rgb, 0, 220, 480, 618))

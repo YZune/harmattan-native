@@ -350,7 +350,7 @@ def check_preflight(profile, meta, folder):
 
 def check_wlfw(profile, meta, folder, *, preflight=None):
     """Require an independent successful firmware-only session on this phone."""
-    stage = wcn739.stage(meta.get('hardware') or {})
+    stage = wcn739.paired_stage(meta.get('hardware') or {})
     if stage == 'host-driver':
         require(folder is not None and preflight is None, 'need a verified 7.3.9 WLFW session')
         return check_radio_evidence(profile, meta, folder, source='wcn-services')
@@ -366,7 +366,7 @@ def check_wlfw(profile, meta, folder, *, preflight=None):
 
 def check_driver(profile, meta, folder, *, expired_scan=None, preflight=None):
     """A scan needs the completed driver-only trial, never an old scan or a firmware-only boot."""
-    if wcn739.stage(meta.get('hardware') or {}) == 'station':
+    if wcn739.paired_stage(meta.get('hardware') or {}) == 'station':
         require(folder is not None and expired_scan is None and preflight is None, 'need a verified 7.3.9 listener')
         return check_radio_evidence(profile, meta, folder, source='wcn-host-driver')
     require((expired_scan is not None) == ('expired_scan_sha256' in profile),
@@ -410,7 +410,7 @@ def check_radio_evidence(profile, meta, folder, *, source, expired_scan=None, pr
         'passive-scan': ('scan_sha256', 'connection-requested'),
         'wifi-connection': ('connection_sha256', 'next-connection-requested'),
     }[source]
-    direct = wcn739.stage(meta.get('hardware') or {}) in wcn739.DIRECT
+    direct = wcn739.paired_stage(meta.get('hardware') or {}) in wcn739.DIRECT
     if direct:
         # The earlier firmware result is evidence, not a power token. Issue
         # a separate exclusive receipt for each exact, independently paired
@@ -570,9 +570,9 @@ def check_target(profile, meta, *, panel=False):
             ('companion' not in meta or (desktop and panel and meta['mode'] == 'panel' and
              re.fullmatch('[0-9a-f]{64}', meta['companion']) and profile['companion'] == meta['companion'])),
             'unpaired companion desktop')
-    stage = wcn739.stage(meta.get('hardware') or {})
+    stage = wcn739.paired_stage(meta.get('hardware') or {})
     for key in ('wcn_settings', 'wcn_settings_check'):
-        require((key in profile) == bool((meta.get('hardware') or {}).get(key)) and
+        require((key in profile) == bool(stage and meta['hardware'].get(key)) and
                 (key not in profile or profile[key] is True), 'unpaired WLAN settings mode')
     require(('wcn_interactive' in profile) == bool((meta.get('hardware') or {}).get('wcn_interactive')) and
             ('wcn_interactive' not in profile or profile['wcn_interactive'] is True), 'unpaired interactive WLAN')

@@ -16,8 +16,25 @@
 #include "../battery.h"
 #include "../controls.h"
 
-static int grant, revoked, lost, failed, port = 7, connected = 1, unsafe;
+static int grant, revoked, lost, failed, connected = 1, unsafe;
+#ifdef WCN739_RESIDENT
+static int wlan_request[2] = {22, 23}, contact, local, request, pending = -1;
+static long current = 9000;
+static int guest_access(const char *name, int mode) {
+    assert(mode == F_OK);
+    if (!strcmp(name, "/run/wcn-connected"))
+        return -1;
+    assert(!strcmp(name, "/run/wcn-request"));
+    return request ? 0 : -1;
+}
+#define access guest_access
+#endif
+#ifdef INSTALLED_DESKTOP
+static int resident_supply_ok(void) { return connected; }
+#else
+static int port = 7;
 static char controller[] = "mock";
+#endif
 static char report[4096];
 static int samples, index_now;
 static const char *messages[] = {
@@ -33,19 +50,46 @@ static void say(const char *fmt, ...) {
     va_end(args);
     assert(n >= 0 && (size_t)n < sizeof report-start);
 }
+#ifdef WCN739_RESIDENT
+static long ms(void) { return current; }
+#else
 static long ms(void) { return 9000; }
+#endif
 static int guest_open(const char *name, int mode, ...) {
     if (!strcmp(name, "/dev/kmsg")) {
         assert(mode == (O_RDONLY | O_CLOEXEC | O_NONBLOCK | O_NOFOLLOW));
         return 12;
     }
+#ifdef WCN739_RESIDENT
+    if (!strcmp(name, "/run/ui-alive"))
+        return 14;
+    if (!strcmp(name, "/run/wcn-local") || !strcmp(name, "/run/wcn-request")) {
+        assert(mode == (O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW));
+        int *item = !strcmp(name, "/run/wcn-local") ? &local : &request;
+        assert(!*item);
+        *item = 1;
+        return 13;
+    }
+#endif
     assert(!strcmp(name, "/run/host-power-once"));
     assert(mode == (O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW));
     assert(grant++ == 0);
     return 13;
 }
-static int guest_close(int fd) { assert(fd == 13); return 0; }
+static int guest_close(int fd) { assert(fd == 13 || fd == 14); return 0; }
 static int guest_unlink(const char *name) {
+#ifdef WCN739_RESIDENT
+    if (strcmp(name, "/run/host-power-once")) {
+        int *item = !strcmp(name, "/run/wcn-contact") ? &contact :
+                    !strcmp(name, "/run/wcn-local") ? &local : &request;
+        if (!*item) {
+            errno = ENOENT;
+            return -1;
+        }
+        *item = 0;
+        return 0;
+    }
+#endif
     assert(grant == 1 && !strcmp(name, "/run/host-power-once") && !revoked);
     ++revoked;
     return 0;
@@ -54,7 +98,24 @@ static off_t seek_tail(int fd, off_t offset, int whence) {
     assert(fd == 12 && !offset && whence == SEEK_END);
     return 0;
 }
-static ssize_t read_log(int fd, char *dest, size_t n) {
+static ssize_t read_log(int fd, void *dest, size_t n) {
+#ifdef WCN739_RESIDENT
+    if (fd == 14) {
+        assert(n == sizeof current);
+        memcpy(dest, &current, n);
+        return n;
+    }
+    if (fd == wlan_request[0]) {
+        if (pending < 0) {
+            errno = EAGAIN;
+            return -1;
+        }
+        assert(n == 1);
+        *(unsigned char *)dest = pending;
+        pending = -1;
+        return 1;
+    }
+#endif
     assert(fd == 12);
     if (!messages[index_now]) {
         errno = lost ? EPIPE : EAGAIN;
@@ -65,11 +126,13 @@ static ssize_t read_log(int fd, char *dest, size_t n) {
     memcpy(dest, next, strlen(next));
     return strlen(next);
 }
+#ifndef INSTALLED_DESKTOP
 static int get(const char *path, char *dst, size_t n) {
     assert(!strcmp(path, "/sys/class/udc/mock/state"));
     snprintf(dst, n, "%s", connected ? "configured" : "not attached");
     return 0;
 }
+#endif
 static int gauge(struct reading *r, int verbose) {
     assert(verbose);
     ++samples;
@@ -118,7 +181,37 @@ int main(int argc, char **argv) {
 #endif
     if (failed)
         say("RADIO_LOG event=remote ms=9700\n");
-#ifdef WCN739_LOCAL
+#ifdef WCN739_RESIDENT
+    pending = 1;
+    monitor_host_power();
+    assert(!grant && !request);  /* MCE alone cannot start WLAN. */
+    contact = 1;
+    monitor_host_power();
+    assert(!grant && !request);
+    if (!strcmp(argv[1], "expired"))
+        current += 15000;
+    pending = 1;
+    monitor_host_power();
+    if (!strcmp(argv[1], "expired") || !strcmp(argv[1], "preview") || lost) {
+        say("MODEM awaiting=settings\n");
+        monitor_host_power();
+        assert(!grant && !request);
+        return 0;
+    }
+    assert(!grant && request);
+    if (!strcmp(argv[1], "cancel")) {
+        contact = 1;
+        pending = 0;
+        monitor_host_power();
+        assert(!request);
+    }
+    say("MODEM awaiting=settings\n");
+    if (!strcmp(argv[1], "cancel")) {
+        monitor_host_power();
+        assert(!grant);
+        return 0;
+    }
+#elif defined(WCN739_LOCAL)
     if (!strcmp(argv[1], "wlan"))
         say("RADIO_LOG event=wlan ms=9700\n");
     say("MODEM confirm=volume-keys\nCONTACT count=1 ready=1\n");

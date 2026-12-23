@@ -24,6 +24,14 @@ class Station(unittest.TestCase):
               b'MODEM requested=host\nWLAN inserted=7\nWCN_DAEMON owner=1\nWCN_DAEMON owner=2\n'
               b'WCN_STA services=1\nEXIT wcn-services=0\nWCN_STA owners=1\nWCN_STA input=1\n')
 
+    def test_resident_station_transitions(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            exe = Path(tmp)/'station'
+            subprocess.run(['cc', '-std=c11', '-Wall', '-Wextra', '-Werror', '-DWCN739_RESIDENT',
+                            '-DWCN739_STATION', '-DWCN739_SETTINGS', SRC/'tests/resident_station.c',
+                            '-o', exe], check=True)
+            subprocess.run([exe], check=True)
+
     def test_original_helpers(self):
         with tempfile.TemporaryDirectory() as tmp:
             for name in ('connect', 'lease', 'web', 'mce', 'radio'):

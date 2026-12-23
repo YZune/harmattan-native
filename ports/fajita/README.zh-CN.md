@@ -92,6 +92,8 @@ fajita_hardware_build --offline --linux-739 "$D/k739/bundle" \
 python3 -B "$P/verify.py" "$D/interactive" --rootfs "$D/retail/retail-rootfs.ext4" --check-shader
 ```
 
+调试版和常驻版都包含来自锁定版 PR1.3 文件系统的 [Angry Birds Free with Magic](services.zh-CN.md#angry-birds-free-with-magic)。单独验收游戏时，使用新输出目录，把上面的 `--session-seconds 1800` 换成 `--replay-739 angrybirds`，配合该镜像的私有配对文件回放。
+
 构建过程会对 ELF 依赖、内核模块、设备树、启动头、解压后的归档、原版文件和模式隔离进行检查。构建器通过 inode 提取文件，验证器的 `--rootfs` 选项会按原始路径再次提取并比对每个已选文件。用同一工具链和 `--run-id` 在新目录重建可比较原始镜像与清单。实际传输时只在一次性副本中写入 UTC。请勿公开固件、SDK、字体、构建物、序列号、个人数据或设备记录。
 
 日常联网请使用[专用内核包、配对文件和启动命令](hardware.zh-CN.md#日常-ram-联网)。下方示例使用上面生成的离线镜像。

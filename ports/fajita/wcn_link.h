@@ -17,7 +17,13 @@ static int station_marker(const char *name) {
 }
 
 static int station_authorized(void) {
+#ifdef WCN739_RESIDENT
+    /* Only the explicit on-device WLAN switch, created after a physical
+     * contact and the MCE master/WLAN request, authorizes association. */
+    return station_marker("/run/wcn-request");
+#else
     return station_marker("/run/wcn-join-once");
+#endif
 }
 
 /* A change from the original UI is possible only after the kernel and

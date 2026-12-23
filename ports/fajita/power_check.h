@@ -3,7 +3,7 @@
     /* Home overflows one screen. Scroll to the clamped bottom, reveal the
      * full resident Power tile and open it from that position. */
     {7100, GLIDE, "scroll", 240, 720, 0, -260}, SNAP(9300, power_scrolled),
-    OPEN(9900, POWER_APP, 183, 754), SNAP(13100, power), {13900, MAPS, NULL, 0, 0, 0, 0},
+    OPEN(9900, POWER_APP, TILE_X(POWER_APP), TILE_Y(POWER_APP) - 64), SNAP(13100, power), {13900, MAPS, NULL, 0, 0, 0, 0},
     PRESS(15100, 175, 285), SNAP(16200, off), PRESS(17000, 240, 770), SNAP(18200, cancelled),
     PRESS(19600, 175, 285), PRESS(20900, 240, 570), SNAP(22100, off_done), PRESS(22900, 240, 770),
     PRESS(24100, 175, 408), SNAP(25300, restart), PRESS(26300, 240, 570), SNAP(27600, restart_done),

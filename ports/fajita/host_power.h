@@ -2,8 +2,8 @@
  * one fixed-size IAP after the pack. No command channel or simulated touch. */
 #ifndef FAJITA_HOST_POWER_H
 #define FAJITA_HOST_POWER_H
-#if (defined(WITH_MODEM_POWER) == defined(WITH_WLAN_TRIAL)) || !defined(WITH_USB) || defined(WITH_WIFI) || \
-    defined(WITH_WEB) || defined(WITH_STANDALONE)
+#if (defined(WITH_MODEM_POWER) == defined(WITH_WLAN_TRIAL)) || defined(WITH_WIFI) || defined(WITH_WEB) || \
+    (!defined(WCN739_RESIDENT) && (!defined(WITH_USB) || defined(WITH_STANDALONE)))
 #error Only paired modem diagnostics or a manual driver check can request a permit
 #endif
 
@@ -109,6 +109,8 @@ static int host_checks(const char *log) {
         "\nGPU device=630 backend=turnip compare=exact\n", "\nAUDIO pcm=2 rate=48000 ",
 #if defined(WITH_WLAN_TRIAL) && !defined(WCN739_WLAN)
         "\nCONTACT count=1 ready=1\n", "\nWLAN armed=button\n",
+#elif defined(WCN739_RESIDENT)
+        "\nMODEM awaiting=settings\n", "\nWCN_DESK switch=1\n",
 #elif defined(WCN739_LOCAL)
         "\nMODEM confirm=volume-keys\n", "\nMODEM confirmed=volume-keys\n",
 #endif
@@ -131,9 +133,22 @@ static int host_checks(const char *log) {
 }
 
 static int host_connected(void) {
+#if defined(WCN739_RESIDENT) && defined(INSTALLED_DESKTOP)
+    /* No USB transport on the installed phone. PID 1 requires the
+     * live display heartbeat, a healthy charger and the MCE request. */
+    long beat = 0;
+    int fd = open("/run/ui-alive", O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+    if (fd < 0)
+        return 0;
+    int valid = read(fd, &beat, sizeof beat) == sizeof beat;
+    close(fd);
+    long now = ms();
+    return valid && beat > 0 && now >= beat && now - beat < 15000 && resident_supply_ok();
+#else
     char path[370], state[64];
     snprintf(path, sizeof path, "/sys/class/udc/%s/state", controller);
     return port >= 0 && *controller && !get(path, state, sizeof state) && !strcmp(state, "configured");
+#endif
 }
 
 static int host_fault(void) {
@@ -225,6 +240,66 @@ static int host_permit(void) {
     return 0;
 }
 
+#ifdef WCN739_RESIDENT
+/* The display bridge records only contacts from the physical touch
+ * controller. MCE separately validates a WLAN-only change on D-Bus.
+ * Neither a contact nor an unpaired USB message can request power. */
+static int resident_request(void) {
+    static long until;
+    static int accepted;
+    if (wlan_request[0] < 0 || !access("/run/wcn-connected", F_OK))
+        return 1;
+    long now = ms();
+    if (!unlink("/run/wcn-contact")) {
+        if (!until) {
+            int fd = open("/run/wcn-local", O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC | O_NOFOLLOW, 0600);
+            if (fd < 0 || close(fd))
+                return 0;
+        }
+        until = now + 15000;
+    } else if (errno != ENOENT)
+        return 0;
+    if (until && now >= until) {
+        if (unlink("/run/wcn-local"))
+            return 0;
+        until = 0;
+    }
+    unsigned char state;
+    ssize_t n = read(wlan_request[0], &state, 1);
+    if (n < 0)
+        return errno == EAGAIN || errno == EINTR;
+    if (n != 1 || state > 1)
+        return 0;
+    if (!state && accepted) {
+        /* The user switched WLAN back off during the quiet period. */
+        if (unlink("/run/wcn-request"))
+            return 0;
+        accepted = 0;
+        if (host_granted) {
+            revoke_host_power();
+            return 0;
+        }
+        say("WCN_DESK switch=0\n");
+    }
+    if (!state || accepted || !until)
+        return 1;
+    if (unlink("/run/wcn-local"))
+        return 0;
+    until = 0;
+#ifdef INSTALLED_DESKTOP
+    int fd = open("/run/wcn-request", O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW | O_CLOEXEC, 0600);
+    if (fd < 0 || close(fd))
+        return 0;
+    accepted = 1;
+    say("WCN_DESK switch=1\n");
+#else
+    /* The USB rehearsal has no path to create a driver request. */
+    say("WCN_DESK preview=1\n");
+#endif
+    return 1;
+}
+#endif
+
 static void monitor_host_power(void) {
     static int decided, stopped;
     if (stopped)
@@ -234,7 +309,18 @@ static void monitor_host_power(void) {
         say("RADIO_LOG lost=1\n");
         return;
     }
-    if (!decided && host_checks(report)) {
+#ifdef WCN739_RESIDENT
+    if (!resident_request()) {
+        stopped = 1;
+        say("WCN_DAEMON failed=1\n");
+        return;
+    }
+#endif
+    if (!decided &&
+#ifdef WCN739_RESIDENT
+        !access("/run/wcn-request", F_OK) &&
+#endif
+        host_checks(report)) {
         decided = 1;
 #ifdef WITH_WLAN_TRIAL
         say("WLAN permit=%d\n", host_permit());

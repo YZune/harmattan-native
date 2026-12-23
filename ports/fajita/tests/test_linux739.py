@@ -37,6 +37,7 @@ import retail_ui
 import rom
 import tfa739
 import verify
+import wcn739
 
 
 class RamKernel(unittest.TestCase):
@@ -118,7 +119,7 @@ class RamKernel(unittest.TestCase):
                             '-o', exe], check=True)
             subprocess.run([exe], cwd=tmp, check=True, timeout=10)
 
-    def test_daily_wlan_is_default_only_for_the_plain_paired_desktop(self):
+    def test_wlan_defaults_to_debug_and_resident_desktops(self):
         args = ['--rootfs', 'original', '--packages', str(self.packages), '--out', 'new',
                 '--hardware', 'hw', '--mcompositor', 'prefix', '--panel-usb', 'HT6'+'A'*10,
                 '--power-context', 'headers', '--touch-context', 'headers']
@@ -147,9 +148,15 @@ class RamKernel(unittest.TestCase):
                 self.assertTrue(selected.wcn_interactive)
                 self.assertEqual(selected.linux_739, self.bundle)
                 linux739._check_build_args(selected)
+            for extra in ([], ['--companion'], ['--power-check', '--session-seconds', '150']):
+                selected = parse('--resident', '--rehearse-rom', *extra)
+                self.assertTrue(selected.wcn_interactive)
+                self.assertEqual((selected.wcn_739, selected.linux_739), ('station', self.bundle))
+                linux739._check_build_args(selected)
             for other in (['--offline'], ['--offline', '--session-seconds', '600'], ['--session-seconds', '299'],
-                          ['--desktop-check'], ['--replay-739', 'settings'], ['--performance'], ['--companion'],
-                          ['--startup-sound'], ['--resident', '--rehearse-rom'], ['--storage-survey', '--boot-audit'],
+                          ['--replay-739', 'angrybirds'], ['--desktop-check'],
+                          ['--replay-739', 'settings'], ['--performance'], ['--companion'],
+                          ['--startup-sound'], ['--offline', '--resident', '--rehearse-rom'], ['--storage-survey', '--boot-audit'],
                           ['--retina'], ['--feedback-test'], ['--probe', 'wlancond']):
                 with self.subTest(other=other):
                     offline = parse(*other)
@@ -586,6 +593,57 @@ class RamKernel(unittest.TestCase):
         for name, (options, message) in bad.items():
             with self.subTest(bad=name), self.assertRaisesRegex(ValueError, message):
                 linux739.configure(self.build_args(**options), json.loads((SRC/'inputs.json').read_bytes()))
+
+    def test_game_is_shared_by_debug_and_resident_desktops(self):
+        panel = self.meta | dict(angry_birds=True)
+        trial = self.info | dict(resident=True, rom=dict(source='usb'))
+        native = self.info | dict(resident=True, rom=dict(source='partition'))
+        for fields in ({}, dict(retina=True), dict(performance=True, threads=True),
+                       dict(companion='a'*64, companion_touch=True),
+                       dict(mode='ui-check', probe='angrybirds'), dict(mode='ui-check', probe='appgl'),
+                       dict(mode='ui-check', motion_check=True),
+                       dict(hardware=trial), dict(hardware=trial, mode='ui-check', power_check=True),
+                       dict(hardware=native, mode='standalone', usb_id=None)):
+            with self.subTest(fields=fields):
+                linux739.check_mode(panel | fields, self.pins)
+        # Retained captures can predate the shared launcher. A game replay cannot.
+        linux739.check_mode(self.meta, self.pins)
+        for bad in (panel | dict(angry_birds=1), panel | dict(angry_birds=False),
+                    self.meta | dict(mode='ui-check', probe='angrybirds'),
+                    panel | dict(mode='ui-check', probe='angrybirds', motion_check=True),
+                    panel | dict(hardware=trial, mode='ui-check', probe='angrybirds')):
+            with self.subTest(meta=bad), self.assertRaises(ValueError):
+                linux739.check_mode(bad, self.pins)
+
+    def test_storage_can_match_the_resident_board_without_wlan_payloads(self):
+        platform = self.meta | dict(kernel_source='argument', kernel_sha256=wcn739.KERNEL['vmlinuz'],
+                                    dtb_sha256=wcn739.KERNEL['panel_dtb'])
+        audit = dict(wifi=False, seconds=120, storage_survey=True, boot_audit=True)
+        survey = platform | dict(hardware=self.info | audit | dict(userdata_check=True))
+        for meta in (survey, platform | dict(hardware=audit, rescue_copy='a'*64),
+                     platform | dict(hardware=dict(wifi=False, seconds=120), maintenance={})):
+            self.assertTrue(linux739.storage_board(meta))
+            linux739.check_mode(meta, self.pins)
+            info = meta['hardware']
+            self.assertNotIn('wcn739', info)
+            mode = board.mode_for(linux739.RELEASE, info, ams=True, panel_state=True)
+            self.assertFalse(mode.baseband or mode.wireless_stack or mode.ipa_present)
+            self.assertFalse(set(board.expected_groups(mode)) & {'modem', 'ipa', 'wifi'})
+        for bad in (platform, survey | dict(kernel_source='environment'),
+                    survey | dict(kernel_sha256=self.pins['vmlinuz']),
+                    survey | dict(dtb_sha256=self.pins['panel_dtb']),
+                    survey | dict(hardware=survey['hardware'] | dict(boot_audit=False)),
+                    survey | dict(hardware=survey['hardware'] | dict(wcn739='station')),
+                    survey | dict(hardware=survey['hardware'] | dict(wifi=True))):
+            with self.subTest(fields=sorted(bad)), self.assertRaises(ValueError):
+                linux739.check_mode(bad, self.pins)
+        args = self.build_args(linux_739=self.bundle, storage_survey=True,
+                               boot_audit=True, session_seconds=120)
+        with patch.object(linux739, 'file_sha', return_value=wcn739.SETTINGS_ARCHIVE):
+            linux739.configure(args, self.lock)
+        self.assertEqual(self.lock['packages']['kernel.tar']['sha256'], wcn739.SETTINGS_ARCHIVE)
+        self.assertEqual(self.lock['vmlinuz'], wcn739.KERNEL['vmlinuz'])
+        self.assertFalse(getattr(args, 'wcn_739', None))
 
     def test_manifest_modes_and_forged_metadata(self):
         def check(meta=None, info=None):

@@ -25,6 +25,16 @@ class Commission(unittest.TestCase):
     def setUp(self):
         self.base = {k: sha(k.encode()) for k in commission.HASHES} | dict(length=40960, flags=63, action='rehearse')
 
+    def test_only_unpowered_resident_rehearsals_qualify(self):
+        offline = dict(boot_a_spare=1, original_files=1, wifi_included=False, wifi_scan=False, ipv4_lease=False)
+        station = offline | dict(wifi_included=True, resident_wlan_idle=True)
+        commission.check_rehearsal(offline)
+        commission.check_rehearsal(station)
+        for bad in (offline | dict(wifi_included=True), offline | dict(resident_wlan_idle=True),
+                    station | dict(ipv4_lease=True), station | dict(wifi_scan=True),
+                    station | dict(resident_wlan_idle=False), station | dict(original_files=0)):
+            self.assertRaises(ValueError, commission.check_rehearsal, bad)
+
     def test_action_and_profile(self):
         for action in commission.ACTIONS:
             plan = self.base | dict(action=action)

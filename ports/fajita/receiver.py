@@ -297,6 +297,8 @@ class Sender:
                 self.ready += b'MODEM_TEST mode=preflight\nWCN739 stage=preflight\n'
             if host_mode == 'ui-check':
                 self.ready += b'UI_CHECK isolated=1\n'
+            if wcn739.rehearsal(extra):
+                self.ready += b'WCN739 stage=station\n'
             if host_mode == 'driver-desk':
                 self.ready += b'DRIVER_DESK paired=1\n'
             check = hardware.modem_mode(extra)
@@ -385,7 +387,7 @@ def hardware_ending(report, *, info=None):
 def listen(manifest, out, timeout=160, *, expected_utc=None, progress=None, wire=None, host_mode=None,
            trials=None, live_key=None, companion=None, station=None):
     require((station is not None) == (host_mode == 'wcn-station') and
-            (station is None or (wire is not None and (manifest.get('hardware') or {}).get('wcn739') == 'station'
+            (station is None or (wire is not None and wcn739.paired_stage(manifest.get('hardware') or {}) == 'station'
                                  and not any((live_key, trials, companion)))), 'unexpected station transfer')
     require((companion is not None) == ('companion' in manifest), 'unexpected companion receiver')
     require((live_key is not None) == ('live_session' in manifest), 'missing or unexpected live key')
@@ -421,7 +423,7 @@ def listen(manifest, out, timeout=160, *, expected_utc=None, progress=None, wire
                          settings_check=(manifest.get('hardware') or {}).get('wcn_settings_check'),
                          seconds=(manifest.get('hardware') or {}).get('seconds'), threads=manifest.get('threads'))
         if wire is not None and expected_utc is not None and (
-                manifest['hardware'].get('wcn739') or manifest['hardware'].get('modem_check') or manifest['hardware'].get('wifi_driver_only') or
+                wcn739.paired_stage(manifest['hardware']) or manifest['hardware'].get('modem_check') or manifest['hardware'].get('wifi_driver_only') or
                 manifest['hardware'].get('scan_recheck') or manifest['hardware'].get('wifi_connection_only')):
             reader.journal = RadioJournal(out, files)
         while time.monotonic() < stop:

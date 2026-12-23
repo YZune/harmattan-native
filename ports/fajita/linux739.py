@@ -4,7 +4,7 @@ from pathlib import Path
 import re
 
 import wcn739
-from image import require
+from image import file_sha, require
 
 RELEASE = '7.3.9-sdm845'
 LEGACY_RELEASE = '6.16.7-sdm845'
@@ -28,12 +28,12 @@ ALLOWED_META = frozenset((
     'feedback', 'retina', 'probe', 'gles_reference', 'appgl_pixels', 'appgl_images',
     'appgl_uniforms', 'appgl_bindings', 'appgl_protocol', 'appgl_ownership',
     'desktop_check', 'apps_check', 'motion_check', 'power_check', 'performance', 'threads',
-    'workload', 'crash_review_utc', 'kernel_release', 'kernel_source',
+    'angry_birds', 'workload', 'crash_review_utc', 'kernel_release', 'kernel_source',
 ))
 DESKTOP_ONLY = frozenset((
     'desktop_check', 'apps_check', 'motion_check', 'power_check', 'performance', 'threads',
     'workload', 'trace_version', 'probe', 'retina', 'feedback', 'feedback_test', 'companion',
-    'companion_touch', 'companion_id', 'mydocs', 'system_files', 'page_flip',
+    'angry_birds', 'companion_touch', 'companion_id', 'mydocs', 'system_files', 'page_flip',
     'card_cache', 'card_filter', 'card_worker', 'gles_reference', 'appgl_pixels',
     'appgl_images', 'appgl_uniforms', 'appgl_bindings', 'appgl_protocol', 'appgl_ownership',
 ))
@@ -115,10 +115,16 @@ def _default_selection(args):
 
 
 def desktop_defaults(args):
-    """Only a plain, paired RAM desktop can select WLAN implicitly."""
+    """Daily RAM and resident desktops use the settings-capable bundle."""
     args.wcn_interactive = False
     if args.offline:
         require(not (args.wcn_739 or args.wcn_web), '--offline conflicts with wireless diagnostics')
+        return
+    if args.resident and args.mcompositor and args.hardware and not args.wcn_739 and not args.wcn_web:
+        args.wcn_739 = 'station'
+        args.wcn_interactive = True
+        if args.session_seconds is None:
+            args.session_seconds = wcn739.INTERACTIVE_DEFAULT
         return
     if (not (args.mcompositor and args.hardware and args.panel_usb) or args.wcn_739 or args.wcn_web or
             any(getattr(args, key, None) for key in NON_DESKTOP_OPTIONS | {
@@ -225,10 +231,14 @@ def _check_build_args(args):
             'wireless options on an offline desktop')
     if get('wcn_interactive'):
         require(get('wcn_739') == 'station' and not (get('wcn_web') or get('startup_sound')),
-                'interactive WLAN requires a plain RAM desktop')
+                'interactive WLAN requires the settings-capable desktop')
     if get('wcn_web'):
         require(get('wcn_739') == 'station', 'public web checks need a dedicated station')
-    if get('wcn_739') is not None:
+    if resident and get('wcn_739') is not None:
+        require(get('wcn_interactive') and not get('wcn_settings_check') and retail
+                and not any((survey, install, rescue, audit, data_check)) and 120 <= seconds <= 1800,
+                'resident WLAN requires the original settings and no radio diagnostics')
+    elif get('wcn_739') is not None:
         stage = get('wcn_739')
         require(wcn739.duration(stage, seconds, get('wcn_web'), interactive=get('wcn_interactive'))
                 and (get('linux_739_source') == 'argument' or get('wcn_interactive')) and retail and get('panel_usb')
@@ -283,10 +293,23 @@ def _check_build_args(args):
             '7.3.9 MyDocs requires a paired standalone companion candidate')
 
 
+def storage_board(meta):
+    """Match an explicitly supplied station kernel without selecting radio payloads."""
+    info = meta.get('hardware') or {}
+    return (meta.get('kernel_source') == 'argument' and meta.get('kernel_release') == RELEASE
+            and meta.get('kernel_sha256') == wcn739.KERNEL['vmlinuz']
+            and meta.get('dtb_sha256') == wcn739.KERNEL['panel_dtb']
+            and info.get('wifi') is False and 'wcn739' not in info and
+            (('maintenance' in meta) or
+             (info.get('storage_survey') is True and info.get('boot_audit') is True)))
+
+
 def check_mode(meta, pins):
     """Apply the same release and strict 7.3.9 whitelist on both sides of the image."""
     release = release_of(meta)
     if release == LEGACY_RELEASE:
+        require('angry_birds' not in meta and meta.get('probe') != 'angrybirds',
+                'Angry Birds requires the 7.3.9 desktop')
         require('wcn739' not in (meta.get('hardware') or {}) and
                 meta.get('kernel_sha256') != wcn739.KERNEL['vmlinuz'] and
                 meta.get('dtb_sha256') != wcn739.KERNEL['panel_dtb'], 'missing WCN739 release')
@@ -299,7 +322,15 @@ def check_mode(meta, pins):
     info = meta.get('hardware')
     require(isinstance(info, dict), '7.3.9 requires the paired hardware pack')
     stage = wcn739.stage(info)
-    if stage:
+    if storage_board(meta):
+        pins = wcn739.pins(pins, settings=True)
+    elif wcn739.resident(info):
+        require(meta.get('feedback') is True and meta.get('angry_birds') is True and
+                meta.get('kernel_source') in ('argument', 'environment', 'packages') and
+                not (set(meta) & ((REPLAY_META - {'power_check'}) | {'maintenance', 'rescue_copy'})),
+                'wrong resident station desktop')
+        pins = wcn739.pins(pins, settings=True)
+    elif stage:
         require(meta.get('mode') == 'panel' and (meta.get('kernel_source') == 'argument' or
                 (info.get('wcn_interactive') and meta.get('kernel_source') in ('environment', 'packages'))) and
                 meta.get('feedback') is True and not (set(meta) & (REPLAY_META | {'companion', 'mydocs', 'maintenance',
@@ -327,6 +358,10 @@ def check_mode(meta, pins):
     mode = meta.get('mode')
     require(mode in ('panel', 'ui-check', 'standalone'), '7.3.9 requires a paired RAM or standalone mode')
     standalone = mode == 'standalone'
+    # Old, verified desktops predate the game. New builds always include it.
+    if 'angry_birds' in meta or meta.get('probe') == 'angrybirds':
+        require(meta.get('angry_birds') is True and info.get('desktop') is True,
+                'invalid PR1.3 game selection')
     if standalone:
         require(meta.get('usb_id') is None, '7.3.9 standalone image cannot have a USB id')
     else:
@@ -493,7 +528,11 @@ def configure(args, lock):
     _check_build_args(args)
     args.ams641rw = path/'fajita_ams641rw.ko'
     args.panel_state = path/'fajita_panel_state.ko'
-    select(lock, wcn=bool(getattr(args, 'wcn_739', None)), settings=getattr(args, 'wcn_interactive', False))
+    storage = (args.linux_739_source == 'argument' and
+               (getattr(args, 'storage_survey', False) or getattr(args, 'install_plan', None) is not None)
+               and file_sha(path/'kernel.tar') == wcn739.SETTINGS_ARCHIVE)
+    select(lock, wcn=storage or bool(getattr(args, 'wcn_739', None)),
+           settings=storage or getattr(args, 'wcn_interactive', False))
     return release
 
 
@@ -502,7 +541,8 @@ def verify(meta, lock):
     check_mode(meta, lock['linux739'])
     if release == RELEASE:
         info = meta.get('hardware') or {}
-        select(lock, wcn=bool(info.get('wcn739')), settings=info.get('wcn_settings', False))
+        storage = storage_board(meta)
+        select(lock, wcn=storage or bool(info.get('wcn739')), settings=storage or info.get('wcn_settings', False))
 
 
 def check_read_queue(events):

@@ -19,7 +19,7 @@ static int check_scaling(void) {
 
 #if defined(SETTINGS_CHECK) || defined(APPS_CHECK) || defined(DESKTOP_CHECK) || \
     defined(PROBE_KEYBOARD) || defined(PROBE_FEEDBACK) || defined(PROBE_SEARCH) || \
-    defined(PROBE_OFFICE) || defined(PROBE_VIDEO) || defined(PROBE_ACCOUNTS) || defined(PROBE_MAIL) || defined(PROBE_SYNC) || defined(PROBE_SHARE) || defined(PROBE_TRANSFER) || defined(PROBE_APPGL) || defined(PROBE_MAPS) || defined(PROBE_DRIVE) || defined(PROBE_MAPS_CLEAN) || defined(PROBE_DRIVE_CLEAN) || defined(PROBE_FEEDS) || defined(PROBE_HISTORY) || defined(PROBE_DENSITY) || defined(PROBE_RASTER)
+    defined(PROBE_OFFICE) || defined(PROBE_VIDEO) || defined(PROBE_ACCOUNTS) || defined(PROBE_MAIL) || defined(PROBE_SYNC) || defined(PROBE_SHARE) || defined(PROBE_TRANSFER) || defined(PROBE_APPGL) || defined(PROBE_ANGRYBIRDS) || defined(PROBE_MAPS) || defined(PROBE_DRIVE) || defined(PROBE_MAPS_CLEAN) || defined(PROBE_DRIVE_CLEAN) || defined(PROBE_FEEDS) || defined(PROBE_HISTORY) || defined(PROBE_DENSITY) || defined(PROBE_RASTER)
 #include "ui_owner.h"
 #endif
 
@@ -149,6 +149,18 @@ static void ui_save(const char *label) {
 #endif
     printf("UI_TEST image=%d label=%s front=%s window=%lx lock=%lx phase=%d hash=%08x\n",
            index++, label, name_of[front], win[front], guard.window, guard.phase, last_hash);
+#ifdef PROBE_ANGRYBIRDS
+    if (front == ANGRY_BIRDS_APP) {
+        unsigned long pid = owner_pid(win[front]);
+        printf("WM game=%s pid=%lu\n", label, pid);
+        if (!strcmp(label, "stage")) {
+            int fd = open("/run/game-pid", O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+            if (fd < 0 || dprintf(fd, "%lu", pid) <= 0 || close(fd) ||
+                rename("/run/game-pid", "/run/game-view"))
+                printf("UI_TEST failed=game-marker\n");
+        }
+    }
+#endif
 #ifdef PROBE_OFFICE
     if (front == OFFICE_APP) {
         printf("WM office=%s pid=%lu\n", label, owner_pid(win[front]));

@@ -34,8 +34,9 @@ CLIENTS = ui.SYSTEM_CLIENTS | ui.KEYBOARD_CLIENTS | ui.sysuid.MENU_CLIENTS | {
 
 # Stable PR1.3 regions in logical coordinates. Keep time, blinking caret,
 # status indicators and scroll position outside the exact comparisons.
+LEGACY_HOME = '94c55c2c138bab58eb7c7e10c7d84eb2d6a578235dfe9590762569cffd4490f1'
 REGIONS = {
-    'home': ((0, 36, 480, 854), '94c55c2c138bab58eb7c7e10c7d84eb2d6a578235dfe9590762569cffd4490f1'),
+    'home': ((0, 36, 480, 854), '8fa6c88c1f849415d599791b4417632cd6dfcfa4a6693d6fe529aa88970d9262'),
     'book_intro': ((0, 36, 480, 854), '4103987c172c9922b6df9ef1451c401f56a2573ec3f9b2b2a56c7bc9e4ed86a7'),
     'phone': ((0, 36, 480, 854), '6e0b2ea7943cf41b12025619eb4d33c264bc3154e4fd5af5a9c82b4d82c764e7'),
     'messages': ((0, 36, 480, 854), 'ae67a68e9a65be99365119ccc9ce9cfbf29ddcf7be081b6cc7a83ce4cfad209a'),
@@ -71,17 +72,19 @@ SLIDERS = {
     'muted': '5c2fb5279e25584ed6bd1110c3eaba60c61355b0ce08576f168109b308001fc2',
 }
 CONNECTIONS = 'e8c1e66f4ef92c6f283f8e3f90245ea661fff7e60186daa6338f74bb0753239d'
-SHADED_HOME = '4fa9d57c734880bde5e4ab25391eec0fb4a28c1ad64db07c244beca2f6b19e67'
+SHADED_HOME = 'a80095bc26b538ac56504facbad3b0c3829611eb5d090cf50c3bce72de73994c'
+LEGACY_SHADED_HOME = '4fa9d57c734880bde5e4ab25391eec0fb4a28c1ad64db07c244beca2f6b19e67'
 RINGER = {
     'key_down': '1406fdeec9681b192343f16c60cbd1c5a824a7b5f579804760880ff75ed55e7d',
     'key_up': '9252f3a8cb3087140850bdf92f33080388ad4801f7b847c599df84a3d114c7e5',
 }
 
 
-def check_menu(label, rgb):
+def check_menu(label, rgb, *, game=True):
     require(sha(rgb[36*1440:202*1440]) == SLIDERS[label], 'wrong profile or media slider '+label)
     require(sha(rgb[202*1440:382*1440]) == CONNECTIONS, 'wrong offline connection or Bluetooth row')
-    require(sha(rgb[382*1440:]) == SHADED_HOME, 'wrong shade or extra controls below the status menu')
+    expected = SHADED_HOME if game else LEGACY_SHADED_HOME
+    require(sha(rgb[382*1440:]) == expected, 'wrong shade or extra controls below the status menu')
 
 
 def check_ringer(label, rgb, home):
@@ -114,9 +117,11 @@ def check_region(label, rgb):
     require(sha(crop(rgb, *box)) == digest, 'wrong PR1.3 desktop content '+label)
 
 
-def check_render(label, rgb):
+def check_render(label, rgb, *, game=True):
     require(len(rgb) == 480*854*3, 'wrong portrait size')
-    if label in REGIONS:
+    if label == 'home' and not game:
+        require(sha(ui.home_clean(rgb)[36*1440:]) == LEGACY_HOME, 'wrong PR1.3 desktop content home')
+    elif label in REGIONS:
         check_region(label, ui.home_clean(rgb) if label == 'home' else rgb)
     if label == 'guide':
         for name, (x, y, _, expected) in pixels.GUIDE.items():
@@ -130,7 +135,7 @@ def check_render(label, rgb):
     elif label in ('lock', 'locked_again'):
         ui.check_render('lock', rgb)
     elif label in MENU:
-        check_menu(label, rgb)
+        check_menu(label, rgb, game=game)
     elif label in ('tools', 'favorite'):
         check_region('next', rgb)
     elif label in ('switcher', 'after_switch'):
@@ -837,7 +842,7 @@ def check_keyboard_sources(text):
     require(samples[1][0] >= settle_ms and samples[-1][0] >= book_settle_ms,
             'completion events after fixed samples')
 
-def check_session(session, text):
+def check_session(session, text, *, game=True):
     pixels.check_shadow_sources(text, (('form', 523), ('name', 523)))
     check_keyboard_sources(text)
     locks = check_desktop(text)
@@ -855,7 +860,7 @@ def check_session(session, text):
         if label == 'contact_reopened':
             check_relaunch(text, windows['contacts'])
         require(windows.setdefault(role, window) == window, 'replaced window '+label)
-        check_render(label, rgb)
+        check_render(label, rgb, game=game)
         if label == 'unlocked':
             home = rgb
         elif label in RINGER:

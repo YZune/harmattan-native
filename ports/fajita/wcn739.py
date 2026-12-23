@@ -1,4 +1,4 @@
-"""Independent Fajita RAM kernel for daily Wi-Fi and isolated radio checks."""
+"""Pinned Fajita WLAN kernel for both desktops and isolated RAM diagnostics."""
 from image import require
 
 STAGES = {'preflight': 120, 'modem': 300, 'services': 300, 'driver': 300, 'host-driver': 300, 'station': 600}
@@ -78,12 +78,37 @@ def duration(value, seconds, web=False, *, interactive=False):
             ((value == 'station' and seconds in WEB_SECONDS) if web else seconds == STAGES[value]))
 
 
+def resident(info):
+    return info.get('resident') is True and info.get('wcn739') == 'station'
+
+
+def rehearsal(info):
+    return resident(info) and (info.get('rom') or {}).get('source') == 'usb'
+
+
+def paired_stage(info):
+    """ROM previews carry the same pack, with the WLAN permit disabled in PID 1."""
+    value = stage(info)
+    return None if rehearsal(info) else value
+
+
 def stage(info):
     if 'wcn739' not in info:
         require(not {'wcn_web', 'wcn_target_check', 'wcn_interactive', 'wcn_settings',
                      'wcn_settings_check'}.intersection(info), 'unexpected WCN option')
         return None
     value = info['wcn739']
+    if resident(info):
+        # The phone supplies its own access point through conndlgs. A USB
+        # rehearsal carries the identical files and no host IAP reader.
+        require(info.get('wcn_settings') is True and info.get('wifi') is False
+                and all(info.get(k) is True for k in ('desktop', 'mcompositor', 'retail_ui'))
+                and type(info.get('seconds')) is int and 120 <= info['seconds'] <= 1800
+                and isinstance(info.get('rom'), dict) and info['rom'].get('source') in ('partition', 'usb')
+                and set(info) == {'resident', 'rom', 'wcn739', 'wcn_settings', 'desktop', 'mcompositor',
+                                  'retail_ui', 'wifi', 'seconds', 'sha256', 'bytes'},
+                'invalid resident WLAN desktop')
+        return value
     extra = set()
     if 'wcn_target_check' in info:
         require(value == 'station' and info['wcn_target_check'] is True, 'unexpected WLAN identity check')

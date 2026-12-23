@@ -186,6 +186,7 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
                 subprocess.run([rustc(), '--edition=2024', '--target', EGL_TARGET, '--crate-type=lib',
                                 '--emit=obj', '-Dwarnings', '-Cpanic=abort', '-Copt-level=s', '-Crelocation-model=pic',
                                 '-Ctarget-cpu=cortex-a8', '--remap-path-prefix='+str(SRC)+'=ports/fajita',
+                                *(['--cfg', 'resident'] if '-DWCN739_RESIDENT=1' in flags else []),
                                 SRC/'wcn739/radio.rs', '-o', radio], check=True)
                 io_flags += ['-DWCN739_SETTINGS=1', radio, *libraries('lib/libdbus-1.so.3')]
             compile_one('usr/lib/'+soname, *arm32[:4], '--sysroot='+str(touch_sysroot.resolve()),
@@ -277,16 +278,17 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
             subprocess.run([*config, '--target', RUST_TARGET, '-Cstrip=symbols', '-Clinker=rust-lld',
                             SRC/'wcn739/lease.rs', '-o', lease], check=True)
             tree.file(wcn_station.HOOK, lease.read_bytes(), 0o755)
-            client = scratch/'libwcn_client.a'
-            subprocess.run([*config, '--target', EGL_TARGET, '--crate-type=staticlib', '-Ctarget-cpu=cortex-a8',
-                            *(['--cfg', 'repeat_target'] if '-DWCN739_WEB=1' in flags or
-                              '-DWCN739_INTERACTIVE=1' in flags else []),
-                            *(['--cfg', 'settings'] if '-DWCN739_SETTINGS=1' in flags else []),
-                            SRC/'wcn739/connect.rs', '-o', client], check=True)
-            compile_one(wcn_station.CLIENT, *arm32, '-Wl,--gc-sections,-s', client,
-                        *libraries('lib/libconic.so.0', 'lib/libconnsettings.so.0', 'lib/libnl.so.1', 'lib/libdbus-1.so.3',
-                                   'lib/libdbus-glib-1.so.2', 'lib/libglib-2.0.so.0', 'lib/libgobject-2.0.so.0',
-                                   'lib/libgcc_s.so.1', 'lib/libc.so.6'))
+            if '-DWCN739_RESIDENT=1' not in flags:
+                client = scratch/'libwcn_client.a'
+                subprocess.run([*config, '--target', EGL_TARGET, '--crate-type=staticlib', '-Ctarget-cpu=cortex-a8',
+                                *(['--cfg', 'repeat_target'] if '-DWCN739_WEB=1' in flags or
+                                  '-DWCN739_INTERACTIVE=1' in flags else []),
+                                *(['--cfg', 'settings'] if '-DWCN739_SETTINGS=1' in flags else []),
+                                SRC/'wcn739/connect.rs', '-o', client], check=True)
+                compile_one(wcn_station.CLIENT, *arm32, '-Wl,--gc-sections,-s', client,
+                            *libraries('lib/libconic.so.0', 'lib/libconnsettings.so.0', 'lib/libnl.so.1', 'lib/libdbus-1.so.3',
+                                       'lib/libdbus-glib-1.so.2', 'lib/libglib-2.0.so.0', 'lib/libgobject-2.0.so.0',
+                                       'lib/libgcc_s.so.1', 'lib/libc.so.6'))
         if '-DPROBE_CONNECTIVITY=1' in bus_flags:
             import connectivity
             board = scratch/'connectivity-board'
@@ -382,6 +384,9 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
             compile_one('usr/lib/libfajita-media.so', *arm32[:4], '--sysroot='+str(touch_sysroot.resolve()),
                         '-fPIC', '-shared', '-Wl,--hash-style=sysv,--allow-shlib-undefined,-z,defs',
                         SRC/'media-compat.c', *libraries('lib/libdl.so.2', 'lib/libgcc_s.so.1', 'lib/libc.so.6'))
+            if '-DPROBE_ANGRYBIRDS=1' in flags:
+                compile_one('bin/game-audio', *arm32, '--sysroot='+str(touch_sysroot.resolve()), *pulse,
+                            SRC/'tests/game_audio.c', *libraries('lib/libpulse.so.0', 'lib/libc.so.6'))
             compile_one('bin/pulse-output', *arm32, '--sysroot='+str(touch_sysroot.resolve()), *pulse,
                         SRC/'pulse-output.c', *libraries('lib/libpulse-simple.so.0', 'lib/libc.so.6'))
         else:
@@ -410,7 +415,8 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
                             'lib/ld-musl-aarch64.so.1'), builtins, fini)
         tools = [('hardware', hwlibs)]
         if '-DWITH_EMBEDDED=1' not in flags:
-            tools.insert(0, ('load-pack', ['xl/lib/libz.so.1']))
+            pack_lib = 'xl/lib/liblzma.so.5' if '-DWCN739_RESIDENT=1' in flags else 'xl/lib/libz.so.1'
+            tools.insert(0, ('load-pack', [pack_lib]))
         for source, libs in tools:
             opts = []
             if source == 'hardware' and any(key in flags for key in ('-DWCN739_SERVICES=1', '-DWCN739_DRIVER=1')):
@@ -418,9 +424,9 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
             else:
                 consent = None
             if source == 'load-pack' and '-DWITH_RETAIL_UI=1' in flags:
-                from retail_ui import DESKTOP_FILES
+                from retail_ui import desktop_files
                 from startup_audio import DECODER
-                paths = DESKTOP_FILES | DECODER
+                paths = desktop_files(station_rom='-DWCN739_RESIDENT=1' in flags) | DECODER
                 require(all(re.fullmatch(r'[a-zA-Z0-9_./-]+', n) for n in paths), 'unexpected pack path')
                 opts.append('-DRETAIL_FILES='+','.join(f'"/{name}"' for name in paths))
             compile_one('bin/'+source, *arm64, *flags, *opts, '-Wl,-no-pie,--allow-shlib-undefined',
@@ -530,7 +536,8 @@ def check_elf(tree):
         compositor.verify_app_adapter(tree.resolve(compositor.APP_ADAPTER), app_exports)
     for name, (arch, _, _, _) in defs.items():
         if not name.startswith(('bin/', 'sbin/', 'lib/dsme/', 'usr/bin/', 'usr/sbin/', 'usr/lib/', 'lib/module-', 'xl/lib/module-')) and name not in (
-                'init', 'xl/lib/libvulkan_freedreno.so', 'xl/lib/dri_gbm.so'):
+                'init', 'xl/lib/libvulkan_freedreno.so', 'xl/lib/dri_gbm.so',
+                'opt/rovio/angrybirdsfreemagic/bin/angrybirdsfreemagic'):
             continue
         todo, done = [name], set()
         if name == 'usr/lib/fajita-mpi/libgstxvid.so':

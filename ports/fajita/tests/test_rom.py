@@ -39,6 +39,24 @@ class Candidate(unittest.TestCase):
                     rom.read(folder, info | dict(rom=info['rom'] | bad))
             self.assertEqual(rom.MAX_WIRE+image.PAGE, rom.BANK_SIZE)
 
+    def test_only_the_ram_desktop_uses_the_larger_transfer_limit(self):
+        self.assertEqual(hardware.RAM_DESKTOP_WIRE, 144 << 20)
+        self.assertEqual(rom.MAX_WIRE, (128 << 20) - image.PAGE)
+        self.assertEqual(hardware.MAX_WIRE, 64 << 20)
+        self.assertEqual(hardware.DESKTOP_RAW, 320 << 20)
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            (folder/hardware.NAME).write_bytes(self.wire)
+            from unittest.mock import patch
+            with patch.object(hardware, 'MAX_WIRE', len(self.wire)-1), \
+                    patch.object(hardware, 'RAM_DESKTOP_WIRE', len(self.wire)):
+                self.assertEqual(hardware.wire_bytes(folder, self.info | dict(desktop=True)), self.wire)
+                with self.assertRaisesRegex(ValueError, 'RAM extension length'):
+                    hardware.wire_bytes(folder, self.info)
+            with patch.object(hardware, 'RAM_DESKTOP_WIRE', len(self.wire)-1):
+                with self.assertRaisesRegex(ValueError, 'RAM extension length'):
+                    hardware.wire_bytes(folder, self.info | dict(desktop=True))
+
     def test_envelope_round_trip_and_mixed_inputs(self):
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp)

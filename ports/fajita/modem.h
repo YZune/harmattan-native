@@ -76,6 +76,10 @@ static long host_expires;
  * blocked in module setup. Re-read both the UDC and PID 1's revocable
  * permission before touching calibration or starting the modem. */
 static int host_token(void) {
+#ifdef WCN739_RESIDENT
+    if (access("/run/wcn-request", F_OK))
+        return -1;
+#else
     char udc[256], path[320], state_text[64];
     if (get("/config/usb_gadget/h/UDC", udc, sizeof udc) || !*udc ||
         udc[0] == '.' || strchr(udc, '/'))
@@ -83,6 +87,7 @@ static int host_token(void) {
     snprintf(path, sizeof path, "/sys/class/udc/%s/state", udc);
     if (get(path, state_text, sizeof state_text) || strcmp(state_text, "configured"))
         return -1;
+#endif
     struct stat st;
     if (lstat("/run/host-power-once", &st))
         return errno == ENOENT ? 0 : -1;
@@ -167,6 +172,21 @@ static void request_host_power(long now, long begin, int quiet) {
     long awaiting = armed_at;
     if (!awaiting)
         return;
+#elif defined(WCN739_RESIDENT)
+    static long requested, awaiting;
+    if (access("/run/wcn-request", F_OK)) {
+        requested = awaiting = 0;
+        return;
+    }
+    if (!requested)
+        requested = now;
+    if (!awaiting && now - requested < 45000) {
+        if (now - begin >= 30000 && quiet) {
+            awaiting = now;
+            dprintf(1, "MODEM awaiting=settings\n");
+        }
+        return;
+    }
 #elif defined(WCN739_LOCAL)
     static long awaiting;
     if (!awaiting) {
@@ -204,12 +224,20 @@ static void request_host_power(long now, long begin, int quiet) {
             char text[32], *end;
             if (!get("/run/ui-until", text, sizeof text)) {
                 long until = strtol(text, &end, 10);
+#ifdef WCN739_RESIDENT
+                /* The installed bridge publishes zero, never a borrowed RAM
+                 * deadline. Bound driver bring-up using the same clock. */
+                if (!*end && until == 0)
+                    until = now + UI_SECONDS * 1000L;
+#endif
                 if (!*end && until >= now + 60000 && until <= now + UI_SECONDS * 1000L &&
                     radio_request(&radio_state, now, (unsigned)((until-now) / 1000))) {
                     host_expires = awaiting + 5000;
                     state.link = RADIO_STARTING;
-#if defined(WITH_WLAN_TRIAL) && !defined(WCN739_DIRECT)
+#if defined(WITH_WLAN_TRIAL) && !defined(WCN739_DIRECT) && !defined(WCN739_RESIDENT)
                     dprintf(1, "MODEM requested=manual\n");
+#elif defined(WCN739_RESIDENT)
+                    dprintf(1, "MODEM requested=settings\n");
 #elif defined(WCN739_SERVICES)
                     dprintf(1, "MODEM requested=local\n");
 #else

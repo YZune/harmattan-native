@@ -13,6 +13,7 @@ import linux739
 import paired_boot
 import rom
 import verify
+import wcn739
 from image import require, sha
 
 
@@ -80,6 +81,10 @@ def compare(args):
             'candidate, rehearsal and survey must use the same kernel and board inputs')
     require(diagnostic['hardware'].get('storage_survey') is True and ab == initial and
             trial['usb_id'] == diagnostic['usb_id'], 'mismatched survey or slot states')
+    station = wcn739.resident(candidate['hardware'])
+    require(station == wcn739.rehearsal(trial['hardware']) and (not station or
+            (linux739.storage_board(diagnostic) and hw.get('resident_wlan_idle') is True and
+             hw.get('modem_powered') is False)), 'missing unpowered WLAN rehearsal or matching survey')
     hardware.require_active(survey)
     hardware.require_active(hw, radio_idle=hw.get('radio_idle', False))
     result = rom.feasibility(candidate, trial, survey['partitions'], sizes(args.sizes, diagnostic),
@@ -110,7 +115,8 @@ def compare(args):
                   rehearsal_seconds=trial['hardware']['seconds'],
                   candidate_seconds=None if candidate['hardware'].get('resident') else candidate['hardware']['seconds'],
                   reboot_verified='RAM to fastboot only', clock_confirmed=hw.get('clock_confirmed', False),
-                  wifi_included=trial['hardware']['wifi'], wifi_scan=bool(hw.get('scan_counts')),
+                  wifi_included=station or trial['hardware']['wifi'], resident_wlan_idle=station,
+                  wifi_scan=bool(hw.get('scan_counts')),
                   ipv4_lease=hw.get('ipv4_lease', False))
     return result
 

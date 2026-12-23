@@ -1,5 +1,9 @@
-/* One explicit PR1.3 connection on a RAM-only desktop. No account, SSID,
- * message body or daemon output is ever written to the public report. */
+/* Original PR1.3 WLAN services on the paired RAM station and resident
+ * desktop. No account, SSID, message body or daemon output is ever written
+ * to the public report. The resident desktop never accepts a host IAP or
+ * starts the one-shot client: the user selects the network in the original
+ * PR1.3 UI after a real physical touch. */
+#ifndef WCN739_RESIDENT
 #define IAP_BYTES 106
 
 static pid_t station_client(unsigned char *frame, int *events_fd) {
@@ -52,16 +56,47 @@ static int station_frame(long now, long deadline, pid_t *client, int *events_fd)
     say("WCN_STA client=1\n");
     return 1;
 }
+#endif
 
 /* Advance at most one stage per poll. Never block the kernel log or USB
  * watchdog on D-Bus, the ARM32 loader, an application or the network. */
 #ifdef WCN739_WEB
 #include "wcn_web.h"
 #endif
-#ifdef WCN739_INTERACTIVE
+#if defined(WCN739_INTERACTIVE) || defined(WCN739_RESIDENT)
 static int station_mark(const char *path) {
     int fd = open(path, O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC | O_WRONLY, 0600);
     return fd >= 0 && !close(fd);
+}
+#endif
+#ifdef WCN739_RESIDENT
+static int resident_marker(const char *path) {
+    struct stat st;
+    return !lstat(path, &st) && S_ISREG(st.st_mode) && !(st.st_mode & 0077) &&
+           !st.st_uid && st.st_nlink == 1 && !st.st_size;
+}
+
+/* Only fixed WCN_LINK records are appended by the hardware service. Keep
+ * the latest independently observed carrier/lease phase. */
+static char resident_link_phase(void) {
+    const char *last = NULL, *p = report;
+    if (!strncmp(p, "WCN_LINK state=", 15))
+        last = p + 15;
+    while ((p = strstr(p, "\nWCN_LINK state="))) {
+        last = p + 16;
+        p += 16;
+    }
+    if (!last)
+        return 0;
+    if (!strncmp(last, "lease ms=", 9))
+        return 'L';
+    if (!strncmp(last, "carrier ms=", 11))
+        return 'C';
+    if (!strncmp(last, "up ms=", 6))
+        return 'U';
+    if (!strncmp(last, "idle ms=", 8))
+        return 'I';
+    return 0;
 }
 #endif
 
@@ -82,14 +117,27 @@ static int observe_station(long now, pid_t wlan) {
     static pid_t dialogs, checking;
     static int fifo = -1;
     static long startup_by;
-    static int changed, rearmed;
+    static int rearmed;
     static long verify_by;
 #ifndef WCN739_SETTINGS_CHECK
     static long user_until;
 #endif
+#ifndef WCN739_RESIDENT
+    static int changed;
 #endif
-    static pid_t icd, eap, probe, client;
-    static int checks, events_fd, configured, requested, connected, matches;
+#endif
+    static pid_t icd, eap, probe;
+#ifndef WCN739_RESIDENT
+    static pid_t client;
+#endif
+    static int checks, connected;
+#ifndef WCN739_RESIDENT
+    static int events_fd, configured, requested, matches;
+#endif
+#ifdef WCN739_RESIDENT
+    static int ready, touched, linked, departed;
+    static long lease_since;
+#endif
     static long due;
     if (!icd) {
         if (!prepare_pid("/var/run/icd2.pid") || !prepare_pid("/var/run/eap.pid") ||
@@ -97,8 +145,18 @@ static int observe_station(long now, pid_t wlan) {
             symlink("/var/run/resolv.conf.wlan0", "/var/run/resolv.conf") ||
             symlink("/var/run/resolv.conf", "/etc/resolv.conf"))
             return 0;
-#if defined(WCN739_WEB) || defined(WCN739_INTERACTIVE)
+#if defined(WCN739_WEB) || defined(WCN739_INTERACTIVE) || defined(WCN739_RESIDENT)
         if (symlink("/xl/lib/ca-certificates.crt", "/etc/ssl/certs/ca-certificates.crt"))
+            return 0;
+#endif
+#ifdef WCN739_RESIDENT
+        /* Association needs the user's physical contact and MCE WLAN switch
+         * request. From here the bridge emits /run/wcn-touch for real
+         * contacts and the MCE adapter accepts only the short user window. */
+        if (!resident_marker("/run/wcn-request") ||
+            !station_mark("/run/wcn-connected") ||
+            (unlink("/run/wcn-contact") && errno != ENOENT) ||
+            (unlink("/run/wcn-local") && errno != ENOENT))
             return 0;
 #endif
         eap = launch("/dev/null", (char *[]){"/usr/bin/eapd.real", NULL});
@@ -121,13 +179,21 @@ static int observe_station(long now, pid_t wlan) {
                 return 0;
             if (n <= 0)
                 return now < startup_by;
-            static const char ready[] = "CONNDLGS_READY\n";
-            if (n != sizeof ready - 1 || memcmp(marker, ready, sizeof ready - 1) || close(fifo))
+            static const char fifo_line[] = "CONNDLGS_READY\n";
+            if (n != sizeof fifo_line - 1 || memcmp(marker, fifo_line, sizeof fifo_line - 1) || close(fifo))
                 return 0;
             fifo = -1;
+#ifdef WCN739_RESIDENT
+            if (!resident_marker("/run/wcn-connected"))
+                return 0;
+            say("WCN_STA dialogs=1\n");
+            ready = 1;
+            say("WCN_STA ready=1\n");
+#else
             say("WCN_DESK dialogs=1\n");
             say("WCN_STA input=1\n");
             due = now + 20000;
+#endif
             return 1;
         }
     }
@@ -139,9 +205,16 @@ static int observe_station(long now, pid_t wlan) {
      * service activator, so prepare the next owner once after that clean
      * exit. Do not repeat a connection request or restart a failed child. */
     if (child_status(&eap, "wcn-security")) {
+#ifdef WCN739_RESIDENT
+        if (rearmed || !connected || access("/run/wcn-user", F_OK))
+            return 0;
+#else
         if (rearmed || !connected || !matches || access("/run/wcn-user", F_OK))
             return 0;
+#endif
         eap = launch("/dev/null", (char *[]){"/usr/bin/eapd.real", NULL});
+        if (eap <= 1)
+            return 0;
         rearmed = 1;
         verify_by = now + 6000;
     }
@@ -161,6 +234,10 @@ static int observe_station(long now, pid_t wlan) {
 #endif
     if (icd <= 1 || eap <= 1)
         return 0;
+#ifdef WCN739_RESIDENT
+    if (strstr(report, "\nWCN_DAEMON failed=1\n"))
+        return 0;
+#endif
     if (probe > 0) {
         if (!child_status(&probe, "wcn-services"))
             return probe > 1 && now < due + 6000;
@@ -191,6 +268,78 @@ static int observe_station(long now, pid_t wlan) {
         }
         return 1;
     }
+#ifdef WCN739_RESIDENT
+    if (ready) {
+        struct stat st;
+#ifdef WCN739_SETTINGS
+        /* Cover the tiny handoff race while xbridge switches from the
+         * pre-connection contact marker to the real-touch marker. */
+        if (now < startup_by &&
+            ((unlink("/run/wcn-contact") && errno != ENOENT) ||
+             (unlink("/run/wcn-local") && errno != ENOENT)))
+            return 0;
+#endif
+        if (!lstat("/run/wcn-touch", &st)) {
+            if (!S_ISREG(st.st_mode) || st.st_uid || (st.st_mode & 0077) ||
+                st.st_nlink != 1 || st.st_size)
+                return 0;
+            if (unlink("/run/wcn-touch"))
+                return 0;
+            /* A real contact opens the short MCE/radio window used by the
+             * original Internet settings and dialogs. */
+            if (!resident_marker("/run/wcn-user") &&
+                !station_mark("/run/wcn-user"))
+                return 0;
+            user_until = now + 15000;
+            if (!touched) {
+                touched = 1;
+                say("WCN_STA touch=1\n");
+            }
+        } else if (errno != ENOENT)
+            return 0;
+        else if (user_until && now >= user_until) {
+            if (unlink("/run/wcn-user") && errno != ENOENT)
+                return 0;
+            user_until = 0;
+        }
+        char phase = resident_link_phase();
+        if (phase == 'L') {
+            if (!resident_marker("/run/wcn-request"))
+                return 0;
+            if (!connected) {
+                connected = 1;
+                say("WCN_STA connected=1\n");
+            }
+            if (!linked) {
+                linked = 1;
+                lease_since = now;
+                due = now + 60000;
+                if (departed) {
+                    departed = 0;
+                    say("WCN_CHANGE target=1\n");
+                }
+            }
+        } else if (phase && linked) {
+            linked = 0;
+            lease_since = 0;
+            if (connected && user_until) {
+                departed = 1;
+                say("WCN_CHANGE left=1\n");
+            } else if (connected)
+                return 0;
+        }
+        if (checks == 1 && connected && linked && now >= due && now >= lease_since + 60000) {
+            probe = station_owners(wlan, eap, icd, "wcn-services");
+            return probe > 1;
+        }
+        return 1;
+    }
+    if (!checks && now >= due) {
+        probe = station_owners(wlan, eap, icd, "wcn-services");
+        return probe > 1;
+    }
+    return 1;
+#else
     if ((!checks || (connected && checks == 1)) && now >= due) {
         probe = station_owners(wlan, eap, icd, "wcn-services");
         return probe > 1;
@@ -285,4 +434,5 @@ static int observe_station(long now, pid_t wlan) {
         return 0;
     }
     return 1;
+#endif
 }

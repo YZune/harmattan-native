@@ -14,7 +14,31 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#ifdef WCN739_RESIDENT
+/* liblzma is linked without headers in the cross sysroot. */
+typedef enum {
+    LZMA_OK = 0,
+    LZMA_STREAM_END = 1,
+    LZMA_NO_CHECK = 2,
+    LZMA_UNSUPPORTED_CHECK = 3,
+    LZMA_GET_CHECK = 4,
+    LZMA_MEM_ERROR = 5,
+    LZMA_MEMLIMIT_ERROR = 6,
+    LZMA_FORMAT_ERROR = 7,
+    LZMA_OPTIONS_ERROR = 8,
+    LZMA_DATA_ERROR = 9,
+    LZMA_BUF_ERROR = 10,
+    LZMA_PROG_ERROR = 11,
+    LZMA_SEEK_NEEDED = 12,
+} lzma_ret;
+typedef struct lzma_allocator lzma_allocator;
+extern lzma_ret lzma_stream_buffer_decode(uint64_t *memlimit, uint32_t flags,
+                                          const lzma_allocator *allocator,
+                                          const uint8_t *in, size_t *in_pos, size_t in_size,
+                                          uint8_t *out, size_t *out_pos, size_t out_size);
+#else
 #include <zlib.h>
+#endif
 #include "pack_limits.h"
 
 #ifdef WITH_ROM
@@ -56,7 +80,8 @@ static int retail_file(const char *path) {
 
 static int resource_file(const char *path) {
     static const char *const dirs[] = {"/usr/share/fonts/", "/usr/share/l10n/", "/usr/share/mlocale/",
-                                       "/usr/share/themes/", "/usr/share/userguide/"};
+                                       "/usr/share/themes/", "/usr/share/userguide/",
+                                       "/opt/rovio/angrybirdsfreemagic/data/"};
     for (unsigned i = 0; i < sizeof dirs / sizeof dirs[0]; ++i)
         if (!strncmp(path, dirs[i], strlen(dirs[i])))
             return 1;
@@ -71,7 +96,12 @@ int main(void) {
     char digest[65];
     unsigned compressed, total;
 #ifdef WITH_RETAIL_UI
-    const unsigned max_wire = DESKTOP_WIRE, max_raw = DESKTOP_RAW;
+#ifdef WITH_ROM
+    const unsigned max_wire = DESKTOP_WIRE;
+#else
+    const unsigned max_wire = RAM_DESKTOP_WIRE;
+#endif
+    const unsigned max_raw = DESKTOP_RAW;
 #else
     const unsigned max_wire = 64u << 20, max_raw = 160u << 20;
 #endif
@@ -103,10 +133,19 @@ int main(void) {
     close(source);
     if (!authenticated(wire, compressed, digest))
         return 5;
+#ifdef WCN739_RESIDENT
+    uint64_t memlimit = (uint64_t)16 << 20;
+    size_t in_pos = 0, out_pos = 0;
+    if (lzma_stream_buffer_decode(&memlimit, 0, NULL, wire, &in_pos, compressed,
+                                  raw, &out_pos, total) != LZMA_OK ||
+        in_pos != compressed || out_pos != total)
+        return 6;
+#else
     z_stream s = {.next_in = wire, .avail_in = compressed, .next_out = raw, .avail_out = total};
     if (inflateInit2(&s, 31) != Z_OK || inflate(&s, Z_FINISH) != Z_STREAM_END ||
         s.avail_in || s.avail_out || inflateEnd(&s) != Z_OK)
         return 6;
+#endif
     free(wire);
     umask(0);
     char path[256];

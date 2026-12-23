@@ -303,6 +303,8 @@ Home 按原版 `launcherbuttons.data` 排序，把搜索放在通讯录后面。
 
 第五轮 Review 后，移除了扩大的 `SEARCH_DATE = (380,425,20,82)` 跳过掩码。`search` 与 `resumed` 现在对除 2 像素光标外的全部正文像素做逐字节校验：稳定区域（包括此前新增屏蔽的全部 990 个像素）由 `SEARCH_PAGES` 锁定，完整的 64 × 64 日历图标 `(364,428,16,80)`（含卷角阴影）则按会话上海日期（保留既有 0/210 s 跨午夜窗口）对照 31 个互不相同的 `SEARCH_CALENDAR_DATES` 摘要逐字节核验。这些摘要来自未修改的 PR1.3 `icon-l-calendar-01..31.png`：按 `QImage::scaled(64,64,Qt::IgnoreAspectRatio,Qt::SmoothTransformation)` 缩放到 `#E0E1E2` 底色、按 Search 方式旋转为竖屏，再经原版 `mcompositor`（`GL_LINEAR`，全屏 `GL_TRIANGLE_FAN`）合成到 FD630 `GBM_FORMAT_ARGB8888`（`GBM_BO_USE_LINEAR`）；诊断运行 `v503`–`v518` 定位了 Freedreno FD630 上 `Pbuffer` FBO 与线性 `GBM` 渲染之间的 1 LSB 差异，并对 `v383`（18 日）与 `v472`（19 日）实现零像素误差匹配。主机负向测试在 `search` 与 `resumed` 两页均覆盖：新增 990 像素全部变黑、稳定区域单像素错误、图标缺失/边缘黑块/阴影异常、错误日期、1 像素错位以及缺失采集时间戳。对提交 `82e902f` 双倍分辨率 Home 日历掩码的核查确认其仍为移动至新日历位置的 164 × 164 像素，未降低像素覆盖率。2026 年 12 月 19 日 `v519 --probe search` 通过干净的硬件与镜像核验；`v210` 与 `v472` 保留为历史记录。
 
+加入 Angry Birds 后，日历在搜索结果中排第五。当前图标覆盖 x=16–79、y=444–507。使用相同的 PR1.3 缩放程序和 FD630 合成器在新位置重新采集了 31 天的基准，历史镜像仍使用第四行基准。两种布局都通过了定向离线复核，涵盖卷角阴影、光标边界和从计算器返回。
+
 ## 文档
 
 Home 从 [office-tools-frontpage.desktop](launcher.py) 启动「文档」，图标位于计算器和订阅源之间。原版单实例 invoker 把 `-showfrontpage` 交给 M booster。其余两个桌面入口保持隐藏，用于文件类型关联和快速预览。原版服务文件提供 `com.nokia.OfficeToolsService`。首页通过 QtSparql 读取 Tracker。在列表中打开文件时，原版程序会再启动一个 Office 进程。[会话策略](desktop.py)逐一列出 PR1.3 的 `liboffice-tools-common` 使用的查看器总线名称。
@@ -424,6 +426,18 @@ Home 通过原版 [mail.desktop](launcher.py) 在「信息」和「日历」之�
 
 第五轮 Review 后，上文第三轮 `v417` 计数已校正为存档真实值 `swaps=16 draws=32 uploads=3 programs=9`（`v451` 保持 `swaps=20 draws=62 uploads=3 programs=11`），以下整改均在配对真机通过验收后提交。`glGenTextures`/`glGenRenderbuffers`/`glGenFramebuffers` 映射表扩容、客户端与 worker 的 Buffer shadow 分配以及 `glBindBuffer` 同类操作的可恢复分配失败改为回滚局部状态并返回 EGL/GLES 错误（`GL_OUT_OF_MEMORY`、`EGL_BAD_ALLOC` 或 `eglMakeCurrent` 真实后端错误），不再触发 `_exit(71)`、`_exit(72)` 或 worker 退出；非法 IPC 和无法恢复的通信故障仍保持致命处理（`2580ab1`）。纹理、renderbuffer 和 framebuffer 的映射表项改为跨上下文绑定和 FBO 附件的引用计数，最后引用释放后立即回收，同时支持名称立即重用、共享组隔离和内部 Mesa 名称隐藏（`2580ab1`）。销毁最后一个上下文时以两阶段事务保存 pbuffer 的颜色、深度和模板内容：若 shadow 分配、临时激活、临时 FBO 创建、读回或上下文恢复失败，worker 会保留最后一份有效 backing、`shadow_valid`/`depth_valid`/`active_group` 以及客户端与 worker 存活状态，不丢弃唯一有效像素，也不向上层虚报销毁成功；不可恢复的上下文丢失干净报错而不再静默继续（`2580ab1`）。`eglCreateImageKHR` 现把经校验的来源上下文权标传给 worker，使 GL 纹理图像在调用者指定的来源共享组中解析而非当前线程上下文（含调用线程无当前上下文情形）；仅在 `--probe appgl` 中通过 `bin/egl-image-test` 在合成器侧适配层以精确像素回读验证，应用适配层继续不声明也不导出 EGLImage 扩展（`e752686`）。桌面验收中的 Maliit 键盘跳帧规则现强制 `KEY_SKIP_MAX_DURATION=25`、`KEY_SOURCE_SUPERSEDE_MAX=25`、`KEY_BOOK_SUPERSEDE_MAX=25` 和 `KEY_COMPOSITE_MAX_LAG=50`，禁止黑/透明帧后跳过及连续漏采，要求 `display_explained()`、`early_explained()` 与 `key_edge` 使用时间有效来源，保持 `30800..35100` ms 固定采样时刻不变，并拒绝 259 ms 灰色异常帧重放反例（`f2c5210`）。扩展后的 `appgl` 专项新增 `alloc_recovery`、`object_gc` 与 `pbuffer_destroy_fail` 阶段（`2580ab1` 上 `v498` 通过，`e752686` 上 `v500` 新增 `EGLIMGTEST` 通过），主 worker 精确确定性工作量更新为检查点 `(1,2,2,1),(2,23,2,8),(3,25,2,8),(10,29,2,8)` 及最终 `swaps=20 draws=75 uploads=6 programs=16`。2026 年 12 月 19 日，基于 `f2c5210` 构建的最终 33 组 561 帧回归矩阵全部一次通过、无重试且 A/B 状态未变：`v519` 搜索、`v520`–`v523`（连续四轮桌面回放，各 40 帧、45 次回读）、`v524` AppGL（含 `EGLIMGTEST result=ok same=1 shared=1 cross=1 no_current=1 invalid=1 slots=63 restore=1`）、`v525` 干净驾驶、`v526` 地图、`v527` 干净地图、`v528` 驾驶、`v529` 视频、`v530` Motion（确认 PR1.3 `mcompositor` 加载 `libnokiaswipeextension.so`）、`v531` Apps、`v532` Power、`v533` 账户、`v534` 邮件、`v535` 同步、`v536` 分享、`v537` 传输、`v538` Office、`v539` 订阅源、`v540` Settings、`v541` 壁纸、`v542` 电话、`v543` 通信历史、`v544` 键盘、`v545` 启动、`v546` 锁屏、`v547` 时钟、`v548` 双倍分辨率、`v549` 光栅、`v551` 触觉反馈与 `v552` Retina 光栅。33 组构建的 `bin/app-gles-hub` 与 `usr/lib/fajita-gl/libEGL.so` 完全一致；`bin/gles-worker` 在 30 个基础构建中完全一致（仅 `v524` `PROBE_APPGL`、`v530` `MOTION_CHECK`、`v532` `POWER_CHECK`/常驻宏不同）；`usr/lib/fajita-app-gl/libGLESv2.so` 在全部 32 个非 `appgl` 构建中完全一致；`usr/lib/fajita-gl/libGLESv2.so` 在全部 31 个非 Motion/Power 构建中完全一致；`bin/appgl-test` 与 `bin/egl-image-test` 仅存在于 `v524`；`fajita-fault-` 标记在全部非 `appgl` 构建及全部构建（含 `v524`）的 `usr/lib/fajita-gl/libGLESv2.so` 中均不存在。失败与中间记录（`v459`、`v473`–`v475`、`v490`–`v497`、`v499`、`v501`–`v518`、`v550`）全部保留。
 
+## Angry Birds Free with Magic
+
+调试版和常驻版均从用户自备的锁定版 PR1.3 固件加载游戏。[选取脚本](angrybirds.py)核对 288 个原始文件，包含 ARM32 程序、全部 284 个数据文件、图标、桌面入口和 D-Bus 服务文件，另行锁定原版依赖 `libQtConnectivity.so.1`。游戏文件不进 Git。可执行程序、Qt Connectivity 和只读游戏数据在 Home 启动前从已校验的扩展包加载。桌面用户独占 RAM 中初始为空的 `/var/opt/rovio/angrybirdsfreemagic`。
+
+Home 读取原版 `X-Maemo-Service`，会话总线按 `-graphicssystem meego` 参数启动原程序。原版服务文件名为 `com.rovio.angrybirdsfreemagic.service`，声明的总线名为 `com.nokia.angrybirdsfreemagic`。桌面会话总线允许注册该名称。总线激活的进程不继承 Home 的预加载环境，程序的 `DT_RPATH=/usr/lib` 使它先找到了 PowerVR 库，无法连接应用图形驱动。两个版本均将该目录下不带版本号的 EGL 和 GLESv2 两个链接指向[已有的应用适配器](#应用级-gles)，复用 Rust EGL、GLES 代码和 Adreno 渲染进程。图形系统、合成和滑动手势仍由原版 MeeGo 图形插件、mcompositor 和 Nokia Swipe 负责。
+
+离线第一关沿用 PR1.3 OHM 资源管理器和 PulseAudio 扬声器通路。游戏加载 Qt Resource 和 libpulse。6T 扬声器配置没有运行 N9 的 syspart 和 PulseAudio xpolicy 游戏分类规则。离线运行也需要链接 Qt Connectivity。定向回放离线运行，NFC 配对、商店访问和原版关卡锁定状态保持不变。
+
+使用 `--replay-739 angrybirds` 单独回放 14 帧。[验收脚本](game_probe.py)将前台窗口、总线名、Qt 模块、FD630 渲染进程和未静音的 16 kHz 单声道播放流关联到同一个游戏 PID。依次核对主屏滚动、动态菜单、选关页、教学、完整目标、弹弓装载、飞行、碰撞、得分增加和滑回主屏。固定控件精确核对像素。不同回放间镜头位置、眨眼和碎片会变化，因此分别在对应区域核对小鸟、轨迹和两根支柱。[播放观察程序](tests/game_audio.c)仅读取流元数据。回放通过不能证明屏幕肉眼可见、手动触控正常或人耳听到了声音。
+
+2026 年 12 月 23 日，已配对 6T 的 Linux 7.3.9 RAM 定向回放通过，取得 14 帧图像和 18 次回读。第一发得分从 0 变为 7870。发射前最后一次应用图形采样记录到 4,300 次交换、29,983 次绘制、37 次上传，GL 错误为零。110 秒后手机返回 fastboot，A/B 状态不变。早期启动失败和坐标校准记录单独保留。共用桌面上的第二次回放同样通过，取得 14 帧图像、18 次回读、4,100 次交换、28,210 次绘制和 37 次上传。两次均为游戏定向验收。
+
 ## 地图
 
 原版 [maps.desktop](launcher.py) 入口显示在 Home 中，位于视频与账户之间；其 `Exec` 行为 `/usr/bin/invoker --type=e /usr/bin/maps -u %U`，因此启动器除 M booster 外也纳入原版 E booster `libebooster.so`，并将 `/usr/bin/maps` 加入允许清单。固件 `com.nokia.maps.service` 同样通过 invoker 启动并带原版地图启动画面。会话策略通过应用列表开放 `com.nokia.maps`，并开放原版变体服务器使用的 `com.ovi.maps`；5 MB 的 `variantserv.exe` 及其激活服务未打包。[输入锁](inputs.json)锁定 `/usr/bin/maps`、离线资源 `/usr/lib/nokia-maps/resource.db`、`initial.cdt`、`mwconfig` 和 `NokiaMapsThai.ttf`；构建选取 `/usr/share/maps`、`/usr/share/geoengine`、`/usr/share/geoengine-mapwidget`、`/usr/share/ovi/connector`，以及 `MapsPlugin`、`com.nokia.meego`、`com.nokia.extras`、`com.nokia.odml`、`odml`、`noasso`、`ovi.connector`、`QtComponents`、`QtMobility/location`、`syncshareplugin` QML 模块、Maps 的 GConf schema 和默认值、`mapsAppName` 语言包和地图图标。
@@ -461,7 +475,7 @@ Home 通过原版 [mail.desktop](launcher.py) 在「信息」和「日历」之�
 
 2026 年 12 月 18 日 `v367 --probe drive` 与 `v369 --probe drive_clean` 通过硬件与镜像核验，包括重开后的进程、窗口、Ovi 账户与 D-Bus 身份及两次取消退出检查。
 
-驾驶填入第四行第二列，位于地图之后；账户、设置、计算器、文档、订阅源、备忘和用户指南各后移一位。Home 现在有 21 个应用，启动器可纵向滚动，并在第 471–474 列显示临时滚动条；Home 主体和区域参考值与临时日历图标一同屏蔽该区域，日历仍在第二行。Home 主体和带遮罩的状态菜单参考值均按配对回放重新采样，此前应用页面均匹配。两次 40 帧桌面回放各自碰到此前记录过的间歇时序检查（首次 Maliit 键盘采样一次、通讯录关闭序列一次）；仅跳过该已知检查时，40 张画面、更新后的 Home、屏蔽滚动条的铃声与遮罩画面以及此前应用页面均匹配，这些检查和时序也均未修改。常驻「电源管理」图标现为第一屏之外的第 22 项，其既有参考值尚未更新。第一轮 Review 整改后改按统一 launcher_grid.py 网格在第六行第二列（中心坐标 (183, 840)）核验。
+驾驶位于第四行地图之后。22 个应用占满前五行，第六行前两格依次为用户指南和 Angry Birds。常驻桌面的「电源管理」为第 23 项，滚动前中心坐标为 (297, 840)。点击坐标来自[共用网格](launcher_grid.py)。配对回放对照原有采集，核对了新增游戏单元格之外的 Home 和下拉菜单画面。日历仍在第二行，临时滚动条仍位于第 471–474 列。
 
 2026 年 12 月 18 日，两轮干净的配对 RAM 回放通过了驾驶专项和 `verify.py --capture --require-hardware --probe drive`。每轮收到 7 张截图，分别在 103 和 105 秒后到达 fastboot，仍使用 A 槽且 A/B 状态未变。原版 Home 启动、首次条款对话框、「继续」触点、导航页面和 `com.nokia.Drive` 所有者均匹配；脚本触控和显示回读不能确认实际屏幕可见性或手指触控。
 

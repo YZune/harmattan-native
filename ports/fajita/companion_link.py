@@ -26,7 +26,7 @@ from image import require, sha
 RESIDENT_PRODUCT = 'Fajita Harmattan Companion'
 
 
-def rehearsal_pair(folder, seconds, *, release=None, lock=None):
+def rehearsal_pair(folder, seconds, *, release=None, lock=None, station=False):
     import linux739
     import paired_boot
     import verify
@@ -37,8 +37,11 @@ def rehearsal_pair(folder, seconds, *, release=None, lock=None):
     if release is not None:
         require(linux739.release_of(meta) == release, 'rehearsal kernel differs from candidate')
         if release == linux739.RELEASE:
-            require(lock is not None and meta.get('kernel_sha256') == lock['linux739']['vmlinuz']
-                    and meta.get('dtb_sha256') == lock['linux739']['panel_dtb'],
+            import wcn739
+            require(lock is not None and wcn739.rehearsal(hw) == station, 'different resident WLAN mode')
+            pins = wcn739.KERNEL if station else lock['linux739']
+            require(meta.get('kernel_sha256') == pins['vmlinuz']
+                    and meta.get('dtb_sha256') == pins['panel_dtb'],
                     'rehearsal kernel or board inputs differ from candidate')
     paired_boot.check_target(json.loads((folder/'profile.json').read_bytes()), meta, panel=True)
     return meta['usb_id'], read_key(folder, meta)

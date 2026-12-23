@@ -14,6 +14,7 @@ import performance
 import workload
 import thread_metrics
 import launcher
+import angrybirds
 import office
 import video
 import accounts
@@ -298,20 +299,25 @@ def _inspect_image(folder, meta, *, check_shader, clock_libs=False, worker_refer
                             nl80211=meta.get('probe') == 'wlancond')
     require(not standalone or (extra and meta['usb_id'] is None), 'incomplete standalone image')
     resources = meta.get('system_files')
+    game = meta.get('angry_birds', False)
     board_check = dict(
         release=release,
         dtb=dtb, image=unpacked, ams=ams, panel_state=state,
         haptics=retail_ui.feedback.enabled(meta),
         kernel_power=bool(meta.get('kernel_power')), nl80211=meta.get('probe') == 'wlancond')
     late = hardware.verify(tree, folder, extra, lock.get('hardware'), standalone=standalone,
-                           resources=resources, sources=meta['sources'],
+                           resources=resources, sources=meta['sources'], game=game,
                            board_check=board_check) or {}
     if resources is not None:
         # Existing application checks inspect the filesystem seen by Home.
         # Reconstruct it only after checking the boot tree and entire pack.
         for name in resources:
             tree.file(name, late[name])
-        require(resources == hardware.desktop_resources(tree, meta['sources']), 'incomplete system resources')
+        require(resources == hardware.desktop_resources(tree, meta['sources'], game=game),
+                'incomplete system resources')
+    for name in angrybirds.LATE | retail_ui.RESIDENT_LATE:
+        if name in late:
+            tree.file(name, late[name], 0o755)
     copy = meta.get('rescue_copy')
     require(not (release == linux739.RELEASE and extra and extra.get('storage_survey') is True
                  and extra.get('desktop') is not True
@@ -339,6 +345,7 @@ def _inspect_image(folder, meta, *, check_shader, clock_libs=False, worker_refer
     if retail_ui.mode(meta):
         retail_ui.xserver.verify(tree, meta, late)
     launcher.verify(tree, meta)
+    angrybirds.verify_profile(tree, meta)
     resident.verify(tree, meta)
     if extra:
         from build import context_provider, session_bus
@@ -365,7 +372,8 @@ def _inspect_image(folder, meta, *, check_shader, clock_libs=False, worker_refer
             retail_ui.feedback.verify(tree, meta)
         provider = 'usr/share/contextkit/providers/fajita.context'
         require(tree.resolve(message_bus.SESSION if ui else 'etc/bus.conf') ==
-                session_bus(True, ui, extended=extra.get('desktop'), settings=extra.get('wcn_settings')) and
+                session_bus(True, ui, extended=extra.get('desktop'), settings=extra.get('wcn_settings'),
+                            game=game) and
                 (tree.resolve(provider) if provider in tree.rows else None) ==
                 context_provider(extra['wifi'] and not (hardware.scan_mode(extra) or hardware.driver_mode(extra)
                                                         or hardware.connection_mode(extra)),
@@ -506,7 +514,8 @@ def compare_retail(meta, rootfs):
     require(rows, 'empty factory source list')
     late = {}
     if retail_ui.mode(meta):
-        late = retail_ui.DESKTOP_FILES if meta['hardware'].get('desktop') else retail_ui.LATE
+        late = (retail_ui.desktop_files(station_rom=wcn739.resident(meta['hardware']))
+                if meta['hardware'].get('desktop') else retail_ui.LATE)
     entries = meta['entries'] | late | meta.get('system_files', {})
     requests = []
     for name, info in rows:
@@ -1272,22 +1281,23 @@ def _panel(meta, session, *, expired_scan, samples=None, threads=None, motion=No
             retail_ui.check_desktop_services(text, fixtures=bool(meta.get('apps_check')))
             retail_ui.check_mode_services(text)
         if meta['mode'] == 'ui-check':
+            game = meta.get('angry_birds', False)
             if 'probe' in meta:
                 import probes
                 result['retail_ui'] = probes.check_session(session, text, meta)
             elif meta.get('power_check'):
                 import power_replay
-                result['retail_ui'] = power_replay.check_session(session, text)
+                result['retail_ui'] = power_replay.check_session(session, text, game=game)
             elif meta.get('motion_check'):
                 import motion_replay
                 require(motion is not None, 'missing verified Swipe reference')
-                result['retail_ui'] = motion_replay.check_session(session, text, motion)
+                result['retail_ui'] = motion_replay.check_session(session, text, motion, game=game)
             elif meta.get('apps_check'):
                 import apps_replay
-                result['retail_ui'] = apps_replay.check_session(session, text)
+                result['retail_ui'] = apps_replay.check_session(session, text, game=game)
             elif meta.get('desktop_check'):
                 import desktop_replay
-                result['retail_ui'] = desktop_replay.check_session(session, text)
+                result['retail_ui'] = desktop_replay.check_session(session, text, game=game)
                 if release == linux739.RELEASE:
                     linux739.check_keyboard_clock(text)
             else:
@@ -1377,8 +1387,8 @@ def _panel(meta, session, *, expired_scan, samples=None, threads=None, motion=No
     import hardware
     info = meta.get('hardware') or {}
     driver = hardware.driver_mode(info) or hardware.guarded_scan(info) or hardware.connection_mode(info)
-    if info.get('wcn739') or hardware.host_check(meta) or driver or (session/'timeline.jsonl').exists():
-        require(driver or info.get('wcn739') or info.get('modem_check'), 'unexpected radio timeline')
+    if wcn739.paired_stage(info) or hardware.host_check(meta) or driver or (session/'timeline.jsonl').exists():
+        require(driver or wcn739.paired_stage(info) or info.get('modem_check'), 'unexpected radio timeline')
         if expired_scan:
             result['radio_reports'] = check_expired_timeline(session, text)
         else:
@@ -1754,7 +1764,7 @@ def main(argv=None):
             ap.error('--require-internet needs a public station capture and --require-hardware')
         args.require_connection = True
     if args.require_connection and not (args.capture and (
-            transport.get('wifi') or transport.get('usb_network') or wcn739.stage(transport) == 'station')):
+            transport.get('wifi') or transport.get('usb_network') or wcn739.paired_stage(transport) == 'station')):
         ap.error('--require-connection needs a Wi-Fi or USB network capture')
     if (args.require_sensor_events or args.require_orientation_events or args.require_both_turns) and not (
             args.capture and args.require_hardware and retail_ui.mode(meta) and meta['mode'] == 'panel'):

@@ -56,7 +56,7 @@ class Resident(unittest.TestCase):
                 patch.object(power_replay.shell, 'check_render') as render:
             power_replay.check_launcher(page, 'clock', first=True)
             date.assert_called_once_with(page, 'clock', first=True)
-            render.assert_called_once_with('home', bytes(masked))
+            render.assert_called_once_with('home', bytes(masked), game=True)
             page[(480*100+10)*3] = 1
             power_replay.check_launcher(page, 'clock', first=False)
             self.assertEqual(sum(render.call_args.args[1]), 1)

@@ -12,6 +12,7 @@ import sync
 import share
 import transfer
 import appgles
+import game_probe
 import maps
 import drive
 import retail_pixels as pixels
@@ -32,6 +33,7 @@ CASES = {
     'interaction': (67900, 'zero locked_again resumed calc_home raised raised_home '
                     'clock add_pressed alarm save_pressed save_released cancelled clock_home '
                     'notes note text stored', 3, ('calc', 'clock', 'notes')),
+    'angrybirds': (57000, 'game_scrolled startup menu levels tutorial view stage flight landed final_home', 1, ()),
     'appgl': (39000, 'appgl final_home', 0, ()),
     'maps': (39000, 'maps final_home', 1, ('maps',)),
     'drive': (46000, 'drive_terms drive final_home', 1, ()),
@@ -135,18 +137,50 @@ SEARCH_CLIENTS = {
 }
 
 
-# Match all search body pixels except the two-pixel caret. Restored
-# Accounts UI adds its original desktop entry ahead of Browser, so
-# Calendar is now the fourth visible application. Its live 64x64 icon
-# (including the page-curl shadow) is verified byte-for-byte against
-# SEARCH_CALENDAR_DATES for the session's Shanghai date.
-SEARCH_ICON = (364, 428, 16, 80)
+# The stock alphabetical list now puts Angry Birds before Browser and
+# Calendar in row five. FD630 produces position-dependent rounding. Keep
+# the old row and its exact daily references for archived captures.
+LEGACY_SEARCH_ICON = (364, 428, 16, 80)
+SEARCH_ICON = (444, 508, 16, 80)
 # SHA-256 of each PR1.3 icon-l-calendar-DD.png scaled with
 # QImage::scaled(64, 64, Qt::IgnoreAspectRatio, Qt::SmoothTransformation)
 # onto #E0E1E2, rotated into portrait as Search paints it, and composited
 # by PR1.3 mcompositor (GL_LINEAR, full-screen GL_TRIANGLE_FAN) onto FD630
 # GBM_FORMAT_ARGB8888 (GBM_BO_USE_LINEAR).
 SEARCH_CALENDAR_DATES = (
+    '86f2e10847bc3100c28b2b6cd0ca9e1271f1c75db97882e92630f2435c449693',
+    'c4f6314325b8dc79d6a76cd9e986e1c60645c0d7c1afc6c9a2e407ebc7c6d48f',
+    '08946bdfe64f34b5d8ab831951515bed6a555494adcad72f3bc5537251cbc7c6',
+    'affb7e7c366b9e1584805af689e181a55e2ab01632c8c154b4ff2c191e072510',
+    '2d96fefe1dce2d3a63fb46779bec207e116ade47395abc7cdade09ac5e472b56',
+    '3751b5f51c4177ab98c46171c86d65131ebae132cf4300dfa003c1e0ae9c3acf',
+    'a81d904f01a0fbf4f6489138547f1545fb3b6f301d8fda751721fbae04f2d328',
+    'b9ddec1cd672135a5da5d62e73793c744058735219575326e0561ec00d85cc3a',
+    '20d3a01d46457bc374cf84a9e8bc6d69c1554245b9779ceed7066eb32dd05388',
+    'd2f3934e9434c32dec9f5b37496ab3697d6c4316eb75a62f02c6e3f5f36d513c',
+    'c1f59a70dbe2840fb038974b6189521a6714b0230c153d58e845f1875280bb6a',
+    '7bba39de381db57c1376283f785a1721f8d48753d99f706464a1b36d2fe28259',
+    '1a896dc15de65b44dd2802d163dc287ddfd6b85700a6df87e6e7367921726c07',
+    'be5cb5a2d64c3697c8993a4dd7de49c341f20b824cff614ac5a7633fbfc1c216',
+    '1ee8e00df9e83ef477616717fb7c47c8075c4ee3991e8ed60b74d01cf81e5b15',
+    'e92efa40e07c64d70992b5496a4002eefb8929eac2fdc122c93a7c35f2727ab2',
+    '2f93d715c0f759fff1e0f1d3fff96705d82ae57205c9e0b08e5d5ac903fa8ff6',
+    '69194c690cdb515b8dae8ed56b535fae58493b5dcc6d0619c28d613a9df1137b',
+    'f8513c85bd337802bcb0d2720b47cb172aea42d0bc678b8a82024c00204732e2',
+    '399ff003dc6146de89ce150c7112ff1633c17826e9b0c159aa7bb09d7aa7a888',
+    'ba99cf0365f7dc9912c64a067d2b3432883288901a4b30e41be7e576ece4a646',
+    'd3a7b3c100a279c2d0d3fc263f9830d1c54f4bcd831716d3fab72898eeaafd28',
+    'a9a84473d50728024d50e35023492695f217260777873953997e198411b237c9',
+    '42adb690e9830132f8800f169817109623cc1cd9e8584552c655fadb65c9e005',
+    '1b9dc3d3d063162edd7d3f2342eb3cd454880843b195a216c38c80ea6e59f0a5',
+    '8e32fefef3812a566abec5b40727ad60e56f5385598216116b209c07eb4becea',
+    'f798767da07ee7a0840b902b656c9a7be8ff465e116bfedb419b1a8e36c6e4e4',
+    'bf506cce75a62b102dc087e3ef813ceb3d6fa7b7c4b8dff8f9c6fe08aec4982b',
+    '6e4e4d22a6945c841b3ffa749f5746b8f7426f0b17a9a0a8c190e3b228d2ac8e',
+    '1cf41f73b5e591dd153c5f16bb7fd1796fb4469fdc4ae1d312ca36cfe0963bc4',
+    'f2c84ed6fe3edb36639a28d433adbb5eee1336a6c0fa6dea5875d0079ae12be4',
+)
+LEGACY_SEARCH_CALENDAR_DATES = (
     '2877066f4f1215c251025afbced7ba3e36b6b576096f94f703fe2fce9308ee0c',
     'cd4951b72b8b1f39d7e5daedc19ea44d649b581f3c44f18f0ab09519577811ca',
     '81aa058194a1fac63ce7a41a82e0f6adef523b6a733511a052b1213c918039a4',
@@ -179,7 +213,7 @@ SEARCH_CALENDAR_DATES = (
     '97660a5e52dac40c430507f3af2e696373e5529e6c050de3d3c1a1d023acd35a',
     '876e78957e45a1a8dc9795755a6f71ae24c9760a330db147b76e553484264aa8',
 )
-SEARCH_PAGES = {
+LEGACY_SEARCH_PAGES = {
     'search': (32, '301fb0cb81f67f72df5d7d3183d7f056f720c800a30f5dc5f524163c23e99465'),
     'matches': (95, 'cd16b179f44c1895259dcb18fffb51a21bb1ed2ce65eeefa0845d6eb3c765bc7'),
     'card': (None, '2d69092c6a78a2d5aaa31d347e33cea7a60be8a477a1a4d44a471d719948fc42'),
@@ -187,6 +221,10 @@ SEARCH_PAGES = {
     'resumed': (32, '19b717eed242c1cec081572be9d9d7d0e7e36aba6bd6eed979d9cdb90362859a'),
 }
 
+SEARCH_PAGES = LEGACY_SEARCH_PAGES | {
+    'search': (32, 'fa9b2f7b5b20d784080e32ea6d87702d56678e4e4fe8fcd2c297f367676b921a'),
+    'resumed': (32, '6ee9d69da18f7608e6067f7c59caa0130a58304a0b964519def9d65de1678629'),
+}
 
 # Full PR1.3 page below the status area except the local publication time.
 FEED_PAGES = {
@@ -234,7 +272,7 @@ def check_feeds(text):
     return dict(defaults=2, read=True, subscriptions=[2, 3, 2])
 
 
-def search_body(key, rgb):
+def search_body(key, rgb, *, game=True):
     require(len(rgb) == 854*1440 and key in SEARCH_PAGES, 'unknown search view or wrong resolution')
     body = bytearray(rgb)
     caret, _ = SEARCH_PAGES[key]
@@ -243,7 +281,7 @@ def search_body(key, rgb):
             start = (480*y+caret)*3
             body[start:start+6] = bytes(6)
     if key in ('search', 'resumed'):
-        top, bottom, left, right = SEARCH_ICON
+        top, bottom, left, right = SEARCH_ICON if game else LEGACY_SEARCH_ICON
         for y in range(top, bottom):
             start = (480*y+left)*3
             body[start:start+(right-left)*3] = bytes((right-left)*3)
@@ -251,19 +289,21 @@ def search_body(key, rgb):
     return sha(body if key == 'card' else body[36*1440:])
 
 
-def search_calendar_icon(rgb):
-    top, bottom, left, right = SEARCH_ICON
+def search_calendar_icon(rgb, *, game=True):
+    top, bottom, left, right = SEARCH_ICON if game else LEGACY_SEARCH_ICON
     return b''.join(rgb[(480*y+left)*3:(480*y+right)*3] for y in range(top, bottom))
 
 
-def check_search_frame(key, rgb, when=None):
-    require(search_body(key, rgb) == SEARCH_PAGES[key][1], 'wrong PR1.3 search view '+key)
+def check_search_frame(key, rgb, when=None, *, game=True):
+    pages = SEARCH_PAGES if game else LEGACY_SEARCH_PAGES
+    icons = SEARCH_CALENDAR_DATES if game else LEGACY_SEARCH_CALENDAR_DATES
+    require(search_body(key, rgb, game=game) == pages[key][1], 'wrong PR1.3 search view '+key)
     if key in ('search', 'resumed'):
         require(type(when) is int and 1325376000 <= when <= 2147480000,
                 'missing PR1.3 search capture time')
         local = when + 8*3600
         days = {time.gmtime(local + seconds).tm_mday for seconds in (0, 210)}
-        require(sha(search_calendar_icon(rgb)) in {SEARCH_CALENDAR_DATES[day-1] for day in days},
+        require(sha(search_calendar_icon(rgb, game=game)) in {icons[day-1] for day in days},
                 'wrong PR1.3 search calendar icon or day')
 
 
@@ -382,8 +422,9 @@ DENSITY = {
 
 # Invariant regions of the two-pass Qt diagnostic, independent of the
 # original 480 x 854 reference pins. Include the full Calculator display.
+LEGACY_DENSE_HOME = '05d850be0c040a3de376b6a03f4b198a30d56dae0b05121d91a6c0002e373ee4'
 DENSITY_BODIES = {
-    'dense_home': '05d850be0c040a3de376b6a03f4b198a30d56dae0b05121d91a6c0002e373ee4',
+    'dense_home': '3188b928d543af3aeae545f40c711e6521036ee5574b178a6eafee50f256b3ff',
     'dense_calc': '67f0d43a2a6853341170b64891a333d63b1193c8e9bc48e1445e455d53bf4e59',
     'dense_settings': 'f700ff9560ff718da8b004c703d3a921b8bf95e16fef6a983889b9143936263f',
 }
@@ -502,6 +543,7 @@ def check_follow(name, text):
 
 
 def check_session(session, text, meta):
+    game = meta.get('angry_birds', False)
     from motion_replay import grid_tag
 
     name = meta['probe']
@@ -536,6 +578,10 @@ def check_session(session, text, meta):
             pages, modules = CLIENTS[case]
             roles.update(pages)
             clients.update(modules)
+    elif name == 'angrybirds':
+        game_labels = extra.split()[1:-1]
+        roles.update(dict.fromkeys(game_labels, game_probe.ROLE))
+        clients.update(game_probe.CLIENTS)
     elif name == 'appgl':
         roles.update(APPGL_ROLES)
     elif name == 'maps_clean':
@@ -599,7 +645,7 @@ def check_session(session, text, meta):
         raster = check_raster(text, images, meta.get('retina', False))
         if meta.get('retina'):
             doubled = RASTER_SHOTS
-    home = [k for k in shots if roles[k] == 'home' and k not in (*locked, *doubled)]
+    home = [k for k in shots if roles[k] == 'home' and k not in (*locked, *doubled, 'game_scrolled')]
     for key, window, lock, rgb in ui.verified_frames(session, images, doubled=doubled):
         if roles[key] != 'duicontrolpanel.launch' or name in ('density', 'raster'):
             # openContactCard creates a separate sheet in the same Contacts process.
@@ -617,8 +663,10 @@ def check_session(session, text, meta):
         if key in doubled:
             frames[key] = dict(window=window, body=density_body(key, rgb))
             continue
-        if key in ('home', 'lock', 'locked_again'):
-            desk.check_render(key, rgb)
+        if name == 'angrybirds' and (key == 'game_scrolled' or key in game_labels):
+            game_probe.check_frame(key, rgb, text)
+        elif key in ('home', 'lock', 'locked_again'):
+            desk.check_render(key, rgb, game=game)
         elif name == 'raster' and key in ('settings', 'settled'):
             ui.check_render('settings', rgb)
         elif name == 'wallpaper' or key == 'cancel' or (name == 'density' and key == 'settings'):
@@ -652,7 +700,7 @@ def check_session(session, text, meta):
         elif name == 'search' and roles[key] == 'contacts' and key != 'card':
             desk.check_render(key, rgb)
         elif name == 'search' and (roles[key] == 'search' or key == 'card'):
-            check_search_frame(key, rgb, when)
+            check_search_frame(key, rgb, when, game=game)
         elif key == 'compose':
             check_recipients(rgb)
         elif name == 'history' and key not in home:
@@ -685,6 +733,8 @@ def check_session(session, text, meta):
     if name == 'density':
         result['density'] = check_density_events(text, frames)
         for key, expected in DENSITY_BODIES.items():
+            if key == "dense_home" and not game:
+                expected = LEGACY_DENSE_HOME
             require(frames[key]['body'] == expected, 'wrong double-resolution content '+key)
     if 'phone' in checks or name == 'history':
         desk.check_phone(text, windows['call-history'], windows['home'])
@@ -693,6 +743,8 @@ def check_session(session, text, meta):
             result[case] = FLOWS[case](text)
     if 'office' in checks:
         result['office'] = office.check_flow(text, office_pages, when)
+    if name == 'angrybirds':
+        result['angrybirds'] = game_probe.check_flow(text, frames, game_labels)
     if name == 'appgl':
         result['appgl'] = appgles.check_flow(text, pixels=meta.get('appgl_pixels', False),
                                              images=meta.get('appgl_images', False),

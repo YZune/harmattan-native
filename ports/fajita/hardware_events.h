@@ -40,7 +40,12 @@ static inline const char *event_byte(struct event_reader *input, unsigned char c
                                          "WCN_LINK state=up ms=", "WCN_LINK state=idle ms=", NULL};
     for (int i = 0; links[i]; ++i) {
         size_t len = strlen(links[i]);
-        if (n > len && n <= len + 7 && !strncmp(input->line, links[i], len) &&
+        #ifdef WCN739_RESIDENT
+        const size_t digits = 12; /* milliseconds since startup, no RAM session deadline */
+#else
+        const size_t digits = 7;
+#endif
+        if (n > len && n <= len + digits && !strncmp(input->line, links[i], len) &&
             strspn(input->line + len, "0123456789") == n - len)
             return input->line;
     }

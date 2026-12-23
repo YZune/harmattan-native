@@ -1,4 +1,4 @@
-"""Only the explicitly paired PR1.3 RAM station has these components."""
+"""PR1.3 Wi-Fi services shared by paired RAM and resident desktops."""
 import re
 import stat
 from xml.etree import ElementTree as ET
@@ -60,17 +60,20 @@ def select(retail, *, web=False, settings=False):
         retail.include(source, ORIGINAL if name == RADIOS else name, executable=name != RADIOS)
 
 
-def radio_config(data):
+def radio_config(data, *, resident=False):
     require(sha(data) == PINS[RADIOS][1] and data.count(b'CellularRadioState=true') == 1,
             'changed original MCE defaults')
+    if resident:
+        require(data.count(b'WLANRadioState=true') == 1, 'wrong PR1.3 WLAN default')
+        data = data.replace(b'WLANRadioState=true', b'WLANRadioState=false')
     return data.replace(b'CellularRadioState=true', b'CellularRadioState=false')
 
 
-def install(tree, *, web=False):
+def install(tree, *, web=False, resident=False):
     if web:
         # The trusted bundle arrives in the separately checked hardware pack.
         tree.directory('etc/ssl/certs')
-    tree.file(RADIOS, radio_config(tree.resolve(ORIGINAL)))
+    tree.file(RADIOS, radio_config(tree.resolve(ORIGINAL), resident=resident))
 
 
 def policy(rules):
@@ -90,7 +93,8 @@ def verify(tree, meta, enabled):
             require(meta['sources'].get(key) == dict(source=source, sha256=digest) and
                     tree.rows[key].mode == stat.S_IFREG | (0o755 if executable else 0o644) and
                     sha(tree.resolve(key)) == digest, 'changed PR1.3 station input '+name)
-    require((CLIENT in tree.rows) == enabled and (HOOK in tree.rows) == enabled and (RADIOS in tree.rows) == enabled,
+    resident = enabled and (meta.get('hardware') or {}).get('resident') is True
+    require((CLIENT in tree.rows) == (enabled and not resident) and (HOOK in tree.rows) == enabled and (RADIOS in tree.rows) == enabled,
             'wrong WLAN radio or lease setup')
     info = meta.get('hardware') or {}
     settings = info.get('wcn_settings', False)
@@ -118,7 +122,7 @@ def verify(tree, meta, enabled):
                 b'pluginFactory' in tree.resolve(MCE_ORIGINAL), 'missing MCE radio callbacks')
     web = bool(info.get('wcn_web'))
     interactive = bool(info.get('wcn_interactive'))
-    require(('bin/wcn-web' in tree.rows) == web and (DNS in tree.rows) == (web or interactive),
+    require(('bin/wcn-web' in tree.rows) == web and (DNS in tree.rows) == (web or interactive or resident),
             'wrong public transport')
     if interactive:
         init = tree.resolve('init')
@@ -136,7 +140,7 @@ def verify(tree, meta, enabled):
                                                          b'www.apple.com', b'example.com'))
                 and b'ignoreSslErrors' not in client, 'wrong PR1.3 TLS diagnostic')
     # The first diagnostic image predated the native Qt bearer plugin.
-    browser = interactive or (web and b'libqicdbearer.so' in tree.resolve('init'))
+    browser = resident or interactive or (web and b'libqicdbearer.so' in tree.resolve('init'))
     for path, digest in WEB_PLUGINS.items():
         require((path in tree.rows) == browser and (not browser or
                 (meta['sources'].get(path) == dict(source='/'+path, sha256=digest)
@@ -153,12 +157,20 @@ def verify(tree, meta, enabled):
                                                     b'https://example.com/', b'curl_easy_perform', b'bind\0', b'ioctl\0')),
                 'wrong HTTPS client')
         require(b'WCN_WEB ' in tree.resolve('init'), 'missing web diagnostic')
-    if web or interactive:
+    if web or interactive or resident:
         require(enabled and meta['sources'].get(DNS) == dict(source=DNS_SOURCE, sha256=DNS_DIGEST)
                 and sha(tree.resolve(DNS)) == DNS_DIGEST and
                 tree.resolve('etc/nsswitch.conf') == b'passwd: files\ngroup: files\nhosts: files dns\n'
-                and b'req_display_blanking_pause' in tree.resolve('bin/screen-service'), 'wrong DNS or screen policy')
-    if enabled:
+                and (resident or b'req_display_blanking_pause' in tree.resolve('bin/screen-service')), 'wrong DNS or screen policy')
+    if resident:
+        init = tree.resolve('init')
+        require(not (web or interactive or info.get('wcn_target_check')) and settings and
+                b'W739IAP1' not in init and b'/bin/wcn-connect' not in init and
+                b'/run/wcn-contact' in mode and b'/run/wcn-local' in mode and
+                b'/run/wcn-contact' in tree.resolve('bin/xbridge') and
+                not any(k in tree.rows for k in ('bin/wpa_supplicant', 'etc/wpa.conf', 'bin/netbox')),
+                'wrong on-device PR1.3 WLAN input')
+    elif enabled:
         client = tree.resolve(CLIENT)
         target = (meta.get('hardware') or {}).get('wcn_target_check', False)
         require((b'WCN_STA target=' in tree.resolve('init')) == target and
@@ -169,7 +181,8 @@ def verify(tree, meta, enabled):
                                                        b'WLAN_INFRA', b'EAP_wpa_preshared_passphrase'))
                 and not any(k in tree.rows for k in ('bin/wpa_supplicant', 'etc/wpa.conf', 'bin/netbox')),
                 'wrong PR1.3 station client')
-        require(tree.resolve(RADIOS) == radio_config(tree.resolve(ORIGINAL)) and
+    if enabled:
+        require(tree.resolve(RADIOS) == radio_config(tree.resolve(ORIGINAL), resident=resident) and
                 tree.rows[HOOK].mode == stat.S_IFREG | 0o755 and
                 all(k in tree.resolve(HOOK) for k in (b'/bin/busybox', b'/usr/bin/dbus-send',
                                                       b'/var/run/dhcp-params.conf')),

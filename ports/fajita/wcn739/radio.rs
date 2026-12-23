@@ -9,6 +9,24 @@ fn permissible(states: u32, mask: u32) -> bool {
     mask != 0 && mask & !MASTER_WLAN == 0 && states & !MASTER_WLAN == 0
 }
 
+// The user can change the master bit without requesting a WLAN start.
+#[cfg(any(resident, test))]
+fn wlan_request(states: u32, mask: u32, contact: bool) -> bool {
+    contact && permissible(states, mask) && mask & states & 4 != 0
+        && (mask & 1 == 0 || states & 1 != 0)
+}
+
+#[cfg(test)]
+#[test]
+fn explicit_wlan_switch_only() {
+    for (states, mask, contact, expected) in [
+        (4, 4, true, true), (5, 5, true, true), (4, 5, true, false), (1, 1, true, false),
+        (0, 4, true, false), (4, 4, false, false), (7, 7, true, false), (4, 6, true, false),
+    ] {
+        assert_eq!(wlan_request(states, mask, contact), expected);
+    }
+}
+
 #[cfg(not(test))]
 mod input {
     use core::ffi::{c_char, c_void};
@@ -35,6 +53,10 @@ mod input {
         fn dbus_message_has_signature(message: Handle, signature: Text) -> i32;
         fn dbus_message_get_args(message: Handle, error: Handle, first: i32, ...) -> i32;
         fn access(path: Text, mode: i32) -> i32;
+        #[cfg(resident)]
+        fn write(fd: i32, bytes: *const u8, len: usize) -> isize;
+        #[cfg(resident)]
+        fn fcntl(fd: i32, command: i32, ...) -> i32;
     }
 
     const UINT32: i32 = b'u' as i32;
@@ -51,8 +73,11 @@ mod input {
                 return CONTINUE;
             }
             let (mut states, mut mask) = (0u32, 0u32);
-            if access(c"/run/wcn-user".as_ptr(), 0) == 0
-                && dbus_message_has_signature(message, c"uu".as_ptr()) != 0
+            let local = access(c"/run/wcn-user".as_ptr(), 0) == 0;
+            #[cfg(resident)]
+            let local = local || access(c"/run/wcn-contact".as_ptr(), 0) == 0
+                || access(c"/run/wcn-local".as_ptr(), 0) == 0;
+            if local && dbus_message_has_signature(message, c"uu".as_ptr()) != 0
                 && dbus_message_get_args(
                     message,
                     null_mut(),
@@ -64,6 +89,15 @@ mod input {
                 ) != 0
                 && super::permissible(states, mask)
             {
+                #[cfg(resident)]
+                if access(c"/run/wcn-connected".as_ptr(), 0) != 0 {
+                    // PID 1 rechecks the physical contact and owns the only
+                    // revocable driver permit. Send no identifiers or secrets.
+                    let request = u8::from(super::wlan_request(states, mask, local));
+                    if (mask & 4 != 0 || mask & 1 != 0 && states & 1 == 0) && write(73, &request, 1) != 1 {
+                        return HANDLED;
+                    }
+                }
                 return CONTINUE;
             }
             if dbus_message_get_no_reply(message) == 0 {
@@ -83,6 +117,11 @@ mod input {
 
     #[unsafe(no_mangle)]
     extern "C" fn wcn_radio_init() -> i32 {
+        // Do not forward MCE's descriptor across a subsequent exec.
+        #[cfg(resident)]
+        if unsafe { fcntl(73, 2, 1i32) } < 0 {
+            return 0;
+        }
         // MCE and libradiostates use the same shared system connection.
         // Keep the initial reference for the lifetime of this process.
         unsafe {

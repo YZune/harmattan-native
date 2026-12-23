@@ -34,7 +34,7 @@
 static int vt = -1;
 /* Offline motion logs include the per-swap paths and page readbacks.
  * Workload logs include every observed task. Keep the ordinary bound. */
-#if defined(WCN739_WEB) || defined(WCN739_INTERACTIVE)
+#if defined(WCN739_WEB) || defined(WCN739_INTERACTIVE) || (defined(WCN739_RESIDENT) && defined(INSTALLED_DESKTOP))
 /* The extended session preserves every USB prefix and ten-second lease. */
 static char report[131072];
 #elif defined(WITH_WORKLOAD) || defined(MOTION_CHECK) || defined(SETTINGS_CHECK)
@@ -775,13 +775,30 @@ int main(void) {
                 performance_poll(port, cpid, xpid, bridge, system_ui);
 #endif
 #ifdef WITH_RADIO_GUARD
-            if (hardware_service > 0 && !host_connected()) {
+            if (hardware_service > 0 &&
+#ifdef WCN739_RESIDENT
+                host_granted &&
+#endif
+                !host_connected()) {
                 say("Early return: modem monitor disconnected\n");
                 finish_at = ms() + 2600;
             } else if (host_fault() || used >= sizeof report - 2048) {
                 say("Early return: modem observation stopped\n");
                 finish_at = ms() + 2600;
             }
+#if defined(WCN739_RESIDENT) && defined(INSTALLED_DESKTOP)
+            /* There is no USB report on an installed phone. After checking
+             * every event, keep boot evidence and the latest whole lines.
+             * Periodic gauge and lease samples must not end the session. */
+            else if (used > sizeof report * 3 / 4) {
+                char *head = strchr(report + sizeof report / 3, '\n');
+                char *tail = strchr(report + sizeof report / 2, '\n');
+                if (head && tail && head < tail) {
+                    memmove(head, tail, used - (tail - report) + 1);
+                    used -= tail - head;
+                }
+            }
+#endif
 #endif
 #if defined(WITH_STANDALONE) || defined(WITH_USB_NET)
             if (loader < 0 && hardware_service <= 0) {

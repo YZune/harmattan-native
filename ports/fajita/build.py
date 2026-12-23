@@ -16,6 +16,7 @@ import compositor
 import xserver
 import xsession
 import launcher
+import angrybirds
 import office
 import video
 import retail_ui
@@ -39,7 +40,7 @@ from retail import Retail
 from toolchain import build_tools, check_elf, SRC
 
 
-def session_bus(sound, retail=False, *, extended=False, settings=False):
+def session_bus(sound, retail=False, *, extended=False, settings=False, game=True):
     data = (SRC/'session.conf').read_bytes()
     if sound and not retail:
         anchor = b'    <allow own="org.harmattan.Fajita.Power"/>'
@@ -51,6 +52,8 @@ def session_bus(sound, retail=False, *, extended=False, settings=False):
         anchor = b'    <allow own="com.nokia.sysuid"/>'
         require(data.count(anchor) == 1, 'unexpected D-Bus policy')
         names = retail_ui.SERVICES + (desktop.SERVICES + tuple(xsession.ROUTES) if extended else ())
+        if extended and game:
+            names += (angrybirds.BUS_NAME,)
         if settings:
             names += ('com.nokia.conndlgs.launch', 'com.nokia.internetsettings')
         data = data.replace(anchor, anchor + b''.join(
@@ -420,12 +423,14 @@ def create(args):
         key = None
         if pair is not None:
             companion_id, key = companion_link.rehearsal_pair(
-                pair, args.session_seconds, release=release, lock=lock)
+                pair, args.session_seconds, release=release, lock=lock, station=wcn == 'station')
             flags.append('-DDEVICE_ID="'+companion_id+'"')
         companion_digest = companion_link.stage(tree, out, key)
         flags.append('-DWITH_COMPANION=1')
     flags.append('-DFAJITA_LINUX_739=1')
-    if wcn in wcn739.DIRECT:
+    if resident_mode and wcn == 'station':
+        flags.extend(('-DWCN739_RESIDENT=1', '-DWCN739_DRIVER=1', '-DWCN739_STATION=1', '-DWCN739_SETTINGS=1'))
+    elif wcn in wcn739.DIRECT:
         flags += ['-DWCN739_DRIVER=1', '-DWCN739_DIRECT=1']
         if wcn == 'station':
             flags.append('-DWCN739_STATION=1')
@@ -440,7 +445,7 @@ def create(args):
     storage = None
     if data_source is not None:
         storage = resident.mydocs_evidence(*data_source, companion_id,
-                                           release=release, lock=lock)
+                                           release=release, lock=lock, station=wcn == 'station')
     init_flags = mode_init_flags(release, bool(gles), data_check, storage)
     layout(tree, rid, args.chinese, bool(args.hardware), retail_mode, web=network, settings=interactive)
     if install:
@@ -468,7 +473,7 @@ def create(args):
         if args.hardware:
             hardware.prepare(tree, args.hardware, kernel_path, lock, scratch, False,
                              desktop=retail_mode, modem_check=wcn, web=web, interactive=interactive,
-                             nl80211=probe == 'wlancond')
+                             nl80211=probe == 'wlancond', resident=resident_mode)
         retail = Retail(args.rootfs, lock['retail_rootfs'])
         retail.programs(args.keyboard, args.system_ui, args.organiser)
         retail.resources(args.keyboard, args.system_ui, args.organiser,
@@ -526,12 +531,19 @@ def create(args):
                             args.packages, args.touch_context, scratch)
             compositor.select(retail)
             launcher.select(retail)
+            angrybirds.select(retail)
+            # D-Bus activation inherits no Home preload. DT_RPATH=/usr/lib
+            # precedes LD_LIBRARY_PATH on this PR1.3 client.
+            for alias, driver in angrybirds.DRIVERS.items():
+                tree.link(alias, '/'+driver)
             tree.file('var/run/applauncherd.lock', b'', 0o600)
             tree.directory('var/run/single-instance-locks', 0o700)
             compositor.install(tree, gles, scratch)
-        retail.install(tree, late=retail_ui.DESKTOP_FILES if retail_mode else (),
+        retail.install(tree, late=retail_ui.desktop_files(station_rom=resident_mode and wcn == 'station')
+                       if retail_mode else (),
                        omit_aliases=(wcn_station.MCE_ORIGINAL,) if interactive else ())
         if retail_mode:
+            angrybirds.install(tree)
             sensors.install(tree)
             message_bus.install(tree, haptics=haptics, probe=probe, wcn_driver=wcn in wcn739.DRIVERS,
                                 station=wcn == 'station', settings=interactive)
@@ -541,7 +553,7 @@ def create(args):
             retail_ui.sysuid.install(tree)
             retail_ui.device_mode.install(tree, station=wcn == 'station')
             if wcn == 'station':
-                wcn_station.install(tree, web=network)
+                wcn_station.install(tree, web=network, resident=resident_mode)
             desktop.install(tree, music=apps_check)
             if resident_mode:
                 resident.install(tree, args.chinese)
@@ -581,7 +593,7 @@ def create(args):
                 if data_check:
                     extra['userdata_check'] = True
             hardware.verify(tree, out, extra, lock['hardware'], standalone=standalone,
-                            resources=resources, sources=retail.origins,
+                            resources=resources, sources=retail.origins, game=retail_mode,
                             board_check=board_check)
         else:
             import board
@@ -650,6 +662,8 @@ def create(args):
         report['retina'] = True
     if probe:
         report['probe'] = probe
+    if retail_mode:
+        report['angry_birds'] = True
     if probe == 'appgl':
         if comparison:
             report['gles_reference'] = reference
@@ -696,7 +710,7 @@ def main(argv=None):
     parser.add_argument('--xorg-inputs', type=Path, metavar='DIR',
                         help='verified display driver sources and headers (default PACKAGES/xorg)')
     parser.add_argument('--offline', action='store_true',
-                        help='omit WLAN from an ordinary paired RAM desktop (default Wi-Fi, 600 seconds)')
+                        help='omit WLAN for isolated debug sessions and resident builds')
     parser.add_argument('--wcn-settings-check', action='store_true', help='dedicated WLAN settings and icon replay')
     parser.add_argument('--wcn-web', action='store_true', help='fixed public HTTPS and original browser checks')
     parser.add_argument('--wcn-739', choices=tuple(wcn739.STAGES), help='isolated RAM driver stage')
@@ -743,7 +757,7 @@ def main(argv=None):
     replay.add_argument('--power-check', action='store_true',
                         help='exercise all menu confirmations in a non-executing paired rehearsal')
     parser.add_argument('--resident', action='store_true',
-                        help='full offline desktop with the power menu, A candidate or paired rehearsal')
+                        help='resident desktop with the power menu and on-device WLAN. Use --offline to omit radio drivers')
     parser.add_argument('--startup-sound', action='store_true',
                         help='play the original startup melody on the RAM desktop (muted by default)')
     replay.add_argument('--apps-check', action='store_true',
@@ -806,7 +820,10 @@ def main(argv=None):
         linux739.resolve(args)
     except ValueError as error:
         parser.error(str(error))
-    if args.wcn_interactive:
+    if args.wcn_interactive and args.resident:
+        print('Resident USB rehearsal. The WLAN driver stays off.' if args.rehearse_rom
+              else 'Resident desktop with on-device Wi-Fi. Use the Internet switch to enable WLAN.', flush=True)
+    elif args.wcn_interactive:
         print('Private WLAN Settings replay. Keep hands off the phone.' if args.wcn_settings_check
               else 'Daily RAM desktop with Wi-Fi. Use --offline for the radio-free desktop.', flush=True)
     if args.replay_739:

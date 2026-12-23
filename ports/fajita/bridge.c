@@ -744,7 +744,18 @@ static int physical(int input) {
 #if defined(WCN739_SETTINGS) && !defined(WCN739_SETTINGS_CHECK)
                     /* PID 1 consumes every physical contact, including those
                      * omitted from the rate-limited contact report. */
-                    if (!access("/run/wcn-connected", F_OK)) {
+#ifdef WCN739_RESIDENT
+                    /* Only the physical panel can open the initial MCE input
+                     * window. The applet still has to request WLAN explicitly. */
+                    if (access("/run/wcn-connected", F_OK)) {
+                        int fd = open("/run/wcn-contact", O_CREAT | O_WRONLY | O_CLOEXEC | O_NOFOLLOW, 0600);
+                        if (fd < 0 || close(fd))
+                            return 0;
+                    } else
+#else
+                    if (!access("/run/wcn-connected", F_OK))
+#endif
+                    {
                         int fd = open("/run/wcn-touch", O_CREAT | O_WRONLY | O_CLOEXEC | O_NOFOLLOW, 0600);
                         if (fd < 0 || close(fd))
                             return 0;

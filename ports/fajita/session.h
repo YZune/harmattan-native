@@ -12,7 +12,8 @@ static pid_t battery_hal, battery_addon, power_provider;
 #include "panel_input.h"
 #ifdef WITH_MCOMPOSITOR
 #include "compositor_session.h"
-#if (defined(UI_CHECK) && !defined(POWER_CHECK)) || defined(WITH_THREADS) || defined(WCN739_WEB) || defined(WCN739_SETTINGS_CHECK)
+#if (defined(UI_CHECK) && !defined(POWER_CHECK)) || defined(WITH_THREADS) || defined(WCN739_WEB) || \
+    defined(WCN739_SETTINGS_CHECK) || defined(WCN739_RESIDENT)
 #include "launch_process.h"
 #else
 #define LAUNCHER "/usr/bin/applauncherd.bin"
@@ -80,7 +81,7 @@ static pid_t icd_pid;
 #endif
 #if defined(PROBE_LOCK)
 #define SENSOR_WINDOW "--lock"
-#elif defined(PROBE_OFFICE) || defined(PROBE_FEEDS) || defined(PROBE_VIDEO) || defined(PROBE_ACCOUNTS) || defined(PROBE_MAIL) || defined(PROBE_SYNC) || defined(PROBE_SHARE) || defined(PROBE_TRANSFER) || defined(PROBE_APPGL) || defined(PROBE_MAPS) || defined(PROBE_DRIVE) || defined(PROBE_MAPS_CLEAN) || defined(PROBE_DRIVE_CLEAN) || defined(PROBE_HISTORY) || defined(PROBE_PHONE) || defined(PROBE_DENSITY) || defined(MOTION_CHECK) || defined(POWER_CHECK)
+#elif defined(PROBE_OFFICE) || defined(PROBE_FEEDS) || defined(PROBE_VIDEO) || defined(PROBE_ACCOUNTS) || defined(PROBE_MAIL) || defined(PROBE_SYNC) || defined(PROBE_SHARE) || defined(PROBE_TRANSFER) || defined(PROBE_APPGL) || defined(PROBE_ANGRYBIRDS) || defined(PROBE_MAPS) || defined(PROBE_DRIVE) || defined(PROBE_MAPS_CLEAN) || defined(PROBE_DRIVE_CLEAN) || defined(PROBE_HISTORY) || defined(PROBE_PHONE) || defined(PROBE_DENSITY) || defined(MOTION_CHECK) || defined(POWER_CHECK)
 /* Include the bright application pages after the dark launcher. */
 #define SENSOR_WINDOW "--display"
 /* The ALS channel can stay at its initial zero through startup.
@@ -121,6 +122,10 @@ static const char *time_adapter = "/usr/lib/libfajita-time-device.so";
 #ifdef WITH_RESIDENT
 #include "power_menu.h"
 static int menu_input = -1;
+#endif
+#ifdef WCN739_RESIDENT
+/* Only the MCE input adapter gets the write end. No terminal or USB input. */
+static int wlan_request[2] = {-1, -1};
 #endif
 #ifdef WCN739_STATION
 #include <sys/prctl.h>
@@ -211,6 +216,11 @@ static pid_t launch(const char *name, char *const args[]) {
              setenv("LD_PRELOAD", "/usr/lib/libfajita-mode-peer.so", 1) ||
              setenv("BOOTSTATE", "USER", 1)))
             _exit(125);
+#ifdef WCN739_RESIDENT
+        if (!strcmp(args[0], MCE_PROGRAM) &&
+            (dup2(wlan_request[1], 73) < 0 || fcntl(73, F_SETFD, 0)))
+            _exit(125);
+#endif
         if (!strcmp(args[0], MCE_PROGRAM) &&
             (getuid() != 1000 || setenv("LD_PRELOAD", "/usr/lib/libfajita-mode-input.so", 1)))
             _exit(125);
@@ -529,6 +539,10 @@ static void session_environment(void) {
 #include "live_session.h"
 #endif
 static void start_view(void) {
+#ifdef WITH_RETAIL_UI
+    if (chown("/var/opt/rovio/angrybirdsfreemagic", 1000, 1000))
+        reboot_loader();
+#endif
     mkdir("/dev/shm", 01777);
     chmod("/dev/shm", 01777);
     start_log();
@@ -694,7 +708,15 @@ static void start_view(void) {
     timed_pid = launch("/tmp/timed.log", (char *[]){"/usr/bin/timed", NULL});
     if (timed_pid <= 0)
         return;
+#ifdef WCN739_RESIDENT
+    if (pipe2(wlan_request, O_CLOEXEC | O_NONBLOCK))
+        return;
+#endif
     mce_pid = launch("/tmp/mce.log", (char *[]){MCE_PROGRAM, "--force-stderr", "--quiet", NULL});
+#ifdef WCN739_RESIDENT
+    close(wlan_request[1]);
+    wlan_request[1] = -1;
+#endif
     if (mce_pid <= 0)
         return;
     sensor_pid = launch("/tmp/sensord.log", (char *[]){"/usr/sbin/sensord", NULL});
@@ -1304,6 +1326,45 @@ static void check_view(void) {
             }
             say("DRIVE exit label=%s pid=%u gone=%d ovi_pid=%u ovi_gone=%d ovi_window=%x\n",
                 exits[i], pid, process_gone((int)pid), opid, opid ? process_gone((int)opid) : 1, owin);
+        }
+    }
+#endif
+#ifdef PROBE_ANGRYBIRDS
+    char game_id[32];
+    if (checked && !get("/run/game-view", game_id, sizeof game_id)) {
+        int pid = 0;
+        if (unlink("/run/game-view") || !number(game_id, &pid) || pid <= 1) {
+            say("UI_TEST failed=game-owner\n");
+            return;
+        }
+        process_report(pid, "GameGL", "/usr/lib/fajita-app-gl/libGLESv2.so");
+        process_report(pid, "GameQt", "libqmeegographicssystem.so");
+        process_report(pid, "GameConnectivity", "libQtConnectivity.so.1");
+        process_report(pid, "GamePolicy", "libresourceqt.so.1");
+        process_report(pid, "GameAudio", "libpulse.so.0");
+        run("PR1.3 game playback", (char *[]){"/bin/game-audio", game_id, NULL}, "GAME playback_pid=");
+        run("PR1.3 game owner", (char *[]){"/usr/bin/qdbus", "org.freedesktop.DBus", "/org/freedesktop/DBus",
+            "org.freedesktop.DBus.GetConnectionUnixProcessID", "com.nokia.angrybirdsfreemagic", NULL}, NULL);
+        FILE *log = fopen("/tmp/app-gles-hub.log", "re");
+        if (log) {
+            char row[256];
+            for (int i = 0; fgets(row, sizeof row, log); i++) {
+                if (i == GL_DIAGNOSTICS) {
+                    say("GAMEGL TRUNCATED\n");
+                    break;
+                }
+                if (gl_log_matches(row, "APPGLES hub=1") ||
+                    gl_log_matches(row, "APPGLES worker=# app=#") ||
+                    gl_log_matches(row, "APPGLES start worker=# app=#") ||
+                    gl_log_matches(row, "GLES worker=# texture_image=1") ||
+                    gl_log_matches(row, "GLES worker=# linear=1 bgra=1") ||
+                    gl_log_matches(row, "GLES worker=# renderer=FD630 size=854x480 pixel=ok") ||
+                    gl_log_matches(row, "GLES worker=# swaps=# draws=# uploads=# programs=# errors=0"))
+                    say("GAMEGL %s", row);
+                else
+                    say("GAMEGL INVALID\n");
+            }
+            fclose(log);
         }
     }
 #endif

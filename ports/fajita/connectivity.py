@@ -131,7 +131,9 @@ def verify(tree, meta):
         require(checker.mode == stat.S_IFREG | 0o755 and checker.data[:6] == b'\x7fELF\x02\x01'
                 and b'/usr/sbin/wlancond' in checker.data, 'wrong offline wlancond observer')
     if driver:
-        require(not enabled and meta['kernel_release'] == linux739.RELEASE and meta['mode'] == 'panel'
+        require(not enabled and meta['kernel_release'] == linux739.RELEASE and (
+                meta['mode'] in ('ui-check', 'standalone', 'panel') if wcn739.resident(meta['hardware'])
+                else meta['mode'] == 'panel')
                 and not set(tree.rows).intersection(('bin/wpa_supplicant', 'etc/wpa.conf', 'bin/netbox',
                                                      'usr/sbin/eapd')) and ('sbin/udhcpc' in tree.rows) == station
                 and all(s in init for s in (b'/var/run/wlancond.pid', b'WCN_DAEMON started=1',

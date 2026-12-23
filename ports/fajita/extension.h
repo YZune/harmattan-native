@@ -85,6 +85,9 @@ static void monitor_hardware(void) {
             say("HARDWARE session=" UI_SECONDS_TEXT " wifi=" RADIO_TEXT "\n");
 #ifdef WITH_STANDALONE
             say("ROM system_b\n");
+#ifdef WCN739_RESIDENT
+            say("WCN739 stage=station\n");
+#endif
 #else
             say("PACK ready\n");
 #ifdef UI_CHECK
@@ -207,13 +210,24 @@ static void monitor_hardware(void) {
     /* Exercise the original settings process and compositor on an idle
      * desktop. This cannot confirm, start or configure any radio. */
     static int panel_check;
-    if (!panel_check && strstr(report, "\nPANEL controls=ready\n") &&
+    if (!panel_check &&
+#ifdef WCN739_RESIDENT
+        !access("/run/wcn-request", F_OK) &&
+#endif
+        strstr(report, "\nPANEL controls=ready\n") &&
         strstr(report, "\nEXIT music-check=0\n") && strstr(report, "\nAUDIO pcm=2 rate=48000 ")) {
         panel_check = 1;
-        pid_t invoker = launch("/tmp/wcn-panel.log", (char *[]){"/usr/bin/invoker", "--type=m",
-            "--splash=/usr/share/themes/blanco/meegotouch/images/splash/meegotouch-settings-splash.jpg",
-            "/usr/bin/duicontrolpanel.launch", "-outprocess", NULL});
-        say("WCN739 settings=%d\n", invoker > 1);
+        const char *dcp = "/usr/bin/duicontrolpanel.launch";
+        int owner = 0;
+#ifdef WCN739_RESIDENT
+        /* Leave an open Internet applet on its current page. */
+        app_processes("", &dcp, &owner, 1);
+#endif
+        if (!owner)
+            owner = launch("/tmp/wcn-panel.log", (char *[]){"/usr/bin/invoker", "--type=m",
+                "--splash=/usr/share/themes/blanco/meegotouch/images/splash/meegotouch-settings-splash.jpg",
+                (char *)dcp, "-outprocess", NULL});
+        say("WCN739 settings=%d\n", owner > 1);
     }
 #endif
     child_status(&hardware_service, "hardware");

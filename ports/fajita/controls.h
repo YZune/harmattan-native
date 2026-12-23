@@ -63,6 +63,12 @@
 #endif
 #define WITH_WLAN_TRIAL 1
 #endif
+#if defined(WCN739_RESIDENT) && (!defined(WITH_RESIDENT) || !defined(WITH_ROM) || \
+    !defined(WCN739_STATION) || !defined(WCN739_DRIVER) || !defined(WCN739_SETTINGS) || \
+    defined(WCN739_DIRECT) || defined(WCN739_INTERACTIVE) || defined(WCN739_SETTINGS_CHECK) || \
+    defined(WCN739_WEB) || defined(WITH_PERFORMANCE))
+#error The resident station uses only the on-device PR1.3 Internet settings
+#endif
 #if defined(WCN739_WEB) && (!defined(WCN739_STATION) || (UI_SECONDS != 600 && UI_SECONDS != 1800))
 #error Public web probes require a dedicated PR1.3 station
 #endif
@@ -70,11 +76,11 @@
     defined(WITH_COMPANION) || defined(WITH_PERFORMANCE) || UI_SECONDS < 300 || UI_SECONDS > 1800)
 #error Interactive WLAN requires a plain timed PR1.3 RAM station
 #endif
-#if (defined(WCN739_SETTINGS) && !defined(WCN739_INTERACTIVE)) || \
+#if (defined(WCN739_SETTINGS) && !defined(WCN739_INTERACTIVE) && !defined(WCN739_RESIDENT)) || \
     (defined(WCN739_SETTINGS_CHECK) && (!defined(WCN739_SETTINGS) || defined(UI_CHECK)))
 #error WLAN settings require a dedicated interactive station
 #endif
-#if defined(WCN739_STATION) && (!defined(WCN739_DIRECT) || \
+#if defined(WCN739_STATION) && !defined(WCN739_RESIDENT) && (!defined(WCN739_DIRECT) || \
     (!defined(WCN739_WEB) && !defined(WCN739_INTERACTIVE) && UI_SECONDS != 600))
 #error A PR1.3 RAM station requires its own paired direct image
 #endif
@@ -83,7 +89,7 @@
 #endif
 #if defined(WCN739_SERVICES) || defined(WCN739_DRIVER)
 #define WCN739_WLAN 1
-#ifndef WCN739_DIRECT
+#if !defined(WCN739_DIRECT) && !defined(WCN739_RESIDENT)
 #define WCN739_LOCAL 1
 #endif
 #endif
@@ -92,7 +98,8 @@
 #error Each RAM radio stage needs its own image
 #endif
 #if !defined(FAJITA_LINUX_739) || !defined(WITH_RETAIL_UI) || !defined(WITH_MCOMPOSITOR) || \
-    defined(WCN739_PREFLIGHT) || defined(UI_CHECK) || defined(WITH_RESIDENT) || defined(WITH_STORAGE_SURVEY) || \
+    defined(WCN739_PREFLIGHT) || defined(WITH_STORAGE_SURVEY) || \
+    (!defined(WCN739_RESIDENT) && (defined(UI_CHECK) || defined(WITH_RESIDENT))) || \
     defined(WITH_HOST_POWER) || defined(WITH_WLAN_TRIAL) || (!defined(WCN739_STATION) && UI_SECONDS != 300)
 #error Only dedicated paired WCN739 panels can use the radio
 #endif

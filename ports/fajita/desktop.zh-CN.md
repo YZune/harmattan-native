@@ -2,7 +2,7 @@
 
 [English](desktop.md) · [构建和配对](README.zh-CN.md) · [设置和锁屏](retail-ui.zh-CN.md) · [硬件增强](hardware.zh-CN.md)
 
-使用 `--mcompositor PREFIX` 构建离线桌面。设置和应用数据库保存在 RAM 中。临时会话的 MyDocs 在重启后清空。启用了[持久化的常驻桌面](resident.zh-CN.md#mydocs-持久化)可跨重启保留 MyDocs 文件。
+使用 `--mcompositor PREFIX` 构建共用桌面。常驻候选版加 `--resident`，离线检查加 `--offline`。设置和应用数据库保存在 RAM 中。临时会话的 MyDocs 在重启后清空。启用了[持久化的常驻桌面](resident.zh-CN.md#mydocs-持久化)可跨重启保留 MyDocs 文件。
 
 [原版合成器](mcompositor.zh-CN.md)在所有桌面会话中加载诺基亚 Swipe，常驻和性能监测也使用同一路径。
 
@@ -30,6 +30,7 @@
 | 驾驶 | 干净桌面且没有 `Drive.ini` 时先显示原版诺基亚账户页；取消后 Drive 退出，重开再次提示 | [Drive 与导航](services.zh-CN.md#驾驶) 在没有 GPS 定位和地图数据时运行。条款/隐私页与导航界面需隔离专项的 `ssoDone=true` 诊断预置，或历史上在线账户登录成功（离线不可用）；未测试路线规划和引导 |
 | 邮件 | 打开设置首页并进入账户提供商列表 | [Fenix Mail](services.zh-CN.md#邮件) 离线运行。未创建邮箱、未同步或发送邮件，也未验证 QMF 传输 |
 | 账户 | 打开账户，点「增加帐户」并进入某个服务的设置页 | [账户与供应商设置](services.zh-CN.md#账户)以 UID 1000 运行。未验证创建账户、保存凭据或在线登录 |
+| [Angry Birds Free with Magic](services.zh-CN.md#angry-birds-free-with-magic) | 上滑至应用列表底部，点「用户指南」旁的 Angry Birds。横握手机，点「开始游戏」，选第一关，点勾关闭教学，拉动弹弓后松手 | 第一关可离线游玩，未启用 NFC 配对。游戏进度保存在 RAM 中 |
 | 用户指南 | 打开快速指南，进入章节，滚动查看图文 | 原版 N9 手册介绍原机硬件。未打包视频，不支持在线链接和教程中的外部服务 |
 | 计算器、时钟、日历 | 计算后重新打开，查看本地时间，跳过日历首次设置后添加事件 | 时区为上海。原版 `calendar_update_icon.sh` 在私有 RAM 挂载中更新日期图标。闹钟唤醒未验证 |
 | 备忘 | 保存文本后重开，从键盘边缘快速横滑切换英语和简体拼音 | 从键盘上方的侧边向内滑可回到桌面 |
@@ -37,7 +38,7 @@
 | 相机 | 查看原版位置提示和相机错误 | 缺少 N9 相机驱动，不支持拍摄、定位和地理标签 |
 | 设置 | 选择壁纸或调节显示超时 | 见[支持的设置](retail-ui.zh-CN.md)。不支持持久存储或休眠 |
 
-Home 按 PR1.3 顺序显示镜像中的 21 个应用；启动器可纵向滚动，超出一屏时显示临时滚动条。[常驻桌面](resident.zh-CN.md)只额外保留「电源管理」图标。事件页初始为空，硬件诊断单独运行。通讯录欢迎页仍可能显示 N9 字样。设备通过产品名称缓存提供真实机型，保留 PR1.3 原始译文。
+调试版和常驻版的 Home 均按 PR1.3 顺序显示 22 个应用。启动器可纵向滚动，超出一屏时显示临时滚动条。[常驻桌面](resident.zh-CN.md)只额外保留「电源管理」图标。事件页初始为空，硬件诊断单独运行。通讯录欢迎页仍可能显示 N9 字样。设备通过产品名称缓存提供真实机型，保留 PR1.3 原始译文。
 
 ## 系统界面和音量键
 
@@ -53,7 +54,7 @@ Home 按 PR1.3 顺序显示镜像中的 21 个应用；启动器可纵向滚动�
 
 原版 `mthemedaemon` 提供共享主题。它的本地套接字和单实例锁都位于内存中。启动顺序保证主题服务先于 Qt 预加载，M booster 创建输入上下文时输入法服务已经就绪。
 
-[输入锁](launcher.py)逐项核对 PR1.3 文件系统中的 21 个主屏应用入口、隐藏的同步、分享和传输界面、原版 AccountSetup 供应商包装脚本与设置程序、Fenix 的 QMF 组件、对应的 D-Bus 服务文件、invoker、applauncherd、M 和 E booster 以及单实例插件。原版守护进程和 Home 以同一个普通用户身份运行。桌面和 D-Bus 激活使用相同的显示与语言环境。应用请求启动画面时，booster 通过 `_MEEGO_SPLASH_SCREEN` 交给 [mcompositor](mcompositor.zh-CN.md)。显示桥没有激活应用的命令。
+[游戏选取脚本](angrybirds.py)核对游戏入口。[输入锁](launcher.py)逐项核对 PR1.3 文件系统中的另外 21 个主屏应用入口、隐藏的同步、分享和传输界面、原版 AccountSetup 供应商包装脚本与设置程序、Fenix 的 QMF 组件、对应的 D-Bus 服务文件、invoker、applauncherd、M 和 E booster 以及单实例插件。原版守护进程和 Home 以同一个普通用户身份运行。桌面和 D-Bus 激活使用相同的显示与语言环境。应用请求启动画面时，booster 通过 `_MEEGO_SPLASH_SCREEN` 交给 [mcompositor](mcompositor.zh-CN.md)。显示桥没有激活应用的命令。
 
 6T 内核缺少诺基亚的 Aegis。[兼容库](launcher-compat.c)核对本地套接字对端、用户和组信息，以及已验证的内存镜像中用户无权改写的 invoker 和应用文件。适配范围限于以当前用户运行清单内的应用。这里无法复现原版的安全域，应保持会话隔离。
 

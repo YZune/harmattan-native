@@ -263,8 +263,8 @@ class ProbeTests(unittest.TestCase):
         rollover_utc = 1797695880
         icons = [bytes([d, (d*7) % 256, (d*13) % 256]) * (64*64) for d in range(1, 32)]
         icon_hashes = tuple(probes.sha(tile) for tile in icons)
-        old_mask = (381, 417, 23, 73)
-        enlarged = (380, 425, 20, 82)
+        old_mask = (461, 497, 23, 73)
+        enlarged = (460, 505, 20, 82)
         extra_990 = [(x, y) for y in range(*enlarged[:2]) for x in range(*enlarged[2:])
                      if not (old_mask[0] <= y < old_mask[1] and old_mask[2] <= x < old_mask[3])]
         self.assertEqual(len(extra_990), 990)
@@ -276,10 +276,10 @@ class ProbeTests(unittest.TestCase):
                 self.assertEqual(probes.search_body(key, changed(col, 74)), expected)
             for col, row in ((x-1, 74), (x+2, 74), (x, 94), (42, 128), (198, 144), (70, 661)):
                 self.assertNotEqual(probes.search_body(key, changed(col, row)), expected)
-            for px, py in ((45, 407), (79, 395), (61, 422), (79, 425)):
+            for px, py in ((45, 487), (79, 475), (61, 502), (79, 505)):
                 self.assertEqual(probes.search_body(key, changed(px, py)) == expected,
                                  key in ('search', 'resumed'))
-            for px, py in ((45, 327), (82, 395), (79, 428), (15, 395), (80, 395)):
+            for px, py in ((45, 407), (82, 475), (79, 508), (15, 475), (80, 475)):
                 self.assertNotEqual(probes.search_body(key, changed(px, py)), expected)
             self.assertRaises(ValueError, probes.check_search_frame, key, blank, day19_utc)
 
@@ -304,7 +304,7 @@ class ProbeTests(unittest.TestCase):
                 with self.subTest(key=key, case='black_990'), self.assertRaises(ValueError):
                     probes.check_search_frame(key, black_990, day19_utc)
                 # Negative: single-pixel error in stable region (including inside old mask).
-                for px, py in ((20, 380), (81, 424), (79, 428), (15, 395), (200, 500)):
+                for px, py in ((20, 460), (81, 504), (79, 508), (15, 475), (200, 500)):
                     bad = good_frame.copy()
                     bad[(py*480+px)*3] ^= 1
                     with self.subTest(key=key, stable_px=(px, py)), self.assertRaises(ValueError):
@@ -314,13 +314,13 @@ class ProbeTests(unittest.TestCase):
                     probes.check_search_frame(key, with_icon(blank, bytes((0xe0, 0xe1, 0xe2))*(64*64)), day19_utc)
                 # Negative: black edge block inside icon.
                 edge = good_frame.copy()
-                for py in range(364, 370):
+                for py in range(444, 450):
                     start = (py*480+16)*3
                     edge[start:start+6*3] = bytes(6*3)
                 with self.subTest(key=key, case='black_edge'), self.assertRaises(ValueError):
                     probes.check_search_frame(key, edge, day19_utc)
                 # Negative: single-pixel page-curl shadow / icon corner anomaly inside icon.
-                for px, py in ((74, 422), (79, 425)):
+                for px, py in ((74, 502), (79, 505)):
                     shadow = good_frame.copy()
                     shadow[(py*480+px)*3] ^= 1
                     with self.subTest(key=key, icon_px=(px, py)), self.assertRaises(ValueError):
@@ -331,7 +331,7 @@ class ProbeTests(unittest.TestCase):
                         probes.check_search_frame(key, with_icon(blank, icons[wrong_day]), day19_utc)
                 # Negative: icon shifted by 1 pixel right.
                 shifted = bytearray(blank)
-                for py in range(364, 428):
+                for py in range(444, 508):
                     src_start = (py*480+16)*3
                     dst_start = (py*480+17)*3
                     shifted[dst_start:dst_start+64*3] = good_frame[src_start:src_start+64*3]

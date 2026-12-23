@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """Offline board checks for the OnePlus 6T DTBs, IKCONFIG and modules."""
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import re
 import stat
 import zlib
 
 import fdt
+from image import sha
 import hardware
 import linux739
 import wcn739
@@ -163,6 +164,13 @@ class Mode:
     haptics: bool
     kernel_power: bool
     nl80211: bool = False
+    storage_board: bool = False
+
+    @property
+    def wcn_board(self):
+        # Config and DTB describe the platform. Only the selected stage
+        # below can include radio modules, firmware or an IPA group.
+        return self.storage_board or bool(self.wcn)
 
     @property
     def hardware(self):
@@ -248,7 +256,7 @@ def mode_for(release, info=None, *, ams=False, panel_state=False, haptics=False,
         _fail('board: driver selection flags must be booleans')
     mode = Mode(release, info, ams, panel_state, haptics, kernel_power, nl80211)
     if info and 'wcn739' in info and (release != linux739.RELEASE or not mode.desktop or
-            mode.resident or nl80211 or mode.wcn not in tuple(wcn739.STAGES)):
+            (mode.resident and not wcn739.resident(info)) or nl80211 or mode.wcn not in tuple(wcn739.STAGES)):
         _fail('invalid WCN739 board mode')
     if type(nl80211) is not bool or (nl80211 and (release != linux739.RELEASE or not mode.desktop or
             mode.resident or not panel_state or kernel_power or haptics)):
@@ -377,7 +385,7 @@ def _expected_config(mode):
             'F2FS_FS': 'y', 'FS_ENCRYPTION': 'y', 'FS_ENCRYPTION_INLINE_CRYPT': 'y',
             'BLK_INLINE_ENCRYPTION': 'y', 'SCSI_UFS_CRYPTO': 'y',
         })
-    if mode.wcn:
+    if mode.wcn_board:
         expected.update({MODULE_CONFIG[name[:-3]]: 'm' for name in wcn739.MODULES})
     return expected
 
@@ -511,26 +519,26 @@ def _check_dtb_nodes(tree, mode):
         if route not in routing:
             _fail(f'DTB node /sound: audio-routing {list(routing)!r} missing {route!r}')
 
-    if mode.release == linux739.LEGACY_RELEASE or mode.wcn:
+    if mode.release == linux739.LEGACY_RELEASE or mode.wcn_board:
         ipa_path = '/soc@0/ipa@1e40000'
-        if mode.ipa_present:
+        if mode.ipa_present or mode.storage_board:
             ipa = _node(tree, ipa_path)
             _require_enabled(ipa, 'IPA')
             _require_compatible(ipa, 'qcom,sdm845-ipa')
             _require_firmware_name(ipa, (_dtb_firmware(IPA),))
         mss_path = '/soc@0/remoteproc@4080000'
-        if mode.check is not None or mode.wifi or mode.wcn:
+        if mode.check is not None or mode.wifi or mode.wcn_board:
             mss = _node(tree, mss_path)
             _require_enabled(mss, 'modem remoteproc')
             _require_compatible(mss, 'qcom,sdm845-mss-pil')
             _require_firmware_name(mss, (_dtb_firmware(BASEBAND[0]),
                                          _dtb_firmware(BASEBAND[1])))
         wifi_path = '/soc@0/wifi@18800000'
-        if mode.wifi or mode.wcn:
+        if mode.wifi or mode.wcn_board:
             wifi = _node(tree, wifi_path)
             _require_enabled(wifi, 'WLAN')
             _require_compatible(wifi, 'qcom,wcn3990-wifi')
-        if mode.wcn:
+        if mode.wcn_board:
             if ipa.strings('qcom,gsi-loader') != ('self',):
                 _fail('IPA requires the host firmware loader')
             if (wifi.strings('qcom,calibration-variant') != ('oneplus_sdm845',) or
@@ -544,7 +552,7 @@ def _check_dtb_nodes(tree, mode):
                 _fail('wrong WCN3990 XO regulator')
     if mode.release == linux739.RELEASE:
         for path, compatible_name in DISABLED_73_NODES:
-            if mode.wcn and compatible_name in ('qcom,sdm845-ipa', 'qcom,sdm845-mss-pil', 'qcom,wcn3990-wifi'):
+            if mode.wcn_board and compatible_name in ('qcom,sdm845-ipa', 'qcom,sdm845-mss-pil', 'qcom,wcn3990-wifi'):
                 continue
             node = _node(tree, path)
             _require_compatible(node, compatible_name)
@@ -781,6 +789,11 @@ def verify(*, release, dtb, image=None, config=None, tree, records=(),
     """Run the shared L1 board check on verified image inputs."""
     mode = mode_for(release, info, ams=ams, panel_state=panel_state,
                     haptics=haptics, kernel_power=kernel_power, nl80211=nl80211)
+    if (release == linux739.RELEASE and not mode.wcn and dtb is not None and
+            sha(dtb) == wcn739.KERNEL['panel_dtb']):
+        if mode.desktop and not (info.get('storage_survey') and info.get('boot_audit')):
+            _fail('WCN739 board without a station or matching storage audit')
+        mode = replace(mode, storage_board=True)
     if image is not None:
         values = parse_config(extract_config(image))
     elif config is not None:

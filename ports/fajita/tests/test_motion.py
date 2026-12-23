@@ -277,7 +277,8 @@ class Motion(unittest.TestCase):
         self.assertEqual((SRC/'replay_grid.h').read_text(), launcher_grid.header())
         self.assertEqual(launcher_grid.tile('CALC'), (69, 692))
         self.assertEqual(launcher_grid.tile('MAPS_APP'), (69, 544))
-        self.assertEqual(launcher_grid.tile('POWER_APP'), (183, 840))
+        self.assertEqual(launcher_grid.tile('ANGRY_BIRDS_APP'), (183, 840))
+        self.assertEqual(launcher_grid.tile('POWER_APP'), (297, 840))
 
     def test_only_the_desktop_shrinks_and_both_shadows_fade_outward(self):
         # Halfway in space. A uniform source maps to a 90% rectangle at
