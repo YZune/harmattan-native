@@ -77,6 +77,14 @@ class IndexTests(unittest.TestCase):
 class PublicSourceTests(unittest.TestCase):
     def setUp(self):
         self.files = dict.fromkeys(tree.LOCKS | {'LICENSE', 'NOTICE', 'README.md', 'README.zh-CN.md'}, b'')
+        self.files['docs/mirrors.json'] = b'{}'
+
+    def test_only_the_shared_mirror_list_belongs_in_the_tree(self):
+        self.assertTrue(tree.allowed('docs/mirrors.json'))
+        self.assertFalse(tree.allowed('downloads/mirrors.json'))
+        self.assertFalse(tree.allowed('docs/local-mirrors.json'))
+        del self.files['docs/mirrors.json']
+        self.assertIn('required source missing: docs/mirrors.json', tree.check(self.files))
 
     def test_translated_shell_commands_keep_interpreter_and_build_flags(self):
         self.files['README.md'] = b'```sh\n# Build\npython3.12 -B build.py --offline\n```'

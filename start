@@ -1,0 +1,62 @@
+#!/bin/sh
+# The only part of the quick start that must work before Python is installed.
+set -eu
+umask 077
+cd "$(dirname "$0")"
+unset PYTHONHOME PYTHONPATH
+export PYTHONDONTWRITEBYTECODE=1 PYTHONNOUSERSITE=1 RUSTUP_AUTO_INSTALL=0
+host=$(uname -s)-$(uname -m)
+case "$host" in
+    Darwin-arm64) PATH="$PATH:/opt/homebrew/bin:/opt/homebrew/sbin" ;;
+    Linux-aarch64|Linux-x86_64) PATH="$PATH:/usr/sbin:/sbin" ;;
+    *) echo 'UNSUPPORTED  Use Apple Silicon or Linux arm64/x86_64. / 请使用 Apple Silicon 或 Linux arm64/x86_64。'; exit 2 ;;
+esac
+export PATH
+for option in "$@"; do
+    if [ "$option" = --china ]; then
+        # Also use the mirror if brew must install Python before the launcher runs.
+        export HOMEBREW_BOTTLE_DOMAIN="${HOMEBREW_BOTTLE_DOMAIN:-https://mirrors.ustc.edu.cn/homebrew-bottles}"
+        export HOMEBREW_API_DOMAIN="${HOMEBREW_API_DOMAIN:-$HOMEBREW_BOTTLE_DOMAIN/api}"
+        export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1
+    fi
+done
+
+launch() {
+    for python in python3.12 python3.13 python3.14 python3; do
+        if command -v "$python" >/dev/null && "$python" -B -c 'import sys; sys.exit(sys.version_info < (3, 12))' 2>/dev/null; then
+            exec "$python" -B -u scripts/start.py "$@"
+        fi
+    done
+}
+launch "$@"
+
+# Bootstrap only for the documented commands, before argparse is available.
+needs_setup() {
+    [ "$#" -gt 1 ] || return 1
+    shift
+    setup=no
+    for option in "$@"; do
+        case "$option" in
+            --setup) setup=yes ;;
+            --fetch-media|--china) ;;
+            *) return 1 ;;
+        esac
+    done
+    [ "$setup" = yes ]
+}
+if needs_setup "$@"; then
+    case "$host:$1" in
+        Darwin-arm64:run|Darwin-arm64:build)
+            command -v brew >/dev/null && brew install python@3.12 || {
+                echo 'NEED_HOST  Install Homebrew and Python 3.12. / 请安装 Homebrew 和 Python 3.12。'; exit 2; } ;;
+        Linux-*:build)
+            if command -v apt-get >/dev/null; then
+                elevate=''
+                if [ "$(id -u)" != 0 ]; then elevate=sudo; fi
+                $elevate apt-get update && $elevate apt-get install -y --no-remove python3 python3-venv
+            fi ;;
+    esac
+    launch "$@"
+fi
+echo 'NEED_HOST  Install Python 3.12+ with venv or use --setup. / 请安装含 venv 的 Python 3.12+ 或使用 --setup。'
+exit 2

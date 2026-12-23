@@ -3,6 +3,15 @@
 [简体中文](AGENTS.zh-CN.md)
 
 - Work from the repository root. Check Git status and diffs first. Keep English and Chinese docs aligned. Preserve [notices](NOTICE) and [input locks](docs/guest-inputs.md).
+
+## First run
+
+- For a requested temporary 6T boot with dependency setup, run `sh start run --setup` once. For a build only, use `sh start build --setup`. Append `--fetch-media` only when the user authorizes downloading both originals they have permission to use. `sh start` only plans.
+- Use upstream by default. For a mainland China connection append `--china`. Respect the user's `HARMATTAN_MIRRORS` and package settings. Use `sh start network --china --direct` to sample access without proxies and `sh start sources --china` for offline filenames and hashes. Omit `--china` elsewhere. Originals go in `downloads/guest-media/` and public archives in `downloads/public/`. Name any missing files and the directory. Keep versions, digest checks and HTTPS intact.
+- Keep the foreground command running. Tell the owner to answer the Mac pairing dialogs privately. Wait on the same process. Only the final `RAM_VERIFIED` confirms a verified phone session. `IMAGE_VERIFIED` confirms a build only. On `DEVICE_STOP`, stop without retrying. For other results, missing tools or media, follow [first run](docs/start.md). Share the short result, never raw logs or identifiers.
+
+## Development
+
 - Before large builds or replay batches, [check available resources](docs/build-from-scratch.md#plan-space-and-memory). Budget for retained images, captures and any VM disk. Reuse verified tools, kernel bundles and base files. On constrained hosts run one build at a time.
 - Use [managed scratch storage](docs/development.md#clean-up-after-debugging) for temporary test disks, throwaway images, exports and one-off caches. Save logs and required evidence outside it. On success, failure or cancellation, stop the foreground jobs, unmount test volumes and run `python3.12 -B scripts/scratch.py check`. Resolve abandoned work before committing or reporting completion. Report cleanup failures and any intentionally retained work trees.
 - Use the [batch storage plan](ports/fajita/gles.md#manage-replay-storage) for grouped runs. Keep device evidence, failure records and the matching image store together. Use `--compare-with` for named RAM and Power reproductions. Check the separate [Mac session registry](ports/fajita/mac/README.md#retained-sessions-and-temporary-files) after companion work.

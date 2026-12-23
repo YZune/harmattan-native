@@ -2,6 +2,8 @@
 
 [English](build-from-scratch.md) · [主机测试](development.zh-CN.md) · [输入清单](guest-inputs.zh-CN.md#核对本地输入) · [排障](faq.zh-CN.md)
 
+要自动搭建环境，可用[首次运行](start.zh-CN.md)中的 `sh start build --setup`。这条命令执行下方离线构建和核验流程，不访问 USB。
+
 这份指南的终点是通过独立校验的 180 秒一加 6T 临时 RAM 镜像。全程保持手机断开。无需固件的测试见[快速入门](../README.zh-CN.md#离线检查源码)。只想构建内核时，完成第 2 步即可。
 
 ## 估算磁盘与内存用量

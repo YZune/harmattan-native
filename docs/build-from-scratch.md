@@ -2,6 +2,8 @@
 
 [简体中文](build-from-scratch.zh-CN.md) · [Host tests](development.md) · [Input inventory](guest-inputs.md#check-local-inputs) · [Troubleshooting](faq.md)
 
+For automatic setup, use [the quick start](start.md). Its `sh start build --setup` command runs the offline build and verification below without accessing USB.
+
 This recipe ends with an independently checked, 180-second RAM image for the OnePlus 6T. Keep the phone disconnected. For tests without firmware, follow the [quick start](../README.md#check-the-source-offline). To build just the kernel, stop after step 2.
 
 ## Plan space and memory

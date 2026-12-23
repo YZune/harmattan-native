@@ -12,7 +12,7 @@ from urllib.parse import unquote, urlsplit
 ROOT = Path(__file__).resolve().parents[1]
 ROOT_DOCS = {'README', 'AGENTS', 'LEGAL', 'STATUS', 'CONTRIBUTING', 'ROADMAP', 'SECURITY',
              'CODE_OF_CONDUCT', 'CHANGELOG'}
-ROOT_FILES = {'.gitignore', '.gitattributes', 'LICENSE', 'NOTICE'} | {
+ROOT_FILES = {'.gitignore', '.gitattributes', 'LICENSE', 'NOTICE', 'start'} | {
     title + suffix for title in ROOT_DOCS for suffix in ('.md', '.zh-CN.md')
 }
 PR_TEMPLATE = '.github/PULL_REQUEST_TEMPLATE.md'
@@ -38,6 +38,7 @@ def allowed(name):
     if any(private(p) for p in Path(name).parts):
         return False
     if name in ROOT_FILES or name in GITHUB_FILES or name in LOCKS or name in (
+            'docs/mirrors.json',
             'ports/fajita/panel-state/Kbuild', 'ports/fajita/scale.comp', 'ports/fajita/card.comp',
             'ports/fajita/kernel739/fajita.config', 'ports/fajita/connectivity.rs',
             'ports/fajita/wcn739/lib.rs', 'ports/fajita/wcn739/connect.rs', 'ports/fajita/wcn739/interface.rs',
@@ -134,7 +135,7 @@ def check(files):
     errors = []
     documents = {}
     examples = {}
-    for required in sorted(LOCKS | {'README.md', 'LICENSE', 'NOTICE'}):
+    for required in sorted(LOCKS | {'README.md', 'LICENSE', 'NOTICE', 'docs/mirrors.json'}):
         if required not in files:
             errors.append(f'required source missing: {required}')
     for name, data in files.items():

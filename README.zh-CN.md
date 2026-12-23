@@ -4,7 +4,19 @@
 
 在**一加 6T（fajita）**上使用诺基亚 N9 原版 MeeGo Harmattan PR1.3 桌面，横滑切换应用列表、多任务和事件视图。Linux 7.3.9 在骁龙 845 上直接执行 32 位 ARM 应用，原版 `mcompositor` 和诺基亚 Swipe 负责手势与窗口过渡。
 
-**开发者预览。** 仓库提供移植源码、构建工具和测试。构建桌面需自备 [N9 固件和 SDK](docs/guest-inputs.zh-CN.md)。通话、相机拍摄和系统休眠尚未适配。视频展示较早的构建，各版本的实测范围见[验证记录](STATUS.zh-CN.md)。
+**开发者预览。** 通话、相机拍摄和系统休眠尚未适配。视频展示较早的构建，各版本的实测范围见[验证记录](STATUS.zh-CN.md)。
+
+## 让 Agent 在一加 6T 上跑起来
+
+准备一台 Apple Silicon Mac 和一部已解锁、有恢复手段的一加 6T 测试机。临时启动可能影响引导元数据。确认你有权使用 [N9 固件和 Qt SDK](docs/guest-inputs.zh-CN.md) 后，在本仓库打开能执行终端命令的 Agent，发这一句就行。
+
+> 请执行 `sh start run --setup --fetch-media`，安装依赖、下载我有权使用的原始介质，在我的一加 6T 上临时运行 Harmattan，等手机返回并核验后告诉我结果。
+
+默认从上游下载，也可以[配置自己的镜像](docs/start.zh-CN.md#选择下载来源)。**在中国大陆**，可把命令换成 `sh start run --setup --china --fetch-media`。可先让 Agent 用 `sh start network --china --direct` [检查哪些站点能直连](docs/start.zh-CN.md#中国大陆网络和离线文件)。已有的两份原始介质请放在 `downloads/guest-media/`。
+
+首次配对由你在 Mac 弹窗中确认。序列号只填在本机。桌面从内存运行 180 秒，关闭基带和 Wi-Fi，不刷机。保持 USB 连接，直到手机回到 fastboot。已有原始介质可省略 `--fetch-media`。详见[首次运行、主机要求和故障处理](docs/start.zh-CN.md)。
+
+没有手机也可在 Mac 或 Linux 上让 Agent 执行 `sh start build --setup`，用本地介质构建并验证镜像。没有介质可先做[离线检查](#离线检查源码)。
 
 | 想做什么 | 从这里开始 |
 | --- | --- |

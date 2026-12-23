@@ -80,7 +80,9 @@ def tools(args, env, rows):
     for row in rows:
         # Extract only after checking the whole immutable upstream archive.
         path = out/'archives'/Path(row.target).name
+        print('Preparing / 准备工具', path.name, flush=True)
         dep.acquire(row, path, args.cache, args.fetch, env)
+        print('Extracting / 解压', path.name, flush=True)
         with tarfile.open(path, 'r:*') as archive:
             members = llvm_members(archive) if row.origin.startswith('llvm/') else None
             archive.extractall(out, members=members, filter='data')

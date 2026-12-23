@@ -2,11 +2,15 @@
 """List or prepare the pinned public inputs for one 6T build. Network access is opt-in."""
 import argparse
 from dataclasses import dataclass
+from functools import cache
 import hashlib
+from http.client import HTTPException
+import json
 import os
 from pathlib import Path
 import re
 import shutil
+import time
 from urllib.parse import urlsplit
 import urllib.request
 
@@ -40,6 +44,42 @@ HOSTS = {
     'xorg': 'https://xorg.freedesktop.org/archive/individual/',
     'debian': 'https://archive.debian.org/debian/pool/main/',
 }
+CHINA = Path(__file__).resolve().parents[1]/'docs/mirrors.json'
+
+
+@cache
+def read_mirrors(path):
+    """Only locations are configurable. Identity, size and digest come from the locks."""
+    try:
+        config = json.loads(path.read_bytes())
+        if not isinstance(config, dict) or config.keys() - (HOSTS.keys() | {'firmware', 'sdk'}):
+            raise ValueError
+        for urls in config.values():
+            if not isinstance(urls, list):
+                raise ValueError
+            for url in urls:
+                if not isinstance(url, str) or not url.isascii() or not url.isprintable():
+                    raise ValueError
+                parts = urlsplit(url)
+                if (not url.startswith('https://') or not parts.hostname or parts.username is not None
+                        or parts.port == 0 or '{' in parts.netloc
+                        or any(c in url for c in ' ?#\\')
+                        or re.search('[{}]', url.replace('{file}', '').replace('{path}', ''))):
+                    raise ValueError
+        return config
+    except (OSError, ValueError):
+        raise ValueError('Check HTTPS mirror settings / 请检查 HTTPS 镜像配置 (HARMATTAN_MIRRORS)') from None
+
+
+def mirrors(environ):
+    defaults = read_mirrors(CHINA) if environ.get('HARMATTAN_CHINA') == '1' else {}
+    path = environ.get('HARMATTAN_MIRRORS')
+    return defaults | read_mirrors(Path(path).expanduser()) if path else defaults
+
+
+def candidates(config, kind, filename, path, upstream):
+    urls = [url.replace('{file}', filename).replace('{path}', path) for url in config.get(kind, ())]
+    return tuple(dict.fromkeys([*urls, upstream]))
 
 
 @dataclass(frozen=True)
@@ -60,9 +100,22 @@ class Source:
         require(kind in HOSTS and tail, 'unknown public origin')
         return HOSTS[kind] + tail
 
+    def urls(self, config):
+        kind, _, tail = self.origin.partition('/')
+        return candidates(config, kind, self.filename, tail, self.url)
+
+    @property
+    def filename(self):
+        # The codeload URL ends in a tag rather than a filename.
+        return Path(self.target if self.origin.startswith('glslang/') else self.origin).name
+
     def local(self, environ):
         folder = environ.get(self.variable)
         if not folder:
+            if environ.get('HARMATTAN_PUBLIC'):
+                path = Path(environ['HARMATTAN_PUBLIC'])/self.filename
+                if path.is_file():
+                    return path
             return None
         # Preserve the existing mirror, original filename, cache-name priority.
         name = self.target.split('/', 1)[1]
@@ -118,22 +171,41 @@ def plan(profile):
 class SecureRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         require(urlsplit(newurl).scheme == 'https', 'refusing a non-HTTPS redirect')
-        return super().redirect_request(req, fp, code, msg, headers, newurl)
+        redirected = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if redirected and req.get_method() == 'HEAD':
+            redirected.method = 'HEAD'
+        return redirected
 
 
 def download(url):
     return urllib.request.build_opener(SecureRedirect).open(url, timeout=90)
 
 
-def verified_copy(stream, dst, digest, label, limit):
+def open_source(urls, filename):
+    for url in urls[:-1]:
+        try:
+            return download(url)
+        except (OSError, HTTPException):
+            print('Trying next source / 尝试下一个来源', filename, flush=True)
+    # Never retry a bad digest or replace a local copy.
+    return download(urls[-1])
+
+
+def verified_copy(stream, dst, digest, label, limit, *, downloading=False):
     h = hashlib.sha256()
     total = 0
+    # Small network reads keep slow transfers visible. Only the public input
+    # label and byte count are safe to show, never a redirect URL or local path.
+    last = time.monotonic() if downloading else None
     with dst.open('xb') as out:
-        while data := stream.read(1024*1024):
+        while data := stream.read(128*1024 if downloading else 1024*1024):
             total += len(data)
             require(total <= limit, 'oversized '+label)
             h.update(data)
             out.write(data)
+            if last is not None and time.monotonic()-last >= 20:
+                print('Downloading / 下载中', label, total//1024, 'KiB', flush=True)
+                last = time.monotonic()
     require(total and h.hexdigest() == digest, 'wrong SHA-256 for '+label)
 
 
@@ -149,12 +221,12 @@ def acquire(row, target, cache, fetch, environ):
     target.parent.mkdir(parents=True, exist_ok=True)
     limit = (64 if row.target.endswith('.apk') else 3072 if row.origin.startswith('llvm/') else 512) * 1024**2
     try:
-        with local.open('rb') if local else download(row.url) as stream:
-            verified_copy(stream, target, row.digest, label, limit)
-    except OSError as exc:
+        with local.open('rb') if local else open_source(row.urls(mirrors(environ)), row.filename) as stream:
+            verified_copy(stream, target, row.digest, label, limit, downloading=local is None)
+    except (OSError, HTTPException) as exc:
         status = getattr(exc, 'code', None)
         raise ValueError(f'cannot read {label}'+(f' (HTTP {status})' if status else '')+
-                         f', supply the locked file in {row.variable}') from None
+                         f', supply {row.filename} in {row.variable}') from None
     if saved and local != saved:
         remember(target, cache, row.digest, label)
 
@@ -221,7 +293,9 @@ def prepare(rows, out, cache, *, fetch=False, environ=None):
         root = tmp/'inputs'
         root.mkdir(mode=0o700)
         pixman = tmp/PIXMAN
-        for row in rows:
+        for index, row in enumerate(rows, 1):
+            if fetch and index % 20 == 0:
+                print('Preparing / 准备输入', index, 'of', len(rows), flush=True)
             if row.target == 'xorg/'+PIXMAN:
                 if not all(header_source(n, local, cache) for n in ('pixman.h', 'pixman-version.h')):
                     acquire(row, pixman, cache, fetch, environ)

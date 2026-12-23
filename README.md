@@ -4,7 +4,19 @@
 
 Swipe between Home, running apps and events on a **OnePlus 6T (fajita)** using the Nokia N9's original MeeGo Harmattan PR1.3 desktop. Linux 7.3.9 runs the 32-bit ARM applications directly on the Snapdragon 845. The original `mcompositor` and Nokia Swipe handle gestures and transitions.
 
-**Developer preview.** This repository provides the port, build tools and tests. Bring your own [N9 firmware and SDK](docs/guest-inputs.md) for desktop builds. Calls, camera capture and system suspend remain unavailable. The video shows an earlier build. See the [test record](STATUS.md) for the scope of each result.
+**Developer preview.** Calls, camera capture and system suspend remain unavailable. The video shows an earlier build. See the [test record](STATUS.md) for the scope of each result.
+
+## Ask an agent to run it on a OnePlus 6T
+
+Use an Apple Silicon Mac and an unlocked OnePlus 6T test phone you can recover. A temporary boot can affect boot metadata. If you have permission to use the [N9 firmware and Qt SDK](docs/guest-inputs.md), open this repository in an agent with terminal access and send this sentence.
+
+> Run `sh start run --setup --fetch-media` to install dependencies, download the originals I have permission to use, boot Harmattan temporarily on my OnePlus 6T and tell me the result after verifying its return.
+
+Downloads use upstream by default. You can also [configure your own mirrors](docs/start.md#choose-download-sources). **In mainland China**, use `sh start run --setup --china --fetch-media` in the prompt. An agent can run `sh start network --china --direct` to [check direct access](docs/start.md#mainland-china-and-local-files) first. Place existing copies of both originals in `downloads/guest-media/`.
+
+Confirm the first pairing in the Mac dialogs. Enter the serial only there. The desktop runs from RAM for 180 seconds with the modem and Wi-Fi off. It does not flash the phone. Keep USB connected until fastboot returns. Omit `--fetch-media` if you have the originals locally. See [first run, host requirements and troubleshooting](docs/start.md).
+
+Without a phone, ask the agent to run `sh start build --setup` on Mac or Linux to build and verify an image from local originals. Without media, try the [offline checks](#check-the-source-offline).
 
 | I want to… | Start here |
 | --- | --- |

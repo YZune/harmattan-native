@@ -3,6 +3,15 @@
 [English](AGENTS.md)
 
 - 在仓库根目录工作，先检查 Git 状态和差异。中英文文档保持同步，保留[来源声明](NOTICE)和[输入锁](docs/guest-inputs.zh-CN.md)。
+
+## 首次运行
+
+- 用户要求装好依赖并在一加 6T 上临时运行时，执行一次 `sh start run --setup`。仅构建用 `sh start build --setup`。只有用户授权下载其有权使用的两份原始介质时，才追加 `--fetch-media`。单独执行 `sh start` 只做规划。
+- 默认用原站。用户使用中国大陆网络时追加 `--china`。保留用户的 `HARMATTAN_MIRRORS` 和包管理器配置。用 `sh start network --china --direct` 抽测无代理连接，用 `sh start sources --china` 离线列出文件名和摘要。其他地区省略 `--china`。原始介质放在 `downloads/guest-media/`，公开构建文件放在 `downloads/public/`。缺文件就给出具体文件名和目录。保留版本、校验和 HTTPS。
+- 保持命令在前台运行，提醒机主私下操作 Mac 配对弹窗。持续等待同一进程。只有最终的 `RAM_VERIFIED` 代表真机会话通过核验。`IMAGE_VERIFIED` 仅代表构建通过。遇到 `DEVICE_STOP` 立即停止，禁止重试。其他结果、缺少工具或介质见[首次运行](docs/start.zh-CN.md)。只报告简短结果，保密原始日志和标识。
+
+## 开发
+
 - 大型构建或批量回放前[检查可用资源](docs/build-from-scratch.zh-CN.md#估算磁盘与内存用量)，为需保留的镜像、采集记录和可能用到的虚拟机磁盘预留空间。复用已核验的工具、内核包和基础文件。资源紧张时一次只运行一个构建。
 - 成组运行使用[批次空间规划](ports/fajita/gles.zh-CN.md#管理批量回放空间)。将真机证据、失败记录和对应镜像库一起保留。复现具名 RAM 回放和 Power 使用 `--compare-with`。调试助手后检查独立的 [Mac 会话登记](ports/fajita/mac/README.zh-CN.md#会话留档与临时文件)。
 - 临时测试盘、一次性镜像、源码导出和单次缓存使用[受管临时目录](docs/development.zh-CN.md#调试结束后清理)，日志和需留存的证据放在目录外。调试成功、失败或取消后都要结束前台任务、卸载测试卷，执行 `python3.12 -B scripts/scratch.py check`。提交或宣布完成前处理遗留文件。清理失败或有意保留编译目录时要说明。

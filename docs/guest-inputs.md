@@ -4,6 +4,8 @@
 
 Use your own authorized copies. The names below identify exact versions. Place them under `downloads/guest-media/` for the examples in the port guide.
 
+With explicit authorization, the [quick start](start.md) can fetch missing originals using `--fetch-media`. Run `sh start sources` to see the selected HTTPS sources, including any [configured mirrors](start.md#choose-download-sources). Neither `--setup` alone nor the preparer's `--fetch` below downloads original media. Every source must match the same size and SHA-256. A failed check stops the run and leaves existing files untouched.
+
 | Input | Bytes | Use |
 | --- | ---: | --- |
 | `DFL61_HARMATTAN_40.2012.21-3_PR_LEGACY_001-OEM1-958_ARM.bin` | 1248135798 | N9 PR1.3 retail filesystem |
