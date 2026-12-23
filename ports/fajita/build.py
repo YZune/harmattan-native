@@ -180,6 +180,13 @@ def mode_init_flags(release, compositor, data_check, storage=None):
 
 def create(args):
     os.umask(0o077)
+    if getattr(args, 'replay_739', None) or getattr(args, 'power_check', False):
+        import acceptance
+        return acceptance.build_replay(args, assemble)
+    assemble(args)
+
+
+def assemble(args):
     lock = json.loads((SRC/'inputs.json').read_text())
     release = linux739.configure(args, lock)
     bundle = args.linux_739
@@ -707,6 +714,8 @@ def main(argv=None):
     parser.add_argument('--rootfs', type=Path, required=True, help='original PR1.3 ext4')
     parser.add_argument('--packages', type=Path, required=True, help='directory matching inputs.json')
     parser.add_argument('--out', type=Path, required=True, help='new private directory')
+    parser.add_argument('--compare-with', type=Path, metavar='RUN',
+                        help='cold rebuild one named RAM replay or Power rehearsal and retain comparison evidence')
     parser.add_argument('--build-cache', type=Path, metavar='DIR',
                         help='private incremental cache for paired offline --parallel-xz builds')
     parser.add_argument('--parallel-xz', action='store_true',
@@ -819,6 +828,8 @@ def main(argv=None):
     parser.add_argument('--touch-context', type=Path, metavar='SDK_SYSROOT',
                         help='Harmattan SDK headers for the display driver and Qt clients')
     args = parser.parse_args(argv)
+    if args.compare_with and not (args.replay_739 or args.power_check):
+        parser.error('--compare-with requires --replay-739 or --power-check')
     try:
         linux739.desktop_defaults(args)
         linux739.resolve(args)

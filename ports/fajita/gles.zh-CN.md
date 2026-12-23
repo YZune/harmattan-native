@@ -166,6 +166,22 @@ AppGL 会注入工作进程故障，Feedback 需要额外硬件输入，密度�
 
 两组合计采集 32 张画面。原先的 51 个观察点均能匹配到对应的前台程序和锁屏状态。合并后复用了 20 个重复的开场观察点和一次计算器初始画面，增加两次回到桌面的确认。同步、分享、传输及计算器首次打开、恢复和再次唤起时，状态栏以下的画面均与单项逐像素一致。测试还会对照[单项脚本](probe_steps.h)核对操作顺序、触点坐标和相对时间。
 
+## 管理批量回放空间
+
+用 [acceptance.py](acceptance.py) 管理前台批次。将 `BATCH` 设为全新的私有目录，`DRIVER` 指向本地脚本。两条命令都会按一次只构建一份镜像，检查整批运行所需空间。完整计划包括连续四轮 Desktop 和独立 Power 演练。小范围验证可选 `quick`、`graphics` 或 `power`。额外保留的轮次用 `--extra N` 计入预算。
+
+```sh
+python3.12 -B "$P/acceptance.py" plan --stage full --out "$BATCH"
+python3.12 -B "$P/acceptance.py" run --stage full --out "$BATCH" -- sh -e "$DRIVER"
+python3.12 -B scripts/scratch.py check
+```
+
+管理器只执行一次脚本。脚本读取 `$HARMATTAN_BATCH/plan.json`，把每份新建的 `RUN`、配对配置和日志放在 `$HARMATTAN_BATCH` 下。使用缓存分块压缩的具名回放传入 `--build-cache "$HARMATTAN_CACHE"`。一次性文件放入 `$HARMATTAN_SCRATCH`。发生失败或手机状态异常时停止。管理器本身不会请求或重试启动。缺少 `exit.json` 表示批次未完整结束。脚本退出码不能单独证明验收通过。
+
+启动器在占用票据前检查空间，发送后清理带时间戳的传输副本。批次结束时清理临时缓存和临时文件，失败时同样清理。强制终止后由下一次受管命令回收遗留文件。每轮都要保留回执和对应负载，包括失败记录。遵循[收尾规则](../../docs/development.zh-CN.md#调试结束后清理)。
+
+离线比对具名回放或 Power 时，重复原构建命令，增加 `--compare-with "$RUN"`，将 `--out` 改为**全新**的比对记录目录。省略 `--run-id`。保持原有缓存选项，缓存模式会改变 XZ 分块，比对时会使用独立空缓存。两份构建都必须通过原始文件系统和着色器检查。镜像、负载和清单全部一致时只留下摘要记录。比对不一致或中途停止时，检查 `unmatched/`。不要用比对副本再次启动。
+
 ## 构建一份 7.3.9 RAM 镜像
 
 使用 [7.3.9 构建说明](linux739.zh-CN.md#离线复现)中已核验的内核包和私有输入。每轮将 `RUN` 设为新目录，私有缓存放在独立目录。构建按 `--linux-739 DIR`、`HARMATTAN_LINUX_739`、`PACKAGES/linux-739` 的顺序选择默认的 7.3.9 内核包，下例显式指定。按场景构建会使用原版中文桌面、150 秒会话和并行 XZ，并拒绝冲突的回放参数。以下以 AppGL 专项为例。运行合并专项时，将下文的 `CASE=appgl` 改为对应场景名，例如 `CASE=navigation_comms` 可依次检查地图、驾驶、电话和邮件。

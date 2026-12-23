@@ -455,6 +455,18 @@ class Pairing(unittest.TestCase):
                     pb.receiver.listen(meta, build if build == scratch else out)
             command.assert_not_called()
 
+    def test_low_space_does_not_consume_a_one_use_replay(self):
+        meta, profile = self.ram_replay()
+        phone = pb.PairedPhone(profile, Path(sys.executable))
+        with evidence_directory() as tmp, patch.object(phone, '_command') as command, \
+                patch('shutil.disk_usage') as disk:
+            build = Path(tmp)
+            disk.return_value.free = (1 << 30) + (128 << 20)
+            with self.assertRaisesRegex(ValueError, 'low space'):
+                phone.boot_once(build, meta, panel_out=build/'status', host_mode='ui-check')
+            self.assertFalse(list(build.iterdir()))
+            command.assert_not_called()
+
     def test_boot_command_is_scoped_and_one_shot(self):
         meta, profile = self.current_panel()
         phone = pb.PairedPhone(profile,Path(sys.executable))

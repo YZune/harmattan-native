@@ -7,10 +7,10 @@ import argparse
 import fcntl
 import os
 from pathlib import Path
-import tempfile
 import time
 
 import commission
+import host_resources
 import host_work
 from commission import read_json, record
 from image import file_sha, require, sha
@@ -87,8 +87,8 @@ def dispatch(phone, serial, phase, candidate, data, meta):
     phone.sent = True
     if phase == 'trial':
         # Never stamp, alter or flash this standalone image.
-        with tempfile.TemporaryDirectory(dir=candidate) as folder:
-            image = Path(folder)/'trial.img'
+        with host_work.session(candidate) as folder:
+            image = folder/'trial.img'
             image.write_bytes(data)
             require(file_sha(image) == meta['sha256'], 'trial changed')
             response = phone._command('-s', serial, 'boot', str(image), timeout=35)
@@ -176,6 +176,8 @@ def previous(history, phase, profile, plan, meta):
 def run(paths, source, plan, history, phase, fastboot):
     import verify
     host_work.durable(history, paths.candidate)
+    host_work.check(clean=True)
+    host_resources.check_space(paths.candidate, 0.125, history, 0.125)
     meta = verify.check_build(paths.candidate, check_shader=True)
     paired_boot.require_release(meta, 'desktop trial')
     data = check_payload(paths.candidate, plan, meta)

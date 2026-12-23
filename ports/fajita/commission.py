@@ -15,6 +15,7 @@ import struct
 
 from image import require, sha, file_sha
 import host_work
+import host_resources
 import linux739
 import rescue
 import rom
@@ -365,6 +366,8 @@ def perform(paths, source_profile, plan, folder, build, fastboot):
     import paired_boot
     import verify
     host_work.durable(build, folder, *vars(paths).values())
+    host_work.check(clean=True)
+    host_resources.check_space(build, 0.125, folder, 0.125)
     build = build.resolve(strict=True)
     meta = verify.check_build(build, check_shader=True)
     tool = meta['maintenance']

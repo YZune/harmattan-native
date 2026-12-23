@@ -1,0 +1,135 @@
+#!/usr/bin/env python3
+"""Plan storage for 7.3.9 replays or supervise one foreground batch driver."""
+import argparse
+from contextlib import ExitStack
+import json
+import os
+from pathlib import Path
+import sys
+
+import host_resources
+import host_work
+from image import file_sha, require
+
+
+def plan(stage, extra=0):
+    from check_gles import replay_cases
+    require(extra >= 0, 'extra replay count must be nonnegative')
+    cases = () if stage == 'power' else replay_cases(stage)
+    if stage in ('power', 'full'):
+        cases += ('power',)
+    # No assumed sharing. Allow a 64 MiB boot image, a 128 MiB payload
+    # and 128 MiB of capture/review data per retained run, plus one build.
+    runs = [f'{i:02}-{name}' for i, name in enumerate(cases, 1)]
+    return dict(runs=runs, extra=extra, retained_mib=320*(len(runs)+extra),
+                work_mib=512, cache_mib=0 if stage == 'power' and not extra else 1024,
+                reserve_mib=1024*host_resources.RESERVE)
+
+
+def record(path, fields):
+    with path.open('x', encoding='utf-8') as out:
+        json.dump(fields, out, sort_keys=True, indent=2)
+        out.write('\n')
+        out.flush()
+        os.fsync(out.fileno())
+
+
+def batch(out, budget, command):
+    host_work.durable(out)
+    host_work.check(clean=True)
+    host_resources.check_space(out, sum(budget[k] for k in ('retained_mib', 'work_mib', 'cache_mib'))/1024)
+    out.mkdir(mode=0o700, parents=True)
+    out = out.resolve()
+    record(out/'plan.json', budget)
+    with host_work.session(out, 'batch') as work:
+        env = os.environ | host_work.environment(work)
+        env.update(HARMATTAN_BATCH=str(out), HARMATTAN_CACHE=str(work/'cache'))
+        status = host_work.execute(command, env=env)
+    # A missing exit record means interrupted or incomplete. Never infer a
+    # device pass from the supervisor or resume a previous batch.
+    record(out/'exit.json', dict(driver_status=status))
+    return status
+
+
+def digests(folder, names):
+    result = {}
+    for name in names:
+        path = folder/name
+        require(not path.is_symlink() and path.is_file(), 'missing or linked '+name)
+        result[name] = file_sha(path)
+    return result
+
+
+def build_replay(args, assemble):
+    """Stage new RAM/Power outputs. Only exact offline copies are disposable."""
+    import verify
+    ref = args.compare_with
+    out = args.out
+    names = ('boot.img', 'system_b.img' if args.power_check else 'hardware.gz', 'manifest.json')
+    if ref:
+        host_work.durable(ref, out)
+        require(not args.run_id, 'comparison uses the original run ID')
+        meta, _, _ = verify.check_retail_build(ref, args.rootfs, check_shader=True)
+        require(meta.get('usb_id') == args.panel_usb and bool(meta.get('power_check')) == args.power_check,
+                'wrong paired reference')
+        before = digests(ref, names)
+        args.run_id = meta['run_id']
+    if args.build_cache:
+        cache = args.build_cache.resolve()
+        require(not args.power_check and not cache.is_relative_to(out.resolve())
+                and not out.resolve().is_relative_to(cache), 'need a separate RAM replay cache')
+    host_resources.check_space(out, 0.5, args.build_cache, 1)
+    out.mkdir(mode=0o700, parents=True)
+    if ref:
+        record(out/'reference.json', before)
+    with ExitStack() as stack:
+        work = stack.enter_context(host_work.session(out, 'comparison' if ref else 'image'))
+        staged = work/'image'
+        build = argparse.Namespace(**(vars(args) | dict(out=staged)))
+        if ref and args.build_cache:
+            # Cached XZ uses different block boundaries. Reproduce that recipe
+            # without trusting or modifying any existing compiled object.
+            args.build_cache.mkdir(mode=0o700, parents=True, exist_ok=True)
+            build.build_cache = stack.enter_context(host_work.session(args.build_cache))
+        assemble(build)
+        if ref:
+            after = digests(staged, names)
+            record(out/'rebuild.json', after)
+            verify.check_retail_build(staged, args.rootfs, check_shader=True)
+            require(before == after == digests(ref, names), 'changed rebuild or reference, inspect unmatched/')
+            record(out/'matched.json', after)
+            for name in names:
+                (staged/name).unlink()
+            staged.rmdir()
+            print('Verified identical offline rebuild')
+        else:
+            # Publish the manifest last. No incomplete set is launchable.
+            for name in names:
+                os.link(staged/name, out/name, follow_symlinks=False)
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('action', choices=('plan', 'run'))
+    parser.add_argument('--stage', choices=('quick', 'graphics', 'full', 'power'), default='full')
+    parser.add_argument('--extra', type=int, default=0, help='additional retained targeted runs')
+    parser.add_argument('--out', type=Path, required=True, help='new private directory for all retained runs')
+    args_list = list(sys.argv[1:] if argv is None else argv)
+    split = args_list.index('--') if '--' in args_list else len(args_list)
+    args = parser.parse_args(args_list[:split])
+    command = args_list[split+1:]
+    if bool(command) != (args.action == 'run'):
+        parser.error('only run takes a foreground driver after --')
+    budget = plan(args.stage, args.extra)
+    print(json.dumps(budget, indent=2), flush=True)
+    if command:
+        return batch(args.out, budget, command)
+    host_resources.check_space(args.out, (budget['retained_mib']+budget['work_mib']+budget['cache_mib'])/1024)
+
+
+if __name__ == '__main__':
+    os.umask(0o077)
+    try:
+        sys.exit(main())
+    except (ValueError, OSError) as exc:
+        sys.exit(str(exc))

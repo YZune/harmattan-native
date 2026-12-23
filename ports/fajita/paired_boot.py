@@ -12,11 +12,11 @@ import os
 from pathlib import Path
 import re
 import subprocess
-import tempfile
 import time
 
 import clock_image
 import hardware
+import host_resources
 import host_work
 import layout
 import linux739
@@ -175,6 +175,8 @@ class PairedPhone:
             receipt = build/(host_mode+'-requested')
             require(not receipt.exists(), 'this one-use image has already been requested')
         host_work.durable(build, build/'boot.img', panel_out, receipt, driver_receipt, scan_receipt, connection_receipt)
+        host_work.check(clean=True)
+        host_resources.check_space(build, 0.125, panel_out, 0.25)
         # Finder can open a second terminal while a run is in flight. Keep
         # an advisory lock on the pinned base, including the USB return wait.
         with (build/'boot.img').open('rb') as base:
@@ -235,8 +237,8 @@ class PairedPhone:
         duration = 360 if service else 1800 if copying else extra['seconds'] if extra else 120
         serial, before = self.check()
         print('Matched A/B state, mV', before['battery-voltage'], flush=True)
-        with tempfile.TemporaryDirectory(dir=build) as tmp:
-            path = Path(tmp)/'one-use.img'
+        with host_work.session(build) as tmp:
+            path = tmp/'one-use.img'
             # check_target has bound the manifest digest to this phone.
             # prepare rechecks the actual base and the exact transfer copy.
             utc, fingerprint = clock_image.prepare(build, meta, path)

@@ -166,6 +166,22 @@ The first two groups were measured at `e4d23c8` against individual runs at `d6d1
 
 The two groups captured 32 images. All 51 original observations mapped to the expected foreground client and lock state. The groups shared 20 repeated startup observations and one Calculator launch image, and added two Home confirmations. Sync, Share, Transfer and all three Calculator states matched the individual captures pixel for pixel below the status bar. Tests compare the input sequence, coordinates and relative timing against the [individual scripts](probe_steps.h).
 
+## Manage replay storage
+
+Use [acceptance.py](acceptance.py) for a foreground batch. Set `BATCH` to a new private directory and `DRIVER` to your local script. Both commands check space for every planned run, one build at a time. The full plan includes the four consecutive Desktop boots and separate Power rehearsal. Choose `quick`, `graphics` or `power` for a smaller scope. Include extra retained runs with `--extra N`.
+
+```sh
+python3.12 -B "$P/acceptance.py" plan --stage full --out "$BATCH"
+python3.12 -B "$P/acceptance.py" run --stage full --out "$BATCH" -- sh -e "$DRIVER"
+python3.12 -B scripts/scratch.py check
+```
+
+The driver runs once. Read `$HARMATTAN_BATCH/plan.json`, put each new `RUN`, profile and log under `$HARMATTAN_BATCH`, and pass `--build-cache "$HARMATTAN_CACHE"` to named replays that use cached XZ. Put disposable files in `$HARMATTAN_SCRATCH`. Stop on any failure or unexpected phone state. The supervisor never requests or retries a boot. A missing `exit.json` means an incomplete batch. Its driver status alone cannot certify acceptance.
+
+The launcher checks space before taking a ticket and removes its stamped transfer copy after dispatch. Batch exit removes the temporary cache and scratch files even on failure. After a hard kill, the next managed command recovers abandoned work. Keep every run with its receipts and payload, including failed runs. Follow the [cleanup rules](../../docs/development.md#clean-up-after-debugging).
+
+To compare a named replay or Power offline, repeat the build command with `--compare-with "$RUN"` and a **new** `--out` for the comparison records. Omit `--run-id`. Match the original cache option exactly. Cached XZ has different block boundaries and comparison uses an empty private cache. Both builds must pass the original filesystem and shader checks. Matching images, payloads and manifests leave digest records only. Examine `unmatched/` for differences or interrupted comparisons. Never use a comparison copy for another boot.
+
 ## Build one 7.3.9 RAM image
 
 Use the verified bundle and private inputs from the [7.3.9 build](linux739.md#reproduce-offline). Set `RUN` to a new directory for each run. Keep the private cache separate. The build selects the default 7.3.9 bundle in order from `--linux-739 DIR`, `HARMATTAN_LINUX_739` and `PACKAGES/linux-739`. The example passes it explicitly. The case selector selects the original Chinese desktop, a 150-second session and parallel XZ, and rejects conflicting replay modes. To run a group, replace `CASE=appgl` below with its case name, for example `CASE=navigation_comms` for Maps, Drive, Phone and Mail.

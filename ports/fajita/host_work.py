@@ -29,6 +29,9 @@ SHADERS = 'glslang-11.0.0'
 # even if compilation stops partway through, including during crash recovery.
 SAVE = {
     'debug': (),
+    'batch': (),
+    'image': (),
+    'comparison': (('image', 'unmatched'),),
     'tools': tuple((name, name) for name in (
         'llvm', MAKE+'/make', MAKE+'/COPYING', MAKE+'/config.log', SHADERS+'/LICENSE.txt',
         'glslang-build/StandAlone/glslangValidator', 'glslang-build/.ninja_log',
@@ -126,7 +129,7 @@ def running(group):
     return False
 
 
-def check_disposable(work):
+def check_disposable(work, kind):
     # Do not descend into a developer's mounted test disk. Linux bind mounts
     # can share their parent's device number, so check mountinfo as well.
     if sys.platform == 'linux':
@@ -142,6 +145,10 @@ def check_disposable(work):
             raise ValueError('unmount the test volume before cleaning scratch storage')
         for filename in files:
             name = filename.casefold()
+            # The Power rehearsal generates a new USB envelope here. A real
+            # partition backup can never target this private staging path.
+            if kind in ('image', 'comparison') and Path(root) == work/'image' and filename == 'system_b.img':
+                continue
             if name in EVIDENCE or name in PROTECTED or name.endswith('-requested'):
                 raise ValueError(f'protected material in {work.name}, move the complete run to durable '
                                  'storage and verify it before retrying cleanup')
@@ -157,7 +164,7 @@ def finish(work, record, kind, identity):
                 raise ValueError('scratch command still has running processes')
         elif other.is_relative_to(work):
             raise ValueError('nested scratch directory still in use or awaiting cleanup')
-    check_disposable(work)
+    check_disposable(work, kind)
     save(work, kind)
     shutil.rmtree(work)
     record.unlink()

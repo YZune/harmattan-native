@@ -14,6 +14,7 @@ PORT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PORT))
 import companion_link as link
 import hardware
+import host_work
 import paired_boot
 import retail_ui
 import verify
@@ -172,6 +173,8 @@ if __name__ == '__main__':
         try:
             require(len(sys.argv) == 3 and sys.argv[2] in ('check', 'boot', 'attach'), 'choose check, boot or attach')
             config = json.loads(Path(sys.argv[1]).read_bytes())
+            # A signed application bundle is never a writable checkout.
+            host_work.REGISTRY = Path(config['sessions']).resolve()/'.harmattan-tmp'
             if sys.argv[2] == 'attach':
                 attach(config)
             else:
