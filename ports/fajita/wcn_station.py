@@ -28,6 +28,15 @@ PINS = {
 }
 
 
+MCE_SUBSCRIBER = 'usr/lib/contextkit/subscriber-plugins/mce-1.so'
+MCE_ORIGINAL = 'lib/mce-1.so'
+MCE_CONTEXT = {
+    'usr/share/contextkit/providers/mce.context':
+        '5a3dee3dc583fc814899400daac3b8779b636a84ff8c5309adb3f465e8e323f2',
+    MCE_SUBSCRIBER:
+        'e286c8c833bb8c6d2f46e2e4290cabc70202a3f9fadee6666fbdd1374f47f395',
+}
+
 WEB_PLUGINS = {
     'usr/lib/qt4/plugins/bearer/libqicdbearer.so':
         '3138af0dad3d1e57d26b2f9670c0826f9ce9fe02fad60234687d5283e884ceea',
@@ -37,8 +46,12 @@ DNS_SOURCE = '/lib/libnss_dns-2.10.1.so'
 DNS_DIGEST = '027cebc1722b383415caae41ddb19bcdbed68a1477851071fc5f339d01ce9069'
 
 
-def select(retail, *, web=False):
+def select(retail, *, web=False, settings=False):
     connectivity.select(retail)
+    if settings:
+        for name in MCE_CONTEXT:
+            module = name == MCE_SUBSCRIBER
+            retail.include('/'+name, MCE_ORIGINAL if module else name, executable=module)
     if web:
         retail.include(DNS_SOURCE, DNS, executable=True)
         for name in WEB_PLUGINS:
@@ -80,6 +93,29 @@ def verify(tree, meta, enabled):
     require((CLIENT in tree.rows) == enabled and (HOOK in tree.rows) == enabled and (RADIOS in tree.rows) == enabled,
             'wrong WLAN radio or lease setup')
     info = meta.get('hardware') or {}
+    settings = info.get('wcn_settings', False)
+    for name, digest in MCE_CONTEXT.items():
+        module = name == MCE_SUBSCRIBER
+        path = MCE_ORIGINAL if module else name
+        require((path in tree.rows) == settings and (not settings or
+                (meta['sources'].get(path) == dict(source='/'+name, sha256=digest) and
+                 tree.rows[path].mode == stat.S_IFREG | (0o755 if module else 0o644) and
+                 sha(tree.resolve(path)) == digest)), 'wrong PR1.3 MCE subscriber '+path)
+    require((MCE_SUBSCRIBER in tree.rows) == settings, 'unexpected MCE radio adapter')
+    if enabled:
+        mode = tree.resolve('usr/lib/libfajita-mode-input.so')
+        require(all((key in mode) == settings for key in (b'dbus_connection_add_filter', b'wcn_radio_init',
+                                                          b'req_radio_states_change', b'/run/wcn-user')),
+                'wrong MCE master/WLAN filter')
+    if settings:
+        require(b'/var/run/boot-desktop-visible' in tree.resolve('bin/xbridge') and
+                b'/run/wcn-user' in tree.resolve('init') and b'/usr/bin/conndlgs' in tree.resolve('init'),
+                'missing original connection dialog startup')
+        adapter = tree.resolve(MCE_SUBSCRIBER)
+        require(tree.rows[MCE_SUBSCRIBER].mode == stat.S_IFREG | 0o755 and adapter[:6] == b'\x7fELF\x01\x01' and
+                all(s in adapter for s in (b'mce-1.so\0', b'onWlanEnabledKeyChangedEj',
+                                           b'onInternetEnabledKeyChangedEj', b'onOfflineModeChangedEj')) and
+                b'pluginFactory' in tree.resolve(MCE_ORIGINAL), 'missing MCE radio callbacks')
     web = bool(info.get('wcn_web'))
     interactive = bool(info.get('wcn_interactive'))
     require(('bin/wcn-web' in tree.rows) == web and (DNS in tree.rows) == (web or interactive),
@@ -89,7 +125,7 @@ def verify(tree, meta, enabled):
         require(not web and info.get('wcn_target_check') and b'WCN_WEB ' not in init and
                 all(k in init for k in (b'WCN_DESK ready=1', b'WCN_DESK touch=1', b'WCN_DESK target=1 band=',
                                          b'/run/wcn-connected')) and
-                b'/run/wcn-connected' in tree.resolve('bin/screen-service'), 'wrong interactive WLAN desktop')
+                (b'/run/wcn-connected' in tree.resolve('bin/screen-service')) != bool(info.get('wcn_settings_check')), 'wrong interactive WLAN desktop')
     qt_check = web and b'/bin/wcn-qt' in tree.resolve('init')
     require(('bin/wcn-qt' in tree.rows) == qt_check, 'unexpected Qt TLS diagnostic')
     if qt_check:
@@ -238,12 +274,18 @@ def web_results(text, seconds):
                 extra_owner_checks=len(owners), extra_bands_ghz=['5' if t == '5' else '2.4' for t in targets])
 
 
-def interactive_results(text):
+def interactive_results(text, *, settings=False):
     """Contacts are allowed only after both connection witnesses."""
     rows = re.findall(r'^WCN_DESK (.*)$', text, re.M)
     targets = re.findall(r'^WCN_DESK target=1 band=([25])$', text, re.M)
     before, marker, after = text.partition('\nWCN_DESK touch=1\n')
-    require(marker and rows == ['ready=1', 'touch=1', *('target=1 band='+band for band in targets)] and
+    startup = ['ready=1']
+    if settings:
+        startup.append('dialogs=1')
+        require('WCN_STA owners=1\n' in before and '\nWCN_DESK dialogs=1\nWCN_STA input=1\n' in before and
+                before.index('\nWCN_STA owners=1\n') < before.index('\nWCN_DESK dialogs=1\n'),
+                'original connection dialog did not finish startup')
+    require(marker and rows == [*startup, 'touch=1', *('target=1 band='+band for band in targets)] and
             '\nWCN739 stage=station\nWCN_DESK ready=1\n' in before and
             before.index('\nWCN_DESK ready=1\n') < before.index('\nPACK result=0\n') and
             before.index('\nWCN_STA connected=1\n') < before.index('\nWCN_STA target=1 band=') and

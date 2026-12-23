@@ -9,8 +9,10 @@
 
 static SessionState state = {-1, -1, -1, 0, 0};
 
-#ifdef PROBE_CONNECTIVITY
+#if defined(PROBE_CONNECTIVITY) || defined(WCN739_SETTINGS_CHECK)
 #include <contextsubscriber/contextproperty.h>
+#endif
+#ifdef PROBE_CONNECTIVITY
 
 // Use the PR1.3 libnl ABI used by wlancond. Enumerate existing families
 // only. A directed GETFAMILY by name could request a module autoload.
@@ -156,18 +158,69 @@ static bool owners(QDBusConnection connection, QDBusConnectionInterface *other,
 
 int main(int argc, char **argv) {
     QCoreApplication app(argc, argv);
+#ifdef WCN739_SETTINGS_CHECK
+    if (argc == 3 && getuid() == 1000 && QLatin1String("wcn-status") == QString::fromLatin1(argv[1])) {
+        ContextProperty state("Internet.NetworkState"), type("Internet.NetworkType"), radio("System.WlanEnabled");
+        state.subscribe();
+        type.subscribe();
+        radio.subscribe();
+        for (int i = 0; i < 80; ++i) {
+            QCoreApplication::processEvents();
+            usleep(20000);
+        }
+        // Never read the IAP, display name or any credentials.
+        const QString value = state.value().toString();
+        const int phase = value == QLatin1String("connected") ? 1 :
+                          value == QLatin1String("disconnected") ? 2 : state.value().isValid() ? 3 : 0;
+        QDBusConnectionInterface *bus = QDBusConnection::systemBus().interface();
+        bool ok = false;
+        uint wanted = QString::fromLatin1(argv[2]).toUInt(&ok);
+        if (!bus || !ok || wanted <= 1)
+            return 0;
+        const QString name = QLatin1String("com.nokia.icd_ui");
+        const QDBusReply<QString> owner = bus->serviceOwner(name);
+        if (!owner.isValid() || bus->serviceUid(owner.value()).value() != 1000 ||
+            bus->servicePid(owner.value()).value() != wanted || bus->serviceOwner(name).value() != owner.value())
+            return 0;
+        return 32 | phase | (type.value().toString() == QLatin1String("WLAN") ? 4 : 0)
+                     | (radio.value().isValid() ? 8 : 0) | (radio.value().toBool() ? 16 : 0);
+    }
+#endif
 #ifdef WCN739_STATION
-    if (argc == 5 && getuid() == 1000 && QLatin1String("wcn-services") == QString::fromLatin1(argv[1])) {
+    bool reactivate = false;
+#ifdef WCN739_SETTINGS
+    reactivate = argc == 5 && QLatin1String("wcn-reactivate") == QString::fromLatin1(argv[1]) &&
+                 access("/run/wcn-user", F_OK) == 0 && access("/run/wcn-connected", F_OK) == 0;
+#endif
+    if (argc == 5 && getuid() == 1000 &&
+        (reactivate || QLatin1String("wcn-services") == QString::fromLatin1(argv[1]))) {
         QDBusConnection system = QDBusConnection::systemBus();
         QDBusConnectionInterface *bus = system.interface();
         if (!bus)
             return 10;
         const char *const names[] = {"com.nokia.wlancond", "com.nokia.eap", "com.nokia.icd2",
                                      "com.nokia.icd", "org.freedesktop.NetworkManager"};
+#ifdef WCN739_SETTINGS
+        // ICD can still be loading its policy modules. Observe registration
+        // on the bus without activating or restarting any service. Leave the
+        // entire owner/uid/pid comparison and the PID 1 deadline in force.
+        for (int n = 0; n < 30; ++n) {
+            QDBusReply<bool> registered = bus->isServiceRegistered(QLatin1String(names[2]));
+            if (!registered.isValid())
+                return 18;
+            if (registered.value())
+                break;
+            usleep(100000);
+        }
+#endif
         for (int i = 0; i < 5; ++i) {
             bool ok = false;
             uint child = QString::fromLatin1(argv[i < 2 ? i + 2 : 4]).toUInt(&ok);
             QDBusReply<QString> owner = bus->serviceOwner(QLatin1String(names[i]));
+#ifdef WCN739_SETTINGS
+            if (!owner.isValid())
+                return 30 + i;
+#endif
             if (!ok || child <= 1 || !owner.isValid() || !owner.value().startsWith(QLatin1Char(':')) ||
                 bus->serviceUid(owner.value()).value() != 1000 || bus->servicePid(owner.value()).value() != child ||
                 bus->serviceOwner(QLatin1String(names[i])).value() != owner.value())
@@ -180,7 +233,9 @@ int main(int argc, char **argv) {
         QDBusReply<uint> radios = system.call(query, QDBus::Block, 2000);
         if (!radios.isValid())
             return 16;
-        return radios.value() == 5 ? 0 : 17; // master and WLAN, no cellular data
+        // A clean EAP exit can follow the user turning Internet off.
+        // Never allow any additional radio, even during reactivation.
+        return radios.value() == 5 || (reactivate && !(radios.value() & ~5u)) ? 0 : 17;
     }
 #endif
 #ifdef WCN739_DRIVER

@@ -108,6 +108,14 @@ class Wcn739(unittest.TestCase):
                 self.assertNotIn('wifi', groups)
             self.assertNotIn('bin/wpa_supplicant', selected)
 
+    def test_original_dialog_launch_target(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            exe = Path(tmp)/'dialogs'
+            for flags in ([], ['-DWCN739_SETTINGS=1']):
+                subprocess.run(['cc', '-std=gnu11', '-Wall', '-Wextra', '-Werror', *flags,
+                                SRC/'tests/invoker.c', '-o', exe], check=True)
+                subprocess.run([exe], cwd=tmp, check=True)
+
     def test_local_consent(self):
         with tempfile.TemporaryDirectory() as tmp:
             exe = Path(tmp)/'keys'
@@ -130,6 +138,68 @@ class Wcn739(unittest.TestCase):
         self.assertEqual(startup.count('MODEM start_errno='), 1)
         self.assertNotIn('wlfw', startup)
         self.assertNotIn('group=wifi', startup)
+
+    def test_only_the_interactive_ath10k_core_changes(self):
+        import build_linux739
+        base = json.loads((SRC/'inputs.json').read_bytes())['linux739']
+        ordinary = wcn739.pins(base)
+        desktop = wcn739.pins(base, settings=True)
+        self.assertEqual({k for k in desktop if ordinary[k] != desktop[k]}, {'modules', 'archive'})
+        self.assertEqual(ordinary['modules'].keys(), desktop['modules'].keys())
+        changed = {k for k in desktop['modules'] if ordinary['modules'][k] != desktop['modules'][k]}
+        self.assertEqual(changed, {'ath10k_core.ko'})
+        with tempfile.TemporaryDirectory() as directory:
+            linux = Path(directory)
+            source = linux/'drivers/net/wireless/ath/ath10k/mac.c'
+            source.parent.mkdir(parents=True)
+            block = 'if (cmd == DISABLE_KEY) {\n\t\tif (flags & WMI_KEY_GROUP) {'
+            for bad in ('', block*2):
+                source.write_text(bad)
+                with self.assertRaises(ValueError):
+                    build_linux739.wcn3990_disconnect(linux)
+            source.write_text(block)
+            build_linux739.wcn3990_disconnect(linux)
+            self.assertIn('ar->hw_rev == ATH10K_HW_WCN3990', source.read_text())
+            with self.assertRaises(ValueError):
+                build_linux739.wcn3990_disconnect(linux)
+
+    def test_settings_are_exclusive_to_the_paired_interactive_image(self):
+        base = json.loads((SRC/'inputs.json').read_bytes())['linux739']
+        meta = stage_meta('station')
+        info = meta['hardware']
+        info.update(wcn_target_check=True, wcn_interactive=True, wcn_settings=True)
+        linux739.check_mode(meta, base)
+        daily = receiver.Sender(meta, b'x', 1, host_mode='wcn-station')
+        info['wcn_settings_check'] = True
+        linux739.check_mode(meta, base)
+        check = receiver.Sender(meta, b'x', 1, host_mode='wcn-station')
+        self.assertEqual(check.ready, daily.ready + b'WCN_UI ready=1\n')
+        self.assertTrue(check.pending(check.ready))
+        self.assertFalse(check.pending(daily.ready))
+        self.assertFalse(daily.pending(check.ready))
+        for key in ('wcn_interactive', 'wcn_settings', 'wcn_target_check'):
+            with self.assertRaises(ValueError):
+                wcn739.stage({k: v for k, v in info.items() if k != key})
+        for override in (dict(wcn_web=True), dict(wcn_settings=1), dict(wcn_settings_check=False),
+                         dict(seconds=wcn739.SETTINGS_MIN - 1)):
+            with self.assertRaises(ValueError):
+                wcn739.stage(info | override)
+        with tempfile.TemporaryDirectory() as tmp:
+            rid = 'HT6'+'A'*10
+            args = (rid, Path(tmp))
+            header = f'---PNG {rid} 0 60---\n'.encode()
+            for extra in (dict(interactive=False), dict(interactive=True, web=True), dict(interactive=True, ui=True)):
+                with self.assertRaises(ValueError):
+                    receiver.Capture(*args, panel=True, settings_check=True, **extra)
+            for diagnostic, report in ((False, b''), (True, b'\nWCN_UI ready=1\n'), (True, b'\nWCN_DESK touch=1\n')):
+                reader = receiver.Capture(*args, panel=True, interactive=True, settings_check=diagnostic)
+                reader.report = report
+                with self.assertRaises(ValueError):
+                    reader.add(header)
+            ready = receiver.Capture(*args, panel=True, interactive=True, settings_check=True)
+            ready.report = b'\nWCN_UI ready=1\nWCN_DESK touch=1\n'
+            ready.add(header)
+            self.assertFalse(ready.files)
 
     def test_interactive_wlan_has_a_distinct_panel_and_receiver(self):
         base = json.loads((SRC/'inputs.json').read_bytes())['linux739']

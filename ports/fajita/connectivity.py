@@ -121,8 +121,11 @@ def verify(tree, meta):
                 (('/'+name+'.ko').encode() in init) == control, 'wrong nl80211 module '+name)
     files = {k for k, entry in tree.rows.items() if not stat.S_ISDIR(entry.mode)
              and (k.startswith('usr/lib/icd2/') or '/osso/connectivity/' in k)}
-    require(files == {k for k in PINS if services and k.startswith(('usr/lib/icd2/', 'etc/gconf/'))},
-            'unexpected connectivity plugins or configuration')
+    expected = {k for k in PINS if services and k.startswith(('usr/lib/icd2/', 'etc/gconf/'))}
+    if (meta.get('hardware') or {}).get('wcn_settings'):
+        import wcn_settings
+        expected |= wcn_settings.GCONF_FILES
+    require(files == expected, 'unexpected connectivity plugins or configuration')
     if control:
         checker = tree.rows['bin/wlancond-check']
         require(checker.mode == stat.S_IFREG | 0o755 and checker.data[:6] == b'\x7fELF\x02\x01'

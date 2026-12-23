@@ -5,6 +5,9 @@ STAGES = {'preflight': 120, 'modem': 300, 'services': 300, 'driver': 300, 'host-
 WEB_SECONDS = (600, 1800)
 INTERACTIVE_MIN = 300
 INTERACTIVE_DEFAULT = 600
+# Initial association, fixed desktop interactions and a second full
+# 60 s lease window after the intentional disconnect.
+SETTINGS_MIN = 420
 LOCAL = ('services', 'driver')
 DIRECT = ('host-driver', 'station')
 DRIVERS = ('driver', *DIRECT)
@@ -51,10 +54,20 @@ MODULES = {
 }
 
 
-def pins(base):
+# Only the interactive station uses the WCN3990 disassociation fix.
+# Keep the historical listener and other radio bundles verifiable.
+SETTINGS_ARCHIVE = 'c86d36c44d5d10cf6717729f3c9a2a7068bbffad410bacb5657eea8aa1b024b8'
+SETTINGS_CORE = (565384, 'd876fb711f41167a5534df7e51dfa1ab4d5c1ebf2cb5d393ed8c491ae12435f0')
+
+
+def pins(base, *, settings=False):
     require(not MODULES.keys() & base['modules'].keys(), 'unexpected radio modules in the offline lock')
     extra = {k: dict(size=size, sha256=digest) for k, (size, digest) in MODULES.items()}
-    return base | KERNEL | {'modules': base['modules'] | extra}
+    if settings:
+        size, digest = SETTINGS_CORE
+        extra['ath10k_core.ko'] = dict(size=size, sha256=digest)
+    return base | KERNEL | {'modules': base['modules'] | extra,
+                            'archive': SETTINGS_ARCHIVE if settings else KERNEL['archive']}
 
 
 def duration(value, seconds, web=False, *, interactive=False):
@@ -67,7 +80,8 @@ def duration(value, seconds, web=False, *, interactive=False):
 
 def stage(info):
     if 'wcn739' not in info:
-        require(not {'wcn_web', 'wcn_target_check', 'wcn_interactive'}.intersection(info), 'unexpected WCN option')
+        require(not {'wcn_web', 'wcn_target_check', 'wcn_interactive', 'wcn_settings',
+                     'wcn_settings_check'}.intersection(info), 'unexpected WCN option')
         return None
     value = info['wcn739']
     extra = set()
@@ -81,6 +95,12 @@ def stage(info):
         require(info['wcn_interactive'] is True and 'wcn_target_check' in extra and 'wcn_web' not in extra,
                 'interactive WLAN needs its own station and network identity checks')
         extra.add('wcn_interactive')
+    for key, parent in (('wcn_settings', 'wcn_interactive'), ('wcn_settings_check', 'wcn_settings')):
+        if key in info:
+            require(info[key] is True and parent in extra, 'invalid stock WLAN settings mode')
+            extra.add(key)
+    if 'wcn_settings_check' in extra:
+        require(type(info.get('seconds')) is int and info['seconds'] >= SETTINGS_MIN, 'short WLAN Settings replay')
     require(duration(value, info.get('seconds'), info.get('wcn_web'), interactive=info.get('wcn_interactive'))
             and info.get('wifi') is False
             and info.get('desktop') is True and info.get('mcompositor') is True

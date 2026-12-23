@@ -128,7 +128,7 @@ def check_ui_report_space(report, limit):
 class Capture:
     def __init__(self, run_id, out, panel=False, expected_utc=None, progress=None, journal=None,
                  performance_log=None, seconds=None, threads=False, workload=False, motion=False, trace=False, ui=False,
-                 web=False, interactive=False):
+                 web=False, interactive=False, settings_check=False):
         require(re.fullmatch('HT6[0-9A-F]{10}', run_id), 'bad report ID')
         self.out = out
         require(not workload or (not panel and performance_log is not None), 'unexpected workload stream')
@@ -137,10 +137,15 @@ class Capture:
         require(not web or (panel and not any((trace, performance_log, motion, ui, workload))),
                 'public browser capture requires a dedicated panel')
         require(not interactive or (panel and not any((web, trace, performance_log, motion, ui, workload))),
-                'interactive WLAN requires a dedicated panel without screenshots')
+                'interactive WLAN requires a dedicated panel')
+        require(not settings_check or interactive, 'WLAN settings check needs its own interactive station')
+        self.settings_check = settings_check
         self.web = web
         self.report_limit = report_limit(workload, motion=motion, ui=ui, web=web, interactive=interactive)
         self.frame_limit = 4 if web else MOTION_FRAME_LIMIT if motion else FRAME_COUNT_LIMIT
+        if settings_check:
+            import wcn_ui
+            self.frame_limit = len(wcn_ui.SHOTS)
         self.panel = panel
         self.expected_utc = expected_utc
         self.progress = progress
@@ -205,7 +210,11 @@ class Capture:
                         print(message, flush=True)
             elif m and (a < 0 or m.start() < a):
                 index, n = int(m[1]), int(m[2])
-                require(not self.panel or (self.web and index == len(self.files) and
+                require(not self.panel or (self.settings_check and index == len(self.files) and
+                        self.report.count(b'\nWCN_UI ready=1\n') == 1 and
+                        self.report.count(b'\nWCN_DESK touch=1\n') == 1 and
+                        b'\nCONTACT ' not in self.report and b'\nWCN_DAEMON failed=' not in self.report) or
+                        (self.web and index == len(self.files) and
                         b'\nWCN_WEB ready=1\n' in self.report and b'\nWCN_STA connected=1\n' in self.report and
                         b'\nWCN_WEB open='+str(index//2+1).encode()+b'\n' in self.report),
                         'image in panel status stream')
@@ -282,6 +291,8 @@ class Sender:
                     self.ready += b'WCN_WEB ready=1\n'
                 if extra.get('wcn_interactive'):
                     self.ready += b'WCN_DESK ready=1\n'
+                    if extra.get('wcn_settings_check'):
+                        self.ready += b'WCN_UI ready=1\n'
             if host_mode == 'wcn-preflight':
                 self.ready += b'MODEM_TEST mode=preflight\nWCN739 stage=preflight\n'
             if host_mode == 'ui-check':
@@ -314,6 +325,7 @@ class Sender:
                 record.count(self.ready) == 1 and
                 record.count(b'\nWCN739 ') == int(b'WCN739 stage=' in self.ready) and
                 record.count(b'\nWCN_DESK ') == int(b'WCN_DESK ready=1' in self.ready) and
+                record.count(b'\nWCN_UI ') == int(b'WCN_UI ready=1' in self.ready) and
                 record.count(b'\nWCN_WEB ') == int(b'WCN_WEB ready=1' in self.ready) and
                 record.count(b'\nDRIVER_DESK ') == int(b'DRIVER_DESK paired=1' in self.ready) and
                 record.count(b'\nUI_CHECK ') == int(b'UI_CHECK isolated=1' in self.ready) and
@@ -406,6 +418,7 @@ def listen(manifest, out, timeout=160, *, expected_utc=None, progress=None, wire
                          workload=manifest.get('workload'), motion=manifest.get('motion_check'),
                          ui=wide_ui_report(manifest), web=(manifest.get('hardware') or {}).get('wcn_web'),
                          interactive=waiting_for_touch,
+                         settings_check=(manifest.get('hardware') or {}).get('wcn_settings_check'),
                          seconds=(manifest.get('hardware') or {}).get('seconds'), threads=manifest.get('threads'))
         if wire is not None and expected_utc is not None and (
                 manifest['hardware'].get('wcn739') or manifest['hardware'].get('modem_check') or manifest['hardware'].get('wifi_driver_only') or
@@ -459,7 +472,8 @@ def listen(manifest, out, timeout=160, *, expected_utc=None, progress=None, wire
             try:
                 reader.add(data)
                 if waiting_for_touch and b'\nWCN_DESK touch=1\n' in reader.report:
-                    print('Wi-Fi connected. Touch is now available.', flush=True)
+                    print('Wi-Fi connected. Keep hands off during the Settings replay.' if reader.settings_check
+                          else 'Wi-Fi connected. Touch is now available.', flush=True)
                     waiting_for_touch = False
                 if companion is not None and sender.sent == len(wire):
                     companion.observe(reader.report)
@@ -490,7 +504,7 @@ def listen(manifest, out, timeout=160, *, expected_utc=None, progress=None, wire
             require(live.closed, 'missing live close receipt')
         if trials is not None:
             require(hot.sent == len(trials) and b'\nHOT loaded=' in reader.report, 'missing RAM clock receipt')
-        if (reader.web or manifest.get('mode') == 'ui-check') and (reader.begin in reader.buf or
+        if (reader.web or reader.settings_check or manifest.get('mode') == 'ui-check') and (reader.begin in reader.buf or
                 reader.png.search(reader.buf) or reader.header.search(reader.buf)):
             raise CaptureError(ValueError('partial record'), reader)
         try:

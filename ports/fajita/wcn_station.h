@@ -58,7 +58,36 @@ static int station_frame(long now, long deadline, pid_t *client, int *events_fd)
 #ifdef WCN739_WEB
 #include "wcn_web.h"
 #endif
+#ifdef WCN739_INTERACTIVE
+static int station_mark(const char *path) {
+    int fd = open(path, O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC | O_WRONLY, 0600);
+    return fd >= 0 && !close(fd);
+}
+#endif
+
+#ifdef WCN739_SETTINGS_CHECK
+#include "wcn_replay.h"
+#endif
+
+static pid_t station_owners(pid_t wlan, pid_t eap, pid_t icd, char *mode) {
+    char a[24], b[24], c[24];
+    snprintf(a, sizeof a, "%d", wlan);
+    snprintf(b, sizeof b, "%d", eap);
+    snprintf(c, sizeof c, "%d", icd);
+    return launch("/dev/null", (char *[]){"/bin/bus-check", mode, a, b, c, NULL});
+}
+
 static int observe_station(long now, pid_t wlan) {
+#ifdef WCN739_SETTINGS
+    static pid_t dialogs, checking;
+    static int fifo = -1;
+    static long startup_by;
+    static int changed, rearmed;
+    static long verify_by;
+#ifndef WCN739_SETTINGS_CHECK
+    static long user_until;
+#endif
+#endif
     static pid_t icd, eap, probe, client;
     static int checks, events_fd, configured, requested, connected, matches;
     static long due;
@@ -80,8 +109,56 @@ static int observe_station(long now, pid_t wlan) {
         due = now + 3500;
         return 1;
     }
+#ifdef WCN739_SETTINGS
+    if (dialogs) {
+        child_status(&dialogs, "wcn-dialogs");
+        if (dialogs <= 1)
+            return 0;
+        if (fifo >= 0) {
+            char marker[32];
+            ssize_t n = read(fifo, marker, sizeof marker);
+            if (n < 0 && errno != EINTR && errno != EAGAIN)
+                return 0;
+            if (n <= 0)
+                return now < startup_by;
+            static const char ready[] = "CONNDLGS_READY\n";
+            if (n != sizeof ready - 1 || memcmp(marker, ready, sizeof ready - 1) || close(fifo))
+                return 0;
+            fifo = -1;
+            say("WCN_DESK dialogs=1\n");
+            say("WCN_STA input=1\n");
+            due = now + 20000;
+            return 1;
+        }
+    }
+#endif
     child_status(&icd, "wcn-icd");
+#ifdef WCN739_SETTINGS
+    /* PR1.3 activates com.nokia.eap for each association. A normal
+     * disconnect ends eapd with status zero. The RAM bus has no privileged
+     * service activator, so prepare the next owner once after that clean
+     * exit. Do not repeat a connection request or restart a failed child. */
+    if (child_status(&eap, "wcn-security")) {
+        if (rearmed || !connected || !matches || access("/run/wcn-user", F_OK))
+            return 0;
+        eap = launch("/dev/null", (char *[]){"/usr/bin/eapd.real", NULL});
+        rearmed = 1;
+        verify_by = now + 6000;
+    }
+    if (checking > 1) {
+        if (child_status(&checking, "wcn-reactivate")) {
+            checking = 0;
+            rearmed = 0;
+        } else if (checking <= 1 || now >= verify_by)
+            return 0;
+    } else if (rearmed && now >= verify_by - 4000) {
+        checking = station_owners(wlan, eap, icd, "wcn-reactivate");
+        if (checking <= 1)
+            return 0;
+    }
+#else
     child_status(&eap, "wcn-eap");
+#endif
     if (icd <= 1 || eap <= 1)
         return 0;
     if (probe > 0) {
@@ -90,17 +167,32 @@ static int observe_station(long now, pid_t wlan) {
         probe = 0;
         say("WCN_STA owners=%d\n", ++checks);
         if (checks == 1) {
+#ifdef WCN739_SETTINGS
+            /* The UI is a client of all three original services. Start it
+             * only after their private owners have been confirmed. */
+            /* The startup indicator closed its Upstart reader after
+             * VIDEO_END. conndlgs opens this same FIFO for a blocking
+             * write before entering its event loop. A bus name alone
+             * therefore cannot establish readiness. */
+            struct stat st;
+            fifo = open("/var/run/upstart.fifo", O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW);
+            if (fifo < 0 || fstat(fifo, &st) || !S_ISFIFO(st.st_mode) ||
+                st.st_uid != 1000 || st.st_nlink != 1 || (st.st_mode & 0777) != 0600)
+                return 0;
+            startup_by = now + 10000;
+            dialogs = launch("/dev/null", (char *[]){"/usr/bin/invoker", "--type=m", "--wait-term",
+                "/usr/bin/conndlgs", NULL});
+            if (dialogs <= 1)
+                return 0;
+#else
             say("WCN_STA input=1\n");
             due = now + 20000;
+#endif
         }
         return 1;
     }
     if ((!checks || (connected && checks == 1)) && now >= due) {
-        char a[24], b[24], c[24];
-        snprintf(a, sizeof a, "%d", wlan);
-        snprintf(b, sizeof b, "%d", eap);
-        snprintf(c, sizeof c, "%d", icd);
-        probe = launch("/dev/null", (char *[]){"/bin/bus-check", "wcn-services", a, b, c, NULL});
+        probe = station_owners(wlan, eap, icd, "wcn-services");
         return probe > 1;
     }
     if (!checks)
@@ -122,12 +214,34 @@ static int observe_station(long now, pid_t wlan) {
      * independent link, address, mask and route sample permit interaction. */
     static int touch_ready;
     if (!touch_ready && connected && matches && strstr(report, "\nWCN_LINK state=lease ms=")) {
-        int fd = open("/run/wcn-connected", O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC | O_WRONLY, 0600);
-        if (fd < 0 || close(fd))
+        if (!station_mark("/run/wcn-connected"))
             return 0;
+#ifdef WCN739_SETTINGS_CHECK
+        if (mkdir("/run/wcn-ui", 0700))
+            return 0;
+#endif
         touch_ready = 1;
         say("WCN_DESK touch=1\n");
     }
+#if defined(WCN739_SETTINGS) && !defined(WCN739_SETTINGS_CHECK)
+    if (touch_ready) {
+        if (!unlink("/run/wcn-touch")) {
+            if (!user_until && !station_mark("/run/wcn-user"))
+                return 0;
+            user_until = now + 15000;
+        } else if (errno != ENOENT)
+            return 0;
+        else if (user_until && !changed && now >= user_until) {
+            if (unlink("/run/wcn-user"))
+                return 0;
+            user_until = 0;
+        }
+    }
+#endif
+#ifdef WCN739_SETTINGS_CHECK
+    if (touch_ready && !settings_observe(now, checks == 2 && matches == 2))
+        return 0;
+#endif
 #endif
     unsigned char code;
     ssize_t n = read(events_fd, &code, 1);
@@ -155,6 +269,13 @@ static int observe_station(long now, pid_t wlan) {
 #elif defined(WCN739_INTERACTIVE)
     } else if ((code == '2' || code == '5') && matches == 2) {
         say("WCN_DESK target=1 band=%d\n", code - '0');
+#endif
+#ifdef WCN739_SETTINGS
+    } else if (code == 'D' && touch_ready && !access("/run/wcn-user", F_OK)) {
+        changed = 1;
+        say("WCN_CHANGE left=1\n");
+    } else if (changed && (code == 'L' || code == 'H')) {
+        say("WCN_CHANGE target=1 band=%d\n", code == 'H' ? 5 : 2);
 #endif
     } else if (code == 'M') {
         say("WCN_STA target=0\n");

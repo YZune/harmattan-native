@@ -3,7 +3,7 @@
 /* Only PR1.3 entry points present in this image are launchable. */
 enum client_id { UNKNOWN, CALC, NOTES, CLOCK, CALENDAR, SETTINGS, BOOK, GALLERY, MUSIC, GUIDE, PHONE, MESSAGING, CAMERA, BROWSER, SEARCH, FEEDS, OFFICE, VIDEO, ACCOUNTS, FENIX, SYNC_UI, SHARE_UI, MAPS,
     ACCOUNT_CALDAV, ACCOUNT_EMAIL, ACCOUNT_FACEBOOK, ACCOUNT_FLICKR, ACCOUNT_GENERIC, ACCOUNT_GOOGLE,
-    ACCOUNT_MFE, ACCOUNT_OVI, ACCOUNT_SIP, ACCOUNT_SKYPE, ACCOUNT_TWITTER, ACCOUNT_YOUTUBE };
+    ACCOUNT_MFE, ACCOUNT_OVI, ACCOUNT_SIP, ACCOUNT_SKYPE, ACCOUNT_TWITTER, ACCOUNT_YOUTUBE, CONNECTION_DIALOGS };
 /* libcommhistory's ContactListener uses the same Qt Contacts engine as
  * the address book, including both mandatory Tracker labels on reads. */
 static int uses_contacts(int app) {
@@ -24,6 +24,10 @@ static int launch_target(const char *name) {
         "/usr/lib/AccountSetup/bin/sipplugin", "/usr/lib/AccountSetup/bin/skypeplugin",
         "/usr/lib/AccountSetup/bin/twitterplugin", "/usr/lib/AccountSetup/bin/youtubeplugin"};
     if (name) {
+#ifdef WCN739_SETTINGS
+        if (!strcmp(name, "/usr/bin/conndlgs"))
+            return CONNECTION_DIALOGS;
+#endif
         for (unsigned i = 1; i < sizeof apps / sizeof *apps; ++i)
             if (!strcmp(name, apps[i]))
                 return i;

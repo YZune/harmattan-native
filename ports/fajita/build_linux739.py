@@ -373,6 +373,21 @@ def sources(inputs, linux, pins, env):
         f.write(BOARD)
 
 
+def wcn3990_disconnect(linux):
+    """Apply only to the interactive, paired WCN3990 build.
+
+    The firmware failed on a pairwise WMI_CIPHER_NONE during
+    disassociation. Use ath10k's existing group-key invalidation path
+    for this radio as well. Keep the completion and error checks.
+    """
+    mac = linux/'drivers/net/wireless/ath/ath10k/mac.c'
+    source = mac.read_bytes()
+    site = b'if (cmd == DISABLE_KEY) {\n\t\tif (flags & WMI_KEY_GROUP) {'
+    require(source.count(site) == 1, 'changed ath10k key removal path')
+    mac.write_bytes(source.replace(site, site.replace(b'flags & WMI_KEY_GROUP',
+        b'(flags & WMI_KEY_GROUP) || ar->hw_rev == ATH10K_HW_WCN3990')))
+
+
 def build(args):
     require((platform.system(), platform.machine()) == ('Darwin', 'arm64'), 'macOS arm64 only')
     os.umask(0o077)
@@ -398,8 +413,12 @@ def build(args):
     sources(args.inputs, linux, pins, env)
     drivers(work/'modules', linux, lock, board_sources)
     wcn = getattr(args, 'wcn_739', False)
+    settings = getattr(args, 'wcn_settings', False)
+    require(not settings or wcn, '--wcn-settings needs --wcn-739')
     if wcn:
-        pins = wcn739.pins(pins)
+        if settings:
+            wcn3990_disconnect(linux)
+        pins = wcn739.pins(pins, settings=settings)
         config = wcn739.seed(config)
         with (linux/DTS).open('a') as stream:
             stream.write(wcn739.OVERLAY)
@@ -435,6 +454,7 @@ def main():
     parser.add_argument('--openssl', type=Path, default=Path('/opt/homebrew/opt/openssl@3'))
     parser.add_argument('--out', type=Path, required=True, help='new, private build directory')
     parser.add_argument('--wcn-739', action='store_true', help='build only the separate WCN RAM bundle')
+    parser.add_argument('--wcn-settings', action='store_true', help='interactive WCN3990 disconnect support')
     parser.add_argument('--jobs', type=int, default=16)
     build(parser.parse_args())
 

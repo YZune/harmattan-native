@@ -143,7 +143,7 @@ static int host_fault(void) {
         "\nRADIO_LOG event=gpu ", "\nRADIO_LOG event=firmware ",
 #ifdef WITH_WLAN_TRIAL
 #ifdef WCN739_DIRECT
-#ifndef WCN739_INTERACTIVE
+#if !defined(WCN739_INTERACTIVE) || defined(WCN739_SETTINGS_CHECK)
         "\nCONTACT ",
 #endif
         "\nMODEM confirm=volume-keys", "\nWLAN armed=",

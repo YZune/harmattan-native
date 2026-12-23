@@ -571,6 +571,9 @@ def check_target(profile, meta, *, panel=False):
              re.fullmatch('[0-9a-f]{64}', meta['companion']) and profile['companion'] == meta['companion'])),
             'unpaired companion desktop')
     stage = wcn739.stage(meta.get('hardware') or {})
+    for key in ('wcn_settings', 'wcn_settings_check'):
+        require((key in profile) == bool((meta.get('hardware') or {}).get(key)) and
+                (key not in profile or profile[key] is True), 'unpaired WLAN settings mode')
     require(('wcn_interactive' in profile) == bool((meta.get('hardware') or {}).get('wcn_interactive')) and
             ('wcn_interactive' not in profile or profile['wcn_interactive'] is True), 'unpaired interactive WLAN')
     require(('wcn_web' in profile) == bool((meta.get('hardware') or {}).get('wcn_web')) and
@@ -796,6 +799,7 @@ def main(argv=None):
     parser.add_argument('--live-once', action='store_true', help=argparse.SUPPRESS)
     host.add_argument('--driver-desk-once', action='store_const', const='driver-desk', dest='host_mode',
                       help=argparse.SUPPRESS)
+    parser.add_argument('--wcn-settings-check', action='store_true', help='allow the fixed WLAN settings replay')
     parser.add_argument('--wcn-web', action='store_true', help='allow the fixed station web checks for this boot')
     host.add_argument('--wcn-station-once', action='store_const', const='wcn-station',
                       dest='host_mode', help=argparse.SUPPRESS)
@@ -841,6 +845,8 @@ def main(argv=None):
         meta, _, original_files = verify.check_retail_build(args.build, args.rootfs, check_shader=True)
     else:
         meta = verify.check_build(args.build)
+    if args.wcn_settings_check != bool(args.boot and (meta.get('hardware') or {}).get('wcn_settings_check')):
+        parser.error('settings captures require matching --wcn-settings-check')
     if args.wcn_web != bool(args.boot and (meta.get('hardware') or {}).get('wcn_web')):
         parser.error('public station boots require matching --wcn-web')
     if args.live_once and not (args.boot and args.host_mode in ('ui-check', 'driver-desk')):

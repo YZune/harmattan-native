@@ -31,9 +31,84 @@ fn fields(data: &[u8; SIZE]) -> Option<(&[u8], &core::ffi::CStr)> {
     ))
 }
 
+// The original applet and status menu display the IAP name. The
+// transport accepts printable ASCII only, including a full 32-byte SSID.
+#[cfg(any(settings, test))]
+fn display_name(ssid: &[u8]) -> [u8; 33] {
+    let mut name = [0; 33];
+    name[..ssid.len()].copy_from_slice(ssid);
+    name
+}
+
+// Once the user takes control, ICD owns any subsequent connection.
+// A missing or different SSID must never be credited to the boot IAP.
+#[cfg(any(settings, test))]
+#[derive(Default)]
+struct Selection {
+    initial: bool,
+    left: bool,
+    matching: bool,
+}
+
+#[cfg(any(settings, test))]
+impl Selection {
+    fn event(&mut self, phase: i32, boot_iap: bool, controlled: bool) -> Option<u8> {
+        if !self.initial {
+            if phase == 0 && boot_iap {
+                self.initial = true;
+                self.matching = true;
+            }
+            return None;
+        }
+        if !controlled {
+            return None;
+        }
+        match phase {
+            1 | 2 if !self.left => {
+                self.left = true;
+                self.matching = false;
+                Some(b'D')
+            }
+            0..=3 if self.left => Some(0),
+            _ => None,
+        }
+    }
+
+    fn sample(&mut self, observed: Option<u8>) -> Option<u8> {
+        if !self.left || self.matching == observed.is_some() {
+            return None;
+        }
+        self.matching = observed.is_some();
+        Some(match observed {
+            Some(b'2') => b'L',
+            Some(b'5') => b'H',
+            _ => b'D',
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_follow_a_user_handoff_after_the_original_connection() {
+        let mut state = Selection::default();
+        assert_eq!(state.event(2, true, true), None);
+        assert_eq!(state.event(0, false, true), None);
+        assert_eq!(state.event(3, true, false), None);
+        assert_eq!(state.event(0, true, false), None);
+        assert_eq!(state.event(2, true, false), None);
+        assert_eq!(state.sample(None), None);
+        assert_eq!(state.event(1, true, true), Some(b'D'));
+        assert_eq!(state.event(2, true, true), Some(0));
+        assert_eq!(state.event(0, false, true), Some(0));
+        assert_eq!(state.sample(None), None);
+        assert_eq!(state.sample(Some(b'5')), Some(b'H'));
+        assert_eq!(state.sample(Some(b'5')), None);
+        assert_eq!(state.sample(None), Some(b'D'));
+        assert_eq!(state.sample(Some(b'2')), Some(b'L'));
+    }
 
     #[test]
     fn framed_iap() {
@@ -42,7 +117,10 @@ mod tests {
         data[8] = 32;
         data[9] = 63;
         data[10..105].fill(b'x');
-        assert_eq!(fields(&data).unwrap().0.len(), 32);
+        let name = display_name(fields(&data).unwrap().0);
+        assert_eq!(&name[..32], &[b'x'; 32]);
+        assert_eq!(name[32], 0);
+        assert_eq!(&display_name(b"a b")[..4], b"a b\0");
         for (offset, invalid) in [
             (0, 0),
             (8, 0),
@@ -78,6 +156,8 @@ mod client {
     // PR1.3 uses an ARM32 GLib main context and the system D-Bus for ICD.
     unsafe extern "C" {
         fn getuid() -> u32;
+        #[cfg(settings)]
+        fn access(path: Text, mode: i32) -> i32;
         fn read(fd: i32, p: *mut u8, size: usize) -> isize;
         fn write(fd: i32, p: *const u8, size: usize) -> isize;
         fn _exit(status: i32) -> !;
@@ -126,11 +206,35 @@ mod client {
     struct Target {
         name: [u8; 32],
         len: usize,
+        #[cfg(settings)]
+        selection: core::cell::RefCell<super::Selection>,
+    }
+
+    #[cfg(settings)]
+    extern "C" fn observe(data: Handle) -> i32 {
+        // GLib serializes this with the libconic callback. Read only the
+        // selected interface. Never scan, issue a second request or retry.
+        let target = unsafe { &*data.cast::<Target>() };
+        let mut selection = target.selection.borrow_mut();
+        if selection.left {
+            let current = super::interface::current(&target.name[..target.len]);
+            if let Some(code) = selection.sample(current) {
+                status(code);
+            }
+        }
+        1
     }
 
     extern "C" fn identify(data: Handle) -> i32 {
         // The caller retains the target for the lifetime of the GLib loop.
         let target = unsafe { &*data.cast::<Target>() };
+        #[cfg(settings)]
+        {
+            let selection = target.selection.borrow();
+            if selection.left && !selection.matching {
+                return 0;
+            }
+        }
         status(super::interface::current(&target.name[..target.len]).unwrap_or(b'M'));
         0
     }
@@ -150,10 +254,25 @@ mod client {
         unsafe {
             let id = con_ic_event_get_iap_id(value);
             let exact = !id.is_null() && CStr::from_ptr(id) == IAP;
-            let code = match (
-                con_ic_connection_event_get_status(value),
-                con_ic_connection_event_get_error(value),
-            ) {
+            let phase = con_ic_connection_event_get_status(value);
+            let error = con_ic_connection_event_get_error(value);
+            #[cfg(settings)]
+            {
+                let session = &*target.cast::<Target>();
+                let controlled = access(c"/run/wcn-user".as_ptr(), 0) == 0;
+                if let Some(event) =
+                    session
+                        .selection
+                        .borrow_mut()
+                        .event(phase, exact && error == 0, controlled)
+                {
+                    if event != 0 {
+                        status(event);
+                    }
+                    return;
+                }
+            }
+            let code = match (phase, error) {
                 (0, 0) if exact => b'C',
                 (3, 0) if exact => b'U',
                 (_, 1) => b'V',
@@ -164,6 +283,10 @@ mod client {
             status(code);
             if code == b'C' {
                 identify(target);
+                #[cfg(settings)]
+                if g_timeout_add(4_000, observe, target) == 0 {
+                    status(b'M');
+                }
                 if g_timeout_add(65_000, identify, target) == 0 {
                     status(b'M');
                 }
@@ -179,6 +302,14 @@ mod client {
         let Some((ssid, phrase)) = fields(data) else {
             return false;
         };
+        #[cfg(settings)]
+        let label = super::display_name(ssid);
+        #[cfg(settings)]
+        let Ok(name) = CStr::from_bytes_until_nul(&label) else {
+            return false;
+        };
+        #[cfg(not(settings))]
+        let name = c"WLAN";
         // The original settings service copies all values synchronously.
         // Publish the type last so an incomplete IAP cannot be selected.
         unsafe {
@@ -188,7 +319,7 @@ mod client {
             }
             let set =
                 |k: &CStr, v: &CStr| conn_settings_set_string(cfg, k.as_ptr(), v.as_ptr()) == 0;
-            let ok = set(c"name", c"WLAN")
+            let ok = set(c"name", name)
                 && conn_settings_set_byte_array(
                     cfg,
                     c"wlan_ssid".as_ptr(),
@@ -217,6 +348,8 @@ mod client {
         let mut target = Target {
             name: [0; 32],
             len: usize::from(data[8]),
+            #[cfg(settings)]
+            selection: Default::default(),
         };
         target.name.copy_from_slice(&data[10..42]);
         let ready = configure(&data);

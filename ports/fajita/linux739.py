@@ -305,7 +305,7 @@ def check_mode(meta, pins):
                 meta.get('feedback') is True and not (set(meta) & (REPLAY_META | {'companion', 'mydocs', 'maintenance',
                                                 'rescue_copy'})),
                 'WCN739 requires a dedicated paired RAM panel')
-        pins = wcn739.pins(pins)
+        pins = wcn739.pins(pins, settings=info.get('wcn_settings', False))
     require(meta.get('kernel_release') == RELEASE and meta.get('kernel_sha256') == pins['vmlinuz']
             and meta.get('dtb_sha256') == pins['panel_dtb'] and meta.get('panel_state') is True
             and meta.get('ams641rw') is True, 'wrong 7.3.9 kernel or board inputs')
@@ -357,7 +357,7 @@ def check_mode(meta, pins):
                 '7.3.9 desktop cannot be a maintenance or rescue tool')
         allowed = DESKTOP_INFO | ({'wcn739'} if stage else set())
         if stage == 'station':
-            allowed |= {'wcn_target_check', 'wcn_web', 'wcn_interactive'}
+            allowed |= {'wcn_target_check', 'wcn_web', 'wcn_interactive', 'wcn_settings', 'wcn_settings_check'}
         if 'storage_survey' in info:
             require(mode == 'panel' and not standalone and info.get('storage_survey') is True
                     and info.get('boot_audit') is True and info.get('seconds') == 120
@@ -456,9 +456,10 @@ def check_mode(meta, pins):
             'the ordinary survey requires --mcompositor PREFIX')
 
 
-def select(lock, *, wcn=False):
+def select(lock, *, wcn=False, settings=False):
     """Overlay just the kernel inputs on a freshly loaded PR1.3 lock."""
-    pins = wcn739.pins(lock['linux739']) if wcn else lock['linux739']
+    require(not settings or wcn, 'interactive WLAN requires the radio bundle')
+    pins = wcn739.pins(lock['linux739'], settings=settings) if wcn else lock['linux739']
     modules = pins['modules']
     lock['vmlinuz'] = pins['vmlinuz']
     lock['dtb'] = pins['dtb']
@@ -492,7 +493,7 @@ def configure(args, lock):
     _check_build_args(args)
     args.ams641rw = path/'fajita_ams641rw.ko'
     args.panel_state = path/'fajita_panel_state.ko'
-    select(lock, wcn=bool(getattr(args, 'wcn_739', None)))
+    select(lock, wcn=bool(getattr(args, 'wcn_739', None)), settings=getattr(args, 'wcn_interactive', False))
     return release
 
 
@@ -500,7 +501,8 @@ def verify(meta, lock):
     release = release_of(meta)
     check_mode(meta, lock['linux739'])
     if release == RELEASE:
-        select(lock, wcn=bool((meta.get('hardware') or {}).get('wcn739')))
+        info = meta.get('hardware') or {}
+        select(lock, wcn=bool(info.get('wcn739')), settings=info.get('wcn_settings', False))
 
 
 def check_read_queue(events):

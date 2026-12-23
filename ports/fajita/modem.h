@@ -280,8 +280,9 @@ static int radio_health(struct radio_inputs *in, enum radio_stage stage, int qui
     if (wcn_listener) {
         /* wlancond can raise the interface when MCE enables WLAN, but
          * carrier is only valid after the one-shot IAP request. */
-        mask = expected = wcn_bound ? IFF_UP : 0;
-        if (!in->wlan || (wcn_bound && !attr_is("/sys/class/net/wlan0/carrier", "1")) ||
+        int fixed = wcn_bound && !station_changing();
+        mask = expected = fixed ? IFF_UP : 0;
+        if (!in->wlan || (fixed && !attr_is("/sys/class/net/wlan0/carrier", "1")) ||
             (!station_authorized() && attr_is("/sys/class/net/wlan0/carrier", "1")))
             return radio_fail("interface");
     }

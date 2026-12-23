@@ -15,69 +15,12 @@ static int check_scaling(void) {
     return 1;
 }
 
-/* Exercise slots above the mtev ID limit as well as IDs that cannot
- * be forwarded unchanged. The actual panel and replay share input_report. */
-static struct contacts simulated;
-
-static void ui_slot(int slot, int x, int y, int down) {
-    static int id = 4096;
-    if (!simulated.count)
-        init_contacts(&simulated, 10, 8);
-    if (!select_slot(&simulated, slot)) {
-        ++errors;
-        return;
-    }
-    struct point *p = &simulated.slot[slot];
-    if (down && p->id < 0)
-        tracking_id(&simulated, ++id);
-    if (!down)
-        tracking_id(&simulated, -1);
-    p->x = x;
-    p->y = y;
-}
-
-static void ui_report(void) {
-    input_report(&simulated, &finger, 1);
-    XSync(d, False);
-}
-
-static void ui_point(int x, int y, int down) {
-    ui_slot(8, x, y, down);
-    ui_report();
-}
-
-static void ui_drag(int x, int y, int dx, int dy) {
-    for (int i = 0; i <= 12; ++i) {
-        ui_point(panel_x(x + dx*i/12), panel_y(y + dy*i/12), 1);
-        usleep(21000);
-        if (!need_frame(msec(), 1) || !present_frame(NULL))
-            ++errors;
-    }
-    ui_point(0, 0, 0);
-}
-
-static void ui_tap(int x, int y) {
-    ui_point(panel_x(x), panel_y(y), 1);
-    usleep(100000);
-    ui_point(0, 0, 0);
-}
+#include "ui_contacts.h"
 
 #if defined(SETTINGS_CHECK) || defined(APPS_CHECK) || defined(DESKTOP_CHECK) || \
     defined(PROBE_KEYBOARD) || defined(PROBE_FEEDBACK) || defined(PROBE_SEARCH) || \
     defined(PROBE_OFFICE) || defined(PROBE_VIDEO) || defined(PROBE_ACCOUNTS) || defined(PROBE_MAIL) || defined(PROBE_SYNC) || defined(PROBE_SHARE) || defined(PROBE_TRANSFER) || defined(PROBE_APPGL) || defined(PROBE_MAPS) || defined(PROBE_DRIVE) || defined(PROBE_MAPS_CLEAN) || defined(PROBE_DRIVE_CLEAN) || defined(PROBE_FEEDS) || defined(PROBE_HISTORY) || defined(PROBE_DENSITY) || defined(PROBE_RASTER)
-static unsigned long owner_pid(Window window) {
-    Atom key = XInternAtom(d, "_NET_WM_PID", True), type;
-    unsigned char *data = NULL;
-    unsigned long n, rest, pid = 0;
-    int format;
-    if (key && XGetWindowProperty(d, window, key, 0, 1, False, XA_CARDINAL,
-                                  &type, &format, &n, &rest, &data) == Success &&
-        type == XA_CARDINAL && format == 32 && n == 1 && !rest)
-        pid = *(unsigned long *)data;
-    if (data)
-        XFree(data);
-    return pid;
-}
+#include "ui_owner.h"
 #endif
 
 #if defined(APPS_CHECK) || defined(DESKTOP_CHECK) || defined(PROBE_KEYBOARD) || defined(PROBE_FEEDBACK)

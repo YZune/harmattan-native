@@ -233,7 +233,7 @@ class Retail:
                 self.include(source, 'lib/'+name, True)
             queue = {name for name, (_, _, _, ex) in self.index.items() if ex} - done
 
-    def install(self, tree, *, late=()):
+    def install(self, tree, *, late=(), omit_aliases=()):
         contents = {}
         self.link_dependencies(contents)
         self.extract(contents)
@@ -255,7 +255,9 @@ class Retail:
             self.origins[name] = dict(source=source, sha256=sha(data))
             # A library delivered later is resolved by its SONAME in /lib.
             # Do not leave dangling /usr aliases in the initial archive.
-            if name.startswith('lib/') and name not in late:
+            # Some plugin paths are occupied by a loader that links the
+            # unmodified original via its /lib SONAME.
+            if name.startswith('lib/') and name not in late and name not in omit_aliases:
                 aliases[source[1:]] = name
                 if source.startswith('/usr/lib/'):
                     aliases['usr/'+name] = name

@@ -195,7 +195,9 @@ int main(void) {
         if (n < 0 && errno != EAGAIN && errno != EINTR)
             return 5;
         if (n == 1 && event == SCREEN_DESKTOP) {
-#ifdef WCN739_WEB
+#ifdef WCN739_SETTINGS_CHECK
+            visible_until = g_get_monotonic_time() + (gint64)UI_SECONDS * 1000000;
+#elif defined(WCN739_WEB)
             /* Use MCE's normal presentation request only while opening the
              * two pages. Never inject activity or try to unlock the phone. */
             visible_until = g_get_monotonic_time() + 300000000;
@@ -211,7 +213,7 @@ int main(void) {
         }
         gint64 now = g_get_monotonic_time();
 #if defined(WCN739_WEB) || defined(WCN739_INTERACTIVE)
-#ifdef WCN739_INTERACTIVE
+#if defined(WCN739_INTERACTIVE) && !defined(WCN739_SETTINGS_CHECK)
         if (visible_until && !access("/run/wcn-connected", F_OK))
             visible_until = now;
 #endif

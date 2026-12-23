@@ -26,7 +26,8 @@ def allowed(name):
             'ports/fajita/panel-state/Kbuild', 'ports/fajita/scale.comp', 'ports/fajita/card.comp',
             'ports/fajita/kernel739/fajita.config', 'ports/fajita/connectivity.rs',
             'ports/fajita/wcn739/lib.rs', 'ports/fajita/wcn739/connect.rs', 'ports/fajita/wcn739/interface.rs',
-            'ports/fajita/wcn739/lease.rs', 'ports/fajita/wcn739/web.rs'):
+            'ports/fajita/wcn739/lease.rs', 'ports/fajita/wcn739/web.rs', 'ports/fajita/wcn739/mce.rs',
+            'ports/fajita/wcn739/radio.rs'):
         return True
     suffix = Path(name).suffix
     return ((name.startswith('docs/') and suffix == '.md') or

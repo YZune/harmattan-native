@@ -10,10 +10,24 @@ extern int wcn_lease(const struct wcn_lease_snapshot *);
 
 static int wcn_listener, wcn_bound;
 
-static int station_authorized(void) {
+static int station_marker(const char *name) {
     struct stat st;
-    return !lstat("/run/wcn-join-once", &st) && S_ISREG(st.st_mode) && !(st.st_mode & 0077) &&
+    return !lstat(name, &st) && S_ISREG(st.st_mode) && !(st.st_mode & 0077) &&
         !st.st_uid && st.st_nlink == 1 && !st.st_size;
+}
+
+static int station_authorized(void) {
+    return station_marker("/run/wcn-join-once");
+}
+
+/* A change from the original UI is possible only after the kernel and
+ * libconic have independently confirmed the initial IAP. */
+static int station_changing(void) {
+#ifdef WCN739_SETTINGS
+    return station_marker("/run/wcn-user") && station_marker("/run/wcn-connected");
+#else
+    return 0;
+#endif
 }
 
 static int wlan_address(int fd, unsigned long operation, unsigned char addr[4]) {
@@ -48,7 +62,7 @@ static int station_sample(long elapsed) {
     int up = flags_match("/sys/class/net/wlan0/flags", IFF_UP, IFF_UP) == 1;
     int carrier = up && attr_is("/sys/class/net/wlan0/carrier", "1");
     int leased = carrier && station_authorized() && station_has_lease();
-    if (wcn_bound && !leased)
+    if (wcn_bound && !leased && !station_changing())
         return 0;
     wcn_bound = leased;
     const char *phase = leased ? "lease" : carrier ? "carrier" : up ? "up" : "idle";

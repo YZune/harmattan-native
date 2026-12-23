@@ -31,6 +31,17 @@ static int lock_tick(long now, int *wake) {
         printf("STANDBY visible=%d\n", guard.standby);
         break;
     case LOCK_DESKTOP:
+#ifdef WCN739_SETTINGS
+        /* PR1.3's connection dialog WindowTracker also tests the
+         * boot marker when it sees the focused window. Publish it
+         * once, with the same first visible desktop as MCE. */
+        {
+            int fd = open("/var/run/boot-desktop-visible",
+                          O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0644);
+            if (fd < 0 || close(fd))
+                return 0;
+        }
+#endif
         event = SCREEN_DESKTOP;
         if (send(0, &event, 1, MSG_NOSIGNAL) != 1)
             return 0;

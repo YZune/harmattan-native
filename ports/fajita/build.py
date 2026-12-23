@@ -33,12 +33,13 @@ import packages
 import linux739
 import wcn739
 import wcn_station
+import wcn_settings
 import probe_groups
 from retail import Retail
 from toolchain import build_tools, check_elf, SRC
 
 
-def session_bus(sound, retail=False, *, extended=False):
+def session_bus(sound, retail=False, *, extended=False, settings=False):
     data = (SRC/'session.conf').read_bytes()
     if sound and not retail:
         anchor = b'    <allow own="org.harmattan.Fajita.Power"/>'
@@ -50,6 +51,8 @@ def session_bus(sound, retail=False, *, extended=False):
         anchor = b'    <allow own="com.nokia.sysuid"/>'
         require(data.count(anchor) == 1, 'unexpected D-Bus policy')
         names = retail_ui.SERVICES + (desktop.SERVICES + tuple(xsession.ROUTES) if extended else ())
+        if settings:
+            names += ('com.nokia.conndlgs.launch', 'com.nokia.internetsettings')
         data = data.replace(anchor, anchor + b''.join(
             f'\n    <allow own="{name}"/>'.encode() for name in names))
         for name in message_bus.SYSTEM_NAMES:
@@ -71,7 +74,7 @@ def context_provider(wifi, compositor=False):
     return data
 
 
-def layout(tree, run_id, chinese=False, sound=False, retail=False, *, web=False):
+def layout(tree, run_id, chinese=False, sound=False, retail=False, *, web=False, settings=False):
     for name in ('dev', 'sys', 'proc', 'config', 'bin', 'lib', 'etc', 'home/user',
                  'home/user/.config', 'home/user/.cache', 'home/user/.gconf',
                  'home/user/.local/share/applications', 'var/lib/xkb', 'var/run',
@@ -96,7 +99,8 @@ def layout(tree, run_id, chinese=False, sound=False, retail=False, *, web=False)
               b'<cachedir>/tmp</cachedir><alias><family>sans-serif</family>'
               b'<prefer><family>Nokia Pure Text</family>'+fallback+
               b'</prefer></alias></fontconfig>\n')
-    tree.file(message_bus.SESSION if retail else 'etc/bus.conf', session_bus(sound, retail, extended=retail))
+    tree.file(message_bus.SESSION if retail else 'etc/bus.conf',
+              session_bus(sound, retail, extended=retail, settings=settings))
     tree.link('bin/sh', '/bin/busybox')
     tree.link('etc/localtime', '/usr/share/zoneinfo/Asia/Shanghai')
 
@@ -118,7 +122,7 @@ def power_flags(device, wait, driver, target):
     return flags
 
 
-def verify_mode(tree, rid, device, keyboard, panel=False, *, standalone=False, ui_check=False, companion_id=None, web=False):
+def verify_mode(tree, rid, device, keyboard, panel=False, *, standalone=False, ui_check=False, companion_id=None, web=False, settings_check=False):
     init = tree.resolve('init')
     bridge = tree.resolve('bin/xbridge')
     require(rid.encode() in init, 'run ID mismatch')
@@ -126,6 +130,9 @@ def verify_mode(tree, rid, device, keyboard, panel=False, *, standalone=False, u
             (not web or (panel and not standalone and not ui_check and b'WCN_WEB ready=1' in init
                          and b'WCN739 stage=station' in init and 'bin/wcn-web' in tree.rows)),
             'unexpected browser capture')
+    require((b'/run/wcn-ui/' in init) == (b'/run/wcn-ui/' in bridge) == settings_check and
+            (not settings_check or (panel and not (standalone or web or ui_check)
+             and b'WCN_UI ready=1' in init and b'WCN_DESK ready=1' in init)), 'unexpected WLAN UI capture')
     require(('usr/bin/meego-im-uiserver' in tree.rows) == keyboard, 'IME mode mismatch')
     require((b'PANEL_REPORT phase=' in init) == bool(panel), 'wrong panel probe mode')
     if standalone:
@@ -139,7 +146,7 @@ def verify_mode(tree, rid, device, keyboard, panel=False, *, standalone=False, u
     elif panel and not standalone:
         require(device and device.encode() in init and b'usb_gadget' in init and
                 b'--interactive' in init and b'--automatic' not in init and
-                b'/tmp/screen' not in init and (b'---PNG ' in init) == web and
+                b'/tmp/screen' not in init and (b'---PNG ' in init) == (web or settings_check) and
                 b'REPLAY' not in bridge and b'/tmp/screen' not in bridge and
                 'bin/notes-read' not in tree.rows, 'unexpected panel replay or capture')
     elif device:
@@ -175,6 +182,9 @@ def create(args):
     wcn = getattr(args, 'wcn_739', None)
     web = getattr(args, 'wcn_web', False)
     interactive = getattr(args, 'wcn_interactive', False)
+    settings_check = getattr(args, 'wcn_settings_check', False)
+    require(not settings_check or (interactive and args.chinese and args.session_seconds >= wcn739.SETTINGS_MIN),
+            f'--wcn-settings-check needs the Chinese WLAN desktop and at least {wcn739.SETTINGS_MIN} seconds')
     network = interactive or web
     gles = getattr(args, 'mcompositor', None)
     if gles:
@@ -422,7 +432,9 @@ def create(args):
             if web:
                 flags.append('-DWCN739_WEB=1')
             if interactive:
-                flags.append('-DWCN739_INTERACTIVE=1')
+                flags.extend(('-DWCN739_INTERACTIVE=1', '-DWCN739_SETTINGS=1'))
+                if settings_check:
+                    flags.append('-DWCN739_SETTINGS_CHECK=1')
     elif wcn:
         flags.append('-DWCN739_'+wcn.upper()+'=1')
     storage = None
@@ -430,7 +442,7 @@ def create(args):
         storage = resident.mydocs_evidence(*data_source, companion_id,
                                            release=release, lock=lock)
     init_flags = mode_init_flags(release, bool(gles), data_check, storage)
-    layout(tree, rid, args.chinese, bool(args.hardware), retail_mode, web=network)
+    layout(tree, rid, args.chinese, bool(args.hardware), retail_mode, web=network, settings=interactive)
     if install:
         tree.file('etc/install', commission.encode(install), 0o600)
     if rescue or install:
@@ -485,7 +497,9 @@ def create(args):
             if probe in probe_groups.OFFLINE_ICD:
                 connectivity.select(retail)
             if wcn == 'station':
-                wcn_station.select(retail, web=network)
+                wcn_station.select(retail, web=network, settings=interactive)
+                if interactive:
+                    wcn_settings.select(retail, args.chinese)
             elif wcn in wcn739.DRIVERS:
                 retail.include('/'+connectivity.WLAN, executable=True)
             if probe == 'wlancond':
@@ -515,11 +529,12 @@ def create(args):
             tree.file('var/run/applauncherd.lock', b'', 0o600)
             tree.directory('var/run/single-instance-locks', 0o700)
             compositor.install(tree, gles, scratch)
-        retail.install(tree, late=retail_ui.DESKTOP_FILES if retail_mode else ())
+        retail.install(tree, late=retail_ui.DESKTOP_FILES if retail_mode else (),
+                       omit_aliases=(wcn_station.MCE_ORIGINAL,) if interactive else ())
         if retail_mode:
             sensors.install(tree)
             message_bus.install(tree, haptics=haptics, probe=probe, wcn_driver=wcn in wcn739.DRIVERS,
-                                station=wcn == 'station')
+                                station=wcn == 'station', settings=interactive)
             pulse_service.install(tree)
             if haptics:
                 feedback.install(tree)
@@ -551,6 +566,10 @@ def create(args):
                                   resident=resident_mode, wcn=wcn, web=web, interactive=interactive,
                                   nl80211=probe == 'wlancond',
                                   mcompositor=bool(gles), cache=cache, resources=resources)
+            if interactive:
+                extra['wcn_settings'] = True
+                if settings_check:
+                    extra['wcn_settings_check'] = True
             if mute_startup:
                 extra['startup_muted'] = True
             if bank:
@@ -572,7 +591,7 @@ def create(args):
                                 resident=resident_mode, desktop=retail_mode, haptics=haptics,
                                 nl80211=probe == 'wlancond')
         verify_mode(tree, rid, device, args.keyboard, panel, standalone=standalone, ui_check=ui_check,
-                    companion_id=companion_id, web=web)
+                    companion_id=companion_id, web=web, settings_check=settings_check)
         require(not any('qemu' in path.lower() for path in tree.rows), 'unexpected emulator file')
         codec = 'xz' if args.organiser or args.chinese else 'gzip'
         data = image.build(tree, kernel, dtb, codec, parallel_xz=parallel_xz, cache=cache,
@@ -678,6 +697,7 @@ def main(argv=None):
                         help='verified display driver sources and headers (default PACKAGES/xorg)')
     parser.add_argument('--offline', action='store_true',
                         help='omit WLAN from an ordinary paired RAM desktop (default Wi-Fi, 600 seconds)')
+    parser.add_argument('--wcn-settings-check', action='store_true', help='dedicated WLAN settings and icon replay')
     parser.add_argument('--wcn-web', action='store_true', help='fixed public HTTPS and original browser checks')
     parser.add_argument('--wcn-739', choices=tuple(wcn739.STAGES), help='isolated RAM driver stage')
     parser.add_argument('--linux-739', type=Path, metavar='DIR',
@@ -787,7 +807,8 @@ def main(argv=None):
     except ValueError as error:
         parser.error(str(error))
     if args.wcn_interactive:
-        print('Daily RAM desktop with Wi-Fi. Use --offline for the radio-free desktop.', flush=True)
+        print('Private WLAN Settings replay. Keep hands off the phone.' if args.wcn_settings_check
+              else 'Daily RAM desktop with Wi-Fi. Use --offline for the radio-free desktop.', flush=True)
     if args.replay_739:
         if args.kernel_release != linux739.RELEASE or \
                 args.session_seconds not in (None, retail_ui.CHECK_SECONDS) or any((

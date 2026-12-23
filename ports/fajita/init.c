@@ -819,7 +819,7 @@ int main(void) {
 #else
             send_frame();
 #endif
-#if defined(UI_CHECK) || defined(WCN739_WEB)
+#if defined(UI_CHECK) || defined(WCN739_WEB) || defined(WCN739_SETTINGS_CHECK)
             send_preview();
 #endif
 #ifdef LIVE_SESSION

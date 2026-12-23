@@ -1,0 +1,113 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+//! Bound the PR1.3 Internet switch at MCE's system-bus input. Bus policy
+//! can match the method, but only the receiver can validate its bit mask.
+#![cfg_attr(not(test), no_std)]
+
+const MASTER_WLAN: u32 = 1 | 4;
+
+fn permissible(states: u32, mask: u32) -> bool {
+    mask != 0 && mask & !MASTER_WLAN == 0 && states & !MASTER_WLAN == 0
+}
+
+#[cfg(not(test))]
+mod input {
+    use core::ffi::{c_char, c_void};
+    use core::ptr::null_mut;
+
+    type Handle = *mut c_void;
+    type Text = *const c_char;
+    type Filter = unsafe extern "C" fn(Handle, Handle, Handle) -> i32;
+
+    unsafe extern "C" {
+        fn dbus_bus_get(kind: i32, error: Handle) -> Handle;
+        fn dbus_connection_add_filter(
+            bus: Handle,
+            callback: Filter,
+            data: Handle,
+            free: Handle,
+        ) -> i32;
+        fn dbus_message_get_type(message: Handle) -> i32;
+        fn dbus_message_get_no_reply(message: Handle) -> i32;
+        fn dbus_message_new_error(message: Handle, name: Text, text: Text) -> Handle;
+        fn dbus_connection_send(bus: Handle, message: Handle, serial: *mut u32) -> i32;
+        fn dbus_message_unref(message: Handle);
+        fn dbus_message_has_member(message: Handle, name: Text) -> i32;
+        fn dbus_message_has_signature(message: Handle, signature: Text) -> i32;
+        fn dbus_message_get_args(message: Handle, error: Handle, first: i32, ...) -> i32;
+        fn access(path: Text, mode: i32) -> i32;
+    }
+
+    const UINT32: i32 = b'u' as i32;
+    const HANDLED: i32 = 0;
+    const CONTINUE: i32 = 1;
+
+    unsafe extern "C" fn receive(bus: Handle, message: Handle, _: Handle) -> i32 {
+        // libdbus owns the message throughout this call. Leave other MCE
+        // traffic and the original module's radio notifications alone.
+        unsafe {
+            if dbus_message_get_type(message) != 1
+                || dbus_message_has_member(message, c"req_radio_states_change".as_ptr()) == 0
+            {
+                return CONTINUE;
+            }
+            let (mut states, mut mask) = (0u32, 0u32);
+            if access(c"/run/wcn-user".as_ptr(), 0) == 0
+                && dbus_message_has_signature(message, c"uu".as_ptr()) != 0
+                && dbus_message_get_args(
+                    message,
+                    null_mut(),
+                    UINT32,
+                    &raw mut states,
+                    UINT32,
+                    &raw mut mask,
+                    0i32,
+                ) != 0
+                && super::permissible(states, mask)
+            {
+                return CONTINUE;
+            }
+            if dbus_message_get_no_reply(message) == 0 {
+                let error = dbus_message_new_error(
+                    message,
+                    c"org.freedesktop.DBus.Error.AccessDenied".as_ptr(),
+                    c"Only local WLAN changes are available".as_ptr(),
+                );
+                if !error.is_null() {
+                    dbus_connection_send(bus, error, null_mut());
+                    dbus_message_unref(error);
+                }
+            }
+        }
+        HANDLED
+    }
+
+    #[unsafe(no_mangle)]
+    extern "C" fn wcn_radio_init() -> i32 {
+        // MCE and libradiostates use the same shared system connection.
+        // Keep the initial reference for the lifetime of this process.
+        unsafe {
+            let bus = dbus_bus_get(1, null_mut());
+            i32::from(
+                !bus.is_null()
+                    && dbus_connection_add_filter(bus, receive, null_mut(), null_mut()) != 0,
+            )
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn only_master_and_wlan() {
+        for mask in 0..=255 {
+            for states in 0..=255 {
+                assert_eq!(
+                    super::permissible(states, mask),
+                    matches!(mask, 1 | 4 | 5) && matches!(states, 0 | 1 | 4 | 5)
+                );
+            }
+        }
+        assert!(!super::permissible(1, u32::MAX));
+        assert!(!super::permissible(1 << 31, 4));
+    }
+}

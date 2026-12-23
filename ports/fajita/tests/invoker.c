@@ -28,6 +28,12 @@ static void check_volume_peer(void) {
 
 int main(void) {
     check_volume_peer();
+#ifdef WCN739_SETTINGS
+    assert(launch_target("/usr/bin/conndlgs") == CONNECTION_DIALOGS);
+#else
+    assert(!launch_target("/usr/bin/conndlgs"));
+#endif
+    assert(!launch_target("/usr/bin/../bin/conndlgs"));
     assert(launch_target("/usr/bin/calc") == CALC);
     assert(launch_target("/usr/bin/call-history") == PHONE);
     assert(launch_target("/usr/bin/camera-ui") == CAMERA);

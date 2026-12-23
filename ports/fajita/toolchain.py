@@ -181,6 +181,13 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
             touch_fifo = name == 'mode-input' and '-DFAJITA_LINUX_739=1' in flags
             io_flags = ['-DFAJITA_LINUX_739=1', '-isystem',
                         touch_sysroot.resolve()/'usr/include/glib-2.0'] if touch_fifo else []
+            if name == 'mode-input' and '-DWCN739_SETTINGS=1' in flags:
+                radio = scratch/'wcn-radio.o'
+                subprocess.run([rustc(), '--edition=2024', '--target', EGL_TARGET, '--crate-type=lib',
+                                '--emit=obj', '-Dwarnings', '-Cpanic=abort', '-Copt-level=s', '-Crelocation-model=pic',
+                                '-Ctarget-cpu=cortex-a8', '--remap-path-prefix='+str(SRC)+'=ports/fajita',
+                                SRC/'wcn739/radio.rs', '-o', radio], check=True)
+                io_flags += ['-DWCN739_SETTINGS=1', radio, *libraries('lib/libdbus-1.so.3')]
             compile_one('usr/lib/'+soname, *arm32[:4], '--sysroot='+str(touch_sysroot.resolve()),
                         '-fPIC', '-shared', '-Wl,--hash-style=sysv,--allow-shlib-undefined,-z,defs',
                         '-Wl,-soname,'+soname, *io_flags, SRC/(name+'.c'),
@@ -239,11 +246,22 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
                                'lib/libQtDBus.so.4', 'lib/libQtCore.so.4', 'lib/libstdc++.so.6',
                                'lib/libgcc_s.so.1', 'lib/libc.so.6'))
         bus_flags = [x for x in flags if x in ('-DWITH_FEEDBACK=1', '-DPROBE_CONNECTIVITY=1',
-                                               '-DPROBE_WLANCOND=1', '-DWCN739_DRIVER=1', '-DWCN739_STATION=1')]
+                                               '-DPROBE_WLANCOND=1', '-DWCN739_DRIVER=1', '-DWCN739_STATION=1',
+                                               '-DWCN739_SETTINGS=1', '-DWCN739_SETTINGS_CHECK=1')]
         if '-DWCN739_STATION=1' in bus_flags:
             import wcn_station
             config = [rustc(), '--edition=2024', '-Dwarnings', '-Cpanic=abort', '-Copt-level=s',
                       '-Clto=fat', '-Ccodegen-units=1', '--remap-path-prefix='+str(SRC)+'=ports/fajita']
+            if '-DWCN739_SETTINGS=1' in flags:
+                # ContextKit resolves pluginFactory from the original DT_NEEDED
+                # plugin. This object supplies its two missing Qt slots.
+                callbacks = scratch/'mce-callbacks.o'
+                subprocess.run([*config, '--target', EGL_TARGET, '--crate-type=lib', '--emit=obj',
+                                '-Ctarget-cpu=cortex-a8', '-Crelocation-model=pic',
+                                SRC/'wcn739/mce.rs', '-o', callbacks], check=True)
+                compile_one(wcn_station.MCE_SUBSCRIBER, *arm32[:4], '-shared',
+                            '-Wl,-soname,libfajita-mce.so,--hash-style=sysv,--allow-shlib-undefined,-z,defs',
+                            callbacks, *libraries(wcn_station.MCE_ORIGINAL, 'lib/libgcc_s.so.1'))
             if '-DWCN739_WEB=1' in flags:
                 obj = qt_object(touch_sysroot, 'wcn-qt', '-fno-pie', '-fno-use-cxa-atexit')
                 compile_one('bin/wcn-qt', *arm32, obj,
@@ -263,6 +281,7 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
             subprocess.run([*config, '--target', EGL_TARGET, '--crate-type=staticlib', '-Ctarget-cpu=cortex-a8',
                             *(['--cfg', 'repeat_target'] if '-DWCN739_WEB=1' in flags or
                               '-DWCN739_INTERACTIVE=1' in flags else []),
+                            *(['--cfg', 'settings'] if '-DWCN739_SETTINGS=1' in flags else []),
                             SRC/'wcn739/connect.rs', '-o', client], check=True)
             compile_one(wcn_station.CLIENT, *arm32, '-Wl,--gc-sections,-s', client,
                         *libraries('lib/libconic.so.0', 'lib/libconnsettings.so.0', 'lib/libnl.so.1', 'lib/libdbus-1.so.3',
@@ -285,7 +304,8 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
                         '-isystem', inc/'dbus-1.0', *bus_flags)
         compile_one('bin/bus-check', *arm32, obj,
                     *(libraries('lib/libnl.so.1', 'lib/libcontextsubscriber.so.0')
-                      if '-DPROBE_CONNECTIVITY=1' in bus_flags else []),
+                      if '-DPROBE_CONNECTIVITY=1' in bus_flags else
+                      libraries('lib/libcontextsubscriber.so.0') if '-DWCN739_SETTINGS_CHECK=1' in bus_flags else []),
                     *libraries('lib/libdbus-1.so.3', 'lib/libQtDBus.so.4', 'lib/libQtCore.so.4',
                                'lib/libstdc++.so.6', 'lib/libgcc_s.so.1', 'lib/libc.so.6'))
         if '-DDESKTOP_CHECK=1' in flags:

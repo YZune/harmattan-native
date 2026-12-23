@@ -365,7 +365,7 @@ def _inspect_image(folder, meta, *, check_shader, clock_libs=False, worker_refer
             retail_ui.feedback.verify(tree, meta)
         provider = 'usr/share/contextkit/providers/fajita.context'
         require(tree.resolve(message_bus.SESSION if ui else 'etc/bus.conf') ==
-                session_bus(True, ui, extended=extra.get('desktop')) and
+                session_bus(True, ui, extended=extra.get('desktop'), settings=extra.get('wcn_settings')) and
                 (tree.resolve(provider) if provider in tree.rows else None) ==
                 context_provider(extra['wifi'] and not (hardware.scan_mode(extra) or hardware.driver_mode(extra)
                                                         or hardware.connection_mode(extra)),
@@ -391,7 +391,8 @@ def _inspect_image(folder, meta, *, check_shader, clock_libs=False, worker_refer
                 b'libmpg123.so.0' in tree.resolve('bin/music'), 'missing hardware clients')
     verify_mode(tree, meta['run_id'], meta['usb_id'], meta['keyboard'], panel,
                 standalone=standalone, ui_check=ui_check, companion_id=meta.get('companion_id'),
-                web=(meta.get('hardware') or {}).get('wcn_web', False))
+                web=(meta.get('hardware') or {}).get('wcn_web', False),
+                settings_check=(meta.get('hardware') or {}).get('wcn_settings_check', False))
     bridge = tree.resolve('bin/xbridge')
     require((b'WM ime_damage=' in bridge) == (release == linux739.RELEASE),
             'wrong input surface tracking')
@@ -1191,7 +1192,7 @@ def _panel(meta, session, *, expired_scan, samples=None, threads=None, motion=No
     require(text.startswith('HARMATTAN-RAM '+meta['run_id']+'\n'), 'wrong panel run')
     if meta['mode'] == 'ui-check':
         check_ui_report_space(report, limit)
-    elif not (meta.get('hardware') or {}).get('wcn_web'):
+    elif not any((meta.get('hardware') or {}).get(k) for k in ('wcn_web', 'wcn_settings_check')):
         require(json.loads((session/'frames.json').read_bytes()) == {} and
                 not any(session.glob('frame-*.png')), 'unexpected screenshots')
     require(not any(item in text for item in ('REPLAY ', 'FRAME ', '---PNG ', 'Early return:',
@@ -1383,6 +1384,9 @@ def _panel(meta, session, *, expired_scan, samples=None, threads=None, motion=No
         else:
             radio_times = check_timeline(session, info)
             result['radio_reports'] = len(radio_times)
+            if info.get('wcn_settings_check'):
+                import wcn_ui
+                result['wlan_settings'] = wcn_ui.check_frames(session, text)
             if info.get('wcn_web'):
                 import wcn_station
                 result['web'] = wcn_station.check_frames(session, text, qt_check='bin/wcn-qt' in meta['entries'])

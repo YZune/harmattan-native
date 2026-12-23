@@ -26,7 +26,7 @@ class Station(unittest.TestCase):
 
     def test_original_helpers(self):
         with tempfile.TemporaryDirectory() as tmp:
-            for name in ('connect', 'lease', 'web'):
+            for name in ('connect', 'lease', 'web', 'mce', 'radio'):
                 output = Path(tmp)/name
                 subprocess.run([toolchain.rustc(), '--edition=2024', '-Dwarnings', '--test',
                                 SRC/'wcn739'/(name+'.rs'), '-o', output], check=True)
@@ -336,6 +336,21 @@ class Station(unittest.TestCase):
         self.assertEqual(result['bands_ghz'], ['5', '5'])
         self.assertEqual(result['lease_samples'], 7)
         self.assertEqual(result['max_lease_interval_ms'], 10000)
+        second = ('WCN_CHANGE left=1\nEXIT wcn-security=0\nEXIT wcn-reactivate=0\n'
+                  'WCN_LINK state=up ms=180000\nWCN_CHANGE target=1 band=5\n'
+                  + ''.join(f'WCN_LINK state=lease ms={t}000\n' for t in range(190, 260, 10)))
+        check = dict(target=True, interactive=True, settings_check=True)
+        rejoined = hardware.check_pr13_connection(verified+second, 60000, **check)
+        self.assertEqual(rejoined['connection_observed_ms'], 60000)
+        self.assertEqual(rejoined['rejoined_ms'], 60000)
+        self.assertEqual(rejoined['lease_samples'], 7)
+        self.assertEqual(rejoined['rejoined_samples'], 7)
+        for invalid in (second.replace('state=up', 'state=carrier'), second.replace('target=1', 'target=0'),
+                        second.replace('lease ms=210', 'idle ms=210'), second.partition('WCN_LINK state=lease ms=250')[0]):
+            with self.assertRaises(ValueError):
+                hardware.check_pr13_connection(verified+invalid, 60000, **check)
+        with self.assertRaises(ValueError):
+            hardware.check_pr13_connection(verified+second, 60000, interactive=True, target=True)
         for invalid in (report, verified.replace('target=2', 'target=1'), verified.replace('band=5', 'band=0')):
             with self.assertRaises(ValueError):
                 hardware.check_pr13_connection(invalid, 60000, target=True)

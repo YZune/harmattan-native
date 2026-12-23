@@ -741,6 +741,15 @@ static int physical(int input) {
             if (e.code == ABS_MT_TRACKING_ID) {
                 tracking_id(&panel, e.value);
                 if (e.value >= 0) {
+#if defined(WCN739_SETTINGS) && !defined(WCN739_SETTINGS_CHECK)
+                    /* PID 1 consumes every physical contact, including those
+                     * omitted from the rate-limited contact report. */
+                    if (!access("/run/wcn-connected", F_OK)) {
+                        int fd = open("/run/wcn-touch", O_CREAT | O_WRONLY | O_CLOEXEC | O_NOFOLLOW, 0600);
+                        if (fd < 0 || close(fd))
+                            return 0;
+                    }
+#endif
                     real_events++;
 #ifdef WITH_HARDWARE
                     if (real_events <= 10 || (real_events <= 1000 && real_events % 10 == 0) ||
@@ -776,7 +785,12 @@ static int physical(int input) {
     return 1;
 }
 
-#ifdef WCN739_WEB
+#ifdef WCN739_SETTINGS_CHECK
+#define FRAME_DIR "/run/wcn-ui"
+#include "capture.h"
+#include "ui_contacts.h"
+#include "wcn_ui.h"
+#elif defined(WCN739_WEB)
 #define FRAME_DIR "/run/wcn-frames"
 #include "capture.h"
 /* Collect two actual scanouts per requested page. Only the original
@@ -990,8 +1004,12 @@ int main(int argc, char **argv) {
             light.activity = msec();
         }
 #endif
-#ifdef WCN739_WEB
+#if defined(WCN739_SETTINGS_CHECK) || defined(WCN739_WEB)
+#ifdef WCN739_SETTINGS_CHECK
+        if (real_events || (ready && !settings_frame(now))) {
+#else
         if (ready && !web_frame(now)) {
+#endif
             status = 8;
             break;
         }

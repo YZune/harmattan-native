@@ -13,7 +13,14 @@
 #include <glib.h>
 #endif
 
-__attribute__((constructor)) static void local_only(void) { unsetenv("LD_PRELOAD"); }
+__attribute__((constructor)) static void local_only(void) {
+    unsetenv("LD_PRELOAD");
+#ifdef WCN739_SETTINGS
+    extern int wcn_radio_init(void);
+    if (!wcn_radio_init())
+        _exit(125);
+#endif
+}
 
 static int private_stream(int fd, struct stat *file) {
     return !fstat(fd, file) && S_ISFIFO(file->st_mode) && !file->st_uid &&

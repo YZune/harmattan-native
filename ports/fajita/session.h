@@ -12,7 +12,7 @@ static pid_t battery_hal, battery_addon, power_provider;
 #include "panel_input.h"
 #ifdef WITH_MCOMPOSITOR
 #include "compositor_session.h"
-#if (defined(UI_CHECK) && !defined(POWER_CHECK)) || defined(WITH_THREADS) || defined(WCN739_WEB)
+#if (defined(UI_CHECK) && !defined(POWER_CHECK)) || defined(WITH_THREADS) || defined(WCN739_WEB) || defined(WCN739_SETTINGS_CHECK)
 #include "launch_process.h"
 #else
 #define LAUNCHER "/usr/bin/applauncherd.bin"
@@ -1648,7 +1648,7 @@ static void check_view(void) {
     }
 }
 #ifdef WITH_USB
-#if (defined(UI_CHECK) || defined(WCN739_WEB)) && defined(WITH_MCOMPOSITOR)
+#if (defined(UI_CHECK) || defined(WCN739_WEB) || defined(WCN739_SETTINGS_CHECK)) && defined(WITH_MCOMPOSITOR)
 #include "capture_stream.h"
 #ifdef UI_TRACE
 #include "replay_trace.h"
@@ -1683,17 +1683,17 @@ static void send_frame(void) {
     }
 }
 #endif
-#if defined(UI_CHECK) || defined(WCN739_WEB)
+#if defined(UI_CHECK) || defined(WCN739_WEB) || defined(WCN739_SETTINGS_CHECK)
 #include "capture_limits.h"
-#ifdef WCN739_WEB
+#if defined(WCN739_WEB) || defined(WCN739_SETTINGS_CHECK)
 static int host_fault(void);
 #endif
 static void send_preview(void) {
     static int screen;
     if (port < 0 || screen >= FRAME_COUNT_LIMIT)
         return;
-#ifdef WCN739_WEB
-    if (screen >= 4 || host_fault())
+#if defined(WCN739_WEB) || defined(WCN739_SETTINGS_CHECK)
+    if (host_fault())
         return;
 #endif
 #ifdef POWER_CHECK
@@ -1703,7 +1703,11 @@ static void send_preview(void) {
         return;
 #endif
     char path[40], header[80];
-#ifdef WCN739_WEB
+#ifdef WCN739_SETTINGS_CHECK
+    snprintf(path, sizeof path, "/run/wcn-ui/screen%d", screen);
+#elif defined(WCN739_WEB)
+    if (screen >= 4)
+        return;
     snprintf(path, sizeof path, "/run/wcn-frames/screen%d", screen);
 #else
     snprintf(path, sizeof path, "/tmp/screen%d", screen);
@@ -1717,15 +1721,17 @@ static void send_preview(void) {
     if (n < 57)
         return;
     int len = snprintf(header, sizeof header, "\n---PNG %s %d %d---\n", RUN_ID, screen, n);
-#if (defined(UI_CHECK) || defined(WCN739_WEB)) && defined(WITH_MCOMPOSITOR)
+#if (defined(UI_CHECK) || defined(WCN739_WEB) || defined(WCN739_SETTINGS_CHECK)) && defined(WITH_MCOMPOSITOR)
     long deadline = ms() + 1700;
     if (send_record(port, header, len, deadline) && send_record(port, data, n, deadline)) {
-#ifdef WCN739_WEB
+#ifdef WCN739_SETTINGS_CHECK
+        say("WCN_UI frame=%d bytes=%d\n", screen, n);
+#elif defined(WCN739_WEB)
         say("WCN_WEB frame=%d bytes=%d\n", screen, n);
 #endif
         ++screen;
     }
-#ifdef WCN739_WEB
+#if defined(WCN739_WEB) || defined(WCN739_SETTINGS_CHECK)
     else
         say("WCN_DAEMON failed=1\n");
 #endif

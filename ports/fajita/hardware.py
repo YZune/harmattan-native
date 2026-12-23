@@ -911,6 +911,7 @@ def observations(text, info, updates, *, expired_scan=False):
     require(re.findall(r'^WCN739 stage=(.*)$', text, re.M) == ([stage] if stage else []),
             'wrong WCN739 report')
     require(('\nWCN_DESK ' in text) == bool(info.get('wcn_interactive')), 'unexpected interactive WLAN report')
+    require(('\nWCN_UI ' in text) == bool(info.get('wcn_settings_check')), 'unexpected WLAN settings report')
     require(('\nWCN_WEB ' in text) == bool(info.get('wcn_web')), 'unexpected public web report')
     require(text.count('\nMODEM_TEST ') == int(bool(check) and stage not in wcn739.POWERED), 'wrong modem check banner')
     scan = scan_mode(info)
@@ -1046,10 +1047,10 @@ def observations(text, info, updates, *, expired_scan=False):
         if station:
             result.update(check_pr13_connection(text, observed, target=info.get('wcn_target_check', False),
                                                  seconds=info['seconds'], web=info.get('wcn_web', False),
-                                                 interactive=interactive))
+                                                 interactive=interactive, settings_check=info.get('wcn_settings_check')))
             if interactive:
                 import wcn_station
-                result.update(wcn_station.interactive_results(text))
+                result.update(wcn_station.interactive_results(text, settings=info.get('wcn_settings', False)))
             if info.get('wcn_web'):
                 import wcn_station
                 require(result['connection_observed_ms'] >= (info['seconds'] - 200) * 1000,
@@ -1259,7 +1260,8 @@ def check_driver_report(text):
                 driver_observed_ms=observed, associated=False, ipv4_lease=False)
 
 
-def check_pr13_connection(text, observed, *, target=False, seconds=CONNECTION_SECONDS, web=False, interactive=False):
+def check_pr13_connection(text, observed, *, target=False, seconds=CONNECTION_SECONDS, web=False,
+                          interactive=False, settings_check=False):
     """Only accept the same original owners, target-specific libconic reply and an independent lease."""
     expected = ['WCN_STA services=1', 'EXIT wcn-services=0', 'WCN_STA owners=1', 'WCN_STA input=1',
                 'WCN_STA client=1', 'WCN_STA iap=1', 'WCN_STA request=1', 'WCN_STA connected=1',
@@ -1284,12 +1286,21 @@ def check_pr13_connection(text, observed, *, target=False, seconds=CONNECTION_SE
             all(10000 <= b-a <= 15000 for a, b in zip([observed]+times, times)), 'broken station timeline')
     bound = [int(t) for state, t in samples if state == 'lease']
     after = text.partition('\nWCN_STA owners=2\n')[2]
-    require(bound and times[times.index(bound[0]):] == bound and bound[-1]-bound[0] >= 60000 and
-            '\nWCN_LINK state=lease ms=' in '\n'+after, 'no sustained lease after service verification')
+    extra = {}
+    if '\nWCN_CHANGE ' in text:
+        # Only the explicit Settings check can count separate leases. Never
+        # credit time spent disconnected towards the uninterrupted minimum.
+        require(settings_check and target and interactive and not web, 'changed station during stability check')
+        import wcn_ui
+        bound, extra = wcn_ui.reconnect(text, samples)
+    else:
+        require(bound and times[times.index(bound[0]):] == bound, 'broken continuous station lease')
+    require(bound[-1]-bound[0] >= 60000 and '\nWCN_LINK state=lease ms=' in '\n'+after,
+            'no sustained lease after service verification')
     return dict(wifi_connection_only=True, associated=True, ipv4_lease=True, conic_connected=True,
                 target_verified=target, bands_ghz=['2.4' if band == '2' else '5' for n, band in bands],
                 lease_samples=len(bound), max_lease_interval_ms=max(b-a for a, b in zip(bound, bound[1:])),
-                connection_observed_ms=bound[-1]-bound[0], modem_observed_ms=times[-1])
+                connection_observed_ms=bound[-1]-bound[0], modem_observed_ms=times[-1], **extra)
 
 
 def check_wlancond_owner(text, *, station=False):
