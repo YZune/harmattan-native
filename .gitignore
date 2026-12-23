@@ -36,6 +36,14 @@ image-set.json
 *.sqlite*
 *.db
 *.png
+*.jpg
+*.jpeg
+*.heic
+*.mov
+*.mp4
+!/docs/photos/launcher.jpg
+!/docs/photos/lock-screen.jpg
+!/docs/photos/open-apps.jpg
 *.ppm
 *.rgba
 *.p12

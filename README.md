@@ -2,19 +2,31 @@
 
 **Bringing the Nokia N9's original MeeGo experience to modern smartphones.**
 
-[简体中文](README.zh-CN.md) · [Quick start with an agent](#quick-start-with-an-agent) · [Watch the OnePlus 6T demo](https://www.youtube.com/watch?v=WKJW_6FgFAU) · [What works](STATUS.md) · [Development history](CHANGELOG.md) · [Contribute](CONTRIBUTING.md)
+[简体中文](README.zh-CN.md) · [Try it on a 6T with an agent](#quick-start-with-an-agent) · [Help without a phone](#check-the-source-offline) · [Explore another device](docs/porting.md) · [What works](STATUS.md)
 
 This open-source port runs the original MeeGo 1.2 Harmattan desktop (PR1.3) natively on the **OnePlus 6T (fajita)**. Swipe between the app launcher, open apps and events. The N9's own `mcompositor` and Nokia Swipe handle gestures and transitions. Linux 7.3.9 runs the 32-bit ARM applications directly on the Snapdragon 845.
 
-**Developer preview.** Calls, camera capture and system suspend remain unavailable. The video shows an earlier build. See the [test record](STATUS.md) for the scope of each result.
+![Nokia N9 on the left and OnePlus 6T on the right, both displaying the Harmattan launcher in Chinese](docs/photos/launcher.jpg)
+
+*Nokia N9 (left) and OnePlus 6T (right), running side by side.* [Lock screen and open apps](docs/photos/README.md) · [Watch the demo](https://www.youtube.com/watch?v=WKJW_6FgFAU)
+
+**Developer preview.** The photos and video show an earlier build. You can explore Home, open apps and type in English or Chinese. Calls, camera capture and system suspend remain unavailable. Wi-Fi support varies by boot mode. See [tested configurations](STATUS.md) and [development history](CHANGELOG.md).
+
+We publish the port, build tools and tests. You build locally with [your own authorized N9 firmware and Qt SDK](docs/guest-inputs.md). The [offline checks](#check-the-source-offline) need neither file.
 
 ## Project vision
 
 We want people to be able to use and study MeeGo Harmattan even without an N9. We adapt drivers and system interfaces to keep the original desktop and apps running on newer phones. Our aim is to preserve the N9's look and feel, down to the distance it takes to trigger a swipe and the timing of each window animation.
 
-You can help by testing the tools, tracing how the original services work or researching support for other devices. Many [open tasks](ROADMAP.md) don't require a phone.
-
 We might one day start a separate project to develop a new mobile operating system inspired by Harmattan's design.
+
+## Help wanted
+
+- **New here?** Run the [offline checks](#check-the-source-offline) with Git and Python, then [test how the package collector chooses a file](ROADMAP.md#start-with-a-small-change).
+- **Use Linux?** Help [reproduce the build on x86_64 or test USB device selection](ROADMAP.md#linux-hosts). The guided phone session currently requires an Apple Silicon Mac.
+- **Work on hardware?** [Trace wakeups or audio routing](ROADMAP.md#research-before-changing-drivers), or [compare a second Snapdragon 845 board with the 6T](docs/porting.md).
+
+Pick a [roadmap task](ROADMAP.md) and share your first step in English or Chinese. The [contribution guide](CONTRIBUTING.md) explains how maintainers help with device checks.
 
 ## Quick start with an agent
 
@@ -65,7 +77,7 @@ On a mainland China connection, you can add “Please prefer mainland China mirr
 | Follow a touch or a frame | [Architecture and source map](docs/architecture.md) · [Original services](ports/fajita/services.md) · [Motion checks](ports/fajita/mcompositor.md) |
 | Build for the 6T | [Check space and memory](docs/build-from-scratch.md#plan-space-and-memory) · [Set up tools and build](docs/build-from-scratch.md#build-with-one-entry-point) · [6T guide](ports/fajita/README.md#offline-build) · [Troubleshooting](docs/faq.md) |
 
-For emulation on Apple Silicon, see the separate [Harmattan QEMU](https://github.com/YZune/harmattan-qemu) project. Native builds and tests run independently of QEMU.
+To explore the N9 on a computer, see [Harmattan QEMU](https://github.com/YZune/harmattan-qemu) for Apple Silicon and its experimental [Linux x86_64 port](https://github.com/YZune/harmattan-qemu/blob/main/docs/linux.md). The 6T port builds and runs independently of QEMU.
 
 ## Check the source offline
 

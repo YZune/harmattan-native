@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Check the exact source set in Git's index, or in an exported source tree."""
 import argparse
+import hashlib
 import html
 import os
 from pathlib import Path
@@ -16,8 +17,15 @@ ROOT_FILES = {'.gitignore', '.gitattributes', 'LICENSE', 'NOTICE', 'start'} | {
     title + suffix for title in ROOT_DOCS for suffix in ('.md', '.zh-CN.md')
 }
 PR_TEMPLATE = '.github/PULL_REQUEST_TEMPLATE.md'
-FORMS = {PR_TEMPLATE, '.github/ISSUE_TEMPLATE/bug.yml', '.github/ISSUE_TEMPLATE/proposal.yml'}
+FORMS = {PR_TEMPLATE, '.github/ISSUE_TEMPLATE/bug.yml', '.github/ISSUE_TEMPLATE/proposal.yml',
+         '.github/ISSUE_TEMPLATE/config.yml'}
 GITHUB_FILES = FORMS | {'.github/workflows/host.yml'}
+# Only the reviewed camera frames documented in docs/photos/ are publishable.
+PHOTOS = {
+    'docs/photos/launcher.jpg': '37d8dbeb39accdf4d9e27a6c6b3d19a03259e17f4e86bd960d9b5097a9a2c075',
+    'docs/photos/lock-screen.jpg': '853e6d78f45058cd88812815221464c3dc3dca0a4e5e288b69108e5156045cf4',
+    'docs/photos/open-apps.jpg': '2249a4018008591bd9eddb03138f1ea3b6fc0693717bd0fe1f8a1fdc32928130',
+}
 LOCKS = {'docs/guest-media.json', 'ports/fajita/inputs.json'}
 PRIVATE = {'.git', 'artifacts', 'downloads', 'extracted', 'local', '.venv', '__pycache__',
            '.harmattan-tmp', '.harmattan-images', '.harmattan-cache'}
@@ -37,7 +45,7 @@ def private(name):
 def allowed(name):
     if any(private(p) for p in Path(name).parts):
         return False
-    if name in ROOT_FILES or name in GITHUB_FILES or name in LOCKS or name in (
+    if name in ROOT_FILES or name in GITHUB_FILES or name in LOCKS or name in PHOTOS or name in (
             'docs/mirrors.json',
             'ports/fajita/panel-state/Kbuild', 'ports/fajita/scale.comp', 'ports/fajita/card.comp',
             'ports/fajita/kernel739/fajita.config', 'ports/fajita/connectivity.rs',
@@ -135,10 +143,18 @@ def check(files):
     errors = []
     documents = {}
     examples = {}
-    for required in sorted(LOCKS | {'README.md', 'LICENSE', 'NOTICE', 'docs/mirrors.json'}):
+    required_files = LOCKS | {'README.md', 'LICENSE', 'NOTICE', 'docs/mirrors.json'}
+    if PHOTOS.keys() & files.keys():
+        required_files.update(PHOTOS)
+        required_files.update({'docs/photos/README.md', 'docs/photos/README.zh-CN.md'})
+    for required in sorted(required_files):
         if required not in files:
             errors.append(f'required source missing: {required}')
     for name, data in files.items():
+        if name in PHOTOS:
+            if len(data) > MAX_BYTES or hashlib.sha256(data).hexdigest() != PHOTOS[name]:
+                errors.append(f'unreviewed photo: {name}')
+            continue
         if not allowed(name) or len(data) > MAX_BYTES or b'\x00' in data:
             errors.append(f'unexpected source path, size or binary data: {name}')
             continue

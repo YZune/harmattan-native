@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Setup and build help / 安装与构建帮助
+    url: https://github.com/YZune/harmattan-native/blob/main/docs/faq.md
+    about: Check prerequisites, missing files and common failures. / 核对依赖、缺失文件和常见错误。
+  - name: Questions and ideas / 使用答疑与移植讨论
+    url: https://github.com/YZune/harmattan-native/discussions
+    about: Discuss a setup question or a port before proposing a change. / 交流使用问题或新设备移植思路。
+  - name: Report a sensitive issue privately / 私下报告敏感问题
+    url: https://github.com/YZune/harmattan-native/blob/main/SECURITY.md
+    about: Keep device identifiers, pairing data and logs private. / 请勿公开设备标识、配对资料或日志。

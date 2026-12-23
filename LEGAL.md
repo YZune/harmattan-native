@@ -22,9 +22,11 @@ When importing source, include the upstream URL, revision, original path, licens
 
 Share reviewed source, build recipes, documentation, synthetic tests and input metadata. Use copies of the [N9 PR1.3 firmware and Qt SDK](docs/guest-inputs.md) you have the right to use. Extraction and packaging happen locally. For example, [game selection](ports/fajita/angrybirds.py) checks the original files on your machine. The game, icon and data stay there.
 
+The only camera images included in the documentation are the [three reviewed 6T demonstration frames](docs/photos/README.md). The [source checker](scripts/check-public-tree.py) verifies each filename and digest. This exception covers only those JPEGs. The project license does not relicense the interface or artwork depicted in them.
+
 Keep the following out of Git history, issue and PR attachments, CI logs, caches and release downloads.
 
-- Firmware, SDK installers, original applications, games, fonts, themes, sounds, media and extracted filesystems.
+- Firmware, SDK installers, original applications, games, fonts, themes, sounds, original recordings, other media and extracted filesystems.
 - Boot and system images, hardware packs, backups, compiled modules and the [locally packaged Mac app](ports/fajita/mac/README.md), which references private paths and a paired build.
 - Pairing profiles, keys, USB identifiers, serial numbers and their digests, wireless details, personal data, raw captures, screenshots and logs.
 

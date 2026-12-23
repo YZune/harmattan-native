@@ -1,4 +1,5 @@
 """The public-tree batch reader must check the index, including binary content."""
+import hashlib
 import importlib.util
 import os
 from pathlib import Path
@@ -97,7 +98,7 @@ class PublicSourceTests(unittest.TestCase):
 
     def test_only_named_github_files_and_shared_bilingual_forms(self):
         forms = {'.github/ISSUE_TEMPLATE/bug.yml', '.github/ISSUE_TEMPLATE/proposal.yml',
-                 '.github/PULL_REQUEST_TEMPLATE.md'}
+                 '.github/ISSUE_TEMPLATE/config.yml', '.github/PULL_REQUEST_TEMPLATE.md'}
         self.files.update(dict.fromkeys(forms, 'Report / 反馈'.encode()))
         self.files['.github/workflows/host.yml'] = b'name: Host'
         self.assertEqual(tree.check(self.files), [])
@@ -110,6 +111,33 @@ class PublicSourceTests(unittest.TestCase):
                 self.assertIn('missing bilingual form text: ' + name, errors)
                 errors = tree.check(self.files | {name: b'ghp_' + b'a' * 36})
                 self.assertIn('possible personal path or credential: ' + name, errors)
+
+    def test_camera_frames_require_the_reviewed_path_and_bytes(self):
+        photo = 'docs/photos/launcher.jpg'
+        self.assertTrue(tree.allowed(photo))
+        for other in ('docs/photos/other.jpg', 'docs/photos/launcher.png', 'docs/photos/source.mp4',
+                      'docs/launcher.jpg', 'ports/fajita/launcher.jpg', 'local/launcher.jpg'):
+            self.assertFalse(tree.allowed(other))
+        frame = b'\xff\xd8\x00synthetic\xff\xd9'
+        with patch.object(tree, 'PHOTOS', {photo: hashlib.sha256(frame).hexdigest()}):
+            self.files.update({photo: frame, 'docs/photos/README.md': b'![Home](launcher.jpg)',
+                               'docs/photos/README.zh-CN.md': '![桌面](launcher.jpg)'.encode()})
+            self.assertEqual(tree.check(self.files), [])
+            for changed in (frame + b'x', frame[:-1], b'plain text'):
+                self.assertIn('unreviewed photo: ' + photo, tree.check(self.files | {photo: changed}))
+            del self.files['docs/photos/README.md']
+            del self.files['docs/photos/README.zh-CN.md']
+            self.assertIn('required source missing: docs/photos/README.md', tree.check(self.files))
+
+    def test_export_rejects_unreviewed_photos(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(tree, 'ROOT', Path(folder)):
+            photos = tree.ROOT / 'docs/photos'
+            photos.mkdir(parents=True)
+            (photos/'open-apps.jpg').write_bytes(b'changed')
+            self.assertIn('unreviewed photo: docs/photos/open-apps.jpg', tree.check(dict(tree.selected(False))))
+            (photos/'private.jpg').write_bytes(b'private')
+            with self.assertRaisesRegex(ValueError, 'export entry'):
+                dict(tree.selected(False))
 
     def test_local_and_translated_fragments_and_repeated_headings(self):
         self.files['README.md'] = (

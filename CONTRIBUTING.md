@@ -4,6 +4,8 @@
 
 English and Chinese are both welcome. Pick a small, reproducible problem. You can work on tests, tooling, service research and documentation without a phone or firmware.
 
+For setup questions, start with [troubleshooting](docs/faq.md) or use Discussions when available. For a reproducible bug, use the [bug form](https://github.com/YZune/harmattan-native/issues/new?template=bug.yml). To research another phone, start with the [board comparison](docs/porting.md). Report [sensitive problems privately](SECURITY.md).
+
 ## Your first change
 
 1. Run the [quick checks](README.md#check-the-source-offline). Pick a [task](ROADMAP.md) or describe a bug with the revision, build mode, expected result and a minimal reproduction. Discuss new hardware, changes to shared interfaces and large refactors before writing them.
@@ -28,16 +30,17 @@ python3.12 -B scripts/check-public-tree.py --index
 
 ## From proposal to merge
 
-1. For a [roadmap task](ROADMAP.md), look for a discussion by task ID and post your plan there. If none exists, use the proposal form. Link related work so that reviewers can help split overlapping changes.
+1. For a [roadmap task](ROADMAP.md), look for a discussion by task ID and post your plan there. If none exists, use the [proposal form](https://github.com/YZune/harmattan-native/issues/new?template=proposal.yml). Link related work so that reviewers can help split overlapping changes.
 2. A maintainer checks scope, provenance, both languages and the proposed validation level. When hardware is needed, agree on the candidate and the checks with the authorized operator. Contributors can use synthetic inputs and leave device results pending.
 3. If a check fails, keep the evidence private and describe the failure with a minimal example. After a fix, repeat affected checks. Reviewers can help reproduce a failure or finish a translation.
 4. Before merging, the maintainer checks the final diff and required results for that revision. Preserve attribution. Link the merged change to its discussion and record any remaining work. Update [status](STATUS.md) and [development history](CHANGELOG.md) when support changes.
 
 ## Before sharing a source revision
 
-- Review the history and references intended for publication, including earlier filenames and commit messages. The source checker covers the selected snapshot. Check [notices](NOTICE), [distribution terms](LEGAL.md) and input locks separately.
+- Review the history and references intended for publication, including earlier filenames, commit messages and author email addresses. Publish only the reviewed branch. Leave local tooling references private. The source checker covers the selected snapshot. Check [notices](NOTICE), [distribution terms](LEGAL.md) and input locks separately.
 - [Export and test the commit](docs/development.md#reproduce-the-public-checks) in a fresh directory. Record the tested commit, host and skips. Keep builds and private evidence out of the export.
 - When setting up hosting, verify the [private reporting route](SECURITY.md) and review permissions for contributions from forks. Confirm the [host jobs](.github/workflows/host.yml) run on the intended runners before making them required. Keep paired devices and private files off public runners.
+- Check the [issue chooser](.github/ISSUE_TEMPLATE/config.yml) against the repository URL. Test both forms, Discussions and private reporting as a contributor. Start with small [roadmap tasks](ROADMAP.md) that have a clear first result. Search by task ID before creating an issue.
 
 ## Device work
 

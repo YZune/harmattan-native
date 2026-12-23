@@ -47,11 +47,11 @@ sh start sources
 
 | 可能卡住的下载 | 怎么处理 |
 | --- | --- |
-| [Internet Archive](https://en.greatfire.org/https/archive.org) 上的 N9 PR1.3 固件和 Qt SDK 1.1.2，共约 3.16 GB | 优先准备。没有配置国内镜像。将获准使用的两份原件放入 `downloads/guest-media/`。 |
+| Internet Archive 上的 [N9 PR1.3 固件](https://archive.org/details/RM696)和 [Qt SDK 1.1.2](https://archive.org/details/nokia-qt-sdk-1.1.2)，共约 3.16 GB | 优先准备。没有配置国内镜像。将获准使用的两份原件放入 `downloads/guest-media/`。 |
 | LLVM 22.1.8（Mac 约 1.48 GB） | `--china` 优先从[兰州大学](https://mirror.lzu.edu.cn/hpc/llvm-project/llvmorg-22.1.8/)下载 Mac ARM64、Linux ARM64 或 Linux x64 包，保留 GitHub 原站。 |
-| [codeload](https://en.greatfire.org/https/codeload.github.com) 上的 glslang 11.0.0、[GitLab](https://en.greatfire.org/https/gitlab.com) 上的 SDM845 Linux 基线 | 连接可能中断。可提前把原包放入 `downloads/public/`。 |
+| GitHub 上的 [glslang 11.0.0](https://github.com/KhronosGroup/glslang/tree/11.0.0) 和 GitLab 上的 [SDM845 内核基线](https://gitlab.com/sdm845-mainline/linux/-/tree/sdm845-7.3.7-r0) | 连接可能中断。可提前把原包放入 `downloads/public/`。 |
 | Buildroot 的 musl、Debian 归档的两个解码包、Mesa 和两个 X.Org 源码包 | 仍从各自原站下载。若原站不可用，也可放入 `downloads/public/`。 |
-| Mac 缺少 fastboot 时用到的 [Google 下载站](https://en.greatfire.org/https/dl.google.com) | Homebrew 镜像未覆盖该安装包。可使用已有的 [Android SDK 平台工具](https://developer.android.google.cn/tools/releases/platform-tools?hl=zh-cn)，或将 `FASTBOOT` 指向可信的可执行文件。 |
+| Mac 缺少 fastboot 时需要 Google 的 [Android SDK 平台工具](https://developer.android.google.cn/tools/releases/platform-tools?hl=zh-cn) | Homebrew 镜像未覆盖该安装包。可使用已有的安装版本，或将 `FASTBOOT` 指向可信的可执行文件。 |
 
 - `sh start network --china --direct` 忽略环境变量及系统代理，抽测首选来源和预设软件源，不安装软件、不访问手机。去掉 `--direct` 沿用网络设置。此选项只用于抽测。两份介质只发 HEAD 请求，其他站点只读开头。Alpine 和 postmarketOS 各抽一份。最后一行 `NETWORK` 中的 `unavailable` 列出失败项。重定向、限速或服务器拒绝 HEAD 都可能影响结果。抽测通过不保证大文件能下载完。去掉 `--china` 可检查默认来源。
 - `sh start sources --china` 离线列出每份原件和公开构建文件的 SHA-256、存放路径和下载地址。按列出的文件名保存原包，不解压、不改版本。例如 glslang 应保存为 `downloads/public/glslang-11.0.0.tar.gz`。脚本先找本地文件和缓存，再下载缺项。遇到摘要不符就停止。

@@ -2,19 +2,31 @@
 
 **让诺基亚 N9 的原版 MeeGo 体验在现代智能手机上重生。**
 
-[English](README.md) · [用 Agent 快速开始](#用-agent-快速开始) · [观看一加 6T 真机演示](https://www.youtube.com/watch?v=WKJW_6FgFAU) · [支持情况](STATUS.zh-CN.md) · [开发记录](CHANGELOG.zh-CN.md) · [参与贡献](CONTRIBUTING.zh-CN.md)
+[English](README.md) · [用 Agent 在 6T 上体验](#用-agent-快速开始) · [无需手机也能参与](#离线检查源码) · [研究其他机型](docs/porting.zh-CN.md) · [支持情况](STATUS.zh-CN.md)
 
 Harmattan Native 是一个开源移植项目，让原版 MeeGo 1.2 Harmattan 桌面（PR1.3）在 **一加 6T（fajita）** 上原生运行。左右滑动即可切换应用列表、多任务和事件视图。手势与窗口过渡由 N9 原版的 `mcompositor` 和诺基亚 Swipe 负责。Linux 7.3.9 在骁龙 845 上直接执行 32 位 ARM 应用。
 
-**开发者预览。** 通话、相机拍摄和系统休眠尚未适配。视频展示较早的构建，各版本的实测范围见[验证记录](STATUS.zh-CN.md)。
+![左侧诺基亚 N9 和右侧一加 6T 并排显示 Harmattan 中文应用列表](docs/photos/launcher.jpg)
+
+*诺基亚 N9（左）与一加 6T（右）同框实拍。* [查看锁屏和多任务](docs/photos/README.zh-CN.md) · [观看演示视频](https://www.youtube.com/watch?v=WKJW_6FgFAU)
+
+**开发者预览。** 照片和视频展示的是早期构建。目前可以滑动切换桌面、打开应用、使用中英文输入。通话、拍照和系统休眠尚未适配，Wi-Fi 支持情况取决于启动模式。详见[实测范围](STATUS.zh-CN.md)和[开发记录](CHANGELOG.zh-CN.md)。
+
+这里公开移植源码、构建工具和测试。请自备[获准使用的 N9 固件和 Qt SDK](docs/guest-inputs.zh-CN.md)，在本机构建镜像。参与[离线源码检查](#离线检查源码)无需这两份原件。
 
 ## 项目愿景
 
 我们希望，即使手边没有 N9，大家也能亲自使用和研究 MeeGo Harmattan。我们通过适配驱动和系统接口，让原版桌面和应用在新手机上继续运行。界面布局、触发手势所需的滑动距离和窗口动画的节奏，都以 N9 的原版体验为准。
 
-欢迎和我们一起测试工具、梳理原版服务的工作方式，或研究如何适配其他设备。许多[可认领的任务](ROADMAP.zh-CN.md)无需真机就能开始。
-
 未来，我们也可能在独立项目中尝试开发一款延续 Harmattan 设计理念的新系统。
+
+## 一起参与
+
+- **第一次贡献？** 用 Git 和 Python 完成[离线检查](#离线检查源码)，再试着[为软件包查找顺序补一个测试](ROADMAP.zh-CN.md#从小改动开始)。
+- **使用 Linux？** 欢迎[在 x86_64 上复现构建，或测试 USB 设备选择逻辑](ROADMAP.zh-CN.md#linux-主机)。目前引导真机启动仍需 Apple Silicon Mac。
+- **熟悉硬件？** 可以[追踪待机唤醒或音频路由](ROADMAP.zh-CN.md#修改驱动前的研究)，也可以[对比另一款骁龙 845 设备与一加 6T 的主板差异](docs/porting.zh-CN.md)。
+
+从[路线图](ROADMAP.zh-CN.md)选一个任务，用中文或英文说明准备从哪一步开始。[贡献指南](CONTRIBUTING.zh-CN.md)介绍了维护者如何协助完成真机检查。
 
 ## 用 Agent 快速开始
 
@@ -63,7 +75,7 @@ Harmattan Native 是一个开源移植项目，让原版 MeeGo 1.2 Harmattan 桌
 | 跟踪一次触摸或一帧画面 | [架构与源码地图](docs/architecture.zh-CN.md) · [原版服务](ports/fajita/services.zh-CN.md) · [动效验收](ports/fajita/mcompositor.zh-CN.md) |
 | 为 6T 构建 | [估算磁盘与内存用量](docs/build-from-scratch.zh-CN.md#估算磁盘与内存用量) · [准备工具链并构建](docs/build-from-scratch.zh-CN.md#使用统一入口构建) · [6T 指南](ports/fajita/README.zh-CN.md#离线构建) · [常见问题](docs/faq.zh-CN.md) |
 
-如需在 Apple Silicon 上模拟运行，可查看独立的 [Harmattan QEMU](https://github.com/YZune/harmattan-qemu) 项目。Native 的构建和测试均不依赖 QEMU。
+想在电脑上体验 N9，可以试试面向 Apple Silicon 的 [Harmattan QEMU](https://github.com/YZune/harmattan-qemu) 或其实验性的 [Linux x86_64 移植](https://github.com/YZune/harmattan-qemu/blob/main/docs/linux.zh-CN.md)。一加 6T 版的构建与运行均不依赖 QEMU。
 
 ## 离线检查源码
 

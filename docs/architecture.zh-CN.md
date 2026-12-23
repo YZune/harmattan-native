@@ -44,4 +44,4 @@ flowchart TD
 
 先找到[原版启动任务、D-Bus 属主、插件和使用方](../ports/fajita/services.zh-CN.md#从设备往上查)。例如调节亮度时，从设置沿 MCE 追踪到面板。改动用户态适配器前先检查驱动。若确实缺少接口，记录调用方和缺失原因，限定所需的最小行为。保留原版应用、资源和策略。
 
-共用 ARM 代码放在 [common/armel](../common/armel/start-armel-libc.S)。现有设备适配与测试都在 [ports/fajita](../ports/fajita/README.zh-CN.md)。提议适配第二款设备时，先列出实际差异及能共用的 SDM845 代码，再决定如何移动文件。
+共用 ARM 代码放在 [common/armel](../common/armel/start-armel-libc.S)。现有设备适配与测试都在 [ports/fajita](../ports/fajita/README.zh-CN.md)。提议适配其他设备时，可参照[一加 6 和 6T 的对比实例](porting.zh-CN.md)，先列出实际差异及能共用的 SDM845 代码，再决定如何移动文件。

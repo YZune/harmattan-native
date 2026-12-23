@@ -44,4 +44,4 @@ flowchart TD
 
 Start with the [original job, D-Bus owner, plugin and consumer](../ports/fajita/services.md#work-up-from-the-device). For example, follow a brightness change from Settings through MCE to the panel. Check the driver before changing a user-space adapter. Document any missing interface, its caller and the smallest behavior that caller needs. Preserve the original application, artwork and policy.
 
-Shared ARM code lives under [common/armel](../common/armel/start-armel-libc.S). The maintained device code and tests live together under [ports/fajita](../ports/fajita/README.md). A proposed second board should identify its actual differences and any shared SDM845 work before moving code.
+Shared ARM code lives under [common/armel](../common/armel/start-armel-libc.S). The maintained device code and tests live together under [ports/fajita](../ports/fajita/README.md). Use the [OnePlus 6 and 6T comparison](porting.md) to identify board differences and shared SDM845 requirements before moving code.

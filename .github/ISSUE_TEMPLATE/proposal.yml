@@ -21,6 +21,13 @@ body:
     validations:
       required: true
   - type: textarea
+    id: board
+    attributes:
+      label: New device research, if applicable / 新设备研究（选填）
+      description: |
+        Follow docs/porting.md. Give the codename, public sources and revision, one board difference and an offline check. Omit device IDs and attachments.
+        参照 docs/porting.zh-CN.md，列出设备代号、公开源码和版本、一处主板差异及一项离线检查。请勿填写设备标识或上传附件。
+  - type: textarea
     id: validation
     attributes:
       label: How could we check this? / 如何验证？

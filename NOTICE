@@ -46,6 +46,12 @@ personal data and device credentials are excluded from the Git sources.
 The project license does not grant rights to redistribute those materials.
 Nokia and OnePlus names and trademarks belong to their respective owners.
 
+The three reviewed JPEG frames in docs/photos/ document a OnePlus 6T
+demonstration alongside a Nokia N9. The original interface, icons,
+wallpaper, typefaces and marks shown remain the property of their
+respective rights holders. The project license does not relicense them.
+See docs/photos/README.md for the recording and frame details.
+
 The input lock for the 7.3.9 kernel configuration and board-level GPL
 sources is ports/fajita/inputs.json. ports/fajita/kernel739/fajita.config
 is the configuration text from the verified 7.3.9 build. The 38
@@ -69,6 +75,10 @@ gst-plugins-bad 0.10 的 Xvid 插件和 Xvid Core。请保留其上游版权和�
 Xorg 内存显示驱动使用外部源码构建。驱动、X 服务器和编译所用头文件保留上游声明。
 原始固件、SDK、系统镜像、字体、应用包、个人数据和设备凭据均不纳入源码仓库。
 项目许可不授予这些材料的再分发权。
+
+docs/photos/ 中的三张 JPEG 记录了一加 6T 与诺基亚 N9 并排演示的画面。
+画面中的原版界面、图标、壁纸、字体和商标归各自权利人所有，项目许可证不改变其授权范围。
+录像来源与取帧说明见 docs/photos/README.zh-CN.md。
 
 7.3.9 内核配置与板级 GPL 源码的输入锁在 ports/fajita/inputs.json。
 ports/fajita/kernel739/fajita.config 是已核验的 7.3.9 构建中的配置文本。
