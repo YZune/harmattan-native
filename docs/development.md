@@ -1,6 +1,6 @@
 # Host development
 
-[简体中文](development.zh-CN.md) · [Source map](architecture.md) · [Contributing](../CONTRIBUTING.md) · [6T build](../ports/fajita/README.md#offline-build)
+[简体中文](development.zh-CN.md) · [Source map](architecture.md) · [Contributing](../CONTRIBUTING.md) · [Build from scratch](build-from-scratch.md) · [Troubleshooting](faq.md)
 
 Run commands from the repository root. The [first two tests](../README.md#check-the-source-offline) need only Git and Python 3.12+. They run without the N9 inputs, a graphical session or a connected device. [The environment check](../scripts/doctor.py) reports missing tools without printing configured paths or installing anything. Its `quick` mode also checks the Python `lzma` and `zlib` modules.
 
@@ -36,9 +36,15 @@ python3.14 -B scripts/check-public-tree.py
 
 ## Reproduce the public checks
 
-The [workflow](../.github/workflows/host.yml) specifies the quick tests and host tool tests on Ubuntu with Python 3.12. The macOS job uses Python 3.14 and a clean source archive. Each job checks the Git index. Both jobs use hosted runners with read-only repository access and no private inputs or paired hardware.
+The [workflow](../.github/workflows/host.yml) defines three jobs with read-only repository access and no private media or hardware. Each job checks the Git index.
 
-To test a committed revision locally, export `HEAD` into a new directory. Put the host compiler on `PATH` or set `FAJITA_RUSTC` to an absolute path outside the archive. Keep the directory free of generated files. The last step checks file types, local links and section headings and rejects private directories and symlinks.
+| Runner | Checks |
+| --- | --- |
+| Ubuntu, Python 3.12 | Quick start, host tool and inventory tests, in-tree board checksums. |
+| macOS, Python 3.14 | Full public suite, then cross-compile ARM32 EGL and ARM64 GLES and scanout and run the extended graphics tests on a clean export. |
+| Ubuntu, Python 3.12 | [Xvfb stress tests](../ports/fajita/README.md#validation) with AddressSanitizer and UndefinedBehaviorSanitizer. |
+
+To repeat the macOS job locally, install [both Rust targets](build-from-scratch.md#4-prepare-compilers-and-extract-the-original-files) and export `HEAD` into a new directory. Put the host compiler on `PATH` or set `FAJITA_RUSTC` to an absolute path outside the archive. Keep the directory free of generated files. The last step checks file types, local links and section headings and rejects private directories and symlinks.
 
 ```sh
 src="$(mktemp -d)"
@@ -46,8 +52,9 @@ git archive HEAD | tar -xf - -C "$src"
 (
   cd "$src" || exit 1
   export PYTHONDONTWRITEBYTECODE=1
-  python3.14 -B scripts/doctor.py host &&
+  python3.14 -B scripts/doctor.py graphics &&
   python3.14 -B scripts/check-host.py &&
+  python3.14 -B ports/fajita/check_gles.py --extended &&
   python3.14 -B scripts/check-public-tree.py
 )
 ```

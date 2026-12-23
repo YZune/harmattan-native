@@ -28,6 +28,8 @@ jobs:
           python -B -m unittest discover -s ports/fajita/tests -p 'test_public_tree.py' -v
           python -B -m unittest discover -s ports/fajita/tests -p 'test_collect_packages.py' -v
           python -B -m unittest discover -s ports/fajita/tests -p 'test_host_tools.py' -v
+          python -B -m unittest discover -s ports/fajita/tests -p 'test_inputs_cli.py' -v
+          python -B scripts/inputs.py board --check ports/fajita/kernel739
           python -B scripts/check-public-tree.py --index
 
   host:
@@ -46,6 +48,7 @@ jobs:
           HOMEBREW_NO_INSTALL_CLEANUP: '1'
         run: |
           rustup default stable
+          rustup target add aarch64-unknown-linux-musl armv7-unknown-linux-gnueabihf
           for formula in pkgconf glib curl xz lld; do
             brew list --versions "$formula" >/dev/null 2>&1 || brew install "$formula"
           done
@@ -58,8 +61,37 @@ jobs:
           git archive HEAD | tar -xf - -C "$src"
           (
             cd "$src"
-            python -B scripts/doctor.py host
+            python -B scripts/doctor.py graphics
             python -B scripts/check-host.py
+            python -B ports/fajita/check_gles.py --extended
             python -B scripts/check-public-tree.py
           )
+          python -B scripts/check-public-tree.py --index
+
+  x11:
+    name: X11 window stress tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      CC: clang
+      CXX: clang++
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.12'
+      - name: Install X11 build and test tools
+        run: |
+          rustup default stable
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang libclang-rt-dev pkg-config \
+            xvfb x11-xkb-utils xkb-data libx11-dev libxtst-dev libxcomposite-dev \
+            libxdamage-dev libxfixes-dev libxext-dev libxcb1-dev
+      - name: Check keyboard, lock and overlay transitions with sanitizers
+        run: |
+          python -B scripts/doctor.py x11
+          python -B ports/fajita/tests/run_windows.py --sanitizers --linux-739 \
+            --keyboard-stress --lock-stress --handoff-stress
           python -B scripts/check-public-tree.py --index

@@ -1,6 +1,6 @@
 # 主机开发指南
 
-[English](development.md) · [源码地图](architecture.zh-CN.md) · [参与贡献](../CONTRIBUTING.zh-CN.md) · [6T 构建](../ports/fajita/README.zh-CN.md#离线构建)
+[English](development.md) · [源码地图](architecture.zh-CN.md) · [参与贡献](../CONTRIBUTING.zh-CN.md) · [从零构建](build-from-scratch.zh-CN.md) · [常见问题](faq.zh-CN.md)
 
 在仓库根目录操作。首页的[前两组测试](../README.zh-CN.md#离线检查源码)只需要 Git 和 Python 3.12 以上版本，无需 N9 介质、图形会话或真机连接。[环境自检](../scripts/doctor.py)只报告缺失的依赖，不打印配置路径，也不安装工具。`quick` 模式还会检查 Python 的 `lzma` 和 `zlib` 模块。
 
@@ -36,9 +36,15 @@ python3.14 -B scripts/check-public-tree.py
 
 ## 复现公开检查
 
-[工作流](../.github/workflows/host.yml)配置了 Ubuntu 和 Python 3.12 的快速测试与主机工具测试。macOS 任务使用 Python 3.14 和全新源码导出包。两项任务都检查 Git 索引，在托管环境中运行，只有仓库读取权限，无需私有输入或配对设备。
+[工作流](../.github/workflows/host.yml)配置了三项任务，均只读仓库，无需私有介质或真机。每项任务都检查 Git 索引。
 
-在本地复验已提交版本时，将 `HEAD` 导出到全新目录。将主机编译器加入 `PATH`，或把 `FAJITA_RUSTC` 设为导出目录外的绝对路径。保持导出目录干净，避免生成文件。最后一步会检查文件类型、本地链接和章节标题，并拒绝私有目录和符号链接。
+| 运行环境 | 检查内容 |
+| --- | --- |
+| Ubuntu、Python 3.12 | 快速入门、主机工具和输入清单测试、仓库内板级文件摘要。 |
+| macOS、Python 3.14 | 在全新导出包中运行公开套件，交叉编译 ARM32 EGL、ARM64 GLES 和显示队列，运行扩展图形测试。 |
+| Ubuntu、Python 3.12 | 启用 AddressSanitizer 和 UndefinedBehaviorSanitizer 的 [Xvfb 压力测试](../ports/fajita/README.zh-CN.md#验证)。 |
+
+在本地复现 macOS 任务时，安装[两个 Rust 目标库](build-from-scratch.zh-CN.md#4-准备编译器并提取原始文件)，再将 `HEAD` 导出到全新目录。将主机编译器加入 `PATH`，或把 `FAJITA_RUSTC` 设为导出目录外的绝对路径。保持导出目录干净，避免生成文件。最后一步会检查文件类型、本地链接和章节标题，并拒绝私有目录和符号链接。
 
 ```sh
 src="$(mktemp -d)"
@@ -46,8 +52,9 @@ git archive HEAD | tar -xf - -C "$src"
 (
   cd "$src" || exit 1
   export PYTHONDONTWRITEBYTECODE=1
-  python3.14 -B scripts/doctor.py host &&
+  python3.14 -B scripts/doctor.py graphics &&
   python3.14 -B scripts/check-host.py &&
+  python3.14 -B ports/fajita/check_gles.py --extended &&
   python3.14 -B scripts/check-public-tree.py
 )
 ```

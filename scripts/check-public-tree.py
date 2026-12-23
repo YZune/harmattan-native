@@ -117,9 +117,17 @@ def sections(markdown):
     return seen
 
 
+def shell_examples(markdown):
+    """Compare runnable blocks, allowing translated full-line comments."""
+    blocks = re.findall(r'^```(?:sh|bash)[ \t]*\n(.*?)^```[ \t]*$', markdown, re.M | re.S)
+    return [[line.rstrip() for line in block.splitlines()
+             if line.strip() and not line.lstrip().startswith('#')] for block in blocks]
+
+
 def check(files):
     errors = []
     documents = {}
+    examples = {}
     for required in sorted(LOCKS | {'README.md', 'LICENSE', 'NOTICE'}):
         if required not in files:
             errors.append(f'required source missing: {required}')
@@ -139,11 +147,15 @@ def check(files):
             errors.append(f'missing bilingual form text: {name}')
         if not name.endswith('.md'):
             continue
+        examples[name] = shell_examples(text)
         documents[name] = re.sub(r'```.*?```', '', text, flags=re.S)
         other = (name.removesuffix('.zh-CN.md') + '.md' if name.endswith('.zh-CN.md')
                  else name.removesuffix('.md') + '.zh-CN.md')
         if name != PR_TEMPLATE and other not in files:
             errors.append(f'missing translation: {other}')
+        if other in examples and examples[other] != examples[name]:
+            first, second = sorted((name, other))
+            errors.append(f'shell examples differ: {first} and {second}')
     anchors = {name: sections(text) for name, text in documents.items()}
     for name, text in documents.items():
         for url in re.findall(r'\]\(([^)]+)\)', text):

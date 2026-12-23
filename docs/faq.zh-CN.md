@@ -1,0 +1,32 @@
+# 构建和测试常见问题
+
+[English](faq.md) · [从零构建](build-from-scratch.zh-CN.md) · [主机测试](development.zh-CN.md) · [报告问题](../CONTRIBUTING.zh-CN.md)
+
+## 没有 N9 或 6T，也能参与吗？
+
+可以。先跑[快速入门](../README.zh-CN.md#离线检查源码)，或选一项[主机任务](../ROADMAP.zh-CN.md)。装好额外工具后，还可以运行公开套件、ARM 交叉编译和合成 X11 测试，均无需手机或固件。
+
+## 主机检查为什么失败？
+
+| 症状 | 检查方法 |
+| --- | --- |
+| 无法导入 `itertools.batched` | 检查运行那条命令的解释器。使用 `python3.12` 或更高版本。严格公开套件使用支持 `compression.zstd` 的 `python3.14`。 |
+| 意外跳过或缺少预期跳过项 | 对照[三个介质用例](development.zh-CN.md#完整主机测试)的名称和原因。用 Python 3.14 运行 `scripts/doctor.py host` 并补足依赖。公开测试脚本会清除本进程的私有介质变量。 |
+| Rust 目标找不到 `std` | 用 Python 3.14 运行 `scripts/doctor.py graphics`。检查 `FAJITA_RUSTC` 选中的编译器，给该编译器安装对应目标库。 |
+| 缺少 `ld.lld` 或 `pkg-config` 模块 | 在当前 shell 核对 `PATH` 和 `PKG_CONFIG_PATH`。X11 环境可运行 `python3.12 -B scripts/doctor.py x11` 检查。窗口测试会自行启动 Xvfb。 |
+| 源码检查读到旧内容 | 在 Git 仓库中，检查器读取索引。先看 `git diff` 和 `git diff --cached`，再暂存预期文件。若用源码归档，改在没有生成物的全新导出目录中复验。 |
+| `shell examples differ` | 对照中英文示例中的命令，包括选项顺序。整行 shell 注释可分别翻译。 |
+
+## 找不到旧包或摘要不一致怎么办？
+
+列出相关[输入组](guest-inputs.zh-CN.md#核对本地输入)，核对可信的本地缓存。对于 APK，即使目录索引已更新，也可按准确文件名核对原镜像站。检查搜索顺序靠前的位置是否有旧文件遮住了正确副本。保留原锁，找不到匹配版本就停止构建。只报告公开包名和预期版本，切勿附带私有介质或二进制缓存。
+
+## 应使用哪一种内核？
+
+- 首次离线构建选择 `--offline`，核对 `bundle-offline`。若 `LLVM_BIN` 检查失败，对照 `fajita.config` 中的完整版本标识。两份 Clang 24 也可能产生不同输出。
+- 日常 RAM 或常驻联网版的内核选项为 `--wcn-739 --wcn-settings`，对应清单组 `bundle-daily`。仅用 `--wcn-739` 的独立诊断内核对应 `bundle-diagnostic`。三个目录分开保存。详见[无线限制](../ports/fajita/hardware.zh-CN.md)。
+- 若 Kbuild 拒绝路径，另建仅含 ASCII 字母、数字、下划线、点、斜杠和连字符的绝对输出路径。保留之前的目录。
+
+## 镜像通过验证就能确认手机可用吗？
+
+镜像验证覆盖本地内容和结构。各配置的实测范围见[支持情况](../STATUS.zh-CN.md)。配对设备状态异常时，停止操作并在本机保留记录，不重试、不切槽。参阅[真机边界](../ports/fajita/README.zh-CN.md#真机边界)和[私下报告流程](../SECURITY.zh-CN.md)。

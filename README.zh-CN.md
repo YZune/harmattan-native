@@ -11,7 +11,7 @@
 | 了解桌面体验 | [应用和操作](ports/fajita/desktop.zh-CN.md) · [设置与锁屏](ports/fajita/retail-ui.zh-CN.md) · [Mac 助手](ports/fajita/mac/README.zh-CN.md) |
 | 没有手机也想参与 | [首次检查](#离线检查源码) · [可认领任务](ROADMAP.zh-CN.md) · [贡献指南](CONTRIBUTING.zh-CN.md) |
 | 跟踪一次触摸或一帧画面 | [架构与源码地图](docs/architecture.zh-CN.md) · [原版服务](ports/fajita/services.zh-CN.md) · [动效验收](ports/fajita/mcompositor.zh-CN.md) |
-| 为 6T 构建 | [主机环境](docs/development.zh-CN.md) · [内核输入](ports/fajita/linux739.zh-CN.md#离线复现) · [离线构建](ports/fajita/README.zh-CN.md#离线构建) |
+| 为 6T 构建 | [从零构建](docs/build-from-scratch.zh-CN.md) · [6T 指南](ports/fajita/README.zh-CN.md#离线构建) · [常见问题](docs/faq.zh-CN.md) |
 
 如需在 Apple Silicon 上模拟运行，可查看独立的 [Harmattan QEMU](https://github.com/YZune/harmattan-qemu) 项目。Native 的构建和测试均不依赖 QEMU。
 

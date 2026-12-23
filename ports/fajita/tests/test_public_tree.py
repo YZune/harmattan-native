@@ -77,6 +77,15 @@ class PublicSourceTests(unittest.TestCase):
     def setUp(self):
         self.files = dict.fromkeys(tree.LOCKS | {'LICENSE', 'NOTICE', 'README.md', 'README.zh-CN.md'}, b'')
 
+    def test_translated_shell_commands_keep_interpreter_and_build_flags(self):
+        self.files['README.md'] = b'```sh\n# Build\npython3.12 -B build.py --offline\n```'
+        chinese = '```sh\n# 构建\npython3.12 -B build.py --offline\n```'.encode()
+        self.files['README.zh-CN.md'] = chinese
+        self.assertEqual(tree.check(self.files), [])
+        for broken in (chinese.replace(b' --offline', b''), chinese.replace(b'.12', b''), b''):
+            self.files['README.zh-CN.md'] = broken
+            self.assertIn('shell examples differ: README.md and README.zh-CN.md', tree.check(self.files))
+
     def test_only_named_github_files_and_shared_bilingual_forms(self):
         forms = {'.github/ISSUE_TEMPLATE/bug.yml', '.github/ISSUE_TEMPLATE/proposal.yml',
                  '.github/PULL_REQUEST_TEMPLATE.md'}
