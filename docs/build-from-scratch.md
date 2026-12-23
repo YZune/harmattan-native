@@ -86,7 +86,9 @@ python3.12 -B scripts/fajita.py desktop --tools "$D/tools" --inputs "$D/inputs" 
 python3.12 -B scripts/fajita.py verify "$D/next" --tools "$D/tools" --reuse-from "$D/image"
 ```
 
-After a successful build the CLI removes only its staged tool archives, kernel source and object trees, or local Mesa intermediates for that step. It keeps the compiler, bundle, desktop, logs, original inputs and caches. Use `--keep-work` for compiler debugging. A failed step retains its working directory. The manual commands below retain their work trees.
+The CLI stages downloads and compilation in [managed temporary directories](development.md#clean-up-after-debugging) on the destination volume. Even on failure it keeps the available build logs, kernel configuration, bundle, installed tools, Mesa libraries, desktop and verified base files in the new output. It discards temporary copies, source and object trees. Only use outputs that passed verification. Original inputs, shared caches and reused directories stay in place.
+
+Use `--keep-work` only to inspect a compiler work tree. This deliberately retains the tree in the output, including on failure. For one-off inspection, run the build and inspection inside a single `scratch.py run` command with its output under `$HARMATTAN_SCRATCH`. Save any evidence outside first. The manual commands below retain their work trees unless you put them in a managed temporary directory.
 
 Each replay needs a fresh directory. For a full 6T regression, also budget for 22 images and captures, Power and any extra cases. The direct image builder checks each output separately, allowing 0.5 GiB plus another 1 GiB when a build cache is configured. Uncached `--parallel-xz` keeps at least two threads for a consistent block format. Check the [retention rules](../ports/fajita/README.md#validation-levels-and-evidence-reuse) before cleanup. Never delete a private workspace wholesale. It can contain the only copy of a backup, a pairing profile or a failure report.
 

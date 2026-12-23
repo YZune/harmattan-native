@@ -9,9 +9,10 @@ English and Chinese are both welcome. Pick a small, reproducible problem. You ca
 1. Run the [quick checks](README.md#check-the-source-offline). Pick a [task](ROADMAP.md) or describe a bug with the revision, build mode, expected result and a minimal reproduction. Discuss new hardware, changes to shared interfaces and large refactors before writing them.
 2. Find the original component and the closest test in the [source map](docs/architecture.md). For a fix, show a failing example first. Synthetic data is ideal. Include the corresponding success case and keep existing rejection tests.
 3. Keep the change focused. Update English and Chinese together. If you need help with a translation, flag the gap in the PR so it can be resolved before merging.
-4. Run the [relevant tests](docs/development.md), stage only intended files, then inspect both diffs and check the index.
+4. Run the [relevant tests](docs/development.md) and [close the debug session](docs/development.md#clean-up-after-debugging). Stage only intended files, then inspect both diffs and check the index.
 
 ```sh
+python3.12 -B scripts/scratch.py check
 git diff
 git diff --cached
 git diff --cached --check

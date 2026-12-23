@@ -168,6 +168,8 @@ own builds.
 
 Preserve builds and captures by default. If the user explicitly requests cleanup, inventory the affected builds and explain any loss of verification or recovery coverage first. Protect the installed system and companion, their survey, backup and recovery materials, and the last complete regression set. Keep manifests, receipts, captures and failure reports. A record without the matching image and payload can support analysis but cannot establish full image verification or recovery.
 
+For new debugging sessions, put disposable test disks, extra offline copies and short-lived build caches in [managed temporary storage](../../docs/development.md#clean-up-after-debugging). Keep the paired build directory and every device capture outside it. Automatic cleanup covers only the registered temporary directory.
+
 Reuse device evidence only within its verified scope.
 
 1. Keep every formally accepted device result and never overwrite the original capture.

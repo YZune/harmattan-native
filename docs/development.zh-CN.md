@@ -34,6 +34,22 @@ python3.14 -B -m unittest discover -s ports/fajita/tests -p 'test_*.py' -v
 python3.14 -B scripts/check-public-tree.py
 ```
 
+## 调试结束后清理
+
+用 [scratch.py](../scripts/scratch.py) 运行前台测试，多步调试可以封装成一个脚本。命令通过 `$HARMATTAN_SCRATCH` 获得独立的私有目录，`TMPDIR`、`TEMP` 和 `TMP` 也指向这里。默认位置在仓库根目录，用 `run --parent DIR -- COMMAND` 可选择其他卷上的已有目录。父目录和当前工作目录都会保留。
+
+```sh
+python3.12 -B scripts/scratch.py run -- sh -ec '
+  git archive HEAD > "$HARMATTAN_SCRATCH/source.tar"
+  tar -tf "$HARMATTAN_SCRATCH/source.tar" >/dev/null
+'
+python3.12 -B scripts/scratch.py check
+```
+
+这里**只放可以丢弃的文件**，例如虚拟机临时盘、重复的离线构建和单次缓存。命令退出时会删除整个临时目录，测试失败或中断时也会清理。前台进程应等所有工作进程退出。返回前关闭虚拟机，导出并核对日志，卸载测试卷。不要让进程脱离会话在后台运行。需保留的文件直接写到独立的私有目录，包括日志、成功与失败的采集记录及对应镜像和负载、配对资料、备份和原始输入。遵循[证据保留规则](../ports/fajita/README.zh-CN.md#分级验证与证据复用)。
+
+只读的 `check` 和 Git 暂存区检查发现遗留登记都会失败。崩溃或断电后，执行 `python3.12 -B scripts/scratch.py clean` 从内到外回收已登记的临时目录。下次启动受管任务前也会自动回收。仍在运行的会话会跳过。遇到目录被替换、测试卷仍挂载或留档文件冲突时会停止清理。查明原因、解决冲突后，再运行 `clean` 和 `check`。不要手工清空私有登记目录 `.harmattan-tmp`。清理不会扫描历史工作区或删除无关文件。
+
 ## 复现公开检查
 
 [工作流](../.github/workflows/host.yml)配置了三项任务，均只读仓库，无需私有介质或真机。每项任务都检查 Git 索引。
@@ -47,16 +63,17 @@ python3.14 -B scripts/check-public-tree.py
 在本地复现 macOS 任务时，安装[两个 Rust 目标库](build-from-scratch.zh-CN.md#4-准备编译器并提取原始文件)，再将 `HEAD` 导出到全新目录。将主机编译器加入 `PATH`，或把 `FAJITA_RUSTC` 设为导出目录外的绝对路径。保持导出目录干净，避免生成文件。最后一步会检查文件类型、本地链接和章节标题，并拒绝私有目录和符号链接。
 
 ```sh
-src="$(mktemp -d)"
-git archive HEAD | tar -xf - -C "$src"
-(
-  cd "$src" || exit 1
+python3.14 -B scripts/scratch.py run -- bash -e -o pipefail -c '
+  mkdir "$HARMATTAN_SCRATCH/src"
+  git archive HEAD | tar -xf - -C "$HARMATTAN_SCRATCH/src"
+  cd "$HARMATTAN_SCRATCH/src"
   export PYTHONDONTWRITEBYTECODE=1
-  python3.14 -B scripts/doctor.py graphics &&
-  python3.14 -B scripts/check-host.py &&
-  python3.14 -B ports/fajita/check_gles.py --extended &&
+  python3.14 -B scripts/doctor.py graphics
+  python3.14 -B scripts/check-host.py
+  python3.14 -B ports/fajita/check_gles.py --extended
   python3.14 -B scripts/check-public-tree.py
-)
+'
+python3.14 -B scripts/check-public-tree.py --index
 ```
 
 ## 选择专项检查

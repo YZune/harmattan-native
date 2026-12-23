@@ -79,11 +79,14 @@ python3.14 -B "$P/mac/make_app.py" "$B" --resident "$CANDIDATE" --fastboot "$FAS
 
 ```sh
 export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
-T="$(mktemp -d)"
-xcrun swiftc -swift-version 6 "$P/mac/Connection.swift" "$P/mac/Media.swift" \
-  "$P/mac/ControlSurface.swift" "$P/mac/tests/ControlTest.swift" -o "$T/control"
-"$T/control"
-xcrun swiftc -swift-version 6 "$P/mac/Connection.swift" "$P/mac/Media.swift" \
-  "$P/mac/tests/MediaTest.swift" -o "$T/media"
-"$T/media"
+python3.12 -B scripts/scratch.py run -- sh -ec '
+  P=ports/fajita
+  T="$HARMATTAN_SCRATCH"
+  xcrun swiftc -swift-version 6 "$P/mac/Connection.swift" "$P/mac/Media.swift" \
+    "$P/mac/ControlSurface.swift" "$P/mac/tests/ControlTest.swift" -o "$T/control"
+  "$T/control"
+  xcrun swiftc -swift-version 6 "$P/mac/Connection.swift" "$P/mac/Media.swift" \
+    "$P/mac/tests/MediaTest.swift" -o "$T/media"
+  "$T/media"
+'
 ```

@@ -7,11 +7,11 @@ import os
 from pathlib import Path
 import re
 import shutil
-import tempfile
 from urllib.parse import urlsplit
 import urllib.request
 
 import inputs
+import scratch
 import build_dummy
 import collect_packages
 import cross
@@ -165,8 +165,8 @@ def remember(target, cache, digest, label):
         return
     saved = cache/digest
     if not saved.exists():
-        with tempfile.TemporaryDirectory(dir=cache) as tmp:
-            candidate = Path(tmp)/'object'
+        with scratch.session(cache) as tmp:
+            candidate = tmp/'object'
             shutil.copyfile(target, candidate)
             try:
                 os.link(candidate, saved)
@@ -217,10 +217,10 @@ def prepare(rows, out, cache, *, fetch=False, environ=None):
     if cache:
         cache.mkdir(mode=0o700, parents=True, exist_ok=True)
     local = Path(environ['DUMMY_INPUTS']) if environ.get('DUMMY_INPUTS') else None
-    with tempfile.TemporaryDirectory(dir=out.parent) as tmp:
-        root = Path(tmp)/'inputs'
+    with scratch.session(out.parent) as tmp:
+        root = tmp/'inputs'
         root.mkdir(mode=0o700)
-        pixman = Path(tmp)/PIXMAN
+        pixman = tmp/PIXMAN
         for row in rows:
             if row.target == 'xorg/'+PIXMAN:
                 if not all(header_source(n, local, cache) for n in ('pixman.h', 'pixman-version.h')):
@@ -268,6 +268,7 @@ def main(argv=None):
         if args.check:
             print('Checked', check(rows, args.check), 'files')
         else:
+            scratch.check(clean=True)
             resources.check_space(args.out, 1, args.cache, cache_budget(rows, args.cache))
             prepare(rows, args.out, args.cache, fetch=args.fetch)
     except (OSError, ValueError) as error:

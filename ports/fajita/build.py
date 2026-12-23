@@ -463,7 +463,7 @@ def create(args):
         tree.directory('run')
     if wcn in wcn739.POWERED:
         tree.directory('boot', 0o700)
-    with tempfile.TemporaryDirectory(dir=out) as tmp:
+    with tempfile.TemporaryDirectory(dir=os.environ.get('HARMATTAN_SCRATCH') or out) as tmp:
         scratch = Path(tmp)
         kernel_path = bundle/'kernel.tar'
         kernel, dtb = packages.prepare(args.packages, lock['packages'], scratch, tree,

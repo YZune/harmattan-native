@@ -3,6 +3,8 @@
 /extracted/
 /artifacts/
 /local/
+/.harmattan-tmp/
+/.harmattan-work-*/
 *.apk
 *.deb
 *.bin

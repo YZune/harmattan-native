@@ -6,7 +6,6 @@ import os
 from pathlib import Path
 import platform
 import re
-import shutil
 import subprocess
 import sys
 import tarfile
@@ -14,9 +13,10 @@ import tempfile
 
 import dependencies as dep
 import cross
-import freedreno
 import host_resources as resources
 import original_media
+import scratch
+from scratch import MAKE, SHADERS
 from image import require
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -27,8 +27,6 @@ HOSTS = {
     ('Linux', 'aarch64'): ('Linux-ARM64', '805efad2bb91cb4967fa569e0881d10c0f69c04461cf671cccbae19f547acc34'),
     ('Linux', 'x86_64'): ('Linux-X64', 'df0e1ecf16caf3489a272a5eea4eec9b0d82878f6477fa309504f918a0006384'),
 }
-MAKE = 'make-4.4.1'
-SHADERS = 'glslang-11.0.0'
 PYTHON = [sys.executable, '-B']
 # Include the actual executables behind clang, ld.lld, readelf and strip.
 LLVM_BINARIES = set(cross.TOOLS) | {
@@ -70,13 +68,13 @@ def run(args, env, log, *, cwd=ROOT):
     """Keep child output and diagnostics (including any image IDs) local."""
     print('Running', log.stem, flush=True)
     with open(log, 'xb', opener=lambda p, flags: os.open(p, flags, 0o600)) as stream:
-        result = subprocess.run(args, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
-                                stdout=stream, stderr=subprocess.STDOUT)
-    require(result.returncode == 0, 'step failed, see private '+log.name)
+        status = scratch.execute(args, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
+                                 stdout=stream, stderr=subprocess.STDOUT)
+    require(status == 0, 'step failed, see private '+log.name)
 
 
 def tools(args, env, rows):
-    out = args.out
+    out = args.work
     if args.cache:
         args.cache.mkdir(mode=0o700, parents=True, exist_ok=True)
     for row in rows:
@@ -88,16 +86,15 @@ def tools(args, env, rows):
             archive.extractall(out, members=members, filter='data')
     (out/Path(rows[0].target).name.removesuffix('.tar.xz')).rename(out/'llvm')
     cross.check_tools(out/'llvm/bin')
-    run(['./configure', '--without-guile', '--disable-nls'], env, out/'configure.log', cwd=out/MAKE)
-    run(['make', '-j', str(args.jobs)], env, out/'make.log', cwd=out/MAKE)
+    run(['./configure', '--without-guile', '--disable-nls'], env, args.out/'configure.log', cwd=out/MAKE)
+    run(['make', '-j', str(args.jobs)], env, args.out/'make.log', cwd=out/MAKE)
     if args.shaders:
         build = out/'glslang-build'
         run(['cmake', '-S', out/SHADERS, '-B', build, '-G', 'Ninja', '-DCMAKE_BUILD_TYPE=Release',
              '-DENABLE_OPT=OFF', '-DENABLE_PCH=OFF', '-DENABLE_CTEST=OFF', '-DENABLE_SPVREMAPPER=OFF',
-             '-DBUILD_EXTERNAL=OFF', '-DENABLE_HLSL=OFF'], env, out/'shaders-configure.log')
+             '-DBUILD_EXTERNAL=OFF', '-DENABLE_HLSL=OFF'], env, args.out/'shaders-configure.log')
         run(['cmake', '--build', build, '--target', 'glslangValidator', '--parallel', str(args.jobs)],
-            env, out/'shaders.log')
-    discard_intermediates(args, 'archives')
+            env, args.out/'shaders.log')
 
 
 def environment(tool_dir, inputs):
@@ -116,29 +113,16 @@ def environment(tool_dir, inputs):
     return env
 
 
-def discard_intermediates(args, *names):
-    """Only called after success, for fixed subtrees of this invocation's new output."""
-    if args.keep_work:
-        return
-    for name in names:
-        directory = args.out/name
-        if directory.exists():
-            require(directory.resolve() == args.out.resolve()/name, 'unexpected link in build workspace')
-            shutil.rmtree(directory)
-
-
 def kernel(args, env):
     out = args.out
     dep.check(dep.plan('kernel'), args.inputs)
     run([*PYTHON, SCRIPTS/'doctor.py', 'kernel'], env, out/'doctor.log')
     options = ['--openssl', env['OPENSSL_PREFIX']] if env.get('OPENSSL_PREFIX') else []
     run([*PYTHON, PORT/'build_linux739.py', '--inputs', args.inputs/'kernel',
-         '--llvm', env['LLVM_BIN'], '--make', env['GNUMAKE'], '--out', out/'build',
+         '--llvm', env['LLVM_BIN'], '--make', env['GNUMAKE'], '--out', args.work/'build',
          '--jobs', str(args.jobs), *options], env, out/'kernel.log')
-    run([*PYTHON, SCRIPTS/'inputs.py', 'bundle-offline', '--check', out/'build/bundle'],
+    run([*PYTHON, SCRIPTS/'inputs.py', 'bundle-offline', '--check', args.work/'build/bundle'],
         env, out/'verify.log')
-    discard_intermediates(args, 'build/linux', 'build/obj')
-    print('Verified 7.3.9 kernel in build/bundle')
 
 
 def verify(image, rootfs, env, log):
@@ -157,26 +141,21 @@ def desktop(args, env, panel):
     firmware, installer = [args.media/guest[role]['filename'] for role in ('firmware', 'sdk')]
     if not args.reuse_from:
         run([*PYTHON, PORT/'rootfs.py', '--firmware', firmware, '--lzo-library', env['LZO_LIBRARY'],
-             '--out', out/'retail'], env, out/'rootfs.log')
-    run([*PYTHON, PORT/'sdk_headers.py', '--sdk-exe', installer, '--out', out/'headers'], env, out/'headers.log')
-    mesa = args.mesa or out/'mesa'
+             '--out', args.work/'retail'], env, out/'rootfs.log')
+    run([*PYTHON, PORT/'sdk_headers.py', '--sdk-exe', installer, '--out', args.work/'headers'], env, out/'headers.log')
+    mesa = args.mesa or args.work/'mesa'
     if not args.mesa:
         run([*PYTHON, PORT/'freedreno.py', '--inputs', inputs/'mesa', '--llvm', env['LLVM'],
              '--out', mesa, '-j', str(args.jobs)], env, out/'mesa.log')
     env['FAJITA_BUILTINS'] = str(mesa/'compiler-rt'/cross.BUILTINS)
-    rootfs = (args.reuse_from or out)/'retail/retail-rootfs.ext4'
+    rootfs = (args.reuse_from or args.work)/'retail/retail-rootfs.ext4'
     run([*PYTHON, PORT/'build.py', '--offline', '--linux-739', args.kernel, '--rootfs', rootfs,
          '--packages', inputs/'packages', '--hardware', inputs/'hw-cache',
-         '--power-context', out/'headers', '--touch-context', out/'headers',
+         '--power-context', args.work/'headers', '--touch-context', args.work/'headers',
          '--xorg-inputs', inputs/'xorg', '--mcompositor', mesa/'install/usr',
          '--keyboard', '--system-ui', '--chinese', '--panel-usb', panel,
          '--session-seconds', '180', '--out', out/'desktop'], env, out/'desktop.log')
     verify(out/'desktop', rootfs, env, out/'verify.log')
-    if not args.mesa and not args.keep_work:
-        logs = mesa/'build/meson-logs'
-        if logs.is_dir():
-            logs.rename(mesa/'meson-logs')
-        discard_intermediates(args, 'mesa/'+freedreno.MESA, 'mesa/sysroot', 'mesa/build')
 
 
 def main(argv=None):
@@ -211,7 +190,7 @@ def main(argv=None):
         group.add_argument('--inputs', type=Path, required=group is not doctor)
     for group in (tool, kern, desk):
         group.add_argument('--out', type=Path, required=group is not tool, help='fresh private output')
-        group.add_argument('--keep-work', action='store_true', help='retain successful build intermediates')
+        group.add_argument('--keep-work', action='store_true', help='keep compiler work trees for inspection')
         group.add_argument('--jobs', type=int, help='1 to 16 compiler jobs (default based on CPU and available RAM)')
     args = parser.parse_args(argv)
     for key, value in vars(args).items():
@@ -234,7 +213,9 @@ def main(argv=None):
         require(folder.is_dir(), 'missing build directory')
         record = Path(tempfile.mkdtemp(prefix='recheck-', dir=folder.parent))
         print('Private verification log directory', record.name)
-        verify(folder/'desktop', (args.reuse_from or folder)/'retail/retail-rootfs.ext4', env, record/'verify.log')
+        with scratch.session(record) as work:
+            env.update(scratch.environment(work))
+            verify(folder/'desktop', (args.reuse_from or folder)/'retail/retail-rootfs.ext4', env, record/'verify.log')
         return
     panel = os.environ.get('PANEL_USB_ID', '')
     if args.step == 'desktop':
@@ -243,6 +224,7 @@ def main(argv=None):
         args.jobs = resources.detect().jobs()
     require(1 <= args.jobs <= 16, 'use 1 to 16 jobs')
     require(not args.out.exists() and not args.out.is_symlink(), 'choose a fresh output directory')
+    scratch.check(clean=True)
     if args.step == 'tools':
         require(not args.fetch or args.cache, 'fetch needs a private cache directory')
         require(not args.cache or not args.cache.resolve().is_relative_to(args.out.resolve()),
@@ -259,12 +241,17 @@ def main(argv=None):
         resources.check_space(args.out, resources.DESKTOP)
     print('Compiler jobs:', args.jobs)
     args.out.mkdir(mode=0o700, parents=True)
-    if args.step == 'desktop':
-        desktop(args, env, panel)
-    elif args.step == 'kernel':
-        kernel(args, env)
-    else:
-        tools(args, env, rows)
+    with scratch.session(args.out, 'debug' if args.keep_work else args.step) as work:
+        env.update(scratch.environment(work))
+        args.work = args.out if args.keep_work else work
+        if args.step == 'desktop':
+            desktop(args, env, panel)
+        elif args.step == 'kernel':
+            kernel(args, env)
+        else:
+            tools(args, env, rows)
+    if args.step == 'kernel':
+        print('Verified 7.3.9 kernel in build/bundle')
 
 
 if __name__ == '__main__':

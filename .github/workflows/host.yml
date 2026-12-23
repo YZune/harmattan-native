@@ -33,6 +33,7 @@ jobs:
           python -B -m unittest discover -s ports/fajita/tests -p 'test_dependencies.py' -v
           python -B -m unittest discover -s ports/fajita/tests -p 'test_fajita_cli.py' -v
           python -B -m unittest discover -s ports/fajita/tests -p 'test_host_resources.py' -v
+          python -B -m unittest discover -s ports/fajita/tests -p 'test_scratch.py' -v
           python -B -m unittest discover -s ports/fajita/tests -p 'test_original_media.py' -v
           python -B scripts/fajita.py plan
           python -B scripts/fajita.py tools --shaders
@@ -65,15 +66,15 @@ jobs:
         run: |
           export PATH="$(brew --prefix lld)/bin:$PATH"
           export PKG_CONFIG_PATH="$(brew --prefix curl)/lib/pkgconfig:$(brew --prefix xz)/lib/pkgconfig:$(brew --prefix glib)/lib/pkgconfig"
-          src="$(mktemp -d)"
-          git archive HEAD | tar -xf - -C "$src"
-          (
-            cd "$src"
+          python -B scripts/scratch.py run -- bash -e -o pipefail -c '
+            mkdir "$HARMATTAN_SCRATCH/src"
+            git archive HEAD | tar -xf - -C "$HARMATTAN_SCRATCH/src"
+            cd "$HARMATTAN_SCRATCH/src"
             python -B scripts/doctor.py graphics
             python -B scripts/check-host.py
             python -B ports/fajita/check_gles.py --extended
             python -B scripts/check-public-tree.py
-          )
+          '
           python -B scripts/check-public-tree.py --index
 
   x11:

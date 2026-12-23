@@ -17,6 +17,7 @@ Give the revision, environment, commands, results and validation level. Mark che
 
 ## Before submitting / 提交前
 
+- [ ] I removed disposable debug files and kept the evidence private. / 已清理调试临时文件，并在本地保留验收和失败记录。
 - [ ] I checked the staged files and excluded private inputs, paths, identifiers, pairing data, captures and raw logs. / 已核对暂存文件，排除私有输入、个人路径、标识、配对资料、截图和原始日志。
 - [ ] I identified the source and license of any new third-party code. / 已注明新增第三方代码的来源和许可。
 - [ ] I updated both languages or requested translation help. / 已同步中英文文档或说明需要翻译协助。

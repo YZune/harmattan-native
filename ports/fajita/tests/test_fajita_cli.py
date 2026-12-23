@@ -18,6 +18,7 @@ import doctor
 class Workflow(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.object(fajita.scratch, 'REGISTRY', self.tmp/'.harmattan-tmp'))
         self.args = ['--inputs', str(self.tmp/'inputs'), '--tools', str(self.tmp/'tools'),
                      '--out', str(self.tmp/'out')]
         self.enterContext(contextlib.redirect_stdout(io.StringIO()))
@@ -146,15 +147,18 @@ class Workflow(unittest.TestCase):
         self.assertTrue(any('bundle-offline' in c for c in commands))
         self.assertFalse(any('--boot' in c or '--fetch' in c or 'fastboot' in c for c in commands))
 
-    def test_kernel_discards_only_its_own_verified_intermediates(self):
+    def test_kernel_keeps_diagnostics_and_removes_temporary_trees_even_on_failure(self):
         for mode in ('normal', 'keep', 'failed'):
             out = self.tmp/mode
             work = out/'build'
             def simulate(command, env, log, **kwargs):
                 if '--jobs' in command:
+                    staged = command[command.index('--out')+1]
                     for name in ('linux', 'obj', 'bundle'):
-                        (work/name).mkdir(parents=True)
-                    (work/'build.log').write_text('log')
+                        (staged/name).mkdir(parents=True)
+                    (staged/'build.log').write_text('log')
+                    (staged/'obj/.config').write_text('config')
+                    (Path(env['TMPDIR'])/'transient').touch()
                 if 'bundle-offline' in command and mode == 'failed':
                     raise ValueError('bad bundle')
 
@@ -167,18 +171,22 @@ class Workflow(unittest.TestCase):
                     fajita.main(cmd + (['--keep-work'] if mode == 'keep' else []))
             self.assertTrue((work/'bundle').is_dir() and (work/'build.log').exists())
             for name in ('linux', 'obj'):
-                self.assertEqual((work/name).exists(), mode != 'normal')
+                self.assertEqual((work/name).exists(), mode == 'keep')
+            config = work/('obj/.config' if mode == 'keep' else 'kernel.config')
+            self.assertEqual(config.read_text(), 'config')
+            self.assertFalse(list(out.glob('.harmattan-work-*')))
 
     def test_local_mesa_work_is_trimmed_after_verification_but_reused_mesa_is_untouched(self):
         from freedreno import MESA
         own = self.tmp/'out/mesa'
         def simulate(command, env, log, **kwargs):
             if log.name == 'mesa.log':
+                staged = command[command.index('--out')+1]
                 for name in (MESA, 'build/meson-logs', 'install', 'sysroot', 'compiler-rt'):
-                    (own/name).mkdir(parents=True)
-                (own/'build/meson-logs/meson-log.txt').write_text('log')
+                    (staged/name).mkdir(parents=True)
+                (staged/'build/meson-logs/meson-log.txt').write_text('log')
             if log.name == 'verify.log':
-                self.assertTrue((own/MESA).is_dir())
+                self.assertTrue((Path(env['TMPDIR'])/'mesa'/MESA).is_dir() or (own/MESA).is_dir())
 
         argv = ['desktop', *self.args, '--kernel', str(self.tmp/'bundle'), '--media', str(self.tmp/'private')]
         with patch.dict(os.environ, PANEL_USB_ID='HT6'+'A'*10, LZO_LIBRARY='liblzo2'), \

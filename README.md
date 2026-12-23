@@ -26,7 +26,7 @@ python3.12 -B -m unittest discover -s ports/fajita/tests -p 'test_collect_packag
 python3.12 -B scripts/check-public-tree.py
 ```
 
-The checker reads **staged files** in a Git checkout and files on disk in an exported tree. For the full host suite, prerequisites and expected skips, see [Development](docs/development.md). We welcome small fixes in English or Chinese, including improvements to the host tools and tests.
+In a Git checkout the checker reads **staged files** and reports [abandoned debug work](docs/development.md#clean-up-after-debugging) without deleting anything. In an exported tree it checks files on disk. For the full host suite, prerequisites and expected skips, see [Development](docs/development.md). We welcome small fixes in English or Chinese, including improvements to the host tools and tests.
 
 ## Before using a phone
 

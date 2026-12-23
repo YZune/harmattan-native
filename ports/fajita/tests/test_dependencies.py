@@ -13,6 +13,10 @@ import dependencies as dep
 
 
 class Selection(unittest.TestCase):
+    def setUp(self):
+        checkout = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.object(dep.scratch, 'REGISTRY', checkout/'.harmattan-tmp'))
+
     def test_modes_use_the_live_lock_and_only_selected_hardware(self):
         def rows(mode):
             return {str(f.target): f for f in dep.plan(mode)}

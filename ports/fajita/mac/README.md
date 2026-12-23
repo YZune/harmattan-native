@@ -79,11 +79,14 @@ Run the [offline tests](../../../README.md#check-the-source-offline). The local 
 
 ```sh
 export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
-T="$(mktemp -d)"
-xcrun swiftc -swift-version 6 "$P/mac/Connection.swift" "$P/mac/Media.swift" \
-  "$P/mac/ControlSurface.swift" "$P/mac/tests/ControlTest.swift" -o "$T/control"
-"$T/control"
-xcrun swiftc -swift-version 6 "$P/mac/Connection.swift" "$P/mac/Media.swift" \
-  "$P/mac/tests/MediaTest.swift" -o "$T/media"
-"$T/media"
+python3.12 -B scripts/scratch.py run -- sh -ec '
+  P=ports/fajita
+  T="$HARMATTAN_SCRATCH"
+  xcrun swiftc -swift-version 6 "$P/mac/Connection.swift" "$P/mac/Media.swift" \
+    "$P/mac/ControlSurface.swift" "$P/mac/tests/ControlTest.swift" -o "$T/control"
+  "$T/control"
+  xcrun swiftc -swift-version 6 "$P/mac/Connection.swift" "$P/mac/Media.swift" \
+    "$P/mac/tests/MediaTest.swift" -o "$T/media"
+  "$T/media"
+'
 ```

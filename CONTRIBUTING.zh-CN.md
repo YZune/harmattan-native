@@ -9,9 +9,10 @@
 1. 跑通[快速检查](README.zh-CN.md#离线检查源码)。选择一项[任务](ROADMAP.zh-CN.md)，或报告问题，写明版本、构建模式、预期结果和最小复现步骤。接入新硬件、改动共享接口或大规模重构前，请先讨论方案。
 2. 在[源码地图](docs/architecture.zh-CN.md)里找到原版组件和最相关的测试。修复问题时先用一个失败用例说明现象，尽量用合成数据。补上对应的成功用例，保留已有的负向测试。
 3. 每次修改集中解决一个问题。同步更新中英文文档。翻译需要协助时在 PR 中注明，合入前一起补齐。
-4. 运行[相关测试](docs/development.zh-CN.md)，只暂存本次修改，再检查未暂存和已暂存的差异，核对索引。
+4. 运行[相关测试](docs/development.zh-CN.md)，完成[调试清理](docs/development.zh-CN.md#调试结束后清理)。只暂存本次修改，再检查未暂存和已暂存的差异，核对索引。
 
 ```sh
+python3.12 -B scripts/scratch.py check
 git diff
 git diff --cached
 git diff --cached --check

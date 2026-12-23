@@ -26,7 +26,7 @@ python3.12 -B -m unittest discover -s ports/fajita/tests -p 'test_collect_packag
 python3.12 -B scripts/check-public-tree.py
 ```
 
-在 Git 仓库中，检查器读取**暂存区**。在导出包中，检查器直接读取文件。完整主机测试、依赖和预期跳过项见[开发指南](docs/development.zh-CN.md)。欢迎用中文或英文提交小范围改进，包括主机工具和测试。
+在 Git 仓库中，检查器读取**暂存区**并报告[调试遗留文件](docs/development.zh-CN.md#调试结束后清理)，不会删除文件。在导出包中，检查器直接读取文件。完整主机测试、依赖和预期跳过项见[开发指南](docs/development.zh-CN.md)。欢迎用中文或英文提交小范围改进，包括主机工具和测试。
 
 ## 使用真机前
 

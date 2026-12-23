@@ -34,6 +34,22 @@ python3.14 -B -m unittest discover -s ports/fajita/tests -p 'test_*.py' -v
 python3.14 -B scripts/check-public-tree.py
 ```
 
+## Clean up after debugging
+
+Use [scratch.py](../scripts/scratch.py) for a foreground test, including scripts that need several steps. It gives the command a private directory in `$HARMATTAN_SCRATCH` and points `TMPDIR`, `TEMP` and `TMP` there. The default location is the checkout. Use `run --parent DIR -- COMMAND` to choose an existing directory on another volume. The parent and working directory stay intact.
+
+```sh
+python3.12 -B scripts/scratch.py run -- sh -ec '
+  git archive HEAD > "$HARMATTAN_SCRATCH/source.tar"
+  tar -tf "$HARMATTAN_SCRATCH/source.tar" >/dev/null
+'
+python3.12 -B scripts/scratch.py check
+```
+
+Put **only disposable files** there, including temporary VM disks, duplicate offline builds and one-off caches. The entire temporary directory is removed on exit, including after a failed check or interrupt. Keep the foreground process running until all workers exit. Shut down the VM, export and verify its logs, and unmount any test volumes before returning. Do not detach processes. Write retained files directly to a separate private directory, including logs, successful and failed captures, their images and payloads, pairing data, backups and original inputs. Follow the [evidence rules](../ports/fajita/README.md#validation-levels-and-evidence-reuse).
+
+The read-only `check` and the Git index check fail on abandoned registrations. After a crash or power loss, `python3.12 -B scripts/scratch.py clean` recovers registered temporary directories, innermost first. The next managed run also does this before starting. Active sessions are skipped. A changed directory, mounted volume or conflicting result stops cleanup. Inspect the failure, resolve the conflict and rerun `clean` and `check`. Never erase the private `.harmattan-tmp` register by hand. Cleanup does not search old workspaces or remove unrelated files.
+
 ## Reproduce the public checks
 
 The [workflow](../.github/workflows/host.yml) defines three jobs with read-only repository access and no private media or hardware. Each job checks the Git index.
@@ -47,16 +63,17 @@ The [workflow](../.github/workflows/host.yml) defines three jobs with read-only 
 To repeat the macOS job locally, install [both Rust targets](build-from-scratch.md#4-prepare-compilers-and-extract-the-original-files) and export `HEAD` into a new directory. Put the host compiler on `PATH` or set `FAJITA_RUSTC` to an absolute path outside the archive. Keep the directory free of generated files. The last step checks file types, local links and section headings and rejects private directories and symlinks.
 
 ```sh
-src="$(mktemp -d)"
-git archive HEAD | tar -xf - -C "$src"
-(
-  cd "$src" || exit 1
+python3.14 -B scripts/scratch.py run -- bash -e -o pipefail -c '
+  mkdir "$HARMATTAN_SCRATCH/src"
+  git archive HEAD | tar -xf - -C "$HARMATTAN_SCRATCH/src"
+  cd "$HARMATTAN_SCRATCH/src"
   export PYTHONDONTWRITEBYTECODE=1
-  python3.14 -B scripts/doctor.py graphics &&
-  python3.14 -B scripts/check-host.py &&
-  python3.14 -B ports/fajita/check_gles.py --extended &&
+  python3.14 -B scripts/doctor.py graphics
+  python3.14 -B scripts/check-host.py
+  python3.14 -B ports/fajita/check_gles.py --extended
   python3.14 -B scripts/check-public-tree.py
-)
+'
+python3.14 -B scripts/check-public-tree.py --index
 ```
 
 ## Choose a focused check
