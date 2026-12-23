@@ -4,9 +4,33 @@
 
 This recipe ends with an independently checked, 180-second RAM image for the OnePlus 6T. Keep the phone disconnected. For tests without firmware, follow the [quick start](../README.md#check-the-source-offline). To build just the kernel, stop after step 2.
 
+## Plan space and memory
+
+For a first contribution, the [source checks](../README.md#check-the-source-offline) need no toolchain, VM, media or images. Before a local build run the read-only plan against the intended workspace and cache. Both paths may be on external storage.
+
+```sh
+python3.12 -B scripts/fajita.py plan --out extracted --cache extracted/fajita-cache
+df -h .
+du -sh extracted artifacts local downloads 2>/dev/null || true
+```
+
+The [build command](../scripts/fajita.py) checks additional free space at each step. These are estimates for one build. Leave another 1 GiB free on each volume. Space already used by the originals, Rust, Python packages and previous builds is separate.
+
+| Step | Additional workspace | Extra for an empty cache |
+| --- | ---: | ---: |
+| `tools` | 4 GiB on macOS, 5 GiB on Linux | 2 GiB |
+| `prepare` | 1 GiB | 1 GiB |
+| `kernel` | 4 GiB | — |
+| `desktop` | 6 GiB | — |
+| [Repeat with `--reuse-from`](#repeat-a-desktop-build) | 1 GiB | — |
+
+On one arm64 Mac, the tool directory with shaders took about 1.1 GiB after setup. The verified kernel directory took 19 MiB, the first desktop 2.06 GiB and the repeat 179 MiB. Both desktops used `--jobs 1`. The first build decodes the firmware directly into a sparse ext4 file. Actual space use depends on filesystem support for holes. These measurements cover retained files only.
+
+When both paths share a filesystem the check combines their budgets. It cannot reserve space against other processes. Run one build at a time when space is tight. The tools select up to eight compiler jobs based on CPU and estimated available memory, accounting for Linux cgroup v2 limits. Use `--jobs 1` on the three compilation commands to reduce peak memory. This limits concurrent compilers. Memory used by each process varies.
+
 ## Build with one entry point
 
-Use [fajita.py](../scripts/fajita.py) from a fresh checkout or source archive. The commands below build an offline desktop on macOS arm64 or Linux arm64. A Linux x86_64 LLVM archive is also pinned. The paired USB receiver still requires macOS. Allow about 40 GiB of working space for a fresh toolchain, caches and builds. Keep all outputs private.
+Use [fajita.py](../scripts/fajita.py) from a fresh checkout or source archive. The commands below build an offline desktop on macOS arm64 or Linux arm64. A Linux x86_64 LLVM archive is also pinned. The paired USB receiver still requires macOS. The helper verifies the complete LLVM archive and unpacks just the build tools and supporting files. Keep all outputs private.
 
 For a kernel alone, use `kernel` in all `prepare` commands, omit `--shaders` from `tools` and stop after the `kernel` command. The kernel path needs Git, Python 3.12+, a host C/C++ toolchain, Make, Flex, Bison, OpenSSL development files, pkg-config, tar, bc and xz. It skips the virtual environment, Rust, Mesa and guest media. The local bootstrap builds GNU Make 4.4.1 with your system Make.
 
@@ -50,6 +74,21 @@ python3.12 -B scripts/fajita.py verify "$D/image" --tools "$D/tools"
 ```
 
 The desktop command checks the bundle and original media, builds Mesa, packs the image in `$D/image/desktop` and runs verification. The last line repeats that check independently. To reuse a verified Mesa build, add `--mesa "$D/image/mesa"` and use a fresh output directory. Tool, kernel and desktop builds accept `--jobs` from 1 to 16. Each build keeps private logs in its output directory. Keep failed runs and start the next one in a fresh directory. There is no boot or installation step.
+
+## Repeat a desktop build
+
+Keep the first complete desktop and reuse its root filesystem and Mesa installation. Each new directory still gets its own image, logs and headers extracted from verified media. Pass the first directory to `verify` too. You can instead use `--mesa` alone to unpack a fresh filesystem.
+
+```sh
+python3.12 -B scripts/fajita.py desktop --tools "$D/tools" --inputs "$D/inputs" \
+  --media "$GUEST_INPUTS" --kernel "$D/kernel/build/bundle" \
+  --reuse-from "$D/image" --jobs 1 --out "$D/next"
+python3.12 -B scripts/fajita.py verify "$D/next" --tools "$D/tools" --reuse-from "$D/image"
+```
+
+After a successful build the CLI removes only its staged tool archives, kernel source and object trees, or local Mesa intermediates for that step. It keeps the compiler, bundle, desktop, logs, original inputs and caches. Use `--keep-work` for compiler debugging. A failed step retains its working directory. The manual commands below retain their work trees.
+
+Each replay needs a fresh directory. For a full 6T regression, also budget for 22 images and captures, Power and any extra cases. The direct image builder checks each output separately, allowing 0.5 GiB plus another 1 GiB when a build cache is configured. Uncached `--parallel-xz` keeps at least two threads for a consistent block format. Check the [retention rules](../ports/fajita/README.md#validation-levels-and-evidence-reuse) before cleanup. Never delete a private workspace wholesale. It can contain the only copy of a backup, a pairing profile or a failure report.
 
 The sections below give the equivalent manual build in a separate workspace.
 

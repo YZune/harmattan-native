@@ -10,6 +10,7 @@ import sys
 import tempfile
 import time
 
+import host_resources
 import toolchain
 
 SRC = Path(__file__).resolve().parent
@@ -196,7 +197,7 @@ def main(argv=None):
         groups, label, libraries = TOUCH, 'Touch', ('scanout',)
     elif args.scanout is not None:
         groups, label, libraries = SCANOUT, 'Scanout', ('scanout',)
-    with ThreadPoolExecutor(max_workers=5) as pool:
+    with ThreadPoolExecutor(max_workers=host_resources.detect().jobs(5)) as pool:
         jobs = [pool.submit(target, name) for name in libraries]
         if args.scanout:
             jobs.append(pool.submit(replay, args.scanout))

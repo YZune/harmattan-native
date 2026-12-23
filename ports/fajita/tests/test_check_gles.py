@@ -17,6 +17,9 @@ class CheckGles(unittest.TestCase):
     def setUp(self):
         self.enterContext(redirect_stdout(io.StringIO()))
         self.enterContext(patch.object(checks.os, 'umask'))
+        # Exercise the complete schedule on a single worker without invoking a host memory probe.
+        self.enterContext(patch.object(checks.host_resources, 'detect',
+                                       return_value=checks.host_resources.Host(1, 4 << 30)))
         self.run_process = self.enterContext(patch.object(checks.subprocess, 'run'))
 
     def test_extended_checks_each_group_once_before_index(self):

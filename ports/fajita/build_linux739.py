@@ -21,6 +21,7 @@ import ams641rw
 import board
 import build_panel
 import cross
+import host_resources
 import llvm739
 import linux739
 import wcn739
@@ -461,8 +462,12 @@ def main():
     parser.add_argument('--out', type=Path, required=True, help='new, private build directory')
     parser.add_argument('--wcn-739', action='store_true', help='build only the separate WCN RAM bundle')
     parser.add_argument('--wcn-settings', action='store_true', help='interactive WCN3990 disconnect support')
-    parser.add_argument('--jobs', type=int, default=16)
-    build(parser.parse_args())
+    parser.add_argument('--jobs', type=int, help='default based on CPU and available RAM')
+    args = parser.parse_args()
+    host_resources.check_space(args.out, host_resources.KERNEL)
+    if args.jobs is None:
+        args.jobs = host_resources.detect().jobs()
+    build(args)
 
 
 if __name__ == '__main__':

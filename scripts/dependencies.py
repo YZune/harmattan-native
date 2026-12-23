@@ -17,6 +17,7 @@ import collect_packages
 import cross
 import freedreno
 import hardware
+import host_resources as resources
 from image import require, valid_name
 import packages
 import sensors
@@ -242,6 +243,10 @@ def check(rows, folder):
     return len(expected)
 
 
+def cache_budget(rows, cache, gib=1):
+    return gib if cache and any(not (cache/row.digest).is_file() for row in rows) else 0
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('profile', choices=PROFILES)
@@ -263,6 +268,7 @@ def main(argv=None):
         if args.check:
             print('Checked', check(rows, args.check), 'files')
         else:
+            resources.check_space(args.out, 1, args.cache, cache_budget(rows, args.cache))
             prepare(rows, args.out, args.cache, fetch=args.fetch)
     except (OSError, ValueError) as error:
         parser.exit(1, (str(error) if isinstance(error, ValueError) else 'input or output unavailable')+'\n')

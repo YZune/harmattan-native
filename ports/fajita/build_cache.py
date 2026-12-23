@@ -15,6 +15,7 @@ import tempfile
 import threading
 import zlib
 
+import host_resources
 from image import file_sha, require, sha, padded
 
 BLOCK = 24 * 1024**2
@@ -161,7 +162,7 @@ class Cache:
             if end > start:
                 tasks.append((start, end, True))
             offset = end
-        with ThreadPoolExecutor(max_workers=8) as pool:
+        with ThreadPoolExecutor(max_workers=host_resources.detect().jobs()) as pool:
             return join_blocks(list(pool.map(encode, tasks)))
 
     def compile(self, command, out, scratch):

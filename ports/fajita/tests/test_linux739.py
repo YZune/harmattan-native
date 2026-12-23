@@ -502,6 +502,15 @@ class RamKernel(unittest.TestCase):
                     build.create(args)
                 self.assertFalse(out.exists())
 
+    def test_repeated_image_build_stops_before_writing_on_a_full_disk(self):
+        out = self.bundle.parent/'new-image'
+        args = self.build_args(out=out, keyboard=True, organiser=True, chinese=True, run_id=None)
+        with patch('shutil.disk_usage') as disk, patch.object(os, 'umask'):
+            disk.return_value.free = 256 << 20
+            with self.assertRaisesRegex(ValueError, 'low space'):
+                build.create(args)
+            self.assertFalse(out.exists())
+
     def test_build_modes_and_forbidden_mixes(self):
         allowed = {
             'desktop': {},
@@ -1341,9 +1350,11 @@ class RamKernel(unittest.TestCase):
                 '--out', str(root/'out')]
         missing = root/'missing-legacy'
         with patch.object(build_linux739, 'build') as build_call, \
+                patch('shutil.disk_usage') as disk, \
                 patch.dict(os.environ, {'SDM_SOURCE': str(missing),
                                         'LINUX_INPUTS': str(missing)}), \
                 patch.object(sys, 'argv', ['build_linux739.py', *base]):
+            disk.return_value.free = 8 << 30
             build_linux739.main()
             build_call.assert_called_once()
             args = build_call.call_args.args[0]

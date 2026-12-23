@@ -7,6 +7,7 @@ from pathlib import Path
 import tempfile
 
 from image import require
+import host_resources
 import original_media as media
 
 SRC = Path(__file__).resolve().parent
@@ -22,10 +23,8 @@ def restore(firmware, library, folder):
     folder.mkdir(mode=0o700,parents=True,exist_ok=False)
     with tempfile.TemporaryDirectory(dir=folder) as scratch:
         work = Path(scratch)
-        payload = work/'rootfs.payload'
-        media.extract_slice(firmware, payload, media.MEDIA['firmware']['rootfs_payload'])
         retail = work/'retail-rootfs.ext4'
-        media.decompress_rootfs(payload, work/'rootfs.stream', retail, library)
+        media.decompress_rootfs(firmware, retail, library, region=media.MEDIA['firmware']['rootfs_payload'])
         # Link only the verified file and never replace an existing destination.
         os.link(retail,folder/retail.name)
     return digest
@@ -37,6 +36,7 @@ def main():
     parser.add_argument('--lzo-library', required=True, type=Path, help='trusted local liblzo2')
     parser.add_argument('--out', required=True, type=Path)
     args = parser.parse_args()
+    host_resources.check_space(args.out, 4)
     os.umask(0o077)
     print('Verified PR1.3 rootfs', restore(args.firmware,args.lzo_library,args.out))
 

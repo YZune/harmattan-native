@@ -27,7 +27,7 @@ def verify(path, identity):
         raise ValueError(f'Wrong size or SHA-256 / 大小或摘要不匹配: {path.name}')
 
 
-def copy_range(source, target, offset, length):
+def range_chunks(source, offset, length):
     if offset < 0 or length < 0 or offset + length > source.seek(0, 2):
         raise ValueError('Source range is out of bounds')
     source.seek(offset)
@@ -35,8 +35,13 @@ def copy_range(source, target, offset, length):
         data = source.read(min(CHUNK, length))
         if not data:
             raise ValueError('Truncated source')
-        target.write(data)
+        yield data
         length -= len(data)
+
+
+def copy_range(source, target, offset, length):
+    for data in range_chunks(source, offset, length):
+        target.write(data)
 
 
 def extract_slice(source, target, identity):
@@ -63,49 +68,84 @@ def sparse_ranges(header, maximum=4 * 1024**3):
     return result
 
 
-def decompress_rootfs(payload, stream_path, rootfs, library):
+def nokia_chunks(src, length, library):
     lzo = ctypes.CDLL(str(library))
     decompress = lzo.lzo1x_decompress_safe
     decompress.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_void_p,
                            ctypes.POINTER(ctypes.c_size_t), ctypes.c_void_p]
     decompress.restype = ctypes.c_int
     total = 0
-    with payload.open('rb') as src, stream_path.open('xb') as dst:
-        while True:
-            header = src.read(20)
-            if len(header) != 20:
-                raise ValueError('Missing Nokia chunk terminator')
-            magic, reserved, compressed, packed, plain = struct.unpack('<5I', header)
-            if magic != 0xb8c3b410 or reserved or compressed not in (0, 1):
-                raise ValueError('Invalid Nokia chunk header')
-            if not packed and not plain and not compressed:
-                # The pinned payload has a 46-byte trailer after its terminator.
-                if len(src.read(512)) > 511:
-                    raise ValueError('Oversized chunk trailer')
-                break
-            if not 0 < packed <= 65536 or not 0 < plain <= 65536 or total + plain > 4 * 1024**3:
-                raise ValueError('Unbounded Nokia chunk')
-            data = src.read(packed)
-            if len(data) != packed:
-                raise ValueError('Truncated Nokia chunk')
-            if compressed:
-                output = ctypes.create_string_buffer(plain)
-                size = ctypes.c_size_t(plain)
-                if decompress(data, len(data), output, ctypes.byref(size), None) or size.value != plain:
-                    raise ValueError('LZO decompression failed or length changed')
-                data = output.raw
-            elif packed != plain:
-                raise ValueError('Raw chunk length mismatch')
-            dst.write(data)
-            total += plain
-    with stream_path.open('rb') as src:
-        ranges = sparse_ranges(src.read(0x2000))
-        if 0x2000 + sum(length for _, length in ranges) != total:
-            raise ValueError('Sparse payload size mismatch')
-        cursor = 0x2000
+    while length >= 20:
+        header = src.read(20)
+        if len(header) != 20:
+            break
+        length -= 20
+        magic, reserved, compressed, packed, plain = struct.unpack('<5I', header)
+        if magic != 0xb8c3b410 or reserved or compressed not in (0, 1):
+            raise ValueError('Invalid Nokia chunk header')
+        if not packed and not plain and not compressed:
+            # The pinned payload has a 46-byte trailer after its terminator.
+            if length > 511 or len(src.read(length)) != length:
+                raise ValueError('Invalid chunk trailer')
+            return
+        if not 0 < packed <= 65536 or not 0 < plain <= 65536 or total + plain > 4 * 1024**3:
+            raise ValueError('Unbounded Nokia chunk')
+        if packed > length:
+            raise ValueError('Truncated Nokia chunk')
+        data = src.read(packed)
+        if len(data) != packed:
+            raise ValueError('Truncated Nokia chunk')
+        length -= packed
+        if compressed:
+            output = ctypes.create_string_buffer(plain)
+            size = ctypes.c_size_t(plain)
+            if decompress(data, len(data), output, ctypes.byref(size), None) or size.value != plain:
+                raise ValueError('LZO decompression failed or length changed')
+            data = output.raw
+        elif packed != plain:
+            raise ValueError('Raw chunk length mismatch')
+        total += plain
+        yield data
+    raise ValueError('Missing Nokia chunk terminator')
+
+
+def write_sparse(chunks, dst):
+    # Neither the map nor an extent is necessarily aligned to a Nokia chunk.
+    header = bytearray()
+    while len(header) < 0x2000:
+        block = next(chunks, None)
+        if not block:
+            raise ValueError('Truncated sparse header')
+        header.extend(block)
+    pending = memoryview(header)[0x2000:]
+    for offset, length in sparse_ranges(header[:0x2000]):
+        dst.seek(offset)
+        while length:
+            if not pending:
+                pending = memoryview(next(chunks, b''))
+                if not pending:
+                    raise ValueError('Sparse payload size mismatch')
+            count = min(length, len(pending))
+            dst.write(pending[:count])
+            pending = pending[count:]
+            length -= count
+    if pending or next(chunks, None) is not None:
+        raise ValueError('Sparse payload size mismatch')
+
+
+def decompress_rootfs(payload, rootfs, library, *, region=None):
+    """Check the firmware slice before decoding it directly into the sparse ext4."""
+    with payload.open('rb') as src:
+        if region is not None:
+            start, length = region['offset'], region['bytes']
+            digest = hashlib.sha256()
+            for part in range_chunks(src, start, length):
+                digest.update(part)
+            if digest.hexdigest() != region['sha256']:
+                raise ValueError('Wrong Nokia payload SHA-256')
+            src.seek(start)
+        else:
+            length = payload.stat().st_size
         with rootfs.open('xb') as dst:
-            for offset, length in ranges:
-                dst.seek(offset)
-                copy_range(src, dst, cursor, length)
-                cursor += length
+            write_sparse(nokia_chunks(src, length, library), dst)
     verify(rootfs, MEDIA['retail_rootfs'])

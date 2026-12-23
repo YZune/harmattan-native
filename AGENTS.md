@@ -3,6 +3,7 @@
 [简体中文](AGENTS.zh-CN.md)
 
 - Work from the repository root. Check Git status and diffs first. Keep English and Chinese docs aligned. Preserve [notices](NOTICE) and [input locks](docs/guest-inputs.md).
+- Before large builds or replay batches, [check available resources](docs/build-from-scratch.md#plan-space-and-memory). Budget for retained images, captures and any VM disk. Reuse verified tools, kernel bundles and base files. On constrained hosts run one build at a time.
 - Keep media, firmware, SDKs, images, private USB identifiers, pairing profiles, captures and logs out of Git. Reuse verified inputs. Build and capture in fresh directories. Preserve existing inputs, builds and evidence. For explicitly requested cleanup, follow the [retention and reuse rules](ports/fajita/README.md#validation-levels-and-evidence-reuse).
 - Use Python 3.12+. For behavior changes, run relevant unit tests before the [source check](README.md#check-the-source-offline). For docs alone, the source check suffices. The checker reads the Git **index**. Stage only intended changes, review staged and unstaged diffs and run `git diff --cached --check`.
 - Check changed images with `verify.py`, supplying the original filesystem when available. Report host tests, native execution and hands-on tests separately. Panel reports alone cannot confirm visibility or human touch.

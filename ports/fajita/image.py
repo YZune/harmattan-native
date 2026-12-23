@@ -230,11 +230,14 @@ def decompress_ramdisk(data, codec=None):
 
 def parallel_ramdisk(cpio):
     """One XZ stream, with independent blocks for the build host's workers."""
+    import host_resources
     xz = shutil.which('xz')
     require(xz, '--parallel-xz needs the xz command')
     # Keep the same filters, dictionary and integrity check as the default.
     # Ignore XZ_DEFAULTS/XZ_OPT, including any user-set output or codec flags.
-    return subprocess.run([xz, '--format=xz', '--threads=8', '--block-size=24MiB',
+    # A single xz thread selects a different encoder and changes the image.
+    workers = max(2, host_resources.detect().jobs())
+    return subprocess.run([xz, '--format=xz', f'--threads={workers}', '--block-size=24MiB',
                            '--no-adjust', '--check=crc32', '--arm', '--lzma2=preset=6',
                            '--stdout'], input=cpio, stdout=subprocess.PIPE, env={},
                           check=True, timeout=240).stdout

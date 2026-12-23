@@ -84,11 +84,31 @@ class OriginalMedia(unittest.TestCase):
                 source = folder / 'payload'
                 source.write_bytes(data)
                 with self.subTest(index=index), self.assertRaises(ValueError):
-                    media.decompress_rootfs(source, folder/f'stream{index}', folder/f'out{index}', 'test')
+                    media.decompress_rootfs(source, folder/f'out{index}', 'test')
             source.write_bytes(body + chunk(b''))
-            media.decompress_rootfs(source, folder/'stream', folder/'out', 'test')
+            media.decompress_rootfs(source, folder/'out', 'test')
             self.assertEqual((folder/'out').read_bytes(), expected)
             library.return_value.lzo1x_decompress_safe.assert_not_called()
+
+    def test_restore_from_bounded_firmware_slice_with_split_header_and_ranges(self):
+        header = bytearray(0x2000)
+        struct.pack_into('<4I', header, 0x40, 0, 1, 3, 1)
+        payload = chunk(header[:51]) + chunk(header[51:] + b'x'*700) + chunk(b'y'*324) + chunk(b'') + b'tail'
+        expected = b'x'*512 + bytes(1024) + b'x'*188 + b'y'*324
+        with tempfile.TemporaryDirectory() as tmp, patch('original_media.ctypes.CDLL'), \
+                patch.dict(media.MEDIA, retail_rootfs=identity(expected)):
+            src, dst = Path(tmp)/'media', Path(tmp)/'out'
+            src.write_bytes(b'before' + payload + b'z'*4096)
+            region = dict(identity(payload), offset=6)
+            with self.assertRaisesRegex(ValueError, 'SHA-256'):
+                media.decompress_rootfs(src, dst, 'unused', region=region | {'sha256': '0'*64})
+            self.assertFalse(dst.exists())
+            media.decompress_rootfs(src, dst, 'unused', region=region)
+            self.assertEqual(dst.read_bytes(), expected)
+            self.assertEqual(set(Path(tmp).iterdir()), {src, dst})
+            short = dict(identity(payload[:-6]), offset=6)
+            with self.assertRaises(ValueError):
+                media.decompress_rootfs(src, Path(tmp)/'truncated', 'unused', region=short)
 
 
 if __name__ == '__main__':

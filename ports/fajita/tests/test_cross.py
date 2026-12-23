@@ -9,6 +9,7 @@ import sys
 import tarfile
 import tempfile
 import unittest
+import zlib
 from unittest.mock import patch
 
 SRC = Path(__file__).resolve().parents[1]
@@ -91,6 +92,20 @@ class CrossTests(unittest.TestCase):
         bad = subprocess.run([*command, '-d'], input=encoded, capture_output=True)
         self.assertNotEqual(bad.returncode, 0)
         self.assertFalse(bad.stdout)
+
+    def test_kernel_gzip_streams_bounded_reads_without_changing_the_pinned_bytes(self):
+        import kgzip
+        class Source(io.BytesIO):
+            def read(self, size=-1):
+                if not 0 < size <= 1024**2:
+                    raise AssertionError('unbounded read')
+                return super().read(size)
+
+        for data in (b'', bytes(range(256))*12289):
+            expected = zlib.compress(data, level=9, wbits=31)
+            out = io.BytesIO()
+            kgzip.compress(Source(data), out)
+            self.assertEqual(out.getvalue(), expected[:9] + b'\x03' + expected[10:])
 
     def test_upstream_identity_and_host_linker_selection(self):
         self.assertTrue(cross.match_compiler(cross.CLANG+'\nTarget: aarch64-linux-gnu'))

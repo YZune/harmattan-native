@@ -9,6 +9,7 @@ import tarfile
 
 import compositor
 import cross
+import host_resources
 from image import file_sha, require
 from packages import payload
 
@@ -115,8 +116,11 @@ def main():
     parser.add_argument('--inputs', required=True, type=Path)
     parser.add_argument('--out', required=True, type=Path)
     parser.add_argument('--llvm', required=True, type=Path, help='upstream LLVM 22.1.8 root containing bin/')
-    parser.add_argument('-j', type=int, default=8)
+    parser.add_argument('-j', type=int, help='default based on CPU and available RAM')
     args = parser.parse_args()
+    host_resources.check_space(args.out, 1)
+    if args.j is None:
+        args.j = host_resources.detect().jobs()
     out = args.out.resolve()
     require(args.j > 0 and not out.exists(), 'choose a new output directory and a positive job count')
     out.mkdir(parents=True)

@@ -11,6 +11,7 @@ import stat
 import tempfile
 
 import image
+import host_resources
 import hardware
 import compositor
 import xserver
@@ -272,6 +273,9 @@ def create(args):
                 not cache_dir.resolve().is_relative_to(args.out.resolve()) and
                 not args.out.resolve().is_relative_to(cache_dir.resolve()),
                 'build cache requires a separate directory and a paired offline --parallel-xz desktop')
+    # Each replay needs its own image and payload, even when using cached objects.
+    host_resources.check_space(args.out, 0.5, cache_dir, 1)
+    if cache_dir is not None:
         cache = build_cache.Cache(cache_dir)
     out = args.out.resolve()
     out.mkdir(parents=True, exist_ok=False)

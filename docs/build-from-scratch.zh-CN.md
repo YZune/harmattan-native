@@ -4,9 +4,33 @@
 
 这份指南的终点是通过独立校验的 180 秒一加 6T 临时 RAM 镜像。全程保持手机断开。无需固件的测试见[快速入门](../README.zh-CN.md#离线检查源码)。只想构建内核时，完成第 2 步即可。
 
+## 估算磁盘与内存用量
+
+首次参与可先做[源码检查](../README.zh-CN.md#离线检查源码)，无需工具链、虚拟机、介质或镜像。本地构建前，先对计划使用的工作目录和缓存目录做只读检查。两个路径都可以放在外置磁盘上。
+
+```sh
+python3.12 -B scripts/fajita.py plan --out extracted --cache extracted/fajita-cache
+df -h .
+du -sh extracted artifacts local downloads 2>/dev/null || true
+```
+
+[构建命令](../scripts/fajita.py)会在每一步检查还需多少可用空间。下表是单次构建的估算值，每个卷还要额外保留 1 GiB。原始介质、Rust、Python 包和既有构建占用的空间另计。
+
+| 步骤 | 工作目录新增空间 | 空缓存额外需要 |
+| --- | ---: | ---: |
+| `tools` | macOS 4 GiB，Linux 5 GiB | 2 GiB |
+| `prepare` | 1 GiB | 1 GiB |
+| `kernel` | 4 GiB | — |
+| `desktop` | 6 GiB | — |
+| [用 `--reuse-from` 重建](#再次构建桌面) | 1 GiB | — |
+
+在一台 arm64 Mac 上实测，带着色器编译器的工具目录约占 1.1 GiB，验证后的内核目录约 19 MiB，首次桌面构建约 2.06 GiB，复用后新增约 179 MiB。两次桌面构建都使用 `--jobs 1`。首次构建直接将固件解码到稀疏 ext4 文件，实际占用取决于所在文件系统对稀疏文件的支持。这些数字只统计构建结束后保留的文件。
+
+两个路径在同一文件系统上时会合并计算，检查后其他进程仍可能占用空间。资源紧张时一次只运行一个构建。工具会根据 CPU 和估算的可用内存选择最多 8 个并行编译任务，并考虑 Linux cgroup v2 限额。可在三条编译命令中加入 `--jobs 1` 以降低内存峰值。该参数控制并行编译数，每个进程实际占用的内存会有差异。
+
 ## 使用统一入口构建
 
-在新检出的仓库或源码归档根目录运行 [fajita.py](../scripts/fajita.py)。以下步骤适用于 macOS arm64 和 Linux arm64 的离线桌面。另已锁定 Linux x86_64 的 LLVM 归档。配对 USB 接收器仍需 macOS。为全新工具链、缓存和构建预留约 40 GiB 工作空间，所有产物仅保存在本地。
+在新检出的仓库或源码归档根目录运行 [fajita.py](../scripts/fajita.py)。以下步骤适用于 macOS arm64 和 Linux arm64 的离线桌面。另已锁定 Linux x86_64 的 LLVM 归档。配对 USB 接收器仍需 macOS。工具会校验完整的 LLVM 归档，只解压构建需要的命令和配套文件。所有产物仅保存在本地。
 
 只构建内核时，将所有 `prepare` 命令的模式改为 `kernel`，在 `tools` 中省略 `--shaders`，执行完 `kernel` 命令即止。内核路径需要 Git、Python 3.12 或更高版本、主机 C/C++ 工具链、Make、Flex、Bison、OpenSSL 开发文件、pkg-config、tar、bc 和 xz。可跳过虚拟环境、Rust、Mesa 和原机介质。准备工具链时会用系统 Make 在本地构建 GNU Make 4.4.1。
 
@@ -50,6 +74,21 @@ python3.12 -B scripts/fajita.py verify "$D/image" --tools "$D/tools"
 ```
 
 桌面命令依次校验内核包和自备介质、构建 Mesa、在 `$D/image/desktop` 打包镜像并执行核验。最后一条命令独立复查该镜像。要复用已核验的 Mesa 构建，请添加 `--mesa "$D/image/mesa"` 并使用新的输出目录。工具链、内核和桌面构建的 `--jobs` 取值范围均为 1 至 16。每次构建的私有日志都保存在输出目录。保留失败现场，下一次使用新目录。上述步骤不会启动或安装设备系统。
+
+## 再次构建桌面
+
+保留第一次完整构建的桌面，复用其中的根文件系统和 Mesa 安装目录。每次仍会生成独立镜像和日志，并从核验过的介质中提取头文件。独立执行 `verify` 时也要指定首次构建目录。如果希望重新提取根文件系统，可改用 `--mesa` 单独复用 Mesa。
+
+```sh
+python3.12 -B scripts/fajita.py desktop --tools "$D/tools" --inputs "$D/inputs" \
+  --media "$GUEST_INPUTS" --kernel "$D/kernel/build/bundle" \
+  --reuse-from "$D/image" --jobs 1 --out "$D/next"
+python3.12 -B scripts/fajita.py verify "$D/next" --tools "$D/tools" --reuse-from "$D/image"
+```
+
+步骤成功后，统一入口仅清理该步骤新建的临时工具归档、内核源码和对象目录或本次 Mesa 编译中间文件。编译器、内核包、桌面、日志、原始输入和缓存都会保留。调试编译过程可加 `--keep-work`。失败时保留工作目录。下方手动命令会保留编译目录。
+
+每轮回放都要使用新目录。完整的 6T 回归还要为 22 份镜像和采集记录、Power 演练及附加用例预留空间。直接调用镜像构建器时，每份输出按 0.5 GiB 检查，启用构建缓存时另计 1 GiB。为保持分块格式一致，无缓存的 `--parallel-xz` 至少使用两个线程。清理前先看[证据保留规则](../ports/fajita/README.zh-CN.md#分级验证与证据复用)。不要整体删除私有工作区，里面可能有仅存的备份、配对配置或失败记录。
 
 以下章节在独立工作目录中给出等效的手动构建步骤。
 

@@ -592,9 +592,15 @@ class SourceOnly(unittest.TestCase):
     @unittest.skipUnless(shutil.which('xz'), 'optional xz command unavailable')
     def test_parallel_xz_multiblock(self):
         from unittest.mock import patch
+        import host_resources
         source = b'ARMd' * (6 * 1024 * 1024) + b'end of archive'
-        with patch.dict(os.environ, XZ_DEFAULTS='--format=raw', XZ_OPT='--check=none'):
+        with patch.dict(os.environ, XZ_DEFAULTS='--format=raw', XZ_OPT='--check=none'), \
+                patch.object(host_resources, 'detect', return_value=host_resources.Host(12, 32 << 30)):
             packed = image.parallel_ramdisk(source)
+        with patch.object(host_resources, 'detect', return_value=host_resources.Host(1, 3 << 30)), \
+                patch.object(subprocess, 'run', wraps=subprocess.run) as run:
+            self.assertEqual(image.parallel_ramdisk(source), packed)
+            self.assertIn('--threads=2', run.call_args.args[0])
         self.assertEqual(image.decompress_ramdisk(packed, 'xz'), source)
         # The index starts with indicator zero and the VLI block count.
         index_size = (struct.unpack_from('<I', packed, len(packed)-8)[0] + 1) * 4

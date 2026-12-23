@@ -32,6 +32,9 @@ jobs:
           python -B -m unittest discover -s ports/fajita/tests -p 'test_cross.py' -v
           python -B -m unittest discover -s ports/fajita/tests -p 'test_dependencies.py' -v
           python -B -m unittest discover -s ports/fajita/tests -p 'test_fajita_cli.py' -v
+          python -B -m unittest discover -s ports/fajita/tests -p 'test_host_resources.py' -v
+          python -B -m unittest discover -s ports/fajita/tests -p 'test_original_media.py' -v
+          python -B scripts/fajita.py plan
           python -B scripts/fajita.py tools --shaders
           python -B scripts/fajita.py prepare offline > /dev/null
           python -B scripts/inputs.py board --check ports/fajita/kernel739
