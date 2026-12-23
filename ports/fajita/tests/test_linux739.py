@@ -131,11 +131,13 @@ class RamKernel(unittest.TestCase):
                 return create.call_args.args[0]
 
             os.environ[linux739.BUNDLE_ENV] = str(self.env_bundle)
-            with self.assertRaises(SystemExit), redirect_stderr(io.StringIO()) as errors:
-                parse()  # No fallback to the radio-free bundle.
-            self.assertIn(linux739.WCN_BUNDLE_ENV, errors.getvalue())
-            self.assertIn('--offline', errors.getvalue())
-            self.assertNotIn(linux739.BUNDLE_ENV, errors.getvalue())
+            for flags in ([], ['--resident', '--rehearse-rom']):
+                with self.subTest(flags=flags), self.assertRaises(SystemExit), redirect_stderr(io.StringIO()) as errors:
+                    parse(*flags)  # No fallback to the radio-free bundle.
+                self.assertIn(linux739.WCN_BUNDLE_ENV, errors.getvalue())
+                self.assertIn('build_linux739.py --wcn-739 --wcn-settings', errors.getvalue())
+                self.assertIn('--offline', errors.getvalue())
+                self.assertNotIn(linux739.BUNDLE_ENV, errors.getvalue())
             default = self.packages/'linux-739-wcn'
             shutil.copytree(self.bundle, default)
             daily = parse()

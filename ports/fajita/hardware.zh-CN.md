@@ -28,16 +28,16 @@ USB ROM 和电源演练均无法发放许可。常驻版已离线核对系统包
 export HARMATTAN_WCN_739="$D/wcn739/bundle"
 fajita_hardware_build --mcompositor "$D/mesa/install/usr" --panel-usb "$PANEL_USB_ID" \
   --out "$D/daily"
-python3 -B "$P/verify.py" "$D/daily" --rootfs "$D/retail/retail-rootfs.ext4" --check-shader
+python3.12 -B "$P/verify.py" "$D/daily" --rootfs "$D/retail/retail-rootfs.ext4" --check-shader
 ```
 
 独立核对[配对字段](README.zh-CN.md#真机边界)和两个文件摘要。新镜像的私有配对文件需要 `wcn739="station"`、`wcn_interactive=true`、`wcn_settings=true` 和 `wifi_calibration_readonly=true`。`wcn_driver_sha256` 锁定本机已完成的 [host-driver](#配对的-739-无线诊断) 启动镜像，`DRIVER_EVIDENCE` 指向该次构建目录。省略 `wcn_web`。启动器识别交互配对文件，核验镜像、原版文件和前序实测证据后消耗新的一次性请求。无需按音量键或另加无线启动参数。
 
 ```sh
-python3 -B "$P/paired_boot.py" "$D/daily" --profile "$PRIVATE_PROFILE" --boot \
+python3.12 -B "$P/paired_boot.py" "$D/daily" --profile "$PRIVATE_PROFILE" --boot \
   --fastboot "$FASTBOOT" --panel-status "$D/daily/status" \
   --rootfs "$D/retail/retail-rootfs.ext4" --driver-evidence "$DRIVER_EVIDENCE"
-python3 -B "$P/verify.py" "$D/daily" --rootfs "$D/retail/retail-rootfs.ext4" \
+python3.12 -B "$P/verify.py" "$D/daily" --rootfs "$D/retail/retail-rootfs.ext4" \
   --check-shader --capture "$D/daily/status" --require-hardware --require-connection
 ```
 
@@ -132,11 +132,11 @@ PR1.3 的**互联网连接**设置和系统状态菜单共用 `icd2` 与 `wlanco
 所有桌面构建都需要[开机动画解码包和主机工具](retail-ui.zh-CN.md#构建和检查)。收集脚本处理当前锁定的 APK。新建硬件缓存后，将两个锁定的 armel 软件包放在缓存顶层，再调用 `fajita_hardware_build`。
 
 ```sh
-python3 -B "$P/collect_packages.py" --hardware
-python3 -B "$P/collect_packages.py" --hardware --source "$HW_SOURCE" --out "$D/hw-cache"
+python3.12 -B "$P/collect_packages.py" --hardware
+python3.12 -B "$P/collect_packages.py" --hardware --source "$HW_SOURCE" --out "$D/hw-cache"
 # 构建桌面时，在这一步将两个原始 .deb 文件放入 "$D/hw-cache"。
 fajita_hardware_build() {
-  python3 -B "$P/build.py" --rootfs "$D/retail/retail-rootfs.ext4" \
+  python3.12 -B "$P/build.py" --rootfs "$D/retail/retail-rootfs.ext4" \
     --packages "$D/packages" --hardware "$D/hw-cache" --keyboard --system-ui \
     --xorg-inputs "${DUMMY_INPUTS:-$D/packages/xorg}" \
     --power-context "$D/headers" --touch-context "$D/headers" --chinese "$@"
@@ -144,7 +144,7 @@ fajita_hardware_build() {
 # 先按 mcompositor.zh-CN.md 准备锁定的 Mesa 驱动。
 fajita_hardware_build --offline --linux-739 "$D/k739/bundle" --mcompositor "$D/mesa/install/usr" \
     --out "$D/offline" --panel-usb "$PANEL_USB_ID" --session-seconds 180
-python3 -B "$P/verify.py" "$D/offline" --rootfs "$D/retail/retail-rootfs.ext4" --check-shader
+python3.12 -B "$P/verify.py" "$D/offline" --rootfs "$D/retail/retail-rootfs.ext4" --check-shader
 ```
 
 上面的 `fajita_hardware_build` 函数和 shell 变量只在当前 shell 生效。本指南后续以及 Mesa、桌面、Mac 和 ROM 指南中的示例调用该函数时都不带 `--linux-739`。请在该 shell 中设置 `HARMATTAN_LINUX_739`（如 README 示例），或在命令中传入 `--linux-739 DIR`，或将已核验内核包放到 `$D/packages/linux-739`（即 `PACKAGES/linux-739` 约定）。
@@ -162,13 +162,13 @@ python3 -B "$P/verify.py" "$D/offline" --rootfs "$D/retail/retail-rootfs.ext4" -
 下面仅做本地核对。`OFFLINE_PROFILE` 指向本机私有文件。
 
 ```sh
-python3 -B "$P/paired_boot.py" "$D/offline" --profile "$OFFLINE_PROFILE" --panel-status "$D/offline-status"
+python3.12 -B "$P/paired_boot.py" "$D/offline" --profile "$OFFLINE_PROFILE" --panel-status "$D/offline-status"
 ```
 
 在[已配对的手机](README.zh-CN.md#真机边界)上启动离线交互版时，直接追加 `--fastboot "$FASTBOOT" --boot`。只读核对设备时将 `--boot` 换成 `--check-phone`。每次启动给 `--panel-status` 指定新目录。全程保持连接。配对启动器会再次检查电量、机型、解锁和 A/B 状态，返回后复核。重启、断线或收到启动应答本身均不足以通过整轮验收。
 
 ```sh
-python3 -B "$P/verify.py" "$D/offline" --rootfs "$D/retail/retail-rootfs.ext4" \
+python3.12 -B "$P/verify.py" "$D/offline" --rootfs "$D/retail/retail-rootfs.ext4" \
   --capture "$D/offline-status" --require-hardware
 ```
 
@@ -188,7 +188,7 @@ python3 -B "$P/verify.py" "$D/offline" --rootfs "$D/retail/retail-rootfs.ext4" \
 离线比较两份 DTB，按路径稳定排序输出关键属性变化：
 
 ```sh
-python3 -B ports/fajita/fdt.py diff left.dtb right.dtb
+python3.12 -B ports/fajita/fdt.py diff left.dtb right.dtb
 # 开头的 diff 可省略。可用 --property NAME 追加要比较的属性。
 ```
 
@@ -238,7 +238,7 @@ python3 -B ports/fajita/fdt.py diff left.dtb right.dtb
 [离线取证工具](radio_review.py)用于复核基带、驱动、被动扫描或热点连接测试（包括中断会话）的原始私有文件。它核对固定镜像、载荷、运行编号、启动时间、初始手机状态和已有返回记录，只输出已知事件、计数及时间。`received_ms` 表示自日志开始记录起主机首次收到包含该事件的完整 USB 报告所经过的毫秒数。旧记录没有该时间，缺少返回记录时返回状态为未知。离线分析无法单独确认 CrashDump，也不能替代完整验收。
 
 ```sh
-python3 -B "$P/radio_review.py" "$BUILD" --profile "$BUILD/profile.json" --capture "$BUILD/status"
+python3.12 -B "$P/radio_review.py" "$BUILD" --profile "$BUILD/profile.json" --capture "$BUILD/status"
 ```
 
 ### 一加 6T 实测结果
@@ -379,4 +379,4 @@ python3.12 -B ports/fajita/tests/run_gpu.py --include "$VULKAN_INCLUDE" "$VULKAN
 
 12 月 16 日，现场确认在 PR1.3 服务下，内置扬声器第 1 档可以听到[原版启动旋律](services.zh-CN.md#启动音)。这次没有使用麦克风采集。其他声音和输出路径仍需单独试听。
 
-较早的联网构建曾记录手动连接和租约，使用者确认可输入网址并加载正文。该轮「6T 设置」像素自检失败，未通过整轮验收。租约不证明外网可达。[无线连接测试](tests/station.c)通过本地模拟服务验证手动选择、租约丢失与续租、超时、拒绝过期请求和忘记网络。主机可另跑 `python3 -B ports/fajita/tests/run_reader.py --sanitizers --loopback`，用本机临时证书和回环地址测试解析、TLS、体积与超时。X11 主机测试还需 XDamage 开发文件。执行 `python3 -B ports/fajita/tests/run_windows.py --sanitizers --keyboard-stress`，可在模拟设置窗口上检查 2,048 轮键盘切换，包括移动候选栏、变更输入区域及核查焦点。支持 MIT-SHM 时会交替测试共享内存和普通读图。以上测试都不替代真人操作。
+较早的联网构建曾记录手动连接和租约，使用者确认可输入网址并加载正文。该轮「6T 设置」像素自检失败，未通过整轮验收。租约不证明外网可达。[无线连接测试](tests/station.c)通过本地模拟服务验证手动选择、租约丢失与续租、超时、拒绝过期请求和忘记网络。主机可另跑 `python3.12 -B ports/fajita/tests/run_reader.py --sanitizers --loopback`，用本机临时证书和回环地址测试解析、TLS、体积与超时。X11 主机测试还需 XDamage 开发文件。执行 `python3.12 -B ports/fajita/tests/run_windows.py --sanitizers --keyboard-stress`，可在模拟设置窗口上检查 2,048 轮键盘切换，包括移动候选栏、变更输入区域及核查焦点。支持 MIT-SHM 时会交替测试共享内存和普通读图。以上测试都不替代真人操作。

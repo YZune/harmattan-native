@@ -73,11 +73,11 @@ python3.12 -B "$P/build_linux739.py" --inputs "$LINUX_INPUTS" \
 export HARMATTAN_LINUX_739="$D/k739/bundle"
 
 # Later desktop inputs. The kernel build does not use them.
-python3 -B "$P/collect_packages.py"
-python3 -B "$P/collect_packages.py" --source "$APK_SOURCE" --out "$D/packages"
-python3 -B "$P/rootfs.py" --lzo-library "$LZO_LIBRARY" --out "$D/retail" \
+python3.12 -B "$P/collect_packages.py"
+python3.12 -B "$P/collect_packages.py" --source "$APK_SOURCE" --out "$D/packages"
+python3.12 -B "$P/rootfs.py" --lzo-library "$LZO_LIBRARY" --out "$D/retail" \
   --firmware downloads/guest-media/DFL61_HARMATTAN_40.2012.21-3_PR_LEGACY_001-OEM1-958_ARM.bin
-python3 -B "$P/sdk_headers.py" --out "$D/headers" \
+python3.12 -B "$P/sdk_headers.py" --out "$D/headers" \
   --sdk-exe downloads/guest-media/Qt_SDK_Win_offline_v1_1_2_en.exe
 ```
 
@@ -89,7 +89,7 @@ Prepare the [hardware cache](hardware.md#build-and-verify) and [locked Mesa and 
 fajita_hardware_build --offline --linux-739 "$D/k739/bundle" \
     --mcompositor "$D/mesa/install/usr" --out "$D/interactive" \
     --panel-usb "$PANEL_USB_ID" --session-seconds 1800
-python3 -B "$P/verify.py" "$D/interactive" --rootfs "$D/retail/retail-rootfs.ext4" --check-shader
+python3.12 -B "$P/verify.py" "$D/interactive" --rootfs "$D/retail/retail-rootfs.ext4" --check-shader
 ```
 
 Both debug and resident desktops include [Angry Birds Free with Magic](services.md#angry-birds-free-with-magic) from the locked PR1.3 filesystem. To check just the game, use a fresh output directory, replace `--session-seconds 1800` with `--replay-739 angrybirds`, and use the matching private profile for the paired replay.
@@ -109,7 +109,7 @@ The [paired launcher](paired_boot.py) defaults to a local check. Independently v
 Add the same `panel_usb_id` and the [hardware pairing fields](hardware.md) to the private profile. The receiver uses macOS IOKit. Use a fresh directory per session. This checks the phone without booting.
 
 ```sh
-python3 -B "$P/paired_boot.py" "$D/interactive" --profile "$PRIVATE_PROFILE" \
+python3.12 -B "$P/paired_boot.py" "$D/interactive" --profile "$PRIVATE_PROFILE" \
   --fastboot "$FASTBOOT" --panel-status "$D/status" --check-phone
 ```
 

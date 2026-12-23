@@ -73,11 +73,11 @@ python3.12 -B "$P/build_linux739.py" --inputs "$LINUX_INPUTS" \
 export HARMATTAN_LINUX_739="$D/k739/bundle"
 
 # 后续桌面输入。内核构建不使用这些输入。
-python3 -B "$P/collect_packages.py"
-python3 -B "$P/collect_packages.py" --source "$APK_SOURCE" --out "$D/packages"
-python3 -B "$P/rootfs.py" --lzo-library "$LZO_LIBRARY" --out "$D/retail" \
+python3.12 -B "$P/collect_packages.py"
+python3.12 -B "$P/collect_packages.py" --source "$APK_SOURCE" --out "$D/packages"
+python3.12 -B "$P/rootfs.py" --lzo-library "$LZO_LIBRARY" --out "$D/retail" \
   --firmware downloads/guest-media/DFL61_HARMATTAN_40.2012.21-3_PR_LEGACY_001-OEM1-958_ARM.bin
-python3 -B "$P/sdk_headers.py" --out "$D/headers" \
+python3.12 -B "$P/sdk_headers.py" --out "$D/headers" \
   --sdk-exe downloads/guest-media/Qt_SDK_Win_offline_v1_1_2_en.exe
 ```
 
@@ -89,7 +89,7 @@ python3 -B "$P/sdk_headers.py" --out "$D/headers" \
 fajita_hardware_build --offline --linux-739 "$D/k739/bundle" \
     --mcompositor "$D/mesa/install/usr" --out "$D/interactive" \
     --panel-usb "$PANEL_USB_ID" --session-seconds 1800
-python3 -B "$P/verify.py" "$D/interactive" --rootfs "$D/retail/retail-rootfs.ext4" --check-shader
+python3.12 -B "$P/verify.py" "$D/interactive" --rootfs "$D/retail/retail-rootfs.ext4" --check-shader
 ```
 
 调试版和常驻版都包含来自锁定版 PR1.3 文件系统的 [Angry Birds Free with Magic](services.zh-CN.md#angry-birds-free-with-magic)。单独验收游戏时，使用新输出目录，把上面的 `--session-seconds 1800` 换成 `--replay-739 angrybirds`，配合该镜像的私有配对文件回放。
@@ -109,7 +109,7 @@ python3 -B "$P/verify.py" "$D/interactive" --rootfs "$D/retail/retail-rootfs.ext
 在私有配置中加入构建时的 `panel_usb_id` 和[硬件配对字段](hardware.zh-CN.md)。接收器使用 macOS IOKit，每轮使用新目录。下列命令只检查设备。
 
 ```sh
-python3 -B "$P/paired_boot.py" "$D/interactive" --profile "$PRIVATE_PROFILE" \
+python3.12 -B "$P/paired_boot.py" "$D/interactive" --profile "$PRIVATE_PROFILE" \
   --fastboot "$FASTBOOT" --panel-status "$D/status" --check-phone
 ```
 

@@ -61,6 +61,20 @@ python3.12 -B ports/fajita/check_gles.py --plan-739
 
 Replace `test_drive.py` with the relevant [test module](architecture.md#find-the-right-change). The second command lists device checks without contacting a phone. [Extended graphics tests](../ports/fajita/gles.md#edit-and-check) additionally need the `aarch64-unknown-linux-musl` and `armv7-unknown-linux-gnueabihf` Rust targets. Run `python3.14 -B scripts/doctor.py graphics` to check for both target libraries. [X11 stress tests](../ports/fajita/README.md#validation) have separate dependencies.
 
+## Check build tools
+
+Run only the check for the task at hand. These checks use local tools and leave the input directories untouched. Check files separately with the [input inventory](guest-inputs.md#check-local-inputs).
+
+```sh
+python3.12 -B scripts/doctor.py kernel
+python3.12 -B scripts/doctor.py desktop
+python3.12 -B scripts/doctor.py x11
+```
+
+- `kernel` checks the macOS arm64 host, `GNUMAKE`, `NATIVE_SDK`, `LLVM_BIN`, host utilities and OpenSSL 3. The full Clang identity in `fajita.config` matters. If you override `OPENSSL_PREFIX`, also pass `--openssl "$OPENSSL_PREFIX"` to the kernel builder.
+- `desktop` covers Mesa and packaging. Activate the Mesa Python environment, set `LLVM`, `HARMATTAN_ARMEL_CLANG` and `LZO_LIBRARY`, and configure `HARMATTAN_DEBUGFS`, `HARMATTAN_LIBDEFLATE` and `GLSLANG_VALIDATOR` as needed. The check compiles a tiny shader into a temporary directory.
+- `x11` checks the host Rust and C/C++ tools, Xvfb and the X11 development packages. See the [window tests](../ports/fajita/README.md#validation) for the separate stress run.
+
 ## Build locally
 
 1. Read the [input inventory](guest-inputs.md) and [sharing policy](../LEGAL.md). Use `python3.12 -B ports/fajita/collect_packages.py` and repeat with `--hardware` to list locked APK inputs without fetching them.

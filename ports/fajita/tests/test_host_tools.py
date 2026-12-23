@@ -57,6 +57,24 @@ class PublicRunnerTests(unittest.TestCase):
 
 
 class DoctorTests(unittest.TestCase):
+    def test_build_checks_report_missing_prerequisites_by_scope_without_paths(self):
+        with tempfile.TemporaryDirectory() as empty:
+            env = {'PATH': empty, 'HOME': empty, 'NATIVE_SDK': empty, 'GNUMAKE': empty,
+                   'LLVM_BIN': empty, 'HARMATTAN_DEBUGFS': empty, 'LZO_LIBRARY': empty}
+            for scope, expected in (
+                    ('kernel', ('GNUMAKE', 'NATIVE_SDK', 'LLVM_BIN')),
+                    ('desktop', ('HARMATTAN_DEBUGFS', 'LZO_LIBRARY', 'GLSLANG_VALIDATOR', 'meson')),
+                    ('x11', ('Xvfb', 'pkg-config', 'xtst', 'xcb'))):
+                with self.subTest(scope=scope):
+                    run = subprocess.run([sys.executable, '-B', SCRIPTS / 'doctor.py', scope],
+                                         env=env, capture_output=True, text=True)
+                    self.assertEqual(run.returncode, 1, run.stderr)
+                    self.assertNotIn(empty, run.stdout + run.stderr)
+                    self.assertNotIn('HARMATTAN_TEST_ROOTFS', run.stdout)
+                    self.assertNotIn('compression.zstd', run.stdout)
+                    for name in expected:
+                        self.assertIn('[missing or incompatible] ' + name, run.stdout)
+
     def test_quick_needs_git_and_does_not_print_configured_paths(self):
         with tempfile.TemporaryDirectory() as empty:
             run = subprocess.run([sys.executable, '-B', SCRIPTS / 'doctor.py', 'quick'],

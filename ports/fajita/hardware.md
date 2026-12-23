@@ -28,16 +28,16 @@ Use the [separate radio bundle](linux739.md#separate-739-radio-bundle), the [har
 export HARMATTAN_WCN_739="$D/wcn739/bundle"
 fajita_hardware_build --mcompositor "$D/mesa/install/usr" --panel-usb "$PANEL_USB_ID" \
   --out "$D/daily"
-python3 -B "$P/verify.py" "$D/daily" --rootfs "$D/retail/retail-rootfs.ext4" --check-shader
+python3.12 -B "$P/verify.py" "$D/daily" --rootfs "$D/retail/retail-rootfs.ext4" --check-shader
 ```
 
 Independently check the [pairing fields](README.md#physical-device-precautions) and both file digests. The private profile for new images needs `wcn739="station"`, `wcn_interactive=true`, `wcn_settings=true`, `wifi_calibration_readonly=true` and `wcn_driver_sha256` pinned to the boot image of a completed [host-driver](#paired-739-radio-stages) check on this phone. Set `DRIVER_EVIDENCE` to that build directory. Omit `wcn_web`. The paired launcher recognizes the interactive profile, verifies the image, original files and predecessor, then consumes a fresh one-use request. No volume keys or extra launch flag are needed.
 
 ```sh
-python3 -B "$P/paired_boot.py" "$D/daily" --profile "$PRIVATE_PROFILE" --boot \
+python3.12 -B "$P/paired_boot.py" "$D/daily" --profile "$PRIVATE_PROFILE" --boot \
   --fastboot "$FASTBOOT" --panel-status "$D/daily/status" \
   --rootfs "$D/retail/retail-rootfs.ext4" --driver-evidence "$DRIVER_EVIDENCE"
-python3 -B "$P/verify.py" "$D/daily" --rootfs "$D/retail/retail-rootfs.ext4" \
+python3.12 -B "$P/verify.py" "$D/daily" --rootfs "$D/retail/retail-rootfs.ext4" \
   --check-shader --capture "$D/daily/status" --require-hardware --require-connection
 ```
 
@@ -132,11 +132,11 @@ For the desktop, refresh older caches in a new directory. The current locks incl
 For any desktop build, prepare the [startup decoder packages and host tools](retail-ui.md#building-and-checking). The collector handles the current locked APKs. After creating the fresh hardware cache, put the two locked armel packages in its top level before invoking `fajita_hardware_build`.
 
 ```sh
-python3 -B "$P/collect_packages.py" --hardware
-python3 -B "$P/collect_packages.py" --hardware --source "$HW_SOURCE" --out "$D/hw-cache"
+python3.12 -B "$P/collect_packages.py" --hardware
+python3.12 -B "$P/collect_packages.py" --hardware --source "$HW_SOURCE" --out "$D/hw-cache"
 # For the desktop, add the two original .deb files to "$D/hw-cache" now.
 fajita_hardware_build() {
-  python3 -B "$P/build.py" --rootfs "$D/retail/retail-rootfs.ext4" \
+  python3.12 -B "$P/build.py" --rootfs "$D/retail/retail-rootfs.ext4" \
     --packages "$D/packages" --hardware "$D/hw-cache" --keyboard --system-ui \
     --xorg-inputs "${DUMMY_INPUTS:-$D/packages/xorg}" \
     --power-context "$D/headers" --touch-context "$D/headers" --chinese "$@"
@@ -144,7 +144,7 @@ fajita_hardware_build() {
 # Prepare the pinned Mesa prefix as described in mcompositor.md.
 fajita_hardware_build --offline --linux-739 "$D/k739/bundle" --mcompositor "$D/mesa/install/usr" \
     --out "$D/offline" --panel-usb "$PANEL_USB_ID" --session-seconds 180
-python3 -B "$P/verify.py" "$D/offline" --rootfs "$D/retail/retail-rootfs.ext4" --check-shader
+python3.12 -B "$P/verify.py" "$D/offline" --rootfs "$D/retail/retail-rootfs.ext4" --check-shader
 ```
 
 The `fajita_hardware_build` function and shell variables defined above are scoped to the current shell, and the follow-on examples in this guide and in the Mesa, desktop, Mac and ROM guides call the function without `--linux-739`. Set `HARMATTAN_LINUX_739` in that shell (as in the README example), pass `--linux-739 DIR`, or place the verified bundle at `$D/packages/linux-739` (the `PACKAGES/linux-739` convention).
@@ -162,13 +162,13 @@ New builds, normal startup and maintenance support only 7.3.9. Historical 6.16.7
 This command checks only local files. `OFFLINE_PROFILE` points to the private profile.
 
 ```sh
-python3 -B "$P/paired_boot.py" "$D/offline" --profile "$OFFLINE_PROFILE" --panel-status "$D/offline-status"
+python3.12 -B "$P/paired_boot.py" "$D/offline" --profile "$OFFLINE_PROFILE" --panel-status "$D/offline-status"
 ```
 
 For an offline interactive session on the [paired phone](README.md#physical-device-precautions), append `--fastboot "$FASTBOOT" --boot` directly. Use `--check-phone` instead of `--boot` for a read-only check. Use a new `--panel-status` directory every time. Keep USB connected. The paired launcher repeats the model, unlock, battery and A/B checks before launch and on return. An acknowledgement, disconnection or reboot alone cannot pass a full session.
 
 ```sh
-python3 -B "$P/verify.py" "$D/offline" --rootfs "$D/retail/retail-rootfs.ext4" \
+python3.12 -B "$P/verify.py" "$D/offline" --rootfs "$D/retail/retail-rootfs.ext4" \
   --capture "$D/offline-status" --require-hardware
 ```
 
@@ -188,7 +188,7 @@ Three standard-library modules run the host checks offline. [fdt.py](fdt.py) par
 Compare two DTBs with a stable path-sorted report of key property changes:
 
 ```sh
-python3 -B ports/fajita/fdt.py diff left.dtb right.dtb
+python3.12 -B ports/fajita/fdt.py diff left.dtb right.dtb
 # The leading `diff` is optional. Add --property NAME for another property.
 ```
 
@@ -238,7 +238,7 @@ The [receiver](receiver.py) saved each complete cumulative report matching this 
 The [offline review](radio_review.py) examined the original private files for a modem, driver, passive scan or hotspot check, including an interrupted one. It checked the pinned image, payload, run, boot clock, initial phone state and available return record, and reported only known events, counters and timings. `received_ms` was the first host receipt of a complete USB report containing the event, relative to the start of the journal. For older reports it was unknown, and a missing return stayed unknown. The review could not establish a CrashDump or replace full capture verification.
 
 ```sh
-python3 -B "$P/radio_review.py" "$BUILD" --profile "$BUILD/profile.json" --capture "$BUILD/status"
+python3.12 -B "$P/radio_review.py" "$BUILD" --profile "$BUILD/profile.json" --capture "$BUILD/status"
 ```
 
 ### OnePlus 6T results
@@ -379,4 +379,4 @@ On the desktop the [PR1.3 PulseAudio server](services.md#system-sound-and-speake
 
 On 16 December a listener confirmed the [original startup melody](services.md#startup-audio) on the PR1.3 server at level 1. This check used the internal speaker with no microphone capture. Other sounds and routes still need separate listening checks.
 
-A person confirmed address entry and readable page content on an earlier build with a manual connection and a lease. Its Settings pixel check failed, so that session did not pass full acceptance. An IPv4 lease alone cannot prove internet access. The [station test](tests/station.c) exercises manual selection, address loss and renewal, timeout, rejection of stale requests and forgetting a network using simulated local services. The optional host test `python3 -B ports/fajita/tests/run_reader.py --sanitizers --loopback` uses an ephemeral certificate and loopback address to check parsing, TLS, size and time limits. X11 host tests also need XDamage development files. Run `python3 -B ports/fajita/tests/run_windows.py --sanitizers --keyboard-stress` to check 2,048 keyboard transitions over a synthetic settings window. It moves the candidate bar, changes the input area, verifies focus and alternates ordinary reads with MIT-SHM when available. These tests cannot establish physical interaction.
+A person confirmed address entry and readable page content on an earlier build with a manual connection and a lease. Its Settings pixel check failed, so that session did not pass full acceptance. An IPv4 lease alone cannot prove internet access. The [station test](tests/station.c) exercises manual selection, address loss and renewal, timeout, rejection of stale requests and forgetting a network using simulated local services. The optional host test `python3.12 -B ports/fajita/tests/run_reader.py --sanitizers --loopback` uses an ephemeral certificate and loopback address to check parsing, TLS, size and time limits. X11 host tests also need XDamage development files. Run `python3.12 -B ports/fajita/tests/run_windows.py --sanitizers --keyboard-stress` to check 2,048 keyboard transitions over a synthetic settings window. It moves the candidate bar, changes the input area, verifies focus and alternates ordinary reads with MIT-SHM when available. These tests cannot establish physical interaction.

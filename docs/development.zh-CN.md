@@ -61,6 +61,20 @@ python3.12 -B ports/fajita/check_gles.py --plan-739
 
 将 `test_drive.py` 换为相关的[测试模块](architecture.zh-CN.md#如何定位修改点)。第二条命令仅列出真机检查计划，不接触手机。[扩展图形测试](../ports/fajita/gles.zh-CN.md#日常修改与检查)另需 Rust 的 `aarch64-unknown-linux-musl` 和 `armv7-unknown-linux-gnueabihf` 目标库。用 `python3.14 -B scripts/doctor.py graphics` 检查这两个目标库。[X11 压力测试](../ports/fajita/README.zh-CN.md#验证)另有依赖。
 
+## 检查构建工具
+
+按需运行对应的检查即可。自检只使用本机工具，不改动输入目录。文件另用[输入清单](guest-inputs.zh-CN.md#核对本地输入)核验。
+
+```sh
+python3.12 -B scripts/doctor.py kernel
+python3.12 -B scripts/doctor.py desktop
+python3.12 -B scripts/doctor.py x11
+```
+
+- `kernel` 检查 macOS arm64 主机、`GNUMAKE`、`NATIVE_SDK`、`LLVM_BIN`、主机工具和 OpenSSL 3。Clang 的完整版本标识须与 `fajita.config` 一致。若覆盖 `OPENSSL_PREFIX`，构建内核时也传入 `--openssl "$OPENSSL_PREFIX"`。
+- `desktop` 覆盖 Mesa 和打包。先启用 Mesa 的 Python 环境，设置 `LLVM`、`HARMATTAN_ARMEL_CLANG`、`LZO_LIBRARY`，按需配置 `HARMATTAN_DEBUGFS`、`HARMATTAN_LIBDEFLATE` 和 `GLSLANG_VALIDATOR`。检查会在临时目录编译一个极小的着色器。
+- `x11` 检查主机 Rust 和 C/C++ 工具、Xvfb 和 X11 开发包。另按[窗口测试](../ports/fajita/README.zh-CN.md#验证)运行压力测试。
+
 ## 本地构建
 
 1. 阅读[输入清单](guest-inputs.zh-CN.md)和[分发范围](../LEGAL.zh-CN.md)。运行 `python3.12 -B ports/fajita/collect_packages.py`，再加 `--hardware` 运行一次。两条命令仅列出锁定的 APK 输入，不下载文件。

@@ -84,7 +84,8 @@ def same_kernel(first, second):
 def _bundle_hint(interactive):
     if interactive:
         return (f'pass --linux-739 DIR, set {WCN_BUNDLE_ENV} or use PACKAGES/linux-739-wcn. '
-                'Build it with build_linux739.py --wcn-739 or select --offline for a radio-free desktop')
+                'Build it with build_linux739.py --wcn-739 --wcn-settings '
+                'or select --offline for a radio-free desktop')
     return (f'pass --linux-739 DIR, put the verified bundle in PACKAGES/linux-739, or set {BUNDLE_ENV}. '
             'Build it with build_linux739.py')
 

@@ -18,6 +18,19 @@ def sources(packages):
         yield name, Path(origin), entry['sha256']
 
 
+def selection(lock, hardware):
+    if hardware:
+        return lock['hardware']['packages']
+    # The old 6.16.7 kernel.apk pin stays in the input lock for read-only
+    # history. Normal 7.3.9 builds use kernel.tar from the linux-739 bundle.
+    return {name: entry for name, entry in lock['packages'].items() if name != 'kernel.apk'}
+
+
+def locate(source, origin, name):
+    options = (source/origin, source/origin.name, source/name)
+    return next((f for f in options if f.is_file()), None)
+
+
 def collect(packages, source, folder):
     require(source.is_dir(), 'package source is not a directory')
     require(not folder.exists() and not folder.is_symlink(), 'output must be a fresh directory')
@@ -27,8 +40,7 @@ def collect(packages, source, folder):
         prepared = Path(tmp)/'cache'
         prepared.mkdir(mode=0o700)
         for name, origin, digest in rows:
-            options = (source/origin, source/origin.name, source/name)
-            found = next((f for f in options if f.is_file()), None)
+            found = locate(source, origin, name)
             require(found, 'missing '+str(origin))
             require(0 < found.stat().st_size < 64*1024**2, 'unexpected size '+str(origin))
             data = found.read_bytes()
@@ -50,13 +62,7 @@ def main():
     args = parser.parse_args()
     os.umask(0o077)
     lock = json.loads(Path(__file__).with_name('inputs.json').read_bytes())
-    if args.hardware:
-        packages = lock['hardware']['packages']
-    else:
-        # The old 6.16.7 kernel.apk pin stays in the input lock for read-only
-        # history. Normal 7.3.9 builds use kernel.tar from the linux-739 bundle.
-        packages = {name: entry for name, entry in lock['packages'].items()
-                    if name != 'kernel.apk'}
+    packages = selection(lock, args.hardware)
     if not args.source and not args.out:
         for _, origin, digest in sources(packages):
             print(digest, origin.as_posix(), sep='  ')

@@ -11,4 +11,27 @@ Use your own authorized copies. The names below identify exact versions. Place t
 
 [The filesystem extractor](../ports/fajita/rootfs.py) verifies the entire firmware, checks the fixed payload, decompresses it with a local LZO library and compares the restored 4 GiB filesystem with both input locks. [The SDK reader](../ports/fajita/sdk_headers.py) treats the installer as an archive, checks the component and sysroot, and extracts selected headers. It never runs the installer. Both tools require fresh output directories.
 
-The [port lock](../ports/fajita/inputs.json) also identifies the Alpine and postmarketOS packages, the three external Linux 7.3.9 source inputs, the panel driver and the repository board sources. The accepted 7.3.9 configuration and 38 board source files are under `ports/fajita/kernel739/`. All port input locks are in `ports/fajita/inputs.json`. Keep the upstream copyright and license notices. Detailed source provenance is in the [Linux 7.3.9 guide](../ports/fajita/linux739.md#reproduce-offline). Run `python3 -B ports/fajita/collect_packages.py` to list the current APK filenames and SHA-256 values offline. It no longer lists the legacy kernel APK. The [desktop build](../ports/fajita/retail-ui.md#building-and-checking) separately checks the PR1.3 startup player and theme, two Debian armel decoder packages and the selected binaries inside them. If a digest differs, check the input version. Keep the locks unchanged. A matching digest does not confer redistribution rights.
+The [port lock](../ports/fajita/inputs.json) also identifies the Alpine and postmarketOS packages, the three external Linux 7.3.9 source inputs, the panel driver and the repository board sources. The accepted 7.3.9 configuration and 38 board source files are under `ports/fajita/kernel739/`. Keep the upstream copyright and license notices. Detailed source provenance is in the [Linux 7.3.9 guide](../ports/fajita/linux739.md#reproduce-offline). Run `python3.12 -B ports/fajita/collect_packages.py` to list the current APK filenames and SHA-256 values offline. It no longer lists the legacy kernel APK. The [desktop build](../ports/fajita/retail-ui.md#building-and-checking) separately checks the PR1.3 startup player and theme, two Debian armel decoder packages and the selected binaries inside them. If a digest differs, check the input version. Keep the locks unchanged. A matching digest does not confer redistribution rights.
+
+## Check local inputs
+
+The [inventory](../scripts/inputs.py) reads the same locks as the builders. Run the first command to list SHA-256 values and names, then check the directory for each group you need. The group prefix in the list is a label. Point `--check` directly at the directory holding that group's files. Checks report all missing, unreadable and mismatched files without printing parent paths, downloading or changing anything.
+
+```sh
+python3.12 -B scripts/inputs.py
+python3.12 -B scripts/inputs.py board --check ports/fajita/kernel739
+python3.12 -B scripts/inputs.py kernel --check "$LINUX_INPUTS"
+python3.12 -B scripts/inputs.py base --check "$APK_SOURCE"
+python3.12 -B scripts/inputs.py hardware --check "$HW_SOURCE"
+```
+
+| Group | Directory contents |
+| --- | --- |
+| `guest` | Original N9 and SDK files from the [media lock](guest-media.json). |
+| `kernel`, `board` | The three external sources and the in-tree configuration and board files from [inputs.json](../ports/fajita/inputs.json). |
+| `base`, `hardware` | The two APK sets. The [collector](../ports/fajita/collect_packages.py) and checker both take the first match in mirror, flat filename, then cache order. An incorrect first match fails the check. |
+| `decoder` | Both original Debian armel archives in the [hardware cache](../ports/fajita/retail-ui.md#building-and-checking). |
+| `mesa`, `xorg` | The [Mesa archive and development APKs](../ports/fajita/freedreno.py) and [Xorg sources and headers](../ports/fajita/build_dummy.py), each in its own flat directory. |
+| `bundle-offline`, `bundle-daily`, `bundle-diagnostic` | Only the selected kernel build's `bundle` directory. The [WLAN variants](../ports/fajita/wcn739.py) have distinct archive hashes. Use `--wcn-739 --wcn-settings` for daily RAM and resident WLAN builds. The `--wcn-739` flag alone builds the separate diagnostic bundle. |
+
+The inventory checks files by digest. The builders still check package structure and contents, and [verify.py](../ports/fajita/verify.py) checks the final image.
