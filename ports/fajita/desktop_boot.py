@@ -12,6 +12,7 @@ import time
 import commission
 import host_resources
 import host_work
+import image_store
 from commission import read_json, record
 from image import file_sha, require, sha
 import paired_boot
@@ -89,7 +90,10 @@ def dispatch(phone, serial, phase, candidate, data, meta):
         # Never stamp, alter or flash this standalone image.
         with host_work.session(candidate) as folder:
             image = folder/'trial.img'
-            image.write_bytes(data)
+            require(sha(data) == meta['sha256'], 'trial changed')
+            if not image_store.clone_private(candidate/'boot.img', image):
+                with image.open('xb') as copy:
+                    copy.write(data)
             require(file_sha(image) == meta['sha256'], 'trial changed')
             response = phone._command('-s', serial, 'boot', str(image), timeout=35)
             require(response.count('OKAY') >= 2, 'trial not acknowledged')

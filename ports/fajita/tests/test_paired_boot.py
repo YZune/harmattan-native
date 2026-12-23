@@ -304,16 +304,35 @@ class Pairing(unittest.TestCase):
                 pb.clock_image.prepare(build, self.meta, out)
             self.assertFalse(out.exists())
             base.write_bytes(self.blob)
-            read = Path.read_bytes
-            def corrupt(path):
-                data = read(path)
-                return data[:64]+b'?'+data[65:] if path == out else data
-            with patch.object(Path, 'read_bytes', corrupt), self.assertRaisesRegex(ValueError, 'stamped image'):
+            check = pb.clock_image.verify_copy
+            def corrupt(source, path, *args):
+                with path.open('r+b') as copy:
+                    copy.seek(64)
+                    copy.write(b'?')
+                return check(source, path, *args)
+            with patch.object(pb.clock_image, 'verify_copy', corrupt), self.assertRaisesRegex(ValueError, 'stamped image'):
                 pb.clock_image.prepare(build, self.meta, out)
             with self.assertRaises(FileExistsError):
                 pb.clock_image.prepare(build, self.meta, out)
             utc, digest = pb.clock_image.prepare(build, self.meta, build/'fresh.img')
             self.assertEqual(digest, image.sha(pb.clock_image.stamp(self.blob, utc)))
+
+    def test_sealed_clock_source_and_streaming_fallback_are_independent(self):
+        data = self.blob + bytes(2 << 20)
+        with tempfile.TemporaryDirectory() as tmp:
+            build = Path(tmp)
+            base = build/'boot.img'
+            base.write_bytes(data)
+            base.chmod(0o400)
+            for platform in (sys.platform, 'unsupported'):
+                out = build/(platform+'.img')
+                with patch.object(sys, 'platform', platform):
+                    utc, digest = pb.clock_image.prepare(build, self.meta | dict(sha256=image.sha(data)), out)
+                self.assertFalse(out.samefile(base))
+                self.assertEqual(out.read_bytes(), pb.clock_image.stamp(data, utc))
+                self.assertEqual(digest, image.file_sha(out))
+                self.assertEqual(base.stat().st_mode & 0o777, 0o400)
+                self.assertEqual(base.read_bytes(), data)
 
     def test_no_standalone_image_can_be_paired(self):
         for meta in (self.meta | dict(mode='standalone'), self.meta | dict(hardware=dict(embedded=True))):

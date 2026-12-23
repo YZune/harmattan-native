@@ -96,6 +96,7 @@ class DesktopTrial(TestCase):
                 phone = mock.Mock(sent=False)
                 phone._command.return_value = 'OKAY\nOKAY\n'
                 phone.connected.return_value = None
+                (Path(temp)/'boot.img').write_bytes(b'boot')
                 args = (phone, 'peer', phase, Path(temp), b'boot', self.meta)
                 db.dispatch(*args)
                 call = phone._command.call_args.args

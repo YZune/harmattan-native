@@ -1,4 +1,5 @@
 """Retained images are independent of eviction and of device authorization."""
+import errno
 import json
 from pathlib import Path
 import sys
@@ -15,6 +16,25 @@ class ImageStore(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(evidence_directory()))
         self.objects = self.root/store.DIRECTORY
+
+    def test_private_linux_clone_never_links_or_overwrites_on_fallback(self):
+        source, dest = self.root/'input', self.root/'output'
+        source.write_bytes(b'keep')
+        source.chmod(0o400)
+        with patch.object(sys, 'platform', 'linux'):
+            for number in (errno.EXDEV, errno.ENOTTY, errno.ENOTSUP, errno.EINVAL):
+                with patch.object(store.fcntl, 'ioctl', side_effect=OSError(number, 'unsupported')):
+                    self.assertFalse(store.clone_private(source, dest))
+                    self.assertFalse(dest.exists())
+            with patch.object(store.fcntl, 'ioctl', side_effect=OSError(errno.ENOSPC, 'full')):
+                with self.assertRaises(OSError):
+                    store.clone_private(source, dest)
+            self.assertFalse(dest.exists())
+            dest.symlink_to(source)
+            with self.assertRaises(FileExistsError):
+                store.clone_private(source, dest)
+        self.assertEqual(source.read_bytes(), b'keep')
+        self.assertEqual(source.stat().st_mode & 0o777, 0o400)
 
     def publish(self, name='first', *, power=False):
         stage = self.root/(name+'-stage')

@@ -46,9 +46,10 @@ def validate(store, files):
         require('rom' not in hw and hw['sha256'] == files['hardware.gz'], 'hardware differs from manifest')
 
 
-def materialize(source, dest, code):
-    # Prefer independent copy-on-write inodes. On filesystems without
-    # reflinks, share the read-only inode, still checking every digest.
+def clone_private(source, dest, *, sealed=False):
+    """Create an independent inode or return False for streaming fallback."""
+    base = source.lstat()
+    require(stat.S_ISREG(base.st_mode), 'expected regular clone source')
     try:
         if sys.platform == 'darwin':
             libc = ctypes.CDLL(None, use_errno=True)
@@ -59,15 +60,27 @@ def materialize(source, dest, code):
             with source.open('rb') as reader, dest.open('xb') as writer:
                 try:
                     fcntl.ioctl(writer, getattr(fcntl, 'FICLONE', 0x40049409), reader.fileno())
-                    os.fchmod(writer.fileno(), 0o400)
                 except OSError:
                     dest.unlink()
                     raise
         else:
-            raise OSError(errno.ENOTSUP, 'no clone support')
+            return False
     except OSError as exc:
-        if exc.errno not in (errno.ENOTSUP, errno.ENOTTY, errno.EINVAL, errno.ENOSYS):
+        if exc.errno not in (errno.ENOTSUP, errno.ENOTTY, errno.EINVAL, errno.ENOSYS, errno.EXDEV):
             raise
+        return False
+    fd = os.open(dest, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, 'rb') as stream:
+        info = os.fstat(stream.fileno())
+        require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_uid == os.getuid()
+                and not os.path.samestat(info, base), 'expected private clone')
+        os.fchmod(stream.fileno(), 0o400 if sealed else 0o600)
+    return True
+
+
+def materialize(source, dest, code):
+    # Only sealed evidence may share an inode on a volume without reflinks.
+    if not clone_private(source, dest, sealed=True):
         os.link(source, dest, follow_symlinks=False)
     require(digest(dest) == code, 'restored image changed')
 

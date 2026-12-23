@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
 """Supply a host UTC sample in a one-use copy of a verified RAM boot header."""
 import argparse
+import hashlib
 import os
 from pathlib import Path
+import shutil
 import time
 
-from image import CMDLINE, MAGIC, PAGE, require, sha
+from image import CMDLINE, MAGIC, PAGE, require
 import host_work
+import image_store
 import linux739
 
 
@@ -19,19 +22,41 @@ def stamp(data, utc):
     return data[:64] + line.ljust(512, b'\0') + data[576:]
 
 
+def verify_copy(source, out, header, stamped, code):
+    """Authenticate the base and compare every byte before issuing a USB receipt."""
+    original = hashlib.sha256(header)
+    final = hashlib.sha256(stamped)
+    with out.open('rb') as copy:
+        require(copy.read(PAGE) == stamped, 'stamped image changed')
+        for block in iter(lambda: source.read(1 << 20), b''):
+            require(copy.read(len(block)) == block, 'stamped image changed')
+            original.update(block)
+            final.update(block)
+        require(not copy.read(1), 'stamped image changed')
+    if original.hexdigest() != code:
+        out.unlink()
+        raise ValueError('image changed')
+    return final.hexdigest()
+
+
 def prepare(build, meta, out):
     require(meta.get('mode') != 'standalone', 'standalone clock uses the local UI')
     require(meta.get('system_ui'), 'clock sample requires a System UI build')
-    data = (build/'boot.img').read_bytes()
-    require(sha(data) == meta['sha256'], 'image changed')
-    utc = int(time.time())
-    final = stamp(data, utc)
-    with out.open('xb') as f:
-        f.write(final)
-    # A single read proves byte-for-byte equality, including the UTC field,
-    # independently of the digest recorded in the transfer receipt.
-    require(out.read_bytes() == final, 'stamped image changed')
-    return utc, sha(final)
+    path = build/'boot.img'
+    with path.open('rb') as source:
+        header = source.read(PAGE)
+        utc = int(time.time())
+        stamped = stamp(header, utc)
+        if image_store.clone_private(path, out):
+            with out.open('r+b') as copy:
+                copy.seek(64)
+                copy.write(stamped[64:576])
+        else:
+            with out.open('xb') as copy:
+                copy.write(stamped)
+                shutil.copyfileobj(source, copy, 1 << 20)
+            source.seek(PAGE)
+        return utc, verify_copy(source, out, header, stamped, meta['sha256'])
 
 
 def main():
