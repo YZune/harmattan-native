@@ -531,7 +531,7 @@ def launch_mode(meta):
     info = meta.get('hardware') or {}
     stage = wcn739.paired_stage(info)
     if stage:
-        require(linux739.kernel_identity(meta) == (linux739.RELEASE, wcn739.KERNEL['vmlinuz'],
+        require(linux739.kernel_identity(meta) == (linux739.RELEASE, wcn739.board_for(meta)['vmlinuz'],
                 wcn739.KERNEL['panel_dtb']) and meta.get('mode') == 'panel', 'wrong WCN739 launch')
         return 'wcn-'+stage
     if meta.get('rescue_copy'):
@@ -556,7 +556,7 @@ def launch_mode(meta):
 
 
 def verify(tree, folder, info, pins, *, standalone=False, resources=None, sources=None,
-           board_check=None, game=False):
+           board_check=None, game=False, archived_graphics=False):
     if resources is not None:
         require(info and info.get('mcompositor') and sources, 'resources require the original desktop')
         check_resources(tree, resources, sources, game=game)
@@ -875,7 +875,8 @@ def verify(tree, folder, info, pins, *, standalone=False, resources=None, source
         import compositor
         require(info['mcompositor'] is True and info.get('desktop') and info.get('retail_ui') and
                 not embedded and (not standalone or info.get('resident')), 'unexpected ES2 driver pack')
-        for name, (length, digest) in compositor.DRIVERS.items():
+        drivers = compositor.ARCHIVED_DRIVERS if archived_graphics else compositor.DRIVERS
+        for name, (length, digest) in drivers.items():
             data = raw[offset:offset+length]
             require(len(data) == length and sha(data) == digest and name not in tree.rows,
                     'wrong Adreno library in pack '+name)

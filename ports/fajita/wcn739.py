@@ -1,4 +1,5 @@
 """Pinned Fajita WLAN kernel for both desktops and isolated RAM diagnostics."""
+import llvm739
 from image import require
 
 STAGES = {'preflight': 120, 'modem': 300, 'services': 300, 'driver': 300, 'host-driver': 300, 'station': 600}
@@ -32,8 +33,8 @@ def seed(config):
     return config + b'CONFIG_ATH10K_SNOC=m\n'
 
 
-# Two clean builds from the original board inputs and the delta above.
-KERNEL = {
+# Historical radio inputs remain available for archived image checks.
+ARCHIVED_KERNEL = {
     'config': '9bfcb839f53864aabf0f9ab60712e9936e6c4d1090b81791fa382c30e4092579',
     'vmlinuz': '3217f473f87f7a75c7061137cd12faab5c564cf656c42e34239df267fdfaaea9',
     'dtb': '216a61bc578a03ebe77b8df6c9abe99795d3d8878ef7b6cd7920ce602af44d07',
@@ -56,18 +57,35 @@ MODULES = {
 
 # Only the interactive station uses the WCN3990 disassociation fix.
 # Keep the historical listener and other radio bundles verifiable.
-SETTINGS_ARCHIVE = 'c86d36c44d5d10cf6717729f3c9a2a7068bbffad410bacb5657eea8aa1b024b8'
-SETTINGS_CORE = (565384, 'd876fb711f41167a5534df7e51dfa1ab4d5c1ebf2cb5d393ed8c491ae12435f0')
+ARCHIVED_SETTINGS_ARCHIVE = 'c86d36c44d5d10cf6717729f3c9a2a7068bbffad410bacb5657eea8aa1b024b8'
+ARCHIVED_SETTINGS_CORE = (565384, 'd876fb711f41167a5534df7e51dfa1ab4d5c1ebf2cb5d393ed8c491ae12435f0')
+
+
+KERNEL = llvm739.STATION
+SETTINGS_ARCHIVE = KERNEL['archive']
+
+
+def board_for(meta):
+    return ARCHIVED_KERNEL if meta.get('kernel_sha256') == ARCHIVED_KERNEL['vmlinuz'] else KERNEL
 
 
 def pins(base, *, settings=False):
     require(not MODULES.keys() & base['modules'].keys(), 'unexpected radio modules in the offline lock')
-    extra = {k: dict(size=size, sha256=digest) for k, (size, digest) in MODULES.items()}
-    if settings:
-        size, digest = SETTINGS_CORE
-        extra['ath10k_core.ko'] = dict(size=size, sha256=digest)
-    return base | KERNEL | {'modules': base['modules'] | extra,
-                            'archive': SETTINGS_ARCHIVE if settings else KERNEL['archive']}
+    if base['vmlinuz'] == llvm739.OFFLINE['vmlinuz']:
+        require(MODULES.keys() == llvm739.RADIO_MODULES.keys(), 'different radio module inventory')
+        kernel = KERNEL
+        variants = llvm739.RADIO_MODULES.copy()
+        if not settings:
+            kernel = kernel | {'archive': llvm739.DIAGNOSTIC_ARCHIVE}
+            variants['ath10k_core.ko'] = llvm739.DIAGNOSTIC_CORE
+    else:
+        kernel = ARCHIVED_KERNEL
+        variants = MODULES.copy()
+        if settings:
+            kernel = kernel | {'archive': ARCHIVED_SETTINGS_ARCHIVE}
+            variants['ath10k_core.ko'] = ARCHIVED_SETTINGS_CORE
+    extra = {k: dict(size=size, sha256=digest) for k, (size, digest) in variants.items()}
+    return base | kernel | {'modules': base['modules'] | extra}
 
 
 def duration(value, seconds, web=False, *, interactive=False):

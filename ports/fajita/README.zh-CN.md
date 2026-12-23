@@ -51,15 +51,15 @@
 
 7.3.9 的普通存储勘测使用配对的原版桌面，参数为 `--mcompositor PREFIX --storage-survey --boot-audit`，可选 `--userdata-check`。专用 `--rescue-copy` 构建同样需要 `--storage-survey --boot-audit`，且不带 `--mcompositor`。`--install-plan` 是独立的维护构建。
 
-在仓库根目录操作。准备 Python 3.12 或更高版本、支持 AArch32 和 AArch64 的 Clang 与 lld、llvm-readelf、ARM64 compiler-rt builtins、debugfs、zstd、cpio、支持 7-Zip 的 bsdtar 和可信的 liblzo2。可用 `HARMATTAN_ARMEL_CLANG`、`FAJITA_BUILTINS` 和 `HARMATTAN_DEBUGFS` 选择工具。编译器的目标运行库与手机已装系统相互独立。
+在仓库根目录操作。准备 Python 3.12 或更高版本、支持 AArch32 和 AArch64 的上游 Clang 和 LLD 22.1.8、llvm-readelf、ARM64 compiler-rt builtins、debugfs、zstd、cpio、支持 7-Zip 的 bsdtar 和可信的 liblzo2。将 `FAJITA_BUILTINS` 指向 [Mesa 构建](mcompositor.zh-CN.md#准备本地驱动)校验过的静态库。可用 `HARMATTAN_ARMEL_CLANG` 和 `HARMATTAN_DEBUGFS` 选择工具。编译器的目标运行库与手机已装系统相互独立。
 
 按[原始介质说明](../../docs/guest-inputs.zh-CN.md)准备固件和 Qt SDK 安装包。这里只将安装包当作压缩文件读取。设置 `LZO_LIBRARY` 和 `APK_SOURCE`，分别指向本机 LZO 动态库和本地软件包目录。`collect_packages.py` 不带参数时列出当前 Alpine 和 postmarketOS 输入的文件名与 SHA-256。该脚本不列取旧内核 APK。它支持按镜像目录结构、原始 APK 文件名或输入锁中的缓存名收集文件。使用锁定的 Alpine 和 postmarketOS 版本，缺少精确输入时停止。所有输出目录都应为新目录。
 
 复现已验证配置时，为这台手机设置固定的私有 `PANEL_USB_ID`，格式为 `HT6` 后接十个大写十六进制字符，与构建编号分开。交互会话的[屏幕状态回传](panel_report.h)通过单向 USB 串口发送启动过程、电量、显示驱动状态、筛选后的内核信息和触摸计数。默认版本接受真人操作，不包含自动点击、截图或备忘数据库提取。
 
-使用 [build_linux739.py](linux739.zh-CN.md#离线复现) 在 macOS arm64 上构建已核验的 7.3.9 内核包，需要 Apple Clang 21 和 OpenSSL 3。内核构建只需 3 个锁定的外部源码输入、仓库内配置和板级源码，以及文中工具链。它不依赖后续桌面镜像使用的硬件缓存、APK 软件包、Mesa 或 PR1.3 介质。将 `LINUX_INPUTS` 指向包含 7.3.7 源码归档和两份增量补丁的本地目录。该目录中的其他无关文件不影响构建。将 `GNUMAKE` 指向 GNU Make 4.4.1，`NATIVE_SDK` 指向包含 `llvm/bin` 和 `sysroot` 的 OpenHarmony SDK 目录，`LLVM_BIN` 指向 Chromium LLVM 24 的 bin 目录。已验收的 7.3.9 配置和 GPL 板级源码已存放在 `ports/fajita/kernel739/`。
+构建 [7.3.9 内核包](linux739.zh-CN.md#离线复现)时，将 `GNUMAKE` 指向 GNU Make 4.4.1，`LLVM_BIN` 指向上游 LLVM 22.1.8 的 `bin` 目录。将 SDM845 源码包和两个补丁放入 `LINUX_INPUTS`。macOS 另需锁定版本的 musl 源码包，仅用于提供 ELF 头文件。内核构建无需原机介质、Alpine 软件包或 Mesa。
 
-构建器按 [inputs.json](inputs.json) 中的 `linux739` 输入锁检查 3 个外部源码输入、已验收配置与 38 个板级源码文件，以及生成的配置、vmlinuz、两份 DTB、`kernel.tar` 和全部 54 个模块。每次运行只校验本次输出，不会更新输入锁。需要独立核验可复现性时，可在两个分别新建的输出目录各构建一次，再用 `diff -r` 等递归比较工具逐字节比对完整的 `bundle` 目录树。Kbuild 需要数 GiB 本地临时空间。更换工具链可能导致摘要变化。
+构建器按 [inputs.json](inputs.json) 核对源码，按 [llvm739.py](llvm739.py) 核对配置和产物摘要，包括两份设备树、`kernel.tar` 和 54 个模块。构建过程不更新锁。每次构建预留数 GiB 空间。用 `diff -r` 比较两次全新构建的 `bundle` 目录，核对可复现性。
 
 ```sh
 umask 077
@@ -69,7 +69,7 @@ D="$(mktemp -d "$PWD/extracted/fajita.XXXXXX")"
 
 # 内核构建。使用 LINUX_INPUTS、仓库内源码和工具链。
 python3.12 -B "$P/build_linux739.py" --inputs "$LINUX_INPUTS" \
-  --make "$GNUMAKE" --native "$NATIVE_SDK" --llvm "$LLVM_BIN" --out "$D/k739"
+  --make "$GNUMAKE" --llvm "$LLVM_BIN" --out "$D/k739"
 export HARMATTAN_LINUX_739="$D/k739/bundle"
 
 # 后续桌面输入。内核构建不使用这些输入。

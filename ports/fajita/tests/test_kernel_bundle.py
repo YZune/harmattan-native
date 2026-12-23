@@ -93,7 +93,7 @@ class KernelBundle(unittest.TestCase):
 
     def test_real_board_inputs_are_self_contained(self):
         lock = json.loads((SRC/'inputs.json').read_bytes())
-        pins = lock['linux739']
+        pins = build_linux739.llvm739.current(lock['linux739'])
         expected = pins['board_sources']
         self.assertEqual(len(expected), 38)
         self.assertNotIn('fajita.config', expected)

@@ -30,6 +30,7 @@ import drive
 import hardware
 from image import PAGE, Tree, sha
 import linux739
+import llvm739
 import packages
 import rescue
 import resident
@@ -59,7 +60,7 @@ class RamKernel(unittest.TestCase):
 
     def setUp(self):
         self.lock = json.loads((SRC/'inputs.json').read_bytes())
-        self.pins = self.lock['linux739']
+        self.pins = self.lock['linux739'] = llvm739.current(self.lock['linux739'])
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         root = Path(self.tmp.name)
@@ -858,6 +859,27 @@ class RamKernel(unittest.TestCase):
             self.assertEqual(fresh['packages']['kernel.tar']['power'][name],
                              self.pins['modules'][name+'.ko']['sha256'])
 
+    def test_input_lock_remains_usable_for_archives_only(self):
+        previous = json.loads((SRC/'inputs.json').read_bytes())
+        old = previous['linux739']
+        current = llvm739.current(old)
+        self.assertEqual(old['board_sources'], current['board_sources'])
+        self.assertEqual(old['sources'], current['sources'])
+        self.assertEqual(old['panel_dtb'], current['panel_dtb'])
+        self.assertNotEqual(old['vmlinuz'], current['vmlinuz'])
+        self.assertEqual(current, llvm739.current(current))
+        historical = self.meta | dict(kernel_sha256=old['vmlinuz'])
+        linux739.verify(historical, previous)
+        self.assertEqual(previous['packages']['kernel.tar']['sha256'], old['archive'])
+        with self.assertRaisesRegex(ValueError, 'kernel'):
+            linux739.check_mode(historical, current)
+        with self.assertRaisesRegex(ValueError, 'kernel'):
+            linux739.check_mode(self.meta, old)
+        fresh = json.loads((SRC/'inputs.json').read_bytes())
+        linux739.select(fresh)
+        self.assertEqual(fresh['linux739'], current)
+        self.assertNotEqual(fresh['packages']['kernel.tar'], previous['packages']['kernel.tar'])
+
     def test_drive_clean_capability_follows_original_manifest_validation(self):
         compressed = gzip.compress(b'\0' * 56 + b'ARMd')
         dtb = b'dtb'
@@ -1314,7 +1336,7 @@ class RamKernel(unittest.TestCase):
         for token in ('--old-source', '--kernel-apk', '6.16.7'):
             self.assertNotIn(token, text)
         root = Path(self.tmp.name)
-        base = ['--inputs', str(root/'inputs'), '--native', str(root/'native'),
+        base = ['--inputs', str(root/'inputs'),
                 '--llvm', str(root/'llvm'), '--make', str(root/'make'),
                 '--out', str(root/'out')]
         missing = root/'missing-legacy'

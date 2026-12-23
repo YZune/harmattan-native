@@ -51,15 +51,15 @@ For [GLES driver work](gles.md), reuse the bundle with `--replay-739 CASE`, or p
 
 The ordinary 7.3.9 storage survey uses the paired original desktop with `--mcompositor PREFIX --storage-survey --boot-audit`, optionally with `--userdata-check`. The dedicated `--rescue-copy` build also requires `--storage-survey --boot-audit` and omits `--mcompositor`. `--install-plan` is a separate maintenance build.
 
-Run commands from the repository root. Provide Python 3.12 or newer, Clang and lld for both AArch32 and AArch64, llvm-readelf, ARM64 compiler-rt builtins, debugfs, zstd, cpio, bsdtar with 7-Zip support and a trusted liblzo2. Use `HARMATTAN_ARMEL_CLANG`, `FAJITA_BUILTINS` and `HARMATTAN_DEBUGFS` to select tools as needed. The build toolchain is independent of the installed phone OS.
+Run commands from the repository root. Provide Python 3.12 or newer, upstream Clang and LLD 22.1.8 for both AArch32 and AArch64, llvm-readelf, ARM64 compiler-rt builtins, debugfs, zstd, cpio, bsdtar with 7-Zip support and a trusted liblzo2. Set `FAJITA_BUILTINS` to the verified archive from the [Mesa build](mcompositor.md#prepare-the-private-driver). Use `HARMATTAN_ARMEL_CLANG` and `HARMATTAN_DEBUGFS` to select tools. The build toolchain is independent of the installed phone OS.
 
 Prepare the firmware and Qt SDK installer listed in [original media](../../docs/guest-inputs.md). Here the installer is only an archive. Set `LZO_LIBRARY` to the local LZO shared library and `APK_SOURCE` to a local package directory. With no options, `collect_packages.py` prints the filenames and SHA-256 digests of the current Alpine and postmarketOS inputs. It does not list the legacy kernel APK. It accepts a mirror hierarchy, flat original APK filenames or the cache names in the input lock. Use the locked Alpine and postmarketOS versions. Stop if an exact input is unavailable. Each output directory must be new.
 
 For the tested configuration, set `PANEL_USB_ID` to a private, stable identifier for this handset, using `HT6` followed by ten uppercase hexadecimal digits. Keep it separate from the build ID. [Panel status](panel_report.h) in the desktop uses a single outbound USB serial report for startup, power, display driver state, filtered kernel messages and touch counts. The default panel build accepts real input and excludes automated replay, screenshots and Notes extraction.
 
-Build the verified 7.3.9 bundle with [build_linux739.py](linux739.md#reproduce-offline) on macOS arm64 using Apple Clang 21 and OpenSSL 3. The kernel build needs only the three locked external source inputs, the repository configuration and board sources, and the documented toolchain. It does not need the hardware cache, APK packages, Mesa or PR1.3 media used for desktop images. Set `LINUX_INPUTS` to a local directory containing the 7.3.7 source archive and the two incremental patches. Other unrelated files in that directory do not affect the build. Set `GNUMAKE` to GNU Make 4.4.1, `NATIVE_SDK` to the OpenHarmony SDK directory with `llvm/bin` and `sysroot`, and `LLVM_BIN` to the Chromium LLVM 24 bin directory. The accepted 7.3.9 configuration and GPL board sources are stored in `ports/fajita/kernel739/`.
+Build the [7.3.9 bundle](linux739.md#reproduce-offline) using GNU Make 4.4.1 (`GNUMAKE`) and the upstream LLVM 22.1.8 `bin` directory (`LLVM_BIN`). Put the SDM845 archive and two patches in `LINUX_INPUTS`. On macOS add the pinned musl source archive for its ELF header. The kernel build needs no guest media, Alpine packages or Mesa.
 
-The builder checks the three external source inputs, the accepted configuration and 38 board source files, the resulting configuration, vmlinuz, both DTBs, `kernel.tar` and all 54 modules against the `linux739` section of [inputs.json](inputs.json). Each run checks only its own output and never updates the lock. To check reproducibility independently, build into two separate new output directories and compare the complete `bundle` trees byte for byte with a recursive comparison such as `diff -r`. Kbuild needs several GiB of local scratch space. A different toolchain may produce a different digest.
+The builder checks the sources in [inputs.json](inputs.json) and the configuration and output digests in [llvm739.py](llvm739.py), including both DTBs, `kernel.tar` and 54 modules. It never updates the lock. Allow several GiB per build. Compare two fresh `bundle` trees with `diff -r` to check reproducibility.
 
 ```sh
 umask 077
@@ -69,7 +69,7 @@ D="$(mktemp -d "$PWD/extracted/fajita.XXXXXX")"
 
 # Kernel build. It uses LINUX_INPUTS, repository sources and the toolchain.
 python3.12 -B "$P/build_linux739.py" --inputs "$LINUX_INPUTS" \
-  --make "$GNUMAKE" --native "$NATIVE_SDK" --llvm "$LLVM_BIN" --out "$D/k739"
+  --make "$GNUMAKE" --llvm "$LLVM_BIN" --out "$D/k739"
 export HARMATTAN_LINUX_739="$D/k739/bundle"
 
 # Later desktop inputs. The kernel build does not use them.

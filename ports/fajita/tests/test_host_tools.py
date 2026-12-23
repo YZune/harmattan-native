@@ -59,10 +59,10 @@ class PublicRunnerTests(unittest.TestCase):
 class DoctorTests(unittest.TestCase):
     def test_build_checks_report_missing_prerequisites_by_scope_without_paths(self):
         with tempfile.TemporaryDirectory() as empty:
-            env = {'PATH': empty, 'HOME': empty, 'NATIVE_SDK': empty, 'GNUMAKE': empty,
+            env = {'PATH': empty, 'HOME': empty, 'LINUX_INPUTS': empty, 'GNUMAKE': empty,
                    'LLVM_BIN': empty, 'HARMATTAN_DEBUGFS': empty, 'LZO_LIBRARY': empty}
             for scope, expected in (
-                    ('kernel', ('GNUMAKE', 'NATIVE_SDK', 'LLVM_BIN')),
+                    ('kernel', ('GNUMAKE', 'LLVM_BIN')),
                     ('desktop', ('HARMATTAN_DEBUGFS', 'LZO_LIBRARY', 'GLSLANG_VALIDATOR', 'meson')),
                     ('x11', ('Xvfb', 'pkg-config', 'xtst', 'xcb'))):
                 with self.subTest(scope=scope):

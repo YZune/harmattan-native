@@ -22,7 +22,8 @@ INPUTS = {
     'pixman-version.h': 'eebbff4b66cbcc98b3ffa16c68a919d4a16dfcffb86cd1fb85faea4f07bcd76b',
     'pixman.h': 'af49363cee8b2340a215e1ea477761c2c867905c17abe129e5778bfc65033f53',
 }
-MODULE = '18f6465a21277c8ed701adcfff300bf375d5900313cb0e3973e624ab8be584e9'
+ARCHIVED_MODULE = '18f6465a21277c8ed701adcfff300bf375d5900313cb0e3973e624ab8be584e9'
+MODULE = 'e9a79d34280bd74a0ed8ec38f2a2fcef46babc62d7395ddd9e065d4e6f67c6c3'
 
 
 def adapt(source):

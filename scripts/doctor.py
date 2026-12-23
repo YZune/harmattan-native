@@ -54,26 +54,35 @@ def original_matches(path, expected):
         return False
 
 
+def llvm_checks(variable, tools):
+    import cross
+    compiler = output(tools/'clang', '--version') if os.environ.get(variable) else None
+    yield variable + ' (upstream LLVM ' + cross.VERSION + ')', cross.match_compiler(compiler)
+    for name in cross.TOOLS:
+        yield name, (tools/name).is_file() and os.access(tools/name, os.X_OK)
+    yield 'LLD ' + cross.VERSION, (output(tools/'ld.lld', '--version') or '').startswith('LLD '+cross.VERSION+' ')
+
+
 def kernel_checks():
-    yield 'macOS arm64', (platform.system(), platform.machine()) == ('Darwin', 'arm64')
-    yield 'Apple Clang 21', 'Apple clang version 21.' in (output('/usr/bin/clang', '--version') or '')
+    import cross
+    host = platform.system(), platform.machine()
+    yield 'macOS arm64 or Linux arm64/x86_64', host in (
+        ('Darwin', 'arm64'), ('Linux', 'aarch64'), ('Linux', 'x86_64'))
     make = os.environ.get('GNUMAKE')
     yield 'GNUMAKE (GNU Make 4.4.1)', bool(make and 'GNU Make 4.4.1' in (output(make, '--version') or ''))
-    sdk = Path(os.environ.get('NATIVE_SDK', ''))
-    lock = json.loads((PORT/'inputs.json').read_bytes())
-    yield 'NATIVE_SDK sysroot elf.h', original_matches(
-        sdk/'sysroot/usr/include/elf.h', lock['panel_state']['elf_header_sha256'])
-    tools = Path(os.environ.get('LLVM_BIN', ''))
-    # The complete compiler identity is part of the locked Kconfig text.
-    config = (PORT/'kernel739/fajita.config').read_text()
-    identity = next(line.split('"')[1] for line in config.splitlines() if line.startswith('CONFIG_CC_VERSION_TEXT='))
-    version = output(tools/'clang', '--version') if os.environ.get('LLVM_BIN') else None
-    yield 'LLVM_BIN clang matching fajita.config', bool(version and version.splitlines()[0] == identity)
-    for name in ('ld.lld', 'llvm-ar', 'llvm-nm', 'llvm-objcopy', 'llvm-objdump', 'llvm-readelf', 'llvm-strip'):
-        yield name, any(os.access(folder/name, os.X_OK) for folder in (tools, sdk/'llvm/bin'))
-    openssl = Path(os.environ.get('OPENSSL_PREFIX', '/opt/homebrew/opt/openssl@3'))
-    yield 'OpenSSL 3 headers and libcrypto', ((openssl/'include/openssl/opensslv.h').is_file()
-                                             and (openssl/'lib/libcrypto.3.dylib').is_file())
+    yield from llvm_checks('LLVM_BIN', Path(os.environ.get('LLVM_BIN', '')))
+    if host[0] == 'Darwin':
+        yield 'Apple Clang 21', 'Apple clang version 21.' in (output('/usr/bin/clang', '--version') or '')
+        inputs = Path(os.environ.get('LINUX_INPUTS', ''))
+        yield 'LINUX_INPUTS ' + cross.MUSL, original_matches(inputs/cross.MUSL, cross.MUSL_SHA)
+        openssl = Path(os.environ.get('OPENSSL_PREFIX', '/opt/homebrew/opt/openssl@3'))
+        yield 'OpenSSL 3 headers and libcrypto', ((openssl/'include/openssl/opensslv.h').is_file()
+                                                 and (openssl/'lib/libcrypto.3.dylib').is_file())
+    else:
+        yield 'Linux C headers and libcrypto', output(
+            'cc', '-x', 'c', '-', '-lcrypto', '-o', os.devnull,
+            source='#include <elf.h>\n#include <openssl/crypto.h>\nint main(void) { return 0; }') is not None
+        yield 'c++', bool(shutil.which('c++'))
     for name in ('flex', 'bison', 'tar'):
         yield name, bool(shutil.which(name))
 
@@ -100,17 +109,15 @@ def desktop_checks():
     lib = os.environ.get('HARMATTAN_LIBDEFLATE')
     yield 'HARMATTAN_LIBDEFLATE or libdeflate', Path(lib).is_file() if lib else bool(ctypes.util.find_library('deflate'))
     yield 'GLSLANG_VALIDATOR with -V and --vn', shader_header()
+    import cross
     compiler = os.environ.get('HARMATTAN_ARMEL_CLANG', 'clang')
-    yield 'HARMATTAN_ARMEL_CLANG (Clang 15)', 'clang version 15.' in (output(compiler, '--version') or '')
-    resource = output(compiler, '-print-resource-dir')
+    yield 'HARMATTAN_ARMEL_CLANG (LLVM ' + cross.VERSION + ')', cross.match_compiler(output(compiler, '--version'))
+    yield from llvm_checks('LLVM', Path(os.environ.get('LLVM', ''))/'bin')
+    inputs = Path(os.environ.get('MESA_INPUTS', ''))
+    yield 'MESA_INPUTS ' + cross.RUNTIME, original_matches(inputs/cross.RUNTIME, cross.RUNTIME_SHA)
     builtin = os.environ.get('FAJITA_BUILTINS')
-    runtime = Path(resource or '')/'lib/aarch64-linux-ohos'
-    yield 'ARM64 compiler-rt builtins', (Path(builtin) if builtin else runtime/'libclang_rt.builtins.a').is_file()
-    llvm = Path(os.environ.get('LLVM', ''))
-    yield 'LLVM for Mesa', all(os.access(llvm/'bin'/tool, os.X_OK) for tool in ('clang', 'clang++', 'ld.lld'))
-    mesa = output(llvm/'bin/clang', '-print-resource-dir') if os.environ.get('LLVM') else None
-    yield 'Mesa compiler-rt', bool(mesa and all((Path(mesa)/'lib/aarch64-linux-ohos'/name).is_file()
-        for name in ('clang_rt.crtbegin.o', 'clang_rt.crtend.o', 'libclang_rt.builtins.a')))
+    if builtin:
+        yield 'FAJITA_BUILTINS', original_matches(Path(builtin), cross.OBJECTS[cross.BUILTINS])
 
 
 def x11_checks():
@@ -137,6 +144,7 @@ def checks(scope):
         yield 'Python ' + module, True
     if scope == 'quick':
         return
+    sys.path.insert(0, str(PORT))
     if scope == 'kernel':
         yield from kernel_checks()
         return
@@ -175,11 +183,7 @@ def host_checks():
 
 
 def rust_checks(scope):
-    sys.path.insert(0, str(PORT))
-    try:
-        import toolchain
-    finally:
-        sys.path.pop(0)
+    import toolchain
     try:
         compiler = toolchain.rustc()
     except ValueError:

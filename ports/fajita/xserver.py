@@ -4,6 +4,7 @@ from pathlib import Path
 import re
 
 import build_dummy
+import llvm739
 from image import require, sha
 
 SRC = Path(__file__).resolve().parent
@@ -45,7 +46,8 @@ def verify(tree, meta, late):
     require(all(meta['sources'].get(k, {}).get('sha256') == pin['sha256']
                 and k in late and sha(late[k]) == pin['sha256'] for k, pin in LATE.items()),
             'missing original Xorg or library')
-    require(sha(tree.resolve(DRIVER)) == build_dummy.MODULE and
+    module = build_dummy.MODULE if llvm739.active(meta) else build_dummy.ARCHIVED_MODULE
+    require(sha(tree.resolve(DRIVER)) == module and
             tree.resolve(CONFIG) == (SRC/'xorg.conf').read_bytes(), 'wrong PR1.3 screen driver or layout')
     init, bridge = tree.resolve('init'), tree.resolve('bin/xbridge')
     adapter = tree.resolve('usr/lib/fajita-gl/libGLESv2.so')

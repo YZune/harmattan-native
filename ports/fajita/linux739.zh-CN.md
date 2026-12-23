@@ -14,14 +14,16 @@
 
 后续 [GLES 开发和配对回放](gles.zh-CN.md)直接复用已核验的内核包。构建桌面还需准备文中列出的 Rust 工具链和目标库。
 
-内核构建与镜像构建分开进行。内核构建只需 3 个外部源码输入和文中工具链。将它们按原名放入 `LINUX_INPUTS`。该目录中的其他无关文件不影响构建。
+将以下三份内核源码输入按原名放入 `LINUX_INPUTS`。内核构建独立于桌面和 N9 介质。
 
 - [linux-sdm845-7.3.7-r0.tar.gz](https://gitlab.com/sdm845-mainline/linux/-/archive/sdm845-7.3.7-r0/linux-sdm845-7.3.7-r0.tar.gz)，对应提交 `3910829c2102a2067abc65767164961aeed2d016`
 - kernel.org 的 [patch-7.3.7-8.xz](https://cdn.kernel.org/pub/linux/kernel/v7.x/incr/patch-7.3.7-8.xz) 和 [patch-7.3.8-9.xz](https://cdn.kernel.org/pub/linux/kernel/v7.x/incr/patch-7.3.8-9.xz)
 
-已验收的 7.3.9 配置和板级源码位于 `ports/fajita/kernel739/`。[配置](kernel739/fajita.config)按 `linux739.config` 校验后作为 `olddefconfig` 种子。输出的配置再按同一摘要锁校验。`fajita_vibra.c` 与 `include/dt-bindings/input/qcom,spmi-haptics.h` 来自锁定的 6.16.7 板级内核中的上游 `qcom-spmi-haptics` 驱动和头文件。`tfa98xx/` 下的 36 个 `.c`/`.h` 文件来自该内核的 `tfa98xx-downstream` 编解码器。这 38 项均为独立 GPL 板级源码，由 `linux739.board_sources` 按相对 `ports/fajita/kernel739/` 的正斜杠路径和 SHA-256 摘要锁定。请保留原有版权和许可声明，见[项目声明](../../NOTICE)。不需要 6.16.7 内核 APK、源码树、历史构建或归档。
+已验收的 7.3.9 配置和板级源码位于 `ports/fajita/kernel739/`。[配置](kernel739/fajita.config)按 [`llvm739.OFFLINE['config']`](llvm739.py) 校验后作为 `olddefconfig` 种子。输出的配置再按同一摘要锁校验。`fajita_vibra.c` 与 `include/dt-bindings/input/qcom,spmi-haptics.h` 来自锁定的 6.16.7 板级内核中的上游 `qcom-spmi-haptics` 驱动和头文件。`tfa98xx/` 下的 36 个 `.c`/`.h` 文件来自该内核的 `tfa98xx-downstream` 编解码器。这 38 项均为独立 GPL 板级源码，由 `linux739.board_sources` 按相对 `ports/fajita/kernel739/` 的正斜杠路径和 SHA-256 摘要锁定。请保留原有版权和许可声明，见[项目声明](../../NOTICE)。不需要 6.16.7 内核 APK、源码树、历史构建或归档。
 
-使用 macOS arm64、Apple Clang 21、GNU Make 4.4.1、OpenSSL 3、同一套原生 SDK 以及 Chromium LLVM 24.0.0git 的 bin 目录。LLVM 提交为 `e063be79adf127cce301fe5948273102a33012b6`。从仓库根目录运行，输出目录必须是新目录。构建器按 `linux739` 输入锁检查 3 个外部源码输入、仓库内配置和 38 个板级源码、生成的配置、vmlinuz、两份 DTB、`kernel.tar` 和 54 个模块。每次运行只校验本次输出，不会更新输入锁。需要独立核验可复现性时，可在两个分别新建的输出目录各构建一次，再用 `diff -r` 等递归比较工具逐字节比对完整的 `bundle` 目录树。
+使用上游 [LLVM 22.1.8](https://github.com/llvm/llvm-project/releases/tag/llvmorg-22.1.8)（含 LLD）、GNU Make 4.4.1、Flex、Bison 和 OpenSSL 开发文件。macOS arm64 使用 Apple Clang 21 编译主机程序，并将 [musl-1.2.5.tar.gz](https://musl.libc.org/releases/musl-1.2.5.tar.gz) 放入 `LINUX_INPUTS` 以提供 `elf.h`。Linux arm64 和 x86_64 使用系统 ELF 头文件和主机的 `cc`、`c++`。
+
+将 `LLVM_BIN` 指向解压后的 `bin` 目录。[cross.py](cross.py) 校验编译器版本和主机输入。[llvm739.py](llvm739.py) 锁定新配置、内核、两份设备树、`kernel.tar` 和 54 个模块。旧产物摘要保留用于核验历史镜像。用 `diff -r` 比较两次全新构建的完整 `bundle` 目录。Kbuild 使用 [kgzip.py](kgzip.py) 压缩内嵌配置与内核镜像，在两种主机上统一 zlib 参数和 gzip 头。构建过程不更新锁。
 
 示例随后构建 RAM 镜像。该步骤另行使用[现有私有输入](README.zh-CN.md#离线构建)、[硬件缓存](hardware.zh-CN.md#构建和核对)、[Mesa 前缀](mcompositor.zh-CN.md#准备本地驱动)和显示输入。内核构建不使用这些输入。
 
@@ -29,7 +31,7 @@
 P=ports/fajita
 # 内核构建。使用 LINUX_INPUTS、仓库内源码和工具链。
 python3.12 -B "$P/build_linux739.py" --inputs "$LINUX_INPUTS" \
-  --make "$GNUMAKE" --native "$NATIVE_SDK" --llvm "$LLVM_BIN" --out "$D/k739"
+  --make "$GNUMAKE" --llvm "$LLVM_BIN" --out "$D/k739"
 # 后续 RAM 镜像构建。还会使用原版 rootfs、软件包、硬件缓存、
 # Mesa 前缀和显示输入。
 # 可在命令中加 --linux-739 "$D/k739/bundle"，或设置 HARMATTAN_LINUX_739，

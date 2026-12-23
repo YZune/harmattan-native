@@ -72,7 +72,7 @@ class Wcn739(unittest.TestCase):
         self.assertRaises(ValueError, hardware.verify_station_preview, '')
 
     def test_separate_kernel_and_exclusive_roles(self):
-        base = json.loads((SRC/'inputs.json').read_bytes())['linux739']
+        base = linux739.llvm739.current(json.loads((SRC/'inputs.json').read_bytes())['linux739'])
         original = copy.deepcopy(base)
         self.assertEqual(len(wcn739.pins(base)['modules']), len(base['modules']) + 10)
         self.assertEqual(original, base)
@@ -102,7 +102,7 @@ class Wcn739(unittest.TestCase):
                 linux739.check_mode(meta, base)
 
     def test_web_needs_separate_profile_stage_and_duration(self):
-        base = json.loads((SRC/'inputs.json').read_bytes())['linux739']
+        base = linux739.llvm739.current(json.loads((SRC/'inputs.json').read_bytes())['linux739'])
         meta = stage_meta('station')
         for seconds in wcn739.WEB_SECONDS:
             info = meta['hardware'] | dict(wcn_web=True, seconds=seconds, wcn_target_check=True)
@@ -184,7 +184,7 @@ class Wcn739(unittest.TestCase):
 
     def test_only_the_interactive_ath10k_core_changes(self):
         import build_linux739
-        base = json.loads((SRC/'inputs.json').read_bytes())['linux739']
+        base = linux739.llvm739.current(json.loads((SRC/'inputs.json').read_bytes())['linux739'])
         ordinary = wcn739.pins(base)
         desktop = wcn739.pins(base, settings=True)
         self.assertEqual({k for k in desktop if ordinary[k] != desktop[k]}, {'modules', 'archive'})
@@ -207,7 +207,7 @@ class Wcn739(unittest.TestCase):
                 build_linux739.wcn3990_disconnect(linux)
 
     def test_settings_are_exclusive_to_the_paired_interactive_image(self):
-        base = json.loads((SRC/'inputs.json').read_bytes())['linux739']
+        base = linux739.llvm739.current(json.loads((SRC/'inputs.json').read_bytes())['linux739'])
         meta = stage_meta('station')
         info = meta['hardware']
         info.update(wcn_target_check=True, wcn_interactive=True, wcn_settings=True)
@@ -245,7 +245,7 @@ class Wcn739(unittest.TestCase):
             self.assertFalse(ready.files)
 
     def test_interactive_wlan_has_a_distinct_panel_and_receiver(self):
-        base = json.loads((SRC/'inputs.json').read_bytes())['linux739']
+        base = linux739.llvm739.current(json.loads((SRC/'inputs.json').read_bytes())['linux739'])
         meta = stage_meta('station')
         info = meta['hardware']
         info.update(wcn_target_check=True, wcn_interactive=True)

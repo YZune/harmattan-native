@@ -4,6 +4,7 @@ from pathlib import Path
 import re
 
 import wcn739
+import llvm739
 from image import file_sha, require
 
 RELEASE = '7.3.9-sdm845'
@@ -298,7 +299,7 @@ def storage_board(meta):
     """Match an explicitly supplied station kernel without selecting radio payloads."""
     info = meta.get('hardware') or {}
     return (meta.get('kernel_source') == 'argument' and meta.get('kernel_release') == RELEASE
-            and meta.get('kernel_sha256') == wcn739.KERNEL['vmlinuz']
+            and meta.get('kernel_sha256') == wcn739.board_for(meta)['vmlinuz']
             and meta.get('dtb_sha256') == wcn739.KERNEL['panel_dtb']
             and info.get('wifi') is False and 'wcn739' not in info and
             (('maintenance' in meta) or
@@ -312,9 +313,10 @@ def check_mode(meta, pins):
         require('angry_birds' not in meta and meta.get('probe') != 'angrybirds',
                 'Angry Birds requires the 7.3.9 desktop')
         require('wcn739' not in (meta.get('hardware') or {}) and
-                meta.get('kernel_sha256') != wcn739.KERNEL['vmlinuz'] and
+                meta.get('kernel_sha256') != wcn739.board_for(meta)['vmlinuz'] and
                 meta.get('dtb_sha256') != wcn739.KERNEL['panel_dtb'], 'missing WCN739 release')
-        require(meta.get('kernel_sha256') != pins['vmlinuz'], 'missing 7.3.9 release')
+        require(meta.get('kernel_sha256') != pins['vmlinuz'] and not llvm739.active(meta),
+                'missing 7.3.9 release')
         if 'dtb_sha256' in meta:
             require(meta['dtb_sha256'] != pins['panel_dtb'], 'missing 7.3.9 release')
         return
@@ -492,9 +494,11 @@ def check_mode(meta, pins):
             'the ordinary survey requires --mcompositor PREFIX')
 
 
-def select(lock, *, wcn=False, settings=False):
+def select(lock, *, wcn=False, settings=False, archived=False):
     """Overlay just the kernel inputs on a freshly loaded PR1.3 lock."""
     require(not settings or wcn, 'interactive WLAN requires the radio bundle')
+    if not archived:
+        lock['linux739'] = llvm739.current(lock['linux739'])
     pins = wcn739.pins(lock['linux739'], settings=settings) if wcn else lock['linux739']
     modules = pins['modules']
     lock['vmlinuz'] = pins['vmlinuz']
@@ -539,11 +543,15 @@ def configure(args, lock):
 
 def verify(meta, lock):
     release = release_of(meta)
+    current = llvm739.active(meta)
+    if release == RELEASE and current:
+        lock['linux739'] = llvm739.current(lock['linux739'])
     check_mode(meta, lock['linux739'])
     if release == RELEASE:
         info = meta.get('hardware') or {}
         storage = storage_board(meta)
-        select(lock, wcn=storage or bool(info.get('wcn739')), settings=storage or info.get('wcn_settings', False))
+        select(lock, wcn=storage or bool(info.get('wcn739')), settings=storage or info.get('wcn_settings', False),
+               archived=not current)
 
 
 def check_read_queue(events):

@@ -216,7 +216,7 @@ def mode(meta):
             and all(meta.get(key) is True for key in ('page_flip', 'card_cache', 'card_filter', 'card_worker')),
             'the offline desktop requires the original compositor and scanout pipeline')
     if wcn739.stage(info):
-        require(linux739.kernel_identity(meta) == (linux739.RELEASE, wcn739.KERNEL['vmlinuz'],
+        require(linux739.kernel_identity(meta) == (linux739.RELEASE, wcn739.board_for(meta)['vmlinuz'],
                 wcn739.KERNEL['panel_dtb']) and (meta.get('mode') == 'panel' or wcn739.resident(info)),
                 'wrong WCN739 desktop')
         fields.add('wcn739')

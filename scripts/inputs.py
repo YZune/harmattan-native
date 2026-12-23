@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import json
+import platform
 from pathlib import Path
 import sys
 
@@ -11,23 +12,28 @@ PORT = ROOT/'ports/fajita'
 sys.path.insert(0, str(PORT))
 import build_dummy
 import collect_packages
+import cross
 import freedreno
 import linux739
+import llvm739
 import wcn739
 
 
 def inventory():
     guest = json.loads((ROOT/'docs/guest-media.json').read_bytes())
     lock = json.loads((PORT/'inputs.json').read_bytes())
-    kernel = lock['linux739']
+    kernel = llvm739.current(lock['linux739'])
     groups = {
         'guest': {guest[k]['filename']: guest[k]['sha256'] for k in ('firmware', 'sdk')},
         'kernel': kernel['sources'],
         'board': {'fajita.config': kernel['config'], **kernel['board_sources']},
         'decoder': {v['package']: v['archive_sha256'] for v in lock['startup_decoder'].values()},
-        'mesa': {freedreno.MESA+'.tar.xz': freedreno.SOURCE_SHA256, **freedreno.PACKAGES},
+        'mesa': {freedreno.MESA+'.tar.xz': freedreno.SOURCE_SHA256, cross.RUNTIME: cross.RUNTIME_SHA,
+                 **freedreno.PACKAGES},
         'xorg': build_dummy.INPUTS,
     }
+    if platform.system() == 'Darwin':
+        groups['kernel'] = kernel['sources'] | {cross.MUSL: cross.MUSL_SHA}
     cache_names = {}
     for group in ('base', 'hardware'):
         groups[group] = {}

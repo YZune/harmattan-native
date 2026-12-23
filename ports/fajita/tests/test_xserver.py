@@ -8,6 +8,7 @@ SRC = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SRC))
 
 import build_dummy
+import llvm739
 from image import Tree, sha
 import xserver as x
 
@@ -22,7 +23,8 @@ class DesktopInput(unittest.TestCase):
             self.tree.file(name, name.encode(), 0o755)
             modules[name] = sha(self.tree.resolve(name))
             sources[name] = dict(source='/'+name, sha256=modules[name])
-        self.meta = dict(sources=sources, single_pointer=False, touch_context=False)
+        self.meta = dict(sources=sources, single_pointer=False, touch_context=False,
+                         kernel_sha256=llvm739.OFFLINE['vmlinuz'])
         self.tree.file('init', b'/usr/bin/Xorg /dev/input/pr13-touch /uinput.ko MInputContext')
         self.tree.file('bin/xbridge', b'XORG release= XInputExtension XTestGrabControl')
         self.tree.file('usr/lib/fajita-gl/libGLESv2.so', b'EGL')
@@ -31,6 +33,17 @@ class DesktopInput(unittest.TestCase):
         self.enterContext(patch.object(x, 'ORIGINALS', modules))
         self.enterContext(patch.object(x, 'LATE', {x.SERVER: sources[x.SERVER]}))
         self.enterContext(patch.object(build_dummy, 'MODULE', sha(b'DDX')))
+
+    def test_archived_driver_and_current_kernel_cannot_be_mixed(self):
+        old = {k: v for k, v in self.meta.items() if k != 'kernel_sha256'}
+        with self.assertRaisesRegex(ValueError, 'driver'):
+            x.verify(self.tree, old, self.late)
+        self.tree.rows.pop(x.DRIVER)
+        self.tree.file(x.DRIVER, b'old', 0o755)
+        with patch.object(build_dummy, 'ARCHIVED_MODULE', sha(b'old')):
+            x.verify(self.tree, old, self.late)
+            with self.assertRaisesRegex(ValueError, 'driver'):
+                x.verify(self.tree, self.meta, self.late)
 
     def test_originals_and_display(self):
         x.verify(self.tree, self.meta, self.late)

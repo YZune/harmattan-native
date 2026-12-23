@@ -6,7 +6,7 @@ This recipe ends with an independently checked, 180-second RAM image for the One
 
 ## 1. Prepare a private workspace
 
-Use a macOS arm64 host, Git and Python 3.12. Allow roughly 20 GiB of free space for temporary files and outputs, in addition to the original downloads and toolchains. The restored ext4 alone has a logical size of 4 GiB. Run each block from the repository root in the same shell. Stop at the first error and preserve that directory. Use fresh output paths for retries. Kbuild accepts only letters and digits from ASCII, underscores, dots, slashes and hyphens in the absolute output path.
+Use macOS arm64 or Linux arm64, Git and Python 3.12. Allow roughly 20 GiB of free space for temporary files and outputs, in addition to the original downloads and toolchains. The restored ext4 alone has a logical size of 4 GiB. Run each block from the repository root in the same shell. Stop at the first error and preserve that directory. Use fresh output paths for retries. Kbuild accepts only letters and digits from ASCII, underscores, dots, slashes and hyphens in the absolute output path.
 
 Set the variables below to absolute local paths. Keep the paths, original media, pairing information and [build outputs](../LEGAL.md) private.
 
@@ -14,14 +14,15 @@ Set the variables below to absolute local paths. Keep the paths, original media,
 | --- | --- |
 | `LINUX_INPUTS` | [SDM845 7.3.7 archive and two incremental patches](../ports/fajita/linux739.md#reproduce-offline). Keep the original filenames. |
 | `GNUMAKE` | Executable built from [GNU Make 4.4.1](https://ftp.gnu.org/gnu/make/make-4.4.1.tar.gz). |
-| `NATIVE_SDK` | OpenHarmony native directory containing `llvm/bin` and `sysroot`. The tested [DevEco Studio](https://developer.huawei.com/consumer/en/deveco-studio/) SDK is `26.0.1.130`, API 26, Clang 15.0.4. The kernel builder checks `elf.h` by digest. |
-| `LLVM_BIN` | Chromium's [Mac arm64 Clang archive](https://commondatastorage.googleapis.com/chromium-browser-clang/Mac_arm64/clang-llvmorg-24-init-14453-ge063be79-1.tar.xz), extracted `bin` directory. [Chromium 158.0.8127.107](https://chromium.googlesource.com/chromium/src/+/refs/tags/158.0.8127.107/tools/clang/scripts/update.py) identifies the build. Keep it separate from the SDK compiler. |
+| `LLVM` | Extract the [upstream LLVM 22.1.8 release](https://github.com/llvm/llvm-project/releases/tag/llvmorg-22.1.8) for your host. Point this at the directory containing `bin/clang` and `bin/ld.lld`. |
+| macOS only | Put [musl-1.2.5.tar.gz](https://musl.libc.org/releases/musl-1.2.5.tar.gz) in `LINUX_INPUTS`. Kbuild's host tools use only its verified `elf.h`. |
 
-Install Apple Clang 21, Flex, Bison and OpenSSL 3. The default OpenSSL prefix is `/opt/homebrew/opt/openssl@3`. Adjust `OPENSSL_PREFIX` below for a different location.
+Install Flex and Bison. On macOS use Apple Clang 21 and OpenSSL 3. Set `OPENSSL_PREFIX` if needed. On Linux use the host C and C++ compilers, system ELF headers and the OpenSSL development package.
 
 ```sh
 umask 077
-export LINUX_INPUTS GNUMAKE NATIVE_SDK LLVM_BIN
+export LINUX_INPUTS GNUMAKE LLVM
+export LLVM_BIN="$LLVM/bin"
 export OPENSSL_PREFIX="${OPENSSL_PREFIX:-/opt/homebrew/opt/openssl@3}"
 P=ports/fajita
 mkdir -p extracted
@@ -33,11 +34,11 @@ python3.12 -B scripts/inputs.py kernel --check "$LINUX_INPUTS"
 
 ## 2. Build the offline Linux 7.3.9 bundle
 
-Expect 39 board and configuration files and three external inputs. The build verifies the configuration, kernel, both device trees, archive and 54 modules. The resulting `bundle` contains `kernel.tar` and five external modules. This step is independent of the N9 media.
+Expect 39 board and configuration files and three kernel source inputs, plus the musl archive on macOS. The build verifies the configuration, kernel, both device trees, archive and 54 modules. The resulting `bundle` contains `kernel.tar` and five external modules. This step is independent of the N9 media.
 
 ```sh
 python3.12 -B "$P/build_linux739.py" --inputs "$LINUX_INPUTS" \
-  --make "$GNUMAKE" --native "$NATIVE_SDK" --llvm "$LLVM_BIN" \
+  --make "$GNUMAKE" --llvm "$LLVM_BIN" \
   --openssl "$OPENSSL_PREFIX" --out "$D/k739"
 python3.12 -B scripts/inputs.py bundle-offline --check "$D/k739/bundle"
 ```
@@ -51,7 +52,7 @@ Use `python3.12 -B scripts/inputs.py` for the full filename and digest list. Obt
 | `GUEST_INPUTS` | [N9 firmware and Qt SDK installer](guest-inputs.md) that you are entitled to use. |
 | `APK_SOURCE`, `HW_SOURCE` | 44 base and 73 hardware APKs from [Alpine](https://dl-cdn.alpinelinux.org/alpine/) and [postmarketOS](https://mirror.postmarketos.org/postmarketos/v25.12/aarch64/). Use a local mirror, flat files or a verified cache. Both variables can point to the same mirror. |
 | `DECODER_INPUTS` | The two original [Debian armel packages](../ports/fajita/retail-ui.md#building-and-checking). |
-| `MESA_INPUTS` | [Mesa 25.2.7](https://archive.mesa3d.org/mesa-25.2.7.tar.xz) plus the 14 `mesa` APKs from the [Alpine v3.23 main AArch64 index](https://dl-cdn.alpinelinux.org/alpine/v3.23/main/aarch64/). |
+| `MESA_INPUTS` | [Mesa 25.2.7](https://archive.mesa3d.org/mesa-25.2.7.tar.xz) plus the 15 `mesa` APKs including `compiler-rt-21.1.2-r0.apk` from the [Alpine v3.23 main AArch64 index](https://dl-cdn.alpinelinux.org/alpine/v3.23/main/aarch64/). |
 | `DUMMY_INPUTS` | [Xorg 1.9.5](https://www.x.org/releases/individual/xserver/xorg-server-1.9.5.tar.bz2), [dummy 0.3.4](https://www.x.org/releases/individual/driver/xf86-video-dummy-0.3.4.tar.bz2) and the three headers below. |
 
 From that same Alpine directory take `usr/include/pciaccess.h` from `libpciaccess-dev-0.18.1-r1.apk` and `pixman.h` and `pixman-version.h` from `usr/include/pixman-1/` in `pixman-dev-0.46.4-r0.apk`. Place the three files alongside the archives, without their subdirectories.
@@ -69,10 +70,10 @@ python3.12 -B scripts/inputs.py xorg --check "$DUMMY_INPUTS"
 
 Install [Rust](https://rust-lang.github.io/rustup/cross-compilation.html) with edition 2024 support. The tested version is 1.100.1 with `aarch64-unknown-linux-musl` and `armv7-unknown-linux-gnueabihf` standard libraries. With rustup, add them with `rustup target add aarch64-unknown-linux-musl armv7-unknown-linux-gnueabihf` before going offline.
 
-Prepare the [Mesa build environment](../ports/fajita/mcompositor.md#prepare-the-private-driver) in a Python 3.12 virtual environment and activate it. Install `pkg-config`, `zstd`, `cpio`, `ar`, `bsdtar` with 7-Zip support and `glslangValidator`. Use the SDK Clang for the ARM helpers. Set `LZO_LIBRARY` to a trusted liblzo2 library. If needed, use `export` to set `HARMATTAN_DEBUGFS`, `HARMATTAN_LIBDEFLATE` and `GLSLANG_VALIDATOR` to the local debugfs executable, libdeflate library and shader compiler.
+Prepare the [Mesa build environment](../ports/fajita/mcompositor.md#prepare-the-private-driver) in a Python 3.12 virtual environment and activate it. Install `pkg-config`, `zstd`, `cpio`, `ar`, `bsdtar` with 7-Zip support and `glslangValidator`. Use the same upstream Clang for the ARM helpers. Set `LZO_LIBRARY` to a trusted liblzo2 library. If needed, use `export` to set `HARMATTAN_DEBUGFS`, `HARMATTAN_LIBDEFLATE` and `GLSLANG_VALIDATOR` to the local debugfs executable, libdeflate library and shader compiler.
 
 ```sh
-export LLVM="$NATIVE_SDK/llvm"
+export MESA_INPUTS
 export HARMATTAN_ARMEL_CLANG="$LLVM/bin/clang"
 export PATH="$LLVM_BIN:$PATH"
 export LZO_LIBRARY
@@ -96,6 +97,7 @@ Set `PANEL_USB_ID` privately, following the [6T instructions](../ports/fajita/RE
 
 ```sh
 python3.12 -B "$P/freedreno.py" --inputs "$MESA_INPUTS" --llvm "$LLVM" --out "$D/mesa"
+export FAJITA_BUILTINS="$D/mesa/compiler-rt/libclang_rt.builtins-aarch64.a"
 python3.12 -B "$P/build.py" --offline --linux-739 "$D/k739/bundle" \
   --rootfs "$D/retail/retail-rootfs.ext4" --packages "$D/packages" \
   --hardware "$D/hw-cache" --power-context "$D/headers" --touch-context "$D/headers" \

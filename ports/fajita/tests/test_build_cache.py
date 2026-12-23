@@ -180,7 +180,7 @@ class TestCache(unittest.TestCase):
                 patch.object(toolchain, 'gles_library', return_value=scratch/'libfajita_gles.a'), \
                 patch.object(toolchain, 'rust_library', return_value=scratch/'libfajita_egl.a') as egl, \
                 patch.object(tree, 'resolve', return_value=b'lib'), \
-                patch.dict(os.environ, FAJITA_BUILTINS=__file__), self.assertRaises(ProbesBuilt):
+                patch.object(toolchain.cross, 'builtins', return_value=Path(__file__)), self.assertRaises(ProbesBuilt):
             toolchain.build_tools(tree, scratch, ['-DWITH_MCOMPOSITOR=1', '-DPROBE_APPGL=1'],
                                   touch_sysroot=scratch, cache=self.cache)
         egl.assert_called_once_with(scratch, 'egl', target=toolchain.EGL_TARGET)

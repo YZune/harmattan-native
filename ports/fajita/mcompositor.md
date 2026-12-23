@@ -35,10 +35,13 @@ Work from the repository root with Python 3.12 or newer. First prepare the [base
 
 Set `MESA_INPUTS` to a directory holding `mesa-25.2.7.tar.xz` ([release checksums](https://www.mail-archive.com/mesa-dev%40lists.freedesktop.org/msg225080.html)) and the exact AArch64 APKs in [freedreno.py](freedreno.py) from Alpine v3.23 main. The script checks the source and package digests before use. It makes one local change to request cache-coherent reads for linear render targets, builds only the MSM Freedreno driver offline, then checks the installed libraries and headers. The package list is separate from the base image lock.
 
-Set `LLVM` to the OpenHarmony native SDK's `llvm` directory, including compiler-rt for AArch64. The verified build used Clang 15, pkg-config, Meson 1.12.1, Ninja 1.13.2, Mako 1.4.3, PLY 3.11, PyYAML 6.0.4, packaging 26.4, Flex 2.6.4 and Bison 3.8.2. Use a fresh output directory. If hashes differ, investigate the inputs and toolchain before using the output.
+For ARM32 linking, LLD needs the first non-local symbol index in QtGui’s dynamic symbol table. [cross.py](cross.py) checks the exact PR1.3 digest and adjusts only `sh_info` from 3 to 5 in a temporary link input. The two extra local symbols are the exception table boundaries. The desktop still loads the original QtGui bytes.
+
+Set `LLVM` to the upstream LLVM 22.1.8 root. Put `compiler-rt-21.1.2-r0.apk` in `MESA_INPUTS`. The builder verifies the Alpine archive and extracts only the two AArch64 startup objects and builtins archive listed in [cross.py](cross.py). The verified build used Clang 22.1.8, pkg-config, Meson 1.12.1, Ninja 1.13.2, Mako 1.4.3, PLY 3.11, PyYAML 6.0.4, packaging 26.4, Flex 2.6.4 and Bison 3.8.2. Use a fresh output directory. If hashes differ, investigate the inputs and toolchain before using the output.
 
 ```sh
 python3.12 -B "$P/freedreno.py" --inputs "$MESA_INPUTS" --llvm "$LLVM" --out "$D/mesa"
+export FAJITA_BUILTINS="$D/mesa/compiler-rt/libclang_rt.builtins-aarch64.a"
 fajita_hardware_build --mcompositor "$D/mesa/install/usr" \
     --motion-check --panel-usb "$PANEL_USB_ID" --session-seconds 150 --out "$D/motion"
 python3.12 -B "$P/verify.py" "$D/motion" --rootfs "$D/retail/retail-rootfs.ext4" --check-shader
@@ -176,7 +179,7 @@ Both orders completed five exits and one top-edge drag that retracted into Calcu
 
 The Clock-first control recorded 1,060 updates. The standard verifier expects Calculator first. A separate review in recorded order checked both fades and all six edge gestures. The lower left Clock card initially missed 648 pixels on rows 774–776. The original `MNavigationBarStyle` draws `meegotouch-menu-shadow-top.png` above the 72 px bottom toolbar. Applying the alpha of each row of that 32 × 12 black gradient to the dimmed card explains rows 770–781 in both orders within one level per channel. Coverage now extends through row 781. This diagnostic control remains separate from the standard replay.
 
-For every desktop build, place `xorg-server-1.9.5.tar.bz2`, `xf86-video-dummy-0.3.4.tar.bz2`, `pciaccess.h` and the Pixman 0.46.4 headers `pixman.h` and `pixman-version.h` in `DUMMY_INPUTS`. Use the [prepared packages and SDK headers](README.md) and Clang 15 with LLD. The [offline builder](build_dummy.py) checks the inputs and the final module against the paired binary's SHA-256. Pass `--xorg-inputs "$DUMMY_INPUTS"`. The default directory is `PACKAGES/xorg`. To build the module independently, use the following command.
+For every desktop build, place `xorg-server-1.9.5.tar.bz2`, `xf86-video-dummy-0.3.4.tar.bz2`, `pciaccess.h` and the Pixman 0.46.4 headers `pixman.h` and `pixman-version.h` in `DUMMY_INPUTS`. Use the [prepared packages and SDK headers](README.md) and Clang 22.1.8 with LLD. The [offline builder](build_dummy.py) checks the inputs and the final module against the paired binary's SHA-256. Pass `--xorg-inputs "$DUMMY_INPUTS"`. The default directory is `PACKAGES/xorg`. To build the module independently, use the following command.
 
 ```sh
 HARMATTAN_ARMEL_CLANG="$LLVM/bin/clang" python3.12 -B "$P/build_dummy.py" \

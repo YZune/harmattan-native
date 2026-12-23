@@ -1,4 +1,4 @@
-"""Cross-link Linux helpers without importing any Android or OpenHarmony runtime."""
+"""Cross-link Linux helpers for the ARM32 desktop and AArch64 musl adapters."""
 from itertools import batched
 import os
 from pathlib import Path
@@ -7,6 +7,7 @@ import shutil
 import stat
 import subprocess
 
+import cross
 from image import require
 
 SRC = Path(__file__).resolve().parent
@@ -53,9 +54,7 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
     resource = Path(subprocess.check_output([compiler, '-print-resource-dir'], text=True).strip())
     musl = scratch/'musl'/'usr'
     start, init, fini = (musl/'lib'/obj for obj in ('crt1.o', 'crti.o', 'crtn.o'))
-    builtins = os.environ.get('FAJITA_BUILTINS', str(resource/'lib'/'aarch64-linux-ohos'/
-                                                    'libclang_rt.builtins.a'))
-    require(Path(builtins).is_file(), 'set FAJITA_BUILTINS to ARM64 compiler-rt')
+    builtins = cross.builtins()
     cflags = [compiler, '-fuse-ld=lld', '-nostdlib', '-Wall', '-Wextra', '-Werror', '-O2',
               '-fno-stack-protector', '-fno-pie', '-Wl,--build-id=none,-z,max-page-size=4096']
     arm64 = ['--target=aarch64-linux-musl', '-nostdinc', '-isystem', musl/'include']
@@ -65,8 +64,14 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
 
     from build_cache import Library, link_command
 
+    def link_library(name):
+        data = tree.resolve(name)
+        if name == 'lib/libQtGui.so.4':
+            data = cross.qtgui_link_input(data)
+        return Library(scratch/Path(name).name, data)
+
     def libraries(*names):
-        return [Library(scratch/Path(name).name, tree.resolve(name)) for name in names]
+        return [link_library(name) for name in names]
 
     def compile_file(out, command):
         if cache and out.name not in ('init', 'load-pack', 'hardware'):

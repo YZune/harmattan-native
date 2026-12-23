@@ -24,12 +24,19 @@ ORIGINALS = {
 }
 
 # Freedreno only, Mesa 25.2.7. Checked separately from the original inputs.
-DRIVERS = {
+ARCHIVED_DRIVERS = {
     'xl/lib/libEGL.so.1': (230512, '180f72c071f46f919dc594572ceb9189ed80e3772c0bef237b7113e1dbce6f6f'),
     'xl/lib/libGLESv2.so.2': (71856, 'de164afa737b37907b9be7916a26118623747f28b224147e2f166c04742bfef0'),
     'xl/lib/libgbm.so.1': (16408, '0892c69dd096eaccd790ada24b6712ab868dcdb8fbb51eba74b2f841e609035d'),
     'xl/lib/libgallium-25.2.7.so': (12858760, 'c60d59366f4eda8643e7881e28cd63ba5cd25f1f2dd13d650a7db59c9de519e4'),
     'xl/lib/dri_gbm.so': (48840, '44436bdceef6ab4547850bba6c1494622041ca771644ff7a4749041c2a001cb3'),
+}
+DRIVERS = {
+    'xl/lib/libEGL.so.1': (225144, '39e0202b79430c3153481cc017f98bce2771347760942fbf36c0e7409bbb9911'),
+    'xl/lib/libGLESv2.so.2': (66576, '904333869d96e0e4206c0a7f17f163a84208b40281531c7c84a32a3c0389a6b6'),
+    'xl/lib/libgbm.so.1': (15504, '243ebcbde8cf50298312bb6592e0c9f08b801b123f6e86e367c575d7f93c280a'),
+    'xl/lib/libgallium-25.2.7.so': (12604528, '1645c458930b17bd8903f006a0e84928dbc6333792c1ed219a88f21b447c647d'),
+    'xl/lib/dri_gbm.so': (47304, '5b620b8ccf1e99f33f6ff5fff4ed5a8a74e5a1f61b6dd314aafdf89243f509ab'),
 }
 HEADERS = {
     'GLES2/gl2.h': '80f2c16d6543bc5ed3f9431c21fd4825d29af1dd82beab2edf31e377e6e70995',

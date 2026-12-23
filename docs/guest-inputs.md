@@ -28,7 +28,7 @@ python3.12 -B scripts/inputs.py hardware --check "$HW_SOURCE"
 | Group | Directory contents |
 | --- | --- |
 | `guest` | Original N9 and SDK files from the [media lock](guest-media.json). |
-| `kernel`, `board` | The three external sources and the in-tree configuration and board files from [inputs.json](../ports/fajita/inputs.json). |
+| `kernel`, `board` | Three kernel sources and 38 board files in [inputs.json](../ports/fajita/inputs.json), the configuration in [llvm739.py](../ports/fajita/llvm739.py), plus the [musl archive](../ports/fajita/cross.py) on macOS. |
 | `base`, `hardware` | The two APK sets. The [collector](../ports/fajita/collect_packages.py) and checker both take the first match in mirror, flat filename, then cache order. An incorrect first match fails the check. |
 | `decoder` | Both original Debian armel archives in the [hardware cache](../ports/fajita/retail-ui.md#building-and-checking). |
 | `mesa`, `xorg` | The [Mesa archive and development APKs](../ports/fajita/freedreno.py) and [Xorg sources and headers](../ports/fajita/build_dummy.py), each in its own flat directory. |

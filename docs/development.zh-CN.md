@@ -78,13 +78,13 @@ python3.12 -B scripts/doctor.py desktop
 python3.12 -B scripts/doctor.py x11
 ```
 
-- `kernel` 检查 macOS arm64 主机、`GNUMAKE`、`NATIVE_SDK`、`LLVM_BIN`、主机工具和 OpenSSL 3。Clang 的完整版本标识须与 `fajita.config` 一致。若覆盖 `OPENSSL_PREFIX`，构建内核时也传入 `--openssl "$OPENSSL_PREFIX"`。
-- `desktop` 覆盖 Mesa 和打包。先启用 Mesa 的 Python 环境，设置 `LLVM`、`HARMATTAN_ARMEL_CLANG`、`LZO_LIBRARY`，按需配置 `HARMATTAN_DEBUGFS`、`HARMATTAN_LIBDEFLATE` 和 `GLSLANG_VALIDATOR`。检查会在临时目录编译一个极小的着色器。
+- `kernel` 检查主机、`GNUMAKE`、`LLVM_BIN`、LLD、编译工具和 OpenSSL，macOS 还会检查 `LINUX_INPUTS` 中的 musl 源码包。若覆盖 `OPENSSL_PREFIX`，构建内核时也传入 `--openssl "$OPENSSL_PREFIX"`。
+- `desktop` 覆盖 Mesa 和打包。先启用 Mesa 的 Python 环境，设置 `LLVM`、`MESA_INPUTS`、`HARMATTAN_ARMEL_CLANG`、`LZO_LIBRARY`，按需配置 `HARMATTAN_DEBUGFS`、`HARMATTAN_LIBDEFLATE` 和 `GLSLANG_VALIDATOR`。检查会在临时目录编译一个极小的着色器。
 - `x11` 检查主机 Rust 和 C/C++ 工具、Xvfb 和 X11 开发包。另按[窗口测试](../ports/fajita/README.zh-CN.md#验证)运行压力测试。
 
 ## 本地构建
 
 1. 阅读[输入清单](guest-inputs.zh-CN.md)和[分发范围](../LEGAL.zh-CN.md)。运行 `python3.12 -B ports/fajita/collect_packages.py`，再加 `--hardware` 运行一次。两条命令仅列出锁定的 APK 输入，不下载文件。
-2. 按[内核复现指南](../ports/fajita/linux739.zh-CN.md#离线复现)准备 3 个外部源码输入、仓库内 38 份板级源码和主机工具链。已验证的内核构建环境为 macOS arm64，无需 N9 文件系统。
+2. 按[内核复现指南](../ports/fajita/linux739.zh-CN.md#离线复现)准备 SDM845 源码、两个补丁、仓库内 38 份板级源码和主机工具。macOS 还需锁定版本的 ELF 头文件。无需 N9 介质。
 3. 构建桌面镜像时，按 [6T 离线构建](../ports/fajita/README.zh-CN.md#离线构建)准备[硬件缓存](../ports/fajita/hardware.zh-CN.md#构建和核对)与 [Mesa 前缀](../ports/fajita/mcompositor.zh-CN.md#准备本地驱动)。使用全新输出目录，并以原版文件系统核验镜像。没有获授权的配对手机时，请止于离线步骤。
 4. `downloads/`、`extracted/`、`local/` 和 `artifacts/` 保持私有。主机构建通过后，仍需按影响范围完成[真机验收](../ports/fajita/README.zh-CN.md#分级验证与证据复用)。

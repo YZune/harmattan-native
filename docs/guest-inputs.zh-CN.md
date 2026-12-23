@@ -28,7 +28,7 @@ python3.12 -B scripts/inputs.py hardware --check "$HW_SOURCE"
 | 分组 | 目录内容 |
 | --- | --- |
 | `guest` | [介质锁](guest-media.json)中的 N9 原版固件与 SDK 文件。 |
-| `kernel`、`board` | [inputs.json](../ports/fajita/inputs.json) 中的三份外部源码，以及仓库内的内核配置和板级文件。 |
+| `kernel`、`board` | [inputs.json](../ports/fajita/inputs.json) 中的三份内核源码输入和 38 份板级文件，以及 [llvm739.py](../ports/fajita/llvm739.py) 中的配置。macOS 还需校验 [musl 源码包](../ports/fajita/cross.py)。 |
 | `base`、`hardware` | 两组 APK。[收集器](../ports/fajita/collect_packages.py)和检查器依次查找镜像目录、扁平目录的原始文件名和缓存文件名。首个匹配文件摘要不符时检查失败。 |
 | `decoder` | [硬件缓存](../ports/fajita/retail-ui.zh-CN.md#构建和检查)中的两个原始 Debian armel 包。 |
 | `mesa`、`xorg` | [Mesa 源码和开发包](../ports/fajita/freedreno.py)及 [Xorg 源码和头文件](../ports/fajita/build_dummy.py)，分别放在两个扁平目录。 |

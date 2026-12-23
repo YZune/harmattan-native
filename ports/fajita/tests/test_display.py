@@ -54,7 +54,7 @@ class Driver(unittest.TestCase):
 
     def test_module_config_is_the_pinned_739_board_seed(self):
         lock = json.loads((SRC/'inputs.json').read_bytes())
-        pins = lock['linux739']
+        pins = build_linux739.llvm739.current(lock['linux739'])
         config, _ = build_linux739.board_inputs(SRC/'kernel739', pins)
         self.assertEqual(image.sha(config), pins['config'])
         self.assertEqual(config, (SRC/'kernel739/fajita.config').read_bytes())

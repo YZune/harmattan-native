@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only
-"""Build the offline 7.3.9 SDM845 RAM kernel and its matching drivers on Darwin."""
+"""Build the offline 7.3.9 SDM845 RAM kernel and its matching drivers on macOS and Linux."""
 import argparse
 import gzip
 import io
@@ -10,14 +10,18 @@ import os
 from pathlib import Path
 import platform
 import re
+import shlex
 import shutil
 import stat
 import subprocess
+import sys
 import tarfile
 
 import ams641rw
 import board
 import build_panel
+import cross
+import llvm739
 import linux739
 import wcn739
 import tfa739
@@ -367,7 +371,8 @@ def sources(inputs, linux, pins, env):
                        cwd=linux, check=True, env=env)
     require('VERSION = 7\nPATCHLEVEL = 3\nSUBLEVEL = 9\nEXTRAVERSION =\n' in
             (linux/'Makefile').read_text(), 'wrong kernel version')
-    darwin(linux)
+    if platform.system() == 'Darwin':
+        darwin(linux)
     sdm845_display(linux)
     with (linux/DTS).open('a') as f:
         f.write(BOARD)
@@ -389,27 +394,30 @@ def wcn3990_disconnect(linux):
 
 
 def build(args):
-    require((platform.system(), platform.machine()) == ('Darwin', 'arm64'), 'macOS arm64 only')
+    system = platform.system()
+    require((system, platform.machine()) in (('Darwin', 'arm64'), ('Linux', 'aarch64'), ('Linux', 'x86_64')),
+            'expected macOS arm64 or Linux arm64/x86_64')
     os.umask(0o077)
     work = args.out.resolve()
     require(re.fullmatch(r'[A-Za-z0-9_./-]+', str(work)), 'Kbuild requires a simple output path')
     require(1 <= args.jobs <= 16, 'expected between 1 and 16 jobs')
     lock = json.loads((SRC/'inputs.json').read_bytes())
-    pins = lock['linux739']
+    pins = llvm739.current(lock['linux739'])
     config, board_sources = board_inputs(SRC/'kernel739', pins)
     make = args.make.resolve(strict=True)
     require('GNU Make 4.4.1' in subprocess.check_output([make, '--version'], text=True),
             'expected GNU Make 4.4.1')
-    native = args.native.resolve(strict=True)
-    elf = (native/'sysroot/usr/include/elf.h').read_bytes()
-    require(sha(elf) == lock['panel_state']['elf_header_sha256'], 'wrong native SDK elf.h')
     tools = args.llvm.resolve(strict=True)
-    env = build_panel.environment(f'{tools}:{native}/llvm/bin', work)
+    cross.check_tools(tools)
+    env = build_panel.environment(tools, work)
     env.update(KBUILD_BUILD_TIMESTAMP='Sat Dec 19 10:00:00 UTC 2026', KBUILD_BUILD_VERSION='1',
-               GIT_CEILING_DIRECTORIES=str(work), PKG_CONFIG_PATH=f'{args.openssl}/lib/pkgconfig')
+               GIT_CEILING_DIRECTORIES=str(work))
+    if system == 'Darwin':
+        env['PKG_CONFIG_PATH'] = f'{args.openssl}/lib/pkgconfig'
     linux, obj, headers = work/'linux', work/'obj', work/'host-headers'
     work.mkdir(mode=0o700, parents=True, exist_ok=False)
-    build_panel.host_headers(headers, elf)
+    if system == 'Darwin':
+        build_panel.host_headers(headers, cross.host_elf(args.inputs))
     sources(args.inputs, linux, pins, env)
     drivers(work/'modules', linux, lock, board_sources)
     wcn = getattr(args, 'wcn_739', False)
@@ -424,10 +432,9 @@ def build(args):
             stream.write(wcn739.OVERLAY)
     obj.mkdir()
     (obj/'.config').write_bytes(config)
+    kgzip = shlex.join([sys.executable, '-I', '-B', str(SRC/'kgzip.py')])
     command = [make, '-C', linux, f'O={obj}', f'-j{args.jobs}', 'ARCH=arm64', 'LLVM=1',
-               'HOSTCC=/usr/bin/clang', 'HOSTCXX=/usr/bin/clang++',
-               f'HOSTCFLAGS=-I{headers} -I{args.openssl}/include', f'HOSTLDFLAGS=-L{args.openssl}/lib',
-               f'HOSTCFLAGS_file2alias.o=-include {headers}/darwin-uuid.h',
+               'KGZIP='+kgzip, *cross.host_flags(system, headers, args.openssl),
                'KCFLAGS=-Wno-array-bounds', 'LOCALVERSION=']
     with (work/'build.log').open('xb') as log:
         def run(*goals):
@@ -447,9 +454,8 @@ def build(args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--inputs', type=Path, required=True, help='SDM845 archive and two incremental patches')
-    parser.add_argument('--native', type=Path, required=True, help='OpenHarmony native SDK root')
-    parser.add_argument('--llvm', type=Path, required=True, help='LLVM 24 bin directory')
+    parser.add_argument('--inputs', type=Path, required=True, help='SDM845 archive and two patches, plus the musl archive on macOS')
+    parser.add_argument('--llvm', type=Path, required=True, help='upstream LLVM 22.1.8 bin directory')
     parser.add_argument('--make', type=Path, required=True, help='GNU Make 4.4.1')
     parser.add_argument('--openssl', type=Path, default=Path('/opt/homebrew/opt/openssl@3'))
     parser.add_argument('--out', type=Path, required=True, help='new, private build directory')

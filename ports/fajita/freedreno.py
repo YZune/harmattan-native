@@ -8,6 +8,7 @@ import subprocess
 import tarfile
 
 import compositor
+import cross
 from image import file_sha, require
 from packages import payload
 
@@ -65,14 +66,15 @@ def prepare(inputs, out, llvm):
     resource_file.write_text(source_text.replace(marker, policy+marker))
     lib = sysroot/'usr/lib'
     tools = llvm/'bin'
-    resource = subprocess.check_output([tools/'clang', '-print-resource-dir'], text=True).strip()
-    runtime = Path(resource)/'lib/aarch64-linux-ohos'
+    cross.check_tools(tools)
+    runtime = out/'compiler-rt'
+    cross.install_runtime(inputs, runtime)
     for base, kinds in [('crtbegin', ('', 'S', 'T')), ('crtend', ('', 'S'))]:
-        obj = runtime/('clang_rt.'+base+'.o')
+        obj = runtime/('clang_rt.'+base+'-aarch64.o')
         require(obj.is_file(), 'missing compiler-rt '+base)
         for suffix in kinds:
             (lib/(base+suffix+'.o')).symlink_to(obj)
-    (lib/'libgcc.a').symlink_to(runtime/'libclang_rt.builtins.a')
+    (lib/'libgcc.a').symlink_to(runtime/cross.BUILTINS)
     (lib/'libgcc_s.so').symlink_to('libgcc_s.so.1')
     pkg = shutil.which('pkg-config')
     require(pkg, 'missing pkg-config')
@@ -88,7 +90,8 @@ def prepare(inputs, out, llvm):
 c = {[str(tools/'clang'), *args]}
 cpp = {[str(tools/'clang++'), *cxx]}
 ar = '{tools}/llvm-ar'
-strip = '{tools}/llvm-strip'
+# Meson adds these on Darwin. Make Linux install the same ELF symbol tables.
+strip = {[str(tools/'llvm-strip'), '-S', '-x']}
 pkg-config = '{pkg}'
 [properties]
 sys_root = '{sysroot}'
@@ -111,7 +114,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--inputs', required=True, type=Path)
     parser.add_argument('--out', required=True, type=Path)
-    parser.add_argument('--llvm', required=True, type=Path, help='OpenHarmony native SDK llvm directory')
+    parser.add_argument('--llvm', required=True, type=Path, help='upstream LLVM 22.1.8 root containing bin/')
     parser.add_argument('-j', type=int, default=8)
     args = parser.parse_args()
     out = args.out.resolve()

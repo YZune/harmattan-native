@@ -35,10 +35,13 @@
 
 让 `MESA_INPUTS` 指向存放 `mesa-25.2.7.tar.xz`（[发布校验值](https://www.mail-archive.com/mesa-dev%40lists.freedesktop.org/msg225080.html)）和 [freedreno.py](freedreno.py) 所列全部 Alpine v3.23 main AArch64 APK 的目录。脚本会先校验源码和软件包摘要，只为线性渲染目标增加一处缓存一致性设置，离线构建 MSM Freedreno 驱动，最后核验输出库和头文件。软件包清单与基础镜像的输入锁分开。
 
-让 `LLVM` 指向 OpenHarmony 原生 SDK 的 `llvm` 目录，需包含 AArch64 compiler-rt。已核验构建使用 Clang 15、pkg-config、Meson 1.12.1、Ninja 1.13.2、Mako 1.4.3、PLY 3.11、PyYAML 6.0.4、packaging 26.4、Flex 2.6.4 和 Bison 3.8.2。使用全新的输出目录。若摘要不一致，先检查原料及工具链。
+链接 ARM32 程序时，LLD 需要 QtGui 动态符号表中首个非局部符号的索引。[cross.py](cross.py) 核对 PR1.3 原始文件摘要后，仅将临时链接副本的 `sh_info` 从 3 调整为 5。额外的两个局部符号是异常表边界。桌面仍加载原始 QtGui 文件。
+
+将 `LLVM` 指向上游 LLVM 22.1.8 根目录，`compiler-rt-21.1.2-r0.apk` 放入 `MESA_INPUTS`。构建器校验 Alpine 包后只提取 [cross.py](cross.py) 锁定的两个 AArch64 启动目标文件和内建函数静态库。已核验构建使用 Clang 22.1.8、pkg-config、Meson 1.12.1、Ninja 1.13.2、Mako 1.4.3、PLY 3.11、PyYAML 6.0.4、packaging 26.4、Flex 2.6.4 和 Bison 3.8.2。使用全新的输出目录。若摘要不一致，先检查原料及工具链。
 
 ```sh
 python3.12 -B "$P/freedreno.py" --inputs "$MESA_INPUTS" --llvm "$LLVM" --out "$D/mesa"
+export FAJITA_BUILTINS="$D/mesa/compiler-rt/libclang_rt.builtins-aarch64.a"
 fajita_hardware_build --mcompositor "$D/mesa/install/usr" \
     --motion-check --panel-usb "$PANEL_USB_ID" --session-seconds 150 --out "$D/motion"
 python3.12 -B "$P/verify.py" "$D/motion" --rootfs "$D/retail/retail-rootfs.ext4" --check-shader
@@ -176,7 +179,7 @@ Review 后，回放、采样端和验收端统一使用 [`launcher_grid.py`](lau
 
 先开时钟的对照组记录了 1,060 次更新。标准校验器要求先开计算器，按实际顺序独立复核时，两次淡入和六次边缘手势均通过检查。左下角时钟卡片曾在第 774–776 行有 648 个像素超差。原版 `MNavigationBarStyle` 在底部 72 像素的工具栏上方绘制 `meegotouch-menu-shadow-top.png`。该图为 32 × 12 的黑色渐变。按原图每行透明度在压暗后的卡片上叠加阴影，第 770–781 行在两种顺序下均满足每通道最多一级的舍入误差。校验已扩至第 781 行。对照组仅用于诊断，不替代标准回放。
 
-桌面构建时，将 `xorg-server-1.9.5.tar.bz2`、`xf86-video-dummy-0.3.4.tar.bz2`、`pciaccess.h` 以及 Pixman 0.46.4 的 `pixman.h` 和 `pixman-version.h` 放在 `DUMMY_INPUTS` 目录。使用[已准备的软件包和 SDK 头文件](README.zh-CN.md)以及 Clang 15 和 LLD。[离线构建脚本](build_dummy.py)检查输入，并按真机使用的模块核对产物的 SHA-256。传入 `--xorg-inputs "$DUMMY_INPUTS"`，默认目录为 `PACKAGES/xorg`。也可以单独构建模块。
+桌面构建时，将 `xorg-server-1.9.5.tar.bz2`、`xf86-video-dummy-0.3.4.tar.bz2`、`pciaccess.h` 以及 Pixman 0.46.4 的 `pixman.h` 和 `pixman-version.h` 放在 `DUMMY_INPUTS` 目录。使用[已准备的软件包和 SDK 头文件](README.zh-CN.md)以及 Clang 22.1.8 和 LLD。[离线构建脚本](build_dummy.py)检查输入，并按真机使用的模块核对产物的 SHA-256。传入 `--xorg-inputs "$DUMMY_INPUTS"`，默认目录为 `PACKAGES/xorg`。也可以单独构建模块。
 
 ```sh
 HARMATTAN_ARMEL_CLANG="$LLVM/bin/clang" python3.12 -B "$P/build_dummy.py" \

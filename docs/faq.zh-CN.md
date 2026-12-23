@@ -23,7 +23,7 @@
 
 ## 应使用哪一种内核？
 
-- 首次离线构建选择 `--offline`，核对 `bundle-offline`。若 `LLVM_BIN` 检查失败，对照 `fajita.config` 中的完整版本标识。两份 Clang 24 也可能产生不同输出。
+- 首次离线构建选择 `--offline`，核对 `bundle-offline`。若 `LLVM_BIN` 检查失败，对照 `clang --version` 与 `fajita.config` 中的 `CONFIG_CC_VERSION_TEXT`，使用同一份上游 22.1.8 发行包中的 LLVM 和 LLD。
 - 日常 RAM 或常驻联网版的内核选项为 `--wcn-739 --wcn-settings`，对应清单组 `bundle-daily`。仅用 `--wcn-739` 的独立诊断内核对应 `bundle-diagnostic`。三个目录分开保存。详见[无线限制](../ports/fajita/hardware.zh-CN.md)。
 - 若 Kbuild 拒绝路径，另建仅含 ASCII 字母、数字、下划线、点、斜杠和连字符的绝对输出路径。保留之前的目录。
 

@@ -78,13 +78,13 @@ python3.12 -B scripts/doctor.py desktop
 python3.12 -B scripts/doctor.py x11
 ```
 
-- `kernel` checks the macOS arm64 host, `GNUMAKE`, `NATIVE_SDK`, `LLVM_BIN`, host utilities and OpenSSL 3. The full Clang identity in `fajita.config` matters. If you override `OPENSSL_PREFIX`, also pass `--openssl "$OPENSSL_PREFIX"` to the kernel builder.
-- `desktop` covers Mesa and packaging. Activate the Mesa Python environment, set `LLVM`, `HARMATTAN_ARMEL_CLANG` and `LZO_LIBRARY`, and configure `HARMATTAN_DEBUGFS`, `HARMATTAN_LIBDEFLATE` and `GLSLANG_VALIDATOR` as needed. The check compiles a tiny shader into a temporary directory.
+- `kernel` checks the host, `GNUMAKE`, `LLVM_BIN`, LLD, build utilities and OpenSSL. On macOS it also checks the musl archive in `LINUX_INPUTS`. Pass any custom `OPENSSL_PREFIX` to the builder with `--openssl "$OPENSSL_PREFIX"`.
+- `desktop` covers Mesa and packaging. Activate the Mesa Python environment, set `LLVM`, `MESA_INPUTS`, `HARMATTAN_ARMEL_CLANG` and `LZO_LIBRARY`, and configure `HARMATTAN_DEBUGFS`, `HARMATTAN_LIBDEFLATE` and `GLSLANG_VALIDATOR` as needed. The check compiles a tiny shader into a temporary directory.
 - `x11` checks the host Rust and C/C++ tools, Xvfb and the X11 development packages. See the [window tests](../ports/fajita/README.md#validation) for the separate stress run.
 
 ## Build locally
 
 1. Read the [input inventory](guest-inputs.md) and [sharing policy](../LEGAL.md). Use `python3.12 -B ports/fajita/collect_packages.py` and repeat with `--hardware` to list locked APK inputs without fetching them.
-2. Follow [kernel reproduction](../ports/fajita/linux739.md#reproduce-offline) for the three external sources, 38 in-tree board files and host toolchain. The tested kernel recipe targets macOS arm64. It does not need the N9 filesystem.
+2. Follow [kernel reproduction](../ports/fajita/linux739.md#reproduce-offline) for the SDM845 tree, two patches, 38 in-tree board files and host tools. macOS also needs a pinned ELF header. No N9 media is required.
 3. For a desktop image, follow the [6T offline build](../ports/fajita/README.md#offline-build), including the [hardware cache](../ports/fajita/hardware.md#build-and-verify) and [Mesa prefix](../ports/fajita/mcompositor.md#prepare-the-private-driver). Use fresh output directories and verify the image against the original filesystem. Stop before the device steps unless you have an authorized paired handset.
 4. Keep `downloads/`, `extracted/`, `local/` and `artifacts/` private. A successful host build does not complete the [device acceptance plan](../ports/fajita/README.md#validation-levels-and-evidence-reuse).

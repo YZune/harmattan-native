@@ -169,7 +169,7 @@ Relocation section '.rela__patchable_function_entries' at offset 0x50c0 contains
         lock = json.loads((SRC/'inputs.json').read_bytes())
         pin = lock['hardware']['vibra']
         self.assertEqual(pin['source'], {p: image.file_sha(SRC/p) for p in ('vibra_ff.h', 'vibra_pmic.h', 'vibra_wave.h')})
-        pins = lock['linux739']
+        pins = build_linux739.llvm739.current(lock['linux739'])
         _, sources = build_linux739.board_inputs(SRC/'kernel739', pins)
         source = sources['fajita_vibra.c']
         self.assertEqual(source, (SRC/'kernel739/fajita_vibra.c').read_bytes())

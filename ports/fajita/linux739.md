@@ -14,14 +14,16 @@ Offline builds select the verified 7.3.9 bundle in order from `--linux-739 DIR`,
 
 For subsequent [GLES development and paired replays](gles.md), reuse the verified bundle. Desktop builds also require the Rust toolchain and target library listed there.
 
-The kernel build is separate from the image build. It needs only three external source inputs and the documented toolchain. Put them in `LINUX_INPUTS` with their original names. Other unrelated files in that directory do not affect the build.
+Put these three kernel sources in `LINUX_INPUTS` under the original filenames. This build is independent of the desktop and the N9 media.
 
 - [linux-sdm845-7.3.7-r0.tar.gz](https://gitlab.com/sdm845-mainline/linux/-/archive/sdm845-7.3.7-r0/linux-sdm845-7.3.7-r0.tar.gz) at commit `3910829c2102a2067abc65767164961aeed2d016`
 - [patch-7.3.7-8.xz](https://cdn.kernel.org/pub/linux/kernel/v7.x/incr/patch-7.3.7-8.xz) and [patch-7.3.8-9.xz](https://cdn.kernel.org/pub/linux/kernel/v7.x/incr/patch-7.3.8-9.xz) from kernel.org
 
-The accepted 7.3.9 configuration and board sources live in `ports/fajita/kernel739/`. The [configuration](kernel739/fajita.config) is checked against `linux739.config` and used as the `olddefconfig` seed. Its output is checked against the same locked digest. `fajita_vibra.c` and `include/dt-bindings/input/qcom,spmi-haptics.h` derive from the upstream `qcom-spmi-haptics` driver and header in the locked 6.16.7 board kernel. The 36 `.c`/`.h` files under `tfa98xx/` derive from its `tfa98xx-downstream` codec. All 38 are independent GPL board sources locked by `linux739.board_sources` through a forward-slash path relative to `ports/fajita/kernel739/` and a SHA-256 digest. Keep the original copyright and license notices. See [NOTICE](../../NOTICE). No 6.16.7 kernel APK, source tree, historical build or archive is needed.
+The accepted 7.3.9 configuration and board sources live in `ports/fajita/kernel739/`. The [configuration](kernel739/fajita.config) is checked against [`llvm739.OFFLINE['config']`](llvm739.py) and used as the `olddefconfig` seed. Its output is checked against the same locked digest. `fajita_vibra.c` and `include/dt-bindings/input/qcom,spmi-haptics.h` derive from the upstream `qcom-spmi-haptics` driver and header in the locked 6.16.7 board kernel. The 36 `.c`/`.h` files under `tfa98xx/` derive from its `tfa98xx-downstream` codec. All 38 are independent GPL board sources locked by `linux739.board_sources` through a forward-slash path relative to `ports/fajita/kernel739/` and a SHA-256 digest. Keep the original copyright and license notices. See [NOTICE](../../NOTICE). No 6.16.7 kernel APK, source tree, historical build or archive is needed.
 
-Use macOS arm64, Apple Clang 21, GNU Make 4.4.1, OpenSSL 3, the same native SDK and the Chromium LLVM 24.0.0git bin directory at LLVM revision `e063be79adf127cce301fe5948273102a33012b6`. Run from the repository root with a fresh output directory. The builder checks the three external source inputs, the repository configuration and 38 board sources, the resulting configuration, vmlinuz, both DTBs, `kernel.tar` and 54 modules against the `linux739` section. Each run checks only its own output and never updates the lock. To check reproducibility independently, build into two separate new output directories and compare both complete `bundle` trees byte for byte with a recursive comparison such as `diff -r`.
+Use upstream [LLVM 22.1.8](https://github.com/llvm/llvm-project/releases/tag/llvmorg-22.1.8) including LLD, GNU Make 4.4.1, Flex, Bison and OpenSSL development files. On macOS arm64 use Apple Clang 21 for host programs and add [musl-1.2.5.tar.gz](https://musl.libc.org/releases/musl-1.2.5.tar.gz) to `LINUX_INPUTS` for `elf.h`. Linux arm64 and x86_64 use system ELF headers and host `cc` and `c++`.
+
+Set `LLVM_BIN` to the extracted `bin` directory. [cross.py](cross.py) checks the compiler revision and host input. [llvm739.py](llvm739.py) pins the new configuration, kernel, both DTBs, `kernel.tar` and 54 modules. The old output digests remain available to verify archived images. Compare the complete `bundle` trees from two fresh builds with `diff -r`. Kbuild uses [kgzip.py](kgzip.py) for the embedded configuration and the kernel image so both hosts use the same zlib settings and gzip header. The builder never updates the lock.
 
 The example also builds a RAM image afterward. That step uses the [existing private inputs](README.md#offline-build), [hardware cache](hardware.md#build-and-verify), [Mesa prefix](mcompositor.md#prepare-the-private-driver) and display inputs prepared separately. The kernel step does not use them.
 
@@ -29,7 +31,7 @@ The example also builds a RAM image afterward. That step uses the [existing priv
 P=ports/fajita
 # Kernel build. It uses LINUX_INPUTS, repository sources and the toolchain.
 python3.12 -B "$P/build_linux739.py" --inputs "$LINUX_INPUTS" \
-  --make "$GNUMAKE" --native "$NATIVE_SDK" --llvm "$LLVM_BIN" --out "$D/k739"
+  --make "$GNUMAKE" --llvm "$LLVM_BIN" --out "$D/k739"
 # Later RAM image build. It also uses the retail rootfs, packages, hardware
 # cache, Mesa prefix and display inputs.
 # Either pass --linux-739 "$D/k739/bundle" here, set HARMATTAN_LINUX_739, or

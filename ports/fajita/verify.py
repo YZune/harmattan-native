@@ -33,6 +33,7 @@ import startup_audio
 import retail_pixels as pixels
 import resident
 import linux739
+import llvm739
 import wcn739
 
 from image import PAGE, check_dtb, require, sha, verified_tree
@@ -307,7 +308,7 @@ def _inspect_image(folder, meta, *, check_shader, clock_libs=False, worker_refer
         kernel_power=bool(meta.get('kernel_power')), nl80211=meta.get('probe') == 'wlancond')
     late = hardware.verify(tree, folder, extra, lock.get('hardware'), standalone=standalone,
                            resources=resources, sources=meta['sources'], game=game,
-                           board_check=board_check) or {}
+                           board_check=board_check, archived_graphics=not llvm739.active(meta)) or {}
     if resources is not None:
         # Existing application checks inspect the filesystem seen by Home.
         # Reconstruct it only after checking the boot tree and entire pack.

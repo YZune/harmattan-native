@@ -23,7 +23,7 @@ List the relevant [input group](guest-inputs.md#check-local-inputs) and check a 
 
 ## Which kernel should I use?
 
-- For the first offline build select `--offline` and verify `bundle-offline`. If `LLVM_BIN` fails, compare the full revision in `fajita.config`. Two Clang 24 builds can produce different outputs.
+- For the first offline build select `--offline` and verify `bundle-offline`. If `LLVM_BIN` fails, compare `clang --version` with `CONFIG_CC_VERSION_TEXT` in `fajita.config`. Use upstream LLVM and LLD 22.1.8 from the same release.
 - For a daily RAM or resident WLAN build, the kernel flags are `--wcn-739 --wcn-settings` and the inventory group is `bundle-daily`. The separate `--wcn-739` diagnostic kernel uses `bundle-diagnostic`. Keep the three outputs separate. See [wireless restrictions](../ports/fajita/hardware.md).
 - If Kbuild rejects the path, use a new absolute output path containing only ASCII letters, digits, underscores, dots, slashes and hyphens. Retain prior directories.
 
