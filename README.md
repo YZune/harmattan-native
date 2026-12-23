@@ -1,22 +1,52 @@
 # Harmattan Native
 
-[简体中文](README.zh-CN.md) · [Watch the OnePlus 6T demo](https://www.youtube.com/watch?v=WKJW_6FgFAU) · [What works](STATUS.md) · [Development history](CHANGELOG.md) · [Contribute](CONTRIBUTING.md)
+[简体中文](README.zh-CN.md) · [Quick start with an agent](#quick-start-with-an-agent) · [Watch the OnePlus 6T demo](https://www.youtube.com/watch?v=WKJW_6FgFAU) · [What works](STATUS.md) · [Development history](CHANGELOG.md) · [Contribute](CONTRIBUTING.md)
 
 Swipe between Home, running apps and events on a **OnePlus 6T (fajita)** using the Nokia N9's original MeeGo Harmattan PR1.3 desktop. Linux 7.3.9 runs the 32-bit ARM applications directly on the Snapdragon 845. The original `mcompositor` and Nokia Swipe handle gestures and transitions.
 
 **Developer preview.** Calls, camera capture and system suspend remain unavailable. The video shows an earlier build. See the [test record](STATUS.md) for the scope of each result.
 
-## Ask an agent to run it on a OnePlus 6T
+## Quick start with an agent
 
-Use an Apple Silicon Mac and an unlocked OnePlus 6T test phone you can recover. A temporary boot can affect boot metadata. If you have permission to use the [N9 firmware and Qt SDK](docs/guest-inputs.md), open this repository in an agent with terminal access and send this sentence.
+Use an **Apple Silicon Mac** and an **unlocked OnePlus 6T test phone** you can recover. Back up your data first. The desktop runs from RAM for 180 seconds with the modem and Wi-Fi off. It does not flash the phone. A temporary boot can still affect boot metadata.
 
-> Run `sh start run --setup --fetch-media` to install dependencies, download the originals I have permission to use, boot Harmattan temporarily on my OnePlus 6T and tell me the result after verifying its return.
+Download and unzip this repository or clone it with Git. In a coding agent that can read files and run terminal commands, open the folder containing `start` and `README.md`. **Copy one of these prompts** into the chat. The agent runs the commands for you.
 
-Downloads use upstream by default. You can also [configure your own mirrors](docs/start.md#choose-download-sources). **In mainland China**, use `sh start run --setup --china --fetch-media` in the prompt. An agent can run `sh start network --china --direct` to [check direct access](docs/start.md#mainland-china-and-local-files) first. Place existing copies of both originals in `downloads/guest-media/`.
+**If you need the agent to download the originals**, first confirm you have permission to use the [N9 firmware and Qt SDK](docs/guest-inputs.md).
 
-Confirm the first pairing in the Mac dialogs. Enter the serial only there. The desktop runs from RAM for 180 seconds with the modem and Wi-Fi off. It does not flash the phone. Keep USB connected until fastboot returns. Omit `--fetch-media` if you have the originals locally. See [first run, host requirements and troubleshooting](docs/start.md).
+```text
+Please download the N9 firmware and Qt SDK I have permission to use,
+install the dependencies, boot Harmattan temporarily on my OnePlus 6T
+and tell me the result after verifying its return to fastboot.
+```
 
-Without a phone, ask the agent to run `sh start build --setup` on Mac or Linux to build and verify an image from local originals. Without media, try the [offline checks](#check-the-source-offline).
+**If you already have both originals**, place them in `downloads/guest-media/` under their original filenames.
+
+```text
+Please install the dependencies, set up the environment and get this
+project running on my connected OnePlus 6T.
+```
+
+On a mainland China connection, you can add “Please prefer mainland China mirrors.” Those mirrors do not cover the two originals yet. Use local copies if downloads fail. Elsewhere, downloads use upstream by default. You can also [configure your own mirrors](docs/start.md#choose-download-sources).
+
+### Once the agent starts
+
+1. When prompted, [enter fastboot](docs/start.md#three-minutes-on-the-phone) and connect the phone to the Mac with a USB data cable. On first pairing, enter the serial shown on the phone in the Mac dialog and check both boot slots. **Keep the serial out of the chat.**
+2. When the desktop appears, try swiping between views and opening Notes. Stay connected until the phone returns to fastboot automatically.
+3. Wait for the agent to report `RAM_VERIFIED`. This confirms the phone's desktop report and return to fastboot passed verification. `IMAGE_VERIFIED` confirms only the image build and checks.
+
+**No phone?** On Mac or Linux, ask the agent to build and verify an image from local originals. Without the originals, you can still [check the source offline](#check-the-source-offline).
+
+<details>
+<summary>Commands and troubleshooting</summary>
+
+- With local originals, run `sh start run --setup`. Append `--fetch-media` to authorize downloading missing originals or `--china` to prefer mainland China mirrors. You can use both flags together.
+- Use `sh start build --setup` for a build only. Run `sh start network --china --direct` to check direct access from mainland China.
+- See [host requirements, download help and results](docs/start.md). On `DEVICE_STOP`, stop and inspect the phone and local records. Never retry automatically.
+
+</details>
+
+## Explore the project
 
 | I want to… | Start here |
 | --- | --- |

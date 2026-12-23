@@ -1,6 +1,6 @@
 # 第一次运行 Harmattan
 
-[English](start.md) · [可复制给 Agent 的一句话](../README.zh-CN.md#让-agent-在一加-6t-上跑起来) · [手动构建](build-from-scratch.zh-CN.md) · [真机边界](../ports/fajita/README.zh-CN.md#真机边界)
+[English](start.md) · [可复制给 Agent 的一句话](../README.zh-CN.md#用-agent-快速开始) · [手动构建](build-from-scratch.zh-CN.md) · [真机边界](../ports/fajita/README.zh-CN.md#真机边界)
 
 ## 先准备好手机和电脑
 

@@ -1,6 +1,6 @@
 # Run Harmattan for the first time
 
-[简体中文](start.zh-CN.md) · [Copy a prompt for your agent](../README.md#ask-an-agent-to-run-it-on-a-oneplus-6t) · [Manual build](build-from-scratch.md) · [Phone precautions](../ports/fajita/README.md#physical-device-precautions)
+[简体中文](start.zh-CN.md) · [Copy a prompt for your agent](../README.md#quick-start-with-an-agent) · [Manual build](build-from-scratch.md) · [Phone precautions](../ports/fajita/README.md#physical-device-precautions)
 
 ## Get the phone and computer ready
 

@@ -1,22 +1,50 @@
 # Harmattan Native
 
-[English](README.md) · [观看一加 6T 真机演示](https://www.youtube.com/watch?v=WKJW_6FgFAU) · [支持情况](STATUS.zh-CN.md) · [开发记录](CHANGELOG.zh-CN.md) · [参与贡献](CONTRIBUTING.zh-CN.md)
+[English](README.md) · [用 Agent 快速开始](#用-agent-快速开始) · [观看一加 6T 真机演示](https://www.youtube.com/watch?v=WKJW_6FgFAU) · [支持情况](STATUS.zh-CN.md) · [开发记录](CHANGELOG.zh-CN.md) · [参与贡献](CONTRIBUTING.zh-CN.md)
 
 在**一加 6T（fajita）**上使用诺基亚 N9 原版 MeeGo Harmattan PR1.3 桌面，横滑切换应用列表、多任务和事件视图。Linux 7.3.9 在骁龙 845 上直接执行 32 位 ARM 应用，原版 `mcompositor` 和诺基亚 Swipe 负责手势与窗口过渡。
 
 **开发者预览。** 通话、相机拍摄和系统休眠尚未适配。视频展示较早的构建，各版本的实测范围见[验证记录](STATUS.zh-CN.md)。
 
-## 让 Agent 在一加 6T 上跑起来
+## 用 Agent 快速开始
 
-准备一台 Apple Silicon Mac 和一部已解锁、有恢复手段的一加 6T 测试机。临时启动可能影响引导元数据。确认你有权使用 [N9 固件和 Qt SDK](docs/guest-inputs.zh-CN.md) 后，在本仓库打开能执行终端命令的 Agent，发这一句就行。
+准备一台 **Apple Silicon Mac** 和一部**已解锁、能恢复系统的一加 6T 测试机**。先备份数据。桌面从内存运行 180 秒，关闭基带和 Wi-Fi，不刷机。临时启动仍可能影响引导元数据。
 
-> 请执行 `sh start run --setup --fetch-media`，安装依赖、下载我有权使用的原始介质，在我的一加 6T 上临时运行 Harmattan，等手机返回并核验后告诉我结果。
+下载并解压本仓库，或用 Git 克隆。用能读取文件、执行终端命令的编程 Agent 打开包含 `start` 和 `README.md` 的文件夹。**选一句复制给 Agent 即可**，无需自己敲命令。
 
-默认从上游下载，也可以[配置自己的镜像](docs/start.zh-CN.md#选择下载来源)。**在中国大陆**，可把命令换成 `sh start run --setup --china --fetch-media`。可先让 Agent 用 `sh start network --china --direct` [检查哪些站点能直连](docs/start.zh-CN.md#中国大陆网络和离线文件)。已有的两份原始介质请放在 `downloads/guest-media/`。
+**需要 Agent 下载原件**，请先确认你有权使用 [N9 固件和 Qt SDK](docs/guest-inputs.zh-CN.md)。
 
-首次配对由你在 Mac 弹窗中确认。序列号只填在本机。桌面从内存运行 180 秒，关闭基带和 Wi-Fi，不刷机。保持 USB 连接，直到手机回到 fastboot。已有原始介质可省略 `--fetch-media`。详见[首次运行、主机要求和故障处理](docs/start.zh-CN.md)。
+```text
+请下载我有权使用的 N9 固件和 Qt SDK，装好依赖，
+在我的一加 6T 上临时运行 Harmattan，等手机返回并核验后告诉我结果。
+```
 
-没有手机也可在 Mac 或 Linux 上让 Agent 执行 `sh start build --setup`，用本地介质构建并验证镜像。没有介质可先做[离线检查](#离线检查源码)。
+**已有两份原件**，请按原文件名放进 `downloads/guest-media/`。
+
+```text
+帮我装好依赖、搭好环境，把这个项目在我连着的一加 6T 上跑起来。
+```
+
+使用中国大陆网络时，可以在提示末尾加上「请优先使用国内镜像」。国内镜像尚未覆盖这两份原件，下载受阻时请使用本地副本。其他地区默认从上游下载，也可以[配置自己的镜像](docs/start.zh-CN.md#选择下载来源)。
+
+### Agent 开始工作后
+
+1. 按提示让手机[进入 fastboot](docs/start.zh-CN.md#手机上的三分钟)，用 USB 数据线连接 Mac。首次配对时，在 Mac 弹窗里输入手机显示的序列号并核对双槽状态。**不要把序列号发给 Agent。**
+2. 看到桌面后可以左右滑动，试着打开记事本。保持 USB 连接，等手机自动回到 fastboot。
+3. 等 Agent 报告 `RAM_VERIFIED`，这表示真机桌面回传和手机返回状态均已核验。`IMAGE_VERIFIED` 仅表示镜像构建和核验完成。
+
+**没有手机？** 在 Mac 或 Linux 上，可以让 Agent 用本地原件构建并核验镜像。没有原件也能参与[离线源码检查](#离线检查源码)。
+
+<details>
+<summary>查看对应命令和故障处理</summary>
+
+- 已有原件时执行 `sh start run --setup`。授权下载缺失原件时追加 `--fetch-media`，优先使用国内镜像时追加 `--china`。
+- 仅构建用 `sh start build --setup`。检查国内直连可用 `sh start network --china --direct`。
+- 参见[主机要求、下载问题和结果说明](docs/start.zh-CN.md)。遇到 `DEVICE_STOP` 时停止操作，检查手机和本地记录，不要自动重试。
+
+</details>
+
+## 了解项目
 
 | 想做什么 | 从这里开始 |
 | --- | --- |
