@@ -2,7 +2,7 @@
 
 [简体中文](development.zh-CN.md) · [Source map](architecture.md) · [Contributing](../CONTRIBUTING.md) · [6T build](../ports/fajita/README.md#offline-build)
 
-Run commands from the repository root. The [first two tests](../README.md#check-the-source-offline) need only Git and Python 3.12+. They run without the N9 inputs, a graphical session or a connected device.
+Run commands from the repository root. The [first two tests](../README.md#check-the-source-offline) need only Git and Python 3.12+. They run without the N9 inputs, a graphical session or a connected device. [The environment check](../scripts/doctor.py) reports missing tools without printing configured paths or installing anything. Its `quick` mode also checks the Python `lzma` and `zlib` modules.
 
 ## Full host suite
 
@@ -10,22 +10,47 @@ Use Python 3.14 with `compression.zstd` and SQLite serialization for full covera
 
 | Dependency | Used by |
 | --- | --- |
-| Host C compiler (`cc`), Rust with edition 2024 and its host standard library | Native helpers, graphics models and C ABI tests. The reference Rust version is 1.100.1. Set `FAJITA_RUSTC` to an existing compiler if needed. |
-| `clang`, `ld.lld`, `xz`, host liblzma | Build cache, parallel compression and the resident XZ decoder test. |
+| Host C and C++ compilers (`cc`, `c++`), Rust with edition 2024 and its host standard library | Native helpers, graphics models and C ABI tests. The reference Rust version is 1.100.1. Set `FAJITA_RUSTC` to an existing compiler if needed. |
+| `clang`, `ld.lld`, `xz`, host zlib and liblzma | Build cache, parallel compression and the resident XZ decoder test. |
 | `pkg-config`, GLib development files, libcurl ≥ 7.85 | Touch and companion tests, WLAN socket callbacks. |
 | Git | Temporary index tests and checks of staged files. |
 
 ```sh
-python3.14 -B -m unittest discover -s ports/fajita/tests -p 'test_*.py' -v
+python3.14 -B scripts/doctor.py host
+python3.14 -B scripts/check-host.py
 python3.14 -B scripts/check-public-tree.py
 ```
 
-A fully provisioned host without private media should skip exactly these three cases. Check each reason and report any additional skip.
+Make sure `ld.lld` is on `PATH`. On macOS with Homebrew, install `lld` and add `$(brew --prefix lld)/bin` if needed. The [public runner](../scripts/check-host.py) clears `HARMATTAN_TEST_ROOTFS` and `HARMATTAN_DEBUGFS` for its process before discovering tests. It fails on any test error, failure or change in the names, reasons or number of these three expected skips.
 
 - [Game](../ports/fajita/tests/test_angrybirds.py) — `test_real_ext4_selection_install_and_verify`.
 - [WLAN settings](../ports/fajita/tests/test_wcn_settings.py) — `test_real_ext4_selection` and `test_status_asset_matches_every_pixel`.
 
-To run them privately, point `HARMATTAN_TEST_ROOTFS` to the verified [PR1.3 ext4](guest-inputs.md), set `HARMATTAN_DEBUGFS` to the trusted executable and put `llvm-readelf` on `PATH`. Repeat the suite. Keep these paths and inputs out of shared automation.
+To run them privately, point `HARMATTAN_TEST_ROOTFS` to the verified [PR1.3 ext4](guest-inputs.md), set `HARMATTAN_DEBUGFS` to the trusted executable and put `llvm-readelf` on `PATH`. Check the input digest and run the suite directly. Keep these paths and inputs out of shared automation.
+
+```sh
+python3.14 -B scripts/doctor.py media
+python3.14 -B -m unittest discover -s ports/fajita/tests -p 'test_*.py' -v
+python3.14 -B scripts/check-public-tree.py
+```
+
+## Reproduce the public checks
+
+The [workflow](../.github/workflows/host.yml) specifies the quick tests and host tool tests on Ubuntu with Python 3.12. The macOS job uses Python 3.14 and a clean source archive. Each job checks the Git index. Both jobs use hosted runners with read-only repository access and no private inputs or paired hardware.
+
+To test a committed revision locally, export `HEAD` into a new directory. Put the host compiler on `PATH` or set `FAJITA_RUSTC` to an absolute path outside the archive. Keep the directory free of generated files. The last step checks file types, local links and section headings and rejects private directories and symlinks.
+
+```sh
+src="$(mktemp -d)"
+git archive HEAD | tar -xf - -C "$src"
+(
+  cd "$src" || exit 1
+  export PYTHONDONTWRITEBYTECODE=1
+  python3.14 -B scripts/doctor.py host &&
+  python3.14 -B scripts/check-host.py &&
+  python3.14 -B scripts/check-public-tree.py
+)
+```
 
 ## Choose a focused check
 
@@ -34,7 +59,7 @@ python3.12 -B -m unittest discover -s ports/fajita/tests -p 'test_drive.py' -v
 python3.12 -B ports/fajita/check_gles.py --plan-739
 ```
 
-Replace `test_drive.py` with the relevant [test module](architecture.md#find-the-right-change). The second command lists device checks without contacting a phone. [Extended graphics tests](../ports/fajita/gles.md#edit-and-check) additionally need the `aarch64-unknown-linux-musl` and `armv7-unknown-linux-gnueabihf` Rust targets. [X11 stress tests](../ports/fajita/README.md#validation) have separate dependencies.
+Replace `test_drive.py` with the relevant [test module](architecture.md#find-the-right-change). The second command lists device checks without contacting a phone. [Extended graphics tests](../ports/fajita/gles.md#edit-and-check) additionally need the `aarch64-unknown-linux-musl` and `armv7-unknown-linux-gnueabihf` Rust targets. Run `python3.14 -B scripts/doctor.py graphics` to check for both target libraries. [X11 stress tests](../ports/fajita/README.md#validation) have separate dependencies.
 
 ## Build locally
 

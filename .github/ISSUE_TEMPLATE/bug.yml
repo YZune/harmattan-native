@@ -1,0 +1,48 @@
+name: Bug report / 问题反馈
+description: Report a reproducible problem / 报告可以复现的问题
+body:
+  - type: markdown
+    attributes:
+      value: |
+        English or Chinese is welcome. For sensitive issues follow SECURITY.md privately.
+        欢迎用中文或英文反馈。敏感问题请按 SECURITY.zh-CN.md 私下报告。
+  - type: dropdown
+    id: area
+    attributes:
+      label: Where did it happen? / 问题出现在哪里？
+      options:
+        - Host tests or build / 主机测试或构建
+        - Offline replay / 离线回放
+        - 6T RAM session / 6T 临时启动
+        - 6T resident system / 6T 常驻系统
+        - Documentation or other / 文档或其他
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Revision and environment / 版本与环境
+      description: Commit, host OS, tool versions or build mode / 提交号、主机系统、工具版本或构建模式
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce / 复现步骤
+      description: Use synthetic inputs and relative paths. Do not repeat an unsafe operation. / 使用合成输入和相对路径，不要重试有风险的操作。
+    validations:
+      required: true
+  - type: textarea
+    id: outcome
+    attributes:
+      label: Expected and observed results / 预期与实际结果
+      description: Separate automated results from what you saw or felt. / 区分自动检查结果与实际看到的画面、触摸反馈。
+    validations:
+      required: true
+  - type: checkboxes
+    id: privacy
+    attributes:
+      label: Before posting / 提交前
+      options:
+        - label: I excluded private inputs, paths, identifiers, pairing data, captures and raw logs. / 已排除私有输入、个人路径、标识、配对资料、截图和原始日志。
+          required: true

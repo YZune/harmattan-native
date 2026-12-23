@@ -17,9 +17,10 @@ For emulation on Apple Silicon, see the separate [Harmattan QEMU](https://github
 
 ## Check the source offline
 
-Run these commands at the repository root with Git and Python 3.12 or newer. They exercise the source rules and package collector with synthetic inputs. You can leave the phone disconnected and the firmware, SDK and compilers uninstalled.
+Run these commands at the repository root with Git and Python 3.12 or newer. Check the environment first, then test the source rules and package collector with synthetic inputs. You can leave the phone disconnected and the firmware, SDK and compilers uninstalled.
 
 ```sh
+python3.12 -B scripts/doctor.py quick
 python3.12 -B -m unittest discover -s ports/fajita/tests -p 'test_public_tree.py' -v
 python3.12 -B -m unittest discover -s ports/fajita/tests -p 'test_collect_packages.py' -v
 python3.12 -B scripts/check-public-tree.py

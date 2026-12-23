@@ -17,9 +17,10 @@
 
 ## 离线检查源码
 
-在仓库根目录使用 Git 和 Python 3.12 或更高版本运行以下命令。它们用合成数据检查源码规则和软件包收集工具，无需连接手机，也无需准备固件、SDK 或编译器。
+在仓库根目录使用 Git 和 Python 3.12 或更高版本运行以下命令。先检查环境，再用合成数据检查源码规则和软件包收集工具，无需连接手机，也无需准备固件、SDK 或编译器。
 
 ```sh
+python3.12 -B scripts/doctor.py quick
 python3.12 -B -m unittest discover -s ports/fajita/tests -p 'test_public_tree.py' -v
 python3.12 -B -m unittest discover -s ports/fajita/tests -p 'test_collect_packages.py' -v
 python3.12 -B scripts/check-public-tree.py

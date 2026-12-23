@@ -71,3 +71,55 @@ class IndexTests(unittest.TestCase):
             row = mode + ' ' + '0'*40 + ' ' + stage + '\tNOTICE\0'
             with self.subTest(mode=mode, stage=stage), self.assertRaisesRegex(ValueError, message):
                 dict(tree.indexed_blobs(row.encode()))
+
+
+class PublicSourceTests(unittest.TestCase):
+    def setUp(self):
+        self.files = dict.fromkeys(tree.LOCKS | {'LICENSE', 'NOTICE', 'README.md', 'README.zh-CN.md'}, b'')
+
+    def test_only_named_github_files_and_shared_bilingual_forms(self):
+        forms = {'.github/ISSUE_TEMPLATE/bug.yml', '.github/ISSUE_TEMPLATE/proposal.yml',
+                 '.github/PULL_REQUEST_TEMPLATE.md'}
+        self.files.update(dict.fromkeys(forms, 'Report / 反馈'.encode()))
+        self.files['.github/workflows/host.yml'] = b'name: Host'
+        self.assertEqual(tree.check(self.files), [])
+        for name in ('.github/workflows/other.yml', '.github/ISSUE_TEMPLATE/other.yml',
+                     '.github/PULL_REQUEST_TEMPLATE.zh-CN.md', 'docs/local/report.md'):
+            self.assertFalse(tree.allowed(name))
+        for name in forms:
+            with self.subTest(name=name):
+                errors = tree.check(self.files | {name: b'Report'})
+                self.assertIn('missing bilingual form text: ' + name, errors)
+                errors = tree.check(self.files | {name: b'ghp_' + b'a' * 36})
+                self.assertIn('possible personal path or credential: ' + name, errors)
+
+    def test_local_and_translated_fragments_and_repeated_headings(self):
+        self.files['README.md'] = (
+            b'# First steps!\n[Start](#first-steps)\n[Translated](README.zh-CN.md#%E6%AD%A5%E9%AA%A4-1)\n'
+            b'```md\n# Sample\n[Example](#not-a-real-link)\n```\n')
+        self.files['README.zh-CN.md'] = '## 步骤\n## 步骤\n'.encode()
+        self.assertEqual(tree.check(self.files), [])
+        self.files['README.md'] += b'[Wrong](#sample)\n[Missing](README.zh-CN.md#missing)'
+        errors = tree.check(self.files)
+        self.assertEqual(len(errors), 2)
+        self.assertTrue(all('broken section link' in e for e in errors))
+
+    def test_unsafe_export_entries_are_rejected_before_reading(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(tree, 'ROOT', Path(folder)):
+            readme = tree.ROOT / 'README.md'
+            readme.write_bytes(b'public')
+            self.assertEqual(dict(tree.selected(False)), {'README.md': b'public'})
+            for name in ('artifacts', 'local', 'extracted', 'downloads', '__pycache__'):
+                directory = tree.ROOT / name
+                directory.mkdir()
+                with self.assertRaisesRegex(ValueError, 'private'):
+                    dict(tree.selected(False))
+                directory.rmdir()
+            with patch.object(Path, 'read_bytes', side_effect=AssertionError):
+                readme.write_bytes(b'x' * (tree.MAX_BYTES + 1))
+                with self.assertRaisesRegex(ValueError, 'export entry'):
+                    dict(tree.selected(False))
+                readme.unlink()
+                readme.symlink_to('absent')
+                with self.assertRaisesRegex(ValueError, 'link'):
+                    dict(tree.selected(False))

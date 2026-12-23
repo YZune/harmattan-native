@@ -2,7 +2,7 @@
 
 [English](development.md) · [源码地图](architecture.zh-CN.md) · [参与贡献](../CONTRIBUTING.zh-CN.md) · [6T 构建](../ports/fajita/README.zh-CN.md#离线构建)
 
-在仓库根目录操作。首页的[前两组测试](../README.zh-CN.md#离线检查源码)只需要 Git 和 Python 3.12 以上版本，无需 N9 介质、图形会话或真机连接。
+在仓库根目录操作。首页的[前两组测试](../README.zh-CN.md#离线检查源码)只需要 Git 和 Python 3.12 以上版本，无需 N9 介质、图形会话或真机连接。[环境自检](../scripts/doctor.py)只报告缺失的依赖，不打印配置路径，也不安装工具。`quick` 模式还会检查 Python 的 `lzma` 和 `zlib` 模块。
 
 ## 完整主机测试
 
@@ -10,22 +10,47 @@
 
 | 依赖 | 用途 |
 | --- | --- |
-| 主机 C 编译器（`cc`）、支持 2024 edition 的 Rust 及其主机标准库 | 本机辅助程序、图形模型与 C ABI 测试。参考版本为 Rust 1.100.1。可用 `FAJITA_RUSTC` 指定已有编译器。 |
-| `clang`、`ld.lld`、`xz`、主机 liblzma | 构建缓存、并行压缩和常驻版 XZ 解码测试。 |
+| 主机 C 和 C++ 编译器（`cc`、`c++`）、支持 2024 edition 的 Rust 及其主机标准库 | 本机辅助程序、图形模型与 C ABI 测试。参考版本为 Rust 1.100.1。可用 `FAJITA_RUSTC` 指定已有编译器。 |
+| `clang`、`ld.lld`、`xz`、主机 zlib 和 liblzma | 构建缓存、并行压缩和常驻版 XZ 解码测试。 |
 | `pkg-config`、GLib 开发文件、libcurl ≥ 7.85 | 触摸、助手和 WLAN 套接字回调测试。 |
 | Git | 临时索引测试和暂存文件检查。 |
 
 ```sh
-python3.14 -B -m unittest discover -s ports/fajita/tests -p 'test_*.py' -v
+python3.14 -B scripts/doctor.py host
+python3.14 -B scripts/check-host.py
 python3.14 -B scripts/check-public-tree.py
 ```
 
-依赖齐备且未提供私有介质时，预期只跳过以下三项。请逐项核对原因，另行报告其他跳过项。
+确保能从 `PATH` 找到 `ld.lld`。使用 Homebrew 的 macOS 用户可按需安装 `lld` 并添加 `$(brew --prefix lld)/bin`。[公开测试脚本](../scripts/check-host.py)在查找用例前清除本进程的 `HARMATTAN_TEST_ROOTFS` 和 `HARMATTAN_DEBUGFS`。测试失败、报错，或以下三项跳过用例的名称、原因、数量有变化，都会使检查失败。
 
 - [游戏](../ports/fajita/tests/test_angrybirds.py)的 `test_real_ext4_selection_install_and_verify`。
 - [WLAN 设置](../ports/fajita/tests/test_wcn_settings.py)的 `test_real_ext4_selection` 和 `test_status_asset_matches_every_pixel`。
 
-要在本地补测，将 `HARMATTAN_TEST_ROOTFS` 指向已核验的 [PR1.3 ext4](guest-inputs.zh-CN.md)，将 `HARMATTAN_DEBUGFS` 指向可信的可执行文件，并将 `llvm-readelf` 所在目录加入 `PATH`。再次运行完整套件。私有路径和输入不得进入共享自动化环境。
+要在本地补测，将 `HARMATTAN_TEST_ROOTFS` 指向已核验的 [PR1.3 ext4](guest-inputs.zh-CN.md)，将 `HARMATTAN_DEBUGFS` 指向可信的可执行文件，并将 `llvm-readelf` 所在目录加入 `PATH`。先核对输入摘要，再直接运行完整套件。私有路径和输入不得进入共享自动化环境。
+
+```sh
+python3.14 -B scripts/doctor.py media
+python3.14 -B -m unittest discover -s ports/fajita/tests -p 'test_*.py' -v
+python3.14 -B scripts/check-public-tree.py
+```
+
+## 复现公开检查
+
+[工作流](../.github/workflows/host.yml)配置了 Ubuntu 和 Python 3.12 的快速测试与主机工具测试。macOS 任务使用 Python 3.14 和全新源码导出包。两项任务都检查 Git 索引，在托管环境中运行，只有仓库读取权限，无需私有输入或配对设备。
+
+在本地复验已提交版本时，将 `HEAD` 导出到全新目录。将主机编译器加入 `PATH`，或把 `FAJITA_RUSTC` 设为导出目录外的绝对路径。保持导出目录干净，避免生成文件。最后一步会检查文件类型、本地链接和章节标题，并拒绝私有目录和符号链接。
+
+```sh
+src="$(mktemp -d)"
+git archive HEAD | tar -xf - -C "$src"
+(
+  cd "$src" || exit 1
+  export PYTHONDONTWRITEBYTECODE=1
+  python3.14 -B scripts/doctor.py host &&
+  python3.14 -B scripts/check-host.py &&
+  python3.14 -B scripts/check-public-tree.py
+)
+```
 
 ## 选择专项检查
 
@@ -34,7 +59,7 @@ python3.12 -B -m unittest discover -s ports/fajita/tests -p 'test_drive.py' -v
 python3.12 -B ports/fajita/check_gles.py --plan-739
 ```
 
-将 `test_drive.py` 换为相关的[测试模块](architecture.zh-CN.md#如何定位修改点)。第二条命令仅列出真机检查计划，不接触手机。[扩展图形测试](../ports/fajita/gles.zh-CN.md#日常修改与检查)另需 Rust 的 `aarch64-unknown-linux-musl` 和 `armv7-unknown-linux-gnueabihf` 目标库。[X11 压力测试](../ports/fajita/README.zh-CN.md#验证)另有依赖。
+将 `test_drive.py` 换为相关的[测试模块](architecture.zh-CN.md#如何定位修改点)。第二条命令仅列出真机检查计划，不接触手机。[扩展图形测试](../ports/fajita/gles.zh-CN.md#日常修改与检查)另需 Rust 的 `aarch64-unknown-linux-musl` 和 `armv7-unknown-linux-gnueabihf` 目标库。用 `python3.14 -B scripts/doctor.py graphics` 检查这两个目标库。[X11 压力测试](../ports/fajita/README.zh-CN.md#验证)另有依赖。
 
 ## 本地构建
 

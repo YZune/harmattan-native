@@ -1,0 +1,65 @@
+name: Offline host checks
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  PYTHONDONTWRITEBYTECODE: '1'
+
+jobs:
+  quick:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.12'
+      - name: Check the first contribution path
+        run: |
+          python -B scripts/doctor.py quick
+          python -B -m unittest discover -s ports/fajita/tests -p 'test_public_tree.py' -v
+          python -B -m unittest discover -s ports/fajita/tests -p 'test_collect_packages.py' -v
+          python -B -m unittest discover -s ports/fajita/tests -p 'test_host_tools.py' -v
+          python -B scripts/check-public-tree.py --index
+
+  host:
+    runs-on: macos-15
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.14'
+      - name: Prepare host tools
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: '1'
+          HOMEBREW_NO_INSTALL_CLEANUP: '1'
+        run: |
+          rustup default stable
+          for formula in pkgconf glib curl xz lld; do
+            brew list --versions "$formula" >/dev/null 2>&1 || brew install "$formula"
+          done
+      - name: Test a clean export without device inputs
+        shell: bash
+        run: |
+          export PATH="$(brew --prefix lld)/bin:$PATH"
+          export PKG_CONFIG_PATH="$(brew --prefix curl)/lib/pkgconfig:$(brew --prefix xz)/lib/pkgconfig:$(brew --prefix glib)/lib/pkgconfig"
+          src="$(mktemp -d)"
+          git archive HEAD | tar -xf - -C "$src"
+          (
+            cd "$src"
+            python -B scripts/doctor.py host
+            python -B scripts/check-host.py
+            python -B scripts/check-public-tree.py
+          )
+          python -B scripts/check-public-tree.py --index

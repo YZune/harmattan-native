@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """Check the exact source set in Git's index, or in an exported source tree."""
 import argparse
+import html
 import os
 from pathlib import Path
 import re
 import subprocess
+import unicodedata
 from urllib.parse import unquote, urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -12,6 +14,9 @@ ROOT_DOCS = {'README', 'AGENTS', 'LEGAL', 'STATUS', 'CONTRIBUTING', 'ROADMAP', '
 ROOT_FILES = {'.gitignore', '.gitattributes', 'LICENSE', 'NOTICE'} | {
     title + suffix for title in ROOT_DOCS for suffix in ('.md', '.zh-CN.md')
 }
+PR_TEMPLATE = '.github/PULL_REQUEST_TEMPLATE.md'
+FORMS = {PR_TEMPLATE, '.github/ISSUE_TEMPLATE/bug.yml', '.github/ISSUE_TEMPLATE/proposal.yml'}
+GITHUB_FILES = FORMS | {'.github/workflows/host.yml'}
 LOCKS = {'docs/guest-media.json', 'ports/fajita/inputs.json'}
 PRIVATE = {'.git', 'artifacts', 'downloads', 'extracted', 'local', '.venv', '__pycache__'}
 MAX_BYTES = 1_000_000
@@ -24,7 +29,9 @@ SENSITIVE = re.compile(
 
 
 def allowed(name):
-    if name in ROOT_FILES or name in LOCKS or name in (
+    if PRIVATE.intersection(Path(name).parts):
+        return False
+    if name in ROOT_FILES or name in GITHUB_FILES or name in LOCKS or name in (
             'ports/fajita/panel-state/Kbuild', 'ports/fajita/scale.comp', 'ports/fajita/card.comp',
             'ports/fajita/kernel739/fajita.config', 'ports/fajita/connectivity.rs',
             'ports/fajita/wcn739/lib.rs', 'ports/fajita/wcn739/connect.rs', 'ports/fajita/wcn739/interface.rs',
@@ -71,26 +78,48 @@ def indexed_blobs(result):
             raise ValueError('failed to read Git objects')
 
 
+def walk_error(error):
+    raise error
+
+
 def selected(index):
     if index:
         result = subprocess.check_output(['git', 'ls-files', '--stage', '-z'], cwd=ROOT)
         yield from indexed_blobs(result)
     else:
-        for parent, dirs, files in os.walk(ROOT):
-            dirs[:] = [d for d in dirs if d not in PRIVATE]
+        for parent, dirs, files in os.walk(ROOT, onerror=walk_error):
+            # A source archive must not contain even an ignored private directory.
             for name in dirs + files:
                 path = Path(parent) / name
-                if path.is_symlink():
-                    raise ValueError(f'unexpected link: {path.relative_to(ROOT)}')
+                if name in PRIVATE or path.is_symlink():
+                    raise ValueError(f'unexpected private path or link: {path.relative_to(ROOT)}')
             for name in files:
-                if name == '.DS_Store':
-                    continue
                 path = Path(parent) / name
-                yield path.relative_to(ROOT).as_posix(), path.read_bytes()
+                relative = path.relative_to(ROOT).as_posix()
+                if not allowed(relative) or not path.is_file() or path.stat().st_size > MAX_BYTES:
+                    raise ValueError(f'unexpected export entry: {relative}')
+                yield relative, path.read_bytes()
+
+
+def sections(markdown):
+    """GitHub-style fragments for the ATX headings used in the project guides."""
+    seen = set()
+    for heading in re.findall(r'^#{1,6}[ \t]+(.+)$', markdown, re.M):
+        title = html.unescape(re.sub(r'\[([^]]+)\]\([^)]+\)', r'\1', heading)).strip().lower()
+        base = ''.join(c for c in title if c in ' -_' or unicodedata.category(c)[0] in 'LMN')
+        base = base.replace(' ', '-')
+        fragment = base
+        i = 1
+        while fragment in seen:
+            fragment = f'{base}-{i}'
+            i += 1
+        seen.add(fragment)
+    return seen
 
 
 def check(files):
     errors = []
+    documents = {}
     for required in sorted(LOCKS | {'README.md', 'LICENSE', 'NOTICE'}):
         if required not in files:
             errors.append(f'required source missing: {required}')
@@ -105,19 +134,28 @@ def check(files):
             continue
         if SENSITIVE.search(text):
             errors.append(f'possible personal path or credential: {name}')
+        # GitHub displays a single form per task. Both languages share that form.
+        if name in FORMS and not (re.search('[a-zA-Z]', text) and re.search('[\u4e00-\u9fff]', text)):
+            errors.append(f'missing bilingual form text: {name}')
         if not name.endswith('.md'):
             continue
+        documents[name] = re.sub(r'```.*?```', '', text, flags=re.S)
         other = (name.removesuffix('.zh-CN.md') + '.md' if name.endswith('.zh-CN.md')
                  else name.removesuffix('.md') + '.zh-CN.md')
-        if other not in files:
+        if name != PR_TEMPLATE and other not in files:
             errors.append(f'missing translation: {other}')
-        for url in re.findall(r'\]\(([^)]+)\)', re.sub(r'```.*?```', '', text, flags=re.S)):
+    anchors = {name: sections(text) for name, text in documents.items()}
+    for name, text in documents.items():
+        for url in re.findall(r'\]\(([^)]+)\)', text):
             dest = urlsplit(url)
-            if dest.scheme in ('http', 'https') or url.startswith('#'):
+            if dest.scheme in ('http', 'https'):
                 continue
-            path = os.path.normpath(os.path.join(os.path.dirname(name), unquote(dest.path)))
+            path = name if url.startswith('#') else os.path.normpath(
+                os.path.join(os.path.dirname(name), unquote(dest.path)))
             if dest.scheme or dest.netloc or path not in files:
                 errors.append(f'broken or non-local link in {name}: {url}')
+            elif dest.fragment and path in anchors and unquote(dest.fragment) not in anchors[path]:
+                errors.append(f'broken section link in {name}: {url}')
     return errors
 
 

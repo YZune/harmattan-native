@@ -1,0 +1,27 @@
+name: Proposal or task / 提案或认领任务
+description: Discuss a change or pick up a roadmap task / 讨论改动或认领路线图任务
+body:
+  - type: markdown
+    attributes:
+      value: |
+        See ROADMAP.md for tasks you can start without a phone. Keep inputs, device details, captures and raw logs private.
+        无需手机也能参与，见 ROADMAP.zh-CN.md。请勿发布私有输入、设备资料、截图或原始日志。
+  - type: textarea
+    id: goal
+    attributes:
+      label: Goal or roadmap task / 目标或路线图任务
+      description: What would change for users or contributors? / 用户或贡献者会看到什么变化？
+    validations:
+      required: true
+  - type: textarea
+    id: approach
+    attributes:
+      label: First small change / 首次改动范围
+      description: Identify the files or the original PR1.3 component and its caller if known. / 如已了解，请指出相关文件或原版 PR1.3 组件及其调用方。
+    validations:
+      required: true
+  - type: textarea
+    id: validation
+    attributes:
+      label: How could we check this? / 如何验证？
+      description: Suggest a host test and list any help you need from maintainers. / 建议一项主机测试，说明需要维护者协助的部分。
