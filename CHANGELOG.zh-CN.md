@@ -2,10 +2,12 @@
 
 [English](CHANGELOG.md) · [当前支持情况](STATUS.zh-CN.md) · [路线图](ROADMAP.zh-CN.md)
 
-**开发者预览。** 这里选录重要的源码改动。具体测试配置请查阅[验证记录](STATUS.zh-CN.md#如何理解验证结果)。最新运行版本 `e0302f3` 的完整 L4 验收仍待进行。
+**开发者预览。** 这里选录重要的源码改动。具体测试配置请查阅[验证记录](STATUS.zh-CN.md#如何理解验证结果)。使用上游 LLVM 的最新构建仍待通过完整 L4 验收。
 
 ## 2026-12-23
 
+- 6T 构建改用上游 LLVM 和 LLD 22.1.8。[统一构建命令](scripts/fajita.py)可准备本地工具链，按模式核验输入，构建离线内核或桌面。仅指定 `--fetch` 时才下载公开输入。内核无需 APK，桌面使用的 [Linux 软件包](docs/guest-inputs.zh-CN.md#按构建模式准备输入)来自 Alpine 和 postmarketOS。
+- 在 arm64 版 macOS 和 Ubuntu 上复现了相同的[离线桌面](docs/build-from-scratch.zh-CN.md#比较两次构建)。[验证记录](STATUS.zh-CN.md#如何理解验证结果)分别说明构建结果和配对 6T 上的传感器问题。
 - 增加[本地输入核对](scripts/inputs.py)和工具链诊断。[新构建指南](docs/build-from-scratch.zh-CN.md)介绍从零构建和离线验证镜像的步骤。公开 CI 配置新增图形和 X11 检查（`48d6889`、`9c1d04a`）。
 - 恢复对 PR1.3 原版 [Angry Birds Free with Magic](ports/fajita/services.zh-CN.md#angry-birds-free-with-magic) 的支持，为常驻联网候选接入原版设置。该候选仅完成离线核验（`e0302f3`）。
 - 在配对 6T 上验证日常 RAM 的 Wi-Fi、原版设置和状态菜单（`16cbf55`、`9c82122`）。

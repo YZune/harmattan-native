@@ -40,7 +40,7 @@ python3.14 -B scripts/check-public-tree.py
 
 | 运行环境 | 检查内容 |
 | --- | --- |
-| Ubuntu、Python 3.12 | 快速入门、主机工具和输入清单测试、仓库内板级文件摘要。 |
+| Ubuntu、Python 3.12 | 测试快速入门、主机工具、交叉编译辅助程序、输入筛选和构建命令，核对板级文件摘要。生成工具链和离线输入清单，不下载归档。 |
 | macOS、Python 3.14 | 在全新导出包中运行公开套件，交叉编译 ARM32 EGL、ARM64 GLES 和显示队列，运行扩展图形测试。 |
 | Ubuntu、Python 3.12 | 启用 AddressSanitizer 和 UndefinedBehaviorSanitizer 的 [Xvfb 压力测试](../ports/fajita/README.zh-CN.md#验证)。 |
 

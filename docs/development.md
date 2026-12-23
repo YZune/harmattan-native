@@ -40,7 +40,7 @@ The [workflow](../.github/workflows/host.yml) defines three jobs with read-only 
 
 | Runner | Checks |
 | --- | --- |
-| Ubuntu, Python 3.12 | Quick start, host tool and inventory tests, in-tree board checksums. |
+| Ubuntu, Python 3.12 | Quick start, host tools, cross-compilation helpers, input selection, build commands and board checksums. Print the tool and offline input plans without downloading archives. |
 | macOS, Python 3.14 | Full public suite, then cross-compile ARM32 EGL and ARM64 GLES and scanout and run the extended graphics tests on a clean export. |
 | Ubuntu, Python 3.12 | [Xvfb stress tests](../ports/fajita/README.md#validation) with AddressSanitizer and UndefinedBehaviorSanitizer. |
 

@@ -2,10 +2,12 @@
 
 [简体中文](CHANGELOG.zh-CN.md) · [Current support](STATUS.md) · [Roadmap](ROADMAP.md)
 
-**Developer preview.** These are selected source revisions. Use the [test record](STATUS.md#reading-the-evidence) to check which configuration was tested. Full L4 acceptance for the latest runtime, `e0302f3`, is pending.
+**Developer preview.** These are selected source revisions. Use the [test record](STATUS.md#reading-the-evidence) to check which configuration was tested. The latest build with upstream LLVM is still awaiting full L4 acceptance.
 
 ## 2026-12-23
 
+- Switched the 6T build to upstream LLVM and LLD 22.1.8. The [build command](scripts/fajita.py) prepares a local toolchain, checks the inputs for one profile and builds an offline kernel or desktop. Public downloads require `--fetch`. The kernel needs no APKs. [Desktop packages](docs/guest-inputs.md#prepare-inputs-by-profile) come from Alpine and postmarketOS.
+- Reproduced the same [offline desktop](docs/build-from-scratch.md#compare-two-builds) on arm64 macOS and Ubuntu. The [test record](STATUS.md#reading-the-evidence) separates these build results from the sensor issue on the paired 6T.
 - Added [local input checks](scripts/inputs.py) and toolchain diagnostics. The [new build guide](docs/build-from-scratch.md) walks through a clean build and offline image verification. Expanded the public CI configuration to cover graphics and X11 (`48d6889`, `9c1d04a`).
 - Restored support for the original PR1.3 [Angry Birds Free with Magic](ports/fajita/services.md#angry-birds-free-with-magic) and added Settings integration for a resident Wi-Fi candidate. That candidate has only been checked offline (`e0302f3`).
 - Verified daily RAM Wi-Fi, original Settings and the status menu on the paired 6T (`16cbf55`, `9c82122`).

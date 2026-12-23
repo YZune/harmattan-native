@@ -158,4 +158,8 @@ python3.12 -B "$P/verify.py" "$D/interactive" \
   --rootfs "$D/retail/retail-rootfs.ext4" --check-shader
 ```
 
-The local run at `48d6889` verified 54 kernel modules, 2,575 SDK header files, the Mesa prefix, both shaders and 9,554 original PR1.3 files. These counts describe this recipe. The builders and verifier enforce the locks. Keep the output private and preserve any failures. Device execution and hands-on checks remain separate under the [device precautions](../ports/fajita/README.md#physical-device-precautions).
+## Compare two builds
+
+Compare the two kernel `bundle` directories with `diff -r`. For the desktop, each new run generates a different identifier. It goes into `init` and determines `var/lib/dbus/machine-id`. Both affect the boot image digest. To reproduce an earlier image **offline only**, pass its private run ID to `build.py` with `--run-id` and keep the panel ID, flags, input versions and tools identical. Use a fresh output directory. Compare `boot.img`, `hardware.gz` and `manifest.json` after verification. Never boot a reproduction or reuse a pairing profile.
+
+The original run at `48d6889` and the [LLVM 22.1.8 rebuilds](../STATUS.md#reading-the-evidence) on macOS and Linux arm64 verified 54 kernel modules, 2,575 SDK header files, the Mesa prefix, both shaders and 9,554 original PR1.3 files. These counts describe this recipe. The builders and verifier enforce the locks. Keep the output private and preserve any failures. Device execution and hands-on checks remain separate under the [device precautions](../ports/fajita/README.md#physical-device-precautions).

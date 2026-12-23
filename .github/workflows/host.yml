@@ -29,6 +29,11 @@ jobs:
           python -B -m unittest discover -s ports/fajita/tests -p 'test_collect_packages.py' -v
           python -B -m unittest discover -s ports/fajita/tests -p 'test_host_tools.py' -v
           python -B -m unittest discover -s ports/fajita/tests -p 'test_inputs_cli.py' -v
+          python -B -m unittest discover -s ports/fajita/tests -p 'test_cross.py' -v
+          python -B -m unittest discover -s ports/fajita/tests -p 'test_dependencies.py' -v
+          python -B -m unittest discover -s ports/fajita/tests -p 'test_fajita_cli.py' -v
+          python -B scripts/fajita.py tools --shaders
+          python -B scripts/fajita.py prepare offline > /dev/null
           python -B scripts/inputs.py board --check ports/fajita/kernel739
           python -B scripts/check-public-tree.py --index
 

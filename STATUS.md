@@ -2,13 +2,13 @@
 
 [简体中文](STATUS.zh-CN.md) · [Overview](README.md) · [Development history](CHANGELOG.md) · [Validation levels](ports/fajita/README.md#validation-levels-and-evidence-reuse)
 
-**Developer preview · 23 December 2026 · fajita · Linux 7.3.9.** The latest runtime covered here is `e0302f3`. Full L4 acceptance is pending for that revision. These observations cover one paired phone. Keep a working phone for calls and a separate backup of your data.
+**Developer preview · 23 December 2026 · fajita · Linux 7.3.9.** The latest [offline build](#reading-the-evidence) at `fb23840` is awaiting full L4 acceptance. These observations cover one paired phone. Keep a working phone for calls and a separate backup of your data.
 
 ## What works and what remains
 
 | Area | Evidence | Limit or next check |
 | --- | --- | --- |
-| [Home, Swipe and input](ports/fajita/mcompositor.md) | Original PR1.3 `mcompositor` and Nokia Swipe, ARM32 applications, English and Chinese input. The offline RAM suite passed at `c56ea8a`. | Retest the full suite on one frozen candidate after the launcher and WLAN changes. |
+| [Home, Swipe and input](ports/fajita/mcompositor.md) | Original PR1.3 `mcompositor` and Nokia Swipe, ARM32 applications, English and Chinese input. The offline RAM suite passed at `c56ea8a`. | Repeat under steady light to complete the sensor checks. |
 | [Apps](ports/fajita/desktop.md) | Calculator, Notes, Gallery, Music and other original apps have individual checks. `e0302f3` includes targeted game, search, motion, density and Power evidence. | Launching Phone or Camera does not establish calling or image capture. Confirm actual touch, visible output and game audio separately. |
 | [Daily Wi-Fi](ports/fajita/hardware.md#daily-ram-wi-fi) | Paired RAM checks at `16cbf55` and `9c82122` covered a connection, original Settings and the status menu. | Separate website probes do not establish general browser compatibility. Historical radio failures remain documented. |
 | [Resident desktop](ports/fajita/resident.md) | The offline 22 December installation had hands-on confirmation of display, touch, lock/wake, vibration and speaker. | The WLAN candidate at `e0302f3` was built and checked offline. Installation, association, DHCP and internet access on that candidate are unverified. |
@@ -33,5 +33,15 @@ RAM boots can affect boot metadata. Resident installation overwrites parts of th
 ## Reading the evidence
 
 The [last complete offline RAM run](ports/fajita/linux739.md#device-status) at `c56ea8a` passed 22 named replays including four consecutive Desktop passes, plus a separate Power rehearsal. A/B state stayed unchanged across all 23 returns. `3dc147f` and `c7769dc` rechecked those archives offline. Each also ran targeted device tests.
+
+### Upstream LLVM rebuild at `fb23840`
+
+**Full L4 acceptance is pending.** At 0 lux the original Qt light sensor returned no timestamp. All 24 cases below failed `sensor-check`. The client stopped before the final sensor summary and any requested lock observations. Repeat the full suite under steady light before counting a pass. The acceptance checks are unchanged.
+
+- **Host builds.** The [offline build](docs/build-from-scratch.md#compare-two-builds) with LLVM 22.1.8 produced identical kernel bundles on macOS arm64 and Ubuntu 24.04 arm64. With the same test IDs, `boot.img`, `hardware.gz` and `manifest.json` matched byte for byte. Both builds verified 54 modules, 2,575 SDK headers and 9,554 original PR1.3 files. Linux x86_64 has a pinned archive but no build result here.
+- **Host tests.** All 753 tests passed with private media on macOS. The public export skipped the three media tests as expected. Ubuntu with Python 3.12 skipped only `compression.zstd` with media present. X11 keyboard, lock and handoff stress tests passed with sanitizers. Daily and resident Wi-Fi images received offline verification only.
+- **Archived evidence.** The current verifier accepted the previous 22 replays, separate Power rehearsal and game capture with their original images. These results apply only to those builds.
+- **Paired 6T.** The [22 offline RAM replays](ports/fajita/gles.md#grouped-739-diagnostics), separate USB Power preview and game run returned 536 frames and 647 readbacks. A separate offline review of the captures passed the remaining checks, including four consecutive Desktop runs and the original `mcompositor` loading Nokia Swipe. No hands-on checks or resident installation were performed.
+- **Two earlier attempts are excluded.** In `navigation_comms`, `MProgressIndicator` exited with status 137 and the playback check failed. In Desktop, Phone still reported a mapped window on return to Home after a downward swipe. Both failures were retained. New images passed those checks, though the underlying causes remain open. All 26 runs returned with unchanged A/B state. Offline reproduction matched every boot image and payload.
 
 Record revision and build mode with each result. Distinguish host checks, archived capture rechecks, new device runs and hands-on observations. L0–L4 describe the checks required by a change. A framebuffer match alone cannot establish visible output, physical touch or sound.
