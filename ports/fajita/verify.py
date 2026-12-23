@@ -32,6 +32,7 @@ import startup_audio
 import retail_pixels as pixels
 import resident
 import linux739
+import wcn739
 
 from image import PAGE, check_dtb, require, sha, verified_tree
 from receiver import check_ui_report_space, decode, report_limit, wide_ui_report
@@ -293,14 +294,15 @@ def _inspect_image(folder, meta, *, check_shader, clock_libs=False, worker_refer
                             extra is not None, bool(extra and extra.get('acoustic_check')), embedded=embedded,
                             resident=with_charger, desktop=retail_ui.mode(meta), trials=meta.get('module_trials'),
                             live_display=meta.get('live_session', {}).get('mode') == 'display',
-                            panel_driver=meta.get('panel_driver', False), haptics=retail_ui.feedback.enabled(meta))
+                            panel_driver=meta.get('panel_driver', False), haptics=retail_ui.feedback.enabled(meta),
+                            nl80211=meta.get('probe') == 'wlancond')
     require(not standalone or (extra and meta['usb_id'] is None), 'incomplete standalone image')
     resources = meta.get('system_files')
     board_check = dict(
         release=release,
         dtb=dtb, image=unpacked, ams=ams, panel_state=state,
         haptics=retail_ui.feedback.enabled(meta),
-        kernel_power=bool(meta.get('kernel_power')))
+        kernel_power=bool(meta.get('kernel_power')), nl80211=meta.get('probe') == 'wlancond')
     late = hardware.verify(tree, folder, extra, lock.get('hardware'), standalone=standalone,
                            resources=resources, sources=meta['sources'],
                            board_check=board_check) or {}
@@ -388,7 +390,8 @@ def _inspect_image(folder, meta, *, check_shader, clock_libs=False, worker_refer
                 (ui or b'libpulse-simple.so.0' in tree.resolve('bin/alert')) and
                 b'libmpg123.so.0' in tree.resolve('bin/music'), 'missing hardware clients')
     verify_mode(tree, meta['run_id'], meta['usb_id'], meta['keyboard'], panel,
-                standalone=standalone, ui_check=ui_check, companion_id=meta.get('companion_id'))
+                standalone=standalone, ui_check=ui_check, companion_id=meta.get('companion_id'),
+                web=(meta.get('hardware') or {}).get('wcn_web', False))
     bridge = tree.resolve('bin/xbridge')
     require((b'WM ime_damage=' in bridge) == (release == linux739.RELEASE),
             'wrong input surface tracking')
@@ -964,7 +967,9 @@ def check_timeline(session, info=None):
         offset = 0
         connection = info.get('wifi_connection_only')
         scan = info.get('scan_recheck') or connection
-        driver = info.get('wifi_driver_only') or scan
+        driver = info.get('wifi_driver_only') or scan or info.get('wcn739') in wcn739.DRIVERS
+        station = info.get('wcn739') == 'station'
+        lease_samples = []
         link = rb'carrier=1 ipv4=1' if connection else rb'carrier=0'
         modules = []
         post_scan = []
@@ -980,6 +985,11 @@ def check_timeline(session, info=None):
                     post_scan.append((ms, int(match[1])))
             for match in re.finditer(sample, chunk, re.M):
                 samples.append((ms, int(match[1])))
+            if station:
+                for match in re.finditer(rb'^WCN_LINK state=(idle|up|carrier|lease) ms=(\d+)$', chunk, re.M):
+                    samples.append((ms, int(match[2])))
+                    if match[1] == b'lease':
+                        lease_samples.append(ms)
             offset = size
         if driver:
             # A completion and the next start can share a USB prefix.
@@ -995,14 +1005,66 @@ def check_timeline(session, info=None):
                     all(a[0] < b[0] for a, b in zip(samples, samples[1:])) and
                     post_scan and samples[-1][0] < post_scan[0][0], 'incomplete pre-scan timeline')
             samples = post_scan
-        if connection:
+        if connection or station:
             # A lease seen only in the final transfer is not live coverage.
             marker = b'\nVIEWER_EXIT='
             exit_at = data.find(marker)
             require(exit_at >= 0, 'missing connection timeline exit')
             exit_ms = next(ms for ms, size in times if size >= exit_at + len(marker))
             require(samples and samples[-1][0] < exit_ms, 'late connection timeline')
-        minimum = 60000 if driver else 30000 if info['modem_check'] == 'power' else (seconds-60)*1000
+        minimum = 60000 if driver else 30000 if info.get('modem_check') == 'power' else (seconds-60)*1000
+
+        def received(marker):
+            line = b'\n'+marker+b'\n'
+            require(data.count(line) == 1, 'missing or duplicate radio milestone')
+            end = data.index(line)+len(line)
+            return next(ms for ms, size in times if size >= end)
+
+        stage = info.get('wcn739')
+        if station:
+            owners = received(b'WCN_STA owners=1')
+            client = received(b'WCN_STA client=1')
+            request = received(b'WCN_STA request=1')
+            connected = received(b'WCN_STA connected=1')
+            last = received(b'WCN_STA owners=2')
+            if info.get('wcn_target_check'):
+                matches = re.findall(rb'^WCN_STA target=[12] band=[25]$', data, re.M)
+                require(lease_samples and len(matches) == 2 and connected <= received(matches[0]) < connected + 5000 and
+                        last < received(matches[1]) < lease_samples[-1] and
+                        63500 <= received(matches[1])-received(matches[0]) <= 70500,
+                        'missing live nl80211 identity checks')
+            require(received(b'WCN_DAEMON owner=2') < owners <= received(b'WCN_STA input=1') < client
+                    <= received(b'WCN_STA iap=1') <= request <= connected and 58000 <= last-connected <= 68000 and
+                    lease_samples and request <= lease_samples[0] and lease_samples[-1]-lease_samples[0] >= 58000
+                    and last < lease_samples[-1], 'incomplete live original IAP or lease evidence')
+        if info.get('wcn_web'):
+            import wcn_station
+            require(station and info.get('wcn_target_check') and lease_samples, 'wrong public station role')
+            wcn_station.web_timeline(data, times, seconds, lease_samples[0], connected)
+        if stage in wcn739.POWERED:
+            if stage == 'modem' or stage in wcn739.DIRECT:
+                begin = received(b'MODEM awaiting=host')
+                grant = received(b'MODEM requested=host')
+                require(0 <= grant-begin <= 5000, 'missing live WCN739 modem authorization')
+            else:
+                # Up to 90 seconds are reserved for the local key chord.
+                if not driver:
+                    minimum = 120000
+                begin = received(b'MODEM confirm=volume-keys')
+                grant = received(b'MODEM confirmed=volume-keys')
+                require(1000 <= grant-begin <= 91000, 'missing live WCN739 confirmation')
+            before = received(b'MODEM services=1 recovery=disabled')
+            started = received(b'MODEM started=1')
+            ready = b'MODEM ready=1 ipa=1' + (b'' if driver else b' link_down=1')
+            handshake = received(ready + (b'' if stage == 'modem' else b' wlfw=1'))
+            require(grant < before <= started < handshake and samples and handshake <= samples[0][0],
+                    'incomplete live MSS handshake')
+            if driver:
+                start = received(b'WCN_DAEMON started=1')
+                first, second = (received(b'WCN_DAEMON owner='+n) for n in (b'1', b'2'))
+                require(handshake <= modules[0][2] and len(samples) >= 8 and samples[6][0] <= start
+                        and 2000 <= first-start <= 9000 and 28000 <= second-first <= 37000 and second < samples[-1][0],
+                        'missing live PR1.3 wlancond owner checks')
         require(samples and samples[0][1] == 0 and
                 minimum <= samples[-1][1] <= seconds*1000 and
                 0 <= elapsed-samples[-1][0] <= 15000 and
@@ -1118,13 +1180,13 @@ def _panel(meta, session, *, expired_scan, samples=None, threads=None, motion=No
             'missing display fix')
     report = (session/'report.txt').read_bytes()
     limit = report_limit(meta.get('workload'), motion=meta.get('motion_check') and meta['mode'] == 'ui-check',
-                         ui=wide_ui_report(meta))
+                         ui=wide_ui_report(meta), web=(meta.get('hardware') or {}).get('wcn_web'))
     require(len(report) < limit and b'\0' not in report, 'invalid panel report')
     text = report.decode(errors='replace')
     require(text.startswith('HARMATTAN-RAM '+meta['run_id']+'\n'), 'wrong panel run')
     if meta['mode'] == 'ui-check':
         check_ui_report_space(report, limit)
-    else:
+    elif not (meta.get('hardware') or {}).get('wcn_web'):
         require(json.loads((session/'frames.json').read_bytes()) == {} and
                 not any(session.glob('frame-*.png')), 'unexpected screenshots')
     require(not any(item in text for item in ('REPLAY ', 'FRAME ', '---PNG ', 'Early return:',
@@ -1254,7 +1316,7 @@ def _panel(meta, session, *, expired_scan, samples=None, threads=None, motion=No
             result['retail_ui']['feedback'] = retail_ui.feedback.check_runtime(
                 text, manual=meta.get('feedback_test', False), desktop=meta.get('feedback', False))
         result['retail_ui']['sensors'] = sensors.check_runtime(
-            text, lock_probe='lock' in probe_groups.members(meta.get('probe')))
+            text, lock_probe='lock' in probe_groups.interactions(meta.get('probe')))
         photos = desktop.check_index(text, meta)
         if photos is not None:
             if release == linux739.RELEASE:
@@ -1309,10 +1371,17 @@ def _panel(meta, session, *, expired_scan, samples=None, threads=None, motion=No
     import hardware
     info = meta.get('hardware') or {}
     driver = hardware.driver_mode(info) or hardware.guarded_scan(info) or hardware.connection_mode(info)
-    if hardware.host_check(meta) or driver or (session/'timeline.jsonl').exists():
-        require(driver or (meta.get('hardware') or {}).get('modem_check'), 'unexpected radio timeline')
-        result['radio_reports'] = (check_expired_timeline(session, text) if expired_scan else
-                                   len(check_timeline(session, meta['hardware'])))
+    if info.get('wcn739') or hardware.host_check(meta) or driver or (session/'timeline.jsonl').exists():
+        require(driver or info.get('wcn739') or info.get('modem_check'), 'unexpected radio timeline')
+        if expired_scan:
+            result['radio_reports'] = check_expired_timeline(session, text)
+        else:
+            radio_times = check_timeline(session, info)
+            result['radio_reports'] = len(radio_times)
+            if info.get('wcn_web'):
+                import wcn_station
+                result['web'] = wcn_station.check_frames(session, text, qt_check='bin/wcn-qt' in meta['entries'])
+                result['web']['standby'] = wcn_station.standby_results(report, radio_times)
     if meta.get('display_recovery'):
         result['manual_wakes'] = check_recovery(text, updates, desktop=retail_ui.mode(meta),
                                                  recommit=meta.get('display_recommit', False))
@@ -1636,8 +1705,10 @@ def main(argv=None):
                     help='require confirmed Turnip frames, PCM drain and a nonempty scan if Wi-Fi is included')
     ap.add_argument('--require-radio-idle', action='store_true',
                     help='require GPU and sound with the Wi-Fi build left in its default off state')
+    ap.add_argument('--require-internet', action='store_true',
+                    help='also require every scheduled, certificate-verified public request')
     ap.add_argument('--require-connection', action='store_true',
-                    help='require a manual connection and IPv4 lease on the configured transport')
+                    help='require an IPv4 lease and connection evidence, including target checks on a 7.3.9 station')
     ap.add_argument('--rootfs', type=Path, help='compare every selected original by path with the pinned ext4')
     args = ap.parse_args(argv)
     if args.rootfs:
@@ -1668,8 +1739,13 @@ def main(argv=None):
     if args.require_radio_idle and (args.require_connection or args.require_hardware or
                                     not (args.capture and meta.get('hardware', {}).get('manual_wifi'))):
         ap.error('--require-radio-idle needs a Wi-Fi capture without active radio checks')
-    if args.require_connection and not (args.capture and any(
-            meta.get('hardware', {}).get(k) for k in ('wifi', 'usb_network'))):
+    transport = meta.get('hardware') or {}
+    if args.require_internet:
+        if not (args.capture and args.require_hardware and transport.get('wcn_web')):
+            ap.error('--require-internet needs a public station capture and --require-hardware')
+        args.require_connection = True
+    if args.require_connection and not (args.capture and (
+            transport.get('wifi') or transport.get('usb_network') or wcn739.stage(transport) == 'station')):
         ap.error('--require-connection needs a Wi-Fi or USB network capture')
     if (args.require_sensor_events or args.require_orientation_events or args.require_both_turns) and not (
             args.capture and args.require_hardware and retail_ui.mode(meta) and meta['mode'] == 'panel'):
@@ -1726,6 +1802,8 @@ def main(argv=None):
             if args.require_orientation_events or args.require_both_turns:
                 sensors.require_orientation_events(result['retail_ui']['sensors'], both_turns=args.require_both_turns)
             require(not result['kernel_errors'], 'display errors in kernel report')
+            if args.require_internet:
+                require(result['hardware'].get('internet_continuous') is True, 'incomplete public HTTPS checks')
             hardware.require_active(result['hardware'], connected=args.require_connection,
                                     radio_idle=args.require_radio_idle)
             if meta.get('page_flip') or meta.get('card_filter'):

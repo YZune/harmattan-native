@@ -49,6 +49,39 @@ class Pairing(unittest.TestCase):
         profile = self.profile | dict(panel_usb_id=meta['usb_id'])
         return meta, profile
 
+    def test_wcn_requires_separate_launch_and_the_right_proof(self):
+        import wcn739
+        for stage, pin in (('host-driver', 'wcn_services_sha256'), ('station', 'wcn_driver_sha256')):
+            meta, profile = self.ram_replay()
+            meta.update(mode='panel', kernel_source='argument', feedback=True,
+                        kernel_sha256=wcn739.KERNEL['vmlinuz'], dtb_sha256=wcn739.KERNEL['panel_dtb'])
+            meta['hardware'].update(wcn739=stage, startup_muted=True, seconds=wcn739.STAGES[stage])
+            if stage == 'station':
+                meta['hardware']['wcn_target_check'] = True
+            del profile['ui_check']
+            profile.update(wcn739=stage, wifi_calibration_readonly=True)
+            with self.assertRaises(ValueError):
+                pb.check_target(profile, meta, panel=True)
+            profile[pin] = '7'*64
+            pb.check_target(profile, meta, panel=True)
+            for changes in ({pin: meta['sha256']}, {'wcn739': 'driver'}, {'preflight_sha256': '8'*64},
+                            {'wifi_calibration_readonly': False}, {'wifi_driver_only': True}):
+                with self.assertRaises(ValueError):
+                    pb.check_target(profile | changes, meta, panel=True)
+            self.assertIsNone(pb.check_preflight(profile, meta, None))
+            with self.assertRaises(ValueError):
+                pb.check_preflight(profile, meta, Path('unused'))
+            source = pb.check_driver if stage == 'station' else pb.check_wlfw
+            with self.assertRaises(ValueError):
+                source(profile, meta, None)
+            phone = pb.PairedPhone(profile, Path(sys.executable))
+            with self.assertRaises(ValueError):
+                phone.boot_once(Path('unused'), meta, host_mode='wcn-driver', panel_out=Path('unused/status'))
+            if stage == 'station':
+                del meta['hardware']['wcn_target_check']
+                with self.assertRaisesRegex(ValueError, 'must verify the requested SSID'):
+                    phone.boot_once(Path('unused'), meta, host_mode='wcn-station', panel_out=Path('unused/status'))
+
     def test_replay_matches_case_and_keeps_probe_isolation(self):
         meta, _ = self.ram_replay()
         with tempfile.TemporaryDirectory() as tmp:

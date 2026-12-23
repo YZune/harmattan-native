@@ -20,6 +20,11 @@
 #define CONTROL_VERSION 3
 #endif
 
+#if defined(WCN739_PREFLIGHT) && (!defined(FAJITA_LINUX_739) || !defined(WITH_RETAIL_UI) || \
+    !defined(WITH_MCOMPOSITOR) || defined(UI_CHECK) || defined(WITH_RESIDENT) || defined(WITH_STORAGE_SURVEY) || \
+    defined(WITH_RADIO_TEST) || defined(WITH_HOST_POWER) || UI_SECONDS != 120)
+#error WCN739 preflight requires the dedicated 7.3.9 RAM panel
+#endif
 #if defined(WITH_RETAIL_UI) && (defined(WITH_MODEM_POWER) || defined(WITH_MODEM_PREFLIGHT) || \
     defined(WITH_WIFI) || defined(WITH_WIFI_SCAN) || defined(WITH_WIFI_JOIN) || defined(WITH_WLAN_DRIVER) || \
     defined(WITH_WEB) || defined(WITH_USB_NET) || \
@@ -58,13 +63,48 @@
 #endif
 #define WITH_WLAN_TRIAL 1
 #endif
-#if defined(WITH_HOST_POWER) || defined(WITH_WLAN_TRIAL)
+#if defined(WCN739_WEB) && (!defined(WCN739_STATION) || (UI_SECONDS != 600 && UI_SECONDS != 1800))
+#error Public web probes require a dedicated PR1.3 station
+#endif
+#if defined(WCN739_STATION) && (!defined(WCN739_DIRECT) || (!defined(WCN739_WEB) && UI_SECONDS != 600))
+#error A PR1.3 RAM station requires its own paired direct image
+#endif
+#if defined(WCN739_DIRECT) && !defined(WCN739_DRIVER)
+#error Direct authorization requires the separate WCN driver
+#endif
+#if defined(WCN739_SERVICES) || defined(WCN739_DRIVER)
+#define WCN739_WLAN 1
+#ifndef WCN739_DIRECT
+#define WCN739_LOCAL 1
+#endif
+#endif
+#if defined(WCN739_WLAN) || defined(WCN739_MODEM)
+#if defined(WCN739_SERVICES) + defined(WCN739_MODEM) + defined(WCN739_DRIVER) != 1
+#error Each RAM radio stage needs its own image
+#endif
+#if !defined(FAJITA_LINUX_739) || !defined(WITH_RETAIL_UI) || !defined(WITH_MCOMPOSITOR) || \
+    defined(WCN739_PREFLIGHT) || defined(UI_CHECK) || defined(WITH_RESIDENT) || defined(WITH_STORAGE_SURVEY) || \
+    defined(WITH_HOST_POWER) || defined(WITH_WLAN_TRIAL) || (!defined(WCN739_STATION) && UI_SECONDS != 300)
+#error Only dedicated paired WCN739 panels can use the radio
+#endif
+#ifdef WCN739_DRIVER
+#define WITH_WLAN_TRIAL 1
+#else
+#define WITH_MODEM_POWER 1
+#ifdef WCN739_SERVICES
+#define WITH_WLFW_CHECK 1
+#else
+#define WITH_HOST_POWER 1
+#endif
+#endif
+#endif
+#if defined(WITH_HOST_POWER) || defined(WITH_WLAN_TRIAL) || defined(WCN739_SERVICES)
 #define WITH_RADIO_GUARD 1
 #endif
 #if defined(WITH_MODEM_POWER) || defined(WITH_WLAN_TRIAL)
 #define WITH_RADIO_TEST 1
 #endif
-#ifdef WITH_WLAN_DRIVER
+#if defined(WITH_WLAN_DRIVER) || defined(WCN739_DRIVER)
 #define TEST_MIN_SECONDS 120
 #elif defined(WITH_WIFI_SCAN)
 #define TEST_MIN_SECONDS 150

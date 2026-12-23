@@ -78,7 +78,7 @@ def restore(installer, folder, bsdtar):
                            stdout=out, timeout=240, check=True)
         media.verify(archive, {'bytes': lock['sysroot_bytes'], 'sha256': lock['sysroot_archive']})
         count = copy_headers(archive, work, lock['headers'] | lock['hardware_headers'] |
-                             lock['retail_ui_headers'])
+                             lock['retail_ui_headers'] | lock['web_headers'])
         (work/'usr').rename(folder/'usr')
     return count
 

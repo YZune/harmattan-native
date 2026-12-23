@@ -20,6 +20,7 @@ import office
 import video
 import retail_ui
 import message_bus
+import connectivity
 import sensors
 import pulse_service
 import startup_audio
@@ -30,6 +31,8 @@ import rom
 from image import Tree, Entry, require, sha
 import packages
 import linux739
+import wcn739
+import wcn_station
 import probe_groups
 from retail import Retail
 from toolchain import build_tools, check_elf, SRC
@@ -68,7 +71,7 @@ def context_provider(wifi, compositor=False):
     return data
 
 
-def layout(tree, run_id, chinese=False, sound=False, retail=False):
+def layout(tree, run_id, chinese=False, sound=False, retail=False, *, web=False):
     for name in ('dev', 'sys', 'proc', 'config', 'bin', 'lib', 'etc', 'home/user',
                  'home/user/.config', 'home/user/.cache', 'home/user/.gconf',
                  'home/user/.local/share/applications', 'var/lib/xkb', 'var/run',
@@ -84,7 +87,7 @@ def layout(tree, run_id, chinese=False, sound=False, retail=False):
     tree.file('etc/passwd', b'root:x:0:0:root:/:/bin/false\nuser:x:1000:1000:user:/home/user:/bin/sh\n' +
               (pulse_service.ACCOUNT if retail else b''))
     tree.file('etc/group', b'root:x:0:\nuser:x:1000:\n' + (pulse_service.GROUP if retail else b''))
-    tree.file('etc/nsswitch.conf', b'passwd: files\ngroup: files\nhosts: files\n')
+    tree.file('etc/nsswitch.conf', b'passwd: files\ngroup: files\nhosts: files'+(b' dns' if web else b'')+b'\n')
     tree.file('etc/hosts', b'127.0.0.1 localhost\n')
     tree.file('var/lib/dbus/machine-id', (sha(run_id.encode())[:32]+'\n').encode())
     fallback = b'<family>MHeiGB18030C-Medium</family>' if chinese else b''
@@ -115,10 +118,14 @@ def power_flags(device, wait, driver, target):
     return flags
 
 
-def verify_mode(tree, rid, device, keyboard, panel=False, *, standalone=False, ui_check=False, companion_id=None):
+def verify_mode(tree, rid, device, keyboard, panel=False, *, standalone=False, ui_check=False, companion_id=None, web=False):
     init = tree.resolve('init')
     bridge = tree.resolve('bin/xbridge')
     require(rid.encode() in init, 'run ID mismatch')
+    require((b'/run/wcn-frames/' in init) == (b'/run/wcn-frames/' in bridge) == web and
+            (not web or (panel and not standalone and not ui_check and b'WCN_WEB ready=1' in init
+                         and b'WCN739 stage=station' in init and 'bin/wcn-web' in tree.rows)),
+            'unexpected browser capture')
     require(('usr/bin/meego-im-uiserver' in tree.rows) == keyboard, 'IME mode mismatch')
     require((b'PANEL_REPORT phase=' in init) == bool(panel), 'wrong panel probe mode')
     if standalone:
@@ -132,7 +139,7 @@ def verify_mode(tree, rid, device, keyboard, panel=False, *, standalone=False, u
     elif panel and not standalone:
         require(device and device.encode() in init and b'usb_gadget' in init and
                 b'--interactive' in init and b'--automatic' not in init and
-                b'/tmp/screen' not in init and b'---PNG ' not in init and
+                b'/tmp/screen' not in init and (b'---PNG ' in init) == web and
                 b'REPLAY' not in bridge and b'/tmp/screen' not in bridge and
                 'bin/notes-read' not in tree.rows, 'unexpected panel replay or capture')
     elif device:
@@ -165,6 +172,8 @@ def create(args):
     lock = json.loads((SRC/'inputs.json').read_text())
     release = linux739.configure(args, lock)
     bundle = args.linux_739
+    wcn = getattr(args, 'wcn_739', None)
+    web = getattr(args, 'wcn_web', False)
     gles = getattr(args, 'mcompositor', None)
     if gles:
         args.keyboard = args.system_ui = args.organiser = True
@@ -383,6 +392,8 @@ def create(args):
         headers = lock['context_sdk']['hardware_headers']
         if retail_mode:
             headers = headers | lock['context_sdk']['retail_ui_headers']
+        if web:
+            headers = headers | lock['context_sdk']['web_headers']
         for name, digest in headers.items():
             require((inc/name).is_file() and image.file_sha(inc/name) == digest,
                     'restore SDK headers with sdk_headers.py for hardware support '+name)
@@ -402,12 +413,20 @@ def create(args):
         companion_digest = companion_link.stage(tree, out, key)
         flags.append('-DWITH_COMPANION=1')
     flags.append('-DFAJITA_LINUX_739=1')
+    if wcn in wcn739.DIRECT:
+        flags += ['-DWCN739_DRIVER=1', '-DWCN739_DIRECT=1']
+        if wcn == 'station':
+            flags.append('-DWCN739_STATION=1')
+            if web:
+                flags.append('-DWCN739_WEB=1')
+    elif wcn:
+        flags.append('-DWCN739_'+wcn.upper()+'=1')
     storage = None
     if data_source is not None:
         storage = resident.mydocs_evidence(*data_source, companion_id,
                                            release=release, lock=lock)
     init_flags = mode_init_flags(release, bool(gles), data_check, storage)
-    layout(tree, rid, args.chinese, bool(args.hardware), retail_mode)
+    layout(tree, rid, args.chinese, bool(args.hardware), retail_mode, web=web)
     if install:
         tree.file('etc/install', commission.encode(install), 0o600)
     if rescue or install:
@@ -417,6 +436,8 @@ def create(args):
         tree.file('etc/rescue', (sha(key)+'\n').encode(), 0o600)
     if args.hardware:
         tree.directory('run')
+    if wcn in wcn739.POWERED:
+        tree.directory('boot', 0o700)
     with tempfile.TemporaryDirectory(dir=out) as tmp:
         scratch = Path(tmp)
         kernel_path = bundle/'kernel.tar'
@@ -430,7 +451,7 @@ def create(args):
             tree.file('fajita_ams641rw.ko', args.ams641rw.read_bytes(), 0o600)
         if args.hardware:
             hardware.prepare(tree, args.hardware, kernel_path, lock, scratch, False,
-                             desktop=retail_mode)
+                             desktop=retail_mode, modem_check=wcn, web=web, nl80211=probe == 'wlancond')
         retail = Retail(args.rootfs, lock['retail_rootfs'])
         retail.programs(args.keyboard, args.system_ui, args.organiser)
         retail.resources(args.keyboard, args.system_ui, args.organiser,
@@ -456,6 +477,14 @@ def create(args):
         if retail_mode:
             sensors.select(retail, tree, args.ams641rw, lock['hardware'])
             message_bus.select(retail)
+            if probe in probe_groups.OFFLINE_ICD:
+                connectivity.select(retail)
+            if wcn == 'station':
+                wcn_station.select(retail, web=web)
+            elif wcn in wcn739.DRIVERS:
+                retail.include('/'+connectivity.WLAN, executable=True)
+            if probe == 'wlancond':
+                connectivity.install_control(tree, bundle.parent/'obj')
             xsession.select(retail)
             checks = probe_groups.members(probe)
             if 'office' in checks:
@@ -484,12 +513,15 @@ def create(args):
         retail.install(tree, late=retail_ui.DESKTOP_FILES if retail_mode else ())
         if retail_mode:
             sensors.install(tree)
-            message_bus.install(tree, haptics=haptics)
+            message_bus.install(tree, haptics=haptics, probe=probe, wcn_driver=wcn in wcn739.DRIVERS,
+                                station=wcn == 'station')
             pulse_service.install(tree)
             if haptics:
                 feedback.install(tree)
             retail_ui.sysuid.install(tree)
-            retail_ui.device_mode.install(tree)
+            retail_ui.device_mode.install(tree, station=wcn == 'station')
+            if wcn == 'station':
+                wcn_station.install(tree, web=web)
             desktop.install(tree, music=apps_check)
             if resident_mode:
                 resident.install(tree, args.chinese)
@@ -505,13 +537,13 @@ def create(args):
         board_check = dict(
             release=linux739.RELEASE,
             dtb=dtb, image=kernel_image, ams=True,
-            panel_state=True, haptics=bool(haptics),
+            panel_state=True, haptics=bool(haptics), nl80211=probe == 'wlancond',
             kernel_power=False)
         if args.hardware:
             resources = hardware.desktop_resources(tree, retail.origins) if retail_mode else None
             extra = hardware.pack(tree, out, False, args.session_seconds,
                                   rom_source=rom_source, seed=seed, retail=retail_mode,
-                                  resident=resident_mode,
+                                  resident=resident_mode, wcn=wcn, web=web, nl80211=probe == 'wlancond',
                                   mcompositor=bool(gles), cache=cache, resources=resources)
             if mute_startup:
                 extra['startup_muted'] = True
@@ -531,9 +563,10 @@ def create(args):
             board.verify(tree=tree, records=(), info=None, **board_check)
         packages.verify_payload(tree, lock, kernel, dtb, False, True, True,
                                 bool(args.hardware),
-                                resident=resident_mode, desktop=retail_mode, haptics=haptics)
+                                resident=resident_mode, desktop=retail_mode, haptics=haptics,
+                                nl80211=probe == 'wlancond')
         verify_mode(tree, rid, device, args.keyboard, panel, standalone=standalone, ui_check=ui_check,
-                    companion_id=companion_id)
+                    companion_id=companion_id, web=web)
         require(not any('qemu' in path.lower() for path in tree.rows), 'unexpected emulator file')
         codec = 'xz' if args.organiser or args.chinese else 'gzip'
         data = image.build(tree, kernel, dtb, codec, parallel_xz=parallel_xz, cache=cache,
@@ -637,6 +670,8 @@ def main(argv=None):
                         help='use the host xz command for a faster, slightly larger XZ image')
     parser.add_argument('--xorg-inputs', type=Path, metavar='DIR',
                         help='verified display driver sources and headers (default PACKAGES/xorg)')
+    parser.add_argument('--wcn-web', action='store_true', help='fixed public HTTPS and original browser checks')
+    parser.add_argument('--wcn-739', choices=tuple(wcn739.STAGES), help='isolated RAM driver stage')
     parser.add_argument('--linux-739', type=Path, metavar='DIR',
                         help='verified 7.3.9 kernel bundle (priority: --linux-739, '
                              'HARMATTAN_LINUX_739, PACKAGES/linux-739)')

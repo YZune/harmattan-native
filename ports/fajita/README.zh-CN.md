@@ -4,7 +4,7 @@
 
 默认构建用于在 **OnePlus 6T（fajita）** 上临时启动。手机从 RAM 运行适配 SDM845 的 64 位 Linux 内核，直接执行诺基亚 N9 固件中的 32 位 ARM 程序。安装在手机里的系统无需参与。构建、启动和验证均不运行 QEMU。
 
-[硬件指南](hardware.zh-CN.md)介绍独立的 6T 硬件诊断、Adreno 缩放和显示、扬声器及新增配对字段。现行 7.3.9 构建拒绝无线、基带、USB 网络、麦克风及其他未核准模式。指南保留无线禁令、预检、一次性回执和历史记录。包括[被动扫描测试](hardware.zh-CN.md#被动扫描测试失败)在内，已有三次会话在启动基带后进入 Qualcomm CrashDump Mode。常驻打包流程见[常驻桌面](resident.zh-CN.md)。
+[硬件指南](hardware.zh-CN.md)介绍独立的 6T 硬件诊断、Adreno 缩放和显示、扬声器及新增配对字段。常规 7.3.9 构建拒绝无线、基带、USB 网络、麦克风及其他未核准模式。仅[独立锁定的 RAM 分阶段诊断](hardware.zh-CN.md#配对的-739-无线诊断)包含 MSS、IPA 和 WCN3990，均不提供 ROM 安装功能。只有单独授权的[原版 WLAN 连接路径](services.zh-CN.md#原版-wlan-连接路径)可以连接指定热点。[公网 HTTPS 和浏览器检查](hardware.zh-CN.md#公网检查)需另行启用。指南保留无线禁令、预检、一次性回执和历史记录。包括[被动扫描测试](hardware.zh-CN.md#被动扫描测试失败)在内，已有三次会话在启动基带后进入 Qualcomm CrashDump Mode。常驻打包流程见[常驻桌面](resident.zh-CN.md)。
 
 [常驻桌面](resident.zh-CN.md)使用当前的 A 启动链。电源菜单只能从桌面的「电源管理」图标打开。长按实体键不会调出这个菜单。设备专用安装器和 RAM 启动器分开，临时验证不改变已安装的旧版本。
 

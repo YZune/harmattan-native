@@ -8,6 +8,48 @@ Three RAM sessions entered **Qualcomm CrashDump Mode** after modem startup and b
 
 [Pairing](paired_boot.py), [payload transfer](receiver.py) and the [ROM checker](check_rom.py) still reject ordinary Wi-Fi images with the affected kernel and older passive scan images. The former [manual WLAN driver check](#manual-wlan-driver-check), [single passive scan](#single-passive-scan) and [manual hotspot connection](#manual-hotspot-connection) procedures are retired and cannot be used for current builds. The radio hold remains in force. A different session length, run ID or payload wrapper cannot clear the hold. Do not run previous copies of the tools or images to work around it.
 
+The [offline ICD2 diagnostic](services.md#offline-connectivity-service) checks the original connection manager with the modem, IPA and WCN3990 disabled. Its results cannot authorize radio use. The installed desktop stays offline.
+
+## Paired 7.3.9 radio stages
+
+The [separate kernel](linux739.md#separate-739-radio-bundle) is for authorized, temporary RAM diagnostics on the paired phone. Leave the normal kernel, resident desktop, old radio hold and USB networking policy in place. The modem can register with a cellular network even with its data link down. A crash may require manual recovery. Stop on any failure or missing evidence. Do not retry automatically.
+
+Use the [desktop build](linux739.md#reproduce-offline) with an explicit radio bundle and a fresh directory for each image. Replace the replay option with `--wcn-739 STAGE --session-seconds SECONDS`. Verify the image against the original filesystem and shaders. Add `wcn739` with that exact stage to the independently reviewed private panel profile. For these stages use `paired_boot.py` with the matching one-use flag, `--boot`, the pinned fastboot path, `--rootfs` and `--panel-status BUILD/status`. Check model, pairing, voltage and both slots before and after. Each powered image needs `wifi_calibration_readonly=true`. For `modem`, `services` and `driver`, supply an independent `preflight_sha256` and `--preflight DIR`. A successful unpowered run on the same phone and kernel expires after an hour and is spent on the first attempt. The four calibration sources open read-only. RMTFS serves RAM copies. Automatic modem recovery stays off.
+
+| Stage | Seconds | One-use flag | Required evidence |
+|---|---:|---|---|
+| `preflight` | 120 | `--wcn-preflight-once` | Set `wifi_calibration_readonly=false`. Check memory guards, offline MSS and IPA host services for at least 60 s. No modem firmware, calibration reader or power request. |
+| `modem` | 300 | `--wcn-modem-once` | Only with explicit unattended authorization and a touch-free preflight. Original Settings and Nokia Swipe, live USB, power and audio checks precede the single MSS start. Monitor for at least 240 s. No WLAN firmware or driver. |
+| `services` | 300 | `--wcn-services-once` | Confirm on the phone. Supply `wlanmdsp.mbn` and require the WLFW endpoint alongside IPA for at least 120 s. No WLAN modules. |
+| `driver` | 300 | `--wcn-driver-once` | Confirm again. Pin the completed `services` image as `wcn_services_sha256`, pass its directory as `--wlfw-evidence` and use a new preflight after its paired return. |
+| `host-driver` | 300 | `--wcn-host-driver-once` | Requires explicit unattended authorization. Use `wcn_services_sha256` and `--wlfw-evidence` for a complete, paired `services` return. |
+| `station` | 600 | `--wcn-station-once` | Requires explicit unattended authorization and a named access point. Use `wcn_driver_sha256` and `--driver-evidence` for a complete, paired `host-driver` return. |
+| `station` with `--wcn-web` | 600 or 1800 | `--wcn-station-once --wcn-web` | Same station checks plus the private public-access setting and original browser readbacks. |
+
+For `services` and `driver`, at the volume-key prompt wait one second, press both keys within 700 ms of each other, hold both for 1.5–5 s and release both within 700 ms. The [Rust input check](wcn739/lib.rs) consumes one physical chord. Timeout, a stuck key, malformed input or a dropped event cannot grant permission. The paired host also checks the live link, power and driver state. The 7.3.9 module order is `rfkill`, `cfg80211`, `mac80211`, `ath`, `ath10k_core`, `pwrseq-qcom-wcn`, `ath10k_snoc`. Each insertion needs a fresh check and separate USB receipts. Seven samples over at least 60 s must show a bound device with `wlan0` down before starting the unchanged PR1.3 `wlancond`. The system bus owner must match the foreground child and UID 1000 twice, 30 s apart. Only the `station` role contains an original connection manager and a client that can request a lease.
+
+The `host-driver` and `station` roles use independent images and one-use requests. They check the paired predecessor in place of another unpowered boot and a key chord. The host still verifies the original files, board, pairing and slots. The running image checks USB, the battery, the compositor, idle audio, module status and the firmware handshake. A touch or a fault stops the run. Supply the station name and passphrase only at the hidden terminal prompts. The host sends one fixed-size frame over the paired USB cable after the on-device service checks. The credentials are absent from the image and the profile. See the [original connection path](services.md#original-wlan-station).
+
+On the 6T four unpowered runs passed (100.402 s, 100.446 s, 100.544 s and 100.408 s). Separate runs with inadequate rendering, a power-key interruption and an incomplete first refresh were excluded. One authorized modem run yielded 51 readiness samples over 4.020 s with a maximum gap of 102 ms. RMTFS, IPA and the down data link remained observable for 271.665 s. The phone returned to fastboot after 344 s with unchanged slots and no recorded kernel errors. On 23 December 2026 the `services` stage recorded 251.532 s of continuous WLFW and IPA readiness. Both local `driver` attempts expired before power-on. The separately authorized `host-driver` stage recorded 261.175 s with the SNOC driver bound, `wlan0` down and two successful original daemon owner checks. Both successful boots returned after 344 s with unchanged slots. These checks cover the radio path only.
+
+Two separate `station` boots on 23 December 2026 completed the PR1.3 connection path. The first connected in 12.467 s and produced 46 consecutive valid lease samples over 452.889 s. It predates the network identity check and qualifies for `--require-hardware` only. The second connected in 12.398 s. Two kernel replies 65.018 s apart matched the requested SSID on 5 GHz. All 46 lease samples over 452.472 s matched the address, mask and default route. This capture passed `--require-hardware --require-connection`. Both sessions returned to fastboot with unchanged slots and no recorded kernel errors. These tests used temporary profiles and did not check internet access, reconnection after reboot or long-term stability.
+
+### Public web checks
+
+Use a fresh `station` image with `--wcn-web` only when public access and browser captures are authorized. Use `--session-seconds 600` for a short check or `1800` for the longer run. Set `wcn_web=true` in the private profile and add `--wcn-web` to the same one-use station command. The regular station remains local. Keep all captures, timelines and profiles private.
+
+For the original TLS check, extract the headers again with [sdk_headers.py](sdk_headers.py) in a fresh directory if the SDK tree predates the nine pinned QtNetwork headers. The SDK media and sysroot locks are unchanged. The original Qt client performs a handshake with peer verification and sends no HTTP request. In `web.qt_tls_results`, a zero means the handshake passed. A socket error uses 16 plus the Qt socket error, and a certificate error uses 64 plus the first Qt SSL error.
+
+Run `verify.py BUILD --rootfs ROOTFS --check-shader --capture BUILD/status --require-hardware --require-internet`. This includes the connection checks and requires every scheduled HTTPS request to pass. The 600 s and 1800 s sessions require at least 400 s and 1600 s of continuous lease observations, respectively. A failed request stays in the record. The run never reconnects or resubmits that request. Inspect [the original browser](services.md#original-browser-and-internet-access) separately.
+
+The report includes `hardware.lease_samples` and `hardware.max_lease_interval_ms`. `web.standby` times the final uninterrupted interval with a valid lease, an acknowledged screen lock and standby, and brightness set to 128. It ends at the last lease sample and counts only requests that started and finished within that interval. A wake starts a new interval. A missing interval gives `null`. This measures the low-brightness clock mode. System suspend and resume remain untested.
+
+With pkg-config and libcurl 7.85 or newer, the [station host suite](tests/test_wcn_station.py) also runs the [curl callbacks](tests/wcn_web.c) against the actual Rust validators. It checks all four combinations of `SOCK_CLOEXEC` and `SOCK_NONBLOCK` on a stream socket, the `wlan0` address binding, error cleanup and a bounded response split across writes. All socket operations are simulated.
+
+On 23 December 2026 two separate 1800 s RAM boots passed the public checks. The PR1.3 connection took 11.478 s and 6.987 s. Each run recorded 165 valid lease samples, spanning 1648.199 s and 1649.315 s respectively. All 15 network identity checks per run matched the selected 5 GHz WLAN. The three original services passed seven owner checks per run. Each run verified eight Apple responses and seven Example Domain responses. In low-brightness standby the two observation windows lasted 1444.683 s and 1444.872 s, with 12 verified responses in each. Both boots returned to fastboot after 1847 s with unchanged slots and no recorded kernel errors. The two windows are separate and cannot establish an uninterrupted hour online.
+
+Two earlier 600 s diagnostics were excluded. One rejected the socket creation flags used by libcurl. The other lacked the first pre-power refresh receipt and had one unexpected document and one timeout. The failed captures still fail verification.
+
 ## On the phone
 
 - [Settings](retail-ui.md) opens the original control panel. On the paired desktop, press Power briefly to lock or wake. Hold it while unlocked to preview the PR1.3 shutdown and leave the temporary boot.
@@ -85,7 +127,8 @@ Use `--require-hardware` for the radio-free build and dedicated diagnostics. His
 | --- | --- |
 | `--require-radio-idle` | Wi-Fi included but never requested, with no calibration copy |
 | `--require-hardware` | Radio-free builds need no wireless evidence. Historical wireless captures keep their original rules: the driver check required individual load receipts and a down interface, station reports required manual activation and a nonempty list, and passive scans required both observation windows, scan completion and a nonzero count |
-| `--require-connection` | Historical connection captures keep the original rule of a manual request followed by association and an IPv4 lease |
+| `--require-connection` | A 7.3.9 `station` requires the PR1.3 service owners and connected event, two kernel SSID matches and a sustained IPv4 lease. Historical manual captures retain their association and lease rules |
+| `--require-internet` | Requires `--require-hardware`, the public station profile, full connection evidence and five or fifteen verified HTTPS responses. Browser rendering needs separate inspection. |
 
 ## Offline board checks
 

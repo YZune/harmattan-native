@@ -19,6 +19,9 @@
 #include <time.h>
 #include <termios.h>
 #include <grp.h>
+#ifdef PROBE_WLANCOND
+#include <sched.h>
+#endif
 #include "home.h"
 #ifdef WITH_HARDWARE
 #include "controls.h"
@@ -31,7 +34,10 @@
 static int vt = -1;
 /* Offline motion logs include the per-swap paths and page readbacks.
  * Workload logs include every observed task. Keep the ordinary bound. */
-#if defined(WITH_WORKLOAD) || defined(MOTION_CHECK) || defined(SETTINGS_CHECK)
+#ifdef WCN739_WEB
+/* The extended session preserves every USB prefix and ten-second lease. */
+static char report[131072];
+#elif defined(WITH_WORKLOAD) || defined(MOTION_CHECK) || defined(SETTINGS_CHECK)
 static char report[65536];
 #else
 static char report[49152];
@@ -211,6 +217,11 @@ static int run(const char *tag, char *const argv[], const char *expected) {
         dup2(f, 1);
         dup2(f, 2);
         close(f);
+#ifdef PROBE_WLANCOND
+        if (!strcmp(argv[0], "/bin/connectivity-board") && argv[1] && !strcmp(argv[1], "daemon") &&
+            unshare(CLONE_NEWNET))
+            _exit(124);
+#endif
         as_user();
         alarm(8);
         execv(argv[0], argv);
@@ -808,7 +819,7 @@ int main(void) {
 #else
             send_frame();
 #endif
-#ifdef UI_CHECK
+#if defined(UI_CHECK) || defined(WCN739_WEB)
             send_preview();
 #endif
 #ifdef LIVE_SESSION

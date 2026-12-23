@@ -2,7 +2,8 @@
  * No real device nodes or root filesystem access. */
 #define _GNU_SOURCE
 #define _DARWIN_C_SOURCE
-#if !defined(WITH_WLAN_DRIVER) && !defined(WITH_WIFI_SCAN) && !defined(WITH_WIFI_JOIN)
+#if !defined(WITH_WLAN_DRIVER) && !defined(WITH_WIFI_SCAN) && !defined(WITH_WIFI_JOIN) && \
+    !defined(WCN739_MODEM) && !defined(WCN739_SERVICES) && !defined(WCN739_DRIVER)
 #define WITH_MODEM_POWER 1
 #define WITH_HOST_POWER 1
 #endif
@@ -108,9 +109,25 @@ int main(int argc, char **argv) {
     say("PACK result=0\nMODEM deferred=1\nCONTROLS ready=1\nEXIT settings-check=0\nEXIT music-check=0\n"
         "DSP running=1 card=1 control=1 pd=1 tftp=1\nGPU device=630 backend=turnip compare=exact\n"
         "AUDIO pcm=2 rate=48000 frames=8000 drained=1\n");
+#if defined(WCN739_MODEM) || defined(WCN739_WLAN)
+    say("PANEL controls=ready\nOWNER Compositor pid=12 uid=1000 gid=1000\nWM observer=1 composite=0.4\n"
+        "WCN739 settings=1\nGLES swaps=10 draws=23 uploads=22 programs=6 errors=0\n"
+        "OWNER Swipe pid=12 uid=1000 gid=1000\nDRIVER reset=0 auth=0 timeouts=0 fatal=0 board=0 qmi=0\n");
+    if (!strcmp(argv[1], "driver"))
+        say("DRIVER events adsp=18 slim=7 tfa=7 ath=0 mss=0 crashes=0 load_errors=1\n");
+#endif
     if (failed)
         say("RADIO_LOG event=remote ms=9700\n");
-#ifdef WITH_WLAN_TRIAL
+#ifdef WCN739_LOCAL
+    if (!strcmp(argv[1], "wlan"))
+        say("RADIO_LOG event=wlan ms=9700\n");
+    say("MODEM confirm=volume-keys\nCONTACT count=1 ready=1\n");
+    monitor_host_power();
+    assert(!grant);
+    if (!strcmp(argv[1], "contact"))
+        return 0;
+    say("MODEM confirmed=volume-keys\n");
+#elif defined(WITH_WLAN_TRIAL) && !defined(WCN739_DIRECT)
     assert(!strcmp(radio_event("ath10k qmi failed"), "ath_error"));
     assert(!strcmp(radio_event("ath10k msa event"), "ath_msa"));
     assert(!strcmp(radio_event("ath10k board id"), "ath_board"));
@@ -136,6 +153,14 @@ int main(int argc, char **argv) {
     monitor_host_power();
     assert(!grant);
     say("MODEM awaiting=host\n");
+#ifdef WCN739_WEB
+    monitor_host_power();
+    assert(!grant);
+    say("REFRESH phase=first updates=184 content=1\n");
+    monitor_host_power();
+    assert(!grant);
+    say("REFRESH phase=settled updates=192 content=1\n");
+#endif
 #endif
     monitor_host_power();
     assert(grant == normal);
@@ -148,7 +173,12 @@ int main(int argc, char **argv) {
 #endif
     assert(host_connected() && host_fault() != normal);
     if (normal) {
-#ifdef WITH_WIFI_JOIN
+#ifdef WCN739_DRIVER
+        say("WLAN inserting=7\nRADIO_LOG event=ath_qmi ms=10000\n");
+        assert(!host_fault());
+        say("EXIT wlancond=0\n");
+        assert(host_fault());
+#elif defined(WITH_WIFI_JOIN)
         say("WIFI association=completed\nWIFI lease=ipv4\nWIFI monitor carrier=1 ipv4=1 ms=0\n");
         assert(!host_fault());
         say("WIFI failed=8\n");

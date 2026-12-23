@@ -92,8 +92,24 @@ static void monitor_hardware(void) {
 #elif defined(DRIVER_DESK)
             say("DRIVER_DESK paired=1\n");
 #endif
-#ifdef WITH_MODEM_PREFLIGHT
+#ifdef WCN739_PREFLIGHT
             say("MODEM_TEST mode=preflight\n");
+            say("WCN739 stage=preflight\n");
+#elif defined(WITH_MODEM_PREFLIGHT)
+            say("MODEM_TEST mode=preflight\n");
+#elif defined(WCN739_MODEM)
+            say("WCN739 stage=modem\n");
+#elif defined(WCN739_STATION)
+            say("WCN739 stage=station\n");
+#ifdef WCN739_WEB
+            say("WCN_WEB ready=1\n");
+#endif
+#elif defined(WCN739_DIRECT)
+            say("WCN739 stage=host-driver\n");
+#elif defined(WCN739_DRIVER)
+            say("WCN739 stage=driver\n");
+#elif defined(WCN739_SERVICES)
+            say("WCN739 stage=services\n");
 #elif defined(WITH_WLFW_CHECK)
             say("MODEM_TEST mode=host-wlfw\n");
 #elif defined(WITH_HOST_POWER)
@@ -182,10 +198,27 @@ static void monitor_hardware(void) {
     child_status(&check, "settings-check");
 #endif
     child_status(&music_check, "music-check");
+#if defined(WCN739_PREFLIGHT) || defined(WCN739_MODEM) || defined(WCN739_WLAN)
+    /* Exercise the original settings process and compositor on an idle
+     * desktop. This cannot confirm, start or configure any radio. */
+    static int panel_check;
+    if (!panel_check && strstr(report, "\nPANEL controls=ready\n") &&
+        strstr(report, "\nEXIT music-check=0\n") && strstr(report, "\nAUDIO pcm=2 rate=48000 ")) {
+        panel_check = 1;
+        pid_t invoker = launch("/tmp/wcn-panel.log", (char *[]){"/usr/bin/invoker", "--type=m",
+            "--splash=/usr/share/themes/blanco/meegotouch/images/splash/meegotouch-settings-splash.jpg",
+            "/usr/bin/duicontrolpanel.launch", "-outprocess", NULL});
+        say("WCN739 settings=%d\n", invoker > 1);
+    }
+#endif
     child_status(&hardware_service, "hardware");
 #ifdef WITH_RADIO_GUARD
     if (hardware_service > 0)
         monitor_host_power();
+#ifdef WCN739_DRIVER
+    if (hardware_service > 0 && host_granted && host_connected() && !host_fault() && !observe_wlancond())
+        say("WCN_DAEMON failed=1\n");
+#endif
 #endif
 #ifdef WITH_WEB
     child_status(&reader_check, "reader-check");

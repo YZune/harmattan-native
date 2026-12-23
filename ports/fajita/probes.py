@@ -17,6 +17,7 @@ import drive
 import retail_pixels as pixels
 import retail_ui as ui
 import probe_groups
+import connectivity
 from image import require, sha
 
 # Final readback time, subsequent shots, expected swipe returns, boosted apps.
@@ -62,6 +63,7 @@ CASES = {
                   1, ('duicontrolpanel.launch',)),
 }
 CASES['feedback'] = CASES['keyboard']
+CASES.update(dict.fromkeys(probe_groups.OFFLINE_ICD, CASES['lock']))
 
 
 def chained_case(members):
@@ -508,7 +510,7 @@ def check_session(session, text, meta):
     clock = re.search(r'^CLOCK source=host sample=(\d+) realtime=(\d+)$', text, re.M)
     when = int(clock[1]) if clock else None
     _, extra, swipes, dispatch = CASES[name]
-    checks = probe_groups.members(name)
+    checks = probe_groups.interactions(name)
     cancel = 'lock' in checks or name == 'wallpaper'
     shots = ['home', 'lock'] + (['cancel'] if cancel else []) + ['unlocked', 'early'] + extra.split()
     roles = dict.fromkeys(shots, 'home')
@@ -672,6 +674,8 @@ def check_session(session, text, meta):
         require(frames['cancel']['lock'] == frames['lock']['lock'] and
                 frames['cancel']['background'] == frames['lock']['background'], 'lock cancellation failed')
     result = dict(diagnostic=name, elapsed_ms=elapsed, frames=len(frames), clients=owners, **locks)
+    if name in probe_groups.OFFLINE_ICD:
+        result['connectivity'] = connectivity.check_runtime(text, name)
     if name == 'raster':
         result['raster'] = raster
         if doubled:

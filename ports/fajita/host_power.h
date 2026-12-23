@@ -1,5 +1,5 @@
-/* PID 1 side of the dedicated paired tests. The verified pack
- * is the only USB input. There is no command channel or simulated touch. */
+/* PID 1 side of the dedicated paired tests. Only the PR1.3 station accepts
+ * one fixed-size IAP after the pack. No command channel or simulated touch. */
 #ifndef FAJITA_HOST_POWER_H
 #define FAJITA_HOST_POWER_H
 #if (defined(WITH_MODEM_POWER) == defined(WITH_WLAN_TRIAL)) || !defined(WITH_USB) || defined(WITH_WIFI) || \
@@ -24,6 +24,10 @@ static const char *radio_event(const char *line) {
     if (strcasestr(line, "gpu fault") || strcasestr(line, "gpu hang") ||
         strcasestr(line, "gmu fault"))
         return "gpu";
+#ifdef WCN739_DRIVER
+    if (strcasestr(line, "regulatory.db") && (strcasestr(line, "malformed") || strcasestr(line, "failed")))
+        return "firmware";
+#endif
     if (strcasestr(line, "ath10k")) {
 #ifdef WITH_WLAN_TRIAL
         if (strcasestr(line, "failed") || strcasestr(line, "timed out") ||
@@ -95,12 +99,27 @@ static int kernel_events(void) {
 static int host_checks(const char *log) {
     static const char *const needs[] = {
         "\nPACK result=0\n", "\nMODEM deferred=1\n", "\nCONTROLS ready=1\n",
-        "\nEXIT settings-check=0\n", "\nEXIT music-check=0\n",
+#if defined(WCN739_WLAN) || defined(WCN739_MODEM)
+        "\nPANEL controls=ready\n", "\nOWNER Compositor pid=", "\nWM observer=1 composite=0.4\n",
+#else
+        "\nEXIT settings-check=0\n",
+#endif
+        "\nEXIT music-check=0\n",
         "\nDSP running=1 card=1 control=1 pd=1 tftp=1\n",
         "\nGPU device=630 backend=turnip compare=exact\n", "\nAUDIO pcm=2 rate=48000 ",
-#ifdef WITH_WLAN_TRIAL
+#if defined(WITH_WLAN_TRIAL) && !defined(WCN739_WLAN)
         "\nCONTACT count=1 ready=1\n", "\nWLAN armed=button\n",
-#else
+#elif defined(WCN739_LOCAL)
+        "\nMODEM confirm=volume-keys\n", "\nMODEM confirmed=volume-keys\n",
+#endif
+#if defined(WCN739_MODEM) || defined(WCN739_WLAN)
+        "\nWCN739 settings=1\n", "\nGLES swaps=10 ", "\nOWNER Swipe pid=",
+#ifdef WCN739_WEB
+        "\nREFRESH phase=first updates=", "\nREFRESH phase=settled updates=",
+#endif
+        "\nDRIVER reset=0 auth=0 timeouts=0 fatal=0 board=0 qmi=0\n",
+#endif
+#if defined(WCN739_DIRECT) || (!defined(WITH_WLAN_TRIAL) && !defined(WCN739_WLAN))
         "\nMODEM awaiting=host\n",
 #endif
         NULL
@@ -123,7 +142,15 @@ static int host_fault(void) {
         "\nRADIO_LOG event=kernel ", "\nRADIO_LOG event=memory ", "\nRADIO_LOG event=remote ",
         "\nRADIO_LOG event=gpu ", "\nRADIO_LOG event=firmware ",
 #ifdef WITH_WLAN_TRIAL
+#ifdef WCN739_DIRECT
+        "\nCONTACT ", "\nMODEM confirm=volume-keys", "\nWLAN armed=",
+#endif
+#ifdef WCN739_DRIVER
+        "\nEXIT wlancond=", "\nWCN_DAEMON failed=1\n",
+#endif
         "\nRADIO_LOG event=ath_error ", "\nWLAN permit=0\n",
+#elif defined(WCN739_SERVICES)
+        "\nRADIO_LOG event=wlan ",
 #else
         "\nCONTACT ", "\nRADIO_LOG event=wlan ",
 #endif
@@ -137,6 +164,26 @@ static int host_fault(void) {
 #endif
         "\nMODEM failed=", "\nMODEM host_check=0\n", "\nRADIO_LOG lost=1\n", NULL
     };
+#if defined(WCN739_MODEM) || defined(WCN739_WLAN)
+    const char *const faults[] = {" reset=", " auth=", " timeouts=", " fatal=", " crashes=",
+                                  " load_errors=", " errno=", NULL};
+    for (const char *p = report; (p = strstr(p, "\nDRIVER ")); ) {
+        p += 8;
+        size_t len = strcspn(p, "\n");
+        for (int i = 0; faults[i]; ++i) {
+            const char *f = memmem(p, len, faults[i], strlen(faults[i]));
+            if (f && f[strlen(faults[i])] != '0')
+                return 1;
+        }
+    }
+#endif
+#ifdef WCN739_DRIVER
+    const char *platform = strstr(report, "\nWLAN inserting=7\n");
+    const char *wlan = strstr(report, "\nRADIO_LOG event=wlan ");
+    const char *ath = strstr(report, "\nRADIO_LOG event=ath_");
+    if ((wlan && (!platform || wlan < platform)) || (ath && (!platform || ath < platform)))
+        return 1;
+#endif
     for (int i = 0; stops[i]; ++i)
         if (strstr(report, stops[i]))
             return 1;

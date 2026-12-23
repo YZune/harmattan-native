@@ -59,6 +59,10 @@ static int sensors_ready(void) {
 }
 
 static int mode_devices(void) {
+#ifdef WCN739_STATION
+    if (mkdir("/var/lib/mce", 0700) || chown("/var/lib/mce", 1000, 1000))
+        return 0;
+#endif
     if (pipe2(mode_status, O_NONBLOCK | O_CLOEXEC) || mkdir(MODE_INPUT, 0755) ||
         mkdir(MODE_LIGHT, 0755) || mkdir(MODE_PANEL, 0755) ||
         /* libdisplay probes display0 itself with access(W_OK) before

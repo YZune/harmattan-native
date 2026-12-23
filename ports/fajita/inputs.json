@@ -2671,6 +2671,17 @@
       "qt4/QtMobility/qmobilityglobal.h": "089c9eba23989d9b5f397419339aa4c27c0275a2a5c5a67555f401369634e54c",
       "qt4/QtSystemInfo/qsystemdeviceinfo.h": "c9416746f5ba43f6d6f237acb2c8ecae2128a1be4ff18c9938f183876ef7780e"
     },
+    "web_headers": {
+      "qt4/QtNetwork/QSslCertificate": "a190f929e4d3d922f4e0314cebd953d639371e14cf184391752576cefd7fc37a",
+      "qt4/QtNetwork/QSslError": "50b36dfbaecc8496ec78bd21b63851a508f3731d686768aa204d9627b2c52eab",
+      "qt4/QtNetwork/QSslSocket": "db675be15f1b4e45d77d09e0ebd029ef439f23c8fb27fc02af8b6393626f633d",
+      "qt4/QtNetwork/qabstractsocket.h": "35b28387ffa411e0f61909a8dd67f3c794ecbbba8952f4062c4668c857847ad5",
+      "qt4/QtNetwork/qssl.h": "218aa3bbda95123e4ba0a14165b1e6dc44375a53ec7a81f0bcb4647408bfefd0",
+      "qt4/QtNetwork/qsslcertificate.h": "a17be47b2a26e797989a4c5fb7c3851f1e42c8752ba9c0cc995622d1be538d46",
+      "qt4/QtNetwork/qsslerror.h": "72ae83951fd6b96443924ad9207f0a5c739409f16f647ff496a492e6192d3bd4",
+      "qt4/QtNetwork/qsslsocket.h": "f5ac218545bcda556fba941666b40b30b159893459518838ce3036903bd69d37",
+      "qt4/QtNetwork/qtcpsocket.h": "688b647023b587354140bcd097ea8a37cc3019d60a948a6891688f92e1ba1c5f"
+    },
     "hardware_headers": {
       "asm-generic/errno-base.h": "889fe661e86321cf161164f95d9c860f44e01982f1e848375ff7b4de35aa7a93",
       "asm-generic/errno.h": "fe595906921dec1d98df2c03bfb8a6bac5d1be8c23fc09916afe316a31fb2dde",

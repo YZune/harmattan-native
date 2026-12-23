@@ -44,6 +44,14 @@ int main(void) {
     assert(!feed(&r, "WIFI scan=complete networks=12\n"));
     assert(!feed(&r, "WIFI association=completed\n"));
 #endif
+#ifdef WCN739_STATION
+    assert(feed(&r, "WCN_LINK state=lease ms=1000000\n"));
+    assert(feed(&r, "WCN_LINK state=lease ms=1760640\n"));
+    assert(!feed(&r, "WCN_LINK state=lease ms=10000000\n"));
+    assert(!feed(&r, "WCN_LINK state=lease ms=1000000 private\n"));
+#else
+    assert(!feed(&r, "WCN_LINK state=lease ms=1000000\n"));
+#endif
     assert(!feed(&r, "WIFI_TEST passive=1\n"));
     assert(!feed(&r, "WIFI scan=complete bss=5 name=private\n"));
     assert(!feed(&r, "WIFI monitor carrier=0 ms=1234567\n"));

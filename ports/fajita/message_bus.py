@@ -3,6 +3,10 @@ import re
 import stat
 from xml.etree import ElementTree as ET
 
+import connectivity
+import probe_groups
+import wcn739
+import wcn_station
 import desktop
 import device_mode
 import feedback
@@ -36,7 +40,7 @@ def select(retail):
         retail.include(PIN[name][0], name)
 
 
-def system_bus(original, *, haptics=False):
+def system_bus(original, *, haptics=False, probe=None, wcn_driver=False, station=False):
     """Keep the original system transport, limits and default-deny policy.
     No Aegis, privileged service helper or unrelated system.d services here."""
     require(sha(original) == PIN[ORIGINAL][1], 'changed system bus configuration')
@@ -64,22 +68,37 @@ def system_bus(original, *, haptics=False):
     if haptics:
         ET.SubElement(policy, 'allow', send_interface=feedback.SERVICE, send_member='Status',
                       send_path='/com/nokia/NonGraphicFeedback1')
+    if station:
+        require(wcn_driver and probe is None, 'a station needs a real, paired WLAN driver')
+        wcn_station.policy(policy)
+    elif wcn_driver:
+        require(probe is None, 'the real WLAN listener cannot run in replay')
+        ET.SubElement(policy, 'allow', own='com.nokia.wlancond')
+        ET.SubElement(policy, 'deny', send_type='method_call', send_destination='com.nokia.wlancond')
+        ET.SubElement(policy, 'deny', send_type='method_call', send_interface='com.nokia.wlancond.request')
+    if probe in probe_groups.OFFLINE_ICD:
+        connectivity.policy(policy, probe)
     device_mode.restrict_bus(policy)
     ET.indent(bus, space='  ')
     return ET.tostring(bus) + b'\n'
 
 
-def install(tree, *, haptics=False):
-    tree.file(SYSTEM, system_bus(tree.resolve(ORIGINAL), haptics=haptics))
+def install(tree, *, haptics=False, probe=None, wcn_driver=False, station=False):
+    tree.file(SYSTEM, system_bus(tree.resolve(ORIGINAL), haptics=haptics, probe=probe, wcn_driver=wcn_driver, station=station))
     tree.directory('var/run/dbus')
 
 
 def verify(tree, meta):
     haptics = feedback.enabled(meta)
+    probe = meta.get('probe')
+    wcn_driver = (meta.get('hardware') or {}).get('wcn739') in wcn739.DRIVERS
+    station = (meta.get('hardware') or {}).get('wcn739') == 'station'
+    connectivity.verify(tree, meta)
+    wcn_station.verify(tree, meta, station)
     for name, (path, digest) in PIN.items():
         require(meta['sources'].get(name) == dict(source=path, sha256=digest) and
                 sha(tree.resolve(name)) == digest, 'changed PR1.3 bus input '+name)
-    require(tree.resolve(SYSTEM) == system_bus(tree.resolve(ORIGINAL), haptics=haptics) and
+    require(tree.resolve(SYSTEM) == system_bus(tree.resolve(ORIGINAL), haptics=haptics, probe=probe, wcn_driver=wcn_driver, station=station) and
             'etc/bus.conf' not in tree.rows and 'usr/share/dbus-1/services/gconf.service' not in tree.rows and
             {p for p in tree.rows if p.startswith('usr/share/dbus-1/system-services/')} ==
             {GCONF, desktop.INFO_SERVICE}, 'unexpected system bus or activation policy')

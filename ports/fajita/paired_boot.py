@@ -19,6 +19,7 @@ import clock_image
 import hardware
 import layout
 import linux739
+import wcn739
 import receiver
 import retail_ui
 import probe_groups
@@ -142,8 +143,10 @@ class PairedPhone:
                 '--wifi-connection-once are retired with 6.16.7; use --ui-check-once or '
                 '--rescue-copy-once on a verified 7.3.9 build')
         require_release(meta, 'boot launch')
+        if host_mode == 'wcn-station':
+            require(meta['hardware'].get('wcn_target_check') is True, 'a new station must verify the requested SSID')
         receipt = check_preflight(self.profile, meta, preflight)
-        driver_receipt = check_wlfw(self.profile, meta, wlfw)
+        driver_receipt = check_wlfw(self.profile, meta, wlfw, preflight=preflight)
         scan_receipt = check_driver(self.profile, meta, driver, expired_scan=expired_scan, preflight=preflight)
         connection_receipt = check_connection_source(self.profile, meta, scan, preflight=preflight,
                                                      station_stop=station_stop, connection=connection)
@@ -158,7 +161,16 @@ class PairedPhone:
             rescue.preflight(build, meta, self.profile, panel_out)
             receipt = build/'rescue-requested'
             require(not receipt.exists(), 'this rescue copy has already been requested')
-        if host_mode in ('ui-check', 'driver-desk'):
+        if host_mode in wcn739.LAUNCHES:
+            require(panel_out == build/'status' and not live and not companion,
+                    'dedicated WCN739 panel required')
+        if host_mode in wcn739.POWER_LAUNCHES:
+            if wcn739.stage(meta['hardware']) in wcn739.DIRECT:
+                evidence = scan_receipt if host_mode == 'wcn-station' else driver_receipt
+                require(receipt is None and evidence is not None, 'missing direct WCN739 evidence')
+            else:
+                require(receipt is not None, 'missing one-use WCN739 preflight')
+        if host_mode in ('ui-check', 'driver-desk', 'wcn-preflight'):
             receipt = build/(host_mode+'-requested')
             require(not receipt.exists(), 'this one-use image has already been requested')
         # Finder can open a second terminal while a run is in flight. Keep
@@ -170,15 +182,23 @@ class PairedPhone:
                 raise ValueError('an interactive boot is already in progress') from exc
             if panel_out is not None:
                 panel_out.mkdir(mode=0o700, exist_ok=False)
-            for ticket in (receipt, driver_receipt, scan_receipt, connection_receipt):
+            dedicated = build/(host_mode+'-requested') if host_mode in wcn739.POWER_LAUNCHES else None
+            for ticket in (receipt, driver_receipt, scan_receipt, connection_receipt, dedicated):
                 if ticket is None:
                     continue
                 # One attempt even if the transfer or return check fails.
                 with ticket.open('x') as record:
                     record.write(meta['sha256']+'\n')
+            if host_mode == 'wcn-station':
+                import wcn_station
+                frame = wcn_station.prompt()
+                try:
+                    return self._transfer(build, meta, accepted, panel_out, progress, host_mode, station=frame)
+                finally:
+                    frame.close()
             return self._transfer(build, meta, accepted, panel_out, progress, host_mode, companion=companion)
 
-    def _transfer(self, build, meta, accepted, panel_out, progress, host_mode, *, service=None, companion=None):
+    def _transfer(self, build, meta, accepted, panel_out, progress, host_mode, *, service=None, companion=None, station=None):
         extra = meta.get('hardware')
         copying = host_mode == 'rescue-copy'
         require(('maintenance' in meta) == (service is not None), 'wrong maintenance transport')
@@ -196,6 +216,9 @@ class PairedPhone:
                         recovery=recovery)
         wire = hardware.transfer_bytes(build, extra) if extra and not (copying or service) else None
         options = {}
+        require((station is not None) == (host_mode == 'wcn-station'), 'unexpected station input')
+        if station is not None:
+            options['station'] = station
         if companion is not None:
             options['companion'] = companion
         if 'live_session' in meta:
@@ -281,7 +304,8 @@ class PairedPhone:
 def check_preflight(profile, meta, folder):
     info = meta.get('hardware') or {}
     trial = hardware.driver_mode(info) or hardware.guarded_scan(info) or hardware.connection_mode(info)
-    if info.get('modem_check') not in hardware.POWER_CHECKS and not trial:
+    wcn = wcn739.stage(info) in wcn739.WITH_PREFLIGHT
+    if not wcn and info.get('modem_check') not in hardware.POWER_CHECKS and not trial:
         require(folder is None, 'unexpected preflight evidence')
         return None
     import verify
@@ -289,7 +313,13 @@ def check_preflight(profile, meta, folder):
     pre = verify.check_build(folder)
     prior = json.loads((folder/'profile.json').read_bytes())
     check_target(prior, pre, panel=True)
-    require((pre.get('hardware') or {}).get('modem_check') == 'preflight' and
+    if wcn:
+        issued = folder/'wcn-preflight-requested'
+        require(wcn739.stage(pre['hardware']) == 'preflight' and issued.is_file() and
+                not issued.is_symlink() and issued.read_text() == pre['sha256']+'\n' and
+                pre['kernel_release'] == meta['kernel_release'] == linux739.RELEASE,
+                'missing dedicated WCN739 preflight receipt')
+    require((wcn or (pre.get('hardware') or {}).get('modem_check') == 'preflight') and
             pre['sha256'] == profile.get('preflight_sha256') and
             all(prior[k] == profile[k] for k in ('model', 'serial_sha256', 'panel_usb_id', 'ab')) and
             all(pre[k] == meta[k] for k in ('kernel_sha256', 'dtb_sha256')) and
@@ -297,19 +327,36 @@ def check_preflight(profile, meta, folder):
     status = folder/'status'
     result = verify.check_panel(pre, status)
     verify.check_paired_return(pre, folder, status, expected_ab=profile['ab'])
-    if hardware.host_check(meta) or trial:
+    if hardware.host_check(meta) or trial or wcn:
         reports = result.get('radio_reports')
         require(type(reports) is int and reports >= 2, 'host power needs a journaled preflight')
     require(not result['kernel_errors'] and result['hardware'].get('modem_check') == 'preflight',
             'unverified offline modem status')
     hardware.require_active(result['hardware'])
+    if wcn:
+        if info['wcn739'] == 'modem':
+            text = (status/'report.txt').read_text()
+            require('\nWCN739 settings=1\n' in text and '\nCONTACT ' not in text and
+                    '\nGLES swaps=10 ' in text and '\nOWNER Swipe pid=' in text and
+                    re.search(r'^END status=0 updates=\d+ touch=0 swipes=0 cancelled=0 errors=0$', text, re.M),
+                    'need an uninterrupted unattended preflight')
+        request = json.loads((status/'request.json').read_bytes())
+        require(result['hardware'].get('modem_powered') is False and
+                0 <= time.time() - request['host_utc'] <= 3600, 'stale or powered WCN739 preflight')
     receipt = status/'power-requested'
     require(not receipt.exists(), 'this preflight has already been used')
     return receipt
 
 
-def check_wlfw(profile, meta, folder):
+def check_wlfw(profile, meta, folder, *, preflight=None):
     """Require an independent successful firmware-only session on this phone."""
+    stage = wcn739.stage(meta.get('hardware') or {})
+    if stage == 'host-driver':
+        require(folder is not None and preflight is None, 'need a verified 7.3.9 WLFW session')
+        return check_radio_evidence(profile, meta, folder, source='wcn-services')
+    if stage == 'driver':
+        require(folder is not None and preflight is not None, 'need 7.3.9 services and fresh preflight')
+        return check_radio_evidence(profile, meta, folder, source='wcn-services', preflight=preflight)
     if not hardware.driver_mode(meta.get('hardware') or {}):
         require(folder is None, 'unexpected WLAN firmware evidence')
         return None
@@ -319,6 +366,9 @@ def check_wlfw(profile, meta, folder):
 
 def check_driver(profile, meta, folder, *, expired_scan=None, preflight=None):
     """A scan needs the completed driver-only trial, never an old scan or a firmware-only boot."""
+    if wcn739.stage(meta.get('hardware') or {}) == 'station':
+        require(folder is not None and expired_scan is None and preflight is None, 'need a verified 7.3.9 listener')
+        return check_radio_evidence(profile, meta, folder, source='wcn-host-driver')
     require((expired_scan is not None) == ('expired_scan_sha256' in profile),
             'expired scan needs its own paired evidence')
     if not hardware.guarded_scan(meta.get('hardware') or {}):
@@ -353,13 +403,24 @@ def check_radio_evidence(profile, meta, folder, *, source, expired_scan=None, pr
     prior = json.loads((folder/'profile.json').read_bytes())
     check_target(prior, previous, panel=True)
     pin, ticket = {
+        'wcn-services': ('wcn_services_sha256', 'wcn-driver-requested'),
+        'wcn-host-driver': ('wcn_driver_sha256', 'wcn-station-requested'),
         'host-wlfw': ('wlfw_sha256', 'driver-requested'),
         'wlan-driver': ('driver_sha256', 'scan-requested'),
         'passive-scan': ('scan_sha256', 'connection-requested'),
         'wifi-connection': ('connection_sha256', 'next-connection-requested'),
     }[source]
+    direct = wcn739.stage(meta.get('hardware') or {}) in wcn739.DIRECT
+    if direct:
+        # The earlier firmware result is evidence, not a power token. Issue
+        # a separate exclusive receipt for each exact, independently paired
+        # RAM image. Never consume or reset a volume-key trial's receipts.
+        expected = 'wcn-host-driver' if meta['hardware']['wcn739'] == 'station' else 'wcn-services'
+        require(source == expected and not any((preflight, station_stop, expired_scan)),
+                'unexpected direct WCN739 predecessor')
+        ticket = hardware.launch_mode(meta)+'-'+meta['sha256']+'-requested'
     require(hardware.launch_mode(previous) == source and previous['sha256'] == profile[pin]
-            and prior['preflight_sha256'] != profile['preflight_sha256']
+            and (direct or prior['preflight_sha256'] != profile['preflight_sha256'])
             and all(prior[k] == profile[k] for k in ('model', 'serial_sha256', 'panel_usb_id', 'ab'))
             and all(previous[k] == meta[k] for k in ('kernel_sha256', 'dtb_sha256'))
             and (source != 'wlan-driver' or prior['hardware_sha256'] == profile['hardware_sha256'])
@@ -381,12 +442,27 @@ def check_radio_evidence(profile, meta, folder, *, source, expired_scan=None, pr
                 hw.get('driver_observed_ms', 0) >= 30000 and
                 hw.get('associated') is False and hw.get('ipv4_lease') is False,
                 'incomplete passive scan observation')
-    if source in ('passive-scan', 'wifi-connection'):
+    if source == 'wcn-host-driver':
+        issued = folder/'wcn-host-driver-requested'
+        require(issued.is_file() and not issued.is_symlink() and issued.read_text() == previous['sha256']+'\n' and
+                hw.get('modem_check') == 'host-driver' and hw.get('wlancond_owner') is True and
+                hw.get('wifi_driver_only') is True and hw.get('wlan_down') is True and
+                hw.get('driver_observed_ms', 0) >= 60000, 'incomplete 7.3.9 original WLAN listener')
+    if source == 'wcn-services':
+        issued = folder/'wcn-services-requested'
+        require(issued.is_file() and not issued.is_symlink() and
+                issued.read_text() == previous['sha256']+'\n' and
+                hw.get('modem_check') == 'services' and hw.get('modem_powered') is True and
+                hw.get('modem_observed_ms', 0) >= 120000, 'incomplete 7.3.9 WLAN firmware observation')
+    if direct:
+        request = json.loads((status/'request.json').read_bytes())
+        require(request['host_utc'] + returned['elapsed'] < time.time(), 'unfinished prior radio session')
+    elif source in ('passive-scan', 'wifi-connection', 'wcn-services'):
         request = json.loads((status/'request.json').read_bytes())
         fresh = json.loads((preflight/'status/request.json').read_bytes())
         require(fresh['sha256'] == profile['preflight_sha256'] and
                 request['host_utc'] + returned['elapsed'] < fresh['host_utc'],
-                'need a new preflight after the guarded scan or connection')
+                'need a new preflight after the previous radio stage')
     elif source == 'wlan-driver':
         require(hw.get('wifi_driver_only') is True and hw.get('wlan_down') is True and
                 hw.get('driver_observed_ms', 0) >= 60000, 'incomplete WLAN driver observation')
@@ -494,6 +570,21 @@ def check_target(profile, meta, *, panel=False):
             ('companion' not in meta or (desktop and panel and meta['mode'] == 'panel' and
              re.fullmatch('[0-9a-f]{64}', meta['companion']) and profile['companion'] == meta['companion'])),
             'unpaired companion desktop')
+    stage = wcn739.stage(meta.get('hardware') or {})
+    require(('wcn_web' in profile) == bool((meta.get('hardware') or {}).get('wcn_web')) and
+            ('wcn_web' not in profile or profile['wcn_web'] is True), 'unpaired web access')
+    require(('wcn739' in profile) == bool(stage) and (not stage or
+            (panel and profile['wcn739'] == stage and hardware.launch_mode(meta) == 'wcn-'+stage)),
+            'unpaired WCN739 stage')
+    require(('wcn_services_sha256' in profile) == (stage in ('driver', 'host-driver')) and
+            ('wcn_driver_sha256' in profile) == (stage == 'station'), 'wrong 7.3.9 services or listener pin')
+    if stage in wcn739.POWERED:
+        pins = ['preflight_sha256'] if stage in wcn739.WITH_PREFLIGHT else []
+        if stage in wcn739.DRIVERS:
+            pins.append('wcn_driver_sha256' if stage == 'station' else 'wcn_services_sha256')
+        require(all(isinstance(profile.get(k), str) and re.fullmatch('[0-9a-f]{64}', profile[k]) for k in pins)
+                and len({meta['sha256'], *(profile[k] for k in pins)}) == len(pins)+1,
+                'invalid or repeated 7.3.9 predecessor pin')
     ui_check = meta.get('mode') == 'ui-check'
     require(('feedback_test' in profile) == ('feedback_test' in meta) and
             ('feedback_test' not in meta or (panel and desktop and profile['feedback_test'] is True)),
@@ -566,7 +657,7 @@ def check_target(profile, meta, *, panel=False):
                 len({profile['preflight_sha256'], profile[pin], meta['sha256']}) == 3,
                 'unpaired WLAN diagnostic')
     require(check == profile.get('modem_check') and
-            (check in hardware.POWER_CHECKS or driver or scan or connection) == ('preflight_sha256' in profile) and
+            (stage in wcn739.WITH_PREFLIGHT or check in hardware.POWER_CHECKS or driver or scan or connection) == ('preflight_sha256' in profile) and
             (not check or (panel and ams and meta['kernel_sha256'] == hardware.CRASHDUMP_KERNEL)),
             'unpaired modem check')
     usb_network = (extra or {}).get('usb_network', False)
@@ -579,7 +670,7 @@ def check_target(profile, meta, *, panel=False):
                 extra['sha256'] == profile.get('hardware_sha256') and
                 type(extra['seconds']) is int and 120 <= extra['seconds'] <= 1800 and
                 type(extra['wifi']) is bool and
-                (extra['wifi'] or check in hardware.POWER_CHECKS) is profile.get('wifi_calibration_readonly'),
+                (extra['wifi'] or check in hardware.POWER_CHECKS or stage in wcn739.POWERED) is profile.get('wifi_calibration_readonly'),
                 'unpaired hardware pack or calibration policy')
         require(extra.get('manual_wifi', False) is extra['wifi'] and
                 profile.get('manual_wifi', False) is extra['wifi'], 'unpaired manual Wi-Fi policy')
@@ -703,6 +794,19 @@ def main(argv=None):
     parser.add_argument('--live-once', action='store_true', help=argparse.SUPPRESS)
     host.add_argument('--driver-desk-once', action='store_const', const='driver-desk', dest='host_mode',
                       help=argparse.SUPPRESS)
+    parser.add_argument('--wcn-web', action='store_true', help='allow the fixed station web checks for this boot')
+    host.add_argument('--wcn-station-once', action='store_const', const='wcn-station',
+                      dest='host_mode', help=argparse.SUPPRESS)
+    host.add_argument('--wcn-host-driver-once', action='store_const', const='wcn-host-driver',
+                      dest='host_mode', help=argparse.SUPPRESS)
+    host.add_argument('--wcn-driver-once', action='store_const', const='wcn-driver',
+                      dest='host_mode', help='one locally confirmed 7.3.9 WCN3990 binding check')
+    host.add_argument('--wcn-modem-once', action='store_const', const='wcn-modem',
+                      dest='host_mode', help='one authorized MSS/IPA only start without WLAN firmware or drivers')
+    host.add_argument('--wcn-services-once', action='store_const', const='wcn-services',
+                      dest='host_mode', help='one locally confirmed 7.3.9 firmware observation')
+    host.add_argument('--wcn-preflight-once', action='store_const', const='wcn-preflight',
+                      dest='host_mode', help='one paired, unpowered 7.3.9 MSS/IPA observation')
     host.add_argument('--ui-check-once', action='store_const', const='ui-check', dest='host_mode',
                       help='one isolated offline UI replay with synthetic input and screenshots')
     host.add_argument('--host-power-once', action='store_const', const='host-power', dest='host_mode',
@@ -719,23 +823,31 @@ def main(argv=None):
     os.umask(0o077)
     if args.compare_gles and args.replay_739 != 'appgl':
         parser.error('--compare-gles requires --replay-739 appgl')
-    if bool(args.rootfs) != bool(args.replay_739) or (args.replay_739 and not (
+    wcn = args.host_mode in wcn739.LAUNCHES
+    if wcn and not (args.boot and args.fastboot and args.panel_status == args.build/'status' and
+                    args.rootfs and not args.live_once and not args.replay_739):
+        parser.error('WCN739 needs --boot, --rootfs, --fastboot and --panel-status BUILD/status')
+    if bool(args.rootfs) != bool(args.replay_739 or wcn) or (args.replay_739 and not (
             args.boot and args.host_mode == 'ui-check' and args.panel_status and args.fastboot
             and not args.live_once)):
         parser.error('--replay-739 needs --rootfs, --fastboot, --panel-status, --boot and --ui-check-once')
     profile = json.loads(args.profile.read_bytes())
-    if args.replay_739:
+    if args.replay_739 or wcn:
         meta, _, original_files = verify.check_retail_build(args.build, args.rootfs, check_shader=True)
     else:
         meta = verify.check_build(args.build)
+    if args.wcn_web != bool(args.boot and (meta.get('hardware') or {}).get('wcn_web')):
+        parser.error('public station boots require matching --wcn-web')
     if args.live_once and not (args.boot and args.host_mode in ('ui-check', 'driver-desk')):
         parser.error('--live-once is retired with the 6.16.7 live diagnostic; use a verified 7.3.9 build')
     if args.host_mode and not args.boot:
         parser.error('host test authorization requires --boot')
-    if not args.boot or args.replay_739:
+    if not args.boot or args.replay_739 or wcn:
         check_target(profile, meta, panel=args.panel_status is not None)
+    # boot_once checks all prior evidence before opening any receipt.
+    if not args.boot or args.replay_739:
         check_preflight(profile, meta, args.preflight)
-        check_wlfw(profile, meta, args.wlfw_evidence)
+        check_wlfw(profile, meta, args.wlfw_evidence, preflight=args.preflight)
         check_driver(profile, meta, args.driver_evidence, expired_scan=args.expired_scan, preflight=args.preflight)
         check_connection_source(profile, meta, args.scan_evidence, preflight=args.preflight,
                                 station_stop=args.station_stop_evidence, connection=args.connection_evidence)
@@ -762,7 +874,7 @@ def main(argv=None):
             _, state = phone.check()
             print('Matched A/B state, mV',state['battery-voltage'])
         else:
-            if args.replay_739:
+            if args.replay_739 or wcn:
                 # Preflight before consuming the one-use receipt. The normal
                 # transfer still repeats the full check just before boot.
                 _, state = phone.check()
@@ -784,6 +896,15 @@ def main(argv=None):
                 if meta.get('rescue_copy') and isinstance(phone.panel_error, ValueError):
                     raise ValueError('rescue interrupted: '+str(phone.panel_error)) from phone.panel_error
                 raise ValueError('no verified panel report') from phone.panel_error
+            if wcn:
+                result = verify.check_panel(meta, args.panel_status)
+                verify.check_paired_return(meta, args.build, args.panel_status, expected_ab=profile['ab'])
+                stage = wcn739.stage(meta['hardware'])
+                require(not result['kernel_errors'] and result['hardware']['modem_check'] == stage
+                        and result['hardware']['modem_powered'] is (stage in wcn739.POWERED)
+                        and result['radio_reports'] >= 2, 'unverified WCN739 status')
+                hardware.require_active(result['hardware'], connected=stage == 'station')
+                print('Verified WCN739', stage, 'ms', result['hardware']['modem_observed_ms'])
             if args.replay_739:
                 # Reopen the image and capture using exactly the offline CLI's
                 # hardware, rendering, original-file and paired-return gates.

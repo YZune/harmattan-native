@@ -131,9 +131,9 @@ static int scan_window, station_started, station_up, join_requested;
 #endif
 
 #ifdef WITH_RADIO_GUARD
-/* The driver test must wait for a local button. The two modem-only host
- * tests have no button. PID 1 can grant one short window in either case. */
-#ifdef WITH_WLAN_TRIAL
+/* Every build needs a single live permit from PID 1. Only the dedicated
+ * paired direct image can use host authorization for the WCN driver. */
+#if defined(WITH_WLAN_TRIAL) && !defined(WCN739_WLAN)
 static long armed_at;
 
 static void arm_driver(long now) {
@@ -146,18 +146,50 @@ static void arm_driver(long now) {
 }
 #endif
 
+#ifdef WCN739_DRIVER
+struct wcn_down_state {
+    int64_t last;
+    uint32_t samples, failed;
+};
+_Static_assert(sizeof(struct wcn_down_state) == 16, "Rust WLAN monitor ABI");
+extern int wcn_down(struct wcn_down_state *, int64_t);
+#endif
+
+#ifdef WCN739_LOCAL
+#include "wcn_keys.h"
+#endif
+
 static void request_host_power(long now, long begin, int quiet) {
     if (radio_state.stage != RADIO_IDLE)
         return;
-#ifdef WITH_WLAN_TRIAL
+#if defined(WITH_WLAN_TRIAL) && !defined(WCN739_WLAN)
     (void)begin;
     long awaiting = armed_at;
     if (!awaiting)
         return;
+#elif defined(WCN739_LOCAL)
+    static long awaiting;
+    if (!awaiting) {
+        int consent = wcn_consent(now, begin, quiet);
+        if (!consent)
+            return;
+        if (consent == 1) {
+            awaiting = now_ms();
+            dprintf(1, "MODEM confirmed=volume-keys\n");
+            return;
+        }
+    }
 #else
     static long awaiting;
-    if (!awaiting && now - begin < 30000) {
-        if (now - begin >= 12000 && quiet) {
+#if defined(WCN739_MODEM) || defined(WCN739_DIRECT)
+    /* Wait for original Settings, compositor, PCM drain and quiet desktop.
+     * PID 1 separately verifies those observations and the live USB link. */
+    const long settle = 30000, limit = 38000;
+#else
+    const long settle = 12000, limit = 30000;
+#endif
+    if (!awaiting && now - begin < limit) {
+        if (now - begin >= settle && quiet) {
             awaiting = now;
             dprintf(1, "MODEM awaiting=host\n");
         }
@@ -176,8 +208,10 @@ static void request_host_power(long now, long begin, int quiet) {
                     radio_request(&radio_state, now, (unsigned)((until-now) / 1000))) {
                     host_expires = awaiting + 5000;
                     state.link = RADIO_STARTING;
-#ifdef WITH_WLAN_TRIAL
+#if defined(WITH_WLAN_TRIAL) && !defined(WCN739_DIRECT)
                     dprintf(1, "MODEM requested=manual\n");
+#elif defined(WCN739_SERVICES)
+                    dprintf(1, "MODEM requested=local\n");
 #else
                     dprintf(1, "MODEM requested=host\n");
 #endif
@@ -203,6 +237,9 @@ static int radio_fail(const char *reason) {
     return 0;
 }
 
+#ifdef WCN739_STATION
+#include "wcn_link.h"
+#endif
 static int radio_health(struct radio_inputs *in, enum radio_stage stage, int quiet) {
     in->ipa = ipa_link();
     if (in->ipa < 0)
@@ -236,6 +273,16 @@ static int radio_health(struct radio_inputs *in, enum radio_stage stage, int qui
         mask = station_up ? IFF_UP : 0;
         expected = mask;
         if (station_up && !join_requested && !attr_is("/sys/class/net/wlan0/carrier", "0"))
+            return radio_fail("interface");
+    }
+#endif
+#ifdef WCN739_STATION
+    if (wcn_listener) {
+        /* wlancond can raise the interface when MCE enables WLAN, but
+         * carrier is only valid after the one-shot IAP request. */
+        mask = expected = wcn_bound ? IFF_UP : 0;
+        if (!in->wlan || (wcn_bound && !attr_is("/sys/class/net/wlan0/carrier", "1")) ||
+            (!station_authorized() && attr_is("/sys/class/net/wlan0/carrier", "1")))
             return radio_fail("interface");
     }
 #endif
@@ -410,8 +457,34 @@ static int advance_radio(long now, int quiet, pid_t pd, pid_t tftp, int report) 
         if (scan_window)
             return 1;
 #endif
+#ifdef WCN739_STATION
+        if (now >= next && wcn_listener) {
+            if (!station_sample(now - since)) {
+                dprintf(1, "WCN_DAEMON failed=1\n");
+                radio_state.stage = RADIO_STOPPED;
+                return 0;
+            }
+            next = now + 10000;
+            return 1;
+        }
+#endif
         if (now >= next) {
             dprintf(1, "WLAN monitor down=1 ms=%ld\n", now - since);
+#ifdef WCN739_DRIVER
+            static struct wcn_down_state observed;
+            int launch = wcn_down(&observed, now - since);
+            if (launch < 0) {
+                dprintf(1, "WCN_DAEMON failed=1\n");
+                radio_state.stage = RADIO_STOPPED;
+                return 0;
+            }
+            if (launch == 1) {
+#ifdef WCN739_STATION
+                wcn_listener = 1;
+#endif
+                dprintf(1, "WCN_DAEMON eligible=1\n");
+            }
+#endif
             next = now + 10000;
 #if defined(WITH_WIFI_SCAN) || defined(WITH_WIFI_JOIN)
             if (now - since >= 30000) {

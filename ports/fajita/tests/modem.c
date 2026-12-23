@@ -346,15 +346,26 @@ int main(void) {
         arm_driver(12201);
         assert(armed_at == 12200 && !strcmp(events, "WLAN armed=button\n"));
 #else
+#ifdef WCN739_MODEM
+        request_host_power(29999, 0, 1);
+        assert(!events[0] && radio_state.stage == RADIO_IDLE);
+        request_host_power(30200, 0, 1);
+#else
         request_host_power(12200, 0, 1);
+#endif
         assert(!strcmp(events, "MODEM awaiting=host\n"));
 #endif
-        request_host_power(12300, 0, strcmp(token, "busy") != 0);
-        request_host_power(17300, 0, 1);
-        request_host_power(27000, 0, 1);
+#ifdef WCN739_MODEM
+        const long offset = 18000;
+#else
+        const long offset = 0;
+#endif
+        request_host_power(12300 + offset, 0, strcmp(token, "busy") != 0);
+        request_host_power(17300 + offset, 0, 1);
+        request_host_power(27000 + offset, 0, 1);
         if (!strcmp(token, "allow")) {
             assert(radio_state.stage == WAIT_FOR_SOUND && state.link == RADIO_STARTING);
-            assert(host_expires == 17200);
+            assert(host_expires == 17200 + offset);
 #ifdef WITH_WLAN_TRIAL
             assert(!strcmp(events, "WLAN armed=button\nMODEM requested=manual\n"));
 #else

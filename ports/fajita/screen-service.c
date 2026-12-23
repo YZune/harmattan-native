@@ -176,6 +176,9 @@ int main(void) {
     startup("session_started", 0);
     notify(SCREEN_READY);
     gint64 next = 0;
+#ifdef WCN739_WEB
+    gint64 visible_until = 0, prevent = 0;
+#endif
     while (dbus_connection_read_write(bus, 40)) {
         DBusMessage *msg;
         while ((msg = dbus_connection_pop_message(bus))) {
@@ -192,12 +195,31 @@ int main(void) {
         if (n < 0 && errno != EAGAIN && errno != EINTR)
             return 5;
         if (n == 1 && event == SCREEN_DESKTOP) {
+#ifdef WCN739_WEB
+            /* Use MCE's normal presentation request only while opening the
+             * two pages. Never inject activity or try to unlock the phone. */
+            visible_until = g_get_monotonic_time() + 300000000;
+#endif
             startup("desktop_visible", 0);
             startup("base_boot_done", 0);
             startup("init_done", 1);
             dbus_connection_flush(bus);
         }
         gint64 now = g_get_monotonic_time();
+#ifdef WCN739_WEB
+        if (visible_until && now >= prevent) {
+            int hold = now < visible_until;
+            DBusMessage *call = dbus_message_new_method_call(MCE_SERVICE, MCE_REQUEST_PATH, MCE_REQUEST_IF,
+                hold ? MCE_PREVENT_BLANK_REQ : MCE_CANCEL_PREVENT_BLANK_REQ);
+            if (!call)
+                return 7;
+            dbus_message_set_no_reply(call, TRUE);
+            emit(call);
+            prevent = now + 10000000;
+            if (!hold)
+                visible_until = 0;
+        }
+#endif
         if (now >= next) {
             settings();
             next = now + 240000;

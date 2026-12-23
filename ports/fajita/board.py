@@ -8,6 +8,7 @@ import zlib
 import fdt
 import hardware
 import linux739
+import wcn739
 import moduleinfo
 import packages
 import sensors
@@ -35,8 +36,7 @@ TFA_FIRMWARE = 'lib/firmware/tfa98xx.cnt'
 WIRELESS_FIRMWARE = (
     hardware.WCN + 'board-2.bin.zst',
     hardware.WCN + 'firmware-5.bin.zst',
-    'lib/firmware/regulatory.db',
-    'lib/firmware/regulatory.db.p7s',
+    *hardware.REGDB,
 )
 REMOTE_NODES = (
     ('/remoteproc-adsp', 'qcom,sdm845-adsp-pas', ADSP),
@@ -119,6 +119,7 @@ MODULE_CONFIG = {
     'mac80211': 'MAC80211',
     'ath': 'ATH_COMMON',
     'ath10k_core': 'ATH10K',
+    'pwrseq-qcom-wcn': 'POWER_SEQUENCING_QCOM_WCN',
     'ath10k_snoc': 'ATH10K_SNOC',
     'fastrpc': 'QCOM_FASTRPC',
 }
@@ -142,6 +143,7 @@ OF_BINDINGS = (
     ('fastrpc', '/soc@0/remoteproc@5c00000/glink-edge/fastrpc', 'qcom,fastrpc'),
     ('qcom_q6v5_mss', '/soc@0/remoteproc@4080000', 'qcom,sdm845-mss-pil'),
     ('ipa', '/soc@0/ipa@1e40000', 'qcom,sdm845-ipa'),
+    ('pwrseq-qcom-wcn', '/wcn3990-pmu', 'qcom,wcn3990-pmu'),
     ('ath10k_snoc', '/soc@0/wifi@18800000', 'qcom,wcn3990-wifi'),
     ('reset-qcom-pdc', '/soc@0/reset-controller@b2e0000', 'qcom,sdm845-pdc-global'),
     ('fajita_vibra', '/soc@0/spmi@c440000/pmic@3/haptics@c000', 'qcom,spmi-haptics'),
@@ -160,6 +162,7 @@ class Mode:
     panel_state: bool
     haptics: bool
     kernel_power: bool
+    nl80211: bool = False
 
     @property
     def hardware(self):
@@ -186,20 +189,24 @@ class Mode:
         return self.info.get('modem_check') if self.info else None
 
     @property
+    def wcn(self):
+        return self.info.get('wcn739') if self.info else None
+
+    @property
     def ipa_present(self):
-        return bool(self.info and (self.info.get('modem_ipa') is True or self.check))
+        return bool(self.info and (self.info.get('modem_ipa') is True or self.check or self.wcn))
 
     @property
     def baseband(self):
-        return self.wifi or self.check in hardware.POWER_CHECKS
+        return self.wifi or self.wcn in wcn739.POWERED or self.check in hardware.POWER_CHECKS
 
     @property
     def wlanmdsp(self):
-        return self.wifi or self.check == 'host-wlfw'
+        return self.wifi or self.wcn in wcn739.FIRMWARE or self.check == 'host-wlfw'
 
     @property
     def wireless_stack(self):
-        return self.wifi
+        return self.wifi or self.wcn in wcn739.DRIVERS
 
     @property
     def usb_network(self):
@@ -231,7 +238,7 @@ class Mode:
 
 
 def mode_for(release, info=None, *, ams=False, panel_state=False, haptics=False,
-             kernel_power=False):
+             kernel_power=False, nl80211=False):
     if release not in (linux739.LEGACY_RELEASE, linux739.RELEASE):
         _fail(f'unsupported kernel release {release!r}')
     if info is not None and not isinstance(info, dict):
@@ -239,7 +246,13 @@ def mode_for(release, info=None, *, ams=False, panel_state=False, haptics=False,
     if not isinstance(ams, bool) or not isinstance(panel_state, bool) or \
             not isinstance(haptics, bool) or not isinstance(kernel_power, bool):
         _fail('board: driver selection flags must be booleans')
-    mode = Mode(release, info, ams, panel_state, haptics, kernel_power)
+    mode = Mode(release, info, ams, panel_state, haptics, kernel_power, nl80211)
+    if info and 'wcn739' in info and (release != linux739.RELEASE or not mode.desktop or
+            mode.resident or nl80211 or mode.wcn not in tuple(wcn739.STAGES)):
+        _fail('invalid WCN739 board mode')
+    if type(nl80211) is not bool or (nl80211 and (release != linux739.RELEASE or not mode.desktop or
+            mode.resident or not panel_state or kernel_power or haptics)):
+        _fail('nl80211 is limited to an isolated 7.3.9 RAM desktop')
     if release == linux739.RELEASE:
         if not isinstance(info, dict):
             _fail('7.3.9 requires the paired offline desktop or dedicated hardware pack')
@@ -364,6 +377,8 @@ def _expected_config(mode):
             'F2FS_FS': 'y', 'FS_ENCRYPTION': 'y', 'FS_ENCRYPTION_INLINE_CRYPT': 'y',
             'BLK_INLINE_ENCRYPTION': 'y', 'SCSI_UFS_CRYPTO': 'y',
         })
+    if mode.wcn:
+        expected.update({MODULE_CONFIG[name[:-3]]: 'm' for name in wcn739.MODULES})
     return expected
 
 
@@ -496,7 +511,7 @@ def _check_dtb_nodes(tree, mode):
         if route not in routing:
             _fail(f'DTB node /sound: audio-routing {list(routing)!r} missing {route!r}')
 
-    if mode.release == linux739.LEGACY_RELEASE:
+    if mode.release == linux739.LEGACY_RELEASE or mode.wcn:
         ipa_path = '/soc@0/ipa@1e40000'
         if mode.ipa_present:
             ipa = _node(tree, ipa_path)
@@ -504,19 +519,33 @@ def _check_dtb_nodes(tree, mode):
             _require_compatible(ipa, 'qcom,sdm845-ipa')
             _require_firmware_name(ipa, (_dtb_firmware(IPA),))
         mss_path = '/soc@0/remoteproc@4080000'
-        if mode.check is not None or mode.wifi:
+        if mode.check is not None or mode.wifi or mode.wcn:
             mss = _node(tree, mss_path)
             _require_enabled(mss, 'modem remoteproc')
             _require_compatible(mss, 'qcom,sdm845-mss-pil')
             _require_firmware_name(mss, (_dtb_firmware(BASEBAND[0]),
                                          _dtb_firmware(BASEBAND[1])))
         wifi_path = '/soc@0/wifi@18800000'
-        if mode.wifi:
+        if mode.wifi or mode.wcn:
             wifi = _node(tree, wifi_path)
             _require_enabled(wifi, 'WLAN')
             _require_compatible(wifi, 'qcom,wcn3990-wifi')
-    else:
+        if mode.wcn:
+            if ipa.strings('qcom,gsi-loader') != ('self',):
+                _fail('IPA requires the host firmware loader')
+            if (wifi.strings('qcom,calibration-variant') != ('oneplus_sdm845',) or
+                    wifi.props.get('qcom,snoc-host-cap-8bit-quirk') != b''):
+                _fail('unexpected WCN3990 board variant or SNOC capabilities')
+            pmu = _node(tree, '/wcn3990-pmu')
+            _require_enabled(pmu, 'WCN3990 power sequencer')
+            _require_compatible(pmu, 'qcom,wcn3990-pmu')
+            xo = _node(tree, '/wcn3990-pmu/regulators/ldo1')
+            if wifi.u32s('vdd-1.8-xo-supply') != xo.u32s('phandle'):
+                _fail('wrong WCN3990 XO regulator')
+    if mode.release == linux739.RELEASE:
         for path, compatible_name in DISABLED_73_NODES:
+            if mode.wcn and compatible_name in ('qcom,sdm845-ipa', 'qcom,sdm845-mss-pil', 'qcom,wcn3990-wifi'):
+                continue
             node = _node(tree, path)
             _require_compatible(node, compatible_name)
             if node.enabled:
@@ -595,18 +624,17 @@ def _check_firmware(mode, files):
         _require_firmware(files, WLANMDSP, mode, 'WLAN firmware')
     else:
         _forbid_firmware(files, WLANMDSP, mode, 'WLAN firmware')
-    if mode.wireless_stack:
-        for path in WIRELESS_FIRMWARE:
+    for path in WIRELESS_FIRMWARE:
+        if mode.wireless_stack or (mode.nl80211 and path in hardware.REGDB):
             _require_firmware(files, path, mode, 'wireless stack')
-    else:
-        for path in WIRELESS_FIRMWARE:
+        else:
             _forbid_firmware(files, path, mode, 'wireless stack')
 
 
 def expected_groups(mode):
     if not mode.hardware:
         return {}
-    groups = hardware.groups(mode.wifi, mode.check,
+    groups = hardware.groups(mode.wifi, mode.check or mode.wcn,
                              wcd_common=mode.release == linux739.RELEASE)
     result = {name: tuple(values) for name, values in groups.items()}
     if not mode.ipa_present:
@@ -676,6 +704,9 @@ def load_plan(mode, groups=None):
                 add('group:' + group, 'modules/' + module + '.ko', module)
     if mode.desktop:
         add('ui', 'uinput.ko', 'uinput')
+    if mode.nl80211:
+        for name in ('rfkill', 'cfg80211'):
+            add('control', name+'.ko', name)
     if mode.haptics:
         add('late', 'fajita_vibra.ko', 'fajita_vibra')
     return plan
@@ -746,10 +777,10 @@ def verify_modules(mode, tree, values, files, groups=None):
 
 
 def verify(*, release, dtb, image=None, config=None, tree, records=(),
-           info=None, ams=False, panel_state=False, haptics=False, kernel_power=False):
+           info=None, ams=False, panel_state=False, haptics=False, kernel_power=False, nl80211=False):
     """Run the shared L1 board check on verified image inputs."""
     mode = mode_for(release, info, ams=ams, panel_state=panel_state,
-                    haptics=haptics, kernel_power=kernel_power)
+                    haptics=haptics, kernel_power=kernel_power, nl80211=nl80211)
     if image is not None:
         values = parse_config(extract_config(image))
     elif config is not None:

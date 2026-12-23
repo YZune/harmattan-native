@@ -1,0 +1,80 @@
+"""Independent, opt-in Fajita RAM kernel. Never a fallback for the offline bundle."""
+from image import require
+
+STAGES = {'preflight': 120, 'modem': 300, 'services': 300, 'driver': 300, 'host-driver': 300, 'station': 600}
+WEB_SECONDS = (600, 1800)
+LOCAL = ('services', 'driver')
+DIRECT = ('host-driver', 'station')
+DRIVERS = ('driver', *DIRECT)
+FIRMWARE = (*LOCAL, *DIRECT)
+WITH_PREFLIGHT = ('modem', *LOCAL)
+POWERED = (*WITH_PREFLIGHT, *DIRECT)
+POWER_LAUNCHES = tuple('wcn-'+stage for stage in POWERED)
+LAUNCHES = ('wcn-preflight', *POWER_LAUNCHES)
+WLAN = ('rfkill', 'cfg80211', 'mac80211', 'ath', 'ath10k_core', 'pwrseq-qcom-wcn', 'ath10k_snoc')
+OVERLAY = """
+&mss_pil { firmware-name = "qcom/sdm845/oneplus6/mba.mbn", "qcom/sdm845/oneplus6/modem.mbn"; status = "okay"; };
+&ipa { firmware-name = "qcom/sdm845/oneplus6/ipa_fws.mbn"; status = "okay"; };
+&wifi { status = "okay"; };
+"""
+
+
+def seed(config):
+    for key in ('QCOM_Q6V5_MSS', 'QCOM_IPA', 'ATH10K'):
+        token = f'# CONFIG_{key} is not set'.encode()
+        require(config.count(token) == 1, 'unexpected 7.3.9 configuration for '+key)
+        config = config.replace(token, f'CONFIG_{key}=m'.encode())
+    return config + b'CONFIG_ATH10K_SNOC=m\n'
+
+
+# Two clean builds from the original board inputs and the delta above.
+KERNEL = {
+    'config': '9bfcb839f53864aabf0f9ab60712e9936e6c4d1090b81791fa382c30e4092579',
+    'vmlinuz': '3217f473f87f7a75c7061137cd12faab5c564cf656c42e34239df267fdfaaea9',
+    'dtb': '216a61bc578a03ebe77b8df6c9abe99795d3d8878ef7b6cd7920ce602af44d07',
+    'panel_dtb': 'b27e61140a515f1c2ab9afa813db47e910cbce405c60e1878f400a9f620e8dd2',
+    'archive': 'cbaa801268c0927ba0950888bafb959e40a5d47728787820c33fcee2fd94ae8f',
+}
+MODULES = {
+    'reset-qcom-pdc.ko': (9768, '68ab64121ea564e3502fb9a1d7c8367c8819fc0575269b167314a6106a273f8a'),
+    'qcom_q6v5_mss.ko': (73368, 'dee54b938fad4e7cf549915d7f5204aef8b0de6e0b78b6312b9ec2439c31e59e'),
+    'ipa.ko': (350400, '7aa17759609addbd34a8868a3dad0e289b09b4cc895db89551fb1d68db41a4e8'),
+    'rfkill.ko': (53392, '5011c11c24e9c2bdc754e6f2b5a930f39f1c4edf169692eedf547adce1f2d5d7'),
+    'cfg80211.ko': (1689560, '8a32d833ea9a49f33681206eadda457c85a62a519aa0195a765f75ab67526829'),
+    'mac80211.ko': (1625200, '35470483237684fb6a529291e5c13713c0d1a2b5933993e5459cb97d757f7a29'),
+    'ath.ko': (46824, '381dcb01a5b9e98fac2bd11baf87dd7c65eda7f239cbcbe661625bbced9d3e0d'),
+    'ath10k_core.ko': (565384, '5c2aca8fd995c7d54b067ccf734df07382147053073096677c5f649a1bd9e45c'),
+    'pwrseq-qcom-wcn.ko': (22456, '8e4f86e09e4114c152eb9066a32dcfe438716205169a1e294ad71674a6bc7c8f'),
+    'ath10k_snoc.ko': (70448, '304b0e873d49ae94bc2db57376a5bf9a06b81c39b965044d520518a0b1f57ee8'),
+}
+
+
+def pins(base):
+    require(not MODULES.keys() & base['modules'].keys(), 'unexpected radio modules in the offline lock')
+    extra = {k: dict(size=size, sha256=digest) for k, (size, digest) in MODULES.items()}
+    return base | KERNEL | {'modules': base['modules'] | extra}
+
+
+def duration(value, seconds, web=False):
+    return (type(seconds) is int and isinstance(value, str) and value in STAGES and
+            ((value == 'station' and seconds in WEB_SECONDS) if web else seconds == STAGES[value]))
+
+
+def stage(info):
+    if 'wcn739' not in info:
+        require(not {'wcn_web', 'wcn_target_check'}.intersection(info), 'unexpected WCN option')
+        return None
+    value = info['wcn739']
+    extra = set()
+    if 'wcn_target_check' in info:
+        require(value == 'station' and info['wcn_target_check'] is True, 'unexpected WLAN identity check')
+        extra.add('wcn_target_check')
+    if 'wcn_web' in info:
+        require(info['wcn_web'] is True and 'wcn_target_check' in extra, 'missing PR1.3 web prerequisites')
+        extra.add('wcn_web')
+    require(duration(value, info.get('seconds'), info.get('wcn_web')) and info.get('wifi') is False
+            and info.get('desktop') is True and info.get('mcompositor') is True
+            and info.get('retail_ui') is True and info.get('startup_muted') is True
+            and set(info) == extra | {'wcn739', 'desktop', 'mcompositor', 'retail_ui', 'startup_muted',
+                              'wifi', 'seconds', 'sha256', 'bytes'}, 'invalid dedicated 7.3.9 RAM stage')
+    return value

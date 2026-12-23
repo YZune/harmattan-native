@@ -776,6 +776,42 @@ static int physical(int input) {
     return 1;
 }
 
+#ifdef WCN739_WEB
+#define FRAME_DIR "/run/wcn-frames"
+#include "capture.h"
+/* Collect two actual scanouts per requested page. Only the original
+ * browser may be in front. The ordinary panel never captures a frame. */
+static int web_frame(long now) {
+    static int index;
+    static long seen, next;
+    if (index >= 4 || real_events || locking() || guard.standby || front != BROWSER_APP ||
+        !win[BROWSER_APP] || pages.fd < 0 || now < next)
+        return 1;
+    /* Do not attribute a delayed frame to an earlier navigation. */
+    if (index < 2 && !access(FRAME_DIR "/second", F_OK))
+        return 1;
+    if (!seen) {
+        const char *marker = index < 2 ? FRAME_DIR "/first" : FRAME_DIR "/second";
+        if (access(marker, F_OK)) {
+            next = now + 250;
+            return 1;
+        }
+        seen = now;
+        next = now + 12000;
+        return 1;
+    }
+    if (!retire_frames(0) || !front_active())
+        return 0;
+    scale_reference();
+    if (!readback(frame) || !capture(index))
+        return 0;
+    ++index;
+    if (!(index & 1))
+        seen = 0;
+    next = now + ((index & 1) ? 16000 : 250);
+    return 1;
+}
+#endif
 #ifdef UI_CHECK
 #include "capture.h"
 #include "ui_check.h"
@@ -952,6 +988,12 @@ int main(int argc, char **argv) {
                 next = msec();
             responsive = msec() + 1800;
             light.activity = msec();
+        }
+#endif
+#ifdef WCN739_WEB
+        if (ready && !web_frame(now)) {
+            status = 8;
+            break;
         }
 #endif
 #ifdef UI_CHECK
@@ -1155,6 +1197,17 @@ int main(int argc, char **argv) {
             break;
         }
 #ifdef WITH_HARDWARE
+#ifdef WITH_MCOMPOSITOR
+        if (refresh) {
+            if (!recovery_frame(&wake, refresh, requested != before, msec())) {
+                printf("Frame readback failed\n");
+                status = 6;
+                break;
+            }
+            if (wake.deferred)
+                refresh = NULL;
+        }
+#endif
         /* The Qt raster client draws asynchronously after a motion event.
          * If we sampled the old frame, let XDamage wake us within this same
          * interval. Never hold a new physical contact or wait on a lock drag. */

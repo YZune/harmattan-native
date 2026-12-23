@@ -27,6 +27,44 @@
 
 [只读检查程序](bus-check.cpp)核对两个总线实例的 ID 不同，逐项查询唯一连接、UID、PID，并检查另一条总线上没有同名服务。它直接向文件索引器的唯一连接请求状态。主机现将系统总线的 11 个名称、会话总线的 14 个名称与 PID 1 从进程和模块取得的记录交叉核对。sysuid 和 ohmd 各自跨两条总线，四个索引名称属于同一个进程。交互桌面和两种[触觉专项](#触觉反馈)还会核对通知策略与后端的两个系统总线名称。
 
+## 离线连接服务
+
+按[配对的 7.3.9 RAM 回放流程](gles.zh-CN.md#配对真机单次回放与验收)单独运行 `connectivity`。诊断复用锁屏回放时序。普通构建、常驻桌面和图形验收清单均不增加该服务。继续遵守[无线限制](hardware.zh-CN.md)。
+
+* PR1.3 的 `/etc/init/xsession/group-networks.conf` 在设备解锁后启动 `icd2`。[RAM 启动任务](connectivity.h)以桌面用户身份在独立网络命名空间中运行一次原版 `/usr/sbin/icd2 -l2`。[原版 GConf 文件](connectivity.py)指定九个策略插件和 WLAN_INFRA 的 EAP、WPS、WLAN、IPv4、NetworkManager 五个网络插件。镜像不含已保存的接入点、蜂窝插件和 DHCP 脚本。总线允许查询状态，拒绝首次启动时请求 MCE 改变无线状态的调用。
+* WLAN 插件调用 `com.nokia.wlancond`。原版守护进程在取得总线名称前需要内核提供 `nl80211`。[7.3.9 配置](kernel739/fajita.config)将 cfg80211 编为模块，锁定的包没有收录该模块。MSS、IPA 和 ath10k 未编入内核，[设备树](build_linux739.py)也禁用了这三项设备。诊断只执行 `wlancond --version`，不模拟网卡，不生成网络列表，不传入凭据。
+* [Rust 板级检查](connectivity.rs)读取实际设备树、两段保留内存的描述，以及内核导出的 RMTFS 客户端编号、地址和长度。起始于 0xf5b00000、长度为 0x202000 字节的保留区扣除两端保护页后，从 0xf5b01000 开始可用 2 MiB。检查不打开共享内存、校准数据或块设备。只允许存在回环接口。[ARM32 观察器](bus-check.cpp)通过 PR1.3 libnl 读取通用 netlink 协议族列表，并按唯一属主查询 ICD2。验收核对总线名称、原版进程和插件映射。
+
+配对 6T 上，同一个 UID 1000 进程加载了全部五个网络插件和九个策略插件，在系统总线上持有 `com.nokia.icd`、`com.nokia.icd2`、`com.nokia.icd2.context` 和 `org.freedesktop.NetworkManager`。首次锁屏前和解锁进入计算器后，`state_req` 均返回零，PR1.3 ContextKit 订阅方从 `Internet.NetworkState` 读到 `disconnected`。两次都查到 `nlctrl`，均未查到 `nl80211`。手机在 77 秒后回到 fastboot，双槽状态不变。
+
+独立的 `wlancond` 回放沿用同一离线内核。保留与 `bundle` 同级的配套 `obj` 目录。该诊断仅增加经摘要核验的 `rfkill` 和 `cfg80211` 模块，以及监管数据库和签名文件。[观察器](wlancond-check.c)在独立网络命名空间中只跟踪自己启动的非特权 ARM32 子进程。[Rust 核验器](connectivity.rs)只接受固定的系统调用结果，不在报告中记录进程内存、地址、接口名或报文。
+
+配对 6T 上，PR1.3 libnl 两次都找到 `nl80211`。前台运行的原版 `wlancond` 打开两个通用 netlink 套接字，成功加入两个多播组。获取接口序号和硬件地址的请求均返回 `ENODEV`，守护进程以状态 1 退出，未持续持有总线名称。手机在 78 秒后通过配对返回检查。该结果验证了无 WLAN 网卡时的控制接口。[真机驱动阶段](hardware.zh-CN.md#配对的-739-无线诊断)还需在实际设备上两次检查服务属主。
+
+原版 `wlancond` 4.0.105+0m8 还有条件调用 `/usr/bin/wl1271-cal` 的分支，并访问 `/sys/devices/platform/wl1271/` 下的扫描参数。这些路径对应 N9 硬件。诊断不包含该校准程序，不能证明与 6T 的 WCN3990 兼容，也无法解释历史崩溃，未测试扫描、关联或 DHCP。
+
+## 原版 WLAN 连接路径
+
+[配对联网测试](hardware.zh-CN.md#配对的-739-无线诊断)在 RAM 中调用 PR1.3 原版连接服务。它沿用离线诊断中的五个网络插件和九个策略插件，原版守护进程可以访问已注册的 WCN3990 和 `nl80211`。不安装 N9 校准程序，也不引入替代的认证服务。
+
+1. 驱动稳定后，原版 `wlancond` 在系统总线上持有 `com.nokia.wlancond`。原版 MCE 加载 `radiostates` 模块，在出厂默认设置中关闭蜂窝数据。接收 IAP 之前核对总开关和 WLAN 状态位。
+2. 启动 PR1.3 的 `eapd.real` 和 `icd2`，核实三个服务名的属主均为对应的 UID 1000 进程。仅为这些网络进程及其 DHCP 子进程提供所需的网络能力。桌面和 IAP 客户端仍以普通权限运行。
+3. [Rust 客户端](wcn739/connect.rs)通过配对线缆接收一次网络名和 WPA 口令。它用原版 `libconnsettings` 写入单个临时 `WLAN_INFRA` 配置，调用原版 `libconic` 的 `con_ic_connection_connect_by_id` 并在连接期间保持运行。总线、凭据和配置仅存在于 RAM 会话。只在可信 USB 线缆上输入凭据。
+4. 原版 IPv4 插件调用原版 `udhcpc`。N9 的 DHCP 脚本依赖可写的系统配置和 `dnsmasq`。针对 RAM 环境的[租约回调](wcn739/lease.rs)只处理 `wlan0`，校验并设置地址、掩码、网关和 DNS，再发送原版 `autoconf_changed` 信号。它不配置其他接口。
+5. 验收要求原版客户端收到指定 IAP 的连接成功事件，60 秒后再次核实总线属主和 MCE 状态，持续采集载波、租约、地址、掩码与默认路由并交叉核对。新启动还通过[只读 GET_INTERFACE](wcn739/interface.rs)两次核对关联网络名称，仅回传匹配结果和频段。以上证明局域网连接。互联网访问、漫游、持久化和长期稳定性需要单独验证。
+
+## 原版浏览器与公网访问
+
+只有[公网 RAM 连接测试](hardware.zh-CN.md#公网检查)启用 PR1.3 的 DNS 解析模块和 Qt ICD 网络插件。浏览器和引擎保留原版 ARM32 软件栈。监控程序按 `browser.desktop` 的启动方式执行 `/usr/bin/invoker --type=m /usr/bin/grob URL`，每次打开网页都核对 QtWebKit 库和进程属主。使用 MCE 的常规临时亮屏请求，仅在浏览器位于前台时每页最多回读两帧。需要检查画面中的地址、正文和错误提示。仅凭进程和地址栏无法确认页面加载成功。
+
+独立的[普通用户客户端](wcn-web.c)绑定 `wlan0` 的 DHCP 地址。第 0 秒、第 24 秒及此后每满 120 秒交替请求 Apple 成功页和 Example Domain。检查证书链、主机名、HTTP 200 和[预期正文](wcn739/web.rs)，不跟随重定向。状态日志不传输网络地址、凭据或响应正文。每 120 秒核对一次网络身份，每 300 秒复查服务属主。电脑按 USB 实际到达时间复核。间隔采样可以判断各采样时刻的可达性，无法排除两次采样间的短暂中断。
+
+浏览器分别访问 CERN 的 HTTP 首页和 Example Domain 的 HTTPS 页面。DNS 解析配置和 CA 证书包均在内存中提供。[原版 Qt 4.7.4 证书加载逻辑](https://raw.githubusercontent.com/qt/qt/v4.7.4/src/network/ssl/qsslsocket_openssl.cpp)会搜索 `/etc/ssl/certs` 等目录，RAM 会话把已核对的证书包链接到该目录。在浏览器两次观测结束后，[ARM32 Qt 诊断](wcn-qt.cpp)在首次匹配租约后的第 90、144 和 168 秒依次检查默认 CA 数量，再通过同一个 QtNetwork 库验证到两个 HTTPS 站点的 TLS 连接。握手不发送应用数据，失败时不会添加证书例外。Qt 诊断、浏览器画面和独立 HTTPS 响应分别记录。
+
+`web.engine_modules` 按每次访问分别列出 `QtWebProcess` 加载的库。每个库的进程号必须与本次观测到的网页引擎一致，用户和组编号均须为 1000。两页都应检查 ICD 插件、QtNetwork 和 DNS 模块，HTTPS 页还应检查 SSL 库。加载记录可用于定位页面失败的原因，证书是否有效和网页是否显示成功仍需分别验证。
+
+两轮 1800 秒测试中，原版浏览器均显示了 CERN 首页的标题、正文和四条链接，访问 Example Domain 时均停在证书不受信任警告。将画面还原为 480 × 854 后，去掉顶部 36 行状态栏，两轮对应的四对画面逐像素一致。第二轮原版 Qt 读到 118 张默认 CA 证书，对 Apple 返回 `SslHandshakeFailedError`，对 Example Domain 返回 `UnableToGetLocalIssuerCertificate`。未添加证书例外。画面回读只覆盖自动打开网页，尚未现场确认屏幕可见性、触控和链接跳转。
+
 ## 环境光与接近传感器
 
 6T 通过 SDM845 传感器 DSP（SLPI）读取传感器，原版 RM-696 软件则要求本机提供 APDS 设备。[板级服务](sensor_dsp.h)只为传感器 DSP 启动 HexagonRPC。[AArch64 读取程序](ssc-reader.c)通过 libssc 发现传感器，接收环境光与接近状态的变化及加速度计的连续采样。两个进程都以 UID 1001 运行。读取程序继承板级服务为两个设备分别打开的独占写入端。诺基亚服务与桌面策略仍由原版组件负责。

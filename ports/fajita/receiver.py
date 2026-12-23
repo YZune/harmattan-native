@@ -15,6 +15,7 @@ import zlib
 
 import performance
 import replay_trace
+import wcn739
 from image import require, sha
 
 FRAME_COUNT_LIMIT = 40
@@ -101,7 +102,9 @@ class CaptureError(ValueError):
                          f'buffered={len(reader.buf)}')
 
 
-def report_limit(workload, *, motion=False, ui=False):
+def report_limit(workload, *, motion=False, ui=False, web=False):
+    if web:
+        return 131072
     # Match init.c. The isolated Settings replay carries the sheet trace.
     return 65536 if workload or motion or ui else 49152
 
@@ -124,14 +127,17 @@ def check_ui_report_space(report, limit):
 
 class Capture:
     def __init__(self, run_id, out, panel=False, expected_utc=None, progress=None, journal=None,
-                 performance_log=None, seconds=None, threads=False, workload=False, motion=False, trace=False, ui=False):
+                 performance_log=None, seconds=None, threads=False, workload=False, motion=False, trace=False, ui=False, web=False):
         require(re.fullmatch('HT6[0-9A-F]{10}', run_id), 'bad report ID')
         self.out = out
         require(not workload or (not panel and performance_log is not None), 'unexpected workload stream')
         require(not motion or (not panel and performance_log is None and not threads and not workload),
                 'unexpected motion stream')
-        self.report_limit = report_limit(workload, motion=motion, ui=ui)
-        self.frame_limit = MOTION_FRAME_LIMIT if motion else FRAME_COUNT_LIMIT
+        require(not web or (panel and not any((trace, performance_log, motion, ui, workload))),
+                'public browser capture requires a dedicated panel')
+        self.web = web
+        self.report_limit = report_limit(workload, motion=motion, ui=ui, web=web)
+        self.frame_limit = 4 if web else MOTION_FRAME_LIMIT if motion else FRAME_COUNT_LIMIT
         self.panel = panel
         self.expected_utc = expected_utc
         self.progress = progress
@@ -195,8 +201,11 @@ class Capture:
                     else:
                         print(message, flush=True)
             elif m and (a < 0 or m.start() < a):
-                require(not self.panel, 'image in panel status stream')
                 index, n = int(m[1]), int(m[2])
+                require(not self.panel or (self.web and index == len(self.files) and
+                        b'\nWCN_WEB ready=1\n' in self.report and b'\nWCN_STA connected=1\n' in self.report and
+                        b'\nWCN_WEB open='+str(index//2+1).encode()+b'\n' in self.report),
+                        'image in panel status stream')
                 require(0 <= index < self.frame_limit and 57 < n <= FRAME_BYTES_LIMIT,
                         'unexpected image header')
                 if len(self.buf) < m.end()+n:
@@ -264,6 +273,12 @@ class Sender:
             require('embedded' not in extra, 'standalone image is not a USB transfer')
             self.ready = (f'\nHARDWARE session={extra["seconds"]} wifi={int(extra["wifi"])}'
                           '\nPACK ready\n').encode('ascii')
+            if host_mode in wcn739.POWER_LAUNCHES:
+                self.ready += ('WCN739 stage='+extra['wcn739']+'\n').encode('ascii')
+                if extra.get('wcn_web'):
+                    self.ready += b'WCN_WEB ready=1\n'
+            if host_mode == 'wcn-preflight':
+                self.ready += b'MODEM_TEST mode=preflight\nWCN739 stage=preflight\n'
             if host_mode == 'ui-check':
                 self.ready += b'UI_CHECK isolated=1\n'
             if host_mode == 'driver-desk':
@@ -292,6 +307,8 @@ class Sender:
     def pending(self, record):
         return (self.wire is not None and self.sent < len(self.wire) and
                 record.count(self.ready) == 1 and
+                record.count(b'\nWCN739 ') == int(b'WCN739 stage=' in self.ready) and
+                record.count(b'\nWCN_WEB ') == int(b'WCN_WEB ready=1' in self.ready) and
                 record.count(b'\nDRIVER_DESK ') == int(b'DRIVER_DESK paired=1' in self.ready) and
                 record.count(b'\nUI_CHECK ') == int(b'UI_CHECK isolated=1' in self.ready) and
                 record.count(b'\nMODEM_TEST ') == int(b'MODEM_TEST mode=' in self.ready) and
@@ -348,7 +365,10 @@ def hardware_ending(report, *, info=None):
 
 
 def listen(manifest, out, timeout=160, *, expected_utc=None, progress=None, wire=None, host_mode=None,
-           trials=None, live_key=None, companion=None):
+           trials=None, live_key=None, companion=None, station=None):
+    require((station is not None) == (host_mode == 'wcn-station') and
+            (station is None or (wire is not None and (manifest.get('hardware') or {}).get('wcn739') == 'station'
+                                 and not any((live_key, trials, companion)))), 'unexpected station transfer')
     require((companion is not None) == ('companion' in manifest), 'unexpected companion receiver')
     require((live_key is not None) == ('live_session' in manifest), 'missing or unexpected live key')
     live = None
@@ -377,10 +397,10 @@ def listen(manifest, out, timeout=160, *, expected_utc=None, progress=None, wire
                          expected_utc=expected_utc, progress=progress, performance_log=perf,
                          trace='trace_version' in manifest,
                          workload=manifest.get('workload'), motion=manifest.get('motion_check'),
-                         ui=wide_ui_report(manifest),
+                         ui=wide_ui_report(manifest), web=(manifest.get('hardware') or {}).get('wcn_web'),
                          seconds=(manifest.get('hardware') or {}).get('seconds'), threads=manifest.get('threads'))
         if wire is not None and expected_utc is not None and (
-                manifest['hardware'].get('modem_check') or manifest['hardware'].get('wifi_driver_only') or
+                manifest['hardware'].get('wcn739') or manifest['hardware'].get('modem_check') or manifest['hardware'].get('wifi_driver_only') or
                 manifest['hardware'].get('scan_recheck') or manifest['hardware'].get('wifi_connection_only')):
             reader.journal = RadioJournal(out, files)
         while time.monotonic() < stop:
@@ -411,6 +431,8 @@ def listen(manifest, out, timeout=160, *, expected_utc=None, progress=None, wire
                     continue
             try:
                 transfer = hot if trials is not None and sender.sent == len(wire) else sender
+                if station is not None and sender.sent == len(wire):
+                    transfer = station
                 if live and sender.sent == len(wire):
                     transfer = live
                 read, write, _ = select.select([fd], [fd] if transfer.pending(reader.report) else [], [],
@@ -450,11 +472,14 @@ def listen(manifest, out, timeout=160, *, expected_utc=None, progress=None, wire
     if wire is not None:
         require(sender.sent == len(wire) and b'\nPACK result=0\n' in reader.report,
                 'no verified RAM extension receipt')
+        if station is not None:
+            require(station.sent == len(station.frame) and b'\nWCN_STA iap=1\n' in reader.report,
+                    'missing original IAP receipt')
         if live:
             require(live.closed, 'missing live close receipt')
         if trials is not None:
             require(hot.sent == len(trials) and b'\nHOT loaded=' in reader.report, 'missing RAM clock receipt')
-        if manifest.get('mode') == 'ui-check' and (reader.begin in reader.buf or
+        if (reader.web or manifest.get('mode') == 'ui-check') and (reader.begin in reader.buf or
                 reader.png.search(reader.buf) or reader.header.search(reader.buf)):
             raise CaptureError(ValueError('partial record'), reader)
         try:

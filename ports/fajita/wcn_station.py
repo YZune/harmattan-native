@@ -1,0 +1,369 @@
+"""Only the explicitly paired PR1.3 RAM station has these components."""
+import re
+import stat
+from xml.etree import ElementTree as ET
+
+import connectivity
+from image import require, sha
+
+RADIOS = 'etc/mce/mce-radio-states.ini'
+ORIGINAL = RADIOS+'.original'
+MODULE = 'usr/lib/mce/modules/libradiostates.so'
+HOOK = 'etc/udhcpc/libicd_network_ipv4.script'
+CLIENT = 'bin/wcn-connect'
+SYSTEM = (*connectivity.SERVICES, 'com.nokia.eap', 'com.nokia.wlancond')
+PINS = {
+    'etc/mce/mce-radio-states.ini': ('/etc/mce/mce-radio-states.ini',
+        '651e4d8817673866532c45bdf3ed8128af6ae6d06a2aa0efeed92717cb890ec7'),
+    'lib/libconic.so.0': ('/usr/lib/libconic.so.0.0.0',
+        '9c2033a7a7b947b37add6d10847ba6c84cd0c00c69946528ff33e0394107fcdd'),
+    'sbin/udhcpc': ('/sbin/udhcpc',
+        'ad0cb028de5abb3150c2fcbfb5b9e9316705daf0904a84e27d5e1dfa267797a0'),
+    'usr/bin/dbus-send': ('/usr/bin/dbus-send',
+        'd91a2cff6c0561cbd6051172276bc11f6e554061b7d4b3bd2112add54cb5a8f1'),
+    'usr/bin/eapd.real': ('/usr/bin/eapd.real',
+        '0e88e869b2a1f23c2911fd03fb8134dcc78acba16b7170079b39a6260cc11a3b'),
+    'usr/lib/mce/modules/libradiostates.so': ('/usr/lib/mce/modules/libradiostates.so',
+        'e45a266213fdb0824f42c3dd4b17f9f8ebc2f6ae5fbc74b90f227118c40438d0'),
+}
+
+
+WEB_PLUGINS = {
+    'usr/lib/qt4/plugins/bearer/libqicdbearer.so':
+        '3138af0dad3d1e57d26b2f9670c0826f9ce9fe02fad60234687d5283e884ceea',
+}
+DNS = 'lib/libnss_dns.so.2'
+DNS_SOURCE = '/lib/libnss_dns-2.10.1.so'
+DNS_DIGEST = '027cebc1722b383415caae41ddb19bcdbed68a1477851071fc5f339d01ce9069'
+
+
+def select(retail, *, web=False):
+    connectivity.select(retail)
+    if web:
+        retail.include(DNS_SOURCE, DNS, executable=True)
+        for name in WEB_PLUGINS:
+            retail.include('/'+name, executable=True)
+    for name, (source, _) in PINS.items():
+        retail.include(source, ORIGINAL if name == RADIOS else name, executable=name != RADIOS)
+
+
+def radio_config(data):
+    require(sha(data) == PINS[RADIOS][1] and data.count(b'CellularRadioState=true') == 1,
+            'changed original MCE defaults')
+    return data.replace(b'CellularRadioState=true', b'CellularRadioState=false')
+
+
+def install(tree, *, web=False):
+    if web:
+        # The trusted bundle arrives in the separately checked hardware pack.
+        tree.directory('etc/ssl/certs')
+    tree.file(RADIOS, radio_config(tree.resolve(ORIGINAL)))
+
+
+def policy(rules):
+    for name in SYSTEM:
+        ET.SubElement(rules, 'allow', own=name)
+        ET.SubElement(rules, 'allow', send_destination=name)
+    ET.SubElement(rules, 'deny', send_type='method_call', send_path='/com/nokia/mce/request',
+                  send_member='req_radio_states_change')
+
+
+def verify(tree, meta, enabled):
+    for name, (source, digest) in PINS.items():
+        key = ORIGINAL if name == RADIOS else name
+        require((key in tree.rows) == enabled, 'wrong station component '+name)
+        if enabled:
+            executable = name != RADIOS
+            require(meta['sources'].get(key) == dict(source=source, sha256=digest) and
+                    tree.rows[key].mode == stat.S_IFREG | (0o755 if executable else 0o644) and
+                    sha(tree.resolve(key)) == digest, 'changed PR1.3 station input '+name)
+    require((CLIENT in tree.rows) == enabled and (HOOK in tree.rows) == enabled and (RADIOS in tree.rows) == enabled,
+            'wrong WLAN radio or lease setup')
+    web = bool((meta.get('hardware') or {}).get('wcn_web'))
+    require(('bin/wcn-web' in tree.rows) == web and (DNS in tree.rows) == web, 'wrong public transport')
+    qt_check = web and b'/bin/wcn-qt' in tree.resolve('init')
+    require(('bin/wcn-qt' in tree.rows) == qt_check, 'unexpected Qt TLS diagnostic')
+    if qt_check:
+        client = tree.resolve('bin/wcn-qt')
+        require(tree.rows['bin/wcn-qt'].mode == stat.S_IFREG | 0o755 and client[:6] == b'\x7fELF\x01\x01'
+                and all(symbol in client for symbol in (b'libQtNetwork.so.4', b'defaultCaCertificates',
+                                                         b'setPeerVerifyMode', b'waitForEncrypted', b'sslErrors',
+                                                         b'www.apple.com', b'example.com'))
+                and b'ignoreSslErrors' not in client, 'wrong PR1.3 TLS diagnostic')
+    # The first diagnostic image predated the native Qt bearer plugin.
+    browser = web and b'libqicdbearer.so' in tree.resolve('init')
+    for path, digest in WEB_PLUGINS.items():
+        require((path in tree.rows) == browser and (not browser or
+                (meta['sources'].get(path) == dict(source='/'+path, sha256=digest)
+                 and tree.rows[path].mode == stat.S_IFREG | 0o755 and sha(tree.resolve(path)) == digest)),
+                'wrong original browser component '+path)
+    if browser:
+        require('etc/ssl/certs' in tree.rows and b'/etc/ssl/certs/ca-certificates.crt' in tree.resolve('init'),
+                'missing browser CA bundle binding')
+    if web:
+        probe = tree.resolve('bin/wcn-web')
+        require(tree.rows['bin/wcn-web'].mode == stat.S_IFREG | 0o755 and probe[:6] == b'\x7fELF\x02\x01'
+                and all(item in probe for item in (b'libcurl.so.4', b'/xl/lib/ca-certificates.crt',
+                                                    b'https://www.apple.com/library/test/success.html',
+                                                    b'https://example.com/', b'curl_easy_perform', b'bind\0', b'ioctl\0')),
+                'wrong HTTPS client')
+        require(enabled and meta['sources'].get(DNS) == dict(source=DNS_SOURCE, sha256=DNS_DIGEST)
+                and sha(tree.resolve(DNS)) == DNS_DIGEST and
+                tree.resolve('etc/nsswitch.conf') == b'passwd: files\ngroup: files\nhosts: files dns\n'
+                and b'WCN_WEB ' in tree.resolve('init')
+                and b'req_display_blanking_pause' in tree.resolve('bin/screen-service'), 'wrong fixed web diagnostic')
+    if enabled:
+        client = tree.resolve(CLIENT)
+        target = (meta.get('hardware') or {}).get('wcn_target_check', False)
+        require((b'WCN_STA target=' in tree.resolve('init')) == target and
+                all((token in client) == target for token in (b'nl_send_simple', b'genl_ctrl_resolve')),
+                'wrong on-device nl80211 check')
+        require(tree.rows[CLIENT].mode == stat.S_IFREG | 0o755 and client[:6] == b'\x7fELF\x01\x01'
+                and all(token in client for token in (b'con_ic_connection_connect_by_id', b'conn_settings_set_byte_array',
+                                                       b'WLAN_INFRA', b'EAP_wpa_preshared_passphrase'))
+                and not any(k in tree.rows for k in ('bin/wpa_supplicant', 'etc/wpa.conf', 'bin/netbox')),
+                'wrong PR1.3 station client')
+        require(tree.resolve(RADIOS) == radio_config(tree.resolve(ORIGINAL)) and
+                tree.rows[HOOK].mode == stat.S_IFREG | 0o755 and
+                all(k in tree.resolve(HOOK) for k in (b'/bin/busybox', b'/usr/bin/dbus-send',
+                                                      b'/var/run/dhcp-params.conf')),
+                'wrong radio defaults or lease adapter')
+
+
+class StationInput:
+    """One fixed-length frame, sent only to the paired, live PR1.3 clients."""
+    def __init__(self, ssid, phrase):
+        require(1 <= len(ssid) <= 32 and 8 <= len(phrase) <= 63 and
+                all(32 <= b <= 126 for field in (ssid, phrase) for b in field),
+                'expected a printable WLAN name and passphrase')
+        self.frame = bytearray(106)
+        self.frame[:8] = b'W739IAP1'
+        self.frame[8:10] = bytes([len(ssid), len(phrase)])
+        self.frame[10:10+len(ssid)] = ssid
+        self.frame[42:42+len(phrase)] = phrase
+        self.sent = 0
+        self.closed = False
+
+    def close(self):
+        self.closed = True
+        self.frame[:] = bytes(len(self.frame))
+
+    def pending(self, record):
+        if self.closed:
+            return False
+        previous = 0
+        for event in (b'WCN739 stage=station', b'PACK result=0', b'MODEM awaiting=host', b'WLAN permit=1',
+                      b'MODEM requested=host', b'WLAN inserted=7', b'WCN_DAEMON owner=1', b'WCN_DAEMON owner=2',
+                      b'WCN_STA services=1', b'EXIT wcn-services=0', b'WCN_STA owners=1', b'WCN_STA input=1'):
+            marker = b'\n'+event+b'\n'
+            if record.count(marker) != 1 or (current := record.find(marker)) <= previous:
+                return False
+            previous = current
+        # Recheck the accumulated report before every fragment, including
+        # partial USB writes. The device also checks faults independently.
+        return not re.search(
+            rb'^(?:Early return:|CONTACT |GPU (?:fallback |display_error=)|WLAN (?:permit=0|armed=)|'
+            rb'RADIO_LOG (?:lost=|event=(?:kernel|memory|remote|gpu|firmware|ath_error) )|'
+            rb'DRIVER .*?\b(?:reset|auth|timeouts|fatal|crashes|load_errors|errno)=[^0]|'
+            rb'MODEM (?:failed=|host_check=0|confirm=)|WCN_DAEMON failed=|WCN_STA (?:client|rejected)=|'
+            rb'END |VIEWER_EXIT=|EXIT (?:hardware|bridge|wlancond|wcn-(?:icd|eap|client))=)', record, re.M)
+
+    def write(self, fd):
+        import os
+        require(not self.closed, 'station input closed')
+        n = os.write(fd, memoryview(self.frame)[self.sent:])
+        require(n > 0, 'station input transfer stopped')
+        self.sent += n
+        if self.sent == len(self.frame):
+            self.close()
+
+
+def prompt():
+    """No values in arguments, environment, build inputs or persistent profiles."""
+    import getpass
+    import os
+    import warnings
+
+    require(os.isatty(0), 'use a private terminal for the paired station')
+    with warnings.catch_warnings():
+        warnings.simplefilter('error', getpass.GetPassWarning)
+        return StationInput(getpass.getpass('WLAN name (hidden) ').encode(),
+                            getpass.getpass('WLAN passphrase (hidden) ').encode())
+
+
+def web_results(text, seconds):
+    """Transport success is independent of what the PR1.3 browser painted."""
+    import wcn739
+
+    require(seconds in wcn739.WEB_SECONDS and
+            text.count('\nWCN_WEB ready=1\n') == 1 and
+            text.index('\nWCN739 stage=station\n') < text.index('\nWCN_WEB ready=1\n') <
+            text.index('\nPACK result=0\n'), 'unexpected public probe')
+    rows = re.findall(r'^WCN_WEB https=(\d+) site=([12]) rc=(\d{1,3}) ms=(\d{1,5})$', text, re.M)
+    count = 2 + (seconds - 240)//120
+    require(len(rows) == count == text.count('\nWCN_WEB https=') and
+            all(int(ix) == n and int(site) == 2-n % 2 and int(rc) <= 255 and 0 <= int(ms) <= 21000
+                for n, (ix, site, rc, ms) in enumerate(rows, 1)), 'incomplete public HTTPS series')
+    owners = re.findall(r'^WCN_WEB owners=(\d+)$', text, re.M)
+    require(len(owners) == text.count('\nWCN_WEB owners=') and
+            list(map(int, owners)) == list(range(1, 1+(seconds - 240)//300)) and
+            re.findall(r'^EXIT web-owners=(.*)$', text, re.M) == ['0'] * len(owners),
+            'missing live PR1.3 service owners')
+    targets = re.findall(r'^WCN_WEB target=1 band=([25])$', text, re.M)
+    require(len(targets) == (seconds - 240)//120 == text.count('\nWCN_WEB target='),
+            'incomplete ongoing target verification')
+    codes = [int(rc) for _, _, rc, _ in rows]
+    successes = codes.count(0)
+    # The fixed client returns 15 only *after* authenticated HTTP 200. Do
+    # not count such a result as a verified document or discard a timeout.
+    by_site = {}
+    for i, name in enumerate(('www.apple.com', 'example.com')):
+        series = codes[i::2]
+        by_site[name] = dict(requests=len(series), verified=series.count(0),
+                             unexpected_body=series.count(15), timeouts=series.count(32+28))
+    return dict(https_requests=count, https_verified=successes, https_by_site=by_site,
+                https_results=codes,
+                https_ms=[int(ms) for _, _, _, ms in rows],
+                internet_verified=bool(successes), internet_continuous=successes == count,
+                extra_owner_checks=len(owners), extra_bands_ghz=['5' if t == '5' else '2.4' for t in targets])
+
+
+def web_timeline(data, times, seconds, lease, connected):
+    """A final report alone must never qualify for a sustained Internet test."""
+    def receipts(pattern):
+        for match in re.finditer(pattern, data, re.M):
+            yield next(ms for ms, size in times if size >= match.end()), match
+
+    refreshes = list(receipts(rb'^REFRESH phase=(first|settled) updates=\d+ content=[01]\n'))
+    permits = list(receipts(rb'^WLAN permit=1\n'))
+    require([m[1] for _, m in refreshes] == [b'first', b'settled'] and len(permits) == 1
+            and refreshes[0][0] < refreshes[1][0] <= permits[0][0] < lease
+            and refreshes[1][1].end() <= permits[0][1].start(), 'missing pre-power display refresh')
+    responses = list(receipts(rb'^WCN_WEB https=(\d+) site=[12] rc=\d+ ms=(\d+)\n'))
+    schedule = [0, 24000, *range(120000, (seconds-240)*1000+1, 120000)]
+    require(len(responses) == len(schedule) and
+            all(lease <= when and abs(when - lease - int(m[2]) - due) <= 5000
+                for (when, m), due in zip(responses, schedule)),
+            'missing real-time HTTPS receipts')
+    for pattern, start, period in ((rb'^WCN_WEB target=1 band=[25]\n', connected, 120000),
+                                   (rb'^WCN_WEB owners=\d+\n', lease, 300000)):
+        events = list(receipts(pattern))
+        require(len(events) == (seconds-240)*1000//period and
+                all(abs(when - start - i*period) <= 7000 for i, (when, _) in enumerate(events, 1)),
+                'incomplete live station checks')
+    if b'\nWCN_WEB qt=' in data:
+        qt = list(receipts(rb'^WCN_WEB qt=([012]) rc=\d+ ms=(\d+)\n'))
+        require([m[1] for _, m in qt] == [b'0', b'1', b'2'] and
+                all(abs(when - lease - int(m[2]) - due) <= 5000
+                    for (when, m), due in zip(qt, (90000, 144000, 168000))),
+                'missing live Qt TLS checks')
+    opened = list(receipts(rb'^WCN_WEB open=([12])\n'))
+    require([m[1] for _, m in opened] == [b'1', b'2'] and
+            all(lease <= when and abs(when-lease-due) <= 5000
+                for (when, _), due in zip(opened, (2500, 50500))), 'unexpected browser launches')
+    checks = list(receipts(rb'^WCN_WEB page=([12]) browser=[01] engine=[01]\n'))
+    require([m[1] for _, m in checks] == [b'1', b'2'] and
+            all(14000 <= when - opening <= 21000 for (when, _), (opening, _) in zip(checks, opened)),
+            'missing live browser observation')
+    prior = None
+    for when, match in receipts(rb'^WCN_WEB frame=([0-3]) bytes=\d+\n'):
+        index = int(match[1])
+        page = index // 2
+        require(when >= opened[page][0]+10000 and (page or when < opened[1][0])
+                and (not index % 2 or (prior is not None and when-prior >= 14000)),
+                'browser frame outside its navigation window')
+        prior = when
+
+
+def standby_results(data, times):
+    """Use verified USB prefixes. Measure only the final dim, locked interval up to the last lease."""
+    start = result = None
+    locked = dim = standby = leased = False
+    offset = 0
+    codes = []
+    for ms, size in times:
+        for line in data[offset:size].splitlines():
+            sample = line.startswith(b'WCN_LINK state=lease ms=')
+            leased |= sample
+            if line.startswith(b'LIGHT target='):
+                dim = line == b'LIGHT target=128 status=0'
+            elif line.startswith(b'LOCK visible='):
+                locked = line.startswith(b'LOCK visible=1 ')
+                standby = False
+            elif line.startswith(b'STANDBY visible='):
+                standby = line == b'STANDBY visible=1'
+            if not (leased and dim and locked and standby):
+                start = None
+            elif start is None:
+                start = ms
+                codes.clear()
+            # Save the observation at the lease boundary. Normal teardown
+            # restores the backlight after the last sample.
+            if sample:
+                result = None
+                if start is not None and ms > start:
+                    result = dict(observed_ms=ms-start, https_requests=len(codes), https_verified=codes.count(0))
+            if start is None:
+                continue
+            probe = re.fullmatch(rb'WCN_WEB https=\d+ site=[12] rc=(\d+) ms=(\d+)', line)
+            if probe and ms-int(probe[2]) > start:
+                codes.append(int(probe[1]))
+        offset = size
+    return result
+
+
+def qt_results(text, enabled):
+    rows = re.findall(r'^WCN_WEB qt=([012]) rc=(\d{1,3}) ms=(\d{1,5})$', text, re.M)
+    require([n for n, _, _ in rows] == (['0', '1', '2'] if enabled else []) and
+            len(rows) == text.count('\nWCN_WEB qt=') and
+            all(int(rc) <= 255 and int(ms) <= 16000 for _, rc, ms in rows),
+            'wrong original Qt TLS observations')
+    if not enabled:
+        return {}
+    count, apple, example = (int(rc) for _, rc, _ in rows)
+    return dict(qt_ca_count=count if count <= 250 else None, qt_ca_status=count if count > 250 else 0,
+                qt_tls_results=[apple, example], qt_tls_ms=[int(ms) for _, _, ms in rows[1:]])
+
+
+def check_frames(session, text, *, qt_check=False):
+    """Report exactly the readbacks we got. Page content requires visual inspection."""
+    import json
+    from verify import reverse_rgb
+
+    records = re.findall(r'^WCN_WEB frame=(\d+) bytes=(\d+)$', text, re.M)
+    checksums = json.loads((session/'frames.json').read_bytes())
+    require(len(records) == len(checksums) == text.count('\nWCN_WEB frame=') <= 4 and
+            set(session.glob('*.png')) == {session/f'frame-{i:02}.png' for i in range(len(records))},
+            'wrong browser capture set')
+    for i, (index, size) in enumerate(records):
+        blob = (session/f'frame-{i:02}.png').read_bytes()
+        require(str(i) == index and int(size) == len(blob) and checksums.get(index) == sha(blob),
+                'bad browser capture receipt')
+        reverse_rgb(blob)
+    apps = re.findall(r'^WCN_WEB page=([12]) browser=([01]) engine=([01])$', text, re.M)
+    require([n for n, _, _ in apps] == ['1', '2'], 'missing browser process observation')
+    # A PID can disappear before the mapping read. Keep that result separate
+    # from the verified transport, without crediting an incomplete launch.
+    def native_pid(part, role, exe, library):
+        marker = (rf'^PROCESS {role} /usr/bin/{re.escape(exe)} pid=([1-9]\d*) QtGui=1 '
+                  rf'{re.escape(library)}=1 emulation=0\nOWNER {role} pid=\1 uid=1000 gid=1000$')
+        match = re.search(marker, part, re.M)
+        if (match and int(match[1]) > 1 and part.count('\nPROCESS '+role+' ') == 1 and
+                part.count('\nOWNER '+role+' ') == 1):
+            return match[1]
+        return None
+
+    parts = text.split('\nWCN_WEB page=')[1:]
+    require(len(parts) == 2, 'unexpected browser observations')
+    modules = {'WebBearer': 'libqicdbearer.so', 'WebNetwork': 'libQtNetwork.so',
+               'WebDNS': 'libnss_dns.so', 'WebTLS': 'libssl.so'}
+    grob, engines, mapped = [], [], []
+    for (_, app, child), part in zip(apps, parts):
+        pid = native_pid(part, 'WebBrowser', 'applauncherd.bin', 'libQtWebKit2experimental.so')
+        engine = native_pid(part, 'WebEngine', 'QtWebProcess', 'libQtWebKit')
+        grob.append(app == '1' and pid is not None)
+        engines.append(child == '1' and engine is not None and engine != pid)
+        mapped.append([lib for role, lib in modules.items()
+                       if engines[-1] and native_pid(part, role, 'QtWebProcess', lib) == engine])
+    return dict(frames=len(records), **qt_results(text, qt_check), grob=grob,
+                qt_web_process=engines, engine_modules=mapped)

@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 import re
 
+import wcn739
 from image import require
 
 RELEASE = '7.3.9-sdm845'
@@ -195,6 +196,15 @@ def _check_build_args(args):
     def reject_extra(message, keys=NON_DESKTOP_OPTIONS):
         require(not any(get(key) for key in keys), message)
 
+    if get('wcn_web'):
+        require(get('wcn_739') == 'station', 'public web checks need a dedicated station')
+    if get('wcn_739') is not None:
+        stage = get('wcn_739')
+        require(wcn739.duration(stage, seconds, get('wcn_web'))
+                and get('linux_739_source') == 'argument' and retail and get('panel_usb')
+                and not any((standalone, resident, survey, install, rescue, audit, data_check, rehearse)),
+                'WCN739 requires an explicit, dedicated 7.3.9 RAM panel')
+        reject_extra('WCN739 cannot mix other desktop options')
     if standalone:
         require(retail, '7.3.9 standalone candidate requires --mcompositor PREFIX')
         require(resident and not get('panel_usb') and not rehearse and
@@ -247,6 +257,9 @@ def check_mode(meta, pins):
     """Apply the same release and strict 7.3.9 whitelist on both sides of the image."""
     release = release_of(meta)
     if release == LEGACY_RELEASE:
+        require('wcn739' not in (meta.get('hardware') or {}) and
+                meta.get('kernel_sha256') != wcn739.KERNEL['vmlinuz'] and
+                meta.get('dtb_sha256') != wcn739.KERNEL['panel_dtb'], 'missing WCN739 release')
         require(meta.get('kernel_sha256') != pins['vmlinuz'], 'missing 7.3.9 release')
         if 'dtb_sha256' in meta:
             require(meta['dtb_sha256'] != pins['panel_dtb'], 'missing 7.3.9 release')
@@ -255,6 +268,13 @@ def check_mode(meta, pins):
     require(set(meta) <= ALLOWED_META, 'unexpected 7.3.9 manifest fields')
     info = meta.get('hardware')
     require(isinstance(info, dict), '7.3.9 requires the paired hardware pack')
+    stage = wcn739.stage(info)
+    if stage:
+        require(meta.get('mode') == 'panel' and meta.get('kernel_source') == 'argument' and
+                meta.get('feedback') is True and not (set(meta) & (REPLAY_META | {'companion', 'mydocs', 'maintenance',
+                                                'rescue_copy'})),
+                'WCN739 requires a dedicated paired RAM panel')
+        pins = wcn739.pins(pins)
     require(meta.get('kernel_release') == RELEASE and meta.get('kernel_sha256') == pins['vmlinuz']
             and meta.get('dtb_sha256') == pins['panel_dtb'] and meta.get('panel_state') is True
             and meta.get('ams641rw') is True, 'wrong 7.3.9 kernel or board inputs')
@@ -304,7 +324,9 @@ def check_mode(meta, pins):
                 '7.3.9 desktop requires the original compositor and retail UI')
         require('maintenance' not in meta and 'rescue_copy' not in meta,
                 '7.3.9 desktop cannot be a maintenance or rescue tool')
-        allowed = DESKTOP_INFO
+        allowed = DESKTOP_INFO | ({'wcn739'} if stage else set())
+        if stage == 'station':
+            allowed |= {'wcn_target_check', 'wcn_web'}
         if 'storage_survey' in info:
             require(mode == 'panel' and not standalone and info.get('storage_survey') is True
                     and info.get('boot_audit') is True and info.get('seconds') == 120
@@ -403,9 +425,9 @@ def check_mode(meta, pins):
             'the ordinary survey requires --mcompositor PREFIX')
 
 
-def select(lock):
+def select(lock, *, wcn=False):
     """Overlay just the kernel inputs on a freshly loaded PR1.3 lock."""
-    pins = lock['linux739']
+    pins = wcn739.pins(lock['linux739']) if wcn else lock['linux739']
     modules = pins['modules']
     lock['vmlinuz'] = pins['vmlinuz']
     lock['dtb'] = pins['dtb']
@@ -423,6 +445,8 @@ def select(lock):
     for key in ('accel', 'apds', 'vibra'):
         hw[key].update(modules['fajita_'+key+'.ko'])
     hw['sensors']['modules/fastrpc.ko'] = modules['fastrpc.ko']
+    if wcn:
+        hw['modules'].update(dict.fromkeys(wcn739.MODULES))
     for name in (hw['modules'].keys() & modules.keys()) | {'snd-soc-wcd-common.ko'}:
         hw['modules'][name] = modules[name]['sha256']
         if name != 'algif_hash.ko':
@@ -437,7 +461,7 @@ def configure(args, lock):
     _check_build_args(args)
     args.ams641rw = path/'fajita_ams641rw.ko'
     args.panel_state = path/'fajita_panel_state.ko'
-    select(lock)
+    select(lock, wcn=bool(getattr(args, 'wcn_739', None)))
     return release
 
 
@@ -445,7 +469,7 @@ def verify(meta, lock):
     release = release_of(meta)
     check_mode(meta, lock['linux739'])
     if release == RELEASE:
-        select(lock)
+        select(lock, wcn=bool((meta.get('hardware') or {}).get('wcn739')))
 
 
 def check_read_queue(events):

@@ -85,13 +85,19 @@ def mic_clock(dtb, lock, *, undo=False):
 
 def verify_payload(tree, lock, kernel, dtb, kernel_power, panel_state=False, ams=False,
                    hardware=False, acoustic=False, *, embedded=False, resident=False, desktop=False,
-                   trials=None, live_display=False, panel_driver=False, haptics=False):
+                   trials=None, live_display=False, panel_driver=False, haptics=False, nl80211=False):
     """Use the source lock independently of the output manifest."""
     require(sha(kernel) == lock['vmlinuz'], 'wrong kernel or DTB')
     if acoustic:
         require(hardware, 'microphone test requires hardware')
         dtb = mic_clock(dtb, lock, undo=True)
     modules = dict(lock['modules'])
+    if nl80211:
+        import connectivity
+        require(desktop and hardware and ams and panel_state and not (resident or embedded or acoustic or
+                haptics or kernel_power or trials or live_display or panel_driver)
+                and sha(kernel) == lock['linux739']['vmlinuz'], 'nl80211 requires the isolated 7.3.9 check')
+        modules.update({name+'.ko': digest for name, (_, digest) in connectivity.CONTROL.items()})
     if panel_driver:
         require(not live_display and (panel_driver is True or panel_driver == 'split'), 'mixed display owner')
     if live_display or panel_driver:

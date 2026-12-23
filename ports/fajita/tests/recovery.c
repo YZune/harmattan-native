@@ -88,6 +88,7 @@ static ssize_t test_read(int fd, void *v, size_t n) {
 #define write test_write
 #define read test_read
 #define ioctl test_ioctl
+#define WITH_MCOMPOSITOR 1
 #include "../recovery.h"
 
 static int test_open(const char *path, int flags) {
@@ -140,10 +141,23 @@ int main(void) {
     tap();
     assert(!refresh_display(&control, 7, 1000, 0, 1, 90000));
     assert(!tick(349, 1, 90000) && !writes);
-    assert(!strcmp(tick(350, 1, 90000), "first") && writes == 1 && !strcmp(current, "480"));
+    const char *first = tick(350, 1, 90000);
+    assert(!strcmp(first, "first") && writes == 1 && !strcmp(current, "480"));
+    assert(recovery_frame(&control, first, 0, now));
+    assert(tick(366, 1, 90000) == first && writes == 1);
+    assert(recovery_frame(&control, first, 0, now));
+    struct recovery stuck = control;
+    assert(!recovery_frame(&stuck, first, 0, 10850));
+    assert(!recovery_frame(&stuck, first, 1, 10851));
+    assert(tick(385, 1, 90000) == first && writes == 1);
+    assert(recovery_frame(&control, first, 1, now) && !control.deferred);
+    assert(!tick(450, 1, 90000) && writes == 1);
     tap();
     assert(!tick(1899, 1, 90000));
     assert(!strcmp(tick(1900, 1, 90000), "settled") && writes == 2 && !strcmp(current, "512"));
+    assert(recovery_frame(&control, "settled", 0, now));
+    assert(!strcmp(tick(1920, 1, 90000), "settled") && writes == 2);
+    assert(recovery_frame(&control, "settled", 1, now) && !control.deferred);
     assert(!tick(3000, 1, 90000) && !commits);
     input[count++] = (struct input_event){EV_KEY, KEY_VOLUMEUP, 0};
     input[count++] = (struct input_event){EV_KEY, 114, 1};

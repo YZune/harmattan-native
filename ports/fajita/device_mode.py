@@ -58,11 +58,12 @@ def restrict_bus(policy):
     SubElement(policy, 'deny', send_destination='com.nokia.csd.CSNet', send_type='method_call')
 
 
-def config(data):
+def config(data, *, station=False):
     # Only the hardware module selection changes. In particular do not
     # rewrite PowerKey, TKLock or the display timing policy.
     require(sha(data) == PIN[CONFIG]['sha256'], 'wrong original mode configuration')
-    settings, count = re.subn(rb'^Modules=.*$', MODULES, data, flags=re.M)
+    selected = MODULES + (b';radiostates' if station else b'')
+    settings, count = re.subn(rb'^Modules=.*$', selected, data, flags=re.M)
     require(count == 1, 'missing mode module list')
     return settings
 
@@ -100,9 +101,9 @@ def select(retail):
             retail.include(PIN[path].get('source', '/'+path), path, executable=True)
 
 
-def install(tree):
+def install(tree, *, station=False):
     time_service.install(tree)
-    tree.file(CONFIG, config(tree.resolve(ORIGINAL)))
+    tree.file(CONFIG, config(tree.resolve(ORIGINAL), station=station))
 
 
 def verify(tree, meta):
@@ -112,7 +113,8 @@ def verify(tree, meta):
         data = tree.resolve(key)
         require(meta['sources'].get(key) == dict(source=pin.get('source', '/'+name), sha256=pin['sha256']) and
                 len(data) == pin['size'] and sha(data) == pin['sha256'], 'unexpected mode input '+name)
-    require(tree.resolve(CONFIG) == config(tree.resolve(ORIGINAL)), 'changed PR1.3 key or lock policy')
+    station = (meta.get('hardware') or {}).get('wcn739') == 'station'
+    require(tree.resolve(CONFIG) == config(tree.resolve(ORIGINAL), station=station), 'changed PR1.3 key or lock policy')
     peer = tree.resolve('bin/battery-hal')
     require(all(t in peer for t in (b'AddonIsReady', b'SetMultipleProperties', b'battery_state_changed',
                                      b'battery.charge_level.percentage', b'battery.charge_level.current',
@@ -122,6 +124,10 @@ def verify(tree, meta):
                                                      b'/usr/lib/hal/hald-addon-bme')) and
             not {'usr/sbin/bme_RX-71', 'usr/lib/hwi/hw/rx71.so', 'usr/sbin/hald'} & tree.rows.keys(),
             'missing battery add-on or unexpected board control')
+    modules = set(PIN)
+    if station:
+        import wcn_station
+        modules.add(wcn_station.MODULE)
     for directory in ('lib/dsme/', 'usr/lib/mce/modules/'):
         require({p for p in tree.rows if p.startswith(directory) and not stat.S_ISDIR(tree.rows[p].mode)}
-                == {p for p in PIN if p.startswith(directory)}, 'wrong modules under '+directory)
+                == {p for p in modules if p.startswith(directory)}, 'wrong modules under '+directory)

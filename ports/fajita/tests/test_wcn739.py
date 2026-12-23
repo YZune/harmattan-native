@@ -1,0 +1,218 @@
+"""Exercise the separate WCN RAM stages without a device or radio firmware."""
+import copy
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+SRC = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(SRC))
+import board
+import hardware
+import linux739
+import receiver
+import toolchain
+import wcn739
+
+
+def stage_meta(stage):
+    return dict(mode='panel', kernel_release=linux739.RELEASE, kernel_source='argument',
+                usb_id='HT6'+'A'*10, kernel_sha256=wcn739.KERNEL['vmlinuz'],
+                dtb_sha256=wcn739.KERNEL['panel_dtb'], feedback=True, ams641rw=True, panel_state=True,
+                hardware=dict(desktop=True, mcompositor=True, retail_ui=True, wifi=False,
+                              seconds=wcn739.STAGES[stage], startup_muted=True, wcn739=stage,
+                              bytes=1, sha256=hardware.sha(b'x')))
+
+
+class Wcn739(unittest.TestCase):
+    def test_separate_kernel_and_exclusive_roles(self):
+        base = json.loads((SRC/'inputs.json').read_bytes())['linux739']
+        original = copy.deepcopy(base)
+        self.assertEqual(len(wcn739.pins(base)['modules']), len(base['modules']) + 10)
+        self.assertEqual(original, base)
+        for stage in wcn739.STAGES:
+            meta = stage_meta(stage)
+            linux739.check_mode(meta, base)
+            self.assertEqual(hardware.launch_mode(meta), 'wcn-'+stage)
+            sender = receiver.Sender(meta, b'x', 1, host_mode='wcn-'+stage)
+            self.assertTrue(sender.pending(sender.ready))
+            self.assertFalse(sender.pending(sender.ready+b'WCN739 stage=driver\n'))
+            self.assertTrue(sender.ready.endswith(f'WCN739 stage={stage}\n'.encode()))
+            for other in (None, 'host-power', 'ui-check', 'wlan-driver', *('wcn-'+i for i in wcn739.STAGES)):
+                if other != 'wcn-'+stage:
+                    with self.assertRaises(ValueError):
+                        receiver.Sender(meta, b'x', 1, host_mode=other)
+            for changes in (dict(mode='standalone'), dict(mode='ui-check'), dict(kernel_source='packages'),
+                            dict(kernel_sha256=base['vmlinuz']), dict(dtb_sha256=base['panel_dtb']),
+                            dict(probe='wlancond'), dict(kernel_release=linux739.LEGACY_RELEASE)):
+                with self.assertRaises(ValueError):
+                    linux739.check_mode(meta | changes, base)
+            for changes in (dict(wifi=True), dict(usb_network=True), dict(wcn739='power'),
+                            dict(modem_check='preflight'), dict(resident=True), dict(seconds=601)):
+                with self.assertRaises(ValueError):
+                    linux739.check_mode(meta | dict(hardware=meta['hardware'] | changes), base)
+            del meta['hardware']['wcn739']
+            with self.assertRaises(ValueError):
+                linux739.check_mode(meta, base)
+
+    def test_web_needs_separate_profile_stage_and_duration(self):
+        base = json.loads((SRC/'inputs.json').read_bytes())['linux739']
+        meta = stage_meta('station')
+        for seconds in wcn739.WEB_SECONDS:
+            info = meta['hardware'] | dict(wcn_web=True, seconds=seconds, wcn_target_check=True)
+            current = meta | dict(hardware=info)
+            linux739.check_mode(current, base)
+            sender = receiver.Sender(current, b'x', 1, host_mode='wcn-station')
+            self.assertTrue(sender.pending(sender.ready))
+            self.assertFalse(sender.pending(sender.ready.replace(b'WCN_WEB ready=1\n', b'')))
+            for invalid in (dict(wcn_web=False), dict(wcn_target_check=False), dict(wcn739='host-driver'),
+                            dict(seconds=1200), dict(seconds=True), dict(wifi=True), dict(usb_network=True)):
+                with self.assertRaises(ValueError):
+                    linux739.check_mode(current | dict(hardware=info | invalid), base)
+        ordinary = receiver.Sender(meta, b'x', 1, host_mode='wcn-station')
+        self.assertFalse(ordinary.pending(ordinary.ready+b'WCN_WEB ready=1\n'))
+        with self.assertRaises(ValueError):
+            wcn739.stage(meta['hardware'] | dict(seconds=1800))
+        for stage in wcn739.STAGES:
+            selected = hardware.paths(False, modem_check=stage, desktop=True, wcd_common=True)
+            self.assertNotIn('xl/lib/libcurl.so.4', selected)
+            if stage != 'station':
+                with self.assertRaises(ValueError):
+                    hardware.paths(False, modem_check=stage, web=True, desktop=True)
+        selected = hardware.paths(False, modem_check='station', web=True, desktop=True, wcd_common=True)
+        self.assertTrue({'xl/lib/libcurl.so.4', 'xl/lib/libssl.so.3', 'xl/lib/ca-certificates.crt'} <= set(selected))
+        self.assertTrue({'bin/wpa_supplicant', 'bin/netbox', 'bin/web-read'}.isdisjoint(selected))
+
+    def test_minimum_payload(self):
+        for stage in wcn739.STAGES:
+            info = stage_meta(stage)['hardware']
+            mode = board.mode_for(linux739.RELEASE, info, ams=True, panel_state=True, haptics=True)
+            selected = hardware.paths(False, modem_check=stage, desktop=True, wcd_common=True)
+            self.assertIn(board.IPA, selected)
+            self.assertIn('modem', board.expected_groups(mode))
+            self.assertEqual(mode.baseband, stage != 'preflight')
+            self.assertEqual('bin/rmtfs' in selected, stage != 'preflight')
+            for name in board.BASEBAND:
+                self.assertEqual(name in selected, mode.baseband)
+            self.assertEqual(board.WLANMDSP in selected, stage in wcn739.FIRMWARE)
+            groups = board.expected_groups(mode)
+            if stage in wcn739.DRIVERS:
+                self.assertTrue(set(board.WIRELESS_FIRMWARE).issubset(selected))
+                self.assertEqual(groups['wifi'], wcn739.WLAN)
+                self.assertEqual(groups['wifi'][-2:], ('pwrseq-qcom-wcn', 'ath10k_snoc'))
+            else:
+                self.assertFalse(set(board.WIRELESS_FIRMWARE).intersection(selected))
+                self.assertNotIn('wifi', groups)
+            self.assertNotIn('bin/wpa_supplicant', selected)
+
+    def test_local_consent(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            exe = Path(tmp)/'keys'
+            subprocess.run([toolchain.rustc(), '--edition=2024', '-Dwarnings', '--test',
+                            SRC/'wcn739/lib.rs', '-o', exe], check=True)
+            subprocess.run([exe], check=True, capture_output=True)
+
+    def test_authorized_modem_only(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            exe = Path(tmp)/'service'
+            cc = ['cc', '-std=c11', '-Wall', '-Wextra', '-Werror', '-DFAJITA_LINUX_739=1',
+                  '-DWITH_RETAIL_UI=1', '-DWITH_MCOMPOSITOR=1', '-DWCN739_MODEM=1', '-DUI_SECONDS=300']
+            subprocess.run([*cc, SRC/'tests/host_power.c', '-o', exe], check=True)
+            for case in ('normal', 'hot', 'offline', 'crash', 'lost', 'wlan', 'contact', 'driver'):
+                subprocess.run([exe, case], check=True)
+            subprocess.run([*cc, SRC/'tests/modem.c', '-o', exe], check=True)
+            for case in ('allow', 'absent', 'untrusted', 'link', 'late', 'busy'):
+                subprocess.run([exe], env=dict(os.environ, HOST_TEST=case), check=True)
+            startup = subprocess.check_output([exe], text=True)
+        self.assertEqual(startup.count('MODEM start_errno='), 1)
+        self.assertNotIn('wlfw', startup)
+        self.assertNotIn('group=wifi', startup)
+
+    def test_local_power_gate(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            exe = Path(tmp)/'gate'
+            for stage in (*wcn739.FIRMWARE, 'web'):
+                flags = (['-DWCN739_DIRECT=1', '-DWCN739_DRIVER=1'] if stage in wcn739.DIRECT
+                         else ['-DWCN739_'+stage.upper()+'=1'])
+                if stage == 'web':
+                    flags = ['-DWCN739_DIRECT=1', '-DWCN739_DRIVER=1', '-DWCN739_STATION=1', '-DWCN739_WEB=1']
+                duration = 1800 if stage == 'web' else 300
+                subprocess.run(['cc', '-std=c11', '-Wall', '-Wextra', '-Werror', '-DFAJITA_LINUX_739=1',
+                                '-DWITH_RETAIL_UI=1', '-DWITH_MCOMPOSITOR=1', f'-DUI_SECONDS={duration}',
+                                *flags, SRC/'tests/host_power.c', '-o', exe], check=True)
+                for case in ('normal', 'hot', 'offline', 'crash', 'lost', 'wlan', 'contact', 'driver'):
+                    subprocess.run([exe, case], check=True)
+
+    def test_listener_needs_real_time_binding_and_two_bus_checks(self):
+        import verify
+        rows = []
+        data = bytearray(b'header\n')
+
+        def add(ms, line):
+            data.extend((line+'\n').encode())
+            rows.append(dict(size=len(data), ms=ms, sha256=hardware.sha(data)))
+
+        add(25000, 'HARDWARE session=300 wifi=0\nPACK ready\nWCN739 stage=driver\nPACK result=0\n'
+                   'RADIO_LOG ready=1\nMODEM deferred=1\nCONTROLS ready=1\nPANEL controls=ready\n'
+                   'OWNER Compositor pid=30\nWM observer=1 composite=0.4\nOWNER Swipe pid=30\n'
+                   'EXIT music-check=0\nDSP running=1 card=1 control=1 pd=1 tftp=1\n'
+                   'GPU device=630 backend=turnip compare=exact\nAUDIO pcm=2 rate=48000 frames=8192 drained=1\n'
+                   'WCN739 settings=1\nGLES swaps=10 errors=0')
+        add(45000, 'MODEM confirm=volume-keys')
+        add(49800, 'MODEM confirmed=volume-keys\nWLAN permit=1\nMODEM requested=manual')
+        add(50500, 'DRIVER group=modem count=2 errno=0\nMODEM calibration_ram=1 driver=1\n'
+                   'DRIVER group=ipa count=1 errno=0\nMODEM services=1 recovery=disabled')
+        add(51700, 'MODEM start_errno=0\nMODEM started=1')
+        add(56700, 'RADIO_WINDOW ms=4000 samples=41 max_gap_ms=100\nMODEM ready=1 ipa=1 wlfw=1')
+        for i in range(1, 8):
+            add(56900+i*400, f'WLAN inserting={i}')
+            add(57200+i*400, f'WLAN inserted={i}')
+        add(64700, 'DRIVER group=wifi count=7 errno=0\nMODEM running=1 rmtfs=1 interface=1')
+        for i in range(26):
+            add(65000+i*10000, f'WLAN monitor down=1 ms={i*10000}')
+            if i == 6:
+                add(125100, 'WCN_DAEMON eligible=1\nWCN_DAEMON started=1')
+                add(128200, 'EXIT wcn-owner=0\nWCN_DAEMON owner=1')
+            if i == 9:
+                add(158300, 'EXIT wcn-owner=0\nWCN_DAEMON owner=2')
+        add(320000, 'VIEWER_EXIT=finished')
+        text = data.decode()
+        self.assertEqual(hardware.check_driver_start(text, scan=False, wcn=True), 250000)
+        hardware.check_wlancond_owner(text)
+        direct = text.replace('stage=driver', 'stage=host-driver').replace(
+            'MODEM confirm=volume-keys\nMODEM confirmed=volume-keys', 'MODEM awaiting=host').replace(
+            'MODEM requested=manual', 'MODEM requested=host')
+        self.assertEqual(hardware.check_driver_start(direct, scan=False, wcn=True, direct=True), 250000)
+        for bad in (text, direct.replace('MODEM awaiting=host', 'MODEM confirmed=volume-keys'),
+                    direct.replace('WLAN permit=1', 'WLAN permit=0'), direct.replace('WLAN inserted=7', '')):
+            with self.assertRaises(ValueError):
+                hardware.check_driver_start(bad, scan=False, wcn=True, direct=True)
+        with self.assertRaises(ValueError):
+            hardware.check_driver_start(direct, scan=False, wcn=True)
+        for event in ('MODEM confirmed=volume-keys', 'WLAN inserted=4', 'WLAN monitor down=1 ms=120000',
+                      'MODEM services=1 recovery=disabled', 'WCN739 settings=1', 'WLAN permit=1'):
+            with self.assertRaises(ValueError, msg=event):
+                hardware.check_driver_start(text.replace(event, ''), scan=False, wcn=True)
+        for error in ('EXIT wlancond=0', 'EXIT wcn-owner=1', 'WCN_DAEMON owner=1', 'WCN_DAEMON failed=1'):
+            with self.assertRaises(ValueError, msg=error):
+                hardware.check_wlancond_owner(text+error+'\n')
+        for event in ('WCN_DAEMON owner=2', 'EXIT wcn-owner=0', 'WLAN monitor down=1 ms=60000'):
+            with self.assertRaises(ValueError, msg=event):
+                hardware.check_wlancond_owner(text.replace(event, ''))
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            (out/'report.txt').write_bytes(data)
+
+            def check(receipts):
+                (out/'timeline.jsonl').write_text(''.join(json.dumps(row)+'\n' for row in receipts))
+                return verify.check_timeline(out, stage_meta('driver')['hardware'])
+
+            self.assertEqual(len(check(rows)), len(rows))
+            for drop in (45000, 51700, 128200):
+                with self.assertRaises(ValueError, msg=drop):
+                    check([row for row in rows if row['ms'] != drop])
+            with self.assertRaises(ValueError):
+                check([row for row in rows if row['ms'] not in (158300, 165000)])

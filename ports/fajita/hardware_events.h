@@ -35,6 +35,20 @@ static inline const char *event_byte(struct event_reader *input, unsigned char c
         if (!strcmp(input->line, usb_events[i]))
             return input->line;
 #endif
+#ifdef WCN739_STATION
+    static const char *const links[] = {"WCN_LINK state=lease ms=", "WCN_LINK state=carrier ms=",
+                                         "WCN_LINK state=up ms=", "WCN_LINK state=idle ms=", NULL};
+    for (int i = 0; links[i]; ++i) {
+        size_t len = strlen(links[i]);
+        if (n > len && n <= len + 7 && !strncmp(input->line, links[i], len) &&
+            strspn(input->line + len, "0123456789") == n - len)
+            return input->line;
+    }
+#endif
+#ifdef WCN739_DRIVER
+    if (!strcmp(input->line, "WCN_DAEMON eligible=1") || !strcmp(input->line, "WCN_DAEMON failed=1"))
+        return input->line;
+#endif
 #ifdef WITH_WLAN_TRIAL
     if (!strcmp(input->line, "WLAN armed=button"))
         return input->line;
@@ -99,7 +113,7 @@ static inline const char *event_byte(struct event_reader *input, unsigned char c
 #endif
 #ifdef WITH_WIFI
         "MODEM ", "WIFI ",
-#elif defined(WITH_MODEM_PREFLIGHT) || defined(WITH_RADIO_TEST)
+#elif defined(WCN739_PREFLIGHT) || defined(WITH_MODEM_PREFLIGHT) || defined(WITH_RADIO_TEST)
         "MODEM ",
 #endif
         NULL

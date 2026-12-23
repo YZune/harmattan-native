@@ -35,7 +35,28 @@ static int set_brightness(const char *level) {
 struct recovery {
     int fd, stage, pressed, dropped, requests;
     long cooldown, followup;
+#ifdef WITH_MCOMPOSITOR
+    const char *deferred;
+    long deadline;
+#endif
 };
+
+#ifdef WITH_MCOMPOSITOR
+/* Between a redirect and the first overlay paint the root is unsafe to
+ * present. Keep the forced copy for another frame without writing the
+ * backlight twice. A skipped frame cannot complete the DCS observation. */
+static int recovery_frame(struct recovery *r, const char *phase, int submitted, long now) {
+    if (r->deferred && now >= r->deadline)
+        return 0;
+    if (submitted)
+        r->deferred = NULL;
+    else if (!r->deferred) {
+        r->deferred = phase;
+        r->deadline = now + 500;
+    }
+    return 1;
+}
+#endif
 
 /* The original desktop reserves both keys for qmkeyd2. Only the
  * standalone panel diagnostic can request manual display recovery. */
@@ -108,6 +129,10 @@ static int volume_request(struct recovery *r, int accept) {
  * lack of touch as a reason to power-cycle a working display. */
 static const char *refresh_display(struct recovery *r, int display, long now, long first,
                                    int idle, long left) {
+#ifdef WITH_MCOMPOSITOR
+    if (r->deferred)
+        return r->deferred;
+#endif
     long age = now - first;
     const char *phase, *level;
 #ifndef WITH_RETAIL_UI

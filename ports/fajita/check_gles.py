@@ -136,6 +136,9 @@ def replay_cases(through='full'):
             covered.update(members)
             cases.append(name)
     for name in REPLAY_739:
+        # The isolated ICD2 service is absent from the graphics candidates.
+        if name in probe_groups.OFFLINE_ICD:
+            continue
         if name not in covered and name not in probe_groups.GROUPS:
             cases.extend([name] * (4 if name == 'desktop' else 1))
     return tuple(cases)

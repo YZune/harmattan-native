@@ -238,10 +238,53 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
                     *libraries('lib/libQtSensors.so.1', 'lib/libcontextsubscriber.so.0',
                                'lib/libQtDBus.so.4', 'lib/libQtCore.so.4', 'lib/libstdc++.so.6',
                                'lib/libgcc_s.so.1', 'lib/libc.so.6'))
-        feedback_flags = [x for x in flags if x == '-DWITH_FEEDBACK=1']
+        bus_flags = [x for x in flags if x in ('-DWITH_FEEDBACK=1', '-DPROBE_CONNECTIVITY=1',
+                                               '-DPROBE_WLANCOND=1', '-DWCN739_DRIVER=1', '-DWCN739_STATION=1')]
+        if '-DWCN739_STATION=1' in bus_flags:
+            import wcn_station
+            config = [rustc(), '--edition=2024', '-Dwarnings', '-Cpanic=abort', '-Copt-level=s',
+                      '-Clto=fat', '-Ccodegen-units=1', '--remap-path-prefix='+str(SRC)+'=ports/fajita']
+            if '-DWCN739_WEB=1' in flags:
+                obj = qt_object(touch_sysroot, 'wcn-qt', '-fno-pie', '-fno-use-cxa-atexit')
+                compile_one('bin/wcn-qt', *arm32, obj,
+                            *libraries('lib/libQtNetwork.so.4', 'lib/libQtCore.so.4', 'lib/libstdc++.so.6',
+                                       'lib/libgcc_s.so.1', 'lib/libpthread.so.0', 'lib/libc.so.6'))
+                web = scratch/'libwcn_web.a'
+                subprocess.run([*config, '--target', RUST_TARGET, '--crate-type=staticlib',
+                                SRC/'wcn739/web.rs', '-o', web], check=True)
+                compile_one('bin/wcn-web', *arm64, '-Wl,-no-pie,--allow-shlib-undefined,--gc-sections,-s',
+                            '-Wl,--dynamic-linker=/lib/ld-musl-aarch64.so.1', start, init, SRC/'wcn-web.c', web,
+                            *libraries('xl/lib/libcurl.so.4', 'lib/ld-musl-aarch64.so.1'), builtins, fini)
+            lease = scratch/'wcn-lease'
+            subprocess.run([*config, '--target', RUST_TARGET, '-Cstrip=symbols', '-Clinker=rust-lld',
+                            SRC/'wcn739/lease.rs', '-o', lease], check=True)
+            tree.file(wcn_station.HOOK, lease.read_bytes(), 0o755)
+            client = scratch/'libwcn_client.a'
+            subprocess.run([*config, '--target', EGL_TARGET, '--crate-type=staticlib', '-Ctarget-cpu=cortex-a8',
+                            *(['--cfg', 'web'] if '-DWCN739_WEB=1' in flags else []),
+                            SRC/'wcn739/connect.rs', '-o', client], check=True)
+            compile_one(wcn_station.CLIENT, *arm32, '-Wl,--gc-sections,-s', client,
+                        *libraries('lib/libconic.so.0', 'lib/libconnsettings.so.0', 'lib/libnl.so.1', 'lib/libdbus-1.so.3',
+                                   'lib/libdbus-glib-1.so.2', 'lib/libglib-2.0.so.0', 'lib/libgobject-2.0.so.0',
+                                   'lib/libgcc_s.so.1', 'lib/libc.so.6'))
+        if '-DPROBE_CONNECTIVITY=1' in bus_flags:
+            import connectivity
+            board = scratch/'connectivity-board'
+            subprocess.run([rustc(), '--edition=2024', '--target', RUST_TARGET, '-Dwarnings',
+                            '-Cpanic=abort', '-Copt-level=s', '-Clto=fat', '-Ccodegen-units=1',
+                            '-Cstrip=symbols', '-Clinker=rust-lld', '--remap-path-prefix='+str(SRC)+'=ports/fajita',
+                            *(['--cfg', 'nl80211'] if '-DPROBE_WLANCOND=1' in bus_flags else []),
+                            SRC/'connectivity.rs', '-o', board], check=True)
+            tree.file(connectivity.BOARD, board.read_bytes(), 0o755)
+            if '-DPROBE_WLANCOND=1' in bus_flags:
+                compile_one('bin/wlancond-check', *arm64, '-Wl,-no-pie,--allow-shlib-undefined',
+                            '-Wl,--dynamic-linker=/lib/ld-musl-aarch64.so.1', start, init,
+                            SRC/'wlancond-check.c', *libraries('lib/ld-musl-aarch64.so.1'), builtins, fini)
         obj = qt_object(touch_sysroot, 'bus-check', '-fno-pie', '-fno-use-cxa-atexit',
-                        '-isystem', inc/'dbus-1.0', *feedback_flags)
+                        '-isystem', inc/'dbus-1.0', *bus_flags)
         compile_one('bin/bus-check', *arm32, obj,
+                    *(libraries('lib/libnl.so.1', 'lib/libcontextsubscriber.so.0')
+                      if '-DPROBE_CONNECTIVITY=1' in bus_flags else []),
                     *libraries('lib/libdbus-1.so.3', 'lib/libQtDBus.so.4', 'lib/libQtCore.so.4',
                                'lib/libstdc++.so.6', 'lib/libgcc_s.so.1', 'lib/libc.so.6'))
         if '-DDESKTOP_CHECK=1' in flags:
@@ -349,6 +392,10 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
             tools.insert(0, ('load-pack', ['xl/lib/libz.so.1']))
         for source, libs in tools:
             opts = []
+            if source == 'hardware' and any(key in flags for key in ('-DWCN739_SERVICES=1', '-DWCN739_DRIVER=1')):
+                consent = rust_library(scratch, 'wcn739')
+            else:
+                consent = None
             if source == 'load-pack' and '-DWITH_RETAIL_UI=1' in flags:
                 from retail_ui import DESKTOP_FILES
                 from startup_audio import DECODER
@@ -357,7 +404,7 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
                 opts.append('-DRETAIL_FILES='+','.join(f'"/{name}"' for name in paths))
             compile_one('bin/'+source, *arm64, *flags, *opts, '-Wl,-no-pie,--allow-shlib-undefined',
                         '-Wl,--dynamic-linker=/lib/ld-musl-aarch64.so.1', start, init, SRC/(source+'.c'),
-                        *libraries(*libs, 'lib/ld-musl-aarch64.so.1'), builtins, fini)
+                        *([consent] if consent else []), *libraries(*libs, 'lib/ld-musl-aarch64.so.1'), builtins, fini)
     # The base bridge also tracks single contacts. Link one no_std archive
     # for input and the hardware queue so they share one panic handler.
     bridge = rust_library(scratch, 'scanout')
@@ -493,6 +540,9 @@ def check_elf(tree):
             todo.extend(('usr/bin/share-ui', 'lib/libshare-widgets.so.0'))
         if name.startswith('usr/lib/transfer-ui/'):
             todo.append('usr/bin/transfer-ui')
+        # ICD2 provides symbols to its dlopen() network and policy plugins.
+        if name.startswith('usr/lib/icd2/'):
+            todo.append('usr/sbin/icd2')
         if name.startswith('usr/lib/ngf/'):
             todo.append('usr/bin/ngfd')
         if name.startswith('usr/lib/meegofeedbackd/'):

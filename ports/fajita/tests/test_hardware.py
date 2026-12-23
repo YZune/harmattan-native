@@ -697,6 +697,9 @@ class Hardware(unittest.TestCase):
         self.run_native('events', '-DWITH_MODEM_PREFLIGHT=1')
         self.run_native('events', '-DWITH_MODEM_POWER=1')
         self.run_native('events', '-DWITH_WIFI_SCAN=1')
+        self.run_native('events', '-DWCN739_STATION=1', '-DWCN739_DIRECT=1', '-DWCN739_DRIVER=1',
+                        '-DFAJITA_LINUX_739=1', '-DWITH_RETAIL_UI=1', '-DWITH_MCOMPOSITOR=1',
+                        '-DWCN739_WEB=1', '-DUI_SECONDS=1800')
 
     def test_preflight_waits_for_audio_and_stops_on_a_stale_service(self):
         output = self.run_native('preflight', capture=True)

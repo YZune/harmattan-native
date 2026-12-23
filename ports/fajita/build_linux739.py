@@ -19,6 +19,7 @@ import ams641rw
 import board
 import build_panel
 import linux739
+import wcn739
 import tfa739
 from image import file_sha, require, sha
 
@@ -286,8 +287,8 @@ def check_remote_firmware(dtb):
         raise ValueError('remoteproc firmware check failed: '+str(error)) from error
 
 
-def bundle(work, out):
-    """Only the pinned offline modules can leave Kbuild. Check real dependencies in load order."""
+def bundle(work, out, *, wcn=False):
+    """Only the selected lock's modules can leave Kbuild. Check dependencies in load order."""
     obj = work/'obj'
     boot = obj/'arch/arm64/boot'
     config = (obj/'.config').read_bytes()
@@ -306,6 +307,8 @@ def bundle(work, out):
             board.extract_config(raw) == config,
             'wrong kernel or configuration')
     info = {'desktop': True, 'mcompositor': True, 'wifi': False}
+    if wcn:
+        info['wcn739'] = 'preflight'
     mode = board.mode_for(linux739.RELEASE, info, ams=True,
                           panel_state=True, haptics=True, kernel_power=True)
     config_values = board.parse_config(config)
@@ -317,6 +320,9 @@ def bundle(work, out):
         for path in root.rglob('*.ko'):
             mod.setdefault(path.name, []).append(path)
     groups = board.expected_groups(mode)
+    if wcn:
+        # Validate the whole bundle, including modules not sent in preflight.
+        groups['wifi'] = wcn739.WLAN
     plan = board.load_plan(mode, groups)
     board_modules = board.FAJITA_MODULES
     out.mkdir(mode=0o700)
@@ -391,6 +397,12 @@ def build(args):
     build_panel.host_headers(headers, elf)
     sources(args.inputs, linux, pins, env)
     drivers(work/'modules', linux, lock, board_sources)
+    wcn = getattr(args, 'wcn_739', False)
+    if wcn:
+        pins = wcn739.pins(pins)
+        config = wcn739.seed(config)
+        with (linux/DTS).open('a') as stream:
+            stream.write(wcn739.OVERLAY)
     obj.mkdir()
     (obj/'.config').write_bytes(config)
     command = [make, '-C', linux, f'O={obj}', f'-j{args.jobs}', 'ARCH=arm64', 'LLVM=1',
@@ -408,7 +420,7 @@ def build(args):
         require(file_sha(obj/'.config') == pins['config'], 'unexpected 7.3.9 kernel configuration')
         run('Image.gz', 'modules', 'qcom/sdm845-oneplus-fajita.dtb')
         run('M='+str(work/'modules'), 'modules')
-    actual = bundle(work, work/'bundle')
+    actual = bundle(work, work/'bundle', wcn=wcn)
     for key, value in actual.items():
         require(pins[key] == value, '7.3.9 input lock mismatch for '+key)
     print('Verified', linux739.RELEASE, actual['vmlinuz'], len(actual['modules']), 'modules')
@@ -422,6 +434,7 @@ def main():
     parser.add_argument('--make', type=Path, required=True, help='GNU Make 4.4.1')
     parser.add_argument('--openssl', type=Path, default=Path('/opt/homebrew/opt/openssl@3'))
     parser.add_argument('--out', type=Path, required=True, help='new, private build directory')
+    parser.add_argument('--wcn-739', action='store_true', help='build only the separate WCN RAM bundle')
     parser.add_argument('--jobs', type=int, default=16)
     build(parser.parse_args())
 

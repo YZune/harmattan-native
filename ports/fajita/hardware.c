@@ -107,6 +107,9 @@ static void stop_client(pid_t pid) {
 #if defined(WITH_WIFI) || defined(WITH_RADIO_TEST)
 #include "calibration.h"
 #endif
+#ifdef WCN739_PREFLIGHT
+#define WITH_MODEM_PREFLIGHT 1
+#endif
 #if defined(WITH_WIFI) || defined(WITH_MODEM_PREFLIGHT) || defined(WITH_RADIO_TEST)
 #include <net/if.h>
 #include <sys/sysmacros.h>
@@ -190,6 +193,9 @@ static void driver_status(void) {
         modem += strstr(p, "4080000.remoteproc") != NULL;
         crashes += strstr(p, "crash detected") != NULL;
         fails += strstr(p, "failed to load") != NULL;
+#if defined(PROBE_WLANCOND) || defined(WCN739_DRIVER)
+        fails += strstr(p, "loaded regulatory.db is malformed") != NULL;
+#endif
         reset += strstr(p, "failed to acquire pdc reset") != NULL;
         auth += strstr(p, "authentication failed") != NULL;
         timeout += strstr(p, "4080000.remoteproc") && strstr(p, "timed out");

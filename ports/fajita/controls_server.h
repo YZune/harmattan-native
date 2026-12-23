@@ -62,7 +62,7 @@ static void control_command(const struct request *request) {
             end_usb_network(DISCONNECTED);
         break;
 #endif
-#ifdef WITH_WLAN_TRIAL
+#if defined(WITH_WLAN_TRIAL) && !defined(WCN739_WLAN)
 #ifdef WITH_WIFI_SCAN
     case TEST_WIFI_SCAN:
 #elif defined(WITH_WIFI_JOIN)
@@ -72,7 +72,7 @@ static void control_command(const struct request *request) {
 #endif
         arm_driver(now_ms());
         break;
-#elif defined(WITH_MODEM_POWER) && !defined(WITH_HOST_POWER)
+#elif defined(WITH_MODEM_POWER) && !defined(WITH_HOST_POWER) && !defined(WCN739_SERVICES)
     case TEST_MODEM:
         if (state.link == RADIO_OFF && radio_request(&radio_state, now_ms(), state.seconds_left)) {
             dprintf(1, "MODEM requested=button\n");

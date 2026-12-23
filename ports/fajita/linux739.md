@@ -8,7 +8,7 @@ The 7.3.9 build covers the paired PR1.3 desktop, named RAM replays, Power and US
 
 The [completed RAM L4 checks](gles.md#full-ram-run-on-22-december-2026) cover the offline replays and the separate Power rehearsal. Storage surveys, rescue copies, maintenance operations and the resident upgrade each require their own device checks.
 
-The build selects the verified 7.3.9 bundle in order from `--linux-739 DIR`, `HARMATTAN_LINUX_739` and `PACKAGES/linux-739`. The manifest records only the source category (`argument`, `environment` or `packages`) and no private path. A missing or incomplete bundle stops the build early with an actionable error. There is no fallback to another kernel. Historical 6.16.7 images, manifests and package locks keep their original identity for read-only verification and are not 7.3.9 build inputs. Unmarked historical manifests remain 6.16.7, and explicitly marked manifests keep their recorded kernel identity. 7.3.9 forbids wireless, modem, USB-network, embedded, hot-kernel, live-session, alternate panel, clock-adapter and other unapproved diagnostics. It also rejects mixed legacy flags and `--hot-time`. The old auxiliary build and hosted trial tools are retired.
+The build selects the verified 7.3.9 bundle in order from `--linux-739 DIR`, `HARMATTAN_LINUX_739` and `PACKAGES/linux-739`. The manifest records only the source category (`argument`, `environment` or `packages`) and no private path. A missing or incomplete bundle stops the build early with an actionable error. There is no fallback to another kernel. Historical 6.16.7 images, manifests and package locks keep their original identity for read-only verification and are not 7.3.9 build inputs. Unmarked historical manifests remain 6.16.7, and explicitly marked manifests keep their recorded kernel identity. The normal 7.3.9 bundle forbids wireless, modem, USB-network, embedded, hot-kernel, live-session, alternate panel, clock-adapter and other unapproved diagnostics. It also rejects mixed legacy flags and `--hot-time`. The old auxiliary build and hosted trial tools are retired.
 
 ## Reproduce offline
 
@@ -45,6 +45,12 @@ python3.12 -B "$P/verify.py" "$D/motion739" --rootfs "$D/retail/retail-rootfs.ex
 The [builder](build_linux739.py) keeps ARM32 compatibility, 4 KiB pages, the AMS641RW panel path, touch limits, firmware names and the adapted haptics driver. USB starts in peripheral mode. The audio module list loads SoundWire and the shared WCD driver before the WCD934x codec. The original applications, compositor and Nokia Swipe stay unchanged.
 
 The RAM configuration enables `TASK_DELAY_ACCT` to retain `SCHED_INFO` without KVM. The builder checks the resulting configuration. This lets `--threads` read per-thread runtime, run queue delay and timeslice counts from `schedstat`.
+
+## Separate 7.3.9 radio bundle
+
+The [radio lock](wcn739.py) inherits the original board sources, release and 54 module hashes. It pins the changed configuration, kernel, two DTBs, archive and ten additional modules independently. The device tree enables MSS, IPA and Wi-Fi and names the existing OnePlus firmware. Bluetooth stays disabled. The board checks also require the OnePlus board variant, the SNOC quirk and the WCN3990 power sequencer and XO regulator.
+
+Use the kernel command above with `--wcn-739` and a fresh output directory. For the [paired RAM stages](hardware.md#paired-739-radio-stages), pass its `bundle` directory explicitly to `build.py --linux-739`. Never replace the normal bundle. The two bundles reject each other's kernel, configuration and panel DTB. The separate build reproduced the locked kernel and all 64 modules, including the five external board modules. The earlier desktop L4 result applies to the normal bundle only.
 
 ## Storage survey and rescue entry
 

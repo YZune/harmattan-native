@@ -7,6 +7,7 @@ import desktop
 import device_mode
 import launcher
 import linux739
+import wcn739
 import probe_groups
 import sensors
 import startup_audio
@@ -20,7 +21,7 @@ from image import require, sha
 
 CHECK_SECONDS = 150
 PROBES = ('wallpaper', 'phone', 'history', 'search', 'feeds', 'office', 'video', 'accounts', 'mail', 'sync', 'share', 'transfer', 'appgl', 'maps', 'drive', 'maps_clean', 'drive_clean', 'keyboard', 'feedback', 'launch', 'lock', 'clock', 'density', 'raster')
-PROBES += tuple(probe_groups.GROUPS)
+PROBES += tuple(probe_groups.GROUPS) + probe_groups.OFFLINE_ICD
 # The same selectors drive the image builder and the paired 7.3.9 launcher.
 # Settings is the original UI check without an additional manifest selector.
 REPLAY_739 = {
@@ -201,6 +202,11 @@ def mode(meta):
             and not ('motion_check' in meta and 'performance' in meta)
             and all(meta.get(key) is True for key in ('page_flip', 'card_cache', 'card_filter', 'card_worker')),
             'the offline desktop requires the original compositor and scanout pipeline')
+    if wcn739.stage(info):
+        require(linux739.kernel_identity(meta) == (linux739.RELEASE, wcn739.KERNEL['vmlinuz'],
+                wcn739.KERNEL['panel_dtb']) and meta.get('mode') == 'panel', 'wrong WCN739 desktop')
+        fields.add('wcn739')
+        fields.update({'wcn_target_check', 'wcn_web'}.intersection(info))
     if installed:
         fields.update(('resident', 'rom'))
     elif info.get('startup_muted') is True:

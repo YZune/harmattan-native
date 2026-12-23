@@ -12,7 +12,7 @@ static pid_t battery_hal, battery_addon, power_provider;
 #include "panel_input.h"
 #ifdef WITH_MCOMPOSITOR
 #include "compositor_session.h"
-#if (defined(UI_CHECK) && !defined(POWER_CHECK)) || defined(WITH_THREADS)
+#if (defined(UI_CHECK) && !defined(POWER_CHECK)) || defined(WITH_THREADS) || defined(WCN739_WEB)
 #include "launch_process.h"
 #else
 #define LAUNCHER "/usr/bin/applauncherd.bin"
@@ -75,6 +75,9 @@ static void pass_card_socket(int end) {
 
 static pid_t screen_service, timed_pid, store, renderer;
 static pid_t system_bus_pid, session_bus_pid, config_pid, sensor_pid;
+#ifdef PROBE_CONNECTIVITY
+static pid_t icd_pid;
+#endif
 #if defined(PROBE_LOCK)
 #define SENSOR_WINDOW "--lock"
 #elif defined(PROBE_OFFICE) || defined(PROBE_FEEDS) || defined(PROBE_VIDEO) || defined(PROBE_ACCOUNTS) || defined(PROBE_MAIL) || defined(PROBE_SYNC) || defined(PROBE_SHARE) || defined(PROBE_TRANSFER) || defined(PROBE_APPGL) || defined(PROBE_MAPS) || defined(PROBE_DRIVE) || defined(PROBE_MAPS_CLEAN) || defined(PROBE_DRIVE_CLEAN) || defined(PROBE_HISTORY) || defined(PROBE_PHONE) || defined(PROBE_DENSITY) || defined(MOTION_CHECK) || defined(POWER_CHECK)
@@ -119,6 +122,32 @@ static const char *time_adapter = "/usr/lib/libfajita-time-device.so";
 #include "power_menu.h"
 static int menu_input = -1;
 #endif
+#ifdef WCN739_STATION
+#include <sys/prctl.h>
+/* Only the three pinned wireless processes need kernel networking privileges.
+ * Their API clients, MCE, the GUI and the bus still run without capabilities. */
+static void station_user(const char *exe) {
+    unsigned caps = 0;
+    if (!strcmp(exe, "/usr/sbin/wlancond") || !strcmp(exe, "/usr/bin/eapd.real"))
+        caps = (1u << 12) | (1u << 13); /* NET_ADMIN, NET_RAW */
+    if (!strcmp(exe, "/usr/sbin/icd2"))
+        caps = (1u << 10) | (1u << 12) | (1u << 13); /* also DHCP port 68 */
+    if (caps && prctl(PR_SET_KEEPCAPS, 1L, 0L, 0L, 0L))
+        _exit(119);
+    as_user();
+    if (!caps)
+        return;
+    struct { unsigned version; int pid; } header = {0x20080522u, 0};
+    struct { unsigned effective, permitted, inheritable; } data[2] = {{caps, caps, caps}, {0, 0, 0}};
+    if (syscall(SYS_capset, &header, data) || prctl(PR_SET_KEEPCAPS, 0L, 0L, 0L, 0L))
+        _exit(120);
+    for (int bit = 0; bit < 32; bit++)
+        if ((caps & (1u << bit)) && prctl(PR_CAP_AMBIENT, PR_CAP_AMBIENT_RAISE, (long)bit, 0L, 0L))
+            _exit(121);
+    if (prctl(PR_SET_NO_NEW_PRIVS, 1L, 0L, 0L, 0L))
+        _exit(122);
+}
+#endif
 static pid_t launch(const char *name, char *const args[]) {
     int f = open(name, O_WRONLY | O_CLOEXEC | O_TRUNC | O_CREAT, 0600);
     if (f < 0)
@@ -146,13 +175,22 @@ static pid_t launch(const char *name, char *const args[]) {
         /* Filesystem Unix sockets still reach clients. No external interfaces. */
         if (!strcmp(args[0], "/usr/bin/Xorg") && unshare(CLONE_NEWNET))
             _exit(124);
+#ifdef PROBE_CONNECTIVITY
+        if (!strcmp(args[0], "/usr/sbin/icd2") && unshare(CLONE_NEWNET))
+            _exit(124);
+#endif
 #endif
 #ifdef WITH_RESIDENT
         if (!strcmp(args[0], POWER_PROGRAM) && dup2(menu_input, 0) < 0)
             _exit(125);
 #endif
-        if (strcmp(args[0], "/bin/xbridge"))
+        if (strcmp(args[0], "/bin/xbridge")) {
+#ifdef WCN739_STATION
+            station_user(args[0]);
+#else
             as_user();
+#endif
+        }
 #ifdef WITH_MCOMPOSITOR
         bind_gles(args[0]);
 #ifdef HOT_TIME
@@ -367,6 +405,9 @@ static void report_history_clients(void) {
 #include "sysuid.h"
 #include "xsession.h"
 #include "search_peer.h"
+#if defined(PROBE_CONNECTIVITY) || defined(WCN739_DRIVER)
+#include "connectivity.h"
+#endif
 #ifdef WITH_FEEDBACK
 #include "feedback.h"
 #endif
@@ -829,6 +870,13 @@ static void start_view(void) {
     start_feedback();
 #endif
     unsetenv("QT_IM_MODULE");
+#ifdef PROBE_CONNECTIVITY
+    if (!start_connectivity()) {
+        say("ICD startup failed\n");
+        exited = 1;
+        return;
+    }
+#endif
     start_session_jobs();
 #endif
 #ifdef WITH_MCOMPOSITOR
@@ -888,6 +936,9 @@ static void start_view(void) {
         sensor_output = fopen(SENSOR_LOG, "re");
     process_report(store, "TrackerStore", "libtracker-data.so");
     run("PR1.3 bus owners", (char *[]){"/bin/bus-check", NULL}, "BUSES distinct=1");
+#ifdef PROBE_CONNECTIVITY
+    run("PR1.3 ICD before", (char *[]){"/bin/bus-check", "before", NULL}, "ICD before active=0");
+#endif
     for (int i = 0; i < 250 && smartsearch > 1 && !search_index_ready(); ++i)
         usleep(20000);
     report_session_jobs();
@@ -1017,6 +1068,9 @@ static void check_view(void) {
     }
     child_status(&config_pid, "gconf");
     child_status(&mapper, "mapper");
+#ifdef PROBE_CONNECTIVITY
+    child_status(&icd_pid, "icd2");
+#endif
     child_status(&heartbeat, "Heartbeat");
     child_status(&mce_pid, "mce");
     child_status(&timed_pid, "timed");
@@ -1523,6 +1577,9 @@ static void check_view(void) {
         }
 #elif defined(PROBE_LAUNCH) || defined(PROBE_LOCK)
         boosted("/usr/bin/calc", "Calculator", "libmeegotouchcore");
+#ifdef PROBE_CONNECTIVITY
+        inspect_connectivity();
+#endif
 #elif defined(POWER_CHECK)
         process_report(power_client, "PowerMenu", "libQtGui.so");
 #elif defined(MOTION_CHECK)
@@ -1591,7 +1648,7 @@ static void check_view(void) {
     }
 }
 #ifdef WITH_USB
-#if defined(UI_CHECK) && defined(WITH_MCOMPOSITOR)
+#if (defined(UI_CHECK) || defined(WCN739_WEB)) && defined(WITH_MCOMPOSITOR)
 #include "capture_stream.h"
 #ifdef UI_TRACE
 #include "replay_trace.h"
@@ -1626,12 +1683,19 @@ static void send_frame(void) {
     }
 }
 #endif
-#ifdef UI_CHECK
+#if defined(UI_CHECK) || defined(WCN739_WEB)
 #include "capture_limits.h"
+#ifdef WCN739_WEB
+static int host_fault(void);
+#endif
 static void send_preview(void) {
     static int screen;
     if (port < 0 || screen >= FRAME_COUNT_LIMIT)
         return;
+#ifdef WCN739_WEB
+    if (screen >= 4 || host_fault())
+        return;
+#endif
 #ifdef POWER_CHECK
     /* The bridge still captures each numbered frame at the scripted
      * time. Drain them in order after the two timed holds. */
@@ -1639,7 +1703,11 @@ static void send_preview(void) {
         return;
 #endif
     char path[40], header[80];
+#ifdef WCN739_WEB
+    snprintf(path, sizeof path, "/run/wcn-frames/screen%d", screen);
+#else
     snprintf(path, sizeof path, "/tmp/screen%d", screen);
+#endif
     int fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
     if (fd < 0)
         return;
@@ -1649,10 +1717,18 @@ static void send_preview(void) {
     if (n < 57)
         return;
     int len = snprintf(header, sizeof header, "\n---PNG %s %d %d---\n", RUN_ID, screen, n);
-#if defined(UI_CHECK) && defined(WITH_MCOMPOSITOR)
+#if (defined(UI_CHECK) || defined(WCN739_WEB)) && defined(WITH_MCOMPOSITOR)
     long deadline = ms() + 1700;
-    if (send_record(port, header, len, deadline) && send_record(port, data, n, deadline))
+    if (send_record(port, header, len, deadline) && send_record(port, data, n, deadline)) {
+#ifdef WCN739_WEB
+        say("WCN_WEB frame=%d bytes=%d\n", screen, n);
+#endif
         ++screen;
+    }
+#ifdef WCN739_WEB
+    else
+        say("WCN_DAEMON failed=1\n");
+#endif
 #else
     if (write(port, header, len) != len)
         return;

@@ -9,6 +9,100 @@
 
 static SessionState state = {-1, -1, -1, 0, 0};
 
+#ifdef PROBE_CONNECTIVITY
+#include <contextsubscriber/contextproperty.h>
+
+// Use the PR1.3 libnl ABI used by wlancond. Enumerate existing families
+// only. A directed GETFAMILY by name could request a module autoload.
+extern "C" {
+struct nl_handle *nl_handle_alloc(void);
+void nl_handle_destroy(struct nl_handle *);
+int genl_connect(struct nl_handle *);
+struct nl_cache *genl_ctrl_alloc_cache(struct nl_handle *);
+void nl_cache_free(struct nl_cache *);
+struct genl_family *genl_ctrl_search_by_name(struct nl_cache *, const char *);
+void genl_family_put(struct genl_family *);
+}
+
+static bool offline_kernel() {
+    nl_handle *handle = nl_handle_alloc();
+    if (!handle)
+        return false;
+    nl_cache *cache = genl_connect(handle) == 0 ? genl_ctrl_alloc_cache(handle) : NULL;
+    bool ok = false;
+    if (cache) {
+        genl_family *ctrl = genl_ctrl_search_by_name(cache, "nlctrl");
+        genl_family *wifi = genl_ctrl_search_by_name(cache, "nl80211");
+#ifdef PROBE_WLANCOND
+        ok = ctrl && wifi;
+#else
+        ok = ctrl && !wifi;
+#endif
+        printf("ICD_NETLINK nlctrl=%d nl80211=%d\n", !!ctrl, !!wifi);
+        if (wifi)
+            genl_family_put(wifi);
+        if (ctrl)
+            genl_family_put(ctrl);
+        nl_cache_free(cache);
+    }
+    nl_handle_destroy(handle);
+    return ok;
+}
+
+static int connectivity(QDBusConnection system, QDBusConnection session, const char *stage) {
+    if (strcmp(stage, "before") && strcmp(stage, "after"))
+        return 5;
+    QDBusConnectionInterface *bus = system.interface();
+    QDBusConnectionInterface *other = session.interface();
+    if (!bus || !other || !offline_kernel())
+        return 6;
+    const char *names[] = {"com.nokia.icd", "com.nokia.icd2", "com.nokia.icd2.context",
+                           "org.freedesktop.NetworkManager"};
+    QString target;
+    bool ok = true;
+    for (unsigned i = 0; i < sizeof names / sizeof names[0]; ++i) {
+        const char *name = names[i];
+        QDBusReply<QString> owner = bus->serviceOwner(QLatin1String(name));
+        QDBusReply<bool> shadow = other->isServiceRegistered(QLatin1String(name));
+        uint pid = 0;
+        if (owner.isValid() && owner.value().startsWith(QLatin1Char(':'))) {
+            QDBusReply<uint> uid = bus->serviceUid(owner.value());
+            if (uid.isValid() && uid.value() == 1000)
+                pid = bus->servicePid(owner.value()).value();
+            if (!strcmp(name, "com.nokia.icd2"))
+                target = owner.value();
+        }
+        printf("ICD_BUS %s pid=%u other=%d\n", name, pid, shadow.isValid() ? int(shadow.value()) : -1);
+        ok &= pid > 1 && shadow.isValid() && !shadow.value();
+    }
+    QDBusReply<bool> wlan = bus->isServiceRegistered(QLatin1String("com.nokia.wlancond"));
+    if (!ok || !wlan.isValid() || wlan.value())
+        return 7;
+    QDBusMessage query = QDBusMessage::createMethodCall(target, QLatin1String("/com/nokia/icd2"),
+        QLatin1String("com.nokia.icd2"), QLatin1String("state_req"));
+    QDBusMessage response = system.call(query, QDBus::Block, 1500);
+    QDBusReply<uint> reply = response;
+    if (!reply.isValid() || response.service() != target)
+        return 8;
+    if (reply.value() != 0)
+        return 9;
+    // Check the public property through the unmodified subscriber library.
+    // Do not log arbitrary property values such as access point names.
+    ContextProperty link("Internet.NetworkState");
+    link.subscribe();
+    for (int i = 0; i < 60 && !link.value().isValid(); ++i) {
+        QCoreApplication::processEvents();
+        usleep(20000);
+    }
+    if (link.value().toString() != QLatin1String("disconnected"))
+        return link.value().isValid() ? 10 : 11;
+    if (bus->serviceOwner(QLatin1String("com.nokia.icd2")).value() != target)
+        return 12;
+    printf("ICD %s active=%u wlancond=0 context=disconnected\n", stage, reply.value());
+    return 0;
+}
+#endif
+
 static bool owners(QDBusConnection connection, QDBusConnectionInterface *other,
                    const char *side, const char *const *names) {
     QDBusConnectionInterface *bus = connection.interface();
@@ -62,6 +156,57 @@ static bool owners(QDBusConnection connection, QDBusConnectionInterface *other,
 
 int main(int argc, char **argv) {
     QCoreApplication app(argc, argv);
+#ifdef WCN739_STATION
+    if (argc == 5 && getuid() == 1000 && QLatin1String("wcn-services") == QString::fromLatin1(argv[1])) {
+        QDBusConnection system = QDBusConnection::systemBus();
+        QDBusConnectionInterface *bus = system.interface();
+        if (!bus)
+            return 10;
+        const char *const names[] = {"com.nokia.wlancond", "com.nokia.eap", "com.nokia.icd2",
+                                     "com.nokia.icd", "org.freedesktop.NetworkManager"};
+        for (int i = 0; i < 5; ++i) {
+            bool ok = false;
+            uint child = QString::fromLatin1(argv[i < 2 ? i + 2 : 4]).toUInt(&ok);
+            QDBusReply<QString> owner = bus->serviceOwner(QLatin1String(names[i]));
+            if (!ok || child <= 1 || !owner.isValid() || !owner.value().startsWith(QLatin1Char(':')) ||
+                bus->serviceUid(owner.value()).value() != 1000 || bus->servicePid(owner.value()).value() != child ||
+                bus->serviceOwner(QLatin1String(names[i])).value() != owner.value())
+                return 11 + i;
+        }
+        QDBusMessage query = QDBusMessage::createMethodCall(QLatin1String("com.nokia.mce"),
+            QLatin1String("/com/nokia/mce/request"), QLatin1String("com.nokia.mce.request"),
+            QLatin1String("get_radio_states"));
+        query.setAutoStartService(false);
+        QDBusReply<uint> radios = system.call(query, QDBus::Block, 2000);
+        if (!radios.isValid())
+            return 16;
+        return radios.value() == 5 ? 0 : 17; // master and WLAN, no cellular data
+    }
+#endif
+#ifdef WCN739_DRIVER
+    // Query the bus itself. Do not activate the service or call its scan methods.
+    if (argc == 3 && getuid() == 1000 && QLatin1String("wcn-owner") == QString::fromLatin1(argv[1])) {
+        bool valid = false;
+        uint child = QString::fromLatin1(argv[2]).toUInt(&valid);
+        QDBusConnectionInterface *bus = QDBusConnection::systemBus().interface();
+        QDBusConnectionInterface *session = QDBusConnection::sessionBus().interface();
+        if (!valid || child <= 1 || !bus || !session)
+            return 1;
+        const QString name = QLatin1String("com.nokia.wlancond");
+        QDBusReply<QString> owner = bus->serviceOwner(name);
+        QDBusReply<bool> shadow = session->isServiceRegistered(name);
+        if (!owner.isValid() || !owner.value().startsWith(QLatin1Char(':')) ||
+            !shadow.isValid() || shadow.value())
+            return 1;
+        return bus->serviceUid(owner.value()).value() == 1000 &&
+               bus->servicePid(owner.value()).value() == child &&
+               bus->serviceOwner(name).value() == owner.value() ? 0 : 1;
+    }
+#endif
+#ifdef PROBE_CONNECTIVITY
+    if (argc == 2 && getuid() == 1000)
+        return connectivity(QDBusConnection::systemBus(), QDBusConnection::sessionBus(), argv[1]);
+#endif
     if (argc != 1 || getuid() != 1000)
         return 1;
     QDBusConnection system = QDBusConnection::systemBus();
