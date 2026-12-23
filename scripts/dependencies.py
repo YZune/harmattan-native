@@ -27,6 +27,9 @@ PIXMAN = 'pixman-dev-0.46.4-r0.apk'
 PIXMAN_SHA = 'b025e6b5960cb31ba8240216481f9361ca093653c17f1afecbcec24740b45e82'
 PCI = 'libpciaccess-dev-0.18.1-r1.apk'
 HOSTS = {
+    'llvm': 'https://github.com/llvm/llvm-project/releases/download/llvmorg-'+cross.VERSION+'/',
+    'gnu': 'https://ftp.gnu.org/gnu/make/',
+    'glslang': 'https://codeload.github.com/KhronosGroup/glslang/tar.gz/refs/tags/',
     'alpine': 'https://dl-cdn.alpinelinux.org/alpine/',
     'postmarketOS': 'https://mirror.postmarketos.org/postmarketos/',
     'linux': 'https://gitlab.com/sdm845-mainline/linux/-/archive/sdm845-7.3.7-r0/',
@@ -143,7 +146,7 @@ def acquire(row, target, cache, fetch, environ):
     label = row.origin
     require(local or fetch, 'missing '+label+' (set '+row.variable+' or use --fetch)')
     target.parent.mkdir(parents=True, exist_ok=True)
-    limit = (64 if row.target.endswith('.apk') else 512) * 1024**2
+    limit = (64 if row.target.endswith('.apk') else 3072 if row.origin.startswith('llvm/') else 512) * 1024**2
     try:
         with local.open('rb') if local else download(row.url) as stream:
             verified_copy(stream, target, row.digest, label, limit)
@@ -239,7 +242,7 @@ def check(rows, folder):
     return len(expected)
 
 
-def main():
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('profile', choices=PROFILES)
     mode = parser.add_mutually_exclusive_group()
@@ -247,7 +250,7 @@ def main():
     mode.add_argument('--check', type=Path, help='check a previously prepared directory offline')
     parser.add_argument('--cache', type=Path, help='private SHA-256 cache')
     parser.add_argument('--fetch', action='store_true', help='fetch missing public archives over HTTPS')
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     os.umask(0o077)
     rows = plan(args.profile)
     if not args.out and (args.fetch or args.cache):

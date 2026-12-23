@@ -711,6 +711,7 @@ static int scenario_children(void) {
 }
 
 static int scenario_link(void) {
+    CHECK(!wcn_listener && !wcn_bound);
     fs_reset();
     CHECK(station_authorized() == 1);
     CHECK(fake_unlink("/run/wcn-request") == 0);

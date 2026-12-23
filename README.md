@@ -11,7 +11,7 @@ Swipe between Home, running apps and events on a **OnePlus 6T (fajita)** using t
 | Explore the desktop | [Apps and controls](ports/fajita/desktop.md) · [Settings and lock screen](ports/fajita/retail-ui.md) · [Mac companion](ports/fajita/mac/README.md) |
 | Help without a phone | [First check](#check-the-source-offline) · [Open tasks](ROADMAP.md) · [Contribution guide](CONTRIBUTING.md) |
 | Follow a touch or a frame | [Architecture and source map](docs/architecture.md) · [Original services](ports/fajita/services.md) · [Motion checks](ports/fajita/mcompositor.md) |
-| Build for the 6T | [Build from scratch](docs/build-from-scratch.md) · [6T guide](ports/fajita/README.md#offline-build) · [Troubleshooting](docs/faq.md) |
+| Build for the 6T | [Set up tools and build](docs/build-from-scratch.md#build-with-one-entry-point) · [6T guide](ports/fajita/README.md#offline-build) · [Troubleshooting](docs/faq.md) |
 
 For emulation on Apple Silicon, see the separate [Harmattan QEMU](https://github.com/YZune/harmattan-qemu) project. Native builds and tests run independently of QEMU.
 

@@ -70,6 +70,8 @@ python3.12 -B ports/fajita/check_gles.py --plan-739
 
 ## 检查构建工具
 
+按[统一入口指南](build-from-scratch.zh-CN.md#使用统一入口构建)准备本地工具后，可用 `scripts/fajita.py doctor` 加上 `--tools` 和 `--inputs` 选择工作目录，下方独立检查仍支持环境变量。桌面检查会让 Bison 解析 Mesa 所需的 `%code requires` 语法。若系统版本过旧，请在构建用的虚拟环境中安装 Bison 3.8.2，并保持该环境激活。
+
 按需运行对应的检查即可。自检只使用本机工具，不改动输入目录。文件另用[输入清单](guest-inputs.zh-CN.md#核对本地输入)核验。
 
 ```sh

@@ -98,10 +98,20 @@ def shader_header():
         return result is not None and header.is_file() and b'sample_spirv' in header.read_bytes()
 
 
+def mesa_parser():
+    # The Bison bundled with some macOS releases cannot parse Mesa's IR3 grammar.
+    with tempfile.TemporaryDirectory() as folder:
+        target = Path(folder)/'ir3.c'
+        result = output('bison', '--defines='+str(target.with_suffix('.h')), '-o', target, '/dev/stdin',
+                        source='%code requires { typedef int ir3; }\n%%\nstart: ;\n')
+        return result is not None and target.is_file()
+
+
 def desktop_checks():
     import ctypes.util
-    for name in ('llvm-readelf', 'zstd', 'cpio', 'bsdtar', 'ar', 'pkg-config', 'meson', 'ninja', 'flex', 'bison'):
+    for name in ('llvm-readelf', 'zstd', 'cpio', 'bsdtar', 'ar', 'pkg-config', 'meson', 'ninja', 'flex'):
         yield name, bool(shutil.which(name))
+    yield 'Bison supporting %code requires for Mesa (tested 3.8.2)', mesa_parser()
     for module in ('mako', 'ply', 'yaml', 'packaging'):
         yield 'Python ' + module, importlib.util.find_spec(module) is not None
     yield 'HARMATTAN_DEBUGFS or debugfs', bool(shutil.which(os.environ.get('HARMATTAN_DEBUGFS', 'debugfs')))

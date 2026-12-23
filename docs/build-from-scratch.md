@@ -4,6 +4,55 @@
 
 This recipe ends with an independently checked, 180-second RAM image for the OnePlus 6T. Keep the phone disconnected. For tests without firmware, follow the [quick start](../README.md#check-the-source-offline). To build just the kernel, stop after step 2.
 
+## Build with one entry point
+
+Use [fajita.py](../scripts/fajita.py) from a fresh checkout or source archive. The commands below build an offline desktop on macOS arm64 or Linux arm64. A Linux x86_64 LLVM archive is also pinned. The paired USB receiver still requires macOS. Allow about 40 GiB of working space for a fresh toolchain, caches and builds. Keep all outputs private.
+
+For a kernel alone, use `kernel` in all `prepare` commands, omit `--shaders` from `tools` and stop after the `kernel` command. The kernel path needs Git, Python 3.12+, a host C/C++ toolchain, Make, Flex, Bison, OpenSSL development files, pkg-config, tar, bc and xz. It skips the virtual environment, Rust, Mesa and guest media. The local bootstrap builds GNU Make 4.4.1 with your system Make.
+
+For the full desktop, prepare the [Rust targets](#4-prepare-compilers-and-extract-the-original-files), debugfs, liblzo2, libdeflate, zstd, cpio, ar and bsdtar with 7-Zip support. On macOS use the Apple command line tools and OpenSSL 3. On Ubuntu 24.04 the corresponding packages include `build-essential`, `python3-venv`, `libssl-dev`, `e2fsprogs`, `liblzo2-2`, `libdeflate0` and `libarchive-tools`. Use one Python environment for the complete build. The pip command uses your package index. For an offline machine, supply the wheels with `--no-index --find-links DIR`.
+
+```sh
+umask 077
+mkdir -p extracted
+D="$(mktemp -d "$PWD/extracted/fajita.XXXXXXXX")"
+CACHE="$PWD/extracted/fajita-cache"
+python3.12 -m venv "$D/venv"
+. "$D/venv/bin/activate"
+python3.12 -m pip install cmake==3.31.10 meson==1.12.1 ninja==1.13.2 \
+  Mako==1.4.3 MarkupSafe==3.0.4 ply==3.11 PyYAML==6.0.4 packaging==26.4
+if [ "$(uname -s)" = Darwin ]; then
+  python3.12 -m pip install bison-bin==3.8.2.3 flex-bin==2.6.4.2
+fi
+python3.12 -B scripts/fajita.py doctor quick
+python3.12 -B scripts/fajita.py tools --shaders
+python3.12 -B scripts/fajita.py prepare offline
+```
+
+The last two commands print filenames, checksums and public URLs. For a local build, export `TOOLCHAIN_INPUTS` pointing to the three tool archives and the [local input directories](#3-locate-the-desktop-inputs), or reuse a populated private cache. On a connected host, add `--fetch` to the two lines with `--cache` to download missing public inputs. Review [what gets downloaded](guest-inputs.md#prepare-inputs-by-profile) first. No system packages are installed by the helper.
+
+```sh
+python3.12 -B scripts/fajita.py tools --shaders --cache "$CACHE" --out "$D/tools"
+python3.12 -B scripts/fajita.py prepare offline --cache "$CACHE" --out "$D/inputs"
+python3.12 -B scripts/fajita.py prepare offline --check "$D/inputs"
+python3.12 -B scripts/fajita.py doctor kernel --tools "$D/tools" --inputs "$D/inputs"
+python3.12 -B scripts/fajita.py kernel --tools "$D/tools" --inputs "$D/inputs" --out "$D/kernel"
+```
+
+Set `GUEST_INPUTS` to your [two original files](guest-inputs.md), `LZO_LIBRARY` to the local liblzo2 file, and `PANEL_USB_ID` to your [private identifier](../ports/fajita/README.md#offline-build). Export `HARMATTAN_DEBUGFS` and `HARMATTAN_LIBDEFLATE` if needed. For example, a Homebrew installation can use `$(brew --prefix e2fsprogs)/sbin/debugfs` and `$(brew --prefix lzo)/lib/liblzo2.dylib`. On Ubuntu the loader lists the library with `ldconfig -p | grep liblzo2`.
+
+```sh
+export GUEST_INPUTS LZO_LIBRARY PANEL_USB_ID
+python3.12 -B scripts/fajita.py doctor desktop --tools "$D/tools" --inputs "$D/inputs"
+python3.12 -B scripts/fajita.py desktop --tools "$D/tools" --inputs "$D/inputs" \
+  --media "$GUEST_INPUTS" --kernel "$D/kernel/build/bundle" --out "$D/image"
+python3.12 -B scripts/fajita.py verify "$D/image" --tools "$D/tools"
+```
+
+The desktop command checks the bundle and original media, builds Mesa, packs the image in `$D/image/desktop` and runs verification. The last line repeats that check independently. To reuse a verified Mesa build, add `--mesa "$D/image/mesa"` and use a fresh output directory. Tool, kernel and desktop builds accept `--jobs` from 1 to 16. Each build keeps private logs in its output directory. Keep failed runs and start the next one in a fresh directory. There is no boot or installation step.
+
+The sections below give the equivalent manual build in a separate workspace.
+
 ## 1. Prepare a private workspace
 
 Use macOS arm64 or Linux arm64, Git and Python 3.12. Allow roughly 20 GiB of free space for temporary files and outputs, in addition to the original downloads and toolchains. The restored ext4 alone has a logical size of 4 GiB. Run each block from the repository root in the same shell. Stop at the first error and preserve that directory. Use fresh output paths for retries. Kbuild accepts only letters and digits from ASCII, underscores, dots, slashes and hyphens in the absolute output path.

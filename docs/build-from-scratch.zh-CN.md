@@ -4,6 +4,55 @@
 
 这份指南的终点是通过独立校验的 180 秒一加 6T 临时 RAM 镜像。全程保持手机断开。无需固件的测试见[快速入门](../README.zh-CN.md#离线检查源码)。只想构建内核时，完成第 2 步即可。
 
+## 使用统一入口构建
+
+在新检出的仓库或源码归档根目录运行 [fajita.py](../scripts/fajita.py)。以下步骤适用于 macOS arm64 和 Linux arm64 的离线桌面。另已锁定 Linux x86_64 的 LLVM 归档。配对 USB 接收器仍需 macOS。为全新工具链、缓存和构建预留约 40 GiB 工作空间，所有产物仅保存在本地。
+
+只构建内核时，将所有 `prepare` 命令的模式改为 `kernel`，在 `tools` 中省略 `--shaders`，执行完 `kernel` 命令即止。内核路径需要 Git、Python 3.12 或更高版本、主机 C/C++ 工具链、Make、Flex、Bison、OpenSSL 开发文件、pkg-config、tar、bc 和 xz。可跳过虚拟环境、Rust、Mesa 和原机介质。准备工具链时会用系统 Make 在本地构建 GNU Make 4.4.1。
+
+完整桌面还需准备 [Rust 目标库](#4-准备编译器并提取原始文件)、debugfs、liblzo2、libdeflate、zstd、cpio、ar 和支持 7-Zip 的 bsdtar。macOS 使用 Apple 命令行工具和 OpenSSL 3。在 Ubuntu 24.04 上，对应软件包包括 `build-essential`、`python3-venv`、`libssl-dev`、`e2fsprogs`、`liblzo2-2`、`libdeflate0` 和 `libarchive-tools`。整个构建使用同一套 Python 环境。下方 pip 命令会访问配置的软件源，离线时可用 `--no-index --find-links DIR` 指定本地 wheel 文件目录。
+
+```sh
+umask 077
+mkdir -p extracted
+D="$(mktemp -d "$PWD/extracted/fajita.XXXXXXXX")"
+CACHE="$PWD/extracted/fajita-cache"
+python3.12 -m venv "$D/venv"
+. "$D/venv/bin/activate"
+python3.12 -m pip install cmake==3.31.10 meson==1.12.1 ninja==1.13.2 \
+  Mako==1.4.3 MarkupSafe==3.0.4 ply==3.11 PyYAML==6.0.4 packaging==26.4
+if [ "$(uname -s)" = Darwin ]; then
+  python3.12 -m pip install bison-bin==3.8.2.3 flex-bin==2.6.4.2
+fi
+python3.12 -B scripts/fajita.py doctor quick
+python3.12 -B scripts/fajita.py tools --shaders
+python3.12 -B scripts/fajita.py prepare offline
+```
+
+最后两条命令列出文件名、摘要和公开链接。本地构建可导出 `TOOLCHAIN_INPUTS` 指向三份工具归档，再设置[本地输入目录](#3-准备桌面输入)，或直接复用已有私有缓存。联网时，可给下面带 `--cache` 的两条命令添加 `--fetch`，下载缺失的公开输入。请先核对[下载范围](guest-inputs.zh-CN.md#按构建模式准备输入)。准备器不会安装系统软件包。
+
+```sh
+python3.12 -B scripts/fajita.py tools --shaders --cache "$CACHE" --out "$D/tools"
+python3.12 -B scripts/fajita.py prepare offline --cache "$CACHE" --out "$D/inputs"
+python3.12 -B scripts/fajita.py prepare offline --check "$D/inputs"
+python3.12 -B scripts/fajita.py doctor kernel --tools "$D/tools" --inputs "$D/inputs"
+python3.12 -B scripts/fajita.py kernel --tools "$D/tools" --inputs "$D/inputs" --out "$D/kernel"
+```
+
+将 `GUEST_INPUTS` 指向[两份原始介质](guest-inputs.zh-CN.md)所在目录，`LZO_LIBRARY` 指向本机 liblzo2 文件，按[设备说明](../ports/fajita/README.zh-CN.md#离线构建)设置私有 `PANEL_USB_ID`。按需导出 `HARMATTAN_DEBUGFS` 和 `HARMATTAN_LIBDEFLATE`。例如，Homebrew 安装可使用 `$(brew --prefix e2fsprogs)/sbin/debugfs` 和 `$(brew --prefix lzo)/lib/liblzo2.dylib`。在 Ubuntu 上运行 `ldconfig -p | grep liblzo2` 可查看库路径。
+
+```sh
+export GUEST_INPUTS LZO_LIBRARY PANEL_USB_ID
+python3.12 -B scripts/fajita.py doctor desktop --tools "$D/tools" --inputs "$D/inputs"
+python3.12 -B scripts/fajita.py desktop --tools "$D/tools" --inputs "$D/inputs" \
+  --media "$GUEST_INPUTS" --kernel "$D/kernel/build/bundle" --out "$D/image"
+python3.12 -B scripts/fajita.py verify "$D/image" --tools "$D/tools"
+```
+
+桌面命令依次校验内核包和自备介质、构建 Mesa、在 `$D/image/desktop` 打包镜像并执行核验。最后一条命令独立复查该镜像。要复用已核验的 Mesa 构建，请添加 `--mesa "$D/image/mesa"` 并使用新的输出目录。工具链、内核和桌面构建的 `--jobs` 取值范围均为 1 至 16。每次构建的私有日志都保存在输出目录。保留失败现场，下一次使用新目录。上述步骤不会启动或安装设备系统。
+
+以下章节在独立工作目录中给出等效的手动构建步骤。
+
 ## 1. 准备私有工作目录
 
 使用 macOS arm64 或 Linux arm64、Git 和 Python 3.12。除了原始下载文件和工具链，建议为临时文件与构建产物预留约 20 GiB。仅恢复后的 ext4 逻辑大小就有 4 GiB。在同一 shell 的仓库根目录依次运行各段命令。出错即停，保留失败现场，重试时换用全新输出目录。Kbuild 的绝对输出路径只允许 ASCII 字母、数字、下划线、点、斜杠和连字符。

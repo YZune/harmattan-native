@@ -96,8 +96,10 @@ static void performance_poll(int port_fd, int home, int xserver, int display, in
         for (int j = 0; j < 8; ++j)
             perf_crc = (perf_crc >> 1) ^ ((perf_crc & 1) ? 0xedb88320u : 0);
     }
-    if (port_fd >= 0)
-        write(port_fd, row, n);
+    if (port_fd >= 0) {
+        ssize_t sent = write(port_fd, row, n);
+        (void)sent;  /* Never retry a short write on the sampling path. */
+    }
 }
 
 static void performance_end(void) {

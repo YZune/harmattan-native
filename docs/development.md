@@ -70,6 +70,8 @@ Replace `test_drive.py` with the relevant [test module](architecture.md#find-the
 
 ## Check build tools
 
+After [setting up the local tools](build-from-scratch.md#build-with-one-entry-point), use `scripts/fajita.py doctor` with `--tools` and `--inputs` to select them. The standalone checks below still use environment variables. The desktop check asks Bison to parse the `%code requires` syntax used by Mesa. If the system version is too old, install Bison 3.8.2 in the build environment and keep that environment active.
+
 Run only the check for the task at hand. These checks use local tools and leave the input directories untouched. Check files separately with the [input inventory](guest-inputs.md#check-local-inputs).
 
 ```sh

@@ -70,7 +70,7 @@ static int next_attr(struct attrs *a, struct attrs *value) {
     if (!a->left)
         return 0;
     const struct nlattr *h = (const void *)a->p;
-    if (a->left < NLA_HDRLEN || h->nla_len < NLA_HDRLEN || NLA_ALIGN(h->nla_len) > a->left ||
+    if (a->left < NLA_HDRLEN || h->nla_len < NLA_HDRLEN || (unsigned)NLA_ALIGN(h->nla_len) > a->left ||
         !(h->nla_type & NLA_TYPE_MASK))
         return -1;
     *value = (struct attrs){a->p + NLA_HDRLEN, h->nla_len - NLA_HDRLEN};
