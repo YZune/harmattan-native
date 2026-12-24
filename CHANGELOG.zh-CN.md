@@ -6,6 +6,7 @@
 
 ## 2026-12-24
 
+- 调试版和常驻版桌面默认预装 N9 原版 [Terminal](ports/fajita/services.zh-CN.md#nokia-terminal)。构建时校验外部 `meego-terminal` 软件包。SSH 和开发者模式保持关闭。
 - 新构建的一加 6T 镜像在 1× 桌面上默认使用[双线性面板缩放](ports/fajita/hardware.zh-CN.md#对照面板缩放算法)，可用 `--nearest` 对照最近邻。PR1.3 布局和触摸映射保持不变。离线 RAM 全套回放与 USB Power 演练均已通过。
 
 ## 2026-12-23

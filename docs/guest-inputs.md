@@ -34,6 +34,7 @@ python3.12 -B scripts/inputs.py hardware --check "$HW_SOURCE"
 | `guest` | Original N9 and SDK files from the [media lock](guest-media.json). |
 | `kernel`, `board` | Three kernel sources and 38 board files in [inputs.json](../ports/fajita/inputs.json), the configuration in [llvm739.py](../ports/fajita/llvm739.py), plus the [musl archive](../ports/fajita/cross.py) on macOS. |
 | `base`, `hardware` | The two APK sets. The [collector](../ports/fajita/collect_packages.py) and checker both take the first match in mirror, flat filename, then cache order. An incorrect first match fails the check. |
+| `terminal` | Original Nokia N9 developer-mode [`meego-terminal_0.2.2+0m6_armel.deb`](https://n9.mpw.sh/n9mirror/tools/meego-terminal_0.2.2+0m6_armel.deb) in `hw-cache/`. |
 | `decoder` | Both original Debian armel archives in the [hardware cache](../ports/fajita/retail-ui.md#building-and-checking). |
 | `mesa`, `xorg` | The [Mesa archive and development APKs](../ports/fajita/freedreno.py) and [Xorg sources and headers](../ports/fajita/build_dummy.py), each in its own flat directory. |
 | `bundle-offline`, `bundle-daily`, `bundle-diagnostic` | Only the selected kernel build's `bundle` directory. The [WLAN variants](../ports/fajita/wcn739.py) have distinct archive hashes. Use `--wcn-739 --wcn-settings` for daily RAM and resident WLAN builds. The `--wcn-739` flag alone builds the separate diagnostic bundle. |
@@ -52,7 +53,7 @@ The `.apk` files here are Linux packages from Alpine and postmarketOS. The build
 | `daily` | 43 | 56 | Daily Wi-Fi desktop |
 | `resident` | 43 | 57 | Resident Wi-Fi image including XZ support |
 
-All desktop profiles also prepare Mesa, Xorg and the two Debian decoder archives. These counts cover only the base and hardware directories. A digest shared by multiple roles occupies one cache entry. The full `inputs.py` inventory and `collect_packages.py` still support existing mirrors with all 44 base and 73 hardware packages.
+All desktop profiles also prepare Mesa, Xorg, the two Debian decoder archives and Nokia Terminal. These counts cover only the base and hardware directories. A digest shared by multiple roles occupies one cache entry. The full `inputs.py` inventory and `collect_packages.py` still support existing mirrors with all 44 base and 73 hardware packages.
 
 ```sh
 umask 077

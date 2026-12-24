@@ -94,6 +94,8 @@ fajita_hardware_build --offline --linux-739 "$D/k739/bundle" \
 python3.12 -B "$P/verify.py" "$D/interactive" --rootfs "$D/retail/retail-rootfs.ext4" --check-shader
 ```
 
+Debug and resident desktops include [Nokia Terminal](services.md#nokia-terminal) by default. Scroll to the bottom of Applications and tap Terminal in row six, column three. For the isolated check, use a fresh output directory and replace `--session-seconds 1800` above with `--replay-739 terminal`.
+
 Both debug and resident desktops include [Angry Birds Free with Magic](services.md#angry-birds-free-with-magic) from the locked PR1.3 filesystem. To check just the game, use a fresh output directory, replace `--session-seconds 1800` with `--replay-739 angrybirds`, and use the matching private profile for the paired replay.
 
 Checks cover ELF dependencies, kernel modules, device tree, boot header, decompressed archive, original files and mode isolation. The builder extracts by inode. The verifier's `--rootfs` option reads every selected source again by pathname and compares the contents. Rebuild in a fresh directory with the same tools and `--run-id` to compare the base image and manifest. Only a one-use transport copy gets the UTC sample. The host creates an independent copy-on-write file where available (APFS or Linux FICLONE) and updates just the 512-byte command line. Otherwise it copies in blocks. It checks the full base digest and compares every transfer byte before writing the USB request. A standalone RAM trial uses an unmodified private copy. Neither path writes through a hard link. Keep firmware, SDK files, fonts, generated images, serials, private data and device reports out of public trees.

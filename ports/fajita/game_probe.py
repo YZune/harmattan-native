@@ -5,7 +5,6 @@ import angrybirds
 import compositor
 from desktop_replay import crop
 from image import require, sha
-import retail_ui as ui
 
 ROLE = 'angrybirdsfreemagic'
 CLIENTS = dict(GameGL=(angrybirds.BINARY, '/'+compositor.APP_ADAPTER),
@@ -13,7 +12,6 @@ CLIENTS = dict(GameGL=(angrybirds.BINARY, '/'+compositor.APP_ADAPTER),
                GameConnectivity=(angrybirds.BINARY, 'libQtConnectivity.so.1'),
                GameAudio=(angrybirds.BINARY, 'libpulse.so.0'),
                GamePolicy=(angrybirds.BINARY, 'libresourceqt.so.1'))
-SCROLLED = 'a10f8106ed55a9b1f17716d6f1782a938de5fdc563d836410870b5608972a0dd'
 PLAY = '748d0cc41bd86a9fed0c2221fdf91ecf7e89775905646e87a29459346a8cc3fa'
 LEVELS = 'ea0ce34ad0669813c09e7d6acff46e574eda397d6b94209996e6ed202cbc4411'
 TUTORIAL = 'c1b46eb93308357f7e00a93c4ac7741298c1a767c92a626c7eda93e1c7223385'
@@ -62,10 +60,7 @@ def gameplay(key, rgb):
 
 def check_frame(key, rgb, text):
     require(len(rgb) == 854*1440, 'wrong game frame size')
-    if key == 'game_scrolled':
-        ui.check_calendar(rgb, text, first=False, scroll=64)
-        valid = sha(ui.home_clean(rgb, scroll=64)[36*1440:]) == SCROLLED
-    elif key in ('startup', 'menu'):
+    if key in ('startup', 'menu'):
         # The forest scrolls behind the Start button.
         valid = sha(crop(rgb, 171, 258, 260, 596)) == PLAY
     elif key == 'levels':

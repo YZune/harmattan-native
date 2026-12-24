@@ -76,6 +76,8 @@ Follow the [base build](README.md) and [hardware steps](hardware.md) with Python
 
 The [startup animation](services.md#original-startup-animation) also needs host `ar`, libdeflate and two Debian armel packages. Save [gstreamer0.10-plugins-bad](https://archive.debian.org/debian/pool/main/g/gst-plugins-bad0.10/gstreamer0.10-plugins-bad_0.10.23-7.1+deb7u2_armel.deb) and [libxvidcore4](https://archive.debian.org/debian/pool/main/x/xvidcore/libxvidcore4_1.3.2-9_armel.deb) under their original names in the private `$D/hw-cache`. Keep the upstream copyright and license notices. The builder checks both packages and their selected libraries against the SHA-256 pins in [inputs.json](inputs.json). It reads only the Xvid decoder plugin and runtime from those packages. If the host cannot find libdeflate, point `HARMATTAN_LIBDEFLATE` at the shared library. The [desktop pack](resident.md#system-resources-and-upgrades) uses gzip. Its envelope, including header and padding, fits in 128 MiB. The decompressed limit is 320 MiB. Separate hardware diagnostics retain their 64 MiB transfer and 160 MiB expansion limits.
 
+Each desktop also needs [`meego-terminal_0.2.2+0m6_armel.deb`](https://n9.mpw.sh/n9mirror/tools/meego-terminal_0.2.2+0m6_armel.deb) in the same `hw-cache/`. Preparation can fetch it from the N9 mirror or read it from `TERMINAL_INPUTS` or `downloads/public/`. Quickstart can add this missing package to a prepared cache while preserving existing files. The builder checks the archive, executable, launcher entry, both toolbar XML files and changelog.
+
 ```sh
 fajita_hardware_build --offline --linux-739 "$D/k739/bundle" \
     --mcompositor "$D/mesa/install/usr" --panel-usb "$PANEL_USB_ID" \

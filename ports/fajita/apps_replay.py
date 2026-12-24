@@ -205,7 +205,7 @@ def check_playback(text, positions):
     return counts[-1]
 
 
-def check_render(label, rgb, *, game=True):
+def check_render(label, rgb, *, game=True, terminal=False):
     from verify import GLYPHS
 
     require(len(rgb) == 480*854*3, 'wrong portrait size')
@@ -219,9 +219,9 @@ def check_render(label, rgb, *, game=True):
         expected = COMPOSITED[label]
         require(sha(shell.crop(rgb, x, y, x+w, y+h)) == expected, 'wrong Pinyin content '+label)
     elif label in ('home', 'lock', 'locked_again', 'events'):
-        shell.check_render(label, rgb, game=game)
+        shell.check_render(label, rgb, game=game, terminal=terminal)
     elif label == 'muted':
-        shell.check_menu('muted', rgb, game=game)
+        shell.check_menu('muted', rgb, game=game, terminal=terminal)
     elif label == 'playing':
         require(sha(rgb[:36*1440]) == pixels.MUTED, 'missing muted media volume bar')
         return progress(rgb, redirected=True)
@@ -244,7 +244,7 @@ def check_render(label, rgb, *, game=True):
                 'missing app cards or lost calculator result')
 
 
-def check_session(session, text, *, game=True, bilinear=False):
+def check_session(session, text, *, game=True, terminal=False, bilinear=False):
     pixels.check_shadow_sources(text, (('note', 523), ('text', 523), ('layout_en', 523),
                                       ('layout_zh', 458), ('candidates', 458), ('committed', 458)))
     locks = shell.check_desktop(text)
@@ -263,7 +263,7 @@ def check_session(session, text, *, game=True, bilinear=False):
                     'wrong English keyboard shadow '+label)
         if label in ('note', 'text', 'layout_en', 'layout_zh', 'committed'):
             require(sha(rgb[536*1440:537*1440]) == pixels.NOTES_EDGE, 'wrong Notes keyboard edge '+label)
-        position = check_render(label, rgb, game=game)
+        position = check_render(label, rgb, game=game, terminal=terminal)
         if label == 'home':
             home = rgb
         elif label == 'playing':

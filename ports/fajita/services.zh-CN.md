@@ -426,6 +426,16 @@ Home 通过原版 [mail.desktop](launcher.py) 在「信息」和「日历」之�
 
 第五轮 Review 后，上文第三轮 `v417` 计数已校正为存档真实值 `swaps=16 draws=32 uploads=3 programs=9`（`v451` 保持 `swaps=20 draws=62 uploads=3 programs=11`），以下整改均在配对真机通过验收后提交。`glGenTextures`/`glGenRenderbuffers`/`glGenFramebuffers` 映射表扩容、客户端与 worker 的 Buffer shadow 分配以及 `glBindBuffer` 同类操作的可恢复分配失败改为回滚局部状态并返回 EGL/GLES 错误（`GL_OUT_OF_MEMORY`、`EGL_BAD_ALLOC` 或 `eglMakeCurrent` 真实后端错误），不再触发 `_exit(71)`、`_exit(72)` 或 worker 退出；非法 IPC 和无法恢复的通信故障仍保持致命处理（`2580ab1`）。纹理、renderbuffer 和 framebuffer 的映射表项改为跨上下文绑定和 FBO 附件的引用计数，最后引用释放后立即回收，同时支持名称立即重用、共享组隔离和内部 Mesa 名称隐藏（`2580ab1`）。销毁最后一个上下文时以两阶段事务保存 pbuffer 的颜色、深度和模板内容：若 shadow 分配、临时激活、临时 FBO 创建、读回或上下文恢复失败，worker 会保留最后一份有效 backing、`shadow_valid`/`depth_valid`/`active_group` 以及客户端与 worker 存活状态，不丢弃唯一有效像素，也不向上层虚报销毁成功；不可恢复的上下文丢失干净报错而不再静默继续（`2580ab1`）。`eglCreateImageKHR` 现把经校验的来源上下文权标传给 worker，使 GL 纹理图像在调用者指定的来源共享组中解析而非当前线程上下文（含调用线程无当前上下文情形）；仅在 `--probe appgl` 中通过 `bin/egl-image-test` 在合成器侧适配层以精确像素回读验证，应用适配层继续不声明也不导出 EGLImage 扩展（`e752686`）。桌面验收中的 Maliit 键盘跳帧规则现强制 `KEY_SKIP_MAX_DURATION=25`、`KEY_SOURCE_SUPERSEDE_MAX=25`、`KEY_BOOK_SUPERSEDE_MAX=25` 和 `KEY_COMPOSITE_MAX_LAG=50`，禁止黑/透明帧后跳过及连续漏采，要求 `display_explained()`、`early_explained()` 与 `key_edge` 使用时间有效来源，保持 `30800..35100` ms 固定采样时刻不变，并拒绝 259 ms 灰色异常帧重放反例（`f2c5210`）。扩展后的 `appgl` 专项新增 `alloc_recovery`、`object_gc` 与 `pbuffer_destroy_fail` 阶段（`2580ab1` 上 `v498` 通过，`e752686` 上 `v500` 新增 `EGLIMGTEST` 通过），主 worker 精确确定性工作量更新为检查点 `(1,2,2,1),(2,23,2,8),(3,25,2,8),(10,29,2,8)` 及最终 `swaps=20 draws=75 uploads=6 programs=16`。2026 年 12 月 19 日，基于 `f2c5210` 构建的最终 33 组 561 帧回归矩阵全部一次通过、无重试且 A/B 状态未变：`v519` 搜索、`v520`–`v523`（连续四轮桌面回放，各 40 帧、45 次回读）、`v524` AppGL（含 `EGLIMGTEST result=ok same=1 shared=1 cross=1 no_current=1 invalid=1 slots=63 restore=1`）、`v525` 干净驾驶、`v526` 地图、`v527` 干净地图、`v528` 驾驶、`v529` 视频、`v530` Motion（确认 PR1.3 `mcompositor` 加载 `libnokiaswipeextension.so`）、`v531` Apps、`v532` Power、`v533` 账户、`v534` 邮件、`v535` 同步、`v536` 分享、`v537` 传输、`v538` Office、`v539` 订阅源、`v540` Settings、`v541` 壁纸、`v542` 电话、`v543` 通信历史、`v544` 键盘、`v545` 启动、`v546` 锁屏、`v547` 时钟、`v548` 双倍分辨率、`v549` 光栅、`v551` 触觉反馈与 `v552` Retina 光栅。33 组构建的 `bin/app-gles-hub` 与 `usr/lib/fajita-gl/libEGL.so` 完全一致；`bin/gles-worker` 在 30 个基础构建中完全一致（仅 `v524` `PROBE_APPGL`、`v530` `MOTION_CHECK`、`v532` `POWER_CHECK`/常驻宏不同）；`usr/lib/fajita-app-gl/libGLESv2.so` 在全部 32 个非 `appgl` 构建中完全一致；`usr/lib/fajita-gl/libGLESv2.so` 在全部 31 个非 Motion/Power 构建中完全一致；`bin/appgl-test` 与 `bin/egl-image-test` 仅存在于 `v524`；`fajita-fault-` 标记在全部非 `appgl` 构建及全部构建（含 `v524`）的 `usr/lib/fajita-gl/libGLESv2.so` 中均不存在。失败与中间记录（`v459`、`v473`–`v475`、`v490`–`v497`、`v499`、`v501`–`v518`、`v550`）全部保留。
 
+## Nokia Terminal
+
+N9 的[开发者模式](https://n9.mpw.sh/developers/html/guide/html/Developer_Library_Developing_for_Harmattan_Activating_developer_mode.html)提供 `meego-terminal`。6T 桌面默认安装 [N9 镜像站的 armel 原包](https://n9.mpw.sh/n9mirror/tools/meego-terminal_0.2.2+0m6_armel.deb)中的 Terminal 0.2.2+0m6。[构建器](terminal_app.py)用 [SHA-256 清单](inputs.json)校验归档和五个文件，保留原版二进制、桌面入口、工具栏和更新记录。Blanco 图标和 Andale Mono 字体来自锁定的 PR1.3 文件系统。等宽字体沿用原版 `/etc/fonts/local.conf` 的 NB#285701 规则。
+
+Home 按原版桌面入口直接启动程序。会话总线允许它注册 `com.nokia.meego-terminal`。桌面启动时挂载 devpts，终端通过伪终端运行 PR1.3 BusyBox 的 `/bin/sh`，身份为普通用户（UID 和 GID 均为 1000）。常用命令采用原系统的 BusyBox 链接。输入经过原版 Maliit 键盘。预装终端不启用开发者模式、SSH 或提权服务。普通 RAM 会话结束时临时文件也随之消失。
+
+离线专项 `--replay-739 terminal` 从 Home 打开终端，经软键盘输入 `id`。回放检查命令输出和任务卡片，核对恢复后的窗口、进程和伪终端，确认关闭后两个进程都已退出，然后重新打开新会话。检查只在专项镜像生效，不提供远程命令通道。
+
+2026 年 12 月 24 日，配对 6T 的 7.3.9 RAM 回放通过了 Terminal（15 帧）、搜索（21 帧）、双倍分辨率（12 帧）和常驻版电源菜单演练（28 帧）的界面检查。四轮均返回 fastboot，A/B 状态保持不变。环境照度持续为 0 lux，Qt 光照客户端缺少带时间戳的样本，整机校验保留该失败。单独复核了其余检查项，尚未手动触控验收。
+
 ## Angry Birds Free with Magic
 
 调试版和常驻版均从用户自备的锁定版 PR1.3 固件加载游戏。[选取脚本](angrybirds.py)核对 288 个原始文件，包含 ARM32 程序、全部 284 个数据文件、图标、桌面入口和 D-Bus 服务文件，另行锁定原版依赖 `libQtConnectivity.so.1`。游戏文件不进 Git。可执行程序、Qt Connectivity 和只读游戏数据在 Home 启动前从已校验的扩展包加载。桌面用户独占 RAM 中初始为空的 `/var/opt/rovio/angrybirdsfreemagic`。
@@ -475,7 +485,7 @@ Home 读取原版 `X-Maemo-Service`，会话总线按 `-graphicssystem meego` �
 
 2026 年 12 月 18 日 `v367 --probe drive` 与 `v369 --probe drive_clean` 通过硬件与镜像核验，包括重开后的进程、窗口、Ovi 账户与 D-Bus 身份及两次取消退出检查。
 
-驾驶位于第四行地图之后。22 个应用占满前五行，第六行前两格依次为用户指南和 Angry Birds。常驻桌面的「电源管理」为第 23 项，滚动前中心坐标为 (297, 840)。点击坐标来自[共用网格](launcher_grid.py)。配对回放对照原有采集，核对了新增游戏单元格之外的 Home 和下拉菜单画面。日历仍在第二行，临时滚动条仍位于第 471–474 列。
+驾驶位于第四行地图之后。第六行依次为用户指南、Angry Birds 和 Terminal。常驻版在第四列增加「电源管理」。点击坐标来自[共用网格](launcher_grid.py)。回放单独校验新增图标，其余 Home 和下拉菜单区域沿用原有像素基准。日历仍在第二行，临时滚动条仍位于第 471–474 列。
 
 2026 年 12 月 18 日，两轮干净的配对 RAM 回放通过了驾驶专项和 `verify.py --capture --require-hardware --probe drive`。每轮收到 7 张截图，分别在 103 和 105 秒后到达 fastboot，仍使用 A 槽且 A/B 状态未变。原版 Home 启动、首次条款对话框、「继续」触点、导航页面和 `com.nokia.Drive` 所有者均匹配；脚本触控和显示回读不能确认实际屏幕可见性或手指触控。
 

@@ -13,6 +13,7 @@ import share
 import transfer
 import appgles
 import game_probe
+import terminal_app
 import maps
 import drive
 import retail_pixels as pixels
@@ -33,6 +34,7 @@ CASES = {
     'interaction': (67900, 'zero locked_again resumed calc_home raised raised_home '
                     'clock add_pressed alarm save_pressed save_released cancelled clock_home '
                     'notes note text stored', 3, ('calc', 'clock', 'notes')),
+    'terminal': (64600, 'menu terminal_scrolled terminal output minimized task resumed closed launcher fresh_shell final_home', 3, ()),
     'angrybirds': (57000, 'game_scrolled startup menu levels tutorial view stage flight landed final_home', 1, ()),
     'appgl': (39000, 'appgl final_home', 0, ()),
     'maps': (39000, 'maps final_home', 1, ('maps',)),
@@ -422,6 +424,7 @@ DENSITY = {
 
 # Invariant regions of the two-pass Qt diagnostic, independent of the
 # original 480 x 854 reference pins. Include the full Calculator display.
+TERMINAL_DENSE_HOME = 'ad3aa77964bb023790d462aa0d2ab44145e37de39042bea2dee2cf1f2bbc5813'
 LEGACY_DENSE_HOME = '05d850be0c040a3de376b6a03f4b198a30d56dae0b05121d91a6c0002e373ee4'
 DENSITY_BODIES = {
     'dense_home': '3188b928d543af3aeae545f40c711e6521036ee5574b178a6eafee50f256b3ff',
@@ -544,6 +547,7 @@ def check_follow(name, text):
 
 def check_session(session, text, meta):
     game = meta.get('angry_birds', False)
+    terminal = 'meego_terminal' in meta
     from motion_replay import grid_tag
 
     name = meta['probe']
@@ -578,6 +582,11 @@ def check_session(session, text, meta):
             pages, modules = CLIENTS[case]
             roles.update(pages)
             clients.update(modules)
+    elif name == 'terminal':
+        require(terminal, 'missing preinstalled Terminal')
+        roles.update(dict.fromkeys(('terminal', 'output', 'resumed', 'fresh_shell'), 'meego-terminal'))
+        clients.update(ui.KEYBOARD_CLIENTS, Terminal=(terminal_app.BINARY, 'libmeegotouchviews.so.0'),
+                       TerminalInput=(terminal_app.BINARY, 'libminputcontext.so'))
     elif name == 'angrybirds':
         game_labels = extra.split()[1:-1]
         roles.update(dict.fromkeys(game_labels, game_probe.ROLE))
@@ -607,6 +616,9 @@ def check_session(session, text, meta):
             clients.update(ui.KEYBOARD_CLIENTS, ProbeNotes=apps.CLIENTS['DailyNotes'])
             pixels.check_shadow_sources(text, (('note', 523), ('text', 523)))
     owners = ui.client_owners(text, clients)
+    if name == 'terminal':
+        owners.extend(ui.client_owners(text, {'ReopenedTerminal': clients['Terminal']}))
+        terminal_app.check_flow(text)
     if 'office' in checks:
         # Two separate viewer processes run the same program as the list.
         for title, library in VIEWER_CLIENTS.items():
@@ -646,6 +658,8 @@ def check_session(session, text, meta):
         if meta.get('retina'):
             doubled = RASTER_SHOTS
     home = [k for k in shots if roles[k] == 'home' and k not in (*locked, *doubled, 'game_scrolled')]
+    if name == 'terminal':
+        home = ['home', 'unlocked', 'early', 'launcher', 'final_home']
     for key, window, lock, rgb in ui.verified_frames(session, images, doubled=doubled,
                                                     bilinear=meta.get('bilinear', False)):
         if roles[key] != 'duicontrolpanel.launch' or name in ('density', 'raster'):
@@ -653,7 +667,9 @@ def check_session(session, text, meta):
             surface = 'card' if name == 'search' and key == 'card' else roles[key]
             if 'office' in checks and key in ('first_doc', 'second_doc'):
                 surface = key
-            if name != 'drive_clean':
+            if name == 'terminal' and key == 'fresh_shell':
+                require(window != windows['home'], 'reopened Terminal shares Home window')
+            elif name != 'drive_clean':
                 require(windows.setdefault(surface, window) == window, 'replaced diagnostic window '+key)
             else:
                 windows.setdefault(surface, window)
@@ -664,10 +680,17 @@ def check_session(session, text, meta):
         if key in doubled:
             frames[key] = dict(window=window, body=density_body(key, rgb))
             continue
-        if name == 'angrybirds' and (key == 'game_scrolled' or key in game_labels):
+        if key == 'game_scrolled' or (name == 'terminal' and key in ('terminal_scrolled', 'minimized')):
+            desk.check_scrolled(rgb, text, terminal=terminal)
+        elif name == 'angrybirds' and key in game_labels:
             game_probe.check_frame(key, rgb, text)
+        elif name == 'terminal' and key not in home and key != 'lock':
+            if key == 'menu':
+                desk.check_menu(key, rgb, game=game, terminal=True)
+            else:
+                terminal_app.check_frame(key, rgb)
         elif key in ('home', 'lock', 'locked_again'):
-            desk.check_render(key, rgb, game=game)
+            desk.check_render(key, rgb, game=game, terminal=terminal)
         elif name == 'raster' and key in ('settings', 'settled'):
             ui.check_render('settings', rgb)
         elif name == 'wallpaper' or key == 'cancel' or (name == 'density' and key == 'settings'):
@@ -734,7 +757,9 @@ def check_session(session, text, meta):
     if name == 'density':
         result['density'] = check_density_events(text, frames)
         for key, expected in DENSITY_BODIES.items():
-            if key == "dense_home" and not game:
+            if key == 'dense_home' and terminal:
+                expected = TERMINAL_DENSE_HOME
+            elif key == 'dense_home' and not game:
                 expected = LEGACY_DENSE_HOME
             require(frames[key]['body'] == expected, 'wrong double-resolution content '+key)
     if 'phone' in checks or name == 'history':

@@ -76,6 +76,20 @@ def previous_image(root):
         return root/name/'image'
 
 
+def add_terminal(inputs, cache, setup):
+    """Upgrade a prepared desktop without replacing any existing input."""
+    dep = fajita.dep
+    row, = (r for r in dep.plan('offline') if r.variable == 'TERMINAL_INPUTS')
+    target = inputs/row.target
+    if target.exists() or target.is_symlink():
+        return  # The full profile check below validates existing copies.
+    host_work.private(target.parent, directory=True)
+    cache.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with host_work.session(inputs) as tmp:
+        dep.acquire(row, tmp/row.filename, cache, setup, os.environ)
+        os.link(tmp/row.filename, target)
+
+
 def build(python, root, folder, media, panel, setup):
     def step(*args):
         command = [python, '-B', '-u', ROOT/'scripts/fajita.py', *args]
@@ -100,6 +114,8 @@ def build(python, root, folder, media, panel, setup):
     print('[2/5] Public sources and LLVM / 公开输入和编译工具')
     if not inputs.exists():
         step('prepare', 'offline', *download, '--out', inputs)
+    else:
+        add_terminal(inputs, cache, setup)
     step('prepare', 'offline', '--check', inputs)
     if not tools.exists() and not os.environ.get('HARMATTAN_TOOLS'):
         step('tools', '--shaders', *download, '--out', folder/'tools')

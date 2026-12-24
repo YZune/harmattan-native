@@ -149,6 +149,7 @@ python3.12 -B scripts/inputs.py bundle-offline --check "$D/k739/bundle"
 | --- | --- |
 | `GUEST_INPUTS` | 有权使用的 [N9 固件与 Qt SDK 安装包](guest-inputs.zh-CN.md)。 |
 | `APK_SOURCE`, `HW_SOURCE` | [Alpine](https://dl-cdn.alpinelinux.org/alpine/) 和 [postmarketOS](https://mirror.postmarketos.org/postmarketos/v25.12/aarch64/) 的 43 个基础包和 52 个硬件包。支持本地镜像、平铺目录或已核验缓存。 |
+| `TERMINAL_INPUTS` | 原版 [Nokia Terminal](../ports/fajita/services.zh-CN.md#nokia-terminal) 的 `meego-terminal_0.2.2+0m6_armel.deb`。 |
 | `DECODER_INPUTS` | 两个原始 [Debian armel 软件包](../ports/fajita/retail-ui.zh-CN.md#构建和检查)。 |
 | `MESA_INPUTS` | [Mesa 25.2.7](https://archive.mesa3d.org/mesa-25.2.7.tar.xz) 和 [Alpine v3.23 main AArch64 目录](https://dl-cdn.alpinelinux.org/alpine/v3.23/main/aarch64/)中的 15 个 `mesa` 组 APK（含 `compiler-rt-21.1.2-r0.apk`）。 |
 | `DUMMY_INPUTS` | [Xorg 1.9.5](https://xorg.freedesktop.org/archive/individual/xserver/xorg-server-1.9.5.tar.bz2)、[dummy 0.3.4](https://xorg.freedesktop.org/archive/individual/driver/xf86-video-dummy-0.3.4.tar.bz2) 和下述三个头文件。 |
@@ -157,7 +158,7 @@ python3.12 -B scripts/inputs.py bundle-offline --check "$D/k739/bundle"
 
 ```sh
 python3.12 -B scripts/inputs.py guest --check "$GUEST_INPUTS"
-export APK_SOURCE HW_SOURCE DECODER_INPUTS MESA_INPUTS DUMMY_INPUTS
+export APK_SOURCE HW_SOURCE DECODER_INPUTS TERMINAL_INPUTS MESA_INPUTS DUMMY_INPUTS
 python3.12 -B scripts/dependencies.py offline --cache "$D/cache" --out "$D/inputs"
 python3.12 -B scripts/dependencies.py offline --check "$D/inputs"
 export MESA_INPUTS="$D/inputs/mesa" DUMMY_INPUTS="$D/inputs/xorg"

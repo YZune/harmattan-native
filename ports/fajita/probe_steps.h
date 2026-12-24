@@ -54,6 +54,22 @@
 #elif defined(PROBE_TRANSFER)
     {13200, MAPS, NULL, 0, 0, 0, 0}, SNAP(30000, transfer),
     LEAVE(35000), SNAP(39000, final_home),
+#elif defined(PROBE_TERMINAL)
+    PRESS(13600, 380, 17), SNAP(15600, menu), PRESS(16300, 240, 725),
+    SWIPE(18200, 240, 720, 0, -260), SNAP(20500, terminal_scrolled),
+    OPEN(21200, TERMINAL_APP, TILE_X(TERMINAL_APP), TILE_Y(TERMINAL_APP) - 64),
+    {24900, MAPS, NULL, 0, 0, 0, 0}, SNAP(26300, terminal),
+    /* Type id and Return with the original Maliit keyboard. */
+    PRESS(27500, 360, 580), PRESS(28200, 144, 655), PRESS(28900, 433, 816),
+    SNAP(31000, output), LEAVE(32300), SNAP(34600, minimized),
+    SWIPE(35500, 391, 600, -324, 0), SNAP(37900, task),
+    OPEN(38800, TERMINAL_APP, 95, 225), SNAP(41700, resumed),
+    {43000, MINIMIZE, NULL, 210, 1, 0, 690}, SNAP(46400, closed),
+    SWIPE(47800, 60, 600, 324, 0), SNAP(50200, launcher),
+    /* Closing the last task resets the launcher to the top. */
+    SWIPE(51200, 240, 720, 0, -260),
+    OPEN(53800, TERMINAL_APP, TILE_X(TERMINAL_APP), TILE_Y(TERMINAL_APP) - 64),
+    SNAP(58800, fresh_shell), LEAVE(60000), SWIPE(62100, 240, 420, 0, 260), SNAP(64600, final_home),
 #elif defined(PROBE_ANGRYBIRDS)
     SWIPE(13400, 240, 720, 0, -260), SNAP(15500, game_scrolled),
     {15800, MAPS, NULL, 0, 0, 0, 0},

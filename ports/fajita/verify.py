@@ -30,6 +30,7 @@ import retail_ui
 import probe_groups
 import sensors
 import startup_audio
+import terminal_app
 import retail_pixels as pixels
 import resident
 import linux739
@@ -348,6 +349,7 @@ def _inspect_image(folder, meta, *, check_shader, clock_libs=False, worker_refer
         retail_ui.xserver.verify(tree, meta, late)
     launcher.verify(tree, meta)
     angrybirds.verify_profile(tree, meta)
+    terminal_app.verify(tree, meta)
     resident.verify(tree, meta)
     if extra:
         from build import context_provider, session_bus
@@ -375,7 +377,7 @@ def _inspect_image(folder, meta, *, check_shader, clock_libs=False, worker_refer
         provider = 'usr/share/contextkit/providers/fajita.context'
         require(tree.resolve(message_bus.SESSION if ui else 'etc/bus.conf') ==
                 session_bus(True, ui, extended=extra.get('desktop'), settings=extra.get('wcn_settings'),
-                            game=game) and
+                            game=game, terminal='meego_terminal' in meta) and
                 (tree.resolve(provider) if provider in tree.rows else None) ==
                 context_provider(extra['wifi'] and not (hardware.scan_mode(extra) or hardware.driver_mode(extra)
                                                         or hardware.connection_mode(extra)),
@@ -1294,23 +1296,24 @@ def _panel(meta, session, *, expired_scan, samples=None, threads=None, motion=No
             retail_ui.check_mode_services(text)
         if meta['mode'] == 'ui-check':
             game = meta.get('angry_birds', False)
+            terminal = 'meego_terminal' in meta
             if 'probe' in meta:
                 import probes
                 result['retail_ui'] = probes.check_session(session, text, meta)
             elif meta.get('power_check'):
                 import power_replay
-                result['retail_ui'] = power_replay.check_session(session, text, game=game, bilinear=filtered)
+                result['retail_ui'] = power_replay.check_session(session, text, game=game, terminal=terminal, bilinear=filtered)
             elif meta.get('motion_check'):
                 import motion_replay
                 require(motion is not None, 'missing verified Swipe reference')
-                result['retail_ui'] = motion_replay.check_session(session, text, motion, game=game,
+                result['retail_ui'] = motion_replay.check_session(session, text, motion, game=game, terminal=terminal,
                                                                 bilinear=filtered)
             elif meta.get('apps_check'):
                 import apps_replay
-                result['retail_ui'] = apps_replay.check_session(session, text, game=game, bilinear=filtered)
+                result['retail_ui'] = apps_replay.check_session(session, text, game=game, terminal=terminal, bilinear=filtered)
             elif meta.get('desktop_check'):
                 import desktop_replay
-                result['retail_ui'] = desktop_replay.check_session(session, text, game=game, bilinear=filtered)
+                result['retail_ui'] = desktop_replay.check_session(session, text, game=game, terminal=terminal, bilinear=filtered)
                 if release == linux739.RELEASE:
                     linux739.check_keyboard_clock(text)
             else:
