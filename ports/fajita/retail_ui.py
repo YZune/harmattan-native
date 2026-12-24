@@ -293,6 +293,10 @@ def verify(tree, meta):
             (b'schedstat' in init) == ('threads' in meta), 'performance monitor mismatch')
     bridge = tree.resolve('bin/xbridge')
     flipping = 'page_flip' in meta
+    direct = 'scanout_targets' in meta
+    require((not direct or flipping) and all((marker in bridge) == direct for marker in
+            (b'GPU direct=', b'vkGetMemoryFdKHR', b'VK_EXT_external_memory_dma_buf')),
+            'unexpected direct scanout path')
     require((not flipping or (enabled and meta['page_flip'] is True)) and
             all((marker in bridge) == flipping for marker in
                 (b'KMS flips=', b'KMS unavailable=')),
@@ -310,7 +314,9 @@ def verify(tree, meta):
     require(not worker or (filtering and meta['card_worker'] is True), 'unexpected preview worker')
     require((not filtering or (cache and meta['card_filter'] is True)) and
             (b'GPU cards=' in bridge) == filtering and
-            (b'GPU offscreen=2' in bridge) == (filtering and meta['mode'] == 'ui-check'),
+            all((f'GPU offscreen={n}'.encode() in bridge) ==
+                (filtering and meta['mode'] == 'ui-check' and n == meta.get('scanout_targets', 2))
+                for n in (2, 3)),
             'unexpected card filter or offscreen test')
     if cache:
         module = tree.resolve(paint)

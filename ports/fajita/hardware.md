@@ -355,7 +355,7 @@ On the phone, the interface started down. Opening **6T Settings → USB network*
 
 ## Optional host GPU test
 
-The optional [pixel check](tests/run_gpu.py) needs a host C compiler, Python 3.12+, glslangValidator, Vulkan headers and a local library exporting vkGetInstanceProcAddr. It checks both slots, three row pitches, partial updates and the original task preview layouts without a phone.
+The optional [pixel check](tests/run_gpu.py) needs a host C compiler, Python 3.12+, glslangValidator, Vulkan headers and a local library exporting vkGetInstanceProcAddr. It checks nearest and bilinear scaling with three row pitches, ordinary uploads and prefilled input buffers. It compares all dispatched rows, including padding and partial workgroups, and exercises the original task previews without a phone.
 
 ```sh
 python3.12 -B ports/fajita/tests/run_gpu.py --include "$VULKAN_INCLUDE" "$VULKAN_LIBRARY"
@@ -375,13 +375,13 @@ In these filtered diagnostics the PNG still shows the KMS readback. A private `f
 
 The [bridge](bridge.c) wakes on XDamage and reads a private MIT-SHM surface when available. Mesa Turnip [scales](scale.comp) 480 × 854 to a centered 1080 × 1922 on Adreno 630. [Changed rows](presentation.h) bound framebuffer writes and, with Vulkan 1.1 dispatch offsets, GPU work. Other Vulkan paths retain a full dispatch.
 
-The [two-slot queue](scanout.h) separates X11 sampling and submission from fence waits and ordered writes to the display. Each slot owns its input, output, descriptors, commands and fence until the ordered write completes. The producer can read another change into a separate CPU image while both slots are busy. It waits for space only before submitting that change. For a forwarded gesture XDamage can wake the producer up to 12 ms into the frame period. New touch input interrupts this wait. It drains pending work before readback, manual display recommit, measurement boundaries and exit. A GPU error or pixel mismatch retires the queue, discards dependent changes and repaints the latest scene on the CPU. A framebuffer I/O error fails the session.
+The [two-slot queue](scanout.h) separates X11 sampling and submission from fence waits and ordered flips. On 7.3.9 the producer waits for a free slot before the next X11 read. During a forwarded gesture XDamage can wake it up to 12 ms into the frame period. New input interrupts the wait. The bridge drains pending work before readback, manual display recommit, measurement boundaries and exit.
 
-On the desktop, [synchronised page flips](page_flip.h) use two KMS framebuffers in the existing DSI mode. This pair is separate from the Vulkan queue. Writes cover changes to the current and previous frame so the back page catches up. Readbacks check the current CRTC framebuffer. The original fb0 is restored before exit. A failure to open this path leaves fb0 available, but the new desktop's hardware check requires the matching flip and restore evidence.
+For [synchronised flips](page_flip.h), Turnip exports three linear buffers as DMA-BUFs. KMS imports them once and presents the scaled output in the current DSI mode. The [display bridge](scanout.md) keeps separate CPU pages for startup and recovery. It checks the active CRTC framebuffer during readback and restores fb0 on exit. A GPU failure forces a full CPU repaint. A display I/O failure stops the session.
 
 [PR1.3 mcompositor](mcompositor.md) performs all window composition in GLES2. Only its finished output enters the scaler. The bridge neither redirects application windows nor combines their pixmaps. The build verifier rejects the retired window manager and layer pipeline.
 
-The bridge compares initial scaling, forced repaints and readbacks with an independent CPU reference. The isolated replay also checks both GPU slots against the last composed frame offscreen. These checks do not count as presentations. GPU failure stops hardware acceptance.
+The bridge checks initial scaling, forced repaints and readbacks against an independent CPU reference. After restoring fb0, the isolated replay checks all three targets offscreen against the final scene. These checks do not count as flips. New desktop captures must account for every completed GPU frame as a direct flip. A failed import or CPU fallback cannot pass.
 
 Full framebuffer comparisons cover the first frame, forced repaints, replay captures and the final submission. A capture of a stationary page checks the pixels already displayed against a fresh CPU reference. [Replay timings](desktop.md) measure completed writes of changed frames. Neither the display controller's interrupts nor these submissions measure physical visibility or touch latency.
 

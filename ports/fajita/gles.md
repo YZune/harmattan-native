@@ -64,6 +64,14 @@ The [transport](egl/transport.rs) stores the thread identity, context and both s
 
 The compositor borrows socket 0. An application owns its socket, including during connection setup. The [native callbacks](gles_connection.h) check peer credentials, receive a single descriptor and map a regular file of exactly the channel size. Rust closes the temporary descriptor after the mapping attempt, releases an owned socket on failure and clears the store before unmapping. The [C tests](tests/gles_transport.c) exercise actual descriptor transfers, rejected ancillary data, mapping sizes, repeated close and reconnect. The broker and the wire format stay unchanged.
 
+On a dedicated blocking socket the [receiver](gles_io.h) waits in `recvmsg` itself. The client sets a five-second receive timeout once per connection and falls back to the original timed poll if that fails. The worker waits for the next packet or disconnect. Both sides retry interruptions and reject short, oversized or truncated packets. [Packet tests](tests/gles_wire.c) cover both waiting paths and expiry.
+
+The [worker](gles/objects.rs) checks the expected slot of a generated name before scanning. A hit must still be visible and match the exact name. Explicit IDs, deleted instances retained in other contexts, name reuse and compaction can all invalidate the guess. Private Mesa IDs need collision checks after the first wrap. [Buffer cleanup](gles/buffers.rs) skips scans while all buffers are named and a context still owns the group. Closing the last context releases every remaining buffer.
+
+In a host test on 24 December 2026, two threads exchanged 120,000 local datagrams per implementation in alternating runs. Median round-trip time across 4,000-message blocks fell from 5.97 to 5.64 µs. A separate optimized Rust test mixed texture binds, buffer lookups, rebinds and collection. With 128 objects, six runs of 40,000 iterations gave median times of 119 → 9 ns for consecutive names and 125 → 74 ns after deleting and replacing every seventh name. Eight irregular names took about 21 ns in both versions. Checksums matched.
+
+The paired 6T [AppGL test](tests/appgl.c) exercises repeated creation, binding, reuse and deletion. Summing the first and last 200 iterations for each of the three object types gave 75.94 ms on `c6d278d` and 78.51 ms on the [frozen candidate](scanout.md#frame-delivery-after-c6d278d). The intermediate transport trial took 67.46 ms. These device samples show no consistent improvement for small, short-lived object sets.
+
 ## GLES protocol checks
 
 The [generator](gles_api.py) produces the C and Rust operation tables from the same list. The ARM32 packet layout and operation numbers stay fixed. The worker copies one 48-byte header before calling the [private interface](gles_protocol.h).

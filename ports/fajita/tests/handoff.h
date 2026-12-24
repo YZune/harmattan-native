@@ -2,8 +2,9 @@
 enum { HOME_BG = 0xabcdef, APP_BG = 0x123456, OVERLAY_BG = 0x345678 };
 
 static void check_root(unsigned color, int stable) {
-    XImage *image = desktop_image();
-    assert(image && XGetPixel(image, 239, 417) == color);
+    static uint32_t rotated[HEIGHT * WIDTH];
+    XImage *image = desktop_image(rotated);
+    assert(image && image->data == (char *)rotated && XGetPixel(image, 239, 417) == color);
     assert(overlay_ready() == stable);
     release_image(image);
 }
@@ -62,7 +63,7 @@ static void stress_handoff(Window app, int shared) {
         /* Read even when the first check would have skipped the frame.
          * Count exposures that only the second check could have caught. */
         int pending = overlay_pending;
-        XImage *image = desktop_image();
+        XImage *image = desktop_image(NULL);
         assert(image);
         unsigned color = XGetPixel(image, 239, 417);
         int ready = overlay_ready();

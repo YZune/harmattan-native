@@ -67,12 +67,23 @@ static void packets(void) {
     unsigned words[] = {gl_record_size(4), 0}, reply = 0;
     assert(!socketpair(AF_UNIX, SOCK_DGRAM, 0, pair));
     assert(!channel_read(pair[1], &reply, 0));
-    for (size_t size = 1; size <= sizeof words; size++) {
-        assert(send(pair[0], words, size, 0) == (ssize_t)size);
-        assert(channel_read(pair[1], &reply, 10) == (size == sizeof reply));
-        if (size == sizeof reply)
-            assert(reply == words[0]);
+    assert(!channel_reply_timeout(-1));
+    assert(channel_reply_timeout(pair[1]));
+    struct timeval limit;
+    socklen_t n = sizeof limit;
+    assert(!getsockopt(pair[1], SOL_SOCKET, SO_RCVTIMEO, &limit, &n));
+    assert(n == sizeof limit && limit.tv_sec == 5 && !limit.tv_usec);
+    for (int timeout = -1; timeout <= 10; timeout += 11) {
+        for (size_t size = 1; size <= sizeof words; size++) {
+            assert(send(pair[0], words, size, 0) == (ssize_t)size);
+            assert(channel_read(pair[1], &reply, timeout) == (size == sizeof reply));
+            if (size == sizeof reply)
+                assert(reply == words[0]);
+        }
     }
+    limit = (struct timeval){.tv_usec = 20000};
+    assert(!setsockopt(pair[1], SOL_SOCKET, SO_RCVTIMEO, &limit, sizeof limit));
+    assert(!channel_read(pair[1], &reply, -1) && (errno == EAGAIN || errno == EWOULDBLOCK));
     close(pair[0]);
     close(pair[1]);
 }

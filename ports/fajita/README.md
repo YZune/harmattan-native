@@ -29,7 +29,7 @@ Follow the [original services and board interfaces](services.md) in startup orde
 
 The [builder](build.py) checks the original media identities, uses debugfs to select binaries, shared objects, translations, fonts and themes read-only, and constructs an initramfs with a new PID 1. The kernel, device tree and modules come from the verified 7.3.9 bundle built from the locked source inputs, repository board sources and toolchain. Nokia ARM32 programs use the original glibc and Qt 4. AArch64 helpers use musl. The desktop and applications run as UID 1000. The root and home filesystems live in RAM. A [paired installation](resident.md#persistent-mydocs) can mount MyDocs separately.
 
-PR1.3 Xorg runs locally at 854 × 480. The original window manager owns XComposite, focus and stacking. The [display bridge](bridge.c) observes window changes, maps touch coordinates, and rotates and scales the finished scene to 1080 × 1922 in the center of the 1080 × 2340 panel. Scanout uses two buffers and compares active display pixels with an independent CPU reference.
+PR1.3 Xorg runs locally at 854 × 480. The original window manager owns XComposite, focus and stacking. The [display bridge](bridge.c) observes window changes, maps touch coordinates, and rotates and scales the finished scene to 1080 × 1922 in the center of the 1080 × 2340 panel. The [two-slot queue](scanout.md) presents three rotating Vulkan buffers directly through KMS. An independent CPU reference checks the active pixels.
 
 New builds use [bilinear scaling](hardware.md#compare-final-panel-filters) for the 1× desktop. Add `--nearest` to the desktop build command below to compare pixel edges.
 

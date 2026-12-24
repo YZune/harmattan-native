@@ -94,6 +94,7 @@ static long msec(void) {
 #endif
 #include "panel.h"
 #ifdef WITH_RETAIL_UI
+#define DIRECT_SCANOUT
 #include "page_flip.h"
 #ifdef WITH_COMPANION
 #include "companion.h"
@@ -274,7 +275,17 @@ static void scale_cpu(const XImage *im) {
 static long x_read_us;
 #endif
 #include "adreno.h"
-_Alignas(16) static unsigned char previous[SURFACE_BYTES];
+#include "source_cache.h"
+#ifdef FAJITA_LINUX_739
+#include <sys/syscall.h>
+#include "render_hint.h"
+static int get_render_attr(struct render_attr *attr) {
+    return syscall(SYS_sched_getattr, 0, attr, sizeof *attr, 0);
+}
+static int set_render_attr(const struct render_attr *attr) {
+    return syscall(SYS_sched_setattr, 0, attr, 0);
+}
+#endif
 static int unverified;
 #ifdef PROBE_DENSITY
 static long density_start;
@@ -496,7 +507,11 @@ static int render_frame(const char *refresh, int snapshot) {
     if (motion.name)
         trace_x_begin = frame_us();
 #endif
-    XImage *im = desktop_image();
+    uint32_t *target = rotation_target();
+    /* A pre-desktop exposure need not have advanced the ring. */
+    if ((const void *)target == previous)
+        preserve_source();
+    XImage *im = desktop_image(target);
 #ifdef APPS_CHECK
     /* Sample the player's own X window in the same instant as the root
      * read, before frame processing and readback can cross a 1 Hz
@@ -581,7 +596,7 @@ static int render_frame(const char *refresh, int snapshot) {
             pitch = 0;
         }
 #endif
-        struct rows rows = update_rows(previous, pixels, pitch, repaint);
+        struct rows rows = remember_source(pixels, pitch, repaint, target);
 #ifdef WITH_BILINEAR
         /* A changed texel contributes beyond its nearest-neighbour footprint.
          * Expand before merging the inactive page's outstanding damage. */
@@ -598,7 +613,7 @@ static int render_frame(const char *refresh, int snapshot) {
 #endif
 #ifdef PROBE_DENSITY
         /* Return to the stock scanout on the first actual X change or
-         * explicit read. page_rows also invalidates the other HD page. */
+         * explicit read. The ring carries this repaint to all targets. */
         if (density_start && (snapshot || rows.end > rows.begin)) {
             printf("WM density_hold_us=%ld\n", frame_us() - density_start);
             density_start = 0;
@@ -608,13 +623,16 @@ static int render_frame(const char *refresh, int snapshot) {
 #ifdef WITH_RETINA
         if (rows.end > rows.begin) {
             // A glyph can gain or lose detail without a change to its
-            // 1x bounding rows. Cover both footprints before page_rows()
-            // accounts for the inactive page's missed display update.
+            // 1x bounding rows. Cover both footprints before accounting
+            // for each target's missed display updates.
             if (density_active)
                 rows = include_ink(rows, qt_ink);
             density_active = qt_scan();
-            if (density_active)
+            if (density_active) {
+                /* The dense representation replaces this slot's input. */
+                preserve_source();
                 rows = include_ink(rows, qt_ink);
+            }
         }
 #endif
         int changed = rows.end > rows.begin;
@@ -671,11 +689,9 @@ static int render_frame(const char *refresh, int snapshot) {
                     close_pages();
                 }
             }
-            if (pages.fd >= 0)
-                rows = page_rows(&pages.missed, rows);
 #endif
 #ifdef WITH_HARDWARE
-            if (valid && show(rows, check, source)) {
+            if (valid && show(rows, check, source, previous)) {
                 ++requested;
 #else
             if (valid)
@@ -969,6 +985,9 @@ int main(int argc, char **argv) {
     int previous_contacts = 0;
     long responsive = start + 14000, phase = 0;
     int idle_poll = 0;
+#ifdef FAJITA_LINUX_739
+    struct render_hint hint = {0};
+#endif
     FILE *deadline = fopen("/run/ui-until", "we");
     if (deadline) {
 #ifdef WITH_RESIDENT
@@ -1147,6 +1166,9 @@ int main(int argc, char **argv) {
          * the regular poll if there is no damage observer. */
         startup_damage = panel_started && damage && startup_active();
 #endif
+#ifdef FAJITA_LINUX_739
+        render_activity(&hint, now, ready && output.running && activity, get_render_attr, set_render_attr);
+#endif
         if (activity) {
             if (idle_poll && previous_contacts != real_events)
                 next = now;
@@ -1280,9 +1302,21 @@ int main(int argc, char **argv) {
             break;
         }
 #ifdef WITH_HARDWARE
+#ifdef FAJITA_LINUX_739
+        if (ready && output.running && requested != before)
+            render_activity(&hint, now, 1, get_render_attr, set_render_attr);
+#endif
         if (requested != before && responsive < now + 160)
             responsive = now + 160;
         idle_poll = now >= responsive;
+#if defined(FAJITA_LINUX_739) && defined(DIRECT_SCANOUT)
+        /* A displayed direct page provides a common phase reference for
+         * all clients. Input keeps waking poll_redraw during this wait. */
+        if (ready && activity && !refresh && requested != before && exported && !gpu_off) {
+            next = direct_deadline(&phase, now, frame_us(), last_write, occupied_slots());
+            continue;
+        }
+#endif
         long last_flip = 0;
         unsigned pending = 0;
         int home_drag = 0;
@@ -1315,6 +1349,9 @@ int main(int argc, char **argv) {
         status = 6;
     stop_writer();
 #ifdef FAJITA_LINUX_739
+    render_activity(&hint, hint.until, 0, get_render_attr, set_render_attr);
+    printf("WM frame_hint started=%u stopped=%u unavailable=%d\n",
+           hint.started, hint.stopped, hint.unavailable);
     printf("WM ime_damage=%u waits=%u budget_us=%ld elapsed_us=%ld\n",
            ime.changes, ime.waits, ime.budget_us, ime.elapsed_us);
 #endif

@@ -5,6 +5,37 @@
 const HZ: i64 = 60;
 const TICK: i64 = 1000; // one refresh in sixtieths of a millisecond
 
+fn tick(phase: &mut i64, now: i64) {
+    if *phase == 0 || now * HZ > *phase + 4 * HZ {
+        *phase = now * HZ;
+    }
+    *phase += TICK;
+}
+
+// The last retired page is the reference for all occupied slots, even
+// when a writer has finished a job that the producer has yet to retire.
+// Leave 14 ms for X damage, scaling and KMS. Correct the polling phase
+// gradually, without holding input or changing the producer's 60 Hz tick.
+pub fn direct_deadline(
+    phase: &mut i64,
+    now: i64,
+    sampled_us: i64,
+    last_us: i64,
+    depth: u32,
+) -> i64 {
+    tick(phase, now);
+    // The prior flip can finish between the poll and the X read. Check
+    // freshness at submission, while keeping the poll as the clock origin.
+    let elapsed = sampled_us - last_us;
+    let slots = i64::from(depth);
+    if (1..=2).contains(&depth) && last_us > 0 && elapsed >= 0 && elapsed * HZ < slots * 1_000_000 {
+        let target = last_us * HZ / 1000 + (slots + 1) * TICK - 14 * HZ;
+        let advance = (*phase - (now + 15) * HZ).clamp(0, 2 * HZ);
+        *phase += (target - *phase).clamp(-advance, 2 * HZ);
+    }
+    (*phase + HZ - 1) / HZ
+}
+
 // Keep the fractional phase between polls. The caller supplies lead times
 // in ms. A zero single-page lead disables the early poll.
 pub fn deadline(
@@ -15,10 +46,7 @@ pub fn deadline(
     full_lead: i32,
     single_lead: i32,
 ) -> i64 {
-    if *phase == 0 || now * HZ > *phase + 4 * HZ {
-        *phase = now * HZ;
-    }
-    *phase += TICK;
+    tick(phase, now);
     if last_us > 0 {
         // The read supplies the second flip following the last completion.
         let target = last_us * HZ / 1000 + 2 * TICK;
@@ -126,6 +154,39 @@ mod tests {
         ] {
             let mut phase = 0;
             assert_eq!(deadline(&mut phase, 5000, 5000000 - gap, 1, 4, lead), due);
+        }
+    }
+
+    #[test]
+    fn direct_poll_tracks_the_next_free_refresh() {
+        for depth in [1, 2] {
+            for gap in -1..=34000 {
+                let mut phase = 0;
+                let due = direct_deadline(&mut phase, 5000, 5_000_000, 5_000_000 - gap, depth);
+                let tick = 5000 * HZ + TICK;
+                if gap < 0 || gap * HZ >= i64::from(depth) * 1_000_000 {
+                    assert_eq!(phase, tick);
+                } else {
+                    let lead = (i64::from(depth) + 1) * TICK - (gap * HZ + 999) / 1000;
+                    let desired = (5000 - 14) * HZ + lead;
+                    assert_eq!(phase, desired.clamp(5015 * HZ, tick + 2 * HZ));
+                }
+                assert!((5015..=5019).contains(&due));
+            }
+        }
+        // Completion while inside X11 is a valid reference. A timestamp
+        // later than the current submission still cannot steer the clock.
+        let mut phase = 0;
+        assert_eq!(
+            direct_deadline(&mut phase, 5000, 5_004_000, 5_002_000, 1),
+            5019
+        );
+        for (depth, last) in [(0, 4_999_000), (3, 4_999_000), (1, 0)] {
+            let mut phase = 0;
+            assert_eq!(
+                direct_deadline(&mut phase, 5000, 5_000_000, last, depth),
+                5017
+            );
         }
     }
 

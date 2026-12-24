@@ -58,6 +58,53 @@ impl Flip {
     }
 }
 
+// The queue can hold two unfinished jobs. With three targets, reserving
+// job n implies that n-2 has already flipped, releasing target n-3.
+// Only the producer advances the ring, once per reserved GPU job. After
+// any lost job the entire ring is quarantined with the queue.
+#[repr(C)]
+#[derive(Default)]
+pub struct PageRing {
+    next: u32,
+    warm: u32,
+    last: [Rows; 2],
+}
+const _: () = assert!(size_of::<PageRing>() == 24 && align_of::<PageRing>() == 4);
+
+// A read can be discarded before submission. Only page_target advances
+// the ring, so repeated source reads keep using the same spare input.
+#[unsafe(no_mangle)]
+pub extern "C" fn page_next(ring: &PageRing) -> u32 {
+    ring.next
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn page_target(ring: &mut PageRing, change: &mut Rows) -> u32 {
+    let target = ring.next;
+    ring.next = (target + 1) % 3;
+    let delta = *change;
+    if ring.warm < 3 {
+        ring.warm += 1;
+        *change = Rows { begin: 0, end: H };
+    } else {
+        *change = delta.cover(ring.last[0]).cover(ring.last[1]);
+    }
+    ring.last = [delta, ring.last[0]];
+    target
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn page_direct(
+    flip: &mut Flip,
+    crtc: u32,
+    current: u32,
+    fb: u32,
+    submit: Submit,
+    receive: Receive,
+) -> bool {
+    fb != 0 && fb != current && flip.commit(crtc, fb, submit, receive)
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn page_present(
     flip: &mut Flip,

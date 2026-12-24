@@ -88,6 +88,24 @@ static void truncated(void) {
         assert(fcntl(fds[i], F_GETFD) < 0 && errno == EBADF);
 }
 
+static void exchange(void) {
+    sockets();
+    char handle[32];
+    int fd = dup(ram);
+    assert(fd >= 3);
+    snprintf(handle, sizeof handle, "%d", fd);
+    assert(!setenv("FAJITA_GLES_RAM", handle, 1));
+    assert(client_io.acquire(pair[0]) == fd && reply_wait_ms == -1);
+    assert(!getenv("FAJITA_GLES_RAM"));
+    assert(channel_send(pair[1], 200));
+    assert(client_io.exchange(pair[0], 100) == 200);
+    unsigned packet;
+    assert(channel_read(pair[1], &packet, 100) && packet == 100);
+    close(fd);
+    close(pair[0]);
+    close(pair[1]);
+}
+
 static void lifecycle(void) {
     struct fgl_io io = client_io;
     io.socket = no_socket;
@@ -162,6 +180,7 @@ int main(void) {
     rejected(1, 1, 4);
     truncated();
     lifecycle();
+    exchange();
     fclose(f);
     return 0;
 }

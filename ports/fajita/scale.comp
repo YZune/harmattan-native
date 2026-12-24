@@ -13,20 +13,32 @@ layout(push_constant) uniform Dimensions { uint stride; };
 // Clamp to the edge texels. Use 8 fractional bits per axis and round
 // the final channel only, so the CPU reference can check every bit.
 uint centre(uint p, uint n, uint span) {
-    uint q = ((2u*p + 1u)*n*128u + span/2u)/span;
+    // In 8.8 units both steps are slightly below 114. Round just
+    // the shortfall from 57 times the odd pixel centre. The division
+    // uses constants only. At most 3843/(2^23) units of error cannot
+    // reach the nearest half-integer (1/1922 away on these two axes).
+    uint error = 114u*span - n*256u;
+    uint step = ((error << 21) + span/2u)/span;
+    uint odd = 2u*p + 1u;
+    uint q = 57u*odd - ((odd*step + (1u<<21)) >> 22);
     return clamp(q, 128u, (n-1u)*256u+128u) - 128u;
 }
-uvec3 rgb(uint i) {
-    return (uvec3(src[i]) >> uvec3(16,8,0)) & 255u;
+ivec3 rgb(uint i) {
+    return ivec3((uvec3(src[i]) >> uvec3(16,8,0)) & 255u);
+}
+// One signed product per channel. Both stages keep all fractional
+// bits and even the final rounded numerator is below 2^24.
+ivec3 blend(ivec3 a, ivec3 b, uint weight) {
+    return (a << 8) + (b-a)*int(weight);
 }
 uint filtered(uint x, uint y) {
     uint u = centre(x,480u,1080u), v = centre(y,854u,1922u);
     uint left = u >> 8, right = min(left+1u,479u);
     uint top = (v >> 8)*480u, bottom = min(top+480u,853u*480u);
     uint a = u & 255u, b = v & 255u;
-    uvec3 t = rgb(top+left)*(256u-a) + rgb(top+right)*a;
-    uvec3 s = rgb(bottom+left)*(256u-a) + rgb(bottom+right)*a;
-    uvec3 c = (t*(256u-b) + s*b + 32768u) >> 16;
+    ivec3 t = blend(rgb(top+left), rgb(top+right), a);
+    ivec3 s = blend(rgb(bottom+left), rgb(bottom+right), a);
+    uvec3 c = uvec3((blend(t,s,b) + 32768) >> 16);
     return 0xff000000u | (c.r<<16) | (c.g<<8) | c.b;
 }
 #endif

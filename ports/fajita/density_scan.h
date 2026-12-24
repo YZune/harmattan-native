@@ -53,8 +53,9 @@ static void density_shot(const char *label) {
         printf("UI_TEST failed=density-window\n");
         return;
     }
+    preserve_source();
     density_active = 1;
-    int ok = show((struct rows){0, H}, 1, frame_us());
+    int ok = show((struct rows){0, H}, 1, frame_us(), previous);
     density_active = 0;
     if (!ok || gpu_off) {
         printf("UI_TEST failed=density-flip\n");

@@ -21,6 +21,7 @@ static unsigned sheet_read_us;
 #endif
 
 struct frame_job {
+    unsigned target;
 #if defined(PROBE_RASTER) && defined(WITH_RETINA)
     int doubled;
 #endif
@@ -62,6 +63,9 @@ static struct {
     pthread_cond_t changed;
     pthread_t writer;
     struct scanout_queue queue;
+#ifdef DIRECT_SCANOUT
+    struct page_ring ring; /* producer only */
+#endif
     int running, stop;
     struct frame_job jobs[FRAME_SLOTS];
 } output = {.mutex = PTHREAD_MUTEX_INITIALIZER, .changed = PTHREAD_COND_INITIALIZER};
@@ -95,7 +99,7 @@ static void *write_frames(void *unused) {
             continue;
         }
         struct frame_job *job = &output.jobs[index];
-        struct gpu_slot *slot = &slots[index];
+        struct gpu_slot *slot = &slots[job->target];
         pthread_mutex_unlock(&output.mutex);
 
         long start = frame_us();
@@ -104,7 +108,7 @@ static void *write_frames(void *unused) {
 #endif
         VkResult result = gpu_finish(slot);
         job->times.waited = frame_us() - start;
-        job->gpu = scanout_finish(result, __LINE__, index, job->check, matches_reference);
+        job->gpu = scanout_finish(result, __LINE__, job->target, job->check, matches_reference);
         if (!job->gpu.failure_step) {
             job->times.writing = frame_us();
             job->written = write_rows(slot->output.data, job->rows);
@@ -226,8 +230,12 @@ static int cpu_write(struct rows rows, int check) {
 #ifdef WITH_RETAIL_UI
     /* A lost queue can skip more than one delta. Refresh both pages
      * from the full CPU shadow after a display GPU failure. */
-    if (gpu_off && pages.fd >= 0)
-        rows = pages.missed = (struct rows){0, H};
+    if (pages.fd >= 0) {
+        if (gpu_off)
+            rows = pages.missed = (struct rows){0, H};
+        else
+            rows = page_rows(&pages.missed, rows);
+    }
 #endif
     long start = frame_us();
     scale_reference();
@@ -280,6 +288,8 @@ static int prepare_frames(unsigned keep, unsigned *reserved) {
         pthread_mutex_unlock(&output.mutex);
         if (next.action == SCAN_REPAINT) {
             stop_writer();
+            /* No GPU target participates in the CPU recovery write. */
+            preserve_source();
             gpu_disable(job.gpu.failure_step, job.gpu.result);
             if (!cpu_write((struct rows){0, H}, 1))
                 return stop_output();
@@ -321,13 +331,25 @@ static int publish_job(unsigned index, struct frame_job job, int submitted) {
     return 1;
 }
 
-/* X11 has already read into an independent CPU shadow. Frame n+2 can
- * therefore be sampled while the GPU computes n+1 and fb0 consumes n.
- * Reserve a slot only now, and only when there is a change to submit. */
-static int show(struct rows rows, int check, long source) {
+/* After prepare_source_read on 7.3.9, at most one job is in flight.
+ * Its input is distinct from the next target. Nothing advances the ring
+ * between selecting a destination for rotation and submitting a change.
+ * Keep the last accepted input readable for checks and recovery. */
+static uint32_t *rotation_target(void) {
+#if defined(DIRECT_SCANOUT) && defined(FAJITA_LINUX_739)
+    if (output.running && !gpu_off)
+        return slots[page_next(&output.ring)].input.data;
+#endif
+    return NULL;
+}
+
+static int show(struct rows rows, int check, long source, const unsigned char *packed) {
     if (gpu_off || (!device && access("/run/loaded", R_OK)))
         return cpu_write(rows, check);
     check |= !gpu_frames;
+    /* Keep the reference independent before submitting a checked job. */
+    if (check)
+        preserve_source();
     unsigned index;
     if (!prepare_frames(check ? 0 : FRAME_SLOTS - 1, &index))
         return 0;
@@ -338,14 +360,21 @@ static int show(struct rows rows, int check, long source) {
         gpu_step = -2;
         output.running = !pthread_create(&output.writer, NULL, write_frames, NULL);
     }
-    if (!output.running || !gpu_submit(&slots[index], previous, check ? (struct rows){0, H} : rows)) {
+    /* The queue index protects job metadata. The target index protects
+     * a Vulkan allocation until the following flip has released it. */
+#ifdef DIRECT_SCANOUT
+    unsigned target = page_target(&output.ring, &rows);
+#else
+    unsigned target = index;
+#endif
+    if (!output.running || !gpu_submit(&slots[target], packed, check ? (struct rows){0, H} : rows)) {
         struct frame_job failure = {.gpu = {.result = gpu_result, .failure_step = gpu_step}};
         return publish_job(index, failure, 0) && retire_frames(0);
     }
     if (check)
         scale_reference();
     struct frame_job job = {
-        .rows = rows, .check = check, .partial = slots[index].groups.begin > 0,
+        .target = target, .rows = rows, .check = check, .partial = slots[target].groups.begin > 0,
         .times = {.started = source, .scaling = scaling, .submitted = frame_us()},
     };
 #if defined(PROBE_RASTER) && defined(WITH_RETINA)

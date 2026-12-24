@@ -31,6 +31,7 @@ struct Buffer {
 pub(super) struct Buffers {
     last_name: u32,
     entries: Vec<Buffer>,
+    has_deleted: bool,
 }
 
 impl Buffers {
@@ -42,10 +43,16 @@ impl Buffers {
     }
 
     fn live(&self, name: Name) -> Option<Real> {
-        self.entries
-            .iter()
-            .find(|b| b.named && b.original == name)
-            .map(|b| b.real)
+        // First bind order need not match generation order.
+        let live = |b: &Buffer| b.named && b.original == name;
+        if let Some(b) = self
+            .entries
+            .get(name.0.get() as usize - 1)
+            .filter(|b| live(b))
+        {
+            return Some(b.real);
+        }
+        self.entries.iter().find(|b| live(b)).map(|b| b.real)
     }
 }
 
@@ -53,6 +60,12 @@ impl Group {
     // Only the C worker calls glDeleteBuffers, with the right context active.
     // It must not re-enter the Rust store during a release.
     pub(super) fn reap(&mut self, mut release: impl FnMut(u32)) {
+        // Binds and pointer updates can release a deleted buffer. Named
+        // storage is only eligible when the last context closes.
+        if !self.buffers.has_deleted && !self.contexts.is_empty() {
+            return;
+        }
+        self.buffers.has_deleted = false;
         let entries = &mut self.buffers.entries;
         let before = entries.len();
         entries.retain(|b| {
@@ -63,6 +76,7 @@ impl Group {
                         .iter()
                         .any(|c| c.buffers.contains(&Some(b.real)) || c.arrays.holds(b.real)))
             {
+                self.buffers.has_deleted |= !b.named;
                 return true;
             }
             release(b.real.0.get());
@@ -174,6 +188,7 @@ impl Store {
             .iter_mut()
             .find(|b| b.named && b.original == name)?;
         b.named = false;
+        g.buffers.has_deleted = true;
         let ctx = &mut g.contexts[j];
         let mut mask = ctx.arrays.detach(b.real);
         for (k, slot) in ctx.buffers.iter_mut().enumerate() {

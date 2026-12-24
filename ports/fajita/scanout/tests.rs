@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+use super::pages::{PageRing, page_next, page_target};
 use super::queue::{Action, Decision, Queue, Rows};
 
 fn submit(q: &mut Queue) -> u32 {
@@ -50,6 +51,14 @@ fn all_interleavings_of_four_frames_follow_fifo() {
         }
         let mut branch = q.clone();
         if taken < 4 && taken == sent && taken - freed < 2 {
+            // All schedules, including reservation while the writer
+            // awaits an acknowledgement. The old front remains busy.
+            if done != 0 {
+                assert_ne!(taken % 3, (done - 1) % 3);
+            }
+            for pending in done..taken {
+                assert_ne!(taken % 3, pending % 3);
+            }
             assert_eq!(branch.reserve(), Some(taken % 2));
             visit(branch, [taken + 1, sent, writing, done, freed]);
         } else if taken > sent || taken - freed == 2 {
@@ -96,6 +105,51 @@ fn all_interleavings_of_four_frames_follow_fifo() {
         }
     }
     visit(Queue::default(), [0; 5]);
+}
+
+#[test]
+fn direct_targets_match_every_row_and_forget_old_changes() {
+    use super::geometry::H;
+    let mut ring = PageRing::default();
+    let mut shadow = [0; H as usize];
+    let mut pages = [[-1; H as usize]; 3];
+    let mut latest = [0; H as usize];
+    for n in 0..2000 {
+        let begin = (n * 173) % H;
+        let delta = if n % 41 == 27 {
+            Rows { begin: 0, end: H }
+        } else {
+            Rows {
+                begin,
+                end: (begin + 1 + n % 27).min(H),
+            }
+        };
+        let range = delta.begin as usize..delta.end as usize;
+        shadow[range.clone()].fill(n);
+        latest[range].fill(n);
+        let mut r = delta;
+        let next = page_next(&ring);
+        assert_eq!(next, (n % 3) as u32);
+        assert_eq!(page_next(&ring), next);
+        let index = page_target(&mut ring, &mut r);
+        assert_eq!(index, next);
+        if n < 3 {
+            assert_eq!(r, Rows { begin: 0, end: H });
+        } else {
+            assert_eq!(
+                r.begin as usize,
+                latest.iter().position(|&t| t > n - 3).unwrap()
+            );
+            assert_eq!(
+                r.end as usize,
+                latest.iter().rposition(|&t| t > n - 3).unwrap() + 1
+            );
+        }
+        let target = &mut pages[index as usize];
+        let band = r.begin as usize..r.end as usize;
+        target[band.clone()].copy_from_slice(&shadow[band]);
+        assert_eq!(*target, shadow);
+    }
 }
 
 #[test]

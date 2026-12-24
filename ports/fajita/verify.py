@@ -1458,15 +1458,17 @@ def _panel(meta, session, *, expired_scan, samples=None, threads=None, motion=No
                 if meta.get('trace_version') == 2:
                     replay_trace.check_timing(events, timing)
                 if meta.get('page_flip'):
-                    timing['scanout'] = frame_time.page_flips(text, updates, timing['checks'])
+                    direct = hw['turnip_frames'] if 'scanout_targets' in meta else None
+                    timing['scanout'] = frame_time.page_flips(text, updates, timing['checks'], direct_frames=direct)
                     if meta.get('motion_check'):
                         motion_replay.check_timing(timing, result['retail_ui'])
                 tests = re.findall(r'^GPU offscreen=(.*)$', text, re.M)
                 offscreen = meta.get('card_filter') and meta['mode'] == 'ui-check' and not hw['cpu_fallback']
-                require(tests == (['2 scale=1 compare=exact'] if offscreen else []),
+                targets = meta.get('scanout_targets', 2)
+                require(tests == ([f'{targets} scale=1 compare=exact'] if offscreen else []),
                         'wrong offscreen comparison evidence')
                 if offscreen:
-                    timing['offscreen_verified'] = 2
+                    timing['offscreen_verified'] = targets
                 if stream:
                     result['performance']['presentation'] = timing
             else:

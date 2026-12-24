@@ -13,7 +13,15 @@ static void check_startup_damage(void) {
         XSetForeground(client, gc, i == 1 ? 0 : 0x245678);
         XFillRectangle(client, root, gc, 0, 0, CANVAS_W, CANVAS_H);
         XSync(client, False);
-        assert(poll_redraw(-1, 100, 1) && need_frame(1300, 0));
+        assert(poll_redraw(-1, 100, 1));
+        unsigned long serial = NextRequest(watch);
+        assert(need_frame(1300, 0));
+        /* The following root read will synchronize the single subtract. */
+        assert(NextRequest(watch) == serial + 1);
+        XImage *im = root_image();
+        assert(im);
+        if (im != shared_surface)
+            XDestroyImage(im);
         assert(!need_frame(1300, 0));
     }
     XFreeGC(client, gc);

@@ -672,6 +672,7 @@ def assemble(args):
         if retail_mode:
             report['system_files'] = resources
             report['page_flip'] = True
+            report['scanout_targets'] = 3
             report['card_cache'] = True
             report['card_filter'] = True
             report['card_worker'] = True

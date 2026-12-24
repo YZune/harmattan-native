@@ -344,7 +344,7 @@ class SourceOnly(unittest.TestCase):
     def test_local_c(self):
         self.run_c_units(('invoker','battery','heartbeat','time_device','display','recovery',
                          'ams641rw', 'startup', 'capture_stream', 'card_wire',
-                         'frame_map', 'render_cores', 'phone_threads', 'diagnostic_log', 'session_exit', 'xsession'))
+                         'frame_map', 'render_cores', 'render_hint', 'phone_threads', 'diagnostic_log', 'session_exit', 'xsession'))
 
     def test_touch_abi(self):
         self.run_c_units(('touch', 'contacts', 'mtev', 'lock_state'), bridge=True)
@@ -379,7 +379,7 @@ class SourceOnly(unittest.TestCase):
 
     def test_linux739_scanout(self):
         ram = ['-DFAJITA_LINUX_739=1']
-        self.run_scanout([ram, ram + ['-DDESKTOP_CHECK=1'],
+        self.run_scanout([ram, ram + ['-DDIRECT_SCANOUT=1'], ram + ['-DDESKTOP_CHECK=1'],
                           ram + ['-DSETTINGS_CHECK=1', '-DWITH_BILINEAR=1']])
 
     def run_scanout(self, configurations):

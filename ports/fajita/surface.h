@@ -117,8 +117,10 @@ static XImage *root_image(void) {
 #ifdef WITH_MCOMPOSITOR
 #include "rotate.h"
 static XImage portrait;
-static XImage *desktop_image(void) {
-    static uint32_t logical[HEIGHT * WIDTH];
+static XImage *desktop_image(uint32_t *logical) {
+    static uint32_t fallback[HEIGHT * WIDTH];
+    if (!logical)
+        logical = fallback;
     XImage *im = root_image();
     if (!im)
         return NULL;
@@ -136,7 +138,10 @@ static XImage *desktop_image(void) {
     return ok ? &portrait : NULL;
 }
 #else
-static XImage *desktop_image(void) { return root_image(); }
+static XImage *desktop_image(uint32_t *unused) {
+    (void)unused;
+    return root_image();
+}
 #endif
 
 static void release_image(XImage *im) {
