@@ -124,7 +124,7 @@ def check_power_timing(text):
     return elapsed
 
 
-def check_session(session, text, *, game=True):
+def check_session(session, text, *, game=True, bilinear=False):
     locks = shell.check_desktop(text, power=True)
     elapsed = check_power_timing(text)
     clients = ui.client_owners(text, ui.SYSTEM_CLIENTS | {'PowerMenu': ('usr/bin/fajita-power', 'libQtGui.so')})
@@ -134,7 +134,7 @@ def check_session(session, text, *, game=True):
     require(re.findall(r'^POWER_MENU (.*)$', text, re.M) ==
             ['preview=1', 'preview=2', 'preview=3'], 'missing, extra or real power action')
     windows, bodies, homes = {}, {}, {}
-    for label, window, lock, rgb in ui.verified_frames(session, images):
+    for label, window, lock, rgb in ui.verified_frames(session, images, bilinear=bilinear):
         role = ROLES[label]
         require(windows.setdefault(role, window) == window, 'window changed '+label)
         if label in SHUTDOWN:

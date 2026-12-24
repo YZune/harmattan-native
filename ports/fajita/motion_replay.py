@@ -871,7 +871,7 @@ def pan_trace(text):
     return dict(frames=count, positions=positions, left=left, right=right, max_jump=jump, pages=pages)
 
 
-def check_session(session, text, capture, *, game=True):
+def check_session(session, text, capture, *, game=True, bilinear=False):
     locks = shell.check_desktop(text)
     require('EGL status_refresh=1' in text.splitlines(), 'no live status pixmap refresh')
     clients = ui.client_owners(text, CLIENTS)
@@ -882,7 +882,8 @@ def check_session(session, text, capture, *, game=True):
                               swipes=5, cancelled=0)
     windows, frames, bodies = {}, {}, {}
     clocks = ui.clock_checks(text, images, 'final_home')
-    for label, window, _, rgb in ui.verified_frames(session, images, originals=capture.pngs, clocks=clocks):
+    for label, window, _, rgb in ui.verified_frames(session, images, originals=capture.pngs,
+                                                   clocks=clocks, bilinear=bilinear):
         role = ROLES[label]
         require(windows.setdefault(role, window) == window, 'replaced window '+label)
         if label in MENUS:

@@ -104,12 +104,13 @@ def check_scaler(bridge, module=None, card=None):
                     bridge.count(code) == 1, 'embedded compute shader differs from '+name+'.comp')
 
 
-def compile_scaler(name='scale', *, density=False, retina=False):
+def compile_scaler(name='scale', *, density=False, retina=False, bilinear=False):
     source = Path(__file__).with_name(name+'.comp')
     with tempfile.TemporaryDirectory() as folder:
         binary = Path(folder)/'scale.spv'
         subprocess.run([os.environ.get('GLSLANG_VALIDATOR', 'glslangValidator'), '-V',
                         *(['-DPROBE_DENSITY=1'] if density else []),
+                        *(['-DWITH_BILINEAR=1'] if bilinear else []),
                         *(['-DWITH_RETINA=1'] if retina else []), '-o', binary, source],
                        check=True, stdout=subprocess.PIPE, timeout=30)
         return binary.read_bytes()
@@ -415,7 +416,10 @@ def _inspect_image(folder, meta, *, check_shader, clock_libs=False, worker_refer
             'unexpected display queue')
     compositor.verify_observer(bridge, meta)
     if extra:
+        require((b'DISPLAY filter=bilinear8' in bridge) == meta.get('bilinear', False),
+                'wrong display filter')
         check_scaler(bridge, compile_scaler(density=meta.get('probe') == 'density',
+                                            bilinear=meta.get('bilinear', False),
                                             retina=meta.get('retina', False)) if check_shader else None,
                      compile_scaler('card') if check_shader and meta.get('card_filter') else None)
     state_path = b'/sys/module/fajita_panel_state/parameters/status'
@@ -531,8 +535,12 @@ def compare_retail(meta, rootfs):
     return len(rows)
 
 
-def reverse_rgb(data, *, double=False):
-    """Invert the panel mapping and check every horizontal and vertical repeat."""
+def reverse_rgb(data, *, double=False, bilinear=False):
+    """Validate the complete scanout before returning its logical RGB."""
+    if bilinear:
+        from bilinear import checked_source
+        require(not double, 'unsupported bilinear 2x readback')
+        return checked_source(data)
     raw = decode(data)
     stride = 3241
     require(not any(raw[:209*stride]) and not any(raw[2131*stride:]), 'pixels outside viewport')
@@ -1276,7 +1284,10 @@ def _panel(meta, session, *, expired_scan, samples=None, threads=None, motion=No
         result['performance']['action_threads'] = actions
     if windows:
         result['performance']['workloads'] = windows
+    filtered = meta.get('bilinear', False)
     if retail_ui.mode(meta):
+        require(text.splitlines().count('DISPLAY filter=bilinear8') == int(filtered),
+                'unexpected display filter report')
         require(re.findall(r'^Power key available=(.*)$', text, re.M) == ['1'], 'missing power key device')
         if meta['hardware'].get('desktop'):
             retail_ui.check_desktop_services(text, fixtures=bool(meta.get('apps_check')))
@@ -1288,21 +1299,22 @@ def _panel(meta, session, *, expired_scan, samples=None, threads=None, motion=No
                 result['retail_ui'] = probes.check_session(session, text, meta)
             elif meta.get('power_check'):
                 import power_replay
-                result['retail_ui'] = power_replay.check_session(session, text, game=game)
+                result['retail_ui'] = power_replay.check_session(session, text, game=game, bilinear=filtered)
             elif meta.get('motion_check'):
                 import motion_replay
                 require(motion is not None, 'missing verified Swipe reference')
-                result['retail_ui'] = motion_replay.check_session(session, text, motion, game=game)
+                result['retail_ui'] = motion_replay.check_session(session, text, motion, game=game,
+                                                                bilinear=filtered)
             elif meta.get('apps_check'):
                 import apps_replay
-                result['retail_ui'] = apps_replay.check_session(session, text, game=game)
+                result['retail_ui'] = apps_replay.check_session(session, text, game=game, bilinear=filtered)
             elif meta.get('desktop_check'):
                 import desktop_replay
-                result['retail_ui'] = desktop_replay.check_session(session, text, game=game)
+                result['retail_ui'] = desktop_replay.check_session(session, text, game=game, bilinear=filtered)
                 if release == linux739.RELEASE:
                     linux739.check_keyboard_clock(text)
             else:
-                result['retail_ui'] = retail_ui.check_session(session, text)
+                result['retail_ui'] = retail_ui.check_session(session, text, bilinear=filtered)
         else:
             require('UI_TEST ' not in text and 'UI_CHECK ' not in text, 'unexpected UI replay')
             result['retail_ui'] = retail_ui.check_locks(text)
@@ -1397,10 +1409,11 @@ def _panel(meta, session, *, expired_scan, samples=None, threads=None, motion=No
             result['radio_reports'] = len(radio_times)
             if info.get('wcn_settings_check'):
                 import wcn_ui
-                result['wlan_settings'] = wcn_ui.check_frames(session, text)
+                result['wlan_settings'] = wcn_ui.check_frames(session, text, bilinear=filtered)
             if info.get('wcn_web'):
                 import wcn_station
-                result['web'] = wcn_station.check_frames(session, text, qt_check='bin/wcn-qt' in meta['entries'])
+                result['web'] = wcn_station.check_frames(
+                    session, text, qt_check='bin/wcn-qt' in meta['entries'], bilinear=filtered)
                 result['web']['standby'] = wcn_station.standby_results(report, radio_times)
     if meta.get('display_recovery'):
         result['manual_wakes'] = check_recovery(text, updates, desktop=retail_ui.mode(meta),

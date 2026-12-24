@@ -379,7 +379,8 @@ class SourceOnly(unittest.TestCase):
 
     def test_linux739_scanout(self):
         ram = ['-DFAJITA_LINUX_739=1']
-        self.run_scanout([ram, ram + ['-DDESKTOP_CHECK=1']])
+        self.run_scanout([ram, ram + ['-DDESKTOP_CHECK=1'],
+                          ram + ['-DSETTINGS_CHECK=1', '-DWITH_BILINEAR=1']])
 
     def run_scanout(self, configurations):
         with tempfile.TemporaryDirectory() as tmp:
@@ -388,6 +389,11 @@ class SourceOnly(unittest.TestCase):
             for flags in configurations:
                 subprocess.run(['cc', '-std=c11', '-O2', '-pthread', '-Wall', '-Wextra', '-Werror',
                                 *flags, SRC/'tests/scanout.c', lib, '-o', exe], check=True)
+                if '-DSETTINGS_CHECK=1' in flags:
+                    report = subprocess.check_output([exe, 'sheet'], cwd=tmp, text=True, timeout=10)
+                    pages = [line.split()[-1] for line in report.splitlines() if line.startswith('WM sheet=')]
+                    self.assertEqual(pages, ['ok=1', 'ok=0'])
+                    continue
                 modes = ['ok', 'cpu', 'timeout', 'mismatch', 'checked', 'submit', 'write', 'read', 'acquire',
                          'recover-read', 'submit-pending', 'submit-after-write-failure']
                 if '-DDESKTOP_CHECK=1' in flags:

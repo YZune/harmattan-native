@@ -22,6 +22,7 @@ from image import require, sha
 FRAME_COUNT_LIMIT = 40
 MOTION_FRAME_LIMIT = 44
 FRAME_BYTES_LIMIT = 1600000
+BILINEAR_BYTES_LIMIT = 9000000
 
 
 def ports(tree, device):
@@ -34,11 +35,13 @@ def ports(tree, device):
             yield from re.findall(r'"IOCalloutDevice" = "(/dev/cu\.usbmodem[a-zA-Z0-9_.-]+)"', block)
 
 
-def decode(data):
-    """Accept exactly our unfiltered, noninterlaced RGB readback format."""
-    require(data.startswith(b'\x89PNG\r\n\x1a\n') and 57 < len(data) <= 1600000, 'bad PNG length')
+def decode(data, *, bilinear=False):
+    """Only the filtered replay also carries the original X RGB in faXt."""
+    limit = BILINEAR_BYTES_LIMIT if bilinear else FRAME_BYTES_LIMIT
+    require(data.startswith(b'\x89PNG\r\n\x1a\n') and 57 < len(data) <= limit, 'bad PNG length')
     i = 8
-    for kind in (b'IHDR', b'IDAT', b'IEND'):
+    chunks = (b'IHDR', b'IDAT', b'faXt', b'IEND') if bilinear else (b'IHDR', b'IDAT', b'IEND')
+    for kind in chunks:
         require(i+12 <= len(data), 'short PNG chunk')
         n, = struct.unpack_from('>I', data, i)
         require(n+i+12 <= len(data) and data[i+4:i+8] == kind, 'wrong PNG chunk')
@@ -54,9 +57,14 @@ def decode(data):
                     'PNG scanlines differ')
         if kind == b'IEND':
             require(n == 0, 'bad PNG end')
+        if kind == b'faXt':
+            size = 480*854*3
+            z = zlib.decompressobj()
+            source = z.decompress(block, size+1)
+            require(z.eof and not z.unused_data and len(source) == size, 'bad logical raster')
         i += n+12
     require(i == len(data), 'unexpected PNG trailer')
-    return pixels
+    return (pixels, source) if bilinear else pixels
 
 
 class RadioJournal:
@@ -92,6 +100,7 @@ class CaptureError(ValueError):
                  'unexpected image header', 'repeated frame', 'invalid report',
                  'non-monotonic report', 'wrong boot time', 'oversized diagnostic record',
                  'unexpected performance stream', 'nested diagnostic record', 'PNG scanlines differ',
+                 'bad logical raster', 'partial record',
                  NO_UI_EXIT_SPACE)
         if isinstance(fault, OSError):
             code = f'OS error {fault.errno}'
@@ -129,7 +138,7 @@ def check_ui_report_space(report, limit):
 class Capture:
     def __init__(self, run_id, out, panel=False, expected_utc=None, progress=None, journal=None,
                  performance_log=None, seconds=None, threads=False, workload=False, motion=False, trace=False, ui=False,
-                 web=False, interactive=False, settings_check=False):
+                 web=False, interactive=False, settings_check=False, bilinear=False):
         require(re.fullmatch('HT6[0-9A-F]{10}', run_id), 'bad report ID')
         self.out = out
         require(not workload or (not panel and performance_log is not None), 'unexpected workload stream')
@@ -141,6 +150,8 @@ class Capture:
                 'interactive WLAN requires a dedicated panel')
         require(not settings_check or interactive, 'WLAN settings check needs its own interactive station')
         self.settings_check = settings_check
+        self.bilinear = bilinear
+        self.frame_bytes = BILINEAR_BYTES_LIMIT if bilinear else FRAME_BYTES_LIMIT
         self.web = web
         self.report_limit = report_limit(workload, motion=motion, ui=ui, web=web, interactive=interactive)
         self.frame_limit = 4 if web else MOTION_FRAME_LIMIT if motion else FRAME_COUNT_LIMIT
@@ -164,12 +175,18 @@ class Capture:
         self.header = re.compile(rb'---TRACE ([A-Za-z0-9]+) (\d+)---\n')
         self.run_id = run_id.encode()
         self.buf = bytearray()
+        self.png_end = 0
         self.report = b''
         self.files = {}
 
     def add(self, data):
         self.buf.extend(data)
-        require(len(self.buf) <= 1800000, 'oversized diagnostic record')
+        require(len(self.buf) <= self.frame_bytes + 200000, 'oversized diagnostic record')
+        # Once the header is validated the entire payload is opaque. Do not
+        # rescan a multi-megabyte PNG for markers on every short serial read.
+        if len(self.buf) < self.png_end:
+            return
+        self.png_end = 0
         while True:
             a = self.buf.find(self.begin)
             m = self.png.search(self.buf)
@@ -219,13 +236,14 @@ class Capture:
                         b'\nWCN_WEB ready=1\n' in self.report and b'\nWCN_STA connected=1\n' in self.report and
                         b'\nWCN_WEB open='+str(index//2+1).encode()+b'\n' in self.report),
                         'image in panel status stream')
-                require(0 <= index < self.frame_limit and 57 < n <= FRAME_BYTES_LIMIT,
+                require(0 <= index < self.frame_limit and 57 < n <= self.frame_bytes,
                         'unexpected image header')
                 if len(self.buf) < m.end()+n:
+                    self.png_end = m.end()+n
                     return
                 block = bytes(self.buf[m.end():m.end()+n])
                 del self.buf[:m.end()+n]
-                decode(block)
+                decode(block, bilinear=self.bilinear)
                 require(index not in self.files, 'repeated frame')
                 name = f'frame-{index:02}.png'
                 with (self.out/name).open('xb') as f:
@@ -417,6 +435,7 @@ def listen(manifest, out, timeout=160, *, expected_utc=None, progress=None, wire
         perf = files.enter_context((out/'performance.txt').open('xb')) if manifest.get('performance') else None
         waiting_for_touch = (manifest.get('hardware') or {}).get('wcn_interactive', False)
         reader = Capture(manifest['run_id'], out, panel=manifest.get('mode') == 'panel',
+                         bilinear=manifest.get('bilinear', False),
                          expected_utc=expected_utc, progress=progress, performance_log=perf,
                          trace='trace_version' in manifest,
                          workload=manifest.get('workload'), motion=manifest.get('motion_check'),

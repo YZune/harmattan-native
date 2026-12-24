@@ -360,7 +360,7 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
             kernels.append('card')
         for kernel in kernels:
             subprocess.run([os.environ.get('GLSLANG_VALIDATOR', 'glslangValidator'), '-V',
-                            *(flag for flag in ('-DPROBE_DENSITY=1', '-DWITH_RETINA=1')
+                            *(flag for flag in ('-DPROBE_DENSITY=1', '-DWITH_RETINA=1', '-DWITH_BILINEAR=1')
                               if kernel == 'scale' and flag in flags),
                             '--vn', kernel+'_spv', '-o', scratch/(kernel+'_spv.h'), SRC/(kernel+'.comp')], check=True)
         opts = [flag for flag in flags if flag in ('-DWITH_CHINESE=1', '-DWITH_WIFI=1',

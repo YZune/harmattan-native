@@ -3,11 +3,12 @@
 #include <errno.h>
 #include <string.h>
 #include <sys/types.h>
+#include "../capture_limits.h"
 
 static long now;
 static int calls, fault;
 static size_t total;
-static unsigned char received[1600000], sent_data[1600000];
+static unsigned char received[FRAME_BYTES_LIMIT], sent_data[FRAME_BYTES_LIMIT];
 static long ms(void) { return now; }
 static void pause_us(int delay) { now += (delay+999)/1000; }
 static ssize_t transmit(int fd, const void *part, size_t n) {

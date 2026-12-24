@@ -2,13 +2,14 @@
 
 [简体中文](STATUS.zh-CN.md) · [Overview](README.md) · [Development history](CHANGELOG.md) · [Validation levels](ports/fajita/README.md#validation-levels-and-evidence-reuse)
 
-**Developer preview · 23 December 2026 · fajita · Linux 7.3.9.** The latest [offline build](#reading-the-evidence) at `fb23840` is awaiting full L4 acceptance. These observations cover one paired phone. Keep a working phone for calls and a separate backup of your data.
+**Developer preview · 24 December 2026 · fajita · Linux 7.3.9.** The [offline RAM suite](#reading-the-evidence) passed L4 with the new 1× bilinear default. These observations cover one paired phone. Keep a working phone for calls and a separate backup of your data.
 
 ## What works and what remains
 
 | Area | Evidence | Limit or next check |
 | --- | --- | --- |
-| [Home, Swipe and input](ports/fajita/mcompositor.md) | Original PR1.3 `mcompositor` and Nokia Swipe, ARM32 applications, English and Chinese input. The offline RAM suite passed at `c56ea8a`. | Repeat under steady light to complete the sensor checks. |
+| [Panel scaling](ports/fajita/hardware.md#compare-final-panel-filters) | The 1× desktop defaults to bilinear. Paired Raster and Motion comparisons used the same 480 × 854 source dimensions. | Small text may look softer. Use `--nearest` to compare. Existing installations keep their filter. |
+| [Home, Swipe and input](ports/fajita/mcompositor.md) | Original PR1.3 `mcompositor` and Nokia Swipe, ARM32 applications, English and Chinese input. Four consecutive Desktop replays passed. | Check visibility and physical touch separately. |
 | [Apps](ports/fajita/desktop.md) | Calculator, Notes, Gallery, Music and other original apps have individual checks. `e0302f3` includes targeted game, search, motion, density and Power evidence. | Launching Phone or Camera does not establish calling or image capture. Confirm actual touch, visible output and game audio separately. |
 | [Daily Wi-Fi](ports/fajita/hardware.md#daily-ram-wi-fi) | Paired RAM checks at `16cbf55` and `9c82122` covered a connection, original Settings and the status menu. | Separate website probes do not establish general browser compatibility. Historical radio failures remain documented. |
 | [Resident desktop](ports/fajita/resident.md) | The offline 22 December installation had hands-on confirmation of display, touch, lock/wake, vibration and speaker. | The WLAN candidate at `e0302f3` was built and checked offline. Installation, association, DHCP and internet access on that candidate are unverified. |
@@ -21,7 +22,7 @@ Start with the [offline build](docs/build-from-scratch.md). The bundle names bel
 
 | Desktop | Linux 7.3.9 bundle | Intended use and evidence |
 | --- | --- | --- |
-| RAM with `--offline` | `bundle-offline` | First build and regression tests. Modem and WLAN excluded. Last full run at `c56ea8a`. |
+| RAM with `--offline` | `bundle-offline` | First build and regression tests. Modem and WLAN excluded. Full suite passed on 24 December. |
 | [Daily RAM](ports/fajita/hardware.md#daily-ram-wi-fi) | `bundle-daily` | Wi-Fi is the default for eligible paired interactive sessions. Connection and UI checks are specific to this mode. |
 | Resident with `--offline` | `bundle-offline` | The installed 22 December desktop has hands-on results. |
 | [Resident WLAN](ports/fajita/hardware.md#resident-wi-fi) | `bundle-daily` | Default for new `--resident` desktops. Wi-Fi is **off at startup**. Offline verification only. |
@@ -32,11 +33,21 @@ RAM boots can affect boot metadata. Resident installation overwrites parts of th
 
 ## Reading the evidence
 
-The [last complete offline RAM run](ports/fajita/linux739.md#device-status) at `c56ea8a` passed 22 named replays including four consecutive Desktop passes, plus a separate Power rehearsal. A/B state stayed unchanged across all 23 returns. `3dc147f` and `c7769dc` rechecked those archives offline. Each also ran targeted device tests.
+### Bilinear default on 24 December
+
+The 7.3.9 offline build with LLVM 22.1.8 passed [22 named replays](ports/fajita/gles.md#grouped-739-diagnostics) and the separate USB Power rehearsal. All 23 sensor checks passed. The suite verified 522 images and 629 readbacks. Two additional replays covered Raster with `--nearest` and the game with the new default. A/B state stayed unchanged across all 25 passes.
+
+In one paired Raster comparison, Home ran at 59.73 fps with bilinear scaling and 60.03 fps with nearest neighbour. Settings scrolled at 57.83 and 58.44 fps respectively. The operator preferred bilinear scaling in a separate three-minute session. The new default reproduced that session's image, hardware package and manifest byte for byte.
+
+In the first Motion run, one changed pixel fell outside the clock thumbnail mask. An independent run passed with the same mask. The Settings replay exposed two assumptions about unfiltered pixels in the slider and wallpaper checks. After correcting the checks, we repeated Settings and verified byte-identical rebuilds of the nine preceding cases. Pixel references and timing limits stayed unchanged.
+
+### Earlier results
+
+The [offline RAM run](ports/fajita/linux739.md#device-status) at `c56ea8a` passed 22 named replays including four consecutive Desktop passes, plus a separate Power rehearsal. A/B state stayed unchanged across all 23 returns. `3dc147f` and `c7769dc` rechecked those archives offline. Each also ran targeted device tests.
 
 ### Upstream LLVM rebuild at `fb23840`
 
-**Full L4 acceptance is pending.** At 0 lux the original Qt light sensor returned no timestamp. All 24 cases below failed `sensor-check`. The client stopped before the final sensor summary and any requested lock observations. Repeat the full suite under steady light before counting a pass. The acceptance checks are unchanged.
+**This revision did not pass L4.** At 0 lux the original Qt light sensor returned no timestamp. All 24 cases below failed `sensor-check`. The client stopped before the final sensor summary and any requested lock observations. The later run under steady light used the same sensor criteria.
 
 - **Host builds.** The [offline build](docs/build-from-scratch.md#compare-two-builds) with LLVM 22.1.8 produced identical kernel bundles on macOS arm64 and Ubuntu 24.04 arm64. With the same test IDs, `boot.img`, `hardware.gz` and `manifest.json` matched byte for byte. Both builds verified 54 modules, 2,575 SDK headers and 9,554 original PR1.3 files. Linux x86_64 has a pinned archive but no build result here.
 - **Host tests.** All 753 tests passed with private media on macOS. The public export skipped the three media tests as expected. Ubuntu with Python 3.12 skipped only `compression.zstd` with media present. X11 keyboard, lock and handoff stress tests passed with sanitizers. Daily and resident Wi-Fi images received offline verification only.

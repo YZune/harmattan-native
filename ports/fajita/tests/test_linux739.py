@@ -193,6 +193,13 @@ class RamKernel(unittest.TestCase):
                     self.assertEqual(parse(*explicit, '--replay-739', case),
                                      parse(*explicit, '--session-seconds', '150', '--chinese',
                                            '--parallel-xz', *flags))
+                    selected = parse(*explicit, '--replay-739', case)
+                    self.assertEqual(build.use_bilinear(SimpleNamespace(**selected)),
+                                     case not in ('retina', 'density'))
+            nearest = parse(*explicit, '--replay-739', 'motion', '--nearest')
+            self.assertFalse(build.use_bilinear(SimpleNamespace(**nearest)))
+            with self.assertRaises(SystemExit):
+                parse(*explicit, '--replay-739', 'motion', '--nearest', '--bilinear')
             # The default bundle under PACKAGES/linux-739 needs no kernel option.
             default = parse('--replay-739', 'motion')
             selected = parse(*explicit, '--replay-739', 'motion')
@@ -667,6 +674,13 @@ class RamKernel(unittest.TestCase):
         check()
         check(self.meta | dict(mode='ui-check'))
         check(self.meta | dict(mode='ui-check', probe='appgl'))
+        check(self.meta | dict(bilinear=True))
+        for field in ('desktop_check', 'apps_check', 'motion_check', 'performance'):
+            check(self.meta | dict(mode='ui-check', bilinear=True, **{field: True}))
+        for invalid in (dict(bilinear=1), dict(bilinear=False),
+                        dict(retina=True, bilinear=True), dict(probe='density', bilinear=True)):
+            with self.assertRaisesRegex(ValueError, 'bilinear'):
+                check(self.meta | invalid)
         check(self.meta | dict(mode='ui-check', desktop_check=True))
         slot = dict(bytes=1024, sha256='a'*64)
         for key in ('desktop_check', 'apps_check', 'motion_check'):
@@ -674,6 +688,7 @@ class RamKernel(unittest.TestCase):
         power_info = self.info | dict(resident=True, rom=dict(source='usb'))
         check(self.meta | dict(mode='ui-check', power_check=True, hardware=power_info))
         check(self.meta | dict(hardware=power_info))
+        check(self.meta | dict(mode='ui-check', power_check=True, hardware=power_info, bilinear=True))
         standalone_info = self.info | dict(resident=True, rom=dict(source='partition', bank=1))
         standalone = (self.meta | dict(mode='standalone', usb_id=None, hardware=standalone_info,
                                        companion='a'*64, companion_touch=True,

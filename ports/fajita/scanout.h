@@ -44,6 +44,9 @@ struct frame_job {
 #if defined(MOTION_CHECK) || defined(SETTINGS_CHECK)
     const char *trace;
     unsigned tag, sum, acquired;
+#ifdef WITH_BILINEAR
+    unsigned panel_tag;
+#endif
     int matched;
 #endif
 };
@@ -112,9 +115,14 @@ static void *write_frames(void *unused) {
 #if defined(MOTION_CHECK) || defined(SETTINGS_CHECK)
             /* Only the writer can flip. Inspect the active page before
              * it can become a back buffer again, even with two jobs queued. */
-            if (job->written && job->trace)
+            if (job->written && job->trace) {
+                unsigned expected = job->tag;
+#ifdef WITH_BILINEAR
+                expected = job->panel_tag;
+#endif
                 job->matched = front_active() &&
-                    motion_tag(pages.data[pages.front], stride, TAG_PANEL) == job->tag;
+                    motion_tag(pages.data[pages.front], stride, TAG_PANEL) == expected;
+            }
 #endif
         }
         pthread_mutex_lock(&output.mutex);
@@ -356,10 +364,7 @@ static int show(struct rows rows, int check, long source) {
 #ifdef SETTINGS_CHECK
     job.trace = sheet;
     job.acquired = sheet_read_us;
-    if (sheet)
-        job.tag = motion_grid(previous, WIDTH*4, TAG_UPRIGHT, &job.sum);
-#endif
-#ifdef MOTION_CHECK
+#elif defined(MOTION_CHECK)
     job.acquired = entry_read_us;
     job.trace = motion.name && !strcmp(motion.name, "home") ? motion.name : stream_app;
     if (pinch_name) {
@@ -373,13 +378,24 @@ static int show(struct rows rows, int check, long source) {
         if (source - edge_probe.start <= EDGE_SPAN_US)
             job.coverage = edge_coverage(&edge_probe, previous);
     }
+#endif
+#if defined(MOTION_CHECK) || defined(SETTINGS_CHECK)
     if (job.trace) {
+#ifdef WITH_BILINEAR
+        /* Keep the original X tag for swap attribution. Compare the flipped
+         * page to an independent interpolation of that same source grid. */
+        job.panel_tag = motion_tag(previous, WIDTH*4, TAG_FILTERED_SOURCE);
+#endif
+#ifdef SETTINGS_CHECK
+        job.tag = motion_grid(previous, WIDTH*4, TAG_UPRIGHT, &job.sum);
+#else
         job.tag = motion_grid(previous, WIDTH*4, TAG_UPRIGHT,
                               !strcmp(job.trace, "fade") ? &job.sum : NULL);
         /* A submitted frame may precede its X notification. Keep sampling
          * through the first stable swap or the next replay operation. */
         if (stream_app && !motion_path && job.tag == swap_tag)
             stream_app = NULL;
+#endif
     }
 #endif
 #if defined(UI_TRACE) && (defined(MOTION_CHECK) || defined(SETTINGS_CHECK))

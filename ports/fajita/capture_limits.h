@@ -7,5 +7,10 @@
 #else
 #define FRAME_COUNT_LIMIT 40
 #endif
+#ifdef WITH_BILINEAR
+/* Two bounded RGB rasters plus deflate and chunk overhead. */
+#define FRAME_BYTES_LIMIT 9000000
+#else
 #define FRAME_BYTES_LIMIT 1600000
+#endif
 #endif

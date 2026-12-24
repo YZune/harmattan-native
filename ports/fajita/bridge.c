@@ -239,6 +239,12 @@ static unsigned rgbhash(const XImage *im, int *different) {
     return hash;
 }
 
+#ifdef WITH_BILINEAR
+#include "bilinear.h"
+static void scale_cpu(const XImage *im) {
+    scale_bilinear(frame, stride, (const unsigned char *)im->data, im->bytes_per_line);
+}
+#else
 static void scale_cpu(const XImage *im) {
     static int map[W], initialized;
     if (!initialized) {
@@ -261,6 +267,7 @@ static void scale_cpu(const XImage *im) {
     }
 }
 
+#endif
 #ifdef WITH_HARDWARE
 #include "frame_time.h"
 #if defined(WITH_THREADS) && defined(WITH_WORKLOAD)
@@ -575,6 +582,14 @@ static int render_frame(const char *refresh, int snapshot) {
         }
 #endif
         struct rows rows = update_rows(previous, pixels, pitch, repaint);
+#ifdef WITH_BILINEAR
+        /* A changed texel contributes beyond its nearest-neighbour footprint.
+         * Expand before merging the inactive page's outstanding damage. */
+        if (rows.end > rows.begin && rows.begin >= TOP && rows.end <= TOP + VIEW) {
+            rows.begin -= 2;
+            rows.end += 2;
+        }
+#endif
 #if defined(FAJITA_LINUX_739) && defined(DESKTOP_CHECK)
         /* Compare the freshly read X11 scene with its sources before show()
          * can wait for a free scanout slot while the clients keep painting. */
@@ -938,6 +953,9 @@ int main(int argc, char **argv) {
         return 4;
     }
     printf("DISPLAY stride=%d view=%dx%d y=%d\n", stride, W, VIEW, TOP);
+#ifdef WITH_BILINEAR
+    printf("DISPLAY filter=bilinear8\n");
+#endif
     int marker = open("/tmp/observer-ready", O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, 0600);
     if (marker < 0)
         return 12;

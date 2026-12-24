@@ -244,7 +244,7 @@ def check_render(label, rgb, *, game=True):
                 'missing app cards or lost calculator result')
 
 
-def check_session(session, text, *, game=True):
+def check_session(session, text, *, game=True, bilinear=False):
     pixels.check_shadow_sources(text, (('note', 523), ('text', 523), ('layout_en', 523),
                                       ('layout_zh', 458), ('candidates', 458), ('committed', 458)))
     locks = shell.check_desktop(text)
@@ -255,7 +255,7 @@ def check_session(session, text, *, game=True):
     windows, bodies, positions = {}, {}, {}
     strip = alarms = playing = home = None
     clocks = ui.clock_checks(text, images, 'final_home')
-    for label, window, _, rgb in ui.verified_frames(session, images, clocks=clocks):
+    for label, window, _, rgb in ui.verified_frames(session, images, clocks=clocks, bilinear=bilinear):
         role = ROLES[label]
         require(windows.setdefault(role, window) == window, 'replaced window '+label)
         if label in ('note', 'text', 'layout_en'):

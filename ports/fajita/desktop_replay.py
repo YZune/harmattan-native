@@ -842,7 +842,7 @@ def check_keyboard_sources(text):
     require(samples[1][0] >= settle_ms and samples[-1][0] >= book_settle_ms,
             'completion events after fixed samples')
 
-def check_session(session, text, *, game=True):
+def check_session(session, text, *, game=True, bilinear=False):
     pixels.check_shadow_sources(text, (('form', 523), ('name', 523)))
     check_keyboard_sources(text)
     locks = check_desktop(text)
@@ -855,7 +855,7 @@ def check_session(session, text, *, game=True):
                   'gallery_home', 'guide_home', 'after_pan', 'again')
     windows, bodies, home = {}, {}, None
     clocks = ui.clock_checks(text, images, 'again')
-    for label, window, _, rgb in ui.verified_frames(session, images, clocks=clocks):
+    for label, window, _, rgb in ui.verified_frames(session, images, clocks=clocks, bilinear=bilinear):
         role = ROLES[label]
         if label == 'contact_reopened':
             check_relaunch(text, windows['contacts'])

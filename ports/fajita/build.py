@@ -189,6 +189,16 @@ def create(args):
         assemble(args)
 
 
+def use_bilinear(args):
+    """Select after expanding a named replay. Keep the dedicated 2x paths intact."""
+    requested = getattr(args, 'bilinear', None)
+    desktop = bool(getattr(args, 'mcompositor', None))
+    require(desktop or requested is None, '--bilinear and --nearest need a desktop')
+    doubled = getattr(args, 'retina', False) or getattr(args, 'probe', None) == 'density'
+    require(not (requested and doubled), '--bilinear needs a 1x desktop')
+    return desktop and not doubled and requested is not False
+
+
 def assemble(args):
     write_product = getattr(args, 'write_product', image_store.write_product)
     lock = json.loads((SRC/'inputs.json').read_text())
@@ -235,6 +245,7 @@ def assemble(args):
             (ui_check or probe or performance or args.storage_survey or manual_feedback)),
             '--companion needs a separate paired Chinese offline desktop')
     retina = getattr(args, 'retina', False)
+    bilinear = use_bilinear(args)
     require(not retina or (args.panel_usb and retail_mode and args.chinese and not
             (resident_mode or performance or ui_check or args.storage_survey or manual_feedback) and
             probe in (None, 'raster')), '--retina needs the paired Chinese offline desktop or --probe raster')
@@ -327,6 +338,8 @@ def assemble(args):
         flags.append('-DFEEDBACK_TEST=1')
     if retina:
         flags.append('-DWITH_RETINA=1')
+    if bilinear:
+        flags.append('-DWITH_BILINEAR=1')
     if probe:
         flags.extend(probe_groups.defines(probe))
     if getattr(args, 'ui_check', False) or probe == 'wallpaper':
@@ -683,6 +696,8 @@ def assemble(args):
         report['feedback'] = True
     if retina:
         report['retina'] = True
+    if bilinear:
+        report['bilinear'] = True
     if probe:
         report['probe'] = probe
     if retail_mode:
@@ -770,6 +785,11 @@ def main(argv=None):
                         help=argparse.SUPPRESS)
     replay.add_argument('--feedback-test', action='store_true',
                         help='require motor activity and collect aggregate samples in a one-use paired test')
+    scaling = parser.add_mutually_exclusive_group()
+    scaling.add_argument('--bilinear', dest='bilinear', action='store_true', default=None,
+                         help='blend neighbouring pixels on the 1x desktop (default)')
+    scaling.add_argument('--nearest', dest='bilinear', action='store_false',
+                         help='use the original nearest-neighbour panel scaler for comparison')
     parser.add_argument('--retina', action='store_true',
                     help='use 2x Qt text rasterization on the paired offline desktop')
     replay.add_argument('--probe', choices=retail_ui.PROBES,

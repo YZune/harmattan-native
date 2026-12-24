@@ -167,6 +167,9 @@ def mode(meta):
     require(not extended or (info.get('retail_ui') is True and info['desktop'] is True),
             'invalid offline desktop mode')
     installed = info.get('resident', False)
+    if 'bilinear' in meta:
+        require(meta['bilinear'] is True and extended and meta.get('kernel_release') == linux739.RELEASE
+                and 'retina' not in meta and meta.get('probe') != 'density', 'invalid bilinear desktop mode')
     require(('resident' not in info or (installed is True and extended and 'performance' not in meta
             and isinstance(info.get('rom'), dict) and info['rom'].get('source') ==
             ('partition' if meta.get('mode') == 'standalone' else 'usb')))
@@ -964,7 +967,7 @@ def check_status_time(rgb, utc):
             f'stale status clock {shown} at UTC {utc}')
 
 
-def verified_frames(session, images, *, originals=None, clocks=None, doubled=()):
+def verified_frames(session, images, *, originals=None, clocks=None, doubled=(), bilinear=False):
     from verify import reverse_rgb, fnv32
 
     checksums = json.loads((session/'frames.json').read_bytes())
@@ -973,7 +976,7 @@ def verified_frames(session, images, *, originals=None, clocks=None, doubled=())
     for index, (label, window, lock, digest) in enumerate(images):
         data = (session/f'frame-{index:02}.png').read_bytes()
         require(sha(data) == checksums[str(index)], 'wrong PNG '+label)
-        rgb = reverse_rgb(data, double=True) if label in doubled else reverse_rgb(data)
+        rgb = reverse_rgb(data, double=label in doubled, bilinear=bilinear)
         require(fnv32(rgb) == digest, 'readback mismatch '+label)
         if clocks and label in clocks:
             check_status_time(rgb, clocks[label])
@@ -1100,7 +1103,7 @@ def check_wallpaper(text, frames, tags):
     return sheets
 
 
-def check_session(session, text):
+def check_session(session, text, *, bilinear=False):
     from motion_replay import grid_tag
 
     locks = check_locks(text)
@@ -1116,7 +1119,7 @@ def check_session(session, text):
     frames = {}
     sheet_tags = {}
     launcher = ('home', 'unlocked', 'editor_home', 'final_home', 'last_home')
-    for label, window, lock, rgb in verified_frames(session, images):
+    for label, window, lock, rgb in verified_frames(session, images, bilinear=bilinear):
         check_render(label, rgb)
         if label in ('reopened', 'discarded', 'chosen', 'applied'):
             sheet_tags[label] = grid_tag(rgb)

@@ -38,6 +38,26 @@ static int capture(int id) {
         return 0;
     be32(packet + 33, n);
     be32(packet + 41 + n, crc32(0, packet + 37, 4 + n));
+#ifdef WITH_BILINEAR
+    /* IDAT is still the exact active KMS page. The original logical pixels
+     * cannot be recovered by picking a sample from an interpolated page.
+     * Carry them separately in a private ancillary chunk for verification. */
+    q = rgb;
+    for (int i = 0; i < WIDTH*HEIGHT; ++i) {
+        *q++ = previous[4*i+2];
+        *q++ = previous[4*i+1];
+        *q++ = previous[4*i];
+    }
+    if (n + 69 >= sizeof packet)
+        return 0;
+    unsigned long logical = sizeof packet - n - 69;
+    memcpy(packet + 49 + n, "faXt", 4);
+    if (compress2(packet + 53 + n, &logical, rgb, WIDTH*HEIGHT*3, 1))
+        return 0;
+    be32(packet + 45 + n, logical);
+    be32(packet + 53 + n + logical, crc32(0, packet + 49 + n, logical + 4));
+    n += logical + 12;
+#endif
     be32(packet + 45 + n, 0);
     memcpy(packet + 49 + n, "IEND", 4);
     be32(packet + 53 + n, crc32(0, packet + 49 + n, 4));

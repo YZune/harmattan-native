@@ -2,7 +2,10 @@
  * X may process a newer image between a swap event and XShmGetImage.
  * Only compare RGB. This sampling complements the full page readbacks. */
 #include "touch.h"
-enum tag_layout { TAG_UPRIGHT, TAG_X11, TAG_PANEL };
+#ifdef WITH_BILINEAR
+#include "bilinear.h"
+#endif
+enum tag_layout { TAG_UPRIGHT, TAG_X11, TAG_PANEL, TAG_FILTERED_SOURCE };
 
 static unsigned motion_grid(const void *data, int pitch, enum tag_layout layout, unsigned *sum) {
     unsigned total = 0;
@@ -19,7 +22,13 @@ static unsigned motion_grid(const void *data, int pitch, enum tag_layout layout,
                 sx = panel_x(x);
                 sy = panel_y(y);
             }
-            memcpy(&pixel, pixels + pitch*sy + 4*sx, sizeof pixel);
+#ifdef WITH_BILINEAR
+            if (layout == TAG_FILTERED_SOURCE)
+                pixel = filtered_rgb(pixels, pitch, sample_axis(panel_x(x), WIDTH, W),
+                                     sample_axis(panel_y(y)-TOP, HEIGHT, VIEW));
+            else
+#endif
+                memcpy(&pixel, pixels + pitch*sy + 4*sx, sizeof pixel);
             if (sum)
                 total += (pixel & 255u) + ((pixel >> 8) & 255u) + ((pixel >> 16) & 255u);
             tag = (tag ^ (pixel & 0xffffffu)) * 16777619u;

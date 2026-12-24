@@ -428,7 +428,7 @@ def qt_results(text, enabled):
                 qt_tls_results=[apple, example], qt_tls_ms=[int(ms) for _, _, ms in rows[1:]])
 
 
-def check_frames(session, text, *, qt_check=False):
+def check_frames(session, text, *, qt_check=False, bilinear=False):
     """Report exactly the readbacks we got. Page content requires visual inspection."""
     import json
     from verify import reverse_rgb
@@ -442,7 +442,7 @@ def check_frames(session, text, *, qt_check=False):
         blob = (session/f'frame-{i:02}.png').read_bytes()
         require(str(i) == index and int(size) == len(blob) and checksums.get(index) == sha(blob),
                 'bad browser capture receipt')
-        reverse_rgb(blob)
+        reverse_rgb(blob, bilinear=bilinear)
     apps = re.findall(r'^WCN_WEB page=([12]) browser=([01]) engine=([01])$', text, re.M)
     require([n for n, _, _ in apps] == ['1', '2'], 'missing browser process observation')
     # A PID can disappear before the mapping read. Keep that result separate

@@ -336,6 +336,11 @@ static int gpu_submit(struct gpu_slot *slot, const unsigned char *shadow, struct
         return 0;
     int first = groups.begin * 8 <= TOP ? 0 : ui_y(groups.begin * 8);
     int end = groups.end * 8 >= TOP + VIEW ? HEIGHT : ui_y(groups.end * 8 - 1) + 1;
+#ifdef WITH_BILINEAR
+    /* Cover both vertical taps even for a stale slot at a workgroup edge. */
+    first -= first > 0;
+    end += end < HEIGHT;
+#endif
     memcpy((char *)slot->input.data + first * WIDTH * 4, shadow + first * WIDTH * 4,
            (end - first) * WIDTH * 4);
     GPU_CHECK(enqueue_gpu(slot, slot->commands));

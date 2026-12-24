@@ -186,7 +186,7 @@ def _receipts(text):
             'out-of-order link change and settings capture')
 
 
-def check_frames(session, text):
+def check_frames(session, text, *, bilinear=False):
     from verify import reverse_rgb
 
     records = re.findall(r'^WCN_UI frame=(\d+) bytes=(\d+)$', text, re.M)
@@ -200,7 +200,7 @@ def check_frames(session, text):
         blob = (session/f'frame-{i:02}.png').read_bytes()
         require(str(i) == index and int(size) == len(blob) and checksums.get(index) == sha(blob),
                 'bad WLAN settings receipt')
-        frames[SHOTS[i]] = reverse_rgb(blob)
+        frames[SHOTS[i]] = reverse_rgb(blob, bilinear=bilinear)
     return _screens(frames)
 
 

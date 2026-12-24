@@ -646,7 +646,8 @@ def check_session(session, text, meta):
         if meta.get('retina'):
             doubled = RASTER_SHOTS
     home = [k for k in shots if roles[k] == 'home' and k not in (*locked, *doubled, 'game_scrolled')]
-    for key, window, lock, rgb in ui.verified_frames(session, images, doubled=doubled):
+    for key, window, lock, rgb in ui.verified_frames(session, images, doubled=doubled,
+                                                    bilinear=meta.get('bilinear', False)):
         if roles[key] != 'duicontrolpanel.launch' or name in ('density', 'raster'):
             # openContactCard creates a separate sheet in the same Contacts process.
             surface = 'card' if name == 'search' and key == 'card' else roles[key]
