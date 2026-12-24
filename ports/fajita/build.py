@@ -28,6 +28,7 @@ import connectivity
 import sensors
 import pulse_service
 import startup_audio
+import terminal_app
 import feedback
 import resident
 import desktop
@@ -43,7 +44,7 @@ from retail import Retail
 from toolchain import build_tools, check_elf, SRC
 
 
-def session_bus(sound, retail=False, *, extended=False, settings=False, game=True):
+def session_bus(sound, retail=False, *, extended=False, settings=False, game=True, terminal=True):
     data = (SRC/'session.conf').read_bytes()
     if sound and not retail:
         anchor = b'    <allow own="org.harmattan.Fajita.Power"/>'
@@ -57,6 +58,8 @@ def session_bus(sound, retail=False, *, extended=False, settings=False, game=Tru
         names = retail_ui.SERVICES + (desktop.SERVICES + tuple(xsession.ROUTES) if extended else ())
         if extended and game:
             names += (angrybirds.BUS_NAME,)
+        if extended and terminal:
+            names += (terminal_app.BUS_NAME,)
         if settings:
             names += ('com.nokia.conndlgs.launch', 'com.nokia.internetsettings')
         data = data.replace(anchor, anchor + b''.join(
@@ -102,6 +105,7 @@ def layout(tree, run_id, chinese=False, sound=False, retail=False, *, web=False,
     fallback = b'<family>MHeiGB18030C-Medium</family>' if chinese else b''
     tree.file('etc/fonts/fonts.conf',
               b'<fontconfig><dir>/usr/share/fonts/nokia</dir><dir>/usr/share/fonts/dejavu</dir>'
+              + (terminal_app.FONT_RULE if retail else b'') +
               b'<cachedir>/tmp</cachedir><alias><family>sans-serif</family>'
               b'<prefer><family>Nokia Pure Text</family>'+fallback+
               b'</prefer></alias></fontconfig>\n')
@@ -518,6 +522,7 @@ def assemble(args):
         if args.hardware:
             if retail_mode:
                 startup_audio.install(tree, retail, args.hardware)
+                terminal_app.install(tree, retail, args.hardware)
             else:
                 retail.include('/usr/share/sounds/ring-tones/Chat alert.wav', 'etc/chime.wav')
             retail.include('/usr/lib/libpulse-simple.so.0', 'lib/libpulse-simple.so.0', True)
@@ -703,6 +708,7 @@ def assemble(args):
         report['probe'] = probe
     if retail_mode:
         report['angry_birds'] = True
+        report['meego_terminal'] = terminal_app.PIN['archive_sha256']
     if probe == 'appgl':
         if comparison:
             report['gles_reference'] = reference

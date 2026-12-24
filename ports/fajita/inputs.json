@@ -1,4 +1,15 @@
 {
+  "meego_terminal": {
+    "package": "meego-terminal_0.2.2+0m6_armel.deb",
+    "archive_sha256": "f3e2a984fee573a626541bfa8ff4da0706d8596bd53024c5ccdec99587ea556c",
+    "files": {
+      "usr/share/applications/meego-terminal.desktop": "0dfb33ca5e710aac59b1aebbe85e12efcfc05d76173cbfb88a758d6f61df8abb",
+      "usr/share/meego-terminal/toolbars/arrows.xml": "9147752f5b54cb263857ad4b4de1e3a7d66c83b6d92cca6dcae3eb6655823d42",
+      "usr/share/meego-terminal/toolbars/shell.xml": "4c2a2ca962f2826ae604adb6d5997c8ae9f1e746eb1615a8b7529f746216e8ac",
+      "usr/share/doc/meego-terminal/changelog.gz": "f7786656dcc44f40ac179d828c16954e6ea5c710d8aca01b04b99e716d91aa3f",
+      "usr/bin/meego-terminal": "43803c88d0afdc421e7049bc0f1e99578e63428fe4459ce38820d132b796c573"
+    }
+  },
   "retail_rootfs": "0376b8fc4a27b85007984842883be2f502a6fd72a6eaa70827dc05bc779e7805",
   "office_pack": {
     "lib/libcairo.so.2": {

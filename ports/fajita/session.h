@@ -81,7 +81,7 @@ static pid_t icd_pid;
 #endif
 #if defined(PROBE_LOCK)
 #define SENSOR_WINDOW "--lock"
-#elif defined(PROBE_OFFICE) || defined(PROBE_FEEDS) || defined(PROBE_VIDEO) || defined(PROBE_ACCOUNTS) || defined(PROBE_MAIL) || defined(PROBE_SYNC) || defined(PROBE_SHARE) || defined(PROBE_TRANSFER) || defined(PROBE_APPGL) || defined(PROBE_ANGRYBIRDS) || defined(PROBE_MAPS) || defined(PROBE_DRIVE) || defined(PROBE_MAPS_CLEAN) || defined(PROBE_DRIVE_CLEAN) || defined(PROBE_HISTORY) || defined(PROBE_PHONE) || defined(PROBE_DENSITY) || defined(MOTION_CHECK) || defined(POWER_CHECK)
+#elif defined(PROBE_OFFICE) || defined(PROBE_FEEDS) || defined(PROBE_VIDEO) || defined(PROBE_ACCOUNTS) || defined(PROBE_MAIL) || defined(PROBE_SYNC) || defined(PROBE_SHARE) || defined(PROBE_TRANSFER) || defined(PROBE_APPGL) || defined(PROBE_ANGRYBIRDS) || defined(PROBE_TERMINAL) || defined(PROBE_MAPS) || defined(PROBE_DRIVE) || defined(PROBE_MAPS_CLEAN) || defined(PROBE_DRIVE_CLEAN) || defined(PROBE_HISTORY) || defined(PROBE_PHONE) || defined(PROBE_DENSITY) || defined(MOTION_CHECK) || defined(POWER_CHECK)
 /* Include the bright application pages after the dark launcher. */
 #define SENSOR_WINDOW "--display"
 /* The ALS channel can stay at its initial zero through startup.
@@ -298,7 +298,7 @@ static pid_t launch(const char *name, char *const args[]) {
     return pid;
 }
 #if defined(UI_CHECK) || defined(WITH_RETAIL_UI)
-#ifdef PROBE_DRIVE_CLEAN
+#if defined(PROBE_DRIVE_CLEAN) || defined(PROBE_TERMINAL)
 static int process_gone(int pid) {
     if (pid <= 1)
         return 1;
@@ -357,6 +357,9 @@ static void process_report(int pid, const char *role, const char *library) {
         cpu);
     say("OWNER %s pid=%d uid=%d gid=%d\n", role, pid, uid, gid);
 }
+#ifdef PROBE_TERMINAL
+#include "terminal_check.h"
+#endif
 #if defined(UI_CHECK) && !defined(POWER_CHECK)
 static void boosted_module(int pid, const char *app, const char *role, const char *library) {
     say("BOOSTED %s %s pid=%d\n", role, app, pid);
@@ -1329,6 +1332,10 @@ static void check_view(void) {
         }
     }
 #endif
+#ifdef PROBE_TERMINAL
+    if (checked)
+        inspect_terminal();
+#endif
 #ifdef PROBE_ANGRYBIRDS
     char game_id[32];
     if (checked && !get("/run/game-view", game_id, sizeof game_id)) {
@@ -1546,7 +1553,7 @@ static void check_view(void) {
             "nfo:width 480 ; nfo:height 854 ; nie:contentCreated ?date } ORDER BY DESC(?date) DESC(?name)",
             NULL}, NULL);
 #endif
-#if defined(APPS_CHECK) || defined(DESKTOP_CHECK) || defined(PROBE_KEYBOARD) || defined(PROBE_FEEDBACK) || defined(PROBE_SEARCH)
+#if defined(APPS_CHECK) || defined(DESKTOP_CHECK) || defined(PROBE_KEYBOARD) || defined(PROBE_FEEDBACK) || defined(PROBE_SEARCH) || defined(PROBE_TERMINAL)
         char ime_id[40];
         int ime_task;
         if (!get("/tmp/ime.pid", ime_id, sizeof ime_id) && number(ime_id, &ime_task) && ime_task > 1) {

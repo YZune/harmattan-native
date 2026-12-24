@@ -22,7 +22,7 @@ import retail_pixels as pixels
 from image import require, sha
 
 CHECK_SECONDS = 150
-PROBES = ('wallpaper', 'phone', 'history', 'search', 'feeds', 'office', 'video', 'accounts', 'mail', 'sync', 'share', 'transfer', 'appgl', 'angrybirds', 'maps', 'drive', 'maps_clean', 'drive_clean', 'keyboard', 'feedback', 'launch', 'lock', 'clock', 'density', 'raster')
+PROBES = ('wallpaper', 'phone', 'history', 'search', 'feeds', 'office', 'video', 'accounts', 'mail', 'sync', 'share', 'transfer', 'appgl', 'terminal', 'angrybirds', 'maps', 'drive', 'maps_clean', 'drive_clean', 'keyboard', 'feedback', 'launch', 'lock', 'clock', 'density', 'raster')
 PROBES += tuple(probe_groups.GROUPS) + probe_groups.OFFLINE_ICD
 # The same selectors drive the image builder and the paired 7.3.9 launcher.
 # Settings is the original UI check without an additional manifest selector.
@@ -884,6 +884,7 @@ CLASSES = {'home': 'meegotouchhome/Meegotouchhome',
            'share-ui': 'share-ui/Share-ui',
            'transfer-ui': 'transfer-ui/Transfer-ui',
            'appgl-test': 'appgl-test/Appgl-test',
+           'meego-terminal': 'meego-terminal/Meego-terminal',
            'angrybirdsfreemagic': 'angrybirdsfreemagic/Angrybirdsfreemagic',
            'maps': 'maps/Maps',
            'drive-qml': 'nokia-drive-qml/Drive-qml',

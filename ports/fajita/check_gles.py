@@ -46,7 +46,7 @@ EXTENDED = {
                          'test_motion.LauncherBackdrop.test_stale_layout'),
     'Launcher dimming': ('test_motion.LauncherBackdrop.test_half_and_quarter',),
     'Original apps': ('test_accounts', 'test_history', 'test_mail', 'test_message_bus',
-                      'test_probes', 'test_share', 'test_sync', 'test_transfer', 'test_video'),
+                      'test_probes', 'test_share', 'test_sync', 'test_terminal', 'test_transfer', 'test_video'),
     'Device services': ('test_display', 'test_feedback', 'test_pulse_service', 'test_sensors',
                         'test_startup_audio', 'test_xserver', 'test_xsession'),
     'Replay and transport': ('test_desktop_boot', 'test_thread_metrics',
@@ -137,8 +137,8 @@ def replay_cases(through='full'):
             covered.update(members)
             cases.append(name)
     for name in REPLAY_739:
-        # Connectivity and game diagnostics have separate targeted replays.
-        if name in probe_groups.OFFLINE_ICD or name == 'angrybirds':
+        # Connectivity, Terminal and game diagnostics have separate targeted replays.
+        if name in probe_groups.OFFLINE_ICD or name in ('angrybirds', 'terminal'):
             continue
         if name not in covered and name not in probe_groups.GROUPS:
             cases.extend([name] * (4 if name == 'desktop' else 1))

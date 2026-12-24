@@ -27,6 +27,7 @@ def inventory():
         'guest': {guest[k]['filename']: guest[k]['sha256'] for k in ('firmware', 'sdk')},
         'kernel': kernel['sources'],
         'board': {'fajita.config': kernel['config'], **kernel['board_sources']},
+        'terminal': {lock['meego_terminal']['package']: lock['meego_terminal']['archive_sha256']},
         'decoder': {v['package']: v['archive_sha256'] for v in lock['startup_decoder'].values()},
         'mesa': {freedreno.MESA+'.tar.xz': freedreno.SOURCE_SHA256, cross.RUNTIME: cross.RUNTIME_SHA,
                  **freedreno.PACKAGES},

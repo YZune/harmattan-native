@@ -223,7 +223,12 @@ class QuickStart(unittest.TestCase):
             step = argv[4]
             commands.append(argv[4:])
             if '--out' in argv:
-                Path(argv[argv.index('--out')+1]).mkdir()
+                out = Path(argv[argv.index('--out')+1])
+                out.mkdir()
+                if step == 'prepare':
+                    item, = (r for r in start.fajita.dep.plan('offline') if r.variable == 'TERMINAL_INPUTS')
+                    (out/item.target).parent.mkdir()
+                    (out/item.target).touch()
             return int(fail and step == 'verify')
 
         with patch.object(start.host_work, 'execute', side_effect=run), \
@@ -242,6 +247,31 @@ class QuickStart(unittest.TestCase):
         self.assertEqual([row[0] for row in commands if '--fetch' in row], ['prepare', 'tools'])
         self.assertEqual([row[0] for row in commands if '--reuse-from' in row], ['desktop', 'verify'])
         self.assertFalse(any('--boot' in row or '--check-phone' in row for row in commands))
+
+    def test_upgrade_adds_only_the_missing_terminal_and_never_replaces_an_input(self):
+        dep = start.fajita.dep
+        source = dep.Source('hw-cache/terminal.deb', 'n9/terminal.deb', sha(b'package'), 'TERMINAL_INPUTS')
+        folder = self.root/'inputs'
+        cache = self.root/'cache'
+        target = folder/source.target
+        target.parent.mkdir(mode=0o700, parents=True)
+        with patch.object(dep, 'plan', return_value=[source]), patch.object(dep, 'download') as get:
+            with self.assertRaisesRegex(ValueError, 'missing'):
+                start.add_terminal(folder, cache, False)
+            get.assert_not_called()
+            get.return_value = io.BytesIO(b'wrong')
+            with self.assertRaisesRegex(ValueError, 'SHA-256'):
+                start.add_terminal(folder, cache, True)
+            self.assertFalse(target.exists())
+            get.return_value = io.BytesIO(b'package')
+            start.add_terminal(folder, cache, True)
+            self.assertEqual(target.read_bytes(), b'package')
+            target.write_bytes(b'corrupt')
+            start.add_terminal(folder, cache, True)
+            self.assertEqual(target.read_bytes(), b'corrupt')
+            self.assertEqual(get.call_count, 2)
+            with self.assertRaisesRegex(ValueError, 'SHA-256'):
+                dep.check([source], folder)
 
     def test_no_setup_cannot_install_packages_or_run_pip(self):
         with patch.object(start_host, 'MAC', False), patch.object(start_host, 'packages', return_value=['xz']), \

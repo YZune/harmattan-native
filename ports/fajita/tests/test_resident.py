@@ -39,9 +39,14 @@ class Resident(unittest.TestCase):
                             SRC/'tests/resident.c', '-o', binary], check=True)
             subprocess.run([binary], check=True)
 
+    def test_power_follows_the_last_installed_app(self):
+        self.assertEqual(power_replay.power_cell(False, False)[0], 126)
+        self.assertEqual(power_replay.power_cell(True, False)[0], 240)
+        self.assertEqual(power_replay.power_cell(True, True)[0], 354)
+
     def test_only_the_power_tile_can_differ_from_home(self):
         page = bytearray(480*854*3)
-        x, y, width, _ = power_replay.POWER_CELL
+        x, y, width, _ = power_replay.power_cell(True, False)
         rows = power_replay.POWER_TOP_ROWS
         for row in range(y, y + rows):
             start = (480*row+x)*3
@@ -56,7 +61,7 @@ class Resident(unittest.TestCase):
                 patch.object(power_replay.shell, 'check_render') as render:
             power_replay.check_launcher(page, 'clock', first=True)
             date.assert_called_once_with(page, 'clock', first=True)
-            render.assert_called_once_with('home', bytes(masked), game=True)
+            render.assert_called_once_with('home', bytes(masked), game=True, terminal=False)
             page[(480*100+10)*3] = 1
             power_replay.check_launcher(page, 'clock', first=False)
             self.assertEqual(sum(render.call_args.args[1]), 1)
@@ -66,7 +71,8 @@ class Resident(unittest.TestCase):
 
     def test_scrolled_launcher_checks_shifted_home_and_power_cell(self):
         import hashlib
-        x, y, width, height = power_replay.POWER_CELL
+        cell = power_replay.power_cell(True, False)
+        x, y, width, height = cell
         offset = 20
         top = y - offset
         visible = 854 - top
@@ -90,7 +96,7 @@ class Resident(unittest.TestCase):
         tile = power_replay.shell.crop(scrolled, x, top, x+width, 854)
         top_crop = power_replay.shell.crop(scrolled, x, top, x+width, top+power_replay.POWER_TOP_ROWS)
         actual = power_replay.blank_calendar(power_replay.clean_scroll(
-            power_replay.mask_power(scrolled, top, visible)), offset)
+            power_replay.mask_power(scrolled, top, visible, cell)), offset)
         strip = actual[(854-offset)*1440:]
         with patch.multiple(power_replay, SCROLL_OFFSET=offset, POWER_TILE=sha(tile),
                             POWER_TOP=sha(top_crop), SCROLLED_STRIP=sha(strip)):

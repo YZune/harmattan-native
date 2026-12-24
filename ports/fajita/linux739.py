@@ -29,12 +29,12 @@ ALLOWED_META = frozenset((
     'feedback', 'retina', 'bilinear', 'probe', 'gles_reference', 'appgl_pixels', 'appgl_images',
     'appgl_uniforms', 'appgl_bindings', 'appgl_protocol', 'appgl_ownership',
     'desktop_check', 'apps_check', 'motion_check', 'power_check', 'performance', 'threads',
-    'angry_birds', 'workload', 'crash_review_utc', 'kernel_release', 'kernel_source',
+    'angry_birds', 'meego_terminal', 'workload', 'crash_review_utc', 'kernel_release', 'kernel_source',
 ))
 DESKTOP_ONLY = frozenset((
     'desktop_check', 'apps_check', 'motion_check', 'power_check', 'performance', 'threads',
     'workload', 'trace_version', 'probe', 'retina', 'bilinear', 'feedback', 'feedback_test', 'companion',
-    'angry_birds', 'companion_touch', 'companion_id', 'mydocs', 'system_files', 'page_flip', 'scanout_targets',
+    'angry_birds', 'meego_terminal', 'companion_touch', 'companion_id', 'mydocs', 'system_files', 'page_flip', 'scanout_targets',
     'card_cache', 'card_filter', 'card_worker', 'gles_reference', 'appgl_pixels',
     'appgl_images', 'appgl_uniforms', 'appgl_bindings', 'appgl_protocol', 'appgl_ownership',
 ))

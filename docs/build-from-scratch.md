@@ -149,6 +149,7 @@ List the required public inputs, URLs and SHA-256 values with `python3.12 -B scr
 | --- | --- |
 | `GUEST_INPUTS` | [N9 firmware and Qt SDK installer](guest-inputs.md) that you are entitled to use. |
 | `APK_SOURCE`, `HW_SOURCE` | 43 base and 52 hardware packages from [Alpine](https://dl-cdn.alpinelinux.org/alpine/) and [postmarketOS](https://mirror.postmarketos.org/postmarketos/v25.12/aarch64/). Use a local mirror, flat files or a verified cache. |
+| `TERMINAL_INPUTS` | The original [Nokia Terminal](../ports/fajita/services.md#nokia-terminal) package `meego-terminal_0.2.2+0m6_armel.deb`. |
 | `DECODER_INPUTS` | The two original [Debian armel packages](../ports/fajita/retail-ui.md#building-and-checking). |
 | `MESA_INPUTS` | [Mesa 25.2.7](https://archive.mesa3d.org/mesa-25.2.7.tar.xz) plus the 15 `mesa` APKs including `compiler-rt-21.1.2-r0.apk` from the [Alpine v3.23 main AArch64 index](https://dl-cdn.alpinelinux.org/alpine/v3.23/main/aarch64/). |
 | `DUMMY_INPUTS` | [Xorg 1.9.5](https://xorg.freedesktop.org/archive/individual/xserver/xorg-server-1.9.5.tar.bz2), [dummy 0.3.4](https://xorg.freedesktop.org/archive/individual/driver/xf86-video-dummy-0.3.4.tar.bz2) and the three headers below. |
@@ -157,7 +158,7 @@ Reuse the three headers when available. Otherwise the helper extracts and verifi
 
 ```sh
 python3.12 -B scripts/inputs.py guest --check "$GUEST_INPUTS"
-export APK_SOURCE HW_SOURCE DECODER_INPUTS MESA_INPUTS DUMMY_INPUTS
+export APK_SOURCE HW_SOURCE DECODER_INPUTS TERMINAL_INPUTS MESA_INPUTS DUMMY_INPUTS
 python3.12 -B scripts/dependencies.py offline --cache "$D/cache" --out "$D/inputs"
 python3.12 -B scripts/dependencies.py offline --check "$D/inputs"
 export MESA_INPUTS="$D/inputs/mesa" DUMMY_INPUTS="$D/inputs/xorg"

@@ -24,6 +24,11 @@ class Selection(unittest.TestCase):
         self.assertTrue(all(k.startswith('kernel/') for k in kernel))
         offline, daily, resident = (rows(n) for n in ('offline', 'daily', 'resident'))
         self.assertLessEqual(kernel.keys(), offline.keys())
+        package = 'meego-terminal_0.2.2+0m6_armel.deb'
+        for profile in (offline, daily, resident, rows('wlancond')):
+            terminal = profile['hw-cache/'+package]
+            self.assertEqual(terminal.url, 'https://n9.mpw.sh/n9mirror/tools/'+package)
+            self.assertEqual(terminal.digest, 'f3e2a984fee573a626541bfa8ff4da0706d8596bd53024c5ccdec99587ea556c')
         self.assertEqual(sum(k.startswith('packages/') for k in offline), 43)
         self.assertEqual(sum(k.startswith('hw-cache/') and k.endswith('.apk') for k in offline), 52)
         self.assertNotIn('packages/x11pkg/xvfb.apk', offline)

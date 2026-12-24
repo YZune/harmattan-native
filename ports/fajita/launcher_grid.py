@@ -15,7 +15,7 @@ TILES = (
     'MESSAGING_APP', 'MAIL_APP', 'CALENDAR_APP', 'CLOCK_APP', 'CAMERA_APP',
     'GALLERY_APP', 'MUSIC_APP', 'VIDEO_APP', 'MAPS_APP', 'DRIVE_APP', 'ACCOUNTS_APP', 'DCP_APP', 'CALC',
     'OFFICE_APP', 'FEEDS_APP', 'NOTES', 'GUIDE_APP',
-    'ANGRY_BIRDS_APP', 'POWER_APP',
+    'ANGRY_BIRDS_APP', 'TERMINAL_APP', 'POWER_APP',
 )
 BUTTON_X = -56
 BUTTON_Y = -44
@@ -68,7 +68,7 @@ def header():
     lines = [
         '/* Generated from launcher_grid.py. Do not edit by hand. */',
         '/* Touch targets only. Home places the installed entries in PR1.3',
-        ' * launcherbuttons.data order, then the optional resident power tile.',
+        ' * launcherbuttons.data order, then Terminal and optional Power.',
         ' * Task cards and the quick launch bar have their own coordinates. */',
         '#ifndef FAJITA_REPLAY_GRID_H',
         '#define FAJITA_REPLAY_GRID_H',

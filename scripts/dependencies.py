@@ -42,6 +42,7 @@ HOSTS = {
     'musl': 'https://sources.buildroot.net/musl/',
     'mesa': 'https://archive.mesa3d.org/',
     'xorg': 'https://xorg.freedesktop.org/archive/individual/',
+    'n9': 'https://n9.mpw.sh/n9mirror/tools/',
     'debian': 'https://archive.debian.org/debian/pool/main/',
 }
 CHINA = Path(__file__).resolve().parents[1]/'docs/mirrors.json'
@@ -158,6 +159,8 @@ def plan(profile):
     for name, digest in groups['decoder'].items():
         subdir = 'g/gst-plugins-bad0.10/' if name.startswith('gstreamer') else 'x/xvidcore/'
         rows.append(Source('hw-cache/'+name, 'debian/'+subdir+name, digest, 'DECODER_INPUTS'))
+    for name, digest in groups['terminal'].items():
+        rows.append(Source('hw-cache/'+name, 'n9/'+name, digest, 'TERMINAL_INPUTS'))
     for name, digest in groups['mesa'].items():
         origin = (ALPINE if name.endswith('.apk') else 'mesa/') + name
         rows.append(Source('mesa/'+name, origin, digest, 'MESA_INPUTS'))

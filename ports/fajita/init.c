@@ -378,6 +378,12 @@ int main(void) {
         mount("tmpfs", "/tmp", "tmpfs", MS_NOSUID | MS_NODEV, "size=128m,mode=1777") ||
         !make_home())
         reboot_loader();
+#ifdef WITH_RETAIL_UI
+    /* MeeGo Terminal opens /dev/ptmx as the desktop user. Keep each slave private. */
+    if ((mkdir("/dev/pts", 0755) && errno != EEXIST) ||
+        mount("devpts", "/dev/pts", "devpts", MS_NOSUID | MS_NOEXEC, "mode=0600"))
+        say("Terminal devpts unavailable errno=%d\n", errno);
+#endif
     umask(0022);
     mkdir("/tmp/.X11-unix", 01777);
     chmod("/tmp/.X11-unix", 01777);

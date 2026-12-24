@@ -6,6 +6,7 @@
 
 ## 2026-12-24
 
+- Debug and resident desktops now include the original N9 [Terminal](ports/fajita/services.md#nokia-terminal) by default. The build verifies the external `meego-terminal` package. SSH and developer mode stay disabled.
 - The OnePlus 6T now defaults to [bilinear panel scaling](ports/fajita/hardware.md#compare-final-panel-filters) for new 1× desktop builds. Use `--nearest` for comparison. The PR1.3 layout and touch mapping stay the same. The offline RAM suite and USB Power rehearsal passed.
 
 ## 2026-12-23

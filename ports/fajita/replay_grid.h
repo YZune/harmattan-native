@@ -1,6 +1,6 @@
 /* Generated from launcher_grid.py. Do not edit by hand. */
 /* Touch targets only. Home places the installed entries in PR1.3
- * launcherbuttons.data order, then the optional resident power tile.
+ * launcherbuttons.data order, then Terminal and optional Power.
  * Task cards and the quick launch bar have their own coordinates. */
 #ifndef FAJITA_REPLAY_GRID_H
 #define FAJITA_REPLAY_GRID_H
@@ -10,7 +10,7 @@ enum {
     TILE_CAMERA_APP, TILE_GALLERY_APP, TILE_MUSIC_APP, TILE_VIDEO_APP,
     TILE_MAPS_APP, TILE_DRIVE_APP, TILE_ACCOUNTS_APP, TILE_DCP_APP,
     TILE_CALC, TILE_OFFICE_APP, TILE_FEEDS_APP, TILE_NOTES,
-    TILE_GUIDE_APP, TILE_ANGRY_BIRDS_APP, TILE_POWER_APP
+    TILE_GUIDE_APP, TILE_ANGRY_BIRDS_APP, TILE_TERMINAL_APP, TILE_POWER_APP
 };
 #define TILE_X(role) (69 + 114 * (TILE_##role % 4))
 #define TILE_Y(role) (100 + 148 * (TILE_##role / 4))
