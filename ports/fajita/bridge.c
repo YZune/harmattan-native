@@ -94,6 +94,7 @@ static long msec(void) {
 #endif
 #include "panel.h"
 #ifdef WITH_RETAIL_UI
+#define DIRECT_SCANOUT
 #include "page_flip.h"
 #ifdef WITH_COMPANION
 #include "companion.h"
@@ -496,7 +497,8 @@ static int render_frame(const char *refresh, int snapshot) {
     if (motion.name)
         trace_x_begin = frame_us();
 #endif
-    XImage *im = desktop_image();
+    uint32_t *target = rotation_target();
+    XImage *im = desktop_image(target);
 #ifdef APPS_CHECK
     /* Sample the player's own X window in the same instant as the root
      * read, before frame processing and readback can cross a 1 Hz
@@ -598,7 +600,7 @@ static int render_frame(const char *refresh, int snapshot) {
 #endif
 #ifdef PROBE_DENSITY
         /* Return to the stock scanout on the first actual X change or
-         * explicit read. page_rows also invalidates the other HD page. */
+         * explicit read. The ring carries this repaint to all targets. */
         if (density_start && (snapshot || rows.end > rows.begin)) {
             printf("WM density_hold_us=%ld\n", frame_us() - density_start);
             density_start = 0;
@@ -608,8 +610,8 @@ static int render_frame(const char *refresh, int snapshot) {
 #ifdef WITH_RETINA
         if (rows.end > rows.begin) {
             // A glyph can gain or lose detail without a change to its
-            // 1x bounding rows. Cover both footprints before page_rows()
-            // accounts for the inactive page's missed display update.
+            // 1x bounding rows. Cover both footprints before accounting
+            // for each target's missed display updates.
             if (density_active)
                 rows = include_ink(rows, qt_ink);
             density_active = qt_scan();
@@ -671,11 +673,11 @@ static int render_frame(const char *refresh, int snapshot) {
                     close_pages();
                 }
             }
-            if (pages.fd >= 0)
-                rows = page_rows(&pages.missed, rows);
 #endif
 #ifdef WITH_HARDWARE
-            if (valid && show(rows, check, source)) {
+            /* Blank and padded images are packed only in the CPU shadow. */
+            const unsigned char *packed = pixels == (unsigned char *)target ? pixels : previous;
+            if (valid && show(rows, check, source, packed)) {
                 ++requested;
 #else
             if (valid)
@@ -1283,6 +1285,14 @@ int main(int argc, char **argv) {
         if (requested != before && responsive < now + 160)
             responsive = now + 160;
         idle_poll = now >= responsive;
+#if defined(FAJITA_LINUX_739) && defined(DIRECT_SCANOUT)
+        /* A displayed direct page provides a common phase reference for
+         * all clients. Input keeps waking poll_redraw during this wait. */
+        if (ready && activity && !refresh && requested != before && exported && !gpu_off) {
+            next = direct_deadline(&phase, now, frame_us(), last_write, occupied_slots());
+            continue;
+        }
+#endif
         long last_flip = 0;
         unsigned pending = 0;
         int home_drag = 0;

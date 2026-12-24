@@ -39,7 +39,7 @@ static int unmap_buffer(void *, size_t);
 #define munmap unmap_buffer
 #include "../page_flip.h"
 
-static unsigned char buffers[2][BYTES], pixels[BYTES], readback[BYTES];
+static unsigned char buffers[KMS_PAGES][BYTES], pixels[BYTES], readback[BYTES];
 static int opened, handles, unmaps, commits;
 static unsigned active, queued;
 static struct kms_event ack;
@@ -59,12 +59,14 @@ static int close_kms(int fd) {
 
 static void *map_buffer(void *addr, size_t length, int prot, int flags, int fd, off_t offset) {
     assert(!addr && length == BYTES && prot == (PROT_READ|PROT_WRITE) &&
-           flags == MAP_SHARED && fd == 7 && (offset == 0 || offset == BYTES));
-    return buffers[offset != 0];
+           flags == MAP_SHARED && fd == 7 && offset >= 0 && offset < KMS_PAGES * BYTES &&
+           !(offset % BYTES));
+    return buffers[offset / BYTES];
 }
 
 static int unmap_buffer(void *addr, size_t length) {
-    assert((addr == buffers[0] || addr == buffers[1]) && length == BYTES);
+    assert((uintptr_t)addr >= (uintptr_t)buffers &&
+           (uintptr_t)addr < (uintptr_t)(buffers + KMS_PAGES) && length == BYTES);
     ++unmaps;
     return 0;
 }
@@ -106,6 +108,14 @@ static int control(int fd, unsigned long request, void *data) {
         p->handle = ++handles;
         p->pitch = PITCH + (fail == FORMAT);
         p->size = BYTES;
+        break;
+    }
+    case KMS_IMPORT: {
+        struct kms_prime *p = data;
+        assert(!p->flags && !p->handle);
+        if (p->fd == 99)
+            return -1;
+        p->handle = p->fd;
         break;
     }
     case KMS_MAP: {
@@ -217,5 +227,30 @@ int main(void) {
             assert(!restore_page() && commits == 2);
         }
     }
+    reset(OK);
+    assert(!open_pages() && !import_page(0, 99, pixels) && !import_page(0, 1, pixels));
+    assert(!import_page(1, 4, pixels) && !import_page(3, 6, pixels));
+    assert(import_page(0, 3, pixels) && !import_page(1, 3, pixels+1));
+    /* A partial import must keep using the copy path. */
+    assert(flip_rows(pixels, full) && active == 11 && !pages.direct);
+    assert(restore_page() && unmaps == 3);
+
+    reset(OK);
+    assert(!open_pages());
+    for (int i = 0; i < DIRECT_PAGES; ++i)
+        assert(import_page(i, 3+i, pixels+i));
+    for (int i = 0; i < 9; ++i) {
+        int target = i % DIRECT_PAGES;
+        /* Distinct KMS and Vulkan mappings. Neither copy nor readback
+         * may substitute the source pointer for the active page. */
+        buffers[2+target][0] = i;
+        assert(flip_rows(pixels+target, full) && active == (unsigned)(13+target));
+        assert(read_page(readback) && readback[0] == i && pages.direct == (unsigned)i+1);
+        assert(!flip_rows(pixels+target, full) && commits == i+1);
+    }
+    assert(flip_rows(pixels+4, (struct rows){1, 2}) && active == 11 && pages.direct == 9);
+    fail = TIMEOUT;
+    assert(!flip_rows(pixels, full) && pages.flip.pending && !front_active());
+    assert(!flip_rows(pixels+1, full) && !restore_page() && commits == 11 && unmaps == 5);
     return 0;
 }

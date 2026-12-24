@@ -379,7 +379,7 @@ class SourceOnly(unittest.TestCase):
 
     def test_linux739_scanout(self):
         ram = ['-DFAJITA_LINUX_739=1']
-        self.run_scanout([ram, ram + ['-DDESKTOP_CHECK=1'],
+        self.run_scanout([ram, ram + ['-DDIRECT_SCANOUT=1'], ram + ['-DDESKTOP_CHECK=1'],
                           ram + ['-DSETTINGS_CHECK=1', '-DWITH_BILINEAR=1']])
 
     def run_scanout(self, configurations):

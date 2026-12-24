@@ -6,6 +6,9 @@
 #define WITH_RETAIL_UI 1
 #include "../canvas.h"
 #include "../presentation.h"
+#ifdef WITH_BILINEAR
+#include "../bilinear.h"
+#endif
 
 static int stride;
 #include "../adreno.h"
@@ -68,7 +71,13 @@ static void *filter_cards(void *unused) {
 }
 
 static void dispatch(int i, struct rows part) {
-    assert(gpu_submit(slots + i, shadow, part));
+    /* Alternate the normal upload and rotation directly into the mapped
+     * input. Keep both slots in flight against independent references. */
+    static int turns[FRAME_SLOTS];
+    const unsigned char *image = shadow;
+    if ((turns[i]++ + i) % 2)
+        image = memcpy(slots[i].input.data, shadow, SURFACE_BYTES);
+    assert(gpu_submit(slots + i, image, part));
     memcpy(reference[i], shadow, SURFACE_BYTES);
 }
 
@@ -76,10 +85,18 @@ static void verify(int i, struct rows part) {
     struct gpu_slot *s = &slots[i];
     assert(gpu_finish(s) == VK_SUCCESS);
     const unsigned *p = s->output.data;
-    const unsigned *expected = (const unsigned *)reference[i];
-    for (int y = part.begin; y < part.end; ++y)
+    assert(s->groups.begin*8 <= part.begin && s->groups.end*8 >= part.end);
+    /* Check every dispatched row, including both ends of the rounded
+     * groups, padding and the pairs straddling the black margins. */
+    for (int y = s->groups.begin*8; y < s->groups.end*8 && y < H; ++y)
         for (int x = 0; x < stride/4; ++x) {
+#ifdef WITH_BILINEAR
+            unsigned ref = in_view(x,y) ? filtered_rgb(reference[i], WIDTH*4,
+                sample_axis(x, WIDTH, W), sample_axis(y-TOP, HEIGHT, VIEW)) : 0;
+#else
+            const unsigned *expected = (const unsigned *)reference[i];
             unsigned ref = in_view(x,y) ? expected[ui_y(y)*WIDTH + ui_x(x)] | 0xff000000u : 0;
+#endif
             assert(p[y*stride/4 + x] == ref);
         }
     ++gpu_frames;

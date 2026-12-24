@@ -7,6 +7,9 @@
 /* Private scanout/lib.rs ABI. Zero-initialize once. Only Rust touches
  * the contents, under output.mutex. No storage is borrowed across calls. */
 struct scanout_queue { uint32_t opaque[3]; };
+struct page_ring { uint32_t opaque[6]; };
+uint32_t page_next(const struct page_ring *);
+uint32_t page_target(struct page_ring *, struct rows *change);
 enum { SCAN_IDLE, SCAN_WAIT, SCAN_PRESENTED, SCAN_REPAINT, SCAN_STOP };
 struct scanout_decision { uint32_t action, slot; };
 _Static_assert(FRAME_SLOTS == 2 && sizeof(struct scanout_queue) == 12 &&

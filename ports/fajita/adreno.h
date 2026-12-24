@@ -1,4 +1,4 @@
-/* Offscreen Vulkan compute on the 6T's render node. No KMS ownership change.
+/* Vulkan compute on the 6T's render node. No KMS ownership change.
  * Use Turnip directly to keep the ARM32 desktop independent of Mesa's ABI.
  * Reuse the recorded dispatch while the affected workgroups stay the same. */
 #define VK_NO_PROTOTYPES
@@ -32,9 +32,16 @@ struct surface {
     VkDeviceMemory allocation;
     void *data;
 };
-/* The producer exclusively owns a slot until submission. It cannot
- * record or upload again until the consumer has also finished the fb write. */
+/* Two jobs may be in flight. A third target lets the display continue
+ * reading the front buffer while the other two are being rendered. */
 enum { FRAME_SLOTS = 2 };
+#ifdef DIRECT_SCANOUT
+enum { FRAME_TARGETS = DIRECT_PAGES };
+static uint32_t render_family;
+static int exported;
+#else
+enum { FRAME_TARGETS = FRAME_SLOTS };
+#endif
 struct gpu_slot {
     struct surface input, output;
     VkCommandBuffer commands;
@@ -42,8 +49,9 @@ struct gpu_slot {
     VkFence fence;
     struct rows groups;
     struct dimensions size;
+    int acquire;
 };
-static struct gpu_slot slots[FRAME_SLOTS];
+static struct gpu_slot slots[FRAME_TARGETS];
 #if defined(PROBE_DENSITY) || defined(WITH_RETINA)
 static int density_active;
 #ifdef WITH_RETINA
@@ -71,7 +79,7 @@ enum { SCAN_BYTES = SURFACE_BYTES };
 #ifdef WITH_RETAIL_UI
 /* A thumbnail never consumes a presentation slot. All fixed commands are
  * recorded before either thread runs. Only the queue is shared. */
-enum { BUFFER_SETS = FRAME_SLOTS + 1 };
+enum { BUFFER_SETS = FRAME_TARGETS + 1 };
 static struct gpu_slot thumbnail;
 static VkCommandBuffer filters[CARD_LAYOUTS];
 static pthread_mutex_t queue_mutex = PTHREAD_MUTEX_INITIALIZER;
@@ -86,8 +94,12 @@ enum { BUFFER_SETS = FRAME_SLOTS };
 } while (0)
 #define GPU_FN(name) ((PFN_vk##name)vk_proc(instance, "vk" #name))
 
-static int create_surface(struct surface *s, size_t bytes) {
+static int create_surface(struct surface *s, size_t bytes, int share) {
+    VkExternalMemoryBufferCreateInfo external = {
+        .sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO,
+        .handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT};
     VkBufferCreateInfo info = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
+                               .pNext = share ? &external : NULL,
                                .size = bytes, .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT};
     GPU_CHECK(GPU_FN(CreateBuffer)(device, &info, NULL, &s->buffer));
     VkMemoryRequirements req;
@@ -104,13 +116,52 @@ static int create_surface(struct surface *s, size_t bytes) {
     }
     if (chosen < 0)
         return 0;
+    VkExportMemoryAllocateInfo export = {.sType = VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO,
+                                         .handleTypes = external.handleTypes};
     VkMemoryAllocateInfo alloc = {.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
+                                   .pNext = share ? &export : NULL,
                                    .allocationSize = req.size, .memoryTypeIndex = (unsigned)chosen};
     GPU_CHECK(GPU_FN(AllocateMemory)(device, &alloc, NULL, &s->allocation));
     GPU_CHECK(GPU_FN(BindBufferMemory)(device, s->buffer, s->allocation, 0));
     GPU_CHECK(GPU_FN(MapMemory)(device, s->allocation, 0, VK_WHOLE_SIZE, 0, &s->data));
     return 1;
 }
+
+#ifdef DIRECT_SCANOUT
+static int export_pages(void) {
+    PFN_vkGetMemoryFdKHR get_fd = GPU_FN(GetMemoryFdKHR);
+    if (!get_fd || pages.fd < 0)
+        return 0;
+    for (unsigned i = 0; i < FRAME_TARGETS; ++i) {
+        struct surface *s = &slots[i].output;
+        VkMemoryGetFdInfoKHR info = {.sType = VK_STRUCTURE_TYPE_MEMORY_GET_FD_INFO_KHR,
+            .memory = s->allocation, .handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT};
+        int fd = -1;
+        if (get_fd(device, &info, &fd) != VK_SUCCESS || fd < 0)
+            return 0;
+        int ok = import_page(i, fd, s->data);
+        close(fd);
+        if (!ok)
+            return 0;
+    }
+    return 1;
+}
+
+/* The KMS event releases the previous front. The next dispatch on
+ * that allocation can acquire it without polling the display thread. */
+static void transfer_page(VkCommandBuffer commands, VkBuffer buffer, int acquire) {
+    VkBufferMemoryBarrier barrier = {.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER,
+        .srcAccessMask = acquire ? 0 : VK_ACCESS_SHADER_WRITE_BIT,
+        .dstAccessMask = acquire ? VK_ACCESS_SHADER_WRITE_BIT : 0,
+        .srcQueueFamilyIndex = acquire ? VK_QUEUE_FAMILY_FOREIGN_EXT : render_family,
+        .dstQueueFamilyIndex = acquire ? render_family : VK_QUEUE_FAMILY_FOREIGN_EXT,
+        .buffer = buffer, .size = VK_WHOLE_SIZE};
+    GPU_FN(CmdPipelineBarrier)(commands,
+        acquire ? VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT : VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+        acquire ? VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT : VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
+        0, 0, NULL, 1, &barrier, 0, NULL);
+}
+#endif
 
 static int create_scaler(VkPhysicalDevice gpu, int use_base);
 
@@ -165,12 +216,16 @@ static int make_pipeline(VkPipeline *target, const uint32_t *code, size_t size) 
     return 1;
 }
 
-static int record_dispatch(VkCommandBuffer commands, VkDescriptorSet set, VkPipeline selected,
+static int record_dispatch(VkCommandBuffer commands, struct gpu_slot *slot, VkPipeline selected,
                            struct rows groups, struct dimensions size) {
     VkCommandBufferBeginInfo begin = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
     GPU_CHECK(GPU_FN(BeginCommandBuffer)(commands, &begin));
+#ifdef DIRECT_SCANOUT
+    if (slot->acquire)
+        transfer_page(commands, slot->output.buffer, 1);
+#endif
     GPU_FN(CmdBindPipeline)(commands, VK_PIPELINE_BIND_POINT_COMPUTE, selected);
-    GPU_FN(CmdBindDescriptorSets)(commands, VK_PIPELINE_BIND_POINT_COMPUTE, layout, 0, 1, &set, 0, NULL);
+    GPU_FN(CmdBindDescriptorSets)(commands, VK_PIPELINE_BIND_POINT_COMPUTE, layout, 0, 1, &slot->set, 0, NULL);
     uint32_t pitch = size.pitch;
     GPU_FN(CmdPushConstants)(commands, layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof size, &size);
     if (groups.begin)
@@ -181,15 +236,19 @@ static int record_dispatch(VkCommandBuffer commands, VkDescriptorSet set, VkPipe
                                 .srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT, .dstAccessMask = VK_ACCESS_HOST_READ_BIT};
     GPU_FN(CmdPipelineBarrier)(commands, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_HOST_BIT,
                                 0, 1, &barrier, 0, NULL, 0, NULL);
+#ifdef DIRECT_SCANOUT
+    if (exported && slot != &thumbnail)
+        transfer_page(commands, slot->output.buffer, 0);
+#endif
     GPU_CHECK(GPU_FN(EndCommandBuffer)(commands));
     return 1;
 }
 
-static int create_slot(struct gpu_slot *slot, int src, int dst,
+static int create_slot(struct gpu_slot *slot, int src, int dst, int share,
                        const VkCommandBufferAllocateInfo *commands,
                        const VkDescriptorSetAllocateInfo *descriptors) {
     VkFenceCreateInfo f = {.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
-    if (!create_surface(&slot->input, src) || !create_surface(&slot->output, dst))
+    if (!create_surface(&slot->input, src, 0) || !create_surface(&slot->output, dst, share))
         return 0;
     GPU_CHECK(GPU_FN(AllocateCommandBuffers)(device, commands, &slot->commands));
     GPU_CHECK(GPU_FN(CreateFence)(device, &f, NULL, &slot->fence));
@@ -219,6 +278,18 @@ static int create_scaler(VkPhysicalDevice gpu, int use_base) {
                                  .queueFamilyIndex = family, .queueCount = 1, .pQueuePriorities = &priority};
     VkDeviceCreateInfo dev = {.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
                               .queueCreateInfoCount = 1, .pQueueCreateInfos = &q};
+    int share = 0;
+#ifdef DIRECT_SCANOUT
+    const char *extensions[] = {VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME,
+                                VK_EXT_EXTERNAL_MEMORY_DMA_BUF_EXTENSION_NAME,
+                                VK_EXT_QUEUE_FAMILY_FOREIGN_EXTENSION_NAME};
+    if (use_base && pages.fd >= 0) {
+        render_family = family;
+        dev.enabledExtensionCount = sizeof extensions / sizeof extensions[0];
+        dev.ppEnabledExtensionNames = extensions;
+        share = 1;
+    }
+#endif
     GPU_CHECK(GPU_FN(CreateDevice)(gpu, &dev, NULL, &device));
     GPU_FN(GetDeviceQueue)(device, family, 0, &queue);
     GPU_FN(GetPhysicalDeviceMemoryProperties)(gpu, &memory);
@@ -256,19 +327,22 @@ static int create_scaler(VkPhysicalDevice gpu, int use_base) {
     VkCommandBufferAllocateInfo ai = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
                                       .commandPool = cmd_pool, .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY,
                                       .commandBufferCount = 1};
-    for (int i = 0; i < FRAME_SLOTS; ++i)
-        if (!create_slot(&slots[i], SCAN_BYTES, stride * H, &ai, &set_info))
+    for (int i = 0; i < FRAME_TARGETS; ++i)
+        if (!create_slot(&slots[i], SCAN_BYTES, stride * H, share, &ai, &set_info))
             return 0;
+#ifdef DIRECT_SCANOUT
+    exported = share && export_pages();
+#endif
 #ifdef WITH_RETAIL_UI
     VkPipeline card;
     /* Optional preview resources must not disable an otherwise healthy display. */
     if (make_pipeline(&card, card_spv, sizeof card_spv) &&
-        create_slot(&thumbnail, SURFACE_BYTES, CARD_BYTES, &ai, &set_info)) {
+        create_slot(&thumbnail, SURFACE_BYTES, CARD_BYTES, 0, &ai, &set_info)) {
         filters[0] = thumbnail.commands;
         for (int i = 0; i < CARD_LAYOUTS; ++i) {
             struct dimensions args = {.pitch = CARD_PITCH, .crop = card_crop(i), .origin = card_origin(i)};
             if ((i && GPU_FN(AllocateCommandBuffers)(device, &ai, &filters[i]) != VK_SUCCESS) ||
-                !record_dispatch(filters[i], thumbnail.set, card, (struct rows){0, CARD_ROWS/8}, args)) {
+                !record_dispatch(filters[i], &thumbnail, card, (struct rows){0, CARD_ROWS/8}, args)) {
                 filters[0] = VK_NULL_HANDLE;
                 break;
             }
@@ -282,11 +356,16 @@ static int create_scaler(VkPhysicalDevice gpu, int use_base) {
 }
 
 static int record_groups(struct gpu_slot *slot, struct rows groups, struct dimensions size) {
+    int acquire = 0;
+#ifdef DIRECT_SCANOUT
+    acquire = exported && slot->groups.end;
+#endif
     if (groups.begin == slot->groups.begin && groups.end == slot->groups.end &&
-        !memcmp(&size, &slot->size, sizeof size))
+        acquire == slot->acquire && !memcmp(&size, &slot->size, sizeof size))
         return 1;
+    slot->acquire = acquire;
     VkCommandBuffer commands = slot->commands;
-    if (!record_dispatch(commands, slot->set, pipeline, groups, size))
+    if (!record_dispatch(commands, slot, pipeline, groups, size))
         return 0;
     slot->groups = groups;
     slot->size = size;
@@ -306,9 +385,8 @@ static VkResult enqueue_gpu(struct gpu_slot *slot, VkCommandBuffer commands) {
     return result;
 }
 
-/* The shadow is always tightly packed. A slot can be several changes behind
- * the last frame. Upload every source row sampled by both boundary groups,
- * then copy ONLY the requested rows from the output to the framebuffer. */
+/* Each target can be several changes behind. Include every source row
+ * sampled by the two boundary groups, including bilinear neighbours. */
 static int gpu_submit(struct gpu_slot *slot, const unsigned char *shadow, struct rows rows) {
     if (!dispatch_base)
         rows = (struct rows){0, H};
@@ -341,8 +419,10 @@ static int gpu_submit(struct gpu_slot *slot, const unsigned char *shadow, struct
     first -= first > 0;
     end += end < HEIGHT;
 #endif
-    memcpy((char *)slot->input.data + first * WIDTH * 4, shadow + first * WIDTH * 4,
-           (end - first) * WIDTH * 4);
+    /* Rotation may have populated the entire coherent input in place. */
+    if (slot->input.data != shadow)
+        memcpy((char *)slot->input.data + first * WIDTH * 4, shadow + first * WIDTH * 4,
+               (end - first) * WIDTH * 4);
     GPU_CHECK(enqueue_gpu(slot, slot->commands));
     return 1;
 }

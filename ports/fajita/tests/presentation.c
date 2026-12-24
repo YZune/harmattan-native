@@ -300,5 +300,21 @@ int main(void) {
     assert(now == 1800100);
     now += 85;
     assert(frame_deadline(&phase, now, 0, 0, 0) == now + 17);
+    /* A full and a partially retired queue describe the same next
+     * display opportunity. There must be no phase drift at either depth. */
+    for (int depth = 1; depth <= 2; ++depth) {
+        phase = 0;
+        now = 5000;
+        for (int i = 0; i < 60 * 1800; ++i) {
+            long flip = 4999000 + (i+1-depth)*1000000L/60;
+            long due = direct_deadline(&phase, now, now*1000 + 2000, flip, depth);
+            long ahead = flip + (depth+1)*1000000L/60 - due*1000;
+            assert(due-now >= 15 && due-now <= 19);
+            if (i > 3)
+                assert(ahead >= 12999 && ahead <= 14000);
+            now = due;
+        }
+        assert(now == 1805002);
+    }
     return 0;
 }

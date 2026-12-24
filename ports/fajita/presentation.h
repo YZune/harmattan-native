@@ -43,7 +43,9 @@ struct rows include_ink(struct rows damage, struct rows ink);
 struct rows row_groups(struct rows range);
 int row_boundary(int y);
 
-/* Keep the existing per-drag policy here. With two occupied slots,
+long direct_deadline(long *phase, long now, long sampled_us, long last_flip_us, unsigned depth);
+
+/* Keep the fallback policy here. With two occupied slots,
  * Home allows a 4 ms lead, other drags 8 ms. Only Home advances a
  * single-slot read, leaving 16 ms for wakeup, X damage, GPU and KMS. */
 long scanout_deadline(long *phase, long now, long last_flip_us, unsigned pending,

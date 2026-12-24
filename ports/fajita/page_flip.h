@@ -24,9 +24,11 @@ struct kms_crtc {
 struct kms_fb { uint32_t id, width, height, pitch, bpp, depth, handle; };
 struct kms_create { uint32_t height, width, bpp, flags, handle, pitch; uint64_t size; };
 struct kms_map { uint32_t handle, pad; uint64_t offset; };
+struct kms_prime { uint32_t handle, flags; int32_t fd; };
 struct kms_flip { uint32_t crtc, fb, flags, reserved; uint64_t ticket; };
 struct kms_event { uint32_t type, length; uint64_t ticket; uint32_t seconds, us, sequence, crtc; };
 
+#define KMS_IMPORT     _IOWR('d', 0x2e, struct kms_prime)
 #define KMS_GET_CRTC   _IOWR('d', 0xa1, struct kms_crtc)
 #define KMS_ENCODER    _IOWR('d', 0xa6, struct kms_encoder)
 #define KMS_CONNECTOR  _IOWR('d', 0xa7, struct kms_connector)
@@ -49,13 +51,20 @@ int page_present(struct page_flip *, int front, uint32_t crtc, int stride, struc
                  page_submit_fn, page_receive_fn);
 bool page_restore(struct page_flip *, int front, uint32_t crtc, uint32_t original,
                   page_submit_fn, page_receive_fn, int (*active)(uint32_t *));
+bool page_direct(struct page_flip *, uint32_t crtc, uint32_t current, uint32_t fb,
+                 page_submit_fn, page_receive_fn);
+
+/* The two dumb buffers remain independent of every GPU job, even if a
+ * timeout leaves the GPU writing to an unknown set of exported buffers. */
+enum { CPU_PAGES = 2, DIRECT_PAGES = 3, KMS_PAGES = CPU_PAGES + DIRECT_PAGES };
 
 static struct {
     int fd, front;
-    uint32_t crtc, original, id[2];
-    unsigned char *data[2];
+    uint32_t crtc, original, depth, id[KMS_PAGES], handle[KMS_PAGES];
+    unsigned char *data[KMS_PAGES];
+    const void *gpu[DIRECT_PAGES];
     struct page_flip flip;
-    unsigned flips, checks;
+    unsigned flips, checks, direct;
     struct rows missed;
 } pages = {.fd = -1, .front = -1};
 
@@ -91,13 +100,51 @@ static int driver_modes(void) {
 #endif
 
 static void close_pages(void) {
-    for (int i = 0; i < 2; ++i)
+    for (int i = 0; i < KMS_PAGES; ++i)
         if (pages.data[i] && pages.data[i] != MAP_FAILED)
             munmap(pages.data[i], (size_t)stride * H);
-    /* This private fd owns both dumb handles, their FBs and the GETFB handle. */
+    /* This private fd owns the dumb, PRIME and GETFB handles and all FBs. */
     if (pages.fd >= 0)
         close(pages.fd);
     pages.fd = -1;
+}
+
+static int register_page(unsigned i, uint32_t handle) {
+    if (!handle || i >= KMS_PAGES || pages.id[i])
+        return 0;
+    for (unsigned j = 0; j < i; ++j)
+        if (!pages.id[j] || handle == pages.handle[j])
+            return 0;
+    /* Map through KMS as well. Readbacks must still inspect the active
+     * framebuffer independently of the Vulkan mapping used for comparison. */
+    struct kms_map map = {.handle = handle};
+    if (ioctl(pages.fd, KMS_MAP, &map))
+        return 0;
+    pages.data[i] = mmap(NULL, (size_t)stride * H, PROT_READ | PROT_WRITE, MAP_SHARED,
+                         pages.fd, map.offset);
+    if (pages.data[i] == MAP_FAILED)
+        return 0;
+    struct kms_fb add = {.width = W, .height = H, .pitch = stride, .bpp = 32,
+                         .depth = pages.depth, .handle = handle};
+    if (ioctl(pages.fd, KMS_ADD_FB, &add) || !add.id || add.id == pages.original)
+        return 0;
+    for (unsigned j = 0; j < i; ++j)
+        if (add.id == pages.id[j])
+            return 0;
+    pages.handle[i] = handle;
+    pages.id[i] = add.id;
+    return 1;
+}
+
+/* Borrow the exported fd only for PRIME import. Activate the ring only
+ * after all three imports, before starting the writer. */
+static int import_page(unsigned target, int fd, const void *mapping) {
+    struct kms_prime prime = {.fd = fd};
+    if (target >= DIRECT_PAGES || !mapping || fd < 0 || pages.fd < 0 ||
+        ioctl(pages.fd, KMS_IMPORT, &prime) || !register_page(CPU_PAGES + target, prime.handle))
+        return 0;
+    pages.gpu[target] = mapping;
+    return 1;
 }
 
 static int open_pages(void) {
@@ -123,24 +170,15 @@ static int open_pages(void) {
         initial.height != H || initial.pitch != (unsigned)stride || initial.bpp != 32 ||
         (initial.depth != 24 && initial.depth != 32))
         return 5;
-    for (int i = 0; i < 2; ++i) {
+    pages.depth = initial.depth;
+    for (int i = 0; i < CPU_PAGES; ++i) {
         struct kms_create buffer = {.width = W, .height = H, .bpp = 32};
         size_t length = (size_t)stride * H;
         if (ioctl(pages.fd, KMS_CREATE, &buffer) || buffer.pitch != (unsigned)stride ||
             !buffer.handle || buffer.size < length)
             return 6;
-        struct kms_map map = {.handle = buffer.handle};
-        if (ioctl(pages.fd, KMS_MAP, &map))
+        if (!register_page(i, buffer.handle))
             return 7;
-        pages.data[i] = mmap(NULL, length, PROT_READ | PROT_WRITE, MAP_SHARED, pages.fd, map.offset);
-        if (pages.data[i] == MAP_FAILED)
-            return 8;
-        struct kms_fb add = {.width = W, .height = H, .pitch = stride, .bpp = 32,
-                             .depth = initial.depth, .handle = buffer.handle};
-        if (ioctl(pages.fd, KMS_ADD_FB, &add) || !add.id || add.id == pages.original ||
-            (i && add.id == pages.id[0]))
-            return 9;
-        pages.id[i] = add.id;
     }
     pages.missed = (struct rows){0, H};
     return 0;
@@ -172,7 +210,26 @@ static uint32_t copy_page(const unsigned char *pixels, int dest, size_t offset, 
 }
 
 static int flip_rows(const unsigned char *pixels, struct rows rows) {
-    int dest = page_present(&pages.flip, pages.front, pages.crtc, stride, rows, pixels,
+    if (pages.gpu[DIRECT_PAGES-1]) {
+        for (int i = 0; i < DIRECT_PAGES; ++i) {
+            if (pixels != pages.gpu[i])
+                continue;
+            int dest = CPU_PAGES + i;
+            uint32_t current = pages.front < 0 ? pages.original : pages.id[pages.front];
+#if defined(MOTION_CHECK) || defined(TRACE_SCANOUT)
+            flip_request_us = frame_us();
+#endif
+            if (!page_direct(&pages.flip, pages.crtc, current, pages.id[dest], submit_page, receive_page))
+                return 0;
+            pages.front = dest;
+            ++pages.direct;
+            ++pages.flips;
+            return 1;
+        }
+    }
+    /* Recovery from direct scanout always repaints a separate CPU page. */
+    int front = pages.front < CPU_PAGES ? pages.front : -1;
+    int dest = page_present(&pages.flip, front, pages.crtc, stride, rows, pixels,
                             copy_page, submit_page, receive_page);
     if (dest < 0)
         return 0;
@@ -201,6 +258,7 @@ static int restore_page(void) {
     int ok = page_restore(&pages.flip, pages.front, pages.crtc, pages.original,
                           submit_page, receive_page, active_page);
     printf("KMS flips=%u readbacks=%u restored=%d\n", pages.flips, pages.checks, ok);
+    printf("GPU direct=%u targets=3\n", pages.direct);
     close_pages();
     return ok;
 }

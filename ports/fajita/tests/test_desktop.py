@@ -904,6 +904,17 @@ class Desktop(unittest.TestCase):
 
 
 class FrameTime(unittest.TestCase):
+    def test_direct_scanout_matches_gpu_completions(self):
+        kms = 'KMS flips=72 readbacks=4 restored=1\n'
+        direct = 'GPU direct=70 targets=3\n'
+        self.assertNotIn('direct_frames', frame_time.page_flips(kms, 72, 4))
+        self.assertEqual(frame_time.page_flips(kms+direct, 72, 4, direct_frames=70)['direct_frames'], 70)
+        for record, count in ((direct, None), ('', 70), (direct*2, 70), (direct, 71),
+                              (direct.replace('=3', '=2'), 70), (direct.replace('70', '0'), 0),
+                              (direct.replace('70', '73'), 73)):
+            with self.subTest(record=record, count=count), self.assertRaisesRegex(ValueError, 'direct scanout'):
+                frame_time.page_flips(kms+record, 72, 4, direct_frames=count)
+
     def setUp(self):
         self.total = 'GPU source_us=600 scale_us=1200 write_us=800 check_us=20 checks=4 written=90000000\n'
         self.motion = ('\nUI_CHECK isolated=1\nGPU encoder=lock vsync=22 window_us=400000\n'

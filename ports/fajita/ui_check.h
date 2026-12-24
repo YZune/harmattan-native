@@ -1,17 +1,17 @@
 #include <sys/stat.h>
 
 /* Dedicated offline check. Never accept remote commands or real contacts. */
-/* Validate both scanout slots against an independent CPU scale of the
- * actual last desktop frame. These dispatches never reach a display page. */
+/* Validate every target against the last desktop frame after restoring
+ * fb0. No KMS requests are made by these offscreen dispatches. */
 static int check_scaling(void) {
     scale_reference();
-    for (int i = 0; i < FRAME_SLOTS; ++i)
+    for (int i = 0; i < FRAME_TARGETS; ++i)
         if (!gpu_submit(&slots[i], previous, (struct rows){0, H}))
             return 0;
-    for (int i = 0; i < FRAME_SLOTS; ++i)
+    for (int i = 0; i < FRAME_TARGETS; ++i)
         if (gpu_finish(&slots[i]) != VK_SUCCESS || !same_pixels(frame, slots[i].output.data, stride * H))
             return 0;
-    printf("GPU offscreen=2 scale=1 compare=exact\n");
+    printf("GPU offscreen=3 scale=1 compare=exact\n");
     return 1;
 }
 

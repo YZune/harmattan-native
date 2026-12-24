@@ -613,6 +613,17 @@ class RamKernel(unittest.TestCase):
             with self.subTest(bad=name), self.assertRaisesRegex(ValueError, message):
                 linux739.configure(self.build_args(**options), json.loads((SRC/'inputs.json').read_bytes()))
 
+    def test_direct_scanout_uses_two_jobs_and_three_targets(self):
+        old = self.meta | dict(frame_slots=2, page_flip=True)
+        linux739.check_mode(old, self.pins)
+        direct = old | dict(scanout_targets=3)
+        linux739.check_mode(direct, self.pins)
+        for change in (dict(scanout_targets=2), dict(scanout_targets=3.0), dict(scanout_targets=True),
+                       dict(frame_slots=3), dict(page_flip=False), dict(page_flip=1),
+                       dict(kernel_release=linux739.LEGACY_RELEASE)):
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, 'direct scanout'):
+                linux739.check_mode(direct | change, self.pins)
+
     def test_game_is_shared_by_debug_and_resident_desktops(self):
         panel = self.meta | dict(angry_birds=True)
         trial = self.info | dict(resident=True, rom=dict(source='usb'))

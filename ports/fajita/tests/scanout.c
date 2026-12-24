@@ -11,6 +11,11 @@
 #include "../frame_time.h"
 
 enum { FRAME_SLOTS = 2, VK_SUCCESS = 0, VK_TIMEOUT = 2 };
+#ifdef DIRECT_SCANOUT
+enum { FRAME_TARGETS = 3 };
+#else
+enum { FRAME_TARGETS = FRAME_SLOTS };
+#endif
 #ifdef SETTINGS_CHECK
 enum { FRAME_BYTES = W*H*4 };
 #else
@@ -18,10 +23,13 @@ enum { FRAME_BYTES = H };
 #endif
 typedef int VkResult;
 struct gpu_slot {
+#ifdef DIRECT_SCANOUT
+    struct { void *data; } input;
+#endif
     struct { unsigned char data[FRAME_BYTES]; } output;
     struct rows groups;
 };
-static struct gpu_slot slots[FRAME_SLOTS];
+static struct gpu_slot slots[FRAME_TARGETS];
 static int stride = 1, device, gpu_frames, gpu_off, gpu_step, gpu_result, partial_frames;
 static int updates, unverified, real_events;
 static long gpu_elapsed;
@@ -49,15 +57,15 @@ static int readback(const unsigned char *pixels) {
     return !bad_check && !memcmp(pixels, panel, H);
 }
 static int gpu_submit(struct gpu_slot *s, const unsigned char *p, struct rows r) {
-    assert(s == slots + submits % FRAME_SLOTS);
+    assert(s == slots + submits % FRAME_TARGETS);
     ++submits;
-    memcpy(s->output.data, p, H);
+    memcpy(s->output.data+r.begin, p+r.begin, r.end-r.begin);
     s->output.data[1] ^= bad_pixels;
     s->groups = r;
     return !bad_submit;
 }
 static int gpu_finish(struct gpu_slot *s) {
-    assert(s == slots + waits % FRAME_SLOTS);
+    assert(s == slots + waits % FRAME_TARGETS);
     ++waits;
     pthread_mutex_lock(&gate);
     while (hold == 1)
@@ -75,6 +83,10 @@ static int write_rows(const unsigned char *pixels, struct rows r) {
     ++writes;
     if (bad_write)
         return 0;
+#ifdef DIRECT_SCANOUT
+    if (pixels != frame)
+        r = (struct rows){0, H};
+#endif
     memcpy(panel + r.begin, pixels + r.begin, r.end - r.begin);
     return 1;
 }
@@ -118,8 +130,19 @@ static void inspect_waiting_keyboard(long now) {
 
 static int send_row(int n) {
     assert(prepare_source_read(0));
+    unsigned char *dest = (unsigned char *)rotation_target();
     previous[n] = n;
-    return show((struct rows){n, n+1}, 0, frame_us());
+#if defined(DIRECT_SCANOUT) && defined(FAJITA_LINUX_739)
+    if (output.running && !gpu_off) {
+        assert(dest && dest == slots[submits % FRAME_TARGETS].input.data);
+        /* Discard a read and write a new scene into the same spare slot. */
+        memset(dest, 0xaa, H);
+        assert((void *)rotation_target() == dest);
+        memcpy(dest, previous, H);
+    } else
+#endif
+    assert(!dest);
+    return show((struct rows){n, n+1}, 0, frame_us(), dest ? dest : previous);
 }
 
 #ifdef FAJITA_LINUX_739
@@ -193,6 +216,11 @@ int main(int argc, char **argv) {
     alarm(5);
     completion_status();
     producer = pthread_self();
+#ifdef DIRECT_SCANOUT
+    static uint32_t input[FRAME_TARGETS][H];
+    for (unsigned i = 0; i < FRAME_TARGETS; ++i)
+        slots[i].input.data = input[i];
+#endif
 #ifdef FAJITA_LINUX_739
     check_input_deadlines();
 #endif
@@ -201,9 +229,9 @@ int main(int argc, char **argv) {
     previous[(42*WIDTH + 1)*4] = 255;
     scale_bilinear(active, stride, previous, WIDTH*4);
     assert(motion_tag(active, stride, TAG_PANEL) != motion_tag(previous, WIDTH*4, TAG_UPRIGHT));
-    assert(show((struct rows){0,H}, 1, frame_us()));
+    assert(show((struct rows){0,H}, 1, frame_us(), previous));
     active[panel_y(42)*stride + 4*panel_x(1)] ^= 1;
-    assert(show((struct rows){0,H}, 1, frame_us()));
+    assert(show((struct rows){0,H}, 1, frame_us(), previous));
     stop_writer();
     return 0;
 #endif
@@ -217,12 +245,12 @@ int main(int argc, char **argv) {
     if (!strcmp(argv[1], "mismatch")) {
         bad_pixels = 1;
         previous[2] = 2;
-        assert(show((struct rows){2,3}, 1, frame_us()));
+        assert(show((struct rows){2,3}, 1, frame_us(), previous));
         assert(gpu_off && gpu_frames == 1 && writes == 2 && checks == 2 && panel[2] == 2);
     } else if (!strcmp(argv[1], "checked")) {
         for (int i = 2; i <= 4; ++i) {
             previous[i] = i;
-            assert(show((struct rows){i,i+1}, 1, frame_us()));
+            assert(show((struct rows){i,i+1}, 1, frame_us(), previous));
             assert(checks == i && !memcmp(panel, previous, H));
         }
     } else if (!strcmp(argv[1], "submit")) {
@@ -253,7 +281,7 @@ int main(int argc, char **argv) {
                    !memcmp(panel, previous, H));
     } else if (!strcmp(argv[1], "read")) {
         bad_check = 1;
-        assert(!show((struct rows){0,H}, 1, frame_us()) && !retire_frames(0));
+        assert(!show((struct rows){0,H}, 1, frame_us(), previous) && !retire_frames(0));
     } else {
         bad_fence = !strcmp(argv[1], "timeout");
         bad_write = !strcmp(argv[1], "write");
@@ -317,7 +345,7 @@ int main(int argc, char **argv) {
                 assert(writes == 2 && waits == 2 && checks == 2 && gpu_off);
                 assert(send_row(4) && panel[4] == 4 && submits == 3);
             } else {
-                assert(gpu_frames == 3 && partial_frames == 2 && totals.overlap);
+                assert(gpu_frames == 3 && partial_frames == (FRAME_TARGETS == 3 ? 0 : 2) && totals.overlap);
                 for (int i = 4; i < 100; ++i)
                     assert(send_row(i));
                 /* A final lone change reaches fb even with no further submissions. */

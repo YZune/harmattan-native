@@ -88,6 +88,17 @@ pub extern "C" fn scanout_complete(
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn direct_deadline(
+    phase: &mut i64,
+    now: i64,
+    sampled_us: i64,
+    last_us: i64,
+    depth: u32,
+) -> i64 {
+    timing::direct_deadline(phase, now, sampled_us, last_us, depth)
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn scanout_deadline(
     phase: &mut i64,
     now: i64,

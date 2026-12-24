@@ -2,27 +2,53 @@
 
 [简体中文](scanout.zh-CN.md) · [GLES worker](gles.md) · [Motion checks](mcompositor.md#what-qualifies-as-a-pass) · [Validation levels](README.md#validation-levels-and-evidence-reuse)
 
-## Stage eight
+## Direct scanout on 7.3.9
 
-The ARM64 `xbridge` process copies frames from the original desktop to the panel. Its [two-slot queue](scanout/queue.rs) owns the order of GPU work, completed pages and recovery. It also tracks which scanlines the inactive page missed. The [GLES worker](gles.md) remains a separate process. PR1.3 mcompositor and Nokia Swipe still control desktop motion.
+The ARM64 display bridge `xbridge` takes the finished X11 scene from PR1.3. Turnip scales it into a linear Vulkan buffer that KMS can display directly. Qt raster clients, GLES clients and the desktop all use this path. The [GLES worker](gles.md) runs separately. PR1.3 mcompositor and Nokia Swipe still control window motion.
 
-The [C bridge](scanout.h) keeps the X11 reads, storage for the CPU shadow, Vulkan buffers, fence waits, page copies, DRM calls and pthread synchronization. The [private ABI](scanout_queue.h) uses a zero-initialized 12-byte state. Only Rust accesses its fields. C holds the mutex for each queue call and releases it before a GPU submission, fence wait or page write. The producer alone updates the missed rows. Rust borrows no storage across calls and allocates no memory on this path.
+The [two-slot queue](scanout/queue.rs) still admits at most two unfinished jobs. The [producer](scanout.h) advances a ring of three targets only when it reserves a slot for a changed frame. Each target owns its input, output, descriptor set, command buffer and fence. Frame n can reuse the output of n−3 because reserving n requires that n−2 has finished flipping. Its KMS event released n−3. A signalled GPU fence alone cannot release a page.
+
+The producer waits for a free job slot before reading X11. At most one earlier job still uses its input, so the [portrait rotation](surface.h) can write into the next mapped Vulkan input. A discarded read or an unchanged image leaves that target available. The packed CPU shadow stays separate for damage, readback and recovery. Blank frames, early startup and 2× sample uploads retain their own packing paths. The [NEON loop](rotate.h) transposes 32 X rows at a time, reusing the same rows across consecutive reads.
+
+The [private ABI](scanout_queue.h) uses a 12-byte queue under the mutex and a separate 24-byte page ring owned by the producer. Rust retains no borrows between calls. The extra input and output at a 4,352-byte pitch cost about 11.3 MiB at 1×. Three targets can also increase the region redrawn after sparse, widely separated changes.
+
+The 1× [bilinear shader](scale.comp) computes both sampling steps from constant ratios. The [axis test](tests/test_bilinear.py) compares all 3,002 coordinates with the original division before clamping. Each channel uses a signed difference and one product per interpolation, keeping all fractional bits until the last rounding. The independent [CPU reference](bilinear.h) is unchanged.
 
 | Event | Required behaviour |
 |---|---|
 | The producer reserves a free slot | The writer cannot see a partial upload. Publishing a submission makes its metadata available under the same lock. |
-| The writer claims a submission | Wait for its fence, copy the changed rows and wait for the page acknowledgement. The slot stays occupied throughout. |
+| The writer claims a submission | Wait for its fence, check pixels if requested, submit the target framebuffer ID and wait for the matching event. The slot stays occupied throughout. |
 | The writer finishes | It can start the next submitted job. Only the producer can retire a completed page and reuse its slot. Linux 7.3.9 waits for a free slot before acquiring another X image. |
-| GPU submission, fence or pixel comparison fails | Resolve older work first. Stop the writer, quarantine both GPU slots and repaint once from the newest complete CPU shadow. Verify the repaint by reading it back. |
+| GPU submission, fence or pixel comparison fails | Resolve older work first. Stop the writer, quarantine all GPU targets and repaint once from the latest CPU shadow on a separate CPU page. Verify it by reading it back. |
 | Display write or readback fails | Stop presentation. A failed KMS acknowledgement leaves the visible page uncertain. Even a later GPU failure cannot turn this into a successful CPU recovery. |
 
-Each flip writes the union of the current change and the preceding change. Remembering just the current change lets a full repaint age out after the second flip. Empty damage does not advance the pages. The [damage calculation](scanout/damage.rs) compares cached X rows against the packed CPU shadow. It skips pitch padding and treats a zero pitch as one repeated dark line. It maps both ends of the changed range using the same [pixel centres](scanout/geometry.rs) as input, includes both footprints of moving 2× text and rounds out to whole eight-row shader groups.
+The [page ring](scanout/pages.rs) fills each target on first use. Later dispatches cover the current change and the preceding two changes. It keeps the original ranges so full repaints expire after three flips. The [damage calculation](scanout/damage.rs) compares X rows against the packed CPU shadow, ignoring padding. Before merging, the bridge includes both bilinear taps or both footprints of moving 2× text. Dispatches round out to whole groups of eight rows.
 
-The [flip state](scanout/pages.rs) selects the inactive page and the byte range to copy. The [DRM adapter](page_flip.h) copies those bytes, issues the memory fence and submits the request. Only an event matching the type, length, ticket and CRTC publishes a new front page. A rejected ioctl leaves the last page known. Losing the event after submission blocks further writes and restoration. After the queue stops, a successful return to the original framebuffer also requires a matching CRTC readback.
+[Turnip](adreno.h) exports only the three output buffers. The [DRM adapter](page_flip.h) imports their DMA-BUF descriptors once and maps each through the KMS handle for independent active-page readback. Two separate CPU pages cover early startup and fault recovery. If import fails, the bridge can still copy to them. Hardware acceptance requires the direct flip count to match completed GPU frames. A missing KMS acknowledgement blocks further writes and restoration. A successful restore also requires a matching CRTC readback.
 
-The [scanout clock](scanout/timing.rs) keeps fractional 60 Hz deadlines across polls. A delay over 4 ms resets the phase. With both slots occupied the next deadline can move back by up to 4 ms. With one occupied slot and a recent flip, a caller that permits an early read can advance the deadline by up to 2 ms, without moving it inside the next 15 ms. [C](presentation.h) still selects the lead times. Home, input method and idle policies are unchanged.
+During direct scanout, the [scanout clock](scanout/timing.rs) estimates the next available refresh from the last retired flip and the number of occupied slots. During active input it leaves 14 ms for X damage, scaling and submission across all windows. It corrects the phase by at most 2 ms per poll. An advance keeps at least 15 ms between polls. The clock keeps its fractional 60 Hz phase, resetting after a delay over 4 ms. Stale or invalid timestamps do not steer it. New input can still wake the poll. Idle and fallback policies are unchanged.
 
 The writer reports the fence result to [Rust](scanout/lib.rs) before touching the output pixels. Only a successful wait and reset can trigger a reference comparison or a write. The producer accounts for completed writes in queue order. Checked frames and CPU repaints advance the completion timestamp without contributing to live frame age or overlap. The [timing report](frame_time.h) keeps its original histogram and thresholds.
+
+## Paired results on 24 December 2026
+
+We ran both the baseline (`e640c82`) and the combined changes on the same paired 6T using offline Linux 7.3.9 RAM images. The first two rows pool 20 standard 1× bilinear replays per version. Each remaining row compares one list scroll per version in the indicated mode. The middle columns show mean milliseconds from the start of the source read, including pacing after a job slot becomes available. The last column counts flip intervals longer than 25 ms.
+
+| Gesture | Read to KMS request | Read to flip completion | Long intervals / total |
+|---|---:|---:|---:|
+| Home pan | 8.77 → 5.72 | 15.12 → 11.65 | 30/3,646 → 42/3,636 |
+| Lock drag | 8.82 → 5.58 | 16.19 → 11.85 | 24/978 → 20/992 |
+| 1× bilinear list | 7.93 → 5.33 | 17.30 → 12.60 | 7/181 → 5/183 |
+| 2× text list | 8.12 → 6.61 | 18.76 → 11.58 | 13/175 → 3/185 |
+| 1× nearest-neighbour list | 7.04 → 5.14 | 16.67 → 12.72 | 5/183 → 7/181 |
+
+All 20 Home runs had lower mean frame age. The average time from the start of presentation to the KMS request fell from 1.620 ms for the CPU copy to 0.001 ms for selecting a page. Time waiting on the GPU fence fell from 4.00 to 3.07 ms. P95 time from read to flip completion fell from 18.49 to 13.87 ms. P95 flip interval edged up from 17.18 to 17.21 ms. The Motion pan contributed five of the twelve additional long intervals. All 177 submitted pages matched their source samples. In the separate 2× scroll all 186 frames retained the extra detail. The P95 flip interval fell from 29.74 to 17.07 ms in that run and rose from 18.93 to 21.63 ms with nearest-neighbour scaling. These timings cannot establish physical touch-to-light latency or sustained power consumption.
+
+Of the 42 long Home intervals, 17 occurred within the first ten frames of a gesture. In six, successive reads of changed X11 frames also finished over 25 ms apart. In 21, the bridge requested the next flip more than one nominal refresh period after the preceding completion. These counts overlap. The trace cannot identify the exact display latch deadline.
+
+The [L4 batch](gles.md#grouped-739-diagnostics) covered 22 named replays, a separate USB-only Power rehearsal, nearest-neighbour Raster and the additional game check. The 25 accepted runs produced 547 images, 662 readbacks and 31,744 direct flips. In the 2× list the two middle samples differed in scroll position by five logical pixels. All 835,200 overlapping source pixels matched after alignment. Each RAM image set matched its independent rebuild byte for byte. Offline verification checked the original PR1.3 files, embedded shaders, active framebuffer, restoration and unchanged A/B state. These were temporary boots. All ran the original mcompositor with Nokia Swipe on FD630, without CPU fallback, driver errors or kernel errors. A host replay of the 24 traces covered 51 gestures and 6,159 timed pages. Power has no timing trace.
+
+Two rejected runs remain separate. In an earlier input buffer experiment the startup movie reached end of stream but MProgressIndicator exited with 137. In the first Desktop sequence the second replay sampled two Maliit changes 11.787 ms apart without an intervening observed change. The 12 ms gate rejected it. After each rejection the offline check reproduced the failure and a read-only check confirmed the phone state. Four fresh consecutive Desktop replays then passed all 32 keyboard samples. The checks and limits are unchanged.
 
 ## Fast checks
 
@@ -32,7 +58,7 @@ Use the [offline toolchain](gles.md#edit-and-check) from the repository root. Th
 python3.12 -B ports/fajita/check_gles.py --scanout
 ```
 
-The [Rust tests](scanout/tests.rs) enumerate valid four-frame interleavings and compare alternating pages with a full shadow. The [C tests](tests/scanout.c) hold real pthreads at the simulated fence and write, including a failed submission behind an outstanding write. They cover the legacy queue, 7.3.9 and its Desktop keyboard observer. The check also runs the C row and page tests and [trace tests](tests/test_replay_trace.py).
+The [Rust tests](scanout/tests.rs) enumerate valid four-frame interleavings and check that a new reservation never targets a pending or displayed page. They compare the three rotating targets against a complete shadow after each of 2,000 updates, and also exercise the two CPU pages. The [C tests](tests/scanout.c) hold real pthreads at the simulated fence and write, including a failed submission behind an outstanding write. They cover the legacy queue, 7.3.9 and its Desktop keyboard observer. The check also runs the C row and page tests and [trace tests](tests/test_replay_trace.py).
 
 Pass one or more private capture directories to [replay](scanout/replay.rs) earlier 7.3.9 jobs through the current Rust queue on the host.
 
@@ -64,7 +90,7 @@ The summary lists lock, Home and, for Raster and Retina, the Settings scroll. Ea
 | `x_read`, `process` | Acquire the desktop image, then process it through the start of scaling. |
 | `submit`, `publish` | Submit the GPU work, then finish the per-frame metadata and publish it. |
 | `queue`, `fence`, `compare` | Wait for the writer, wait inside the GPU finish call, then reach the start of the write. The last interval includes any requested pixel check. |
-| `copy`, `flip` | Copy the rows through the KMS request, then wait through completion of the write. |
+| `copy`, `flip` | From the start of presentation to the KMS request, then through its completion. With direct scanout the first interval covers only page selection and bookkeeping. Older captures include the CPU row copy. |
 
 Starting with the second changed page in each drag, `gap_us` compares consecutive completions and `read_gap_us` compares X read returns. `between_jobs_us` runs from publication of the previous job to preparation of this one. It can include polling, scheduling and reads with no changed pixels. The writer can overlap this interval. A long read gap alone cannot identify a slow X call or measure Qt paint time.
 

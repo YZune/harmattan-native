@@ -71,6 +71,16 @@ class Bilinear(unittest.TestCase):
             with self.subTest(change=change), self.assertRaisesRegex(ValueError, 'bilinear'):
                 retail_ui.mode(base | change)
 
+    def test_fixed_point_scaler_centres(self):
+        # Both shader specializations, before clamping or discarding bits.
+        for n, span in ((480, 1080), (854, 1922)):
+            step = (((114*span - n*256) << 21) + span//2)//span
+            for p in range(span):
+                odd = 2*p + 1
+                product = odd*step + (1 << 21)
+                self.assertLess(product, 2**32)
+                self.assertEqual(57*odd - (product >> 22), (odd*n*128 + span//2)//span)
+
     def test_damage_footprint(self):
         for y in range(1922):
             centre = (2*y+1)*854//3844
