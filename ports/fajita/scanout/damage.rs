@@ -49,6 +49,41 @@ fn same(a: &Line, b: &Line) -> bool {
     }) == 0
 }
 
+fn changed<'a>(
+    previous: &Shadow,
+    line: impl Fn(usize) -> &'a Line,
+    repaint: i32,
+) -> (usize, usize, Rows) {
+    let (mut first, mut end) = (0, previous.len());
+    if repaint == 0 {
+        while first < end && same(&previous[first], line(first)) {
+            first += 1;
+        }
+        if first == end {
+            return (0, 0, EMPTY);
+        }
+        while end > first + 1 && same(&previous[end - 1], line(end - 1)) {
+            end -= 1;
+        }
+    }
+    let rows = if repaint != 0 {
+        FULL
+    } else {
+        Rows {
+            begin: row_boundary(first as i32),
+            end: row_boundary(end as i32),
+        }
+    };
+    (first, end, rows)
+}
+
+// Comparing two mapped inputs does not require a second write of the
+// changed span. Neither input is mutated or retained by Rust.
+#[unsafe(no_mangle)]
+pub extern "C" fn packed_damage(previous: &Shadow, image: &Shadow, repaint: i32) -> Rows {
+    changed(previous, |i| &image[i], repaint).2
+}
+
 /// # Safety
 /// C lends an exclusive packed shadow and disjoint readable source lines.
 /// The source may be padded or a single repeated scanline (pitch zero).
@@ -64,17 +99,9 @@ pub unsafe extern "C" fn update_rows(
     let pitch = pitch as usize;
     // SAFETY: Only index actual rows, never borrow uninitialised X padding.
     let line = |i: usize| unsafe { &*image.add(i * pitch).cast::<Line>() };
-    let (mut first, mut end) = (0, previous.len());
-    if repaint == 0 {
-        while first < end && same(&previous[first], line(first)) {
-            first += 1;
-        }
-        if first == end {
-            return EMPTY;
-        }
-        while end > first + 1 && same(&previous[end - 1], line(end - 1)) {
-            end -= 1;
-        }
+    let (first, end, rows) = changed(previous, line, repaint);
+    if first == end {
+        return rows;
     }
     if pitch == size_of::<Line>() {
         // SAFETY: Packed source, fully readable and disjoint from the shadow.
@@ -85,12 +112,5 @@ pub unsafe extern "C" fn update_rows(
             *dest = *line(first + i);
         }
     }
-    if repaint != 0 {
-        FULL
-    } else {
-        Rows {
-            begin: row_boundary(first as i32),
-            end: row_boundary(end as i32),
-        }
-    }
+    rows
 }

@@ -1,6 +1,7 @@
 #include <assert.h>
 #define WITH_HARDWARE 1
 #include "../presentation.h"
+#include "../source_cache.h"
 #include "../pan_watch.h"
 #include "../edge_watch.h"
 #include "../sound_probe.h"
@@ -48,6 +49,44 @@ static void compare_rows(int pitch) {
     update_rows(shadow, source, pitch, 0);
     for (int i = 0; i < HEIGHT; ++i)
         assert(!memcmp(shadow + i * WIDTH * 4, source + i * pitch, WIDTH * 4));
+}
+
+static void mapped_sources(void) {
+    static unsigned char inputs[3][SURFACE_BYTES], expected[SURFACE_BYTES], dark[WIDTH * 4];
+    unsigned next = 0;
+    for (int i = 0; i < 40; ++i) {
+        unsigned char *target = inputs[next];
+        assert(target != previous);
+        memcpy(target, expected, SURFACE_BYTES);
+        if (i % 4)
+            target[(i * 127093) % SURFACE_BYTES] ^= 1;
+        int forced = i == 8;
+        struct rows want = update_rows(expected, target, WIDTH * 4, forced);
+        struct rows got = remember_source(target, WIDTH * 4, forced, target);
+        assert(got.begin == want.begin && got.end == want.end);
+        if (got.end) {
+            assert(previous == target);
+            next = (next + 1) % 3;
+        } else {
+            /* An overlay can invalidate a read before it is accepted. */
+            memset(target, 0xf0, SURFACE_BYTES);
+        }
+        if (i % 7 == 1) {
+            preserve_source();
+            memset(target, 0x22, SURFACE_BYTES);
+        }
+        assert(!memcmp(previous, expected, SURFACE_BYTES));
+        if (i == 15) {
+            struct rows blank = remember_source(dark, 0, 0, inputs[next]);
+            assert(blank.end && previous == saved_source);
+            memset(expected, 0, SURFACE_BYTES);
+            assert(!memcmp(previous, expected, SURFACE_BYTES));
+        }
+    }
+    /* Recovery on a conventional packed image after the GPU stops. */
+    source[33] = 42;
+    remember_source(source, WIDTH * 4, 0, NULL);
+    assert(previous == saved_source && !memcmp(previous, source, SURFACE_BYTES));
 }
 
 static void alternating_pages(void) {
@@ -284,6 +323,7 @@ int main(void) {
     edge_content();
     scrollbar_mask();
     rigid_pan();
+    mapped_sources();
     alternating_pages();
     moving_ink();
     for (int y = 0; y <= H; ++y)

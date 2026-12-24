@@ -7,7 +7,9 @@
 #include <stdio.h>
 #include <time.h>
 #include <unistd.h>
+#define WITH_HARDWARE 1
 #include "../presentation.h"
+#include "../source_cache.h"
 #include "../frame_time.h"
 
 enum { FRAME_SLOTS = 2, VK_SUCCESS = 0, VK_TIMEOUT = 2 };
@@ -35,15 +37,13 @@ static int updates, unverified, real_events;
 static long gpu_elapsed;
 static unsigned char frame[FRAME_BYTES], panel[H];
 #ifdef SETTINGS_CHECK
-static unsigned char previous[WIDTH*HEIGHT*4], active[W*H*4];
+static unsigned char active[W*H*4];
 static const char *sheet = "cancel";
 static struct {
     int front;
     unsigned char *data[1];
 } pages = {0, {active}};
 static int front_active(void) { return 1; }
-#else
-static unsigned char previous[H];
 #endif
 static int submits, waits, writes, checks;
 static int bad_fence, bad_pixels, bad_write, bad_submit, bad_check;
@@ -131,17 +131,22 @@ static void inspect_waiting_keyboard(long now) {
 static int send_row(int n) {
     assert(prepare_source_read(0));
     unsigned char *dest = (unsigned char *)rotation_target();
-    previous[n] = n;
 #if defined(DIRECT_SCANOUT) && defined(FAJITA_LINUX_739)
     if (output.running && !gpu_off) {
         assert(dest && dest == slots[submits % FRAME_TARGETS].input.data);
         /* Discard a read and write a new scene into the same spare slot. */
         memset(dest, 0xaa, H);
         assert((void *)rotation_target() == dest);
+        assert(previous != dest);
         memcpy(dest, previous, H);
+        dest[n] = n;
+        assert(remember_source(dest, WIDTH * 4, 0, dest).end && previous == dest);
     } else
 #endif
-    assert(!dest);
+    {
+        assert(!dest && previous == saved_source);
+        saved_source[n] = n;
+    }
     return show((struct rows){n, n+1}, 0, frame_us(), dest ? dest : previous);
 }
 
@@ -217,7 +222,7 @@ int main(int argc, char **argv) {
     completion_status();
     producer = pthread_self();
 #ifdef DIRECT_SCANOUT
-    static uint32_t input[FRAME_TARGETS][H];
+    static uint32_t input[FRAME_TARGETS][WIDTH * HEIGHT];
     for (unsigned i = 0; i < FRAME_TARGETS; ++i)
         slots[i].input.data = input[i];
 #endif
@@ -226,7 +231,7 @@ int main(int argc, char **argv) {
 #endif
 #ifdef SETTINGS_CHECK
     stride = W*4;
-    previous[(42*WIDTH + 1)*4] = 255;
+    saved_source[(42*WIDTH + 1)*4] = 255;
     scale_bilinear(active, stride, previous, WIDTH*4);
     assert(motion_tag(active, stride, TAG_PANEL) != motion_tag(previous, WIDTH*4, TAG_UPRIGHT));
     assert(show((struct rows){0,H}, 1, frame_us(), previous));
@@ -244,18 +249,19 @@ int main(int argc, char **argv) {
     assert(send_row(1) && checks == 1 && gpu_frames == 1 && updates == 1);
     if (!strcmp(argv[1], "mismatch")) {
         bad_pixels = 1;
-        previous[2] = 2;
+        saved_source[2] = 2;
         assert(show((struct rows){2,3}, 1, frame_us(), previous));
         assert(gpu_off && gpu_frames == 1 && writes == 2 && checks == 2 && panel[2] == 2);
     } else if (!strcmp(argv[1], "checked")) {
         for (int i = 2; i <= 4; ++i) {
-            previous[i] = i;
+            saved_source[i] = i;
             assert(show((struct rows){i,i+1}, 1, frame_us(), previous));
             assert(checks == i && !memcmp(panel, previous, H));
         }
     } else if (!strcmp(argv[1], "submit")) {
         bad_submit = 1;
         assert(send_row(2) && gpu_off && writes == 2 && waits == 1 && panel[2] == 2);
+        assert(previous == saved_source);
     } else if (!strcmp(argv[1], "recover-read")) {
         bad_submit = bad_check = 1;
         assert(!send_row(2) && gpu_off && writes == 2 && checks == 2);

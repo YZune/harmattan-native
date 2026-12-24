@@ -38,6 +38,7 @@ struct rows page_rows(struct rows *missed, struct rows change);
 
 /* Cached X pixels only. The shadow is packed. A zero input pitch
  * repeats one dark scanline. No pointer survives the call. */
+struct rows packed_damage(const unsigned char *previous, const unsigned char *image, int repaint);
 struct rows update_rows(unsigned char *previous, const unsigned char *image, int pitch, int repaint);
 struct rows include_ink(struct rows damage, struct rows ink);
 struct rows row_groups(struct rows range);
@@ -51,7 +52,7 @@ long direct_deadline(long *phase, long now, long sampled_us, long last_flip_us, 
 long scanout_deadline(long *phase, long now, long last_flip_us, unsigned pending,
                       int full_lead_ms, int single_lead_ms);
 
-static long frame_deadline(long *phase, long now, long last_flip_us, unsigned pending, int home_drag) {
+static inline long frame_deadline(long *phase, long now, long last_flip_us, unsigned pending, int home_drag) {
     return scanout_deadline(phase, now, last_flip_us, pending, home_drag ? 4 : 8,
                             home_drag ? 16 : 0);
 }

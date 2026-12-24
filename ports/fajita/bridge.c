@@ -275,7 +275,17 @@ static void scale_cpu(const XImage *im) {
 static long x_read_us;
 #endif
 #include "adreno.h"
-_Alignas(16) static unsigned char previous[SURFACE_BYTES];
+#include "source_cache.h"
+#ifdef FAJITA_LINUX_739
+#include <sys/syscall.h>
+#include "render_hint.h"
+static int get_render_attr(struct render_attr *attr) {
+    return syscall(SYS_sched_getattr, 0, attr, sizeof *attr, 0);
+}
+static int set_render_attr(const struct render_attr *attr) {
+    return syscall(SYS_sched_setattr, 0, attr, 0);
+}
+#endif
 static int unverified;
 #ifdef PROBE_DENSITY
 static long density_start;
@@ -498,6 +508,9 @@ static int render_frame(const char *refresh, int snapshot) {
         trace_x_begin = frame_us();
 #endif
     uint32_t *target = rotation_target();
+    /* A pre-desktop exposure need not have advanced the ring. */
+    if ((const void *)target == previous)
+        preserve_source();
     XImage *im = desktop_image(target);
 #ifdef APPS_CHECK
     /* Sample the player's own X window in the same instant as the root
@@ -583,7 +596,7 @@ static int render_frame(const char *refresh, int snapshot) {
             pitch = 0;
         }
 #endif
-        struct rows rows = update_rows(previous, pixels, pitch, repaint);
+        struct rows rows = remember_source(pixels, pitch, repaint, target);
 #ifdef WITH_BILINEAR
         /* A changed texel contributes beyond its nearest-neighbour footprint.
          * Expand before merging the inactive page's outstanding damage. */
@@ -615,8 +628,11 @@ static int render_frame(const char *refresh, int snapshot) {
             if (density_active)
                 rows = include_ink(rows, qt_ink);
             density_active = qt_scan();
-            if (density_active)
+            if (density_active) {
+                /* The dense representation replaces this slot's input. */
+                preserve_source();
                 rows = include_ink(rows, qt_ink);
+            }
         }
 #endif
         int changed = rows.end > rows.begin;
@@ -675,9 +691,7 @@ static int render_frame(const char *refresh, int snapshot) {
             }
 #endif
 #ifdef WITH_HARDWARE
-            /* Blank and padded images are packed only in the CPU shadow. */
-            const unsigned char *packed = pixels == (unsigned char *)target ? pixels : previous;
-            if (valid && show(rows, check, source, packed)) {
+            if (valid && show(rows, check, source, previous)) {
                 ++requested;
 #else
             if (valid)
@@ -971,6 +985,9 @@ int main(int argc, char **argv) {
     int previous_contacts = 0;
     long responsive = start + 14000, phase = 0;
     int idle_poll = 0;
+#ifdef FAJITA_LINUX_739
+    struct render_hint hint = {0};
+#endif
     FILE *deadline = fopen("/run/ui-until", "we");
     if (deadline) {
 #ifdef WITH_RESIDENT
@@ -1149,6 +1166,9 @@ int main(int argc, char **argv) {
          * the regular poll if there is no damage observer. */
         startup_damage = panel_started && damage && startup_active();
 #endif
+#ifdef FAJITA_LINUX_739
+        render_activity(&hint, now, ready && output.running && activity, get_render_attr, set_render_attr);
+#endif
         if (activity) {
             if (idle_poll && previous_contacts != real_events)
                 next = now;
@@ -1282,6 +1302,10 @@ int main(int argc, char **argv) {
             break;
         }
 #ifdef WITH_HARDWARE
+#ifdef FAJITA_LINUX_739
+        if (ready && output.running && requested != before)
+            render_activity(&hint, now, 1, get_render_attr, set_render_attr);
+#endif
         if (requested != before && responsive < now + 160)
             responsive = now + 160;
         idle_poll = now >= responsive;
@@ -1325,6 +1349,9 @@ int main(int argc, char **argv) {
         status = 6;
     stop_writer();
 #ifdef FAJITA_LINUX_739
+    render_activity(&hint, hint.until, 0, get_render_attr, set_render_attr);
+    printf("WM frame_hint started=%u stopped=%u unavailable=%d\n",
+           hint.started, hint.stopped, hint.unavailable);
     printf("WM ime_damage=%u waits=%u budget_us=%ld elapsed_us=%ld\n",
            ime.changes, ime.waits, ime.budget_us, ime.elapsed_us);
 #endif

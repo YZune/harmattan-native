@@ -8,7 +8,9 @@ The ARM64 display bridge `xbridge` takes the finished X11 scene from PR1.3. Turn
 
 The [two-slot queue](scanout/queue.rs) still admits at most two unfinished jobs. The [producer](scanout.h) advances a ring of three targets only when it reserves a slot for a changed frame. Each target owns its input, output, descriptor set, command buffer and fence. Frame n can reuse the output of n−3 because reserving n requires that n−2 has finished flipping. Its KMS event released n−3. A signalled GPU fence alone cannot release a page.
 
-The producer waits for a free job slot before reading X11. At most one earlier job still uses its input, so the [portrait rotation](surface.h) can write into the next mapped Vulkan input. A discarded read or an unchanged image leaves that target available. The packed CPU shadow stays separate for damage, readback and recovery. Blank frames, early startup and 2× sample uploads retain their own packing paths. The [NEON loop](rotate.h) transposes 32 X rows at a time, reusing the same rows across consecutive reads.
+The producer waits for a free job slot before reading X11. At most one earlier job still uses its input, so the [portrait rotation](surface.h) can write into the next mapped Vulkan input. A discarded read or an unchanged image leaves that target available. The [source cache](source_cache.h) compares the new pixels directly with the last accepted input. Both mappings are coherent and read-only to the GPU. A full 480 × 854 change avoids a second copy of 1,639,680 bytes. The bridge saves a separate CPU copy before a checked submission, before overwriting a retained input and before recovery. It never needs to read an unfinished GPU output. Blank frames, early startup and 2× sample uploads retain their own packing paths. The [NEON loop](rotate.h) transposes 32 X rows at a time, reusing the same rows across consecutive reads.
+
+The [XDamage observer](damage.h) flushes its subtract request. Both MIT-SHM and ordinary root reads wait for a reply on that same connection, so the reader can omit one synchronous round trip. Overlay markers still gate publication after the read. This does not change the separate X11 upload acknowledgement in the GLES path.
 
 The [private ABI](scanout_queue.h) uses a 12-byte queue under the mutex and a separate 24-byte page ring owned by the producer. Rust retains no borrows between calls. The extra input and output at a 4,352-byte pitch cost about 11.3 MiB at 1×. Three targets can also increase the region redrawn after sparse, widely separated changes.
 
@@ -22,13 +24,32 @@ The 1× [bilinear shader](scale.comp) computes both sampling steps from constant
 | GPU submission, fence or pixel comparison fails | Resolve older work first. Stop the writer, quarantine all GPU targets and repaint once from the latest CPU shadow on a separate CPU page. Verify it by reading it back. |
 | Display write or readback fails | Stop presentation. A failed KMS acknowledgement leaves the visible page uncertain. Even a later GPU failure cannot turn this into a successful CPU recovery. |
 
-The [page ring](scanout/pages.rs) fills each target on first use. Later dispatches cover the current change and the preceding two changes. It keeps the original ranges so full repaints expire after three flips. The [damage calculation](scanout/damage.rs) compares X rows against the packed CPU shadow, ignoring padding. Before merging, the bridge includes both bilinear taps or both footprints of moving 2× text. Dispatches round out to whole groups of eight rows.
+The [page ring](scanout/pages.rs) fills each target on first use. Later dispatches cover the current change and the preceding two changes. It keeps the original ranges so full repaints expire after three flips. The [damage calculation](scanout/damage.rs) compares the X rows against the last packed input, ignoring padding. Before merging, the bridge includes both bilinear taps or both footprints of moving 2× text. Dispatches round out to whole groups of eight rows.
 
 [Turnip](adreno.h) exports only the three output buffers. The [DRM adapter](page_flip.h) imports their DMA-BUF descriptors once and maps each through the KMS handle for independent active-page readback. Two separate CPU pages cover early startup and fault recovery. If import fails, the bridge can still copy to them. Hardware acceptance requires the direct flip count to match completed GPU frames. A missing KMS acknowledgement blocks further writes and restoration. A successful restore also requires a matching CRTC readback.
 
 During direct scanout, the [scanout clock](scanout/timing.rs) estimates the next available refresh from the last retired flip and the number of occupied slots. During active input it leaves 14 ms for X damage, scaling and submission across all windows. It corrects the phase by at most 2 ms per poll. An advance keeps at least 15 ms between polls. The clock keeps its fractional 60 Hz phase, resetting after a delay over 4 ms. Stale or invalid timestamps do not steer it. New input can still wake the poll. Idle and fallback policies are unchanged.
 
+On 7.3.9 the [display reader](render_hint.h) requests a minimum utilization of 768 out of 1024 for its own thread during input or frame submission. After 160 ms without either, the next loop restores the default. The request leaves the scheduler policy, CPU affinity, utilization ceiling and thermal limits intact. An incompatible policy, inherited minimum or failed request disables the hint. The final report counts starts and stops. No window identity, motion label or application name enters the decision.
+
 The writer reports the fence result to [Rust](scanout/lib.rs) before touching the output pixels. Only a successful wait and reset can trigger a reference comparison or a write. The producer accounts for completed writes in queue order. Checked frames and CPU repaints advance the completion timestamp without contributing to live frame age or overlap. The [timing report](frame_time.h) keeps its original histogram and thresholds.
+
+## Frame delivery after `c6d278d`
+
+On 24 December 2026 we ran the frozen changes on the same paired 6T and offline 7.3.9 kernel. Across 25 RAM cases the graphics checks covered 31,998 directly displayed GPU frames, 661 readbacks and 547 captures. The unmodified whole-device verifier accepted 20 cases, including four consecutive Desktop runs. The other five (wallpaper, feedback, density, power, nearest-raster) reported zero lux without a timestamped Qt light sample. We checked their graphics separately. This performance comparison includes those frames. Strict L4 still records the sensor failures. We retained the original failure and the independent repeat of Wallpaper. No sensor reading, image reference or timing threshold was changed.
+
+Home and unlock pool the same 20 standard 1× bilinear replays per version. Restricting the comparison to the 18 whole-device pairs also yielded fewer long intervals for Home (40 → 30) and unlock (19 → 10). Each list row is one replay per version. The arrow goes from `c6d278d` to this batch. Times in milliseconds start before the X read. A long interval is more than 25 ms between consecutive completed flips in a gesture.
+
+| Gesture | Long intervals / total | Mean to KMS request | Mean to flip | P95 to flip |
+| --- | --- | --- | --- | --- |
+| Home | 42/3,636 → 32/3,658 | 5.72 → 5.15 | 11.65 → 11.92 | 13.87 → 13.42 |
+| Unlock | 20/992 → 11/1,005 | 5.58 → 4.89 | 11.85 → 12.18 | 15.39 → 14.13 |
+| 1× list | 5/183 → 6/182 | 5.33 → 4.66 | 12.60 → 12.72 | 20.19 → 20.74 |
+| 2× list | 3/185 → 7/181 | 6.61 → 5.84 | 11.58 → 12.60 | 12.69 → 20.16 |
+
+For Home, processing after X read and rotation fell from 432 to 78 µs per page. Waiting for the flip grew from 5.93 to 6.78 ms. Home and unlock had fewer long intervals, but the mean page age increased and both lists had more long intervals. The 2× list went from 59.18 to 57.97 fps. The nearest-neighbour control held at 7/181 long intervals. Aligned list regions matched across 211,200, 844,800 and 208,800 pixels respectively. These scripted results do not establish human touch latency, visibility, power consumption or sustained performance.
+
+We discarded an adaptive change to the 14 ms lead and a separate early wake after a missed paint. A trial Xorg row copy produced no consistent gain and reported a display error at teardown. A sub-millisecond wait trial failed a Desktop picture comparison. Neither trial is part of this candidate.
 
 ## Paired results on 24 December 2026
 

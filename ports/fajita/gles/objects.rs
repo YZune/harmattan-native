@@ -107,9 +107,15 @@ fn trim<T>(items: &mut Vec<T>) {
 
 impl<T: Default> Table<T> {
     fn index(&self, name: Name) -> Option<usize> {
-        self.entries
-            .iter()
-            .position(|e| e.name == name && !matches!(e.state, State::Deleted(_)))
+        // Sequential glGen names often still occupy their original slot.
+        // Explicit names, compaction and retained objects can break that
+        // relationship, so check both identity and visibility on every hit.
+        let live = |e: &Entry<T>| e.name == name && !matches!(e.state, State::Deleted(_));
+        let slot = name.0.get() as usize - 1;
+        if self.entries.get(slot).is_some_and(live) {
+            return Some(slot);
+        }
+        self.entries.iter().position(live)
     }
 
     fn lookup(&self, name: Name) -> Option<&Entry<T>> {
@@ -238,14 +244,18 @@ impl<T: Default> Table<T> {
 struct Counter {
     base: u32,
     last: u32,
+    wrapped: bool,
 }
 
 impl Counter {
     fn next<T>(&mut self, entries: &[Entry<T>]) -> Result<Real> {
         for _ in 0..=entries.len() {
+            // Only this counter allocates IDs in its private range.
+            // After the first wrap every subsequent ID may still be held.
+            self.wrapped |= self.last == 0x0fff_ffff;
             self.last = ((self.last + 1) & 0x0fff_ffff).max(1);
             let r = Real(NonZeroU32::new(self.base | self.last).unwrap());
-            if !entries.iter().any(|e| e.state.real() == Some(r)) {
+            if !self.wrapped || !entries.iter().any(|e| e.state.real() == Some(r)) {
                 return Ok(r);
             }
         }
@@ -375,14 +385,17 @@ impl Store {
             textures: Counter {
                 base: 0x2000_0000,
                 last: 0,
+                wrapped: false,
             },
             renderbuffers: Counter {
                 base: 0x3000_0000,
                 last: 0,
+                wrapped: false,
             },
             framebuffers: Counter {
                 base: 0x5000_0000,
                 last: 0,
+                wrapped: false,
             },
         }
     }
@@ -491,7 +504,8 @@ impl Store {
                     .iter()
                     .position(|u| u.unit == unit && u.target == target);
                 if let Some(n) = name {
-                    if let Some(entry) = g.textures.lookup(n)
+                    let existing = g.textures.lookup(n);
+                    if let Some(entry) = existing
                         && entry.data != 0
                         && entry.data != target
                     {
@@ -507,9 +521,12 @@ impl Store {
                         }
                         reserve(&mut grown, c.units.len() + 1, 8)?;
                     }
-                    let texture = g
-                        .textures
-                        .bind(n, &mut self.textures, target, failure.object)?;
+                    let texture = match existing.and_then(|entry| entry.state.real()) {
+                        Some(real) => real,
+                        None => g
+                            .textures
+                            .bind(n, &mut self.textures, target, failure.object)?,
+                    };
                     if grown.capacity() > 0 {
                         grown.append(&mut c.units);
                         c.units = grown;
@@ -697,11 +714,35 @@ mod limits {
     use super::*;
 
     #[test]
+    fn every_private_name_after_wrap_checks_for_older_bindings() {
+        let mut t = Table::<()>::default();
+        let mut counter = Counter {
+            base: 0x2000_0000,
+            last: 0,
+            wrapped: false,
+        };
+        let name = |n| Name(NonZeroU32::new(n).unwrap());
+        let bind = |t: &mut Table<()>, c: &mut Counter, n| t.bind(name(n), c, (), false).unwrap();
+        bind(&mut t, &mut counter, 1);
+        let old = bind(&mut t, &mut counter, 2);
+        t.delete(name(1), false);
+        t.delete(name(2), true);
+        counter.last = 0x0fff_ffff;
+        bind(&mut t, &mut counter, 1);
+        let new = bind(&mut t, &mut counter, 2);
+        assert_ne!(new, old);
+        assert_eq!(t.lookup(name(2)).unwrap().state.real(), Some(new));
+        t.collect(|_| false);
+        assert_eq!(t.lookup(name(2)).unwrap().state.real(), Some(new));
+    }
+
+    #[test]
     fn wrapping_names_skip_zero_and_retained_instances() {
         let mut t = Table::<()>::default();
         let mut counter = Counter {
             base: 0x2000_0000,
             last: 0,
+            wrapped: false,
         };
         let one = Name(NonZeroU32::new(1).unwrap());
         let first = t.bind(one, &mut counter, (), false).unwrap();

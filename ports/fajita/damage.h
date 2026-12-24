@@ -28,7 +28,7 @@ static Bool overlay_marker(Display *display, XEvent *e, XPointer data) {
 }
 
 /* The root read and PropertyNotify use the same connection. A redirect
- * can start after need_frame() drained the queue, even during XSync.
+ * can start after need_frame() drained the queue, even during the read.
  * By the synchronous image reply every preceding marker is queued. Leave
  * it for need_frame(), including the wakeup for a completed handoff. */
 static int overlay_ready(void) {
@@ -217,10 +217,11 @@ static int need_frame(long now, int forced) {
             ++idle_skips;
             return 0;
         }
-        /* Clear the old region before the screen read.
-         * A change after this round trip must trigger another frame. */
+        /* Both root readers issue a synchronous request on watch. X11
+         * orders the subtract before that read, including the SHM fallback.
+         * Flush even if a pending overlay defers the read. */
         XDamageSubtract(watch, damage, None, None);
-        XSync(watch, False);
+        XFlush(watch);
         resync = now + 1000;
     }
     ++display_reads;

@@ -74,7 +74,7 @@ static int client_socket(void) {
     return socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
 }
 
-static int client_ram(int s) {
+static int open_ram(int s) {
     struct sockaddr_un addr = { .sun_family = AF_UNIX, .sun_path = "/tmp/fajita-app-gles.sock" };
     if (connect(s, (struct sockaddr *)&addr, sizeof addr))
         return -1;
@@ -86,7 +86,7 @@ static int client_ram(int s) {
     return receive_ram(s);
 }
 #else
-static int client_ram(int s) {
+static int open_ram(int s) {
     (void)s;
     const char *value = getenv("FAJITA_GLES_RAM");
     int fd = value ? atoi(value) : -1;
@@ -94,6 +94,17 @@ static int client_ram(int s) {
     return fd >= 3 ? fd : -1;
 }
 #endif
+
+/* One transport per adapter under GL_GUARD. Reconfigure every newly
+ * acquired socket, with the original poll limit as a fallback. */
+static int reply_wait_ms = 5000;
+
+static int client_ram(int fd) {
+    int ram = open_ram(fd);
+    if (ram >= 0)
+        reply_wait_ms = channel_reply_timeout(fd) ? -1 : 5000;
+    return ram;
+}
 
 static inline struct gl_channel *map_ram(int fd, size_t bytes) {
     struct stat st;
@@ -122,7 +133,7 @@ static void client_unmap(struct gl_channel *p, size_t bytes) {
 
 static uint32_t client_exchange(int fd, uint32_t bytes) {
     uint32_t received;
-    return channel_send(fd, bytes) && channel_read(fd, &received, 5000) ? received : 0;
+    return channel_send(fd, bytes) && channel_read(fd, &received, reply_wait_ms) ? received : 0;
 }
 
 static const struct fgl_io client_io = {

@@ -288,6 +288,8 @@ static int prepare_frames(unsigned keep, unsigned *reserved) {
         pthread_mutex_unlock(&output.mutex);
         if (next.action == SCAN_REPAINT) {
             stop_writer();
+            /* No GPU target participates in the CPU recovery write. */
+            preserve_source();
             gpu_disable(job.gpu.failure_step, job.gpu.result);
             if (!cpu_write((struct rows){0, H}, 1))
                 return stop_output();
@@ -332,7 +334,7 @@ static int publish_job(unsigned index, struct frame_job job, int submitted) {
 /* After prepare_source_read on 7.3.9, at most one job is in flight.
  * Its input is distinct from the next target. Nothing advances the ring
  * between selecting a destination for rotation and submitting a change.
- * The CPU shadow remains independent for checks and recovery. */
+ * Keep the last accepted input readable for checks and recovery. */
 static uint32_t *rotation_target(void) {
 #if defined(DIRECT_SCANOUT) && defined(FAJITA_LINUX_739)
     if (output.running && !gpu_off)
@@ -345,6 +347,9 @@ static int show(struct rows rows, int check, long source, const unsigned char *p
     if (gpu_off || (!device && access("/run/loaded", R_OK)))
         return cpu_write(rows, check);
     check |= !gpu_frames;
+    /* Keep the reference independent before submitting a checked job. */
+    if (check)
+        preserve_source();
     unsigned index;
     if (!prepare_frames(check ? 0 : FRAME_SLOTS - 1, &index))
         return 0;
