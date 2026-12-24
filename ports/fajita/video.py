@@ -194,7 +194,10 @@ def verify(tree, meta, late):
     init, bridge = tree.resolve('init'), tree.resolve('bin/xbridge')
     require((b'WM video=' in bridge) == (b'/run/video-played' in bridge) ==
             (b'/run/video-played' in init) == probe, 'wrong Video inspection')
-    require((b'ramfs' in init) == enabled, 'wrong PR1.3 MyDocs volume')
+    camera = (meta.get('hardware') or {}).get('camera', False)
+    require((b'ramfs' in init) == (enabled and not camera) and
+            (b'size=256m' in init) == camera and (not camera or (enabled and b'tmpfs' in init)),
+            'wrong PR1.3 MyDocs volume')
 
 
 def check_flow(text):

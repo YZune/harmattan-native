@@ -243,6 +243,12 @@ int main(int argc, char **argv) {
     int sensor_modules = modules("sensors");
 #endif
     int audio = modules("audio");
+#ifdef WITH_CAMERA
+    if (modules("camera") && fork() == 0) {
+        execl("/bin/camss", "camss", (char *)NULL);
+        _exit(127);
+    }
+#endif
     pid_t pd = service((char *[]){"/bin/pd-mapper", NULL});
     pid_t tftp = service((char *[]){"/bin/tqftpserv", NULL});
     usleep(400000);

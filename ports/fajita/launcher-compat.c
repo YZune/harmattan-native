@@ -24,6 +24,24 @@ extern int prctl(int, ...);
 static creds_t session;
 static pid_t recipient;
 static int application;
+#ifdef WITH_CAMERA
+/* The Qt booster may have preloaded GStreamer before dispatch. */
+void *gst_element_factory_make(const char *name, const char *id) {
+    void *(*make)(const char *, const char *) = NULL;
+    if (application == CAMERA)
+        make = dlsym(RTLD_DEFAULT, "camera_make");
+    if (!make)
+        make = dlsym(RTLD_NEXT, "gst_element_factory_make");
+    if (!make) {
+        void *gst = dlopen("libgstreamer-0.10.so.0", RTLD_LAZY | RTLD_NOLOAD);
+        if (gst) {
+            make = dlsym(gst, "gst_element_factory_make");
+            dlclose(gst);
+        }
+    }
+    return make ? make(name, id) : NULL;
+}
+#endif
 
 /* PR1.3 applauncherd inherits libQtSparql from its own prelinked Qt
  * dependencies, so a late dlopen cannot interpose QSparqlQuery. Keep the
@@ -192,6 +210,15 @@ long creds_confine2(const char *path, int flags, const creds_t grant) {
     }
 #endif
     const char *plugin = NULL;
+#ifdef WITH_CAMERA
+    if (id == CAMERA) {
+        if (setenv("M_USE_SOFTWARE_RENDERING", "1", 1) ||
+            setenv("GST_PLUGIN_PATH", "/usr/lib/fajita-mpi", 1) ||
+            setenv("GST_REGISTRY", "/home/user/.cache/camera-registry", 1))
+            return -1;
+        plugin = "/usr/lib/libfajita-camera.so";
+    } else
+#endif
     if (id == MUSIC)
         plugin = "/usr/lib/libfajita-playlist.so";
     else if (id == VIDEO)

@@ -54,6 +54,14 @@
 #elif defined(PROBE_TRANSFER)
     {13200, MAPS, NULL, 0, 0, 0, 0}, SNAP(30000, transfer),
     LEAVE(35000), SNAP(39000, final_home),
+#elif defined(PROBE_CAMERA)
+    OPEN_TILE(13800, CAMERA_APP), SNAP(25300, camera_prompt),
+    PRESS(26400, 240, 645), {27200, MAPS, NULL, 0, 0, 0, 0}, SNAP(28100, viewfinder),
+    /* Stock flash selector. One unlit exposure, then one forced pulse. */
+    PRESS(28600, 432, 44), PRESS(29300, 432, 281), SNAP(30200, viewfinder_again),
+    PRESS(30900, 240, 794), SNAP(32500, shutter),
+    PRESS(33300, 432, 44), PRESS(34100, 432, 209), PRESS(35300, 240, 794),
+    LEAVE(39200), SNAP(44700, final_home),
 #elif defined(PROBE_TERMINAL)
     PRESS(13600, 380, 17), SNAP(15600, menu), PRESS(16300, 240, 725),
     SWIPE(18200, 240, 720, 0, -260), SNAP(20500, terminal_scrolled),

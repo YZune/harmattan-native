@@ -257,6 +257,12 @@ def assemble(args):
         require(retail_mode and args.panel_usb and args.chinese and not
                 (ui_check or probe or performance or resident_mode or args.storage_survey),
                 'use a separate paired offline desktop for manual feedback')
+    camera = getattr(args, 'camera', None)
+    require(probe != 'camera' or camera, 'camera diagnostic requires --camera DIR')
+    if camera:
+        require(args.offline and retail_mode and args.panel_usb and not (resident_mode or
+                args.storage_survey or companion or performance or manual_feedback or ui_check or retina)
+                and probe in (None, 'camera'), 'camera requires an isolated --offline RAM desktop')
     if probe is not None:
         require(probe in retail_ui.PROBES and not (ui_check or performance or resident_mode),
                 'use one isolated offline probe')
@@ -344,6 +350,8 @@ def assemble(args):
         flags.append('-DWITH_RETINA=1')
     if bilinear:
         flags.append('-DWITH_BILINEAR=1')
+    if camera:
+        flags.append('-DWITH_CAMERA=1')
     if probe:
         flags.extend(probe_groups.defines(probe))
     if getattr(args, 'ui_check', False) or probe == 'wallpaper':
@@ -559,6 +567,11 @@ def assemble(args):
                 feedback.select(retail, tree, args.ams641rw, lock['hardware'])
             retail_ui.select(retail, args.chinese)
             desktop.select(retail, args.chinese)
+            if camera:
+                import camera739
+                for name in camera739.PLUGINS:
+                    retail.include('/'+name, executable=True)
+                tree.file('etc/camera.conf', camera739.CONFIG_FILE)
         else:
             retail.include('/usr/share/dbus-1/services/gconf.service')
         if gles:
@@ -594,6 +607,9 @@ def assemble(args):
                 resident.install(tree, args.chinese)
         if comparison:
             init_flags = (*init_flags, '-DGLES_COMPARE=1')
+        if camera:
+            import camera739
+            camera739.install(tree, camera)
         build_tools(tree, scratch, flags, args.power_context, args.touch_context,
                     cache=cache, init_flags=init_flags)
         if comparison:
@@ -757,6 +773,7 @@ def main(argv=None):
                         help='use the host xz command for a faster, slightly larger XZ image')
     parser.add_argument('--xorg-inputs', type=Path, metavar='DIR',
                         help='verified display driver sources and headers (default PACKAGES/xorg)')
+    parser.add_argument('--camera', type=Path, metavar='DIR', help='pinned IMX519 modules for offline RAM')
     parser.add_argument('--offline', action='store_true',
                         help='omit WLAN for isolated debug sessions and resident builds')
     parser.add_argument('--wcn-settings-check', action='store_true', help='dedicated WLAN settings and icon replay')

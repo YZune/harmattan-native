@@ -675,6 +675,21 @@ class RamKernel(unittest.TestCase):
         self.assertEqual(self.lock['vmlinuz'], wcn739.KERNEL['vmlinuz'])
         self.assertFalse(getattr(args, 'wcn_739', None))
 
+    def test_camera_needs_a_dedicated_ram_image(self):
+        ordinary = self.meta | dict(hardware=self.info | dict(camera=True))
+        replay = ordinary | dict(mode='ui-check', probe='camera')
+        linux739.check_mode(ordinary, self.pins)
+        linux739.check_mode(replay, self.pins)
+        linux739.check_mode(replay | dict(hardware=self.info | dict(camera=True, camera_flash=True)), self.pins)
+        for invalid in (ordinary | dict(hardware=self.info | dict(camera_flash=True)),
+                        ordinary | dict(hardware=self.info | dict(camera=True, camera_flash=1)),
+                        ordinary | dict(probe='camera'), replay | dict(hardware=self.info),
+                        replay | dict(probe='appgl'), replay | dict(desktop_check=True),
+                        ordinary | dict(hardware=self.info | dict(camera=1)),
+                        ordinary | dict(hardware=self.info | dict(camera=True, resident=True))):
+            with self.assertRaises(ValueError):
+                linux739.check_mode(invalid, self.pins)
+
     def test_manifest_modes_and_forged_metadata(self):
         def check(meta=None, info=None):
             meta = self.meta if meta is None else meta

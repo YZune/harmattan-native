@@ -37,7 +37,7 @@ def rust_library(scratch, name, *, target=RUST_TARGET):
                     '-Dwarnings', '-Cpanic=abort', '-Copt-level=2', '-Ccodegen-units=1', '-Clto=fat',
                     '--remap-path-prefix='+str(SRC)+'=ports/fajita',
                     *(['--target', target] if target else []),
-                    *(['-Crelocation-model=pic'] if name == 'egl' else []),
+                    *(['-Crelocation-model=pic'] if name in ('egl', 'camera') else []),
                     # Match the ARMv7 adapter's C target for NEON pixel uploads.
                     *(['-Ctarget-cpu=cortex-a8'] if name == 'egl' and target == EGL_TARGET else []),
                     SRC/name/'lib.rs', '-o', output], check=True,
@@ -167,12 +167,37 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
                         *inc, SRC/'tests'/'egl_image_test.c', compositor_lib,
                         *libraries('lib/libX11.so.6', 'lib/libdl.so.2', 'lib/libpthread.so.0', 'lib/libgcc_s.so.1',
                                    'lib/libc.so.6'))
+    if '-DWITH_CAMERA=1' in flags:
+        camera = scratch/'camss'
+        subprocess.run([rustc(), '--edition=2024', '--target', RUST_TARGET, '-Dwarnings',
+                        '-Cpanic=abort', '-Copt-level=3', '-Clto=fat', '-Ccodegen-units=1',
+                        '-Cstrip=symbols', '-Clinker=rust-lld', '--remap-path-prefix='+str(SRC)+'=ports/fajita',
+                        *(['--cfg', 'probe'] if '-DPROBE_CAMERA=1' in flags else []),
+                        SRC/'camera/main.rs', '-o', camera], check=True)
+        tree.file('bin/camss', camera.read_bytes(), 0o755)
+        client = rust_library(scratch, 'camera', target=EGL_TARGET)
+        compile_one('usr/lib/libfajita-camera.so', *arm32[:4], '-fPIC', '-shared',
+                    '-Wl,--hash-style=sysv,--allow-shlib-undefined,-z,defs,--gc-sections,-s',
+                    '-Wl,-u,camera_make,-u,gst_element_class_add_static_pad_template', client,
+                    *libraries('lib/libgstapp-0.10.so.0', 'lib/libgstreamer-0.10.so.0',
+                               'lib/libgstphotography-0.10.so.0',
+                               'lib/libgobject-2.0.so.0', 'lib/libdl.so.2', 'lib/libgcc_s.so.1', 'lib/libc.so.6'))
     native = [('init.c', 'init')]
     if '-DWITH_RETAIL_UI=1' in flags:
         import launcher
+        # Qt Location is already linked when the Camera booster loads its
+        # GStreamer adapter. Bind only the Rust device query at dispatch.
+        position = []
+        if '-DWITH_CAMERA=1' in flags:
+            obj = scratch/'camera-position.o'
+            subprocess.run([rustc(), '--edition=2024', '--target', EGL_TARGET, '--crate-type=lib',
+                            '--emit=obj', '-Dwarnings', '-Cpanic=abort', '-Copt-level=s', '-Crelocation-model=pic',
+                            '--remap-path-prefix='+str(SRC)+'=ports/fajita',
+                            SRC/'camera/position.rs', '-o', obj], check=True)
+            position.append(obj)
         compile_one(launcher.ADAPTER, *arm32[:4], '--sysroot='+str(touch_sysroot.resolve()),
                     '-fPIC', '-shared', '-Wl,--hash-style=sysv,--allow-shlib-undefined,-z,defs',
-                    '-Wl,-soname,libfajita-session.so', *flags, SRC/'launcher-compat.c',
+                    '-Wl,-soname,libfajita-session.so', *flags, SRC/'launcher-compat.c', *position,
                     *libraries('lib/libcreds.so.2', 'lib/libdl.so.2', 'lib/libgcc_s.so.1', 'lib/libc.so.6'))
         import xsession
         compile_one(xsession.ADAPTER, *arm32[:4], '--sysroot='+str(touch_sysroot.resolve()),

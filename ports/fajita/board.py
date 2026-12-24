@@ -6,6 +6,7 @@ import stat
 import zlib
 
 import fdt
+import camera739
 from image import sha
 import hardware
 import linux739
@@ -63,6 +64,7 @@ INDEPENDENT_MODULES = FAJITA_MODULES | frozenset((
 
 # Every selected in-kernel .ko maps to the Kconfig option that builds it.
 MODULE_CONFIG = {
+    **camera739.CONFIG,
     'gpi': 'QCOM_GPI_DMA',
     'rmi_core': 'RMI4_CORE',
     'rmi_i2c': 'RMI4_I2C',
@@ -127,6 +129,7 @@ MODULE_CONFIG = {
 
 # Selected modules that bind a concrete, enabled DT node.
 OF_BINDINGS = (
+    *camera739.BINDINGS,
     ('rmi_i2c', '/soc@0/geniqup@ac0000/i2c@a90000/synaptics-rmi4-i2c@20',
      'syna,rmi4-i2c'),
     ('bq27xxx_battery_i2c',
@@ -255,6 +258,11 @@ def mode_for(release, info=None, *, ams=False, panel_state=False, haptics=False,
             not isinstance(haptics, bool) or not isinstance(kernel_power, bool):
         _fail('board: driver selection flags must be booleans')
     mode = Mode(release, info, ams, panel_state, haptics, kernel_power, nl80211)
+    if info and 'camera_flash' in info and not (info.get('camera') is True and info['camera_flash'] is True):
+        _fail('flash requires the camera module group')
+    if info and 'camera' in info and not (info['camera'] is True and release == linux739.RELEASE and
+            mode.desktop and not (mode.resident or mode.wcn or nl80211 or info.get('storage_survey'))):
+        _fail('camera requires an isolated offline 7.3.9 RAM desktop')
     if info and 'wcn739' in info and (release != linux739.RELEASE or not mode.desktop or
             (mode.resident and not wcn739.resident(info)) or nl80211 or mode.wcn not in tuple(wcn739.STAGES)):
         _fail('invalid WCN739 board mode')
@@ -360,6 +368,8 @@ def _expected_config(mode):
         'INPUT_TOUCHSCREEN': 'y', 'RMI4_F12': 'y', 'RMI4_2D_SENSOR': 'y',
         'POWER_SUPPLY': 'y', 'REGULATOR_QCOM_RPMH': 'y',
     }
+    if mode.info and mode.info.get('camera_flash'):
+        expected['LEDS_CLASS_FLASH'] = 'y'
     if mode.hardware:
         expected.update({'SND_SOC': 'y', 'SND_SOC_QCOM': 'm',
                          'SND_SOC_QDSP6': 'm', 'SLIMBUS': 'y'})
@@ -649,6 +659,8 @@ def expected_groups(mode):
         result.pop('ipa', None)
     if mode.desktop:
         result['sensors'] = SENSOR_MODULES
+        if mode.info.get('camera'):
+            result['camera'] = camera739.modules(mode.info.get('camera_flash'))
     return result
 
 
@@ -704,7 +716,7 @@ def load_plan(mode, groups=None):
             order = ['common'] + (['sensors'] if 'sensors' in groups else []) + ['audio']
         else:
             order = ['common', 'audio'] + (['sensors'] if 'sensors' in groups else [])
-        order.extend(name for name in ('modem', 'ipa', 'wifi') if name in groups)
+        order.extend(name for name in ('camera', 'modem', 'ipa', 'wifi') if name in groups)
         if set(order) != set(groups):
             _fail(f'{mode.describe()}: unexpected module groups {sorted(groups)}')
         for group in order:
@@ -773,6 +785,14 @@ def verify_modules(mode, tree, values, files, groups=None):
                 _fail(f'DTB node {node_path}: compatible missing {compatible} '
                       f'for module {path}')
             _require_enabled(node, f'{path} compatible {compatible}')
+    if mode.info and mode.info.get('camera_flash'):
+        for i, color in enumerate((0, 6)):
+            path = f'{camera739.CONTROLLER}/led-{i}'
+            node = tree.nodes.get(path)
+            if node is None or not node.enabled or node.strings('function') != ('flash',) or \
+                    node.u32s('color') != (color,) or node.u32s('led-sources') != (i + 1,) or \
+                    node.u32s('flash-max-microamp') != (1500000,) or node.u32s('flash-max-timeout-us') != (1280000,):
+                _fail(f'DTB node {path}: unexpected flash channel or limits')
     loaded_names = {module.name for module in loaded}
     for path, data in trials:
         module = moduleinfo.validate(path, data, mode.release, match_filename=False)

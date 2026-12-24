@@ -39,7 +39,7 @@ SAVE = {
         'glslang-build/StandAlone/glslangValidator', 'glslang-build/.ninja_log',
         'glslang-build/CMakeFiles/CMakeConfigureLog.yaml')),
     'kernel': (('build/build.log', 'build/build.log'), ('build/obj/.config', 'build/kernel.config'),
-               ('build/bundle', 'build/bundle')),
+               ('build/bundle', 'build/bundle'), ('build/camera', 'build/camera')),
     'desktop': (('mesa/cross.ini', 'mesa/cross.ini'), ('mesa/build/meson-logs', 'mesa/meson-logs'),
                 ('mesa/build/.ninja_log', 'mesa/ninja.log'), ('mesa/compiler-rt', 'mesa/compiler-rt'),
                 ('mesa/install', 'mesa/install'), ('retail/retail-rootfs.ext4', 'retail/retail-rootfs.ext4'),
