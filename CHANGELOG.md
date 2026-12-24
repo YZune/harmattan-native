@@ -2,7 +2,11 @@
 
 [简体中文](CHANGELOG.zh-CN.md) · [Current support](STATUS.md) · [Roadmap](ROADMAP.md)
 
-**Developer preview.** These are selected source revisions. Use the [test record](STATUS.md#reading-the-evidence) to check which configuration was tested. The latest build with upstream LLVM is still awaiting full L4 acceptance.
+**Developer preview.** These are selected source revisions. Use the [test record](STATUS.md#reading-the-evidence) to check which configuration was tested.
+
+## 2026-12-24
+
+- The OnePlus 6T now defaults to [bilinear panel scaling](ports/fajita/hardware.md#compare-final-panel-filters) for new 1× desktop builds. Use `--nearest` for comparison. The PR1.3 layout and touch mapping stay the same. The offline RAM suite and USB Power rehearsal passed.
 
 ## 2026-12-23
 

@@ -11,16 +11,32 @@
 #include "../frame_time.h"
 
 enum { FRAME_SLOTS = 2, VK_SUCCESS = 0, VK_TIMEOUT = 2 };
+#ifdef SETTINGS_CHECK
+enum { FRAME_BYTES = W*H*4 };
+#else
+enum { FRAME_BYTES = H };
+#endif
 typedef int VkResult;
 struct gpu_slot {
-    struct { unsigned char data[H]; } output;
+    struct { unsigned char data[FRAME_BYTES]; } output;
     struct rows groups;
 };
 static struct gpu_slot slots[FRAME_SLOTS];
 static int stride = 1, device, gpu_frames, gpu_off, gpu_step, gpu_result, partial_frames;
 static int updates, unverified, real_events;
 static long gpu_elapsed;
-static unsigned char frame[H], previous[H], panel[H];
+static unsigned char frame[FRAME_BYTES], panel[H];
+#ifdef SETTINGS_CHECK
+static unsigned char previous[WIDTH*HEIGHT*4], active[W*H*4];
+static const char *sheet = "cancel";
+static struct {
+    int front;
+    unsigned char *data[1];
+} pages = {0, {active}};
+static int front_active(void) { return 1; }
+#else
+static unsigned char previous[H];
+#endif
 static int submits, waits, writes, checks;
 static int bad_fence, bad_pixels, bad_write, bad_submit, bad_check;
 static pthread_mutex_t gate = PTHREAD_MUTEX_INITIALIZER;
@@ -179,6 +195,17 @@ int main(int argc, char **argv) {
     producer = pthread_self();
 #ifdef FAJITA_LINUX_739
     check_input_deadlines();
+#endif
+#ifdef SETTINGS_CHECK
+    stride = W*4;
+    previous[(42*WIDTH + 1)*4] = 255;
+    scale_bilinear(active, stride, previous, WIDTH*4);
+    assert(motion_tag(active, stride, TAG_PANEL) != motion_tag(previous, WIDTH*4, TAG_UPRIGHT));
+    assert(show((struct rows){0,H}, 1, frame_us()));
+    active[panel_y(42)*stride + 4*panel_x(1)] ^= 1;
+    assert(show((struct rows){0,H}, 1, frame_us()));
+    stop_writer();
+    return 0;
 #endif
     if (!strcmp(argv[1], "cpu")) {
         gpu_off = 1;

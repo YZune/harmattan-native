@@ -31,6 +31,8 @@ The [builder](build.py) checks the original media identities, uses debugfs to se
 
 PR1.3 Xorg runs locally at 854 × 480. The original window manager owns XComposite, focus and stacking. The [display bridge](bridge.c) observes window changes, maps touch coordinates, and rotates and scales the finished scene to 1080 × 1922 in the center of the 1080 × 2340 panel. Scanout uses two buffers and compares active display pixels with an independent CPU reference.
 
+New builds use [bilinear scaling](hardware.md#compare-final-panel-filters) for the 1× desktop. Add `--nearest` to the desktop build command below to compare pixel edges.
+
 ## Physical display
 
 The [7.3.9 builder](build_linux739.py) takes the Samsung AMS641RW driver from the patched kernel tree and checks its digest against the pin for the [Linux v6.19 source](https://github.com/torvalds/linux/blob/v6.19/drivers/gpu/drm/panel/panel-samsung-s6e3fc2x01.c). [The adaptation](ams641rw.py) keeps its reset, DSI command sequence, delays, supplies and display timing. It gives the module a distinct driver name, limits probe to the 6T, counts successful prepare and enable calls and restores the DSI link flags even if a brightness update fails. The temporary device tree selects only `samsung,s6e3fc2x01-ams641rw` for the internal panel. The [7.3.9 configuration](kernel739/fajita.config) disables the in-tree panel driver. The verifier reverses the panel binding change and checks the entire original DTB digest. The kernel binary is unchanged.

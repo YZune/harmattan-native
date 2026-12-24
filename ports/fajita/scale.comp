@@ -9,6 +9,27 @@ layout(push_constant) uniform Dimensions { uint stride; uint crop; uint density;
 #else
 layout(push_constant) uniform Dimensions { uint stride; };
 #endif
+#ifdef WITH_BILINEAR
+// Clamp to the edge texels. Use 8 fractional bits per axis and round
+// the final channel only, so the CPU reference can check every bit.
+uint centre(uint p, uint n, uint span) {
+    uint q = ((2u*p + 1u)*n*128u + span/2u)/span;
+    return clamp(q, 128u, (n-1u)*256u+128u) - 128u;
+}
+uvec3 rgb(uint i) {
+    return (uvec3(src[i]) >> uvec3(16,8,0)) & 255u;
+}
+uint filtered(uint x, uint y) {
+    uint u = centre(x,480u,1080u), v = centre(y,854u,1922u);
+    uint left = u >> 8, right = min(left+1u,479u);
+    uint top = (v >> 8)*480u, bottom = min(top+480u,853u*480u);
+    uint a = u & 255u, b = v & 255u;
+    uvec3 t = rgb(top+left)*(256u-a) + rgb(top+right)*a;
+    uvec3 s = rgb(bottom+left)*(256u-a) + rgb(bottom+right)*a;
+    uvec3 c = (t*(256u-b) + s*b + 32768u) >> 16;
+    return 0xff000000u | (c.r<<16) | (c.g<<8) | c.b;
+}
+#endif
 void main() {
     uint x = gl_GlobalInvocationID.x, y = gl_GlobalInvocationID.y;
     if (x >= stride || y >= 2340u)
@@ -30,9 +51,13 @@ void main() {
             return;
         }
 #endif
+#ifdef WITH_BILINEAR
+        pixel = filtered(x, y - 209u);
+#else
         uint sx = ((2u * x + 1u) * 480u) / 2160u;
         uint sy = ((2u * (y - 209u) + 1u) * 854u) / 3844u;
         pixel = src[sy * 480u + sx] | 0xff000000u;
+#endif
     }
     dst[y * stride + x] = pixel;
 }
