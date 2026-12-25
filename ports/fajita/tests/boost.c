@@ -1,0 +1,273 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+#include <assert.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#include "../boost.h"
+#include "../boost_group.h"
+
+struct fake_hw {
+    int uclamp_calls;
+    int qos_calls;
+    int gpu_calls;
+    int fail_uclamp_nonidle;
+    int fail_qos;
+    int fail_gpu_enable;
+    int fail_gpu_disable_once;
+    struct boost_uclamp last_uclamp;
+    int last_qos_on;
+    int32_t last_qos_us;
+    int last_gpu_on;
+    uint64_t usage_us;
+    int usage_reads;
+};
+
+static int fake_uclamp(void *ctx, struct boost_uclamp vals) {
+    struct fake_hw *hw = ctx;
+    ++hw->uclamp_calls;
+    int is_idle = !strcmp(vals.ui, "0") && !strcmp(vals.fg, "0") && !strcmp(vals.apps, "0");
+    if (!is_idle && hw->fail_uclamp_nonidle)
+        return -1;
+    hw->last_uclamp = vals;
+    return 0;
+}
+
+static int fake_qos(void *ctx, int enable, int32_t latency_us) {
+    struct fake_hw *hw = ctx;
+    ++hw->qos_calls;
+    if (enable && hw->fail_qos)
+        return -1;
+    hw->last_qos_on = enable;
+    hw->last_qos_us = latency_us;
+    return 0;
+}
+
+static int fake_gpu(void *ctx, int enable) {
+    struct fake_hw *hw = ctx;
+    ++hw->gpu_calls;
+    if (enable && hw->fail_gpu_enable)
+        return -1;
+    if (!enable && hw->fail_gpu_disable_once) {
+        hw->fail_gpu_disable_once = 0;
+        return -1;
+    }
+    hw->last_gpu_on = enable;
+    return 0;
+}
+
+static int fake_usage(void *ctx, uint64_t *out) {
+    struct fake_hw *hw = ctx;
+    ++hw->usage_reads;
+    *out = hw->usage_us;
+    return 1;
+}
+
+static void write_file(const char *path, const char *text) {
+    FILE *f = fopen(path, "w");
+    assert(f);
+    assert(fputs(text, f) >= 0);
+    assert(fclose(f) == 0);
+}
+
+static void read_file_str(const char *path, char *buf, size_t size) {
+    FILE *f = fopen(path, "r");
+    assert(f);
+    size_t n = fread(buf, 1, size - 1, f);
+    buf[n] = '\0';
+    assert(fclose(f) == 0);
+}
+
+int main(void) {
+    /* boost_group mapping */
+    assert(!strcmp(boost_group("/usr/bin/Xorg"), "ui"));
+    assert(!strcmp(boost_group("/usr/bin/mcompositor"), "ui"));
+    assert(!strcmp(boost_group("/usr/bin/meegotouchhome"), "ui"));
+    assert(!strcmp(boost_group("/usr/bin/sysuid"), "ui"));
+    assert(!strcmp(boost_group("/usr/bin/meego-im-uiserver"), "ui"));
+    assert(!strcmp(boost_group("/bin/xbridge"), "ui"));
+    assert(!strcmp(boost_group("/bin/gles-worker"), "ui"));
+    assert(!strcmp(boost_group("/bin/app-gles-hub"), "ui"));
+    assert(!strcmp(boost_group("/usr/bin/applauncherd.bin"), "apps"));
+    assert(boost_group("/usr/bin/dbus-daemon") == NULL);
+    assert(boost_group(NULL) == NULL);
+
+    /* devfreq freq picker (A630 example) */
+    const char *a630 = "257000000 342000000 414000000 520000000 596000000 675000000 710000000\n";
+    assert(boost_pick_gpu_freq(a630, 710000000UL) == 520000000UL);
+    assert(boost_pick_gpu_freq("", 710000000UL) == 0);
+    assert(boost_parse_cgroup_kind("0::/ui\n") == 1);
+    assert(boost_parse_cgroup_kind("0::/apps\n") == 2);
+    assert(boost_parse_cgroup_kind("0::/fg\n") == 2);
+    assert(boost_parse_cgroup_kind("0::/\n") == 0);
+    assert(boost_parse_cgroup_is_apps("0::/apps\n") == 1);
+    assert(boost_parse_cgroup_is_apps("0::/fg\n") == 0);
+    uint64_t usage = 0;
+    assert(boost_parse_cpu_stat_usage("usage_usec 123456\nuser_usec 100\n", &usage) && usage == 123456);
+
+    /* Touch down -> INTERACT, no writes without transition */
+    struct fake_hw hw = {0};
+    struct boost_ops ops = {
+        .ctx = &hw, .set_uclamp = fake_uclamp, .set_qos = fake_qos,
+        .set_gpu = fake_gpu, .read_apps_usage_us = fake_usage,
+    };
+    struct boost_state s = {0};
+    struct boost_inputs in = {0};
+
+    assert(boost_step(&s, 100, &in, &ops) == 0);
+    assert(s.level == BOOST_IDLE && !hw.uclamp_calls && !hw.qos_calls && !hw.gpu_calls);
+
+    in.touching = 1;
+    assert(boost_step(&s, 200, &in, &ops) == 0);
+    assert(s.level == BOOST_INTERACT && s.uclamp_applied == BOOST_INTERACT);
+    assert(!strcmp(hw.last_uclamp.ui, "40.00"));
+    assert(!strcmp(hw.last_uclamp.fg, "40.00"));
+    assert(!strcmp(hw.last_uclamp.apps, "0"));
+    assert(hw.last_qos_on == 1 && hw.last_qos_us == BOOST_LATENCY_US && hw.last_gpu_on == 1);
+    assert(hw.uclamp_calls == 1 && hw.qos_calls == 1 && hw.gpu_calls == 1);
+
+    /* Staying INTERACT emits no writes */
+    assert(boost_step(&s, 300, &in, &ops) == 0);
+    assert(hw.uclamp_calls == 1 && hw.qos_calls == 1 && hw.gpu_calls == 1);
+
+    /* Release -> LAUNCH for 2000 ms, sample busy at release+1900, extend to 4000 ms cap */
+    in.touching = 0;
+    in.has_release = 1;
+    in.last_release_ms = 500;
+    hw.usage_us = 100000;
+    assert(boost_step(&s, 500, &in, &ops) == 2400);
+    assert(s.level == BOOST_LAUNCH && s.uclamp_applied == BOOST_LAUNCH);
+    assert(!strcmp(hw.last_uclamp.ui, "40.00"));
+    assert(!strcmp(hw.last_uclamp.fg, "60.00"));
+    assert(!strcmp(hw.last_uclamp.apps, "60.00"));
+    assert(hw.uclamp_calls == 2 && hw.qos_calls == 1 && hw.gpu_calls == 1);
+
+    /* Sample at release+1900 sets baseline for the last 100 ms window */
+    hw.usage_us = 100000;
+    assert(boost_step(&s, 2400, &in, &ops) == 2500);
+    assert(s.level == BOOST_LAUNCH);
+
+    /* Busy poll at 2500 ms with >=20% CPU over 100 ms (30 ms) keeps LAUNCH alive */
+    hw.usage_us = 130000;
+    long dl = boost_step(&s, 2500, &in, &ops);
+    assert(s.level == BOOST_LAUNCH && dl == 2600);
+
+    /* Elapsed-time normalization: 25 ms over 500 ms (5%) must NOT stay busy */
+    hw.usage_us = 155000;
+    assert(boost_step(&s, 3000, &in, &ops) == 0);
+    assert(!s.apps_busy && s.level == BOOST_IDLE);
+    assert(s.uclamp_applied == BOOST_IDLE && !s.qos_applied && !s.gpu_applied);
+
+    /* Elapsed-time normalization: 100 ms over 500 ms (20%) IS busy */
+    hw.usage_us = 255000;
+    dl = boost_step(&s, 3500, &in, &ops);
+    assert(s.apps_busy && s.level == BOOST_LAUNCH && dl == 3600);
+
+    /* At 4500 cap expires -> falls to IDLE */
+    assert(boost_step(&s, 4500, &in, &ops) == 0);
+    assert(s.level == BOOST_IDLE);
+    assert(!strcmp(hw.last_uclamp.ui, "0"));
+    assert(!strcmp(hw.last_uclamp.fg, "0"));
+    assert(!strcmp(hw.last_uclamp.apps, "0"));
+    assert(hw.last_qos_on == 0 && hw.last_gpu_on == 0);
+
+    /* Partial uclamp failure during INTERACT -> LAUNCH rolls back to IDLE immediately */
+    s = (struct boost_state){0};
+    hw = (struct fake_hw){0};
+    in = (struct boost_inputs){.touching = 1};
+    boost_step(&s, 100, &in, &ops);
+    assert(s.uclamp_applied == BOOST_INTERACT && !strcmp(hw.last_uclamp.ui, "40.00"));
+    hw.fail_uclamp_nonidle = 1;
+    in.touching = 0;
+    in.has_release = 1;
+    in.last_release_ms = 200;
+    boost_step(&s, 200, &in, &ops);
+    assert(s.off == BOOST_OFF_UCLAMP && s.errors == 1);
+    assert(s.uclamp_applied == BOOST_IDLE && !strcmp(hw.last_uclamp.ui, "0"));
+    assert(!strcmp(hw.last_uclamp.fg, "0") && !strcmp(hw.last_uclamp.apps, "0"));
+
+    /* Failed GPU disable at IDLE keeps gpu_applied=-1 and is retried by boost_restore_idle */
+    s = (struct boost_state){0};
+    hw = (struct fake_hw){.fail_gpu_disable_once = 1};
+    in = (struct boost_inputs){.touching = 1};
+    boost_step(&s, 100, &in, &ops);
+    assert(s.gpu_applied == 1 && hw.last_gpu_on == 1);
+    in.touching = 0;
+    boost_step(&s, 200, &in, &ops);
+    assert(s.level == BOOST_IDLE && s.gpu_applied == -1 && s.errors == 1 && hw.last_gpu_on == 1);
+    boost_restore_idle(&s, 300, &ops);
+    assert(s.gpu_applied == 0 && hw.last_gpu_on == 0);
+
+    /* Frame extension gated by 5 s recency rule */
+    in = (struct boost_inputs){.has_release = 1, .last_release_ms = 1000,
+                               .has_frame = 1, .last_frame_ms = 5950};
+    s = (struct boost_state){0};
+    hw = (struct fake_hw){0};
+    dl = boost_step(&s, 5980, &in, &ops);
+    assert(s.level == BOOST_INTERACT && dl == 6000);
+    assert(boost_step(&s, 6000, &in, &ops) == 0);
+    assert(s.level == BOOST_IDLE);
+
+    /* Failure to enable GPU disables ONLY GPU */
+    s = (struct boost_state){0};
+    hw = (struct fake_hw){.fail_gpu_enable = 1};
+    in = (struct boost_inputs){.touching = 1};
+    boost_step(&s, 100, &in, &ops);
+    assert(s.off == BOOST_OFF_GPU && s.errors == 1);
+    assert(s.qos_applied == 1 && s.uclamp_applied == BOOST_INTERACT);
+    in.touching = 0;
+    boost_step(&s, 200, &in, &ops);
+    assert(s.qos_applied == 0 && s.uclamp_applied == BOOST_IDLE && s.gpu_applied == 0);
+
+    /* Promotion / demotion against a fake cgroup tree */
+    char tmpl[] = "/tmp/fajita-boost-XXXXXX";
+    char *root = mkdtemp(tmpl);
+    assert(root);
+    char p[256], buf[128];
+    snprintf(p, sizeof p, "%s/fg", root); assert(mkdir(p, 0755) == 0);
+    snprintf(p, sizeof p, "%s/apps", root); assert(mkdir(p, 0755) == 0);
+    snprintf(p, sizeof p, "%s/proc", root); assert(mkdir(p, 0755) == 0);
+    snprintf(p, sizeof p, "%s/proc/200", root); assert(mkdir(p, 0755) == 0);
+    snprintf(p, sizeof p, "%s/proc/200/cgroup", root); write_file(p, "0::/apps\n");
+    snprintf(p, sizeof p, "%s/fg/cgroup.procs", root); write_file(p, "100\n");
+    snprintf(p, sizeof p, "%s/apps/cgroup.procs", root); write_file(p, "");
+    char proc_dir[256];
+    snprintf(proc_dir, sizeof proc_dir, "%s/proc", root);
+    unsigned pro = 0, dem = 0, err = 0;
+    boost_apply_focus(root, proc_dir, 200, &pro, &dem, &err);
+    assert(pro == 1 && dem == 1 && err == 0);
+    snprintf(p, sizeof p, "%s/fg/cgroup.procs", root);
+    read_file_str(p, buf, sizeof buf);
+    assert(strstr(buf, "200") != NULL);
+    snprintf(p, sizeof p, "%s/apps/cgroup.procs", root);
+    read_file_str(p, buf, sizeof buf);
+    assert(strstr(buf, "100") != NULL);
+
+    /* Demote all on Home (pid == 0) */
+    snprintf(p, sizeof p, "%s/fg/cgroup.procs", root); write_file(p, "200\n");
+    snprintf(p, sizeof p, "%s/apps/cgroup.procs", root); write_file(p, "");
+    boost_apply_focus(root, proc_dir, 0, &pro, &dem, &err);
+    assert(pro == 1 && dem == 2 && err == 0);
+    read_file_str(p, buf, sizeof buf);
+    assert(strstr(buf, "200") != NULL);
+
+    /* Cleanup fake tree */
+    snprintf(p, sizeof p, "%s/proc/200/cgroup", root); unlink(p);
+    snprintf(p, sizeof p, "%s/proc/200", root); rmdir(p);
+    snprintf(p, sizeof p, "%s/proc", root); rmdir(p);
+    snprintf(p, sizeof p, "%s/fg/cgroup.procs", root); unlink(p);
+    snprintf(p, sizeof p, "%s/apps/cgroup.procs", root); unlink(p);
+    snprintf(p, sizeof p, "%s/fg", root); rmdir(p);
+    snprintf(p, sizeof p, "%s/apps", root); rmdir(p);
+    rmdir(root);
+
+    /* Format summary */
+    char out[256];
+    int len = boost_format_summary(&s, out, sizeof out);
+    assert(len > 0 && (size_t)len < sizeof out);
+    assert(strstr(out, "WM boost idle="));
+
+    puts("boost ok");
+    return 0;
+}

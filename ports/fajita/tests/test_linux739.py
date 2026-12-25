@@ -1572,6 +1572,37 @@ class RamKernel(unittest.TestCase):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 linux739.check_launch_metrics(bad)
 
+    def test_boost_summary(self):
+        base = ('WM cpuidle cpu0=WFI:1,cpu-sleep-0-0:811 cpu4=WFI:1,cpu-sleep-1-0:885\n'
+                'GOV cgroups ui=8 apps=1\n')
+        good = (base + 'BOOST app=1 pid=300\n'
+                'WM boost idle=5000 act=1000 launch=2000 tr=3 pro=1 dem=1 qos=1 gpu=1 err=0 off=0\n')
+        idle = (base +
+                'WM boost idle=5000 act=0 launch=0 tr=0 pro=0 dem=0 qos=0 gpu=0 err=0 off=0\n')
+        linux739.check_boost(good, replay=True)
+        linux739.check_boost(idle, replay=False)
+        for bad in (
+            '',
+            idle,  # replay=True must reject all-zero counters
+            base + 'GOV unavailable=mount errno=1\n'
+            'WM boost idle=5000 act=1000 launch=2000 tr=2 pro=1 dem=1 qos=1 gpu=1 err=0 off=0\n',
+            base + 'GOV assign_failed=/usr/bin/Xorg group=ui errno=13\n'
+            'WM boost idle=5000 act=1000 launch=2000 tr=2 pro=1 dem=1 qos=1 gpu=1 err=0 off=0\n',
+            'WM cpuidle cpu0=WFI:1 cpu4=WFI:1\nGOV cgroups ui=5 apps=1\n'
+            'WM boost idle=5000 act=1000 launch=2000 tr=2 pro=1 dem=1 qos=1 gpu=1 err=0 off=0\n',
+            'WM cpuidle cpu0=WFI:1 cpu4=WFI:1\nGOV cgroups ui=8 apps=0\n'
+            'WM boost idle=5000 act=1000 launch=2000 tr=2 pro=1 dem=1 qos=1 gpu=1 err=0 off=0\n',
+            base + 'BOOST app=1 pid=300\n'
+            'WM boost idle=5000 act=1000 launch=2000 tr=2 pro=0 dem=0 qos=1 gpu=1 err=0 off=0\n',
+            base + 'WM boost idle=5000 act=1000 launch=2000 tr=1 pro=1 dem=1 qos=1 gpu=1 err=0 off=0\n',
+            base + 'WM boost idle=5000 act=1000 launch=2000 tr=2 pro=1 dem=1 qos=1 gpu=1 err=1 off=0\n',
+            base + 'WM boost idle=5000 act=1000 launch=2000 tr=2 pro=1 dem=1 qos=1 gpu=1 err=0 off=4\n',
+            base + 'WM boost idle=0 act=1000 launch=2000 tr=2 pro=1 dem=1 qos=1 gpu=1 err=0 off=0\n',
+            good * 2,
+        ):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                linux739.check_boost(bad, replay=True)
+
     def test_movie_sink_reports_single_disabled_expose_redraw(self):
         line = 'MPI expose=0\n'
         linux739.check_movie_sink(line)

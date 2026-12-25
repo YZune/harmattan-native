@@ -153,6 +153,37 @@ static void station_user(const char *exe) {
         _exit(122);
 }
 #endif
+#include "boost_group.h"
+#if defined(FAJITA_LINUX_739) && defined(WITH_HARDWARE)
+static unsigned count_cgroup_pids(const char *group) {
+    char path[64], buf[4096];
+    snprintf(path, sizeof path, "/sys/fs/cgroup/%s/cgroup.procs", group);
+    FILE *f = fopen(path, "r");
+    if (!f)
+        return 0;
+    unsigned count = 0;
+    while (fgets(buf, sizeof buf, f)) {
+        if (buf[0] >= '0' && buf[0] <= '9')
+            ++count;
+    }
+    fclose(f);
+    return count;
+}
+
+static void report_boost_cgroups(void) {
+    FILE *fail = fopen("/run/boost-assign-fail", "r");
+    if (fail) {
+        char line[256];
+        while (fgets(line, sizeof line, fail))
+            say("%s", line);
+        fclose(fail);
+    }
+    if (!cgroup_ready)
+        return;
+    say("GOV cgroups ui=%u apps=%u\n",
+        count_cgroup_pids("ui"), count_cgroup_pids("apps"));
+}
+#endif
 static pid_t launch(const char *name, char *const args[]) {
     int f = open(name, O_WRONLY | O_CLOEXEC | O_TRUNC | O_CREAT, 0600);
     if (f < 0)
@@ -188,6 +219,30 @@ static pid_t launch(const char *name, char *const args[]) {
 #ifdef WITH_RESIDENT
         if (!strcmp(args[0], POWER_PROGRAM) && dup2(menu_input, 0) < 0)
             _exit(125);
+#endif
+#if defined(FAJITA_LINUX_739) && defined(WITH_HARDWARE)
+        if (cgroup_ready) {
+            const char *group = boost_group(args[0]);
+            if (group) {
+                char cgpath[64];
+                snprintf(cgpath, sizeof cgpath, "/sys/fs/cgroup/%s/cgroup.procs", group);
+                int cg = open(cgpath, O_WRONLY | O_CLOEXEC);
+                int saved = 0;
+                if (cg < 0 || write(cg, "0", 1) != 1)
+                    saved = errno ? errno : EIO;
+                if (cg >= 0)
+                    close(cg);
+                if (saved) {
+                    int rf = open("/run/boost-assign-fail",
+                                  O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0600);
+                    if (rf >= 0) {
+                        dprintf(rf, "GOV assign_failed=%s group=%s errno=%d\n",
+                                args[0], group, saved);
+                        close(rf);
+                    }
+                }
+            }
+        }
 #endif
         if (strcmp(args[0], "/bin/xbridge")) {
 #ifdef WCN739_STATION
@@ -918,6 +973,9 @@ static void start_view(void) {
     process_report(gles_pid, "Freedreno", "libgallium-25.2.7.so");
 #endif
     say("X pid=%d Home pid=%d bridge pid=%d\n", xpid, cpid, bridge);
+#if defined(FAJITA_LINUX_739) && defined(WITH_HARDWARE)
+    report_boost_cgroups();
+#endif
 #ifdef WITH_RETAIL_UI
     if (card_pair[0] >= 0)
         close(card_pair[0]);
