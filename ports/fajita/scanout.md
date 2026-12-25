@@ -255,3 +255,11 @@ The generic [interaction governor](desktop.md#generic-interaction-governor-on-li
 | Apps | 11 (`7/4/0`) | 125 / 152 / 435 | 12 / 13 / 37 / 37 | 60.16 (`0`) / 59.04 (`1`) |
 
 All three runs hit only 0-lux `EXIT sensor-check=7` and passed every remaining check in read-only offline review. Strict >0 lux L4 on the Rust refactor and hands-on checks remain pending.
+
+Follow-up review fixes moved the `_NET_WM_PID` cache/watch lifecycle (`scanout/governor/pid_cache.rs`, [`pid_cache.h`](pid_cache.h)) and foreground cgroup promote/demote policy (`scanout/governor/focus.rs`) into `#![forbid(unsafe_code)]` Rust modules, switched formatting FFI to `MaybeUninit<u8>` (with zero-initialized C buffers), exposed `boost_latency_us()` as the single latency source of truth, gated launch/response touch tracking on forwarded contacts only (`swipe_input.h`, `windows.h`), and restricted `boost_report.py` directory normalization strictly to `status/`. On that updated build, `check_gles.py --extended` passed in 10.00 s (20 `scanout` Rust tests, `Governor ABI` OK), `tests/windows.c` compiled cleanly against Rust `libfajita_scanout.a`, and the full host suite passed 869 tests (5 skipped). Three fresh paired 6T RAM checks (`desktop`, `motion`, `apps` in `local/perf-rust-v2.gyFWn4`) ran cleanly with unchanged A/B state, `GOV cgroups ui=9 apps=3`, `err=0 off=0`, exact Rust/Python P50 parity and `0LUX_NON_SENSOR_PASS` offline reviews:
+
+| Replay | Launches (`c/r/w`) | `active`/`flip`/`settle` P50 (ms) | `pro`/`dem`/`qos`/`gpu` | Home / Lock fps (`>25 ms`) |
+| --- | --- | --- | --- | --- |
+| Desktop | 10 (`5/5/0`) | 61 / 65 / 480 | 10 / 10 / 35 / 35 | 59.08 (`3`) / 59.32 (`1`); kb `201/396 ms` |
+| Motion | 5 (`3/2/0`) | 298 / 309 / 626 | 5 / 5 / 35 / 35 | 58.47 (`5`) / 59.46 (`1`); `opening_calc` `dx=273`, `5` positions, `101.72 ms` |
+| Apps | 11 (`7/4/0`) | 118 / 123 / 419 | 12 / 13 / 38 / 38 | 59.63 (`2`) / 59.05 (`1`) |

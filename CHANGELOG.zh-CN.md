@@ -6,7 +6,7 @@
 
 ## 2026-12-25
 
-- 将 Linux 7.3.9 通用交互调度器与启动/触摸响应统计状态机从 C 头文件迁入 `libfajita_scanout.a` 中的 `#![forbid(unsafe_code)]` `no_std` Rust 模块 [`ports/fajita/scanout/governor/`](ports/fajita/scanout/governor/mod.rs)，C 侧仅保留定宽 ABI 声明、POSIX sysfs/cgroup2/devfreq/PM QoS 调用与 Xlib 钩子。已通过 `check_gles.py --extended`、869 项主机测试（5 项跳过）及三个 6T 定向 RAM 回放（`desktop`、`motion`、`apps`，`err=0 off=0`，Rust/Python P50 精确一致；仅 0 lux `EXIT sensor-check=7`）。Rust 重构版在 >0 lux 下的严格 L4 仍待补跑。
+- 将 Linux 7.3.9 通用交互调度器、前台 cgroup 升降级策略、`_NET_WM_PID` 缓存/监听表与启动/触摸响应统计状态机迁入 `libfajita_scanout.a` 中的 `#![forbid(unsafe_code)]` `no_std` Rust 模块 [`ports/fajita/scanout/governor/`](ports/fajita/scanout/governor/mod.rs)，采用 `MaybeUninit<u8>` 输出缓冲 FFI、`boost_latency_us()` 统一延迟来源、仅统计实际转发触摸并限制 `boost_report.py` 仅归一化 `status/`。已通过 `check_gles.py --extended`（20 项 `scanout` Rust 测试）、`tests/windows.c` 编译检查、869 项主机测试（5 项跳过）及三个 6T 定向 RAM 回放（`desktop`、`motion`、`apps`，`err=0 off=0`，Rust/Python P50 精确一致；仅 0 lux `EXIT sensor-check=7`）。Rust 重构版在 >0 lux 下的严格 L4 仍待补跑。
 - 新增 Linux 7.3.9 通用[交互调度器](ports/fajita/desktop.zh-CN.md#linux-739-通用交互调度器)：基于 cgroup2 `ui`/`fg`/`apps`、`uclamp.min`、PM QoS（`1000 µs`）与 Adreno devfreq 下限实现按需加速，支持独立回滚与空闲/退出恢复、CPU 采样失败重置基线、覆盖 XID 复用的 `_NET_WM_PID` 缓存失效、仅静止点击触发的 `cold`/`resume`/`switch` 启动归因、绑定 `trace.bin` 的 `opening_calc` 淡入重叠例外、最近秩 P50 及严格 `boost_report.py`/`GOV ` 回放校验；无按应用特调，未修改内核、电压或温控上限。`3f422ef` 同口径 ABBA 对比（9/9 用例两侧启动计数完全一致，`appgl`/`services` 为 `n=0`，C/Python P50 精确一致）显示冷启动 flip P50 降低 33.5%（`364 → 242 ms`）、冷启动 settle P50 降低 19.4%（`759 → 612 ms`）、键盘稳定耗时降低 19.3%（`488 → 394 ms`）。早期 `9a95a8e` 在光照下通过 23/23 轮严格 L4；`3f422ef` 完成全部 23 轮 L4（`06-navigation_comms` 严格全通过，其余 22 轮仅因 0 lux 触发 `EXIT sensor-check=7`，只读离线复核除传感器外全部检查通过）。
 
 ## 2026-12-24

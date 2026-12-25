@@ -255,3 +255,11 @@ Rust 与 `9ef47a5` 的 C 实现对照，1,107,016 次截止时间及小数相位
 | Apps | 11（`7/4/0`） | 125 / 152 / 435 | 12 / 13 / 37 / 37 | 60.16（`0`）/ 59.04（`1`） |
 
 三轮均仅因 0 lux 照度触发 `EXIT sensor-check=7`，只读离线复核除传感器外全部检查通过。Rust 重构版在 >0 lux 条件下的严格 L4 与人工体验验证仍待完成。
+
+随后根据审查意见，将 `_NET_WM_PID` 缓存/监听生命周期（`scanout/governor/pid_cache.rs`、[`pid_cache.h`](pid_cache.h)）与前台 cgroup 升降级策略（`scanout/governor/focus.rs`）迁入 `#![forbid(unsafe_code)]` Rust 模块，将格式化 FFI 改为 `MaybeUninit<u8>`（并初始化 C 输出缓冲），以 `boost_latency_us()` 统一延迟配置来源，限制启动/响应统计仅接收实际转发的触摸（`swipe_input.h`、`windows.h`），并将 `boost_report.py` 子目录归一严格限定为 `status/`。更新后，`check_gles.py --extended` 用时 10.00 秒通过（20 项 `scanout` Rust 测试、`Governor ABI` OK），`tests/windows.c` 链接 Rust `libfajita_scanout.a` 编译通过，完整主机测试通过 869 项（5 项跳过）。三个全新配对 6T RAM 回放（`local/perf-rust-v2.gyFWn4`）双槽未变，全部报告 `GOV cgroups ui=9 apps=3`、`err=0 off=0`、Rust/Python P50 精确一致并通过 `0LUX_NON_SENSOR_PASS` 只读复核：
+
+| 回放 | 启动计数（`c/r/w`） | `active`/`flip`/`settle` P50（ms） | `pro`/`dem`/`qos`/`gpu` | Home / Lock fps（`>25 ms`） |
+| --- | --- | --- | --- | --- |
+| Desktop | 10（`5/5/0`） | 61 / 65 / 480 | 10 / 10 / 35 / 35 | 59.08（`3`）/ 59.32（`1`）；键盘 `201/396 ms` |
+| Motion | 5（`3/2/0`） | 298 / 309 / 626 | 5 / 5 / 35 / 35 | 58.47（`5`）/ 59.46（`1`）；`opening_calc` `dx=273`、`5` 位置、`101.72 ms` |
+| Apps | 11（`7/4/0`） | 118 / 123 / 419 | 12 / 13 / 38 / 38 | 59.63（`2`）/ 59.05（`1`） |

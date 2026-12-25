@@ -1,11 +1,17 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-use super::BufWriter;
+use super::{
+    BufWriter, boost_format_summary, boost_latency_us, lm_format,
+};
 use super::boost::{
     BOOST_IDLE, BOOST_INTERACT, BOOST_LATENCY_US, BOOST_LAUNCH, BOOST_OFF_GPU, BOOST_OFF_UCLAMP,
     BoostInputs, BoostState, Hardware, parse_cgroup_is_apps, parse_cgroup_kind,
     parse_cpu_stat_usage, pick_gpu_freq,
 };
+use super::focus::{FocusIo, WriteErr, apply_focus};
 use super::metrics::{LM_MAX_LAUNCHES, LM_TAP_SLOP_PX, LaunchMetrics, percentile};
+use super::pid_cache::{PID_CACHE_CAP, PidCache};
+use core::ffi::{CStr, c_char};
+use core::mem::MaybeUninit;
 use std::fmt::Write as _;
 
 #[derive(Default)]
@@ -262,18 +268,174 @@ fn boost_rollback_retry_recency_and_read_failure_reset() {
 
 #[test]
 fn buf_writer_truncates_and_nul_terminates() {
-    let mut raw = [0xAAu8; 6];
+    let mut raw = [MaybeUninit::<u8>::uninit(); 6];
     let mut writer = BufWriter::new(&mut raw);
     writer.write_str("abcdefghij").unwrap();
     let total = writer.finish();
     assert_eq!(total, 10);
-    assert_eq!(&raw, b"abcde\0");
+    // SAFETY: all 6 bytes were initialized by `write_str` (first 5) and `finish` (trailing NUL).
+    let initialized = unsafe { raw.map(|b| b.assume_init()) };
+    assert_eq!(&initialized, b"abcde\0");
 
-    let mut single = [0xAAu8; 1];
+    let mut single = [MaybeUninit::<u8>::uninit(); 1];
     let mut writer = BufWriter::new(&mut single);
     writer.write_str("hi").unwrap();
     assert_eq!(writer.finish(), 2);
-    assert_eq!(&single, b"\0");
+    // SAFETY: `finish` initialized byte 0 with NUL.
+    assert_eq!(unsafe { single[0].assume_init() }, 0);
+}
+
+#[test]
+fn uninit_c_buffers_and_latency_accessor_are_sound() {
+    assert_eq!(boost_latency_us(), BOOST_LATENCY_US);
+
+    let s = BoostState {
+        idle_ms: 12,
+        errors: 0,
+        ..BoostState::default()
+    };
+    let mut boost_buf = [MaybeUninit::<c_char>::uninit(); 128];
+    // SAFETY: `boost_buf` is valid for writes of 128 bytes.
+    let len = unsafe { boost_format_summary(&s, boost_buf.as_mut_ptr().cast::<c_char>(), boost_buf.len()) };
+    assert!(len > 0 && (len as usize) < boost_buf.len());
+    // SAFETY: `boost_format_summary` initialized a NUL-terminated string within `boost_buf`.
+    let text = unsafe { CStr::from_ptr(boost_buf.as_ptr().cast::<c_char>()) }.to_str().unwrap();
+    assert!(text.starts_with("WM boost idle=12 "));
+
+    let mut m = LaunchMetrics::default();
+    let mut lm_buf = [MaybeUninit::<c_char>::uninit(); 256];
+    // SAFETY: `lm_buf` is valid for writes of 256 bytes.
+    let len = unsafe { lm_format(&mut m, lm_buf.as_mut_ptr().cast::<c_char>(), lm_buf.len()) };
+    assert!(len > 0 && (len as usize) < lm_buf.len());
+    // SAFETY: `lm_format` initialized a NUL-terminated string within `lm_buf`.
+    let text = unsafe { CStr::from_ptr(lm_buf.as_ptr().cast::<c_char>()) }.to_str().unwrap();
+    assert!(text.contains("WM launch n=0 ") && text.contains("WM response n=0 "));
+}
+
+#[test]
+fn pid_cache_tracks_watches_invalidates_xid_reuse_and_refuses_unwatched() {
+    let mut cache = PidCache::default();
+    cache.begin_scan();
+    let first = cache.prepare_lookup(100);
+    assert_eq!((first.pid, first.need_watch, first.cacheable), (0, 1, 1));
+    cache.store(100, 0); // never cache 0
+    assert_eq!(cache.prepare_lookup(100).pid, 0);
+    cache.store(100, 4242);
+    let hit = cache.prepare_lookup(100);
+    assert_eq!((hit.pid, hit.need_watch, hit.cacheable), (4242, 0, 1));
+
+    // PropertyNotify keeps the watch slot while dropping the cached PID.
+    cache.invalidate_property(100);
+    let miss = cache.prepare_lookup(100);
+    assert_eq!((miss.pid, miss.need_watch, miss.cacheable), (0, 0, 1));
+    cache.store(100, 4343);
+    assert_eq!(cache.prepare_lookup(100).pid, 4343);
+
+    // Destroy/Create invalidates both cache and watch slot (XID reuse).
+    cache.invalidate_window(100);
+    let reused = cache.prepare_lookup(100);
+    assert_eq!((reused.pid, reused.need_watch, reused.cacheable), (0, 1, 1));
+    cache.store(100, 5000);
+    cache.end_scan();
+
+    // An empty scan sweeps stale window 100 and frees all watch slots.
+    cache.begin_scan();
+    cache.end_scan();
+
+    // Fill the entire watch table; an extra window must NOT be cached or served stale.
+    cache.begin_scan();
+    for i in 1..=(PID_CACHE_CAP as u64) {
+        let look = cache.prepare_lookup(i);
+        assert_eq!(look.cacheable, 1);
+        cache.store(i, 1000 + i);
+    }
+    let overflow_win = (PID_CACHE_CAP as u64) + 1;
+    let ov = cache.prepare_lookup(overflow_win);
+    assert_eq!((ov.pid, ov.need_watch, ov.cacheable), (0, 0, 0));
+    cache.store(overflow_win, 9999); // refused because not watched
+    assert_eq!(cache.prepare_lookup(overflow_win).pid, 0);
+    cache.end_scan();
+    assert_eq!(cache.prepare_lookup(1).pid, 1001);
+}
+
+struct FakeFocus {
+    fg_procs: &'static [u8],
+    proc_cg: &'static [u8],
+    apps_err: Option<WriteErr>,
+    fg_err: Option<WriteErr>,
+    demoted: Vec<u64>,
+    promoted: Vec<u64>,
+}
+
+impl FocusIo for FakeFocus {
+    fn read_fg_procs(&mut self, buf: &mut [u8]) -> Option<usize> {
+        let n = self.fg_procs.len().min(buf.len());
+        buf[..n].copy_from_slice(&self.fg_procs[..n]);
+        Some(n)
+    }
+
+    fn move_to_apps(&mut self, pid: u64) -> Result<(), WriteErr> {
+        if let Some(err) = self.apps_err {
+            return Err(err);
+        }
+        self.demoted.push(pid);
+        Ok(())
+    }
+
+    fn read_proc_cgroup(&mut self, _pid: u64, buf: &mut [u8]) -> Option<usize> {
+        let n = self.proc_cg.len().min(buf.len());
+        buf[..n].copy_from_slice(&self.proc_cg[..n]);
+        Some(n)
+    }
+
+    fn move_to_fg(&mut self, pid: u64) -> Result<(), WriteErr> {
+        if let Some(err) = self.fg_err {
+            return Err(err);
+        }
+        self.promoted.push(pid);
+        Ok(())
+    }
+}
+
+#[test]
+fn focus_policy_demotes_promotes_and_ignores_esrch() {
+    let mut s = BoostState::default();
+    let mut io = FakeFocus {
+        fg_procs: b"100\n200\n",
+        proc_cg: b"0::/apps\n",
+        apps_err: None,
+        fg_err: None,
+        demoted: Vec::new(),
+        promoted: Vec::new(),
+    };
+    apply_focus(200, &mut s, &mut io);
+    assert_eq!(io.demoted, vec![100]);
+    assert_eq!(io.promoted, vec![200]);
+    assert_eq!((s.promotions, s.demotions, s.errors), (1, 1, 0));
+
+    // ESRCH is ignored without incrementing errors.
+    let mut io_gone = FakeFocus {
+        fg_procs: b"300\n",
+        proc_cg: b"0::/apps\n",
+        apps_err: Some(WriteErr::Gone),
+        fg_err: Some(WriteErr::Gone),
+        demoted: Vec::new(),
+        promoted: Vec::new(),
+    };
+    apply_focus(400, &mut s, &mut io_gone);
+    assert_eq!((s.promotions, s.demotions, s.errors), (1, 1, 0));
+
+    // Non-ESRCH write errors increment `errors`.
+    let mut io_fail = FakeFocus {
+        fg_procs: b"300\n",
+        proc_cg: b"0::/apps\n",
+        apps_err: Some(WriteErr::Failed),
+        fg_err: Some(WriteErr::Failed),
+        demoted: Vec::new(),
+        promoted: Vec::new(),
+    };
+    apply_focus(400, &mut s, &mut io_fail);
+    assert_eq!((s.promotions, s.demotions, s.errors), (1, 1, 2));
 }
 
 #[test]

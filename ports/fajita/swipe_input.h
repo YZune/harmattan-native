@@ -1,31 +1,31 @@
 /* Nokia Swipe owns the InputOnly window. The first actual point past
  * the black margin is forwarded with the contact at the edge. */
-static void forward_contact(struct action a, struct touch *t, const struct contacts *input) {
+static int forward_contact(struct action a, struct touch *t, const struct contacts *input) {
     static int pressed;
     if (a.kind != DOWN && a.kind != MOVE && a.kind != UP)
-        return;
+        return pressed;
     if (guard.standby && !pressed) {
         if (standby_contact(&guard, a, t, msec()) && !activity_event(1, 0))
             ++errors;
-        return;
+        return 0;
     }
     if (a.kind == DOWN) {
         int x, y;
         Window child = None;
         if (!XTranslateCoordinates(d, root, root, ui_y(a.y), WIDTH - 1 - ui_x(a.x), &x, &y, &child))
-            return;
+            return 0;
         int edge = swipe_input(child);
         swipe_origin = None;
         swipe_released = 0;
         if (!lock_press(&guard, t, child, edge))
-            return;
+            return 0;
         if (edge) {
             swipe_origin = locking() ? guard.window : win[front];
             swipe_pressed = 1;
         }
     }
     if (a.kind != DOWN && !pressed)
-        return;
+        return 0;
     if ((a.kind == DOWN || a.kind == UP) && !activity_event(0, a.kind == DOWN))
         ++errors;
     if (!panel_contact(input, a))
@@ -45,4 +45,5 @@ static void forward_contact(struct action a, struct touch *t, const struct conta
         swipe_pressed = pressed = 0;
     }
     XFlush(d);
+    return pressed;
 }

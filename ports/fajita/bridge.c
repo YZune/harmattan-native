@@ -1407,7 +1407,7 @@ int main(int argc, char **argv) {
     printf("WM ime_damage=%u waits=%u budget_us=%ld elapsed_us=%ld\n",
            ime.changes, ime.waits, ime.budget_us, ime.elapsed_us);
     {
-        char metrics_buf[768];
+        char metrics_buf[768] = {0};
         if (lm_format(&metrics, metrics_buf, sizeof metrics_buf) > 0)
             fputs(metrics_buf, stdout);
         if (boost_format_summary(&governor.state, metrics_buf, sizeof metrics_buf) > 0)

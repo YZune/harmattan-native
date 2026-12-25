@@ -7,11 +7,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#ifndef BOOST_LATENCY_US
-#define BOOST_LATENCY_US 1000
-#endif
-
 enum {
+    BOOST_LATENCY_US = 1000,
     BOOST_IDLE = 0,
     BOOST_INTERACT = 1,
     BOOST_LAUNCH = 2,
@@ -54,6 +51,14 @@ struct boost_ops {
     int32_t (*read_apps_usage_us)(void *ctx, uint64_t *out);
 };
 
+struct boost_focus_ops {
+    void *ctx;
+    int32_t (*read_fg_procs)(void *ctx, char *buf, size_t size);
+    int32_t (*move_to_apps)(void *ctx, uint64_t pid);
+    int32_t (*read_proc_cgroup)(void *ctx, uint64_t pid, char *buf, size_t size);
+    int32_t (*move_to_fg)(void *ctx, uint64_t pid);
+};
+
 struct boost_state {
     int64_t last_ms;
     int64_t idle_ms;
@@ -85,9 +90,13 @@ _Static_assert(sizeof(struct boost_inputs) == 40 && _Alignof(struct boost_inputs
 _Static_assert(sizeof(struct boost_ops) == 5 * sizeof(void *) &&
                _Alignof(struct boost_ops) == _Alignof(void *),
                "Rust boost_ops layout");
+_Static_assert(sizeof(struct boost_focus_ops) == 5 * sizeof(void *) &&
+               _Alignof(struct boost_focus_ops) == _Alignof(void *),
+               "Rust boost_focus_ops layout");
 _Static_assert(sizeof(struct boost_state) == 104 && _Alignof(struct boost_state) == 8,
                "Rust boost_state layout");
 
+int32_t boost_latency_us(void);
 struct boost_uclamp boost_uclamp_for(int32_t level);
 int32_t boost_parse_cgroup_kind(const char *content);
 int32_t boost_parse_cgroup_is_apps(const char *content);
@@ -97,6 +106,8 @@ int64_t boost_step(struct boost_state *s, int64_t now_ms,
                    const struct boost_inputs *in, const struct boost_ops *ops);
 void boost_restore_idle(struct boost_state *s, int64_t now_ms,
                         const struct boost_ops *ops);
+void boost_apply_focus(struct boost_state *s, uint64_t pid,
+                       const struct boost_focus_ops *ops);
 int32_t boost_format_summary(const struct boost_state *s, char *buf, size_t size);
 
 #endif

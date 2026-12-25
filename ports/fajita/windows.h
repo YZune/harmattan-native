@@ -194,32 +194,10 @@ static Bool invalidate_child(Display *display, XEvent *event, XPointer unused) {
 
 #if defined(FAJITA_LINUX_739) && defined(WITH_HARDWARE)
 #include "ui_owner.h"
-enum { PID_CACHE_CAP = 32 };
-struct pid_cache_entry {
-    Window window;
-    unsigned long pid;
-    int seen;
-};
-static struct pid_cache_entry pid_cache[PID_CACHE_CAP];
-static Window pid_watched[PID_CACHE_CAP];
-static int pid_watched_seen[PID_CACHE_CAP];
+#include "pid_cache.h"
+static struct pid_cache pid_cache;
 static Window active_app_win;
 static unsigned long active_app_pid;
-
-static void pid_cache_drop(Window window) {
-    for (int j = 0; j < PID_CACHE_CAP; ++j)
-        if (pid_cache[j].window == window)
-            pid_cache[j] = (struct pid_cache_entry){0};
-}
-
-static void pid_watch_drop(Window window) {
-    for (int j = 0; j < PID_CACHE_CAP; ++j) {
-        if (pid_watched[j] == window) {
-            pid_watched[j] = None;
-            pid_watched_seen[j] = 0;
-        }
-    }
-}
 
 static Bool invalidate_pid(Display *display, XEvent *e, XPointer arg) {
     (void)display;
@@ -227,21 +205,19 @@ static Bool invalidate_pid(Display *display, XEvent *e, XPointer arg) {
     switch (e->type) {
     case PropertyNotify:
         if (pid_atom && e->xproperty.atom == pid_atom)
-            pid_cache_drop(e->xproperty.window);
+            pid_cache_invalidate_property(&pid_cache, e->xproperty.window);
         break;
     case DestroyNotify:
-        pid_cache_drop(e->xdestroywindow.window);
-        pid_watch_drop(e->xdestroywindow.window);
+        pid_cache_invalidate_window(&pid_cache, e->xdestroywindow.window);
         break;
     case CreateNotify:
-        pid_cache_drop(e->xcreatewindow.window);
-        pid_watch_drop(e->xcreatewindow.window);
+        pid_cache_invalidate_window(&pid_cache, e->xcreatewindow.window);
         break;
     case UnmapNotify:
-        pid_cache_drop(e->xunmap.window);
+        pid_cache_invalidate_property(&pid_cache, e->xunmap.window);
         break;
     case MapNotify:
-        pid_cache_drop(e->xmap.window);
+        pid_cache_invalidate_property(&pid_cache, e->xmap.window);
         break;
     default:
         break;
@@ -249,41 +225,16 @@ static Bool invalidate_pid(Display *display, XEvent *e, XPointer arg) {
     return False; /* Keep event ordering intact for the notices drain. */
 }
 
-static void watch_pid_property(Window window) {
-    int free_slot = -1;
-    for (int j = 0; j < PID_CACHE_CAP; ++j) {
-        if (pid_watched[j] == window) {
-            pid_watched_seen[j] = 1;
-            return;
-        }
-        if (free_slot < 0 && !pid_watched[j])
-            free_slot = j;
-    }
-    if (free_slot >= 0) {
-        pid_watched[free_slot] = window;
-        pid_watched_seen[free_slot] = 1;
-        XSelectInput(d, window, PropertyChangeMask);
-    }
-}
-
 static unsigned long cached_owner_pid(Window window) {
-    watch_pid_property(window);
-    int free_slot = -1;
-    for (int j = 0; j < PID_CACHE_CAP; ++j) {
-        if (pid_cache[j].window == window) {
-            pid_cache[j].seen = 1;
-            return pid_cache[j].pid;
-        }
-        if (free_slot < 0 && !pid_cache[j].window)
-            free_slot = j;
-    }
+    struct pid_lookup look = pid_cache_prepare(&pid_cache, window);
+    if (look.need_watch)
+        XSelectInput(d, window, PropertyChangeMask);
+    if (look.pid)
+        return (unsigned long)look.pid;
     unsigned long pid = owner_pid(window);
-    /* Never cache invalid/missing PIDs so late _NET_WM_PID updates are seen. */
-    if (pid && free_slot >= 0) {
-        pid_cache[free_slot] = (struct pid_cache_entry){
-            .window = window, .pid = pid, .seen = 1,
-        };
-    }
+    /* Store only non-zero PIDs for actively watched windows. */
+    if (look.cacheable && pid)
+        pid_cache_store(&pid_cache, window, pid);
     return pid;
 }
 #endif
@@ -325,10 +276,7 @@ static void inspect(void) {
 #if defined(FAJITA_LINUX_739) && defined(WITH_HARDWARE)
     Window scan_app_win = None;
     unsigned long scan_app_pid = 0;
-    for (int j = 0; j < PID_CACHE_CAP; ++j) {
-        pid_cache[j].seen = 0;
-        pid_watched_seen[j] = 0;
-    }
+    pid_cache_begin_scan(&pid_cache);
     if (XPending(d)) {
         XEvent unused;
         XCheckIfEvent(d, &unused, invalidate_pid, NULL);
@@ -425,12 +373,7 @@ static void inspect(void) {
 #endif
     }
 #if defined(FAJITA_LINUX_739) && defined(WITH_HARDWARE)
-    for (int j = 0; j < PID_CACHE_CAP; ++j) {
-        if (pid_cache[j].window && !pid_cache[j].seen)
-            pid_cache[j] = (struct pid_cache_entry){0};
-        if (pid_watched[j] && !pid_watched_seen[j])
-            pid_watched[j] = None;
-    }
+    pid_cache_end_scan(&pid_cache);
     active_app_win = scan_app_win;
     active_app_pid = scan_app_pid;
 #ifdef FAJITA_LAUNCH_METRICS_H
@@ -544,34 +487,44 @@ static int can_leave(void) { return !locking() && win[DESKTOP] && front >= CALC 
 #include "swipe_input.h"
 #endif
 
-static void handle(struct action a, struct touch *t, const struct contacts *input) {
+static int handle(struct action a, struct touch *t, const struct contacts *input) {
 #ifdef WITH_MCOMPOSITOR
-    forward_contact(a, t, input);
+    return forward_contact(a, t, input);
 #else
+    static int xtest_pressed;
     (void)input;
     /* Dedicated hardware probes have no WM or desktop gestures. */
     (void)t;
     if (a.kind == NONE)
-        return;
+        return xtest_pressed;
     XTestFakeMotionEvent(d, 0, ui_x(a.x), ui_y(a.y), 0);
-    if (a.kind == DOWN || a.kind == UP)
+    if (a.kind == DOWN || a.kind == UP) {
         XTestFakeButtonEvent(d, 1, a.kind == DOWN, 0);
+        xtest_pressed = (a.kind == DOWN);
+    }
     XFlush(d);
+    return xtest_pressed;
 #endif
 }
 
 static void input_report(struct contacts *input, struct touch *t, int enabled) {
 #ifdef WITH_MCOMPOSITOR
-    handle(sync_desktop(&guard, input, t, enabled, can_leave()), t, input);
+    struct action a = sync_desktop(&guard, input, t, enabled, can_leave());
 #else
-    handle(sync_contacts(input, t, enabled, PASSTHROUGH), t, input);
+    struct action a = sync_contacts(input, t, enabled, PASSTHROUGH);
 #endif
+    int active = handle(a, t, input);
 #if defined(FAJITA_LINUX_739) && defined(WITH_HARDWARE) && defined(FAJITA_LAUNCH_METRICS_H)
-    int has_pos = input->primary >= 0 && input->primary < input->count;
-    int px = has_pos ? input->slot[input->primary].x : 0;
-    int py = has_pos ? input->slot[input->primary].y : 0;
-    bridge_touch_state(t->state != IDLE || input->primary >= 0 || input->live > 0,
-                       has_pos, px, py);
+    if (active) {
+        int has_pos = (a.kind == DOWN || a.kind == MOVE);
+        bridge_touch_state(1, has_pos, has_pos ? a.x : 0, has_pos ? a.y : 0);
+        if (a.kind == DOWN && a.y != t->y)
+            bridge_touch_state(1, 1, t->x, t->y);
+    } else {
+        bridge_touch_state(0, 0, 0, 0);
+    }
+#else
+    (void)active;
 #endif
 }
 

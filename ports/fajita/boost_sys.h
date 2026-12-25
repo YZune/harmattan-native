@@ -55,53 +55,57 @@ static inline int boost_write_text_file(const char *path, const char *text) {
     return n == (ssize_t)len ? 0 : -1;
 }
 
-/* Demote all other fg pids -> apps, then promote pid from apps -> fg.
- * When pid == 0 (Home returned), demote all fg pids -> apps.
+struct boost_focus_ctx {
+    const char *cgroup_root;
+    const char *proc_root;
+};
+
+static inline int32_t boost_focus_read_fg(void *ctx, char *buf, size_t size) {
+    const struct boost_focus_ctx *fc = ctx;
+    char path[256];
+    snprintf(path, sizeof path, "%s/fg/cgroup.procs", fc->cgroup_root);
+    return boost_read_text_file(path, buf, size);
+}
+
+static inline int32_t boost_focus_move_to(const char *cgroup_root, const char *group, uint64_t pid) {
+    char path[256], pid_text[32];
+    snprintf(path, sizeof path, "%s/%s/cgroup.procs", cgroup_root, group);
+    snprintf(pid_text, sizeof pid_text, "%" PRIu64, pid);
+    if (boost_write_text_file(path, pid_text) == 0)
+        return 0;
+    return errno == ESRCH ? 1 : -1;
+}
+
+static inline int32_t boost_focus_move_apps(void *ctx, uint64_t pid) {
+    const struct boost_focus_ctx *fc = ctx;
+    return boost_focus_move_to(fc->cgroup_root, "apps", pid);
+}
+
+static inline int32_t boost_focus_read_cgroup(void *ctx, uint64_t pid, char *buf, size_t size) {
+    const struct boost_focus_ctx *fc = ctx;
+    char path[256];
+    snprintf(path, sizeof path, "%s/%" PRIu64 "/cgroup", fc->proc_root, pid);
+    return boost_read_text_file(path, buf, size);
+}
+
+static inline int32_t boost_focus_move_fg(void *ctx, uint64_t pid) {
+    const struct boost_focus_ctx *fc = ctx;
+    return boost_focus_move_to(fc->cgroup_root, "fg", pid);
+}
+
+/* Thin POSIX binding calling Rust boost_apply_focus policy.
  * proc_root is normally "/proc" (configurable for host tests). */
-static inline void boost_apply_focus(const char *cgroup_root, const char *proc_root,
-                                     uint64_t pid, uint32_t *promotions,
-                                     uint32_t *demotions, uint32_t *errors) {
-    char fg_procs[256], apps_procs[256], list[4096];
-    snprintf(fg_procs, sizeof fg_procs, "%s/fg/cgroup.procs", cgroup_root);
-    snprintf(apps_procs, sizeof apps_procs, "%s/apps/cgroup.procs", cgroup_root);
-    if (boost_read_text_file(fg_procs, list, sizeof list) >= 0) {
-        const char *p = list;
-        while (*p) {
-            while (*p && isspace((unsigned char)*p))
-                ++p;
-            if (!*p)
-                break;
-            char *end = NULL;
-            unsigned long long other = strtoull(p, &end, 10);
-            if (end == p)
-                break;
-            p = end;
-            if (other && (uint64_t)other != pid) {
-                char pid_text[32];
-                snprintf(pid_text, sizeof pid_text, "%llu", other);
-                if (boost_write_text_file(apps_procs, pid_text) == 0) {
-                    if (demotions)
-                        ++*demotions;
-                } else if (errno != ESRCH && errors) {
-                    ++*errors;
-                }
-            }
-        }
-    }
-    if (pid > 0) {
-        char path[256], cg[256];
-        snprintf(path, sizeof path, "%s/%" PRIu64 "/cgroup", proc_root, pid);
-        if (boost_read_text_file(path, cg, sizeof cg) >= 0 && boost_parse_cgroup_is_apps(cg)) {
-            char pid_text[32];
-            snprintf(pid_text, sizeof pid_text, "%" PRIu64, pid);
-            if (boost_write_text_file(fg_procs, pid_text) == 0) {
-                if (promotions)
-                    ++*promotions;
-            } else if (errno != ESRCH && errors) {
-                ++*errors;
-            }
-        }
-    }
+static inline void boost_sys_apply_focus(const char *cgroup_root, const char *proc_root,
+                                         uint64_t pid, struct boost_state *state) {
+    struct boost_focus_ctx fc = {.cgroup_root = cgroup_root, .proc_root = proc_root};
+    struct boost_focus_ops ops = {
+        .ctx = &fc,
+        .read_fg_procs = boost_focus_read_fg,
+        .move_to_apps = boost_focus_move_apps,
+        .read_proc_cgroup = boost_focus_read_cgroup,
+        .move_to_fg = boost_focus_move_fg,
+    };
+    boost_apply_focus(state, pid, &ops);
 }
 
 static inline int32_t boost_sys_uclamp_idle(void) {
@@ -264,8 +268,7 @@ static inline void boost_sys_service_focus(struct boost_sys *b) {
     if (!b->cgroup_ok || !b->focus_dirty)
         return;
     b->focus_dirty = 0;
-    boost_apply_focus("/sys/fs/cgroup", "/proc", b->focus_pid,
-                      &b->state.promotions, &b->state.demotions, &b->state.errors);
+    boost_sys_apply_focus("/sys/fs/cgroup", "/proc", b->focus_pid, &b->state);
 }
 
 #endif

@@ -2,11 +2,29 @@
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
+#include "../contacts.h"
 #include "../launch_metrics.h"
+
+/* Mirrors windows.h input_report() forwarding gate for launch/response metrics. */
+static void feed_forwarded(struct launch_metrics *m, struct contacts *c, struct touch *t,
+                           int enabled, int64_t now_ms) {
+    static int pressed;
+    struct action a = sync_contacts(c, t, enabled, WM_EDGES);
+    if (a.kind == DOWN || a.kind == UP)
+        pressed = (a.kind == DOWN);
+    if (pressed) {
+        int has_pos = (a.kind == DOWN || a.kind == MOVE);
+        lm_touch_pos(m, now_ms, 1, has_pos, has_pos ? a.x : 0, has_pos ? a.y : 0);
+        if (a.kind == DOWN && a.y != t->y)
+            lm_touch_pos(m, now_ms, 1, 1, t->x, t->y);
+    } else {
+        lm_touch_pos(m, now_ms, 0, 0, 0, 0);
+    }
+}
 
 int main(void) {
     struct launch_metrics m = {0};
-    char buf[768];
+    char buf[768] = {0};
 
     /* Empty output */
     int n = lm_format(&m, buf, sizeof buf);
@@ -182,6 +200,67 @@ int main(void) {
     assert(lm_percentile(twenty, 20, 95) == 190);
     assert(lm_percentile(twenty, 20, 100) == 200);
     assert(lm_percentile(NULL, 0, 50) == 0);
+
+    /* Black-margin tap never forwards and must record 0 responses & 0 launches. */
+    struct contacts c = {0};
+    struct touch t = {0};
+    assert(init_contacts(&c, 2, 0));
+    m = (struct launch_metrics){0};
+    c.slot[0].x = 400;
+    c.slot[0].y = 50; /* inside top black margin (< TOP) */
+    tracking_id(&c, 1);
+    feed_forwarded(&m, &c, &t, 1, 1000);
+    lm_flip(&m, 1005, 1020);
+    tracking_id(&c, -1);
+    feed_forwarded(&m, &c, &t, 1, 1050);
+    assert(lm_active_window(&m, 1100, 700) == 1);
+    lm_flip(&m, 1105, 1130);
+    lm_tick(&m, 1500);
+    assert(m.resp_count == 0 && !m.has_release && m.launch_stored == 0);
+
+    /* Disabled input inside viewport never forwards (0 responses, 0 launches). */
+    m = (struct launch_metrics){0};
+    c.slot[0].x = 400;
+    c.slot[0].y = TOP + 300;
+    tracking_id(&c, 2);
+    feed_forwarded(&m, &c, &t, 0, 2000);
+    lm_flip(&m, 2005, 2020);
+    tracking_id(&c, -1);
+    feed_forwarded(&m, &c, &t, 0, 2050);
+    assert(lm_active_window(&m, 2100, 701) == 1);
+    lm_flip(&m, 2105, 2130);
+    lm_tick(&m, 2500);
+    assert(m.resp_count == 0 && !m.has_release && m.launch_stored == 0);
+
+    /* Normal forwarded tap with a stationary duplicate report records 1 response + 1 launch. */
+    m = (struct launch_metrics){0};
+    c.slot[0].x = 400;
+    c.slot[0].y = TOP + 300;
+    tracking_id(&c, 3);
+    feed_forwarded(&m, &c, &t, 1, 3000);
+    feed_forwarded(&m, &c, &t, 1, 3010); /* NONE while pressed: no (0,0) jump */
+    lm_flip(&m, 3005, 3020);
+    tracking_id(&c, -1);
+    feed_forwarded(&m, &c, &t, 1, 3050);
+    assert(lm_active_window(&m, 3100, 702) == 1);
+    lm_flip(&m, 3105, 3130);
+    lm_tick(&m, 3500);
+    assert(m.resp_count == 1 && m.launch_stored == 1 && m.launches[0].kind == 'c');
+
+    /* Margin crossing swipe reports both edge and actual point -> marked moved, no launch. */
+    m = (struct launch_metrics){0};
+    c.slot[0].x = 400;
+    c.slot[0].y = 50;
+    tracking_id(&c, 4);
+    feed_forwarded(&m, &c, &t, 1, 4000);
+    c.slot[0].y = TOP + 120;
+    feed_forwarded(&m, &c, &t, 1, 4010);
+    tracking_id(&c, -1);
+    feed_forwarded(&m, &c, &t, 1, 4050);
+    assert(lm_active_window(&m, 4100, 703) == 1);
+    lm_flip(&m, 4105, 4130);
+    lm_tick(&m, 4500);
+    assert(m.launch_stored == 0);
 
     puts("launch_metrics ok");
     return 0;

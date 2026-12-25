@@ -128,6 +128,18 @@ class BoostReportTests(unittest.TestCase):
             self.assertIn('A (n=0)', table)
             self.assertIn('B (n=0)', table)
 
+            # A failed Motion report placed under a passing Desktop build's status-old/
+            # directory must NEVER inherit Desktop's manifest, logs, or case name.
+            stale = desk_a / 'status-old'
+            stale.mkdir()
+            (stale / 'report.txt').write_text('END status=1 updates=2\nVIEWER_EXIT=finished\n')
+            stale_info = boost_report.summarize_capture(stale)
+            self.assertFalse(stale_info['valid'])
+            self.assertNotEqual(stale_info['case'], 'desktop')
+            self.assertIn('capture directory is not build status/', stale_info['invalid_reasons'])
+            self.assertIn('missing manifest.json', stale_info['invalid_reasons'])
+            self.assertIn('A (n=0)', boost_report.format_ab([sa], [stale_info]))
+
             # Capture without .boot.log / .capverify.log is rejected.
             unverified = self._write_run(
                 root, 'raster-a1',

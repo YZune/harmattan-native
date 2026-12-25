@@ -23,7 +23,7 @@ KEY_SETTLE_RE = re.compile(r'^WM key_settled ms=(\d+) ', re.M)
 
 
 def _p50(values):
-    """Nearest-rank 50th percentile matching launch_metrics.h and replay_trace.p95."""
+    """Nearest-rank 50th percentile matching scanout/governor/metrics.rs and replay_trace.p95."""
     return sorted(values)[(len(values) * 50 - 1) // 100] if values else None
 
 
@@ -63,11 +63,11 @@ def parse_report(text):
 
 
 def _resolve_capture(path):
-    """Normalize either a build directory or its status/ capture subdirectory."""
+    """Normalize either a build directory or its exact status/ capture subdirectory."""
     p = Path(path).resolve()
     if (p / 'status' / 'report.txt').is_file():
         return p, p / 'status'
-    if (p / 'report.txt').is_file() and (p.parent / 'manifest.json').is_file():
+    if p.name == 'status' and (p / 'report.txt').is_file() and (p.parent / 'manifest.json').is_file():
         return p.parent, p
     return p, p
 
@@ -96,6 +96,8 @@ def _infer_case(run_path):
 
 def _check_validity(run_path, session, text, trace_faults):
     reasons = []
+    if session != run_path / 'status':
+        reasons.append('capture directory is not build status/')
     if not (run_path / 'manifest.json').is_file():
         reasons.append('missing manifest.json')
     boot_log = run_path.parent / (run_path.name + '.boot.log')

@@ -102,7 +102,7 @@ pub fn parse_cgroup_is_apps(bytes: &[u8]) -> i32 {
     0
 }
 
-fn parse_u64_prefix(bytes: &[u8]) -> Option<(u64, &[u8])> {
+pub(super) fn parse_u64_prefix(bytes: &[u8]) -> Option<(u64, &[u8])> {
     let mut digits = 0usize;
     let mut val = 0u64;
     let mut overflow = false;

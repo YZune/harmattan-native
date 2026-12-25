@@ -109,6 +109,9 @@ int main(void) {
     uint64_t usage = 0;
     assert(boost_parse_cpu_stat_usage("usage_usec 123456\nuser_usec 100\n", &usage) && usage == 123456);
 
+    /* Single source of truth for latency between C header and Rust core. */
+    assert(boost_latency_us() == BOOST_LATENCY_US);
+
     /* Touch down -> INTERACT, no writes without transition */
     struct fake_hw hw = {0};
     struct boost_ops ops = {
@@ -257,9 +260,9 @@ int main(void) {
     snprintf(p, sizeof p, "%s/apps/cgroup.procs", root); write_file(p, "");
     char proc_dir[256];
     snprintf(proc_dir, sizeof proc_dir, "%s/proc", root);
-    uint32_t pro = 0, dem = 0, err = 0;
-    boost_apply_focus(root, proc_dir, 200, &pro, &dem, &err);
-    assert(pro == 1 && dem == 1 && err == 0);
+    s = (struct boost_state){0};
+    boost_sys_apply_focus(root, proc_dir, 200, &s);
+    assert(s.promotions == 1 && s.demotions == 1 && s.errors == 0);
     snprintf(p, sizeof p, "%s/fg/cgroup.procs", root);
     read_file_str(p, buf, sizeof buf);
     assert(strstr(buf, "200") != NULL);
@@ -270,8 +273,8 @@ int main(void) {
     /* Demote all on Home (pid == 0) */
     snprintf(p, sizeof p, "%s/fg/cgroup.procs", root); write_file(p, "200\n");
     snprintf(p, sizeof p, "%s/apps/cgroup.procs", root); write_file(p, "");
-    boost_apply_focus(root, proc_dir, 0, &pro, &dem, &err);
-    assert(pro == 1 && dem == 2 && err == 0);
+    boost_sys_apply_focus(root, proc_dir, 0, &s);
+    assert(s.promotions == 1 && s.demotions == 2 && s.errors == 0);
     read_file_str(p, buf, sizeof buf);
     assert(strstr(buf, "200") != NULL);
 
@@ -286,7 +289,7 @@ int main(void) {
     rmdir(root);
 
     /* Format summary */
-    char out[256];
+    char out[256] = {0};
     int len = boost_format_summary(&s, out, sizeof out);
     assert(len > 0 && (size_t)len < sizeof out);
     assert(strstr(out, "WM boost idle="));
