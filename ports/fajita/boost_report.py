@@ -260,7 +260,11 @@ def aggregate(items):
     return dict(
         count=len(items),
         launch_n=len(flip_samples),
-        launch_incomplete=(launch_incomplete if (launch_seen and launch_incomplete_known) else None),
+        launch_incomplete=(
+            launch_incomplete
+            if (launch_seen == len(items) and launch_seen > 0 and launch_incomplete_known)
+            else None
+        ),
         launch_active_p50=_p50(active_samples),
         launch_flip_p50=_p50(flip_samples),
         launch_settle_p50=_p50(settle_samples),

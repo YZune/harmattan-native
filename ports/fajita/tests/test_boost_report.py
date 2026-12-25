@@ -207,6 +207,40 @@ class BoostReportTests(unittest.TestCase):
             self.assertEqual(cols[1:], ['-', '1', '-'])
             self.assertNotIn('+1', inc_line)
 
+            # A report missing `WM launch` altogether makes aggregated incomplete unknown (None).
+            a_missing = self._write_run(
+                root, 'motion-a1',
+                'END status=0 updates=10\nVIEWER_EXIT=finished\n',
+            )
+            b_ok = self._write_run(
+                root, 'motion-b1',
+                'WM launch n=1 cold=1 resume=0 switch=0 active_p50=90 flip_p50=110 settle_p50=280 incomplete=0\n'
+                'WM launch_ms k=c a=90 f=110 s=280\n'
+                'WM response n=1 p50=90 p95=90 max=90\n'
+                'END status=0 updates=10\nVIEWER_EXIT=finished\n',
+            )
+            a_zero = self._write_run(
+                root, 'settings-a1',
+                'WM launch n=1 cold=1 resume=0 switch=0 active_p50=100 flip_p50=120 settle_p50=300 incomplete=0\n'
+                'WM launch_ms k=c a=100 f=120 s=300\n'
+                'WM response n=1 p50=100 p95=100 max=100\n'
+                'END status=0 updates=10\nVIEWER_EXIT=finished\n',
+            )
+            b_one = self._write_run(
+                root, 'settings-b1',
+                'WM launch n=1 cold=1 resume=0 switch=0 active_p50=90 flip_p50=110 settle_p50=280 incomplete=1\n'
+                'WM launch_ms k=c a=90 f=110 s=280\n'
+                'WM response n=1 p50=90 p95=90 max=90\n'
+                'END status=0 updates=10\nVIEWER_EXIT=finished\n',
+            )
+            multi = boost_report.format_ab(
+                [boost_report.summarize_capture(p) for p in (a_zero, a_missing)],
+                [boost_report.summarize_capture(p) for p in (b_one, b_ok)],
+            )
+            multi_line = next(line for line in multi.splitlines() if line.startswith('launch incomplete'))
+            self.assertEqual([c.strip() for c in multi_line.split('|')][1:], ['-', '1', '-'])
+            self.assertNotIn('+1', multi_line)
+
 
 if __name__ == '__main__':
     unittest.main()
