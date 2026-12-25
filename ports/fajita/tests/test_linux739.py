@@ -1546,8 +1546,12 @@ class RamKernel(unittest.TestCase):
         good = ('WM launch n=2 cold=1 resume=1 switch=0 active_p50=140 flip_p50=190 settle_p50=340\n'
                 'WM launch_ms k=c,r a=140,150 f=190,210 s=340,500\n'
                 'WM response n=2 p50=18 p95=45 max=45\n')
+        good_inc = ('WM launch n=2 cold=1 resume=1 switch=0 active_p50=140 flip_p50=190 settle_p50=340 incomplete=1\n'
+                    'WM launch_ms k=c,r a=140,150 f=190,210 s=340,500\n'
+                    'WM response n=2 p50=18 p95=45 max=45\n')
         linux739.check_launch_metrics(empty)
         linux739.check_launch_metrics(good)
+        linux739.check_launch_metrics(good_inc)
         for bad in (
             '',
             'WM launch n=1 cold=1 resume=0 switch=0 active_p50=200 flip_p50=100 settle_p50=300\n'

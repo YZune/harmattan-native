@@ -51,8 +51,9 @@ struct launch_metrics {
     uint32_t resp_stored;
     uint32_t seen_pid_count;
     uint32_t launch_stored;
+    uint32_t launch_incomplete;
     uint8_t launch_kind;
-    uint8_t pad[7];
+    uint8_t pad[3];
 };
 
 _Static_assert(sizeof(struct lm_launch) == 32 && _Alignof(struct lm_launch) == 8,

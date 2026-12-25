@@ -51,7 +51,7 @@ int main(void) {
     /* Empty output */
     int n = lm_format(&m, buf, sizeof buf);
     assert(n > 0 && (size_t)n < sizeof buf);
-    assert(strstr(buf, "WM launch n=0 cold=0 resume=0 switch=0 active_p50=0 flip_p50=0 settle_p50=0\n"));
+    assert(strstr(buf, "WM launch n=0 cold=0 resume=0 switch=0 active_p50=0 flip_p50=0 settle_p50=0 incomplete=0\n"));
     assert(!strstr(buf, "WM launch_ms "));
     assert(strstr(buf, "WM response n=0 p50=0 p95=0 max=0\n"));
 
@@ -361,6 +361,58 @@ int main(void) {
         lm_tick(&m, 8500);
         assert(m.launch_stored == 0);
     }
+
+    /* Valid tap followed by a black-margin touch (even margin-to-margin IGNORED)
+     * must preserve the prior valid tap's response and launch attribution. */
+    c = (struct contacts){0};
+    t = (struct touch){0};
+    assert(init_contacts(&c, 2, 0));
+    m = (struct launch_metrics){0};
+    c.slot[0].x = 400;
+    c.slot[0].y = TOP + 300;
+    tracking_id(&c, 20);
+    feed_forwarded(&m, &c, &t, 1, 0, 0, 9000);
+    tracking_id(&c, -1);
+    feed_forwarded(&m, &c, &t, 1, 0, 0, 9020);
+    c.slot[0].y = 50;
+    tracking_id(&c, 21);
+    feed_forwarded(&m, &c, &t, 1, 0, 0, 9030);
+    tracking_id(&c, -1);
+    feed_forwarded(&m, &c, &t, 1, 0, 0, 9040);
+    assert(lm_active_window(&m, 9100, 720) == 1);
+    lm_flip(&m, 9105, 9130);
+    lm_tick(&m, 9500);
+    assert(m.resp_count == 1 && m.launch_stored == 1 && m.launch_incomplete == 0);
+
+    /* Valid tap followed by a disabled-input touch must preserve prior tap stats. */
+    c = (struct contacts){0};
+    t = (struct touch){0};
+    assert(init_contacts(&c, 2, 0));
+    m = (struct launch_metrics){0};
+    c.slot[0].x = 400;
+    c.slot[0].y = TOP + 300;
+    tracking_id(&c, 22);
+    feed_forwarded(&m, &c, &t, 1, 0, 0, 10000);
+    tracking_id(&c, -1);
+    feed_forwarded(&m, &c, &t, 1, 0, 0, 10020);
+    tracking_id(&c, 23);
+    feed_forwarded(&m, &c, &t, 0, 0, 0, 10030);
+    tracking_id(&c, -1);
+    feed_forwarded(&m, &c, &t, 0, 0, 0, 10040);
+    assert(lm_active_window(&m, 10100, 721) == 1);
+    lm_flip(&m, 10105, 10130);
+    lm_tick(&m, 10500);
+    assert(m.resp_count == 1 && m.launch_stored == 1 && m.launch_incomplete == 0);
+
+    /* Brief foreground visit returning Home before any flip reports incomplete=1. */
+    m = (struct launch_metrics){0};
+    lm_touch_pos(&m, 11000, 1, 1, 200, 400);
+    lm_touch_pos(&m, 11020, 0, 0, 0, 0);
+    assert(lm_active_window(&m, 11080, 722) == 1);
+    assert(lm_active_window(&m, 11118, 0) == -1);
+    assert(m.launch_stored == 0 && m.launch_incomplete == 1);
+    assert(lm_format(&m, buf, sizeof buf) > 0);
+    assert(strstr(buf, "incomplete=1\n"));
 
     puts("launch_metrics ok");
     return 0;

@@ -264,10 +264,18 @@ Rust 与 `9ef47a5` 的 C 实现对照，1,107,016 次截止时间及小数相位
 | Motion | 5（`3/2/0`） | 298 / 309 / 626 | 5 / 5 / 35 / 35 | 58.47（`5`）/ 59.46（`1`）；`opening_calc` `dx=273`、`5` 位置、`101.72 ms` |
 | Apps | 11（`7/4/0`） | 118 / 123 / 419 | 12 / 13 / 38 / 38 | 59.63（`2`）/ 59.05（`1`） |
 
-第二轮审查修复将正常释放与取消/转发失败显式区分（`CONTACT_CANCEL`/`CONTACT_IDLE`/`CONTACT_ACTIVE`，滑出有效区、途中禁用输入、触摸槽替换、`prior_ignore` 与 `panel_contact`/`XTest` 失败均调用 `lm_touch_cancel()`），并更新 `focus.rs`/`boost_sys.h` 区分 `ENOENT`/`ESRCH` 退出与真实 cgroup 读写错误，对未完成切换执行最多 `BOOST_FOCUS_RETRIES`（3）次重试。`check_gles.py --extended` 用时 9.52 秒通过（20 项 `scanout` Rust 测试、`Governor ABI` OK），`tests/windows.c` 编译通过（`-Werror`），完整主机测试通过 869 项（5 项跳过）。三个全新配对 6T RAM 回放（`local/perf-rust-v3.b8rUjf`）双槽未变，全部报告 `GOV cgroups ui=9 apps=3`、`err=0 off=0`、Rust/Python P50 精确一致并通过 `0LUX_NON_SENSOR_PASS` 只读复核（`apps` 记录 10 次启动，消除了此前多出的 1 次）：
+第二轮审查修复将正常释放与取消/转发失败显式区分（`CONTACT_CANCEL`/`CONTACT_IDLE`/`CONTACT_ACTIVE`，滑出有效区、途中禁用输入、触摸槽替换、`prior_ignore` 与 `panel_contact`/`XTest` 失败均调用 `lm_touch_cancel()`），并更新 `focus.rs`/`boost_sys.h` 区分 `ENOENT`/`ESRCH` 退出与真实 cgroup 读写错误，对未完成切换执行有限重试。`check_gles.py --extended` 用时 9.52 秒通过（20 项 `scanout` Rust 测试、`Governor ABI` OK），`tests/windows.c` 编译通过（`-Werror`），完整主机测试通过 869 项（5 项跳过）。三个全新配对 6T RAM 回放（`local/perf-rust-v3.b8rUjf`）双槽未变，全部报告 `GOV cgroups ui=9 apps=3`、`err=0 off=0`、Rust/Python P50 精确一致并通过 `0LUX_NON_SENSOR_PASS` 只读复核。`trace.bin` 显示 v2 与 v3 的 `apps` 实际均有 11 次启动操作：Camera 均在约 38 ms 内短暂进入前台且未完成翻页便返回桌面（v2 `128083952 → 128121622`、v3 `128335707 → 128373821`），导致原点击被消费、v3 仅记录了 10 次完成启动，并非“消除了多余样本”。
 
 | 回放 | 启动计数（`c/r/w`） | `active`/`flip`/`settle` P50（ms） | `pro`/`dem`/`qos`/`gpu` | Home / Lock fps（`>25 ms`） |
 | --- | --- | --- | --- | --- |
 | Desktop | 10（`5/5/0`） | 65 / 68 / 505 | 10 / 10 / 36 / 36 | 58.70（`3`）/ 59.31（`1`）；键盘 `183/375 ms` |
 | Motion | 5（`3/2/0`） | 285 / 289 / 644 | 5 / 5 / 33 / 33 | 59.16（`3`）/ 59.50（`1`）；`opening_calc` `dx=273`、`5` 位置、`97.89 ms` |
 | Apps | 10（`6/4/0`） | 105 / 126 / 410 | 12 / 13 / 38 / 38 | 60.01（`0`）/ 59.07（`1`） |
+
+第三轮审查修复将前台重试状态机收敛入 Rust（`FocusState`、`boost_focus_retries() = 3`，移除 C 侧重复宏），为 `tests/boost.c` 注入模拟 cgroup/proc 路径避免访问真实 `/sys/fs/cgroup`，在 `LaunchMetrics::touch_cancel()` 中避免从未转发的被忽略触摸清除已有点击统计，并在 `WM launch` 中显式输出 `incomplete=` 计数（由 `boost_report.py` 与 `linux739.check_launch_metrics` 解析与校验）。`check_gles.py --extended` 用时 11.43 秒通过（20 项 `scanout` Rust 测试、`Governor ABI` OK），`tests/windows.c` 编译通过（`-Werror`），完整主机测试通过 870 项（5 项跳过）。三个全新配对 6T RAM 回放（`local/perf-rust-v4.n1kb9d`）双槽未变，全部报告 `GOV cgroups ui=9 apps=3`、`err=0 off=0`、`incomplete=0`、Rust/Python P50 精确一致并通过 `0LUX_NON_SENSOR_PASS` 只读复核：
+
+| 回放 | 启动计数（`c/r/w`，`inc`） | `active`/`flip`/`settle` P50（ms） | `pro`/`dem`/`qos`/`gpu` | Home / Lock fps（`>25 ms`） |
+| --- | --- | --- | --- | --- |
+| Desktop | 10（`5/5/0`，`0`） | 52 / 64 / 499 | 10 / 10 / 34 / 34 | 58.96（`4`）/ 59.97（`0`）；键盘 `194/398 ms` |
+| Motion | 5（`3/2/0`，`0`） | 294 / 315 / 615 | 5 / 5 / 33 / 33 | 58.95（`4`）/ 59.40（`1`）；`opening_calc` `dx=273`、`7` 位置、`120.87 ms` |
+| Apps | 11（`7/4/0`，`0`） | 123 / 127 / 425 | 12 / 13 / 37 / 37 | 60.06（`0`）/ 59.81（`0`） |

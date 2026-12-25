@@ -310,13 +310,35 @@ int main(void) {
         assert(es.promotions == 1 && es.errors == 1);
     }
 
-    /* Bounded retry counter stops at BOOST_FOCUS_RETRIES. */
-    struct boost_sys bsys = {.qos_fd = -1, .cgroup_ok = 1};
+    /* Bounded retry state machine strictly uses injected fake paths (never /sys or /proc). */
+    const int32_t max_retries = boost_focus_retries();
+    assert(max_retries == 3);
+    snprintf(p, sizeof p, "%s/fg/cgroup.procs", root); unlink(p);
+    struct boost_sys bsys = {
+        .qos_fd = -1,
+        .cgroup_ok = 1,
+        .cgroup_root = root,
+        .proc_root = proc_dir,
+    };
+    boost_sys_request_focus(&bsys, 0);
+    assert(bsys.focus.retries == max_retries);
+    int attempts = 0;
+    for (int i = 0; i < max_retries + 2; ++i)
+        attempts += boost_sys_service_focus(&bsys);
+    assert(attempts == max_retries);
+    assert(bsys.focus.retries == 0);
+    assert(bsys.state.errors == (uint32_t)max_retries);
+
+    /* Recovery on retry #2 clears remaining retries and completes demote + promote. */
+    bsys.state = (struct boost_state){0};
     boost_sys_request_focus(&bsys, 200);
-    assert(bsys.focus_retries == BOOST_FOCUS_RETRIES);
-    for (int i = 0; i < BOOST_FOCUS_RETRIES + 2; ++i)
-        boost_sys_service_focus(&bsys);
-    assert(bsys.focus_retries == 0);
+    assert(boost_sys_service_focus(&bsys) == 1);
+    assert(bsys.focus.retries == max_retries - 1);
+    snprintf(p, sizeof p, "%s/fg/cgroup.procs", root); write_file(p, "100\n");
+    snprintf(p, sizeof p, "%s/apps/cgroup.procs", root); write_file(p, "");
+    assert(boost_sys_service_focus(&bsys) == 1);
+    assert(bsys.focus.retries == 0 && bsys.state.demotions == 1 && bsys.state.promotions == 1);
+    assert(boost_sys_service_focus(&bsys) == 0);
 
     /* Cleanup fake tree */
     snprintf(p, sizeof p, "%s/proc/200/cgroup", root); unlink(p);

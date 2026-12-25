@@ -9,7 +9,7 @@ import replay_trace
 
 LAUNCH_RE = re.compile(
     r'^WM launch n=(\d+) cold=(\d+) resume=(\d+) switch=(\d+) '
-    r'active_p50=(\d+) flip_p50=(\d+) settle_p50=(\d+)$', re.M)
+    r'active_p50=(\d+) flip_p50=(\d+) settle_p50=(\d+)(?: incomplete=(\d+))?$', re.M)
 LAUNCH_MS_RE = re.compile(
     r'^WM launch_ms k=([crw,]+) a=([0-9,]+) f=([0-9,]+) s=([0-9,]+)$', re.M)
 RESPONSE_RE = re.compile(
@@ -36,9 +36,11 @@ def parse_report(text):
             'boost': None, 'keyboard': None}
     match = LAUNCH_RE.search(text)
     if match:
-        n, c, r, w, a, f, s = map(int, match.groups())
+        n, c, r, w, a, f, s = map(int, match.groups()[:7])
+        inc = int(match.group(8)) if match.group(8) is not None else 0
         data['launch'] = dict(n=n, cold=c, resume=r, switch=w,
-                              active_p50=a, flip_p50=f, settle_p50=s)
+                              active_p50=a, flip_p50=f, settle_p50=s,
+                              incomplete=inc)
     match = LAUNCH_MS_RE.search(text)
     if match:
         k = match.group(1).split(',')
@@ -208,12 +210,15 @@ def summarize_capture(path):
 
 def aggregate(items):
     flip_samples, settle_samples, active_samples = [], [], []
+    launch_incomplete = 0
     by_kind = {k: dict(flip=[], settle=[]) for k in ('c', 'r', 'w')}
     resp_p50, resp_p95 = [], []
     kb_paint, kb_settle = [], []
     glides = {}
     boost_idle = boost_act = boost_launch = boost_err = boost_off = boost_seen = 0
     for item in items:
+        if item['launch']:
+            launch_incomplete += item['launch'].get('incomplete', 0)
         if item['launch_samples']:
             ls = item['launch_samples']
             active_samples.extend(ls['active'])
@@ -248,6 +253,7 @@ def aggregate(items):
     return dict(
         count=len(items),
         launch_n=len(flip_samples),
+        launch_incomplete=launch_incomplete,
         launch_active_p50=_p50(active_samples),
         launch_flip_p50=_p50(flip_samples),
         launch_settle_p50=_p50(settle_samples),
@@ -330,9 +336,10 @@ def format_single(items):
         parts = [f"{item['name']} [{item['case']} {status}]"]
         if item['launch']:
             l = item['launch']
+            inc = f" inc={l['incomplete']}" if l.get('incomplete') else ''
             parts.append(
                 f"launch(n={l['n']} c={l['cold']} r={l['resume']} w={l['switch']} "
-                f"a={l['active_p50']} f={l['flip_p50']} s={l['settle_p50']})"
+                f"a={l['active_p50']} f={l['flip_p50']} s={l['settle_p50']}{inc})"
             )
         if item['response']:
             r = item['response']
@@ -397,6 +404,10 @@ def format_ab(group_a, group_b, *, include_failed=False):
         rows.append((f'{gname} p95_r2f (ms)', _fmt(ga.get('p95_read_to_flip_ms')),
                      _fmt(gb.get('p95_read_to_flip_ms')),
                      _delta(ga.get('p95_read_to_flip_ms'), gb.get('p95_read_to_flip_ms'))))
+    if sa['launch_incomplete'] or sb['launch_incomplete']:
+        rows.append(('launch incomplete', _fmt(sa['launch_incomplete']),
+                     _fmt(sb['launch_incomplete']),
+                     _delta(sa['launch_incomplete'], sb['launch_incomplete'])))
     if sb['boost']:
         b = sb['boost']
         rows.append(('boost B (idle/act/launch ms)', '-',

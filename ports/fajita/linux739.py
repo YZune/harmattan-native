@@ -643,9 +643,9 @@ def check_launch_metrics(text):
     """Validate generic launch and response metric lines without gating on timing values."""
     launches = re.findall(
         r'^WM launch n=(\d+) cold=(\d+) resume=(\d+) switch=(\d+) '
-        r'active_p50=(\d+) flip_p50=(\d+) settle_p50=(\d+)$', text, re.M)
+        r'active_p50=(\d+) flip_p50=(\d+) settle_p50=(\d+)(?: incomplete=(\d+))?$', text, re.M)
     require(len(launches) == text.count('WM launch ') == 1, 'missing launch metrics')
-    n, cold, resume, sw, a_p50, f_p50, s_p50 = map(int, launches[0])
+    n, cold, resume, sw, a_p50, f_p50, s_p50 = map(int, launches[0][:7])
     require(cold + resume + sw == n and 0 <= a_p50 <= f_p50 <= s_p50, 'invalid launch metric order')
     samples = re.findall(
         r'^WM launch_ms k=([crw,]+) a=([0-9,]+) f=([0-9,]+) s=([0-9,]+)$', text, re.M)

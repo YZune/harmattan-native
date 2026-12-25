@@ -51,8 +51,9 @@ pub struct LaunchMetrics {
     pub resp_stored: u32,
     pub seen_pid_count: u32,
     pub launch_stored: u32,
+    pub launch_incomplete: u32,
     pub launch_kind: u8,
-    pub _pad: [u8; 7],
+    pub _pad: [u8; 3],
 }
 
 impl Default for LaunchMetrics {
@@ -82,8 +83,9 @@ impl Default for LaunchMetrics {
             resp_stored: 0,
             seen_pid_count: 0,
             launch_stored: 0,
+            launch_incomplete: 0,
             launch_kind: 0,
-            _pad: [0; 7],
+            _pad: [0; 3],
         }
     }
 }
@@ -165,6 +167,8 @@ impl LaunchMetrics {
                 };
                 self.launch_stored += 1;
             }
+        } else {
+            self.launch_incomplete += 1;
         }
         self.launch_active = 0;
         self.launch_kind = 0;
@@ -207,6 +211,11 @@ impl LaunchMetrics {
     }
 
     pub fn touch_cancel(&mut self) {
+        if self.touching == 0 {
+            // An ignored or never-forwarded touch must not clear a prior
+            // valid tap's pending response or armed launch release.
+            return;
+        }
         self.touching = 0;
         self.resp_pending = 0;
         self.release_consumed = 1;
@@ -339,7 +348,8 @@ impl LaunchMetrics {
         let resp_max = percentile(&self.responses[..resp_stored], 100);
         writeln!(
             out,
-            "WM launch n={ln} cold={cold} resume={resume} switch={sw} active_p50={act_p50} flip_p50={flp_p50} settle_p50={stl_p50}"
+            "WM launch n={ln} cold={cold} resume={resume} switch={sw} active_p50={act_p50} flip_p50={flp_p50} settle_p50={stl_p50} incomplete={}",
+            self.launch_incomplete
         )?;
         if ln > 0 {
             write!(out, "WM launch_ms k=")?;

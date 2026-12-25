@@ -23,8 +23,9 @@ struct boost_sys {
     char gpu_min_path[256];
     char gpu_orig_freq[32];
     char gpu_boost_freq[32];
-    int focus_retries;
-    uint64_t focus_pid;
+    struct boost_focus_state focus;
+    const char *cgroup_root;
+    const char *proc_root;
     int has_frame;
     int64_t last_frame_ms;
     int has_activation;
@@ -115,8 +116,7 @@ static inline int32_t boost_sys_apply_focus(const char *cgroup_root, const char 
 }
 
 static inline void boost_sys_request_focus(struct boost_sys *b, uint64_t pid) {
-    b->focus_pid = pid;
-    b->focus_retries = BOOST_FOCUS_RETRIES;
+    boost_focus_request(&b->focus, pid);
 }
 
 static inline int32_t boost_sys_uclamp_idle(void) {
@@ -252,7 +252,11 @@ static inline void boost_sys_format_idle(const char *cpu, char *out, size_t size
 }
 
 static inline void boost_sys_init(struct boost_sys *b) {
-    *b = (struct boost_sys){.qos_fd = -1};
+    *b = (struct boost_sys){
+        .qos_fd = -1,
+        .cgroup_root = "/sys/fs/cgroup",
+        .proc_root = "/proc",
+    };
     b->ops = (struct boost_ops){
         .ctx = b,
         .set_uclamp = boost_sys_uclamp,
@@ -275,13 +279,24 @@ static inline void boost_sys_init(struct boost_sys *b) {
     printf("WM cpuidle cpu0=%s cpu4=%s\n", c0[0] ? c0 : "-", c4[0] ? c4 : "-");
 }
 
-static inline void boost_sys_service_focus(struct boost_sys *b) {
-    if (!b->cgroup_ok || b->focus_retries <= 0)
-        return;
-    if (boost_sys_apply_focus("/sys/fs/cgroup", "/proc", b->focus_pid, &b->state))
-        b->focus_retries = 0;
-    else
-        --b->focus_retries;
+static inline int32_t boost_sys_service_focus_at(struct boost_sys *b, const char *cgroup_root,
+                                                 const char *proc_root) {
+    if (!b->cgroup_ok)
+        return 0;
+    struct boost_focus_ctx fc = {.cgroup_root = cgroup_root, .proc_root = proc_root};
+    struct boost_focus_ops ops = {
+        .ctx = &fc,
+        .read_fg_procs = boost_focus_read_fg,
+        .move_to_apps = boost_focus_move_apps,
+        .read_proc_cgroup = boost_focus_read_cgroup,
+        .move_to_fg = boost_focus_move_fg,
+    };
+    return boost_focus_service(&b->focus, &b->state, &ops);
+}
+
+static inline int32_t boost_sys_service_focus(struct boost_sys *b) {
+    return boost_sys_service_focus_at(b, b->cgroup_root ? b->cgroup_root : "/sys/fs/cgroup",
+                                      b->proc_root ? b->proc_root : "/proc");
 }
 
 #endif

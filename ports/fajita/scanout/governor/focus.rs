@@ -6,8 +6,35 @@
 
 use super::boost::{BoostState, parse_cgroup_is_apps, parse_u64_prefix};
 
-#[allow(dead_code)]
 pub const BOOST_FOCUS_RETRIES: i32 = 3;
+
+#[repr(C)]
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FocusState {
+    pub target_pid: u64,
+    pub retries: i32,
+    pub _pad: i32,
+}
+
+impl FocusState {
+    pub fn request(&mut self, pid: u64) {
+        self.target_pid = pid;
+        self.retries = BOOST_FOCUS_RETRIES;
+    }
+
+    /// Runs one attempt if retries remain. Returns `true` if an attempt ran.
+    pub fn service(&mut self, state: &mut BoostState, io: &mut dyn FocusIo) -> bool {
+        if self.retries <= 0 {
+            return false;
+        }
+        if apply_focus(self.target_pid, state, io) {
+            self.retries = 0;
+        } else {
+            self.retries -= 1;
+        }
+        true
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum IoErr {

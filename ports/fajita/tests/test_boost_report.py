@@ -157,6 +157,31 @@ class BoostReportTests(unittest.TestCase):
         self.assertEqual(boost_report._p50([70, 80, 90]), 80)
         self.assertIsNone(boost_report._p50([]))
 
+    def test_incomplete_launches_are_reported(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            a = self._write_run(
+                root, 'apps-a1',
+                'WM launch n=1 cold=1 resume=0 switch=0 active_p50=100 flip_p50=120 settle_p50=300 incomplete=0\n'
+                'WM launch_ms k=c a=100 f=120 s=300\n'
+                'WM response n=1 p50=100 p95=100 max=100\n'
+                'END status=0 updates=10\nVIEWER_EXIT=finished\n',
+            )
+            b = self._write_run(
+                root, 'apps-b1',
+                'WM launch n=1 cold=1 resume=0 switch=0 active_p50=90 flip_p50=110 settle_p50=280 incomplete=2\n'
+                'WM launch_ms k=c a=90 f=110 s=280\n'
+                'WM response n=1 p50=90 p95=90 max=90\n'
+                'END status=0 updates=10\nVIEWER_EXIT=finished\n',
+            )
+            sa = boost_report.summarize_capture(a)
+            sb = boost_report.summarize_capture(b)
+            self.assertEqual(sa['launch']['incomplete'], 0)
+            self.assertEqual(sb['launch']['incomplete'], 2)
+            self.assertIn('inc=2', boost_report.format_single([sb]))
+            table = boost_report.format_ab([sa], [sb])
+            self.assertIn('launch incomplete', table)
+
 
 if __name__ == '__main__':
     unittest.main()

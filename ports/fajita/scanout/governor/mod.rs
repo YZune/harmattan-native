@@ -16,7 +16,7 @@ use core::ffi::{CStr, c_char, c_void};
 use core::fmt::{self, Write};
 use core::mem::MaybeUninit;
 use core::slice;
-use focus::{FocusIo, IoErr};
+use focus::{BOOST_FOCUS_RETRIES, FocusIo, FocusState, IoErr};
 use metrics::{LaunchMetrics, LmLaunch};
 use pid_cache::{PID_CACHE_CAP, PidCache, PidCacheEntry, PidLookup, PidWatchEntry};
 
@@ -54,6 +54,7 @@ const _: () = {
     assert!(align_of::<BoostOps>() == align_of::<*const c_void>());
     assert!(size_of::<BoostFocusOps>() == 5 * size_of::<*const c_void>());
     assert!(align_of::<BoostFocusOps>() == align_of::<*const c_void>());
+    assert!(size_of::<FocusState>() == 16 && align_of::<FocusState>() == 8);
     assert!(size_of::<BoostState>() == 104 && align_of::<BoostState>() == 8);
     assert!(size_of::<LmLaunch>() == 32 && align_of::<LmLaunch>() == 8);
     assert!(size_of::<LaunchMetrics>() == 2424 && align_of::<LaunchMetrics>() == 8);
@@ -333,6 +334,33 @@ pub extern "C" fn boost_restore_idle(s: &mut BoostState, now_ms: i64, ops: Optio
         }
         None => s.restore_idle(now_ms, None),
     }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn boost_focus_retries() -> i32 {
+    BOOST_FOCUS_RETRIES
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn boost_focus_request(f: &mut FocusState, pid: u64) {
+    f.request(pid);
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn boost_focus_service(
+    f: &mut FocusState,
+    s: &mut BoostState,
+    ops: Option<&BoostFocusOps>,
+) -> i32 {
+    let Some(ops) = ops else {
+        if f.retries > 0 {
+            f.retries -= 1;
+            return 1;
+        }
+        return 0;
+    };
+    let mut io = CFocusOps(ops);
+    i32::from(f.service(s, &mut io))
 }
 
 #[unsafe(no_mangle)]

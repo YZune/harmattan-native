@@ -7,7 +7,7 @@ use super::boost::{
     BoostInputs, BoostState, Hardware, parse_cgroup_is_apps, parse_cgroup_kind,
     parse_cpu_stat_usage, pick_gpu_freq,
 };
-use super::focus::{FocusIo, IoErr, apply_focus};
+use super::focus::{BOOST_FOCUS_RETRIES, FocusIo, FocusState, IoErr, apply_focus};
 use super::metrics::{LM_MAX_LAUNCHES, LM_TAP_SLOP_PX, LaunchMetrics, percentile};
 use super::pid_cache::{PID_CACHE_CAP, PidCache};
 use core::ffi::{CStr, c_char};
@@ -502,6 +502,28 @@ fn focus_policy_demotes_promotes_errors_and_retries() {
     };
     assert!(apply_focus(700, &mut s4, &mut io_cg_gone));
     assert_eq!((s4.promotions, s4.demotions, s4.errors), (0, 1, 0));
+
+    // FocusState bounds retries to BOOST_FOCUS_RETRIES and stops after success.
+    let mut f = FocusState::default();
+    let mut s5 = BoostState::default();
+    let mut io_retry = FakeFocus {
+        fg_procs: b"",
+        proc_cg: b"0::/apps\n",
+        read_fg_err: Some(IoErr::Failed),
+        read_cg_err: None,
+        apps_err: None,
+        fg_err: None,
+        demoted: Vec::new(),
+        promoted: Vec::new(),
+    };
+    f.request(0);
+    assert_eq!(f.retries, BOOST_FOCUS_RETRIES);
+    for _ in 0..BOOST_FOCUS_RETRIES {
+        assert!(f.service(&mut s5, &mut io_retry));
+    }
+    assert_eq!((f.retries, s5.errors), (0, BOOST_FOCUS_RETRIES as u32));
+    assert!(!f.service(&mut s5, &mut io_retry));
+    assert_eq!(s5.errors, BOOST_FOCUS_RETRIES as u32);
 }
 
 #[test]
@@ -511,7 +533,7 @@ fn launch_metrics_attribution_caps_and_formatting() {
     m.format(&mut out).unwrap();
     assert_eq!(
         out,
-        "WM launch n=0 cold=0 resume=0 switch=0 active_p50=0 flip_p50=0 settle_p50=0\n\
+        "WM launch n=0 cold=0 resume=0 switch=0 active_p50=0 flip_p50=0 settle_p50=0 incomplete=0\n\
 WM response n=0 p50=0 p95=0 max=0\n"
     );
 
@@ -679,6 +701,29 @@ fn launch_metrics_tap_slop_dismiss_cancel_and_percentile() {
     m.flip(1105, 1130);
     m.tick(1500);
     assert_eq!(m.launch_stored, 0);
+
+    // An ignored/unforwarded touch cancellation while idle must NOT clear a
+    // prior valid tap's pending response or armed launch release.
+    let mut m = LaunchMetrics::default();
+    m.touch_pos(1000, true, true, 200, 400);
+    m.touch_pos(1020, false, false, 0, 0);
+    m.touch_cancel();
+    assert_eq!((m.resp_pending, m.has_release, m.release_consumed), (1, 1, 0));
+    assert_eq!(m.active_window(1100, 604), 1);
+    m.flip(1105, 1130);
+    m.tick(1500);
+    assert_eq!((m.resp_count, m.launch_stored, m.launch_incomplete), (1, 1, 0));
+
+    // Active window that returns Home before any flip counts as incomplete=1.
+    let mut m = LaunchMetrics::default();
+    m.touch_pos(2000, true, true, 200, 400);
+    m.touch_pos(2020, false, false, 0, 0);
+    assert_eq!(m.active_window(2080, 605), 1);
+    assert_eq!(m.active_window(2118, 0), -1); // 38 ms with no flip
+    assert_eq!((m.launch_stored, m.launch_incomplete), (0, 1));
+    let mut inc_out = String::new();
+    m.format(&mut inc_out).unwrap();
+    assert!(inc_out.contains("WM launch n=0 cold=0 resume=0 switch=0 active_p50=0 flip_p50=0 settle_p50=0 incomplete=1\n"));
 
     // Nearest-rank P50 matches boost_report._p50 for odd and even counts.
     assert_eq!(percentile(&[], 50), 0);
