@@ -1540,6 +1540,38 @@ class RamKernel(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'input damage'):
                 linux739.check_ime_damage(bad, desktop=True)
 
+    def test_launch_metrics(self):
+        empty = ('WM launch n=0 cold=0 resume=0 switch=0 active_p50=0 flip_p50=0 settle_p50=0\n'
+                 'WM response n=0 p50=0 p95=0 max=0\n')
+        good = ('WM launch n=2 cold=1 resume=1 switch=0 active_p50=140 flip_p50=190 settle_p50=340\n'
+                'WM launch_ms k=c,r a=140,150 f=190,210 s=340,500\n'
+                'WM response n=2 p50=18 p95=45 max=45\n')
+        linux739.check_launch_metrics(empty)
+        linux739.check_launch_metrics(good)
+        for bad in (
+            '',
+            'WM launch n=1 cold=1 resume=0 switch=0 active_p50=200 flip_p50=100 settle_p50=300\n'
+            'WM launch_ms k=c a=200 f=100 s=300\n'
+            'WM response n=0 p50=0 p95=0 max=0\n',
+            'WM launch n=1 cold=0 resume=0 switch=0 active_p50=100 flip_p50=100 settle_p50=100\n'
+            'WM launch_ms k=c a=100 f=100 s=100\n'
+            'WM response n=0 p50=0 p95=0 max=0\n',
+            'WM launch n=2 cold=2 resume=0 switch=0 active_p50=140 flip_p50=190 settle_p50=340\n'
+            'WM launch_ms k=c,r a=140,150 f=190,210 s=340,500\n'
+            'WM response n=0 p50=0 p95=0 max=0\n',
+            'WM launch n=2 cold=1 resume=1 switch=0 active_p50=140 flip_p50=190 settle_p50=340\n'
+            'WM launch_ms k=c a=140 f=190 s=340\n'
+            'WM response n=0 p50=0 p95=0 max=0\n',
+            'WM launch n=0 cold=0 resume=0 switch=0 active_p50=0 flip_p50=0 settle_p50=0\n'
+            'WM launch_ms k=c a=1 f=2 s=3\n'
+            'WM response n=0 p50=0 p95=0 max=0\n',
+            'WM launch n=0 cold=0 resume=0 switch=0 active_p50=0 flip_p50=0 settle_p50=0\n'
+            'WM response n=1 p50=50 p95=40 max=60\n',
+            good + 'WM response n=0 p50=0 p95=0 max=0\n',
+        ):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                linux739.check_launch_metrics(bad)
+
     def test_movie_sink_reports_single_disabled_expose_redraw(self):
         line = 'MPI expose=0\n'
         linux739.check_movie_sink(line)

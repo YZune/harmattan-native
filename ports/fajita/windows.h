@@ -36,6 +36,9 @@ static const char *name_of[] = {"none", "home", "calc", "notes", "clock", "organ
 static Display *d;
 static Window root, win[ROLE_COUNT], keyboard, ovi_window;
 static Atom state_atom;
+#if defined(FAJITA_LINUX_739) && defined(WITH_HARDWARE)
+static Atom pid_atom;
+#endif
 static enum role front;
 static int errors, returning, restored;
 #ifdef WITH_MCOMPOSITOR
@@ -83,6 +86,9 @@ static int observer_init(void) {
     shape_event += ShapeNotify;
 #endif
     state_atom = XInternAtom(d, "WM_STATE", False);
+#if defined(FAJITA_LINUX_739) && defined(WITH_HARDWARE)
+    pid_atom = XInternAtom(d, "_NET_WM_PID", False);
+#endif
     XSelectInput(d, root, SubstructureNotifyMask | StructureNotifyMask);
     XSync(d, False);
     printf("WM observer=1 composite=%d.%d\n", major, minor);
@@ -103,7 +109,8 @@ static int xerror(Display *display, XErrorEvent *e) {
     /* Qt also creates short-lived popup windows. A window gone between
        QueryTree and inspection must not become a focus or swipe target. */
     if (e->error_code == BadWindow &&
-        (e->request_code == X_GetWindowAttributes || e->request_code == X_GetProperty))
+        (e->request_code == X_GetWindowAttributes || e->request_code == X_GetProperty ||
+         e->request_code == X_ChangeWindowAttributes))
         return 0;
     printf("X_ERROR type=%d request=%d window=%lx\n", e->error_code, e->request_code,
            e->resourceid);
@@ -185,6 +192,82 @@ static Bool invalidate_child(Display *display, XEvent *event, XPointer unused) {
 }
 #endif
 
+#if defined(FAJITA_LINUX_739) && defined(WITH_HARDWARE)
+#include "ui_owner.h"
+enum { PID_CACHE_CAP = 32 };
+struct pid_cache_entry {
+    Window window;
+    unsigned long pid;
+    int kind; /* 0=unknown, 1=ui, 2=app */
+    int seen;
+};
+static struct pid_cache_entry pid_cache[PID_CACHE_CAP];
+static Window pid_watched[PID_CACHE_CAP];
+static int pid_watched_seen[PID_CACHE_CAP];
+static Window active_app_win;
+static unsigned long active_app_pid;
+
+static void pid_cache_drop(Window window) {
+    for (int j = 0; j < PID_CACHE_CAP; ++j)
+        if (pid_cache[j].window == window)
+            pid_cache[j] = (struct pid_cache_entry){0};
+}
+
+static Bool invalidate_pid(Display *display, XEvent *e, XPointer arg) {
+    (void)display;
+    (void)arg;
+    if (pid_atom && e->type == PropertyNotify && e->xproperty.atom == pid_atom)
+        pid_cache_drop(e->xproperty.window);
+    return False; /* Keep event ordering intact for the notices drain. */
+}
+
+static void watch_pid_property(Window window) {
+    int free_slot = -1;
+    for (int j = 0; j < PID_CACHE_CAP; ++j) {
+        if (pid_watched[j] == window) {
+            pid_watched_seen[j] = 1;
+            return;
+        }
+        if (free_slot < 0 && !pid_watched[j])
+            free_slot = j;
+    }
+    if (free_slot >= 0) {
+        pid_watched[free_slot] = window;
+        pid_watched_seen[free_slot] = 1;
+        XSelectInput(d, window, PropertyChangeMask);
+    }
+}
+
+static unsigned long cached_owner_pid(Window window, int *kind_out) {
+    watch_pid_property(window);
+    int free_slot = -1;
+    for (int j = 0; j < PID_CACHE_CAP; ++j) {
+        if (pid_cache[j].window == window) {
+            pid_cache[j].seen = 1;
+            if (kind_out)
+                *kind_out = pid_cache[j].kind;
+            return pid_cache[j].pid;
+        }
+        if (free_slot < 0 && !pid_cache[j].window)
+            free_slot = j;
+    }
+    unsigned long pid = owner_pid(window);
+    int kind = 0;
+#ifdef FAJITA_ACTIVE_CGROUP
+    kind = pid ? bridge_cgroup_kind(pid) : 0;
+#endif
+    /* Never cache invalid/missing PIDs so late _NET_WM_PID updates are seen. */
+    if (pid && free_slot >= 0) {
+        pid_cache[free_slot] = (struct pid_cache_entry){
+            .window = window, .pid = pid, .kind = kind, .seen = 1,
+        };
+    }
+    if (kind_out)
+        *kind_out = kind;
+    return pid;
+}
+#endif
+
 static void inspect(void) {
     Window r, parent, *child = NULL, old[ROLE_COUNT];
     /* In observer mode keep notices that arrive after the tree snapshot.
@@ -219,6 +302,18 @@ static void inspect(void) {
 #endif
     keyboard = 0;
     ovi_window = 0;
+#if defined(FAJITA_LINUX_739) && defined(WITH_HARDWARE)
+    Window scan_app_win = None;
+    unsigned long scan_app_pid = 0;
+    for (int j = 0; j < PID_CACHE_CAP; ++j) {
+        pid_cache[j].seen = 0;
+        pid_watched_seen[j] = 0;
+    }
+    if (XPending(d)) {
+        XEvent unused;
+        XCheckIfEvent(d, &unused, invalidate_pid, NULL);
+    }
+#endif
     static Window recorded[32];
     static char recorded_class[32][64];
     static int recorded_count;
@@ -286,7 +381,55 @@ static void inspect(void) {
 #endif
             win[which] = child[i];
         }
+#if defined(FAJITA_LINUX_739) && defined(WITH_HARDWARE)
+        if (a.class == InputOutput && !a.override_redirect &&
+            a.width == CANVAS_W && a.height == CANVAS_H) {
+            if (which == DESKTOP) {
+                scan_app_win = None;
+                scan_app_pid = 0;
+            } else {
+                int is_overlay = (child[i] == keyboard);
+#ifdef WITH_RETAIL_UI
+                if (lock_at == (int)i)
+                    is_overlay = 1;
+#endif
+                int kind = 0;
+                unsigned long wpid = 0;
+#ifdef FAJITA_ACTIVE_CGROUP
+                wpid = cached_owner_pid(child[i], &kind);
+                if (kind == 2 && wpid) {
+                    scan_app_win = child[i];
+                    scan_app_pid = wpid;
+                } else if (!kind && !is_overlay && a.depth != 32 && wpid) {
+                    scan_app_win = child[i];
+                    scan_app_pid = wpid;
+                }
+#else
+                if (!is_overlay && a.depth != 32) {
+                    wpid = cached_owner_pid(child[i], &kind);
+                    if (wpid) {
+                        scan_app_win = child[i];
+                        scan_app_pid = wpid;
+                    }
+                }
+#endif
+            }
+        }
+#endif
     }
+#if defined(FAJITA_LINUX_739) && defined(WITH_HARDWARE)
+    for (int j = 0; j < PID_CACHE_CAP; ++j) {
+        if (pid_cache[j].window && !pid_cache[j].seen)
+            pid_cache[j] = (struct pid_cache_entry){0};
+        if (pid_watched[j] && !pid_watched_seen[j])
+            pid_watched[j] = None;
+    }
+    active_app_win = scan_app_win;
+    active_app_pid = scan_app_pid;
+#ifdef FAJITA_LAUNCH_METRICS_H
+    bridge_active_window(active_app_pid);
+#endif
+#endif
 #ifdef FAJITA_LINUX_739
     watch_ime(keyboard);
 #elif defined(WITH_HARDWARE) && !defined(WITH_MCOMPOSITOR)
@@ -416,6 +559,9 @@ static void input_report(struct contacts *input, struct touch *t, int enabled) {
 #else
     handle(sync_contacts(input, t, enabled, PASSTHROUGH), t, input);
 #endif
+#if defined(FAJITA_LINUX_739) && defined(WITH_HARDWARE) && defined(FAJITA_LAUNCH_METRICS_H)
+    bridge_touch_state(t->state != IDLE || input->primary >= 0 || input->live > 0);
+#endif
 }
 
 static void cancel_input(struct touch *t) {
@@ -423,5 +569,8 @@ static void cancel_input(struct touch *t) {
     handle(cancel_desktop(&guard, t), t, NULL);
 #else
     handle(cancel_touch(t), t, NULL);
+#endif
+#if defined(FAJITA_LINUX_739) && defined(WITH_HARDWARE) && defined(FAJITA_LAUNCH_METRICS_H)
+    bridge_touch_state(0);
 #endif
 }

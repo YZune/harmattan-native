@@ -397,6 +397,28 @@ static void check_observer(void) {
     guard.phase = LOCKED;
     assert(lock_tick(4000, &wake) && !lock_is_ready());
     assert(!lock_tick(5501, &wake) && locking());
+#if defined(FAJITA_LINUX_739) && defined(WITH_HARDWARE)
+    /* Late and updated _NET_WM_PID must invalidate the foreground cache. */
+    Window late = make_window("lateapp", CANVAS_W, CANVAS_H, 0x112233);
+    assert(active_app_win == None && active_app_pid == 0);
+    unsigned long first_pid = 1234, second_pid = 5678;
+    XChangeProperty(client, late, pid_atom, XA_CARDINAL, 32, PropModeReplace,
+                    (unsigned char *)&first_pid, 1);
+    XSync(client, False);
+    inspect();
+    assert(active_app_win == late && active_app_pid == 1234 && !errors);
+    inspect();
+    assert(active_app_win == late && active_app_pid == 1234 && !errors);
+    XChangeProperty(client, late, pid_atom, XA_CARDINAL, 32, PropModeReplace,
+                    (unsigned char *)&second_pid, 1);
+    XSync(client, False);
+    inspect();
+    assert(active_app_win == late && active_app_pid == 5678 && !errors);
+    XDestroyWindow(client, late);
+    XSync(client, False);
+    inspect();
+    puts("PASS foreground _NET_WM_PID late-set and update invalidation");
+#endif
     close(channel[1]);
     close(0);
     stop_damage();

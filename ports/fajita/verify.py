@@ -408,6 +408,8 @@ def _inspect_image(folder, meta, *, check_shader, clock_libs=False, worker_refer
     bridge = tree.resolve('bin/xbridge')
     require((b'WM ime_damage=' in bridge) == (release == linux739.RELEASE),
             'wrong input surface tracking')
+    require((b'WM launch n=' in bridge) == (release == linux739.RELEASE),
+            'wrong launch metrics')
     for marker in (b'WM key_clock=', b'WM key_reads=%u longest_us=%ld scenes=%u waits=%u'):
         require((marker in bridge) ==
                 (release == linux739.RELEASE and bool(meta.get('desktop_check'))),
@@ -1337,6 +1339,7 @@ def _panel(meta, session, *, expired_scan, samples=None, threads=None, motion=No
             linux739.check_sensor_order(text)
             linux739.check_movie_sink(text)
             linux739.check_ime_damage(text, desktop=bool(meta.get('desktop_check')))
+            linux739.check_launch_metrics(text)
         result['retail_ui']['startup_animation'] = startup_audio.check_animation(text)
         result['retail_ui']['system_info'] = retail_ui.check_system_info(text)
         haptics = retail_ui.feedback.enabled(meta)

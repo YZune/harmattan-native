@@ -639,6 +639,32 @@ def check_ime_damage(text, *, desktop):
             and bool(waits) == bool(elapsed), 'invalid input damage or wait budget')
 
 
+def check_launch_metrics(text):
+    """Validate generic launch and response metric lines without gating on timing values."""
+    launches = re.findall(
+        r'^WM launch n=(\d+) cold=(\d+) resume=(\d+) switch=(\d+) '
+        r'active_p50=(\d+) flip_p50=(\d+) settle_p50=(\d+)$', text, re.M)
+    require(len(launches) == text.count('WM launch ') == 1, 'missing launch metrics')
+    n, cold, resume, sw, a_p50, f_p50, s_p50 = map(int, launches[0])
+    require(cold + resume + sw == n and 0 <= a_p50 <= f_p50 <= s_p50, 'invalid launch metric order')
+    samples = re.findall(
+        r'^WM launch_ms k=([crw,]+) a=([0-9,]+) f=([0-9,]+) s=([0-9,]+)$', text, re.M)
+    if n == 0:
+        require(not samples, 'unexpected launch samples')
+    else:
+        require(len(samples) == 1, 'missing launch sample list')
+        kl = samples[0][0].split(',')
+        al, fl, sl = ([int(x) for x in group.split(',')] for group in samples[0][1:])
+        require(len(kl) == len(al) == len(fl) == len(sl) == n, 'wrong launch sample count')
+        require(kl.count('c') == cold and kl.count('r') == resume and kl.count('w') == sw,
+                'wrong launch kind counts')
+        require(all(0 <= a <= f <= s for a, f, s in zip(al, fl, sl)), 'invalid launch sample order')
+    responses = re.findall(r'^WM response n=(\d+) p50=(\d+) p95=(\d+) max=(\d+)$', text, re.M)
+    require(len(responses) == text.count('WM response ') == 1, 'missing response metrics')
+    rn, p50, p95, mx = map(int, responses[0])
+    require(0 <= p50 <= p95 <= mx and (rn > 0 or mx == 0), 'invalid response metric order')
+
+
 def check_movie_sink(text):
     """Check the property read back from MPI's own PR1.3 XImage sink."""
     require(re.findall(r'^MPI expose=(.*)$', text, re.M) == ['0'], 'wrong startup movie redraw mode')

@@ -42,6 +42,20 @@ static int activity_event(int gesture, int pressed) {
 #define TRACE_BRIDGE
 #include "replay_trace.h"
 #endif
+#if defined(FAJITA_LINUX_739) && defined(WITH_HARDWARE)
+#include "launch_metrics.h"
+static struct launch_metrics metrics;
+static long msec(void);
+static void bridge_active_window(unsigned long pid) {
+    lm_active_window(&metrics, msec(), pid);
+}
+static void bridge_completed_flip(long started_us, long finished_us) {
+    lm_flip(&metrics, started_us / 1000, finished_us / 1000);
+}
+static void bridge_touch_state(int touching) {
+    lm_touch(&metrics, msec(), touching);
+}
+#endif
 #include "windows.h"
 #include "presentation.h"
 
@@ -1168,6 +1182,7 @@ int main(int argc, char **argv) {
 #endif
 #ifdef FAJITA_LINUX_739
         render_activity(&hint, now, ready && output.running && activity, get_render_attr, set_render_attr);
+        lm_tick(&metrics, now);
 #endif
         if (activity) {
             if (idle_poll && previous_contacts != real_events)
@@ -1354,6 +1369,11 @@ int main(int argc, char **argv) {
            hint.started, hint.stopped, hint.unavailable);
     printf("WM ime_damage=%u waits=%u budget_us=%ld elapsed_us=%ld\n",
            ime.changes, ime.waits, ime.budget_us, ime.elapsed_us);
+    {
+        char metrics_buf[768];
+        if (lm_format(&metrics, metrics_buf, sizeof metrics_buf) > 0)
+            fputs(metrics_buf, stdout);
+    }
 #endif
 #ifdef WITH_RETINA
     printf("WM retina frames=%u runs=%u diff=%u missed=%u\n", qt_frames, qt_runs, qt_diff, qt_misses);

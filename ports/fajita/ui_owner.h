@@ -1,3 +1,5 @@
+#ifndef FAJITA_UI_OWNER_H
+#define FAJITA_UI_OWNER_H
 static unsigned long owner_pid(Window window) {
     Atom key = XInternAtom(d, "_NET_WM_PID", True), type;
     unsigned char *data = NULL;
@@ -11,3 +13,4 @@ static unsigned long owner_pid(Window window) {
         XFree(data);
     return pid;
 }
+#endif
