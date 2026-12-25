@@ -2,7 +2,7 @@
 
 [简体中文](STATUS.zh-CN.md) · [Overview](README.md) · [Development history](CHANGELOG.md) · [Validation levels](ports/fajita/README.md#validation-levels-and-evidence-reuse)
 
-**Developer preview · 24 December 2026 · fajita · Linux 7.3.9.** The [offline RAM suite](#reading-the-evidence) passed L4 with the new 1× bilinear default. These observations cover one paired phone. Keep a working phone for calls and a separate backup of your data.
+**Developer preview · 25 December 2026 · fajita · Linux 7.3.9.** The [generic interaction governor](#interaction-governor-on-25-december) passed 9/9 strictly paired ABBA comparisons and 23/23 first-try L4 checks on frozen `9a95a8e`. Earlier, the [offline RAM suite](#bilinear-default-on-24-december) passed L4 with the 1× bilinear default. These observations cover one paired phone. Keep a working phone for calls and a separate backup of your data.
 
 ## What works and what remains
 
@@ -33,6 +33,20 @@ USB ROM and Power rehearsals cannot start the radio. The [retired trials](ports/
 RAM boots can affect boot metadata. Resident installation overwrites parts of the existing OS. Read the [phone precautions](ports/fajita/README.md#physical-device-precautions) and [recovery requirements](ports/fajita/resident.md#evidence-before-installation) first.
 
 ## Reading the evidence
+
+### Interaction governor on 25 December
+
+- **Host checks.** All 866 unit tests passed (including `launch_metrics.c`, `boost.c` partial-failure rollback and elapsed-time utilization normalization, `test_boost_report.py`, `test_linux739.py` and `test_motion.py`), `check_gles.py --extended` passed, and Xvfb ASan/UBSan stress tests passed including late-set and updated `_NET_WM_PID` cache invalidation.
+- **Strictly paired ABBA A/B (`55d616d` vs `9a95a8e`, 9/9 passed, 0 excluded).** All B runs reported `GOV cgroups ui=9 apps=3` and `WM boost err=0 off=0` (`idle/act/launch` totals `545442/58700/377912 ms`):
+  - Launch active P50: `290.50 → 189 ms` (−34.9%); launch flip P50: `308.00 → 200 ms` (−35.1%); launch settle P50: `689.00 → 541 ms` (−21.5%).
+  - Cold launch flip P50: `371.00 (n=32) → 290 ms (n=31)` (−21.8%); cold settle P50: `760.00 → 646 ms` (−15.0%).
+  - Resume flip P50: `51.50 (n=14) → 54.50 ms (n=14)` (+5.8%); resume settle P50: `363.00 → 362.50 ms` (−0.1%).
+  - Touch response P50 / P95: `110 / 136 → 109 / 130 ms` (−0.9% / −4.4%).
+  - Keyboard paint / settle: `214 / 466 → 192 / 390 ms` (−10.3% / −16.3%).
+  - Intervals `>25 ms`: `33 → 26` (−21.2%: home `16 → 13`, lock `6 → 3`, settings `11 → 10`). Home FPS `59.87 → 59.87`, lock FPS `59.29 → 59.68`, settings FPS `58.42 → 58.59`; settings P95 read-to-flip `17.12 → 17.55 ms`.
+- **Preserved pre-final Motion runs.** Four earlier attempts (`motion-b1`–`b4`) returned safely to A/B and remain preserved outside the paired table: `motion-b1` cut `opening_calc` at `117.21 ms` (9 swaps) and `motion-b2` started `opening_calc` fade matching at index 3 during the synchronous ~99 ms `UI_TEST image=15` PNG capture (both pass `9a95a8e` offline); `motion-b3` missed `switcher_replay.py` by 1 LSB at `r=56.22 px` (0.22 px outside the live Clock hand mask); `motion-b4` hit a stock duplicate `milli=500` frame followed by a 4.07 ms catch-up swap (`b-a=3`). After the bounded, user-approved `motion_replay.py` updates (documented in [mcompositor.md](ports/fajita/mcompositor.md)), `motion-b5` passed end to end.
+- **L4 acceptance (`9a95a8e`).** All 23/23 checks passed on the first attempt (22 named RAM replays including four consecutive Desktop runs with keyboard settle `384–401 ms`, plus the separate USB Power rehearsal): 522 images, 628 readbacks/checks, 29,364 flips, `GOV cgroups` `ui=8/9 apps=3`, `err=0 off=0` on every run, battery temperature `17.0–17.7 °C`, and unchanged A/B state on all 23 returns.
+- **Untested limits.** Physical finger touch feel, panel visibility, speaker acoustics, sustained power draw and thermal equilibrium were not measured here.
 
 ### Bilinear default on 24 December
 

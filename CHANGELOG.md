@@ -4,6 +4,10 @@
 
 **Developer preview.** These are selected source revisions. Use the [test record](STATUS.md#reading-the-evidence) to check which configuration was tested.
 
+## 2026-12-25
+
+- Added a generic Linux 7.3.9 [interaction governor](ports/fajita/desktop.md#generic-interaction-governor-on-linux-739) using cgroup2 `ui`/`fg`/`apps`, `uclamp.min`, PM QoS (`1000 µs`) and Adreno devfreq floors with independent rollback/restore, `_NET_WM_PID` cache invalidation, `cold`/`resume`/`switch` launch attribution and strict `GOV ` replay verification. No per-app rules or kernel/voltage/thermal ceiling changes were made. Strictly paired 9/9 ABBA runs (`55d616d` vs `9a95a8e`) cut launch flip P50 by 35.1%, cold launch flip P50 by 21.8%, keyboard settle by 16.3% and `>25 ms` intervals by 21.2%. Frozen `9a95a8e` passed 23/23 first-try L4 checks (22 named RAM replays including four consecutive Desktop runs, plus the separate USB Power rehearsal).
+
 ## 2026-12-24
 
 - Debug and resident desktops now include the original N9 [Terminal](ports/fajita/services.md#nokia-terminal) by default. The build verifies the external `meego-terminal` package. SSH and developer mode stay disabled.

@@ -289,3 +289,9 @@ Home 绘制时命中 1,007 次缓存。38 次缩略图重建中，37 次采用 G
 前两轮原版横滑时，电池温度分别为 29.8、29.4 °C，优化版为 26.1、25.9 °C。为检查测试顺序的影响，在优化版跑完后又测了一次原版。此时电池温度为 25.8 °C，整机 CPU 为 15.09%，Home 主线程占单核的 71.16%。电量计不能测量芯片温度。额外复测没有并入上面四轮。
 
 这组短测反映了缓存和 GPU 路径合用后的 CPU 占用。两版均接近每秒写入 60 帧。只有优化版第二轮横滑出现一次超过 25 毫秒的间隔。无法据此拆分每项改动的独立贡献或推断屏幕可见帧率提高。
+
+## Linux 7.3.9 通用交互调度器
+
+在 Linux 7.3.9 上，PID 1（[`init.c`](init.c)）与会话启动器（[`session.h`](session.h)、[`boost_group.h`](boost_group.h)）通过 cgroup2 将桌面栈放入 `ui` 组（`Xorg`、`mcompositor`、`meegotouchhome`、`sysuid`、`meego-im-uiserver`、`xbridge`、`gles-worker`、`app-gles-hub`，权重 1000），将 `applauncherd` 放入 `apps` 组（权重 100），并以 `fg` 组（权重 1000）承载当前前台应用。调度器（[`boost.h`](boost.h)、[`boost_sys.h`](boost_sys.h)，接入 [`bridge.c`](bridge.c)）仅依据触摸状态、画面变化、cgroup 归属以及按实际采样间隔归一化的 `apps` 总体 CPU 占用做出决策，不含任何按应用名、窗口类或特定场景的特调规则，也不修改锁定内核、电压、频率上限或温控策略。
+
+在触摸、启动和活跃出帧期间，调度器按阶段提升 `uclamp.min`（交互阶段 `ui=40%`、`fg=40%`；松手后 2 秒内 `ui=40%`、`fg=60%`、`apps=60%`，若 `apps` 利用率 ≥ 20% 最长延续至 4 秒），保持 `/dev/cpu_dma_latency` 为 `1000 µs`，并将 Adreno devfreq 下限提至不低于 `max_freq` 的 60% 的最低频点。各项参数独立记录实际生效状态，部分写入失败时回滚，并在空闲与退出时始终执行恢复。[`windows.h`](windows.h) 不再缓存无效的 `0` 值 `_NET_WM_PID`，并监听 `PropertyNotify` 触发失效刷新（未引入 `_NET_ACTIVE_WINDOW`）。[`launch_metrics.h`](launch_metrics.h) 要求响应帧读取开始于触摸按下之后，每次松手最多归因一次启动，并区分冷启动（`c`）、恢复（`r`）和前台切换（`w`）。[`boost_report.py`](boost_report.py) 在 A/B 对比中严格剔除失败和未配对样本。

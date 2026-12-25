@@ -4,6 +4,10 @@
 
 **开发者预览。** 这里选录重要的源码改动。具体测试配置请查阅[验证记录](STATUS.zh-CN.md#如何理解验证结果)。
 
+## 2026-12-25
+
+- 新增 Linux 7.3.9 通用[交互调度器](ports/fajita/desktop.zh-CN.md#linux-739-通用交互调度器)：基于 cgroup2 `ui`/`fg`/`apps`、`uclamp.min`、PM QoS（`1000 µs`）与 Adreno devfreq 下限实现按需加速，支持独立回滚与空闲/退出恢复、`_NET_WM_PID` 缓存失效刷新、`cold`/`resume`/`switch` 启动归因及严格 `GOV ` 回放校验；无按应用特调，未修改内核、电压或温控上限。9/9 严格配对 ABBA 对比（`55d616d` → `9a95a8e`）显示启动 flip P50 降低 35.1%、冷启动 flip P50 降低 21.8%、键盘稳定耗时降低 16.3%、超过 25 ms 的帧间隔减少 21.2%。冻结版本 `9a95a8e` 一次通过 23/23 轮 L4 验收（含连续 4 轮 Desktop 与独立 USB Power 演练）。
+
 ## 2026-12-24
 
 - 调试版和常驻版桌面默认预装 N9 原版 [Terminal](ports/fajita/services.zh-CN.md#nokia-terminal)。构建时校验外部 `meego-terminal` 软件包。SSH 和开发者模式保持关闭。

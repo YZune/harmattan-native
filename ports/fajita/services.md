@@ -792,3 +792,7 @@ Continue in dependency order using the PR1.3 jobs under `/etc/init`.
 2. **Battery and audio** — Check charger connection changes, low battery and power-saving transitions. Trace the remaining route policy, device-specific tuning and feedback services. Check other sounds and output routes separately.
 3. **Feedback** — Check notification feel, strength settings and silent profiles on the [interactive desktop](#haptic-feedback).
 4. **Session services** — Retain the [local history](#communication-history) checks for contact renames and read state across clients. Keep transport and account activation separate. Check equal-date Gallery ordering and the first keyboard sample across cold starts.
+
+### Foreground cgroup placement
+
+On Linux 7.3.9, PID 1 places the display stack (`Xorg`, `mcompositor`, `meegotouchhome`, `sysuid`, `meego-im-uiserver`, `xbridge`, `gles-worker`, `app-gles-hub`) in cgroup2 `ui` and `applauncherd` in `apps` ([`boost_group.h`](boost_group.h)), recording assignment failures via `GOV assign_failed=` and counts via `GOV cgroups`. When the observer detects a foreground window PID via `XQueryTree` and `_NET_WM_PID` (without `_NET_ACTIVE_WINDOW`), `xbridge` promotes that process from `apps` to `fg` and demotes the previous foreground process back to `apps`, preserving PR1.3 service ownership and process boundaries.

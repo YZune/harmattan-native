@@ -209,3 +209,7 @@ Darwin 上的 RELR 检测改用 arm64 Linux 编译目标。初版 arm64 镜像�
 另一次发送在收到启动确认前失败。后续构建依次确认了 ARM32 原生执行、面板绑定和带 Nokia Swipe 的原版中文桌面。首次收到 40 张桌面画面时，重复的 DSI 和 GPU 诊断信息耗尽了 48 KiB 报告缓冲区。配对返回检查通过，因缺少退出记录，该轮未通过验收。上述驱动修改针对这两种报错，报告容量和验收阈值保持不变。
 
 每次[配对回放](mcompositor.zh-CN.md#配对回放)使用新的镜像和配对配置。按 [L4 标准](README.zh-CN.md#分级验证与证据复用)完整执行 Motion、Desktop、Apps、Power 和相关硬件验收。每轮核实完整 USB 记录和配对返回结果。屏幕实际显示、真人触控和触觉反馈须现场确认。
+
+### 通用交互调度器校验
+
+2026 年 12 月 25 日起，[`linux739.py`](linux739.py) 的 `check_boost()` 要求出现 `GOV cgroups ui>=6 apps>=1`、不得包含 `GOV unavailable=` 或 `GOV assign_failed=`、包含 `WM cpuidle` 汇总、满足 `WM boost err=0 off=0 idle>0`，且回放期间必须有活跃调度计数（`tr>=2`、`act>0` 或 `launch>0`、`qos>0`、`gpu>0`）；若存在 `BOOST app=`，还要求 `pro>0`。调度器诊断行使用 `GOV ` 前缀，避免与原版 `applauncherd` 的 `BOOST ` 派发记录冲突。冻结提交 `9a95a8e` 一次通过 23/23 轮 L4 验收（22 轮命名 RAM 回放含连续 4 轮 Desktop，键盘稳定耗时 384–401 ms，外加独立 USB Power 演练）：共 522 张图像、628 次回读/检查、29,364 次翻页，`GOV cgroups` 为 `ui=8/9 apps=3`，全部 `err=0 off=0`，电池温度 17.0–17.7 °C，23 次返回双槽状态均未变化。真人触控、面板可见性、听感、长期功耗与温升仍待实测。
