@@ -6,7 +6,7 @@
 
 ## 2026-12-25
 
-- 新增 Linux 7.3.9 通用[交互调度器](ports/fajita/desktop.zh-CN.md#linux-739-通用交互调度器)：基于 cgroup2 `ui`/`fg`/`apps`、`uclamp.min`、PM QoS（`1000 µs`）与 Adreno devfreq 下限实现按需加速，支持独立回滚与空闲/退出恢复、`_NET_WM_PID` 缓存失效刷新、`cold`/`resume`/`switch` 启动归因及严格 `GOV ` 回放校验；无按应用特调，未修改内核、电压或温控上限。9/9 严格配对 ABBA 对比（`55d616d` → `9a95a8e`）显示启动 flip P50 降低 35.1%、冷启动 flip P50 降低 21.8%、键盘稳定耗时降低 16.3%、超过 25 ms 的帧间隔减少 21.2%。冻结版本 `9a95a8e` 一次通过 23/23 轮 L4 验收（含连续 4 轮 Desktop 与独立 USB Power 演练）。
+- 新增 Linux 7.3.9 通用[交互调度器](ports/fajita/desktop.zh-CN.md#linux-739-通用交互调度器)：基于 cgroup2 `ui`/`fg`/`apps`、`uclamp.min`、PM QoS（`1000 µs`）与 Adreno devfreq 下限实现按需加速，支持独立回滚与空闲/退出恢复、CPU 采样失败重置基线、覆盖 XID 复用的 `_NET_WM_PID` 缓存失效、仅静止点击触发的 `cold`/`resume`/`switch` 启动归因、绑定 `trace.bin` 的 `opening_calc` 淡入重叠例外、最近秩 P50 及严格 `boost_report.py`/`GOV ` 回放校验；无按应用特调，未修改内核、电压或温控上限。`3f422ef` 同口径 ABBA 对比（9/9 用例两侧启动计数完全一致，`appgl`/`services` 为 `n=0`，C/Python P50 精确一致）显示冷启动 flip P50 降低 33.5%（`364 → 242 ms`）、冷启动 settle P50 降低 19.4%（`759 → 612 ms`）、键盘稳定耗时降低 19.3%（`488 → 394 ms`）。早期 `9a95a8e` 在光照下通过 23/23 轮严格 L4；`3f422ef` 完成全部 23 轮 L4（`06-navigation_comms` 严格全通过，其余 22 轮仅因 0 lux 触发 `EXIT sensor-check=7`，只读离线复核除传感器外全部检查通过）。
 
 ## 2026-12-24
 
