@@ -5,7 +5,7 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
-#include "../boost.h"
+#include "../boost_sys.h"
 #include "../boost_group.h"
 
 struct fake_hw {
@@ -25,7 +25,7 @@ struct fake_hw {
     int fail_usage;
 };
 
-static int fake_uclamp(void *ctx, struct boost_uclamp vals) {
+static int32_t fake_uclamp(void *ctx, struct boost_uclamp vals) {
     struct fake_hw *hw = ctx;
     ++hw->uclamp_calls;
     int is_idle = !strcmp(vals.ui, "0") && !strcmp(vals.fg, "0") && !strcmp(vals.apps, "0");
@@ -35,7 +35,7 @@ static int fake_uclamp(void *ctx, struct boost_uclamp vals) {
     return 0;
 }
 
-static int fake_qos(void *ctx, int enable, int32_t latency_us) {
+static int32_t fake_qos(void *ctx, int32_t enable, int32_t latency_us) {
     struct fake_hw *hw = ctx;
     ++hw->qos_calls;
     if (enable && hw->fail_qos)
@@ -45,7 +45,7 @@ static int fake_qos(void *ctx, int enable, int32_t latency_us) {
     return 0;
 }
 
-static int fake_gpu(void *ctx, int enable) {
+static int32_t fake_gpu(void *ctx, int32_t enable) {
     struct fake_hw *hw = ctx;
     ++hw->gpu_calls;
     if (enable && hw->fail_gpu_enable)
@@ -58,7 +58,7 @@ static int fake_gpu(void *ctx, int enable) {
     return 0;
 }
 
-static int fake_usage(void *ctx, uint64_t *out) {
+static int32_t fake_usage(void *ctx, uint64_t *out) {
     struct fake_hw *hw = ctx;
     ++hw->usage_reads;
     if (hw->fail_usage)
@@ -153,7 +153,7 @@ int main(void) {
 
     /* Busy poll at 2500 ms with >=20% CPU over 100 ms (30 ms) keeps LAUNCH alive */
     hw.usage_us = 130000;
-    long dl = boost_step(&s, 2500, &in, &ops);
+    int64_t dl = boost_step(&s, 2500, &in, &ops);
     assert(s.level == BOOST_LAUNCH && dl == 2600);
 
     /* Elapsed-time normalization: 25 ms over 500 ms (5%) must NOT stay busy */
@@ -257,7 +257,7 @@ int main(void) {
     snprintf(p, sizeof p, "%s/apps/cgroup.procs", root); write_file(p, "");
     char proc_dir[256];
     snprintf(proc_dir, sizeof proc_dir, "%s/proc", root);
-    unsigned pro = 0, dem = 0, err = 0;
+    uint32_t pro = 0, dem = 0, err = 0;
     boost_apply_focus(root, proc_dir, 200, &pro, &dem, &err);
     assert(pro == 1 && dem == 1 && err == 0);
     snprintf(p, sizeof p, "%s/fg/cgroup.procs", root);

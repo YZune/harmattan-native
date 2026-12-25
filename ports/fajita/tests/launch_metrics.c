@@ -173,6 +173,16 @@ int main(void) {
     lm_tick(&m, 1500);
     assert(m.launch_stored == 0);
 
+    /* Nearest-rank percentile C/Rust ABI parity on an even-count sample set. */
+    const int64_t twenty[20] = {
+        200, 190, 180, 170, 160, 150, 140, 130, 120, 110,
+        100, 90, 80, 70, 60, 50, 40, 30, 20, 10,
+    };
+    assert(lm_percentile(twenty, 20, 50) == 100);
+    assert(lm_percentile(twenty, 20, 95) == 190);
+    assert(lm_percentile(twenty, 20, 100) == 200);
+    assert(lm_percentile(NULL, 0, 50) == 0);
+
     puts("launch_metrics ok");
     return 0;
 }

@@ -241,3 +241,17 @@ Python 3.14 下的 580 项移植测试全部通过。三种 C 配置合计 37 �
 Rust 与 `9ef47a5` 的 C 实现对照，1,107,016 次截止时间及小数相位计算、112 组 GPU 完成判定和 100,000 条模拟计时结果一致。使用历史采集的 1,299 页和本批新采集的 1,293 页逐阶段回放，两种实现得出的计时统计完全一致。
 
 四项 Linux 7.3.9 配对 RAM 真机检查及独立离线复核全部通过。Motion 的 Home 横移 181 页全部匹配，帧率为 58.68 fps。Raster 和 Retina 的设置列表滚动分别为 58.25 和 57.56 fps。Retina 的 181 个变化页均保持 2×，两种分辨率的滚动对照区均与上批一致。Desktop 仅运行一次，核验了 40 幅图像、45 次回读和 1,959 次翻页。每次均恢复原始帧缓冲，A/B 状态未变。本次专项不涵盖完整 L4 或人工验收。
+
+## 2026 年 12 月 25 日交互调度器迁入 Rust
+
+通用[交互调度器](desktop.zh-CN.md#linux-739-通用交互调度器)（`scanout/governor/boost.rs`）与启动/触摸响应统计（`scanout/governor/metrics.rs`）已以 `#![forbid(unsafe_code)]` 的 `no_std` 模块形式迁入 `libfajita_scanout.a`，由 `scanout/governor/mod.rs` 提供定宽 C ABI 胶水，并在 [`boost.h`](boost.h) 与 [`launch_metrics.h`](launch_metrics.h) 中以 `_Static_assert` 锁定布局。[`boost_sys.h`](boost_sys.h) 仅保留 Linux sysfs/cgroup2/devfreq/PM QoS 系统调用，PID 1 早期分组（`init.c`、`session.h`、`boost_group.h`）与 Xlib 窗口观察（`windows.h`、`bridge.c`）保留薄 C 胶水。
+
+`check_gles.py --extended` 用时 9.32 秒通过，涵盖 17 项 `scanout` Rust 单元测试（含新增 6 项调度器/指标测试）及 C/Rust `Governor ABI` 测试（[`tests/boost.c`](tests/boost.c)、[`tests/launch_metrics.c`](tests/launch_metrics.c)）。完整主机测试通过 869 项（5 项跳过）。在配对 6T 上完成三个全新的离线 7.3.9 RAM 定向回放（`desktop`、`motion`、`apps`），双槽均未变，全部报告 `GOV cgroups ui=9 apps=3`、`WM boost err=0 off=0`、`END status=0 ... errors=0`，且全部 9 个中位数的 Rust 端与 Python 最近秩 P50 精确一致：
+
+| 回放 | 启动计数（`c/r/w`） | `active`/`flip`/`settle` P50（ms） | `pro`/`dem`/`qos`/`gpu` | Home / Lock fps（`>25 ms`） |
+| --- | --- | --- | --- | --- |
+| Desktop | 10（`5/5/0`） | 65 / 69 / 492 | 10 / 10 / 36 / 36 | 58.82（`5`）/ 60.16（`0`）；键盘 `198/397 ms` |
+| Motion | 5（`3/2/0`） | 293 / 300 / 616 | 5 / 5 / 33 / 33 | 58.86（`4`）/ 60.16（`0`）；`opening_calc` `dx=273`、`6` 位置、`109.04 ms` |
+| Apps | 11（`7/4/0`） | 125 / 152 / 435 | 12 / 13 / 37 / 37 | 60.16（`0`）/ 59.04（`1`） |
+
+三轮均仅因 0 lux 照度触发 `EXIT sensor-check=7`，只读离线复核除传感器外全部检查通过。Rust 重构版在 >0 lux 条件下的严格 L4 与人工体验验证仍待完成。
