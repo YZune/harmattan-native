@@ -45,13 +45,9 @@ static int activity_event(int gesture, int pressed) {
 #if defined(FAJITA_LINUX_739) && defined(WITH_HARDWARE)
 #include "launch_metrics.h"
 #include "boost_sys.h"
-#define FAJITA_ACTIVE_CGROUP 1
 static struct launch_metrics metrics;
 static struct boost_sys governor;
 static long msec(void);
-static int bridge_cgroup_kind(unsigned long pid) {
-    return boost_sys_cgroup_kind(&governor, pid);
-}
 static void bridge_active_window(unsigned long pid) {
     long now = msec();
     int change = lm_active_window(&metrics, now, pid);
@@ -70,8 +66,11 @@ static void bridge_completed_flip(long started_us, long finished_us) {
     governor.has_frame = 1;
     governor.last_frame_ms = done_ms;
 }
-static void bridge_touch_state(int touching) {
-    lm_touch(&metrics, msec(), touching);
+static void bridge_touch_state(int touching, int has_pos, int x, int y) {
+    lm_touch_pos(&metrics, msec(), touching, has_pos, x, y);
+}
+static void bridge_touch_cancel(void) {
+    lm_touch_cancel(&metrics);
 }
 #endif
 #include "windows.h"

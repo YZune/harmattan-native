@@ -22,6 +22,7 @@ struct fake_hw {
     int last_gpu_on;
     uint64_t usage_us;
     int usage_reads;
+    int fail_usage;
 };
 
 static int fake_uclamp(void *ctx, struct boost_uclamp vals) {
@@ -60,6 +61,8 @@ static int fake_gpu(void *ctx, int enable) {
 static int fake_usage(void *ctx, uint64_t *out) {
     struct fake_hw *hw = ctx;
     ++hw->usage_reads;
+    if (hw->fail_usage)
+        return 0;
     *out = hw->usage_us;
     return 1;
 }
@@ -208,6 +211,26 @@ int main(void) {
     assert(s.level == BOOST_INTERACT && dl == 6000);
     assert(boost_step(&s, 6000, &in, &ops) == 0);
     assert(s.level == BOOST_IDLE);
+
+    /* Read failure during busy sampling must reset baseline so steady 12% CPU
+     * cannot look like >=20% on the following successful read. */
+    s = (struct boost_state){0};
+    hw = (struct fake_hw){.usage_us = 0};
+    in = (struct boost_inputs){.has_release = 1, .last_release_ms = 0};
+    boost_step(&s, 100, &in, &ops);
+    assert(!s.apps_busy && s.busy_primed && s.errors == 0);
+    hw.fail_usage = 1;
+    hw.usage_us = 12000;
+    boost_step(&s, 200, &in, &ops);
+    assert(!s.apps_busy && !s.busy_primed && s.errors == 1);
+    hw.fail_usage = 0;
+    hw.usage_us = 36000;
+    boost_step(&s, 300, &in, &ops);
+    assert(!s.apps_busy && s.busy_primed && s.errors == 1);
+    hw.usage_us = 48000;
+    boost_step(&s, 400, &in, &ops);
+    assert(!s.apps_busy && s.errors == 1);
+    assert(boost_step(&s, 2000, &in, &ops) == 0 && s.level == BOOST_IDLE);
 
     /* Failure to enable GPU disables ONLY GPU */
     s = (struct boost_state){0};

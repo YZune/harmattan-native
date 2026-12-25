@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 import sys
 import tempfile
@@ -10,21 +11,40 @@ if str(SRC) not in sys.path:
 import boost_report
 
 
+PASS_BOOT = 'Verified A/B return 90 seconds\nOffline hardware counters verified.\n'
+
+
 class BoostReportTests(unittest.TestCase):
-    def _write_run(self, root, name, body, boot_log=None):
-        status = root / name / 'status'
+    def _write_run(self, root, name, body, *, manifest=None, boot_log=PASS_BOOT, cap_log=None):
+        run = root / name
+        status = run / 'status'
         status.mkdir(parents=True)
         (status / 'report.txt').write_text(body)
+        if manifest is not False:
+            if manifest is None:
+                case = name.split('-')[0]
+                manifest = {}
+                if case == 'desktop':
+                    manifest['desktop_check'] = True
+                elif case == 'motion':
+                    manifest['motion_check'] = True
+                elif case == 'apps':
+                    manifest['apps_check'] = True
+                else:
+                    manifest['probe'] = case
+            (run / 'manifest.json').write_text(json.dumps(manifest))
         if boot_log is not None:
             (root / (name + '.boot.log')).write_text(boot_log)
-        return root / name
+        if cap_log is not None:
+            (root / (name + '.capverify.log')).write_text(cap_log)
+        return run
 
     def test_parse_paired_and_exclude_failed(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             a1 = self._write_run(
                 root, 'desktop-a1',
-                'WM launch n=2 cold=1 resume=1 switch=0 active_p50=150 flip_p50=400 settle_p50=900\n'
+                'WM launch n=2 cold=1 resume=1 switch=0 active_p50=140 flip_p50=380 settle_p50=850\n'
                 'WM launch_ms k=c,r a=140,160 f=380,420 s=850,950\n'
                 'WM response n=3 p50=25 p95=45 max=50\n'
                 'WM key_map window=1000002 ms=10000\n'
@@ -34,12 +54,14 @@ class BoostReportTests(unittest.TestCase):
             )
             b1 = self._write_run(
                 root, 'desktop-b1',
-                'WM launch n=2 cold=1 resume=1 switch=0 active_p50=120 flip_p50=300 settle_p50=700\n'
+                'WM launch n=2 cold=1 resume=1 switch=0 active_p50=110 flip_p50=280 settle_p50=650\n'
                 'WM launch_ms k=c,r a=110,130 f=280,320 s=650,750\n'
                 'WM response n=3 p50=18 p95=32 max=40\n'
                 'WM key_map window=1000002 ms=10000\n'
                 'WM key_paint ms=10180 keys=1\n'
                 'WM key_settled ms=10500 keys=1\n'
+                'WM cpuidle cpu0=WFI:1 cpu4=WFI:1\n'
+                'GOV cgroups ui=8 apps=1\n'
                 'WM boost idle=5000 act=3000 launch=2000 tr=6 pro=2 dem=2 qos=1 gpu=1 err=0 off=0\n'
                 'END status=0 updates=10\nVIEWER_EXIT=finished\n',
             )
@@ -48,7 +70,7 @@ class BoostReportTests(unittest.TestCase):
                 'WM launch n=1 cold=1 resume=0 switch=0 active_p50=100 flip_p50=900 settle_p50=999\n'
                 'WM launch_ms k=c a=100 f=900 s=999\n'
                 'END status=0 updates=10\nVIEWER_EXIT=finished\n',
-                boot_log='Stopped without retry. UI replay failed (foreground)\n',
+                boot_log='Verified A/B return 90 seconds\nStopped without retry. UI replay failed (foreground)\n',
             )
             b_ok = self._write_run(
                 root, 'apps-b1',
@@ -67,7 +89,7 @@ class BoostReportTests(unittest.TestCase):
             )
             self.assertIn('A (n=1)', table)
             self.assertIn('B (n=1)', table)
-            self.assertIn('-100.00 (-25.0%)', table)
+            self.assertIn('-100 (-26.3%)', table)
             self.assertIn('cold flip_p50 (ms)', table)
             self.assertIn('resume flip_p50 (ms)', table)
             self.assertIn('Excluded:', table)
@@ -80,6 +102,48 @@ class BoostReportTests(unittest.TestCase):
                     [boost_report.summarize_capture(a1), boost_report.summarize_capture(a1)],
                     [boost_report.summarize_capture(b1)],
                 )
+
+    def test_status_subdir_resolution_and_missing_verification(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            desk_a = self._write_run(
+                root, 'desktop-a1',
+                'END status=0 updates=10\nVIEWER_EXIT=finished\n',
+            )
+            motion_bad = self._write_run(
+                root, 'motion-b1',
+                'END status=0 updates=10\nVIEWER_EXIT=finished\n',
+                boot_log='Verified A/B return 90 seconds\nStopped without retry. incomplete Swipe trajectory\n',
+            )
+            # Passing status/ subdirectories must normalize to the build directory,
+            # detect motion-b1's failure log, and NEVER pair desktop with motion.
+            sa = boost_report.summarize_capture(desk_a / 'status')
+            sb = boost_report.summarize_capture(motion_bad / 'status')
+            self.assertEqual(sa['case'], 'desktop')
+            self.assertTrue(sa['valid'])
+            self.assertEqual(sb['case'], 'motion')
+            self.assertFalse(sb['valid'])
+            self.assertIn('incomplete Swipe trajectory', sb['invalid_reasons'])
+            table = boost_report.format_ab([sa], [sb])
+            self.assertIn('A (n=0)', table)
+            self.assertIn('B (n=0)', table)
+
+            # Capture without .boot.log / .capverify.log is rejected.
+            unverified = self._write_run(
+                root, 'raster-a1',
+                'END status=0 updates=10\nVIEWER_EXIT=finished\n',
+                boot_log=None,
+            )
+            info = boost_report.summarize_capture(unverified)
+            self.assertFalse(info['valid'])
+            self.assertIn('missing acceptance verification log', info['invalid_reasons'])
+
+    def test_p50_matches_nearest_rank(self):
+        vals = list(range(1, 21))
+        self.assertEqual(boost_report._p50(vals), 10)  # sorted[(20*50-1)//100] == sorted[9]
+        self.assertEqual(boost_report._p50([70, 90]), 70)
+        self.assertEqual(boost_report._p50([70, 80, 90]), 80)
+        self.assertIsNone(boost_report._p50([]))
 
 
 if __name__ == '__main__':

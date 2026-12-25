@@ -170,22 +170,13 @@ static void boost_sys_init(struct boost_sys *b) {
     if (!b->cgroup_ok) {
         b->state.off |= BOOST_OFF_CGROUP;
         b->state.off |= BOOST_OFF_UCLAMP;
+        b->ops.read_apps_usage_us = NULL;
     }
     boost_sys_find_gpu(b);
     char c0[64], c4[64];
     boost_sys_format_idle("cpu0", c0, sizeof c0);
     boost_sys_format_idle("cpu4", c4, sizeof c4);
     printf("WM cpuidle cpu0=%s cpu4=%s\n", c0[0] ? c0 : "-", c4[0] ? c4 : "-");
-}
-
-static int boost_sys_cgroup_kind(const struct boost_sys *b, unsigned long pid) {
-    if (!b->cgroup_ok || !pid)
-        return 0;
-    char path[64], buf[256];
-    snprintf(path, sizeof path, "/proc/%lu/cgroup", pid);
-    if (boost_read_text_file(path, buf, sizeof buf) < 0)
-        return 0;
-    return boost_parse_cgroup_kind(buf);
 }
 
 static void boost_sys_service_focus(struct boost_sys *b) {

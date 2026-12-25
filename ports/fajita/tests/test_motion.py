@@ -428,24 +428,37 @@ class Motion(unittest.TestCase):
             'WM fade_page=116 us=2284000 tag=116 sum=31968 ok=1',
             'WM fade_page=116 us=2284000 tag=116 sum=31968 ok=1\n'
             'WM fade_page=117 us=2300000 tag=117 sum=31968 ok=1')
-        motion.fade_trace(drop_pages(fast_calc, 'WM fade_page=1', 2), handoffs, frames)
-        motion.fade_trace(drop_pages(fast_calc, 'WM fade_page=1', 3), handoffs, frames)
+        # Fast opening_calc (<120 ms) allows matches[0] <= 4 ONLY when trace.bin
+        # confirms image=15 finished overlapping fade start within +/-25 ms of swaps[matches[0]].
+        # In fast_calc fixture: swaps[0] is at 2000000 us, swaps[3] at 2046875, swaps[4] at 2062500.
+        motion.fade_trace(drop_pages(fast_calc, 'WM fade_page=1', 2), handoffs, frames,
+                          capture_done_us=2045000)
+        motion.fade_trace(drop_pages(fast_calc, 'WM fade_page=1', 3), handoffs, frames,
+                          capture_done_us=2055000)
         with self.assertRaisesRegex(ValueError, 'insufficient intermediate'):
-            motion.fade_trace(drop_pages(fast_calc, 'WM fade_page=1', 4), handoffs, frames)
+            motion.fade_trace(drop_pages(fast_calc, 'WM fade_page=1', 4), handoffs, frames,
+                              capture_done_us=2070000)
+        # Missing, non-overlapping, or stale capture_done_us MUST reject matches[0] == 3.
+        for bad_us in (None, 1995000, 2010000):
+            with self.subTest(bad_us=bad_us), self.assertRaisesRegex(ValueError, 'insufficient intermediate'):
+                motion.fade_trace(drop_pages(fast_calc, 'WM fade_page=1', 2), handoffs, frames,
+                                  capture_done_us=bad_us)
         slow_calc = log.replace('us=1700000 milli=480000', 'us=1850000 milli=480000')
         slow_calc = slow_calc.replace(
             'WM fade_page=116 us=2284000 tag=116 sum=31968 ok=1',
             'WM fade_page=116 us=2284000 tag=116 sum=31968 ok=1\n'
             'WM fade_page=117 us=2300000 tag=117 sum=31968 ok=1')
         with self.assertRaisesRegex(ValueError, 'insufficient intermediate'):
-            motion.fade_trace(drop_pages(slow_calc, 'WM fade_page=1', 2), handoffs, frames)
+            motion.fade_trace(drop_pages(slow_calc, 'WM fade_page=1', 2), handoffs, frames,
+                              capture_done_us=2045000)
         fast_clock = log.replace('us=3700000 milli=480000', 'us=3902000 milli=480000')
         fast_clock = fast_clock.replace(
             'WM fade_page=216 us=4284000 tag=216 sum=907092 ok=1',
             'WM fade_page=216 us=4284000 tag=216 sum=907092 ok=1\n'
             'WM fade_page=217 us=4300000 tag=217 sum=907092 ok=1')
         with self.assertRaisesRegex(ValueError, 'insufficient intermediate'):
-            motion.fade_trace(drop_pages(fast_clock, 'WM fade_page=2', 2), handoffs, frames)
+            motion.fade_trace(drop_pages(fast_clock, 'WM fade_page=2', 2), handoffs, frames,
+                              capture_done_us=4045000)
         with self.assertRaises(ValueError):
             motion.fade_trace(log, handoffs, dict(frames, zero=bytes([255])*SIZE))
 

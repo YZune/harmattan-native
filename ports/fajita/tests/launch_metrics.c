@@ -118,6 +118,61 @@ int main(void) {
         commas += (*p == ',');
     assert(commas == LM_MAX_LAUNCHES - 1);
 
+    /* Stationary tap with small jitter (<= LM_TAP_SLOP_PX) still arms launch. */
+    m = (struct launch_metrics){0};
+    lm_touch_pos(&m, 1000, 1, 1, 200, 400);
+    lm_touch_pos(&m, 1020, 1, 1, 230, 440);
+    lm_touch_pos(&m, 1050, 0, 0, 0, 0);
+    assert(lm_active_window(&m, 1100, 500) == 1);
+    lm_flip(&m, 1105, 1130);
+    lm_tick(&m, 1500);
+    assert(m.launch_stored == 1 && m.launches[0].kind == 'c');
+
+    /* Drag/pan (> LM_TAP_SLOP_PX) must NOT attribute a later PID 1 app spawn. */
+    m = (struct launch_metrics){0};
+    lm_touch_pos(&m, 1000, 1, 1, 200, 400);
+    lm_touch_pos(&m, 1020, 1, 1, 200, 520);
+    lm_touch_pos(&m, 1050, 0, 0, 0, 0);
+    assert(m.has_release && m.release_consumed);
+    assert(lm_active_window(&m, 1100, 501) == 1);
+    lm_flip(&m, 1105, 1130);
+    lm_tick(&m, 1500);
+    assert(m.launch_stored == 0);
+
+    /* Swiping an app away to Home (both during touch and after lift) must NOT
+     * attribute a subsequent PID 1 app launch to that gesture. */
+    m = (struct launch_metrics){0};
+    lm_active_window(&m, 1000, 600);
+    lm_touch_pos(&m, 1200, 1, 1, 10, 500);
+    assert(lm_active_window(&m, 1250, 0) == -1);
+    lm_touch_pos(&m, 1280, 0, 0, 0, 0);
+    assert(m.release_consumed);
+    assert(lm_active_window(&m, 1500, 601) == 1);
+    lm_flip(&m, 1505, 1530);
+    lm_tick(&m, 2000);
+    assert(m.launch_stored == 0);
+
+    m = (struct launch_metrics){0};
+    lm_active_window(&m, 1000, 600);
+    lm_touch_pos(&m, 1200, 1, 1, 10, 500);
+    lm_touch_pos(&m, 1220, 0, 0, 0, 0);
+    assert(lm_active_window(&m, 1250, 0) == -1);
+    assert(m.release_consumed);
+    assert(lm_active_window(&m, 1500, 602) == 1);
+    lm_flip(&m, 1505, 1530);
+    lm_tick(&m, 2000);
+    assert(m.launch_stored == 0);
+
+    /* Cancelled touch never arms launch attribution. */
+    m = (struct launch_metrics){0};
+    lm_touch_pos(&m, 1000, 1, 1, 200, 400);
+    lm_touch_cancel(&m);
+    assert(m.release_consumed && !m.touching && !m.resp_pending);
+    assert(lm_active_window(&m, 1100, 603) == 1);
+    lm_flip(&m, 1105, 1130);
+    lm_tick(&m, 1500);
+    assert(m.launch_stored == 0);
+
     puts("launch_metrics ok");
     return 0;
 }

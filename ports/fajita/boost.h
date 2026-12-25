@@ -207,8 +207,12 @@ static inline void boost_sample_busy(struct boost_state *s, long now_ms,
         return;
     uint64_t usage = 0;
     if (!ops->read_apps_usage_us(ops->ctx, &usage)) {
+        /* Drop the previous baseline so the next successful read cannot
+         * attribute multiple intervals of CPU time to a single elapsed_ms. */
+        s->busy_primed = 0;
         s->apps_busy = 0;
         s->last_busy_ms = now_ms;
+        ++s->errors;
         return;
     }
     if (!s->busy_primed || elapsed_ms <= 0) {

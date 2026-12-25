@@ -198,7 +198,6 @@ enum { PID_CACHE_CAP = 32 };
 struct pid_cache_entry {
     Window window;
     unsigned long pid;
-    int kind; /* 0=unknown, 1=ui, 2=app */
     int seen;
 };
 static struct pid_cache_entry pid_cache[PID_CACHE_CAP];
@@ -213,11 +212,40 @@ static void pid_cache_drop(Window window) {
             pid_cache[j] = (struct pid_cache_entry){0};
 }
 
+static void pid_watch_drop(Window window) {
+    for (int j = 0; j < PID_CACHE_CAP; ++j) {
+        if (pid_watched[j] == window) {
+            pid_watched[j] = None;
+            pid_watched_seen[j] = 0;
+        }
+    }
+}
+
 static Bool invalidate_pid(Display *display, XEvent *e, XPointer arg) {
     (void)display;
     (void)arg;
-    if (pid_atom && e->type == PropertyNotify && e->xproperty.atom == pid_atom)
-        pid_cache_drop(e->xproperty.window);
+    switch (e->type) {
+    case PropertyNotify:
+        if (pid_atom && e->xproperty.atom == pid_atom)
+            pid_cache_drop(e->xproperty.window);
+        break;
+    case DestroyNotify:
+        pid_cache_drop(e->xdestroywindow.window);
+        pid_watch_drop(e->xdestroywindow.window);
+        break;
+    case CreateNotify:
+        pid_cache_drop(e->xcreatewindow.window);
+        pid_watch_drop(e->xcreatewindow.window);
+        break;
+    case UnmapNotify:
+        pid_cache_drop(e->xunmap.window);
+        break;
+    case MapNotify:
+        pid_cache_drop(e->xmap.window);
+        break;
+    default:
+        break;
+    }
     return False; /* Keep event ordering intact for the notices drain. */
 }
 
@@ -238,32 +266,24 @@ static void watch_pid_property(Window window) {
     }
 }
 
-static unsigned long cached_owner_pid(Window window, int *kind_out) {
+static unsigned long cached_owner_pid(Window window) {
     watch_pid_property(window);
     int free_slot = -1;
     for (int j = 0; j < PID_CACHE_CAP; ++j) {
         if (pid_cache[j].window == window) {
             pid_cache[j].seen = 1;
-            if (kind_out)
-                *kind_out = pid_cache[j].kind;
             return pid_cache[j].pid;
         }
         if (free_slot < 0 && !pid_cache[j].window)
             free_slot = j;
     }
     unsigned long pid = owner_pid(window);
-    int kind = 0;
-#ifdef FAJITA_ACTIVE_CGROUP
-    kind = pid ? bridge_cgroup_kind(pid) : 0;
-#endif
     /* Never cache invalid/missing PIDs so late _NET_WM_PID updates are seen. */
     if (pid && free_slot >= 0) {
         pid_cache[free_slot] = (struct pid_cache_entry){
-            .window = window, .pid = pid, .kind = kind, .seen = 1,
+            .window = window, .pid = pid, .seen = 1,
         };
     }
-    if (kind_out)
-        *kind_out = kind;
     return pid;
 }
 #endif
@@ -393,26 +413,13 @@ static void inspect(void) {
                 if (lock_at == (int)i)
                     is_overlay = 1;
 #endif
-                int kind = 0;
-                unsigned long wpid = 0;
-#ifdef FAJITA_ACTIVE_CGROUP
-                wpid = cached_owner_pid(child[i], &kind);
-                if (kind == 2 && wpid) {
-                    scan_app_win = child[i];
-                    scan_app_pid = wpid;
-                } else if (!kind && !is_overlay && a.depth != 32 && wpid) {
-                    scan_app_win = child[i];
-                    scan_app_pid = wpid;
-                }
-#else
                 if (!is_overlay && a.depth != 32) {
-                    wpid = cached_owner_pid(child[i], &kind);
+                    unsigned long wpid = cached_owner_pid(child[i]);
                     if (wpid) {
                         scan_app_win = child[i];
                         scan_app_pid = wpid;
                     }
                 }
-#endif
             }
         }
 #endif
@@ -560,7 +567,11 @@ static void input_report(struct contacts *input, struct touch *t, int enabled) {
     handle(sync_contacts(input, t, enabled, PASSTHROUGH), t, input);
 #endif
 #if defined(FAJITA_LINUX_739) && defined(WITH_HARDWARE) && defined(FAJITA_LAUNCH_METRICS_H)
-    bridge_touch_state(t->state != IDLE || input->primary >= 0 || input->live > 0);
+    int has_pos = input->primary >= 0 && input->primary < input->count;
+    int px = has_pos ? input->slot[input->primary].x : 0;
+    int py = has_pos ? input->slot[input->primary].y : 0;
+    bridge_touch_state(t->state != IDLE || input->primary >= 0 || input->live > 0,
+                       has_pos, px, py);
 #endif
 }
 
@@ -571,6 +582,6 @@ static void cancel_input(struct touch *t) {
     handle(cancel_touch(t), t, NULL);
 #endif
 #if defined(FAJITA_LINUX_739) && defined(WITH_HARDWARE) && defined(FAJITA_LAUNCH_METRICS_H)
-    bridge_touch_state(0);
+    bridge_touch_cancel();
 #endif
 }

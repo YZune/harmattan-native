@@ -15,6 +15,7 @@ enum {
     LM_SEEN_PIDS = 64,
     LM_RESPONSE_CAP_MS = 1000,
     LM_MAX_RESPONSES = 128,
+    LM_TAP_SLOP_PX = 80,
 };
 
 struct lm_launch {
@@ -26,6 +27,11 @@ struct lm_launch {
 
 struct launch_metrics {
     int touching;
+    int touch_has_start;
+    int touch_start_x;
+    int touch_start_y;
+    int touch_moved;
+    int touch_dismissed;
     int has_release;
     int release_consumed;
     long last_release_ms;
@@ -131,17 +137,56 @@ static inline void lm_finish_launch(struct launch_metrics *m) {
     m->launch_last_flip_ms = -1;
 }
 
-static inline void lm_touch(struct launch_metrics *m, long now_ms, int touching) {
+static inline void lm_touch_pos(struct launch_metrics *m, long now_ms, int touching,
+                                int has_pos, int x, int y) {
     int down = touching != 0;
     if (down && !m->touching) {
         m->resp_pending = 1;
         m->resp_down_ms = now_ms;
+        m->touch_has_start = has_pos;
+        m->touch_start_x = x;
+        m->touch_start_y = y;
+        m->touch_moved = 0;
+        m->touch_dismissed = 0;
+    } else if (down && m->touching && has_pos) {
+        if (!m->touch_has_start) {
+            m->touch_has_start = 1;
+            m->touch_start_x = x;
+            m->touch_start_y = y;
+        } else {
+            int dx = x - m->touch_start_x;
+            int dy = y - m->touch_start_y;
+            if (dx < 0)
+                dx = -dx;
+            if (dy < 0)
+                dy = -dy;
+            if (dx > LM_TAP_SLOP_PX || dy > LM_TAP_SLOP_PX)
+                m->touch_moved = 1;
+        }
     } else if (!down && m->touching) {
         m->has_release = 1;
-        m->release_consumed = 0;
         m->last_release_ms = now_ms;
+        /* Only a stationary non-dismiss tap may arm launch attribution.
+         * Boost still sees every release. */
+        m->release_consumed = (m->touch_moved || m->touch_dismissed) ? 1 : 0;
+        m->touch_has_start = 0;
+        m->touch_moved = 0;
+        m->touch_dismissed = 0;
     }
     m->touching = down;
+}
+
+static inline void lm_touch(struct launch_metrics *m, long now_ms, int touching) {
+    lm_touch_pos(m, now_ms, touching, 0, 0, 0);
+}
+
+static inline void lm_touch_cancel(struct launch_metrics *m) {
+    m->touching = 0;
+    m->resp_pending = 0;
+    m->release_consumed = 1;
+    m->touch_has_start = 0;
+    m->touch_moved = 0;
+    m->touch_dismissed = 0;
 }
 
 /* Returns 1 when a new non-zero app PID became active (promote),
@@ -153,7 +198,13 @@ static inline int lm_active_window(struct launch_metrics *m, long now_ms, unsign
     m->active_pid = pid;
     if (!pid) {
         lm_finish_launch(m);
-        return prev ? -1 : 0;
+        if (prev) {
+            m->release_consumed = 1;
+            if (m->touching)
+                m->touch_dismissed = 1;
+            return -1;
+        }
+        return 0;
     }
     lm_finish_launch(m);
     int seen = lm_seen_pid(m, pid);

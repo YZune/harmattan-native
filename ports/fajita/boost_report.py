@@ -3,7 +3,6 @@ import argparse
 import json
 from pathlib import Path
 import re
-import statistics
 import sys
 
 import replay_trace
@@ -23,8 +22,9 @@ KEY_PAINT_RE = re.compile(r'^WM key_paint ms=(\d+) ', re.M)
 KEY_SETTLE_RE = re.compile(r'^WM key_settled ms=(\d+) ', re.M)
 
 
-def _median(values):
-    return statistics.median(values) if values else None
+def _p50(values):
+    """Nearest-rank 50th percentile matching launch_metrics.h and replay_trace.p95."""
+    return sorted(values)[(len(values) * 50 - 1) // 100] if values else None
 
 
 def _parse_int_list(raw):
@@ -62,11 +62,14 @@ def parse_report(text):
     return data
 
 
-def _capture_dir(path):
-    status = path / 'status'
-    if (status / 'report.txt').is_file():
-        return status
-    return path
+def _resolve_capture(path):
+    """Normalize either a build directory or its status/ capture subdirectory."""
+    p = Path(path).resolve()
+    if (p / 'status' / 'report.txt').is_file():
+        return p, p / 'status'
+    if (p / 'report.txt').is_file() and (p.parent / 'manifest.json').is_file():
+        return p.parent, p
+    return p, p
 
 
 def _infer_case(run_path):
@@ -86,18 +89,43 @@ def _infer_case(run_path):
             return 'retina'
         if probe:
             return str(probe)
-    name = run_path.name
-    return re.sub(r'-(?:a|b)\d*$', '', name)
+    if run_path.name == 'status':
+        return f'unknown:{run_path}'
+    return re.sub(r'-(?:a|b)\d*$', '', run_path.name)
 
 
 def _check_validity(run_path, session, text, trace_faults):
     reasons = []
+    if not (run_path / 'manifest.json').is_file():
+        reasons.append('missing manifest.json')
     boot_log = run_path.parent / (run_path.name + '.boot.log')
-    if boot_log.is_file():
+    cap_log = run_path.parent / (run_path.name + '.capverify.log')
+    has_boot = boot_log.is_file()
+    has_cap = cap_log.is_file()
+    boot_verified = False
+    cap_verified = False
+    if not has_boot and not has_cap:
+        reasons.append('missing acceptance verification log')
+    if has_boot:
         log_text = boot_log.read_text(errors='replace')
         stopped = re.findall(r'^Stopped without retry\.\s*(.*)$', log_text, re.M)
         if stopped:
             reasons.append(stopped[-1].strip() or 'Stopped without retry')
+        if 'Verified A/B return' not in log_text:
+            reasons.append('missing Verified A/B return in boot log')
+        boot_verified = 'Offline hardware counters verified.' in log_text
+    if has_cap:
+        cap_text = cap_log.read_text(errors='replace')
+        stopped = re.findall(r'^Stopped without retry\.\s*(.*)$', cap_text, re.M)
+        if stopped:
+            reasons.append(stopped[-1].strip() or 'Stopped without retry (capverify)')
+        if 'Traceback' in cap_text:
+            reasons.append('capverify traceback')
+        cap_verified = 'Offline hardware counters verified.' in cap_text
+        if not cap_verified:
+            reasons.append('capverify did not verify offline hardware counters')
+    if (has_boot or has_cap) and not (boot_verified or cap_verified):
+        reasons.append('missing offline hardware counter verification')
     if 'END status=0 ' not in text:
         reasons.append('missing END status=0')
     if 'VIEWER_EXIT=finished' not in text:
@@ -109,12 +137,22 @@ def _check_validity(run_path, session, text, trace_faults):
         reasons.append('EXIT ' + bad_exit[0])
     if trace_faults:
         reasons.append(trace_faults[0])
+    import linux739
+    if 'WM launch ' in text:
+        try:
+            linux739.check_launch_metrics(text)
+        except ValueError as exc:
+            reasons.append(str(exc))
+    if 'WM boost ' in text:
+        try:
+            linux739.check_boost(text, replay=True)
+        except ValueError as exc:
+            reasons.append(str(exc))
     return reasons
 
 
 def summarize_capture(path):
-    run_path = Path(path)
-    session = _capture_dir(run_path)
+    run_path, session = _resolve_capture(path)
     report_path = session / 'report.txt'
     text = report_path.read_text(errors='replace')
     info = parse_report(text)
@@ -208,24 +246,24 @@ def aggregate(items):
     return dict(
         count=len(items),
         launch_n=len(flip_samples),
-        launch_active_p50=_median(active_samples),
-        launch_flip_p50=_median(flip_samples),
-        launch_settle_p50=_median(settle_samples),
+        launch_active_p50=_p50(active_samples),
+        launch_flip_p50=_p50(flip_samples),
+        launch_settle_p50=_p50(settle_samples),
         by_kind={
-            k: dict(n=len(v['flip']), flip_p50=_median(v['flip']), settle_p50=_median(v['settle']))
+            k: dict(n=len(v['flip']), flip_p50=_p50(v['flip']), settle_p50=_p50(v['settle']))
             for k, v in by_kind.items()
         },
-        response_p50=_median(resp_p50),
-        response_p95=_median(resp_p95),
-        kb_paint_p50=_median(kb_paint),
-        kb_settle_p50=_median(kb_settle),
+        response_p50=_p50(resp_p50),
+        response_p95=_p50(resp_p95),
+        kb_paint_p50=_p50(kb_paint),
+        kb_settle_p50=_p50(kb_settle),
         glides={
             name: dict(
                 frames=v['frames'],
-                fps=_median(v['fps']),
-                p95_gap_ms=_median(v['p95_gap']),
+                fps=_p50(v['fps']),
+                p95_gap_ms=_p50(v['p95_gap']),
                 over_25ms=v['over25'],
-                p95_read_to_flip_ms=_median(v['p95_rtf']),
+                p95_read_to_flip_ms=_p50(v['p95_rtf']),
             )
             for name, v in sorted(glides.items())
         },
