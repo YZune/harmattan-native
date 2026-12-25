@@ -304,8 +304,10 @@ def trajectory(points, direction, sample=None, *, handoff=None):
     """Times are in microseconds, signed window positions in thousandths of a pixel."""
     # Only the original crossFadeTo may fast-forward the current group.
     # Match the last submitted translation exactly to that native call.
+    # Boosted cold launches reach crossFadeTo sooner (~98-128 ms vs ~196 ms),
+    # so only the cut-early floor uses 7 swaps / 5 positions / 85 ms.
     cut = handoff is not None and handoff['state'] == 2 and points and handoff['swap'] == points[-1][0]-1
-    require((10 if cut else 16) <= len(points) <= 32 and points[0][2] == direction*480000 and not points[-1][2],
+    require((7 if cut else 16) <= len(points) <= 32 and points[0][2] == direction*480000 and not points[-1][2],
             'incomplete Swipe trajectory')
     require(all(b[0] == a[0]+1 for a, b in zip(points, points[1:])),
             'missing compositor swaps')
@@ -315,10 +317,10 @@ def trajectory(points, direction, sample=None, *, handoff=None):
     distances = [x for _, _, x in visible]
     positions = len(set(distances))
     elapsed = [(t-points[0][1]) & 0xffffffff for _, t, _ in points]
-    minimum = min(14, max(7, elapsed[-1]//16000 - 2)) if cut else 14
+    minimum = min(14, max(5, elapsed[-1]//16000 - 2)) if cut else 14
     require(positions >= minimum and min(distances) > 0 and max(distances) <= 480000 and
             distances == sorted(distances, reverse=True), 'sparse, wrong or reversing side entry')
-    require(elapsed == sorted(set(elapsed)) and (120000 if cut else 265000) <= elapsed[-1] <= 335000 and
+    require(elapsed == sorted(set(elapsed)) and (85000 if cut else 265000) <= elapsed[-1] <= 335000 and
             steady_entry([b-a for a, b in zip(elapsed, elapsed[1:])]),
             'stalled or instantaneous entry')
     # Qt evaluates the animation at integer milliseconds. Recover the

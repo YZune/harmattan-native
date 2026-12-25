@@ -346,6 +346,25 @@ class Motion(unittest.TestCase):
         for handoff in (None, dict(calc, state=0), dict(calc, swap=211), dict(calc, swap=213)):
             with self.assertRaises(ValueError):
                 motion.trajectory(points, 1, handoff=handoff)
+        # Fast boosted cold launch cut: >= 7 swaps, >= 5 positions, >= 85 ms.
+        fast = [(207+i, i*16000, int(480000*(1-i*16/300)**5)) for i in range(6)]
+        fast.append((213, 96000, 0))
+        motion.trajectory(fast, 1, handoff=calc)
+        with self.assertRaisesRegex(ValueError, 'incomplete Swipe trajectory'):
+            motion.trajectory(fast, 1, handoff=None)
+        # Reject < 7 swaps, < 5 distinct intermediate positions, or < 85 ms even with valid cut.
+        too_few = [(208+i, i*16000, int(480000*(1-i*16/300)**5)) for i in range(5)]
+        too_few.append((213, 86000, 0))
+        with self.assertRaisesRegex(ValueError, 'incomplete Swipe trajectory'):
+            motion.trajectory(too_few, 1, handoff=calc)
+        sparse = list(fast)
+        sparse[2] = (sparse[2][0], sparse[2][1], sparse[1][2])
+        with self.assertRaisesRegex(ValueError, 'sparse'):
+            motion.trajectory(sparse, 1, handoff=calc)
+        too_fast = [(207+i, i*13000, int(480000*(1-i*13/300)**5)) for i in range(6)]
+        too_fast.append((213, 84000, 0))
+        with self.assertRaisesRegex(ValueError, 'stalled or instantaneous'):
+            motion.trajectory(too_fast, 1, handoff=calc)
         frame = bytearray(SIZE)
         motion.black_splash(frame, 273091)
         for y in (0, 38, 853):
