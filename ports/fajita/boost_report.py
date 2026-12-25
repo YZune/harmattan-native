@@ -37,7 +37,7 @@ def parse_report(text):
     match = LAUNCH_RE.search(text)
     if match:
         n, c, r, w, a, f, s = map(int, match.groups()[:7])
-        inc = int(match.group(8)) if match.group(8) is not None else 0
+        inc = int(match.group(8)) if match.group(8) is not None else None
         data['launch'] = dict(n=n, cold=c, resume=r, switch=w,
                               active_p50=a, flip_p50=f, settle_p50=s,
                               incomplete=inc)
@@ -211,6 +211,8 @@ def summarize_capture(path):
 def aggregate(items):
     flip_samples, settle_samples, active_samples = [], [], []
     launch_incomplete = 0
+    launch_incomplete_known = True
+    launch_seen = 0
     by_kind = {k: dict(flip=[], settle=[]) for k in ('c', 'r', 'w')}
     resp_p50, resp_p95 = [], []
     kb_paint, kb_settle = [], []
@@ -218,7 +220,12 @@ def aggregate(items):
     boost_idle = boost_act = boost_launch = boost_err = boost_off = boost_seen = 0
     for item in items:
         if item['launch']:
-            launch_incomplete += item['launch'].get('incomplete', 0)
+            launch_seen += 1
+            inc = item['launch'].get('incomplete')
+            if inc is None:
+                launch_incomplete_known = False
+            else:
+                launch_incomplete += inc
         if item['launch_samples']:
             ls = item['launch_samples']
             active_samples.extend(ls['active'])
@@ -253,7 +260,7 @@ def aggregate(items):
     return dict(
         count=len(items),
         launch_n=len(flip_samples),
-        launch_incomplete=launch_incomplete,
+        launch_incomplete=(launch_incomplete if (launch_seen and launch_incomplete_known) else None),
         launch_active_p50=_p50(active_samples),
         launch_flip_p50=_p50(flip_samples),
         launch_settle_p50=_p50(settle_samples),
@@ -404,7 +411,7 @@ def format_ab(group_a, group_b, *, include_failed=False):
         rows.append((f'{gname} p95_r2f (ms)', _fmt(ga.get('p95_read_to_flip_ms')),
                      _fmt(gb.get('p95_read_to_flip_ms')),
                      _delta(ga.get('p95_read_to_flip_ms'), gb.get('p95_read_to_flip_ms'))))
-    if sa['launch_incomplete'] or sb['launch_incomplete']:
+    if (sa['launch_incomplete'] or 0) > 0 or (sb['launch_incomplete'] or 0) > 0:
         rows.append(('launch incomplete', _fmt(sa['launch_incomplete']),
                      _fmt(sb['launch_incomplete']),
                      _delta(sa['launch_incomplete'], sb['launch_incomplete'])))

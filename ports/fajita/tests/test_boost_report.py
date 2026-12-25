@@ -182,6 +182,31 @@ class BoostReportTests(unittest.TestCase):
             table = boost_report.format_ab([sa], [sb])
             self.assertIn('launch incomplete', table)
 
+            # Legacy report without incomplete= must stay None and never produce +1 delta.
+            legacy = self._write_run(
+                root, 'raster-a1',
+                'WM launch n=1 cold=1 resume=0 switch=0 active_p50=100 flip_p50=120 settle_p50=300\n'
+                'WM launch_ms k=c a=100 f=120 s=300\n'
+                'WM response n=1 p50=100 p95=100 max=100\n'
+                'END status=0 updates=10\nVIEWER_EXIT=finished\n',
+            )
+            new_inc = self._write_run(
+                root, 'raster-b1',
+                'WM launch n=1 cold=1 resume=0 switch=0 active_p50=90 flip_p50=110 settle_p50=280 incomplete=1\n'
+                'WM launch_ms k=c a=90 f=110 s=280\n'
+                'WM response n=1 p50=90 p95=90 max=90\n'
+                'END status=0 updates=10\nVIEWER_EXIT=finished\n',
+            )
+            sl = boost_report.summarize_capture(legacy)
+            sn = boost_report.summarize_capture(new_inc)
+            self.assertIsNone(sl['launch']['incomplete'])
+            self.assertEqual(sn['launch']['incomplete'], 1)
+            cross = boost_report.format_ab([sl], [sn])
+            inc_line = next(line for line in cross.splitlines() if line.startswith('launch incomplete'))
+            cols = [c.strip() for c in inc_line.split('|')]
+            self.assertEqual(cols[1:], ['-', '1', '-'])
+            self.assertNotIn('+1', inc_line)
+
 
 if __name__ == '__main__':
     unittest.main()
