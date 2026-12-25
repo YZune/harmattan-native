@@ -750,7 +750,11 @@ def fade_trace(text, handoffs, frames):
                           and 0 < ((end-t) & 0xffffffff) <= 85000), None)
             require(match is not None, 'crossfade page without a matching swap '+app)
             matches.append(match)
-        require(len(matches) >= max(11, len(swaps)-4) and matches[0] <= 2 and
+        # When boosted opening_calc cuts under 120 ms, the synchronous ~99 ms
+        # UI_TEST image=15 PNG capture at t ~= 39 ms overlaps the fade start.
+        entry_us = (int(path[-1][1]) - int(path[0][1])) & 0xffffffff
+        first_limit = 4 if (name == 'opening_calc' and entry_us < 120000) else 2
+        require(len(matches) >= max(11, len(swaps)-4) and matches[0] <= first_limit and
                 matches[-1] >= len(swaps)-3 and
                 all(b-a <= 2 for a, b in zip(matches, matches[1:])),
                 'insufficient intermediate crossfade pages '+app)

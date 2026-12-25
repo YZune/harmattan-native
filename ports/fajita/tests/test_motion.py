@@ -410,6 +410,42 @@ class Motion(unittest.TestCase):
                 motion.fade_trace(bad, handoffs, frames)
         with self.assertRaises(ValueError):
             motion.fade_trace(log, {**handoffs, 'calc': dict(start=110, swap=99)}, frames)
+        # Fast opening_calc (<120 ms) overlaps synchronous image=15 capture:
+        # accept matches[0] <= 4 (keeping >= max(11, len-4) consecutive pages),
+        # reject 5; >=120 ms and clock keep matches[0] <= 2.
+        def drop_pages(text, prefix, count):
+            dropped = 0
+            out = []
+            for ln in text.splitlines():
+                if ln.startswith(prefix) and dropped < count:
+                    dropped += 1
+                    continue
+                out.append(ln)
+            return '\n'.join(out)
+        # Add a trailing settled page on calc so swap 16 is counted (matching real captures).
+        fast_calc = log.replace('us=1700000 milli=480000', 'us=1902000 milli=480000')
+        fast_calc = fast_calc.replace(
+            'WM fade_page=116 us=2284000 tag=116 sum=31968 ok=1',
+            'WM fade_page=116 us=2284000 tag=116 sum=31968 ok=1\n'
+            'WM fade_page=117 us=2300000 tag=117 sum=31968 ok=1')
+        motion.fade_trace(drop_pages(fast_calc, 'WM fade_page=1', 2), handoffs, frames)
+        motion.fade_trace(drop_pages(fast_calc, 'WM fade_page=1', 3), handoffs, frames)
+        with self.assertRaisesRegex(ValueError, 'insufficient intermediate'):
+            motion.fade_trace(drop_pages(fast_calc, 'WM fade_page=1', 4), handoffs, frames)
+        slow_calc = log.replace('us=1700000 milli=480000', 'us=1850000 milli=480000')
+        slow_calc = slow_calc.replace(
+            'WM fade_page=116 us=2284000 tag=116 sum=31968 ok=1',
+            'WM fade_page=116 us=2284000 tag=116 sum=31968 ok=1\n'
+            'WM fade_page=117 us=2300000 tag=117 sum=31968 ok=1')
+        with self.assertRaisesRegex(ValueError, 'insufficient intermediate'):
+            motion.fade_trace(drop_pages(slow_calc, 'WM fade_page=1', 2), handoffs, frames)
+        fast_clock = log.replace('us=3700000 milli=480000', 'us=3902000 milli=480000')
+        fast_clock = fast_clock.replace(
+            'WM fade_page=216 us=4284000 tag=216 sum=907092 ok=1',
+            'WM fade_page=216 us=4284000 tag=216 sum=907092 ok=1\n'
+            'WM fade_page=217 us=4300000 tag=217 sum=907092 ok=1')
+        with self.assertRaisesRegex(ValueError, 'insufficient intermediate'):
+            motion.fade_trace(drop_pages(fast_clock, 'WM fade_page=2', 2), handoffs, frames)
         with self.assertRaises(ValueError):
             motion.fade_trace(log, handoffs, dict(frames, zero=bytes([255])*SIZE))
 
