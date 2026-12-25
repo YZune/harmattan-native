@@ -16,7 +16,7 @@ use core::ffi::{CStr, c_char, c_void};
 use core::fmt::{self, Write};
 use core::mem::MaybeUninit;
 use core::slice;
-use focus::{FocusIo, WriteErr};
+use focus::{FocusIo, IoErr};
 use metrics::{LaunchMetrics, LmLaunch};
 use pid_cache::{PID_CACHE_CAP, PidCache, PidCacheEntry, PidLookup, PidWatchEntry};
 
@@ -122,49 +122,55 @@ impl Hardware for COps<'_> {
 struct CFocusOps<'a>(&'a BoostFocusOps);
 
 impl FocusIo for CFocusOps<'_> {
-    fn read_fg_procs(&mut self, buf: &mut [u8]) -> Option<usize> {
-        let cb = self.0.read_fg_procs?;
+    fn read_fg_procs(&mut self, buf: &mut [u8]) -> Result<usize, IoErr> {
+        let Some(cb) = self.0.read_fg_procs else {
+            return Err(IoErr::Failed);
+        };
         // SAFETY: `buf` is zero-initialized and writable for `buf.len()` bytes for the call.
         let n = unsafe { cb(self.0.ctx, buf.as_mut_ptr().cast::<c_char>(), buf.len()) };
         if n < 0 {
-            None
+            Err(IoErr::Failed)
         } else {
-            Some((n as usize).min(buf.len()))
+            Ok((n as usize).min(buf.len()))
         }
     }
 
-    fn move_to_apps(&mut self, pid: u64) -> Result<(), WriteErr> {
+    fn move_to_apps(&mut self, pid: u64) -> Result<(), IoErr> {
         let Some(cb) = self.0.move_to_apps else {
-            return Err(WriteErr::Gone);
+            return Err(IoErr::Failed);
         };
         // SAFETY: the caller supplies a valid C callback and ctx pointer for the call duration.
         match unsafe { cb(self.0.ctx, pid) } {
             0 => Ok(()),
-            1 => Err(WriteErr::Gone),
-            _ => Err(WriteErr::Failed),
+            1 => Err(IoErr::Gone),
+            _ => Err(IoErr::Failed),
         }
     }
 
-    fn read_proc_cgroup(&mut self, pid: u64, buf: &mut [u8]) -> Option<usize> {
-        let cb = self.0.read_proc_cgroup?;
+    fn read_proc_cgroup(&mut self, pid: u64, buf: &mut [u8]) -> Result<usize, IoErr> {
+        let Some(cb) = self.0.read_proc_cgroup else {
+            return Err(IoErr::Failed);
+        };
         // SAFETY: `buf` is zero-initialized and writable for `buf.len()` bytes for the call.
         let n = unsafe { cb(self.0.ctx, pid, buf.as_mut_ptr().cast::<c_char>(), buf.len()) };
-        if n < 0 {
-            None
+        if n == -2 {
+            Err(IoErr::Gone)
+        } else if n < 0 {
+            Err(IoErr::Failed)
         } else {
-            Some((n as usize).min(buf.len()))
+            Ok((n as usize).min(buf.len()))
         }
     }
 
-    fn move_to_fg(&mut self, pid: u64) -> Result<(), WriteErr> {
+    fn move_to_fg(&mut self, pid: u64) -> Result<(), IoErr> {
         let Some(cb) = self.0.move_to_fg else {
-            return Err(WriteErr::Gone);
+            return Err(IoErr::Failed);
         };
         // SAFETY: the caller supplies a valid C callback and ctx pointer for the call duration.
         match unsafe { cb(self.0.ctx, pid) } {
             0 => Ok(()),
-            1 => Err(WriteErr::Gone),
-            _ => Err(WriteErr::Failed),
+            1 => Err(IoErr::Gone),
+            _ => Err(IoErr::Failed),
         }
     }
 }
@@ -334,11 +340,12 @@ pub extern "C" fn boost_apply_focus(
     s: &mut BoostState,
     pid: u64,
     ops: Option<&BoostFocusOps>,
-) {
-    if let Some(ops) = ops {
-        let mut io = CFocusOps(ops);
-        focus::apply_focus(pid, s, &mut io);
-    }
+) -> i32 {
+    let Some(ops) = ops else {
+        return 0;
+    };
+    let mut io = CFocusOps(ops);
+    i32::from(focus::apply_focus(pid, s, &mut io))
 }
 
 /// Format the governor summary into `buf`.

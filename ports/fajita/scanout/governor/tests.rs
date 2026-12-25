@@ -7,7 +7,7 @@ use super::boost::{
     BoostInputs, BoostState, Hardware, parse_cgroup_is_apps, parse_cgroup_kind,
     parse_cpu_stat_usage, pick_gpu_freq,
 };
-use super::focus::{FocusIo, WriteErr, apply_focus};
+use super::focus::{FocusIo, IoErr, apply_focus};
 use super::metrics::{LM_MAX_LAUNCHES, LM_TAP_SLOP_PX, LaunchMetrics, percentile};
 use super::pid_cache::{PID_CACHE_CAP, PidCache};
 use core::ffi::{CStr, c_char};
@@ -361,20 +361,25 @@ fn pid_cache_tracks_watches_invalidates_xid_reuse_and_refuses_unwatched() {
 struct FakeFocus {
     fg_procs: &'static [u8],
     proc_cg: &'static [u8],
-    apps_err: Option<WriteErr>,
-    fg_err: Option<WriteErr>,
+    read_fg_err: Option<IoErr>,
+    read_cg_err: Option<IoErr>,
+    apps_err: Option<IoErr>,
+    fg_err: Option<IoErr>,
     demoted: Vec<u64>,
     promoted: Vec<u64>,
 }
 
 impl FocusIo for FakeFocus {
-    fn read_fg_procs(&mut self, buf: &mut [u8]) -> Option<usize> {
+    fn read_fg_procs(&mut self, buf: &mut [u8]) -> Result<usize, IoErr> {
+        if let Some(err) = self.read_fg_err {
+            return Err(err);
+        }
         let n = self.fg_procs.len().min(buf.len());
         buf[..n].copy_from_slice(&self.fg_procs[..n]);
-        Some(n)
+        Ok(n)
     }
 
-    fn move_to_apps(&mut self, pid: u64) -> Result<(), WriteErr> {
+    fn move_to_apps(&mut self, pid: u64) -> Result<(), IoErr> {
         if let Some(err) = self.apps_err {
             return Err(err);
         }
@@ -382,13 +387,16 @@ impl FocusIo for FakeFocus {
         Ok(())
     }
 
-    fn read_proc_cgroup(&mut self, _pid: u64, buf: &mut [u8]) -> Option<usize> {
+    fn read_proc_cgroup(&mut self, _pid: u64, buf: &mut [u8]) -> Result<usize, IoErr> {
+        if let Some(err) = self.read_cg_err {
+            return Err(err);
+        }
         let n = self.proc_cg.len().min(buf.len());
         buf[..n].copy_from_slice(&self.proc_cg[..n]);
-        Some(n)
+        Ok(n)
     }
 
-    fn move_to_fg(&mut self, pid: u64) -> Result<(), WriteErr> {
+    fn move_to_fg(&mut self, pid: u64) -> Result<(), IoErr> {
         if let Some(err) = self.fg_err {
             return Err(err);
         }
@@ -398,44 +406,102 @@ impl FocusIo for FakeFocus {
 }
 
 #[test]
-fn focus_policy_demotes_promotes_and_ignores_esrch() {
+fn focus_policy_demotes_promotes_errors_and_retries() {
     let mut s = BoostState::default();
     let mut io = FakeFocus {
         fg_procs: b"100\n200\n",
         proc_cg: b"0::/apps\n",
+        read_fg_err: None,
+        read_cg_err: None,
         apps_err: None,
         fg_err: None,
         demoted: Vec::new(),
         promoted: Vec::new(),
     };
-    apply_focus(200, &mut s, &mut io);
+    assert!(apply_focus(200, &mut s, &mut io));
     assert_eq!(io.demoted, vec![100]);
     assert_eq!(io.promoted, vec![200]);
     assert_eq!((s.promotions, s.demotions, s.errors), (1, 1, 0));
 
-    // ESRCH is ignored without incrementing errors.
+    // ESRCH is ignored without incrementing errors or requesting retry.
     let mut io_gone = FakeFocus {
         fg_procs: b"300\n",
         proc_cg: b"0::/apps\n",
-        apps_err: Some(WriteErr::Gone),
-        fg_err: Some(WriteErr::Gone),
+        read_fg_err: None,
+        read_cg_err: None,
+        apps_err: Some(IoErr::Gone),
+        fg_err: Some(IoErr::Gone),
         demoted: Vec::new(),
         promoted: Vec::new(),
     };
-    apply_focus(400, &mut s, &mut io_gone);
+    assert!(apply_focus(400, &mut s, &mut io_gone));
     assert_eq!((s.promotions, s.demotions, s.errors), (1, 1, 0));
 
-    // Non-ESRCH write errors increment `errors`.
+    // Non-ESRCH write errors increment `errors` and return false.
     let mut io_fail = FakeFocus {
         fg_procs: b"300\n",
         proc_cg: b"0::/apps\n",
-        apps_err: Some(WriteErr::Failed),
-        fg_err: Some(WriteErr::Failed),
+        read_fg_err: None,
+        read_cg_err: None,
+        apps_err: Some(IoErr::Failed),
+        fg_err: Some(IoErr::Failed),
         demoted: Vec::new(),
         promoted: Vec::new(),
     };
-    apply_focus(400, &mut s, &mut io_fail);
+    assert!(!apply_focus(400, &mut s, &mut io_fail));
     assert_eq!((s.promotions, s.demotions, s.errors), (1, 1, 2));
+
+    // read_fg_procs failure (both promotion and Home return) records error and requests retry.
+    let mut s2 = BoostState::default();
+    let mut io_fg_read_fail = FakeFocus {
+        fg_procs: b"",
+        proc_cg: b"0::/apps\n",
+        read_fg_err: Some(IoErr::Failed),
+        read_cg_err: None,
+        apps_err: None,
+        fg_err: None,
+        demoted: Vec::new(),
+        promoted: Vec::new(),
+    };
+    assert!(!apply_focus(500, &mut s2, &mut io_fg_read_fail));
+    assert_eq!((s2.promotions, s2.demotions, s2.errors), (1, 0, 1));
+    assert!(!apply_focus(0, &mut s2, &mut io_fg_read_fail));
+    assert_eq!((s2.promotions, s2.demotions, s2.errors), (1, 0, 2));
+
+    // read_proc_cgroup real failure records error and returns false; Gone returns true cleanly.
+    let mut s3 = BoostState::default();
+    let mut io_cg_fail = FakeFocus {
+        fg_procs: b"100\n",
+        proc_cg: b"",
+        read_fg_err: None,
+        read_cg_err: Some(IoErr::Failed),
+        apps_err: None,
+        fg_err: None,
+        demoted: Vec::new(),
+        promoted: Vec::new(),
+    };
+    assert!(!apply_focus(600, &mut s3, &mut io_cg_fail));
+    assert_eq!((s3.promotions, s3.demotions, s3.errors), (0, 1, 1));
+    // Retry succeeds cleanly once readable.
+    io_cg_fail.fg_procs = b"";
+    io_cg_fail.read_cg_err = None;
+    io_cg_fail.proc_cg = b"0::/apps\n";
+    assert!(apply_focus(600, &mut s3, &mut io_cg_fail));
+    assert_eq!((s3.promotions, s3.demotions, s3.errors), (1, 1, 1));
+
+    let mut s4 = BoostState::default();
+    let mut io_cg_gone = FakeFocus {
+        fg_procs: b"100\n",
+        proc_cg: b"",
+        read_fg_err: None,
+        read_cg_err: Some(IoErr::Gone),
+        apps_err: None,
+        fg_err: None,
+        demoted: Vec::new(),
+        promoted: Vec::new(),
+    };
+    assert!(apply_focus(700, &mut s4, &mut io_cg_gone));
+    assert_eq!((s4.promotions, s4.demotions, s4.errors), (0, 1, 0));
 }
 
 #[test]

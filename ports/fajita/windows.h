@@ -483,6 +483,8 @@ static void inspect(void) {
 static int can_leave(void) { return !locking() && win[DESKTOP] && front >= CALC && win[front]; }
 #endif
 
+enum { CONTACT_CANCEL = -1, CONTACT_IDLE = 0, CONTACT_ACTIVE = 1 };
+
 #ifdef WITH_MCOMPOSITOR
 #include "swipe_input.h"
 #endif
@@ -491,31 +493,49 @@ static int handle(struct action a, struct touch *t, const struct contacts *input
 #ifdef WITH_MCOMPOSITOR
     return forward_contact(a, t, input);
 #else
-    static int xtest_pressed;
+    static int xtest_pressed, xtest_failed;
     (void)input;
     /* Dedicated hardware probes have no WM or desktop gestures. */
     (void)t;
     if (a.kind == NONE)
-        return xtest_pressed;
-    XTestFakeMotionEvent(d, 0, ui_x(a.x), ui_y(a.y), 0);
+        return xtest_pressed ? (xtest_failed ? CONTACT_CANCEL : CONTACT_ACTIVE) : CONTACT_IDLE;
+    if (a.kind == DOWN)
+        xtest_failed = 0;
+    if (!XTestFakeMotionEvent(d, 0, ui_x(a.x), ui_y(a.y), 0))
+        xtest_failed = 1;
+    int result = CONTACT_IDLE;
     if (a.kind == DOWN || a.kind == UP) {
-        XTestFakeButtonEvent(d, 1, a.kind == DOWN, 0);
-        xtest_pressed = (a.kind == DOWN);
+        if (!XTestFakeButtonEvent(d, 1, a.kind == DOWN, 0))
+            xtest_failed = 1;
+        if (a.kind == DOWN) {
+            xtest_pressed = 1;
+            result = xtest_failed ? CONTACT_CANCEL : CONTACT_ACTIVE;
+        } else {
+            int was_failed = xtest_failed;
+            xtest_pressed = xtest_failed = 0;
+            result = was_failed ? CONTACT_CANCEL : CONTACT_IDLE;
+        }
+    } else {
+        result = xtest_pressed ? (xtest_failed ? CONTACT_CANCEL : CONTACT_ACTIVE) : CONTACT_IDLE;
     }
     XFlush(d);
-    return xtest_pressed;
+    return result;
 #endif
 }
 
 static void input_report(struct contacts *input, struct touch *t, int enabled) {
+    int prior_ignore = input->ignore;
 #ifdef WITH_MCOMPOSITOR
     struct action a = sync_desktop(&guard, input, t, enabled, can_leave());
 #else
     struct action a = sync_contacts(input, t, enabled, PASSTHROUGH);
 #endif
-    int active = handle(a, t, input);
+    int status = handle(a, t, input);
 #if defined(FAJITA_LINUX_739) && defined(WITH_HARDWARE) && defined(FAJITA_LAUNCH_METRICS_H)
-    if (active) {
+    int cancelled = (status < 0) || (t->state == IGNORED) || (a.kind == UP && prior_ignore);
+    if (cancelled) {
+        bridge_touch_cancel();
+    } else if (status > 0) {
         int has_pos = (a.kind == DOWN || a.kind == MOVE);
         bridge_touch_state(1, has_pos, has_pos ? a.x : 0, has_pos ? a.y : 0);
         if (a.kind == DOWN && a.y != t->y)
@@ -524,7 +544,8 @@ static void input_report(struct contacts *input, struct touch *t, int enabled) {
         bridge_touch_state(0, 0, 0, 0);
     }
 #else
-    (void)active;
+    (void)prior_ignore;
+    (void)status;
 #endif
 }
 

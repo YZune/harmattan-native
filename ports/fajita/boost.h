@@ -25,6 +25,7 @@ enum {
     BOOST_OFF_QOS = 2,
     BOOST_OFF_GPU = 4,
     BOOST_OFF_CGROUP = 8,
+    BOOST_FOCUS_RETRIES = 3,
 };
 
 struct boost_uclamp {
@@ -106,8 +107,8 @@ int64_t boost_step(struct boost_state *s, int64_t now_ms,
                    const struct boost_inputs *in, const struct boost_ops *ops);
 void boost_restore_idle(struct boost_state *s, int64_t now_ms,
                         const struct boost_ops *ops);
-void boost_apply_focus(struct boost_state *s, uint64_t pid,
-                       const struct boost_focus_ops *ops);
+int32_t boost_apply_focus(struct boost_state *s, uint64_t pid,
+                          const struct boost_focus_ops *ops);
 int32_t boost_format_summary(const struct boost_state *s, char *buf, size_t size);
 
 #endif

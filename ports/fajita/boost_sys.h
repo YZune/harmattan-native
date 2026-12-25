@@ -23,7 +23,7 @@ struct boost_sys {
     char gpu_min_path[256];
     char gpu_orig_freq[32];
     char gpu_boost_freq[32];
-    int focus_dirty;
+    int focus_retries;
     uint64_t focus_pid;
     int has_frame;
     int64_t last_frame_ms;
@@ -36,7 +36,9 @@ static inline int boost_read_text_file(const char *path, char *buf, size_t size)
     if (fd < 0)
         return -1;
     ssize_t n = read(fd, buf, size - 1);
+    int saved = errno;
     close(fd);
+    errno = saved;
     if (n < 0)
         return -1;
     buf[n] = '\0';
@@ -85,7 +87,10 @@ static inline int32_t boost_focus_read_cgroup(void *ctx, uint64_t pid, char *buf
     const struct boost_focus_ctx *fc = ctx;
     char path[256];
     snprintf(path, sizeof path, "%s/%" PRIu64 "/cgroup", fc->proc_root, pid);
-    return boost_read_text_file(path, buf, size);
+    int n = boost_read_text_file(path, buf, size);
+    if (n < 0)
+        return (errno == ENOENT || errno == ESRCH) ? -2 : -1;
+    return n;
 }
 
 static inline int32_t boost_focus_move_fg(void *ctx, uint64_t pid) {
@@ -94,9 +99,10 @@ static inline int32_t boost_focus_move_fg(void *ctx, uint64_t pid) {
 }
 
 /* Thin POSIX binding calling Rust boost_apply_focus policy.
+ * Returns 1 when complete, or 0 when a real error warrants a bounded retry.
  * proc_root is normally "/proc" (configurable for host tests). */
-static inline void boost_sys_apply_focus(const char *cgroup_root, const char *proc_root,
-                                         uint64_t pid, struct boost_state *state) {
+static inline int32_t boost_sys_apply_focus(const char *cgroup_root, const char *proc_root,
+                                            uint64_t pid, struct boost_state *state) {
     struct boost_focus_ctx fc = {.cgroup_root = cgroup_root, .proc_root = proc_root};
     struct boost_focus_ops ops = {
         .ctx = &fc,
@@ -105,7 +111,12 @@ static inline void boost_sys_apply_focus(const char *cgroup_root, const char *pr
         .read_proc_cgroup = boost_focus_read_cgroup,
         .move_to_fg = boost_focus_move_fg,
     };
-    boost_apply_focus(state, pid, &ops);
+    return boost_apply_focus(state, pid, &ops);
+}
+
+static inline void boost_sys_request_focus(struct boost_sys *b, uint64_t pid) {
+    b->focus_pid = pid;
+    b->focus_retries = BOOST_FOCUS_RETRIES;
 }
 
 static inline int32_t boost_sys_uclamp_idle(void) {
@@ -265,10 +276,12 @@ static inline void boost_sys_init(struct boost_sys *b) {
 }
 
 static inline void boost_sys_service_focus(struct boost_sys *b) {
-    if (!b->cgroup_ok || !b->focus_dirty)
+    if (!b->cgroup_ok || b->focus_retries <= 0)
         return;
-    b->focus_dirty = 0;
-    boost_sys_apply_focus("/sys/fs/cgroup", "/proc", b->focus_pid, &b->state);
+    if (boost_sys_apply_focus("/sys/fs/cgroup", "/proc", b->focus_pid, &b->state))
+        b->focus_retries = 0;
+    else
+        --b->focus_retries;
 }
 
 #endif

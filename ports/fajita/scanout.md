@@ -263,3 +263,11 @@ Follow-up review fixes moved the `_NET_WM_PID` cache/watch lifecycle (`scanout/g
 | Desktop | 10 (`5/5/0`) | 61 / 65 / 480 | 10 / 10 / 35 / 35 | 59.08 (`3`) / 59.32 (`1`); kb `201/396 ms` |
 | Motion | 5 (`3/2/0`) | 298 / 309 / 626 | 5 / 5 / 35 / 35 | 58.47 (`5`) / 59.46 (`1`); `opening_calc` `dx=273`, `5` positions, `101.72 ms` |
 | Apps | 11 (`7/4/0`) | 118 / 123 / 419 | 12 / 13 / 38 / 38 | 59.63 (`2`) / 59.05 (`1`) |
+
+A second review pass separated normal contact release from cancelled or failed forwarding (`CONTACT_CANCEL`/`CONTACT_IDLE`/`CONTACT_ACTIVE`, calling `lm_touch_cancel()` on viewport slide-out, mid-press input disable, slot replacement, `prior_ignore`, and `panel_contact`/`XTest` errors) and updated `focus.rs`/`boost_sys.h` to distinguish `ENOENT`/`ESRCH` exits from real cgroup read/write errors with `BOOST_FOCUS_RETRIES` (3) bounded retries. `check_gles.py --extended` passed in 9.52 s (20 `scanout` Rust tests, `Governor ABI` OK), `tests/windows.c` compiled cleanly (`-Werror`), and the full host suite passed 869 tests (5 skipped). Three fresh paired 6T RAM checks (`desktop`, `motion`, `apps` in `local/perf-rust-v3.b8rUjf`) returned safely with unchanged A/B state, `GOV cgroups ui=9 apps=3`, `err=0 off=0`, exact Rust/Python P50 parity and `0LUX_NON_SENSOR_PASS` offline reviews (`apps` recorded 10 clean launches vs 11 previously):
+
+| Replay | Launches (`c/r/w`) | `active`/`flip`/`settle` P50 (ms) | `pro`/`dem`/`qos`/`gpu` | Home / Lock fps (`>25 ms`) |
+| --- | --- | --- | --- | --- |
+| Desktop | 10 (`5/5/0`) | 65 / 68 / 505 | 10 / 10 / 36 / 36 | 58.70 (`3`) / 59.31 (`1`); kb `183/375 ms` |
+| Motion | 5 (`3/2/0`) | 285 / 289 / 644 | 5 / 5 / 33 / 33 | 59.16 (`3`) / 59.50 (`1`); `opening_calc` `dx=273`, `5` positions, `97.89 ms` |
+| Apps | 10 (`6/4/0`) | 105 / 126 / 410 | 12 / 13 / 38 / 38 | 60.01 (`0`) / 59.07 (`1`) |

@@ -263,3 +263,11 @@ Rust 与 `9ef47a5` 的 C 实现对照，1,107,016 次截止时间及小数相位
 | Desktop | 10（`5/5/0`） | 61 / 65 / 480 | 10 / 10 / 35 / 35 | 59.08（`3`）/ 59.32（`1`）；键盘 `201/396 ms` |
 | Motion | 5（`3/2/0`） | 298 / 309 / 626 | 5 / 5 / 35 / 35 | 58.47（`5`）/ 59.46（`1`）；`opening_calc` `dx=273`、`5` 位置、`101.72 ms` |
 | Apps | 11（`7/4/0`） | 118 / 123 / 419 | 12 / 13 / 38 / 38 | 59.63（`2`）/ 59.05（`1`） |
+
+第二轮审查修复将正常释放与取消/转发失败显式区分（`CONTACT_CANCEL`/`CONTACT_IDLE`/`CONTACT_ACTIVE`，滑出有效区、途中禁用输入、触摸槽替换、`prior_ignore` 与 `panel_contact`/`XTest` 失败均调用 `lm_touch_cancel()`），并更新 `focus.rs`/`boost_sys.h` 区分 `ENOENT`/`ESRCH` 退出与真实 cgroup 读写错误，对未完成切换执行最多 `BOOST_FOCUS_RETRIES`（3）次重试。`check_gles.py --extended` 用时 9.52 秒通过（20 项 `scanout` Rust 测试、`Governor ABI` OK），`tests/windows.c` 编译通过（`-Werror`），完整主机测试通过 869 项（5 项跳过）。三个全新配对 6T RAM 回放（`local/perf-rust-v3.b8rUjf`）双槽未变，全部报告 `GOV cgroups ui=9 apps=3`、`err=0 off=0`、Rust/Python P50 精确一致并通过 `0LUX_NON_SENSOR_PASS` 只读复核（`apps` 记录 10 次启动，消除了此前多出的 1 次）：
+
+| 回放 | 启动计数（`c/r/w`） | `active`/`flip`/`settle` P50（ms） | `pro`/`dem`/`qos`/`gpu` | Home / Lock fps（`>25 ms`） |
+| --- | --- | --- | --- | --- |
+| Desktop | 10（`5/5/0`） | 65 / 68 / 505 | 10 / 10 / 36 / 36 | 58.70（`3`）/ 59.31（`1`）；键盘 `183/375 ms` |
+| Motion | 5（`3/2/0`） | 285 / 289 / 644 | 5 / 5 / 33 / 33 | 59.16（`3`）/ 59.50（`1`）；`opening_calc` `dx=273`、`5` 位置、`97.89 ms` |
+| Apps | 10（`6/4/0`） | 105 / 126 / 410 | 12 / 13 / 38 / 38 | 60.01（`0`）/ 59.07（`1`） |

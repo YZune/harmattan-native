@@ -56,8 +56,7 @@ static void bridge_active_window(unsigned long pid) {
             governor.has_activation = 1;
             governor.last_activation_ms = now;
         }
-        governor.focus_pid = pid;
-        governor.focus_dirty = 1;
+        boost_sys_request_focus(&governor, pid);
     }
 }
 static void bridge_completed_flip(long started_us, long finished_us) {

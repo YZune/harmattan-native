@@ -261,7 +261,7 @@ int main(void) {
     char proc_dir[256];
     snprintf(proc_dir, sizeof proc_dir, "%s/proc", root);
     s = (struct boost_state){0};
-    boost_sys_apply_focus(root, proc_dir, 200, &s);
+    assert(boost_sys_apply_focus(root, proc_dir, 200, &s) == 1);
     assert(s.promotions == 1 && s.demotions == 1 && s.errors == 0);
     snprintf(p, sizeof p, "%s/fg/cgroup.procs", root);
     read_file_str(p, buf, sizeof buf);
@@ -273,10 +273,50 @@ int main(void) {
     /* Demote all on Home (pid == 0) */
     snprintf(p, sizeof p, "%s/fg/cgroup.procs", root); write_file(p, "200\n");
     snprintf(p, sizeof p, "%s/apps/cgroup.procs", root); write_file(p, "");
-    boost_sys_apply_focus(root, proc_dir, 0, &s);
+    assert(boost_sys_apply_focus(root, proc_dir, 0, &s) == 1);
     assert(s.promotions == 1 && s.demotions == 2 && s.errors == 0);
     read_file_str(p, buf, sizeof buf);
     assert(strstr(buf, "200") != NULL);
+
+    /* Missing fg/cgroup.procs must record an error and request bounded retry. */
+    snprintf(p, sizeof p, "%s/fg/cgroup.procs", root); unlink(p);
+    struct boost_state rs = {0};
+    assert(boost_sys_apply_focus(root, proc_dir, 0, &rs) == 0);
+    assert(rs.errors == 1 && rs.demotions == 0);
+    assert(boost_sys_apply_focus(root, proc_dir, 200, &rs) == 0);
+    /* Both read_fg_procs and move_to_fg hit ENOENT (missing fg/cgroup.procs). */
+    assert(rs.errors == 3);
+    snprintf(p, sizeof p, "%s/fg/cgroup.procs", root); write_file(p, "100\n");
+    snprintf(p, sizeof p, "%s/apps/cgroup.procs", root); write_file(p, "");
+    assert(boost_sys_apply_focus(root, proc_dir, 200, &rs) == 1);
+    assert(rs.demotions == 1 && rs.promotions == 1 && rs.errors == 3);
+
+    /* Non-existent /proc/<pid>/cgroup (ENOENT) is a clean exit: no error, no retry. */
+    struct boost_state gs = {0};
+    snprintf(p, sizeof p, "%s/fg/cgroup.procs", root); write_file(p, "100\n");
+    assert(boost_sys_apply_focus(root, proc_dir, 999, &gs) == 1);
+    assert(gs.demotions == 1 && gs.promotions == 0 && gs.errors == 0);
+
+    /* Unreadable /proc/<pid>/cgroup (EACCES) records an error and stays incomplete. */
+    if (geteuid() != 0) {
+        struct boost_state es = {0};
+        snprintf(p, sizeof p, "%s/fg/cgroup.procs", root); write_file(p, "100\n");
+        snprintf(p, sizeof p, "%s/proc/200/cgroup", root);
+        assert(chmod(p, 0000) == 0);
+        assert(boost_sys_apply_focus(root, proc_dir, 200, &es) == 0);
+        assert(es.demotions == 1 && es.promotions == 0 && es.errors == 1);
+        assert(chmod(p, 0644) == 0);
+        assert(boost_sys_apply_focus(root, proc_dir, 200, &es) == 1);
+        assert(es.promotions == 1 && es.errors == 1);
+    }
+
+    /* Bounded retry counter stops at BOOST_FOCUS_RETRIES. */
+    struct boost_sys bsys = {.qos_fd = -1, .cgroup_ok = 1};
+    boost_sys_request_focus(&bsys, 200);
+    assert(bsys.focus_retries == BOOST_FOCUS_RETRIES);
+    for (int i = 0; i < BOOST_FOCUS_RETRIES + 2; ++i)
+        boost_sys_service_focus(&bsys);
+    assert(bsys.focus_retries == 0);
 
     /* Cleanup fake tree */
     snprintf(p, sizeof p, "%s/proc/200/cgroup", root); unlink(p);
