@@ -346,6 +346,9 @@ class SourceOnly(unittest.TestCase):
                          'ams641rw', 'startup', 'capture_stream', 'card_wire',
                          'frame_map', 'render_cores', 'render_hint', 'phone_threads', 'diagnostic_log', 'session_exit', 'xsession'))
 
+    def test_governor_abi(self):
+        self.run_c_units(('launch_metrics', 'boost'), bridge=True)
+
     def test_touch_abi(self):
         self.run_c_units(('touch', 'contacts', 'mtev', 'lock_state'), bridge=True)
 

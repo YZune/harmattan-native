@@ -241,3 +241,41 @@ Three paired Linux 7.3.9 RAM checks passed independently and on offline review. 
 The Rust implementation matched C at `9ef47a5` for 1,107,016 deadlines and their fractional phases, 112 GPU completion cases and 100,000 synthetic timing records. Running both versions on the recorded stages of 1,299 earlier and 1,293 new pages reproduced the same timing counters.
 
 Four paired Linux 7.3.9 RAM checks passed and were independently verified offline. Motion matched all 181 Home pages at 58.68 fps. Settings scrolled at 58.25 fps in Raster and 57.56 fps in Retina. All 181 Retina pages retained 2× detail. The moving list matched the previous batch at both resolutions. One Desktop replay checked 40 images, 45 readbacks and 1,959 flips. Each run restored the original framebuffer and returned with unchanged A/B state. These targeted results exclude full L4 and hands-on acceptance.
+
+## Interaction governor migration on 25 December 2026
+
+The generic [interaction governor](desktop.md#generic-interaction-governor-on-linux-739) (`scanout/governor/boost.rs`) and launch/response metrics (`scanout/governor/metrics.rs`) moved into `libfajita_scanout.a` as `#![forbid(unsafe_code)]` `no_std` modules, with fixed-width C ABI glue in `scanout/governor/mod.rs` and layout assertions in [`boost.h`](boost.h) and [`launch_metrics.h`](launch_metrics.h). Only POSIX sysfs/cgroup2/devfreq/PM QoS calls remain in [`boost_sys.h`](boost_sys.h), alongside PID 1 early setup (`init.c`, `session.h`, `boost_group.h`) and Xlib window hooks (`windows.h`, `bridge.c`).
+
+`check_gles.py --extended` passed in 9.32 s, covering 17 `scanout` Rust unit tests (including 6 new governor/metrics tests) and the C/Rust `Governor ABI` tests ([`tests/boost.c`](tests/boost.c), [`tests/launch_metrics.c`](tests/launch_metrics.c)). The full host suite passed 869 tests (5 skipped). On the paired 6T, three fresh offline 7.3.9 RAM builds (`desktop`, `motion`, `apps`) ran cleanly with unchanged A/B state, `GOV cgroups ui=9 apps=3`, `WM boost err=0 off=0`, `END status=0 ... errors=0` and exact Rust-vs-Python nearest-rank P50 parity across all 9 medians:
+
+| Replay | Launches (`c/r/w`) | `active`/`flip`/`settle` P50 (ms) | `pro`/`dem`/`qos`/`gpu` | Home / Lock fps (`>25 ms`) |
+| --- | --- | --- | --- | --- |
+| Desktop | 10 (`5/5/0`) | 65 / 69 / 492 | 10 / 10 / 36 / 36 | 58.82 (`5`) / 60.16 (`0`); kb `198/397 ms` |
+| Motion | 5 (`3/2/0`) | 293 / 300 / 616 | 5 / 5 / 33 / 33 | 58.86 (`4`) / 60.16 (`0`); `opening_calc` `dx=273`, `6` positions, `109.04 ms` |
+| Apps | 11 (`7/4/0`) | 125 / 152 / 435 | 12 / 13 / 37 / 37 | 60.16 (`0`) / 59.04 (`1`) |
+
+All three runs hit only 0-lux `EXIT sensor-check=7` and passed every remaining check in read-only offline review. Strict >0 lux L4 on the Rust refactor and hands-on checks remain pending.
+
+Follow-up review fixes moved the `_NET_WM_PID` cache/watch lifecycle (`scanout/governor/pid_cache.rs`, [`pid_cache.h`](pid_cache.h)) and foreground cgroup promote/demote policy (`scanout/governor/focus.rs`) into `#![forbid(unsafe_code)]` Rust modules, switched formatting FFI to `MaybeUninit<u8>` (with zero-initialized C buffers), exposed `boost_latency_us()` as the single latency source of truth, gated launch/response touch tracking on forwarded contacts only (`swipe_input.h`, `windows.h`), and restricted `boost_report.py` directory normalization strictly to `status/`. On that updated build, `check_gles.py --extended` passed in 10.00 s (20 `scanout` Rust tests, `Governor ABI` OK), `tests/windows.c` compiled cleanly against Rust `libfajita_scanout.a`, and the full host suite passed 869 tests (5 skipped). Three fresh paired 6T RAM checks (`desktop`, `motion`, `apps` in `local/perf-rust-v2.gyFWn4`) ran cleanly with unchanged A/B state, `GOV cgroups ui=9 apps=3`, `err=0 off=0`, exact Rust/Python P50 parity and `0LUX_NON_SENSOR_PASS` offline reviews:
+
+| Replay | Launches (`c/r/w`) | `active`/`flip`/`settle` P50 (ms) | `pro`/`dem`/`qos`/`gpu` | Home / Lock fps (`>25 ms`) |
+| --- | --- | --- | --- | --- |
+| Desktop | 10 (`5/5/0`) | 61 / 65 / 480 | 10 / 10 / 35 / 35 | 59.08 (`3`) / 59.32 (`1`); kb `201/396 ms` |
+| Motion | 5 (`3/2/0`) | 298 / 309 / 626 | 5 / 5 / 35 / 35 | 58.47 (`5`) / 59.46 (`1`); `opening_calc` `dx=273`, `5` positions, `101.72 ms` |
+| Apps | 11 (`7/4/0`) | 118 / 123 / 419 | 12 / 13 / 38 / 38 | 59.63 (`2`) / 59.05 (`1`) |
+
+A second review pass separated normal contact release from cancelled or failed forwarding (`CONTACT_CANCEL`/`CONTACT_IDLE`/`CONTACT_ACTIVE`, calling `lm_touch_cancel()` on viewport slide-out, mid-press input disable, slot replacement, `prior_ignore`, and `panel_contact`/`XTest` errors) and updated `focus.rs`/`boost_sys.h` to distinguish `ENOENT`/`ESRCH` exits from real cgroup read/write errors with bounded retries. `check_gles.py --extended` passed in 9.52 s (20 `scanout` Rust tests, `Governor ABI` OK), `tests/windows.c` compiled cleanly (`-Werror`), and the full host suite passed 869 tests (5 skipped). Three fresh paired 6T RAM checks (`desktop`, `motion`, `apps` in `local/perf-rust-v3.b8rUjf`) returned safely with unchanged A/B state, `GOV cgroups ui=9 apps=3`, `err=0 off=0`, exact Rust/Python P50 parity and `0LUX_NON_SENSOR_PASS` offline reviews. In `apps`, `trace.bin` showed 11 launch operations across v2, v3 and v4, with Camera briefly entering foreground before returning to Home in all three: v2 stayed `37.67 ms` with `1` completed flip (`11` completed launches), v3 stayed `38.11 ms` with `0` completed flips (`10` completed launches), and v4 stayed `38.30 ms` with `2` completed flips (`11` completed launches); only v3 missed a flip during that brief visit.
+
+| Replay | Launches (`c/r/w`) | `active`/`flip`/`settle` P50 (ms) | `pro`/`dem`/`qos`/`gpu` | Home / Lock fps (`>25 ms`) |
+| --- | --- | --- | --- | --- |
+| Desktop | 10 (`5/5/0`) | 65 / 68 / 505 | 10 / 10 / 36 / 36 | 58.70 (`3`) / 59.31 (`1`); kb `183/375 ms` |
+| Motion | 5 (`3/2/0`) | 285 / 289 / 644 | 5 / 5 / 33 / 33 | 59.16 (`3`) / 59.50 (`1`); `opening_calc` `dx=273`, `5` positions, `97.89 ms` |
+| Apps | 10 (`6/4/0`) | 105 / 126 / 410 | 12 / 13 / 38 / 38 | 60.01 (`0`) / 59.07 (`1`) |
+
+A third review pass consolidated the focus retry state machine into Rust (`FocusState`, `boost_focus_retries() = 3`, removing the duplicate C macro), injected fake cgroup/proc paths into `tests/boost.c` so host tests never touch real `/sys/fs/cgroup`, guarded `LaunchMetrics::touch_cancel()` so ignored/never-forwarded touches do not clear a prior valid tap's stats, and added explicit `incomplete=` reporting on `WM launch` (surfaced by `boost_report.py` and validated by `linux739.check_launch_metrics`). `check_gles.py --extended` passed in 11.43 s (20 `scanout` Rust tests, `Governor ABI` OK), `tests/windows.c` compiled cleanly (`-Werror`), and the full host suite passed 870 tests (5 skipped). Three fresh paired 6T RAM checks (`local/perf-rust-v4.n1kb9d`) returned safely with unchanged A/B state, `GOV cgroups ui=9 apps=3`, `err=0 off=0`, `incomplete=0`, exact Rust/Python P50 parity and `0LUX_NON_SENSOR_PASS` offline reviews:
+
+| Replay | Launches (`c/r/w`, `inc`) | `active`/`flip`/`settle` P50 (ms) | `pro`/`dem`/`qos`/`gpu` | Home / Lock fps (`>25 ms`) |
+| --- | --- | --- | --- | --- |
+| Desktop | 10 (`5/5/0`, `0`) | 52 / 64 / 499 | 10 / 10 / 34 / 34 | 58.96 (`4`) / 59.97 (`0`); kb `194/398 ms` |
+| Motion | 5 (`3/2/0`, `0`) | 294 / 315 / 615 | 5 / 5 / 33 / 33 | 58.95 (`4`) / 59.40 (`1`); `opening_calc` `dx=273`, `7` positions, `120.87 ms` |
+| Apps | 11 (`7/4/0`, `0`) | 123 / 127 / 425 | 12 / 13 / 37 / 37 | 60.06 (`0`) / 59.81 (`0`) |

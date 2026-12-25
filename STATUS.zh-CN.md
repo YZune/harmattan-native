@@ -2,7 +2,7 @@
 
 [English](STATUS.md) · [项目首页](README.zh-CN.md) · [开发记录](CHANGELOG.zh-CN.md) · [分级验证](ports/fajita/README.zh-CN.md#分级验证与证据复用)
 
-**开发者预览 · 2026 年 12 月 24 日 · fajita · Linux 7.3.9。** 默认使用双线性缩放的 1× 桌面已通过[离线 RAM 全套 L4 验收](#如何理解验证结果)。记录来自一部已配对手机。请另备可正常通话的手机，重要数据单独备份。
+**开发者预览 · 2026 年 12 月 25 日 · fajita · Linux 7.3.9。** [通用交互调度器](#12-月-25-日通用交互调度器)（`3f422ef`）通过全部主机检查、5/5 组严格光照 ABBA 对比（9/9 组同口径启动计数一致且非传感器复核通过）及 23 轮 L4 运行（`06-navigation_comms` 严格全通过，其余 22 轮因 0 lux 仅报 `EXIT sensor-check=7`，只读离线复核除传感器外全部检查通过）。此前 `9a95a8e` 在光照下通过 23/23 轮严格 L4。记录来自一部已配对手机。请另备可正常通话的手机，重要数据单独备份。
 
 ## 已有能力与待验证项
 
@@ -33,6 +33,17 @@ USB ROM 和电源演练不能启动无线设备。[旧无线试验](ports/fajita
 RAM 临时启动可能影响引导元数据。常驻安装会覆盖现有系统的部分内容。请先读[真机边界](ports/fajita/README.zh-CN.md#真机边界)和[恢复要求](ports/fajita/resident.zh-CN.md#安装前的证据)。
 
 ## 如何理解验证结果
+
+### 12 月 25 日通用交互调度器
+
+- **主机检查（`3f422ef`）。** 全部 868 项单元测试通过（4 项跳过），`check_gles.py --extended` 通过，Xvfb ASan/UBSan 压力测试通过（含 `_NET_WM_PID` 延迟设置、变更与客户端退出后同 XID 复用失效测试）。故障注入验证覆盖部分 uclamp 回滚、空闲/退出重试 GPU 恢复、CPU 采样失败重置基线、拖动/退回桌面/取消触摸排除启动归因、最近秩 P50 一致性、`boost_report.py` 拒绝配对 `status/` 子目录，以及绑定 `trace.bin` 的 `opening_calc` 淡入重叠。
+- **同口径 ABBA 对比（`perf-a3` → `3f422ef`）。** 两侧共用完全一致的前台识别、仅静止点击启动归因、最近秩 P50 和 `motion_replay.py`；`appgl` 与 `services` 两侧启动计数均为 `0`，`navigation_comms` 两侧均为 `7 (5c/2r)`，全部 C 与 Python P50 精确一致，`status/` 子目录与构建目录输出完全一致。全部加速版均报告 `GOV cgroups ui=9 apps=3`、`WM boost err=0 off=0`。
+  - *严格光照配对（`5/9`：`apps`、`raster`、`retina`、`navigation_comms`、`desktop`；累计 `idle/act/launch` 为 `285867/32270/264318 ms`）：* 启动 active P50 `194 → 107 ms`（−44.8%）、flip P50 `207 → 124 ms`（−40.1%）、settle P50 `585 → 481 ms`（−17.8%）；冷启动 flip P50 `364 (n=21) → 242 ms (n=21)`（−33.5%）、settle P50 `759 → 612 ms`（−19.4%）；恢复 flip P50 `58 (n=11) → 54 ms (n=11)`（−6.9%）、settle P50 `369 → 360 ms`（−2.4%）；触摸响应 P50/P95 `110/143 → 109/129 ms`；键盘首绘/稳定 `199/488 → 180/394 ms`（−9.5%/−19.3%）；超过 25 ms 的间隔 `23 → 14`（−39.1%：桌面 `8 → 5`、锁屏 `4 → 2`、设置 `11 → 7`）。
+  - *完整 9/9 诊断对比（含 4 组 0 lux 采集且只读复核除传感器外全通过：`services`、`interaction`、`motion-a2`、`appgl-b2`；累计 `idle/act/launch` 为 `545311/58547/378348 ms`）：* 启动 active P50 `209 → 149 ms`（−28.7%）、flip P50 `227 → 152 ms`（−33.0%）、settle P50 `585 → 483 ms`（−17.4%）；冷启动 flip P50 `364 (n=27) → 242 ms (n=27)`（−33.5%）、settle P50 `759 → 612 ms`（−19.4%）；恢复 flip P50 `57 (n=14) → 54 ms (n=14)`（−5.3%）、settle P50 `365 → 358 ms`（−1.9%）；触摸响应 P50/P95 `109/137 → 109/132 ms`；键盘首绘/稳定 `199/488 → 180/394 ms`；超过 25 ms 的间隔 `31 → 27`（桌面 `14 → 16`、锁屏 `6 → 4`、设置 `11 → 7`）；桌面帧率 `59.91 → 59.84`、锁屏 `59.30 → 59.53`、设置 `57.88 → 58.71`；设置 P95 read-to-flip `12.91 → 13.51 ms`。
+- **保留的早期失败记录。** 在 `3f422ef` 批次中，`motion-a1`（实时时钟缩略图 2 LSB）、`appgl-b1`（`xbridge` 启动前 `DRIVER events ... crashes=1`）和 `desktop-b1`（Gallery `faces` 校验）均安全返回 A/B 且未计入上表。上一版 `9a95a8e` 的 `motion-b1`～`b4` 亦保持原样。
+- **L4 套件（`3f422ef` 与早期 `9a95a8e`）。** 光照条件下，`9a95a8e` 曾一次通过 23/23 轮严格 L4（522 张图像、628 次回读/检查、29,364 次翻页，电池 `17.0–17.7 °C`，双槽未变）。在冻结提交 `3f422ef` 上，全部 23 轮 L4 均一次返回且双槽未变（522 张图像、630 次回读/检查、29,381 次翻页，连续 4 轮 Desktop 键盘稳定 `388–396 ms`，`GOV cgroups ui=8/9 apps=3`，全部 `err=0 off=0`，电池 `16.0–16.6 °C`，`01-appgl` 与 `07-services` 均为 `WM launch n=0`）：`06-navigation_comms` 严格全通过，其余 22 轮仅触发 0 lux `EXIT sensor-check=7`，只读离线复核除传感器外全部检查通过（含绑定 `trace.bin` 的 `02-motion` 与 `23-power`）。
+- **待测限制。** 在 >0 lux 光照下重跑 `3f422ef` 严格 L4 以及真人手指触摸手感、面板可见性、扬声器听感、长期耗电和热平衡尚未实测。
+- **迁入 Rust（`70a20fa`、`318eb45`、`1bf6cd6` 及后续修复）。** 已将交互调度器（`scanout/governor/boost.rs`）、前台 cgroup 升降级策略与重试状态机（`scanout/governor/focus.rs`、`FocusState`、`boost_focus_retries() = 3`，区分 `ENOENT`/`ESRCH` 退出与真实读写错误并在 `tests/boost.c` 注入模拟路径隔离系统 cgroup）、`_NET_WM_PID` 缓存与监听表（`scanout/governor/pid_cache.rs`）及启动/触摸响应统计（`scanout/governor/metrics.rs`）以 `#![forbid(unsafe_code)]` `no_std` 模块形式迁入 `libfajita_scanout.a`，采用 `MaybeUninit<u8>` 安全输出缓冲 FFI、`boost_latency_us()` 统一延迟来源、区分已跟踪取消与未转发触摸的门控（被忽略触摸不再清除上一次有效点击统计）、显式输出 `incomplete=` 未完成启动计数（修正此前对 `apps` `11 → 10` 的误判：`trace.bin` 显示 Camera 短暂进入前台约 38 ms 无翻页即退回桌面并消费点击），并限制 `boost_report.py` 仅归一化 `status/`（详见[显示桥记录](ports/fajita/scanout.zh-CN.md#2026-年-12-月-25-日交互调度器迁入-rust)）。`check_gles.py --extended`（11.43 秒，20 项 `scanout` Rust 测试）、`tests/windows.c` 编译与全部 870 项主机测试（5 项跳过）通过；配对 6T 定向 RAM 验证（`local/perf-rust-v4.n1kb9d`：`desktop`、`motion`、`apps`）均为 `GOV cgroups ui=9 apps=3`、`err=0 off=0`、`incomplete=0`、Rust/Python P50 精确一致且双槽未变（`apps` `n=11`，`opening_calc` `7` 位置 / `120.87 ms`，仅 0 lux `EXIT sensor-check=7`，非传感器离线复核全通过）。Rust 重构版在 >0 lux 下的严格 L4 仍待补跑。
 
 ### 12 月 24 日默认启用双线性缩放
 

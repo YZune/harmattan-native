@@ -6,6 +6,7 @@ import struct
 import apps_replay as apps
 import desktop_replay as shell
 import launcher_grid
+import replay_trace
 import retail_pixels as pixels
 import retail_ui as ui
 import switcher_replay
@@ -304,8 +305,10 @@ def trajectory(points, direction, sample=None, *, handoff=None):
     """Times are in microseconds, signed window positions in thousandths of a pixel."""
     # Only the original crossFadeTo may fast-forward the current group.
     # Match the last submitted translation exactly to that native call.
+    # Boosted cold launches reach crossFadeTo sooner (~98-128 ms vs ~196 ms),
+    # so only the cut-early floor uses 7 swaps / 5 positions / 85 ms.
     cut = handoff is not None and handoff['state'] == 2 and points and handoff['swap'] == points[-1][0]-1
-    require((10 if cut else 16) <= len(points) <= 32 and points[0][2] == direction*480000 and not points[-1][2],
+    require((7 if cut else 16) <= len(points) <= 32 and points[0][2] == direction*480000 and not points[-1][2],
             'incomplete Swipe trajectory')
     require(all(b[0] == a[0]+1 for a, b in zip(points, points[1:])),
             'missing compositor swaps')
@@ -315,10 +318,10 @@ def trajectory(points, direction, sample=None, *, handoff=None):
     distances = [x for _, _, x in visible]
     positions = len(set(distances))
     elapsed = [(t-points[0][1]) & 0xffffffff for _, t, _ in points]
-    minimum = min(14, max(7, elapsed[-1]//16000 - 2)) if cut else 14
+    minimum = min(14, max(5, elapsed[-1]//16000 - 2)) if cut else 14
     require(positions >= minimum and min(distances) > 0 and max(distances) <= 480000 and
             distances == sorted(distances, reverse=True), 'sparse, wrong or reversing side entry')
-    require(elapsed == sorted(set(elapsed)) and (120000 if cut else 265000) <= elapsed[-1] <= 335000 and
+    require(elapsed == sorted(set(elapsed)) and (85000 if cut else 265000) <= elapsed[-1] <= 335000 and
             steady_entry([b-a for a, b in zip(elapsed, elapsed[1:])]),
             'stalled or instantaneous entry')
     # Qt evaluates the animation at integer milliseconds. Recover the
@@ -678,7 +681,22 @@ EDGE_STROKES = (('calc', -385, 0), ('calc', 0, 178), ('calc', 385, 0),
                 ('clock', 385, 0), ('contacts', 385, 0), ('contacts', 0, -650))
 
 
-def fade_trace(text, handoffs, frames):
+def _signed_us(a, b):
+    return ((a - b + (1 << 31)) & 0xffffffff) - (1 << 31)
+
+
+def _capture_done_us(session, text, label):
+    match = re.search(rf'^UI_TEST image=(\d+) label={re.escape(label)} ', text, re.M)
+    if not match or not (session / 'trace.bin').is_file():
+        return None
+    target_idx = int(match.group(1))
+    for event in replay_trace.decode(replay_trace.read(session)):
+        if event.get('kind') == 'image' and event.get('index') == target_idx:
+            return event['us']
+    return None
+
+
+def fade_trace(text, handoffs, frames, *, capture_done_us=None):
     """Check the native crossFadeTo after each translation, up to direct scanout."""
     streams = {'opening_calc': [], 'clock': []}
     pages = []
@@ -748,7 +766,17 @@ def fade_trace(text, handoffs, frames):
                           and 0 < ((end-t) & 0xffffffff) <= 85000), None)
             require(match is not None, 'crossfade page without a matching swap '+app)
             matches.append(match)
-        require(len(matches) >= max(11, len(swaps)-4) and matches[0] <= 2 and
+        # Allow matches[0] <= 4 only when boosted opening_calc cuts under
+        # 120 ms AND trace.bin confirms UI_TEST image=15 finished overlapping
+        # the fade start within +/-25 ms of the first matched swap.
+        entry_us = (int(path[-1][1]) - int(path[0][1])) & 0xffffffff
+        overlap = (name == 'opening_calc' and entry_us < 120000 and
+                   capture_done_us is not None and
+                   0 < ((capture_done_us - swaps[0][1]) & 0xffffffff) < 120000 and
+                   bool(matches) and
+                   abs(_signed_us(swaps[matches[0]][1], capture_done_us)) <= 25000)
+        first_limit = 4 if overlap else 2
+        require(len(matches) >= max(11, len(swaps)-4) and matches[0] <= first_limit and
                 matches[-1] >= len(swaps)-3 and
                 all(b-a <= 2 for a, b in zip(matches, matches[1:])),
                 'insufficient intermediate crossfade pages '+app)
@@ -909,7 +937,8 @@ def check_session(session, text, capture, *, game=True, terminal=False, bilinear
     handoffs = splash_handoffs(text, windows)
     return dict(**locks, clients=clients, frames=len(images), pan_px=pan, menu_px=offsets, pinch=pinch,
                 entrances=entrances(text, frames, capture, handoffs), pan_trace=pan_trace(text),
-                fades=fade_trace(text, handoffs, frames),
+                fades=fade_trace(text, handoffs, frames,
+                                 capture_done_us=_capture_done_us(session, text, 'opening_calc')),
                 edges=edge_traces(text, windows, frames, capture),
                 unlock_drag=unlock_drag(text, capture), continuous=continuous_entries(text, capture, clock=handoffs['clock']))
 

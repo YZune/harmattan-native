@@ -36,6 +36,9 @@ static const char *name_of[] = {"none", "home", "calc", "notes", "clock", "organ
 static Display *d;
 static Window root, win[ROLE_COUNT], keyboard, ovi_window;
 static Atom state_atom;
+#if defined(FAJITA_LINUX_739) && defined(WITH_HARDWARE)
+static Atom pid_atom;
+#endif
 static enum role front;
 static int errors, returning, restored;
 #ifdef WITH_MCOMPOSITOR
@@ -83,6 +86,9 @@ static int observer_init(void) {
     shape_event += ShapeNotify;
 #endif
     state_atom = XInternAtom(d, "WM_STATE", False);
+#if defined(FAJITA_LINUX_739) && defined(WITH_HARDWARE)
+    pid_atom = XInternAtom(d, "_NET_WM_PID", False);
+#endif
     XSelectInput(d, root, SubstructureNotifyMask | StructureNotifyMask);
     XSync(d, False);
     printf("WM observer=1 composite=%d.%d\n", major, minor);
@@ -103,7 +109,8 @@ static int xerror(Display *display, XErrorEvent *e) {
     /* Qt also creates short-lived popup windows. A window gone between
        QueryTree and inspection must not become a focus or swipe target. */
     if (e->error_code == BadWindow &&
-        (e->request_code == X_GetWindowAttributes || e->request_code == X_GetProperty))
+        (e->request_code == X_GetWindowAttributes || e->request_code == X_GetProperty ||
+         e->request_code == X_ChangeWindowAttributes))
         return 0;
     printf("X_ERROR type=%d request=%d window=%lx\n", e->error_code, e->request_code,
            e->resourceid);
@@ -185,6 +192,53 @@ static Bool invalidate_child(Display *display, XEvent *event, XPointer unused) {
 }
 #endif
 
+#if defined(FAJITA_LINUX_739) && defined(WITH_HARDWARE)
+#include "ui_owner.h"
+#include "pid_cache.h"
+static struct pid_cache pid_cache;
+static Window active_app_win;
+static unsigned long active_app_pid;
+
+static Bool invalidate_pid(Display *display, XEvent *e, XPointer arg) {
+    (void)display;
+    (void)arg;
+    switch (e->type) {
+    case PropertyNotify:
+        if (pid_atom && e->xproperty.atom == pid_atom)
+            pid_cache_invalidate_property(&pid_cache, e->xproperty.window);
+        break;
+    case DestroyNotify:
+        pid_cache_invalidate_window(&pid_cache, e->xdestroywindow.window);
+        break;
+    case CreateNotify:
+        pid_cache_invalidate_window(&pid_cache, e->xcreatewindow.window);
+        break;
+    case UnmapNotify:
+        pid_cache_invalidate_property(&pid_cache, e->xunmap.window);
+        break;
+    case MapNotify:
+        pid_cache_invalidate_property(&pid_cache, e->xmap.window);
+        break;
+    default:
+        break;
+    }
+    return False; /* Keep event ordering intact for the notices drain. */
+}
+
+static unsigned long cached_owner_pid(Window window) {
+    struct pid_lookup look = pid_cache_prepare(&pid_cache, window);
+    if (look.need_watch)
+        XSelectInput(d, window, PropertyChangeMask);
+    if (look.pid)
+        return (unsigned long)look.pid;
+    unsigned long pid = owner_pid(window);
+    /* Store only non-zero PIDs for actively watched windows. */
+    if (look.cacheable && pid)
+        pid_cache_store(&pid_cache, window, pid);
+    return pid;
+}
+#endif
+
 static void inspect(void) {
     Window r, parent, *child = NULL, old[ROLE_COUNT];
     /* In observer mode keep notices that arrive after the tree snapshot.
@@ -219,6 +273,15 @@ static void inspect(void) {
 #endif
     keyboard = 0;
     ovi_window = 0;
+#if defined(FAJITA_LINUX_739) && defined(WITH_HARDWARE)
+    Window scan_app_win = None;
+    unsigned long scan_app_pid = 0;
+    pid_cache_begin_scan(&pid_cache);
+    if (XPending(d)) {
+        XEvent unused;
+        XCheckIfEvent(d, &unused, invalidate_pid, NULL);
+    }
+#endif
     static Window recorded[32];
     static char recorded_class[32][64];
     static int recorded_count;
@@ -286,7 +349,37 @@ static void inspect(void) {
 #endif
             win[which] = child[i];
         }
+#if defined(FAJITA_LINUX_739) && defined(WITH_HARDWARE)
+        if (a.class == InputOutput && !a.override_redirect &&
+            a.width == CANVAS_W && a.height == CANVAS_H) {
+            if (which == DESKTOP) {
+                scan_app_win = None;
+                scan_app_pid = 0;
+            } else {
+                int is_overlay = (child[i] == keyboard);
+#ifdef WITH_RETAIL_UI
+                if (lock_at == (int)i)
+                    is_overlay = 1;
+#endif
+                if (!is_overlay && a.depth != 32) {
+                    unsigned long wpid = cached_owner_pid(child[i]);
+                    if (wpid) {
+                        scan_app_win = child[i];
+                        scan_app_pid = wpid;
+                    }
+                }
+            }
+        }
+#endif
     }
+#if defined(FAJITA_LINUX_739) && defined(WITH_HARDWARE)
+    pid_cache_end_scan(&pid_cache);
+    active_app_win = scan_app_win;
+    active_app_pid = scan_app_pid;
+#ifdef FAJITA_LAUNCH_METRICS_H
+    bridge_active_window(active_app_pid);
+#endif
+#endif
 #ifdef FAJITA_LINUX_739
     watch_ime(keyboard);
 #elif defined(WITH_HARDWARE) && !defined(WITH_MCOMPOSITOR)
@@ -390,31 +483,69 @@ static void inspect(void) {
 static int can_leave(void) { return !locking() && win[DESKTOP] && front >= CALC && win[front]; }
 #endif
 
+enum { CONTACT_CANCEL = -1, CONTACT_IDLE = 0, CONTACT_ACTIVE = 1 };
+
 #ifdef WITH_MCOMPOSITOR
 #include "swipe_input.h"
 #endif
 
-static void handle(struct action a, struct touch *t, const struct contacts *input) {
+static int handle(struct action a, struct touch *t, const struct contacts *input) {
 #ifdef WITH_MCOMPOSITOR
-    forward_contact(a, t, input);
+    return forward_contact(a, t, input);
 #else
+    static int xtest_pressed, xtest_failed;
     (void)input;
     /* Dedicated hardware probes have no WM or desktop gestures. */
     (void)t;
     if (a.kind == NONE)
-        return;
-    XTestFakeMotionEvent(d, 0, ui_x(a.x), ui_y(a.y), 0);
-    if (a.kind == DOWN || a.kind == UP)
-        XTestFakeButtonEvent(d, 1, a.kind == DOWN, 0);
+        return xtest_pressed ? (xtest_failed ? CONTACT_CANCEL : CONTACT_ACTIVE) : CONTACT_IDLE;
+    if (a.kind == DOWN)
+        xtest_failed = 0;
+    if (!XTestFakeMotionEvent(d, 0, ui_x(a.x), ui_y(a.y), 0))
+        xtest_failed = 1;
+    int result = CONTACT_IDLE;
+    if (a.kind == DOWN || a.kind == UP) {
+        if (!XTestFakeButtonEvent(d, 1, a.kind == DOWN, 0))
+            xtest_failed = 1;
+        if (a.kind == DOWN) {
+            xtest_pressed = 1;
+            result = xtest_failed ? CONTACT_CANCEL : CONTACT_ACTIVE;
+        } else {
+            int was_failed = xtest_failed;
+            xtest_pressed = xtest_failed = 0;
+            result = was_failed ? CONTACT_CANCEL : CONTACT_IDLE;
+        }
+    } else {
+        result = xtest_pressed ? (xtest_failed ? CONTACT_CANCEL : CONTACT_ACTIVE) : CONTACT_IDLE;
+    }
     XFlush(d);
+    return result;
 #endif
 }
 
 static void input_report(struct contacts *input, struct touch *t, int enabled) {
+    int prior_ignore = input->ignore;
 #ifdef WITH_MCOMPOSITOR
-    handle(sync_desktop(&guard, input, t, enabled, can_leave()), t, input);
+    struct action a = sync_desktop(&guard, input, t, enabled, can_leave());
 #else
-    handle(sync_contacts(input, t, enabled, PASSTHROUGH), t, input);
+    struct action a = sync_contacts(input, t, enabled, PASSTHROUGH);
+#endif
+    int status = handle(a, t, input);
+#if defined(FAJITA_LINUX_739) && defined(WITH_HARDWARE) && defined(FAJITA_LAUNCH_METRICS_H)
+    int cancelled = (status < 0) || (t->state == IGNORED) || (a.kind == UP && prior_ignore);
+    if (cancelled) {
+        bridge_touch_cancel();
+    } else if (status > 0) {
+        int has_pos = (a.kind == DOWN || a.kind == MOVE);
+        bridge_touch_state(1, has_pos, has_pos ? a.x : 0, has_pos ? a.y : 0);
+        if (a.kind == DOWN && a.y != t->y)
+            bridge_touch_state(1, 1, t->x, t->y);
+    } else {
+        bridge_touch_state(0, 0, 0, 0);
+    }
+#else
+    (void)prior_ignore;
+    (void)status;
 #endif
 }
 
@@ -423,5 +554,8 @@ static void cancel_input(struct touch *t) {
     handle(cancel_desktop(&guard, t), t, NULL);
 #else
     handle(cancel_touch(t), t, NULL);
+#endif
+#if defined(FAJITA_LINUX_739) && defined(WITH_HARDWARE) && defined(FAJITA_LAUNCH_METRICS_H)
+    bridge_touch_cancel();
 #endif
 }

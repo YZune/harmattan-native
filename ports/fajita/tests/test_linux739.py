@@ -1540,6 +1540,73 @@ class RamKernel(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'input damage'):
                 linux739.check_ime_damage(bad, desktop=True)
 
+    def test_launch_metrics(self):
+        empty = ('WM launch n=0 cold=0 resume=0 switch=0 active_p50=0 flip_p50=0 settle_p50=0\n'
+                 'WM response n=0 p50=0 p95=0 max=0\n')
+        good = ('WM launch n=2 cold=1 resume=1 switch=0 active_p50=140 flip_p50=190 settle_p50=340\n'
+                'WM launch_ms k=c,r a=140,150 f=190,210 s=340,500\n'
+                'WM response n=2 p50=18 p95=45 max=45\n')
+        good_inc = ('WM launch n=2 cold=1 resume=1 switch=0 active_p50=140 flip_p50=190 settle_p50=340 incomplete=1\n'
+                    'WM launch_ms k=c,r a=140,150 f=190,210 s=340,500\n'
+                    'WM response n=2 p50=18 p95=45 max=45\n')
+        linux739.check_launch_metrics(empty)
+        linux739.check_launch_metrics(good)
+        linux739.check_launch_metrics(good_inc)
+        for bad in (
+            '',
+            'WM launch n=1 cold=1 resume=0 switch=0 active_p50=200 flip_p50=100 settle_p50=300\n'
+            'WM launch_ms k=c a=200 f=100 s=300\n'
+            'WM response n=0 p50=0 p95=0 max=0\n',
+            'WM launch n=1 cold=0 resume=0 switch=0 active_p50=100 flip_p50=100 settle_p50=100\n'
+            'WM launch_ms k=c a=100 f=100 s=100\n'
+            'WM response n=0 p50=0 p95=0 max=0\n',
+            'WM launch n=2 cold=2 resume=0 switch=0 active_p50=140 flip_p50=190 settle_p50=340\n'
+            'WM launch_ms k=c,r a=140,150 f=190,210 s=340,500\n'
+            'WM response n=0 p50=0 p95=0 max=0\n',
+            'WM launch n=2 cold=1 resume=1 switch=0 active_p50=140 flip_p50=190 settle_p50=340\n'
+            'WM launch_ms k=c a=140 f=190 s=340\n'
+            'WM response n=0 p50=0 p95=0 max=0\n',
+            'WM launch n=0 cold=0 resume=0 switch=0 active_p50=0 flip_p50=0 settle_p50=0\n'
+            'WM launch_ms k=c a=1 f=2 s=3\n'
+            'WM response n=0 p50=0 p95=0 max=0\n',
+            'WM launch n=0 cold=0 resume=0 switch=0 active_p50=0 flip_p50=0 settle_p50=0\n'
+            'WM response n=1 p50=50 p95=40 max=60\n',
+            good + 'WM response n=0 p50=0 p95=0 max=0\n',
+        ):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                linux739.check_launch_metrics(bad)
+
+    def test_boost_summary(self):
+        base = ('WM cpuidle cpu0=WFI:1,cpu-sleep-0-0:811 cpu4=WFI:1,cpu-sleep-1-0:885\n'
+                'GOV cgroups ui=8 apps=1\n')
+        good = (base + 'BOOST app=1 pid=300\n'
+                'WM boost idle=5000 act=1000 launch=2000 tr=3 pro=1 dem=1 qos=1 gpu=1 err=0 off=0\n')
+        idle = (base +
+                'WM boost idle=5000 act=0 launch=0 tr=0 pro=0 dem=0 qos=0 gpu=0 err=0 off=0\n')
+        linux739.check_boost(good, replay=True)
+        linux739.check_boost(idle, replay=False)
+        for bad in (
+            '',
+            idle,  # replay=True must reject all-zero counters
+            base + 'GOV unavailable=mount errno=1\n'
+            'WM boost idle=5000 act=1000 launch=2000 tr=2 pro=1 dem=1 qos=1 gpu=1 err=0 off=0\n',
+            base + 'GOV assign_failed=/usr/bin/Xorg group=ui errno=13\n'
+            'WM boost idle=5000 act=1000 launch=2000 tr=2 pro=1 dem=1 qos=1 gpu=1 err=0 off=0\n',
+            'WM cpuidle cpu0=WFI:1 cpu4=WFI:1\nGOV cgroups ui=5 apps=1\n'
+            'WM boost idle=5000 act=1000 launch=2000 tr=2 pro=1 dem=1 qos=1 gpu=1 err=0 off=0\n',
+            'WM cpuidle cpu0=WFI:1 cpu4=WFI:1\nGOV cgroups ui=8 apps=0\n'
+            'WM boost idle=5000 act=1000 launch=2000 tr=2 pro=1 dem=1 qos=1 gpu=1 err=0 off=0\n',
+            base + 'BOOST app=1 pid=300\n'
+            'WM boost idle=5000 act=1000 launch=2000 tr=2 pro=0 dem=0 qos=1 gpu=1 err=0 off=0\n',
+            base + 'WM boost idle=5000 act=1000 launch=2000 tr=1 pro=1 dem=1 qos=1 gpu=1 err=0 off=0\n',
+            base + 'WM boost idle=5000 act=1000 launch=2000 tr=2 pro=1 dem=1 qos=1 gpu=1 err=1 off=0\n',
+            base + 'WM boost idle=5000 act=1000 launch=2000 tr=2 pro=1 dem=1 qos=1 gpu=1 err=0 off=4\n',
+            base + 'WM boost idle=0 act=1000 launch=2000 tr=2 pro=1 dem=1 qos=1 gpu=1 err=0 off=0\n',
+            good * 2,
+        ):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                linux739.check_boost(bad, replay=True)
+
     def test_movie_sink_reports_single_disabled_expose_redraw(self):
         line = 'MPI expose=0\n'
         linux739.check_movie_sink(line)

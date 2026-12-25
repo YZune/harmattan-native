@@ -292,6 +292,7 @@ static void devices(void) {
 #if defined(MYDOCS_CHECK) || defined(MYDOCS_PIN)
 #include "userdata.h"
 #endif
+static int cgroup_ready;
 #include "session.h"
 #ifdef WITH_RADIO_GUARD
 #include "host_power.h"
@@ -383,6 +384,46 @@ int main(void) {
     if ((mkdir("/dev/pts", 0755) && errno != EEXIST) ||
         mount("devpts", "/dev/pts", "devpts", MS_NOSUID | MS_NOEXEC, "mode=0600"))
         say("Terminal devpts unavailable errno=%d\n", errno);
+#endif
+#if defined(FAJITA_LINUX_739) && defined(WITH_HARDWARE)
+    {
+        const char *step = NULL;
+        if (mkdir("/sys/fs/cgroup", 0755) && errno != EEXIST)
+            step = "mkdir_root";
+        else if (mount("cgroup2", "/sys/fs/cgroup", "cgroup2",
+                       MS_NOSUID | MS_NODEV | MS_NOEXEC, NULL))
+            step = "mount";
+        else {
+            int f = open("/sys/fs/cgroup/cgroup.subtree_control", O_WRONLY | O_CLOEXEC);
+            if (f < 0 || write(f, "+cpu", 4) != 4)
+                step = "subtree_cpu";
+            if (f >= 0)
+                close(f);
+        }
+        static const struct { const char *dir, *weight; } groups[] = {
+            {"/sys/fs/cgroup/ui", "1000"},
+            {"/sys/fs/cgroup/fg", "1000"},
+            {"/sys/fs/cgroup/apps", "100"},
+        };
+        for (unsigned i = 0; !step && i < sizeof groups / sizeof groups[0]; ++i) {
+            if (mkdir(groups[i].dir, 0755) && errno != EEXIST) {
+                step = "mkdir_group";
+                break;
+            }
+            char wpath[64];
+            snprintf(wpath, sizeof wpath, "%s/cpu.weight", groups[i].dir);
+            int f = open(wpath, O_WRONLY | O_CLOEXEC);
+            size_t len = strlen(groups[i].weight);
+            if (f < 0 || write(f, groups[i].weight, len) != (ssize_t)len)
+                step = "weight";
+            if (f >= 0)
+                close(f);
+        }
+        if (step)
+            say("GOV unavailable=%s errno=%d\n", step, errno);
+        else
+            cgroup_ready = 1;
+    }
 #endif
     umask(0022);
     mkdir("/tmp/.X11-unix", 01777);

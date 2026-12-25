@@ -6,6 +6,7 @@
 
 mod damage;
 mod geometry;
+mod governor;
 mod input;
 mod pages;
 mod queue;

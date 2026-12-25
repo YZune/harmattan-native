@@ -639,6 +639,58 @@ def check_ime_damage(text, *, desktop):
             and bool(waits) == bool(elapsed), 'invalid input damage or wait budget')
 
 
+def check_launch_metrics(text):
+    """Validate generic launch and response metric lines without gating on timing values."""
+    launches = re.findall(
+        r'^WM launch n=(\d+) cold=(\d+) resume=(\d+) switch=(\d+) '
+        r'active_p50=(\d+) flip_p50=(\d+) settle_p50=(\d+)(?: incomplete=(\d+))?$', text, re.M)
+    require(len(launches) == text.count('WM launch ') == 1, 'missing launch metrics')
+    n, cold, resume, sw, a_p50, f_p50, s_p50 = map(int, launches[0][:7])
+    require(cold + resume + sw == n and 0 <= a_p50 <= f_p50 <= s_p50, 'invalid launch metric order')
+    samples = re.findall(
+        r'^WM launch_ms k=([crw,]+) a=([0-9,]+) f=([0-9,]+) s=([0-9,]+)$', text, re.M)
+    if n == 0:
+        require(not samples, 'unexpected launch samples')
+    else:
+        require(len(samples) == 1, 'missing launch sample list')
+        kl = samples[0][0].split(',')
+        al, fl, sl = ([int(x) for x in group.split(',')] for group in samples[0][1:])
+        require(len(kl) == len(al) == len(fl) == len(sl) == n, 'wrong launch sample count')
+        require(kl.count('c') == cold and kl.count('r') == resume and kl.count('w') == sw,
+                'wrong launch kind counts')
+        require(all(0 <= a <= f <= s for a, f, s in zip(al, fl, sl)), 'invalid launch sample order')
+    responses = re.findall(r'^WM response n=(\d+) p50=(\d+) p95=(\d+) max=(\d+)$', text, re.M)
+    require(len(responses) == text.count('WM response ') == 1, 'missing response metrics')
+    rn, p50, p95, mx = map(int, responses[0])
+    require(0 <= p50 <= p95 <= mx and (rn > 0 or mx == 0), 'invalid response metric order')
+
+
+def check_boost(text, *, replay=True):
+    """Require the generic governor summary, cgroup placement and active evidence."""
+    require('GOV unavailable=' not in text, 'interaction governor cgroup setup failed')
+    require('GOV assign_failed=' not in text, 'interaction governor cgroup assignment failed')
+    cpuidle = re.findall(r'^WM cpuidle cpu0=(\S+) cpu4=(\S+)$', text, re.M)
+    require(len(cpuidle) == text.count('WM cpuidle ') == 1, 'missing cpuidle summary')
+    cgroups = re.findall(r'^GOV cgroups ui=(\d+) apps=(\d+)$', text, re.M)
+    require(len(cgroups) == text.count('GOV cgroups ') == 1, 'missing cgroup counts')
+    ui_n, apps_n = map(int, cgroups[0])
+    require(ui_n >= 6 and apps_n >= 1, 'incomplete cgroup placement')
+    records = re.findall(
+        r'^WM boost idle=(\d+) act=(\d+) launch=(\d+) tr=(\d+) pro=(\d+) dem=(\d+) '
+        r'qos=(\d+) gpu=(\d+) err=(\d+) off=(\d+)$', text, re.M)
+    require(len(records) == text.count('WM boost ') == 1, 'missing boost summary')
+    idle, act, launch, tr, pro, dem, qos, gpu, err, off = map(int, records[0])
+    require(err == 0 and off == 0 and idle > 0 and (tr == 0 or tr >= 2),
+            'interaction governor faulted')
+    require(act >= 0 and launch >= 0 and qos >= 0 and gpu >= 0 and pro >= 0 and dem >= 0,
+            'invalid boost counters')
+    if replay:
+        require(tr >= 2 and (act > 0 or launch > 0) and qos > 0 and gpu > 0,
+                'interaction governor did not activate during replay')
+        if 'BOOST app=' in text:
+            require(pro > 0, 'foreground app promotion did not run')
+
+
 def check_movie_sink(text):
     """Check the property read back from MPI's own PR1.3 XImage sink."""
     require(re.findall(r'^MPI expose=(.*)$', text, re.M) == ['0'], 'wrong startup movie redraw mode')

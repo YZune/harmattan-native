@@ -728,3 +728,7 @@ readback 和八个固定键盘采样。这四轮没有失败；`v568`、`v570` �
 2. **电池与音频**　继续验证充电器插拔、低电量和省电模式切换。追踪其余路由策略、设备调校和反馈服务，单独验收其他声音和输出路径。
 3. **触觉反馈**　在[交互桌面](#触觉反馈)继续验证通知手感、力度设置和静默情景模式。
 4. **会话服务**　保留[本地通信历史](#通信历史)的联系人改名和跨客户端已读检查。传输和账户激活单独处理。后续冷启动时继续核对图库同日期照片的顺序和键盘首次采样。
+
+### 前台应用 cgroup 归属
+
+在 Linux 7.3.9 上，PID 1 将显示与桌面栈（`Xorg`、`mcompositor`、`meegotouchhome`、`sysuid`、`meego-im-uiserver`、`xbridge`、`gles-worker`、`app-gles-hub`）放入 cgroup2 `ui` 组，将 `applauncherd` 放入 `apps` 组（[`boost_group.h`](boost_group.h)），并通过 `GOV assign_failed=` 记录分配失败、`GOV cgroups` 上报进程计数。当观察器通过 `XQueryTree` 与 `_NET_WM_PID`（不引入 `_NET_ACTIVE_WINDOW`）识别到前台窗口 PID 时，`xbridge` 将其从 `apps` 提权至 `fg` 并将上一个前台进程降回 `apps`，完整保留原版 PR1.3 服务归属与进程边界。

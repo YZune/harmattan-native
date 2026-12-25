@@ -34,6 +34,7 @@ QUICK = {
     'Host regression': ('test_appgles', 'test_build_cache', 'test_check_gles', 'test_linux739', 'test_paired_boot',
                         'test_public_tree', 'test_port.SourceOnly.test_gles_wire'),
     '7.3.9 display': ('test_desktop', 'test_retail_ui'),
+    'Governor ABI': ('test_port.SourceOnly.test_governor_abi',),
 } | EGL | SCANOUT | TOUCH
 # Start the pixel comparisons and C helpers first. The launcher button cases
 # check every exposed channel, so run independent feedback states in parallel.

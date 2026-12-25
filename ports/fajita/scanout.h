@@ -163,6 +163,9 @@ static void completed_write(struct frame_job job, bool gpu) {
     long time = t.finished;
     long bytes = (long)(job.rows.end - job.rows.begin) * stride;
     long age = scanout_record(&totals, &last_write, &t, bytes, job.check, gpu);
+#ifdef FAJITA_LAUNCH_METRICS_H
+    bridge_completed_flip(t.started, t.finished);
+#endif
     (void)time;
     (void)age;
     ++updates;

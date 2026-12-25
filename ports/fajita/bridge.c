@@ -42,6 +42,36 @@ static int activity_event(int gesture, int pressed) {
 #define TRACE_BRIDGE
 #include "replay_trace.h"
 #endif
+#if defined(FAJITA_LINUX_739) && defined(WITH_HARDWARE)
+#include "launch_metrics.h"
+#include "boost_sys.h"
+static struct launch_metrics metrics;
+static struct boost_sys governor;
+static long msec(void);
+static void bridge_active_window(unsigned long pid) {
+    long now = msec();
+    int change = lm_active_window(&metrics, now, pid);
+    if (change) {
+        if (pid) {
+            governor.has_activation = 1;
+            governor.last_activation_ms = now;
+        }
+        boost_sys_request_focus(&governor, pid);
+    }
+}
+static void bridge_completed_flip(long started_us, long finished_us) {
+    long done_ms = finished_us / 1000;
+    lm_flip(&metrics, started_us / 1000, done_ms);
+    governor.has_frame = 1;
+    governor.last_frame_ms = done_ms;
+}
+static void bridge_touch_state(int touching, int has_pos, int x, int y) {
+    lm_touch_pos(&metrics, msec(), touching, has_pos, x, y);
+}
+static void bridge_touch_cancel(void) {
+    lm_touch_cancel(&metrics);
+}
+#endif
 #include "windows.h"
 #include "presentation.h"
 
@@ -987,6 +1017,8 @@ int main(int argc, char **argv) {
     int idle_poll = 0;
 #ifdef FAJITA_LINUX_739
     struct render_hint hint = {0};
+    boost_sys_init(&governor);
+    long boost_deadline = 0;
 #endif
     FILE *deadline = fopen("/run/ui-until", "we");
     if (deadline) {
@@ -1168,6 +1200,19 @@ int main(int argc, char **argv) {
 #endif
 #ifdef FAJITA_LINUX_739
         render_activity(&hint, now, ready && output.running && activity, get_render_attr, set_render_attr);
+        lm_tick(&metrics, now);
+        {
+            struct boost_inputs bin = {
+                .touching = metrics.touching,
+                .has_release = metrics.has_release,
+                .last_release_ms = metrics.last_release_ms,
+                .has_frame = governor.has_frame,
+                .last_frame_ms = governor.last_frame_ms,
+                .has_activation = governor.has_activation,
+                .last_activation_ms = governor.last_activation_ms,
+            };
+            boost_deadline = boost_step(&governor.state, now, &bin, &governor.ops);
+        }
 #endif
         if (activity) {
             if (idle_poll && previous_contacts != real_events)
@@ -1185,6 +1230,11 @@ int main(int argc, char **argv) {
             int released = finger.state == IDLE && panel.primary < 0;
             int listen = startup_damage || idle_poll || (ready && released);
             long budget = next - now;
+#ifdef FAJITA_LINUX_739
+            if (boost_deadline > now && budget > boost_deadline - now)
+                budget = boost_deadline - now;
+            boost_sys_service_focus(&governor);
+#endif
 #if defined(FAJITA_LINUX_739) && defined(DESKTOP_CHECK)
             /* Observe the source window between compositor swaps during
              * Maliit entry. Keep the next presentation and input deadlines. */
@@ -1350,10 +1400,18 @@ int main(int argc, char **argv) {
     stop_writer();
 #ifdef FAJITA_LINUX_739
     render_activity(&hint, hint.until, 0, get_render_attr, set_render_attr);
+    boost_restore_idle(&governor.state, msec(), &governor.ops);
     printf("WM frame_hint started=%u stopped=%u unavailable=%d\n",
            hint.started, hint.stopped, hint.unavailable);
     printf("WM ime_damage=%u waits=%u budget_us=%ld elapsed_us=%ld\n",
            ime.changes, ime.waits, ime.budget_us, ime.elapsed_us);
+    {
+        char metrics_buf[768] = {0};
+        if (lm_format(&metrics, metrics_buf, sizeof metrics_buf) > 0)
+            fputs(metrics_buf, stdout);
+        if (boost_format_summary(&governor.state, metrics_buf, sizeof metrics_buf) > 0)
+            fputs(metrics_buf, stdout);
+    }
 #endif
 #ifdef WITH_RETINA
     printf("WM retina frames=%u runs=%u diff=%u missed=%u\n", qt_frames, qt_runs, qt_diff, qt_misses);
