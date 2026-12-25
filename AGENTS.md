@@ -26,6 +26,13 @@
 - Preserve the original assets, layout, gesture thresholds and animation timing even when optimizing performance. If pixels differ, check the driver and compatibility layer first. Document the cause before updating the reference.
 - For graphics changes, verify which processes and modules handled the interaction. Confirm that PR1.3 `mcompositor` loaded Nokia Swipe. Keep a single desktop across paired boots, resident packaging and profiling. Use the [motion checks](ports/fajita/mcompositor.md#what-qualifies-as-a-pass) to compare endpoints, intermediate frames and timing.
 
+## Prefer Rust for device adapters
+
+- Default to Rust for new or refactored device adapters and compatibility code, including extensions to existing C modules. Reuse the target's Rust library where possible. Implement policy, state machines, algorithms, parsing, validation, resource lifetimes and error recovery in safe Rust.
+- Keep C bindings thin for system calls, X11, Vulkan, original library ABIs and hardware access. Define each policy threshold once and give each state transition and recovery action one owner. For example, C reports a failed write and Rust decides whether to retry or roll back.
+- Keep Python for host builds, offline analysis and acceptance tools. Test the production Rust logic directly. Use C tests for ABI checks, simulated external calls and independent reference comparisons. Avoid copying the production state machine into tests.
+- Review all new C logic, including inline functions in headers. If logic beyond the bindings must stay in C, explain the technical reason and the scope of the exception in the change summary.
+
 ## Validate 6T Rust refactors in batches
 
 - Group related modules into one candidate. Check each module for correctness as you migrate it. Use host tests, compare C and Rust results on the same inputs and replay relevant captures offline. Run targeted device checks as needed.
