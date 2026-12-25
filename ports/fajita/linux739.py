@@ -316,6 +316,8 @@ def check_mode(meta, pins):
         require(release == RELEASE and meta['bilinear'] is True and 'retina' not in meta
                 and meta.get('probe') != 'density', 'invalid bilinear desktop mode')
     if release == LEGACY_RELEASE:
+        require(not {'camera', 'camera_flash'}.intersection(meta.get('hardware') or {}) and meta.get('probe') != 'camera',
+                'camera requires the 7.3.9 desktop')
         require('angry_birds' not in meta and meta.get('probe') != 'angrybirds',
                 'Angry Birds requires the 7.3.9 desktop')
         require('wcn739' not in (meta.get('hardware') or {}) and
@@ -400,6 +402,16 @@ def check_mode(meta, pins):
         require('maintenance' not in meta and 'rescue_copy' not in meta,
                 '7.3.9 desktop cannot be a maintenance or rescue tool')
         allowed = DESKTOP_INFO | ({'wcn739'} if stage else set())
+        if 'camera' in info or meta.get('probe') == 'camera':
+            require(info.get('camera') is True and not (stage or standalone or companion) and
+                    not {'storage_survey', 'resident', 'rom'}.intersection(info) and
+                    not (set(meta) & (REPLAY_META - {'probe', 'trace_version'})) and
+                    ((mode == 'panel' and 'probe' not in meta) or
+                     (mode == 'ui-check' and meta.get('probe') == 'camera')), 'invalid camera mode')
+            allowed |= {'camera'}
+            if 'camera_flash' in info:
+                require(info['camera_flash'] is True, 'invalid camera flash mode')
+                allowed |= {'camera_flash'}
         if stage == 'station':
             allowed |= {'wcn_target_check', 'wcn_web', 'wcn_interactive', 'wcn_settings', 'wcn_settings_check'}
         if 'storage_survey' in info:

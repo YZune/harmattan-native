@@ -9,6 +9,7 @@ import frame_time
 import image_store
 import layout
 import linux739
+import camera739
 import moduleinfo
 import retail_ui
 import resident_xz
@@ -387,6 +388,8 @@ def pack(tree, out, wifi, seconds, *, rom_source=None, seed=None, usb_network=Fa
                 all(name in tree.rows for name in ('cfg80211.ko', 'rfkill.ko')), 'mixed nl80211 pack')
         selected.extend(REGDB)
     if retail:
+        if 'etc/modules.camera' in tree.rows:
+            selected.extend(camera739.paths(True))
         selected.extend(sensors.PACK)
         selected.extend(retail_ui.desktop_files(station_rom=resident and wcn == 'station'))
         selected.extend(startup_audio.DECODER)
@@ -416,6 +419,9 @@ def pack(tree, out, wifi, seconds, *, rom_source=None, seed=None, usb_network=Fa
             if interactive:
                 info['wcn_interactive'] = True
     if retail:
+        if 'etc/modules.camera' in tree.rows:
+            info['camera'] = True
+            info['camera_flash'] = True
         info['retail_ui'] = True
         info['desktop'] = True
         if mcompositor:
@@ -841,6 +847,22 @@ def verify(tree, folder, info, pins, *, standalone=False, resources=None, source
                     'wrong packed file '+name)
             offset += length
             records.append((name, data))
+    enabled = info.get('camera', False)
+    require(('etc/modules.camera' in tree.rows) == ('bin/camss' in tree.rows) ==
+            (b'/bin/camss' in service) == ('usr/lib/libfajita-camera.so' in tree.rows) ==
+            ('etc/camera.conf' in tree.rows) == enabled, 'camera mode mismatch')
+    for name, digest in camera739.PLUGINS.items():
+        require((name in tree.rows) == enabled and (not enabled or
+                sha(tree.resolve(name)) == digest), 'wrong PR1.3 camera plugin '+name)
+    if enabled:
+        require(tree.resolve('etc/camera.conf') == camera739.CONFIG_FILE, 'wrong board camera profile')
+        flash = info.get('camera_flash', False)
+        require(tree.resolve('etc/modules.camera') == camera739.module_list(flash), 'wrong camera module order')
+        for name, path in zip(camera739.modules(flash), camera739.paths(flash)):
+            length, _ = camera739.MODULES[name]
+            require(path not in tree.rows, 'duplicate camera driver')
+            records.append((path, camera739.checked(name, raw[offset:offset+length])))
+            offset += length
     if info.get('desktop'):
         require(not embedded and sensors.registry(tree) == pins['registry'] and
                 tree.resolve('etc/modules.sensors') == sensors.MODULES and

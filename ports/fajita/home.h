@@ -40,7 +40,12 @@ static int make_home(void) {
     /* On PR1.3 MyDocs is its own filesystem. GIO-based clients, notably
      * the MAFW renderer's MafwMmcMonitor, reject local playback unless the
      * volume monitor reports file:///home/user/MyDocs as a mount root. */
+#ifdef WITH_CAMERA
+    /* QCamDiskCalculator needs free blocks from statvfs before capture. */
+    if (mount("tmpfs", "/home/user/MyDocs", "tmpfs", MS_NOSUID | MS_NODEV | MS_NOEXEC, "size=256m") ||
+#else
     if (mount("ramfs", "/home/user/MyDocs", "ramfs", MS_NOSUID | MS_NODEV | MS_NOEXEC, NULL) ||
+#endif
         mkdir("/home/user/MyDocs/.wallpapers", 0700))
         return 0;
 #endif

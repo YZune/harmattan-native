@@ -22,7 +22,7 @@ import retail_pixels as pixels
 from image import require, sha
 
 CHECK_SECONDS = 150
-PROBES = ('wallpaper', 'phone', 'history', 'search', 'feeds', 'office', 'video', 'accounts', 'mail', 'sync', 'share', 'transfer', 'appgl', 'terminal', 'angrybirds', 'maps', 'drive', 'maps_clean', 'drive_clean', 'keyboard', 'feedback', 'launch', 'lock', 'clock', 'density', 'raster')
+PROBES = ('wallpaper', 'phone', 'history', 'search', 'feeds', 'office', 'video', 'accounts', 'mail', 'sync', 'share', 'transfer', 'appgl', 'terminal', 'angrybirds', 'camera', 'maps', 'drive', 'maps_clean', 'drive_clean', 'keyboard', 'feedback', 'launch', 'lock', 'clock', 'density', 'raster')
 PROBES += tuple(probe_groups.GROUPS) + probe_groups.OFFLINE_ICD
 # The same selectors drive the image builder and the paired 7.3.9 launcher.
 # Settings is the original UI check without an additional manifest selector.
@@ -228,6 +228,13 @@ def mode(meta):
         fields.update(('resident', 'rom'))
     elif info.get('startup_muted') is True:
         fields.add('startup_muted')
+    if info.get('camera') is True:
+        require(meta.get('kernel_release') == linux739.RELEASE and not installed and
+                not wcn739.stage(info) and (not test or meta.get('probe') == 'camera'),
+                'camera requires the offline RAM desktop')
+        fields.add('camera')
+        if info.get('camera_flash') is True:
+            fields.add('camera_flash')
     if 'boot_audit' in info:
         require(info['boot_audit'] is True and info.get('storage_survey') is True and
                 info['seconds'] == 120 and meta.get('mode') == 'panel' and not installed and

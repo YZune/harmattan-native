@@ -81,7 +81,7 @@ static pid_t icd_pid;
 #endif
 #if defined(PROBE_LOCK)
 #define SENSOR_WINDOW "--lock"
-#elif defined(PROBE_OFFICE) || defined(PROBE_FEEDS) || defined(PROBE_VIDEO) || defined(PROBE_ACCOUNTS) || defined(PROBE_MAIL) || defined(PROBE_SYNC) || defined(PROBE_SHARE) || defined(PROBE_TRANSFER) || defined(PROBE_APPGL) || defined(PROBE_ANGRYBIRDS) || defined(PROBE_TERMINAL) || defined(PROBE_MAPS) || defined(PROBE_DRIVE) || defined(PROBE_MAPS_CLEAN) || defined(PROBE_DRIVE_CLEAN) || defined(PROBE_HISTORY) || defined(PROBE_PHONE) || defined(PROBE_DENSITY) || defined(MOTION_CHECK) || defined(POWER_CHECK)
+#elif defined(PROBE_OFFICE) || defined(PROBE_FEEDS) || defined(PROBE_VIDEO) || defined(PROBE_ACCOUNTS) || defined(PROBE_MAIL) || defined(PROBE_SYNC) || defined(PROBE_SHARE) || defined(PROBE_TRANSFER) || defined(PROBE_APPGL) || defined(PROBE_ANGRYBIRDS) || defined(PROBE_CAMERA) || defined(PROBE_TERMINAL) || defined(PROBE_MAPS) || defined(PROBE_DRIVE) || defined(PROBE_MAPS_CLEAN) || defined(PROBE_DRIVE_CLEAN) || defined(PROBE_HISTORY) || defined(PROBE_PHONE) || defined(PROBE_DENSITY) || defined(MOTION_CHECK) || defined(POWER_CHECK)
 /* Include the bright application pages after the dark launcher. */
 #define SENSOR_WINDOW "--display"
 /* The ALS channel can stay at its initial zero through startup.
@@ -643,6 +643,17 @@ static void start_view(void) {
 #endif
     run("GConf theme", (char *[]){"/usr/bin/gconftool-2", "-g", "/meegotouch/theme/name", 0},
         "blanco");
+#ifdef WITH_CAMERA
+    /* The sensor has no OMAP scene processor. Start with the factory
+     * automatic settings in this fresh, volatile user profile. */
+    run("Camera defaults", (char *[]){"/usr/bin/gconftool-2", "-t", "int", "-s",
+        "/apps/camera-ui/settings/stillScene", "0", "/apps/camera-ui/settings/stillIso", "0",
+        "/apps/camera-ui/settings/stillWhiteBalance", "0", "/apps/camera-ui/settings/stillColourFilter", "0", 0}, NULL);
+    run("Camera EV", (char *[]){"/usr/bin/gconftool-2", "-t", "float", "-s",
+        "/apps/camera-ui/settings/stillExposureValue", "0", 0}, NULL);
+    run("Camera faces", (char *[]){"/usr/bin/gconftool-2", "-t", "bool", "-s",
+        "/apps/camera-ui/settings/stillFaceTrackingEnabled", "false", 0}, NULL);
+#endif
 #ifdef WITH_CHINESE
     run("Set Chinese",
         (char *[]){"/usr/bin/gconftool-2", "-t", "string", "-s", "/meegotouch/i18n/language",
@@ -1684,6 +1695,17 @@ static void check_view(void) {
         boosted("/usr/bin/search", "Search", "libcontentmanager.so.0");
         boosted("/usr/bin/search", "SearchIndex", "libsmartsearch.so");
         boosted("/usr/bin/calc", "Calculator", "libmeegotouchcore");
+#elif defined(PROBE_CAMERA)
+        {
+            int pid = boosted("/usr/bin/camera-ui", "Camera", "libqcamera.so");
+            if (pid > 1) {
+                boosted_module(pid, "/usr/bin/camera-ui", "CameraAdapter", "libfajita-camera.so");
+                boosted_module(pid, "/usr/bin/camera-ui", "CameraPipeline", "libgstcamerabin2.so");
+                boosted_module(pid, "/usr/bin/camera-ui", "CameraSource", "libgstapp.so");
+                boosted_module(pid, "/usr/bin/camera-ui", "CameraEncoder", "libgstjpeg.so");
+                boosted_module(pid, "/usr/bin/camera-ui", "CameraSink", "libgstmultifile.so");
+            }
+        }
 #elif defined(PROBE_CLOCK)
         boosted("/usr/bin/clock", "Clock", "libclockwidgets");
         boosted("/usr/bin/clock", "ClockViews", "libmeegotouchviews.so.0");

@@ -4,6 +4,7 @@ import time
 
 import apps_replay as apps
 import desktop_replay as desk
+import camera739
 import office
 import video
 import accounts
@@ -24,6 +25,7 @@ from image import require, sha
 
 # Final readback time, subsequent shots, expected swipe returns, boosted apps.
 CASES = {
+    'camera': (44700, 'camera_prompt viewfinder viewfinder_again shutter final_home', 1, ('camera-ui',)),
     'video': (54000, 'videos playing_a playing_b final_home', 1, ('video-suite',)),
     'mail': (47000, 'mail mail_accounts final_home', 1, ('fenix', 'accounts-ui')),
     'sync': (39000, 'sync final_home', 1, ('sync-ui',)),
@@ -582,6 +584,15 @@ def check_session(session, text, meta):
             pages, modules = CLIENTS[case]
             roles.update(pages)
             clients.update(modules)
+    elif name == 'camera':
+        roles.update(dict.fromkeys(extra.split()[:-1], 'camera-ui'))
+        clients.update(Camera=apps.CLIENTS['Camera'],
+                       CameraAdapter=('usr/bin/camera-ui', 'libfajita-camera.so'),
+                       CameraPipeline=('usr/bin/camera-ui', 'libgstcamerabin2.so'),
+                       CameraSource=('usr/bin/camera-ui', 'libgstapp.so'),
+                       CameraEncoder=('usr/bin/camera-ui', 'libgstjpeg.so'),
+                       CameraSink=('usr/bin/camera-ui', 'libgstmultifile.so'))
+        capture = camera739.check_flow(text, flash=meta['hardware'].get('camera_flash', False))
     elif name == 'terminal':
         require(terminal, 'missing preinstalled Terminal')
         roles.update(dict.fromkeys(('terminal', 'output', 'resumed', 'fresh_shell'), 'meego-terminal'))
@@ -727,6 +738,22 @@ def check_session(session, text, meta):
             check_search_frame(key, rgb, when, game=game)
         elif key == 'compose':
             check_recipients(rgb)
+        elif name == 'camera' and key not in home:
+            # Check only the opaque stock controls. The scene is private
+            # and can be dark, so don't pin any camera pixels in source.
+            if key == 'camera_prompt':
+                control = desk.crop(rgb, 64, 193, 411, 667)
+                expected = '6d3ae576da896030363b867944c540a5b1e76aa9af0a6219067eafe44e09c841'
+            else:
+                # GConf's automatic defaults restore the real indicators and
+                # move the same 467-pixel shutter glyph two columns left.
+                indicators = desk.crop(rgb, 22, 23, 162, 60)
+                white = bytes(min(pixel) > 160 for pixel in zip(indicators[::3], indicators[1::3], indicators[2::3]))
+                require(sha(white) == '94a6bbf6e8df05f7f757db5bd61ddb6cdd9d2bde0df2283cf94e0d09437b600b',
+                        'wrong Camera indicators '+key)
+                control = desk.crop(rgb, 221, 778, 267, 815)
+                expected = '526500851c102063e492a84cee5d5fd70f08d26147596106d94b661895d23f59'
+            require(sha(bytes(g > 160 for g in control[1::3])) == expected, 'wrong Camera control '+key)
         elif name == 'history' and key not in home:
             check_history_frame(key, rgb)
         elif roles[key] == 'clock':
@@ -746,6 +773,10 @@ def check_session(session, text, meta):
         require(frames['cancel']['lock'] == frames['lock']['lock'] and
                 frames['cancel']['background'] == frames['lock']['background'], 'lock cancellation failed')
     result = dict(diagnostic=name, elapsed_ms=elapsed, frames=len(frames), clients=owners, **locks)
+    if name == 'camera':
+        require(frames['viewfinder']['background'] != frames['viewfinder_again']['background'],
+                'frozen Camera preview')
+        result['capture'] = capture
     if name in probe_groups.OFFLINE_ICD:
         result['connectivity'] = connectivity.check_runtime(text, name)
     if name == 'raster':

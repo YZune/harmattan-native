@@ -396,6 +396,8 @@ def wcn3990_disconnect(linux):
 
 
 def build(args):
+    require(not (getattr(args, 'camera', False) and getattr(args, 'wcn_739', False)),
+            'camera requires the offline kernel')
     system = platform.system()
     require((system, platform.machine()) in (('Darwin', 'arm64'), ('Linux', 'aarch64'), ('Linux', 'x86_64')),
             'expected macOS arm64 or Linux arm64/x86_64')
@@ -451,6 +453,9 @@ def build(args):
     actual = bundle(work, work/'bundle', wcn=wcn)
     for key, value in actual.items():
         require(pins[key] == value, '7.3.9 input lock mismatch for '+key)
+    if getattr(args, 'camera', False):
+        import camera739
+        camera739.export(obj, work/'camera')
     print('Verified', linux739.RELEASE, actual['vmlinuz'], len(actual['modules']), 'modules')
 
 
@@ -462,6 +467,7 @@ def main():
     parser.add_argument('--openssl', type=Path, default=Path('/opt/homebrew/opt/openssl@3'))
     parser.add_argument('--out', type=Path, required=True, help='new, private build directory')
     parser.add_argument('--keep-work', action='store_true', help='retain compiler work trees for inspection')
+    parser.add_argument('--camera', action='store_true', help='also export the pinned offline camera modules')
     parser.add_argument('--wcn-739', action='store_true', help='build only the separate WCN RAM bundle')
     parser.add_argument('--wcn-settings', action='store_true', help='interactive WCN3990 disconnect support')
     parser.add_argument('--jobs', type=int, help='default based on CPU and available RAM')

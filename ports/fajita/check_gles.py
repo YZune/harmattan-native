@@ -138,8 +138,8 @@ def replay_cases(through='full'):
             covered.update(members)
             cases.append(name)
     for name in REPLAY_739:
-        # Connectivity, Terminal and game diagnostics have separate targeted replays.
-        if name in probe_groups.OFFLINE_ICD or name in ('angrybirds', 'terminal'):
+        # Camera needs its separate hardware pack. Keep targeted replays out of the default matrix.
+        if name in probe_groups.OFFLINE_ICD or name in ('angrybirds', 'terminal', 'camera'):
             continue
         if name not in covered and name not in probe_groups.GROUPS:
             cases.extend([name] * (4 if name == 'desktop' else 1))
