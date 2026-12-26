@@ -362,7 +362,7 @@ class SourceOnly(unittest.TestCase):
                 subprocess.run([exe], check=True, cwd=tmp)
 
     def test_scanout_pages(self):
-        self.run_c_units(('presentation', 'page_flip'), bridge=True)
+        self.run_c_units(('presentation', 'page_flip', 'bilinear'), bridge=True)
 
     def test_scanout_model(self):
         self.run_bridge_model('--skip', 'input::')

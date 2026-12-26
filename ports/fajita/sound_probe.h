@@ -28,8 +28,7 @@ static int sound_inset(const unsigned char *pixels, int pitch) {
                 memcpy(&color, previous + 4*(y*WIDTH + col), 4);
                 if ((color & 0xffffff) != expected)
                     matches = 0;
-                expected = filtered_rgb(previous, WIDTH*4, sample_axis(panel_x(col), WIDTH, W),
-                                        sample_axis(panel_y(y)-TOP, HEIGHT, VIEW)) & 0xffffff;
+                expected = bilinear_pixel(previous, WIDTH*4, panel_x(col), panel_y(y)) & 0xffffff;
 #endif
                 memcpy(&color, row + 4*panel_x(col), 4);
                 if ((color & 0xffffff) != expected)

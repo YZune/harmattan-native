@@ -14,7 +14,7 @@ The [XDamage observer](damage.h) flushes its subtract request. Both MIT-SHM and 
 
 The [private ABI](scanout_queue.h) uses a 12-byte queue under the mutex and a separate 24-byte page ring owned by the producer. Rust retains no borrows between calls. The extra input and output at a 4,352-byte pitch cost about 11.3 MiB at 1×. Three targets can also increase the region redrawn after sparse, widely separated changes.
 
-The 1× [bilinear shader](scale.comp) computes both sampling steps from constant ratios. The [axis test](tests/test_bilinear.py) compares all 3,002 coordinates with the original division before clamping. Each channel uses a signed difference and one product per interpolation, keeping all fractional bits until the last rounding. The independent [CPU reference](bilinear.h) is unchanged.
+The 1× [bilinear shader](scale.comp) computes both sampling steps from constant ratios. The [axis test](tests/test_bilinear.py) compares all 3,002 coordinates with the original division before clamping. Each channel uses a signed difference and one product per interpolation, keeping all fractional bits until the last rounding. The [Rust CPU scaler](scanout/bilinear.rs) uses the same geometry for page verification, fallback, Motion grid samples and the Settings slider. The [pixel test](tests/bilinear.c) compares both whole pages and individual samples against the [original C implementation](tests/bilinear_reference.h), including unaligned and padded rows. The [host Vulkan test](tests/gpu.c) also uses that independent C reference.
 
 | Event | Required behaviour |
 |---|---|

@@ -1,4 +1,4 @@
-"""Exercise the C reference, readback transport and separate host interpolation."""
+"""Exercise the Rust scaler, readback transport and separate host interpolation."""
 from pathlib import Path
 import subprocess
 import sys
@@ -13,6 +13,7 @@ import build
 import linux739
 import receiver
 import retail_ui
+import toolchain
 
 
 class Bilinear(unittest.TestCase):
@@ -27,8 +28,9 @@ class Bilinear(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             exe = root/'capture'
+            scanout = toolchain.rust_library(root, 'scanout', target=None)
             subprocess.run(['cc', '-std=c11', '-Wall', '-Wextra', '-Werror', '-O2',
-                            '-DWITH_BILINEAR=1', SRC/'tests/capture.c', '-lz', '-o', exe], check=True)
+                            '-DWITH_BILINEAR=1', SRC/'tests/capture.c', scanout, '-lz', '-o', exe], check=True)
             limits = subprocess.check_output([exe], cwd=root, text=True).split()
             self.assertEqual(int(limits[1]), receiver.BILINEAR_BYTES_LIMIT)
             data = (root/'screen0').read_bytes()

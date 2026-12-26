@@ -367,7 +367,7 @@ New OnePlus 6T builds use bilinear scaling for the 1× desktop, including RAM se
 
 For a comparison, use [build.py](build.py) to build [Raster and Motion](gles.md#build-one-739-ram-image) twice each with `--offline --replay-739 raster` or `--offline --replay-739 motion`. Add `--nearest` to one build in each pair. Use fresh images, profiles and captures. The optional `--bilinear` flag explicitly selects the 1× default. Use the same flag when reproducing a build with `--compare-with`.
 
-The [shader](scale.comp) keeps the 480 × 854 source, panel rectangle and input mapping. It blends four neighbouring texels with eight fractional bits per axis, clamps at the edges and rounds each channel once. The [CPU reference](bilinear.h) checks the active page. Partial updates cover both adjacent rows. Motion tracks the original X grid and compares the corresponding filtered samples on the displayed page.
+The [shader](scale.comp) keeps the 480 × 854 source, panel rectangle and input mapping. It blends four neighbouring texels with eight fractional bits per axis, clamps at the edges and rounds each channel once. The [Rust CPU scaler](scanout/bilinear.rs) checks the active page. Partial updates cover both adjacent rows. Motion tracks the original X grid and compares the corresponding filtered samples on the displayed page.
 
 In these filtered diagnostics the PNG still shows the KMS readback. A private `faXt` chunk also carries the compressed original RGB. Keep the PNG intact. The [host verifier](bilinear.py) checks every output pixel and both black margins before the existing source checks. Compare [timed intervals](scanout.md) separately from screenshot encoding, USB transfer and offline verification. Confirm readability on the physical panel.
 

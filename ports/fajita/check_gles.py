@@ -15,6 +15,7 @@ import toolchain
 
 SRC = Path(__file__).resolve().parent
 SCANOUT = {
+    'Bilinear pixels': ('test_bilinear',),
     'Governor ABI': ('test_port.SourceOnly.test_governor_abi',),
     'Rust scanout': ('test_port.SourceOnly.test_scanout_model',),
     'Display pages': ('test_port.SourceOnly.test_scanout_pages',),

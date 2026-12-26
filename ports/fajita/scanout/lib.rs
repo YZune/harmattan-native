@@ -4,6 +4,7 @@
 #![cfg_attr(not(test), no_std)]
 #![deny(unsafe_op_in_unsafe_fn)]
 
+mod bilinear;
 mod damage;
 mod geometry;
 mod governor;
@@ -141,6 +142,53 @@ pub extern "C" fn scanout_retire(q: &mut Queue, keep: u32) -> Decision {
 #[unsafe(no_mangle)]
 pub extern "C" fn page_rows(missed: &mut Rows, change: Rows) -> Rows {
     missed.update(change)
+}
+
+// SAFETY: The caller lends initialized XRGB rows for the duration of the
+// filter call. Borrow each row separately to avoid reading XImage padding.
+unsafe fn source_lines<'a>(
+    src: *const u8,
+    pitch: i32,
+) -> Option<impl Fn(usize) -> &'a bilinear::Line> {
+    if src.is_null() || (pitch != 0 && pitch < size_of::<bilinear::Line>() as i32) {
+        return None;
+    }
+    Some(move |y: usize| {
+        assert!(y < geometry::HEIGHT as usize);
+        // SAFETY: A line is byte-aligned. A zero pitch repeats the first row.
+        unsafe { &*src.add(y * pitch as usize).cast::<bilinear::Line>() }
+    })
+}
+
+/// # Safety
+/// Supply a readable XRGB source as described in bilinear.h.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn bilinear_pixel(src: *const u8, pitch: i32, x: i32, y: i32) -> u32 {
+    // SAFETY: The source is borrowed only for this call.
+    unsafe { source_lines(src, pitch) }.map_or(0, |source| bilinear::pixel(source, x, y))
+}
+
+/// # Safety
+/// Supply a readable source and a disjoint, writable panel as in bilinear.h.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn scale_bilinear(dst: *mut u8, stride: i32, src: *const u8, pitch: i32) {
+    if dst.is_null() || stride < size_of::<bilinear::Output>() as i32 {
+        return;
+    }
+    // SAFETY: The source is borrowed only for this call.
+    let Some(source) = (unsafe { source_lines(src, pitch) }) else {
+        return;
+    };
+    let target = (geometry::TOP..=geometry::BOTTOM).map(|y| {
+        // SAFETY: Each viewport row is yielded once. Stride keeps the rows
+        // disjoint. Output has byte alignment and may be uninitialized.
+        unsafe {
+            &mut *dst
+                .add(y as usize * stride as usize)
+                .cast::<bilinear::Output>()
+        }
+    });
+    bilinear::scale(source, target);
 }
 
 #[cfg(not(test))]
