@@ -112,6 +112,21 @@ class PublicSourceTests(unittest.TestCase):
                 errors = tree.check(self.files | {name: b'ghp_' + b'a' * 36})
                 self.assertIn('possible personal path or credential: ' + name, errors)
 
+    def test_pages_accepts_only_named_sources_and_requires_the_reviewed_photos(self):
+        site = {'docs/index.html', 'docs/harmattan.css', 'docs/harmattan.js', 'docs/.nojekyll'}
+        for name in site:
+            self.assertTrue(tree.allowed(name))
+        for other in ('docs/extra.html', 'docs/extra.js', 'docs/extra.css', 'docs/preview/.nojekyll',
+                      'docs/index.png', 'docs/font.woff2', 'docs/photos/launcher.svg'):
+            self.assertFalse(tree.allowed(other))
+        self.files.update(dict.fromkeys(site, b''))
+        missing = set(tree.PHOTOS) | {'docs/photos/README.md', 'docs/photos/README.zh-CN.md'}
+        self.assertCountEqual(tree.check(self.files), ['required source missing: ' + p for p in missing])
+        del self.files['docs/harmattan.js']
+        self.assertIn('required source missing: docs/harmattan.js', tree.check(self.files))
+        self.files['docs/harmattan.js'] = b'binary\x00data'
+        self.assertIn('unexpected source path, size or binary data: docs/harmattan.js', tree.check(self.files))
+
     def test_camera_frames_require_the_reviewed_path_and_bytes(self):
         photo = 'docs/photos/launcher.jpg'
         self.assertTrue(tree.allowed(photo))

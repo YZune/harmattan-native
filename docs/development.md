@@ -91,6 +91,12 @@ python3.14 -B scripts/scratch.py run -- bash -e -o pipefail -c '
 python3.14 -B scripts/check-public-tree.py --index
 ```
 
+## Preview the project website
+
+Open [docs/index.html](index.html) in a browser. The static page needs no build or external assets. Use `?lang=en` or `?lang=zh-CN` to override the browser language. Check both layouts at desktop and phone widths. Swipe through the [three photos](photos/README.md) and check that the selected button and caption follow the image.
+
+To publish after merging, choose **Deploy from a branch** in [GitHub Pages settings](https://docs.github.com/en/pages/getting-started-with-github-pages/configuring-a-publishing-source-for-your-github-pages-site) and select `main` and `/docs`. This publishes the entire tracked docs directory. Keep asset URLs relative so the site works under the repository path.
+
 ## Choose a focused check
 
 ```sh

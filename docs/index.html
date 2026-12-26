@@ -1,0 +1,195 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#000000">
+  <title data-en="Harmattan Native · MeeGo on the OnePlus 6T">Harmattan Native · 一加 6T 上的 MeeGo</title>
+  <meta name="description" content="在一加 6T 上原生运行诺基亚 N9 的 MeeGo 1.2 Harmattan 桌面。对比两部手机的实拍，了解支持情况和体验方法。"
+        data-en="Run the Nokia N9’s original MeeGo 1.2 Harmattan desktop on a OnePlus 6T. Compare the phones, check hardware support and get started.">
+  <link rel="stylesheet" href="harmattan.css">
+  <script defer src="harmattan.js"></script>
+</head>
+<body id="overview">
+  <header>
+    <div class="wrap bar">
+      <a href="#overview" class="brand">
+        <span class="app-icon blue" aria-hidden="true">
+          <svg viewBox="0 0 48 48" fill="white">
+            <path d="M10 11h6v11c5-4 11-4 16-7v-4h6v26h-6V22c-6 4-10 3-16 7v8h-6z"/>
+          </svg>
+        </span>
+        Harmattan Native
+      </a>
+      <nav>
+        <a href="#overview" data-en="Overview" aria-current="location">项目概览</a>
+        <a href="#photos" data-en="Gallery">真机实拍</a>
+        <a href="#start" data-en="Get started">快速开始</a>
+      </nav>
+      <div class="tools">
+        <a class="github" href="https://github.com/YZune/harmattan-native" aria-label="GitHub">
+          <svg aria-hidden="true" viewBox="0 0 24 24" fill="currentColor">
+            <path d="M12 1a11.2 11.2 0 0 0-3.54 21.82c.56.1.76-.24.76-.54v-2.1c-3.12.69-3.77-1.32-3.77-1.32-.51-1.3-1.25-1.64-1.25-1.64-1-.7.08-.68.08-.68 1.13.08 1.72 1.16 1.72 1.16 1 1.72 2.63 1.23 3.28.94.1-.73.4-1.23.72-1.51-2.48-.29-5.1-1.25-5.1-5.54 0-1.23.44-2.24 1.16-3.03-.12-.28-.5-1.43.1-2.98 0 0 .95-.3 3.09 1.15a10.64 10.64 0 0 1 5.6 0c2.14-1.45 3.08-1.15 3.08-1.15.61 1.55.23 2.7.12 2.98a4.34 4.34 0 0 1 1.15 3.03c0 4.3-2.62 5.25-5.12 5.53.4.35.76 1.04.76 2.1v3.06c0 .3.2.65.77.54A11.2 11.2 0 0 0 12 1Z"/>
+          </svg>
+          <span>GitHub</span>
+        </a>
+        <button class="language" type="button" lang="en" aria-label="English" hidden>
+          <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6">
+            <circle cx="12" cy="12" r="10"/><ellipse cx="12" cy="12" rx="4.5" ry="10"/>
+            <path d="M3 8.5h18M3 15.5h18"/>
+          </svg>
+          <span>EN</span>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main>
+    <section class="hero" aria-labelledby="title">
+      <div class="wrap stage">
+        <div class="intro">
+          <h1 id="title">Harmattan Native</h1>
+          <p class="version">MeeGo 1.2 <span>·</span> PR1.3 <span>·</span> <span data-en="Developer preview">开发者预览</span></p>
+          <p class="lead" data-en="The original Nokia N9 desktop, running natively on the OnePlus 6T.">让诺基亚 N9 的原版 MeeGo 桌面
+在一加 6T 上原生运行。</p>
+          <div class="actions">
+            <a href="#start" class="button primary">
+              <span data-en="Get started">快速开始</span>
+              <svg aria-hidden="true" viewBox="0 0 24 24" stroke="currentColor" fill="none" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M4 12h16m-7-7 7 7-7 7"/>
+              </svg>
+            </a>
+            <a href="https://www.youtube.com/watch?v=WKJW_6FgFAU" class="button">
+              <svg aria-hidden="true" viewBox="0 0 24 24" fill="currentColor">
+                <path d="M6 4.5Q6 2.5 8 3.6L21 11q1.5 1 0 2L8 20.4Q6 21.5 6 19.5Z"/>
+              </svg>
+              <span data-en="Watch demo">观看演示</span>
+            </a>
+          </div>
+        </div>
+
+        <!-- CSS frames the two displays. The gallery shows the complete photographs. -->
+        <div class="devices" aria-hidden="true">
+          <div class="nokia">
+            <div class="glass"><span>NOKIA</span></div>
+          </div>
+          <div class="oneplus">
+            <div class="display"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="features">
+      <div class="wrap highlights">
+        <div>
+          <span class="app-icon blue">
+            <svg aria-hidden="true" viewBox="0 0 64 64" fill="white">
+              <path opacity=".52" d="M19 18h-3c-5 0-7 2-7 7v14c0 5 2 7 7 7h3z"/>
+              <path opacity=".8" d="M29 14h-4c-5 0-7 2-7 8v20c0 6 2 8 7 8h4z"/>
+              <rect x="27" y="10" width="28" height="44" rx="8"/>
+              <path d="M37 25l7 7-7 7" fill="none" stroke="#158ee3" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+          </span>
+          <div>
+            <h2 data-en="Nokia Swipe">原版 Swipe 手势</h2>
+            <p data-en="Swipe between the launcher, open apps and events.">左右滑动，在应用列表、多任务和事件视图之间切换。</p>
+          </div>
+        </div>
+        <div>
+          <span class="app-icon green">
+            <svg aria-hidden="true" viewBox="0 0 64 64" fill="none" stroke="white" stroke-width="4.2" stroke-linecap="round">
+              <path d="M23 11v6m9-6v6m9-6v6m-18 30v6m9-6v6m9-6v6M11 23h6m-6 9h6m-6 9h6m30-18h6m-6 9h6m-6 9h6"/>
+              <rect x="17" y="17" width="30" height="30" rx="6"/>
+              <rect x="25" y="25" width="14" height="14" rx="3" fill="white" stroke="none"/>
+            </svg>
+          </span>
+          <div>
+            <h2 data-en="Native execution">原生运行</h2>
+            <p data-en="Linux 7.3.9 runs 32-bit ARM apps directly on the Snapdragon 845.">Linux 7.3.9 在骁龙 845 上直接运行 32 位 ARM 应用。</p>
+          </div>
+        </div>
+        <div>
+          <span class="app-icon purple">
+            <svg aria-hidden="true" viewBox="0 0 64 64" fill="white">
+              <rect x="13" y="13" width="17" height="17" rx="6"/>
+              <rect x="34" y="13" width="17" height="17" rx="6"/>
+              <rect x="13" y="34" width="17" height="17" rx="6"/>
+              <rect x="34" y="34" width="17" height="17" rx="6"/>
+            </svg>
+          </span>
+          <div>
+            <h2 data-en="Classic apps">经典应用</h2>
+            <p data-en="Open Notes, Calendar and Gallery. Type in English or Chinese with the original keyboard.">打开备忘、日历和图库，用原版虚拟键盘输入中文或英文。</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="wrap gallery" id="photos" aria-labelledby="gallery-title">
+      <div class="gallery-info">
+        <h2 id="gallery-title" data-en="Side by side">真机实拍</h2>
+        <p data-en="The Nokia N9 is on the left. The OnePlus 6T on the right runs an earlier build of Harmattan Native.">左侧是诺基亚 N9，右侧是一加 6T。拍摄时，6T 运行的是早期版本的 Harmattan Native。</p>
+        <div class="picker">
+          <div class="segments">
+            <a href="#apps" aria-current="true" data-en="Apps">应用列表</a>
+            <a href="#lock" data-en="Lock screen">锁屏</a>
+            <a href="#tasks" data-en="Open apps">多任务</a>
+          </div>
+        </div>
+        <div class="captions" aria-live="polite">
+          <p data-en="The first three rows of icons line up. Further down, you can see the two phones have different apps installed.">两台手机的前三排图标顺序一致。再往下看，就能发现各自安装的应用有所不同。</p>
+          <p data-en="The 6T shows the clock and date before a swipe back to Home. This lock screen provides no authentication.">一加 6T 的锁屏显示时间和日期，滑动即可回到桌面。此锁屏不提供身份验证。</p>
+          <p data-en="The four cards on the 6T show Settings, Calendar, Contacts and Phone. You can open the dialer, but calls are unavailable.">一加 6T 上的四张卡片分别是设置、日历、联系人和电话。拨号界面可以打开，暂时无法通话。</p>
+        </div>
+        <a class="more" href="https://github.com/YZune/harmattan-native/blob/main/docs/photos/README.zh-CN.md" data-en="About the photos">查看拍摄说明</a>
+      </div>
+      <div class="frames" tabindex="0" role="group" aria-labelledby="gallery-title">
+        <a id="apps" href="photos/launcher.jpg">
+          <img src="photos/launcher.jpg" width="1920" height="1080" alt="诺基亚 N9 和一加 6T 并排显示 Harmattan 应用列表" data-en="Nokia N9 and OnePlus 6T showing the Harmattan launcher">
+        </a>
+        <a id="lock" href="photos/lock-screen.jpg">
+          <img src="photos/lock-screen.jpg" width="1920" height="1080" loading="lazy" alt="N9 的应用列表和一加 6T 的蓝色锁屏" data-en="N9 launcher beside the blue OnePlus 6T lock screen">
+        </a>
+        <a id="tasks" href="photos/open-apps.jpg">
+          <img src="photos/open-apps.jpg" width="1920" height="1080" loading="lazy" alt="N9 的设置和一加 6T 上的四张任务卡片" data-en="N9 Settings beside four open apps on the OnePlus 6T">
+        </a>
+      </div>
+    </section>
+
+    <section class="guide" id="start" aria-labelledby="guide-title">
+      <div class="wrap start-layout">
+        <div>
+          <h2 id="guide-title" data-en="Get started">快速开始</h2>
+          <p data-en="Harmattan Native is an open-source port. Try this developer preview on a spare phone. Calls and system suspend are unavailable. Wi-Fi depends on the boot mode.">Harmattan Native 是一个开源移植项目。请用备用机体验开发者预览版。暂不支持通话和系统休眠，Wi-Fi 支持取决于启动模式。</p>
+          <p data-en="Back up your data first. The first session runs from RAM for three minutes with the modem and Wi-Fi off. A temporary boot can still affect boot metadata.">请先备份数据。首次体验从内存启动，持续三分钟，基带和 Wi-Fi 均关闭。临时启动仍可能影响引导元数据。</p>
+          <a class="more" href="https://github.com/YZune/harmattan-native/blob/main/STATUS.zh-CN.md" data-en="What works on the 6T">查看一加 6T 支持情况</a>
+        </div>
+        <div class="settings">
+          <a href="https://github.com/YZune/harmattan-native/blob/main/docs/start.zh-CN.md">
+            <strong data-en="Try it on a OnePlus 6T">在一加 6T 上体验</strong>
+            <span data-en="Use an Apple Silicon Mac and an unlocked test phone you can recover.">准备 Apple Silicon Mac 和一部已解锁、能恢复系统的测试机。</span>
+          </a>
+          <a href="https://github.com/YZune/harmattan-native/blob/main/docs/build-from-scratch.zh-CN.md">
+            <strong data-en="Build an image locally">在本机构建镜像</strong>
+            <span data-en="Bring your own authorized N9 firmware and Qt SDK.">请自备获准使用的 N9 固件与 Qt SDK。</span>
+          </a>
+          <a href="https://github.com/YZune/harmattan-native/blob/main/CONTRIBUTING.zh-CN.md">
+            <strong data-en="Contribute without a phone">没有手机也能参与</strong>
+            <span data-en="Check the source offline with Git and Python 3.12 or newer.">用 Git 和 Python 3.12 或更高版本离线检查源码。</span>
+          </a>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="wrap">
+      <a href="https://github.com/YZune/harmattan-native">Harmattan Native</a>
+      <a href="https://github.com/YZune/harmattan-native/blob/main/ROADMAP.zh-CN.md" data-en="Roadmap">路线图</a>
+      <a href="https://github.com/YZune/harmattan-native/blob/main/LEGAL.zh-CN.md" data-en="Licensing">许可与分发</a>
+      <a href="https://github.com/YZune/harmattan-native/blob/main/NOTICE" data-en="Notices">来源与致谢</a>
+    </div>
+  </footer>
+</body>
+</html>
