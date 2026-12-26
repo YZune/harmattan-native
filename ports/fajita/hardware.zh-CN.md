@@ -367,7 +367,7 @@ python3.12 -B ports/fajita/tests/run_gpu.py --include "$VULKAN_INCLUDE" "$VULKAN
 
 对照时用 [build.py](build.py) 按[具名回放流程](gles.zh-CN.md#构建一份-739-ram-镜像)分别执行 `--offline --replay-739 raster` 和 `--offline --replay-739 motion`，每项各构建两份，其中一份加上 `--nearest` 使用最近邻。每轮新建镜像、配对配置和采集目录。也可以用 `--bilinear` 显式选择 1× 默认算法。用 `--compare-with` 复现时保持缩放选项一致。
 
-[着色器](scale.comp)保留 480 × 854 底图、面板显示区和触摸映射。在边缘重复最外侧的像素，每个轴使用 8 位小数权重，对四个相邻像素加权后，各通道只舍入一次。[CPU 参考实现](bilinear.h)用于核对活动页。局部刷新覆盖上下相邻行。Motion 继续跟踪原始 X 画面的网格，并对照活动页上对应的滤波结果。
+[着色器](scale.comp)保留 480 × 854 底图、面板显示区和触摸映射。在边缘重复最外侧的像素，每个轴使用 8 位小数权重，对四个相邻像素加权后，各通道只舍入一次。[Rust CPU 缩放器](scanout/bilinear.rs)用于核对活动页。局部刷新覆盖上下相邻行。Motion 继续跟踪原始 X 画面的网格，并对照活动页上对应的滤波结果。
 
 双线性专项的 PNG 仍显示 KMS 回读画面，另在私有 `faXt` 数据块内保存压缩后的原始 RGB。请完整保留 PNG。[主机核验](bilinear.py)先逐像素核对输出和上下黑边，再执行已有的底图检查。对比[逐帧计时](scanout.zh-CN.md#逐帧计时)时，单独区分截图编码、USB 传输和离线核验耗时。实际可读性仍需在手机面板上确认。
 

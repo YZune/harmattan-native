@@ -375,10 +375,13 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
                     *flags, SRC/'screen-service.c',
                     *libraries('lib/libdbus-1.so.3', 'lib/libdbus-glib-1.so.2', 'lib/libgconf-2.so.4', 'lib/libglib-2.0.so.0',
                                'lib/libgobject-2.0.so.0', 'lib/libgcc_s.so.1', 'lib/libc.so.6'))
+    # PID 1 uses the same process placement and weights as the display governor.
+    # Its static link discards unrelated sections, including the display ABI.
+    bridge = rust_library(scratch, 'scanout')
     for source, dest in native:
         opts = init_flags if dest == 'init' else ()
         compile_one(dest, *arm64, *flags, *opts, '-static', '-Wl,--gc-sections,-s', start, init,
-                    SRC/source, musl/'lib'/'libc.a', builtins, fini)
+                    SRC/source, *([bridge] if dest == 'init' else []), musl/'lib'/'libc.a', builtins, fini)
     if '-DWITH_HARDWARE=1' in flags:
         kernels = ['scale']
         if '-DWITH_RETAIL_UI=1' in flags:
@@ -462,9 +465,6 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
             compile_one('bin/'+source, *arm64, *flags, *opts, '-Wl,-no-pie,--allow-shlib-undefined',
                         '-Wl,--dynamic-linker=/lib/ld-musl-aarch64.so.1', start, init, SRC/(source+'.c'),
                         *([consent] if consent else []), *libraries(*libs, 'lib/ld-musl-aarch64.so.1'), builtins, fini)
-    # The base bridge also tracks single contacts. Link one no_std archive
-    # for input and the hardware queue so they share one panic handler.
-    bridge = rust_library(scratch, 'scanout')
     damage = ['xl/lib/libXdamage.so.1'] if '-DWITH_HARDWARE=1' in flags else []
     neon = ['-isystem', resource/'include'] if '-DWITH_MCOMPOSITOR=1' in flags else []
     companion_inc = []

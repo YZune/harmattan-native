@@ -14,7 +14,7 @@ The [XDamage observer](damage.h) flushes its subtract request. Both MIT-SHM and 
 
 The [private ABI](scanout_queue.h) uses a 12-byte queue under the mutex and a separate 24-byte page ring owned by the producer. Rust retains no borrows between calls. The extra input and output at a 4,352-byte pitch cost about 11.3 MiB at 1×. Three targets can also increase the region redrawn after sparse, widely separated changes.
 
-The 1× [bilinear shader](scale.comp) computes both sampling steps from constant ratios. The [axis test](tests/test_bilinear.py) compares all 3,002 coordinates with the original division before clamping. Each channel uses a signed difference and one product per interpolation, keeping all fractional bits until the last rounding. The independent [CPU reference](bilinear.h) is unchanged.
+The 1× [bilinear shader](scale.comp) computes both sampling steps from constant ratios. The [axis test](tests/test_bilinear.py) compares all 3,002 coordinates with the original division before clamping. Each channel uses a signed difference and one product per interpolation, keeping all fractional bits until the last rounding. The [Rust CPU scaler](scanout/bilinear.rs) uses the same geometry for page verification, fallback, Motion grid samples and the Settings slider. The [pixel test](tests/bilinear.c) compares both whole pages and individual samples against the [original C implementation](tests/bilinear_reference.h), including unaligned and padded rows. The [host Vulkan test](tests/gpu.c) also uses that independent C reference.
 
 | Event | Required behaviour |
 |---|---|
@@ -30,7 +30,7 @@ The [page ring](scanout/pages.rs) fills each target on first use. Later dispatch
 
 During direct scanout, the [scanout clock](scanout/timing.rs) estimates the next available refresh from the last retired flip and the number of occupied slots. During active input it leaves 14 ms for X damage, scaling and submission across all windows. It corrects the phase by at most 2 ms per poll. An advance keeps at least 15 ms between polls. The clock keeps its fractional 60 Hz phase, resetting after a delay over 4 ms. Stale or invalid timestamps do not steer it. New input can still wake the poll. Idle and fallback policies are unchanged.
 
-On 7.3.9 the [display reader](render_hint.h) requests a minimum utilization of 768 out of 1024 for its own thread during input or frame submission. After 160 ms without either, the next loop restores the default. The request leaves the scheduler policy, CPU affinity, utilization ceiling and thermal limits intact. An incompatible policy, inherited minimum or failed request disables the hint. The final report counts starts and stops. No window identity, motion label or application name enters the decision.
+On 7.3.9 the [display reader](scanout/governor/render.rs) requests a minimum utilization of 768 out of 1024 for its own thread during input or frame submission. After 160 ms without either, the next loop restores the default. The request leaves the scheduler policy, CPU affinity, utilization ceiling and thermal limits intact. An incompatible policy, inherited minimum or failed request disables the hint. The final report counts starts and stops. No window identity, motion label or application name enters the decision.
 
 The writer reports the fence result to [Rust](scanout/lib.rs) before touching the output pixels. Only a successful wait and reset can trigger a reference comparison or a write. The producer accounts for completed writes in queue order. Checked frames and CPU repaints advance the completion timestamp without contributing to live frame age or overlap. The [timing report](frame_time.h) keeps its original histogram and thresholds.
 
@@ -178,15 +178,16 @@ Including the six earlier Desktop attempts and four comparison boots, all 33 tem
 
 ## Touch input
 
-Stage nine moves three parts of the ARM64 bridge into the same allocation-free Rust library as the display queue. All bridge builds use the [private input interface](scanout/input/mod.rs), including the single-contact hardware probes. The display thread owns the input state. Each Rust borrow ends before the next X11 call or device write.
+The ARM64 bridge shares an allocation-free Rust library with the display queue. All builds use the [private input interface](scanout/input/mod.rs), including single-contact hardware probes. The display thread owns the state. [C callbacks](forward_input.h) make synchronous X11 calls and device writes and retain no contact references.
 
 | Module | Responsibility |
 |---|---|
 | [Touch](scanout/input/touch.rs) | Track presses, motion, cancellation and release. For an eligible margin press, send the edge point first and keep the actual point for the following move. Rotate pixel centres into Xorg coordinates. |
 | [Contacts](scanout/input/contacts.rs) | Keep type B axes across reports and map up to 32 slots to six stable mtev IDs. Reserve lifted IDs until the next report. Standby rejects overlapping fingers even when the extra finger lifts before synchronization. |
 | [mtev](scanout/input/mtev.rs) | List every active finger for each type A report. On the last lift, repeat the last contact list and send the button release in its own report. |
+| [Forwarding](scanout/input/forward.rs) | Share press, cancellation and release state between desktop mtev and XTest probes. A failed send cancels attribution while preserving the final release. |
 
-The [C bridge](bridge.c) reads evdev, recovers slots after a sync loss and [writes native events](mtev.h). The [window checks](swipe_input.h), standby timing and the original [Nokia Swipe and Home gesture handling](mcompositor.md#pr13-xorg-and-mtev) are unchanged. The C pixel helpers remain in the display scaler and replay scripts. The [C stream test](tests/mtev.c) compares both axes with the Rust output and checks every event in both [Motion pinch sequences](motion_check.h).
+The [C bridge](bridge.c) reads evdev, recovers slots after a sync loss, [queries the window under a contact](swipe_input.h) and [writes native events](mtev.h). Standby timing and the original [Nokia Swipe and Home gesture handling](mcompositor.md#pr13-xorg-and-mtev) are unchanged. The [launch metrics test](tests/launch_metrics.c) calls the production forwarding interface with simulated external operations. The [C stream test](tests/mtev.c) compares both axes with the Rust output and checks every event in both [Motion pinch sequences](motion_check.h).
 
 Run `python3.12 -B ports/fajita/check_gles.py --touch` to cross-compile the bridge library and exercise the [Rust model](scanout/input/tests.rs), [C touch](tests/touch.c), [slot](tests/contacts.c), mtev and [companion](tests/companion_touch.c) tests offline. The [Xvfb check](README.md#validation) with `--linux-739 --sanitizers --lock-stress` also exercises 1,024 lower-margin unlock drags.
 
@@ -245,6 +246,8 @@ Four paired Linux 7.3.9 RAM checks passed and were independently verified offlin
 ## Interaction governor migration on 25 December 2026
 
 The generic [interaction governor](desktop.md#generic-interaction-governor-on-linux-739) (`scanout/governor/boost.rs`) and launch/response metrics (`scanout/governor/metrics.rs`) moved into `libfajita_scanout.a` as `#![forbid(unsafe_code)]` `no_std` modules, with fixed-width C ABI glue in `scanout/governor/mod.rs` and layout assertions in [`boost.h`](boost.h) and [`launch_metrics.h`](launch_metrics.h). Only POSIX sysfs/cgroup2/devfreq/PM QoS calls remain in [`boost_sys.h`](boost_sys.h), alongside PID 1 early setup (`init.c`, `session.h`, `boost_group.h`) and Xlib window hooks (`windows.h`, `bridge.c`).
+
+PID 1 now links the [process groups and weights](scanout/governor/groups.rs) statically from the same library. Rust also owns [foreground selection](scanout/governor/foreground.rs), [device parsing](scanout/governor/devices.rs) and the [display thread hint](scanout/governor/render.rs). The [fault injection test](tests/uclamp.c) fails each group through the production C write binding and checks that each failed promotion triggers a single rollback.
 
 `check_gles.py --extended` passed in 9.32 s, covering 17 `scanout` Rust unit tests (including 6 new governor/metrics tests) and the C/Rust `Governor ABI` tests ([`tests/boost.c`](tests/boost.c), [`tests/launch_metrics.c`](tests/launch_metrics.c)). The full host suite passed 869 tests (5 skipped). On the paired 6T, three fresh offline 7.3.9 RAM builds (`desktop`, `motion`, `apps`) ran cleanly with unchanged A/B state, `GOV cgroups ui=9 apps=3`, `WM boost err=0 off=0`, `END status=0 ... errors=0` and exact Rust-vs-Python nearest-rank P50 parity across all 9 medians:
 

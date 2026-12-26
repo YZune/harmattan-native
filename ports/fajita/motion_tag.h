@@ -24,8 +24,7 @@ static unsigned motion_grid(const void *data, int pitch, enum tag_layout layout,
             }
 #ifdef WITH_BILINEAR
             if (layout == TAG_FILTERED_SOURCE)
-                pixel = filtered_rgb(pixels, pitch, sample_axis(panel_x(x), WIDTH, W),
-                                     sample_axis(panel_y(y)-TOP, HEIGHT, VIEW));
+                pixel = bilinear_pixel(pixels, pitch, panel_x(x), panel_y(y));
             else
 #endif
                 memcpy(&pixel, pixels + pitch*sy + 4*sx, sizeof pixel);

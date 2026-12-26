@@ -8,30 +8,23 @@
 #include <stdint.h>
 
 enum {
-    BOOST_LATENCY_US = 1000,
     BOOST_IDLE = 0,
     BOOST_INTERACT = 1,
     BOOST_LAUNCH = 2,
 };
 
 enum {
-    BOOST_LAUNCH_MS = 2000,
-    BOOST_LAUNCH_CAP_MS = 4000,
-    BOOST_INTERACT_TAIL_MS = 300,
-    BOOST_FRAME_TAIL_MS = 100,
-    BOOST_FRAME_RECENT_MS = 5000,
-    BOOST_BUSY_INTERVAL_MS = 100,
     BOOST_OFF_UCLAMP = 1,
     BOOST_OFF_QOS = 2,
     BOOST_OFF_GPU = 4,
     BOOST_OFF_CGROUP = 8,
 };
 
-struct boost_uclamp {
-    const char *ui;
-    const char *fg;
-    const char *apps;
+struct gpu_frequencies {
+    char original[32], boosted[32];
 };
+_Static_assert(sizeof(struct gpu_frequencies) == 64 && _Alignof(struct gpu_frequencies) == 1,
+               "Rust GPU frequencies layout");
 
 struct boost_inputs {
     int64_t last_release_ms;
@@ -45,7 +38,7 @@ struct boost_inputs {
 
 struct boost_ops {
     void *ctx;
-    int32_t (*set_uclamp)(void *ctx, struct boost_uclamp vals);
+    int32_t (*set_uclamp)(void *ctx, const char *path, const char *value);
     int32_t (*set_qos)(void *ctx, int32_t enable, int32_t latency_us);
     int32_t (*set_gpu)(void *ctx, int32_t enable);
     int32_t (*read_apps_usage_us)(void *ctx, uint64_t *out);
@@ -88,9 +81,6 @@ struct boost_state {
     uint32_t off;
 };
 
-_Static_assert(sizeof(struct boost_uclamp) == 3 * sizeof(const char *) &&
-               _Alignof(struct boost_uclamp) == _Alignof(const char *),
-               "Rust boost_uclamp layout");
 _Static_assert(sizeof(struct boost_inputs) == 40 && _Alignof(struct boost_inputs) == 8,
                "Rust boost_inputs layout");
 _Static_assert(sizeof(struct boost_ops) == 5 * sizeof(void *) &&
@@ -106,10 +96,16 @@ _Static_assert(sizeof(struct boost_state) == 104 && _Alignof(struct boost_state)
 
 int32_t boost_latency_us(void);
 int32_t boost_focus_retries(void);
-struct boost_uclamp boost_uclamp_for(int32_t level);
+int32_t boost_configure(struct boost_state *, int32_t gpu, int32_t (*writable)(const char *path));
 int32_t boost_parse_cgroup_kind(const char *content);
 int32_t boost_parse_cgroup_is_apps(const char *content);
 int32_t boost_parse_cpu_stat_usage(const char *content, uint64_t *out);
+int32_t boost_is_gpu(const char *target);
+int32_t boost_gpu_frequencies(struct gpu_frequencies *, const char *min,
+                              const char *avail, const char *max);
+typedef int32_t (*boost_idle_read)(const char *cpu, uint32_t index, char *name,
+                                   char *latency, size_t capacity);
+int32_t boost_format_idle(const char *cpu, char *buf, size_t size, boost_idle_read read);
 uint64_t boost_pick_gpu_freq(const char *avail_text, uint64_t max_freq);
 int64_t boost_step(struct boost_state *s, int64_t now_ms,
                    const struct boost_inputs *in, const struct boost_ops *ops);

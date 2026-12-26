@@ -7,7 +7,7 @@
 #include "../canvas.h"
 #include "../presentation.h"
 #ifdef WITH_BILINEAR
-#include "../bilinear.h"
+#include "bilinear_reference.h"
 #endif
 
 static int stride;

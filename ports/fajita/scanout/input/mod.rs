@@ -2,19 +2,24 @@
 //! Private input ABI. The display thread owns each state and lends it
 //! exclusively for one call. No pointers escape into a subsequent report.
 mod contacts;
+mod forward;
 mod lock;
 mod mtev;
 mod standby;
 mod touch;
 
+use crate::governor::LaunchMetrics;
 use contacts::Contacts;
 use core::mem::MaybeUninit;
+use forward::{ForwardOps, ForwardState};
 use lock::{Lock, Update};
 use mtev::{Frame, Span};
 use standby::Taps;
 use touch::{Action, Touch};
 
 const _: () = {
+    assert!(size_of::<ForwardState>() == 32 && align_of::<ForwardState>() == 8);
+    assert!(size_of::<ForwardOps>() == 7 * size_of::<usize>());
     assert!(size_of::<Contacts>() == 460 && align_of::<Contacts>() == 4);
     assert!(size_of::<Frame>() == 292 && align_of::<Frame>() == 4);
     assert!(size_of::<Span>() == 8);
@@ -115,8 +120,32 @@ pub extern "C" fn standby_contact(g: &mut Lock, a: Action, t: &Touch, now: i64) 
 
 #[unsafe(no_mangle)]
 pub extern "C" fn cancel_desktop(g: &mut Lock, t: &mut Touch) -> Action {
-    g.taps = Taps::default();
-    t.cancel()
+    g.cancel(t)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn forward_input(
+    state: &mut ForwardState,
+    input: Option<&mut Contacts>,
+    touch: &mut Touch,
+    enabled: bool,
+    lock: Option<&mut Lock>,
+    can_leave: bool,
+    front: u64,
+    metrics: Option<&mut LaunchMetrics>,
+    ops: &ForwardOps,
+) -> i32 {
+    state.report(input, touch, enabled, lock, can_leave, front, metrics, ops)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn swipe_take_origin(state: &mut ForwardState) -> u64 {
+    core::mem::take(&mut state.origin)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn swipe_restored(state: &mut ForwardState, guard: &Lock, now: i64) -> bool {
+    state.restored(guard, now)
 }
 
 #[cfg(test)]

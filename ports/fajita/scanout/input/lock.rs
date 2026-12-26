@@ -53,6 +53,27 @@ pub struct Lock {
 }
 
 impl Lock {
+    pub fn cancel(&mut self, touch: &mut Touch) -> Action {
+        self.taps = Taps::default();
+        touch.cancel()
+    }
+
+    pub fn locking(&self) -> bool {
+        self.phase != UNLOCKED
+    }
+
+    pub fn in_standby(&self) -> bool {
+        self.standby != 0
+    }
+
+    pub fn swipe_origin(&self, front: u64) -> u64 {
+        if self.locking() { self.window } else { front }
+    }
+
+    pub fn returned_to(&self, origin: u64) -> bool {
+        self.callback == 0 && self.ready() && origin == self.window
+    }
+
     pub fn ready(&self) -> bool {
         self.phase == LOCKED && self.window != 0 && self.switching == 0
     }
@@ -134,11 +155,11 @@ impl Lock {
         enabled: bool,
         can_leave: bool,
     ) -> Action {
-        let locking = self.phase != UNLOCKED;
+        let locking = self.locking();
         let enabled = enabled && (!locking || self.ready());
         let edges = locking || can_leave;
         // A gesture already sent to mtev still needs its final release.
-        if self.standby != 0 && c.live == 0 {
+        if self.in_standby() && c.live == 0 {
             if c.breaks_tap() {
                 self.taps = Taps::default();
             }
@@ -152,7 +173,7 @@ impl Lock {
     // start exclusively on an original Nokia Swipe InputOnly window.
     pub fn press(&mut self, t: &mut Touch, child: u64, edge: bool) -> bool {
         if (!edge && !t.started_in_view())
-            || (self.phase != UNLOCKED && (!self.ready() || (!edge && child != self.window)))
+            || (self.locking() && (!self.ready() || (!edge && child != self.window)))
         {
             t.state = IGNORED;
             return false;

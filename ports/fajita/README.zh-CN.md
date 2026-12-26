@@ -148,7 +148,7 @@ python3.12 -B ports/fajita/tests/run_windows.py --sanitizers --linux-739 \
 
 [隔离 UI 验收](retail-ui.zh-CN.md)和[动作回放](mcompositor.zh-CN.md)使用独立私有配置和一次性许可，检查同一套原版桌面。日常会话不包含自动输入、截图或备忘数据库提取。
 
-机上回放把脚本触点送入与面板共用的[坐标转换](swipe_input.h)，由 [Linux 输入设备](panel_input.h)交给原版 Xorg 的诺基亚 mtev 驱动。它能验证实际 CPU、进程和帧缓冲。真人手指、面板观感和触控延迟仍需单独实测。
+机上回放把脚本触点送入与面板共用的[坐标转换](scanout/input/touch.rs)，由 [Linux 输入设备](panel_input.h)交给原版 Xorg 的诺基亚 mtev 驱动。它能验证实际 CPU、进程和帧缓冲。真人手指、面板观感和触控延迟仍需单独实测。
 
 
 ### 分级验证与证据复用

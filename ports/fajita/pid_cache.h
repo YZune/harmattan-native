@@ -8,6 +8,22 @@
 
 enum { PID_CACHE_CAP = 32 };
 
+/* One bottom-to-top scan. Rust calls lookup only for eligible clients. */
+struct foreground {
+    uint64_t window, pid;
+    int32_t canvas_width, canvas_height;
+};
+struct window_info {
+    uint64_t window;
+    int32_t width, height, depth, input_output, override_redirect;
+    int32_t home, keyboard, lock_surface;
+};
+_Static_assert(sizeof(struct foreground) == 24 && _Alignof(struct foreground) == 8,
+               "Rust foreground layout");
+_Static_assert(sizeof(struct window_info) == 40 && _Alignof(struct window_info) == 8,
+               "Rust window info layout");
+void foreground_observe(struct foreground *, const struct window_info *, uint64_t (*lookup)(uint64_t));
+
 struct pid_cache_entry {
     uint64_t window;
     uint64_t pid;

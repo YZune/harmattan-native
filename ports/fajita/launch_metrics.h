@@ -8,14 +8,9 @@
 #include <stdint.h>
 
 enum {
-    LM_RELEASE_WINDOW_MS = 5000,
-    LM_SETTLE_QUIET_MS = 250,
-    LM_SETTLE_CAP_MS = 5000,
     LM_MAX_LAUNCHES = 24,
     LM_SEEN_PIDS = 64,
-    LM_RESPONSE_CAP_MS = 1000,
     LM_MAX_RESPONSES = 128,
-    LM_TAP_SLOP_PX = 80,
 };
 
 struct lm_launch {

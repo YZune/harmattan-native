@@ -109,6 +109,10 @@ impl Contacts {
         t.cancel()
     }
 
+    pub fn ignored(&self) -> bool {
+        self.ignore != 0
+    }
+
     pub fn breaks_tap(&self) -> bool {
         self.ignore != 0 || self.multiple != 0
     }

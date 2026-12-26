@@ -40,6 +40,15 @@ int main(void) {
     render_activity(&h, h.until, 0, fetch, apply);
     assert(h.unavailable && current.minimum == 512 && writes == 3);
 
+    h = (struct render_hint){0};
+    current = normal;
+    reads = writes = 0;
+    render_activity(&h, 100, 1, fetch, apply);
+    render_restore(&h, fetch, apply);
+    render_restore(&h, fetch, apply);
+    assert(h.started == 1 && h.stopped == 1 && !h.unavailable);
+    assert(!current.minimum && reads == 2 && writes == 2);
+
     for (int i = 0; i < 7; ++i) {
         h = (struct render_hint){0};
         current = normal;
