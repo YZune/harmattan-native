@@ -1,0 +1,491 @@
+/* CSS controls follow the PR1.3 Blanco styles and WhaleUI's Cobble geometry. */
+:root {
+  color-scheme: light;
+  font: 16px/1.6 "Helvetica Neue", "Segoe UI", Arial, "PingFang SC", "Microsoft YaHei", sans-serif;
+  color: #282828;
+  background: #e0e1e2;
+  --line: #ccc;
+  --blue: #1080dd;
+  --link: #005ca7;
+  --bar: 64px;
+}
+
+* { box-sizing: border-box; }
+body, h1, h2, p { margin: 0; }
+a { color: inherit; text-decoration: none; }
+:focus-visible { outline: 3px solid #ffbc35; outline-offset: 3px; }
+svg { width: 1.2em; height: 1.2em; display: block; flex: none; }
+.wrap { width: min(1120px, 86%); margin-inline: auto; }
+h2 { font-size: 2.25rem; line-height: 1.25; font-weight: 400; }
+p, .settings span { color: #505050; text-wrap: pretty; }
+p + p { margin-top: .8em; }
+
+/* The landscape toolbar uses a lighter tile and bold text for the current tab. */
+header, footer {
+  color: #fff;
+  background: linear-gradient(#0a0a0a 1px, #262626 1px 2px, #0c0c0c 2px, black);
+}
+
+header {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+}
+
+main :is(section[id], a, [tabindex]) { scroll-margin-top: var(--bar); }
+.bar, .brand, .tools, .tools > *, .actions, .button { display: flex; align-items: center; }
+.bar { height: var(--bar); gap: clamp(24px, 5vw, 85px); }
+.brand { gap: 12px; font-size: 1.32rem; letter-spacing: -.03em; font-weight: 500; white-space: nowrap; }
+.brand .app-icon { width: 38px; }
+.brand svg { width: 100%; height: 100%; }
+nav {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: clamp(106px, 9vw, 116px);
+  margin-left: auto;
+  height: 100%;
+}
+nav a { display: grid; place-items: center; color: #c8c8c8; }
+nav a + a { border-left: 1px solid #202020; }
+nav a[aria-current] {
+  color: white;
+  font-weight: 700;
+  background: linear-gradient(#272727 1px, #464646 1px 2px, #303030 2px, #262626);
+}
+
+.tools { gap: 22px; font-weight: 500; }
+.tools > * { min-height: 44px; gap: 8px; }
+.tools [hidden] { display: none; }
+.github svg { width: 25px; height: 25px; }
+.language {
+  font: inherit;
+  font-size: .9rem;
+  white-space: nowrap;
+  color: inherit;
+  background: none;
+  border: none;
+  padding: 0;
+  cursor: pointer;
+}
+.language::before { content: ""; height: 1.35rem; width: 1px; margin-right: 14px; background: #fff3; }
+.language svg { width: 20px; height: 20px; }
+nav a:hover { color: white; }
+.tools > :hover, footer a:hover { color: #72c5ff; }
+
+/* Continue the toolbar's black surface behind the two displays. */
+.hero {
+  overflow: hidden;
+  color: white;
+  background:
+    radial-gradient(ellipse 50% 96% at 72% 96%, #212223, transparent),
+    linear-gradient(black, #111);
+}
+
+.stage {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+}
+
+.intro { padding-block: clamp(28px, 3.35vw, 54px); }
+h1 {
+  font-size: clamp(2.3rem, 4.78vw, 4.18rem);
+  font-weight: 300;
+  line-height: 1.15;
+  letter-spacing: -.026em;
+  margin: 0 0 .08em -.035em;
+}
+
+.version { display: flex; align-items: center; gap: .6em; color: #b8b8b8; }
+.lead {
+  color: #eee;
+  font-size: clamp(1.08rem, 1.56vw, 1.375rem);
+  line-height: 1.62;
+  margin-top: 1.16em;
+  max-width: 18.5em;
+  white-space: pre-line;
+}
+
+/* WhaleUI's CobblePath uses two cubic control points measured from each
+   corner. Only the straight runs grow when a label or a group gets wider. */
+.button::before, .button::after, .picker, .segments, .app-icon, .frames {
+  --corner: 22px;
+  --bottom-x: var(--corner);
+  --control: .294;
+  --handle: calc(var(--corner) * var(--control));
+  --bottom-handle: calc(var(--bottom-x) * var(--control));
+  clip-path: shape(
+    from 0 var(--corner),
+    curve to var(--corner) 0 with 0 var(--handle) / var(--handle) 0,
+    hline to calc(100% - var(--corner)),
+    curve to 100% var(--corner) with calc(100% - var(--handle)) 0 / 100% var(--handle),
+    vline to calc(100% - var(--corner)),
+    curve to calc(100% - var(--bottom-x)) 100%
+      with 100% calc(100% - var(--handle)) / calc(100% - var(--bottom-handle)) 100%,
+    hline to var(--bottom-x),
+    curve to 0 calc(100% - var(--corner))
+      with var(--bottom-handle) 100% / 0 calc(100% - var(--handle)),
+    close
+  );
+}
+.app-icon, .frames { --control: .25; }
+.app-icon { --corner: 50%; }
+.segments { --bottom-x: 21.5px; }
+
+@supports not (clip-path: shape(from 0 0, hline to 1px, close)) {
+  .button::before, .button::after, .segments, .frames { border-radius: 17px; }
+  .picker { clip-path: inset(0 round 17px); }
+  .segments { overflow: hidden; }
+  .app-icon { border-radius: 36%; }
+}
+
+/* The PR1.3 single and split buttons share a 48px face in a 51px frame.
+   Cast the shadow from that face so it follows the lower corners. The faint
+   top edge and two bottom rows are calibrated to the QEMU raster output. */
+.button, .picker {
+  filter: drop-shadow(0 -1px #00000004) drop-shadow(0 1px 1.12px #00000074);
+  font-family: system-ui, sans-serif;
+  font-weight: 600;
+}
+.actions { margin-top: 30px; gap: 16px; }
+.button {
+  position: relative;
+  clip-path: inset(0);
+  gap: 10px;
+  justify-content: center;
+  min-width: 8.8em;
+  padding: 1px 20px 2px;
+  min-height: 51px;
+  font-size: 1.1875rem;
+  color: black;
+}
+
+.button::before, .button::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+}
+.button:focus-visible::before { background: #ffbc35; }
+.button:focus-visible::after { inset: 3px; }
+.button::after { inset: 1px 1px 2px; }
+.button::after, .segments { background: linear-gradient(white, #f4f5f5); }
+.primary, .button:active, .picker [aria-current], .picker a:active { color: white; }
+.primary::after {
+  background: linear-gradient(#4099e4 .5px, #2d90e1 7.5px, #1c87df 17.5px,
+                              #1683de 50%, #1281dd calc(100% - 16.5px), var(--blue) calc(100% - 7.5px));
+}
+.button:active::after {
+  background: linear-gradient(#1c4465 .5px, #1f5481 3.5px, #1e5887 5.5px, #165386 11.5px,
+                              #0d4f85 50%, #0a4d85 80%, #0a4c83);
+}
+/* A pressed neutral button has a recessed top and a thin gray lower rim. */
+.button:not(.primary):active {
+  filter: drop-shadow(0 -1px 1px rgb(0 0 0 / .15)) drop-shadow(0 1px rgb(112 112 112 / .23));
+}
+
+@media (hover: hover) {
+  .button:hover:not(:active)::after { filter: brightness(.96); }
+  .picker a:hover:not(:active, [aria-current]) { background: #0000000a; }
+}
+
+/* Align the visible portions of both phones with the next section. Scaling
+   the entire pair in em keeps the crop clear of the next row of icons. */
+.devices {
+  display: flex;
+  align-items: end;
+  align-self: end;
+  gap: 2em;
+  padding-top: 4.2em;
+  font-size: min(1.26vw, 16px);
+  user-select: none;
+  pointer-events: none;
+}
+
+.nokia, .oneplus { position: relative; }
+.nokia {
+  font-size: .85em;
+  width: 17.5em;
+  height: 22.85em;
+  border-radius: 9% 9% 0 0 / .57em .57em 0 0;
+  background: linear-gradient(90deg, #065b85, #0082b2 1%, #03aed8 4%, #00b1df 12%, #00a7d4 91%, #0078a6 99%, #0b3e5a);
+  box-shadow: inset 0 .06em .09em #72edff;
+}
+
+.nokia::after {
+  content: "";
+  position: absolute;
+  top: .37em;
+  left: 45%;
+  width: 10%;
+  height: .12em;
+  border-radius: .1em;
+  background: #041722;
+  box-shadow: 0 .055em #8feaff;
+}
+
+.oneplus {
+  width: 18em;
+  height: 22em;
+  margin-bottom: -.6em; /* Keep the lower rim below the crop. */
+  border-radius: 2.45em 2.45em 0 0;
+  background: linear-gradient(120deg, #b2b3b7, #141417 10%, #0d0e11 66%, #282828 93%, #6d6f78);
+  box-shadow: inset 0 0 0 .075em #929399, inset 0 0 0 .18em #303238, inset 0 0 0 .29em #030304;
+}
+
+.nokia::before, .oneplus::before {
+  content: "";
+  position: absolute;
+  right: -.14em;
+  border-radius: .13em;
+  width: .26em;
+  background: linear-gradient(#151b21, #bcc8ce 6%, #4a515f 10% 90%, #222b38 96%, #11151d);
+}
+
+.nokia::before { height: 4.5em; top: 6.9em; }
+.oneplus::before { height: 2.8em; top: 10em; box-shadow: 0 -4em 0 -.04em #1b2432; }
+
+.glass, .display { position: absolute; overflow: hidden; }
+.glass {
+  inset: 1em .69em 0;
+  border-radius: 1.39em 1.39em 0 0;
+  background: linear-gradient(119deg, #343537, #0d0e11 26%, #020305 79%);
+  box-shadow: inset .08em .09em .16em #b1b5b7, 0 0 .09em .11em #026c9c;
+  text-align: center;
+}
+
+.glass span {
+  display: inline-block;
+  font: 1000 1.16em/2.1 Arial, sans-serif;
+  letter-spacing: -.037em;
+  transform: scaleY(.74);
+}
+
+.display {
+  inset: .53em .49em 0;
+  border-radius: 2em 2em 0 0;
+  background: #030407;
+}
+
+.display::before {
+  content: "";
+  position: absolute;
+  left: calc(50% - .48em);
+  width: .96em;
+  height: .96em;
+  top: .09em;
+  background: radial-gradient(circle at 55% 42%, #506079, #141b2e 17%, #05060b 36%, #34363e 45%, #0a0b10 60%);
+  border-radius: 50%;
+}
+
+/* The left display in launcher.jpg and the right display in lock-screen.jpg. */
+.glass::after, .display::after { content: ""; position: absolute; }
+.glass::after {
+  inset: 2.37em .61em auto;
+  aspect-ratio: 480 / 854;
+  background: black url("photos/launcher.jpg") 30.8% 91% / 403% auto no-repeat;
+  filter: contrast(1.22);
+  box-shadow: inset 0 0 .5em .1em black;
+}
+
+.display::after {
+  inset: 1.6em 0 auto;
+  aspect-ratio: 595 / 680;
+  background: url("photos/lock-screen.jpg") 78.86% 29.1% / 322.7% auto no-repeat;
+}
+
+/* The three feature illustrations use the same rounded profile as the mark. */
+.app-icon {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: clamp(56px, 5vw, 68px);
+  aspect-ratio: 1;
+}
+
+.highlights svg { width: 90%; height: 90%; }
+.blue { background: linear-gradient(165deg, #4ddaff, #0b92f4 48%, #0051dd 96%); }
+.green { background: linear-gradient(165deg, #c7f664, #76c918 48%, #399406 96%); }
+.purple { background: linear-gradient(165deg, #fd85ed, #c63de5 45%, #7613d5 96%); }
+.features, .guide { background: #f4f5f5; }
+.features { border-bottom: 1px solid var(--line); }
+.guide { border-top: 1px solid var(--line); }
+
+.highlights { display: grid; grid-template-columns: repeat(3, 1fr); gap: 5%; padding-block: 46px; }
+.highlights > div { display: flex; align-items: flex-start; gap: 18px; }
+.highlights h2 { font-size: 1.34rem; font-weight: 600; }
+.highlights p { margin-top: .45em; line-height: 1.55; }
+.gallery, .start-layout { display: grid; gap: 7%; padding-block: clamp(56px, 5vw, 74px); align-items: center; }
+.gallery { grid-template-columns: 54% 1fr; }
+.gallery-info { grid-column: 2; grid-row: 1; }
+.gallery p, .guide p { font-size: 1.06rem; line-height: 1.75; }
+.gallery h2, .guide h2 { margin-bottom: .5em; }
+.more { display: inline-flex; align-items: center; gap: .45em; min-height: 44px; color: var(--link); font-weight: 500; }
+.more::after, .settings a::after {
+  content: "";
+  width: .55em;
+  height: .55em;
+  border: solid currentColor;
+  border-width: .15em .15em 0 0;
+  transform: rotate(45deg);
+}
+
+.more:hover { text-decoration: underline; }
+.frames {
+  display: flex;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scroll-snap-type: x mandatory;
+  scrollbar-width: none;
+  background: #101113;
+}
+
+.frames::-webkit-scrollbar { display: none; }
+.frames a { flex: 0 0 100%; scroll-snap-align: center; cursor: zoom-in; }
+.frames:focus-visible, .frames a:focus-visible { outline-offset: -5px; }
+.frames img { display: block; width: 100%; height: auto; }
+.picker {
+  --label-size: 1.25rem;
+  /* PR1.3 leaves the remainder outside the three equal-width tiles. */
+  width: round(down, 100%, 3px);
+  margin-block: 1.5em;
+  padding: 1px 1px 2px;
+}
+/* Match the native 22px Latin labels while keeping CJK glyphs optically similar. */
+.picker:lang(en) { --label-size: 1.375rem; }
+.segments {
+  display: grid;
+  /* The 1px rim on either side belongs to the first and last tile. */
+  grid-template-columns: 1fr calc((100% + 2px) / 3) 1fr;
+  color: black;
+}
+.picker a {
+  display: grid;
+  place-items: center;
+  text-align: center;
+  min-height: 48px;
+  font-size: clamp(.94rem, 1.7vw, var(--label-size));
+  line-height: 1.2;
+  padding-inline: 2px;
+}
+
+/* The seam is the last column of the left tile, even when selected. */
+.picker a:not(:last-child) {
+  border-right: 1px solid #e0e0e0;
+  border-image: linear-gradient(#e5e5e5, #dbdcdc) 1;
+}
+/* Keep the keyboard outline inside the group's clipped ends. */
+.picker a:focus-visible { outline: 2px solid var(--link); outline-offset: -4px; }
+.picker a[aria-current]:focus-visible, .picker a:active:focus-visible { outline-color: currentColor; }
+.picker a:first-child:focus-visible { border-radius: 16px 0 0 16px; }
+.picker a:last-child:focus-visible { border-radius: 0 16px 16px 0; }
+.picker [aria-current] {
+  background: linear-gradient(var(--blue), #1180dd 18.5px, #1884de calc(100% - 13.5px),
+                              #238ae0 calc(100% - 3.5px), #278ce0);
+}
+.picker a:active {
+  background: linear-gradient(#0a4d85, #0b4d85 50%, #105086 calc(100% - 10.5px), #175486);
+}
+
+.captions { min-height: 5.8em; }
+.captions p { margin-top: 0; }
+.start-layout { grid-template-columns: 1fr 1.12fr; }
+.guide .more { margin-top: 1em; }
+.settings a {
+  display: grid;
+  position: relative;
+  gap: 2px;
+  padding: 16px 48px 16px 14px;
+}
+
+.settings a + a { border-top: 1px solid var(--line); box-shadow: inset 0 1px #fbfbfb; }
+.settings strong { font-size: 1.3rem; font-weight: 600; }
+.settings a::after { position: absolute; right: 20px; top: calc(50% - .36em); color: #626262; border-width: .21em .21em 0 0; }
+.settings a:hover { background: #ffffff66; }
+.settings a:active { background: #0001; }
+footer .wrap { display: flex; flex-wrap: wrap; gap: 22px; align-items: center; padding-block: 24px; }
+footer a { color: #c5c9cd; font-size: .92rem; display: grid; align-items: center; min-height: 44px; }
+footer a:first-child { margin-right: auto; color: white; font-size: 1.07rem; font-weight: 500; }
+
+@media (max-width: 1050px) {
+  .wrap { width: 90%; }
+  .bar { gap: 2vw; }
+  .highlights { gap: 3%; }
+  .highlights > div { gap: 14px; }
+  .highlights h2 { font-size: 1.15rem; }
+  .highlights p { font-size: .94rem; }
+  .gallery, .start-layout { gap: 5%; }
+  .gallery { grid-template-columns: 50% 1fr; }
+  .button { min-width: 0; font-size: 1.125rem; }
+}
+
+@media (max-width: 860px) {
+  .github span, .language::before { display: none; }
+  .tools { gap: 16px; }
+  .brand { font-size: 1.18rem; gap: 9px; }
+  .bar { justify-content: space-between; }
+  nav { margin: 0; }
+  nav a { font-size: .92rem; }
+  .lead { font-size: 1.06rem; }
+  .actions { gap: 10px; margin-top: 24px; }
+  .button { font-size: 1.0625rem; gap: 6px; padding-inline: 14px; }
+  .highlights > div { flex-direction: column; }
+  .gallery p, .guide p { font-size: 1rem; }
+  .picker { margin-block: 1.1rem; }
+}
+
+@media (max-width: 720px) {
+  :root { --bar: 56px; }
+  .brand .app-icon { width: 32px; }
+  nav { display: none; }
+  .stage { grid-template-columns: 1fr; justify-items: center; text-align: center; }
+  .intro { padding-block: 36px 0; }
+  h1 { font-size: clamp(2.1rem, 10.6vw, 3.5rem); margin-left: 0; }
+  .version, .actions { justify-content: center; }
+  .version { font-size: .88rem; }
+  .lead { margin: .94em auto 0; line-height: 1.55; text-wrap: balance; }
+  .actions { margin-top: 20px; gap: 12px; }
+  .button { min-width: min(38vw, 150px); padding-inline: 12px; font-size: clamp(.9375rem, 4.9vw, 1.1875rem); }
+  .devices { font-size: min(2.45vw, 12px); padding-top: 3.4em; }
+  .highlights, .gallery, .start-layout { grid-template-columns: minmax(0, 1fr); gap: 26px; padding-block: 38px; }
+  .highlights > div { flex-direction: row; gap: 18px; }
+  .highlights .app-icon { width: 54px; }
+  .gallery-info { grid-area: auto; display: contents; }
+  .gallery { gap: 15px; }
+  .gallery h2, .picker { margin: 0; }
+  .picker a { font-size: clamp(.875rem, 4.5vw, var(--label-size)); }
+  .gallery .frames { grid-row: 4; }
+  .captions { min-height: 0; }
+  .gallery .more { justify-self: start; }
+  .settings a { padding-left: 4px; }
+  h2 { font-size: 1.8rem; }
+  footer .wrap { gap: 0 20px; }
+  footer a:first-child { width: 100%; }
+}
+
+@media (max-width: 370px) {
+  .brand { font-size: 1.04rem; }
+  .tools { gap: 12px; }
+  .language svg { display: none; }
+  .language { min-width: 36px; justify-content: center; }
+  .button { padding-inline: 10px; }
+  .actions { gap: 10px; }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  html, .frames { scroll-behavior: smooth; }
+}
+
+@media (forced-colors: active) {
+  /* Use the system palette directly so text backplates cannot hide the label. */
+  .button, .picker { forced-color-adjust: none; filter: none; }
+  .button, .segments { color: ButtonText; }
+  .button::before, .picker { background: ButtonText; }
+  .button::after, .segments { background: ButtonFace; }
+  .picker a:not(:last-child) { border-image: none; border-color: ButtonText; }
+  .button:focus-visible::before, .button:active::after,
+  .picker [aria-current], .picker a:active { background: Highlight; }
+  .button:active, .picker [aria-current], .picker a:active { color: HighlightText; }
+  .picker a:focus-visible { outline-color: currentColor; }
+  .button:focus-visible, .picker a:focus-visible { text-decoration: underline; }
+}

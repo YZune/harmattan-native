@@ -91,6 +91,12 @@ python3.14 -B scripts/scratch.py run -- bash -e -o pipefail -c '
 python3.14 -B scripts/check-public-tree.py --index
 ```
 
+## 预览项目介绍页
+
+用浏览器打开 [docs/index.html](index.html) 即可预览，无需构建或加载外部资源。默认跟随浏览器语言，地址末尾加 `?lang=en` 或 `?lang=zh-CN` 可指定语言。在电脑和手机宽度下分别查看两种语言，滑动切换[三张实拍图](photos/README.zh-CN.md)，核对选中的按钮和说明是否与照片一致。
+
+合入后如需发布，在 [GitHub Pages 设置](https://docs.github.com/zh/pages/getting-started-with-github-pages/configuring-a-publishing-source-for-your-github-pages-site)中选择 **Deploy from a branch**，指定 `main` 分支和 `/docs` 目录。该目录中纳入 Git 的文件都会发布。页面资源使用相对路径，以便从仓库子路径访问。
+
 ## 选择专项检查
 
 ```sh

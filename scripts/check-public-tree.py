@@ -20,6 +20,7 @@ PR_TEMPLATE = '.github/PULL_REQUEST_TEMPLATE.md'
 FORMS = {PR_TEMPLATE, '.github/ISSUE_TEMPLATE/bug.yml', '.github/ISSUE_TEMPLATE/proposal.yml',
          '.github/ISSUE_TEMPLATE/config.yml'}
 GITHUB_FILES = FORMS | {'.github/workflows/host.yml'}
+PAGES = {'docs/.nojekyll', 'docs/index.html', 'docs/harmattan.css', 'docs/harmattan.js'}
 # Only the reviewed camera frames documented in docs/photos/ are publishable.
 PHOTOS = {
     'docs/photos/launcher.jpg': '37d8dbeb39accdf4d9e27a6c6b3d19a03259e17f4e86bd960d9b5097a9a2c075',
@@ -45,7 +46,7 @@ def private(name):
 def allowed(name):
     if any(private(p) for p in Path(name).parts):
         return False
-    if name in ROOT_FILES or name in GITHUB_FILES or name in LOCKS or name in PHOTOS or name in (
+    if name in ROOT_FILES or name in GITHUB_FILES or name in PAGES or name in LOCKS or name in PHOTOS or name in (
             'docs/mirrors.json',
             'ports/fajita/panel-state/Kbuild', 'ports/fajita/scale.comp', 'ports/fajita/card.comp',
             'ports/fajita/kernel739/fajita.config', 'ports/fajita/connectivity.rs',
@@ -148,7 +149,9 @@ def check(files):
     documents = {}
     examples = {}
     required_files = LOCKS | {'README.md', 'LICENSE', 'NOTICE', 'docs/mirrors.json'}
-    if PHOTOS.keys() & files.keys():
+    if PAGES & files.keys():
+        required_files.update(PAGES)
+    if (PHOTOS.keys() | PAGES) & files.keys():
         required_files.update(PHOTOS)
         required_files.update({'docs/photos/README.md', 'docs/photos/README.zh-CN.md'})
     for required in sorted(required_files):
