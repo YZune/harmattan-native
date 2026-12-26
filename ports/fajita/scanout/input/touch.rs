@@ -44,6 +44,20 @@ pub struct Touch {
 }
 
 impl Touch {
+    pub fn follow_up(&self, a: Action) -> Option<Action> {
+        (a.kind == DOWN && a.y != self.y).then_some(Action {
+            kind: MOVE,
+            x: self.x,
+            y: self.y,
+        })
+    }
+
+    // Diagnostic for the original pull-down. Never decides a gesture.
+    pub fn down_delta(&self, a: Action) -> Option<i32> {
+        (self.state == IDLE && self.y0 < TOP + 32 && a.y.saturating_sub(self.y0) > 24)
+            .then(|| source_y(a.y) - source_y(self.y0.max(TOP)))
+    }
+
     pub fn started_in_view(&self) -> bool {
         in_view(self.x0, self.y0)
     }

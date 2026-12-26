@@ -16,7 +16,7 @@ struct fake_hw {
     int fail_qos;
     int fail_gpu_enable;
     int fail_gpu_disable_once;
-    struct boost_uclamp last_uclamp;
+    const char *last_uclamp[3];
     int last_qos_on;
     int32_t last_qos_us;
     int last_gpu_on;
@@ -25,13 +25,19 @@ struct fake_hw {
     int fail_usage;
 };
 
-static int32_t fake_uclamp(void *ctx, struct boost_uclamp vals) {
+static int32_t fake_uclamp(void *ctx, const char *path, const char *value) {
     struct fake_hw *hw = ctx;
     ++hw->uclamp_calls;
-    int is_idle = !strcmp(vals.ui, "0") && !strcmp(vals.fg, "0") && !strcmp(vals.apps, "0");
-    if (!is_idle && hw->fail_uclamp_nonidle)
+    if (hw->fail_uclamp_nonidle && strcmp(value, "0"))
         return -1;
-    hw->last_uclamp = vals;
+    if (!strcmp(path, "/sys/fs/cgroup/ui/cpu.uclamp.min"))
+        hw->last_uclamp[0] = value;
+    else if (!strcmp(path, "/sys/fs/cgroup/fg/cpu.uclamp.min"))
+        hw->last_uclamp[1] = value;
+    else {
+        assert(!strcmp(path, "/sys/fs/cgroup/apps/cpu.uclamp.min"));
+        hw->last_uclamp[2] = value;
+    }
     return 0;
 }
 
@@ -67,6 +73,18 @@ static int32_t fake_usage(void *ctx, uint64_t *out) {
     return 1;
 }
 
+static int32_t missing_fg(const char *path) {
+    return strcmp(path, "/sys/fs/cgroup/fg/cpu.uclamp.min") != 0;
+}
+
+static int32_t read_idle(const char *cpu, uint32_t index, char *name, char *latency, size_t size) {
+    if (strcmp(cpu, "cpu0") || index >= 2)
+        return 0;
+    snprintf(name, size, "%s", index ? "retention extra" : "WFI\n");
+    snprintf(latency, size, "%s", index ? "42\r\n" : "1\t");
+    return 1;
+}
+
 static void write_file(const char *path, const char *text) {
     FILE *f = fopen(path, "w");
     assert(f);
@@ -99,6 +117,18 @@ int main(void) {
     /* devfreq freq picker (A630 example) */
     const char *a630 = "257000000 342000000 414000000 520000000 596000000 675000000 710000000\n";
     assert(boost_pick_gpu_freq(a630, 710000000UL) == 520000000UL);
+    struct gpu_frequencies rates;
+    assert(boost_is_gpu("../../5000000.gpu") && !boost_is_gpu("gpu/device"));
+    assert(boost_gpu_frequencies(&rates, "257000000\n", a630, "710000000\n"));
+    assert(!strcmp(rates.original, "257000000") && !strcmp(rates.boosted, "520000000"));
+    assert(!boost_gpu_frequencies(&rates, "bad", a630, "710000000"));
+    assert(!boost_gpu_frequencies(&rates, NULL, a630, "710000000"));
+    char idle[64];
+    assert(boost_format_idle("cpu0", idle, sizeof idle, read_idle) == 18);
+    assert(!strcmp(idle, "WFI:1,retention:42"));
+    assert(boost_format_idle("cpu4", idle, sizeof idle, read_idle) == 1 && !strcmp(idle, "-"));
+    assert(boost_format_idle("cpu0", idle, 15, read_idle) == 18 && !strcmp(idle, "WFI:1,retentio"));
+    assert(boost_format_idle("cpu0", NULL, 0, read_idle) == 0);
     assert(boost_pick_gpu_freq("", 710000000UL) == 0);
     assert(boost_parse_cgroup_kind("0::/ui\n") == 1);
     assert(boost_parse_cgroup_kind("0::/apps\n") == 2);
@@ -109,8 +139,14 @@ int main(void) {
     uint64_t usage = 0;
     assert(boost_parse_cpu_stat_usage("usage_usec 123456\nuser_usec 100\n", &usage) && usage == 123456);
 
-    /* Single source of truth for latency between C header and Rust core. */
-    assert(boost_latency_us() == BOOST_LATENCY_US);
+    const char *names[] = {"ui", "fg", "apps"};
+    const char *weights[] = {"1000", "1000", "100"};
+    for (unsigned i = 0; i < 3; ++i) {
+        struct boost_group_config group = boost_group_at(i);
+        assert(!strcmp(group.name, names[i]) && !strcmp(group.weight, weights[i]));
+    }
+    assert(!boost_group_at(3).name && !boost_group_at(UINT32_MAX).weight);
+    assert(boost_latency_us() == 1000);
 
     /* Touch down -> INTERACT, no writes without transition */
     struct fake_hw hw = {0};
@@ -121,21 +157,28 @@ int main(void) {
     struct boost_state s = {0};
     struct boost_inputs in = {0};
 
+    struct boost_state limited = {0};
+    assert(!boost_configure(&limited, 0, missing_fg));
+    assert(limited.off == (BOOST_OFF_CGROUP | BOOST_OFF_UCLAMP | BOOST_OFF_GPU));
+    struct boost_inputs release = {.has_release = 1, .last_release_ms = 100};
+    boost_step(&limited, 100, &release, &ops);
+    assert(!hw.usage_reads && !hw.uclamp_calls && !hw.gpu_calls && hw.qos_calls == 1);
+    hw = (struct fake_hw){0};
     assert(boost_step(&s, 100, &in, &ops) == 0);
     assert(s.level == BOOST_IDLE && !hw.uclamp_calls && !hw.qos_calls && !hw.gpu_calls);
 
     in.touching = 1;
     assert(boost_step(&s, 200, &in, &ops) == 0);
     assert(s.level == BOOST_INTERACT && s.uclamp_applied == BOOST_INTERACT);
-    assert(!strcmp(hw.last_uclamp.ui, "40.00"));
-    assert(!strcmp(hw.last_uclamp.fg, "40.00"));
-    assert(!strcmp(hw.last_uclamp.apps, "0"));
-    assert(hw.last_qos_on == 1 && hw.last_qos_us == BOOST_LATENCY_US && hw.last_gpu_on == 1);
-    assert(hw.uclamp_calls == 1 && hw.qos_calls == 1 && hw.gpu_calls == 1);
+    assert(!strcmp(hw.last_uclamp[0], "40.00"));
+    assert(!strcmp(hw.last_uclamp[1], "40.00"));
+    assert(!strcmp(hw.last_uclamp[2], "0"));
+    assert(hw.last_qos_on == 1 && hw.last_qos_us == boost_latency_us() && hw.last_gpu_on == 1);
+    assert(hw.uclamp_calls == 3 && hw.qos_calls == 1 && hw.gpu_calls == 1);
 
     /* Staying INTERACT emits no writes */
     assert(boost_step(&s, 300, &in, &ops) == 0);
-    assert(hw.uclamp_calls == 1 && hw.qos_calls == 1 && hw.gpu_calls == 1);
+    assert(hw.uclamp_calls == 3 && hw.qos_calls == 1 && hw.gpu_calls == 1);
 
     /* Release -> LAUNCH for 2000 ms, sample busy at release+1900, extend to 4000 ms cap */
     in.touching = 0;
@@ -144,10 +187,10 @@ int main(void) {
     hw.usage_us = 100000;
     assert(boost_step(&s, 500, &in, &ops) == 2400);
     assert(s.level == BOOST_LAUNCH && s.uclamp_applied == BOOST_LAUNCH);
-    assert(!strcmp(hw.last_uclamp.ui, "40.00"));
-    assert(!strcmp(hw.last_uclamp.fg, "60.00"));
-    assert(!strcmp(hw.last_uclamp.apps, "60.00"));
-    assert(hw.uclamp_calls == 2 && hw.qos_calls == 1 && hw.gpu_calls == 1);
+    assert(!strcmp(hw.last_uclamp[0], "40.00"));
+    assert(!strcmp(hw.last_uclamp[1], "60.00"));
+    assert(!strcmp(hw.last_uclamp[2], "60.00"));
+    assert(hw.uclamp_calls == 6 && hw.qos_calls == 1 && hw.gpu_calls == 1);
 
     /* Sample at release+1900 sets baseline for the last 100 ms window */
     hw.usage_us = 100000;
@@ -173,9 +216,9 @@ int main(void) {
     /* At 4500 cap expires -> falls to IDLE */
     assert(boost_step(&s, 4500, &in, &ops) == 0);
     assert(s.level == BOOST_IDLE);
-    assert(!strcmp(hw.last_uclamp.ui, "0"));
-    assert(!strcmp(hw.last_uclamp.fg, "0"));
-    assert(!strcmp(hw.last_uclamp.apps, "0"));
+    assert(!strcmp(hw.last_uclamp[0], "0"));
+    assert(!strcmp(hw.last_uclamp[1], "0"));
+    assert(!strcmp(hw.last_uclamp[2], "0"));
     assert(hw.last_qos_on == 0 && hw.last_gpu_on == 0);
 
     /* Partial uclamp failure during INTERACT -> LAUNCH rolls back to IDLE immediately */
@@ -183,15 +226,15 @@ int main(void) {
     hw = (struct fake_hw){0};
     in = (struct boost_inputs){.touching = 1};
     boost_step(&s, 100, &in, &ops);
-    assert(s.uclamp_applied == BOOST_INTERACT && !strcmp(hw.last_uclamp.ui, "40.00"));
+    assert(s.uclamp_applied == BOOST_INTERACT && !strcmp(hw.last_uclamp[0], "40.00"));
     hw.fail_uclamp_nonidle = 1;
     in.touching = 0;
     in.has_release = 1;
     in.last_release_ms = 200;
     boost_step(&s, 200, &in, &ops);
     assert(s.off == BOOST_OFF_UCLAMP && s.errors == 1);
-    assert(s.uclamp_applied == BOOST_IDLE && !strcmp(hw.last_uclamp.ui, "0"));
-    assert(!strcmp(hw.last_uclamp.fg, "0") && !strcmp(hw.last_uclamp.apps, "0"));
+    assert(s.uclamp_applied == BOOST_IDLE && !strcmp(hw.last_uclamp[0], "0"));
+    assert(!strcmp(hw.last_uclamp[1], "0") && !strcmp(hw.last_uclamp[2], "0"));
 
     /* Failed GPU disable at IDLE keeps gpu_applied=-1 and is retried by boost_restore_idle */
     s = (struct boost_state){0};

@@ -148,7 +148,7 @@ The 7.3.9 display test also checks input window destruction, queued compositor n
 
 Use the [isolated UI checks](retail-ui.md) and [motion replay](mcompositor.md) with a separate private profile and one-use consent. They exercise the same original desktop. Ordinary sessions have no automated input, screenshots or Notes database extraction.
 
-On the phone, replay contacts use the same [coordinate mapping](swipe_input.h) as the panel. A [Linux input device](panel_input.h) delivers them to the Nokia mtev driver in the original X server. This exercises the actual CPU, processes and framebuffer. Physical fingers, perceived display quality and touch latency require separate measurements.
+On the phone, replay contacts use the same [coordinate mapping](scanout/input/touch.rs) as the panel. A [Linux input device](panel_input.h) delivers them to the Nokia mtev driver in the original X server. This exercises the actual CPU, processes and framebuffer. Physical fingers, perceived display quality and touch latency require separate measurements.
 
 
 ### Validation levels and evidence reuse

@@ -284,7 +284,7 @@ static void check_observer(void) {
     /* A margin must never turn into an ordinary app tap. */
     lock_point(&input, 540, 0, 5);
     lock_point(&input, 540, TOP+25, 5);
-    assert(t.state == IGNORED && !swipe_pressed);
+    assert(t.state == IGNORED && !forwarding.edge);
     lock_point(&input, 540, TOP+25, -1);
     Window bottom = XCreateWindow(client, root, CANVAS_W-8, 0, 8, CANVAS_H, 0, 0,
                                   InputOnly, CopyFromParent, 0, NULL);
@@ -309,7 +309,7 @@ static void check_observer(void) {
     lock_point(&input, 540, H-1, 8);
     lock_point(&input, 540, TOP+VIEW-108, 8);
     lock_point(&input, 540, TOP+VIEW-108, -1);
-    assert(!swipe_pressed && !gestures && activity == previous);
+    assert(!forwarding.edge && !gestures && activity == previous);
     /* A second finger, even within one report, must break a standby
      * tap pair. The next clean pair must still reach MCE. */
     contact_ms = 900;
@@ -339,11 +339,11 @@ static void check_observer(void) {
     service_event(channel[1], SCREEN_AWAKE);
     assert(lock_tick(2900, &wake) && !guard.standby && wake);
     lock_point(&input, 540, H-1, 6);
-    assert(t.state == MARGIN && !swipe_pressed);
+    assert(t.state == MARGIN && !forwarding.edge);
     lock_point(&input, 540, TOP+VIEW-108, 6);
-    assert(t.state == FORWARD && swipe_pressed && swipe_origin == layer);
+    assert(t.state == FORWARD && forwarding.edge && forwarding.origin == layer);
     lock_point(&input, 540, TOP+VIEW-108, -1);
-    assert(gestures == 1 && !swipe_pressed);
+    assert(gestures == 1 && !forwarding.edge);
     XEvent button;
     assert(XCheckTypedWindowEvent(client, bottom, ButtonPress, &button));
     assert(button.xbutton.x_root == CANVAS_W-1 && button.xbutton.y_root == 479-ui_x(540));
@@ -358,14 +358,14 @@ static void check_observer(void) {
         assert(XCheckTypedWindowEvent(client, bottom, ButtonPress, &button));
         assert(button.xbutton.x_root == CANVAS_W-1 && button.xbutton.y_root == 479-ui_x(x));
         assert(XCheckTypedWindowEvent(client, bottom, ButtonRelease, &button));
-        assert(lock_is_ready() && !swipe_pressed && gestures == 1);
+        assert(lock_is_ready() && !forwarding.edge && gestures == 1);
         check_focus(app);
     }
 #endif
     lock_point(&input, 3, TOP+462, 1);
     lock_point(&input, 900, TOP+462, 1);
     lock_point(&input, 900, TOP+462, -1);
-    assert(swipe_origin == layer && !returning);
+    assert(forwarding.origin == layer && !returning);
     XUnmapWindow(client, layer);
     XSync(client, False);
     inspect();
@@ -376,7 +376,7 @@ static void check_observer(void) {
     lock_point(&input, 3, TOP+462, 2);
     lock_point(&input, 880, TOP+462, 2);
     lock_point(&input, 880, TOP+462, -1);
-    assert(swipe_origin == app && !returning && front == CALC);
+    assert(forwarding.origin == app && !returning && front == CALC);
     XRaiseWindow(client, home);
     XSync(client, False);
     inspect();
@@ -400,20 +400,35 @@ static void check_observer(void) {
 #if defined(FAJITA_LINUX_739) && defined(WITH_HARDWARE)
     /* Late and updated _NET_WM_PID must invalidate the foreground cache. */
     Window late = make_window("lateapp", CANVAS_W, CANVAS_H, 0x112233);
-    assert(active_app_win == None && active_app_pid == 0);
+    assert(active_app.window == None && active_app.pid == 0);
     unsigned long first_pid = 1234, second_pid = 5678;
     XChangeProperty(client, late, pid_atom, XA_CARDINAL, 32, PropModeReplace,
                     (unsigned char *)&first_pid, 1);
     XSync(client, False);
     inspect();
-    assert(active_app_win == late && active_app_pid == 1234 && !errors);
+    assert(active_app.window == late && active_app.pid == 1234 && !errors);
     inspect();
-    assert(active_app_win == late && active_app_pid == 1234 && !errors);
+    assert(active_app.window == late && active_app.pid == 1234 && !errors);
     XChangeProperty(client, late, pid_atom, XA_CARDINAL, 32, PropModeReplace,
                     (unsigned char *)&second_pid, 1);
     XSync(client, False);
     inspect();
-    assert(active_app_win == late && active_app_pid == 5678 && !errors);
+    assert(active_app.window == late && active_app.pid == 5678 && !errors);
+    Window ime_overlay = make_window("meego-im-uiserver", CANVAS_W, CANVAS_H, 0);
+    XChangeProperty(client, ime_overlay, pid_atom, XA_CARDINAL, 32, PropModeReplace,
+                    (unsigned char *)&first_pid, 1);
+    XSync(client, False);
+    inspect();
+    assert(keyboard == ime_overlay && active_app.window == late && active_app.pid == second_pid);
+    XRaiseWindow(client, home);
+    XSync(client, False);
+    inspect();
+    assert(!active_app.window && !active_app.pid && !errors);
+    XRaiseWindow(client, late);
+    XSync(client, False);
+    inspect();
+    assert(active_app.window == late && active_app.pid == second_pid && !errors);
+    XDestroyWindow(client, ime_overlay);
     XDestroyWindow(client, late);
     XSync(client, False);
     inspect();
@@ -430,7 +445,7 @@ static void check_observer(void) {
     XMapRaised(client, w1);
     XSync(client, False);
     inspect();
-    assert(active_app_win == w1 && active_app_pid == 2222 && !errors);
+    assert(active_app.window == w1 && active_app.pid == 2222 && !errors);
     XCloseDisplay(c1);
     Display *c2 = XOpenDisplay(DisplayString(d));
     assert(c2);
@@ -444,7 +459,7 @@ static void check_observer(void) {
     XMapRaised(client, w2);
     XSync(client, False);
     inspect();
-    assert(active_app_win == w2 && active_app_pid == 3333 && !errors);
+    assert(active_app.window == w2 && active_app.pid == 3333 && !errors);
     XCloseDisplay(c2);
     Display *c3 = XOpenDisplay(DisplayString(d));
     assert(c3);
@@ -456,12 +471,12 @@ static void check_observer(void) {
     XMapRaised(client, w3);
     XSync(client, False);
     inspect();
-    assert(active_app_win == None && active_app_pid == 0 && !errors);
+    assert(active_app.window == None && active_app.pid == 0 && !errors);
     Atom c3_pid = XInternAtom(c3, "_NET_WM_PID", False);
     XChangeProperty(c3, w3, c3_pid, XA_CARDINAL, 32, PropModeReplace, (unsigned char *)&p3, 1);
     XSync(c3, False);
     inspect();
-    assert(active_app_win == w3 && active_app_pid == 4444 && !errors);
+    assert(active_app.window == w3 && active_app.pid == 4444 && !errors);
     XCloseDisplay(c3);
     inspect();
     puts("PASS foreground _NET_WM_PID late-set, update and XID reuse invalidation");

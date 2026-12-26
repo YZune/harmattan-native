@@ -65,12 +65,6 @@ static void bridge_completed_flip(long started_us, long finished_us) {
     governor.has_frame = 1;
     governor.last_frame_ms = done_ms;
 }
-static void bridge_touch_state(int touching, int has_pos, int x, int y) {
-    lm_touch_pos(&metrics, msec(), touching, has_pos, x, y);
-}
-static void bridge_touch_cancel(void) {
-    lm_touch_cancel(&metrics);
-}
 #endif
 #include "windows.h"
 #include "presentation.h"
@@ -1399,7 +1393,7 @@ int main(int argc, char **argv) {
         status = 6;
     stop_writer();
 #ifdef FAJITA_LINUX_739
-    render_activity(&hint, hint.until, 0, get_render_attr, set_render_attr);
+    render_restore(&hint, get_render_attr, set_render_attr);
     boost_restore_idle(&governor.state, msec(), &governor.ops);
     printf("WM frame_hint started=%u stopped=%u unavailable=%d\n",
            hint.started, hint.stopped, hint.unavailable);

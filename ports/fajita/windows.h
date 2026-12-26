@@ -2,7 +2,7 @@
  * stacking, EWMH properties, transitions and the Nokia Swipe windows. */
 #include <X11/extensions/Xcomposite.h>
 #include <X11/extensions/shape.h>
-#include "contacts.h"
+#include "forward_input.h"
 
 enum role { EMPTY, DESKTOP, CALC, NOTES, CLOCK_APP, CALENDAR_APP,
 #if defined(WITH_HARDWARE) && !defined(WITH_RETAIL_UI)
@@ -41,10 +41,8 @@ static Atom pid_atom;
 #endif
 static enum role front;
 static int errors, returning, restored;
+static struct forward_state forwarding;
 #ifdef WITH_MCOMPOSITOR
-static Window swipe_origin;
-static long swipe_released;
-static int swipe_pressed;
 static int swipe_input(Window child) {
     if (!child)
         return 0;
@@ -196,8 +194,7 @@ static Bool invalidate_child(Display *display, XEvent *event, XPointer unused) {
 #include "ui_owner.h"
 #include "pid_cache.h"
 static struct pid_cache pid_cache;
-static Window active_app_win;
-static unsigned long active_app_pid;
+static struct foreground active_app;
 
 static Bool invalidate_pid(Display *display, XEvent *e, XPointer arg) {
     (void)display;
@@ -225,7 +222,7 @@ static Bool invalidate_pid(Display *display, XEvent *e, XPointer arg) {
     return False; /* Keep event ordering intact for the notices drain. */
 }
 
-static unsigned long cached_owner_pid(Window window) {
+static uint64_t cached_owner_pid(uint64_t window) {
     struct pid_lookup look = pid_cache_prepare(&pid_cache, window);
     if (look.need_watch)
         XSelectInput(d, window, PropertyChangeMask);
@@ -274,8 +271,7 @@ static void inspect(void) {
     keyboard = 0;
     ovi_window = 0;
 #if defined(FAJITA_LINUX_739) && defined(WITH_HARDWARE)
-    Window scan_app_win = None;
-    unsigned long scan_app_pid = 0;
+    struct foreground scan = {.canvas_width = CANVAS_W, .canvas_height = CANVAS_H};
     pid_cache_begin_scan(&pid_cache);
     if (XPending(d)) {
         XEvent unused;
@@ -350,34 +346,22 @@ static void inspect(void) {
             win[which] = child[i];
         }
 #if defined(FAJITA_LINUX_739) && defined(WITH_HARDWARE)
-        if (a.class == InputOutput && !a.override_redirect &&
-            a.width == CANVAS_W && a.height == CANVAS_H) {
-            if (which == DESKTOP) {
-                scan_app_win = None;
-                scan_app_pid = 0;
-            } else {
-                int is_overlay = (child[i] == keyboard);
+        const struct window_info info = {
+            .window = child[i], .width = a.width, .height = a.height, .depth = a.depth,
+            .input_output = a.class == InputOutput, .override_redirect = a.override_redirect,
+            .home = which == DESKTOP, .keyboard = child[i] == keyboard,
 #ifdef WITH_RETAIL_UI
-                if (lock_at == (int)i)
-                    is_overlay = 1;
+            .lock_surface = lock_at == (int)i,
 #endif
-                if (!is_overlay && a.depth != 32) {
-                    unsigned long wpid = cached_owner_pid(child[i]);
-                    if (wpid) {
-                        scan_app_win = child[i];
-                        scan_app_pid = wpid;
-                    }
-                }
-            }
-        }
+        };
+        foreground_observe(&scan, &info, cached_owner_pid);
 #endif
     }
 #if defined(FAJITA_LINUX_739) && defined(WITH_HARDWARE)
     pid_cache_end_scan(&pid_cache);
-    active_app_win = scan_app_win;
-    active_app_pid = scan_app_pid;
+    active_app = scan;
 #ifdef FAJITA_LAUNCH_METRICS_H
-    bridge_active_window(active_app_pid);
+    bridge_active_window(active_app.pid);
 #endif
 #endif
 #ifdef FAJITA_LINUX_739
@@ -392,7 +376,7 @@ static void inspect(void) {
 #ifdef WITH_RETAIL_UI
     Window was_locked = guard.window;
     guard.window = lock_at >= 0 ? child[lock_at] : None;
-    if (guard.phase == LOCKED && was_locked && was_locked == swipe_origin && !guard.switching) {
+    if (guard.phase == LOCKED && was_locked && was_locked == forwarding.origin && !guard.switching) {
         Atom actual;
         int format;
         unsigned long length, after;
@@ -403,18 +387,13 @@ static void inspect(void) {
             *(unsigned long *)state == IconicState) {
             printf("WM lock=iconic\n");
             guard.callback = 1;
-            swipe_origin = None;
+            swipe_take_origin(&forwarding);
         }
         if (state)
             XFree(state);
     }
-    /* A returned lock surface after button-up is observable independently
-     * of the plugin's distance and velocity thresholds. */
-    if (swipe_released && !swipe_pressed && swipe_origin && !guard.callback &&
-        lock_is_ready() && swipe_origin == guard.window && msec() - swipe_released >= 400) {
+    if (swipe_restored(&forwarding, &guard, msec())) {
         ++restored;
-        swipe_origin = None;
-        swipe_released = 0;
         printf("WM lock=restored\n");
     }
 #endif
@@ -423,13 +402,13 @@ static void inspect(void) {
     if (top != front || old[top] != win[top]) {
         printf("FRONT %s id=%lx\n", name_of[top], win[top]);
 #ifdef WITH_MCOMPOSITOR
+        Window swipe_origin = swipe_take_origin(&forwarding);
         if (swipe_origin && swipe_origin == old[front] && front >= CALC && top == DESKTOP) {
 #ifdef UI_CHECK
             printf("WM leave=%s id=%lx mapped=%d\n", name_of[front], swipe_origin, !!win[front]);
 #endif
             ++returning;
         }
-        swipe_origin = None;
 #endif
 #ifdef UI_TRACE
         trace_event(TRACE_FRONT, trace_now(), win[top], top, old[front]);
@@ -479,83 +458,47 @@ static void inspect(void) {
     }
 }
 
+static long msec(void);
+static void flush_input(void) { XFlush(d); }
+
 #ifdef WITH_MCOMPOSITOR
 static int can_leave(void) { return !locking() && win[DESKTOP] && front >= CALC && win[front]; }
-#endif
-
-enum { CONTACT_CANCEL = -1, CONTACT_IDLE = 0, CONTACT_ACTIVE = 1 };
-
-#ifdef WITH_MCOMPOSITOR
 #include "swipe_input.h"
-#endif
-
-static int handle(struct action a, struct touch *t, const struct contacts *input) {
-#ifdef WITH_MCOMPOSITOR
-    return forward_contact(a, t, input);
 #else
-    static int xtest_pressed, xtest_failed;
+/* Dedicated hardware probes have no WM or desktop gestures. */
+static int probe_motion(const struct contacts *input, struct action a) {
     (void)input;
-    /* Dedicated hardware probes have no WM or desktop gestures. */
-    (void)t;
-    if (a.kind == NONE)
-        return xtest_pressed ? (xtest_failed ? CONTACT_CANCEL : CONTACT_ACTIVE) : CONTACT_IDLE;
-    if (a.kind == DOWN)
-        xtest_failed = 0;
-    if (!XTestFakeMotionEvent(d, 0, ui_x(a.x), ui_y(a.y), 0))
-        xtest_failed = 1;
-    int result = CONTACT_IDLE;
-    if (a.kind == DOWN || a.kind == UP) {
-        if (!XTestFakeButtonEvent(d, 1, a.kind == DOWN, 0))
-            xtest_failed = 1;
-        if (a.kind == DOWN) {
-            xtest_pressed = 1;
-            result = xtest_failed ? CONTACT_CANCEL : CONTACT_ACTIVE;
-        } else {
-            int was_failed = xtest_failed;
-            xtest_pressed = xtest_failed = 0;
-            result = was_failed ? CONTACT_CANCEL : CONTACT_IDLE;
-        }
-    } else {
-        result = xtest_pressed ? (xtest_failed ? CONTACT_CANCEL : CONTACT_ACTIVE) : CONTACT_IDLE;
-    }
-    XFlush(d);
-    return result;
-#endif
+    return XTestFakeMotionEvent(d, 0, ui_x(a.x), ui_y(a.y), 0);
 }
+static int probe_button(int down) { return XTestFakeButtonEvent(d, 1, down, 0); }
+#endif
 
 static void input_report(struct contacts *input, struct touch *t, int enabled) {
-    int prior_ignore = input->ignore;
+    static const struct forward_ops ops = {
+        .now = msec, .flush = flush_input,
 #ifdef WITH_MCOMPOSITOR
-    struct action a = sync_desktop(&guard, input, t, enabled, can_leave());
-#else
-    struct action a = sync_contacts(input, t, enabled, PASSTHROUGH);
+        .send = panel_contact, .target = swipe_target, .activity = activity_event,
+#ifdef UI_CHECK
+        .log_down = swipe_down,
 #endif
-    int status = handle(a, t, input);
+#else
+        .send = probe_motion, .button = probe_button,
+#endif
+    };
+    struct launch_metrics *stats = NULL;
 #if defined(FAJITA_LINUX_739) && defined(WITH_HARDWARE) && defined(FAJITA_LAUNCH_METRICS_H)
-    int cancelled = (status < 0) || (t->state == IGNORED) || (a.kind == UP && prior_ignore);
-    if (cancelled) {
-        bridge_touch_cancel();
-    } else if (status > 0) {
-        int has_pos = (a.kind == DOWN || a.kind == MOVE);
-        bridge_touch_state(1, has_pos, has_pos ? a.x : 0, has_pos ? a.y : 0);
-        if (a.kind == DOWN && a.y != t->y)
-            bridge_touch_state(1, 1, t->x, t->y);
-    } else {
-        bridge_touch_state(0, 0, 0, 0);
-    }
-#else
-    (void)prior_ignore;
-    (void)status;
+    stats = &metrics;
 #endif
+    int failed = forward_input(&forwarding, input, t, enabled,
+#ifdef WITH_MCOMPOSITOR
+                               &guard, can_leave(), win[front],
+#else
+                               NULL, false, None,
+#endif
+                               stats, &ops);
+    errors += failed;
 }
 
 static void cancel_input(struct touch *t) {
-#ifdef WITH_MCOMPOSITOR
-    handle(cancel_desktop(&guard, t), t, NULL);
-#else
-    handle(cancel_touch(t), t, NULL);
-#endif
-#if defined(FAJITA_LINUX_739) && defined(WITH_HARDWARE) && defined(FAJITA_LAUNCH_METRICS_H)
-    bridge_touch_cancel();
-#endif
+    input_report(NULL, t, 0);
 }

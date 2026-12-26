@@ -5,43 +5,37 @@
 #include "../contacts.h"
 #include "../launch_metrics.h"
 
-/* Mirrors windows.h input_report() + swipe_input.h cancellation/failure gate. */
+#include "../forward_input.h"
+#include "../lock_state.h"
+
+/* Simulate only the external calls. Exercise the same contact selection,
+ * forwarding and attribution path as the display thread. */
+static int reject_send;
+static long event_ms;
+static long clock_ms(void) { return event_ms; }
+static void flush(void) {}
+static int send_contact(const struct contacts *c, struct action a) {
+    (void)c;
+    (void)a;
+    return !reject_send;
+}
+static int hit_edge(int x, int y, uint64_t *child) {
+    (void)x;
+    (void)y;
+    *child = 1;
+    return 1;
+}
+
 static void feed_forwarded(struct launch_metrics *m, struct contacts *c, struct touch *t,
                            int enabled, int use_panel, int fail_send, int64_t now_ms) {
-    static int pressed, failed;
-    int prior_ignore = c->ignore;
-    struct action a = use_panel ? sync_panel(c, t, enabled, WM_EDGES)
-                                : sync_contacts(c, t, enabled, WM_EDGES);
-    int status = 0;
-    if (a.kind == DOWN || a.kind == MOVE || a.kind == UP) {
-        if (a.kind == DOWN)
-            failed = 0;
-        if (fail_send)
-            failed = 1;
-        if (a.kind == DOWN) {
-            pressed = 1;
-            status = failed ? -1 : 1;
-        } else if (a.kind == UP) {
-            int was_failed = failed;
-            pressed = failed = 0;
-            status = was_failed ? -1 : 0;
-        } else {
-            status = failed ? -1 : 1;
-        }
-    } else {
-        status = pressed ? (failed ? -1 : 1) : 0;
-    }
-    int cancelled = (status < 0) || (t->state == IGNORED) || (a.kind == UP && prior_ignore);
-    if (cancelled) {
-        lm_touch_cancel(m);
-    } else if (status > 0) {
-        int has_pos = (a.kind == DOWN || a.kind == MOVE);
-        lm_touch_pos(m, now_ms, 1, has_pos, has_pos ? a.x : 0, has_pos ? a.y : 0);
-        if (a.kind == DOWN && a.y != t->y)
-            lm_touch_pos(m, now_ms, 1, 1, t->x, t->y);
-    } else {
-        lm_touch_pos(m, now_ms, 0, 0, 0, 0);
-    }
+    static struct forward_state state;
+    static struct lock_state guard;
+    const struct forward_ops ops = {
+        .send = send_contact, .now = clock_ms, .flush = flush, .target = hit_edge,
+    };
+    event_ms = now_ms;
+    reject_send = fail_send;
+    forward_input(&state, c, t, enabled, use_panel ? &guard : NULL, true, 42, m, &ops);
 }
 
 int main(void) {
@@ -231,10 +225,10 @@ int main(void) {
     c.slot[0].x = 400;
     c.slot[0].y = 50; /* inside top black margin (< TOP) */
     tracking_id(&c, 1);
-    feed_forwarded(&m, &c, &t, 1, 0, 0, 1000);
+    feed_forwarded(&m, &c, &t, 1, 1, 0, 1000);
     lm_flip(&m, 1005, 1020);
     tracking_id(&c, -1);
-    feed_forwarded(&m, &c, &t, 1, 0, 0, 1050);
+    feed_forwarded(&m, &c, &t, 1, 1, 0, 1050);
     assert(lm_active_window(&m, 1100, 700) == 1);
     lm_flip(&m, 1105, 1130);
     lm_tick(&m, 1500);
@@ -274,11 +268,11 @@ int main(void) {
     c.slot[0].x = 400;
     c.slot[0].y = 50;
     tracking_id(&c, 4);
-    feed_forwarded(&m, &c, &t, 1, 0, 0, 4000);
+    feed_forwarded(&m, &c, &t, 1, 1, 0, 4000);
     c.slot[0].y = TOP + 120;
-    feed_forwarded(&m, &c, &t, 1, 0, 0, 4010);
+    feed_forwarded(&m, &c, &t, 1, 1, 0, 4010);
     tracking_id(&c, -1);
-    feed_forwarded(&m, &c, &t, 1, 0, 0, 4050);
+    feed_forwarded(&m, &c, &t, 1, 1, 0, 4050);
     assert(lm_active_window(&m, 4100, 703) == 1);
     lm_flip(&m, 4105, 4130);
     lm_tick(&m, 4500);
@@ -376,9 +370,9 @@ int main(void) {
     feed_forwarded(&m, &c, &t, 1, 0, 0, 9020);
     c.slot[0].y = 50;
     tracking_id(&c, 21);
-    feed_forwarded(&m, &c, &t, 1, 0, 0, 9030);
+    feed_forwarded(&m, &c, &t, 1, 1, 0, 9030);
     tracking_id(&c, -1);
-    feed_forwarded(&m, &c, &t, 1, 0, 0, 9040);
+    feed_forwarded(&m, &c, &t, 1, 1, 0, 9040);
     assert(lm_active_window(&m, 9100, 720) == 1);
     lm_flip(&m, 9105, 9130);
     lm_tick(&m, 9500);
@@ -403,6 +397,28 @@ int main(void) {
     lm_flip(&m, 10105, 10130);
     lm_tick(&m, 10500);
     assert(m.resp_count == 1 && m.launch_stored == 1 && m.launch_incomplete == 0);
+
+    /* Duplicate tracking IDs followed by both lifts before SYN_REPORT.
+     * Contacts clears ignore and returns IDLE with a synthetic UP. */
+    for (int use_panel = 0; use_panel <= 1; ++use_panel) {
+        assert(init_contacts(&c, 2, 0));
+        t = (struct touch){0};
+        m = (struct launch_metrics){0};
+        c.slot[0].x = 200;
+        c.slot[0].y = TOP + 250;
+        tracking_id(&c, 42);
+        feed_forwarded(&m, &c, &t, 1, use_panel, 0, 10500);
+        assert(m.touching && m.resp_pending);
+        assert(select_slot(&c, 1));
+        tracking_id(&c, 42);
+        tracking_id(&c, -1);
+        assert(select_slot(&c, 0));
+        tracking_id(&c, -1);
+        assert(c.ignore);
+        feed_forwarded(&m, &c, &t, 1, use_panel, 0, 10510);
+        assert(!c.ignore && t.state == IDLE);
+        assert(!m.touching && !m.resp_pending && !m.has_release);
+    }
 
     /* Brief foreground visit returning Home before any flip reports incomplete=1. */
     m = (struct launch_metrics){0};

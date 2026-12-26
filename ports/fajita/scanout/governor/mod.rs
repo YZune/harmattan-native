@@ -5,33 +5,39 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 
 mod boost;
+mod devices;
 mod focus;
+mod foreground;
+mod groups;
 mod metrics;
 mod pid_cache;
+mod render;
 #[cfg(test)]
 mod tests;
 
-use boost::{BOOST_INTERACT, BOOST_LAUNCH, BOOST_LATENCY_US, BoostInputs, BoostState, Hardware};
+use boost::{BOOST_LATENCY_US, BoostInputs, BoostState, Hardware};
 use core::ffi::{CStr, c_char, c_void};
 use core::fmt::{self, Write};
 use core::mem::MaybeUninit;
 use core::slice;
+use devices::GpuFrequencies;
 use focus::{BOOST_FOCUS_RETRIES, FocusIo, FocusState, IoErr};
-use metrics::{LaunchMetrics, LmLaunch};
+use foreground::{Foreground, WindowInfo};
+pub(crate) use metrics::LaunchMetrics;
+use metrics::LmLaunch;
 use pid_cache::{PID_CACHE_CAP, PidCache, PidCacheEntry, PidLookup, PidWatchEntry};
+use render::{RenderAttr, RenderHint};
 
 #[repr(C)]
-#[derive(Clone, Copy)]
-pub struct BoostUclamp {
-    pub ui: *const c_char,
-    pub fg: *const c_char,
-    pub apps: *const c_char,
+pub struct GroupConfig {
+    name: *const c_char,
+    weight: *const c_char,
 }
 
 #[repr(C)]
 pub struct BoostOps {
     pub ctx: *mut c_void,
-    pub set_uclamp: Option<unsafe extern "C" fn(*mut c_void, BoostUclamp) -> i32>,
+    pub set_uclamp: Option<unsafe extern "C" fn(*mut c_void, *const c_char, *const c_char) -> i32>,
     pub set_qos: Option<unsafe extern "C" fn(*mut c_void, i32, i32) -> i32>,
     pub set_gpu: Option<unsafe extern "C" fn(*mut c_void, i32) -> i32>,
     pub read_apps_usage_us: Option<unsafe extern "C" fn(*mut c_void, *mut u64) -> i32>,
@@ -47,8 +53,11 @@ pub struct BoostFocusOps {
 }
 
 const _: () = {
-    assert!(size_of::<BoostUclamp>() == 3 * size_of::<*const c_char>());
-    assert!(align_of::<BoostUclamp>() == align_of::<*const c_char>());
+    assert!(size_of::<GpuFrequencies>() == 64 && align_of::<GpuFrequencies>() == 1);
+    assert!(size_of::<RenderAttr>() == 56 && align_of::<RenderAttr>() == 8);
+    assert!(size_of::<RenderHint>() == 24 && align_of::<RenderHint>() == 8);
+    assert!(size_of::<GroupConfig>() == 2 * size_of::<*const c_char>());
+    assert!(align_of::<GroupConfig>() == align_of::<*const c_char>());
     assert!(size_of::<BoostInputs>() == 40 && align_of::<BoostInputs>() == 8);
     assert!(size_of::<BoostOps>() == 5 * size_of::<*const c_void>());
     assert!(align_of::<BoostOps>() == align_of::<*const c_void>());
@@ -58,6 +67,8 @@ const _: () = {
     assert!(size_of::<BoostState>() == 104 && align_of::<BoostState>() == 8);
     assert!(size_of::<LmLaunch>() == 32 && align_of::<LmLaunch>() == 8);
     assert!(size_of::<LaunchMetrics>() == 2424 && align_of::<LaunchMetrics>() == 8);
+    assert!(size_of::<Foreground>() == 24 && align_of::<Foreground>() == 8);
+    assert!(size_of::<WindowInfo>() == 40 && align_of::<WindowInfo>() == 8);
     assert!(PID_CACHE_CAP == 32);
     assert!(size_of::<PidCacheEntry>() == 24 && align_of::<PidCacheEntry>() == 8);
     assert!(size_of::<PidWatchEntry>() == 16 && align_of::<PidWatchEntry>() == 8);
@@ -65,35 +76,15 @@ const _: () = {
     assert!(size_of::<PidLookup>() == 16 && align_of::<PidLookup>() == 8);
 };
 
-fn uclamp_for(level: i32) -> BoostUclamp {
-    if level == BOOST_LAUNCH {
-        BoostUclamp {
-            ui: c"40.00".as_ptr(),
-            fg: c"60.00".as_ptr(),
-            apps: c"60.00".as_ptr(),
-        }
-    } else if level == BOOST_INTERACT {
-        BoostUclamp {
-            ui: c"40.00".as_ptr(),
-            fg: c"40.00".as_ptr(),
-            apps: c"0".as_ptr(),
-        }
-    } else {
-        BoostUclamp {
-            ui: c"0".as_ptr(),
-            fg: c"0".as_ptr(),
-            apps: c"0".as_ptr(),
-        }
-    }
-}
-
 struct COps<'a>(&'a BoostOps);
 
 impl Hardware for COps<'_> {
     fn set_uclamp(&mut self, level: i32) -> Option<bool> {
         let cb = self.0.set_uclamp?;
-        // SAFETY: the caller supplies a valid C callback and ctx pointer for the call duration.
-        Some(unsafe { cb(self.0.ctx, uclamp_for(level)) } == 0)
+        Some(groups::write_level(level, |path, value| {
+            // SAFETY: both strings are static. The callback only borrows ctx for this write.
+            unsafe { cb(self.0.ctx, path.as_ptr(), value.as_ptr()) == 0 }
+        }))
     }
 
     fn set_qos(&mut self, enable: bool, latency_us: i32) -> Option<bool> {
@@ -153,7 +144,14 @@ impl FocusIo for CFocusOps<'_> {
             return Err(IoErr::Failed);
         };
         // SAFETY: `buf` is zero-initialized and writable for `buf.len()` bytes for the call.
-        let n = unsafe { cb(self.0.ctx, pid, buf.as_mut_ptr().cast::<c_char>(), buf.len()) };
+        let n = unsafe {
+            cb(
+                self.0.ctx,
+                pid,
+                buf.as_mut_ptr().cast::<c_char>(),
+                buf.len(),
+            )
+        };
         if n == -2 {
             Err(IoErr::Gone)
         } else if n < 0 {
@@ -250,14 +248,58 @@ unsafe fn cstr_bytes<'a>(ptr: *const c_char) -> Option<&'a [u8]> {
     Some(unsafe { CStr::from_ptr(ptr) }.to_bytes())
 }
 
+type GetAttr = extern "C" fn(&mut RenderAttr) -> i32;
+type SetAttr = extern "C" fn(&RenderAttr) -> i32;
+
+#[unsafe(no_mangle)]
+pub extern "C" fn render_activity(
+    hint: &mut RenderHint,
+    now: i64,
+    active: i32,
+    get: GetAttr,
+    set: SetAttr,
+) {
+    hint.activity(now, active != 0, |a| get(a), |a| set(a));
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn render_restore(hint: &mut RenderHint, get: GetAttr, set: SetAttr) {
+    hint.apply(false, |a| get(a), |a| set(a));
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn boost_latency_us() -> i32 {
     BOOST_LATENCY_US
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn boost_uclamp_for(level: i32) -> BoostUclamp {
-    uclamp_for(level)
+pub extern "C" fn boost_group_at(index: u32) -> GroupConfig {
+    let group = groups::GROUPS.get(index as usize);
+    GroupConfig {
+        name: group.map_or(core::ptr::null(), |g| g.name.as_ptr()),
+        weight: group.map_or(core::ptr::null(), |g| g.weight.as_ptr()),
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn boost_group(path: *const c_char) -> *const c_char {
+    // SAFETY: PID 1 supplies a null or NUL-terminated executable path.
+    unsafe { cstr_bytes(path) }
+        .and_then(groups::placement)
+        .map_or(core::ptr::null(), CStr::as_ptr)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn boost_configure(
+    s: &mut BoostState,
+    gpu: i32,
+    writable: extern "C" fn(*const c_char) -> i32,
+) -> i32 {
+    let groups = groups::GROUPS
+        .iter()
+        .all(|g| writable(g.path.as_ptr()) != 0);
+    s.configure(groups, gpu != 0);
+    i32::from(groups)
 }
 
 #[unsafe(no_mangle)]
@@ -279,10 +321,7 @@ pub unsafe extern "C" fn boost_parse_cgroup_is_apps(content: *const c_char) -> i
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn boost_parse_cpu_stat_usage(
-    content: *const c_char,
-    out: *mut u64,
-) -> i32 {
+pub unsafe extern "C" fn boost_parse_cpu_stat_usage(content: *const c_char, out: *mut u64) -> i32 {
     if out.is_null() {
         return 0;
     }
@@ -297,6 +336,54 @@ pub unsafe extern "C" fn boost_parse_cpu_stat_usage(
             1
         }
         None => 0,
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn boost_is_gpu(target: *const c_char) -> i32 {
+    // SAFETY: the C readlink binding terminates the returned path.
+    i32::from(unsafe { cstr_bytes(target) }.is_some_and(devices::is_gpu))
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn boost_gpu_frequencies(
+    rates: &mut GpuFrequencies,
+    min: *const c_char,
+    avail: *const c_char,
+    max: *const c_char,
+) -> i32 {
+    // SAFETY: separate NUL-terminated sysfs reads stay alive for this call.
+    let (Some(min), Some(avail), Some(max)) =
+        (unsafe { (cstr_bytes(min), cstr_bytes(avail), cstr_bytes(max)) })
+    else {
+        return 0;
+    };
+    i32::from(rates.configure(min, avail, max))
+}
+
+type ReadIdle = extern "C" fn(*const c_char, u32, *mut c_char, *mut c_char, usize) -> i32;
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn boost_format_idle(
+    cpu: *const c_char,
+    buf: *mut c_char,
+    size: usize,
+    read: ReadIdle,
+) -> i32 {
+    // SAFETY: the caller lends a writable, possibly uninitialized buffer.
+    // The callback borrows the two equal-sized fields only for one read.
+    unsafe {
+        format_to_c_buf(buf, size, |out| {
+            devices::format_idle(out, |i, name, latency| {
+                read(
+                    cpu,
+                    i,
+                    name.as_mut_ptr().cast(),
+                    latency.as_mut_ptr().cast(),
+                    name.len(),
+                ) != 0
+            })
+        })
     }
 }
 
@@ -390,6 +477,15 @@ pub unsafe extern "C" fn boost_format_summary(
 ) -> i32 {
     // SAFETY: forwarded from caller contract documented above.
     unsafe { format_to_c_buf(buf, size, |w| s.format_summary(w)) }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn foreground_observe(
+    scan: &mut Foreground,
+    window: &WindowInfo,
+    lookup: extern "C" fn(u64) -> u64,
+) {
+    scan.observe(window, |w| lookup(w));
 }
 
 #[unsafe(no_mangle)]

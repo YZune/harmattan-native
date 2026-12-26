@@ -3,7 +3,6 @@
 #ifndef FAJITA_BOOST_SYS_H
 #define FAJITA_BOOST_SYS_H
 
-#include <ctype.h>
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -21,8 +20,7 @@ struct boost_sys {
     int cgroup_ok;
     int gpu_ok;
     char gpu_min_path[256];
-    char gpu_orig_freq[32];
-    char gpu_boost_freq[32];
+    struct gpu_frequencies rates;
     struct boost_focus_state focus;
     const char *cgroup_root;
     const char *proc_root;
@@ -119,29 +117,13 @@ static inline void boost_sys_request_focus(struct boost_sys *b, uint64_t pid) {
     boost_focus_request(&b->focus, pid);
 }
 
-static inline int32_t boost_sys_uclamp_idle(void) {
-    int32_t r = 0;
-    if (boost_write_text_file("/sys/fs/cgroup/ui/cpu.uclamp.min", "0"))
-        r = -1;
-    if (boost_write_text_file("/sys/fs/cgroup/fg/cpu.uclamp.min", "0"))
-        r = -1;
-    if (boost_write_text_file("/sys/fs/cgroup/apps/cpu.uclamp.min", "0"))
-        r = -1;
-    return r;
+static inline int32_t boost_sys_writable(const char *path) {
+    return access(path, W_OK) == 0;
 }
 
-static inline int32_t boost_sys_uclamp(void *ctx, struct boost_uclamp vals) {
+static inline int32_t boost_sys_uclamp(void *ctx, const char *path, const char *value) {
     (void)ctx;
-    int is_idle = !strcmp(vals.ui, "0") && !strcmp(vals.fg, "0") && !strcmp(vals.apps, "0");
-    if (is_idle)
-        return boost_sys_uclamp_idle();
-    if (boost_write_text_file("/sys/fs/cgroup/ui/cpu.uclamp.min", vals.ui) ||
-        boost_write_text_file("/sys/fs/cgroup/fg/cpu.uclamp.min", vals.fg) ||
-        boost_write_text_file("/sys/fs/cgroup/apps/cpu.uclamp.min", vals.apps)) {
-        boost_sys_uclamp_idle();
-        return -1;
-    }
-    return 0;
+    return boost_write_text_file(path, value);
 }
 
 static inline int32_t boost_sys_qos(void *ctx, int32_t enable, int32_t latency_us) {
@@ -171,7 +153,7 @@ static inline int32_t boost_sys_gpu(void *ctx, int32_t enable) {
     struct boost_sys *b = ctx;
     if (!b->gpu_ok)
         return -1;
-    return boost_write_text_file(b->gpu_min_path, enable ? b->gpu_boost_freq : b->gpu_orig_freq);
+    return boost_write_text_file(b->gpu_min_path, enable ? b->rates.boosted : b->rates.original);
 }
 
 static inline int32_t boost_sys_usage(void *ctx, uint64_t *out) {
@@ -184,10 +166,8 @@ static inline int32_t boost_sys_usage(void *ctx, uint64_t *out) {
 
 static inline void boost_sys_find_gpu(struct boost_sys *b) {
     DIR *dir = opendir("/sys/class/devfreq");
-    if (!dir) {
-        b->state.off |= BOOST_OFF_GPU;
+    if (!dir)
         return;
-    }
     struct dirent *ent;
     while ((ent = readdir(dir)) != NULL) {
         if (ent->d_name[0] == '.')
@@ -198,57 +178,33 @@ static inline void boost_sys_find_gpu(struct boost_sys *b) {
         if (n <= 0)
             continue;
         target[n] = '\0';
-        const char *base = strrchr(target, '/');
-        base = base ? base + 1 : target;
-        if (!strstr(base, "gpu"))
+        if (!boost_is_gpu(target))
             continue;
-        char avail_path[256], max_path[256], avail[1024], max_buf[64];
+        char avail_path[256], max_path[256], min_buf[32], avail[1024], max_buf[64];
         snprintf(b->gpu_min_path, sizeof b->gpu_min_path,
                  "/sys/class/devfreq/%s/min_freq", ent->d_name);
         snprintf(avail_path, sizeof avail_path,
                  "/sys/class/devfreq/%s/available_frequencies", ent->d_name);
         snprintf(max_path, sizeof max_path,
                  "/sys/class/devfreq/%s/max_freq", ent->d_name);
-        if (boost_read_text_file(b->gpu_min_path, b->gpu_orig_freq, sizeof b->gpu_orig_freq) < 0 ||
+        if (boost_read_text_file(b->gpu_min_path, min_buf, sizeof min_buf) < 0 ||
             boost_read_text_file(avail_path, avail, sizeof avail) < 0 ||
             boost_read_text_file(max_path, max_buf, sizeof max_buf) < 0)
             break;
-        uint64_t max_freq = (uint64_t)strtoull(max_buf, NULL, 10);
-        uint64_t picked = boost_pick_gpu_freq(avail, max_freq);
-        if (!picked)
-            break;
-        snprintf(b->gpu_boost_freq, sizeof b->gpu_boost_freq, "%" PRIu64, picked);
-        /* Trim trailing whitespace from saved original min_freq. */
-        size_t len = strlen(b->gpu_orig_freq);
-        while (len && isspace((unsigned char)b->gpu_orig_freq[len - 1]))
-            b->gpu_orig_freq[--len] = '\0';
-        b->gpu_ok = 1;
+        b->gpu_ok = boost_gpu_frequencies(&b->rates, min_buf, avail, max_buf);
         break;
     }
     closedir(dir);
-    if (!b->gpu_ok)
-        b->state.off |= BOOST_OFF_GPU;
 }
 
-static inline void boost_sys_format_idle(const char *cpu, char *out, size_t size) {
-    size_t pos = 0;
-    out[0] = '\0';
-    for (int i = 0; i < 8 && pos + 8 < size; ++i) {
-        char p_name[128], p_lat[128], name[32], lat[32];
-        snprintf(p_name, sizeof p_name, "/sys/devices/system/cpu/%s/cpuidle/state%d/name", cpu, i);
-        snprintf(p_lat, sizeof p_lat, "/sys/devices/system/cpu/%s/cpuidle/state%d/latency", cpu, i);
-        if (boost_read_text_file(p_name, name, sizeof name) < 0 ||
-            boost_read_text_file(p_lat, lat, sizeof lat) < 0)
-            break;
-        for (size_t k = 0; name[k]; ++k)
-            if (isspace((unsigned char)name[k])) { name[k] = '\0'; break; }
-        for (size_t k = 0; lat[k]; ++k)
-            if (isspace((unsigned char)lat[k])) { lat[k] = '\0'; break; }
-        int wrote = snprintf(out + pos, size - pos, "%s%s:%s", i ? "," : "", name, lat);
-        if (wrote < 0 || (size_t)wrote >= size - pos)
-            break;
-        pos += (size_t)wrote;
-    }
+static inline int32_t boost_sys_read_idle(const char *cpu, uint32_t index, char *name,
+                                           char *latency, size_t capacity) {
+    char path[128];
+    snprintf(path, sizeof path, "/sys/devices/system/cpu/%s/cpuidle/state%u/name", cpu, index);
+    if (boost_read_text_file(path, name, capacity) < 0)
+        return 0;
+    snprintf(path, sizeof path, "/sys/devices/system/cpu/%s/cpuidle/state%u/latency", cpu, index);
+    return boost_read_text_file(path, latency, capacity) >= 0;
 }
 
 static inline void boost_sys_init(struct boost_sys *b) {
@@ -264,19 +220,12 @@ static inline void boost_sys_init(struct boost_sys *b) {
         .set_gpu = boost_sys_gpu,
         .read_apps_usage_us = boost_sys_usage,
     };
-    b->cgroup_ok = !access("/sys/fs/cgroup/ui/cpu.uclamp.min", W_OK) &&
-                   !access("/sys/fs/cgroup/fg/cpu.uclamp.min", W_OK) &&
-                   !access("/sys/fs/cgroup/apps/cpu.uclamp.min", W_OK);
-    if (!b->cgroup_ok) {
-        b->state.off |= BOOST_OFF_CGROUP;
-        b->state.off |= BOOST_OFF_UCLAMP;
-        b->ops.read_apps_usage_us = NULL;
-    }
     boost_sys_find_gpu(b);
+    b->cgroup_ok = boost_configure(&b->state, b->gpu_ok, boost_sys_writable);
     char c0[64], c4[64];
-    boost_sys_format_idle("cpu0", c0, sizeof c0);
-    boost_sys_format_idle("cpu4", c4, sizeof c4);
-    printf("WM cpuidle cpu0=%s cpu4=%s\n", c0[0] ? c0 : "-", c4[0] ? c4 : "-");
+    boost_format_idle("cpu0", c0, sizeof c0, boost_sys_read_idle);
+    boost_format_idle("cpu4", c4, sizeof c4, boost_sys_read_idle);
+    printf("WM cpuidle cpu0=%s cpu4=%s\n", c0, c4);
 }
 
 static inline int32_t boost_sys_service_focus_at(struct boost_sys *b, const char *cgroup_root,

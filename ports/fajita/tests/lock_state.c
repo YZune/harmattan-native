@@ -6,6 +6,7 @@
 #include <sys/socket.h>
 #include <unistd.h>
 #include "../lock_state.h"
+#include "../forward_input.h"
 
 static long ready;
 static struct lock_state guard = {.delay = 30, .first = 1};
@@ -61,6 +62,13 @@ static void contacts(void) {
     struct contacts c;
     struct touch t = {0};
     guard = (struct lock_state){.window = 0x100000001UL, .phase = LOCKED};
+    struct forward_state swipe = {.origin = guard.window, .released = 100};
+    assert(!swipe_restored(&swipe, &guard, 499));
+    guard.callback = 1;
+    assert(!swipe_restored(&swipe, &guard, 500));
+    guard.callback = 0;
+    assert(swipe_restored(&swipe, &guard, 500));
+    assert(!swipe.origin && !swipe.released && !swipe_restored(&swipe, &guard, 501));
     assert(init_contacts(&c, 2, 0));
     c.slot[0].x = 320;
     c.slot[0].y = TOP + 300;

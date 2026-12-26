@@ -400,21 +400,21 @@ int main(void) {
             if (f >= 0)
                 close(f);
         }
-        static const struct { const char *dir, *weight; } groups[] = {
-            {"/sys/fs/cgroup/ui", "1000"},
-            {"/sys/fs/cgroup/fg", "1000"},
-            {"/sys/fs/cgroup/apps", "100"},
-        };
-        for (unsigned i = 0; !step && i < sizeof groups / sizeof groups[0]; ++i) {
-            if (mkdir(groups[i].dir, 0755) && errno != EEXIST) {
+        for (uint32_t i = 0; !step; ++i) {
+            struct boost_group_config group = boost_group_at(i);
+            if (!group.name)
+                break;
+            char dir[64];
+            snprintf(dir, sizeof dir, "/sys/fs/cgroup/%s", group.name);
+            if (mkdir(dir, 0755) && errno != EEXIST) {
                 step = "mkdir_group";
                 break;
             }
-            char wpath[64];
-            snprintf(wpath, sizeof wpath, "%s/cpu.weight", groups[i].dir);
+            char wpath[80];
+            snprintf(wpath, sizeof wpath, "%s/cpu.weight", dir);
             int f = open(wpath, O_WRONLY | O_CLOEXEC);
-            size_t len = strlen(groups[i].weight);
-            if (f < 0 || write(f, groups[i].weight, len) != (ssize_t)len)
+            size_t len = strlen(group.weight);
+            if (f < 0 || write(f, group.weight, len) != (ssize_t)len)
                 step = "weight";
             if (f >= 0)
                 close(f);

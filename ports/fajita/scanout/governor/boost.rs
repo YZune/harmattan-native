@@ -22,7 +22,6 @@ pub const BOOST_BUSY_INTERVAL_MS: i64 = 100;
 pub const BOOST_OFF_UCLAMP: u32 = 1;
 pub const BOOST_OFF_QOS: u32 = 2;
 pub const BOOST_OFF_GPU: u32 = 4;
-#[allow(dead_code)]
 pub const BOOST_OFF_CGROUP: u32 = 8;
 
 /// Hardware callback boundary. `None` means the caller did not supply that
@@ -190,6 +189,15 @@ pub fn target_level(now_ms: i64, input: &BoostInputs, apps_busy: bool) -> i32 {
 }
 
 impl BoostState {
+    pub fn configure(&mut self, groups: bool, gpu: bool) {
+        if !groups {
+            self.off |= BOOST_OFF_CGROUP | BOOST_OFF_UCLAMP;
+        }
+        if !gpu {
+            self.off |= BOOST_OFF_GPU;
+        }
+    }
+
     pub fn account_time(&mut self, now_ms: i64) {
         if self.initialized == 0 {
             self.initialized = 1;
@@ -216,7 +224,7 @@ impl BoostState {
         let in_launch_window = input.has_release != 0
             && now_ms >= input.last_release_ms
             && now_ms < input.last_release_ms.saturating_add(BOOST_LAUNCH_CAP_MS);
-        if !in_launch_window {
+        if !in_launch_window || self.off & BOOST_OFF_CGROUP != 0 {
             self.busy_primed = 0;
             self.apps_busy = 0;
             return;

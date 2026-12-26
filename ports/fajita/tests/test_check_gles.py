@@ -54,13 +54,14 @@ class CheckGles(unittest.TestCase):
                                           'test_build_cache', 'test_appgles'])
         self.run_process.assert_not_called()
 
-    def test_scanout_checks_only_the_queue_and_trace(self):
+    def test_scanout_checks_the_governor_queue_and_trace(self):
         completed = []
         def host(label, *names):
             completed.extend(names)
         with patch.object(checks, 'host', host), patch.object(checks, 'target', completed.append):
             checks.main(['--scanout'])
-        self.assertCountEqual(completed, ['scanout', 'test_replay_trace', 'test_port.SourceOnly.test_scanout_model',
+        self.assertCountEqual(completed, ['scanout', 'test_replay_trace', 'test_port.SourceOnly.test_governor_abi',
+                                          'test_port.SourceOnly.test_scanout_model',
                                           'test_port.SourceOnly.test_scanout_pages', 'test_port.SourceOnly.test_async_scanout',
                                           'test_port.SourceOnly.test_linux739_scanout'])
         self.run_process.assert_not_called()

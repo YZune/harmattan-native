@@ -30,7 +30,7 @@ ARM64 显示桥 `xbridge` 读取 PR1.3 合成好的 X11 画面。Turnip 将画�
 
 在直接送显时，[送显时钟](scanout/timing.rs)用最近回收的翻页完成时间和仍占用的作业槽数，预测下一张新画面可以完成翻页的时刻。活动输入期间，所有窗口都预留 14 ms 用于等待 X 更新、缩放和提交。每次最多校正 2 ms，提前时保留至少 15 ms 的间隔。时钟保留 60 Hz 的小数相位，迟到超过 4 ms 则重新开始。过期或无效的确认时间不参与校正。新输入仍可唤醒轮询，原有空闲和回退策略保持不变。
 
-7.3.9 的[显示读取线程](render_hint.h)在收到输入或提交帧时，仅为自身请求 768/1024 的最低利用率提示。两者都停止 160 ms 后，下一轮循环恢复默认值。调度策略、CPU 亲和性、利用率上限和温控限制保持不变。若原策略不兼容、已继承最低利用率或请求失败，就停用提示。报告记录启用与撤销次数。触发条件不读取窗口身份、动作标签或应用名。
+7.3.9 的[显示读取线程](scanout/governor/render.rs)在收到输入或提交帧时，仅为自身请求 768/1024 的最低利用率提示。两者都停止 160 ms 后，下一轮循环恢复默认值。调度策略、CPU 亲和性、利用率上限和温控限制保持不变。若原策略不兼容、已继承最低利用率或请求失败，就停用提示。报告记录启用与撤销次数。触发条件不读取窗口身份、动作标签或应用名。
 
 写线程先把栅栏结果交给 [Rust](scanout/lib.rs)，等待和重置都成功后，才能比对输出像素或写入页面。生产者按队列顺序统计已完成的写入。需要核验的帧和 CPU 重画会更新完成时间，但不计入实时帧龄或重叠数。[计时报告](frame_time.h)的直方图和阈值保持不变。
 
@@ -178,15 +178,16 @@ Python 3.14 下的 580 项移植测试全部通过。三种 C 配置合计 37 �
 
 ## 触摸输入
 
-第九阶段将 ARM64 显示桥的三个输入模块迁入显示队列所在的 Rust 静态库。这条路径不分配堆内存。所有显示桥构建都使用[内部输入接口](scanout/input/mod.rs)，包括只接受单个触点的硬件探测程序。显示线程持有输入状态。调用 X11 或写入设备前，Rust 已结束本次借用。
+ARM64 显示桥与显示队列共用一个无需堆分配的 Rust 静态库。所有显示桥构建都使用[内部输入接口](scanout/input/mod.rs)，包括只接受单个触点的硬件探测程序。显示线程持有输入状态。[C 回调](forward_input.h)同步调用 X11 和设备接口，返回后不保留触点引用。
 
 | 模块 | 职责 |
 |---|---|
 | [Touch](scanout/input/touch.rs) | 跟踪按下、移动、取消和抬起。允许从黑边滑入时，先发送边缘坐标，保留实际位置供紧随的移动事件使用。按像素中心换算为旋转后的 Xorg 坐标。 |
 | [Contacts](scanout/input/contacts.rs) | 跨报告保留 B 型各槽的坐标轴值，将最多 32 个槽映射到六个稳定的 mtev 编号。抬起的编号留到下一份报告才能复用。待机时即使第二指在同步前就已抬起，也会打断双击。 |
 | [mtev](scanout/input/mtev.rs) | 每份 A 型报告列出所有活动触点。最后一指抬起时，重复上一组触点，再单独上报按键释放。 |
+| [转发](scanout/input/forward.rs) | 桌面 mtev 与 XTest 探测共用按下、取消和释放状态。转发失败后仍发送最后一次释放，并取消该触点的统计。 |
 
-[C 显示桥](bridge.c)读取 evdev、丢失同步后恢复槽位，并[写入原生事件](mtev.h)。[窗口检查](swipe_input.h)、待机时间阈值和[原版诺基亚 Swipe 与 Home 的手势处理](mcompositor.zh-CN.md#pr13-xorg-与-mtev)保持不变。显示缩放和回放脚本继续使用 C 像素换算函数。[C 事件流测试](tests/mtev.c)逐一核对两个坐标轴上的 C 换算值与 Rust 输出，并检查 [Motion 双指缩放](motion_check.h)两个方向的每个事件。
+[C 显示桥](bridge.c)读取 evdev、在丢失同步后恢复槽位、[查询触点下的窗口](swipe_input.h)并[写入原生事件](mtev.h)。待机时间阈值和[原版诺基亚 Swipe 与 Home 的手势处理](mcompositor.zh-CN.md#pr13-xorg-与-mtev)保持不变。[启动统计测试](tests/launch_metrics.c)调用生产转发接口，只模拟外部操作。[C 事件流测试](tests/mtev.c)核对两个坐标轴上的 C 换算值与 Rust 输出，并检查 [Motion 双指缩放](motion_check.h)两个方向的每个事件。
 
 运行 `python3.12 -B ports/fajita/check_gles.py --touch`，即可交叉编译显示桥静态库，并在主机上单独检查 [Rust 状态机](scanout/input/tests.rs)、[C 触点](tests/touch.c)、[槽位](tests/contacts.c)、mtev 和[伴侣输入](tests/companion_touch.c)。[Xvfb 检查](README.zh-CN.md#验证)加上 `--linux-739 --sanitizers --lock-stress` 还会测试 1,024 次从下方黑边滑入锁屏的操作。
 
@@ -245,6 +246,8 @@ Rust 与 `9ef47a5` 的 C 实现对照，1,107,016 次截止时间及小数相位
 ## 2026 年 12 月 25 日交互调度器迁入 Rust
 
 通用[交互调度器](desktop.zh-CN.md#linux-739-通用交互调度器)（`scanout/governor/boost.rs`）与启动/触摸响应统计（`scanout/governor/metrics.rs`）已以 `#![forbid(unsafe_code)]` 的 `no_std` 模块形式迁入 `libfajita_scanout.a`，由 `scanout/governor/mod.rs` 提供定宽 C ABI 胶水，并在 [`boost.h`](boost.h) 与 [`launch_metrics.h`](launch_metrics.h) 中以 `_Static_assert` 锁定布局。[`boost_sys.h`](boost_sys.h) 仅保留 Linux sysfs/cgroup2/devfreq/PM QoS 系统调用，PID 1 早期分组（`init.c`、`session.h`、`boost_group.h`）与 Xlib 窗口观察（`windows.h`、`bridge.c`）保留薄 C 胶水。
+
+目前，PID 1 静态链接同一个库中的[进程分组规则和权重](scanout/governor/groups.rs)。[前台筛选](scanout/governor/foreground.rs)、[设备数据解析](scanout/governor/devices.rs)和[显示线程调度](scanout/governor/render.rs)也由 Rust 管理。[故障注入测试](tests/uclamp.c)通过实际 C 写入接口逐组模拟失败，核对每次提升失败只触发一轮回滚。
 
 `check_gles.py --extended` 用时 9.32 秒通过，涵盖 17 项 `scanout` Rust 单元测试（含新增 6 项调度器/指标测试）及 C/Rust `Governor ABI` 测试（[`tests/boost.c`](tests/boost.c)、[`tests/launch_metrics.c`](tests/launch_metrics.c)）。完整主机测试通过 869 项（5 项跳过）。在配对 6T 上完成三个全新的离线 7.3.9 RAM 定向回放（`desktop`、`motion`、`apps`），双槽均未变，全部报告 `GOV cgroups ui=9 apps=3`、`WM boost err=0 off=0`、`END status=0 ... errors=0`，且全部 9 个中位数的 Rust 端与 Python 最近秩 P50 精确一致：
 

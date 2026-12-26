@@ -1,31 +1,18 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* Shared cgroup2 placement rules for Linux 7.3.9 desktop processes. */
+/* PID 1 links the group policy from the same archive as xbridge. */
 #ifndef FAJITA_BOOST_GROUP_H
 #define FAJITA_BOOST_GROUP_H
+#include <stdint.h>
 
-#include <string.h>
+struct boost_group_config {
+    const char *name;
+    const char *weight;
+};
+_Static_assert(sizeof(struct boost_group_config) == 2 * sizeof(const char *) &&
+               _Alignof(struct boost_group_config) == _Alignof(const char *),
+               "Rust group config layout");
 
-static inline const char *boost_group(const char *path) {
-    if (!path)
-        return NULL;
-    static const char *const ui_paths[] = {
-        "/usr/bin/Xorg",
-        "/usr/bin/mcompositor",
-        "/usr/bin/meegotouchhome",
-        "/usr/bin/sysuid",
-        "/usr/bin/meego-im-uiserver",
-        "/bin/xbridge",
-        "/bin/gles-worker",
-        "/bin/app-gles-hub",
-        NULL,
-    };
-    for (unsigned i = 0; ui_paths[i]; ++i) {
-        if (!strcmp(path, ui_paths[i]))
-            return "ui";
-    }
-    if (!strcmp(path, "/usr/bin/applauncherd.bin"))
-        return "apps";
-    return NULL;
-}
-
+/* All returned strings are static. A null name terminates the list. */
+struct boost_group_config boost_group_at(uint32_t index);
+const char *boost_group(const char *path);
 #endif
