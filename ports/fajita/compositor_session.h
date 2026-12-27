@@ -24,6 +24,84 @@ static void pass_gles_fd(int fd, const char *key) {
         _exit(125);
 }
 
+#ifdef SHARED_SCREEN
+#include <sys/ioctl.h>
+#include "screen_wire.h"
+static int render_pair[2], scan_pair[2], screen_renderer, raster_fd = -1;
+
+/* The pinned musl sysroot omits drm/{drm,msm_drm}.h. Use only the two
+ * fixed-width ioctls needed to export an A630 cached coherent GEM object.
+ * Closing this private render node releases its handle before Xorg runs. */
+static int raster_buffer(void) {
+    int node = open("/dev/dri/renderD128", O_RDWR | O_CLOEXEC | O_NOFOLLOW);
+    if (node < 0)
+        return -1;
+    enum { MSM_BO_CACHED_COHERENT = 0x080000 };
+    struct gem_new { uint64_t size; uint32_t flags, handle; };
+    struct prime_fd { uint32_t handle, flags; int32_t fd; };
+    _Static_assert(sizeof(struct gem_new) == 16 && sizeof(struct prime_fd) == 12, "MSM PRIME layout");
+    struct gem_new bo = {.size = SCREEN_RASTER_PITCH * GL_HEIGHT, .flags = MSM_BO_CACHED_COHERENT};
+    int fd = -1;
+    if (!ioctl(node, _IOWR('d', 0x42, struct gem_new), &bo)) {
+        struct prime_fd prime = {.handle = bo.handle, .flags = O_RDWR | O_CLOEXEC};
+        if (!ioctl(node, _IOWR('d', 0x2d, struct prime_fd), &prime))
+            fd = prime.fd;
+    }
+    close(node);
+    return fd;
+}
+
+/* launch() assigns a fixed touch fd in the bridge child. */
+static int screen_move_fd(int *fd) {
+    if (*fd != PANEL_FD)
+        return 1;
+    int moved = fcntl(*fd, F_DUPFD_CLOEXEC, PANEL_FD + 1);
+    if (moved < 0)
+        return 0;
+    close(*fd);
+    *fd = moved;
+    return 1;
+}
+
+static void prepare_screen_fds(void) {
+    int flags = SOCK_SEQPACKET | SOCK_CLOEXEC | SOCK_NONBLOCK;
+    if (socketpair(AF_UNIX, flags, 0, render_pair))
+        return;
+    if (socketpair(AF_UNIX, flags, 0, scan_pair)) {
+        close(render_pair[0]);
+        close(render_pair[1]);
+        return;
+    }
+    raster_fd = raster_buffer();
+    if (raster_fd >= 0 && screen_move_fd(&scan_pair[1]) && screen_move_fd(&raster_fd))
+        return;
+    /* Missing GEM, socket or descriptor space leaves the unmodified
+     * XShm transport available, including for the compositor. */
+    if (raster_fd >= 0)
+        close(raster_fd);
+    raster_fd = -1;
+    for (unsigned i = 0; i < 2; ++i) {
+        close(render_pair[i]);
+        close(scan_pair[i]);
+    }
+}
+
+static void pass_screen_fds(const char *program) {
+    if (raster_fd < 0)
+        return;
+    if (!strcmp(program, "/usr/bin/Xorg")) {
+        pass_gles_fd(render_pair[0], SCREEN_RENDER_FD);
+        pass_gles_fd(scan_pair[0], SCREEN_SCAN_FD);
+        pass_gles_fd(raster_fd, SCREEN_RASTER_FD);
+    } else if (!strcmp(program, "/bin/xbridge")) {
+        pass_gles_fd(scan_pair[1], SCREEN_SCAN_FD);
+        pass_gles_fd(raster_fd, SCREEN_RASTER_FD);
+    } else if (screen_renderer && !strcmp(program, "/bin/gles-worker")) {
+        pass_gles_fd(render_pair[1], SCREEN_RENDER_FD);
+    }
+}
+#endif
+
 static void bind_gles(const char *program) {
     int worker = !strcmp(program, "/bin/gles-worker");
 #ifdef GLES_COMPARE
@@ -74,8 +152,16 @@ static int start_renderer(int startup) {
         say("WM setup errno=%d\n", errno);
         return 0;
     }
+#ifdef SHARED_SCREEN
+    screen_renderer = !startup;
+#endif
     pid_t worker = launch(startup ? "/tmp/mpi-render.log" : "/tmp/renderer.log",
                           (char *[]){"/bin/gles-worker", NULL});
+#ifdef SHARED_SCREEN
+    screen_renderer = 0;
+    if (!startup && raster_fd >= 0)
+        close(render_pair[1]);
+#endif
     if (startup) {
         mpi_worker = worker;
         if (worker > 0)

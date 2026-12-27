@@ -253,6 +253,9 @@ static pid_t launch(const char *name, char *const args[]) {
         }
 #ifdef WITH_MCOMPOSITOR
         bind_gles(args[0]);
+#ifdef SHARED_SCREEN
+        pass_screen_fds(args[0]);
+#endif
 #ifdef HOT_TIME
         if (!strcmp(args[0], "/usr/bin/timed") &&
             (getuid() != 1000 || setenv("LD_PRELOAD", time_adapter, 1)))
@@ -723,9 +726,18 @@ static void start_view(void) {
     /* The retail binary has no TCP transport. Asking it to disable that
      * transport is fatal. Keep it in the private network namespace above.
      * +bs permits per-window backing requests from the EGL driver. */
+#ifdef SHARED_SCREEN
+    prepare_screen_fds();
+#endif
     xpid = launch("/tmp/xserver.log",
                   (char *[]){"/usr/bin/Xorg", ":0", "-dpi", "254", "+bs",
                              "-noreset", "-nocursor", "-fp", "built-ins", 0});
+#ifdef SHARED_SCREEN
+    if (raster_fd >= 0) {
+        close(render_pair[0]);
+        close(scan_pair[0]);
+    }
+#endif
 #else
     xpid = launch("/tmp/xserver.log",
                   (char *[]){"/usr/bin/Xvfb", ":0", "-screen", "0", X_SCREEN, "-dpi", "254",
@@ -880,6 +892,13 @@ static void start_view(void) {
     bridge = launch("/tmp/graphics", (char *[]){"/bin/xbridge", "--interactive", 0});
 #endif
 #ifdef WITH_RETAIL_UI
+#ifdef SHARED_SCREEN
+    if (raster_fd >= 0) {
+        close(scan_pair[1]);
+        close(raster_fd);
+        raster_fd = -1;
+    }
+#endif
     close(panel_mt);
     panel_mt = -1;
     close(screen_pair[1]);

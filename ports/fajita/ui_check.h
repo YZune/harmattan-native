@@ -946,6 +946,7 @@ static void ui_check(long now) {
     }
     /* Clock and Contacts run uninterrupted. No mid-transition PNG. */
     stream_app = op->action == LAUNCH && !op->label ? name_of[op->dx] : NULL;
+    entry_end = (struct entry_end){0};
     motion_path = stream_app;
     motion_points = 0;
     if (motion_label) {

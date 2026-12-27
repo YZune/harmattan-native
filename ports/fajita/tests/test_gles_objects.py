@@ -26,7 +26,7 @@ class GlesObjects(unittest.TestCase):
     def test_worker_abi(self):
         lib = toolchain.gles_library(self.work, target=None)
         gles_api.generate(self.work)
-        for test in ('gles_objects', 'gles_protocol'):
+        for test in ('gles_objects', 'gles_protocol', 'screen_front'):
             with self.subTest(test=test):
                 out = self.work/test
                 subprocess.run(['cc', '-std=c11', '-Wall', '-Wextra', '-Werror', '-I', self.work,

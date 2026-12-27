@@ -23,7 +23,7 @@ ALLOWED_META = frozenset((
     'qt_im_switcher', 'wait_on_usb', 'kernel_power', 'charge_to', 'bytes', 'sha256',
     'kernel_sha256', 'dtb_sha256', 'retail_sha256', 'sources', 'checked', 'entries',
     'hardware', 'frame_slots', 'system_files', 'page_flip', 'scanout_targets', 'card_cache', 'card_filter',
-    'card_worker', 'maintenance', 'mydocs', 'rescue_copy', 'parallel_xz',
+    'card_worker', 'screen_dma', 'maintenance', 'mydocs', 'rescue_copy', 'parallel_xz',
     'panel_driver', 'panel_cycle', 'live_session', 'driver_cycle', 'companion',
     'companion_touch', 'companion_id', 'module_trials', 'trace_version', 'feedback_test',
     'feedback', 'retina', 'bilinear', 'probe', 'gles_reference', 'appgl_pixels', 'appgl_images',
@@ -35,7 +35,7 @@ DESKTOP_ONLY = frozenset((
     'desktop_check', 'apps_check', 'motion_check', 'power_check', 'performance', 'threads',
     'workload', 'trace_version', 'probe', 'retina', 'bilinear', 'feedback', 'feedback_test', 'companion',
     'angry_birds', 'meego_terminal', 'companion_touch', 'companion_id', 'mydocs', 'system_files', 'page_flip', 'scanout_targets',
-    'card_cache', 'card_filter', 'card_worker', 'gles_reference', 'appgl_pixels',
+    'card_cache', 'card_filter', 'card_worker', 'screen_dma', 'gles_reference', 'appgl_pixels',
     'appgl_images', 'appgl_uniforms', 'appgl_bindings', 'appgl_protocol', 'appgl_ownership',
 ))
 FORBIDDEN_INFO = frozenset((
@@ -312,6 +312,9 @@ def check_mode(meta, pins):
     if 'scanout_targets' in meta:
         require(release == RELEASE and type(meta['scanout_targets']) is int and meta['scanout_targets'] == 3
                 and meta.get('frame_slots') == 2 and meta.get('page_flip') is True, 'invalid direct scanout')
+    if 'screen_dma' in meta:
+        require(type(meta['screen_dma']) is int and meta['screen_dma'] == 1 and 'scanout_targets' in meta
+                and 'retina' not in meta and meta.get('probe') != 'density', 'invalid shared screen')
     if 'bilinear' in meta:
         require(release == RELEASE and meta['bilinear'] is True and 'retina' not in meta
                 and meta.get('probe') != 'density', 'invalid bilinear desktop mode')

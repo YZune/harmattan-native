@@ -300,6 +300,9 @@ static long x_read_us;
 #endif
 #include "adreno.h"
 #include "source_cache.h"
+#ifdef SHARED_SCREEN
+#include "screen_reader.h"
+#endif
 #ifdef FAJITA_LINUX_739
 #include <sys/syscall.h>
 #include "render_hint.h"
@@ -535,7 +538,33 @@ static int render_frame(const char *refresh, int snapshot) {
     /* A pre-desktop exposure need not have advanced the ring. */
     if ((const void *)target == previous)
         preserve_source();
-    XImage *im = desktop_image(target);
+    XImage *im = NULL;
+#ifdef SHARED_SCREEN
+    /* Observers that inspect a second window need an independent X copy.
+     * Keep the same rule for startup, blanking and explicit repaints. */
+    int borrow = target && ready && share_source && gpu_frames && shared_surface && !blanked && !refresh;
+#if defined(MOTION_CHECK) || defined(APPS_CHECK)
+    borrow &= !snapshot_label;
+#endif
+#ifdef MOTION_CHECK
+    borrow &= !motion_label && !(edge_probe.start && !edge_probe.redirects);
+#endif
+#ifdef DESKTOP_CHECK
+    borrow &= !(keyboard_until && front == CONTACTS_APP && msec() < keyboard_until);
+#endif
+    if (borrow) {
+        /* Two CPU-only references alternate. Never populate a Vulkan
+         * upload buffer for a borrowed frame, even for verification. */
+        uint32_t *audit = previous == saved_source ? cpu_portrait : saved_pixels;
+        im = read_screen(audit);
+        if (im)
+            target = audit;
+    }
+    if (!im && !target && (const void *)previous == cpu_portrait)
+        preserve_source();
+#endif
+    if (!im)
+        im = desktop_image(target);
 #ifdef APPS_CHECK
     /* Sample the player's own X window in the same instant as the root
      * read, before frame processing and readback can cross a 1 Hz
@@ -564,6 +593,9 @@ static int render_frame(const char *refresh, int snapshot) {
     /* Do not let a transient root exposure reach either the CPU shadow
      * or the flip queue. A requested readback must never pass on old data. */
     if (im && !overlay_ready()) {
+#ifdef SHARED_SCREEN
+        release_screen();
+#endif
         release_image(im);
         return !snapshot;
     }
@@ -660,6 +692,12 @@ static int render_frame(const char *refresh, int snapshot) {
         }
 #endif
         int changed = rows.end > rows.begin;
+#ifdef SHARED_SCREEN
+        if (!changed)
+            release_screen();
+        else if (selected_input.buffer && !(screen_source.verified & source_bit()) && !occupied_slots())
+            check = 1;
+#endif
 #ifdef UI_CHECK
         if (snapshot) {
             XImage logical = logical_reference();
@@ -745,6 +783,9 @@ static int render_frame(const char *refresh, int snapshot) {
         }
     }
 #ifdef WITH_HARDWARE
+#ifdef SHARED_SCREEN
+    release_screen();
+#endif
 #ifdef MOTION_CHECK
     if (valid && motion_sampled)
         save_motion();
@@ -1443,6 +1484,9 @@ int main(int argc, char **argv) {
     detach_surface();
     stop_damage();
     printf("GPU shared_reads=%d\n", shared_frames);
+#ifdef SHARED_SCREEN
+    report_screen();
+#endif
     printf("GPU reads=%d skipped=%d\n", display_reads, idle_skips);
     printf("GPU partial_frames=%u\n", partial_frames);
     report_times();

@@ -28,10 +28,10 @@ CLIENTS = {
 }
 
 
-def install(tree, retail, inputs, cache, headers, scratch):
+def install(tree, retail, inputs, cache, headers, scratch, *, shared):
     for name in (SERVER, *ORIGINALS):
         retail.include('/'+name, executable=True)
-    build_dummy.build(inputs, cache, headers, scratch/'display')
+    build_dummy.build(inputs, cache, headers, scratch/'display', shared=shared)
     tree.file(DRIVER, (scratch/'display/dummy_drv.so').read_bytes(), 0o755)
     tree.file(CONFIG, (SRC/'xorg.conf').read_bytes())
 
@@ -47,10 +47,22 @@ def verify(tree, meta, late):
                 and k in late and sha(late[k]) == pin['sha256'] for k, pin in LATE.items()),
             'missing original Xorg or library')
     module = build_dummy.MODULE if llvm739.active(meta) else build_dummy.ARCHIVED_MODULE
+    if 'screen_dma' in meta:
+        require(llvm739.active(meta), 'invalid shared screen kernel')
+        module = build_dummy.SHARED_MODULE
     require(sha(tree.resolve(DRIVER)) == module and
             tree.resolve(CONFIG) == (SRC/'xorg.conf').read_bytes(), 'wrong PR1.3 screen driver or layout')
     init, bridge = tree.resolve('init'), tree.resolve('bin/xbridge')
     adapter = tree.resolve('usr/lib/fajita-gl/libGLESv2.so')
+    shared = 'screen_dma' in meta
+    require(all((k in blob) == shared for blob, k in (
+        (init, b'FAJITA_SCREEN_RENDER'), (init, b'FAJITA_SCREEN_SCAN'), (init, b'FAJITA_SCREEN_RASTER'),
+        (bridge, b'FAJITA-SCREEN'), (bridge, b'GPU dma published='), (bridge, b'vkGetMemoryFdPropertiesKHR'),
+        (bridge, b'vkGetSemaphoreFdKHR')
+    )), 'shared screen transport differs from manifest')
+    if shared:
+        require(b'FAJITA-SCREEN' in adapter and b'FAJITA_SCREEN_RENDER' in tree.resolve('bin/gles-worker'),
+                'missing compositor screen transport')
     require(b'/usr/bin/Xorg' in init and b'/dev/input/pr13-touch' in init and
             b'/uinput.ko' in init and b'XORG release=' in bridge and b'XInputExtension' in bridge and
             b'Xvfb' not in init and 'usr/bin/Xvfb' not in tree.rows and

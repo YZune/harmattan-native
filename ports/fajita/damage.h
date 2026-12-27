@@ -50,6 +50,12 @@ static int swap_x;
 static unsigned swap_serial, swap_tag, motion_points, unlock_origin;
 static const char *motion_path, *stream_app, *fade;
 static unsigned fade_start;
+static struct entry_end {
+    unsigned tag, us, state;
+} entry_end;
+_Static_assert(sizeof entry_end == 12, "Rust motion entry");
+_Bool scanout_entry_terminal(struct entry_end *, unsigned tag, unsigned us);
+_Bool scanout_entry_page(struct entry_end *, unsigned tag, unsigned us);
 
 static void observe_swap(const XClientMessageEvent *event) {
     swap_serial = (unsigned)event->data.l[0];
@@ -84,6 +90,8 @@ static void observe_swap(const XClientMessageEvent *event) {
     else
         printf("WM path=%s swap=%u us=%u milli=%d\n", motion_path, swap_serial,
                (unsigned)event->data.l[2], milli);
+    if (stream_app && !milli && scanout_entry_terminal(&entry_end, swap_tag, stamp))
+        stream_app = NULL;
     if (++motion_points >= 32 || !milli)
         motion_path = NULL;
 }

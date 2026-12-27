@@ -3,6 +3,7 @@
 #include <assert.h>
 #include "gles_ops.h"
 #include "../gles_protocol.h"
+#include "../screen_wire.h"
 #include "gles_layout.h"
 
 static uint8_t data[GL_BATCH];
@@ -48,6 +49,11 @@ static void queries(void) {
     p.op = OP_GetString;
     assert(gles_finish_reply(&reply, &p, 1) && reply.length == 2);
     p.op = OP_Swap;
+    p.arg[1] = SWAP_OFFER;
+    assert(gles_decode(&p, 48, NULL).length == sizeof(struct screen_offer));
+    p.arg[1] = SWAP_RECOVER;
+    assert(gles_decode(&p, 48, NULL).length == GL_BYTES);
+    p.arg[1] = SWAP_COPY;
     assert(gles_decode(&p, 48, NULL).length == GL_BYTES);
     p.op = OP_ProbeStats;
     const uint32_t lengths[] = {12, 4, 24};

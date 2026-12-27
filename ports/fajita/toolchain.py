@@ -128,8 +128,9 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
         # so its private functions cannot interpose across the two DSOs.
         egl = rust_library(scratch, 'egl', target=EGL_TARGET)
         ownership = [egl, '-Wl,--exclude-libs='+egl.name+',--gc-sections']
-        test_gl = [x for x in flags if x in ('-DMOTION_CHECK=1', '-DSETTINGS_CHECK=1', '-DUI_TRACE=1')]
-        compositor_lib = compile_one(compositor.ADAPTER, *test_gl, *arm32[:4], '--sysroot='+str(touch_sysroot.resolve()),
+        rendering = [x for x in flags if x in ('-DMOTION_CHECK=1', '-DSETTINGS_CHECK=1', '-DUI_TRACE=1',
+                                               '-DSHARED_SCREEN=1')]
+        compositor_lib = compile_one(compositor.ADAPTER, *rendering, *arm32[:4], '--sysroot='+str(touch_sysroot.resolve()),
                     *inc, '-fPIC', '-shared', '-Wl,--hash-style=sysv,--allow-shlib-undefined,-z,defs',
                     '-Wl,-soname,libGLESv2.so', SRC/'gles-client.c', SRC/'egl-window.c',
                     SRC/'compositor-compat.c', *ownership,
@@ -137,7 +138,7 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
                                'lib/libXfixes.so.3', 'lib/libdl.so.2', 'lib/libpthread.so.0',
                                'lib/libgcc_s.so.1', 'lib/libc.so.6'))
         tree.link(compositor.EGL, '/'+compositor.ADAPTER)
-        compile_one(compositor.WORKER, *arm64, *inc, *test_gl,
+        compile_one(compositor.WORKER, *arm64, *inc, *rendering,
                     *[x for x in flags if x == '-DPROBE_APPGL=1'],
                     '-isystem', resource/'include',
                     '-Wl,-no-pie,--allow-shlib-undefined,--gc-sections',
@@ -388,7 +389,8 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
             kernels.append('card')
         for kernel in kernels:
             subprocess.run([os.environ.get('GLSLANG_VALIDATOR', 'glslangValidator'), '-V',
-                            *(flag for flag in ('-DPROBE_DENSITY=1', '-DWITH_RETINA=1', '-DWITH_BILINEAR=1')
+                            *(flag for flag in ('-DPROBE_DENSITY=1', '-DWITH_RETINA=1', '-DWITH_BILINEAR=1',
+                                                '-DSHARED_SCREEN=1')
                               if kernel == 'scale' and flag in flags),
                             '--vn', kernel+'_spv', '-o', scratch/(kernel+'_spv.h'), SRC/(kernel+'.comp')], check=True)
         opts = [flag for flag in flags if flag in ('-DWITH_CHINESE=1', '-DWITH_WIFI=1',

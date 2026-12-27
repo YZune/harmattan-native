@@ -6,8 +6,11 @@
 
 mod bilinear;
 mod damage;
+mod dmabuf;
+mod entry;
 mod geometry;
 mod governor;
+mod imports;
 mod input;
 mod pages;
 mod queue;

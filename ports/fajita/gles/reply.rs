@@ -22,7 +22,13 @@ pub struct Reply {
 pub fn planned(op: Op, a: &[u32; 10]) -> Option<u32> {
     use Op::*;
     let bytes = match op {
-        Swap => CAPACITY,
+        // MIT-SHM swaps and recovery confirm a whole image. A shared
+        // offer returns only a ticket and the optional replay grid.
+        Swap => match a[1] {
+            0 | 2 => CAPACITY,
+            1 => size_of::<[u32; 4]>() as u32,
+            _ => return None,
+        },
         ProbeStats => match a[0] {
             1 => 4,
             2 => 24,

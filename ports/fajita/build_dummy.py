@@ -24,6 +24,7 @@ INPUTS = {
 }
 ARCHIVED_MODULE = '18f6465a21277c8ed701adcfff300bf375d5900313cb0e3973e624ab8be584e9'
 MODULE = 'e9a79d34280bd74a0ed8ec38f2a2fcef46babc62d7395ddd9e065d4e6f67c6c3'
+SHARED_MODULE = 'cab1804b7ae80fdd1a0cf4a6291a268209efc6f2764aa95636758176f97812e0'
 
 
 def adapt(source):
@@ -68,7 +69,7 @@ def prepare(inputs, cache, work):
     (driver/'dummy_native.c').write_text(adapt((driver/'dummy_driver.c').read_text()))
 
 
-def build(inputs, cache, headers, out):
+def build(inputs, cache, headers, out, *, shared=True):
     compiler = os.environ.get('HARMATTAN_ARMEL_CLANG', 'clang')
     resource = Path(subprocess.check_output([compiler, '-print-resource-dir'], text=True).strip())
     include = headers.resolve()/'usr/include'
@@ -79,6 +80,12 @@ def build(inputs, cache, headers, out):
     out.mkdir(mode=0o700)
     with host_work.session(out) as work:
         prepare(inputs, cache, work)
+        extra = []
+        if shared:
+            import toolchain
+            egl = toolchain.rust_library(work, 'egl', target=toolchain.EGL_TARGET)
+            extra = ['-D_GNU_SOURCE', '-DSHARED_SCREEN=1', '-iquote', SRC, '-I'+SERVER+'/miext/damage',
+                     egl.resolve(), '-Wl,--exclude-libs='+egl.name+',--gc-sections']
         subprocess.run([compiler, '-fuse-ld=lld', '--target=arm-linux-gnueabihf', '-mcpu=cortex-a8',
                         '-mfpu=neon', '-mfloat-abi=hard', '-nostdlib', '-fPIC', '-shared', '-O2',
                         '-nostdinc', '-isystem', resource/'include', '-isystem', include,
@@ -86,9 +93,9 @@ def build(inputs, cache, headers, out):
                         *(f'-I{SERVER}/{d}' for d in dirs), '-DPACKAGE_VERSION_MAJOR=0',
                         '-DPACKAGE_VERSION_MINOR=3', '-DPACKAGE_VERSION_PATCHLEVEL=4',
                         '-Wl,--hash-style=sysv', '-o', 'dummy_drv.so',
-                        DRIVER+'/src/dummy_native.c', DRIVER+'/src/dummy_cursor.c'], cwd=work, check=True)
+                        DRIVER+'/src/dummy_native.c', DRIVER+'/src/dummy_cursor.c', *extra], cwd=work, check=True)
         module = work/'dummy_drv.so'
-        require(file_sha(module) == MODULE, 'module differs from the paired Xorg build')
+        require(file_sha(module) == (SHARED_MODULE if shared else MODULE), 'module differs from the paired Xorg build')
         module.rename(out/module.name)
 
 
@@ -98,4 +105,4 @@ if __name__ == '__main__':
         parser.add_argument('--'+option, type=Path, required=True)
     args = parser.parse_args()
     build(args.inputs, args.packages, args.headers, args.out)
-    print('Verified the paired Xorg display driver', MODULE)
+    print('Verified the paired Xorg display driver', SHARED_MODULE)

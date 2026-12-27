@@ -58,6 +58,12 @@ GL 锁单独保护纹理关联表。Rust 每帧为已绑定纹理安排一次采
 
 [回复解码器](egl/reply.rs)按目标容量检查已确认的字节数。名称在线上传输时带结束符，日志省略结束符，字数组只接受完整的字。错误回复为空时保留查询目标的原值。[像素代码](egl/pixels.rs)只复制每行的有效字节，最后一行不计尾部填充。上传 X 像素图时交换红蓝通道，半透明源保留预乘透明度。[C 测试](tests/gles_transfer.c)用[上一版的 C 实现](tests/gles_layout.h)对照记录位置和像素布局。
 
+## 合成器缓冲区
+
+只有 1× 合成器的 [GBM 工作进程](screen_gbm.h)获得通往 Xorg 的专用通道。原生换帧后锁定单平面线性 ARGB8888 缓冲区。[共用布局检查](scanout/dmabuf.rs)限制行跨度和分配长度。Xorg 将 EGL 请求中一次性使用的凭据与工作进程送来的描述符配对。[Rust 归属管理](gles/screen.rs)保留一块已接收的缓冲区和至多一块待确认的缓冲区。只有匹配的 Xorg 回执才能释放上一块。若 Xorg 拒收，工作进程先把同一块待确认缓冲区读入 MIT-SHM，再解除锁定。每帧仍只做一次原生换帧，发送一次客户端通知。
+
+[共享屏幕输入](scanout.zh-CN.md#共享屏幕输入)说明 Xorg 到 Turnip 的独立借用过程。工作进程完成换帧后仍须验证实际显示的像素。[工作进程测试](tests/screen_front.c)核对乱序回执和原缓冲区恢复。[DDX 测试](tests/screen.c)执行真实请求处理函数，覆盖描述符传递、初始化失败、裁剪更新、光栅写入、复用映射后的新像素、描述符释放和错误回执。[主机 Vulkan 检查](tests/run_gpu.py)包含模拟 Vulkan 导入的[读屏测试](tests/screen_reader.c)，用空的 GBM 缓冲区和有画面的根窗口验证参考像素来自根窗口。另检查过期帧被拒收，并区分提交前导入失败与提交后丢失释放栅栏两种情况。[GPU 测试](tests/gpu.c)在同一个渲染目标上切换紧密排列和带填充的输入，并向不应使用的上传区写入干扰数据。实际 DMA-BUF 导入和释放栅栏由真机验证。
+
 ## ARM32 GLES 通道
 
 [传输模块](egl/transport.rs)记录首条指令所属线程、上下文和读写表面标识。线程或绑定变化、批次剩余空间不足时，先提交旧批次。线程退出只提交本线程的待发数据。在收到字节数匹配的回执之前，共享包头由工作进程占用。回执缺失、字节数不符或回复超长都会终止连接。
@@ -84,7 +90,7 @@ GL 锁单独保护纹理关联表。Rust 每帧为已绑定纹理安排一次采
 
 ## 日常修改与检查
 
-在仓库根目录使用 Python 3.12 以上版本、Git、本机 C 编译器和 Rust。实测工具链为 Rust 1.100.1，含主机标准库、工作进程和显示桥所需的 `aarch64-unknown-linux-musl` 目标库，以及两个 EGL 适配库所需的 `armv7-unknown-linux-gnueabihf` 目标库。使用 rustup 时，可先运行 `rustup target add aarch64-unknown-linux-musl armv7-unknown-linux-gnueabihf`。[构建程序](toolchain.py)依次查找 `FAJITA_RUSTC`、`local/rust-1.100.1/bin/rustc` 和 PATH 中的 `rustc`。编译器和目标库保留在 Git 之外。构建期间无需下载文件或访问 Cargo 仓库。
+在仓库根目录使用 Python 3.12 以上版本、Git、本机 C 编译器和 Rust。实测工具链为 Rust 1.100.1，含主机标准库、工作进程和显示桥所需的 `aarch64-unknown-linux-musl` 目标库，以及两个 EGL 适配库和共享显示驱动所需的 `armv7-unknown-linux-gnueabihf` 目标库。使用 rustup 时，可先运行 `rustup target add aarch64-unknown-linux-musl armv7-unknown-linux-gnueabihf`。[构建程序](toolchain.py)依次查找 `FAJITA_RUSTC`、`local/rust-1.100.1/bin/rustc` 和 PATH 中的 `rustc`。编译器和目标库保留在 Git 之外。构建期间无需下载文件或访问 Cargo 仓库。
 
 ```sh
 P=ports/fajita

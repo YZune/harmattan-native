@@ -58,6 +58,12 @@ Both adapters use the same [transfer interface](gles_transfer.h). The [packet co
 
 The [reply decoder](egl/reply.rs) checks the acknowledged byte count against the destination capacity. A name includes a terminator on the wire, a log omits it and a word array contains only whole words. An empty error reply leaves query storage intact. The [pixel code](egl/pixels.rs) copies active bytes only, with no padding after the last row. X pixmap uploads exchange red and blue, preserving premultiplied alpha for translucent sources. The [C tests](tests/gles_transfer.c) compare record placement and pixel layout with the previous [C implementation](tests/gles_layout.h).
 
+## Compositor buffers
+
+Only the 1× compositor’s [GBM worker](screen_gbm.h) receives a private channel to Xorg. A native swap locks a single-plane linear ARGB8888 buffer. A [common layout check](scanout/dmabuf.rs) bounds its pitch and allocation. Xorg matches a one-use ticket from the EGL request with the descriptor from the worker. The [Rust owner](gles/screen.rs) keeps one displayed buffer and at most one pending offer. A matching Xorg receipt releases the retired buffer. On refusal the worker reads the same pending buffer into MIT-SHM before unlocking it. This preserves one native swap and one client notification.
+
+[Screen input](scanout.md#shared-screen-input) describes the separate Xorg-to-Turnip loan. A worker swap does not establish that its pixels reached the display. The [worker test](tests/screen_front.c) checks out-of-order receipts and recovery of the same buffer. The [DDX test](tests/screen.c) exercises the real request handler, descriptor transfer, initialization failure, clipped updates, raster writes, new pixels in a reused mapping, descriptor lifetimes and a wrong completion ticket. The [host Vulkan checks](tests/run_gpu.py) include a [reader test](tests/screen_reader.c) with simulated Vulkan imports. It keeps the GBM buffer empty and checks the independent reference against the populated root. It rejects a stale generation and distinguishes a failed import from a submitted job that lost its release fence. The [GPU test](tests/gpu.c) switches between packed and padded input on the same target while poisoning the unused upload. The phone checks actual DMA-BUF imports and release fences.
+
 ## ARM32 GLES channel
 
 The [transport](egl/transport.rs) stores the thread identity, context and both surface tokens with the first record of a batch. A different owner, binding or insufficient space submits the old batch first. Thread exit flushes only that thread's pending bytes. The shared header belongs to the worker until a matching byte count comes back. A missing or mismatched acknowledgement or an oversized reply ends the connection.
@@ -84,7 +90,7 @@ The [Rust tests](gles/protocol_tests.rs) cover truncation, count limits, driver 
 
 ## Edit and check
 
-Run from the repository root with Python 3.12+, Git, a host C compiler and Rust. The tested Rust toolchain is 1.100.1 with the host standard library, `aarch64-unknown-linux-musl` for the worker and display bridge, and `armv7-unknown-linux-gnueabihf` for both EGL adapters. With rustup, preinstall the targets using `rustup target add aarch64-unknown-linux-musl armv7-unknown-linux-gnueabihf`. [The build](toolchain.py) checks `FAJITA_RUSTC`, then `local/rust-1.100.1/bin/rustc`, then `rustc` on PATH. The compiler and target libraries stay outside Git. No Cargo registry or download is used during a build.
+Run from the repository root with Python 3.12+, Git, a host C compiler and Rust. The tested Rust toolchain is 1.100.1 with the host standard library, `aarch64-unknown-linux-musl` for the worker and display bridge, and `armv7-unknown-linux-gnueabihf` for both EGL adapters and the shared Xorg driver. With rustup, preinstall the targets using `rustup target add aarch64-unknown-linux-musl armv7-unknown-linux-gnueabihf`. [The build](toolchain.py) checks `FAJITA_RUSTC`, then `local/rust-1.100.1/bin/rustc`, then `rustc` on PATH. The compiler and target libraries stay outside Git. No Cargo registry or download is used during a build.
 
 ```sh
 P=ports/fajita

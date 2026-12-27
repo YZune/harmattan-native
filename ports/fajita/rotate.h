@@ -6,7 +6,7 @@
 #include <arm_neon.h>
 #endif
 
-static void rotate_screen(uint32_t *restrict dst, const uint32_t *restrict src) {
+static void rotate_pitch(uint32_t *restrict dst, const uint32_t *restrict src, int pitch) {
     enum { WIDE = 854, TALL = 480 };
     int y = 0;
 #ifdef __ARM_NEON
@@ -18,9 +18,9 @@ static void rotate_screen(uint32_t *restrict dst, const uint32_t *restrict src) 
     for (int strip = 0; strip < TALL; strip += STRIP) {
         for (y = 0; y + 4 <= WIDE; y += 4) {
             for (int x = strip; x < strip + STRIP; x += 4) {
-                const uint32_t *p = src + (TALL - 1 - x)*WIDE + y;
-                uint32x4x2_t ab = vtrnq_u32(vld1q_u32(p), vld1q_u32(p - WIDE));
-                uint32x4x2_t cd = vtrnq_u32(vld1q_u32(p - 2*WIDE), vld1q_u32(p - 3*WIDE));
+                const uint32_t *p = src + (TALL - 1 - x)*pitch + y;
+                uint32x4x2_t ab = vtrnq_u32(vld1q_u32(p), vld1q_u32(p - pitch));
+                uint32x4x2_t cd = vtrnq_u32(vld1q_u32(p - 2*pitch), vld1q_u32(p - 3*pitch));
                 uint32_t *q = dst + y*TALL + x;
                 vst1q_u32(q, vcombine_u32(vget_low_u32(ab.val[0]), vget_low_u32(cd.val[0])));
                 vst1q_u32(q + TALL, vcombine_u32(vget_low_u32(ab.val[1]), vget_low_u32(cd.val[1])));
@@ -32,5 +32,9 @@ static void rotate_screen(uint32_t *restrict dst, const uint32_t *restrict src) 
 #endif
     for (; y < WIDE; y++)
         for (int x = 0; x < TALL; x++)
-            dst[y*TALL + x] = src[(TALL - 1 - x)*WIDE + y];
+            dst[y*TALL + x] = src[(TALL - 1 - x)*pitch + y];
+}
+
+static void rotate_screen(uint32_t *restrict dst, const uint32_t *restrict src) {
+    rotate_pitch(dst, src, 854);
 }

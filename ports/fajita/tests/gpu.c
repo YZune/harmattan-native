@@ -160,6 +160,37 @@ int main(int argc, char **argv) {
         verify(1, full);
     }
     assert(!pthread_join(cards, NULL));
+#ifdef SHARED_SCREEN
+    /* Supply a padded landscape buffer without relying on a Linux DRM
+     * device. Switch sources with identical dispatch bounds and poison
+     * both the padding and the ordinary portrait input. */
+    struct surface landscape[3] = {0};
+    const unsigned pitch[] = {854, 864, 896};
+    for (unsigned i = 0; i < 3; ++i) {
+        assert(create_surface(landscape+i, pitch[i]*WIDTH*4, 0));
+        memset(landscape[i].data, 0xa5, pitch[i]*WIDTH*4);
+    }
+    for (unsigned j = 0; j < 16; ++j) {
+        unsigned i = j % 4;
+        struct rows band = j < 8 ? full : (struct rows){TOP-1, TOP+111};
+        if (i == 3) {
+            selected_input = (struct screen_input){0};
+            dispatch(0, band);
+        } else {
+            unsigned *pixels = landscape[i].data;
+            unsigned *expected = (unsigned *)reference[0];
+            for (int y = 0; y < HEIGHT; ++y)
+                for (int x = 0; x < WIDTH; ++x)
+                    pixels[(WIDTH-1-x)*pitch[i]+y] = expected[y*WIDTH+x] = source[y][x] ^ (j << 15);
+            selected_input = (struct screen_input){landscape[i].buffer, pitch[i]*4, i+1};
+            memset(slots[0].input.data, 0xcc, SURFACE_BYTES);
+            assert(gpu_submit(slots, NULL, band));
+            for (unsigned k = 0; k < SURFACE_BYTES / 4; ++k)
+                assert(((unsigned *)slots[0].input.data)[k] == 0xccccccccu);
+        }
+        verify(0, band);
+    }
+#endif
     printf("%s pitch=%d base=%d verified=%d partial=%u cards=%d\n",
            props.deviceName, stride, !!dispatch_base, gpu_frames, partial_frames, CARD_ROUNDS * CARD_LAYOUTS);
     assert(!gpu_elapsed && !gpu_off);

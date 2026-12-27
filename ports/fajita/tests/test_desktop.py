@@ -904,6 +904,35 @@ class Desktop(unittest.TestCase):
 
 
 class FrameTime(unittest.TestCase):
+    def test_screen_dma_requires_two_sources_and_completed_submissions(self):
+        row = ('GPU dma published=80 declined=1 imports=4 reads=112 composite=60 raster=29 '
+               'checked=3 errors=0 step=0 fences=89 copies=77 reason=3 backing=1 support=1 verified=3 reused=76\n')
+        hw = dict(shared_reads=12, x_reads=124, shared_surface=True, turnip_frames=94)
+
+        def check(text, enabled=True, replay=True):
+            return frame_time.screen_sources(text, hw, 4, enabled=enabled, replay=replay)
+
+        self.assertEqual(check(row)['fences'], 89)
+        self.assertEqual(check(row)['reused'], 76)
+        self.assertEqual(check(row.replace('reused=76', 'reused=0'), replay=False)['reused'], 0)
+        self.assertEqual(check('', False), {})
+        with self.assertRaisesRegex(ValueError, 'unexpected DMA'):
+            check(row, False)
+        for bad in ('', row*2, row[:-5], row+'GPU dma broken\n'):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                check(bad)
+        for old, new in (('reads=112', 'reads=113'), ('imports=4', 'imports=0'),
+                         ('fences=89', 'fences=88'), ('copies=77', 'copies=0'),
+                         ('checked=3', 'checked=5'), ('support=1', 'support=0'),
+                         ('checked=3', 'checked=0'), ('errors=0', 'errors=1'),
+                         ('checked=3', 'checked=1'), ('verified=3', 'verified=1'),
+                         ('verified=3', 'verified=2'), ('verified=3', 'verified=4'),
+                         ('reused=76', 'reused=0'), ('reused=76', 'reused=82'),
+                         ('backing=1', 'backing=0'), ('step=0', 'step=1'),
+                         ('composite=60 raster=29', 'composite=89 raster=0')):
+            with self.subTest(old=old, new=new), self.assertRaises(ValueError):
+                check(row.replace(old, new))
+
     def test_direct_scanout_matches_gpu_completions(self):
         kms = 'KMS flips=72 readbacks=4 restored=1\n'
         direct = 'GPU direct=70 targets=3\n'

@@ -1,6 +1,9 @@
 /* PR1.3 Xorg 1.9.5, xf86-video-dummy 0.3.4. Included by dummy_driver.c. */
 #include <globals.h>
 #include <randrstr.h>
+#ifdef SHARED_SCREEN
+#include "dummy_screen.h"
+#endif
 
 static void DUMMYBlockHandler(pointer data, OSTimePtr timeout, pointer readmask);
 
@@ -15,6 +18,9 @@ static void DUMMYBlockHandler(pointer data, OSTimePtr timeout, pointer readmask)
     (void)timeout;
     (void)readmask;
     dummy_cancel_randr(screen);
+#ifdef SHARED_SCREEN
+    dummy_screen_init(screen);
+#endif
     if (!noRRExtension)
         RRGetInfo(screen, TRUE);
 }

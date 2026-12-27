@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Optional exact-pixel check on an existing host Vulkan implementation."""
 import argparse
+from itertools import product
 import os
 from pathlib import Path
 import subprocess
@@ -27,8 +28,17 @@ def main():
         if sys.platform.startswith('linux'):
             options.append('-ldl')
         scanout = toolchain.rust_library(root, 'scanout', target=None)
-        for mode in ('nearest', 'bilinear'):
+        subprocess.run([os.environ.get('CC', 'cc'), '-std=gnu11', '-Wall', '-Wextra', '-Werror',
+                        '-O2', '-I', root, SRC/'tests/screen_reader.c', scanout, '-o', root/'reader',
+                        *options], check=True)
+        for args_reader in ((), ('stale',), ('lost-release',)):
+            subprocess.run([root/'reader', *args_reader], check=True, timeout=10, stdout=subprocess.PIPE)
+        print('Screen input, reference, stale source, failed import and lost release passed', flush=True)
+        for mode, shared in product(('nearest', 'bilinear'), (False, True)):
             defines = ['-DWITH_BILINEAR=1'] if mode == 'bilinear' else []
+            if shared:
+                defines.append('-DSHARED_SCREEN=1')
+            print(mode, 'DMA-BUF layout' if shared else 'packed layout', flush=True)
             for kernel in ('scale', 'card'):
                 subprocess.run([os.environ.get('GLSLANG_VALIDATOR', 'glslangValidator'), '-V',
                                 *(defines if kernel == 'scale' else []), '--vn', kernel+'_spv',

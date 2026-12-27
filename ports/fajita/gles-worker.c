@@ -136,8 +136,13 @@ static int open_swap(void) {
 }
 
 #include "frame_map.h"
+#include "screen_wire.h"
+#ifdef SHARED_SCREEN
+#include "screen_gbm.h"
+#endif
 
-static int copy_frame_native(struct gbm_surface *gbm, EGLSurface egl, EGLint *out_error) {
+static int swap_frame_native(struct gbm_surface *gbm, EGLSurface egl, EGLint *out_error,
+                             struct screen_offer *offer) {
     if (out_error)
         *out_error = EGL_SUCCESS;
     if (!eglSwapBuffers(dpy, egl)) {
@@ -152,8 +157,15 @@ static int copy_frame_native(struct gbm_surface *gbm, EGLSurface egl, EGLint *ou
     int ok = 0;
     if (gbm_bo_get_width(bo) == GL_WIDTH && gbm_bo_get_height(bo) == GL_HEIGHT &&
         gbm_bo_get_format(bo) == GBM_FORMAT_ARGB8888 && gbm_bo_get_plane_count(bo) == 1 &&
-        !gbm_bo_get_offset(bo, 0))
+        !gbm_bo_get_offset(bo, 0)) {
+#ifdef SHARED_SCREEN
+        if (offer && publish_front(gbm, bo, pitch, offer))
+            return 1;
+#else
+        (void)offer;
+#endif
         ok = read_frame(bo, pitch, swap_pixels);
+    }
     gbm_surface_release_buffer(gbm, bo);
     return ok;
 }
@@ -250,6 +262,9 @@ static uint32_t create_window(uint32_t slot) {
 
 static void destroy_window(uint32_t slot) {
     struct w_window *window = &windows[slot - 1];
+#ifdef SHARED_SCREEN
+    destroy_front(window->gbm);
+#endif
     eglDestroySurface(dpy, window->egl);
     gbm_surface_destroy(window->gbm);
     *window = (struct w_window){0};
@@ -594,7 +609,7 @@ static int start_gl(void) {
     glDisable(GL_SCISSOR_TEST);
     glScissor(0, 0, GL_WIDTH, GL_HEIGHT);
     glFinish();
-    if (!open_swap() || !copy_frame_native(target, surface, NULL))
+    if (!open_swap() || !swap_frame_native(target, surface, NULL, NULL))
         return 9;
     if (!gl_swap_pattern(swap_pixels))
         return 10;
@@ -1058,6 +1073,21 @@ static uint32_t dispatch(const struct gl_packet *p, const void *data, struct gle
             eglGetCurrentContext() != ctx->egl ||
             eglGetCurrentSurface(EGL_DRAW) != s->egl)
             return EGL_BAD_SURFACE;
+#ifdef SHARED_SCREEN
+        if (a[1] == SWAP_RECOVER) {
+#ifdef MOTION_CHECK
+            unsigned start = clock_us();
+#endif
+            int recovered = collect_front(s->gbm);
+#ifdef MOTION_CHECK
+            read_us += clock_us() - start;
+#endif
+            return recovered ? 1 : EGL_BAD_SURFACE;
+        }
+#else
+        if (a[1] != SWAP_COPY)
+            return EGL_BAD_SURFACE;
+#endif
 #ifdef MOTION_CHECK
         unsigned before = clock_us();
 #endif
@@ -1065,9 +1095,17 @@ static uint32_t dispatch(const struct gl_packet *p, const void *data, struct gle
 #ifdef MOTION_CHECK
         unsigned flushed = clock_us();
 #endif
+#ifdef SHARED_SCREEN
+        /* Charge the preceding receipt and unlock to the swap timer. */
+        if (!collect_front(NULL))
+            return EGL_BAD_SURFACE;
+#endif
         EGLint swap_err = EGL_SUCCESS;
-        if (!copy_frame_native(s->gbm, s->egl, &swap_err))
+        struct screen_offer offer = {0};
+        if (!swap_frame_native(s->gbm, s->egl, &swap_err, a[1] == SWAP_OFFER ? &offer : NULL))
             return swap_err != EGL_SUCCESS ? swap_err : EGL_BAD_SURFACE;
+        if (a[1] == SWAP_OFFER)
+            memcpy(channel->reply, &offer, sizeof offer);
 #if defined(MOTION_CHECK) || defined(SETTINGS_CHECK) || defined(UI_TRACE)
         unsigned now = clock_us();
         out->result = now;
@@ -1442,6 +1480,10 @@ static int run_worker(void) {
     if (!app)
         app = "0";
     app_worker = getenv("FAJITA_APP_PID") != NULL;
+#ifdef SHARED_SCREEN
+    if (!app_worker)
+        publish_fd = screen_endpoint(SCREEN_RENDER_FD);
+#endif
     if (!channel_open())
         return 2;
     fprintf(stderr, "APPGLES start worker=%d app=%s\n", (int)getpid(), app);

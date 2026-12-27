@@ -117,10 +117,10 @@ static XImage *root_image(void) {
 #ifdef WITH_MCOMPOSITOR
 #include "rotate.h"
 static XImage portrait;
+_Alignas(16) static uint32_t cpu_portrait[HEIGHT * WIDTH];
 static XImage *desktop_image(uint32_t *logical) {
-    static uint32_t fallback[HEIGHT * WIDTH];
     if (!logical)
-        logical = fallback;
+        logical = cpu_portrait;
     XImage *im = root_image();
     if (!im)
         return NULL;
