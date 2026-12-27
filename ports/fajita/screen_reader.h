@@ -3,6 +3,7 @@
  * its pixmap, do not start another X request or wait for a page flip. */
 #include <sys/random.h>
 #include "screen_x11.h"
+#include "screen_rotation.h"
 
 static struct {
     int fd, opcode;
@@ -28,6 +29,8 @@ static void open_screen(void) {
         if (p != MAP_FAILED) {
             screen_source.root = p;
             screen_source.opcode = screen_opcode(screen_reader());
+            if (screen_source.opcode)
+                open_rotation(&copy_pool, screen_source.root);
         }
     }
     close(raster);
@@ -105,7 +108,7 @@ static XImage *read_screen(uint32_t *audit) {
             /* Sample the actual X root for damage, recovery and independent
              * readback. Even on a GBM frame the reference must see what
              * XRender painted. Only the GPU consumes the imported input. */
-            rotate_pitch(audit, screen_source.root, SCREEN_RASTER_PITCH / 4);
+            rotate_root(&copy_pool, audit);
             selected_input = (struct screen_input){s->view.buffer, record.pitch, s->id};
         }
     }
@@ -137,6 +140,7 @@ static void report_screen(void) {
            screen_source.checks, screen_source.errors, import_step, screen_source.fences,
            screen_source.copies, screen_source.reason, screen_source.backing, share_source, screen_source.verified,
            screen_source.reused);
+    close_rotation(&copy_pool);
     if (screen_source.root)
         munmap((void *)screen_source.root, SCREEN_RASTER_PITCH * CANVAS_H);
     if (!gpu_off && !imports.active)

@@ -29,8 +29,11 @@ static void workload_threads(long now) {
             continue;
         struct thread_stat s = {0}, group = {0};
         if (thread_read(dir, pid, &s) && thread_stat_read(dir, &group) && s.born == group.born) {
-            printf("TASK %ld %d %d %ld %ld %ld %ld %ld\n",
-                   now, i, pid, s.born, group.cpu, s.run, s.queue, s.slices);
+            /* All leaders in this snapshot share the same instant. Store
+             * it once, then number the remaining rows up to STAGES. */
+            printf("TASK %c%ld %d %d %ld %ld %ld %ld %ld\n",
+                   count ? '+' : '@', count ? (long)count : now,
+                   i, pid, s.born, group.cpu, s.run, s.queue, s.slices);
             ++count;
         }
         close(dir);
@@ -40,7 +43,7 @@ static void workload_threads(long now) {
 }
 #endif
 
-static void workload_sample(const char *point) {
+static long workload_sample(const char *point) {
     if (!retire_frames(0))
         ++errors;
     long now = frame_us();
@@ -54,11 +57,11 @@ static void workload_sample(const char *point) {
                      workload, point, now, updates, totals.checks, gpu.client, gpu.ns, total, available);
     for (int i = 0; i < 8; ++i) {
         if (n < 0 || (size_t)n >= sizeof line)
-            return;
+            return now;
         int len = snprintf(line + n, sizeof line - n, " %ld %ld %ld",
                            cores[i].busy, cores[i].idle, cores[i].wait);
         if (len < 0)
-            return;
+            return now;
         n += len;
     }
     if ((size_t)n < sizeof line - 1)
@@ -66,13 +69,15 @@ static void workload_sample(const char *point) {
 #ifdef WITH_THREADS
     workload_threads(now);
 #endif
+    return now;
 }
 
 static void workload_begin(const char *label, int glide) {
     workload = label;
-    /* Keep reads out of the timed Home/lock gestures. */
-    workload_tick = glide ? 0 : frame_us() + 1000000;
-    workload_sample("begin");
+    /* Start at the recorded timestamp, after draining any previous flips.
+     * Keep intermediate reads out of timed gestures. */
+    long begin = workload_sample("begin");
+    workload_tick = glide ? 0 : begin + 1000000;
 }
 
 static void workload_end(void) {

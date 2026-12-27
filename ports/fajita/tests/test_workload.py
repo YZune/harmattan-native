@@ -3,6 +3,7 @@ import csv
 import json
 from pathlib import Path
 import re
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -37,6 +38,16 @@ class Workload(unittest.TestCase):
                 mode='ui-check', keyboard=True, organiser=True, system_ui=True, ams641rw=True,
                 chinese=True, performance=True, workload=True, desktop_check=True,
                 hardware=dict(seconds=150, desktop=True, bytes=20, retail_ui=True, mcompositor=True, wifi=False, sha256='1'*64))
+
+    def test_first_second_starts_at_the_emitted_counter_snapshot(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            exe = Path(tmp)/'workload'
+            subprocess.run(['cc', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror',
+                            SRC/'tests/workload.c', '-o', exe], check=True)
+            result = subprocess.run([exe], cwd=tmp, capture_output=True, text=True, check=True)
+        starts = [int(t) for t in re.findall(r'^WORKLOAD test begin (\d+) ', result.stdout, re.M)]
+        first = [int(t) for t in re.findall(r'^WORKLOAD test first (\d+) ', result.stdout, re.M)]
+        self.assertEqual([b-a for a, b in zip(starts, first, strict=True)], [1000000]*35)
 
     def test_only_monitored_app_replays(self):
         self.assertTrue(retail_ui.mode(self.meta))
@@ -90,6 +101,7 @@ class Workload(unittest.TestCase):
     def test_reject_corruption_and_screenshot_work(self):
         data = fixture(workload.DESKTOP)
         for broken in ('', data+data, data.replace('unlocked end', 'early end'),
+                       data.replace('book_intro first 14500000', 'book_intro first 14493038'),
                        data.replace('label=next', 'label=picture'),
                        data.replace('12000000 ', '9000000 ', 1),
                        data.replace('book_intro first', 'book_intro begin'),

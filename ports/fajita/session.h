@@ -1120,7 +1120,8 @@ static void check_view(void) {
     poll_feedback();
 #endif
     child_status(&sensor_pid, "sensord");
-    int sensor_ok = child_status(&sensor_observer, "sensor-check");
+    pid_t observing = sensor_observer;
+    child_status(&sensor_observer, "sensor-check");
     if (sensor_output) {
         /* Report complete numeric records during the observation window.
          * A partial USB capture still lacks the final exit and totals. */
@@ -1165,7 +1166,9 @@ static void check_view(void) {
             sensor_output = NULL;
         }
     }
-    if (sensor_ok) {
+    /* Collect the service mappings once on exit, including a rejected
+     * light reading. The observer's actual status remains in the report. */
+    if (observing > 0 && sensor_observer < 0) {
         process_report(sensor_pid, "SensorALS", "/usr/lib/sensord/libalssensor.so");
         process_report(sensor_pid, "SensorLightDevice", "/usr/lib/sensord/libalsadaptor.so");
         process_report(sensor_pid, "SensorPS", "/usr/lib/sensord/libproximitysensor.so");

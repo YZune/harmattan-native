@@ -62,7 +62,7 @@ static void check_preview(Window layer) {
 
 /* An idle WM scan must still see a map, a resize or a new class,
  * without a separate round trip for every hidden client window. */
-static void check_keyboard_scan(Window im, Window app) {
+static void check_window_scan(Window im, Window app) {
     enum { HIDDEN = 96 };
     Window idle[HIDDEN];
     for (unsigned i = 0; i < HIDDEN; ++i)
@@ -71,12 +71,19 @@ static void check_keyboard_scan(Window im, Window app) {
     XClassHint hint = {"contacts", "contacts"};
     XSetClassHint(client, editor, &hint);
     XSync(client, False);
+    /* Queue all 96 creation notices before the warm-up scan. Notifications
+     * arriving during QueryTree intentionally wake the following scan. */
+    XSync(d, False);
     inspect();
     assert(front == CALC && keyboard == im && !win[CONTACTS_APP]);
+    /* NextRequest is Xlib's cached sequence number. Synchronize both
+     * boundaries so it includes precisely this scan's XCB reads. */
+    XSync(d, False);
     unsigned long before = NextRequest(d);
     inspect();
+    XSync(d, False);
     unsigned long requests = NextRequest(d) - before;
-    printf("WM quiet scan requests=%lu\n", requests);
+    fprintf(stderr, "WM quiet scan keyboard=%d hidden=%d requests=%lu\n", !!im, HIDDEN, requests);
     assert(requests < HIDDEN && !win[CONTACTS_APP]);
 
     XMapWindow(client, editor);
@@ -84,6 +91,7 @@ static void check_keyboard_scan(Window im, Window app) {
     XSync(d, False);
     before = NextRequest(d);
     inspect();
+    XSync(d, False);
     assert(NextRequest(d) - before < HIDDEN);
     assert(front == CONTACTS_APP && win[CONTACTS_APP] == editor);
     XResizeWindow(client, editor, 32, 32);
@@ -119,7 +127,84 @@ static void check_keyboard_scan(Window im, Window app) {
     inspect();
     assert(front == CALC && win[CALC] == app && keyboard == im && !errors);
     check_focus(app);
-    puts("PASS keyboard window scan, map, resize, class change, reparent and unmap");
+    puts("PASS window scan, map, resize, class change, reparent and unmap");
+}
+
+/* Span multiple batches of mapped clients, including an unknown client
+ * with no WM_CLASS and a legacy hint longer than the inline XCB read. */
+static void check_window_batches(Window app) {
+    enum { WINDOWS = 69 };
+    Window children[WINDOWS];
+    for (unsigned i = 0; i < WINDOWS; ++i) {
+        children[i] = XCreateSimpleWindow(client, root, 0, 0, CANVAS_W, CANVAS_H, 0, 0, 0);
+        XMapWindow(client, children[i]);
+    }
+    Window first = children[0], last = children[WINDOWS - 1];
+    XClassHint one = {"notes", "notes"};
+    XSetClassHint(client, first, &one);
+    unsigned long owner = 9876;
+    XChangeProperty(client, last, pid_atom, XA_CARDINAL, 32, PropModeReplace,
+                    (const unsigned char *)&owner, 1);
+    XSync(client, False);
+    inspect();
+    assert(front == NOTES && win[NOTES] == first && active_app.window == last && active_app.pid == owner);
+    char name[1200];
+    memset(name, 'x', sizeof name - 1);
+    name[sizeof name - 1] = 0;
+    XClassHint two = {name, "contacts"};
+    XSetClassHint(client, last, &two);
+    XSync(client, False);
+    inspect();
+    assert(front == CONTACTS_APP && win[CONTACTS_APP] == last);
+    XSetWindowAttributes attrs = {.override_redirect = True};
+    XChangeWindowAttributes(client, last, CWOverrideRedirect, &attrs);
+    XRaiseWindow(client, first);
+    XSync(client, False);
+    inspect();
+    assert(front == NOTES && !active_app.window && !active_app.pid);
+    /* A child disappearing between QueryTree and the first checked read
+     * must not consume later replies or escape to the Xlib error handler. */
+    XDestroyWindow(client, first);
+    XSync(client, False);
+    void *wire = XGetXCBConnection(d);
+    struct child_query vanished = query_child(wire, first), live = query_child(wire, last);
+    XWindowAttributes a;
+    xGetPropertyReply *hint;
+    assert(!child_attributes(wire, vanished, first, &a, &hint) && !hint);
+    assert(child_attributes(wire, live, last, &a, &hint) && hint && hint->bytesAfter);
+    assert(a.override_redirect && a.map_state == IsViewable);
+    free(hint);
+    for (unsigned i = 1; i < WINDOWS; ++i)
+        XDestroyWindow(client, children[i]);
+    XSync(client, False);
+    inspect();
+    assert(!errors && front == CALC && win[CALC] == app);
+    check_focus(app);
+    puts("PASS multi-batch stacking, unknown PID owner, class fallback and disappearing child");
+}
+
+static void check_window_withdrawal(Window app) {
+    Window w = XCreateSimpleWindow(client, root, 0, 0, CANVAS_W, CANVAS_H, 0, 0, 0);
+    unsigned long pid = 27871;
+    XChangeProperty(client, w, pid_atom, XA_CARDINAL, 32, PropModeReplace,
+                    (const unsigned char *)&pid, 1);
+    for (int i = 0; i < 96; ++i) {
+        XMapRaised(client, w);
+        XSync(client, False);
+        inspect();
+        assert(active_app.window == w && active_app.pid == pid);
+        withdraw_on_reply = w;
+        inspect();
+        assert(!withdraw_on_reply && !active_app.window && !active_app.pid);
+        inspect();
+        assert(!active_app.window && !active_app.pid && !errors);
+    }
+    XDestroyWindow(client, w);
+    XSync(client, False);
+    inspect();
+    assert(!errors && front == CALC && win[CALC] == app);
+    check_focus(app);
+    puts("PASS unknown client withdrawn while reading the window batch");
 }
 
 static void check_ime_damage(Window im, XEvent notice) {
@@ -206,13 +291,18 @@ static void check_observer(void) {
     inspect();
     assert(front == CALC);
     check_focus(app);
+#ifdef FAJITA_LINUX_739
+    check_window_scan(None, app);
+    check_window_batches(app);
+    check_window_withdrawal(app);
+#endif
     /* The observer must never turn a changing input region into a
      * visible clip. Give the keyboard a distinct, asymmetric outline. */
     Window im = make_window("meego-im-uiserver", CANVAS_W, CANVAS_H, 0x555555);
     assert(im == keyboard);
 #ifdef FAJITA_LINUX_739
     check_ime_damage(im, notice);
-    check_keyboard_scan(im, app);
+    check_window_scan(im, app);
 #endif
     XRectangle visible = {535, 1, 315, 475};
     XShapeCombineRectangles(client, im, ShapeBounding, 0, 0, &visible, 1, ShapeSet, Unsorted);
@@ -414,6 +504,26 @@ static void check_observer(void) {
     XSync(client, False);
     inspect();
     assert(active_app.window == late && active_app.pid == 5678 && !errors);
+    /* A new client needs neither a known WM_CLASS nor a permanent size.
+     * Change its owner while hidden and remap it below the size cutoff. */
+    XUnmapWindow(client, late);
+    XSync(client, False);
+    inspect();
+    inspect();
+    assert(!active_app.window && !active_app.pid && !errors);
+    second_pid = 9012;
+    XChangeProperty(client, late, pid_atom, XA_CARDINAL, 32, PropModeReplace,
+                    (unsigned char *)&second_pid, 1);
+    XResizeWindow(client, late, 32, 32);
+    XMapWindow(client, late);
+    XSync(client, False);
+    inspect();
+    inspect();
+    assert(!active_app.window && !active_app.pid && !errors);
+    XResizeWindow(client, late, CANVAS_W, CANVAS_H);
+    XSync(client, False);
+    inspect();
+    assert(active_app.window == late && active_app.pid == second_pid && !errors);
     Window ime_overlay = make_window("meego-im-uiserver", CANVAS_W, CANVAS_H, 0);
     XChangeProperty(client, ime_overlay, pid_atom, XA_CARDINAL, 32, PropModeReplace,
                     (unsigned char *)&first_pid, 1);

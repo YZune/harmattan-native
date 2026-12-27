@@ -38,7 +38,8 @@ def main():
         ap.error('Xvfb required')
     cc = os.environ.get('CC', 'cc')
     pkgconfig = subprocess.check_output(['pkg-config', '--cflags', '--libs',
-                                         'xtst', 'xcomposite', 'xdamage', 'xfixes', 'xext', 'x11'], text=True)
+                                         'xtst', 'xcomposite', 'xdamage', 'xfixes', 'xext', 'x11',
+                                         *(['x11-xcb', 'xcb'] if args.linux_739 else [])], text=True)
     src = Path(__file__).resolve().with_name('windows.c')
     os.umask(0o077)
     env = os.environ.copy()

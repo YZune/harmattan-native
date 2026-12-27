@@ -512,11 +512,18 @@ static void pace_ime(int may_wait) {
 }
 #endif
 
-static int render_frame(const char *refresh, int snapshot) {
+/* A negative result defers this same dirty read until the input loop
+ * runs. No X image, GPU slot or acknowledgement belongs to it yet. */
+static int render_frame(const char *refresh, int snapshot, int input) {
+    (void)input;
 #ifdef WITH_HARDWARE
 #ifdef TRACE_SCANOUT
     if (motion.name)
         trace_acquire = frame_us();
+#endif
+#if defined(FAJITA_LINUX_739) && defined(DIRECT_SCANOUT)
+    if (input >= 0 && !refresh && !snapshot && input_before_slot(input))
+        return -1;
 #endif
     if (!prepare_source_read(refresh || snapshot))
         return 0;
@@ -798,8 +805,6 @@ static int render_frame(const char *refresh, int snapshot) {
     return valid;
 }
 
-static int present_frame(const char *refresh) { return render_frame(refresh, 0); }
-
 /* Retain type B slots until the controller completes a report. */
 static int physical(int input) {
     struct input_event ev[128];
@@ -1042,7 +1047,7 @@ int main(int argc, char **argv) {
         return 12;
     close(marker);
     long start = msec(), next = 0, inspect_at = 0;
-    int status = 0;
+    int status = 0, pending_read = 0;
 #ifdef WITH_HARDWARE
     printf("GPU damage=%d\n", start_damage());
     printf("GPU shm=%d\n", attach_surface(1000));
@@ -1181,7 +1186,7 @@ int main(int argc, char **argv) {
 #ifdef DRIVER_DESK
             long read_us = frame_us();
 #endif
-            if (!need_frame(msec(), 1) || !present_frame("live") ||
+            if (!need_frame(msec(), 1) || !render_frame("live", 0, -1) ||
                 updates != before+1 || !driver_content()) {
                 printf("Frame readback failed\n");
                 status = 6;
@@ -1339,13 +1344,19 @@ int main(int argc, char **argv) {
          * before the next tick. Give a late Qt paint another 4 ms to arrive
          * instead of capturing a duplicate at the old half-frame cutoff. */
         long redraw_until = now + (output.running ? ASYNC_REDRAW_MS : 8);
-        if (forwarded)
+        if (forwarded && !pending_read)
             poll_redraw(input, redraw_until - msec(), 1);
-        int draw = need_frame(now, (!ready && !startup_damage) || refresh || (activity && !forwarded));
+        /* A deferred read already consumed its XDamage notice. */
+        int draw = pending_read || need_frame(now, (!ready && !startup_damage) || refresh ||
+                                             (activity && !forwarded));
 #else
         int draw = 1;
 #endif
-        if (draw && !present_frame(refresh)) {
+        int result = draw ? render_frame(refresh, 0, input) : 1;
+        pending_read = result < 0;
+        if (pending_read)
+            continue;
+        if (!result) {
             printf("Frame readback failed\n");
             status = 6;
             break;
@@ -1366,10 +1377,16 @@ int main(int argc, char **argv) {
          * If we sampled the old frame, let XDamage wake us within this same
          * interval. Never hold a new physical contact or wait on a lock drag. */
         if (forwarded && before == requested && poll_redraw(input, redraw_until - msec(), 1) &&
-            need_frame(msec(), 0) && !present_frame(NULL)) {
-            printf("Frame readback failed\n");
-            status = 6;
-            break;
+            need_frame(msec(), 0)) {
+            result = render_frame(NULL, 0, input);
+            pending_read = result < 0;
+            if (pending_read)
+                continue;
+            if (!result) {
+                printf("Frame readback failed\n");
+                status = 6;
+                break;
+            }
         }
 #endif
 #ifdef PANEL_STATE

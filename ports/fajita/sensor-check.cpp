@@ -86,6 +86,8 @@ int main(int argc, char **argv) {
             break;
         usleep(40000);
     } while (timer.elapsed() < (watch ? watch : 5000));
+    // Preserve independent motion evidence even if ALS never changes.
+    motion.report();
     if (!last.status) {
         printf("SENSOR mismatch device=%u,%d qt=%d,%d context=%d,%d\n",
                sample.lux, !!sample.proximity,
@@ -95,7 +97,6 @@ int main(int argc, char **argv) {
                bright.value().isValid() ? int(bright.value().toBool()) : -1);
         return 7;
     }
-    motion.report();
     if (!motion.ready())
         return 10;
     if (watch)

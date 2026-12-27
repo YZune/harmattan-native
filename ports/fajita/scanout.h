@@ -77,6 +77,13 @@ static inline unsigned occupied_slots(void) {
     return depth;
 }
 
+#if defined(FAJITA_LINUX_739) && defined(DIRECT_SCANOUT)
+#ifdef DESKTOP_CHECK
+static long keyboard_wait_us(long now);
+#endif
+#include "input_wait.h"
+#endif
+
 static bool matches_reference(uint32_t index) {
     return same_pixels(frame, slots[index].output.data, stride * H);
 }
@@ -132,6 +139,9 @@ static void *write_frames(void *unused) {
         pthread_mutex_lock(&output.mutex);
         if (!scanout_complete(&output.queue, index, job->gpu, job->written))
             scanout_stop(&output.queue);
+#if defined(FAJITA_LINUX_739) && defined(DIRECT_SCANOUT)
+        input_wait_notify(&contact_wait, notify_slot);
+#endif
         pthread_cond_signal(&output.changed);
     }
     pthread_mutex_unlock(&output.mutex);
@@ -146,6 +156,11 @@ static void stop_writer(void) {
     pthread_cond_signal(&output.changed);
     pthread_mutex_unlock(&output.mutex);
     pthread_join(output.writer, NULL);
+#if defined(FAJITA_LINUX_739) && defined(DIRECT_SCANOUT)
+    struct wait_totals waits = input_wait_close(&contact_wait, close);
+    printf("WM input_wait polls=%u notifications=%u interrupted=%u failed=%u\n",
+           waits.polls, waits.notifications, waits.interrupted, waits.failed);
+#endif
     output.running = 0;
 }
 

@@ -4,6 +4,7 @@
 
 const HZ: i64 = 60;
 const TICK: i64 = 1000; // one refresh in sixtieths of a millisecond
+pub(super) const REFRESH_MS: i32 = ((TICK + HZ - 1) / HZ) as i32;
 
 fn tick(phase: &mut i64, now: i64) {
     if *phase == 0 || now * HZ > *phase + 4 * HZ {
@@ -14,7 +15,7 @@ fn tick(phase: &mut i64, now: i64) {
 
 // The last retired page is the reference for all occupied slots, even
 // when a writer has finished a job that the producer has yet to retire.
-// Leave 14 ms for X damage, scaling and KMS. Correct the polling phase
+// Leave 9 ms for X damage, scaling and KMS. Correct the polling phase
 // gradually, without holding input or changing the producer's 60 Hz tick.
 pub fn direct_deadline(
     phase: &mut i64,
@@ -29,7 +30,7 @@ pub fn direct_deadline(
     let elapsed = sampled_us - last_us;
     let slots = i64::from(depth);
     if (1..=2).contains(&depth) && last_us > 0 && elapsed >= 0 && elapsed * HZ < slots * 1_000_000 {
-        let target = last_us * HZ / 1000 + (slots + 1) * TICK - 14 * HZ;
+        let target = last_us * HZ / 1000 + (slots + 1) * TICK - 9 * HZ;
         let advance = (*phase - (now + 15) * HZ).clamp(0, 2 * HZ);
         *phase += (target - *phase).clamp(-advance, 2 * HZ);
     }
@@ -168,7 +169,7 @@ mod tests {
                     assert_eq!(phase, tick);
                 } else {
                     let lead = (i64::from(depth) + 1) * TICK - (gap * HZ + 999) / 1000;
-                    let desired = (5000 - 14) * HZ + lead;
+                    let desired = (5000 - 9) * HZ + lead;
                     assert_eq!(phase, desired.clamp(5015 * HZ, tick + 2 * HZ));
                 }
                 assert!((5015..=5019).contains(&due));

@@ -186,20 +186,22 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
     native = [('init.c', 'init')]
     if '-DWITH_RETAIL_UI=1' in flags:
         import launcher
-        # Qt Location is already linked when the Camera booster loads its
-        # GStreamer adapter. Bind only the Rust device query at dispatch.
+        # The booster loads Qt before dispatch. Select the default device
+        # query once from the whole image, independently of its clients.
         position = []
-        if '-DWITH_CAMERA=1' in flags:
-            obj = scratch/'camera-position.o'
+        if launcher.no_position_device(tree):
+            obj = scratch/'position.o'
             subprocess.run([rustc(), '--edition=2024', '--target', EGL_TARGET, '--crate-type=lib',
                             '--emit=obj', '-Dwarnings', '-Cpanic=abort', '-Copt-level=s', '-Crelocation-model=pic',
                             '--remap-path-prefix='+str(SRC)+'=ports/fajita',
-                            SRC/'camera/position.rs', '-o', obj], check=True)
+                            SRC/'position.rs', '-o', obj], check=True)
             position.append(obj)
         compile_one(launcher.ADAPTER, *arm32[:4], '--sysroot='+str(touch_sysroot.resolve()),
                     '-fPIC', '-shared', '-Wl,--hash-style=sysv,--allow-shlib-undefined,-z,defs',
                     '-Wl,-soname,libfajita-session.so', *flags, SRC/'launcher-compat.c', *position,
                     *libraries('lib/libcreds.so.2', 'lib/libdl.so.2', 'lib/libgcc_s.so.1', 'lib/libc.so.6'))
+        require((launcher.POSITION_FACTORY in tree.resolve(launcher.ADAPTER)) == bool(position),
+                'unexpected Qt default positioning adapter')
         import xsession
         compile_one(xsession.ADAPTER, *arm32[:4], '--sysroot='+str(touch_sysroot.resolve()),
                     '-fPIC', '-shared', '-Wl,--hash-style=sysv,--allow-shlib-undefined,-z,defs',
@@ -480,6 +482,8 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
                 '-Wl,-no-pie,--allow-shlib-undefined',
                 '-Wl,--dynamic-linker=/lib/ld-musl-aarch64.so.1', start, init, SRC/'bridge.c', bridge,
                 *libraries(*damage, 'xl/lib/libX11.so.6', 'xl/lib/libXtst.so.6',
+                           *(['xl/lib/libX11-xcb.so.1', 'xl/lib/libxcb.so.1']
+                             if '-DWITH_HARDWARE=1' in flags and '-DFAJITA_LINUX_739=1' in flags else []),
                            'xl/lib/libXcomposite.so.1', 'xl/lib/libXext.so.6', 'xl/lib/libz.so.1',
                            *companion_libs, 'lib/ld-musl-aarch64.so.1'), builtins, fini)
 

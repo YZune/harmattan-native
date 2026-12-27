@@ -64,7 +64,7 @@ class DoctorTests(unittest.TestCase):
             for scope, expected in (
                     ('kernel', ('GNUMAKE', 'LLVM_BIN')),
                     ('desktop', ('HARMATTAN_DEBUGFS', 'LZO_LIBRARY', 'GLSLANG_VALIDATOR', 'meson')),
-                    ('x11', ('Xvfb', 'pkg-config', 'xtst', 'xcb'))):
+                    ('x11', ('Xvfb', 'pkg-config', 'xtst', 'xcb', 'x11-xcb'))):
                 with self.subTest(scope=scope):
                     run = subprocess.run([sys.executable, '-B', SCRIPTS / 'doctor.py', scope],
                                          env=env, capture_output=True, text=True)

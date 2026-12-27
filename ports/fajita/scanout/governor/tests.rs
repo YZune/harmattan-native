@@ -33,7 +33,7 @@ struct FakeHw {
 }
 
 impl Hardware for FakeHw {
-    fn set_uclamp(&mut self, level: i32) -> Option<bool> {
+    fn set_uclamp(&mut self, _applied: i32, level: i32) -> Option<bool> {
         self.uclamp_calls += 1;
         if level != BOOST_IDLE && self.fail_uclamp_nonidle {
             return Some(false);
@@ -78,10 +78,14 @@ impl Hardware for FakeHw {
 #[test]
 fn boost_parsers_match_c_semantics() {
     let a630 = b"257000000 342000000 414000000 520000000 596000000 675000000 710000000\n";
-    assert_eq!(pick_gpu_freq(a630, 710_000_000), 520_000_000);
+    assert_eq!(pick_gpu_freq(a630, 710_000_000), 710_000_000);
+    assert_eq!(pick_gpu_freq(a630, 651_000_000), 596_000_000);
+    assert_eq!(pick_gpu_freq(b"600 400 900 500", 580), 500);
+    assert_eq!(pick_gpu_freq(b"600 700", 500), 0);
+    assert_eq!(pick_gpu_freq(b"600MHz", 710), 0);
     assert_eq!(pick_gpu_freq(b"", 710_000_000), 0);
     assert_eq!(pick_gpu_freq(a630, 0), 0);
-    assert_eq!(pick_gpu_freq(b"600 bad 500\n", 710), 600);
+    assert_eq!(pick_gpu_freq(b"600 bad 500\n", 710), 0);
     assert_eq!(pick_gpu_freq(b"99999999999999999999999999 500", 710), 0);
 
     assert_eq!(parse_cgroup_kind(b"0::/ui\n"), 1);
@@ -109,6 +113,96 @@ fn boost_parsers_match_c_semantics() {
 }
 
 #[test]
+fn sustained_flips_need_no_touch_and_expire_from_the_last_real_page() {
+    let mut state = BoostState::default();
+    let mut hw = FakeHw::default();
+    let mut input = BoostInputs {
+        has_frame: 1,
+        ..BoostInputs::default()
+    };
+
+    // Sparse updates and multiple observations of a single flip stay idle.
+    for stamp in [0, 1000, 2000, 3000, 3017] {
+        input.last_frame_ms = stamp;
+        for now in stamp..stamp + 5 {
+            assert_eq!(state.step(now, &input, Some(&mut hw)), 0);
+            assert_eq!(state.level, BOOST_IDLE);
+        }
+    }
+    input.last_frame_ms = 3034;
+    assert_eq!(state.step(3036, &input, Some(&mut hw)), 3134);
+    assert_eq!(state.level, BOOST_INTERACT);
+    for now in (3051..10_000).step_by(17) {
+        input.last_frame_ms = now;
+        assert_eq!(state.step(now, &input, Some(&mut hw)), now + 100);
+    }
+    assert_eq!((hw.uclamp_calls, hw.qos_calls, hw.gpu_calls), (1, 1, 1));
+    assert_eq!(hw.usage_reads, 0);
+    let end = input.last_frame_ms + 100;
+    assert_eq!(state.step(end, &input, Some(&mut hw)), 0);
+    assert_eq!(state.level, BOOST_IDLE);
+    assert_eq!((hw.uclamp_calls, hw.qos_calls, hw.gpu_calls), (2, 2, 2));
+    // No old stamp, time reversal or two isolated frames can re-arm it.
+    for stamp in [end + 3000, end + 10, end + 9, end + 42, end + 99, end + 140] {
+        input.last_frame_ms = stamp;
+        state.step(stamp.min(end + 140), &input, Some(&mut hw));
+        assert_eq!(state.level, BOOST_IDLE);
+    }
+}
+
+#[test]
+fn frame_pacing_outlives_launch_without_keeping_unfocused_apps_boosted() {
+    let mut state = BoostState::default();
+    let mut hw = FakeHw::default();
+    let mut input = BoostInputs {
+        has_release: 1,
+        has_frame: 1,
+        ..BoostInputs::default()
+    };
+    // At 20 Hz a stream can cross both the release and recency boundaries.
+    // Changing only the CPU groups must not bounce GPU or latency requests.
+    for now in (0..=5500).step_by(50) {
+        input.last_frame_ms = now;
+        let deadline = state.step(now, &input, Some(&mut hw));
+        if now < 500 {
+            assert_eq!(state.level, BOOST_LAUNCH);
+        } else {
+            assert_eq!(state.level, BOOST_INTERACT);
+            assert_eq!(deadline, now + 100);
+        }
+    }
+    assert_eq!((hw.uclamp_calls, hw.qos_calls, hw.gpu_calls), (2, 1, 1));
+    assert_eq!(state.step(5600, &input, Some(&mut hw)), 0);
+    assert_eq!(state.level, BOOST_IDLE);
+    for now in [5601, 5652, 5703] {
+        input.last_frame_ms = now;
+        assert_eq!(state.step(now, &input, Some(&mut hw)), 0);
+    }
+    assert_eq!((hw.uclamp_calls, hw.qos_calls, hw.gpu_calls), (3, 2, 2));
+}
+
+#[test]
+fn quiet_release_stops_boosting_background_work_after_half_a_second() {
+    let mut state = BoostState::default();
+    let mut hw = FakeHw::default();
+    let mut input = BoostInputs {
+        has_release: 1,
+        last_release_ms: 5000,
+        ..BoostInputs::default()
+    };
+    state.step(5000, &input, Some(&mut hw));
+    assert_eq!(state.level, BOOST_LAUNCH);
+    state.step(5499, &input, Some(&mut hw));
+    assert_eq!(state.level, BOOST_LAUNCH);
+    assert_eq!(state.step(5500, &input, Some(&mut hw)), 0);
+    assert_eq!(state.level, BOOST_IDLE);
+    input.has_frame = 1;
+    input.last_frame_ms = 5600;
+    assert_eq!(state.step(5600, &input, Some(&mut hw)), 5700);
+    assert_eq!(state.level, BOOST_INTERACT);
+}
+
+#[test]
 fn boost_transitions_busy_normalization_and_deadlines() {
     let mut hw = FakeHw::default();
     let mut s = BoostState::default();
@@ -130,34 +224,34 @@ fn boost_transitions_busy_normalization_and_deadlines() {
     assert_eq!(s.step(300, &input, Some(&mut hw)), 0);
     assert_eq!((hw.uclamp_calls, hw.qos_calls, hw.gpu_calls), (1, 1, 1));
 
-    // Release -> LAUNCH for 2000 ms, baseline sample scheduled at release+1900.
+    // Release -> LAUNCH for 500 ms, baseline sample scheduled at release+400.
     input.touching = 0;
     input.has_release = 1;
     input.last_release_ms = 500;
     hw.usage_us = 100_000;
-    assert_eq!(s.step(500, &input, Some(&mut hw)), 2400);
+    assert_eq!(s.step(500, &input, Some(&mut hw)), 900);
     assert_eq!((s.level, s.uclamp_applied), (BOOST_LAUNCH, BOOST_LAUNCH));
     assert_eq!(hw.last_uclamp, BOOST_LAUNCH);
     assert_eq!((hw.uclamp_calls, hw.qos_calls, hw.gpu_calls), (2, 1, 1));
 
     hw.usage_us = 100_000;
-    assert_eq!(s.step(2400, &input, Some(&mut hw)), 2500);
+    assert_eq!(s.step(900, &input, Some(&mut hw)), 1000);
     assert_eq!(s.level, BOOST_LAUNCH);
 
     // 30 ms over 100 ms (30%) keeps LAUNCH alive.
     hw.usage_us = 130_000;
-    assert_eq!(s.step(2500, &input, Some(&mut hw)), 2600);
+    assert_eq!(s.step(1000, &input, Some(&mut hw)), 1100);
     assert_eq!(s.level, BOOST_LAUNCH);
 
     // Elapsed-time normalization: 25 ms over 500 ms (5%) drops to IDLE.
     hw.usage_us = 155_000;
-    assert_eq!(s.step(3000, &input, Some(&mut hw)), 0);
+    assert_eq!(s.step(1500, &input, Some(&mut hw)), 0);
     assert_eq!((s.apps_busy, s.level, s.uclamp_applied), (0, BOOST_IDLE, BOOST_IDLE));
     assert_eq!((s.qos_applied, s.gpu_applied), (0, 0));
 
     // Elapsed-time normalization: 100 ms over 500 ms (20%) stays busy.
     hw.usage_us = 255_000;
-    assert_eq!(s.step(3500, &input, Some(&mut hw)), 3600);
+    assert_eq!(s.step(2000, &input, Some(&mut hw)), 2100);
     assert_eq!((s.apps_busy, s.level), (1, BOOST_LAUNCH));
 
     // Cap expires at 4500 ms -> IDLE and restores every knob.

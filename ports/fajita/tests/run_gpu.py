@@ -29,7 +29,7 @@ def main():
             options.append('-ldl')
         scanout = toolchain.rust_library(root, 'scanout', target=None)
         subprocess.run([os.environ.get('CC', 'cc'), '-std=gnu11', '-Wall', '-Wextra', '-Werror',
-                        '-O2', '-I', root, SRC/'tests/screen_reader.c', scanout, '-o', root/'reader',
+                        '-O2', '-pthread', '-I', root, SRC/'tests/screen_reader.c', scanout, '-o', root/'reader',
                         *options], check=True)
         for args_reader in ((), ('stale',), ('lost-release',)):
             subprocess.run([root/'reader', *args_reader], check=True, timeout=10, stdout=subprocess.PIPE)

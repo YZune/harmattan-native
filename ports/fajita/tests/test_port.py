@@ -358,14 +358,22 @@ class SourceOnly(unittest.TestCase):
             for unit in units:
                 exe = Path(tmp)/unit
                 subprocess.run(['cc','-std=c11','-O2','-Wall','-Wextra','-Werror',
+                                *(['-pthread'] if unit == 'rotation' else []),
                                 SRC/'tests'/(unit+'.c'), *libs, '-o',exe], check=True)
                 subprocess.run([exe], check=True, cwd=tmp)
 
     def test_scanout_pages(self):
-        self.run_c_units(('presentation', 'page_flip', 'bilinear'), bridge=True)
+        self.run_c_units(('presentation', 'page_flip', 'bilinear', 'rotation'), bridge=True)
 
     def test_scanout_model(self):
         self.run_bridge_model('--skip', 'input::')
+
+    def test_default_position_source(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            exe = Path(tmp)/'position'
+            subprocess.run([toolchain.rustc(), '--edition=2024', '--test', '-Dwarnings',
+                            SRC/'position.rs', '-o', exe], check=True)
+            subprocess.run([exe], check=True)
 
     def test_touch_model(self):
         self.run_bridge_model('input::')
@@ -399,6 +407,8 @@ class SourceOnly(unittest.TestCase):
                     continue
                 modes = ['ok', 'cpu', 'timeout', 'mismatch', 'checked', 'submit', 'write', 'read', 'acquire',
                          'recover-read', 'submit-pending', 'submit-after-write-failure']
+                if '-DDIRECT_SCANOUT=1' in flags:
+                    modes.append('input')
                 if '-DDESKTOP_CHECK=1' in flags:
                     modes.append('observe')
                 for mode in modes:

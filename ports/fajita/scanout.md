@@ -10,6 +10,8 @@ The [two-slot queue](scanout/queue.rs) still admits at most two unfinished jobs.
 
 The producer waits for a free job slot before reading X11. The [NEON rotation](rotate.h) transposes 32 rows at a time. For shared input it writes to alternating CPU reference buffers. For ordinary X11 input it can write directly to the next target’s upload buffer. The [source cache](source_cache.h) compares these pixels with the last accepted image. Unchanged and discarded reads leave the destination free. A changed 480 × 854 page avoids another 1,639,680-byte copy. Before a checked submission, before overwriting a retained input and before recovery, the bridge ensures it has a CPU copy. It never reads an unfinished GPU output. Blanking, early startup and 2× uploads keep their existing paths.
 
+The [shared reader](screen_reader.h) keeps the actual X root on loan while it builds its independent CPU reference. [Rust](scanout/rotation.rs) offers the first 416 output rows to a single [POSIX worker](screen_rotation.h). The split falls on a 64-byte input boundary. The producer rotates the rest and takes back unclaimed work. If the helper has started, the producer waits for its last store before checking damage or releasing the loan. If thread creation fails the producer handles all 854 rows. The helper sleeps between frames and joins before unmapping the root. It never touches Xlib, Vulkan or KMS. The NEON loop prefetches the next input and output cache lines within the image. The [rotation test](tests/rotation.c) reuses two buffers and checks every pixel against the landscape input.
+
 The [XDamage observer](damage.h) flushes its subtract request. DMA-BUF, MIT-SHM and ordinary root reads wait for a reply on that same connection, so the reader can omit one synchronous round trip. Overlay markers still gate publication after the read. This does not change the separate X11 upload acknowledgement in the GLES path.
 
 ### Shared screen input
@@ -46,11 +48,333 @@ The [page ring](scanout/pages.rs) fills each target on first use. Later dispatch
 
 [Turnip](adreno.h) exports only the three output buffers. The [DRM adapter](page_flip.h) imports their DMA-BUF descriptors once and maps each through the KMS handle for independent active-page readback. Two separate CPU pages cover early startup and fault recovery. If import fails, the bridge can still copy to them. Hardware acceptance requires the direct flip count to match completed GPU frames. A missing KMS acknowledgement blocks further writes and restoration. A successful restore also requires a matching CRTC readback.
 
-During direct scanout, the [scanout clock](scanout/timing.rs) estimates the next available refresh from the last retired flip and the number of occupied slots. During active input it leaves 14 ms for X damage, scaling and submission across all windows. It corrects the phase by at most 2 ms per poll. An advance keeps at least 15 ms between polls. The clock keeps its fractional 60 Hz phase, resetting after a delay over 4 ms. Stale or invalid timestamps do not steer it. New input can still wake the poll. Idle and fallback policies are unchanged.
+For a live read with both slots busy, [Rust](scanout/wake.rs) arms a nonblocking pipe under the queue mutex. The [display thread](input_wait.h) releases the mutex before polling both the touchscreen and this pipe. Only the original input loop reads touch events. If input wins, the loop remembers the dirty read because it already drained XDamage. No X image or slot has been taken yet. Both submitted pages keep their original order.
+
+The writer signals only an armed wait. If the first flip completes while the producer is waking for input, the producer drains the notification under the same mutex. The wait can last at most one nominal refresh before returning to the ordinary condition wait. It also observes earlier sample deadlines. A pipe failure disables this optimization. Explicit readbacks, repaints and recovery still wait for the queue. The final report counts polls, consumed notifications, interruptions and failures.
+
+During direct scanout, the [scanout clock](scanout/timing.rs) estimates the next available refresh from the last retired flip and the number of occupied slots. During active input it leaves 9 ms for X damage, scaling and submission across all windows. It corrects the phase by at most 2 ms per poll. An advance keeps at least 15 ms between polls. The clock keeps its fractional 60 Hz phase, resetting after a delay over 4 ms. Stale or invalid timestamps do not steer it. New input can still wake the poll. Idle and fallback policies are unchanged.
 
 On 7.3.9 the [display reader](scanout/governor/render.rs) requests a minimum utilization of 768 out of 1024 for its own thread during input or frame submission. After 160 ms without either, the next loop restores the default. The request leaves the scheduler policy, CPU affinity, utilization ceiling and thermal limits intact. An incompatible policy, inherited minimum or failed request disables the hint. The final report counts starts and stops. No window identity, motion label or application name enters the decision.
 
 The writer reports the fence result to [Rust](scanout/lib.rs) before touching the output pixels. Only a successful wait and reset can trigger a reference comparison or a write. The producer accounts for completed writes in queue order. Checked frames and CPU repaints advance the completion timestamp without contributing to live frame age or overlap. The [timing report](frame_time.h) keeps its original histogram and thresholds.
+
+## Interaction and display work on 27 December 2026
+
+See [6T acceptance after the window notification fix](#6t-acceptance-after-the-window-notification-fix) and the [new application measurements](#does-a-new-application-benefit) for the final results. The development trials below explain the scheduling choices.
+
+### Measuring shared costs
+
+The control runs use the runtime sources of `dfb4620`. The [governor and X11 observer](desktop.md#generic-interaction-governor-on-linux-739) use the same rules for clients that the launcher has never seen. The bridge still reads the X root, keeps an independent CPU reference and waits for the GPU release fence. All frame and motion checks retain their original limits.
+
+In an instrumented offline RAM build, two of seven dispatched processes called the original Qt Mobility default positioning factory. Each waited 2,024 ms and received a null pointer. The [build check](launcher.py) restricts the [immediate result](position.rs) to a known library in an image with no provider. A client that never asks for a default source saves no time here.
+
+We measured the following separately during development. None of these probes runs in the candidate.
+
+- On a private Xvfb display we changed 97 windows with unknown or missing class hints. Across 2,048 scans and 152 changes of foreground window or owner, both versions chose the same window and process every time. Synchronized request counts fell from 365,370 to 217,086. With 96 unmapped windows a quiet scan used 12 requests instead of 202.
+- In a separate [test](tests/observer.h) an unregistered client withdrew a full-screen window after the first reply in a batch. The original serial reader retained the withdrawn foreground for one scan in 0/96 trials. The first batched reader did so in 96/96. With the [notification check](windows.h) the count returned to 0/96. All three readers agreed on the next scan. The 2,048-scan comparison above includes the notification check.
+- Two phone builds measured the window scan before and after batching. Mean time in Apps fell from 2.516 to 0.957 ms. Scans over 2 ms fell from 455/796 to 62/807. In Raster the mean fell from 1.946 to 0.821 ms and the counts from 103/214 to 2/219. The later build also varied the rotation loop, so this comparison cannot isolate XCB alone.
+- In a separate pair of Raster and Apps runs we interleaved 18 rotation implementations. The original loop averaged 908 µs and the selected two-thread loop 528 µs over 176 reads each. The fastest measured variant took 523 µs. We kept the existing 32-row strips and aligned the split to a whole input cache line near the midpoint. Two alternative bilinear shaders did not consistently shorten the wait for GPU completion. The shader stayed unchanged.
+
+### A new client on the 6T
+
+Two additional RAM diagnostics used the same independent X11 test executable. After desktop playback and the final queue drain, the client created windows that stayed unmapped. One third had no class. The rest used new names. Each group measured 48 [window scans](windows.h) after warm-up. In resize groups, the client changed one window per scan and verified its actual size. Timing excluded window creation, resizing and extra synchronization. Request counts include the trailing synchronization request. The foreground window and owner remained unchanged across all 480 observations.
+
+| Extra windows | Resize one each time | Requests per scan, control → candidate | Mean scan in ms, control → candidate |
+| ---: | --- | ---: | ---: |
+| 0 | No | 71 → 20 | 2.115 → 0.137 |
+| 12 | No | 95 → 20 | 3.300 → 0.141 |
+| 12 | Yes | 95 → 23 | 3.322 → 0.214 |
+| 48 | No | 167 → 32 | 5.657 → 0.363 |
+| 48 | Yes | 167 → 34.88 | 5.671 → 0.293 |
+
+This measures the cost of background windows to the display bridge. Visible windows still require queries. These timings cannot predict launch time for an arbitrary new application.
+
+### Repaint to flip in a new Qt application
+
+The following Qt, continuous painting, burst and thread measurements use an experimental build that also requested a 100% CPU utilization floor for background apps at launch. The selected version keeps a 60% launch floor for background apps. Its measurements with the same client are reported separately below.
+
+Four offline RAM trials ran the same ARM32 Qt 4 program in control, trial, trial, control order. Once the original Raster replay ended and the queue drained, the system started it directly as a regular user. It had no registered window role and ran outside the application and foreground scheduling groups. The program used stock QWidget and X11 to request 64 repaints per rate, encoding a sequence number in the colours of concentric squares. After each KMS completion, an independent reader sampled 40 points on the active page and checked the sequence, foreground process and read timestamp. The regular images omit this client and its measurement code.
+
+Each of the 384 repaints per version matched exactly one completed flip. Times start just before the repaint request and are in milliseconds. All four trials failed the hardware check because Qt had no light timestamp at steady zero lux. The original records remain intact. Image, trace and client measurements were verified separately.
+
+| Target rate | Samples per version | Mean to end of read, control → trial | Median to flip, control → trial | P95 to flip, control → trial |
+| ---: | ---: | ---: | ---: | ---: |
+| 20 Hz | 128 | 5.267 → 2.614 | 7.385 → 3.950 | 10.221 → 4.259 |
+| 40 Hz | 128 | 4.937 → 2.610 | 8.348 → 4.004 | 13.616 → 9.830 |
+| 60 Hz | 128 | 5.158 → 2.746 | 12.914 → 14.606 | 15.975 → 19.151 |
+
+At 60 Hz the control medians were 10.765 and 14.721 ms. The trial medians were 18.058 and 12.792 ms. Across both runs per version the mean time from the end of the read to flip completion rose from 7.727 to 12.818 ms, outweighing the earlier gain. Each 60 Hz run covered about one second of continuous updates. These measurements cannot establish physical touch-to-light latency.
+
+### Continuous painting after the launch boost
+
+Another four trials ran in control, trial, trial, control order. Starting 5.5 seconds after showing its window, the application requested a repaint every 17 ms against a monotonic clock. This interval slightly exceeds the refresh period, sampling different points in the display cycle. The application remained outside the scheduling groups and received no new touch. Neither version requested launch acceleration. The mean request intervals were 17.000 and 16.999 ms.
+
+| Two runs per version | Control | Trial |
+| --- | ---: | ---: |
+| First matched flips / repaints | 384 / 384 | 384 / 384 |
+| Active CPU floor / GPU request at retirement, frames | 0 / 0 | 378 / 378 |
+| Mean request to end of read | 5.400 ms | 2.550 ms |
+| Median request to flip completion | 16.661 ms | 10.553 ms |
+| P95 to flip completion | 23.856 ms | 20.298 ms |
+| Maximum to flip completion | 25.975 ms | 26.891 ms |
+| Requests taking over 20 ms | 115 | 22 |
+| Flip intervals over 25 ms | 9 / 382 | 9 / 382 |
+
+The control flip medians were 16.462 and 16.736 ms. The trial medians were 11.268 and 9.915 ms. The new policy accelerates the shared display path on continuous updates. Request counts cannot establish actual processor frequencies. All four runs received independent review under the zero-lux exception and retained their original hardware rejections.
+
+### Repeated 60 Hz bursts
+
+Another four trials kept the same launch and measurement procedure, requesting bursts of 32 repaints at 60 Hz with an extra 137 ms between bursts. Each version ran 12 bursts. The table groups frames by request number. Intervals count only consecutive flips in the same burst. All 384 updates per version matched without repeats. The original hardware results retained the zero-lux issue.
+
+| Requests | Samples per version | Mean to end of read, control → trial (ms) | Median to flip, control → trial (ms) | P95 to flip, control → trial (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| First frame | 12 | 7.040 → 4.989 | 12.819 → 11.535 | 16.265 → 12.378 |
+| Frames 2–3 | 24 | 4.908 → 5.028 | 20.803 → 16.624 | 29.560 → 24.300 |
+| Frames 4–32 | 348 | 5.393 → 2.574 | 20.126 → 18.158 | 29.195 → 32.029 |
+| All | 384 | 5.414 → 2.803 | 19.986 → 18.147 | 29.195 → 32.024 |
+
+Both versions had 5 of 372 flip intervals over 25 ms. One trial burst had a 31.33 ms gap between frames 7 and 8. Requests from frame 8 to the end of that burst took about 32 ms each. The flips resumed at approximately 16.63 ms intervals with an extra frame of latency. The short 60 Hz trials, the 17 ms stream and these bursts are reported separately to show the differences.
+
+Two more runs requested a 34 ms boost even for isolated updates. For frames 2 and 3 the mean time to finish reading fell from 5.028 to 3.568 ms, but the mean to flip rose from 17.610 to 17.629 ms. All 384 requests matched. The last marker in one run appeared again 187 ms after its first flip. Overall P95 fell from 32.024 to 24.300 ms, though the one delayed trial burst alone could shift this percentile. Over the full trial of about 69 seconds, active boost time rose from 27.00 to 28.13 seconds on average, with 38 GPU requests instead of 30. The trial leaves isolated updates unboosted outside the existing interaction windows.
+
+### Reversing the order of the comparison
+
+Independent `--apps-check --threads` images ran in control, trial, trial, control order. Both used the same [sampling code](workload.h) and the original 64 KiB limit. Each run covered 16 non-overlapping activities. The first second counts only once. All four passed 40 image checks, 46 counter snapshots, 234 task records and hardware verification apiece. Each report saved 1,203 to 1,207 bytes and decoded identically with the previous reader after expansion. These measurements predate the compact Desktop keyboard records and the additional sensor diagnostics on failure. Neither change affects a successful Apps run.
+
+| Two runs combined | Control | Trial |
+| --- | ---: | ---: |
+| Total activity time | 99.05 s | 99.16 s |
+| Completed updates | 1,283 | 1,294 |
+| Mean X read | 1.413 ms | 0.814 ms |
+| Mean GPU fence wait | 1.416 ms | 0.978 ms |
+| Mean scaling including fence | 1.592 ms | 1.131 ms |
+| Mean producer wait | 1.284 ms | 1.434 ms |
+| Bridge main thread CPU time | 3.709 s | 2.573 s |
+| Bridge process CPU time including helpers | 3.90 s | 3.26 s |
+| Estimated total system CPU time | 50.22 s | 48.19 s |
+
+Means divide the summed time by completed updates. In the four glides alone, producer wait fell from 0.023 ms per update to zero. Three changed-page intervals exceeded 25 ms on the control and none on the trial. Time that the bridge main thread waited on the CPU run queue rose from 20.56 to 152.18 ms, including 120.3 ms on one glide. The other activities raised mean producer wait from 2.021 to 2.264 ms. Stages can overlap.
+
+During these activities, sampled GPU frequency fell from 520 to 257 MHz at the median and rose from 520 to 710 MHz at P95. Estimated system CPU times were 23.54 and 26.68 seconds for the controls and 21.12 and 27.07 seconds for the trials. Background activity varies. Battery life remains unmeasured.
+
+Each side completed 14 cold launches and eight resumes with no missing first flip. From release to the first confirmed flip, the median fell from 142 to 126 ms and P95 from 2,343 to 425 ms. Two waits longer than two seconds dominated the control tail. The median for cold launches fell from 292 to 256 ms. The median for resumes rose from 48 to 51 ms.
+
+The separate Desktop monitor verified 40 images, 11 activities, 31 counter snapshots and 145 task records. Its nine first checkpoints followed the recorded start by at least one second. All five monitor reports matched the previous decoder after expansion. These monitor runs are separate from the four consecutive Desktop replays.
+
+### Accounting for the display queue
+
+In an independent hardware monitor run, 16 activity windows covered about 49 seconds. The fixed 7 ms experiment requested a faster operating point for less time. Compared with the control, the estimated CPU time summed over eight cores fell from 33.36 to 22.73 seconds. The two glides alone rose from 2.69 to 2.95 seconds. Neither glide had to wait for a spare slot. In the other 14 windows, the producer's total blocked time divided by completed updates rose from 1.29 to 2.65 ms. CPU time, display wait and power consumption are different quantities.
+
+The fixed 7 ms experiment passed all 22 standard checks, but 66 of 5,500 intervals between changed pages exceeded 25 ms, up from 44 of 5,512. On the 1× and 2× list runs, reserving 7–11 ms according to measured submission time brought the counts from 6 and 9 back to 5 and 6. Mean time from acquiring the slot to the completed flip was 5.87 and 7.00 ms, respectively. These two runs preceded the input wake change.
+
+A separate 6T RAM image exercised a full queue. After the desktop closed the physical input and display devices, a new queue used the candidate's Rust state machine and poll code. Both slots held jobs. The writer completed the first after at least 16.667 ms. An independent pipe simulated readable input at offsets from 1 to 15 ms. Each of 60 pairs alternated the order of the two waits. The clock ran from writing the simulated input to reading it.
+
+| Wait | Median | P95 | Read before first slot released |
+| --- | ---: | ---: | ---: |
+| Writer only | 9.134 ms | 16.588 ms | 0/60 |
+| Input and writer | 0.266 ms | 0.372 ms | 60/60 |
+
+Both queues drained in order. These numbers measure the delay under queue pressure on the device. They exclude the touch controller, application drawing and panel response. Replays forward scripted actions to check the original interactions. Physical input needs its own confirmation. The acceptance images omit this probe.
+
+### Foreground and launching clients
+
+Both versions request a 100% utilization floor for UI and foreground work. During launch, the trial also requested 100% for `apps`. The selected version retains the original 60% floor for this group. Any client can still use full CPU capacity. The governor uses process groups and shared activity signals.
+
+Five separate Apps runs used 100%, 60%, 60%, 100% and 60% in order. The second failed the Music progress check. We retained the failure and added a fifth run after the original four. All four measured runs passed the original hardware checks with the same sequence of seven cold launches and four resumes each.
+
+| From release to the first confirmed flip | Trial | Selected |
+| --- | ---: | ---: |
+| All 22, median / P95 (ms) | 125 / 430 | 129 / 417 |
+| 14 cold launches, median / P95 (ms) | 235 / 434 | 262 / 450 |
+| 8 resumes, median / P95 (ms) | 50 / 56 | 44 / 54 |
+
+Separate Motion runs measured the original Clock and Contacts entries. Sequence numbers and colour grids link compositor swaps to confirmed flips. Each entry allows at most one coalesced swap and requires the last page. The second column counts strict hardware passes, zero-lux exceptions and motion failures in that order. Timing includes only the first two categories.
+
+| Version | Run counts | Matched / swaps | To read P50 (ms) | To flip P50 / P95 (ms) | Flip gaps over 25 ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Control | 2 / 1 / 3 | 114 / 117 | 2.287 | 17.450 / 25.241 | 3 / 108 |
+| Trial | 3 / 1 / 3 | 144 / 148 | 1.146 | 19.404 / 41.794 | 6 / 136 |
+| Selected | 3 / 0 / 1 | 109 / 112 | 1.249 | 14.824 / 24.727 | 1 / 103 |
+
+Two long gaps in the first Contacts trial brought its median time to flip to 40.371 ms. The selected version had less queueing in these runs at the cost of some slower cold launches. Each group is small and battery temperature and refresh phase varied. The selected version also had one short Calculator entry. The original compositor switched to the fade at 80.407 ms with only four distinct intermediate positions. Both device and offline checks rejected that attempt. The original handoff and timing limits remain in place.
+
+### Retesting the selected policy on a new client
+
+These measurements and the preceding application and motion comparisons predate the extra check for window changes during a batch. They test the selected scheduling policy. The final validation uses a fresh set of captures.
+
+After keeping the launch floor for background applications at 60%, we tested the same standalone Qt client again. Controls use the runtime from `dfb4620`. Both sides include the extra diagnostics on sensor errors. Each comparison runs in control, candidate, candidate, control order. We checked the client binary, original compositor, kernel and hardware configuration across runs and matched each sequence number to its first confirmed active page. Timing starts with the client repaint request and ends at completion of the X read or confirmation of the flip.
+
+| Request pattern | Requests per side | Mean to read (ms) | To flip P50 (ms) | To flip P95 (ms) | Flipped within 16.667 ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 20 Hz | 128 | 5.447 → 2.643 | 7.430 → 3.898 | 10.894 → 4.518 | 128 → 128 |
+| 40 Hz | 128 | 5.105 → 2.681 | 8.820 → 4.023 | 13.766 → 5.725 | 128 → 128 |
+| Short 60 Hz | 128 | 5.338 → 2.860 | 13.573 → 20.987 | 15.049 → 22.293 | 128 → 2 |
+| Continuous 17 ms | 384 | 5.354 → 2.591 | 16.475 → 11.265 | 23.834 → 26.013 | 201 → 304 |
+
+All eight runs in the table passed the original hardware checks. Each sequence number appeared on one distinct page. In the two short 60 Hz candidate runs the gaps between the first two flips were 25.442 and 25.800 ms. Nearly every subsequent request waited another refresh. Mean time from the end of the read to the flip rose from 8.116 to 18.041 ms.
+
+With continuous 17 ms requests, the count over 20 ms fell from 109 to 37 and the count over 25 ms rose from 9 to 22. All 37 long waits on the candidate came from requests 126 through 162 of one run. Request 126 reached the end of the read in 2.58 ms and waited a further 30.20 ms for confirmation. No request on the other run exceeded 20 ms. One delay can affect many subsequent frames, so adjacent observations are correlated.
+
+With 32 requests per 60 Hz burst and an extra 137 ms between bursts, all four included runs passed the hardware checks. The fourth scheduled run was excluded after a startup player exit failure. The table uses an independent fifth run for the final control. Both sides requested 384 repaints. The last candidate marker appeared again 216.24 ms after its first match on one run. Timing uses the first match.
+
+| 60 Hz bursts | Control | Candidate |
+| --- | ---: | ---: |
+| Sequence numbers with a distinct flip | 382 | 384 |
+| Flipped within 16.667 ms | 69 | 135 |
+| Flipped within 25 ms | 239 | 321 |
+| P50 / P95 for the 382 requests matched on both sides (ms) | 23.137 / 33.461 | 19.315 / 26.458 |
+| Within-burst flip gaps over 25 ms | 11 / 370 | 5 / 372 |
+
+Both time limits start at the repaint request and count all requests, including those without a distinct flip. For the 382 sequence numbers matched on both sides, the candidate was faster in 279 cases.
+
+### Extending boost after a stream of frames
+
+An extra trial extended boost from 100 to 300 ms after the last of three flips at most 50 ms apart. An isolated update could not extend it. The extra runs followed the two candidate runs for each pattern, without counterbalancing.
+
+| Two runs combined | 100 ms | 300 ms |
+| --- | ---: | ---: |
+| Final 60 Hz segment of the mixed test, shown / sent | 128 / 128 | 124 / 128 |
+| Time to flip for that segment, P50 / P95 (ms) | 20.987 / 22.293 | 15.362 / 50.447 |
+| 60 Hz bursts, shown / sent | 384 / 384 | 384 / 384 |
+| Time to flip during bursts, P50 / P95 (ms) | 19.319 / 26.458 | 13.921 / 22.935 |
+
+The longer boost helped the bursts. The two mixed runs varied widely, with final-segment medians of 48.296 and 14.163 ms. Four requests had no separate flip in the slower run. Each whole session lasted about 69 seconds including the earlier stock replay. Mean time under boost rose from 30.05 to 34.23 seconds in the mixed test and from 27.03 to 30.79 seconds with bursts. Considering frame delivery, latency and boost duration, the selected policy keeps 100 ms.
+
+The second extra burst replay passed the original hardware checks. The bridge waited two seconds on its integer millisecond clock. On the microsecond clock only 1,999,586 µs separated the last image and the request for the test process. The run fell short of the extra experiment's minimum interval. We retained it separately and used the following independent measurement in the table.
+
+### Waiting for a flip
+
+Four separate RAM runs timed the return from the KMS page flip system call as well as the GPU fence. The client and original compositor binaries matched the earlier trials for each pattern. All four passed the original hardware checks. These measurements stay separate from the preceding comparisons. Each cell gives the control and candidate medians in milliseconds.
+
+| Pattern | Repaint to end of read | Writer waiting for fence | Preparing and issuing flip | Waiting for confirmation after system call | Repaint to confirmation |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Short 60 Hz, 64 frames each | 5.326 → 2.515 | 0.019 → 0.221 | 0.063 → 0.077 | 16.533 → 16.297 | 25.547 → 20.059 |
+| Six bursts, 192 frames each | 5.209 → 2.714 | 1.815 → 0.598 | 0.089 → 0.073 | 9.850 → 10.987 | 17.302 → 14.967 |
+
+The writer can wait for an earlier page while the GPU finishes the next one. A short fence wait alone cannot measure GPU execution. On the second frame in the short test the two fence waits were 1.087 and 1.661 ms. The waits for the KMS event after the system call were 18.552 and 14.057 ms. The control had the longer delay this time. A single short sequence depends on when the requests land within the refresh period.
+
+The pinned kernel sends a flip event from `dpu_crtc_complete_commit`. The event carries the vertical blank count and time from `drm_crtc_send_vblank_event`. In the burst test this timestamp preceded the current write on 166 control and 131 candidate pages. The [writer](page_flip.h) still waits for the matching CRTC and ticket. The reported completion time is taken after that wait. No display timing, page retirement or queue ordering changed for this diagnostic.
+
+### 6T acceptance after the window notification fix
+
+The paired 6T booted offline Linux 7.3.9 RAM images built from frozen source tree `6a6a83329fde` for L4 acceptance. The 22 standard replays (including four consecutive Desktop passes), the separate Power rehearsal and three additional checks for nearest scaling, the game and the terminal all passed the original whole-device checks. The initial Motion and Apps replays failed verification. The records below distinguish these failures from the new runs after review. None of the 26 passes used the light exception. The checks covered image reproduction, paired return, both slots and the stock `mcompositor` loading Nokia Swipe on every boot. They covered 562 screenshots, 729 readbacks and 33,497 direct GPU presentations without fallback. The 24 shared-input runs completed 27,416 fence handoffs.
+
+The control reuses accepted records for `dfb4620` on the same phone. Power has no frame trace. The other 25 comparisons match the inputs, kernel and display settings. The clock starts just before the X read, with a slot available, and runs until the display request or the kernel flip confirmation. Only changed pages count during each gesture. Sampling later can shorten the wait for a flip. This clock excludes earlier application work.
+
+| 53 glides | Control | Candidate |
+| --- | ---: | ---: |
+| Changed pages | 6,454 | 6,461 |
+| Mean X read (ms) | 1.261 | 0.589 |
+| Mean to display request (ms) | 3.512 | 2.126 |
+| Mean / P95 to flip (ms) | 11.889 / 13.313 | 7.756 / 10.033 |
+| Changed page rate (Hz) | 59.636 | 59.632 |
+| P95 flip interval (ms) | 17.159 | 16.812 |
+| Intervals over 25 ms | 52 / 6,401 | 50 / 6,408 |
+
+Mean read time and mean time to flip fell in all 25 comparisons. Excluding Motion, Raster, Retina, Desktop and Apps, which had separate development trials, leaves 16 cases that still share the unlock and Home glides. Their mean time to flip fell from 11.956 to 7.779 ms with 17 long intervals on each side. Across all 25 cases, long intervals between the first two pages rose from 19 to 23. Subsequent long intervals fell from 33 to 27. The governor requested a boost for 29.2% of the monitored time, down from 44.0%. Power consumption was not measured.
+
+Starting at the scripted drag, the first changed page arrived earlier on all 25 Home pans. The median fell from 131.732 to 115.884 ms for the first page and from 621.387 to 605.959 ms for the thirtieth. For unlock the first flip median fell from 57.940 to 55.988 ms, while P95 rose from 73.088 to 89.733 ms. An unrelated update can cause the first change. Press duration, gesture thresholds and animation timing stayed intact. These tests did not measure physical touch to light.
+
+The stock compositor produced 2,160 common sample grids that each appeared on a single swap per version. The number with a page matching the sequence and timing rose from 1,719 to 1,727. The count confirmed within 16.667 ms rose from 827 to 918, while the count within 33.333 ms fell from 1,535 to 1,504. For the 1,669 pairs with one matching page on both sides, the median time from swap to confirmation fell from 16.965 to 15.776 ms and P95 fell from 44.058 to 40.617 ms. The median fell in 14 cases and rose in 11. Matching grids alone cannot establish full-frame identity. An unmatched grid cannot establish a dropped frame.
+
+Median time from release to the first confirmed flip on a cold launch fell from 220 ms (76 observations) to 185 ms (77). Two foreground visits in the control did not reach a first flip. The candidate had none. Matching the launch type sequence and incomplete counts leaves 23 cases, excluding Apps and clean-data Maps. Of 69 paired cold launches, 65 were earlier and four later. The median fell from 216 to 185 ms. The median for 35 resumes fell from 56 to 53 ms, while that for 13 switches rose from 33 to 35 ms. Starting instead at the scripted press, 105 of 106 visits matched by step, order and role had a flip after the foreground change on both sides. Of those, 96 were earlier and nine later. A first flip cannot establish application readiness.
+
+Each Desktop run matched 3,841,047 pixels across 19 fixed regions. The first keyboard paint came 194 to 209 ms after mapping and the slide took 152 to 172 ms. After aligning the measured displacement, the scrolling content matched across 208,800 overlapping pixels at 1× and 835,200 at 2×. Motion passed with 44 images and six edge gestures. The edge rate went from 58.94 to 59.05 Hz with a P95 interval of 18 ms on both sides. The median swap to flip time for Clock entry fell from 18.736 to 13.244 ms. For Contacts it rose from 10.420 to 19.640 ms. Both final frames arrived.
+
+Offline replay covered 6,461 pages across 53 glides. The comparison checked image entries, dependencies and exported symbols for each pair. The stock apps, compositor, Swipe, X server and graphics libraries were unchanged. Host checks passed for the 885-test suite, 62 Rust display tests and the position adapter. The Xvfb, SwiftShader and MoltenVK checks passed. Separate runs used Clang thread, address and undefined behavior sanitizers on the C tests and inline code. The Rust static library was uninstrumented. The ordinary, profiling and two camera images also passed host verification. There was no physical camera test, human confirmation of touch or visibility, or long-duration thermal test.
+
+### Does a new application benefit?
+
+Three further trials used the standalone ARM32 Qt 4 client above. It had no registered window role and joined neither the foreground group nor the application group. Each trial used the same client binary for four RAM boots in control, candidate, candidate, control order. The first two boots form one pair. The fourth and third form the other. The control added the same sensor failure diagnostics as the candidate to `dfb4620`. Both versions also included the separate measurement client and readback code, absent from acceptance images.
+
+All 12 runs in this comparison passed the original whole-device checks. Every one of the 1,152 requests per build had a distinct page. The number confirmed within 16.667 ms rose from 557 to 868. Time starts at the repaint request. For each identifier use only the first matching active page. Compare latency for identifiers with a distinct flip on both sides. The count within 16.667 ms retains every request in the denominator. The first three rows run in sequence in each boot. The last two trials start 5.5 seconds after showing the window. Each burst requests 32 repaints, with 137 ms extra between bursts.
+
+| Cadence | Pairs / requests per build | Mean to read (ms) | Flip P50 (ms) | Flip P95 (ms) | Within 16.667 ms | Earlier in candidate |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 20 Hz | 128 / 128 | 5.556 → 2.547 | 7.907 → 3.933 | 11.346 → 4.256 | 128 → 128 | 127 |
+| 40 Hz | 128 / 128 | 5.256 → 2.524 | 9.795 → 3.908 | 12.090 → 7.369 | 126 → 128 | 125 |
+| Short 60 Hz | 128 / 128 | 5.682 → 2.777 | 21.870 → 13.981 | 29.103 → 16.677 | 2 → 120 | 128 |
+| Steady 17 ms | 384 / 384 | 5.254 → 2.557 | 16.432 → 10.724 | 23.793 → 18.274 | 197 → 333 | 323 |
+| 60 Hz bursts | 384 / 384 | 5.380 → 2.780 | 18.951 → 17.414 | 27.426 → 24.067 | 104 → 159 | 213 |
+
+All 384 mixed requests per version had a distinct page. The candidate was earlier for 380. The last identifier appeared twice in the first candidate boot, with the sampled grid recurring 217.048 ms after the first confirmation. Each control had one long flip interval during the short 60 Hz sequence. Neither candidate did. The earlier trials of the same scheduling policy also showed a slowdown at this rate. Each short sequence lasts about a second. The difference cannot be attributed solely to the window notification check.
+
+With requests every 17 ms, waits over 25 ms fell from eight to one among 384 requests. Each version still had eight intervals over 25 ms between consecutive flips. In the two candidate boots the CPU utilization floor and GPU boost were requested at retirement for 378 matching pages in total, compared with none in the control. Neither used launch boost. The counters describe requests on the shared display path and cannot establish hardware clock rates.
+
+Of 12 paired 60 Hz bursts, the median time to flip fell in six and rose in six. For the first frame in each burst the median fell from 13.279 to 11.455 ms with 11 of 12 first frames earlier. Each version had four intervals over 25 ms between flips, while individual requests waiting over 25 ms fell from 93 to two. The longest streak of those waits within a burst fell from 31 to two. Frames can keep waiting in a queue after the interval between flips has returned to normal. Consecutive measurements in a burst are correlated.
+
+### Retesting the stock launcher in the same session
+
+Battery temperatures in the 25 main replays ranged from 13.5 to 14.4°C for the control and 26.8 to 28.5°C for the candidate. These readings do not measure processor temperature. To reduce the difference in timing and temperature, we chose the control replay with the most completed launch, resume and switch observations (Settings, 20). The original script ran overnight on 27–28 December without additional timing probes, again in control, candidate, candidate, control order. Each version used the same bridge and launcher adapter binaries as its main comparison. Both included the extra sensor failure diagnostics. The four runs stay separate from the 25 comparisons above.
+
+| Release to flip | Pairs | P50 (ms) | P95 (ms) | Earlier | Equal | Later | Median change (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| All | 40 | 76 → 71 | 365 → 341 | 33 | 0 | 7 | -11 |
+| Cold | 20 | 112 → 101 | 351 → 316 | 19 | 0 | 1 | -20 |
+| Resume | 2 | 409 → 401 | 409 → 405 | 2 | 0 | 0 | -8 |
+| Switch | 18 | 34 → 31 | 44 → 37 | 12 | 0 | 6 | -2 |
+
+All four runs passed the original whole-device checks with battery readings of 29.0 to 29.1°C. They had the same sequence of ten cold launches, one resume and nine switches per boot, with no incomplete visits. The pairs compare runs one and two, then four and three. Quantiles use nearest ranks. The median of the individual changes (candidate minus control) can differ from the difference between the two medians. Two resume pairs cannot establish long-term performance.
+
+In run order the mean glide read to flip times were 12.125, 7.865, 7.692 and 11.805 ms. Counts of flip intervals over 25 ms were two, one, zero and zero. The comparison only covers this script at similar battery temperatures.
+
+### Rejected replays
+
+We rechecked each failure offline and kept it outside the performance totals. In two control runs the Calculator fade delivered 12 intermediate pages against the required 13. A synchronous capture overlapped each transition. In the second run the capture finished 57.399 ms after the fade began. In a development Desktop run the original Phone window was still mapped when Home returned. The unmap appeared 7.93 ms later. The process survived.
+
+The first Desktop run with a fixed 7 ms lead stopped at Gallery. Tracker returned 30 photos with the correct metadata. Among the seven [identical creation times](linux739.md), one photo moved from third to seventh in the observed query. The first five thumbnails changed order. After matching by content, five 158 × 123 regions agreed exactly. The second full photo also matched all 392,640 pixels below the status bar of the first control photo. We preserved the order check, all six image checks and the failed capture.
+
+An additional game replay on the fixed 7 ms version failed the exact pause icon comparison during flight. In the bottom seven rows of the 39 × 33 region, 33 pixels differed from six earlier captures by up to eight channel values. The PNG matched the device readback. The moving object, trail, score and the preceding and following icon regions passed their checks. The cause of the local difference is unresolved.
+
+Before the input wake change, a Desktop run with a variable lead recorded a 212 ms first paint and a 360 ms settled sample after mapping. The interval of 148 ms missed the 150 ms minimum. Six source samples covered the keyboard changes. All 3,841,047 pixels across 19 fixed regions, including both keyboard crops, still matched the control. The run remains rejected.
+
+After adding input wakeups with a variable lead, the first Desktop run passed. In the second, Phone was still mapped when Home came forward. The unmap followed 10.53 ms later. A new activation 1.62 seconds later remapped the same window after 113 ms. Keyboard timing and all 19 fixed regions passed. The window order failed.
+
+In a separate monitored Apps run using the variable lead, the first counter interval for one action lasted 993.038 ms, below the required 999 ms. The monitor set its deadline before draining the previous display jobs but recorded the start after the drain. The offline verifier rejected the same interval. The [monitor](workload.h) now uses the recorded start for both. The validator and action schedule are unchanged. The failed run is excluded.
+
+With the corrected start, a second control monitor run lacked the final framebuffer totals. The report had only 21 bytes left and could not store the entire line. Offline verification also failed. Both sides of the new comparison [share timestamps within each sample](desktop.md#measuring-individual-operations). A separate check of 110 retained reports decoded the same 2,319 intervals and 10,882 thread rows from the old and compact forms. Some earlier replay schedules differ. This comparison covers counter decoding only. The new reader also accepted the same five of the seven full monitor reports from these trials and rejected the other two for the same reasons.
+
+The first build of the unlisted window experiment failed image verification because the bridge included a window resize call. It never booted. After moving window operations to a separate client, the first trial recorded a window destruction after the trace ended. Offline verification rejected the same trace. Subsequent trials close the test client and observe its windows before the finish marker.
+
+In the first Desktop trial with a 9 ms lead, all 40 images and the 3,762 binary trace records arrived. Only 35 bytes remained in the 48 KiB panel report. The 38-byte receipt and the source timing line were absent. The sensor service had emitted 28 light and proximity records, compared with two in the control. Both the paired and offline checks rejected the missing receipt. Separate keyboard timing and pixel checks passed. The run still counts as a failure.
+
+The [Desktop diagnostics](ui_check.h) now use short field names for background changes (`KB`), composited colours (`KD`) and fixed edge samples (`KE`). The [reader](desktop_replay.py) expands the records before checking them and rejects mixed encodings. Re-encoding the failed run's samples would save 1,294 bytes. The original capture is unchanged. Across 224 older reports, 12,014 samples expanded exactly. The keyboard checks accepted the same 196 reports and rejected the same 28 for the same reasons. All sensor readings, timestamps and colour values are retained. The report limit is unchanged.
+
+In a separate Motion control, the sensor and ContextKit reported zero lux. The [original light channel](services.md) supplied no timestamped Qt reading. Independent checks of 44 images, 1,589 direct flips and animation trajectories passed. The hardware check failed.
+
+One trial scheduled an earlier poll from the first submission after at least three quiet refresh periods. On a cold Calculator launch, Swipe reached the cross-fade with only four distinct intermediate positions in 71.88 ms. The minimum is five positions and 85 ms. The offline check reproduced the rejection. This run also lacked a Qt timestamp at zero lux. A single replay cannot establish the cause of the animation difference. The candidate omits this early poll.
+
+The first attempt to measure a new Qt client used the PR1.3 invoker. The [launcher adapter](launcher-compat.c) rejected the unregistered target. The original and offline checks rejected that request. No client updates were measured. The launch policy is unchanged.
+
+One Motion control could not verify the Clock fade. The stock compositor took 3.866 ms from the last entry swap to the first blended swap. The adjacent reads ended 2.931 ms before and 13.041 ms after the final entry swap. Both missed that page. The following pages retained the entry label and the fade record was missing. The offline check reproduced this failure. This run also lacked a Qt timestamp at zero lux.
+
+A second control matched 18 pages to 20 swaps during Clock entry. The original checks allow only one coalesced swap. Swap 16 repeated the preceding grid and the next swap followed 3.615 ms later. Swap 19 lasted 5.354 ms. The final page, order and intervals met their conditions. The match count fell short.
+
+In a Motion trial with a 100% launch floor for all apps, a cold Calculator launch reached the original cross-fade after 80.686 ms with only four distinct intermediate positions. The last Clock entry swap was replaced after 7.482 ms. Reads ended 0.251 ms before and 15.516 ms after that swap and missed the final page. Both the paired and offline checks rejected this run.
+
+Another run with this version failed the original slide curve check early in menu dismissal. Both X and the active page put the edge two rows above its initial position. With the closest rounding on the original curve, 462 pixels differed by more than two channel levels, all in the icon area at x = 17–78 and y = 229–291. Comparing just that area to the preceding reference row reduced the maximum channel difference to one. This diagnostic did not change the reference or the acceptance rule. Calculator entry also showed only four distinct intermediate positions in 76.863 ms.
+
+One Apps launch comparison failed the Music progress check. On the first playing frame, the bottom edge contained 73 consecutive coloured pixels. On the upper edge, 66 matched the expected colour and seven were one level lower in red and blue. Independent X window edge checks beneath the volume overlay covered the first 50 pixels. The top checksum matched the solid theme colour and differed from the composited page. Both bottom checksums agreed. The exact references do not cover that width. All 40 PNG readbacks were intact. The following four positions were 126, 149, 218 and 241. The run stayed muted and recorded 450,560 frames. Both checks rejected the first progress strip. The references are unchanged.
+
+In a separate Motion run with a 100% launch floor for all apps, the fixed overview regions passed. Reconstructing the Clock card from its source window found one differing pixel. It was 56.009 pixels from the dial centre, just outside the 56-pixel radius reserved for moving hands. The largest channel difference was six. The original radius remains in force.
+
+On the fourth run of the burst comparison, a control, the boot movie reached end of stream with 100 distinct frames matched and no recorded PCM gap. The original `MProgressIndicator` exited with status 137. The [startup monitor](startup_session.h) therefore withheld the ARM32 playback confirmation. The sound server, volume peer and bus records agreed on the process. Both the paired and offline checks rejected this run. The cause of the exit delay is unresolved.
+
+Before the extra check for queued notifications, the first Desktop sequence stopped on its third run and the next sequence on its second. On both, the Phone window was still marked as mapped at the first observation of Home after a down swipe to close. The bridge logged an unmap 9.397 and 9.551 ms later and a map of the same window 1,735.070 and 1,731.156 ms after Home. These are observation intervals. They do not date the operations inside the X server. The original process survived. Independent checks of the keyboard and 3,841,047 pixels in 19 regions passed. Both paired and offline checks rejected the event sequence. The three earlier passes across the two interrupted sequences do not count towards the required four.
+
+Three more Desktop runs instrumented the observer. The first two used a prefix outside the panel report filter, leaving no extra observations to compare. In the second, the keyboard first painted 205 ms after mapping and settled at 361 ms. Its 24 composited changes included the intermediate and final states but missed the required early state. Both paired and offline checks rejected it. The third run used the existing window report prefix and passed. For all 20 foreground transitions with a prior window, two immediate additional queries agreed with the first observation. The Phone issue did not recur in this run. The host experiment establishes a race in batched reads but cannot attribute the two earlier hardware rejections to it.
+
+After adding the notification check, the first Motion run missed the intermediate Calculator entry capture. The compositor reached its cross-fade in 88.540 ms with five distinct intermediate positions, meeting both minimums. Five reads finished before the fade. Three fell within the time span of the eligible offsets. No capture matched a swap grid. Ordinary pages during this translation do not record a grid, so the exact swaps read cannot be recovered. Only 43 images arrived. Both paired and offline checks rejected the run.
+
+The first Apps attempt after adding the window notification check also encountered the 73-pixel progress bar. Both rejected runs had the same composited 480 × 90 region, pixel for pixel. Their source-window strip and both edge checksums were also identical across runs. Red and blue were one level low at offsets 45, 47, 49, 51, 62, 64 and 66 from the start of the top sample. The independent 50-pixel source edge covered three of these positions. All 40 images were readable, the later progress checks passed and all 448,512 audio frames remained muted. The rejection and the existing exact checks are retained.
+
+In the new-client comparison after the notification fix, the initial mixed-rate control returned only 23,722 bytes of panel data. It ended during startup at the hundredth display update without images, a frame trace or acknowledgment of the test client. Both slots were unchanged on return and a fresh read-only preflight passed. The paired and offline checks both rejected the run. The partial report cannot establish the cause. A new image of the same version started the four-run comparison.
+
+The first burst control was also rejected when the startup player exited with status 137. The movie had 100 distinct matching images and the end marker and audio counters were normal. Without a successful player exit the startup monitor did not record ARM32 playback success. An earlier control of the same revision had this failure. Its cause remains uncertain. Both failures stand under the original checks. A new control image of the same version started the burst comparison.
+
+In a candidate burst trial commhistoryd exited with code 139 before the test client started. Both session bus names lacked an owner. Paired and offline checks rejected the trial. Both slots stayed unchanged on return and a fresh read-only preflight passed. [An earlier v570 capture](services.md) also had this exit status and bus failure. In both builds for the 25 main comparisons one process held both names. The service and library were identical. The cause remains uncertain.
+
+A fresh history image of the same source tree without the repaint probe ran separately. This run and the original history replay both passed all checks, with 22 screenshots each. One stock service held both bus names. The checks covered the call record, three messages, two contact renames, unread state changes and clearing in Phone and Messaging. The failure did not recur. The cause remains unresolved.
 
 ## Checking shared input on 26 December 2026
 

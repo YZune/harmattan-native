@@ -103,7 +103,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends clang libclang-rt-dev pkg-config \
             xvfb x11-xkb-utils xkb-data libx11-dev libxtst-dev libxcomposite-dev \
-            libxdamage-dev libxfixes-dev libxext-dev libxcb1-dev
+            libxdamage-dev libxfixes-dev libxext-dev libxcb1-dev libx11-xcb-dev
       - name: Check keyboard, lock and overlay transitions with sanitizers
         run: |
           python -B scripts/doctor.py x11

@@ -22,7 +22,7 @@ use core::mem::MaybeUninit;
 use core::slice;
 use devices::GpuFrequencies;
 use focus::{BOOST_FOCUS_RETRIES, FocusIo, FocusState, IoErr};
-use foreground::{Foreground, WindowInfo};
+use foreground::{ChildBatch, ChildQuery, Foreground, RejectedChildren, WindowInfo};
 pub(crate) use metrics::LaunchMetrics;
 use metrics::LmLaunch;
 use pid_cache::{PID_CACHE_CAP, PidCache, PidCacheEntry, PidLookup, PidWatchEntry};
@@ -64,11 +64,14 @@ const _: () = {
     assert!(size_of::<BoostFocusOps>() == 5 * size_of::<*const c_void>());
     assert!(align_of::<BoostFocusOps>() == align_of::<*const c_void>());
     assert!(size_of::<FocusState>() == 16 && align_of::<FocusState>() == 8);
-    assert!(size_of::<BoostState>() == 104 && align_of::<BoostState>() == 8);
+    assert!(size_of::<BoostState>() == 120 && align_of::<BoostState>() == 8);
     assert!(size_of::<LmLaunch>() == 32 && align_of::<LmLaunch>() == 8);
     assert!(size_of::<LaunchMetrics>() == 2424 && align_of::<LaunchMetrics>() == 8);
     assert!(size_of::<Foreground>() == 24 && align_of::<Foreground>() == 8);
     assert!(size_of::<WindowInfo>() == 40 && align_of::<WindowInfo>() == 8);
+    assert!(size_of::<RejectedChildren>() == 2056 && align_of::<RejectedChildren>() == 8);
+    assert!(size_of::<ChildQuery>() == 16 && align_of::<ChildQuery>() == 4);
+    assert!(size_of::<ChildBatch>() == 524 && align_of::<ChildBatch>() == 4);
     assert!(PID_CACHE_CAP == 32);
     assert!(size_of::<PidCacheEntry>() == 24 && align_of::<PidCacheEntry>() == 8);
     assert!(size_of::<PidWatchEntry>() == 16 && align_of::<PidWatchEntry>() == 8);
@@ -79,9 +82,9 @@ const _: () = {
 struct COps<'a>(&'a BoostOps);
 
 impl Hardware for COps<'_> {
-    fn set_uclamp(&mut self, level: i32) -> Option<bool> {
+    fn set_uclamp(&mut self, applied: i32, level: i32) -> Option<bool> {
         let cb = self.0.set_uclamp?;
-        Some(groups::write_level(level, |path, value| {
+        Some(groups::write_level(applied, level, |path, value| {
             // SAFETY: both strings are static. The callback only borrows ctx for this write.
             unsafe { cb(self.0.ctx, path.as_ptr(), value.as_ptr()) == 0 }
         }))
@@ -486,6 +489,56 @@ pub extern "C" fn foreground_observe(
     lookup: extern "C" fn(u64) -> u64,
 ) {
     scan.observe(window, |w| lookup(w));
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn child_refresh_tree(
+    refreshed: &mut i32,
+    tree: u64,
+    latest: extern "C" fn() -> u64,
+) -> i32 {
+    foreground::refresh_tree(refreshed, tree, || latest()) as i32
+}
+
+/// # Safety
+/// `ids` is XQueryTree's Window array of `count` elements for this scan.
+/// The submission callback must not reenter the observer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn child_next(
+    batch: &mut ChildBatch,
+    rejected: &RejectedChildren,
+    ids: *const u64,
+    count: u32,
+    connection: *mut c_void,
+    submit: extern "C" fn(*mut c_void, u32) -> ChildQuery,
+) -> ChildQuery {
+    let children = if count == 0 {
+        &[]
+    } else {
+        unsafe { slice::from_raw_parts(ids, count as usize) }
+    };
+    batch.next(rejected, children, |id| submit(connection, id)).unwrap_or(ChildQuery {
+        index: count,
+        ..ChildQuery::default()
+    })
+}
+
+/// # Safety
+/// The caller supplies the validated byte payload of an X11 STRING property.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn child_class_offset(bytes: *const u8, n: u32) -> u32 {
+    let data = unsafe { slice::from_raw_parts(bytes, n as usize) };
+    foreground::class_offset(data).unwrap_or(0) as u32
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn child_reject(c: &mut RejectedChildren, window: u64) {
+    c.record(window);
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn child_invalidate(c: &mut RejectedChildren, window: u64) {
+    c.invalidate(window);
 }
 
 #[unsafe(no_mangle)]

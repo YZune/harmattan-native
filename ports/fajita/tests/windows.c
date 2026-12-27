@@ -28,7 +28,25 @@ static int activity_event(int gesture, int pressed) {
 /* A host Xvfb has no evdev. Only this test client synthesizes pointer events. */
 #include "../contacts.h"
 static int panel_contact(const struct contacts *input, struct action a);
+static Display *client;
+#ifdef FAJITA_LINUX_739
+#include <xcb/xcbext.h>
+/* Withdraw a real window on the other connection after submission of a
+ * complete batch, without depending on a sleep or a racing test thread. */
+static Window withdraw_on_reply;
+static void *observed_reply(xcb_connection_t *c, unsigned sequence, xcb_generic_error_t **error) {
+    void *reply = xcb_wait_for_reply(c, sequence, error);
+    if (withdraw_on_reply) {
+        XUnmapWindow(client, withdraw_on_reply);
+        XSync(client, False);
+        withdraw_on_reply = None;
+    }
+    return reply;
+}
+#define xcb_wait_for_reply observed_reply
+#endif
 #include "../windows.h"
+#undef xcb_wait_for_reply
 
 static int panel_contact(const struct contacts *input, struct action a) {
     assert(a.kind == UP || (input && input->live == 1));
@@ -36,7 +54,6 @@ static int panel_contact(const struct contacts *input, struct action a) {
            (a.kind == MOVE || XTestFakeButtonEvent(d, 1, a.kind == DOWN, 0));
 }
 
-static Display *client;
 static struct touch t;
 static long contact_ms;
 static long msec(void) { return contact_ms; }

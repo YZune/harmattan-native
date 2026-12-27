@@ -33,7 +33,7 @@ static void ui_drag(int x, int y, int dx, int dy) {
     for (int i = 0; i <= 12; ++i) {
         ui_point(panel_x(x + dx*i/12), panel_y(y + dy*i/12), 1);
         usleep(21000);
-        if (!need_frame(msec(), 1) || !present_frame(NULL))
+        if (!need_frame(msec(), 1) || !render_frame(NULL, 0, -1))
             ++errors;
     }
     ui_point(0, 0, 0);

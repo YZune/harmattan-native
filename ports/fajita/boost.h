@@ -79,6 +79,8 @@ struct boost_state {
     uint32_t gpu_hits;
     uint32_t errors;
     uint32_t off;
+    int64_t observed_frame_ms;
+    uint32_t frame_run;
 };
 
 _Static_assert(sizeof(struct boost_inputs) == 40 && _Alignof(struct boost_inputs) == 8,
@@ -91,7 +93,7 @@ _Static_assert(sizeof(struct boost_focus_ops) == 5 * sizeof(void *) &&
                "Rust boost_focus_ops layout");
 _Static_assert(sizeof(struct boost_focus_state) == 16 && _Alignof(struct boost_focus_state) == 8,
                "Rust boost_focus_state layout");
-_Static_assert(sizeof(struct boost_state) == 104 && _Alignof(struct boost_state) == 8,
+_Static_assert(sizeof(struct boost_state) == 120 && _Alignof(struct boost_state) == 8,
                "Rust boost_state layout");
 
 int32_t boost_latency_us(void);

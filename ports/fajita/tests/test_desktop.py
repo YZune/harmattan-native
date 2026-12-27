@@ -329,6 +329,34 @@ class Desktop(unittest.TestCase):
             return '\n'.join(lines) + '\n'
         base = report()
         replay.check_keyboard_sources(base)
+        # Emit the same observations in the order used by this fixture.
+        # Keep the historical text checks, including all negative cases below.
+        compact = base
+        for kind, field, rows in (('B', 'book', book_frames), ('D', 'display', display_frames)):
+            for i, (ms, rgb) in enumerate(rows):
+                compact = compact.replace(f'WM {field}_frame={i} ms={ms} {field}={rgb}\n',
+                                          f'WM K{kind} {i} {ms} {rgb}\n')
+        for i, (ms, keys, book, display) in enumerate(sample_data, 1):
+            compact = compact.replace(
+                f'WM key_edge={i} ms={ms} keys={keys} book={book} display={display}\n',
+                f'WM KE {i} {ms} {keys} {book} {display}\n')
+        self.assertLess(len(compact), len(base))
+        self.assertEqual(replay._keyboard_report(compact), base)
+        diagnostic = 'WM KDIAG 448\n'
+        self.assertEqual(replay._keyboard_report(diagnostic + compact), diagnostic + base)
+        self.assertEqual(replay._keyboard_report(diagnostic + base), diagnostic + base)
+        replay.check_keyboard_sources(compact)
+        for damaged in (compact + 'WM display_frame=0 ms=30000 display=' + early + '\n',
+                        compact + 'WM KB 1 30100 000000,000000\n',
+                        compact + 'WM KE 9 35150\n',
+                        compact.replace('WM KD 1 ', 'WM KD 2 ', 1),
+                        compact.replace('WM KE 8 ', 'WM KE 7 ', 1),
+                        compact.replace(f'WM KB 0 {book_frames[0][0]} ', 'WM KB 0 123 ', 1),
+                        compact.replace(f'WM KE 8 {sample_data[-1][0]} {settled}',
+                                        f'WM KE 8 {sample_data[-1][0]} {black}', 1)):
+            self.assertNotEqual(compact, damaged)
+            with self.assertRaises(ValueError):
+                replay.check_keyboard_sources(damaged)
         # A 16 ms display sample can be missed between two recorded edges;
         # the surrounding source and background states must still explain
         # the whole held interval without a liveness witness.
