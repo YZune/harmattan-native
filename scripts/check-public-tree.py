@@ -54,6 +54,7 @@ def allowed(name):
             'ports/fajita/camera/lib.rs', 'ports/fajita/camera/probe.rs',
             'ports/fajita/camera/flash.rs', 'ports/fajita/camera/source.rs',
             'ports/fajita/position.rs',
+            'ports/fajita/cellular/lib.rs', 'ports/fajita/cellular/bus.rs', 'ports/fajita/cellular/replay.rs',
             'ports/fajita/wcn739/lib.rs', 'ports/fajita/wcn739/connect.rs', 'ports/fajita/wcn739/interface.rs',
             'ports/fajita/wcn739/lease.rs', 'ports/fajita/wcn739/web.rs', 'ports/fajita/wcn739/mce.rs',
             'ports/fajita/wcn739/radio.rs'):

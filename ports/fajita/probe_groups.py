@@ -28,8 +28,8 @@ def home(name):
     return 'documents_home' if name == 'office' else name + '_home'
 
 
-# No radio, no station interface. Both jobs use exactly the Lock timeline.
-OFFLINE_ICD = ('connectivity', 'wlancond')
+# No radio, no station interface. All three use exactly the Lock timeline.
+OFFLINE_ICD = ('connectivity', 'wlancond', 'cellular')
 
 
 def interactions(name):
@@ -42,7 +42,7 @@ def defines(name):
     # code and resources as its members, without accepting arbitrary mixes.
     flags = [f'-DPROBE_NAME="{name}"',
              *(f'-DPROBE_{key.upper()}=1' for key in (name, *GROUPS.get(name, ())))]
-    if name == 'wlancond':
+    if name in ('wlancond', 'cellular'):
         flags.append('-DPROBE_CONNECTIVITY=1')
     if name in OFFLINE_ICD:
         flags.append('-DPROBE_LOCK=1')

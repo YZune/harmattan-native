@@ -67,8 +67,30 @@ PINS = {
 }
 
 
-def select(retail):
-    for name in PINS:
+CELL_PROVIDER = 'usr/share/contextkit/providers/com.nokia.csd.CSNet.context'
+CELL_CLIENT = 'lib/libcellular-qt.so.1'
+# PR1.3 Blanco source, composited pixels on the black launcher and the
+# same crop on the original lock wallpaper. Exclude the battery and clock.
+CELL_ICONS = {
+    'network4': (20, '43d51691339a48ba3699b8fc27413112446c2eeb27f74c222e5bab6c82eaf499',
+                 'dbc945fb25805009708896783288ef312978187b2f5b9b951c5f23eb83278636',
+                 '571a88402cd4207788a27c56024f0ac949833217687c36b7eac9efe642ba5be5'),
+    'no-simcard': (26, '06979d939befedc42c7e609dab880edf9384b5afad454375ad2c610a9a17decb',
+                   '95ebbac918233a654acf9a4bfda4a297de2f4af9d7fb6404a58db46e3780822e',
+                   '753fa4c7ba7a4615360347e910503258b689d2575e73f9a39ea087c612eea035'),
+}
+CELLULAR = {
+    'usr/lib/icd2/libicd_network_gprs.so': 'a28f28f54fe56342033b0f68a96832ffb26233d0239275165e0524f349b5c230',
+    'etc/gconf/gconf.xml.defaults/system/osso/connectivity/network_type/GPRS/%gconf.xml':
+        '9c206b1d158e0a426c3542f03d74029ac7f86c2c32b1ef4216aa5e5917c1223c',
+    'etc/gconf/gconf.xml.defaults/schemas/system/osso/connectivity/network_type/GPRS/%gconf.xml':
+        '542886eedfd11390aa9a30a343e36f922843954b8be1a4ce5bcdb735b05a4c5f',
+    CELL_PROVIDER: '6b8e7587ef9b39a4100b2940d2f40e69579424586f3098467794ed8c697f40c5',
+}
+
+
+def select(retail, probe=None):
+    for name in (PINS | CELLULAR if probe == 'cellular' else PINS):
         # The ELF closure resolves original SONAME links in /usr/lib.
         if name not in LIBRARIES:
             retail.include('/'+name, executable=name.startswith(('usr/sbin/', 'usr/lib/')))
@@ -97,8 +119,47 @@ def policy(rules, probe='connectivity'):
                   send_member='req_radio_states_change')
 
 
+def cellular_policy(rules):
+    # Apply after the normal CSNet denial. The two Properties methods may
+    # read only the fixed fields on the adapter. No SIM PIN or data requests.
+    for service in ('SIM', 'CSNet', 'GPRS', 'ContextProvider'):
+        ET.SubElement(rules, 'allow', own='com.nokia.csd.'+service)
+    for target, interface, member in (
+            ('SIM', 'com.nokia.csd.SIM', 'GetSIMStatus'),
+            ('SIM', 'com.nokia.csd.SIM.Identity', 'GetHPLMN'),
+            *((name, 'org.freedesktop.DBus.Properties', method)
+              for name in ('CSNet', 'GPRS') for method in ('Get', 'GetAll'))):
+        ET.SubElement(rules, 'allow', send_type='method_call', send_destination='com.nokia.csd.'+target,
+                      send_path='/com/nokia/csd/'+target.lower(), send_interface=interface, send_member=member)
+
+
+def _verify_cellular_icons(tree, meta):
+    from retail_pixels import decode
+    for name, (width, source, black, _) in CELL_ICONS.items():
+        path = 'usr/share/themes/blanco/meegotouch/icons/icon-s-status-'+name+'.png'
+        require(meta['sources'].get(path) == dict(source='/'+path, sha256=source), 'wrong cellular icon')
+        rgba = decode(tree.resolve(path), source, width, 20, 4)
+        rgb = bytes((rgba[i+c]*rgba[i+3]+127)//255 for i in range(0, len(rgba), 4) for c in range(3))
+        require(sha(rgb) == black, 'wrong cellular status reference')
+
+
+def check_cellular_icon(label, rgb):
+    if label in ('zero', 'resumed'):  # Calculator hides the status bar.
+        return
+    require(label in ('home', 'unlocked', 'early', 'lock', 'cancel', 'locked_again') and
+            len(rgb) == 480*854*3, 'unexpected cellular frame')
+    icon = 'no-simcard' if label == 'locked_again' else 'network4'
+    width, _, black, wallpaper = CELL_ICONS[icon]
+    expected = wallpaper if label in ('lock', 'cancel', 'locked_again') else black
+    at = 3*(480*5+39)
+    tile = b''.join(rgb[at+y*1440:at+y*1440+3*width] for y in range(20))
+    require(sha(tile) == expected, 'wrong original cellular status icon '+label)
+
+
 def verify(tree, meta):
     enabled = meta.get('probe') in probe_groups.OFFLINE_ICD
+    cellular = meta.get('probe') == 'cellular'
+    pins = PINS | CELLULAR if cellular else PINS
     control = meta.get('probe') == 'wlancond'
     init = tree.resolve('init')
     stage = (meta.get('hardware') or {}).get('wcn739')
@@ -114,6 +175,24 @@ def verify(tree, meta):
             (b'wcn-owner' in observer) == driver and
             (b'state_req\0' in tree.resolve('bin/bus-check')) == enabled,
             'wrong connectivity diagnostic contents')
+    require(('bin/cellular' in tree.rows) == cellular and (CELL_PROVIDER in tree.rows) == cellular and
+            (b'/bin/cellular' in init) == cellular, 'wrong cellular replay contents')
+    if cellular:
+        require(not {'resident', 'rom', 'modem_check', 'usb_network', 'wcn739'}.intersection(meta['hardware'])
+                and not {'power_check', 'live_session', 'hot_time', 'module_trials', 'performance'}.intersection(meta),
+                'cellular requires an isolated offline RAM image')
+        _verify_cellular_icons(tree, meta)
+        adapter = tree.rows['bin/cellular']
+        client = 'b5c92e92f0430597062044f9020a1bd23971191041f1867a16d7c059b57c911b'
+        require(adapter.mode == stat.S_IFREG | 0o755 and adapter.data[:6] == b'\x7fELF\x01\x01'
+                and adapter.data[18:20] == b'\x28\0'
+                and all(name in adapter.data for name in (b'libcellular-qt.so.1', b'libcontextsubscriber.so.0',
+                        b'libcontextprovider.so.0', b'GetSIMStatus', b'Cellular.SignalBars', b'CELL before '))
+                and meta['sources'].get(CELL_CLIENT) == dict(source='/usr/lib/libcellular-qt.so.1.0.0', sha256=client)
+                and sha(tree.resolve(CELL_CLIENT)) == client
+                and not any(k.startswith(('usr/lib/csd/', 'usr/share/dbus-1/system-services/com.nokia.csd'))
+                            or k in ('usr/sbin/csd', 'usr/bin/csd', 'usr/sbin/cmt-reset') for k in tree.rows),
+                'wrong offline cellular adapter or client')
     for name, (_, digest) in CONTROL.items():
         item = tree.rows.get(name+'.ko')
         require((item is not None) == control and
@@ -121,7 +200,7 @@ def verify(tree, meta):
                 (('/'+name+'.ko').encode() in init) == control, 'wrong nl80211 module '+name)
     files = {k for k, entry in tree.rows.items() if not stat.S_ISDIR(entry.mode)
              and (k.startswith('usr/lib/icd2/') or '/osso/connectivity/' in k)}
-    expected = {k for k in PINS if services and k.startswith(('usr/lib/icd2/', 'etc/gconf/'))}
+    expected = {k for k in pins if services and k.startswith(('usr/lib/icd2/', 'etc/gconf/'))}
     if (meta.get('hardware') or {}).get('wcn_settings'):
         import wcn_settings
         expected |= wcn_settings.GCONF_FILES
@@ -141,13 +220,13 @@ def verify(tree, meta):
                 and b'com.nokia.wlancond' in observer, 'wrong physical listener policy')
     if not enabled and not driver:
         return
-    inputs = (WLAN, 'lib/libnl.so.1', 'lib/libnfnetlink.so.0', 'lib/libnetfilter_log.so.1') if driver and not station else PINS
+    inputs = (WLAN, 'lib/libnl.so.1', 'lib/libnfnetlink.so.0', 'lib/libnetfilter_log.so.1') if driver and not station else pins
     for name in inputs:
         item = tree.rows.get(name)
-        source = dict(source=LIBRARIES.get(name, '/'+name), sha256=PINS[name])
+        source = dict(source=LIBRARIES.get(name, '/'+name), sha256=pins[name])
         executable = not name.startswith(('etc/', 'usr/share/'))
         require(item and item.mode == stat.S_IFREG | (0o755 if executable else 0o644)
-                and meta['sources'].get(name) == source and sha(item.data) == PINS[name],
+                and meta['sources'].get(name) == source and sha(item.data) == pins[name],
                 'changed connectivity input '+name)
     if driver:
         return
@@ -184,28 +263,56 @@ def check_runtime(text, probe='connectivity'):
                 f'ICD {stage} active=0 wlancond=0 context=disconnected']
 
     expected = ['[OK] PR1.3 board before rc=0', 'ICD_VERSION wlancond=4.0.105+0m8', board]
+    cellular = probe == 'cellular'
+    network = NETWORK
+    if cellular:
+        owners = re.findall(r'^OWNER Cellular pid=([1-9]\d*) uid=1000 gid=1000$', text, re.M)
+        require(len(owners) == 1 and int(owners[0]) > 1 and owners[0] != pid, 'missing cellular process')
+        cell = owners[0]
+        error = re.search(r'^CELL failed step=(\d{1,2}) code=(\d{1,3})$', text, re.M)
+        if error:
+            raise ValueError('cellular observer failed at step '+error[1]+' with code '+error[2])
+        network = (*NETWORK, 'gprs')
+        expected.extend(['[OK] PR1.3 cellular ready rc=0', f'CELL ready pid={cell} system=4 session=0',
+                         '[OK] PR1.3 cellular before rc=0',
+                         f'CELL GPRS GetAll pid={pid}',
+                         f'CELL before pid={cell} states=19 sim=1/4/5/0 owner_change=1 stale=0 home=4 packet=0'])
     if control:
         expected.extend(['module /rfkill.ko loaded', 'module /cfg80211.ko loaded',
                          '[OK] PR1.3 wlancond rc=0', 'ICD_WLAN foreground=1 exit=1 blocked=no-interface'])
         board = board.replace('drivers=0', 'nl80211=1 phy=0')
     expected.extend([*sample('before'), f'ICD_NAMESPACE pid={pid} isolated=1'])
     modules = [('Connectivity', 'libconnsettings.so.0')]
-    for group, names in [('network', NETWORK), ('policy', POLICIES)]:
+    for group, names in [('network', network), ('policy', POLICIES)]:
         modules.extend((f'Icd_{group}_{n}', f'libicd_{group}_{n}.so') for n in names)
     for role, module in modules:
         expected.extend((f'PROCESS {role} /{ICD} pid={pid} QtGui=0 {module}=1 emulation=0',
                          f'OWNER {role} pid={pid} uid=1000 gid=1000'))
+    if cellular:
+        expected.extend([f'CELL_NAMESPACE pid={cell} isolated=1',
+                         f'PROCESS Cellular /bin/cellular pid={cell} QtGui=0 libcontextprovider.so.0=1 emulation=0',
+                         f'OWNER Cellular pid={cell} uid=1000 gid=1000',
+                         '[OK] PR1.3 cellular after rc=0',
+                         f'CELL after pid={cell} states=3 home=4 loss=0 absent=0 packet=0'])
     expected.extend([*sample('after'), '[OK] PR1.3 board after rc=0', board])
     prefixes = ('BOARD ', 'ICD ', 'ICD_', 'EXIT icd2=', 'OWNER Connectivity ', 'OWNER Icd_',
                 'PROCESS Connectivity ', 'PROCESS Icd_', '[OK] PR1.3 board ', '[OK] PR1.3 ICD ',
                 '[FAIL] PR1.3 board ', '[FAIL] PR1.3 ICD ', 'module /rfkill.', 'module /cfg80211.',
-                '[OK] PR1.3 wlancond ', '[FAIL] PR1.3 wlancond ')
+                '[OK] PR1.3 wlancond ', '[FAIL] PR1.3 wlancond ', 'CELL ', 'CELL_NAMESPACE ',
+                'OWNER Cellular ', 'PROCESS Cellular ', 'EXIT cellular=',
+                '[OK] PR1.3 cellular ', '[FAIL] PR1.3 cellular ')
     require([line for line in text.splitlines() if line.startswith(prefixes)] == expected,
             'unexpected or out-of-order connectivity evidence')
     require(0 < text.find('\nICD before ') < text.find('\nUI_TEST image=0 label=home ')
             < text.find('\nUI_TEST image=5 label=zero ') < text.find('\nICD_NAMESPACE ')
             < text.find('\nICD after ') < text.find('\n[OK] PR1.3 board after ')
             < text.find(f'\nWM probe={probe} '), 'missing connectivity samples across screen lock')
-    return dict(offline=True, active=0, context='disconnected', network_modules=len(NETWORK),
-                policy_modules=len(POLICIES), samples=2, nl80211=control,
-                wlancond='no-interface' if control else 'version-only')
+    result = dict(offline=True, active=0, context='disconnected', network_modules=len(network),
+                  policy_modules=len(POLICIES), samples=2, nl80211=control,
+                  wlancond='no-interface' if control else 'version-only')
+    if cellular:
+        require(text.index('\n[OK] PR1.3 board after ') < text.find('\nUI_TEST image=6 label=locked_again ')
+                < text.index('\nWM probe=cellular '), 'missing lock after synthetic card removal')
+        result['cellular'] = dict(synthetic=True, checkpoints=22, owner_changes=1, packet_data=False,
+                                  icd_gprs_query=True)
+    return result

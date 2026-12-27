@@ -673,6 +673,8 @@ def check_session(session, text, meta):
         home = ['home', 'unlocked', 'early', 'launcher', 'final_home']
     for key, window, lock, rgb in ui.verified_frames(session, images, doubled=doubled,
                                                     bilinear=meta.get('bilinear', False)):
+        if name == 'cellular':
+            connectivity.check_cellular_icon(key, rgb)
         if roles[key] != 'duicontrolpanel.launch' or name in ('density', 'raster'):
             # openContactCard creates a separate sheet in the same Contacts process.
             surface = 'card' if name == 'search' and key == 'card' else roles[key]

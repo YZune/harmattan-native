@@ -526,7 +526,7 @@ int main() {
                 script = re.sub(r'\((\d+) \+ 1000 \+ (\d+) - 13200\)',
                                 lambda m: str(int(m[1]) + 1000 + int(m[2]) - 13200), script)
                 images = re.findall(r'SNAP\(\d+, (\w+)\)|PAN, "(\w+)"', script)
-                cancel = name in ('lock', 'wallpaper', 'interaction', 'connectivity', 'wlancond')
+                cancel = name in ('lock', 'wallpaper', 'interaction', *probe_groups.OFFLINE_ICD)
                 prelude = ['cancel', 'unlocked'] if cancel else ['unlocked']
                 self.assertEqual([shot or pan for shot, pan in images], prelude+['early']+shots.split())
                 self.assertTrue(script.rstrip().endswith(f'SNAP({last}, {shots.split()[-1]}),'))

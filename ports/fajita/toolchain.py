@@ -331,6 +331,14 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
                             *(['--cfg', 'nl80211'] if '-DPROBE_WLANCOND=1' in bus_flags else []),
                             SRC/'connectivity.rs', '-o', board], check=True)
             tree.file(connectivity.BOARD, board.read_bytes(), 0o755)
+            if '-DPROBE_CELLULAR=1' in flags:
+                obj = qt_object(touch_sysroot, 'cellular', '-fno-pie', '-fno-use-cxa-atexit',
+                                '-isystem', inc/'dbus-1.0')
+                cellular = rust_library(scratch, 'cellular', target=EGL_TARGET)
+                compile_one('bin/cellular', *arm32, '-Wl,--gc-sections,-s', obj, cellular,
+                            *libraries('lib/libcellular-qt.so.1', 'lib/libcontextprovider.so.0',
+                                       'lib/libcontextsubscriber.so.0', 'lib/libdbus-1.so.3', 'lib/libQtDBus.so.4',
+                                       'lib/libQtCore.so.4', 'lib/libstdc++.so.6', 'lib/libgcc_s.so.1', 'lib/libc.so.6'))
             if '-DPROBE_WLANCOND=1' in bus_flags:
                 compile_one('bin/wlancond-check', *arm64, '-Wl,-no-pie,--allow-shlib-undefined',
                             '-Wl,--dynamic-linker=/lib/ld-musl-aarch64.so.1', start, init,

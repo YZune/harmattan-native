@@ -25,6 +25,16 @@ class MessageBus(unittest.TestCase):
         with patch.dict(bus.PIN, {bus.ORIGINAL: ('/reference', image.sha(original))}):
             system = ET.fromstring(bus.system_bus(original))
             enabled = ET.fromstring(bus.system_bus(original, haptics=True)).find('policy')
+            cellular = ET.fromstring(bus.system_bus(original, probe='cellular')).find('policy')
+            for probe in (None, 'connectivity', 'wlancond', 'lock', 'phone'):
+                ordinary = ET.fromstring(bus.system_bus(original, probe=probe)).find('policy')
+                self.assertFalse([a for a in ordinary.findall('allow')
+                                  if any('com.nokia.csd.' in value for value in a.attrib.values())])
+                self.assertIsNotNone(ordinary.find('deny[@send_destination="com.nokia.csd.CSNet"]'))
+            csnet = [rule for rule in cellular if rule.get('send_destination') == 'com.nokia.csd.CSNet']
+            self.assertEqual([(rule.tag, rule.get('send_member')) for rule in csnet],
+                             [('deny', None), ('allow', 'Get'), ('allow', 'GetAll')])
+            self.assertIsNotNone(cellular.find('deny[@send_member="req_radio_states_change"]'))
             self.assertRaises(ValueError, bus.system_bus, original+b' ')
         self.assertEqual({a.get('own') for a in enabled.findall('allow[@own]')},
                          set(bus.SYSTEM_NAMES) | feedback.ROUTES.keys())

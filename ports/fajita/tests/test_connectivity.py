@@ -5,18 +5,81 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import Mock, patch
 from xml.etree import ElementTree as ET
 
 SRC = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SRC))
 import connectivity as icd
-from image import Tree
+from image import Tree, sha
+import device_mode
 import probe_groups
 import probes
 import toolchain
 
 
 class Connectivity(unittest.TestCase):
+    def test_cellular_adapter(self):
+        with tempfile.TemporaryDirectory() as folder:
+            binary = Path(folder)/'states'
+            subprocess.run([toolchain.rustc(), '--edition=2024', '-Dwarnings', '--test',
+                            SRC/'cellular/lib.rs', '-o', binary], check=True)
+            subprocess.run([binary], check=True, capture_output=True)
+
+    def test_cellular_uses_lock_and_only_reads_the_sim_and_network(self):
+        self.assertEqual(probes.CASES['cellular'], probes.CASES['lock'])
+        self.assertEqual(probe_groups.defines('cellular'),
+                         ['-DPROBE_NAME="cellular"', '-DPROBE_CELLULAR=1',
+                          '-DPROBE_CONNECTIVITY=1', '-DPROBE_LOCK=1'])
+        rules = ET.Element('policy')
+        icd.policy(rules, 'cellular')
+        device_mode.restrict_bus(rules)
+        self.assertFalse(rules.findall('allow[@send_destination="com.nokia.csd.CSNet"]'))
+        icd.cellular_policy(rules)
+        self.assertEqual({a.get('own') for a in rules.findall('allow[@own]')},
+                         set(icd.SERVICES) | {'com.nokia.csd.'+name for name in
+                                              ('SIM', 'GPRS', 'CSNet', 'ContextProvider')})
+        entries = [a for a in rules.findall('allow[@send_destination]')
+                   if a.get('send_destination').startswith('com.nokia.csd.')]
+        self.assertEqual([a.get('send_member') for a in entries],
+                         ['GetSIMStatus', 'GetHPLMN', 'Get', 'GetAll', 'Get', 'GetAll'])
+        for rule in entries:
+            target = rule.get('send_destination').split('.')[-1]
+            self.assertEqual(rule.get('send_type'), 'method_call')
+            self.assertEqual(rule.get('send_path'), '/com/nokia/csd/'+target.lower())
+            self.assertIn(rule.get('send_interface'), ('com.nokia.csd.SIM', 'com.nokia.csd.SIM.Identity')
+                          if target == 'SIM' else ('org.freedesktop.DBus.Properties',))
+        self.assertIsNotNone(rules.find('deny[@send_member="req_radio_states_change"]'))
+
+    def test_only_cellular_includes_the_unmodified_gprs_chain(self):
+        for name in (None, 'connectivity', 'wlancond', 'cellular'):
+            retail = Mock()
+            icd.select(retail, name)
+            files = {call.args[0][1:] for call in retail.include.call_args_list}
+            extra = set(icd.CELLULAR) if name == 'cellular' else set()
+            self.assertEqual(files, (set(icd.PINS)-set(icd.LIBRARIES)) | extra)
+        self.assertEqual(len(icd.CELLULAR), 4)
+        self.assertTrue(all('/GPRS/' in k or k == icd.CELL_PROVIDER or k.endswith('/libicd_network_gprs.so')
+                            for k in icd.CELLULAR))
+
+    def test_cellular_pixels_cover_home_lock_and_removal(self):
+        icons = {'network4': (20, '', sha(bytes([1])*1200), sha(bytes([2])*1200)),
+                 'no-simcard': (26, '', '', sha(bytes([3])*1560))}
+        with patch.dict(icd.CELL_ICONS, icons):
+            for key, color in (('home', 1), ('lock', 2), ('cancel', 2), ('unlocked', 1),
+                               ('early', 1), ('locked_again', 3)):
+                with self.subTest(key=key):
+                    rgb = bytearray([color])*(480*854*3)
+                    icd.check_cellular_icon(key, rgb)
+                    # Change one channel on the right edge, including the
+                    # six extra columns of the absent-SIM artwork.
+                    rgb[3*(480*24+39+(26 if color == 3 else 20))-1] ^= 1
+                    with self.assertRaises(ValueError):
+                        icd.check_cellular_icon(key, rgb)
+            for label in ('home', 'unexpected'):
+                with self.assertRaises(ValueError):
+                    icd.check_cellular_icon(label, b'')
+
     def test_offline_board(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
@@ -68,7 +131,8 @@ class Connectivity(unittest.TestCase):
         tree.file('init', b'')
         tree.file('bin/bus-check', b'')
         icd.verify(tree, {})
-        for path in (icd.ICD, icd.WLAN, icd.BOARD, icd.PROVIDER, 'usr/lib/icd2/libicd_network_wlan.so',
+        for path in (icd.ICD, icd.WLAN, icd.BOARD, icd.PROVIDER, *icd.CELLULAR, 'bin/cellular',
+                     'usr/lib/icd2/libicd_network_wlan.so',
                      'home/user/.gconf/system/osso/connectivity/IAP/example/%gconf.xml'):
             tree.file(path, b'')
             with self.assertRaises(ValueError):
@@ -128,6 +192,45 @@ class Connectivity(unittest.TestCase):
             report += ''.join(f'ICD_BUS {name} pid=44 other=0\n' for name in icd.SERVICES)
             report += f'ICD {stage} active=0 wlancond=0 context=disconnected\n'
         return report+'[OK] PR1.3 board after rc=0\n'+board+'WM probe=connectivity ms=27369\n'
+
+    def test_cellular_evidence_links_observers_and_disconnected_icd(self):
+        report = self.evidence().replace('WM probe=connectivity', 'UI_TEST image=6 label=locked_again front=calc\n'
+                                        'WM probe=cellular')
+        report = report.replace('[OK] PR1.3 ICD before', (
+            '[OK] PR1.3 cellular ready rc=0\nCELL ready pid=43 system=4 session=0\n'
+            '[OK] PR1.3 cellular before rc=0\n'
+            'CELL GPRS GetAll pid=44\n'
+            'CELL before pid=43 states=19 sim=1/4/5/0 owner_change=1 stale=0 home=4 packet=0\n'
+            '[OK] PR1.3 ICD before'))
+        report = report.replace('PROCESS Icd_policy_merge', (
+            'PROCESS Icd_network_gprs /usr/sbin/icd2 pid=44 QtGui=0 libicd_network_gprs.so=1 emulation=0\n'
+            'OWNER Icd_network_gprs pid=44 uid=1000 gid=1000\nPROCESS Icd_policy_merge'))
+        report = report.replace('[OK] PR1.3 ICD after', (
+            'CELL_NAMESPACE pid=43 isolated=1\n'
+            'PROCESS Cellular /bin/cellular pid=43 QtGui=0 libcontextprovider.so.0=1 emulation=0\n'
+            'OWNER Cellular pid=43 uid=1000 gid=1000\n[OK] PR1.3 cellular after rc=0\n'
+            'CELL after pid=43 states=3 home=4 loss=0 absent=0 packet=0\n[OK] PR1.3 ICD after'))
+        check = icd.check_runtime(report, 'cellular')
+        self.assertEqual(check['network_modules'], 6)
+        self.assertEqual(check['cellular']['checkpoints'], 22)
+        self.assertFalse(check['cellular']['packet_data'])
+        for old, new in [('pid=43', 'pid=44'), ('session=0', 'session=1'), ('system=4', 'system=3'),
+                         ('GetAll pid=44', 'GetAll pid=43'), ('owner_change=1', 'owner_change=0'),
+                         ('stale=0', 'stale=1'), ('packet=0', 'packet=1'),
+                         ('sim=1/4/5/0', 'sim=1/5/4/0'), ('libicd_network_gprs.so=1', 'libicd_network_gprs.so=0'),
+                         ('image=6 label=locked_again', 'image=6 label=lock'),
+                         ('states=19', 'states=18'), ('states=3', 'states=2'), ('absent=0', 'absent=4'),
+                         ('pid=43 isolated=1', 'pid=43 isolated=0'), ('context=disconnected', 'context=connected'),
+                         ('cellular after rc=0', 'cellular after rc=45')]:
+            with self.subTest(old=old), self.assertRaises(ValueError):
+                icd.check_runtime(report.replace(old, new), 'cellular')
+        for suffix in ('CELL failed step=0\n', 'EXIT cellular=0\n', 'CELL ready pid=43 system=4 session=0\n'):
+            with self.assertRaises(ValueError):
+                icd.check_runtime(report+suffix, 'cellular')
+        with self.assertRaises(ValueError):
+            icd.check_runtime(report, 'connectivity')
+        with self.assertRaises(ValueError):
+            icd.check_runtime(self.evidence(), 'cellular')
 
     def test_requires_same_process_and_two_offline_observations(self):
         report = self.evidence()

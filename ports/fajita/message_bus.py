@@ -83,6 +83,8 @@ def system_bus(original, *, haptics=False, probe=None, wcn_driver=False, station
     if probe in probe_groups.OFFLINE_ICD:
         connectivity.policy(policy, probe)
     device_mode.restrict_bus(policy)
+    if probe == 'cellular':
+        connectivity.cellular_policy(policy)
     ET.indent(bus, space='  ')
     return ET.tostring(bus) + b'\n'
 

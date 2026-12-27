@@ -43,6 +43,24 @@ On the paired 6T, PR1.3 libnl found `nl80211` on both reads. Foreground `wlancon
 
 The original `wlancond` 4.0.105+0m8 also has a conditional call to `/usr/bin/wl1271-cal` and accesses the WL1271 scan settings under `/sys/devices/platform/wl1271/`. These paths belong to the N9 hardware. The diagnostic excludes that calibration program. It does not establish compatibility with the 6T's WCN3990, explain the historical crashes or test scanning, association or DHCP.
 
+### Offline cellular registration
+
+Use `CASE=cellular` for [one paired 7.3.9 RAM replay](gles.md#run-and-verify-one-paired-replay) with the offline bundle. The Lock schedule and the existing board checks still apply. Only this diagnostic includes the PR1.3 GPRS plugin, its two GConf files and the CSNet ContextKit descriptor. The default desktop, WLAN and the standard graphics checklist are unchanged.
+
+The N9 `csd` plugins expect Nokia ISI. The 6T offline image has no such transport. A [Rust device adapter](cellular/lib.rs) serves a read-only subset on the system bus as UID 1000 in a private network namespace. It runs as ARM32 to use the original libraries. [Qt bindings](cellular.cpp) access the original clients and [Rust](cellular/bus.rs) handles D-Bus messages, including errors and typed property dictionaries. No original executable, library, asset or interaction is replaced. Only init's observer can advance the compiled sequence on an inherited socket.
+
+| PR1.3 consumer | Required evidence |
+| --- | --- |
+| `libcellular-qt` | SIM replies and change notifications agree for no card, PIN, PUK and ready. The observer requests signal-bar notifications explicitly. It checks registration against Qt's own enumerator, including the valid `UnknownStatus` value of −1. |
+| ContextKit and `sysuid` | Registration, service, operator names and bars follow the synthetic state. Both technology keys stay unset and packet data stays false. Four bars must match the Blanco pixels on Home and across the first lock. The second lock must show the original absent-card icon. |
+| `icd2` | The first successful GPRS `GetAll` must come from the same process that owns ICD2 and loads all six network and nine policy plugins. Connection count stays zero and `Internet.NetworkState` stays disconnected at both samples. |
+
+The [replay](cellular/replay.rs) checks 19 snapshots before the first lock. It covers searching, home, signal changes, lost coverage, rejection, power off, roaming and a duplicate update. The adapter releases and reacquires its three CSD names on a new connection, keeping the ContextKit provider alive. It clears state, rejects an old event and registers again. After unlocking and opening Calculator, a fresh observer checks the held state, loss of service and card removal. These 22 observations include one repeated checkpoint.
+
+`460/00` and `CMCC Test` are synthetic mainland China Mobile test values. No SIM identity or PIN is read or submitted. The diagnostic has no APN, data activation, route changes, call or SMS operations. It cannot demonstrate actual LTE, IMS, VoLTE, emergency calls or network coverage. The [radio restrictions](hardware.md) still apply.
+
+Two fresh 7.3.9 RAM runs on the paired 6T passed all 22 observations and eight frames each. They returned to fastboot in 78 and 80 seconds with both slots unchanged. Each cold rebuild reproduced its own image, hardware package and manifest. A separate `connectivity` run kept five network plugins. All 9,505 original inputs in that run matched the cellular builds. This targeted diagnostic checks the recorded pixels and leaves hands-on testing and full L4 acceptance separate.
+
 ## Original WLAN station
 
 The [paired station](hardware.md#paired-739-radio-stages) is a temporary client of the PR1.3 stack. Its inputs are the same five network and nine policy plugins as the offline diagnostic. The registered WCN3990 and its `nl80211` interface are visible to the daemons. The test does not install an N9 calibration program or supply a replacement supplicant.

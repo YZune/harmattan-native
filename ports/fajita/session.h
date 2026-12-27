@@ -79,6 +79,9 @@ static pid_t system_bus_pid, session_bus_pid, config_pid, sensor_pid;
 #ifdef PROBE_CONNECTIVITY
 static pid_t icd_pid;
 #endif
+#ifdef PROBE_CELLULAR
+static pid_t cellular_pid;
+#endif
 #if defined(PROBE_LOCK)
 #define SENSOR_WINDOW "--lock"
 #elif defined(PROBE_OFFICE) || defined(PROBE_FEEDS) || defined(PROBE_VIDEO) || defined(PROBE_ACCOUNTS) || defined(PROBE_MAIL) || defined(PROBE_SYNC) || defined(PROBE_SHARE) || defined(PROBE_TRANSFER) || defined(PROBE_APPGL) || defined(PROBE_ANGRYBIRDS) || defined(PROBE_CAMERA) || defined(PROBE_TERMINAL) || defined(PROBE_MAPS) || defined(PROBE_DRIVE) || defined(PROBE_MAPS_CLEAN) || defined(PROBE_DRIVE_CLEAN) || defined(PROBE_HISTORY) || defined(PROBE_PHONE) || defined(PROBE_DENSITY) || defined(MOTION_CHECK) || defined(POWER_CHECK)
@@ -213,6 +216,10 @@ static pid_t launch(const char *name, char *const args[]) {
             _exit(124);
 #ifdef PROBE_CONNECTIVITY
         if (!strcmp(args[0], "/usr/sbin/icd2") && unshare(CLONE_NEWNET))
+            _exit(124);
+#endif
+#ifdef PROBE_CELLULAR
+        if (!strcmp(args[0], "/bin/cellular") && (dup2(cellular_pair[0], 0) < 0 || unshare(CLONE_NEWNET)))
             _exit(124);
 #endif
 #endif
@@ -1049,6 +1056,9 @@ static void start_view(void) {
         sensor_output = fopen(SENSOR_LOG, "re");
     process_report(store, "TrackerStore", "libtracker-data.so");
     run("PR1.3 bus owners", (char *[]){"/bin/bus-check", NULL}, "BUSES distinct=1");
+#ifdef PROBE_CELLULAR
+    run("PR1.3 cellular before", (char *[]){"/bin/cellular", "before", NULL}, "CELL before ");
+#endif
 #ifdef PROBE_CONNECTIVITY
     run("PR1.3 ICD before", (char *[]){"/bin/bus-check", "before", NULL}, "ICD before active=0");
 #endif
@@ -1186,6 +1196,9 @@ static void check_view(void) {
     child_status(&mapper, "mapper");
 #ifdef PROBE_CONNECTIVITY
     child_status(&icd_pid, "icd2");
+#endif
+#ifdef PROBE_CELLULAR
+    child_status(&cellular_pid, "cellular");
 #endif
     child_status(&heartbeat, "Heartbeat");
     child_status(&mce_pid, "mce");

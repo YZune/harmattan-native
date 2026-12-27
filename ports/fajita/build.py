@@ -546,7 +546,7 @@ def assemble(args):
             sensors.select(retail, tree, args.ams641rw, lock['hardware'])
             message_bus.select(retail)
             if probe in probe_groups.OFFLINE_ICD:
-                connectivity.select(retail)
+                connectivity.select(retail, probe)
             if wcn == 'station':
                 wcn_station.select(retail, web=network, settings=interactive)
                 if interactive:
