@@ -9,6 +9,8 @@ mod array_tests;
 mod buffers;
 mod client;
 mod display;
+#[path = "../scanout/dmabuf.rs"]
+mod dmabuf;
 mod draw;
 mod images;
 mod locations;
@@ -18,6 +20,7 @@ mod pixmaps;
 mod reply;
 #[cfg(not(test))]
 mod runtime;
+mod screen;
 #[cfg(test)]
 mod tests;
 mod transport;

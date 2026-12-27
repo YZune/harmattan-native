@@ -405,7 +405,7 @@ static void ui_shot(const char *label) {
 #if defined(MOTION_CHECK) || defined(APPS_CHECK)
     snapshot_label = label;
 #endif
-    if (need_frame(start, 1) && render_frame(NULL, 1)) {
+    if (need_frame(start, 1) && render_frame(NULL, 1, -1)) {
 #ifdef POWER_CHECK
         /* Init and xbridge use CLOCK_MONOTONIC. Serial delivery can
          * reorder their logs, especially during compression of a PNG. */
@@ -692,7 +692,9 @@ static void inspect_keyboard(long elapsed) {
             have_book = 1;
             unsigned long masked[3] = {book[0] & 0xffffff, book[1] & 0xffffff,
                                        book[2] & 0xffffff};
-            printf("WM book_frame=%u ms=%ld book=%06lx,%06lx,%06lx\n",
+            /* Keep all indices, times and samples in the bounded panel
+             * report. desktop_replay.py expands the three record types. */
+            printf("WM KB %u %ld %06lx,%06lx,%06lx\n",
                    book_frame++, elapsed, masked[0], masked[1], masked[2]);
             if (memcmp(masked, settled_book, sizeof masked))
                 book_dirty = 1;
@@ -705,7 +707,7 @@ static void inspect_keyboard(long elapsed) {
         if (!have_display || memcmp(display, last_display, sizeof display)) {
             memcpy(last_display, display, sizeof display);
             have_display = 1;
-            printf("WM display_frame=%u ms=%ld display=%06lx,%06lx,%06lx\n",
+            printf("WM KD %u %ld %06lx,%06lx,%06lx\n",
                    display_frame++, elapsed, display[0], display[1], display[2]);
         }
     }
@@ -714,7 +716,7 @@ static void inspect_keyboard(long elapsed) {
     if (!has_keys || !has_book)
         return;
     ++sample;
-    printf("WM key_edge=%u ms=%ld keys=%08lx,%08lx,%08lx book=%06lx,%06lx,%06lx display=%06lx,%06lx,%06lx\n",
+    printf("WM KE %u %ld %08lx,%08lx,%08lx %06lx,%06lx,%06lx %06lx,%06lx,%06lx\n",
            sample, elapsed, keys[0], keys[1], keys[2],
            book[0] & 0xffffff, book[1] & 0xffffff, book[2] & 0xffffff,
            display[0], display[1], display[2]);
@@ -946,6 +948,7 @@ static void ui_check(long now) {
     }
     /* Clock and Contacts run uninterrupted. No mid-transition PNG. */
     stream_app = op->action == LAUNCH && !op->label ? name_of[op->dx] : NULL;
+    entry_end = (struct entry_end){0};
     motion_path = stream_app;
     motion_points = 0;
     if (motion_label) {
@@ -991,13 +994,13 @@ static void ui_check(long now) {
                  * display while Home consumes the preceding positions. */
                 long before = msec();
                 for (int j = 0; j < 9; ++j) {
-                    if (!need_frame(msec(), 1) || !present_frame(NULL))
+                    if (!need_frame(msec(), 1) || !render_frame(NULL, 0, -1))
                         ++errors;
                     usleep(16667);
                 }
                 ui_shot(op->label);
                 capture = msec() - before;
-            } else if (!need_frame(msec(), 1) || !present_frame(NULL))
+            } else if (!need_frame(msec(), 1) || !render_frame(NULL, 0, -1))
                 ++errors;
         }
         if (!retire_frames(0))
@@ -1020,7 +1023,7 @@ static void ui_check(long now) {
             usleep(21000);
             if (i == 16)
                 ui_shot(op->label);
-            else if (!need_frame(msec(), 1) || !present_frame(NULL))
+            else if (!need_frame(msec(), 1) || !render_frame(NULL, 0, -1))
                 ++errors;
         }
         ui_point(0, 0, 0);

@@ -121,6 +121,36 @@ class ThreadMetrics(unittest.TestCase):
         with self.assertRaises(ValueError):
             t.check()
 
+    def test_action_threads_share_only_one_verified_timestamp(self):
+        meta = dict(threads=True, workload=True, frame_slots=2)
+        def read(text):
+            windows = [dict(label='action', point='first', start_us=1000000, span_us=1000000)]
+            return tm.action_counters(meta, text, windows), windows
+
+        def marker(t, compact):
+            lines = []
+            for i in range(4):
+                stamp = str(t)
+                if compact:
+                    stamp = f'+{i}' if i else f'@{t}'
+                lines.append(f'TASK {stamp} {i} {i+10} 10 {t//8} {t//9} -1 -1')
+            return '\n'.join(lines + [f'STAGES {t} 4 100 200 300 400 500 600']) + '\n'
+
+        full = marker(1000000, False) + marker(2000000, False)
+        short = marker(1000000, True) + marker(2000000, True)
+        self.assertEqual(read(short), read(full))
+        for broken in (
+                short.replace('@1000000', '+0'), short.replace('@2000000', '+4'),
+                short.replace('+2', '+1'), short.replace('+2', '+02'),
+                short.replace('+1', '@1000000', 1), short.replace('+1', '1000000', 1),
+                short.replace('STAGES 1000000', 'STAGES +4'),
+                short.replace('@1000000', '@1000001'), short.replace('@1000000', '@'),
+                short.replace('@1000000', '@01000000'),
+                short.replace('STAGES 1000000 4', 'STAGES 1000000 3'),
+                marker(1000000, False) + marker(2000000, True)):
+            with self.assertRaises(ValueError):
+                read(broken)
+
     def test_marker_restarts_stages_and_fresh_launch(self):
         def mark(t, n):
             lines = [f'TASK {t} {i} {20+i} 300 {n} {n} 5000 25' for i in range(4)]

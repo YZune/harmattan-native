@@ -90,6 +90,22 @@ static int write_rows(const unsigned char *pixels, struct rows r) {
     memcpy(panel + r.begin, pixels + r.begin, r.end - r.begin);
     return 1;
 }
+#if defined(FAJITA_LINUX_739) && defined(DIRECT_SCANOUT)
+#include <fcntl.h>
+#include <poll.h>
+/* Simulate Linux pipe2 on hosts without it. */
+static int make_test_pipe(int fds[2], int flags) {
+    assert(flags == (O_NONBLOCK | O_CLOEXEC));
+    if (pipe(fds))
+        return -1;
+    for (int i = 0; i < 2; ++i) {
+        assert(!fcntl(fds[i], F_SETFL, O_NONBLOCK));
+        assert(!fcntl(fds[i], F_SETFD, FD_CLOEXEC));
+    }
+    return 0;
+}
+#define pipe2 make_test_pipe
+#endif
 #define unlink(path) ((void)0)
 #define open(...) (-1)
 #define access(...) 0
@@ -320,6 +336,35 @@ int main(int argc, char **argv) {
                 assert(prepare_source_read(0) && sampled == 1 && totals.block_us > 0);
                 assert(keyboard_wait_us(frame_us()) < 0);
                 assert(prepare_source_read(1) && panel[2] == 2 && panel[3] == 3);
+                stop_writer();
+                return 0;
+            }
+#endif
+#if defined(FAJITA_LINUX_739) && defined(DIRECT_SCANOUT)
+            if (!strcmp(argv[1], "input")) {
+                int contact[2];
+                assert(!make_test_pipe(contact, O_NONBLOCK | O_CLOEXEC));
+                for (int i = 0; i < 32; ++i) {
+                    /* A blocked flip must not delay evdev, consume data,
+                     * advance the queue or replace either pending page. */
+                    assert(write(contact[1], &i, sizeof i) == sizeof i);
+                    assert(input_before_slot(contact[0]));
+                    int got;
+                    assert(read(contact[0], &got, sizeof got) == sizeof got && got == i);
+                    assert(occupied_slots() == 2 && !panel[2] && !panel[3]);
+                }
+                /* No input and a slow writer return us to the condition
+                 * wait without reclaiming a slot. */
+                assert(!input_before_slot(contact[0]) && occupied_slots() == 2);
+                hold = 0;
+                pthread_cond_signal(&changed);
+                pthread_mutex_unlock(&gate);
+                assert(!input_before_slot(contact[0]));
+                assert(prepare_source_read(1));
+                assert(!occupied_slots() && panel[2] == 2 && panel[3] == 3 && writes == 3);
+                assert(!input_before_slot(contact[0]));
+                close(contact[0]);
+                close(contact[1]);
                 stop_writer();
                 return 0;
             }

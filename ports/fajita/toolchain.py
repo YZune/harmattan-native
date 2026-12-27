@@ -128,8 +128,9 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
         # so its private functions cannot interpose across the two DSOs.
         egl = rust_library(scratch, 'egl', target=EGL_TARGET)
         ownership = [egl, '-Wl,--exclude-libs='+egl.name+',--gc-sections']
-        test_gl = [x for x in flags if x in ('-DMOTION_CHECK=1', '-DSETTINGS_CHECK=1', '-DUI_TRACE=1')]
-        compositor_lib = compile_one(compositor.ADAPTER, *test_gl, *arm32[:4], '--sysroot='+str(touch_sysroot.resolve()),
+        rendering = [x for x in flags if x in ('-DMOTION_CHECK=1', '-DSETTINGS_CHECK=1', '-DUI_TRACE=1',
+                                               '-DSHARED_SCREEN=1')]
+        compositor_lib = compile_one(compositor.ADAPTER, *rendering, *arm32[:4], '--sysroot='+str(touch_sysroot.resolve()),
                     *inc, '-fPIC', '-shared', '-Wl,--hash-style=sysv,--allow-shlib-undefined,-z,defs',
                     '-Wl,-soname,libGLESv2.so', SRC/'gles-client.c', SRC/'egl-window.c',
                     SRC/'compositor-compat.c', *ownership,
@@ -137,7 +138,7 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
                                'lib/libXfixes.so.3', 'lib/libdl.so.2', 'lib/libpthread.so.0',
                                'lib/libgcc_s.so.1', 'lib/libc.so.6'))
         tree.link(compositor.EGL, '/'+compositor.ADAPTER)
-        compile_one(compositor.WORKER, *arm64, *inc, *test_gl,
+        compile_one(compositor.WORKER, *arm64, *inc, *rendering,
                     *[x for x in flags if x == '-DPROBE_APPGL=1'],
                     '-isystem', resource/'include',
                     '-Wl,-no-pie,--allow-shlib-undefined,--gc-sections',
@@ -185,20 +186,22 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
     native = [('init.c', 'init')]
     if '-DWITH_RETAIL_UI=1' in flags:
         import launcher
-        # Qt Location is already linked when the Camera booster loads its
-        # GStreamer adapter. Bind only the Rust device query at dispatch.
+        # The booster loads Qt before dispatch. Select the default device
+        # query once from the whole image, independently of its clients.
         position = []
-        if '-DWITH_CAMERA=1' in flags:
-            obj = scratch/'camera-position.o'
+        if launcher.no_position_device(tree):
+            obj = scratch/'position.o'
             subprocess.run([rustc(), '--edition=2024', '--target', EGL_TARGET, '--crate-type=lib',
                             '--emit=obj', '-Dwarnings', '-Cpanic=abort', '-Copt-level=s', '-Crelocation-model=pic',
                             '--remap-path-prefix='+str(SRC)+'=ports/fajita',
-                            SRC/'camera/position.rs', '-o', obj], check=True)
+                            SRC/'position.rs', '-o', obj], check=True)
             position.append(obj)
         compile_one(launcher.ADAPTER, *arm32[:4], '--sysroot='+str(touch_sysroot.resolve()),
                     '-fPIC', '-shared', '-Wl,--hash-style=sysv,--allow-shlib-undefined,-z,defs',
                     '-Wl,-soname,libfajita-session.so', *flags, SRC/'launcher-compat.c', *position,
                     *libraries('lib/libcreds.so.2', 'lib/libdl.so.2', 'lib/libgcc_s.so.1', 'lib/libc.so.6'))
+        require((launcher.POSITION_FACTORY in tree.resolve(launcher.ADAPTER)) == bool(position),
+                'unexpected Qt default positioning adapter')
         import xsession
         compile_one(xsession.ADAPTER, *arm32[:4], '--sysroot='+str(touch_sysroot.resolve()),
                     '-fPIC', '-shared', '-Wl,--hash-style=sysv,--allow-shlib-undefined,-z,defs',
@@ -388,7 +391,8 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
             kernels.append('card')
         for kernel in kernels:
             subprocess.run([os.environ.get('GLSLANG_VALIDATOR', 'glslangValidator'), '-V',
-                            *(flag for flag in ('-DPROBE_DENSITY=1', '-DWITH_RETINA=1', '-DWITH_BILINEAR=1')
+                            *(flag for flag in ('-DPROBE_DENSITY=1', '-DWITH_RETINA=1', '-DWITH_BILINEAR=1',
+                                                '-DSHARED_SCREEN=1')
                               if kernel == 'scale' and flag in flags),
                             '--vn', kernel+'_spv', '-o', scratch/(kernel+'_spv.h'), SRC/(kernel+'.comp')], check=True)
         opts = [flag for flag in flags if flag in ('-DWITH_CHINESE=1', '-DWITH_WIFI=1',
@@ -478,6 +482,8 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
                 '-Wl,-no-pie,--allow-shlib-undefined',
                 '-Wl,--dynamic-linker=/lib/ld-musl-aarch64.so.1', start, init, SRC/'bridge.c', bridge,
                 *libraries(*damage, 'xl/lib/libX11.so.6', 'xl/lib/libXtst.so.6',
+                           *(['xl/lib/libX11-xcb.so.1', 'xl/lib/libxcb.so.1']
+                             if '-DWITH_HARDWARE=1' in flags and '-DFAJITA_LINUX_739=1' in flags else []),
                            'xl/lib/libXcomposite.so.1', 'xl/lib/libXext.so.6', 'xl/lib/libz.so.1',
                            *companion_libs, 'lib/ld-musl-aarch64.so.1'), builtins, fini)
 

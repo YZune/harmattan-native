@@ -3,6 +3,7 @@
 #define FAJITA_EGL_CLIENT_H
 #include <stdint.h>
 #include <stdbool.h>
+#include "screen_wire.h"
 struct gl_thread {
     int error;
     unsigned api;
@@ -32,4 +33,11 @@ int gles_egl_make_current(unsigned context, unsigned draw, unsigned read, unsign
 #pragma GCC visibility pop
 int gles_egl_terminate(int close_channel);
 int gles_swap_surface(unsigned surface, long *dx, unsigned *stamp, unsigned *failure);
+#ifdef SHARED_SCREEN
+#pragma GCC visibility push(hidden)
+int gles_offer_surface(unsigned surface, long *dx, unsigned *stamp, unsigned *failure,
+                       struct screen_offer *offer);
+int gles_recover_swap(unsigned surface);
+#pragma GCC visibility pop
+#endif
 #endif

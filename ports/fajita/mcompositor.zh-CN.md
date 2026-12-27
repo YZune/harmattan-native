@@ -15,7 +15,7 @@
 ## 图形与输入
 
 - [输入校验](compositor.py)固定 `mcompositor`、`libmcompositor.so.1` 和 `libnokiaswipeextension.so` 的摘要。构建程序从已核验的 PR1.3 文件系统原样提取三者。[初始化程序](compositor_session.h)以 UID 1000 启动两个进程，其中只有 ARM64 GLES 工作进程从初始化程序获得 Adreno 渲染节点。两端通过私有套接字对和大小已封定的共享内存传递经检查的指令与结果。
-- [ARM32 EGL 窗口](egl-window.c)和 [GLES 客户端](gles-client.c)实现原版合成器所需的接口。[工作进程](gles-worker.c)通过 Freedreno 在 Adreno 630 上执行原版着色器、顶点、纹理上传和绘制指令。启动时用测试图案核对 EGL、GBM 和实际换帧所用的 DMA 缓冲映射。每块 GBM 缓冲区持有独立的[只读映射](frame_map.h)，销毁时解除映射并关闭描述符。每次获取缓冲区都必须开始 DMA 读同步、完成复制、结束读同步，之后才释放该帧。工作进程将已完成的各行直接复制到私有 MIT-SHM 缓冲区。两端逐通道核对整个启动图案，包含最后一行。XSync 确认 X 服务器完成读取后，工作进程才能复用缓冲区。不请求 OpenGL 的应用继续使用 Qt 4 光栅绘制；QtOpenGL 和原生 GLES 应用走[应用级 GLES 桥接](services.zh-CN.md#应用级-gles)，由独立 broker 启动自己的工作进程。
+- [ARM32 EGL 窗口](egl-window.c)和 [GLES 客户端](gles-client.c)把原版合成器的绘制交给 [FD630 工作进程](gles-worker.c)。启动时两端仍通过 GBM 映射和 MIT-SHM 逐通道核对完整测试图案，包括最后一行。随后，1× 模式下工作进程可向 Xorg 驱动[借出已渲染的线性缓冲区](screen_gbm.h)。[显示桥](scanout.zh-CN.md#共享屏幕输入)等原版 XRender 更新完成后才采用这块缓冲区。若 Xorg 拒收，工作进程把同一块仍锁定的缓冲区复制到 MIT-SHM，XSync 确认后才能复用。Qt 4 光栅应用仍自行绘制。[应用级 GLES 桥接](services.zh-CN.md#应用级-gles)沿用独立的 broker 和工作进程。
 - [兼容层](compositor-compat.c)处理着色器投影和共享程序状态。原版 `MSGrabber` 直接调用 XGrabServer 和 XUngrabServer。为在抓取期间继续读屏，[显示桥](damage.h)仅在自己的读屏和观察连接上使用 XTestGrabControl。桌面输入不走 XTEST。PR1.3 Xorg 按 N9 的原生方向提供 854 × 480 像素图。[显示桥](windows.h)观察焦点与层级，转换[面板坐标](swipe_input.h)，读取合成结果并传递待机和锁屏状态。诺基亚 mtev 直接为原版 Swipe 和 Qt 提供 XInput 事件。
 - 边缘拖动由原版 `MSwipeGestureExtension::motionEvent` 和 `startSwipeAnim` 发起。当应用直接显示时，`MCompositeManagerPrivate::showOverlayWindow(true)` 先将应用重定向，再展开合成层。此时 Xorg 根窗口会短暂露出桌面。[EGL 适配](egl-window.c)在同一条 X 连接上标记交接开始，直到首张完整画面写入，或原版管理器再次隐藏合成层。[读屏端](surface.h)用同一条连接接收标记和读取根窗口，在读取前后检查交接状态。期间沿用当前活动页，继续处理输入。[双客户端测试](tests/handoff.h)覆盖检查更新后才发生重定向的情形。
 - [EGL 驱动](egl_pixmap.h)向原版资源管理器提供原生像素图和 GL 纹理图像。释放 EGL 句柄后，每个纹理绑定仍保留来源。只有确认由 XComposite 命名的窗口缓冲区才可以在独立的 XDamage 区域为空时跳过读取。复制前先清空该区域。共享内存中的时钟可以在没有 X 请求时变化，因此其他像素图每帧首次使用时仍逐像素比较。[双客户端测试](tests/upload.h)覆盖两条路径、上传中重绘、独立纹理绑定、两种色深、大图和直接写共享内存。
@@ -27,7 +27,7 @@
 - [纹理传输](egl/pixels.rs)保留 X 行序及预乘透明度，交换红蓝通道，24 位源设为不透明。状态纹理和 22 级阴影均按原生像素图传输。去掉 Qt 往返转换后，菜单文字的部分抗锯齿像素单通道变化一级。用原版 Swipe 渐变数据独立核对阴影方向。
 - [光栅适配](raster.cpp)让旋转 90 度后像素对齐的图像保持清晰，在 Qt 重绘前清空半透明视口的失效区域。[Home](paint.cpp)保留原版裁剪路径和按钮素材，四种任务预览布局分别与 Qt 核对 GPU 结果。整个状态菜单由原版[系统界面](sysuid.py)绘制。
 - 拖动时[显示桥](bridge.c)按节拍读取画面，继续处理输入，避免旧帧积压。松手后由[合成器换帧通知](damage.h)和 XDamage 直接唤醒。否则 Qt 每 16 毫秒更新一次动画，可能在 60 Hz 轮询间隔内连续换帧。窗口变换和动画时序仍由原版扩展决定。
-- 画面[旋转](rotate.h)到 480 × 854 后，Turnip 将其放大到 1080 × 1922。[KMS 翻页](page_flip.h)只在已启用的 60 Hz DSI 输出上更换主帧缓冲。GPU 为[下一块缓冲区](scanout.zh-CN.md)补齐上次使用至今的变化，收到对应的翻页完成事件后才能复用上一张活动页。每次核验回读都确认当前活动页，退出时恢复原帧缓冲。回退到非同步输出时不能通过验收。
+- Turnip 对 854 × 480 的 X 图像旋转采样，把 480 × 854 逻辑画面放大到 1080 × 1922。[CPU 旋转](rotate.h)为独立核验和回退提供像素。[KMS 翻页](page_flip.h)只在已启用的 60 Hz DSI 输出上更换主帧缓冲。GPU 为[下一块缓冲区](scanout.zh-CN.md)补齐上次使用至今的变化，收到对应的翻页完成事件后才能复用上一张活动页。每次核验回读都确认当前活动页，退出时恢复原帧缓冲。回退到非同步输出时不能通过验收。
 
 ## 准备本地驱动
 
@@ -136,6 +136,12 @@ Xlib 会在 Xorg 检查窗口之前分配位图编号。设置回放曾两次在
 
 2026 年 12 月 15 日，配对 6T 上有两页的 RGB 网格与时钟滑入首帧相同。X11 在首次换帧前 40.442 毫秒就已读完第一页，第二页在换帧后 3.469 毫秒读完，8.790 毫秒时完成翻页。只有第二页符合要求。时钟和通讯录各 19 次换帧全部匹配。整轮通过 44 张画面、48 次整页检查和 1,089 次翻页。缺少取图时间的旧回放无法证明上述先后关系。
 
+### 区分滑入末帧和淡入首帧
+
+2026 年 12 月 26 日，一次开发回放未通过时钟淡入检查。滑入末帧的网格在换帧后 7.45 毫秒读完。把静止启动图算作第 0 帧，随后两张活动页对应淡入的第 2、3 帧。两张都通过了像素检查，记录器却仍将其归入滑入阶段。原因是用来判断滑入结束的 X 通知一直更新到了淡入阶段。
+
+[动作记录器](scanout/entry.rs)现在保存位移归零时的原版换帧信息，要求读到同一网格，读取完成时间晚于该次换帧。即使 X 通知晚于读屏到达，也把这一页留在滑入阶段，从下一页开始记录淡入。改动只影响动作采样。[主机检查](motion_replay.py)仍要求滑入末帧的像素和翻页顺序正确，淡入采样数量、亮度和间隔的要求均未变。失败记录单独保留。
+
 ### PR1.3 Xorg 与 mtev
 
 配对启动、常驻镜像、性能采样与回放统一使用 PR1.3 Xorg 1.9.5、诺基亚 `mtev.so` 和[内存显示驱动](build_dummy.py)。N9 的显示控制器不能驱动 6T 的面板。Xorg 以普通用户身份在独立网络命名空间运行。固件没有 TCP 传输模块，指定 `-nolisten tcp` 会导致启动失败。只有独立硬件诊断和主机测试使用 Xvfb。虚拟触摸屏把脚本的单个触点转换成 A 型事件。抬手时先重复最后一个位置，再单独上报 `BTN_TOUCH=0`，sysuid 就能完成解锁。坐标轴上限为 853 和 479 时，Xorg 把 (480, 291) 映射为 (481, 292)。改为 854 和 480 后，测试点的坐标完全吻合。
@@ -179,7 +185,7 @@ Review 后，回放、采样端和验收端统一使用 [`launcher_grid.py`](lau
 
 先开时钟的对照组记录了 1,060 次更新。标准校验器要求先开计算器，按实际顺序独立复核时，两次淡入和六次边缘手势均通过检查。左下角时钟卡片曾在第 774–776 行有 648 个像素超差。原版 `MNavigationBarStyle` 在底部 72 像素的工具栏上方绘制 `meegotouch-menu-shadow-top.png`。该图为 32 × 12 的黑色渐变。按原图每行透明度在压暗后的卡片上叠加阴影，第 770–781 行在两种顺序下均满足每通道最多一级的舍入误差。校验已扩至第 781 行。对照组仅用于诊断，不替代标准回放。
 
-桌面构建时，将 `xorg-server-1.9.5.tar.bz2`、`xf86-video-dummy-0.3.4.tar.bz2`、`pciaccess.h` 以及 Pixman 0.46.4 的 `pixman.h` 和 `pixman-version.h` 放在 `DUMMY_INPUTS` 目录。使用[已准备的软件包和 SDK 头文件](README.zh-CN.md)以及 Clang 22.1.8 和 LLD。[离线构建脚本](build_dummy.py)检查输入，并按真机使用的模块核对产物的 SHA-256。传入 `--xorg-inputs "$DUMMY_INPUTS"`，默认目录为 `PACKAGES/xorg`。也可以单独构建模块。
+桌面构建时，将 `xorg-server-1.9.5.tar.bz2`、`xf86-video-dummy-0.3.4.tar.bz2`、`pciaccess.h` 以及 Pixman 0.46.4 的 `pixman.h` 和 `pixman-version.h` 放在 `DUMMY_INPUTS` 目录。使用[已准备的软件包和 SDK 头文件](README.zh-CN.md)以及 Clang 22.1.8 和 LLD。下方命令单独构建 1× 共享显示驱动，与 EGL 适配库共用 `armv7-unknown-linux-gnueabihf` Rust 库。可使用仓库工具链，或按 [EGL 适配库的构建说明](gles.zh-CN.md#日常修改与检查)设置 `FAJITA_RUSTC`。[离线构建脚本](build_dummy.py)检查输入，并按真机使用的模块核对产物的 SHA-256。传入 `--xorg-inputs "$DUMMY_INPUTS"`，默认目录为 `PACKAGES/xorg`。也可以单独构建模块。
 
 ```sh
 HARMATTAN_ARMEL_CLANG="$LLVM/bin/clang" python3.12 -B "$P/build_dummy.py" \

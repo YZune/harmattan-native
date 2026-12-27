@@ -31,6 +31,9 @@ static const struct fegl_driver driver = {
 };
 static int swap_segment = -1;
 static int swap_validated;
+#ifdef SHARED_SCREEN
+#include "screen_x11.h"
+#endif
 #ifndef FAJITA_APP_GL
 static Window swap_listener;
 static Atom swap_atom;
@@ -756,13 +759,40 @@ EGLBoolean eglSwapBuffers(EGLDisplay d, EGLSurface handle) {
     }
     long dx;
     unsigned stamp, failure = 0;
-    /* The reply transfers ownership of the worker's completed pixels.
-     * XSync below finishes the read before the next swap may write. */
-    if (!gles_swap_surface(token, &dx, &stamp, &failure)) {
+#ifdef SHARED_SCREEN
+    struct screen_offer *offer = NULL;
+    static int opcode = -1;
+    struct screen_offer frame = {0};
+    if (!getenv("FAJITA_MPI")) {
+        if (opcode < 0)
+            opcode = screen_opcode(display);
+        if (opcode)
+            offer = &frame;
+    }
+    int swapped = gles_offer_surface(token, &dx, &stamp, &failure, offer);
+#else
+    int swapped = gles_swap_surface(token, &dx, &stamp, &failure);
+#endif
+    if (!swapped) {
         egl_error(failure ? (EGLint)failure : EGL_BAD_SURFACE);
         return EGL_FALSE;
     }
-    int ok = XShmPutImage(display, s->id, s->gc, s->image, 0, 0, 0, 0, GL_WIDTH, GL_HEIGHT, False);
+    int ok = 0;
+#ifdef SHARED_SCREEN
+    if (frame.ticket.low || frame.ticket.high) {
+        ok = screen_request(display, opcode, SCREEN_PUBLISH, s->id, frame.ticket).success;
+        /* Read back the same locked BO if Xorg needs clipping or a
+         * redirected pixmap. Never issue a second native swap. */
+        if (!ok && !gles_recover_swap(token)) {
+            egl_error(EGL_BAD_SURFACE);
+            return EGL_FALSE;
+        }
+    }
+    if (!ok)
+        offer = NULL;
+#endif
+    if (!ok)
+        ok = XShmPutImage(display, s->id, s->gc, s->image, 0, 0, 0, 0, GL_WIDTH, GL_HEIGHT, False);
 #ifdef FAJITA_APP_GL
     (void)dx;
     (void)stamp;
@@ -800,7 +830,13 @@ EGLBoolean eglSwapBuffers(EGLDisplay d, EGLSurface handle) {
         e.xclient.data.l[1] = dx;
         e.xclient.data.l[2] = stamp;
         unsigned sum;
-        e.xclient.data.l[3] = motion_grid(s->image->data, s->image->bytes_per_line, TAG_X11, &sum);
+#ifdef SHARED_SCREEN
+        if (offer) {
+            e.xclient.data.l[3] = offer->tag;
+            sum = offer->sum;
+        } else
+#endif
+            e.xclient.data.l[3] = motion_grid(s->image->data, s->image->bytes_per_line, TAG_X11, &sum);
         e.xclient.data.l[4] = sum;
 #endif
         XSendEvent(display, swap_listener, False, NoEventMask, &e);

@@ -116,11 +116,11 @@ int main(void) {
 
     /* devfreq freq picker (A630 example) */
     const char *a630 = "257000000 342000000 414000000 520000000 596000000 675000000 710000000\n";
-    assert(boost_pick_gpu_freq(a630, 710000000UL) == 520000000UL);
+    assert(boost_pick_gpu_freq(a630, 710000000UL) == 710000000UL);
     struct gpu_frequencies rates;
     assert(boost_is_gpu("../../5000000.gpu") && !boost_is_gpu("gpu/device"));
     assert(boost_gpu_frequencies(&rates, "257000000\n", a630, "710000000\n"));
-    assert(!strcmp(rates.original, "257000000") && !strcmp(rates.boosted, "520000000"));
+    assert(!strcmp(rates.original, "257000000") && !strcmp(rates.boosted, "710000000"));
     assert(!boost_gpu_frequencies(&rates, "bad", a630, "710000000"));
     assert(!boost_gpu_frequencies(&rates, NULL, a630, "710000000"));
     char idle[64];
@@ -146,7 +146,7 @@ int main(void) {
         assert(!strcmp(group.name, names[i]) && !strcmp(group.weight, weights[i]));
     }
     assert(!boost_group_at(3).name && !boost_group_at(UINT32_MAX).weight);
-    assert(boost_latency_us() == 1000);
+    assert(boost_latency_us() == 200);
 
     /* Touch down -> INTERACT, no writes without transition */
     struct fake_hw hw = {0};
@@ -170,8 +170,8 @@ int main(void) {
     in.touching = 1;
     assert(boost_step(&s, 200, &in, &ops) == 0);
     assert(s.level == BOOST_INTERACT && s.uclamp_applied == BOOST_INTERACT);
-    assert(!strcmp(hw.last_uclamp[0], "40.00"));
-    assert(!strcmp(hw.last_uclamp[1], "40.00"));
+    assert(!strcmp(hw.last_uclamp[0], "100.00"));
+    assert(!strcmp(hw.last_uclamp[1], "100.00"));
     assert(!strcmp(hw.last_uclamp[2], "0"));
     assert(hw.last_qos_on == 1 && hw.last_qos_us == boost_latency_us() && hw.last_gpu_on == 1);
     assert(hw.uclamp_calls == 3 && hw.qos_calls == 1 && hw.gpu_calls == 1);
@@ -180,38 +180,39 @@ int main(void) {
     assert(boost_step(&s, 300, &in, &ops) == 0);
     assert(hw.uclamp_calls == 3 && hw.qos_calls == 1 && hw.gpu_calls == 1);
 
-    /* Release -> LAUNCH for 2000 ms, sample busy at release+1900, extend to 4000 ms cap */
+    /* Release -> LAUNCH for 500 ms, sample busy at release+400, extend to 4000 ms cap */
     in.touching = 0;
     in.has_release = 1;
     in.last_release_ms = 500;
     hw.usage_us = 100000;
-    assert(boost_step(&s, 500, &in, &ops) == 2400);
+    assert(boost_step(&s, 500, &in, &ops) == 900);
     assert(s.level == BOOST_LAUNCH && s.uclamp_applied == BOOST_LAUNCH);
-    assert(!strcmp(hw.last_uclamp[0], "40.00"));
-    assert(!strcmp(hw.last_uclamp[1], "60.00"));
+    assert(!strcmp(hw.last_uclamp[0], "100.00"));
+    assert(!strcmp(hw.last_uclamp[1], "100.00"));
     assert(!strcmp(hw.last_uclamp[2], "60.00"));
-    assert(hw.uclamp_calls == 6 && hw.qos_calls == 1 && hw.gpu_calls == 1);
+    /* UI and foreground keep the same floor across the release. */
+    assert(hw.uclamp_calls == 4 && hw.qos_calls == 1 && hw.gpu_calls == 1);
 
-    /* Sample at release+1900 sets baseline for the last 100 ms window */
+    /* Sample at release+400 sets baseline for the last 100 ms window */
     hw.usage_us = 100000;
-    assert(boost_step(&s, 2400, &in, &ops) == 2500);
+    assert(boost_step(&s, 900, &in, &ops) == 1000);
     assert(s.level == BOOST_LAUNCH);
 
-    /* Busy poll at 2500 ms with >=20% CPU over 100 ms (30 ms) keeps LAUNCH alive */
+    /* Busy poll at 1000 ms with >=20% CPU over 100 ms (30 ms) keeps LAUNCH alive */
     hw.usage_us = 130000;
-    int64_t dl = boost_step(&s, 2500, &in, &ops);
-    assert(s.level == BOOST_LAUNCH && dl == 2600);
+    int64_t dl = boost_step(&s, 1000, &in, &ops);
+    assert(s.level == BOOST_LAUNCH && dl == 1100);
 
     /* Elapsed-time normalization: 25 ms over 500 ms (5%) must NOT stay busy */
     hw.usage_us = 155000;
-    assert(boost_step(&s, 3000, &in, &ops) == 0);
+    assert(boost_step(&s, 1500, &in, &ops) == 0);
     assert(!s.apps_busy && s.level == BOOST_IDLE);
     assert(s.uclamp_applied == BOOST_IDLE && !s.qos_applied && !s.gpu_applied);
 
     /* Elapsed-time normalization: 100 ms over 500 ms (20%) IS busy */
     hw.usage_us = 255000;
-    dl = boost_step(&s, 3500, &in, &ops);
-    assert(s.apps_busy && s.level == BOOST_LAUNCH && dl == 3600);
+    dl = boost_step(&s, 2000, &in, &ops);
+    assert(s.apps_busy && s.level == BOOST_LAUNCH && dl == 2100);
 
     /* At 4500 cap expires -> falls to IDLE */
     assert(boost_step(&s, 4500, &in, &ops) == 0);
@@ -226,7 +227,7 @@ int main(void) {
     hw = (struct fake_hw){0};
     in = (struct boost_inputs){.touching = 1};
     boost_step(&s, 100, &in, &ops);
-    assert(s.uclamp_applied == BOOST_INTERACT && !strcmp(hw.last_uclamp[0], "40.00"));
+    assert(s.uclamp_applied == BOOST_INTERACT && !strcmp(hw.last_uclamp[0], "100.00"));
     hw.fail_uclamp_nonidle = 1;
     in.touching = 0;
     in.has_release = 1;

@@ -47,7 +47,7 @@ static void density_shot(const char *label) {
         return;
     }
     long elapsed = frame_us() - start;
-    if (!density_matches() || !need_frame(msec(), 1) || !render_frame(NULL, 1) ||
+    if (!density_matches() || !need_frame(msec(), 1) || !render_frame(NULL, 1, -1) ||
         front == EMPTY || window != win[front] || blanked || locking() || guard.window ||
         !overlay_ready() || !density_matches()) {
         printf("UI_TEST failed=density-window\n");

@@ -135,7 +135,7 @@ def x11_checks():
         yield variable + ' or ' + default, bool(shutil.which(os.environ.get(variable, default)))
     for name in ('Xvfb', 'pkg-config'):
         yield name, bool(shutil.which(name))
-    for name in ('xtst', 'xcomposite', 'xdamage', 'xfixes', 'xext', 'x11', 'xcb'):
+    for name in ('xtst', 'xcomposite', 'xdamage', 'xfixes', 'xext', 'x11', 'xcb', 'x11-xcb'):
         yield name, output('pkg-config', '--exists', name) is not None
 
 

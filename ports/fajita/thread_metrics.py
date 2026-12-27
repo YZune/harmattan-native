@@ -109,8 +109,20 @@ def action_counters(meta, text, windows):
     asynchronous = meta.get('frame_slots') == 2
     fields = STAGES + (('producer_block_us',) if asynchronous else ())
     samples, tasks, previous, last = {}, {}, [0]*len(fields), 0
+    compact = None
     for line in lines:
         parts = line.split(' ')
+        if parts[0] == 'TASK':
+            # Older reports repeat the full timestamp on every row. Never
+            # mix formats or carry the short form across a STAGES record.
+            if compact is None:
+                compact = parts[1].startswith('@')
+            if compact and not tasks:
+                require(parts[1].startswith('@'), 'missing thread snapshot time')
+                parts[1] = parts[1][1:]
+            elif compact:
+                require(parts[1] == f'+{len(tasks)}', 'out-of-order thread marker')
+                parts[1] = str(next(iter(tasks.values()))[0])
         require(len(line) < 279 and len(parts) == (9 if parts[0] == 'TASK' else 4 + len(fields)) and
                 all(re.fullmatch(r'-1|0|[1-9][0-9]{0,17}', v) for v in parts[1:]),
                 'malformed thread marker')

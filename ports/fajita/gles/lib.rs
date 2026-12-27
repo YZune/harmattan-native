@@ -6,10 +6,13 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 
 extern crate alloc;
+#[path = "../scanout/dmabuf.rs"]
+mod dmabuf;
 mod errors;
 mod objects;
 mod pvrtc;
 mod reply;
+mod screen;
 #[cfg(not(test))]
 mod runtime;
 #[cfg(test)]

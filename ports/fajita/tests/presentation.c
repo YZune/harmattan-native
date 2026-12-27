@@ -351,10 +351,10 @@ int main(void) {
             long ahead = flip + (depth+1)*1000000L/60 - due*1000;
             assert(due-now >= 15 && due-now <= 19);
             if (i > 3)
-                assert(ahead >= 12999 && ahead <= 14000);
+                assert(ahead >= 7999 && ahead <= 9000);
             now = due;
         }
-        assert(now == 1805002);
+        assert(now == 1805007);
     }
     return 0;
 }

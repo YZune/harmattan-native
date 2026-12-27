@@ -1103,11 +1103,35 @@ void gles_close(void) {
 }
 #endif
 
+#ifdef SHARED_SCREEN
+int gles_recover_swap(unsigned surface) {
+    GL_GUARD;
+    struct gl_packet *p = record(OP_Swap, 0);
+    p->arg[0] = surface;
+    p->arg[1] = SWAP_RECOVER;
+    submit();
+    return !transport.mapping->failure && transport.mapping->length == GL_BYTES;
+}
+
 int gles_swap_surface(unsigned surface, long *dx, unsigned *stamp, unsigned *failure) {
+    return gles_offer_surface(surface, dx, stamp, failure, NULL);
+}
+
+int gles_offer_surface(unsigned surface, long *dx, unsigned *stamp, unsigned *failure,
+                       struct screen_offer *offer) {
+#else
+int gles_swap_surface(unsigned surface, long *dx, unsigned *stamp, unsigned *failure) {
+#endif
     GL_GUARD;
     if (failure)
         *failure = 0;
+#ifdef SHARED_SCREEN
+    struct gl_packet *p = record(OP_Swap, 0);
+    p->arg[0] = surface;
+    p->arg[1] = offer ? SWAP_OFFER : SWAP_COPY;
+#else
     record(OP_Swap, 0)->arg[0] = surface;
+#endif
     unsigned result = submit();
     unsigned err = transport.mapping->failure;
     if (err) {
@@ -1115,8 +1139,15 @@ int gles_swap_surface(unsigned surface, long *dx, unsigned *stamp, unsigned *fai
             *failure = err;
         return 0;
     }
+#ifdef SHARED_SCREEN
+    if (transport.mapping->length != (offer ? sizeof *offer : GL_BYTES))
+        invalid(OP_Swap);
+    if (offer)
+        memcpy(offer, transport.mapping->reply, sizeof *offer);
+#else
     if (transport.mapping->length != GL_BYTES)
         invalid(OP_Swap);
+#endif
     (void)result;
     *stamp = transport.mapping->result;
 #ifdef MOTION_CHECK

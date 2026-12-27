@@ -163,40 +163,15 @@ static void keyboard_shape(Window w) {
 }
 #endif
 
-#ifdef FAJITA_LINUX_739
-/* A synchronous attributes query per hidden child can stall the input
- * surface reader for most of a frame. Remember only rejected children
- * while the keyboard is up. A different stacking order or a larger tree
- * simply causes more queries. */
-enum { CHILD_SLOTS = 128 };
-static Window skipped_children[CHILD_SLOTS];
-
-static Bool invalidate_child(Display *display, XEvent *event, XPointer unused) {
-    (void)display;
-    (void)unused;
-    Window w;
-    switch (event->type) {
-    case MapNotify:       w = event->xmap.window; break;
-    case ConfigureNotify: w = event->xconfigure.window; break;
-    case ReparentNotify:  w = event->xreparent.window; break;
-    case CreateNotify:    w = event->xcreatewindow.window; break;
-    case DestroyNotify:   w = event->xdestroywindow.window; break;
-    default: return False;
-    }
-    for (unsigned i = 0; i < CHILD_SLOTS; ++i)
-        if (skipped_children[i] == w)
-            skipped_children[i] = None;
-    return False; /* Leave every notice in the original queue and order. */
-}
-#endif
-
 #if defined(FAJITA_LINUX_739) && defined(WITH_HARDWARE)
 #include "ui_owner.h"
 #include "pid_cache.h"
+#include "window_query.h"
 static struct pid_cache pid_cache;
+static struct rejected_children excluded;
 static struct foreground active_app;
 
-static Bool invalidate_pid(Display *display, XEvent *e, XPointer arg) {
+static Bool invalidate_child(Display *display, XEvent *e, XPointer arg) {
     (void)display;
     (void)arg;
     switch (e->type) {
@@ -205,21 +180,58 @@ static Bool invalidate_pid(Display *display, XEvent *e, XPointer arg) {
             pid_cache_invalidate_property(&pid_cache, e->xproperty.window);
         break;
     case DestroyNotify:
+        child_invalidate(&excluded, e->xdestroywindow.window);
         pid_cache_invalidate_window(&pid_cache, e->xdestroywindow.window);
         break;
     case CreateNotify:
+        child_invalidate(&excluded, e->xcreatewindow.window);
         pid_cache_invalidate_window(&pid_cache, e->xcreatewindow.window);
         break;
     case UnmapNotify:
+        child_invalidate(&excluded, e->xunmap.window);
         pid_cache_invalidate_property(&pid_cache, e->xunmap.window);
         break;
     case MapNotify:
+        child_invalidate(&excluded, e->xmap.window);
         pid_cache_invalidate_property(&pid_cache, e->xmap.window);
+        break;
+    case ReparentNotify:
+        child_invalidate(&excluded, e->xreparent.window);
+        pid_cache_invalidate_window(&pid_cache, e->xreparent.window);
+        break;
+    case ConfigureNotify:
+        child_invalidate(&excluded, e->xconfigure.window);
         break;
     default:
         break;
     }
     return False; /* Keep event ordering intact for the notices drain. */
+}
+
+/* The observer owns this connection. Peek at server notifications in
+ * queue order without consuming any or issuing a synchronizing request. */
+static Bool window_change(Display *display, XEvent *e, XPointer arg) {
+    (void)display;
+    if (e->xany.send_event)
+        return False;
+    switch (e->type) {
+    case PropertyNotify:
+        if (e->xproperty.atom != pid_atom && e->xproperty.atom != XA_WM_CLASS)
+            return False;
+        /* fallthrough */
+    case MapNotify: case UnmapNotify: case ConfigureNotify: case CirculateNotify:
+    case ReparentNotify: case CreateNotify: case DestroyNotify:
+        *(uint64_t *)arg = e->xany.serial;
+        break;
+    }
+    return False;
+}
+
+static uint64_t latest_window_change(void) {
+    XEvent unused;
+    uint64_t serial = 0;
+    XCheckIfEvent(d, &unused, window_change, (XPointer)&serial);
+    return serial;
 }
 
 static uint64_t cached_owner_pid(uint64_t window) {
@@ -245,18 +257,12 @@ static void inspect(void) {
     unsigned count = 0;
     if (!XQueryTree(d, root, &r, &parent, &child, &count))
         return;
-#ifdef FAJITA_LINUX_739
-    /* QueryTree synchronizes the root's SubstructureNotify stream. Include
-     * changes queued during the query without consuming the next scan's
-     * notices. Always reread visible clients, including their WM_CLASS. */
-    if (!keyboard)
-        memset(skipped_children, 0, sizeof skipped_children);
-    else if (XPending(d)) {
-        XEvent unused;
-        XCheckIfEvent(d, &unused, invalidate_child, NULL);
-    }
-#endif
     memcpy(old, win, sizeof old);
+#if defined(FAJITA_LINUX_739) && defined(WITH_HARDWARE)
+    int refreshed = 0;
+    unsigned long tree = LastKnownRequestProcessed(d);
+read_children:
+#endif
     memset(win, 0, sizeof win);
     enum role top = EMPTY;
 #ifdef WITH_RETAIL_UI
@@ -273,34 +279,52 @@ static void inspect(void) {
 #if defined(FAJITA_LINUX_739) && defined(WITH_HARDWARE)
     struct foreground scan = {.canvas_width = CANVAS_W, .canvas_height = CANVAS_H};
     pid_cache_begin_scan(&pid_cache);
+    /* QueryTree orders all prior changes on the root's SubstructureNotify
+     * stream. Inspect them before using either cache. Leave newer notices
+     * queued for the next scan and reread every visible client's WM_CLASS. */
     if (XPending(d)) {
         XEvent unused;
-        XCheckIfEvent(d, &unused, invalidate_pid, NULL);
+        XCheckIfEvent(d, &unused, invalidate_child, NULL);
     }
 #endif
     static Window recorded[32];
     static char recorded_class[32][64];
     static int recorded_count;
+#if defined(FAJITA_LINUX_739) && defined(WITH_HARDWARE)
+    struct child_batch batch = {0};
+    void *wire = XGetXCBConnection(d);
+    for (;;) {
+        struct child_query q = child_next(&batch, &excluded, child, count, wire, query_child);
+        unsigned i = q.index;
+        if (i == count)
+            break;
+        xGetPropertyReply *property;
+        XWindowAttributes a;
+        if (!child_attributes(wire, q, child[i], &a, &property))
+            continue;
+#else
     for (unsigned i = 0; i < count; i++) {
-#ifdef FAJITA_LINUX_739
-        if (i < CHILD_SLOTS) {
-            if (skipped_children[i] == child[i])
-                continue;
-            skipped_children[i] = None;
-        }
-#endif
         XWindowAttributes a;
         if (!XGetWindowAttributes(d, child[i], &a))
             continue;
+#endif
         if (a.map_state != IsViewable || a.width < 100 || a.height < 100) {
-#ifdef FAJITA_LINUX_739
-            if (i < CHILD_SLOTS)
-                skipped_children[i] = child[i];
+#if defined(FAJITA_LINUX_739) && defined(WITH_HARDWARE)
+            free(property);
+            child_reject(&excluded, child[i]);
 #endif
             continue;
         }
         XClassHint h = {0};
+#if defined(FAJITA_LINUX_739) && defined(WITH_HARDWARE)
+        if (!borrow_hint(property, &h)) {
+            free(property);
+            property = NULL;
+            XGetClassHint(d, child[i], &h);
+        }
+#else
         XGetClassHint(d, child[i], &h);
+#endif
         enum role which = classify(h);
 #ifdef WITH_RETAIL_UI
         if (locking() && a.width == CANVAS_W && a.height == CANVAS_H && system_surface(&h, child[i]))
@@ -332,10 +356,17 @@ static void inspect(void) {
             printf("X_WINDOW %lx %s xy=%d,%d wh=%dx%d depth=%d override=%d class=%d\n", child[i],
                    identity, a.x, a.y, a.width, a.height, a.depth, a.override_redirect, a.class);
         }
-        if (h.res_name)
-            XFree(h.res_name);
-        if (h.res_class)
-            XFree(h.res_class);
+#if defined(FAJITA_LINUX_739) && defined(WITH_HARDWARE)
+        if (property) {
+            free(property);
+        } else
+#endif
+        {
+            if (h.res_name)
+                XFree(h.res_name);
+            if (h.res_class)
+                XFree(h.res_class);
+        }
         if (which && a.width == CANVAS_W && a.height == CANVAS_H) {
             top = which;
 #ifdef UI_CHECK
@@ -359,6 +390,22 @@ static void inspect(void) {
     }
 #if defined(FAJITA_LINUX_739) && defined(WITH_HARDWARE)
     pid_cache_end_scan(&pid_cache);
+    /* All cookies have been drained. Replace the whole view before
+     * publishing the foreground, IME, lock or swipe state. Keep the
+     * completed scan if the server cannot supply a new tree. */
+    if (child_refresh_tree(&refreshed, tree, latest_window_change)) {
+        Window *fresh = NULL;
+        unsigned length = 0;
+        int pending = XPending(d);
+        if (XQueryTree(d, root, &r, &parent, &fresh, &length)) {
+            if (child)
+                XFree(child);
+            child = fresh;
+            count = length;
+            notices = pending;
+            goto read_children;
+        }
+    }
     active_app = scan;
 #ifdef FAJITA_LAUNCH_METRICS_H
     bridge_active_window(active_app.pid);

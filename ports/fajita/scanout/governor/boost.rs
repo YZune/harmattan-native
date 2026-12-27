@@ -6,18 +6,20 @@
 
 use core::fmt::{self, Write};
 
-pub const BOOST_LATENCY_US: i32 = 1000;
+// Below the exit latency of both sleep states on the 6T, above WFI.
+pub const BOOST_LATENCY_US: i32 = 200;
 
 pub const BOOST_IDLE: i32 = 0;
 pub const BOOST_INTERACT: i32 = 1;
 pub const BOOST_LAUNCH: i32 = 2;
 
-pub const BOOST_LAUNCH_MS: i64 = 2000;
+pub const BOOST_LAUNCH_MS: i64 = 500;
 pub const BOOST_LAUNCH_CAP_MS: i64 = 4000;
-pub const BOOST_INTERACT_TAIL_MS: i64 = 300;
 pub const BOOST_FRAME_TAIL_MS: i64 = 100;
 pub const BOOST_FRAME_RECENT_MS: i64 = 5000;
 pub const BOOST_BUSY_INTERVAL_MS: i64 = 100;
+const STREAM_GAP_MS: i64 = 50;
+const STREAM_FRAMES: u32 = 3;
 
 pub const BOOST_OFF_UCLAMP: u32 = 1;
 pub const BOOST_OFF_QOS: u32 = 2;
@@ -28,7 +30,7 @@ pub const BOOST_OFF_CGROUP: u32 = 8;
 /// callback; `Some(true)` / `Some(Ok(v))` reports success; `Some(false)` /
 /// `Some(Err(()))` reports a failure.
 pub trait Hardware {
-    fn set_uclamp(&mut self, level: i32) -> Option<bool>;
+    fn set_uclamp(&mut self, applied: i32, level: i32) -> Option<bool>;
     fn set_qos(&mut self, enable: bool, latency_us: i32) -> Option<bool>;
     fn set_gpu(&mut self, enable: bool) -> Option<bool>;
     fn read_apps_usage_us(&mut self) -> Option<Result<u64, ()>>;
@@ -69,6 +71,8 @@ pub struct BoostState {
     pub gpu_hits: u32,
     pub errors: u32,
     pub off: u32,
+    pub observed_frame_ms: i64,
+    pub frame_run: u32,
 }
 
 pub fn parse_cgroup_kind(bytes: &[u8]) -> i32 {
@@ -132,24 +136,20 @@ pub fn pick_gpu_freq(bytes: &[u8], max_freq: u64) -> u64 {
     if max_freq == 0 {
         return 0;
     }
-    let target = max_freq.saturating_mul(3).saturating_add(4) / 5;
+    // Only use a listed operating point within the current devfreq ceiling.
+    // Reject malformed tokens instead of using a numeric prefix.
+    let target = (u128::from(max_freq) * 3).div_ceil(5) as u64;
     let mut best = 0u64;
-    let mut rest = bytes;
-    while !rest.is_empty() {
-        let skip = rest
-            .iter()
-            .position(|b| !matches!(b, b' ' | b'\t' | b'\n' | b'\r' | 0x0b | 0x0c));
-        let Some(pos) = skip else {
-            break;
-        };
-        rest = &rest[pos..];
-        let Some((freq, next)) = parse_u64_prefix(rest) else {
-            break;
-        };
-        if freq >= target && (best == 0 || freq < best) {
-            best = freq;
+    for word in bytes.split(|&b| b.is_ascii_whitespace() || b == 0x0b) {
+        if word.is_empty() {
+            continue;
         }
-        rest = next;
+        let Some((freq, [])) = parse_u64_prefix(word) else {
+            return 0;
+        };
+        if (target..=max_freq).contains(&freq) {
+            best = best.max(freq);
+        }
     }
     best
 }
@@ -163,7 +163,7 @@ fn min_deadline(best: &mut i64, candidate: i64, now_ms: i64) {
     }
 }
 
-pub fn target_level(now_ms: i64, input: &BoostInputs, apps_busy: bool) -> i32 {
+fn target_level(now_ms: i64, input: &BoostInputs, apps_busy: bool, streaming: bool) -> i32 {
     let has_rel = input.has_release != 0 && now_ms >= input.last_release_ms;
     if has_rel
         && (now_ms < input.last_release_ms.saturating_add(BOOST_LAUNCH_MS)
@@ -178,17 +178,33 @@ pub fn target_level(now_ms: i64, input: &BoostInputs, apps_busy: bool) -> i32 {
     let frame_active = input.has_frame != 0
         && now_ms >= input.last_frame_ms
         && now_ms < input.last_frame_ms.saturating_add(BOOST_FRAME_TAIL_MS)
-        && recent;
-    if input.touching != 0
-        || (has_rel && now_ms < input.last_release_ms.saturating_add(BOOST_INTERACT_TAIL_MS))
-        || frame_active
-    {
+        && (recent || streaming);
+    if input.touching != 0 || frame_active {
         return BOOST_INTERACT;
     }
     BOOST_IDLE
 }
 
 impl BoostState {
+    // Count distinct retired pages, never polls. A continuously rendering
+    // client does not need another gesture to keep its foreground floor.
+    fn streaming(&mut self, now_ms: i64, input: &BoostInputs) -> bool {
+        let stamp = input.last_frame_ms;
+        if input.has_frame == 0 || stamp > now_ms || stamp < 0 {
+            self.frame_run = 0;
+        } else if self.frame_run == 0 || stamp != self.observed_frame_ms {
+            self.frame_run = if self.frame_run != 0
+                && (1..=STREAM_GAP_MS).contains(&(stamp - self.observed_frame_ms))
+            {
+                (self.frame_run + 1).min(STREAM_FRAMES)
+            } else {
+                1
+            };
+            self.observed_frame_ms = stamp;
+        }
+        self.frame_run == STREAM_FRAMES
+    }
+
     pub fn configure(&mut self, groups: bool, gpu: bool) {
         if !groups {
             self.off |= BOOST_OFF_CGROUP | BOOST_OFF_UCLAMP;
@@ -268,7 +284,7 @@ impl BoostState {
     /// IDLE, even if `self.off` has disabled future boosts.
     pub fn restore_subsystems<'a>(&mut self, hw: &mut (dyn Hardware + 'a)) {
         if self.uclamp_applied != BOOST_IDLE
-            && let Some(ok) = hw.set_uclamp(BOOST_IDLE)
+            && let Some(ok) = hw.set_uclamp(self.uclamp_applied, BOOST_IDLE)
         {
             if ok {
                 self.uclamp_applied = BOOST_IDLE;
@@ -322,14 +338,14 @@ impl BoostState {
         }
         if (self.off & BOOST_OFF_UCLAMP) == 0
             && self.uclamp_applied != next
-            && let Some(ok) = hw.set_uclamp(next)
+            && let Some(ok) = hw.set_uclamp(self.uclamp_applied, next)
         {
             if ok {
                 self.uclamp_applied = next;
             } else {
                 self.off |= BOOST_OFF_UCLAMP;
                 self.errors += 1;
-                self.uclamp_applied = if hw.set_uclamp(BOOST_IDLE) == Some(true) {
+                self.uclamp_applied = if hw.set_uclamp(-1, BOOST_IDLE) == Some(true) {
                     BOOST_IDLE
                 } else {
                     -1
@@ -380,7 +396,8 @@ impl BoostState {
                 None => None,
             },
         );
-        let target = target_level(now_ms, input, self.apps_busy != 0);
+        let streaming = self.streaming(now_ms, input);
+        let target = target_level(now_ms, input, self.apps_busy != 0, streaming);
         self.apply_level(target, hw);
 
         let mut deadline = 0i64;
@@ -413,13 +430,6 @@ impl BoostState {
                 );
             }
         } else if target == BOOST_INTERACT && input.touching == 0 {
-            if has_rel {
-                min_deadline(
-                    &mut deadline,
-                    input.last_release_ms.saturating_add(BOOST_INTERACT_TAIL_MS),
-                    now_ms,
-                );
-            }
             if input.has_frame != 0 && now_ms >= input.last_frame_ms {
                 min_deadline(
                     &mut deadline,
@@ -427,14 +437,14 @@ impl BoostState {
                     now_ms,
                 );
             }
-            if has_rel {
+            if !streaming && has_rel {
                 min_deadline(
                     &mut deadline,
                     input.last_release_ms.saturating_add(BOOST_FRAME_RECENT_MS),
                     now_ms,
                 );
             }
-            if input.has_activation != 0 && now_ms >= input.last_activation_ms {
+            if !streaming && input.has_activation != 0 && now_ms >= input.last_activation_ms {
                 min_deadline(
                     &mut deadline,
                     input

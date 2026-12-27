@@ -36,7 +36,7 @@ impl GpuFrequencies {
             return false;
         };
         let picked = pick_gpu_freq(avail, ceiling);
-        if picked == 0 {
+        if picked <= original {
             return false;
         }
         for (buf, value) in [(&mut self.original, original), (&mut self.boosted, picked)] {
@@ -105,6 +105,9 @@ mod tests {
         }
         assert!(rates.configure(b"0\n", b"300 600", b" 900\r\n"));
         assert!(!rates.configure(b"300", b"200 500", b"900"));
+        assert!(!rates.configure(b"650", b"400 600 800", b"700"));
+        assert!(!rates.configure(b"600", b"400 600 800", b"600"));
+        assert!(!rates.configure(b"100", b"400 600x 800", b"700"));
     }
 
     #[test]

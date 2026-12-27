@@ -32,6 +32,16 @@ struct surface {
     VkDeviceMemory allocation;
     void *data;
 };
+#ifdef SHARED_SCREEN
+/* Only the producer changes the selection. A new import has a fresh
+ * identity even if the previous Vulkan handle has been recycled. */
+struct screen_input {
+    VkBuffer buffer;
+    unsigned pitch;
+    uint64_t id;
+};
+static struct screen_input selected_input;
+#endif
 /* Two jobs may be in flight. A third target lets the display continue
  * reading the front buffer while the other two are being rendered. */
 enum { FRAME_SLOTS = 2 };
@@ -50,6 +60,12 @@ struct gpu_slot {
     struct rows groups;
     struct dimensions size;
     int acquire;
+#ifdef SHARED_SCREEN
+    struct screen_input source;
+#ifdef DIRECT_SCANOUT
+    VkSemaphore release;
+#endif
+#endif
 };
 static struct gpu_slot slots[FRAME_TARGETS];
 #if defined(PROBE_DENSITY) || defined(WITH_RETINA)
@@ -149,17 +165,56 @@ static int export_pages(void) {
 
 /* The KMS event releases the previous front. The next dispatch on
  * that allocation can acquire it without polling the display thread. */
-static void transfer_page(VkCommandBuffer commands, VkBuffer buffer, int acquire) {
-    VkBufferMemoryBarrier barrier = {.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER,
-        .srcAccessMask = acquire ? 0 : VK_ACCESS_SHADER_WRITE_BIT,
-        .dstAccessMask = acquire ? VK_ACCESS_SHADER_WRITE_BIT : 0,
+static VkBufferMemoryBarrier ownership(VkBuffer buffer, int acquire, VkAccessFlags access) {
+    return (VkBufferMemoryBarrier){.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER,
+        .srcAccessMask = acquire ? 0 : access,
+        .dstAccessMask = acquire ? access : 0,
         .srcQueueFamilyIndex = acquire ? VK_QUEUE_FAMILY_FOREIGN_EXT : render_family,
         .dstQueueFamilyIndex = acquire ? render_family : VK_QUEUE_FAMILY_FOREIGN_EXT,
         .buffer = buffer, .size = VK_WHOLE_SIZE};
+}
+
+static void transfer_frame(VkCommandBuffer commands, struct gpu_slot *slot, int acquire) {
+    VkBufferMemoryBarrier buffers[2];
+    unsigned count = 0;
+    if (acquire ? slot->acquire : (exported && slot != &thumbnail))
+        buffers[count++] = ownership(slot->output.buffer, acquire, VK_ACCESS_SHADER_WRITE_BIT);
+#ifdef SHARED_SCREEN
+    if (slot->source.buffer)
+        buffers[count++] = ownership(slot->source.buffer, acquire, VK_ACCESS_SHADER_READ_BIT);
+#endif
+    if (!count)
+        return;
     GPU_FN(CmdPipelineBarrier)(commands,
         acquire ? VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT : VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
         acquire ? VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT : VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
-        0, 0, NULL, 1, &barrier, 0, NULL);
+        0, 0, NULL, count, buffers, 0, NULL);
+}
+#endif
+
+#if defined(SHARED_SCREEN) && defined(DIRECT_SCANOUT)
+static int share_source;
+
+static int supports_screen(VkPhysicalDevice gpu) {
+    PFN_vkGetPhysicalDeviceExternalBufferProperties buffer_props =
+        GPU_FN(GetPhysicalDeviceExternalBufferProperties);
+    PFN_vkGetPhysicalDeviceExternalSemaphoreProperties semaphore_props =
+        GPU_FN(GetPhysicalDeviceExternalSemaphoreProperties);
+    if (!buffer_props || !semaphore_props)
+        return 0;
+    VkPhysicalDeviceExternalBufferInfo buffer = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_BUFFER_INFO,
+        .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+        .handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT};
+    VkExternalBufferProperties props = {.sType = VK_STRUCTURE_TYPE_EXTERNAL_BUFFER_PROPERTIES};
+    buffer_props(gpu, &buffer, &props);
+    VkPhysicalDeviceExternalSemaphoreInfo info = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_SEMAPHORE_INFO,
+        .handleType = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT};
+    VkExternalSemaphoreProperties semaphore = {.sType = VK_STRUCTURE_TYPE_EXTERNAL_SEMAPHORE_PROPERTIES};
+    semaphore_props(gpu, &info, &semaphore);
+    return (props.externalMemoryProperties.externalMemoryFeatures & VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT) &&
+           (semaphore.externalSemaphoreFeatures & VK_EXTERNAL_SEMAPHORE_FEATURE_EXPORTABLE_BIT);
 }
 #endif
 
@@ -221,8 +276,7 @@ static int record_dispatch(VkCommandBuffer commands, struct gpu_slot *slot, VkPi
     VkCommandBufferBeginInfo begin = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
     GPU_CHECK(GPU_FN(BeginCommandBuffer)(commands, &begin));
 #ifdef DIRECT_SCANOUT
-    if (slot->acquire)
-        transfer_page(commands, slot->output.buffer, 1);
+    transfer_frame(commands, slot, 1);
 #endif
     GPU_FN(CmdBindPipeline)(commands, VK_PIPELINE_BIND_POINT_COMPUTE, selected);
     GPU_FN(CmdBindDescriptorSets)(commands, VK_PIPELINE_BIND_POINT_COMPUTE, layout, 0, 1, &slot->set, 0, NULL);
@@ -237,8 +291,7 @@ static int record_dispatch(VkCommandBuffer commands, struct gpu_slot *slot, VkPi
     GPU_FN(CmdPipelineBarrier)(commands, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_HOST_BIT,
                                 0, 1, &barrier, 0, NULL, 0, NULL);
 #ifdef DIRECT_SCANOUT
-    if (exported && slot != &thumbnail)
-        transfer_page(commands, slot->output.buffer, 0);
+    transfer_frame(commands, slot, 0);
 #endif
     GPU_CHECK(GPU_FN(EndCommandBuffer)(commands));
     return 1;
@@ -282,15 +335,30 @@ static int create_scaler(VkPhysicalDevice gpu, int use_base) {
 #ifdef DIRECT_SCANOUT
     const char *extensions[] = {VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME,
                                 VK_EXT_EXTERNAL_MEMORY_DMA_BUF_EXTENSION_NAME,
-                                VK_EXT_QUEUE_FAMILY_FOREIGN_EXTENSION_NAME};
+                                VK_EXT_QUEUE_FAMILY_FOREIGN_EXTENSION_NAME,
+                                VK_KHR_EXTERNAL_SEMAPHORE_FD_EXTENSION_NAME};
     if (use_base && pages.fd >= 0) {
         render_family = family;
-        dev.enabledExtensionCount = sizeof extensions / sizeof extensions[0];
+        dev.enabledExtensionCount = 3;
+#ifdef SHARED_SCREEN
+        share_source = supports_screen(gpu);
+        dev.enabledExtensionCount += share_source;
+#endif
         dev.ppEnabledExtensionNames = extensions;
         share = 1;
     }
 #endif
-    GPU_CHECK(GPU_FN(CreateDevice)(gpu, &dev, NULL, &device));
+    VkResult opened = GPU_FN(CreateDevice)(gpu, &dev, NULL, &device);
+#if defined(SHARED_SCREEN) && defined(DIRECT_SCANOUT)
+    /* Keep the existing KMS outputs if the optional fd extension is
+     * missing despite the physical device reporting sync_file support. */
+    if (share_source && opened == VK_ERROR_EXTENSION_NOT_PRESENT) {
+        share_source = 0;
+        --dev.enabledExtensionCount;
+        opened = GPU_FN(CreateDevice)(gpu, &dev, NULL, &device);
+    }
+#endif
+    GPU_CHECK(opened);
     GPU_FN(GetDeviceQueue)(device, family, 0, &queue);
     GPU_FN(GetPhysicalDeviceMemoryProperties)(gpu, &memory);
 
@@ -332,6 +400,14 @@ static int create_scaler(VkPhysicalDevice gpu, int use_base) {
             return 0;
 #ifdef DIRECT_SCANOUT
     exported = share && export_pages();
+#ifdef SHARED_SCREEN
+    share_source = share_source && exported && GPU_FN(GetSemaphoreFdKHR);
+    VkExportSemaphoreCreateInfo release = {.sType = VK_STRUCTURE_TYPE_EXPORT_SEMAPHORE_CREATE_INFO,
+        .handleTypes = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT};
+    VkSemaphoreCreateInfo sem = {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO, .pNext = &release};
+    for (unsigned i = 0; share_source && i < FRAME_TARGETS; ++i)
+        share_source = GPU_FN(CreateSemaphore)(device, &sem, NULL, &slots[i].release) == VK_SUCCESS;
+#endif
 #endif
 #ifdef WITH_RETAIL_UI
     VkPipeline card;
@@ -360,7 +436,22 @@ static int record_groups(struct gpu_slot *slot, struct rows groups, struct dimen
 #ifdef DIRECT_SCANOUT
     acquire = exported && slot->groups.end;
 #endif
-    if (groups.begin == slot->groups.begin && groups.end == slot->groups.end &&
+    int rebind = 0;
+#ifdef SHARED_SCREEN
+    rebind = slot->source.id != selected_input.id;
+    if (rebind) {
+        /* The ring reserved this target, so no pending commands can
+         * reference the descriptor. Re-record even for equal geometry. */
+        slot->source = selected_input;
+        VkDescriptorBufferInfo buffer = {
+            selected_input.buffer ? selected_input.buffer : slot->input.buffer, 0, VK_WHOLE_SIZE};
+        VkWriteDescriptorSet write = {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+            .dstSet = slot->set, .dstBinding = 0, .descriptorCount = 1,
+            .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .pBufferInfo = &buffer};
+        GPU_FN(UpdateDescriptorSets)(device, 1, &write, 0, NULL);
+    }
+#endif
+    if (!rebind && groups.begin == slot->groups.begin && groups.end == slot->groups.end &&
         acquire == slot->acquire && !memcmp(&size, &slot->size, sizeof size))
         return 1;
     slot->acquire = acquire;
@@ -375,6 +466,12 @@ static int record_groups(struct gpu_slot *slot, struct rows groups, struct dimen
 static VkResult enqueue_gpu(struct gpu_slot *slot, VkCommandBuffer commands) {
     VkSubmitInfo job = {.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
                         .commandBufferCount = 1, .pCommandBuffers = &commands};
+#if defined(SHARED_SCREEN) && defined(DIRECT_SCANOUT)
+    if (slot->source.buffer) {
+        job.signalSemaphoreCount = 1;
+        job.pSignalSemaphores = &slot->release;
+    }
+#endif
 #ifdef WITH_RETAIL_UI
     pthread_mutex_lock(&queue_mutex);
 #endif
@@ -392,6 +489,15 @@ static int gpu_submit(struct gpu_slot *slot, const unsigned char *shadow, struct
         rows = (struct rows){0, H};
     struct rows groups = row_groups(rows);
     struct dimensions size = {.pitch = stride / 4};
+#ifdef SHARED_SCREEN
+    if (selected_input.buffer) {
+        size.crop = selected_input.pitch / 4;
+        if (!record_groups(slot, groups, size))
+            return 0;
+        GPU_CHECK(enqueue_gpu(slot, slot->commands));
+        return 1;
+    }
+#endif
 #if defined(PROBE_DENSITY) || defined(WITH_RETINA)
     if (density_active) {
         size.origin = 2;
@@ -427,10 +533,23 @@ static int gpu_submit(struct gpu_slot *slot, const unsigned char *shadow, struct
     return 1;
 }
 
-/* Only the writer waits. No producer-side diagnostics or counters here. */
+/* The writer still owns the output fence, independent of the X release. */
 static VkResult gpu_finish(struct gpu_slot *slot) {
     VkResult result = wait_fences(device, 1, &slot->fence, VK_TRUE, 300000000);
     return result == VK_SUCCESS ? reset_fences(device, 1, &slot->fence) : result;
 }
+#if defined(SHARED_SCREEN) && defined(DIRECT_SCANOUT)
+static int export_release(struct gpu_slot *slot) {
+    VkSemaphoreGetFdInfoKHR info = {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_GET_FD_INFO_KHR,
+        .semaphore = slot->release, .handleType = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT};
+    int fd = -1;
+    if (GPU_FN(GetSemaphoreFdKHR)(device, &info, &fd) != VK_SUCCESS || fd < 0) {
+        share_source = 0;
+        return -1;
+    }
+    return fd;
+}
+#include "screen_import.h"
+#endif
 #undef GPU_CHECK
 #undef GPU_FN

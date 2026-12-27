@@ -327,9 +327,39 @@ def _display_between(rgb, low, high):
                for i in range(3) for j in range(3))
 
 
+def _keyboard_report(text):
+    """Expand compact background, composited and fixed edge samples in place.
+
+    Older captures keep the field names on every line. A single capture
+    must use one encoding, with no skipped or inferred values.
+    """
+    # KDIAG rows from older probes are unrelated to these samples.
+    records = re.compile(r'^WM K[BDE]\b.*$', re.M)
+    if not records.search(text):
+        return text
+    require(not re.search(r'^WM (?:book_frame|display_frame|key_edge)=', text, re.M),
+            'mixed keyboard sample formats')
+    rgb = r'([0-9a-f]{6},[0-9a-f]{6},[0-9a-f]{6})'
+    keys = r'([0-9a-f]{8},[0-9a-f]{8},[0-9a-f]{8})'
+
+    def expand(match):
+        line = match[0]
+        if line.startswith('WM KE'):
+            row = re.fullmatch(rf'WM KE ([0-9]+) ([0-9]+) {keys} {rgb} {rgb}', line)
+            require(row, 'invalid keyboard edge sample')
+            return f'WM key_edge={row[1]} ms={row[2]} keys={row[3]} book={row[4]} display={row[5]}'
+        row = re.fullmatch(rf'WM K([BD]) ([0-9]+) ([0-9]+) {rgb}', line)
+        require(row, 'invalid keyboard colour sample')
+        field = 'book' if row[1] == 'B' else 'display'
+        return f'WM {field}_frame={row[2]} ms={row[3]} {field}={row[4]}'
+
+    return records.sub(expand, text)
+
+
 def check_keyboard_sources(text):
     """Check the original Maliit and Contacts source windows independently,
     with fixed early samples plus the original slide-animation lifecycle."""
+    text = _keyboard_report(text)
     maps = re.findall(r'^WM key_map window=([0-9a-f]+) ms=(\d+)$', text, re.M)
     require(len(maps) == 1 and int(maps[0][0], 16) > 0, 'missing Maliit keyboard lifecycle event')
     map_ms = int(maps[0][1])

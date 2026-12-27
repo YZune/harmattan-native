@@ -198,6 +198,21 @@ fn fixed_replies_use_the_request_unit_and_bound() {
 }
 
 #[test]
+fn swap_offers_do_not_claim_a_pixel_payload() {
+    let mut p = packet(Swap, 0);
+    for (mode, expected) in [
+        (0, Some(reply::CAPACITY)),
+        (1, Some(16)),
+        (2, Some(reply::CAPACITY)),
+        (3, None),
+        (u32::MAX, None),
+    ] {
+        p.args[1] = mode;
+        assert_eq!(decode(&p).map(|v| v.length), expected);
+    }
+}
+
+#[test]
 fn variable_replies_check_driver_count_and_terminator_conventions() {
     for (op, index, limit, overhead, unit) in [
         (GetActiveUniform, 2, 4096, 13, 1),

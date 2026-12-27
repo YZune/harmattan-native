@@ -23,6 +23,29 @@ _Static_assert(sizeof(struct foreground) == 24 && _Alignof(struct foreground) ==
 _Static_assert(sizeof(struct window_info) == 40 && _Alignof(struct window_info) == 8,
                "Rust window info layout");
 void foreground_observe(struct foreground *, const struct window_info *, uint64_t (*lookup)(uint64_t));
+int child_refresh_tree(int *refreshed, uint64_t tree, uint64_t (*latest)(void));
+
+struct rejected_children {
+    uint64_t ids[257];
+};
+_Static_assert(sizeof(struct rejected_children) == 2056 && _Alignof(struct rejected_children) == 8,
+               "Rust rejected children layout");
+void child_reject(struct rejected_children *, uint64_t window);
+void child_invalidate(struct rejected_children *, uint64_t window);
+struct child_query {
+    uint32_t index, attributes, geometry, class_hint;
+};
+struct child_batch {
+    struct child_query pending[32];
+    uint32_t cursor, read, queued;
+};
+_Static_assert(sizeof(struct child_query) == 16 && _Alignof(struct child_query) == 4 &&
+               sizeof(struct child_batch) == 524 && _Alignof(struct child_batch) == 4 &&
+               sizeof(unsigned long) == 8, "Rust child query layout");
+struct child_query child_next(struct child_batch *, const struct rejected_children *,
+                              const unsigned long *, uint32_t, void *,
+                              struct child_query (*submit)(void *, uint32_t));
+uint32_t child_class_offset(const unsigned char *bytes, uint32_t size);
 
 struct pid_cache_entry {
     uint64_t window;

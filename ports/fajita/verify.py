@@ -105,13 +105,14 @@ def check_scaler(bridge, module=None, card=None):
                     bridge.count(code) == 1, 'embedded compute shader differs from '+name+'.comp')
 
 
-def compile_scaler(name='scale', *, density=False, retina=False, bilinear=False):
+def compile_scaler(name='scale', *, density=False, retina=False, bilinear=False, shared=False):
     source = Path(__file__).with_name(name+'.comp')
     with tempfile.TemporaryDirectory() as folder:
         binary = Path(folder)/'scale.spv'
         subprocess.run([os.environ.get('GLSLANG_VALIDATOR', 'glslangValidator'), '-V',
                         *(['-DPROBE_DENSITY=1'] if density else []),
                         *(['-DWITH_BILINEAR=1'] if bilinear else []),
+                        *(['-DSHARED_SCREEN=1'] if shared else []),
                         *(['-DWITH_RETINA=1'] if retina else []), '-o', binary, source],
                        check=True, stdout=subprocess.PIPE, timeout=30)
         return binary.read_bytes()
@@ -426,6 +427,7 @@ def _inspect_image(folder, meta, *, check_shader, clock_libs=False, worker_refer
                 'wrong display filter')
         check_scaler(bridge, compile_scaler(density=meta.get('probe') == 'density',
                                             bilinear=meta.get('bilinear', False),
+                                            shared=bool(meta.get('screen_dma')),
                                             retina=meta.get('retina', False)) if check_shader else None,
                      compile_scaler('card') if check_shader and meta.get('card_filter') else None)
     state_path = b'/sys/module/fajita_panel_state/parameters/status'
@@ -1464,6 +1466,10 @@ def _panel(meta, session, *, expired_scan, samples=None, threads=None, motion=No
                 timing = hw.get('presentation', {})
                 require(timing, 'missing frame timing for queued presentation')
                 timing['queue'] = frame_time.queue_observations(text, timing, hw['turnip_frames'])
+                inputs = frame_time.screen_sources(text, hw, timing['checks'], enabled='screen_dma' in meta,
+                                                   replay=meta['mode'] == 'ui-check')
+                if inputs:
+                    timing['screen_dma'] = inputs
                 if meta.get('trace_version') == 2:
                     replay_trace.check_timing(events, timing)
                 if meta.get('page_flip'):

@@ -2,8 +2,9 @@
 /* Only the producer changes this pointer. A mapped input is coherent,
  * complete after rotation, and read-only to the scaler. It stays valid
  * even if a later submission fails and recovery uses the CPU. */
-_Alignas(16) static unsigned char saved_source[SURFACE_BYTES];
-static const unsigned char *previous = saved_source;
+_Alignas(16) static uint32_t saved_pixels[SURFACE_BYTES / 4];
+static unsigned char *const saved_source = (unsigned char *)saved_pixels;
+static const unsigned char *previous = (const unsigned char *)saved_pixels;
 
 static void preserve_source(void) {
     if (previous != saved_source) {

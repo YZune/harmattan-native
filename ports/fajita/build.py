@@ -325,6 +325,9 @@ def assemble(args):
         flags.extend(['-DWITH_MCOMPOSITOR=1', f'-DSENSOR_START_SECONDS={sensors.START_SECONDS}'])
     if retail_mode:
         flags.append('-DWITH_RETAIL_UI=1')
+    screen_dma = retail_mode and not retina and probe != 'density'
+    if screen_dma:
+        flags.append('-DSHARED_SCREEN=1')
     if resident_mode:
         flags.append('-DWITH_RESIDENT=1')
     if mute_startup:
@@ -576,7 +579,7 @@ def assemble(args):
             retail.include('/usr/share/dbus-1/services/gconf.service')
         if gles:
             xserver.install(tree, retail, args.xorg_inputs or args.packages/'xorg',
-                            args.packages, args.touch_context, scratch)
+                            args.packages, args.touch_context, scratch, shared=screen_dma)
             compositor.select(retail)
             launcher.select(retail)
             angrybirds.select(retail)
@@ -697,6 +700,8 @@ def assemble(args):
             report['card_cache'] = True
             report['card_filter'] = True
             report['card_worker'] = True
+            if screen_dma:
+                report['screen_dma'] = 1
     if install:
         report['maintenance'] = dict(plan=install, key=sha(key))
     if data_source is not None:

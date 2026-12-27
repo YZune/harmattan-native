@@ -6,6 +6,41 @@ COSTS = r'source_us=(\d+) scale_us=(\d+) write_us=(\d+) check_us=(\d+)'
 STAGES = ('source_us', 'scale_us', 'write_us', 'check_us')
 
 
+def screen_sources(text, hardware, checks, *, enabled, replay):
+    """An imported source can be discarded without submitting a page."""
+    lines = [line for line in text.splitlines() if line.startswith('GPU dma')]
+    if not enabled:
+        require(not lines, 'unexpected DMA screen evidence')
+        return {}
+    names = ('published', 'declined', 'imports', 'reads', 'composite', 'raster',
+             'checked', 'errors', 'step', 'fences', 'copies', 'reason', 'backing', 'support', 'verified',
+             'reused')
+    pattern = 'GPU dma ' + ' '.join(name+r'=(\d+)' for name in names)
+    row = len(lines) == 1 and re.fullmatch(pattern, lines[0])
+    require(row, 'missing or malformed DMA screen evidence')
+    stats = dict(zip(names, map(int, row.groups()), strict=True))
+    submitted = stats['composite'] + stats['raster']
+    require(stats['support'] <= 1 and stats['backing'] <= 1 and
+            stats['step'] <= 5 and stats['reason'] <= 6 and
+            stats['imports'] <= stats['reads'] + stats['errors'] and
+            stats['reused'] <= stats['published'] + stats['declined'] and
+            stats['reads'] + hardware.get('shared_reads', 0) <= hardware['x_reads'] and
+            stats['fences'] == submitted <= min(stats['reads'], hardware['turnip_frames']) and
+            stats['verified'] <= 3 and stats['verified'].bit_count() <= stats['checked'] <= min(checks, submitted) and
+            bool(stats['verified']) == bool(stats['checked']) and
+            (not (stats['verified'] & 1) or stats['raster']) and
+            (not (stats['verified'] & 2) or stats['composite']) and
+            (not stats['reads'] or stats['imports'] and hardware.get('shared_surface')) and
+            (not stats['composite'] or stats['published'] and stats['copies']) and
+            (not stats['raster'] or stats['backing']), 'inconsistent DMA screen counters')
+    if replay:
+        require(stats['support'] and stats['backing'] and stats['verified'] == 3 and
+                stats['composite'] and stats['raster'] and stats['reused'] and
+                not stats['errors'] and not stats['step'],
+                'incomplete DMA screen replay')
+    return stats
+
+
 def page_flips(text, updates, checks, *, direct_frames=None):
     lines = [s for s in text.splitlines() if s.startswith('KMS ')]
     require(len(lines) == 1, 'missing or duplicate KMS evidence')

@@ -197,6 +197,20 @@ int main(void) {
             assert(pixels[y][x] == wide[479-x][y]);
     unsigned tag = motion_tag(pixels, sizeof pixels[0], TAG_UPRIGHT);
     assert(motion_tag(wide, sizeof wide[0], TAG_X11) == tag);
+    /* The CPU audit uses the actual X root, including a padded stride.
+     * Compare every pixel, especially the two columns after the NEON loop. */
+    static uint32_t padded[GL_HEIGHT*896];
+    for (int pitch = 864; pitch <= 896; pitch += 32) {
+        memset(padded, 0xd5, sizeof padded);
+        for (int i = 0; i < GL_HEIGHT; ++i)
+            memcpy(padded + i*pitch, wide[i], sizeof wide[i]);
+        memset(pixels, 0xff, sizeof pixels);
+        rotate_pitch(&pixels[0][0], padded, pitch);
+        assert(motion_tag(padded, pitch*4, TAG_X11) == tag);
+        for (int y = 0; y < GL_WIDTH; ++y)
+            for (int x = 0; x < GL_HEIGHT; ++x)
+                assert(pixels[y][x] == wide[GL_HEIGHT-1-x][y]);
+    }
     /* Exercise padded pitch, letterboxing and nonintegral scaling. */
     static uint32_t page[H][W+8];
     for (int y = TOP; y < TOP+VIEW; ++y)

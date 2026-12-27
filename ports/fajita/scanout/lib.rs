@@ -6,17 +6,23 @@
 
 mod bilinear;
 mod damage;
+mod dmabuf;
+mod entry;
 mod geometry;
 mod governor;
+mod imports;
 mod input;
 mod pages;
 mod queue;
+mod rotation;
 #[cfg(test)]
 mod tests;
 mod timing;
+mod wake;
 
 use queue::{Decision, Queue, Rows};
 use timing::{Times, Totals};
+use wake::{Channel, InputWait, WaitTotals};
 
 const _: () = {
     assert!(size_of::<GpuCompletion>() == 8);
@@ -87,6 +93,45 @@ pub extern "C" fn scanout_complete(
     written: bool,
 ) -> bool {
     q.complete(index, gpu.result == 0 && gpu.failure_step == 0, written)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn input_wait_arm(
+    wait: &mut InputWait,
+    q: &Queue,
+    open: extern "C" fn() -> Channel,
+) -> i32 {
+    wait.arm(q, || open())
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn input_wait_notify(wait: &mut InputWait, send: extern "C" fn(i32) -> bool) {
+    wait.notify(|fd| send(fd));
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn input_wait_finish(
+    wait: &mut InputWait,
+    input: bool,
+    poll_error: bool,
+    receive: extern "C" fn(i32) -> bool,
+) -> bool {
+    wait.finish(input, poll_error, |fd| receive(fd))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn input_wait_close(
+    wait: &mut InputWait,
+    release: extern "C" fn(i32) -> i32,
+) -> WaitTotals {
+    wait.close(|fd| {
+        release(fd);
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn input_wait_timeout(deadline_us: i64) -> i32 {
+    wake::timeout(deadline_us)
 }
 
 #[unsafe(no_mangle)]

@@ -34,6 +34,30 @@ class DesktopInput(unittest.TestCase):
         self.enterContext(patch.object(x, 'LATE', {x.SERVER: sources[x.SERVER]}))
         self.enterContext(patch.object(build_dummy, 'MODULE', sha(b'DDX')))
 
+    def test_shared_driver_and_endpoints_must_match(self):
+        meta = self.meta | dict(screen_dma=1)
+        with self.assertRaisesRegex(ValueError, 'driver'):
+            x.verify(self.tree, meta, self.late)
+        self.enterContext(patch.object(build_dummy, 'SHARED_MODULE', sha(b'DDX')))
+        with self.assertRaisesRegex(ValueError, 'transport'):
+            x.verify(self.tree, meta, self.late)
+        endpoints = {'init': b'FAJITA_SCREEN_RENDER FAJITA_SCREEN_SCAN FAJITA_SCREEN_RASTER',
+                     'bin/xbridge': b'FAJITA-SCREEN GPU dma published= vkGetMemoryFdPropertiesKHR vkGetSemaphoreFdKHR',
+                     'usr/lib/fajita-gl/libGLESv2.so': b'FAJITA-SCREEN',
+                     'bin/gles-worker': b'FAJITA_SCREEN_RENDER'}
+        self.tree.file('bin/gles-worker', b'GLES')
+        for name, codes in endpoints.items():
+            self.tree.file(name, self.tree.rows.pop(name).data + b' ' + codes)
+        x.verify(self.tree, meta, self.late)
+        with self.assertRaisesRegex(ValueError, 'transport'):
+            x.verify(self.tree, self.meta, self.late)
+        for name, codes in endpoints.items():
+            saved = self.tree.rows.pop(name)
+            self.tree.file(name, saved.data.replace(codes, b''))
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, 'transport'):
+                x.verify(self.tree, meta, self.late)
+            self.tree.rows[name] = saved
+
     def test_archived_driver_and_current_kernel_cannot_be_mixed(self):
         old = {k: v for k, v in self.meta.items() if k != 'kernel_sha256'}
         with self.assertRaisesRegex(ValueError, 'driver'):

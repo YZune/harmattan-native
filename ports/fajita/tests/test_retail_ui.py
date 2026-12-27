@@ -20,6 +20,28 @@ import time_service
 
 
 class RetailUI(unittest.TestCase):
+    def test_missing_position_device_requires_the_known_backend_and_no_provider(self):
+        tree = image.Tree()
+        self.assertFalse(launcher.no_position_device(tree))
+        tree.file('lib/libQtLocation.so.1', b'location')
+        self.assertFalse(launcher.no_position_device(tree))
+        with patch.object(launcher, 'QT_LOCATION_SHA256', image.sha(b'location')):
+            self.assertTrue(launcher.no_position_device(tree))
+            # Unknown clients are consumers, not an indication of a device.
+            tree.file('usr/bin/new-client', launcher.POSITION_FACTORY + b'\0com.nokia.positioningd.client', 0o755)
+            self.assertTrue(launcher.no_position_device(tree))
+            for path, data in [
+                    ('usr/sbin/positioningd', b'service'),
+                    ('usr/share/dbus-1/services/com.nokia.positioningd.client.service', b'service'),
+                    ('usr/share/dbus-1/services/custom.service', b'Name=com.nokia.positioningd.client'),
+                    ('usr/lib/qt4/plugins/position/new.so', b'plugin'),
+                    ('opt/plugin.so', b'QtMobility::QGeoPositionInfoSourceFactory'),
+            ]:
+                with self.subTest(path=path):
+                    tree.file(path, data)
+                    self.assertFalse(launcher.no_position_device(tree))
+                    del tree.rows[path]
+
     def test_sheet_closes_on_consecutive_verified_pages(self):
         tags = dict(reopened=10, discarded=11, chosen=10, applied=12)
         chunks = []

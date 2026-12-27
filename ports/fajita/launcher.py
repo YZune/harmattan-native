@@ -18,6 +18,8 @@ CONTACT_CLIENTS = ('usr/bin/contacts', *HISTORY_APPS)
 THEME = 'usr/bin/mthemedaemon'
 DAEMON = 'usr/bin/applauncherd.bin'
 ADAPTER = 'usr/lib/libfajita-session.so'
+QT_LOCATION_SHA256 = 'c37dd05d75242e78f5992a4d6f0f12af3f9ffb82f6571b4d6812b1e9e6576ea1'
+POSITION_FACTORY = b'_ZN10QtMobility22QGeoPositionInfoSource19createDefaultSourceEP7QObject'
 RUNTIME = {
     THEME: 'c45f9fa270f6a289f872c701a7faf940249f5a364a49eaa9e96baf260f94e518',
     'etc/meegotouch/themedaemonpriorities.conf': 'ac03d9187b1573bf81d26b508f339d11538dc3865d0f5a227ee7b8a84a2737ce',
@@ -160,6 +162,27 @@ ENTRIES = {
     'usr/share/dbus-1/services/com.nokia.maemo.meegotouch.Contacts.service': 'ebaba3e1be06cb8ab1b372231d687fff99cddd4a52cd3cb48138b4c4b75140a6',
     'usr/share/dbus-1/services/com.nokia.maemo.meegotouch.galleryinterface.service': '75da169743b3a7f2df6eb97922dbfde0b7a763ff875a4662e069eb6c89179153',
 }
+
+
+def no_position_device(tree):
+    """Only the known PR1.3 backend with no positioningd or source plugin.
+
+    The build still has both early and late files here. Leave Qt in charge
+    if the backend changes or any provider might be available.
+    """
+    qt = 'lib/libQtLocation.so.1'
+    if qt not in tree.rows or sha(tree.rows[qt].data) != QT_LOCATION_SHA256:
+        return False
+    for name, row in tree.rows.items():
+        if name == qt:
+            continue
+        # Clients can reference the bus name even when no service owns it.
+        service = name.endswith('.service') and (
+            'com.nokia.positioningd' in name or b'com.nokia.positioningd' in row.data)
+        if (service or name.rsplit('/', 1)[-1] == 'positioningd' or
+                '/plugins/position/' in name or b'QGeoPositionInfoSourceFactory' in row.data):
+            return False
+    return True
 
 
 def select(retail):

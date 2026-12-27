@@ -77,6 +77,13 @@ static inline unsigned occupied_slots(void) {
     return depth;
 }
 
+#if defined(FAJITA_LINUX_739) && defined(DIRECT_SCANOUT)
+#ifdef DESKTOP_CHECK
+static long keyboard_wait_us(long now);
+#endif
+#include "input_wait.h"
+#endif
+
 static bool matches_reference(uint32_t index) {
     return same_pixels(frame, slots[index].output.data, stride * H);
 }
@@ -132,6 +139,9 @@ static void *write_frames(void *unused) {
         pthread_mutex_lock(&output.mutex);
         if (!scanout_complete(&output.queue, index, job->gpu, job->written))
             scanout_stop(&output.queue);
+#if defined(FAJITA_LINUX_739) && defined(DIRECT_SCANOUT)
+        input_wait_notify(&contact_wait, notify_slot);
+#endif
         pthread_cond_signal(&output.changed);
     }
     pthread_mutex_unlock(&output.mutex);
@@ -146,6 +156,11 @@ static void stop_writer(void) {
     pthread_cond_signal(&output.changed);
     pthread_mutex_unlock(&output.mutex);
     pthread_join(output.writer, NULL);
+#if defined(FAJITA_LINUX_739) && defined(DIRECT_SCANOUT)
+    struct wait_totals waits = input_wait_close(&contact_wait, close);
+    printf("WM input_wait polls=%u notifications=%u interrupted=%u failed=%u\n",
+           waits.polls, waits.notifications, waits.interrupted, waits.failed);
+#endif
     output.running = 0;
 }
 
@@ -290,6 +305,9 @@ static int prepare_frames(unsigned keep, unsigned *reserved) {
         struct frame_job job = output.jobs[next.slot];
         pthread_mutex_unlock(&output.mutex);
         if (next.action == SCAN_REPAINT) {
+#ifdef SHARED_SCREEN
+            release_screen();
+#endif
             stop_writer();
             /* No GPU target participates in the CPU recovery write. */
             preserve_source();
@@ -371,9 +389,16 @@ static int show(struct rows rows, int check, long source, const unsigned char *p
     unsigned target = index;
 #endif
     if (!output.running || !gpu_submit(&slots[target], packed, check ? (struct rows){0, H} : rows)) {
+#ifdef SHARED_SCREEN
+        release_screen();
+#endif
         struct frame_job failure = {.gpu = {.result = gpu_result, .failure_step = gpu_step}};
         return publish_job(index, failure, 0) && retire_frames(0);
     }
+#ifdef SHARED_SCREEN
+    if (selected_input.buffer)
+        submit_screen(&slots[target], check);
+#endif
     if (check)
         scale_reference();
     struct frame_job job = {
@@ -423,9 +448,9 @@ static int show(struct rows rows, int check, long source, const unsigned char *p
 #else
         job.tag = motion_grid(previous, WIDTH*4, TAG_UPRIGHT,
                               !strcmp(job.trace, "fade") ? &job.sum : NULL);
-        /* A submitted frame may precede its X notification. Keep sampling
-         * through the first stable swap or the next replay operation. */
-        if (stream_app && !motion_path && job.tag == swap_tag)
+        /* Keep the terminal page under its entry label. Only subsequent
+         * pages belong to the fade, even if another swap is already queued. */
+        if (stream_app && job.trace == stream_app && scanout_entry_page(&entry_end, job.tag, job.acquired))
             stream_app = NULL;
 #endif
     }

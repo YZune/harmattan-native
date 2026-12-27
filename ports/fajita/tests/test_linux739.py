@@ -618,6 +618,12 @@ class RamKernel(unittest.TestCase):
         linux739.check_mode(old, self.pins)
         direct = old | dict(scanout_targets=3)
         linux739.check_mode(direct, self.pins)
+        dma = direct | dict(screen_dma=1)
+        linux739.check_mode(dma, self.pins)
+        for invalid in (old | dict(screen_dma=1), dma | dict(screen_dma=True), dma | dict(screen_dma=2),
+                        dma | dict(screen_dma=1.0), dma | dict(retina=True), dma | dict(probe='density')):
+            with self.subTest(invalid=invalid), self.assertRaisesRegex(ValueError, 'shared screen'):
+                linux739.check_mode(invalid, self.pins)
         for change in (dict(scanout_targets=2), dict(scanout_targets=3.0), dict(scanout_targets=True),
                        dict(frame_slots=3), dict(page_flip=False), dict(page_flip=1),
                        dict(kernel_release=linux739.LEGACY_RELEASE)):

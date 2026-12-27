@@ -39,6 +39,36 @@ class BoostReportTests(unittest.TestCase):
             (root / (name + '.capverify.log')).write_text(cap_log)
         return run
 
+    def test_launch_tail_uses_individual_samples_and_keeps_empty_groups_absent(self):
+        def example(root, case, tail):
+            flips = [100] * 18 + [240, tail, 70]
+            values = ','.join(map(str, flips))
+            run = self._write_run(
+                root, case,
+                'WM launch n=21 cold=20 resume=1 switch=0 active_p50=100 flip_p50=100 settle_p50=100 incomplete=0\n'
+                f'WM launch_ms k={"c," * 20}r a={values} f={values} s={values}\n'
+                'WM response n=21 p50=32 p95=65 max=80\n'
+                'END status=0 updates=21\nVIEWER_EXIT=finished\n')
+            data = boost_report.summarize_capture(run)
+            self.assertTrue(data['valid'], data['invalid_reasons'])
+            return data
+
+        with tempfile.TemporaryDirectory() as tmp:
+            a = example(Path(tmp), 'apps-a', 2320)
+            b = example(Path(tmp), 'apps-b', 300)
+            data = boost_report.aggregate([a])
+            self.assertEqual((data['launch_flip_p50'], data['launch_flip_p95'], data['launch_flip_max']),
+                             (100, 240, 2320))
+            self.assertEqual(data['by_kind']['c']['flip_p95'], 240)
+            self.assertEqual(data['by_kind']['r']['flip_p95'], 70)
+            self.assertIsNone(data['by_kind']['w']['flip_p95'])
+            self.assertIsNone(boost_report.aggregate([])['launch_flip_max'])
+            self.assertIsNone(boost_report.aggregate([])['launch_flip_p95'])
+            table = boost_report.format_ab([a], [b])
+            worst = next(row for row in table.splitlines() if row.startswith('launch flip_max'))
+            self.assertEqual([s.strip() for s in worst.split('|')[1:3]], ['2320', '300'])
+            self.assertIn('cold flip_p95', table)
+
     def test_parse_paired_and_exclude_failed(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

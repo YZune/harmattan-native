@@ -4,7 +4,9 @@
 layout(local_size_x = 16, local_size_y = 8) in;
 layout(binding = 0, std430) readonly buffer Source { uint src[]; };
 layout(binding = 1, std430) writeonly buffer Frame { uint dst[]; };
-#if defined(PROBE_DENSITY) || defined(WITH_RETINA)
+#ifdef SHARED_SCREEN
+layout(push_constant) uniform Dimensions { uint stride; uint xPitch; };
+#elif defined(PROBE_DENSITY) || defined(WITH_RETINA)
 layout(push_constant) uniform Dimensions { uint stride; uint crop; uint density; };
 #else
 layout(push_constant) uniform Dimensions { uint stride; };
@@ -35,6 +37,16 @@ uint filtered(uint x, uint y) {
     uint u = centre(x,480u,1080u), v = centre(y,854u,1922u);
     uint left = u >> 8, right = min(left+1u,479u);
     uint top = (v >> 8)*480u, bottom = min(top+480u,853u*480u);
+#ifdef SHARED_SCREEN
+    // A nonzero input pitch addresses Xorg's landscape pixmap directly.
+    // Rotate the four indices before interpolation, including edge taps.
+    if (xPitch != 0u) {
+        left = (479u-left)*xPitch;
+        right = (479u-right)*xPitch;
+        top = v >> 8;
+        bottom = min(top+1u,853u);
+    }
+#endif
     uint a = u & 255u, b = v & 255u;
     ivec3 t = blend(rgb(top+left), rgb(top+right), a);
     ivec3 s = blend(rgb(bottom+left), rgb(bottom+right), a);
@@ -68,7 +80,12 @@ void main() {
 #else
         uint sx = ((2u * x + 1u) * 480u) / 2160u;
         uint sy = ((2u * (y - 209u) + 1u) * 854u) / 3844u;
+#ifdef SHARED_SCREEN
+        uint address = xPitch == 0u ? sy * 480u + sx : (479u-sx)*xPitch + sy;
+        pixel = src[address] | 0xff000000u;
+#else
         pixel = src[sy * 480u + sx] | 0xff000000u;
+#endif
 #endif
     }
     dst[y * stride + x] = pixel;

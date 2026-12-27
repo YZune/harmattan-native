@@ -58,6 +58,10 @@ impl Queue {
             .count() as u32
     }
 
+    pub fn full(&self) -> bool {
+        self.pending() as usize == self.slots.len()
+    }
+
     // Upload is done without holding the queue lock. Its slot is invisible
     // to the writer until both the GPU submission and job metadata are ready.
     pub fn reserve(&mut self) -> Option<u32> {

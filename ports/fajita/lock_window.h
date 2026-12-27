@@ -17,5 +17,5 @@ static int system_surface(const XClassHint *h, Window w) {
 
 static int locking(void) { return guard.phase != UNLOCKED; }
 
-/* Keep an incomplete or disappearing layer from passing taps to the desktop. */
-static int lock_is_ready(void) { return lock_ready(&guard); }
+/* Only UI replays and the host observer query readiness directly. */
+static inline int lock_is_ready(void) { return lock_ready(&guard); }

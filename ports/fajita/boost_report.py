@@ -267,9 +267,13 @@ def aggregate(items):
         ),
         launch_active_p50=_p50(active_samples),
         launch_flip_p50=_p50(flip_samples),
+        launch_flip_p95=replay_trace.p95(flip_samples) if flip_samples else None,
+        launch_flip_max=max(flip_samples, default=None),
         launch_settle_p50=_p50(settle_samples),
         by_kind={
-            k: dict(n=len(v['flip']), flip_p50=_p50(v['flip']), settle_p50=_p50(v['settle']))
+            k: dict(n=len(v['flip']), flip_p50=_p50(v['flip']),
+                    flip_p95=replay_trace.p95(v['flip']) if v['flip'] else None,
+                    settle_p50=_p50(v['settle']))
             for k, v in by_kind.items()
         },
         response_p50=_p50(resp_p50),
@@ -382,6 +386,10 @@ def format_ab(group_a, group_b, *, include_failed=False):
          _delta(sa['launch_active_p50'], sb['launch_active_p50'])),
         ('launch flip_p50 (ms)', _fmt(sa['launch_flip_p50']), _fmt(sb['launch_flip_p50']),
          _delta(sa['launch_flip_p50'], sb['launch_flip_p50'])),
+        ('launch flip_p95 (ms)', _fmt(sa['launch_flip_p95']), _fmt(sb['launch_flip_p95']),
+         _delta(sa['launch_flip_p95'], sb['launch_flip_p95'])),
+        ('launch flip_max (ms)', _fmt(sa['launch_flip_max']), _fmt(sb['launch_flip_max']),
+         _delta(sa['launch_flip_max'], sb['launch_flip_max'])),
         ('launch settle_p50 (ms)', _fmt(sa['launch_settle_p50']), _fmt(sb['launch_settle_p50']),
          _delta(sa['launch_settle_p50'], sb['launch_settle_p50'])),
     ]
@@ -392,6 +400,9 @@ def format_ab(group_a, group_b, *, include_failed=False):
                          f"{_fmt(ka['flip_p50'])} (n={ka['n']})",
                          f"{_fmt(kb['flip_p50'])} (n={kb['n']})",
                          _delta(ka['flip_p50'], kb['flip_p50'])))
+            rows.append((f"{label} flip_p95 (ms)",
+                         _fmt(ka['flip_p95']), _fmt(kb['flip_p95']),
+                         _delta(ka['flip_p95'], kb['flip_p95'])))
             rows.append((f"{label} settle_p50 (ms)",
                          _fmt(ka['settle_p50']), _fmt(kb['settle_p50']),
                          _delta(ka['settle_p50'], kb['settle_p50'])))
