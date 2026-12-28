@@ -8,6 +8,9 @@ use core::ptr::{null, null_mut};
 #[cfg(mobile)]
 #[path = "mobile.rs"]
 mod mobile;
+#[cfg(phone)]
+#[path = "phone.rs"]
+mod phone;
 
 type Ptr = *mut c_void;
 type Str = *const c_char;
@@ -215,7 +218,7 @@ impl Message {
         Self::owned(unsafe { dbus_message_new_method_return(self.0) })
     }
 
-    fn strings(self, first: Text, second: Option<Text>) -> Result<Self> {
+    fn strings(self, first: &CStr, second: Option<&CStr>) -> Result<Self> {
         let a = first.as_ptr();
         let ok = unsafe {
             if let Some(text) = second {

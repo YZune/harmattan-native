@@ -172,7 +172,7 @@ static int host_fault(void) {
         "\nCONTACT ",
 #endif
         "\nRADIO_LOG event=ath_error ",
-#elif defined(WCN739_SERVICES)
+#elif defined(WCN739_SERVICES) || defined(WCN739_INCOMING)
         "\nRADIO_LOG event=wlan ",
 #else
         "\nCONTACT ", "\nRADIO_LOG event=wlan ",
@@ -187,12 +187,14 @@ static int host_fault(void) {
 #endif
         "\nMODEM failed=", "\nMODEM host_check=0\n", "\nRADIO_LOG lost=1\n", NULL
     };
-#if defined(WCN739_INTERACTIVE) || defined(WCN739_MOBILE_LIVE)
+#if defined(WCN739_INTERACTIVE) || defined(WCN739_MOBILE_LIVE) || defined(WCN739_INCOMING)
     /* A contact before the lease remains fatal even if a later sample
      * reports a healthy connection. Keep every other stop active. */
     const char *contact = strstr(report, "\nCONTACT ");
     if (contact) {
-#ifdef WCN739_MOBILE_LIVE
+#ifdef WCN739_INCOMING
+        const char *ready = strstr(report, "\nPHONE stage=listen\n");
+#elif defined(WCN739_MOBILE_LIVE)
         const char *ready = strstr(report, "\nMOBILE libconic\n");
 #else
         const char *ready = strstr(report, "\nWCN_DESK touch=1\n");

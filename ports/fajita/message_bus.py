@@ -35,13 +35,47 @@ SYSTEM_NAMES = (('org.gnome.GConf', 'com.nokia.system_ui', desktop.INFO_BUS, sen
                 + device_mode.SERVICES + sysuid.SERVICES)
 
 
+PHONE_NAMES = ('org.freedesktop.Telepathy.ConnectionManager.ring',
+               'org.freedesktop.Telepathy.Connection.ring.tel.ring',
+               'org.freedesktop.Telepathy.MissionControl5', 'org.freedesktop.Telepathy.AccountManager',
+               'org.freedesktop.Telepathy.ChannelDispatcher', 'org.freedesktop.Telepathy.Client.CallUi',
+               'Com.Nokia.Telephony.CallUi', 'com.nokia.CallUi.Context', 'com.nokia.call-ui')
+PHONE = {
+    'usr/lib/telepathy/telepathy-ring':
+        '36a5a45670c1017bd2b9d1de6bad8b5bef52db2baeb90aa79d09d8a26c6baf17',
+    'usr/lib/telepathy/mission-control-5':
+        '1133bee914b6bc2cd56378fc84b7892ff504798035faf29bde51061dac4e4184',
+    'usr/lib/mission-control-plugins.0/mcp-ring-tel-ring.so':
+        'bd6dbf8e89b5dce39aafd0d69e4c174a11200a7ea0cd0b4f08118f5593a48c84',
+    'usr/bin/call-ui':
+        'c72a82e45533532ceca96b9b81c1400192dfe1b007319911838e9e83a94c6428',
+    'usr/share/telepathy/managers/ring.manager':
+        'e885f2ec975c65bff0aae4d2a4883b45ffc6299500bc3f5734b1d4e848901d8c',
+    'usr/share/telepathy/clients/CallUi.client':
+        'a78633c45c4bf8c48fc00e93c4d15e1fffe6c9e07a1cc588f5f9ae75c8dad913',
+    'var/lib/mission-control-5/ring.default-sms-encoding.cfg':
+        '0e716a5fef4e6dc1bcfff22ad52f73ca4eee3f4ea8292f4a1918daa32592889f',
+    'usr/share/themes/base/meegotouch/call-ui/call-ui.conf':
+        '304f463cf3acab081a3a3a8b9fbc77dc3e85c82a97fe34649bfaaa80bb7b6133',
+    'usr/share/themes/base/meegotouch/call-ui/style/call-ui.css':
+        'a3e896a7f7a0ffaa4919d9d1ddc0dbfee348a5ae59208bd44a4856fedd3d2369',
+    'usr/share/themes/base/meegotouch/call-ui/style/carmode-call-ui.css':
+        '0b3e6cf14ffac7b57821a46f089feefb382836ab1e880bf603820ca66fa32ed6',
+}
+
+
+def select_phone(retail):
+    for path in PHONE:
+        retail.include('/'+path, executable=path.startswith(('usr/lib/', 'usr/bin/')))
+
+
 def select(retail):
     # The firmware also ships the same GConf entry without User=root.
     for name in (ORIGINAL, GCONF, ANGLES):
         retail.include(PIN[name][0], name)
 
 
-def system_bus(original, *, haptics=False, probe=None, wcn_driver=False, station=False, settings=False, mobile=False):
+def system_bus(original, *, haptics=False, probe=None, wcn_driver=False, station=False, settings=False, mobile=False, phone=False):
     """Keep the original system transport, limits and default-deny policy.
     No Aegis, privileged service helper or unrelated system.d services here."""
     require(not settings or station, 'WLAN settings require a real station')
@@ -83,8 +117,19 @@ def system_bus(original, *, haptics=False, probe=None, wcn_driver=False, station
     if probe in probe_groups.OFFLINE_ICD:
         connectivity.policy(policy, probe)
     device_mode.restrict_bus(policy)
-    if probe == 'cellular' or mobile:
+    if probe == 'cellular' or mobile or phone:
         connectivity.cellular_policy(policy)
+    if phone:
+        require(not wcn_driver and probe is None and not mobile, 'phone requires a dedicated RAM image')
+        for service in ('com.nokia.csd.Call', 'com.nokia.SSC.Modem', 'com.nokia.CallUi.Context'):
+            ET.SubElement(policy, 'allow', own=service)
+        for service, iface, members in (
+                ('com.nokia.csd.Call', 'com.nokia.csd.Call', ('GetCallInfoAll', 'GetEmergencyNumbers', 'CreateWith')),
+                ('com.nokia.csd.Call', 'com.nokia.csd.Call.Instance', ('Answer', 'Release')),
+                ('com.nokia.csd.SIM', 'com.nokia.csd.SIM.Identity', ('GetICCID', 'GetIMSI')),
+                ('com.nokia.SSC.Modem', 'com.nokia.SSC.Modem', ('GetProperties',))):
+            for member in members:
+                ET.SubElement(policy, 'allow', send_destination=service, send_interface=iface, send_member=member)
     if mobile:
         require(not wcn_driver and probe is None, 'mobile requires its own RAM stage')
         for name in (*connectivity.SERVICES, 'com.nokia.icd_ui'):
@@ -101,9 +146,9 @@ def system_bus(original, *, haptics=False, probe=None, wcn_driver=False, station
     return ET.tostring(bus) + b'\n'
 
 
-def install(tree, *, haptics=False, probe=None, wcn_driver=False, station=False, settings=False, mobile=False):
+def install(tree, *, haptics=False, probe=None, wcn_driver=False, station=False, settings=False, mobile=False, phone=False):
     tree.file(SYSTEM, system_bus(tree.resolve(ORIGINAL), haptics=haptics, probe=probe, wcn_driver=wcn_driver,
-                                 station=station, settings=settings, mobile=mobile))
+                                 station=station, settings=settings, mobile=mobile, phone=phone))
     tree.directory('var/run/dbus')
 
 
@@ -113,6 +158,15 @@ def verify(tree, meta):
     wcn_driver = (meta.get('hardware') or {}).get('wcn739') in wcn739.DRIVERS
     station = (meta.get('hardware') or {}).get('wcn739') == 'station'
     mobile = (meta.get('hardware') or {}).get('wcn739') == 'mobile'
+    phone = (meta.get('hardware') or {}).get('wcn739') in wcn739.HANDSET
+    for entry in ('bin/telephony', 'usr/lib/libfajita-call-mc.so', 'usr/lib/libfajita-call-peer.so'):
+        require((entry in tree.rows) == phone, 'wrong call adapter '+entry)
+    require(('usr/lib/libfajita-call-pixmap.so' in tree.rows) ==
+            ((meta.get('hardware') or {}).get('wcn739') == 'incoming'), 'wrong CallUi raster adapter')
+    if phone:
+        for path, pin in PHONE.items():
+            require(meta['sources'].get(path) == dict(source='/'+path, sha256=pin) and
+                    sha(tree.resolve(path)) == pin, 'wrong original phone input '+path)
     connectivity.verify(tree, meta)
     wcn_station.verify(tree, meta, station)
     settings = (meta.get('hardware') or {}).get('wcn_settings', False)
@@ -124,7 +178,7 @@ def verify(tree, meta):
         require(meta['sources'].get(name) == dict(source=path, sha256=digest) and
                 sha(tree.resolve(name)) == digest, 'changed PR1.3 bus input '+name)
     require(tree.resolve(SYSTEM) == system_bus(tree.resolve(ORIGINAL), haptics=haptics, probe=probe, wcn_driver=wcn_driver,
-                                               station=station, settings=settings, mobile=mobile) and
+                                               station=station, settings=settings, mobile=mobile, phone=phone) and
             'etc/bus.conf' not in tree.rows and 'usr/share/dbus-1/services/gconf.service' not in tree.rows and
             {p for p in tree.rows if p.startswith('usr/share/dbus-1/system-services/')} ==
             {GCONF, desktop.INFO_SERVICE}, 'unexpected system bus or activation policy')

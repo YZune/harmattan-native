@@ -2,7 +2,7 @@
 //! ARM32 CSD bindings. Offline replay and the paired, live CMNET service
 //! have different entry points. Neither receives the subscriber identity.
 #![cfg_attr(not(test), no_std)]
-#![cfg_attr(mobile, allow(dead_code))]
+#![cfg_attr(any(mobile, phone), allow(dead_code))]
 
 use core::ffi::CStr;
 
@@ -11,7 +11,7 @@ mod bus;
 #[cfg(mobile)]
 #[path = "../baseband/timing.rs"]
 mod timing;
-#[cfg(all(not(test), not(mobile)))]
+#[cfg(not(any(test, mobile, phone)))]
 mod replay;
 
 type Text = &'static CStr;

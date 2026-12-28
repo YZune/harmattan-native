@@ -1,0 +1,352 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+//! 6T WCD934x earpiece and bottom microphone. VoiceMMode1 starts the
+//! DSP session when both directions are open. No call PCM is read.
+use crate::Result;
+use core::{
+    ffi::{CStr, c_char, c_void},
+    ptr::null_mut,
+};
+
+type Ptr = *mut c_void;
+type Text = &'static CStr;
+#[repr(C)]
+struct Config {
+    channels: u32,
+    rate: u32,
+    period_size: u32,
+    period_count: u32,
+    format: u32,
+    thresholds: [u32; 5],
+}
+unsafe extern "C" {
+    fn mixer_open(card: u32) -> Ptr;
+    fn mixer_close(m: Ptr);
+    fn mixer_get_ctl_by_name(m: Ptr, name: *const c_char) -> Ptr;
+    fn mixer_ctl_get_value(c: Ptr, id: u32) -> i32;
+    fn mixer_ctl_set_value(c: Ptr, id: u32, v: i32) -> i32;
+    fn mixer_ctl_get_num_enums(c: Ptr) -> u32;
+    fn mixer_ctl_get_enum_string(c: Ptr, id: u32) -> *const c_char;
+    fn pcm_open(card: u32, device: u32, flags: u32, config: *const Config) -> Ptr;
+    fn pcm_is_ready(p: Ptr) -> i32;
+    fn pcm_prepare(p: Ptr) -> i32;
+    fn pcm_close(p: Ptr) -> i32;
+    fn pcm_get_file_descriptor(p: Ptr) -> i32;
+    fn ioctl(fd: i32, op: u32, ...) -> i32;
+}
+#[derive(Clone, Copy)]
+enum Setting {
+    Level(i32),
+    Source(Text),
+}
+use Setting::*;
+// See sdm845-mainline UCM OnePlus/fajita VoiceCall and the board DTS.
+// Keep MultiMedia3 (ordinary PR1.3 playback) on its separate QUAT port.
+const ROUTE: &[(Text, Setting)] = &[
+    (c"RX0 Digital Volume", Level(75)),
+    (c"ADC4 Volume", Level(16)),
+    (c"DEC7 Volume", Level(75)),
+    (c"SLIMBUS_0_RX Audio Mixer MultiMedia1", Level(1)),
+    (c"MultiMedia2 Mixer SLIMBUS_0_TX", Level(1)),
+    (c"SLIMBUS_0_RX Voice Mixer VoiceMMode1", Level(1)),
+    (c"VoiceMMode1 Capture Mixer SLIMBUS_0_TX", Level(1)),
+    (c"SLIM RX0 MUX", Source(c"AIF1_PB")),
+    (c"RX INT0 DEM MUX", Source(c"CLSH_DSM_OUT")),
+    (c"AIF1_CAP Mixer SLIM TX7", Level(1)),
+    (c"CDC_IF TX7 MUX", Source(c"DEC7")),
+    (c"AMIC4_5 SEL", Source(c"AMIC4")),
+    (c"RX INT0_1 MIX1 INP0", Source(c"RX0")),
+    (c"ADC MUX7", Source(c"AMIC")),
+    (c"AMIC MUX7", Source(c"ADC4")),
+];
+// Native AArch64 sound/asound.h. VoiceMMode1 is a hostless PCM. No
+// userspace audio buffer is transferred to or from this device.
+const FORWARD: u32 = 0x40084149;
+const START: u32 = 0x4142;
+const STATUS: u32 = 0x80984120;
+const DROP: u32 = 0x4143;
+const RUNNING: i32 = 3;
+const PERIOD: u32 = 1024;
+
+fn start(pcm: Ptr, playback: bool) -> Result<()> {
+    // q6voice starts the DSP at open. The 7.3.9 WCD934x driver only
+    // enables SLIMbus in its trigger callback, after ALSA START.
+    let fd = unsafe { pcm_get_file_descriptor(pcm) };
+    if playback {
+        // ALSA rejects START on an empty playback ring. Advance only the
+        // hostless application's pointer, by one negotiated period.
+        let mut frames = PERIOD as usize;
+        if unsafe { ioctl(fd, FORWARD, &mut frames) } != 0 || frames != PERIOD as usize {
+            return Err("forward");
+        }
+    }
+    if unsafe { ioctl(fd, START) } != 0 {
+        return Err("start");
+    }
+    let mut status = [0u64; 19];
+    if unsafe { ioctl(fd, STATUS, status.as_mut_ptr()) } != 0 || status[0] as i32 != RUNNING {
+        return Err("state");
+    }
+    Ok(())
+}
+
+pub struct Handset {
+    mixer: Ptr,
+    pcm: [Ptr; 2],
+    saved: [(Ptr, i32); ROUTE.len()],
+    pub step: usize,
+}
+impl Handset {
+    pub const fn new() -> Self {
+        Self {
+            mixer: null_mut(),
+            pcm: [null_mut(); 2],
+            saved: [(null_mut(), 0); ROUTE.len()],
+            step: 0,
+        }
+    }
+    fn controls(&mut self, route: &[(Text, Setting)]) -> Result<()> {
+        self.mixer = unsafe { mixer_open(0) };
+        if self.mixer.is_null() {
+            return Err("mixer");
+        }
+        for (i, &(name, target)) in route.iter().enumerate() {
+            self.step = i + 1;
+            // SAFETY: the mixer owns its controls and their enum strings until close.
+            let ctl = unsafe { mixer_get_ctl_by_name(self.mixer, name.as_ptr()) };
+            if ctl.is_null() {
+                return Err("control");
+            }
+            let wanted = match target {
+                Level(value) => value,
+                Source(label) => (0..unsafe { mixer_ctl_get_num_enums(ctl) })
+                    .find(|&n| {
+                        let s = unsafe { mixer_ctl_get_enum_string(ctl, n) };
+                        !s.is_null() && unsafe { CStr::from_ptr(s) } == label
+                    })
+                    .ok_or("enum")? as i32,
+            };
+            let old = unsafe { mixer_ctl_get_value(ctl, 0) };
+            if old < 0 {
+                return Err("read");
+            }
+            if old != wanted {
+                self.saved[i] = (ctl, old);
+                if !set(ctl, wanted) {
+                    return Err("write");
+                }
+            }
+        }
+        Ok(())
+    }
+    pub fn open(&mut self) -> Result<()> {
+        self.controls(ROUTE)?;
+        let cfg = Config {
+            channels: 1,
+            rate: 8000,
+            period_size: PERIOD,
+            period_count: 4,
+            format: 0,
+            thresholds: [0; 5],
+        };
+        for (i, flags) in [0, 0x10000000].into_iter().enumerate() {
+            self.step = ROUTE.len() + i + 1;
+            // SAFETY: tinyalsa copies pcm_config. Keep ownership on all error paths.
+            let pcm = unsafe { pcm_open(0, 6, flags, &cfg) };
+            self.pcm[i] = pcm;
+            if pcm.is_null() || unsafe { pcm_is_ready(pcm) } == 0 {
+                return Err("open");
+            }
+            if unsafe { pcm_prepare(pcm) } != 0 {
+                return Err("prepare");
+            }
+        }
+        for (i, &pcm) in self.pcm.iter().enumerate() {
+            self.step = ROUTE.len() + 3 + i;
+            start(pcm, i == 0)?;
+        }
+        Ok(())
+    }
+    pub fn close(&mut self) -> Result<()> {
+        let mut clean = true;
+        for p in self.pcm.iter_mut().rev() {
+            if !p.is_null() {
+                // Stop the BE trigger before the DSP shuts down on close.
+                // A failed open may have no file descriptor to drop.
+                if unsafe { pcm_is_ready(*p) } != 0 {
+                    unsafe {
+                        ioctl(pcm_get_file_descriptor(*p), DROP);
+                    }
+                }
+                clean &= unsafe { pcm_close(*p) } == 0;
+                *p = null_mut();
+            }
+        }
+        if !self.mixer.is_null() {
+            for (control, level) in self.saved.iter_mut().rev() {
+                if !control.is_null() {
+                    clean &= set(*control, *level);
+                    *control = null_mut();
+                }
+            }
+            unsafe { mixer_close(self.mixer) };
+            self.mixer = null_mut();
+        }
+        if clean {
+            Ok(())
+        } else {
+            Err("handset-restore")
+        }
+    }
+}
+fn set(control: Ptr, level: i32) -> bool {
+    unsafe {
+        mixer_ctl_set_value(control, 0, level) == 0 && mixer_ctl_get_value(control, 0) == level
+    }
+}
+
+#[cfg(inbound)]
+pub mod acoustic {
+    use super::*;
+    use crate::Io;
+    // Existing top mic path from acoustic.h, distinct from VoiceMMode1.
+    const TOP: &[(Text, Setting)] = &[
+        (c"ADC3 Volume", Level(16)),
+        (c"DEC6 Volume", Level(75)),
+        (c"MultiMedia4 Mixer SLIMBUS_1_TX", Level(1)),
+        (c"AIF2_CAP Mixer SLIM TX6", Level(1)),
+        (c"CDC_IF TX6 MUX", Source(c"DEC6")),
+        (c"ADC MUX6", Source(c"AMIC")),
+        (c"AMIC MUX6", Source(c"ADC3")),
+    ];
+    #[repr(C)]
+    struct Transfer {
+        result: isize,
+        buf: *mut i16,
+        frames: usize,
+    }
+    unsafe extern "C" {
+        fn fork() -> i32;
+        fn alarm(seconds: u32) -> u32;
+        fn waitpid(pid: i32, status: *mut i32, opts: i32) -> i32;
+        fn kill(pid: i32, sig: i32) -> i32;
+        fn _exit(status: i32) -> !;
+    }
+    // Retain only sums over the cue, silence, speech and final silence.
+    // No audio file or IPC stream. Return two yes/no observations.
+    fn compare() -> i32 {
+        use crate::voice::measurement::*;
+        let cfg = Config {
+            channels: 2,
+            rate: RATE as u32,
+            period_size: FRAMES as u32,
+            period_count: 4,
+            format: 0,
+            thresholds: [0; 5],
+        };
+        let pcm = unsafe { pcm_open(0, 3, 0x10000000 | 0x4, &cfg) };
+        if pcm.is_null() || unsafe { pcm_is_ready(pcm) } == 0 {
+            return 4;
+        }
+        if unsafe { pcm_prepare(pcm) } != 0 {
+            return 5;
+        }
+        let fd = unsafe { pcm_get_file_descriptor(pcm) };
+        let mut samples = [0i16; FRAMES * 2];
+        let mut sums = [0u64; 4];
+        let mut counts = [0u64; 4];
+        for block in 0..BLOCKS {
+            let mut transfer = Transfer {
+                result: 0,
+                buf: samples.as_mut_ptr(),
+                frames: FRAMES,
+            };
+            // SNDRV_PCM_IOCTL_READI_FRAMES, Linux AArch64.
+            let ok = unsafe { ioctl(fd, 0x80184151u32, &mut transfer) } == 0
+                && transfer.result == FRAMES as isize;
+            if ok && let Some(i) = slot(block) {
+                sums[i] += samples
+                    .iter()
+                    .map(|&s| u64::from(s.unsigned_abs()))
+                    .sum::<u64>();
+                counts[i] += samples.len() as u64;
+            }
+            for s in &mut samples {
+                unsafe {
+                    core::ptr::write_volatile(s, 0);
+                }
+            }
+            if !ok {
+                return 6;
+            }
+        }
+        unsafe {
+            pcm_close(pcm);
+        }
+        result(sums, counts)
+    }
+
+    pub struct Meter {
+        route: Handset,
+        child: i32,
+    }
+    impl Meter {
+        pub const fn new() -> Self {
+            Self {
+                route: Handset::new(),
+                child: -1,
+            }
+        }
+        pub fn start(&mut self, io: &mut impl Io) -> Result<()> {
+            if self.route.controls(TOP).is_ok() {
+                self.child = unsafe { fork() };
+                if self.child == 0 {
+                    unsafe {
+                        alarm(22);
+                        _exit(compare())
+                    }
+                }
+                if self.child > 0 {
+                    return io.report(format_args!("PHONE meter=started\n"));
+                }
+            }
+            self.route.close()?;
+            io.report(format_args!("PHONE meter=unavailable\n"))
+        }
+        pub fn poll(&mut self, io: &mut impl Io) -> Result<()> {
+            if self.child > 0 {
+                let mut status = 0;
+                if unsafe { waitpid(self.child, &mut status, 1) } == self.child {
+                    self.child = -1;
+                    self.route.close()?;
+                    let result = if status & 127 != 0 {
+                        "timeout"
+                    } else {
+                        match status >> 8 {
+                            0 => "quiet",
+                            1 => "cue",
+                            2 => "speech",
+                            3 => "both",
+                            4 => "open",
+                            5 => "prepare",
+                            6 => "read",
+                            _ => "silent",
+                        }
+                    };
+                    io.report(format_args!("PHONE meter={result}\n"))?;
+                }
+            }
+            Ok(())
+        }
+        pub fn close(&mut self) -> Result<()> {
+            if self.child > 0 {
+                let mut status = 0;
+                unsafe {
+                    kill(self.child, 9);
+                    waitpid(self.child, &mut status, 0);
+                }
+                self.child = -1;
+            }
+            self.route.close()
+        }
+    }
+}

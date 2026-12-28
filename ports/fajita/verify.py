@@ -378,7 +378,7 @@ def _inspect_image(folder, meta, *, check_shader, clock_libs=False, worker_refer
         provider = 'usr/share/contextkit/providers/fajita.context'
         require(tree.resolve(message_bus.SESSION if ui else 'etc/bus.conf') ==
                 session_bus(True, ui, extended=extra.get('desktop'), settings=extra.get('wcn_settings') or extra.get('wcn739') == 'mobile',
-                            game=game, terminal='meego_terminal' in meta) and
+                            game=game, terminal='meego_terminal' in meta, phone=extra.get('wcn739') in wcn739.HANDSET) and
                 (tree.resolve(provider) if provider in tree.rows else None) ==
                 context_provider(extra['wifi'] and not (hardware.scan_mode(extra) or hardware.driver_mode(extra)
                                                         or hardware.connection_mode(extra)),
@@ -1101,7 +1101,7 @@ def check_timeline(session, info=None):
                 import baseband
                 baseband.check_live(data, received, samples, activation=stage in wcn739.PROVISIONING,
                                     rf=info.get('baseband_rf', False), online=stage in wcn739.ONLINE,
-                                    cellular=stage in wcn739.DATA, extra_ms=(seconds - wcn739.STAGES[stage])*1000)
+                                    cellular=stage in wcn739.DATA, extra_ms=(seconds - wcn739.STAGES["baseband"])*1000)
             if driver:
                 start = received(b'WCN_DAEMON started=1')
                 first, second = (received(b'WCN_DAEMON owner='+n) for n in (b'1', b'2'))

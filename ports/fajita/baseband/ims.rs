@@ -631,7 +631,9 @@ mod live {
                 return Err("ims-timeout");
             }
             let op = match self.phase {
-                Phase::Active if now >= 187000 => return self.finish(io, inv, now),
+                Phase::Active if now >= 187_000 + crate::timing::EXTRA_MS => {
+                    return self.finish(io, inv, now);
+                }
                 Phase::Active => return self.traffic.sample(io, inv.target(1)?, now, &mut b),
                 Phase::Guard(i) => {
                     let r = CHECK[i];

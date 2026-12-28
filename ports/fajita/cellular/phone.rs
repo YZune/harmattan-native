@@ -1,0 +1,552 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+//! PR1.3 CSD call service for the paired phone image.
+use super::*;
+#[cfg(inbound)]
+#[path = "chirp.rs"]
+mod chirp;
+const CALL: Text = c"com.nokia.csd.Call";
+const ROOT: Text = c"/com/nokia/csd/call";
+const INST: Text = c"com.nokia.csd.Call.Instance";
+const LINE: Text = c"/com/nokia/csd/call/1";
+const MODEM: Text = c"com.nokia.SSC.Modem";
+const MODEM_PATH: Text = c"/com/nokia/ssc/modem";
+const UI: Text = c"Com.Nokia.Telephony.CallUi";
+const ACCOUNT: Text = c"/org/freedesktop/Telepathy/Account/ring/tel/ring";
+const READY: State = State {
+    card: Card::Ready,
+    network: Some(crate::Registration::Home),
+    bars: 0,
+};
+unsafe extern "C" {
+    fn _exit(status: i32) -> !;
+}
+#[panic_handler]
+fn panic(_: &core::panic::PanicInfo) -> ! {
+    unsafe { _exit(99) }
+}
+
+fn array(msg: &Message, sig: Text, fill: impl FnOnce(&mut Iter) -> Result<()>) -> Result<Message> {
+    let r = msg.reply()?;
+    let mut i = Iter([0; 14]);
+    unsafe { dbus_message_iter_init_append(r.0, &mut i) };
+    i.container(b'a', Some(sig), fill)?;
+    Ok(r)
+}
+const OBJECT: i32 = b'o' as i32;
+const UINT: i32 = b'u' as i32;
+const RING: Text = c"org.freedesktop.Telepathy.Connection.ring.tel.ring";
+const CLIENT: Text = c"org.freedesktop.Telepathy.Client.CallUi";
+unsafe extern "C" {
+    fn fork() -> i32;
+    fn getuid() -> u32;
+    fn execv(file: Str, args: *const Str) -> i32;
+    fn waitpid(pid: i32, status: *mut i32, flags: i32) -> i32;
+    fn setenv(key: Str, value: Str, overwrite: i32) -> i32;
+    fn dup2(source: i32, target: i32) -> i32;
+    fn recv(fd: i32, buf: *mut u8, len: usize, flags: i32) -> isize;
+    fn send(fd: i32, buf: *const u8, len: usize, flags: i32) -> isize;
+    fn __errno_location() -> *mut i32;
+    fn dbus_bus_name_has_owner(bus: Ptr, name: Str, error: Ptr) -> i32;
+    fn dbus_connection_send_with_reply_and_block(bus: Ptr, m: Ptr, ms: i32, error: Ptr) -> Ptr;
+    fn dbus_bus_add_match(bus: Ptr, rule: Str, error: Ptr);
+    fn dbus_message_is_signal(m: Ptr, interface: Str, member: Str) -> i32;
+    fn dbus_message_set_no_reply(m: Ptr, no: i32);
+    fn g_get_monotonic_time() -> i64;
+}
+fn report(v: u8) -> Result<()> {
+    if unsafe { send(0, &v, 1, 0x4000) } == 1 {
+        Ok(())
+    } else {
+        Err(22)
+    }
+}
+fn spawn(path: Text, acl: bool) -> Result<i32> {
+    let pid = unsafe { fork() };
+    if pid == 0 {
+        let args = [path.as_ptr(), null()];
+        unsafe {
+            if dup2(1, 0) < 0
+                || (acl
+                    && setenv(
+                        c"LD_PRELOAD".as_ptr(),
+                        c"/usr/lib/libfajita-call-mc.so".as_ptr(),
+                        1,
+                    ) != 0)
+            {
+                _exit(126)
+            }
+            execv(path.as_ptr(), args.as_ptr());
+            _exit(127)
+        }
+    }
+    if pid > 0 { Ok(pid) } else { Err(23) }
+}
+fn method(service: Text, path: Text, interface: Text, member: Text) -> Result<Message> {
+    Message::owned(unsafe {
+        dbus_message_new_method_call(
+            service.as_ptr(),
+            path.as_ptr(),
+            interface.as_ptr(),
+            member.as_ptr(),
+        )
+    })
+}
+fn request(bus: &Bus, msg: Message) -> Result<Message> {
+    Message::owned(unsafe {
+        dbus_connection_send_with_reply_and_block(bus.0, msg.0, 900, null_mut())
+    })
+}
+fn owner(bus: &Bus, name: Text) -> bool {
+    unsafe { dbus_bus_name_has_owner(bus.0, name.as_ptr(), null_mut()) != 0 }
+}
+fn pid(bus: &Bus, name: Str) -> Result<i32> {
+    let dbus = c"org.freedesktop.DBus";
+    let msg = method(
+        dbus,
+        c"/org/freedesktop/DBus",
+        dbus,
+        c"GetConnectionUnixProcessID",
+    )?;
+    let mut id = 0u32;
+    if unsafe { dbus_message_append_args(msg.0, STRING, &name, 0) } == 0 {
+        return Err(24);
+    }
+    let r = request(bus, msg)?;
+    if unsafe { dbus_message_get_args(r.0, null_mut(), UINT, &mut id, 0) } == 0 || id <= 1 {
+        return Err(24);
+    }
+    Ok(id as i32)
+}
+fn ui_path(session: &Bus) -> Option<Text> {
+    for path in [c"/Call", c"/", c"/Com/Nokia/Telephony/CallUi"] {
+        let m = method(
+            UI,
+            path,
+            c"org.freedesktop.DBus.Introspectable",
+            c"Introspect",
+        )
+        .ok()?;
+        if let Ok(reply) = request(session, m) {
+            let mut ptr: Str = null();
+            if unsafe { dbus_message_get_args(reply.0, null_mut(), STRING, &mut ptr, 0) } != 0 {
+                let xml = unsafe { CStr::from_ptr(ptr) }.to_bytes();
+                if xml.windows(UI.to_bytes().len()).any(|w| w == UI.to_bytes()) {
+                    return Some(path);
+                }
+            }
+        }
+    }
+    None
+}
+fn invoke(session: &Bus, path: Text, member: Text, target: &CStr) -> Result<()> {
+    let m = method(UI, path, UI, member)?;
+    let msg = if member == c"RequestCallToContact" {
+        let msg = m.strings(ACCOUNT, Some(target))?;
+        if unsafe {
+            dbus_message_append_args(
+                msg.0,
+                UINT,
+                &0u32,
+                STRING,
+                &c"".as_ptr(),
+                b'b' as i32,
+                &0u32,
+                0,
+            )
+        } == 0
+        {
+            return Err(50);
+        }
+        msg
+    } else {
+        unsafe { dbus_message_set_no_reply(m.0, 1) };
+        m
+    };
+    session.send(msg)?;
+    unsafe { dbus_connection_flush(session.0) };
+    Ok(())
+}
+// Keep the CSD dispatch loop running while the original UI waits for Ring.
+// Neither the returned call UID nor the content of errors leaves this process.
+fn session_events(session: &Bus, seen: &mut u32) -> Result<()> {
+    if unsafe { dbus_connection_read_write(session.0, 0) } == 0 {
+        return Err(51);
+    }
+    for _ in 0..32 {
+        let ptr = unsafe { dbus_connection_pop_message(session.0) };
+        if ptr.is_null() {
+            break;
+        }
+        let m = Message(ptr);
+        let kind = unsafe { dbus_message_get_type(m.0) };
+        let code = match kind {
+            2 if unsafe { dbus_message_has_signature(m.0, c"s".as_ptr()) } != 0 => 20,
+            3 => {
+                let names = [
+                    c"Com.Nokia.Telephony.CallUi.Error.UnknownAccountPath",
+                    c"Com.Nokia.Telephony.CallUi.Error.Unspecified",
+                    c"Com.Nokia.Telephony.CallUi.Error.UnexpectedChannelType",
+                    c"org.freedesktop.DBus.Error.UnknownMethod",
+                    c"org.freedesktop.DBus.Error.AccessDenied",
+                ];
+                21 + names
+                    .iter()
+                    .position(|name| unsafe { dbus_message_is_error(m.0, name.as_ptr()) } != 0)
+                    .unwrap_or(names.len()) as u8
+            }
+            4 if unsafe { dbus_message_is_signal(m.0, UI.as_ptr(), c"CommandFailed".as_ptr()) }
+                != 0 =>
+            {
+                27
+            }
+            4 if unsafe { dbus_message_is_signal(m.0, UI.as_ptr(), c"NewCall".as_ptr()) } != 0 => {
+                28
+            }
+            4 if unsafe {
+                dbus_message_is_signal(
+                    m.0,
+                    c"org.freedesktop.Telepathy.Connection.Interface.Requests".as_ptr(),
+                    c"NewChannels".as_ptr(),
+                )
+            } != 0 =>
+            {
+                29
+            }
+            _ => continue,
+        };
+        if *seen & (1 << code) == 0 {
+            *seen |= 1 << code;
+            report(code)?;
+        }
+    }
+    Ok(())
+}
+fn instance(m: Message) -> Result<Message> {
+    let line = LINE.as_ptr();
+    if unsafe { dbus_message_append_args(m.0, OBJECT, &line, 0) } == 0 {
+        Err(25)
+    } else {
+        Ok(m)
+    }
+}
+fn status(bus: &Bus, state: u32) -> Result<()> {
+    let m = Message::signal(LINE, INST, c"CallStatus")?;
+    let cause = if state == 9 { 3u32 } else { 0 };
+    if unsafe { dbus_message_append_args(m.0, UINT, &state, UINT, &0u32, UINT, &cause, 0) } == 0 {
+        return Err(26);
+    }
+    bus.send(m)
+}
+fn created(bus: &Bus, incoming: bool, target: &CStr) -> Result<()> {
+    let m = instance(Message::signal(
+        ROOT,
+        CALL,
+        if incoming { c"Coming" } else { c"Created" },
+    )?)?;
+    bus.send(m.strings(target, None)?)
+}
+struct Bridge {
+    digits: [u8; 12],
+    ring: i32,
+    permitted: bool,
+    sending: bool,
+    offered: bool,
+    answered: bool,
+    ended: bool,
+    pending: Option<Message>,
+    released: bool,
+}
+impl Bridge {
+    fn target(&self) -> Result<&CStr> {
+        CStr::from_bytes_with_nul(&self.digits).map_err(|_| 52)
+    }
+    fn handle(&mut self, bus: &Bus, check: &Bus, m: Message) -> Result<()> {
+        let msg = if m.matches(bus, SIM, SIM_PATH)
+            && (m.method(c"com.nokia.csd.SIM.Identity", c"GetICCID", c"")
+                || m.method(c"com.nokia.csd.SIM.Identity", c"GetIMSI", c""))
+        {
+            m.reply()?.strings(c"fajita-ram", None)?
+        } else if m.matches(bus, CALL, ROOT) && m.method(CALL, c"GetEmergencyNumbers", c"") {
+            array(&m, c"(suu)", |_| Ok(()))?
+        } else if m.matches(bus, MODEM, MODEM_PATH) && m.method(MODEM, c"GetProperties", c"") {
+            // This client starts only after the live snapshot has confirmed
+            // online, primary USIM ready, home registration and attachment.
+            array(&m, c"{sv}", |dict| {
+                for field in [
+                    Field::string(c"RequestedMode", c"Normal"),
+                    Field::string(c"ModemState", c"Normal"),
+                    Field::string(c"PowerState", c"PowerOn"),
+                    Field::string(c"SimState", c"Ready"),
+                    Field::string(c"NetState", c"Registered"),
+                    Field::string(c"ServiceState", c"Active"),
+                ] {
+                    dict.container(b'e', None, |entry| {
+                        entry.append(STRING, (&field.name as *const Str).cast())?;
+                        entry.variant(&field)
+                    })?;
+                }
+                Ok(())
+            })?
+        } else if m.matches(bus, CALL, ROOT)
+            && m.method(CALL, c"GetCallInfoAll", c"")
+            && !self.sending
+            && !self.offered
+        {
+            array(&m, c"(oubbbbbs)", |_| Ok(()))?
+        } else if m.matches(bus, CALL, ROOT)
+            && m.method(CALL, c"CreateWith", c"su")
+            && !cfg!(inbound)
+            && self.permitted
+            && !self.sending
+            && !self.offered
+            && !self.ended
+        {
+            let mut number: Str = null();
+            let mut flags = 0u32;
+            let from = unsafe { dbus_message_get_sender(m.0) };
+            if !from.is_null()
+                && pid(check, from) == Ok(self.ring)
+                && unsafe {
+                    dbus_message_get_args(m.0, null_mut(), STRING, &mut number, UINT, &mut flags, 0)
+                } != 0
+                && flags == 0
+                && unsafe { CStr::from_ptr(number) } == self.target()?
+            {
+                self.sending = true;
+                self.pending = Some(m);
+                return report(b'D');
+            }
+            report(if flags != 0 { 30 } else { 31 })?;
+            m.error(c"org.freedesktop.DBus.Error.AccessDenied")?
+        } else if m.matches(bus, CALL, LINE)
+            && !self.ended
+            && !self.released
+            && (self.sending || self.offered)
+            && pid(check, unsafe { dbus_message_get_sender(m.0) }) == Ok(self.ring)
+        {
+            if self.offered && !self.answered && m.method(INST, c"Answer", c"") {
+                self.answered = true;
+                report(b'A')?;
+                m.reply()?
+            } else if m.method(INST, c"Release", c"") {
+                self.released = true;
+                report(b'H')?;
+                m.reply()?
+            } else {
+                m.error(c"org.freedesktop.DBus.Error.UnknownMethod")?
+            }
+        } else {
+            m.handle(bus, READY)?
+        };
+        bus.send(msg)
+    }
+    fn update(&mut self, bus: &Bus, v: u8) -> Result<()> {
+        match v {
+            b'O' => {
+                bus.send(instance(self.pending.take().ok_or(27)?.reply()?)?)?;
+                created(bus, false, self.target()?)?;
+                status(bus, 1)?;
+            }
+            b'I' => {
+                self.offered = true;
+                created(bus, true, c"")?;
+                status(bus, 2)?;
+                status(bus, 5)?;
+            }
+            b'R' => status(bus, 4)?,
+            b'C' => status(bus, 8)?,
+            b'X' => {
+                self.ended = true;
+                status(bus, if self.released { 9 } else { 10 })?;
+                status(bus, 15)?;
+                status(bus, 0)?;
+            }
+            _ => return Err(28),
+        }
+        unsafe { dbus_connection_flush(bus.0) }
+        Ok(())
+    }
+}
+fn run() -> Result<()> {
+    if unsafe { getuid() } != 1000 {
+        return Err(29);
+    }
+    let bus = Bus::open()?;
+    let check = Bus::client()?;
+    let p = unsafe { dbus_bus_get_private(0, null_mut()) };
+    if p.is_null() {
+        return Err(30);
+    }
+    let session = Bus(p);
+    for name in [CALL, MODEM] {
+        if unsafe { dbus_bus_request_name(bus.0, name.as_ptr(), 4, null_mut()) } != 1 {
+            return Err(31);
+        }
+    }
+    for rule in [c"type='signal',sender='Com.Nokia.Telephony.CallUi',interface='Com.Nokia.Telephony.CallUi'",c"type='signal',sender='org.freedesktop.Telepathy.Connection.ring.tel.ring',interface='org.freedesktop.Telepathy.Connection.Interface.Requests',member='NewChannels'"] {
+        unsafe { dbus_bus_add_match(session.0, rule.as_ptr(),null_mut()) };
+    }
+    report(b'B')?;
+    let ring = spawn(c"/usr/lib/telepathy/telepathy-ring", false)?;
+    let mut bridge = Bridge {
+        digits: [0; 12],
+        ring,
+        permitted: false,
+        sending: false,
+        offered: false,
+        answered: false,
+        ended: false,
+        pending: None,
+        released: false,
+    };
+    let mut mc = 0;
+    let mut ui = 0;
+    #[cfg(inbound)]
+    let mut pickup = false;
+    #[cfg(inbound)]
+    let mut chirp = 0;
+    let mut seen = 0;
+    let mut path = None;
+    let mut ready = 0;
+    let mut next = 0;
+    loop {
+        if unsafe {
+            dbus_connection_read_write(
+                bus.0,
+                if cfg!(inbound) && bridge.offered && !bridge.answered {
+                    2
+                } else {
+                    15
+                },
+            )
+        } == 0
+        {
+            return Err(32);
+        }
+        for _ in 0..32 {
+            let p = unsafe { dbus_connection_pop_message(bus.0) };
+            if p.is_null() {
+                break;
+            }
+            let m = Message(p);
+            if unsafe { dbus_message_get_type(m.0) } == 1 {
+                bridge.handle(&bus, &check, m)?
+            }
+        }
+        session_events(&session, &mut seen)?;
+        let mut v = [0u8; 12];
+        let n = unsafe { recv(0, v.as_mut_ptr(), v.len(), 0x40) };
+        match n {
+            4 if ui == -1 => {
+                ui = i32::from_le_bytes([v[0], v[1], v[2], v[3]]);
+                if ui <= 1 {
+                    return Err(37);
+                }
+            }
+            11 if !cfg!(inbound)
+                && ui == 0
+                && bridge.digits[0] == 0
+                && v[..11].iter().all(u8::is_ascii_digit) =>
+            {
+                bridge.digits = v
+            }
+            1 => match v[0] {
+                #[cfg(inbound)]
+                b'J' if bridge.permitted && !bridge.offered && !bridge.ended => {
+                    pickup = true;
+                    bridge.update(&bus, b'I')?;
+                }
+                #[cfg(inbound)]
+                b'Y' if bridge.offered && !bridge.ended && !bridge.answered => pickup = true,
+                #[cfg(inbound)]
+                b'Z' if bridge.offered && !bridge.ended && chirp == 0 => {
+                    chirp = chirp::start();
+                    if chirp < 0 {
+                        report(b'F')?;
+                    }
+                }
+                b'E' => invoke(&session, path.ok_or(33)?, c"EndCall", c"")?,
+                other => bridge.update(&bus, other)?,
+            },
+            0 => return Ok(()),
+            -1 if unsafe { *__errno_location() } == 11 => (),
+            _ => return Err(34),
+        }
+        // Mission Control may still be dispatching the channel when the
+        // operator responds. AnswerCall has no effect before NewCall.
+        #[cfg(inbound)]
+        if pickup && seen & (1 << 28) != 0 && !bridge.released && !bridge.ended && !bridge.answered
+        {
+            pickup = false;
+            invoke(&session, path.ok_or(33)?, c"AnswerCall", c"")?;
+            report(b'K')?;
+        }
+        let now = unsafe { g_get_monotonic_time() };
+        if now < next {
+            continue;
+        }
+        next = now + 200_000;
+        #[cfg(inbound)]
+        if chirp > 0 {
+            let mut status = 0;
+            if unsafe { waitpid(chirp, &mut status, 1) } == chirp {
+                report(if status == 0 { b'V' } else { b'F' })?;
+                chirp = -1;
+            }
+        }
+        if ui > 0 && path.is_some() && !bridge.ended && !owner(&session, UI) {
+            report(18)?;
+            ui = -2;
+        }
+        for (id, code) in [(ring, 35), (mc, 36)] {
+            let mut status = 0;
+            if id > 0 && unsafe { waitpid(id, &mut status, 1) } == id {
+                return Err(code);
+            }
+        }
+        if mc == 0
+            && owner(
+                &session,
+                c"org.freedesktop.Telepathy.ConnectionManager.ring",
+            )
+        {
+            report(b'M')?;
+            mc = spawn(c"/usr/lib/telepathy/mission-control-5", true)?;
+        } else if ui == 0
+            && mc > 0
+            && owner(&session, RING)
+            && pid(&session, RING.as_ptr()) == Ok(ring)
+        {
+            report(b'T')?;
+            ui = -1;
+        } else if ui > 0 && path.is_none() && owner(&session, UI) && owner(&session, CLIENT) {
+            if pid(&session, UI.as_ptr()) != Ok(ui) || pid(&session, CLIENT.as_ptr()) != Ok(ui) {
+                return Err(38);
+            }
+            report(b'U')?;
+            path = Some(ui_path(&session).ok_or(39)?);
+            report(b'P')?;
+            ready = now + 2_200_000;
+        } else if let Some(path) = path {
+            if !bridge.permitted && now >= ready {
+                bridge.permitted = true;
+                if cfg!(inbound) {
+                    report(b'L')?;
+                } else {
+                    report(b'Q')?;
+                    invoke(&session, path, c"RequestCallToContact", bridge.target()?)?;
+                }
+            }
+        }
+    }
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn main() -> i32 {
+    match run() {
+        Ok(()) => 0,
+        Err(code) => {
+            let _ = report(128 + code as u8);
+            code
+        }
+    }
+}

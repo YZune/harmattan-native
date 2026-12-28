@@ -197,6 +197,10 @@ class PairedPhone:
                 # One attempt even if the transfer or return check fails.
                 with ticket.open('x') as record:
                     record.write(meta['sha256']+'\n')
+            if host_mode == 'wcn-phone':
+                import getpass
+                target = receiver.Dial(getpass.getpass('One test mobile number (11 digits): '))
+                return self._transfer(build, meta, accepted, panel_out, progress, host_mode, target=target)
             if host_mode == 'wcn-station':
                 import wcn_station
                 frame = wcn_station.prompt()
@@ -206,7 +210,7 @@ class PairedPhone:
                     frame.close()
             return self._transfer(build, meta, accepted, panel_out, progress, host_mode, companion=companion)
 
-    def _transfer(self, build, meta, accepted, panel_out, progress, host_mode, *, service=None, companion=None, station=None):
+    def _transfer(self, build, meta, accepted, panel_out, progress, host_mode, *, service=None, companion=None, station=None, target=None):
         extra = meta.get('hardware')
         copying = host_mode == 'rescue-copy'
         require(('maintenance' in meta) == (service is not None), 'wrong maintenance transport')
@@ -226,6 +230,8 @@ class PairedPhone:
         wire = hardware.transfer_bytes(build, extra) if extra and not (copying or service) else None
         options = {}
         require((station is not None) == (host_mode == 'wcn-station'), 'unexpected station input')
+        if target is not None:
+            options['target'] = target
         if station is not None:
             options['station'] = station
         if companion is not None:
@@ -828,6 +834,10 @@ def main(argv=None):
                       dest='host_mode', help='one direct RAM boot with CMNET IPv4 and fixed HTTPS checks')
     host.add_argument('--wcn-ims-once', action='store_const', const='wcn-ims',
                       dest='host_mode', help='serve one modem-requested IMS IPv6 bearer without dialing')
+    host.add_argument('--wcn-incoming-once', action='store_const', const='wcn-incoming',
+                      dest='host_mode', help='one incoming call using the original PR1.3 answer control')
+    host.add_argument('--wcn-phone-once', action='store_const', const='wcn-phone',
+                      dest='host_mode', help='one paired PR1.3 CallUi test to a privately entered mobile number')
     host.add_argument('--wcn-voice-once', action='store_const', const='wcn-voice',
                       dest='host_mode', help='one RAM test call to China Mobile 10086')
     host.add_argument('--wcn-online-once', action='store_const', const='wcn-online',

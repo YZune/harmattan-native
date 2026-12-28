@@ -10,8 +10,12 @@ mod data;
 mod ims;
 #[cfg(not(test))]
 mod linux;
-#[cfg(mobile)]
+#[cfg(any(mobile, phone))]
 mod mobile;
+#[cfg(phone)]
+mod handset;
+#[cfg(inbound)]
+mod pickup;
 mod qmi;
 mod qrtr;
 #[cfg(any(data, ims))]

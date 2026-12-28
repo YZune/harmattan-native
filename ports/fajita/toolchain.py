@@ -30,7 +30,7 @@ def gles_env(scratch):
     return os.environ | {'FAJITA_GLES_OPS': str(path.resolve())}
 
 
-def rust_library(scratch, name, *, target=RUST_TARGET, activation=False, online=False, data=False, voice=False, ims=False, mobile=False, live_ms=0):
+def rust_library(scratch, name, *, target=RUST_TARGET, activation=False, online=False, data=False, voice=False, ims=False, phone=False, inbound=False, mobile=False, live_ms=0):
     """Build from scratch. The link cache hashes this archive like any other input."""
     output = scratch/f'libfajita_{name}.a'
     env = gles_env(scratch) if name == 'gles' else None
@@ -44,6 +44,8 @@ def rust_library(scratch, name, *, target=RUST_TARGET, activation=False, online=
                     *(['--cfg', 'activation'] if activation or online else []),
                     *(['--cfg', 'online'] if online else []),
                     *(['--cfg', 'voice'] if voice else []),
+                    *(['--cfg', 'phone'] if phone else []),
+                    *(['--cfg', 'inbound'] if inbound else []),
                     *(['--cfg', 'ims'] if ims else []),
                     *(['--cfg', 'data'] if data else []),
                     *(['--cfg', 'mobile'] if mobile else []),
@@ -358,6 +360,27 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
                 compile_one('bin/wlancond-check', *arm64, '-Wl,-no-pie,--allow-shlib-undefined',
                             '-Wl,--dynamic-linker=/lib/ld-musl-aarch64.so.1', start, init,
                             SRC/'wlancond-check.c', *libraries('lib/ld-musl-aarch64.so.1'), builtins, fini)
+        inbound = '-DWCN739_INCOMING=1' in flags
+        phone = inbound or '-DWCN739_PHONE=1' in flags
+        if phone:
+            for role in (('mc', 'peer', 'pixmap') if inbound else ('mc', 'peer')):
+                permission = scratch/f'call-{role}.o'
+                subprocess.run([rustc(), '--edition=2024', '--target', EGL_TARGET, '--crate-type=lib',
+                                '--emit=obj', '-Dwarnings', '-Cpanic=abort', '-Copt-level=2',
+                                '-Crelocation-model=pic', '-Ctarget-cpu=cortex-a8',
+                                '--remap-path-prefix='+str(SRC)+'=ports/fajita',
+                                *(['--cfg', 'acl_peer'] if role == 'peer' else []),
+                                SRC/'cellular'/('call_pixmap.rs' if role == 'pixmap' else 'permission.rs'),
+                                '-o', permission], check=True)
+                soname = f'libfajita-call-{role}.so'
+                compile_one('usr/lib/'+soname, *arm32[:4], '-fPIC', '-shared',
+                            '-Wl,--hash-style=sysv,--allow-shlib-undefined,-z,defs',
+                            '-Wl,-soname,'+soname, permission,
+                            *libraries(*(('lib/libQtGui.so.4', 'lib/libstdc++.so.6') if role == 'pixmap' else
+                                         ('lib/libcreds.so.2', 'lib/libdl.so.2')), 'lib/libgcc_s.so.1', 'lib/libc.so.6'))
+            adapter = rust_library(scratch, 'cellular', target=EGL_TARGET, phone=True, inbound=inbound)
+            compile_one('bin/telephony', *arm32, '-Wl,--gc-sections,-s', adapter,
+                        *libraries(*(['lib/libpulse-simple.so.0'] if inbound else []), 'lib/libdbus-1.so.3', 'lib/libglib-2.0.so.0', 'lib/libgcc_s.so.1', 'lib/libc.so.6'))
         mobile = '-DWCN739_MOBILE=1' in flags
         if '-DPROBE_CELLULAR=1' in flags or mobile:
             obj = qt_object(touch_sysroot, 'cellular', '-fno-pie', '-fno-use-cxa-atexit',
@@ -494,12 +517,14 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
             if source == 'hardware':
                 activation = '-DWCN739_ACTIVATION=1' in flags
                 cellular = '-DWCN739_DATA=1' in flags or '-DWCN739_MOBILE=1' in flags
-                voice = '-DWCN739_VOICE=1' in flags
+                inbound = '-DWCN739_INCOMING=1' in flags
+                phone = inbound or '-DWCN739_PHONE=1' in flags
+                voice = '-DWCN739_VOICE=1' in flags or phone
                 ims = '-DWCN739_IMS=1' in flags
                 online = cellular or voice or ims or '-DWCN739_ONLINE=1' in flags
                 if activation or online or '-DWCN739_BASEBAND=1' in flags:
                     adapter = [rust_library(scratch, 'baseband', activation=activation, online=online, data=cellular,
-                                            voice=voice, ims=ims or voice,
+                                            voice=voice, ims=ims or voice, phone=phone, inbound=inbound,
                                             mobile='-DWCN739_MOBILE=1' in flags, live_ms=live_ms)]
                 elif any(key in flags for key in ('-DWCN739_SERVICES=1', '-DWCN739_DRIVER=1')):
                     adapter = [rust_library(scratch, 'wcn739')]

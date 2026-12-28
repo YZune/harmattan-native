@@ -308,6 +308,90 @@ def check_ims(text):
     return result
 
 
+def phone_dispatch(text, *, incoming):
+    # Successful response to RequestCallToContact (20), NewCall from the
+    # original handler (28) and NewChannels from Ring (29). Ordering between
+    # the two buses is not guaranteed. Error categories are never successes.
+    diagnostics = re.findall(r'^PHONE diagnostic=([^\n]*)$', text, re.M)
+    expected = ['28', '29'] if incoming else ['20', '28', '29']
+    if incoming and 'PHONE stage=no-offer\n' in text:
+        expected = []
+    require(sorted(diagnostics) == expected, 'missing original CallUi or Ring dispatch')
+    return re.sub(r'^PHONE diagnostic=(?:20|28|29)\n', '', text, flags=re.M)
+
+
+def check_incoming(text):
+    direct = '\nPHONE stage=direct-answer\n' in text
+    if direct:
+        require(text.count('\nPHONE stage=deferred\n') == text.count('\nPHONE stage=pickup\n') == 1 and
+                text.count('\nPHONE ui-exit=') == text.count('\nPHONE stage=direct-answer\n') == 1 and
+                text.find('\nPHONE stage=pickup\n') < text.find('\nPHONE ui-exit=') <
+                text.find('\nPHONE stage=direct-answer\n') and '\nPHONE stage=answer\n' not in text,
+                'unconfirmed direct answer')
+        text = re.sub(r'^PHONE (?:diagnostic=18|stage=detached|ui-exit=(?:normal|error|theme|loader|other|'
+                      r'illegal|abort|bus|killed|segv|term|signal))\n', '', text, flags=re.M)
+    text = phone_dispatch(text, incoming=True)
+    events = re.findall(r'^(?:VOICE|PHONE) (.*)$', text, re.M)
+    require(len(events) == text.count('VOICE ') + text.count('PHONE ') and
+            events[:1] in (['notifications=enabled'], ['notifications=unavailable']) and
+            events[1:8] == ['idle=before', 'stage=bus', 'stage=manager', 'stage=account',
+                            'stage=ui', 'stage=interface', 'stage=listen'] and
+            '\nCONTACT ' not in text.partition('\nPHONE stage=listen\n')[0], 'wrong incoming call startup')
+    if events[8:] == ['stage=no-offer']:
+        return dict(listening=True, offered=False, active=False)
+    deferred = events[8:9] == ['stage=deferred']
+    if deferred:
+        del events[8]
+    require(re.fullmatch(r'offer=[a-f0-9]{16}', events[8] if len(events) > 8 else '') and
+            events[9:10] == ['state=incoming mode=lte type=ip'], 'missing incoming call')
+    start = 10 + int(events[10:11] == ['stage=pickup'])
+    if deferred:
+        require(start == 11 and events[start:start+1] == ['stage=ui-answer'], 'missing operator pickup')
+    if start == 11 and events[start:start+1] == ['stage=ui-answer']:
+        start += 1
+    answer = 'stage=direct-answer' if direct else 'stage=answer'
+    require(events[start:start+5] == [answer, 'answer=sent', 'answer=accepted',
+                                      'audio=duplex', 'state=active mode=lte type=ip'],
+            'no confirmed incoming IP conversation')
+    tail = events[start+5:]
+    meter = None
+    if tail[:1] == ['meter=started']:
+        require(start >= 11 and tail[1:2] == ['stage=cue'] and tail[2:3] in
+                (['meter=quiet'], ['meter=cue'], ['meter=speech'], ['meter=both']),
+                'incomplete acoustic comparison')
+        meter = tail[2].split('=')[1]
+        tail = tail[3:]
+    if tail[:1] == ['stage=release']:
+        tail = tail[1:]
+    if tail[:1] == ['hangup=sent']:
+        require(tail[1:2] == ['hangup=accepted'], 'incoming release not accepted')
+        tail = tail[2:]
+    for state in ('disconnecting', 'ended'):
+        if tail[:1] == ['state='+state+' mode=lte type=ip']:
+            tail = tail[1:]
+    require(tail in (['audio=closed', 'idle=after'], ['audio=closed', 'end=local', 'idle=after'],
+                     ['audio=closed', 'end=normal', 'idle=after']), 'missing incoming release')
+    return dict(listening=True, offered=True, active=True, released=True, handset_prepared=True,
+                call_ui=not direct, ring=not direct, direct=direct, remote_pickup=start >= 11, meter=meter)
+
+
+def check_phone(text):
+    text = phone_dispatch(text, incoming=False)
+    events = re.findall(r'^PHONE (.*)$', text, re.M)
+    expected = ['stage='+stage for stage in ('bus', 'manager', 'account', 'ui', 'interface', 'request', 'create')]
+    require(len(events) == text.count('PHONE ') and events == expected +
+            ['audio=duplex', 'stage=release', 'audio=closed'], 'incomplete PR1.3 call or handset route')
+    voice = check_voice(text)
+    require(voice.get('type') == 'ip' and voice['radio'] == 'lte' and
+            text.index('\nVOICE idle=before\n') < text.index('\nPHONE stage=bus\n') <
+            text.index('\nPHONE stage=create\n') < text.index('\nVOICE dial=sent\n') <
+            text.index('\nPHONE audio=duplex\n') < text.index('\nVOICE state=active mode=lte type=ip\n') <
+            text.index('\nPHONE stage=release\n') < text.index('\nVOICE hangup=sent\n') <
+            text.index('\nVOICE hangup=accepted\n') < text.index('\nPHONE audio=closed\n') <
+            text.index('\nVOICE idle=after\n'), 'wrong PR1.3 call order')
+    return dict(voice, ring=True, call_ui=True, handset_prepared=True)
+
+
 def check_voice(text):
     events = re.findall(r'^VOICE (.*)$', text, re.M)
     require(len(events) == text.count('VOICE '), 'invalid voice events')
@@ -321,7 +405,7 @@ def check_voice(text):
         details['end'] = events.pop(-2).split('=')[1]
     if (events[:3] == ['idle=before', 'dial=sent', 'dial=accepted'] and events[-1:] == ['idle=after']
             and 'hangup=sent' not in events and not any(e.startswith('state=active ') for e in events)):
-        raise ValueError('10086 ended before conversation without a local hangup')
+        raise ValueError('call ended before conversation without a local hangup')
     require(events[:3] == ['idle=before', 'dial=sent', 'dial=accepted'] and
             events[-1:] == ['idle=after'] and events.count('hangup=sent') == 1,
             'missing voice call or release')
@@ -336,7 +420,7 @@ def check_voice(text):
         require(match, 'invalid voice event')
         if index < end and match[1] == 'active':
             active = match
-    require(active, '10086 did not reach conversation state')
+    require(active, 'call did not reach conversation state')
     require(text.index('\nBASEBAND snapshot=1\n') < text.index('\nVOICE idle=before\n') <
             text.index('\nVOICE idle=after\n') < text.index('\nBASEBAND complete=1 '),
             'voice events outside snapshot window')

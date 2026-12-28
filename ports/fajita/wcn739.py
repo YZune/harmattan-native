@@ -6,13 +6,14 @@ from image import require
 RMNET_SIZE = 38536
 RMNET_SHA256 = '9c5a5e36c05681bf1c36db9e7520f4be527889f041c57129236aac93a4100810'
 DATA = ('data', 'mobile')
-RMNET_STAGES = ('ims', 'voice', *DATA)
-ONLINE = ('online', 'voice', 'ims', *DATA)
+HANDSET = ('phone', 'incoming')
+RMNET_STAGES = ('ims', 'voice', *HANDSET, *DATA)
+ONLINE = ('online', *RMNET_STAGES)
 PROVISIONING = ('activation', *ONLINE)
 OBSERVERS = ('baseband', *PROVISIONING)
 MODEM_ONLY = ('modem', *OBSERVERS)
 STAGES = {'preflight': 120, **dict.fromkeys(MODEM_ONLY, 300), 'services': 300,
-          'driver': 300, 'host-driver': 300, 'station': 600}
+          'driver': 300, 'host-driver': 300, 'station': 600, 'incoming': 480}
 WEB_SECONDS = (600, 1800)
 INTERACTIVE_MIN = 300
 INTERACTIVE_DEFAULT = 600

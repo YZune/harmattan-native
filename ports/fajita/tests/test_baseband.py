@@ -15,6 +15,7 @@ import baseband
 import hardware
 import linux739
 import paired_boot
+import receiver
 import toolchain
 import verify
 import wcn739
@@ -319,6 +320,148 @@ class Baseband(unittest.TestCase):
                          ('dial=sent', 'dial=sent\nVOICE dial=sent'), ('mode=gsm', 'mode=gsm secret'),
                          ('hangup=accepted', 'rejected=other')]:
             self.assertRaises(ValueError, baseband.check_voice, text.replace(old, new))
+
+    def test_outbound_destination(self):
+        for value in ('', '10086', '112', '12345678901', '1300000000#', '13000000000\n'):
+            self.assertRaises(ValueError, receiver.Dial, value)
+        target = receiver.Dial('13000000000')
+        online = b'\nBASEBAND online=accepted\n'
+        self.assertFalse(target.pending(b''))
+        self.assertFalse(target.pending(online+b'\nEarly return: failure\n'))
+        self.assertTrue(target.pending(online))
+        with patch('receiver.os.write', return_value=12) as write:
+            target.write(1)
+            write.assert_called_once_with(1, b'D13000000000')
+        self.assertFalse(target.pending(online))
+
+    def test_incoming_confirmation(self):
+        record = b"""
+VOICE notifications=enabled
+VOICE idle=before
+PHONE stage=bus
+PHONE stage=manager
+PHONE stage=account
+PHONE stage=ui
+PHONE stage=interface
+PHONE stage=listen
+"""
+        self.assertFalse(baseband.check_incoming(record.decode()+'PHONE stage=no-offer\n')['offered'])
+        offer = b'PHONE offer=0123456789abcdef\nVOICE state=incoming mode=lte type=ip\n'
+        with tempfile.TemporaryDirectory() as d:
+            pickup = receiver.Pickup(Path(d))
+            (Path(d)/'answer-1111111111111111').mkdir()
+            self.assertFalse(pickup.pending(record+offer))
+            request = Path(d)/'answer-0123456789abcdef'
+            request.mkdir()
+            for stale in (record, record+offer*2, record+offer+b'VOICE idle=after\n',
+                          record+offer+b'VOICE state=waiting mode=lte type=ip\n'):
+                self.assertFalse(pickup.pending(stale))
+            self.assertTrue(pickup.pending(record+offer))
+            with patch('receiver.os.write', side_effect=[3, 6]) as write:
+                pickup.write(1)
+                write.assert_called_with(1, b'A'+bytes.fromhex('0123456789abcdef'))
+                pickup.write(1)
+                write.assert_called_with(1, bytes.fromhex('456789abcdef'))
+            request.mkdir()
+            self.assertFalse(pickup.pending(record+offer))
+            request.rmdir()
+            acoustic = receiver.Pickup(Path(d))
+            (Path(d)/'defer-ui').mkdir()
+            self.assertTrue(acoustic.pending(record))
+            with patch('receiver.os.write', return_value=1) as write:
+                acoustic.write(1)
+                write.assert_called_once_with(1, b'W')
+            self.assertFalse(acoustic.pending(record+offer))
+            (Path(d)/'answer-acoustic-0123456789abcdef').mkdir()
+            self.assertTrue(acoustic.pending(record+offer))
+            self.assertEqual(acoustic.frame, b'P'+bytes.fromhex('0123456789abcdef'))
+            conditional = receiver.Pickup(Path(d))
+            deferred = record+b'PHONE stage=deferred\n'+offer
+            request = Path(d)/'answer-acoustic-if-exited-0123456789abcdef'
+            request.mkdir()
+            self.assertFalse(conditional.pending(deferred))
+            (Path(d)/'defer-ui').mkdir()
+            self.assertTrue(conditional.pending(record))
+            with patch('receiver.os.write', return_value=1):
+                conditional.write(1)
+            self.assertFalse(conditional.pending(record+offer))
+            self.assertFalse(conditional.pending(deferred+b'VOICE idle=after\n'))
+            self.assertFalse(conditional.pending(deferred.replace(b'01234567', b'00000000')))
+            self.assertTrue(conditional.pending(deferred))
+            self.assertFalse(request.exists())
+            with patch('receiver.os.write', return_value=9) as write:
+                conditional.write(1)
+                write.assert_called_once_with(1, b'F'+bytes.fromhex('0123456789abcdef'))
+            request.mkdir()
+            self.assertFalse(conditional.pending(deferred))
+        success = (record+offer).decode()+"""PHONE diagnostic=29
+PHONE diagnostic=28
+PHONE stage=pickup
+PHONE stage=answer
+VOICE answer=sent
+VOICE answer=accepted
+PHONE audio=duplex
+VOICE state=active mode=lte type=ip
+PHONE audio=closed
+VOICE idle=after
+"""
+        self.assertTrue(baseband.check_incoming(success)['active'])
+        self.assertTrue(baseband.check_incoming(success.replace('PHONE stage=pickup\n',''))['active'])
+        measured = success.replace('PHONE audio=closed', 'PHONE meter=started\nPHONE stage=cue\n'
+                                   'PHONE meter=both\nVOICE state=disconnecting mode=lte type=ip\nPHONE audio=closed')
+        self.assertTrue(baseband.check_incoming(measured)['active'])
+        stock = measured.replace('PHONE stage=answer', 'PHONE stage=ui-answer\nPHONE stage=answer')
+        cue = baseband.check_incoming(stock.replace('meter=both', 'meter=cue'))
+        self.assertTrue(cue['call_ui'] and cue['ring'] and cue['remote_pickup'] and cue['released'])
+        self.assertFalse(cue['direct'])
+        self.assertEqual(cue['meter'], 'cue')
+        self.assertRaises(ValueError, baseband.check_incoming,
+                          stock.replace('PHONE stage=answer', 'PHONE stage=direct-answer'))
+        deferred = measured.replace('PHONE offer=', 'PHONE stage=deferred\nPHONE offer=')
+        self.assertRaises(ValueError, baseband.check_incoming, deferred)
+        deferred = deferred.replace('PHONE stage=answer', 'PHONE stage=ui-answer\nPHONE stage=answer')
+        self.assertEqual(baseband.check_incoming(deferred)['meter'], 'both')
+        fallback = deferred.replace('PHONE stage=answer', 'PHONE ui-exit=segv\nPHONE stage=direct-answer')
+        self.assertFalse(baseband.check_incoming(fallback)['call_ui'])
+        self.assertRaises(ValueError, baseband.check_incoming, fallback.replace('PHONE ui-exit=segv\n', ''))
+        self.assertRaises(ValueError, baseband.check_incoming, measured.replace('meter=both','meter=read'))
+        for bad in ('PHONE diagnostic=28', 'PHONE stage=answer', 'VOICE answer=accepted', 'PHONE audio=closed'):
+            self.assertRaises(ValueError, baseband.check_incoming, success.replace(bad+'\n', ''))
+
+    def test_phone_call_evidence(self):
+        text = """\nBASEBAND snapshot=1
+VOICE notifications=enabled
+VOICE idle=before
+PHONE stage=bus
+PHONE stage=manager
+PHONE stage=account
+PHONE stage=ui
+PHONE stage=interface
+PHONE stage=request
+PHONE diagnostic=20
+PHONE diagnostic=28
+PHONE diagnostic=29
+PHONE stage=create
+VOICE dial=sent
+VOICE dial=accepted
+VOICE state=originating mode=lte type=ip
+PHONE audio=duplex
+VOICE state=alerting mode=lte type=ip
+VOICE state=active mode=lte type=ip
+PHONE stage=release
+VOICE hangup=sent
+VOICE hangup=accepted
+PHONE audio=closed
+VOICE end=local
+VOICE idle=after
+BASEBAND complete=1 queries=9\n"""
+        self.assertTrue(baseband.check_phone(text)['handset_prepared'])
+        for key in ('PHONE diagnostic=28', 'PHONE diagnostic=29', 'PHONE stage=create', 'PHONE stage=release', 'PHONE audio=closed',
+                    'VOICE state=active mode=lte type=ip', 'PHONE audio=duplex'):
+            self.assertRaises(ValueError, baseband.check_phone, text.replace(key+'\n', ''))
+        for wrong in (text.replace('type=ip', 'type=voice'), text+'PHONE private=1\n',
+                      text.replace('stage=account', 'stage=manager')):
+            self.assertRaises(ValueError, baseband.check_phone, wrong)
 
     def test_mobile_radio(self):
         steps = ''.join(f'WLAN inserting={n}\nWLAN inserted={n}\n' for n in range(1, 8))

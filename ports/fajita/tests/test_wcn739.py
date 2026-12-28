@@ -124,7 +124,7 @@ class Wcn739(unittest.TestCase):
         for stage in wcn739.STAGES:
             selected = hardware.paths(False, modem_check=stage, desktop=True, wcd_common=True)
             self.assertEqual('xl/lib/libcurl.so.4' in selected, stage in wcn739.DATA)
-            self.assertEqual('modules/rmnet.ko' in selected, stage in ('ims', 'voice', 'data', 'mobile'))
+            self.assertEqual('modules/rmnet.ko' in selected, stage in ('ims', 'voice', 'phone', 'incoming', 'data', 'mobile'))
             if stage in wcn739.DATA:
                 self.assertTrue({'xl/lib/libssl.so.3', 'xl/lib/ca-certificates.crt'} <= set(selected))
                 self.assertFalse({'bin/netbox', 'bin/wpa_supplicant', 'xl/lib/libxml2.so.2'} & set(selected))

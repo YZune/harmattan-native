@@ -646,11 +646,13 @@ def verify(tree, folder, info, pins, *, standalone=False, resources=None, source
             (b'BASEBAND listing=1 causes=1 gw=1 activation=1 rf=1 online=1 data=1\n' in service) == (stage in wcn739.DATA) and
             ('bin/cmnet-web' in tree.rows) == (stage in wcn739.DATA) and
             (b'WCN739 stage=ims\n' in init) == (stage == 'ims') and
-            (b'IMSD published=1\n' in service) == (stage in ('ims', 'voice')) and
+            (b'IMSD published=1\n' in service) == (stage in ('ims', 'voice', *wcn739.HANDSET)) and
             (b'WCN739 stage=voice\n' in init) == (stage == 'voice') and
-            (b'VOICE dial=sent\n' in service) == (stage == 'voice') and
+            (b'WCN739 stage=phone\n' in init) == (stage == 'phone') and
+            (b'WCN739 stage=incoming\n' in init) == (stage == 'incoming') and
+            (b'VOICE dial=sent\n' in service) == (stage in ('voice', 'phone')) and
             (b'WCN739 stage=online\n' in init) == (stage == 'online') and
-            (b'BASEBAND listing=1 causes=1 gw=1 activation=1 rf=1 online=1\n' in service) == (stage in ('online', 'voice', 'ims')) and
+            (b'BASEBAND listing=1 causes=1 gw=1 activation=1 rf=1 online=1\n' in service) == (stage in ('online', 'voice', 'ims', *wcn739.HANDSET)) and
             (b'BASEBAND listing=1 causes=1 gw=1 activation=1 rf=1\n' in service) ==
             (stage == 'activation' and bool(info.get('baseband_rf'))) and
             (b'BASEBAND listing=1 causes=1 gw=1 activation=1\n' in service) ==
@@ -816,9 +818,12 @@ def verify(tree, folder, info, pins, *, standalone=False, resources=None, source
             ('etc/modules.wifi' in tree.rows) == (wifi or stage in wcn739.WLAN_MODULES),
             'radio does not match the calibration policy')
     mic = info.get('acoustic_check', False)
-    require(type(mic) is bool and not (mic and wifi) and
-            all((key in service) == mic for key in (b'AMIC MUX6', b'AUDIO acoustic=speaker ',
-                                                       b'MultiMedia4 Mixer SLIMBUS_1_TX')),
+    incoming = stage == 'incoming'
+    require(type(mic) is bool and not (mic and (wifi or incoming)) and
+            (b'AUDIO acoustic=speaker ' in service) == mic and
+            (b'PHONE meter=started' in service) == incoming and
+            all((key in service) == (mic or incoming) for key in
+                (b'AMIC MUX6', b'MultiMedia4 Mixer SLIMBUS_1_TX')),
             'wrong acoustic test policy')
     survey = info.get('storage_survey', False)
     require(type(survey) is bool and not (survey and (wifi or mic or info['seconds'] != 120)),
@@ -1332,7 +1337,7 @@ def check_modem_report(text, mode, seconds=None, *, measured=False, causes=False
                 '\nGPU device=630 backend=turnip compare=exact\n', '\nAUDIO pcm=2 rate=48000 ')),
                 'incomplete WCN739 startup')
         require('\nGLES swaps=10 ' in before and '\nWCN739 settings=1\n' in before and
-                '\nOWNER Swipe pid=' in before and (mode not in wcn739.MODEM_ONLY or live or '\nCONTACT ' not in text),
+                '\nOWNER Swipe pid=' in before and (mode not in wcn739.MODEM_ONLY or live or mode == 'incoming' or '\nCONTACT ' not in text),
                 'wrong 7.3.9 desktop startup')
     else:
         require(modem_duration(mode, seconds) and re.findall(r'^MODEM_TEST (.*)$', text, re.M) == ['mode='+mode]
@@ -1389,15 +1394,17 @@ def check_modem_report(text, mode, seconds=None, *, measured=False, causes=False
         result['baseband'] = baseband.observation(text, causes=causes, gw=gw, activation=mode in wcn739.PROVISIONING,
                                                    rf=rf, online=mode in wcn739.ONLINE, data=mode in wcn739.DATA,
                                                    mobile=mode in wcn739.CELLULAR_WLAN)
-        if mode in ('ims', 'voice'):
+        if mode in ('ims', 'voice', *wcn739.HANDSET):
             baseband.check_home(result['baseband'])
             result['ims'] = baseband.check_ims(text)
         else:
             require('\nIMSD ' not in text, 'unexpected IMS data events')
-        if mode == 'voice':
+        if mode in ('voice', *wcn739.HANDSET):
             require(result['baseband']['endpoints']['voice'].count('2/0') == 1 and
                     result['baseband']['nas'].get('cs') == 'attached', 'missing primary voice service')
-            result['voice'] = baseband.check_voice(text)
+            result['voice'] = (baseband.check_incoming(text) if mode == 'incoming'
+                               else baseband.check_phone(text) if mode == 'phone'
+                               else baseband.check_voice(text))
         else:
             require('\nVOICE ' not in text, 'unexpected voice events')
         if mode == 'mobile':

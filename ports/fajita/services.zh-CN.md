@@ -79,7 +79,17 @@ N9 的 `csd` 插件依赖 Nokia ISI，6T 离线镜像没有这条传输链路。
 
 PR1.3 通过 org.freedesktop.Telepathy.Client.CallUi 启动 /usr/bin/call-ui。原版 ring 连接管理器调用 com.nokia.csd.Call，路径为 /com/nokia/csd/call。CreateWith 接受字符串和无符号标志，返回对象路径。Coming 和 Created 携带路径及字符串。com.nokia.csd.Call.Instance 上的 CallStatus 携带三个无符号整数。Answer 和 Release 不带参数，作用于指定通话实例。[单次试拨](hardware.zh-CN.md#中国移动试拨) 在这些接口下层执行，不能证明原版电话操作和双向音频已可用。
 
-Ring 预先创建 1 到 7 号通话对象。[来电适配器](baseband/voice.rs) 为每次单路语音来电分配一个新的实例。主机测试覆盖明确接听、拒接、挂断以及基带编号和对象槽位复用后旧请求失效。只有基带另行报告通话已激活，才认定接通。原版客户端尚未接到此适配器。无人值守镜像不会接听来电。
+Ring 预先创建 1 到 7 号通话对象。[来电适配器](baseband/voice.rs) 为每次单路语音来电分配一个新的实例。主机测试覆盖明确接听、拒接、挂断以及基带编号和对象槽位复用后旧请求失效。只有基带另行报告通话已激活，才认定接通。专用电话镜像已把原版客户端接到此适配器。无人操作时不会接听来电。
+
+[原版 CSD 接口的 Rust 适配器](cellular/phone.rs)在确认网络注册成功且通话列表为空后启动。它发布已经确认的调制解调器、SIM 和服务状态。SSC 属性表为空时，CallUi 会返回请求标识，但请求不会继续。呼出测试沿用 PR1.3 通话记录应用的 `RequestCallToContact` 接口，联系人名称留空，不请求视频。Mission Control 把通道交给原版 CallUi。只有本次启动的 Ring 进程能提交限定范围内的 CSD 操作。来电测试不提供主叫号码。远程接听会等到 CallUi 发出 `NewCall` 后才调用 `AnswerCall`。发送 QMI 接听指令前，适配器再次读取通话列表。
+
+来电 RAM 镜像使用原版程序的本地主题、Qt 光栅渲染和本机 PulseAudio 套接字。启动器在 Qt 创建工作线程前将进程绑定到一个可用的 CPU，并直接检查自己启动的子进程的退出状态。仅在本次来电获得单独授权且确认进程退出时，才允许继续[声学测试](hardware.zh-CN.md#ram-中的-pr13-原版电话)。此路径绕过 Ring 接听，须单列结果，不能算作原版界面接听通过。
+
+CallUi 使用 `QMeeGoLivePixmap` 绘制来电状态栏。6T 的离线来电复现中，原版图形插件报告缺少 `EGL_KHR_lock_surface2`，进程在接听请求发出前中止。来电镜像的启动器只在 CallUi 中加载[本地图像适配器](cellular/call_pixmap.rs)。四个接口使用 PR1.3 Qt 的 QPixmap 和 QImage，仍由原版程序绘制。该实现不导出 PowerVR 共享句柄，锁屏客户端暂时无法导入这块通话状态栏。其他应用沿用原有图形库。
+
+6T 内核没有 N9 的 Aegis 服务。[本地权限适配器](cellular/permission.rs)只在这两种 RAM 镜像中为 CallUi 分配独立的主组。会话总线通过 Unix 套接字读取真实 UID 和 GID。Mission Control 的适配器把 Cellular 标签解析到这个组，通道创建和分发仍由原版访问控制策略判定。在隔离的 ARM 环境中，原版客户端请求能到达 Ring，普通用户进程独立发起的请求则被拒绝。系统总线、常规桌面和已安装系统均不使用这一映射。
+
+[听筒和麦克风适配器](baseband/handset.rs)采用 [6T 通话路由](https://gitlab.com/sdm845-mainline/alsa-ucm-conf/-/blob/45cb4c634e534ddfb255e85162fe705f94a23015/ucm2/OnePlus/fajita/VoiceCall.conf)。适配器打开声卡 0、设备 6 的 VoiceMMode1 双向音频流，将无主机播放流的应用指针前移一个周期，启动两个流并分别确认 ALSA 返回 `RUNNING`。启动动作会启用 WCD934x 编解码器的 SLIMbus 通路。DSP 将下行送到 RX0 听筒，上行从 ADC4 经 DEC7 传送。适配器在结束时恢复改过的控制项，不录制语音。仍需通话双方分别确认能否听清语音。
 
 ## 原版 WLAN 连接路径
 

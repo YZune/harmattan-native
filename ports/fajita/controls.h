@@ -90,6 +90,15 @@
 #if defined(WCN739_MOBILE_LIVE) && (!defined(WCN739_MOBILE) || UI_SECONDS < 420 || UI_SECONDS > 1800)
 #error Interactive cellular data needs its own bounded mobile image
 #endif
+#ifdef WCN739_INCOMING
+#if UI_SECONDS != 480 || defined(WCN739_PHONE)
+#error Incoming calls use the dedicated receive-only image
+#endif
+#define WCN739_PHONE 1
+#endif
+#ifdef WCN739_PHONE
+#define WCN739_VOICE 1
+#endif
 #if defined(WCN739_VOICE) && defined(WCN739_IMS)
 #error IMS observation cannot dial
 #endif
@@ -141,7 +150,7 @@
     defined(WCN739_PREFLIGHT) || defined(WITH_STORAGE_SURVEY) || \
     (!defined(WCN739_RESIDENT) && (defined(UI_CHECK) || defined(WITH_RESIDENT))) || \
     defined(WITH_HOST_POWER) || defined(WITH_WLAN_TRIAL) || \
-    (!defined(WCN739_STATION) && !defined(WCN739_MOBILE_LIVE) && UI_SECONDS != 300)
+    (!defined(WCN739_STATION) && !defined(WCN739_MOBILE_LIVE) && !defined(WCN739_INCOMING) && UI_SECONDS != 300)
 #error Only dedicated paired WCN739 panels can use the radio
 #endif
 #ifdef WCN739_DRIVER

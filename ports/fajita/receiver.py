@@ -372,6 +372,67 @@ class Sender:
         self.sent += count
 
 
+class Dial:
+    """Single private destination, separate from the pinned hardware pack."""
+    def __init__(self, digits):
+        require(re.fullmatch(r'1[3-9][0-9]{9}', digits), 'expected one mainland mobile number')
+        self.frame = b'D'+digits.encode('ascii')
+
+    def pending(self, record):
+        return bool(self.frame) and b'\nBASEBAND online=accepted\n' in record and b'\nEarly return:' not in record
+
+    def write(self, fd):
+        count = os.write(fd, self.frame)
+        require(count > 0, 'destination transfer stalled')
+        self.frame = self.frame[count:]
+
+
+class Pickup:
+    """Forward a manual answer for this offer only. Never pre-arm a call."""
+    def __init__(self, out):
+        self.out = out
+        self.frame = None
+        self.deferred = False
+
+    def pending(self, record):
+        if self.frame is not None:
+            return bool(self.frame)
+        if not self.deferred and b'\nPHONE stage=listen\n' in record and b'\nPHONE offer=' not in record:
+            try:
+                (self.out/'defer-ui').rmdir()
+            except FileNotFoundError:
+                pass
+            else:
+                self.frame = b'W'
+                self.deferred = True
+                return True
+        offers = re.findall(rb'^PHONE offer=([0-9a-f]{16})\n', record, re.M)
+        if (len(offers) != 1 or b'\nPHONE stage=listen\n' not in record or
+                re.findall(rb'^VOICE state=(.*)$', record, re.M) != [b'incoming mode=lte type=ip'] or
+                any(event in record for event in (b'\nVOICE idle=after', b'\nPHONE stage=answer',
+                                                  b'\nPHONE stage=release', b'\nEarly return:'))):
+            return False
+        # mkdir is the local operator action. The nonce belongs to the current
+        # live capture. No number, message, or other command can be sent.
+        token = offers[0].decode()
+        actions = [('answer-', b'A'), ('answer-acoustic-', b'P')]
+        if self.deferred and b'\nPHONE stage=deferred\n' in record:
+            actions.append(('answer-acoustic-if-exited-', b'F'))
+        for prefix, action in actions:
+            try:
+                (self.out/(prefix+token)).rmdir()
+            except FileNotFoundError:
+                continue
+            self.frame = action+bytes.fromhex(token)
+            return True
+        return False
+
+    def write(self, fd):
+        sent = os.write(fd, self.frame)
+        require(sent > 0, 'answer transfer stalled')
+        self.frame = None if self.frame == b'W' else self.frame[sent:]
+
+
 def hardware_ending(report, *, info=None):
     """An acknowledged request or an unplugged serial port is not successful completion."""
     endings = re.findall(rb'^Early return: (.*)$', report, re.M)
@@ -413,8 +474,11 @@ def hardware_ending(report, *, info=None):
 
 
 def listen(manifest, out, timeout=160, *, expected_utc=None, progress=None, wire=None, host_mode=None,
-           trials=None, live_key=None, companion=None, station=None):
+           trials=None, live_key=None, companion=None, station=None, target=None):
     host_work.durable(out)
+    require((target is not None) == (host_mode == 'wcn-phone') and
+            (target is None or (wire is not None and wcn739.paired_stage(manifest.get('hardware') or {}) == 'phone'
+                                 and not any((live_key, trials, companion, station)))), 'unexpected phone transfer')
     require((station is not None) == (host_mode == 'wcn-station') and
             (station is None or (wire is not None and wcn739.paired_stage(manifest.get('hardware') or {}) == 'station'
                                  and not any((live_key, trials, companion)))), 'unexpected station transfer')
@@ -443,6 +507,8 @@ def listen(manifest, out, timeout=160, *, expected_utc=None, progress=None, wire
     try:
         perf = files.enter_context((out/'performance.txt').open('xb')) if manifest.get('performance') else None
         hw = manifest.get('hardware') or {}
+        pickup = (Pickup(out) if host_mode == 'wcn-incoming' and wire is not None and
+                  wcn739.paired_stage(hw) == 'incoming' else None)
         mobile_live = wcn739.mobile_live(hw.get('wcn739'), hw.get('seconds'))
         waiting_for_touch = hw.get('wcn_interactive', False) or mobile_live
         reader = Capture(manifest['run_id'], out, panel=manifest.get('mode') == 'panel',
@@ -489,6 +555,10 @@ def listen(manifest, out, timeout=160, *, expected_utc=None, progress=None, wire
                 transfer = hot if trials is not None and sender.sent == len(wire) else sender
                 if station is not None and sender.sent == len(wire):
                     transfer = station
+                if target and sender.sent == len(wire):
+                    transfer = target
+                if pickup and sender.sent == len(wire):
+                    transfer = pickup
                 if live and sender.sent == len(wire):
                     transfer = live
                 read, write, _ = select.select([fd], [fd] if transfer.pending(reader.report) else [], [],

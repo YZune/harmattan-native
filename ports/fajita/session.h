@@ -263,6 +263,11 @@ static pid_t launch(const char *name, char *const args[]) {
 #ifdef SHARED_SCREEN
         pass_screen_fds(args[0]);
 #endif
+#ifdef WCN739_PHONE
+        if (!strcmp(args[0], "/bin/dbus-daemon") && args[1] && !strcmp(args[1], "--session") &&
+            setenv("LD_PRELOAD", "/usr/lib/libfajita-call-peer.so", 1))
+            _exit(125);
+#endif
 #ifdef HOT_TIME
         if (!strcmp(args[0], "/usr/bin/timed") &&
             (getuid() != 1000 || setenv("LD_PRELOAD", time_adapter, 1)))

@@ -135,7 +135,10 @@ def verify(tree, meta, late):
                    'etc/xdg/feedreader/', 'etc/xdg/feedengine/', 'usr/share/smartsearch/',
                    'usr/lib/contactsd-1.0/', 'usr/share/telepathy/clients/',
                    'usr/share/dbus-1/services/org.freedesktop.Telepathy.'):
-        require({n for n in files if n.startswith(prefix)} == {n for n in PINS if n.startswith(prefix)},
+        expected = {n for n in PINS if n.startswith(prefix)}
+        if (meta.get('hardware') or {}).get('wcn739') in ('phone', 'incoming') and prefix == 'usr/share/telepathy/clients/':
+            expected.add(prefix+'CallUi.client')
+        require({n for n in files if n.startswith(prefix)} == expected,
                 'unexpected session component in '+prefix)
     adapter = tree.resolve(ADAPTER)
     observer = tree.resolve('bin/bus-check')

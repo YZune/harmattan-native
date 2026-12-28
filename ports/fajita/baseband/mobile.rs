@@ -1,13 +1,22 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //! Sole privileged end of the PR1.3 CSD bridge. No paths, APNs or QMI
 //! parameters are accepted from the ARM process. One call per RAM session.
-use crate::{Io, Result};
+#[cfg(mobile)]
+use crate::Io;
+use crate::Result;
 use core::{ffi::c_char, ptr::null};
 unsafe extern "C" {
     fn socketpair(family: i32, kind: i32, protocol: i32, fds: *mut i32) -> i32;
     fn fork() -> i32;
+    #[cfg(inbound)]
+    fn waitpid(pid: i32, status: *mut i32, options: i32) -> i32;
+    #[cfg(inbound)]
+    fn sched_getaffinity(pid: i32, size: usize, mask: *mut u64) -> i32;
+    #[cfg(inbound)]
+    fn sched_setaffinity(pid: i32, size: usize, mask: *const u64) -> i32;
     fn dup2(old: i32, new: i32) -> i32;
     fn close(fd: i32) -> i32;
+    #[cfg(mobile)]
     fn unlink(path: *const c_char) -> i32;
     fn open(path: *const c_char, flags: i32, ...) -> i32;
     fn setgroups(n: usize, groups: *const u32) -> i32;
@@ -21,46 +30,80 @@ unsafe extern "C" {
 }
 pub struct Client {
     fd: i32,
+    #[cfg(phone)]
+    launched: bool,
+    #[cfg(inbound)]
+    ui_pid: i32,
+    #[cfg(mobile)]
     pub requested: bool,
+    #[cfg(mobile)]
     pub release: bool,
 }
 impl Client {
     pub const fn new() -> Self {
         Self {
             fd: -1,
+            #[cfg(phone)]
+            launched: false,
+            #[cfg(inbound)]
+            ui_pid: 0,
+            #[cfg(mobile)]
             requested: false,
+            #[cfg(mobile)]
             release: false,
         }
     }
-    pub fn start(&mut self) -> Result<()> {
-        let mut pair = [-1; 2];
-        // SAFETY: two writable descriptors. Only stdin survives exec as
-        // the private control channel. All strings are static and terminated.
+    fn spawn_app(source: i32, ui: bool) -> i32 {
+        // The stock UI is the sole member of the isolated call group.
+        // No shell, caller-selected executable, environment, or arguments.
         unsafe {
-            if socketpair(1, 0x80005, 0, pair.as_mut_ptr()) != 0 {
-                return Err("mobile-socket");
-            }
-            let permit = open(c"/run/mobile-online".as_ptr(), 0x800c1, 0o600u32);
-            if permit < 0 {
-                close(pair[0]);
-                close(pair[1]);
-                return Err("mobile-permit");
-            }
-            close(permit);
             let pid = fork();
             if pid == 0 {
                 let sink = open(c"/dev/null".as_ptr(), 2);
-                if dup2(pair[1], 0) < 0
+                if dup2(if ui { sink } else { source }, 0) < 0
                     || dup2(sink, 1) < 0
                     || dup2(sink, 2) < 0
                     || setgroups(0, null()) != 0
-                    || setgid(1000) != 0
+                    || setgid(if ui { 6086 } else { 1000 }) != 0
                     || setuid(1000) != 0
                 {
                     _exit(90)
                 }
-                let exe = c"/bin/mobile".as_ptr();
-                let argv = [exe, c"service".as_ptr(), null()];
+                // Match Phone's single-core ARM execution for the incoming
+                // call widget. This happens before Qt starts any workers.
+                #[cfg(inbound)]
+                if ui {
+                    let mut allowed = 0u64;
+                    if sched_getaffinity(0, 8, &mut allowed) != 0 || allowed == 0 {
+                        _exit(92);
+                    }
+                    let one = 1u64 << allowed.trailing_zeros();
+                    if sched_setaffinity(0, 8, &one) != 0 {
+                        _exit(92);
+                    }
+                }
+                let exe = if ui {
+                    c"/usr/bin/call-ui"
+                } else if cfg!(phone) {
+                    c"/bin/telephony"
+                } else {
+                    c"/bin/mobile"
+                }
+                .as_ptr();
+                let argv = [
+                    exe,
+                    if ui {
+                        c"-prestart".as_ptr()
+                    } else {
+                        c"service".as_ptr()
+                    },
+                    if ui && cfg!(inbound) {
+                        c"-local-theme".as_ptr()
+                    } else {
+                        null()
+                    },
+                    null(),
+                ];
                 let env = [
                     c"HOME=/home/user".as_ptr(),
                     c"USER=user".as_ptr(),
@@ -76,14 +119,85 @@ impl Client {
                     c"QT_PLUGIN_PATH=/usr/lib/qt4/plugins".as_ptr(),
                     c"DBUS_SESSION_BUS_ADDRESS=unix:path=/tmp/bus".as_ptr(),
                     c"DBUS_SYSTEM_BUS_ADDRESS=unix:path=/var/run/dbus/system_bus_socket".as_ptr(),
+                    if ui && cfg!(inbound) {
+                        c"PULSE_SERVER=unix:/run/pulse/native".as_ptr()
+                    } else {
+                        null()
+                    },
+                    c"M_USE_SOFTWARE_RENDERING=1".as_ptr(),
+                    c"LD_PRELOAD=/usr/lib/libfajita-call-pixmap.so".as_ptr(),
                     null(),
                 ];
                 execve(exe, argv.as_ptr(), env.as_ptr());
                 _exit(91)
             }
+            pid
+        }
+    }
+    #[cfg(phone)]
+    pub fn start_ui(&mut self) -> Result<()> {
+        if self.launched {
+            return Err("duplicate-ui");
+        }
+        self.launched = true;
+        let pid = Self::spawn_app(-1, true);
+        if pid <= 1 {
+            return Err("ui-launch");
+        }
+        #[cfg(inbound)]
+        {
+            self.ui_pid = pid;
+        }
+        self.notify(&pid.to_le_bytes())
+    }
+
+    #[cfg(inbound)]
+    pub fn ui_exit(&mut self) -> Option<&'static str> {
+        let mut status = 0;
+        if self.ui_pid < 2 || unsafe { waitpid(self.ui_pid, &mut status, 1) } != self.ui_pid {
+            return None;
+        }
+        self.ui_pid = 0;
+        Some(match status & 127 {
+            0 => match status >> 8 {
+                0 => "normal",
+                1 => "error",
+                2 => "theme",
+                127 => "loader",
+                _ => "other",
+            },
+            4 => "illegal",
+            6 => "abort",
+            7 => "bus",
+            9 => "killed",
+            11 => "segv",
+            15 => "term",
+            _ => "signal",
+        })
+    }
+    pub fn start(&mut self) -> Result<()> {
+        let mut pair = [-1; 2];
+        // SAFETY: two writable descriptors. Only stdin survives exec as
+        // the private control channel. All strings are static and terminated.
+        unsafe {
+            if socketpair(1, 0x80005, 0, pair.as_mut_ptr()) != 0 {
+                return Err("mobile-socket");
+            }
+            #[cfg(mobile)]
+            {
+                let permit = open(c"/run/mobile-online".as_ptr(), 0x800c1, 0o600u32);
+                if permit < 0 {
+                    close(pair[0]);
+                    close(pair[1]);
+                    return Err("mobile-permit");
+                }
+                close(permit);
+            }
+            let pid = Self::spawn_app(pair[1], false);
             close(pair[1]);
             if pid < 0 {
                 close(pair[0]);
+                #[cfg(mobile)]
                 unlink(c"/run/mobile-online".as_ptr());
                 return Err("mobile-fork");
             }
@@ -100,12 +214,23 @@ impl Client {
     pub fn close(&mut self) {
         if self.fd >= 0 {
             unsafe {
+                #[cfg(mobile)]
                 unlink(c"/run/mobile-online".as_ptr());
                 close(self.fd);
             }
             self.fd = -1;
         }
     }
+    #[cfg(phone)]
+    pub fn command(&self) -> Result<Option<u8>> {
+        let mut buf = [0u8; 2];
+        match unsafe { recv(self.fd, buf.as_mut_ptr(), 2, 0x40) } {
+            1 => Ok(Some(buf[0])),
+            -1 if unsafe { *__errno_location() } == 11 => Ok(None),
+            _ => Err("phone-peer"),
+        }
+    }
+    #[cfg(mobile)]
     pub fn read(&mut self, io: &mut impl Io) -> Result<()> {
         for _ in 0..16 {
             let mut b = [0; 2];

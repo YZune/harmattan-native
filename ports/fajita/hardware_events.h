@@ -123,6 +123,9 @@ static inline const char *event_byte(struct event_reader *input, unsigned char c
 #endif
 #ifdef WCN739_VOICE
         "VOICE ",
+#ifdef WCN739_PHONE
+        "PHONE ",
+#endif
 #endif
 #ifdef WCN739_MOBILE
         "MOBILE ",

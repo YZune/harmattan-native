@@ -10,6 +10,7 @@ use crate::{
 
 // Voice v2 Indication Register: call notifications for this client only.
 const NOTIFY: [u8; 11] = [0, 0, 0, 3, 0, 4, 0, 0x13, 1, 0, 1];
+#[cfg(not(phone))]
 const DIAL: [u8; 15] = [
     0, 0, 0, 0x20, 0, 8, 0, 1, 5, 0, b'1', b'0', b'0', b'8', b'6',
 ];
@@ -81,13 +82,80 @@ fn calls(info: Option<&[u8]>) -> Result<impl Iterator<Item = Call> + '_> {
 enum Step {
     Notify,
     Idle,
+    #[cfg(not(inbound))]
     Dial,
+    #[cfg(inbound)]
+    Answer,
     Observe,
     Hangup,
     Release,
 }
 
+#[cfg(any(test, all(phone, not(inbound))))]
+fn to_mobile(digits: &[u8], txn: u16) -> Result<[u8; 21]> {
+    if digits.len() != 11
+        || digits[0] != b'1'
+        || !(b'3'..=b'9').contains(&digits[1])
+        || !digits.iter().all(u8::is_ascii_digit)
+    {
+        return Err("voice-target");
+    }
+    let mut frame = [0; 21];
+    frame[..10].copy_from_slice(&[0, 0, 0, 0x20, 0, 14, 0, 1, 11, 0]);
+    frame[10..].copy_from_slice(digits);
+    Ok(numbered(frame, txn))
+}
+#[cfg(all(phone, not(inbound)))]
+fn destination() -> Result<[u8; 11]> {
+    unsafe extern "C" {
+        fn open(path: *const core::ffi::c_char, flags: i32, ...) -> i32;
+        fn read(fd: i32, buf: *mut u8, n: usize) -> isize;
+        fn close(fd: i32) -> i32;
+    }
+    // The paired host sent exactly one raw frame after the online event.
+    // No default target, no CLI argument, no number in the capture.
+    let mut data = [0u8; 13];
+    let fd = unsafe { open(c"/dev/ttyGS0".as_ptr(), 0x80000 | 0x800 | 0x100) };
+    if fd < 0 {
+        return Err("voice-port");
+    }
+    let count = unsafe { read(fd, data.as_mut_ptr(), data.len()) };
+    unsafe {
+        close(fd);
+    }
+    if count != 12 || data[0] != b'D' {
+        return Err("voice-frame");
+    }
+    let mut digits = [0; 11];
+    digits.copy_from_slice(&data[1..12]);
+    to_mobile(&digits, 1)?;
+    Ok(digits)
+}
+
 pub struct Session {
+    #[cfg(all(phone, not(inbound)))]
+    target: [u8; 11],
+    #[cfg(phone)]
+    client: crate::mobile::Client,
+    #[cfg(phone)]
+    audio: crate::handset::Handset,
+    #[cfg(phone)]
+    waiting: bool,
+    #[cfg(phone)]
+    closing: bool,
+    #[cfg(phone)]
+    audio_on: bool,
+    #[cfg(inbound)]
+    line: incoming::Line,
+    #[cfg(inbound)]
+    offer: Option<incoming::Instance>,
+    #[cfg(inbound)]
+    // Exclude any Get All Call Info transaction already in flight at pickup.
+    answer_after: Option<u16>,
+    #[cfg(inbound)]
+    pickup: crate::pickup::Pickup,
+    #[cfg(inbound)]
+    meter: crate::handset::acoustic::Meter,
     pub online: bool,
     observed: u8,
     peer: Option<Address>,
@@ -105,6 +173,28 @@ pub struct Session {
 impl Session {
     pub const fn new() -> Self {
         Self {
+            #[cfg(all(phone, not(inbound)))]
+            target: [0; 11],
+            #[cfg(phone)]
+            client: crate::mobile::Client::new(),
+            #[cfg(phone)]
+            audio: crate::handset::Handset::new(),
+            #[cfg(phone)]
+            waiting: false,
+            #[cfg(phone)]
+            closing: false,
+            #[cfg(phone)]
+            audio_on: false,
+            #[cfg(inbound)]
+            line: incoming::Line::new(),
+            #[cfg(inbound)]
+            offer: None,
+            #[cfg(inbound)]
+            answer_after: None,
+            #[cfg(inbound)]
+            pickup: crate::pickup::Pickup::new(),
+            #[cfg(inbound)]
+            meter: crate::handset::acoustic::Meter::new(),
             online: false,
             observed: 0,
             peer: None,
@@ -140,13 +230,32 @@ impl Session {
         let bytes: &[u8] = match step {
             Step::Notify => &numbered(NOTIFY, self.txn),
             Step::Idle | Step::Observe | Step::Release => &numbered(LIST, self.txn),
+            #[cfg(inbound)]
+            Step::Answer => &self
+                .line
+                .command(
+                    self.offer.ok_or("offer")?,
+                    incoming::Action::Answer,
+                    self.txn,
+                )
+                .ok_or("answer")?,
+            #[cfg(all(phone, not(inbound)))]
+            Step::Dial => &to_mobile(&self.target, self.txn)?,
+            #[cfg(not(phone))]
             Step::Dial => &numbered(DIAL, self.txn),
             Step::Hangup => &control(0x21, self.id.ok_or("voice-id")?, self.txn),
         };
         io.send(Channel::Status, self.peer.ok_or("voice-peer")?, bytes)?;
         self.step = step;
-        self.deadline = now + if step == Step::Dial { 15_000 } else { 5_000 };
+        self.deadline = now + 5000;
+        #[cfg(not(inbound))]
+        if step == Step::Dial {
+            self.deadline = now + 15_000;
+        }
         match step {
+            #[cfg(inbound)]
+            Step::Answer => io.report(format_args!("VOICE answer=sent\n")),
+            #[cfg(not(inbound))]
             Step::Dial => io.report(format_args!("VOICE dial=sent\n")),
             Step::Hangup => io.report(format_args!("VOICE hangup=sent\n")),
             _ => Ok(()),
@@ -154,13 +263,42 @@ impl Session {
     }
 
     pub fn abort(&mut self, io: &mut impl Io, _: &Inventory) {
+        #[cfg(phone)]
+        {
+            #[cfg(inbound)]
+            let _ = self.meter.close();
+            let _ = self.audio.close();
+            self.client.close();
+        }
+        #[cfg(inbound)]
+        {
+            self.pickup.close();
+            if !self.line.answered() {
+                return;
+            }
+        }
         if self.id.is_some() && self.step == Step::Observe {
             let _ = self.send(io, Step::Hangup, 0);
         }
     }
 
     fn released(&mut self, io: &mut impl Io) -> Result<bool> {
+        #[cfg(inbound)]
+        self.pickup.close();
         self.id = None;
+        #[cfg(phone)]
+        {
+            #[cfg(inbound)]
+            self.meter.close()?;
+            let restored = self.audio.close();
+            if self.audio_on && restored.is_ok() {
+                io.report(format_args!("PHONE audio=closed\n"))?;
+            }
+            let ended = self.client.notify(b"X");
+            self.client.close();
+            restored?;
+            ended?;
+        }
         io.close(Channel::Status);
         if let Some(reason) = self.reason {
             io.report(format_args!("VOICE end={reason}\n"))?;
@@ -170,6 +308,103 @@ impl Session {
     }
 
     pub fn poll(&mut self, io: &mut impl Io, _: &Inventory, now: i64) -> Result<bool> {
+        #[cfg(phone)]
+        if self.waiting || self.id.is_some() && self.step == Step::Observe {
+            #[cfg(inbound)]
+            self.meter.poll(io)?;
+            #[cfg(inbound)]
+            if let Some(reason) = self.client.ui_exit() {
+                self.pickup.exited = true;
+                io.report(format_args!("PHONE ui-exit={reason}\n"))?;
+            }
+            while let Some(event) = self.client.command()? {
+                let stage = match event {
+                    #[cfg(inbound)]
+                    b'V' if self.active && self.pickup.acoustic => "cue",
+                    #[cfg(inbound)]
+                    b'F' if self.active && self.pickup.acoustic => "cue-failed",
+                    #[cfg(inbound)]
+                    b'K' if self.offer.is_some() => {
+                        self.pickup.invoked = true;
+                        "ui-answer"
+                    }
+                    b'B' => "bus",
+                    b'M' => "manager",
+                    b'T' => {
+                        self.client.start_ui()?;
+                        "account"
+                    }
+                    b'U' => "ui",
+                    b'P' => "interface",
+                    b'Q' => "request",
+                    #[cfg(inbound)]
+                    b'L' if self.waiting => {
+                        self.waiting = false;
+                        self.end_at = 174_000 + crate::timing::EXTRA_MS;
+                        self.send(io, Step::Observe, now)?;
+                        "listen"
+                    }
+                    #[cfg(inbound)]
+                    b'A' if self.offer.is_some() && !self.active && self.answer_after.is_none() => {
+                        self.answer_after = Some(self.txn);
+                        "answer"
+                    }
+                    #[cfg(not(inbound))]
+                    b'D' if self.waiting => {
+                        self.waiting = false;
+                        io.report(format_args!("PHONE stage=create\n"))?;
+                        self.send(io, Step::Dial, now)?;
+                        return Ok(false);
+                    }
+                    #[cfg(inbound)]
+                    b'H' if self.pickup.deferred
+                        && (self.answer_after.is_none() || self.pickup.direct) =>
+                    {
+                        // A disappearing handler is not a manual reject. Leave
+                        // the unsolicited call ringing for its owner to end.
+                        io.report(format_args!("PHONE stage=detached\n"))?;
+                        continue;
+                    }
+                    b'H' if self.id.is_some() => {
+                        self.closing = true;
+                        self.end_at = now;
+                        "release"
+                    }
+                    n @ 1..=31 => {
+                        io.report(format_args!("PHONE diagnostic={n}\n"))?;
+                        continue;
+                    }
+                    n if n >= 128 => {
+                        io.report(format_args!("PHONE error={}\n", n - 128))?;
+                        return Err("phone-client");
+                    }
+                    _ => return Err("phone-command"),
+                };
+                io.report(format_args!("PHONE stage={stage}\n"))?;
+            }
+            #[cfg(inbound)]
+            if self.pickup.fallback
+                && self.pickup.invoked
+                && self.pickup.exited
+                && self.offer.is_some()
+                && self.answer_after.is_none()
+                && !self.active
+                && now < self.end_at
+            {
+                // Only the explicit, per-offer acoustic fallback allows this.
+                // Still require the live QMI instance check below before Answer.
+                self.pickup.direct = true;
+                self.answer_after = Some(self.txn);
+                io.report(format_args!("PHONE stage=direct-answer\n"))?;
+            }
+            if self.waiting {
+                return if now >= self.deadline {
+                    Err("phone-timeout")
+                } else {
+                    Ok(false)
+                };
+            }
+        }
         if self.deadline == 0 {
             if now >= self.due {
                 self.send(io, self.step, now)?;
@@ -193,6 +428,9 @@ impl Session {
         }
         let msg = match self.step {
             Step::Notify => 3,
+            #[cfg(inbound)]
+            Step::Answer => 0x22,
+            #[cfg(not(inbound))]
             Step::Dial => 0x20,
             Step::Hangup => 0x21,
             _ => 0x2f,
@@ -225,8 +463,29 @@ impl Session {
                     return Err("voice-busy");
                 }
                 io.report(format_args!("VOICE idle=before\n"))?;
+                #[cfg(phone)]
+                {
+                    self.client.start()?;
+                    #[cfg(not(inbound))]
+                    {
+                        self.target = destination()?;
+                        self.client.notify(&self.target)?;
+                    }
+                    self.waiting = true;
+                    self.deadline = now + 24_000;
+                }
+                #[cfg(not(phone))]
                 self.send(io, Step::Dial, now)?;
             }
+            #[cfg(inbound)]
+            Step::Answer => {
+                if info.is_some_and(|v| v != self.id.as_slice()) {
+                    return Err("answer-id");
+                }
+                io.report(format_args!("VOICE answer=accepted\n"))?;
+                self.send(io, Step::Observe, now)?;
+            }
+            #[cfg(not(inbound))]
             Step::Dial => {
                 let Some(&[id]) = info else {
                     return Err("voice-id");
@@ -237,21 +496,97 @@ impl Session {
                 // before the IMS PDN is torn down.
                 self.end_at = (now + 45_000).min(174_000);
                 io.report(format_args!("VOICE dial=accepted\n"))?;
+                #[cfg(phone)]
+                self.client.notify(b"O")?;
                 self.send(io, Step::Observe, now)?;
             }
             Step::Observe | Step::Release => {
                 if let Some(id) = self.id {
                     self.reason = self.reason.or_else(|| end_reason(fields[0x18]?, id));
                 }
+                #[cfg(inbound)]
+                if self.step == Step::Observe {
+                    // A fresh call list after the UI action must still name the same
+                    // single incoming offer. Never answer waiting or reused calls.
+                    match self.line.observe(info)? {
+                        Some(incoming::Event::Coming(instance)) => {
+                            let call = calls(info)?.find(|c| c.state == 2).ok_or("offer")?;
+                            self.id = Some(call.id);
+                            self.offer = Some(instance);
+                            self.pickup.offer(io)?;
+                            if !self.pickup.deferred {
+                                self.client.notify(b"I")?;
+                            }
+                        }
+                        Some(incoming::Event::Ended(_)) => {
+                            // State 8 still occupies a modem slot. A remote hangup
+                            // must progress to ended/absent before declaring idle.
+                            if let Some(live) = calls(info)?.find(|c| c.state != 9) {
+                                if Some(live.id) != self.id || live.state != 8 {
+                                    self.id = None;
+                                    return Err("voice-unowned");
+                                }
+                                self.pickup.close();
+                                self.meter.close()?;
+                                self.step = Step::Release;
+                                self.end_at = now + 8000;
+                            } else {
+                                return self.released(io);
+                            }
+                        }
+                        Some(incoming::Event::Active(_)) if self.answer_after.is_none() => {
+                            return Err("answer-unowned");
+                        }
+                        _ => (),
+                    }
+                    if self.id.is_none() {
+                        if now >= self.end_at {
+                            self.client.close();
+                            io.close(Channel::Status);
+                            io.report(format_args!("PHONE stage=no-offer\n"))?;
+                            return Ok(true);
+                        }
+                        self.due = now + 400;
+                        return Ok(false);
+                    }
+                }
                 let Some(call) = calls(info)?.find(|c| Some(c.id) == self.id) else {
                     return self.released(io);
                 };
-                if call.direction != 1 || !matches!(call.kind, 0 | 2) {
+                if call.direction != if cfg!(inbound) { 2 } else { 1 }
+                    || !matches!(call.kind, 0 | 2)
+                    || call.multiparty
+                {
                     self.id = None;
                     return Err("voice-unowned");
                 }
                 if self.last != Some(call) {
                     self.last = Some(call);
+                    #[cfg(phone)]
+                    if self.step == Step::Observe {
+                        if call.state == 5 {
+                            self.client.notify(b"R")?;
+                        }
+                        if call.state == 3 {
+                            self.client.notify(b"C")?;
+                        }
+                        if matches!(call.state, 3 | 5) && !self.audio_on {
+                            match self.audio.open() {
+                                Ok(()) => {
+                                    self.audio_on = true;
+                                    io.report(format_args!("PHONE audio=duplex\n"))?;
+                                }
+                                Err(e) => {
+                                    io.report(format_args!(
+                                        "PHONE audio=failed step={} cause={e}\n",
+                                        self.audio.step
+                                    ))?;
+                                    self.audio.close()?;
+                                    self.end_at = now;
+                                }
+                            }
+                        }
+                    }
                     io.report(format_args!(
                         "VOICE state={} mode={} type={}\n",
                         call.state(),
@@ -263,11 +598,63 @@ impl Session {
                     return self.released(io);
                 }
                 if self.step == Step::Observe {
+                    #[cfg(inbound)]
+                    if call.state == 2
+                        && self.answer_after.is_none()
+                        && now < self.end_at
+                        && self.pickup.requested()?
+                    {
+                        self.client
+                            .notify(if self.pickup.deferred { b"J" } else { b"Y" })?;
+                        io.report(format_args!("PHONE stage=pickup\n"))?;
+                    }
+                    #[cfg(inbound)]
+                    if call.state == 2
+                        && self.answer_after.is_some_and(|before| before != self.txn)
+                        && !self.line.answered()
+                        && now < self.end_at
+                        && (!self.pickup.direct || (call.kind == 2 && call.mode == 4))
+                    {
+                        self.send(io, Step::Answer, now)?;
+                        return Ok(false);
+                    }
                     if call.state == 3 && !self.active {
                         self.active = true;
-                        self.end_at = self.end_at.min(now + 3000);
+                        #[cfg(inbound)]
+                        if self.pickup.acoustic && self.audio_on {
+                            self.client.notify(b"Z")?;
+                            self.meter.start(io)?;
+                        }
+                        self.end_at = self.end_at.min(
+                            now + if cfg!(inbound) {
+                                75_000
+                            } else if cfg!(phone) {
+                                12_000
+                            } else {
+                                3000
+                            },
+                        );
+                    }
+                    #[cfg(phone)]
+                    if self.active
+                        && now >= self.end_at - 3000
+                        && now < self.end_at
+                        && !self.closing
+                    {
+                        self.closing = true;
+                        #[cfg(inbound)]
+                        if !self.pickup.exited {
+                            self.client.notify(b"E")?;
+                        }
+                        #[cfg(not(inbound))]
+                        self.client.notify(b"E")?;
                     }
                     if now >= self.end_at {
+                        #[cfg(inbound)]
+                        if !self.line.answered() && !self.closing {
+                            self.pickup.close();
+                            return Err("offer-expired");
+                        }
                         self.send(io, Step::Hangup, now)?;
                         return Ok(false);
                     }
@@ -388,6 +775,15 @@ pub mod incoming {
     }
 
     impl Line {
+        pub const fn new() -> Self {
+            Self {
+                next: 0,
+                current: None,
+            }
+        }
+        pub fn answered(&self) -> bool {
+            self.current.as_ref().is_some_and(|c| c.answered)
+        }
         /// Accept only the Call Information field from a validated Get All
         /// Call Info reply. Never retain remote names, numbers or subaddresses.
         pub fn observe(&mut self, info: Option<&[u8]>) -> Result<Option<Event>> {
@@ -453,9 +849,84 @@ pub mod incoming {
     }
 }
 
+// 7.3.9 q6asm_dai_open constrains both period and buffer to 480-frame
+// multiples, including capture. Use 20 ms blocks and half-open time windows.
+#[cfg(any(test, inbound))]
+pub mod measurement {
+    pub const RATE: usize = 48_000;
+    const MS: usize = 20;
+    pub const FRAMES: usize = RATE * MS / 1000;
+    pub const BLOCKS: usize = 18_800 / MS;
+    pub fn slot(block: usize) -> Option<usize> {
+        match block * MS {
+            850..3540 => Some(0),
+            4370..6850 => Some(1),
+            8750..13250 => Some(2),
+            16100..18800 => Some(3),
+            _ => None,
+        }
+    }
+    pub fn result(sums: [u64; 4], counts: [u64; 4]) -> i32 {
+        if counts.contains(&0) {
+            return 6;
+        }
+        if sums == [0; 4] {
+            return 7;
+        }
+        // Compare per-sample means without rounding quiet audio to zero.
+        let exceeds = |i: usize| {
+            sums[i] > counts[i]
+                && [1, 3]
+                    .into_iter()
+                    .all(|q| sums[i] * counts[q] > 2 * sums[q] * counts[i])
+        };
+        i32::from(exceeds(0)) | (i32::from(exceeds(2)) << 1)
+    }
+}
+
 #[cfg(test)]
 mod incoming_tests {
+    #[test]
+    fn top_mic_windows_and_noise_floor() {
+        use super::measurement::*;
+        assert_eq!(FRAMES % 480, 0);
+        assert_eq!(FRAMES * BLOCKS, RATE * 188 / 10);
+        assert_eq!(slot(50), Some(0));
+        assert_eq!(slot(250), Some(1));
+        assert_eq!(slot(400), None);
+        assert_eq!(slot(450), Some(2));
+        assert_eq!(slot(700), None);
+        assert_eq!(slot(900), Some(3));
+        assert_eq!(result([0; 4], [1; 4]), 7);
+        assert_eq!(result([1; 4], [0; 4]), 6);
+        for bits in 0..4 {
+            let mut sums = [0; 4];
+            let mut counts = [0; 4];
+            for i in (0..BLOCKS).filter_map(slot) {
+                sums[i] += [10 + (bits & 1), 3, 10 + (bits >> 1), 5][i];
+                counts[i] += 1;
+            }
+            assert_eq!(result(sums, counts), bits as i32);
+        }
+    }
+
     use super::incoming::{Action::*, Event::*, Line};
+    #[test]
+    fn paired_target_is_exact() {
+        let number = b"13000000000";
+        let frame = super::to_mobile(number, 0x1234).unwrap();
+        assert_eq!(frame[..10], [0, 0x34, 0x12, 0x20, 0, 14, 0, 1, 11, 0]);
+        assert_eq!(&frame[10..], number);
+        for bad in [
+            b"10086".as_slice(),
+            b"112",
+            b"12345678901",
+            b"1300000000#",
+            b"130000000000",
+        ] {
+            assert!(super::to_mobile(bad, 1).is_err());
+        }
+    }
     const OFFER: &[u8] = &[1, 42, 2, 2, 2, 4, 0, 0];
 
     #[test]
