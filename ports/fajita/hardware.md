@@ -48,6 +48,24 @@ Answer incoming VoLTE calls in the original CallUi. This mode never dials or ans
 
 The launcher reports startup times relative to the USB receiver. The panel result stores them in `daily_startup_ms`. The first complete live record determines each time. On one paired 6T run, desktop readiness took 44.2 s, CMNET 64.3 s, IMS registration 66.2 s and CallUi readiness 67.6 s. Including 7.6 s between the Mac boot request and receiver start gives about 51.8, 71.9, 73.8 and 75.2 s respectively. An earlier incoming-only image took 187.1 s from the request to CallUi readiness. These measurements exclude building and verifying the image. Network registration times vary.
 
+The daily loader can transfer the hardware pack during panel observation. The hardware service still waits for both the panel sample and a verified pack. [Desktop preparation](services.md) overlaps sensor startup. The original wave and welcome movie retain their timing.
+
+The `logo` and `present` entries in `daily_startup_ms` record the first USB reports of the framebuffer readback and the first X presentation. The later `LIGHT` event reflects an MCE brightness adjustment. None measures the instant the panel first emitted light.
+
+| Paired 6T run | Logo readback from PID 1 start | Logo report from Mac request | First X presentation | Desktop ready | MCE brightness |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Previous 300 s | 1.234 s | 13.12 s | 40.14 s | 51.77 s | 53.66 s |
+| Previous 540 s | 1.200 s | 13.07 s | 40.22 s | 51.82 s | 53.69 s |
+| Parallel startup, hands-on | 0.840 s | 13.05 s | 33.69 s | 45.30 s | 47.21 s |
+| Parallel startup, unattended 300 s | 0.728 s | 12.91 s | 33.59 s | 45.10 s | 47.44 s |
+| Parallel startup, interactive 300 s | 0.780 s | 12.98 s | 33.66 s | 45.56 s | 47.47 s |
+
+Except for the PID 1 column, the times include the interval from the Mac boot request to receiver start. On the Mac, add the difference between the creation times of `timeline.jsonl` and `request.json` to the receiver time. These are estimates. The three parallel runs matched 68 to 69 wave changes and 100 movie changes each. On the hands-on run the owner saw the still, wave and movie, then swiped and opened Settings immediately. A later Power key press ended that session early. On the unattended run, CMNET was up at 67.0 s, IMS registered at 68.2 s and CallUi could accept a call at 69.6 s.
+
+For a complete interactive capture, swipe and open Settings once, then leave the USB cable connected until automatic return. The unattended run passed the animation and radio checks but reported only three compositor swaps. [Verification](compositor.py) requires at least ten for an interactive session. MPI's own swaps do not count toward that minimum. The interactive repeat reached CMNET, IMS and CallUi at 67.1, 68.9 and 70.2 s. It passed both the paired daily check and independent capture verification with the original root filesystem. The phone returned to the bootloader with both slots unchanged.
+
+An earlier trial reached Home in 38.3 s but matched only one wave change and failed the original policy service check. It did not pass startup verification.
+
 In a separate 540 s run the original Settings app connected to Wi-Fi. After Wi-Fi disconnected, 554 ms elapsed from the first carrier-down report to the second CMNET connection event from libconic. The owner opened a new page over cellular. Both CMNET contexts transferred traffic and closed cleanly, and IMS stayed up across the handoff. The owner verified answering, hanging up and two-way speech during an earlier combined boot. These checks do not establish that the data plan appears in the manual network list.
 
 ### Wi-Fi only

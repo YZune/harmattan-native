@@ -49,9 +49,9 @@ static void start_loaded_hardware(pid_t *service) {
     }
 }
 
-#if defined(FAJITA_LINUX_739) && defined(UI_CHECK) && defined(WITH_USB) && \
-    !defined(WITH_RESIDENT) && !defined(DESKTOP_CHECK) && !defined(WITH_EMBEDDED)
-/* Split the request from the driver poll only for eligible RAM replays. */
+#if defined(FAJITA_LINUX_739) && defined(WITH_USB) && !defined(WITH_RESIDENT) && \
+    !defined(WITH_EMBEDDED) && (defined(WCN739_DAILY) || (defined(UI_CHECK) && !defined(DESKTOP_CHECK)))
+/* Transfer during panel observation. Only the post-sample poll can start drivers. */
 #define EARLY_UI_PACK 1
 static void request_hardware(void) {
 #else

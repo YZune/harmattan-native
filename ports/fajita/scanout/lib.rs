@@ -17,6 +17,7 @@ mod input;
 mod pages;
 mod queue;
 mod rotation;
+mod startup;
 #[cfg(test)]
 mod tests;
 mod timing;
