@@ -178,7 +178,10 @@ impl Session {
             #[cfg(all(phone, not(inbound)))]
             target: [0; 11],
             #[cfg(phone)]
+            #[cfg(not(daily))]
             client: crate::mobile::Client::new(),
+            #[cfg(daily)]
+            client: crate::mobile::Client::call_client(),
             #[cfg(phone)]
             audio: crate::handset::Handset::new(),
             #[cfg(phone)]
@@ -299,15 +302,35 @@ impl Session {
                 io.report(format_args!("PHONE audio=closed\n"))?;
             }
             let ended = self.client.notify(b"X");
-            self.client.close();
+            if !cfg!(daily) {
+                self.client.close();
+            }
             restored?;
             ended?;
         }
-        io.close(Channel::Status);
+        if !cfg!(daily) {
+            io.close(Channel::Status);
+        }
         if let Some(reason) = self.reason {
             io.report(format_args!("VOICE end={reason}\n"))?;
         }
         io.report(format_args!("VOICE idle=after\n"))?;
+        #[cfg(daily)]
+        {
+            self.active = false;
+            self.offer = None;
+            self.answer_after = None;
+            self.closing = false;
+            self.audio_on = false;
+            self.last = None;
+            self.reason = None;
+            self.step = Step::Observe;
+            self.deadline = 0;
+            self.due = 0;
+            self.end_at = crate::timing::LIVE_END;
+            return Ok(false);
+        }
+        #[cfg(not(daily))]
         Ok(true)
     }
 
@@ -351,7 +374,8 @@ impl Session {
                     #[cfg(inbound)]
                     b'L' if self.waiting => {
                         self.waiting = false;
-                        self.end_at = 174_000 + crate::timing::EXTRA_MS;
+                        self.end_at =
+                            (if cfg!(daily) { 200_000 } else { 174_000 }) + crate::timing::EXTRA_MS;
                         self.send(io, Step::Observe, now)?;
                         "listen"
                     }
@@ -524,7 +548,9 @@ impl Session {
                             let call = calls(info)?.find(|c| c.state == 2).ok_or("offer")?;
                             self.id = Some(call.id);
                             self.offer = Some(instance);
-                            self.pickup.offer(io)?;
+                            if !cfg!(daily) {
+                                self.pickup.offer(io)?;
+                            }
                             if !self.pickup.deferred {
                                 self.client.notify(b"I")?;
                             }
@@ -645,15 +671,17 @@ impl Session {
                                 self.repeat_at = Some(now + measurement::REPEAT_MS as i64);
                             }
                         }
-                        self.end_at = self.end_at.min(
-                            now + if cfg!(inbound) {
-                                75_000
-                            } else if cfg!(phone) {
-                                12_000
-                            } else {
-                                3000
-                            },
-                        );
+                        if !cfg!(daily) {
+                            self.end_at = self.end_at.min(
+                                now + if cfg!(inbound) {
+                                    75_000
+                                } else if cfg!(phone) {
+                                    12_000
+                                } else {
+                                    3000
+                                },
+                            );
+                        }
                     }
                     // Never replay the cue on a timer alone. Require a fresh
                     // active call-list response for the same connection.

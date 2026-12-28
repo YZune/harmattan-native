@@ -511,7 +511,7 @@ def listen(manifest, out, timeout=160, *, expected_utc=None, progress=None, wire
         pickup = (Pickup(out) if host_mode == 'wcn-incoming' and wire is not None and
                   wcn739.paired_stage(hw) == 'incoming' else None)
         mobile_live = wcn739.mobile_live(hw.get('wcn739'), hw.get('seconds'))
-        waiting_for_touch = hw.get('wcn_interactive', False) or mobile_live
+        waiting_for_touch = hw.get('wcn_interactive', False) or (mobile_live and hw.get('wcn739') != 'daily')
         reader = Capture(manifest['run_id'], out, panel=manifest.get('mode') == 'panel',
                          bilinear=manifest.get('bilinear', False),
                          expected_utc=expected_utc, progress=progress, performance_log=perf,

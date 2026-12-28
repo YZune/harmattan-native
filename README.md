@@ -94,7 +94,7 @@ In a Git checkout the checker reads **staged files** and reports [abandoned debu
 
 ## Before using a phone
 
-Read the [device precautions](ports/fajita/README.md#physical-device-precautions). The port targets a paired, unlocked 6T. Start with `--offline` to exclude the modem and WLAN. RAM sessions last 2–30 minutes and can affect boot metadata. Eligible [daily RAM sessions](ports/fajita/hardware.md#daily-ram-wi-fi) default to Wi-Fi. The [hardware guide](ports/fajita/hardware.md#failed-passive-scan) documents previous CrashDump failures. Stop on an unexpected result.
+Read the [device precautions](ports/fajita/README.md#physical-device-precautions). The port targets a paired, unlocked 6T. Start with `--offline` to exclude the modem and WLAN. RAM sessions last 2–30 minutes and can affect boot metadata. Eligible [daily RAM sessions](ports/fajita/hardware.md#daily-ram-wi-fi) default to Wi-Fi. With the pinned `rmnet.ko` the daily image also supports China Mobile data and incoming VoLTE calls. The [hardware guide](ports/fajita/hardware.md#failed-passive-scan) documents previous CrashDump failures. Stop on an unexpected result.
 
 [Resident installation](ports/fajita/resident.md) overwrites parts of the existing system and requires separate authorization, verified backups and a recovery rehearsal. Settings and application databases live in RAM. Only an explicitly configured [MyDocs mount](ports/fajita/resident.md#persistent-mydocs) retains imports. Back up important files elsewhere.
 

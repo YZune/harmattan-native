@@ -159,7 +159,7 @@ def check_cellular_icon(label, rgb):
 def verify(tree, meta):
     enabled = meta.get('probe') in probe_groups.OFFLINE_ICD
     cellular = meta.get('probe') == 'cellular'
-    mobile = (meta.get('hardware') or {}).get('wcn739') == 'mobile'
+    mobile = (meta.get('hardware') or {}).get('wcn739') in ('mobile', 'daily')
     pins = PINS | CELLULAR if cellular or mobile else PINS
     control = meta.get('probe') == 'wlancond'
     init = tree.resolve('init')
@@ -171,8 +171,8 @@ def verify(tree, meta):
     require(all((name in tree.rows) == services for name in (ICD, PROVIDER)) and
             (BOARD in tree.rows) == enabled and
             (WLAN in tree.rows) == (enabled or driver or mobile) and ('bin/wlancond-check' in tree.rows) == control and
-            (b'/bin/connectivity-board' in init) == enabled and (b'/usr/sbin/icd2' in init) == (enabled or station) and
-            (b'/usr/sbin/wlancond' in init) == driver and
+            (b'/bin/connectivity-board' in init) == enabled and (b'/usr/sbin/icd2' in init) == (enabled or station or stage == 'daily') and
+            (b'/usr/sbin/wlancond' in init) == (driver or stage == 'daily') and
             (b'wcn-owner' in observer) == driver and
             (b'state_req\0' in tree.resolve('bin/bus-check')) == enabled,
             'wrong connectivity diagnostic contents')
@@ -232,7 +232,7 @@ def verify(tree, meta):
     if mobile:
         client = tree.resolve('bin/mobile')
         require(client[:6] == b'\x7fELF\x01\x01' and all(token in client for token in
-                (b'libconic.so.0', b'/usr/sbin/icd2', b'com.nokia.csd.GPRS.Context', b'conn_settings_set_string'))
+                (b'libconic.so.0', b'com.nokia.wlancond' if stage == 'daily' else b'/usr/sbin/icd2', b'com.nokia.csd.GPRS.Context', b'conn_settings_set_string'))
                 and all(tree.target('etc/gprs/icd-gprs-'+action+'.sh') == 'bin/mobile' for action in ('up', 'down')),
                 'wrong mobile adapter')
     if driver or mobile:

@@ -120,7 +120,7 @@ def system_bus(original, *, haptics=False, probe=None, wcn_driver=False, station
     if probe == 'cellular' or mobile or phone:
         connectivity.cellular_policy(policy)
     if phone:
-        require(not wcn_driver and probe is None and not mobile, 'phone requires a dedicated RAM image')
+        require(not wcn_driver and probe is None, 'phone requires a paired RAM image')
         for service in ('com.nokia.csd.Call', 'com.nokia.SSC.Modem', 'com.nokia.CallUi.Context'):
             ET.SubElement(policy, 'allow', own=service)
         for service, iface, members in (
@@ -132,7 +132,7 @@ def system_bus(original, *, haptics=False, probe=None, wcn_driver=False, station
                 ET.SubElement(policy, 'allow', send_destination=service, send_interface=iface, send_member=member)
     if mobile:
         require(not wcn_driver and probe is None, 'mobile requires its own RAM stage')
-        for name in (*connectivity.SERVICES, 'com.nokia.icd_ui'):
+        for name in (*connectivity.SERVICES, 'com.nokia.icd_ui', *(('com.nokia.eap', 'com.nokia.wlancond') if phone else ())):
             ET.SubElement(policy, 'allow', own=name)
             ET.SubElement(policy, 'allow', send_destination=name)
         ET.SubElement(policy, 'allow', send_destination='com.nokia.csd.SIM',
@@ -157,12 +157,12 @@ def verify(tree, meta):
     probe = meta.get('probe')
     wcn_driver = (meta.get('hardware') or {}).get('wcn739') in wcn739.DRIVERS
     station = (meta.get('hardware') or {}).get('wcn739') == 'station'
-    mobile = (meta.get('hardware') or {}).get('wcn739') == 'mobile'
+    mobile = (meta.get('hardware') or {}).get('wcn739') in ('mobile', 'daily')
     phone = (meta.get('hardware') or {}).get('wcn739') in wcn739.HANDSET
     for entry in ('bin/telephony', 'usr/lib/libfajita-call-mc.so', 'usr/lib/libfajita-call-peer.so'):
         require((entry in tree.rows) == phone, 'wrong call adapter '+entry)
     require(('usr/lib/libfajita-call-pixmap.so' in tree.rows) ==
-            ((meta.get('hardware') or {}).get('wcn739') == 'incoming'), 'wrong CallUi raster adapter')
+            ((meta.get('hardware') or {}).get('wcn739') in ('incoming', 'daily')), 'wrong CallUi raster adapter')
     if phone:
         for path, pin in PHONE.items():
             require(meta['sources'].get(path) == dict(source='/'+path, sha256=pin) and

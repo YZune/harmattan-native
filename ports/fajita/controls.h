@@ -87,7 +87,12 @@
 #if defined(WCN739_DIRECT) && !defined(WCN739_DRIVER)
 #error Direct authorization requires the separate WCN driver
 #endif
-#if defined(WCN739_MOBILE_LIVE) && (!defined(WCN739_MOBILE) || UI_SECONDS < 420 || UI_SECONDS > 1800)
+#ifdef WCN739_DAILY
+#if !defined(WCN739_MOBILE_LIVE) || UI_SECONDS < 300 || defined(WCN739_INCOMING) || defined(WCN739_PHONE)
+#error Daily radio requires an interactive paired RAM desktop
+#endif
+#endif
+#if defined(WCN739_MOBILE_LIVE) && (!defined(WCN739_MOBILE) || (!defined(WCN739_DAILY) && UI_SECONDS < 420) || UI_SECONDS > 1800)
 #error Interactive cellular data needs its own bounded mobile image
 #endif
 #ifdef WCN739_INCOMING
@@ -135,6 +140,10 @@
 #error The baseband observer needs its own modem-only RAM image
 #endif
 #define WCN739_MODEM 1
+#endif
+#ifdef WCN739_DAILY
+#define WCN739_PHONE 1
+#define WCN739_VOICE 1
 #endif
 #if defined(WCN739_SERVICES) || defined(WCN739_DRIVER)
 #define WCN739_WLAN 1

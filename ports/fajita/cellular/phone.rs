@@ -360,6 +360,12 @@ impl Bridge {
                 status(bus, if self.released { 9 } else { 10 })?;
                 status(bus, 15)?;
                 status(bus, 0)?;
+                if cfg!(daily) {
+                    self.offered = false;
+                    self.answered = false;
+                    self.released = false;
+                    self.ended = false;
+                }
             }
             _ => return Err(28),
         }
@@ -371,7 +377,12 @@ fn run() -> Result<()> {
     if unsafe { getuid() } != 1000 {
         return Err(29);
     }
-    let bus = Bus::open()?;
+    // The daily data provider is the single owner of SIM, CSNet and GPRS.
+    let bus = if cfg!(daily) {
+        Bus::client()?
+    } else {
+        Bus::open()?
+    };
     let check = Bus::client()?;
     let p = unsafe { dbus_bus_get_private(0, null_mut()) };
     if p.is_null() {
@@ -535,7 +546,7 @@ fn run() -> Result<()> {
             report(b'U')?;
             path = Some(ui_path(&session).ok_or(39)?);
             report(b'P')?;
-            ready = now + 2_200_000;
+            ready = if cfg!(daily) { now } else { now + 2_200_000 };
         } else if let Some(path) = path {
             if !bridge.permitted && now >= ready {
                 bridge.permitted = true;

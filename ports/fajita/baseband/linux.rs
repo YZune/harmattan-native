@@ -70,7 +70,7 @@ impl Write for Line {
     }
 }
 
-const CHANNELS: usize = 2 + cfg!(mobile) as usize + 3 * cfg!(ims) as usize;
+const CHANNELS: usize = 2 + cfg!(daily) as usize + cfg!(mobile) as usize + 3 * cfg!(ims) as usize;
 struct Sockets([i32; CHANNELS]);
 
 impl Io for Sockets {

@@ -30,6 +30,7 @@ unsafe extern "C" {
 }
 pub struct Client {
     fd: i32,
+    voice: bool,
     #[cfg(phone)]
     launched: bool,
     #[cfg(inbound)]
@@ -43,6 +44,7 @@ impl Client {
     pub const fn new() -> Self {
         Self {
             fd: -1,
+            voice: cfg!(phone) && !cfg!(daily),
             #[cfg(phone)]
             launched: false,
             #[cfg(inbound)]
@@ -53,7 +55,14 @@ impl Client {
             release: false,
         }
     }
-    fn spawn_app(source: i32, ui: bool) -> i32 {
+    #[cfg(daily)]
+    pub const fn call_client() -> Self {
+        Self {
+            voice: true,
+            ..Self::new()
+        }
+    }
+    fn spawn_app(source: i32, ui: bool, voice: bool) -> i32 {
         // The stock UI is the sole member of the isolated call group.
         // No shell, caller-selected executable, environment, or arguments.
         unsafe {
@@ -84,7 +93,7 @@ impl Client {
                 }
                 let exe = if ui {
                     c"/usr/bin/call-ui"
-                } else if cfg!(phone) {
+                } else if voice {
                     c"/bin/telephony"
                 } else {
                     c"/bin/mobile"
@@ -140,7 +149,7 @@ impl Client {
             return Err("duplicate-ui");
         }
         self.launched = true;
-        let pid = Self::spawn_app(-1, true);
+        let pid = Self::spawn_app(-1, true, true);
         if pid <= 1 {
             return Err("ui-launch");
         }
@@ -184,7 +193,7 @@ impl Client {
                 return Err("mobile-socket");
             }
             #[cfg(mobile)]
-            {
+            if !self.voice {
                 let permit = open(c"/run/mobile-online".as_ptr(), 0x800c1, 0o600u32);
                 if permit < 0 {
                     close(pair[0]);
@@ -193,12 +202,14 @@ impl Client {
                 }
                 close(permit);
             }
-            let pid = Self::spawn_app(pair[1], false);
+            let pid = Self::spawn_app(pair[1], false, self.voice);
             close(pair[1]);
             if pid < 0 {
                 close(pair[0]);
                 #[cfg(mobile)]
-                unlink(c"/run/mobile-online".as_ptr());
+                if !self.voice {
+                    unlink(c"/run/mobile-online".as_ptr());
+                }
                 return Err("mobile-fork");
             }
             self.fd = pair[0];
@@ -215,7 +226,9 @@ impl Client {
         if self.fd >= 0 {
             unsafe {
                 #[cfg(mobile)]
-                unlink(c"/run/mobile-online".as_ptr());
+                if !self.voice {
+                    unlink(c"/run/mobile-online".as_ptr());
+                }
                 close(self.fd);
             }
             self.fd = -1;
@@ -246,6 +259,7 @@ impl Client {
                 continue;
             }
             let event = match b[0] {
+                b'w' if cfg!(daily) => "wlan-owner",
                 b'B' => "bus",
                 b'P' => "profile",
                 b'I' => "icd2",
@@ -260,6 +274,8 @@ impl Client {
                 b'W' => "registration",
                 b'G' => "attached",
                 b'R' => "request",
+                b'r' if cfg!(daily) => "restore-request",
+                b'a' if cfg!(daily) => "available",
                 b'N' => "create",
                 b'A' => "apn",
                 b'V' => "parameter",

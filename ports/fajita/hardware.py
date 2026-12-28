@@ -410,7 +410,7 @@ def pack(tree, out, wifi, seconds, *, rom_source=None, seed=None, usb_network=Fa
     records = [(name, tree.rows.pop(name).data) for name in selected]
     raw = b''.join(data for _, data in records)
     limit = rom.MAX_WIRE if resident else RAM_DESKTOP_WIRE if retail else MAX_WIRE
-    raw_limit = MOBILE_RAW if wcn == 'mobile' else DESKTOP_RAW if retail else MAX_RAW
+    raw_limit = MOBILE_RAW if wcn in wcn739.CELLULAR_WLAN else DESKTOP_RAW if retail else MAX_RAW
     require(0 < len(raw) <= raw_limit, 'hardware pack too large')
     if resident and wcn:
         wire = resident_xz.compress(raw, limit)
@@ -641,7 +641,8 @@ def verify(tree, folder, info, pins, *, standalone=False, resources=None, source
             (b'WCN739 stage=activation\n' in init) == (stage == 'activation') and
             (b'WCN739 stage=mobile\n' in init) == (stage == 'mobile') and
             (b'MOBILE_DESK ready=1\n' in init) == wcn739.mobile_live(stage, info['seconds']) and
-            ('bin/mobile' in tree.rows) == (stage == 'mobile') and
+            ('bin/mobile' in tree.rows) == (stage in wcn739.CELLULAR_WLAN) and
+            (b'WCN739 stage=daily\n' in init) == (stage == 'daily') and
             (b'WCN739 stage=data\n' in init) == (stage == 'data') and
             (b'BASEBAND listing=1 causes=1 gw=1 activation=1 rf=1 online=1 data=1\n' in service) == (stage in wcn739.DATA) and
             ('bin/cmnet-web' in tree.rows) == (stage in wcn739.DATA) and
@@ -652,7 +653,7 @@ def verify(tree, folder, info, pins, *, standalone=False, resources=None, source
             (b'WCN739 stage=incoming\n' in init) == (stage == 'incoming') and
             (b'VOICE dial=sent\n' in service) == (stage in ('voice', 'phone')) and
             (b'WCN739 stage=online\n' in init) == (stage == 'online') and
-            (b'BASEBAND listing=1 causes=1 gw=1 activation=1 rf=1 online=1\n' in service) == (stage in ('online', 'voice', 'ims', *wcn739.HANDSET)) and
+            (b'BASEBAND listing=1 causes=1 gw=1 activation=1 rf=1 online=1\n' in service) == (stage in ('online', 'voice', 'ims', 'phone', 'incoming')) and
             (b'BASEBAND listing=1 causes=1 gw=1 activation=1 rf=1\n' in service) ==
             (stage == 'activation' and bool(info.get('baseband_rf'))) and
             (b'BASEBAND listing=1 causes=1 gw=1 activation=1\n' in service) ==
@@ -682,10 +683,10 @@ def verify(tree, folder, info, pins, *, standalone=False, resources=None, source
                     b'/boot/modem_fsc', b'/sys/class/block', b'/bin/rmtfs', b'MODEM start_errno='))
                 and all((key in service) == local for key in (b'MODEM confirm=volume-keys', b'/dev/input/gpio-keys'))
                 and (b'MODEM ready=1 ipa=1 link_down=1 wlfw=1' in service) == (stage in ('services', *wcn739.CELLULAR_WLAN))
-                and (b'wlfw=1 wlan_down=1' in service) == (stage in wcn739.CELLULAR_WLAN)
+                and (b'wlfw=1 wlan_down=1' in service) == (stage == 'mobile')
                 and (b'MODEM requested=local' in service) == (stage == 'services')
                 and (b'MODEM monitor running=1 rmtfs=1 ipa=1 link_down=1 wlfw=1' in service) == (stage == 'services')
-                and all(key in init for key in (b'WCN739 settings=1', b'GLES swaps=10 '))
+                and ((b'WCN739 settings=1' in init) == (stage != 'daily')) and (stage == 'daily' or b'GLES swaps=10 ' in init)
                 and (b'MODEM awaiting=host' in init) == (not on_device and (stage in wcn739.MODEM_ONLY or stage in wcn739.DIRECT))
                 and (b'MODEM confirmed=volume-keys' in init) == local
                 and b'RADIO_LOG ready=1' in init
@@ -818,7 +819,7 @@ def verify(tree, folder, info, pins, *, standalone=False, resources=None, source
             ('etc/modules.wifi' in tree.rows) == (wifi or stage in wcn739.WLAN_MODULES),
             'radio does not match the calibration policy')
     mic = info.get('acoustic_check', False)
-    incoming = stage == 'incoming'
+    incoming = stage in ('incoming', 'daily')
     require(type(mic) is bool and not (mic and (wifi or incoming)) and
             (b'AUDIO acoustic=speaker ' in service) == mic and
             (b'PHONE meter=started' in service) == incoming and
@@ -874,7 +875,7 @@ def verify(tree, folder, info, pins, *, standalone=False, resources=None, source
                 'wireless input in a radio-free image')
     if not embedded:
         wire = wire_bytes(folder, info)
-        limit = MOBILE_RAW if stage == 'mobile' else DESKTOP_RAW if info.get('desktop') else MAX_RAW
+        limit = MOBILE_RAW if stage in wcn739.CELLULAR_WLAN else DESKTOP_RAW if info.get('desktop') else MAX_RAW
         if wcn739.resident(info):
             raw = resident_xz.decompress(wire, limit)
         else:
@@ -1336,7 +1337,7 @@ def check_modem_report(text, mode, seconds=None, *, measured=False, causes=False
                 '\nDSP running=1 card=1 control=1 pd=1 tftp=1\n', '\nWM observer=1 composite=0.4\n',
                 '\nGPU device=630 backend=turnip compare=exact\n', '\nAUDIO pcm=2 rate=48000 ')),
                 'incomplete WCN739 startup')
-        require('\nGLES swaps=10 ' in before and '\nWCN739 settings=1\n' in before and
+        require((mode == 'daily' or '\nGLES swaps=10 ' in before and '\nWCN739 settings=1\n' in before) and
                 '\nOWNER Swipe pid=' in before and (mode not in wcn739.MODEM_ONLY or live or mode == 'incoming' or '\nCONTACT ' not in text),
                 'wrong 7.3.9 desktop startup')
     else:
@@ -1370,7 +1371,7 @@ def check_modem_report(text, mode, seconds=None, *, measured=False, causes=False
                        'MODEM host_check=1', 'MODEM requested=local']
         endpoint = ' wlfw=1' if mode in ('host-wlfw', 'services') else ''
         if mode in wcn739.CELLULAR_WLAN:
-            endpoint = ' wlfw=1 wlan_down=1'
+            endpoint = ' wlfw=1' if mode == 'daily' else ' wlfw=1 wlan_down=1'
         expected = ['MODEM deferred=1', *request, modem, 'MODEM calibration_ram=1 driver=1',
                     ipa, 'MODEM services=1 recovery=disabled', 'MODEM start_errno=0', 'MODEM started=1',
                     *(['DRIVER group=wifi count=7 errno=0'] if mode in wcn739.CELLULAR_WLAN else []),
@@ -1391,6 +1392,8 @@ def check_modem_report(text, mode, seconds=None, *, measured=False, causes=False
     result = dict(modem_check=mode, modem_powered=dedicated or mode in POWER_CHECKS, modem_observed_ms=times[-1])
     if mode in wcn739.OBSERVERS:
         import baseband
+        if mode == 'daily':
+            return result | baseband.check_daily(text)
         result['baseband'] = baseband.observation(text, causes=causes, gw=gw, activation=mode in wcn739.PROVISIONING,
                                                    rf=rf, online=mode in wcn739.ONLINE, data=mode in wcn739.DATA,
                                                    mobile=mode in wcn739.CELLULAR_WLAN)
