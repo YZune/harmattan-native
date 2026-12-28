@@ -98,6 +98,8 @@ def groups(wifi, modem_check=None, *, wcd_common=False):
     result = {'common': COMMON, 'audio': audio}
     if wifi or modem_check:
         result.update(modem=MODEM, ipa=IPA)
+    if modem_check == 'data':
+        result['ipa'] = [*IPA, 'rmnet']
     if modem_check in wcn739.DRIVERS:
         require(not wifi and wcd_common, 'WCN739 needs the 7.3.9 module order')
         result['wifi'] = wcn739.WLAN
@@ -114,6 +116,7 @@ def files(wifi, usb_network=False, modem_check=None, *, scan_only=False, connect
             'mixed connection mode')
     require(not (web or interactive) or (modem_check == 'station' and desktop and not wifi and not usb_network
             and not (web and interactive)), 'public transport requires the original RAM station')
+    web = web or modem_check == 'data'
     station = wifi and not scan_only
     libs = {
         'mesa-vulkan-freedreno': 'libvulkan_freedreno.so',
@@ -219,7 +222,7 @@ def prepare(tree, cache, kernel, lock, scratch, wifi, *, embedded=False, usb_net
         tree.file('etc/pulse/fajita.pa', PULSE)
         tree.file('etc/pulse/daemon.conf', DAEMON)
         tree.file('etc/pulse/client.conf', CLIENT)
-    for name in HEADERS + (('curl-dev',) if web else WEB_HEADERS if (wifi and not scan_only and not connection_only) or usb_network else ()):
+    for name in HEADERS + (('curl-dev',) if web or modem_check == 'data' else WEB_HEADERS if (wifi and not scan_only and not connection_only) or usb_network else ()):
         with payload(cache/(name+'.apk'), pins['packages'][name+'.apk']) as archive:
             for member in archive:
                 if not member.isfile():
@@ -259,7 +262,11 @@ def prepare(tree, cache, kernel, lock, scratch, wifi, *, embedded=False, usb_net
             paths = []
             for module in modules:
                 filename = module+'.ko'
-                data = kernel_module(archive, names, pin, module)
+                if module == 'rmnet':
+                    data = (cache/filename).read_bytes()
+                    require(len(data) == wcn739.RMNET_SIZE, 'wrong rmnet size')
+                else:
+                    data = kernel_module(archive, names, pin, module)
                 require(sha(data) == pins['modules'][filename], 'wrong hardware module '+filename)
                 info = moduleinfo.validate(filename, data, release)
                 require(info.name not in loaded, 'duplicate module '+filename)
@@ -614,12 +621,23 @@ def verify(tree, folder, info, pins, *, standalone=False, resources=None, source
     check = modem_mode(info)
     powered = stage in wcn739.POWERED
     on_device = wcn739.resident(info)
+    if stage == 'data':
+        require(tree.resolve('etc/nsswitch.conf') == b'passwd: files\ngroup: files\nhosts: files dns\n',
+                'missing cellular DNS lookup policy')
+        probe = tree.resolve('bin/cmnet-web')
+        require(all(token in probe for token in (b'rmnet0', b'libcurl.so.4', b'/xl/lib/ca-certificates.crt',
+                                                b'https://www.apple.com/library/test/success.html',
+                                                b'https://example.com/')) and b'wlan0' not in probe,
+                'wrong cellular HTTPS probe')
     local = stage in wcn739.LOCAL
     wdriver = stage in wcn739.DRIVERS
     require((b'WCN739 stage=preflight\n' in init) == (stage == 'preflight') and
             (b'WCN739 stage=modem\n' in init) == (stage == 'modem') and
             (b'WCN739 stage=baseband\n' in init) == (stage == 'baseband') and
             (b'WCN739 stage=activation\n' in init) == (stage == 'activation') and
+            (b'WCN739 stage=data\n' in init) == (stage == 'data') and
+            (b'BASEBAND listing=1 causes=1 gw=1 activation=1 rf=1 online=1 data=1\n' in service) == (stage == 'data') and
+            ('bin/cmnet-web' in tree.rows) == (stage == 'data') and
             (b'WCN739 stage=online\n' in init) == (stage == 'online') and
             (b'BASEBAND listing=1 causes=1 gw=1 activation=1 rf=1 online=1\n' in service) == (stage == 'online') and
             (b'BASEBAND listing=1 causes=1 gw=1 activation=1 rf=1\n' in service) ==
@@ -758,7 +776,8 @@ def verify(tree, folder, info, pins, *, standalone=False, resources=None, source
             (b'/run/host-power-once' in init) == (host_power or monitored or powered) and
             (b'MODEM host_check=1' in init) == (host_power or (powered and not wdriver)) and
             (b'MODEM ready=1 ipa=1 link_down=1' in service) == (power and not old_power and not wdriver) and
-            (b'MODEM monitor running=1 rmtfs=1 ipa=1 link_down=1 ' in service) == (power and not old_power and not wdriver) and
+            ((b'MODEM monitor running=1 rmtfs=1 ipa=1 link_down=' +
+              (b'%d ' if stage == 'data' else b'1 ')) in service) == (power and not old_power and not wdriver) and
             (not check or (not standalone and ('MODEM_TEST mode='+check+'\n').encode() in init and
                            b'/bin/wpa_supplicant' not in service and
                            b'MODEM running=1 rmtfs=1 interface=1' not in service and
@@ -1311,7 +1330,7 @@ def check_modem_report(text, mode, seconds=None, *, measured=False, causes=False
                 not re.search(r'^(?:CONTACT |GPU fallback |Early return:|WIFI_TEST )', text, re.M),
                 'incomplete or interrupted host power session')
     modem = 'DRIVER group=modem count=2 errno=0'
-    ipa = 'DRIVER group=ipa count=1 errno=0'
+    ipa = f'DRIVER group=ipa count={len(groups(False, mode, wcd_common=True)["ipa"])} errno=0'
     if mode == 'preflight':
         expected = ['MODEM preflight memory=1 idle=1', modem, 'MODEM preflight offline=1', ipa]
         sample = r'MODEM preflight host=1 offline=1 ms=(\d+)'
@@ -1328,6 +1347,8 @@ def check_modem_report(text, mode, seconds=None, *, measured=False, causes=False
                     ipa, 'MODEM services=1 recovery=disabled', 'MODEM start_errno=0', 'MODEM started=1',
                     'MODEM ready=1 ipa=1 link_down=1'+endpoint]
         sample = r'MODEM monitor running=1 rmtfs=1 ipa=1 link_down=1'+endpoint+r' ms=(\d+)'
+        if mode == 'data':
+            sample = sample.replace('link_down=1', 'link_down=[01]')
         minimum = 120000 if local else (seconds-60)*1000 if mode in HOST_CHECKS or dedicated else 30000
     require(events[:len(expected)] == expected and
             re.search(r'^AUDIO pcm=2 rate=48000 frames=[1-9]\d* drained=[1-9]\d*$',
@@ -1342,7 +1363,7 @@ def check_modem_report(text, mode, seconds=None, *, measured=False, causes=False
     if mode in wcn739.OBSERVERS:
         import baseband
         result['baseband'] = baseband.observation(text, causes=causes, gw=gw, activation=mode in wcn739.PROVISIONING,
-                                                   rf=rf, online=mode == 'online')
+                                                   rf=rf, online=mode in wcn739.ONLINE, data=mode == 'data')
     else:
         require('BASEBAND' not in text, 'unrequested baseband observation')
     return result

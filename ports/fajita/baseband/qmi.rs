@@ -100,9 +100,9 @@ impl Read {
     }
 }
 
-type Fields<'a> = [Option<&'a [u8]>; 0x28];
+pub(super) type Fields<'a> = [Option<&'a [u8]>; 0x2c];
 
-fn decode<'a>(packet: &'a [u8], request: &[u8]) -> Option<(u16, Fields<'a>)> {
+pub(super) fn decode<'a>(packet: &'a [u8], request: &[u8]) -> Option<(u16, Fields<'a>)> {
     let (header, mut data) = packet.split_at_checked(7)?;
     if header[0] != 2 || header[1..5] != request[1..5] || word(&header[5..])? as usize != data.len()
     {
@@ -110,7 +110,7 @@ fn decode<'a>(packet: &'a [u8], request: &[u8]) -> Option<(u16, Fields<'a>)> {
     }
     let mut seen = [false; 256];
     let mut result = None;
-    let mut fields = [None; 0x28];
+    let mut fields = [None; 0x2c];
     while !data.is_empty() {
         let (h, tail) = data.split_at_checked(3)?;
         let (field, rest) = tail.split_at_checked(word(&h[1..])? as usize)?;
@@ -252,7 +252,7 @@ type Label = &'static str;
 
 // Only fixed classes from QmiProtocolError. In particular, never forward
 // modem-supplied IMS text, a SIP response or an arbitrary numeric value.
-fn rejection(code: u16) -> Label {
+pub(super) fn rejection(code: u16) -> Label {
     match code {
         1 => "malformed",
         3 => "internal",

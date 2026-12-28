@@ -2,7 +2,11 @@
 import llvm739
 from image import require
 
-PROVISIONING = ('activation', 'online')
+# Built by the same locked defconfig. Keep the original radio archive intact.
+RMNET_SIZE = 38536
+RMNET_SHA256 = '9c5a5e36c05681bf1c36db9e7520f4be527889f041c57129236aac93a4100810'
+ONLINE = ('online', 'data')
+PROVISIONING = ('activation', *ONLINE)
 OBSERVERS = ('baseband', *PROVISIONING)
 MODEM_ONLY = ('modem', *OBSERVERS)
 STAGES = {'preflight': 120, **dict.fromkeys(MODEM_ONLY, 300), 'services': 300,
@@ -142,7 +146,7 @@ def stage(info):
     if 'baseband_rf' in info:
         require(value in PROVISIONING and info['baseband_rf'] is True, 'unexpected radio status format')
         extra.add('baseband_rf')
-    require(value != 'online' or 'baseband_rf' in extra, 'online requires operating mode samples')
+    require(value not in ONLINE or 'baseband_rf' in extra, 'online requires operating mode samples')
     if 'wcn_target_check' in info:
         require(value == 'station' and info['wcn_target_check'] is True, 'unexpected WLAN identity check')
         extra.add('wcn_target_check')

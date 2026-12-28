@@ -74,6 +74,7 @@ PR1.3 的**互联网连接**设置和系统状态菜单共用 `icd2` 与 `wlanco
 | `baseband` | 300 | `--wcn-baseband-once` | 单独授权[只读蜂窝观察](#只读蜂窝观察)。沿用 `modem` 的无人值守上电和监测要求，数据接口保持关闭。 |
 | `activation` | 300 | `--wcn-activation-once` | 在同一套无人值守上电检查下[激活主用 GW 会话](#激活主用-gw-会话)，只尝试一次，保持数据接口关闭。 |
 | `online` | 300 | `--wcn-online-once` | 明确授权后[直接请求射频在线](#直接请求射频在线)。单次 RAM 启动，不需要单独的预检镜像。数据接口保持关闭。 |
+| `data` | 300 | `--wcn-data-once` | 经授权建立一次[中国移动 IPv4 数据连接](#中国移动-ipv4)，发出两次小型 HTTPS 请求。无需单独的预检镜像。 |
 | `services` | 300 | `--wcn-services-once` | 手机端确认。增加 `wlanmdsp.mbn`，要求 WLFW 端点与 IPA 同时稳定至少 120 秒。不含 WLAN 模块。 |
 | `driver` | 300 | `--wcn-driver-once` | 再次在手机端确认。用 `wcn_services_sha256` 锁定已完成的 `services` 镜像，用 `--wlfw-evidence` 指定其目录，并提供该轮配对返回之后的新预检。 |
 | `host-driver` | 300 | `--wcn-host-driver-once` | 需要明确的无人值守授权。用 `wcn_services_sha256` 和 `--wlfw-evidence` 指定完整回程的同机 `services` 记录。 |
@@ -148,11 +149,21 @@ PR1.3 的**互联网连接**设置和系统状态菜单共用 `icd2` 与 `wlanco
 
 仅用于已获准开启射频并尝试注册运营商网络的测试。按上表构建 `--wcn-739 online --session-seconds 300`，在独立的配对文件中指定 `wcn739="online"` 和 `wifi_calibration_readonly=true`。用 `--wcn-online-once` 启动，不传 `--preflight` 或 `preflight_sha256`。本镜像只消耗自己的一次性启动回执，不复用其他镜像的上电回执。配对、电压、双槽、USB、供电和运行监测不变。其他阶段继续使用各自的授权与前置检查。
 
-[仅此镜像编入的 Rust 请求](baseband/qmi.rs)将 [DMS 工作模式](https://freedesktop.org/software/libqmi/libqmi-glib/latest/enum.DmsOperatingMode.html)设为 `online`。沿用主用 GW 激活流程和三组 DMS/NAS 读数。约第 60 秒重新读取 UIM，确认第一项逻辑卡上唯一的 USIM 已就绪，并已选为主用 GW。若已在线、状态不明、明确报告硬件限制或离线故障，则跳过切换。不发送强制选网、复位或数据请求。一次切换最多等待 30 秒，不重试。
+只有 `online` 和 `data` 镜像会编入这条 [Rust 请求](baseband/qmi.rs)将 [DMS 工作模式](https://freedesktop.org/software/libqmi/libqmi-glib/latest/enum.DmsOperatingMode.html)设为 `online`。沿用主用 GW 激活流程和三组 DMS/NAS 读数。约第 60 秒重新读取 UIM，确认第一项逻辑卡上唯一的 USIM 已就绪，并已选为主用 GW。若已在线、状态不明、明确报告硬件限制或离线故障，则跳过切换。两者都不强制选网或复位基带。`online` 单独测试时保持数据接口关闭。一次切换最多等待 30 秒，不重试。
 
 `online=accepted` 只表示该请求获接受。分别查看第 120、200 秒的 `dms` / `dms_late` 和 `nas` / `nas_late`。用注册状态、服务网络匹配、制式、漫游和两域附着判断结果。移动数据、短信、通话与 VoLTE 仍需独立验证。
 
 **中国移动 LTE 注册成功。** 在一次直接 RAM 启动中，第 30 秒仍为 `shutting-down` 和 `searching`。主用 GW 激活后，第 60 秒确认 USIM 就绪，基带接受一次在线请求。第 120 和 200 秒均为 `online`、`registered`、`cmcc=matched`、LTE、非漫游，电路域和分组域均已附着。上轮只激活 USIM 时，两个对应时间点均未注册。两次注册读数无法说明期间是否有过中断。数据接口保持关闭。两项 IMSA 请求仍返回 `invalid-operation`，IMS 注册状态未知。
+
+### 中国移动 IPv4
+
+本次 RAM 诊断用 `--wcn-739 --rmnet` 构建 [7.3.9 无线内核包](linux739.zh-CN.md#独立的-739-无线内核包)。将输出目录中的 `rmnet.ko` 放到硬件缓存中，同时准备公网测试所用的已锁定 curl 和 TLS 软件包。原内核归档保持不变。使用 `--wcn-739 data --session-seconds 300`、私有的 `wcn739=data` 配对配置和 `--wcn-data-once`。测试会使用 SIM 卡流量，可能产生运营商费用。全程不开启 WLAN 或 USB 网络。
+
+[请求射频在线](#直接请求射频在线)后，第 120 秒的快照必须显示主用 SIM 就绪、基带在线且未报告限制、非漫游状态下注册中国移动 LTE 并已附着分组域。[Rust 适配层](baseband/data.rs)参照 [ModemManager](https://github.com/linux-mobile-broadband/ModemManager/blob/main/src/mm-port-qmi.c) 映射基带和 IPA 端口，协商裸 IP 和 QMAPv4，绑定复用通道 1，用 [cmnet](https://android.googlesource.com/device/sample/+/ics-mr0/etc/apns-full-conf.xml) 建立一次 IPv4 连接。不写入接入点配置，不开启自动连接。
+
+[临时网络配置](baseband/rmnet.rs)使用 WDS 返回的地址、MTU 和 DNS，添加指向该接口的路由。IPA 的 MTU 为 1500 字节，扣除各占 4 字节的 MAP 头和上行校验和头，IP 层最多可用 1492 字节。复用已有的低权限检查程序，将套接字绑定到 `rmnet0` 的地址。分别验证苹果联网检测页和 example.com 的 TLS 证书、HTTP 200 和预期正文，禁止重定向。验收时检查两次访问、双向包计数、链路启用时的监测样本、WDS 停止、接口移除和后期注册状态。只向主机报告状态类别。本诊断不提供常驻联网、PR1.3 连接开关或 IMS 服务。
+
+**一加 6T 已通过中国移动 IPv4 访问公网。** 首次测试中，WDS 接受了拨号请求，但子接口启用失败。按 QMAPv4 的开销限制 MTU 后，子接口成功启用。第二次测试停在域名解析，链路收发计数均为零，RAM 镜像仍只使用 `hosts: files`。为蜂窝测试镜像启用 `hosts: files dns` 后，两次 HTTPS 请求均通过验证。第三次测试在 `rmnet0` 上记录到双向收发，并确认 WDS 已停止本次连接。全程未开启 WLAN 或 USB 网络。
 
 ### 公网检查
 

@@ -30,7 +30,7 @@ def gles_env(scratch):
     return os.environ | {'FAJITA_GLES_OPS': str(path.resolve())}
 
 
-def rust_library(scratch, name, *, target=RUST_TARGET, activation=False, online=False):
+def rust_library(scratch, name, *, target=RUST_TARGET, activation=False, online=False, data=False):
     """Build from scratch. The link cache hashes this archive like any other input."""
     output = scratch/f'libfajita_{name}.a'
     subprocess.run([rustc(), '--edition=2024', f'--crate-name=fajita_{name}', '--crate-type=staticlib',
@@ -39,6 +39,7 @@ def rust_library(scratch, name, *, target=RUST_TARGET, activation=False, online=
                     *(['--target', target] if target else []),
                     *(['--cfg', 'activation'] if activation or online else []),
                     *(['--cfg', 'online'] if online else []),
+                    *(['--cfg', 'data'] if data else []),
                     *(['-Crelocation-model=pic'] if name in ('egl', 'camera') else []),
                     # Match the ARMv7 adapter's C target for NEON pixel uploads.
                     *(['-Ctarget-cpu=cortex-a8'] if name == 'egl' and target == EGL_TARGET else []),
@@ -284,10 +285,20 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
         bus_flags = [x for x in flags if x in ('-DWITH_FEEDBACK=1', '-DPROBE_CONNECTIVITY=1',
                                                '-DPROBE_WLANCOND=1', '-DWCN739_DRIVER=1', '-DWCN739_STATION=1',
                                                '-DWCN739_SETTINGS=1', '-DWCN739_SETTINGS_CHECK=1')]
-        if '-DWCN739_STATION=1' in bus_flags:
-            import wcn_station
+        cellular = '-DWCN739_DATA=1' in flags
+        if cellular or '-DWCN739_STATION=1' in bus_flags:
             config = [rustc(), '--edition=2024', '-Dwarnings', '-Cpanic=abort', '-Copt-level=s',
                       '-Clto=fat', '-Ccodegen-units=1', '--remap-path-prefix='+str(SRC)+'=ports/fajita']
+            if cellular or '-DWCN739_WEB=1' in flags:
+                web = scratch/'libwcn_web.a'
+                subprocess.run([*config, '--target', RUST_TARGET, '--crate-type=staticlib',
+                                SRC/'wcn739/web.rs', '-o', web], check=True)
+                compile_one('bin/cmnet-web' if cellular else 'bin/wcn-web', *arm64,
+                            *(['-DWCN739_DATA=1'] if cellular else []), '-Wl,-no-pie,--allow-shlib-undefined,--gc-sections,-s',
+                            '-Wl,--dynamic-linker=/lib/ld-musl-aarch64.so.1', start, init, SRC/'wcn-web.c', web,
+                            *libraries('xl/lib/libcurl.so.4', 'lib/ld-musl-aarch64.so.1'), builtins, fini)
+        if '-DWCN739_STATION=1' in bus_flags:
+            import wcn_station
             if '-DWCN739_SETTINGS=1' in flags:
                 # ContextKit resolves pluginFactory from the original DT_NEEDED
                 # plugin. This object supplies its two missing Qt slots.
@@ -303,12 +314,6 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
                 compile_one('bin/wcn-qt', *arm32, obj,
                             *libraries('lib/libQtNetwork.so.4', 'lib/libQtCore.so.4', 'lib/libstdc++.so.6',
                                        'lib/libgcc_s.so.1', 'lib/libpthread.so.0', 'lib/libc.so.6'))
-                web = scratch/'libwcn_web.a'
-                subprocess.run([*config, '--target', RUST_TARGET, '--crate-type=staticlib',
-                                SRC/'wcn739/web.rs', '-o', web], check=True)
-                compile_one('bin/wcn-web', *arm64, '-Wl,-no-pie,--allow-shlib-undefined,--gc-sections,-s',
-                            '-Wl,--dynamic-linker=/lib/ld-musl-aarch64.so.1', start, init, SRC/'wcn-web.c', web,
-                            *libraries('xl/lib/libcurl.so.4', 'lib/ld-musl-aarch64.so.1'), builtins, fini)
             lease = scratch/'wcn-lease'
             subprocess.run([*config, '--target', RUST_TARGET, '-Cstrip=symbols', '-Clinker=rust-lld',
                             SRC/'wcn739/lease.rs', '-o', lease], check=True)
@@ -469,9 +474,10 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
             adapter = []
             if source == 'hardware':
                 activation = '-DWCN739_ACTIVATION=1' in flags
-                online = '-DWCN739_ONLINE=1' in flags
+                cellular = '-DWCN739_DATA=1' in flags
+                online = cellular or '-DWCN739_ONLINE=1' in flags
                 if activation or online or '-DWCN739_BASEBAND=1' in flags:
-                    adapter = [rust_library(scratch, 'baseband', activation=activation, online=online)]
+                    adapter = [rust_library(scratch, 'baseband', activation=activation, online=online, data=cellular)]
                 elif any(key in flags for key in ('-DWCN739_SERVICES=1', '-DWCN739_DRIVER=1')):
                     adapter = [rust_library(scratch, 'wcn739')]
             if source == 'load-pack' and '-DWITH_RETAIL_UI=1' in flags:

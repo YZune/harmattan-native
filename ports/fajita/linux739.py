@@ -545,6 +545,8 @@ def select(lock, *, wcn=False, settings=False, archived=False):
     hw['sensors']['modules/fastrpc.ko'] = modules['fastrpc.ko']
     if wcn:
         hw['modules'].update(dict.fromkeys(wcn739.MODULES))
+        hw['modules']['rmnet.ko'] = wcn739.RMNET_SHA256
+        hw['lengths']['modules/rmnet.ko'] = wcn739.RMNET_SIZE
     for name in (hw['modules'].keys() & modules.keys()) | {'snd-soc-wcd-common.ko'}:
         hw['modules'][name] = modules[name]['sha256']
         if name != 'algif_hash.ko':

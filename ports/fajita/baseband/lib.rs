@@ -1,13 +1,17 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //! Bounded observation inside the paired 7.3.9 hardware loop. No worker,
-//! sleep, retries or data setup. Only the online image can request RF
+//! sleep or retries. Only the online and data images can request RF
 //! online mode after confirming a ready primary USIM.
 #![cfg_attr(not(test), no_std)]
 
+#[cfg(any(test, data))]
+mod data;
 #[cfg(not(test))]
 mod linux;
 mod qmi;
 mod qrtr;
+#[cfg(data)]
+mod rmnet;
 #[cfg(test)]
 mod tests;
 
@@ -71,6 +75,8 @@ enum Phase {
     Settle,
     Early,
     Query(Batch, usize, Address),
+    #[cfg(data)]
+    Data,
     Late(bool),
     Watch,
     Stable,
@@ -90,6 +96,8 @@ struct Observer {
     enable_online: bool,
     #[cfg(any(test, online))]
     mode_allows_online: bool,
+    #[cfg(data)]
+    session: data::Session,
 }
 
 impl Observer {
@@ -107,6 +115,8 @@ impl Observer {
             enable_online: false,
             #[cfg(any(test, online))]
             mode_allows_online: false,
+            #[cfg(data)]
+            session: data::Session::new(),
         }
     }
 
@@ -129,6 +139,8 @@ impl Observer {
             return false;
         }
         if let Err(reason) = self.step(io, now, local, permit) {
+            #[cfg(data)]
+            self.session.abort(io, &self.inventory);
             self.phase = Phase::Stopped;
             io.close(Channel::Status);
             io.close(Channel::Registry);
@@ -149,7 +161,7 @@ impl Observer {
         }
         self.last = now;
         let elapsed = now - start;
-        // Only the two USIM provisioning images include the final DMS lookup.
+        // DMS is used for provisioning. DPM is exclusive to the data image.
         let lookups = if self.activation() {
             &LOOKUPS[..]
         } else {
@@ -157,7 +169,11 @@ impl Observer {
         };
         if self.phase == Phase::Wait {
             if elapsed >= LIST_MS {
-                if self.online() {
+                if cfg!(data) {
+                    io.report(format_args!(
+                        "BASEBAND listing=1 causes=1 gw=1 activation=1 rf=1 online=1 data=1\n"
+                    ))?;
+                } else if self.online() {
                     io.report(format_args!(
                         "BASEBAND listing=1 causes=1 gw=1 activation=1 rf=1 online=1\n"
                     ))?;
@@ -241,6 +257,12 @@ impl Observer {
                         self.query(io, Batch::Snapshot, 0, elapsed, false)?;
                     }
                     Phase::Query(batch, i, peer) => self.reply(io, batch, i, peer, elapsed)?,
+                    #[cfg(data)]
+                    Phase::Data => {
+                        if self.session.poll(io, &self.inventory, elapsed)? {
+                            self.phase = Phase::Late(false);
+                        }
+                    }
                     Phase::Late(locked) if elapsed >= 200_000 => {
                         self.query(io, Batch::Late, 0, elapsed, locked)?
                     }
@@ -304,6 +326,11 @@ impl Observer {
             #[cfg(any(test, activation))]
             Batch::Before if !locked => Phase::Prepare,
             Batch::Before => return Err("guard"),
+            #[cfg(data)]
+            Batch::Snapshot if !locked => {
+                self.session.begin(io, &self.inventory, elapsed)?;
+                Phase::Data
+            }
             Batch::Snapshot if self.activation() => Phase::Late(locked),
             _ => {
                 io.report(format_args!("BASEBAND complete=1 queries={}\n", self.sent))?;
@@ -381,6 +408,10 @@ impl Observer {
         } else {
             let result = online::result(packet).ok_or("online")?;
             io.report(format_args!("BASEBAND online={result}\n"))?;
+            #[cfg(data)]
+            {
+                self.session.online = result == "accepted";
+            }
             if result == "pin-restricted" {
                 return Err("card");
             }
@@ -403,6 +434,10 @@ impl Observer {
         };
         let read = batch.reads(self.activation())[i];
         let status = read.response(packet).ok_or("reply")?;
+        #[cfg(data)]
+        if batch == Batch::Snapshot {
+            self.session.observe(&status);
+        }
         drop(data);
         // No subscription. Retire this client before using any other service.
         io.close(Channel::Status);

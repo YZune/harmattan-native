@@ -12,7 +12,7 @@ const IPA_INSTANCE: u32 = 0x201;
 const CTRL: u32 = 0xffff_fffe;
 const LEGACY_CTRL: u32 = 0xffff;
 const BCAST: u32 = u32::MAX;
-pub const LOOKUPS: [(&str, u32); 9] = [
+pub const LOOKUPS: &[(&str, u32)] = &[
     ("ipa", IPA),
     ("uim", UIM),
     ("nas", NAS),
@@ -22,6 +22,8 @@ pub const LOOKUPS: [(&str, u32); 9] = [
     ("voice", 9),
     ("imsa", IMSA),
     ("dms", DMS),
+    #[cfg(data)]
+    ("dpm", 0x2f),
 ];
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

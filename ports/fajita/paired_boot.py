@@ -166,7 +166,7 @@ class PairedPhone:
             require(panel_out == build/'status' and not live and not companion,
                     'dedicated WCN739 panel required')
         if host_mode in wcn739.POWER_LAUNCHES:
-            if host_mode == 'wcn-online':
+            if host_mode in ('wcn-online', 'wcn-data'):
                 # One standalone boot. The exclusive image receipt below is
                 # still consumed before the first transfer.
                 require(receipt is None and preflight is None, 'unexpected online predecessor')
@@ -822,6 +822,8 @@ def main(argv=None):
                       dest='host_mode', help='one paired MSS/IPA start with read-only cellular status queries')
     host.add_argument('--wcn-activation-once', action='store_const', const='wcn-activation',
                       dest='host_mode', help='one MSS/IPA start with a single primary GW activation attempt')
+    host.add_argument('--wcn-data-once', action='store_const', const='wcn-data',
+                      dest='host_mode', help='one direct RAM boot with CMNET IPv4 and fixed HTTPS checks')
     host.add_argument('--wcn-online-once', action='store_const', const='wcn-online',
                       dest='host_mode', help='one direct RAM boot with primary USIM and one RF online request')
     host.add_argument('--wcn-services-once', action='store_const', const='wcn-services',

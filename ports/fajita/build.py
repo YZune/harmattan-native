@@ -493,7 +493,7 @@ def assemble(args):
         storage = resident.mydocs_evidence(*data_source, companion_id,
                                            release=release, lock=lock, station=wcn == 'station')
     init_flags = mode_init_flags(release, bool(gles), data_check, storage)
-    layout(tree, rid, args.chinese, bool(args.hardware), retail_mode, web=network, settings=interactive)
+    layout(tree, rid, args.chinese, bool(args.hardware), retail_mode, web=network or wcn == 'data', settings=interactive)
     if install:
         tree.file('etc/install', commission.encode(install), 0o600)
     if rescue or install:

@@ -218,6 +218,36 @@ class Baseband(unittest.TestCase):
             verify.check_timeline(out, meta['hardware'])
             self.assertRaises(ValueError, verify.check_timeline, out, stage_meta('baseband')['hardware'])
 
+    def test_cellular_role(self):
+        meta, profile = fixture('data')
+        paired_boot.check_target(profile, meta, panel=True)
+        self.assertIsNone(paired_boot.check_preflight(profile, meta, None))
+        self.assertRaises(ValueError, paired_boot.check_target, profile | dict(wcn739='online'), meta, panel=True)
+        lines = self.online.splitlines()
+        for i, line in enumerate(lines):
+            if line.startswith('BASEBAND endpoint=wds'):
+                lines[i] = 'BASEBAND endpoint=wds versions=1/0'
+            if line.startswith(('BASEBAND nas=', 'BASEBAND nas_late=')):
+                lines[i] = (line.split('=')[0] + '=ok state=registered cs=attached ps=attached '
+                            'radio=lte roaming=no cmcc=matched')
+            if line.startswith('MODEM monitor ') and line.endswith(' ms=130000'):
+                lines[i] = line.replace('link_down=1', 'link_down=0')
+        text = '\n'.join(lines)+'\n'
+        text = text.replace('stage=online', 'stage=data').replace('group=ipa count=1', 'group=ipa count=2')
+        text = text.replace('online=1\n', 'online=1 data=1\n', 1).replace(
+            'BASEBAND dms_before=', 'BASEBAND endpoint=dpm versions=1/0\nBASEBAND dms_before=')
+        text = text.replace('MODEM monitor running=1 rmtfs=1 ipa=1 link_down=0 ms=130000',
+                            '\n'.join('BASEBAND '+v for v in baseband.DATA[:-1]) +
+                            '\nMODEM monitor running=1 rmtfs=1 ipa=1 link_down=0 ms=130000\nBASEBAND '+baseband.DATA[-1])
+        def check(report):
+            return hardware.check_modem_report(report, 'data', 300, rf=True, **CURRENT)['baseband']
+        self.assertEqual(check(text)['data'], dict(ipv4=True, dns=True, https=2, released=True))
+        for old, new in [('status=0', 'status=1'), ('tx=1 rx=1', 'tx=1 rx=0'), ('cmcc=matched', 'cmcc=other'), ('roaming=no', 'roaming=yes'),
+                         ('link_down=0', 'link_down=1'), ('data=started', 'data=started\nBASEBAND data=started'),
+                         ('data=stopped', 'data=aborted'), ('endpoint=dpm versions=1/0', 'endpoint=dpm versions=2/1')]:
+            self.assertRaises(ValueError, check, text.replace(old, new))
+        self.assertRaises(ValueError, hardware.check_modem_report, text, 'online', 300, rf=True, **CURRENT)
+
     def test_direct_online_role(self):
         meta, profile = fixture('online')
         paired_boot.check_target(profile, meta, panel=True)

@@ -53,9 +53,9 @@ unsafe extern "C" {
     fn abort() -> !;
 }
 
-struct Line {
-    bytes: [u8; 256],
-    used: usize,
+pub(super) struct Line {
+    pub(super) bytes: [u8; 256],
+    pub(super) used: usize,
 }
 
 impl Write for Line {

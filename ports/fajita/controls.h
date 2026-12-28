@@ -87,6 +87,12 @@
 #if defined(WCN739_DIRECT) && !defined(WCN739_DRIVER)
 #error Direct authorization requires the separate WCN driver
 #endif
+#ifdef WCN739_DATA
+#ifdef WCN739_ONLINE
+#error Select one cellular diagnostic image
+#endif
+#define WCN739_ONLINE 1
+#endif
 #ifdef WCN739_ONLINE
 #ifdef WCN739_ACTIVATION
 #error Select one cellular diagnostic image

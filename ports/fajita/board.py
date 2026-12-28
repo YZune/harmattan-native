@@ -115,7 +115,7 @@ MODULE_CONFIG = {
     'snd-soc-sdm845': 'SND_SOC_SDM845',
     'reset-qcom-pdc': 'RESET_QCOM_PDC',
     'qcom_q6v5_mss': 'QCOM_Q6V5_MSS',
-    'ipa': 'QCOM_IPA',
+    'ipa': 'QCOM_IPA', 'rmnet': 'RMNET',
     'rfkill': 'RFKILL',
     'cfg80211': 'CFG80211',
     'libarc4': 'CRYPTO_LIB_ARC4',

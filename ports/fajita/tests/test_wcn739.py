@@ -26,7 +26,7 @@ def stage_meta(stage):
                               seconds=wcn739.STAGES[stage], startup_muted=True, wcn739=stage,
                               bytes=1, sha256=hardware.sha(b'x'),
                               **(dict(baseband_causes=True, baseband_gw=True) if stage in wcn739.PROVISIONING else {}),
-                              **(dict(baseband_rf=True) if stage == 'online' else {})))
+                              **(dict(baseband_rf=True) if stage in wcn739.ONLINE else {})))
 
 
 class Wcn739(unittest.TestCase):
@@ -123,7 +123,11 @@ class Wcn739(unittest.TestCase):
             wcn739.stage(meta['hardware'] | dict(seconds=1800))
         for stage in wcn739.STAGES:
             selected = hardware.paths(False, modem_check=stage, desktop=True, wcd_common=True)
-            self.assertNotIn('xl/lib/libcurl.so.4', selected)
+            self.assertEqual('xl/lib/libcurl.so.4' in selected, stage == 'data')
+            self.assertEqual('modules/rmnet.ko' in selected, stage == 'data')
+            if stage == 'data':
+                self.assertTrue({'xl/lib/libssl.so.3', 'xl/lib/ca-certificates.crt'} <= set(selected))
+                self.assertFalse({'bin/netbox', 'bin/wpa_supplicant', 'xl/lib/libxml2.so.2'} & set(selected))
             if stage != 'station':
                 with self.assertRaises(ValueError):
                     hardware.paths(False, modem_check=stage, web=True, desktop=True)

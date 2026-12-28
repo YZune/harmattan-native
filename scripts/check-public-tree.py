@@ -56,6 +56,7 @@ def allowed(name):
             'ports/fajita/position.rs',
             'ports/fajita/cellular/lib.rs', 'ports/fajita/cellular/bus.rs', 'ports/fajita/cellular/replay.rs',
             'ports/fajita/baseband/lib.rs', 'ports/fajita/baseband/qrtr.rs', 'ports/fajita/baseband/qmi.rs',
+            'ports/fajita/baseband/data.rs', 'ports/fajita/baseband/rmnet.rs',
             'ports/fajita/baseband/linux.rs', 'ports/fajita/baseband/tests.rs',
             'ports/fajita/wcn739/lib.rs', 'ports/fajita/wcn739/connect.rs', 'ports/fajita/wcn739/interface.rs',
             'ports/fajita/wcn739/lease.rs', 'ports/fajita/wcn739/web.rs', 'ports/fajita/wcn739/mce.rs',

@@ -53,7 +53,33 @@ def versions(line, name):
     return pairs
 
 
-def observation(text, *, causes=False, gw=False, activation=False, rf=False, online=False):
+DATA = ('data=begin', 'data=dpm', 'data=qmap4', 'data=mux', 'data=ipv4', 'data=started',
+        'data=up dns=1 route=1', 'data=https1 status=0', 'data=https2 status=0',
+        'data=traffic tx=1 rx=1', 'data=stopped link_down=1')
+
+
+def check_data(text, result):
+    require(result['online'] == 'accepted' and result['dms'].get('mode') == 'online'
+            and result['dms'].get('restricted') in ('unknown', 'no') and result['dms_late'].get('mode') == 'online'
+            and result['uim'].get('gw_secondary') == 'none'
+            and result['uim'].get('gw_primary') == 'first' and result['uim']['cards'][0] == 'ready'
+            and all(result['endpoints'][k].count('1/0') == 1 for k in ('dpm', 'wda', 'wds')),
+            'missing primary data client')
+    for key in ('nas', 'nas_late'):
+        network = result[key]
+        require(network.get('state') == 'registered' and network.get('ps') == 'attached'
+                and network['radio'] == 'lte' and network['roaming'] == 'no' and network.get('cmcc') == 'matched',
+                'missing home CMCC LTE registration')
+    before, _, rest = text.partition('\nBASEBAND data=up dns=1 route=1\n')
+    during, _, after = rest.partition('\nBASEBAND data=stopped link_down=1\n')
+    up = 'MODEM monitor running=1 rmtfs=1 ipa=1 link_down=0'
+    require(up not in before + after and up in during and 'MODEM monitor ' in after
+            and 'MODEM monitor running=1 rmtfs=1 ipa=1 link_down=1' not in during,
+            'wrong cellular interface window')
+    result['data'] = dict(ipv4=True, dns=True, https=2, released=True)
+
+
+def observation(text, *, causes=False, gw=False, activation=False, rf=False, online=False, data=False):
     """Only a stable and fully accounted-for snapshot may reach the report."""
     rows = re.findall(r'^BASEBAND ([^\n]+)$', text, re.M)
     require(not gw or causes, 'wrong baseband observation format')
@@ -61,9 +87,14 @@ def observation(text, *, causes=False, gw=False, activation=False, rf=False, onl
     errors = GW_REJECTION if gw else REJECTION
     result = {}
     require(not rf or activation, 'RF samples outside activation')
-    require(len(rows) == text.count('BASEBAND') == (25 if online else 23 if rf else 17 if activation else 15),
+    expected = 25 if online else 23 if rf else 17 if activation else 15
+    require(len(rows) == text.count('BASEBAND') == expected + (1 + len(DATA) if data else 0),
             'wrong baseband record count')
     names = (*ENDPOINTS, 'dms') if rf else ENDPOINTS
+    if data:
+        require(online and tuple(rows[22:22+len(DATA)]) == DATA, 'incomplete cellular connection or HTTPS failure')
+        del rows[22:22+len(DATA)]
+        names = (*names, 'dpm')
     endpoints = {name: versions(rows[i], name) for i, name in enumerate(names, 1)}
     cursor = 1 + len(names)
     queries = []
@@ -93,6 +124,8 @@ def observation(text, *, causes=False, gw=False, activation=False, rf=False, onl
         result['primary'] = dict(cards=cards, gw_primary=primary[2], gw_secondary=primary[3])
         result['online'] = outcome[1]
         cursor += 2
+    if data:
+        banner += ' data=1'
     require(rows[0] == banner
             and rows[cursor] == 'snapshot=1' and rows[-1] == 'stable=1', 'incomplete baseband snapshot')
     first = '\nMODEM monitor running=1 rmtfs=1 ipa=1 link_down=1 ms=0\n'
@@ -156,12 +189,23 @@ def observation(text, *, causes=False, gw=False, activation=False, rf=False, onl
                 'conflicting online request')
     require(rows[-2] == f'complete=1 queries={count}', 'wrong number of read-only requests')
     result['queries'] = count
+    if data:
+        check_data(text, result)
     return result
 
 
-def check_live(data, received, samples, *, activation=False, rf=False, online=False):
+def check_live(data, received, samples, *, activation=False, rf=False, online=False, cellular=False):
     """Reuse the validated USB journal clock, independent of the device loop."""
     lines = re.findall(rb'^BASEBAND [^\n]+$', data, re.M)
+    if cellular:
+        require(online and samples and len(lines) == 26 + len(DATA)
+                and lines[9].startswith(b'BASEBAND endpoint=dpm ')
+                and lines[22:22+len(DATA)] == [('BASEBAND '+v).encode() for v in DATA], 'missing live data events')
+        sequence = [received(line) for line in lines]
+        require(sequence == sorted(sequence) and sequence[22] - samples[0][0] >= 115000
+                and sequence[22+len(DATA)-1] - samples[0][0] <= 204000,
+                'wrong cellular session window')
+        del lines[22:22+len(DATA)], lines[9]
     require(len(lines) == (25 if online else 23 if rf else 17 if activation else 15) and samples, 'missing baseband timeline')
     times = [received(line) - samples[0][0] for line in lines]
     if online:

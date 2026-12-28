@@ -1093,7 +1093,7 @@ def check_timeline(session, info=None):
             if stage in wcn739.OBSERVERS:
                 import baseband
                 baseband.check_live(data, received, samples, activation=stage in wcn739.PROVISIONING,
-                                    rf=info.get('baseband_rf', False), online=stage == 'online')
+                                    rf=info.get('baseband_rf', False), online=stage in wcn739.ONLINE, cellular=stage == 'data')
             if driver:
                 start = received(b'WCN_DAEMON started=1')
                 first, second = (received(b'WCN_DAEMON owner='+n) for n in (b'1', b'2'))
