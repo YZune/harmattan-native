@@ -355,7 +355,12 @@ def check_incoming(text):
             'no confirmed incoming IP conversation')
     tail = events[start+5:]
     meter = repeat = None
-    if tail[:1] == ['meter=repeat']:
+    playback_only = tail[:1] == ['probe=playback']
+    if playback_only:
+        require(not direct and start == 12 and tail[1:3] == ['stage=cue'] * 2,
+                'incomplete playback-only comparison')
+        tail = tail[3:]
+    elif tail[:1] == ['meter=repeat']:
         require(not direct and start >= 11 and tail[1:3] == ['stage=cue'] * 2 and len(tail) >= 4,
                 'missing repeated acoustic cues')
         matched = re.fullmatch(r'repeat=done early=([01]) speech=([01]) late=([01])', tail[3])
@@ -380,7 +385,7 @@ def check_incoming(text):
                      ['audio=closed', 'end=normal', 'idle=after']), 'missing incoming release')
     return dict(listening=True, offered=True, active=True, released=True, handset_prepared=True,
                 call_ui=not direct, ring=not direct, direct=direct, remote_pickup=start >= 11, meter=meter,
-                repeat=repeat)
+                repeat=repeat, playback_only=playback_only)
 
 
 def check_phone(text):

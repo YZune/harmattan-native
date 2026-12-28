@@ -2,7 +2,7 @@
 //! One reply for one currently ringing call, on the paired USB stream.
 //! Ask the stock UI first. A separate acoustic test request permits a direct
 //! modem answer only after the handler exits and the same offer is reconfirmed.
-use crate::{Io, Result};
+use crate::{Io, Result, voice::measurement::Probe};
 use core::ffi::c_char;
 
 unsafe extern "C" {
@@ -17,8 +17,7 @@ pub struct Pickup {
     reply: [u8; 9],
     filled: usize,
     fd: i32,
-    pub acoustic: bool,
-    pub repeat: bool,
+    pub probe: Probe,
     pub fallback: bool,
     pub invoked: bool,
     pub exited: bool,
@@ -32,8 +31,7 @@ impl Pickup {
             reply: [0; 9],
             filled: 0,
             fd: -1,
-            acoustic: false,
-            repeat: false,
+            probe: Probe::Off,
             fallback: false,
             invoked: false,
             exited: false,
@@ -83,10 +81,12 @@ impl Pickup {
         if self.reply[1..] != self.token {
             return Ok(false);
         }
-        self.fallback = self.deferred && self.reply[0] == b'F';
-        self.repeat = self.reply[0] == b'R';
-        self.acoustic = self.fallback || self.repeat || self.reply[0] == b'P';
-        Ok(self.acoustic || self.reply[0] == b'A')
+        let Some(probe) = Probe::from_reply(self.reply[0], self.deferred) else {
+            return Ok(false);
+        };
+        self.probe = probe;
+        self.fallback = self.reply[0] == b'F';
+        Ok(true)
     }
     pub fn close(&mut self) {
         if self.fd >= 0 {

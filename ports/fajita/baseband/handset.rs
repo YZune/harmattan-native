@@ -45,10 +45,12 @@ use Setting::*;
 // earpiece only. Keep the microphone and the separate speaker unchanged.
 const EAR_VOLUME: Text = c"RX0 Digital Volume";
 const EAR_UNITY: i32 = 84;
+const TX_VOLUME: Text = c"DEC7 Volume";
+const TX_LEVEL: i32 = 75;
 const ROUTE: &[(Text, Setting)] = &[
     (EAR_VOLUME, Level(EAR_UNITY)),
     (c"ADC4 Volume", Level(16)),
-    (c"DEC7 Volume", Level(75)),
+    (TX_VOLUME, Level(TX_LEVEL)),
     (c"SLIMBUS_0_RX Audio Mixer MultiMedia1", Level(1)),
     (c"MultiMedia2 Mixer SLIMBUS_0_TX", Level(1)),
     (c"SLIMBUS_0_RX Voice Mixer VoiceMMode1", Level(1)),
@@ -144,6 +146,20 @@ impl Handset {
                     return Err("write");
                 }
             }
+        }
+        Ok(())
+    }
+    // Playback-only diagnostics must leave the voice stream as the sole
+    // microphone user. Inspect existing controls and state without a read.
+    #[cfg(inbound)]
+    pub fn check_uplink(&self) -> Result<()> {
+        if self.mixer.is_null() || self.pcm[1].is_null() {
+            return Err("tx-closed");
+        }
+        running(self.pcm[1])?;
+        let tx = unsafe { mixer_get_ctl_by_name(self.mixer, TX_VOLUME.as_ptr()) };
+        if tx.is_null() || unsafe { mixer_ctl_get_value(tx, 0) } != TX_LEVEL {
+            return Err("tx-level");
         }
         Ok(())
     }

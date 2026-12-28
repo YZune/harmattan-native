@@ -324,9 +324,16 @@ impl Session {
             while let Some(event) = self.client.command()? {
                 let stage = match event {
                     #[cfg(inbound)]
-                    b'V' if self.active && self.pickup.acoustic => "cue",
+                    b'V' if self.active && self.pickup.probe != measurement::Probe::Off => {
+                        if self.pickup.probe == measurement::Probe::PlaybackOnly {
+                            self.audio.check_uplink()?;
+                        }
+                        "cue"
+                    }
                     #[cfg(inbound)]
-                    b'F' if self.active && self.pickup.acoustic => "cue-failed",
+                    b'F' if self.active && self.pickup.probe != measurement::Probe::Off => {
+                        "cue-failed"
+                    }
                     #[cfg(inbound)]
                     b'K' if self.offer.is_some() => {
                         self.pickup.invoked = true;
@@ -625,11 +632,16 @@ impl Session {
                     if call.state == 3 && !self.active {
                         self.active = true;
                         #[cfg(inbound)]
-                        if self.pickup.acoustic && self.audio_on {
+                        if self.pickup.probe != measurement::Probe::Off && self.audio_on {
+                            let probe = self.pickup.probe;
                             self.client.notify(b"Z")?;
-                            let repeat = self.pickup.repeat;
-                            self.meter.start(io, repeat.then_some(&self.audio))?;
-                            if repeat {
+                            if probe.measures() {
+                                self.meter
+                                    .start(io, probe.repeats().then_some(&self.audio))?;
+                            } else {
+                                io.report(format_args!("PHONE probe=playback\n"))?;
+                            }
+                            if probe.repeats() {
                                 self.repeat_at = Some(now + measurement::REPEAT_MS as i64);
                             }
                         }
@@ -872,6 +884,33 @@ pub mod incoming {
 // multiples, including capture. Use 20 ms blocks and half-open time windows.
 #[cfg(any(test, inbound))]
 pub mod measurement {
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum Probe {
+        Off,
+        Single,
+        Repeat,
+        PlaybackOnly,
+    }
+
+    impl Probe {
+        pub fn from_reply(key: u8, deferred: bool) -> Option<Self> {
+            match key {
+                b'A' => Some(Self::Off),
+                b'P' => Some(Self::Single),
+                b'F' if deferred => Some(Self::Single),
+                b'R' => Some(Self::Repeat),
+                b'C' => Some(Self::PlaybackOnly),
+                _ => None,
+            }
+        }
+        pub fn repeats(self) -> bool {
+            matches!(self, Self::Repeat | Self::PlaybackOnly)
+        }
+        pub fn measures(self) -> bool {
+            matches!(self, Self::Single | Self::Repeat)
+        }
+    }
+
     pub const RATE: usize = 48_000;
     const MS: usize = 20;
     pub const FRAMES: usize = RATE * MS / 1000;
@@ -957,6 +996,25 @@ mod incoming_tests {
         }
     }
 
+    #[test]
+    fn playback_only_never_requests_a_measurement() {
+        use super::measurement::Probe;
+        for deferred in [false, true] {
+            for key in 0..=255 {
+                let probe = Probe::from_reply(key, deferred);
+                assert_eq!(
+                    probe.is_some_and(Probe::measures),
+                    matches!(key, b'P' | b'R') || (key == b'F' && deferred)
+                );
+                assert_eq!(
+                    probe.is_some_and(Probe::repeats),
+                    matches!(key, b'R' | b'C')
+                );
+                assert_eq!(probe == Some(Probe::Off), key == b'A');
+                assert_eq!(probe == Some(Probe::PlaybackOnly), key == b'C');
+            }
+        }
+    }
     #[test]
     fn second_cue_uses_its_own_quiet_windows() {
         use super::measurement::*;

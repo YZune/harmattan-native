@@ -380,6 +380,11 @@ PHONE stage=listen
             self.assertFalse(repeat.pending(record))
             self.assertTrue(repeat.pending(record+offer))
             self.assertEqual(repeat.frame, b'R'+bytes.fromhex('0123456789abcdef'))
+            cues = receiver.Pickup(Path(d))
+            (Path(d)/'answer-cues-0123456789abcdef').mkdir()
+            self.assertFalse(cues.pending(record+offer+b'VOICE idle=after\n'))
+            self.assertTrue(cues.pending(record+offer))
+            self.assertEqual(cues.frame, b'C'+bytes.fromhex('0123456789abcdef'))
             conditional = receiver.Pickup(Path(d))
             deferred = record+b'PHONE stage=deferred\n'+offer
             request = Path(d)/'answer-acoustic-if-exited-0123456789abcdef'
@@ -424,6 +429,15 @@ VOICE idle=after
         def repeated(row):
             return row.replace('meter=started', 'meter=repeat').replace(
                 'meter=both', 'stage=cue\nPHONE repeat=done early=1 speech=0 late=1')
+        playback = stock.replace('meter=started','probe=playback').replace('meter=both','stage=cue')
+        played = baseband.check_incoming(playback)
+        self.assertTrue(played['playback_only'] and played['call_ui'] and played['ring'])
+        self.assertIsNone(played['repeat'])
+        self.assertIsNone(played['meter'])
+        for invalid in ('PHONE stage=pickup\n','PHONE stage=ui-answer\n','PHONE stage=cue\n'):
+            self.assertRaises(ValueError, baseband.check_incoming, playback.replace(invalid, '', 1))
+        self.assertRaises(ValueError, baseband.check_incoming,
+                          playback.replace('probe=playback','probe=playback\nPHONE meter=started'))
         comparison = repeated(stock)
         self.assertEqual(baseband.check_incoming(comparison)['repeat'], dict(
             early=True, speech=False, late=True))
