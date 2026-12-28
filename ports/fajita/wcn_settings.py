@@ -237,7 +237,7 @@ def verify(tree, meta, enabled):
     flag = info.get('wcn_settings', False)
     require(flag is False or flag is True, 'invalid WLAN settings mode')
     require(bool(enabled) == flag, 'WLAN settings flag mismatch')
-    mobile = info.get('wcn739') == 'mobile'
+    mobile = info.get('wcn739') in ('mobile', 'daily')
     enabled = enabled or mobile
     sources = meta.get('sources') or {}
     rows = tree.rows

@@ -55,11 +55,11 @@ def select_mce(retail):
         retail.include('/'+name, MCE_ORIGINAL if module else name, executable=module)
 
 
-def select_mobile(retail):
+def select_mobile(retail, *, daily=False):
     import wcn_settings
     connectivity.select(retail, 'cellular')
     select_mce(retail)
-    for name in MOBILE:
+    for name in (PINS if daily else MOBILE):
         retail.include(PINS[name][0], name, executable=name != RADIOS)
     retail.include(DNS_SOURCE, DNS, executable=True)
     for name in (*WEB_PLUGINS, wcn_settings.GPRS_IAP):
@@ -103,9 +103,10 @@ def policy(rules):
 
 
 def verify(tree, meta, enabled):
-    mobile = (meta.get('hardware') or {}).get('wcn739') == 'mobile'
+    mobile = (meta.get('hardware') or {}).get('wcn739') in ('mobile', 'daily')
+    daily = (meta.get('hardware') or {}).get('wcn739') == 'daily'
     for name, (source, digest) in PINS.items():
-        selected = enabled or mobile and name in MOBILE
+        selected = enabled or daily or mobile and name in MOBILE
         key = ORIGINAL if name == RADIOS and not mobile else name
         require((key in tree.rows) == selected, 'wrong station component '+name)
         if selected:
@@ -114,7 +115,7 @@ def verify(tree, meta, enabled):
                     tree.rows[key].mode == stat.S_IFREG | (0o755 if executable else 0o644) and
                     sha(tree.resolve(key)) == digest, 'changed PR1.3 station input '+name)
     resident = enabled and (meta.get('hardware') or {}).get('resident') is True
-    require((CLIENT in tree.rows) == (enabled and not resident) and (HOOK in tree.rows) == enabled and (RADIOS in tree.rows) == (enabled or mobile),
+    require((CLIENT in tree.rows) == (enabled and not resident) and (HOOK in tree.rows) == (enabled or daily) and (RADIOS in tree.rows) == (enabled or mobile),
             'wrong WLAN radio or lease setup')
     info = meta.get('hardware') or {}
     settings = info.get('wcn_settings', False)
@@ -208,8 +209,8 @@ def verify(tree, meta, enabled):
                                                        b'WLAN_INFRA', b'EAP_wpa_preshared_passphrase'))
                 and not any(k in tree.rows for k in ('bin/wpa_supplicant', 'etc/wpa.conf', 'bin/netbox')),
                 'wrong PR1.3 station client')
-    if enabled:
-        require(tree.resolve(RADIOS) == radio_config(tree.resolve(ORIGINAL), resident=resident) and
+    if enabled or daily:
+        require((daily or tree.resolve(RADIOS) == radio_config(tree.resolve(ORIGINAL), resident=resident)) and
                 tree.rows[HOOK].mode == stat.S_IFREG | 0o755 and
                 all(k in tree.resolve(HOOK) for k in (b'/bin/busybox', b'/usr/bin/dbus-send',
                                                       b'/var/run/dhcp-params.conf')),

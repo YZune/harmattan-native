@@ -92,7 +92,7 @@ python3.12 -B scripts/check-public-tree.py
 
 ## 使用真机前
 
-请先阅读[真机边界](ports/fajita/README.zh-CN.md#真机边界)。目前适配已解锁、已配对的一加 6T。首次构建加 `--offline` 排除基带和 WLAN。临时 RAM 会话持续 2 至 30 分钟，可能影响引导元数据。符合条件的[日常 RAM 会话](ports/fajita/hardware.zh-CN.md#日常-ram-联网)默认启用 Wi-Fi。[硬件指南](ports/fajita/hardware.zh-CN.md#被动扫描测试失败)记录了过去的 CrashDump 故障。遇到异常请停止。
+请先阅读[真机边界](ports/fajita/README.zh-CN.md#真机边界)。目前适配已解锁、已配对的一加 6T。首次构建加 `--offline` 排除基带和 WLAN。临时 RAM 会话持续 2 至 30 分钟，可能影响引导元数据。符合条件的[日常 RAM 会话](ports/fajita/hardware.zh-CN.md#日常-ram-联网)默认启用 Wi-Fi。硬件目录含锁定的 `rmnet.ko` 时，日常版还支持中国移动蜂窝数据和 VoLTE 来电。[硬件指南](ports/fajita/hardware.zh-CN.md#被动扫描测试失败)记录了过去的 CrashDump 故障。遇到异常请停止。
 
 [常驻安装](ports/fajita/resident.zh-CN.md)会覆盖现有系统的部分内容，须另行获得授权、核验备份并演练恢复。设置和应用数据库只保存在内存中。只有专门配置的 [MyDocs 挂载](ports/fajita/resident.zh-CN.md#mydocs-持久化)可以保留导入文件。重要文件请另行备份。
 

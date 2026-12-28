@@ -100,6 +100,9 @@ static void monitor_hardware(void) {
             say("WCN739 stage=preflight\n");
 #elif defined(WITH_MODEM_PREFLIGHT)
             say("MODEM_TEST mode=preflight\n");
+#elif defined(WCN739_DAILY)
+            say("WCN739 stage=daily\n");
+            say("MOBILE_DESK ready=1\n");
 #elif defined(WCN739_MOBILE)
             say("WCN739 stage=mobile\n");
 #ifdef WCN739_MOBILE_LIVE
@@ -227,7 +230,7 @@ static void monitor_hardware(void) {
     child_status(&check, "settings-check");
 #endif
     child_status(&music_check, "music-check");
-#if defined(WCN739_PREFLIGHT) || defined(WCN739_MODEM) || defined(WCN739_WLAN)
+#if !defined(WCN739_DAILY) && (defined(WCN739_PREFLIGHT) || defined(WCN739_MODEM) || defined(WCN739_WLAN))
     /* Exercise the original settings process and compositor on an idle
      * desktop. This cannot confirm, start or configure any radio. */
     static int panel_check;
@@ -255,6 +258,25 @@ static void monitor_hardware(void) {
 #ifdef WITH_RADIO_GUARD
     if (hardware_service > 0)
         monitor_host_power();
+#ifdef WCN739_DAILY
+    /* Launch only the pinned PR1.3 processes through station_user(). */
+    static pid_t daily_wlan, daily_eap, daily_icd;
+    if (hardware_service > 0 && host_granted && !host_fault()) {
+        if (!daily_wlan && strstr(report, "\nMODEM ready=1 ipa=1 ")) {
+            daily_wlan = launch("/dev/null", (char *[]){"/usr/sbin/wlancond", NULL});
+            daily_eap = launch("/dev/null", (char *[]){"/usr/bin/eapd.real", NULL});
+            if (daily_wlan <= 1 || daily_eap <= 1)
+                say("MODEM failed=wlan\n");
+            else
+                say("MOBILE wlan-started\n");
+        }
+        if (!daily_icd && strstr(report, "\nMOBILE profile\n")) {
+            daily_icd = launch("/dev/null", (char *[]){"/usr/sbin/icd2", "-l2", NULL});
+            if (daily_icd <= 1)
+                say("MODEM failed=icd\n");
+        }
+    }
+#endif
 #ifdef WCN739_DRIVER
     if (hardware_service > 0 && host_granted && host_connected() && !host_fault() && !observe_wlancond())
         say("WCN_DAEMON failed=1\n");

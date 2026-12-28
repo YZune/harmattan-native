@@ -197,6 +197,8 @@ int main(void) {
         if (n == 1 && event == SCREEN_DESKTOP) {
 #ifdef WCN739_SETTINGS_CHECK
             visible_until = g_get_monotonic_time() + (gint64)UI_SECONDS * 1000000;
+#elif defined(WCN739_DAILY)
+            visible_until = 0; /* MCE owns normal desktop blanking. */
 #elif defined(WCN739_MOBILE_LIVE)
             /* Leave time for registration, then return blanking to MCE. */
             visible_until = g_get_monotonic_time() + 210000000;

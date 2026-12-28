@@ -145,7 +145,8 @@ static void monitor_panel(long start) {
         close(fd);
         return;
     }
-    char buf[280];
+    /* Read a complete xbridge metrics record, including all 24 launches. */
+    char buf[768];
     if (!fseek(f, offset, SEEK_SET)) {
         for (int i = 0; i < 100 && fgets(buf, sizeof buf, f); ++i) {
             if (!strchr(buf, '\n') && feof(f))

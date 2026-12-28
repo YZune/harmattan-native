@@ -1,24 +1,29 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //! AArch64 Linux/musl bindings for dedicated cellular RAM images. No shell or DHCP.
-use crate::{Result, data::MUX, linux::sys_number};
+use crate::{Result, linux::sys_number};
 #[cfg(data)]
 use crate::{data::Lease, linux::Line};
 use core::{
     ffi::{CStr, c_char},
-    sync::atomic::{AtomicBool, Ordering},
+    sync::atomic::{AtomicU8, Ordering},
 };
 #[cfg(data)]
 use core::{fmt::Write, ptr};
 
-static UP: AtomicBool = AtomicBool::new(false);
+// Bit per mux. The single hardware loop owns both children and the parent.
+static UP: AtomicU8 = AtomicU8::new(0);
 #[unsafe(no_mangle)]
 pub extern "C" fn baseband_link_up() -> i32 {
-    i32::from(UP.load(Ordering::Relaxed))
+    i32::from(UP.load(Ordering::Relaxed) != 0)
 }
 
 const CLOEXEC: i32 = 0x80000;
 #[cfg(data)]
-const DNS: &CStr = c"/etc/resolv.conf";
+const DNS: &CStr = if cfg!(daily) {
+    c"/var/run/resolv.conf.rmnet0"
+} else {
+    c"/etc/resolv.conf"
+};
 const CHILD: &CStr = c"rmnet0";
 const EXCLUSIVE: u16 = 0x600; // NLM_F_CREATE | NLM_F_EXCL
 
@@ -120,6 +125,13 @@ impl Message {
 }
 
 pub struct Link {
+    #[cfg(daily)]
+    wlan_dns: Option<bool>,
+    #[cfg(daily)]
+    next_dns: i64,
+    #[cfg(daily)]
+    carrier: bool,
+    ims: bool,
     parent: u32,
     child: u32,
     #[cfg(data)]
@@ -132,6 +144,13 @@ pub struct Link {
 impl Link {
     pub const fn new() -> Self {
         Self {
+            #[cfg(daily)]
+            wlan_dns: None,
+            #[cfg(daily)]
+            next_dns: 0,
+            #[cfg(daily)]
+            carrier: false,
+            ims: false,
             parent: 0,
             child: 0,
             #[cfg(data)]
@@ -144,14 +163,29 @@ impl Link {
     }
     // Read only the counters of our newly created link. Do not expose peer
     // addresses or traffic volumes to the host.
+    fn child_name(&self) -> &'static CStr {
+        if self.ims { c"rmnet_ims" } else { CHILD }
+    }
+    fn mask(&self) -> u8 {
+        if self.ims { 2 } else { 1 }
+    }
     pub fn traffic(&self) -> Result<(u8, u8)> {
         let nonzero = |file| sys_number(file).map(|n| u8::from(n > 0)).ok_or("counters");
         Ok((
-            nonzero(c"/sys/class/net/rmnet0/statistics/tx_packets")?,
-            nonzero(c"/sys/class/net/rmnet0/statistics/rx_packets")?,
+            nonzero(if self.ims {
+                c"/sys/class/net/rmnet_ims/statistics/tx_packets"
+            } else {
+                c"/sys/class/net/rmnet0/statistics/tx_packets"
+            })?,
+            nonzero(if self.ims {
+                c"/sys/class/net/rmnet_ims/statistics/rx_packets"
+            } else {
+                c"/sys/class/net/rmnet0/statistics/rx_packets"
+            })?,
         ))
     }
-    pub fn create(&mut self) -> Result<()> {
+    pub fn create(&mut self, ims: bool) -> Result<()> {
+        self.ims = cfg!(daily) && ims;
         // SAFETY: fixed nul-terminated names. Never replace another user's link.
         self.parent = unsafe { if_nametoindex(c"rmnet_ipa0".as_ptr()) };
         if self.parent == 0 {
@@ -159,18 +193,18 @@ impl Link {
         }
         let mut m = Message::new(16, EXCLUSIVE, 16);
         m.attr(5, &self.parent.to_le_bytes());
-        m.attr(3, CHILD.to_bytes_with_nul());
+        m.attr(3, self.child_name().to_bytes_with_nul());
         let info = m.attr(0x8012, &[]);
         m.attr(1, b"rmnet\0");
         let data = m.attr(0x8002, &[]);
-        m.attr(1, &u16::from(MUX).to_le_bytes());
+        m.attr(1, &u16::from(crate::data::mux(self.ims)).to_le_bytes());
         // Enable ingress and egress MAPv4 checksum offload. Keep deaggregation.
         m.attr(2, &[12, 0, 0, 0, 12, 0, 0, 0]);
         m.nest(data);
         m.nest(info);
         m.ack("rmnet-create")?;
         // SAFETY: static child name created above.
-        self.child = unsafe { if_nametoindex(CHILD.as_ptr()) };
+        self.child = unsafe { if_nametoindex(self.child_name().as_ptr()) };
         if self.child == 0 {
             return Err("rmnet-index");
         }
@@ -179,7 +213,7 @@ impl Link {
 
     pub fn up(&mut self, mtu: u32) -> Result<()> {
         Message::state(self.parent, true).ack("ipa-up")?;
-        UP.store(true, Ordering::Relaxed);
+        UP.fetch_or(self.mask(), Ordering::Relaxed);
         let mut link = Message::state(self.child, false);
         link.attr(4, &mtu.to_le_bytes());
         link.ack("rmnet-mtu")?;
@@ -189,6 +223,10 @@ impl Link {
     pub fn configure(&mut self, lease: Lease, now: i64) -> Result<()> {
         self.up(lease.mtu)?;
         self.since = now;
+        #[cfg(daily)]
+        {
+            self.next_dns = 0;
+        }
         let mut addr = Message::new(20, EXCLUSIVE, 8);
         addr.bytes[16..18].copy_from_slice(&[2, 32]);
         addr.set(20, self.child);
@@ -199,6 +237,10 @@ impl Link {
         let mut route = Message::new(24, EXCLUSIVE, 12);
         route.bytes[16..24].copy_from_slice(&[2, 0, 0, 0, 254, 3, 253, 1]);
         route.attr(4, &self.child.to_le_bytes());
+        if cfg!(daily) {
+            // Prefer a WLAN default route as soon as PR1.3 acquires a lease.
+            route.attr(6, &600u32.to_le_bytes());
+        }
         route.ack("rmnet-route")?;
         let [a, b, c, d] = lease.dns;
         let mut line = Line {
@@ -221,7 +263,65 @@ impl Link {
                 return Err("dns-write");
             }
         }
+
         Ok(())
+    }
+
+    #[cfg(daily)]
+    pub fn update_dns(&mut self, now: i64, io: &mut impl crate::Io) -> Result<Option<bool>> {
+        if self.next_dns > now {
+            return Ok(None);
+        }
+        self.next_dns = now + 500;
+        unsafe extern "C" {
+            fn read(fd: i32, b: *mut u8, n: usize) -> isize;
+            fn symlink(target: *const c_char, path: *const c_char) -> i32;
+            fn rename(a: *const c_char, b: *const c_char) -> i32;
+        }
+        let wifi = c"/var/run/resolv.conf.wlan0";
+        let name = c"/etc/resolv.conf";
+        let tmp = c"/etc/.fajita-resolv";
+        let mut prefix = [0u8; 11];
+        // SAFETY: fixed private RAM paths, bounded read, no user-selected filenames.
+        let carrier = sys_number(c"/sys/class/net/wlan0/carrier") == Some(1);
+        if self.carrier != carrier {
+            self.carrier = carrier;
+            io.report(format_args!("MOBILE wlan-carrier={}\n", u8::from(carrier)))?;
+        }
+        let connected = unsafe {
+            let fd = Fd(open(wifi.as_ptr(), CLOEXEC | 0x20000, 0u32));
+            fd.0 >= 0
+                && read(fd.0, prefix.as_mut_ptr(), prefix.len()) == 11
+                && &prefix == b"nameserver "
+                && carrier
+        };
+        if crate::data::left_wlan(self.wlan_dns, self.resolver, carrier) {
+            // Remove only our own published link. Consuming its state makes
+            // the WLAN loss a one-shot notification to the ICD2 client.
+            if unsafe { unlink(name.as_ptr()) } != 0 {
+                return Err("resolver-remove");
+            }
+            self.wlan_dns = None;
+            return Ok(Some(false));
+        }
+        if self.wlan_dns == Some(connected) || !self.resolver && !connected {
+            return Ok(None);
+        }
+        let target = if connected { wifi } else { DNS };
+        let first = self.wlan_dns.is_none();
+        // SAFETY: on first publication never overwrite an existing resolver.
+        // Afterwards atomically replace only the link this adapter created.
+        unsafe {
+            if symlink(target.as_ptr(), if first { name } else { tmp }.as_ptr()) != 0 {
+                return Err("resolver-link");
+            }
+            if !first && rename(tmp.as_ptr(), name.as_ptr()) != 0 {
+                unlink(tmp.as_ptr());
+                return Err("resolver-swap");
+            }
+        }
+        self.wlan_dns = Some(connected);
+        Ok(Some(connected))
     }
 
     #[cfg(data)]
@@ -277,14 +377,18 @@ impl Link {
                 waitpid(self.pid, ptr::null_mut(), 0);
                 self.pid = 0;
             }
+            #[cfg(daily)]
+            if self.wlan_dns == Some(false) {
+                clean = unlink(c"/etc/resolv.conf".as_ptr()) == 0;
+                self.wlan_dns = None;
+            }
             if self.resolver {
                 self.resolver = unlink(DNS.as_ptr()) != 0;
-                clean = !self.resolver;
+                clean &= !self.resolver;
             }
         }
-        if UP.load(Ordering::Relaxed) {
+        if UP.fetch_and(!self.mask(), Ordering::Relaxed) == self.mask() {
             Message::state(self.parent, false).ack("ipa-down")?;
-            UP.store(false, Ordering::Relaxed);
         }
         if self.child != 0 {
             // Removing this child also removes its address and default route.

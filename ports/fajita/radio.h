@@ -168,7 +168,11 @@ static inline enum radio_stage radio_next(struct radio *r, long now, int quiet,
 #else
         if (ready && quiet) {
             r->stage = LOAD_WLAN;
+#ifdef WCN739_DAILY
+            r->earliest = now;
+#else
             r->earliest = now + 4500; /* old 4 s driver wait plus 500 ms for wlan0 */
+#endif
             r->deadline = now + 20000;
         }
         break;

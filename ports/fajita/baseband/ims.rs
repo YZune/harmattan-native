@@ -420,6 +420,12 @@ mod live {
         running: bool,
         confirmed: bool,
         pub online: bool,
+        #[cfg(daily)]
+        pub registered: bool,
+        #[cfg(daily)]
+        pub formatted: bool,
+        #[cfg(daily)]
+        pub data_formatting: bool,
         phase: Phase,
         owner: Option<Owner>,
         pipes: [u32; 2],
@@ -458,6 +464,12 @@ mod live {
                 running: false,
                 confirmed: false,
                 online: false,
+                #[cfg(daily)]
+                registered: false,
+                #[cfg(daily)]
+                formatted: false,
+                #[cfg(daily)]
+                data_formatting: false,
                 phase: Phase::Idle,
                 owner: None,
                 pipes: [0; 2],
@@ -469,8 +481,19 @@ mod live {
                 round: 0,
                 nas_index: 0,
                 query: 0,
-                due: SAMPLES[0],
+                due: if cfg!(daily) { 0 } else { SAMPLES[0] },
                 sent: false,
+            }
+        }
+        #[cfg(daily)]
+        pub fn starting(&self, since_attach: i64) -> bool {
+            // A home LTE attachment may precede the modem's IMS request.
+            // Give its default bearer priority. An active bearer releases
+            // CMNET immediately, even before SIP registration completes.
+            match self.phase {
+                Phase::Idle => since_attach < 5_000,
+                Phase::Guard(_) | Phase::Wds(_) => true,
+                Phase::Active | Phase::Done => false,
             }
         }
         fn domain(&mut self, io: &mut impl Io, inv: &Inventory, now: i64) -> Result<()> {
@@ -504,6 +527,19 @@ mod live {
             ))
         }
         fn query(&mut self, io: &mut impl Io, inv: &Inventory, now: i64) -> Result<()> {
+            #[cfg(daily)]
+            {
+                if self.phase != Phase::Active || self.registered {
+                    return Ok(());
+                }
+                if self.query >= QUERIES.len() {
+                    if now < self.due + 1000 {
+                        return Ok(());
+                    }
+                    self.query = 0;
+                    self.due = now;
+                }
+            }
             // A complete round uses fresh clients. Never reuse an old binding
             // or let an in-flight NAS reply satisfy a later IMS request.
             if self.query >= QUERIES.len()
@@ -566,6 +602,16 @@ mod live {
                         };
                         let status = r.response(packet).ok_or("ims-status")?;
                         io.report(format_args!("IMSD {name}={status}\n"))?;
+                        #[cfg(daily)]
+                        if matches!(
+                            status,
+                            qmi::Status::Ims {
+                                state: "registered",
+                                access: "wwan"
+                            }
+                        ) {
+                            self.registered = true;
+                        }
                         if r == Read::Registration {
                             io.report(format_args!("IMSD code={}\n", code_class(f[0x11])))?;
                         }
@@ -631,11 +677,19 @@ mod live {
                 return Err("ims-timeout");
             }
             let op = match self.phase {
-                Phase::Active if now >= 187_000 + crate::timing::EXTRA_MS => {
+                Phase::Active
+                    if now
+                        >= (if cfg!(daily) { 210_000 } else { 187_000 })
+                            + crate::timing::EXTRA_MS =>
+                {
                     return self.finish(io, inv, now);
                 }
                 Phase::Active => return self.traffic.sample(io, inv.target(1)?, now, &mut b),
                 Phase::Guard(i) => {
+                    #[cfg(daily)]
+                    if self.data_formatting {
+                        return Ok(());
+                    }
                     let r = CHECK[i];
                     let Some(pkt) = read(io, Channel::Bearer, inv.target(r.service())?, &mut b)?
                     else {
@@ -655,6 +709,11 @@ mod live {
                     }
                     self.pipes = crate::linux::pipes()?;
                     io.report(format_args!("IMSD pdn=begin\n"))?;
+                    #[cfg(daily)]
+                    if self.formatted {
+                        self.link.create(true)?;
+                        return self.send(io, inv, now, Phase::Wds(Op::Bind));
+                    }
                     return self.send(io, inv, now, Phase::Wds(Op::Open));
                 }
                 Phase::Wds(op) => op,
@@ -686,7 +745,11 @@ mod live {
                     if !format_ok(&f) {
                         return Err("ims-format");
                     }
-                    self.link.create()?;
+                    self.link.create(true)?;
+                    #[cfg(daily)]
+                    {
+                        self.formatted = true;
+                    }
                     ("qmap4", Op::Bind)
                 }
                 Op::Bind => ("mux", Op::Family),

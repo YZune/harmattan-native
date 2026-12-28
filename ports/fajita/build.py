@@ -494,6 +494,8 @@ def assemble(args):
                     flags.append('-DWCN739_SETTINGS_CHECK=1')
     elif wcn:
         flags.append('-DWCN739_'+wcn.upper()+'=1')
+        if wcn == 'daily':
+            flags.append('-DWCN739_MOBILE=1')
         if wcn739.mobile_live(wcn, args.session_seconds):
             flags.append('-DWCN739_MOBILE_LIVE=1')
     storage = None
@@ -501,7 +503,7 @@ def assemble(args):
         storage = resident.mydocs_evidence(*data_source, companion_id,
                                            release=release, lock=lock, station=wcn == 'station')
     init_flags = mode_init_flags(release, bool(gles), data_check, storage)
-    layout(tree, rid, args.chinese, bool(args.hardware), retail_mode, web=network or wcn in wcn739.DATA, settings=interactive or wcn == 'mobile', phone=wcn in wcn739.HANDSET)
+    layout(tree, rid, args.chinese, bool(args.hardware), retail_mode, web=network or wcn in wcn739.DATA, settings=interactive or wcn in wcn739.CELLULAR_WLAN, phone=wcn in wcn739.HANDSET)
     if install:
         tree.file('etc/install', commission.encode(install), 0o600)
     if rescue or install:
@@ -557,8 +559,8 @@ def assemble(args):
                 message_bus.select_phone(retail)
             if probe in probe_groups.OFFLINE_ICD:
                 connectivity.select(retail, probe)
-            if wcn == 'mobile':
-                wcn_station.select_mobile(retail)
+            if wcn in wcn739.CELLULAR_WLAN:
+                wcn_station.select_mobile(retail, daily=wcn == 'daily')
                 wcn_settings.select(retail, args.chinese)
             if wcn == 'station':
                 wcn_station.select(retail, web=network, settings=interactive)
@@ -605,18 +607,18 @@ def assemble(args):
             compositor.install(tree, gles, scratch)
         retail.install(tree, late=retail_ui.desktop_files(station_rom=resident_mode and wcn == 'station')
                        if retail_mode else (),
-                       omit_aliases=(wcn_station.MCE_ORIGINAL,) if interactive or wcn == 'mobile' else ())
+                       omit_aliases=(wcn_station.MCE_ORIGINAL,) if interactive or wcn in wcn739.CELLULAR_WLAN else ())
         if retail_mode:
             angrybirds.install(tree)
             sensors.install(tree)
             message_bus.install(tree, haptics=haptics, probe=probe, wcn_driver=wcn in wcn739.DRIVERS,
-                                station=wcn == 'station', settings=interactive, mobile=wcn == 'mobile', phone=wcn in wcn739.HANDSET)
+                                station=wcn == 'station', settings=interactive, mobile=wcn in wcn739.CELLULAR_WLAN, phone=wcn in wcn739.HANDSET)
             pulse_service.install(tree)
             if haptics:
                 feedback.install(tree)
             retail_ui.sysuid.install(tree)
-            retail_ui.device_mode.install(tree, station=wcn in ('station', 'mobile'))
-            if wcn == 'mobile':
+            retail_ui.device_mode.install(tree, station=wcn in ('station', *wcn739.CELLULAR_WLAN))
+            if wcn in wcn739.CELLULAR_WLAN:
                 tree.directory('etc/ssl/certs')
                 for action in ('up', 'down'):
                     tree.link('etc/gprs/icd-gprs-'+action+'.sh', '/bin/mobile')
@@ -919,6 +921,8 @@ def main(argv=None):
     if args.wcn_interactive and args.resident:
         print('Resident USB rehearsal. The WLAN driver stays off.' if args.rehearse_rom
               else 'Resident desktop with on-device Wi-Fi. Use the Internet switch to enable WLAN.', flush=True)
+    elif args.wcn_739 == 'daily':
+        print('Daily RAM with Wi-Fi, China Mobile data and VoLTE. Pair for --wcn-daily-once.', flush=True)
     elif args.wcn_interactive:
         print('Private WLAN Settings replay. Keep hands off the phone.' if args.wcn_settings_check
               else 'Daily RAM desktop with Wi-Fi. Use --offline for the radio-free desktop.', flush=True)

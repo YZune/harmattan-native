@@ -69,7 +69,7 @@ def allowed(name):
             'ports/fajita/position.rs',
             'ports/fajita/cellular/lib.rs', 'ports/fajita/cellular/bus.rs', 'ports/fajita/cellular/replay.rs',
             'ports/fajita/baseband/lib.rs', 'ports/fajita/baseband/qrtr.rs', 'ports/fajita/baseband/qmi.rs',
-            'ports/fajita/baseband/data.rs', 'ports/fajita/baseband/rmnet.rs',
+            'ports/fajita/baseband/data.rs', 'ports/fajita/baseband/rmnet.rs', 'ports/fajita/baseband/daily.rs',
             'ports/fajita/baseband/mobile.rs', 'ports/fajita/baseband/timing.rs', 'ports/fajita/cellular/mobile.rs',
             'ports/fajita/baseband/handset.rs', 'ports/fajita/baseband/pickup.rs', 'ports/fajita/cellular/phone.rs', 'ports/fajita/cellular/permission.rs',
             'ports/fajita/cellular/chirp.rs', 'ports/fajita/cellular/call_pixmap.rs',

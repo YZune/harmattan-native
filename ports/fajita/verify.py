@@ -378,7 +378,7 @@ def _inspect_image(folder, meta, *, check_shader, clock_libs=False, worker_refer
             retail_ui.feedback.verify(tree, meta)
         provider = 'usr/share/contextkit/providers/fajita.context'
         require(tree.resolve(message_bus.SESSION if ui else 'etc/bus.conf') ==
-                session_bus(True, ui, extended=extra.get('desktop'), settings=extra.get('wcn_settings') or extra.get('wcn739') == 'mobile',
+                session_bus(True, ui, extended=extra.get('desktop'), settings=extra.get('wcn_settings') or extra.get('wcn739') in ('mobile', 'daily'),
                             game=game, terminal='meego_terminal' in meta, phone=extra.get('wcn739') in wcn739.HANDSET) and
                 (tree.resolve(provider) if provider in tree.rows else None) ==
                 context_provider(extra['wifi'] and not (hardware.scan_mode(extra) or hardware.driver_mode(extra)
@@ -1092,7 +1092,7 @@ def check_timeline(session, info=None):
             ready = b'MODEM ready=1 ipa=1' + (b'' if driver else b' link_down=1')
             suffix = b'' if stage in wcn739.MODEM_ONLY else b' wlfw=1'
             if stage in wcn739.CELLULAR_WLAN:
-                suffix = b' wlfw=1 wlan_down=1'
+                suffix = b' wlfw=1' if stage == 'daily' else b' wlfw=1 wlan_down=1'
                 loaded = [received(f'WLAN {event}={i}'.encode()) for i in range(1, 8)
                           for event in ('inserting', 'inserted')]
                 require(samples and started < loaded[0] and loaded == sorted(loaded) and loaded[-1] < samples[0][0],
@@ -1100,7 +1100,10 @@ def check_timeline(session, info=None):
             handshake = received(ready + suffix)
             require(grant < before <= started < handshake and samples and handshake <= samples[0][0],
                     'incomplete live MSS handshake')
-            if stage in wcn739.OBSERVERS:
+            if stage == 'daily':
+                import baseband
+                baseband.daily_timeline(received, samples)
+            elif stage in wcn739.OBSERVERS:
                 import baseband
                 baseband.check_live(data, received, samples, activation=stage in wcn739.PROVISIONING,
                                     rf=info.get('baseband_rf', False), online=stage in wcn739.ONLINE,
@@ -1440,6 +1443,9 @@ def _panel(meta, session, *, expired_scan, samples=None, threads=None, motion=No
         else:
             radio_times = check_timeline(session, info)
             result['radio_reports'] = len(radio_times)
+            if info.get('wcn739') == 'daily':
+                import baseband
+                result['daily_startup_ms'] = baseband.daily_startup_ms(report, radio_times)
             if info.get('wcn_settings_check'):
                 import wcn_ui
                 result['wlan_settings'] = wcn_ui.check_frames(session, text, bilinear=filtered)

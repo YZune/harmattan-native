@@ -827,6 +827,8 @@ def main(argv=None):
                       dest='host_mode', help='one paired MSS/IPA start with read-only cellular status queries')
     host.add_argument('--wcn-activation-once', action='store_const', const='wcn-activation',
                       dest='host_mode', help='one MSS/IPA start with a single primary GW activation attempt')
+    host.add_argument('--wcn-daily-once', action='store_const', const='wcn-daily',
+                      dest='host_mode', help='paired daily RAM desktop with WLAN and China Mobile data and IMS')
     host.add_argument('--wcn-mobile-once', action='store_const', const='wcn-mobile',
                       dest='host_mode', help='one RAM boot with PR1.3 ICD2 and China Mobile data')
     host.add_argument('--wcn-data-once', action='store_const', const='wcn-data',
@@ -952,6 +954,9 @@ def main(argv=None):
                         and result['radio_reports'] >= 2, 'unverified WCN739 status')
                 hardware.require_active(result['hardware'], connected=stage == 'station')
                 print('Verified WCN739', stage, 'ms', result['hardware']['modem_observed_ms'])
+                if stage == 'daily':
+                    print('Daily startup from USB receiver start (ms)',
+                          *(f'{key}={ms}' for key, ms in result['daily_startup_ms'].items()))
             if args.replay_739:
                 # Reopen the image and capture using exactly the offline CLI's
                 # hardware, rendering, original-file and paired-return gates.

@@ -118,6 +118,7 @@ mod input {
                     #[cfg(mobile)]
                     {
                         super::mobile_request(states, mask)
+                            || (cfg!(daily) && mask == 4 && states & !4 == 0)
                     }
                     #[cfg(not(mobile))]
                     {

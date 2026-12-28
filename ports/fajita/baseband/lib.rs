@@ -6,14 +6,14 @@
 
 #[cfg(any(test, data, ims))]
 mod data;
+#[cfg(phone)]
+mod handset;
 #[cfg(any(test, ims))]
 mod ims;
 #[cfg(not(test))]
 mod linux;
 #[cfg(any(mobile, phone))]
 mod mobile;
-#[cfg(phone)]
-mod handset;
 #[cfg(inbound)]
 mod pickup;
 mod qmi;
@@ -36,6 +36,8 @@ use qrtr::{Address, Inventory, LOOKUPS};
 type Result<T> = core::result::Result<T, &'static str>;
 const LIST_MS: i64 = 20_000;
 const SNAPSHOT_MS: i64 = 120_000;
+#[cfg(daily)]
+mod daily;
 mod timing;
 use timing::EXTRA_MS;
 const STABLE_MS: i64 = 220_000 + EXTRA_MS;
@@ -45,6 +47,8 @@ const TIMEOUT_MS: i64 = 5_000;
 enum Channel {
     Registry,
     Status,
+    #[cfg(daily)]
+    Voice,
     #[cfg(mobile)]
     Signal,
     #[cfg(ims)]
@@ -122,9 +126,11 @@ struct Observer {
     enable_online: bool,
     #[cfg(any(test, online))]
     mode_allows_online: bool,
-    #[cfg(data)]
+    #[cfg(daily)]
+    session: daily::Session,
+    #[cfg(all(data, not(daily)))]
     session: data::Session,
-    #[cfg(voice)]
+    #[cfg(all(voice, not(daily)))]
     session: voice::Session,
 }
 
@@ -145,9 +151,11 @@ impl Observer {
             enable_online: false,
             #[cfg(any(test, online))]
             mode_allows_online: false,
-            #[cfg(data)]
+            #[cfg(daily)]
+            session: daily::Session::new(),
+            #[cfg(all(data, not(daily)))]
             session: data::Session::new(),
-            #[cfg(voice)]
+            #[cfg(all(voice, not(daily)))]
             session: voice::Session::new(),
         }
     }
@@ -202,7 +210,7 @@ impl Observer {
             &LOOKUPS[..LOOKUPS.len() - 1]
         };
         if self.phase == Phase::Wait {
-            if elapsed >= LIST_MS {
+            if cfg!(daily) || elapsed >= LIST_MS {
                 if cfg!(data) {
                     io.report(format_args!(
                         "BASEBAND listing=1 causes=1 gw=1 activation=1 rf=1 online=1 data=1\n"
@@ -243,6 +251,8 @@ impl Observer {
         let mut ctrl = [0; 21];
         for _ in 0..32 {
             let Some((from, size)) = io.receive(Channel::Registry, &mut ctrl)? else {
+                #[cfg(daily)]
+                self.session.sync(&mut self.ims, elapsed);
                 #[cfg(ims)]
                 self.ims.poll(io, local, &self.inventory, elapsed)?;
                 match self.phase {
@@ -252,7 +262,7 @@ impl Observer {
                         } else {
                             for (name, service) in &lookups[1..] {
                                 #[cfg(ims)]
-                                if matches!(*service, 0x2f | 0x12) {
+                                if *service == 0x12 || (!cfg!(daily) && *service == 0x2f) {
                                     continue;
                                 }
                                 io.report(format_args!(
@@ -269,11 +279,11 @@ impl Observer {
                             };
                         }
                     }
-                    Phase::Early if elapsed >= 30_000 => {
+                    Phase::Early if cfg!(daily) || elapsed >= 30_000 => {
                         self.query(io, Batch::Before, 0, elapsed, false)?
                     }
                     #[cfg(any(test, activation))]
-                    Phase::Prepare if elapsed >= 40_000 => {
+                    Phase::Prepare if cfg!(daily) || elapsed >= 40_000 => {
                         let peer = self.inventory.target(qrtr::UIM)?;
                         self.phase = Phase::Inspect(peer);
                         self.deadline = elapsed + TIMEOUT_MS;
@@ -284,7 +294,7 @@ impl Observer {
                         self.provision(io, peer, elapsed)?
                     }
                     #[cfg(any(test, online))]
-                    Phase::WaitOnline if elapsed >= 60_000 => {
+                    Phase::WaitOnline if elapsed >= self.deadline => {
                         let peer = self.inventory.target(qrtr::UIM)?;
                         self.phase = Phase::CheckPrimary(peer);
                         self.deadline = elapsed + TIMEOUT_MS;
@@ -294,13 +304,22 @@ impl Observer {
                     Phase::CheckPrimary(peer) | Phase::RequestOnline(peer) => {
                         self.online_reply(io, peer, elapsed)?;
                     }
-                    Phase::Settle if elapsed >= SNAPSHOT_MS => {
+                    Phase::Settle
+                        if elapsed
+                            >= if cfg!(daily) {
+                                self.deadline
+                            } else {
+                                SNAPSHOT_MS
+                            } =>
+                    {
                         io.report(format_args!("BASEBAND snapshot=1\n"))?;
                         self.query(io, Batch::Snapshot, 0, elapsed, false)?;
                     }
                     Phase::Query(batch, i, peer) => self.reply(io, batch, i, peer, elapsed)?,
                     #[cfg(any(data, voice))]
                     Phase::Session => {
+                        #[cfg(daily)]
+                        self.session.sync(&mut self.ims, elapsed);
                         if self.session.poll(io, &self.inventory, elapsed)? {
                             self.phase = Phase::Late(false);
                         }
@@ -372,6 +391,15 @@ impl Observer {
             Batch::Before => return Err("guard"),
             #[cfg(any(data, voice))]
             Batch::Snapshot if !locked => {
+                #[cfg(daily)]
+                if !self.session.ready() {
+                    if elapsed >= 90_000 {
+                        return Err("registration");
+                    }
+                    self.deadline = elapsed + 1000;
+                    self.phase = Phase::Settle;
+                    return Ok(());
+                }
                 self.session.begin(io, &self.inventory, elapsed)?;
                 Phase::Session
             }
@@ -420,6 +448,9 @@ impl Observer {
         #[cfg(any(test, online))]
         if self.online() {
             self.phase = Phase::WaitOnline;
+            // Activate returns before the UIM has finished selecting the app.
+            // The first immediate read can still report personalization.
+            self.deadline = if cfg!(daily) { elapsed + 1500 } else { 60_000 };
         }
         Ok(())
     }
@@ -440,6 +471,12 @@ impl Observer {
                 || matches!(status, qmi::Status::Rejected(_))
             {
                 return Err("card");
+            }
+            #[cfg(daily)]
+            if !ready && elapsed < 30_000 {
+                self.deadline = elapsed + 500;
+                self.phase = Phase::WaitOnline;
+                return Ok(());
             }
             if ready && self.mode_allows_online {
                 let dms = self.inventory.target(qrtr::DMS)?;
@@ -464,6 +501,7 @@ impl Observer {
                 return Err("card");
             }
         }
+        self.deadline = elapsed;
         self.phase = Phase::Settle;
         Ok(())
     }

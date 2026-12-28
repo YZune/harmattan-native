@@ -20,7 +20,7 @@ USB ROM and Power rehearsals cannot issue the permit. The resident package, serv
 
 ## Daily RAM Wi-Fi
 
-A plain paired `--mcompositor` desktop with `--hardware` and `--panel-usb` defaults to a 600 s interactive Wi-Fi session. Use `--session-seconds` for 300–1800 s or build with `--offline` and the offline bundle to exclude both MSS and WLAN. Shorter sessions, replays, probes, performance runs, special display, sound and feedback tests, temporary Mac companion builds and storage tools stay offline. [Resident builds](#resident-wi-fi) have their own defaults. Explicit radio diagnostics retain their own rules.
+A plain paired `--mcompositor` desktop with `--hardware` and `--panel-usb` defaults to a 600 s interactive Wi-Fi session. If the hardware directory also contains the pinned `rmnet.ko`, it selects **daily** with China Mobile data and VoLTE. The two modes have different pairing profiles. Check the selected mode before booting. Use `--session-seconds` for 300–1800 s or build with `--offline` and the offline bundle to exclude both MSS and WLAN. Shorter sessions, replays, probes, performance runs, special display, sound and feedback tests, temporary Mac companion builds and storage tools stay offline. [Resident builds](#resident-wi-fi) have their own defaults. Explicit radio diagnostics retain their own rules.
 
 Use the [separate radio bundle](linux739.md#separate-739-radio-bundle), the [hardware build function](#build-and-verify) and a new output directory. The modem may register with a cellular network. A crash can require manual recovery. Keep USB connected and stop on failure.
 
@@ -31,7 +31,28 @@ fajita_hardware_build --mcompositor "$D/mesa/install/usr" --panel-usb "$PANEL_US
 python3.12 -B "$P/verify.py" "$D/daily" --rootfs "$D/retail/retail-rootfs.ext4" --check-shader
 ```
 
-Independently check the [pairing fields](README.md#physical-device-precautions) and both file digests. The private profile for new images needs `wcn739="station"`, `wcn_interactive=true`, `wcn_settings=true`, `wifi_calibration_readonly=true` and `wcn_driver_sha256` pinned to the boot image of a completed [host-driver](#paired-739-radio-stages) check on this phone. Set `DRIVER_EVIDENCE` to that build directory. Omit `wcn_web`. The paired launcher recognizes the interactive profile, verifies the image, original files and predecessor, then consumes a fresh one-use request. No volume keys or extra launch flag are needed.
+### Wi-Fi, China Mobile data and VoLTE
+
+Use the Settings variant of the 7.3.9 WLAN bundle above. Supply the [RMNET and TLS inputs](#china-mobile-ipv4) in the hardware directory. To request the combined build explicitly, add `--wcn-739 daily --session-seconds 600` to the build command. Use a ready China Mobile USIM in the first slot. This mode uses metered data and checks two fixed HTTPS pages. Pair the new image and hardware digests with `wcn739="daily"` and `wifi_calibration_readonly=true`. It needs no separate preflight image, volume-key chord or station credentials on the Mac.
+
+```sh
+python3.12 -B "$P/paired_boot.py" "$D/daily" --profile "$PRIVATE_PROFILE" --boot --wcn-daily-once \
+  --fastboot "$FASTBOOT" --panel-status "$D/daily/status" --rootfs "$D/retail/retail-rootfs.ext4"
+python3.12 -B "$P/verify.py" "$D/daily" --rootfs "$D/retail/retail-rootfs.ext4" \
+  --check-shader --capture "$D/daily/status" --require-hardware
+```
+
+Use the desktop as soon as it appears. The [Rust session](baseband/daily.rs) starts the radio alongside the UI. It checks the primary USIM, requests online once and waits for home LTE registration. IMS and CMNET share the IPA parent with separate QMAP channels. Original ICD2 connects after it discovers the CMNET access point. In Settings, select Wi-Fi and enter the password on the phone. A valid WLAN lease takes precedence. When ICD2 releases CMNET, IMS can stay up. After Wi-Fi disconnects, libconic requests the previous CMNET connection once. This can resume metered traffic. Only a fresh ICD2 request can open another bearer. The adapter does not repeat the two HTTPS checks or redial on a rejected start.
+
+Answer incoming VoLTE calls in the original CallUi. This mode never dials or answers automatically. Outgoing tests still use the dedicated `phone` stage. The mute icon does not guarantee microphone silence. Before the RAM timer expires, the adapter closes the call and releases both bearers. Verification checks both HTTPS responses and the IMS registration and release. A running wlancond alone cannot establish Wi-Fi connectivity. Check association, lease, browser and speech separately.
+
+The launcher reports startup times relative to the USB receiver. The panel result stores them in `daily_startup_ms`. The first complete live record determines each time. On one paired 6T run, desktop readiness took 44.2 s, CMNET 64.3 s, IMS registration 66.2 s and CallUi readiness 67.6 s. Including 7.6 s between the Mac boot request and receiver start gives about 51.8, 71.9, 73.8 and 75.2 s respectively. An earlier incoming-only image took 187.1 s from the request to CallUi readiness. These measurements exclude building and verifying the image. Network registration times vary.
+
+In a separate 540 s run the original Settings app connected to Wi-Fi. After Wi-Fi disconnected, 554 ms elapsed from the first carrier-down report to the second CMNET connection event from libconic. The owner opened a new page over cellular. Both CMNET contexts transferred traffic and closed cleanly, and IMS stayed up across the handoff. The owner verified answering, hanging up and two-way speech during an earlier combined boot. These checks do not establish that the data plan appears in the manual network list.
+
+### Wi-Fi only
+
+Leave `rmnet.ko` out of the hardware directory for the station workflow. Independently check the [pairing fields](README.md#physical-device-precautions) and both file digests. The private profile for new images needs `wcn739="station"`, `wcn_interactive=true`, `wcn_settings=true`, `wifi_calibration_readonly=true` and `wcn_driver_sha256` pinned to the boot image of a completed [host-driver](#paired-739-radio-stages) check on this phone. Set `DRIVER_EVIDENCE` to that build directory. Omit `wcn_web`. The paired launcher recognizes the interactive profile, verifies the image, original files and predecessor, then consumes a fresh one-use request. No volume keys or extra launch flag are needed.
 
 ```sh
 python3.12 -B "$P/paired_boot.py" "$D/daily" --profile "$PRIVATE_PROFILE" --boot \
@@ -115,6 +136,7 @@ Use the [desktop build](linux739.md#reproduce-offline) with an explicit radio bu
 | `ims` | 300 | `--wcn-ims-once` | Only for an explicit [IMS data observation](#ims-data-observation). One eligible IMS IPv6 request only. No separate preflight image or call. |
 | `voice` | 300 | `--wcn-voice-once` | One explicitly requested [10086 test call](#china-mobile-test-call). No separate preflight image. |
 | `phone` | 300 | `--wcn-phone-once` | One original CallUi request. Enter the agreed 11-digit mobile number privately at the prompt. No default destination. |
+| `daily` | 300–1800 | `--wcn-daily-once` | [Wi-Fi, China Mobile data and VoLTE](#wi-fi-china-mobile-data-and-volte) with immediate desktop input. |
 | `incoming` | 480 | `--wcn-incoming-once` | Wait for one incoming call. Answer in CallUi or explicitly request pickup over the paired USB link. |
 | `data` | 300 | `--wcn-data-once` | One authorized [China Mobile IPv4 session](#china-mobile-ipv4) and two small HTTPS requests. No separate preflight image. |
 | `mobile` | 420–1800 | `--wcn-mobile-once` | [Interactive China Mobile desktop](#interactive-china-mobile-desktop), with no screen captures. |

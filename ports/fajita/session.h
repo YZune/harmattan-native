@@ -130,7 +130,7 @@ static int menu_input = -1;
 /* Only the MCE input adapter gets the write end. No terminal or USB input. */
 static int wlan_request[2] = {-1, -1};
 #endif
-#ifdef WCN739_STATION
+#if defined(WCN739_STATION) || defined(WCN739_DAILY)
 #include <sys/prctl.h>
 /* Only the three pinned wireless processes need kernel networking privileges.
  * Their API clients, MCE, the GUI and the bus still run without capabilities. */
@@ -252,7 +252,7 @@ static pid_t launch(const char *name, char *const args[]) {
         }
 #endif
         if (strcmp(args[0], "/bin/xbridge")) {
-#ifdef WCN739_STATION
+#if defined(WCN739_STATION) || defined(WCN739_DAILY)
             station_user(args[0]);
 #else
             as_user();
@@ -1066,6 +1066,10 @@ static void start_view(void) {
         mkdir("/run/mobile-frames", 0700) ||
 #endif
         symlink("/xl/lib/ca-certificates.crt", "/etc/ssl/certs/ca-certificates.crt") ||
+#ifdef WCN739_DAILY
+        !prepare_pid("/var/run/wlancond.pid") || !prepare_pid("/var/run/eap.pid") ||
+        !prepare_pid("/var/run/dhcp-params.conf") || !prepare_pid("/var/run/resolv.conf.wlan0") ||
+#endif
         !prepare_pid("/var/run/icd2.pid"))
         say("MOBILE pid-file-error\n");
 #endif

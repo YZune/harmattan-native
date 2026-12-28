@@ -115,7 +115,10 @@ static int host_checks(const char *log) {
         "\nMODEM confirm=volume-keys\n", "\nMODEM confirmed=volume-keys\n",
 #endif
 #if defined(WCN739_MODEM) || defined(WCN739_WLAN)
-        "\nWCN739 settings=1\n", "\nGLES swaps=10 ", "\nOWNER Swipe pid=",
+#ifndef WCN739_DAILY
+        "\nWCN739 settings=1\n", "\nGLES swaps=10 ",
+#endif
+        "\nOWNER Swipe pid=",
 #if defined(WCN739_WEB) || defined(WCN739_INTERACTIVE)
         "\nREFRESH phase=first updates=", "\nREFRESH phase=settled updates=",
 #endif
@@ -187,7 +190,7 @@ static int host_fault(void) {
 #endif
         "\nMODEM failed=", "\nMODEM host_check=0\n", "\nRADIO_LOG lost=1\n", NULL
     };
-#if defined(WCN739_INTERACTIVE) || defined(WCN739_MOBILE_LIVE) || defined(WCN739_INCOMING)
+#if defined(WCN739_INTERACTIVE) || (defined(WCN739_MOBILE_LIVE) && !defined(WCN739_DAILY)) || defined(WCN739_INCOMING)
     /* A contact before the lease remains fatal even if a later sample
      * reports a healthy connection. Keep every other stop active. */
     const char *contact = strstr(report, "\nCONTACT ");
