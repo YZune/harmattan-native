@@ -225,6 +225,15 @@ static int get(const char *, char *, size_t);
 #ifdef WITH_WLAN_TRIAL
 #define usleep(t) ((void)0)
 #endif
+#ifdef WCN739_BASEBAND
+static const uint32_t local_node = 8;
+static int observations;
+int baseband_tick(int64_t now, uint32_t local, int permit) {
+    assert(now == clock_ms && local == local_node && starts == 1 && !loads && !wlan && netdev);
+    ++observations;
+    return permit == 1;
+}
+#endif
 #include "../modem.h"
 
 static int get(const char *path, char *buf, size_t len) {
@@ -525,6 +534,14 @@ int main(void) {
     lost = REMOTE_FS;
     fail(36000);
     assert(starts == 1 && !loads && !wlan);
+#ifdef WCN739_BASEBAND
+    assert(observations == 4);
+    started();
+    assert(tick(5900) && observations == 4);
+    revoked = 1;
+    fail(6100);
+    assert(observations == 5 && strstr(events, "reason=baseband\n"));
+#endif
 #else
     const char *causes[] = {NULL, "qrtr", "mss", "ipa", "services", "memory", "deadline", "interface",
                             "rmtfs", "adsp", "driver"};

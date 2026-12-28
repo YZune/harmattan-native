@@ -1,0 +1,166 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+//! AArch64 Linux/musl ABI. Only two nonblocking AF_QIPCRTR datagram
+//! sockets and the existing hardware event pipe are used here.
+use crate::{Address, Channel, Io, Observer, Result};
+use core::fmt::{self, Write};
+
+const AF_QIPCRTR: i32 = 42;
+const DGRAM_NONBLOCK_CLOEXEC: i32 = 2 | 0x800 | 0x80000;
+const EAGAIN: i32 = 11;
+
+#[repr(C)]
+struct SockAddr {
+    family: u16,
+    pad: u16,
+    node: u32,
+    port: u32,
+}
+const ADDR_LEN: u32 = size_of::<SockAddr>() as u32;
+const _: () = assert!(ADDR_LEN == 12);
+
+impl From<Address> for SockAddr {
+    fn from(a: Address) -> Self {
+        Self {
+            family: AF_QIPCRTR as u16,
+            pad: 0,
+            node: a.node,
+            port: a.port,
+        }
+    }
+}
+
+unsafe extern "C" {
+    fn socket(domain: i32, kind: i32, proto: i32) -> i32;
+    fn sendto(
+        fd: i32,
+        buf: *const u8,
+        len: usize,
+        flags: i32,
+        to: *const SockAddr,
+        size: u32,
+    ) -> isize;
+    fn recvfrom(
+        fd: i32,
+        buf: *mut u8,
+        len: usize,
+        flags: i32,
+        from: *mut SockAddr,
+        size: *mut u32,
+    ) -> isize;
+    fn __errno_location() -> *mut i32;
+    fn close(fd: i32) -> i32;
+    fn write(fd: i32, buf: *const u8, len: usize) -> isize;
+    fn abort() -> !;
+}
+
+struct Line {
+    bytes: [u8; 256],
+    used: usize,
+}
+
+impl Write for Line {
+    fn write_str(&mut self, s: &str) -> fmt::Result {
+        let end = self.used + s.len();
+        self.bytes
+            .get_mut(self.used..end)
+            .ok_or(fmt::Error)?
+            .copy_from_slice(s.as_bytes());
+        self.used = end;
+        Ok(())
+    }
+}
+
+struct Sockets([i32; 2]);
+
+impl Io for Sockets {
+    fn send(&mut self, channel: Channel, to: Address, data: &[u8]) -> Result<()> {
+        let fd = &mut self.0[channel as usize];
+        if *fd < 0 {
+            // SAFETY: the file descriptor is owned by this channel until close.
+            *fd = unsafe { socket(AF_QIPCRTR, DGRAM_NONBLOCK_CLOEXEC, 0) };
+            if *fd < 0 {
+                return Err("socket");
+            }
+        }
+        let addr = SockAddr::from(to);
+        // SAFETY: both borrowed buffers stay live throughout this call.
+        let sent = unsafe { sendto(*fd, data.as_ptr(), data.len(), 0, &addr, ADDR_LEN) };
+        if sent != data.len() as isize {
+            return Err("send");
+        }
+        Ok(())
+    }
+
+    fn receive(&mut self, channel: Channel, data: &mut [u8]) -> Result<Option<(Address, usize)>> {
+        let mut from = SockAddr::from(Address::default());
+        let mut len = ADDR_LEN;
+        // SAFETY: pointers and lengths refer to distinct writable objects.
+        let size = unsafe {
+            recvfrom(
+                self.0[channel as usize],
+                data.as_mut_ptr(),
+                data.len(),
+                0,
+                &mut from,
+                &mut len,
+            )
+        };
+        if size < 0 {
+            // SAFETY: musl exposes the calling thread's errno here.
+            if unsafe { *__errno_location() } == EAGAIN {
+                return Ok(None);
+            }
+            return Err("receive");
+        }
+        if size == 0 || from.family != AF_QIPCRTR as u16 || len != ADDR_LEN {
+            return Err("address");
+        }
+        Ok(Some((
+            Address {
+                node: from.node,
+                port: from.port,
+            },
+            size as usize,
+        )))
+    }
+
+    fn close(&mut self, channel: Channel) {
+        let fd = core::mem::replace(&mut self.0[channel as usize], -1);
+        if fd >= 0 {
+            // SAFETY: ownership was removed from the channel exactly once.
+            unsafe { close(fd) };
+        }
+    }
+
+    fn report(&mut self, text: fmt::Arguments<'_>) -> Result<()> {
+        let mut line = Line {
+            bytes: [0; 256],
+            used: 0,
+        };
+        line.write_fmt(text).map_err(|_| "format")?;
+        // SAFETY: send one bounded, complete hardware_events.h record.
+        let n = unsafe { write(1, line.bytes.as_ptr(), line.used) };
+        if n != line.used as isize {
+            return Err("report");
+        }
+        Ok(())
+    }
+}
+
+/// # Safety
+/// Only the single foreground hardware loop calls this function. Never
+/// call it concurrently or from a signal handler. The registry socket
+/// remains open until fault or process exit to catch endpoint changes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baseband_tick(now: i64, local: u32, permit: i32) -> i32 {
+    static mut STATE: (Observer, Sockets) = (Observer::new(), Sockets([-1; 2]));
+    // SAFETY: exclusive access follows from the hardware loop contract.
+    let (observer, sockets) = unsafe { &mut *(&raw mut STATE) };
+    i32::from(observer.tick(sockets, now, local, permit))
+}
+
+#[panic_handler]
+fn panic(_: &core::panic::PanicInfo<'_>) -> ! {
+    // SAFETY: abort this process. PID 1 treats any exit as a radio fault.
+    unsafe { abort() }
+}

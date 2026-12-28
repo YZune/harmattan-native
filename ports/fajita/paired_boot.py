@@ -166,7 +166,11 @@ class PairedPhone:
             require(panel_out == build/'status' and not live and not companion,
                     'dedicated WCN739 panel required')
         if host_mode in wcn739.POWER_LAUNCHES:
-            if wcn739.stage(meta['hardware']) in wcn739.DIRECT:
+            if host_mode == 'wcn-online':
+                # One standalone boot. The exclusive image receipt below is
+                # still consumed before the first transfer.
+                require(receipt is None and preflight is None, 'unexpected online predecessor')
+            elif wcn739.stage(meta['hardware']) in wcn739.DIRECT:
                 evidence = scan_receipt if host_mode == 'wcn-station' else driver_receipt
                 require(receipt is None and evidence is not None, 'missing direct WCN739 evidence')
             else:
@@ -339,7 +343,7 @@ def check_preflight(profile, meta, folder):
             'unverified offline modem status')
     hardware.require_active(result['hardware'])
     if wcn:
-        if info['wcn739'] == 'modem':
+        if info['wcn739'] in wcn739.MODEM_ONLY:
             text = (status/'report.txt').read_text()
             require('\nWCN739 settings=1\n' in text and '\nCONTACT ' not in text and
                     '\nGLES swaps=10 ' in text and '\nOWNER Swipe pid=' in text and
@@ -814,6 +818,12 @@ def main(argv=None):
                       dest='host_mode', help='one locally confirmed 7.3.9 WCN3990 binding check')
     host.add_argument('--wcn-modem-once', action='store_const', const='wcn-modem',
                       dest='host_mode', help='one authorized MSS/IPA only start without WLAN firmware or drivers')
+    host.add_argument('--wcn-baseband-once', action='store_const', const='wcn-baseband',
+                      dest='host_mode', help='one paired MSS/IPA start with read-only cellular status queries')
+    host.add_argument('--wcn-activation-once', action='store_const', const='wcn-activation',
+                      dest='host_mode', help='one MSS/IPA start with a single primary GW activation attempt')
+    host.add_argument('--wcn-online-once', action='store_const', const='wcn-online',
+                      dest='host_mode', help='one direct RAM boot with primary USIM and one RF online request')
     host.add_argument('--wcn-services-once', action='store_const', const='wcn-services',
                       dest='host_mode', help='one locally confirmed 7.3.9 firmware observation')
     host.add_argument('--wcn-preflight-once', action='store_const', const='wcn-preflight',

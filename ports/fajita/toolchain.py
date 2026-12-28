@@ -30,13 +30,15 @@ def gles_env(scratch):
     return os.environ | {'FAJITA_GLES_OPS': str(path.resolve())}
 
 
-def rust_library(scratch, name, *, target=RUST_TARGET):
+def rust_library(scratch, name, *, target=RUST_TARGET, activation=False, online=False):
     """Build from scratch. The link cache hashes this archive like any other input."""
     output = scratch/f'libfajita_{name}.a'
     subprocess.run([rustc(), '--edition=2024', f'--crate-name=fajita_{name}', '--crate-type=staticlib',
                     '-Dwarnings', '-Cpanic=abort', '-Copt-level=2', '-Ccodegen-units=1', '-Clto=fat',
                     '--remap-path-prefix='+str(SRC)+'=ports/fajita',
                     *(['--target', target] if target else []),
+                    *(['--cfg', 'activation'] if activation or online else []),
+                    *(['--cfg', 'online'] if online else []),
                     *(['-Crelocation-model=pic'] if name in ('egl', 'camera') else []),
                     # Match the ARMv7 adapter's C target for NEON pixel uploads.
                     *(['-Ctarget-cpu=cortex-a8'] if name == 'egl' and target == EGL_TARGET else []),
@@ -464,10 +466,14 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
             tools.insert(0, ('load-pack', [pack_lib]))
         for source, libs in tools:
             opts = []
-            if source == 'hardware' and any(key in flags for key in ('-DWCN739_SERVICES=1', '-DWCN739_DRIVER=1')):
-                consent = rust_library(scratch, 'wcn739')
-            else:
-                consent = None
+            adapter = []
+            if source == 'hardware':
+                activation = '-DWCN739_ACTIVATION=1' in flags
+                online = '-DWCN739_ONLINE=1' in flags
+                if activation or online or '-DWCN739_BASEBAND=1' in flags:
+                    adapter = [rust_library(scratch, 'baseband', activation=activation, online=online)]
+                elif any(key in flags for key in ('-DWCN739_SERVICES=1', '-DWCN739_DRIVER=1')):
+                    adapter = [rust_library(scratch, 'wcn739')]
             if source == 'load-pack' and '-DWITH_RETAIL_UI=1' in flags:
                 from retail_ui import desktop_files
                 from startup_audio import DECODER
@@ -476,7 +482,7 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
                 opts.append('-DRETAIL_FILES='+','.join(f'"/{name}"' for name in paths))
             compile_one('bin/'+source, *arm64, *flags, *opts, '-Wl,-no-pie,--allow-shlib-undefined',
                         '-Wl,--dynamic-linker=/lib/ld-musl-aarch64.so.1', start, init, SRC/(source+'.c'),
-                        *([consent] if consent else []), *libraries(*libs, 'lib/ld-musl-aarch64.so.1'), builtins, fini)
+                        *adapter, *libraries(*libs, 'lib/ld-musl-aarch64.so.1'), builtins, fini)
     damage = ['xl/lib/libXdamage.so.1'] if '-DWITH_HARDWARE=1' in flags else []
     neon = ['-isystem', resource/'include'] if '-DWITH_MCOMPOSITOR=1' in flags else []
     companion_inc = []

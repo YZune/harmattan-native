@@ -1073,7 +1073,7 @@ def check_timeline(session, info=None):
             require(station and info.get('wcn_target_check') and lease_samples, 'wrong interactive station role')
             wcn_station.interactive_timeline(data, times, lease_samples, connected)
         if stage in wcn739.POWERED:
-            if stage == 'modem' or stage in wcn739.DIRECT:
+            if stage in wcn739.MODEM_ONLY or stage in wcn739.DIRECT:
                 begin = received(b'MODEM awaiting=host')
                 grant = received(b'MODEM requested=host')
                 require(0 <= grant-begin <= 5000, 'missing live WCN739 modem authorization')
@@ -1087,9 +1087,13 @@ def check_timeline(session, info=None):
             before = received(b'MODEM services=1 recovery=disabled')
             started = received(b'MODEM started=1')
             ready = b'MODEM ready=1 ipa=1' + (b'' if driver else b' link_down=1')
-            handshake = received(ready + (b'' if stage == 'modem' else b' wlfw=1'))
+            handshake = received(ready + (b'' if stage in wcn739.MODEM_ONLY else b' wlfw=1'))
             require(grant < before <= started < handshake and samples and handshake <= samples[0][0],
                     'incomplete live MSS handshake')
+            if stage in wcn739.OBSERVERS:
+                import baseband
+                baseband.check_live(data, received, samples, activation=stage in wcn739.PROVISIONING,
+                                    rf=info.get('baseband_rf', False), online=stage == 'online')
             if driver:
                 start = received(b'WCN_DAEMON started=1')
                 first, second = (received(b'WCN_DAEMON owner='+n) for n in (b'1', b'2'))

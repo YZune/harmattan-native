@@ -365,6 +365,10 @@ static int wlan_guard(void *context) {
 }
 #endif
 
+#ifdef WCN739_BASEBAND
+extern int baseband_tick(int64_t now, uint32_t local, int permit);
+#endif
+
 /* Keep modem loading separate from the first playback and UI startup.
  * Never attempt to recover a failing modem by cycling it or a partition. */
 static int radio_step(long now, int quiet, struct radio_inputs *in) {
@@ -374,6 +378,10 @@ static int radio_step(long now, int quiet, struct radio_inputs *in) {
     if (before.stage == START_MODEM)
         now = now_ms(); /* Timestamp after the last potentially blocking read. */
     enum radio_stage stage = radio_next(&radio_state, now, quiet, services, in->ipa, in->wlan);
+#ifdef WCN739_BASEBAND
+    if (stage == RADIO_RUNNING && before.stage == RADIO_RUNNING)
+        return baseband_tick(now_ms(), local_node, host_token()) || radio_fail("baseband");
+#endif
     if (stage == before.stage)
         return 1;
     if (before.stage == START_MODEM && (stage == LOAD_WLAN || stage == RADIO_RUNNING))

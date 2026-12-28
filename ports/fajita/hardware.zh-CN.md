@@ -65,12 +65,15 @@ PR1.3 的**互联网连接**设置和系统状态菜单共用 `icd2` 与 `wlanco
 
 [独立内核](linux739.zh-CN.md#独立的-739-无线内核包)用于配对手机上经授权的临时 RAM 交互调试和分阶段诊断。常规内核、常驻桌面、旧无线禁令和 USB 网络限制保持原状。即使数据接口关闭，基带仍可能自行注册蜂窝网络。崩溃后可能需要手动恢复。任何检查失败或证据缺失都应停止，禁止自动重试。
 
-按[桌面构建说明](linux739.zh-CN.md#离线复现)显式传入无线内核包，每份镜像使用新目录。把回放参数换成 `--wcn-739 STAGE --session-seconds SECONDS`，用原版文件系统和着色器校验镜像。独立核对私有面板配对文件，增加与阶段名完全相同的 `wcn739` 字段。通过 `paired_boot.py` 指定对应的一次性参数、`--boot`、锁定的 fastboot 路径、`--rootfs` 和 `--panel-status BUILD/status`。启动前后核对机型、配对、电压和双槽。每份上电镜像都要求 `wifi_calibration_readonly=true`。`modem`、`services` 和 `driver` 另需专属的 `preflight_sha256` 和 `--preflight DIR`。同一手机、同一内核的成功预检一小时内有效，首次尝试即消耗。四个校准来源只读打开，RMTFS 使用 RAM 副本，关闭基带自动恢复。
+按[桌面构建说明](linux739.zh-CN.md#离线复现)显式传入无线内核包，每份镜像使用新目录。把回放参数换成 `--wcn-739 STAGE --session-seconds SECONDS`，用原版文件系统和着色器校验镜像。独立核对私有面板配对文件，增加与阶段名完全相同的 `wcn739` 字段。通过 `paired_boot.py` 指定对应的一次性参数、`--boot`、锁定的 fastboot 路径、`--rootfs` 和 `--panel-status BUILD/status`。启动前后核对机型、配对、电压和双槽。每份上电镜像都要求 `wifi_calibration_readonly=true`。`modem`、`baseband`、`activation`、`services` 和 `driver` 另需专属的 `preflight_sha256` 和 `--preflight DIR`。同一手机、同一内核的成功预检一小时内有效，首次尝试即消耗。四个校准来源只读打开，RMTFS 使用 RAM 副本，关闭基带自动恢复。
 
 | 阶段 | 秒数 | 一次性参数 | 证据要求 |
 |---|---:|---|---|
 | `preflight` | 120 | `--wcn-preflight-once` | 设 `wifi_calibration_readonly=false`。核对内存保护页、MSS 离线和 IPA 主机服务至少 60 秒。无基带固件、校准读取或上电请求。 |
 | `modem` | 300 | `--wcn-modem-once` | 仅限已明确授权无人操作且通过无触摸预检。原版设置、Nokia Swipe、实时 USB、电源和音频检查通过后只启动一次 MSS，观察至少 240 秒。不含 WLAN 固件和驱动。 |
+| `baseband` | 300 | `--wcn-baseband-once` | 单独授权[只读蜂窝观察](#只读蜂窝观察)。沿用 `modem` 的无人值守上电和监测要求，数据接口保持关闭。 |
+| `activation` | 300 | `--wcn-activation-once` | 在同一套无人值守上电检查下[激活主用 GW 会话](#激活主用-gw-会话)，只尝试一次，保持数据接口关闭。 |
+| `online` | 300 | `--wcn-online-once` | 明确授权后[直接请求射频在线](#直接请求射频在线)。单次 RAM 启动，不需要单独的预检镜像。数据接口保持关闭。 |
 | `services` | 300 | `--wcn-services-once` | 手机端确认。增加 `wlanmdsp.mbn`，要求 WLFW 端点与 IPA 同时稳定至少 120 秒。不含 WLAN 模块。 |
 | `driver` | 300 | `--wcn-driver-once` | 再次在手机端确认。用 `wcn_services_sha256` 锁定已完成的 `services` 镜像，用 `--wlfw-evidence` 指定其目录，并提供该轮配对返回之后的新预检。 |
 | `host-driver` | 300 | `--wcn-host-driver-once` | 需要明确的无人值守授权。用 `wcn_services_sha256` 和 `--wlfw-evidence` 指定完整回程的同机 `services` 记录。 |
@@ -84,6 +87,72 @@ PR1.3 的**互联网连接**设置和系统状态菜单共用 `icd2` 与 `wlanco
 6T 四次不上电检查分别通过 100.402、100.446、100.544 和 100.408 秒观察。静置时渲染未达标、电源键中止及缺少首次刷新记录的会话均未计入。一次经授权的基带上电在 4.020 秒内取得 51 次就绪采样，最大间隔 102 毫秒。RMTFS 和 IPA 持续可用，数据接口保持关闭，观察共 271.665 秒。手机在 344 秒后返回 fastboot，双槽状态不变，未记录内核错误。2026 年 12 月 23 日，`services` 阶段 WLFW 与 IPA 持续就绪 251.532 秒。两轮按键版 `driver` 在上电前超时。独立授权的 `host-driver` 记录到 SNOC 驱动绑定且 `wlan0` 保持关闭 261.175 秒，两次原版守护进程属主检查均通过。两轮成功启动都在 344 秒后返回，双槽状态不变。以上均为无线专项检查。
 
 2026 年 12 月 23 日，两次独立的 `station` 启动都通过原版 PR1.3 服务完成连接。第一轮耗时 12.467 秒，46 次连续有效的租约采样覆盖 452.889 秒。该版本尚未核对网络名，只能通过 `--require-hardware`。第二轮耗时 12.398 秒，两次内核查询间隔 65.018 秒，均匹配指定 SSID 和 5 GHz 频段。46 次租约采样覆盖 452.472 秒，地址、掩码及默认路由均一致。该轮通过 `--require-hardware --require-connection`。两轮均返回 fastboot，双槽未变，未记录内核错误。测试使用临时配置，未验证公网访问、重启重连或长期稳定性。
+
+### 只读蜂窝观察
+
+只有已明确授权无人值守启动基带并查询状态，才使用 `--wcn-739 baseband --session-seconds 300`。[离线注册回放](services.zh-CN.md#离线蜂窝注册)不能授权无线操作。先新建不上电的 `preflight`，两份镜像都要用原版文件系统和着色器校验。在各自的私有配对文件中锁定对应的镜像与硬件包，上电镜像设为 `wcn739="baseband"`。每次启动前先运行 `--check-phone`。上电镜像的手机检查与单次启动都要传入 `--preflight DIR`，沿用上方的配对流程和一次性参数。每次配对返回后运行 `verify.py BUILD --rootfs ROOTFS --check-shader --capture BUILD/status --require-hardware`。出现故障即停止，保留失败记录，不得重复使用回执。
+
+[Rust 观察程序](baseband/lib.rs)在现有四秒就绪检查通过后才进入硬件服务的轮询，每轮都检查实时授权。第 20 秒开始定位远端 IPA 节点，按服务号分别查询七项 QRTR 服务。每份列表必须有单独的结束标记。报告用 `版本/实例` 表示端点声明，服务缺失和无法选出唯一默认 `1/0` 端点分别记录。主机、其他 DSP 和其他订阅实例都不会收到查询。
+
+第 120 秒开始，最多发送四条[固定的状态查询](baseband/qmi.rs)，每条只发一次。[UIM 卡状态](https://freedesktop.org/software/libqmi/libqmi-glib/latest/struct.MessageUimGetCardStatusOutput.html)按逻辑卡记录，遇到 PIN、PUK、锁定或受限的卡应用就跳过后续查询。[NAS 当前网络](https://freedesktop.org/software/libqmi/libqmi-glib/latest/struct.MessageNasGetServingSystemOutput.html)给出网络注册、电路域和分组域附着、制式和漫游状态。[IMSA](https://freedesktop.org/software/libqmi/libqmi-glib/latest/class.ClientImsa.html)分别报告注册状态与业务可用性。WDA、WDS、WMS 和 VOICE 只列出端点。适配器不选择订阅、不提交 PIN、不配置 APN、不开启数据、不读短信、不拨号。丢弃位置、运营商文本和卡应用标识，每次接收后清空缓冲区。完整记录只保留在本机。
+
+每次请求限时五秒。来源不符、回包格式错误、授权失效或端点变化都会中止诊断。协议拒绝、缺少可选字段与网络明确返回不可用分别记录。[主机验收](baseband.py)要求实时 USB 回执覆盖第 220 秒的稳定标记，并通过原有至少 240 秒的基带监测。数据接口始终保持关闭。网络附着不能证明已能上网，IMS 未注册也不能据此判定不支持 VoLTE。本阶段不向 PR1.3 客户端发布观察结果。
+
+针对中国大陆的中国移动测试，观察器仅在 NAS 返回已注册且网络类型为 3GPP 时，用同一回包中的当前服务网代码与 [AOSP 运营商编号 1435](https://android.googlesource.com/platform/packages/providers/TelephonyProvider/%2B/android16-release/assets/latest_carrier_id/carrier_list.textpb) 在内存中比对。仅当号码匹配且长度字段与号码一致、能确认 MNC 为两位时，才报告 `cmcc=matched`。号码匹配但缺少长度字段时只报告 `cmcc=possible`。没有标记表示未确认。不会保留网络号码或名称。两种标记都不能识别持卡人或证明已在归属网注册。
+
+**6T 配对真机对照。** 插卡情况由机主确认。每轮都重新进行不上电预检，基带只启动一次，在第 120 秒开始的一次快照中读取四项状态。较长的监测窗口只反映基带健康和数据接口状态。
+
+| 观察项 | 无卡 | 已插卡 | 已插卡，启用 GW 索引解析 |
+|---|---|---|---|
+| 不上电预检，11 个采样点 | 100.509 秒 | 100.320 秒 | 100.522 秒 |
+| 基带就绪耗时 | 4.017 秒 | 4.014 秒 | 4.020 秒 |
+| 数据接口关闭，28 个监测点 | 271.558 秒 | 271.370 秒 | 271.606 秒 |
+| 上电会话 USB 报告 | 130 份 | 127 份 | 127 份 |
+| 回到 fastboot，预检 / 上电 | 162 秒 / 344 秒 | 164 秒 / 344 秒 | 162 秒 / 344 秒 |
+| UIM 逻辑卡 | 两项均为通用错误 | 检测到应用 / 未收到复位应答 | 检测到应用 / 未收到复位应答 |
+| 主用 / 次用 GW 会话 | 未记录 | 未记录 | `none` / `none` |
+| NAS | 搜网中，两域均未附着 | 搜网中，两域均未附着 | 搜网中，两域均未附着 |
+| IMSA 注册与业务 | 两条查询均被拒绝 | 两条均被拒绝，归为 `other` | 两条均被拒绝，归为 `invalid-operation` |
+
+三轮都发现了 UIM、NAS、WDA、WDS、WMS 和 IMSA 的 `1/0` 端点，VOICE 为 `2/0`。六次返回时 A/B 状态都未变，无触摸事件，未记录到内核错误。无卡时的两份启动镜像、硬件包和清单都已通过冷重建复现。三轮仅做专项诊断，人工交互和完整 L4 验收另计。三次快照都未能确认中国移动注册、VoLTE、上网或短信可用性。
+
+启用 `hardware.baseband_causes=true` 后，适配器会对[卡错误](https://freedesktop.org/software/libqmi/libqmi-glib/latest/enum.UimCardError.html)和[协议拒绝](https://freedesktop.org/software/libqmi/libqmi-glib/latest/error.ProtocolError.html)分类。电压不匹配会中止会话，PIN、PUK 限制会阻止后续查询。两次插卡快照的第一项逻辑卡均为 `initializing`，表示其 SIM 或 USIM 应用返回了[已检测到](https://freedesktop.org/software/libqmi/libqmi-glib/latest/enum.UimCardApplicationState.html)的状态，尚未报告就绪。第二项没有收到复位应答，无法据此确定物理卡槽或原因。
+
+**主用应用选择。** 启用 `hardware.baseband_gw=true` 后，观察器从同一份 UIM 回包解析两个 [GW 会话索引](https://chromium.googlesource.com/chromiumos/third_party/libqmi/%2B/master/src/qmicli/qmicli-uim.c#1465)。仅 `0xffff` 对应无会话（`none`）。指向 SIM 或 USIM 应用时按逻辑卡记录为 `first` 或 `second`，其余索引均记为无法解析（`unresolved`）。
+
+第三次快照中两个 GW 会话都不存在，主用 GW 会话没有选中卡应用。这是需要优先排查的环节。当前观察无法确定会话缺失的原因，也无法证明选中应用后就能恢复注册。两项 IMSA 查询均返回协议错误，IMS 状态仍未知。观察器不改变会话，不导出卡应用标识。
+
+### 激活主用 GW 会话
+
+本阶段会改变基带会话，可能触发运营商网络注册。授权后用 `--wcn-739 activation --session-seconds 300` 构建，在配对文件中设 `wcn739="activation"`。沿用上面的配对检查和一次性预检。可以在预检运行时构建上电镜像，无需先跑一轮只读镜像。只读镜像不编入激活请求。
+
+[适配器](baseband/lib.rs)在首个监测点约 40 秒后读取 UIM 卡状态。仅当第一项逻辑卡上的 USIM 已检测到、它是唯一的 SIM 或 USIM 候选、没有主用或次用 GW 会话、第二项未报告或为无卡或无复位应答时，才考虑激活。要求应用标识长度为 5 到 16 字节，遇到锁卡或电压不匹配即停止。用同一回包的标识发送一次 [UIM Change Provisioning Session](https://sources.debian.org/src/qcom-phone-utils/0.2.1/qcom-modem-setup/#L190)，只激活主用 GW，不停用原会话、不切槽、不提交 PIN。请求和响应缓冲区用完清零。拒绝或超时后不重试。
+
+`activation=skipped` 表示没有发送激活请求，`accepted` 仅表示基带接受了请求。约第 120 秒重新读取卡应用状态与主用指向，同时检查网络和 IMS。全程不配置 APN，不发起数据连接、通话或短信。
+
+**首次激活实测。** 同一次 RAM 启动中，激活前再现了第一项逻辑卡 `initializing`，主用和次用 GW 均为 `none`。一次激活获基带接受。约 80 秒后，第一项变为 `ready`，主用 GW 指向 `first`，次用保持 `none`。第二项仍为 `error-no-atr`。本次已验证主用应用选择和就绪，未验证重启后能否保持。
+
+[网络注册状态](https://freedesktop.org/software/libqmi/libqmi-glib/latest/enum.NasRegistrationState.html)快照为 `unregistered`，电路域和分组域均未附着，当前制式为 `none`。上轮只读快照为 `searching`。两轮都没有收到明确拒绝注册的状态。两项 IMSA 查询仍返回 `invalid-operation`。单次快照无法判断后续是否完成注册。
+
+### 射频工作模式
+
+新构建的 `activation` 镜像带有 `hardware.baseband_rf=true`。从首次基带监测开始计时，约第 30 秒、120 秒和 200 秒各读取一次 [DMS 工作模式](https://freedesktop.org/software/libqmi/libqmi-glib/latest/struct.MessageDmsGetOperatingModeOutput.html)和 NAS 注册状态。第一个时间点在尝试激活 USIM 之前。第 120 秒也读取 UIM 和两项 IMSA 状态。共计最多九项状态查询，激活前的卡检查与一次性激活请求单独记录。旧镜像仍按原来的四项快照复核。
+
+适配器只读工作模式，不发送切换模式命令。分别记录[模式](https://freedesktop.org/software/libqmi/libqmi-glib/latest/enum.DmsOperatingMode.html)、硬件限制和[离线原因](https://freedesktop.org/software/libqmi/libqmi-glib/latest/flags.DmsOfflineReason.html)。仅当模式为 `offline` 时解释原因位。缺少可选字段时记录为 `unknown`。在线模式只表示基带允许搜网，能否驻网和完成注册要看 NAS。
+
+**三次采样结果。** 本轮使用中国移动测试卡。在约第 30、120 和 200 秒，DMS 均返回 `shutting-down`（5），没有一次返回 `online`（0）。[ModemManager 的 QMI 实现](https://github.com/linux-mobile-broadband/ModemManager/blob/main/src/mm-broadband-modem-qmi.c#L2420-L2433)将前者归入关闭状态。基带仍在运行并响应请求。三次均未报告硬件限制字段，无法据此断定硬件受限或排除硬件限制。
+
+首次 NAS 采样为 `searching`。一次主用 GW 激活后，第一项逻辑卡在中间采样时为 `ready`，主用指向 `first`。后两次 NAS 均为 `unregistered`。三个时间点均无服务制式，两域未附着。两项 IMSA 查询仍返回 `invalid-operation`。这些离散样本没有说明模式停留在该值的原因，也不能排除采样间隔内的短暂变化。
+
+### 直接请求射频在线
+
+仅用于已获准开启射频并尝试注册运营商网络的测试。按上表构建 `--wcn-739 online --session-seconds 300`，在独立的配对文件中指定 `wcn739="online"` 和 `wifi_calibration_readonly=true`。用 `--wcn-online-once` 启动，不传 `--preflight` 或 `preflight_sha256`。本镜像只消耗自己的一次性启动回执，不复用其他镜像的上电回执。配对、电压、双槽、USB、供电和运行监测不变。其他阶段继续使用各自的授权与前置检查。
+
+[仅此镜像编入的 Rust 请求](baseband/qmi.rs)将 [DMS 工作模式](https://freedesktop.org/software/libqmi/libqmi-glib/latest/enum.DmsOperatingMode.html)设为 `online`。沿用主用 GW 激活流程和三组 DMS/NAS 读数。约第 60 秒重新读取 UIM，确认第一项逻辑卡上唯一的 USIM 已就绪，并已选为主用 GW。若已在线、状态不明、明确报告硬件限制或离线故障，则跳过切换。不发送强制选网、复位或数据请求。一次切换最多等待 30 秒，不重试。
+
+`online=accepted` 只表示该请求获接受。分别查看第 120、200 秒的 `dms` / `dms_late` 和 `nas` / `nas_late`。用注册状态、服务网络匹配、制式、漫游和两域附着判断结果。移动数据、短信、通话与 VoLTE 仍需独立验证。
+
+**中国移动 LTE 注册成功。** 在一次直接 RAM 启动中，第 30 秒仍为 `shutting-down` 和 `searching`。主用 GW 激活后，第 60 秒确认 USIM 就绪，基带接受一次在线请求。第 120 和 200 秒均为 `online`、`registered`、`cmcc=matched`、LTE、非漫游，电路域和分组域均已附着。上轮只激活 USIM 时，两个对应时间点均未注册。两次注册读数无法说明期间是否有过中断。数据接口保持关闭。两项 IMSA 请求仍返回 `invalid-operation`，IMS 注册状态未知。
 
 ### 公网检查
 

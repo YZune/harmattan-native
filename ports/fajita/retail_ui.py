@@ -223,7 +223,8 @@ def mode(meta):
                 wcn739.KERNEL['panel_dtb']) and (meta.get('mode') == 'panel' or wcn739.resident(info)),
                 'wrong WCN739 desktop')
         fields.add('wcn739')
-        fields.update({'wcn_target_check', 'wcn_web', 'wcn_interactive', 'wcn_settings', 'wcn_settings_check'}.intersection(info))
+        fields.update({'wcn_target_check', 'wcn_web', 'wcn_interactive', 'wcn_settings',
+                       'wcn_settings_check', 'baseband_causes', 'baseband_gw', 'baseband_rf'}.intersection(info))
     if installed:
         fields.update(('resident', 'rom'))
     elif info.get('startup_muted') is True:

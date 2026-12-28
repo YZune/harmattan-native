@@ -3,7 +3,8 @@
 #define _GNU_SOURCE
 #define _DARWIN_C_SOURCE
 #if !defined(WITH_WLAN_DRIVER) && !defined(WITH_WIFI_SCAN) && !defined(WITH_WIFI_JOIN) && \
-    !defined(WCN739_MODEM) && !defined(WCN739_SERVICES) && !defined(WCN739_DRIVER)
+    !defined(WCN739_MODEM) && !defined(WCN739_BASEBAND) && !defined(WCN739_ACTIVATION) && !defined(WCN739_ONLINE) && \
+    !defined(WCN739_SERVICES) && !defined(WCN739_DRIVER)
 #define WITH_MODEM_POWER 1
 #define WITH_HOST_POWER 1
 #endif

@@ -100,6 +100,12 @@ static void monitor_hardware(void) {
             say("WCN739 stage=preflight\n");
 #elif defined(WITH_MODEM_PREFLIGHT)
             say("MODEM_TEST mode=preflight\n");
+#elif defined(WCN739_ONLINE)
+            say("WCN739 stage=online\n");
+#elif defined(WCN739_ACTIVATION)
+            say("WCN739 stage=activation\n");
+#elif defined(WCN739_BASEBAND)
+            say("WCN739 stage=baseband\n");
 #elif defined(WCN739_MODEM)
             say("WCN739 stage=modem\n");
 #elif defined(WCN739_STATION)

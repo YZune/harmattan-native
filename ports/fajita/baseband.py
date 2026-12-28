@@ -1,0 +1,190 @@
+"""Acceptance for a single paired baseband observation. No raw QMI or identifiers."""
+import re
+
+from image import require
+
+ENDPOINTS = ('uim', 'nas', 'wda', 'wds', 'wms', 'voice', 'imsa')
+# A voltage mismatch terminates the device session and can never count as a complete snapshot.
+CARD_ERROR = r'unknown|power-down|poll|no-atr|parity|possibly-removed|technical|other'
+CARD = rf'absent|present|error(?:-(?:{CARD_ERROR}))?|unknown|initializing|ready|pin|puk|blocked|personalized|illegal'
+REJECTION = (r'malformed|internal|no-network|not-provisioned|device-unsupported|pin-restricted|uim-uninitialized|'
+             r'general|device-not-ready|network-not-ready|invalid-command|information-unavailable|access-denied|'
+             r'incompatible-state|not-supported|no-sim|other')
+GW_REJECTION = (REJECTION + r'|invalid-client|missing-argument|device-in-use|network-unsupported|invalid-service|'
+                r'authentication-failed|invalid-argument|no-entry|session-inactive|session-invalid|session-ownership|'
+                r'disabled|invalid-operation|extended-internal|no-radio|no-subscription|invalid-session-type|'
+                r'no-permission|too-soon|time-not-acquired|operation-in-progress')
+GW = r'none|first|second|unresolved'
+LOCKED = {'pin', 'puk', 'blocked', 'personalized', 'illegal'}
+ATTACH = r'unknown|attached|detached'
+ACCESS = r'unknown|wlan|wwan|iwlan'
+AVAILABILITY = r'unknown|unavailable|limited|available'
+READS = (
+    ('uim', 'uim', rf'cards=(?P<cards>(?:{CARD})(?:,(?:{CARD}))?)'),
+    ('nas', 'nas', r'state=(?P<state>unregistered|registered|searching|denied|unknown) '
+     rf'cs=(?P<cs>{ATTACH}) ps=(?P<ps>{ATTACH}) '
+     r'radio=(?P<radio>unknown|none|gsm|umts|lte|tdscdma|other|multiple) roaming=(?P<roaming>yes|no|unknown)'),
+    ('registration', 'imsa', r'state=(?P<state>unknown|unregistered|registering|registered|limited) '
+     rf'access=(?P<access>{ACCESS})'),
+    ('services', 'imsa', rf'sms=(?P<sms>{AVAILABILITY}) voice=(?P<voice>{AVAILABILITY}) '
+     rf'sms_access=(?P<sms_access>{ACCESS}) voice_access=(?P<voice_access>{ACCESS})'),
+)
+
+
+MODE = (r'mode=(?P<mode>online|low-power|factory-test|offline|reset|shutting-down|persistent-low-power|'
+        r'mode-only-low-power|unknown) restricted=(?P<restricted>unknown|yes|no) '
+        r'reason=(?P<reason>unknown|none|(?:host-image|pri-image|pri-version|memory-full|other)'
+        r'(?:,(?:host-image|pri-image|pri-version|memory-full|other)){0,4})')
+RF_READS = (('dms_before', 'dms', MODE), ('nas_before', 'nas', READS[1][2]), ('dms', 'dms', MODE),
+            *READS, ('dms_late', 'dms', MODE), ('nas_late', 'nas', READS[1][2]))
+
+
+def versions(line, name):
+    prefix = f'endpoint={name} versions='
+    require(line.startswith(prefix), 'wrong baseband endpoint order')
+    value = line[len(prefix):]
+    if value == 'missing':
+        return []
+    pairs = value.split(',')
+    require(1 <= len(pairs) <= 16 and all(
+        re.fullmatch(r'(?:0|[1-9][0-9]{0,2})/(?:0|[1-9][0-9]{0,7})', pair) and
+        int(pair.split('/')[0]) <= 255 and int(pair.split('/')[1]) <= 0xffffff for pair in pairs),
+        'invalid baseband version or instance')
+    return pairs
+
+
+def observation(text, *, causes=False, gw=False, activation=False, rf=False, online=False):
+    """Only a stable and fully accounted-for snapshot may reach the report."""
+    rows = re.findall(r'^BASEBAND ([^\n]+)$', text, re.M)
+    require(not gw or causes, 'wrong baseband observation format')
+    banner = 'listing=1 causes=1 gw=1' if gw else 'listing=1 causes=1' if causes else 'listing=1'
+    errors = GW_REJECTION if gw else REJECTION
+    result = {}
+    require(not rf or activation, 'RF samples outside activation')
+    require(len(rows) == text.count('BASEBAND') == (25 if online else 23 if rf else 17 if activation else 15),
+            'wrong baseband record count')
+    names = (*ENDPOINTS, 'dms') if rf else ENDPOINTS
+    endpoints = {name: versions(rows[i], name) for i, name in enumerate(names, 1)}
+    cursor = 1 + len(names)
+    queries = []
+    if rf:
+        queries.extend(rows[cursor:cursor+2])
+        cursor += 2
+    if activation:
+        banner += ' activation=1 rf=1' if rf else ' activation=1'
+        before = re.fullmatch(rf'before=ok {READS[0][2]} gw_primary=({GW}) gw_secondary=({GW})', rows[cursor])
+        require(gw and before and rows[cursor+1] in ('activation=accepted', 'activation=skipped'),
+                'missing primary GW decision')
+        cards = before[1].split(',')
+        require('error' not in cards and not LOCKED.intersection(cards), 'unsafe pre-activation status')
+        result['before'] = dict(cards=cards, gw_primary=before[2], gw_secondary=before[3])
+        result['activation'] = rows[cursor+1].split('=')[1]
+        if result['activation'] == 'accepted':
+            require(cards[0] == 'initializing' and (len(cards) == 1 or cards[1] in ('absent', 'error-no-atr'))
+                    and before[2] == before[3] == 'none', 'conflicting primary GW activation')
+        cursor += 2
+    if online:
+        banner += ' online=1'
+        primary = re.fullmatch(rf'primary=ok {READS[0][2]} gw_primary=({GW}) gw_secondary=({GW})', rows[cursor])
+        outcome = re.fullmatch(rf'online=(accepted|skipped|{GW_REJECTION})', rows[cursor+1])
+        require(rf and primary and outcome and outcome[1] != 'pin-restricted', 'missing online decision')
+        cards = primary[1].split(',')
+        require('error' not in cards and not LOCKED.intersection(cards), 'unsafe primary state')
+        result['primary'] = dict(cards=cards, gw_primary=primary[2], gw_secondary=primary[3])
+        result['online'] = outcome[1]
+        cursor += 2
+    require(rows[0] == banner
+            and rows[cursor] == 'snapshot=1' and rows[-1] == 'stable=1', 'incomplete baseband snapshot')
+    first = '\nMODEM monitor running=1 rmtfs=1 ipa=1 link_down=1 ms=0\n'
+    require(first in text and text.index(first) < text.index('\nBASEBAND '+banner+'\n')
+            and text.index('\nBASEBAND stable=1\n') < text.rfind('\nMODEM monitor '),
+            'baseband checks outside the live modem window')
+    queries.extend(rows[cursor+1:-2])
+    require(not activation or endpoints['uim'].count('1/0') == 1, 'activation needs a unique UIM endpoint')
+    result['endpoints'] = endpoints
+    count, locked = 0, False
+    for row, (name, service, pattern) in zip(queries, RF_READS if rf else READS, strict=True):
+        key, _, value = row.partition('=')
+        require(key == name, 'wrong baseband query order')
+        instances = endpoints[service]
+        skip = ('locked' if locked else 'missing' if not instances else
+                'unselected' if instances.count('1/0') != 1 else None)
+        if skip:
+            require(value == skip, 'unexpected query or missing baseband evidence')
+            result[key] = {'result': skip}
+            continue
+        count += 1
+        rejected = re.fullmatch(rf'rejected cause=(?P<cause>{errors})' if causes else 'rejected', value)
+        if rejected:
+            result[key] = {'result': 'rejected', **rejected.groupdict()}
+            locked = result[key].get('cause') == 'pin-restricted'
+            continue
+        if gw and name == 'uim':
+            pattern += rf' gw_primary=(?P<gw_primary>{GW}) gw_secondary=(?P<gw_secondary>{GW})'
+        if causes and service == 'nas':
+            pattern += r'(?: cmcc=(?P<cmcc>matched|possible))?'
+        reply = re.fullmatch('ok '+pattern, value)
+        require(reply, 'invalid or unredacted baseband status')
+        result[key] = {'result': 'ok', **{k: v for k, v in reply.groupdict().items() if v is not None}}
+        if service == 'dms' and reply['reason'] != 'unknown':
+            require(reply['mode'] == 'offline', 'unexpected offline reason')
+            reasons = reply['reason'].split(',')
+            order = ('none', 'host-image', 'pri-image', 'pri-version', 'memory-full', 'other')
+            require(reasons == sorted(set(reasons), key=order.index), 'invalid offline reasons')
+        if 'cmcc' in result[key]:
+            require(result[key]['state'] == 'registered', 'serving network match without registration')
+        if name == 'uim':
+            result[key]['cards'] = reply['cards'].split(',')
+            require(all((v != 'error' if causes else not v.startswith('error-')) for v in result[key]['cards']),
+                    'wrong card error format')
+            if gw:
+                for role in ('gw_primary', 'gw_secondary'):
+                    target = result[key][role]
+                    if target in ('first', 'second'):
+                        index = 0 if target == 'first' else 1
+                        cards = result[key]['cards']
+                        require(index < len(cards) and cards[index] not in ('absent', 'present')
+                                and not cards[index].startswith('error-'), 'invalid logical GW reference')
+            locked = bool(LOCKED.intersection(result[key]['cards']))
+    if online and result['online'] != 'skipped':
+        radio, primary = result['dms_before'], result['primary']
+        require(radio.get('mode') in ('shutting-down', 'low-power', 'mode-only-low-power', 'offline')
+                and radio['restricted'] in ('unknown', 'no') and radio['reason'] in ('unknown', 'none')
+                and primary['cards'][0] == 'ready' and (len(primary['cards']) == 1 or
+                primary['cards'][1] in ('absent', 'error-no-atr'))
+                and primary['gw_primary'] == 'first' and primary['gw_secondary'] == 'none',
+                'conflicting online request')
+    require(rows[-2] == f'complete=1 queries={count}', 'wrong number of read-only requests')
+    result['queries'] = count
+    return result
+
+
+def check_live(data, received, samples, *, activation=False, rf=False, online=False):
+    """Reuse the validated USB journal clock, independent of the device loop."""
+    lines = re.findall(rb'^BASEBAND [^\n]+$', data, re.M)
+    require(len(lines) == (25 if online else 23 if rf else 17 if activation else 15) and samples, 'missing baseband timeline')
+    times = [received(line) - samples[0][0] for line in lines]
+    if online:
+        require(rf and max(times[12], 55000) <= times[13] <= times[14] <= times[15]
+                and times[14] - times[13] <= 35000, 'wrong live online window')
+        del times[13:15]
+    if rf:
+        # Nine filtered listings and three separate status windows.
+        require(activation and 15000 <= times[0] <= 25000 and times[0] <= times[8] <= 70000
+                and max(25000, times[8]) <= times[9] <= times[10] <= 80000
+                and max(35000, times[10]) <= times[11] <= times[12] <= 90000
+                and 115000 <= times[13] <= 125000 and times[13] <= times[18] <= 150000
+                and 195000 <= times[19] <= times[21] <= 215000
+                and 215000 <= times[22] <= 225000 and times[22] < samples[-1][0] - samples[0][0],
+                'missing live RF coverage')
+        return
+    if activation:
+        require(times[7] <= times[8] <= times[9] <= 75000 and times[8] >= 35000,
+                'wrong primary GW window')
+        del times[8:10]
+    # The same 5 s transport tolerance as the modem monitor. Eight listings
+    # and four status requests each expire in 5 s without retry.
+    require(15000 <= times[0] <= 25000 and times[0] <= times[7] <= 65000
+            and 115000 <= times[8] <= 125000 and times[8] <= times[13] <= 145000
+            and 215000 <= times[14] <= 225000 and times[14] < samples[-1][0] - samples[0][0],
+            'missing live baseband coverage')

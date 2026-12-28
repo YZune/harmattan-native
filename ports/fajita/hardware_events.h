@@ -116,6 +116,9 @@ static inline const char *event_byte(struct event_reader *input, unsigned char c
 #if defined(WITH_WIFI) || defined(WITH_RADIO_TEST)
         "RADIO_WINDOW ",
 #endif
+#ifdef WCN739_BASEBAND
+        "BASEBAND ",
+#endif
 #ifdef WITH_WIFI
         "MODEM ", "WIFI ",
 #elif defined(WCN739_PREFLIGHT) || defined(WITH_MODEM_PREFLIGHT) || defined(WITH_RADIO_TEST)

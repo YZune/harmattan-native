@@ -24,7 +24,9 @@ def stage_meta(stage):
                 dtb_sha256=wcn739.KERNEL['panel_dtb'], feedback=True, ams641rw=True, panel_state=True,
                 hardware=dict(desktop=True, mcompositor=True, retail_ui=True, wifi=False,
                               seconds=wcn739.STAGES[stage], startup_muted=True, wcn739=stage,
-                              bytes=1, sha256=hardware.sha(b'x')))
+                              bytes=1, sha256=hardware.sha(b'x'),
+                              **(dict(baseband_causes=True, baseband_gw=True) if stage in wcn739.PROVISIONING else {}),
+                              **(dict(baseband_rf=True) if stage == 'online' else {})))
 
 
 class Wcn739(unittest.TestCase):

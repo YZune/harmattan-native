@@ -412,6 +412,11 @@ def pack(tree, out, wifi, seconds, *, rom_source=None, seed=None, usb_network=Fa
     info = dict(sha256=sha(wire), bytes=len(wire), wifi=wifi, seconds=seconds)
     if wcn:
         info['wcn739'] = wcn
+        if wcn in wcn739.OBSERVERS:
+            info['baseband_causes'] = True
+            info['baseband_gw'] = True
+            if wcn in wcn739.PROVISIONING:
+                info['baseband_rf'] = True
         if wcn == 'station' and not resident:
             info['wcn_target_check'] = True
             if web:
@@ -613,6 +618,21 @@ def verify(tree, folder, info, pins, *, standalone=False, resources=None, source
     wdriver = stage in wcn739.DRIVERS
     require((b'WCN739 stage=preflight\n' in init) == (stage == 'preflight') and
             (b'WCN739 stage=modem\n' in init) == (stage == 'modem') and
+            (b'WCN739 stage=baseband\n' in init) == (stage == 'baseband') and
+            (b'WCN739 stage=activation\n' in init) == (stage == 'activation') and
+            (b'WCN739 stage=online\n' in init) == (stage == 'online') and
+            (b'BASEBAND listing=1 causes=1 gw=1 activation=1 rf=1 online=1\n' in service) == (stage == 'online') and
+            (b'BASEBAND listing=1 causes=1 gw=1 activation=1 rf=1\n' in service) ==
+            (stage == 'activation' and bool(info.get('baseband_rf'))) and
+            (b'BASEBAND listing=1 causes=1 gw=1 activation=1\n' in service) ==
+            (stage == 'activation' and 'baseband_rf' not in info) and
+            (b'BASEBAND listing=1 causes=1 gw=1\n' in service) ==
+            (stage == 'baseband' and bool(info.get('baseband_gw'))) and
+            (b'BASEBAND listing=1 causes=1\n' in service) == (bool(info.get('baseband_causes')) and
+                                                             'baseband_gw' not in info) and
+            (b'BASEBAND listing=1\n' in service) == (stage == 'baseband' and 'baseband_causes' not in info) and
+            all((key in service) == (stage in wcn739.OBSERVERS) for key in
+                (b'BASEBAND ', b'baseband_tick')) and
             (b'WCN739 stage=services\n' in init) == (stage == 'services') and
             (b'WCN739 stage=driver\n' in init) == (stage == 'driver') and
             (b'WCN739 stage=host-driver\n' in init) == (stage == 'host-driver') and
@@ -634,7 +654,7 @@ def verify(tree, folder, info, pins, *, standalone=False, resources=None, source
                     b'MODEM ready=1 ipa=1 link_down=1 wlfw=1',
                     b'MODEM monitor running=1 rmtfs=1 ipa=1 link_down=1 wlfw=1'))
                 and all(key in init for key in (b'WCN739 settings=1', b'GLES swaps=10 '))
-                and (b'MODEM awaiting=host' in init) == (not on_device and (stage == 'modem' or stage in wcn739.DIRECT))
+                and (b'MODEM awaiting=host' in init) == (not on_device and (stage in wcn739.MODEM_ONLY or stage in wcn739.DIRECT))
                 and (b'MODEM confirmed=volume-keys' in init) == local
                 and b'RADIO_LOG ready=1' in init
                 and not any(key in service for key in (b'/bin/wpa_supplicant', b'/bin/netbox',
@@ -733,7 +753,7 @@ def verify(tree, folder, info, pins, *, standalone=False, resources=None, source
     require((b'MODEM_TEST mode=' in init) == bool(check or stage == 'preflight') and
             (b'MODEM preflight ' in service) == ((check or stage) == 'preflight') and
             (b'MODEM requested=button' in service) == (check == 'power') and
-            (b'MODEM requested=host' in service) == (not on_device and (host_power or stage == 'modem' or stage in wcn739.DIRECT)) and
+            (b'MODEM requested=host' in service) == (not on_device and (host_power or stage in wcn739.MODEM_ONLY or stage in wcn739.DIRECT)) and
             (b'/run/host-power-once' in service) == (host_power or monitored or powered) and
             (b'/run/host-power-once' in init) == (host_power or monitored or powered) and
             (b'MODEM host_check=1' in init) == (host_power or (powered and not wdriver)) and
@@ -974,6 +994,8 @@ def observations(text, info, updates, *, expired_scan=False):
                 ' health=Good ' in line for line in supply), 'missing matched charger observations')
     stage = wcn739.stage(info)
     check = modem_mode(info) or wcn739.paired_stage(info)
+    require(bool(re.search(r'^BASEBAND\b', text, re.M)) == (stage in wcn739.OBSERVERS),
+            'unexpected or missing baseband report')
     require(re.findall(r'^WCN739 stage=(.*)$', text, re.M) == ([stage] if stage else []),
             'wrong WCN739 report')
     preview = wcn739.rehearsal(info)
@@ -1129,7 +1151,9 @@ def observations(text, info, updates, *, expired_scan=False):
                         'insufficient time online during public checks')
                 result.update(wcn_station.web_results(text, info['seconds']))
     elif check:
-        result.update(check_modem_report(text, check, info['seconds'], measured=info.get('host_recheck')))
+        result.update(check_modem_report(text, check, info['seconds'], measured=info.get('host_recheck'),
+                                         causes=info.get('baseband_causes', False), gw=info.get('baseband_gw', False),
+                                         rf=info.get('baseband_rf', False)))
     elif driver:
         result.update(check_driver_report(text))
     elif scan:
@@ -1205,7 +1229,7 @@ class ModemCheckError(ValueError):
 # categories from the service, even when reading a truncated failure report.
 MODEM_FAILURE = (r'MODEM failed=[0-6] services=(?:[0-9]|[1-5][0-9]|6[0-3]) ipa_link=(?:-1|0|1)'
                  r'(?: reason=(?:ipa|pd|tftp|adsp|rmtfs|interface|mss|qrtr|memory|services|'
-                 r'deadline|driver|calibration|host|sampling))?')
+                 r'deadline|driver|calibration|host|sampling|baseband))?')
 LEGACY_FAILURE = r'MODEM failed=[0-6] services=(?:[0-9]|[1-5][0-9]|6[0-3])(?: listings=[0-6])?'
 KERNEL_EVENT = (r'event=(mss|ipa|rmtfs|qrtr|kernel|memory|remote|firmware|wlan|wlfw|gpu|'
                 r'ath_msa|ath_qmi|ath_board|ath_fw|ath_error) ms=([0-9]{1,7})')
@@ -1253,7 +1277,7 @@ def check_kernel_log(text, mode):
             raise ModemCheckError('unexpected kernel event in '+mode+' test: '+row[1])
 
 
-def check_modem_report(text, mode, seconds=None, *, measured=False):
+def check_modem_report(text, mode, seconds=None, *, measured=False, causes=False, gw=False, rf=False):
     if seconds is None:
         seconds = MODEM_SECONDS.get(mode)
     local = mode == 'services'
@@ -1268,7 +1292,7 @@ def check_modem_report(text, mode, seconds=None, *, measured=False):
                 '\nGPU device=630 backend=turnip compare=exact\n', '\nAUDIO pcm=2 rate=48000 ')),
                 'incomplete WCN739 startup')
         require('\nGLES swaps=10 ' in before and '\nWCN739 settings=1\n' in before and
-                '\nOWNER Swipe pid=' in before and (mode != 'modem' or '\nCONTACT ' not in text),
+                '\nOWNER Swipe pid=' in before and (mode not in wcn739.MODEM_ONLY or '\nCONTACT ' not in text),
                 'wrong 7.3.9 desktop startup')
     else:
         require(modem_duration(mode, seconds) and re.findall(r'^MODEM_TEST (.*)$', text, re.M) == ['mode='+mode]
@@ -1293,7 +1317,8 @@ def check_modem_report(text, mode, seconds=None, *, measured=False):
         sample = r'MODEM preflight host=1 offline=1 ms=(\d+)'
         minimum = 60000
     else:
-        request = (['MODEM awaiting=host', 'MODEM host_check=1', 'MODEM requested=host'] if mode in HOST_CHECKS or mode == 'modem'
+        request = (['MODEM awaiting=host', 'MODEM host_check=1', 'MODEM requested=host']
+                   if mode in HOST_CHECKS or mode in wcn739.MODEM_ONLY
                    else ['MODEM requested=button'])
         if local:
             request = ['MODEM confirm=volume-keys', 'MODEM confirmed=volume-keys',
@@ -1313,7 +1338,14 @@ def check_modem_report(text, mode, seconds=None, *, measured=False):
         require(match, 'unexpected modem state or WLAN activity')
         times.append(int(match[1]))
     check_monitor(times, minimum, seconds)
-    return dict(modem_check=mode, modem_powered=dedicated or mode in POWER_CHECKS, modem_observed_ms=times[-1])
+    result = dict(modem_check=mode, modem_powered=dedicated or mode in POWER_CHECKS, modem_observed_ms=times[-1])
+    if mode in wcn739.OBSERVERS:
+        import baseband
+        result['baseband'] = baseband.observation(text, causes=causes, gw=gw, activation=mode in wcn739.PROVISIONING,
+                                                   rf=rf, online=mode == 'online')
+    else:
+        require('BASEBAND' not in text, 'unrequested baseband observation')
+    return result
 
 
 def check_monitor(times, minimum, seconds):

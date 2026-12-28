@@ -87,6 +87,25 @@
 #if defined(WCN739_DIRECT) && !defined(WCN739_DRIVER)
 #error Direct authorization requires the separate WCN driver
 #endif
+#ifdef WCN739_ONLINE
+#ifdef WCN739_ACTIVATION
+#error Select one cellular diagnostic image
+#endif
+#define WCN739_ACTIVATION 1
+#endif
+#ifdef WCN739_ACTIVATION
+#ifdef WCN739_BASEBAND
+#error Select either the read-only observer or the primary GW activation image
+#endif
+#define WCN739_BASEBAND 1
+#endif
+#ifdef WCN739_BASEBAND
+#if defined(WCN739_MODEM) || defined(WCN739_DIRECT) || defined(WITH_MODEM_PREFLIGHT) || \
+    defined(WITH_WIFI) || defined(WITH_USB_NET) || defined(WITH_ROM) || defined(WITH_WLFW_CHECK)
+#error The baseband observer needs its own modem-only RAM image
+#endif
+#define WCN739_MODEM 1
+#endif
 #if defined(WCN739_SERVICES) || defined(WCN739_DRIVER)
 #define WCN739_WLAN 1
 #if !defined(WCN739_DIRECT) && !defined(WCN739_RESIDENT)
