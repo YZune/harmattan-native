@@ -38,7 +38,7 @@ def summary(text):
                 require(re.fullmatch('0|[1-9][0-9]{0,8}', value), 'bad desktop counter')
                 s[key] = int(value)
     stage = s['stage']
-    require(stage in (*range(12), 20, 35, 36, 37, 39, *range(41, 47))
+    require(stage in (*range(12), 20, 35, 36, 37, 39, *range(41, 47), 49)
             and (s['error'] == 0) == (stage in (0, 20)) and s['error'] <= 4095
             and s['swipe'] in (0, 1, 2), 'bad desktop stage')
     replay = s['swipe'] == 2

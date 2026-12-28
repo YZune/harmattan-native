@@ -12,7 +12,7 @@ import tarfile
 import tempfile
 
 import dependencies as dep
-import cross
+from tools.host import cross
 from tools.host import host_resources as resources
 import original_media
 from tools.host import host_work as scratch

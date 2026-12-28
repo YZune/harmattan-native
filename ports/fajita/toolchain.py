@@ -6,14 +6,14 @@ import shutil
 import stat
 import subprocess
 
-import cross
+from shared import cross
+from adapters.graphics import bridge
+from adapters.graphics.bridge import EGL_TARGET, RUST_TARGET, gles_env
 from image import require
 from tools.host.elf import elf_reports
 
 SRC = Path(__file__).resolve().parent
 HELPERS = SRC.parents[1]/'common'/'armel'
-RUST_TARGET = 'aarch64-unknown-linux-musl'
-EGL_TARGET = 'armv7-unknown-linux-gnueabihf'
 
 
 def rustc():
@@ -23,17 +23,12 @@ def rustc():
     return compiler
 
 
-def gles_env(scratch):
-    import gles_api
-    path = scratch/'gles_ops.rs'
-    path.write_text(gles_api.rust_ops())
-    return os.environ | {'FAJITA_GLES_OPS': str(path.resolve())}
-
-
 def rust_library(scratch, name, *, target=RUST_TARGET, activation=False, online=False, data=False, voice=False, ims=False, phone=False, inbound=False, mobile=False, live_ms=0, daily=False):
     """Build from scratch. The link cache hashes this archive like any other input."""
+    if name in ('egl', 'gles'):
+        return bridge.library(scratch, rustc(), name, target)
     output = scratch/f'libfajita_{name}.a'
-    env = gles_env(scratch) if name == 'gles' else None
+    env = None
     if live_ms or daily and mobile:
         require(mobile and name in ('baseband', 'cellular'), 'wrong mobile adapter')
         env = dict(os.environ, FAJITA_MOBILE_EXTRA_MS=str(live_ms))
@@ -51,9 +46,7 @@ def rust_library(scratch, name, *, target=RUST_TARGET, activation=False, online=
                     *(['--cfg', 'mobile'] if mobile else []),
                     *(['--cfg', 'daily'] if daily else []),
                     *(['--cfg', 'mobile_live'] if live_ms or (daily and mobile) else []),
-                    *(['-Crelocation-model=pic'] if name in ('egl', 'camera') else []),
-                    # Match the ARMv7 adapter's C target for NEON pixel uploads.
-                    *(['-Ctarget-cpu=cortex-a8'] if name == 'egl' and target == EGL_TARGET else []),
+                    *(['-Crelocation-model=pic'] if name == 'camera' else []),
                     SRC/name/'lib.rs', '-o', output], check=True,
                    env=env)
     return output
@@ -79,7 +72,7 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
     cflags = [compiler, '-fuse-ld=lld', '-nostdlib', '-Wall', '-Wextra', '-Werror', '-O2',
               '-fno-stack-protector', '-fno-pie', '-Wl,--build-id=none,-z,max-page-size=4096']
     arm64 = ['--target=aarch64-linux-musl', '-nostdinc', '-isystem', musl/'include']
-    arm32 = ['--target=arm-linux-gnueabihf', '-mcpu=cortex-a8', '-mfpu=neon', '-mfloat-abi=hard',
+    arm32 = [*bridge.ARM32,
              '-ffreestanding', '-fno-builtin', '-Wl,--hash-style=sysv,--allow-shlib-undefined',
              '-Wl,-no-pie,--dynamic-linker=/lib/ld-linux.so.3', HELPERS/'start-armel-libc.S']
 
@@ -119,12 +112,14 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
         includes = [cxx, cxx/'arm-linux-gnueabi', resource/'include', inc, qt, qt/'QtCore',
                     qt/'QtDBus', qt/'QtGui']
         obj = scratch/(name+'.o')
+        source = name+'.cpp'
+        directory = bridge.SRC if source in bridge.QT_SOURCES else SRC
         compile_file(obj, [compiler, *arm32[:4], '--sysroot='+str(sysroot.resolve()),
                         '-fno-stack-protector', '-fno-exceptions', '-fno-rtti',
                         *options, '-nostdinc', '-std=gnu++98',
                         *[arg for p in includes for arg in ('-isystem',p)],
                         '-DQT_NO_DEBUG', '-DQT_NO_EXCEPTIONS', '-O2', '-Wall', '-Wextra', '-Werror',
-                        '-c', SRC/(name+'.cpp')])
+                        '-c', directory/source])
         return obj
 
     if context_sysroot:
@@ -148,33 +143,31 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
         # Both adapters use the PR1.3 hard-float ABI. Localize the archive
         # so its private functions cannot interpose across the two DSOs.
         egl = rust_library(scratch, 'egl', target=EGL_TARGET)
-        ownership = [egl, '-Wl,--exclude-libs='+egl.name+',--gc-sections']
+
+        def client_libraries(*names):
+            return libraries(*('lib/'+name for name in names))
+
+        def client(target, *options):
+            return compile_one(target, *bridge.ARM32, '--sysroot='+str(touch_sysroot.resolve()),
+                               *inc, *options, *bridge.client_args(target, egl, client_libraries))
+
         rendering = [x for x in flags if x in ('-DMOTION_CHECK=1', '-DSETTINGS_CHECK=1', '-DUI_TRACE=1',
                                                '-DSHARED_SCREEN=1')]
-        compositor_lib = compile_one(compositor.ADAPTER, *rendering, *arm32[:4], '--sysroot='+str(touch_sysroot.resolve()),
-                    *inc, '-fPIC', '-shared', '-Wl,--hash-style=sysv,--allow-shlib-undefined,-z,defs',
-                    '-Wl,-soname,libGLESv2.so', SRC/'gles-client.c', SRC/'egl-window.c',
-                    SRC/'compositor-compat.c', *ownership,
-                    *libraries('lib/libX11.so.6', 'lib/libXext.so.6', 'lib/libXdamage.so.1',
-                               'lib/libXfixes.so.3', 'lib/libdl.so.2', 'lib/libpthread.so.0',
-                               'lib/libgcc_s.so.1', 'lib/libc.so.6'))
+        compositor_lib = client(compositor.ADAPTER, *rendering)
         tree.link(compositor.EGL, '/'+compositor.ADAPTER)
-        compile_one(compositor.WORKER, *arm64, *inc, *rendering,
+        renderer = bridge.Renderer.FD630
+        shared = '-DSHARED_SCREEN=1' in rendering
+        worker = compile_one(compositor.WORKER, *arm64, *inc, '-iquote', SRC,
+                    *renderer.flags(shared=shared), *[x for x in rendering if x != '-DSHARED_SCREEN=1'],
                     *[x for x in flags if x == '-DPROBE_APPGL=1'],
                     '-isystem', resource/'include',
                     '-Wl,-no-pie,--allow-shlib-undefined,--gc-sections',
-                    '-Wl,--dynamic-linker=/lib/ld-musl-aarch64.so.1', start, init, SRC/'gles-worker.c',
+                    '-Wl,--dynamic-linker=/lib/ld-musl-aarch64.so.1', start, init, bridge.SRC/'gles-worker.c',
                     gles_library(scratch),
-                    *libraries('xl/lib/libEGL.so.1', 'xl/lib/libGLESv2.so.2',
-                               'xl/lib/libgbm.so.1', 'lib/ld-musl-aarch64.so.1'), builtins, fini)
-        app_lib = compile_one(compositor.APP_ADAPTER, *arm32[:4], '--sysroot='+str(touch_sysroot.resolve()),
-                    *inc, '-DFAJITA_APP_GL=1', *[x for x in flags if x == '-DPROBE_APPGL=1'],
-                    '-fPIC', '-shared',
-                    '-Wl,--hash-style=sysv,--allow-shlib-undefined,-z,defs',
-                    '-Wl,-soname,libGLESv2.so', SRC/'gles-client.c', SRC/'egl-window.c',
-                    SRC/'app-gles-stubs.c', *ownership,
-                    *libraries('lib/libX11.so.6', 'lib/libXext.so.6', 'lib/libdl.so.2', 'lib/libpthread.so.0',
-                               'lib/libgcc_s.so.1', 'lib/libc.so.6'))
+                    *libraries(*('xl/lib/'+lib for lib in renderer.libraries),
+                               'lib/ld-musl-aarch64.so.1'), builtins, fini)
+        bridge.inspect_worker(worker.read_bytes(), renderer)
+        app_lib = client(compositor.APP_ADAPTER, *[x for x in flags if x == '-DPROBE_APPGL=1'])
         tree.link(compositor.APP_EGL, '/'+compositor.APP_ADAPTER)
         compile_one(compositor.HUB, *arm64, '-isystem', resource/'include',
                     '-Wl,-no-pie,--allow-shlib-undefined',
@@ -264,6 +257,10 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
             extra = ()
             options = [f'-DPLAYLIST_STEM="{PLAYLIST_STEM}"'] if source == 'playlist' else []
             if source == 'raster':
+                # Optional high-resolution and CPU affinity bindings belong to this port.
+                options.extend(('-iquote', SRC))
+                if '-DFAJITA_LINUX_739=1' in flags:
+                    options.append('-DRASTER_AFFINITY=1')
                 options.extend(flag for flag in ('-DWITH_RETINA=1', '-DPROBE_DENSITY=1',
                                                 '-DFAJITA_LINUX_739=1') if flag in flags)
                 if '-DWITH_RETINA=1' in options and '-DFAJITA_LINUX_739=1' in options:
@@ -439,11 +436,11 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
                                'lib/libgobject-2.0.so.0', 'lib/libgcc_s.so.1', 'lib/libc.so.6'))
     # PID 1 uses the same process placement and weights as the display governor.
     # Its static link discards unrelated sections, including the display ABI.
-    bridge = rust_library(scratch, 'scanout')
+    scanout = rust_library(scratch, 'scanout')
     for source, dest in native:
         opts = init_flags if dest == 'init' else ()
         compile_one(dest, *arm64, *flags, *opts, '-static', '-Wl,--gc-sections,-s', start, init,
-                    SRC/source, *([bridge] if dest == 'init' else []), musl/'lib'/'libc.a', builtins, fini)
+                    SRC/source, *([scanout] if dest == 'init' else []), musl/'lib'/'libc.a', builtins, fini)
     if '-DWITH_HARDWARE=1' in flags:
         kernels = ['scale']
         if '-DWITH_RETAIL_UI=1' in flags:
@@ -558,7 +555,7 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
         companion_libs = ['xl/lib/libglib-2.0.so.0']
     compile_one('bin/xbridge', *arm64, *flags, *neon, *companion_inc, '-I', scratch,
                 '-Wl,-no-pie,--allow-shlib-undefined',
-                '-Wl,--dynamic-linker=/lib/ld-musl-aarch64.so.1', start, init, SRC/'bridge.c', bridge,
+                '-Wl,--dynamic-linker=/lib/ld-musl-aarch64.so.1', start, init, SRC/'bridge.c', scanout,
                 *libraries(*damage, 'xl/lib/libX11.so.6', 'xl/lib/libXtst.so.6',
                            *(['xl/lib/libX11-xcb.so.1', 'xl/lib/libxcb.so.1']
                              if '-DWITH_HARDWARE=1' in flags and '-DFAJITA_LINUX_739=1' in flags else []),

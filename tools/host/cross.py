@@ -4,8 +4,8 @@ from pathlib import Path
 import subprocess
 import tarfile
 
-from image import file_sha, sha, require
-import packages
+from . import apk
+from .checks import file_sha, sha, require
 
 VERSION = '22.1.8'
 REVISION = 'ca7933e47d3a3451d81e72ac174dcb5aa28b59d1'
@@ -82,7 +82,7 @@ def host_flags(system, headers, openssl):
 def install_runtime(inputs, dest):
     """Copy the three pinned regular members only, without invoking a package manager."""
     files = {}
-    with packages.payload(inputs/RUNTIME, {'sha256': RUNTIME_SHA}) as archive:
+    with apk.payload(inputs/RUNTIME, {'sha256': RUNTIME_SHA}) as archive:
         for name, digest in OBJECTS.items():
             member = archive.getmember(RUNTIME_PATH+name)
             require(member.isfile(), 'expected regular compiler-rt object '+name)

@@ -4,7 +4,7 @@
 
 **Only the OnePlus 6T (`fajita`) is supported.** Start with an offline comparison of one subsystem. A useful first PR can be a table of differences and a test using invented data. You can do that without a phone, firmware or SDK.
 
-The [OnePlus Ace 3 porting notes](../ports/astonc/README.md) cover a Linux 7.3.9 RAM diagnostic on one Chinese 12 GB PJE110. The original PR1.3 loader, glibc 2.10.1, QtCore and QtGui 4.7.4 and Xorg 1.9.5 ran natively. The owner saw the N9 wallpaper centred on the AA551 at 1264 × 2780. A separate test delivered single-finger drags and taps from the S3910 through Nokia’s original mtev module to Qt. The phone returned directly to bootloader Fastboot with both slots unchanged. A separate run verified 438 continuous page flips. The original mcompositor loaded Nokia Swipe, and the owner dragged Calculator back to the original Chinese Home screen. Motion was uneven. Physical multitouch, GPU acceleration and full motion acceptance remain open.
+The [OnePlus Ace 3 porting notes](../ports/astonc/README.md) cover a Linux 7.3.9 RAM diagnostic on one Chinese 12 GB PJE110. The original PR1.3 loader, glibc 2.10.1, QtCore and QtGui 4.7.4 and Xorg 1.9.5 ran natively. The owner saw the N9 wallpaper centred on the AA551 at 1264 × 2780. A separate test delivered single-finger drags and taps from the S3910 through Nokia’s original mtev module to Qt. The phone returned directly to bootloader Fastboot with both slots unchanged. A separate run verified 438 continuous page flips. The original mcompositor loaded Nokia Swipe, and the owner dragged Calculator back to the original Chinese Home screen. The software path showed visible steps. The owner confirmed smooth, responsive dragging on Adreno 740. A subsequent flip check failed after Home returned. After the client migration and a fix for repeated vblanks, two RAM replays verified the original desktop and edge return with 48 intermediate positions each. Physical multitouch and full motion acceptance remain open.
 
 ## Example · OnePlus 6 and 6T
 
@@ -23,8 +23,8 @@ The [locked kernel sources](../ports/fajita/linux739.md#reproduce-offline) start
 
 | Layer | Starting points | What to establish |
 | --- | --- | --- |
-| Harmattan PR1.3 | [Retail file selection](../core/pr13/retail.py), [services](../ports/fajita/services.md), [EGL](../ports/fajita/egl/lib.rs) | Identify the original caller and the interface it needs. Keep the ARM32 ABI, Qt, Xorg, Home and Nokia Swipe behavior intact. |
-| Snapdragon 845 | [Kernel recipe](../ports/fajita/build_linux739.py), [Mesa](../ports/fajita/freedreno.py), [GLES worker](../ports/fajita/gles-worker.c) | Check AArch32 compatibility, kernel configuration, Adreno nodes, module dependencies and firmware names on both boards. |
+| Harmattan PR1.3 | [Retail file selection](../core/pr13/retail.py), [services](../ports/fajita/services.md), [EGL](../adapters/graphics/egl/lib.rs) | Identify the original caller and the interface it needs. Keep the ARM32 ABI, Qt, Xorg, Home and Nokia Swipe behavior intact. |
+| Snapdragon 845 | [Kernel recipe](../ports/fajita/build_linux739.py), [Mesa](../ports/fajita/freedreno.py), [GLES worker](../adapters/graphics/gles-worker.c) | Check AArch32 compatibility, kernel configuration, Adreno nodes, module dependencies and firmware names on both boards. |
 | Physical phone | [Board rules](../ports/fajita/board.py), [display](../ports/fajita/README.md#physical-display), [hardware](../ports/fajita/hardware.md) | Document panel, touch, power, audio, haptics and sensor differences. Keep calibration and hardware identities private. |
 | Host and recovery | [Pairing](../scripts/start_phone.py), [boot checks](../ports/fajita/paired_boot.py), [USB receiver](../ports/fajita/receiver.py) | Review the target's boot format, return path and recovery plan independently. A 6T profile belongs to one handset. |
 

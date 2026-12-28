@@ -20,7 +20,7 @@ import tarfile
 import ams641rw
 import board
 import build_panel
-import cross
+from shared import cross
 from shared import host_resources, host_work
 import llvm739
 import linux739

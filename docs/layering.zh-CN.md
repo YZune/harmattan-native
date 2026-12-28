@@ -4,7 +4,7 @@
 
 目标是让同一套 MeeGo Harmattan PR1.3 桌面运行在多块主板上。为已有芯片增加机型时，维护者应能从设备树、板级驱动和设备清单开始。换用新芯片时，还需实现相应的平台支持。新增机型的验收结果始终独立记录。
 
-**进度**　第一阶段进行中。6T 是当前支持的机型。Ace 3 已有临时 RAM 桌面和软件渲染基准，GPU、实体多指与完整动效验收仍待完成。下文的目录和配置是迁移目标。现有 `sh start` 仍只适用于 6T。
+**进度**　第一阶段已验收，第二阶段 Ace 3 的 Adreno 740 桌面和滑动定向复核已通过。6T 是当前支持的机型，其第二阶段 L4 和 Power 仍待验收。实体多指与完整动效验收仍待完成。下文的目录和配置是迁移目标。现有 `sh start` 仍只适用于 6T。
 
 ## 依赖方向
 
@@ -41,27 +41,52 @@
 
 两端已接入[共用归档工具](../tools/host/newc.py)、[原版文件提取](../core/pr13/retail.py)、[面板几何](../adapters/display/geometry.rs)和[输入处理](../adapters/input/mod.rs)。例如，为同样采用等宽缩放、上下留黑的面板接入触摸时，由机型提供竖屏尺寸和校准后的坐标。共用代码负责映射到 X 画布、处理从黑边进入的触点并生成 mtev 报告。面板上电、触控总线和触点采集仍需在新机上调通。
 
-第一批迁移前，`ports/astonc/` 顶层 19 个 Python 文件中有 16 个直接导入 6T 模块。迁移后还有 6 个，涉及 11 个不同模块。此处只统计 Python 源码中的直接导入。构建时读取的汇编、图形源码和输入锁也要逐项迁移。
+第一批迁移前，`ports/astonc/` 顶层 19 个 Python 文件中有 16 个直接导入 6T 模块。第一阶段结束时还有 6 个，涉及 11 个不同模块。第二阶段分离后端后，21 个文件中剩 4 个直接导入 6 个模块。此处只统计 Python 源码中的直接导入。整机镜像仍从 6T 目录读取会话组件、汇编、板级工具和输入锁。
 
-| Ace 3 中仍有依赖的文件 | 尚需迁移的部分 | 处理阶段 |
+| Ace 3 第一阶段后的依赖 | 涉及的部分 | 处理阶段 |
 | --- | --- | --- |
-| `renderer.py`、`softpipe.py` | EGL/GLES 桥接、Mesa 构建、ARM 链接及库校验 | 第二阶段，保留现有运行时库路径和 ABI |
+| `renderer.py`、`softpipe.py` | EGL/GLES 桥接、Mesa 构建、ARM 链接及库校验 | 第二阶段已消除直接导入，保留现有运行时库路径和 ABI |
 | `desktop_files.py`、`gui.py` | 原版桌面文件、Xorg、Qt 头文件和虚拟显示驱动 | 第三阶段，两端按配置复用 |
-| `check.py`、`ram.py` | 内核准备、交叉工具链、板级编译和原生探针 | 第四阶段，随后移除对 6T 源码目录的查找 |
+| `check.py`、`ram.py` | 内核准备、板级编译和原生探针 | 第四阶段，随后移除对 6T 源码目录的查找 |
 
-从仓库根目录运行以下[隔离测试](../tools/tests/test_layers.py)。需要 Python 3.12 以上版本和支持 2024 edition 的 Rust。测试只复制共用源码和必要的测试入口，不复制任何机型。它会检查归档、临时目录和 PR1.3 模块，还会用一块假设的 960 × 1920 面板编译并运行触控用例。
+从仓库根目录运行以下[隔离测试](../tools/tests/test_layers.py)。需要 Python 3.12 以上版本、支持 2024 edition 的 Rust 和主机 C 编译器。测试只复制共用源码和必要的测试入口，不复制任何机型。它会检查归档、临时目录和 PR1.3 模块，还会用一块假设的 960 × 1920 面板编译并运行触控用例。
 
 ```sh
 python3.12 -B -m unittest discover -s tools/tests -v
 ```
 
-再按[主机开发指南](development.zh-CN.md)和 [Ace 3 移植记录](../ports/astonc/README.zh-CN.md)验证各机型。保留对照结果。6T 的离线构建可逐字节比较启动镜像、硬件包和清单。Ace 3 的清单新增 `shared` 源码摘要，应按启用的配置核对，并用原版文件系统验证镜像。两端的真机验收仍待完成。
+再按[主机开发指南](development.zh-CN.md)和 [Ace 3 移植记录](../ports/astonc/README.zh-CN.md)验证各机型。保留对照结果。6T 的离线构建可逐字节比较启动镜像、硬件包和清单。Ace 3 的清单新增 `shared` 源码摘要，应按启用的配置核对，并用原版文件系统验证镜像。第一阶段验收已完成。后续改动按各批的影响范围重新验收。
 
 ## 第二阶段　分离图形后端
 
-先记录 EGL/GLES 命令协议、上下文与缓冲区所有权。把工作进程里的 surface 创建、提交、读回和销毁按 GBM 与 pbuffer 划分。由构建配置选择后端，Rust 负责状态与错误处理，C 限于原生绑定。渲染器校验按配置保留明确预期，拒绝意外软件回退。
+### 已分离的接口
 
-保留 6T 的 Adreno 630 和 Ace 3 的 softpipe 基准。Ace 3 仅显示配置继续禁用 GPU。另建 Adreno 740 配置，先验证固件、MSM 渲染节点和测试帧，再运行同一条 700 ms 返回轨迹。核对实际渲染进程、原版合成器加载的 Nokia Swipe、端点像素、中间帧与时序。各后端通过对应检查后移除公共代码里的机型条件。
+[构建配置](../adapters/graphics/bridge.py)为每个工作进程选择一种原生窗口和一个预期渲染器。构建时检查 AArch64 ELF、动态依赖和导入的窗口函数。运行时逐字匹配 Mesa 的 `GL_RENDERER`，再核对测试帧的颜色、行序和通道。渲染器不匹配时启动失败。
+
+| 配置 | 原生窗口 | 输出路径 | 当前用途 |
+| --- | --- | --- | --- |
+| 6T · `FD630` | [GBM](../adapters/graphics/gbm_surface.h) | 线性 ARGB8888，支持复制和原有的 Xorg DMA-BUF 交接 | 保持 Adreno 630 桌面及应用桥接 |
+| Ace 3 · `softpipe` | [无窗口系统的 EGL pbuffer](../adapters/graphics/pbuffer_surface.h) | 读回 RGBA，由 [Rust](../adapters/graphics/readback.rs) 上下翻转并转成 BGRA | 现有临时 RAM 桌面及回放的 CPU 对照 |
+| Ace 3 · `FD740` | GBM | 线性缓冲区复制，关闭 Xorg 共享 | [可选的临时镜像](../ports/astonc/ram.py)已验证 MSM 渲染节点和 FD740 测试帧 |
+
+1. **命令和上下文。** [ARM32 客户端](../adapters/graphics/egl/lib.rs)与 [AArch64 工作进程](../adapters/graphics/gles-worker.c)共用[命令表](../adapters/graphics/gles_api.py)。保留 48 字节包头、8 MiB 批次、上下文及读写目标标识。只有原版 mcompositor 和 Nokia Swipe 决定动画与手势。
+2. **窗口所有权。** [Rust](../adapters/graphics/backend.rs)管理启动用的绘制目标和客户窗口。创建 EGL 表面失败时先取错误码，再释放底层窗口。销毁顺序为收回待确认的前缓冲、销毁 EGL 表面、释放底层窗口。应用自己的[离屏 pbuffer](../adapters/graphics/gles/pbuffers.rs)与后端选择相互独立。
+3. **提交和回收。** GBM 在换帧后锁住前缓冲。复制结束即释放，交给 Xorg 时则按[回执](../adapters/graphics/gles/screen.rs)决定何时释放。pbuffer 使用独立读回区，禁止导出 DMA-BUF。原版应用、桌面内容和 854 × 480 的 X 画布不随配置改变。
+
+### ARM32 客户端与核验进度
+
+[链接规则](../adapters/graphics/bridge.py)按合成器和应用选择兼容层，保持 EGL 内部符号私有，只有合成器链接 XDamage 和 XFixes。两端共用[桌面绘制](../adapters/graphics/paint.cpp)和 [Qt 光栅化](../adapters/graphics/raster.cpp)源码。6T 单独选择高分辨率与 CPU 亲和性选项。[X11 动效采样](../adapters/graphics/motion_grid.h)只使用逻辑画布，只有 [6T 显示端](../ports/fajita/motion_tag.h)额外引入面板几何和滤波。Ace 3 构建端传入校验 X11 头文件所需的输入锁，RAM 加载程序由打包层单独构建。
+
+| 第二阶段检查 | 结果 |
+| --- | --- |
+| 去掉 6T 源码目录，交叉编译 Ace 3 两套渲染库 | FD740 的 16 个产物、softpipe 的 15 个产物均与各自基准逐字节相同 |
+| 构建 Ace 3 两套 RAM 镜像并用原版文件系统核验 | 均通过。两份 `desktop.z` 各自与迁移前相同，源码清单随迁移更新 |
+| 离线重建 6T AppGL、Motion、Raster、Retina | 单独对照图形改动，四种配置的启动镜像、硬件包、清单均逐字节相同 |
+| 真机验收 | 客户端迁移后，Ace 3 两次 FD740 临时启动回放与独立翻页压力复测均通过。本批按源码树 `49a9921b8e74` 定向验收后提交。6T L4 和单独的 Power 演练待完成 |
+
+### Adreno 740 真机验证
+
+[Ace 3 移植记录](../ports/astonc/README.zh-CN.md)列出了固件锁定、驱动构建、失败和复核结果。原版合成器加载了 Nokia Swipe，同一条 700 毫秒计算器边缘返回轨迹在迁移后的两轮中各记录到 48 个不同中间位置，迁移前为 49、50 个，softpipe 为 9 个。端点像素一致。仅显示配置继续禁用 GPU。机主已确认实体拖动流畅、跟手。密集提交复现了垂直消隐序号和时间戳重复。[Ace 3 适配层](../ports/astonc/flip.rs)现等待下一序号再提交，保留全部回执检查，同一压力测试通过 1,876 次翻页。保留原有阈值，先对照 CPU 复制和 Xorg 读回耗时，再考虑修改交接方式。
 
 ## 第三阶段　共用系统会话
 

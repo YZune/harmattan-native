@@ -55,7 +55,7 @@ def original_matches(path, expected):
 
 
 def llvm_checks(variable, tools):
-    import cross
+    from tools.host import cross
     compiler = output(tools/'clang', '--version') if os.environ.get(variable) else None
     yield variable + ' (upstream LLVM ' + cross.VERSION + ')', cross.match_compiler(compiler)
     for name in cross.TOOLS:
@@ -64,7 +64,7 @@ def llvm_checks(variable, tools):
 
 
 def kernel_checks():
-    import cross
+    from tools.host import cross
     host = platform.system(), platform.machine()
     yield 'macOS arm64 or Linux arm64/x86_64', host in (
         ('Darwin', 'arm64'), ('Linux', 'aarch64'), ('Linux', 'x86_64'))
@@ -119,7 +119,7 @@ def desktop_checks():
     lib = os.environ.get('HARMATTAN_LIBDEFLATE')
     yield 'HARMATTAN_LIBDEFLATE or libdeflate', Path(lib).is_file() if lib else bool(ctypes.util.find_library('deflate'))
     yield 'GLSLANG_VALIDATOR with -V and --vn', shader_header()
-    import cross
+    from tools.host import cross
     compiler = os.environ.get('HARMATTAN_ARMEL_CLANG', 'clang')
     yield 'HARMATTAN_ARMEL_CLANG (LLVM ' + cross.VERSION + ')', cross.match_compiler(output(compiler, '--version'))
     yield from llvm_checks('LLVM', Path(os.environ.get('LLVM', ''))/'bin')
@@ -154,7 +154,7 @@ def checks(scope):
         yield 'Python ' + module, True
     if scope == 'quick':
         return
-    sys.path.insert(0, str(PORT))
+    sys.path[:0] = [str(PORT.parents[1]), str(PORT)]
     if scope == 'kernel':
         yield from kernel_checks()
         return

@@ -1,20 +1,24 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-//! C boundary of the single-threaded Freedreno worker. See gles_objects.h
+//! C boundary of the single-threaded Mesa worker. See gles_objects.h
 //! and gles_protocol.h.
 //! No channel pointer or C callback is retained across a call.
 #![cfg_attr(not(test), no_std)]
 #![deny(unsafe_op_in_unsafe_fn)]
 
 extern crate alloc;
-#[path = "../scanout/dmabuf.rs"]
+#[path = "../backend.rs"]
+mod backend;
+#[path = "../dmabuf.rs"]
 mod dmabuf;
 mod errors;
 mod objects;
 mod pvrtc;
+#[path = "../readback.rs"]
+mod readback;
 mod reply;
-mod screen;
 #[cfg(not(test))]
 mod runtime;
+mod screen;
 #[cfg(test)]
 mod tests;
 mod uniforms;
@@ -41,6 +45,46 @@ const _: () = {
     assert!(size_of::<Record>() == 12 && size_of::<Reply>() == 12);
     assert!(size_of::<Errors>() == 40 && align_of::<Errors>() == 4);
 };
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gles_start_window(
+    window: &mut backend::Window,
+    ops: &backend::Operations,
+    startup: &backend::Startup,
+    context: *mut c_void,
+) -> i32 {
+    window.start(ops, startup, context)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gles_open_window(
+    window: &mut backend::Window,
+    ops: &backend::Operations,
+    boot: bool,
+) -> u32 {
+    window.open(ops, boot)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gles_close_window(window: &mut backend::Window, ops: &backend::Operations) {
+    window.close(ops)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gles_linear_frame(
+    width: u32,
+    height: u32,
+    argb: bool,
+    planes: i32,
+    offset: u32,
+) -> bool {
+    backend::linear_frame(width, height, argb, planes, offset)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gles_readback(dst: &mut readback::Page, src: &readback::Page) {
+    readback::readback(dst, src)
+}
 
 /// # Safety
 /// The header is a private copy. For a complete record, data covers the

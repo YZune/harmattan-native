@@ -2,7 +2,7 @@
 /* Independent C reference from the original ARM32 adapter. */
 #ifndef FAJITA_TEST_GLES_LAYOUT_H
 #define FAJITA_TEST_GLES_LAYOUT_H
-#include "../gles_wire.h"
+#include "../../../adapters/graphics/gles_wire.h"
 
 /* Records are padded to 32-bit alignment. Variable data is always inline. */
 static inline unsigned gl_record_size(unsigned bytes) {

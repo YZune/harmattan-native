@@ -17,6 +17,7 @@ import sys
 import check
 import reference
 import aa551
+import adreno
 import usb_identity
 import ram_image
 import pr13
@@ -24,8 +25,9 @@ import gui
 import desktop_pack
 import touch_hw
 import build_panel
-import cross
+from tools.host import cross
 from tools.host import fdt, host_resources, host_work
+from adapters.graphics import bridge
 from tools.host.checks import file_sha, require, sha
 
 PORT = Path(__file__).resolve().parent
@@ -65,14 +67,13 @@ VALUES = dict(NR_CPUS='8', ARM64_PA_BITS='48', LOG_BUF_SHIFT='18', CMA_SIZE_MBYT
               PANIC_TIMEOUT='6', LOCALVERSION='"-astonc-ram"', CMDLINE='"'+CMDLINE+'"',
               INITRAMFS_SOURCE='"astonc.cpio"')
 
-# Display and SPI4 have separate gates. GPU, video engine and Pixelworks
-# control remain disabled.
+# Display, Adreno and SPI4 have independent gates.
 OFF = ('gpu', 'gmu', 'gpucc', 'adreno_smmu', 'mdss', 'mdss_dsi0', 'mdss_dsi0_phy',
        'dispcc', 'videocc', 'camcc', 'qupv3_id_0', 'qupv3_id_1', 'spi4', 'pon_pwrkey',
        'pon_resin', 'pmk8550_rtc')
 
 
-def options(panel, *, fastboot=False, xorg=False, touch=False, replay=False):
+def options(panel, *, fastboot=False, xorg=False, touch=False, replay=False, gpu=False):
     enable, disable = ENABLE.copy(), DISABLE.copy()
     if panel:
         enable.extend(aa551.ENABLE)
@@ -85,6 +86,9 @@ def options(panel, *, fastboot=False, xorg=False, touch=False, replay=False):
         enable.extend(('INITRAMFS_COMPRESSION_GZIP', 'NET', 'UNIX', 'FILE_LOCKING'))
         disable.extend(('INITRAMFS_COMPRESSION_NONE', 'INET', 'IPV6', 'PACKET', 'NETDEVICES',
                         'RFKILL', 'NETFILTER', 'VSOCKETS', 'CAN', 'QRTR', 'NET_9P', 'NET_SCHED'))
+    if gpu:
+        require(xorg, 'Adreno requires the AA551 Xorg profile')
+        enable.extend(adreno.ENABLE)
     if touch:
         require(xorg, 'touch requires Xorg')
         for key in ('INPUT', 'QCOM_GENI_SE'):
@@ -109,8 +113,8 @@ def values(panel):
     return VALUES
 
 
-def configure(linux, obj, build, *, panel=False, fastboot=False, xorg=False, touch=False, replay=False):
-    enable, disable = options(panel, fastboot=fastboot, xorg=xorg, touch=touch, replay=replay)
+def configure(linux, obj, build, *, panel=False, fastboot=False, xorg=False, touch=False, replay=False, gpu=False):
+    enable, disable = options(panel, fastboot=fastboot, xorg=xorg, touch=touch, replay=replay, gpu=gpu)
     # Qualcomm defaults to many unrelated SoC pin and clock drivers.
     excluded = set()
     for path in ('drivers/clk/qcom/Kconfig', 'drivers/pinctrl/qcom/Kconfig.msm'):
@@ -122,11 +126,11 @@ def configure(linux, obj, build, *, panel=False, fastboot=False, xorg=False, tou
                     + ''.join(f'# CONFIG_{k} is not set\n' for k in sorted(set(disable) | excluded))
                     + ''.join(f'CONFIG_{k}={v}\n' for k,v in values(panel).items()))
     build('KCONFIG_ALLCONFIG='+str(seed), 'alldefconfig')
-    check_config((obj/'.config').read_text(), panel=panel, fastboot=fastboot, xorg=xorg, touch=touch, replay=replay)
+    check_config((obj/'.config').read_text(), panel=panel, fastboot=fastboot, xorg=xorg, touch=touch, replay=replay, gpu=gpu)
 
 
-def check_config(text, *, panel=False, fastboot=False, xorg=False, touch=False, replay=False):
-    enable, disable = options(panel, fastboot=fastboot, xorg=xorg, touch=touch, replay=replay)
+def check_config(text, *, panel=False, fastboot=False, xorg=False, touch=False, replay=False, gpu=False):
+    enable, disable = options(panel, fastboot=fastboot, xorg=xorg, touch=touch, replay=replay, gpu=gpu)
     cfg = dict(re.findall(r'^CONFIG_(\w+)=(.+)$', text, re.M))
     bad = [k for k, val in (dict.fromkeys(enable, 'y') | values(panel)).items() if cfg.get(k) != val]
     bad.extend(k for k in disable if cfg.get(k, 'n') != 'n')
@@ -135,7 +139,7 @@ def check_config(text, *, panel=False, fastboot=False, xorg=False, touch=False, 
     require(not bad, 'unacceptable RAM configuration '+', '.join(bad))
 
 
-def stage(linux, files, *, panel=False, fastboot=False, touch=False):
+def stage(linux, files, *, panel=False, fastboot=False, touch=False, gpu=False):
     src = linux/reference.DTS
     name = reference.BASE+'.dts'
     (src/name).write_text(reference.comparison_dts(files[name]))
@@ -143,6 +147,10 @@ def stage(linux, files, *, panel=False, fastboot=False, touch=False):
     if panel:
         aa551.stage(linux, files, fastboot=fastboot)
     keep = set(aa551.NODES) if panel else set()
+    if gpu:
+        require(panel and fastboot, 'unexpected GPU profile')
+        adreno.stage(linux)
+        keep.update(adreno.NODES)
     if touch:
         require(panel and fastboot, 'unexpected touch profile')
         touch_hw.stage(linux, files)
@@ -202,8 +210,9 @@ def check_reboot(tree):
             'unexpected PMK8550 bootloader reboot routing')
 
 
-def check_tree(tree, *, panel=False, touch=False):
+def check_tree(tree, *, panel=False, touch=False, gpu=False):
     check_reboot(tree)
+    adreno.check_tree(tree, gpu)
     require(reference.layout(tree) == reference.LAYOUTS[BOARD], 'not the pinned 12 GiB template')
     require(tree.root.strings('compatible') == ('oneplus,aston','qcom,sm8550'), 'wrong SoC')
     cluster = tree.node('/psci/power-domain-cluster')
@@ -239,6 +248,8 @@ def check_tree(tree, *, panel=False, touch=False):
         require(panel, 'unexpected touch tree')
         touch_hw.check_tree(tree)
     for n in tree.nodes.values():
+        if gpu and n.path in (adreno.GPU, adreno.GMU):
+            continue
         if touch and n.path == touch_hw.PANEL:
             continue
         if panel and n.path in (aa551.MDSS, aa551.PANEL):
@@ -250,10 +261,10 @@ def check_tree(tree, *, panel=False, touch=False):
             raise ValueError('unexpected RAM hardware '+n.path)
 
 
-def template(obj, build, *, panel=False, touch=False):
+def template(obj, build, *, panel=False, touch=False, gpu=False):
     build('qcom/'+BOARD+'.dtb')
     raw = (obj/reference.DTS/(BOARD+'.dtb')).read_bytes()
-    check_tree(fdt.parse(raw), panel=panel, touch=touch)
+    check_tree(fdt.parse(raw), panel=panel, touch=touch, gpu=gpu)
     # libfdt edits this in place before early_init_dt_scan() or memblock allocation.
     total = len(raw)+16384
     require(int.from_bytes(raw[4:8], 'big') == len(raw) and total < 2**21, 'bad DTB size')
@@ -283,7 +294,8 @@ def early_object(linux, llvm, rustc, env, *, panel=False):
 
 def userspace(work, obj, llvm, rustc, env, rootfs=None, *, panel=False, fastboot=False, xorg=False,
               usb_dir=usb_identity.DEFAULT, headers=None, gui_inputs=None, touch=False, refresh=False,
-              prefix=None, swipe=False, replay=False):
+              prefix=None, swipe=False, replay=False, firmware=None):
+    gpu = firmware is not None
     mtev = touch or replay
     serial = usb_identity.profile(usb_dir, create=True)
     tag = secrets.token_hex(8)
@@ -298,6 +310,7 @@ def userspace(work, obj, llvm, rustc, env, rootfs=None, *, panel=False, fastboot
                        *(['--cfg', 'live'] if refresh or prefix else []),
                        *(['--cfg', 'movie'] if refresh else []),
                        *(['--cfg', 'desktop'] if prefix else []),
+                       *(['--cfg', 'adreno'] if gpu else []),
                        *(['--cfg', 'swipe'] if swipe else []),
                        *(['--cfg', 'replay'] if replay else []),
                        *(['--cfg', 'return_fastboot'] if fastboot else []),
@@ -311,24 +324,25 @@ def userspace(work, obj, llvm, rustc, env, rootfs=None, *, panel=False, fastboot
     bootstrap = wire = None
     if prefix:
         bootstrap, wire = desktop_pack.build(work, obj, llvm, rustc, env, rootfs, gui_inputs, headers,
-                                             prefix, guest | desktop)
+                                             prefix, guest | desktop, gpu=gpu)
     archive = ram_image.ramdisk({k: (work/k).read_bytes() for k in ram_image.EXECUTABLES}, guest,
-                                desktop=desktop, touch=mtev, movie=refresh, bootstrap=bootstrap, tag=tag)
+                                desktop=desktop, touch=mtev, movie=refresh, bootstrap=bootstrap, tag=tag,
+                                firmware=adreno.firmware(firmware) if gpu else None)
     digest = ram_image.check_archive(archive, tag, retail=guest is not None, panel=panel, fastboot=fastboot,
-                                     xorg=xorg, touch=touch, refresh=refresh, wire=wire, swipe=swipe, replay=replay)
+                                     xorg=xorg, touch=touch, refresh=refresh, wire=wire, swipe=swipe, replay=replay, gpu=gpu)
     require(digest == sha(serial.encode()), 'compiled USB identity differs from profile')
     (obj/'astonc.cpio').write_bytes(archive)
     return tag
 
 
 INPUTS = (PORT/'handoff.rs', PORT/'init.rs', PORT/'platform.h', PORT/'board.S',
-          PORT/'ram.py', PORT/'usb_identity.py', PORT/'ram_image.py', PORT/'check.py', PORT/'reference.py',
+          PORT/'ram.py', PORT/'adreno.py', PORT/'usb_identity.py', PORT/'ram_image.py', PORT/'check.py', PORT/'reference.py',
           check.HOST/'arm64.S', check.HOST/'armv7.S')
 FILES = ('Image', 'astonc.cpio', 'astonc.dtb', 'System.map', '.config', 'boot.img')
 
 
 def provenance(retail=False, *, panel=False, fastboot=False, xorg=False, touch=False, refresh=False,
-               home=False, swipe=False, replay=False):
+               home=False, swipe=False, replay=False, gpu=False):
     require(not panel or retail, "AA551 requires PR1.3 checks")
     require(type(swipe) is bool and (not swipe or home), 'invalid Swipe profile')
     sources = INPUTS + (pr13.INPUTS if retail else ()) + (aa551.INPUTS if panel else ())
@@ -345,11 +359,13 @@ def provenance(retail=False, *, panel=False, fastboot=False, xorg=False, touch=F
     if home:
         require((touch or replay) and not refresh, 'desktop needs mtev')
         sources += desktop_pack.INPUTS
+        if gpu:
+            sources += (PORT/'gpu.py', PORT/'adreno.rs')
         sources += (PORT/'tests/edge.rs', PORT/'tests/capture.rs') if replay else (PORT/'direct.rs',)
     result = dict(board=BOARD, release=REV, reference=reference.REVISION,
                   sources={p.name: file_sha(p) for p in sources})
     common = [check.ROOT/'tools/host'/name for name in (
-        'checks.py', 'host_work.py', 'host_resources.py', 'newc.py', 'fdt.py', 'kgzip.py')]
+        'checks.py', 'host_work.py', 'host_resources.py', 'newc.py', 'fdt.py', 'kgzip.py', 'cross.py', 'apk.py')]
     if retail:
         common.extend((check.ROOT/'core/pr13/retail.py', check.ROOT/'tools/host/elf.py'))
     if xorg:
@@ -357,15 +373,19 @@ def provenance(retail=False, *, panel=False, fastboot=False, xorg=False, touch=F
     if touch or replay:
         common.extend(check.ROOT/'adapters/input'/name for name in (
             'mod.rs', 'contacts.rs', 'touch.rs', 'mtev.rs'))
-    result['shared'] = {p.relative_to(check.ROOT).as_posix(): file_sha(p) for p in common}
+    if gpu:
+        require(home and xorg, 'FD740 requires a desktop')
+        result['firmware'] = adreno.FIRMWARE.copy()
     if home:
+        renderer = bridge.Renderer.FD740 if gpu else bridge.Renderer.SOFTPIPE
+        common.extend(bridge.sources(renderer))
+        result['renderer'] = renderer.label
         shared = [check.HOST/name for name in desktop_pack.SHARED]
-        for group in ('egl', 'gles'):
-            shared.extend(sorted(p for p in (check.HOST/group).glob('*.rs') if not p.name.endswith('tests.rs')))
         if replay:
             result['edge_replay'] = desktop_pack.REPLAY
-        result.update(desktop=desktop_pack.PROFILE, swipe=swipe,
+        result.update(desktop=desktop_pack.GPU_PROFILE if gpu else desktop_pack.PROFILE, swipe=swipe,
                       graphics={str(p.relative_to(check.HOST)): file_sha(p) for p in shared})
+    result['shared'] = {p.relative_to(check.ROOT).as_posix(): file_sha(p) for p in common}
     if refresh:
         result['refresh'] = 'PR1.3-QMovie-AA551'
     if touch:
@@ -382,7 +402,7 @@ def provenance(retail=False, *, panel=False, fastboot=False, xorg=False, touch=F
 
 
 def save(obj, out, tag, *, retail=False, panel=False, fastboot=False, xorg=False, touch=False,
-         refresh=False, home=False, swipe=False, replay=False):
+         refresh=False, home=False, swipe=False, replay=False, gpu=False):
     host_work.durable(out)
     require((obj/'include/config/kernel.release').read_text().strip() == REV,
             'unexpected kernel release')
@@ -395,7 +415,7 @@ def save(obj, out, tag, *, retail=False, panel=False, fastboot=False, xorg=False
         shutil.copyfile(src, out/name)
     (out/'boot.img').write_bytes(ram_image.pack((out/'Image').read_bytes(),
                                                 (out/'astonc.cpio').read_bytes()))
-    features = dict(panel=panel, fastboot=fastboot, xorg=xorg, touch=touch, refresh=refresh, swipe=swipe, replay=replay)
+    features = dict(panel=panel, fastboot=fastboot, xorg=xorg, touch=touch, refresh=refresh, swipe=swipe, replay=replay, gpu=gpu)
     wire = (out/desktop_pack.PACK).read_bytes() if home else None
     usb_digest = ram_image.check_archive((out/'astonc.cpio').read_bytes(), tag, retail=retail,
                                          wire=wire, **features)
@@ -417,6 +437,7 @@ def verify(out, rootfs=None):
     manifest = json.loads(read('manifest.json'))
     require(isinstance(manifest, dict) and isinstance(manifest.get('tag'), str), 'invalid manifest')
     home = 'desktop' in manifest
+    gpu = 'firmware' in manifest
     swipe = manifest.get('swipe', False)
     replay = 'edge_replay' in manifest
     files = {name: read(name) for name in FILES}
@@ -430,19 +451,19 @@ def verify(out, rootfs=None):
     touch = "touch" in manifest
     refresh = "refresh" in manifest
     require(rootfs is None or retail, "not a PR1.3 build")
-    features = dict(panel=panel, fastboot=fastboot, xorg=xorg, touch=touch, refresh=refresh, swipe=swipe, replay=replay)
+    features = dict(panel=panel, fastboot=fastboot, xorg=xorg, touch=touch, refresh=refresh, swipe=swipe, replay=replay, gpu=gpu)
     require(manifest == provenance(retail, home=home, **features) | dict(
         tag=manifest['tag'], usb_sha256=manifest.get('usb_sha256'), sha256=digests),
             'manifest, source or image mismatch')
     kernel, archive = ram_image.split(files['boot.img'], retail=retail, xorg=xorg)
     require((kernel, archive) == (files['Image'], files['astonc.cpio']), 'wrong v4 payloads')
-    check_config(files['.config'].decode(), panel=panel, fastboot=fastboot, xorg=xorg, touch=touch, replay=replay)
-    check_tree(fdt.parse(files['astonc.dtb']), panel=panel, touch=touch)
+    check_config(files['.config'].decode(), panel=panel, fastboot=fastboot, xorg=xorg, touch=touch, replay=replay, gpu=gpu)
+    check_tree(fdt.parse(files['astonc.dtb']), panel=panel, touch=touch, gpu=gpu)
     usb_digest = ram_image.check_archive(archive, manifest['tag'], retail=retail, originals=rootfs,
                                          wire=files.get(desktop_pack.PACK), **features)
     require(usb_digest == manifest['usb_sha256'], 'wrong Ace 3 USB identity')
     ram_image.check_image(kernel, archive, files['astonc.dtb'], files['.config'],
-                          files['System.map'].decode(), REV, panel=panel, xorg=xorg, touch=touch, replay=replay)
+                          files['System.map'].decode(), REV, panel=panel, xorg=xorg, touch=touch, replay=replay, gpu=gpu)
     return manifest
 
 
@@ -472,7 +493,8 @@ def compile_probe(args, work):
         build_panel.host_headers(headers, cross.host_elf(inputs))
         env['PKG_CONFIG_PATH'] = f'{args.openssl}/lib/pkgconfig'
     check.kernel(inputs, linux, env)
-    stage(linux, files, panel=args.panel, fastboot=args.return_fastboot, touch=args.touch)
+    gpu = args.adreno is not None
+    stage(linux, files, panel=args.panel, fastboot=args.return_fastboot, touch=args.touch, gpu=gpu)
     jobs = host_resources.detect().jobs(cap=8)
     command = [make, '-s', '-C', linux, f'O={obj}', f'-j{jobs}', 'ARCH=arm64', 'LLVM=1',
                'KGZIP='+shlex.join([sys.executable, '-I', '-B', str(check.ROOT/'tools/host/kgzip.py')]),
@@ -483,20 +505,22 @@ def compile_probe(args, work):
         host_work.checked([*command, *targets], cwd=work, env=env)
 
     configure(linux, obj, build, panel=args.panel, fastboot=args.return_fastboot, xorg=args.xorg,
-              touch=args.touch, replay=args.edge_replay)
-    template(obj, build, panel=args.panel, touch=args.touch)
+              touch=args.touch, replay=args.edge_replay, gpu=gpu)
+    template(obj, build, panel=args.panel, touch=args.touch, gpu=gpu)
     early_object(linux, llvm, rustc, env, panel=args.panel)
     tag = userspace(work, obj, llvm, rustc, env, args.rootfs, panel=args.panel,
                     fastboot=args.return_fastboot, usb_dir=args.usb_dir, xorg=args.xorg, touch=args.touch,
                     headers=args.headers, gui_inputs=inputs.parent, refresh=args.refresh,
-                    prefix=args.desktop, swipe=args.swipe_test or args.edge_replay, replay=args.edge_replay)
+                    prefix=args.desktop, swipe=args.swipe_test or args.edge_replay, replay=args.edge_replay,
+                    firmware=args.adreno)
     print('Building', REV, 'with', jobs, 'jobs', flush=True)
     build('Image')
     name = 'arch/arm64/kernel/astonc_handoff.o'
     require(file_sha(obj/name) == file_sha(linux/(name+'_shipped')), 'wrong handoff object')
     save(obj, args.out, tag, retail=args.rootfs is not None, panel=args.panel,
          fastboot=args.return_fastboot, xorg=args.xorg, touch=args.touch, refresh=args.refresh,
-         home=args.desktop is not None, swipe=args.swipe_test or args.edge_replay, replay=args.edge_replay)
+         home=args.desktop is not None, swipe=args.swipe_test or args.edge_replay, replay=args.edge_replay,
+         gpu=gpu)
 
 
 def main():
@@ -521,7 +545,10 @@ def main():
     parser.add_argument('--tools', type=Path, default=Path('extracted/quickstart/tools'))
     parser.add_argument('--rustc', type=Path, default=Path('local/rust-1.100.1/bin/rustc'))
     parser.add_argument('--openssl', type=Path, default=Path('/opt/homebrew/opt/openssl@3'))
+    parser.add_argument('--adreno', type=Path, help='FD740 firmware directory, with --desktop pointing at Freedreno')
     args = parser.parse_args()
+    if args.adreno and not args.desktop:
+        parser.error("--adreno requires --desktop")
     if args.edge_replay and (not args.desktop or args.touch or args.swipe_test or not args.xorg):
         parser.error("--edge-replay requires --desktop and --xorg without --touch or --swipe-test")
     if args.swipe_test and not args.desktop:

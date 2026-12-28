@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 import re
 import struct
+from statistics import median
 
 import desktop_report as desktop
 from tools.host.checks import require
@@ -11,7 +12,8 @@ BLOCK = 480*4
 FRAME = BLOCK*854
 # At worst each word costs four data bytes plus one span header.
 MAX_PACKED = (FRAME//4)*6
-LIMIT = 64
+LIMIT = 96
+CPU_LIMIT = 64
 
 
 @dataclass(frozen=True)
@@ -134,19 +136,35 @@ def pages(stream, tag):
     require(not stream.read(1), 'oversized replay')
 
 
-def check(path, tag, stats):
-    require(path.is_file() and not path.is_symlink()
-            and path.stat().st_size <= LIMIT*(256+((MAX_PACKED+BLOCK-1)//BLOCK)*4096)
-            and stats['swipe'] == 2, 'expected isolated replay only')
-    with path.open('rb') as stream:
-        seq = [p for p, _ in pages(stream, tag)]
-    require(len(seq) >= 4 and seq[0].signature == desktop.CALC and seq[-1].signature == desktop.HOME
-            and seq[-1].number <= stats['flips'] and all(p.swap <= stats['swaps'] for p in seq)
-            and sum(bool(p.swap) for p in seq) <= stats['matches'], 'wrong replay endpoints')
+def positions(seq):
+    """Use distinct intermediate translations of the original application quad."""
     motion = []
     for p in seq:
         if p.moving and 0 < p.dx < 480000 and (not motion or p.dx != motion[-1].dx):
             motion.append(p)
+    return motion
+
+
+def timing(seq):
+    """KMS intervals for a checked recording, independent of transfer time."""
+    motion = positions(seq)
+    gaps = [b.at_us-a.at_us for a, b in zip(motion, motion[1:])]
+    require(gaps and min(gaps) > 0, 'no timed application movement')
+    return (f'{len(seq)} active pages, {len(motion)} intermediate positions in {sum(gaps)/1000:.1f} ms. '
+            f'Median gap {median(gaps)/1000:.1f} ms, longest {max(gaps)/1000:.1f} ms.')
+
+
+def check(path, tag, stats, *, gpu=False):
+    limit = LIMIT if gpu else CPU_LIMIT
+    require(path.is_file() and not path.is_symlink()
+            and path.stat().st_size <= limit*(256+((MAX_PACKED+BLOCK-1)//BLOCK)*4096)
+            and stats['swipe'] == 2, 'expected isolated replay only')
+    with path.open('rb') as stream:
+        seq = [p for p, _ in pages(stream, tag)]
+    require(4 <= len(seq) <= limit and seq[0].signature == desktop.CALC and seq[-1].signature == desktop.HOME
+            and seq[-1].number <= stats['flips'] and all(p.swap <= stats['swaps'] for p in seq)
+            and sum(bool(p.swap) for p in seq) <= stats['matches'], 'wrong replay endpoints')
+    motion = positions(seq)
     require(len(motion) == stats['points'] >= 2 and min(p.dx for p in motion) == stats['min_dx']
             and max(p.dx for p in motion) == stats['max_dx']
             and motion[-1].at_us - motion[0].at_us == stats['elapsed_us']

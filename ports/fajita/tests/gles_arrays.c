@@ -2,7 +2,7 @@
 /* ARM32 client ABI, including callback arguments and the exact packet words. */
 #include <assert.h>
 #include <string.h>
-#include "../gles_arrays.h"
+#include "../../../adapters/graphics/gles_arrays.h"
 
 enum { ARRAY = 0x8892, ELEMENT = 0x8893, U8 = 0x1401, U16 = 0x1403, FLOAT = 0x1406 };
 static unsigned binds, uploads, packets;

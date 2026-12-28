@@ -92,8 +92,10 @@ jobs:
             "$HARMATTAN_SCRATCH/astonc-desktop"
             rustc --edition=2024 --test --cfg live --cfg desktop --cfg swipe --cfg replay --cfg touch -Dwarnings ports/astonc/tests/desktop.rs -o "$HARMATTAN_SCRATCH/astonc-replay"
             "$HARMATTAN_SCRATCH/astonc-replay"
-            rustc --edition=2024 --test -Dwarnings ports/astonc/pbuffer.rs -o "$HARMATTAN_SCRATCH/astonc-pbuffer"
-            "$HARMATTAN_SCRATCH/astonc-pbuffer"
+            rustc --edition=2024 --test --cfg live --cfg desktop --cfg swipe --cfg replay --cfg touch --cfg adreno -Dwarnings ports/astonc/tests/desktop.rs -o "$HARMATTAN_SCRATCH/astonc-adreno"
+            "$HARMATTAN_SCRATCH/astonc-adreno"
+            rustc --edition=2024 --test -Dwarnings adapters/graphics/readback.rs -o "$HARMATTAN_SCRATCH/graphics-readback"
+            "$HARMATTAN_SCRATCH/graphics-readback"
             python -B scripts/check-host.py
             python -B ports/fajita/check_gles.py --extended
             python -B scripts/check-public-tree.py

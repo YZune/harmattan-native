@@ -16,7 +16,7 @@
 #include <sys/un.h>
 #include <sys/wait.h>
 #include <unistd.h>
-#include "gles_wire.h"
+#include "../../adapters/graphics/gles_wire.h"
 
 #define SOCKET_PATH "/tmp/fajita-app-gles.sock"
 #define WORKER "/bin/gles-worker"

@@ -21,7 +21,7 @@
 
 extern int gles_init(void);
 #if defined(MOTION_CHECK) || defined(SETTINGS_CHECK) || defined(UI_TRACE)
-#include "motion_tag.h"
+#include "motion_grid.h"
 #endif
 static Display *display;
 static struct fegl_display objects;

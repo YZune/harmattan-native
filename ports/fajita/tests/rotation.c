@@ -4,7 +4,7 @@
 #include <assert.h>
 #include <string.h>
 #include "../rotate.h"
-#include "../screen_wire.h"
+#include "../../../adapters/graphics/screen_wire.h"
 enum { HEIGHT = 854, WIDTH = 480, PITCH = SCREEN_RASTER_PITCH / 4 };
 #include "../screen_rotation.h"
 

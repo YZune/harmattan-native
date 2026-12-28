@@ -78,7 +78,7 @@ static void copy_row(unsigned char *dest, const unsigned char *pixels) {
 #define ioctl synchronise
 #define mmap map_memory
 #define munmap release_memory
-#include "../frame_map.h"
+#include "../../../adapters/graphics/frame_map.h"
 
 int main(void) {
     struct gbm_bo front[2] = {{.index = 0}, {.index = 1}};

@@ -9,7 +9,7 @@ mod array_tests;
 mod buffers;
 mod client;
 mod display;
-#[path = "../scanout/dmabuf.rs"]
+#[path = "../dmabuf.rs"]
 mod dmabuf;
 mod draw;
 mod images;

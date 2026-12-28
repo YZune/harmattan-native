@@ -3,7 +3,7 @@
 #include <errno.h>
 #include <stdio.h>
 #include "../startup_pixels.h"
-#include "../startup_signal.h"
+#include "../../../adapters/graphics/startup_signal.h"
 
 struct fb_var_screeninfo {
     unsigned xres, yres, bits_per_pixel, xoffset, yoffset;

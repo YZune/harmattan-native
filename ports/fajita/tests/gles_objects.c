@@ -4,8 +4,8 @@
 #include <stddef.h>
 #include <string.h>
 #define PROBE_APPGL 1
-#include "../gles_objects.h"
-#include "../gles_wire.h"
+#include "../../../adapters/graphics/gles_objects.h"
+#include "../../../adapters/graphics/gles_wire.h"
 #include "gles_layout.h"
 #include "uniforms.h"
 

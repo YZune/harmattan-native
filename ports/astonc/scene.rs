@@ -38,6 +38,41 @@ impl Counts {
     }
 }
 
+// A root sampled before Home is ready can be skipped. Only cache a
+// signature together with the bytes of the corresponding presented page.
+#[derive(Default)]
+struct Presented {
+    data: Vec<u8>,
+    signature: u64,
+}
+
+impl Presented {
+    fn sample(&self, root: &[u8]) -> (bool, u64) {
+        if self.data == root {
+            (false, self.signature)
+        } else {
+            (true, gui::signature(root))
+        }
+    }
+
+    fn update(&mut self, root: &[u8], signature: u64) {
+        self.data.clear();
+        self.data.extend_from_slice(root);
+        self.signature = signature;
+    }
+}
+
+#[test]
+fn skipped_root_cannot_change_the_signature_of_a_repeated_page() {
+    let mut shown = Presented::default();
+    let home = b"first Home";
+    let signature = gui::signature(home);
+    assert_eq!(shown.sample(home), (true, signature));
+    shown.update(home, signature);
+    assert_eq!(shown.sample(b"pending"), (true, gui::signature(b"pending")));
+    assert_eq!(shown.sample(home), (false, signature));
+}
+
 #[derive(Default)]
 pub struct ResultSet {
     stage: u8,
@@ -179,7 +214,7 @@ impl ResultSet {
         notify: &mut impl FnMut(u8),
     ) -> Result<(), (u8, i32)> {
         let mut root = vec![0; xroot::BYTES];
-        let mut previous = Vec::new();
+        let mut previous = Presented::default();
         let entered = Instant::now();
         let mut home_since = None;
         let mut returned = None;
@@ -207,10 +242,8 @@ impl ResultSet {
             let swap = reader.swaps.latest;
             self.swaps = swap.number;
             let fresh = swap.number != last_swap;
-            let changed = previous != root;
-            if changed {
-                self.last = gui::signature(&root);
-            }
+            let (changed, signature) = previous.sample(&root);
+            self.last = signature;
             let at_home = self.last == pages::HOME;
             let at_calc = self.last == pages::CALC;
             if self.home == 0 && !at_home {
@@ -257,7 +290,7 @@ impl ResultSet {
                         self.motion.observe(swap, screen.clock.last_us);
                     }
                 }
-                previous.clone_from(&root);
+                previous.update(&root, signature);
             }
             if self.home == 0
                 && at_home

@@ -2,7 +2,7 @@
 
 [简体中文](README.zh-CN.md) · [Porting guide](../../docs/porting.md) · [Supported hardware](../../STATUS.md)
 
-**The original PR1.3 desktop ran on one Chinese 12 GB PJE110 from RAM on Linux 7.3.9.** Xorg and QtGui drove the AA551. The owner swiped from Calculator to Home using the S3910, original mtev, mcompositor and Nokia Swipe. Motion was visibly uneven. Every desktop test returned directly to bootloader Fastboot with both slots unchanged.
+**The original PR1.3 desktop ran on one Chinese 12 GB PJE110 from RAM on Linux 7.3.9.** Xorg and QtGui drove the AA551. The owner swiped from Calculator to Home using the S3910, original mtev, mcompositor and Nokia Swipe. That softpipe run showed visible steps. Two later Adreno 740 replays passed the original desktop and edge-return checks. Every desktop test returned directly to bootloader Fastboot with both slots unchanged.
 
 Only the 6T is supported. Keep its images, pairing records and boot procedures separate. Neither `sh start` nor `scripts/fajita.py` targets the Ace 3.
 
@@ -61,7 +61,7 @@ On the phone, 438 consecutive flips took 34.949 s from the first event to the la
 
 **Original desktop.** A separate RAM session reached the Chinese Blanco launcher 13.116 s after the boot request. The [session check](session.rs) found the original `mcompositor`, `libmcompositor.so.1`, QtOpenGL and Nokia’s `libnokiaswipeextension.so` in one process. It verified both X11 ownership selections, the active window, the launcher, mtev, mthemedaemon, GConf, both D-Bus instances and the separate EGL/GLES renderer. Two matching reports arrived. The [active page readback](pages.rs) matched the X root at all 409,920 logical pixel centres. The Mac also compared all 480 × 854 RGB pixels with an independent ARM virtual board capture. Bootloader Fastboot returned after 100.28 s. Both slots were unchanged.
 
-The original `meegotouchhome` draws 21 launcher entries with the original icons, fonts and Chinese labels. The top strip is blank without sysuid. The calendar icon uses the packaged default. Most entries have no app or activation service here. The [ARM32 client](../fajita/egl-window.c) passes the compositor’s own GLES calls to the [ARM64 worker](../fajita/gles-worker.c). Mesa 25.2.7 softpipe renders on the CPU. [Rust](pbuffer.rs) converts the pbuffer scanline order and channels. No Adreno device is enabled.
+The original `meegotouchhome` draws 21 launcher entries with the original icons, fonts and Chinese labels. The top strip is blank without sysuid. The calendar icon uses the packaged default. Most entries have no app or activation service here. The [ARM32 client](../../adapters/graphics/egl-window.c) passes the compositor’s own GLES calls to the [ARM64 worker](../../adapters/graphics/gles-worker.c). The baseline uses Mesa 25.2.7 softpipe on the CPU. [Rust](../../adapters/graphics/readback.rs) converts the pbuffer scanline order and channels. The baseline keeps Adreno disabled.
 
 **Edge test.** In a diskless virtual machine, a simulated left-edge drag delivered through mtev moved the original Calculator across three distinct sampled positions and restored the identical launcher. The physical test uses a separate [S3910 reader](direct.rs). Only the original applications and Nokia Swipe handle gestures. The [desktop check](scene.rs) compares the 37 × 36 grid at the original swap, on the X root and on the active page. It checks the Calculator and Home endpoints in full. Two or more distinct intermediate translations and a completed contact with IRQ activity establish a functional edge return. Keep this separate from the [full motion and timing checks](../fajita/mcompositor.md#what-qualifies-as-a-pass).
 
@@ -69,7 +69,70 @@ The original `meegotouchhome` draws 21 launcher entries with the original icons,
 
 **Recorded baseline.** A fresh replay used the same 700 ms stroke, cached the scaled scanlines, ran the AArch64 softpipe worker on CPU 7 and encoded the pages after motion ended. All 28 pages from Calculator to Home arrived in order with their original KMS timestamps. Nine distinct intermediate translations spanned 806 ms. The median gap between those positions was 100 ms and the longest was 123 ms. The median rotate-and-scale time was 5.2 ms. This demonstrates functional motion with visible steps. It does not establish smooth playback. All Home pixel centres matched again and the phone returned directly to bootloader Fastboot after 93.91 s.
 
-**Next graphics step.** Keep this CPU run as a reference for Adreno 740. Before trying GPU drawing on the phone, check the SM8550 firmware dependencies and MSM render node in a separate configuration. The current [display-only check](ram_image.py) excludes GPU loading. Keep that check intact. Validate a rendered test frame first, then compare the same original Home and Calculator pixels, intermediate translations and timing through Nokia Swipe. Keep the original gesture thresholds and animation timing.
+### Check the Adreno 740 worker offline
+
+Set `FREEDRENO` to the verified Mesa 25.2.7 Freedreno `install/usr` prefix. The same prefix used by the 6T build works here. Use the project defaults for LLVM, Rust 1.100.1, the AArch64 musl target and local Mesa inputs or set `--llvm`, `--rustc` and `--inputs`. This check requires no original media, phone or firmware.
+
+```sh
+python3.12 -B ports/astonc/gpu.py --mesa "$FREEDRENO"
+```
+
+The [offline check](gpu.py) verifies driver, header and loader digests, cross-links the FD740 worker using the [shared profile](../../adapters/graphics/bridge.py), checks ELF dependencies and GBM window calls, then prints the digest. The temporary build is removed on exit. The command creates no boot image and never accesses USB. The standalone link cannot test firmware or the render node. Without `--adreno`, `ram.py --desktop` accepts only the pinned softpipe files. The manifest records the selected renderer and shared source digests. Verify older images with their matching tools.
+
+### Build the Adreno 740 RAM profile
+
+Use new output directories and the original PR1.3 filesystem and headers described below. Place local copies of `a740_sqe.fw` and `gmu_gen70200.bin` from [linux-firmware](https://kernel.googlesource.com/pub/scm/linux/kernel/git/firmware/linux-firmware/+/30979b116b5c5857b72c4332db8db0ff1ca2dc08) and the [OPLUS-signed `a740_zap.mbn`](https://github.com/TheMuppets/proprietary_vendor_oneplus_sm8550-common/blob/f5bb9eb92847df50c0338f15ee331b841d17dce7/proprietary/vendor/firmware/a740_zap.mbn) together in `$FIRMWARE`. [Input checks](adreno.py) pin all three digests. The generic ZAP failed authentication on this phone. Keep firmware and images private.
+
+```sh
+python3.12 -B ports/astonc/gpu.py --build-mesa artifacts/astonc-fd740-01
+python3.12 -B ports/astonc/ram.py --rootfs "$ROOTFS" --panel --return-fastboot \
+  --xorg --headers "$HEADERS" --edge-replay --desktop artifacts/astonc-fd740-01 \
+  --adreno "$FIRMWARE" --out artifacts/astonc-gpu-01
+python3.12 -B ports/astonc/verify.py artifacts/astonc-gpu-01 --rootfs "$ROOTFS"
+```
+
+These are offline steps. A phone run requires a separate paired RAM session. The [kernel profile](adreno.py) enables GPUCC, GMU, the Adreno SMMU and devfreq cooling. A small guard in the staged Linux probe defers binding until PID 1 requests it after the return target and AA551 modeset have been checked. [Rust](adreno.rs) checks the driver, device number and MSM chip ID `0x43050a01`. Only the worker inherits the render descriptor. It must report `FD740` and pass the test frame before the desktop starts. GBM uses linear copies with Xorg buffer sharing disabled.
+
+Use the Ace 3 Mesa build for RAM. On this device the stock sampler truncated interpolated texture coordinates and shifted some edge colours by one or two levels. [The build](gpu.py) selects nearest-even coordinate rounding on A7xx. It leaves the 6T prefix, compositor, gesture thresholds, timings and reference pixels unchanged.
+
+### Adreno 740 on the phone · 2026-12-28
+
+Two separate Linux 7.3.9 RAM builds passed `verify.py --rootfs "$ROOTFS" --run "$RUN"` with the matching image directory. Both verified the MSM node and FD740 test frame, then the original PR1.3 Xorg, mcompositor with Nokia Swipe, meegotouchhome and Calculator. The full launcher RGB readbacks matched the software baseline byte for byte. The original Calculator and returned Home passed the full logical pixel checks. The phone returned to bootloader Fastboot after 98.16 and 96.50 seconds with both slots unchanged.
+
+[The same 700 ms mtev replay](tests/edge.rs) ran on the phone for each row. [The host](edge_report.py) reconstructs every recorded XRGB page and checks both endpoints and the sampled compositor swaps. Times measure the gaps between successive distinct intermediate application positions using KMS flip timestamps. The span runs from the first such position to the last, including motion after release.
+
+| Renderer | Pages | Positions | Span (ms) | Median gap (ms) | Longest gap (ms) | Gaps > 50 ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| softpipe | 28 | 9 | 806.0 | 100.1 | 123.4 | 8 / 8 |
+| FD740 · 1 | 52 | 49 | 827.7 | 15.0 | 40.4 | 0 / 48 |
+| FD740 · 2 | 53 | 50 | 867.3 | 20.4 | 37.1 | 0 / 49 |
+
+Both GPU runs advanced monotonically. Each had one gap over 33.33 ms. The higher update rate does not establish a locked 60 fps, optical panel timing, physical touch latency or full motion acceptance. X root readback, rotation and scaling still use the CPU.
+
+Keep the earlier failures separate. A skipped root could leave a stale signature, so [the observer](scene.rs) now caches the pixels and signature together. The first fast replay exhausted 64 pages. FD740 can now keep 96 and still fails on overflow. The reduced kernel also failed MSM cooling registration. Enabling `DEVFREQ_THERMAL` fixed that error with all DRM checks intact. Sustained thermal behaviour remains untested.
+
+**Separate hands-on test.** With FD740, physical S3910 input and the original mtev and Nokia Swipe, the owner found the Calculator drag smooth and responsive. The phone recorded 32 intermediate positions over 499 ms with a longest KMS gap of 34.1 ms. The original Home returned and its RGB readback matched the reference. These intervals do not measure touch-to-display latency.
+
+The longer manual session failed after that return. After 422 accepted flips the active framebuffer check succeeded, then [the flip event check](flip.rs) rejected the next receipt (desktop stage 45, error 1015). The report does not identify the rejected field. Preserve the failure separately from both automated passes. The extended session and higher input report limit were local to this test. The normal RAM timeouts are unchanged.
+
+### Repeated DRM events after Home
+
+On Linux 7.3.9 the MSM DPU completes a flip with `drm_crtc_send_vblank_event()`, which reads the last recorded vblank counter and time. Two distinct submissions can therefore receive the same pair. The [Rust adapter](flip.rs) now distinguishes a repeated pair (stage 45, error 1511) from a regression, bad event header, cookie, CRTC or microsecond field. The old 1015 report cannot prove which field failed in the manual session.
+
+After the first flip, use an absolute `DRM_IOCTL_WAIT_VBLANK` for the previous accepted sequence plus one, including 32-bit wrap. Use the selected index in the DRM resource list for the wait and the CRTC object ID for the flip. If the counter has already advanced, the wait returns immediately. A failed wait or stale reply stops the desktop at stage 49. Only a valid flip event and matching active page can advance the clock. The wait never substitutes for a receipt.
+
+Two diagnostic builds added load for up to 19 seconds after the normal Calculator return. Redrawing Home with full pixel checks passed 708 flips. Reusing the two verified Home buffers on unchanged reads with extra page samples triggered 1511 on flip 98 without launching Settings. The cookie, CRTC and active framebuffer matched. With the wait enabled, the same rapid submissions passed 1,876 flips. Counts include the desktop and swipe. These additional submissions are confined to the diagnostic builds and cannot measure panel refresh rate.
+
+### Phase 2 device recheck
+
+Two fresh RAM images used the same source tree `49a9921b8e74` before the acceptance notes. Both ran the standard 700 ms replay without additional submissions. Each passed `verify.py` with the original filesystem and the matching run directory. The FD740 test frame passed, and [process and library checks](session.rs) confirmed PR1.3 Xorg with mtev, mcompositor with Nokia Swipe, Home and Calculator. The desktop payload and the full Home RGB readback matched the pre-move GPU baseline byte for byte. The two endpoints matched and the intermediate positions advanced monotonically.
+
+| Run | Flips | Replay pages | Positions | Span (ms) | Median gap (ms) | Longest gap (ms) | Gaps > 50 ms | Fastboot return (s) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 101 | 50 | 48 | 846.7 | 17.6 | 34.5 | 0 / 47 | 98.12 |
+| 2 | 102 | 50 | 48 | 875.0 | 19.5 | 51.4 | 1 / 47 | 96.16 |
+
+The first two intermediate positions in run 2 were 51.4 ms apart. For the second page, CPU painting took 22.8 ms and the wait and flip together took 1.0 ms. Keep this sample in the results. A sustained 60 fps remains unverified. Both slots were unchanged. These checks cover automated motion and flip ordering on the Ace 3. The earlier hands-on result remains separate. The extended physical session was not repeated.
 
 ## Repeat the host checks
 
@@ -101,7 +164,7 @@ python3.12 -B ports/astonc/verify.py artifacts/astonc-probe-01
 python3.12 -B scripts/scratch.py check
 ```
 
-- [ram.py](ram.py) builds a 4 KiB ARM64 kernel from the locked 7.3.9 baseline. It removes the legacy SDM845 load offset, compiles a restricted board and checks the USB power and clock path. The PSCI cluster power domain supplies the RPMh controller. All profiles omit block devices, loadable modules, IP networking, radios, remote processors, GPU and USB host mode. Display and touch default to off.
+- [ram.py](ram.py) builds a 4 KiB ARM64 kernel from the locked 7.3.9 baseline. It removes the legacy SDM845 load offset, compiles a restricted board and checks the USB power and clock path. The PSCI cluster power domain supplies the RPMh controller. All profiles omit block devices, loadable modules, IP networking, radios, remote processors and USB host mode. Display, touch and Adreno default to off.
 - [handoff.rs](handoff.rs) reads the bootloader FDT in RAM and edits only the separate board template. [platform.h](platform.h) binds it before Linux scans memory. The template, enforced command line and built-in initramfs exclude vendor FDT device bindings, external boot arguments and external init programs. An early rejection requests a PSCI reset. A separate 105-second reset timer starts once kernel timers are available. Neither mechanism can guarantee recovery from a hang before it runs.
 - [init.rs](init.rs) mounts only virtual filesystems, reads the running release, page size and CPU masks, runs the two ELF probes, checks a private SysV segment, and offers a fixed report over a USB ACM function. It provides no shell, command input or USB networking. After the observation window the diagnostic requests the reboot target selected at build time.
 - [verify.py](verify.py) checks the [Android v4 container](https://source.android.com/docs/core/architecture/bootloader/boot-image-header), Linux header, embedded configuration, exact board and archive locations, static ELF headers and source and output digests. The base archive has only the two assembly probes and PID 1. The optional PR1.3 profile also checks the dynamic ARM32 probe and its original dependencies. Use the matching source revision. Use only trusted local builds. The manifest checks consistency.
@@ -159,7 +222,7 @@ python3.12 -B scripts/scratch.py check
 - The boot image still fits the 32 MiB limit. [The packer](desktop_pack.py) puts paths, modes, lengths and two SHA-256 digests in the initramfs. `desktop.z` contains only compressed bytes for this build. Keep both outputs and all original files private.
 - In a separately authorized RAM session, the host checks the device, location, unique ACM interface and image first. [Transfer](desktop_report.py) accepts only the matching tag, length and digest. Send the validated supplement at most once on this connection. The [receiver](supplement.rs) waits up to 28 s. The [ARM32 helper](inflate.rs) verifies both digests, with bounded expansion, before any additional file is created in RAM. There is no remote command or path input.
 - Save `upload.json` with the byte count and digest and `home.rgb` with the 854 ordered RGB rows next to the other private observations. [Verification](verify.py) requires the receipt, identical reference pixels, two complete reports and the same bootloader and A/B state on return.
-- Only `--edge-replay` saves `edge.acm`. Preserve the ordered `ASTONC-PAGE` and `ASTONC-X` lines with their terminating line feeds. [Capture](tests/capture.rs) stores at most 64 consecutive XRGB pages and encodes them after the animation. [The host](edge_report.py) checks the run tag, span lengths, every reconstructed page signature, matched swap samples, KMS sequence and timestamps and both endpoints. A gap, truncated transfer or capture on a physical input profile fails verification.
+- Only `--edge-replay` saves `edge.acm`. Preserve the ordered `ASTONC-PAGE` and `ASTONC-X` lines with their terminating line feeds. [Capture](tests/capture.rs) stores up to 64 consecutive XRGB pages for softpipe or 96 for FD740 and encodes them after the animation. [The host](edge_report.py) checks the run tag, span lengths, every reconstructed page signature, matched swap samples, KMS sequence and timestamps and both endpoints. A gap, truncated transfer or capture on a physical input profile fails verification.
 
 ## Stable USB identity and return target
 
@@ -212,7 +275,7 @@ Six vendor board overlays compiled and merged individually with a Kalama base, G
 One PJE110 reported project 23801, Android 16 build `PJE110_16.0.5.1301(CN01)`, Linux 5.15.197, 4 KiB pages, an unlocked bootloader and active slot A. Android reported `dtb_idx=1` and `dtbo_idx=5`. Neither these indices nor the device name uniquely identify a public overlay.
 
 - **ARM32 works on stock Android.** A 64-bit shell successfully ran the built-in ARM32 and AArch64 linkers with `--help`. Both ELF headers, exit codes and help responses matched. The kernel reports `aarch32_el0=0-2,5-6` with CPUs 0–7 online. Only CPUs 5 and 6 within the 3–6 frequency policy support ARM32. Read the eligible set on the target kernel before setting affinity.
-- **Kernel requirements.** The stock configuration enables `COMPAT`, `COMPAT_BINFMT_ELF` and `KUSER_HELPERS`. It disables `DEVTMPFS`, `SYSVIPC` and `RD_XZ`. The current [init](../fajita/init.c) mounts devtmpfs and the [GLES worker](../fajita/gles-worker.c) allocates SysV shared memory. The 7.3.9 compile check requires these options, including XZ ramdisk support. The original PR1.3 libraries ran later in the RAM test.
+- **Kernel requirements.** The stock configuration enables `COMPAT`, `COMPAT_BINFMT_ELF` and `KUSER_HELPERS`. It disables `DEVTMPFS`, `SYSVIPC` and `RD_XZ`. The current [init](../fajita/init.c) mounts devtmpfs and the [GLES worker](../../adapters/graphics/gles-worker.c) allocates SysV shared memory. The 7.3.9 compile check requires these options, including XZ ramdisk support. The original PR1.3 libraries ran later in the RAM test.
 - **Display and touch.** Android reports 1264 × 2780 physical pixels and a 1080 × 2376 override. The single direct multitouch device reports inclusive X 0–20224, Y 0–44480 and slots 0–9. S3910 and Synaptics TCM2 modules were loaded. These are stock observations. They do not establish display or touch operation on 7.3.9.
 - **Memory.** All 34 observed reserved-memory names with unit addresses occur in both public 23801 examples (plain and `-v2`). Android denied access to the actual ranges. The vendor modem node's name even differs from its `reg` start. Comparing the two vendor trees with the community `_12G` tree gives identical `reg` and `no-map` for the 20 shared region names after normalizing underscores to hyphens. The RAM diagnostic compares the actual address and length pairs independently of node names.
 
@@ -238,7 +301,7 @@ These are bootloader size queries. They reveal neither the bytes of the installe
 
 - **Memory.** The [community DTS files](https://github.com/Quiet-of-far/aston-mainline/tree/7bea433ed7afb882038233bc6bc161357e9fabf8/arch/arm64/boot/dts/qcom) replace the SoC reservations. The base, `_12G` and `_16G_A14` files contain 25, 25 and 24 reserved regions. The last also changes the secure and hardware-fence reservations. The checker compares memory and reservation paths, `reg`, `no-map` and effective status against each original 7.2 result, including the zero-size bootloader placeholder. A RAM capacity or Android version alone cannot choose a map.
 - **Peripherals.** The 7.2 Wi-Fi and front camera fragments reference `pcieport0` and `cci1_i2c1`, absent in the 7.3.9 base. [The reduced comparison](reference.py) omits these subsystems, UFS, audio and radio enablement. It retains the modem memory reservation without its service binding. USB at `/soc@0/usb@a600000` is limited to high-speed peripheral mode. It carried the serial reports. Type-C role changes and charging management need separate verification.
-- **Display and GPU.** Check the panel hardware ID and live Iris mode separately. The trial targets only the AA551 DSC candidate at `/soc@0/display-subsystem@ae00000/dsi@ae94000/panel@0`. The vendor list also includes VTDR6130. For the compile test, DRM 7.3.9 initializes bridge private state at attach and MSM DSI defaults to one slice per packet. The adaptation migrates `atomic_reset` to `atomic_create_state` and drops the old slice-per-packet assignment. It preserves both slices per line and the panel commands. The kernel and [Mesa 25.2.7](../fajita/freedreno.py) recognize chip ID `0x43050a01`. The [Android module list](https://github.com/LineageOS/android_device_oneplus_sm8550-common/blob/874a7347bf9259b8cef85a159d803806ece48379/modules.load) includes KGSL. Check the MSM render node and matching A740 firmware before reusing the private GLES path.
+- **Display and GPU.** Check the panel hardware ID and live Iris mode separately. The trial targets only the AA551 DSC candidate at `/soc@0/display-subsystem@ae00000/dsi@ae94000/panel@0`. The vendor list also includes VTDR6130. For the compile test, DRM 7.3.9 initializes bridge private state at attach and MSM DSI defaults to one slice per packet. The adaptation migrates `atomic_reset` to `atomic_create_state` and drops the old slice-per-packet assignment. It preserves both slices per line and the panel commands. The kernel and [Mesa 25.2.7](../fajita/freedreno.py) recognize chip ID `0x43050a01`. The [Android module list](https://github.com/LineageOS/android_device_oneplus_sm8550-common/blob/874a7347bf9259b8cef85a159d803806ece48379/modules.load) includes KGSL. The separate FD740 RAM profile uses the Linux MSM render node and the pinned A740 firmware.
 - **Touch.** In the merged vendor examples the enabled S3910 HBP node matches the community `/soc@0/geniqup@ac0000/spi@a90000/synaptics_tcm_hbp@0` at 19 MHz, IRQ 25, reset 24, coordinates 20224 × 44480. The 12640 × 27800 sibling is disabled. Linux 7.3.9 returned the same inclusive limits and slots 0–9 through `EVIOCGABS` on this phone. Applying the [6T geometry](../../adapters/display/geometry.rs) to the physical 1264 × 2780 display gives rows 265–2513 for the 480 × 854 desktop. In a disposable copy with only the panel dimensions changed, the existing [Rust input tracker](../../adapters/input/touch.rs) passed 5,056 synthetic margin entries and exits across all columns. Recheck rows 264/265 and 2513/2514 on hardware.
 
 ## Repeat the survey and continue validation

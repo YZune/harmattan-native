@@ -17,7 +17,7 @@ HOST = ROOT/'ports/fajita'
 sys.path[:0] = [str(ROOT), str(HOST)]
 import build_linux739
 import build_panel
-import cross
+from tools.host import cross
 from tools.host import fdt, host_resources, host_work
 from tools.host.checks import file_sha, require
 

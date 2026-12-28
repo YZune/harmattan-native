@@ -230,7 +230,7 @@ Individual updated runs ranged from 32.1 to 53.4 fps. A separate boot without th
 
 #### Settings scroll on Linux 7.3.9
 
-In a separate 2× trace, 55 of 104 Qt paints started and ended on different CPU clusters. Median paint time was 20.88 ms. The median interval between paints was 31.97 ms, and there was no compositor swap during the scroll. The [adapter](raster.cpp) uses the original booster's Settings identity to apply a [temporary CPU mask](retina_cores.h) once around the outer full-size paint. Nested 2× passes inherit it. The adapter restores and verifies the previous mask before publishing the page. Home, Maliit and Phone keep their existing scheduling.
+In a separate 2× trace, 55 of 104 Qt paints started and ended on different CPU clusters. Median paint time was 20.88 ms. The median interval between paints was 31.97 ms, and there was no compositor swap during the scroll. The [adapter](../../adapters/graphics/raster.cpp) uses the original booster's Settings identity to apply a [temporary CPU mask](retina_cores.h) once around the outer full-size paint. Nested 2× passes inherit it. The adapter restores and verifies the previous mask before publishing the page. Home, Maliit and Phone keep their existing scheduling.
 
 Two temporary RAM diagnostics each ran eight 3.2 s scrolls in the same Settings process in ABBA BAAB order. A used the previous affinity policy. B limited each full paint to the four performance cores. Both used the same display schedule. Each frame count and duration matched its own sequence of completed flips. The table pools the intervals of four scrolls per policy and excludes the ninth scroll and the separate mid-drag capture.
 

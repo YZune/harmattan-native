@@ -6,7 +6,9 @@
 
 use crate::xroot::{BYTES, windows::Swap};
 
-const LIMIT: usize = 64;
+// A 700 ms stroke plus the release animation can exceed 64 flips on
+// FD740. Keep consecutive pages, including both stationary endpoints.
+const LIMIT: usize = if cfg!(adreno) { 96 } else { 64 };
 const CHUNK: usize = 480 * 4;
 const _: () = assert!(BYTES == CHUNK * 854);
 
@@ -149,6 +151,25 @@ impl Capture {
         }
         !self.0.is_empty()
     }
+}
+
+#[test]
+fn never_truncate_a_replay_to_make_it_fit() {
+    let mut capture = Capture::default();
+    let frame = vec![0; BYTES];
+    let page = |number| Page {
+        number,
+        at: number as u64,
+        stages: [0; 5],
+        hash: 1,
+        swap: Swap::default(),
+        moving: false,
+    };
+    for i in 1..=LIMIT as u32 {
+        capture.record(page(i), &frame).unwrap();
+    }
+    assert_eq!(capture.record(page(LIMIT as u32 + 1), &frame), Err((11, 2)));
+    assert_eq!(capture.0.len(), LIMIT);
 }
 
 #[test]

@@ -19,6 +19,10 @@ const WM: &str = "/usr/bin/mcompositor";
 const HOME: &str = "/usr/bin/meegotouchhome";
 const CALC: &str = "/usr/bin/calc";
 const THEME: &str = "/usr/bin/mthemedaemon";
+#[cfg(adreno)]
+const PROBE: &str = "GLES renderer=FD740 size=854x480 pixel=ok\n";
+#[cfg(not(adreno))]
+const PROBE: &str = "GLES renderer=softpipe size=854x480 pixel=ok\n";
 const WORKER: &str = "/bin/gles-worker";
 const BUS: &str = "/bin/dbus-daemon";
 const GCONF: &str = "/usr/lib/gconf2/gconfd-2";
@@ -35,7 +39,7 @@ unsafe extern "C" {
     fn sched_setaffinity(pid: i32, bytes: usize, mask: *const u64) -> i32;
 }
 
-// SM8550 CPU7 is the Cortex-X3. Only the AArch64 softpipe process
+// SM8550 CPU7 is the Cortex-X3. Only the AArch64 worker process
 // can use it here. Keep the original 32-bit service affinities intact.
 #[cfg(aa551)]
 const RENDER_CPU: u32 = 7;
@@ -170,7 +174,13 @@ fn theme() -> io::Result<Process> {
     child
 }
 
-fn graphics(path: &str, channel: OwnedFd, mem: &File, log: &File) -> io::Result<Process> {
+fn graphics(
+    path: &str,
+    channel: OwnedFd,
+    mem: &File,
+    log: &File,
+    render: Option<File>,
+) -> io::Result<Process> {
     let fd = mem.as_raw_fd();
     if fd < 3 {
         return Err(io::ErrorKind::InvalidInput.into());
@@ -179,7 +189,36 @@ fn graphics(path: &str, channel: OwnedFd, mem: &File, log: &File) -> io::Result<
     c.stdin(channel)
         .stderr(log.try_clone()?)
         .env("FAJITA_GLES_RAM", fd.to_string());
+    if render.is_some() != (path == WORKER && cfg!(adreno)) {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
     if path == WORKER {
+        #[cfg(adreno)]
+        {
+            let node = render
+                .as_ref()
+                .ok_or(io::ErrorKind::InvalidInput)?
+                .as_raw_fd();
+            if node < 3 {
+                return Err(io::ErrorKind::InvalidInput.into());
+            }
+            c.env("GBM_BACKENDS_PATH", "/xl/lib")
+                .env("GBM_BACKEND", "dri")
+                .env("MESA_SHADER_CACHE_DISABLE", "true")
+                .env("FAJITA_RENDER_FD", node.to_string());
+            // Clear CLOEXEC only in the worker child. The parent drops
+            // the File after spawn, before the original manager starts.
+            unsafe {
+                c.pre_exec(move || {
+                    if fcntl(node, 2, 0) == 0 {
+                        Ok(())
+                    } else {
+                        Err(io::Error::last_os_error())
+                    }
+                });
+            }
+        }
+        #[cfg(not(adreno))]
         c.env("LIBGL_ALWAYS_SOFTWARE", "1")
             .env("GALLIUM_DRIVER", "softpipe")
             .env("EGL_PLATFORM", "surfaceless")
@@ -316,20 +355,26 @@ impl Desktop {
         let mut gl_log = supplement::memory().map_err(|_| 7)?;
         let wm_log = supplement::memory().map_err(|_| 7)?;
         reader.listen().map_err(|_| 8)?;
-        let mut worker = graphics(WORKER, renderer, &mem, &gl_log).map_err(|_| 9)?;
+        #[cfg(adreno)]
+        let node = Some(crate::adreno::open()?);
+        #[cfg(not(adreno))]
+        let node = None;
+        let mut worker = graphics(WORKER, renderer, &mem, &gl_log, node).map_err(|_| 9)?;
         let start = Instant::now();
         loop {
             if !worker.alive() || start.elapsed() >= Duration::from_secs(5) {
+                #[cfg(adreno)]
+                if let Ok(Some(status)) = worker.0.try_wait() {
+                    return Err(100 + status.code().unwrap_or(99).min(99) as u8);
+                }
                 return Err(9);
             }
-            if logged(&mut gl_log)
-                .is_some_and(|s| s.contains("GLES renderer=softpipe size=854x480 pixel=ok\n"))
-            {
+            if logged(&mut gl_log).is_some_and(|s| s.contains(PROBE)) {
                 break;
             }
             sleep(Duration::from_millis(20));
         }
-        let mut manager = graphics(WM, client, &mem, &wm_log).map_err(|_| 10)?;
+        let mut manager = graphics(WM, client, &mem, &wm_log, None).map_err(|_| 10)?;
         drop(mem);
         let start = Instant::now();
         let owner = loop {
@@ -428,6 +473,10 @@ impl Desktop {
                     "/xl/lib/libEGL.so.1",
                     "/xl/lib/libGLESv2.so.2",
                     "/xl/lib/libgallium-25.2.7.so",
+                    #[cfg(adreno)]
+                    "/xl/lib/libgbm.so.1",
+                    #[cfg(adreno)]
+                    "/xl/lib/dri_gbm.so",
                 ],
             ),
             owns(&self.theme, &[THEME]) && owns(&self.settings, &[GCONF, "/lib/libgconf-2.so.4"]),

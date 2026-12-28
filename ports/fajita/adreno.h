@@ -6,7 +6,7 @@
 #include <dlfcn.h>
 #include "scale_spv.h"
 #ifdef WITH_RETAIL_UI
-#include "card_wire.h"
+#include "../../adapters/graphics/card_wire.h"
 #include "card_spv.h"
 #include <pthread.h>
 #endif

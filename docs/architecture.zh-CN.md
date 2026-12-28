@@ -25,7 +25,7 @@ flowchart TD
 
 1. [触摸输入](../ports/fajita/scanout.zh-CN.md#触摸输入)将 1080 × 2340 面板上的触点映射到 480 × 854 的桌面。真人触摸和回放通过[同一坐标转换](../ports/fajita/swipe_input.h)和 [Linux 输入路径](../ports/fajita/panel_input.h)传递给原版 Xorg mtev 驱动。
 2. [PR1.3 原版 mcompositor 和诺基亚 Swipe](../ports/fajita/mcompositor.zh-CN.md)决定手势何时开始、取消或完成。Home 和应用各自管理自己的窗口。保留原版阈值和时序。
-3. [ARM32 EGL 客户端](../ports/fajita/egl/lib.rs)与 [GLES 客户端](../ports/fajita/gles-client.c)向 [AArch64 工作进程](../ports/fajita/gles-worker.c)传递图形命令。工作进程使用 [Rust 状态管理及协议检查](../ports/fajita/gles/lib.rs)和锁定版本的 Mesa。
+3. [ARM32 EGL 客户端](../adapters/graphics/egl/lib.rs)与 [GLES 客户端](../adapters/graphics/gles-client.c)向 [AArch64 工作进程](../adapters/graphics/gles-worker.c)传递图形命令。工作进程使用 [Rust 状态管理及协议检查](../adapters/graphics/gles/lib.rs)和锁定版本的 Mesa。
 4. [显示桥](../ports/fajita/bridge.c)读取合成后的 X 画面，旋转 854 × 480 画布，缩放至 1080 × 1922 并居中显示。沿[显示队列](../ports/fajita/scanout.zh-CN.md)追踪上屏过程。排查跳帧时，除起止画面外，还要检查进程归属、中间帧和时序。
 
 ## 如何定位修改点
@@ -45,3 +45,5 @@ flowchart TD
 先找到[原版启动任务、D-Bus 属主、插件和使用方](../ports/fajita/services.zh-CN.md#从设备往上查)。例如调节亮度时，从设置沿 MCE 追踪到面板。改动用户态适配器前先检查驱动。若确实缺少接口，记录调用方和缺失原因，限定所需的最小行为。保留原版应用、资源和策略。
 
 共用的 [PR1.3 文件选取](../core/pr13/retail.py)、[屏幕坐标](../adapters/display/geometry.rs)、[触点和 mtev](../adapters/input/mod.rs)、[主机临时目录](../tools/host/host_work.py)与 [ARM32 启动代码](../common/armel/start-armel-libc.S)已独立于具体机型。6T 和 Ace 3 分别提供面板尺寸、硬件读写及启动配置。后续迁移顺序见[单仓分层计划](layering.zh-CN.md)，研究新主板可从[一加 6 和 6T 的对比](porting.zh-CN.md)开始。
+
+[图形构建配置](../adapters/graphics/bridge.py)选择 GBM 或无窗口系统的 EGL pbuffer。两端都把 [ARM32 GLES 客户端](../adapters/graphics/gles-client.c)和 [EGL 窗口适配](../adapters/graphics/egl-window.c)链接到同一份私有 Rust 库。[工作进程](../adapters/graphics/gles-worker.c)共用命令分派和启动测试。[窗口生命周期](../adapters/graphics/backend.rs)由 Rust 管理。6T 的 Xorg 前缓冲交接仍由[机型绑定](../ports/fajita/screen_gbm.h)提供。

@@ -2,7 +2,7 @@
 /* Real SCM_RIGHTS, file mapping and acknowledgment records. No GPU needed. */
 #define _GNU_SOURCE
 #include <assert.h>
-#include "../gles_connection.h"
+#include "../../../adapters/graphics/gles_connection.h"
 
 static int pair[2], ram;
 static unsigned closed_socket, unmapped, mapped, bytes_sent;

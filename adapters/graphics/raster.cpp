@@ -10,7 +10,7 @@
 #include <dlfcn.h>
 #include <stdlib.h>
 #include <unistd.h>
-#if defined(WITH_RETINA) && defined(FAJITA_LINUX_739)
+#if defined(WITH_RETINA) && defined(RASTER_AFFINITY)
 #include "settings_pixmaps.h"
 #endif
 #ifdef PROBE_DENSITY
@@ -53,14 +53,14 @@ void QGraphicsView::showEvent(QShowEvent *event) {
 struct ViewportPaint {
     QWidget *surface;
     bool incomplete;
-#if defined(WITH_RETINA) && defined(FAJITA_LINUX_739)
+#if defined(WITH_RETINA) && defined(RASTER_AFFINITY)
     SettingsImages *icons;
 #endif
 };
 static ViewportPaint *active;
 #ifdef WITH_RETINA
 #include "retina_qt.h"
-#elif defined(FAJITA_LINUX_739)
+#elif defined(RASTER_AFFINITY)
 #include "retina.h"
 #include "retina_cores.h"
 #endif
@@ -81,14 +81,14 @@ void QGraphicsView::paintEvent(QPaintEvent *event) {
             clear.fillRect(event->rect(), Qt::transparent);
         }
     }
-#if defined(WITH_RETINA) && defined(FAJITA_LINUX_739)
+#if defined(WITH_RETINA) && defined(RASTER_AFFINITY)
     ViewportPaint current = {viewport(), false, 0};
 #else
     ViewportPaint current = {viewport(), false};
 #endif
     ViewportPaint *previous = active;
     active = &current;
-#if defined(WITH_RETINA) || defined(FAJITA_LINUX_739)
+#if defined(WITH_RETINA) || defined(RASTER_AFFINITY)
     unsigned restore = 0;
 #endif
 #ifdef WITH_RETINA
@@ -101,7 +101,7 @@ void QGraphicsView::paintEvent(QPaintEvent *event) {
     }
 #endif
     {
-#ifdef FAJITA_LINUX_739
+#ifdef RASTER_AFFINITY
         /* Only the booster knows the application's identity. Home's
          * affinity is sampled with the other four rendering processes. */
         typedef int (*Client)();
@@ -133,7 +133,7 @@ void QGraphicsView::paintEvent(QPaintEvent *event) {
             painting->validate();
 #endif
     }
-#ifdef FAJITA_LINUX_739
+#ifdef RASTER_AFFINITY
     if (restore & RETINA_RESTORE_FAILED)
         fprintf(stderr, "Viewport raster affinity restore failed\n");
 #endif
@@ -182,7 +182,7 @@ void QPainter::drawPixmap(const QRectF &dst, const QPixmap &pixmap, const QRectF
     if (snap)
         setRenderHint(SmoothPixmapTransform, false);
     bool reused = false;
-#if defined(WITH_RETINA) && defined(FAJITA_LINUX_739)
+#if defined(WITH_RETINA) && defined(RASTER_AFFINITY)
     if (device() && device()->devType() == QInternal::Widget && active &&
         active->surface == device() && active->icons)
         reused = active->icons->draw(this, dst, pixmap, src);

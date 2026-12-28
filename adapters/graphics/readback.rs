@@ -1,12 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //! Convert EGL bottom-up RGBA8 to the existing X shared segment's BGRA8.
 //! The window size is the PR1.3 virtual X screen, never the KMS mode.
-#![cfg_attr(not(test), no_std)]
-#![forbid(unsafe_op_in_unsafe_fn)]
+#![forbid(unsafe_code)]
 
 const WIDTH: usize = 854;
 const HEIGHT: usize = 480;
-type Page = [[u32; WIDTH]; HEIGHT];
+pub type Page = [[u32; WIDTH]; HEIGHT];
 
 fn copy<const W: usize, const H: usize>(dst: &mut [[u32; W]; H], src: &[[u32; W]; H]) {
     for (out, row) in dst.iter_mut().zip(src.iter().rev()) {
@@ -18,8 +17,7 @@ fn copy<const W: usize, const H: usize>(dst: &mut [[u32; W]; H], src: &[[u32; W]
 
 /// Both pages have GL_BYTES aligned storage. The worker supplies a private
 /// readback and an independent SysV segment, used synchronously during swap.
-#[unsafe(no_mangle)]
-pub extern "C" fn astonc_readback(dst: &mut Page, src: &Page) {
+pub fn readback(dst: &mut Page, src: &Page) {
     copy(dst, src)
 }
 

@@ -14,7 +14,7 @@ from unittest.mock import patch
 
 SRC = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SRC))
-import cross
+from shared import cross
 
 
 class CrossTests(unittest.TestCase):
@@ -55,7 +55,7 @@ class CrossTests(unittest.TestCase):
             self.assertEqual(lock, {'sha256': cross.RUNTIME_SHA})
             return tarfile.open(path)
         pins = {k: hashlib.sha256(k.encode()).hexdigest() for k in cross.OBJECTS}
-        with patch.object(cross.packages, 'payload', package):
+        with patch.object(cross.apk, 'payload', package):
             with self.assertRaisesRegex(ValueError, 'compiler-rt'):
                 cross.install_runtime(self.root, destination)
             self.assertFalse(destination.exists())

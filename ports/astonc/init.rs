@@ -3,6 +3,8 @@
 //! can receive the single byte sequence pinned in the boot archive.
 #[cfg(aa551)]
 mod aa551;
+#[cfg(adreno)]
+mod adreno;
 #[cfg(all(desktop, not(replay)))]
 mod direct;
 #[cfg(all(desktop, replay))]
@@ -14,6 +16,8 @@ pub mod gui;
 mod live;
 #[cfg(desktop)]
 mod pages;
+#[cfg(pr13)]
+mod pr13;
 #[cfg(desktop)]
 mod scene;
 #[cfg(desktop)]
@@ -22,8 +26,6 @@ mod session;
 mod supplement;
 #[cfg(live)]
 pub mod xroot;
-#[cfg(pr13)]
-mod pr13;
 
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::fs::{self, File, OpenOptions};
@@ -274,7 +276,15 @@ fn report(
                     session.paint(pixels, stride);
                 }
             });
-            let protocol = if cfg!(replay) {
+            let protocol = if cfg!(adreno) {
+                if cfg!(replay) {
+                    "ASTONC15"
+                } else if cfg!(swipe) {
+                    "ASTONC14"
+                } else {
+                    "ASTONC13"
+                }
+            } else if cfg!(replay) {
                 "ASTONC12"
             } else if cfg!(swipe) {
                 "ASTONC11"

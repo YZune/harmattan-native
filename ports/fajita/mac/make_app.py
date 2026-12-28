@@ -28,7 +28,7 @@ def copy_sources(resources):
     for path in [*PORT.glob('*.py'), PORT/'inputs.json', PORT/'xorg.conf', PORT/'session.conf',
                  PORT/'power.context', MAC/'session.py', MAC/'transcode.py']:
         shutil.copyfile(path, snapshot/path.relative_to(PORT))
-    for group in ('tools/host', 'core/pr13'):
+    for group in ('tools/host', 'core/pr13', 'adapters/graphics'):
         target = resources/group
         target.mkdir(parents=True)
         for path in (PORT.parents[1]/group).glob('*.py'):

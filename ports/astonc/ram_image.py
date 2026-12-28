@@ -18,7 +18,7 @@ LIMIT = 32 * 1024**2
 EXECUTABLES = ('arm64', 'armv7', 'init')
 
 
-def ramdisk(files, guest=None, *, desktop=None, touch=False, movie=False, bootstrap=None, tag=None):
+def ramdisk(files, guest=None, *, desktop=None, touch=False, movie=False, bootstrap=None, tag=None, firmware=None):
     tree = Tree()
     for name in ('config', 'dev', 'sys'):
         tree.directory(name)
@@ -39,6 +39,9 @@ def ramdisk(files, guest=None, *, desktop=None, touch=False, movie=False, bootst
             desktop_pack.add(tree, bootstrap, tag)
             fonts = desktop_pack.originals.FONTS
         gui.add(tree, desktop, touch=touch, movie=movie, fonts=fonts)
+    if firmware is not None:
+        import adreno
+        adreno.add(tree, firmware)
     return tree.pack()
 
 
@@ -104,7 +107,7 @@ def elf(blob, arm32):
 
 
 def check_archive(archive, tag, *, retail=False, panel=False, originals=None, fastboot=False,
-                  xorg=False, touch=False, refresh=False, wire=None, swipe=False, replay=False):
+                  xorg=False, touch=False, refresh=False, wire=None, swipe=False, replay=False, gpu=False):
     require(not replay or (swipe and not touch), 'conflicting edge input')
     mtev = touch or replay
     require(not swipe or wire is not None, 'missing Swipe desktop')
@@ -114,7 +117,13 @@ def check_archive(archive, tag, *, retail=False, panel=False, originals=None, fa
     require(not xorg or (panel and fastboot), 'Xorg needs AA551 and bootloader return')
     require(not panel or retail, "missing PR1.3 for AA551")
     require(re.fullmatch(r'[0-9a-f]{16}', tag), 'bad run tag')
+    require(not gpu or wire is not None, 'Adreno requires the RAM desktop')
     rows = unpack(archive)
+    firmware = None
+    if gpu:
+        import adreno
+        firmware = {key: rows['lib/firmware/qcom/'+key].data for key in adreno.FIRMWARE
+                    if 'lib/firmware/qcom/'+key in rows}
     expected = {*EXECUTABLES, 'config', 'dev', 'sys', 'dev/console', 'dev/null'}
     guest = desktop = None
     if retail:
@@ -137,11 +146,11 @@ def check_archive(archive, tag, *, retail=False, panel=False, originals=None, fa
     bootstrap = None
     if wire is not None:
         import desktop_pack
-        bootstrap = desktop_pack.check(rows, wire, originals)
+        bootstrap = desktop_pack.check(rows, wire, originals, gpu=gpu)
     # Repack from the exact selected inputs. This also checks directories,
     # file modes, generated configuration, the xkbcomp link and any extras.
     require(expected <= rows.keys() and ramdisk({k: rows[k].data for k in EXECUTABLES}, guest,
-            desktop=desktop, touch=mtev, movie=refresh, bootstrap=bootstrap, tag=tag) == archive,
+            desktop=desktop, touch=mtev, movie=refresh, bootstrap=bootstrap, tag=tag, firmware=firmware) == archive,
             'unexpected initramfs')
     for k in EXECUTABLES:
         elf(rows[k].data, k == 'armv7')
@@ -150,6 +159,13 @@ def check_archive(archive, tag, *, retail=False, panel=False, originals=None, fa
                 b'ASTONC9' if refresh else b'ASTONC8' if touch else b'ASTONC6' if xorg else b'ASTONC5' if panel
                 else b'ASTONC3' if retail else b'ASTONC2')
     if wire is not None:
+        if gpu:
+            protocol = b'ASTONC15' if replay else b'ASTONC14' if swipe else b'ASTONC13'
+        renderer = b'FD740' if gpu else b'softpipe'
+        require(b'GLES renderer='+renderer+b' size=854x480 pixel=ok' in rows['init'].data
+                and all((marker in rows['init'].data) == gpu for marker in
+                        (b'FAJITA_RENDER_FD', b'/dev/dri/renderD128', b'3d00000.gpu')),
+                'wrong renderer startup policy')
         require(all(token in rows['init'].data for token in (
             b'ASTONC-PACK', b'/bin/astonc-inflate', b'/etc/astonc.list', b'/usr/bin/mcompositor',
             b'/usr/bin/meegotouchhome', b'libnokiaswipeextension.so', b'_FAJITA_SWAP')),
@@ -203,7 +219,7 @@ def check_bridge(kernel, syms):
                 and panel[dsi.index(fn)] == fn, 'wrong AA551 bridge '+op+' callback')
 
 
-def check_image(kernel, archive, dtb, config, symbols, release, *, panel=False, xorg=False, touch=False, replay=False):
+def check_image(kernel, archive, dtb, config, symbols, release, *, panel=False, xorg=False, touch=False, replay=False, gpu=False):
     require(len(kernel) >= 64 and kernel[56:60] == b'ARMd', 'invalid arm64 Image')
     offset, size, flags = struct.unpack_from('<3Q', kernel, 8)
     require(offset == 0 and flags == 0xa and len(kernel) <= size <= LIMIT
@@ -224,6 +240,8 @@ def check_image(kernel, archive, dtb, config, symbols, release, *, panel=False, 
     if panel:
         required.update({'panel_aa551_p_3_a0004_dsc_probe', 'panel_aa551_p_3_a0004_dsc_prepare',
                          'drm_mode_setcrtc', 'msm_gem_dumb_create', 'disp_cc_sm8550_probe'})
+    if gpu:
+        required.update({'gpu_cc_sm8550_probe', 'adreno_probe', 'msm_gpu_driver', 'a6xx_gmu_init'})
     if touch:
         required.update({'spi_geni_probe', 'syna_spi_probe', 'syna_dev_probe', 'syna_dev_isr',
                          'evdev_connect', 'uinput_ioctl'})

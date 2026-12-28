@@ -287,7 +287,7 @@ fn open_card() -> Result<File, Failure> {
     }
 }
 
-fn route(card: &File) -> Result<(u32, u32, Mode), Failure> {
+fn route(card: &File) -> Result<(u32, u32, u32, Mode), Failure> {
     let mut crtcs = [0u32; 8];
     let mut id = 0u32;
     let mut res = Resources {
@@ -330,11 +330,10 @@ fn route(card: &File) -> Result<(u32, u32, Mode), Failure> {
         ..Default::default()
     };
     call(card, 4, 0xa6, &mut enc)?;
-    let crtc = crtcs[..res.ncrtc as usize]
+    let (pipe, &crtc) = crtcs[..res.ncrtc as usize]
         .iter()
         .enumerate()
         .find(|(i, c)| enc.possible & (1 << i) != 0 && **c != 0)
-        .map(|(_, c)| *c)
         .ok_or((4, 1004))?;
     let mut state = Crtc {
         id: crtc,
@@ -344,7 +343,7 @@ fn route(card: &File) -> Result<(u32, u32, Mode), Failure> {
     if state.valid != 0 || state.fb != 0 {
         return Err((4, 1014));
     }
-    Ok((id, crtc, mode))
+    Ok((id, crtc, pipe as u32, mode))
 }
 
 #[cfg(live)]
@@ -358,6 +357,8 @@ pub struct Scanout {
     back: Option<(Dumb, u32)>,
     #[cfg(live)]
     pub clock: flip::Clock,
+    #[cfg(live)]
+    pipe: u32,
     card: File,
     crtc: u32,
     since: Instant,
@@ -419,10 +420,10 @@ impl Scanout {
         if !can_modeset(flags, detail) {
             return Err((1, 1001));
         }
-        let (connector, crtc, mode) = route(&card)?;
+        let (connector, crtc, pipe, mode) = route(&card)?;
         let (buffer, fb) = Self::page(&card, paint)?;
         #[cfg(not(live))]
-        let _ = buffer;
+        let _ = (buffer, pipe);
         let mut setting = Crtc {
             connectors: (&raw const connector) as u64,
             count: 1,
@@ -437,6 +438,8 @@ impl Scanout {
             card,
             crtc,
             since: Instant::now(),
+            #[cfg(live)]
+            pipe,
             #[cfg(live)]
             front: (buffer, fb),
             #[cfg(live)]

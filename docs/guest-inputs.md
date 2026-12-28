@@ -32,7 +32,7 @@ python3.12 -B scripts/inputs.py hardware --check "$HW_SOURCE"
 | Group | Directory contents |
 | --- | --- |
 | `guest` | Original N9 and SDK files from the [media lock](guest-media.json). |
-| `kernel`, `board` | Three kernel sources and 38 board files in [inputs.json](../ports/fajita/inputs.json), the configuration in [llvm739.py](../ports/fajita/llvm739.py), plus the [musl archive](../ports/fajita/cross.py) on macOS. |
+| `kernel`, `board` | Three kernel sources and 38 board files in [inputs.json](../ports/fajita/inputs.json), the configuration in [llvm739.py](../ports/fajita/llvm739.py), plus the [musl archive](../tools/host/cross.py) on macOS. |
 | `base`, `hardware` | The two APK sets. The [collector](../ports/fajita/collect_packages.py) and checker both take the first match in mirror, flat filename, then cache order. An incorrect first match fails the check. |
 | `terminal` | Original Nokia N9 developer-mode [`meego-terminal_0.2.2+0m6_armel.deb`](https://n9.mpw.sh/n9mirror/tools/meego-terminal_0.2.2+0m6_armel.deb) in `hw-cache/`. |
 | `decoder` | Both original Debian armel archives in the [hardware cache](../ports/fajita/retail-ui.md#building-and-checking). |

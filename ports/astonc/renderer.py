@@ -1,57 +1,34 @@
 # SPDX-License-Identifier: GPL-2.0-only
-"""Cross-link the existing X11 clients and GLES bridge for CPU-only Mesa."""
-import json
+"""Cross-link the X11 clients and selected Mesa backend for the Ace 3."""
 from pathlib import Path
-import subprocess
 
-import compositor
-import cross
-import freedreno
-import gles_api
-from tools.host import host_work
-import packages
-import pr13
 import softpipe
-import toolchain
+import gpu as fd740
+from adapters.graphics import bridge
+from tools.host import apk, cross, host_work
 from tools.host.checks import require
 
-PORT = Path(__file__).resolve().parent
-BASE = pr13.BASE
 PAINT = 'usr/lib/libfajita-paint.so'
 RASTER = 'usr/lib/libfajita-raster.so'
-HELPER = 'bin/astonc-inflate'
-UNZIP = ('libcrypto.so.0.9.8', 'libz.so.1', 'libgcc_s.so.1', 'libc.so.6')
-TARGETS = {compositor.ADAPTER, compositor.APP_ADAPTER, compositor.WORKER, PAINT, RASTER, HELPER}
+TARGETS = {bridge.ADAPTER, bridge.APP_ADAPTER, bridge.WORKER, PAINT, RASTER}
 
 
-def prepare(work, inputs, mesa):
-    for name, digest in freedreno.PACKAGES.items():
-        if name.startswith(('linux-headers-', 'musl-dev-')):
-            with packages.payload(inputs/'mesa'/name, {'sha256': digest}) as archive:
-                members = [e for e in archive if e.isfile() and
-                           (e.name.startswith('usr/include/') or
-                            e.name in ('usr/lib/crt1.o', 'usr/lib/crti.o', 'usr/lib/crtn.o'))]
-                archive.extractall(work/'musl', members=members, filter='data')
-    cross.install_runtime(inputs/'mesa', work/'runtime')
-    lock = json.loads((BASE/'inputs.json').read_bytes())['packages']
+def prepare(work, inputs, assets, packages):
+    bridge.prepare_worker(work, inputs/'mesa', assets)
     for name in ('xorgproto.apk', 'libx11-dev.apk', 'libxext-dev.apk', 'libxfixes-dev.apk'):
-        with packages.payload(inputs/'packages'/name, lock[name]) as archive:
+        with apk.payload(inputs/'packages'/name, packages[name]) as archive:
             members = [e for e in archive if e.isfile() and e.name.startswith('usr/include/X11/')
                        and e.name.endswith('.h')]
             archive.extractall(work/'x11', members=members, filter='data')
-    for key, data in mesa.items():
-        p = work/key
-        p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_bytes(data)
-    gles_api.generate(work/'include')
 
 
-def build(work, llvm, rustc, env, inputs, headers, prefix, files):
+def build(work, llvm, rustc, env, inputs, headers, prefix, files, packages, *, gpu=False):
     work.mkdir()
-    mesa = softpipe.read(prefix)
-    prepare(work, inputs, mesa)
-    out = {softpipe.runtime_path(k): mesa['sysroot/'+k] for k in softpipe.RUNTIME}
-    out.update({'xl/lib/'+k: mesa['lib/'+k] for k in softpipe.DRIVERS})
+    profile = fd740.PROFILE if gpu else bridge.Renderer.SOFTPIPE
+    assets = fd740.assets(inputs/'mesa', prefix) if gpu else softpipe.read(prefix)
+    prepare(work, inputs, assets, packages)
+    out = {softpipe.runtime_path(k): assets['sysroot/'+k] for k in softpipe.RUNTIME}
+    out.update({'xl/lib/'+Path(k).name: v for k, v in assets.items() if k.startswith('lib/')})
     for name, blob in files.items():
         if not name.startswith('lib/'):
             continue
@@ -62,20 +39,8 @@ def build(work, llvm, rustc, env, inputs, headers, prefix, files):
     def libs(*names):
         return [work/'original'/n for n in names]
 
-    def rust(name, target, pic=False):
-        path = work/(name+'.o')
-        host_work.checked([rustc, '--edition=2024', '--crate-type=lib', '--emit=obj', '-Dwarnings',
-                           '-Cpanic=abort', '-Copt-level=3', '--target='+target,
-                           *(['-Ctarget-cpu=cortex-a8'] if target == toolchain.EGL_TARGET else []),
-                           '-Crelocation-model='+('pic' if pic else 'static'),
-                           PORT/(name+'.rs'), '-o', path], env=env)
-        return path
-
-    compiler = llvm/'clang'
-    resource = Path(subprocess.check_output([compiler, '-print-resource-dir'], text=True).strip())
-    common = ['-fuse-ld=lld', '-nostdlib', '-Wall', '-Wextra', '-Werror', '-O2', '-fno-stack-protector',
-              '-fno-pie', '-Wl,--build-id=none,-z,max-page-size=4096,--allow-shlib-undefined']
-    arm = ['--target=arm-linux-gnueabihf', '-mcpu=cortex-a8', '-mfpu=neon', '-mfloat-abi=hard']
+    compiler, resource, common = bridge.compiler_flags(llvm)
+    arm = bridge.ARM32
     sysroot = '--sysroot='+str(headers.resolve())
     includes = ['-isystem', work/'include', '-isystem', work/'x11/usr/include']
 
@@ -85,28 +50,13 @@ def build(work, llvm, rustc, env, inputs, headers, prefix, files):
         host_work.checked([compiler, *common, *args, '-o', result], env=env)
         out[name] = result.read_bytes()
 
-    link(HELPER, *arm, '-Wl,--hash-style=sysv,-no-pie,--dynamic-linker=/lib/ld-linux.so.3',
-         pr13.START, rust('inflate', toolchain.EGL_TARGET), *libs(*UNZIP))
-    pr13.check_probe(out[HELPER], marker=b'uncompress', libraries=UNZIP)
-    musl = work/'musl/usr'
-    startup = musl/'lib'
-    link(compositor.WORKER, '--target=aarch64-linux-musl', '-nostdinc', '-isystem', musl/'include',
-         '-isystem', work/'include', '-isystem', resource/'include', '-DASTONC_SOFTPIPE=1', '-DMOTION_CHECK=1',
-         '-Wl,-no-pie,--gc-sections,--dynamic-linker=/lib/ld-musl-aarch64.so.1',
-         startup/'crt1.o', startup/'crti.o', BASE/'gles-worker.c',
-         rust('pbuffer', toolchain.RUST_TARGET), toolchain.gles_library(work),
-         work/'lib/libEGL.so.1', work/'lib/libGLESv2.so.2', work/'sysroot/lib/ld-musl-aarch64.so.1',
-         work/'runtime'/cross.BUILTINS, startup/'crtn.o')
+    out[bridge.WORKER] = bridge.worker(work, llvm, rustc, env, profile)
 
-    egl = toolchain.rust_library(work, 'egl', target=toolchain.EGL_TARGET)
-    for app, dst in [(False, compositor.ADAPTER), (True, compositor.APP_ADAPTER)]:
-        extra = [] if app else ['libXdamage.so.1', 'libXfixes.so.3']
-        link(dst, *arm, sysroot, *includes, *(['-DFAJITA_APP_GL=1'] if app else ['-DMOTION_CHECK=1']),
-             '-fPIC', '-shared', '-Wl,--hash-style=sysv,-z,defs,-soname,libGLESv2.so',
-             BASE/'gles-client.c', BASE/'egl-window.c', BASE/('app-gles-stubs.c' if app else 'compositor-compat.c'),
-             egl, '-Wl,--exclude-libs='+egl.name+',--gc-sections',
-             *libs('libX11.so.6', 'libXext.so.6', *extra, 'libdl.so.2', 'libpthread.so.0',
-                   'libgcc_s.so.1', 'libc.so.6'))
+    egl = bridge.library(work, rustc, 'egl', bridge.EGL_TARGET)
+    link(bridge.ADAPTER, *arm, sysroot, *includes, '-DMOTION_CHECK=1',
+         *bridge.client_args(bridge.ADAPTER, egl, libs))
+    link(bridge.APP_ADAPTER, *arm, sysroot, *includes,
+         *bridge.client_args(bridge.APP_ADAPTER, egl, libs))
 
     inc = headers.resolve()/'usr/include'
     qt, cxx = inc/'qt4', inc/'c++/4.4.1'
@@ -117,7 +67,7 @@ def build(work, llvm, rustc, env, inputs, headers, prefix, files):
                            '-fPIC', '-DQT_SHARED', '-D_GNU_SOURCE', '-DWITH_MCOMPOSITOR=1',
                            '-nostdinc', '-std=gnu++98', *[arg for d in directories for arg in ('-isystem', d)],
                            '-DQT_NO_DEBUG', '-DQT_NO_EXCEPTIONS', '-O2', '-Wall', '-Wextra', '-Werror',
-                           '-c', BASE/(name+'.cpp'), '-o', obj], env=env)
+                           '-c', bridge.SRC/(name+'.cpp'), '-o', obj], env=env)
         extra = ['libXdamage.so.1', 'libX11.so.6'] if dst == PAINT else []
         link(dst, *arm, '-shared', '-Wl,--hash-style=sysv,-z,defs,-soname,'+Path(dst).name, obj,
              *libs(*extra, 'libmeegotouchcore.so.0', 'libQtGui.so.4', 'libgconf-2.so.4', 'libgobject-2.0.so.0',

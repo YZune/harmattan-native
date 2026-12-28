@@ -1,8 +1,8 @@
 /* PID 1 passes only a private socket, a fixed-size shared buffer and, to
  * the worker alone, an open render node. Neither program needs KMS access. */
 #include <sys/mman.h>
-#include "gles_wire.h"
-#include "startup_signal.h"
+#include "../../adapters/graphics/gles_wire.h"
+#include "../../adapters/graphics/startup_signal.h"
 
 #define MPI_PROGRAM "/usr/bin/MProgressIndicator"
 static pid_t compositor_pid, gles_pid, mpi_pid, mpi_worker, app_hub_pid;
@@ -26,7 +26,7 @@ static void pass_gles_fd(int fd, const char *key) {
 
 #ifdef SHARED_SCREEN
 #include <sys/ioctl.h>
-#include "screen_wire.h"
+#include "../../adapters/graphics/screen_wire.h"
 static int render_pair[2], scan_pair[2], screen_renderer, raster_fd = -1;
 
 /* The pinned musl sysroot omits drm/{drm,msm_drm}.h. Use only the two

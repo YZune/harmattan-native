@@ -1,5 +1,5 @@
 /* Each PR1.3 GL client has a separate worker. Execute its own GLES2
- * programs on Freedreno inside real EGL share groups and surface-backed
+ * programs on Mesa inside real EGL share groups and surface-backed
  * framebuffers. Xorg supplies pixmaps and has no EGL window API. */
 #define _GNU_SOURCE
 #include <EGL/egl.h>
@@ -14,7 +14,6 @@
 #ifndef GL_UNSIGNED_INT_24_8
 #define GL_UNSIGNED_INT_24_8 0x84FA
 #endif
-#include <gbm.h>
 #include <stdarg.h>
 #include "gles_channel.h"
 #include "gles_ops.h"
@@ -33,15 +32,10 @@ static unsigned clock_us(void) {
 static unsigned finish_us, read_us;
 #endif
 static unsigned draws, swaps, uploads, programs, failures;
-static struct gbm_surface *target;
 static EGLDisplay dpy;
-static EGLSurface surface;
 static EGLConfig config;
 static EGLint config_depth = 16, config_stencil = 0;
 static int packed_depth_stencil;
-#ifndef ASTONC_SOFTPIPE
-static struct gbm_device *gbm_device;
-#endif
 static int app_worker;
 
 static void gles_log(const char *fmt, ...) {
@@ -105,29 +99,9 @@ static int check_texture_image(void) {
     return glGetError() == GL_NO_ERROR && !memcmp(output, pixel, sizeof pixel);
 }
 
-/* Export only the completed linear buffer. Honour both EGL ownership and
- * the dma-buf CPU access protocol. No descriptor reaches the X client. */
-#include <linux/dma-buf.h>
 #include <sys/ipc.h>
 #include <sys/shm.h>
-#include <sys/ioctl.h>
-#include <arm_neon.h>
 
-#ifndef ASTONC_SOFTPIPE
-static void copy_row(unsigned char *restrict dst, const unsigned char *restrict src) {
-    unsigned x = 0;
-    for (; x + 192 <= GL_WIDTH * 4; x += 192) {
-        uint8x16x4_t a = vld1q_u8_x4(src + x);
-        uint8x16x4_t b = vld1q_u8_x4(src + x + 64);
-        uint8x16x4_t c = vld1q_u8_x4(src + x + 128);
-        vst1q_u8_x4(dst + x, a);
-        vst1q_u8_x4(dst + x + 64, b);
-        vst1q_u8_x4(dst + x + 128, c);
-    }
-    memcpy(dst + x, src + x, GL_WIDTH * 4 - x);
-}
-
-#endif
 static unsigned char *swap_pixels;
 static int swap_segment;
 
@@ -139,63 +113,28 @@ static int open_swap(void) {
     return !shmctl(swap_segment, IPC_RMID, NULL) && swap_pixels != (void *)-1;
 }
 
-#ifndef ASTONC_SOFTPIPE
-#include "frame_map.h"
-#endif
-#include "screen_wire.h"
-#ifdef SHARED_SCREEN
-#include "screen_gbm.h"
+#ifdef PROBE_APPGL
+static int fault_point(const char *name) {
+    if (!app_worker)
+        return 0; /* Never affect the compositor's own renderer worker. */
+    char path[80];
+    snprintf(path, sizeof path, "/tmp/fajita-fault-%s", name);
+    return access(path, F_OK) == 0;
+}
+#else
+#define fault_point(name) 0
 #endif
 
-static int swap_frame_native(struct gbm_surface *gbm, EGLSurface egl, EGLint *out_error,
-                             struct screen_offer *offer) {
-    if (out_error)
-        *out_error = EGL_SUCCESS;
-    if (!eglSwapBuffers(dpy, egl)) {
-        if (out_error)
-            *out_error = eglGetError();
-        return 0;
-    }
-#ifdef ASTONC_SOFTPIPE
-    (void)gbm;
-    (void)offer;
-    _Static_assert(GL_WIDTH == 854 && GL_HEIGHT == 480, "pbuffer.rs page size");
-    static uint32_t rgba[GL_WIDTH * GL_HEIGHT];
-    extern void astonc_readback(uint32_t *, const uint32_t *);
-    glReadPixels(0, 0, GL_WIDTH, GL_HEIGHT, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
-    if (glGetError() != GL_NO_ERROR)
-        return 0;
-    astonc_readback((uint32_t *)swap_pixels, rgba);
-    return 1;
-#else
-    struct gbm_bo *bo = gbm_surface_lock_front_buffer(gbm);
-    if (!bo)
-        return 0;
-    unsigned pitch = gbm_bo_get_stride(bo);
-    int ok = 0;
-    if (gbm_bo_get_width(bo) == GL_WIDTH && gbm_bo_get_height(bo) == GL_HEIGHT &&
-        gbm_bo_get_format(bo) == GBM_FORMAT_ARGB8888 && gbm_bo_get_plane_count(bo) == 1 &&
-        !gbm_bo_get_offset(bo, 0)) {
-#ifdef SHARED_SCREEN
-        if (offer && publish_front(gbm, bo, pitch, offer))
-            return 1;
-#else
-        (void)offer;
-#endif
-        ok = read_frame(bo, pitch, swap_pixels);
-    }
-    gbm_surface_release_buffer(gbm, bo);
-    return ok;
-#endif
+static uint32_t native_error(void) {
+    EGLint err = eglGetError();
+    return err != EGL_SUCCESS ? (uint32_t)err : EGL_BAD_ALLOC;
 }
 
-/* Rust assigns native slots and owns both logical endpoints. C holds only
- * Mesa/GBM resources, GL state and the current hardware binding, which may
- * temporarily differ from the client's binding during offscreen transfers. */
-struct w_window {
-    struct gbm_surface *gbm;
-    EGLSurface egl;
-};
+#include "backend.h"
+
+/* Boot and guest surfaces use the same operations. Slot zero remains the
+ * persistent backing for offscreen targets after the startup context exits. */
+static struct w_window bootstrap;
 struct w_context {
     unsigned token;
     EGLContext egl;
@@ -213,17 +152,6 @@ static struct w_context *current(void) {
     return active.slot ? &contexts[active.slot - 1] : NULL;
 }
 
-#ifdef PROBE_APPGL
-static int fault_point(const char *name) {
-    if (!app_worker)
-        return 0; /* Never affect the compositor's own renderer worker. */
-    char path[80];
-    snprintf(path, sizeof path, "/tmp/fajita-fault-%s", name);
-    return access(path, F_OK) == 0;
-}
-#else
-#define fault_point(name) 0
-#endif
 static int attach_slot_index(unsigned attachment) {
     switch (attachment) {
     case 0x8ce0: return 0; /* GL_COLOR_ATTACHMENT0 */
@@ -235,11 +163,6 @@ static int attach_slot_index(unsigned attachment) {
 static struct created_image create_image(uint32_t slot, uint32_t texture,
                                           uint32_t level, uint32_t preserve) {
     return mesa_image(contexts[slot - 1].egl, texture, level, preserve);
-}
-
-static uint32_t native_error(void) {
-    EGLint err = eglGetError();
-    return err != EGL_SUCCESS ? (uint32_t)err : EGL_BAD_ALLOC;
 }
 
 static uint32_t create_context(struct native_binding b, uint32_t share) {
@@ -261,55 +184,16 @@ static void destroy_context(uint32_t slot) {
     *ctx = (struct w_context){0};
 }
 
-#ifdef ASTONC_SOFTPIPE
-#ifdef SHARED_SCREEN
-#error A pbuffer cannot export DMA-BUFs
-#endif
-static EGLSurface software_surface(void) {
-    const EGLint size[] = {EGL_WIDTH, GL_WIDTH, EGL_HEIGHT, GL_HEIGHT, EGL_NONE};
-    return eglCreatePbufferSurface(dpy, config, size);
-}
-#endif
-
 static uint32_t create_window(uint32_t slot) {
-#ifdef ASTONC_SOFTPIPE
-    EGLSurface egl = software_surface();
-    if (egl == EGL_NO_SURFACE)
-        return native_error();
-    windows[slot - 1].egl = egl;
-#else
-    if (!gbm_device || fault_point("window-gbm"))
-        return EGL_BAD_ALLOC;
-    struct gbm_surface *gbm = gbm_surface_create(gbm_device, GL_WIDTH, GL_HEIGHT,
-        GBM_FORMAT_ARGB8888, GBM_BO_USE_RENDERING | GBM_BO_USE_LINEAR);
-    if (!gbm)
-        return EGL_BAD_ALLOC;
-    EGLSurface egl = fault_point("window-egl") ? EGL_NO_SURFACE :
-        eglCreatePlatformWindowSurface(dpy, config, gbm, NULL);
-    if (egl == EGL_NO_SURFACE) {
-        uint32_t err = native_error();
-        gbm_surface_destroy(gbm);
-        return err;
-    }
-    windows[slot - 1] = (struct w_window){gbm, egl};
-#endif
-    return EGL_SUCCESS;
+    return gles_open_window(&windows[slot - 1], &native_ops, false);
 }
 
 static void destroy_window(uint32_t slot) {
-    struct w_window *window = &windows[slot - 1];
-#ifdef SHARED_SCREEN
-    destroy_front(window->gbm);
-#endif
-    eglDestroySurface(dpy, window->egl);
-#ifndef ASTONC_SOFTPIPE
-    gbm_surface_destroy(window->gbm);
-#endif
-    *window = (struct w_window){0};
+    gles_close_window(&windows[slot - 1], &native_ops);
 }
 
 static EGLSurface drawable(uint32_t window) {
-    return window ? windows[window - 1].egl : surface;
+    return window ? windows[window - 1].egl : bootstrap.egl;
 }
 
 static uint32_t activate(struct native_binding b, uint32_t mode) {
@@ -576,62 +460,15 @@ static int prepare_target(struct w_context *ctx, int read) {
     return 1;
 }
 
-static int start_gl(void) {
-#ifdef ASTONC_SOFTPIPE
-    dpy = eglGetPlatformDisplay(EGL_PLATFORM_SURFACELESS_MESA, EGL_DEFAULT_DISPLAY, NULL);
-    const EGLint surface_type = EGL_PBUFFER_BIT;
-#else
-    int fd = channel_fd("FAJITA_RENDER_FD");
-    if (fd < 0)
-        return 1;
-    gbm_device = gbm_create_device(fd);
-    if (!gbm_device)
-        return 2;
-    dpy = eglGetPlatformDisplay(EGL_PLATFORM_GBM_KHR, gbm_device, NULL);
-    const EGLint surface_type = EGL_WINDOW_BIT;
-#endif
-    if (dpy == EGL_NO_DISPLAY || !eglInitialize(dpy, NULL, NULL) || !eglBindAPI(EGL_OPENGL_ES_API))
-        return 3;
-    const EGLint cfg_attrs[] = {EGL_SURFACE_TYPE, surface_type, EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT,
-                                EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8, EGL_ALPHA_SIZE, 8,
-                                EGL_STENCIL_SIZE, 8, EGL_DEPTH_SIZE, 16, EGL_NONE};
-    EGLint n = 0;
-    EGLConfig configs[64];
-    config = NULL;
-    if (!eglChooseConfig(dpy, cfg_attrs, configs, 64, &n))
-        return 4;
-#ifdef ASTONC_SOFTPIPE
-    if (n > 0)
-        config = configs[0];
-#else
-    for (int i = 0; i < n; ++i) {
-        EGLint format;
-        if (eglGetConfigAttrib(dpy, configs[i], EGL_NATIVE_VISUAL_ID, &format) &&
-            format == GBM_FORMAT_ARGB8888) {
-            config = configs[i];
-            break;
-        }
-    }
-#endif
-    if (!config)
-        return 4;
-    eglGetConfigAttrib(dpy, config, EGL_DEPTH_SIZE, &config_depth);
-    eglGetConfigAttrib(dpy, config, EGL_STENCIL_SIZE, &config_stencil);
-    const EGLint attrs[] = {EGL_CONTEXT_CLIENT_VERSION, 2, EGL_NONE};
-    EGLContext boot = eglCreateContext(dpy, config, EGL_NO_CONTEXT, attrs);
-    if (boot == EGL_NO_CONTEXT)
-        return 5;
-#ifdef ASTONC_SOFTPIPE
-    surface = software_surface();
-#else
-    target = gbm_surface_create(gbm_device, GL_WIDTH, GL_HEIGHT,
-                                GBM_FORMAT_ARGB8888, GBM_BO_USE_RENDERING | GBM_BO_USE_LINEAR);
-    if (!target)
-        return 6;
-    surface = eglCreatePlatformWindowSurface(dpy, config, target, NULL);
-#endif
-    if (surface == EGL_NO_SURFACE || !eglMakeCurrent(dpy, surface, surface, boot))
-        return 6;
+static bool bind_boot(EGLSurface surface, EGLContext context) {
+    return eglMakeCurrent(dpy, surface, surface, context) == EGL_TRUE;
+}
+
+static void destroy_boot(EGLContext context) {
+    eglDestroyContext(dpy, context);
+}
+
+static int check_frame(const struct w_window *window) {
     if (!check_texture_image())
         return 11;
     {
@@ -646,11 +483,7 @@ static int start_gl(void) {
     else
         fprintf(stderr, "GLES texture_image=1\n");
     const char *renderer = (const char *)glGetString(GL_RENDERER);
-#ifdef ASTONC_SOFTPIPE
-    if (!renderer || strcmp(renderer, "softpipe"))
-#else
-    if (!renderer || !strstr(renderer, "630") || !strstr(renderer, "FD"))
-#endif
+    if (!renderer || strcmp(renderer, GLES_RENDERER))
         return 7;
     glClearColor(1, 0.5, 0, 1);
     glClear(GL_COLOR_BUFFER_BIT);
@@ -666,7 +499,7 @@ static int start_gl(void) {
     glDisable(GL_SCISSOR_TEST);
     glScissor(0, 0, GL_WIDTH, GL_HEIGHT);
     glFinish();
-    if (!open_swap() || !swap_frame_native(target, surface, NULL, NULL))
+    if (!open_swap() || !native_present(window, NULL, NULL))
         return 9;
     if (!gl_swap_pattern(swap_pixels))
         return 10;
@@ -676,17 +509,38 @@ static int start_gl(void) {
         fprintf(stderr, "GLES linear=1 bgra=1\n");
     glClearColor(0, 0, 0, 0);
     glClear(GL_COLOR_BUFFER_BIT);
-#ifdef ASTONC_SOFTPIPE
-    gles_log("renderer=%s size=%dx%d pixel=ok", renderer, GL_WIDTH, GL_HEIGHT);
-#else
     if (app_worker)
-        gles_log("renderer=FD630 size=%dx%d pixel=ok", GL_WIDTH, GL_HEIGHT);
+        gles_log("renderer=" GLES_RENDERER " size=%dx%d pixel=ok", GL_WIDTH, GL_HEIGHT);
     else
-        fprintf(stderr, "GLES renderer=FD630 size=%dx%d pixel=ok\n", GL_WIDTH, GL_HEIGHT);
-#endif
-    eglMakeCurrent(dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
-    eglDestroyContext(dpy, boot);
+        fprintf(stderr, "GLES renderer=" GLES_RENDERER " size=%dx%d pixel=ok\n", GL_WIDTH, GL_HEIGHT);
     return 0;
+}
+
+static int start_gl(void) {
+    int stage = native_display();
+    if (stage)
+        return stage;
+    if (dpy == EGL_NO_DISPLAY || !eglInitialize(dpy, NULL, NULL) || !eglBindAPI(EGL_OPENGL_ES_API))
+        return 3;
+    const EGLint cfg_attrs[] = {EGL_SURFACE_TYPE, NATIVE_SURFACE_TYPE, EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT,
+                                EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8, EGL_ALPHA_SIZE, 8,
+                                EGL_STENCIL_SIZE, 8, EGL_DEPTH_SIZE, 16, EGL_NONE};
+    EGLint n = 0;
+    EGLConfig configs[64];
+    config = NULL;
+    if (!eglChooseConfig(dpy, cfg_attrs, configs, 64, &n))
+        return 4;
+    config = native_config(configs, n);
+    if (!config)
+        return 4;
+    eglGetConfigAttrib(dpy, config, EGL_DEPTH_SIZE, &config_depth);
+    eglGetConfigAttrib(dpy, config, EGL_STENCIL_SIZE, &config_stencil);
+    const EGLint attrs[] = {EGL_CONTEXT_CLIENT_VERSION, 2, EGL_NONE};
+    EGLContext boot = eglCreateContext(dpy, config, EGL_NO_CONTEXT, attrs);
+    if (boot == EGL_NO_CONTEXT)
+        return 5;
+    static const struct startup_ops startup = {bind_boot, check_frame, destroy_boot};
+    return gles_start_window(&bootstrap, &native_ops, &startup, boot);
 }
 
 static void upload_rgba(uint32_t width, const uint8_t *pixels) {
@@ -1131,27 +985,21 @@ static uint32_t dispatch(const struct gl_packet *p, const void *data, struct gle
         uint32_t slot = gles_swap_window(objects, ctx->token, a[0]);
         struct w_window *s = slot ? &windows[slot - 1] : NULL;
         if (!s || !s->egl ||
-#ifndef ASTONC_SOFTPIPE
-            !s->gbm ||
-#endif
             eglGetCurrentContext() != ctx->egl ||
             eglGetCurrentSurface(EGL_DRAW) != s->egl)
             return EGL_BAD_SURFACE;
-#ifdef SHARED_SCREEN
+        if (!NATIVE_SHARED && a[1] != SWAP_COPY)
+            return EGL_BAD_SURFACE;
         if (a[1] == SWAP_RECOVER) {
 #ifdef MOTION_CHECK
             unsigned start = clock_us();
 #endif
-            int recovered = collect_front(s->gbm);
+            int recovered = native_collect(s);
 #ifdef MOTION_CHECK
             read_us += clock_us() - start;
 #endif
             return recovered ? 1 : EGL_BAD_SURFACE;
         }
-#else
-        if (a[1] != SWAP_COPY)
-            return EGL_BAD_SURFACE;
-#endif
 #ifdef MOTION_CHECK
         unsigned before = clock_us();
 #endif
@@ -1159,14 +1007,9 @@ static uint32_t dispatch(const struct gl_packet *p, const void *data, struct gle
 #ifdef MOTION_CHECK
         unsigned flushed = clock_us();
 #endif
-#ifdef SHARED_SCREEN
-        /* Charge the preceding receipt and unlock to the swap timer. */
-        if (!collect_front(NULL))
-            return EGL_BAD_SURFACE;
-#endif
         EGLint swap_err = EGL_SUCCESS;
         struct screen_offer offer = {0};
-        if (!swap_frame_native(s->gbm, s->egl, &swap_err, a[1] == SWAP_OFFER ? &offer : NULL))
+        if (!native_present(s, &swap_err, a[1] == SWAP_OFFER ? &offer : NULL))
             return swap_err != EGL_SUCCESS ? swap_err : EGL_BAD_SURFACE;
         if (a[1] == SWAP_OFFER)
             memcpy(channel->reply, &offer, sizeof offer);
@@ -1544,10 +1387,7 @@ static int run_worker(void) {
     if (!app)
         app = "0";
     app_worker = getenv("FAJITA_APP_PID") != NULL;
-#ifdef SHARED_SCREEN
-    if (!app_worker)
-        publish_fd = screen_endpoint(SCREEN_RENDER_FD);
-#endif
+    native_connect(app_worker);
     if (!channel_open())
         return 2;
     fprintf(stderr, "APPGLES start worker=%d app=%s\n", (int)getpid(), app);
@@ -1595,6 +1435,10 @@ int main(void) {
         result = 8;
     if (gles_terminate(objects, &egl_ops) != EGL_SUCCESS && !result)
         result = 9;
+    /* If the driver rejected unbinding, leave the still-current drawable
+     * to process teardown. EGL may defer destruction of a bound surface. */
+    if (bootstrap.egl && eglGetCurrentContext() == EGL_NO_CONTEXT)
+        gles_close_window(&bootstrap, &native_ops);
     gles_store_free(objects);
     return result;
 }

@@ -2,8 +2,8 @@
 /* Exercise the C header and the no_std Rust decoder with ARM32 wire records. */
 #include <assert.h>
 #include "gles_ops.h"
-#include "../gles_protocol.h"
-#include "../screen_wire.h"
+#include "../../../adapters/graphics/gles_protocol.h"
+#include "../../../adapters/graphics/screen_wire.h"
 #include "gles_layout.h"
 
 static uint8_t data[GL_BATCH];

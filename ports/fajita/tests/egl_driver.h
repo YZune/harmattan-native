@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /* Host fixtures use real application handles and stub the worker callbacks. */
 #include <assert.h>
-#include "../egl_objects.h"
+#include "../../../adapters/graphics/egl_objects.h"
 
 static struct fegl_display objects;
 static unsigned test_current, next_ctx, next_surface, group_of[64];

@@ -4,7 +4,7 @@
 
 The goal is to run the same MeeGo Harmattan PR1.3 desktop on multiple boards. For another phone with a known chip, start with the device tree, board drivers and device manifest. A new chip also needs platform support. Each phone keeps its own acceptance record.
 
-**Progress** — Phase 1 is in progress. The 6T is the supported port. The Ace 3 has a temporary RAM desktop and a software rendering baseline. GPU, physical multitouch and full motion acceptance remain open. The directories and profiles below describe the migration target. The existing `sh start` command still applies only to the 6T.
+**Progress** — Phase 1 passed acceptance. The Ace 3 passed the Phase 2 Adreno 740 desktop and swipe recheck. The 6T remains the supported port. Its Phase 2 L4 and Power checks are pending. Physical multitouch and full motion acceptance remain open. The directories and profiles below describe the migration target. The existing `sh start` command still applies only to the 6T.
 
 ## Dependency direction
 
@@ -41,27 +41,52 @@ Exit when both ports use these implementations, shared modules can be tested wit
 
 Both ports now use the [archive tools](../tools/host/newc.py), [original file selector](../core/pr13/retail.py), [panel geometry](../adapters/display/geometry.rs) and [input handling](../adapters/input/mod.rs). For example, a new panel that also fits the desktop to its width with vertical margins supplies portrait dimensions and calibrated coordinates. The shared code maps them to the X canvas, handles contacts entering from a margin and produces mtev reports. Panel power, the touch bus and contact acquisition still need bring-up on the new phone.
 
-Before this batch, 16 of the 19 top-level Python files in `ports/astonc/` directly imported 6T modules. Six still do, covering 11 distinct modules. This counts direct Python imports only. Assembly, graphics sources and input locks read at build time also need to move.
+Before this batch, 16 of the 19 top-level Python files in `ports/astonc/` directly imported 6T modules. At the end of phase 1, six imported 11 distinct modules. After the backend split, four of 21 files import six modules. This counts direct Python imports only. The whole image still needs the 6T directory for session components, assembly, board tools and input locks.
 
-| Ace 3 files with remaining imports | Work still tied to the 6T | When to move it |
+| Ace 3 dependencies after phase 1 | Work involved | Migration |
 | --- | --- | --- |
-| `renderer.py`, `softpipe.py` | EGL/GLES bridge, Mesa build, ARM linking and library verification | Phase 2, preserving existing runtime library paths and ABIs |
+| `renderer.py`, `softpipe.py` | EGL/GLES bridge, Mesa build, ARM linking and library verification | Phase 2 removed the direct imports and preserved runtime library paths and ABIs |
 | `desktop_files.py`, `gui.py` | Original desktop files, Xorg, Qt headers and dummy video driver | Phase 3, selected by profile in both ports |
-| `check.py`, `ram.py` | Kernel preparation, cross tools, board builds and native probes | Phase 4, then remove the 6T source directory lookup |
+| `check.py`, `ram.py` | Kernel preparation, board builds and native probes | Phase 4, then remove the 6T source directory lookup |
 
-Run the [isolation tests](../tools/tests/test_layers.py) from the repository root with Python 3.12+ and a Rust compiler supporting edition 2024. They copy only the shared code and required test entry points, leaving out all ports. They check archives, scratch storage and the PR1.3 modules, then compile and run the contact tests for a synthetic 960 × 1920 panel.
+Run the [isolation tests](../tools/tests/test_layers.py) from the repository root with Python 3.12+, a Rust compiler supporting edition 2024 and a host C compiler. They copy only the shared code and required test entry points, leaving out all ports. They check archives, scratch storage and the PR1.3 modules, then compile and run the contact tests for a synthetic 960 × 1920 panel.
 
 ```sh
 python3.12 -B -m unittest discover -s tools/tests -v
 ```
 
-Continue with the [host development guide](development.md) and [Ace 3 port notes](../ports/astonc/README.md). Retain the comparison results. Compare the 6T offline boot image, hardware pack and manifest byte for byte. The Ace 3 manifest now includes `shared` source digests. Check them against the enabled features and verify the image with the original filesystem. Device acceptance is pending for both ports.
+Continue with the [host development guide](development.md) and [Ace 3 port notes](../ports/astonc/README.md). Retain the comparison results. Compare the 6T offline boot image, hardware pack and manifest byte for byte. The Ace 3 manifest now includes `shared` source digests. Check them against the enabled features and verify the image with the original filesystem. Phase 1 passed acceptance. Recheck subsequent changes according to the impact of each batch.
 
 ## Phase 2 · Separate graphics backends
 
-Document the EGL/GLES command protocol and ownership of contexts and buffers. Separate creation, submission, readback and destruction for GBM and pbuffer surfaces. Select a backend at build time. Rust owns state and recovery, with C limited to native bindings. Pin the expected renderer for each profile and reject unintended software fallback.
+### Interfaces now in use
 
-Keep the 6T Adreno 630 and Ace 3 softpipe baselines. Leave the GPU disabled for the Ace 3 display-only profile. Give Adreno 740 its own profile. Check firmware, the MSM render node and a test frame before replaying the same 700 ms return gesture. Verify the rendering process, Nokia Swipe loaded by the original compositor, endpoint pixels, intermediate frames and timing. Remove board conditionals from shared code as the backends pass their checks.
+The [build profile](../adapters/graphics/bridge.py) selects one native window type and one expected renderer per worker. The build checks the AArch64 ELF, dynamic dependencies and imported surface operations. At startup the worker requires an exact Mesa `GL_RENDERER` match and checks the colours, row order and channels of a test frame. A renderer mismatch stops startup.
+
+| Profile | Native window | Output | Current use |
+| --- | --- | --- | --- |
+| 6T · `FD630` | [GBM](../adapters/graphics/gbm_surface.h) | Linear ARGB8888 with copy or the existing Xorg DMA-BUF hand-off | Adreno 630 desktop and application bridge |
+| Ace 3 · `softpipe` | [Surfaceless EGL pbuffer](../adapters/graphics/pbuffer_surface.h) | Read RGBA and use [Rust](../adapters/graphics/readback.rs) to reverse rows and convert to BGRA | Existing temporary RAM desktop and CPU replay baseline |
+| Ace 3 · `FD740` | GBM | Linear copies, no Xorg buffer sharing | [Opt-in RAM image](../ports/astonc/ram.py) with a verified MSM render node and FD740 test frame |
+
+1. **Commands and contexts.** The [ARM32 client](../adapters/graphics/egl/lib.rs) and [AArch64 worker](../adapters/graphics/gles-worker.c) share the [operation table](../adapters/graphics/gles_api.py). Keep the 48-byte packet header, 8 MiB batch and context, draw and read tokens. The original mcompositor and Nokia Swipe own animations and gestures.
+2. **Window ownership.** [Rust](../adapters/graphics/backend.rs) manages the startup drawable and client windows. Capture the EGL error before releasing a failed allocation. Retire pending front buffers before destroying the EGL surface and releasing the native window. An application's own [offscreen pbuffer](../adapters/graphics/gles/pbuffers.rs) works independently of the native backend.
+3. **Submission and release.** GBM locks the front buffer after swap. Release it after copying or follow the [receipt protocol](../adapters/graphics/gles/screen.rs) when Xorg takes it. The pbuffer uses private readback storage and cannot export DMA-BUFs. Profiles retain the original applications, desktop and 854 × 480 X canvas.
+
+### ARM32 clients and verification
+
+The [link recipe](../adapters/graphics/bridge.py) selects the compositor or application shim, preserves the private EGL symbols and links XDamage and XFixes only for the compositor. Both ports use the same [Home painting](../adapters/graphics/paint.cpp) and [Qt raster](../adapters/graphics/raster.cpp) sources. The 6T provides its own high-resolution and CPU affinity options. [X11 motion sampling](../adapters/graphics/motion_grid.h) uses the logical canvas. Only the [6T scanout](../ports/fajita/motion_tag.h) adds panel geometry and filtering. The Ace 3 supplies the checked X11 header lock and builds its own RAM loader outside the renderer.
+
+| Phase 2 check | Result |
+| --- | --- |
+| Build the two Ace 3 renderers without a 6T source directory | All 16 FD740 and 15 softpipe outputs matched their respective baselines byte for byte |
+| Build and verify both Ace 3 RAM images with the original filesystem | Both passed. Each `desktop.z` matched its own previous build. The source manifest changed with the move |
+| Rebuild 6T AppGL, Motion, Raster and Retina offline | With the graphics changes isolated, the boot image, hardware package and manifest matched for all four cases |
+| Device acceptance | Ace 3 passed two FD740 RAM replays after the client move and a separate flip stress test. The targeted commit covers code tree `49a9921b8e74`. The 6T still needs L4 and the separate Power rehearsal |
+
+### Adreno 740 device validation
+
+The [Ace 3 guide](../ports/astonc/README.md) records the firmware locks, driver build, failures and rechecks. The original compositor loaded Nokia Swipe. The same 700 ms Calculator return produced 48 distinct intermediate positions in each run after the move, compared with 49 and 50 before and nine on softpipe. Endpoint pixels matched. Keep GPU loading off in display-only builds. The owner confirmed smooth, responsive dragging on the touchscreen. Rapid submissions reproduced a repeated vblank. The [Ace 3 adapter](../ports/astonc/flip.rs) waits for the next sequence before submitting again. The same stress test passed 1,876 flips with all receipt checks enabled. Keep the same thresholds and compare the CPU copy and Xorg readback costs before changing the hand-off.
 
 ## Phase 3 · Share the system session
 

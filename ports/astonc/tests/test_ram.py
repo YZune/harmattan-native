@@ -23,6 +23,43 @@ def pair(a, b):
 
 
 class Container(unittest.TestCase):
+    def test_adreno_requires_the_full_display_and_separate_render_path(self):
+        flags = dict(panel=True, fastboot=True, xorg=True, replay=True)
+        with self.assertRaises(ValueError):
+            ram.options(True, gpu=True)
+        with self.assertRaises(ValueError):
+            ram.provenance(True, gpu=True, panel=True)
+        enabled, disabled = ram.options(**flags, gpu=True)
+        self.assertFalse(set(enabled) & set(disabled))
+        # msm_devfreq_init needs a real cooling device, even for short RAM replays.
+        self.assertTrue({'THERMAL', 'DEVFREQ_THERMAL', 'PM_OPP'} <= set(enabled))
+        self.assertNotIn('DEVFREQ_THERMAL', ram.options(**flags)[0])
+        config = ''.join(f'CONFIG_{k}=y\n' for k in enabled)
+        config += ''.join(f'CONFIG_{k}={v}\n' for k, v in ram.values(True).items())
+        ram.check_config(config, **flags, gpu=True)
+        for key in (*ram.adreno.ENABLE, 'QCOM_SCM', 'ARM_SMMU_QCOM'):
+            with self.assertRaises(ValueError):
+                ram.check_config(config.replace(f'CONFIG_{key}=y', ''), **flags, gpu=True)
+        for key in ('BLOCK', 'DRM_MSM_GPU_SUDO', 'QCOM_IPA', 'USB_F_RNDIS', 'SPI_QCOM_GENI'):
+            with self.assertRaises(ValueError):
+                ram.check_config(config+f'CONFIG_{key}=y\n', **flags, gpu=True)
+        gpu = ram.provenance(True, home=True, swipe=True, gpu=True, **flags)
+        self.assertEqual(gpu['renderer'], 'FD740')
+        self.assertEqual(gpu['firmware'], ram.adreno.FIRMWARE)
+        self.assertIn('adapters/graphics/gbm_surface.h', gpu['shared'])
+        self.assertNotIn('adapters/graphics/pbuffer_surface.h', gpu['shared'])
+        self.assertNotEqual(gpu['desktop'], ram.desktop_pack.PROFILE)
+        modules = ram.desktop_pack.modules_for(True)
+        self.assertIn('xl/lib/dri_gbm.so', modules)
+        self.assertNotEqual(modules['bin/gles-worker'], ram.desktop_pack.MODULES['bin/gles-worker'])
+        self.assertNotIn('xl/lib/dri_gbm.so', ram.desktop_pack.MODULES)
+
+    def test_reject_incomplete_or_modified_adreno_firmware(self):
+        files = {k: b'fake' for k in ram.adreno.FIRMWARE}
+        for data in ({}, files, files | {'another.fw': b'bad'}):
+            with self.assertRaises(ValueError):
+                ram.adreno.add(ram_image.Tree(), data)
+
     def test_only_display_driver_skips_gpu_loading(self):
         image = bytearray(1024)
         syms = dict(_text=4096, msm_driver=4352, msm_kms_driver=4608,
@@ -136,7 +173,18 @@ class Container(unittest.TestCase):
         self.assertIn('adapters/display/geometry.rs', gui)
         files = {'adapters/input/'+n for n in ('mod.rs', 'contacts.rs', 'mtev.rs', 'touch.rs')}
         self.assertEqual(live.keys() - gui.keys(), files)
-        self.assertEqual(live, replay)
+        desktop = ram.provenance(True, home=True, swipe=True, touch=True, **flags)
+        self.assertEqual(desktop['renderer'], 'softpipe')
+        self.assertEqual(desktop['shared'], replay)
+        self.assertEqual(live, {k: v for k, v in replay.items() if not k.startswith('adapters/graphics/')})
+        for name in ('backend.rs', 'pbuffer_surface.h', 'readback.rs', 'gles-worker.c',
+                     'gles/display.rs', 'egl/lib.rs', 'gles_api.py', 'bridge.py', 'mesa.py',
+                     'gles-client.c', 'egl-window.c', 'app-gles-stubs.c', 'compositor-compat.c',
+                     'gles_arrays.h', 'egl_pixmap.h', 'motion_grid.h', 'canvas.h', 'card_wire.h',
+                     'paint.cpp', 'raster.cpp'):
+            self.assertIn('adapters/graphics/'+name, replay)
+        self.assertNotIn('adapters/graphics/gbm_surface.h', replay)
+        self.assertNotIn('adapters/graphics/frame_map.h', replay)
         original = ram.file_sha
         change = 'adapters/input/touch.rs'
         with patch.object(ram, 'file_sha', lambda p: '0'*64 if p == ram.check.ROOT/change else original(p)):
@@ -178,6 +226,7 @@ class Container(unittest.TestCase):
                           ('33520', '0'), ('33520', '40000'), ('95', '161'), ('95', '0')]:
             with self.subTest(change=bad), self.assertRaises(ValueError):
                 ram_report.refresh_summary(full.replace(part, bad))
+        self.assertEqual(ram_report.refresh_summary('V19.1019 R1.1.0 J0.0')['error'], 1019)
         self.assertEqual(ram_report.refresh_summary('V13.1013 R0.0.0 J0.0')['error'], 1013)
 
     def test_touch_delivery_counts_and_coordinates(self):
@@ -421,6 +470,13 @@ class Evidence(unittest.TestCase):
             full = gui_line.replace('ASTONC6', version).replace(' END', suffix+' END')
             saved = ram_report.frame(status_gui+suffix, full, tag, tree)
             self.assertEqual(saved['desktop']['swipe'], mode)
+            gpu = full.replace(version, 'ASTONC'+str(13+mode))
+            accelerated = ram_report.frame(status_gui+suffix, gpu, tag, tree)
+            self.assertEqual(accelerated['renderer'], 'FD740')
+            self.assertEqual(ram_report.receipt(accelerated | dict(matches=2), product, tag, tree),
+                             ram_report.report(gpu, tag, tree))
+            with self.assertRaises(ValueError):
+                ram_report.receipt(saved | dict(matches=2, renderer='FD740'), product, tag, tree)
             self.assertTrue(saved['passed'])
             self.assertEqual(ram_report.receipt(saved | dict(matches=2), product, tag, tree),
                              ram_report.report(full, tag, tree))

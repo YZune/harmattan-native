@@ -4,7 +4,7 @@
 
 **目前仅支持一加 6T（`fajita`）。** 建议先离线对比一个子系统。首个 PR 可以只交一张差异表和一个合成数据测试。无需准备手机、固件或 SDK。
 
-[一加 Ace 3 移植记录](../ports/astonc/README.zh-CN.md)介绍了在一台国行 12 GB PJE110 上用 Linux 7.3.9 临时启动的诊断流程。原版 PR1.3 加载器、glibc 2.10.1、QtCore 和 QtGui 4.7.4、Xorg 1.9.5 已原生运行。机主确认 N9 壁纸在 1264 × 2780 的 AA551 上居中显示。随后单独测试触控，S3910 的单指滑动和轻点经诺基亚原版 mtev 模块送达 Qt。手机直接回到引导程序 Fastboot，两槽状态不变。另一次测试完成了 438 次连续翻页。原版 mcompositor 加载了 Nokia Swipe，机主已从计算器边缘滑回原版中文桌面，滑动有明显跳帧。真机多指、GPU 加速和完整动画验收仍待完成。
+[一加 Ace 3 移植记录](../ports/astonc/README.zh-CN.md)介绍了在一台国行 12 GB PJE110 上用 Linux 7.3.9 临时启动的诊断流程。原版 PR1.3 加载器、glibc 2.10.1、QtCore 和 QtGui 4.7.4、Xorg 1.9.5 已原生运行。机主确认 N9 壁纸在 1264 × 2780 的 AA551 上居中显示。随后单独测试触控，S3910 的单指滑动和轻点经诺基亚原版 mtev 模块送达 Qt。手机直接回到引导程序 Fastboot，两槽状态不变。另一次测试完成了 438 次连续翻页。原版 mcompositor 加载了 Nokia Swipe，机主已从计算器边缘滑回原版中文桌面，软件渲染时有明显跳帧。机主确认 Adreno 740 下手动拖动流畅、跟手，回到桌面后出现一次翻页事件检查失败。完成客户端迁移并修复垂直消隐序号重复问题后，两次真机回放均验证了原版桌面和边缘返回，各记录到 48 个中间位置。实体多指和完整动画验收仍待完成。
 
 ## 实例 · 对比一加 6 和 6T
 
@@ -23,8 +23,8 @@
 
 | 层次 | 从这里读起 | 需要确认什么 |
 | --- | --- | --- |
-| Harmattan PR1.3 | [原版文件选取](../core/pr13/retail.py)、[系统服务](../ports/fajita/services.zh-CN.md)、[EGL](../ports/fajita/egl/lib.rs) | 找到原版调用方及其依赖的接口。保留 ARM32 ABI 和 Qt、Xorg、Home、诺基亚 Swipe 的原版行为。 |
-| 骁龙 845 | [内核构建](../ports/fajita/build_linux739.py)、[Mesa](../ports/fajita/freedreno.py)、[GLES 工作进程](../ports/fajita/gles-worker.c) | 分别核对两块主板的 AArch32 兼容、内核配置、Adreno 节点、模块依赖和固件名称。 |
+| Harmattan PR1.3 | [原版文件选取](../core/pr13/retail.py)、[系统服务](../ports/fajita/services.zh-CN.md)、[EGL](../adapters/graphics/egl/lib.rs) | 找到原版调用方及其依赖的接口。保留 ARM32 ABI 和 Qt、Xorg、Home、诺基亚 Swipe 的原版行为。 |
+| 骁龙 845 | [内核构建](../ports/fajita/build_linux739.py)、[Mesa](../ports/fajita/freedreno.py)、[GLES 工作进程](../adapters/graphics/gles-worker.c) | 分别核对两块主板的 AArch32 兼容、内核配置、Adreno 节点、模块依赖和固件名称。 |
 | 手机硬件 | [板级检查](../ports/fajita/board.py)、[实体屏幕](../ports/fajita/README.zh-CN.md#实体屏幕)、[硬件说明](../ports/fajita/hardware.zh-CN.md) | 记录面板、触控、电源、音频、触觉和传感器差异。校准数据和硬件标识留在本地。 |
 | 主机与恢复 | [配对](../scripts/start_phone.py)、[启动核验](../ports/fajita/paired_boot.py)、[USB 接收器](../ports/fajita/receiver.py) | 独立评审目标机的启动格式、返回路径和恢复方案。每份 6T 配对记录只适用于对应手机。 |
 

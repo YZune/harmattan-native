@@ -32,7 +32,7 @@ static const char *name_of[] = {"none", "home", "calc", "notes", "clock", "organ
                                 "fajita-power",
 #endif
 };
-#include "canvas.h"
+#include "../../adapters/graphics/canvas.h"
 static Display *d;
 static Window root, win[ROLE_COUNT], keyboard, ovi_window;
 static Atom state_atom;

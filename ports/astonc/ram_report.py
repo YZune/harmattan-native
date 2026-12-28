@@ -13,6 +13,7 @@ PAGE = 4096
 PAGING = (1 << 43) | (1 << 9) | 1  # MSM paging attached, MDSS group and SMMU driver
 ARMED = 1 << 45  # PMK8550 bootloader request read back
 FAULT = 1 << 47  # unhandled context fault
+ADRENO = ('ASTONC13', 'ASTONC14', 'ASTONC15')
 DESKTOP = ('ASTONC10', 'ASTONC11', 'ASTONC12')  # Home, physical edge, isolated replay
 BLOCK = 128 * 1024**2  # Candidate block size, checked against every Android memory index.
 # Hash of sorted big-endian (address, length, no-map byte) records from both
@@ -181,7 +182,7 @@ def refresh_summary(text):
     match = re.fullmatch(r'V#\.# R#\.#\.# J#\.#'.replace('#', number), text, re.ASCII)
     require(match, 'malformed continuous refresh report')
     stage, error, frames, longest, breaks, elapsed, gap = map(int, match.groups())
-    require(stage in (0, 1, 2, 3, 5, 6, 7, 9, 11, 12, 13, 14, 15, 16, 17, 18, 20)
+    require(stage in (0, 1, 2, 3, 5, 6, 7, 9, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20)
             and 0 <= error <= 4095 and (error == 0) == (stage in (0, 20))
             and longest <= frames <= 4096 and breaks <= frames
             and bool(longest) == bool(frames)
@@ -239,13 +240,13 @@ def report(line, tag, tree):
     fields = line.split(' ')
     touch = fields[0] in ('ASTONC7', 'ASTONC8')
     refresh = fields[0] == 'ASTONC9'
-    desktop = fields[0] in DESKTOP
+    desktop = fields[0] in DESKTOP + ADRENO
     xorg = refresh or touch or desktop or fields[0] == 'ASTONC6'
     panel = xorg or fields[0] in ('ASTONC4', 'ASTONC5')
     retail = panel or fields[0] == 'ASTONC3'
     require(len(fields) == {'ASTONC2': 14, 'ASTONC3': 17, 'ASTONC4': 20, 'ASTONC5': 21,
                             'ASTONC6': 23, 'ASTONC7': 29, 'ASTONC8': 30, 'ASTONC9': 26,
-                            **dict.fromkeys(DESKTOP, 29)}.get(fields[0])
+                            **dict.fromkeys(DESKTOP + ADRENO, 29)}.get(fields[0])
             and fields[1:3] == [tag, ram.REV] and fields[-1] == 'END', 'unexpected run or release')
     extras = dict(pr13=qt_summary(' '.join(fields[13:16]))) if retail else {}
     pages, cpus, mask, elf, ipc = fields[3:8]
@@ -287,8 +288,11 @@ def report(line, tag, tree):
         require((extras['refresh']['stage'] != 0) == passed, 'flips before display')
         passed &= extras['refresh']['stage'] == 20
     if desktop:
+        modes = ADRENO if fields[0] in ADRENO else DESKTOP
+        if modes == ADRENO:
+            extras['renderer'] = 'FD740'
         stats = desktop_report.summary(' '.join(fields[22:-1]))
-        require((stats['stage'] >= 2) == passed and stats['swipe'] == DESKTOP.index(fields[0])
+        require((stats['stage'] >= 2) == passed and stats['swipe'] == modes.index(fields[0])
                 and (stats['stage'] != 1 or not extras['xorg']['stage']), 'desktop prerequisites disagree')
         extras['desktop'] = stats
         passed &= stats['stage'] == 20
@@ -411,7 +415,7 @@ def mac_acm(devices, serial, location):
 def frame(status, line, tag, tree):
     """Bind both parts to this image even when the USB identity is reused."""
     prefix = f'ASTONC-STATUS {tag} '
-    limit = 640 if isinstance(line, str) and line.partition(' ')[0] in DESKTOP else 256
+    limit = 640 if isinstance(line, str) and line.partition(' ')[0] in DESKTOP + ADRENO else 256
     require(isinstance(status, str) and len(status) <= limit and status.startswith(prefix),
             'missing or stale RAM status')
     summary = status[len(prefix):]
@@ -490,7 +494,7 @@ def receipt(saved, name, tag, tree):
         if 'desktop' in saved:
             mode = saved['desktop']['swipe']
             require(type(mode) is int and 0 <= mode < len(DESKTOP), 'invalid desktop mode')
-            version = DESKTOP[mode]
+            version = (ADRENO if saved.get('renderer') == 'FD740' else DESKTOP)[mode]
             suffix.extend(desktop_report.fields(saved['desktop']))
         if 'touch' in saved:
             version = 'ASTONC8' if 'interrupts' in saved['touch'] else 'ASTONC7'

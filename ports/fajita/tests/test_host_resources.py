@@ -37,8 +37,8 @@ class HostResources(unittest.TestCase):
                 build_linux739.main()
                 self.assertEqual(build.call_args.args[0].jobs, 1)
             with patch.object(sys, 'argv', argv[:-1]+[str(Path(temp)/'mesa')]), patch.object(freedreno, 'prepare'), \
-                    patch.object(freedreno.host_work, 'checked') as run, patch.dict(freedreno.compositor.DRIVERS, {}, clear=True), \
-                    patch.dict(freedreno.compositor.HEADERS, {}, clear=True):
+                    patch.object(freedreno.host_work, 'checked') as run, patch.dict(freedreno.mesa.DRIVERS, {}, clear=True), \
+                    patch.dict(freedreno.mesa.HEADERS, {}, clear=True):
                 freedreno.main()
                 ninja, = [call.args[0] for call in run.call_args_list if call.args[0][0] == 'ninja']
                 self.assertEqual(ninja[ninja.index('-j')+1], '1')

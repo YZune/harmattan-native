@@ -18,7 +18,7 @@ import inputs
 from tools.host import host_work as scratch
 import build_dummy
 import collect_packages
-import cross
+from tools.host import cross
 import freedreno
 import hardware
 from tools.host import host_resources as resources

@@ -95,7 +95,10 @@ class Observations(unittest.TestCase):
               f'H{report.HOME}.{report.CALC}.{report.HOME}.{report.HOME} '
               'Q26.1.24.1.26 N3.35199.429423.7110953.5511424')
         self.assertEqual(report.fields(report.summary(ok)), ok.split())
-        for bad in (ok.replace('Z20', 'Z0'), ok.replace('M58', 'M57'), ok.replace('M58', 'M0'),
+        for code in ('45.1015', '45.1511', '49.1019'):
+            failure = report.summary(ok.replace('Z20.0.', 'Z'+code+'.'))
+            self.assertEqual((failure['stage'], failure['error']), tuple(map(int, code.split('.'))))
+        for bad in (ok.replace('Z20', 'Z0'), ok.replace('Z20', 'Z49'), ok.replace('M58', 'M57'), ok.replace('M58', 'M0'),
                     ok.replace('Z20.0.1', 'Z20.0.2'),
                     ok.replace('17.14.11', '17.14.15'), ok.replace(report.CALC, report.HOME),
                     ok.replace(report.HOME, report.EMPTY, 1), ok.replace('N3', 'N1'),
@@ -116,6 +119,16 @@ class Observations(unittest.TestCase):
 
 
 class TimedCapture(unittest.TestCase):
+    def test_time_only_distinct_intermediate_translations(self):
+        import edge_report as edge
+        from types import SimpleNamespace
+        seq = [SimpleNamespace(dx=x, at_us=t*1000, moving=m) for x, t, m in (
+            (0, 0, 0), (1, 12, 1), (1, 18, 1), (7, 28, 1), (9, 37, 0), (11, 60, 1), (480000, 98, 1))]
+        self.assertEqual(edge.timing(seq), '7 active pages, 3 intermediate positions in 48.0 ms. '
+                         'Median gap 24.0 ms, longest 32.0 ms.')
+        with self.assertRaises(ValueError):
+            edge.timing(seq[:3])
+
     def test_span_bounds_and_previous_page(self):
         import edge_report as edge
         from unittest.mock import patch

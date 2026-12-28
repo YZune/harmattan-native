@@ -7,4 +7,4 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from core.pr13 import retail
-from tools.host import fdt, host_resources, host_work, kgzip
+from tools.host import cross, fdt, host_resources, host_work, kgzip

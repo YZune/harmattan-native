@@ -32,7 +32,7 @@ python3.12 -B scripts/inputs.py hardware --check "$HW_SOURCE"
 | 分组 | 目录内容 |
 | --- | --- |
 | `guest` | [介质锁](guest-media.json)中的 N9 原版固件与 SDK 文件。 |
-| `kernel`、`board` | [inputs.json](../ports/fajita/inputs.json) 中的三份内核源码输入和 38 份板级文件，以及 [llvm739.py](../ports/fajita/llvm739.py) 中的配置。macOS 还需校验 [musl 源码包](../ports/fajita/cross.py)。 |
+| `kernel`、`board` | [inputs.json](../ports/fajita/inputs.json) 中的三份内核源码输入和 38 份板级文件，以及 [llvm739.py](../ports/fajita/llvm739.py) 中的配置。macOS 还需校验 [musl 源码包](../tools/host/cross.py)。 |
 | `base`、`hardware` | 两组 APK。[收集器](../ports/fajita/collect_packages.py)和检查器依次查找镜像目录、扁平目录的原始文件名和缓存文件名。首个匹配文件摘要不符时检查失败。 |
 | `terminal` | Nokia N9 开发者模式的原版 [`meego-terminal_0.2.2+0m6_armel.deb`](https://n9.mpw.sh/n9mirror/tools/meego-terminal_0.2.2+0m6_armel.deb)，保存到 `hw-cache/`。 |
 | `decoder` | [硬件缓存](../ports/fajita/retail-ui.zh-CN.md#构建和检查)中的两个原始 Debian armel 包。 |

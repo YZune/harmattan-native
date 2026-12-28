@@ -5,10 +5,11 @@ import argparse
 import os
 from pathlib import Path
 import shutil
+import sys
 
-import check
-import compositor
-import freedreno as mesa
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from adapters.graphics import mesa
+from adapters.graphics.mesa import RUNTIME
 from tools.host import host_resources, host_work
 from tools.host.checks import require, sha
 
@@ -18,15 +19,6 @@ DRIVERS = {
     'libgbm.so.1': '243ebcbde8cf50298312bb6592e0c9f08b801b123f6e86e367c575d7f93c280a',
     'libgallium-25.2.7.so': '59f650f0048fed6b1ece69c6a773f79bfd098d2ba16ae6b028bbfe603e45e488',
 }
-RUNTIME = {
-    'lib/ld-musl-aarch64.so.1': '652a04bcb0326733f762eca799887bbc9e070df0a0d6668238769f6dfcdc77c2',
-    'usr/lib/libdrm.so.2': 'd1e313a701dc97b766ea17f6110125347e03cc1c5cd4a91340420382d30e5d8a',
-    'usr/lib/libexpat.so.1': 'da125f8cc6bfee8140352b3ba5b9a72dff9d91f8a88c6d9901a1a5f3aea8b5ad',
-    'usr/lib/libgcc_s.so.1': 'fd240181fecbb70409aa70ccb76671a96ac22be540e6398fe66d6800a16b2b18',
-    'usr/lib/libstdc++.so.6': 'bafcd4d332533ba4b30d09e8e59fd305818abb633742f68151a1efcdc24be213',
-    'usr/lib/libz.so.1': '5f05cb927503c68316a56a1588611cb72b7d05c160b780d92bfa6b8cfccda762',
-}
-
 
 def runtime_path(name):
     return name if name.startswith('lib/') else 'xl/lib/'+Path(name).name
@@ -35,7 +27,7 @@ def runtime_path(name):
 def read(prefix):
     """Pin both ends of the ABI, including every header used for the cross-link."""
     data = {}
-    for folder, hashes in [('include', compositor.HEADERS), ('lib', DRIVERS), ('sysroot', RUNTIME)]:
+    for folder, hashes in [('include', mesa.HEADERS), ('lib', DRIVERS), ('sysroot', RUNTIME)]:
         for name, expected in hashes.items():
             path = folder+'/'+name
             raw = (prefix/path).read_bytes()
@@ -48,17 +40,7 @@ def build(inputs, llvm, work, jobs):
     out = work/'mesa'
     out.mkdir()
     mesa.prepare(inputs, out, llvm.resolve())
-    options = ['-Dgallium-drivers=softpipe' if s.startswith('-Dgallium-drivers=') else s
-               for s in mesa.OPTIONS if not s.startswith('-Dfreedreno-kmds=')]
-    require(options.count('-Dgallium-drivers=softpipe') == 1 and jobs > 0, 'wrong Mesa configuration')
-    env = os.environ | host_work.environment(out) | {'PYTHONHASHSEED': '0'}
-    for key in ('PKG_CONFIG_PATH', 'PKG_CONFIG_LIBDIR', 'PKG_CONFIG_SYSROOT_DIR', 'DESTDIR'):
-        env.pop(key, None)
-    for cmd in (['meson', 'setup', 'build', mesa.MESA, '--cross-file', 'cross.ini', '--prefix=/usr',
-                 '--libdir=lib', '--wrap-mode=nodownload', *options],
-                ['ninja', '-C', 'build', '-j', str(jobs)],
-                ['meson', 'install', '--no-rebuild', '-C', 'build', '--destdir', str(out/'install')]):
-        host_work.checked(cmd, cwd=out, env=env)
+    mesa.compile_driver(out, jobs, software=True)
     prefix = out/'install/usr'
     for name in RUNTIME:
         dst = prefix/'sysroot'/name

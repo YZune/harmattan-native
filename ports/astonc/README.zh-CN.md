@@ -2,7 +2,7 @@
 
 [English](README.md) · [移植指南](../../docs/porting.zh-CN.md) · [已支持的硬件](../../STATUS.zh-CN.md)
 
-**一台国行 12 GB PJE110 已从内存临时启动 Linux 7.3.9 并进入原版 PR1.3 桌面。** Xorg 和 QtGui 已在 AA551 上显示画面。机主从计算器边缘滑回了桌面，S3910、原版 mtev、mcompositor 和 Nokia Swipe 均参与了这次操作。滑动时能看到明显跳帧。各轮桌面测试都直接回到引导程序 Fastboot，两槽状态不变。
+**一台国行 12 GB PJE110 已从内存临时启动 Linux 7.3.9 并进入原版 PR1.3 桌面。** Xorg 和 QtGui 已在 AA551 上显示画面。机主从计算器边缘滑回了桌面，S3910、原版 mtev、mcompositor 和 Nokia Swipe 均参与了这次操作。这次 softpipe 实测能看到明显跳帧。随后两次 Adreno 740 真机回放均通过原版桌面和边缘返回检查。各轮桌面测试都直接回到引导程序 Fastboot，两槽状态不变。
 
 当前支持的机型仍只有一加 6T。两台手机的镜像、配对记录和启动流程互相独立。`sh start` 和 `scripts/fajita.py` 均不适用于 Ace 3。
 
@@ -61,7 +61,7 @@ Qt 可能重复报告同一位置，也可能合并移动事件。[比对逻辑]
 
 **原版桌面。** 另一次内存启动在发出请求 13.116 秒后进入中文 Blanco 应用列表。[会话检查](session.rs)确认同一进程内有原版 `mcompositor`、`libmcompositor.so.1`、QtOpenGL 和诺基亚的 `libnokiaswipeextension.so`，还核对了 X11 两项管理权、前台窗口、桌面进程、mtev、mthemedaemon、GConf、两个 D-Bus 实例与独立的 EGL/GLES 渲染进程。Mac 收到两份一致报告。[当前显示页回读](pages.rs)的 409,920 个逻辑像素中心全部与 X 根窗口一致。Mac 另将 480 × 854 的 RGB 画面与 ARM 虚拟机独立采集的参考图逐像素比较，完全一致。手机在 100.28 秒后回到引导程序 Fastboot，两槽状态不变。
 
-原版 `meegotouchhome` 使用原有图标、字体和中文标签绘制 21 个应用入口。尚未运行 sysuid，顶部状态栏区域留空。日历图标使用随包提供的默认日期。多数应用和启动服务尚未载入。[ARM32 客户端](../fajita/egl-window.c)把原版合成器的 GLES 调用交给 [ARM64 渲染进程](../fajita/gles-worker.c)。Mesa 25.2.7 softpipe 在 CPU 上渲染，[Rust 适配层](pbuffer.rs)转换 pbuffer 的扫描行顺序和颜色通道。未启用 Adreno。
+原版 `meegotouchhome` 使用原有图标、字体和中文标签绘制 21 个应用入口。尚未运行 sysuid，顶部状态栏区域留空。日历图标使用随包提供的默认日期。多数应用和启动服务尚未载入。[ARM32 客户端](../../adapters/graphics/egl-window.c)把原版合成器的 GLES 调用交给 [ARM64 渲染进程](../../adapters/graphics/gles-worker.c)。基准配置用 Mesa 25.2.7 softpipe 在 CPU 上渲染，[Rust 适配层](../../adapters/graphics/readback.rs)转换 pbuffer 的扫描行顺序和颜色通道。该配置不启用 Adreno。
 
 **边缘手势。** 无磁盘虚拟机通过 mtev 模拟从左边缘拖动，采集到原版计算器的三个不同中间位置，返回后桌面与初始画面完全一致。手动测试在独立线程[读入 S3910 事件](direct.rs)，手势由原版应用和 Nokia Swipe 处理。[桌面检查](scene.rs)对照原版交换帧、X 根窗口和当前显示页的 37 × 36 采样网格，完整核对计算器和桌面两个端点。至少两个不同中间位移，并且接触完整、产生中断，才能确认边缘返回可用。[完整动画和时序验收](../fajita/mcompositor.zh-CN.md#通过条件)另行进行。
 
@@ -69,7 +69,70 @@ Qt 可能重复报告同一位置，也可能合并移动事件。[比对逻辑]
 
 **录像基准。** 新一轮独立回放沿用 700 毫秒的滑动轨迹，缓存缩放后的扫描行，将 AArch64 softpipe 渲染进程放在 CPU 7 上，等动画结束后再压缩回传。从计算器到桌面的 28 个页面按顺序完整送达，保留了原始 KMS 时间戳。9 个不同的中间位置跨度为 806 毫秒，相邻位置的显示间隔中位数为 100 毫秒，最长 123 毫秒。旋转和缩放的耗时中位数为 5.2 毫秒。边缘返回功能已跑通，仍有明显跳帧。桌面全部逻辑像素中心再次匹配，手机在 93.91 秒后直接回到引导程序 Fastboot。
 
-**下一步验证 GPU 绘制。** 保留这轮 CPU 结果作为 Adreno 740 的对照。上机前先用独立配置核对 SM8550 固件依赖和 MSM 渲染节点。当前[仅显示配置的检查](ram_image.py)禁止加载 GPU，应保留这项约束。先核对 GPU 渲染的测试帧，再通过原版 Nokia Swipe 比较相同的桌面和计算器画面、中间位移和时序。保持原版手势阈值和动画时长。
+### 离线检查 Adreno 740 工作进程
+
+将 `FREEDRENO` 指向已核验的 Mesa 25.2.7 Freedreno 构建目录 `install/usr`。可复用 6T 构建的相同前缀。使用项目默认的 LLVM、Rust 1.100.1、AArch64 musl 目标和本地 Mesa 输入，也可以用 `--llvm`、`--rustc`、`--inputs` 指定路径。此检查无需原版介质、手机或固件。
+
+```sh
+python3.12 -B ports/astonc/gpu.py --mesa "$FREEDRENO"
+```
+
+[离线检查](gpu.py)核对驱动、头文件及加载器摘要，使用[共用构建配置](../../adapters/graphics/bridge.py)交叉链接 FD740 工作进程，检查 ELF 依赖和 GBM 窗口调用后输出摘要。临时产物随检查结束清理。该命令不生成镜像，不访问 USB。它无法验证 GPU 固件加载、渲染节点或实际画面。省略 `--adreno` 时，`ram.py --desktop` 只接受已锁定的 softpipe 文件。镜像清单记录所选后端及共用源码摘要。旧镜像请使用匹配版本的核验工具。
+
+### 构建 Adreno 740 临时启动镜像
+
+使用新的输出目录和下文所述的原版 PR1.3 文件系统及头文件。将 [linux-firmware](https://kernel.googlesource.com/pub/scm/linux/kernel/git/firmware/linux-firmware/+/30979b116b5c5857b72c4332db8db0ff1ca2dc08) 的 `a740_sqe.fw`、`gmu_gen70200.bin` 和 [OPLUS 签名的 `a740_zap.mbn`](https://github.com/TheMuppets/proprietary_vendor_oneplus_sm8550-common/blob/f5bb9eb92847df50c0338f15ee331b841d17dce7/proprietary/vendor/firmware/a740_zap.mbn) 放在本机同一个 `$FIRMWARE` 目录下。[输入检查](adreno.py)锁定三份文件的摘要。此机未能通过通用版 ZAP 的认证。固件和镜像只在本地保留。
+
+```sh
+python3.12 -B ports/astonc/gpu.py --build-mesa artifacts/astonc-fd740-01
+python3.12 -B ports/astonc/ram.py --rootfs "$ROOTFS" --panel --return-fastboot \
+  --xorg --headers "$HEADERS" --edge-replay --desktop artifacts/astonc-fd740-01 \
+  --adreno "$FIRMWARE" --out artifacts/astonc-gpu-01
+python3.12 -B ports/astonc/verify.py artifacts/astonc-gpu-01 --rootfs "$ROOTFS"
+```
+
+以上命令只做离线构建和核验。上机需另开已配对的 RAM 会话。[内核配置](adreno.py)启用 GPUCC、GMU、Adreno SMMU 和 devfreq 降频支持。构建时在 Linux 探测入口加一处限制，等 PID 1 核对返回目标并完成 AA551 模式设置后才允许它请求绑定。[Rust 适配层](adreno.rs)核对驱动、设备号和 MSM 芯片 ID `0x43050a01`。只有渲染进程继承渲染节点描述符。必须报告 `FD740` 并通过测试帧检查后才能进入桌面。GBM 走线性复制，关闭 Xorg 缓冲区共享。
+
+上机使用 Ace 3 专用的 Mesa 构建。此机默认的采样器截断了插值后的纹理坐标，部分边缘颜色相差一到两个色阶。[构建脚本](gpu.py)仅对 A7xx 采用就近舍入，平局时取偶数。保留 6T 的库、原版合成器、手势阈值、动画时长和参考像素。
+
+### Adreno 740 真机结果 · 2026-12-28
+
+两次独立构建的 Linux 7.3.9 临时镜像均通过了 `verify.py` 的镜像、原版文件系统和配套 `--run` 记录核验。两轮都先验证 MSM 节点和 FD740 测试帧，再核对原版 PR1.3 Xorg、加载 Nokia Swipe 的 mcompositor、meegotouchhome 和计算器。完整桌面 RGB 读回与软件基准逐字节相同，计算器和返回后的桌面也通过了全部逻辑像素检查。手机分别在 98.16 秒和 96.50 秒后直接回到引导程序 Fastboot，两槽状态不变。
+
+三轮均在同一台手机上运行[相同的 700 毫秒 mtev 回放](tests/edge.rs)。[主机](edge_report.py)逐页还原 XRGB，核对两个端点及合成器交换帧采样。间隔取自 KMS 翻页时间戳，只统计原版应用相邻的不同中间位置。跨度从第一个中间位置算到最后一个，包含松手后继续移动的时间。
+
+| 渲染器 | 页面数 | 中间位置数 | 跨度（毫秒） | 间隔中位数（毫秒） | 最长间隔（毫秒） | 超过 50 毫秒的间隔 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| softpipe | 28 | 9 | 806.0 | 100.1 | 123.4 | 8 / 8 |
+| FD740 · 1 | 52 | 49 | 827.7 | 15.0 | 40.4 | 0 / 48 |
+| FD740 · 2 | 53 | 50 | 867.3 | 20.4 | 37.1 | 0 / 49 |
+
+两轮 GPU 位移均持续向前，各有一次间隔超过 33.33 毫秒。仍无法认定稳定 60 帧、屏幕实际发光时序、实体触控延迟或完整动效验收通过。X 根窗口读回、旋转和缩放仍由 CPU 处理。
+
+此前失败记录单独保留。跳过尚未呈现的根窗口时可能沿用错误的校验值，[采集端](scene.rs)现将已显示的像素和校验值一起缓存。第一轮快速回放耗尽了 64 页容量，FD740 已扩至 96 页，溢出仍判失败。精简内核还曾导致 MSM 注册降频设备失败，启用 `DEVFREQ_THERMAL` 后通过原有 DRM 检查。尚未验证持续负载下的温控表现。
+
+**独立手测。** FD740 配合实体 S3910 触控、原版 mtev 和 Nokia Swipe，机主确认拖动计算器时滑动流畅、跟手。手机记录到 32 个中间位置，跨度 499 毫秒，最长 KMS 间隔 34.1 毫秒。返回原版桌面成功，桌面 RGB 读回与参考图一致。这些间隔不能用来计算触控到画面显示的延迟。
+
+回到桌面后的长时间手测未通过完整核验。连续接受 422 次翻页后，下一次当前帧缓冲区检查通过，但[翻页事件检查](flip.rs)未通过（桌面阶段 45，错误 1015）。报告未指明具体不匹配的字段。此次失败与前两轮自动回放通过的结果分别保留。延长操作窗口和增加触控上报容量仅用于本次手测，常规镜像的时限不变。
+
+### 返回桌面后的 DRM 重复事件
+
+Linux 7.3.9 的 MSM DPU 通过 `drm_crtc_send_vblank_event()` 完成翻页。该函数读取最近一次垂直消隐的序号和时间戳，两次不同提交可能拿到相同的一对值。[Rust 显示适配层](flip.rs)现可区分两者同时重复（阶段 45，错误 1511）、倒退、事件头错误、提交编号错误、CRTC 错误和微秒字段越界。旧手测的 1015 报告无法追溯具体字段。
+
+从第二次翻页起，提交前用 `DRM_IOCTL_WAIT_VBLANK` 绝对等待上一次通过检查的序号加一，处理 32 位回绕。等待使用 DRM 资源列表中的实际通道下标，翻页使用 CRTC 对象 ID。若绘制期间序号已前进，等待立即返回。等待失败或返回过期序号时，桌面在阶段 49 停止。只有翻页事件和当前显示页都通过检查才会更新计数。
+
+两种专项镜像都在计算器正常回到桌面后追加最长 19 秒的负载。每次重绘桌面并逐像素核对时通过 708 次翻页。在画面不变时复用已核对的两个桌面缓冲区，对额外翻页抽样读回，第 98 次翻页触发 1511。全程没有打开设置，提交编号、CRTC 和当前帧缓冲区均正确。启用等待后，相同的密集提交通过 1,876 次翻页。次数包含桌面与滑动阶段。额外提交只用于专项镜像，无法据此推断面板实际刷新率。
+
+### 第二阶段真机复核
+
+两份新建的临时镜像均来自写入验收记录前的源码树 `49a9921b8e74`，使用常规 700 毫秒回放，无额外翻页。分别用原版文件系统和对应运行记录执行 `verify.py`，均通过。FD740 测试帧正确，[进程与动态库检查](session.rs)确认原版 PR1.3 Xorg 加载 mtev、mcompositor 加载 Nokia Swipe，原版桌面和计算器均在运行。桌面载荷和完整桌面 RGB 读回与迁移前的 GPU 基准逐字节相同。两个端点像素均通过核对，中间位移持续向前。
+
+| 轮次 | 翻页数 | 回放页数 | 中间位置数 | 跨度（毫秒） | 间隔中位数（毫秒） | 最长间隔（毫秒） | 超过 50 毫秒的间隔 | 返回 Fastboot（秒） |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 101 | 50 | 48 | 846.7 | 17.6 | 34.5 | 0 / 47 | 98.12 |
+| 2 | 102 | 50 | 48 | 875.0 | 19.5 | 51.4 | 1 / 47 | 96.16 |
+
+第二轮前两个中间位置间隔 51.4 毫秒。后一页 CPU 绘制耗时 22.8 毫秒，等待和翻页共耗时 1.0 毫秒。该样本计入结果，尚未验证稳定 60 帧。两次返回时两槽状态均未改变。此次定向验收覆盖 Ace 3 自动滑动和翻页顺序。此前机主手测单独记录，本轮未重复长时间实体操作。
 
 ## 复现主机检查
 
@@ -101,7 +164,7 @@ python3.12 -B ports/astonc/verify.py artifacts/astonc-probe-01
 python3.12 -B scripts/scratch.py check
 ```
 
-- [ram.py](ram.py) 用锁定的 7.3.9 基线构建 4 KiB 页 ARM64 内核，移除沿用的 SDM845 加载偏移，编译裁剪后的板级模板并核对 USB 电源与时钟路径。RPMh 控制器依赖 PSCI 的 CPU 簇电源域。所有配置均关闭块设备、可加载模块、IP 网络、无线、远程处理器、GPU 和 USB 主机模式。显示和触控默认关闭。
+- [ram.py](ram.py) 用锁定的 7.3.9 基线构建 4 KiB 页 ARM64 内核，移除沿用的 SDM845 加载偏移，编译裁剪后的板级模板并核对 USB 电源与时钟路径。RPMh 控制器依赖 PSCI 的 CPU 簇电源域。所有配置均关闭块设备、可加载模块、IP 网络、无线、远程处理器和 USB 主机模式。显示、触控和 Adreno 默认关闭。
 - [handoff.rs](handoff.rs) 读取引导程序在内存中传入的设备树，只编辑独立的板级模板。[platform.h](platform.h) 在 Linux 扫描物理内存前接入模板。内核强制使用内置启动参数和内存盘，不沿用厂商树中的驱动绑定、外部启动参数或外部初始化程序。若早期校验失败，立即进入 PSCI 复位流程。内核计时器可用后另有 105 秒复位保护。若在保护机制生效前卡死，仍可能需要人工重启。
 - [init.rs](init.rs) 只挂载虚拟文件系统，读取运行中的内核版本、页大小与 CPU 集合，执行两个 ELF 探针，检查私有 SysV 共享内存段，再用 USB ACM 串口回传固定格式报告。没有命令行、指令接收或 USB 网络。观察时间结束后请求重启到构建时指定的目标。
 - [verify.py](verify.py) 校验 [Android v4 容器](https://source.android.com/docs/core/architecture/bootloader/boot-image-header)、Linux 头、内嵌配置、设备树与内存盘的实际位置、静态 ELF 头和源码、成品摘要。基础版只包含两个汇编探针和 PID 1。可选的 PR1.3 版本还核对 ARM32 动态探针和原版依赖。校验应使用与构建匹配的源码。仅使用可信的本地构建，清单用于检查一致性。
@@ -159,7 +222,7 @@ python3.12 -B scripts/scratch.py check
 - 启动镜像仍受 32 MiB 上限约束。[打包器](desktop_pack.py)将文件路径、权限、长度和两份 SHA-256 摘要写入内存盘。`desktop.z` 只包含对应构建的压缩数据。两份输出和全部原版文件都应私下保留。
 - 在另行授权的内存启动中，主机先核对设备、接口位置、唯一的 ACM 串口和本次镜像。[传输检查](desktop_report.py)只接受运行标记、长度和摘要均相符的请求。在同一连接上最多发送一次已校验的数据包。[接收端](supplement.rs)限时 28 秒。[ARM32 辅助程序](inflate.rs)限制解压大小，在内存中新建任何附加文件之前校验两份摘要。接口不接受远程命令或文件路径。
 - 把记录字节数和摘要的 `upload.json`、按顺序包含 854 行 RGB 数据的 `home.rgb` 与其他私有观测记录存放在一起。[复核程序](verify.py)要求传输回执正确、参考图像素一致、两份报告完整匹配、回到相同引导程序且 A/B 状态不变。
-- 仅 `--edge-replay` 保存 `edge.acm`，按顺序保留 `ASTONC-PAGE` 和 `ASTONC-X` 各行及行尾换行符。[采集程序](tests/capture.rs)最多保留连续 64 个 XRGB 页面，等动画结束后再压缩。[主机检查](edge_report.py)核对本次标记、编码段长度、逐页还原的画面校验值、匹配的交换帧采样、KMS 序号和时间戳以及两个端点。缺页、传输不完整或实体输入配置带有录像时均判定失败。
+- 仅 `--edge-replay` 保存 `edge.acm`，按顺序保留 `ASTONC-PAGE` 和 `ASTONC-X` 各行及行尾换行符。[采集程序](tests/capture.rs)在 softpipe 下最多保留连续 64 个 XRGB 页面，在 FD740 下最多保留 96 个，等动画结束后再压缩。[主机检查](edge_report.py)核对本次标记、编码段长度、逐页还原的画面校验值、匹配的交换帧采样、KMS 序号和时间戳以及两个端点。缺页、传输不完整或实体输入配置带有录像时均判定失败。
 
 ## 固定 USB 标识和返回目标
 
@@ -212,7 +275,7 @@ python3.12 -B scripts/scratch.py check
 一台国行 PJE110 报告项目号 23801，运行 Android 16 `PJE110_16.0.5.1301(CN01)` 和 Linux 5.15.197，页大小 4 KiB，引导程序已解锁，当前槽位为 A。系统报告 `dtb_idx=1`、`dtbo_idx=5`。这些序号和设备名称不足以单独确定使用了哪份公开叠加树。
 
 - **原厂 Android 可执行 ARM32 程序。** 从 64 位 shell 分别运行系统自带的 ARM32 和 AArch64 动态加载器的 `--help`，两个 ELF 文件头、退出码和帮助内容均符合预期。CPU 0–7 在线，内核报告 `aarch32_el0=0-2,5-6`。在 CPU 3–6 共用的调频组里，只有 5、6 支持 ARM32。设置亲和性前应重新读取目标内核的可用核心集合。
-- **内核依赖。** 原厂内核启用了 `COMPAT`、`COMPAT_BINFMT_ELF`、`KUSER_HELPERS`，关闭了 `DEVTMPFS`、`SYSVIPC`、`RD_XZ`。现有 [init](../fajita/init.c) 要挂载 devtmpfs，[GLES 进程](../fajita/gles-worker.c)要分配 SysV 共享内存。7.3.9 试编要求启用这些选项，包括 XZ 内存盘解压支持。后续内存启动测试已运行原版 PR1.3 库。
+- **内核依赖。** 原厂内核启用了 `COMPAT`、`COMPAT_BINFMT_ELF`、`KUSER_HELPERS`，关闭了 `DEVTMPFS`、`SYSVIPC`、`RD_XZ`。现有 [init](../fajita/init.c) 要挂载 devtmpfs，[GLES 进程](../../adapters/graphics/gles-worker.c)要分配 SysV 共享内存。7.3.9 试编要求启用这些选项，包括 XZ 内存盘解压支持。后续内存启动测试已运行原版 PR1.3 库。
 - **显示与触控。** Android 报告物理分辨率 1264 × 2780，当前覆盖值 1080 × 2376。唯一的直触多点设备报告 X 轴 0–20224、Y 轴 0–44480、触点槽 0–9，均包含端点。S3910 和 Synaptics TCM2 模块已加载。这些信息来自 Android，不能证明新内核已驱动面板和触控。
 - **内存。** 实机可见的 34 个带地址后缀的保留区名称，在公开的两份 23801 示例（无后缀和 `-v2`）中均存在。Android 未开放实际区间的读取权限。厂商基带节点名的地址与其 `reg` 起点也有差异。将下划线统一为连字符后，两份厂商树分别和社区 `_12G` 树有 20 个同名保留区，`reg` 和 `no-map` 均一致。本次诊断另外按实际地址和大小对比，不依赖节点名称。
 
@@ -238,7 +301,7 @@ python3.12 -B scripts/scratch.py check
 
 - **内存。** [社区 DTS](https://github.com/Quiet-of-far/aston-mainline/tree/7bea433ed7afb882038233bc6bc161357e9fabf8/arch/arm64/boot/dts/qcom) 整体替换了 SoC 的保留区。基础版、`_12G` 和 `_16G_A14` 分别含 25、25 和 24 个保留区。最后一份还调整了安全区和硬件同步区。检查器逐一对比 7.2 原始结果中的内存与保留区路径、`reg`、`no-map` 和有效状态，包含留给引导程序填写的零长度节点。单凭容量或 Android 版本无法选定布局。
 - **外设。** 社区 7.2 的 Wi-Fi 和前摄片段分别引用 `pcieport0` 和 `cci1_i2c1`，7.3.9 基线中缺少这两个标签。[裁剪后的对比树](reference.py)略去这两项及 UFS、音频、无线设备的启用逻辑。保留基带所占内存，移除对应服务绑定。`/soc@0/usb@a600000` 限定为 USB 2.0 高速外设模式。已通过这个接口回传串口报告。Type-C 角色切换和充电管理另行验证。
-- **显示与 GPU。** 单独核实 Iris 实时工作模式和面板硬件 ID。当前只测试 `/soc@0/display-subsystem@ae00000/dsi@ae94000/panel@0` 上的 AA551 DSC 候选。厂商还列出 VTDR6130。7.3.9 的 DRM 在连接时初始化桥接器私有状态，MSM DSI 默认每包一个切片。把旧版的 `atomic_reset` 迁移到 `atomic_create_state`，省去旧的单包切片数赋值，保留每行两个切片及面板指令。内核与 [Mesa 25.2.7](../fajita/freedreno.py) 均能识别芯片 ID `0x43050a01`。[Android 模块表](https://github.com/LineageOS/android_device_oneplus_sm8550-common/blob/874a7347bf9259b8cef85a159d803806ece48379/modules.load)包含 KGSL。复用私有 GLES 链路前，要单独验证 MSM 渲染节点和对应的 A740 固件。
+- **显示与 GPU。** 单独核实 Iris 实时工作模式和面板硬件 ID。当前只测试 `/soc@0/display-subsystem@ae00000/dsi@ae94000/panel@0` 上的 AA551 DSC 候选。厂商还列出 VTDR6130。7.3.9 的 DRM 在连接时初始化桥接器私有状态，MSM DSI 默认每包一个切片。把旧版的 `atomic_reset` 迁移到 `atomic_create_state`，省去旧的单包切片数赋值，保留每行两个切片及面板指令。内核与 [Mesa 25.2.7](../fajita/freedreno.py) 均能识别芯片 ID `0x43050a01`。[Android 模块表](https://github.com/LineageOS/android_device_oneplus_sm8550-common/blob/874a7347bf9259b8cef85a159d803806ece48379/modules.load)包含 KGSL。独立的 FD740 临时启动配置使用 Linux MSM 渲染节点和锁定的 A740 固件。
 - **触控。** 厂商合并示例中启用的 S3910 HBP 节点与社区 `/soc@0/geniqup@ac0000/spi@a90000/synaptics_tcm_hbp@0` 一致，均为 19 MHz、IRQ 25、复位 24、坐标 20224 × 44480。12640 × 27800 的同级节点已禁用。本机 Linux 7.3.9 的 `EVIOCGABS` 实测轴范围与上述值一致，触点槽为 0–9。针对 1264 × 2780 的物理屏幕，按 [6T 的几何公式](../../adapters/display/geometry.rs)推算，480 × 854 桌面占第 265 至 2513 行，行号从零起算。在临时副本中只改屏幕宽高，原有 [Rust 触控跟踪代码](../../adapters/input/touch.rs)通过了覆盖每一列的 5,056 组边缘进出合成测试。实机还要复核 264/265 和 2513/2514 两对边界。
 
 ## 复查实机与后续验证

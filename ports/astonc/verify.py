@@ -62,11 +62,13 @@ def check_run(folder, image, manifest):
     require(('retail_rootfs' in manifest) == ('pr13' in report), 'wrong PR1.3 profile')
     require(('refresh' in manifest) == ('refresh' in report), 'wrong motion profile')
     require(('desktop' in manifest) == ('desktop' in report), 'wrong desktop profile')
+    recording = None
     replay = 'edge_replay' in manifest
     require(('touch' in manifest) == ('touch' in report or ('desktop' in report and not replay)),
             'wrong input profile')
     if 'desktop' in manifest:
         require((2 if replay else int(manifest['swipe'])) == report['desktop']['swipe'], 'wrong Swipe profile')
+        require(report.get('renderer', 'softpipe') == manifest['renderer'], 'wrong desktop renderer')
         data = image/ram.desktop_pack.PACK
         require(observation('upload') == dict(bytes=data.stat().st_size,
                                               sha256=manifest['sha256'][data.name]),
@@ -76,7 +78,8 @@ def check_run(folder, image, manifest):
                 'missing complete display readback')
         desktop_report.check_picture(picture.read_bytes())
         if replay:
-            edge_report.check(folder/'edge.acm', manifest['tag'], report['desktop'])
+            recording = edge_report.check(folder/'edge.acm', manifest['tag'], report['desktop'],
+                                          gpu=manifest['renderer'] == 'FD740')
         else:
             require(not (folder/'edge.acm').exists(), 'unexpected recording with a physical sensor')
     if 'touch' in report:
@@ -94,6 +97,7 @@ def check_run(folder, image, manifest):
         stable = stock.keys() - {'battery_percent', 'memory_kib'}
         require(stock.keys() == after.keys() and all(stock[k] == after[k] for k in stable),
                 'stock observations changed')
+    return recording
 
 
 def main():
@@ -105,7 +109,7 @@ def main():
     manifest = ram.verify(args.directory, args.rootfs)
     print('Ace 3 v4 header, kernel, configuration, device tree, initramfs and probes checked offline.')
     if args.run:
-        check_run(args.run, args.directory, manifest)
+        recording = check_run(args.run, args.directory, manifest)
         if "retail_rootfs" in manifest:
             print("Saved PR1.3 loader, glibc 2.10.1 and QtCore 4.7.4 checks match.")
         if "xorg" in manifest:
@@ -113,8 +117,11 @@ def main():
         if "refresh" in manifest:
             print("Qt movie order, KMS flip events, active page samples and timing match.")
         if "desktop" in manifest:
+            if manifest['renderer'] == 'FD740':
+                print("MSM render node, Adreno 740 chip ID and FD740 test frame verified.")
             print("Original mcompositor, Nokia Swipe, Home, active page pixels and RAM supplement match.")
             if 'edge_replay' in manifest:
+                print(edge_report.timing(recording))
                 print("Isolated mtev replay, moving Calculator pages and return to Home match. No physical touch.")
             elif manifest['swipe']:
                 print("S3910 input, moving Calculator pages and exact return to Home match.")

@@ -3,7 +3,7 @@
 #define _DARWIN_C_SOURCE
 #include <assert.h>
 #include <stdio.h>
-#include "../card_wire.h"
+#include "../../../adapters/graphics/card_wire.h"
 
 static void remove_segment(int id) {
     if (shmctl(id, IPC_RMID, NULL)) {

@@ -12,7 +12,7 @@ PORT = ROOT/'ports/fajita'
 sys.path[:0] = [str(ROOT), str(PORT)]
 import build_dummy
 import collect_packages
-import cross
+from tools.host import cross
 import freedreno
 import linux739
 import llvm739

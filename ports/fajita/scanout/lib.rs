@@ -6,6 +6,7 @@
 
 mod bilinear;
 mod damage;
+#[path = "../../../adapters/graphics/dmabuf.rs"]
 mod dmabuf;
 mod entry;
 #[path = "../../../adapters/display/geometry.rs"]
