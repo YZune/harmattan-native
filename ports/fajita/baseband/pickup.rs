@@ -18,6 +18,7 @@ pub struct Pickup {
     filled: usize,
     fd: i32,
     pub acoustic: bool,
+    pub repeat: bool,
     pub fallback: bool,
     pub invoked: bool,
     pub exited: bool,
@@ -32,6 +33,7 @@ impl Pickup {
             filled: 0,
             fd: -1,
             acoustic: false,
+            repeat: false,
             fallback: false,
             invoked: false,
             exited: false,
@@ -82,7 +84,8 @@ impl Pickup {
             return Ok(false);
         }
         self.fallback = self.deferred && self.reply[0] == b'F';
-        self.acoustic = self.fallback || self.reply[0] == b'P';
+        self.repeat = self.reply[0] == b'R';
+        self.acoustic = self.fallback || self.repeat || self.reply[0] == b'P';
         Ok(self.acoustic || self.reply[0] == b'A')
     }
     pub fn close(&mut self) {

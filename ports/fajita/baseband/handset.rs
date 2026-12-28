@@ -41,8 +41,12 @@ enum Setting {
 use Setting::*;
 // See sdm845-mainline UCM OnePlus/fajita VoiceCall and the board DTS.
 // Keep MultiMedia3 (ordinary PR1.3 playback) on its separate QUAT port.
+// WCD934x RX0 begins at -84 dB, in 1 dB steps. Use unity for the
+// earpiece only. Keep the microphone and the separate speaker unchanged.
+const EAR_VOLUME: Text = c"RX0 Digital Volume";
+const EAR_UNITY: i32 = 84;
 const ROUTE: &[(Text, Setting)] = &[
-    (c"RX0 Digital Volume", Level(75)),
+    (EAR_VOLUME, Level(EAR_UNITY)),
     (c"ADC4 Volume", Level(16)),
     (c"DEC7 Volume", Level(75)),
     (c"SLIMBUS_0_RX Audio Mixer MultiMedia1", Level(1)),
@@ -82,6 +86,11 @@ fn start(pcm: Ptr, playback: bool) -> Result<()> {
     if unsafe { ioctl(fd, START) } != 0 {
         return Err("start");
     }
+    running(pcm)
+}
+
+fn running(pcm: Ptr) -> Result<()> {
+    let fd = unsafe { pcm_get_file_descriptor(pcm) };
     let mut status = [0u64; 19];
     if unsafe { ioctl(fd, STATUS, status.as_mut_ptr()) } != 0 || status[0] as i32 != RUNNING {
         return Err("state");
@@ -231,9 +240,8 @@ pub mod acoustic {
         fn kill(pid: i32, sig: i32) -> i32;
         fn _exit(status: i32) -> !;
     }
-    // Retain only sums over the cue, silence, speech and final silence.
-    // No audio file or IPC stream. Return two yes/no observations.
-    fn compare() -> i32 {
+    // No audio file or IPC stream. Return only detection flags.
+    fn compare(repeat: Option<&Handset>) -> i32 {
         use crate::voice::measurement::*;
         let cfg = Config {
             channels: 2,
@@ -252,9 +260,24 @@ pub mod acoustic {
         }
         let fd = unsafe { pcm_get_file_descriptor(pcm) };
         let mut samples = [0i16; FRAMES * 2];
-        let mut sums = [0u64; 4];
-        let mut counts = [0u64; 4];
-        for block in 0..BLOCKS {
+        let mut sums = [0u64; 6];
+        let mut counts = [0u64; 6];
+        let blocks = if repeat.is_some() { EXTENDED } else { BLOCKS };
+        for block in 0..blocks {
+            if let Some(call) = repeat
+                && (block == 11 * RATE / FRAMES || block == 21 * RATE / FRAMES)
+            {
+                if running(call.pcm[0]).is_err() {
+                    return 16;
+                }
+                if running(call.pcm[1]).is_err() {
+                    return 17;
+                }
+                let rx = unsafe { mixer_get_ctl_by_name(call.mixer, EAR_VOLUME.as_ptr()) };
+                if rx.is_null() || unsafe { mixer_ctl_get_value(rx, 0) } != EAR_UNITY {
+                    return 18;
+                }
+            }
             let mut transfer = Transfer {
                 result: 0,
                 buf: samples.as_mut_ptr(),
@@ -263,7 +286,7 @@ pub mod acoustic {
             // SNDRV_PCM_IOCTL_READI_FRAMES, Linux AArch64.
             let ok = unsafe { ioctl(fd, 0x80184151u32, &mut transfer) } == 0
                 && transfer.result == FRAMES as isize;
-            if ok && let Some(i) = slot(block) {
+            if ok && let Some(i) = extended_slot(block) {
                 sums[i] += samples
                     .iter()
                     .map(|&s| u64::from(s.unsigned_abs()))
@@ -282,7 +305,14 @@ pub mod acoustic {
         unsafe {
             pcm_close(pcm);
         }
-        result(sums, counts)
+        if repeat.is_some() {
+            repeated(sums, counts)
+        } else {
+            result(
+                [sums[0], sums[1], sums[2], sums[3]],
+                [counts[0], counts[1], counts[2], counts[3]],
+            )
+        }
     }
 
     pub struct Meter {
@@ -296,17 +326,21 @@ pub mod acoustic {
                 child: -1,
             }
         }
-        pub fn start(&mut self, io: &mut impl Io) -> Result<()> {
+        pub fn start(&mut self, io: &mut impl Io, repeat: Option<&Handset>) -> Result<()> {
             if self.route.controls(TOP).is_ok() {
                 self.child = unsafe { fork() };
                 if self.child == 0 {
                     unsafe {
-                        alarm(22);
-                        _exit(compare())
+                        alarm(if repeat.is_some() { 29 } else { 22 });
+                        _exit(compare(repeat))
                     }
                 }
                 if self.child > 0 {
-                    return io.report(format_args!("PHONE meter=started\n"));
+                    return if repeat.is_some() {
+                        io.report(format_args!("PHONE meter=repeat\n"))
+                    } else {
+                        io.report(format_args!("PHONE meter=started\n"))
+                    };
                 }
             }
             self.route.close()?;
@@ -318,6 +352,16 @@ pub mod acoustic {
                 if unsafe { waitpid(self.child, &mut status, 1) } == self.child {
                     self.child = -1;
                     self.route.close()?;
+                    use crate::voice::measurement::REPEAT_FLAG;
+                    let bits = status >> 8;
+                    if status & 127 == 0 && (REPEAT_FLAG..2 * REPEAT_FLAG).contains(&bits) {
+                        return io.report(format_args!(
+                            "PHONE repeat=done early={} speech={} late={}\n",
+                            bits & 1,
+                            bits >> 1 & 1,
+                            bits >> 2 & 1
+                        ));
+                    }
                     let result = if status & 127 != 0 {
                         "timeout"
                     } else {
@@ -329,7 +373,11 @@ pub mod acoustic {
                             4 => "open",
                             5 => "prepare",
                             6 => "read",
-                            _ => "silent",
+                            7 => "silent",
+                            16 => "playback",
+                            17 => "capture",
+                            18 => "volume",
+                            _ => "unknown",
                         }
                     };
                     io.report(format_args!("PHONE meter={result}\n"))?;

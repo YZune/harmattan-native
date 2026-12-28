@@ -89,7 +89,7 @@ CallUi 使用 `QMeeGoLivePixmap` 绘制来电状态栏。6T 的离线来电复�
 
 6T 内核没有 N9 的 Aegis 服务。[本地权限适配器](cellular/permission.rs)只在这两种 RAM 镜像中为 CallUi 分配独立的主组。会话总线通过 Unix 套接字读取真实 UID 和 GID。Mission Control 的适配器把 Cellular 标签解析到这个组，通道创建和分发仍由原版访问控制策略判定。在隔离的 ARM 环境中，原版客户端请求能到达 Ring，普通用户进程独立发起的请求则被拒绝。系统总线、常规桌面和已安装系统均不使用这一映射。
 
-[听筒和麦克风适配器](baseband/handset.rs)采用 [6T 通话路由](https://gitlab.com/sdm845-mainline/alsa-ucm-conf/-/blob/45cb4c634e534ddfb255e85162fe705f94a23015/ucm2/OnePlus/fajita/VoiceCall.conf)。适配器打开声卡 0、设备 6 的 VoiceMMode1 双向音频流，将无主机播放流的应用指针前移一个周期，启动两个流并分别确认 ALSA 返回 `RUNNING`。启动动作会启用 WCD934x 编解码器的 SLIMbus 通路。DSP 将下行送到 RX0 听筒，上行从 ADC4 经 DEC7 传送。适配器在结束时恢复改过的控制项，不录制语音。仍需通话双方分别确认能否听清语音。
+[听筒和麦克风适配器](baseband/handset.rs)采用 [6T 通话路由](https://gitlab.com/sdm845-mainline/alsa-ucm-conf/-/blob/45cb4c634e534ddfb255e85162fe705f94a23015/ucm2/OnePlus/fajita/VoiceCall.conf)。适配器打开声卡 0、设备 6 的 VoiceMMode1 双向音频流，将无主机播放流的应用指针前移一个周期，启动两个流并分别确认 ALSA 返回 `RUNNING`。启动动作会启用 WCD934x 编解码器的 SLIMbus 通路。DSP 将下行送到 RX0 听筒，上行从 ADC4 经 DEC7 传送。听筒使用 WCD934x RX0 数字音量 84（0 dB），扬声器音量和上行增益保持不变。适配器在结束时恢复改过的控制项，不录制语音。仍需通话双方分别确认能否听清语音。
 
 ## 原版 WLAN 连接路径
 

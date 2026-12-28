@@ -375,6 +375,11 @@ PHONE stage=listen
             (Path(d)/'answer-acoustic-0123456789abcdef').mkdir()
             self.assertTrue(acoustic.pending(record+offer))
             self.assertEqual(acoustic.frame, b'P'+bytes.fromhex('0123456789abcdef'))
+            repeat = receiver.Pickup(Path(d))
+            (Path(d)/'answer-repeat-0123456789abcdef').mkdir()
+            self.assertFalse(repeat.pending(record))
+            self.assertTrue(repeat.pending(record+offer))
+            self.assertEqual(repeat.frame, b'R'+bytes.fromhex('0123456789abcdef'))
             conditional = receiver.Pickup(Path(d))
             deferred = record+b'PHONE stage=deferred\n'+offer
             request = Path(d)/'answer-acoustic-if-exited-0123456789abcdef'
@@ -415,6 +420,16 @@ VOICE idle=after
         self.assertTrue(cue['call_ui'] and cue['ring'] and cue['remote_pickup'] and cue['released'])
         self.assertFalse(cue['direct'])
         self.assertEqual(cue['meter'], 'cue')
+        self.assertIsNone(cue['repeat'])
+        def repeated(row):
+            return row.replace('meter=started', 'meter=repeat').replace(
+                'meter=both', 'stage=cue\nPHONE repeat=done early=1 speech=0 late=1')
+        comparison = repeated(stock)
+        self.assertEqual(baseband.check_incoming(comparison)['repeat'], dict(
+            early=True, speech=False, late=True))
+        for invalid in ('PHONE stage=pickup\n', 'PHONE stage=cue\n', 'late=1', 'meter=repeat'):
+            self.assertRaises(ValueError, baseband.check_incoming, comparison.replace(invalid, '', 1))
+        self.assertRaises(ValueError, baseband.check_incoming, comparison.replace('late=1','late=2'))
         self.assertRaises(ValueError, baseband.check_incoming,
                           stock.replace('PHONE stage=answer', 'PHONE stage=direct-answer'))
         deferred = measured.replace('PHONE offer=', 'PHONE stage=deferred\nPHONE offer=')
@@ -423,6 +438,7 @@ VOICE idle=after
         self.assertEqual(baseband.check_incoming(deferred)['meter'], 'both')
         fallback = deferred.replace('PHONE stage=answer', 'PHONE ui-exit=segv\nPHONE stage=direct-answer')
         self.assertFalse(baseband.check_incoming(fallback)['call_ui'])
+        self.assertRaises(ValueError, baseband.check_incoming, repeated(fallback))
         self.assertRaises(ValueError, baseband.check_incoming, fallback.replace('PHONE ui-exit=segv\n', ''))
         self.assertRaises(ValueError, baseband.check_incoming, measured.replace('meter=both','meter=read'))
         for bad in ('PHONE diagnostic=28', 'PHONE stage=answer', 'VOICE answer=accepted', 'PHONE audio=closed'):

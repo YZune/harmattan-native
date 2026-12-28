@@ -156,6 +156,8 @@ pub struct Session {
     pickup: crate::pickup::Pickup,
     #[cfg(inbound)]
     meter: crate::handset::acoustic::Meter,
+    #[cfg(inbound)]
+    repeat_at: Option<i64>,
     pub online: bool,
     observed: u8,
     peer: Option<Address>,
@@ -195,6 +197,8 @@ impl Session {
             pickup: crate::pickup::Pickup::new(),
             #[cfg(inbound)]
             meter: crate::handset::acoustic::Meter::new(),
+            #[cfg(inbound)]
+            repeat_at: None,
             online: false,
             observed: 0,
             peer: None,
@@ -623,7 +627,11 @@ impl Session {
                         #[cfg(inbound)]
                         if self.pickup.acoustic && self.audio_on {
                             self.client.notify(b"Z")?;
-                            self.meter.start(io)?;
+                            let repeat = self.pickup.repeat;
+                            self.meter.start(io, repeat.then_some(&self.audio))?;
+                            if repeat {
+                                self.repeat_at = Some(now + measurement::REPEAT_MS as i64);
+                            }
                         }
                         self.end_at = self.end_at.min(
                             now + if cfg!(inbound) {
@@ -634,6 +642,17 @@ impl Session {
                                 3000
                             },
                         );
+                    }
+                    // Never replay the cue on a timer alone. Require a fresh
+                    // active call-list response for the same connection.
+                    #[cfg(inbound)]
+                    if call.state == 3
+                        && !self.closing
+                        && now < self.end_at
+                        && self.repeat_at.is_some_and(|at| now >= at)
+                    {
+                        self.repeat_at = None;
+                        self.client.notify(b"z")?;
                     }
                     #[cfg(phone)]
                     if self.active
@@ -866,6 +885,39 @@ pub mod measurement {
             _ => None,
         }
     }
+    pub const REPEAT_MS: usize = 19_000;
+    pub const EXTENDED: usize = (REPEAT_MS + 6_200) / MS;
+    pub const REPEAT_FLAG: i32 = 8;
+    pub fn extended_slot(block: usize) -> Option<usize> {
+        match (block * MS).checked_sub(REPEAT_MS) {
+            None => slot(block),
+            Some(850..4000) => Some(4),
+            Some(4600..6200) => Some(5),
+            _ => None,
+        }
+    }
+    pub fn repeated(sums: [u64; 6], counts: [u64; 6]) -> i32 {
+        let first = result(
+            [sums[0], sums[1], sums[2], sums[3]],
+            [counts[0], counts[1], counts[2], counts[3]],
+        );
+        if first > 3 {
+            return first;
+        }
+        if counts[4] == 0 || counts[5] == 0 {
+            return 6;
+        }
+        let late = exceeds(
+            sums[4],
+            counts[4],
+            [(sums[3], counts[3]), (sums[5], counts[5])],
+        );
+        REPEAT_FLAG | first | (i32::from(late) << 2)
+    }
+    // Compare per-sample means without rounding quiet audio to zero.
+    fn exceeds(sum: u64, count: u64, quiet: [(u64, u64); 2]) -> bool {
+        sum > count && quiet.into_iter().all(|(s, n)| sum * n > 2 * s * count)
+    }
     pub fn result(sums: [u64; 4], counts: [u64; 4]) -> i32 {
         if counts.contains(&0) {
             return 6;
@@ -873,14 +925,9 @@ pub mod measurement {
         if sums == [0; 4] {
             return 7;
         }
-        // Compare per-sample means without rounding quiet audio to zero.
-        let exceeds = |i: usize| {
-            sums[i] > counts[i]
-                && [1, 3]
-                    .into_iter()
-                    .all(|q| sums[i] * counts[q] > 2 * sums[q] * counts[i])
-        };
-        i32::from(exceeds(0)) | (i32::from(exceeds(2)) << 1)
+        let quiet = [(sums[1], counts[1]), (sums[3], counts[3])];
+        i32::from(exceeds(sums[0], counts[0], quiet))
+            | (i32::from(exceeds(sums[2], counts[2], quiet)) << 1)
     }
 }
 
@@ -908,6 +955,34 @@ mod incoming_tests {
             }
             assert_eq!(result(sums, counts), bits as i32);
         }
+    }
+
+    #[test]
+    fn second_cue_uses_its_own_quiet_windows() {
+        use super::measurement::*;
+        assert_eq!(extended_slot(REPEAT_MS / 20), None);
+        assert_eq!(extended_slot(20_000 / 20), Some(4));
+        assert_eq!(extended_slot(24_000 / 20), Some(5));
+        assert_eq!(extended_slot(EXTENDED), None);
+        for flags in 0..8 {
+            let mut sums = [0; 6];
+            let mut counts = [0; 6];
+            for i in (0..EXTENDED).filter_map(extended_slot) {
+                sums[i] += [
+                    10 + (flags & 1),
+                    3,
+                    10 + (flags >> 1 & 1),
+                    5,
+                    14 + (flags >> 2 & 1),
+                    7,
+                ][i];
+                counts[i] += 1;
+            }
+            assert_eq!(repeated(sums, counts), REPEAT_FLAG | flags as i32);
+            counts[5] = 0;
+            assert_eq!(repeated(sums, counts), 6);
+        }
+        assert_eq!(repeated([0; 6], [1; 6]), 7);
     }
 
     use super::incoming::{Action::*, Event::*, Line};

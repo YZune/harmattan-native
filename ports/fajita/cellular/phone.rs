@@ -405,6 +405,8 @@ fn run() -> Result<()> {
     let mut pickup = false;
     #[cfg(inbound)]
     let mut chirp = 0;
+    #[cfg(inbound)]
+    let mut repeated = false;
     let mut seen = 0;
     let mut path = None;
     let mut ready = 0;
@@ -459,7 +461,14 @@ fn run() -> Result<()> {
                 #[cfg(inbound)]
                 b'Y' if bridge.offered && !bridge.ended && !bridge.answered => pickup = true,
                 #[cfg(inbound)]
-                b'Z' if bridge.offered && !bridge.ended && chirp == 0 => {
+                key @ (b'Z' | b'z')
+                    if bridge.offered
+                        && !bridge.ended
+                        && !bridge.released
+                        && ((key == b'Z' && chirp == 0)
+                            || (key == b'z' && chirp == -1 && !repeated)) =>
+                {
+                    repeated = key == b'z';
                     chirp = chirp::start();
                     if chirp < 0 {
                         report(b'F')?;

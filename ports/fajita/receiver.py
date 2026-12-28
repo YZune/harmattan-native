@@ -415,7 +415,7 @@ class Pickup:
         # mkdir is the local operator action. The nonce belongs to the current
         # live capture. No number, message, or other command can be sent.
         token = offers[0].decode()
-        actions = [('answer-', b'A'), ('answer-acoustic-', b'P')]
+        actions = [('answer-', b'A'), ('answer-acoustic-', b'P'), ('answer-repeat-', b'R')]
         if self.deferred and b'\nPHONE stage=deferred\n' in record:
             actions.append(('answer-acoustic-if-exited-', b'F'))
         for prefix, action in actions:

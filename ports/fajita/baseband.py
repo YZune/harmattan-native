@@ -354,8 +354,15 @@ def check_incoming(text):
                                       'audio=duplex', 'state=active mode=lte type=ip'],
             'no confirmed incoming IP conversation')
     tail = events[start+5:]
-    meter = None
-    if tail[:1] == ['meter=started']:
+    meter = repeat = None
+    if tail[:1] == ['meter=repeat']:
+        require(not direct and start >= 11 and tail[1:3] == ['stage=cue'] * 2 and len(tail) >= 4,
+                'missing repeated acoustic cues')
+        matched = re.fullmatch(r'repeat=done early=([01]) speech=([01]) late=([01])', tail[3])
+        require(matched, 'incomplete repeated acoustic comparison')
+        repeat = dict(zip(('early', 'speech', 'late'), (bit == '1' for bit in matched.groups()), strict=True))
+        tail = tail[4:]
+    elif tail[:1] == ['meter=started']:
         require(start >= 11 and tail[1:2] == ['stage=cue'] and tail[2:3] in
                 (['meter=quiet'], ['meter=cue'], ['meter=speech'], ['meter=both']),
                 'incomplete acoustic comparison')
@@ -372,7 +379,8 @@ def check_incoming(text):
     require(tail in (['audio=closed', 'idle=after'], ['audio=closed', 'end=local', 'idle=after'],
                      ['audio=closed', 'end=normal', 'idle=after']), 'missing incoming release')
     return dict(listening=True, offered=True, active=True, released=True, handset_prepared=True,
-                call_ui=not direct, ring=not direct, direct=direct, remote_pickup=start >= 11, meter=meter)
+                call_ui=not direct, ring=not direct, direct=direct, remote_pickup=start >= 11, meter=meter,
+                repeat=repeat)
 
 
 def check_phone(text):
