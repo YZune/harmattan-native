@@ -148,8 +148,7 @@ class TestCache(unittest.TestCase):
         tree = image.Tree()
         for path in ['bin/xbridge', 'etc/live-auth', 'init', 'lib/shared', 'var/lib/dbus/machine-id', 'var/other']:
             tree.file(path, path.encode()*40)
-        spans = []
-        raw = tree.pack(exclude=spans)
+        raw, spans = tree.pack_with_spans(build_cache.PRIVATE)
         self.assertEqual(raw, tree.pack())
         self.assertEqual(len(spans), 3)
         for start, end in spans:
@@ -265,12 +264,14 @@ class TestCache(unittest.TestCase):
 
         with patch.object(self.cache, 'compile', side_effect=cached_link), \
                 patch.object(toolchain.subprocess, 'check_output', return_value=str(scratch)), \
+                patch.object(toolchain.bridge, 'inspect_worker') as inspect, \
                 patch.object(toolchain, 'gles_library', return_value=scratch/'libfajita_gles.a'), \
                 patch.object(toolchain, 'rust_library', return_value=scratch/'libfajita_egl.a') as egl, \
                 patch.object(tree, 'resolve', return_value=b'lib'), \
                 patch.object(toolchain.cross, 'builtins', return_value=Path(__file__)), self.assertRaises(ProbesBuilt):
             toolchain.build_tools(tree, scratch, ['-DWITH_MCOMPOSITOR=1', '-DPROBE_APPGL=1'],
                                   touch_sysroot=scratch, cache=self.cache)
+        inspect.assert_called_once_with(b'linked/bin/gles-worker', toolchain.bridge.Renderer.FD630)
         egl.assert_called_once_with(scratch, 'egl', target=toolchain.EGL_TARGET)
         self.assertEqual(tree.resolve(compositor.ADAPTER), seen['compositor'].read_bytes())
         self.assertEqual(tree.resolve(compositor.APP_ADAPTER), seen['app'].read_bytes())

@@ -12,7 +12,7 @@ _Static_assert(sizeof(struct mtev_frame) == 292 && _Alignof(struct mtev_frame) =
 struct mtev_span mtev_report(struct mtev_frame *, const struct contacts *, struct action);
 
 static int panel_contact(const struct contacts *c, struct action a) {
-    /* Field order matches scanout/input/mtev.rs. Leave timestamps zero. */
+    /* Field order matches adapters/input/mtev.rs. Leave timestamps zero. */
     static const struct input_event codes[] = {
         {.type = EV_KEY, .code = BTN_TOUCH},
         {.type = EV_ABS, .code = ABS_X},

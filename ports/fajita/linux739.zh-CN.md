@@ -23,7 +23,7 @@
 
 使用上游 [LLVM 22.1.8](https://github.com/llvm/llvm-project/releases/tag/llvmorg-22.1.8)（含 LLD）、GNU Make 4.4.1、Flex、Bison 和 OpenSSL 开发文件。macOS arm64 使用 Apple Clang 21 编译主机程序，并将 [musl-1.2.5.tar.gz](https://musl.libc.org/releases/musl-1.2.5.tar.gz) 放入 `LINUX_INPUTS` 以提供 `elf.h`。Linux arm64 和 x86_64 使用系统 ELF 头文件和主机的 `cc`、`c++`。
 
-将 `LLVM_BIN` 指向解压后的 `bin` 目录。[cross.py](cross.py) 校验编译器版本和主机输入。[llvm739.py](llvm739.py) 锁定新配置、内核、两份设备树、`kernel.tar` 和 54 个模块。旧产物摘要保留用于核验历史镜像。用 `diff -r` 比较两次全新构建的完整 `bundle` 目录。Kbuild 使用 [kgzip.py](kgzip.py) 压缩内嵌配置与内核镜像，在两种主机上统一 zlib 参数和 gzip 头。构建过程不更新锁。
+将 `LLVM_BIN` 指向解压后的 `bin` 目录。[cross.py](../../tools/host/cross.py) 校验编译器版本和主机输入。[llvm739.py](llvm739.py) 锁定新配置、内核、两份设备树、`kernel.tar` 和 54 个模块。旧产物摘要保留用于核验历史镜像。用 `diff -r` 比较两次全新构建的完整 `bundle` 目录。Kbuild 使用 [kgzip.py](../../tools/host/kgzip.py) 压缩内嵌配置与内核镜像，在两种主机上统一 zlib 参数和 gzip 头。构建过程不更新锁。
 
 示例随后构建 RAM 镜像。该步骤另行使用[现有私有输入](README.zh-CN.md#离线构建)、[硬件缓存](hardware.zh-CN.md#构建和核对)、[Mesa 前缀](mcompositor.zh-CN.md#准备本地驱动)和显示输入。内核构建不使用这些输入。
 
@@ -94,7 +94,7 @@ ADSP、SLPI 和 CDSP 的固件名称沿用 `qcom/sdm845/oneplus6/` 目录。已�
 
 按 PR1.3 的 350 毫秒 InOutQuint 滑动曲线，蓝牙图标在第 153 至 203 个整毫秒满足[第三次收起](motion_check.h)的采样范围。一次失败回放中，相邻两次合成器交换相隔 58.9 毫秒，显示读取均在各自交换后 4 毫秒内返回。独立诊断测得，第三次收起时 `sysuid` 的前三次全屏绘制在小核上分别用时 68.7、57.4 和 48.5 毫秒。单次绘制就可能跨过整个采样区间。
 
-在 7.3.9 上，[光栅适配层](raster.cpp)对采用全量更新的全屏半透明视口，仅在 Qt 执行最外层绘制期间使用与渲染器相同的四个性能核，结束后恢复调用线程的 CPU 掩码。已有调度限制的线程保留原掩码。[设置页缓存](retina_cores.h)仍沿用单核策略。第二次诊断中，第三次收起菜单时测得的最长绘制耗时为 36.8 毫秒。两轮诊断均不计入验收。第一轮报告缓冲区写满，第二轮漏记了时钟淡入的结尾。保留原始动画、五次菜单回读以及[像素和时序检查](motion_replay.py)。
+在 7.3.9 上，[光栅适配层](../../adapters/graphics/raster.cpp)对采用全量更新的全屏半透明视口，仅在 Qt 执行最外层绘制期间使用与渲染器相同的四个性能核，结束后恢复调用线程的 CPU 掩码。已有调度限制的线程保留原掩码。[设置页缓存](retina_cores.h)仍沿用单核策略。第二次诊断中，第三次收起菜单时测得的最长绘制耗时为 36.8 毫秒。两轮诊断均不计入验收。第一轮报告缓冲区写满，第二轮漏记了时钟淡入的结尾。保留原始动画、五次菜单回读以及[像素和时序检查](motion_replay.py)。
 
 ## 桌面回放计时
 

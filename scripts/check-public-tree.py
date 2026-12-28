@@ -48,6 +48,37 @@ def allowed(name):
         return False
     if name in ROOT_FILES or name in GITHUB_FILES or name in PAGES or name in LOCKS or name in PHOTOS or name in (
             'docs/mirrors.json',
+            'core/pr13/retail.py', 'tools/host/checks.py', 'tools/host/elf.py',
+            'tools/host/host_resources.py', 'tools/host/host_work.py', 'tools/host/fdt.py',
+            'tools/host/kgzip.py', 'tools/host/newc.py', 'tools/tests/test_layers.py',
+            'tools/tests/test_graphics.py',
+            'adapters/graphics/app-gles-stubs.c', 'adapters/graphics/canvas.h',
+            'adapters/graphics/card_wire.h', 'adapters/graphics/compositor-compat.c',
+            'adapters/graphics/egl-window.c', 'adapters/graphics/egl_client.h',
+            'adapters/graphics/egl_objects.h', 'adapters/graphics/egl_pixmap.h',
+            'adapters/graphics/fd_rights.h', 'adapters/graphics/gles-client.c',
+            'adapters/graphics/gles_arrays.h', 'adapters/graphics/gles_connection.h',
+            'adapters/graphics/gles_transfer.h', 'adapters/graphics/gles_transport.h',
+            'adapters/graphics/motion_grid.h', 'adapters/graphics/motion_quad.h',
+            'adapters/graphics/paint.cpp', 'adapters/graphics/raster.cpp',
+            'adapters/graphics/screen_x11.h', 'adapters/graphics/startup_signal.h',
+            'adapters/graphics/backend.h', 'adapters/graphics/backend.rs', 'adapters/graphics/bridge.py',
+            'adapters/graphics/dmabuf.rs', 'adapters/graphics/frame_map.h', 'adapters/graphics/gbm_surface.h',
+            'adapters/graphics/gles-worker.c', 'adapters/graphics/gles_api.py', 'adapters/graphics/gles_channel.h',
+            'adapters/graphics/gles_io.h', 'adapters/graphics/gles_objects.h', 'adapters/graphics/gles_protocol.h',
+            'adapters/graphics/gles_wire.h', 'adapters/graphics/mesa.py', 'adapters/graphics/pbuffer_surface.h',
+            'adapters/graphics/readback.rs', 'adapters/graphics/screen_wire.h', 'tools/host/cross.py',
+            'tools/host/apk.py',
+            'adapters/display/geometry.rs', 'adapters/input/mod.rs', 'adapters/input/contacts.rs',
+            'adapters/input/mtev.rs', 'adapters/input/touch.rs', 'adapters/input/tests.rs',
+            'ports/astonc/adreno.rs', 'ports/astonc/aa551.rs', 'ports/astonc/gui.rs', 'ports/astonc/handoff.rs',
+            'ports/astonc/init.rs', 'ports/astonc/input.rs', 'ports/astonc/pr13.rs',
+            'ports/astonc/routing.rs', 'ports/astonc/xroot.rs', 'ports/astonc/flip.rs',
+            'ports/astonc/live.rs', 'ports/astonc/tests/live.rs',
+            'ports/astonc/direct.rs', 'ports/astonc/inflate.rs', 'ports/astonc/pages.rs',
+            'ports/astonc/scene.rs', 'ports/astonc/session.rs',
+            'ports/astonc/supplement.rs', 'ports/astonc/windows.rs', 'ports/astonc/tests/desktop.rs',
+            'ports/astonc/tests/edge.rs', 'ports/astonc/tests/capture.rs',
             'ports/fajita/panel-state/Kbuild', 'ports/fajita/scale.comp', 'ports/fajita/card.comp',
             'ports/fajita/kernel739/fajita.config', 'ports/fajita/connectivity.rs', 'ports/fajita/mpi_exit.rs',
             'ports/fajita/camera/main.rs', 'ports/fajita/camera/camss.rs', 'ports/fajita/camera/pixels.rs',
@@ -70,7 +101,7 @@ def allowed(name):
     return ((name.startswith('docs/') and suffix == '.md') or
             (name.startswith('scripts/') and suffix == '.py') or
             (name.startswith('common/') and suffix in {'.c', '.h', '.S'}) or
-            (name.startswith(('ports/fajita/egl/', 'ports/fajita/gles/', 'ports/fajita/scanout/')) and suffix == '.rs') or
+            (name.startswith(('adapters/graphics/egl/', 'adapters/graphics/gles/', 'ports/fajita/scanout/')) and suffix == '.rs') or
             (name.startswith('ports/fajita/mac/') and suffix == '.swift') or
             (name.startswith('ports/') and suffix in {'.c', '.h', '.cpp', '.S', '.py', '.md'}) or
             name in {'ports/fajita/power.context', 'ports/fajita/session.conf', 'ports/fajita/xorg.conf'})

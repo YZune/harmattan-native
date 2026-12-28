@@ -32,6 +32,7 @@ def main():
     for name in ('HARMATTAN_TEST_ROOTFS', 'HARMATTAN_DEBUGFS'):
         os.environ.pop(name, None)
     tests = unittest.defaultTestLoader.discover(str(ROOT / 'ports/fajita/tests'), pattern='test_*.py')
+    tests.addTests(unittest.TestLoader().discover(str(ROOT / 'tools/tests'), pattern='test_*.py'))
     return int(not public_result(unittest.TextTestRunner().run(tests)))
 
 

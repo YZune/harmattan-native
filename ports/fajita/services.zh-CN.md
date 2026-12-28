@@ -204,8 +204,8 @@ MPI 仍完整解码原片和音轨。[PCM 进程](sound.h)对 MPI 结束前打�
 
 * **X11 启动前**　GLES 渲染进程、纹理和播放器来自硬件包。屏幕比这些组件先就绪。桌面版的 [PID 1](init.c) 将 tty1 切到图形模式，文本报告保留在内存和配对 USB 通道。通过首次电源和机型检查后，[显示驱动](startup_fb.h)以桌面用户身份调用 PR1.3 [libjpeg](startup-logo.c)，解码 MPI 原版的 `custom/nokia-logo.jpg`。解码程序只把像素写到内存文件。驱动按[桌面相同的方向和比例](startup_pixels.h)送显，回读核对 fb0 的全部可见像素。硬件包和传感器就绪前保持静态标志，随后由原版 MPI 播放动画和旋律。6T 引导程序画面、独立维护镜像和硬件诊断镜像的终端保持原样。
 * **会话**　RAM 系统缺少完整的 Upstart 和蜂窝会话。[PID 1](startup_session.h) 在 `mcompositor` 之前启动原版播放器，等 sysuid 启动后发送信号 16。Home 启动后按 `group-desktop.conf` 的常规流程累计等待 6 秒，再向同一个进程发送 `SIGUSR2`。离线会话保持调制解调器关闭，跳过 PIN 码等待图标。启动时沿用桌面的 X11 和 KMS 显示路径，交接给 Home 后再开放输入和回放。自动回放从现有监督程序时限中为启动任务预留 6 秒。
-* **启动波纹**　MPI 在信号 16 的处理函数中调用 GLES 上传纹理。如果打断 6T 渲染通道中未完成的提交，新提交可能提前取走上次的应答。[启动器](compositor_session.h)只在 MPI 子进程执行程序前屏蔽该信号。成功交换画面并完成 XSync 后，[EGL 适配层](egl-window.c)在渲染线程上把[待处理的信号](startup_signal.h)交给原版处理函数。报告需包含启动波纹前已完成的帧号、三张纹理和正常退出记录。
-* **图形**　两个 GL 客户端各用独立的 Freedreno 进程。[纹理上传层](gles/pvrtc.rs)把原始 PVRTC1 四位纹理解码为 Adreno 可用的 RGBA。[GLES 客户端](gles-client.c)消除着色器中 `wave` 函数与同名 uniform 的命名冲突。波纹计算和时序仍由原程序控制。只有合成器能报告覆盖层交换。
+* **启动波纹**　MPI 在信号 16 的处理函数中调用 GLES 上传纹理。如果打断 6T 渲染通道中未完成的提交，新提交可能提前取走上次的应答。[启动器](compositor_session.h)只在 MPI 子进程执行程序前屏蔽该信号。成功交换画面并完成 XSync 后，[EGL 适配层](../../adapters/graphics/egl-window.c)在渲染线程上把[待处理的信号](../../adapters/graphics/startup_signal.h)交给原版处理函数。报告需包含启动波纹前已完成的帧号、三张纹理和正常退出记录。
+* **图形**　两个 GL 客户端各用独立的 Freedreno 进程。[纹理上传层](../../adapters/graphics/gles/pvrtc.rs)把原始 PVRTC1 四位纹理解码为 Adreno 可用的 RGBA。[GLES 客户端](../../adapters/graphics/gles-client.c)消除着色器中 `wave` 函数与同名 uniform 的命名冲突。波纹计算和时序仍由原程序控制。只有合成器能报告覆盖层交换。
 * **窗口层级**　6T 的两段画面共用一个重定向的 24 位 X 窗口。即使没有充电状态切换，sysuid 的通知预览仍可能遮挡波纹。[播放器适配层](mpi-compat.c)在 MPI 映射自己的窗口前，将该窗口的 `_MEEGO_STACKING_LAYER` 设为 6。PR1.3 原版合成器把普通通知放在 5.5 层。这个 6T 专用设置随窗口退出而消失，其他窗口、前台应用和通知偏好均保持原样。反复弹出横幅的电流波动由[电量接口](retail-ui.zh-CN.md#电池与充电指示)单独处理。
 * **播放**　[播放器适配层](mpi-compat.c)把 OMAP 专用视频输出映射到固件自带的 GStreamer XImage 输出，沿用同一 XOverlay 窗口。优先选择本地 ARM32 Xvid 插件，用旧版 GStreamer 已有接口补齐插件所需的一个 pad 模板函数。原版 `playbin2` 统一控制音视频，诺基亚 MP3 解码结果由 PR1.3 PulseAudio 服务输出。专用插件目录与注册表仅供启动播放器使用。
 * **结束影片**　原版播放器在 GStreamer 总线回调内写入 `VIDEO_END`，在 SIGTERM 处理函数中关闭 playbin2。仅播放器在执行前屏蔽 SIGTERM，避免 PID 1 的退出请求打断回调或流处理线程。[播放器适配层](mpi-compat.c)通过 Linux `signalfd` 读取信号。[一次性 GLib 监听](mpi_exit.rs)与总线共用主循环，在回调返回后调用原版退出函数。启动影片不接收触控，XImage 输出关闭输入事件和 Expose 重绘，启动后由 Home 接管输入。
@@ -405,7 +405,7 @@ Review 后收紧了 SPARQL 兼容路径。原厂 `applauncherd.bin` 通过预链
 
 Home 通过原版 [accountsui.desktop](launcher.py) 在「视频」和「设置」之间启动「账户」。会话策略开放 `com.nokia.AccountsUI`、`com.nokia.accounts-ui` 以及原版供应商设置进程使用的 14 个 `com.nokia.AccountPlugin.<provider>` 名称。原版界面、四个 Qt 服务插件、供应商与服务描述、译文、图标、启动图和 AccountSetup 主题样式均来自[输入锁](inputs.json)，完整的 `/usr/lib/AccountSetup` 目录也逐项锁定，包括 12 个 shell 包装脚本、12 个设置程序和原版 QML 插件。
 
-供应商设置在独立的 booster 进程中运行。[启动策略](launcher_policy.h)允许这 12 个确定的 `/usr/lib/AccountSetup/bin/*plugin` 路径，[retail.py](retail.py) 保留原版 `#!/bin/sh` 包装脚本的可执行位，但不把它们当作 ELF 分析。专项程序观察到供应商窗口 `emailplugin/Emailplugin`。账户继续使用原版中英文资源。中文语言包在汉字之间包含 U+FEFF；现在同时打包原版 `DejaVuSans.ttf` 并加入 fontconfig 目录，排在 Nokia Pure 和 MHei 之后，其中 U+FEFF 的步进宽度为零。未修改语言包或原版二进制。
+供应商设置在独立的 booster 进程中运行。[启动策略](launcher_policy.h)允许这 12 个确定的 `/usr/lib/AccountSetup/bin/*plugin` 路径，[retail.py](../../core/pr13/retail.py) 保留原版 `#!/bin/sh` 包装脚本的可执行位，但不把它们当作 ELF 分析。专项程序观察到供应商窗口 `emailplugin/Emailplugin`。账户继续使用原版中英文资源。中文语言包在汉字之间包含 U+FEFF；现在同时打包原版 `DejaVuSans.ttf` 并加入 fontconfig 目录，排在 Nokia Pure 和 MHei 之后，其中 U+FEFF 的步进宽度为零。未修改语言包或原版二进制。
 
 [隔离回放](accounts.py)打开账户页，截取空状态页面，点「增加帐户」，截取滚动前后的供应商列表，打开「其他邮件帐户」并在独立供应商窗口中截取原版邮件设置页，再用供应商的返回按钮回到列表，最后收起应用返回 Home。检查内容包括两个进程和窗口属主、`com.nokia.AccountsUI` 与 `com.nokia.AccountPlugin.email` 的 D-Bus 属主、已加载的 `NAccountsUI`、`AccountPlugin`、`NAccountPlugin` 和服务模块，以及 `/home/user/.accounts/accounts.db` 是否存在；五张页面主体都做精确比对。未验证创建账户、保存凭据、登录、联网以及其他供应商的设置流程。
 
@@ -455,7 +455,7 @@ Home 通过原版 [mail.desktop](launcher.py) 在「信息」和「日历」之�
 
 ## 应用级 GLES
 
-合成器使用的 [ARM32 GLES 客户端与 EGL 窗口](egl-window.c)也通过独立 broker 为应用服务。PID 1 携带 Adreno 渲染节点启动 `/bin/app-gles-hub`，在 `/tmp/fajita-app-gles.sock`（权限 0600，UID 1000）监听。客户端连接后收到一个封口的共享通道，hub 为其派生独立的 `/bin/gles-worker` 并传入 GBM 后端和渲染描述符。会话环境通过 `/usr/lib/fajita-app-gl` 解析 `libGLESv2.so` 与 `libEGL.so`；适配层随 Qt 和 GL 应用加载，但只在初始化 EGL 时连接 broker。它导出 PR1.3 的完整 GLES2 符号集合以及 EGL 窗口、pbuffer、上下文、配置和查询子集；EGL pixmap 表面、客户端缓冲 pbuffer、copy-buffers 和 bind-tex-image 操作返回拒绝。原版合成器继续使用自己的私有适配层和工作进程，不受影响。适配层在 Qt 尚未提供显示连接时会为 `eglGetDisplay(EGL_DEFAULT_DISPLAY)` 打开配置的 X 显示。由于 PR1.3 可执行文件可带优先于 `LD_LIBRARY_PATH` 的 `DT_RPATH=/usr/lib`，Home 会在既有 paint/raster 构造函数清除 `LD_PRELOAD` 后通过 `FAJITA_APP_GL_PRELOAD` 为子进程保留应用适配层；Drive 依赖这一路径。
+合成器使用的 [ARM32 GLES 客户端与 EGL 窗口](../../adapters/graphics/egl-window.c)也通过独立 broker 为应用服务。PID 1 携带 Adreno 渲染节点启动 `/bin/app-gles-hub`，在 `/tmp/fajita-app-gles.sock`（权限 0600，UID 1000）监听。客户端连接后收到一个封口的共享通道，hub 为其派生独立的 `/bin/gles-worker` 并传入 GBM 后端和渲染描述符。会话环境通过 `/usr/lib/fajita-app-gl` 解析 `libGLESv2.so` 与 `libEGL.so`；适配层随 Qt 和 GL 应用加载，但只在初始化 EGL 时连接 broker。它导出 PR1.3 的完整 GLES2 符号集合以及 EGL 窗口、pbuffer、上下文、配置和查询子集；EGL pixmap 表面、客户端缓冲 pbuffer、copy-buffers 和 bind-tex-image 操作返回拒绝。原版合成器继续使用自己的私有适配层和工作进程，不受影响。适配层在 Qt 尚未提供显示连接时会为 `eglGetDisplay(EGL_DEFAULT_DISPLAY)` 打开配置的 X 显示。由于 PR1.3 可执行文件可带优先于 `LD_LIBRARY_PATH` 的 `DT_RPATH=/usr/lib`，Home 会在既有 paint/raster 构造函数清除 `LD_PRELOAD` 后通过 `FAJITA_APP_GL_PRELOAD` 为子进程保留应用适配层；Drive 依赖这一路径。
 
 隔离的 `appgl` 专项只为该探针编译一个 ARM32 EGL/GLES2 诊断客户端。它创建 854 × 480 全屏 X 窗口，编译链接着色器，查询活动 uniform 和 attribute，调用新增标量与查询接口，上传纹理与 VBO，渲染 FBO，绘制全屏棋盘纹理和 FBO 方块后退出，再进行最终 Home 截图。验收绑定 `appgl-test/Appgl-test` 窗口的客户端进程、已加载的 `libGLESv2.so`、`APPGLAPP APPGLTEST result=ok` 行以及工作进程的 `GLES renderer=FD630` 启动与交换计数。未测试屏幕实际可见性或触控。
 

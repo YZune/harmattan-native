@@ -48,7 +48,7 @@ python3.12 -B scripts/scratch.py check
 
 Put **only disposable files** there, including temporary VM disks, duplicate offline builds and one-off caches. The entire temporary directory is removed on exit, including after a failed check or interrupt. Keep the foreground process running until all workers exit. Shut down the VM, export and verify its logs, and unmount any test volumes before returning. Do not detach processes. Write retained files directly to a separate private directory, including logs, successful and failed captures, their images and payloads, pairing data, backups and original inputs. Follow the [evidence rules](../ports/fajita/README.md#validation-levels-and-evidence-reuse).
 
-The [host session manager](../ports/fajita/host_work.py) separates four kinds of files.
+The [host session manager](../tools/host/host_work.py) separates four kinds of files.
 
 | Kind | Where it belongs | On exit |
 | --- | --- | --- |

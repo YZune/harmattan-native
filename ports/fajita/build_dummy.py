@@ -8,7 +8,7 @@ import shutil
 import subprocess
 import tarfile
 
-import host_work
+from shared import host_work
 from image import file_sha, require
 import packages
 

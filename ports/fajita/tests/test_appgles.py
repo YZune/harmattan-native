@@ -8,7 +8,7 @@ from types import SimpleNamespace
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import appgles
 import compositor
-import gles_api
+from adapters.graphics import bridge, gles_api
 import linux739
 import probes
 import retail_ui
@@ -454,8 +454,8 @@ class AppGLTests(unittest.TestCase):
             client = (Path(tmp)/'gles_client.h').read_text()
             dispatch = (Path(tmp)/'gles_dispatch.h').read_text()
             ops = (Path(tmp)/'gles_ops.h').read_text()
-        source = (Path(__file__).resolve().parents[1]/'gles-client.c').read_text()
-        worker = (Path(__file__).resolve().parents[1]/'gles-worker.c').read_text()
+        source = (bridge.SRC/'gles-client.c').read_text()
+        worker = (bridge.SRC/'gles-worker.c').read_text()
         operations = re.findall(r'OP_(\w+),', ops)
         self.assertEqual(len(operations), len(set(operations)))
         manual = set(re.findall(r'case OP_(\w+):', worker))
@@ -502,7 +502,7 @@ class AppGLTests(unittest.TestCase):
             gles_api.generate(tmp)
             server = (Path(tmp)/'gles_dispatch.h').read_text()
             client = (Path(tmp)/'gles_client.h').read_text()
-        worker = (Path(__file__).resolve().parents[1]/'gles-worker.c').read_text()
+        worker = (bridge.SRC/'gles-worker.c').read_text()
         self.assertIn('forget_buffers(a[0]', worker)
         for kind in gles_api.OBJECTS:
             for prefix in ('Gen', 'Delete'):

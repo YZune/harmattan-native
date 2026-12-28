@@ -1,13 +1,13 @@
 #define _GNU_SOURCE
 #include <assert.h>
 #include <string.h>
-#include "../gles_channel.h"
+#include "../../../adapters/graphics/gles_channel.h"
 #include "../rotate.h"
 #include "gles_layout.h"
 #include "../compositor_log.h"
 #include "../motion_tag.h"
 #include <stdlib.h>
-#include "../motion_quad.h"
+#include "../../../adapters/graphics/motion_quad.h"
 
 typedef struct {
     int width, height, bits_per_pixel, bytes_per_line;

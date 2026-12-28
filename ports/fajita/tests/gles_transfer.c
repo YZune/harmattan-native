@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /* Compare the ARM32 transfer library with the former C client helpers. */
 #include <assert.h>
-#include "../gles_transfer.h"
+#include "../../../adapters/graphics/gles_transfer.h"
 #include "gles_layout.h"
 
 static void records(void) {

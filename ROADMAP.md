@@ -1,6 +1,6 @@
 # Where help is needed
 
-[简体中文](ROADMAP.zh-CN.md) · [Current support](STATUS.md) · [How to contribute](CONTRIBUTING.md) · [Source map](docs/architecture.md)
+[简体中文](ROADMAP.zh-CN.md) · [Current support](STATUS.md) · [How to contribute](CONTRIBUTING.md) · [Source map](docs/architecture.md) · [Layering plan](docs/layering.md)
 
 To claim a task, follow its issue link and comment with your first step. Both languages use the same task IDs. GitHub numbers issues separately. If a task has no issue link, search [existing issues](https://github.com/YZune/harmattan-native/issues) for its ID before opening a [proposal](https://github.com/YZune/harmattan-native/issues/new?template=proposal.yml). Include your host environment, first step and the checks you can run. Link the discussion from your PR.
 
@@ -25,7 +25,7 @@ Tasks 01–03 suit a first contribution (`good first issue`). All other tasks we
 | 02 · Test package search order · [Issue #2](https://github.com/YZune/harmattan-native/issues/2) | [Collector tests](ports/fajita/tests/test_collect_packages.py) | Put a corrupt synthetic APK at the mirror path and a valid copy in the flat cache. Expect a digest failure and no output. Remove the corrupt file and show the fallback succeeds. |
 | 03 · Compare a mirror listing with the lock | [Input inventory](scripts/inputs.py) and [tests](ports/fajita/tests/test_inputs_cli.py) | Write an offline example using a synthetic listing with one exact match, one newer revision and one missing name. Report both gaps and keep digest checks and locks intact. |
 | 05 · Diagnose missing X11 dependencies | [Xvfb runner](ports/fajita/tests/run_windows.py) | Simulate a missing `pkg-config` module, name it without a traceback or local paths and return failure. Show the existing Xvfb test still passes with the module present. |
-| 06 · Exercise graphics state | [Rust EGL tests](ports/fajita/egl/tests.rs) and [C ABI tests](ports/fajita/tests/test_egl_objects.py) | Reproduce one context or surface lifetime edge case, check the unaffected context and compare C and Rust on the same inputs. |
+| 06 · Exercise graphics state | [Rust EGL tests](adapters/graphics/egl/tests.rs) and [C ABI tests](ports/fajita/tests/test_egl_objects.py) | Reproduce one context or surface lifetime edge case, check the unaffected context and compare C and Rust on the same inputs. |
 
 ## Research before changing drivers
 

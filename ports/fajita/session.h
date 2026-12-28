@@ -1,5 +1,5 @@
 #include "locale_mode.h"
-#include "canvas.h"
+#include "../../adapters/graphics/canvas.h"
 static pid_t xpid, cpid, bridge, mapper;
 #ifdef WITH_RETAIL_UI
 #include <sched.h>

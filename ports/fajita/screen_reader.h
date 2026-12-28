@@ -2,7 +2,7 @@
 /* One ordered sample on the damage connection. While Xorg has lent us
  * its pixmap, do not start another X request or wait for a page flip. */
 #include <sys/random.h>
-#include "screen_x11.h"
+#include "../../adapters/graphics/screen_x11.h"
 #include "screen_rotation.h"
 
 static struct {

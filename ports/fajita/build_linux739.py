@@ -20,9 +20,8 @@ import tarfile
 import ams641rw
 import board
 import build_panel
-import cross
-import host_resources
-import host_work
+from shared import cross
+from shared import host_resources, host_work
 import llvm739
 import linux739
 import wcn739
@@ -437,7 +436,7 @@ def build(args):
             stream.write(wcn739.OVERLAY)
     obj.mkdir()
     (obj/'.config').write_bytes(config)
-    kgzip = shlex.join([sys.executable, '-I', '-B', str(SRC/'kgzip.py')])
+    kgzip = shlex.join([sys.executable, '-I', '-B', str(SRC.parents[1]/'tools/host/kgzip.py')])
     command = [make, '-C', linux, f'O={obj}', f'-j{args.jobs}', 'ARCH=arm64', 'LLVM=1',
                'KGZIP='+kgzip, *cross.host_flags(system, headers, args.openssl),
                'KCFLAGS=-Wno-array-bounds', 'LOCALVERSION=']

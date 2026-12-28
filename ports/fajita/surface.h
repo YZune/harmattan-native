@@ -2,7 +2,7 @@
  * Do not expose it over USB. The ordinary XGetImage path stays available on
  * local servers without MIT-SHM or if a transfer fails. */
 #include <X11/extensions/XShm.h>
-#include "canvas.h"
+#include "../../adapters/graphics/canvas.h"
 #include <sys/ipc.h>
 #include <sys/shm.h>
 

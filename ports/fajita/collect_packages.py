@@ -5,7 +5,7 @@ import json
 import os
 from pathlib import Path
 
-import host_work
+from shared import host_work
 from image import require, sha, valid_name
 
 

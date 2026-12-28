@@ -15,7 +15,7 @@ import check_rom
 import clock_image
 import commission
 import desktop_boot as db
-import host_work
+from shared import host_work
 from image import CMDLINE, MAGIC, sha
 import linux739
 import paired_boot as pb

@@ -7,8 +7,8 @@ import unittest
 
 SRC = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SRC))
-import gles_api
 import toolchain
+from adapters.graphics import gles_api
 
 
 class GlesObjects(unittest.TestCase):
@@ -20,13 +20,13 @@ class GlesObjects(unittest.TestCase):
     def test_rust_model(self):
         out = self.work/'model'
         subprocess.run([toolchain.rustc(), '--edition=2024', '--test', '-Dwarnings', '-Copt-level=1',
-                        SRC/'gles/lib.rs', '-o', out], check=True, env=toolchain.gles_env(self.work))
+                        toolchain.bridge.SRC/'gles/lib.rs', '-o', out], check=True, env=toolchain.gles_env(self.work))
         subprocess.run([out], check=True)
 
     def test_worker_abi(self):
         lib = toolchain.gles_library(self.work, target=None)
         gles_api.generate(self.work)
-        for test in ('gles_objects', 'gles_protocol', 'screen_front'):
+        for test in ('gles_objects', 'gles_protocol', 'screen_front', 'gles_surface'):
             with self.subTest(test=test):
                 out = self.work/test
                 subprocess.run(['cc', '-std=c11', '-Wall', '-Wextra', '-Werror', '-I', self.work,

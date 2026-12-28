@@ -7,8 +7,8 @@
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/uio.h>
-#include "fd_rights.h"
-#include "screen_wire.h"
+#include "../../adapters/graphics/fd_rights.h"
+#include "../../adapters/graphics/screen_wire.h"
 
 static inline int screen_endpoint(const char *key) {
     const char *name = getenv(key);

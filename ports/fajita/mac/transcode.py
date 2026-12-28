@@ -9,8 +9,7 @@ import subprocess
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-import host_resources
-import host_work
+from shared import host_resources, host_work
 from image import require
 
 LIMIT = 48 << 20

@@ -37,13 +37,24 @@ class IndexTests(unittest.TestCase):
 
     def test_staged_rust_source_and_exact_blob_boundaries(self):
         self.assertFalse(tree.allowed('ports/fajita/other/lib.rs'))
-        self.assertFalse(tree.allowed('ports/fajita/gles/lib.a'))
-        self.assertTrue(tree.allowed('ports/fajita/egl/display.rs'))
-        self.assertFalse(tree.allowed('ports/fajita/egl/lib.a'))
+        self.assertFalse(tree.allowed('adapters/graphics/gles/lib.a'))
+        self.assertTrue(tree.allowed('adapters/graphics/egl/display.rs'))
+        self.assertFalse(tree.allowed('adapters/graphics/egl/lib.a'))
+        self.assertTrue(tree.allowed('adapters/input/contacts.rs'))
+        self.assertTrue(tree.allowed('adapters/graphics/gbm_surface.h'))
+        self.assertTrue(tree.allowed('adapters/graphics/gles-worker.c'))
+        self.assertFalse(tree.allowed('adapters/graphics/other.h'))
+        self.assertFalse(tree.allowed('adapters/graphics/gles-worker.o'))
+        self.assertFalse(tree.allowed('ports/fajita/gles/display.rs'))
+        self.assertTrue(tree.allowed('core/pr13/retail.py'))
+        self.assertTrue(tree.allowed('tools/host/newc.py'))
+        for path in ('adapters/input/other.rs', 'adapters/input/contacts.o', 'core/pr13/other.py',
+                     'tools/host/other.py', 'tools/host/inputs.json', 'core/pr13/retail-rootfs.ext4'):
+            self.assertFalse(tree.allowed(path), path)
         self.assertTrue(tree.allowed('ports/fajita/scanout/queue.rs'))
         self.assertFalse(tree.allowed('ports/fajita/scanout/lib.a'))
         blobs = {'NOTICE': b'', 'LICENSE': b'no newline',
-                 'ports/fajita/gles/lib.rs': b'// staged\n', 'ports/fajita/empty.c': b'',
+                 'adapters/graphics/gles/lib.rs': b'// staged\n', 'ports/fajita/empty.c': b'',
                  'ports/fajita/file with spaces.h': b'\x00\n\n'}
         for name, data in blobs.items():
             self.add(name, data).write_bytes(b'unstaged')

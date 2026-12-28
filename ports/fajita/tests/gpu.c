@@ -4,7 +4,7 @@
 #include <stdio.h>
 #define WITH_HARDWARE 1
 #define WITH_RETAIL_UI 1
-#include "../canvas.h"
+#include "../../../adapters/graphics/canvas.h"
 #include "../presentation.h"
 #ifdef WITH_BILINEAR
 #include "bilinear_reference.h"

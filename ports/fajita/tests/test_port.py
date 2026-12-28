@@ -20,10 +20,11 @@ import collect_packages
 import image
 import packages
 import receiver
-import retail
+from shared import retail
 import rootfs
 import sdk_headers
 import toolchain
+from tools.host import elf
 import verify
 
 
@@ -181,7 +182,7 @@ class SourceOnly(unittest.TestCase):
 
         def symbols(cmd, *, input):
             self.assertEqual(cmd, ['llvm-readelf', '-l', '-d', '--dyn-syms', '-'])
-            self.assertEqual(input, toolchain._archive([arm, arm]))
+            self.assertEqual(input, elf._archive([arm, arm]))
             return ('File: <stdin>(0)\n' + needed + '1: 0 0 FUNC GLOBAL DEFAULT UND example@ABI\n'
                     'File: <stdin>(1)\n2: 0 0 FUNC GLOBAL DEFAULT 2 example@@ABI\n').encode()
 
@@ -611,7 +612,7 @@ class SourceOnly(unittest.TestCase):
     @unittest.skipUnless(shutil.which('xz'), 'optional xz command unavailable')
     def test_parallel_xz_multiblock(self):
         from unittest.mock import patch
-        import host_resources
+        from shared import host_resources
         source = b'ARMd' * (6 * 1024 * 1024) + b'end of archive'
         with patch.dict(os.environ, XZ_DEFAULTS='--format=raw', XZ_OPT='--check=none'), \
                 patch.object(host_resources, 'detect', return_value=host_resources.Host(12, 32 << 30)):

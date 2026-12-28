@@ -1,8 +1,10 @@
 # Researching another phone
 
-[简体中文](porting.zh-CN.md) · [Task 10](../ROADMAP.md#research-before-changing-drivers) · [Source map](architecture.md) · [Current support](../STATUS.md)
+[简体中文](porting.zh-CN.md) · [Task 10](../ROADMAP.md#research-before-changing-drivers) · [Source map](architecture.md) · [Current support](../STATUS.md) · [Layering plan](layering.md)
 
 **Only the OnePlus 6T (`fajita`) is supported.** Start with an offline comparison of one subsystem. A useful first PR can be a table of differences and a test using invented data. You can do that without a phone, firmware or SDK.
+
+The [OnePlus Ace 3 porting notes](../ports/astonc/README.md) cover a Linux 7.3.9 RAM diagnostic on one Chinese 12 GB PJE110. The original PR1.3 loader, glibc 2.10.1, QtCore and QtGui 4.7.4 and Xorg 1.9.5 ran natively. The owner saw the N9 wallpaper centred on the AA551 at 1264 × 2780. A separate test delivered single-finger drags and taps from the S3910 through Nokia’s original mtev module to Qt. The phone returned directly to bootloader Fastboot with both slots unchanged. A separate run verified 438 continuous page flips. The original mcompositor loaded Nokia Swipe, and the owner dragged Calculator back to the original Chinese Home screen. The software path showed visible steps. The owner confirmed smooth, responsive dragging on Adreno 740. A subsequent flip check failed after Home returned. After the client migration and a fix for repeated vblanks, two RAM replays verified the original desktop and edge return with 48 intermediate positions each. Physical multitouch and full motion acceptance remain open.
 
 ## Example · OnePlus 6 and 6T
 
@@ -15,14 +17,14 @@ The [locked kernel sources](../ports/fajita/linux739.md#reproduce-offline) start
 | Touch sensor height | 148 mm override | 144 mm inherited | Trace the physical sensor, coordinate limits and rotation. The [6T kernel builder](../ports/fajita/build_linux739.py) sets `syna,clip-y-high` to 2339. |
 | Speaker amplifier | NXP TFA9894 | Maxim MAX98927 | Trace the board's codec, supplies and audio routing before changing the [original audio policy](../ports/fajita/services.md#system-sound-and-speaker). |
 
-**Trace a swipe from the bottom edge.** On the 6T, the 480 × 854 desktop occupies [panel rows 209 through 2130](../ports/fajita/scanout/geometry.rs), counting from zero. With edge handling enabled, a press at row 2131 starts in the lower margin. [Touch tracking](../ports/fajita/scanout/input/touch.rs) waits for the finger to enter the image, then sends a press at row 2130. [Input forwarding](../ports/fajita/swipe_input.h) passes on the actual contact position if it differs. Compare both ends and the margins using synthetic coordinates. Keep Nokia Swipe's gesture thresholds unchanged.
+**Trace a swipe from the bottom edge.** On the 6T, the 480 × 854 desktop occupies [panel rows 209 through 2130](../adapters/display/geometry.rs), counting from zero. With edge handling enabled, a press at row 2131 starts in the lower margin. [Touch tracking](../adapters/input/touch.rs) waits for the finger to enter the image, then sends a press at row 2130. [Input forwarding](../ports/fajita/swipe_input.h) passes on the actual contact position if it differs. Compare both ends and the margins using synthetic coordinates. Keep Nokia Swipe's gesture thresholds unchanged.
 
 ## What can be shared?
 
 | Layer | Starting points | What to establish |
 | --- | --- | --- |
-| Harmattan PR1.3 | [Retail file selection](../ports/fajita/retail.py), [services](../ports/fajita/services.md), [EGL](../ports/fajita/egl/lib.rs) | Identify the original caller and the interface it needs. Keep the ARM32 ABI, Qt, Xorg, Home and Nokia Swipe behavior intact. |
-| Snapdragon 845 | [Kernel recipe](../ports/fajita/build_linux739.py), [Mesa](../ports/fajita/freedreno.py), [GLES worker](../ports/fajita/gles-worker.c) | Check AArch32 compatibility, kernel configuration, Adreno nodes, module dependencies and firmware names on both boards. |
+| Harmattan PR1.3 | [Retail file selection](../core/pr13/retail.py), [services](../ports/fajita/services.md), [EGL](../adapters/graphics/egl/lib.rs) | Identify the original caller and the interface it needs. Keep the ARM32 ABI, Qt, Xorg, Home and Nokia Swipe behavior intact. |
+| Snapdragon 845 | [Kernel recipe](../ports/fajita/build_linux739.py), [Mesa](../ports/fajita/freedreno.py), [GLES worker](../adapters/graphics/gles-worker.c) | Check AArch32 compatibility, kernel configuration, Adreno nodes, module dependencies and firmware names on both boards. |
 | Physical phone | [Board rules](../ports/fajita/board.py), [display](../ports/fajita/README.md#physical-display), [hardware](../ports/fajita/hardware.md) | Document panel, touch, power, audio, haptics and sensor differences. Keep calibration and hardware identities private. |
 | Host and recovery | [Pairing](../scripts/start_phone.py), [boot checks](../ports/fajita/paired_boot.py), [USB receiver](../ports/fajita/receiver.py) | Review the target's boot format, return path and recovery plan independently. A 6T profile belongs to one handset. |
 

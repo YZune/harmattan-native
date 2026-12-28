@@ -15,17 +15,17 @@
 ## 图形与输入
 
 - [输入校验](compositor.py)固定 `mcompositor`、`libmcompositor.so.1` 和 `libnokiaswipeextension.so` 的摘要。构建程序从已核验的 PR1.3 文件系统原样提取三者。[初始化程序](compositor_session.h)以 UID 1000 启动两个进程，其中只有 ARM64 GLES 工作进程从初始化程序获得 Adreno 渲染节点。两端通过私有套接字对和大小已封定的共享内存传递经检查的指令与结果。
-- [ARM32 EGL 窗口](egl-window.c)和 [GLES 客户端](gles-client.c)把原版合成器的绘制交给 [FD630 工作进程](gles-worker.c)。启动时两端仍通过 GBM 映射和 MIT-SHM 逐通道核对完整测试图案，包括最后一行。随后，1× 模式下工作进程可向 Xorg 驱动[借出已渲染的线性缓冲区](screen_gbm.h)。[显示桥](scanout.zh-CN.md#共享屏幕输入)等原版 XRender 更新完成后才采用这块缓冲区。若 Xorg 拒收，工作进程把同一块仍锁定的缓冲区复制到 MIT-SHM，XSync 确认后才能复用。Qt 4 光栅应用仍自行绘制。[应用级 GLES 桥接](services.zh-CN.md#应用级-gles)沿用独立的 broker 和工作进程。
-- [兼容层](compositor-compat.c)处理着色器投影和共享程序状态。原版 `MSGrabber` 直接调用 XGrabServer 和 XUngrabServer。为在抓取期间继续读屏，[显示桥](damage.h)仅在自己的读屏和观察连接上使用 XTestGrabControl。桌面输入不走 XTEST。PR1.3 Xorg 按 N9 的原生方向提供 854 × 480 像素图。[显示桥](windows.h)观察焦点与层级，转换[面板坐标](swipe_input.h)，读取合成结果并传递待机和锁屏状态。诺基亚 mtev 直接为原版 Swipe 和 Qt 提供 XInput 事件。
-- 边缘拖动由原版 `MSwipeGestureExtension::motionEvent` 和 `startSwipeAnim` 发起。当应用直接显示时，`MCompositeManagerPrivate::showOverlayWindow(true)` 先将应用重定向，再展开合成层。此时 Xorg 根窗口会短暂露出桌面。[EGL 适配](egl-window.c)在同一条 X 连接上标记交接开始，直到首张完整画面写入，或原版管理器再次隐藏合成层。[读屏端](surface.h)用同一条连接接收标记和读取根窗口，在读取前后检查交接状态。期间沿用当前活动页，继续处理输入。[双客户端测试](tests/handoff.h)覆盖检查更新后才发生重定向的情形。
-- [EGL 驱动](egl_pixmap.h)向原版资源管理器提供原生像素图和 GL 纹理图像。释放 EGL 句柄后，每个纹理绑定仍保留来源。只有确认由 XComposite 命名的窗口缓冲区才可以在独立的 XDamage 区域为空时跳过读取。复制前先清空该区域。共享内存中的时钟可以在没有 X 请求时变化，因此其他像素图每帧首次使用时仍逐像素比较。[双客户端测试](tests/upload.h)覆盖两条路径、上传中重绘、独立纹理绑定、两种色深、大图和直接写共享内存。
+- [ARM32 EGL 窗口](../../adapters/graphics/egl-window.c)和 [GLES 客户端](../../adapters/graphics/gles-client.c)把原版合成器的绘制交给 [FD630 工作进程](../../adapters/graphics/gles-worker.c)。启动时两端仍通过 GBM 映射和 MIT-SHM 逐通道核对完整测试图案，包括最后一行。随后，1× 模式下工作进程可向 Xorg 驱动[借出已渲染的线性缓冲区](screen_gbm.h)。[显示桥](scanout.zh-CN.md#共享屏幕输入)等原版 XRender 更新完成后才采用这块缓冲区。若 Xorg 拒收，工作进程把同一块仍锁定的缓冲区复制到 MIT-SHM，XSync 确认后才能复用。Qt 4 光栅应用仍自行绘制。[应用级 GLES 桥接](services.zh-CN.md#应用级-gles)沿用独立的 broker 和工作进程。
+- [兼容层](../../adapters/graphics/compositor-compat.c)处理着色器投影和共享程序状态。原版 `MSGrabber` 直接调用 XGrabServer 和 XUngrabServer。为在抓取期间继续读屏，[显示桥](damage.h)仅在自己的读屏和观察连接上使用 XTestGrabControl。桌面输入不走 XTEST。PR1.3 Xorg 按 N9 的原生方向提供 854 × 480 像素图。[显示桥](windows.h)观察焦点与层级，转换[面板坐标](swipe_input.h)，读取合成结果并传递待机和锁屏状态。诺基亚 mtev 直接为原版 Swipe 和 Qt 提供 XInput 事件。
+- 边缘拖动由原版 `MSwipeGestureExtension::motionEvent` 和 `startSwipeAnim` 发起。当应用直接显示时，`MCompositeManagerPrivate::showOverlayWindow(true)` 先将应用重定向，再展开合成层。此时 Xorg 根窗口会短暂露出桌面。[EGL 适配](../../adapters/graphics/egl-window.c)在同一条 X 连接上标记交接开始，直到首张完整画面写入，或原版管理器再次隐藏合成层。[读屏端](surface.h)用同一条连接接收标记和读取根窗口，在读取前后检查交接状态。期间沿用当前活动页，继续处理输入。[双客户端测试](tests/handoff.h)覆盖检查更新后才发生重定向的情形。
+- [EGL 驱动](../../adapters/graphics/egl_pixmap.h)向原版资源管理器提供原生像素图和 GL 纹理图像。释放 EGL 句柄后，每个纹理绑定仍保留来源。只有确认由 XComposite 命名的窗口缓冲区才可以在独立的 XDamage 区域为空时跳过读取。复制前先清空该区域。共享内存中的时钟可以在没有 X 请求时变化，因此其他像素图每帧首次使用时仍逐像素比较。[双客户端测试](tests/upload.h)覆盖两条路径、上传中重绘、独立纹理绑定、两种色深、大图和直接写共享内存。
 
 第三轮 Review 后，合成器与应用桥接共用的 EGL 客户端和 worker 按线程维护当前绑定与错误状态，对当前表面和上下文执行带标签代际句柄的延迟销毁，支持同一 display 的 terminate 与重初始化、GLES2 默认帧缓冲查询语义、跨共享组 pbuffer 像素交接及 ES2 共享缓冲区删除与名称复用规则，详见[应用级 GLES](services.zh-CN.md#应用级-gles)。这些修改位于通用库；最终 AppGL、Maps 与标准桌面构建都核对为包含完全相同的 `libGLESv2.so`、EGL 适配层和 `gles-worker` 哈希；只有 Motion 与 Power 诊断构建按已记录的 `MOTION_CHECK`/`POWER_CHECK` 插桩在这两个二进制中带有计时差异。
 
 第四轮 Review 后，合成器与应用共用的 EGL 客户端和 worker 增加严格的 `eglSwapBuffers` draw 表面校验、可恢复资源失败回传、draw/read framebuffer 缓存跟踪、跨上下文/共享组的 pbuffer 24 位深度与 8 位模板保持、最后引用 Buffer 回收以及独立的应用纹理/renderbuffer/framebuffer 名称隔离，详见[应用级 GLES](services.zh-CN.md#应用级-gles)。Settings `--ui-check` 构建仅在 `SETTINGS_CHECK` 下使用 64 KiB 报告缓冲和 `UI_SECONDS + 12` 桥接寿命预算，以容纳完整 sheet 跟踪与最终 Home 拖动。最终基础构建、合成器与 worker 哈希一致，仅有已记录的 `MOTION_CHECK`、`POWER_CHECK`/常驻与 `PROBE_APPGL` worker 差异；`v476 --ui-check` 通过完整验收。
 
-- [纹理传输](egl/pixels.rs)保留 X 行序及预乘透明度，交换红蓝通道，24 位源设为不透明。状态纹理和 22 级阴影均按原生像素图传输。去掉 Qt 往返转换后，菜单文字的部分抗锯齿像素单通道变化一级。用原版 Swipe 渐变数据独立核对阴影方向。
-- [光栅适配](raster.cpp)让旋转 90 度后像素对齐的图像保持清晰，在 Qt 重绘前清空半透明视口的失效区域。[Home](paint.cpp)保留原版裁剪路径和按钮素材，四种任务预览布局分别与 Qt 核对 GPU 结果。整个状态菜单由原版[系统界面](sysuid.py)绘制。
+- [纹理传输](../../adapters/graphics/egl/pixels.rs)保留 X 行序及预乘透明度，交换红蓝通道，24 位源设为不透明。状态纹理和 22 级阴影均按原生像素图传输。去掉 Qt 往返转换后，菜单文字的部分抗锯齿像素单通道变化一级。用原版 Swipe 渐变数据独立核对阴影方向。
+- [光栅适配](../../adapters/graphics/raster.cpp)让旋转 90 度后像素对齐的图像保持清晰，在 Qt 重绘前清空半透明视口的失效区域。[Home](../../adapters/graphics/paint.cpp)保留原版裁剪路径和按钮素材，四种任务预览布局分别与 Qt 核对 GPU 结果。整个状态菜单由原版[系统界面](sysuid.py)绘制。
 - 拖动时[显示桥](bridge.c)按节拍读取画面，继续处理输入，避免旧帧积压。松手后由[合成器换帧通知](damage.h)和 XDamage 直接唤醒。否则 Qt 每 16 毫秒更新一次动画，可能在 60 Hz 轮询间隔内连续换帧。窗口变换和动画时序仍由原版扩展决定。
 - Turnip 对 854 × 480 的 X 图像旋转采样，把 480 × 854 逻辑画面放大到 1080 × 1922。[CPU 旋转](rotate.h)为独立核验和回退提供像素。[KMS 翻页](page_flip.h)只在已启用的 60 Hz DSI 输出上更换主帧缓冲。GPU 为[下一块缓冲区](scanout.zh-CN.md)补齐上次使用至今的变化，收到对应的翻页完成事件后才能复用上一张活动页。每次核验回读都确认当前活动页，退出时恢复原帧缓冲。回退到非同步输出时不能通过验收。
 
@@ -35,9 +35,9 @@
 
 让 `MESA_INPUTS` 指向存放 `mesa-25.2.7.tar.xz`（[发布校验值](https://www.mail-archive.com/mesa-dev%40lists.freedesktop.org/msg225080.html)）和 [freedreno.py](freedreno.py) 所列全部 Alpine v3.23 main AArch64 APK 的目录。脚本会先校验源码和软件包摘要，只为线性渲染目标增加一处缓存一致性设置，离线构建 MSM Freedreno 驱动，最后核验输出库和头文件。软件包清单与基础镜像的输入锁分开。
 
-链接 ARM32 程序时，LLD 需要 QtGui 动态符号表中首个非局部符号的索引。[cross.py](cross.py) 核对 PR1.3 原始文件摘要后，仅将临时链接副本的 `sh_info` 从 3 调整为 5。额外的两个局部符号是异常表边界。桌面仍加载原始 QtGui 文件。
+链接 ARM32 程序时，LLD 需要 QtGui 动态符号表中首个非局部符号的索引。[cross.py](../../tools/host/cross.py) 核对 PR1.3 原始文件摘要后，仅将临时链接副本的 `sh_info` 从 3 调整为 5。额外的两个局部符号是异常表边界。桌面仍加载原始 QtGui 文件。
 
-将 `LLVM` 指向上游 LLVM 22.1.8 根目录，`compiler-rt-21.1.2-r0.apk` 放入 `MESA_INPUTS`。构建器校验 Alpine 包后只提取 [cross.py](cross.py) 锁定的两个 AArch64 启动目标文件和内建函数静态库。已核验构建使用 Clang 22.1.8、pkg-config、Meson 1.12.1、Ninja 1.13.2、Mako 1.4.3、PLY 3.11、PyYAML 6.0.4、packaging 26.4、Flex 2.6.4 和 Bison 3.8.2。使用全新的输出目录。若摘要不一致，先检查原料及工具链。
+将 `LLVM` 指向上游 LLVM 22.1.8 根目录，`compiler-rt-21.1.2-r0.apk` 放入 `MESA_INPUTS`。构建器校验 Alpine 包后只提取 [cross.py](../../tools/host/cross.py) 锁定的两个 AArch64 启动目标文件和内建函数静态库。已核验构建使用 Clang 22.1.8、pkg-config、Meson 1.12.1、Ninja 1.13.2、Mako 1.4.3、PLY 3.11、PyYAML 6.0.4、packaging 26.4、Flex 2.6.4 和 Bison 3.8.2。使用全新的输出目录。若摘要不一致，先检查原料及工具链。
 
 ```sh
 python3.12 -B "$P/freedreno.py" --inputs "$MESA_INPUTS" --llvm "$LLVM" --out "$D/mesa"
@@ -106,7 +106,7 @@ python3.12 -B "$P/verify.py" "$D/motion" --rootfs "$D/retail/retail-rootfs.ext4"
 
 Xlib 会在 Xorg 检查窗口之前分配位图编号。设置回放曾两次在编辑壁纸时因 `EGL invalid=201` 失败。后续标准回放通过了 40 张截图和 44 次活动页回读，共 1,882 次翻页，但该错误后来又出现了。独立诊断在 6 次关闭编辑器时追踪到 21 个没有对应位图的编号。Xorg 拒绝了 19 次在窗口取消映射后、2 次在窗口销毁后的命名请求，随后的几何查询均返回 `BadDrawable`。仅在申请前检查窗口属性，在 11 次关闭测试中仍会漏过 5 个无效编号。
 
-[X11 适配层](egl_pixmap.h)将原版 `XCompositeNameWindowPixmap` 的结果交给 PR1.3 前，先确认位图已创建。已命名的位图在窗口取消映射后仍然有效。如果命名失败，只有最近 16 次成功命名的窗口已取消映射或销毁时，才记录 `EGL retired`。适配层返回 `None`，由原版 `MTextureFromPixmap::bind` 解除旧绑定。可见窗口或未知窗口的命名失败会触发 `EGL invalid=204`，无效的 EGL 导入仍会独立判为失败。[双客户端测试](tests/upload.h)覆盖请求前后两种关闭顺序，并核对 Xorg 返回的原始错误和重新映射后的新像素。
+[X11 适配层](../../adapters/graphics/egl_pixmap.h)将原版 `XCompositeNameWindowPixmap` 的结果交给 PR1.3 前，先确认位图已创建。已命名的位图在窗口取消映射后仍然有效。如果命名失败，只有最近 16 次成功命名的窗口已取消映射或销毁时，才记录 `EGL retired`。适配层返回 `None`，由原版 `MTextureFromPixmap::bind` 解除旧绑定。可见窗口或未知窗口的命名失败会触发 `EGL invalid=204`，无效的 EGL 导入仍会独立判为失败。[双客户端测试](tests/upload.h)覆盖请求前后两种关闭顺序，并核对 Xorg 返回的原始错误和重新映射后的新像素。
 
 2026 年 12 月 15 日，配对一加 6T 的压力测试中，11 个编辑窗口关闭后均返回同一壁纸列表。其中 7 个窗口共出现 23 次取消映射后、1 次销毁后的请求，未发生无效位图导入。本轮核对 31 张截图和 35 次活动页回读，共 1,144 次翻页。所有编辑器截图均与早期诊断一致。3 张列表截图在状态栏以下的差异仅位于第 470–475 列正在淡出的滚动指示条。
 
@@ -116,7 +116,7 @@ Xlib 会在 Xorg 检查窗口之前分配位图编号。设置回放曾两次在
 
 编辑器仍由 PR1.3 的 `MSheetAnimation` 移动。6T 的 EGL 驱动需要等最后一个纹理释放后才能归还位图。原版合成器在切换到直显和再次保存窗口时可能两次释放同一编号。[Xorg](session.h) 的 `+bs` 参数允许按窗口保留存储。驱动仅为不透明的全屏窗口请求此功能，原版客户端在直显期间仍能更新这块存储。若窗口已经关闭，命名成功的位图仍保有最后一次绘制的像素。
 
-临时调用 `MTextureFromPixmap::unbind` 和最终清理纹理池都会提交完全相同的空 RGBA 图像。单靠 GL 无法区分这两个操作。[进程内适配层](compositor-compat.c) 标记原版解除绑定函数的调用区间。仅在此期间，[GLES](gles-client.c) 才为下次绘制保留已绑定的全屏窗口位图。即使尚未换帧，绘制前也会重新读取实际内容。替换、删除和独立的纹理池清理仍会丢弃旧图。仅保留上一次上传内容的试验曾丢失按钮按下反馈。
+临时调用 `MTextureFromPixmap::unbind` 和最终清理纹理池都会提交完全相同的空 RGBA 图像。单靠 GL 无法区分这两个操作。[进程内适配层](../../adapters/graphics/compositor-compat.c) 标记原版解除绑定函数的调用区间。仅在此期间，[GLES](../../adapters/graphics/gles-client.c) 才为下次绘制保留已绑定的全屏窗口位图。即使尚未换帧，绘制前也会重新读取实际内容。替换、删除和独立的纹理池清理仍会丢弃旧图。仅保留上一次上传内容的试验曾丢失按钮按下反馈。
 
 [设置回放](retail_ui.py) 分别核对「取消」和「完成」，记录起止序号内的每次换帧和翻页，拒绝全空采样，并按修改驱动前的首个合成画面核对按下反馈。原版位置动画默认 350 毫秒，允许 35 毫秒调度偏差和起始最多两个静止节拍。至少有 14 个不同画面的采样须依次匹配，包括首尾。X11 读屏须在对应换帧之后、翻页之前完成，从换帧到翻页最多 50 毫秒。换帧及匹配的显示页均采用入场动画的间隔限制。最后一页须与壁纸列表回读一致。
 
@@ -148,7 +148,7 @@ Xlib 会在 Xorg 检查窗口之前分配位图编号。设置回放曾两次在
 
 [6T 输入驱动](panel_input.h)把 B 型触摸槽转换为诺基亚驱动读取的 A 型事件。应用使用原版 Qt 输入上下文 `MInputContext`。桌面已移除对 Swipe 的 `XISelectEvents` 拦截和自制 Qt 事件过滤器，保留 GConf 的多点触控设置。[校验器](xserver.py)要求五个 X 模块都由同一 Xorg 进程加载。
 
-[触摸槽适配](scanout/input/contacts.rs)将 6T 各槽的跟踪编号映射到原版 mtev 可读的六组坐标。只要触点仍在，其编号就保持不变。[Rust 组帧代码](scanout/input/mtev.rs)和 [C 写入接口](mtev.h)每次都发送全部活动触点，最后一个触点抬起时单独报告按键释放。已在画面外被忽略的额外触点、超出六个的触点，以及丢失同步后仍按住的触点都须先抬起。待机双击仍只接受单指，交叠触点会打断双击。
+[触摸槽适配](../../adapters/input/contacts.rs)将 6T 各槽的跟踪编号映射到原版 mtev 可读的六组坐标。只要触点仍在，其编号就保持不变。[Rust 组帧代码](../../adapters/input/mtev.rs)和 [C 写入接口](mtev.h)每次都发送全部活动触点，最后一个触点抬起时单独报告按键释放。已在画面外被忽略的额外触点、超出六个的触点，以及丢失同步后仍按住的触点都须先抬起。待机双击仍只接受单指，交叠触点会打断双击。
 
 原版 `libmeegotouchhome.so.1` 的 `SwitcherViewBase::pinchGestureEvent` 负责缩放。测试从两个不同的 B 型槽发送坐标，和物理输入共用转换路径。原版样式规定两列卡片为 216 × 368 像素，三列为 138 × 235 像素。三列卡片左上角分别在 (14, 60)、(171, 60)、(328, 60)。通讯录和时钟裁掉顶部 36 像素，计算器保留全高。手势中途同步截图单独计时，不能用它来推算连续帧率。
 
@@ -204,7 +204,7 @@ HARMATTAN_ARMEL_CLANG="$LLVM/bin/clang" python3.12 -B "$P/build_dummy.py" \
 
 ### 键盘背景
 
-Maliit 使用 PR1.3 的 `libmeego-keyboard.so` 中原有的 `MPlainWindow::drawBackground`。[光栅适配层](raster.cpp)以前会拦截此方法，清除上一帧残留的键盘像素。通用的半透明视口处理已经在 Qt 重绘前清除了受影响区域。移除第二次清除后，由原版插件处理背景。[镜像检查](compositor.py)会拒绝在光栅适配库中引用键盘插件名或 `MPlainWindow`。
+Maliit 使用 PR1.3 的 `libmeego-keyboard.so` 中原有的 `MPlainWindow::drawBackground`。[光栅适配层](../../adapters/graphics/raster.cpp)以前会拦截此方法，清除上一帧残留的键盘像素。通用的半透明视口处理已经在 Qt 重绘前清除了受影响区域。移除第二次清除后，由原版插件处理背景。[镜像检查](compositor.py)会拒绝在光栅适配库中引用键盘插件名或 `MPlainWindow`。
 
 多应用和桌面回放每次读取键盘阴影时，都记录 X 窗口和它的 `_NET_WM_PID`。八次读取都要求窗口属于当次会话中加载了原版插件和光栅适配库的普通用户进程 `meego-im-uiserver`。窗口 ARGB 和显示页 RGB 仍须分别通过原有检查。
 

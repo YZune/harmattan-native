@@ -10,7 +10,7 @@ from unittest.mock import patch
 PORT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PORT))
 import acceptance as jobs
-import host_work
+from shared import host_work
 import verify
 from paired_fixture import evidence_directory
 
@@ -74,7 +74,7 @@ raise SystemExit(9)
 import os,sys
 from pathlib import Path
 sys.path.insert(0, sys.argv[1])
-import host_work
+from shared import host_work
 root = Path(sys.argv[2])
 host_work.REGISTRY=root/'.harmattan-tmp'
 with host_work.session(root, 'batch') as batch:

@@ -14,7 +14,7 @@ PORT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PORT))
 import companion_link as link
 import hardware
-import host_work
+from shared import host_work
 import paired_boot
 import retail_ui
 import verify

@@ -8,8 +8,7 @@ from pathlib import Path
 import sys
 
 import host_io
-import host_resources
-import host_work
+from shared import host_resources, host_work
 import image_store
 from image import file_sha, require
 

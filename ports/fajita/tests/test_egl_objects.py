@@ -15,7 +15,7 @@ class EglObjects(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp)/'model'
             subprocess.run([toolchain.rustc(), '--edition=2024', '--test', '-Dwarnings', '-Copt-level=1',
-                            SRC/'egl/lib.rs', '-o', out], check=True)
+                            toolchain.bridge.SRC/'egl/lib.rs', '-o', out], check=True)
             subprocess.run([out], check=True)
 
     def test_client_abi(self):

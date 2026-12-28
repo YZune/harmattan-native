@@ -10,7 +10,7 @@ import sys
 import tempfile
 import time
 
-import host_resources
+from shared import host_resources
 import toolchain
 
 SRC = Path(__file__).resolve().parent

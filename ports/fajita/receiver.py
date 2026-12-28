@@ -13,7 +13,7 @@ import time
 import tty
 import zlib
 
-import host_work
+from shared import host_work
 import performance
 import replay_trace
 import wcn739

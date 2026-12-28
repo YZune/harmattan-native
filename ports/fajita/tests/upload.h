@@ -1,7 +1,7 @@
 /* Exercise the EGL image lifetime and pixel reader on real X11.
  * Stub just the GL calls and EGL types to run without a host GPU. */
-#include "../gles_wire.h"
-#include "../egl_client.h"
+#include "../../../adapters/graphics/gles_wire.h"
+#include "../../../adapters/graphics/egl_client.h"
 
 typedef unsigned GLenum, EGLenum;
 typedef int EGLBoolean, EGLint;
@@ -36,7 +36,7 @@ static unsigned serial;
 static Display *display;
 static XImage *egl_upload_buffer(Display **out) { *out = d; return shared_surface; }
 static void glActiveTexture(unsigned slot);
-#include "../egl_pixmap.h"
+#include "../../../adapters/graphics/egl_pixmap.h"
 
 static void glActiveTexture(unsigned slot) { pixmap_unit(slot); }
 static int gl_slot, fail_destroy, bad_target;

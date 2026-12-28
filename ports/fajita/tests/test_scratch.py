@@ -14,7 +14,7 @@ from unittest.mock import patch
 SCRIPTS = Path(__file__).resolve().parents[3]/'scripts'
 sys.path.insert(0, str(SCRIPTS))
 import scratch as cli
-import host_work as scratch
+from tools.host import host_work as scratch
 
 
 class Scratch(unittest.TestCase):
@@ -66,7 +66,7 @@ sys.exit(int(sys.argv[1]))
 import os, sys, pathlib
 sys.path.insert(0, sys.argv[1])
 import scratch as cli
-import host_work as scratch
+from tools.host import host_work as scratch
 scratch.REGISTRY = pathlib.Path(sys.argv[2])
 with scratch.session(pathlib.Path(sys.argv[3]), sys.argv[4]) as work:
     (work/'test.img').touch()
@@ -220,7 +220,7 @@ with scratch.session(pathlib.Path(sys.argv[3]), sys.argv[4]) as work:
 import os, sys, pathlib, signal
 sys.path.insert(0, sys.argv[1])
 import scratch as cli
-import host_work as scratch
+from tools.host import host_work as scratch
 scratch.REGISTRY = pathlib.Path(sys.argv[2])
 with scratch.session(pathlib.Path(sys.argv[3])) as work:
     (work/'archive').touch()
@@ -240,7 +240,7 @@ time.sleep(30)
 import pathlib, sys
 sys.path.insert(0, sys.argv[1])
 import scratch as cli
-import host_work as scratch
+from tools.host import host_work as scratch
 scratch.REGISTRY = pathlib.Path(sys.argv[2])
 sys.exit(cli.main(['run','--',*sys.argv[3:]]))
 """, str(SCRIPTS), str(self.registry), *command]

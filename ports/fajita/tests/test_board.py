@@ -14,7 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import board
 import board_fixture
-import fdt
+from shared import fdt
 import hardware
 import image
 import linux739

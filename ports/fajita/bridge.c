@@ -25,7 +25,7 @@
 #include "contacts.h"
 #ifdef WITH_RETAIL_UI
 #include "mode_evdev.h"
-#include "canvas.h"
+#include "../../adapters/graphics/canvas.h"
 #include "mtev.h"
 
 /* MCE monitors touchscreen activity and the controller's MSC_GESTURE.

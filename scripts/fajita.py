@@ -12,11 +12,11 @@ import tarfile
 import tempfile
 
 import dependencies as dep
-import cross
-import host_resources as resources
+from tools.host import cross
+from tools.host import host_resources as resources
 import original_media
-import host_work as scratch
-from host_work import MAKE, SHADERS
+from tools.host import host_work as scratch
+from tools.host.host_work import MAKE, SHADERS
 from image import require
 
 ROOT = Path(__file__).resolve().parents[1]

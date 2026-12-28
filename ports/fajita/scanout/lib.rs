@@ -6,8 +6,10 @@
 
 mod bilinear;
 mod damage;
+#[path = "../../../adapters/graphics/dmabuf.rs"]
 mod dmabuf;
 mod entry;
+#[path = "../../../adapters/display/geometry.rs"]
 mod geometry;
 mod governor;
 mod imports;
@@ -20,6 +22,8 @@ mod startup;
 mod tests;
 mod timing;
 mod wake;
+
+const PANEL_SIZE: (i32, i32) = (1080, 2340);
 
 use queue::{Decision, Queue, Rows};
 use timing::{Times, Totals};

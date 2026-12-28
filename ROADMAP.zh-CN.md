@@ -1,6 +1,6 @@
 # 需要社区协助的方向
 
-[English](ROADMAP.md) · [当前支持情况](STATUS.zh-CN.md) · [贡献指南](CONTRIBUTING.zh-CN.md) · [源码地图](docs/architecture.zh-CN.md)
+[English](ROADMAP.md) · [当前支持情况](STATUS.zh-CN.md) · [贡献指南](CONTRIBUTING.zh-CN.md) · [源码地图](docs/architecture.zh-CN.md) · [单仓分层计划](docs/layering.zh-CN.md)
 
 认领任务时，请点击任务旁的 Issue 链接，留言说明准备从哪一步开始。中英文共用同一组任务编号，GitHub 的 Issue 单独编号。若任务没有 Issue 链接，请先按任务编号搜索[已有 Issue](https://github.com/YZune/harmattan-native/issues)。尚无相关讨论时，可用[提案表单](https://github.com/YZune/harmattan-native/issues/new?template=proposal.yml)说明主机环境、第一步改动和能执行的检查。在 PR 中附上讨论链接。
 
@@ -25,7 +25,7 @@ Ubuntu arm64 和 macOS arm64 已构建出[字节一致的离线镜像](STATUS.zh
 | 02 · 测试软件包查找顺序 · [Issue #2](https://github.com/YZune/harmattan-native/issues/2) | [收集工具测试](ports/fajita/tests/test_collect_packages.py) | 在镜像目录放一个损坏的合成 APK，在扁平缓存中放正确副本。预期摘要检查失败且不生成输出。移除损坏文件后验证能选用正确副本。 |
 | 03 · 对照镜像清单与输入锁 | [输入清单](scripts/inputs.py)与[测试](ports/fajita/tests/test_inputs_cli.py) | 编写离线示例，用合成清单覆盖完全匹配、仅有更新版本和文件缺失三种情况。列出后两项差异，保留摘要检查和原输入锁。 |
 | 05 · 定位缺失的 X11 依赖 | [Xvfb 测试程序](ports/fajita/tests/run_windows.py) | 模拟缺少一个 `pkg-config` 模块的情况，给出模块名并返回失败，输出不含异常堆栈或本地路径。补齐模块后验证原有 Xvfb 测试仍通过。 |
-| 06 · 验证图形状态 | [Rust EGL 测试](ports/fajita/egl/tests.rs)与 [C ABI 测试](ports/fajita/tests/test_egl_objects.py) | 复现一个上下文或表面的生命周期边界情况，检查其他上下文能否继续工作，用相同输入比较 C 和 Rust。 |
+| 06 · 验证图形状态 | [Rust EGL 测试](adapters/graphics/egl/tests.rs)与 [C ABI 测试](ports/fajita/tests/test_egl_objects.py) | 复现一个上下文或表面的生命周期边界情况，检查其他上下文能否继续工作，用相同输入比较 C 和 Rust。 |
 
 ## 修改驱动前的研究
 

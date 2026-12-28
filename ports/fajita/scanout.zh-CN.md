@@ -18,13 +18,13 @@ ARM64 显示桥 `xbridge` 读取 PR1.3 合成好的 X11 画面。Turnip 将画�
 
 1× 桌面由 PID 1 为 X 根窗口分配支持缓存一致性的 32 位线性 MSM GEM 缓冲区，并为[显示驱动](dummy_screen.h)、合成器工作进程和显示桥传递私有描述符通道。PID 1 将缓冲区导出为 DMA-BUF 后关闭渲染节点。原版 Xorg 管理画面。驱动只在映射根窗口成功后才注册私有扩展。若初始化失败，X11 继续使用原有堆内存与 MIT-SHM。光栅应用绘制到其 RGB24 屏幕，每行 864 个 32 位字，含 10 个填充字。正常横滑启动器无需合成器换帧。
 
-PR1.3 Xorg 自动将合成器的 ARGB32 窗口重定向到独立像素图。[驱动](egl/screen.rs)接受符合条件的全屏 GBM 缓冲区作为该像素图，向 Xorg 报告变化。只有原版 XRender 完成未裁剪的整屏 Src 操作，把画面写到根窗口后，驱动才标记两处内容相同。任一像素图有新变化就撤销标记。截图、菜单和应用仍看到正常的根窗口。[读屏端](screen_reader.h)在两处画面一致时借用 GBM 缓冲区，其他时候借用光栅缓冲区。
+PR1.3 Xorg 自动将合成器的 ARGB32 窗口重定向到独立像素图。[驱动](../../adapters/graphics/egl/screen.rs)接受符合条件的全屏 GBM 缓冲区作为该像素图，向 Xorg 报告变化。只有原版 XRender 完成未裁剪的整屏 Src 操作，把画面写到根窗口后，驱动才标记两处内容相同。任一像素图有新变化就撤销标记。截图、菜单和应用仍看到正常的根窗口。[读屏端](screen_reader.h)在两处画面一致时借用 GBM 缓冲区，其他时候借用光栅缓冲区。
 
 显示驱动最多保留三块空闲的合成层映射。只有正常结束 CPU 访问的映射才能保留。打开的描述符使原缓冲区继续有效，设备号、inode 和映射长度必须全部匹配才能复用地址。每次使用都重新开始 CPU 访问。出现故障、隔离缓冲区或退出时释放相关映射。
 
 取帧请求与 XDamage 通知共用一条 X11 连接，通过一次性凭据匹配私有套接字上的描述符。服务器开启只读区间后可继续处理无关请求，在下一次写入、取帧、更换缓冲区或退出前收回借用。丢弃的读帧只需归还凭据。已提交的作业还须传回 [Vulkan 同步文件](https://docs.vulkan.org/refpages/latest/refpages/source/vkGetSemaphoreFdKHR.html)，确认 Vulkan 读完输入。写屏线程仍等待自己的栅栏和 KMS 翻页事件。若回执缺失，驱动关闭通道并恢复堆内存，隔离状态不明的缓冲区。[导入缓存](scanout/imports.rs)保留最多四组文件标识和描述符，[Vulkan 绑定](screen_import.h)跨帧复用对应内存。
 
-Rust 校验[像素布局](scanout/dmabuf.rs)，跟踪[已锁定的 GBM 缓冲区](gles/screen.rs)和[借用状态](egl/screen.rs)，并选择缓存条目。Xorg 的损伤回调必须在服务器修改像素图之前完成等待。该回调、像素图头部替换和 [DMA-BUF 的 CPU 访问调用](https://docs.kernel.org/driver-api/dma-buf.html)直接使用服务器私有接口和系统接口，保留在 C 中。显示桥沿用 NEON 旋转和 Vulkan 原生绑定。
+Rust 校验[像素布局](../../adapters/graphics/dmabuf.rs)，跟踪[已锁定的 GBM 缓冲区](../../adapters/graphics/gles/screen.rs)和[借用状态](../../adapters/graphics/egl/screen.rs)，并选择缓存条目。Xorg 的损伤回调必须在服务器修改像素图之前完成等待。该回调、像素图头部替换和 [DMA-BUF 的 CPU 访问调用](https://docs.kernel.org/driver-api/dma-buf.html)直接使用服务器私有接口和系统接口，保留在 C 中。显示桥沿用 NEON 旋转和 Vulkan 原生绑定。
 
 [着色器](scale.comp)按各自的行跨度读取横屏输入，逐个采样点旋转坐标。GPU 直接读取导入的缓冲区，省去中间上传，仍需生成独立的缩放后 KMS 显示页。Xorg 仍执行原来的 XRender 复制，显示桥从真实 X 根窗口保留 CPU 历史像素，供变化检测、恢复和独立逐像素核验使用。启动、黑屏、强制重绘、需要额外 X 请求的观察以及导入不可用时可走原有 X11 路径。密度实验和 2× 构建沿用原来的输入方式。
 
@@ -571,14 +571,14 @@ ARM64 显示桥与显示队列共用一个无需堆分配的 Rust 静态库。�
 
 | 模块 | 职责 |
 |---|---|
-| [Touch](scanout/input/touch.rs) | 跟踪按下、移动、取消和抬起。允许从黑边滑入时，先发送边缘坐标，保留实际位置供紧随的移动事件使用。按像素中心换算为旋转后的 Xorg 坐标。 |
-| [Contacts](scanout/input/contacts.rs) | 跨报告保留 B 型各槽的坐标轴值，将最多 32 个槽映射到六个稳定的 mtev 编号。抬起的编号留到下一份报告才能复用。待机时即使第二指在同步前就已抬起，也会打断双击。 |
-| [mtev](scanout/input/mtev.rs) | 每份 A 型报告列出所有活动触点。最后一指抬起时，重复上一组触点，再单独上报按键释放。 |
+| [Touch](../../adapters/input/touch.rs) | 跟踪按下、移动、取消和抬起。允许从黑边滑入时，先发送边缘坐标，保留实际位置供紧随的移动事件使用。按像素中心换算为旋转后的 Xorg 坐标。 |
+| [Contacts](../../adapters/input/contacts.rs) | 跨报告保留 B 型各槽的坐标轴值，将最多 32 个槽映射到六个稳定的 mtev 编号。抬起的编号留到下一份报告才能复用。待机时即使第二指在同步前就已抬起，也会打断双击。 |
+| [mtev](../../adapters/input/mtev.rs) | 每份 A 型报告列出所有活动触点。最后一指抬起时，重复上一组触点，再单独上报按键释放。 |
 | [转发](scanout/input/forward.rs) | 桌面 mtev 与 XTest 探测共用按下、取消和释放状态。转发失败后仍发送最后一次释放，并取消该触点的统计。 |
 
 [C 显示桥](bridge.c)读取 evdev、在丢失同步后恢复槽位、[查询触点下的窗口](swipe_input.h)并[写入原生事件](mtev.h)。待机时间阈值和[原版诺基亚 Swipe 与 Home 的手势处理](mcompositor.zh-CN.md#pr13-xorg-与-mtev)保持不变。[启动统计测试](tests/launch_metrics.c)调用生产转发接口，只模拟外部操作。[C 事件流测试](tests/mtev.c)核对两个坐标轴上的 C 换算值与 Rust 输出，并检查 [Motion 双指缩放](motion_check.h)两个方向的每个事件。
 
-运行 `python3.12 -B ports/fajita/check_gles.py --touch`，即可交叉编译显示桥静态库，并在主机上单独检查 [Rust 状态机](scanout/input/tests.rs)、[C 触点](tests/touch.c)、[槽位](tests/contacts.c)、mtev 和[伴侣输入](tests/companion_touch.c)。[Xvfb 检查](README.zh-CN.md#验证)加上 `--linux-739 --sanitizers --lock-stress` 还会测试 1,024 次从下方黑边滑入锁屏的操作。
+运行 `python3.12 -B ports/fajita/check_gles.py --touch`，即可交叉编译显示桥静态库，并在主机上单独检查 [Rust 状态机](../../adapters/input/tests.rs)、[C 触点](tests/touch.c)、[槽位](tests/contacts.c)、mtev 和[伴侣输入](tests/companion_touch.c)。[Xvfb 检查](README.zh-CN.md#验证)加上 `--linux-739 --sanitizers --lock-stress` 还会测试 1,024 次从下方黑边滑入锁屏的操作。
 
 在 [7.3.9 RAM](gles.zh-CN.md#构建一份-739-ram-镜像) 上做开发专项时，分别运行 `motion`、`interaction` 和 `settings`，依次覆盖双指缩放与边缘滑动、按压与取消，以及待机单击不唤醒和双击唤醒。输入驱动改动的完整验收仍按 [L4](README.zh-CN.md#分级验证与证据复用) 执行。
 

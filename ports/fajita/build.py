@@ -12,8 +12,7 @@ import stat
 import image
 import image_store
 import host_io
-import host_resources
-import host_work
+from shared import host_resources, host_work
 import hardware
 import compositor
 import xserver
@@ -40,7 +39,7 @@ import wcn739
 import wcn_station
 import wcn_settings
 import probe_groups
-from retail import Retail
+from core.pr13.retail import Retail
 from toolchain import build_tools, check_elf, SRC
 
 

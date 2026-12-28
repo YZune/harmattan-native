@@ -5,14 +5,15 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 import unittest
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[3]
 sys.path[:0] = [str(ROOT/'scripts'), str(ROOT/'ports/fajita')]
-import host_work
+from shared import host_work
 import scratch
-from mac import transcode
+from mac import make_app, transcode
 from paired_fixture import evidence_directory
 
 
@@ -22,6 +23,22 @@ class Cleanup(unittest.TestCase):
         self.registry = self.root/'.harmattan-tmp'
         self.enterContext(patch.object(host_work, 'REGISTRY', self.registry))
         self.enterContext(contextlib.redirect_stdout(io.StringIO()))
+
+    def test_companion_loads_its_own_snapshot_without_checkout_or_pythonpath(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            resources = Path(tmp).resolve()
+            snapshot = make_app.copy_sources(resources)
+            probe = """
+import pathlib, runpy, sys
+root = pathlib.Path(sys.argv[1])
+session = runpy.run_path(str(root/'ports/fajita/mac/session.py'))
+transcode = runpy.run_path(str(root/'ports/fajita/mac/transcode.py'))
+assert session['host_work'] is transcode['host_work']
+assert session['host_work'].REGISTRY == root/'.harmattan-tmp'
+for module in ('tools.host.newc', 'tools.host.elf', 'core.pr13.retail', 'tools.host.host_resources'):
+    assert pathlib.Path(sys.modules[module].__file__).is_relative_to(root), module
+"""
+            subprocess.run([sys.executable, '-I', '-B', '-c', probe, str(resources)], cwd=snapshot, check=True)
 
     def test_direct_compilers_preserve_logs_and_products_after_failure(self):
         for kind, expected in [('kernel', {'build.log': 'build.log', 'obj/.config': 'kernel.config',

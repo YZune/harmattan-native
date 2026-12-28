@@ -25,6 +25,7 @@ jobs:
       - name: Check the first contribution path
         run: |
           python -B scripts/doctor.py quick
+          python -B -m unittest discover -s ports/astonc/tests -v
           python -B -m unittest discover -s ports/fajita/tests -p 'test_public_tree.py' -v
           python -B -m unittest discover -s ports/fajita/tests -p 'test_collect_packages.py' -v
           python -B -m unittest discover -s ports/fajita/tests -p 'test_host_tools.py' -v
@@ -77,6 +78,24 @@ jobs:
             git archive HEAD | tar -xf - -C "$HARMATTAN_SCRATCH/src"
             cd "$HARMATTAN_SCRATCH/src"
             python -B scripts/doctor.py graphics
+            rustc --edition=2024 --test -Dwarnings ports/astonc/handoff.rs -o "$HARMATTAN_SCRATCH/astonc-handoff"
+            "$HARMATTAN_SCRATCH/astonc-handoff"
+            rustc --edition=2024 --test -Dwarnings ports/astonc/pr13.rs -o "$HARMATTAN_SCRATCH/astonc-pr13"
+            "$HARMATTAN_SCRATCH/astonc-pr13"
+            rustc --edition=2024 --test -Dwarnings ports/astonc/aa551.rs -o "$HARMATTAN_SCRATCH/astonc-aa551"
+            "$HARMATTAN_SCRATCH/astonc-aa551"
+            rustc --edition=2024 --test --cfg touch -Dwarnings ports/astonc/gui.rs -o "$HARMATTAN_SCRATCH/astonc-gui"
+            "$HARMATTAN_SCRATCH/astonc-gui"
+            rustc --edition=2024 --test --cfg live -Dwarnings ports/astonc/tests/live.rs -o "$HARMATTAN_SCRATCH/astonc-live"
+            "$HARMATTAN_SCRATCH/astonc-live"
+            rustc --edition=2024 --test --cfg live --cfg desktop --cfg swipe --cfg touch -Dwarnings ports/astonc/tests/desktop.rs -o "$HARMATTAN_SCRATCH/astonc-desktop"
+            "$HARMATTAN_SCRATCH/astonc-desktop"
+            rustc --edition=2024 --test --cfg live --cfg desktop --cfg swipe --cfg replay --cfg touch -Dwarnings ports/astonc/tests/desktop.rs -o "$HARMATTAN_SCRATCH/astonc-replay"
+            "$HARMATTAN_SCRATCH/astonc-replay"
+            rustc --edition=2024 --test --cfg live --cfg desktop --cfg swipe --cfg replay --cfg touch --cfg adreno -Dwarnings ports/astonc/tests/desktop.rs -o "$HARMATTAN_SCRATCH/astonc-adreno"
+            "$HARMATTAN_SCRATCH/astonc-adreno"
+            rustc --edition=2024 --test -Dwarnings adapters/graphics/readback.rs -o "$HARMATTAN_SCRATCH/graphics-readback"
+            "$HARMATTAN_SCRATCH/graphics-readback"
             python -B scripts/check-host.py
             python -B ports/fajita/check_gles.py --extended
             python -B scripts/check-public-tree.py

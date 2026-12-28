@@ -1,6 +1,6 @@
 # From the N9 desktop to the 6T panel
 
-[简体中文](architecture.zh-CN.md) · [Status](../STATUS.md) · [Development](development.md) · [6T guide](../ports/fajita/README.md)
+[简体中文](architecture.zh-CN.md) · [Status](../STATUS.md) · [Development](development.md) · [6T guide](../ports/fajita/README.md) · [Layering plan](layering.md)
 
 The 6T boots a 64-bit Linux kernel with AArch32 compatibility. The original ARM32 applications keep their PR1.3 glibc and Qt 4 environment. AArch64 helpers use musl. One desktop serves interactive boots, replays, profiling and resident builds.
 
@@ -25,14 +25,14 @@ flowchart TD
 
 1. [Touch input](../ports/fajita/scanout.md#touch-input) maps contacts from the 1080 × 2340 panel into the 480 × 854 desktop. Both physical and replay contacts use [the same coordinates](../ports/fajita/swipe_input.h) and [Linux input path](../ports/fajita/panel_input.h). The original Xorg mtev driver consumes the events.
 2. [PR1.3 mcompositor and Nokia Swipe](../ports/fajita/mcompositor.md) decide when to start, cancel or complete the gesture. Home and applications own their windows. Preserve the original thresholds and timing.
-3. The [ARM32 EGL client](../ports/fajita/egl/lib.rs) and [GLES client](../ports/fajita/gles-client.c) exchange graphics commands with the [AArch64 worker](../ports/fajita/gles-worker.c). The worker uses [Rust state and protocol checks](../ports/fajita/gles/lib.rs) and the pinned Mesa stack.
+3. The [ARM32 EGL client](../adapters/graphics/egl/lib.rs) and [GLES client](../adapters/graphics/gles-client.c) exchange graphics commands with the [AArch64 worker](../adapters/graphics/gles-worker.c). The worker uses [Rust state and protocol checks](../adapters/graphics/gles/lib.rs) and the pinned Mesa stack.
 4. The [display bridge](../ports/fajita/bridge.c) presents the composed X image. It rotates the 854 × 480 canvas, scales to 1080 × 1922 and centers it on the panel. Trace presentation through the [scanout queue](../ports/fajita/scanout.md). To investigate a jump, check process ownership, intermediate frames and timing as well as the endpoints.
 
 ## Find the right change
 
 | Question | Read first | Nearby host test |
 | --- | --- | --- |
-| Which files go into the image? | [Input locks](guest-inputs.md) → [selection](../ports/fajita/retail.py) → [builder](../ports/fajita/build.py) → [verification](../ports/fajita/verify.py) | [Package collector](../ports/fajita/tests/test_collect_packages.py) |
+| Which files go into the image? | [Input locks](guest-inputs.md) → [selection](../core/pr13/retail.py) → [builder](../ports/fajita/build.py) → [verification](../ports/fajita/verify.py) | [Package collector](../ports/fajita/tests/test_collect_packages.py) |
 | What depends on the board? | [Kernel builder](../ports/fajita/build_linux739.py), [board checks](../ports/fajita/board.py), [7.3.9 modes](../ports/fajita/linux739.py) | [Board](../ports/fajita/tests/test_board.py), [kernel](../ports/fajita/tests/test_linux739.py) |
 | Who provides an app's data? | [PID 1](../ports/fajita/init.c) → [session startup](../ports/fajita/session.h) → [system and session buses](../ports/fajita/services.md#two-buses) | [Message bus](../ports/fajita/tests/test_message_bus.py), [session](../ports/fajita/tests/test_xsession.py) |
 | Is a frame delayed? | [EGL/GLES](../ports/fajita/gles.md), [motion replay](../ports/fajita/motion_replay.py), [performance monitoring](../ports/fajita/desktop.md#hardware-performance-monitoring) | [EGL](../ports/fajita/tests/test_egl_objects.py), [motion](../ports/fajita/tests/test_motion.py) |
@@ -44,4 +44,6 @@ flowchart TD
 
 Start with the [original job, D-Bus owner, plugin and consumer](../ports/fajita/services.md#work-up-from-the-device). For example, follow a brightness change from Settings through MCE to the panel. Check the driver before changing a user-space adapter. Document any missing interface, its caller and the smallest behavior that caller needs. Preserve the original application, artwork and policy.
 
-Shared ARM code lives under [common/armel](../common/armel/start-armel-libc.S). The maintained device code and tests live together under [ports/fajita](../ports/fajita/README.md). Use the [OnePlus 6 and 6T comparison](porting.md) to identify board differences and shared SDM845 requirements before moving code.
+[PR1.3 file selection](../core/pr13/retail.py), [panel geometry](../adapters/display/geometry.rs), [contacts and mtev](../adapters/input/mod.rs), [host scratch storage](../tools/host/host_work.py) and [ARM32 startup](../common/armel/start-armel-libc.S) are shared across ports. The 6T and Ace 3 supply their own panel dimensions, hardware I/O and boot profiles. See the [layering plan](layering.md) for the next steps and the [OnePlus 6 and 6T comparison](porting.md) for board research.
+
+The [graphics build profile](../adapters/graphics/bridge.py) selects GBM or a surfaceless EGL pbuffer. Both ports link the [ARM32 GLES client](../adapters/graphics/gles-client.c) and [EGL window adapter](../adapters/graphics/egl-window.c) against the same private Rust archive. Both use the [worker's dispatch and startup checks](../adapters/graphics/gles-worker.c). Rust manages [window lifetime](../adapters/graphics/backend.rs). The 6T supplies its own [Xorg front-buffer bindings](../ports/fajita/screen_gbm.h).

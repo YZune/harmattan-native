@@ -7,9 +7,9 @@ import shlex
 import subprocess
 import sys
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]/'ports/fajita'))
-import host_work
-from host_work import check, environment, execute, session
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from tools.host import host_work
+from tools.host.host_work import check, environment, execute, session
 
 
 def install_hook(root):

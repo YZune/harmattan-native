@@ -14,7 +14,7 @@ from unittest.mock import patch
 
 SRC = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SRC))
-import cross
+from shared import cross
 
 
 class CrossTests(unittest.TestCase):
@@ -55,7 +55,7 @@ class CrossTests(unittest.TestCase):
             self.assertEqual(lock, {'sha256': cross.RUNTIME_SHA})
             return tarfile.open(path)
         pins = {k: hashlib.sha256(k.encode()).hexdigest() for k in cross.OBJECTS}
-        with patch.object(cross.packages, 'payload', package):
+        with patch.object(cross.apk, 'payload', package):
             with self.assertRaisesRegex(ValueError, 'compiler-rt'):
                 cross.install_runtime(self.root, destination)
             self.assertFalse(destination.exists())
@@ -83,7 +83,7 @@ class CrossTests(unittest.TestCase):
                 cross.qtgui_link_input(fixed)
 
     def test_kernel_gzip_is_independent_of_host_gzip_and_timestamps(self):
-        command = [sys.executable, '-I', '-B', SRC/'kgzip.py']
+        command = [sys.executable, '-I', '-B', SRC.parents[1]/'tools/host/kgzip.py']
         source = (SRC/'kernel739/fajita.config').read_bytes()
         encoded = subprocess.check_output([*command, '-n', '-f', '-9'], input=source)
         self.assertEqual(gzip.decompress(encoded), source)
@@ -94,7 +94,7 @@ class CrossTests(unittest.TestCase):
         self.assertFalse(bad.stdout)
 
     def test_kernel_gzip_streams_bounded_reads_without_changing_the_pinned_bytes(self):
-        import kgzip
+        from shared import kgzip
         class Source(io.BytesIO):
             def read(self, size=-1):
                 if not 0 < size <= 1024**2:

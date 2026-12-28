@@ -3,6 +3,9 @@ from pathlib import Path
 import re
 import stat
 from image import require, sha
+from adapters.graphics import gles_api
+from adapters.graphics.bridge import ADAPTER, APP_ADAPTER, WORKER
+from adapters.graphics.mesa import DRIVERS, HEADERS, read_freedreno
 
 FORMATS = 'usr/lib/mcompositor/imageformats'
 PLUGINS = 'usr/lib/qt4/plugins/imageformats'
@@ -11,11 +14,8 @@ JPEG_HASH = 'ff4e2a9d9ffc60df2b434c7bff47c34395c632495005031458e9f25050ba08ec'
 PROGRAM = 'usr/bin/mcompositor'
 LIBRARY = 'lib/libmcompositor.so.1'
 SWIPE = 'usr/lib/mcompositor/libnokiaswipeextension.so'
-ADAPTER = 'usr/lib/fajita-gl/libGLESv2.so'
 EGL = 'usr/lib/fajita-gl/libEGL.so'
-WORKER = 'bin/gles-worker'
 HUB = 'bin/app-gles-hub'
-APP_ADAPTER = 'usr/lib/fajita-app-gl/libGLESv2.so'
 APP_EGL = 'usr/lib/fajita-app-gl/libEGL.so'
 ORIGINALS = {
     PROGRAM: '66aa76a42b5f4e176054ec2c3edecbc8663d4a535e0fbc3b8ca96d220a35eb7c',
@@ -31,22 +31,6 @@ ARCHIVED_DRIVERS = {
     'xl/lib/libgallium-25.2.7.so': (12858760, 'c60d59366f4eda8643e7881e28cd63ba5cd25f1f2dd13d650a7db59c9de519e4'),
     'xl/lib/dri_gbm.so': (48840, '44436bdceef6ab4547850bba6c1494622041ca771644ff7a4749041c2a001cb3'),
 }
-DRIVERS = {
-    'xl/lib/libEGL.so.1': (225144, '39e0202b79430c3153481cc017f98bce2771347760942fbf36c0e7409bbb9911'),
-    'xl/lib/libGLESv2.so.2': (66576, '904333869d96e0e4206c0a7f17f163a84208b40281531c7c84a32a3c0389a6b6'),
-    'xl/lib/libgbm.so.1': (15504, '243ebcbde8cf50298312bb6592e0c9f08b801b123f6e86e367c575d7f93c280a'),
-    'xl/lib/libgallium-25.2.7.so': (12604528, '1645c458930b17bd8903f006a0e84928dbc6333792c1ed219a88f21b447c647d'),
-    'xl/lib/dri_gbm.so': (47304, '5b620b8ccf1e99f33f6ff5fff4ed5a8a74e5a1f61b6dd314aafdf89243f509ab'),
-}
-HEADERS = {
-    'GLES2/gl2.h': '80f2c16d6543bc5ed3f9431c21fd4825d29af1dd82beab2edf31e377e6e70995',
-    'GLES2/gl2platform.h': 'f5da0747540a50be5f44aad264aae45bdf157a192c40f17487dd9a2f99c71b6c',
-    'EGL/egl.h': 'f5f41711f5d7517eb50d63726d786d471a3e84a52b94fd9aca9b6262b629347c',
-    'EGL/eglext.h': 'efc117e5cbbf21fa4f2e9dbfb3899eedb3235c0152a2f6d9ca4510b7505e400f',
-    'EGL/eglplatform.h': '25b5391655effcf363a38fa00c3154f356a3eab3d35dc067847875513cf1e441',
-    'KHR/khrplatform.h': '7b1e01aaa7ad8f6fc34b5c7bdf79ebf5189bb09e2c4d2e79fc5d350623d11e83',
-    'gbm.h': '95f3b4a6ee5175c7cc5d47368d4efb100063fe49e5a6f5b19030ac2ceed73b81',
-}
 
 
 def select(retail):
@@ -61,18 +45,14 @@ def select(retail):
 
 
 def install(tree, prefix, scratch):
-    import gles_api
     tree.link(FORMATS, '/'+PLUGINS)
-    for name, (size, digest) in DRIVERS.items():
+    assets = read_freedreno(prefix)
+    for name in DRIVERS:
         file = Path(name).name
-        path = prefix/'lib'/('gbm' if file == 'dri_gbm.so' else '')/file
-        data = path.read_bytes()
-        require(len(data) == size and sha(data) == digest, 'wrong Adreno library '+file)
-        tree.file(name, data, 0o755)
+        tree.file(name, assets['lib/'+('gbm/' if file == 'dri_gbm.so' else '')+file], 0o755)
     include = scratch/'gles'
-    for name, digest in HEADERS.items():
-        data = (prefix/'include'/name).read_bytes()
-        require(sha(data) == digest, 'wrong graphics header '+name)
+    for name in HEADERS:
+        data = assets['include/'+name]
         path = include/name
         path.parent.mkdir(exist_ok=True, parents=True)
         path.write_bytes(data)

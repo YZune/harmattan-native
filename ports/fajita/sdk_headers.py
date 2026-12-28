@@ -10,7 +10,7 @@ import subprocess
 import tarfile
 
 import host_io
-import host_work
+from shared import host_work
 from image import file_sha, require, sha, valid_name
 import original_media as media
 

@@ -16,8 +16,7 @@ import time
 
 import clock_image
 import hardware
-import host_resources
-import host_work
+from shared import host_resources, host_work
 import layout
 import linux739
 import wcn739
