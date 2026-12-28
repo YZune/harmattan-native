@@ -113,7 +113,7 @@ def verify(tree, meta):
         data = tree.resolve(key)
         require(meta['sources'].get(key) == dict(source=pin.get('source', '/'+name), sha256=pin['sha256']) and
                 len(data) == pin['size'] and sha(data) == pin['sha256'], 'unexpected mode input '+name)
-    station = (meta.get('hardware') or {}).get('wcn739') in ('station', 'mobile')
+    station = (meta.get('hardware') or {}).get('wcn739') in ('station', 'mobile', 'daily')
     require(tree.resolve(CONFIG) == config(tree.resolve(ORIGINAL), station=station), 'changed PR1.3 key or lock policy')
     peer = tree.resolve('bin/battery-hal')
     require(all(t in peer for t in (b'AddonIsReady', b'SetMultipleProperties', b'battery_state_changed',

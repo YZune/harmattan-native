@@ -85,7 +85,10 @@ class Wcn739(unittest.TestCase):
             sender = receiver.Sender(meta, b'x', 1, host_mode='wcn-'+stage)
             self.assertTrue(sender.pending(sender.ready))
             self.assertFalse(sender.pending(sender.ready+b'WCN739 stage=driver\n'))
-            self.assertTrue(sender.ready.endswith(f'WCN739 stage={stage}\n'.encode()))
+            expected = f'WCN739 stage={stage}\n'.encode()
+            if stage == 'daily':
+                expected += b'MOBILE_DESK ready=1\n'
+            self.assertTrue(sender.ready.endswith(expected))
             for other in (None, 'host-power', 'ui-check', 'wlan-driver', *('wcn-'+i for i in wcn739.STAGES)):
                 if other != 'wcn-'+stage:
                     with self.assertRaises(ValueError):
@@ -93,10 +96,13 @@ class Wcn739(unittest.TestCase):
             for changes in (dict(mode='standalone'), dict(mode='ui-check'), dict(kernel_source='packages'),
                             dict(kernel_sha256=base['vmlinuz']), dict(dtb_sha256=base['panel_dtb']),
                             dict(probe='wlancond'), dict(kernel_release=linux739.LEGACY_RELEASE)):
-                with self.assertRaises(ValueError):
+                if stage == 'daily' and changes == dict(kernel_source='packages'):
                     linux739.check_mode(meta | changes, base)
+                else:
+                    with self.assertRaises(ValueError):
+                        linux739.check_mode(meta | changes, base)
             for changes in (dict(wifi=True), dict(usb_network=True), dict(wcn739='power'),
-                            dict(modem_check='preflight'), dict(resident=True), dict(seconds=419 if stage == 'mobile' else 601)):
+                            dict(modem_check='preflight'), dict(resident=True), dict(seconds=299 if stage == 'daily' else 419 if stage == 'mobile' else 601)):
                 with self.assertRaises(ValueError):
                     linux739.check_mode(meta | dict(hardware=meta['hardware'] | changes), base)
             del meta['hardware']['wcn739']
@@ -124,7 +130,7 @@ class Wcn739(unittest.TestCase):
         for stage in wcn739.STAGES:
             selected = hardware.paths(False, modem_check=stage, desktop=True, wcd_common=True)
             self.assertEqual('xl/lib/libcurl.so.4' in selected, stage in wcn739.DATA)
-            self.assertEqual('modules/rmnet.ko' in selected, stage in ('ims', 'voice', 'phone', 'incoming', 'data', 'mobile'))
+            self.assertEqual('modules/rmnet.ko' in selected, stage in ('ims', 'voice', 'phone', 'incoming', 'data', 'mobile', 'daily'))
             if stage in wcn739.DATA:
                 self.assertTrue({'xl/lib/libssl.so.3', 'xl/lib/ca-certificates.crt'} <= set(selected))
                 self.assertFalse({'bin/netbox', 'bin/wpa_supplicant', 'xl/lib/libxml2.so.2'} & set(selected))

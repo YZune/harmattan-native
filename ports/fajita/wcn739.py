@@ -5,15 +5,15 @@ from image import require
 # Built by the same locked defconfig. Keep the original radio archive intact.
 RMNET_SIZE = 38536
 RMNET_SHA256 = '9c5a5e36c05681bf1c36db9e7520f4be527889f041c57129236aac93a4100810'
-DATA = ('data', 'mobile')
-HANDSET = ('phone', 'incoming')
-RMNET_STAGES = ('ims', 'voice', *HANDSET, *DATA)
+DATA = ('data', 'mobile', 'daily')
+HANDSET = ('phone', 'incoming', 'daily')
+RMNET_STAGES = ('ims', 'voice', *HANDSET, 'data', 'mobile')
 ONLINE = ('online', *RMNET_STAGES)
 PROVISIONING = ('activation', *ONLINE)
 OBSERVERS = ('baseband', *PROVISIONING)
 MODEM_ONLY = ('modem', *OBSERVERS)
 STAGES = {'preflight': 120, **dict.fromkeys(MODEM_ONLY, 300), 'services': 300,
-          'driver': 300, 'host-driver': 300, 'station': 600, 'incoming': 480}
+          'driver': 300, 'host-driver': 300, 'station': 600, 'incoming': 480, 'daily': 600}
 WEB_SECONDS = (600, 1800)
 INTERACTIVE_MIN = 300
 INTERACTIVE_DEFAULT = 600
@@ -23,9 +23,9 @@ SETTINGS_MIN = 420
 LOCAL = ('services', 'driver')
 DIRECT = ('host-driver', 'station')
 DRIVERS = ('driver', *DIRECT)
-# The mobile desktop shares the WLAN module/firmware set. It has no station,
-# association, credentials or wlancond permission.
-CELLULAR_WLAN = ('mobile',)
+# Both desktops load WLAN modules and firmware. Only daily also starts
+# the PR1.3 station services and accepts local WLAN settings.
+CELLULAR_WLAN = ('mobile', 'daily')
 WLAN_MODULES = (*DRIVERS, *CELLULAR_WLAN)
 FIRMWARE = (*LOCAL, *DIRECT, *CELLULAR_WLAN)
 WITH_PREFLIGHT = ('modem', 'baseband', 'activation', *LOCAL)
@@ -70,7 +70,7 @@ MODULES = {
 }
 
 
-# Only the interactive station uses the WCN3990 disassociation fix.
+# The interactive and daily desktops use the WCN3990 disassociation fix.
 # Keep the historical listener and other radio bundles verifiable.
 ARCHIVED_SETTINGS_ARCHIVE = 'c86d36c44d5d10cf6717729f3c9a2a7068bbffad410bacb5657eea8aa1b024b8'
 ARCHIVED_SETTINGS_CORE = (565384, 'd876fb711f41167a5534df7e51dfa1ab4d5c1ebf2cb5d393ed8c491ae12435f0')
@@ -105,7 +105,8 @@ def pins(base, *, settings=False):
 
 def mobile_live(value, seconds):
     """The 300 s proof owns the two private captures. Longer sessions never capture."""
-    return value == 'mobile' and type(seconds) is int and 420 <= seconds <= 1800
+    return (value in CELLULAR_WLAN and type(seconds) is int and
+            (INTERACTIVE_MIN if value == 'daily' else 420) <= seconds <= 1800)
 
 
 def duration(value, seconds, web=False, *, interactive=False):

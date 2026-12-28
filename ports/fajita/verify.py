@@ -145,6 +145,7 @@ def _check_manifest(meta, init, lock):
     """Check the original manifest before deriving the Drive probe capability."""
     linux739.verify(meta, lock)
     require('drive_dispatch_markers' not in meta, 'unexpected Drive dispatch marker field')
+    require('mpi_stop_dispatch' not in meta, 'unexpected startup stop field')
     if meta.get('probe') == 'drive_clean':
         return meta | {'drive_dispatch_markers': drive.dispatch_marker_capability(init)}
     return meta
@@ -377,7 +378,7 @@ def _inspect_image(folder, meta, *, check_shader, clock_libs=False, worker_refer
             retail_ui.feedback.verify(tree, meta)
         provider = 'usr/share/contextkit/providers/fajita.context'
         require(tree.resolve(message_bus.SESSION if ui else 'etc/bus.conf') ==
-                session_bus(True, ui, extended=extra.get('desktop'), settings=extra.get('wcn_settings') or extra.get('wcn739') == 'mobile',
+                session_bus(True, ui, extended=extra.get('desktop'), settings=extra.get('wcn_settings') or extra.get('wcn739') in ('mobile', 'daily'),
                             game=game, terminal='meego_terminal' in meta, phone=extra.get('wcn739') in wcn739.HANDSET) and
                 (tree.resolve(provider) if provider in tree.rows else None) ==
                 context_provider(extra['wifi'] and not (hardware.scan_mode(extra) or hardware.driver_mode(extra)
@@ -393,6 +394,8 @@ def _inspect_image(folder, meta, *, check_shader, clock_libs=False, worker_refer
                 'diagnostic UI in desktop or missing diagnostic client')
         if ui:
             startup_audio.verify(tree, late)
+            if startup_audio.stop_dispatch(init, tree.resolve('usr/lib/libfajita-mpi.so')):
+                meta = meta | {'mpi_stop_dispatch': True}
             require((b'handle-expose' in tree.resolve('usr/lib/libfajita-mpi.so')) ==
                     (release == linux739.RELEASE), 'wrong startup movie adapter')
             require((b'AUDIO q6asm prepared=' in tree.resolve('bin/hardware')) ==
@@ -1089,7 +1092,7 @@ def check_timeline(session, info=None):
             ready = b'MODEM ready=1 ipa=1' + (b'' if driver else b' link_down=1')
             suffix = b'' if stage in wcn739.MODEM_ONLY else b' wlfw=1'
             if stage in wcn739.CELLULAR_WLAN:
-                suffix = b' wlfw=1 wlan_down=1'
+                suffix = b' wlfw=1' if stage == 'daily' else b' wlfw=1 wlan_down=1'
                 loaded = [received(f'WLAN {event}={i}'.encode()) for i in range(1, 8)
                           for event in ('inserting', 'inserted')]
                 require(samples and started < loaded[0] and loaded == sorted(loaded) and loaded[-1] < samples[0][0],
@@ -1097,7 +1100,10 @@ def check_timeline(session, info=None):
             handshake = received(ready + suffix)
             require(grant < before <= started < handshake and samples and handshake <= samples[0][0],
                     'incomplete live MSS handshake')
-            if stage in wcn739.OBSERVERS:
+            if stage == 'daily':
+                import baseband
+                baseband.daily_timeline(received, samples)
+            elif stage in wcn739.OBSERVERS:
                 import baseband
                 baseband.check_live(data, received, samples, activation=stage in wcn739.PROVISIONING,
                                     rf=info.get('baseband_rf', False), online=stage in wcn739.ONLINE,
@@ -1363,7 +1369,8 @@ def _panel(meta, session, *, expired_scan, samples=None, threads=None, motion=No
             linux739.check_ime_damage(text, desktop=bool(meta.get('desktop_check')))
             linux739.check_launch_metrics(text)
             linux739.check_boost(text, replay=(meta['mode'] == 'ui-check'))
-        result['retail_ui']['startup_animation'] = startup_audio.check_animation(text)
+        result['retail_ui']['startup_animation'] = startup_audio.check_animation(
+            text, dispatched=meta.get('mpi_stop_dispatch', False))
         result['retail_ui']['system_info'] = retail_ui.check_system_info(text)
         haptics = retail_ui.feedback.enabled(meta)
         result['retail_ui']['buses'] = message_bus.check_runtime(text, haptics=haptics)
@@ -1436,6 +1443,9 @@ def _panel(meta, session, *, expired_scan, samples=None, threads=None, motion=No
         else:
             radio_times = check_timeline(session, info)
             result['radio_reports'] = len(radio_times)
+            if info.get('wcn739') == 'daily':
+                import baseband
+                result['daily_startup_ms'] = baseband.daily_startup_ms(report, radio_times)
             if info.get('wcn_settings_check'):
                 import wcn_ui
                 result['wlan_settings'] = wcn_ui.check_frames(session, text, bilinear=filtered)

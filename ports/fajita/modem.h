@@ -209,7 +209,9 @@ static void request_host_power(long now, long begin, int quiet) {
     }
 #else
     static long awaiting;
-#if defined(WCN739_MODEM) || defined(WCN739_DIRECT)
+#if defined(WCN739_DAILY)
+    const long settle = 0, limit = 38000;
+#elif defined(WCN739_MODEM) || defined(WCN739_DIRECT)
     /* Wait for original Settings, compositor, PCM drain and quiet desktop.
      * PID 1 separately verifies those observations and the live USB link. */
     const long settle = 30000, limit = 38000;
@@ -311,6 +313,10 @@ static int radio_health(struct radio_inputs *in, enum radio_stage stage, int qui
         if (station_up && !join_requested && !attr_is("/sys/class/net/wlan0/carrier", "0"))
             return radio_fail("interface");
     }
+#endif
+#ifdef WCN739_DAILY
+    if (stage == RADIO_RUNNING)
+        mask = 0; /* wlancond owns flags after the guarded driver start. */
 #endif
 #ifdef WCN739_STATION
     if (wcn_listener) {
@@ -439,7 +445,9 @@ static int radio_step(long now, int quiet, struct radio_inputs *in) {
             return 0;
 #endif
     } else if (stage == RADIO_RUNNING) {
-#ifdef WCN739_MOBILE
+#ifdef WCN739_DAILY
+#define MODEM_ENDPOINT " wlfw=1"
+#elif defined(WCN739_MOBILE)
 #define MODEM_ENDPOINT " wlfw=1 wlan_down=1"
 #elif defined(WITH_WLFW_CHECK)
 #define MODEM_ENDPOINT " wlfw=1"

@@ -59,6 +59,8 @@ static void signals(void) {
     assert(!sigemptyset(&action.sa_mask));
     assert(!sigaction(MPI_WAVE, &action, NULL) && !sigaction(SIGUSR2, &action, NULL));
     assert(wave_mask(SIG_BLOCK));
+    assert(block_indicator_stop());
+    assert(!raise(SIGTERM));
     assert(!wave_at_frame_boundary());
     for (int i = 0; i < 256; ++i) {
         busy = 1;
@@ -69,6 +71,12 @@ static void signals(void) {
         assert(wave_at_frame_boundary() && wave && !nested);
         assert(!wave_at_frame_boundary());
     }
+    sigset_t stop, pending;
+    assert(!sigemptyset(&stop) && !sigaddset(&stop, SIGTERM));
+    assert(!sigpending(&pending) && sigismember(&pending, SIGTERM) == 1);
+    int signal_number = 0;
+    assert(!sigwait(&stop, &signal_number) && signal_number == SIGTERM);
+    assert(!sigprocmask(SIG_UNBLOCK, &stop, NULL));
 }
 
 int main(void) {

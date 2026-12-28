@@ -84,7 +84,7 @@ def check_data(text, result):
     result['data'] = dict(ipv4=True, dns=True, https=2, released=True)
 
 
-def observation(text, *, causes=False, gw=False, activation=False, rf=False, online=False, data=False, mobile=False):
+def observation(text, *, causes=False, gw=False, activation=False, rf=False, online=False, data=False, mobile=False, daily=False):
     """Only a stable and fully accounted-for snapshot may reach the report."""
     rows = re.findall(r'^BASEBAND ([^\n]+)$', text, re.M)
     require(not gw or causes, 'wrong baseband observation format')
@@ -93,12 +93,55 @@ def observation(text, *, causes=False, gw=False, activation=False, rf=False, onl
     result = {}
     require(not rf or activation, 'RF samples outside activation')
     expected = 25 if online else 23 if rf else 17 if activation else 15
-    require(len(rows) == text.count('BASEBAND') == expected + (1 + len(DATA) if data else 0),
+    retries = 0
+    if daily:
+        require(data and online and len(rows) == text.count('BASEBAND'), 'wrong daily stream')
+        # IMS and CMNET share one negotiated data format. Validate only the
+        # events actually owned by the IPv4 client.
+        transfer = [s for s in rows if s.startswith('data=')]
+        first = DATA if 'data=dpm' in transfer else (DATA[0], *DATA[3:])
+        require(tuple(transfer[:len(first)]) == first, 'incomplete daily IPv4 transfer')
+        # A user may return to cellular through Settings after a WLAN handoff.
+        # Each new context has its own WDS lifecycle, without repeating probes.
+        resume = ('data=resume', *DATA[3:7], *DATA[-2:])
+        extra = transfer[len(first):]
+        require(tuple(extra) == resume * extra.count('data=resume'), 'incomplete CMNET reconnection')
+        require('online=accepted' in rows and 'stable=1' in rows and
+                rows.index('data=begin') > rows.index('online=accepted') and
+                rows.index('stable=1') > max(i for i, row in enumerate(rows) if row.startswith('data=')),
+                'data outside daily session')
+        rows = [s for s in rows if not s.startswith('data=')]
+        while sum(row.startswith('primary=') for row in rows) > 1:
+            i = next(i for i, row in enumerate(rows) if row.startswith('primary='))
+            require(re.fullmatch(r'primary=ok cards=initializing(?:,absent|,error-no-atr)? '
+                                 r'gw_primary=(?:none|first) gw_secondary=none', rows[i]) and
+                    rows[i+1].startswith('primary='), 'invalid primary USIM poll')
+            del rows[i]
+        while rows.count('snapshot=1') > 1:
+            i = rows.index('snapshot=1')
+            require([v.partition('=')[0] for v in rows[i+1:i+7]] ==
+                    [k[0] for k in RF_READS[2:7]] + ['snapshot'], 'wrong registration poll')
+            for row, (name, service, schema) in zip(rows[i+1:i+6], RF_READS[2:7], strict=True):
+                value = row.partition('=')[2]
+                if service == 'uim':
+                    require(re.fullmatch(r'ok cards=ready(?:,absent|,error-no-atr)? gw_primary=first gw_secondary=none',
+                                         value), 'primary USIM changed during registration')
+                    continue
+                if service == 'nas':
+                    schema += r'(?: cmcc=(?:matched|possible))?'
+                require(re.fullmatch(rf'ok {schema}|rejected cause=(?:{errors})', value),
+                        'invalid registration poll')
+            del rows[i:i+6]
+            retries += 5
+        require(len(rows) == expected + 1, 'wrong daily records')
+    else:
+        require(len(rows) == text.count('BASEBAND') == expected + (1 + len(DATA) if data else 0),
             'wrong baseband record count')
     names = (*ENDPOINTS, 'dms') if rf else ENDPOINTS
     if data:
-        require(online and tuple(rows[22:22+len(DATA)]) == DATA, 'incomplete cellular connection or HTTPS failure')
-        del rows[22:22+len(DATA)]
+        require(online and (daily or tuple(rows[22:22+len(DATA)]) == DATA), 'incomplete cellular connection or HTTPS failure')
+        if not daily:
+            del rows[22:22+len(DATA)]
         names = (*names, 'dpm')
     endpoints = {name: versions(rows[i], name) for i, name in enumerate(names, 1)}
     cursor = 1 + len(names)
@@ -133,7 +176,7 @@ def observation(text, *, causes=False, gw=False, activation=False, rf=False, onl
         banner += ' data=1'
     require(rows[0] == banner
             and rows[cursor] == 'snapshot=1' and rows[-1] == 'stable=1', 'incomplete baseband snapshot')
-    suffix = ' wlfw=1 wlan_down=1' if mobile else ''
+    suffix = ' wlfw=1' if daily else ' wlfw=1 wlan_down=1' if mobile else ''
     first = f'\nMODEM monitor running=1 rmtfs=1 ipa=1 link_down=1{suffix} ms=0\n'
     require(first in text and text.index(first) < text.index('\nBASEBAND '+banner+'\n')
             and text.index('\nBASEBAND stable=1\n') < text.rfind('\nMODEM monitor '),
@@ -193,11 +236,79 @@ def observation(text, *, causes=False, gw=False, activation=False, rf=False, onl
                 primary['cards'][1] in ('absent', 'error-no-atr'))
                 and primary['gw_primary'] == 'first' and primary['gw_secondary'] == 'none',
                 'conflicting online request')
+    count += retries
     require(rows[-2] == f'complete=1 queries={count}', 'wrong number of read-only requests')
     result['queries'] = count
-    if data:
+    if data and not daily:
         check_data(text, result)
     return result
+
+
+def daily_startup_ms(report, times):
+    """First verified USB prefix containing each milestone, in receiver time."""
+    # The still is already on fbdev before the first X presentation.
+    # Neither timestamp is a measurement of physical brightness.
+    events = {'logo': rb'BOOT_LOGO readback=1 stride=[0-9]+ ms=[0-9]+',
+              'present': rb'PRESENT updates=1 contacts=[0-9]+',
+              'desktop': b'MODE desktop=ready', 'data': b'MOBILE libconic',
+              'ims': b'IMSD registration=ok state=registered access=wwan',
+              'incoming': b'PHONE stage=listen'}
+    result = {}
+    for name, marker in events.items():
+        match = re.search(b'\n'+marker+b'\n', report)
+        require(match, 'missing daily startup event '+name)
+        result[name] = next((ms for ms, size in times if size >= match.end()), None)
+        require(result[name] is not None, 'missing live daily event '+name)
+    return result
+
+
+def daily_timeline(received, samples):
+    """Compare real milestones without imposing the old diagnostic sleeps."""
+    def ordered(*keys):
+        times = [received(key) for key in keys]
+        require(samples[0][0] <= times[0] and times == sorted(times) and times[-1] <= samples[-1][0],
+                'daily service events outside the live radio window')
+    ordered(b'BASEBAND listing=1 causes=1 gw=1 activation=1 rf=1 online=1 data=1',
+            b'BASEBAND online=accepted', b'IMSD pdn=up', b'IMSD registration=ok state=registered access=wwan',
+            b'PHONE stage=listen', b'BASEBAND stable=1')
+    ordered(b'BASEBAND online=accepted', b'BASEBAND data=begin', b'MOBILE request',
+            b'BASEBAND data=https1 status=0', b'BASEBAND data=https2 status=0', b'BASEBAND stable=1')
+
+
+def check_daily(text):
+    result = observation(text, causes=True, gw=True, activation=True, rf=True,
+                         online=True, data=True, mobile=True, daily=True)
+    check_home(result)
+    require(result['endpoints']['voice'].count('2/0') == 1 and
+            all(result['endpoints'][k].count('1/0') == 1 for k in ('dpm', 'wda', 'wds')),
+            'wrong daily data or voice services')
+    require(not re.search(r'^(?:BASEBAND failed|MOBILE (?:fault|pid-file-error)|PHONE (?:error|meter|probe)|'
+                          r'IMSD pdn=rejected|VOICE dial=)', text, re.M), 'daily service fault')
+    for event in ('MOBILE wlan-started', 'MOBILE wlan-owner', 'MOBILE profile', 'MOBILE icd2',
+                  'IMSD link=up', 'IMSD pdn=up',
+                  'IMSD registration=ok state=registered access=wwan',
+                  'PHONE stage=listen', 'IMSD pdn=stopped', 'IMSD stopped=1'):
+        require(text.count('\n'+event+'\n') == 1, 'missing or duplicated '+event)
+    cycle = ['MOBILE dial', 'BASEBAND data=up dns=1 route=1', 'MOBILE connected',
+             'BASEBAND data=stopped link_down=1', 'MOBILE disconnected', 'MOBILE deleted']
+    events = [line for line in text.splitlines() if line in cycle]
+    contexts = events.count('MOBILE dial')
+    require(contexts > 0 and events == cycle * contexts and
+            contexts == 1 + text.count('\nBASEBAND data=resume\n'), 'incomplete ICD2 context')
+    first = text.partition('\nMOBILE connected\n')[2].partition('BASEBAND data=stopped link_down=1\n')[0]
+    require('MOBILE libconic' in first.splitlines(), 'first CMNET connection not visible to libconic')
+    require(text.count('IMSD pdn=qmap4\n') + text.count('BASEBAND data=qmap4\n') == 1,
+            'wrong owner of the shared data format')
+    require('MODEM monitor running=1 rmtfs=1 ipa=1 link_down=0' in text and
+            'MODEM monitor running=1 rmtfs=1 ipa=1 link_down=1' in text.partition('\nBASEBAND stable=1\n')[2],
+            'missing daily shared IPA link transitions')
+    result['data'] = dict(ipv4=True, dns=True, https=2, released=True, contexts=contexts)
+    wlan_dns = '\nMOBILE resolver=wlan\n' in text
+    require(not wlan_dns or '\nMOBILE wlan-carrier=1\n' in text.partition('\nMOBILE resolver=wlan\n')[0],
+            'WLAN resolver without carrier')
+    return dict(baseband=result, mobile=dict(wlan_loaded=True, wlancond_owner=True, libconic=True,
+                                             wlan_dns=wlan_dns),
+                ims=dict(registered=True, wwan=True), voice=dict(listening=True))
 
 
 def check_live(data, received, samples, *, activation=False, rf=False, online=False, cellular=False, extra_ms=0):

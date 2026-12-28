@@ -145,6 +145,18 @@ class RamKernel(unittest.TestCase):
             self.assertTrue(daily.wcn_interactive)
             self.assertEqual((daily.wcn_739, daily.session_seconds, daily.linux_739), ('station', 600, default))
             linux739._check_build_args(daily)
+            with tempfile.TemporaryDirectory() as hw:
+                # Presence selects a build profile. hardware.pack still
+                # validates the pinned module before packaging it.
+                (Path(hw)/'rmnet.ko').touch()
+                combined = parse('--hardware', hw)
+                self.assertFalse(combined.wcn_interactive)
+                self.assertEqual((combined.wcn_739, combined.session_seconds, combined.linux_739),
+                                 ('daily', 600, default))
+                linux739._check_build_args(combined)
+                self.assertEqual(parse('--hardware', hw, '--resident', '--rehearse-rom').wcn_739, 'station')
+                self.assertIsNone(parse('--hardware', hw, '--offline').wcn_739)
+                self.assertIsNone(parse('--hardware', hw, '--session-seconds', '120').wcn_739)
             os.environ[linux739.WCN_BUNDLE_ENV] = str(self.bundle)
             for seconds in (300, 480, 1800):
                 selected = parse('--session-seconds', str(seconds))

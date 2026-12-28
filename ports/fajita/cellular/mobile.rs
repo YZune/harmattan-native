@@ -106,7 +106,14 @@ unsafe extern "C" fn mobile_hook(argc: i32, argv: *const Str) -> i32 {
     let mut bytes = [0u8; 2048];
     for (name, token) in [
         (c"/proc/net/route", b"rmnet0\t00000000".as_slice()),
-        (c"/etc/resolv.conf", arg(3).to_bytes()),
+        (
+            if cfg!(daily) {
+                c"/var/run/resolv.conf.rmnet0"
+            } else {
+                c"/etc/resolv.conf"
+            },
+            arg(3).to_bytes(),
+        ),
     ] {
         let n = unsafe {
             let fd = open(name.as_ptr(), 0);
@@ -155,6 +162,11 @@ extern "C" fn event(_: Ptr, value: Ptr, _: Ptr) {
     unsafe {
         let id = con_ic_event_get_iap_id(value);
         let exact = !id.is_null() && CStr::from_ptr(id) == IAP;
+        // The daily ICD2 instance also serves WLAN. Its notifications
+        // must not be attributed to the China Mobile IAP.
+        if cfg!(daily) && !exact {
+            return;
+        }
         match (
             con_ic_connection_event_get_status(value),
             con_ic_connection_event_get_error(value),
@@ -554,7 +566,16 @@ impl Adapter {
             report(b'g');
             return bus.send(reply);
         }
-        if root && self.phase == Phase::Idle && m.method(GPRS, c"Create", c"") {
+        if root
+            && (self.phase == Phase::Idle || cfg!(daily) && self.phase == Phase::Down)
+            && m.method(GPRS, c"Create", c"")
+        {
+            #[cfg(daily)]
+            {
+                self.addresses = [[0; 16]; 2];
+                STOPPING.store(false, Ordering::Relaxed);
+                CONNECTED.store(false, Ordering::Relaxed);
+            }
             let response = m.reply()?;
             let path = PATH.as_ptr();
             if unsafe { dbus_message_append_args(response.0, b'o' as i32, &path, 0) } == 0 {
@@ -584,6 +605,7 @@ impl Adapter {
             // PR1.3 deletes the active context directly. Acknowledge the
             // request now and defer both signals until WDS and RMNET close.
             self.phase = Phase::Closing;
+            STOPPING.store(true, Ordering::Relaxed);
             report(b'D');
             return bus.send(m.reply()?);
         } else {
@@ -605,13 +627,22 @@ impl Adapter {
         }
         bus.send(m.error(c"org.freedesktop.DBus.Error.InvalidArgs")?)
     }
-    fn pump(&mut self, bus: &Bus) -> Result<()> {
+    fn pump(&mut self, bus: &Bus, con: Ptr) -> Result<()> {
         let mut bytes = [0; 9];
         let n = unsafe { recv(0, bytes.as_mut_ptr(), bytes.len(), 0x40) };
         if n < 0 {
             return Ok(());
         }
-        if n == 2 && bytes[0] == b'S' && bytes[1] <= 5 {
+        if cfg!(daily) && n == 1 && bytes[0] == b'W' {
+            // ICD2 may already have accepted a manual selection. Do not
+            // create a second reference when that operation is in flight.
+            if self.phase == Phase::Down && !con.is_null() {
+                if unsafe { con_ic_connection_connect_by_id(con, IAP.as_ptr(), 0) } == 0 {
+                    return Err(34);
+                }
+                report(b'r');
+            }
+        } else if n == 2 && bytes[0] == b'S' && bytes[1] <= 5 {
             let old = self.state;
             self.state.bars = bytes[1];
             // Do not republish the entire provider: packet data is independent.
@@ -647,13 +678,25 @@ impl Adapter {
             self.up_at = unsafe { g_get_monotonic_time() };
             unsafe { context_provider_set_boolean(KEYS[5].as_ptr(), 1) }
             report(b'L');
-        } else if n == 1 && bytes[0] == 0 && self.phase == Phase::Closing {
+        } else if n == 1
+            && bytes[0] == 0
+            && (self.phase == Phase::Closing
+                || cfg!(daily) && matches!(self.phase, Phase::Opening | Phase::Up))
+        {
+            // A rejected start or the RAM deadline can withdraw the
+            // context independently of an ICD2 Delete request.
+            STOPPING.store(true, Ordering::Relaxed);
+            let handoff = cfg!(daily) && self.phase == Phase::Closing;
             self.phase = Phase::Down;
             bus.send(Message::signal(PATH, CTX, c"Disconnected")?)?;
             unsafe { context_provider_set_boolean(KEYS[5].as_ptr(), 0) }
             report(b'F');
             bus.send(Message::signal(PATH, CTX, c"Deleted")?)?;
             report(b'X');
+            if handoff {
+                bus.send(Message::signal(GPRS_PATH, GPRS, c"Available")?)?;
+                report(b'a');
+            }
         } else {
             return Err(36);
         }
@@ -739,6 +782,52 @@ impl Apps {
     }
 }
 
+#[cfg(daily)]
+fn owner(service: Text) -> Option<i32> {
+    unsafe extern "C" {
+        fn cellular_owner(
+            service: Str,
+            pid: *mut u32,
+            uid: *mut u32,
+            owner: *mut c_char,
+            capacity: usize,
+        ) -> bool;
+    }
+    let (mut pid, mut uid) = (0, 0);
+    let mut name = [0; 128];
+    // Qt checks system-bus identity and rejects an owner on the session bus.
+    let ok = unsafe {
+        cellular_owner(
+            service.as_ptr(),
+            &mut pid,
+            &mut uid,
+            name.as_mut_ptr(),
+            name.len(),
+        )
+    };
+    (ok && uid == 1000 && pid > 1 && pid <= i32::MAX as u32).then_some(pid as i32)
+}
+
+#[cfg(daily)]
+fn wait_icd(bus: &Bus) -> Result<i32> {
+    let until = unsafe { g_get_monotonic_time() } + 10000000;
+    let mut wlan = false;
+    while unsafe { g_get_monotonic_time() } < until {
+        if !wlan && owner(c"com.nokia.wlancond").is_some() {
+            wlan = true;
+            report(b'w');
+        }
+        if let Some(pid) = owner(ICD) {
+            return Ok(pid);
+        }
+        unsafe {
+            cellular_events();
+            dbus_connection_read_write(bus.0, 25);
+        }
+    }
+    Err(37)
+}
+
 fn serve() -> Result<()> {
     report(b'B');
     unsafe { g_type_init() }
@@ -755,7 +844,11 @@ fn serve() -> Result<()> {
     unsafe { dbus_connection_flush(bus.0) }
     provider.publish(INITIAL);
     profile()?;
+    #[cfg(daily)]
+    let pid = wait_icd(&bus)?;
+    #[cfg(not(daily))]
     let pid = unsafe { fork() };
+    #[cfg(not(daily))]
     if pid == 0 {
         unsafe {
             close(0);
@@ -787,7 +880,7 @@ fn serve() -> Result<()> {
     let scans = Bus::client()?;
     let mut search = Search::default();
     loop {
-        if unsafe { waitpid(pid, null_mut(), 1) } == pid {
+        if !cfg!(daily) && unsafe { waitpid(pid, null_mut(), 1) } == pid {
             return Err(38);
         }
         if unsafe { dbus_connection_read_write(bus.0, 5) } == 0 {
@@ -811,7 +904,8 @@ fn serve() -> Result<()> {
                 }
             }
         }
-        if let Err(e) = driver.pump(&bus) {
+        if let Err(e) = driver.pump(&bus, con) {
+            #[cfg(not(daily))]
             unsafe {
                 kill(pid, 15);
             }
@@ -822,17 +916,24 @@ fn serve() -> Result<()> {
             };
         }
         let now = unsafe { g_get_monotonic_time() };
-        if driver.ready && !announced && now - start >= 750_000 {
+        if driver.ready && !announced && (cfg!(daily) || now - start >= 750_000) {
             bus.changed(State::EMPTY, driver.state)?;
             bus.send(Message::signal(GPRS_PATH, GPRS, c"Available")?)?;
             bus.send(Message::signal(GPRS_PATH, GPRS, c"Attached")?)?;
             announced = true;
         }
-        if announced && search.scan == 0 && now - start >= 1_250_000 {
+        if announced && search.scan == 0 && (cfg!(daily) || now - start >= 1_250_000) {
             search.begin(&scans)?
         }
         search.poll(&scans)?;
-        if con.is_null() && announced && now - start >= 4_500_000 {
+        // A Create before ICD has resolved the SIM and enumerated the IAP
+        // results in an immediate Delete. Use the actual GPRS scan result.
+        let ready = if cfg!(daily) {
+            con.is_null() && search.seen && owner(c"com.nokia.icd_ui").is_some()
+        } else {
+            now - start >= 4_500_000
+        };
+        if con.is_null() && announced && ready {
             method(&scans, ICD, ICD_PATH, ICD, c"scan_cancel_req", false)?;
             if unsafe { dbus_bus_name_has_owner(scans.0, c"com.nokia.icd_ui".as_ptr(), null_mut()) }
                 != 0
@@ -859,7 +960,8 @@ fn serve() -> Result<()> {
         if !cfg!(mobile_live) && driver.phase == Phase::Up && CONNECTED.load(Ordering::Relaxed) {
             apps.tick(now)?
         }
-        if driver.phase == Phase::Up
+        if !cfg!(daily)
+            && driver.phase == Phase::Up
             && !stopping
             && now - driver.up_at >= (33_000 + PAGE_WAIT_MS + EXTRA_MS) * 1000
         {

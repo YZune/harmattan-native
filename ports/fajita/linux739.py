@@ -104,8 +104,12 @@ def validate_bundle(path, *, interactive=False):
     return path
 
 
+def settings_kernel(args):
+    return getattr(args, 'wcn_interactive', False) or getattr(args, 'wcn_739', None) == 'daily'
+
+
 def _default_selection(args):
-    interactive = getattr(args, 'wcn_interactive', False)
+    interactive = settings_kernel(args)
     configured = os.environ.get(WCN_BUNDLE_ENV if interactive else BUNDLE_ENV)
     if configured:
         return Path(configured), 'environment'
@@ -139,13 +143,19 @@ def desktop_defaults(args):
         return
     if args.session_seconds is None:
         args.session_seconds = wcn739.INTERACTIVE_DEFAULT
-    args.wcn_739 = 'station'
-    args.wcn_interactive = True
+    # The verified RMNET input opts the paired RAM desktop into combined
+    # service. The boot still needs a matching daily profile and request.
+    if (not getattr(args, 'wcn_settings_check', False) and
+            isinstance(args.hardware, (str, os.PathLike)) and (Path(args.hardware)/'rmnet.ko').is_file()):
+        args.wcn_739 = 'daily'
+    else:
+        args.wcn_739 = 'station'
+        args.wcn_interactive = True
 
 
 def _default_bundle(args):
     path, source = _default_selection(args)
-    return validate_bundle(path, interactive=getattr(args, 'wcn_interactive', False)), source
+    return validate_bundle(path, interactive=settings_kernel(args)), source
 
 
 def _check_retired(args):
@@ -175,7 +185,7 @@ def resolve(args):
     _check_retired(args)
     if explicit is not None:
         require(current in (None, RELEASE), 'mixed kernel selection')
-        path = validate_bundle(explicit, interactive=getattr(args, 'wcn_interactive', False))
+        path = validate_bundle(explicit, interactive=settings_kernel(args))
         source = 'argument'
     else:
         if current == LEGACY_RELEASE:
@@ -243,7 +253,7 @@ def _check_build_args(args):
     elif get('wcn_739') is not None:
         stage = get('wcn_739')
         require(wcn739.duration(stage, seconds, get('wcn_web'), interactive=get('wcn_interactive'))
-                and (get('linux_739_source') == 'argument' or get('wcn_interactive')) and retail and get('panel_usb')
+                and (get('linux_739_source') == 'argument' or settings_kernel(args)) and retail and get('panel_usb')
                 and not any((standalone, resident, survey, install, rescue, audit, data_check, rehearse)),
                 'WCN739 requires an explicit, dedicated 7.3.9 RAM panel')
         reject_extra('WCN739 cannot mix other desktop options')
@@ -349,11 +359,11 @@ def check_mode(meta, pins):
         pins = wcn739.pins(pins, settings=True)
     elif stage:
         require(meta.get('mode') == 'panel' and (meta.get('kernel_source') == 'argument' or
-                (info.get('wcn_interactive') and meta.get('kernel_source') in ('environment', 'packages'))) and
+                ((info.get('wcn_interactive') or stage == 'daily') and meta.get('kernel_source') in ('environment', 'packages'))) and
                 meta.get('feedback') is True and not (set(meta) & (REPLAY_META | {'companion', 'mydocs', 'maintenance',
                                                 'rescue_copy'})),
                 'WCN739 requires a dedicated paired RAM panel')
-        pins = wcn739.pins(pins, settings=info.get('wcn_settings', False))
+        pins = wcn739.pins(pins, settings=stage == 'daily' or info.get('wcn_settings', False))
     require(meta.get('kernel_release') == RELEASE and meta.get('kernel_sha256') == pins['vmlinuz']
             and meta.get('dtb_sha256') == pins['panel_dtb'] and meta.get('panel_state') is True
             and meta.get('ams641rw') is True, 'wrong 7.3.9 kernel or board inputs')
@@ -565,7 +575,7 @@ def configure(args, lock):
                (getattr(args, 'storage_survey', False) or getattr(args, 'install_plan', None) is not None)
                and file_sha(path/'kernel.tar') == wcn739.SETTINGS_ARCHIVE)
     select(lock, wcn=storage or bool(getattr(args, 'wcn_739', None)),
-           settings=storage or getattr(args, 'wcn_interactive', False))
+           settings=storage or settings_kernel(args))
     return release
 
 
@@ -578,7 +588,7 @@ def verify(meta, lock):
     if release == RELEASE:
         info = meta.get('hardware') or {}
         storage = storage_board(meta)
-        select(lock, wcn=storage or bool(info.get('wcn739')), settings=storage or info.get('wcn_settings', False),
+        select(lock, wcn=storage or bool(info.get('wcn739')), settings=storage or info.get('wcn739') == 'daily' or info.get('wcn_settings', False),
                archived=not current)
 
 

@@ -30,11 +30,11 @@ def gles_env(scratch):
     return os.environ | {'FAJITA_GLES_OPS': str(path.resolve())}
 
 
-def rust_library(scratch, name, *, target=RUST_TARGET, activation=False, online=False, data=False, voice=False, ims=False, phone=False, inbound=False, mobile=False, live_ms=0):
+def rust_library(scratch, name, *, target=RUST_TARGET, activation=False, online=False, data=False, voice=False, ims=False, phone=False, inbound=False, mobile=False, live_ms=0, daily=False):
     """Build from scratch. The link cache hashes this archive like any other input."""
     output = scratch/f'libfajita_{name}.a'
     env = gles_env(scratch) if name == 'gles' else None
-    if live_ms:
+    if live_ms or daily and mobile:
         require(mobile and name in ('baseband', 'cellular'), 'wrong mobile adapter')
         env = dict(os.environ, FAJITA_MOBILE_EXTRA_MS=str(live_ms))
     subprocess.run([rustc(), '--edition=2024', f'--crate-name=fajita_{name}', '--crate-type=staticlib',
@@ -49,7 +49,8 @@ def rust_library(scratch, name, *, target=RUST_TARGET, activation=False, online=
                     *(['--cfg', 'ims'] if ims else []),
                     *(['--cfg', 'data'] if data else []),
                     *(['--cfg', 'mobile'] if mobile else []),
-                    *(['--cfg', 'mobile_live'] if live_ms else []),
+                    *(['--cfg', 'daily'] if daily else []),
+                    *(['--cfg', 'mobile_live'] if live_ms or (daily and mobile) else []),
                     *(['-Crelocation-model=pic'] if name in ('egl', 'camera') else []),
                     # Match the ARMv7 adapter's C target for NEON pixel uploads.
                     *(['-Ctarget-cpu=cortex-a8'] if name == 'egl' and target == EGL_TARGET else []),
@@ -63,11 +64,12 @@ def gles_library(scratch, *, target=RUST_TARGET):
 
 
 def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, *, cache=None, init_flags=()):
+    daily = '-DWCN739_DAILY=1' in flags
     live_ms = 0
     if '-DWCN739_MOBILE_LIVE=1' in flags:
         import wcn739
         seconds, = (int(f.split('=')[1]) for f in flags if str(f).startswith('-DUI_SECONDS='))
-        require(wcn739.mobile_live('mobile', seconds), 'invalid mobile desktop duration')
+        require(wcn739.mobile_live('daily' if daily else 'mobile', seconds), 'invalid mobile desktop duration')
         live_ms = (seconds - wcn739.STAGES['mobile']) * 1000
     compiler = os.environ.get('HARMATTAN_ARMEL_CLANG', 'clang')
     resource = Path(subprocess.check_output([compiler, '-print-resource-dir'], text=True).strip())
@@ -240,7 +242,7 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
                                 '-Ctarget-cpu=cortex-a8', '--remap-path-prefix='+str(SRC)+'=ports/fajita',
                                 *(['--cfg', 'resident'] if '-DWCN739_RESIDENT=1' in flags else []),
                                 *(['--cfg', 'mobile'] if '-DWCN739_MOBILE=1' in flags else []),
-                                SRC/'wcn739/radio.rs', '-o', radio], check=True)
+                                *(['--cfg', 'daily'] if daily else []), SRC/'wcn739/radio.rs', '-o', radio], check=True)
                 io_flags += ['-DWCN739_SETTINGS=1', radio, *libraries('lib/libdbus-1.so.3')]
             compile_one('usr/lib/'+soname, *arm32[:4], '--sysroot='+str(touch_sysroot.resolve()),
                         '-fPIC', '-shared', '-Wl,--hash-style=sysv,--allow-shlib-undefined,-z,defs',
@@ -325,7 +327,7 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
             compile_one(wcn_station.MCE_SUBSCRIBER, *arm32[:4], '-shared',
                         '-Wl,-soname,libfajita-mce.so,--hash-style=sysv,--allow-shlib-undefined,-z,defs',
                         callbacks, *libraries(wcn_station.MCE_ORIGINAL, 'lib/libgcc_s.so.1'))
-        if '-DWCN739_STATION=1' in bus_flags:
+        if daily or '-DWCN739_STATION=1' in bus_flags:
             import wcn_station
             if '-DWCN739_WEB=1' in flags:
                 obj = qt_object(touch_sysroot, 'wcn-qt', '-fno-pie', '-fno-use-cxa-atexit')
@@ -334,9 +336,9 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
                                        'lib/libgcc_s.so.1', 'lib/libpthread.so.0', 'lib/libc.so.6'))
             lease = scratch/'wcn-lease'
             subprocess.run([*config, '--target', RUST_TARGET, '-Cstrip=symbols', '-Clinker=rust-lld',
-                            SRC/'wcn739/lease.rs', '-o', lease], check=True)
+                            *(['--cfg', 'daily'] if daily else []), SRC/'wcn739/lease.rs', '-o', lease], check=True)
             tree.file(wcn_station.HOOK, lease.read_bytes(), 0o755)
-            if '-DWCN739_RESIDENT=1' not in flags:
+            if not daily and '-DWCN739_RESIDENT=1' not in flags:
                 client = scratch/'libwcn_client.a'
                 subprocess.run([*config, '--target', EGL_TARGET, '--crate-type=staticlib', '-Ctarget-cpu=cortex-a8',
                                 *(['--cfg', 'repeat_target'] if '-DWCN739_WEB=1' in flags or
@@ -360,7 +362,7 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
                 compile_one('bin/wlancond-check', *arm64, '-Wl,-no-pie,--allow-shlib-undefined',
                             '-Wl,--dynamic-linker=/lib/ld-musl-aarch64.so.1', start, init,
                             SRC/'wlancond-check.c', *libraries('lib/ld-musl-aarch64.so.1'), builtins, fini)
-        inbound = '-DWCN739_INCOMING=1' in flags
+        inbound = daily or '-DWCN739_INCOMING=1' in flags
         phone = inbound or '-DWCN739_PHONE=1' in flags
         if phone:
             for role in (('mc', 'peer', 'pixmap') if inbound else ('mc', 'peer')):
@@ -378,14 +380,14 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
                             '-Wl,-soname,'+soname, permission,
                             *libraries(*(('lib/libQtGui.so.4', 'lib/libstdc++.so.6') if role == 'pixmap' else
                                          ('lib/libcreds.so.2', 'lib/libdl.so.2')), 'lib/libgcc_s.so.1', 'lib/libc.so.6'))
-            adapter = rust_library(scratch, 'cellular', target=EGL_TARGET, phone=True, inbound=inbound)
+            adapter = rust_library(scratch, 'cellular', target=EGL_TARGET, phone=True, inbound=inbound, daily=daily)
             compile_one('bin/telephony', *arm32, '-Wl,--gc-sections,-s', adapter,
                         *libraries(*(['lib/libpulse-simple.so.0'] if inbound else []), 'lib/libdbus-1.so.3', 'lib/libglib-2.0.so.0', 'lib/libgcc_s.so.1', 'lib/libc.so.6'))
         mobile = '-DWCN739_MOBILE=1' in flags
         if '-DPROBE_CELLULAR=1' in flags or mobile:
             obj = qt_object(touch_sysroot, 'cellular', '-fno-pie', '-fno-use-cxa-atexit',
                             '-isystem', inc/'dbus-1.0', *(['-DWCN739_MOBILE=1'] if mobile else []))
-            adapter = rust_library(scratch, 'cellular', target=EGL_TARGET, mobile=mobile, live_ms=live_ms)
+            adapter = rust_library(scratch, 'cellular', target=EGL_TARGET, mobile=mobile, live_ms=live_ms, daily=daily)
             libs = ('lib/libconic.so.0', 'lib/libconnsettings.so.0', 'lib/libdbus-glib-1.so.2',
                     'lib/libglib-2.0.so.0', 'lib/libgobject-2.0.so.0') if mobile else ()
             compile_one('bin/mobile' if mobile else 'bin/cellular', *arm32, '-Wl,--gc-sections,-s', obj, adapter,
@@ -467,12 +469,17 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
         if '-DWITH_RETAIL_UI=1' in flags:
             compile_one('bin/startup-logo', *arm32, '--sysroot='+str(touch_sysroot.resolve()),
                         SRC/'startup-logo.c', *libraries('lib/libjpeg.so.62', 'lib/libc.so.6'))
+            stop = scratch/'mpi-exit.o'
+            subprocess.run([rustc(), '--edition=2024', '--target', EGL_TARGET, '--crate-type=lib',
+                            '--emit=obj', '-Dwarnings', '-Cpanic=abort', '-Copt-level=s', '-Crelocation-model=pic',
+                            '-Ctarget-cpu=cortex-a8', '--remap-path-prefix='+str(SRC)+'=ports/fajita',
+                            SRC/'mpi_exit.rs', '-o', stop], check=True)
             compile_one('usr/lib/libfajita-mpi.so', *arm32[:4], '--sysroot='+str(touch_sysroot.resolve()),
                         '-isystem', scratch/'gles',
                         *(flag for flag in flags if flag == '-DFAJITA_LINUX_739=1'),
                         '-fPIC', '-shared', '-Wl,--hash-style=sysv,--allow-shlib-undefined,-z,defs',
-                        SRC/'mpi-compat.c', *libraries('lib/libgstreamer-0.10.so.0', 'lib/libdl.so.2',
-                                                      'lib/libX11.so.6',
+                        SRC/'mpi-compat.c', stop, *libraries('lib/libgstreamer-0.10.so.0', 'lib/libdl.so.2',
+                                                      'lib/libX11.so.6', 'lib/libglib-2.0.so.0',
                                                       'lib/librt.so.1', 'lib/libgobject-2.0.so.0',
                                                       'lib/libc.so.6'))
             compile_one('usr/lib/libfajita-media.so', *arm32[:4], '--sysroot='+str(touch_sysroot.resolve()),
@@ -517,7 +524,7 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
             if source == 'hardware':
                 activation = '-DWCN739_ACTIVATION=1' in flags
                 cellular = '-DWCN739_DATA=1' in flags or '-DWCN739_MOBILE=1' in flags
-                inbound = '-DWCN739_INCOMING=1' in flags
+                inbound = daily or '-DWCN739_INCOMING=1' in flags
                 phone = inbound or '-DWCN739_PHONE=1' in flags
                 voice = '-DWCN739_VOICE=1' in flags or phone
                 ims = '-DWCN739_IMS=1' in flags
@@ -525,7 +532,7 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
                 if activation or online or '-DWCN739_BASEBAND=1' in flags:
                     adapter = [rust_library(scratch, 'baseband', activation=activation, online=online, data=cellular,
                                             voice=voice, ims=ims or voice, phone=phone, inbound=inbound,
-                                            mobile='-DWCN739_MOBILE=1' in flags, live_ms=live_ms)]
+                                            mobile='-DWCN739_MOBILE=1' in flags, live_ms=live_ms, daily=daily)]
                 elif any(key in flags for key in ('-DWCN739_SERVICES=1', '-DWCN739_DRIVER=1')):
                     adapter = [rust_library(scratch, 'wcn739')]
             if source == 'load-pack' and '-DWITH_RETAIL_UI=1' in flags:

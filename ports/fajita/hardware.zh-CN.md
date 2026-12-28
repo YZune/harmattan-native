@@ -20,7 +20,7 @@ USB ROM 和电源演练均无法发放许可。常驻版已离线核对系统包
 
 ## 日常 RAM 联网
 
-配对桌面只指定常规的 `--mcompositor`、`--hardware` 和 `--panel-usb` 时，默认开启 600 秒的 Wi-Fi 交互会话。`--session-seconds` 可设为 300 至 1800 秒。构建时用 `--offline` 和离线内核包即可排除基带和 WLAN。短于 300 秒的会话、回放、探针、性能采集、专用显示、声音和振动测试、Mac 助手临时版和存储工具仍保持离线。[常驻版](#常驻版联网)有单独的默认设置。显式无线诊断各自沿用原有规则。
+配对桌面只指定常规的 `--mcompositor`、`--hardware` 和 `--panel-usb` 时，默认开启 600 秒的 Wi-Fi 交互会话。硬件目录中同时存在锁定的 `rmnet.ko` 时，自动选择 **daily**，接入中国移动蜂窝数据和 VoLTE。两种模式使用不同的配对文件，请在启动前确认构建选中的模式。`--session-seconds` 可设为 300 至 1800 秒。构建时用 `--offline` 和离线内核包即可排除基带和 WLAN。短于 300 秒的会话、回放、探针、性能采集、专用显示、声音和振动测试、Mac 助手临时版和存储工具仍保持离线。[常驻版](#常驻版联网)有单独的默认设置。显式无线诊断各自沿用原有规则。
 
 使用[独立无线内核包](linux739.zh-CN.md#独立的-739-无线内核包)、[硬件构建函数](#构建和核对)和新的输出目录。基带可能自动注册蜂窝网络，崩溃后可能需要手动恢复。请保持 USB 连接，遇到失败即停止。
 
@@ -31,7 +31,46 @@ fajita_hardware_build --mcompositor "$D/mesa/install/usr" --panel-usb "$PANEL_US
 python3.12 -B "$P/verify.py" "$D/daily" --rootfs "$D/retail/retail-rootfs.ext4" --check-shader
 ```
 
-独立核对[配对字段](README.zh-CN.md#真机边界)和两个文件摘要。新镜像的私有配对文件需要 `wcn739="station"`、`wcn_interactive=true`、`wcn_settings=true` 和 `wifi_calibration_readonly=true`。`wcn_driver_sha256` 锁定本机已完成的 [host-driver](#配对的-739-无线诊断) 启动镜像，`DRIVER_EVIDENCE` 指向该次构建目录。省略 `wcn_web`。启动器识别交互配对文件，核验镜像、原版文件和前序实测证据后消耗新的一次性请求。无需按音量键或另加无线启动参数。
+### Wi-Fi、中国移动蜂窝数据和 VoLTE
+
+使用上面的 7.3.9 WLAN 设置版内核包，在硬件目录放入 [RMNET 和 TLS 依赖](#中国移动-ipv4)。也可在构建命令中显式指定 `--wcn-739 daily --session-seconds 600`。第一卡槽需要就绪的中国移动 USIM。此模式会使用计费流量并检查两个固定的 HTTPS 页面。将新镜像和硬件包摘要与 `wcn739="daily"`、`wifi_calibration_readonly=true` 一并写入私有配对文件。无需单独启动预检镜像、按音量键或在 Mac 输入 Wi-Fi 凭据。
+
+```sh
+python3.12 -B "$P/paired_boot.py" "$D/daily" --profile "$PRIVATE_PROFILE" --boot --wcn-daily-once \
+  --fastboot "$FASTBOOT" --panel-status "$D/daily/status" --rootfs "$D/retail/retail-rootfs.ext4"
+python3.12 -B "$P/verify.py" "$D/daily" --rootfs "$D/retail/retail-rootfs.ext4" \
+  --check-shader --capture "$D/daily/status" --require-hardware
+```
+
+桌面出现即可操作。[Rust 会话](baseband/daily.rs)在后台检查主用 USIM、请求一次射频在线并等待本地中国移动 LTE 注册。IMS 和 CMNET 通过不同的 QMAP 通道共用 IPA 父接口。原版 ICD2 发现 CMNET 接入点后再连接。在手机设置中选择 Wi-Fi 并输入密码。获取有效租约后优先使用 Wi-Fi。ICD2 释放蜂窝数据时 IMS 可以保持在线。Wi-Fi 断开后，libconic 会请求一次恢复原先的 CMNET 连接，可能重新产生计费流量。只有收到新的 ICD2 连接请求后才会重新建立数据通道。适配层不会重复开机的两次 HTTPS 检查，也不会在拨号遭拒后重试。
+
+在原版 CallUi 接听 VoLTE 来电。此模式不会自动外呼或接听，外呼测试仍走专用的 `phone` 阶段。静音图标变化不能保证麦克风已静音。RAM 计时结束前，适配层会结束通话并释放两条数据连接。验收检查两次 HTTPS 请求以及 IMS 注册和释放。仅凭 wlancond 运行无法确认 Wi-Fi 已联网，需分别确认关联、租约、浏览器和通话声音。
+
+启动器从 USB 接收开始计算各项用时，以首次收到完整记录为准，结果保存在面板报告的 `daily_startup_ms` 中。配对 6T 的一次实测中，桌面就绪用时 44.2 秒、CMNET 联网 64.3 秒、IMS 注册 66.2 秒、CallUi 可接听 67.6 秒。计入 Mac 发起启动到开始接收的约 7.6 秒，分别约为 51.8、71.9、73.8 和 75.2 秒。先前来电专用镜像从启动请求到可接听约 187.1 秒。以上均不含构建和镜像验证，网络注册耗时会波动。
+
+日常版在观察面板状态时就能传输硬件包。面板采样和硬件包校验都完成后，才启动硬件服务。[桌面准备](services.zh-CN.md)与传感器启动并行，原版波纹和欢迎动画的时序保持不变。
+
+`daily_startup_ms` 中的 `logo` 和 `present` 分别记录 USB 首次收到开机图帧缓冲回读结果和 X 首帧显示报告的时间。稍后的 `LIGHT` 表示 MCE 调整亮度。这些事件都无法精确测出面板首次发光的时刻。
+
+| 配对 6T 实测 | PID 1 启动至开机图回读 | Mac 请求至开机图报告 | X 首帧 | 桌面就绪 | MCE 亮度调整 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 上一版 300 秒 | 1.234 秒 | 13.12 秒 | 40.14 秒 | 51.77 秒 | 53.66 秒 |
+| 上一版 540 秒 | 1.200 秒 | 13.07 秒 | 40.22 秒 | 51.82 秒 | 53.69 秒 |
+| 并行启动，手测 | 0.840 秒 | 13.05 秒 | 33.69 秒 | 45.30 秒 | 47.21 秒 |
+| 并行启动，无人操作 300 秒 | 0.728 秒 | 12.91 秒 | 33.59 秒 | 45.10 秒 | 47.44 秒 |
+| 并行启动，交互复测 300 秒 | 0.780 秒 | 12.98 秒 | 33.66 秒 | 45.56 秒 | 47.47 秒 |
+
+除 PID 1 一列外，各列均从 Mac 发出启动请求开始计时。在 Mac 上用 `timeline.jsonl` 与 `request.json` 的创建时间差估算接收前的耗时，再加上接收端计时。三次并行启动各匹配到 68 至 69 次波纹变化和 100 次欢迎动画画面变化。手测时机主确认开机图、波纹和欢迎动画过渡正常，进入桌面后能立即滑动并打开设置，随后按电源键提前结束会话。无人操作复测中，CMNET 联网用时 67.0 秒，IMS 注册 68.2 秒，CallUi 可接听 69.6 秒。
+
+要取得完整交互记录，请先滑动并打开一次设置，再保持 USB 连接，等待设备自动返回。无人操作复测通过了动画和通信单项检查，但合成器只报告了 3 次换帧。[交互验收](compositor.py)要求至少 10 次，开机动画进程 MPI 自身的换帧不计入此项。交互复测中，CMNET 联网、IMS 注册和 CallUi 可接听分别用时 67.1、68.9 和 70.2 秒。该次通过日常版配对启动检查和使用原版根文件系统的独立记录校验，设备自动返回引导模式，两个槽位状态均未改变。
+
+早期试验虽在 38.3 秒进入桌面，但只匹配到 1 次波纹变化，原版策略服务检查也失败，该次启动未通过验收。
+
+另一次 540 秒实测中，原版设置成功连接 Wi-Fi。断开 Wi-Fi 后，从首次报告无线链路断开到 libconic 再次报告 CMNET 已连接，用时 554 毫秒。机主确认切回蜂窝后能打开新网页。两次 CMNET 连接均有流量收发并正常释放，切换期间 IMS 保持在线。此前的合并联网版本另由机主确认接听、挂断和双向语音。尚未确认手动选择网络的列表中是否显示中国移动。
+
+### 仅使用 Wi-Fi
+
+使用 station 流程时，硬件目录不放 `rmnet.ko`。独立核对[配对字段](README.zh-CN.md#真机边界)和两个文件摘要。新镜像的私有配对文件需要 `wcn739="station"`、`wcn_interactive=true`、`wcn_settings=true` 和 `wifi_calibration_readonly=true`。`wcn_driver_sha256` 锁定本机已完成的 [host-driver](#配对的-739-无线诊断) 启动镜像，`DRIVER_EVIDENCE` 指向该次构建目录。省略 `wcn_web`。启动器识别交互配对文件，核验镜像、原版文件和前序实测证据后消耗新的一次性请求。无需按音量键或另加无线启动参数。
 
 ```sh
 python3.12 -B "$P/paired_boot.py" "$D/daily" --profile "$PRIVATE_PROFILE" --boot \
@@ -115,6 +154,7 @@ python3.12 -B scripts/scratch.py check
 | `ims` | 300 | `--wcn-ims-once` | 经授权[观察 IMS 数据请求](#ims-数据请求观察)。仅响应一次符合条件的 IMS IPv6 请求，无需单独预检，不拨号。 |
 | `voice` | 300 | `--wcn-voice-once` | 仅在明确要求时[试拨一次 10086](#中国移动试拨)。无需单独的预检镜像。 |
 | `phone` | 300 | `--wcn-phone-once` | 通过原版 CallUi 试拨一次。在私密提示下输入事先约好的 11 位手机号码。无默认号码。 |
+| `daily` | 300–1800 | `--wcn-daily-once` | [Wi-Fi、中国移动蜂窝数据和 VoLTE](#wi-fi中国移动蜂窝数据和-volte)，桌面出现即可操作。 |
 | `incoming` | 480 | `--wcn-incoming-once` | 等待一通来电。在原版 CallUi 接听，或通过配对 USB 明确请求接听。 |
 | `data` | 300 | `--wcn-data-once` | 经授权建立一次[中国移动 IPv4 数据连接](#中国移动-ipv4)，发出两次小型 HTTPS 请求。无需单独的预检镜像。 |
 | `mobile` | 420–1800 | `--wcn-mobile-once` | [中国移动交互桌面](#中国移动交互桌面)，不回读画面。 |

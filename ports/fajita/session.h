@@ -130,7 +130,7 @@ static int menu_input = -1;
 /* Only the MCE input adapter gets the write end. No terminal or USB input. */
 static int wlan_request[2] = {-1, -1};
 #endif
-#ifdef WCN739_STATION
+#if defined(WCN739_STATION) || defined(WCN739_DAILY)
 #include <sys/prctl.h>
 /* Only the three pinned wireless processes need kernel networking privileges.
  * Their API clients, MCE, the GUI and the bus still run without capabilities. */
@@ -252,7 +252,7 @@ static pid_t launch(const char *name, char *const args[]) {
         }
 #endif
         if (strcmp(args[0], "/bin/xbridge")) {
-#ifdef WCN739_STATION
+#if defined(WCN739_STATION) || defined(WCN739_DAILY)
             station_user(args[0]);
 #else
             as_user();
@@ -611,7 +611,11 @@ static void session_environment(void) {
 #ifdef LIVE_SESSION
 #include "live_session.h"
 #endif
+#ifdef WCN739_DAILY
+static void prepare_view(void) {
+#else
 static void start_view(void) {
+#endif
 #ifdef WITH_RETAIL_UI
     if (chown("/var/opt/rovio/angrybirdsfreemagic", 1000, 1000))
         reboot_loader();
@@ -920,6 +924,15 @@ static void start_view(void) {
     /* Start clients once the display observer is listening for their maps. */
     for (int i = 0; i < 40 && access("/tmp/observer-ready", F_OK); i++)
         usleep(25000);
+#ifdef WCN739_DAILY
+}
+
+/* The stock compositor waits for MCE. Start its animation clock only
+ * after the synchronous sensor readers can finish initialization. */
+static void start_view(void) {
+    if (bridge <= 1)
+        return;
+#endif
 #ifdef WITH_MCOMPOSITOR
     start_animation();
 #endif
@@ -1066,6 +1079,10 @@ static void start_view(void) {
         mkdir("/run/mobile-frames", 0700) ||
 #endif
         symlink("/xl/lib/ca-certificates.crt", "/etc/ssl/certs/ca-certificates.crt") ||
+#ifdef WCN739_DAILY
+        !prepare_pid("/var/run/wlancond.pid") || !prepare_pid("/var/run/eap.pid") ||
+        !prepare_pid("/var/run/dhcp-params.conf") || !prepare_pid("/var/run/resolv.conf.wlan0") ||
+#endif
         !prepare_pid("/var/run/icd2.pid"))
         say("MOBILE pid-file-error\n");
 #endif

@@ -254,6 +254,51 @@ class Baseband(unittest.TestCase):
             self.assertRaises(ValueError, check, text.replace(old, new))
         self.assertRaises(ValueError, hardware.check_modem_report, text, 'online', 300, rf=True, **CURRENT)
 
+    def test_daily_startup_uses_first_complete_live_record(self):
+        logo = b'boot\nBOOT_LOGO readback=1 stride=4352 ms=985\n'
+        present = logo+b'PRESENT updates=1 contacts=0\n'
+        desktop = present+b'MODE desktop=ready\n'
+        ims = desktop+b'IMSD registration=ok state=registered access=wwan\n'
+        data = ims+b'MOBILE libconic\n'
+        report = data+b'PHONE stage=listen\nMOBILE libconic\n'
+        times = [(1, len(logo)-1), (2, len(logo)), (3, len(present)-1), (4, len(present)),
+                 (5, len(desktop)), (6, len(ims)), (7, len(data)), (8, len(report))]
+        self.assertEqual(baseband.daily_startup_ms(report, times),
+                         dict(logo=2, present=4, desktop=5, data=7, ims=6, incoming=8))
+        for field in (b'readback=1', b'updates=1'):
+            self.assertRaises(ValueError, baseband.daily_startup_ms, report.replace(field, field+b'0'), times)
+        self.assertRaises(ValueError, baseband.daily_startup_ms, report, times[:-1])
+        self.assertRaises(ValueError, baseband.daily_startup_ms, report.replace(b'wwan', b'wlan'), times)
+
+    def test_daily_shared_format_and_live_services(self):
+        text = self.data_report().replace('voice versions=1/0', 'voice versions=2/0')
+        for flag in '10':
+            text = text.replace('ipa=1 link_down='+flag, 'ipa=1 link_down='+flag+' wlfw=1')
+        text = text.replace('BASEBAND data=dpm\nBASEBAND data=qmap4\n',
+                            'MOBILE wlan-started\nMOBILE wlan-owner\nMOBILE profile\nMOBILE icd2\n'
+                            'IMSD pdn=dpm\nIMSD pdn=qmap4\nIMSD link=up\nIMSD pdn=up\nMOBILE dial\n')
+        text = text.replace('BASEBAND data=https1', 'MOBILE connected\nMOBILE libconic\n'
+                            'IMSD registration=ok state=registered access=wwan\n'
+                            'PHONE stage=listen\nBASEBAND data=https1')
+        text = text.replace('BASEBAND stable=1', 'MOBILE disconnected\nMOBILE deleted\n'
+                            'IMSD pdn=stopped\nIMSD stopped=1\nBASEBAND stable=1')
+        self.assertTrue(baseband.check_daily(text)['voice']['listening'])
+        resumed = text.replace('IMSD pdn=stopped',
+                               'MOBILE dial\nBASEBAND data=resume\nBASEBAND data=mux\n'
+                               'BASEBAND data=ipv4\nBASEBAND data=started\nBASEBAND data=up dns=1 route=1\n'
+                               'MOBILE connected\nBASEBAND data=traffic tx=1 rx=1\n'
+                               'BASEBAND data=stopped link_down=1\nMOBILE disconnected\n'
+                               'MOBILE deleted\nIMSD pdn=stopped')
+        self.assertEqual(baseband.check_daily(resumed)['baseband']['data']['contexts'], 2)
+        self.assertRaises(ValueError, baseband.check_daily, resumed.replace('MOBILE deleted\n', '', 1))
+        self.assertRaises(ValueError, baseband.check_daily, resumed.replace('data=resume', 'data=begin'))
+        self.assertRaises(ValueError, baseband.check_daily, text+'MOBILE resolver=wlan\n')
+        for old, new in [('IMSD pdn=qmap4', 'IMSD pdn=qmap4\nBASEBAND data=qmap4'),
+                         ('access=wwan', 'access=wlan'), ('https2 status=0', 'https2 status=60'),
+                         ('MOBILE libconic', 'MOBILE fault=36'), ('wlan-owner', 'wlan-error'),
+                         ('IMSD pdn=stopped', 'IMSD pdn=rejected'), ('stage=listen', 'stage=ui')]:
+            self.assertRaises(ValueError, baseband.check_daily, text.replace(old, new))
+
     def test_ims_requests_are_private_and_optional(self):
         text = ('\nIMSD published=1\nIMSD local=1\nBASEBAND snapshot=1\n'
                 'IMSD stopped=1\nBASEBAND stable=1\n')
