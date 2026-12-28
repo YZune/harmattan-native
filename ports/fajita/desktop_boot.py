@@ -10,8 +10,7 @@ from pathlib import Path
 import time
 
 import commission
-import host_resources
-import host_work
+from shared import host_resources, host_work
 import image_store
 from commission import read_json, record
 from image import file_sha, require, sha

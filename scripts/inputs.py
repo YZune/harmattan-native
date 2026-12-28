@@ -9,7 +9,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 PORT = ROOT/'ports/fajita'
-sys.path.insert(0, str(PORT))
+sys.path[:0] = [str(ROOT), str(PORT)]
 import build_dummy
 import collect_packages
 import cross

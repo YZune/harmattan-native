@@ -9,7 +9,7 @@ import sysconfig
 
 import doctor
 import fajita
-import host_work
+from tools.host import host_work
 import toolchain
 from image import require
 

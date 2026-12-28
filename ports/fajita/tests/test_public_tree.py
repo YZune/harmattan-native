@@ -40,6 +40,12 @@ class IndexTests(unittest.TestCase):
         self.assertFalse(tree.allowed('ports/fajita/gles/lib.a'))
         self.assertTrue(tree.allowed('ports/fajita/egl/display.rs'))
         self.assertFalse(tree.allowed('ports/fajita/egl/lib.a'))
+        self.assertTrue(tree.allowed('adapters/input/contacts.rs'))
+        self.assertTrue(tree.allowed('core/pr13/retail.py'))
+        self.assertTrue(tree.allowed('tools/host/newc.py'))
+        for path in ('adapters/input/other.rs', 'adapters/input/contacts.o', 'core/pr13/other.py',
+                     'tools/host/other.py', 'tools/host/inputs.json', 'core/pr13/retail-rootfs.ext4'):
+            self.assertFalse(tree.allowed(path), path)
         self.assertTrue(tree.allowed('ports/fajita/scanout/queue.rs'))
         self.assertFalse(tree.allowed('ports/fajita/scanout/lib.a'))
         blobs = {'NOTICE': b'', 'LICENSE': b'no newline',

@@ -1,6 +1,6 @@
 # Where help is needed
 
-[简体中文](ROADMAP.zh-CN.md) · [Current support](STATUS.md) · [How to contribute](CONTRIBUTING.md) · [Source map](docs/architecture.md)
+[简体中文](ROADMAP.zh-CN.md) · [Current support](STATUS.md) · [How to contribute](CONTRIBUTING.md) · [Source map](docs/architecture.md) · [Layering plan](docs/layering.md)
 
 To claim a task, follow its issue link and comment with your first step. Both languages use the same task IDs. GitHub numbers issues separately. If a task has no issue link, search [existing issues](https://github.com/YZune/harmattan-native/issues) for its ID before opening a [proposal](https://github.com/YZune/harmattan-native/issues/new?template=proposal.yml). Include your host environment, first step and the checks you can run. Link the discussion from your PR.
 

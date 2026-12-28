@@ -22,35 +22,17 @@ const LENGTH: usize = 854 * 480 * 4;
 // FNV-1a of all little-endian RGB32 pixels read back from the original
 // X root using Qt 4.7.4 and the unmodified PR1.3 Blue lights JPEG.
 const FRAME: u64 = 0xd271_1b15_f6fe_1ed1;
-#[cfg(touch)]
-#[path = "../fajita/scanout/input/contacts.rs"]
-pub mod contacts;
+const PANEL_SIZE: (i32, i32) = (1264, 2780);
+#[path = "../../adapters/display/geometry.rs"]
+pub mod geometry;
 #[cfg(touch)]
 #[path = "input.rs"]
 pub mod input;
 #[cfg(touch)]
-#[path = "../fajita/scanout/input/mtev.rs"]
-pub mod mtev;
-#[cfg(touch)]
 #[path = "routing.rs"]
 pub mod routing;
 #[cfg(touch)]
-#[path = "../fajita/scanout/input/touch.rs"]
-pub mod touch;
-
-pub mod geometry {
-    pub const W: i32 = 1264;
-    pub const H: i32 = 2780;
-    pub const WIDTH: i32 = 480;
-    pub const HEIGHT: i32 = 854;
-    pub const VIEW: i32 = (W * HEIGHT + WIDTH / 2) / WIDTH;
-    pub const TOP: i32 = (H - VIEW) / 2;
-    pub const BOTTOM: i32 = TOP + VIEW - 1;
-
-    pub fn source_y(y: i32) -> i32 {
-        ((2 * (y - TOP) + 1) * HEIGHT) / (2 * VIEW)
-    }
-}
+include!("../../adapters/input/mod.rs");
 
 const WIDTH: usize = geometry::W as usize;
 const HEIGHT: usize = geometry::H as usize;
@@ -153,8 +135,8 @@ pub fn landscape(x: usize, y: usize) -> Option<(usize, usize)> {
     if x >= WIDTH || !(TOP..TOP + VIEW).contains(&y) {
         return None;
     }
-    let u = (2 * x + 1) * 480 / (2 * WIDTH);
-    Some((geometry::source_y(y as i32) as usize, 479 - u))
+    let (u, v) = geometry::landscape(x as i32, y as i32);
+    Some((u as usize, v as usize))
 }
 
 pub fn paint(pixels: &mut [u32], stride: usize, root: &[u8]) {

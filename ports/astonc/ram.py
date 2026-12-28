@@ -25,10 +25,8 @@ import desktop_pack
 import touch_hw
 import build_panel
 import cross
-import fdt
-import host_resources
-import host_work
-from image import file_sha, require, sha
+from tools.host import fdt, host_resources, host_work
+from tools.host.checks import file_sha, require, sha
 
 PORT = Path(__file__).resolve().parent
 REV = '7.3.9-astonc-ram'
@@ -350,6 +348,16 @@ def provenance(retail=False, *, panel=False, fastboot=False, xorg=False, touch=F
         sources += (PORT/'tests/edge.rs', PORT/'tests/capture.rs') if replay else (PORT/'direct.rs',)
     result = dict(board=BOARD, release=REV, reference=reference.REVISION,
                   sources={p.name: file_sha(p) for p in sources})
+    common = [check.ROOT/'tools/host'/name for name in (
+        'checks.py', 'host_work.py', 'host_resources.py', 'newc.py', 'fdt.py', 'kgzip.py')]
+    if retail:
+        common.extend((check.ROOT/'core/pr13/retail.py', check.ROOT/'tools/host/elf.py'))
+    if xorg:
+        common.append(check.ROOT/'adapters/display/geometry.rs')
+    if touch or replay:
+        common.extend(check.ROOT/'adapters/input'/name for name in (
+            'mod.rs', 'contacts.rs', 'touch.rs', 'mtev.rs'))
+    result['shared'] = {p.relative_to(check.ROOT).as_posix(): file_sha(p) for p in common}
     if home:
         shared = [check.HOST/name for name in desktop_pack.SHARED]
         for group in ('egl', 'gles'):
@@ -467,7 +475,7 @@ def compile_probe(args, work):
     stage(linux, files, panel=args.panel, fastboot=args.return_fastboot, touch=args.touch)
     jobs = host_resources.detect().jobs(cap=8)
     command = [make, '-s', '-C', linux, f'O={obj}', f'-j{jobs}', 'ARCH=arm64', 'LLVM=1',
-               'KGZIP='+shlex.join([sys.executable, '-I', '-B', str(check.HOST/'kgzip.py')]),
+               'KGZIP='+shlex.join([sys.executable, '-I', '-B', str(check.ROOT/'tools/host/kgzip.py')]),
                *cross.host_flags(platform.system(), headers, args.openssl),
                'LOCALVERSION=']
 

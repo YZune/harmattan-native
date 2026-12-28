@@ -2,13 +2,14 @@
 """A bounded Android v4 container for the self-contained Ace 3 kernel."""
 import gzip
 import io
-import kgzip
+from tools.host import kgzip
 import re
 import stat
 import struct
 import zlib
 
-from image import Entry, Tree, padded, require, unpack
+from tools.host.checks import require
+from tools.host.newc import Entry, Tree, padded, unpack
 
 PAGE = 4096
 V4 = 1584

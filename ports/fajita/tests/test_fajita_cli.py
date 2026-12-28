@@ -96,8 +96,8 @@ class Workflow(unittest.TestCase):
         self.assertFalse(any('rootfs.py' in s or 'paired_boot' in s for s in commands))
 
     def test_small_host_selects_one_worker_and_the_plan_writes_nothing(self):
-        from host_resources import Host
-        with patch('host_resources.detect', return_value=Host(16, 4 << 30)), \
+        from tools.host.host_resources import Host
+        with patch('tools.host.host_resources.detect', return_value=Host(16, 4 << 30)), \
                 patch.object(fajita.dep, 'check'), patch.object(fajita, 'run') as run:
             with contextlib.redirect_stdout(io.StringIO()) as out:
                 fajita.main(['plan', '--out', str(self.tmp/'workspace')])

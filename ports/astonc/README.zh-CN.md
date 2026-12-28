@@ -136,7 +136,7 @@ python3.12 -B scripts/scratch.py check
 
 加上 `--touch` 后，[touch_hw.py](touch_hw.py) 在临时目录中准备已锁定的社区 Synaptics TCM2 C 驱动。驱动的内核回调处理 SPI、供电、中断与输入槽位。构建时关闭固件更新和测试接口。只有 PID 1 可以请求探测 S3910，且需先通过原版运行库、X 根窗口和 AA551 模式设置检查。只测显示的镜像不带触控驱动和 mtev。
 
-[Rust 适配层](input.rs)核对 SPI4 设备路径、驱动、直触属性与包含端点的 evdev 轴范围，通过[共享触点跟踪代码](../fajita/scanout/input/contacts.rs)映射 10 个物理槽位，从 `/dev/input/pr13-touch` 输出 A 型事件。Xorg 必须加载原版 mtev 模块并打开这个转换后的输入设备。[Qt 客户端](qt-gui.cpp)只观察事件，继续交给原控件处理。各点坐标只留在手机内存中，向主机回传汇总值。
+[Rust 适配层](input.rs)核对 SPI4 设备路径、驱动、直触属性与包含端点的 evdev 轴范围，通过[共享触点跟踪代码](../../adapters/input/contacts.rs)映射 10 个物理槽位，从 `/dev/input/pr13-touch` 输出 A 型事件。Xorg 必须加载原版 mtev 模块并打开这个转换后的输入设备。[Qt 客户端](qt-gui.cpp)只观察事件，继续交给原控件处理。各点坐标只留在手机内存中，向主机回传汇总值。
 
 输入就绪后，在壁纸内单指滑动约两秒，抬手后轻点中央。观察窗口最长 51 秒，收到两次完整操作且比对通过后可提前结束。[报告校验](ram_report.py)要求 S3910 有中断增量和物理输入，按下、抬起均匹配，移动至少 24 个逻辑像素，坐标偏差最多 1 个逻辑像素。这些阈值仅用于诊断。两份镜像的正常退出目标均为引导程序 Fastboot。
 
@@ -239,7 +239,7 @@ python3.12 -B scripts/scratch.py check
 - **内存。** [社区 DTS](https://github.com/Quiet-of-far/aston-mainline/tree/7bea433ed7afb882038233bc6bc161357e9fabf8/arch/arm64/boot/dts/qcom) 整体替换了 SoC 的保留区。基础版、`_12G` 和 `_16G_A14` 分别含 25、25 和 24 个保留区。最后一份还调整了安全区和硬件同步区。检查器逐一对比 7.2 原始结果中的内存与保留区路径、`reg`、`no-map` 和有效状态，包含留给引导程序填写的零长度节点。单凭容量或 Android 版本无法选定布局。
 - **外设。** 社区 7.2 的 Wi-Fi 和前摄片段分别引用 `pcieport0` 和 `cci1_i2c1`，7.3.9 基线中缺少这两个标签。[裁剪后的对比树](reference.py)略去这两项及 UFS、音频、无线设备的启用逻辑。保留基带所占内存，移除对应服务绑定。`/soc@0/usb@a600000` 限定为 USB 2.0 高速外设模式。已通过这个接口回传串口报告。Type-C 角色切换和充电管理另行验证。
 - **显示与 GPU。** 单独核实 Iris 实时工作模式和面板硬件 ID。当前只测试 `/soc@0/display-subsystem@ae00000/dsi@ae94000/panel@0` 上的 AA551 DSC 候选。厂商还列出 VTDR6130。7.3.9 的 DRM 在连接时初始化桥接器私有状态，MSM DSI 默认每包一个切片。把旧版的 `atomic_reset` 迁移到 `atomic_create_state`，省去旧的单包切片数赋值，保留每行两个切片及面板指令。内核与 [Mesa 25.2.7](../fajita/freedreno.py) 均能识别芯片 ID `0x43050a01`。[Android 模块表](https://github.com/LineageOS/android_device_oneplus_sm8550-common/blob/874a7347bf9259b8cef85a159d803806ece48379/modules.load)包含 KGSL。复用私有 GLES 链路前，要单独验证 MSM 渲染节点和对应的 A740 固件。
-- **触控。** 厂商合并示例中启用的 S3910 HBP 节点与社区 `/soc@0/geniqup@ac0000/spi@a90000/synaptics_tcm_hbp@0` 一致，均为 19 MHz、IRQ 25、复位 24、坐标 20224 × 44480。12640 × 27800 的同级节点已禁用。本机 Linux 7.3.9 的 `EVIOCGABS` 实测轴范围与上述值一致，触点槽为 0–9。针对 1264 × 2780 的物理屏幕，按 [6T 的几何公式](../fajita/scanout/geometry.rs)推算，480 × 854 桌面占第 265 至 2513 行，行号从零起算。在临时副本中只改屏幕宽高，原有 [Rust 触控跟踪代码](../fajita/scanout/input/touch.rs)通过了覆盖每一列的 5,056 组边缘进出合成测试。实机还要复核 264/265 和 2513/2514 两对边界。
+- **触控。** 厂商合并示例中启用的 S3910 HBP 节点与社区 `/soc@0/geniqup@ac0000/spi@a90000/synaptics_tcm_hbp@0` 一致，均为 19 MHz、IRQ 25、复位 24、坐标 20224 × 44480。12640 × 27800 的同级节点已禁用。本机 Linux 7.3.9 的 `EVIOCGABS` 实测轴范围与上述值一致，触点槽为 0–9。针对 1264 × 2780 的物理屏幕，按 [6T 的几何公式](../../adapters/display/geometry.rs)推算，480 × 854 桌面占第 265 至 2513 行，行号从零起算。在临时副本中只改屏幕宽高，原有 [Rust 触控跟踪代码](../../adapters/input/touch.rs)通过了覆盖每一列的 5,056 组边缘进出合成测试。实机还要复核 264/265 和 2513/2514 两对边界。
 
 ## 复查实机与后续验证
 

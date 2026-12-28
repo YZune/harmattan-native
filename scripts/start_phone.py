@@ -6,7 +6,7 @@ import re
 import subprocess
 
 import fajita
-import host_work
+from tools.host import host_work
 from image import file_sha, require, sha
 import paired_boot as paired
 

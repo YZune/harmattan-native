@@ -23,7 +23,7 @@
 
 使用上游 [LLVM 22.1.8](https://github.com/llvm/llvm-project/releases/tag/llvmorg-22.1.8)（含 LLD）、GNU Make 4.4.1、Flex、Bison 和 OpenSSL 开发文件。macOS arm64 使用 Apple Clang 21 编译主机程序，并将 [musl-1.2.5.tar.gz](https://musl.libc.org/releases/musl-1.2.5.tar.gz) 放入 `LINUX_INPUTS` 以提供 `elf.h`。Linux arm64 和 x86_64 使用系统 ELF 头文件和主机的 `cc`、`c++`。
 
-将 `LLVM_BIN` 指向解压后的 `bin` 目录。[cross.py](cross.py) 校验编译器版本和主机输入。[llvm739.py](llvm739.py) 锁定新配置、内核、两份设备树、`kernel.tar` 和 54 个模块。旧产物摘要保留用于核验历史镜像。用 `diff -r` 比较两次全新构建的完整 `bundle` 目录。Kbuild 使用 [kgzip.py](kgzip.py) 压缩内嵌配置与内核镜像，在两种主机上统一 zlib 参数和 gzip 头。构建过程不更新锁。
+将 `LLVM_BIN` 指向解压后的 `bin` 目录。[cross.py](cross.py) 校验编译器版本和主机输入。[llvm739.py](llvm739.py) 锁定新配置、内核、两份设备树、`kernel.tar` 和 54 个模块。旧产物摘要保留用于核验历史镜像。用 `diff -r` 比较两次全新构建的完整 `bundle` 目录。Kbuild 使用 [kgzip.py](../../tools/host/kgzip.py) 压缩内嵌配置与内核镜像，在两种主机上统一 zlib 参数和 gzip 头。构建过程不更新锁。
 
 示例随后构建 RAM 镜像。该步骤另行使用[现有私有输入](README.zh-CN.md#离线构建)、[硬件缓存](hardware.zh-CN.md#构建和核对)、[Mesa 前缀](mcompositor.zh-CN.md#准备本地驱动)和显示输入。内核构建不使用这些输入。
 

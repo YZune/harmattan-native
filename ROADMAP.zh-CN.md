@@ -1,6 +1,6 @@
 # 需要社区协助的方向
 
-[English](ROADMAP.md) · [当前支持情况](STATUS.zh-CN.md) · [贡献指南](CONTRIBUTING.zh-CN.md) · [源码地图](docs/architecture.zh-CN.md)
+[English](ROADMAP.md) · [当前支持情况](STATUS.zh-CN.md) · [贡献指南](CONTRIBUTING.zh-CN.md) · [源码地图](docs/architecture.zh-CN.md) · [单仓分层计划](docs/layering.zh-CN.md)
 
 认领任务时，请点击任务旁的 Issue 链接，留言说明准备从哪一步开始。中英文共用同一组任务编号，GitHub 的 Issue 单独编号。若任务没有 Issue 链接，请先按任务编号搜索[已有 Issue](https://github.com/YZune/harmattan-native/issues)。尚无相关讨论时，可用[提案表单](https://github.com/YZune/harmattan-native/issues/new?template=proposal.yml)说明主机环境、第一步改动和能执行的检查。在 PR 中附上讨论链接。
 

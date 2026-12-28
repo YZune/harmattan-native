@@ -10,7 +10,7 @@ import desktop_report
 import edge_report
 import ram_report
 import usb_identity
-from image import require
+from tools.host.checks import require
 
 
 def read(folder, name):

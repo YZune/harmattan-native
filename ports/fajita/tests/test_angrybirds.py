@@ -12,7 +12,7 @@ sys.path.insert(0, str(SRC))
 import angrybirds
 import hardware
 import image
-import retail
+from shared import retail
 
 
 class _Retail:

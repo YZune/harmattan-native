@@ -14,12 +14,26 @@ import sys
 MAC = Path(__file__).resolve().parent
 PORT = MAC.parent
 sys.path.insert(0, str(PORT))
-import host_work
-import host_resources
+from shared import host_resources, host_work
 import paired_boot
 import rom
 import verify
 from image import file_sha, require
+
+
+def copy_sources(resources):
+    """Keep imports local when mac/session.py runs in isolated mode."""
+    snapshot = resources/'ports/fajita'
+    (snapshot/'mac').mkdir(parents=True)
+    for path in [*PORT.glob('*.py'), PORT/'inputs.json', PORT/'xorg.conf', PORT/'session.conf',
+                 PORT/'power.context', MAC/'session.py', MAC/'transcode.py']:
+        shutil.copyfile(path, snapshot/path.relative_to(PORT))
+    for group in ('tools/host', 'core/pr13'):
+        target = resources/group
+        target.mkdir(parents=True)
+        for path in (PORT.parents[1]/group).glob('*.py'):
+            shutil.copyfile(path, target/path.name)
+    return snapshot
 
 
 def main():
@@ -61,11 +75,7 @@ def main():
     app = out/'Harmattan 助手.app'
     resources, binaries = app/'Contents/Resources', app/'Contents/MacOS'
     binaries.mkdir(parents=True)
-    snapshot = resources/'ports/fajita'
-    (snapshot/'mac').mkdir(parents=True)
-    for path in [*PORT.glob('*.py'), PORT/'inputs.json', PORT/'xorg.conf', PORT/'session.conf',
-                 PORT/'power.context', MAC/'session.py', MAC/'transcode.py']:
-        shutil.copyfile(path, snapshot/path.relative_to(PORT))
+    snapshot = copy_sources(resources)
     for name in ('LICENSE', 'NOTICE'):
         shutil.copyfile(PORT.parents[1]/name, resources/name)
     pack = rom.NAME if 'rom' in meta['hardware'] else 'hardware.gz'

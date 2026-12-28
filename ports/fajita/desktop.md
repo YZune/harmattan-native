@@ -106,7 +106,7 @@ With this change, two offline RAM replays on the paired 6T each passed all 40 im
 
 Each image check decompresses the archive once. The verifier uses that same archive for manifest comparison, canonical repacking and independent cpio listing. Before transfer the launcher rechecks the base image and reads back the exact temporary copy with the session clock. Host tests and screenshot replays are development tools. Interactive boots do not require running them first.
 
-The builder groups [read-only filesystem queries](retail.py) and [ELF inspections](toolchain.py). It matches the output sections to the requested commands and paths in order. An unfamiliar output format triggers individual queries. Each executable and plugin still has its own dependency and symbol checks. No results carry over to the next build. To reproduce an image for a host-side comparison, supply its original `--run-id` and compression options in a fresh output directory. Keep that copy off the phone.
+The builder groups [read-only filesystem queries](../../core/pr13/retail.py) and [ELF inspections](toolchain.py). It matches the output sections to the requested commands and paths in order. An unfamiliar output format triggers individual queries. Each executable and plugin still has its own dependency and symbol checks. No results carry over to the next build. To reproduce an image for a host-side comparison, supply its original `--run-id` and compression options in a fresh output directory. Keep that copy off the phone.
 
 ## PR1.3 input on the 6T
 

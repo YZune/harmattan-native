@@ -12,7 +12,7 @@ import re
 import stat
 import sys
 
-import host_work
+from shared import host_work
 from image import require
 
 DIRECTORY = '.harmattan-images'

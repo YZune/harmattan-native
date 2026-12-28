@@ -48,6 +48,11 @@ def allowed(name):
         return False
     if name in ROOT_FILES or name in GITHUB_FILES or name in PAGES or name in LOCKS or name in PHOTOS or name in (
             'docs/mirrors.json',
+            'core/pr13/retail.py', 'tools/host/checks.py', 'tools/host/elf.py',
+            'tools/host/host_resources.py', 'tools/host/host_work.py', 'tools/host/fdt.py',
+            'tools/host/kgzip.py', 'tools/host/newc.py', 'tools/tests/test_layers.py',
+            'adapters/display/geometry.rs', 'adapters/input/mod.rs', 'adapters/input/contacts.rs',
+            'adapters/input/mtev.rs', 'adapters/input/touch.rs', 'adapters/input/tests.rs',
             'ports/astonc/aa551.rs', 'ports/astonc/gui.rs', 'ports/astonc/handoff.rs',
             'ports/astonc/init.rs', 'ports/astonc/input.rs', 'ports/astonc/pr13.rs',
             'ports/astonc/routing.rs', 'ports/astonc/xroot.rs', 'ports/astonc/flip.rs',

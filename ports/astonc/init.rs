@@ -22,8 +22,6 @@ mod session;
 mod supplement;
 #[cfg(live)]
 pub mod xroot;
-#[cfg(touch)]
-pub use gui::geometry;
 #[cfg(pr13)]
 mod pr13;
 

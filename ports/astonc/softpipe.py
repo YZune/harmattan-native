@@ -9,9 +9,8 @@ import shutil
 import check
 import compositor
 import freedreno as mesa
-import host_resources
-import host_work
-from image import require, sha
+from tools.host import host_resources, host_work
+from tools.host.checks import require, sha
 
 DRIVERS = {
     'libEGL.so.1': '5303cdacae0b1d682f334d47f10877658d497f73a59c191b8a291e2f642dbc70',

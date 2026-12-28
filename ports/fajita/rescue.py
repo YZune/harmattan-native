@@ -16,7 +16,7 @@ import time
 import tty
 import zlib
 
-import host_work
+from shared import host_work
 import receiver
 from image import file_sha, require, sha
 from rom import BOOT_CAPACITY, CAPACITY

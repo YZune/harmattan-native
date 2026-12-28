@@ -399,7 +399,7 @@ Review 后收紧了 SPARQL 兼容路径。原厂 `applauncherd.bin` 通过预链
 
 Home 通过原版 [accountsui.desktop](launcher.py) 在「视频」和「设置」之间启动「账户」。会话策略开放 `com.nokia.AccountsUI`、`com.nokia.accounts-ui` 以及原版供应商设置进程使用的 14 个 `com.nokia.AccountPlugin.<provider>` 名称。原版界面、四个 Qt 服务插件、供应商与服务描述、译文、图标、启动图和 AccountSetup 主题样式均来自[输入锁](inputs.json)，完整的 `/usr/lib/AccountSetup` 目录也逐项锁定，包括 12 个 shell 包装脚本、12 个设置程序和原版 QML 插件。
 
-供应商设置在独立的 booster 进程中运行。[启动策略](launcher_policy.h)允许这 12 个确定的 `/usr/lib/AccountSetup/bin/*plugin` 路径，[retail.py](retail.py) 保留原版 `#!/bin/sh` 包装脚本的可执行位，但不把它们当作 ELF 分析。专项程序观察到供应商窗口 `emailplugin/Emailplugin`。账户继续使用原版中英文资源。中文语言包在汉字之间包含 U+FEFF；现在同时打包原版 `DejaVuSans.ttf` 并加入 fontconfig 目录，排在 Nokia Pure 和 MHei 之后，其中 U+FEFF 的步进宽度为零。未修改语言包或原版二进制。
+供应商设置在独立的 booster 进程中运行。[启动策略](launcher_policy.h)允许这 12 个确定的 `/usr/lib/AccountSetup/bin/*plugin` 路径，[retail.py](../../core/pr13/retail.py) 保留原版 `#!/bin/sh` 包装脚本的可执行位，但不把它们当作 ELF 分析。专项程序观察到供应商窗口 `emailplugin/Emailplugin`。账户继续使用原版中英文资源。中文语言包在汉字之间包含 U+FEFF；现在同时打包原版 `DejaVuSans.ttf` 并加入 fontconfig 目录，排在 Nokia Pure 和 MHei 之后，其中 U+FEFF 的步进宽度为零。未修改语言包或原版二进制。
 
 [隔离回放](accounts.py)打开账户页，截取空状态页面，点「增加帐户」，截取滚动前后的供应商列表，打开「其他邮件帐户」并在独立供应商窗口中截取原版邮件设置页，再用供应商的返回按钮回到列表，最后收起应用返回 Home。检查内容包括两个进程和窗口属主、`com.nokia.AccountsUI` 与 `com.nokia.AccountPlugin.email` 的 D-Bus 属主、已加载的 `NAccountsUI`、`AccountPlugin`、`NAccountPlugin` 和服务模块，以及 `/home/user/.accounts/accounts.db` 是否存在；五张页面主体都做精确比对。未验证创建账户、保存凭据、登录、联网以及其他供应商的设置流程。
 

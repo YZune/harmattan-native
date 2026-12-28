@@ -1,13 +1,12 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //! Private input ABI. The display thread owns each state and lends it
 //! exclusively for one call. No pointers escape into a subsequent report.
-mod contacts;
+include!("../../../../adapters/input/mod.rs");
 mod forward;
 mod lock;
-mod mtev;
 mod standby;
-mod touch;
 
+use crate::geometry;
 use crate::governor::LaunchMetrics;
 use contacts::Contacts;
 use core::mem::MaybeUninit;
@@ -147,6 +146,3 @@ pub extern "C" fn swipe_take_origin(state: &mut ForwardState) -> u64 {
 pub extern "C" fn swipe_restored(state: &mut ForwardState, guard: &Lock, now: i64) -> bool {
     state.restored(guard, now)
 }
-
-#[cfg(test)]
-mod tests;

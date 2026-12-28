@@ -5,9 +5,10 @@ import stat
 
 import gui
 import pr13
-import retail
+from core.pr13 import retail
 import compositor
-from image import Tree, require, sha
+from tools.host.checks import require, sha
+from tools.host.newc import Tree
 
 CRYPTO = 'lib/libcrypto.so.0.9.8'
 HOME = 'usr/bin/meegotouchhome'

@@ -14,8 +14,7 @@ import re
 import struct
 
 from image import require, sha, file_sha
-import host_work
-import host_resources
+from shared import host_resources, host_work
 import linux739
 import rescue
 import rom

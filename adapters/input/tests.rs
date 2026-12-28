@@ -131,3 +131,34 @@ fn overlapping_standby_tap_cancels_even_within_one_report() {
     let a = c.single(&mut t, true, true);
     assert_eq!((a.kind, a.x, a.y), (DOWN, 100, TOP));
 }
+
+#[test]
+fn pixel_centres_and_edge_contacts_agree_in_every_column() {
+    // Compute the reference in floating point, independently of the integer scaler.
+    let rows = (W as f64 * 854.0 / 480.0).round() as i32;
+    let first = (H - rows) / 2;
+    let last = first + rows - 1;
+    assert_eq!((TOP, BOTTOM), (first, last));
+    for x in 0..W {
+        let sy = 479 - ((x as f64 + 0.5) * 480.0 / W as f64).floor() as i32;
+        for (edge, dir, sx) in [(first, 1, 0), (last, -1, 853)] {
+            assert_eq!(landscape(x, edge), (sx, sy));
+            let margin = edge - dir;
+            if !(0..H).contains(&margin) {
+                continue;
+            }
+            let mut t = Touch::default();
+            assert_eq!(t.track(x, margin, true).kind, NONE);
+            let a = t.track(x, edge + dir, true);
+            assert_eq!((a.kind, a.x, a.y), (DOWN, x, edge));
+            let b = t.follow_up(a).unwrap();
+            assert_eq!((b.kind, b.x, b.y), (MOVE, x, edge + dir));
+            assert_eq!(t.track(x, margin, true).kind, UP);
+            assert_eq!(t.lift().kind, NONE);
+        }
+    }
+    for y in first..=last {
+        let sx = ((y - first) as f64 + 0.5) * 854.0 / rows as f64;
+        assert_eq!(landscape(0, y).0, sx.floor() as i32);
+    }
+}

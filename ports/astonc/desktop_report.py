@@ -2,7 +2,7 @@
 """Decode original desktop observations. No USB access or gesture synthesis."""
 import re
 
-from image import require, sha
+from tools.host.checks import require, sha
 
 EMPTY = '0'*16
 HOME = 'b771d911353f311d'

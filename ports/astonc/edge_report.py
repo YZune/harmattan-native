@@ -5,7 +5,7 @@ import re
 import struct
 
 import desktop_report as desktop
-from image import require
+from tools.host.checks import require
 
 BLOCK = 480*4
 FRAME = BLOCK*854

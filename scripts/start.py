@@ -14,8 +14,8 @@ import tempfile
 from http.client import HTTPException
 
 import fajita
-import host_resources as resources
-import host_work
+from tools.host import host_resources as resources
+from tools.host import host_work
 from image import require
 import original_media
 import start_host

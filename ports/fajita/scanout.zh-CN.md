@@ -571,14 +571,14 @@ ARM64 显示桥与显示队列共用一个无需堆分配的 Rust 静态库。�
 
 | 模块 | 职责 |
 |---|---|
-| [Touch](scanout/input/touch.rs) | 跟踪按下、移动、取消和抬起。允许从黑边滑入时，先发送边缘坐标，保留实际位置供紧随的移动事件使用。按像素中心换算为旋转后的 Xorg 坐标。 |
-| [Contacts](scanout/input/contacts.rs) | 跨报告保留 B 型各槽的坐标轴值，将最多 32 个槽映射到六个稳定的 mtev 编号。抬起的编号留到下一份报告才能复用。待机时即使第二指在同步前就已抬起，也会打断双击。 |
-| [mtev](scanout/input/mtev.rs) | 每份 A 型报告列出所有活动触点。最后一指抬起时，重复上一组触点，再单独上报按键释放。 |
+| [Touch](../../adapters/input/touch.rs) | 跟踪按下、移动、取消和抬起。允许从黑边滑入时，先发送边缘坐标，保留实际位置供紧随的移动事件使用。按像素中心换算为旋转后的 Xorg 坐标。 |
+| [Contacts](../../adapters/input/contacts.rs) | 跨报告保留 B 型各槽的坐标轴值，将最多 32 个槽映射到六个稳定的 mtev 编号。抬起的编号留到下一份报告才能复用。待机时即使第二指在同步前就已抬起，也会打断双击。 |
+| [mtev](../../adapters/input/mtev.rs) | 每份 A 型报告列出所有活动触点。最后一指抬起时，重复上一组触点，再单独上报按键释放。 |
 | [转发](scanout/input/forward.rs) | 桌面 mtev 与 XTest 探测共用按下、取消和释放状态。转发失败后仍发送最后一次释放，并取消该触点的统计。 |
 
 [C 显示桥](bridge.c)读取 evdev、在丢失同步后恢复槽位、[查询触点下的窗口](swipe_input.h)并[写入原生事件](mtev.h)。待机时间阈值和[原版诺基亚 Swipe 与 Home 的手势处理](mcompositor.zh-CN.md#pr13-xorg-与-mtev)保持不变。[启动统计测试](tests/launch_metrics.c)调用生产转发接口，只模拟外部操作。[C 事件流测试](tests/mtev.c)核对两个坐标轴上的 C 换算值与 Rust 输出，并检查 [Motion 双指缩放](motion_check.h)两个方向的每个事件。
 
-运行 `python3.12 -B ports/fajita/check_gles.py --touch`，即可交叉编译显示桥静态库，并在主机上单独检查 [Rust 状态机](scanout/input/tests.rs)、[C 触点](tests/touch.c)、[槽位](tests/contacts.c)、mtev 和[伴侣输入](tests/companion_touch.c)。[Xvfb 检查](README.zh-CN.md#验证)加上 `--linux-739 --sanitizers --lock-stress` 还会测试 1,024 次从下方黑边滑入锁屏的操作。
+运行 `python3.12 -B ports/fajita/check_gles.py --touch`，即可交叉编译显示桥静态库，并在主机上单独检查 [Rust 状态机](../../adapters/input/tests.rs)、[C 触点](tests/touch.c)、[槽位](tests/contacts.c)、mtev 和[伴侣输入](tests/companion_touch.c)。[Xvfb 检查](README.zh-CN.md#验证)加上 `--linux-739 --sanitizers --lock-stress` 还会测试 1,024 次从下方黑边滑入锁屏的操作。
 
 在 [7.3.9 RAM](gles.zh-CN.md#构建一份-739-ram-镜像) 上做开发专项时，分别运行 `motion`、`interaction` 和 `settings`，依次覆盖双指缩放与边缘滑动、按压与取消，以及待机单击不唤醒和双击唤醒。输入驱动改动的完整验收仍按 [L4](README.zh-CN.md#分级验证与证据复用) 执行。
 

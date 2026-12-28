@@ -1,4 +1,4 @@
-"""Private host work leases and retention rules shared by 6T commands."""
+"""Private host work leases and retention rules for builds, diagnostics and evidence."""
 from contextlib import contextmanager
 from contextvars import ContextVar
 import fcntl

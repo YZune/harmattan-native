@@ -1,6 +1,6 @@
 # 从 N9 桌面到一加 6T 屏幕
 
-[English](architecture.md) · [支持情况](../STATUS.zh-CN.md) · [开发指南](development.zh-CN.md) · [6T 指南](../ports/fajita/README.zh-CN.md)
+[English](architecture.md) · [支持情况](../STATUS.zh-CN.md) · [开发指南](development.zh-CN.md) · [6T 指南](../ports/fajita/README.zh-CN.md) · [单仓分层计划](layering.zh-CN.md)
 
 6T 启动支持 AArch32 兼容模式的 64 位 Linux 内核。原版 ARM32 应用保留 PR1.3 的 glibc 和 Qt 4 环境，AArch64 辅助程序使用 musl。日常交互、回放、性能监测和常驻构建共用一套桌面。
 
@@ -32,7 +32,7 @@ flowchart TD
 
 | 问题 | 先读这里 | 相关主机测试 |
 | --- | --- | --- |
-| 哪些文件会进入镜像？ | [输入锁](guest-inputs.zh-CN.md) → [选取原始文件](../ports/fajita/retail.py) → [构建](../ports/fajita/build.py) → [验证](../ports/fajita/verify.py) | [软件包收集](../ports/fajita/tests/test_collect_packages.py) |
+| 哪些文件会进入镜像？ | [输入锁](guest-inputs.zh-CN.md) → [选取原始文件](../core/pr13/retail.py) → [构建](../ports/fajita/build.py) → [验证](../ports/fajita/verify.py) | [软件包收集](../ports/fajita/tests/test_collect_packages.py) |
 | 哪些部分与主板有关？ | [内核构建器](../ports/fajita/build_linux739.py)、[板级检查](../ports/fajita/board.py)、[7.3.9 模式](../ports/fajita/linux739.py) | [主板](../ports/fajita/tests/test_board.py)、[内核](../ports/fajita/tests/test_linux739.py) |
 | 谁向应用提供数据？ | [PID 1](../ports/fajita/init.c) → [会话启动](../ports/fajita/session.h) → [系统和会话总线](../ports/fajita/services.zh-CN.md#两条总线) | [消息总线](../ports/fajita/tests/test_message_bus.py)、[会话](../ports/fajita/tests/test_xsession.py) |
 | 一帧画面在哪里延迟？ | [EGL/GLES](../ports/fajita/gles.zh-CN.md)、[动效回放](../ports/fajita/motion_replay.py)、[硬件性能监测](../ports/fajita/desktop.zh-CN.md#硬件性能监测) | [EGL](../ports/fajita/tests/test_egl_objects.py)、[动效](../ports/fajita/tests/test_motion.py) |
@@ -44,4 +44,4 @@ flowchart TD
 
 先找到[原版启动任务、D-Bus 属主、插件和使用方](../ports/fajita/services.zh-CN.md#从设备往上查)。例如调节亮度时，从设置沿 MCE 追踪到面板。改动用户态适配器前先检查驱动。若确实缺少接口，记录调用方和缺失原因，限定所需的最小行为。保留原版应用、资源和策略。
 
-共用 ARM 代码放在 [common/armel](../common/armel/start-armel-libc.S)。现有设备适配与测试都在 [ports/fajita](../ports/fajita/README.zh-CN.md)。提议适配其他设备时，可参照[一加 6 和 6T 的对比实例](porting.zh-CN.md)，先列出实际差异及能共用的 SDM845 代码，再决定如何移动文件。
+共用的 [PR1.3 文件选取](../core/pr13/retail.py)、[屏幕坐标](../adapters/display/geometry.rs)、[触点和 mtev](../adapters/input/mod.rs)、[主机临时目录](../tools/host/host_work.py)与 [ARM32 启动代码](../common/armel/start-armel-libc.S)已独立于具体机型。6T 和 Ace 3 分别提供面板尺寸、硬件读写及启动配置。后续迁移顺序见[单仓分层计划](layering.zh-CN.md)，研究新主板可从[一加 6 和 6T 的对比](porting.zh-CN.md)开始。

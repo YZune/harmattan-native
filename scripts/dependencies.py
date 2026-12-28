@@ -15,13 +15,13 @@ from urllib.parse import urlsplit
 import urllib.request
 
 import inputs
-import host_work as scratch
+from tools.host import host_work as scratch
 import build_dummy
 import collect_packages
 import cross
 import freedreno
 import hardware
-import host_resources as resources
+from tools.host import host_resources as resources
 from image import require, valid_name
 import packages
 import sensors

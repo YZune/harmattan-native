@@ -16,7 +16,7 @@ sys.path.insert(0, str(PORT.parent/'fajita/tests'))
 
 import board_fixture
 import check
-import fdt
+from tools.host import fdt
 import reference
 import survey
 

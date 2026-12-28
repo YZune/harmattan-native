@@ -8,7 +8,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-import host_resources as resources
+from shared import host_resources as resources
 
 
 class HostResources(unittest.TestCase):

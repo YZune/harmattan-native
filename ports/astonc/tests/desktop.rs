@@ -4,7 +4,6 @@
 pub mod aa551;
 #[path = "../gui.rs"]
 pub mod gui;
-pub use gui::geometry;
 #[cfg(replay)]
 #[path = "edge.rs"]
 pub mod direct;

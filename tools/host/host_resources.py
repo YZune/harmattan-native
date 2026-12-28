@@ -8,7 +8,7 @@ import subprocess
 import sys
 
 GIB = 1 << 30
-# Peaks for this port's selected LLVM files plus locally staged archives,
+# Peaks for the selected LLVM files plus locally staged archives,
 # excluding the separate digest cache. These are estimates, not allocations.
 TOOLS = 4 if sys.platform == 'darwin' else 5
 KERNEL = 4

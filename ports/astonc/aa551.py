@@ -3,7 +3,7 @@
 from pathlib import Path
 
 import reference
-from image import require, sha
+from tools.host.checks import require, sha
 
 PORT = Path(__file__).resolve().parent
 INPUTS = (PORT/'aa551.py', PORT/'aa551.rs')

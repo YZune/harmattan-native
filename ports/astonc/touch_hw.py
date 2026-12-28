@@ -3,12 +3,10 @@
 from pathlib import Path
 
 import reference
-from image import require
+from tools.host.checks import require
 
 PORT = Path(__file__).resolve().parent
-SHARED = PORT.parent/'fajita/scanout/input'
-INPUTS = (PORT/'touch_hw.py', PORT/'input.rs', PORT/'routing.rs', SHARED/'contacts.rs',
-          SHARED/'touch.rs', SHARED/'mtev.rs')
+INPUTS = (PORT/'touch_hw.py', PORT/'input.rs', PORT/'routing.rs')
 PROFILE = 'S3910-TCM2-SPI4-PR1.3-mtev'
 ENABLE = """INPUT INPUT_EVDEV INPUT_MISC INPUT_UINPUT INPUT_TOUCHSCREEN
 SPI SPI_MASTER SPI_QCOM_GENI QCOM_GENI_SE DMADEVICES QCOM_GPI_DMA DMA_ENGINE""".split()

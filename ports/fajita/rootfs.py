@@ -5,9 +5,9 @@ import json
 import os
 from pathlib import Path
 
-import host_work
+from shared import host_work
 from image import require
-import host_resources
+from shared import host_resources
 import original_media as media
 
 SRC = Path(__file__).resolve().parent

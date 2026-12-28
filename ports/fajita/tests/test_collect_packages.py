@@ -27,7 +27,9 @@ class CollectPackages(unittest.TestCase):
     def stage(self, root, packages, hardware):
         root = root/'ports/fajita'
         root.mkdir(parents=True)
-        for name in ('collect_packages.py', 'host_work.py', 'image.py'):
+        for group in ('tools/host', 'core/pr13'):
+            shutil.copytree(SRC.parents[1]/group, root.parents[1]/group, ignore=shutil.ignore_patterns('__pycache__'))
+        for name in ('collect_packages.py', 'shared.py', 'image.py'):
             shutil.copyfile(SRC/name, root/name)
         raw = (json.dumps({'packages': packages, 'hardware': {'packages': hardware}},
                           sort_keys=True)+'\n').encode()

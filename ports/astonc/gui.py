@@ -8,18 +8,18 @@ import subprocess
 import pr13
 import build_dummy
 import cross
-import host_work
-import retail
+from tools.host import host_work
+from core.pr13 import retail
 import sdk_headers
 import xserver
-from image import require, sha
+from tools.host.checks import require, sha
 
 PORT = Path(__file__).resolve().parent
 SOURCE = PORT/'qt-gui.cpp'
 CONFIG = pr13.BASE/'xorg.conf'
 INPUTS = (PORT/'gui.py', PORT/'gui.rs', SOURCE, CONFIG, pr13.BASE/'build_dummy.py',
           pr13.BASE/'dummy_randr.h', pr13.BASE/'sdk_headers.py', pr13.BASE/'inputs.json',
-          pr13.BASE/'cross.py', pr13.BASE/'xserver.py', pr13.BASE/'kgzip.py')
+          pr13.BASE/'cross.py', pr13.BASE/'xserver.py')
 PROFILE = 'PR1.3-Xorg-1.9.5-QtGui-4.7.4'
 PROBE = 'bin/qt-gui'
 LIBRARIES = ('lib/libQtGui.so.4', 'lib/libQtCore.so.4', 'lib/libX11.so.6',

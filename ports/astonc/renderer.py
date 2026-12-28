@@ -8,12 +8,12 @@ import compositor
 import cross
 import freedreno
 import gles_api
-import host_work
+from tools.host import host_work
 import packages
 import pr13
 import softpipe
 import toolchain
-from image import require
+from tools.host.checks import require
 
 PORT = Path(__file__).resolve().parent
 BASE = pr13.BASE

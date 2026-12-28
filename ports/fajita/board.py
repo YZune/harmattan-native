@@ -5,7 +5,7 @@ import re
 import stat
 import zlib
 
-import fdt
+from shared import fdt
 import camera739
 from image import sha
 import hardware

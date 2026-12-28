@@ -296,7 +296,7 @@ In this diagnostic only these three stills use 2×. Transitions, the lock screen
 
 ### Clock alarm buttons
 
-PR1.3 `clock.css` names eight Blanco `color16` images. The earlier image selection omitted them. On the paired 6T, pressing **+** and opening the alarm sheet showed flat red rectangles behind **+** and **Save**. [The builder](retail.py) now includes those eight original PNGs at their firmware paths. The Clock binary, stylesheet, shared theme service and graphics drivers are unchanged.
+PR1.3 `clock.css` names eight Blanco `color16` images. The earlier image selection omitted them. On the paired 6T, pressing **+** and opening the alarm sheet showed flat red rectangles behind **+** and **Save**. [The builder](../../core/pr13/retail.py) now includes those eight original PNGs at their firmware paths. The Clock binary, stylesheet, shared theme service and graphics drivers are unchanged.
 
 The [Clock diagnostic](probe_steps.h) checks one Clock window with `libclockwidgets` and `libmeegotouchviews`. It samples the pressed **+** in the full alarm list and the entire sheet header before, during and after pressing **Save**. It moves off **Save** before release, checks that the sheet returns to its original pixels below the status bar, then cancels and checks the empty list. This does not test saving or alarm wakeup.
 
@@ -304,11 +304,11 @@ On 16 December 2026 a separate RAM test restored the eight files after reproduci
 
 ### App-specific Blanco artwork
 
-The PR1.3 apps can override the desktop colour. The old selection left the Contacts header and the elapsed part of the Music slider solid red (`#ff4040`). The old Contacts and task preview samples included that fallback, and the playback test counted its pixels. [Packaging](retail.py) now follows the explicit colour IDs in the selected styles and in `libgallerycore`. The additional 43 images cover the location picker (3), Messaging (6), Contacts (7), Gallery and Camera (10), and Music (12). Camera imports the Gallery style.
+The PR1.3 apps can override the desktop colour. The old selection left the Contacts header and the elapsed part of the Music slider solid red (`#ff4040`). The old Contacts and task preview samples included that fallback, and the playback test counted its pixels. [Packaging](../../core/pr13/retail.py) now follows the explicit colour IDs in the selected styles and in `libgallerycore`. The additional 43 images cover the location picker (3), Messaging (6), Contacts (7), Gallery and Camera (10), and Music (12). Camera imports the Gallery style.
 
 The [desktop](desktop.py) also includes the original search, recipient, emoticon, account, video and content widget resources. Home, notifications and search use their stock icons. Two unmodified portrait Calendar backgrounds travel in the checked RAM extension to leave space in the boot image. Their installed paths are unchanged. No additional network service runs.
 
-The factory PR1.3 `video.css` names one selected sheet-button background that is absent from the original theme. [Packaging](retail.py) records this fallback and leaves that path out of the colour check instead of fabricating the image.
+The factory PR1.3 `video.css` names one selected sheet-button background that is absent from the original theme. [Packaging](../../core/pr13/retail.py) records this fallback and leaves that path out of the colour check instead of fabricating the image.
 
 In a separate paired RAM diagnostic, restoring those 43 images and reloading the original theme service replaced all 33,243 red Contacts background pixels with the corresponding pixels of the 480 × 72 Blanco image. Everything below the header stayed identical. In the paused Music window only the 10-pixel-high slider changed below the status bar. The [desktop](desktop_replay.py) and [Music](apps_replay.py) checks cover the corrected header, task preview and slider. The colour overrides do not affect every screen. The Gallery introduction and empty Messaging view stayed identical in this comparison.
 

@@ -9,8 +9,9 @@ import re
 import stat
 import subprocess
 
-from image import file_sha, require, valid_name, sha
-from toolchain import elf_reports
+from tools.host.elf import elf_reports
+from tools.host.checks import file_sha, require, sha
+from tools.host.newc import valid_name
 
 
 # PR1.3 clock.css explicitly names these Blanco images, independently of

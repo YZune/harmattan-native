@@ -8,7 +8,7 @@ import shutil
 import time
 
 from image import CMDLINE, MAGIC, PAGE, require
-import host_work
+from shared import host_work
 import image_store
 import linux739
 

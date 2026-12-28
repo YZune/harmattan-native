@@ -39,7 +39,7 @@ import wcn739
 
 from image import PAGE, check_dtb, require, sha, verified_tree
 from receiver import check_ui_report_space, decode, report_limit, wide_ui_report
-from retail import CLOCK_IMAGES, accent_images, read_originals
+from core.pr13.retail import CLOCK_IMAGES, accent_images, read_originals
 
 RETAIL = {
     'usr/bin/meegotouchhome': 'ed36fd7097327d490ec8ea5ada334d37382573a2cbb1fb81907ee9e899cb0f76',

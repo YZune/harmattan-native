@@ -7,9 +7,9 @@ import subprocess
 from pathlib import Path
 
 import check
-import host_work
-import retail
-from image import require, sha, file_sha
+from tools.host import host_work
+from core.pr13 import retail
+from tools.host.checks import file_sha, require, sha
 
 BASE = check.HOST
 START = BASE.parents[1]/'common/armel/start-armel-libc.S'

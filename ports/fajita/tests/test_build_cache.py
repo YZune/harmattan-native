@@ -148,8 +148,7 @@ class TestCache(unittest.TestCase):
         tree = image.Tree()
         for path in ['bin/xbridge', 'etc/live-auth', 'init', 'lib/shared', 'var/lib/dbus/machine-id', 'var/other']:
             tree.file(path, path.encode()*40)
-        spans = []
-        raw = tree.pack(exclude=spans)
+        raw, spans = tree.pack_with_spans(build_cache.PRIVATE)
         self.assertEqual(raw, tree.pack())
         self.assertEqual(len(spans), 3)
         for start, end in spans:

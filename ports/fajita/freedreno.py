@@ -8,8 +8,7 @@ import tarfile
 
 import compositor
 import cross
-import host_resources
-import host_work
+from shared import host_resources, host_work
 from image import file_sha, require
 from packages import payload
 

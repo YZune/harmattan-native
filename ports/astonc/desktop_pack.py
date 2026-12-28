@@ -7,7 +7,8 @@ import desktop_files as originals
 import renderer
 import softpipe
 import pr13
-from image import require, sha, valid_name
+from tools.host.checks import require, sha
+from tools.host.newc import valid_name
 
 PLAN = 'etc/astonc.list'
 PACK = 'desktop.z'
@@ -17,7 +18,7 @@ INPUTS = tuple(renderer.PORT/name for name in (
     'desktop_files.py', 'desktop_pack.py', 'renderer.py', 'softpipe.py',
     'pbuffer.rs', 'inflate.rs', 'supplement.rs', 'session.rs',
     'scene.rs', 'pages.rs', 'windows.rs', 'flip.rs', 'xroot.rs'))
-SHARED = ('compositor.py', 'retail.py', 'gles_api.py', 'freedreno.py', 'gles-worker.c',
+SHARED = ('compositor.py', 'gles_api.py', 'freedreno.py', 'gles-worker.c',
           'gles-client.c', 'egl-window.c', 'app-gles-stubs.c', 'compositor-compat.c',
           'paint.cpp', 'raster.cpp', 'motion_tag.h', 'motion_quad.h', 'egl_pixmap.h')
 BASE = {originals.CRYPTO, renderer.HELPER, PLAN}

@@ -12,15 +12,14 @@ import sys
 
 import reference
 
-HOST = Path(__file__).resolve().parents[1]/'fajita'
-sys.path.insert(0, str(HOST))
+ROOT = Path(__file__).resolve().parents[2]
+HOST = ROOT/'ports/fajita'
+sys.path[:0] = [str(ROOT), str(HOST)]
 import build_linux739
 import build_panel
 import cross
-import fdt
-import host_resources
-import host_work
-from image import file_sha, require
+from tools.host import fdt, host_resources, host_work
+from tools.host.checks import file_sha, require
 
 
 # These options make the object checks exercise the intended paths. This is

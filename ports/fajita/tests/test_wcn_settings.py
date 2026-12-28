@@ -11,7 +11,7 @@ from xml.etree import ElementTree as ET
 SRC = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SRC))
 import image
-import retail
+from shared import retail
 import wcn_settings
 import wcn_station
 

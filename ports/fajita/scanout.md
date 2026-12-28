@@ -571,14 +571,14 @@ The ARM64 bridge shares an allocation-free Rust library with the display queue. 
 
 | Module | Responsibility |
 |---|---|
-| [Touch](scanout/input/touch.rs) | Track presses, motion, cancellation and release. For an eligible margin press, send the edge point first and keep the actual point for the following move. Rotate pixel centres into Xorg coordinates. |
-| [Contacts](scanout/input/contacts.rs) | Keep type B axes across reports and map up to 32 slots to six stable mtev IDs. Reserve lifted IDs until the next report. Standby rejects overlapping fingers even when the extra finger lifts before synchronization. |
-| [mtev](scanout/input/mtev.rs) | List every active finger for each type A report. On the last lift, repeat the last contact list and send the button release in its own report. |
+| [Touch](../../adapters/input/touch.rs) | Track presses, motion, cancellation and release. For an eligible margin press, send the edge point first and keep the actual point for the following move. Rotate pixel centres into Xorg coordinates. |
+| [Contacts](../../adapters/input/contacts.rs) | Keep type B axes across reports and map up to 32 slots to six stable mtev IDs. Reserve lifted IDs until the next report. Standby rejects overlapping fingers even when the extra finger lifts before synchronization. |
+| [mtev](../../adapters/input/mtev.rs) | List every active finger for each type A report. On the last lift, repeat the last contact list and send the button release in its own report. |
 | [Forwarding](scanout/input/forward.rs) | Share press, cancellation and release state between desktop mtev and XTest probes. A failed send cancels attribution while preserving the final release. |
 
 The [C bridge](bridge.c) reads evdev, recovers slots after a sync loss, [queries the window under a contact](swipe_input.h) and [writes native events](mtev.h). Standby timing and the original [Nokia Swipe and Home gesture handling](mcompositor.md#pr13-xorg-and-mtev) are unchanged. The [launch metrics test](tests/launch_metrics.c) calls the production forwarding interface with simulated external operations. The [C stream test](tests/mtev.c) compares both axes with the Rust output and checks every event in both [Motion pinch sequences](motion_check.h).
 
-Run `python3.12 -B ports/fajita/check_gles.py --touch` to cross-compile the bridge library and exercise the [Rust model](scanout/input/tests.rs), [C touch](tests/touch.c), [slot](tests/contacts.c), mtev and [companion](tests/companion_touch.c) tests offline. The [Xvfb check](README.md#validation) with `--linux-739 --sanitizers --lock-stress` also exercises 1,024 lower-margin unlock drags.
+Run `python3.12 -B ports/fajita/check_gles.py --touch` to cross-compile the bridge library and exercise the [Rust model](../../adapters/input/tests.rs), [C touch](tests/touch.c), [slot](tests/contacts.c), mtev and [companion](tests/companion_touch.c) tests offline. The [Xvfb check](README.md#validation) with `--linux-739 --sanitizers --lock-stress` also exercises 1,024 lower-margin unlock drags.
 
 For targeted development on [7.3.9 RAM](gles.md#build-one-739-ram-image), use separate `motion`, `interaction` and `settings` replays. They cover two-finger zoom and edges, press and cancel, and single-tap rejection and double-tap wake respectively. Full acceptance of input-driver changes requires [L4](README.md#validation-levels-and-evidence-reuse).
 

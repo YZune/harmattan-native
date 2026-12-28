@@ -7,7 +7,7 @@ import struct
 import ram
 import desktop_report
 import usb_identity
-from image import require, sha
+from tools.host.checks import require, sha
 
 PAGE = 4096
 PAGING = (1 << 43) | (1 << 9) | 1  # MSM paging attached, MDSS group and SMMU driver

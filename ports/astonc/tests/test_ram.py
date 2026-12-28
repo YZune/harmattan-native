@@ -124,6 +124,25 @@ class Container(unittest.TestCase):
             with self.assertRaises(ValueError):
                 ram.check_config(text.replace(f'CONFIG_{key}=y', ''))
 
+    def test_common_sources_follow_each_profile_and_detect_changes(self):
+        flags = dict(panel=True, fastboot=True, xorg=True)
+        plain = ram.provenance()['shared']
+        gui = ram.provenance(True, **flags)['shared']
+        live = ram.provenance(True, touch=True, **flags)['shared']
+        replay = ram.provenance(True, home=True, swipe=True, replay=True, **flags)['shared']
+        self.assertIn('tools/host/newc.py', plain)
+        self.assertNotIn('core/pr13/retail.py', plain)
+        self.assertIn('core/pr13/retail.py', gui)
+        self.assertIn('adapters/display/geometry.rs', gui)
+        files = {'adapters/input/'+n for n in ('mod.rs', 'contacts.rs', 'mtev.rs', 'touch.rs')}
+        self.assertEqual(live.keys() - gui.keys(), files)
+        self.assertEqual(live, replay)
+        original = ram.file_sha
+        change = 'adapters/input/touch.rs'
+        with patch.object(ram, 'file_sha', lambda p: '0'*64 if p == ram.check.ROOT/change else original(p)):
+            self.assertEqual(ram.provenance(True, **flags)['shared'], gui)
+            self.assertEqual(ram.provenance(True, touch=True, **flags)['shared'], live | {change: '0'*64})
+
     def test_touch_is_separate_and_only_with_pr13_and_aa551(self):
         with self.assertRaises(ValueError):
             ram.provenance(True, panel=True, fastboot=True, touch=True)

@@ -5,8 +5,8 @@ from pathlib import Path
 import re
 import secrets
 
-import host_work
-from image import require, sha
+from tools.host import host_work
+from tools.host.checks import require, sha
 
 DEFAULT = Path('artifacts/astonc-local')
 PRODUCT = 'Harmattan Ace 3 RAM'
