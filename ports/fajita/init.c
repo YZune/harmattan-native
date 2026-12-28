@@ -600,6 +600,12 @@ int main(void) {
     if (active_timer < 0)
         reboot_loader();
 #endif
+#ifdef WCN739_DAILY
+    /* Try the original still before the runtime and bus probes. The
+     * normal loop retries discovery if the panel is still binding. */
+    if (!power_sample(0))
+        show_startup_logo(start);
+#endif
     int ok = run("arm64", (char *[]){"/bin/arm64", 0}, "HARMATTAN_ARM64_EXEC_OK");
     ok &= run("arm32", (char *[]){"/bin/armv7", 0}, "HARMATTAN_ARM32_EXEC_OK");
     ok &= run("Nokia BusyBox",
@@ -686,7 +692,7 @@ int main(void) {
         /* Overlap the checked RAM transfer with panel observation once
          * USB enumerates. Only the paired reader sends a matching pack.
          * Driver startup still waits for the panel and the pack result.
-         * Keep Desktop's original startup order for the Gallery miner. */
+         * Desktop acceptance keeps its original Gallery miner order. */
         if (!finish_at && !sampled && !loader && port >= 0) {
             char path[sizeof controller + 32], state[32];
             snprintf(path, sizeof path, "/sys/class/udc/%s/state", controller);
@@ -738,10 +744,20 @@ int main(void) {
         static int started;
         if (sampled && !finish_at && !started) {
             if (hardware_service > 0) {
-                if (sensors_ready()) {
-                    started = 1;
+                int complete = sensors_ready();
+#ifdef WCN739_DAILY
+                extern unsigned char fajita_startup_step(unsigned char *, _Bool, _Bool);
+                static unsigned char startup_state;
+                unsigned char actions = fajita_startup_step(&startup_state,
+                    strstr(report, "\nDSP slpi=1 rpc=1 reader=1\n") != NULL, complete);
+                if (actions & 1)
+                    prepare_view();
+                started = actions & 2;
+#else
+                started = complete;
+#endif
+                if (started)
                     start_view();
-                }
             } else if (loader < 0 || ms() - start > 15000) {
                 say("Early return: compositor extension unavailable\n");
                 finish_at = ms() + 2600;

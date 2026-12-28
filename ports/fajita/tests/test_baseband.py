@@ -255,13 +255,18 @@ class Baseband(unittest.TestCase):
         self.assertRaises(ValueError, hardware.check_modem_report, text, 'online', 300, rf=True, **CURRENT)
 
     def test_daily_startup_uses_first_complete_live_record(self):
-        desktop = b'boot\nMODE desktop=ready\n'
+        logo = b'boot\nBOOT_LOGO readback=1 stride=4352 ms=985\n'
+        present = logo+b'PRESENT updates=1 contacts=0\n'
+        desktop = present+b'MODE desktop=ready\n'
         ims = desktop+b'IMSD registration=ok state=registered access=wwan\n'
         data = ims+b'MOBILE libconic\n'
         report = data+b'PHONE stage=listen\nMOBILE libconic\n'
-        times = [(1, len(desktop)), (2, len(ims)), (3, len(data)), (4, len(report))]
+        times = [(1, len(logo)-1), (2, len(logo)), (3, len(present)-1), (4, len(present)),
+                 (5, len(desktop)), (6, len(ims)), (7, len(data)), (8, len(report))]
         self.assertEqual(baseband.daily_startup_ms(report, times),
-                         dict(desktop=1, data=3, ims=2, incoming=4))
+                         dict(logo=2, present=4, desktop=5, data=7, ims=6, incoming=8))
+        for field in (b'readback=1', b'updates=1'):
+            self.assertRaises(ValueError, baseband.daily_startup_ms, report.replace(field, field+b'0'), times)
         self.assertRaises(ValueError, baseband.daily_startup_ms, report, times[:-1])
         self.assertRaises(ValueError, baseband.daily_startup_ms, report.replace(b'wwan', b'wlan'), times)
 

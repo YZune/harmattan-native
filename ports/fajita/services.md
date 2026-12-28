@@ -121,7 +121,11 @@ The 6T uses the SDM845 sensor DSP (SLPI). The original RM-696 software expects a
 
 The [driver](fajita_apds.c) exposes `/dev/apds990x0`. It rounds ambient light to integer lux and maps binary far and near to 0 and 1023. The unused raw fields remain zero. Each open receives a [14-byte record](apds_sample.h) once both channels have reported, then independent read and poll notifications. Multiple updates before a read coalesce to the latest values. A stopped transport returns an error. The former fixed uncovered read has been removed.
 
-Following `/etc/init/group-mce.conf` and `sensord.conf`, PID 1 launches MCE and then the original `/usr/sbin/sensord`. Both read synchronously during initialization. PID 1 keeps monitoring the device for up to 18 seconds while waiting for the first sample. A timeout leaves the session diagnosable and fails verification. The desktop timer starts separately. The two consumers have different roles.
+Following `/etc/init/group-mce.conf` and `sensord.conf`, PID 1 launches MCE and then the original `/usr/sbin/sensord`. Both read synchronously during initialization. PID 1 keeps monitoring the device for up to 18 seconds while waiting for the first sample. A timeout leaves the session diagnosable and fails verification. The desktop timer starts separately.
+
+On [daily RAM](hardware.md#daily-ram-wi-fi), the [startup adapter](scanout/startup.rs) lets Xorg, MCE, sensord, the compositor and the display bridge initialize once the sensor transport is running. MCE and sensord can block on their first reads. Leave the animation signal, Home launch and service checks until the sample wait finishes. Signalling earlier made the original wave advance before scanout could display it.
+
+The two consumers have different roles.
 
 * MCE loads the original ALS brightness filter and proximity module. The panel still uses the five bounded Settings levels. Automatic panel brightness and pocket behavior remain unverified.
 * Sensorfw loads the original ALS and proximity adaptors and sensor channels. Qt Mobility uses the MeeGo plugin, libsensorclient, the system bus and `/tmp/sensord.sock`. This service supplies `Environment.IsDark` and `Environment.IsBright` to ContextKit.

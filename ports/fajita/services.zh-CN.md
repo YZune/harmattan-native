@@ -121,7 +121,11 @@ CallUi 使用 `QMeeGoLivePixmap` 绘制来电状态栏。6T 的离线来电复�
 
 [驱动](fajita_apds.c)提供 `/dev/apds990x0`，将照度四舍五入为整数 lux，将远、近两种状态分别映射为 0 和 1023。未使用的原始值字段保留为零。两路都取得首样本后，每次打开设备都可以读取一条 [14 字节记录](apds_sample.h)，后续各自独立接收可读通知。一次读取前的多次变化合并为最新状态。传输进程退出后，读取返回错误。此前固定返回无遮挡的拦截已移除。
 
-PID 1 依据 `/etc/init/group-mce.conf` 和 `sensord.conf` 的顺序启动 MCE 和原版 `/usr/sbin/sensord`。两者初始化时都会同步读取设备，因此 PID 1 最多等 18 秒取得首样本，期间继续监测设备。超时后保留诊断能力，验收失败。桌面会话单独计时。两条消费路径分别负责不同的工作。
+PID 1 依据 `/etc/init/group-mce.conf` 和 `sensord.conf` 的顺序启动 MCE 和原版 `/usr/sbin/sensord`。两者初始化时都会同步读取设备，因此 PID 1 最多等 18 秒取得首样本，期间继续监测设备。超时后保留诊断能力，验收失败。桌面会话单独计时。
+
+[日常 RAM 版](hardware.zh-CN.md#日常-ram-联网)的[启动适配层](scanout/startup.rs)在传感器传输进程启动后，就允许 Xorg、MCE、sensord、合成器和显示桥开始初始化。MCE 和 sensord 的首次读取可能阻塞。PID 1 等到首样本到达或超时后，再发出动画信号、启动 Home 并检查各项服务。实测过早发信号会让原版波纹动画在屏幕能显示之前就开始播放。
+
+两条消费路径分别负责不同的工作。
 
 * MCE 加载原版环境光亮度过滤器和接近模块。面板仍由设置中的五档亮度控制。面板自动调光和放入口袋时的行为尚未验证。
 * sensorfw 加载原版环境光和接近适配器及传感器通道。Qt Mobility 通过 MeeGo 插件、libsensorclient、系统总线和 `/tmp/sensord.sock` 接收数据。此服务向 ContextKit 提供 `Environment.IsDark` 和 `Environment.IsBright`。

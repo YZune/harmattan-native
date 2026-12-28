@@ -611,7 +611,11 @@ static void session_environment(void) {
 #ifdef LIVE_SESSION
 #include "live_session.h"
 #endif
+#ifdef WCN739_DAILY
+static void prepare_view(void) {
+#else
 static void start_view(void) {
+#endif
 #ifdef WITH_RETAIL_UI
     if (chown("/var/opt/rovio/angrybirdsfreemagic", 1000, 1000))
         reboot_loader();
@@ -920,6 +924,15 @@ static void start_view(void) {
     /* Start clients once the display observer is listening for their maps. */
     for (int i = 0; i < 40 && access("/tmp/observer-ready", F_OK); i++)
         usleep(25000);
+#ifdef WCN739_DAILY
+}
+
+/* The stock compositor waits for MCE. Start its animation clock only
+ * after the synchronous sensor readers can finish initialization. */
+static void start_view(void) {
+    if (bridge <= 1)
+        return;
+#endif
 #ifdef WITH_MCOMPOSITOR
     start_animation();
 #endif

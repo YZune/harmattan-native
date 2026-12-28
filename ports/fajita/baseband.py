@@ -246,16 +246,18 @@ def observation(text, *, causes=False, gw=False, activation=False, rf=False, onl
 
 def daily_startup_ms(report, times):
     """First verified USB prefix containing each milestone, in receiver time."""
-    events = {'desktop': b'MODE desktop=ready', 'data': b'MOBILE libconic',
+    # The still is already on fbdev before the first X presentation.
+    # Neither timestamp is a measurement of physical brightness.
+    events = {'logo': rb'BOOT_LOGO readback=1 stride=[0-9]+ ms=[0-9]+',
+              'present': rb'PRESENT updates=1 contacts=[0-9]+',
+              'desktop': b'MODE desktop=ready', 'data': b'MOBILE libconic',
               'ims': b'IMSD registration=ok state=registered access=wwan',
               'incoming': b'PHONE stage=listen'}
     result = {}
     for name, marker in events.items():
-        line = b'\n'+marker+b'\n'
-        start = report.find(line)
-        require(start >= 0, 'missing daily startup event '+name)
-        end = start+len(line)
-        result[name] = next((ms for ms, size in times if size >= end), None)
+        match = re.search(b'\n'+marker+b'\n', report)
+        require(match, 'missing daily startup event '+name)
+        result[name] = next((ms for ms, size in times if size >= match.end()), None)
         require(result[name] is not None, 'missing live daily event '+name)
     return result
 
