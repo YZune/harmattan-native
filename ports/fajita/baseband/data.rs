@@ -176,6 +176,8 @@ mod live {
         pipes: [u32; 2],
         handle: u32,
         deadline: i64,
+        #[cfg(mobile)]
+        client: crate::mobile::Client,
         link: Link,
         web: u8,
         web_done: bool,
@@ -191,6 +193,8 @@ mod live {
                 pipes: [0; 2],
                 handle: 0,
                 deadline: 0,
+                #[cfg(mobile)]
+                client: crate::mobile::Client::new(),
                 link: Link::new(),
                 web: 0,
                 web_done: false,
@@ -229,6 +233,13 @@ mod live {
             }
             self.pipes = Link::pipes()?;
             io.report(format_args!("BASEBAND data=begin\n"))?;
+            #[cfg(mobile)]
+            {
+                let _ = inventory;
+                self.deadline = now + 25000;
+                self.client.start()
+            }
+            #[cfg(not(mobile))]
             self.send(io, inventory, now, Op::Open)
         }
 
@@ -236,13 +247,33 @@ mod live {
             if self.handle != 0 && self.op != Op::Stop {
                 let _ = self.send(io, inventory, 0, Op::Stop);
             }
+            #[cfg(mobile)]
+            self.client.close();
             let _ = self.link.clear();
             self.handle = 0;
         }
 
         pub fn poll(&mut self, io: &mut impl Io, inventory: &Inventory, now: i64) -> Result<bool> {
-            if now >= self.deadline || now >= 199000 {
+            if now >= self.deadline || now >= 199000 + crate::EXTRA_MS {
                 return Err("data-timeout");
+            }
+            #[cfg(mobile)]
+            {
+                let pending = !self.client.requested;
+                self.client.read(io)?;
+                if pending {
+                    if self.client.requested {
+                        self.send(io, inventory, now, Op::Open)?;
+                    }
+                    return Ok(false);
+                }
+                if self.op == Op::Stop && self.handle == 0 {
+                    if now >= self.deadline - 500 {
+                        self.client.close();
+                        return Ok(true);
+                    }
+                    return Ok(false);
+                }
             }
             if self.web != 0 {
                 if let Some(code) = self.link.wait()? {
@@ -258,7 +289,11 @@ mod live {
                     self.web_done = true;
                 }
                 // Include a full 10 s link monitor interval even on a fast response.
-                if self.web_done && now >= self.link.since + 11500 {
+                #[cfg(mobile)]
+                let finished = self.client.release;
+                #[cfg(not(mobile))]
+                let finished = now >= self.link.since + 11500;
+                if self.web_done && finished {
                     let (tx, rx) = self.link.traffic()?;
                     io.report(format_args!("BASEBAND data=traffic tx={tx} rx={rx}\n"))?;
                     self.web = 0;
@@ -309,7 +344,14 @@ mod live {
                     ("started", Op::Settings)
                 }
                 Op::Settings => {
-                    if let Err(e) = settings(&f).and_then(|lease| self.link.configure(lease, now)) {
+                    if let Err(e) = settings(&f).and_then(|lease| {
+                        #[cfg(mobile)]
+                        let payload = [lease.ip, lease.dns];
+                        self.link.configure(lease, now)?;
+                        #[cfg(mobile)]
+                        self.client.notify(payload.as_flattened())?;
+                        Ok(())
+                    }) {
                         // A local setup error still owns a PDN. Wait for Stop
                         // Network before reporting the failed configuration.
                         self.failure = Some(e);
@@ -319,7 +361,7 @@ mod live {
                     io.report(format_args!("BASEBAND data=up dns=1 route=1\n"))?;
                     self.link.probe(1)?;
                     self.web = 1;
-                    self.deadline = (now + 45000).min(187000);
+                    self.deadline = (now + 45000).min(187000) + crate::EXTRA_MS;
                     return Ok(false);
                 }
                 Op::Stop => {
@@ -330,6 +372,13 @@ mod live {
                     if let Some(e) = self.failure {
                         return Err(e);
                     }
+                    #[cfg(mobile)]
+                    {
+                        self.client.notify(&[0])?;
+                        self.deadline = now + 2500;
+                        return Ok(false);
+                    }
+                    #[cfg(not(mobile))]
                     return Ok(true);
                 }
             };

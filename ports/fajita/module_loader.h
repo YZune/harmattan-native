@@ -21,7 +21,7 @@ static int load_modules(const char *group, int (*allow)(void *), void *context) 
             error = errno;
             break;
         }
-#ifdef WITH_WLAN_TRIAL
+#if defined(WITH_WLAN_TRIAL) || defined(WCN739_MOBILE)
         if (allow)
             dprintf(1, "WLAN inserting=%d\n", count + 1);
 #endif
@@ -33,7 +33,7 @@ static int load_modules(const char *group, int (*allow)(void *), void *context) 
         if (error)
             break;
         ++count;
-#ifdef WITH_WLAN_TRIAL
+#if defined(WITH_WLAN_TRIAL) || defined(WCN739_MOBILE)
         if (allow)
             dprintf(1, "WLAN inserted=%d\n", count);
 #endif

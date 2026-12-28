@@ -38,7 +38,7 @@ static int cellular_pair[2] = {-1, -1};
 static int vt = -1;
 /* Offline motion logs include the per-swap paths and page readbacks.
  * Workload logs include every observed task. Keep the ordinary bound. */
-#if defined(WCN739_WEB) || defined(WCN739_INTERACTIVE) || (defined(WCN739_RESIDENT) && defined(INSTALLED_DESKTOP))
+#if defined(WCN739_WEB) || defined(WCN739_INTERACTIVE) || defined(WCN739_MOBILE_LIVE) || (defined(WCN739_RESIDENT) && defined(INSTALLED_DESKTOP))
 /* The extended session preserves every USB prefix and ten-second lease. */
 static char report[131072];
 #elif defined(WITH_WORKLOAD) || defined(MOTION_CHECK) || defined(SETTINGS_CHECK)
@@ -891,7 +891,7 @@ int main(void) {
 #else
             send_frame();
 #endif
-#if defined(UI_CHECK) || defined(WCN739_WEB) || defined(WCN739_SETTINGS_CHECK)
+#if defined(UI_CHECK) || defined(WCN739_WEB) || defined(WCN739_SETTINGS_CHECK) || (defined(WCN739_MOBILE) && !defined(WCN739_MOBILE_LIVE))
             send_preview();
 #endif
 #ifdef LIVE_SESSION

@@ -61,6 +61,16 @@ The [replay](cellular/replay.rs) checks 19 snapshots before the first lock. It c
 
 Two fresh 7.3.9 RAM runs on the paired 6T passed all 22 observations and eight frames each. They returned to fastboot in 78 and 80 seconds with both slots unchanged. Each cold rebuild reproduced its own image, hardware package and manifest. A separate `connectivity` run kept five network plugins. All 9,505 original inputs in that run matched the cellular builds. This targeted diagnostic checks the recorded pixels and leaves hands-on testing and full L4 acceptance separate.
 
+## Mobile data through ICD2
+
+The live [mobile image](hardware.md#mobile-data-through-icd2) retains the retail ICD2 daemon, GPRS network module, connection settings library, Internet applet, GPRS IAP editor, libconic and Qt ICD bearer. The N9 CSD backend depends on the N9 modem. The [ARM32 Rust adapter](cellular/mobile.rs) provides its required SIM status, CSNet registration and single GPRS context interfaces on the system bus. The GPRS plugin compares `sim_imsi` with SIM.Identity to find the matching IAP. Both sides use the same temporary RAM label. No IMSI is queried from the card. The original status catalog has no LTE label.
+
+PR1.3 MCE needs a writable `/var/lib/mce` on the RAM filesystem to report the requested radio state. The Rust client asks ICD2 to search for GPRS IAPs and requests the CMNET IAP through libconic with `ask_password` disabled in connection settings. The request lasts for this session only. It does not enable automatic reconnection in the profile.
+
+The launcher permits the original `conndlgs` for this image so the GPRS plugin can finish authentication. During a connection, `Properties.GetAll` returns the current IP and DNS addresses, network interface and Linux byte counters. The browser can hold a separate connection reference. To end the test, the client uses the Internet applet's ICD2 `disconnect_req` user flag on the single-IAP bus. ICD2 requests `Context.Delete`. The adapter sends the final signals only after WDS has stopped and the temporary network configuration is gone.
+
+Only the original ICD2 process may create a context, set the `cmnet` APN and request a connection. The [privileged Rust adapter](baseband/mobile.rs) receives a fixed request over a private socket. It owns WDS, RMNET, the route and DNS. Only a successful lease can produce the Connected signal with the interface and addresses. The N9 up/down hooks expect permission to run route tools and update dnsmasq. Here the equivalent hooks check the driver's configuration without giving ICD2 network administration rights. The [offline cellular replay](#offline-cellular-registration) and the low-level `data` image remain separate.
+
 ## Original WLAN station
 
 The [paired station](hardware.md#paired-739-radio-stages) is a temporary client of the PR1.3 stack. Its inputs are the same five network and nine policy plugins as the offline diagnostic. The registered WCN3990 and its `nl80211` interface are visible to the daemons. The test does not install an N9 calibration program or supply a replacement supplicant.

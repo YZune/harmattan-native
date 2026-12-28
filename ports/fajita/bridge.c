@@ -902,6 +902,21 @@ static int physical(int input) {
 #include "capture.h"
 #include "ui_contacts.h"
 #include "wcn_ui.h"
+#elif defined(WCN739_MOBILE) && !defined(WCN739_MOBILE_LIVE)
+#define FRAME_DIR "/run/mobile-frames"
+#include "capture.h"
+/* Only the two foreground windows requested by the paired mobile run. */
+static int mobile_frame(void) {
+    static int index;
+    if (index >= 2 || real_events || locking() || guard.standby || pages.fd < 0 ||
+        front != (index ? BROWSER_APP : DCP_APP) || !win[front] ||
+        access(index ? "/tmp/mobile-page" : "/tmp/mobile-settings", F_OK))
+        return 1;
+    if (!retire_frames(0) || !front_active())
+        return 0;
+    scale_reference();
+    return readback(frame) && capture(index++);
+}
 #elif defined(WCN739_WEB)
 #define FRAME_DIR "/run/wcn-frames"
 #include "capture.h"
@@ -1124,8 +1139,10 @@ int main(int argc, char **argv) {
             light.activity = msec();
         }
 #endif
-#if defined(WCN739_SETTINGS_CHECK) || defined(WCN739_WEB)
-#ifdef WCN739_SETTINGS_CHECK
+#if defined(WCN739_SETTINGS_CHECK) || defined(WCN739_WEB) || (defined(WCN739_MOBILE) && !defined(WCN739_MOBILE_LIVE))
+#ifdef WCN739_MOBILE
+        if (ready && !mobile_frame()) {
+#elif defined(WCN739_SETTINGS_CHECK)
         if (real_events || (ready && !settings_frame(now))) {
 #else
         if (ready && !web_frame(now)) {

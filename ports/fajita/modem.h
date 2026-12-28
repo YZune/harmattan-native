@@ -291,7 +291,7 @@ static int radio_health(struct radio_inputs *in, enum radio_stage stage, int qui
     in->wlan = !access("/sys/class/net/wlan0", F_OK);
     if (!in->wlan && errno != ENOENT)
         return radio_fail("interface");
-#ifdef WITH_WLAN_TRIAL
+#if defined(WITH_WLAN_TRIAL) || defined(WCN739_MOBILE)
     if (stage >= LOAD_WLAN && host_token() != 1)
         return radio_fail("host");
     /* Observe registration without opening a wireless socket. Linux
@@ -358,9 +358,9 @@ static int radio_recheck(struct radio_inputs *in, const struct radio *phase) {
     return 1;
 }
 
-#ifndef WITH_MODEM_POWER
+#if !defined(WITH_MODEM_POWER) || defined(WCN739_MOBILE)
 static int wlan_guard(void *context) {
-#ifdef WITH_WLAN_TRIAL
+#if defined(WITH_WLAN_TRIAL) || defined(WCN739_MOBILE)
     /* Let PID 1 publish the step before entering the kernel. Poll through
      * the pause and check again immediately before the syscall. */
     for (int i = 0; i < 3; ++i) {
@@ -433,8 +433,15 @@ static int radio_step(long now, int quiet, struct radio_inputs *in) {
             return radio_fail("mss");
         dprintf(1, "MODEM started=1\n");
 #ifdef WITH_MODEM_POWER
+#ifdef WCN739_MOBILE
+    } else if (stage == LOAD_WLAN) {
+        if (!load_modules("wifi", wlan_guard, in))
+            return 0;
+#endif
     } else if (stage == RADIO_RUNNING) {
-#ifdef WITH_WLFW_CHECK
+#ifdef WCN739_MOBILE
+#define MODEM_ENDPOINT " wlfw=1 wlan_down=1"
+#elif defined(WITH_WLFW_CHECK)
 #define MODEM_ENDPOINT " wlfw=1"
 #else
 #define MODEM_ENDPOINT ""

@@ -76,6 +76,9 @@ public:
 
 extern "C" {
 int cellular_main(const char *);
+#ifdef WCN739_MOBILE
+int mobile_hook(int, char **);
+#endif
 void cellular_events() { QCoreApplication::processEvents(); }
 
 SimObserver *cellular_open() {
@@ -165,6 +168,11 @@ bool cellular_owner(const char *service, unsigned *pid, unsigned *uid, char *nam
 }
 
 int main(int argc, char **argv) {
+#ifdef WCN739_MOBILE
+    int result = mobile_hook(argc, argv);
+    if (result >= 0)
+        return result;
+#endif
     QCoreApplication app(argc, argv);
     return argc == 2 ? cellular_main(argv[1]) : 1;
 }

@@ -56,7 +56,7 @@ static int observe_wlancond(void) {
     }
     return 1;
 }
-#else
+#elif defined(PROBE_CONNECTIVITY)
 static int start_connectivity(void) {
     if (!run("PR1.3 board before", (char *[]){"/bin/connectivity-board", "before", NULL}, "ICD_VERSION "))
         return 0;

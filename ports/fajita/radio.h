@@ -97,10 +97,10 @@ static inline enum radio_stage radio_next(struct radio *r, long now, int quiet,
     int host = base && (s.present & RMTFS);
     /* A remote IPA announcement is not proof of a completed handshake. */
     int ready = host && ipa == 1 && (s.present & IPA_MODEM);
-#if !defined(WITH_MODEM_POWER) || defined(WITH_WLFW_CHECK)
+#if !defined(WITH_MODEM_POWER) || defined(WITH_WLFW_CHECK) || defined(WCN739_MOBILE)
     ready = ready && (s.present & WLFW);
 #endif
-#ifdef WITH_MODEM_POWER
+#if defined(WITH_MODEM_POWER) && !defined(WCN739_MOBILE)
     int unexpected_wlan = wlan || r->stage == LOAD_WLAN;
 #else
     int unexpected_wlan = (r->stage < LOAD_WLAN && wlan) || (r->stage == RADIO_RUNNING && !wlan);
@@ -162,7 +162,7 @@ static inline enum radio_stage radio_next(struct radio *r, long now, int quiet,
         }
         break;
     case START_MODEM:
-#ifdef WITH_MODEM_POWER
+#if defined(WITH_MODEM_POWER) && !defined(WCN739_MOBILE)
         if (ready && quiet)
             r->stage = RADIO_RUNNING;
 #else

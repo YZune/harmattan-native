@@ -87,6 +87,12 @@
 #if defined(WCN739_DIRECT) && !defined(WCN739_DRIVER)
 #error Direct authorization requires the separate WCN driver
 #endif
+#if defined(WCN739_MOBILE_LIVE) && (!defined(WCN739_MOBILE) || UI_SECONDS < 420 || UI_SECONDS > 1800)
+#error Interactive cellular data needs its own bounded mobile image
+#endif
+#ifdef WCN739_MOBILE
+#define WCN739_DATA 1
+#endif
 #ifdef WCN739_DATA
 #ifdef WCN739_ONLINE
 #error Select one cellular diagnostic image
@@ -125,7 +131,8 @@
 #if !defined(FAJITA_LINUX_739) || !defined(WITH_RETAIL_UI) || !defined(WITH_MCOMPOSITOR) || \
     defined(WCN739_PREFLIGHT) || defined(WITH_STORAGE_SURVEY) || \
     (!defined(WCN739_RESIDENT) && (defined(UI_CHECK) || defined(WITH_RESIDENT))) || \
-    defined(WITH_HOST_POWER) || defined(WITH_WLAN_TRIAL) || (!defined(WCN739_STATION) && UI_SECONDS != 300)
+    defined(WITH_HOST_POWER) || defined(WITH_WLAN_TRIAL) || \
+    (!defined(WCN739_STATION) && !defined(WCN739_MOBILE_LIVE) && UI_SECONDS != 300)
 #error Only dedicated paired WCN739 panels can use the radio
 #endif
 #ifdef WCN739_DRIVER

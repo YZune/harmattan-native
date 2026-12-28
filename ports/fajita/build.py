@@ -136,6 +136,11 @@ def verify_mode(tree, rid, device, keyboard, panel=False, *, standalone=False, u
     init = tree.resolve('init')
     bridge = tree.resolve('bin/xbridge')
     require(rid.encode() in init, 'run ID mismatch')
+    mobile = b'WCN739 stage=mobile\n' in init
+    mobile_check = mobile and b'MOBILE_DESK ready=1\n' not in init
+    require((b'/run/mobile-frames/' in init) == (b'/run/mobile-frames/' in bridge) == mobile_check and
+            (not mobile or panel and not (web or ui_check or standalone) and 'bin/mobile' in tree.rows),
+            'unexpected mobile capture')
     require((b'/run/wcn-frames/' in init) == (b'/run/wcn-frames/' in bridge) == web and
             (not web or (panel and not standalone and not ui_check and b'WCN_WEB ready=1' in init
                          and b'WCN739 stage=station' in init and 'bin/wcn-web' in tree.rows)),
@@ -156,7 +161,7 @@ def verify_mode(tree, rid, device, keyboard, panel=False, *, standalone=False, u
     elif panel and not standalone:
         require(device and device.encode() in init and b'usb_gadget' in init and
                 b'--interactive' in init and b'--automatic' not in init and
-                b'/tmp/screen' not in init and (b'---PNG ' in init) == (web or settings_check) and
+                b'/tmp/screen' not in init and (b'---PNG ' in init) == (web or settings_check or mobile_check) and
                 b'REPLAY' not in bridge and b'/tmp/screen' not in bridge and
                 'bin/notes-read' not in tree.rows, 'unexpected panel replay or capture')
     elif device:
@@ -488,12 +493,14 @@ def assemble(args):
                     flags.append('-DWCN739_SETTINGS_CHECK=1')
     elif wcn:
         flags.append('-DWCN739_'+wcn.upper()+'=1')
+        if wcn739.mobile_live(wcn, args.session_seconds):
+            flags.append('-DWCN739_MOBILE_LIVE=1')
     storage = None
     if data_source is not None:
         storage = resident.mydocs_evidence(*data_source, companion_id,
                                            release=release, lock=lock, station=wcn == 'station')
     init_flags = mode_init_flags(release, bool(gles), data_check, storage)
-    layout(tree, rid, args.chinese, bool(args.hardware), retail_mode, web=network or wcn == 'data', settings=interactive)
+    layout(tree, rid, args.chinese, bool(args.hardware), retail_mode, web=network or wcn in wcn739.DATA, settings=interactive or wcn == 'mobile')
     if install:
         tree.file('etc/install', commission.encode(install), 0o600)
     if rescue or install:
@@ -547,6 +554,9 @@ def assemble(args):
             message_bus.select(retail)
             if probe in probe_groups.OFFLINE_ICD:
                 connectivity.select(retail, probe)
+            if wcn == 'mobile':
+                wcn_station.select_mobile(retail)
+                wcn_settings.select(retail, args.chinese)
             if wcn == 'station':
                 wcn_station.select(retail, web=network, settings=interactive)
                 if interactive:
@@ -592,17 +602,21 @@ def assemble(args):
             compositor.install(tree, gles, scratch)
         retail.install(tree, late=retail_ui.desktop_files(station_rom=resident_mode and wcn == 'station')
                        if retail_mode else (),
-                       omit_aliases=(wcn_station.MCE_ORIGINAL,) if interactive else ())
+                       omit_aliases=(wcn_station.MCE_ORIGINAL,) if interactive or wcn == 'mobile' else ())
         if retail_mode:
             angrybirds.install(tree)
             sensors.install(tree)
             message_bus.install(tree, haptics=haptics, probe=probe, wcn_driver=wcn in wcn739.DRIVERS,
-                                station=wcn == 'station', settings=interactive)
+                                station=wcn == 'station', settings=interactive, mobile=wcn == 'mobile')
             pulse_service.install(tree)
             if haptics:
                 feedback.install(tree)
             retail_ui.sysuid.install(tree)
-            retail_ui.device_mode.install(tree, station=wcn == 'station')
+            retail_ui.device_mode.install(tree, station=wcn in ('station', 'mobile'))
+            if wcn == 'mobile':
+                tree.directory('etc/ssl/certs')
+                for action in ('up', 'down'):
+                    tree.link('etc/gprs/icd-gprs-'+action+'.sh', '/bin/mobile')
             if wcn == 'station':
                 wcn_station.install(tree, web=network, resident=resident_mode)
             desktop.install(tree, music=apps_check)

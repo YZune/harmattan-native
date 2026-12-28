@@ -217,7 +217,7 @@ class Mode:
 
     @property
     def wireless_stack(self):
-        return self.wifi or self.wcn in wcn739.DRIVERS
+        return self.wifi or self.wcn in wcn739.WLAN_MODULES
 
     @property
     def usb_network(self):

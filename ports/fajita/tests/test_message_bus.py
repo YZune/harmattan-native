@@ -26,6 +26,16 @@ class MessageBus(unittest.TestCase):
             system = ET.fromstring(bus.system_bus(original))
             enabled = ET.fromstring(bus.system_bus(original, haptics=True)).find('policy')
             cellular = ET.fromstring(bus.system_bus(original, probe='cellular')).find('policy')
+            mobile = ET.fromstring(bus.system_bus(original, mobile=True)).find('policy')
+            names = {rule.get('own') for rule in mobile.findall('allow')}
+            self.assertTrue({'com.nokia.icd', 'com.nokia.icd2', 'com.nokia.csd.GPRS'} <= names)
+            self.assertFalse({'com.nokia.wlancond', 'com.nokia.eap'} & names)
+            radio = mobile.find('allow[@send_member="req_radio_states_change"]')
+            self.assertEqual(radio.get('send_destination'), 'com.nokia.mce')
+            self.assertEqual(radio.get('send_path'), '/com/nokia/mce/request')
+            self.assertIsNone(cellular.find('allow[@send_member="GetIMSI"]'))
+            self.assertRaises(ValueError, bus.system_bus, original, mobile=True, probe='cellular')
+            self.assertRaises(ValueError, bus.system_bus, original, mobile=True, wcn_driver=True)
             for probe in (None, 'connectivity', 'wlancond', 'lock', 'phone'):
                 ordinary = ET.fromstring(bus.system_bus(original, probe=probe)).find('policy')
                 self.assertFalse([a for a in ordinary.findall('allow')

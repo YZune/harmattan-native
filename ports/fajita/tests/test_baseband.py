@@ -218,11 +218,7 @@ class Baseband(unittest.TestCase):
             verify.check_timeline(out, meta['hardware'])
             self.assertRaises(ValueError, verify.check_timeline, out, stage_meta('baseband')['hardware'])
 
-    def test_cellular_role(self):
-        meta, profile = fixture('data')
-        paired_boot.check_target(profile, meta, panel=True)
-        self.assertIsNone(paired_boot.check_preflight(profile, meta, None))
-        self.assertRaises(ValueError, paired_boot.check_target, profile | dict(wcn739='online'), meta, panel=True)
+    def data_report(self):
         lines = self.online.splitlines()
         for i, line in enumerate(lines):
             if line.startswith('BASEBAND endpoint=wds'):
@@ -239,6 +235,15 @@ class Baseband(unittest.TestCase):
         text = text.replace('MODEM monitor running=1 rmtfs=1 ipa=1 link_down=0 ms=130000',
                             '\n'.join('BASEBAND '+v for v in baseband.DATA[:-1]) +
                             '\nMODEM monitor running=1 rmtfs=1 ipa=1 link_down=0 ms=130000\nBASEBAND '+baseband.DATA[-1])
+        return text
+
+    def test_cellular_role(self):
+        meta, profile = fixture('data')
+        paired_boot.check_target(profile, meta, panel=True)
+        self.assertIsNone(paired_boot.check_preflight(profile, meta, None))
+        self.assertRaises(ValueError, paired_boot.check_target, profile | dict(wcn739='online'), meta, panel=True)
+        text = self.data_report()
+
         def check(report):
             return hardware.check_modem_report(report, 'data', 300, rf=True, **CURRENT)['baseband']
         self.assertEqual(check(text)['data'], dict(ipv4=True, dns=True, https=2, released=True))
@@ -247,6 +252,82 @@ class Baseband(unittest.TestCase):
                          ('data=stopped', 'data=aborted'), ('endpoint=dpm versions=1/0', 'endpoint=dpm versions=2/1')]:
             self.assertRaises(ValueError, check, text.replace(old, new))
         self.assertRaises(ValueError, hardware.check_modem_report, text, 'online', 300, rf=True, **CURRENT)
+
+    def test_mobile_radio(self):
+        steps = ''.join(f'WLAN inserting={n}\nWLAN inserted={n}\n' for n in range(1, 8))
+        text = self.data_report().replace('stage=data', 'stage=mobile').replace(
+            'MODEM ready=', steps+'DRIVER group=wifi count=7 errno=0\nMODEM ready=')
+        for flag in '10':
+            text = text.replace('ipa=1 link_down='+flag, 'ipa=1 link_down='+flag+' wlfw=1 wlan_down=1')
+        for marker, events in (
+                ('begin', 'bus profile icd2 attached sim mce scan iap dialogs request create apn dial'),
+                ('up dns=1 route=1', 'connected libconic settings browser-open properties browser-sample stop-request disconnect'),
+                ('stopped link_down=1', 'disconnected deleted')):
+            line = 'BASEBAND data='+marker+'\n'
+            text = text.replace(line, line+''.join('MOBILE '+e+'\n' for e in events.split()))
+
+        def check(report):
+            return hardware.check_modem_report(report, 'mobile', 300, rf=True, **CURRENT)
+
+        self.assertTrue(check(text)['mobile']['libconic'])
+        for old, new in [('wlan_down=1 ms=0', 'wlan_down=0 ms=0'), ('wlfw=1 ', ''),
+                         ('WLAN inserted=7', ''), ('WLAN inserting=2', 'WLAN inserting=3'),
+                         ('group=wifi count=7', 'group=wifi count=6'), ('WLAN inserted=1', 'WIFI scan=1')]:
+            self.assertRaises(ValueError, check, text.replace(old, new))
+
+    def test_mobile_sequence(self):
+        lines = ["BASEBAND data=begin",
+                 *('MOBILE '+item for item in 'bus profile icd2 attached sim mce scan iap dialogs request sim-status create apn parameter dial'.split()),
+                 "BASEBAND data=dpm", "BASEBAND data=up dns=1 route=1",
+                 *('MOBILE '+item for item in 'connected libconic settings browser-open properties browser-sample stop-request disconnect'.split()),
+                 "BASEBAND data=stopped link_down=1", "MOBILE disconnected", "MOBILE deleted"]
+        text = '\n'+'\n'.join(lines)+'\n'
+        self.assertTrue(baseband.check_mobile(text)['libconic'])
+        live = text
+        for item in ('settings', 'browser-open', 'browser-sample', 'properties'):
+            live = live.replace('MOBILE '+item+'\n', '')
+        self.assertRaises(ValueError, baseband.check_mobile, live)
+        self.assertRaises(ValueError, baseband.check_mobile, text, interactive=True)
+        self.assertFalse(baseband.check_mobile(live, interactive=True)['browser_requested'])
+        manual = live.replace('MOBILE stop-request\n', 'CONTACT count=1 ready=1\n')
+        self.assertTrue(baseband.check_mobile(manual, interactive=True)['disconnected'])
+        self.assertRaises(ValueError, baseband.check_mobile, '\nCONTACT count=1 ready=1\n'+manual, interactive=True)
+        self.assertRaises(ValueError, baseband.check_mobile, manual.replace('MOBILE disconnect\n', ''), interactive=True)
+        for line in lines:
+            if line not in ('MOBILE sim-status', 'MOBILE parameter'):
+                self.assertRaises(ValueError, baseband.check_mobile, text.replace(line+'\n', ''))
+        for extra in ('fault=143', 'libconic', 'dial', 'unknown', 'mce', 'iap'):
+            self.assertRaises(ValueError, baseband.check_mobile, text+'MOBILE '+extra+'\n')
+        self.assertRaises(ValueError, baseband.check_mobile, text+'MOBILE properties\n')
+        wrong = text.replace('MOBILE dial\nBASEBAND data=dpm', 'BASEBAND data=dpm\nMOBILE dial')
+        self.assertRaises(ValueError, baseband.check_mobile, wrong)
+
+    def test_mobile_desktop(self):
+        import receiver
+        meta, profile = fixture('mobile')
+        for seconds in (420, 601, 1800):
+            hw = meta['hardware'] | dict(seconds=seconds)
+            desktop = meta | dict(hardware=hw)
+            paired_boot.check_target(profile, desktop, panel=True)
+            sender = receiver.Sender(desktop, b'x', 1, host_mode='wcn-mobile')
+            proof = sender.ready.removesuffix(b'MOBILE_DESK ready=1\n')
+            self.assertTrue(sender.pending(sender.ready))
+            self.assertFalse(sender.pending(proof))
+            self.assertFalse(sender.pending(sender.ready+b'MOBILE_DESK ready=1\n'))
+            self.assertFalse(receiver.Sender(meta, b'x', 1, host_mode='wcn-mobile').pending(sender.ready))
+        for seconds in (299, 301, 419, 1801, 420.0, True):
+            self.assertRaises(ValueError, wcn739.stage, meta['hardware'] | dict(seconds=seconds))
+        for stage in ('online', 'baseband', 'data'):
+            self.assertFalse(wcn739.duration(stage, 420))
+        self.assertFalse(wcn739.duration('mobile', 420, web=True))
+        self.assertFalse(wcn739.duration('mobile', 420, interactive=True))
+
+    def test_mobile_profile(self):
+        meta, profile = fixture('mobile')
+        paired_boot.check_target(profile, meta, panel=True)
+        self.assertIsNone(paired_boot.check_preflight(profile, meta, None))
+        for stage in ('data', 'online', 'baseband', 'station'):
+            self.assertRaises(ValueError, paired_boot.check_target, profile | dict(wcn739=stage), meta, panel=True)
 
     def test_direct_online_role(self):
         meta, profile = fixture('online')

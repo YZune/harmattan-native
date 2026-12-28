@@ -79,7 +79,7 @@ def check_data(text, result):
     result['data'] = dict(ipv4=True, dns=True, https=2, released=True)
 
 
-def observation(text, *, causes=False, gw=False, activation=False, rf=False, online=False, data=False):
+def observation(text, *, causes=False, gw=False, activation=False, rf=False, online=False, data=False, mobile=False):
     """Only a stable and fully accounted-for snapshot may reach the report."""
     rows = re.findall(r'^BASEBAND ([^\n]+)$', text, re.M)
     require(not gw or causes, 'wrong baseband observation format')
@@ -128,7 +128,8 @@ def observation(text, *, causes=False, gw=False, activation=False, rf=False, onl
         banner += ' data=1'
     require(rows[0] == banner
             and rows[cursor] == 'snapshot=1' and rows[-1] == 'stable=1', 'incomplete baseband snapshot')
-    first = '\nMODEM monitor running=1 rmtfs=1 ipa=1 link_down=1 ms=0\n'
+    suffix = ' wlfw=1 wlan_down=1' if mobile else ''
+    first = f'\nMODEM monitor running=1 rmtfs=1 ipa=1 link_down=1{suffix} ms=0\n'
     require(first in text and text.index(first) < text.index('\nBASEBAND '+banner+'\n')
             and text.index('\nBASEBAND stable=1\n') < text.rfind('\nMODEM monitor '),
             'baseband checks outside the live modem window')
@@ -194,7 +195,7 @@ def observation(text, *, causes=False, gw=False, activation=False, rf=False, onl
     return result
 
 
-def check_live(data, received, samples, *, activation=False, rf=False, online=False, cellular=False):
+def check_live(data, received, samples, *, activation=False, rf=False, online=False, cellular=False, extra_ms=0):
     """Reuse the validated USB journal clock, independent of the device loop."""
     lines = re.findall(rb'^BASEBAND [^\n]+$', data, re.M)
     if cellular:
@@ -203,7 +204,7 @@ def check_live(data, received, samples, *, activation=False, rf=False, online=Fa
                 and lines[22:22+len(DATA)] == [('BASEBAND '+v).encode() for v in DATA], 'missing live data events')
         sequence = [received(line) for line in lines]
         require(sequence == sorted(sequence) and sequence[22] - samples[0][0] >= 115000
-                and sequence[22+len(DATA)-1] - samples[0][0] <= 204000,
+                and sequence[22+len(DATA)-1] - samples[0][0] <= 204000 + extra_ms,
                 'wrong cellular session window')
         del lines[22:22+len(DATA)], lines[9]
     require(len(lines) == (25 if online else 23 if rf else 17 if activation else 15) and samples, 'missing baseband timeline')
@@ -218,8 +219,8 @@ def check_live(data, received, samples, *, activation=False, rf=False, online=Fa
                 and max(25000, times[8]) <= times[9] <= times[10] <= 80000
                 and max(35000, times[10]) <= times[11] <= times[12] <= 90000
                 and 115000 <= times[13] <= 125000 and times[13] <= times[18] <= 150000
-                and 195000 <= times[19] <= times[21] <= 215000
-                and 215000 <= times[22] <= 225000 and times[22] < samples[-1][0] - samples[0][0],
+                and 195000 + extra_ms <= times[19] <= times[21] <= 215000 + extra_ms
+                and 215000 + extra_ms <= times[22] <= 225000 + extra_ms and times[22] < samples[-1][0] - samples[0][0],
                 'missing live RF coverage')
         return
     if activation:
@@ -232,3 +233,54 @@ def check_live(data, received, samples, *, activation=False, rf=False, online=Fa
             and 115000 <= times[8] <= 125000 and times[8] <= times[13] <= 145000
             and 215000 <= times[14] <= 225000 and times[14] < samples[-1][0] - samples[0][0],
             'missing live baseband coverage')
+
+
+def check_mobile(text, *, interactive=False):
+    # Keep the bearer proof separate from the independent HTTPS client.
+    # Status and registration reads can be repeated by PR1.3 on startup.
+    events = re.findall(r'^MOBILE ([^\n]+)$', text, re.M)
+    milestones = ('bus', 'profile', 'icd2', 'attached', 'dialogs', 'request', 'create', 'apn', 'dial',
+                  'connected', 'libconic', 'settings', 'browser-open', 'browser-sample',
+                  'stop-request', 'disconnect', 'disconnected', 'deleted')
+    if interactive:
+        # The original Internet applet can release the IAP before timeout.
+        milestones = tuple(e for e in milestones if e not in
+                           ('settings', 'browser-open', 'browser-sample') and
+                           (e != 'stop-request' or e in events))
+        before, ready, _ = text.partition('\nMOBILE libconic\n')
+        require(ready and '\nCONTACT ' not in before, 'touch before mobile data became ready')
+    # The radio, SIM and search replies come from different bus connections.
+    # All must succeed before the request, but their relative order can vary.
+    discovery = {'sim', 'mce', 'scan', 'iap'}
+    optional = discovery | {'registration', 'sim-status', 'parameter', 'updated', 'icd-status',
+                            'dialog-response', 'properties', 'libconic-down'}
+    require(len(events) == text.count('MOBILE ') and
+            tuple(e for e in events if e not in optional) == milestones, 'incomplete original mobile service cycle')
+    require(all(events.count(e) == 1 and events.index('icd2') < events.index(e) < events.index('request')
+                for e in discovery), 'missing original IAP discovery or radio state')
+    require((interactive or 'properties' in events) and all(
+        events.index('connected') < i < events.index('disconnect')
+        for i, event in enumerate(events) if event == 'properties'), 'missing live GPRS context properties')
+    order = ('BASEBAND data=begin', 'MOBILE bus', 'MOBILE dial', 'BASEBAND data=dpm', 'BASEBAND data=up dns=1 route=1',
+             'MOBILE connected', 'MOBILE libconic' if interactive else 'MOBILE browser-sample', 'MOBILE disconnect',
+             'BASEBAND data=stopped link_down=1', 'MOBILE disconnected', 'MOBILE deleted')
+    offsets = [text.find('\n'+line+'\n') for line in order]
+    require(min(offsets) >= 0 and offsets == sorted(offsets), 'mobile events outside the data session')
+    return dict(icd2=True, libconic=True, settings=not interactive, browser_requested=not interactive,
+                disconnected=True, context_properties='properties' in events, interactive=interactive)
+
+
+def check_frames(session, bilinear):
+    # Only the DCP and browser windows. Check the data and receipts here.
+    # Page content still needs review in the private session.
+    import json
+    from image import sha
+    from verify import reverse_rgb
+    hashes = json.loads((session/'frames.json').read_bytes())
+    require(set(hashes) == {'0', '1'} and len(set(hashes.values())) == 2
+            and set(session.glob('*.png')) == {session/f'frame-{i:02}.png' for i in range(2)},
+            'missing settings or browser frame')
+    for i in range(2):
+        blob = (session/f'frame-{i:02}.png').read_bytes()
+        require(sha(blob) == hashes[str(i)], 'wrong mobile frame')
+        reverse_rgb(blob, bilinear=bilinear)

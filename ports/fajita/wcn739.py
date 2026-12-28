@@ -5,7 +5,8 @@ from image import require
 # Built by the same locked defconfig. Keep the original radio archive intact.
 RMNET_SIZE = 38536
 RMNET_SHA256 = '9c5a5e36c05681bf1c36db9e7520f4be527889f041c57129236aac93a4100810'
-ONLINE = ('online', 'data')
+DATA = ('data', 'mobile')
+ONLINE = ('online', *DATA)
 PROVISIONING = ('activation', *ONLINE)
 OBSERVERS = ('baseband', *PROVISIONING)
 MODEM_ONLY = ('modem', *OBSERVERS)
@@ -20,7 +21,10 @@ SETTINGS_MIN = 420
 LOCAL = ('services', 'driver')
 DIRECT = ('host-driver', 'station')
 DRIVERS = ('driver', *DIRECT)
-FIRMWARE = (*LOCAL, *DIRECT)
+# Mobile shares the WLAN module/firmware set. It has no station,
+# association, credentials or wlancond permission.
+WLAN_MODULES = (*DRIVERS, 'mobile')
+FIRMWARE = (*LOCAL, *DIRECT, 'mobile')
 WITH_PREFLIGHT = ('modem', 'baseband', 'activation', *LOCAL)
 POWERED = (*MODEM_ONLY, *LOCAL, *DIRECT)
 POWER_LAUNCHES = tuple('wcn-'+stage for stage in POWERED)
@@ -96,7 +100,14 @@ def pins(base, *, settings=False):
     return base | kernel | {'modules': base['modules'] | extra}
 
 
+def mobile_live(value, seconds):
+    """The 300 s proof owns the two private captures. Longer sessions never capture."""
+    return value == 'mobile' and type(seconds) is int and 420 <= seconds <= 1800
+
+
 def duration(value, seconds, web=False, *, interactive=False):
+    if mobile_live(value, seconds):
+        return not web and not interactive
     if interactive:
         return (not web and value == 'station' and type(seconds) is int and
                 INTERACTIVE_MIN <= seconds <= 1800)

@@ -96,7 +96,7 @@ class Wcn739(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     linux739.check_mode(meta | changes, base)
             for changes in (dict(wifi=True), dict(usb_network=True), dict(wcn739='power'),
-                            dict(modem_check='preflight'), dict(resident=True), dict(seconds=601)):
+                            dict(modem_check='preflight'), dict(resident=True), dict(seconds=419 if stage == 'mobile' else 601)):
                 with self.assertRaises(ValueError):
                     linux739.check_mode(meta | dict(hardware=meta['hardware'] | changes), base)
             del meta['hardware']['wcn739']
@@ -123,9 +123,9 @@ class Wcn739(unittest.TestCase):
             wcn739.stage(meta['hardware'] | dict(seconds=1800))
         for stage in wcn739.STAGES:
             selected = hardware.paths(False, modem_check=stage, desktop=True, wcd_common=True)
-            self.assertEqual('xl/lib/libcurl.so.4' in selected, stage == 'data')
-            self.assertEqual('modules/rmnet.ko' in selected, stage == 'data')
-            if stage == 'data':
+            self.assertEqual('xl/lib/libcurl.so.4' in selected, stage in wcn739.DATA)
+            self.assertEqual('modules/rmnet.ko' in selected, stage in wcn739.DATA)
+            if stage in wcn739.DATA:
                 self.assertTrue({'xl/lib/libssl.so.3', 'xl/lib/ca-certificates.crt'} <= set(selected))
                 self.assertFalse({'bin/netbox', 'bin/wpa_supplicant', 'xl/lib/libxml2.so.2'} & set(selected))
             if stage != 'station':
@@ -148,7 +148,7 @@ class Wcn739(unittest.TestCase):
                 self.assertEqual(name in selected, mode.baseband)
             self.assertEqual(board.WLANMDSP in selected, stage in wcn739.FIRMWARE)
             groups = board.expected_groups(mode)
-            if stage in wcn739.DRIVERS:
+            if stage in wcn739.WLAN_MODULES:
                 self.assertTrue(set(board.WIRELESS_FIRMWARE).issubset(selected))
                 self.assertEqual(groups['wifi'], wcn739.WLAN)
                 self.assertEqual(groups['wifi'][-2:], ('pwrseq-qcom-wcn', 'ath10k_snoc'))
@@ -160,7 +160,7 @@ class Wcn739(unittest.TestCase):
     def test_original_dialog_launch_target(self):
         with tempfile.TemporaryDirectory() as tmp:
             exe = Path(tmp)/'dialogs'
-            for flags in ([], ['-DWCN739_SETTINGS=1']):
+            for flags in ([], ['-DWCN739_SETTINGS=1'], ['-DWCN739_MOBILE=1']):
                 subprocess.run(['cc', '-std=gnu11', '-Wall', '-Wextra', '-Werror', *flags,
                                 SRC/'tests/invoker.c', '-o', exe], check=True)
                 subprocess.run([exe], cwd=tmp, check=True)
@@ -294,7 +294,7 @@ class Wcn739(unittest.TestCase):
     def test_local_power_gate(self):
         with tempfile.TemporaryDirectory() as tmp:
             exe = Path(tmp)/'gate'
-            for stage in (*wcn739.FIRMWARE, 'web', 'interactive'):
+            for stage in (*wcn739.LOCAL, *wcn739.DIRECT, 'web', 'interactive'):
                 flags = (['-DWCN739_DIRECT=1', '-DWCN739_DRIVER=1'] if stage in wcn739.DIRECT
                          else ['-DWCN739_'+stage.upper()+'=1'])
                 if stage in ('web', 'interactive'):

@@ -24,7 +24,7 @@ static int launch_target(const char *name) {
         "/usr/lib/AccountSetup/bin/sipplugin", "/usr/lib/AccountSetup/bin/skypeplugin",
         "/usr/lib/AccountSetup/bin/twitterplugin", "/usr/lib/AccountSetup/bin/youtubeplugin"};
     if (name) {
-#ifdef WCN739_SETTINGS
+#if defined(WCN739_SETTINGS) || defined(WCN739_MOBILE)
         if (!strcmp(name, "/usr/bin/conndlgs"))
             return CONNECTION_DIALOGS;
 #endif

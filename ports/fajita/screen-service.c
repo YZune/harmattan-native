@@ -176,7 +176,7 @@ int main(void) {
     startup("session_started", 0);
     notify(SCREEN_READY);
     gint64 next = 0;
-#if defined(WCN739_WEB) || defined(WCN739_INTERACTIVE)
+#if defined(WCN739_WEB) || defined(WCN739_INTERACTIVE) || defined(WCN739_MOBILE)
     gint64 visible_until = 0, prevent = 0;
 #endif
     while (dbus_connection_read_write(bus, 40)) {
@@ -197,7 +197,10 @@ int main(void) {
         if (n == 1 && event == SCREEN_DESKTOP) {
 #ifdef WCN739_SETTINGS_CHECK
             visible_until = g_get_monotonic_time() + (gint64)UI_SECONDS * 1000000;
-#elif defined(WCN739_WEB)
+#elif defined(WCN739_MOBILE_LIVE)
+            /* Leave time for registration, then return blanking to MCE. */
+            visible_until = g_get_monotonic_time() + 210000000;
+#elif defined(WCN739_WEB) || defined(WCN739_MOBILE)
             /* Use MCE's normal presentation request only while opening the
              * two pages. Never inject activity or try to unlock the phone. */
             visible_until = g_get_monotonic_time() + 300000000;
@@ -212,7 +215,7 @@ int main(void) {
             dbus_connection_flush(bus);
         }
         gint64 now = g_get_monotonic_time();
-#if defined(WCN739_WEB) || defined(WCN739_INTERACTIVE)
+#if defined(WCN739_WEB) || defined(WCN739_INTERACTIVE) || defined(WCN739_MOBILE)
 #if defined(WCN739_INTERACTIVE) && !defined(WCN739_SETTINGS_CHECK)
         if (visible_until && !access("/run/wcn-connected", F_OK))
             visible_until = now;

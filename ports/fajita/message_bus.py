@@ -41,7 +41,7 @@ def select(retail):
         retail.include(PIN[name][0], name)
 
 
-def system_bus(original, *, haptics=False, probe=None, wcn_driver=False, station=False, settings=False):
+def system_bus(original, *, haptics=False, probe=None, wcn_driver=False, station=False, settings=False, mobile=False):
     """Keep the original system transport, limits and default-deny policy.
     No Aegis, privileged service helper or unrelated system.d services here."""
     require(not settings or station, 'WLAN settings require a real station')
@@ -83,15 +83,27 @@ def system_bus(original, *, haptics=False, probe=None, wcn_driver=False, station
     if probe in probe_groups.OFFLINE_ICD:
         connectivity.policy(policy, probe)
     device_mode.restrict_bus(policy)
-    if probe == 'cellular':
+    if probe == 'cellular' or mobile:
         connectivity.cellular_policy(policy)
+    if mobile:
+        require(not wcn_driver and probe is None, 'mobile requires its own RAM stage')
+        for name in (*connectivity.SERVICES, 'com.nokia.icd_ui'):
+            ET.SubElement(policy, 'allow', own=name)
+            ET.SubElement(policy, 'allow', send_destination=name)
+        ET.SubElement(policy, 'allow', send_destination='com.nokia.csd.SIM',
+                      send_interface='com.nokia.csd.SIM.Identity', send_member='GetIMSI')
+        for iface in ('com.nokia.csd.GPRS', 'com.nokia.csd.GPRS.Context', 'org.freedesktop.DBus.Properties'):
+            ET.SubElement(policy, 'allow', send_destination='com.nokia.csd.GPRS', send_interface=iface)
+        ET.SubElement(policy, 'allow', send_type='method_call', send_destination='com.nokia.mce',
+                      send_path='/com/nokia/mce/request', send_interface='com.nokia.mce.request',
+                      send_member='req_radio_states_change')
     ET.indent(bus, space='  ')
     return ET.tostring(bus) + b'\n'
 
 
-def install(tree, *, haptics=False, probe=None, wcn_driver=False, station=False, settings=False):
+def install(tree, *, haptics=False, probe=None, wcn_driver=False, station=False, settings=False, mobile=False):
     tree.file(SYSTEM, system_bus(tree.resolve(ORIGINAL), haptics=haptics, probe=probe, wcn_driver=wcn_driver,
-                                 station=station, settings=settings))
+                                 station=station, settings=settings, mobile=mobile))
     tree.directory('var/run/dbus')
 
 
@@ -100,6 +112,7 @@ def verify(tree, meta):
     probe = meta.get('probe')
     wcn_driver = (meta.get('hardware') or {}).get('wcn739') in wcn739.DRIVERS
     station = (meta.get('hardware') or {}).get('wcn739') == 'station'
+    mobile = (meta.get('hardware') or {}).get('wcn739') == 'mobile'
     connectivity.verify(tree, meta)
     wcn_station.verify(tree, meta, station)
     settings = (meta.get('hardware') or {}).get('wcn_settings', False)
@@ -111,7 +124,7 @@ def verify(tree, meta):
         require(meta['sources'].get(name) == dict(source=path, sha256=digest) and
                 sha(tree.resolve(name)) == digest, 'changed PR1.3 bus input '+name)
     require(tree.resolve(SYSTEM) == system_bus(tree.resolve(ORIGINAL), haptics=haptics, probe=probe, wcn_driver=wcn_driver,
-                                               station=station, settings=settings) and
+                                               station=station, settings=settings, mobile=mobile) and
             'etc/bus.conf' not in tree.rows and 'usr/share/dbus-1/services/gconf.service' not in tree.rows and
             {p for p in tree.rows if p.startswith('usr/share/dbus-1/system-services/')} ==
             {GCONF, desktop.INFO_SERVICE}, 'unexpected system bus or activation policy')

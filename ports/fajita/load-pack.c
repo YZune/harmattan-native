@@ -101,7 +101,11 @@ int main(void) {
 #else
     const unsigned max_wire = RAM_DESKTOP_WIRE;
 #endif
+#ifdef WCN739_MOBILE
+    const unsigned max_raw = MOBILE_RAW;
+#else
     const unsigned max_raw = DESKTOP_RAW;
+#endif
 #else
     const unsigned max_wire = 64u << 20, max_raw = 160u << 20;
 #endif

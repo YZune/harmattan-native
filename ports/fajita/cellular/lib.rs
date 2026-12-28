@@ -1,13 +1,17 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-//! PR1.3 radio-free SIM and registration adapter. No modem transport,
-//! subscriber identifiers, mutable settings or network administration.
+//! ARM32 CSD bindings. Offline replay and the paired, live CMNET service
+//! have different entry points. Neither receives the subscriber identity.
 #![cfg_attr(not(test), no_std)]
+#![cfg_attr(mobile, allow(dead_code))]
 
 use core::ffi::CStr;
 
 #[cfg(not(test))]
 mod bus;
-#[cfg(not(test))]
+#[cfg(mobile)]
+#[path = "../baseband/timing.rs"]
+mod timing;
+#[cfg(all(not(test), not(mobile)))]
 mod replay;
 
 type Text = &'static CStr;
@@ -106,6 +110,7 @@ impl State {
     // packet data, a legacy radio technology or a real IMSI from registration.
     fn operator(self) -> Text {
         match self.network {
+            Some(Registration::Home) if cfg!(mobile) => c"China Mobile",
             Some(Registration::Home) => c"CMCC Test",
             Some(Registration::Roaming) => c"Roaming Test",
             _ => c"",
@@ -238,9 +243,61 @@ fn expected(index: usize) -> State {
     }
 }
 
+#[cfg(any(test, mobile))]
+fn parameter(key: &[u8], value: &[u8]) -> Option<u8> {
+    match (key, value) {
+        (b"APN", b"cmnet") => Some(b'A'),
+        (b"Username" | b"Password" | b"PDPAddress", b"") | (b"PDPType", b"IP") => Some(b'V'),
+        _ => None,
+    }
+}
+
+#[cfg(any(test, mobile))]
+fn address(bytes: &[u8; 4]) -> [u8; 16] {
+    let mut buf = [0; 16];
+    let mut i = 0;
+    for &v in bytes {
+        if i > 0 {
+            buf[i] = b'.';
+            i += 1
+        }
+        if v >= 100 {
+            buf[i] = b'0' + v / 100;
+            i += 1
+        }
+        if v >= 10 {
+            buf[i] = b'0' + v / 10 % 10;
+            i += 1
+        }
+        buf[i] = b'0' + v % 10;
+        i += 1;
+    }
+    buf[i] = 0;
+    buf
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cmnet_properties() {
+        assert_eq!(parameter(b"APN", b"cmnet"), Some(b'A'));
+        for key in [b"Username".as_slice(), b"Password", b"PDPAddress"] {
+            assert_eq!(parameter(key, b""), Some(b'V'));
+            assert_eq!(parameter(key, b"value"), None);
+        }
+        for (key, value) in [
+            (b"APN".as_slice(), b"ims".as_slice()),
+            (b"APN", b"cmnet\0other"),
+            (b"PDPType", b"IPV6"),
+            (b"Address", b""),
+        ] {
+            assert_eq!(parameter(key, value), None)
+        }
+        assert_eq!(&address(&[255; 4]), b"255.255.255.255\0");
+        assert_eq!(&address(&[10, 1, 2, 0])[..9], b"10.1.2.0\0");
+    }
 
     #[test]
     fn replay_holds_home_across_lock_and_ends_empty() {

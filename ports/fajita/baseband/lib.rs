@@ -8,6 +8,8 @@
 mod data;
 #[cfg(not(test))]
 mod linux;
+#[cfg(mobile)]
+mod mobile;
 mod qmi;
 mod qrtr;
 #[cfg(data)]
@@ -22,7 +24,9 @@ use qrtr::{Address, Inventory, LOOKUPS};
 type Result<T> = core::result::Result<T, &'static str>;
 const LIST_MS: i64 = 20_000;
 const SNAPSHOT_MS: i64 = 120_000;
-const STABLE_MS: i64 = 220_000;
+mod timing;
+use timing::EXTRA_MS;
+const STABLE_MS: i64 = 220_000 + EXTRA_MS;
 const TIMEOUT_MS: i64 = 5_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -263,7 +267,7 @@ impl Observer {
                             self.phase = Phase::Late(false);
                         }
                     }
-                    Phase::Late(locked) if elapsed >= 200_000 => {
+                    Phase::Late(locked) if elapsed >= 200_000 + EXTRA_MS => {
                         self.query(io, Batch::Late, 0, elapsed, locked)?
                     }
                     Phase::Watch if elapsed >= STABLE_MS => {

@@ -5,6 +5,10 @@ use super::{Card, State, Text};
 use core::ffi::{CStr, c_char, c_void};
 use core::ptr::{null, null_mut};
 
+#[cfg(mobile)]
+#[path = "mobile.rs"]
+mod mobile;
+
 type Ptr = *mut c_void;
 type Str = *const c_char;
 type Result<T> = core::result::Result<T, i32>;
@@ -121,7 +125,11 @@ impl Provider {
             for key in &KEYS[2..4] {
                 context_provider_set_string(key.as_ptr(), state.operator().as_ptr());
             }
-            context_provider_set_integer(KEYS[4].as_ptr(), state.bars.into());
+            if cfg!(mobile) {
+                context_provider_set_null(KEYS[4].as_ptr());
+            } else {
+                context_provider_set_integer(KEYS[4].as_ptr(), state.bars.into());
+            }
             context_provider_set_boolean(KEYS[5].as_ptr(), 0);
             // The original catalog has no LTE label. Do not infer a legacy
             // technology from registration or report an active bearer.
@@ -199,7 +207,7 @@ impl Message {
 
     fn error(&self, name: Text) -> Result<Self> {
         Self::owned(unsafe {
-            dbus_message_new_error(self.0, name.as_ptr(), c"Offline replay".as_ptr())
+            dbus_message_new_error(self.0, name.as_ptr(), c"Unsupported request".as_ptr())
         })
     }
 
@@ -260,8 +268,8 @@ impl Message {
             &[Field::string(c"OperatorName", state.operator())]
         } else if !net && interface == GPRS {
             &[
-                Field::number(c"Attached", b'b', 0),
-                Field::number(c"Available", b'b', 0),
+                Field::number(c"Attached", b'b', cfg!(mobile).into()),
+                Field::number(c"Available", b'b', cfg!(mobile).into()),
             ]
         } else {
             return self.error(c"org.freedesktop.DBus.Error.UnknownInterface");
@@ -300,7 +308,7 @@ impl Message {
             if self.method(SIM, c"GetSIMStatus", c"") {
                 return self.reply()?.strings(state.sim(), None);
             }
-            if self.method(c"com.nokia.csd.SIM.Identity", c"GetHPLMN", c"") {
+            if !cfg!(mobile) && self.method(c"com.nokia.csd.SIM.Identity", c"GetHPLMN", c"") {
                 return if state.card == Card::Ready {
                     self.reply()?.strings(c"460", Some(c"00"))
                 } else if state.card == Card::Absent {
@@ -665,8 +673,8 @@ impl Bus {
         if !all((GPRS, GPRS_PATH), GPRS)?.fields(
             c"a{sv}",
             &[
-                Field::number(c"Attached", b'b', 0),
-                Field::number(c"Available", b'b', 0),
+                Field::number(c"Attached", b'b', cfg!(mobile).into()),
+                Field::number(c"Available", b'b', cfg!(mobile).into()),
             ],
         ) {
             return Err(40);

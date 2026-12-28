@@ -159,23 +159,24 @@ def check_cellular_icon(label, rgb):
 def verify(tree, meta):
     enabled = meta.get('probe') in probe_groups.OFFLINE_ICD
     cellular = meta.get('probe') == 'cellular'
-    pins = PINS | CELLULAR if cellular else PINS
+    mobile = (meta.get('hardware') or {}).get('wcn739') == 'mobile'
+    pins = PINS | CELLULAR if cellular or mobile else PINS
     control = meta.get('probe') == 'wlancond'
     init = tree.resolve('init')
     stage = (meta.get('hardware') or {}).get('wcn739')
     driver = stage in wcn739.DRIVERS
     station = stage == 'station'
-    services = enabled or station
+    services = enabled or station or mobile
     observer = tree.resolve('bin/bus-check')
     require(all((name in tree.rows) == services for name in (ICD, PROVIDER)) and
             (BOARD in tree.rows) == enabled and
-            (WLAN in tree.rows) == (enabled or driver) and ('bin/wlancond-check' in tree.rows) == control and
-            (b'/bin/connectivity-board' in init) == enabled and (b'/usr/sbin/icd2' in init) == services and
+            (WLAN in tree.rows) == (enabled or driver or mobile) and ('bin/wlancond-check' in tree.rows) == control and
+            (b'/bin/connectivity-board' in init) == enabled and (b'/usr/sbin/icd2' in init) == (enabled or station) and
             (b'/usr/sbin/wlancond' in init) == driver and
             (b'wcn-owner' in observer) == driver and
             (b'state_req\0' in tree.resolve('bin/bus-check')) == enabled,
             'wrong connectivity diagnostic contents')
-    require(('bin/cellular' in tree.rows) == cellular and (CELL_PROVIDER in tree.rows) == cellular and
+    require(('bin/cellular' in tree.rows) == cellular and (CELL_PROVIDER in tree.rows) == (cellular or mobile) and
             (b'/bin/cellular' in init) == cellular, 'wrong cellular replay contents')
     if cellular:
         require(not {'resident', 'rom', 'modem_check', 'usb_network', 'wcn739'}.intersection(meta['hardware'])
@@ -201,7 +202,7 @@ def verify(tree, meta):
     files = {k for k, entry in tree.rows.items() if not stat.S_ISDIR(entry.mode)
              and (k.startswith('usr/lib/icd2/') or '/osso/connectivity/' in k)}
     expected = {k for k in pins if services and k.startswith(('usr/lib/icd2/', 'etc/gconf/'))}
-    if (meta.get('hardware') or {}).get('wcn_settings'):
+    if mobile or (meta.get('hardware') or {}).get('wcn_settings'):
         import wcn_settings
         expected |= wcn_settings.GCONF_FILES
     require(files == expected, 'unexpected connectivity plugins or configuration')
@@ -218,7 +219,7 @@ def verify(tree, meta):
                 and all(s in init for s in (b'/var/run/wlancond.pid', b'WCN_DAEMON started=1',
                                             b'wcn-owner', b'WCN_DAEMON failed=1'))
                 and b'com.nokia.wlancond' in observer, 'wrong physical listener policy')
-    if not enabled and not driver:
+    if not enabled and not driver and not mobile:
         return
     inputs = (WLAN, 'lib/libnl.so.1', 'lib/libnfnetlink.so.0', 'lib/libnetfilter_log.so.1') if driver and not station else pins
     for name in inputs:
@@ -228,7 +229,13 @@ def verify(tree, meta):
         require(item and item.mode == stat.S_IFREG | (0o755 if executable else 0o644)
                 and meta['sources'].get(name) == source and sha(item.data) == pins[name],
                 'changed connectivity input '+name)
-    if driver:
+    if mobile:
+        client = tree.resolve('bin/mobile')
+        require(client[:6] == b'\x7fELF\x01\x01' and all(token in client for token in
+                (b'libconic.so.0', b'/usr/sbin/icd2', b'com.nokia.csd.GPRS.Context', b'conn_settings_set_string'))
+                and all(tree.target('etc/gprs/icd-gprs-'+action+'.sh') == 'bin/mobile' for action in ('up', 'down')),
+                'wrong mobile adapter')
+    if driver or mobile:
         return
     require(meta['kernel_release'] == linux739.RELEASE and meta['mode'] == 'ui-check' and
             meta['hardware']['wifi'] is False and not set(tree.rows).intersection((

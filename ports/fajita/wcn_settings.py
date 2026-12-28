@@ -177,6 +177,7 @@ def locales(chinese):
 
 _ALLOWED_DIALOGS = frozenset(
     name for name in _NEW if name.startswith('usr/lib/conndlgs/'))
+GPRS_IAP = 'usr/lib/conniaptype/libgprsiaptype.so'
 _FORBIDDEN = (
     'usr/lib/conniaptype/libgprsiaptype.so',
     'usr/lib/duicontrolpanel/applets/libnetworkapplet.so',
@@ -236,18 +237,24 @@ def verify(tree, meta, enabled):
     flag = info.get('wcn_settings', False)
     require(flag is False or flag is True, 'invalid WLAN settings mode')
     require(bool(enabled) == flag, 'WLAN settings flag mismatch')
+    mobile = info.get('wcn739') == 'mobile'
+    enabled = enabled or mobile
     sources = meta.get('sources') or {}
     rows = tree.rows
     forbidden_dirs = {
         'usr/lib/conniaptype': {'usr/lib/conniaptype/libwlaniaptype.so'} if enabled else set(),
         'usr/lib/conndlgs': set(_ALLOWED_DIALOGS) if enabled else set(),
     }
+    if mobile:
+        _check_file(tree, meta, GPRS_IAP, '/'+GPRS_IAP, 40796,
+                    '4cd191e505b700d2dd065bcbf02e70e01489ba31e741eef8b440148170b049d9', True)
+        forbidden_dirs['usr/lib/conniaptype'].add(GPRS_IAP)
     for prefix, allowed in forbidden_dirs.items():
         actual = {p for p in rows if p.startswith(prefix+'/') and
                   not stat.S_ISDIR(rows[p].mode)}
         require(actual == allowed, 'unexpected WLAN dialog files in '+prefix)
-    require(all(name not in rows for name in _FORBIDDEN) and
-            not any(name.startswith(_FORBIDDEN_PREFIXES) for name in rows),
+    require(all(name not in rows for name in _FORBIDDEN if not mobile or name != GPRS_IAP) and
+            not any(name.startswith(_FORBIDDEN_PREFIXES[2:] if mobile else _FORBIDDEN_PREFIXES) for name in rows),
             'unexpected cellular, Bluetooth, NFC or USB UI')
     if not enabled:
         require(all(name not in rows and name not in sources

@@ -75,6 +75,8 @@ Use the [desktop build](linux739.md#reproduce-offline) with an explicit radio bu
 | `activation` | 300 | `--wcn-activation-once` | Use the same unattended power checks for [one primary GW activation](#primary-gw-activation). Keep the data link down. |
 | `online` | 300 | `--wcn-online-once` | Explicitly authorized [direct RF online request](#direct-rf-online-request). One RAM boot without a separate preflight image. Keep the data link down. |
 | `data` | 300 | `--wcn-data-once` | One authorized [China Mobile IPv4 session](#china-mobile-ipv4) and two small HTTPS requests. No separate preflight image. |
+| `mobile` | 420–1800 | `--wcn-mobile-once` | [Interactive China Mobile desktop](#interactive-china-mobile-desktop), with no screen captures. |
+| `mobile` | 300 | `--wcn-mobile-once` | One paired [PR1.3 mobile data session](#mobile-data-through-icd2) with original Settings and Browser checks. |
 | `services` | 300 | `--wcn-services-once` | Confirm on the phone. Supply `wlanmdsp.mbn` and require the WLFW endpoint alongside IPA for at least 120 s. No WLAN modules. |
 | `driver` | 300 | `--wcn-driver-once` | Confirm again. Pin the completed `services` image as `wcn_services_sha256`, pass its directory as `--wlfw-evidence` and use a new preflight after its paired return. |
 | `host-driver` | 300 | `--wcn-host-driver-once` | Requires explicit unattended authorization. Use `wcn_services_sha256` and `--wlfw-evidence` for a complete, paired `services` return. |
@@ -164,6 +166,24 @@ After the [online request](#direct-rf-online-request), the 120 s snapshot must s
 The [RAM network setup](baseband/rmnet.rs) installs the WDS address, MTU, DNS and an interface route. The 1500-byte IPA MTU leaves at most 1492 bytes for IP after the four-byte MAP header and four-byte uplink checksum header. The existing unprivileged probe binds the socket to the `rmnet0` address. It verifies TLS, HTTP 200 and expected content at Apple's connectivity page and example.com without following redirects. Acceptance checks both transfers, bidirectional packet counters, a live link sample, WDS stop, link removal and late registration. Only status categories leave the device. The diagnostic does not provide persistent data, a PR1.3 connection switch or IMS service.
 
 **China Mobile IPv4 reached the public Internet on the 6T.** The first attempt reached WDS Start Network but failed when bringing up the child interface. Applying the QMAPv4 MTU limit let the child come up. The second attempt stopped at name resolution with no packets on the link. The RAM image still used `hosts: files`. Enabling `hosts: files dns` only for the cellular trial let both HTTPS checks pass. The third run recorded packets in both directions on `rmnet0` and confirmed WDS shutdown. WLAN and USB networking stayed off throughout.
+
+### Interactive China Mobile desktop
+
+Use the [ICD2 image](#mobile-data-through-icd2) with `--wcn-739 mobile --session-seconds 600` for a ten-minute RAM desktop. Choose any whole number from 420 to 1800. Pair the resulting image and hardware digests with `wcn739=mobile`, then boot once with `--wcn-mobile-once`. Use a China Mobile SIM with data enabled. This starts a metered CMNET connection and makes two small HTTPS requests. Keep USB attached. Leave the phone untouched until the host prints `China Mobile connected. Touch is now available.`
+
+Open Internet connection in Settings or use an application. There is no scripted application launch or screen capture. The session includes startup, registration and cleanup. At 600 seconds the data window lasts about 333 seconds. Disconnect in Settings to finish data use early. The session permits one connection. To use data again after disconnecting, start a new session. The phone returns to fastboot at the end. This does not change the installed system. WLAN firmware and drivers load as in the 300-second check. The interface stays down.
+
+On the paired 6T, the 420-second session kept the data interface up for about 153 seconds. The host received the touch-ready notification and 15 samples with the cellular link up and WLAN down. Both HTTPS checks passed. The automatic disconnect removed the context and the host received no frames. This was an unattended run. Physical interaction and an early disconnect from Settings still need hands-on testing.
+
+### Mobile data through ICD2
+
+Use the same inputs as [China Mobile IPv4](#china-mobile-ipv4) with `--wcn-739 mobile --session-seconds 300`, a separate private `wcn739=mobile` profile and `--wcn-mobile-once`. This is a direct RAM session with a real SIM, metered Internet access and two private screen readbacks. Leave the panel untouched. Keep the one-use receipt, original root filesystem verification and A/B return record.
+
+The mobile image loads WLAN firmware and drivers by default. It adds the same ath10k firmware, board data and regulatory database as the station image. Once the modem and WLAN firmware service are ready, the kernel loads the [seven WLAN modules](wcn739.py) in order. Check that the device reports `wlfw=1 wlan_down=1` throughout. No WLAN scan, association or credentials are needed. The combined image alone has a 324 MiB unpacked hardware limit. The compressed limit stays the same. The separate `data` and offline roles keep their original inputs.
+
+After registration, the [PR1.3 network stack](services.md#mobile-data-through-icd2) requests CMNET. The HTTPS checks still run independently. The original Internet applet and Browser are requested only after libconic reports the selected IAP. Inspect the two private frames for the selected connection and example.com content. A launch or a frame digest alone cannot establish that a page loaded. The test ends by requesting a disconnect and removing the link. The profile and DNS settings live only in RAM.
+
+**OnePlus 6T result with a China Mobile SIM.** The two private readbacks showed “China Mobile” with “Connected” and the example.com page text in the original Browser. The independent HTTPS checks passed with two-way traffic on `rmnet0`. During the first rendering run, releasing the libconic client left another application reference active and the data test timed out. With the ICD2 user disconnect, WDS stopped and the context was deleted. The WLAN driver remained loaded with the interface down. This 300-second RAM check requests one connection and disconnects about 33 seconds after the lease. It does not exercise physical taps, repeated dialing, Wi-Fi handoff, persistent operation, calls or SMS.
 
 ### Public web checks
 
