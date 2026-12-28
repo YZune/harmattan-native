@@ -145,6 +145,7 @@ def _check_manifest(meta, init, lock):
     """Check the original manifest before deriving the Drive probe capability."""
     linux739.verify(meta, lock)
     require('drive_dispatch_markers' not in meta, 'unexpected Drive dispatch marker field')
+    require('mpi_stop_dispatch' not in meta, 'unexpected startup stop field')
     if meta.get('probe') == 'drive_clean':
         return meta | {'drive_dispatch_markers': drive.dispatch_marker_capability(init)}
     return meta
@@ -393,6 +394,8 @@ def _inspect_image(folder, meta, *, check_shader, clock_libs=False, worker_refer
                 'diagnostic UI in desktop or missing diagnostic client')
         if ui:
             startup_audio.verify(tree, late)
+            if startup_audio.stop_dispatch(init, tree.resolve('usr/lib/libfajita-mpi.so')):
+                meta = meta | {'mpi_stop_dispatch': True}
             require((b'handle-expose' in tree.resolve('usr/lib/libfajita-mpi.so')) ==
                     (release == linux739.RELEASE), 'wrong startup movie adapter')
             require((b'AUDIO q6asm prepared=' in tree.resolve('bin/hardware')) ==
@@ -1363,7 +1366,8 @@ def _panel(meta, session, *, expired_scan, samples=None, threads=None, motion=No
             linux739.check_ime_damage(text, desktop=bool(meta.get('desktop_check')))
             linux739.check_launch_metrics(text)
             linux739.check_boost(text, replay=(meta['mode'] == 'ui-check'))
-        result['retail_ui']['startup_animation'] = startup_audio.check_animation(text)
+        result['retail_ui']['startup_animation'] = startup_audio.check_animation(
+            text, dispatched=meta.get('mpi_stop_dispatch', False))
         result['retail_ui']['system_info'] = retail_ui.check_system_info(text)
         haptics = retail_ui.feedback.enabled(meta)
         result['retail_ui']['buses'] = message_bus.check_runtime(text, haptics=haptics)

@@ -6,6 +6,14 @@
 
 enum { MPI_WAVE = 16 };
 
+/* Only the player inherits this mask. Its GLib loop consumes SIGTERM
+ * through signalfd. Delivering the wave must never unblock it. */
+static inline int block_indicator_stop(void) {
+    sigset_t stop;
+    return !sigemptyset(&stop) && !sigaddset(&stop, SIGTERM) &&
+           !sigprocmask(SIG_BLOCK, &stop, NULL);
+}
+
 static inline int wave_mask(int how) {
     sigset_t wave;
     return !sigemptyset(&wave) && !sigaddset(&wave, MPI_WAVE) &&
