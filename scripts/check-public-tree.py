@@ -49,7 +49,7 @@ def allowed(name):
     if name in ROOT_FILES or name in GITHUB_FILES or name in PAGES or name in LOCKS or name in PHOTOS or name in (
             'docs/mirrors.json',
             'ports/fajita/panel-state/Kbuild', 'ports/fajita/scale.comp', 'ports/fajita/card.comp',
-            'ports/fajita/kernel739/fajita.config', 'ports/fajita/connectivity.rs',
+            'ports/fajita/kernel739/fajita.config', 'ports/fajita/connectivity.rs', 'ports/fajita/mpi_exit.rs',
             'ports/fajita/camera/main.rs', 'ports/fajita/camera/camss.rs', 'ports/fajita/camera/pixels.rs',
             'ports/fajita/camera/lib.rs', 'ports/fajita/camera/probe.rs',
             'ports/fajita/camera/flash.rs', 'ports/fajita/camera/source.rs',

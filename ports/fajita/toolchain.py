@@ -467,12 +467,17 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
         if '-DWITH_RETAIL_UI=1' in flags:
             compile_one('bin/startup-logo', *arm32, '--sysroot='+str(touch_sysroot.resolve()),
                         SRC/'startup-logo.c', *libraries('lib/libjpeg.so.62', 'lib/libc.so.6'))
+            stop = scratch/'mpi-exit.o'
+            subprocess.run([rustc(), '--edition=2024', '--target', EGL_TARGET, '--crate-type=lib',
+                            '--emit=obj', '-Dwarnings', '-Cpanic=abort', '-Copt-level=s', '-Crelocation-model=pic',
+                            '-Ctarget-cpu=cortex-a8', '--remap-path-prefix='+str(SRC)+'=ports/fajita',
+                            SRC/'mpi_exit.rs', '-o', stop], check=True)
             compile_one('usr/lib/libfajita-mpi.so', *arm32[:4], '--sysroot='+str(touch_sysroot.resolve()),
                         '-isystem', scratch/'gles',
                         *(flag for flag in flags if flag == '-DFAJITA_LINUX_739=1'),
                         '-fPIC', '-shared', '-Wl,--hash-style=sysv,--allow-shlib-undefined,-z,defs',
-                        SRC/'mpi-compat.c', *libraries('lib/libgstreamer-0.10.so.0', 'lib/libdl.so.2',
-                                                      'lib/libX11.so.6',
+                        SRC/'mpi-compat.c', stop, *libraries('lib/libgstreamer-0.10.so.0', 'lib/libdl.so.2',
+                                                      'lib/libX11.so.6', 'lib/libglib-2.0.so.0',
                                                       'lib/librt.so.1', 'lib/libgobject-2.0.so.0',
                                                       'lib/libc.so.6'))
             compile_one('usr/lib/libfajita-media.so', *arm32[:4], '--sysroot='+str(touch_sysroot.resolve()),

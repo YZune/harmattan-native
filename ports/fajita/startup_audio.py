@@ -91,7 +91,16 @@ MOVIE_GRID = {1: 2334345223, 25: 3160302899, 50: 81182521, 75: 3258408886,
               100: 4008004959, 101: 3176614020}
 
 
-def check_animation(text):
+def stop_dispatch(init, adapter):
+    """Recognise retained images from the actual player binding and supervisor."""
+    present = [token in adapter for token in (b'signalfd\0', b'g_io_add_watch\0', b'handle-events\0',
+                                              b'MPI bus_return=%u', b'MPI stop=1')]
+    present.extend(token in init for token in (b'MPI events=#', b'MPI bus_return=#', b'MPI stop=#'))
+    require(all(present) or not any(present), 'incomplete startup stop binding')
+    return all(present)
+
+
+def check_animation(text, *, dispatched=False):
     """Require a real MPI window, decoder, end of stream and matching scanout inputs."""
     def once(prefix, pattern):
         rows = re.findall('^'+re.escape(prefix)+'(.*)$', text, re.M)
@@ -124,6 +133,13 @@ def check_animation(text):
     once('MPI sink=', '1')
     once('MPI audio=', '1')
     once('MPI watch=', '1')
+    if dispatched:
+        once('MPI events=', '0')
+        once('MPI bus_return=', '1')
+        once('MPI stop=', '1')
+        require(0 <= text.find('MPI state=3 result=1\n') < text.index('MPI bus_return=')
+                < text.index('MPI stop=') < text.find('MPI state=1 result=1\n'),
+                'startup stop outside the bus return and NULL transition')
     end, = once('MPI end=', r'1 ms=(\d+)')
     require(delay+4000 < end < 17500 and
             re.findall(r'^MPI state=(.*)$', text, re.M) in (

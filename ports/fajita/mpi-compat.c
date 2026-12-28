@@ -6,8 +6,10 @@
 #include <X11/extensions/XShm.h>
 #include <dlfcn.h>
 #include <fcntl.h>
+#include <signal.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/signalfd.h>
 #include <time.h>
 #include <unistd.h>
 #include "startup_sample.h"
@@ -48,6 +50,33 @@ typedef int (*watch_func)(void *, void *, void *);
 static watch_func original_watch;
 static void *pipeline;
 
+/* The original signal(2) entry point closes the whole playbin2 pipeline
+ * and exits. Invoke it on the GLib thread, outside a signal handler. */
+extern int mpi_watch_stop(void);
+
+int mpi_stop_fd(void) {
+    sigset_t stop;
+    if (sigemptyset(&stop) || sigaddset(&stop, SIGTERM))
+        return -1;
+    return signalfd(-1, &stop, SFD_NONBLOCK | SFD_CLOEXEC);
+}
+
+int mpi_take_stop(int fd) {
+    struct signalfd_siginfo info;
+    return read(fd, &info, sizeof info) == sizeof info && info.ssi_signo == SIGTERM;
+}
+
+void mpi_finish(void) {
+    struct sigaction action;
+    Dl_info owner;
+    if (sigaction(SIGTERM, NULL, &action) || (action.sa_flags & SA_SIGINFO) ||
+        !dladdr((void *)action.sa_handler, &owner) || !owner.dli_fname ||
+        !strstr(owner.dli_fname, "MProgressIndicator"))
+        _exit(125);
+    fprintf(stderr, "MPI stop=1\n");
+    action.sa_handler(SIGTERM);
+}
+
 static int report_message(void *bus, void *message, void *data) {
     /* GstMessage in the pinned ARM32 0.10 ABI. MPI's watch reads these
      * same fields. It sends VIDEO_END on both EOS and ERROR. */
@@ -57,7 +86,10 @@ static int report_message(void *bus, void *message, void *data) {
         fprintf(stderr, "MPI eos=1\n");
     else if (type == 2)
         fprintf(stderr, "MPI error=1\n");
-    return original_watch(bus, message, data);
+    int result = original_watch(bus, message, data);
+    if (type == 1 || type == 2)
+        fprintf(stderr, "MPI bus_return=%u\n", type);
+    return result;
 }
 
 unsigned gst_bus_add_watch(void *bus, watch_func watch, void *data) {
@@ -67,6 +99,8 @@ unsigned gst_bus_add_watch(void *bus, watch_func watch, void *data) {
         !strstr(caller.dli_fname, "MProgressIndicator"))
         return add(bus, watch, data);
     original_watch = watch;
+    if (!mpi_watch_stop())
+        _exit(125);
     fprintf(stderr, "MPI watch=1\n");
     return add(bus, report_message, data);
 }
@@ -86,10 +120,13 @@ void *gst_element_factory_make(const char *name, const char *id) {
          * XImage submission on Expose would replay the previous movie frame
          * outside the playback clock. Keep preroll and every decoded frame. */
         if (sink) {
-            int redraw = 1;
-            g_object_set(sink, "handle-expose", 0, NULL);
-            g_object_get(sink, "handle-expose", &redraw, NULL);
+            /* No interactive input before Home. Avoid an X event thread
+             * competing with the final sink state change. */
+            int redraw = 1, events = 1;
+            g_object_set(sink, "handle-expose", 0, "handle-events", 0, NULL);
+            g_object_get(sink, "handle-expose", &redraw, "handle-events", &events, NULL);
             fprintf(stderr, "MPI expose=%d\n", redraw);
+            fprintf(stderr, "MPI events=%d\n", events);
         }
 #endif
         fprintf(stderr, "MPI sink=%d\n", !!sink);

@@ -132,7 +132,8 @@ static void bind_gles(const char *program) {
     } else if (setenv("LD_LIBRARY_PATH", "/usr/lib/fajita-gl", 1) ||
                setenv("LD_PRELOAD", mpi ? "/usr/lib/fajita-gl/libGLESv2.so:/usr/lib/libfajita-mpi.so" :
                                            "/usr/lib/fajita-gl/libGLESv2.so", 1) ||
-               (mpi && (!wave_mask(SIG_BLOCK) || setenv("FAJITA_MPI", "1", 1) ||
+               (mpi && (!wave_mask(SIG_BLOCK) || !block_indicator_stop() ||
+                        setenv("FAJITA_MPI", "1", 1) ||
                         setenv("GST_REGISTRY", "/tmp/mpi-registry", 1) ||
                         setenv("GST_PLUGIN_PATH", "/usr/lib/fajita-mpi", 1))))
         _exit(125);
