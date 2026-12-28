@@ -100,6 +100,27 @@ static void monitor_hardware(void) {
             say("WCN739 stage=preflight\n");
 #elif defined(WITH_MODEM_PREFLIGHT)
             say("MODEM_TEST mode=preflight\n");
+#elif defined(WCN739_MOBILE)
+            say("WCN739 stage=mobile\n");
+#ifdef WCN739_MOBILE_LIVE
+            say("MOBILE_DESK ready=1\n");
+#endif
+#elif defined(WCN739_DATA)
+            say("WCN739 stage=data\n");
+#elif defined(WCN739_IMS)
+            say("WCN739 stage=ims\n");
+#elif defined(WCN739_INCOMING)
+            say("WCN739 stage=incoming\n");
+#elif defined(WCN739_PHONE)
+            say("WCN739 stage=phone\n");
+#elif defined(WCN739_VOICE)
+            say("WCN739 stage=voice\n");
+#elif defined(WCN739_ONLINE)
+            say("WCN739 stage=online\n");
+#elif defined(WCN739_ACTIVATION)
+            say("WCN739 stage=activation\n");
+#elif defined(WCN739_BASEBAND)
+            say("WCN739 stage=baseband\n");
 #elif defined(WCN739_MODEM)
             say("WCN739 stage=modem\n");
 #elif defined(WCN739_STATION)

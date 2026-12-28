@@ -104,6 +104,8 @@ For daily Wi-Fi, use the [dedicated bundle, profile and boot command](hardware.m
 
 ## Physical device precautions
 
+If a crash leaves USB in 900E mode, preserve the evidence and follow the [remote 900E recovery](hardware.md#recover-a-paired-6t-from-qualcomm-900e) procedure.
+
 Before a command-line RAM test from the [installed desktop](resident.md#development-after-installation), quit the Mac companion and confirm **Power → Enter fastboot** on the phone. Keep USB connected. For automatic replays, leave the phone still, face up in a lit area with the sensors unobstructed. Use a private profile matching the accepted A/B state. Keep earlier profiles with their captures.
 
 Use only a previously unlocked, independently identified test handset with sufficient charge and a recovery plan. The product field `sdm845` alone cannot identify a 6T. Temporary boots can hang or affect boot metadata. During development a larger experimental image produced no report. A subsequent boot failed and the current slot appeared unbootable after re-entering the bootloader. The cause is undetermined. The current builder limits image size and uses XZ with ARM filtering and CRC32 for Chinese builds. Check both slots before and after each run. Stop and investigate changed flags without retrying in a loop.

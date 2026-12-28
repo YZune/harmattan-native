@@ -138,7 +138,7 @@ def check_ui_report_space(report, limit):
 class Capture:
     def __init__(self, run_id, out, panel=False, expected_utc=None, progress=None, journal=None,
                  performance_log=None, seconds=None, threads=False, workload=False, motion=False, trace=False, ui=False,
-                 web=False, interactive=False, settings_check=False, bilinear=False):
+                 web=False, interactive=False, settings_check=False, bilinear=False, mobile=False):
         require(re.fullmatch('HT6[0-9A-F]{10}', run_id), 'bad report ID')
         self.out = out
         require(not workload or (not panel and performance_log is not None), 'unexpected workload stream')
@@ -152,9 +152,12 @@ class Capture:
         self.settings_check = settings_check
         self.bilinear = bilinear
         self.frame_bytes = BILINEAR_BYTES_LIMIT if bilinear else FRAME_BYTES_LIMIT
+        require(not mobile or panel and not any((web, interactive, trace, performance_log, motion, ui, workload)),
+                'mobile browser requires a dedicated panel')
+        self.mobile = mobile
         self.web = web
         self.report_limit = report_limit(workload, motion=motion, ui=ui, web=web, interactive=interactive)
-        self.frame_limit = 4 if web else MOTION_FRAME_LIMIT if motion else FRAME_COUNT_LIMIT
+        self.frame_limit = 2 if mobile else 4 if web else MOTION_FRAME_LIMIT if motion else FRAME_COUNT_LIMIT
         if settings_check:
             import wcn_ui
             self.frame_limit = len(wcn_ui.SHOTS)
@@ -232,6 +235,9 @@ class Capture:
                         self.report.count(b'\nWCN_UI ready=1\n') == 1 and
                         self.report.count(b'\nWCN_DESK touch=1\n') == 1 and
                         b'\nCONTACT ' not in self.report and b'\nWCN_DAEMON failed=' not in self.report) or
+                        (self.mobile and index == len(self.files) and
+                        b'\nWCN739 stage=mobile\n' in self.report and b'\nMOBILE libconic\n' in self.report and
+                        b'\nCONTACT ' not in self.report and b'\nBASEBAND data=stopped' not in self.report) or
                         (self.web and index == len(self.files) and
                         b'\nWCN_WEB ready=1\n' in self.report and b'\nWCN_STA connected=1\n' in self.report and
                         b'\nWCN_WEB open='+str(index//2+1).encode()+b'\n' in self.report),
@@ -306,6 +312,8 @@ class Sender:
                           '\nPACK ready\n').encode('ascii')
             if host_mode in wcn739.POWER_LAUNCHES:
                 self.ready += ('WCN739 stage='+extra['wcn739']+'\n').encode('ascii')
+                if wcn739.mobile_live(extra['wcn739'], extra['seconds']):
+                    self.ready += b'MOBILE_DESK ready=1\n'
                 if extra.get('wcn_web'):
                     self.ready += b'WCN_WEB ready=1\n'
                 if extra.get('wcn_interactive'):
@@ -345,6 +353,7 @@ class Sender:
         return (self.wire is not None and self.sent < len(self.wire) and
                 record.count(self.ready) == 1 and
                 record.count(b'\nWCN739 ') == int(b'WCN739 stage=' in self.ready) and
+                record.count(b'\nMOBILE_DESK ') == int(b'MOBILE_DESK ready=1' in self.ready) and
                 record.count(b'\nWCN_DESK ') == int(b'WCN_DESK ready=1' in self.ready) and
                 record.count(b'\nWCN_UI ') == int(b'WCN_UI ready=1' in self.ready) and
                 record.count(b'\nWCN_WEB ') == int(b'WCN_WEB ready=1' in self.ready) and
@@ -361,6 +370,68 @@ class Sender:
         count = os.write(fd, memoryview(self.wire)[self.sent:self.sent+65536])
         require(count > 0, 'hardware transfer stalled')
         self.sent += count
+
+
+class Dial:
+    """Single private destination, separate from the pinned hardware pack."""
+    def __init__(self, digits):
+        require(re.fullmatch(r'1[3-9][0-9]{9}', digits), 'expected one mainland mobile number')
+        self.frame = b'D'+digits.encode('ascii')
+
+    def pending(self, record):
+        return bool(self.frame) and b'\nBASEBAND online=accepted\n' in record and b'\nEarly return:' not in record
+
+    def write(self, fd):
+        count = os.write(fd, self.frame)
+        require(count > 0, 'destination transfer stalled')
+        self.frame = self.frame[count:]
+
+
+class Pickup:
+    """Forward a manual answer for this offer only. Never pre-arm a call."""
+    def __init__(self, out):
+        self.out = out
+        self.frame = None
+        self.deferred = False
+
+    def pending(self, record):
+        if self.frame is not None:
+            return bool(self.frame)
+        if not self.deferred and b'\nPHONE stage=listen\n' in record and b'\nPHONE offer=' not in record:
+            try:
+                (self.out/'defer-ui').rmdir()
+            except FileNotFoundError:
+                pass
+            else:
+                self.frame = b'W'
+                self.deferred = True
+                return True
+        offers = re.findall(rb'^PHONE offer=([0-9a-f]{16})\n', record, re.M)
+        if (len(offers) != 1 or b'\nPHONE stage=listen\n' not in record or
+                re.findall(rb'^VOICE state=(.*)$', record, re.M) != [b'incoming mode=lte type=ip'] or
+                any(event in record for event in (b'\nVOICE idle=after', b'\nPHONE stage=answer',
+                                                  b'\nPHONE stage=release', b'\nEarly return:'))):
+            return False
+        # mkdir is the local operator action. The nonce belongs to the current
+        # live capture. No number, message, or other command can be sent.
+        token = offers[0].decode()
+        actions = [('answer-', b'A'), ('answer-acoustic-', b'P'), ('answer-repeat-', b'R'),
+                   ('answer-cues-', b'C')]
+        if self.deferred and b'\nPHONE stage=deferred\n' in record:
+            actions.append(('answer-acoustic-if-exited-', b'F'))
+        for prefix, action in actions:
+            try:
+                (self.out/(prefix+token)).rmdir()
+            except FileNotFoundError:
+                continue
+            self.frame = action+bytes.fromhex(token)
+            return True
+        return False
+
+    def write(self, fd):
+        sent = os.write(fd, self.frame)
+        require(sent > 0, 'answer transfer stalled')
+        self.frame = None if self.frame == b'W' else self.frame[sent:]
 
 
 def hardware_ending(report, *, info=None):
@@ -404,8 +475,11 @@ def hardware_ending(report, *, info=None):
 
 
 def listen(manifest, out, timeout=160, *, expected_utc=None, progress=None, wire=None, host_mode=None,
-           trials=None, live_key=None, companion=None, station=None):
+           trials=None, live_key=None, companion=None, station=None, target=None):
     host_work.durable(out)
+    require((target is not None) == (host_mode == 'wcn-phone') and
+            (target is None or (wire is not None and wcn739.paired_stage(manifest.get('hardware') or {}) == 'phone'
+                                 and not any((live_key, trials, companion, station)))), 'unexpected phone transfer')
     require((station is not None) == (host_mode == 'wcn-station') and
             (station is None or (wire is not None and wcn739.paired_stage(manifest.get('hardware') or {}) == 'station'
                                  and not any((live_key, trials, companion)))), 'unexpected station transfer')
@@ -433,7 +507,11 @@ def listen(manifest, out, timeout=160, *, expected_utc=None, progress=None, wire
     stop = start+timeout
     try:
         perf = files.enter_context((out/'performance.txt').open('xb')) if manifest.get('performance') else None
-        waiting_for_touch = (manifest.get('hardware') or {}).get('wcn_interactive', False)
+        hw = manifest.get('hardware') or {}
+        pickup = (Pickup(out) if host_mode == 'wcn-incoming' and wire is not None and
+                  wcn739.paired_stage(hw) == 'incoming' else None)
+        mobile_live = wcn739.mobile_live(hw.get('wcn739'), hw.get('seconds'))
+        waiting_for_touch = hw.get('wcn_interactive', False) or mobile_live
         reader = Capture(manifest['run_id'], out, panel=manifest.get('mode') == 'panel',
                          bilinear=manifest.get('bilinear', False),
                          expected_utc=expected_utc, progress=progress, performance_log=perf,
@@ -441,6 +519,7 @@ def listen(manifest, out, timeout=160, *, expected_utc=None, progress=None, wire
                          workload=manifest.get('workload'), motion=manifest.get('motion_check'),
                          ui=wide_ui_report(manifest), web=(manifest.get('hardware') or {}).get('wcn_web'),
                          interactive=waiting_for_touch,
+                         mobile=hw.get('wcn739') == 'mobile' and not mobile_live,
                          settings_check=(manifest.get('hardware') or {}).get('wcn_settings_check'),
                          seconds=(manifest.get('hardware') or {}).get('seconds'), threads=manifest.get('threads'))
         if wire is not None and expected_utc is not None and (
@@ -477,6 +556,10 @@ def listen(manifest, out, timeout=160, *, expected_utc=None, progress=None, wire
                 transfer = hot if trials is not None and sender.sent == len(wire) else sender
                 if station is not None and sender.sent == len(wire):
                     transfer = station
+                if target and sender.sent == len(wire):
+                    transfer = target
+                if pickup and sender.sent == len(wire):
+                    transfer = pickup
                 if live and sender.sent == len(wire):
                     transfer = live
                 read, write, _ = select.select([fd], [fd] if transfer.pending(reader.report) else [], [],
@@ -494,6 +577,9 @@ def listen(manifest, out, timeout=160, *, expected_utc=None, progress=None, wire
                 break
             try:
                 reader.add(data)
+                if waiting_for_touch and mobile_live and b'\nMOBILE libconic\n' in reader.report:
+                    print('China Mobile connected. Touch is now available.', flush=True)
+                    waiting_for_touch = False
                 if waiting_for_touch and b'\nWCN_DESK touch=1\n' in reader.report:
                     print('Wi-Fi connected. Keep hands off during the Settings replay.' if reader.settings_check
                           else 'Wi-Fi connected. Touch is now available.', flush=True)
@@ -527,7 +613,7 @@ def listen(manifest, out, timeout=160, *, expected_utc=None, progress=None, wire
             require(live.closed, 'missing live close receipt')
         if trials is not None:
             require(hot.sent == len(trials) and b'\nHOT loaded=' in reader.report, 'missing RAM clock receipt')
-        if (reader.web or reader.settings_check or manifest.get('mode') == 'ui-check') and (reader.begin in reader.buf or
+        if (reader.web or reader.mobile or reader.settings_check or manifest.get('mode') == 'ui-check') and (reader.begin in reader.buf or
                 reader.png.search(reader.buf) or reader.header.search(reader.buf)):
             raise CaptureError(ValueError('partial record'), reader)
         try:

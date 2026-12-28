@@ -56,10 +56,20 @@ static int observe_wlancond(void) {
     }
     return 1;
 }
-#else
+#elif defined(PROBE_CONNECTIVITY)
 static int start_connectivity(void) {
     if (!run("PR1.3 board before", (char *[]){"/bin/connectivity-board", "before", NULL}, "ICD_VERSION "))
         return 0;
+#ifdef PROBE_CELLULAR
+    /* Only init's observer children can advance the fixed, synthetic sequence. */
+    if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, cellular_pair))
+        return 0;
+    cellular_pid = launch("/tmp/cellular.log", (char *[]){"/bin/cellular", "serve", NULL});
+    close(cellular_pair[0]);
+    if (cellular_pid <= 1 ||
+        !run("PR1.3 cellular ready", (char *[]){"/bin/cellular", "ready", NULL}, "CELL ready "))
+        return 0;
+#endif
 #ifdef PROBE_WLANCOND
     if (module("/rfkill.ko") || module("/cfg80211.ko") || !prepare_pid("/var/run/wlancond.pid"))
         return 0;
@@ -87,6 +97,9 @@ static void inspect_connectivity(void) {
     ICD_PLUGIN(network_wlan);
     ICD_PLUGIN(network_ipv4);
     ICD_PLUGIN(network_nm);
+#ifdef PROBE_CELLULAR
+    ICD_PLUGIN(network_gprs);
+#endif
     ICD_PLUGIN(policy_merge);
     ICD_PLUGIN(policy_ask);
     ICD_PLUGIN(policy_any);
@@ -97,6 +110,15 @@ static void inspect_connectivity(void) {
     ICD_PLUGIN(policy_restart);
     ICD_PLUGIN(policy_nw_disconnect);
 #undef ICD_PLUGIN
+#ifdef PROBE_CELLULAR
+    snprintf(path, sizeof path, "/proc/%d/ns/net", cellular_pid);
+    isolated = cellular_pid > 1 && !stat("/proc/self/ns/net", &host) && !stat(path, &child) &&
+               host.st_dev == child.st_dev && host.st_ino != child.st_ino;
+    say("CELL_NAMESPACE pid=%d isolated=%d\n", cellular_pid, isolated);
+    process_report(cellular_pid, "Cellular", "libcontextprovider.so.0");
+    run("PR1.3 cellular after", (char *[]){"/bin/cellular", "after", NULL}, "CELL after ");
+    close(cellular_pair[1]);
+#endif
     run("PR1.3 ICD after", (char *[]){"/bin/bus-check", "after", NULL}, "ICD after active=0");
     run("PR1.3 board after", (char *[]){"/bin/connectivity-board", "after", NULL}, "BOARD mss=disabled");
 }

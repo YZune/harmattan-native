@@ -377,8 +377,8 @@ def _inspect_image(folder, meta, *, check_shader, clock_libs=False, worker_refer
             retail_ui.feedback.verify(tree, meta)
         provider = 'usr/share/contextkit/providers/fajita.context'
         require(tree.resolve(message_bus.SESSION if ui else 'etc/bus.conf') ==
-                session_bus(True, ui, extended=extra.get('desktop'), settings=extra.get('wcn_settings'),
-                            game=game, terminal='meego_terminal' in meta) and
+                session_bus(True, ui, extended=extra.get('desktop'), settings=extra.get('wcn_settings') or extra.get('wcn739') == 'mobile',
+                            game=game, terminal='meego_terminal' in meta, phone=extra.get('wcn739') in wcn739.HANDSET) and
                 (tree.resolve(provider) if provider in tree.rows else None) ==
                 context_provider(extra['wifi'] and not (hardware.scan_mode(extra) or hardware.driver_mode(extra)
                                                         or hardware.connection_mode(extra)),
@@ -1073,7 +1073,7 @@ def check_timeline(session, info=None):
             require(station and info.get('wcn_target_check') and lease_samples, 'wrong interactive station role')
             wcn_station.interactive_timeline(data, times, lease_samples, connected)
         if stage in wcn739.POWERED:
-            if stage == 'modem' or stage in wcn739.DIRECT:
+            if stage in wcn739.MODEM_ONLY or stage in wcn739.DIRECT:
                 begin = received(b'MODEM awaiting=host')
                 grant = received(b'MODEM requested=host')
                 require(0 <= grant-begin <= 5000, 'missing live WCN739 modem authorization')
@@ -1087,9 +1087,21 @@ def check_timeline(session, info=None):
             before = received(b'MODEM services=1 recovery=disabled')
             started = received(b'MODEM started=1')
             ready = b'MODEM ready=1 ipa=1' + (b'' if driver else b' link_down=1')
-            handshake = received(ready + (b'' if stage == 'modem' else b' wlfw=1'))
+            suffix = b'' if stage in wcn739.MODEM_ONLY else b' wlfw=1'
+            if stage in wcn739.CELLULAR_WLAN:
+                suffix = b' wlfw=1 wlan_down=1'
+                loaded = [received(f'WLAN {event}={i}'.encode()) for i in range(1, 8)
+                          for event in ('inserting', 'inserted')]
+                require(samples and started < loaded[0] and loaded == sorted(loaded) and loaded[-1] < samples[0][0],
+                        'missing live mobile WLAN load')
+            handshake = received(ready + suffix)
             require(grant < before <= started < handshake and samples and handshake <= samples[0][0],
                     'incomplete live MSS handshake')
+            if stage in wcn739.OBSERVERS:
+                import baseband
+                baseband.check_live(data, received, samples, activation=stage in wcn739.PROVISIONING,
+                                    rf=info.get('baseband_rf', False), online=stage in wcn739.ONLINE,
+                                    cellular=stage in wcn739.DATA, extra_ms=(seconds - wcn739.STAGES["baseband"])*1000)
             if driver:
                 start = received(b'WCN_DAEMON started=1')
                 first, second = (received(b'WCN_DAEMON owner='+n) for n in (b'1', b'2'))
@@ -1212,12 +1224,18 @@ def _panel(meta, session, *, expired_scan, samples=None, threads=None, motion=No
     report = (session/'report.txt').read_bytes()
     limit = report_limit(meta.get('workload'), motion=meta.get('motion_check') and meta['mode'] == 'ui-check',
                          ui=wide_ui_report(meta), web=(meta.get('hardware') or {}).get('wcn_web'),
-                         interactive=(meta.get('hardware') or {}).get('wcn_interactive'))
+                         interactive=(meta.get('hardware') or {}).get('wcn_interactive') or
+                         wcn739.mobile_live((meta.get('hardware') or {}).get('wcn739'),
+                                            (meta.get('hardware') or {}).get('seconds')))
     require(len(report) < limit and b'\0' not in report, 'invalid panel report')
     text = report.decode(errors='replace')
     require(text.startswith('HARMATTAN-RAM '+meta['run_id']+'\n'), 'wrong panel run')
     if meta['mode'] == 'ui-check':
         check_ui_report_space(report, limit)
+    elif (meta.get('hardware') or {}).get('wcn739') == 'mobile' and not wcn739.mobile_live(
+            'mobile', meta['hardware']['seconds']):
+        import baseband
+        baseband.check_frames(session, meta.get('bilinear', False))
     elif not any((meta.get('hardware') or {}).get(k) for k in ('wcn_web', 'wcn_settings_check')):
         require(json.loads((session/'frames.json').read_bytes()) == {} and
                 not any(session.glob('frame-*.png')), 'unexpected screenshots')

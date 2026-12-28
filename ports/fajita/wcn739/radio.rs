@@ -3,8 +3,17 @@
 //! can match the method, but only the receiver can validate its bit mask.
 #![cfg_attr(not(test), no_std)]
 
+#[cfg(any(test, mobile))]
+fn mobile_request(states: u32, mask: u32) -> bool {
+    // GPRS explicitly tests all three bits. On PR1.3 bit 4 also controls
+    // Internet access. The mobile driver keeps wlan0 down independently.
+    states == 7 && mask == 7
+}
+
+#[cfg(not(mobile))]
 const MASTER_WLAN: u32 = 1 | 4;
 
+#[cfg(not(mobile))]
 fn permissible(states: u32, mask: u32) -> bool {
     mask != 0 && mask & !MASTER_WLAN == 0 && states & !MASTER_WLAN == 0
 }
@@ -12,16 +21,29 @@ fn permissible(states: u32, mask: u32) -> bool {
 // The user can change the master bit without requesting a WLAN start.
 #[cfg(any(resident, test))]
 fn wlan_request(states: u32, mask: u32, contact: bool) -> bool {
-    contact && permissible(states, mask) && mask & states & 4 != 0
+    contact
+        && permissible(states, mask)
+        && mask & states & 4 != 0
         && (mask & 1 == 0 || states & 1 != 0)
 }
 
 #[cfg(test)]
 #[test]
 fn explicit_wlan_switch_only() {
+    for states in 0..16 {
+        for mask in 0..16 {
+            assert_eq!(mobile_request(states, mask), states == 7 && mask == 7);
+        }
+    }
     for (states, mask, contact, expected) in [
-        (4, 4, true, true), (5, 5, true, true), (4, 5, true, false), (1, 1, true, false),
-        (0, 4, true, false), (4, 4, false, false), (7, 7, true, false), (4, 6, true, false),
+        (4, 4, true, true),
+        (5, 5, true, true),
+        (4, 5, true, false),
+        (1, 1, true, false),
+        (0, 4, true, false),
+        (4, 4, false, false),
+        (7, 7, true, false),
+        (4, 6, true, false),
     ] {
         assert_eq!(wlan_request(states, mask, contact), expected);
     }
@@ -73,11 +95,16 @@ mod input {
                 return CONTINUE;
             }
             let (mut states, mut mask) = (0u32, 0u32);
+            #[cfg(mobile)]
+            let local = access(c"/run/mobile-online".as_ptr(), 0) == 0;
+            #[cfg(not(mobile))]
             let local = access(c"/run/wcn-user".as_ptr(), 0) == 0;
             #[cfg(resident)]
-            let local = local || access(c"/run/wcn-contact".as_ptr(), 0) == 0
+            let local = local
+                || access(c"/run/wcn-contact".as_ptr(), 0) == 0
                 || access(c"/run/wcn-local".as_ptr(), 0) == 0;
-            if local && dbus_message_has_signature(message, c"uu".as_ptr()) != 0
+            if local
+                && dbus_message_has_signature(message, c"uu".as_ptr()) != 0
                 && dbus_message_get_args(
                     message,
                     null_mut(),
@@ -87,14 +114,25 @@ mod input {
                     &raw mut mask,
                     0i32,
                 ) != 0
-                && super::permissible(states, mask)
+                && {
+                    #[cfg(mobile)]
+                    {
+                        super::mobile_request(states, mask)
+                    }
+                    #[cfg(not(mobile))]
+                    {
+                        super::permissible(states, mask)
+                    }
+                }
             {
                 #[cfg(resident)]
                 if access(c"/run/wcn-connected".as_ptr(), 0) != 0 {
                     // PID 1 rechecks the physical contact and owns the only
                     // revocable driver permit. Send no identifiers or secrets.
                     let request = u8::from(super::wlan_request(states, mask, local));
-                    if (mask & 4 != 0 || mask & 1 != 0 && states & 1 == 0) && write(73, &request, 1) != 1 {
+                    if (mask & 4 != 0 || mask & 1 != 0 && states & 1 == 0)
+                        && write(73, &request, 1) != 1
+                    {
                         return HANDLED;
                     }
                 }
@@ -104,6 +142,9 @@ mod input {
                 let error = dbus_message_new_error(
                     message,
                     c"org.freedesktop.DBus.Error.AccessDenied".as_ptr(),
+                    #[cfg(mobile)]
+                    c"Radio state not allowed in this data session".as_ptr(),
+                    #[cfg(not(mobile))]
                     c"Only local WLAN changes are available".as_ptr(),
                 );
                 if !error.is_null() {

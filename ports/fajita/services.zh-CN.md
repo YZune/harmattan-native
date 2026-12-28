@@ -43,6 +43,54 @@
 
 原版 `wlancond` 4.0.105+0m8 还有条件调用 `/usr/bin/wl1271-cal` 的分支，并访问 `/sys/devices/platform/wl1271/` 下的扫描参数。这些路径对应 N9 硬件。诊断不包含该校准程序，不能证明与 6T 的 WCN3990 兼容，也无法解释历史崩溃，未测试扫描、关联或 DHCP。
 
+### 离线蜂窝注册
+
+使用离线内核包，按[配对的 7.3.9 RAM 回放流程](gles.zh-CN.md#配对真机单次回放与验收)单独运行 `CASE=cellular`。沿用锁屏时序和已有板级检查。只有这项诊断增加 PR1.3 原版 GPRS 插件、两份 GConf 文件和 CSNet 的 ContextKit 声明。默认桌面、WLAN 和标准图形验收清单保持原样。
+
+N9 的 `csd` 插件依赖 Nokia ISI，6T 离线镜像没有这条传输链路。[Rust 设备适配器](cellular/lib.rs)以 UID 1000 在独立网络命名空间中运行，向系统总线提供只读接口子集。为直接使用原版库，适配器编译为 ARM32。[Qt 绑定](cellular.cpp)调用原版客户端，[Rust](cellular/bus.rs)处理 D-Bus 消息、错误和带类型的属性字典。保留原版程序、库、素材与交互。只有 init 启动的观察器能通过继承的套接字推进编译时固定的事件序列。
+
+| PR1.3 使用方 | 验收要求 |
+| --- | --- |
+| `libcellular-qt` | 无卡、需要 PIN、需要 PUK、就绪时，SIM 查询和变化通知须一致。观察器显式订阅信号格变化，使用原版 Qt 枚举核对注册状态，包括合法的 `UnknownStatus` 值 −1。 |
+| ContextKit 和 `sysuid` | 注册、服务、运营商名称与信号格跟随合成状态。两个制式键均留空，分组数据保持关闭。桌面及首次锁屏前后的四格信号须与原版 Blanco 图标像素一致，第二次锁屏须显示原版无卡图标。 |
+| `icd2` | 首次成功查询 GPRS `GetAll` 的进程须同时持有 ICD2 服务名并加载六个网络插件和九个策略插件。两次检查的活动连接数均为零，`Internet.NetworkState` 均为断开。 |
+
+[回放](cellular/replay.rs)在首次锁屏前检查 19 次状态，覆盖搜索、本地注册、信号变化、掉网、拒绝注册、关闭无线、漫游和重复事件。适配器释放三个 CSD 服务名并在新连接上重新取得，ContextKit 提供者持续运行。清空状态后，适配器拒绝旧事件并重新注册。解锁进入计算器后，由新观察器检查保持的注册状态、失网和拔卡。合计 22 个观察点，其中一项跨锁屏重复核对。
+
+`460/00` 与 `CMCC Test` 均为中国大陆、中国移动的合成测试值。诊断不读取或提交 SIM 身份及口令，不配置 APN、不激活数据、不改路由、不拨号、不收发短信。结果无法证明实际 LTE、IMS、VoLTE、紧急呼叫或网络覆盖。继续遵守[无线限制](hardware.zh-CN.md)。
+
+配对 6T 上两次独立构建的 7.3.9 RAM 回放均通过 22 个观察点和 8 张画面检查，分别在 78 秒和 80 秒后回到 fastboot，双槽状态不变。两次冷重建均复现了各自的启动镜像、硬件包和清单。单独运行 `connectivity` 时仍为五个网络插件，对照镜像的 9,505 个原版输入与蜂窝镜像逐一相同。本专项核对回读画面，人工操作和完整 L4 验收另计。
+
+## 通过 ICD2 使用蜂窝数据
+
+[真机蜂窝镜像](hardware.zh-CN.md#通过-icd2-使用蜂窝数据) 保留原版 ICD2、GPRS 网络插件、连接设置库、互联网设置、GPRS 接入点编辑器、libconic 和 Qt ICD 联网插件。N9 的 CSD 后端依赖原机基带。[ARM32 Rust 适配层](cellular/mobile.rs) 在系统总线上提供这些组件需要的 SIM 状态、CSNet 注册状态和单个 GPRS 数据上下文。原版 GPRS 插件通过比较 `sim_imsi` 和 SIM.Identity 来匹配接入点。两端使用相同的 RAM 临时标签，不向 SIM 卡查询 IMSI。原版状态目录没有 LTE 标签。
+
+原版 MCE 需要 RAM 文件系统中可写的 `/var/lib/mce` 目录才能报告请求的无线电状态。Rust 客户端请求 ICD2 搜索 GPRS 接入点，通过 libconic 请求 CMNET。临时配置将 `ask_password` 设为关闭。该请求仅在本次会话有效，接入点配置中的自动重连仍保持关闭。
+
+这个镜像允许启动原版 `conndlgs`，供 GPRS 插件完成认证。联网期间，`Properties.GetAll` 返回当前 IP、DNS、网络接口和 Linux 字节计数。浏览器可以单独持有连接引用。测试结束时，客户端在仅有一个接入点的总线上，使用原版互联网设置的 ICD2 `disconnect_req` 用户断开标志。ICD2 随后请求 `Context.Delete`。适配层等待 WDS 停止并清理临时网络配置后才发出断开和删除信号。
+
+只有原版 ICD2 进程能创建数据上下文、设置 `cmnet` 并请求连接。[高权限 Rust 适配层](baseband/mobile.rs) 通过私有套接字接收固定请求，负责 WDS、RMNET、路由和 DNS。只有拿到真实地址并配置成功后，才通过 Connected 信号通知网卡和地址。N9 的上下线脚本需要执行路由命令并更新 dnsmasq。此处由适配层核对驱动已配置的网络，无需给 ICD2 分配网络管理权限。[离线蜂窝回放](#离线蜂窝注册)和底层 `data` 镜像仍可独立使用。
+
+### 信号格数
+
+蜂窝联网期间，独立的 [NAS 客户端](baseband/signal.rs) 约每 5 秒采样一次当前 LTE 小区的 RSRP，不占用 WDS 应答通道。PR1.3 提供五格信号，没有 LTE 分档。适配器从 −140 dBm 起显示一格，达到 −120、−110、−100 和 −90 dBm 时分别增加一格。缺失或无效的样本会清除读数。CSD 的 SignalBars、SignalBarsChanged 和 ContextKit 的 Cellular.SignalBars 使用同一份状态。一加 6T 真机报告五格，原版互联网连接页也显示五格图标。较低档位与边界变化目前仅经过主机测试。
+
+### 语音服务接口
+
+PR1.3 通过 org.freedesktop.Telepathy.Client.CallUi 启动 /usr/bin/call-ui。原版 ring 连接管理器调用 com.nokia.csd.Call，路径为 /com/nokia/csd/call。CreateWith 接受字符串和无符号标志，返回对象路径。Coming 和 Created 携带路径及字符串。com.nokia.csd.Call.Instance 上的 CallStatus 携带三个无符号整数。Answer 和 Release 不带参数，作用于指定通话实例。[单次试拨](hardware.zh-CN.md#中国移动试拨) 在这些接口下层执行，不能证明原版电话操作和双向音频已可用。
+
+Ring 预先创建 1 到 7 号通话对象。[来电适配器](baseband/voice.rs) 为每次单路语音来电分配一个新的实例。主机测试覆盖明确接听、拒接、挂断以及基带编号和对象槽位复用后旧请求失效。只有基带另行报告通话已激活，才认定接通。专用电话镜像已把原版客户端接到此适配器。无人操作时不会接听来电。
+
+[原版 CSD 接口的 Rust 适配器](cellular/phone.rs)在确认网络注册成功且通话列表为空后启动。它发布已经确认的调制解调器、SIM 和服务状态。SSC 属性表为空时，CallUi 会返回请求标识，但请求不会继续。呼出测试沿用 PR1.3 通话记录应用的 `RequestCallToContact` 接口，联系人名称留空，不请求视频。Mission Control 把通道交给原版 CallUi。只有本次启动的 Ring 进程能提交限定范围内的 CSD 操作。来电测试不提供主叫号码。远程接听会等到 CallUi 发出 `NewCall` 后才调用 `AnswerCall`。发送 QMI 接听指令前，适配器再次读取通话列表。
+
+来电 RAM 镜像使用原版程序的本地主题、Qt 光栅渲染和本机 PulseAudio 套接字。启动器在 Qt 创建工作线程前将进程绑定到一个可用的 CPU，并直接检查自己启动的子进程的退出状态。仅在本次来电获得单独授权且确认进程退出时，才允许继续[声学测试](hardware.zh-CN.md#ram-中的-pr13-原版电话)。此路径绕过 Ring 接听，须单列结果，不能算作原版界面接听通过。
+
+CallUi 使用 `QMeeGoLivePixmap` 绘制来电状态栏。6T 的离线来电复现中，原版图形插件报告缺少 `EGL_KHR_lock_surface2`，进程在接听请求发出前中止。来电镜像的启动器只在 CallUi 中加载[本地图像适配器](cellular/call_pixmap.rs)。四个接口使用 PR1.3 Qt 的 QPixmap 和 QImage，仍由原版程序绘制。该实现不导出 PowerVR 共享句柄，锁屏客户端暂时无法导入这块通话状态栏。其他应用沿用原有图形库。
+
+6T 内核没有 N9 的 Aegis 服务。[本地权限适配器](cellular/permission.rs)只在这两种 RAM 镜像中为 CallUi 分配独立的主组。会话总线通过 Unix 套接字读取真实 UID 和 GID。Mission Control 的适配器把 Cellular 标签解析到这个组，通道创建和分发仍由原版访问控制策略判定。在隔离的 ARM 环境中，原版客户端请求能到达 Ring，普通用户进程独立发起的请求则被拒绝。系统总线、常规桌面和已安装系统均不使用这一映射。
+
+[听筒和麦克风适配器](baseband/handset.rs)采用 [6T 通话路由](https://gitlab.com/sdm845-mainline/alsa-ucm-conf/-/blob/45cb4c634e534ddfb255e85162fe705f94a23015/ucm2/OnePlus/fajita/VoiceCall.conf)。适配器打开声卡 0、设备 6 的 VoiceMMode1 双向音频流，将无主机播放流的应用指针前移一个周期，启动两个流并分别确认 ALSA 返回 `RUNNING`。启动动作会启用 WCD934x 编解码器的 SLIMbus 通路。DSP 将下行送到 RX0 听筒，上行从 ADC4 经 DEC7 传送。听筒使用 WCD934x RX0 数字音量 84（0 dB），扬声器音量和上行增益保持不变。适配器在结束时恢复改过的控制项，不录制语音。仍需通话双方分别确认能否听清语音。
+
 ## 原版 WLAN 连接路径
 
 [配对联网测试](hardware.zh-CN.md#配对的-739-无线诊断)在 RAM 中调用 PR1.3 原版连接服务。它沿用离线诊断中的五个网络插件和九个策略插件，原版守护进程可以访问已注册的 WCN3990 和 `nl80211`。不安装 N9 校准程序，也不引入替代的认证服务。

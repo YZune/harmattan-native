@@ -25,7 +25,7 @@ class Cleanup(unittest.TestCase):
 
     def test_direct_compilers_preserve_logs_and_products_after_failure(self):
         for kind, expected in [('kernel', {'build.log': 'build.log', 'obj/.config': 'kernel.config',
-                                           'bundle/kernel.tar': 'bundle/kernel.tar'}),
+                                           'bundle/kernel.tar': 'bundle/kernel.tar', 'rmnet.ko': 'rmnet.ko'}),
                                ('mesa', {'install/usr/lib/lib.so': 'install/usr/lib/lib.so',
                                          'build/meson-logs/error.txt': 'meson-logs/error.txt',
                                          'build/.ninja_log': 'ninja.log', 'compiler-rt/lib.a': 'compiler-rt/lib.a'})]:

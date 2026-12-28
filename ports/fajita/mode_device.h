@@ -59,7 +59,7 @@ static int sensors_ready(void) {
 }
 
 static int mode_devices(void) {
-#ifdef WCN739_STATION
+#if defined(WCN739_STATION) || defined(WCN739_MOBILE)
     if (mkdir("/var/lib/mce", 0700) || chown("/var/lib/mce", 1000, 1000))
         return 0;
 #endif

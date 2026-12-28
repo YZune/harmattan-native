@@ -87,6 +87,55 @@
 #if defined(WCN739_DIRECT) && !defined(WCN739_DRIVER)
 #error Direct authorization requires the separate WCN driver
 #endif
+#if defined(WCN739_MOBILE_LIVE) && (!defined(WCN739_MOBILE) || UI_SECONDS < 420 || UI_SECONDS > 1800)
+#error Interactive cellular data needs its own bounded mobile image
+#endif
+#ifdef WCN739_INCOMING
+#if UI_SECONDS != 480 || defined(WCN739_PHONE)
+#error Incoming calls use the dedicated receive-only image
+#endif
+#define WCN739_PHONE 1
+#endif
+#ifdef WCN739_PHONE
+#define WCN739_VOICE 1
+#endif
+#if defined(WCN739_VOICE) && defined(WCN739_IMS)
+#error IMS observation cannot dial
+#endif
+#if defined(WCN739_VOICE) || defined(WCN739_IMS)
+#define WCN739_ONLINE 1
+#endif
+#ifdef WCN739_MOBILE
+#define WCN739_DATA 1
+#endif
+#if defined(WCN739_DATA) || defined(WCN739_VOICE) || defined(WCN739_IMS)
+#define WCN739_RMNET 1
+#endif
+#ifdef WCN739_DATA
+#ifdef WCN739_ONLINE
+#error Select one cellular diagnostic image
+#endif
+#define WCN739_ONLINE 1
+#endif
+#ifdef WCN739_ONLINE
+#ifdef WCN739_ACTIVATION
+#error Select one cellular diagnostic image
+#endif
+#define WCN739_ACTIVATION 1
+#endif
+#ifdef WCN739_ACTIVATION
+#ifdef WCN739_BASEBAND
+#error Select either the read-only observer or the primary GW activation image
+#endif
+#define WCN739_BASEBAND 1
+#endif
+#ifdef WCN739_BASEBAND
+#if defined(WCN739_MODEM) || defined(WCN739_DIRECT) || defined(WITH_MODEM_PREFLIGHT) || \
+    defined(WITH_WIFI) || defined(WITH_USB_NET) || defined(WITH_ROM) || defined(WITH_WLFW_CHECK)
+#error The baseband observer needs its own modem-only RAM image
+#endif
+#define WCN739_MODEM 1
+#endif
 #if defined(WCN739_SERVICES) || defined(WCN739_DRIVER)
 #define WCN739_WLAN 1
 #if !defined(WCN739_DIRECT) && !defined(WCN739_RESIDENT)
@@ -100,7 +149,8 @@
 #if !defined(FAJITA_LINUX_739) || !defined(WITH_RETAIL_UI) || !defined(WITH_MCOMPOSITOR) || \
     defined(WCN739_PREFLIGHT) || defined(WITH_STORAGE_SURVEY) || \
     (!defined(WCN739_RESIDENT) && (defined(UI_CHECK) || defined(WITH_RESIDENT))) || \
-    defined(WITH_HOST_POWER) || defined(WITH_WLAN_TRIAL) || (!defined(WCN739_STATION) && UI_SECONDS != 300)
+    defined(WITH_HOST_POWER) || defined(WITH_WLAN_TRIAL) || \
+    (!defined(WCN739_STATION) && !defined(WCN739_MOBILE_LIVE) && !defined(WCN739_INCOMING) && UI_SECONDS != 300)
 #error Only dedicated paired WCN739 panels can use the radio
 #endif
 #ifdef WCN739_DRIVER

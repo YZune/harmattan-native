@@ -1,0 +1,535 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+//! Bounded observation inside the paired 7.3.9 hardware loop. No worker,
+//! sleep or retries. Only the online, data, IMS and voice images can request RF
+//! online mode after confirming a ready primary USIM.
+#![cfg_attr(not(test), no_std)]
+
+#[cfg(any(test, data, ims))]
+mod data;
+#[cfg(any(test, ims))]
+mod ims;
+#[cfg(not(test))]
+mod linux;
+#[cfg(any(mobile, phone))]
+mod mobile;
+#[cfg(phone)]
+mod handset;
+#[cfg(inbound)]
+mod pickup;
+mod qmi;
+mod qrtr;
+#[cfg(any(data, ims))]
+mod rmnet;
+#[cfg(any(test, mobile, ims))]
+mod signal;
+#[cfg(any(test, voice))]
+mod voice;
+#[cfg(any(test, voice))]
+pub use voice::incoming;
+#[cfg(test)]
+mod tests;
+
+use core::fmt;
+use qmi::{READS, Read};
+use qrtr::{Address, Inventory, LOOKUPS};
+
+type Result<T> = core::result::Result<T, &'static str>;
+const LIST_MS: i64 = 20_000;
+const SNAPSHOT_MS: i64 = 120_000;
+mod timing;
+use timing::EXTRA_MS;
+const STABLE_MS: i64 = 220_000 + EXTRA_MS;
+const TIMEOUT_MS: i64 = 5_000;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Channel {
+    Registry,
+    Status,
+    #[cfg(mobile)]
+    Signal,
+    #[cfg(ims)]
+    Ims,
+    #[cfg(ims)]
+    Bearer,
+    #[cfg(ims)]
+    Query,
+}
+
+trait Io {
+    fn send(&mut self, channel: Channel, to: Address, data: &[u8]) -> Result<()>;
+    fn receive(&mut self, channel: Channel, data: &mut [u8]) -> Result<Option<(Address, usize)>>;
+    fn close(&mut self, channel: Channel);
+    fn report(&mut self, text: fmt::Arguments<'_>) -> Result<()>;
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Batch {
+    Before,
+    Snapshot,
+    Late,
+}
+
+impl Batch {
+    fn reads(self, activation: bool) -> &'static [Read] {
+        match self {
+            Self::Before => &[Read::ModeBefore, Read::NetworkBefore],
+            Self::Snapshot if activation => &[Read::Mode, READS[0], READS[1], READS[2], READS[3]],
+            Self::Snapshot => &READS,
+            Self::Late => &[Read::ModeLate, Read::NetworkLate],
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Phase {
+    Wait,
+    Listing(usize),
+    #[cfg(any(test, activation))]
+    Prepare,
+    #[cfg(any(test, activation))]
+    Inspect(Address),
+    #[cfg(any(test, activation))]
+    Activate(Address),
+    #[cfg(any(test, online))]
+    WaitOnline,
+    #[cfg(any(test, online))]
+    CheckPrimary(Address),
+    #[cfg(any(test, online))]
+    RequestOnline(Address),
+    Settle,
+    Early,
+    Query(Batch, usize, Address),
+    #[cfg(any(data, voice))]
+    Session,
+    Late(bool),
+    Watch,
+    Stable,
+    Stopped,
+}
+
+struct Observer {
+    inventory: Inventory,
+    #[cfg(ims)]
+    ims: ims::Observer,
+    phase: Phase,
+    origin: Option<(i64, u32)>,
+    last: i64,
+    deadline: i64,
+    sent: usize,
+    #[cfg(test)]
+    activate: bool,
+    #[cfg(test)]
+    enable_online: bool,
+    #[cfg(any(test, online))]
+    mode_allows_online: bool,
+    #[cfg(data)]
+    session: data::Session,
+    #[cfg(voice)]
+    session: voice::Session,
+}
+
+impl Observer {
+    const fn new() -> Self {
+        Self {
+            inventory: Inventory::new(),
+            #[cfg(ims)]
+            ims: ims::Observer::new(),
+            phase: Phase::Wait,
+            origin: None,
+            last: 0,
+            deadline: 0,
+            sent: 0,
+            #[cfg(test)]
+            activate: false,
+            #[cfg(test)]
+            enable_online: false,
+            #[cfg(any(test, online))]
+            mode_allows_online: false,
+            #[cfg(data)]
+            session: data::Session::new(),
+            #[cfg(voice)]
+            session: voice::Session::new(),
+        }
+    }
+
+    fn activation(&self) -> bool {
+        #[cfg(test)]
+        return self.activate;
+        #[cfg(not(test))]
+        return cfg!(activation);
+    }
+
+    fn online(&self) -> bool {
+        #[cfg(test)]
+        return self.enable_online;
+        #[cfg(not(test))]
+        return cfg!(online);
+    }
+
+    fn tick(&mut self, io: &mut impl Io, now: i64, local: u32, permit: i32) -> bool {
+        if self.phase == Phase::Stopped {
+            return false;
+        }
+        if let Err(reason) = self.step(io, now, local, permit) {
+            #[cfg(any(data, voice))]
+            self.session.abort(io, &self.inventory);
+            #[cfg(ims)]
+            self.ims.abort(io, &self.inventory);
+            self.phase = Phase::Stopped;
+            io.close(Channel::Status);
+            io.close(Channel::Registry);
+            let _ = io.report(format_args!("BASEBAND failed={reason}\n"));
+            return false;
+        }
+        true
+    }
+
+    fn step(&mut self, io: &mut impl Io, now: i64, local: u32, permit: i32) -> Result<()> {
+        let first = self.origin.is_none();
+        let (start, original) = *self.origin.get_or_insert((now, local));
+        if permit != 1 || local != original || local == u32::MAX {
+            return Err("guard");
+        }
+        if now < 0 || now < self.last || (!first && now - self.last > 1000) {
+            return Err("clock");
+        }
+        self.last = now;
+        let elapsed = now - start;
+        // DMS is used for provisioning. DPM is needed for packet bearers.
+        let lookups = if self.activation() {
+            &LOOKUPS[..]
+        } else {
+            &LOOKUPS[..LOOKUPS.len() - 1]
+        };
+        if self.phase == Phase::Wait {
+            if elapsed >= LIST_MS {
+                if cfg!(data) {
+                    io.report(format_args!(
+                        "BASEBAND listing=1 causes=1 gw=1 activation=1 rf=1 online=1 data=1\n"
+                    ))?;
+                } else if self.online() {
+                    io.report(format_args!(
+                        "BASEBAND listing=1 causes=1 gw=1 activation=1 rf=1 online=1\n"
+                    ))?;
+                } else if self.activation() {
+                    io.report(format_args!(
+                        "BASEBAND listing=1 causes=1 gw=1 activation=1 rf=1\n"
+                    ))?;
+                } else {
+                    io.report(format_args!("BASEBAND listing=1 causes=1 gw=1\n"))?;
+                }
+                self.lookup(io, local, 0, elapsed)?;
+            }
+            return Ok(());
+        }
+        let awaiting = match self.phase {
+            Phase::Listing(_) | Phase::Query(..) => true,
+            #[cfg(any(test, activation))]
+            Phase::Inspect(_) | Phase::Activate(_) => true,
+            #[cfg(any(test, online))]
+            Phase::CheckPrimary(_) | Phase::RequestOnline(_) => true,
+            _ => false,
+        };
+        if awaiting && elapsed >= self.deadline {
+            return Err("timeout");
+        }
+        // Drain registry changes before accepting data or advancing a step.
+        let mut pending = match self.phase {
+            Phase::Listing(i) => Some(i),
+            _ => None,
+        };
+        // qrtr_recvmsg returns the number of bytes copied. Reserve one
+        // extra byte so a truncated datagram cannot look like a valid one.
+        let mut ctrl = [0; 21];
+        for _ in 0..32 {
+            let Some((from, size)) = io.receive(Channel::Registry, &mut ctrl)? else {
+                #[cfg(ims)]
+                self.ims.poll(io, local, &self.inventory, elapsed)?;
+                match self.phase {
+                    Phase::Listing(i) if pending.is_none() => {
+                        if i + 1 < lookups.len() {
+                            self.lookup(io, local, i + 1, elapsed)?;
+                        } else {
+                            for (name, service) in &lookups[1..] {
+                                #[cfg(ims)]
+                                if matches!(*service, 0x2f | 0x12) {
+                                    continue;
+                                }
+                                io.report(format_args!(
+                                    "BASEBAND endpoint={name} versions={}\n",
+                                    self.inventory.versions(*service)
+                                ))?;
+                            }
+                            #[cfg(ims)]
+                            self.ims.start(io, local)?;
+                            self.phase = if self.activation() {
+                                Phase::Early
+                            } else {
+                                Phase::Settle
+                            };
+                        }
+                    }
+                    Phase::Early if elapsed >= 30_000 => {
+                        self.query(io, Batch::Before, 0, elapsed, false)?
+                    }
+                    #[cfg(any(test, activation))]
+                    Phase::Prepare if elapsed >= 40_000 => {
+                        let peer = self.inventory.target(qrtr::UIM)?;
+                        self.phase = Phase::Inspect(peer);
+                        self.deadline = elapsed + TIMEOUT_MS;
+                        io.send(Channel::Status, peer, &qmi::activation::INSPECT)?;
+                    }
+                    #[cfg(any(test, activation))]
+                    Phase::Inspect(peer) | Phase::Activate(peer) => {
+                        self.provision(io, peer, elapsed)?
+                    }
+                    #[cfg(any(test, online))]
+                    Phase::WaitOnline if elapsed >= 60_000 => {
+                        let peer = self.inventory.target(qrtr::UIM)?;
+                        self.phase = Phase::CheckPrimary(peer);
+                        self.deadline = elapsed + TIMEOUT_MS;
+                        io.send(Channel::Status, peer, &qmi::online::CHECK)?;
+                    }
+                    #[cfg(any(test, online))]
+                    Phase::CheckPrimary(peer) | Phase::RequestOnline(peer) => {
+                        self.online_reply(io, peer, elapsed)?;
+                    }
+                    Phase::Settle if elapsed >= SNAPSHOT_MS => {
+                        io.report(format_args!("BASEBAND snapshot=1\n"))?;
+                        self.query(io, Batch::Snapshot, 0, elapsed, false)?;
+                    }
+                    Phase::Query(batch, i, peer) => self.reply(io, batch, i, peer, elapsed)?,
+                    #[cfg(any(data, voice))]
+                    Phase::Session => {
+                        if self.session.poll(io, &self.inventory, elapsed)? {
+                            self.phase = Phase::Late(false);
+                        }
+                    }
+                    Phase::Late(locked) if elapsed >= 200_000 + EXTRA_MS => {
+                        self.query(io, Batch::Late, 0, elapsed, locked)?
+                    }
+                    Phase::Watch if elapsed >= STABLE_MS => {
+                        #[cfg(ims)]
+                        self.ims.stop(io)?;
+                        io.report(format_args!("BASEBAND stable=1\n"))?;
+                        self.phase = Phase::Stable;
+                    }
+                    _ => (),
+                }
+                return Ok(());
+            };
+            let bytes = ctrl.get(..size).ok_or("size")?;
+            if self
+                .inventory
+                .notice(local, pending, from, bytes)
+                .ok_or("registry")?
+            {
+                pending = None;
+            }
+        }
+        Err("overflow")
+    }
+
+    fn lookup(&mut self, io: &mut impl Io, local: u32, i: usize, elapsed: i64) -> Result<()> {
+        self.phase = Phase::Listing(i);
+        self.deadline = elapsed + TIMEOUT_MS;
+        io.send(Channel::Registry, Address::control(local), &qrtr::lookup(i))
+    }
+
+    fn query(
+        &mut self,
+        io: &mut impl Io,
+        batch: Batch,
+        first: usize,
+        elapsed: i64,
+        locked: bool,
+    ) -> Result<()> {
+        for (i, read) in batch
+            .reads(self.activation())
+            .iter()
+            .enumerate()
+            .skip(first)
+        {
+            let target = if locked {
+                Err("locked")
+            } else {
+                self.inventory.target(read.service())
+            };
+            match target {
+                Err(why) => io.report(format_args!("BASEBAND {}={why}\n", read.name()))?,
+                Ok(peer) => {
+                    self.phase = Phase::Query(batch, i, peer);
+                    self.deadline = elapsed + TIMEOUT_MS;
+                    io.send(Channel::Status, peer, &read.packet())?;
+                    self.sent += 1;
+                    return Ok(());
+                }
+            }
+        }
+        self.phase = match batch {
+            #[cfg(any(test, activation))]
+            Batch::Before if !locked => Phase::Prepare,
+            Batch::Before => return Err("guard"),
+            #[cfg(any(data, voice))]
+            Batch::Snapshot if !locked => {
+                self.session.begin(io, &self.inventory, elapsed)?;
+                Phase::Session
+            }
+            Batch::Snapshot if self.activation() => Phase::Late(locked),
+            _ => {
+                io.report(format_args!("BASEBAND complete=1 queries={}\n", self.sent))?;
+                Phase::Watch
+            }
+        };
+        Ok(())
+    }
+
+    #[cfg(any(test, activation))]
+    fn provision(&mut self, io: &mut impl Io, peer: Address, elapsed: i64) -> Result<()> {
+        use qmi::activation;
+        let mut data = Buffer([0; 4097]);
+        let Some(packet) = receive(io, peer, &mut data)? else {
+            return Ok(());
+        };
+        if self.phase == Phase::Inspect(peer) {
+            let (status, target) = activation::inspect(packet).ok_or("inspect")?;
+            io.report(format_args!("BASEBAND before={status}\n"))?;
+            if status.locked()
+                || status.voltage_mismatch()
+                || matches!(status, qmi::Status::Rejected(_))
+            {
+                return Err("card");
+            }
+            if let Some(aid) = target {
+                let mut request = Buffer([0; 33]);
+                let bytes = activation::request(aid, &mut request.0).ok_or("application")?;
+                self.phase = Phase::Activate(peer);
+                self.deadline = elapsed + TIMEOUT_MS;
+                return io.send(Channel::Status, peer, bytes);
+            }
+            io.report(format_args!("BASEBAND activation=skipped\n"))?;
+        } else {
+            let result = activation::result(packet).ok_or("activation")?;
+            io.report(format_args!("BASEBAND activation={result}\n"))?;
+            if result != "accepted" {
+                return Err("activation");
+            }
+        }
+        io.close(Channel::Status);
+        self.phase = Phase::Settle;
+        #[cfg(any(test, online))]
+        if self.online() {
+            self.phase = Phase::WaitOnline;
+        }
+        Ok(())
+    }
+
+    #[cfg(any(test, online))]
+    fn online_reply(&mut self, io: &mut impl Io, peer: Address, elapsed: i64) -> Result<()> {
+        use qmi::online;
+        let mut data = Buffer([0; 4097]);
+        let Some(packet) = receive(io, peer, &mut data)? else {
+            return Ok(());
+        };
+        io.close(Channel::Status);
+        if self.phase == Phase::CheckPrimary(peer) {
+            let (status, ready) = online::check(packet).ok_or("primary")?;
+            io.report(format_args!("BASEBAND primary={status}\n"))?;
+            if status.locked()
+                || status.voltage_mismatch()
+                || matches!(status, qmi::Status::Rejected(_))
+            {
+                return Err("card");
+            }
+            if ready && self.mode_allows_online {
+                let dms = self.inventory.target(qrtr::DMS)?;
+                self.phase = Phase::RequestOnline(dms);
+                // Network acquisition can outlast a status query. Never repeat the command.
+                self.deadline = elapsed + 30_000;
+                return io.send(Channel::Status, dms, &online::REQUEST);
+            }
+            io.report(format_args!("BASEBAND online=skipped\n"))?;
+        } else {
+            let result = online::result(packet).ok_or("online")?;
+            io.report(format_args!("BASEBAND online={result}\n"))?;
+            #[cfg(any(data, voice))]
+            {
+                self.session.online = result == "accepted";
+            }
+            #[cfg(ims)]
+            {
+                self.ims.online = result == "accepted";
+            }
+            if result == "pin-restricted" {
+                return Err("card");
+            }
+        }
+        self.phase = Phase::Settle;
+        Ok(())
+    }
+
+    fn reply(
+        &mut self,
+        io: &mut impl Io,
+        batch: Batch,
+        i: usize,
+        peer: Address,
+        elapsed: i64,
+    ) -> Result<()> {
+        let mut data = Buffer([0; 4097]);
+        let Some(packet) = receive(io, peer, &mut data)? else {
+            return Ok(());
+        };
+        let read = batch.reads(self.activation())[i];
+        let status = read.response(packet).ok_or("reply")?;
+        #[cfg(any(data, voice))]
+        if batch == Batch::Snapshot {
+            self.session.observe(&status);
+        }
+        drop(data);
+        // No subscription. Retire this client before using any other service.
+        io.close(Channel::Status);
+        io.report(format_args!("BASEBAND {}={status}\n", read.name()))?;
+        if status.voltage_mismatch() {
+            return Err("card-voltage");
+        }
+        #[cfg(any(test, online))]
+        if read == Read::ModeBefore {
+            self.mode_allows_online = matches!(
+                status,
+                qmi::Status::Mode {
+                    mode: "shutting-down" | "low-power" | "mode-only-low-power" | "offline",
+                    restricted: "unknown" | "no",
+                    reasons: None | Some(0),
+                }
+            );
+        }
+        self.query(io, batch, i + 1, elapsed, status.locked())
+    }
+}
+
+fn receive<'a>(
+    io: &mut impl Io,
+    peer: Address,
+    data: &'a mut Buffer<4097>,
+) -> Result<Option<&'a [u8]>> {
+    let Some((from, size)) = io.receive(Channel::Status, &mut data.0)? else {
+        return Ok(None);
+    };
+    if from != peer {
+        return Err("sender");
+    }
+    Ok(Some(data.0[..4096].get(..size).ok_or("size")?))
+}
+
+struct Buffer<const N: usize>([u8; N]);
+
+impl<const N: usize> Drop for Buffer<N> {
+    fn drop(&mut self) {
+        for byte in &mut self.0 {
+            // SAFETY: byte is a live, exclusively owned byte. Erase the
+            // buffer even on a send failure or a misdirected response.
+            unsafe { core::ptr::write_volatile(byte, 0) };
+        }
+    }
+}

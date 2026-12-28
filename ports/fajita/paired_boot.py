@@ -166,7 +166,11 @@ class PairedPhone:
             require(panel_out == build/'status' and not live and not companion,
                     'dedicated WCN739 panel required')
         if host_mode in wcn739.POWER_LAUNCHES:
-            if wcn739.stage(meta['hardware']) in wcn739.DIRECT:
+            if host_mode.removeprefix('wcn-') in wcn739.ONLINE:
+                # One standalone boot. The exclusive image receipt below is
+                # still consumed before the first transfer.
+                require(receipt is None and preflight is None, 'unexpected online predecessor')
+            elif wcn739.stage(meta['hardware']) in wcn739.DIRECT:
                 evidence = scan_receipt if host_mode == 'wcn-station' else driver_receipt
                 require(receipt is None and evidence is not None, 'missing direct WCN739 evidence')
             else:
@@ -193,6 +197,10 @@ class PairedPhone:
                 # One attempt even if the transfer or return check fails.
                 with ticket.open('x') as record:
                     record.write(meta['sha256']+'\n')
+            if host_mode == 'wcn-phone':
+                import getpass
+                target = receiver.Dial(getpass.getpass('One test mobile number (11 digits): '))
+                return self._transfer(build, meta, accepted, panel_out, progress, host_mode, target=target)
             if host_mode == 'wcn-station':
                 import wcn_station
                 frame = wcn_station.prompt()
@@ -202,7 +210,7 @@ class PairedPhone:
                     frame.close()
             return self._transfer(build, meta, accepted, panel_out, progress, host_mode, companion=companion)
 
-    def _transfer(self, build, meta, accepted, panel_out, progress, host_mode, *, service=None, companion=None, station=None):
+    def _transfer(self, build, meta, accepted, panel_out, progress, host_mode, *, service=None, companion=None, station=None, target=None):
         extra = meta.get('hardware')
         copying = host_mode == 'rescue-copy'
         require(('maintenance' in meta) == (service is not None), 'wrong maintenance transport')
@@ -222,6 +230,8 @@ class PairedPhone:
         wire = hardware.transfer_bytes(build, extra) if extra and not (copying or service) else None
         options = {}
         require((station is not None) == (host_mode == 'wcn-station'), 'unexpected station input')
+        if target is not None:
+            options['target'] = target
         if station is not None:
             options['station'] = station
         if companion is not None:
@@ -339,7 +349,7 @@ def check_preflight(profile, meta, folder):
             'unverified offline modem status')
     hardware.require_active(result['hardware'])
     if wcn:
-        if info['wcn739'] == 'modem':
+        if info['wcn739'] in wcn739.MODEM_ONLY:
             text = (status/'report.txt').read_text()
             require('\nWCN739 settings=1\n' in text and '\nCONTACT ' not in text and
                     '\nGLES swaps=10 ' in text and '\nOWNER Swipe pid=' in text and
@@ -814,6 +824,24 @@ def main(argv=None):
                       dest='host_mode', help='one locally confirmed 7.3.9 WCN3990 binding check')
     host.add_argument('--wcn-modem-once', action='store_const', const='wcn-modem',
                       dest='host_mode', help='one authorized MSS/IPA only start without WLAN firmware or drivers')
+    host.add_argument('--wcn-baseband-once', action='store_const', const='wcn-baseband',
+                      dest='host_mode', help='one paired MSS/IPA start with read-only cellular status queries')
+    host.add_argument('--wcn-activation-once', action='store_const', const='wcn-activation',
+                      dest='host_mode', help='one MSS/IPA start with a single primary GW activation attempt')
+    host.add_argument('--wcn-mobile-once', action='store_const', const='wcn-mobile',
+                      dest='host_mode', help='one RAM boot with PR1.3 ICD2 and China Mobile data')
+    host.add_argument('--wcn-data-once', action='store_const', const='wcn-data',
+                      dest='host_mode', help='one direct RAM boot with CMNET IPv4 and fixed HTTPS checks')
+    host.add_argument('--wcn-ims-once', action='store_const', const='wcn-ims',
+                      dest='host_mode', help='serve one modem-requested IMS IPv6 bearer without dialing')
+    host.add_argument('--wcn-incoming-once', action='store_const', const='wcn-incoming',
+                      dest='host_mode', help='one incoming call using the original PR1.3 answer control')
+    host.add_argument('--wcn-phone-once', action='store_const', const='wcn-phone',
+                      dest='host_mode', help='one paired PR1.3 CallUi test to a privately entered mobile number')
+    host.add_argument('--wcn-voice-once', action='store_const', const='wcn-voice',
+                      dest='host_mode', help='one RAM test call to China Mobile 10086')
+    host.add_argument('--wcn-online-once', action='store_const', const='wcn-online',
+                      dest='host_mode', help='one direct RAM boot with primary USIM and one RF online request')
     host.add_argument('--wcn-services-once', action='store_const', const='wcn-services',
                       dest='host_mode', help='one locally confirmed 7.3.9 firmware observation')
     host.add_argument('--wcn-preflight-once', action='store_const', const='wcn-preflight',

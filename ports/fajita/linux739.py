@@ -336,6 +336,9 @@ def check_mode(meta, pins):
     info = meta.get('hardware')
     require(isinstance(info, dict), '7.3.9 requires the paired hardware pack')
     stage = wcn739.stage(info)
+    if stage in wcn739.OBSERVERS:
+        require(meta.get('kernel_sha256') == wcn739.KERNEL['vmlinuz'],
+                'baseband observation needs the current radio kernel')
     if storage_board(meta):
         pins = wcn739.pins(pins, settings=True)
     elif wcn739.resident(info):
@@ -405,6 +408,8 @@ def check_mode(meta, pins):
         require('maintenance' not in meta and 'rescue_copy' not in meta,
                 '7.3.9 desktop cannot be a maintenance or rescue tool')
         allowed = DESKTOP_INFO | ({'wcn739'} if stage else set())
+        if stage in wcn739.OBSERVERS:
+            allowed |= {'baseband_causes', 'baseband_gw', 'baseband_rf'}
         if 'camera' in info or meta.get('probe') == 'camera':
             require(info.get('camera') is True and not (stage or standalone or companion) and
                     not {'storage_survey', 'resident', 'rom'}.intersection(info) and
@@ -540,6 +545,8 @@ def select(lock, *, wcn=False, settings=False, archived=False):
     hw['sensors']['modules/fastrpc.ko'] = modules['fastrpc.ko']
     if wcn:
         hw['modules'].update(dict.fromkeys(wcn739.MODULES))
+        hw['modules']['rmnet.ko'] = wcn739.RMNET_SHA256
+        hw['lengths']['modules/rmnet.ko'] = wcn739.RMNET_SIZE
     for name in (hw['modules'].keys() & modules.keys()) | {'snd-soc-wcd-common.ko'}:
         hw['modules'][name] = modules[name]['sha256']
         if name != 'algif_hash.ko':

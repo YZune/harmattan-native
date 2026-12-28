@@ -28,7 +28,7 @@ static void check_volume_peer(void) {
 
 int main(void) {
     check_volume_peer();
-#ifdef WCN739_SETTINGS
+#if defined(WCN739_SETTINGS) || defined(WCN739_MOBILE)
     assert(launch_target("/usr/bin/conndlgs") == CONNECTION_DIALOGS);
 #else
     assert(!launch_target("/usr/bin/conndlgs"));

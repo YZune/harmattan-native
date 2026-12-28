@@ -18,6 +18,11 @@ int main(void) {
     assert(!strcmp(feed(&r, " drained=1\n"), "AUDIO pcm=2 rate=48000 frames=8192 drained=1"));
     assert(!feed(&r, "unexpected\n"));
     assert(!feed(&r, "PACK ready\n"));
+#ifdef WCN739_BASEBAND
+    assert(feed(&r, "BASEBAND snapshot=1\n"));
+#else
+    assert(!feed(&r, "BASEBAND snapshot=1\n"));
+#endif
     assert(!feed(&r, "STORAGE count=1\n"));
 #ifdef WITH_USB_NET
     assert(!strcmp(feed(&r, "USB_NET lease=ipv4\n"), "USB_NET lease=ipv4"));

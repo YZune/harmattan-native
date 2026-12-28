@@ -46,12 +46,30 @@ DNS_SOURCE = '/lib/libnss_dns-2.10.1.so'
 DNS_DIGEST = '027cebc1722b383415caae41ddb19bcdbed68a1477851071fc5f339d01ce9069'
 
 
+MOBILE = (RADIOS, MODULE, 'lib/libconic.so.0')
+
+
+def select_mce(retail):
+    for name in MCE_CONTEXT:
+        module = name == MCE_SUBSCRIBER
+        retail.include('/'+name, MCE_ORIGINAL if module else name, executable=module)
+
+
+def select_mobile(retail):
+    import wcn_settings
+    connectivity.select(retail, 'cellular')
+    select_mce(retail)
+    for name in MOBILE:
+        retail.include(PINS[name][0], name, executable=name != RADIOS)
+    retail.include(DNS_SOURCE, DNS, executable=True)
+    for name in (*WEB_PLUGINS, wcn_settings.GPRS_IAP):
+        retail.include('/'+name, executable=True)
+
+
 def select(retail, *, web=False, settings=False):
     connectivity.select(retail)
     if settings:
-        for name in MCE_CONTEXT:
-            module = name == MCE_SUBSCRIBER
-            retail.include('/'+name, MCE_ORIGINAL if module else name, executable=module)
+        select_mce(retail)
     if web:
         retail.include(DNS_SOURCE, DNS, executable=True)
         for name in WEB_PLUGINS:
@@ -85,27 +103,34 @@ def policy(rules):
 
 
 def verify(tree, meta, enabled):
+    mobile = (meta.get('hardware') or {}).get('wcn739') == 'mobile'
     for name, (source, digest) in PINS.items():
-        key = ORIGINAL if name == RADIOS else name
-        require((key in tree.rows) == enabled, 'wrong station component '+name)
-        if enabled:
+        selected = enabled or mobile and name in MOBILE
+        key = ORIGINAL if name == RADIOS and not mobile else name
+        require((key in tree.rows) == selected, 'wrong station component '+name)
+        if selected:
             executable = name != RADIOS
             require(meta['sources'].get(key) == dict(source=source, sha256=digest) and
                     tree.rows[key].mode == stat.S_IFREG | (0o755 if executable else 0o644) and
                     sha(tree.resolve(key)) == digest, 'changed PR1.3 station input '+name)
     resident = enabled and (meta.get('hardware') or {}).get('resident') is True
-    require((CLIENT in tree.rows) == (enabled and not resident) and (HOOK in tree.rows) == enabled and (RADIOS in tree.rows) == enabled,
+    require((CLIENT in tree.rows) == (enabled and not resident) and (HOOK in tree.rows) == enabled and (RADIOS in tree.rows) == (enabled or mobile),
             'wrong WLAN radio or lease setup')
     info = meta.get('hardware') or {}
     settings = info.get('wcn_settings', False)
+    context = settings or mobile
     for name, digest in MCE_CONTEXT.items():
         module = name == MCE_SUBSCRIBER
         path = MCE_ORIGINAL if module else name
-        require((path in tree.rows) == settings and (not settings or
+        require((path in tree.rows) == context and (not context or
                 (meta['sources'].get(path) == dict(source='/'+name, sha256=digest) and
                  tree.rows[path].mode == stat.S_IFREG | (0o755 if module else 0o644) and
                  sha(tree.resolve(path)) == digest)), 'wrong PR1.3 MCE subscriber '+path)
-    require((MCE_SUBSCRIBER in tree.rows) == settings, 'unexpected MCE radio adapter')
+    require((MCE_SUBSCRIBER in tree.rows) == context, 'unexpected MCE radio adapter')
+    if mobile:
+        mode = tree.resolve('usr/lib/libfajita-mode-input.so')
+        require(all(key in mode for key in (b'/run/mobile-online', b'req_radio_states_change', b'wcn_radio_init')),
+                'missing cellular MCE mask check')
     if enabled:
         mode = tree.resolve('usr/lib/libfajita-mode-input.so')
         require(all((key in mode) == settings for key in (b'dbus_connection_add_filter', b'wcn_radio_init',
@@ -115,6 +140,8 @@ def verify(tree, meta, enabled):
         require(b'/var/run/boot-desktop-visible' in tree.resolve('bin/xbridge') and
                 b'/run/wcn-user' in tree.resolve('init') and b'/usr/bin/conndlgs' in tree.resolve('init'),
                 'missing original connection dialog startup')
+    if context:
+        require(b"/var/lib/mce" in tree.resolve("init"), "missing MCE radio state directory")
         adapter = tree.resolve(MCE_SUBSCRIBER)
         require(tree.rows[MCE_SUBSCRIBER].mode == stat.S_IFREG | 0o755 and adapter[:6] == b'\x7fELF\x01\x01' and
                 all(s in adapter for s in (b'mce-1.so\0', b'onWlanEnabledKeyChangedEj',
@@ -122,7 +149,7 @@ def verify(tree, meta, enabled):
                 b'pluginFactory' in tree.resolve(MCE_ORIGINAL), 'missing MCE radio callbacks')
     web = bool(info.get('wcn_web'))
     interactive = bool(info.get('wcn_interactive'))
-    require(('bin/wcn-web' in tree.rows) == web and (DNS in tree.rows) == (web or interactive or resident),
+    require(('bin/wcn-web' in tree.rows) == web and (DNS in tree.rows) == (web or interactive or resident or mobile),
             'wrong public transport')
     if interactive:
         init = tree.resolve('init')
@@ -140,7 +167,7 @@ def verify(tree, meta, enabled):
                                                          b'www.apple.com', b'example.com'))
                 and b'ignoreSslErrors' not in client, 'wrong PR1.3 TLS diagnostic')
     # The first diagnostic image predated the native Qt bearer plugin.
-    browser = resident or interactive or (web and b'libqicdbearer.so' in tree.resolve('init'))
+    browser = mobile or resident or interactive or (web and b'libqicdbearer.so' in tree.resolve('init'))
     for path, digest in WEB_PLUGINS.items():
         require((path in tree.rows) == browser and (not browser or
                 (meta['sources'].get(path) == dict(source='/'+path, sha256=digest)
@@ -157,11 +184,11 @@ def verify(tree, meta, enabled):
                                                     b'https://example.com/', b'curl_easy_perform', b'bind\0', b'ioctl\0')),
                 'wrong HTTPS client')
         require(b'WCN_WEB ' in tree.resolve('init'), 'missing web diagnostic')
-    if web or interactive or resident:
-        require(enabled and meta['sources'].get(DNS) == dict(source=DNS_SOURCE, sha256=DNS_DIGEST)
+    if web or interactive or resident or mobile:
+        require((enabled or mobile) and meta['sources'].get(DNS) == dict(source=DNS_SOURCE, sha256=DNS_DIGEST)
                 and sha(tree.resolve(DNS)) == DNS_DIGEST and
                 tree.resolve('etc/nsswitch.conf') == b'passwd: files\ngroup: files\nhosts: files dns\n'
-                and (resident or b'req_display_blanking_pause' in tree.resolve('bin/screen-service')), 'wrong DNS or screen policy')
+                and (resident or mobile or b'req_display_blanking_pause' in tree.resolve('bin/screen-service')), 'wrong DNS or screen policy')
     if resident:
         init = tree.resolve('init')
         require(not (web or interactive or info.get('wcn_target_check')) and settings and

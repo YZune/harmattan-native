@@ -79,6 +79,9 @@ static pid_t system_bus_pid, session_bus_pid, config_pid, sensor_pid;
 #ifdef PROBE_CONNECTIVITY
 static pid_t icd_pid;
 #endif
+#ifdef PROBE_CELLULAR
+static pid_t cellular_pid;
+#endif
 #if defined(PROBE_LOCK)
 #define SENSOR_WINDOW "--lock"
 #elif defined(PROBE_OFFICE) || defined(PROBE_FEEDS) || defined(PROBE_VIDEO) || defined(PROBE_ACCOUNTS) || defined(PROBE_MAIL) || defined(PROBE_SYNC) || defined(PROBE_SHARE) || defined(PROBE_TRANSFER) || defined(PROBE_APPGL) || defined(PROBE_ANGRYBIRDS) || defined(PROBE_CAMERA) || defined(PROBE_TERMINAL) || defined(PROBE_MAPS) || defined(PROBE_DRIVE) || defined(PROBE_MAPS_CLEAN) || defined(PROBE_DRIVE_CLEAN) || defined(PROBE_HISTORY) || defined(PROBE_PHONE) || defined(PROBE_DENSITY) || defined(MOTION_CHECK) || defined(POWER_CHECK)
@@ -215,6 +218,10 @@ static pid_t launch(const char *name, char *const args[]) {
         if (!strcmp(args[0], "/usr/sbin/icd2") && unshare(CLONE_NEWNET))
             _exit(124);
 #endif
+#ifdef PROBE_CELLULAR
+        if (!strcmp(args[0], "/bin/cellular") && (dup2(cellular_pair[0], 0) < 0 || unshare(CLONE_NEWNET)))
+            _exit(124);
+#endif
 #endif
 #ifdef WITH_RESIDENT
         if (!strcmp(args[0], POWER_PROGRAM) && dup2(menu_input, 0) < 0)
@@ -255,6 +262,11 @@ static pid_t launch(const char *name, char *const args[]) {
         bind_gles(args[0]);
 #ifdef SHARED_SCREEN
         pass_screen_fds(args[0]);
+#endif
+#ifdef WCN739_PHONE
+        if (!strcmp(args[0], "/bin/dbus-daemon") && args[1] && !strcmp(args[1], "--session") &&
+            setenv("LD_PRELOAD", "/usr/lib/libfajita-call-peer.so", 1))
+            _exit(125);
 #endif
 #ifdef HOT_TIME
         if (!strcmp(args[0], "/usr/bin/timed") &&
@@ -476,7 +488,7 @@ static void report_history_clients(void) {
 #include "sysuid.h"
 #include "xsession.h"
 #include "search_peer.h"
-#if defined(PROBE_CONNECTIVITY) || defined(WCN739_DRIVER)
+#if defined(PROBE_CONNECTIVITY) || defined(WCN739_DRIVER) || defined(WCN739_MOBILE)
 #include "connectivity.h"
 #endif
 #ifdef WITH_FEEDBACK
@@ -1048,7 +1060,19 @@ static void start_view(void) {
     if (sensor_observer > 0)
         sensor_output = fopen(SENSOR_LOG, "re");
     process_report(store, "TrackerStore", "libtracker-data.so");
+#ifdef WCN739_MOBILE
+    if (
+#ifndef WCN739_MOBILE_LIVE
+        mkdir("/run/mobile-frames", 0700) ||
+#endif
+        symlink("/xl/lib/ca-certificates.crt", "/etc/ssl/certs/ca-certificates.crt") ||
+        !prepare_pid("/var/run/icd2.pid"))
+        say("MOBILE pid-file-error\n");
+#endif
     run("PR1.3 bus owners", (char *[]){"/bin/bus-check", NULL}, "BUSES distinct=1");
+#ifdef PROBE_CELLULAR
+    run("PR1.3 cellular before", (char *[]){"/bin/cellular", "before", NULL}, "CELL before ");
+#endif
 #ifdef PROBE_CONNECTIVITY
     run("PR1.3 ICD before", (char *[]){"/bin/bus-check", "before", NULL}, "ICD before active=0");
 #endif
@@ -1186,6 +1210,9 @@ static void check_view(void) {
     child_status(&mapper, "mapper");
 #ifdef PROBE_CONNECTIVITY
     child_status(&icd_pid, "icd2");
+#endif
+#ifdef PROBE_CELLULAR
+    child_status(&cellular_pid, "cellular");
 #endif
     child_status(&heartbeat, "Heartbeat");
     child_status(&mce_pid, "mce");
@@ -1818,7 +1845,7 @@ static void check_view(void) {
     }
 }
 #ifdef WITH_USB
-#if (defined(UI_CHECK) || defined(WCN739_WEB) || defined(WCN739_SETTINGS_CHECK)) && defined(WITH_MCOMPOSITOR)
+#if (defined(UI_CHECK) || defined(WCN739_WEB) || defined(WCN739_SETTINGS_CHECK) || (defined(WCN739_MOBILE) && !defined(WCN739_MOBILE_LIVE))) && defined(WITH_MCOMPOSITOR)
 #include "capture_stream.h"
 #ifdef UI_TRACE
 #include "replay_trace.h"
@@ -1853,16 +1880,16 @@ static void send_frame(void) {
     }
 }
 #endif
-#if defined(UI_CHECK) || defined(WCN739_WEB) || defined(WCN739_SETTINGS_CHECK)
+#if defined(UI_CHECK) || defined(WCN739_WEB) || defined(WCN739_SETTINGS_CHECK) || (defined(WCN739_MOBILE) && !defined(WCN739_MOBILE_LIVE))
 #include "capture_limits.h"
-#if defined(WCN739_WEB) || defined(WCN739_SETTINGS_CHECK)
+#if defined(WCN739_WEB) || defined(WCN739_SETTINGS_CHECK) || (defined(WCN739_MOBILE) && !defined(WCN739_MOBILE_LIVE))
 static int host_fault(void);
 #endif
 static void send_preview(void) {
     static int screen;
     if (port < 0 || screen >= FRAME_COUNT_LIMIT)
         return;
-#if defined(WCN739_WEB) || defined(WCN739_SETTINGS_CHECK)
+#if defined(WCN739_WEB) || defined(WCN739_SETTINGS_CHECK) || (defined(WCN739_MOBILE) && !defined(WCN739_MOBILE_LIVE))
     if (host_fault())
         return;
 #endif
@@ -1875,6 +1902,10 @@ static void send_preview(void) {
     char path[40], header[80];
 #ifdef WCN739_SETTINGS_CHECK
     snprintf(path, sizeof path, "/run/wcn-ui/screen%d", screen);
+#elif defined(WCN739_MOBILE)
+    if (screen >= 2)
+        return;
+    snprintf(path, sizeof path, "/run/mobile-frames/screen%d", screen);
 #elif defined(WCN739_WEB)
     if (screen >= 4)
         return;
@@ -1891,7 +1922,7 @@ static void send_preview(void) {
     if (n < 57)
         return;
     int len = snprintf(header, sizeof header, "\n---PNG %s %d %d---\n", RUN_ID, screen, n);
-#if (defined(UI_CHECK) || defined(WCN739_WEB) || defined(WCN739_SETTINGS_CHECK)) && defined(WITH_MCOMPOSITOR)
+#if (defined(UI_CHECK) || defined(WCN739_WEB) || defined(WCN739_SETTINGS_CHECK) || (defined(WCN739_MOBILE) && !defined(WCN739_MOBILE_LIVE))) && defined(WITH_MCOMPOSITOR)
     long deadline = ms() + 1700;
     if (send_record(port, header, len, deadline) && send_record(port, data, n, deadline)) {
 #ifdef WCN739_SETTINGS_CHECK
@@ -1901,7 +1932,7 @@ static void send_preview(void) {
 #endif
         ++screen;
     }
-#if defined(WCN739_WEB) || defined(WCN739_SETTINGS_CHECK)
+#if defined(WCN739_WEB) || defined(WCN739_SETTINGS_CHECK) || (defined(WCN739_MOBILE) && !defined(WCN739_MOBILE_LIVE))
     else
         say("WCN_DAEMON failed=1\n");
 #endif

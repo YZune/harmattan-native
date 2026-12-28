@@ -223,7 +223,8 @@ def mode(meta):
                 wcn739.KERNEL['panel_dtb']) and (meta.get('mode') == 'panel' or wcn739.resident(info)),
                 'wrong WCN739 desktop')
         fields.add('wcn739')
-        fields.update({'wcn_target_check', 'wcn_web', 'wcn_interactive', 'wcn_settings', 'wcn_settings_check'}.intersection(info))
+        fields.update({'wcn_target_check', 'wcn_web', 'wcn_interactive', 'wcn_settings',
+                       'wcn_settings_check', 'baseband_causes', 'baseband_gw', 'baseband_rf'}.intersection(info))
     if installed:
         fields.update(('resident', 'rom'))
     elif info.get('startup_muted') is True:
@@ -342,7 +343,8 @@ def verify(tree, meta):
     require((b'/bin/screen-service' in init) == enabled and
             b'libfajita-profile.so' not in init and 'usr/lib/libfajita-profile.so' not in tree.rows and
             (b'/usr/bin/duicontrolpanel.launch' in adapter) == enabled and
-            (b'/usr/bin/conndlgs' in adapter) == bool((meta.get('hardware') or {}).get('wcn_settings')) and
+            (b'/usr/bin/conndlgs' in adapter) == bool((meta.get('hardware') or {}).get('wcn_settings')
+                                                     or (meta.get('hardware') or {}).get('wcn739') == 'mobile') and
             (b'/usr/lib/libfajita-dcp.so' in init) == enabled and
             (b'duicontrolpanel.launch' in bridge) == enabled, 'retail UI client mismatch')
     if not enabled:
@@ -415,7 +417,7 @@ def verify(tree, meta):
             'incomplete DCP or screen lock service')
     plugins = {PLUGIN+'lib'+k+'.so' for k in APPLETS}
     desktops = {'usr/lib/duicontrolpanel/'+k+'.desktop' for row in APPLETS.values() for k in row}
-    if (meta.get('hardware') or {}).get('wcn_settings'):
+    if (meta.get('hardware') or {}).get('wcn_settings') or (meta.get('hardware') or {}).get('wcn739') == 'mobile':
         plugins |= wcn_settings.DCP_FILES
     require({k for k in tree.rows if k.startswith('usr/lib/duicontrolpanel/') and k.endswith(('.so', '.desktop'))}
             == plugins | desktops and plugins | desktops <= meta['sources'].keys(),

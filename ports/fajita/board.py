@@ -115,7 +115,7 @@ MODULE_CONFIG = {
     'snd-soc-sdm845': 'SND_SOC_SDM845',
     'reset-qcom-pdc': 'RESET_QCOM_PDC',
     'qcom_q6v5_mss': 'QCOM_Q6V5_MSS',
-    'ipa': 'QCOM_IPA',
+    'ipa': 'QCOM_IPA', 'rmnet': 'RMNET',
     'rfkill': 'RFKILL',
     'cfg80211': 'CFG80211',
     'libarc4': 'CRYPTO_LIB_ARC4',
@@ -217,7 +217,7 @@ class Mode:
 
     @property
     def wireless_stack(self):
-        return self.wifi or self.wcn in wcn739.DRIVERS
+        return self.wifi or self.wcn in wcn739.WLAN_MODULES
 
     @property
     def usb_network(self):

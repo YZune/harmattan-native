@@ -29,7 +29,7 @@ static const char *radio_event(const char *line) {
         return "firmware";
 #endif
     if (strcasestr(line, "ath10k")) {
-#ifdef WITH_WLAN_TRIAL
+#if defined(WITH_WLAN_TRIAL) || defined(WCN739_MOBILE)
         if (strcasestr(line, "failed") || strcasestr(line, "timed out") ||
             strcasestr(line, "rejected") || strcasestr(line, "could not"))
             return "ath_error";
@@ -44,7 +44,7 @@ static const char *radio_event(const char *line) {
 #endif
         return "wlan";
     }
-#if defined(WITH_WLFW_CHECK) || defined(WITH_WLAN_TRIAL)
+#if defined(WITH_WLFW_CHECK) || defined(WITH_WLAN_TRIAL) || defined(WCN739_MOBILE)
     if (strcasestr(line, "wlanmdsp"))
         return "wlfw";
 #else
@@ -167,7 +167,12 @@ static int host_fault(void) {
         "\nEXIT wlancond=", "\nWCN_DAEMON failed=1\n",
 #endif
         "\nRADIO_LOG event=ath_error ", "\nWLAN permit=0\n",
-#elif defined(WCN739_SERVICES)
+#elif defined(WCN739_MOBILE)
+#ifndef WCN739_MOBILE_LIVE
+        "\nCONTACT ",
+#endif
+        "\nRADIO_LOG event=ath_error ",
+#elif defined(WCN739_SERVICES) || defined(WCN739_INCOMING)
         "\nRADIO_LOG event=wlan ",
 #else
         "\nCONTACT ", "\nRADIO_LOG event=wlan ",
@@ -182,12 +187,18 @@ static int host_fault(void) {
 #endif
         "\nMODEM failed=", "\nMODEM host_check=0\n", "\nRADIO_LOG lost=1\n", NULL
     };
-#ifdef WCN739_INTERACTIVE
+#if defined(WCN739_INTERACTIVE) || defined(WCN739_MOBILE_LIVE) || defined(WCN739_INCOMING)
     /* A contact before the lease remains fatal even if a later sample
      * reports a healthy connection. Keep every other stop active. */
     const char *contact = strstr(report, "\nCONTACT ");
     if (contact) {
+#ifdef WCN739_INCOMING
+        const char *ready = strstr(report, "\nPHONE stage=listen\n");
+#elif defined(WCN739_MOBILE_LIVE)
+        const char *ready = strstr(report, "\nMOBILE libconic\n");
+#else
         const char *ready = strstr(report, "\nWCN_DESK touch=1\n");
+#endif
         if (!ready || contact < ready)
             return 1;
     }
@@ -205,7 +216,7 @@ static int host_fault(void) {
         }
     }
 #endif
-#ifdef WCN739_DRIVER
+#if defined(WCN739_DRIVER) || defined(WCN739_MOBILE)
     const char *platform = strstr(report, "\nWLAN inserting=7\n");
     const char *wlan = strstr(report, "\nRADIO_LOG event=wlan ");
     const char *ath = strstr(report, "\nRADIO_LOG event=ath_");

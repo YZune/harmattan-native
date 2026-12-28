@@ -1,5 +1,5 @@
 /* One unprivileged GET to a fixed host. Bind the TCP socket to the
- * leased wlan0 address. Only the exit code is reported to the host. */
+ * selected interface address. Only the exit code is reported to the host. */
 #define _GNU_SOURCE
 #include <arpa/inet.h>
 #include <curl/curl.h>
@@ -52,7 +52,15 @@ static curl_socket_t wlan_socket(void *ctx, curlsocktype type, struct curl_socka
     if (fd < 0)
         return CURL_SOCKET_BAD;
     *stage = 21;
+#ifdef WCN739_DATA
+    if (!if_nametoindex("rmnet0")) {
+        close(fd);
+        return CURL_SOCKET_BAD;
+    }
+    struct ifreq req = {.ifr_name = "rmnet0"};
+#else
     struct ifreq req = {.ifr_name = "wlan0"};
+#endif
     if (!ioctl(fd, SIOCGIFADDR, &req) && req.ifr_addr.sa_family == AF_INET) {
         struct sockaddr_in addr;
         memcpy(&addr, &req.ifr_addr, sizeof addr);

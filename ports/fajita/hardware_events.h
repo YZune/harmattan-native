@@ -54,7 +54,7 @@ static inline const char *event_byte(struct event_reader *input, unsigned char c
     if (!strcmp(input->line, "WCN_DAEMON eligible=1") || !strcmp(input->line, "WCN_DAEMON failed=1"))
         return input->line;
 #endif
-#ifdef WITH_WLAN_TRIAL
+#if defined(WITH_WLAN_TRIAL) || defined(WCN739_MOBILE)
     if (!strcmp(input->line, "WLAN armed=button"))
         return input->line;
     static const char *const wlan_numeric[] = {
@@ -115,6 +115,21 @@ static inline const char *event_byte(struct event_reader *input, unsigned char c
 #endif
 #if defined(WITH_WIFI) || defined(WITH_RADIO_TEST)
         "RADIO_WINDOW ",
+#endif
+#ifdef WCN739_BASEBAND
+        "BASEBAND ",
+#if defined(WCN739_IMS) || defined(WCN739_VOICE)
+        "IMSD ",
+#endif
+#ifdef WCN739_VOICE
+        "VOICE ",
+#ifdef WCN739_PHONE
+        "PHONE ",
+#endif
+#endif
+#ifdef WCN739_MOBILE
+        "MOBILE ",
+#endif
 #endif
 #ifdef WITH_WIFI
         "MODEM ", "WIFI ",

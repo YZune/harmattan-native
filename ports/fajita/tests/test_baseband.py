@@ -1,0 +1,771 @@
+"""Run the Rust observer with fake QRTR, then verify its actual redacted events."""
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+SRC = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(SRC))
+sys.path.insert(0, str(SRC/'tests'))
+import baseband
+import hardware
+import linux739
+import paired_boot
+import receiver
+import toolchain
+import verify
+import wcn739
+from test_wcn739 import stage_meta
+
+CURRENT = dict(causes=True, gw=True)
+
+
+def fixture(stage):
+    meta = stage_meta(stage) | dict(sha256=('a' if stage == 'preflight' else 'b')*64,
+        run_id='HT6' + ('B' if stage == 'preflight' else 'C')*10, system_ui=True, heartbeat=True,
+        display_cycle=False, display_recommit=False, display_recovery=True, compression='xz',
+        page_flip=True, card_cache=True, card_filter=True, card_worker=True, organiser=True, keyboard=True)
+    ab = dict.fromkeys(paired_boot.AB_KEYS, 'no')
+    ab.update({'current-slot': 'a', 'slot-retry-count:a': '3', 'slot-retry-count:b': '3'})
+    profile = dict(model='oneplus,fajita', serial_sha256='1'*64, panel_usb_id=meta['usb_id'], ab=ab,
+                   image_sha256=meta['sha256'], hardware_sha256=meta['hardware']['sha256'],
+                   wifi_calibration_readonly=stage != 'preflight', wcn739=stage)
+    if stage in wcn739.WITH_PREFLIGHT:
+        profile['preflight_sha256'] = 'a'*64
+    return meta, profile
+
+
+def journal(lines):
+    online = lines[13:15] if len(lines) == 25 else []
+    if online:
+        del lines[13:15]
+    rf = len(lines) == 23
+    reports = [
+        (25000, 'HARDWARE session=300 wifi=0\nPACK ready\nWCN739 stage=baseband\nPACK result=0\n'
+                'RADIO_LOG ready=1\nMODEM deferred=1\nCONTROLS ready=1\nPANEL controls=ready\n'
+                'OWNER Compositor pid=30\nWM observer=1 composite=0.4\nOWNER Swipe pid=30\n'
+                'EXIT music-check=0\nDSP running=1 card=1 control=1 pd=1 tftp=1\n'
+                'GPU device=630 backend=turnip compare=exact\nAUDIO pcm=2 rate=48000 frames=8192 drained=1\n'
+                'WCN739 settings=1\nGLES swaps=10 errors=0'),
+        (45000, 'MODEM awaiting=host'),
+        (45100, 'MODEM host_check=1\nMODEM requested=host'),
+        (45800, 'DRIVER group=modem count=2 errno=0\nMODEM calibration_ram=1 driver=1\n'
+                'DRIVER group=ipa count=1 errno=0\nMODEM services=1 recovery=disabled'),
+        (46800, 'MODEM start_errno=0\nMODEM started=1'),
+        (52000, 'RADIO_WINDOW ms=4000 samples=41 max_gap_ms=100\nMODEM ready=1 ipa=1 link_down=1'),
+        (72100, lines[0]), (272100, lines[-1]), (320000, 'VIEWER_EXIT=finished'),
+    ]
+    if rf:
+        stage = 'online' if online else 'activation'
+        reports[0] = (25000, reports[0][1].replace('stage=baseband', 'stage='+stage))
+        if online:
+            reports.append((112100, '\n'.join(online)))
+        reports.extend([(73300, '\n'.join(lines[1:9])), (82100, '\n'.join(lines[9:11])),
+                        (92100, '\n'.join(lines[11:13])), (172100, lines[13]),
+                        (173000, '\n'.join(lines[14:19])), (252100, '\n'.join(lines[19:22]))])
+    else:
+        reports.extend([(73300, '\n'.join(lines[1:8])), (172100, lines[8]),
+                        (173000, '\n'.join(lines[9:14]))])
+    reports.extend((52000+i*10000, f'MODEM monitor running=1 rmtfs=1 ipa=1 link_down=1 ms={i*10000}')
+                   for i in range(27))
+    data = bytearray(b'header\n')
+    rows = []
+    for ms, line in sorted(reports, key=lambda entry: entry[0]):
+        data.extend((line+'\n').encode())
+        rows.append(dict(size=len(data), ms=ms, sha256=hardware.sha(data)))
+    return data.decode(), rows
+
+
+class Baseband(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        with tempfile.TemporaryDirectory() as tmp:
+            test = Path(tmp)/'observer'
+            subprocess.run([toolchain.rustc(), '--edition=2024', '-Dwarnings', '--test',
+                            SRC/'baseband/lib.rs', '-o', test], check=True)
+            subprocess.run([test], capture_output=True, check=True)
+            def capture(name):
+                output = subprocess.check_output([test, '--exact', 'tests::'+name,
+                                                  '--nocapture', '--test-threads=1'], text=True)
+                return journal(['BASEBAND '+line.split('BASEBAND ', 1)[1]
+                                for line in output.splitlines() if 'BASEBAND ' in line])
+            cls.text, cls.rows = capture('complete_snapshot')
+            cls.active, cls.active_rows = capture('primary_activation')
+            cls.online, cls.online_rows = capture('primary_then_online')
+            cls.errors, _ = capture('card_errors_and_imsa_failures_are_separate')
+            output = subprocess.check_output([test, '--exact', 'tests::error_classes_are_bounded_even_for_vendor_values',
+                                              '--nocapture', '--test-threads=1'], text=True)
+            marker = 'QMI rejected cause='
+            cls.causes = {line.partition(marker)[2] for line in output.splitlines() if marker in line}
+
+    def test_host_vocabulary_matches_rust(self):
+        self.assertEqual(self.causes, set(baseband.GW_REJECTION.split('|')))
+        for name in self.causes:
+            value = self.errors.replace('not-supported', name)
+            self.assertEqual(baseband.observation(value, **CURRENT)['services']['cause'], name)
+
+    def test_bounded_causes_and_legacy_captures(self):
+        data = hardware.check_modem_report(self.errors, 'baseband', 300, **CURRENT)['baseband']
+        self.assertEqual(data['uim']['cards'], ['error-no-atr', 'error-possibly-removed'])
+        self.assertEqual(data['registration'], dict(result='rejected', cause='device-not-ready'))
+        self.assertEqual(data['services'], dict(result='rejected', cause='not-supported'))
+        self.assertEqual(data['queries'], 4)
+        self.assertRaises(ValueError, baseband.observation, self.errors)
+        self.assertEqual(data['uim']['gw_primary'], 'none')
+        self.assertEqual(data['uim']['gw_secondary'], 'none')
+        legacy = self.errors.replace(' gw=1', '').replace(' gw_primary=none gw_secondary=none', '')
+        prior = baseband.observation(legacy, causes=True)
+        self.assertNotIn('gw_primary', prior['uim'])
+        self.assertEqual(prior['services'], data['services'])
+        self.assertRaises(ValueError, baseband.observation, self.errors, causes=True)
+        self.assertRaises(ValueError, baseband.observation, legacy, **CURRENT)
+        self.assertRaises(ValueError, baseband.observation, legacy.replace('not-supported', 'no-subscription'),
+                          causes=True)
+        for field, old in [(' listing=1 causes=1', ' listing=1'), ('error-no-atr', 'error'),
+                           ('error-possibly-removed', 'error'), (' cause=device-not-ready', ''),
+                           (' cause=not-supported', '')]:
+            self.assertIn(field, self.errors)
+            self.assertRaises(ValueError, baseband.observation, self.errors.replace(field, old), **CURRENT)
+            legacy = legacy.replace(field, old)
+        archived = hardware.check_modem_report(legacy, 'baseband', 300)['baseband']
+        self.assertEqual(archived['uim']['cards'], ['error', 'error'])
+        self.assertEqual(archived['registration'], dict(result='rejected'))
+        self.assertEqual(archived['services'], dict(result='rejected'))
+        self.assertRaises(ValueError, baseband.observation, legacy, **CURRENT)
+        self.assertRaises(ValueError, baseband.observation, legacy.replace('error,error', 'error-no-atr,error'))
+        self.assertRaises(ValueError, baseband.observation, legacy.replace('rejected', 'rejected cause=other'))
+
+    def test_provisioning_indices_cannot_substitute_for_application_state(self):
+        result = self.text.replace('cards=ready,absent', 'cards=initializing,error-no-atr')
+        result = result.replace('gw_primary=none', 'gw_primary=first')
+        status = baseband.observation(result, **CURRENT)['uim']
+        self.assertEqual(status, dict(result='ok', cards=['initializing', 'error-no-atr'],
+                                      gw_primary='first', gw_secondary='none'))
+        unresolved = result.replace('gw_primary=first', 'gw_primary=unresolved')
+        self.assertEqual(baseband.observation(unresolved, **CURRENT)['uim']['gw_primary'], 'unresolved')
+        for old, bad in [('gw_primary=first', 'gw_primary=second'), ('gw_secondary=none', 'gw_secondary=second'),
+                         ('gw_primary=first', 'gw_primary=0'), ('initializing', 'absent'),
+                         ('initializing', 'present'), (' gw_secondary=none', ''), (' gw=1', ''),
+                         ('gw_primary=first', 'gw_primary=first aid=secret')]:
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                baseband.observation(result.replace(old, bad), **CURRENT)
+        one = result.replace('initializing,error-no-atr', 'ready')
+        self.assertRaises(ValueError, baseband.observation, one.replace('first', 'second'), **CURRENT)
+        self.assertRaises(ValueError, baseband.observation, result, gw=True)
+
+    def test_unsafe_or_unredacted_causes_are_rejected(self):
+        for field, invalid in [('error-no-atr', ('error-3', 'error-fault', 'error-voltage-mismatch', 'puk')),
+                               ('device-not-ready', ('52', 'vendor', 'pin-restricted', 'other code=0'))]:
+            for bad in invalid:
+                with self.subTest(bad=bad), self.assertRaises(ValueError):
+                    baseband.observation(self.errors.replace(field, bad), **CURRENT)
+        locked = self.errors.replace('device-not-ready', 'pin-restricted')
+        locked = locked.replace('rejected cause=not-supported', 'locked').replace('queries=4', 'queries=3')
+        self.assertEqual(baseband.observation(locked, **CURRENT)['services'], dict(result='locked'))
+
+    def test_status_format_is_exclusive_to_baseband(self):
+        pins = linux739.llvm739.current(json.loads((SRC/'inputs.json').read_bytes())['linux739'])
+        for stage in wcn739.STAGES:
+            meta = stage_meta(stage)
+            for flag in (True, False, 1, '1', None):
+                meta['hardware']['baseband_causes'] = flag
+                if stage in wcn739.OBSERVERS and flag is True:
+                    linux739.check_mode(meta, pins)
+                else:
+                    with self.subTest(stage=stage, flag=flag), self.assertRaises(ValueError):
+                        linux739.check_mode(meta, pins)
+        self.assertRaises(ValueError, wcn739.stage, dict(baseband_causes=True))
+        self.assertRaises(ValueError, wcn739.stage, dict(baseband_gw=True))
+        meta, profile = fixture('baseband')
+        meta['hardware']['baseband_gw'] = True
+        self.assertRaises(ValueError, linux739.check_mode, meta, pins)
+        meta['hardware']['baseband_causes'] = True
+        linux739.check_mode(meta, pins)
+        paired_boot.check_target(profile, meta, panel=True)
+        for flag in (False, 1, '1', None):
+            meta['hardware']['baseband_gw'] = flag
+            self.assertRaises(ValueError, linux739.check_mode, meta, pins)
+
+    def test_primary_activation(self):
+        meta, profile = fixture('activation')
+        meta['hardware']['baseband_rf'] = True
+        paired_boot.check_target(profile, meta, panel=True)
+        self.assertRaises(ValueError, paired_boot.check_target, profile | dict(wcn739='baseband'), meta, panel=True)
+        self.assertRaises(ValueError, paired_boot.check_preflight, profile, meta, None)
+        report = hardware.check_modem_report(self.active, 'activation', 300, rf=True, **CURRENT)['baseband']
+        self.assertEqual(report['before']['gw_primary'], 'none')
+        self.assertEqual(report['activation'], 'accepted')
+        self.assertEqual(report['uim']['gw_primary'], 'first')
+        self.assertRaises(ValueError, baseband.observation, self.active, **CURRENT)
+        skipped = self.active.replace('activation=accepted', 'activation=skipped')
+        self.assertEqual(baseband.observation(skipped, activation=True, rf=True, **CURRENT)['activation'], 'skipped')
+        # A successful transaction alone says nothing about readiness.
+        unchanged = self.active.replace('ready,absent gw_primary=first', 'initializing,absent gw_primary=none')
+        state = baseband.observation(unchanged, activation=True, rf=True, **CURRENT)
+        self.assertEqual((state['activation'], state['uim']['gw_primary']), ('accepted', 'none'))
+        for unsafe in (self.text, self.active.replace('gw_primary=none', 'gw_primary=first'),
+                       self.active.replace('initializing', 'pin'), self.active.replace('initializing', 'ready'),
+                       self.active.replace('activation=accepted', 'activation=accepted aid=secret'),
+                       self.active.replace('activation=accepted', 'activation=accepted\nBASEBAND activation=accepted')):
+            self.assertRaises(ValueError, baseband.observation, unsafe, activation=True, rf=True, **CURRENT)
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            (out/'report.txt').write_text(self.active)
+            (out/'timeline.jsonl').write_text(''.join(json.dumps(row)+'\n' for row in self.active_rows))
+            verify.check_timeline(out, meta['hardware'])
+            self.assertRaises(ValueError, verify.check_timeline, out, stage_meta('baseband')['hardware'])
+
+    def data_report(self):
+        lines = self.online.splitlines()
+        for i, line in enumerate(lines):
+            if line.startswith('BASEBAND endpoint=wds'):
+                lines[i] = 'BASEBAND endpoint=wds versions=1/0'
+            if line.startswith(('BASEBAND nas=', 'BASEBAND nas_late=')):
+                lines[i] = (line.split('=')[0] + '=ok state=registered cs=attached ps=attached '
+                            'radio=lte roaming=no cmcc=matched')
+            if line.startswith('MODEM monitor ') and line.endswith(' ms=130000'):
+                lines[i] = line.replace('link_down=1', 'link_down=0')
+        text = '\n'.join(lines)+'\n'
+        text = text.replace('stage=online', 'stage=data').replace('group=ipa count=1', 'group=ipa count=2')
+        text = text.replace('online=1\n', 'online=1 data=1\n', 1).replace(
+            'BASEBAND dms_before=', 'BASEBAND endpoint=dpm versions=1/0\nBASEBAND dms_before=')
+        text = text.replace('MODEM monitor running=1 rmtfs=1 ipa=1 link_down=0 ms=130000',
+                            '\n'.join('BASEBAND '+v for v in baseband.DATA[:-1]) +
+                            '\nMODEM monitor running=1 rmtfs=1 ipa=1 link_down=0 ms=130000\nBASEBAND '+baseband.DATA[-1])
+        return text
+
+    def test_cellular_role(self):
+        meta, profile = fixture('data')
+        paired_boot.check_target(profile, meta, panel=True)
+        self.assertIsNone(paired_boot.check_preflight(profile, meta, None))
+        self.assertRaises(ValueError, paired_boot.check_target, profile | dict(wcn739='online'), meta, panel=True)
+        text = self.data_report()
+
+        def check(report):
+            return hardware.check_modem_report(report, 'data', 300, rf=True, **CURRENT)['baseband']
+        self.assertEqual(check(text)['data'], dict(ipv4=True, dns=True, https=2, released=True))
+        for old, new in [('status=0', 'status=1'), ('tx=1 rx=1', 'tx=1 rx=0'), ('cmcc=matched', 'cmcc=other'), ('roaming=no', 'roaming=yes'),
+                         ('link_down=0', 'link_down=1'), ('data=started', 'data=started\nBASEBAND data=started'),
+                         ('data=stopped', 'data=aborted'), ('endpoint=dpm versions=1/0', 'endpoint=dpm versions=2/1')]:
+            self.assertRaises(ValueError, check, text.replace(old, new))
+        self.assertRaises(ValueError, hardware.check_modem_report, text, 'online', 300, rf=True, **CURRENT)
+
+    def test_ims_requests_are_private_and_optional(self):
+        text = ('\nIMSD published=1\nIMSD local=1\nBASEBAND snapshot=1\n'
+                'IMSD stopped=1\nBASEBAND stable=1\n')
+        self.assertEqual(baseband.check_ims(text), dict(ipv4=0, ipv6=0))
+        active = text.replace('IMSD stopped', 'IMSD request=ims-v6\nIMSD stopped')
+        self.assertEqual(baseband.check_ims(active), dict(ipv4=0, ipv6=1))
+        for old, new in [('ims-v6', 'private'), ('local=1', 'local=0'), ('stopped=1', 'request=other')]:
+            self.assertRaises(ValueError, baseband.check_ims, active.replace(old, new))
+
+    def test_ims_bearer_lifetime(self):
+        steps = 'begin dpm qmap4 mux ipv6 started up stopped'.split()
+        text = ('\nIMSD published=1\nIMSD local=1\nIMSD request=ims-v6\n' +
+                ''.join('IMSD pdn='+s+'\n' for s in steps[:-1]) +
+                'IMSD bind=accepted\nIMSD binding=default\n'
+                'IMSD registration=ok state=registered access=wwan\n'
+                'IMSD services=ok sms=available voice=available sms_access=wwan voice_access=wwan\n'
+                'IMSD settings-bind=accepted\nIMSD settings=ok registration=yes voice=yes sms=yes\n'
+                'IMSD domain=ims lte=yes ims=yes gsm=none\nBASEBAND snapshot=1\n'
+                'IMSD pdn=stopped\nIMSD stopped=1\nBASEBAND stable=1\n')
+        ims = baseband.check_ims(text)
+        self.assertEqual(ims['ipv6'], 1)
+        self.assertTrue(ims['connected'] and ims['released'])
+        row = ('IMSD flow=up status=ok tx=grew rx=same txb=grew rxb=same '
+               'txerr=zero rxerr=unknown txdrop=reset rxdrop=nonzero\n')
+        sampled = text.replace('IMSD pdn=stopped', row*6+'IMSD pdn=stopped')
+        up = 'MODEM monitor running=1 rmtfs=1 ipa=1 link_down=0 ms=70000\n'
+        down = 'MODEM monitor running=1 rmtfs=1 ipa=1 link_down=1 ms=200000\n'
+        active = sampled.replace('IMSD pdn=up\n', 'IMSD link=up\nIMSD pdn=up\n'+up).replace(
+            'IMSD pdn=stopped\n', 'IMSD link=down tx=0 rx=1\nIMSD pdn=stopped\n'+down)
+        self.assertIn('interface', baseband.check_ims(active))
+        for wrong in [active.replace(up, down), active.replace('link=up', 'link=down'),
+                      active.replace(down, up), sampled+up, active.replace('rx=1', 'rx=123')]:
+            self.assertRaises(ValueError, baseband.check_ims, wrong)
+        self.assertEqual(len(baseband.check_ims(sampled)['flow']), 6)
+        self.assertRaises(ValueError, baseband.check_ims, sampled.replace('tx=grew', 'tx=123'))
+        for place in ['IMSD pdn=up', 'IMSD stopped=1']:
+            self.assertRaises(ValueError, baseband.check_ims, text.replace(place, row+place))
+        self.assertRaises(ValueError, baseband.check_ims, sampled.replace(row, row*2))
+        self.assertIn('registration=ok state=registered access=wwan', ims['queries'])
+        for old, new in [('request=ims-v6', 'request=other'), ('voice=yes', 'voice=secret'),
+                         ('pdn=up', 'pdn=up address=secret'), ('pdn=mux', 'pdn=qmap4'),
+                         ('pdn=stopped', 'request=stop'), ('access=wwan', 'access=private')]:
+            self.assertRaises(ValueError, baseband.check_ims, text.replace(old, new))
+
+    def test_one_voice_call(self):
+        text = ('\nBASEBAND snapshot=1\nVOICE idle=before\nVOICE dial=sent\nVOICE dial=accepted\n'
+                'VOICE state=originating mode=lte\nVOICE state=active mode=gsm\nVOICE hangup=sent\n'
+                'VOICE hangup=accepted\nVOICE idle=after\nBASEBAND complete=1 queries=9\n')
+        self.assertEqual(baseband.check_voice(text)['radio'], 'gsm')
+        with_end = text.replace('VOICE idle=before', 'VOICE notifications=enabled\nVOICE idle=before').replace(
+            'VOICE idle=after', 'VOICE end=local\nVOICE idle=after')
+        self.assertEqual(baseband.check_voice(with_end),
+                         dict(active=True, radio='gsm', released=True, notifications='enabled', end='local'))
+        ip = with_end.replace('originating mode=lte', 'originating mode=lte type=voice').replace(
+            'active mode=gsm', 'active mode=lte type=ip')
+        self.assertEqual(baseband.check_voice(ip)['type'], 'ip')
+        self.assertRaises(ValueError, baseband.check_voice, ip.replace('type=ip', 'type=private'))
+        self.assertRaises(ValueError, baseband.check_voice, ip.replace('state=active', 'state=alerting'))
+        self.assertRaises(ValueError, baseband.check_voice, with_end.replace('end=local', 'end=private'))
+        lost = text.replace('VOICE state=active mode=gsm\nVOICE hangup=sent\nVOICE hangup=accepted\n', '')
+        with self.assertRaisesRegex(ValueError, 'ended before conversation'):
+            baseband.check_voice(lost)
+        for old, new in [('active', 'alerting'), ('idle=after', 'idle=before'),
+                         ('dial=sent', 'dial=sent\nVOICE dial=sent'), ('mode=gsm', 'mode=gsm secret'),
+                         ('hangup=accepted', 'rejected=other')]:
+            self.assertRaises(ValueError, baseband.check_voice, text.replace(old, new))
+
+    def test_outbound_destination(self):
+        for value in ('', '10086', '112', '12345678901', '1300000000#', '13000000000\n'):
+            self.assertRaises(ValueError, receiver.Dial, value)
+        target = receiver.Dial('13000000000')
+        online = b'\nBASEBAND online=accepted\n'
+        self.assertFalse(target.pending(b''))
+        self.assertFalse(target.pending(online+b'\nEarly return: failure\n'))
+        self.assertTrue(target.pending(online))
+        with patch('receiver.os.write', return_value=12) as write:
+            target.write(1)
+            write.assert_called_once_with(1, b'D13000000000')
+        self.assertFalse(target.pending(online))
+
+    def test_incoming_confirmation(self):
+        record = b"""
+VOICE notifications=enabled
+VOICE idle=before
+PHONE stage=bus
+PHONE stage=manager
+PHONE stage=account
+PHONE stage=ui
+PHONE stage=interface
+PHONE stage=listen
+"""
+        self.assertFalse(baseband.check_incoming(record.decode()+'PHONE stage=no-offer\n')['offered'])
+        offer = b'PHONE offer=0123456789abcdef\nVOICE state=incoming mode=lte type=ip\n'
+        with tempfile.TemporaryDirectory() as d:
+            pickup = receiver.Pickup(Path(d))
+            (Path(d)/'answer-1111111111111111').mkdir()
+            self.assertFalse(pickup.pending(record+offer))
+            request = Path(d)/'answer-0123456789abcdef'
+            request.mkdir()
+            for stale in (record, record+offer*2, record+offer+b'VOICE idle=after\n',
+                          record+offer+b'VOICE state=waiting mode=lte type=ip\n'):
+                self.assertFalse(pickup.pending(stale))
+            self.assertTrue(pickup.pending(record+offer))
+            with patch('receiver.os.write', side_effect=[3, 6]) as write:
+                pickup.write(1)
+                write.assert_called_with(1, b'A'+bytes.fromhex('0123456789abcdef'))
+                pickup.write(1)
+                write.assert_called_with(1, bytes.fromhex('456789abcdef'))
+            request.mkdir()
+            self.assertFalse(pickup.pending(record+offer))
+            request.rmdir()
+            acoustic = receiver.Pickup(Path(d))
+            (Path(d)/'defer-ui').mkdir()
+            self.assertTrue(acoustic.pending(record))
+            with patch('receiver.os.write', return_value=1) as write:
+                acoustic.write(1)
+                write.assert_called_once_with(1, b'W')
+            self.assertFalse(acoustic.pending(record+offer))
+            (Path(d)/'answer-acoustic-0123456789abcdef').mkdir()
+            self.assertTrue(acoustic.pending(record+offer))
+            self.assertEqual(acoustic.frame, b'P'+bytes.fromhex('0123456789abcdef'))
+            repeat = receiver.Pickup(Path(d))
+            (Path(d)/'answer-repeat-0123456789abcdef').mkdir()
+            self.assertFalse(repeat.pending(record))
+            self.assertTrue(repeat.pending(record+offer))
+            self.assertEqual(repeat.frame, b'R'+bytes.fromhex('0123456789abcdef'))
+            cues = receiver.Pickup(Path(d))
+            (Path(d)/'answer-cues-0123456789abcdef').mkdir()
+            self.assertFalse(cues.pending(record+offer+b'VOICE idle=after\n'))
+            self.assertTrue(cues.pending(record+offer))
+            self.assertEqual(cues.frame, b'C'+bytes.fromhex('0123456789abcdef'))
+            conditional = receiver.Pickup(Path(d))
+            deferred = record+b'PHONE stage=deferred\n'+offer
+            request = Path(d)/'answer-acoustic-if-exited-0123456789abcdef'
+            request.mkdir()
+            self.assertFalse(conditional.pending(deferred))
+            (Path(d)/'defer-ui').mkdir()
+            self.assertTrue(conditional.pending(record))
+            with patch('receiver.os.write', return_value=1):
+                conditional.write(1)
+            self.assertFalse(conditional.pending(record+offer))
+            self.assertFalse(conditional.pending(deferred+b'VOICE idle=after\n'))
+            self.assertFalse(conditional.pending(deferred.replace(b'01234567', b'00000000')))
+            self.assertTrue(conditional.pending(deferred))
+            self.assertFalse(request.exists())
+            with patch('receiver.os.write', return_value=9) as write:
+                conditional.write(1)
+                write.assert_called_once_with(1, b'F'+bytes.fromhex('0123456789abcdef'))
+            request.mkdir()
+            self.assertFalse(conditional.pending(deferred))
+        success = (record+offer).decode()+"""PHONE diagnostic=29
+PHONE diagnostic=28
+PHONE stage=pickup
+PHONE stage=answer
+VOICE answer=sent
+VOICE answer=accepted
+PHONE audio=duplex
+VOICE state=active mode=lte type=ip
+PHONE audio=closed
+VOICE idle=after
+"""
+        self.assertTrue(baseband.check_incoming(success)['active'])
+        self.assertTrue(baseband.check_incoming(success.replace('PHONE stage=pickup\n',''))['active'])
+        measured = success.replace('PHONE audio=closed', 'PHONE meter=started\nPHONE stage=cue\n'
+                                   'PHONE meter=both\nVOICE state=disconnecting mode=lte type=ip\nPHONE audio=closed')
+        self.assertTrue(baseband.check_incoming(measured)['active'])
+        stock = measured.replace('PHONE stage=answer', 'PHONE stage=ui-answer\nPHONE stage=answer')
+        cue = baseband.check_incoming(stock.replace('meter=both', 'meter=cue'))
+        self.assertTrue(cue['call_ui'] and cue['ring'] and cue['remote_pickup'] and cue['released'])
+        self.assertFalse(cue['direct'])
+        self.assertEqual(cue['meter'], 'cue')
+        self.assertIsNone(cue['repeat'])
+        def repeated(row):
+            return row.replace('meter=started', 'meter=repeat').replace(
+                'meter=both', 'stage=cue\nPHONE repeat=done early=1 speech=0 late=1')
+        playback = stock.replace('meter=started','probe=playback').replace('meter=both','stage=cue')
+        played = baseband.check_incoming(playback)
+        self.assertTrue(played['playback_only'] and played['call_ui'] and played['ring'])
+        self.assertIsNone(played['repeat'])
+        self.assertIsNone(played['meter'])
+        for invalid in ('PHONE stage=pickup\n','PHONE stage=ui-answer\n','PHONE stage=cue\n'):
+            self.assertRaises(ValueError, baseband.check_incoming, playback.replace(invalid, '', 1))
+        self.assertRaises(ValueError, baseband.check_incoming,
+                          playback.replace('probe=playback','probe=playback\nPHONE meter=started'))
+        comparison = repeated(stock)
+        self.assertEqual(baseband.check_incoming(comparison)['repeat'], dict(
+            early=True, speech=False, late=True))
+        for invalid in ('PHONE stage=pickup\n', 'PHONE stage=cue\n', 'late=1', 'meter=repeat'):
+            self.assertRaises(ValueError, baseband.check_incoming, comparison.replace(invalid, '', 1))
+        self.assertRaises(ValueError, baseband.check_incoming, comparison.replace('late=1','late=2'))
+        self.assertRaises(ValueError, baseband.check_incoming,
+                          stock.replace('PHONE stage=answer', 'PHONE stage=direct-answer'))
+        deferred = measured.replace('PHONE offer=', 'PHONE stage=deferred\nPHONE offer=')
+        self.assertRaises(ValueError, baseband.check_incoming, deferred)
+        deferred = deferred.replace('PHONE stage=answer', 'PHONE stage=ui-answer\nPHONE stage=answer')
+        self.assertEqual(baseband.check_incoming(deferred)['meter'], 'both')
+        fallback = deferred.replace('PHONE stage=answer', 'PHONE ui-exit=segv\nPHONE stage=direct-answer')
+        self.assertFalse(baseband.check_incoming(fallback)['call_ui'])
+        self.assertRaises(ValueError, baseband.check_incoming, repeated(fallback))
+        self.assertRaises(ValueError, baseband.check_incoming, fallback.replace('PHONE ui-exit=segv\n', ''))
+        self.assertRaises(ValueError, baseband.check_incoming, measured.replace('meter=both','meter=read'))
+        for bad in ('PHONE diagnostic=28', 'PHONE stage=answer', 'VOICE answer=accepted', 'PHONE audio=closed'):
+            self.assertRaises(ValueError, baseband.check_incoming, success.replace(bad+'\n', ''))
+
+    def test_phone_call_evidence(self):
+        text = """\nBASEBAND snapshot=1
+VOICE notifications=enabled
+VOICE idle=before
+PHONE stage=bus
+PHONE stage=manager
+PHONE stage=account
+PHONE stage=ui
+PHONE stage=interface
+PHONE stage=request
+PHONE diagnostic=20
+PHONE diagnostic=28
+PHONE diagnostic=29
+PHONE stage=create
+VOICE dial=sent
+VOICE dial=accepted
+VOICE state=originating mode=lte type=ip
+PHONE audio=duplex
+VOICE state=alerting mode=lte type=ip
+VOICE state=active mode=lte type=ip
+PHONE stage=release
+VOICE hangup=sent
+VOICE hangup=accepted
+PHONE audio=closed
+VOICE end=local
+VOICE idle=after
+BASEBAND complete=1 queries=9\n"""
+        self.assertTrue(baseband.check_phone(text)['handset_prepared'])
+        for key in ('PHONE diagnostic=28', 'PHONE diagnostic=29', 'PHONE stage=create', 'PHONE stage=release', 'PHONE audio=closed',
+                    'VOICE state=active mode=lte type=ip', 'PHONE audio=duplex'):
+            self.assertRaises(ValueError, baseband.check_phone, text.replace(key+'\n', ''))
+        for wrong in (text.replace('type=ip', 'type=voice'), text+'PHONE private=1\n',
+                      text.replace('stage=account', 'stage=manager')):
+            self.assertRaises(ValueError, baseband.check_phone, wrong)
+
+    def test_mobile_radio(self):
+        steps = ''.join(f'WLAN inserting={n}\nWLAN inserted={n}\n' for n in range(1, 8))
+        text = self.data_report().replace('stage=data', 'stage=mobile').replace(
+            'MODEM ready=', steps+'DRIVER group=wifi count=7 errno=0\nMODEM ready=')
+        for flag in '10':
+            text = text.replace('ipa=1 link_down='+flag, 'ipa=1 link_down='+flag+' wlfw=1 wlan_down=1')
+        for marker, events in (
+                ('begin', 'bus profile icd2 attached sim mce scan iap dialogs request create apn dial'),
+                ('up dns=1 route=1', 'connected libconic settings browser-open properties browser-sample stop-request disconnect'),
+                ('stopped link_down=1', 'disconnected deleted')):
+            line = 'BASEBAND data='+marker+'\n'
+            text = text.replace(line, line+''.join('MOBILE '+e+'\n' for e in events.split()))
+
+        def check(report):
+            return hardware.check_modem_report(report, 'mobile', 300, rf=True, **CURRENT)
+
+        self.assertTrue(check(text)['mobile']['libconic'])
+        for old, new in [('wlan_down=1 ms=0', 'wlan_down=0 ms=0'), ('wlfw=1 ', ''),
+                         ('WLAN inserted=7', ''), ('WLAN inserting=2', 'WLAN inserting=3'),
+                         ('group=wifi count=7', 'group=wifi count=6'), ('WLAN inserted=1', 'WIFI scan=1')]:
+            self.assertRaises(ValueError, check, text.replace(old, new))
+
+    def test_mobile_sequence(self):
+        lines = ["BASEBAND data=begin",
+                 *('MOBILE '+item for item in 'bus profile icd2 attached sim mce scan iap dialogs request sim-status create apn parameter dial'.split()),
+                 "BASEBAND data=dpm", "BASEBAND data=up dns=1 route=1",
+                 *('MOBILE '+item for item in 'connected libconic settings browser-open properties browser-sample stop-request disconnect'.split()),
+                 "BASEBAND data=stopped link_down=1", "MOBILE disconnected", "MOBILE deleted"]
+        text = '\n'+'\n'.join(lines)+'\n'
+        self.assertTrue(baseband.check_mobile(text)['libconic'])
+        self.assertTrue(baseband.check_mobile(text+'MOBILE bars=5\n')['libconic'])
+        self.assertRaises(ValueError, baseband.check_mobile, text+'MOBILE bars=6\n')
+        radio = 'MOBILE domain=3gpp lte=no ims=yes gsm=power-save\nMOBILE preference=cs-only\n'
+        self.assertTrue(baseband.check_mobile(text+radio)['libconic'])
+        self.assertRaises(ValueError, baseband.check_mobile, text+radio+radio)
+        self.assertRaises(ValueError, baseband.check_mobile, text+radio.replace('3gpp', 'raw'))
+        live = text
+        for item in ('settings', 'browser-open', 'browser-sample', 'properties'):
+            live = live.replace('MOBILE '+item+'\n', '')
+        self.assertRaises(ValueError, baseband.check_mobile, live)
+        self.assertRaises(ValueError, baseband.check_mobile, text, interactive=True)
+        self.assertFalse(baseband.check_mobile(live, interactive=True)['browser_requested'])
+        manual = live.replace('MOBILE stop-request\n', 'CONTACT count=1 ready=1\n')
+        self.assertTrue(baseband.check_mobile(manual, interactive=True)['disconnected'])
+        self.assertRaises(ValueError, baseband.check_mobile, '\nCONTACT count=1 ready=1\n'+manual, interactive=True)
+        self.assertRaises(ValueError, baseband.check_mobile, manual.replace('MOBILE disconnect\n', ''), interactive=True)
+        for line in lines:
+            if line not in ('MOBILE sim-status', 'MOBILE parameter'):
+                self.assertRaises(ValueError, baseband.check_mobile, text.replace(line+'\n', ''))
+        for extra in ('fault=143', 'libconic', 'dial', 'unknown', 'mce', 'iap'):
+            self.assertRaises(ValueError, baseband.check_mobile, text+'MOBILE '+extra+'\n')
+        self.assertRaises(ValueError, baseband.check_mobile, text+'MOBILE properties\n')
+        wrong = text.replace('MOBILE dial\nBASEBAND data=dpm', 'BASEBAND data=dpm\nMOBILE dial')
+        self.assertRaises(ValueError, baseband.check_mobile, wrong)
+
+    def test_mobile_desktop(self):
+        import receiver
+        meta, profile = fixture('mobile')
+        for seconds in (420, 601, 1800):
+            hw = meta['hardware'] | dict(seconds=seconds)
+            desktop = meta | dict(hardware=hw)
+            paired_boot.check_target(profile, desktop, panel=True)
+            sender = receiver.Sender(desktop, b'x', 1, host_mode='wcn-mobile')
+            proof = sender.ready.removesuffix(b'MOBILE_DESK ready=1\n')
+            self.assertTrue(sender.pending(sender.ready))
+            self.assertFalse(sender.pending(proof))
+            self.assertFalse(sender.pending(sender.ready+b'MOBILE_DESK ready=1\n'))
+            self.assertFalse(receiver.Sender(meta, b'x', 1, host_mode='wcn-mobile').pending(sender.ready))
+        for seconds in (299, 301, 419, 1801, 420.0, True):
+            self.assertRaises(ValueError, wcn739.stage, meta['hardware'] | dict(seconds=seconds))
+        for stage in ('online', 'baseband', 'data'):
+            self.assertFalse(wcn739.duration(stage, 420))
+        self.assertFalse(wcn739.duration('mobile', 420, web=True))
+        self.assertFalse(wcn739.duration('mobile', 420, interactive=True))
+
+    def test_mobile_profile(self):
+        meta, profile = fixture('mobile')
+        paired_boot.check_target(profile, meta, panel=True)
+        self.assertIsNone(paired_boot.check_preflight(profile, meta, None))
+        for stage in ('data', 'online', 'baseband', 'station'):
+            self.assertRaises(ValueError, paired_boot.check_target, profile | dict(wcn739=stage), meta, panel=True)
+
+    def test_direct_online_role(self):
+        meta, profile = fixture('online')
+        paired_boot.check_target(profile, meta, panel=True)
+        self.assertIsNone(paired_boot.check_preflight(profile, meta, None))
+        self.assertRaises(ValueError, paired_boot.check_preflight, profile, meta, Path('unexpected'))
+        for change in (dict(wcn739='activation'), dict(preflight_sha256='a'*64), dict(wifi_calibration_readonly=False)):
+            self.assertRaises(ValueError, paired_boot.check_target, profile | change, meta, panel=True)
+        for stage in ('activation', 'modem', 'baseband'):
+            other, old = fixture(stage)
+            self.assertRaises(ValueError, paired_boot.check_preflight, old, other, None)
+        report = hardware.check_modem_report(self.online, 'online', 300, rf=True, **CURRENT)['baseband']
+        self.assertEqual(report['primary']['gw_primary'], 'first')
+        self.assertEqual(report['online'], 'accepted')
+        self.assertRaises(ValueError, hardware.check_modem_report, self.online, 'activation', 300, rf=True, **CURRENT)
+        for old, new in [('primary=ok cards=ready', 'primary=ok cards=initializing'),
+                         ('online=accepted', 'online=accepted\nBASEBAND online=accepted'),
+                         ('restricted=unknown', 'restricted=yes'), ('mode=shutting-down', 'mode=online')]:
+            self.assertRaises(ValueError, hardware.check_modem_report, self.online.replace(old, new),
+                              'online', 300, rf=True, **CURRENT)
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            (out/'report.txt').write_text(self.online)
+            (out/'timeline.jsonl').write_text(''.join(json.dumps(row)+'\n' for row in self.online_rows))
+            verify.check_timeline(out, meta['hardware'])
+
+    def test_radio_samples(self):
+        flags = dict(activation=True, rf=True, **CURRENT)
+        result = baseband.observation(self.active, **flags)
+        self.assertEqual(result['queries'], 9)
+        self.assertEqual(result['dms_before']['reason'], 'host-image,pri-version')
+        self.assertEqual(result['dms']['mode'], 'online')
+        self.assertEqual(result['dms_late']['restricted'], 'no')
+        self.assertEqual(result['nas_before']['state'], 'unregistered')
+        self.assertEqual(result['nas_late']['state'], 'unregistered')
+        for old, new in [('mode=offline', 'mode=online'), ('reason=unknown', 'reason=123'),
+                         ('host-image,pri-version', 'host-image,host-image'),
+                         ('dms_late=', 'dms='), ('nas_late=', 'nas='), ('queries=9', 'queries=8')]:
+            self.assertRaises(ValueError, baseband.observation, self.active.replace(old, new), **flags)
+        self.assertRaises(ValueError, baseband.observation, self.active, activation=True, **CURRENT)
+        for stage in ('modem', 'baseband', 'preflight', 'station'):
+            self.assertRaises(ValueError, wcn739.stage, stage_meta(stage)['hardware'] | dict(baseband_rf=True))
+
+    def test_actual_status_and_monitor(self):
+        hw = hardware.check_modem_report(self.text, 'baseband', 300, **CURRENT)
+        self.assertEqual(hw['modem_observed_ms'], 260000)
+        result = hw['baseband']
+        self.assertEqual(result['endpoints']['wds'], ['2/1'])
+        self.assertEqual(result['uim']['cards'], ['ready', 'absent'])
+        self.assertEqual(result['nas']['radio'], 'lte')
+        self.assertEqual(result['nas']['cmcc'], 'matched')
+        self.assertEqual(result['registration']['state'], 'registered')
+        self.assertEqual(result['services']['voice'], 'unavailable')
+        self.assertEqual(result['queries'], 4)
+        ordinary = self.text.replace('stage=baseband', 'stage=modem')
+        self.assertRaises(ValueError, hardware.check_modem_report, ordinary, 'modem', 300)
+        for bad in ('CONTACT count=1', 'WLAN permit=1', 'BASEBAND extra=1', 'WIFI scan=ready',
+                    'MODEM started=1', 'Early return: stop', 'RADIO_LOG event=kernel ms=5'):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                hardware.check_modem_report(self.text+bad+'\n', 'baseband', 300, **CURRENT)
+
+    def test_network_match_needs_registration_and_cannot_contain_identifiers(self):
+        possible = self.text.replace('cmcc=matched', 'cmcc=possible')
+        self.assertEqual(baseband.observation(possible, **CURRENT)['nas']['cmcc'], 'possible')
+        old = self.text.replace(' cmcc=matched', '')
+        self.assertNotIn('cmcc', baseband.observation(old, **CURRENT)['nas'])
+        legacy = self.text.replace(' causes=1 gw=1', '').replace(' gw_primary=none gw_secondary=none', '')
+        self.assertRaises(ValueError, baseband.observation, legacy)
+        for bad in ('cmcc=46000', 'cmcc=other', 'cmcc=matched cmcc=possible', 'operator=name'):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                baseband.observation(self.text.replace('cmcc=matched', bad), **CURRENT)
+        for state in ('denied', 'unknown', 'searching', 'unregistered'):
+            with self.subTest(state=state), self.assertRaises(ValueError):
+                baseband.observation(self.text.replace('nas=ok state=registered', 'nas=ok state='+state),
+                                     **CURRENT)
+
+    def test_no_claim_for_unknown_or_missing_service(self):
+        text = self.text.replace('endpoint=imsa versions=1/0', 'endpoint=imsa versions=missing')
+        self.assertRaises(ValueError, baseband.observation, text, **CURRENT)
+        text = '\n'.join(line.partition('=')[0]+'=missing' if line.startswith(
+            ('BASEBAND registration=', 'BASEBAND services=')) else line for line in text.split('\n'))
+        text = text.replace('queries=4', 'queries=2')
+        result = baseband.observation(text, **CURRENT)
+        self.assertEqual(result['registration'], dict(result='missing'))
+        self.assertFalse(result['endpoints']['imsa'])
+        text = text.replace('versions=missing', 'versions=1/0,1/0').replace('=missing', '=unselected')
+        self.assertEqual(baseband.observation(text, **CURRENT)['services'], dict(result='unselected'))
+        self.assertRaises(ValueError, baseband.observation, text.replace('1/0,1/0', '1/0,1/1'), **CURRENT)
+
+    def test_rejects_missing_or_unredacted_evidence(self):
+        for line in self.text.splitlines():
+            if line.startswith('BASEBAND '):
+                for bad in ('', line+'\n'+line, line+' private'):
+                    with self.subTest(line=line, bad=bad), self.assertRaises(ValueError):
+                        baseband.observation(self.text.replace(line, bad), **CURRENT)
+        for old, bad in [('1/0', '256/0'), ('1/0', '1/16777216'), ('1/0', '1/00'),
+                         ('endpoint=wms', 'endpoint=wds'), ('queries=4', 'queries=3'),
+                         ('cards=ready', 'cards=pin'), ('radio=lte', 'radio=online'),
+                         ('voice=unavailable', 'voice=yes'), ('link_down=1', 'link_down=0'),
+                         ('MODEM awaiting=host', 'MODEM confirm=volume-keys'),
+                         ('MODEM start_errno=0', 'MODEM start_errno=1')]:
+            self.assertIn(old, self.text)
+            with self.subTest(old=old, bad=bad), self.assertRaises(ValueError):
+                hardware.check_modem_report(self.text.replace(old, bad), 'baseband', 300, **CURRENT)
+
+    def test_live_prefixes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            (out/'report.txt').write_text(self.text)
+            def check(rows):
+                (out/'timeline.jsonl').write_text(''.join(json.dumps(row)+'\n' for row in rows))
+                return verify.check_timeline(out, stage_meta('baseband')['hardware'])
+            self.assertEqual(len(check(self.rows)), len(self.rows))
+            for drops in ({72100,73300}, {172100,173000}, {272100}, {46800}, {52000}):
+                with self.subTest(drops=drops), self.assertRaises(ValueError):
+                    check([r for r in self.rows if r['ms'] not in drops])
+
+    def test_separate_one_use_role_and_preflight(self):
+        self.assertIn('baseband', wcn739.WITH_PREFLIGHT)
+        self.assertNotIn('baseband', wcn739.FIRMWARE)
+        self.assertNotIn('baseband', wcn739.DIRECT)
+        pre, prior = fixture('preflight')
+        meta, profile = fixture('baseband')
+        paired_boot.check_target(profile, meta, panel=True)
+        for change in (dict(wcn739='modem'), dict(wcn_web=True), dict(wifi_calibration_readonly=False),
+                       dict(preflight_sha256=meta['sha256']), dict(wcn_driver_sha256='f'*64)):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                paired_boot.check_target(profile | change, meta, panel=True)
+        self.assertRaises(ValueError, paired_boot.check_preflight, profile, meta, None)
+        receipt = ('BOOT\nWCN739 settings=1\nGLES swaps=10 errors=0\nOWNER Swipe pid=3\n'
+                   'END status=0 updates=10 touch=0 swipes=0 cancelled=0 errors=0\n')
+        result = dict(kernel_errors=0, radio_reports=2, hardware=dict(modem_check='preflight', modem_powered=False))
+        with tempfile.TemporaryDirectory() as tmp, patch.object(verify, 'check_build', return_value=pre), \
+                patch.object(verify, 'check_panel', return_value=result), patch.object(verify, 'check_paired_return'), \
+                patch.object(hardware, 'require_active'), patch.object(paired_boot.time, 'time', return_value=4000):
+            folder = Path(tmp)
+            status = folder/'status'
+            status.mkdir()
+            (folder/'wcn-preflight-requested').write_text(pre['sha256']+'\n')
+            (folder/'profile.json').write_text(json.dumps(prior))
+            def check(text=receipt, when=3400):
+                (status/'request.json').write_text(json.dumps(dict(host_utc=when)))
+                (status/'report.txt').write_text(text)
+                return paired_boot.check_preflight(profile, meta, folder)
+            spent = check()
+            self.assertEqual(spent, status/'power-requested')
+            for invalid in (receipt+'CONTACT count=1\n', receipt.replace('touch=0', 'touch=1'),
+                            receipt.replace('Swipe', 'other'), receipt.replace('settings=1', 'settings=0')):
+                self.assertRaises(ValueError, check, invalid)
+            for when in (399, 4001):
+                self.assertRaises(ValueError, check, when=when)
+            spent.touch()
+            self.assertRaises(ValueError, check)
+
+    def test_linux_socket_abi(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            exe = Path(tmp)/'observer'
+            lib = toolchain.rust_library(Path(tmp), 'baseband', target=None)
+            subprocess.run(['cc', '-std=c11', '-Wall', '-Wextra', '-Werror', SRC/'tests/baseband_abi.c',
+                            lib, '-o', exe], check=True)
+            for case, reason in [('short', 'send'), ('family', 'address'), ('address', 'address'),
+                                 ('oversize', 'size'), ('receive', 'receive'), ('revoke', 'guard')]:
+                with self.subTest(case=case):
+                    events = subprocess.check_output([exe, case], text=True)
+                    self.assertEqual(events.count('BASEBAND failed='), 1)
+                    self.assertTrue(events.endswith('BASEBAND failed='+reason+'\n'))
+                    self.assertEqual(events.count('rejected cause=device-not-ready'), 4 if case == 'revoke' else 0)
+                    self.assertEqual('BASEBAND stable=1\n' in events, case == 'revoke')
+
+    def test_real_caller_and_permit(self):
+        for mode, conflict in (('WCN739_BASEBAND', 'WCN739_ACTIVATION'), ('WCN739_ACTIVATION', 'WCN739_BASEBAND'),
+                               ('WCN739_ONLINE', 'WCN739_ACTIVATION')):
+            with self.subTest(mode=mode):
+                self.check_caller(mode, conflict)
+
+    def check_caller(self, mode, other):
+        flags = ['cc', '-std=c11', '-Wall', '-Wextra', '-Werror', '-DFAJITA_LINUX_739=1',
+                 '-DWITH_RETAIL_UI=1', '-DWITH_MCOMPOSITOR=1', f'-D{mode}=1', '-DUI_SECONDS=300']
+        with tempfile.TemporaryDirectory() as tmp:
+            exe = Path(tmp)/'service'
+            for name in ('events', 'host_power', 'modem'):
+                subprocess.run([*flags, SRC/f'tests/{name}.c', '-o', exe], check=True)
+                if name == 'host_power':
+                    for case in ('normal', 'hot', 'offline', 'crash', 'lost', 'wlan', 'contact', 'driver'):
+                        subprocess.run([exe, case], check=True)
+                else:
+                    subprocess.run([exe], capture_output=True, check=True)
+            for case in ('allow', 'absent', 'untrusted', 'link', 'late', 'busy'):
+                subprocess.run([exe], env=dict(os.environ, HOST_TEST=case), check=True)
+            for conflict in (other, 'WCN739_MODEM', 'WCN739_PREFLIGHT', 'WCN739_SERVICES', 'WCN739_DRIVER',
+                             'WITH_WIFI', 'WITH_USB_NET', 'WITH_ROM', 'WITH_RESIDENT', 'UI_CHECK'):
+                with self.subTest(conflict=conflict):
+                    run = subprocess.run([*flags, '-D'+conflict+'=1', '-fsyntax-only', SRC/'tests/events.c'],
+                                         capture_output=True)
+                    self.assertNotEqual(run.returncode, 0)

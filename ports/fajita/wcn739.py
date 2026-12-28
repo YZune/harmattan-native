@@ -2,7 +2,18 @@
 import llvm739
 from image import require
 
-STAGES = {'preflight': 120, 'modem': 300, 'services': 300, 'driver': 300, 'host-driver': 300, 'station': 600}
+# Built by the same locked defconfig. Keep the original radio archive intact.
+RMNET_SIZE = 38536
+RMNET_SHA256 = '9c5a5e36c05681bf1c36db9e7520f4be527889f041c57129236aac93a4100810'
+DATA = ('data', 'mobile')
+HANDSET = ('phone', 'incoming')
+RMNET_STAGES = ('ims', 'voice', *HANDSET, *DATA)
+ONLINE = ('online', *RMNET_STAGES)
+PROVISIONING = ('activation', *ONLINE)
+OBSERVERS = ('baseband', *PROVISIONING)
+MODEM_ONLY = ('modem', *OBSERVERS)
+STAGES = {'preflight': 120, **dict.fromkeys(MODEM_ONLY, 300), 'services': 300,
+          'driver': 300, 'host-driver': 300, 'station': 600, 'incoming': 480}
 WEB_SECONDS = (600, 1800)
 INTERACTIVE_MIN = 300
 INTERACTIVE_DEFAULT = 600
@@ -12,9 +23,13 @@ SETTINGS_MIN = 420
 LOCAL = ('services', 'driver')
 DIRECT = ('host-driver', 'station')
 DRIVERS = ('driver', *DIRECT)
-FIRMWARE = (*LOCAL, *DIRECT)
-WITH_PREFLIGHT = ('modem', *LOCAL)
-POWERED = (*WITH_PREFLIGHT, *DIRECT)
+# The mobile desktop shares the WLAN module/firmware set. It has no station,
+# association, credentials or wlancond permission.
+CELLULAR_WLAN = ('mobile',)
+WLAN_MODULES = (*DRIVERS, *CELLULAR_WLAN)
+FIRMWARE = (*LOCAL, *DIRECT, *CELLULAR_WLAN)
+WITH_PREFLIGHT = ('modem', 'baseband', 'activation', *LOCAL)
+POWERED = (*MODEM_ONLY, *LOCAL, *DIRECT)
 POWER_LAUNCHES = tuple('wcn-'+stage for stage in POWERED)
 LAUNCHES = ('wcn-preflight', *POWER_LAUNCHES)
 WLAN = ('rfkill', 'cfg80211', 'mac80211', 'ath', 'ath10k_core', 'pwrseq-qcom-wcn', 'ath10k_snoc')
@@ -88,7 +103,14 @@ def pins(base, *, settings=False):
     return base | kernel | {'modules': base['modules'] | extra}
 
 
+def mobile_live(value, seconds):
+    """The 300 s proof owns the two private captures. Longer sessions never capture."""
+    return value == 'mobile' and type(seconds) is int and 420 <= seconds <= 1800
+
+
 def duration(value, seconds, web=False, *, interactive=False):
+    if mobile_live(value, seconds):
+        return not web and not interactive
     if interactive:
         return (not web and value == 'station' and type(seconds) is int and
                 INTERACTIVE_MIN <= seconds <= 1800)
@@ -113,7 +135,7 @@ def paired_stage(info):
 def stage(info):
     if 'wcn739' not in info:
         require(not {'wcn_web', 'wcn_target_check', 'wcn_interactive', 'wcn_settings',
-                     'wcn_settings_check'}.intersection(info), 'unexpected WCN option')
+                     'wcn_settings_check', 'baseband_causes', 'baseband_gw', 'baseband_rf'}.intersection(info), 'unexpected WCN option')
         return None
     value = info['wcn739']
     if resident(info):
@@ -128,6 +150,17 @@ def stage(info):
                 'invalid resident WLAN desktop')
         return value
     extra = set()
+    if 'baseband_causes' in info:
+        require(value in OBSERVERS and info['baseband_causes'] is True, 'unexpected baseband status format')
+        extra.add('baseband_causes')
+    if 'baseband_gw' in info:
+        require('baseband_causes' in extra and info['baseband_gw'] is True, 'unexpected GW status format')
+        extra.add('baseband_gw')
+    require(value not in PROVISIONING or 'baseband_gw' in extra, 'activation requires GW status')
+    if 'baseband_rf' in info:
+        require(value in PROVISIONING and info['baseband_rf'] is True, 'unexpected radio status format')
+        extra.add('baseband_rf')
+    require(value not in ONLINE or 'baseband_rf' in extra, 'online requires operating mode samples')
     if 'wcn_target_check' in info:
         require(value == 'station' and info['wcn_target_check'] is True, 'unexpected WLAN identity check')
         extra.add('wcn_target_check')

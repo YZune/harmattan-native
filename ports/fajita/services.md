@@ -43,6 +43,54 @@ On the paired 6T, PR1.3 libnl found `nl80211` on both reads. Foreground `wlancon
 
 The original `wlancond` 4.0.105+0m8 also has a conditional call to `/usr/bin/wl1271-cal` and accesses the WL1271 scan settings under `/sys/devices/platform/wl1271/`. These paths belong to the N9 hardware. The diagnostic excludes that calibration program. It does not establish compatibility with the 6T's WCN3990, explain the historical crashes or test scanning, association or DHCP.
 
+### Offline cellular registration
+
+Use `CASE=cellular` for [one paired 7.3.9 RAM replay](gles.md#run-and-verify-one-paired-replay) with the offline bundle. The Lock schedule and the existing board checks still apply. Only this diagnostic includes the PR1.3 GPRS plugin, its two GConf files and the CSNet ContextKit descriptor. The default desktop, WLAN and the standard graphics checklist are unchanged.
+
+The N9 `csd` plugins expect Nokia ISI. The 6T offline image has no such transport. A [Rust device adapter](cellular/lib.rs) serves a read-only subset on the system bus as UID 1000 in a private network namespace. It runs as ARM32 to use the original libraries. [Qt bindings](cellular.cpp) access the original clients and [Rust](cellular/bus.rs) handles D-Bus messages, including errors and typed property dictionaries. No original executable, library, asset or interaction is replaced. Only init's observer can advance the compiled sequence on an inherited socket.
+
+| PR1.3 consumer | Required evidence |
+| --- | --- |
+| `libcellular-qt` | SIM replies and change notifications agree for no card, PIN, PUK and ready. The observer requests signal-bar notifications explicitly. It checks registration against Qt's own enumerator, including the valid `UnknownStatus` value of −1. |
+| ContextKit and `sysuid` | Registration, service, operator names and bars follow the synthetic state. Both technology keys stay unset and packet data stays false. Four bars must match the Blanco pixels on Home and across the first lock. The second lock must show the original absent-card icon. |
+| `icd2` | The first successful GPRS `GetAll` must come from the same process that owns ICD2 and loads all six network and nine policy plugins. Connection count stays zero and `Internet.NetworkState` stays disconnected at both samples. |
+
+The [replay](cellular/replay.rs) checks 19 snapshots before the first lock. It covers searching, home, signal changes, lost coverage, rejection, power off, roaming and a duplicate update. The adapter releases and reacquires its three CSD names on a new connection, keeping the ContextKit provider alive. It clears state, rejects an old event and registers again. After unlocking and opening Calculator, a fresh observer checks the held state, loss of service and card removal. These 22 observations include one repeated checkpoint.
+
+`460/00` and `CMCC Test` are synthetic mainland China Mobile test values. No SIM identity or PIN is read or submitted. The diagnostic has no APN, data activation, route changes, call or SMS operations. It cannot demonstrate actual LTE, IMS, VoLTE, emergency calls or network coverage. The [radio restrictions](hardware.md) still apply.
+
+Two fresh 7.3.9 RAM runs on the paired 6T passed all 22 observations and eight frames each. They returned to fastboot in 78 and 80 seconds with both slots unchanged. Each cold rebuild reproduced its own image, hardware package and manifest. A separate `connectivity` run kept five network plugins. All 9,505 original inputs in that run matched the cellular builds. This targeted diagnostic checks the recorded pixels and leaves hands-on testing and full L4 acceptance separate.
+
+## Mobile data through ICD2
+
+The live [mobile image](hardware.md#mobile-data-through-icd2) retains the retail ICD2 daemon, GPRS network module, connection settings library, Internet applet, GPRS IAP editor, libconic and Qt ICD bearer. The N9 CSD backend depends on the N9 modem. The [ARM32 Rust adapter](cellular/mobile.rs) provides its required SIM status, CSNet registration and single GPRS context interfaces on the system bus. The GPRS plugin compares `sim_imsi` with SIM.Identity to find the matching IAP. Both sides use the same temporary RAM label. No IMSI is queried from the card. The original status catalog has no LTE label.
+
+PR1.3 MCE needs a writable `/var/lib/mce` on the RAM filesystem to report the requested radio state. The Rust client asks ICD2 to search for GPRS IAPs and requests the CMNET IAP through libconic with `ask_password` disabled in connection settings. The request lasts for this session only. It does not enable automatic reconnection in the profile.
+
+The launcher permits the original `conndlgs` for this image so the GPRS plugin can finish authentication. During a connection, `Properties.GetAll` returns the current IP and DNS addresses, network interface and Linux byte counters. The browser can hold a separate connection reference. To end the test, the client uses the Internet applet's ICD2 `disconnect_req` user flag on the single-IAP bus. ICD2 requests `Context.Delete`. The adapter sends the final signals only after WDS has stopped and the temporary network configuration is gone.
+
+Only the original ICD2 process may create a context, set the `cmnet` APN and request a connection. The [privileged Rust adapter](baseband/mobile.rs) receives a fixed request over a private socket. It owns WDS, RMNET, the route and DNS. Only a successful lease can produce the Connected signal with the interface and addresses. The N9 up/down hooks expect permission to run route tools and update dnsmasq. Here the equivalent hooks check the driver's configuration without giving ICD2 network administration rights. The [offline cellular replay](#offline-cellular-registration) and the low-level `data` image remain separate.
+
+### Signal bars
+
+During a live session a separate [NAS client](baseband/signal.rs) samples the serving LTE RSRP about every five seconds without consuming WDS replies. PR1.3 has five bars and no LTE scale. The adapter uses one bar from −140 dBm and adds a bar at −120, −110, −100 and −90 dBm. Missing or invalid samples clear the reading. The same state feeds CSD SignalBars, SignalBarsChanged and ContextKit Cellular.SignalBars. The paired 6T reported five bars and the original Internet connection page showed the five-bar icon. Lower levels and transitions have host coverage only.
+
+### Voice service boundary
+
+PR1.3 starts /usr/bin/call-ui as org.freedesktop.Telepathy.Client.CallUi. The original ring connection manager uses com.nokia.csd.Call at /com/nokia/csd/call. CreateWith takes a string and unsigned flags and returns an object path. Coming and Created carry a path and string. CallStatus carries three unsigned integers on com.nokia.csd.Call.Instance. Answer and Release target that instance without arguments. The [one-call test](hardware.md#china-mobile-test-call) works below these interfaces. It cannot demonstrate original Phone operation or two-way audio.
+
+Ring pre-creates slots 1 through 7. The [incoming call adapter](baseband/voice.rs) assigns a fresh instance to each single incoming voice offer. Its host tests cover explicit answer, reject, release and stale actions after both modem ID and slot reuse. A conversation requires a separate active state from the modem. The dedicated phone images connect this adapter to the stock client. No image answers unattended.
+
+The [Rust CSD service](cellular/phone.rs) starts after online registration and an empty call list. It publishes the confirmed modem, SIM and service state. An empty SSC property map lets CallUi accept a request ID but leaves the request pending. Outgoing tests use the same `RequestCallToContact` interface as PR1.3 call-history, with an empty contact name and no video. Mission Control dispatches to the original CallUi handler. Only the launched Ring process can issue the bounded CSD action. The incoming test withholds the caller ID. A remote answer waits for CallUi's `NewCall` before requesting `AnswerCall`. The adapter reads the call list again before sending QMI Answer.
+
+The incoming RAM launcher starts the original binary with its local theme, Qt raster rendering and the local PulseAudio socket. It pins the process to one available CPU before Qt creates workers. Only the launcher monitors its own child's exit status. The optional [acoustic test](hardware.md#original-pr13-phone-in-ram) can continue after a confirmed exit only with a separate, single-offer request. This path bypasses Ring for the answer and cannot count as original UI acceptance.
+
+CallUi draws the incoming call status bar into a `QMeeGoLivePixmap`. On a radio-free 6T, the original graphics plugin reported missing `EGL_KHR_lock_surface2` and the process aborted before the answer request. The incoming launcher loads a [local pixmap adapter](cellular/call_pixmap.rs) in CallUi alone. Its four entry points use PR1.3 Qt's QPixmap and QImage and leave the painting to the original client. This backend returns no shared PowerVR handle. A lock-screen client cannot import this status bar yet. Other applications retain their normal graphics libraries.
+
+The kernel lacks the N9 Aegis service. The [local permission adapter](cellular/permission.rs) uses a dedicated primary group for CallUi alone in these two RAM images. The session bus reads the actual UID and GID from the Unix socket. The Mission Control adapter resolves its Cellular label to that group. The original ACL still decides whether to create and dispatch the channel. In an isolated ARM session the stock client reached Ring while a separate request from the ordinary user was denied. The system bus, normal desktop and installed software do not use this mapping.
+
+[Handset audio](baseband/handset.rs) uses the [6T voice route](https://gitlab.com/sdm845-mainline/alsa-ucm-conf/-/blob/45cb4c634e534ddfb255e85162fe705f94a23015/ucm2/OnePlus/fajita/VoiceCall.conf). The adapter opens both directions of VoiceMMode1 on card 0, device 6. It advances the hostless playback pointer by one period, starts both streams and checks that ALSA reports `RUNNING` for each. The start trigger enables SLIMbus on the WCD934x codec. The DSP routes downlink to RX0 and uplink from ADC4 through DEC7. The WCD934x RX0 digital gain is 84 (0 dB) for the earpiece. This leaves the speaker and the uplink gain unchanged. The adapter restores changed controls after the call. It does not record speech. Both parties still need to confirm speech intelligibility.
+
 ## Original WLAN station
 
 The [paired station](hardware.md#paired-739-radio-stages) is a temporary client of the PR1.3 stack. Its inputs are the same five network and nine policy plugins as the offline diagnostic. The registered WCN3990 and its `nl80211` interface are visible to the daemons. The test does not install an N9 calibration program or supply a replacement supplicant.
