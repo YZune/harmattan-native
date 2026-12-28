@@ -48,6 +48,14 @@ def allowed(name):
         return False
     if name in ROOT_FILES or name in GITHUB_FILES or name in PAGES or name in LOCKS or name in PHOTOS or name in (
             'docs/mirrors.json',
+            'ports/astonc/aa551.rs', 'ports/astonc/gui.rs', 'ports/astonc/handoff.rs',
+            'ports/astonc/init.rs', 'ports/astonc/input.rs', 'ports/astonc/pr13.rs',
+            'ports/astonc/routing.rs', 'ports/astonc/xroot.rs', 'ports/astonc/flip.rs',
+            'ports/astonc/live.rs', 'ports/astonc/tests/live.rs',
+            'ports/astonc/direct.rs', 'ports/astonc/inflate.rs', 'ports/astonc/pages.rs',
+            'ports/astonc/pbuffer.rs', 'ports/astonc/scene.rs', 'ports/astonc/session.rs',
+            'ports/astonc/supplement.rs', 'ports/astonc/windows.rs', 'ports/astonc/tests/desktop.rs',
+            'ports/astonc/tests/edge.rs', 'ports/astonc/tests/capture.rs',
             'ports/fajita/panel-state/Kbuild', 'ports/fajita/scale.comp', 'ports/fajita/card.comp',
             'ports/fajita/kernel739/fajita.config', 'ports/fajita/connectivity.rs',
             'ports/fajita/camera/main.rs', 'ports/fajita/camera/camss.rs', 'ports/fajita/camera/pixels.rs',

@@ -4,6 +4,8 @@
 
 **目前仅支持一加 6T（`fajita`）。** 建议先离线对比一个子系统。首个 PR 可以只交一张差异表和一个合成数据测试。无需准备手机、固件或 SDK。
 
+[一加 Ace 3 移植记录](../ports/astonc/README.zh-CN.md)介绍了在一台国行 12 GB PJE110 上用 Linux 7.3.9 临时启动的诊断流程。原版 PR1.3 加载器、glibc 2.10.1、QtCore 和 QtGui 4.7.4、Xorg 1.9.5 已原生运行。机主确认 N9 壁纸在 1264 × 2780 的 AA551 上居中显示。随后单独测试触控，S3910 的单指滑动和轻点经诺基亚原版 mtev 模块送达 Qt。手机直接回到引导程序 Fastboot，两槽状态不变。另一次测试完成了 438 次连续翻页。原版 mcompositor 加载了 Nokia Swipe，机主已从计算器边缘滑回原版中文桌面，滑动有明显跳帧。真机多指、GPU 加速和完整动画验收仍待完成。
+
 ## 实例 · 对比一加 6 和 6T
 
 [锁定的内核源码](../ports/fajita/linux739.zh-CN.md#离线复现)以 `sdm845-7.3.7-r0` 为基线，应用两份增量补丁后得到 7.3.9。先读 `arch/arm64/boot/dts/qcom/` 下共用的 `sdm845-oneplus-common.dtsi`，再对照 `sdm845-oneplus-fajita.dts` 和 `sdm845-oneplus-enchilada.dts`。以下数据来自源码，尚未在一加 6 上验证。

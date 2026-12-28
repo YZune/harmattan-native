@@ -39,7 +39,9 @@ static EGLSurface surface;
 static EGLConfig config;
 static EGLint config_depth = 16, config_stencil = 0;
 static int packed_depth_stencil;
+#ifndef ASTONC_SOFTPIPE
 static struct gbm_device *gbm_device;
+#endif
 static int app_worker;
 
 static void gles_log(const char *fmt, ...) {
@@ -111,6 +113,7 @@ static int check_texture_image(void) {
 #include <sys/ioctl.h>
 #include <arm_neon.h>
 
+#ifndef ASTONC_SOFTPIPE
 static void copy_row(unsigned char *restrict dst, const unsigned char *restrict src) {
     unsigned x = 0;
     for (; x + 192 <= GL_WIDTH * 4; x += 192) {
@@ -124,6 +127,7 @@ static void copy_row(unsigned char *restrict dst, const unsigned char *restrict 
     memcpy(dst + x, src + x, GL_WIDTH * 4 - x);
 }
 
+#endif
 static unsigned char *swap_pixels;
 static int swap_segment;
 
@@ -135,7 +139,9 @@ static int open_swap(void) {
     return !shmctl(swap_segment, IPC_RMID, NULL) && swap_pixels != (void *)-1;
 }
 
+#ifndef ASTONC_SOFTPIPE
 #include "frame_map.h"
+#endif
 #include "screen_wire.h"
 #ifdef SHARED_SCREEN
 #include "screen_gbm.h"
@@ -150,6 +156,18 @@ static int swap_frame_native(struct gbm_surface *gbm, EGLSurface egl, EGLint *ou
             *out_error = eglGetError();
         return 0;
     }
+#ifdef ASTONC_SOFTPIPE
+    (void)gbm;
+    (void)offer;
+    _Static_assert(GL_WIDTH == 854 && GL_HEIGHT == 480, "pbuffer.rs page size");
+    static uint32_t rgba[GL_WIDTH * GL_HEIGHT];
+    extern void astonc_readback(uint32_t *, const uint32_t *);
+    glReadPixels(0, 0, GL_WIDTH, GL_HEIGHT, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+    if (glGetError() != GL_NO_ERROR)
+        return 0;
+    astonc_readback((uint32_t *)swap_pixels, rgba);
+    return 1;
+#else
     struct gbm_bo *bo = gbm_surface_lock_front_buffer(gbm);
     if (!bo)
         return 0;
@@ -168,6 +186,7 @@ static int swap_frame_native(struct gbm_surface *gbm, EGLSurface egl, EGLint *ou
     }
     gbm_surface_release_buffer(gbm, bo);
     return ok;
+#endif
 }
 
 /* Rust assigns native slots and owns both logical endpoints. C holds only
@@ -242,7 +261,23 @@ static void destroy_context(uint32_t slot) {
     *ctx = (struct w_context){0};
 }
 
+#ifdef ASTONC_SOFTPIPE
+#ifdef SHARED_SCREEN
+#error A pbuffer cannot export DMA-BUFs
+#endif
+static EGLSurface software_surface(void) {
+    const EGLint size[] = {EGL_WIDTH, GL_WIDTH, EGL_HEIGHT, GL_HEIGHT, EGL_NONE};
+    return eglCreatePbufferSurface(dpy, config, size);
+}
+#endif
+
 static uint32_t create_window(uint32_t slot) {
+#ifdef ASTONC_SOFTPIPE
+    EGLSurface egl = software_surface();
+    if (egl == EGL_NO_SURFACE)
+        return native_error();
+    windows[slot - 1].egl = egl;
+#else
     if (!gbm_device || fault_point("window-gbm"))
         return EGL_BAD_ALLOC;
     struct gbm_surface *gbm = gbm_surface_create(gbm_device, GL_WIDTH, GL_HEIGHT,
@@ -257,6 +292,7 @@ static uint32_t create_window(uint32_t slot) {
         return err;
     }
     windows[slot - 1] = (struct w_window){gbm, egl};
+#endif
     return EGL_SUCCESS;
 }
 
@@ -266,7 +302,9 @@ static void destroy_window(uint32_t slot) {
     destroy_front(window->gbm);
 #endif
     eglDestroySurface(dpy, window->egl);
+#ifndef ASTONC_SOFTPIPE
     gbm_surface_destroy(window->gbm);
+#endif
     *window = (struct w_window){0};
 }
 
@@ -539,6 +577,10 @@ static int prepare_target(struct w_context *ctx, int read) {
 }
 
 static int start_gl(void) {
+#ifdef ASTONC_SOFTPIPE
+    dpy = eglGetPlatformDisplay(EGL_PLATFORM_SURFACELESS_MESA, EGL_DEFAULT_DISPLAY, NULL);
+    const EGLint surface_type = EGL_PBUFFER_BIT;
+#else
     int fd = channel_fd("FAJITA_RENDER_FD");
     if (fd < 0)
         return 1;
@@ -546,9 +588,11 @@ static int start_gl(void) {
     if (!gbm_device)
         return 2;
     dpy = eglGetPlatformDisplay(EGL_PLATFORM_GBM_KHR, gbm_device, NULL);
+    const EGLint surface_type = EGL_WINDOW_BIT;
+#endif
     if (dpy == EGL_NO_DISPLAY || !eglInitialize(dpy, NULL, NULL) || !eglBindAPI(EGL_OPENGL_ES_API))
         return 3;
-    const EGLint cfg_attrs[] = {EGL_SURFACE_TYPE, EGL_WINDOW_BIT, EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT,
+    const EGLint cfg_attrs[] = {EGL_SURFACE_TYPE, surface_type, EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT,
                                 EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8, EGL_ALPHA_SIZE, 8,
                                 EGL_STENCIL_SIZE, 8, EGL_DEPTH_SIZE, 16, EGL_NONE};
     EGLint n = 0;
@@ -556,6 +600,10 @@ static int start_gl(void) {
     config = NULL;
     if (!eglChooseConfig(dpy, cfg_attrs, configs, 64, &n))
         return 4;
+#ifdef ASTONC_SOFTPIPE
+    if (n > 0)
+        config = configs[0];
+#else
     for (int i = 0; i < n; ++i) {
         EGLint format;
         if (eglGetConfigAttrib(dpy, configs[i], EGL_NATIVE_VISUAL_ID, &format) &&
@@ -564,6 +612,7 @@ static int start_gl(void) {
             break;
         }
     }
+#endif
     if (!config)
         return 4;
     eglGetConfigAttrib(dpy, config, EGL_DEPTH_SIZE, &config_depth);
@@ -572,11 +621,15 @@ static int start_gl(void) {
     EGLContext boot = eglCreateContext(dpy, config, EGL_NO_CONTEXT, attrs);
     if (boot == EGL_NO_CONTEXT)
         return 5;
+#ifdef ASTONC_SOFTPIPE
+    surface = software_surface();
+#else
     target = gbm_surface_create(gbm_device, GL_WIDTH, GL_HEIGHT,
                                 GBM_FORMAT_ARGB8888, GBM_BO_USE_RENDERING | GBM_BO_USE_LINEAR);
     if (!target)
         return 6;
     surface = eglCreatePlatformWindowSurface(dpy, config, target, NULL);
+#endif
     if (surface == EGL_NO_SURFACE || !eglMakeCurrent(dpy, surface, surface, boot))
         return 6;
     if (!check_texture_image())
@@ -593,7 +646,11 @@ static int start_gl(void) {
     else
         fprintf(stderr, "GLES texture_image=1\n");
     const char *renderer = (const char *)glGetString(GL_RENDERER);
+#ifdef ASTONC_SOFTPIPE
+    if (!renderer || strcmp(renderer, "softpipe"))
+#else
     if (!renderer || !strstr(renderer, "630") || !strstr(renderer, "FD"))
+#endif
         return 7;
     glClearColor(1, 0.5, 0, 1);
     glClear(GL_COLOR_BUFFER_BIT);
@@ -619,10 +676,14 @@ static int start_gl(void) {
         fprintf(stderr, "GLES linear=1 bgra=1\n");
     glClearColor(0, 0, 0, 0);
     glClear(GL_COLOR_BUFFER_BIT);
+#ifdef ASTONC_SOFTPIPE
+    gles_log("renderer=%s size=%dx%d pixel=ok", renderer, GL_WIDTH, GL_HEIGHT);
+#else
     if (app_worker)
         gles_log("renderer=FD630 size=%dx%d pixel=ok", GL_WIDTH, GL_HEIGHT);
     else
         fprintf(stderr, "GLES renderer=FD630 size=%dx%d pixel=ok\n", GL_WIDTH, GL_HEIGHT);
+#endif
     eglMakeCurrent(dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
     eglDestroyContext(dpy, boot);
     return 0;
@@ -1069,7 +1130,10 @@ static uint32_t dispatch(const struct gl_packet *p, const void *data, struct gle
     case OP_Swap: {
         uint32_t slot = gles_swap_window(objects, ctx->token, a[0]);
         struct w_window *s = slot ? &windows[slot - 1] : NULL;
-        if (!s || !s->egl || !s->gbm ||
+        if (!s || !s->egl ||
+#ifndef ASTONC_SOFTPIPE
+            !s->gbm ||
+#endif
             eglGetCurrentContext() != ctx->egl ||
             eglGetCurrentSurface(EGL_DRAW) != s->egl)
             return EGL_BAD_SURFACE;

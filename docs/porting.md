@@ -4,6 +4,8 @@
 
 **Only the OnePlus 6T (`fajita`) is supported.** Start with an offline comparison of one subsystem. A useful first PR can be a table of differences and a test using invented data. You can do that without a phone, firmware or SDK.
 
+The [OnePlus Ace 3 porting notes](../ports/astonc/README.md) cover a Linux 7.3.9 RAM diagnostic on one Chinese 12 GB PJE110. The original PR1.3 loader, glibc 2.10.1, QtCore and QtGui 4.7.4 and Xorg 1.9.5 ran natively. The owner saw the N9 wallpaper centred on the AA551 at 1264 × 2780. A separate test delivered single-finger drags and taps from the S3910 through Nokia’s original mtev module to Qt. The phone returned directly to bootloader Fastboot with both slots unchanged. A separate run verified 438 continuous page flips. The original mcompositor loaded Nokia Swipe, and the owner dragged Calculator back to the original Chinese Home screen. Motion was uneven. Physical multitouch, GPU acceleration and full motion acceptance remain open.
+
 ## Example · OnePlus 6 and 6T
 
 The [locked kernel sources](../ports/fajita/linux739.md#reproduce-offline) start from `sdm845-7.3.7-r0` and apply two updates to reach 7.3.9. In `arch/arm64/boot/dts/qcom/`, read `sdm845-oneplus-common.dtsi` first, then `sdm845-oneplus-fajita.dts` and `sdm845-oneplus-enchilada.dts`. Both boards include the shared file. These are declarations from source, with no OnePlus 6 run implied.
